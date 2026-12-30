@@ -1,3 +1,15 @@
+union PartnerAt
+	unpaired
+	paired(index Count)
+
+	function hasPair() returns bool
+		return match self 'state'
+			unpaired gives false
+			paired(_) gives true
+		end 'state'
+	end 'hasPair'
+end 'PartnerAt'
+
 // What the selection looks up where it could scan: the pairs of a block (pairs.maxon), the words arm64 makes once and the
 // blocks that slots are emptied in. Each counts what it reads, which grows with the function and not with its square.
 
@@ -66,7 +78,7 @@ function stepsOfPairs(n SizeCount) returns Count
 	var partners = 0 as Count
 	var seconds = 0 as Count
 	for k in 0 upto f.blockAt(0).endAt 'instrs'
-		if pairs.partnerOf(f, defs: defs, b: 0, at: k).isSome() then partners = table.successor(partners)
+		if pairs.hasPartner(f, defs: defs, b: 0, at: k) then partners = table.successor(partners)
 		if pairs.isPartner(f, defs: defs, b: 0, at: k) then seconds = table.successor(seconds)
 	end 'instrs'
 	if partners != n + n or seconds != n + n then panic("{n} products and {n} sums gave {partners} first halves with a partner and {seconds} partners, not {n + n} of each")
@@ -87,11 +99,15 @@ end 'requirePartner'
 
 // expectPartner holds instruction at of block 0 of f to the partner expected.
 function expectPartner(mutates pairs BlockPairs, f ir.IrFunction, at Count, expected PartnerAt)
-	let found = pairs.partnerOf(f, defs: definitionsOf(f), b: 0, at: at)
-	match found 'found'
-		some(k) then requirePartner(expected.holds(k), at: at, found: "instruction {k}")
-		none then requirePartner(not expected.isSome(), at: at, found: "nothing")
-	end 'found'
+	if let k = try pairs.partnerOf(f, defs: definitionsOf(f), b: 0, at: at) 'found'
+		let matches = match expected 'expected'
+			paired(index) gives index == k
+			unpaired gives false
+		end 'expected'
+		requirePartner(matches, at: at, found: "instruction {k}")
+	end 'found' else 'none'
+		requirePartner(not expected.hasPair(), at: at, found: "nothing")
+	end 'none'
 end 'expectPartner'
 
 test 'a half pairs with the first other half of its words after it, which first halves may share'
@@ -115,12 +131,12 @@ test 'a half pairs with the first other half of its words after it, which first 
 	var pairs = BlockPairs.new()
 	// The three constants come first. A product of the same registers in either order shares the high half; one of another
 	// register of the same value and a checked one have none.
-	expectPartner(pairs, f: f, at: 3, expected: PartnerAt.some(7))
-	expectPartner(pairs, f: f, at: 4, expected: PartnerAt.some(7))
-	expectPartner(pairs, f: f, at: 5, expected: PartnerAt.none)
-	expectPartner(pairs, f: f, at: 6, expected: PartnerAt.none)
+	expectPartner(pairs, f: f, at: 3, expected: PartnerAt.paired(7))
+	expectPartner(pairs, f: f, at: 4, expected: PartnerAt.paired(7))
+	expectPartner(pairs, f: f, at: 5, expected: PartnerAt.unpaired)
+	expectPartner(pairs, f: f, at: 6, expected: PartnerAt.unpaired)
 	// A sum takes the carry out of its words in their places, a constant of the same value among them, and no borrow out.
-	expectPartner(pairs, f: f, at: 9, expected: PartnerAt.some(12))
+	expectPartner(pairs, f: f, at: 9, expected: PartnerAt.paired(12))
 	for k in 0 upto f.blockAt(0).endAt 'seconds'
 		let partner = pairs.isPartner(f, defs: definitionsOf(f), b: 0, at: k)
 		if partner != (k == 7 or k == 12) then panic("instruction {k} is a partner: {partner}")

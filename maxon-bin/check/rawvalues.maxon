@@ -103,12 +103,10 @@ function foldRawValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	for i in 0 upto cases.count() 'each'
 		var held = ast.FoldedValue.ofInteger(next.clone())
 		if cases.get(i).raw != 0 as ast.NodeID 'written'
-			let found = foldRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.get(i).node, raw: cases.get(i).raw, t: try types.get(i) otherwise panic("checkTypeRawValues: a case has no type"), kind: kind, errs: errs)
-			if not found.isSome() 'unknown'
+			held = try foldRawValue(c, p: p, ms: ms, tid: tid, index: i, node: cases.get(i).node, raw: cases.get(i).raw, t: try types.get(i) otherwise panic("checkTypeRawValues: a case has no type"), kind: kind, errs: errs) otherwise 'unknown'
 				ast.refuseRaw(ms, t: tid)
 				return
 			end 'unknown'
-			held = found.unwrap()
 			let written = cases.get(i).raw
 			let number = kind == ast.RawKind.integer or kind == ast.RawKind.float
 			runs = written if number and ast.constantRuns(p, ms: ms, t: ms.tree(), typing: c.typing, e: written) else 0 as ast.NodeID
@@ -125,54 +123,59 @@ function foldRawValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	ast.setRawFold(ms, t: tid, fold: ast.RawFold.make(kind, cases: folded))
 end 'foldRawValues'
 
-// foldRawValue is the value that the case at index of tid writes as the raw value raw, of the literal kind that its type t has, or
-// none after it reported that it is not known before the program runs.
-function foldRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, index Count, node ast.NodeID, raw ast.NodeID, t ast.TypeID, kind ast.RawKind, mutates errs diag.ErrorList) returns Option with ast.FoldedValue
+// foldRawValue is the value that the case at index of tid writes as the raw value raw, of the literal kind that its type t has.
+// It throws, after reporting, where that is not known before the program runs.
+function foldRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, index Count, node ast.NodeID, raw ast.NodeID, t ast.TypeID, kind ast.RawKind, mutates errs diag.ErrorList) returns ast.FoldedValue throws Reported
 	let mark = errs.count()
-	var found as Option with ast.FoldedValue
-	match kind 'k'
-		integer then found = foldedInteger(c, p: p, ms: ms, raw: raw, errs: errs)
-		float or
-		string or
-		character then found = foldedLiteralOf(c, p: p, ms: ms, e: raw, t: t)
-		value then panic("the raw values of a type of values are not folded")
-	end 'k'
-	if found.isSome() or failedSince(errs, mark: mark) then return found
-	let name = "{ast.typeEntry(ms.types, reads: p.types, t: tid).name}.{ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(index).name}"
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errNonConstantInitializer, msg: "the raw value of '{name}' must be a value known before the program runs: write a literal, or a constant whose value is one", errs: errs)
-	return Option.none
+	let found = try foldedOfKind(c, p: p, ms: ms, raw: raw, t: t, kind: kind, errs: errs) otherwise 'unknown'
+		if not failedSince(errs, mark: mark) 'unreported'
+			let name = "{ast.typeEntry(ms.types, reads: p.types, t: tid).name}.{ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(index).name}"
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errNonConstantInitializer, msg: "the raw value of '{name}' must be a value known before the program runs: write a literal, or a constant whose value is one", errs: errs)
+		end 'unreported'
+		throw Reported.refused
+	end 'unknown'
+	return found
 end 'foldRawValue'
 
-// foldedInteger is the integer that the expression raw is, which the range analysis gives as it gives a constant's value; none
-// where it is more than one, or where the analysis reported an error.
-function foldedInteger(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, raw ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.FoldedValue
+// foldedOfKind is the value of the literal kind that the expression raw, of type t, is before the program runs.
+function foldedOfKind(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, raw ast.NodeID, t ast.TypeID, kind ast.RawKind, mutates errs diag.ErrorList) returns ast.FoldedValue throws ast.Miss
+	return match kind 'k'
+		integer gives try foldedInteger(c, p: p, ms: ms, raw: raw, errs: errs)
+		float or
+		string or
+		character gives try foldedLiteralOf(c, p: p, ms: ms, e: raw, t: t)
+		value panic("the raw values of a type of values are not folded")
+	end 'k'
+end 'foldedOfKind'
+
+// foldedInteger is the integer that the expression raw is, which the range analysis gives as it gives a constant's value. It
+// misses where raw is more than one integer, or where the analysis reported an error.
+function foldedInteger(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, raw ast.NodeID, mutates errs diag.ErrorList) returns ast.FoldedValue throws ast.Miss
 	let mark = errs.count()
 	let span = rangeConstant(c, p: p, ms: ms, value: raw, errs: errs)
-	if failedSince(errs, mark: mark) or not isOneValue(span) then return Option.none
-	return Option.some(ast.FoldedValue.ofInteger(span.lo.clone()))
+	if failedSince(errs, mark: mark) or not isOneValue(span) then throw ast.Miss.notFound
+	return ast.FoldedValue.ofInteger(span.lo.clone())
 end 'foldedInteger'
 
 // foldedLiteralOf is the float, String or Character that the expression e, of type t, is before the program runs: a literal, a float
-// whose type holds its value, or the constant or the part of one that e reads where that is one, and none for any other
+// whose type holds its value, or the constant or the part of one that e reads where that is one. It misses for any other
 // expression.
-function foldedLiteralOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns Option with ast.FoldedValue
-	if isConstFloat(p, ms: ms, t: t) then return Option.some(ast.FoldedValue.ofFloat(ast.floatLowBits(ms.types, reads: p.types, t: t)))
+function foldedLiteralOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.FoldedValue throws ast.Miss
+	if isConstFloat(p, ms: ms, t: t) then return ast.FoldedValue.ofFloat(ast.floatLowBits(ms.types, reads: p.types, t: t))
 	let n = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(n)
-	if k == ast.NodeKind.floatLit then return Option.some(ast.FoldedValue.ofFloat(ast.floatLitBits(ms.tree(), id: n)))
-	if k == ast.NodeKind.strLit or k == ast.NodeKind.charLit then return foldedText(ms.tree(), e: n)
-	match consumes ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n) 'constant'
-		some(held) then return Option.some(held.folded.clone()) if held.hasFolded else Option.none
-		none then return Option.none
-	end 'constant'
+	if k == ast.NodeKind.floatLit then return ast.FoldedValue.ofFloat(ast.floatLitBits(ms.tree(), id: n))
+	if k == ast.NodeKind.strLit or k == ast.NodeKind.charLit then return try foldedText(ms.tree(), e: n)
+	let held = try ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n) otherwise throw ast.Miss.notFound
+	if held.hasFolded then return held.folded.clone()
+	throw ast.Miss.notFound
 end 'foldedLiteralOf'
 
-// foldedText is the String or Character that the literal e writes, or none where it interpolates.
-function foldedText(tree ast.Tree, e ast.NodeID) returns Option with ast.FoldedValue
-	let text = ast.rawLiteralText(tree, id: e)
-	if not text.isSome() then return Option.none
-	if tree.kindOf(e) == ast.NodeKind.charLit then return Option.some(ast.FoldedValue.ofCharacter(text.unwrap()))
-	return Option.some(ast.FoldedValue.ofString(text.unwrap()))
+// foldedText is the String or Character that the literal e writes. It misses where e interpolates.
+function foldedText(tree ast.Tree, e ast.NodeID) returns ast.FoldedValue throws ast.Miss
+	let text = try ast.rawLiteralText(tree, id: e) otherwise throw ast.Miss.notFound
+	if tree.kindOf(e) == ast.NodeKind.charLit then return ast.FoldedValue.ofCharacter(text)
+	return ast.FoldedValue.ofString(text)
 end 'foldedText'
 
 // foldConstant gives the constant value, whose value is the expression e of the type t, the float, String or Character that e is
@@ -186,9 +189,7 @@ function foldConstant(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID
 		integer or
 		value then return
 	end 'k'
-	let found = foldedLiteralOf(c, p: p, ms: ms, e: e, t: t)
-	if not found.isSome() then return
-	value.folded = found.unwrap()
+	value.folded = try foldedLiteralOf(c, p: p, ms: ms, e: e, t: t) otherwise return
 	value.hasFolded = true
 end 'foldConstant'
 
@@ -233,10 +234,10 @@ function refuseBackingField(mutates c Checker, p ast.Project, ms ast.ModuleState
 end 'refuseBackingField'
 
 // nominalOrigin is the origin of t, where t is an enum or a union.
-function nominalOrigin(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
+function nominalOrigin(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws ast.Miss
 	let k = kindOfType(p, ms: ms, t: t)
-	if k != ast.TypeKind.enumTy and k != ast.TypeKind.unionTy then return Option.none
-	return Option.some(ast.originOf(ms.types, reads: p.types, t: t))
+	if k != ast.TypeKind.enumTy and k != ast.TypeKind.unionTy then throw ast.Miss.notFound
+	return ast.originOf(ms.types, reads: p.types, t: t)
 end 'nominalOrigin'
 
 // readsRawValue is whether `.rawValue` of a value of the enum or union t has a type: its raw values were neither refused nor
@@ -247,9 +248,7 @@ end 'readsRawValue'
 
 // rawValuesUntyped is whether t is an enum or a union whose raw values are values that have no type, since typing them failed.
 function rawValuesUntyped(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	let nominal = nominalOrigin(p, ms: ms, t: t)
-	if not nominal.isSome() then return false
-	let orig = nominal.unwrap()
+	let orig = try nominalOrigin(p, ms: ms, t: t) otherwise return false
 	return ast.rawKindOf(p, ms: ms, t: orig) == ast.RawKind.value and ast.rawTypeOf(p, ms: ms, t: orig) == ast.noType
 end 'rawValuesUntyped'
 
@@ -270,16 +269,16 @@ end 'refuseRawsRead'
 
 // readRawType is the type of the raw value of the enum or union t that e reads: the type of the values its cases write, a
 // String or a Character for strings and characters, a FullRangeFloat for floats, and for integers a Count, or a FullRangeInt
-// where a case has a negative one. It is none where those raw values were refused, which makes the read a consequence of
-// that error: every read of a raw value as such is typed here, so none takes a refused one as a number.
-function readRawType(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
-	if refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then return Option.none
+// where a case has a negative one. It throws, after reporting, where those raw values were refused, which makes the read a
+// consequence of that error: every read of a raw value as such is typed here, so none takes a refused one as a number.
+function readRawType(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID throws Reported
+	if refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then throw Reported.refused
 	let raw = rawValueType(p, ms: ms, t: t)
 	if raw == ast.noType 'untyped'
 		_ = failRawUntyped(c, p: p, ms: ms, e: e, t: ast.originOf(ms.types, reads: p.types, t: t), errs: errs)
-		return Option.none
+		throw Reported.refused
 	end 'untyped'
-	return Option.some(raw)
+	return raw
 end 'readRawType'
 
 // rawValueType is the type of the raw value of a case of the enum or union t (readRawType), or noType where it has none.
@@ -297,10 +296,8 @@ end 'rawValueType'
 // integerRawType is the type of the integers that the cases of t, an origin, have for raw values: a FullRangeInt where one
 // is negative, and a Count otherwise.
 function integerRawType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	return match consumes ast.rawIntegerSpan(p, ms: ms, t: t) 'integers'
-		some(span) gives p.builtins.fullRangeIntTy if span.lo.isNeg() else p.builtins.countTy
-		none gives p.builtins.countTy
-	end 'integers'
+	let span = try ast.rawIntegerSpan(p, ms: ms, t: t) otherwise return p.builtins.countTy
+	return p.builtins.fullRangeIntTy if span.lo.isNeg() else p.builtins.countTy
 end 'integerRawType'
 
 // failRawUntyped refuses the read at e of the raw values of t, which have no type: a consequence of the error that refused
@@ -313,25 +310,20 @@ function failRawUntyped(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 end 'failRawUntyped'
 
 // rawRecordOf is the record that the raw values of the enum or union t are, whose fields a value of t and the name of its
-// case read straight off the case, or none where t is neither or its raw values are no record.
-export function rawRecordOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
-	let nominal = nominalOrigin(p, ms: ms, t: t)
-	if not nominal.isSome() then return Option.none
-	let orig = nominal.unwrap()
-	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value then return Option.none
+// case read straight off the case. It misses where t is neither or its raw values are no record.
+export function rawRecordOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws ast.Miss
+	let orig = try nominalOrigin(p, ms: ms, t: t)
+	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value then throw ast.Miss.notFound
 	let record = ast.rawTypeOf(p, ms: ms, t: orig)
-	if not typeHasKind(p, ms: ms, t: record, kind: ast.TypeKind.record) then return Option.none
-	return Option.some(record)
+	if not typeHasKind(p, ms: ms, t: record, kind: ast.TypeKind.record) then throw ast.Miss.notFound
+	return record
 end 'rawRecordOf'
 
 // rawBackingField is the field named member in the record that the raw values of an enum or a union are, as nameField names
-// it: `.name`, `.ordinal` and `.rawValue` are the value's own and are never read from it.
+// it. The caller has answered the value's own `.name`, `.ordinal` and `.rawValue` (ast.casePropertyNamed).
 function rawBackingField(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns NamedField
-	// A value's own are answered before anything of the raw values is read.
-	if ast.casePropertyNamed(kindOfType(p, ms: ms, t: t), name: member).isSome() then return NamedField.absent
-	let record = rawRecordOf(p, ms: ms, t: t)
-	if not record.isSome() then return NamedField.absent
-	return nameField(c, p: p, ms: ms, e: e, record: record.unwrap(), name: member, errs: errs)
+	let record = try rawRecordOf(p, ms: ms, t: t) otherwise return NamedField.absent
+	return nameField(c, p: p, ms: ms, e: e, record: record, name: member, errs: errs)
 end 'rawBackingField'
 
 // madeWithRawValue is whether the field at index of the record that a case has as its raw value holds a value that is made
@@ -365,7 +357,7 @@ function checkRawFieldMember(mutates c Checker, p ast.Project, mutates ms ast.Mo
 end 'checkRawFieldMember'
 
 // CaseRead is a case of a union that has a payload, which a member is read from by its type's name.
-export type CaseRead
+type CaseRead
 	var owner as ast.TypeID
 	var caseIndex as Count
 
@@ -374,26 +366,35 @@ export type CaseRead
 	end 'make'
 end 'CaseRead'
 
-// payloadCaseNamed is the case that obj names as `Type.case` (payloadCaseOf), and none for any other expression.
-function payloadCaseNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID) returns Option with CaseRead
-	if ms.tree().kindOf(obj) != ast.NodeKind.memberExpr then return Option.none
+// payloadCaseNamed is the case that obj names as `Type.case` (payloadCaseOf). It misses for any other expression.
+function payloadCaseNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID) returns CaseRead throws ast.Miss
+	if ms.tree().kindOf(obj) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
 	var named as ast.TypeID
 	_ = headNamedQuietly(c, p: p, ms: ms, obj: ast.memberExprObj(ms.tree(), id: obj), named: named)
-	return payloadCaseOf(p, ms: ms, t: named, name: ast.memberExprName(ms.tree(), id: obj))
+	return try payloadCaseOf(p, ms: ms, t: named, name: ast.memberExprName(ms.tree(), id: obj))
 end 'payloadCaseNamed'
 
 // payloadCaseOf is the case called name of the type t, when t is a union that is not generic and the case has a payload,
-// and none otherwise. Making such a case needs its payload, so a member of it that its tag answers (`Op.mul.latency`) is
+// and misses otherwise. Making such a case needs its payload, so a member of it that its tag answers (`Op.mul.latency`) is
 // read without making one.
-export function payloadCaseOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns Option with CaseRead
-	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.unionTy) or ast.typeEntry(ms.types, reads: p.types, t: t).typeParams.count() > 0 'notUnion'
-		return Option.none
-	end 'notUnion'
-	match consumes ast.typeEntry(ms.types, reads: p.types, t: t).findCase(name) 'found'
-		some(i) then return Option.some(CaseRead.make(t, caseIndex: i)) if ast.typeEntry(ms.types, reads: p.types, t: t).caseAt(i).payload.count() > 0 else Option.none
-		none then return Option.none
-	end 'found'
+function payloadCaseOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns CaseRead throws ast.Miss
+	if not isPlainUnion(p, ms: ms, t: t) then throw ast.Miss.notFound
+	let i = try ast.typeEntry(ms.types, reads: p.types, t: t).findCase(name) otherwise throw ast.Miss.notFound
+	if ast.typeEntry(ms.types, reads: p.types, t: t).caseAt(i).payload.count() == 0 then throw ast.Miss.notFound
+	return CaseRead.make(t, caseIndex: i)
 end 'payloadCaseOf'
+
+// hasPayloadCase is whether the type t is a union that is not generic and its case called name has a payload.
+export function hasPayloadCase(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	if not isPlainUnion(p, ms: ms, t: t) then return false
+	let i = try ast.typeEntry(ms.types, reads: p.types, t: t).findCase(name) otherwise return false
+	return ast.typeEntry(ms.types, reads: p.types, t: t).caseAt(i).payload.count() > 0
+end 'hasPayloadCase'
+
+// isPlainUnion is whether t is a union that is not generic.
+function isPlainUnion(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.unionTy) and ast.typeEntry(ms.types, reads: p.types, t: t).typeParams.count() == 0
+end 'isPlainUnion'
 
 // checkCaseRead types a member that the tag of a case with a payload answers: its name, its ordinal, its raw value, or a
 // field of its raw value. Any other member of it is not a value that can be made without the payload.
@@ -402,10 +403,9 @@ function checkCaseRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var kind = ast.MemberKind.memberCaseRawField
 	var result = ast.noType
 	var fieldIndex = 0 as Count
-	let property = ast.casePropertyNamed(ast.TypeKind.unionTy, name: member)
-	if property.isSome() 'tag'
-		kind = caseReadKind(property.clone().unwrap())
-		result = casePropertyType(c, p: p, ms: ms, e: e, t: read.owner, property: property.clone().unwrap(), errs: errs)
+	if let property = try ast.casePropertyNamed(ast.TypeKind.unionTy, name: member) 'tag'
+		kind = caseReadKind(property.clone())
+		result = casePropertyType(c, p: p, ms: ms, e: e, t: read.owner, property: property.clone(), errs: errs)
 		if result == ast.noType then return ast.noType
 	end 'tag' else 'field'
 		if rawValuesUntyped(p, ms: ms, t: read.owner) 'untyped'
@@ -442,10 +442,7 @@ function casePropertyType(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 		casePlace then return p.builtins.countTy
 		caseRaw then break
 	end 'read'
-	match consumes readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) 'read'
-		some(raw) then return raw
-		none then return ast.noType
-	end 'read'
+	return try readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) otherwise ast.noType
 end 'casePropertyType'
 
 function caseNeedsPayload(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, read CaseRead, mutates errs diag.ErrorList) returns ast.TypeID

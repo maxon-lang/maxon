@@ -35,18 +35,62 @@ end 'ThreadEntry'
 
 typealias ThreadEntries = Array with ThreadEntry
 
+// ProgramPort is the handle of the program's creation, unheld before the creation is reported and once the program is let go.
+union ProgramPort
+	unheld
+	held(handle DebugHandle)
+
+	function isHeld() returns bool
+		return match self 'port'
+			unheld gives false
+			held gives true
+		end 'port'
+	end 'isHeld'
+
+	function handle() returns DebugHandle throws Miss
+		return match self 'port'
+			unheld throws Miss.notFound
+			held(handle) gives handle.clone()
+		end 'port'
+	end 'handle'
+end 'ProgramPort'
+
+// FigureOffset is where a context keeps a figure, unnamed where the sidecar names no such figure.
+union FigureOffset
+	unnamed
+	at(offset Count)
+end 'FigureOffset'
+
+// BreakInAsk is a break-in whose trap has yet to arrive: the program's threads when it was asked for.
+union BreakInAsk
+	unasked
+	asked(known project.CountList)
+end 'BreakInAsk'
+
+// BreakerThread is the thread the system started for a break-in, until it ends.
+union BreakerThread
+	unstarted
+	running(id Count)
+
+	function isThread(id Count) returns bool
+		return match self 'breaker'
+			unstarted gives false
+			running(of) gives of == id
+		end 'breaker'
+	end 'isThread'
+end 'BreakerThread'
+
 type WindowsHost implements DebugHost
 	var processId as Count
 	// port holds every thread the host suspends, and its drop lets each go.
 	var port as DebugPort
-	// process is the handle of the program's creation, none before the creation is reported and once the program is let go.
-	var process as Option with DebugHandle
+	var process as ProgramPort
 	var loadedAt as Count
 	// threads are in the order the host was told of them.
 	var threads as ThreadEntries
-	var route as Option with ContextRoute
-	var suspenderOffset as Option with Count
-	var savedFlagsOffset as Option with Count
+	var route as ContextRoute
+	var suspenderOffset as FigureOffset
+	var savedFlagsOffset as FigureOffset
 	var pendingUnhandled as bool
 	var pending as bool
 	var sawLoader as bool
@@ -55,14 +99,13 @@ type WindowsHost implements DebugHost
 	var child as ProgramChild
 	// imageBytes is how many bytes the program's image takes from loadedAt.
 	var imageBytes as Count
-	// breakInFrom are the program's threads when a break-in was asked for, until the trap of the thread the system started for
-	// it arrives; breaker is that thread, which threadList leaves out until it ends.
-	var breakInFrom as Option with project.CountList
-	var breaker as Option with Count
+	// breaker is the thread of the break-in that breakInFrom asked for, which threadList leaves out until it ends.
+	var breakInFrom as BreakInAsk
+	var breaker as BreakerThread
 
 	// launch starts the launch's executable as the debugger's traced child, in its environment and working directory, with the
 	// debug stream on where a ring is given, and takes the events up to its creation.
-	static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, reader mxdbg.MxdbgReader) returns WindowsLaunch
+	static function launch(program ProgramLaunch, output ProgramOutput, consumes ring SessionRing, reader mxdbg.MxdbgReader) returns WindowsLaunch
 		var child as ProgramChild
 		match consumes ProgramChild.startProgram(program, output: output, ring: ring, traced: true) 'start'
 			started(c) then child = c
@@ -73,10 +116,17 @@ type WindowsHost implements DebugHost
 			return WindowsLaunch.refused(child.refusedLaunch("the debug port has no pages of its own"))
 		end 'unready'
 		let id = child.processId() as Count
-		var host = WindowsHost{processId: id, port: port, process: Option.none, loadedAt: 0, threads: ThreadEntries.create(0), route: ContextRoute.of(reader), suspenderOffset: reader.figureCountNamed(mxdbg.ContextSuspenderOffsetFigureName), savedFlagsOffset: reader.figureCountNamed(mxdbg.ContextSavedFlagsOffsetFigureName), pendingUnhandled: false, pending: false, sawLoader: false, child: child, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
+		let route = try ContextRoute.of(reader) otherwise ContextRoute.unrouted
+		var host = WindowsHost{processId: id, port: port, process: ProgramPort.unheld, loadedAt: 0, threads: ThreadEntries.create(0), route: route, suspenderOffset: FigureOffset.unnamed, savedFlagsOffset: FigureOffset.unnamed, pendingUnhandled: false, pending: false, sawLoader: false, child: child, imageBytes: 0, breakInFrom: BreakInAsk.unasked, breaker: BreakerThread.unstarted}
+		if let suspenderAt = try reader.figureCountNamed(mxdbg.ContextSuspenderOffsetFigureName) 'suspender'
+			host.suspenderOffset = FigureOffset.at(suspenderAt)
+		end 'suspender'
+		if let savedFlagsAt = try reader.figureCountNamed(mxdbg.ContextSavedFlagsOffsetFigureName) 'savedFlags'
+			host.savedFlagsOffset = FigureOffset.at(savedFlagsAt)
+		end 'savedFlags'
 		let started = Clock.nowMs()
 		var unasked = ClientLine.unasked()
-		while not host.process.isSome() 'created'
+		while not host.process.isHeld() 'created'
 			var event as DebugPortEvent
 			match consumes host.awaited(unasked, ask: HostWait.within(sessionEventWaitMs), started: started) 'wake'
 				came(e) then event = e
@@ -87,9 +137,8 @@ type WindowsHost implements DebugHost
 			host.release()
 		end 'created'
 		host.child.waits.giveUpBounds()
-		let extent = host.imageExtent()
-		if not extent.isSome() then return abandonedLaunch(host, reason: "the program's image cannot be read")
-		host.imageBytes = extent.unwrap()
+		let extent = try host.imageExtent() otherwise return abandonedLaunch(host, reason: "the program's image cannot be read")
+		host.imageBytes = extent
 		return WindowsLaunch.launched(host)
 	end 'launch'
 
@@ -100,7 +149,7 @@ type WindowsHost implements DebugHost
 	end 'note'
 
 	function created(mutates self, thread Count, processHandle DebugHandle, threadHandle DebugHandle, imageBase Count, threadBase Count)
-		self.process = Option.some(processHandle.clone())
+		self.process = ProgramPort.held(processHandle.clone())
 		loadedAt = imageBase
 		self.remember(thread, handle: threadHandle, block: threadBase)
 	end 'created'
@@ -110,17 +159,15 @@ type WindowsHost implements DebugHost
 	end 'remember'
 
 	// imageExtent is how many bytes the loaded image takes, as its PE headers in the program's memory say.
-	function imageExtent() returns Option with Count
-		let signature = self.readMemory(plus(loadedAt, by: peSignatureOffsetAt), count: dwordBytes)
-		if not signature.isSome() then return Option.none
-		let at = plus(loadedAt, by: plus(word(signature.unwrap(), at: 0, width: dwordBytes), by: plus(target.peOptionalHeaderAt, by: peSizeOfImageAt)))
-		let size = self.readMemory(at, count: dwordBytes)
-		if not size.isSome() then return Option.none
-		return Option.some(word(size.unwrap(), at: 0, width: dwordBytes))
+	function imageExtent() returns Count throws Miss
+		let signature = try self.readMemory(plus(loadedAt, by: peSignatureOffsetAt), count: dwordBytes) otherwise throw Miss.notFound
+		let at = plus(loadedAt, by: plus(word(signature, at: 0, width: dwordBytes), by: plus(target.peOptionalHeaderAt, by: peSizeOfImageAt)))
+		let size = try self.readMemory(at, count: dwordBytes) otherwise throw Miss.notFound
+		return word(size, at: 0, width: dwordBytes)
 	end 'imageExtent'
 
 	function forget(mutates self, id Count)
-		if self.breaker.holds(id) then breaker = Option.none
+		if self.breaker.isThread(id) then breaker = BreakerThread.unstarted
 		var kept = ThreadEntries.create(0)
 		for entry in threads 'threads'
 			if entry.id != id then kept.push(entry.clone())
@@ -136,50 +183,45 @@ type WindowsHost implements DebugHost
 		return child.ended
 	end 'ended'
 
-	function unended() returns Option with String
+	function unended() returns toolchild.EndedTree
 		return child.unended.clone()
 	end 'unended'
 
-	function programEnd() returns Option with ProgramEnd
-		return child.programEnd.clone()
+	function programEnd() returns ProgramEnd throws Miss
+		return try child.treeAtExit.programEnd()
 	end 'programEnd'
 
 	function takeOutput(mutates self) returns StringArray
 		return child.takeOutput()
 	end 'takeOutput'
 
-	function outputFailure() returns Option with String
-		return child.outputFailure()
-	end 'outputFailure'
+	function requireOutput() throws DebugFault
+		try child.requireOutput()
+	end 'requireOutput'
 
 	function threadList() returns project.CountList
 		var ids = project.CountList.create(0)
 		for entry in threads 'threads'
-			if not self.breaker.holds(entry.id) then ids.push(entry.id)
+			if not self.breaker.isThread(entry.id) then ids.push(entry.id)
 		end 'threads'
 		return ids
 	end 'threadList'
 
 	// entryOf is the entry of a thread the host was told of, none for one it was not.
-	function entryOf(id Count) returns Option with ThreadEntry
+	function entryOf(id Count) returns ThreadEntry throws Miss
 		for entry in threads 'threads'
-			if entry.id == id then return Option.some(entry.clone())
+			if entry.id == id then return entry.clone()
 		end 'threads'
-		return Option.none
+		throw Miss.notFound
 	end 'entryOf'
 
-	function handleOf(id Count) returns Option with DebugHandle
-		return match consumes self.entryOf(id) 'entry'
-			some(entry) gives Option.some(entry.handle)
-			none gives Option.none
-		end 'entry'
+	function handleOf(id Count) returns DebugHandle throws Miss
+		let entry = try self.entryOf(id)
+		return entry.handle
 	end 'handleOf'
 
-	function threadBase(id Count) returns Option with Count
-		return match consumes self.entryOf(id) 'entry'
-			some(entry) gives Option.some(entry.block)
-			none gives Option.none
-		end 'entry'
+	function threadBase(id Count) returns Count throws Miss
+		return try self.entryOf(id).block
 	end 'threadBase'
 
 	// inSystemCall is false: a Windows program calls the system through its DLLs, whose code is outside the image.
@@ -226,8 +268,9 @@ type WindowsHost implements DebugHost
 				// Before the look: a client's message may ask for a detach, which no event may wait at, and the program is to run meanwhile.
 				self.release()
 				let came = child.waits.looked(line)
-				let settled = child.settled(came, line: line, ask: ask)
-				if settled.isSome() then return settled.unwrap()
+				if let settled = try child.settled(came, line: line, ask: ask) 'settled'
+					return settled
+				end 'settled'
 			end 'others'
 		end 'pump'
 		panic("debugger: the event pump ended")
@@ -277,8 +320,8 @@ type WindowsHost implements DebugHost
 	function exited(mutates self, exitCode DebuggeeExitCode) returns HostEvent
 		self.release()
 		self.letProgramGo()
-		breakInFrom = Option.none
-		breaker = Option.none
+		breakInFrom = BreakInAsk.unasked
+		breaker = BreakerThread.unstarted
 		if child.endsTreeAtExit 'judged'
 			match child.exitTaken() 'taken'
 				lost(reason) then return HostEvent.lost(reason.clone())
@@ -297,8 +340,8 @@ type WindowsHost implements DebugHost
 				return HostEvent.loader(thread, address: address)
 			end 'loader'
 			if self.isBreakInTrap(thread, address: address) 'brokeIn'
-				breakInFrom = Option.none
-				breaker = Option.some(thread)
+				breakInFrom = BreakInAsk.unasked
+				breaker = BreakerThread.running(thread)
 				return HostEvent.paused
 			end 'brokeIn'
 			return HostEvent.breakpoint(thread, address: address)
@@ -311,69 +354,59 @@ type WindowsHost implements DebugHost
 	// have when the break-in was asked for, trapping outside the program's image.
 	function isBreakInTrap(thread Count, address Count) returns bool
 		return match breakInFrom 'pending'
-			some(known) gives not known.contains(thread) and minus(address, by: loadedAt) >= imageBytes
-			none gives false
+			asked(known) gives not known.contains(thread) and minus(address, by: loadedAt) >= imageBytes
+			unasked gives false
 		end 'pending'
 	end 'isBreakInTrap'
 
-	function readSystem(address Count, count Count) returns Option with ByteArray
-		if not process.isSome() then return Option.none
-		let length = try count as DebuggeeByteCount otherwise return Option.none
-		let bytes = try port.readMemory(process.clone().unwrap(), address: address as DebuggeeAddress, count: length) otherwise return Option.none
-		return Option.some(bytes)
+	function readSystem(address Count, count Count) returns ByteArray throws Miss
+		let program = try process.handle()
+		let length = try count as DebuggeeByteCount otherwise throw Miss.notFound
+		return try port.readMemory(program, address: address as DebuggeeAddress, count: length) otherwise throw Miss.notFound
 	end 'readSystem'
 
 	function writeMemory(mutates self, address Count, bytes ByteArray) returns bool
-		if not process.isSome() then return false
-		try port.writeCode(process.clone().unwrap(), address: address as DebuggeeAddress, content: bytes) otherwise return false
+		let program = try process.handle() otherwise return false
+		try port.writeCode(program, address: address as DebuggeeAddress, content: bytes) otherwise return false
 		return true
 	end 'writeMemory'
 
 	// registers are the registers of a thread, or none.
-	function registers(thread Count) returns Option with RegisterFile
-		return match consumes self.contextOf(thread) 'read'
-			some(context) gives Option.some(registersOfContext(context))
-			none gives Option.none
-		end 'read'
+	function registers(thread Count) returns RegisterFile throws Miss
+		let context = try self.contextOf(thread)
+		return registersOfContext(context)
 	end 'registers'
 
 	// contextOf is the CONTEXT of a thread, or none.
-	function contextOf(thread Count) returns Option with RegisterBlock
-		let handle = self.handleOf(thread)
-		if not handle.isSome() then return Option.none
-		let context = try port.readContext(handle.unwrap()) otherwise return Option.none
-		return Option.some(context)
+	function contextOf(thread Count) returns RegisterBlock throws Miss
+		let handle = try self.handleOf(thread)
+		let context = try port.readContext(handle) otherwise throw Miss.notFound
+		return context
 	end 'contextOf'
 
 	function setContext(thread Count, context RegisterBlock) returns bool
-		let handle = self.handleOf(thread)
-		if not handle.isSome() then return false
-		try port.writeContext(handle.unwrap(), context: context) otherwise return false
+		let handle = try self.handleOf(thread) otherwise return false
+		try port.writeContext(handle, context: context) otherwise return false
 		return true
 	end 'setContext'
 
 	// setProgramCounter puts a thread's instruction pointer at an address, as a breakpoint's stop is put back on its byte.
 	function setProgramCounter(thread Count, address Count) returns bool
-		let read = self.contextOf(thread)
-		if not read.isSome() then return false
-		let moved = try read.unwrap().withProgramCounter(registerWordOf(address)) otherwise panic("{contextRefusal}")
+		let read = try self.contextOf(thread) otherwise return false
+		let moved = try read.withProgramCounter(registerWordOf(address)) otherwise panic("{contextRefusal}")
 		return self.setContext(thread, context: moved)
 	end 'setProgramCounter'
 
 	// setTrapFlag arms or clears the x86 trap flag of a thread, which makes its next instruction stop it.
 	function setTrapFlag(mutates self, thread Count, armed bool) returns bool
-		let read = self.contextOf(thread)
-		if not read.isSome() then return false
-		let context = read.unwrap()
+		let context = try self.contextOf(thread) otherwise return false
 		let raised = (try context.flags() otherwise panic("{contextRefusal}")) or trapFlag
 		let flags = raised if armed else raised xor trapFlag
 		let changed = try context.withFlags(flags) otherwise panic("{contextRefusal}")
 		// A preemption that has already read the registers may write its copy of EFlags back over this change.
-		let address = self.contextWord(thread, offset: savedFlagsOffset)
+		let address = self.contextWord(thread, figure: savedFlagsOffset)
 		if address != 0 'saved'
-			let readFlags = self.readMemory(address, count: dwordBytes)
-			if not readFlags.isSome() then return false
-			var bytes = readFlags.unwrap()
+			var bytes = try self.readMemory(address, count: dwordBytes) otherwise return false
 			let raisedFlags = word(bytes, at: 0, width: dwordBytes) or (trapFlag as Count)
 			putDword(bytes, at: 0, value: raisedFlags if armed else raisedFlags xor (trapFlag as Count))
 			if not self.writeMemory(address, bytes: bytes) then return false
@@ -381,32 +414,42 @@ type WindowsHost implements DebugHost
 		return self.setContext(thread, context: changed)
 	end 'setTrapFlag'
 
-	function contextWord(thread Count, offset Option with Count) returns Count
-		if not offset.isSome() or not route.isSome() then return 0
-		let context = route.clone().unwrap().contextAt(self, base: self.threadBase(thread), imageBase: loadedAt)
-		if context == 0 then return 0
-		return self.knownWord(plus(context, by: offset.clone().unwrap()))
+	function contextWord(thread Count, figure FigureOffset) returns Count
+		return match figure 'figure'
+			unnamed gives 0
+			at(offset) gives self.wordInContext(thread, offset: offset)
+		end 'figure'
 	end 'contextWord'
+
+	function wordInContext(thread Count, offset Count) returns Count
+		let context = route.contextAt(self, base: try ThreadBase.known(self.threadBase(thread)) otherwise ThreadBase.baseless, imageBase: loadedAt)
+		if context == 0 then return 0
+		return self.knownWord(plus(context, by: offset))
+	end 'wordInContext'
 
 	// The debug event can catch the runtime between SuspendThread and ResumeThread. Holding the suspender then would
 	// keep the stepping thread from executing the instruction whose trap releases the holds.
-	function suspenderOf(spared Option with Count) returns Option with Count
-		if not spared.isSome() then return Option.none
-		let owner = self.contextWord(spared.clone().unwrap(), offset: suspenderOffset)
-		if owner == 0 then return Option.none
-		let r = route.clone().unwrap()
+	function suspenderOf(spared Count) returns Count throws Miss
+		let owner = self.contextWord(spared, figure: suspenderOffset)
+		if owner == 0 then throw Miss.notFound
 		for entry in threads 'threads'
-			if r.contextAt(self, base: Option.some(entry.block), imageBase: loadedAt) == owner 'found'
-				return Option.some(entry.id)
+			if route.contextAt(self, base: ThreadBase.known(entry.block), imageBase: loadedAt) == owner 'found'
+				return entry.id
 			end 'found'
 		end 'threads'
-		return Option.none
+		throw Miss.notFound
 	end 'suspenderOf'
 
-	function holdThreads(mutates self, spared Option with Count)
-		let suspender = self.suspenderOf(spared)
+	function holdThreads(mutates self, hold ThreadHold)
+		var spared = project.CountList.create(0)
+		if let stepping = try hold.spared() 'stepping'
+			spared.push(stepping)
+			if let suspender = try self.suspenderOf(stepping) 'suspending'
+				spared.push(suspender)
+			end 'suspending'
+		end 'stepping'
 		for entry in threads 'threads'
-			if not spared.holds(entry.id) and not suspender.holds(entry.id) then _ = port.suspend(entry.handle)
+			if not spared.contains(entry.id) then _ = port.suspend(entry.handle)
 		end 'threads'
 	end 'holdThreads'
 
@@ -417,8 +460,9 @@ type WindowsHost implements DebugHost
 	// breakIn has the system start a thread in the program that stops it at a trap of its own, which the host reports as the
 	// pause, and gives whether it did.
 	function breakIn(mutates self) returns bool
-		if not process.isSome() or not port.breakIn(process.clone().unwrap()) then return false
-		breakInFrom = Option.some(self.threadList())
+		let program = try process.handle() otherwise return false
+		if not port.breakIn(program) then return false
+		breakInFrom = BreakInAsk.asked(self.threadList())
 		return true
 	end 'breakIn'
 
@@ -438,18 +482,19 @@ type WindowsHost implements DebugHost
 	// letProgramGo forgets the program's handles, which every use of the program takes: the system closes them with its end, and may
 	// give their numbers anew.
 	function letProgramGo(mutates self)
-		process = Option.none
+		process = ProgramPort.unheld
 		threads.clear()
 	end 'letProgramGo'
 
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
-		return child.awaitOwnEnd(boundMs)
+	function awaitOwnEnd(mutates self, boundMs Count) returns ProgramExit throws Miss
+		return try child.awaitOwnEnd(boundMs)
 	end 'awaitOwnEnd'
 
 	// terminate ends the program, whose end the next wait reports.
 	function terminate(mutates self)
-		if child.ended or not process.isSome() then return
-		_ = port.terminate(process.clone().unwrap(), exitCode: terminatedExitCode)
+		if child.ended then return
+		let program = try process.handle() otherwise return
+		_ = port.terminate(program, exitCode: terminatedExitCode)
 	end 'terminate'
 
 	// looked takes the event that has come, timedOut where none has. The parked wait is given up first, since a look that finds nothing
@@ -484,8 +529,9 @@ type WindowsHost implements DebugHost
 				let event = self.counted(port.waitEvent(0 as DebuggeeWaitMs))
 				if arrived(event) then return PortWake.came(event)
 			end 'signalled'
-			let settled = child.settled(came, line: line, ask: ask)
-			if settled.isSome() then return PortWake.settled(settled.unwrap())
+			if let settled = try child.settled(came, line: line, ask: ask) 'settled'
+				return PortWake.settled(settled)
+			end 'settled'
 		end 'sources'
 		panic("debugger: the wait for a debug event ended")
 	end 'awaited'
@@ -515,13 +561,13 @@ type WindowsHost implements DebugHost
 		return child.waits.counts.clone()
 	end 'waitCounts'
 
-	function traceAnswer(mutates self, count Count) returns Option with DebugReply
-		return child.traceAnswer(count)
+	function traceAnswer(mutates self, count Count) returns DebugReply throws Miss
+		return try child.traceAnswer(count)
 	end 'traceAnswer'
 
 	function abandon(mutates self)
 		child.abandon()
-		if not child.unended.isSome() then self.letProgramGo()
+		if child.unended.isWhole() then self.letProgramGo()
 	end 'abandon'
 end 'WindowsHost'
 
@@ -590,8 +636,6 @@ end 'contextWords'
 // faultClassOf is a fault by its exception code: the system tells a stack overflow by its own code, so the handler's table
 // of codes decides it.
 function faultClassOf(code Count) returns FaultClass
-	return match consumes target.windowsFaultOf(code) 'named'
-		some(fault) gives FaultClass.named(fault)
-		none gives FaultClass.unnamed(code, host: HostKind.debugPort)
-	end 'named'
+	let fault = try target.windowsFaultOf(code) otherwise return FaultClass.unnamed(code, host: HostKind.debugPort)
+	return FaultClass.named(fault)
 end 'faultClassOf'

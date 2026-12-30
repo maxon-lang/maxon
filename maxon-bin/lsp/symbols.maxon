@@ -39,7 +39,19 @@ type SymbolFile
 	end 'make'
 end 'SymbolFile'
 
-typealias SymbolFiles = Array with Option with SymbolFile
+union SymbolSource
+	unread
+	placed(file SymbolFile)
+
+	function isPlaced() returns bool
+		return match self 'placement'
+			placed gives true
+			unread gives false
+		end 'placement'
+	end 'isPlaced'
+end 'SymbolSource'
+
+typealias SymbolFiles = Array with SymbolSource
 
 // SymbolSearch gathers, from checked snapshots, the declarations and members whose names hold a query, whatever its case, and
 // the modules that may hide some. A name that several snapshots declare at one place is found once.
@@ -56,7 +68,7 @@ type SymbolSearch
 	// read searches the modules of the layer of the snapshot's root: the program's, and not the library that it reaches.
 	function read(mutates self, snapshot Snapshot, mutates places project.Places)
 		incomplete.addAll(incompleteModules(snapshot))
-		addLeftOut(snapshot, sought: LeftOutSought.symbols(query.clone()), standing: Option.none, into: incomplete)
+		addLeftOut(snapshot, sought: LeftOutSought.symbols(query.clone()), standing: CursorCode.active, into: incomplete)
 		if not snapshot.loaded() then return
 		let p = share(snapshot.project)
 		for m in 0 upto p.moduleCount() 'modules'
@@ -68,32 +80,26 @@ type SymbolSearch
 	function readModule(mutates self, module ast.Module, mutates places project.Places)
 		var files = SymbolFiles.create(0)
 		for _ in 0 upto module.files.count() 'files'
-			files.push(Option.none)
+			files.push(SymbolSource.unread)
 		end 'files'
 		for declared in declarationsOf(module) 'names'
 			let lowered = declared.name.toLower()
 			var rank = SymbolRank.inside
-			match consumes rankOf(lowered, query: query) 'rank'
-				some(held) then rank = held
-				none then continue 'names'
-			end 'rank'
+			rank = try rankOf(lowered, query: query) otherwise continue 'names'
 			let at = try declared.at as diag.U32 otherwise panic("SymbolSearch: a name past the protocol's offsets")
 			let index = 0 as Count if module.files.isEmpty() else ast.findFileIndex(module.files, offset: at)
 			if index >= files.count() 'unplaced'
 				incomplete.add(module.display(), cause: IncompleteCause.unchecked)
 				continue 'names'
 			end 'unplaced'
-			if not files.get(index).isSome() 'unread'
-				let placed = match consumes PlacedFile.holding(module, at: declared.at) 'file'
-					some(held) gives held
-					none panic("SymbolSearch: the module's file of the name was just found")
-				end 'file'
+			if not files.get(index).isPlaced() 'unread'
+				let placed = try PlacedFile.holding(module, at: declared.at) otherwise panic("SymbolSearch: the module's file of the name was just found")
 				let identity = places.identityOf(project.absolutePath(placed.path))
-				files.set(index, value: Option.some(SymbolFile.make(placed, identity: identity)))
+				files.set(index, value: SymbolSource.placed(SymbolFile.make(placed, identity: identity)))
 			end 'unread'
 			match files.get(index) 'holding'
-				some(file) then self.list(declared, lowered: lowered, rank: rank, file: file)
-				none panic("SymbolSearch: the file was just placed")
+				placed(file) then self.list(declared, lowered: lowered, rank: rank, file: file)
+				unread panic("SymbolSearch: the file was just placed")
 			end 'holding'
 		end 'names'
 	end 'readModule'
@@ -119,11 +125,11 @@ function isSearchedForSymbols(p ast.Project, module ast.Module) returns bool
 	return module.tier.layer() == p.moduleAt(ast.modIndex(p.rootModule)).tier.layer()
 end 'isSearchedForSymbols'
 
-function rankOf(lowered String, query String) returns Option with SymbolRank
-	if lowered == query then return Option.some(SymbolRank.exact)
-	if lowered.startsWith(query) then return Option.some(SymbolRank.prefix)
-	if lowered.contains(query) then return Option.some(SymbolRank.inside)
-	return Option.none
+function rankOf(lowered String, query String) returns SymbolRank throws Miss
+	if lowered == query then return SymbolRank.exact
+	if lowered.startsWith(query) then return SymbolRank.prefix
+	if lowered.contains(query) then return SymbolRank.inside
+	throw Miss.notFound
 end 'rankOf'
 
 function symbolOrder(a FoundSymbol, b FoundSymbol) returns Ordering
@@ -182,7 +188,10 @@ function symbolInformation(symbol FoundSymbol, uri String, mutates doc JsonDoc) 
 	item.putText(doc, key: NameKey, text: symbol.declared.name)
 	item.putNumber(doc, key: KindKey, number: symbol.declared.kind.symbolKind())
 	item.putNode(LocationKey, node: locationNode(uri, span: symbol.span, doc: doc))
-	item.putOptionalText(doc, key: ContainerNameKey, text: symbol.declared.owner)
+	match symbol.declared.owner 'owner'
+		memberOf(owner) then item.putText(doc, key: ContainerNameKey, text: owner)
+		topLevel then break
+	end 'owner'
 	return item.finish(doc)
 end 'symbolInformation'
 
@@ -191,17 +200,17 @@ extension Session
 	// the last is not shown again until a search has another or none.
 	function warnSymbols(mutates self, incomplete IncompleteModules)
 		if incomplete.isEmpty() 'whole'
-			symbolWarning = Option.none
+			symbolWarning = SymbolWarning.quiet
 			return
 		end 'whole'
 		let warning = mayBeIncomplete("Symbols", incomplete: incomplete)
 		let repeated = match symbolWarning 'shown'
-			some(shown) gives shown == warning
-			none gives false
+			shown(last) gives last == warning
+			quiet gives false
 		end 'shown'
 		if repeated then return
 		warnReader(warning)
-		symbolWarning = Option.some(warning.clone())
+		symbolWarning = SymbolWarning.shown(warning.clone())
 	end 'warnSymbols'
 
 	// uriOfChecked is the uri of the file at path, as a check read it: that of the open document of its place, where one is.

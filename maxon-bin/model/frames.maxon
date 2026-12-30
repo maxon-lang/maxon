@@ -209,16 +209,16 @@ type FrameLayout
 		let tagsAt = unmarked if marksAddresses(f) else tagsNone
 		let frameWords = heldSum(unmarked, b: tagWords(f.regs.count())) if tagsAt != tagsNone else unmarked
 		if f.blocks.count() > halfMask or f.instrs.count() > halfMask then panic("model: a function past what a frame's header names")
-		let pushed = leafPushes(walk)
-		let leaf = pushed.isSome()
-		let pushes = match consumes pushed 'leaf'
-			some(registers) gives registers
-			none gives 0 as Count
+		var leaf = false
+		var pushes = 0 as Count
+		if let registers = try leafPushes(walk) 'leaf'
+			leaf = true
+			pushes = registers
 		end 'leaf'
 		let stackBytes = nativeStackBytes(native, symbol: symbol, leaf: leaf, pushes: pushes)
 		let take = match consumes native.take.clone() 'take'
-			some(taken) gives taken
-			none gives backend.AreaTake.make(backend.AreaTakePlace.prologue, objects: backend.AreaObjects.create(0))
+			takes(taken) gives taken
+			ordinary gives backend.AreaTake.make(backend.AreaTakePlace.prologue, objects: backend.AreaObjects.create(0))
 		end 'take'
 		requireInFrame(f, symbol: symbol, objects: take.objects, stackBytes: stackBytes)
 		return FrameLayout{code: code, unit: unit, entry: entry, leaf: leaf, pushes: pushes, stoppedOffset: stoppedOffset, extraAt: extraAt, wordAt: wordAt, places: places, paramsAt: at, tagsAt: tagsAt, words: frameWords, stackBytes: stackBytes, areaBytes: native.areaBytes, take: take, asksForCallees: native.asksForCallees, standsForC: f.standsForC}
@@ -372,7 +372,7 @@ function requireInFrame(f ir.IrFunction, symbol String, objects backend.AreaObje
 end 'requireInFrame'
 
 function requireObjectIn(symbol String, what String, disp backend.Imm32, objects backend.AreaObjects, stackBytes Count)
-	if backend.areaPlaceOf(objects, disp: disp as backend.FrameOffset).isSome() then return
+	if backend.hasAreaPlace(objects, disp: disp as backend.FrameOffset) then return
 	if disp >= 0 or ir.wrapSub(0, b: ir.bitsOfWord(disp as ir.Word)) > stackBytes then panic("model: {what} of {symbol} lies at {disp} from its frame pointer, outside its frame of {stackBytes} bytes, and not in its area")
 end 'requireObjectIn'
 
@@ -387,11 +387,11 @@ type FrameLayouts
 		return FrameLayouts{byCode: table.IntMap.new(), made: FrameLayoutList.create(0)}
 	end 'new'
 
-	// placeOf is the place of the layout of the function at code, none where the run has not entered it.
-	function placeOf(code Count) returns Option with Count
+	// placeOf is the place of the layout of the function at code, and throws where the run has not entered it.
+	function placeOf(code Count) returns Count throws Miss
 		var slot as Count
-		if not byCode.find(code, slot: slot) then return Option.none
-		return Option.some(byCode.valueAt(slot))
+		if not byCode.find(code, slot: slot) then throw Miss.notFound
+		return byCode.valueAt(slot)
 	end 'placeOf'
 
 	function add(mutates self, consumes layout FrameLayout) returns Count
@@ -408,13 +408,26 @@ end 'FrameLayouts'
 
 typealias FrameChunks = Array with Words
 
+// ChainNote is whose stack a chain of frames is on, where the machine saw something start on it.
+union ChainNote
+	unnoted
+	noted(note StackNote)
+
+	function note() returns StackNote throws Miss
+		return match self 'chain'
+			noted(note) gives note.clone()
+			unnoted throws Miss.notFound
+		end 'chain'
+	end 'note'
+end 'ChainNote'
+
 // FrameChain is the frames of the functions of the IR that run and wait on a stack, as a stack of words: the chunk of the
 // running frame, the full chunks below it, at most one chunk left spare where the frames last went below a chunk, where the
 // running frame starts in its chunk, the block and the instruction it is at, which every step reads and its header has only once
 // a frame is pushed above it, the instruction before which its area is to be taken, or neverDue, where its marks are, or tagsNone, what the
 // frames whose header cannot say it do after their calls, the one of the running frame last, and what all of that holds of the host. A frame never lies in two chunks, and no word moves as the
 // chain grows. A chain with no frame holds nothing. For what a reader from outside is held to (holdtrue.maxon) it has besides whose stack it
-// is on, none for one that the machine saw nothing start on, and the returns that the stack holds, the last call's last, where a reader
+// is on, unnoted for one that the machine saw nothing start on, and the returns that the stack holds, the last call's last, where a reader
 // holds the run.
 type FrameChain
 	var chunk as Words
@@ -427,26 +440,26 @@ type FrameChain
 	var tagsAt as Count
 	var aside as AfterCalls
 	var held as Count
-	var note as Option with StackNote
+	var note as ChainNote
 	var heldReturns as HeldReturns
 
 	static function none() returns FrameChain
-		return FrameChain{chunk: Words.create(0), full: FrameChunks.create(0), spare: FrameChunks.create(0), start: 0, inBlock: 0, atInstr: 0, areaDue: neverDue, tagsAt: tagsNone, aside: AfterCalls.create(0), held: 0, note: Option.none, heldReturns: HeldReturns.create(0)}
+		return FrameChain{chunk: Words.create(0), full: FrameChunks.create(0), spare: FrameChunks.create(0), start: 0, inBlock: 0, atInstr: 0, areaDue: neverDue, tagsAt: tagsNone, aside: AfterCalls.create(0), held: 0, note: ChainNote.unnoted, heldReturns: HeldReturns.create(0)}
 	end 'none'
 
 	// isOn is whether the chain is on the stack that a note names by green and number (StackNote).
 	function isOn(green Count, number Count) returns bool
 		return match note 'note'
-			some(known) gives known.green == green and known.number == number
-			none gives false
+			noted(known) gives known.green == green and known.number == number
+			unnoted gives false
 		end 'note'
 	end 'isOn'
 
 	// noteGoes has the note, and the returns that lie in what moves, go with a move of the stack, to one whose low end is low.
 	function noteGoes(mutates self, move StackMove, low Count)
-		if note.isSome() 'noted'
-			let known = note.clone().unwrap()
-			note = Option.some(known.gone(move, low: low))
+		match note.clone() 'noted'
+			noted(known) then note = ChainNote.noted(known.gone(move, low: low))
+			unnoted then break
 		end 'noted'
 		for mutates back in heldReturns 'returns'
 			if move.moves(back.slot) then back.slot = move.moved(back.slot)
@@ -651,12 +664,16 @@ type FrameChain
 		areaDue = neverDue
 	end 'setArea'
 
-	// area is where the running frame's area starts, none while it has none.
-	function area() returns Option with Count
+	// area is where the running frame's area starts, and throws while it has none.
+	function area() returns Count throws Miss
 		let base = self.word(areaWord)
-		if not isAreaBase(base) then return Option.none
-		return Option.some(base)
+		if not isAreaBase(base) then throw Miss.notFound
+		return base
 	end 'area'
+
+	function hasArea() returns bool
+		return isAreaBase(self.word(areaWord))
+	end 'hasArea'
 
 	function base() returns Count
 		return self.word(baseWord)

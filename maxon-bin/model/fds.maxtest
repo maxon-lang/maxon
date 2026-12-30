@@ -285,7 +285,7 @@ test 'a read of nothing and a write that does not fit fail with EAGAIN or wait, 
 	let waiting = newEventfd(m, flags: 0)
 	let reads = waitOf(m.outcomeOfCall(linuxSysRead, args: [waiting, valueBuffer, 8] as Words))
 	Expect.equal(reads.on.text(), expected: "the fd {waiting} to be readable")
-	Expect.isFalse(reads.deadline.isSome())
+	Expect.isFalse(reads.deadline.hasEnd())
 	try bump(m, fd: waiting, by: mostEventCount)
 	let writes = waitOf(m.outcomeOfCall(linuxSysWrite, args: [waiting, valueBuffer, 8] as Words))
 	Expect.equal(writes.on.text(), expected: "the fd {waiting} to be writable")
@@ -385,10 +385,10 @@ test 'a wait with nothing to report returns at once for a timeout of 0, and wait
 	m.system.clock.advance(250)
 	let timed = waitOf(m.outcomeOfCall(linuxSysEpollWait, args: [queue, reportBuffer, 8, 5] as Words))
 	Expect.equal(timed.on.text(), expected: "the event queue {queue}")
-	Expect.equal(timed.deadline.clone().unwrap(), expected: 250 + 5 * nanosPerMilli)
+	Expect.equal(try timed.deadline.time() otherwise panic("the timed wait has no deadline"), expected: 250 + 5 * nanosPerMilli)
 	Expect.isTrue(timed.restart == RestartRule.never)
 	let endless = waitOf(m.outcomeOfCall(linuxSysEpollWait, args: [queue, reportBuffer, 8, noTimeout] as Words))
-	Expect.isFalse(endless.deadline.isSome())
+	Expect.isFalse(endless.deadline.hasEnd())
 	try expectErrno(m, number: linuxSysEpollWait, args: [queue, reportBuffer, 0, 0] as Words, errno: linuxEinval)
 	var waiter = blockedInWait(m, queue: queue, timeout: 5)
 	_ = waiter.timeUp(250 + 5 * nanosPerMilli - 1)
@@ -486,7 +486,7 @@ end 'timerWaiter'
 
 // dueOf is the earliest model time at which a wait of slots ends by itself, which the test holds there to be.
 function dueOf(m Machine, slots ThreadSlots) returns Count
-	return earliestDeadline(m.thread, slots: slots, current: mainThread, files: m.system.files).clone().unwrap()
+	return try earliestDeadline(m.thread, slots: slots, current: mainThread, files: m.system.files).time() otherwise panic("no wait has a deadline")
 end 'dueOf'
 
 test 'an event queue reports an edge-triggered timer once at its expiry, and a thread waiting on it goes on then'
@@ -499,13 +499,13 @@ test 'an event queue reports an edge-triggered timer once at its expiry, and a t
 	try expectGone(m, slots: slots, answer: 1)
 	Expect.equal(reportedData(m, at: 0), expected: 3)
 	try expectNone(m, queue: standardStreams)
-	Expect.isFalse(earliestDeadline(m.thread, slots: slots, current: mainThread, files: m.system.files).isSome())
+	Expect.isFalse(earliestDeadline(m.thread, slots: slots, current: mainThread, files: m.system.files).hasEnd())
 end 'an event queue reports an edge-triggered timer once at its expiry, and a thread waiting on it goes on then'
 
 test 'the deadline of a wait and the expiry of a timer that another wait watches are one set, of which the earliest comes first'
 	var m = newRig()
 	var slots = try timerWaiter(m, events: linuxEpollIn, first: 8000)
-	slots.push(waiting(9, deadline: Deadline.some(6000)))
+	slots.push(waiting(9, deadline: Deadline.at(6000)))
 	m.system.clock.advance(6000)
 	Expect.equal(dueOf(m, slots: slots), expected: 6000)
 	moveWaiters(m, slots: slots)
@@ -586,16 +586,19 @@ test 'an eventfd and a timerfd move their 8 bytes whole'
 end 'an eventfd and a timerfd move their 8 bytes whole'
 
 // selfEnding is a wait of a call that the rig's thread begins, as one that ends by itself, which the search gives it in some try.
-function selfEnding(mutates m Machine, number Count, args Words) returns Option with SelfEnd
+function selfEnding(mutates m Machine, number Count, args Words) returns SelfEnd throws Miss
 	for _ in 0 upto 32 'tries'
 		let made = waitOf(m.outcomeOfCall(number, args: args))
 		let begun = m.waits(number, wait: made)
-		if begun.isSome() then panic("the call ended as it began")
+		if begun.isReturned() then panic("the call ended as it began")
 		let wait = m.thread.waitEnded()
 		_ = m.letGoOf(wait.on.files(), by: m.current)
-		if wait.selfEnd.isSome() then return wait.selfEnd.clone()
+		match wait.selfEnd 'drawn'
+			endsAt(own) then return own.clone()
+			keepsWaiting then continue 'tries'
+		end 'drawn'
 	end 'tries'
-	return Option.none
+	throw Miss.notFound
 end 'selfEnding'
 
 test 'a wait ends by itself where Linux says it may: of an event queue with EINTR, of a futex with 0, and no other'
@@ -605,21 +608,26 @@ test 'a wait ends by itself where Linux says it may: of an event queue with EINT
 	let queue = newQueue(m)
 	let counter = newEventfd(m, flags: 0)
 	m.switchPoints = 100
-	let ofQueue = selfEnding(m, number: linuxSysEpollWait, args: [queue, reportBuffer, 8, noTimeout] as Words).unwrap()
+	let ofQueue = try selfEnding(m, number: linuxSysEpollWait, args: [queue, reportBuffer, 8, noTimeout] as Words) otherwise panic("no wait of the event queue ends by itself")
 	Expect.equal(ofQueue.answer, expected: errnoWord(linuxEintr))
 	Expect.isTrue(ofQueue.point > 100 and ofQueue.point <= 1124)
-	Expect.equal(selfEnding(m, number: linuxSysFutex, args: [scratch, linuxFutexWait, 7, 0] as Words).unwrap().answer, expected: 0)
-	Expect.isFalse(selfEnding(m, number: linuxSysNanosleep, args: [specBuffer, 0] as Words).isSome())
-	Expect.isFalse(selfEnding(m, number: linuxSysRead, args: [counter, reportBuffer, 8] as Words).isSome())
+	let ofFutex = try selfEnding(m, number: linuxSysFutex, args: [scratch, linuxFutexWait, 7, 0] as Words) otherwise panic("no wait of the futex ends by itself")
+	Expect.equal(ofFutex.answer, expected: 0)
+	if let ofSleep = try selfEnding(m, number: linuxSysNanosleep, args: [specBuffer, 0] as Words) 'sleeps'
+		panic("a sleep ends by itself, answering {ofSleep.answer}")
+	end 'sleeps'
+	if let ofRead = try selfEnding(m, number: linuxSysRead, args: [counter, reportBuffer, 8] as Words) 'reads'
+		panic("a read ends by itself, answering {ofRead.answer}")
+	end 'reads'
 end 'a wait ends by itself where Linux says it may: of an event queue with EINTR, of a futex with 0, and no other'
 
 test 'a wait that ends by itself goes on until its switch point, and lets go of its files'
 	var m = newRig()
 	let queue = newQueue(m)
-	let file = m.process.fds.at(queue).unwrap().file
+	let file = openOf(m, fd: queue)
 	var waiter = blockedInWait(m, queue: queue, timeout: noTimeout)
 	var wait = waiter.waitEnded()
-	wait.selfEnd = Option.some(SelfEnd.make(20, answer: errnoWord(linuxEintr)))
+	wait.selfEnd = SelfEndPlan.endsAt(SelfEnd.make(20, answer: errnoWord(linuxEintr)))
 	waiter.state = ThreadState.blocked(wait)
 	m.system.threads.push(waiter)
 	m.system.nextSelfEnd = 12
@@ -649,8 +657,8 @@ end 'a waiting read whose number another thread closes and opens again keeps its
 
 // secondDescriptor is a second fd of the open file of an fd, as a dup makes one.
 function secondDescriptor(mutates m Machine, fd Count) returns Count
-	let file = m.process.fds.at(fd).unwrap().file
-	let second = m.process.fds.lowestFree(0, limit: fileLimitSoft).unwrap()
+	let file = openOf(m, fd: fd)
+	let second = try m.process.fds.lowestFree(0, limit: fileLimitSoft) otherwise panic("no number is free for one more fd")
 	m.system.files.refer(file)
 	m.process.fds.put(second, descriptor: Descriptor.make(file, closeOnExec: false))
 	return second
@@ -702,7 +710,7 @@ test 'an open file is closed with the last of its fds, and an event queue watche
 	let queue = newQueue(m)
 	let first = watchedEventfd(m, queue: queue, events: linuxEpollIn, data: 21)
 	let second = secondDescriptor(m, fd: first)
-	let file = m.process.fds.at(first).unwrap().file
+	let file = openOf(m, fd: first)
 	try expectDone(m, number: linuxSysClose, args: [first] as Words, expected: 0)
 	Expect.equal(m.system.files.file(file).references, expected: 1)
 	try expectWake(m, queue: queue, fd: second, data: 21)
@@ -715,7 +723,7 @@ test 'a waiting read whose number is closed goes on by a write through another f
 	var m = newRig()
 	let fd = newEventfd(m, flags: 0)
 	let second = secondDescriptor(m, fd: fd)
-	let file = m.process.fds.at(fd).unwrap().file
+	let file = openOf(m, fd: fd)
 	var slots = slotsWith(blockedIn(m, number: linuxSysRead, args: [fd, reportBuffer, 8] as Words))
 	try expectDone(m, number: linuxSysClose, args: [fd] as Words, expected: 0)
 	try bump(m, fd: second, by: 6)
@@ -729,16 +737,16 @@ end 'a waiting read whose number is closed goes on by a write through another fd
 test 'a waiting call of another process finds its fds and its memory in its own process, and the running one is back after it'
 	var m = newRig()
 	let fd = newEventfd(m, flags: 0)
-	let file = m.process.fds.at(fd).unwrap().file
+	let file = openOf(m, fd: fd)
 	let other = 1 as ProcessIndex
 	let otherMemory = 1 as MemoryIndex
 	var memory = Memory.new()
 	memory.map(scratch, length: linuxPageBytes, protection: linuxProtReadWrite)
-	m.system.memories.push(MemorySlot.some(memory))
+	m.system.memories.push(MemorySlot.stored(memory))
 	var process = Process.make(firstProcessId + 1, main: 1, memory: otherMemory, fds: FdTable.ofStreams(), image: rootEntry, working: rootEntry)
 	process.fds.put(fd + 1, descriptor: Descriptor.make(file, closeOnExec: false))
 	m.system.files.refer(file)
-	m.system.processes.push(ProcessSlot.some(process))
+	m.system.processes.push(ProcessSlot.stored(process))
 	m.entersProcess(other)
 	var waiter = blockedIn(m, number: linuxSysRead, args: [fd + 1, reportBuffer, 8] as Words)
 	m.entersProcess(firstProcess)

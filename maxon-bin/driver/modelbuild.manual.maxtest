@@ -69,17 +69,20 @@ test 'a test of the runtime on the runtime that a run makes for the machine mode
 	digests = Array.create(0)
 	for build in [shared.clone(), withOtherCode(shared)] 'builds'
 		var errs = diag.ErrorList.create(0)
-		let program = compileForModel(job.file, options: modelOptions(modelGiven(options), expect: job.expect), reader: ModelReader.compares, errs: errs, build: Option.some(build.clone()))
+		let program = try compileForModel(job.file, options: modelOptions(modelGiven(options), expect: job.expect), reader: ModelReader.compares, errs: errs, build: RuntimeShare.shared(build.clone())) otherwise panic("modelbuild: no model program: {joinErrors(errs)}")
 		requireClean(errs, what: "the program on the runtime made for the machine model")
-		digests.push(program.unwrap().digests.clone().unwrap())
+		digests.push(measuredDigests(program.digests).clone())
 	end 'builds'
 	made.ended()
 	let kept = try digests.get(0) otherwise panic("modelbuild: no digests of the program")
 	let planted = try digests.get(1) otherwise panic("modelbuild: no digests of the planted one")
-	table.assertEqStr(match kept.difference(planted) 'differs'
-		some(what) gives what.clone()
-		none gives "nothing"
-	end 'differs', expected: "the code that the machine model runs", label: "what differs where the kept code does")
+	try kept.difference(planted) otherwise (difference) 'differs'
+		match consumes difference 'part'
+			part(what) then table.assertEqStr(what, expected: "the code that the machine model runs", label: "what differs where the kept code does")
+		end 'part'
+		return
+	end 'differs'
+	panic("modelbuild: the planted code made no difference")
 end 'a test of the runtime on the runtime that a run makes for the machine model is the one compiled alone, and code kept otherwise shows'
 
 // libraryCallingTest reaches the library, which the runtime made for the machine model does not hold.

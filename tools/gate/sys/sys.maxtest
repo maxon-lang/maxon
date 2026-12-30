@@ -221,7 +221,7 @@ end 'lockIn'
 
 // holderNow is what a command that waits for the lock of the file is told of its holder.
 function holderNow(path FilePath) returns String
-	return holderWords(holderOf(path.path), now: sys.now())
+	return holderWords(path.path, now: sys.now())
 end 'holderNow'
 
 function expectUnknown(path FilePath, case String)
@@ -242,21 +242,17 @@ function releasedName(consumes lock FileLock) returns String
 	return "it was free"
 end 'releasedName'
 
-// expectKept fails unless the caller that gives way ended with the lock of the file held, which it gives up.
-function expectKept(consumes held Option with FileLock, path FilePath)
+function expectKept(consumes held FileLock, path FilePath)
 	expectHeld(path)
-	match consumes held 'held'
-		some(lock) then releaseLock(lock)
-		none then panic("the caller took no lock")
-	end 'held'
+	releaseLock(held)
 end 'expectKept'
 
 function givingWayFirst() returns String
 	return waitLine(givingWayLine, what: "the lock has been free for 0s of {quietPolls}s", waited: 0)
 end 'givingWayFirst'
 
-function waitedOnScript(path FilePath, mutates poll ScriptedPoll) returns Option with FileLock
-	return try holdOnceQuiet(path, above: false, poll: poll) otherwise (error) 'untaken'
+function waitedOnScript(path FilePath, mutates poll ScriptedPoll) returns FileLock
+	return try waitForQuiet(path, poll: poll) otherwise (error) 'untaken'
 		panic("{error.text()}")
 	end 'untaken'
 end 'waitedOnScript'
@@ -294,13 +290,14 @@ test 'a caller that gives way under a holder of the lock takes none and does not
 	let path = lockIn(dir)
 	let holder = lockNow(path)
 	var poll = ScriptedPoll.make(path, takeAt: 0, giveUpAt: 0)
-	let held = try holdOnceQuiet(path, above: true, poll: poll) otherwise (error) 'untaken'
+	let held = try holdGivingWay(path, command: "gate selftime", above: true, poll: poll) otherwise (error) 'untaken'
 		panic("{error.text()}")
 	end 'untaken'
-	match consumes held 'held'
-		some(lock) then panic("a lock was taken under a holder: {releasedName(lock)}")
-		none then releaseLock(holder)
+	match held.taken 'held'
+		owned then panic("a lock was taken under a holder")
+		unheld then releaseLock(holder)
 	end 'held'
+	held.release()
 	if poll.pauses != 0 or poll.said.count() != 0 then panic("the caller waited under a holder")
 	poll.finish()
 	removeTree(dir)
@@ -323,31 +320,34 @@ test 'a caller that gives way says at first, and then once a minute, who holds t
 end 'a caller that gives way says at first, and then once a minute, who holds the lock and for how long it has waited'
 
 test 'a waiting line names the holder, how long it has run, the step it is in and how long the caller has waited'
-	let step = Option.some(Step.make("specs", since: 70000000000))
+	let step = Activity.working(Step.make("specs", since: 70000000000))
 	let holder = Holder.make(7, claim: "claim", command: "gate check", since: 10000000000, step: step)
 	let line = waitLine(waitingLine, what: holder.words(134000000000), waited: 61400000000)
 	let wanted = "waiting for another gate/build on this machine: held by `gate check`, running 2m4s, in specs for 1m4s; waited 1m1s"
 	if line != wanted then panic("the line is \"{line}\"")
-	let stepless = Holder.make(7, claim: "claim", command: "gate check", since: 10000000000, step: Option.none)
+	let stepless = Holder.make(7, claim: "claim", command: "gate check", since: 10000000000, step: Activity.betweenSteps)
 	if stepless.words(12000000000) != "held by `gate check`, running 2s" then panic("{stepless.words(12000000000)}")
 	if stepless.words(0) != unknownHolder then panic("a holder that began after now is said as {stepless.words(0)}")
-	if holderWords(Option.none as Option with Holder, now: 0) != unknownHolder then panic("no holder is not said as unknown")
+	let dir = lockDirectory()
+	if holderWords(lockIn(dir).path, now: 0) != unknownHolder then panic("no holder is not said as unknown")
+	removeTree(dir)
 end 'a waiting line names the holder, how long it has run, the step it is in and how long the caller has waited'
 
 test 'a record is read whole or not at all'
-	let step = Option.some(Step.make("the specs of a name", since: 20))
+	let step = Activity.working(Step.make("the specs of a name", since: 20))
 	let text = Holder.make(7, claim: "claim", command: "gate check", since: 10, step: step).text()
-	let again = match Holder.parse(text) 'whole'
-		some(read) gives read.text()
-		none gives ""
-	end 'whole'
+	let again = try Holder.parse(text).text() otherwise panic("the whole record was refused")
 	if again != text then panic("the record \"{text}\" is read as \"{again}\"")
 	for length in 0 upto text.byteLength() 'parts'
 		let part = text.sliceBytes(0, endPos: length).clone()
-		if Holder.parse(part).isSome() then panic("the part \"{part}\" is read as a record")
+		if let unexpected = try Holder.parse(part) 'record'
+			panic("the part \"{part}\" is read as a record: {unexpected.text()}")
+		end 'record'
 	end 'parts'
 	for other in ["", "nothing\n", "pid x\nclaim c\ncommand g\nsince 1\nend\n", "pid 1\nclaim c\ncommand g\nsince 1\nstep 2\nend\n"] 'others'
-		if Holder.parse(other).isSome() then panic("\"{other}\" is read as a record")
+		if let unexpected = try Holder.parse(other) 'record'
+			panic("\"{other}\" is read as a record: {unexpected.text()}")
+		end 'record'
 	end 'others'
 end 'a record is read whole or not at all'
 
@@ -369,7 +369,7 @@ test 'a missing record, a partial one and one whose process has ended say an unk
 	let holder = lockNow(path)
 	expectUnknown(path, case: "no record")
 	let claim = try pathOf(FilePath.joinedSpelling(dir, name: "claim")) otherwise panic("no path of a claim")
-	let text = Holder.make(7, claim: claim.path.clone(), command: "gate check", since: 0, step: Option.none).text()
+	let text = Holder.make(7, claim: claim.path.clone(), command: "gate check", since: 0, step: Activity.betweenSteps).text()
 	try writeText(recordPath(path.path), text: text) otherwise panic("no record written")
 	expectUnknown(path, case: "a claim with no file")
 	releaseLock(lockNow(claim))
@@ -392,12 +392,12 @@ test 'the step of the record moves with the runs that the holder begins, and onl
 	held.beginRun("the second run")
 	let told = holderNow(path)
 	if not told.contains(", in the second run for ") or told.contains("first") then panic("the holder is said as \"{told}\"")
-	noteStepIn(path.path, step: Option.none)
+	noteStepIn(path.path, step: Progress.idle)
 	if holderNow(path).contains(", in ") then panic("a step that ended is still said: \"{holderNow(path)}\"")
 	held.release()
-	let another = Holder.make((Process.id() as Count) + 1, claim: "claim", command: "gate check", since: 0, step: Option.none).text()
+	let another = Holder.make((Process.id() as Count) + 1, claim: "claim", command: "gate check", since: 0, step: Activity.betweenSteps).text()
 	try writeText(recordPath(path.path), text: another) otherwise panic("no record written")
-	noteStepIn(path.path, step: Option.some("a step"))
+	noteStepIn(path.path, step: Progress.running("a step"))
 	if (try readText(recordPath(path.path)) otherwise panic("no record")) != another then panic("a process wrote into another's record")
 	removeTree(dir)
 end 'the step of the record moves with the runs that the holder begins, and only the holder writes it'

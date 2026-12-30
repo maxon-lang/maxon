@@ -350,21 +350,18 @@ end 'placedFields'
 // policy, as the library's are, which findInstances found at the send (notePolicies).
 function policyMethod(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, home diag.ModuleID, policy ast.TypeID, name String) returns ast.FuncID
 	var refused = diag.ErrorList.create(0)
-	return match consumes policyMethodOf(p, ms: ms, module: l.module, site: 0 as ast.NodeID, home: home, policy: policy, name: name, errs: refused) 'method'
-		some(f) gives checkedCallee(l, p: p, ms: ms, target: f)
-		none gives panic("ir: the {name} of a policy was refused after its module's instances were found")
-	end 'method'
+	let f = try policyMethodOf(p, ms: ms, module: l.module, site: 0 as ast.NodeID, home: home, policy: policy, name: name, errs: refused) otherwise panic("ir: the {name} of a policy was refused after its module's instances were found")
+	return checkedCallee(l, p: p, ms: ms, target: f)
 end 'policyMethod'
 
 // policyMethodOf is the method of the policy type named so, or its instance at the policy's type arguments, called by the code
 // of module at site. The bounds of a generic policy's declaration are met by the conformances home sees: the module of the
 // service whose message names the policy, which bound its instance there (check.queueBounds) whatever module sends it.
-function policyMethodOf(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, home diag.ModuleID, policy ast.TypeID, name String, mutates errs diag.ErrorList) returns Option with ast.FuncID
+function policyMethodOf(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, home diag.ModuleID, policy ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.FuncID throws Refused
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: policy).effectiveOrigin()
-	if not ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name).isSome() then panic("ir: a policy without {name}")
-	let witness = codeWitness(p, ms: ms, module: module, site: site, view: home, written: policy, arg: policy, enclosing: ast.WitnessList.create(0), errs: errs)
-	if not witness.isSome() then return Option.none
-	return witnessFor(p, ms: ms, module: module, site: site, recv: policy, name: name, witness: witness.unwrap(), errs: errs)
+	if not ast.typeEntry(ms.types, reads: p.types, t: origin).hasMethod(name) then panic("ir: a policy without {name}")
+	let witness = try codeWitness(p, ms: ms, module: module, site: site, view: home, written: policy, arg: policy, enclosing: ast.WitnessList.create(0), errs: errs)
+	return try witnessFor(p, ms: ms, module: module, site: site, recv: policy, name: name, witness: witness, errs: errs)
 end 'policyMethodOf'
 
 // noteServiceRuns notes what the call info at site runs besides the function it names, where it acts on a service or spawns
@@ -437,8 +434,9 @@ end 'noteSendRuns'
 
 // noteUnrunCall notes the unrun body of the message handler, where it has one, as the call that a drop of the message makes.
 function noteUnrunCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, written ast.TypeID, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
-	let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: handler)
-	if unrun.isSome() then noteStateCall(p, ms: ms, module: module, site: site, method: unrun.unwrap(), written: written, bound: bound, source: source, found: found, errs: errs)
+	if let unrun = try ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: handler) 'unrun'
+		noteStateCall(p, ms: ms, module: module, site: site, method: unrun, written: written, bound: bound, source: source, found: found, errs: errs)
+	end 'unrun'
 end 'noteUnrunCall'
 
 // notePostedHandlers notes the handlers that the behaviour of a message posted to the service of stateTy may call, which is
@@ -446,8 +444,9 @@ end 'noteUnrunCall'
 // instance, which the check left to it where the instance names a type parameter.
 function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, stateTy ast.TypeID, written ast.TypeID, bound TypeBindings, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
-	let stop = ast.stopPolicyHook(ms.types, reads: p.types, nt: decl)
-	if stop.isSome() then noteHook(p, ms: ms, module: module, site: site, stateTy: stateTy, hook: stop.unwrap(), found: found, errs: errs)
+	if let stop = try ast.stopPolicyHook(ms.types, reads: p.types, nt: decl) 'stop'
+		noteHook(p, ms: ms, module: module, site: site, stateTy: stateTy, hook: stop, found: found, errs: errs)
+	end 'stop'
 	let messages = messageUnionAt(p, ms: ms, stateTy: stateTy)
 	let question = ast.LinearQuestion.certainAt(ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs))
 	var search = ast.CapSearch.new()
@@ -457,11 +456,10 @@ function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module di
 		noteStateCall(p, ms: ms, module: module, site: site, method: method, written: written, bound: bound, source: source, found: found, errs: errs)
 		noteUnrunCall(p, ms: ms, module: module, site: site, handler: method, written: written, bound: bound, source: source, found: found, errs: errs)
 		if lost then continue 'cases'
-		let linear = ast.firstLost(p, ms: ms, search: search, kind: method, question: question)
-		if not linear.isSome() then continue 'cases'
+		let linear = try ast.firstLost(p, ms: ms, search: search, kind: method, question: question) otherwise continue 'cases'
 		lost = true
 		let phrase = ast.postedKindPhrase(ast.typeName(ms.types, reads: p.types, t: stateTy), kind: posted.kind, written: posted.written)
-		pushInstanceError(p, module: module, site: info.orderedAt(0), code: diag.errLinearPosted, message: ast.postedLinearText(phrase, linear: ast.linearText(p, ms: ms, param: linear.unwrap())), errs: errs)
+		pushInstanceError(p, module: module, site: info.orderedAt(0), code: diag.errLinearPosted, message: ast.postedLinearText(phrase, linear: ast.linearText(p, ms: ms, param: linear)), errs: errs)
 	end 'cases'
 end 'notePostedHandlers'
 
@@ -507,10 +505,7 @@ end 'postedCases'
 
 // postedMethod is the message of the service type decl that its message union's case named kind delivers.
 function postedMethod(p ast.Project, ms ast.ModuleState, decl ast.TypeID, kind String) returns ast.FuncID
-	return match ast.typeEntry(ms.types, reads: p.types, t: decl).findMethod(kind) 'method'
-		some(fid) gives fid
-		none gives panic("ir: the message union of a type has a case of no message")
-	end 'method'
+	return try ast.typeEntry(ms.types, reads: p.types, t: decl).findMethod(kind) otherwise panic("ir: the message union of a type has a case of no message")
 end 'postedMethod'
 
 // notePolicies notes the instances of the hooks of generic policies that a send of the message handler, to the service of
@@ -534,8 +529,11 @@ end 'noteHook'
 
 // notePolicyMethod notes the instance of the method named so of the generic policy type policy.
 function notePolicyMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, home diag.ModuleID, policy ast.TypeID, name String, mutates found InstanceSet, mutates errs diag.ErrorList)
-	let method = policyMethodOf(p, ms: ms, module: module, site: site, home: home, policy: policy, name: name, errs: errs)
-	noteInstance(p, ms: ms, module: module, site: site, target: method, source: TypeSource.concrete, found: found, errs: errs)
+	let method = try policyMethodOf(p, ms: ms, module: module, site: site, home: home, policy: policy, name: name, errs: errs) otherwise 'refused'
+		takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+		return
+	end 'refused'
+	noteFound(p, ms: ms, module: module, site: site, target: method, source: TypeSource.concrete, found: found, errs: errs)
 end 'notePolicyMethod'
 
 // arrivingMessage is a message of the kind handler as a hook of a policy is lent it, a value of its type's message union at
@@ -657,7 +655,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info(p).body, name: behaviourBodyName(l, p: p, ms: ms))
 	inner.b.f.paramCount = cellIndex + (1 if cell else 0)
 	inner.b.f.borrowsReply = cell
-	inner.b.f.runsUnrun = not factory and ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: c.info(p).fn).isSome()
+	inner.b.f.runsUnrun = not factory and ast.hasUnrun(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: c.info(p).fn)
 	let state = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
 	var args = RegList.create(0)
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: factory)
@@ -1210,7 +1208,7 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 		let marked = entry(inner, p: p, site: site, symbol: Rt.rtServiceShedMarked, kind: IrKind.kindScalar, args: argsOf1(state))
 		branch(inner, cond: marked, ifTrue: dropped, ifFalse: run, next: dropped)
 		let box = takenBox(inner, p: p, site: site, state: state, slot: unhandled.pendingSlot)
-		dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info(p).fn, state: state, unhandled: unhandled, box: box, failure: ast.busyCaseName, unrun: Option.none)
+		dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info(p).fn, state: state, unhandled: unhandled, box: box, failure: ast.busyCaseName, unrun: UnhandledBody.dropsArguments)
 	end 'shedNow' else 'noShed'
 		inner.b.terminate(inner.cur, t: newJump(run))
 	end 'noShed'
@@ -1249,7 +1247,10 @@ end 'leaveWhereStopped'
 // dropStopped ends a message that its service's stop drops: its unrun body, where its kind has one, else its drop, and
 // serviceStopped for its reply.
 function dropStopped(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, state Reg, unhandled Unhandled, box Reg)
-	let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: handler)
+	var unrun = UnhandledBody.dropsArguments
+	if let body = try ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: handler) 'unrun'
+		unrun = UnhandledBody.runs(body)
+	end 'unrun'
 	dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: handler, state: state, unhandled: unhandled, box: box, failure: ast.serviceStoppedCaseName, unrun: unrun)
 end 'dropStopped'
 
@@ -1291,9 +1292,7 @@ end 'whereStopAsked'
 // before anything the message holds is ended.
 function askStopPolicy(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, stateTy ast.TypeID, state Reg, message Reg, run BlockID)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
-	let stop = ast.stopPolicyHook(ms.types, reads: p.types, nt: decl)
-	if not stop.isSome() then panic("ir: a message asks the stop policy of a service that has none of its own")
-	let hook = stop.unwrap()
+	let hook = try ast.stopPolicyHook(ms.types, reads: p.types, nt: decl) otherwise panic("ir: a message asks the stop policy of a service that has none of its own")
 	let atStop = AppliedHook.of(inner, p: p, ms: ms, stateTy: stateTy, declared: hook.policy, home: hook.home, name: hook.name)
 	let field = ast.typeEntry(ms.types, reads: p.types, t: decl).stopField
 	let answer = newReg(inner, kind: IrKind.kindScalar)
@@ -1422,13 +1421,19 @@ function takenBox(mutates inner Lowerer, p ast.Project, site diag.Site, state Re
 	return pendingBox(inner, p: p, site: site, state: state, slot: slot)
 end 'takenBox'
 
+// UnhandledBody is what takes the arguments of a message that is not handled: its kind's unrun body, or nothing.
+union UnhandledBody
+	dropsArguments
+	runs(body ast.FuncID)
+end 'UnhandledBody'
+
 // dropUnhandled ends the body of a message that is not handled, which a view marked or its service's stop drops: its unrun
 // body, where unrun names one, takes its arguments, and else they, or the box its pending word held, are dropped. It then
 // gives the cell of its reply, where its sender keeps one, the case of the await's error named failure.
-function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, state Reg, unhandled Unhandled, box Reg, failure String, unrun Option with ast.FuncID)
+function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, state Reg, unhandled Unhandled, box Reg, failure String, unrun UnhandledBody)
 	match unrun 'body'
-		some(body) then runUnrun(inner, l: l, p: p, ms: ms, handler: handler, unrun: body, state: state, unhandled: unhandled, box: box)
-		none then dropArguments(inner, l: l, p: p, ms: ms, handler: handler, unhandled: unhandled, box: box)
+		runs(body) then runUnrun(inner, l: l, p: p, ms: ms, handler: handler, unrun: body, state: state, unhandled: unhandled, box: box)
+		dropsArguments then dropArguments(inner, l: l, p: p, ms: ms, handler: handler, unhandled: unhandled, box: box)
 	end 'body'
 	let zero = konst(inner, value: 0 as Word)
 	if unhandled.cell 'reply'
@@ -1546,8 +1551,9 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let written = ast.serviceState(ms.types, reads: p.types, t: c.info(p).receiverTy)
 	var unruns = PostedUnruns.create(0)
 	for posted in cases 'bodies'
-		let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: postedMethod(p, ms: ms, decl: decl, kind: posted.kind))
-		if unrun.isSome() then unruns.push(PostedUnrun.make(posted.index, body: unrun.unwrap()))
+		if let unrun = try ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: postedMethod(p, ms: ms, decl: decl, kind: posted.kind)) 'unrun'
+			unruns.push(PostedUnrun.make(posted.index, body: unrun))
+		end 'unrun'
 	end 'bodies'
 	// The interpreter's exactly once oracle holds a dropped message to its unrun body by the function that runs, and this one
 	// runs for every message the post may name, so it says so only where each of them has one.
@@ -1586,10 +1592,8 @@ end 'lowerPostedBody'
 
 // postedKind is whether the kind named so of a service's type decl is one a post can name (ast.isPostable).
 function postedKind(p ast.Project, ms ast.ModuleState, decl ast.TypeID, kind String) returns bool
-	return match ast.typeEntry(ms.types, reads: p.types, t: decl).findMethod(kind) 'method'
-		some(fid) gives ast.isPostable(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid), voidTy: p.builtins.voidTy)
-		none gives false
-	end 'method'
+	let fid = try ast.typeEntry(ms.types, reads: p.types, t: decl).findMethod(kind) otherwise return false
+	return ast.isPostable(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid), voidTy: p.builtins.voidTy)
 end 'postedKind'
 
 // postedUnrunCalls runs the unrun body of the kind of the message in box, where it has one of unruns, and returns from the

@@ -47,7 +47,7 @@ end 'main'
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
 | [Text](/docs/stdlib/text/#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, ByteSearch, Markdown |
-| [Collections](/docs/stdlib/collections/#array) | Array, ByteCopy, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
+| [Collections](/docs/stdlib/collections/#array) | Array, ByteCopy, List, Map, Set, Cell, Table, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](/docs/stdlib/io/#file) | File, Link, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, CpuProfile |
 | [Network](/docs/stdlib/network/#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL, PercentEncoding |
 | [Data](/docs/stdlib/data/#json) | Json, Base64, Hex, Compression, Archives, Pem, Der, Key material, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |

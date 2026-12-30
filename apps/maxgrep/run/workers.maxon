@@ -87,20 +87,24 @@ let roomOfOutput = 65536 as Count
 // roomsOfTask is the most emptied outputs that a task takes along.
 let roomsOfTask = 4 as Count
 
+export union Work
+	listFiles
+	searchFiles(searcher search.Searcher)
+end 'Work'
+
 service Worker has stopPolicy Drain
 	var place as Count
-	// searcher is none where the files are only listed.
-	var searcher as Option with search.Searcher
+	var searcher as Work
 	var surveyor as walk.Surveyor
 	let chosen as frozen with settings.Settings
 	var keeper as cache.Keeper
 	// separator is what is written between the lines of two files.
 	let separator as String
 
-	static function create(place Count, chosen frozen with settings.Settings, consumes searcher Option with search.Searcher, consumes surveyor walk.Surveyor, consumes keeper cache.Keeper) returns Self
+	static function create(place Count, chosen frozen with settings.Settings, consumes searcher Work, consumes surveyor walk.Surveyor, consumes keeper cache.Keeper) returns Self
 		let own = match consumes searcher 'own'
-			some(found) gives Option.some(search.Searcher.apart(found))
-			none gives Option.none
+			searchFiles(found) gives Work.searchFiles(search.Searcher.apart(found))
+			listFiles gives Work.listFiles
 		end 'own'
 		return Self{place: place, searcher: own, surveyor: surveyor, chosen: chosen.clone(), keeper: keeper, separator: search.Writer.make(chosen).separator.clone()}
 	end 'create'
@@ -126,8 +130,8 @@ service Worker has stopPolicy Drain
 	// perform searches the files of a task, or lists them where nothing is searched for.
 	function perform(mutates self, mutates task Task, mutates batch Batch)
 		match searcher 'searcher'
-			some(mutates s) then searchTask(s, task: task, chosen: chosen, separator: separator, keeper: keeper, batch: batch)
-			none then batch.output = listTask(task, chosen: chosen, tally: batch.tally)
+			searchFiles(mutates s) then searchTask(s, task: task, chosen: chosen, separator: separator, keeper: keeper, batch: batch)
+			listFiles then batch.output = listTask(task, chosen: chosen, tally: batch.tally)
 		end 'searcher'
 	end 'perform'
 
@@ -162,9 +166,8 @@ service Worker has stopPolicy Drain
 		var listing = surveyor.read(directory)
 		var searched = done
 		while true 'runs'
-			let run = listing.nextRun(filesOfTask)
-			if not run.isSome() then break 'runs'
-			match consumes run.unwrap() 'run'
+			let run = try listing.nextRun(filesOfTask) otherwise break 'runs'
+			match consumes run 'run'
 				directory(below) then outcomes.push(Outcome.left(Piece.directory(below)))
 				files(folder) then searched = self.runInOrder(folder, done: searched, task: task, outcomes: outcomes, batch: batch)
 			end 'run'
@@ -215,11 +218,13 @@ end 'searchFiles'
 
 // searchFolder searches the first files of a folder.
 function searchFolder(mutates batch Batch, mutates searcher search.Searcher, folder walk.Folder, count Count, chosen settings.Settings, separator String, mutates keeper cache.Keeper)
-	let byName = folder.opened(count) if keeper.keepsNone() and not chosen.decompress else Option.none
-	match consumes byName 'way'
-		some(directory) then searchHeld(batch, searcher: searcher, directory: directory, folder: folder, count: count, chosen: chosen, separator: separator)
-		none then searchPaths(batch, searcher: searcher, folder: folder, count: count, chosen: chosen, separator: separator, keeper: keeper)
-	end 'way'
+	if keeper.keepsNone() and not chosen.decompress 'byName'
+		if let directory = try folder.opened(count) 'opened'
+			searchHeld(batch, searcher: searcher, directory: directory, folder: folder, count: count, chosen: chosen, separator: separator)
+			return
+		end 'opened'
+	end 'byName'
+	searchPaths(batch, searcher: searcher, folder: folder, count: count, chosen: chosen, separator: separator, keeper: keeper)
 end 'searchFolder'
 
 function searchHeld(mutates batch Batch, mutates searcher search.Searcher, consumes directory OpenDirectory, folder walk.Folder, count Count, chosen settings.Settings, separator String)
@@ -312,7 +317,7 @@ type Crew
 	export var tally = search.Tally.empty()
 	var fresh = cache.Records.create(0)
 
-	export static function make(chosen frozen with settings.Settings, searcher Option with search.Searcher, surveyor walk.Surveyor, index Option with frozen with cache.Index) returns Crew
+	export static function make(chosen frozen with settings.Settings, searcher Work, surveyor walk.Surveyor, index cache.IndexUse) returns Crew
 		var crew = Crew{writer: search.Writer.gathering(chosen), chosen: chosen.clone()}
 		for i in 0 upto chosen.workers 'workers'
 			crew.workers.push(spawn Worker.create(i, chosen: chosen.clone(), searcher: searcher.clone(), surveyor: surveyor.clone(), keeper: cache.Keeper.make(index)))
@@ -355,9 +360,8 @@ type Crew
 			var batch = self.receive(problems)
 			line.take(batch.firstTicket, outcomes: exchange(batch.outcomes, value: OutcomeLists.create(0)))
 			while true 'found'
-				let output = line.next()
-				if not output.isSome() then break 'found'
-				self.write(output.unwrap())
+				let output = try line.next() otherwise break 'found'
+				self.write(output)
 			end 'found'
 			if isEnough(tally, chosen: chosen) then return
 		end 'tasks'

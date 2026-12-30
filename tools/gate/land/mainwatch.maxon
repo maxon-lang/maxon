@@ -23,15 +23,17 @@ function canReplay(said String) returns bool
 	return major > replayingMajor or (major == replayingMajor and minor >= replayingMinor)
 end 'canReplay'
 
-// mainConflict is what the branch conflicts with the fetched main in, as the failure of a landing says it, none where it
-// replays clean.
-function mainConflict(repo Repo) returns Option with String throws sys.Failure
-	let main = try repo.git("rev-parse {fetchedMain}")
-	match try repo.replayed(main) 'replayed'
-		clean then return Option.none
-		conflicted(files) then return Option.some("main's commit {try repo.named(try repo.bringer(main, files: files))} conflicts with the branch in {files.joined(separator: ", ")}{conflictFix}")
-	end 'replayed'
-end 'mainConflict'
+union ReplayCache
+	unchecked
+	cleanAt(commit String)
+
+	function covers(main String) returns bool
+		return match self 'cache'
+			unchecked gives false
+			cleanAt(commit) gives commit == main
+		end 'cache'
+	end 'covers'
+end 'ReplayCache'
 
 // MainWatch is the questions of one landing. None of them stops it for failing: the first failure is said, and the rebases
 // find what a question did not.
@@ -41,13 +43,13 @@ type MainWatch
 	// replays is whether git can replay the branch.
 	export var replays as bool
 	// clean is the commit of main that the last question found no conflict with.
-	var clean as Option with String
+	var clean as ReplayCache
 	var failed as bool
 	// said are the NOTE lines printed.
 	export var said as StringArray
 
 	static function make() returns MainWatch
-		return MainWatch{everyNanos: questionNanos, askedAt: sys.now(), replays: true, clean: Option.none, failed: false, said: StringArray.create(0)}
+		return MainWatch{everyNanos: questionNanos, askedAt: sys.now(), replays: true, clean: ReplayCache.unchecked, failed: false, said: StringArray.create(0)}
 	end 'make'
 
 	// start takes what `git --version` said, and counts the time to the first question of a gate from now.
@@ -61,36 +63,39 @@ type MainWatch
 	function between(mutates self, repo Repo) returns sys.StepVerdict
 		if not replays or sys.since(askedAt) < everyNanos then return sys.StepVerdict.passed
 		askedAt = sys.now()
-		let found = try self.asked(repo) otherwise (error) 'unread'
-			self.unread(error.text())
-			return sys.StepVerdict.passed
-		end 'unread'
-		return match found 'found'
-			some(conflict) gives sys.StepVerdict.failed(conflict.clone())
-			none gives sys.StepVerdict.passed
+		try self.ofFetched(repo, fetch: true) otherwise (conflict) 'found'
+			return sys.StepVerdict.failed(conflict.text())
 		end 'found'
+		return sys.StepVerdict.passed
 	end 'between'
 
-	function asked(mutates self, repo Repo) returns Option with String throws sys.Failure
-		var near = Repo.within(repo.dir, deadlineMs: questionDeadlineMs)
-		try near.fetchMain()
-		if (try repo.isAncestor(fetchedMain, of: head)) then return Option.none
-		let main = try repo.git("rev-parse {fetchedMain}")
-		if clean.holds(main) then return Option.none
-		let found = try mainConflict(repo)
-		if not found.isSome() then clean = Option.some(main.clone())
-		return found
-	end 'asked'
-
-	// ofFetched is the conflict with the main that the caller fetched, none also where it cannot be told.
-	function ofFetched(mutates self, repo Repo) returns Option with String
-		if not replays then return Option.none
-		let found = try mainConflict(repo) otherwise (error) 'unread'
+	function ofFetched(mutates self, repo Repo, fetch bool = false) throws sys.Failure
+		if not replays then return
+		let verdict = try self.question(repo, fetch: fetch) otherwise (error) 'unread'
 			self.unread(error.text())
-			return Option.none
+			return
 		end 'unread'
-		return found
+		match verdict 'result'
+			passed then return
+			failed(conflict) then throw sys.fail(conflict)
+		end 'result'
 	end 'ofFetched'
+
+	function question(mutates self, repo Repo, fetch bool) returns sys.StepVerdict throws sys.Failure
+		if fetch 'fetch'
+			var near = Repo.within(repo.dir, deadlineMs: questionDeadlineMs)
+			try near.fetchMain()
+			if (try repo.isAncestor(fetchedMain, of: head)) then return sys.StepVerdict.passed
+		end 'fetch'
+		let main = try repo.git("rev-parse {fetchedMain}")
+		if fetch and clean.covers(main) then return sys.StepVerdict.passed
+		match try repo.replayed(main) 'replayed'
+			clean then break
+			conflicted(files) then return sys.StepVerdict.failed("main's commit {try repo.named(try repo.bringer(main, files: files))} conflicts with the branch in {files.joined(separator: ", ")}{conflictFix}")
+		end 'replayed'
+		if fetch then clean = ReplayCache.cleanAt(main.clone())
+		return sys.StepVerdict.passed
+	end 'question'
 
 	function unread(mutates self, why String)
 		if failed then return

@@ -104,7 +104,20 @@ type SetRange
 	end 'make'
 end 'SetRange'
 
-typealias SetRanges = Array with Option with SetRange
+// SetSpan is where a set stands, once it is laid.
+union SetSpan
+	unlaid
+	laid(range SetRange)
+
+	function isLaid() returns bool
+		return match self 'span'
+			unlaid gives false
+			laid gives true
+		end 'span'
+	end 'isLaid'
+end 'SetSpan'
+
+typealias SetRanges = Array with SetSpan
 
 // TableRange is a table of entries of one size in a segment.
 type TableRange
@@ -153,7 +166,7 @@ export type PartLayout
 	// What runs at the end: terminators from the last to the first, and then the forward ones.
 	var terminators as TableRange
 	var forwardTerminators as TableRange
-	// Where each set of the reach stands, none for one whose ends nothing asks for.
+	// Where each set of the reach stands, unlaid for one whose ends nothing asks for.
 	var setRanges as SetRanges
 	// The size of each run.
 	var sizes as Array with SegmentSize
@@ -242,13 +255,13 @@ type PartRoom
 		return PartRoom{memory: partMostBytes}
 	end 'whole'
 
-	// place gives a piece the next place of a segment that its alignment allows, none where the part has no more room for it.
-	function place(mutates self, cursor RunCursor, alignment Count, size Count, remainder Count = 0) returns Option with Count
+	// place gives a piece the next place of a segment that its alignment allows, and throws where the part has no more room for it.
+	function place(mutates self, cursor RunCursor, alignment Count, size Count, remainder Count = 0) returns Count throws Miss
 		let at = nextPlace(cursor.at, alignment: alignment, remainder: remainder)
 		let gap = try at - cursor.at otherwise panic("objects: a place before its segment's end")
-		if size > memory then return Option.none
-		memory = try memory - size - gap otherwise return Option.none
-		return Option.some(at)
+		if size > memory then throw Miss.notFound
+		memory = try memory - size - gap otherwise throw Miss.notFound
+		return at
 	end 'place'
 end 'PartRoom'
 
@@ -405,17 +418,16 @@ function laySection(mutates layout PartLayout, section Count, mutates cursors Ar
 	let held = layout.reach.sectionAt(section).clone()
 	let run = layout.runOf(section).ordinal as Count
 	// A table's sections follow one another without a gap, whatever each asks.
-	let entry = tableEntryBytes(held.kind)
-	let alignment = fieldAlignment(held.kind) if entry.isSome() else held.alignment
+	let alignment = fieldAlignment(held.kind) if isTableKind(held.kind) else held.alignment
 	let cursor = table.itemAt(cursors, at: run).clone()
-	let given = room.place(cursor, alignment: alignment, size: held.size, remainder: held.remainder)
-	if not given.isSome() then throw layout.reach.memberFault(section, why: PartFault.tooLarge)
-	let at = given.unwrap()
+	let at = try room.place(cursor, alignment: alignment, size: held.size, remainder: held.remainder) otherwise throw layout.reach.memberFault(section, why: PartFault.tooLarge)
 	layout.offsets.insert(section, value: at)
 	let finish = target.sum(at, b: held.size)
 	(try cursors.get(run) otherwise panic("objects: a run past the last")).at = finish
-	if held.contents.isSome() then (try cursors.get(run) otherwise panic("objects: a run past the last")).held = finish
-	if entry.isSome() then countEntries(layout, kind: held.kind, at: at, count: try held.size / entry.unwrap() otherwise panic("objects: a table of entries of no size"))
+	if held.contents.holdsBytes() then (try cursors.get(run) otherwise panic("objects: a run past the last")).held = finish
+	if let entry = try tableEntryBytes(held.kind) 'table'
+		countEntries(layout, kind: held.kind, at: at, count: try held.size / entry otherwise panic("objects: a table of entries of no size"))
+	end 'table'
 	if held.kind == SectionKind.frameEntry then layout.frames = table.successor(layout.frames)
 	for relocation in held.relocations 'relocations'
 		countDuty(layout, duty: dutyAt(layout.reach, section: section, relocation: relocation))
@@ -438,32 +450,32 @@ function setRangesOf(layout PartLayout) returns SetRanges
 	var ranges = SetRanges.create(0)
 	for set in layout.reach.linkSets 'sets'
 		if not set.isAsked 'unasked'
-			ranges.push(Option.none)
+			ranges.push(SetSpan.unlaid)
 			continue 'sets'
 		end 'unasked'
-		var range = Option.none as Option with SetRange
+		var range = SetSpan.unlaid
 		for section in set.sections 'sections'
 			let at = layout.offsetOf(section)
-			range = Option.some(joinedRange(range, own: SetRange.make(layout.runOf(section), start: at, finish: target.sum(at, b: layout.reach.sectionAt(section).size))))
+			range = SetSpan.laid(joinedRange(range, own: SetRange.make(layout.runOf(section), start: at, finish: target.sum(at, b: layout.reach.sectionAt(section).size))))
 		end 'sections'
 		if set.name == machoCommonSection 'commons'
 			for (i, at) in layout.commons.enumerated() 'symbols'
 				let size = commonHomeOf(layout.reach.selection.names.at(table.itemAt(layout.reach.commons, at: i as Count)).home).size
-				range = Option.some(joinedRange(range, own: SetRange.make(PieceRun.data, start: at, finish: target.sum(at, b: size))))
+				range = SetSpan.laid(joinedRange(range, own: SetRange.make(PieceRun.data, start: at, finish: target.sum(at, b: size))))
 			end 'symbols'
 		end 'commons'
 		// Of no section, both ends are one address that is not 0: of the code, since a part of the format that has such sets has code.
-		if not range.isSome() then range = Option.some(SetRange.make(PieceRun.code, start: 0, finish: 0))
+		if not range.isLaid() then range = SetSpan.laid(SetRange.make(PieceRun.code, start: 0, finish: 0))
 		ranges.push(range)
 	end 'sets'
 	return ranges
 end 'setRangesOf'
 
 // joinedRange is the bytes of a set with one more of its sections.
-function joinedRange(range Option with SetRange, own SetRange) returns SetRange
+function joinedRange(range SetSpan, own SetRange) returns SetRange
 	return match range 'range'
-		some(held) gives SetRange.make(held.run, start: min(held.start, own.start), finish: max(held.finish, own.finish))
-		none gives own.clone()
+		laid(held) gives SetRange.make(held.run, start: min(held.start, own.start), finish: max(held.finish, own.finish))
+		unlaid gives own.clone()
 	end 'range'
 end 'joinedRange'
 
@@ -505,9 +517,7 @@ function layCommons(mutates layout PartLayout, mutates cursors Array with RunCur
 		let place = memberPlaceOf(layout.reach.selection.request.archives, member: table.itemAt(layout.reach.selection.members, at: common.member))
 		let most = layout.reach.selection.request.image.pageBytes
 		if common.alignment > most then throw PartRefusal.member(place, why: PartFault.alignment(layout.reach.selection.names.at(name).text.clone(), bytes: common.alignment, most: most))
-		let given = room.place(table.itemAt(cursors, at: data).clone(), alignment: common.alignment, size: common.size)
-		if not given.isSome() then throw PartRefusal.member(place, why: PartFault.tooLarge)
-		let at = given.unwrap()
+		let at = try room.place(table.itemAt(cursors, at: data).clone(), alignment: common.alignment, size: common.size) otherwise throw PartRefusal.member(place, why: PartFault.tooLarge)
 		layout.commons.push(at)
 		(try cursors.get(data) otherwise panic("objects: a run past the last")).at = target.sum(at, b: common.size)
 	end 'commons'
@@ -525,9 +535,7 @@ end 'commonHomeOf'
 // layPiece gives a piece of the link's own its place in a run whose bytes are all held.
 function layPiece(run PieceRun, alignment Count, size Count, mutates cursors Array with RunCursor, mutates room PartRoom) returns Count throws PartRefusal
 	let place = run.ordinal as Count
-	let given = room.place(table.itemAt(cursors, at: place).clone(), alignment: alignment, size: size)
-	if not given.isSome() then throw PartRefusal.tooLarge
-	let at = given.unwrap()
+	let at = try room.place(table.itemAt(cursors, at: place).clone(), alignment: alignment, size: size) otherwise throw PartRefusal.tooLarge
 	let finish = target.sum(at, b: size)
 	(try cursors.get(place) otherwise panic("objects: a run past the last")).at = finish
 	(try cursors.get(place) otherwise panic("objects: a run past the last")).held = finish
@@ -548,11 +556,8 @@ end 'layJumps'
 function slotOrdering(slots ImportSlots, a Count, b Count) returns Ordering
 	let first = table.itemAt(slots, at: a)
 	let second = table.itemAt(slots, at: b)
-	if first.library.isSome() != second.library.isSome() then return Ordering.lessThan if first.library.isSome() else Ordering.greaterThan
-	if first.library.isSome() 'system'
-		let libraries = table.countOrder(first.library.clone().unwrap(), b: second.library.clone().unwrap())
-		if libraries != Ordering.equalTo then return libraries
-	end 'system'
+	let libraries = first.library.ordering(second.library)
+	if libraries != Ordering.equalTo then return libraries
 	return first.name.compare(second.name)
 end 'slotOrdering'
 

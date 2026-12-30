@@ -1,6 +1,11 @@
 // `awaitany`: the latency of a select that a reply from another machine has to break, at each processor count. The program
 // prints nothing, since a print moves the window it measures, so its exit status is its whole report.
 
+union LongestWait
+	untested
+	waited(value LatencyMs)
+end 'LongestWait'
+
 let gatedProcsFlag = "gated-procs"
 
 let lateMsFlag = "late-ms"
@@ -71,12 +76,12 @@ type AwaitTally
 	var others as Count
 	// otherKinds are the distinct things the other runs did.
 	var otherKinds as StringArray
-	var worstMs as Option with LatencyMs
+	var worstMs as LongestWait
 	// detail is what the first failing run leaves to look at.
 	var detail as String
 
 	static function create() returns Self
-		return Self{clean: 0, late: 0, wrong: 0, others: 0, otherKinds: StringArray.create(0), worstMs: Option.none, detail: ""}
+		return Self{clean: 0, late: 0, wrong: 0, others: 0, otherKinds: StringArray.create(0), worstMs: LongestWait.untested, detail: ""}
 	end 'create'
 
 	function add(mutates self, run AwaitRun)
@@ -104,11 +109,10 @@ type AwaitTally
 	end 'unexpected'
 
 	function waited(mutates self, ms LatencyMs)
-		let worst = worstMs.clone()
-		if worst.isSome() 'seen'
-			if ms <= worst.unwrap() then return
+		worstMs = match worstMs 'seen'
+			waited(previous) gives LongestWait.waited(max(previous, ms))
+			untested gives LongestWait.waited(ms)
 		end 'seen'
-		worstMs = Option.some(ms)
 	end 'waited'
 
 	function runs() returns Count
@@ -121,8 +125,8 @@ type AwaitTally
 
 	function worstText() returns String
 		return match worstMs 'worst'
-			some(ms) gives "{ms}"
-			none gives absentFigure.clone()
+			waited(ms) gives "{ms}"
+			untested gives absentFigure.clone()
 		end 'worst'
 	end 'worstText'
 end 'AwaitTally'

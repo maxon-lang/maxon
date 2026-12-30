@@ -2,18 +2,23 @@
 // where the link places it. One that is known only where the image runs is written as it is from the image's start, for the open
 // to add the start to, and one of a dynamic library's name is left to the open whole.
 
+// CallFramesPlace is where a part's entries are among the image's call frames, in an image that has them.
+export union CallFramesPlace
+	inPart
+	inImage(at Count)
+end 'CallFramesPlace'
+
 // PartPlacement is where the image puts each segment of a part, by the segment's order: its address from the image's start,
 // the number of the section of the image that holds it, and where that section starts, which is not the segment's own start
-// where several parts share the section. The base is the address of the image's start, 0 where the system may move it. callFrames is
-// where the part's entries are among the image's call frames, none in an image that leaves them in the part.
+// where several parts share the section. The base is the address of the image's start, 0 where the system may move it.
 export type PartPlacement
 	var base as Count
 	var starts as table.Places
 	var sections as table.Places
 	var sectionStarts as table.Places
-	var callFrames as Option with Count
+	var callFrames as CallFramesPlace
 
-	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places, consumes callFrames Option with Count = Option.none) returns PartPlacement
+	export static function make(base Count, consumes starts table.Places, consumes sections table.Places, consumes sectionStarts table.Places, consumes callFrames CallFramesPlace = CallFramesPlace.inPart) returns PartPlacement
 		return PartPlacement{base: base, starts: starts, sections: sections, sectionStarts: sectionStarts, callFrames: callFrames}
 	end 'make'
 
@@ -28,8 +33,8 @@ export type PartPlacement
 			relocatedConstants or
 			data gives table.itemAt(starts, at: run.ordinal as Count)
 			callFrames gives match self.callFrames 'frames'
-				some(at) gives at
-				none gives panic("objects: call frames in an image that leaves them in the part")
+				inImage(at) gives at
+				inPart gives panic("objects: call frames in an image that leaves them in the part")
 			end 'frames'
 		end 'run'
 	end 'startOfRun'
@@ -249,8 +254,8 @@ function heldBytes(layout PartLayout) returns SegmentBytes
 		let filler = trap.clone() if run == PieceRun.code else zeros.clone()
 		for section in layout.order 'sections'
 			let held = layout.reach.sectionAt(section)
-			if layout.runOf(section) != run or not held.contents.isSome() then continue 'sections'
-			let span = held.contents.clone().unwrap()
+			if layout.runOf(section) != run then continue 'sections'
+			let span = try held.contents.span() otherwise continue 'sections'
 			pad(bytes, upTo: layout.offsetOf(section), filler: filler)
 			bytes.append((try table.itemAt(layout.reach.selection.request.archives, at: layout.reach.memberHolding(section).archive).archive.file.slice(span.start, endIndex: span.finish()) otherwise panic("objects: a section past its file")).toArray())
 		end 'sections'
@@ -267,26 +272,28 @@ function pad(mutates bytes ByteArray, upTo Count, filler ByteArray)
 	end 'padding'
 end 'pad'
 
-// addressOf is where in the part a target stands, none for one that is not in it.
-function addressOf(layout PartLayout, leads LinkTarget) returns Option with PartAddress
+// addressOf is where in the part a target stands, and throws for one that is not in it.
+function addressOf(layout PartLayout, leads LinkTarget) returns PartAddress throws Miss
 	return match leads 'leads'
-		section(number, at) gives Option.some(PartAddress.make(layout.runOf(number), at: target.sum(layout.offsetOf(number), b: at)))
-		common(name) gives Option.some(PartAddress.make(PieceRun.data, at: table.itemAt(layout.commons, at: placeIn(layout.reach.commonAt, key: name))))
-		imported(name) gives Option.some(PartAddress.make(PieceRun.code, at: placeIn(layout.jumps, key: placeIn(layout.reach.slotAt, key: name))))
-		importedWord(name) gives Option.some(PartAddress.make(PieceRun.relocatedConstants, at: placeIn(layout.slotOffsets, key: placeIn(layout.reach.slotAt, key: name))))
-		word(at) gives Option.some(PartAddress.make(PieceRun.relocatedConstants, at: table.itemAt(layout.wordOffsets, at: at)))
-		setStart(set) gives Option.some(setPlace(layout, set: set, isStop: false))
-		setStop(set) gives Option.some(setPlace(layout, set: set, isStop: true))
+		section(number, at) gives PartAddress.make(layout.runOf(number), at: target.sum(layout.offsetOf(number), b: at))
+		common(name) gives PartAddress.make(PieceRun.data, at: table.itemAt(layout.commons, at: placeIn(layout.reach.commonAt, key: name)))
+		imported(name) gives PartAddress.make(PieceRun.code, at: placeIn(layout.jumps, key: placeIn(layout.reach.slotAt, key: name)))
+		importedWord(name) gives PartAddress.make(PieceRun.relocatedConstants, at: placeIn(layout.slotOffsets, key: placeIn(layout.reach.slotAt, key: name)))
+		word(at) gives PartAddress.make(PieceRun.relocatedConstants, at: table.itemAt(layout.wordOffsets, at: at))
+		setStart(set) gives setPlace(layout, set: set, isStop: false)
+		setStop(set) gives setPlace(layout, set: set, isStop: true)
 		absolute or
 		importedAddress or
-		imageStart gives Option.none
+		imageStart throws Miss.notFound
 		missing gives panic("objects: a missing name in a part that is laid")
 	end 'leads'
 end 'addressOf'
 
 function setPlace(layout PartLayout, set Count, isStop bool) returns PartAddress
-	let range = table.itemAt(layout.setRanges, at: set).clone().unwrap()
-	return PartAddress.make(range.run, at: range.finish if isStop else range.start)
+	match table.itemAt(layout.setRanges, at: set) 'span'
+		laid(range) then return PartAddress.make(range.run, at: range.finish if isStop else range.start)
+		unlaid then panic("objects: an end of a set that the link never laid")
+	end 'span'
 end 'setPlace'
 
 function placeIn(places table.IntMap with Count, key Count) returns Count
@@ -295,8 +302,9 @@ end 'placeIn'
 
 // valueOf is a target's address, counted as the placement's base is. One that only the open knows is 0 until then.
 function valueOf(part PlacedPart, leads LinkTarget) returns Count
-	let address = addressOf(part.layout, leads: leads)
-	if address.isSome() then return part.placedAt(address.unwrap())
+	if let address = try addressOf(part.layout, leads: leads) 'address'
+		return part.placedAt(address)
+	end 'address'
 	return match leads 'leads'
 		absolute(value) gives value
 		imageStart gives part.placement.base
@@ -435,9 +443,8 @@ function fieldWritten(mutates part PlacedPart, place PartAddress, kind Relocatio
 end 'fieldWritten'
 
 function runHolding(layout PartLayout, leads LinkTarget) returns PieceRun
-	let address = addressOf(layout, leads: leads)
-	if not address.isSome() then panic("objects: a section of what stands in none")
-	return address.unwrap().run
+	let address = try addressOf(layout, leads: leads) otherwise panic("objects: a section of what stands in none")
+	return address.run
 end 'runHolding'
 
 function writeInPart(mutates part PlacedPart, place PartAddress, width Count, value Count)

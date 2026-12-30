@@ -3,31 +3,49 @@
 
 let testProgressEveryMs = 1000
 
-// takenTestProgressFile is the file that the command is to write its progress to, none where no parent asked for it.
-function takenTestProgressFile() returns Option with String
-	let named = try Process.environmentVariable(toolchild.testProgressVariable) otherwise return Option.none
+// takenTestProgressFile is the file that the command is to write its progress to, where a parent asked for it.
+function takenTestProgressFile() returns String throws Miss
+	let named = try Process.environmentVariable(toolchild.testProgressVariable) otherwise throw Miss.notFound
 	try Process.removeEnvironmentVariable(toolchild.testProgressVariable) otherwise panic("driver: {toolchild.testProgressVariable} cannot be taken out of the environment")
-	if named.isEmpty() then return Option.none
-	return Option.some(named)
+	if named.isEmpty() then throw Miss.notFound
+	return named
 end 'takenTestProgressFile'
+
+// WrittenProgress is how many tests were done in the last line written.
+union WrittenProgress
+	noLine
+	line(done toolchild.TestCount)
+
+	function isOf(count toolchild.TestCount) returns bool
+		return match self 'written'
+			line(done) gives done == count
+			noLine gives false
+		end 'written'
+	end 'isOf'
+end 'WrittenProgress'
+
+// ProgressTicker is the ticker that writes the progress while the run goes on.
+union ProgressTicker
+	idle
+	armed(ticker Ticker)
+end 'ProgressTicker'
 
 // TestProgressFile writes the counts of a run: the first as the run begins, then at most one line each
 // testProgressEveryMs, and the last at its end. A line that cannot be written is left out: the run is not about it.
 service TestProgressFile implements Ends has stopPolicy Drain
 	var path as String
 	var count as toolchild.TestProgressCount
-	// written is how many were done in the last line, none before the first.
-	var written as Option with toolchild.TestCount
-	var ticker as Option with Ticker
+	var written as WrittenProgress
+	var ticker as ProgressTicker
 
 	static function create(consumes path String) returns Self
-		return Self{path: path, count: toolchild.TestProgressCount.of(0, selected: 0), written: Option.none, ticker: Option.none}
+		return Self{path: path, count: toolchild.TestProgressCount.of(0, selected: 0), written: WrittenProgress.noLine, ticker: ProgressTicker.idle}
 	end 'create'
 
 	export function began(mutates self, selected toolchild.TestCount)
 		self.count.selected = selected
 		self.writeWhereChanged()
-		self.replaceTicker(Option.some(Ticker.notifyEvery(testProgressEveryMs, message: self.handle.post(TestProgressFile.Message.tick))))
+		self.replaceTicker(ProgressTicker.armed(Ticker.notifyEvery(testProgressEveryMs, message: self.handle.post(TestProgressFile.Message.tick))))
 	end 'began'
 
 	export function settled(mutates self, tests toolchild.TestCount)
@@ -36,40 +54,40 @@ service TestProgressFile implements Ends has stopPolicy Drain
 
 	export function tick(mutates self)
 		self.writeWhereChanged()
-		match consumes exchange(self.ticker, value: Option.none as Option with Ticker) 'armed'
-			some(armed) then self.replaceTicker(Option.some(rearmed(armed, message: self.handle.post(TestProgressFile.Message.tick))))
-			none then return
-		end 'armed'
+		match consumes exchange(self.ticker, value: ProgressTicker.idle) 'held'
+			armed(held) then self.replaceTicker(ProgressTicker.armed(rearmed(held, message: self.handle.post(TestProgressFile.Message.tick))))
+			idle then return
+		end 'held'
 	end 'tick'
 
 	// ended writes the last line, and is true once it is written, for the run to wait for.
 	export function ended(mutates self) returns bool
-		self.replaceTicker(Option.none)
+		self.replaceTicker(ProgressTicker.idle)
 		self.writeWhereChanged()
 		return true
 	end 'ended'
 
 	// replaceTicker puts next in the ticker's place, ending the one that was there.
-	function replaceTicker(mutates self, consumes next Option with Ticker)
+	function replaceTicker(mutates self, consumes next ProgressTicker)
 		match consumes exchange(self.ticker, value: next) 'held'
-			some(held) then held.cancel()
-			none then return
+			armed(held) then held.cancel()
+			idle then return
 		end 'held'
 	end 'replaceTicker'
 
 	function writeWhereChanged(mutates self)
-		if self.written.holds(self.count.done) then return
+		if self.written.isOf(self.count.done) then return
 		let file = try FilePath.from(self.path) otherwise return
 		var writer = try FileWriter.openAppend(file) otherwise return
 		try writer.writeAllText(self.count.line()) otherwise return
-		self.written = Option.some(self.count.done)
+		self.written = WrittenProgress.line(self.count.done)
 	end 'writeWhereChanged'
 
 	function finish(consumes self)
-		match consumes self.ticker 'armed'
-			some(armed) then armed.cancel()
-			none then return
-		end 'armed'
+		match consumes self.ticker 'held'
+			armed(held) then held.cancel()
+			idle then return
+		end 'held'
 	end 'finish'
 end 'TestProgressFile'
 
@@ -79,45 +97,52 @@ function rearmed(consumes ticker Ticker, consumes message PostedMessage) returns
 	return armed
 end 'rearmed'
 
-// TestProgress is the writer of a run's progress, none where no parent asked for it.
-typealias TestProgress = Option with TestProgressFile.owner
+// TestProgress is the writer of a run's progress, which a run has where a parent asked for it.
+union TestProgress
+	unreported
+	writtenBy(owner TestProgressFile.owner)
+end 'TestProgress'
 
-typealias TestProgressHandle = Option with TestProgressFile.handle
+// TestProgressHandle is what a run tells that writer by.
+union TestProgressHandle
+	unreported
+	writtenBy(writer TestProgressFile.handle)
+end 'TestProgressHandle'
 
-function startedTestProgress(file Option with String) returns TestProgress
+function startedTestProgress(file ProgressFile) returns TestProgress
 	return match file 'asked'
-		some(path) gives Option.some(spawn TestProgressFile.create(path.clone()))
-		none gives Option.none
+		named(path) gives TestProgress.writtenBy(spawn TestProgressFile.create(path.clone()))
+		quiet gives TestProgress.unreported
 	end 'asked'
 end 'startedTestProgress'
 
 function progressHandleOf(progress TestProgress) returns TestProgressHandle
-	return match progress 'writer'
-		some(owner) gives Option.some(owner.handle)
-		none gives Option.none
-	end 'writer'
+	return match progress 'reported'
+		writtenBy(owner) gives TestProgressHandle.writtenBy(owner.handle)
+		unreported gives TestProgressHandle.unreported
+	end 'reported'
 end 'progressHandleOf'
 
 function testsBegan(progress TestProgressHandle, selected toolchild.TestCount)
-	match progress 'writer'
-		some(writer) then try writer.began(selected) otherwise panic("test: the writer of the progress ended before the run")
-		none then return
-	end 'writer'
+	match progress 'reported'
+		writtenBy(writer) then try writer.began(selected) otherwise panic("test: the writer of the progress ended before the run")
+		unreported then return
+	end 'reported'
 end 'testsBegan'
 
 function testsSettled(progress TestProgressHandle, tests toolchild.TestCount)
-	match progress 'writer'
-		some(writer) then try writer.settled(tests) otherwise panic("test: the writer of the progress ended before the run")
-		none then return
-	end 'writer'
+	match progress 'reported'
+		writtenBy(writer) then try writer.settled(tests) otherwise panic("test: the writer of the progress ended before the run")
+		unreported then return
+	end 'reported'
 end 'testsSettled'
 
 // endTestProgress writes the last line of a run and ends the writer.
 function endTestProgress(consumes progress TestProgress)
-	match consumes progress 'writer'
-		some(owner) then endWriter(owner)
-		none then return
-	end 'writer'
+	match consumes progress 'reported'
+		writtenBy(owner) then endWriter(owner)
+		unreported then return
+	end 'reported'
 end 'endTestProgress'
 
 function endWriter(consumes owner TestProgressFile.owner)

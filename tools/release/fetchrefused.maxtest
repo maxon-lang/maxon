@@ -112,15 +112,20 @@ test 'a gateway timeout of the release host is asked again once, and the seed ar
 	_ = Directory.removeTree(mirror)
 end 'a gateway timeout of the release host is asked again once, and the seed arrives'
 
+union HostRefusal
+	serve
+	reject(code HttpStatusNumber)
+end 'HostRefusal'
+
 // A fetch of the tag over a release host of the mirror, which answers its checksums with the status where one is given: the
 // fetch fails, naming their URL and the needle, after that one request.
-function expectRefusedOnce(tag String, forbidden Option with HttpStatusNumber, needle String, fetch FetchRequest) throws TestFailure
+function expectRefusedOnce(tag String, forbidden HostRefusal, needle String, fetch FetchRequest) throws TestFailure
 	let mirror = seedMirror()
 	let checkout = ScriptCheckout.make()
 	var script = HostScript.make()
 	match forbidden 'status'
-		some(code) then script.always("{tag}/{checksumsAsset}", answer: HostAnswer.status(code))
-		none then break
+		reject(code) then script.always("{tag}/{checksumsAsset}", answer: HostAnswer.status(code))
+		serve then break
 	end 'status'
 	let hosted = ranWhileServing(mirror, script: script, request: fetch(checkout, [tag.clone()]))
 	try hosted.run.expectFailure(["{hosted.base}/{tag}/{checksumsAsset}", needle.clone()])
@@ -130,12 +135,12 @@ function expectRefusedOnce(tag String, forbidden Option with HttpStatusNumber, n
 end 'expectRefusedOnce'
 
 test 'a 404 of the release host fails at once, naming the URL'
-	let none = Option.none as Option with HttpStatusNumber
+	let none = HostRefusal.serve
 	expectRefusedOnce(seedTagUnpublished, forbidden: none, needle: "{seedTagUnpublished} is not published", fetch: fetchRequest)
 end 'a 404 of the release host fails at once, naming the URL'
 
 test 'a 403 of the release host fails at once, naming the URL and the answer'
-	expectRefusedOnce(seedTagForbidden, forbidden: Option.some(403 as HttpStatusNumber), needle: "HTTP 403", fetch: fetchRequest)
+	expectRefusedOnce(seedTagForbidden, forbidden: HostRefusal.reject(403 as HttpStatusNumber), needle: "HTTP 403", fetch: fetchRequest)
 end 'a 403 of the release host fails at once, naming the URL and the answer'
 
 // The path of the mirror's archive of seed tag A on a release host.

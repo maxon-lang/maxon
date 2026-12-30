@@ -28,7 +28,7 @@ The interpreter runs the process's own handle and the signals the program sends 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `pid` | `Pid` | — | The process's id. |
-| `parent` | `Option with Pid` | — | Its parent's id, `none` for a process that the host gives no parent. |
+| `parent` | `ProcessParent` | — | The parent recorded in the process listing. |
 | `name()` | `borrowed String` | — | The name the host gives the executable. It views the listing's buffer and is valid while the entry lives; `.clone()` keeps it longer. |
 | `startTime()` | `Reading with Timestamp` | — | When the process started, in UTC. |
 | `cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |
@@ -38,6 +38,17 @@ The interpreter runs the process's own handle and the signals the program sends 
 
 An entry is a value that is never refreshed and stays good after the call that gave it. The identity of a process is its id with its start
 time, since an id is used again once its process has ended.
+
+## ProcessParent
+
+| `ProcessParent` case | Meaning |
+|---|---|
+| `child(of Pid)` | The host gave the parent's id. |
+| `parentless` | The host gave no parent. |
+
+| Method | Returns | Description |
+|---|---|---|
+| `isChildOf(pid Pid)` | `bool` | `entry.parent.isChildOf(pid)` is true only for `child(pid)`. |
 
 ## ProcessError
 
@@ -56,7 +67,7 @@ or the signal a host has no number for.
 
 ## Reading with T
 
-A figure that a host may not give is a `Reading with T`, never a 0 and never an `Option`, because the cause stays:
+A `Reading with T` tells why a host could not give a figure, so a reading of 0 is unambiguous.
 
 | `Reading` case | Meaning |
 |----------------|---------|

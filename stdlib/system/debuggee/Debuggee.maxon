@@ -373,11 +373,11 @@ end 'win64ResumeThread'
 let Win64ContextRegisterFile = Win64ContextControl or Win64ContextInteger or Win64ContextFloatingPoint
 
 // win64ContextOf is the CONTEXT of a suspended thread, read through scratch at `at` with its flags word set to `flags`: the
-// families it names, in the low dword. None where the system refuses it.
-function win64ContextOf(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterBlock
+// families it names, in the low dword. `unreadable` where the system refuses it.
+function win64ContextOf(thread RegisterWord, flags RegisterWord, scratch ScratchPages, at ScratchOffset) returns RegisterBlock throws DebuggeeError
 	scratch.setWord(try (at + Win64ContextFlagsOffset) as ScratchOffset otherwise panic("a CONTEXT past the scratch region"), value: flags)
-	if windowsDebugCall(WindowsDebugVerb.readContext, a0: thread, a1: scratch.addressOf(at), a2: 0, a3: 0, a4: 0) != Win32True then return core.Option.none
-	return core.Option.some(RegisterBlock.readFrom(scratch, at: at, length: Win64ContextBytes))
+	if windowsDebugCall(WindowsDebugVerb.readContext, a0: thread, a1: scratch.addressOf(at), a2: 0, a3: 0, a4: 0) != Win32True then throw DebuggeeError.unreadable
+	return RegisterBlock.readFrom(scratch, at: at, length: Win64ContextBytes)
 end 'win64ContextOf'
 
 let DebugScratchBytes = 0x1000 as ScratchBytes
@@ -702,9 +702,8 @@ public type DebugPort
 		// The requested families are the low dword of this word and `MxCsr` is the high one, which is kept
 		// as the host left it because `writeContext` writes the whole record back.
 		let held = self.scratch.word(ContextFlagsSlot)
-		let read = win64ContextOf(thread.word(), flags: (try held - (held and LowDwordMask) otherwise panic("out of range")) or Win64ContextRegisterFile, scratch: self.scratch, at: ContextSlot)
-		if not read.isSome() then throw DebuggeeError.unreadable
-		return read.unwrap()
+		let flags = (try held - (held and LowDwordMask) otherwise panic("out of range")) or Win64ContextRegisterFile
+		return try win64ContextOf(thread.word(), flags: flags, scratch: self.scratch, at: ContextSlot)
 	end 'readContext'
 
 	public function writeContext(thread DebugHandle, context RegisterBlock) throws DebuggeeError
@@ -1222,28 +1221,25 @@ public type ProcessTrace
 	/// The thread that `parent` made, while `parent` stands at the stop for its clone; `unreadable` at any other stop, and
 	/// where a kill has taken `parent` from there since its report.
 	public function cloneChild(parent DebuggeeThreadId) returns DebuggeeThreadId throws DebuggeeError
-		match self.threadOfEvent(parent, first: PtraceEventFork, last: PtraceEventClone) 'made'
-			some(thread) then return thread
-			none then throw DebuggeeError.unreadable
-		end 'made'
+		return try self.threadOfEvent(parent, first: PtraceEventFork, last: PtraceEventClone)
 	end 'cloneChild'
 
-	// threadOfEvent is the thread that the kernel's message of a stop names, none where the thread does not stand at an event of those
-	// from first to last. The message is read before the event: a kill takes the thread from its stop to the one on its way out, whose
+	// threadOfEvent is the thread that the kernel's message of a stop names, `unreadable` where the thread does not stand at an event
+	// of those from first to last. The message is read before the event: a kill takes the thread from its stop to the one on its way out, whose
 	// message is its exit's status, and it comes to no other event unresumed.
-	function threadOfEvent(thread DebuggeeThreadId, first RegisterWord, last RegisterWord) returns core.Option with DebuggeeThreadId
-		let named = try self.ptraceWordInto(PtraceGetEventMessage, thread: thread, address: 0, slot: TraceEventMessageSlot, refusal: DebuggeeError.unreadable) otherwise return core.Option.none
+	function threadOfEvent(thread DebuggeeThreadId, first RegisterWord, last RegisterWord) returns DebuggeeThreadId throws DebuggeeError
+		let named = try self.ptraceWordInto(PtraceGetEventMessage, thread: thread, address: 0, slot: TraceEventMessageSlot, refusal: DebuggeeError.unreadable)
 		self.scratch.setWord(TraceSigInfoCodeSlot, value: 0)
-		if not self.signalInfoRead(thread) then return core.Option.none
+		if not self.signalInfoRead(thread) then throw DebuggeeError.unreadable
 		let event = (self.scratch.word(TraceSigInfoCodeSlot) and LowDwordMask) shr SignalCodeEventShift
-		if event < first or event > last then return core.Option.none
-		return core.Option.some(try named as DebuggeeThreadId otherwise panic("out of range"))
+		if event < first or event > last then throw DebuggeeError.unreadable
+		return try named as DebuggeeThreadId otherwise panic("out of range")
 	end 'threadOfEvent'
 
-	/// Where the stopped `thread` stands at its process's `execve`, the id that the thread which made it had before; none at
-	/// any other stop.
-	public function executedAs(thread DebuggeeThreadId) returns core.Option with DebuggeeThreadId
-		return self.threadOfEvent(thread, first: PtraceEventExec, last: PtraceEventExec)
+	/// Where the stopped `thread` stands at its process's `execve`, the id that the thread which made it had before;
+	/// `unreadable` at any other stop, and where a kill has taken `thread` from there since its report.
+	public function executedAs(thread DebuggeeThreadId) returns DebuggeeThreadId throws DebuggeeError
+		return try self.threadOfEvent(thread, first: PtraceEventExec, last: PtraceEventExec)
 	end 'executedAs'
 
 	function ptraceWordInto(request RegisterWord, thread DebuggeeThreadId, address RegisterWord, slot ScratchOffset, refusal DebuggeeError) returns RegisterWord throws DebuggeeError

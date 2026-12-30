@@ -41,9 +41,8 @@ type PassedValues
 		ir.constantDefinitions(f, defAt: constants)
 		for i in 0 upto f.debug.count() 'entries'
 			if not ir.strays(f, flow: flow, constants: constants, i: i) then continue 'entries'
-			match self.oneValueAt(f, r: f.debugAt(i).reg, at: f.debugAt(i).block) 'value'
-				some(v) then ir.renameDefinition(f, i: i, to: v)
-				none then break
+			if let v = try self.oneValueAt(f, r: f.debugAt(i).reg, at: f.debugAt(i).block) 'value'
+				ir.renameDefinition(f, i: i, to: v)
 			end 'value'
 			if ir.strays(f, flow: flow, constants: constants, i: i) then ir.endValue(f, i: i)
 		end 'entries'
@@ -51,7 +50,7 @@ type PassedValues
 
 	// oneValueAt is a register of the value that each edge which leads to block at passes for the parameter r, where they
 	// pass one value (ir.sameValue): an edge leads there where it enters r's block, or a block that reaches at by another way.
-	function oneValueAt(mutates self, f ir.IrFunction, r ir.Reg, at Count) returns Option with ir.Reg
+	function oneValueAt(mutates self, f ir.IrFunction, r ir.Reg, at Count) returns ir.Reg throws Miss
 		let home = flow.segBlockAt(flow.defs.segAt(ir.regIndex(r)))
 		var one = ir.noReg
 		for i in 0 upto params.count() 'passed'
@@ -65,10 +64,11 @@ type PassedValues
 			if one == ir.noReg 'first'
 				one = v
 			end 'first' else if not ir.sameValue(f, defs: flow.defs, x: one, y: v) 'unalike'
-				return Option.none
+				throw Miss.notFound
 			end 'unalike'
 		end 'passed'
-		return Option.none if one == ir.noReg else Option.some(one)
+		if one == ir.noReg then throw Miss.notFound
+		return one
 	end 'oneValueAt'
 
 	// leads is whether a path of f goes from block from to block to without running on past block around.

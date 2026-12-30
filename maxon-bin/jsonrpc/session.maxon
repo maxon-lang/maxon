@@ -22,17 +22,23 @@ export union ClientRead
 	broken(detail String)
 end 'ClientRead'
 
+// Waiter is who waits for the next item of an InboxQueue.
+union Waiter uses Answer
+	nobody
+	awaiting(asked Answer)
+end 'Waiter'
+
 // InboxQueue is the single-waiter FIFO queue behind a session inbox: an arriving item answers a waiting reply at once or
 // queues until the next wait. It is kept generic over Item so both stdio reads and linear HTTP arrivals share one mechanism.
 export type InboxQueue uses Item
 	export typealias Items = Array with Item
 	export typealias ItemReply = stdlib.Reply with Item
-	typealias WaitingItem = Option with ItemReply
+	typealias WaitingItem = Waiter with ItemReply
 	var queued as Items
 	var waiting as WaitingItem
 
 	export static function create() returns Self
-		return Self{queued: Items.create(0), waiting: WaitingItem.none}
+		return Self{queued: Items.create(0), waiting: WaitingItem.nobody}
 	end 'create'
 
 	export function takeOrWait(mutates self, consumes asked ItemReply)
@@ -40,16 +46,16 @@ export type InboxQueue uses Item
 			asked.answer(self.queued.remove(0))
 			return
 		end 'ready'
-		match consumes exchange(self.waiting, value: WaitingItem.some(asked)) 'previous'
-			some(_) then panic("jsonrpc.InboxQueue: a second waiter arrived while one was waiting")
-			none then return
+		match consumes exchange(self.waiting, value: WaitingItem.awaiting(asked)) 'previous'
+			awaiting(_) then panic("jsonrpc.InboxQueue: a second waiter arrived while one was waiting")
+			nobody then return
 		end 'previous'
 	end 'takeOrWait'
 
 	export function put(mutates self, consumes item Item)
-		match consumes exchange(self.waiting, value: WaitingItem.none) 'waiter'
-			some(asked) then asked.answer(item)
-			none then self.queued.push(item)
+		match consumes exchange(self.waiting, value: WaitingItem.nobody) 'waiter'
+			awaiting(asked) then asked.answer(item)
+			nobody then self.queued.push(item)
 		end 'waiter'
 	end 'put'
 

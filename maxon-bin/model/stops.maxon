@@ -40,6 +40,17 @@ export type StopTally
 	end 'text'
 end 'StopTally'
 
+// ForeignReturn is a return of another green thread, held to a stop within a stack that moves, which no move can carry.
+union ForeignReturn implements Error
+	held(green Count)
+
+	function green() returns Count
+		return match self 'return'
+			held(green) gives green
+		end 'return'
+	end 'green'
+end 'ForeignReturn'
+
 // Each process can have a different return held at the same virtual address.
 type StopsOwed
 	var bySlot as table.IntMap with StopOwed
@@ -59,9 +70,9 @@ type StopsOwed
 		bySlot.insert(slot, value: owed)
 	end 'hold'
 
-	// made is the return held at slot, which is held no more, none where none is.
-	function made(mutates self, slot Count) returns Option with StopOwed
-		return bySlot.remove(slot)
+	// made is the return held at slot, which is held no more, and throws where none is.
+	function made(mutates self, slot Count) returns StopOwed throws Miss
+		return try bySlot.remove(slot) otherwise throw Miss.notFound
 	end 'made'
 
 	// within are the words of [low, high) that hold a return held to a stop, in the order of their addresses.
@@ -75,14 +86,13 @@ type StopsOwed
 	end 'within'
 
 	// moveWith has the returns held to a stop on the stack of the green thread at green go with a move of it, each the same return to judge.
-	// A return of another green thread held there is one that no move can carry: the move ends at it, and gives that thread.
-	function moveWith(mutates self, green Count, move StackMove) returns Option with Count
+	// A return of another green thread held there is one that no move can carry: the move ends at it, and throws that thread.
+	function moveWith(mutates self, green Count, move StackMove) throws ForeignReturn
 		for slot in self.within(move.lowest, high: move.high) 'slots'
-			let owed = bySlot.remove(slot).unwrap()
-			if owed.green != green then return Option.some(owed.green)
+			let owed = try bySlot.remove(slot) otherwise panic("model: the slot {slot} of a return held to a stop holds none")
+			if owed.green != green then throw ForeignReturn.held(owed.green)
 			bySlot.insert(move.moved(slot), value: owed)
 		end 'slots'
-		return Option.none
 	end 'moveWith'
 end 'StopsOwed'
 
@@ -102,8 +112,9 @@ extension Machine
 	// before the handler looks: one made while it runs, which its own signal brings, holds no return to a stop.
 	function preemptHandlerEntered(mutates self, signal Count, ucontext Count)
 		if signal != target.linuxSignalNumber(preemptSignalName) then return
-		let stands = self.askStanding().isSome()
-		thread.askedContext = ucontext if stands else 0
+		thread.askedContext = 0
+		_ = try self.askStanding() otherwise return
+		thread.askedContext = ucontext
 	end 'preemptHandlerEntered'
 
 	// preemptHandlerReturned holds a return to a stop where rt_sigreturn, which has restored the running thread from the
@@ -111,179 +122,134 @@ extension Machine
 	function preemptHandlerReturned(mutates self, ucontext Count)
 		if thread.askedContext != ucontext then return
 		thread.askedContext = 0
-		match consumes self.askStanding() 'asked'
-			some(green) then self.holdStop(green)
-			none then return
-		end 'asked'
+		let green = try self.askStanding() otherwise return
+		self.holdStop(green)
 	end 'preemptHandlerReturned'
 
 	// askStanding is the green thread the running thread runs, where it is asked to stop, is in no bracketed call and no test
-	// keeps green threads unpreempted.
-	function askStanding(mutates self) returns Option with Count
-		return match consumes self.runningContext() 'running'
-			some(context) gives self.askedOf(context)
-			none gives Option.none
-		end 'running'
+	// keeps green threads unpreempted, and throws where none is.
+	function askStanding(mutates self) returns Count throws Miss
+		let context = try self.runningContext()
+		return try self.askedOf(context)
 	end 'askStanding'
 
-	function askedOf(mutates self, context Count) returns Option with Count
-		if self.isSetAt(context, offset: contextSyscallOffset) or self.testKeepsUnpreempted(context) then return Option.none
-		return match consumes self.addressIn(context, offset: contextGreenOffset) 'runs'
-			some(green) gives Option.some(green) if self.isSetAt(green, offset: greenPreemptOffset) else Option.none
-			none gives Option.none
-		end 'runs'
+	function askedOf(mutates self, context Count) returns Count throws Miss
+		if self.isSetAt(context, offset: contextSyscallOffset) or self.testKeepsUnpreempted(context) then throw Miss.notFound
+		let green = try self.addressIn(context, offset: contextGreenOffset)
+		if not self.isSetAt(green, offset: greenPreemptOffset) then throw Miss.notFound
+		return green
 	end 'askedOf'
 
-	// runningContext is the context of the running thread, none where its slot holds none or is another thread's.
-	function runningContext(mutates self) returns Option with Count
-		if thread.borrowsContext then return Option.none
-		return self.addressIn(thread.locals.context, offset: 0)
+	// runningContext is the context of the running thread, and throws where its slot holds none or is another thread's.
+	function runningContext(mutates self) returns Count throws Miss
+		if thread.borrowsContext then throw Miss.notFound
+		return try self.addressIn(thread.locals.context, offset: 0)
 	end 'runningContext'
 
 	function isSetAt(mutates self, record Count, offset Count) returns bool
-		return self.addressIn(record, offset: offset).isSome()
+		return self.countIn(record, offset: offset) != 0
 	end 'isSetAt'
 
 	function testKeepsUnpreempted(mutates self, context Count) returns bool
-		return match consumes self.addressIn(context, offset: contextSchedulerOffset) 'scheduled'
-			some(record) gives (self.holdsAt(record, bits: testHoldNoPreempt) and testHoldNoPreempt) != 0
-			none gives false
-		end 'scheduled'
+		let record = try self.addressIn(context, offset: contextSchedulerOffset) otherwise return false
+		return (self.holdsAt(record, bits: testHoldNoPreempt) and testHoldNoPreempt) != 0
 	end 'testKeepsUnpreempted'
 
 	// holdsAt is the word that bits names of the test holds in the scheduler's record, 0 where it holds none.
 	function holdsAt(mutates self, record Count, bits Count) returns Count
-		return match consumes self.addressIn(record, offset: holdsWord(bits)) 'holds'
-			some(holds) gives holds
-			none gives 0 as Count
-		end 'holds'
+		return try self.addressIn(record, offset: holdsWord(bits)) otherwise 0 as Count
 	end 'holdsAt'
 
 	// dropFreezeHold clears testHoldFreeze, whose freeze waits until every running green thread has stopped, where one never will.
 	function dropFreezeHold(mutates self)
-		let scheduled = self.schedulerRecord()
-		if not scheduled.isSome() then return
-		let record = scheduled.unwrap()
+		let record = try self.schedulerRecord() otherwise return
 		let holds = self.holdsAt(record, bits: testHoldFreeze)
 		if (holds and testHoldFreeze) == 0 then return
 		self.storeWord(ir.wrapAdd(record, b: holdsWord(testHoldFreeze)), value: holds and not testHoldFreeze)
 	end 'dropFreezeHold'
 
 	function holdStop(mutates self, green Count)
-		let found = self.program.partAt(thread.pc)
-		if not found.isSome() then return
-		let at = found.unwrap()
+		let at = try self.program.partAt(thread.pc) otherwise return
 		if not self.stopsInNone(at) then return
-		match consumes self.returnIntoProgram(at) 'slot'
-			some(slot) then self.holdWithRoom(green, slot: slot, at: at)
-			none then return
-		end 'slot'
+		let slot = try self.returnIntoProgram(at) otherwise return
+		self.holdWithRoom(green, slot: slot, at: at)
 	end 'holdStop'
 
 	// stopsInNone is whether the part at is code of a function or a stub that no stop is made in: a thread sent to
 	// rt.asyncPreempt has its stop.
 	function stopsInNone(at Count) returns bool
 		let part = self.program.part(at)
-		return part.kind.irFunction().isSome() and not isProgramCode(part.walk)
+		return part.kind.isIrFunction() and not isProgramCode(part.walk)
 	end 'stopsInNone'
 
 	// returnIntoProgram is the address of the word of the stack that holds the nearest return into the program's code above the
-	// code of the part at, where the thread stopped, whether the runtime has changed it or not; none where the chain of frame
-	// records meets rt.asyncPreempt or its end first.
-	function returnIntoProgram(mutates self, at Count) returns Option with Count
+	// code of the part at, where the thread stopped, whether the runtime has changed it or not; it throws where the chain of
+	// frame records meets rt.asyncPreempt or its end first.
+	function returnIntoProgram(mutates self, at Count) returns Count throws Miss
 		var record = thread.regs.fp()
-		var slot = wordsPast(record, words: 1)
-		var next = self.addressIn(record, offset: 0)
-		match consumes leafPushes(self.program.part(at).walk) 'leaf'
-			some(pushes) then slot = wordsPast(thread.regs.sp(), words: pushes)
-			none then record = self.recordAbove(record, next: next.clone(), slot: slot)
+		// Even in a leaf the probe of the frame record can make its page resident.
+		var link = try FramePointer.known(try self.addressIn(record, offset: 0)) otherwise FramePointer.unknown
+		let changed = try LinkedAddress.at(linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt))) otherwise LinkedAddress.unlinked
+		if let pushes = try leafPushes(self.program.part(at).walk) 'leaf'
+			let slot = wordsPast(thread.regs.sp(), words: pushes)
+			let found = try self.returnsIntoProgram(slot, changed: changed)
+			if found then return slot
+			if record == 0 then throw Miss.notFound
 		end 'leaf'
-		let changed = self.linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt))
 		while true 'returns'
-			// Only a return into the program is ever changed, so a changed one is the nearest.
-			if self.holdsAddress(slot, address: changed.clone()) then return Option.some(slot)
-			let caller = self.callerAt(slot)
-			if not caller.isSome() then break 'returns'
-			if self.isProgramFunction(caller.clone().unwrap()) then return Option.some(slot)
-			if record == 0 then break 'returns'
-			slot = wordsPast(record, words: 1)
-			next = self.addressIn(record, offset: 0)
-			record = self.recordAbove(record, next: next.clone(), slot: slot)
+			let slot = wordsPast(record, words: 1)
+			let found = try self.returnsIntoProgram(slot, changed: changed)
+			if found then return slot
+			let above = try link.value()
+			if above <= slot then break 'returns'
+			record = above
+			link = try FramePointer.known(try self.addressIn(record, offset: 0)) otherwise FramePointer.unknown
 		end 'returns'
-		return Option.none
+		throw Miss.notFound
 	end 'returnIntoProgram'
 
-	function holdsAddress(mutates self, slot Count, consumes address Option with Count) returns bool
-		return match consumes self.addressIn(slot, offset: 0) 'word'
-			some(held) gives address.holds(held)
-			none gives false
-		end 'word'
-	end 'holdsAddress'
-
-	// callerAt is the part of the image that the word at slot returns into, none where the walk ends there: no return, or one into
-	// rt.asyncPreempt.
-	function callerAt(mutates self, slot Count) returns Option with Count
-		let value = match consumes self.addressIn(slot, offset: 0) 'word'
-			some(address) gives address
-			none gives 0 as Count
-		end 'word'
-		if value == 0 then return Option.none
-		return match consumes self.program.partAt(value) 'part'
-			some(at) gives Option.none if self.isAsyncPreempt(at) else Option.some(at)
-			none gives Option.none
-		end 'part'
-	end 'callerAt'
-
-	// recordAbove is the frame record a record links to, 0 where it links to none or to one no higher than itself, which ends the
-	// walk.
-	function recordAbove(record Count, consumes next Option with Count, slot Count) returns Count
-		if not next.isSome() then return 0
-		let above = next.unwrap()
-		return above if above > slot else 0
-	end 'recordAbove'
-
-	function isAsyncPreempt(at Count) returns bool
-		return match self.program.part(at).kind 'kind'
+	function returnsIntoProgram(mutates self, slot Count, changed LinkedAddress) returns bool throws Miss
+		let value = try self.addressIn(slot, offset: 0)
+		// Only a return into the program is ever changed, so a changed one is the nearest.
+		if changed.isAt(value) then return true
+		let at = try self.program.partAt(value)
+		let part = self.program.part(at)
+		let isAsyncPreempt = match part.kind 'kind'
 			intrinsicCode(symbol) gives symbol == ir.rtSymbol(ir.Rt.rtAsyncPreempt)
 			irCode or
 			routineCode or
 			unloweredCode or
 			dataBytes gives false
 		end 'kind'
-	end 'isAsyncPreempt'
-
-	function isProgramFunction(at Count) returns bool
-		let part = self.program.part(at)
-		return part.kind.irFunction().isSome() and isProgramCode(part.walk)
-	end 'isProgramFunction'
+		if isAsyncPreempt then throw Miss.notFound
+		return part.kind.isIrFunction() and isProgramCode(part.walk)
+	end 'returnsIntoProgram'
 
 	// holdWithRoom holds the return at slot to a stop where the green thread's stack has, below the stack pointer that the
 	// return leaves, the room a stop takes.
 	function holdWithRoom(mutates self, green Count, slot Count, at Count)
 		if not self.hasStopRoom(green, returned: wordsPast(slot, words: 1)) then return
-		let kind = self.program.part(at).kind.irFunction()
-		let landed = self.program.symbolOf(kind.unwrap()).clone()
+		let code = try self.program.part(at).kind.irFunction() otherwise panic("model: a return is held to a stop below a part that is no function of the IR")
+		let landed = self.program.symbolOf(code).clone()
 		process.stops.hold(slot, owed: StopOwed.make(green, landed: landed), tally: stops)
 	end 'holdWithRoom'
 
 	// hasStopRoom is whether the green thread's stack has, below the stack pointer returned, the room a stop takes.
 	function hasStopRoom(mutates self, green Count, returned Count) returns bool
 		if not self.isSetAt(green, offset: greenStackOffset) then return false
-		let low = self.addressIn(green, offset: greenSwitchOffset + switchStackLowOffset)
-		let base = self.addressIn(green, offset: greenSwitchOffset + switchStackBaseOffset)
-		if not low.isSome() or not base.isSome() then return false
-		return returned >= ir.wrapAdd(low.unwrap(), b: asyncPreemptStackBytes) and returned <= base.unwrap()
+		// Either probe can make a page resident, even when the other bound is missing.
+		let fits = try (returned >= ir.wrapAdd(self.addressIn(green, offset: greenSwitchOffset + switchStackLowOffset), b: asyncPreemptStackBytes)) otherwise false
+		let base = try self.addressIn(green, offset: greenSwitchOffset + switchStackBaseOffset) otherwise return false
+		return fits and returned <= base
 	end 'hasStopRoom'
 
 	// returnMade is a return through the word at slot to value: the runtime entry that a held return waits for is over, unless
 	// the runtime has changed it, whose stub goes through the word again.
 	function returnMade(mutates self, slot Count, value Count)
 		if process.stops.isEmpty() then return
-		if self.linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt)).holds(value) then return
-		match consumes process.stops.made(slot) 'held'
-			some(owed) then self.judgeStop(owed, value: value)
-			none then return
-		end 'held'
+		if self.isReturnPreempt(value) then return
+		let owed = try process.stops.made(slot) otherwise return
+		self.judgeStop(owed, value: value)
 	end 'returnMade'
 
 	function judgeStop(mutates self, consumes owed StopOwed, value Count)
@@ -299,10 +265,8 @@ extension Machine
 	// stopIsHeldOff is whether the running thread holds a lock of the runtime's, is in a bracketed call, or a test keeps green
 	// threads unpreempted.
 	function stopIsHeldOff(mutates self) returns bool
-		return match consumes self.runningContext() 'running'
-			some(context) gives self.stopIsHeldOffBy(context)
-			none gives false
-		end 'running'
+		let context = try self.runningContext() otherwise return false
+		return self.stopIsHeldOffBy(context)
 	end 'stopIsHeldOff'
 
 	function stopIsHeldOffBy(mutates self, context Count) returns bool
@@ -310,11 +274,9 @@ extension Machine
 	end 'stopIsHeldOffBy'
 
 	function placeOfAddress(value Count) returns String
-		let found = self.program.partAt(value)
-		if not found.isSome() then return "no code"
-		let code = self.program.part(found.unwrap()).kind.irFunction()
-		if not code.isSome() then return "no function"
-		return self.program.symbolOf(code.unwrap()).clone()
+		let found = try self.program.partAt(value) otherwise return "no code"
+		let code = try self.program.part(found).kind.irFunction() otherwise return "no function"
+		return self.program.symbolOf(code).clone()
 	end 'placeOfAddress'
 
 	// leftStack settles the returns held on the stack [low, high), which the running thread switches away from: its green thread
@@ -322,10 +284,8 @@ extension Machine
 	function leftStack(mutates self, low Count, high Count)
 		if process.stops.isEmpty() then return
 		for slot in process.stops.within(low, high: high) 'slots'
-			match consumes process.stops.made(slot) 'held'
-				some(owed) then self.settleLeft(owed)
-				none then panic("model: a return held at {slot:x} that is not held")
-			end 'held'
+			let owed = try process.stops.made(slot) otherwise panic("model: a return held at {slot:x} that is not held")
+			self.settleLeft(owed)
 		end 'slots'
 	end 'leftStack'
 

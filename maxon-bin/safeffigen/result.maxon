@@ -86,40 +86,47 @@ end 'LeftFunction'
 
 export typealias LeftFunctions = Array with LeftFunction
 
-// ForeignNote is a sentence about a declaration of the text or of the header, or about the whole file where subject is none, and about
-// one parameter, field or result of it where part is one.
+// ForeignNote is a sentence about a declaration of the text or of the header, one parameter, field or result of it, or the whole file.
 export type ForeignNote
-	export let subject as Option with String
-	export let part as Option with String
+	export let subject as NoteSubject
 	export let text as String
-	// unnamed is the library that the note is about, where it holds only for declarations no string of which names that library.
-	let unnamed as Option with String
 
 	static function of(subject String, consumes text String) returns ForeignNote
-		return ForeignNote{subject: Option.some(subject.clone()), part: Option.none, text: text, unnamed: Option.none}
+		return ForeignNote{subject: NoteSubject.declaration(subject.clone()), text: text}
 	end 'of'
 
 	static function ofLibrary(subject String, library String, consumes text String) returns ForeignNote
-		return ForeignNote{subject: Option.some(subject.clone()), part: Option.none, text: text, unnamed: Option.some(library.clone())}
+		return ForeignNote{subject: NoteSubject.unlessNamed(subject.clone(), library: library.clone()), text: text}
 	end 'ofLibrary'
 
 	static function ofPart(subject String, part String, consumes text String) returns ForeignNote
-		return ForeignNote{subject: Option.some(subject.clone()), part: Option.some(part.clone()), text: text, unnamed: Option.none}
+		return ForeignNote{subject: NoteSubject.member(subject.clone(), part: part.clone()), text: text}
 	end 'ofPart'
 
 	static function ofFile(consumes text String) returns ForeignNote
-		return ForeignNote{subject: Option.none, part: Option.none, text: text, unnamed: Option.none}
+		return ForeignNote{subject: NoteSubject.wholeFile, text: text}
 	end 'ofFile'
 
 	// sentence is the note with what it is of before it.
 	export function sentence() returns String
-		var of = StringArray.create(0)
-		if subject.isSome() then of.push(subject.clone().unwrap())
-		if part.isSome() then of.push(part.clone().unwrap())
-		if of.isEmpty() then return text.clone()
-		return "{of.joined(separator: ", ")}: {text}"
+		return match subject 'subject'
+			wholeFile gives text.clone()
+			declaration(name) gives "{name}: {text}"
+			unlessNamed(name, _) gives "{name}: {text}"
+			member(name, part) gives "{name}, {part}: {text}"
+		end 'subject'
 	end 'sentence'
 end 'ForeignNote'
+
+// NoteSubject is what a note is about.
+export union NoteSubject implements Cloneable
+	wholeFile
+	declaration(name String)
+	// unlessNamed is a declaration of which the note holds only where no string of the declarations names the library.
+	unlessNamed(name String, library String)
+	// member is one parameter, field or result of a declaration.
+	member(name String, part String)
+end 'NoteSubject'
 
 export typealias ForeignNotes = Array with ForeignNote
 
@@ -157,12 +164,26 @@ export type ForeignFunction
 	export let name as String
 	export var parameters as ForeignParts
 	// result is called `the result`.
-	export var result as Option with ForeignPart
+	export var result as ForeignResult
 
-	static function make(consumes name String, consumes parameters ForeignParts, consumes result Option with ForeignPart) returns ForeignFunction
+	static function make(consumes name String, consumes parameters ForeignParts, consumes result ForeignResult) returns ForeignFunction
 		return ForeignFunction{name: name, parameters: parameters, result: result}
 	end 'make'
 end 'ForeignFunction'
+
+// ForeignResult is what a function gives.
+export union ForeignResult implements Cloneable
+	// unreturned is that of a function of no result.
+	unreturned
+	returned(part ForeignPart)
+
+	export function isReturned() returns bool
+		return match self 'result'
+			unreturned gives false
+			returned gives true
+		end 'result'
+	end 'isReturned'
+end 'ForeignResult'
 
 export typealias ForeignFunctions = Array with ForeignFunction
 
@@ -172,25 +193,25 @@ export type ForeignPart
 	export var name as String
 	export let convention as ast.Convention
 	export let typeText as String
-	export let mark as Option with ForeignMark
+	export let mark as Marking
 	export let choices as ForeignChoices
 	export let instead as ForeignChoices
-	let assumption as Option with String
+	let assumption as Assumption
 
 	static function plain(consumes typeText String) returns ForeignPart
 		return ForeignPart.passed(ast.Convention.convLet, typeText: typeText)
 	end 'plain'
 
 	static function passed(convention ast.Convention, consumes typeText String) returns ForeignPart
-		return ForeignPart{name: "", convention: convention, typeText: typeText, mark: Option.none, choices: ForeignChoices.create(0), instead: ForeignChoices.create(0), assumption: Option.none}
+		return ForeignPart{name: "", convention: convention, typeText: typeText, mark: Marking.unmarked, choices: ForeignChoices.create(0), instead: ForeignChoices.create(0), assumption: Assumption.unassumed}
 	end 'passed'
 
 	static function assumed(convention ast.Convention, consumes typeText String, consumes assumption String, consumes instead ForeignChoices = ForeignChoices.create(0)) returns ForeignPart
-		return ForeignPart{name: "", convention: convention, typeText: typeText, mark: Option.none, choices: ForeignChoices.create(0), instead: instead, assumption: Option.some(assumption)}
+		return ForeignPart{name: "", convention: convention, typeText: typeText, mark: Marking.unmarked, choices: ForeignChoices.create(0), instead: instead, assumption: Assumption.assumed(assumption)}
 	end 'assumed'
 
-	static function marked(mark ForeignMark, consumes choices ForeignChoices, consumes assumption Option with String = Option.none) returns ForeignPart
-		return ForeignPart{name: "", convention: ast.Convention.convLet, typeText: mark.rawValue.clone(), mark: Option.some(mark), choices: choices, instead: ForeignChoices.create(0), assumption: assumption}
+	static function marked(mark ForeignMark, consumes choices ForeignChoices, consumes assumption Assumption = Assumption.unassumed) returns ForeignPart
+		return ForeignPart{name: "", convention: ast.Convention.convLet, typeText: mark.rawValue.clone(), mark: Marking.marked(mark), choices: choices, instead: ForeignChoices.create(0), assumption: assumption}
 	end 'marked'
 
 	// choiceTexts are the choices as a comment and a note write them.
@@ -210,6 +231,39 @@ end 'ForeignPart'
 
 export typealias ForeignParts = Array with ForeignPart
 
+// Marking is whether a part is left to the user.
+export union Marking implements Cloneable
+	unmarked
+	marked(word ForeignMark)
+
+	export function isMarked() returns bool
+		return match self 'marking'
+			unmarked gives false
+			marked gives true
+		end 'marking'
+	end 'isMarked'
+
+	export function mark() returns ForeignMark throws Miss
+		return match self 'marking'
+			unmarked throws Miss.notFound
+			marked(word) gives word
+		end 'marking'
+	end 'mark'
+end 'Marking'
+
+// Assumption is what a part or a library takes for granted, which the file says.
+union Assumption implements Cloneable
+	unassumed
+	assumed(sentence String)
+
+	function text() returns String throws Miss
+		return match self 'assumption'
+			unassumed throws Miss.notFound
+			assumed(sentence) gives sentence.clone()
+		end 'assumption'
+	end 'text'
+end 'Assumption'
+
 // ForeignMark is a type name that nothing declares, which stands where a wrong guess would run and be wrong.
 export enum ForeignMark
 	pointer = "DecidePointer"
@@ -226,13 +280,13 @@ export union OwnDeclaration
 	recordOf(fieldType String)
 	foreignPointer
 
-	// form is how a choice names the declaration, or none where it names none of the user's.
-	function form() returns Option with OwnForm
+	// form is how a choice names the declaration. One that names none of the user's is a miss.
+	function form() returns OwnForm throws Miss
 		return match self 'own'
-			none gives Option.none
-			record gives Option.some(OwnForm.record)
-			recordOf gives Option.some(OwnForm.recordOf)
-			foreignPointer gives Option.some(OwnForm.foreignPointer)
+			none throws Miss.notFound
+			record gives OwnForm.record
+			recordOf gives OwnForm.recordOf
+			foreignPointer gives OwnForm.foreignPointer
 		end 'own'
 	end 'form'
 end 'OwnDeclaration'
@@ -241,18 +295,18 @@ end 'OwnDeclaration'
 // file uses, in this order.
 export enum ChoiceForm
 	one = "`T`: one, lent for the call"
-	oneOrNull = "`Option with T`: the same, or null"
+	oneOrNull = "`ForeignMaybeNull with T`: the same, or null"
 	changed = "`mutates T`: one that C reads and writes"
 	written = "`sets T`: one that C writes"
-	writtenOrNull = "`sets Option with T`: one that C writes, or null"
+	writtenOrNull = "`sets ForeignPointer`: one that C writes, or null; `Type.taking(p)` makes it yours"
 	many = "`Array with T`: many that C reads"
 	filled = "`mutates Array with T`: many that C writes, of the size that C may write"
 	text = "`String`: a text up to its zero, lent for the call"
 	wideText = "`WideText`: a text of `wchar_t` up to its zero, lent for the call"
 	keptText = "a result `String`: a text that C keeps, copied for you"
-	keptTextOrNull = "a result `Option with String`: the same, or null"
+	keptTextOrNull = "a result `ForeignMaybeNull with String`: the same, or null"
 	owned = "a result that is a `foreign pointer`: yours to end"
-	ownedOrNull = "a result `Option with` a `foreign pointer`: yours to end, or null"
+	ownedOrNull = "a result `ForeignMaybeNull with` a `foreign pointer`: yours to end, or null"
 	given = "a result of a function type: what your function gives C"
 	address = "`ForeignPointer`: the address as it is, which C may keep, and no more; nothing ends it for you"
 	calledNow = "a function type of this file: C calls it during this call only"
@@ -316,9 +370,8 @@ export type ForeignChoice
 
 	function shown() returns String
 		let words = "{conventionWord(convention)}{typeText}".trim().clone()
-		let ownForm = own.form()
-		if not ownForm.isSome() then return words
-		let named = ownForm.unwrap().shownAs(own)
+		let ownForm = try own.form() otherwise return words
+		let named = ownForm.shownAs(own)
 		return named if words.isEmpty() else "{words} {named}"
 	end 'shown'
 end 'ForeignChoice'

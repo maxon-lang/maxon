@@ -205,15 +205,29 @@ end 'unescape'
 
 typealias Byte256 = Array with bool
 
+// TokenBody is what matches a token's text: the lexer's own code, for one of the tokens {} block, or its rule's regular
+// expression.
+union TokenBody
+	lexerMade
+	ruled(expression Count)
+
+	function regex() returns Count throws Miss
+		return match self 'body'
+			lexerMade throws Miss.notFound
+			ruled(expression) gives expression
+		end 'body'
+	end 'regex'
+end 'TokenBody'
+
 // TokenDef is a token: one of the tokens {} block, which the lexer makes itself, or a token rule.
 type TokenDef
 	var name as String
 	// literal is the token's text when its rule is a single literal; a literal in a parser rule names it.
-	var literal as Option with String
-	var desc as Description
+	var literal as tsv.CellText
+	// desc is the text a /** comment */ gives it, which a syntax error names it by.
+	var desc as tsv.CellText
 	var line as Count
-	// body is the rule's regular expression, where the token has a rule.
-	var body as MaybeId
+	var body as TokenBody
 	// skip drops what the rule matches; scan has the DFA only start the token and lexer.scan<Name> finish it.
 	var skip as bool
 	var scan as bool
@@ -221,15 +235,12 @@ type TokenDef
 	var noSpaceBefore as bool
 	var noSpaceAfter as bool
 
-	static function make(consumes name String, consumes desc Description, line Count) returns TokenDef
-		return TokenDef{name: name, literal: Option.none, desc: desc, line: line, body: Option.none, skip: false, scan: false, noSpaceBefore: false, noSpaceAfter: false}
+	static function make(consumes name String, consumes desc tsv.CellText, line Count) returns TokenDef
+		return TokenDef{name: name, literal: tsv.CellText.unwritten, desc: desc, line: line, body: TokenBody.lexerMade, skip: false, scan: false, noSpaceBefore: false, noSpaceAfter: false}
 	end 'make'
 end 'TokenDef'
 
 typealias TokenDefs = Array with TokenDef
-
-// Description is the text a /** comment */ gives a token or a rule, which a syntax error names it by, where it has one.
-typealias Description = Option with String
 
 // Returned is what a helper rule returns, written [typ name].
 type Returned
@@ -241,31 +252,44 @@ type Returned
 	end 'make'
 end 'Returned'
 
+// ReturnedSaid is what a rule returns, or nothing for a rule that is no helper.
+union ReturnedSaid
+	nothing
+	returns(returned Returned)
+
+	function isWritten() returns bool
+		return match self 'said'
+			nothing gives false
+			returns(_) gives true
+		end 'said'
+	end 'isWritten'
+end 'ReturnedSaid'
+
 type Rule
 	var name as String
-	var desc as Description
+	var desc as tsv.CellText
 	var line as Count
 	// returned is what the rule returns, where it is a helper.
-	var returned as Option with Returned
+	var returned as ReturnedSaid
 	// builds names the node another rule defines, when this rule is a second way to write that node.
-	var builds as Option with String
+	var builds as tsv.CellText
 	var alts as Ids
 
-	static function make(consumes name String, consumes desc Description, line Count) returns Rule
-		return Rule{name: name, desc: desc, line: line, returned: Option.none, builds: Option.none, alts: Ids.create(0)}
+	static function make(consumes name String, consumes desc tsv.CellText, line Count) returns Rule
+		return Rule{name: name, desc: desc, line: line, returned: ReturnedSaid.nothing, builds: tsv.CellText.unwritten, alts: Ids.create(0)}
 	end 'make'
 
 	function returnsName() returns String
 		return match returned 'returned'
-			some(r) gives r.name.clone()
-			none gives panic("grammargen: rule {name} returns nothing")
+			returns(r) gives r.name.clone()
+			nothing gives panic("grammargen: rule {name} returns nothing")
 		end 'returned'
 	end 'returnsName'
 
 	function returnsType() returns String
 		return match returned 'returned'
-			some(r) gives r.typ.clone()
-			none gives panic("grammargen: rule {name} returns nothing")
+			returns(r) gives r.typ.clone()
+			nothing gives panic("grammargen: rule {name} returns nothing")
 		end 'returned'
 	end 'returnsType'
 end 'Rule'
@@ -274,12 +298,12 @@ typealias Rules = Array with Rule
 
 type Alt
 	var elems as Ids
-	var label as Option with String
+	var label as tsv.CellText
 	var assocRight as bool
 	var line as Count
 
 	static function make(consumes elems Ids, line Count) returns Alt
-		return Alt{elems: elems, label: Option.none, assocRight: false, line: line}
+		return Alt{elems: elems, label: tsv.CellText.unwritten, assocRight: false, line: line}
 	end 'make'
 end 'Alt'
 
@@ -310,7 +334,7 @@ end 'Item'
 
 type Elem
 	var item as Item
-	var label as Option with String
+	var label as tsv.CellText
 	var appendTo as bool
 	var suffix as Byte
 	var line as Count
@@ -327,13 +351,13 @@ type Elem
 	// action (written elem{name}) is the hand-written parser method that takes the token a token element consumed, before
 	// a label stores it, or that is called once a rule element is parsed: with the rule's node in an alternative that builds
 	// no node, whose result that node is, and with nothing elsewhere. It may refuse what it was given.
-	var action as Option with String
+	var action as tsv.CellText
 	// actionSets (written elem{name(field)}, on a labelled rule) is the field of the struct node being built that the action
 	// writes: the action is called with the value the label stores, and that field to set.
-	var actionSets as Option with String
+	var actionSets as tsv.CellText
 
 	static function make(consumes item Item, line Count) returns Elem
-		return Elem{item: item, label: Option.none, appendTo: false, suffix: noSuffix, line: line, joinBefore: false, joinAfter: false, anyKeyword: false, excluded: false, fromKeywordSet: false, action: Option.none, actionSets: Option.none}
+		return Elem{item: item, label: tsv.CellText.unwritten, appendTo: false, suffix: noSuffix, line: line, joinBefore: false, joinAfter: false, anyKeyword: false, excluded: false, fromKeywordSet: false, action: tsv.CellText.unwritten, actionSets: tsv.CellText.unwritten}
 	end 'make'
 
 	function kind() returns ElemKind
@@ -369,7 +393,7 @@ type Elem
 
 	// isBare is whether the element is what it matches and nothing more: no label, suffix, action, join or exclusion.
 	function isBare() returns bool
-		return not label.isSome() and suffix == noSuffix and not action.isSome() and not joinBefore and not joinAfter and not excluded
+		return not label.isWritten() and suffix == noSuffix and not action.isWritten() and not joinBefore and not joinAfter and not excluded
 	end 'isBare'
 
 	function copy() returns Elem
@@ -382,13 +406,13 @@ typealias Elems = Array with Elem
 type AstField
 	var name as String
 	var typ as String
-	var init as Option with String
+	var init as tsv.CellText
 	// conversion (written `Name Type by conversion`) is the hand-written parser method that converts the field's token.
-	var conversion as Option with String
+	var conversion as tsv.CellText
 	var gap as bool
 	var line as Count
 
-	static function make(consumes name String, consumes typ String, consumes init Option with String, consumes conversion Option with String, gap bool, line Count) returns AstField
+	static function make(consumes name String, consumes typ String, consumes init tsv.CellText, consumes conversion tsv.CellText, gap bool, line Count) returns AstField
 		return AstField{name: name, typ: typ, init: init, conversion: conversion, gap: gap, line: line}
 	end 'make'
 end 'AstField'
@@ -486,20 +510,16 @@ type Grammar
 	end 'rx'
 
 	// soleElem is the element of an alternative that is one element.
-	function soleElem(id Count) returns Option with Count
-		if alt(id).elems.count() != 1 then return Option.none
-		return Option.some(try alt(id).elems.get(0) otherwise panic("grammargen: an alternative of nothing"))
+	function soleElem(id Count) returns Count throws Miss
+		if alt(id).elems.count() != 1 then throw Miss.notFound
+		return try alt(id).elems.get(0) otherwise panic("grammargen: an alternative of nothing")
 	end 'soleElem'
 
 	// soleLiterals are the words of the alternatives of a group that are each one literal.
 	function soleLiterals(group Ids) returns Names
 		var words = Names.create()
 		for a in group 'alts'
-			var sole as Count
-			match soleElem(a) 'sole'
-				some(e) then sole = e
-				none then continue 'alts'
-			end 'sole'
+			let sole = try soleElem(a) otherwise continue 'alts'
 			if elem(sole).kind() == ElemKind.literal then words.insert(elem(sole).text())
 		end 'alts'
 		return words
@@ -524,11 +544,11 @@ end 'Grammar'
 type GrammarParser
 	var toks as GToks
 	var pos as Count
-	var doc as Description
+	var doc as tsv.CellText
 	var g as Grammar
 
 	static function make(consumes toks GToks) returns GrammarParser
-		return GrammarParser{toks: toks, pos: 0, doc: Option.none, g: Grammar.new()}
+		return GrammarParser{toks: toks, pos: 0, doc: tsv.CellText.unwritten, g: Grammar.new()}
 	end 'make'
 
 	function cur() returns borrowed GTok
@@ -577,10 +597,6 @@ type GrammarParser
 		return next().text.clone()
 	end 'ident'
 
-	function takeDoc(mutates self) returns Description
-		return exchange(doc, value: Description.none)
-	end 'takeDoc'
-
 	// isStructsBlock is whether `@ast::Structs { Name Name ... }` comes next.
 	function isStructsBlock() returns bool
 		if not isPunct("@") or peek().text != "ast" then return false
@@ -593,7 +609,7 @@ type GrammarParser
 	function structsBlock(mutates self) returns StructNames throws Problem
 		pos = try pos + 4 otherwise panic("grammargen: a token past the end")
 		let body = try expect(TokKind.brace)
-		_ = takeDoc()
+		doc = tsv.CellText.unwritten
 		var names = StructNames.create(0)
 		for (i, text) in body.text.split("\n").enumerated() 'lines'
 			let line = try body.line + i otherwise panic("grammargen: a grammar of more lines than a Count")
@@ -619,26 +635,26 @@ type GrammarParser
 				gap = b.fields.count() > 0
 				continue 'lines'
 			end 'blank'
-			var init as Option with String
-			init = Option.none
+			var init as tsv.CellText
+			init = tsv.CellText.unwritten
 			if text.contains("=") 'init'
 				let eq = (try text.findFirst("=") otherwise panic("grammargen: no = in a text that holds one")).bytePos()
-				init = Option.some(text.sliceBytes(plusOne(eq), endPos: text.byteLength()).trim().clone())
+				init = tsv.CellText.written(text.sliceBytes(plusOne(eq), endPos: text.byteLength()).trim().clone())
 				text = text.sliceBytes(0, endPos: eq).trim().clone()
 			end 'init'
 			let words = text.splitOn()
 			if words.count() < plainFieldWords then throw Problem.fieldShape(line)
-			var conversion as Option with String
-			conversion = Option.none
+			var conversion as tsv.CellText
+			conversion = tsv.CellText.unwritten
 			if words.count() == convertedFieldWords and words.get(2) == conversionWord 'converted'
-				conversion = Option.some(words.get(3).clone())
+				conversion = tsv.CellText.written(words.get(3).clone())
 			end 'converted' else if words.count() != plainFieldWords 'shape'
 				throw Problem.fieldShape(line)
 			end 'shape'
 			b.fields.push(AstField.make(words.get(0).clone(), typ: words.get(1).clone(), init: init, conversion: conversion, gap: gap, line: line))
 			gap = false
 		end 'lines'
-		_ = takeDoc()
+		doc = tsv.CellText.unwritten
 		return b
 	end 'astBlock'
 end 'GrammarParser'
@@ -652,7 +668,7 @@ function parseGrammar(src String) returns Grammar throws Problem
 	while p.cur().kind != TokKind.eof 'decls'
 		if p.cur().kind == TokKind.doc 'doc'
 			let doc = p.next().text.clone()
-			p.doc = Option.some(doc)
+			p.doc = tsv.CellText.written(doc)
 			continue 'decls'
 		end 'doc'
 		if p.isIdent("tokens") 'tokens'
@@ -661,13 +677,13 @@ function parseGrammar(src String) returns Grammar throws Problem
 			// Each entry is a name, after an optional /** description */.
 			for raw in body.text.split(",") 'entries'
 				var entry = raw.trim().clone()
-				var desc as Description
-				desc = Option.none
+				var desc as tsv.CellText
+				desc = tsv.CellText.unwritten
 				if entry.startsWith(docStart) 'described'
 					let rest = try entry.cutPrefix(docStart).clone() otherwise panic("grammargen: an entry that starts with its doc marker")
 					if not rest.contains(commentEnd) then throw Problem.unterminatedDescription(body.line)
 					let stop = (try rest.findFirst(commentEnd) otherwise panic("grammargen: no */ in a text that holds one")).bytePos()
-					desc = Option.some(rest.sliceBytes(0, endPos: stop).trim().clone())
+					desc = tsv.CellText.written(rest.sliceBytes(0, endPos: stop).trim().clone())
 					entry = rest.sliceBytes(try stop + commentEnd.byteLength() otherwise panic("grammargen: a description past its text"), endPos: rest.byteLength()).trim().clone()
 				end 'described'
 				if entry != "" then p.g.tokens.push(TokenDef.make(entry, desc: desc, line: body.line))
@@ -696,10 +712,10 @@ end 'parseGrammar'
 function lexerRule(mutates p GrammarParser) returns TokenDef throws Problem
 	let line = p.cur().line
 	let name = try p.ident()
-	var t = TokenDef.make(name, desc: p.takeDoc(), line: line)
+	var t = TokenDef.make(name, desc: exchange(p.doc, value: tsv.CellText.unwritten), line: line)
 	try p.expectPunct(":")
-	if p.cur().kind == TokKind.literal and p.peek().kind == TokKind.punct and (p.peek().text == ";" or p.peek().text == "->") then t.literal = Option.some(p.cur().text.clone())
-	t.body = Option.some(try lexAlts(p, token: t.name, line: t.line))
+	if p.cur().kind == TokKind.literal and p.peek().kind == TokKind.punct and (p.peek().text == ";" or p.peek().text == "->") then t.literal = tsv.CellText.written(p.cur().text.clone())
+	t.body = TokenBody.ruled(try lexAlts(p, token: t.name, line: t.line))
 	if p.isPunct("->") 'commands'
 		_ = p.next()
 		while true 'each'
@@ -729,10 +745,10 @@ end 'lexerRule'
 function parserRule(mutates p GrammarParser) returns Rule throws Problem
 	let line = p.cur().line
 	let name = try p.ident()
-	var r = Rule.make(name, desc: p.takeDoc(), line: line)
+	var r = Rule.make(name, desc: exchange(p.doc, value: tsv.CellText.unwritten), line: line)
 	if p.isIdent("builds") 'builds'
 		_ = p.next()
-		r.builds = Option.some(try p.ident())
+		r.builds = tsv.CellText.written(try p.ident())
 	end 'builds'
 	if p.isIdent("returns") 'returns'
 		_ = p.next()
@@ -745,7 +761,7 @@ function parserRule(mutates p GrammarParser) returns Rule throws Problem
 			found = text.byteAt(sp) == spaceByte or text.byteAt(sp) == tabByte
 		end 'space'
 		if not found then throw Problem.returnsShape(body.line)
-		r.returned = Option.some(Returned.make(text.sliceBytes(0, endPos: sp).trim().clone(), name: text.sliceBytes(plusOne(sp), endPos: text.byteLength()).trim().clone()))
+		r.returned = ReturnedSaid.returns(Returned.make(text.sliceBytes(0, endPos: sp).trim().clone(), name: text.sliceBytes(plusOne(sp), endPos: text.byteLength()).trim().clone()))
 	end 'returns'
 	try p.expectPunct(":")
 	r.alts = try parseAlts(p)
@@ -778,7 +794,7 @@ function parseAlt(mutates p GrammarParser) returns Count throws Problem
 	end 'elems'
 	if p.isPunct("#") 'label'
 		_ = p.next()
-		a.label = Option.some(try p.ident())
+		a.label = tsv.CellText.written(try p.ident())
 	end 'label'
 	return p.g.addAlt(a)
 end 'parseAlt'
@@ -789,11 +805,11 @@ let joinFollowers = "|);?*+#"
 
 function parseElem(mutates p GrammarParser) returns Count throws Problem
 	let line = p.cur().line
-	var label as Option with String
-	label = Option.none
+	var label as tsv.CellText
+	label = tsv.CellText.unwritten
 	var appendTo = false
 	if p.cur().kind == TokKind.ident and p.peek().kind == TokKind.punct and (p.peek().text == "=" or p.peek().text == "+=") 'label'
-		label = Option.some(p.next().text.clone())
+		label = tsv.CellText.written(p.next().text.clone())
 		appendTo = p.next().text == "+="
 	end 'label'
 	var joinBefore = false
@@ -819,7 +835,7 @@ function parseElem(mutates p GrammarParser) returns Count throws Problem
 	end 'group' else if t.kind == TokKind.brace 'predicate'
 		let name = t.text.trim().clone()
 		try p.expectPunct("?")
-		if label.isSome() or joinBefore or (p.cur().kind == TokKind.punct and suffixes.contains(p.cur().text)) then throw Problem.predicateDecorated(t.line, name: name)
+		if label.isWritten() or joinBefore or (p.cur().kind == TokKind.punct and suffixes.contains(p.cur().text)) then throw Problem.predicateDecorated(t.line, name: name)
 		item = Item.predicate(name)
 	end 'predicate' else 'other'
 		throw Problem.unexpected(t.line, found: t.text.clone())
@@ -840,15 +856,15 @@ function parseElem(mutates p GrammarParser) returns Count throws Problem
 	// A brace after an element is its action; one followed by ? is the predicate that starts the next element.
 	if p.cur().kind == TokKind.brace and not (p.peek().kind == TokKind.punct and p.peek().text == "?") 'action'
 		let a = p.next()
-		if e.kind() == ElemKind.predicate or (e.kind() == ElemKind.group and not e.label.isSome()) then throw Problem.actionPlace(a.line, name: a.text.trim().clone())
+		if e.kind() == ElemKind.predicate or (e.kind() == ElemKind.group and not e.label.isWritten()) then throw Problem.actionPlace(a.line, name: a.text.trim().clone())
 		let written = a.text.trim().split("(")
 		let method = try written.get(0) otherwise panic("grammargen: an action of no name")
-		e.action = Option.some(method.clone())
+		e.action = tsv.CellText.written(method.clone())
 		if written.count() > 1 'sets'
-			if e.kind() != ElemKind.rule or not e.label.isSome() or written.count() > 2 then throw Problem.actionPlace(a.line, name: a.text.trim().clone())
+			if e.kind() != ElemKind.rule or not e.label.isWritten() or written.count() > 2 then throw Problem.actionPlace(a.line, name: a.text.trim().clone())
 			let fields = written.get(1).split(")")
 			let field = try fields.get(0) otherwise panic("grammargen: an action of no field")
-			e.actionSets = Option.some(field.clone())
+			e.actionSets = tsv.CellText.written(field.clone())
 		end 'sets'
 	end 'action'
 	if p.cur().kind == TokKind.punct and (p.cur().text == "?" or p.cur().text == "*" or p.cur().text == "+") then e.suffix = p.next().text.byteAt(0)

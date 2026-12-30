@@ -31,7 +31,7 @@ public let LostHelperWhy = "part of the process tree may run on: the run's helpe
 // cannot panics.
 public function reaperEndingStatements() returns StringArray
 	let refused = "panic(\"the reaper cannot be ended\")"
-	return ["let own = try Process.entry(Process.id()) otherwise {refused}", "let parent = try Process.entry(own.parent.clone().unwrap()) otherwise {refused}", "if parent.name() != \"{ReaperProcessName}\" then {refused}", "var reaper = try Process.open(parent.pid) otherwise {refused}", "try reaper.kill() otherwise {refused}", "_ = try reaper.waitExit() otherwise {refused}", "reaper.close()"]
+	return ["let own = try Process.entry(Process.id()) otherwise {refused}", "var parentId as Pid", "match own.parent 'owner'", "\tchild(of) then parentId = of", "\tparentless then {refused}", "end 'owner'", "let parent = try Process.entry(parentId) otherwise {refused}", "if parent.name() != \"{ReaperProcessName}\" then {refused}", "var reaper = try Process.open(parent.pid) otherwise {refused}", "try reaper.kill() otherwise {refused}", "_ = try reaper.waitExit() otherwise {refused}", "reaper.close()"]
 end 'reaperEndingStatements'
 
 // HeldRestFunction is a function that a heldProgram calls once it has told its identity, for a session to break in, and
@@ -97,8 +97,10 @@ function parentOf(pid Pid) returns Pid
 	let entry = try Process.entry(pid) otherwise (e) 'unlisted'
 		panic("the process {pid} is not listed: {e}")
 	end 'unlisted'
-	if not entry.parent.isSome() then panic("the process {pid} has no parent, so it is not below the process that the case holds")
-	return entry.parent.clone().unwrap()
+	match entry.parent 'owner'
+		child(of) then return of
+		parentless then panic("the process {pid} has no parent, so it is not below the process that the case holds")
+	end 'owner'
 end 'parentOf'
 
 // killedAndGone kills process, waits for its end and closes it. A program that stands at a stop is ended by no wait of

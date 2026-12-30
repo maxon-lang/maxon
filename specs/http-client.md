@@ -527,9 +527,9 @@ function outcomeOf(request HttpRequest, port NetworkPort) returns String
 	let response = try HttpClient.send(request) otherwise (e) 'failed'
 		return "failed {e.name}"
 	end 'failed'
-	let answeredBy = match response.url() 'answered'
-		some(from) gives from.toString()
-		none gives "no url"
+	let answeredBy = match response.answerer() 'answered'
+		server(from) gives from.toString()
+		program gives "no url"
 	end 'answered'
 	return "{response.statusCode().number()} [{response.body()}] url-ok={answeredBy == "http://127.0.0.1:{port}/c?q=1"}"
 end 'outcomeOf'
@@ -773,10 +773,7 @@ type OriginHandler implements HttpHandler
 		var fields = HttpFields.create()
 		let target = live.request.target()
 		if target == "/echo" 'echo'
-			let contentType = match live.request.field(HttpFieldName.contentType) 'type'
-				found(value) gives value.clone()
-				absent gives "-"
-			end 'type'
+			let contentType = try live.request.field(HttpFieldName.contentType) otherwise "-"
 			let echo = try HttpFieldValue.of("{live.request.method.name}({String.from(live.requestBody)},{contentType})") otherwise return live.fail(StatusCode.internalServerError)
 			fields.add(Echoed, value: echo)
 			return live.respond(HttpAnswer.create(StatusCode.ok, fields: fields, body: ""))
@@ -839,7 +836,7 @@ end 'main'
 <!-- procs: 1 -->
 **WHAT IS NO REDIRECT TO FOLLOW IS THE RESPONSE, AS IT CAME.** A `300` or a `304` with a `Location`, a `302` without
 one or with an empty one, and under `returned` any redirect: each `send` makes one request, gives the answer's status,
-body and `Location`, and `url()` is the URL that was asked. A response that a program made has no URL.
+body and `Location`, and `answerer()` is `server` with the URL that was asked. A response that a program made has `program`.
 ```maxon
 let RequestBytes = 4096
 
@@ -876,9 +873,9 @@ function outcomeOf(url String, redirects HttpRedirects) returns String
 		return "failed {e.name}"
 	end 'failed'
 	let location = try response.header("Location") otherwise "-"
-	let asked = match response.url() 'answered'
-		some(from) gives from.toString() == url
-		none gives false
+	let asked = match response.answerer() 'answered'
+		server(from) gives from.toString() == url
+		program gives false
 	end 'answered'
 	return "{response.statusCode().number()} [{response.body()}] location=[{location}] asked-url={asked}"
 end 'outcomeOf'
@@ -899,9 +896,9 @@ function main() returns ExitCode
 	exchange(listener)
 	try listener.close() otherwise ignore
 	let made = HttpResponse.create(StatusCode.found, reasonPhrase: "", responseHeaders: HttpHeaders.create(), responseBody: "")
-	match made.url() 'made'
-		some(from) then print("made: {from.toString()}\n")
-		none then print("made: no url\n")
+	match made.answerer() 'made'
+		server(from) then print("made: {from.toString()}\n")
+		program then print("made: no url\n")
 	end 'made'
 	return 0
 end 'main'
@@ -1082,9 +1079,9 @@ function outcomeOf(url String) returns String
 			tlsFailed gives e.name
 		end 'why'
 	end 'refused'
-	return match response.url() 'answered'
-		some(from) gives "{response.statusCode().number()} {from.toString()}"
-		none gives "no url"
+	return match response.answerer() 'answered'
+		server(from) gives "{response.statusCode().number()} {from.toString()}"
+		program gives "no url"
 	end 'answered'
 end 'outcomeOf'
 

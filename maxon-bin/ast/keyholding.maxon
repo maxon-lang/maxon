@@ -17,8 +17,8 @@ export function mentionsKey(p Project, ms ModuleState, t TypeID, mutates known T
 	return false
 end 'mentionsKey'
 
-// holdsKey is whether a value of the type t can hold a key of the type key that an owner of the key around it owns: a key, an
-// Option of one, a run of them, or a value that holds one in a field, a payload or an element, to any depth, but for what an
+// holdsKey is whether a value of the type t can hold a key of the type key that an owner of the key around it owns: a key,
+// a run of them, or a value that holds one in a field, a payload or an element, to any depth, but for what an
 // owner of the key inside it holds, which is that owner's, and for a table's own key argument, which is no value.
 export function holdsKey(p Project, ms ModuleState, t TypeID, key TypeID) returns bool
 	var search = KeySearch.make(key)
@@ -66,7 +66,7 @@ export type KeySearch
 		let content = contentType(ms.types, reads: p.types, t: t)
 		let kind = typeKind(ms.types, reads: p.types, t: content)
 		if kind == TypeKind.typeParam then return
-		if key != noType and ownerTableField(p, ms: ms, t: content, key: key).isSome() then return
+		if key != noType and ownsTable(p, ms: ms, t: content, key: key) then return
 		let table = isGrowOnlyTable(p, ms: ms, t: content)
 		for (i, arg) in typeEntry(ms.types, reads: p.types, t: content).typeArgs.enumerated() 'args'
 			if table and i == 1 and key != noType then continue 'args'
@@ -111,20 +111,37 @@ end 'mentionedKeys'
 
 // ownerTableField is the field of the record t that holds its Table of the key, where t owns one: a record of no type
 // parameters, whose fields every module knows.
-export function ownerTableField(p Project, ms ModuleState, t TypeID, key TypeID) returns Option with Count
-	let content = contentType(ms.types, reads: p.types, t: t)
-	if not isOwnerRecord(p, ms: ms, t: content) then return Option.none
-	for (f, field) in typeEntry(ms.types, reads: p.types, t: content).fields.enumerated() 'fields'
-		if tableKeyOf(p, ms: ms, t: field.ty) == key then return Option.some(f as Count)
-	end 'fields'
-	return Option.none
+export function ownerTableField(p Project, ms ModuleState, t TypeID, key TypeID) returns Count throws Miss
+	var index as Count
+	if not findOwnerTable(p, ms: ms, t: t, key: key, index: index) then throw Miss.notFound
+	return index
 end 'ownerTableField'
+
+function ownsTable(p Project, ms ModuleState, t TypeID, key TypeID) returns bool
+	var index as Count
+	return findOwnerTable(p, ms: ms, t: t, key: key, index: index)
+end 'ownsTable'
+
+function ownerRecord(p Project, ms ModuleState, t TypeID) returns TypeID throws Miss
+	let content = contentType(ms.types, reads: p.types, t: t)
+	if not isOwnerRecord(p, ms: ms, t: content) then throw Miss.notFound
+	return content
+end 'ownerRecord'
+
+function findOwnerTable(p Project, ms ModuleState, t TypeID, key TypeID, sets index Count) returns bool
+	index = 0
+	let content = try ownerRecord(p, ms: ms, t: t) otherwise return false
+	for (f, field) in typeEntry(ms.types, reads: p.types, t: content).fields.enumerated() 'fields'
+		index = f as Count
+		if tableKeyOf(p, ms: ms, t: field.ty) == key then return true
+	end 'fields'
+	return false
+end 'findOwnerTable'
 
 // ownedKeys are the keys of the tables the record t owns, one for each table.
 export function ownedKeys(p Project, ms ModuleState, t TypeID) returns TypeIDList
 	var keys = TypeIDList.create(0)
-	let content = contentType(ms.types, reads: p.types, t: t)
-	if not isOwnerRecord(p, ms: ms, t: content) then return keys
+	let content = try ownerRecord(p, ms: ms, t: t) otherwise return keys
 	for field in typeEntry(ms.types, reads: p.types, t: content).fields 'fields'
 		let key = tableKeyOf(p, ms: ms, t: field.ty)
 		if key != noType then keys.push(key)
@@ -182,12 +199,26 @@ export function isTableField(p Project, ms ModuleState, owner TypeID, f Count, t
 end 'isTableField'
 
 // keysOutsideTable is the first field of the record t but table, its Table of the key, that can hold a key of the key.
-export function keysOutsideTable(p Project, ms ModuleState, t TypeID, table Count, key TypeID) returns Option with Count
-	for (f, field) in typeEntry(ms.types, reads: p.types, t: contentType(ms.types, reads: p.types, t: t)).fields.enumerated() 'fields'
-		if f as Count != table and holdsKey(p, ms: ms, t: field.ty, key: key) then return Option.some(f as Count)
-	end 'fields'
-	return Option.none
+export function keysOutsideTable(p Project, ms ModuleState, t TypeID, table Count, key TypeID) returns Count throws Miss
+	var index as Count
+	if not hasOutsideKeys(p, ms: ms, t: t, table: table, key: key, index: index) then throw Miss.notFound
+	return index
 end 'keysOutsideTable'
+
+// hasKeysOutsideTable is whether keysOutsideTable finds a field.
+export function hasKeysOutsideTable(p Project, ms ModuleState, t TypeID, table Count, key TypeID) returns bool
+	var index as Count
+	return hasOutsideKeys(p, ms: ms, t: t, table: table, key: key, index: index)
+end 'hasKeysOutsideTable'
+
+function hasOutsideKeys(p Project, ms ModuleState, t TypeID, table Count, key TypeID, sets index Count) returns bool
+	index = table
+	for (f, field) in typeEntry(ms.types, reads: p.types, t: contentType(ms.types, reads: p.types, t: t)).fields.enumerated() 'fields'
+		index = f as Count
+		if index != table and holdsKey(p, ms: ms, t: field.ty, key: key) then return true
+	end 'fields'
+	return false
+end 'hasOutsideKeys'
 
 // HiddenOwners are the owners of tables that may lie between the place a call lends and the call's receiver, which nothing reads of
 // the function that the call runs (docs/SUBSET.md, "Tables"): the owners inside the receiver's type that have a place of the lent
@@ -229,7 +260,7 @@ export type HiddenOwners
 	// ownerOf is the first of the named owners that owns a table of the key, or none.
 	export function ownerOf(p Project, ms ModuleState, key TypeID) returns TypeID
 		for owner in owners 'owners'
-			if ownerTableField(p, ms: ms, t: owner, key: key).isSome() then return owner
+			if ownsTable(p, ms: ms, t: owner, key: key) then return owner
 		end 'owners'
 		return noType
 	end 'ownerOf'
@@ -247,10 +278,10 @@ end 'HiddenOwners'
 // strandsKeys is whether the owner owns a table of the key that a place of the type table may be, and may hold keys of it beside it, which
 // would name elements of a table it no longer holds where the place is given another.
 function strandsKeys(p Project, ms ModuleState, owner TypeID, key TypeID, table TypeID) returns bool
-	let held = ownerTableField(p, ms: ms, t: owner, key: key)
-	if not held.isSome() then return false
-	let f = held.unwrap()
-	return isTableField(p, ms: ms, owner: owner, f: f, t: table) and keysOutsideTable(p, ms: ms, t: owner, table: f, key: key).isSome()
+	let f = try ownerTableField(p, ms: ms, t: owner, key: key) otherwise return false
+	if not isTableField(p, ms: ms, owner: owner, f: f, t: table) then return false
+	var index as Count
+	return hasOutsideKeys(p, ms: ms, t: owner, table: f, key: key, index: index)
 end 'strandsKeys'
 
 // lendsAcross is whether t is an interface a value of which may lend a place of the type lent, out of whatever it holds.
@@ -444,7 +475,7 @@ export typealias GenericStoreList = Array with GenericStore
 export function hiddenKeyOf(p Project, ms ModuleState, place TypeID, lend UnreadLend) returns TypeID
 	let hidden = HiddenOwners.within(p, ms: ms, receiver: lend.receiver, lent: lend.lent)
 	for key in mentionedKeys(p, ms: ms, t: place) 'keys'
-		if holdsKey(p, ms: ms, t: place, key: key) and (ownerTableField(p, ms: ms, t: lend.receiver, key: key).isSome() or hidden.hidesOwner(p, ms: ms, key: key)) then return key
+		if holdsKey(p, ms: ms, t: place, key: key) and (ownsTable(p, ms: ms, t: lend.receiver, key: key) or hidden.hidesOwner(p, ms: ms, key: key)) then return key
 		if tableKeyOf(p, ms: ms, t: place) != key then continue 'keys'
 		if hidden.keysElsewhere(p, ms: ms, key: key, table: place) or strandsKeys(p, ms: ms, owner: lend.receiver, key: key, table: place) then return key
 	end 'keys'

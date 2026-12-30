@@ -35,14 +35,13 @@ export function settingLines(settings ChildSettings) returns StringArray
 	return lines
 end 'settingLines'
 
-// parsedSettingLine is the setting that line holds, none where it holds none.
-export function parsedSettingLine(line String) returns Option with ChildSetting
+// parsedSettingLine is the setting that line holds.
+export function parsedSettingLine(line String) returns ChildSetting throws Miss
 	let fields = line.split(table.workerFieldSeparator)
-	if fields.count() != settingLineFields or fields.get(0) != settingLineWord then return Option.none
-	let name = table.unescapedField(fields.get(1))
-	let value = table.unescapedField(fields.get(2))
-	if not name.isSome() or not value.isSome() then return Option.none
-	return Option.some(ChildSetting.make(name.clone().unwrap(), value: value.clone().unwrap()))
+	if fields.count() != settingLineFields or fields.get(0) != settingLineWord then throw Miss.notFound
+	let name = try table.unescapedField(fields.get(1)) otherwise throw Miss.notFound
+	let value = try table.unescapedField(fields.get(2)) otherwise throw Miss.notFound
+	return ChildSetting.make(name, value: value)
 end 'parsedSettingLine'
 
 // WorkPass is which run of a compile a child makes: one that records nothing, the replay one task at a time, the replay as the
@@ -76,32 +75,46 @@ let plantHeldMark = "+held"
 
 let plantTogetherMark = "+together"
 
+// PlantedDoor is which door of a stage a death is planted at.
+export union PlantedDoor
+	stageDoor
+	named(name String)
+
+	// isAt is whether the stage's own door, where the stage's mark names module or subject, is the one planted at.
+	export function isAt(module String, subject String) returns bool
+		return match self 'door'
+			stageDoor gives true
+			named(name) gives name == module or name == subject
+		end 'door'
+	end 'isAt'
+end 'PlantedDoor'
+
 // WorkPlant is a death at the door of a stage: at the stage's own door where it names nothing, or what the stage's mark names,
 // and else at the door of the function of the name within that stage.
 export type WorkPlant
 	export var stage as String
-	export var name as Option with String
+	export var door as PlantedDoor
 	export var death as ast.PlantedDeath
 	// togetherOnly keeps the death from a compile that runs one task at a time.
 	export var togetherOnly as bool
 
-	static function make(consumes stage String, consumes name Option with String, death ast.PlantedDeath, togetherOnly bool) returns WorkPlant
-		return WorkPlant{stage: stage, name: name, death: death, togetherOnly: togetherOnly}
+	static function make(consumes stage String, consumes door PlantedDoor, death ast.PlantedDeath, togetherOnly bool) returns WorkPlant
+		return WorkPlant{stage: stage, door: door, death: death, togetherOnly: togetherOnly}
 	end 'make'
 
 	// entry is the plant as an entry of workerDeathVariable writes it, which parsed takes back.
 	export function entry() returns String
-		let named = match name 'named'
-			some(written) gives "{plantNameSeparator}{written}"
-			none gives ""
-		end 'named'
+		let named = match door 'door'
+			named(written) gives "{plantNameSeparator}{written}"
+			stageDoor gives ""
+		end 'door'
 		let mark = plantTogetherMark if togetherOnly else ""
 		return "{stagePlantLead}{stage}{named}{plantAssignment}{death.word()}{mark}"
 	end 'entry'
 
-	// parsed is the plant that text writes, none where it writes none.
-	export static function parsed(text String) returns Option with WorkPlant
-		let cut = try text.cutPrefix(stagePlantLead) otherwise return Option.none
+	// parsed is the plant that text writes.
+	export static function parsed(text String) returns WorkPlant throws Miss
+		let cut = try text.cutPrefix(stagePlantLead) otherwise throw Miss.notFound
 		var rest = cut.clone()
 		var togetherOnly = false
 		if rest.endsWith(plantTogetherMark) 'together'
@@ -113,14 +126,14 @@ export type WorkPlant
 			if not rest.endsWith(ending) then continue 'deaths'
 			let place = withoutEnd(rest, ending: ending)
 			let split = place.split(plantNameSeparator)
-			let stage = try split.get(0) otherwise return Option.none
-			if stage.isEmpty() then return Option.none
-			if split.count() == 1 then return Option.some(WorkPlant.make(stage.clone(), name: Option.none, death: death, togetherOnly: togetherOnly))
-			let name = try place.cutPrefix("{stage}{plantNameSeparator}") otherwise return Option.none
-			if name.isEmpty() then return Option.none
-			return Option.some(WorkPlant.make(stage.clone(), name: Option.some(name.clone()), death: death, togetherOnly: togetherOnly))
+			let stage = try split.get(0) otherwise throw Miss.notFound
+			if stage.isEmpty() then throw Miss.notFound
+			if split.count() == 1 then return WorkPlant.make(stage.clone(), door: PlantedDoor.stageDoor, death: death, togetherOnly: togetherOnly)
+			let name = try place.cutPrefix("{stage}{plantNameSeparator}") otherwise throw Miss.notFound
+			if name.isEmpty() then throw Miss.notFound
+			return WorkPlant.make(stage.clone(), door: PlantedDoor.named(name.clone()), death: death, togetherOnly: togetherOnly)
 		end 'deaths'
-		return Option.none
+		throw Miss.notFound
 	end 'parsed'
 end 'WorkPlant'
 
@@ -143,12 +156,32 @@ end 'CasePlant'
 
 export typealias CasePlants = Array with CasePlant
 
+// StagePlant is whether a test has a compile die at a door of a stage.
+export union StagePlant
+	unplanted
+	planted(plant WorkPlant)
+
+	export function isPlanted() returns bool
+		return match self 'plant'
+			planted gives true
+			unplanted gives false
+		end 'plant'
+	end 'isPlanted'
+
+	export function workPlant() returns WorkPlant throws Miss
+		return match self 'plant'
+			planted(plant) gives plant.clone()
+			unplanted throws Miss.notFound
+		end 'plant'
+	end 'workPlant'
+end 'StagePlant'
+
 // PlantedDeaths are the deaths that workerDeathVariable plants.
 export type PlantedDeaths
 	export var cases as CasePlants
-	export var atStage as Option with WorkPlant
+	export var atStage as StagePlant
 
-	static function make(consumes cases CasePlants, consumes atStage Option with WorkPlant) returns PlantedDeaths
+	static function make(consumes cases CasePlants, consumes atStage StagePlant) returns PlantedDeaths
 		return PlantedDeaths{cases: cases, atStage: atStage}
 	end 'make'
 end 'PlantedDeaths'
@@ -156,15 +189,14 @@ end 'PlantedDeaths'
 // plantedDeaths reads the variable, and stops the process on an entry of no form, naming it.
 export function plantedDeaths() returns PlantedDeaths
 	var cases = CasePlants.create(0)
-	var atStage = Option.none as Option with WorkPlant
+	var atStage = StagePlant.unplanted
 	let asked = try Process.environmentVariable(workerDeathVariable) otherwise return PlantedDeaths.make(cases, atStage: atStage)
 	if asked.isEmpty() then return PlantedDeaths.make(cases, atStage: atStage)
 	for entry in asked.split(plantEntrySeparator) 'entries'
 		if entry.startsWith(stagePlantLead) 'staged'
-			if atStage.isSome() then panic("{workerDeathVariable} holds two entries of a stage, the second '{entry}'")
-			let plant = WorkPlant.parsed(entry)
-			if not plant.isSome() then panic("{workerDeathVariable} holds '{entry}', which is no `@<stage>[:<name>]=<how>`")
-			atStage = plant.clone()
+			if atStage.isPlanted() then panic("{workerDeathVariable} holds two entries of a stage, the second '{entry}'")
+			let plant = try WorkPlant.parsed(entry) otherwise panic("{workerDeathVariable} holds '{entry}', which is no `@<stage>[:<name>]=<how>`")
+			atStage = StagePlant.planted(plant)
 			continue 'entries'
 		end 'staged'
 		cases.push(casePlant(entry))
@@ -199,13 +231,13 @@ export type WorkAsk
 	export var pass as WorkPass
 	// runsProjectPrograms is whether a replay may run the program of a project file, which it otherwise stops before.
 	export var runsProjectPrograms as bool
-	export var plant as Option with WorkPlant
+	export var plant as StagePlant
 
 	export static function none() returns WorkAsk
-		return WorkAsk{pass: WorkPass.none, runsProjectPrograms: false, plant: Option.none}
+		return WorkAsk{pass: WorkPass.none, runsProjectPrograms: false, plant: StagePlant.unplanted}
 	end 'none'
 
-	export static function make(pass WorkPass, runsProjectPrograms bool, consumes plant Option with WorkPlant) returns WorkAsk
+	export static function make(pass WorkPass, runsProjectPrograms bool, consumes plant StagePlant) returns WorkAsk
 		return WorkAsk{pass: pass, runsProjectPrograms: runsProjectPrograms, plant: plant}
 	end 'make'
 
@@ -215,26 +247,25 @@ export type WorkAsk
 		if pass != WorkPass.none then told.push(ChildSetting.make(passSettingName.clone(), value: "{pass}"))
 		if runsProjectPrograms then told.push(ChildSetting.make(runsSettingName.clone(), value: "{true}"))
 		match plant 'planted'
-			some(planted) then told.push(ChildSetting.make(plantSettingName.clone(), value: planted.entry()))
-			none then break
+			planted(death) then told.push(ChildSetting.make(plantSettingName.clone(), value: death.entry()))
+			unplanted then break
 		end 'planted'
 		return told
 	end 'settings'
 
-	// of is the ask that settings tell, none where a setting of the ask holds what it cannot. Every other setting is not its.
-	export static function of(settings ChildSettings) returns Option with WorkAsk
+	// of is the ask that settings tell, refused where a setting of the ask holds what it cannot. Every other setting is not its.
+	export static function of(settings ChildSettings) returns WorkAsk throws Miss
 		var ask = WorkAsk.none()
 		for setting in settings 'settings'
 			if setting.name == passSettingName 'pass'
-				ask.pass = try WorkPass.fromName(setting.value) otherwise return Option.none
+				ask.pass = try WorkPass.fromName(setting.value) otherwise throw Miss.notFound
 			end 'pass' else if setting.name == runsSettingName 'runs'
-				if setting.value != "{true}" then return Option.none
+				if setting.value != "{true}" then throw Miss.notFound
 				ask.runsProjectPrograms = true
 			end 'runs' else if setting.name == plantSettingName 'plant'
-				ask.plant = WorkPlant.parsed(setting.value)
-				if not ask.plant.isSome() then return Option.none
+				ask.plant = StagePlant.planted(try WorkPlant.parsed(setting.value))
 			end 'plant'
 		end 'settings'
-		return Option.some(ask)
+		return ask
 	end 'of'
 end 'WorkAsk'

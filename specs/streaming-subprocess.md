@@ -392,9 +392,17 @@ function main() returns ExitCode
 	let freshLine = describe(try outB.readLine() otherwise return 9)
 	let freshStatus = try childB.wait() otherwise return 10
 	childB.release()
-	print("first={firstStatus.exitCode().unwrap()} {firstLine} stale={staleRead} fresh={freshStatus.exitCode().unwrap()} {freshLine}\n")
+	print("first={codeOfExit(firstStatus)} {firstLine} stale={staleRead} fresh={codeOfExit(freshStatus)} {freshLine}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 first=3 line first stale=refused fresh=7 line second

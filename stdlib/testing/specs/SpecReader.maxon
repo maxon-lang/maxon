@@ -60,7 +60,10 @@ function specVectorsOf(text String, name String) returns SpecVectors throws Spec
 	var proseLine = 1 as Count
 	for block in markdown.MarkdownDocument.scan(text).blocks 'blocks'
 		if not block.closed then throw defectAt(name, line: block.line, reason: "the fence that opens here is never closed")
-		if block.inner.isSome() then throw defectAt(name, line: block.inner.clone().unwrap(), reason: "a fence opens inside the block that line {block.line} opened: close that block first")
+		match block.inner 'inner'
+			opensAt(line) then throw defectAt(name, line: line, reason: "a fence opens inside the block that line {block.line} opened: close that block first")
+			closedCleanly then break
+		end 'inner'
 		if block.tag == vectorFenceTag 'vectors'
 			let firstLine = try block.line + 1 otherwise panic("specs: a line past its range")
 			try reading.readLines(text, begin: proseBegin, until: block.begin, firstLine: proseLine, holding: SpecLines.prose)
@@ -263,10 +266,7 @@ end 'requireKeys'
 
 // The value of a key that the fields are known to hold.
 function member(fields SpecFields, key String) returns SpecValue
-	match consumes fieldNamed(fields, name: key) 'field'
-		some(value) then return value
-		none then panic("specs: a required key is missing")
-	end 'field'
+	return try fieldNamed(fields, name: key) otherwise panic("specs: a required key is missing")
 end 'member'
 
 // An id or a function's name, which messages and records print.

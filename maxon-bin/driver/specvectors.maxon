@@ -23,14 +23,20 @@ let partsPrefix = "parts="
 
 let mostParts = 64 as Count
 
+// VectorsParts is how many runs the check of a `vectors:` line is made in: one, or the parts that the line states.
+union VectorsParts
+	whole
+	inParts(count Count)
+end 'VectorsParts'
+
 // VectorsLine is what a `vectors:` line names: the saved spec `<owner>/<name>`, and the parts its check is run in, where the
 // line states them, and whether vectors that await publication run with it.
 type VectorsLine
 	var saved as String
-	var parts as Option with Count
+	var parts as VectorsParts
 	let awaits as bool
 
-	static function make(consumes saved String, consumes parts Option with Count, awaits bool) returns VectorsLine
+	static function make(consumes saved String, consumes parts VectorsParts, awaits bool) returns VectorsLine
 		return VectorsLine{saved: saved, parts: parts, awaits: awaits}
 	end 'make'
 
@@ -49,8 +55,8 @@ type VectorsLine
 	function partValues() returns ast.StringList
 		var values = ast.StringList.create(0)
 		match parts 'parts'
-			some(count) then pushPartValues(values, count: count)
-			none then values.push("")
+			inParts(count) then pushPartValues(values, count: count)
+			whole then values.push("")
 		end 'parts'
 		return values
 	end 'partValues'
@@ -82,104 +88,99 @@ function vectorsLineOf(value String) returns VectorsRead
 	if words.count() == 0 or words.count() > 2 then return VectorsRead.refused(refused)
 	let saved = words.get(0)
 	// The rule of names and its words are the library's. A compiler that lacks it reads no saved spec, whatever the line names.
-	match consumes specregistry.namingRefusal(saved) 'broken'
-		some(reason) then return VectorsRead.refused("{refused}: {reason}")
-		none then break
+	try specregistry.requireNaming(saved) otherwise (fault) 'broken'
+		return VectorsRead.refused("{refused}: {fault.message()}")
 	end 'broken'
-	var parts = Option.none as Option with Count
+	var parts = VectorsParts.whole
 	if words.count() == 2 'counted'
 		let written = words.get(1)
 		if not written.startsWith(partsPrefix) then return VectorsRead.refused(refused)
-		let stated = protocolNumber(afterPrefix(written, prefix: partsPrefix).clone())
-		if not stated.isSome() then return VectorsRead.refused(refused)
-		let count = stated.unwrap()
+		let count = try protocolNumber(afterPrefix(written, prefix: partsPrefix).clone()) otherwise return VectorsRead.refused(refused)
 		if count < 1 or count > mostParts then return VectorsRead.refused(refused)
-		parts = Option.some(count)
+		parts = VectorsParts.inParts(count)
 	end 'counted'
 	return VectorsRead.ok(VectorsLine.make(saved.clone(), parts: parts, awaits: awaits))
 end 'vectorsLineOf'
 
-function vectorsFault(value String) returns Option with String
-	return match consumes vectorsLineOf(value) 'read'
-		ok(_) gives Option.none
-		refused(reason) gives Option.some(reason)
+function vectorsFault(value String) throws RunFault
+	match consumes vectorsLineOf(value) 'read'
+		ok(_) then return
+		refused(reason) throws RunFault.failed(reason)
 	end 'read'
 end 'vectorsFault'
 
-// vectorsOf is what the `vectors:` line of a test that the strict read took names, or nothing for a test with none.
-function vectorsOf(test SpecTest) returns Option with VectorsLine
+// vectorsOf is what the `vectors:` line of a test that the strict read took names, and throws for a test with none.
+function vectorsOf(test SpecTest) returns VectorsLine throws Miss
 	for directive in test.directives 'directives'
 		if Markdown.commentKey(directive) != vectorsDirective then continue 'directives'
 		return match consumes vectorsLineOf(valueOf(directive)) 'read'
-			ok(line) gives Option.some(line)
+			ok(line) gives line
 			refused(reason) gives panic("spec: the strict read took a line it refuses: {reason}")
 		end 'read'
 	end 'directives'
-	return Option.none
+	throw Miss.notFound
 end 'vectorsOf'
 
 // programRunsOf is how many times the runner runs the executable of a test: once for each part of its `vectors:` line.
 function programRunsOf(test SpecTest) returns Count
-	return match vectorsOf(test) 'vectors'
-		some(line) gives line.partValues().count()
-		none gives 1
-	end 'vectors'
+	return try vectorsOf(test).partValues().count() otherwise 1
 end 'programRunsOf'
 
-// specTextDeclaration is the lines that declare the constants holding the saved spec's text and, where the case's line takes
-// them, the vectors that await publication.
-function specTextDeclaration(text String, awaiting Option with String) returns String
-	let saved = "let {specTextName} = {text:q}\n"
-	return match awaiting 'awaiting'
-		some(vectors) gives "{saved}let {awaitingTextName} = {vectors:q}\n"
-		none gives saved
-	end 'awaiting'
+// specTextDeclaration is the line that declares the constant holding the saved spec's text.
+function specTextDeclaration(text String) returns String
+	return "let {specTextName} = {text:q}\n"
 end 'specTextDeclaration'
 
+// awaitingDeclaration is the line that declares the constant holding the vectors that await publication.
+function awaitingDeclaration(vectors String) returns String
+	return "let {awaitingTextName} = {vectors:q}\n"
+end 'awaitingDeclaration'
+
 // analysedSpecText is the declaration of the constants for a compile that only analyses the case's program and never runs it,
-// which needs their names and type, or nothing for a case that has none.
-function analysedSpecText(test SpecTest) returns Option with String
-	return match vectorsOf(test) 'vectors'
-		some(line) gives Option.some(specTextDeclaration("", awaiting: Option.some("") if line.awaits else Option.none))
-		none gives Option.none
-	end 'vectors'
+// which needs their names and type. A case with no `vectors:` line has none.
+function analysedSpecText(test SpecTest) returns String throws Miss
+	let line = try vectorsOf(test)
+	let saved = specTextDeclaration("")
+	if line.awaits then return "{saved}{awaitingDeclaration("")}"
+	return saved
 end 'analysedSpecText'
 
 // neverNamedFault is what a case whose program never names a constant of the runner's fails with, in place of the compiler's
-// refusal of an unused constant, which the case's writer did not declare, or nothing for another error.
-function neverNamedFault(error diag.CompileError) returns Option with String
-	if error.code != diag.errUnusedUnexportedDeclaration then return Option.none
-	if error.message.contains("'{specTextName}'") then return Option.some("the program never names {specTextName}, so it checks no saved spec: give {specTextName} to SavedSpec.of and check it")
-	if error.message.contains("'{awaitingTextName}'") then return Option.some("the program never names {awaitingTextName}, so the vectors that await publication do not run: give {awaitingTextName} to the spec's awaitingText")
-	return Option.none
+// refusal of an unused constant, which the case's writer did not declare, and throws for another error.
+function neverNamedFault(error diag.CompileError) returns String throws Miss
+	if error.code != diag.errUnusedUnexportedDeclaration then throw Miss.notFound
+	if error.message.contains("'{specTextName}'") then return "the program never names {specTextName}, so it checks no saved spec: give {specTextName} to SavedSpec.of and check it"
+	if error.message.contains("'{awaitingTextName}'") then return "the program never names {awaitingTextName}, so the vectors that await publication do not run: give {awaitingTextName} to the spec's awaitingText"
+	throw Miss.notFound
 end 'neverNamedFault'
 
-// declarationInBlock is the byte of source at which the program of a block declares name at the top level of a file, or nothing
+// declarationInBlock is the byte of source at which the program of a block declares name at the top level of a file, and throws
 // where no file does.
-function declarationInBlock(source String, name String) returns Option with Count
+function declarationInBlock(source String, name String) returns Count throws Miss
 	let sections = splitSections(source)
-	if sections.count() == 0 then return topLevelDeclaration(source, name: name)
+	if sections.count() == 0 then return try topLevelDeclaration(source, name: name)
 	for section in sections 'sections'
-		let found = topLevelDeclaration(section.text, name: name)
-		if found.isSome() then return Option.some(offsetBy(section.start, by: found.unwrap()))
+		if let found = try topLevelDeclaration(section.text, name: name) 'found'
+			return offsetBy(section.start, by: found)
+		end 'found'
 	end 'sections'
-	return Option.none
+	throw Miss.notFound
 end 'declarationInBlock'
 
-function topLevelDeclaration(text String, name String) returns Option with Count
+function topLevelDeclaration(text String, name String) returns Count throws Miss
 	return match consumes syntax.parseFile(0 as diag.ModuleID, path: fragmentToken, text: text.clone(), everyBranch: true) 'parsed'
-		ok(m) gives declarationOf(m, name: name)
-		recovered(m, _) gives declarationOf(m, name: name)
+		ok(m) gives try declarationOf(m, name: name)
+		recovered(m, _) gives try declarationOf(m, name: name)
 		// A file that does not parse fails the case's compile.
-		err(_, _) gives Option.none
+		err(_, _) throws Miss.notFound
 	end 'parsed'
 end 'topLevelDeclaration'
 
-function declarationOf(m ast.ParsedModule, name String) returns Option with Count
+function declarationOf(m ast.ParsedModule, name String) returns Count throws Miss
 	for d in m.decls 'decls'
-		if d.name() == name then return Option.some(m.tree.startOf(d.nodeID()) as Count)
+		if d.name() == name then return m.tree.startOf(d.nodeID()) as Count
 	end 'decls'
-	return Option.none
+	throw Miss.notFound
 end 'declarationOf'
 
 // SavedSpecFault is why the saved spec of a `vectors:` line cannot be given to a case, and what mends that.
@@ -197,22 +198,37 @@ function savedSpecText(directory String, line VectorsLine) returns String throws
 	return copy.text.clone()
 end 'savedSpecText'
 
-// awaitingText is the text of the vectors of line's spec that await publication, which `awaiting/<name>.jsonl` beside a spec file
-// in directory holds, or nothing for a line that takes none. The line and the file go together: neither is passed over.
-function awaitingText(directory String, line VectorsLine) returns Option with String throws SavedSpecFault
+// awaitingFile is the file that holds the vectors of line's spec that await publication, `awaiting/<name>.jsonl` beside a spec
+// file in directory. The line and the file go together: neither is passed over.
+function awaitingFile(directory String, line VectorsLine) returns String
 	let folder = FilePath.joinedSpelling(directory, name: awaitingWord)
-	let spelled = FilePath.joinedSpelling(folder, name: "{line.nameInOwner()}{awaitingExtension}")
-	let path = try FilePath.from(spelled) otherwise panic("spec: the file of awaiting vectors {spelled} is not a path")
-	let held = File.exists(path)
-	if not line.awaits and held then throw SavedSpecFault.refused("{spelled} holds vectors that await publication and this line does not take them: end it with the word {awaitingWord}")
-	if not line.awaits then return Option.none
-	if not held then throw SavedSpecFault.refused("there is no file {spelled} of vectors that await publication: take the word {awaitingWord} off the line")
-	return Option.some(try File.readText(path) otherwise (refusal) 'unread'
+	return FilePath.joinedSpelling(folder, name: "{line.nameInOwner()}{awaitingExtension}")
+end 'awaitingFile'
+
+function awaitingPath(spelled String) returns FilePath
+	return try FilePath.from(spelled) otherwise panic("spec: the file of awaiting vectors {spelled} is not a path")
+end 'awaitingPath'
+
+// awaitingText is the text of the awaiting file of a line that takes it.
+function awaitingText(directory String, line VectorsLine) returns String throws SavedSpecFault
+	let spelled = awaitingFile(directory, line: line)
+	let path = awaitingPath(spelled)
+	if not File.exists(path) then throw SavedSpecFault.refused("there is no file {spelled} of vectors that await publication: take the word {awaitingWord} off the line")
+	return try File.readText(path) otherwise (refusal) 'unread'
 		throw SavedSpecFault.refused("{spelled} cannot be read ({refusal.name})")
-	end 'unread')
+	end 'unread'
 end 'awaitingText'
+
+// refuseUntakenVectors refuses the awaiting file of a line that does not take it.
+function refuseUntakenVectors(directory String, line VectorsLine) throws SavedSpecFault
+	let spelled = awaitingFile(directory, line: line)
+	if File.exists(awaitingPath(spelled)) then throw SavedSpecFault.refused("{spelled} holds vectors that await publication and this line does not take them: end it with the word {awaitingWord}")
+end 'refuseUntakenVectors'
 
 // specDeclaration is the declaration of the constants of a case with the line, of a spec file in directory.
 function specDeclaration(directory String, line VectorsLine) returns String throws SavedSpecFault
-	return specTextDeclaration(try savedSpecText(directory, line: line), awaiting: try awaitingText(directory, line: line))
+	let saved = specTextDeclaration(try savedSpecText(directory, line: line))
+	if line.awaits then return "{saved}{awaitingDeclaration(try awaitingText(directory, line: line))}"
+	try refuseUntakenVectors(directory, line: line)
+	return saved
 end 'specDeclaration'

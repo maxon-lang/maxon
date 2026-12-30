@@ -36,14 +36,14 @@ union Midway
 	end 'moved'
 
 	// asking is the number of a flock's asking.
-	function asking() returns Option with Count
+	function asking() returns Count throws Miss
 		return match self 'midway'
-			locking(number) gives Option.some(number)
+			locking(number) gives number
 			start or
 			part or
 			opening or
 			accepting or
-			polling gives Option.none
+			polling throws Miss.notFound
 		end 'midway'
 	end 'asking'
 end 'Midway'
@@ -55,11 +55,11 @@ union Turn
 	oldest(queue Count)
 	newest(queue Count)
 
-	function queue() returns Option with Count
+	function queue() returns Count throws Miss
 		return match self 'turn'
-			oldest(queue) gives Option.some(queue)
-			newest(queue) gives Option.some(queue)
-			everyone gives Option.none
+			oldest(queue) gives queue
+			newest(queue) gives queue
+			everyone throws Miss.notFound
 		end 'turn'
 	end 'queue'
 
@@ -77,39 +77,65 @@ function waitQueue(at ObjectIndex, direction Direction) returns Count
 	return ((at as Count) shl 1) or (direction.ordinal as Count)
 end 'waitQueue'
 
+// TimeoutAnswer is what a call that is made again answers where its deadline comes first: untimed for a call that has no deadline.
+union TimeoutAnswer
+	untimed
+	answers(value Count)
+end 'TimeoutAnswer'
+
 // Watched is what a call that is made again waits on: the call; the open files whose change may end the wait, under the numbers that the
-// call named them by; what a report says it waits on; what it answers when its deadline comes first, none for a call that has no
-// deadline; whom of those that wait for the same Linux wakes; and how far it is. The wait holds a reference to each of the files from its start (Machine.block) to its end, as Linux's fdget does for a call,
-// so that a close of the number, or a new file under it, changes nothing for the call.
+// call named them by; what a report says it waits on; what it answers when its deadline comes first; whom of those that wait for the
+// same Linux wakes; and how far it is. The wait holds a reference to each of the files from its start (Machine.block) to its end, as
+// Linux's fdget does for a call, so that a close of the number, or a new file under it, changes nothing for the call.
 type Watched
 	var call as SystemCall
 	var files as NumberedFiles
 	var text as String
-	var timedOut as Option with Count
+	var timedOut as TimeoutAnswer
 	var turn as Turn
 	var midway as Midway
 
-	static function make(call SystemCall, consumes files NumberedFiles, consumes text String, consumes timedOut Option with Count, consumes turn Turn = Turn.everyone, consumes midway Midway = Midway.start) returns Watched
+	static function make(call SystemCall, consumes files NumberedFiles, consumes text String, consumes timedOut TimeoutAnswer, consumes turn Turn = Turn.everyone, consumes midway Midway = Midway.start) returns Watched
 		return Watched{call: call, files: files, text: text, timedOut: timedOut, turn: turn, midway: midway}
 	end 'make'
 
-	// file is the open file of a number that the call named, none for a number it did not.
-	function file(fd Count) returns Option with OpenFileIndex
+	// file is the open file of a number that the call named.
+	function file(fd Count) returns OpenFileIndex throws Miss
 		for held in files 'files'
-			if held.fd == fd then return Option.some(held.file)
+			if held.fd == fd then return held.file
 		end 'files'
-		return Option.none
+		throw Miss.notFound
 	end 'file'
+
+	// answerAtDeadline is what the call answers when its deadline comes first.
+	function answerAtDeadline() returns Count
+		return match timedOut 'answer'
+			answers(value) gives value
+			untimed gives panic("model: a wait with no deadline came to one")
+		end 'answer'
+	end 'answerAtDeadline'
+
+	// ownEnd is WaitOn.ownEnd of a call that is made again.
+	function ownEnd() returns Count throws Miss
+		if call != SystemCall.epollWait then throw Miss.notFound
+		return errnoWord(linuxEintr)
+	end 'ownEnd'
 
 	// expiry is the earliest model time at which the clock alone makes one of the files ready.
 	function expiry(open OpenFiles) returns Deadline
-		var earliest = Deadline.none
+		var earliest = Deadline.endless
 		for held in files 'files'
 			earliest = earlier(earliest, b: open.expiry(held.file))
 		end 'files'
 		return earliest
 	end 'expiry'
 end 'Watched'
+
+// lockHeldBy is the word of a lock that the thread at owner holds, where that is the thread asked after.
+function lockHeldBy(address Count, owner ThreadIndex, holder ThreadIndex) returns Count throws Miss
+	if owner != holder then throw Miss.notFound
+	return address
+end 'lockHeldBy'
 
 union WaitOn
 	futex(address Count)
@@ -133,15 +159,51 @@ union WaitOn
 		end 'on'
 	end 'isVfork'
 
-	function childWait() returns Option with ChildWait
+	function isChildWait() returns bool
 		return match self 'on'
-			child(selection) gives Option.some(selection.clone())
+			child gives true
 			vfork or
 			futex or
 			lockPi or
 			sleep or
 			remade or
-			windows gives Option.none
+			windows gives false
+		end 'on'
+	end 'isChildWait'
+
+	function isWindows() returns bool
+		return match self 'on'
+			windows gives true
+			vfork or
+			child or
+			futex or
+			lockPi or
+			sleep or
+			remade gives false
+		end 'on'
+	end 'isWindows'
+
+	function isWindowsPortAt(id Count) returns bool
+		return match self 'on'
+			windows(wait) gives wait.isPortAt(id)
+			vfork or
+			child or
+			futex or
+			lockPi or
+			sleep or
+			remade gives false
+		end 'on'
+	end 'isWindowsPortAt'
+
+	function childWait() returns ChildWait throws Miss
+		return match self 'on'
+			child(selection) gives selection.clone()
+			vfork or
+			futex or
+			lockPi or
+			sleep or
+			remade or
+			windows throws Miss.notFound
 		end 'on'
 	end 'childWait'
 
@@ -166,22 +228,22 @@ union WaitOn
 			child gives panic("model: a wait with no deadline came to one")
 			futex gives errnoWord(linuxEtimedout)
 			sleep gives 0
-			remade(watched) gives watched.timedOut.clone().unwrap()
+			remade(watched) gives watched.answerAtDeadline()
 		end 'on'
 	end 'timedOut'
 
-	// ownEnd is what the wait may answer with nothing having ended it, none for one that Linux keeps waiting. A futex's wait may be woken for nothing
+	// ownEnd is what the wait may answer with nothing having ended it, and throws for one that Linux keeps waiting. A futex's wait may be woken for nothing
 	// (futex(2), "RETURN VALUE", FUTEX_WAIT), and epoll_wait may fail with EINTR though no signal of the program's came (ep_poll of fs/eventpoll.c;
 	// ptrace(2), "BUGS"). A wait for a lock is another operation of the same call, and gives 0 only with the lock (futex_lock_pi of kernel/futex/pi.c).
-	function ownEnd() returns Option with Count
+	function ownEnd() returns Count throws Miss
 		return match self 'on'
-			futex gives Option.some(0)
-			remade(watched) gives Option.some(errnoWord(linuxEintr)) if watched.call == SystemCall.epollWait else Option.none
+			futex gives 0
+			remade(watched) gives try watched.ownEnd()
 			lockPi or
 			sleep or
 			windows or
 			vfork or
-			child gives Option.none
+			child throws Miss.notFound
 		end 'on'
 	end 'ownEnd'
 
@@ -222,15 +284,15 @@ union WaitOn
 	end 'isLockAt'
 
 	// lockOf is the word of the lock that the wait is for, where the thread at a place holds it.
-	function lockOf(holder ThreadIndex) returns Option with Count
+	function lockOf(holder ThreadIndex) returns Count throws Miss
 		return match self 'on'
-			lockPi(address, owner) gives Option.some(address) if owner == holder else Option.none
+			lockPi(address, owner) gives try lockHeldBy(address, owner: owner, holder: holder)
 			vfork or
 			child or
 			futex or
 			windows or
 			remade or
-			sleep gives Option.none
+			sleep throws Miss.notFound
 		end 'on'
 	end 'lockOf'
 
@@ -283,15 +345,15 @@ union WaitOn
 		end 'on'
 	end 'files'
 
-	function file(fd Count) returns Option with OpenFileIndex
+	function file(fd Count) returns OpenFileIndex throws Miss
 		return match self 'on'
-			remade(watched) gives watched.file(fd)
+			remade(watched) gives try watched.file(fd)
 			windows or
 			vfork or
 			child or
 			futex or
 			lockPi or
-			sleep gives Option.none
+			sleep throws Miss.notFound
 		end 'on'
 	end 'file'
 
@@ -319,7 +381,7 @@ union WaitOn
 		end 'on'
 	end 'turn'
 
-	// expiry is the model time of the next expiry that the wait watches, none for a wait that no file's clock ends.
+	// expiry is the model time of the next expiry that the wait watches, endless for a wait that no file's clock ends.
 	function expiry(open OpenFiles) returns Deadline
 		return match self 'on'
 			remade(watched) gives watched.expiry(open)
@@ -328,7 +390,7 @@ union WaitOn
 			child or
 			futex or
 			lockPi or
-			sleep gives Option.none
+			sleep gives Deadline.endless
 		end 'on'
 	end 'expiry'
 end 'WaitOn'
@@ -360,17 +422,53 @@ end 'Breaks'
 function restartOf(call SystemCall, deadline Deadline) returns RestartRule
 	return match breaksOf(call) 'breaks'
 		action gives RestartRule.byAction
-		timed gives RestartRule.restartBlock if deadline.isSome() else RestartRule.byAction
+		timed gives RestartRule.restartBlock if deadline.hasEnd() else RestartRule.byAction
 		unhandled gives RestartRule.unhandled
 		always gives RestartRule.never
 		noWait gives panic("model: {call.name} waits, and its row says it does not")
 	end 'breaks'
 end 'restartOf'
 
-// Deadline is the model time (MachineClock.elapsed) at which a wait ends by itself, none for a wait with no end.
-typealias Deadline = Option with Count
+// Deadline is the model time (MachineClock.elapsed) at which a wait ends by itself.
+union Deadline
+	endless
+	at(time Count)
 
-typealias BrokenWait = Option with Wait
+	function hasEnd() returns bool
+		return match self 'deadline'
+			at gives true
+			endless gives false
+		end 'deadline'
+	end 'hasEnd'
+
+	function time() returns Count throws Miss
+		return match self 'deadline'
+			at(time) gives time
+			endless throws Miss.notFound
+		end 'deadline'
+	end 'time'
+
+	// comesBefore is whether it ends before a time.
+	function comesBefore(other Count) returns bool
+		return match self 'deadline'
+			at(time) gives time < other
+			endless gives false
+		end 'deadline'
+	end 'comesBefore'
+end 'Deadline'
+
+// WaitBreak is whether a signal broke a thread's wait off, at whose call the thread then stands.
+union WaitBreak
+	unbroken
+	broken(wait Wait)
+
+	function isBroken() returns bool
+		return match self 'break'
+			broken gives true
+			unbroken gives false
+		end 'break'
+	end 'isBroken'
+end 'WaitBreak'
 
 // SelfEnd is the end that a wait comes to with nothing having ended it: the switch point of the run, by its number, and the call's
 // answer.
@@ -383,6 +481,12 @@ type SelfEnd
 	end 'make'
 end 'SelfEnd'
 
+// SelfEndPlan is whether a wait comes to an end by itself.
+union SelfEndPlan
+	keepsWaiting
+	endsAt(own SelfEnd)
+end 'SelfEndPlan'
+
 // noSelfEnd is a switch point that no run reaches.
 let noSelfEnd = 0xffffffffffffffff as Count
 
@@ -394,6 +498,12 @@ enum Sleep
 	interrupted
 end 'Sleep'
 
+// OwnSignal is the signal that a call which was made again sends its own thread, which goes out once the thread is back in its slot.
+union OwnSignal
+	unsent
+	sends(signal Count)
+end 'OwnSignal'
+
 // Wait is a thread's wait in a system call: what it waits on, when it ends with timedOut where nothing ends it before, what
 // a signal's handler does to it, and the end that it comes to by itself, which stands where a signal breaks it off and it goes on; whether the
 // thread sleeps; and how often its files had been told of anything when the call last looked at them (OpenFiles.stirsOf).
@@ -401,21 +511,28 @@ type Wait
 	var on as WaitOn
 	var deadline as Deadline
 	var restart as RestartRule
-	var selfEnd as Option with SelfEnd
+	var selfEnd as SelfEndPlan
 	var sleep as Sleep
 	var seen as Count
 
 	static function make(consumes on WaitOn, consumes deadline Deadline, restart RestartRule) returns Wait
-		return Wait{on: on, deadline: deadline, restart: restart, selfEnd: Option.none, sleep: Sleep.asleep, seen: 0}
+		return Wait{on: on, deadline: deadline, restart: restart, selfEnd: SelfEndPlan.keepsWaiting, sleep: Sleep.asleep, seen: 0}
 	end 'make'
 
 	// selfEndPoint is the switch point of its end by itself.
 	function selfEndPoint() returns Count
 		return match selfEnd 'selfEnd'
-			some(own) gives own.point
-			none gives noSelfEnd
+			endsAt(own) gives own.point
+			keepsWaiting gives noSelfEnd
 		end 'selfEnd'
 	end 'selfEndPoint'
+
+	function selfEndAnswer() returns Count
+		return match selfEnd 'selfEnd'
+			endsAt(own) gives own.answer
+			keepsWaiting gives panic("model: the end by itself of a wait that comes to none")
+		end 'selfEnd'
+	end 'selfEndAnswer'
 end 'Wait'
 
 // remadeWait is the answer of a call that finds nothing to do and is made again when what it watches may have changed.
@@ -425,16 +542,18 @@ function remadeWait(consumes watched Watched, consumes deadline Deadline) return
 end 'remadeWait'
 
 function earlier(consumes a Deadline, consumes b Deadline) returns Deadline
-	if not a.isSome() then return b
-	if not b.isSome() then return a
-	return a if a.clone().unwrap() <= b.clone().unwrap() else b
+	let first = match a 'first'
+		at(time) gives not b.comesBefore(time)
+		endless gives false
+	end 'first'
+	return a if first else b
 end 'earlier'
 
 // hasCome is whether the model time now has reached a deadline.
 function hasCome(deadline Deadline, now Count) returns bool
 	return match deadline 'deadline'
-		some(at) gives at <= now
-		none gives false
+		at(time) gives time <= now
+		endless gives false
 	end 'deadline'
 end 'hasCome'
 
@@ -486,8 +605,9 @@ extension Machine
 			memory.races.adds(point)
 		end 'points'
 		self.givesLock(file)
-		let entry = system.files.file(file).entry.clone()
-		if entry.isSome() then self.leaves(system.tree.letsGo(entry.unwrap()))
+		if let listed = try system.files.file(file).entry.index() 'listed'
+			self.leaves(system.tree.letsGo(listed))
+		end 'listed'
 		return true
 	end 'letsGo'
 
@@ -507,10 +627,13 @@ extension Machine
 			moved = false
 			var ahead = Counts.create(0)
 			for waiter in remadeWaiters(thread, slots: system.threads, current: current) 'threads'
-				let queue = threadAt(thread, slots: system.threads, current: current, index: waiter).turn().queue()
-				if queue.isSome() and ahead.contains(queue.clone().unwrap()) then continue 'threads'
+				let turn = threadAt(thread, slots: system.threads, current: current, index: waiter).turn()
+				let behind = try ahead.contains(turn.queue()) otherwise false
+				if behind then continue 'threads'
 				if self.wakesToLook(waiter) 'woken'
-					if queue.isSome() then ahead.push(queue.unwrap())
+					if let queue = try turn.queue() 'queued'
+						ahead.push(queue)
+					end 'queued'
 					continue 'threads'
 				end 'woken'
 				if self.retried(waiter) then moved = true
@@ -526,7 +649,7 @@ extension Machine
 		if not t.sleepsOn() then return true
 		let wait = t.waitCopy()
 		// Only a matching child's notification wakes do_wait. Competing waiters rescan when scheduled.
-		if wait.on.childWait().isSome() then return true
+		if wait.on.isChildWait() then return true
 		if system.files.stirsOf(wait) == wait.seen or not system.scheduler.looksLate() then return false
 		var waiter = self.takeThread(index)
 		waiter.setSleep(Sleep.woken)
@@ -540,8 +663,9 @@ extension Machine
 		let interrupted = thread.isInterrupted()
 		_ = self.retried(current)
 		if thread.waits() 'nothing'
-			let queue = thread.turn().queue()
-			if queue.isSome() then self.wokenForNothing(queue.unwrap())
+			if let queue = try thread.turn().queue() 'queue'
+				self.wokenForNothing(queue)
+			end 'queue'
 			var held = NumberedFiles.create(0)
 			if interrupted or thread.signalPending(process.sharedPending) 'signalled'
 				held = thread.breakWait()
@@ -561,7 +685,7 @@ extension Machine
 	function wokenForNothing(mutates self, queue Count)
 		for sleeper in remadeWaiters(thread, slots: system.threads, current: current) 'threads'
 			let t = threadAt(thread, slots: system.threads, current: current, index: sleeper)
-			if not t.sleepsOn() or not t.turn().queue().holds(queue) then continue 'threads'
+			if not t.sleepsOn() or not (try (t.turn().queue() == queue) otherwise false) then continue 'threads'
 			let stirs = system.files.stirsOf(t.waitCopy())
 			var slept = self.takeThread(sleeper)
 			slept.setSeen(stirs)
@@ -584,11 +708,11 @@ extension Machine
 		let outcome = self.outcomeAs(waiter, index: index, number: number, args: args)
 		memory.races.actsAgain(acting)
 		var moved = true
-		var sent = Option.none as Option with Count
+		var sent = OwnSignal.unsent
 		var held = NumberedFiles.create(0)
 		match consumes outcome 'outcome'
 			returned(value) then held = waiter.woken(value)
-			signals(signal, value) then (held, sent) = (waiter.woken(value), Option.some(signal))
+			signals(signal, value) then (held, sent) = (waiter.woken(value), OwnSignal.sends(signal))
 			blocked(wait) then moved = waiter.waitsOn(system.files.stirsOf(wait), next: wait) or system.files.locks.wakes != lockWakes
 			exited or
 			threadEnded or
@@ -598,7 +722,10 @@ extension Machine
 		end 'outcome'
 		self.putThread(index, given: waiter)
 		_ = self.letGoOf(held, by: index)
-		if sent.isSome() then _ = self.sentOwn(index, signal: sent.unwrap())
+		match sent 'own'
+			sends(signal) then _ = self.sentOwn(index, signal: signal)
+			unsent then break
+		end 'own'
 		self.entersProcess(running)
 		return moved
 	end 'retried'
@@ -616,10 +743,10 @@ extension Machine
 	end 'outcomeAs'
 
 	// endedMidway is the answer of a call that a signal broke off the wait of where the signal ends it whatever its rule, by how far it is:
-	// the bytes that it moved, or the open of a FIFO whose other end was opened all the same; none where it did nothing that lasts.
-	function endedMidway(mutates self, wait Wait) returns Option with Count
+	// the bytes that it moved, or the open of a FIFO whose other end was opened all the same; by the rule where it did nothing that lasts.
+	function endedMidway(mutates self, wait Wait) returns BrokenEnd
 		return match wait.on.midway() 'midway'
-			start gives Option.none
+			start gives BrokenEnd.byRule
 			part(moved) gives self.partEnded(wait, moved: moved)
 			opening(number, others) gives self.openingBroken(wait, number: number, others: others)
 			accepting(number) gives self.acceptingBroken(number)
@@ -629,12 +756,12 @@ extension Machine
 	end 'endedMidway'
 
 	// partEnded is the count of a write that ends short of its bytes.
-	function partEnded(mutates self, wait Wait, moved Count) returns Option with Count
+	function partEnded(mutates self, wait Wait, moved Count) returns BrokenEnd
 		for held in wait.on.files() 'files'
 			self.endsShort(held.file)
 		end 'files'
 		self.waitersMoved()
-		return Option.some(moved)
+		return BrokenEnd.answers(moved)
 	end 'partEnded'
 end 'Machine'
 

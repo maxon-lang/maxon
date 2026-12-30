@@ -1,8 +1,5 @@
 function markedOr(output String, name String) returns String
-	return match singleMarked(output, name: name) 'marked'
-		some(value) gives value.clone()
-		none gives "-"
-	end 'marked'
+	return try singleMarked(output, name: name) otherwise "-"
 end 'markedOr'
 
 test 'a session s key and a lock s token are taken from exactly one line that says something'
@@ -157,7 +154,7 @@ end 'workingAnswers'
 
 function macLine(note String) returns AesLine
 	let flags = try parseFlags(["--note={note}"]) otherwise panic("no flags")
-	return try AesLine.of(flags, outDir: FilePath.init("out"), rowsFile: Option.none) otherwise panic("no line")
+	return try AesLine.of(flags, outDir: FilePath.init("out"), rowsFile: PathFlag.omitted) otherwise panic("no line")
 end 'macLine'
 
 function macExit(stub MacStub, options harness.ArmOptions, note String) returns String
@@ -262,12 +259,12 @@ end 'every failure of a run on the Mac leaves the log alone and drops the sessio
 
 function checkEnded(mutates stub MacStub, ending RunEnd.handle) throws Failure
 	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
-	stub.checkout.runEnd = Option.some(ending.clone())
+	stub.checkout.runEnd = RunEndBinding.bound(ending.clone())
 	let told = macExit(stub, options: harness.ArmOptions.create(0), note: "why")
 	let called = stub.called()
 	// The lock is ended as it starts, so whether it wrote its line is not fixed; the session is made and dropped all the same.
 	if not told.startsWith("{harness.exitBuild} ") or not called.startsWith("clone") or not called.endsWith("drop") or called.contains("run") then panic("{told}: it called {called}")
-	try pauseFor(Option.some(ending.clone()), ms: 3600000) otherwise (reason) 'ended'
+	try pauseFor(RunEndBinding.bound(ending.clone()), ms: 3600000) otherwise (reason) 'ended'
 		if not reason.report().contains("asked to end") then panic("{reason.report()}")
 		return
 	end 'ended'
@@ -297,7 +294,7 @@ function checkRefusals(stub MacStub) throws Failure
 	var nothing = harness.ArmOptions.create(0)
 	nothing.noSlot = true
 	requireTold(macExit(stub, options: nothing, note: ""), start: usage, part: "nothing to run")
-	for (word, rowsFile, part) in [("--out-dir={stub.dir.path}", Option.none as Option with FilePath, "--out-dir names a directory of this host"), ("--lane=arm64", Option.some(stub.dir.clone()), "--rows-file names a file of this host")] 'given'
+	for (word, rowsFile, part) in [("--out-dir={stub.dir.path}", PathFlag.omitted, "--out-dir names a directory of this host"), ("--lane=arm64", PathFlag.named(stub.dir.clone()), "--rows-file names a file of this host")] 'given'
 		let flags = try parseFlags(["--note=why", word.clone()])
 		let line = try AesLine.of(flags, outDir: stub.dir, rowsFile: rowsFile.clone()) otherwise panic("no line")
 		_ = try measureAesOnMac(stub.checkout, options: harness.ArmOptions.create(0), line: line, pollMs: 1) otherwise (reason) 'refused'

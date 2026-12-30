@@ -114,7 +114,7 @@ function tooManySessionsProblem() returns String
 	return "{MostDebugSessions} debug sessions are open, the most a server holds: end one with `debug_stop`"
 end 'tooManySessionsProblem'
 
-// debugPlanOf is the debug session's part of a call of which, whose arguments argumentsProblem found none in, or the problem
+// debugPlanOf is the debug session's part of a call of which, whose arguments argumentsProblem accepted, or the problem
 // that refuses it.
 function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns CallPlan
 	let deadlineMs = deadlineOf(doc, given: given)
@@ -140,29 +140,25 @@ end 'debugPlanOf'
 // `break` writes one after `if`.
 function breakPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
 	let target = textOf(doc, given: given, name: TargetArgument)
-	if not doc.hasChild(given, key: ConditionArgument) then return commandPlan(debugger.DebugCommand.breakAt(target, condition: Option.none, owner: debugger.BreakOwner.console), deadlineMs: deadlineMs)
-	return match consumes debugger.parseCondition(textOf(doc, given: given, name: ConditionArgument)) 'condition'
-		some(c) gives commandPlan(debugger.DebugCommand.breakAt(target, condition: Option.some(c), owner: debugger.BreakOwner.console), deadlineMs: deadlineMs)
-		none gives CallPlan.refused("'{ConditionArgument}' is not {debugger.conditionShapeText()}")
-	end 'condition'
+	if not doc.hasChild(given, key: ConditionArgument) then return commandPlan(debugger.DebugCommand.breakAt(target, condition: debugger.BreakGuard.unconditional, owner: debugger.BreakOwner.console), deadlineMs: deadlineMs)
+	let c = try debugger.parseCondition(textOf(doc, given: given, name: ConditionArgument)) otherwise return CallPlan.refused("'{ConditionArgument}' is not {debugger.conditionShapeText()}")
+	return commandPlan(debugger.DebugCommand.breakAt(target, condition: debugger.BreakGuard.when(c), owner: debugger.BreakOwner.console), deadlineMs: deadlineMs)
 end 'breakPlanOf'
 
 // numberedPlanOf is a call of a command whose one argument is a number: the command of the number an argument gives, or of none
 // where the call gives none (`trace`'s default count), which the tool's schema has held to what the command takes.
 function numberedPlanOf(name debugger.CommandName, doc JsonDoc, given JsonNodeId, argument String, deadlineMs DurationMs) returns CallPlan
 	let number = "{wholeOf(doc, given: given, name: argument)}" if doc.hasChild(given, key: argument) else ""
-	return match consumes debugger.commandOf(name, argument: number) 'command'
-		some(command) gives commandPlan(command, deadlineMs: deadlineMs)
-		none gives panic("'{debugger.spelling(name)}': a number its tool's schema allows was refused")
-	end 'command'
+	let command = try debugger.commandOf(name, argument: number) otherwise panic("'{debugger.spelling(name)}': a number its tool's schema allows was refused")
+	return commandPlan(command, deadlineMs: deadlineMs)
 end 'numberedPlanOf'
 
 // commandPlan is a call that sends the client's session a command's line, or the refusal of a command no line carries.
 function commandPlan(command debugger.DebugCommand, deadlineMs DurationMs) returns CallPlan
-	return match consumes debugger.commandLineRefusal(command) 'refusal'
-		some(why) gives CallPlan.refused(why)
-		none gives CallPlan.debug(DebugAsk.command(debugger.commandLine(command)), deadlineMs: deadlineMs)
-	end 'refusal'
+	try debugger.requireCommandLine(command) otherwise (refused) 'refused'
+		return CallPlan.refused(refused.message())
+	end 'refused'
+	return CallPlan.debug(DebugAsk.command(debugger.commandLine(command)), deadlineMs: deadlineMs)
 end 'commandPlan'
 
 // stepKinds are the commands debug_step's kind names, the first its default.
@@ -214,10 +210,8 @@ function greenPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) retur
 	let commands = greenActionCommands()
 	for i in 0 upto commands.count() 'actions'
 		if (try words.get(i) otherwise panic("debug_gt: an action with no word")) != action then continue 'actions'
-		return match consumes debugger.commandOf(commands.get(i), argument: id) 'command'
-			some(command) gives commandPlan(command, deadlineMs: deadlineMs)
-			none gives CallPlan.refused("'{IdArgument}' is required for the action `{action}`")
-		end 'command'
+		let command = try debugger.commandOf(commands.get(i), argument: id) otherwise return CallPlan.refused("'{IdArgument}' is required for the action `{action}`")
+		return commandPlan(command, deadlineMs: deadlineMs)
 	end 'actions'
 	return CallPlan.refused("'{ActionArgument}' is not {greenActionsText()}")
 end 'greenPlanOf'
@@ -229,10 +223,8 @@ function stepPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) return
 	for name in stepKinds() 'kinds'
 		if debugger.spelling(name) != kind then continue 'kinds'
 		if target != "" and name != debugger.CommandName.runUntil then return CallPlan.refused("'{TargetArgument}' is for the kind `{debugger.spelling(debugger.CommandName.runUntil)}` alone")
-		return match consumes debugger.commandOf(name, argument: target) 'command'
-			some(command) gives commandPlan(command, deadlineMs: deadlineMs)
-			none gives panic("debug_step: a kind refused the target it takes")
-		end 'command'
+		let command = try debugger.commandOf(name, argument: target) otherwise panic("debug_step: a kind refused the target it takes")
+		return commandPlan(command, deadlineMs: deadlineMs)
 	end 'kinds'
 	return CallPlan.refused("'{StepKindArgument}' is not {stepKindsText()}")
 end 'stepPlanOf'
@@ -254,7 +246,10 @@ end 'startPlanOf'
 
 function startPlan(consumes subject DebugSubject, doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
 	var stopTimeoutMs = debugger.defaultStopTimeoutMs as JsonInt
-	if doc.hasChild(given, key: StopTimeoutArgument) then stopTimeoutMs = try debugger.stopTimeoutMsOfSeconds(numberOf(doc, given: given, name: StopTimeoutArgument)).unwrap() as JsonInt otherwise panic("startPlan: '{StopTimeoutArgument}' was checked to be within the bounds")
+	if doc.hasChild(given, key: StopTimeoutArgument) 'bounded'
+		let millis = try debugger.stopTimeoutMsOfSeconds(numberOf(doc, given: given, name: StopTimeoutArgument)) otherwise panic("startPlan: a stop timeout outside its bounds passed the schema")
+		stopTimeoutMs = try millis as JsonInt otherwise panic("startPlan: a stop timeout outside its bounds passed the schema")
+	end 'bounded'
 	return CallPlan.debug(DebugAsk.start(DebugLaunch.make(subject, run: DebugRun.make(secondsText(stopTimeoutMs), traced: flagOf(doc, given: given, name: TraceArgument), additions: additionsOf(doc, given: given), programArguments: listOf(doc, given: given, name: ArgumentsArgument)))), deadlineMs: deadlineMs)
 end 'startPlan'
 
@@ -336,15 +331,35 @@ type OutputLines
 	end 'take'
 end 'OutputLines'
 
+// DebugReport is one thing that may come to be said of a debug session.
+union DebugReport
+	unsaid
+	said(message String)
+
+	function isSaid() returns bool
+		return match self 'report'
+			said gives true
+			unsaid gives false
+		end 'report'
+	end 'isSaid'
+
+	function message() returns String throws Miss
+		return match self 'report'
+			said(words) gives words.clone()
+			unsaid throws Miss.notFound
+		end 'report'
+	end 'message'
+end 'DebugReport'
+
 // DebugState is what a debug session's child has said since its previous answer, and what the request in flight waits for.
 type DebugState
 	var awaits as Awaited
 	var events as StringArray
-	var failure as Option with String
+	var failure as DebugReport
 	// lost says the loss of the program's exit that events holds, where it does.
-	var lost as Option with String
+	var lost as DebugReport
 	var output as OutputLines
-	var problem as Option with String
+	var problem as DebugReport
 	// state is the program's state as the debugger's last ready line named it, which a refused call answers. Before the
 	// first ready (the build or the launch) the session is not yet live, so it is `ended`, as with no session.
 	var state as String
@@ -352,7 +367,7 @@ type DebugState
 	var idleSince as InstantMs
 
 	static function fresh() returns DebugState
-		return Self{awaits: Awaited.nextReady, events: StringArray.create(0), failure: Option.none, lost: Option.none, output: OutputLines.create(), problem: Option.none, state: EndedState, idleSince: 0}
+		return Self{awaits: Awaited.nextReady, events: StringArray.create(0), failure: DebugReport.unsaid, lost: DebugReport.unsaid, output: OutputLines.create(), problem: DebugReport.unsaid, state: EndedState, idleSince: 0}
 	end 'fresh'
 
 	function awaitsReady() returns bool
@@ -363,12 +378,12 @@ type DebugState
 	end 'awaitsReady'
 
 	function noteFailure(mutates self, message String, consumes line String)
-		if not self.failure.isSome() then self.failure = Option.some(message.clone())
+		if not self.failure.isSaid() then self.failure = DebugReport.said(message.clone())
 		self.events.push(line)
 	end 'noteFailure'
 
 	function noteLoss(mutates self, message String, consumes line String)
-		self.lost = Option.some(message.clone())
+		self.lost = DebugReport.said(message.clone())
 		self.noteFailure(message, line: line)
 	end 'noteLoss'
 
@@ -377,12 +392,12 @@ type DebugState
 	// executable) when it wrote one.
 	function unanswered(stderr String) returns String
 		match self.problem 'problem'
-			some(text) then return text.clone()
-			none then break
+			said(message) then return message.clone()
+			unsaid then break
 		end 'problem'
 		match self.failure 'failure'
-			some(message) then return message.clone()
-			none then break
+			said(message) then return message.clone()
+			unsaid then break
 		end 'failure'
 		let diagnostic = stderr.trim()
 		return DebuggerEndedProblem if diagnostic.isEmpty() else diagnostic.clone()
@@ -416,22 +431,55 @@ function readDebugLine(consumes reader ChildOutputReader, key CallKey) returns S
 	return SessionEvent.debugLine(key, reader: owned, read: read)
 end 'readDebugLine'
 
+union OmissibleText
+	omitted
+	given(written String)
+
+	function isGiven() returns bool
+		return match self 'held'
+			given gives true
+			omitted gives false
+		end 'held'
+	end 'isGiven'
+
+	function text() returns String throws Miss
+		return match self 'held'
+			given(written) gives written.clone()
+			omitted throws Miss.notFound
+		end 'held'
+	end 'text'
+
+	function holds(other String) returns bool
+		return match self 'held'
+			given(written) gives written == other
+			omitted gives false
+		end 'held'
+	end 'holds'
+
+	function putInto(mutates fields jsonrpc.ObjectBuilder, mutates doc JsonDoc, key String)
+		match self 'held'
+			given(written) then fields.putText(doc, key: key, text: written)
+			omitted then return
+		end 'held'
+	end 'putInto'
+end 'OmissibleText'
+
 // DebugAnswer is the structured answer of a debug call.
 type DebugAnswer
 	var tool as String
-	var compiler as Option with String
+	var compiler as OmissibleText
 	var state as String
 	var events as StringArray
 	var output as StringArray
-	var error as Option with String
-	var exitCode as Option with ExitInt
-	var stdout as Option with String
-	var stderr as Option with String
+	var error as OmissibleText
+	var exitCode as ChildExit
+	var stdout as OmissibleText
+	var stderr as OmissibleText
 	// session is the handle that a debug_start which succeeded answers.
-	var session as Option with String
+	var session as OmissibleText
 
-	static function make(consumes tool String, consumes compiler Option with String, consumes state String, consumes events StringArray, consumes output StringArray, consumes error Option with String) returns DebugAnswer
-		return Self{tool: tool, compiler: compiler, state: state, events: events, output: output, error: error, exitCode: Option.none, stdout: Option.none, stderr: Option.none, session: Option.none}
+	static function make(consumes tool String, consumes compiler OmissibleText, consumes state String, consumes events StringArray, consumes output StringArray, consumes error OmissibleText) returns DebugAnswer
+		return Self{tool: tool, compiler: compiler, state: state, events: events, output: output, error: error, exitCode: ChildExit.unreported, stdout: OmissibleText.omitted, stderr: OmissibleText.omitted, session: OmissibleText.omitted}
 	end 'make'
 end 'DebugAnswer'
 
@@ -443,8 +491,8 @@ end 'debugReplyOf'
 
 function debugAnswerResult(answer DebugAnswer, mutates doc JsonDoc) returns JsonNodeId
 	var structured = answerOf(answer.tool, doc: doc)
-	structured.putOptionalText(doc, key: CompilerKey, text: answer.compiler)
-	structured.putOptionalText(doc, key: SessionArgument, text: answer.session)
+	answer.compiler.putInto(structured, doc: doc, key: CompilerKey)
+	answer.session.putInto(structured, doc: doc, key: SessionArgument)
 	structured.putText(doc, key: StateKey, text: answer.state)
 	var events = JsonNodeIdArray.create(0)
 	for line in answer.events 'events'
@@ -457,13 +505,10 @@ function debugAnswerResult(answer DebugAnswer, mutates doc JsonDoc) returns Json
 		output.push(doc.add(jsonrpc.textNode(line)))
 	end 'output'
 	structured.putNode(ProgramOutputKey, node: doc.add(JsonNode.arrayNode(output)))
-	structured.putOptionalText(doc, key: ErrorKey, text: answer.error)
-	match answer.exitCode 'exit'
-		some(code) then structured.putNumber(doc, key: ExitCodeKey, number: code as JsonInt)
-		none then break
-	end 'exit'
-	structured.putOptionalText(doc, key: StdoutKey, text: answer.stdout)
-	structured.putOptionalText(doc, key: StderrKey, text: answer.stderr)
+	answer.error.putInto(structured, doc: doc, key: ErrorKey)
+	answer.exitCode.putInto(structured, doc: doc)
+	answer.stdout.putInto(structured, doc: doc, key: StdoutKey)
+	answer.stderr.putInto(structured, doc: doc, key: StderrKey)
 	let node = structured.finish(doc)
-	return toolResult(doc, structured: node, isError: answer.error.isSome())
+	return toolResult(doc, structured: node, isError: answer.error.isGiven())
 end 'debugAnswerResult'

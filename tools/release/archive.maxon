@@ -25,24 +25,24 @@ type TarTool
 	// Whether it takes --mode, which a host whose files carry no mode needs for the archive's executable to be one.
 	var setsMode as bool
 	// A directory that PATH must hold for the tar to find its own gzip, none where PATH holds it already.
-	var pathAddition as Option with String
+	var pathAddition as SuppliedText
 
-	static function make(program String, gzip String, setsMode bool, consumes pathAddition Option with String) returns Self
+	static function make(program String, gzip String, setsMode bool, consumes pathAddition SuppliedText) returns Self
 		return Self{program: program.clone(), gzip: gzip.clone(), setsMode: setsMode, pathAddition: pathAddition}
 	end 'make'
 
 	function request(run String, arguments StringArray, directory String, host ReleaseHost) returns ProcessRequest
 		var request = ProcessRequest.of(run, arguments: arguments, directory: directory)
 		match self.pathAddition 'addition'
-			some(added) then request.environment.upsert(hostPathVariable, value: "{added}{windowsPathSeparator}{host.searchPath.joined(separator: windowsPathSeparator)}")
-			none then break
+			given(added) then request.environment.upsert(hostPathVariable, value: "{added}{windowsPathSeparator}{host.searchPath.joined(separator: windowsPathSeparator)}")
+			omitted then break
 		end 'addition'
 		return request
 	end 'request'
 end 'TarTool'
 
 function pathTar(program String, gzip String, setsMode bool) returns TarTool
-	let onPath = Option.none as Option with String
+	let onPath = SuppliedText.omitted
 	return TarTool.make(program, gzip: gzip, setsMode: setsMode, pathAddition: onPath)
 end 'pathTar'
 
@@ -72,33 +72,34 @@ function tarTool(host ReleaseHost, root String, mutates processes P) uses P retu
 		let takesMode = try tarTakesMode(candidate, processes: processes)
 		if takesMode then return pathTar(candidate, gzip: "gzip", setsMode: true)
 	end 'directories'
-	match gitToolDirectory(root, processes: processes) 'git'
-		some(directory) then return try gitTarTool(directory, processes: processes)
-		none then return pathTar("tar", gzip: "gzip", setsMode: false)
-	end 'git'
+	if let directory = try gitToolDirectory(root, processes: processes) 'git'
+		return try gitTarTool(directory, processes: processes)
+	end 'git' else 'none'
+		return pathTar("tar", gzip: "gzip", setsMode: false)
+	end 'none'
 end 'tarTool'
 
 function gitTarTool(directory String, mutates processes P) uses P returns TarTool throws Refusal where P implements ProcessDoor
 	let tar = FilePath.joinedSpelling(directory, name: windowsTarName)
 	let takesMode = try tarTakesMode(tar, processes: processes)
-	return TarTool.make(tar, gzip: FilePath.joinedSpelling(directory, name: "gzip.exe"), setsMode: takesMode, pathAddition: Option.some(directory.clone()))
+	return TarTool.make(tar, gzip: FilePath.joinedSpelling(directory, name: "gzip.exe"), setsMode: takesMode, pathAddition: SuppliedText.given(directory.clone()))
 end 'gitTarTool'
 
 // gitToolDirectory is the directory of Git for Windows' tools, above the directory git runs its programs from.
-function gitToolDirectory(root String, mutates processes P) uses P returns Option with String where P implements ProcessDoor
-	let answer = try gitOutput(root, arguments: ["--exec-path"], processes: processes) otherwise return Option.none
-	var above = try FilePath.from(answer.trim()) otherwise return Option.none
+function gitToolDirectory(root String, mutates processes P) uses P returns String throws Miss where P implements ProcessDoor
+	let answer = try gitOutput(root, arguments: ["--exec-path"], processes: processes) otherwise throw Miss.notFound
+	var above = try FilePath.from(answer.trim()) otherwise throw Miss.notFound
 	while true 'above'
 		let tools = above.join(gitToolsDirectory)
-		if File.exists(tools.join(windowsTarName)) then return Option.some(tools.path.clone())
-		above = try above.parent() otherwise return Option.none
+		if File.exists(tools.join(windowsTarName)) then return tools.path.clone()
+		above = try above.parent() otherwise throw Miss.notFound
 	end 'above'
 end 'gitToolDirectory'
 
 function windowsTar(host ReleaseHost) returns String throws Refusal
 	match host.systemRoot 'root'
-		some(systemRoot) then return try existingSystemTar(FilePath.joinedSpelling(systemRoot, name: windowsSystemTar))
-		none then throw Refusal.because("release: {windowsRootVariable} is unset, so {windowsSystemTar} cannot be found")
+		given(systemRoot) then return try existingSystemTar(FilePath.joinedSpelling(systemRoot, name: windowsSystemTar))
+		omitted then throw Refusal.because("release: {windowsRootVariable} is unset, so {windowsSystemTar} cannot be found")
 	end 'root'
 end 'windowsTar'
 
@@ -108,21 +109,25 @@ function existingSystemTar(path String) returns String throws Refusal
 	return path.clone()
 end 'existingSystemTar'
 
-// hostBsdtar is the bsdtar that the host has, none where it has none. A Windows host always has one, or is refused.
-function hostBsdtar(host ReleaseHost, root String, mutates processes P) uses P returns Option with String throws Refusal where P implements ProcessDoor
-	if host.isWindows() then return Option.some(try windowsTar(host))
-	if not programMissing(processes.run(ProcessRequest.of("bsdtar", arguments: ["--version"], directory: root))) then return Option.some("bsdtar")
+union ArchiveTools
+	libarchive(program String)
+	separate
+end 'ArchiveTools'
+
+function archiveTools(host ReleaseHost, root String, mutates processes P) uses P returns ArchiveTools throws Refusal where P implements ProcessDoor
+	if host.isWindows() then return ArchiveTools.libarchive(try windowsTar(host))
+	if not programMissing(processes.run(ProcessRequest.of("bsdtar", arguments: ["--version"], directory: root))) then return ArchiveTools.libarchive("bsdtar")
 	match processes.run(ProcessRequest.of("tar", arguments: ["--version"], directory: root)) 'asked'
-		ran(result) then return bsdtarOnPath(result.stdout)
+		ran(result) then return try ArchiveTools.libarchive(bsdtarOnPath(result.stdout)) otherwise ArchiveTools.separate
 		notFound or
-		failed then return Option.none
+		failed then return ArchiveTools.separate
 	end 'asked'
-end 'hostBsdtar'
+end 'archiveTools'
 
 // The `tar` of PATH where its version says that it is a bsdtar, as macOS's is.
-function bsdtarOnPath(version String) returns Option with String
-	if version.startsWith("bsdtar") then return Option.some("tar")
-	return Option.none
+function bsdtarOnPath(version String) returns String throws Miss
+	if version.startsWith("bsdtar") then return "tar"
+	throw Miss.notFound
 end 'bsdtarOnPath'
 
 function packingRun(request ProcessRequest, mutates processes P, mutates terminal T) uses P, T returns ProcessResult throws Refusal where P implements ProcessDoor, T implements Terminal
@@ -173,9 +178,9 @@ end 'makeTar'
 
 function makeZip(archive String, stem String, directory String, host ReleaseHost, root String, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	let name = "{stem}.{zipSuffix}"
-	match try hostBsdtar(host, root: root, processes: processes) 'bsdtar'
-		some(bsdtar) then _ = try packingRun(ProcessRequest.of(bsdtar, arguments: ["-a", "-c", "-f", name.clone(), stem.clone()], directory: directory), processes: processes, terminal: terminal)
-		none then try zipWithZip(archive, name: name, stem: stem, directory: directory, processes: processes, terminal: terminal)
+	match try archiveTools(host, root: root, processes: processes) 'bsdtar'
+		libarchive(bsdtar) then _ = try packingRun(ProcessRequest.of(bsdtar, arguments: ["-a", "-c", "-f", name.clone(), stem.clone()], directory: directory), processes: processes, terminal: terminal)
+		separate then try zipWithZip(archive, name: name, stem: stem, directory: directory, processes: processes, terminal: terminal)
 	end 'bsdtar'
 end 'makeZip'
 
@@ -205,9 +210,9 @@ function unpackArchive(archive String, into String, host ReleaseHost, root Strin
 	let isZip = archive.endsWith(".{zipSuffix}")
 	if not (isZip or archive.endsWith(".{tarGzSuffix}") or archive.endsWith(".{tarXzSuffix}")) then throw Refusal.because("release: no unpacker reads {archive}")
 	try makeDirectory(try atRoot(root, name: into))
-	match try hostBsdtar(host, root: root, processes: processes) 'bsdtar'
-		some(bsdtar) then _ = try packingRun(ProcessRequest.of(bsdtar, arguments: ["-xf", archive.clone(), "-C", into.clone()], directory: root), processes: processes, terminal: terminal)
-		none then try unpackWithoutBsdtar(archive, into: into, isZip: isZip, root: root, processes: processes, terminal: terminal)
+	match try archiveTools(host, root: root, processes: processes) 'bsdtar'
+		libarchive(bsdtar) then _ = try packingRun(ProcessRequest.of(bsdtar, arguments: ["-xf", archive.clone(), "-C", into.clone()], directory: root), processes: processes, terminal: terminal)
+		separate then try unpackWithoutBsdtar(archive, into: into, isZip: isZip, root: root, processes: processes, terminal: terminal)
 	end 'bsdtar'
 end 'unpackArchive'
 

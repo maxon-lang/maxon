@@ -53,9 +53,10 @@ function makeHash(mutates vm Vm) throws Halt
 		drawn gives ""
 		pinned(_, named) gives named.clone()
 	end 'tier'
-	let refusal = hashRefusal(pin, tier: tier)
-	if refusal.isSome() 'refused'
-		vm.writeError(refusal.unwrap())
+	try hashRefusal(pin, tier: tier) otherwise (refusal) 'refused'
+		match refusal 'said'
+			refused(line) then vm.writeError(line)
+		end 'said'
 		throw exitWith(vm, code: hashRefusalExitCode)
 	end 'refused'
 	if pin.byteLength() > 0 'pinned'
@@ -74,17 +75,22 @@ function requireHash(vm Vm)
 	if not vm.hash.made then panic("interp: the hash state is read, and the run did not make it before main")
 end 'requireHash'
 
-// hashRefusal is the line a run ends with, with hashRefusalExitCode, over a MAXON_HASH_SEED and a MAXON_HASH_TIER, the
-// runtime's (runtime/hash.maxon) word for word, or none where it takes both: a pin that is not 16 hexadecimal digits is
-// refused first, then a tier that is none, or the AES tier, which the interpreter cannot run: its one tier is the software
-// fold. An empty value is none, and each shows at most hashRefusalShownBytes of its value.
-function hashRefusal(pin String, tier String) returns Option with String
+// A HashRefusal is the line a run ends with over a MAXON_HASH_SEED or a MAXON_HASH_TIER that it does not take.
+union HashRefusal implements Error
+	refused(line String)
+end 'HashRefusal'
+
+// hashRefusal throws the line a run ends with, with hashRefusalExitCode, the runtime's (runtime/hash.maxon) word for word: a
+// pin that is not 16 hexadecimal digits is refused first, then a tier that is none, or the AES tier, which the interpreter
+// cannot run: its one tier is the software fold. An empty value is taken, and each shows at most hashRefusalShownBytes of its
+// value.
+function hashRefusal(pin String, tier String) throws HashRefusal
 	if pin.byteLength() > 0 and not hashIsSecretText(pin) 'malformed'
-		return Option.some("{ir.hashSeedVariable}={shownOfValue(pin)} is not a hash seed: expected 16 hexadecimal digits\n")
+		throw HashRefusal.refused("{ir.hashSeedVariable}={shownOfValue(pin)} is not a hash seed: expected 16 hexadecimal digits\n")
 	end 'malformed'
-	if tier.byteLength() == 0 or tier == ir.hashTierSoftwareName then return Option.none
-	if tier == ir.hashTierAesName then return Option.some("{ir.hashTierVariable}={shownOfValue(tier)} is not available on this host: its best hash tier is software\n")
-	return Option.some("{ir.hashTierVariable}={shownOfValue(tier)} is not a hash tier: expected aes or software\n")
+	if tier.byteLength() == 0 or tier == ir.hashTierSoftwareName then return
+	if tier == ir.hashTierAesName then throw HashRefusal.refused("{ir.hashTierVariable}={shownOfValue(tier)} is not available on this host: its best hash tier is software\n")
+	throw HashRefusal.refused("{ir.hashTierVariable}={shownOfValue(tier)} is not a hash tier: expected aes or software\n")
 end 'hashRefusal'
 
 // shownOfValue is what a refusal shows of a variable's value: its first hashRefusalShownBytes bytes.

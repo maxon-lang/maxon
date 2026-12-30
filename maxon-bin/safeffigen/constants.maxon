@@ -11,10 +11,17 @@ export union HeaderValue
 	pointer(address ast.I128)
 	// enumType is the values that a number of the enum holds: those of its type, and where the header leaves the sign open those of
 	// the type of the other sign.
-	enumType(range ast.IntBounds, otherSign Option with ast.IntBounds)
+	enumType(range ast.IntBounds, otherSign EnumSigns)
 	// unread is a name that the reader has no value or no type for, with why.
 	unread(why String)
 end 'HeaderValue'
+
+// EnumSigns are the signs that a number of an enum is read with.
+export union EnumSigns implements Cloneable
+	one
+	// both is that the header leaves the sign open, with the values of the type of the other sign.
+	both(other ast.IntBounds)
+end 'EnumSigns'
 
 export type HeaderConstant
 	export var name as String
@@ -88,8 +95,9 @@ extension Writer
 	// addUnread adds the names of an enum of a given header that no declarations are written of, since the reader does not decide it.
 	function addUnread(mutates held HeaderConstants, id cheader.CEnumId, mutates scope ScopeNames, bare ast.Project)
 		let declared = shapes.d.types.enumAt(id)
-		if not shapes.d.isByGiven(declared.place) or not declared.undecided.isSome() then return
-		let why = cheader.undecidedText(shapes.d.types.undecidedAt(declared.undecided.clone().unwrap()))
+		if not shapes.d.isByGiven(declared.place) then return
+		let undecided = try declared.undecided.why() otherwise return
+		let why = cheader.undecidedText(shapes.d.types.undecidedAt(undecided))
 		// Each by C's name, in the order that the names are given.
 		var unread = HeaderConstants.create(0)
 		let typeName = shapes.enumName(id)
@@ -114,9 +122,9 @@ extension Writer
 		let declared = shapes.d.types.enumAt(id)
 		let isSigned = declared.integer.isSigned(shapes.d.cTarget)
 		let range = declared.integer.range(shapes.d.cTarget, isSigned: isSigned)
-		var otherSign = Option.none as Option with ast.IntBounds
+		var otherSign = EnumSigns.one
 		if declared.fitsBothSigns 'open'
-			otherSign = Option.some(declared.integer.range(shapes.d.cTarget, isSigned: not isSigned))
+			otherSign = EnumSigns.both(declared.integer.range(shapes.d.cTarget, isSigned: not isSigned))
 		end 'open'
 		return HeaderValue.enumType(range, otherSign: otherSign)
 	end 'enumValues'

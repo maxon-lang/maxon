@@ -10,7 +10,7 @@ end 'requiredOfCi'
 
 // passedJobs are the jobs of a run whose lanes all passed, but that the one lane, where a conclusion is given, ended so, and is no job
 // of the run where none is.
-function passedJobs(lanes StringArray, but String, ended Option with String) returns String
+function passedJobs(lanes StringArray, but String, ended SuppliedText) returns String
 	var jobs = StringArray.create(0)
 	for name in lanes 'lanes'
 		if name != but 'passed'
@@ -18,8 +18,8 @@ function passedJobs(lanes StringArray, but String, ended Option with String) ret
 			continue 'lanes'
 		end 'passed'
 		match ended 'ended'
-			some(word) then jobs.push(laneJson(name, conclusion: word, runner: 0, steps: 0))
-			none then break
+			given(word) then jobs.push(laneJson(name, conclusion: word, runner: 0, steps: 0))
+			omitted then break
 		end 'ended'
 	end 'lanes'
 	jobs.push(verdictRunning())
@@ -66,7 +66,7 @@ end 'each lane of the gate has the cap of its row as its limit, which is longer 
 
 test 'a run whose lanes all passed is green'
 	let lanes = requiredOfCi()
-	let outcome = published(passedJobs(lanes, but: "", ended: Option.none), required: lanes)
+	let outcome = published(passedJobs(lanes, but: "", ended: SuppliedText.omitted), required: lanes)
 	try Expect.equal(outcome.log.outputs, expected: "state=success\n")
 	try Expect.isTrue(outcome.posts.contains("\"state\":\"success\""), message: outcome.posts)
 end 'a run whose lanes all passed is green'
@@ -74,7 +74,7 @@ end 'a run whose lanes all passed is green'
 test 'a run that lacks a lane, or whose lane GitHub skipped, is red and names it'
 	let lanes = requiredOfCi()
 	for lane in lanes 'lanes'
-		for ended in [Option.none, Option.some("skipped"), Option.some("neutral")] 'ended'
+		for ended in [SuppliedText.omitted, SuppliedText.given("skipped"), SuppliedText.given("neutral")] 'ended'
 			let outcome = published(passedJobs(lanes, but: lane, ended: ended.clone()), required: lanes)
 			try Expect.isTrue(outcome.log.firstLine().startsWith("::error title=Red::red: did not run: {lane}"), message: outcome.log.firstLine())
 			try Expect.isTrue(outcome.posts.contains("\"state\":\"failure\""), message: outcome.posts)
@@ -84,7 +84,7 @@ end 'a run that lacks a lane, or whose lane GitHub skipped, is red and names it'
 
 test 'a lane that got no runner leaves the run undecided, whatever it kept from running'
 	let lanes = requiredOfCi()
-	let outcome = published(passedJobs(lanes, but: "cross-built-compiler / build", ended: Option.some("cancelled")).replace("cross-built-lanes", with: "other-lanes"), required: lanes)
+	let outcome = published(passedJobs(lanes, but: "cross-built-compiler / build", ended: SuppliedText.given("cancelled")).replace("cross-built-lanes", with: "other-lanes"), required: lanes)
 	try Expect.isTrue(outcome.log.firstLine().startsWith("::warning title=Never placed::undecided: cross-built-compiler / build"), message: outcome.log.firstLine())
 end 'a lane that got no runner leaves the run undecided, whatever it kept from running'
 

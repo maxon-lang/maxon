@@ -71,18 +71,10 @@ end 'ClaimedRing'
 export function claimRing(registry Registry.handle, serial SegmentSerial) returns RingClaim
 	let area = try ast.temporaryFolderPath() otherwise return RingClaim.refused("there is no directory of temporary files for the ring's mark")
 	sweepEndedRings(area)
-	var maker as ProcessIdentity
-	match consumes ownIdentity() 'identity'
-		some(own) then maker = own
-		none then return RingClaim.refused("the identity of this process could not be read, which the ring's mark holds")
-	end 'identity'
+	let maker = try ownIdentity() otherwise return RingClaim.refused("the identity of this process could not be read, which the ring's mark holds")
 	try ast.makeTemporaryFolder() otherwise return RingClaim.refused("the directory {area.path}, which holds the ring's mark, could not be made")
 	for attempt in 0 upto ringNames 'serials'
-		var later = serial
-		match serialAfter(serial, attempt: attempt) 'after'
-			some(found) then later = found
-			none then break 'serials'
-		end 'after'
+		let later = try serialAfter(serial, attempt: attempt) otherwise break 'serials'
 		let name = segmentName(later)
 		let mark = area.join("{name}{ringMarkSuffix}")
 		writingBegun(registry)
@@ -109,27 +101,25 @@ function unwrittenMark(e ReplaceError) returns FileWriteError
 	end 'why'
 end 'unwrittenMark'
 
-// serialAfter is the serial attempt names past serial, none past the last one that a segment's name spells.
-function serialAfter(serial SegmentSerial, attempt RingTry) returns Option with SegmentSerial
+// serialAfter is the serial attempt names past serial; there is none past the last one that a segment's name spells.
+function serialAfter(serial SegmentSerial, attempt RingTry) returns SegmentSerial throws Miss
 	let later = (serial as Count) + (attempt as Count)
-	return Option.some(try later as SegmentSerial otherwise return Option.none)
+	return try later as SegmentSerial otherwise throw Miss.notFound
 end 'serialAfter'
 
-// ownIdentity is this process's identity, none where the system does not open it.
-export function ownIdentity() returns Option with ProcessIdentity
-	var own = try Process.open(Process.id()) otherwise return Option.none
+// ownIdentity is this process's identity, which the system gives where it opens the process.
+export function ownIdentity() returns ProcessIdentity throws Miss
+	var own = try Process.open(Process.id()) otherwise throw Miss.notFound
 	let identity = own.identity()
 	own.close()
-	return Option.some(identity)
+	return identity
 end 'ownIdentity'
 
 // writeRingPublisher writes into the header of a ring that this process publishes the start of its identity. A process that
 // cannot read its own leaves the word 0, and a sweep judges its ring by the id in the name alone.
 export function writeRingPublisher(mutates segment SharedSegment) throws SharedMemoryError
-	match consumes ownIdentity() 'identity'
-		some(own) then try segment.writeWord(ringPublisherOffset, value: identityStart(own))
-		none then return
-	end 'identity'
+	let own = try ownIdentity() otherwise return
+	try segment.writeWord(ringPublisherOffset, value: identityStart(own))
 end 'writeRingPublisher'
 
 // identityStart is the start of identity, which its text alone gives: `<pid>@<start>`.
@@ -160,15 +150,16 @@ function sweepEndedRings(area FilePath)
 end 'sweepEndedRings'
 
 function isRingMark(path FilePath) returns bool
-	return ringSegmentOf(path).isSome()
+	_ = try ringSegmentOf(path) otherwise return false
+	return true
 end 'isRingMark'
 
-// ringSegmentOf is the segment that the ring's mark at path is named after, none for a path that names no ring's mark.
-function ringSegmentOf(path FilePath) returns Option with String
+// ringSegmentOf is the segment that the ring's mark at path is named after; a path that names no ring's mark has none.
+function ringSegmentOf(path FilePath) returns String throws Miss
 	let name = path.filename()
-	if not name.startsWith(segmentPrefix()) then return Option.none
-	let segment = try name.cutSuffix(ringMarkSuffix) otherwise return Option.none
-	return Option.some(segment.clone())
+	if not name.startsWith(segmentPrefix()) then throw Miss.notFound
+	let segment = try name.cutSuffix(ringMarkSuffix) otherwise throw Miss.notFound
+	return segment.clone()
 end 'ringSegmentOf'
 
 // segmentPrefix is what starts the name of every segment, ahead of its pid space and id, which the library alone spells.
@@ -178,21 +169,23 @@ function segmentPrefix() returns String
 	return (try first.cutSuffix(owned) otherwise panic("scratch: the segment name {first} does not end in {owned}")).clone()
 end 'segmentPrefix'
 
-// ringMaker is the identity that the mark at path holds, none for a mark that is not there, cannot be read or is not whole, as
-// one is that its maker still writes.
-function ringMaker(path FilePath) returns Option with ProcessIdentity
-	var segment as String
-	match consumes ringSegmentOf(path) 'named'
-		some(found) then segment = found
-		none then return Option.none
-	end 'named'
-	let content = try File.readText(path) otherwise return Option.none
-	let text = try content.cutSuffix(ringMarkLineEnd) otherwise return Option.none
+// RingMaker is who made a ring, as its mark tells it: a mark that is not there, cannot be read or is not whole, as one is that
+// its maker still writes, tells of nobody.
+union RingMaker
+	unmarked
+	marked(identity ProcessIdentity)
+end 'RingMaker'
+
+// ringMaker is the identity that the mark at path holds.
+function ringMaker(path FilePath) returns ProcessIdentity throws Miss
+	let segment = try ringSegmentOf(path)
+	let content = try File.readText(path) otherwise throw Miss.notFound
+	let text = try content.cutSuffix(ringMarkLineEnd) otherwise throw Miss.notFound
 	let lines = text.split(ringMarkLineEnd)
-	if lines.count() != ringMarkLines then return Option.none
-	if lines.get(0) != segment then return Option.none
+	if lines.count() != ringMarkLines then throw Miss.notFound
+	if lines.get(0) != segment then throw Miss.notFound
 	let spelled = lines.get(1)
-	return Option.some(try ProcessIdentity.fromString(spelled) otherwise return Option.none)
+	return try ProcessIdentity.fromString(spelled) otherwise throw Miss.notFound
 end 'ringMaker'
 
 // ringOwnerState is what is known of the process that has the id in the name of the mark at path.
@@ -202,12 +195,12 @@ end 'ringOwnerState'
 
 // ringMakerEnded is whether the maker of the ring of the mark at path has ended: by the identity the mark holds, and where it
 // holds none, by the id in its name. A mark of another pid space is never judged.
-function ringMakerEnded(path FilePath, maker Option with ProcessIdentity) returns bool
+function ringMakerEnded(path FilePath, maker RingMaker) returns bool
 	let state = ringOwnerState(path)
 	if state == OwnerState.unjudged then return false
 	return match maker 'maker'
-		some(identity) gives try identity.hasEnded() otherwise false
-		none gives state == OwnerState.ended
+		marked(identity) gives try identity.hasEnded() otherwise false
+		unmarked gives state == OwnerState.ended
 	end 'maker'
 end 'ringMakerEnded'
 
@@ -216,7 +209,10 @@ end 'ringMakerEnded'
 // ring out, and once before: the open of a lock makes the file it names, so the mark of a running maker, which removes it by
 // itself, is never opened.
 function removedEndedRing(path FilePath, removal EndedRemoval) returns FilePathArray
-	let seen = ringMaker(path)
+	var seen = RingMaker.unmarked
+	if let identity = try ringMaker(path) 'marked'
+		seen = RingMaker.marked(identity)
+	end 'marked'
 	if not ringMakerEnded(path, maker: seen) then return FilePathArray.create(0)
 	let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise return FilePathArray.create(0)
 	match consumes attempt 'attempt'
@@ -225,10 +221,16 @@ function removedEndedRing(path FilePath, removal EndedRemoval) returns FilePathA
 	end 'attempt'
 end 'removedEndedRing'
 
-function removedLockedRing(path FilePath, seen Option with ProcessIdentity, consumes lock FileLock, removal EndedRemoval) returns FilePathArray
+function removedLockedRing(path FilePath, seen RingMaker, consumes lock FileLock, removal EndedRemoval) returns FilePathArray
 	// Windows keeps every other handle from the bytes of a locked file. No ring outlives its maker there, so the mark leads to
 	// nothing, and the reading before the lock judges it.
-	let maker = seen.clone() if host.system() == host.System.windows else ringMaker(path)
+	var maker = seen.clone()
+	if host.system() != host.System.windows 'reread'
+		maker = RingMaker.unmarked
+		if let identity = try ringMaker(path) 'marked'
+			maker = RingMaker.marked(identity)
+		end 'marked'
+	end 'reread'
 	var stuck = FilePathArray.create(0)
 	if ringMakerEnded(path, maker: maker) then stuck = removedAfterEnd(path, maker: maker, removal: removal)
 	try lock.release() otherwise ignore
@@ -237,12 +239,8 @@ end 'removedLockedRing'
 
 // removedAfterEnd removes what the ring's mark at path, whose maker has ended, still leads to of that maker's (ringFate), and then
 // the mark, with removal, unless the mark is to stay.
-function removedAfterEnd(path FilePath, maker Option with ProcessIdentity, removal EndedRemoval) returns FilePathArray
-	var segment as String
-	match consumes ringSegmentOf(path) 'ring'
-		some(named) then segment = named
-		none then panic("scratch: {path.path} is no ring's mark")
-	end 'ring'
+function removedAfterEnd(path FilePath, maker RingMaker, removal EndedRemoval) returns FilePathArray
+	let segment = try ringSegmentOf(path) otherwise panic("scratch: {path.path} is no ring's mark")
 	match ringFate(path, segment: segment, maker: maker) 'fate'
 		withdraw then withdrawRing(segment)
 		removeDoor then removeRingDoor(segment)
@@ -262,7 +260,7 @@ end 'RingFate'
 
 // ringFate judges the ring under segment by what its header says, against the identity the mark at path holds. Where the two do
 // not tell, what stands there is nobody's only if no process has the id in the name, which is asked after the header is read.
-function ringFate(path FilePath, segment String, maker Option with ProcessIdentity) returns RingFate
+function ringFate(path FilePath, segment String, maker RingMaker) returns RingFate
 	let publisher = ringPublisher(segment)
 	let nobodys = ringOwnerState(path) == OwnerState.ended
 	return match publisher 'publisher'
@@ -272,10 +270,10 @@ function ringFate(path FilePath, segment String, maker Option with ProcessIdenti
 	end 'publisher'
 end 'ringFate'
 
-function publishedFate(start SegmentWord, maker Option with ProcessIdentity, nobodys bool) returns RingFate
+function publishedFate(start SegmentWord, maker RingMaker, nobodys bool) returns RingFate
 	return match maker 'maker'
-		some(identity) gives RingFate.withdraw if identityStart(identity) == start else RingFate.anothers
-		none gives RingFate.withdraw if nobodys else RingFate.untold
+		marked(identity) gives RingFate.withdraw if identityStart(identity) == start else RingFate.anothers
+		unmarked gives RingFate.withdraw if nobodys else RingFate.untold
 	end 'maker'
 end 'publishedFate'
 
@@ -309,19 +307,18 @@ export function withdrawRing(segment String)
 end 'withdrawRing'
 
 function removeRingDoor(segment String)
-	match consumes ringDoorFile(segment) 'door'
-		some(fifo) then try File.delete(fifo) otherwise ignore
-		none then return
-	end 'door'
+	let fifo = try ringDoorFile(segment) otherwise return
+	try File.delete(fifo) otherwise ignore
 end 'removeRingDoor'
 
 // ringDoorFile is the FIFO of the doorbell of the ring of the segment published under segment, as the runtime names it
-// (docs/internals/debug-stream.md, "The doorbell"): none on a system whose doorbell is an event, which goes with its last handle.
-export function ringDoorFile(segment String) returns Option with FilePath
+// (docs/internals/debug-stream.md, "The doorbell"). A system whose doorbell is an event, which goes with its last handle, has
+// no such file.
+export function ringDoorFile(segment String) returns FilePath throws Miss
 	return match host.system() 'system'
-		linux gives Option.some(FilePath.init("/dev/shm/{segment}.wake"))
-		macos gives Option.some(FilePath.init("/tmp/{segment}.wake"))
+		linux gives FilePath.init("/dev/shm/{segment}.wake")
+		macos gives FilePath.init("/tmp/{segment}.wake")
 		windows or
-		wasi gives Option.none
+		wasi throws Miss.notFound
 	end 'system'
 end 'ringDoorFile'

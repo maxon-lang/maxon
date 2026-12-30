@@ -99,15 +99,20 @@ union TreeNode
 	end 'shown'
 
 	// The target of a link that the model put there from an archive.
-	function madeTarget() returns Option with String
-		return match self 'node'
-			link(target, isMade) gives Option.some(target.clone()) if isMade else Option.none
+	function madeTarget() returns String throws Miss
+		match self 'node'
+			link(target, isMade) then return try madeLink(target, isMade: isMade)
 			directory or
 			file or
-			fifo gives Option.none
+			fifo throws Miss.notFound
 		end 'node'
 	end 'madeTarget'
 end 'TreeNode'
+
+function madeLink(target String, isMade bool) returns String throws Miss
+	if not isMade then throw Miss.notFound
+	return target.clone()
+end 'madeLink'
 
 typealias TreeNodes = Map with String, TreeNode
 
@@ -153,17 +158,17 @@ function joinedName(above String, name String) returns String
 	return "{above}/{name}"
 end 'joinedName'
 
-// The names that a text of an archive is of, those that are empty or `.` passed over, or none where it is no name below a
+// The names that a text of an archive is of, those that are empty or `.` passed over, throwing where it is no name below a
 // directory.
-function componentsOf(text String) returns Option with StringArray
-	if text.startsWith("/") or text.contains("\0") then return Option.none
+function componentsOf(text String) returns StringArray throws Miss
+	if text.startsWith("/") or text.contains("\0") then throw Miss.notFound
 	var components = StringArray.create(0)
 	for part in text.split("/") 'parts'
 		if part.isEmpty() or part == "." then continue
-		if part == ".." then return Option.none
+		if part == ".." then throw Miss.notFound
 		components.push(part.clone())
 	end 'parts'
-	return Option.some(components)
+	return components
 end 'componentsOf'
 
 let driveColonByte = 58 as Byte
@@ -383,10 +388,7 @@ function requireShallow(components StringArray) throws ExtractRefusal
 end 'requireShallow'
 
 function namedComponents(text String) returns StringArray throws ExtractRefusal
-	match componentsOf(text) 'name'
-		some(components) then return components.clone()
-		none then throw ExtractRefusal.archive
-	end 'name'
+	return try componentsOf(text) otherwise throw ExtractRefusal.archive
 end 'namedComponents'
 
 function requireLinkText(target String) throws ExtractRefusal
@@ -578,10 +580,8 @@ function escapingLinks(tree FileTree, into String) returns StringArray
 	var escaping = StringArray.create(0)
 	for path in tree.paths 'paths'
 		let node = try tree.find(path) otherwise panic("escapingLinks: a path with no node")
-		match node.madeTarget() 'made'
-			some(target) then noteEscaping(tree, into: into, path: path, target: target, escaping: escaping)
-			none then continue 'paths'
-		end 'made'
+		let target = try node.madeTarget() otherwise continue 'paths'
+		noteEscaping(tree, into: into, path: path, target: target, escaping: escaping)
 	end 'paths'
 	return escaping
 end 'escapingLinks'

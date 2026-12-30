@@ -8,7 +8,7 @@ function cpuProfileOf(consumes buildId ByteArray) returns MxcpuData
 	var samples = MxcpuSamples.create(0)
 	samples.push(MxcpuSample.make(false, system: false, external: false, frames: [0x40, 0x1234] as MxcpuFrames))
 	samples.push(MxcpuSample.make(true, system: true, external: false, frames: [0xFFFFFFFF0] as MxcpuFrames))
-	return MxcpuData.make(buildId, rate: 100, textBase: 0x140001000, ended: Option.some(MxcpuEnd.make(MxcpuStatus.completed, durationNanos: 123456789)), lostSamples: 7, samples: samples)
+	return MxcpuData.make(buildId, rate: 100, textBase: 0x140001000, ended: MxcpuEnding.recorded(MxcpuEnd.make(MxcpuStatus.completed, durationNanos: 123456789)), lostSamples: 7, samples: samples)
 end 'cpuProfileOf'
 
 function mxcpuOf(image ByteArray) returns MxcpuData
@@ -22,8 +22,10 @@ function sameSample(a MxcpuSample, b MxcpuSample) returns bool
 end 'sameSample'
 
 function endOf(data MxcpuData) returns MxcpuEnd
-	if not data.ended.isSome() then panic("a whole file has no end")
-	return data.ended.clone().unwrap()
+	return match data.ended 'ending'
+		recorded(last) gives last.clone()
+		unwritten gives panic("a whole file has no end")
+	end 'ending'
 end 'endOf'
 
 function requireCpuRefusal(image ByteArray, expected String, what String)
@@ -78,10 +80,7 @@ end
 
 test 'mxcpu round-trips through image and sidecar contract layout'
 	let r = contractReaderOf(buildIdOf(3))
-	let layout = match consumes MxcpuLayout.read(r) 'layout'
-		some(l) gives l
-		none gives panic("a sidecar with the contract has no .mxcpu layout")
-	end 'layout'
+	let layout = try MxcpuLayout.read(r) otherwise panic("a sidecar with the contract has no .mxcpu layout")
 	let written = cpuProfileOf(buildIdOf(3))
 	let read = try MxcpuData.parse(written.image(layout), layout: layout) otherwise (e) 'refused'
 		panic("the .mxcpu file was refused by its sidecar's layout: {e.text()}")
@@ -95,7 +94,9 @@ test 'mxcpu round-trips through image and sidecar contract layout'
 	end 'samples'
 	if not read.isOf(r) then panic("profile is not joined to its own build")
 	if cpuProfileOf(buildIdOf(4)).isOf(r) then panic("profile of another build is joined")
-	if MxcpuLayout.read(bareReaderOf(buildIdOf(3))).isSome() then panic("a sidecar without the contract gave a layout")
+	if let layout = try MxcpuLayout.read(bareReaderOf(buildIdOf(3))) 'held'
+		panic("a sidecar without the contract gave a layout of {layout.headerBytes} header bytes")
+	end 'held'
 end
 
 test 'mxcpu cut at every byte, the first one too, holds no profile under header and keeps whole records at or past header'
@@ -116,7 +117,10 @@ test 'mxcpu cut at every byte, the first one too, holds no profile under header 
 			let data = try MxcpuData.parse(slice, layout: layout) otherwise (e) 'refused'
 				panic("cut at {cutLen} was refused: {e.text()}")
 			end 'refused'
-			if data.ended.isSome() then panic("cut at {cutLen} has an end")
+			match data.ended 'ending'
+				unwritten then break
+				recorded then panic("cut at {cutLen} has an end")
+			end 'ending'
 			let expectSamples = 2 as Count if cutLen >= sample1End else (1 as Count if cutLen >= sample0End else 0 as Count)
 			let expectLost = 7 as Count if cutLen >= lostEnd else 0 as Count
 			if data.samples.count() != expectSamples then panic("cut at {cutLen}: got {data.samples.count()} samples, expected {expectSamples}")
@@ -139,7 +143,7 @@ test 'a file that grows is counted by its whole samples, wherever it stood at a 
 				panic("a look at {until} bytes was refused: {e.text()}")
 			end 'refused'
 		end 'grown'
-		if not growth.ended.isSome() or growth.ended.clone().unwrap() != MxcpuStatus.completed then panic("after a look at {firstLook} bytes and one at the end, the end record is not told")
+		if not growth.ended.endedWith(MxcpuStatus.completed) then panic("after a look at {firstLook} bytes and one at the end, the end record is not told")
 		if growth.samples != 2 or growth.at != good.count() then panic("after a look at {firstLook} bytes and one at the end, {growth.samples} samples are counted up to {growth.at}")
 	end 'looks'
 end

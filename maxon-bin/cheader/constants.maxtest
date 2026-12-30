@@ -24,45 +24,57 @@ type TestNames implements ConstantNames
 		return effort
 	end 'spent'
 
-	function castAt(mutates self, at Count, readsPointers bool) returns Option with CastType throws Stop
-		var words = StringArray.create(0)
+	// pastWords is the token after the names that start at token at.
+	function pastWords(at Count) returns Count
 		var next = at
 		while next < tokens.count() and table.itemAt(tokens, at: next).kind == CTokenKind.name 'words'
-			words.push(spellings.textOf(table.itemAt(tokens, at: next).text))
 			next = table.successor(next)
 		end 'words'
-		return match integerNamed(words.joined(separator: " ")) 'type'
-			some(integer) gives Option.some(CastType.make(integer, next: table.successor(next)))
-			none gives Option.none
-		end 'type'
+		return next
+	end 'pastWords'
+
+	function wordsAt(at Count) returns String
+		var words = StringArray.create(0)
+		for next in at upto self.pastWords(at) 'words'
+			words.push(spellings.textOf(table.itemAt(tokens, at: next).text))
+		end 'words'
+		return words.joined(separator: " ")
+	end 'wordsAt'
+
+	function startsCast(at Count) returns bool
+		return try (integerNamed(self.wordsAt(at)).bits(cTarget) > 0) otherwise false
+	end 'startsCast'
+
+	function castAt(mutates self, at Count, readsPointers bool) returns CastType throws Stop
+		let integer = try integerNamed(self.wordsAt(at)) otherwise panic("a cast that names no integer type")
+		return CastType.make(integer, next: table.successor(self.pastWords(at)))
 	end 'castAt'
 
-	function valueAt(mutates self, at Count, isAsked bool) returns Option with NamedValue throws Stop
-		let text = spellings.textOf(table.itemAt(tokens, at: at).text)
-		if text == "CONST" and isAsked then return Option.some(NamedValue.make(CNumber.of(1, integer: CInteger.signedInt), next: table.successor(at)))
-		if text != "sizeof" then return Option.none
-		return match try self.castAt(target.sum(at, b: 2), readsPointers: false) 'type'
-			some(cast) gives Option.some(NamedValue.make(CNumber.of(cast.integer.bits(cTarget) / 8, integer: CInteger.unsignedLongLong if cTarget.isCl() else CInteger.unsignedLong), next: cast.next))
-			none gives Option.none
-		end 'type'
+	function valueAt(mutates self, at Count, isAsked bool) returns NamedValue throws Stop
+		let token = table.itemAt(tokens, at: at).clone()
+		let text = spellings.textOf(token.text)
+		if text == "CONST" and isAsked then return NamedValue.make(CNumber.of(1, integer: CInteger.signedInt), next: table.successor(at))
+		if text != "sizeof" or not self.startsCast(target.sum(at, b: 2)) then throw Stop.at(token.place, why: "'{text}', which has no value here")
+		let cast = try self.castAt(target.sum(at, b: 2), readsPointers: false)
+		return NamedValue.make(CNumber.of(cast.integer.bits(cTarget) / 8, integer: CInteger.unsignedLongLong if cTarget.isCl() else CInteger.unsignedLong), next: cast.next)
 	end 'valueAt'
 end 'TestNames'
 
-function integerNamed(name String) returns Option with CInteger
+function integerNamed(name String) returns CInteger throws Miss
 	return match name 'name'
-		"_Bool" gives Option.some(CInteger.boolean)
-		"char" gives Option.some(CInteger.plainChar)
-		"signed char" gives Option.some(CInteger.signedChar)
-		"unsigned char" gives Option.some(CInteger.unsignedChar)
-		"short" gives Option.some(CInteger.signedShort)
-		"unsigned short" gives Option.some(CInteger.unsignedShort)
-		"int" gives Option.some(CInteger.signedInt)
-		"unsigned" gives Option.some(CInteger.unsignedInt)
-		"long" gives Option.some(CInteger.signedLong)
-		"unsigned long" gives Option.some(CInteger.unsignedLong)
-		"long long" gives Option.some(CInteger.signedLongLong)
-		"unsigned long long" gives Option.some(CInteger.unsignedLongLong)
-		default gives Option.none
+		"_Bool" gives CInteger.boolean
+		"char" gives CInteger.plainChar
+		"signed char" gives CInteger.signedChar
+		"unsigned char" gives CInteger.unsignedChar
+		"short" gives CInteger.signedShort
+		"unsigned short" gives CInteger.unsignedShort
+		"int" gives CInteger.signedInt
+		"unsigned" gives CInteger.unsignedInt
+		"long" gives CInteger.signedLong
+		"unsigned long" gives CInteger.unsignedLong
+		"long long" gives CInteger.signedLongLong
+		"unsigned long long" gives CInteger.unsignedLongLong
+		default throws Miss.notFound
 	end 'name'
 end 'integerNamed'
 
@@ -81,14 +93,14 @@ end 'typeWord'
 // constantText is a constant's type and value, or why it has none.
 function constantText(text String, cTarget CTarget) returns String
 	let unit = readText(cTarget, text: text)
-	if unit.refusal.isSome() then return outcome(unit)
+	if unit.refusal.isRefused() then return outcome(unit)
 	var names = TestNames.make(cTarget, unit: unit)
 	let answer = try names.constantAt(0, rules: ConstantRules.constant(cTarget)) otherwise (stop) 'stopped'
 		let fault = match stop 'stop'
 			at or
 			ending gives stop.fault()
 		end 'stop'
-		return "refused: {unit.refusalAt(fault.place, why: fault.why).describe()}"
+		return "refused: {unit.refusalAt(fault.place(), why: fault.why()).describe()}"
 	end 'stopped'
 	if answer.next < unit.tokens.count() then return "ends before {unit.textOf(table.itemAt(unit.tokens, at: answer.next))}"
 	return "{typeWord(answer.number.integer)} {answer.number.value.toString()}"

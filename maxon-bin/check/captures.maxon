@@ -50,9 +50,11 @@ function captureFrom(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'taken'
 	// One bound to its green thread is refused where the closure is judged (refusesThreadBoundCapture).
 	if ast.holdsReply(ms.types, reads: p.types, t: c.typing.localAt(outer as Count).ty) 'reply'
-		let refusal = ast.captureStays(ms.types, reads: p.types, name: name, t: c.typing.localAt(outer as Count).ty).unwrap()
-		failAt(c, p: p, ms: ms, node: use, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
-		return ast.noLocal
+		try ast.captureStays(ms.types, reads: p.types, name: name, t: c.typing.localAt(outer as Count).ty) otherwise (denied) 'denied'
+			failCrossingAt(c, p: p, ms: ms, node: use, denied: denied, errs: errs)
+			return ast.noLocal
+		end 'denied'
+		panic("check: a reply may not be captured")
 	end 'reply'
 	var ref = try ((refs as diag.U32) + (level as diag.U32)) as ast.NodeID otherwise panic("capture ref overflow")
 	if refs == 0 then ref = ms.tree().captureRef(use, depth: level)
@@ -72,6 +74,7 @@ end 'captureFrom'
 function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, frame Count, outer ast.LocalID, ref ast.NodeID, use ast.NodeID) returns ast.LocalID
 	let source = c.typing.localAt(outer as Count).clone()
 	ast.setNodeType(c.typing, node: ref, ty: source.ty)
+	queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: use), t: source.ty, place: TypePlace.capture)
 	var conv = ast.Convention.convConsumes
 	var inner = ast.LocalEntry.make(source.name.clone(), ty: source.ty, isVar: false, isParam: true, conv: conv, definedAt: use)
 	let constant = carriesConstant(c, p: p, ms: ms, local: outer)
@@ -156,9 +159,9 @@ end 'restoreOuter'
 // a function body written in the value is judged under its type's bounds alone, since it is given no conformance of the
 // 'where' where it runs.
 function leaveWhere(mutates c Checker)
-	if not c.extensionScope.isSome() then return
+	if not c.extensionScope.isGuarded() then return
 	c.boundedFn = ast.noFunc
-	c.extensionScope = Option.none
+	c.extensionScope = ScopeGuard.unguarded
 end 'leaveWhere'
 
 function describeType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
@@ -186,9 +189,8 @@ function requireShareable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		recordUse(c, call: call)
 		return
 	end 'generic'
-	let refusal = ast.unsendable(ms.types, reads: p.types, t: t)
-	if refusal.isSome() 'refused'
-		failAt(c, p: p, ms: ms, node: arg, code: diag.errValueNotShareable, msg: ast.sharedCrossingText(nameOfType(p, ms: ms, t: t), why: refusal.unwrap()), errs: errs)
+	try ast.unsendable(ms.types, reads: p.types, t: t) otherwise (problem) 'refused'
+		failAt(c, p: p, ms: ms, node: arg, code: diag.errValueNotShareable, msg: ast.sharedCrossingText(nameOfType(p, ms: ms, t: t), why: problem.message()), errs: errs)
 	end 'refused'
 end 'requireShareable'
 

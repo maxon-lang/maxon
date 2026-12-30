@@ -1,18 +1,56 @@
+// Audit is one of the checks for something left, by what it reads.
+union Audit
+	sharedPages
+	childResources(index ProcessIndex)
+	parentHandles(index ProcessIndex)
+	parentReleases
+	remaining
+
+	function run(mutates m Machine) throws Leak
+		match self 'audit'
+			sharedPages then try m.requireSharedPagesReleased()
+			childResources(index) then try m.requireChildReleased(index)
+			parentHandles(index) then try m.requireParentLetGo(index)
+			parentReleases then try m.requireParentReleased()
+			remaining then try m.requireNothingRemaining()
+		end 'audit'
+	end 'run'
+end 'Audit'
+
+// leftBy is the words of a check that finds something left, and panics where it finds nothing.
+function leftBy(mutates m Machine, audit Audit) returns String
+	try audit.run(m) otherwise (leak) 'left'
+		return leak.message()
+	end 'left'
+	panic("the check finds nothing left")
+end 'leftBy'
+
+function expectNothingLeft(mutates m Machine, audit Audit) throws TestFailure
+	try audit.run(m) otherwise (leak) 'left'
+		try Expect.fail(leak.message())
+	end 'left'
+end 'expectNothingLeft'
+
+// exitOf is the exit code that a run ended with.
+function exitOf(mutates m Machine) returns Count
+	return try m.takeEnding().exitCode() otherwise panic("the run did not end by an exit")
+end 'exitOf'
+
 test 'only a search that started a child can leave a process behind'
 	var m = newRig()
 	m.returnedFromMain = true
 	m.exited(7)
-	Expect.equal(m.takeEnding().exitCode().unwrap(), expected: 7)
+	Expect.equal(exitOf(m), expected: 7)
 end 'only a search that started a child can leave a process behind'
 
 test 'a normal return owes both a live child and one left a zombie'
 	for zombie in [false, true] 'ends'
 		var m = newRig()
 		let id = signalChild(m)
-		if zombie then zombieInRig(m, index: m.childById(id).unwrap(), status: 0, leader: 0)
+		if zombie then zombieInRig(m, index: childIndex(m, id: id), status: 0, leader: 0)
 		m.returnedFromMain = true
 		m.exited(0)
-		let finding = m.takeEnding().finding().unwrap()
+		let finding = runFinding(m)
 		Expect.isTrue(finding.oracle == interp.Oracle.leftBehind)
 		Expect.isTrue(finding.found.contains("process {id}"))
 	end 'ends'
@@ -22,23 +60,23 @@ test 'a release cannot excuse a child in the program s group or a retained handl
 	var m = newRig()
 	let id = signalChild(m)
 	m.noteRelease(id)
-	Expect.isTrue(m.parentLeak().unwrap().contains("session"))
+	Expect.isTrue(leftBy(m, audit: Audit.parentReleases).contains("session"))
 	m.switchTo(worker)
 	try expectDone(m, number: linuxSysSetsid, args: Words.create(0), expected: id)
 	m.switchTo(mainThread)
-	Expect.isFalse(m.parentLeak().isSome())
+	try expectNothingLeft(m, audit: Audit.parentReleases)
 	let held = callOn(m, number: linuxSysPidfdOpen, args: [id, 0] as Words)
-	Expect.isTrue(m.parentLeak().unwrap().contains("pidfd {held}"))
+	Expect.isTrue(leftBy(m, audit: Audit.parentReleases).contains("pidfd {held}"))
 	try closeFd(m, fd: held)
 	hasExecuted(m, id: id)
 	m.returnedFromMain = true
 	m.exited(0)
-	Expect.equal(m.takeEnding().exitCode().unwrap(), expected: 0)
+	Expect.equal(exitOf(m), expected: 0)
 end 'a release cannot excuse a child in the program s group or a retained handle'
 
 // hasExecuted marks a child as one that has executed a program.
 function hasExecuted(mutates m Machine, id Count)
-	(try m.system.children.get(m.childById(id).unwrap() as ElementIndex) otherwise panic("missing child")).execed = true
+	(try m.system.children.get(childIndex(m, id: id) as ElementIndex) otherwise panic("missing child")).execed = true
 end 'hasExecuted'
 
 test 'a program that ends by itself leaves no child that has not executed yet, and one that a signal ends may'
@@ -49,9 +87,15 @@ test 'a program that ends by itself leaves no child that has not executed yet, a
 		m.thread.running = Running.intrinsicRunning("main")
 		if byItself then m.exited(0)
 		if not byItself then m.signalled(target.linuxSignalNumber("SIGKILL"))
-		let finding = m.takeEnding().finding()
-		Expect.equal(finding.isSome(), expected: finds)
-		if finds then Expect.isTrue(finding.unwrap().found.contains("process {id} has not executed yet"))
+		let ending = m.takeEnding()
+		if finds 'owed'
+			let finding = try ending.finding() otherwise panic("the run ends with no finding")
+			Expect.isTrue(finding.found.contains("process {id} has not executed yet"))
+		end 'owed' else 'excused'
+			if let finding = try ending.finding() 'found'
+				Expect.fail(finding.found)
+			end 'found'
+		end 'excused'
 	end 'ends'
 end 'a program that ends by itself leaves no child that has not executed yet, and one that a signal ends may'
 
@@ -61,7 +105,9 @@ test 'an abrupt exit owes only the attached tree'
 	_ = signalChild(raw)
 	raw.thread.running = Running.intrinsicRunning("main")
 	raw.signalled(target.linuxSignalNumber("SIGKILL"))
-	Expect.isFalse(raw.takeEnding().finding().isSome())
+	if let finding = try raw.takeEnding().finding() 'found'
+		Expect.fail(finding.found)
+	end 'found'
 	var m = newRig()
 	_ = enterChild(m)
 	let index = m.processAt
@@ -75,7 +121,7 @@ test 'an abrupt exit owes only the attached tree'
 	m.checkShutdown()
 	Expect.isFalse(m.ended())
 	m.notifyParent()
-	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.leftBehind)
+	Expect.isTrue(runFinding(m).oracle == interp.Oracle.leftBehind)
 end 'an abrupt exit owes only the attached tree'
 
 let subreaperArgs = [linuxPrSetChildSubreaper, 1] as Words
@@ -93,14 +139,14 @@ test 'an orphan that a live ancestor would adopt cannot disappear into an extern
 		_ = enterChild(m)
 		let orphan = probeChild(m)
 		let id = idOfThread(orphan)
-		let index = m.childById(id).unwrap()
+		let index = childIndex(m, id: id)
 		if zombie then zombieInRig(m, index: index, status: 0, leader: 0)
 		m.thread.running = Running.intrinsicRunning("exit")
 		m.notifyParent()
 		Expect.isFalse(m.ended())
 		Expect.isFalse(table.itemAt(m.system.children, at: index as Count).state == ChildState.reaped)
 		m.switchTo(mainThread)
-		Expect.isTrue(table.itemAt(m.system.children, at: index as Count).parent.holds(firstProcess))
+		Expect.isTrue(table.itemAt(m.system.children, at: index as Count).parent.isProcess(firstProcess))
 		let options = linuxWaitNoHang or linuxWaitOwnThread
 		try expectDone(m, number: linuxSysWait4, args: [id, 0, options, 0] as Words, expected: id if zombie else 0)
 		if not zombie 'alive'
@@ -110,7 +156,7 @@ test 'an orphan that a live ancestor would adopt cannot disappear into an extern
 			try expectWaitStatus(m, pid: id, status: 0)
 		end 'alive'
 		try expectNoChild(m, id: id, ended: true)
-		Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.reapedTwice)
+		Expect.isTrue(runFinding(m).oracle == interp.Oracle.reapedTwice)
 	end 'states'
 end 'an orphan that a live ancestor would adopt cannot disappear into an external wait'
 
@@ -127,7 +173,7 @@ test 'a run owes a live descendant through a reaped process'
 	m.switchTo(reaper)
 	let id = idOfThread(parent)
 	try expectDone(m, number: linuxSysWait4, args: [id, 0, 0, 0] as Words, expected: id)
-	Expect.contains(m.remainingChild().unwrap(), needle: "run of reaper {idOfThread(reaper)} left process {idOfThread(orphan)}")
+	Expect.contains(leftBy(m, audit: Audit.remaining), needle: "run of reaper {idOfThread(reaper)} left process {idOfThread(orphan)}")
 end 'a run owes a live descendant through a reaped process'
 
 test 'a subreaper adopts in order until its own exit passes the list up again'
@@ -141,7 +187,7 @@ test 'a subreaper adopts in order until its own exit passes the list up again'
 		m.switchTo(parent)
 		let orphan = probeChild(m)
 		let id = idOfThread(orphan)
-		let index = m.childById(id).unwrap()
+		let index = childIndex(m, id: id)
 		try expectDone(m, number: linuxSysSetpgid, args: [id, 0] as Words, expected: 0)
 		let later = probeChild(m)
 		m.notifyParent()
@@ -173,12 +219,14 @@ test 'external init collects orphans and ends the former ancestor’s authority 
 	m.switchTo(parent)
 	m.notifyParent()
 	m.switchTo(mainThread)
-	Expect.isFalse(m.childById(departed).isSome())
+	if let index = try m.childById(departed) 'kept'
+		Expect.fail("process {departed} is still child {index}")
+	end 'kept'
 	let stat = readWhole(m, path: "/proc/{id}/status", step: listRoom)
 	Expect.contains(stat, needle: "PPid:\t{initPid}\n")
 	try expectNoChild(m, id: id)
 	_ = m.killByNumber(id, signal: usr1())
-	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.strayKill)
+	Expect.isTrue(runFinding(m).oracle == interp.Oracle.strayKill)
 end 'external init collects orphans and ends the former ancestor’s authority to kill'
 
 test 'automatic collection of a reused pid cannot charge a second wait to its former generation'
@@ -210,8 +258,11 @@ test 'a zombie notifies its new subreaper before its dying parent does'
 	m.switchTo(mainThread)
 	try expectDone(m, number: linuxSysRtSigtimedwait, args: [valueBuffer, reportBuffer, 0, linuxSignalMaskBytes] as Words, expected: signal)
 	Expect.equal(load(m.memory, address: reportBuffer + linuxSiginfoPidOffset, width: ir.RawWidth.width32), expected: id)
-	Expect.isFalse(m.childById(id).isSome())
-	Expect.isFalse(m.childById(idOfThread(parent)).isSome())
+	for gone in [id, idOfThread(parent)] as Words 'gone'
+		if let index = try m.childById(gone) 'kept'
+			Expect.fail("process {gone} is still child {index}")
+		end 'kept'
+	end 'gone'
 	try expectNoChild(m, id: id)
 end 'a zombie notifies its new subreaper before its dying parent does'
 

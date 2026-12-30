@@ -9,7 +9,10 @@
 
 // visitParallelFor lowers a parallel loop over an integer range or the elements of an array.
 function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
-	let cap = workersCap(l, p: p, ms: ms, s: s)
+	var cap = WorkersCap.uncapped
+	if let held = try workersCap(l, p: p, ms: ms, s: s) 'setting'
+		cap = WorkersCap.capped(held)
+	end 'setting'
 	let count = l.b.f.newSlot(IrKind.kindScalar)
 	var walk as ParallelWalk
 	if ast.forStmtIsRange(p.moduleAt(l.mi).tree, id: s) 'range'
@@ -120,8 +123,8 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var args = argsOf4(code, b: envReg, c: n, d: drop)
 	args.push(partArea)
 	var symbol = Rt.rtParallelRun
-	if cap.isSome() 'capped'
-		args.push(load(l, slot: cap.unwrap()))
+	if let slot = try cap.slot() 'capped'
+		args.push(load(l, slot: slot))
 		symbol = Rt.rtParallelRunCapped
 	end 'capped'
 	let word = runtime(l, symbol: symbol, kind: errorDropKind(p, ms: ms, errDrop: errors.errorDrop), args: args)
@@ -142,10 +145,22 @@ union ParallelWalk
 	array(held Count, box ArrayBox)
 end 'ParallelWalk'
 
-// rangeStart stores the count of a range's values in the slot count and gives the slot of its first value.
-// workersCap evaluates the operand of the loop's `has workers` clause, before anything of the loop, into a slot it gives, or
-// gives none for a loop with no setting, which runs on every processor and calls rt.parallelRun as it always has.
-function workersCap(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID) returns Option with Count
+// WorkersCap is the slot that holds how many workers a loop's `has workers` clause allows: a loop with no setting runs on
+// every processor, by rt.parallelRun.
+union WorkersCap
+	uncapped
+	capped(held Count)
+
+	function slot() returns Count throws Miss
+		return match self 'cap'
+			uncapped throws Miss.notFound
+			capped(held) gives held
+		end 'cap'
+	end 'slot'
+end 'WorkersCap'
+
+// workersCap evaluates the operand of the loop's `has workers` clause, before anything of the loop, into a slot it gives.
+function workersCap(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID) returns Count throws Miss
 	let settings = ast.forStmtSettingsRef(p.moduleAt(l.mi).tree, id: s)
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(settings) 'settings'
 		let setting = p.moduleAt(l.mi).tree.listAt(settings, index: i) as ast.NodeID
@@ -153,11 +168,12 @@ function workersCap(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let value = lowerConverted(l, p: p, ms: ms, e: ast.loopSettingValue(p.moduleAt(l.mi).tree, id: setting), target: p.builtins.workerCountTy)
 		let slot = l.b.f.newSlot(IrKind.kindScalar)
 		emit(l, i: newStoreSlot(slot, src: value, borrow: false))
-		return Option.some(slot)
+		return slot
 	end 'settings'
-	return Option.none
+	throw Miss.notFound
 end 'workersCap'
 
+// rangeStart stores the count of a range's values in the slot count and gives the slot of its first value.
 function rangeStart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, count Count) returns Count
 	let unsigned = countsUnsigned(l, p: p, ms: ms, s: s)
 	let counted = countedRange(l, p: p, ms: ms, s: s, characters: false)
@@ -345,7 +361,7 @@ function takenError(mutates l Lowerer, error Reg, errDrop ast.TypeID, bias Word,
 	if l.chunk.errorSlot == noSlot 'first'
 		l.chunk.errors.errorDrop = errDrop
 		l.chunk.errors.errorBias = bias
-		l.chunk.errors.raised = Option.some(raised.clone())
+		l.chunk.errors.raised = TakenRaise.taken(raised.clone())
 	end 'first'
 	if errDrop != l.chunk.errors.errorDrop or bias != l.chunk.errors.errorBias then panic("ir: a parallel loop whose error is taken fails with two error types")
 	return error
@@ -384,7 +400,7 @@ end 'addReports'
 // says.
 function loopFailed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, word Reg, errors ChunkErrors) returns BlockID
 	return match errors.failure 'failure'
-		failureTaken gives failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: word, errDrop: errors.errorDrop, bias: errors.errorBias, raised: errors.raised.clone().unwrap())
+		failureTaken gives failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: word, errDrop: errors.errorDrop, bias: errors.errorBias, raised: errors.raised.raisedBy())
 		failureDropped gives failure(l, p: p, ms: ms, errorCase: 0 as Count, err: word, errDrop: ast.noType, raised: Raised.droppedByLoop)
 		failureReported gives reportFailed(l, p: p, ms: ms, word: word, errors: errors)
 	end 'failure'

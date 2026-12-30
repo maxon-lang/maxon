@@ -15,12 +15,12 @@ end 'signalOutcome'
 
 test 'a model-gap directive names the kind of gap that the run on the machine model ends in'
 	let expect = expectationOfLine("// model-gap: files")
-	let named = expect.modelGap.clone()
-	if not named.isSome() then panic("modelcorpus: the directive names no kind")
-	if named.unwrap() != model.GapKind.files then panic("modelcorpus: the directive names another kind than files")
-	if expectationOfLine("//> one").modelGap.isSome() then panic("modelcorpus: a program with no directive names a kind")
+	let named = try expect.modelGap.kind() otherwise panic("modelcorpus: the directive names no kind")
+	if named != model.GapKind.files then panic("modelcorpus: the directive names another kind than files")
+	if expectationOfLine("//> one").modelGap.isSaid() then panic("modelcorpus: a program with no directive names a kind")
 	let held = expectationOfLine("// model-gap: memory")
-	if not held.modelGap.isSome() or held.modelGap.clone().unwrap() != model.GapKind.memory then panic("modelcorpus: the directive does not name the gap of memory")
+	let memory = try held.modelGap.kind() otherwise panic("modelcorpus: the directive does not name the gap of memory")
+	if memory != model.GapKind.memory then panic("modelcorpus: the directive does not name the gap of memory")
 	if judgedModelRun(modelGapOutcome(model.GapKind.memory, out: ""), expect: held, file: "p.maxon", excuse: GapExcuse.byDirective).kind != ModelVerdictKind.passed then panic("modelcorpus: the corpus does not excuse the gap of memory that the directive names")
 	if judgedModelRun(modelGapOutcome(model.GapKind.memory, out: ""), expect: expectationOfLine("//> one"), file: "p.maxon", excuse: GapExcuse.byDirective).kind != ModelVerdictKind.gapped then panic("modelcorpus: a gap of memory that no directive names passes")
 end 'a model-gap directive names the kind of gap that the run on the machine model ends in'
@@ -37,8 +37,7 @@ test 'the Windows model is additional and takes only cases that support it'
 	let one = modelImages(expect, options: options)
 	if one.count() != 1 or one.get(0) != CorpusImage.windows then panic("modelcorpus: the Windows image did not run alone")
 	let job = modelJobOf("tests/runtime/p.maxon", name: "runtime/p.maxon", expect: expect, index: 0, image: one.get(0))
-	let compiled = corpusCompile(job, build: CorpusBuild.judged, given: options.base, corpus: options)
-	if not compiled.isSome() or compiled.unwrap().target.name() != "x64-windows" then panic("modelcorpus: the job did not compile the Windows image")
+	if not (try (corpusCompile(job, build: CorpusBuild.judged, given: options.base, corpus: options).target.name() == "x64-windows") otherwise false) then panic("modelcorpus: the job did not compile the Windows image")
 	options.skipsModel = true
 	if not modelImages(expect, options: options).isEmpty() then panic("modelcorpus: --no-model kept Windows")
 	process.ended()
@@ -64,8 +63,11 @@ test 'a harness shared by two images measures each limit on its own image'
 	let windows = dual.harnessFor(true)
 	Expect.equal(windows.stepLimit(), expected: 250 * livelockMultiple)
 	let tally = tallyOfSeeds(0, past: baselineSeeds, steps: 501)
-	let advice = tally.outgrown("model/a", directive: windows, seeds: baselineSeeds, image: CorpusImage.windows)
-	if not advice.isSome() or not advice.unwrap().contains("write `steps 501` on the `{target}` line") then panic("modelcorpus: the Windows measurement does not name the target line")
+	if try tally.outgrown("model/a", directive: windows, seeds: baselineSeeds, image: CorpusImage.windows) 'fits'
+		panic("modelcorpus: the Windows measurement of 501 steps fits the target line")
+	end 'fits' else (advice) 'outgrown'
+		if not advice.message().contains("write `steps 501` on the `{target}` line") then panic("modelcorpus: the Windows measurement does not name the target line")
+	end 'outgrown'
 	Expect.equal(twoLines(line, second: target).harnessFor(true).stepLimit(), expected: model.stepBound)
 	let single = directivesOf(["p.maxon"], texts: ["{line}\n{target}\n// unsupported-targets: x64-linux\n"], isProject: false)
 	Expect.equal(single.harnessFor(true).stepLimit(), expected: 100 * livelockMultiple)
@@ -115,7 +117,9 @@ test 'the cause on a process directive leaves the required gap in force'
 	Expect.isTrue(held.outcome == TestOutcome.testPassed)
 	let missed = modelRunResult(modelGapOutcome(model.GapKind.files, out: ""), expect: expect, file: "p.maxon")
 	Expect.isTrue(missed.outcome == TestOutcome.testFailed)
-	Expect.isFalse(model.directiveKindNamed("processes unknown").isSome())
+	if let known = try model.directiveKindNamed("processes unknown") 'known'
+		panic("modelcorpus: a cause that no row names is the gap {known.name}")
+	end 'known'
 end 'the cause on a process directive leaves the required gap in force'
 
 test 'a model-gap directive is refused in a program that is no test of the runtime'
@@ -247,7 +251,7 @@ let malformedEnds = ["forges", "forges hang: it waits", "forges raw race: it wri
 
 test 'a model-end directive that names no kind or gives no reason ends the read, with the kinds that there are'
 	for (i, value) in malformedEnds.enumerated() 'values'
-		if table.startedWith("{malformedEndOption}{i}") and expectationOfLine("// model-end: {value}").modelEnd.isSome() then panic("modelcorpus: a malformed directive was read")
+		if table.startedWith("{malformedEndOption}{i}") and expectationOfLine("// model-end: {value}").modelEnd.isSaid() then panic("modelcorpus: a malformed directive was read")
 	end 'values'
 	for i in 0 upto malformedEnds.count() 'values'
 		table.expectPanicOfSecondRun("{malformedEndOption}{i}", expected: "forges raw race in <function>, costs")
@@ -300,7 +304,7 @@ test 'the failed job of a run on the machine model names the command that runs i
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName)
 	let derived = HashPins.ofModelRun(0)
 	let note = hashPinNote("tests/runtime/p.maxon", pins: pins, run: failed.failedRun, image: CorpusImage.linux)
-	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, seed: Option.none, races: model.RaceMode.ends)
+	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, schedule: ModelSchedule.inTurn, races: model.RaceMode.ends)
 	if note != " ({derived.reportLine()}; rerun: {replay})" then panic("modelcorpus: the note of a failed model job is{note}, not the pins and the replay of its run")
 	if replay != "maxon --hash-seed={derived.seed} --hash-env interp --model=x64-linux tests/runtime/p.maxon" then panic("modelcorpus: the replay of a round robin run is {replay}")
 end 'the failed job of a run on the machine model names the command that runs it again on the model'
@@ -321,7 +325,7 @@ function requireModelReplay(image CorpusImage, target String)
 		spec(_) then panic("modelcorpus: a case of the corpus is read back as a spec test")
 	end 'listed'
 	let derived = HashPins.ofModelRun(0)
-	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, seed: Option.none, races: model.RaceMode.ends, target: target)
+	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: derived, schedule: ModelSchedule.inTurn, races: model.RaceMode.ends, target: target)
 	if not replay.contains("--model={target}") then panic("modelcorpus: replay of {target} is {replay}")
 	let noted = tally.failures.joined(separator: newlineText)
 	if noted != "{job.name} ({derived.reportLine()}; rerun: {replay}): died" then panic("modelcorpus: a model job whose worker died is noted as {noted}")
@@ -329,12 +333,12 @@ end 'requireModelReplay'
 
 test 'the replay of a searched run on the machine model carries the pins and the seed of its search'
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName).modelled(7)
-	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: pins, seed: Option.some(7 as Count), races: model.RaceMode.ends)
+	let replay = modelReplayCommand("tests/runtime/p.maxon", pins: pins, schedule: ModelSchedule.searched(7 as Count), races: model.RaceMode.ends)
 	if replay != "maxon --hash-seed={pins.seed} --hash-env interp --model=x64-linux --seed=7 tests/runtime/p.maxon" then panic("modelcorpus: the replay of a searched run is {replay}")
-	let lists = modelReplayCommand("tests/runtime/p.maxon", pins: pins, seed: Option.some(7 as Count), races: model.RaceMode.lists)
+	let lists = modelReplayCommand("tests/runtime/p.maxon", pins: pins, schedule: ModelSchedule.searched(7 as Count), races: model.RaceMode.lists)
 	if not lists.contains(" --seed=7 --list-races tests/runtime/p.maxon") then panic("modelcorpus: the replay of a run that lists its races is {lists}")
 	let named = HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName).modelled(7)
-	let tiered = modelReplayCommand("tests/runtime/p.maxon", pins: named, seed: Option.some(7 as Count), races: model.RaceMode.ends)
+	let tiered = modelReplayCommand("tests/runtime/p.maxon", pins: named, schedule: ModelSchedule.searched(7 as Count), races: model.RaceMode.ends)
 	if not tiered.startsWith("maxon --hash-seed={named.seed} --hash-tier={ir.hashTierSoftwareName} --hash-env ") then panic("modelcorpus: the replay of a run under a named tier is {tiered}")
 end 'the replay of a searched run on the machine model carries the pins and the seed of its search'
 
@@ -431,7 +435,10 @@ test 'a livelock is judged as a hang is: a failure that no directive excuses, wh
 		if verdict.kind != ModelVerdictKind.failed then panic("modelcorpus: a livelock is not a failure: {verdict.detail}")
 		if not verdict.detail.contains("the livelock oracle failed: more than 5 steps, the last in main, block 0") then panic("modelcorpus: the verdict of a livelock does not say what it found: {verdict.detail}")
 	end 'expectations'
-	if modelStatusOf(livelock.ending).isSome() or livelock.ending.gapKind().isSome() or livelock.ending.exitCode().isSome() then panic("modelcorpus: a livelock is an exit, a status or a gap")
+	if let status = try modelStatusOf(livelock.ending) 'status'
+		panic("modelcorpus: a livelock has the exit {target.shellExitCodeOf(status)}")
+	end 'status'
+	if livelock.ending.isGap() or livelock.ending.isExit() then panic("modelcorpus: a livelock is an exit, a status or a gap")
 	if modelExitCode(livelock.ending) != commandline.interpViolationExitCode then panic("modelcorpus: a livelock does not exit as an oracle's finding does")
 end 'a livelock is judged as a hang is: a failure that no directive excuses, which is no exit, status or gap, and ends interp as a finding does'
 
@@ -452,19 +459,28 @@ let threadedTest = "green-events.maxon"
 
 let otherHostVariable = "MAXON_TEST_MODEL_HOST"
 
+// HostVariable is what the environment says for a variable's name.
+union HostVariable
+	unset
+	holds(value String)
+end 'HostVariable'
+
 // ModelHost is the variables of this process's environment that a test of the runs on the machine model changes: the two hash
 // pins and one the compiler never reads. apply gives the process them.
 type ModelHost
-	var seed as Option with String
-	var tier as Option with String
-	var other as Option with String
+	var seed as HostVariable
+	var tier as HostVariable
+	var other as HostVariable
 
-	static function make(consumes seed Option with String, consumes tier Option with String, consumes other Option with String) returns ModelHost
+	static function make(consumes seed HostVariable, consumes tier HostVariable, consumes other HostVariable) returns ModelHost
 		return ModelHost{seed: seed, tier: tier, other: other}
 	end 'make'
 
 	static function current() returns ModelHost
-		return ModelHost.make(variableNow(ir.hashSeedVariable), tier: variableNow(ir.hashTierVariable), other: variableNow(otherHostVariable))
+		let seed = try HostVariable.holds(try Process.environmentVariable(ir.hashSeedVariable)) otherwise HostVariable.unset
+		let tier = try HostVariable.holds(try Process.environmentVariable(ir.hashTierVariable)) otherwise HostVariable.unset
+		let other = try HostVariable.holds(try Process.environmentVariable(otherHostVariable)) otherwise HostVariable.unset
+		return ModelHost.make(seed, tier: tier, other: other)
 	end 'current'
 
 	function apply()
@@ -474,15 +490,10 @@ type ModelHost
 	end 'apply'
 end 'ModelHost'
 
-function variableNow(name String) returns Option with String
-	let value = try Process.environmentVariable(name) otherwise return Option.none
-	return Option.some(value)
-end 'variableNow'
-
-function putVariable(name String, value Option with String)
+function putVariable(name String, value HostVariable)
 	match value 'value'
-		some(text) then try Process.setEnvironmentVariable(name, value: text) otherwise panic("modelcorpus: {name} cannot be set")
-		none then try Process.removeEnvironmentVariable(name) otherwise panic("modelcorpus: {name} cannot be removed")
+		holds(text) then try Process.setEnvironmentVariable(name, value: text) otherwise panic("modelcorpus: {name} cannot be set")
+		unset then try Process.removeEnvironmentVariable(name) otherwise panic("modelcorpus: {name} cannot be removed")
 	end 'value'
 end 'putVariable'
 
@@ -506,19 +517,19 @@ function imageText(program ModelProgram) returns String
 	return parts.joined(separator: " ")
 end 'imageText'
 
-// ranCopy plans a copy of a test of the runtime and runs it, in turn as the corpus does or under the search of searched's seed,
+// ranCopy plans a copy of a test of the runtime and runs it, in turn as the corpus does or under the search of schedule's seed,
 // while the process has the variables of host.
-function ranCopy(copy ModelTest, host ModelHost, searched Option with Count) returns CopiedRun
+function ranCopy(copy ModelTest, host ModelHost, schedule ModelSchedule) returns CopiedRun
 	let before = ModelHost.current()
 	host.apply()
-	var seed = 0 as Count
-	var plan as ModelPlan
-	if searched.isSome() 'search'
-		seed = searched.clone().unwrap()
-		plan = try copy.planned(HashPins.forRun(), runSeed: seed, searched: true) otherwise panic("modelcorpus: no search of {copy.file} can be planned")
-	end 'search' else 'turn'
-		plan = ModelPlan.ofCorpus(copy.program, file: copy.file, expect: copy.expect)
-	end 'turn'
+	let seed = match schedule 'seed'
+		inTurn gives 0 as Count
+		searched(seed) gives seed
+	end 'seed'
+	let plan = match schedule 'plan'
+		inTurn gives ModelPlan.ofCorpus(copy.program, file: copy.file, expect: copy.expect)
+		searched(seed) gives try copy.planned(HashPins.forRun(), runSeed: seed, searched: true) otherwise panic("modelcorpus: no search of {copy.file} can be planned")
+	end 'plan'
 	let outcome = plan.run(copy.program, seed: seed, races: model.RaceMode.ends)
 	before.apply()
 	return CopiedRun.make(imageText(copy.program), plan: plan, outcome: outcome)
@@ -570,16 +581,16 @@ test 'a run on the machine model is the same from a directory of another name an
 	if firstPath.byteLength() == secondPath.byteLength() then panic("modelcorpus: the two copies have paths of one length")
 	let first = loadedModelTest(firstPath)
 	let second = loadedModelTest(secondPath)
-	let named = ModelHost.make(Option.some("1111111111111111"), tier: Option.some(ir.hashTierSoftwareName.clone()), other: Option.none)
-	let renamed = ModelHost.make(Option.some("2222222222222222"), tier: Option.some(ir.hashTierAesName.clone()), other: Option.some("a-value-that-is-a-good-deal-longer-than-the-first"))
-	let inTurn = ranCopy(first, host: named, searched: Option.none)
+	let named = ModelHost.make(HostVariable.holds("1111111111111111"), tier: HostVariable.holds(ir.hashTierSoftwareName.clone()), other: HostVariable.unset)
+	let renamed = ModelHost.make(HostVariable.holds("2222222222222222"), tier: HostVariable.holds(ir.hashTierAesName.clone()), other: HostVariable.holds("a-value-that-is-a-good-deal-longer-than-the-first"))
+	let inTurn = ranCopy(first, host: named, schedule: ModelSchedule.inTurn)
 	if inTurn.outcome.ending.text() != "exited with 0" then panic("modelcorpus: {threadedTest} did not run to its end: {inTurn.outcome.text()}")
 	if inTurn.outcome.scheduleDigest.equals(modelExitOutcome(0, out: "").scheduleDigest) then panic("modelcorpus: {threadedTest} switched between no threads")
-	requireSameRun(inTurn, second: ranCopy(second, host: renamed, searched: Option.none), what: "the run in turn")
+	requireSameRun(inTurn, second: ranCopy(second, host: renamed, schedule: ModelSchedule.inTurn), what: "the run in turn")
 	// A search keeps a pin that the environment names, so it is compared where none is named.
-	let unnamed = ModelHost.make(Option.none, tier: Option.none, other: Option.none)
-	let other = ModelHost.make(Option.none, tier: Option.none, other: Option.some("a-value-that-is-a-good-deal-longer-than-the-first"))
-	requireSameRun(ranCopy(first, host: unnamed, searched: Option.some(7 as Count)), second: ranCopy(second, host: other, searched: Option.some(7 as Count)), what: "the searched run of one seed")
+	let unnamed = ModelHost.make(HostVariable.unset, tier: HostVariable.unset, other: HostVariable.unset)
+	let other = ModelHost.make(HostVariable.unset, tier: HostVariable.unset, other: HostVariable.holds("a-value-that-is-a-good-deal-longer-than-the-first"))
+	requireSameRun(ranCopy(first, host: unnamed, schedule: ModelSchedule.searched(7)), second: ranCopy(second, host: other, schedule: ModelSchedule.searched(7)), what: "the searched run of one seed")
 	short.ended()
 	long.ended()
 end 'a run on the machine model is the same from a directory of another name and under other variables of the host'
@@ -609,7 +620,7 @@ test 'the pins of a run on the machine model are derived from its own seed where
 		if onAes != onSoftware then panic("modelcorpus: the drawn pins of two hosts plan the environments {onAes} and {onSoftware}")
 	end 'both'
 	let before = ModelHost.current()
-	ModelHost.make(Option.some(pinnedSeed.clone()), tier: Option.some(ir.hashTierSoftwareName.clone()), other: Option.none).apply()
+	ModelHost.make(HostVariable.holds(pinnedSeed.clone()), tier: HostVariable.holds(ir.hashTierSoftwareName.clone()), other: HostVariable.unset).apply()
 	let corpus = ModelPlan.ofCorpus(test.program, file: test.file, expect: test.expect)
 	let searched = test.planned(HashPins.forRun(), runSeed: 3, searched: true)
 	before.apply()

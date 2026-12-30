@@ -122,6 +122,25 @@ function timeout(mutates vm Vm) returns Halt
 	return Halt.timedOut
 end 'timeout'
 
+// What of a row a run reached that the interpreter does not model.
+union Reaching
+	rowAlone
+	naming(what String)
+end 'Reaching'
+
+// What a run met that the interpreter has no model of.
+union Halting
+	unmet
+	met(halted Halted)
+
+	function isMet() returns bool
+		return match self 'halting'
+			unmet gives false
+			met(_) gives true
+		end 'halting'
+	end 'isMet'
+end 'Halting'
+
 // Halted is the end of a run at a use of what the interpreter has no model of: its reason, which a program marked native-only
 // names, and the message that says the row it was at.
 type Halted
@@ -137,10 +156,10 @@ end 'Halted'
 // the program: the outcome says so (Outcome.unmodelled), with what it was in its standard error once the run is over, which a
 // process of the machine other than the first never holds in its own streams, and a caller decides what that is worth. It writes
 // the message of every halt: the row, the clause of the reason, what the row reached, and the line that marks the program.
-function unmodelled(mutates vm Vm, why HaltReason, row String, reached Option with String) returns Halt
+function unmodelled(mutates vm Vm, why HaltReason, row String, reached Reaching) returns Halt
 	let reaching = match reached 'reached'
-		some(what) gives ", reaching {what}"
-		none gives ""
+		naming(what) gives ", reaching {what}"
+		rowAlone gives ""
 	end 'reached'
 	return haltWith(vm, halted: Halted.make(why, text: "{row} {why.text()}{reaching}: write the line `// native-only: {why.rawValue}`"))
 end 'unmodelled'
@@ -153,14 +172,14 @@ end 'unmodelledInChild'
 
 // haltWith records the first halt of the run, which the outcome reports.
 function haltWith(mutates vm Vm, consumes halted Halted) returns Halt
-	if not vm.halted.isSome() then vm.halted = Option.some(halted)
+	if not vm.halted.isMet() then vm.halted = Halting.met(halted)
 	vm.fatal = fatalUnmodelled
 	return Halt.unmodelled
 end 'haltWith'
 
 // withdrawHalt lets a run go on past the halt of a look whose answer its row can do without.
 function withdrawHalt(mutates vm Vm)
-	vm.halted = Option.none
+	vm.halted = Halting.unmet
 	vm.fatal = fatalNone
 end 'withdrawHalt'
 

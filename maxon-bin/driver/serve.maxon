@@ -3,10 +3,10 @@
 type LspCompiler implements lsp.Compiler
 	var options as Options
 	var gates as project.WorkGates
-	// keeper keeps what the session reads of C headers, none for a session of one question, which publishes nothing.
-	var keeper as Option with ForeignKeeper.handle
+	// keeper keeps what the session reads of C headers: `question` for a session of one question, which publishes nothing.
+	var keeper as HeaderSession
 
-	static function make(consumes options Options, consumes keeper Option with ForeignKeeper.handle = Option.none) returns LspCompiler
+	static function make(consumes options Options, consumes keeper HeaderSession = HeaderSession.question) returns LspCompiler
 		return LspCompiler{options: options, gates: project.WorkGates.ofEnvironment(), keeper: keeper}
 	end 'make'
 
@@ -15,8 +15,13 @@ type LspCompiler implements lsp.Compiler
 	end 'home'
 
 	function checkerOf(root lsp.ProjectRoot) returns lsp.Checker
-		if root.settings().foreignLibraries.isEmpty() or not keeper.isSome() then return CheckStore.make(root.clone(), options: options.clone(), gates: gates.clone())
-		return DeclarationsChecker.make(root, options: options, gates: gates, keeper: keeper.clone().unwrap())
+		if not root.settings().foreignLibraries.isEmpty() 'headers'
+			match keeper 'session'
+				active(held) then return DeclarationsChecker.make(root, options: options, gates: gates, keeper: held.clone())
+				question then break
+			end 'session'
+		end 'headers'
+		return CheckStore.make(root.clone(), options: options.clone(), gates: gates.clone())
 	end 'checkerOf'
 
 	function generator() returns lsp.Generator
@@ -36,8 +41,10 @@ type LspCompiler implements lsp.Compiler
 		return reading
 	end 'recordReading'
 
-	function worksAs(mutates self, ask toolchild.WorkAsk) returns Option with String
-		return takeAsk(options, ask: ask.clone())
+	function worksAs(mutates self, ask toolchild.WorkAsk) throws lsp.WorkRefusal
+		try takeAsk(options, ask: ask.clone()) otherwise (refusal) 'refused'
+			throw lsp.WorkRefusal.refused(refusal.message())
+		end 'refused'
 	end 'worksAs'
 
 	function recordsNoMore(mutates self)
@@ -45,18 +52,25 @@ type LspCompiler implements lsp.Compiler
 	end 'recordsNoMore'
 end 'LspCompiler'
 
+union HeaderSession
+	active(value ForeignKeeper.handle)
+	question
+end 'HeaderSession'
+
 function readingThrough(reader RecordReader.handle, projectDir String, records lsp.DiskRecords.handle, event Count) returns lsp.RecordReading
-	var record = Option.none as Option with String
-	match consumes await (try reader.placeOf(projectDir.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question")) 'place'
-		at(path) then record = Option.some(path)
+	let place = await (try reader.placeOf(projectDir.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question"))
+	let record = match place 'place'
+		at(path) gives lsp.RecordPath.named(path.clone())
 		none or
 		unkept or
-		unidentified then break
+		unidentified gives lsp.RecordPath.unnamed
 	end 'place'
-	let read = await (try records.keptRecord(record.clone(), projectDir: projectDir.clone(), event: event) otherwise panic("LspCompiler.recordReading: the record of the disk ended before its question"))
-	let findings = match record 'record'
-		some(path) gives await (try reader.findingsIn(path.clone(), content: read.text.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question"))
-		none gives lsp.RecordFindings.notices(StringArray.create(0))
+	let read = await (try records.keptRecord(record, projectDir: projectDir.clone(), event: event) otherwise panic("LspCompiler.recordReading: the record of the disk ended before its question"))
+	let findings = match consumes place 'record'
+		at(path) gives await (try reader.findingsIn(path, content: read.text.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question"))
+		none or
+		unkept or
+		unidentified gives lsp.RecordFindings.notices(StringArray.create(0))
 	end 'record'
 	return lsp.RecordReading.make(findings, kept: share(read.kept))
 end 'readingThrough'
@@ -75,9 +89,18 @@ service RecordReader has stopPolicy Drain
 	end 'placeOf'
 
 	// findingsIn is what the record at record, which held content when it was read, says on its project's project file.
-	export function findingsIn(consumes record String, consumes content Option with String) returns lsp.RecordFindings
-		let recorded = try recordedReleaseIn(record, content: content) otherwise (e) 'unusable'
-			return lsp.RecordFindings.refused(e.text())
+	export function findingsIn(consumes record String, consumes content lsp.RecordText) returns lsp.RecordFindings
+		var recorded as RecordedRelease
+		try 'reading'
+			match consumes content 'content'
+				read(text) then recorded = try recordedReleaseIn(record, content: text)
+				unread then recorded = try unreadRecord(record)
+			end 'content'
+		end 'reading' otherwise (e) 'unusable'
+			match e 'error'
+				unreadable or
+				malformed then return lsp.RecordFindings.refused(e.text())
+			end 'error'
 		end 'unusable'
 		return match recordedChangesOf(recorded) 'standing'
 			unrecorded gives lsp.RecordFindings.notices(StringArray.create(0))
@@ -100,7 +123,7 @@ type LspGenerator implements lsp.Generator
 
 	// generate tests stop before each message, and is stopped where stop was asked for while the gate held the compile.
 	function generate(path String, text String, settings projectfile.Settings, serial Count, stop projectfile.StopRequest.handle) returns lsp.IrAnswer
-		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone(), start: Option.none))
+		let hold = BuildControl.held(BuildHold.make(gates.clone(), stop: stop.clone(), start: RunNotice.quiet))
 		let entry = try temporaryEntry(lspIrPrefix, tail: "{serial}{executableExtension(hostTarget())}", command: commandline.lspCommandName) otherwise (refusal) 'unnamed'
 			return lsp.IrAnswer.refused([refusal.diagnostic()])
 		end 'unnamed'
@@ -138,7 +161,7 @@ type LspResolver implements lsp.Resolver
 	// the build lists are inputs of the run, so that a project file which asks whether one is there is asked again.
 	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle, start lsp.RunStart) returns lsp.ResolveEnd
 		let step = projectfile.sourcesStep(projectFile, target: target, dir: project.parentDir(projectFile))
-		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone(), start: Option.some(start.clone())))
+		let hold = BuildControl.held(BuildHold.make(gates.clone(), stop: stop.clone(), start: RunNotice.started(start.clone())))
 		return match consumes describedThroughSteps(step, options: options, streams: projectfile.ProgramStreams.captured(stop.clone()), hold: hold) 'end'
 			resolved(described, settings) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), settings: settings.clone(), basis: withForeignFiles(projectfile.basisOf(described), entries: settings.foreignLibraries)))
 			rooted(directory, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(directory), settings: projectfile.Settings.undescribed(), basis: basis))
@@ -162,25 +185,29 @@ end 'withForeignFiles'
 // lspCommand is `lsp`: a relay of a session of the language server on standard input and output, or, where the command line
 // says it is a relay's child, the session itself.
 function lspCommand(words StringArray, options Options) returns ExitCode
-	match questionAsked(words) 'asked'
-		some(request) then return lsp.questionChild(LspCompiler.make(options.clone()), request: request)
-		none then return servedSession(options) if words.contains(commandline.relayedFlag) else lsp.relay()
-	end 'asked'
+	let request = try questionAsked(words) otherwise return servedSession(options) if words.contains(commandline.relayedFlag) else lsp.relay()
+	return lsp.questionChild(LspCompiler.make(options.clone()), request: request)
 end 'lspCommand'
 
 // servedSession serves a session, whose every reading of a C header has ended before the keeper of them does.
 function servedSession(options Options) returns ExitCode
 	let keeper = spawn ForeignKeeper.create()
-	let code = lsp.serve(LspCompiler.make(options.clone(), keeper: Option.some(keeper.handle.clone())))
+	let code = lsp.serve(LspCompiler.make(options.clone(), keeper: HeaderSession.active(keeper.handle.clone())))
 	keeper.stop()
 	return code
 end 'servedSession'
 
-// questionAsked is the question of the words of `lsp`, where they ask one (commandline.questionFlag) rather than start a
-// session.
-function questionAsked(words StringArray) returns Option with String
+function isQuestion(word String) returns bool
+	return word.startsWith(commandline.questionFlag)
+end 'isQuestion'
+
+function asksQuestion(words StringArray) returns bool
+	return words.containsWhere(isQuestion)
+end 'asksQuestion'
+
+function questionAsked(words StringArray) returns String throws Miss
 	for word in words 'options'
-		if word.startsWith(commandline.questionFlag) then return Option.some(afterPrefix(word, prefix: commandline.questionFlag).clone())
+		if isQuestion(word) then return afterPrefix(word, prefix: commandline.questionFlag).clone()
 	end 'options'
-	return Option.none
+	throw Miss.notFound
 end 'questionAsked'

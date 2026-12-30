@@ -336,10 +336,7 @@ function compilersOf(table String) returns StringArray throws CHeaderError
 			let words = row.column(versionColumn).split(versionSeparator)
 			let version = (try words.get(0) otherwise panic("gen cheader: a version of no word")).clone()
 			var named = "{row.column(compilerColumn)} {version}"
-			match tsv.optionalCell(row.column(standsForColumn)) 'stands'
-				some(standsFor) then named = "{named}, which stands in for {standsFor}"
-				none then break
-			end 'stands'
+			if row.writes(standsForColumn) then named = "{named}, which stands in for {row.column(standsForColumn)}"
 			compilers.push(named)
 		end 'rows'
 	end 'targets'
@@ -502,17 +499,20 @@ function emitMeasured(measured StringArray) returns String
 end 'emitMeasured'
 
 function emitHeaders(headers Headers, texts StringArray) returns String
+	var brought = StringArray.create(0)
 	var arms = StringArray.create(0)
 	for (i, header) in headers.enumerated() 'headers'
 		let text = try texts.get(i) otherwise panic("gen cheader: a header with no text")
-		let some = "Option.some({output.literal(text)})"
-		let given = match header.place 'place'
-			all gives some
-			posix gives "Option.none if target == CTarget.x64Windows else {some}"
+		let on = match header.place 'place'
+			all gives "true"
+			posix gives "target != CTarget.x64Windows"
 		end 'place'
-		arms.push("\t\t{output.literal(header.name)} gives {given}\n")
+		brought.push("\t\t{output.literal(header.name)} gives {on}\n")
+		arms.push("\t\t{output.literal(header.name)} gives {output.literal(text)}\n")
 	end 'headers'
-	return "// standardHeader is the text of the header that Maxon brings under name for target, none where it brings none.\nfunction standardHeader(name String, target CTarget) returns Option with String\n\treturn match name 'name'\n{output.joined(arms, separator: "")}\t\tdefault gives Option.none\n\tend 'name'\nend 'standardHeader'\n"
+	var code = "// bringsStandardHeader is whether Maxon brings a header under name for target.\nfunction bringsStandardHeader(name String, target CTarget) returns bool\n\treturn match name 'name'\n{output.joined(brought, separator: "")}\t\tdefault gives false\n\tend 'name'\nend 'bringsStandardHeader'\n\n"
+	code = "{code}// standardHeader is the text of the header that Maxon brings under name for target.\nfunction standardHeader(name String, target CTarget) returns String throws Miss\n\tif not bringsStandardHeader(name, target: target) then throw Miss.notFound\n\treturn match name 'name'\n{output.joined(arms, separator: "")}"
+	return "{code}\t\tdefault panic(\"cheader: a header that is brought has no text\")\n\tend 'name'\nend 'standardHeader'\n"
 end 'emitHeaders'
 
 function emitLists(lists StringArray) returns String

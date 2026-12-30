@@ -117,10 +117,8 @@ type PlaceMaps
 	// addCopy makes the map of what the copy of a value of the type t holds, unless it is known.
 	function addCopy(mutates self, mutates tt ast.TypeSlot, p ast.Project, t ast.TypeID)
 		if not begins(copies, tt: tt, p: p, t: t) then return
-		let element = ir.arrayElement(tt, reads: p.types, t: t)
-		if element.isSome() 'array'
-			let m = self.elementMap(tt, p: p, t: element.unwrap())
-			copies.insert(t as Count, value: m)
+		if let element = try ir.arrayElement(tt, reads: p.types, t: t) 'array'
+			self.addArrayCopy(tt, p: p, t: t, element: element)
 			return
 		end 'array'
 		let content = ir.managedContent(tt, reads: p.types, t: t)
@@ -132,6 +130,11 @@ type PlaceMaps
 		copies.insert(t as Count, value: m)
 		if ast.isTupleType(tt, reads: p.types, t: content) then self.addElementCopies(tt, p: p, m: m)
 	end 'addCopy'
+
+	function addArrayCopy(mutates self, mutates tt ast.TypeSlot, p ast.Project, t ast.TypeID, element ast.TypeID)
+		let m = self.elementMap(tt, p: p, t: element)
+		copies.insert(t as Count, value: m)
+	end 'addArrayCopy'
 
 	// addElementCopies makes the maps of what the copy of a lent tuple of the map m copies (copyObject): the box of an element whose
 	// words the tuple is lent the address of, and what a tuple among the elements holds.
@@ -211,9 +214,8 @@ type PlaceMaps
 		for row in from upto rows.count() 'rows'
 			let ty = self.placeAt(row).ty
 			if self.placeAt(row).kind != ir.PlaceKind.placeManaged or ty == ast.noType then continue 'rows'
-			let element = ir.arrayElement(tt, reads: p.types, t: ty)
-			if not element.isSome() then continue 'rows'
-			let m = self.elementMap(tt, p: p, t: element.unwrap())
+			let element = try ir.arrayElement(tt, reads: p.types, t: ty) otherwise continue 'rows'
+			let m = self.elementMap(tt, p: p, t: element)
 			try elements.set(row, value: m) otherwise panic("PlaceMaps.elements: an index past the end")
 		end 'rows'
 	end 'findElements'
@@ -392,9 +394,8 @@ typealias RoleList = Array with Role
 // none (ir.IrFunction.ownDecl).
 function addRoles(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project, f ir.IrFunction, fi Count)
 	try prog.fnFirstRole.set(fi, value: prog.roles.count()) otherwise panic("Program.fnFirstRole: an index past the end")
-	let declared = f.ownDecl()
-	if declared.isSome() 'declared'
-		addDeclaredRoles(prog, tt: tt, p: p, decl: declared.unwrap(), fi: fi)
+	if let declared = try f.ownDecl() 'declared'
+		addDeclaredRoles(prog, tt: tt, p: p, decl: declared, fi: fi)
 	end 'declared' else if f.startBody.isStart 'start'
 		addStartRoles(prog, tt: tt, p: p, f: f)
 	end 'start' else 'undeclared'
@@ -469,8 +470,10 @@ end 'addPlaceMaps'
 
 // addDropped makes the map of the elements of an array of the type t, by which giveDropped frees them.
 function addDropped(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project, t ast.TypeID)
-	if t == ast.noType or not ir.arrayElement(tt, reads: p.types, t: t).isSome() then return
-	prog.places.addCopy(tt, p: p, t: t)
+	if t == ast.noType then return
+	let element = try ir.arrayElement(tt, reads: p.types, t: t) otherwise return
+	if not begins(prog.places.copies, tt: tt, p: p, t: t) then return
+	prog.places.addArrayCopy(tt, p: p, t: t, element: element)
 end 'addDropped'
 
 // giveBoxMap makes the new box o one of the map m, whose words it must have.

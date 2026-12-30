@@ -6,6 +6,13 @@ export union CPartForm
 	overlap(record CRecordId, size Count)
 end 'CPartForm'
 
+// CPartPlace is where the field of a part is declared.
+export union CPartPlace implements Cloneable
+	// whole is the part of a value that is no record, which no field names.
+	whole
+	field(at Place)
+end 'CPartPlace'
+
 // CPart is a part of a value: its nested records and its arrays are opened, except that numbers in a row are one part.
 export type CPart
 	export let form as CPartForm
@@ -14,8 +21,7 @@ export type CPart
 	// empty for a value that is no record.
 	export let name as String
 	export let path as String
-	// field is the field's place, or none for a value that is no record.
-	export let field as Option with Place
+	export let field as CPartPlace
 	// isArray is whether the numbers of the part are the elements of an array: true of `char c[1]` and false of `char c`.
 	export let isArray as bool
 
@@ -37,15 +43,15 @@ export typealias CParts = Array with CPart
 type PartPath
 	var name as String
 	var path as String
-	var place as Option with Place
+	var place as CPartPlace
 
 	static function none() returns PartPath
-		return PartPath{name: "", path: "", place: Option.none}
+		return PartPath{name: "", path: "", place: CPartPlace.whole}
 	end 'none'
 
 	function to(field CField) returns PartPath
 		if field.name.isEmpty() then return self.clone()
-		return PartPath{name: field.name.clone(), path: field.name.clone() if path.isEmpty() else "{path}.{field.name}", place: Option.some(field.place)}
+		return PartPath{name: field.name.clone(), path: field.name.clone() if path.isEmpty() else "{path}.{field.name}", place: CPartPlace.field(field.place)}
 	end 'to'
 
 	function element(at Count) returns PartPath
@@ -57,14 +63,14 @@ end 'PartPath'
 let mostParts = 65536 as Count
 
 extension CTypes
-	// partsOf are the parts of a value of the type in the order of their offsets, without a flexible tail. It is none where the type
-	// has no size, as one that is undecided or never defined, and where it has more parts than the reader tells apart.
-	export function partsOf(id CTypeId) returns Option with CParts
-		if not self.sizeOf(id).isSome() then return Option.none
+	// partsOf are the parts of a value of the type in the order of their offsets, without a flexible tail. A type that has no size has
+	// none, as one that is undecided or never defined, nor one that has more parts than the reader tells apart.
+	export function partsOf(id CTypeId) returns CParts throws Miss
+		if not self.hasSize(id) then throw Miss.notFound
 		var parts = CParts.create(0)
 		self.addParts(parts, id: id, offset: 0, at: PartPath.none())
-		if parts.count() > mostParts then return Option.none
-		return Option.some(parts)
+		if parts.count() > mostParts then throw Miss.notFound
+		return parts
 	end 'partsOf'
 
 	function addParts(mutates parts CParts, id CTypeId, offset Count, at PartPath)
@@ -76,7 +82,7 @@ extension CTypes
 			float32 or
 			float64 or
 			pointer or
-			enumeration then parts.push(CPart.make(CPartForm.scalar(self.scalarOf(id).unwrap(), typeId: id, count: 1), offset: offset, at: at, isArray: false))
+			enumeration then parts.push(CPart.make(CPartForm.scalar(try self.scalarOf(id) otherwise panic("cheader: CTypes.scalarOf found nothing"), typeId: id, count: 1), offset: offset, at: at, isArray: false))
 			void or
 			function or
 			typedef or
@@ -99,18 +105,16 @@ extension CTypes
 		var inner = element
 		var inARow = count
 		while true 'arrays'
-			let length = self.lengthOf(inner)
-			if not length.isSome() then break 'arrays'
-			inARow = target.product(inARow, b: length.unwrap())
-			inner = self.elementOf(inner).unwrap()
+			let length = try self.lengthOf(inner) otherwise break 'arrays'
+			inARow = target.product(inARow, b: length)
+			inner = try self.elementOf(inner) otherwise panic("cheader: CTypes.elementOf found nothing")
 		end 'arrays'
 		if inARow == 0 then return
-		let scalar = self.scalarOf(inner)
-		if scalar.isSome() 'numbers'
-			parts.push(CPart.make(CPartForm.scalar(scalar.unwrap(), typeId: inner, count: inARow), offset: offset, at: at, isArray: true))
+		if let scalar = try self.scalarOf(inner) 'numbers'
+			parts.push(CPart.make(CPartForm.scalar(scalar, typeId: inner, count: inARow), offset: offset, at: at, isArray: true))
 			return
 		end 'numbers'
-		let size = self.sizeOf(inner).unwrap()
+		let size = try self.sizeOf(inner) otherwise panic("cheader: CTypes.sizeOf found nothing")
 		for i in 0 upto inARow 'elements'
 			if parts.count() > mostParts then return
 			self.addParts(parts, id: inner, offset: target.sum(offset, b: target.product(i, b: size)), at: at.element(i))

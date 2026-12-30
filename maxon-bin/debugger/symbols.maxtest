@@ -97,8 +97,8 @@ test 'a thread comes to what one address shows in the order it runs: each call a
 	let r = readSidecar(w)
 	let views = [StopView.hiding(2), StopView.atPlace(0), StopView.hiding(1), StopView.atPlace(1), StopView.hiding(0), StopView.atPlace(2), StopView.atPlace(3)] as StopViews
 	for (i, stopped) in views.enumerated() 'stopped'
-		let goingOn = Standing.make(Option.some(stopped.clone()), upTo: Option.none, within: Option.none)
-		let landing = Standing.make(Option.none, upTo: Option.some(stopped.clone()), within: Option.none)
+		let goingOn = Standing.make(SetOutFrom.shown(stopped.clone()), upTo: EndsWith.onward, within: BegunIn.noStatement)
+		let landing = Standing.make(SetOutFrom.unshown, upTo: EndsWith.stopping(stopped.clone()), within: BegunIn.noStatement)
 		for (j, view) in views.enumerated() 'views'
 			if goingOn.comesTo(r, offset: 8, view: view) != (j > i) then panic("a thread that goes on from a stop at {i} of the order has it wrong of {j}")
 			if landing.comesTo(r, offset: 8, view: view) != (j < i) then panic("a thread that is to stop at {i} of the order has it wrong of {j}")
@@ -136,7 +136,7 @@ end 'expectPresented'
 test 'a backtrace leaves out the frames its stop hides and numbers the rest from 0'
 	let r = nestedCallSidecar()
 	var physical = PhysicalFrames.create(0)
-	physical.push(PhysicalFrame.make(4096 + 8, sp: 0, fp: 0, link: Option.none, top: true))
+	physical.push(PhysicalFrame.make(4096 + 8, sp: 0, fp: 0, link: FrameLink.unlinked, top: true))
 	expectWalk(logicalWalk(r, textBase: 4096, physical: physical, view: StopView.hiding(0)), wanted: "0 inner 5, 1 outer 2, 2 main 9")
 	expectWalk(logicalWalk(r, textBase: 4096, physical: physical, view: StopView.hiding(1)), wanted: "0 outer 2, 1 main 9")
 	expectWalk(logicalWalk(r, textBase: 4096, physical: physical, view: StopView.hiding(2)), wanted: "0 main 9")
@@ -271,7 +271,7 @@ function stoppedRegisters(arch ast.TargetArch, pc Count, sp Count, fp Count, lin
 	placed(general, at: target.framePointerNumber(arch), value: fp)
 	placed(general, at: target.stackPointerNumber(arch), value: sp)
 	if arch == ast.TargetArch.arm64 'arm64'
-		placed(general, at: target.linkRegisterNumber(arch).unwrap(), value: link)
+		placed(general, at: try target.linkRegisterNumber(arch) otherwise panic("arm64 has a link register"), value: link)
 		placed(general, at: target.macosDeliveredContextNumber(), value: context)
 		placed(general, at: arm64CheckReturnNumber(), value: kept)
 	end 'arm64'
@@ -282,14 +282,14 @@ function stoppedRegisters(arch ast.TargetArch, pc Count, sp Count, fp Count, lin
 	return RegisterFile.make(arch, pc: pc, general: general, vectorLows: vectors)
 end 'stoppedRegisters'
 
-function expectSpinBelow(engine DebugEngine with CodeHost, registers RegisterFile, stub String, sp Count, what String, base Option with Count = Option.none)
+function expectSpinBelow(engine DebugEngine with CodeHost, registers RegisterFile, stub String, sp Count, what String, base ThreadBase = ThreadBase.baseless)
 	let frames = engine.frameWalk.frames(engine.host, code: engine, seed: contextSeed(registers), base: base).frames.clone()
 	if frames.count() < 2 then panic("{what}: the walk has {frames.count()} frames, and spin was expected below {stub}")
-	let first = engine.reader.functionAt(lookupOffset(frames.get(0), textBase: engine.frameWalk.textBase))
-	if not first.isSome() or engine.reader.nameOf(engine.reader.funcs, i: first.unwrap()) != stub then panic("{what}: the walk starts at {frames.get(0).pc}, outside {stub}")
+	let first = try engine.reader.functionAt(lookupOffset(frames.get(0), textBase: engine.frameWalk.textBase)) otherwise panic("{what}: the walk starts at {frames.get(0).pc}, outside {stub}")
+	if engine.reader.nameOf(engine.reader.funcs, i: first) != stub then panic("{what}: the walk starts at {frames.get(0).pc}, outside {stub}")
 	let spin = frames.get(1).clone()
 	if spin.pc != spinPc or spin.sp != sp or spin.fp != spinFp or not spin.top then panic("{what}: the frame below {stub} is at {spin.pc}, sp {spin.sp}, fp {spin.fp}, top {spin.top}, and spin's stopped registers were expected")
-	if engine.frameWalk.arch == ast.TargetArch.arm64 and spin.link.clone().unwrap() != staleLink then panic("{what}: spin's frame does not carry its link register")
+	if engine.frameWalk.arch == ast.TargetArch.arm64 and (try spin.link.address() otherwise panic("{what}: spin's frame has no link register")) != staleLink then panic("{what}: spin's frame does not carry its link register")
 end 'expectSpinBelow'
 
 test 'a walk from the first instruction of the macOS trampoline goes on at the registers of the ucontext delivered in its register'
@@ -297,7 +297,7 @@ test 'a walk from the first instruction of the macOS trampoline goes on at the r
 end 'a walk from the first instruction of the macOS trampoline goes on at the registers of the ucontext delivered in its register'
 
 test 'a walk from __sigreturn goes on through the trampoline at the registers of the ucontext in its slot'
-	expectSpinBelow(signalEngine(), registers: signalRegisters(0x70000000, link: trampolineAfterSigreturn, fp: trampolineFp), stub: ir.rtSymbol(ir.Rt.rtSigreturn), sp: spinSp, what: "in __sigreturn", base: Option.some(sigreturnTsdAt))
+	expectSpinBelow(signalEngine(), registers: signalRegisters(0x70000000, link: trampolineAfterSigreturn, fp: trampolineFp), stub: ir.rtSymbol(ir.Rt.rtSigreturn), sp: spinSp, what: "in __sigreturn", base: ThreadBase.known(sigreturnTsdAt))
 end 'a walk from __sigreturn goes on through the trampoline at the registers of the ucontext in its slot'
 
 // A program stopped in spin, which the stop sent into rt.asyncPreempt: the stop wrote spin's address in the word below the

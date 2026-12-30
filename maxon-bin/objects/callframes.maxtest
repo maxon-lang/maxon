@@ -22,7 +22,7 @@ type FrameCase
 
 	function addSection(mutates self, name String, kind SectionKind, size Count) returns SectionIndex
 		let index = parts.sections.count() as SectionIndex
-		parts.sections.push(ObjectSection.make(name.clone(), family: "", orderKey: "", kind: kind, alignment: 16, size: size, contents: Option.none, isKept: false))
+		parts.sections.push(ObjectSection.make(name.clone(), family: "", orderKey: "", kind: kind, alignment: 16, size: size, contents: SectionContents.takesNone, isKept: false))
 		return index
 	end 'addSection'
 
@@ -48,7 +48,9 @@ type FrameCase
 		try addCallFrames(bytes, section: ".eh_frame", contents: span, relocations: relocations, voided: voided, parts: parts, steps: steps) otherwise (fault) 'damaged'
 			return memberRefusalText(MemberRefusal.damaged(fault))
 		end 'damaged'
-		if parts.refused() then return memberRefusalText(parts.refusal.clone().unwrap())
+		try parts.requireUnrefused() otherwise (why) 'refused'
+			return memberRefusalText(why)
+		end 'refused'
 		return self.entryLines(first)
 	end 'cut'
 
@@ -66,7 +68,7 @@ type FrameCase
 				exactMatch or
 				largest gives selectionText(group.selection)
 			end 'selection'
-			let held = section.contents.clone().unwrap()
+			let held = try section.contents.span() otherwise panic("frames test: an entry without bytes")
 			let at = try held.start - framesStart otherwise panic("frames test: an entry before its section")
 			var line = "{kindText(section.kind)} {at}+{held.length} {chosen}"
 			for relocation in section.relocations 'relocations'

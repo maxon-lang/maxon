@@ -51,13 +51,12 @@ let wasmProbeUse = "wasm-runs"
 // wasmProbeRunner is the runner of the WebAssembly target, which this test needs the vendored wasmtime for.
 function wasmProbeRunner() returns TargetRunner
 	let found = runnerFor(targetOrPanic("wasm32-wasi"))
-	if not found.runner().isSome() then panic("wasmrun: {noRunnerText(targetOrPanic("wasm32-wasi"), choice: found)}")
-	return found.runner().unwrap()
+	return try found.runner() otherwise panic("wasmrun: {noRunnerText(targetOrPanic("wasm32-wasi"), choice: found)}")
 end 'wasmProbeRunner'
 
 // wasmRunOf runs the component at exe through wasmtime with the assignments and arguments, and the pins of a run of a test.
 function wasmRunOf(exe String, assignments StringArray, arguments StringArray) returns ProgramOutput
-	let run = runExecutable(exe, runner: wasmProbeRunner(), directory: inheritedDirectory, environment: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: 60000, pins: HashPins.pinned("5", namedTier: "software", hostTier: "software"), serial: 0, runEnd: Option.none)
+	let run = runExecutable(exe, runner: wasmProbeRunner(), directory: inheritedDirectory, environment: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: 60000, pins: HashPins.pinned("5", namedTier: "software", hostTier: "software"), serial: 0, runEnd: HeldRunEnd.unheld)
 	return outputOfRan(run, what: exe)
 end 'wasmRunOf'
 
@@ -102,6 +101,6 @@ test 'a trap of a component that wasmtime runs is reported with its module named
 	arguments.push("one")
 	let out = wasmProbeRun(StringArray.create(0), arguments: arguments)
 	if target.shellExitCodeOf(out.status) == 0 then panic("wasmrun: the trap of the probe ended with 0")
-	if not findText(out.stderr, needle: "failed to run main module `{wasmModuleStandIn}`").isSome() then panic("wasmrun: the report of the trap is {out.stderr}")
-	if findText(out.stderr, needle: wasmProbeUse).isSome() then panic("wasmrun: the report of the trap names the directory of the run: {out.stderr}")
+	if not out.stderr.contains("failed to run main module `{wasmModuleStandIn}`") then panic("wasmrun: the report of the trap is {out.stderr}")
+	if out.stderr.contains(wasmProbeUse) then panic("wasmrun: the report of the trap names the directory of the run: {out.stderr}")
 end 'a trap of a component that wasmtime runs is reported with its module named by a stand-in, not by the path of the run'

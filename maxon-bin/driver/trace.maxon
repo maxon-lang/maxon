@@ -20,7 +20,11 @@ export type Trace
 	static function start(options Options) returns Trace
 		if options.trace == "" then return Trace.off()
 		if holdsAt(options, hold: TraceHold.meet) then _ = scratch.OrderHold.cleared(options.trace)
-		let origin = try await options.scratches.startTrace(options.trace.clone(), heldAt: exitHeldAt(options)) otherwise panic("driver: the scratch registry ended before the compile")
+		var heldAt = scratch.HoldPoint.nowhere
+		if let point = try exitHeldAt(options) 'hold'
+			heldAt = scratch.HoldPoint.at(point)
+		end 'hold'
+		let origin = try await options.scratches.startTrace(options.trace.clone(), heldAt: heldAt) otherwise panic("driver: the scratch registry ended before the compile")
 		return Trace{path: options.trace.clone(), origin: origin, prepared: origin}
 	end 'start'
 
@@ -35,15 +39,15 @@ export type Trace
 
 	// layout is the trace of the tasks of graph, as it is before the order adds to it (traceOrdered), of the modules of p, whose
 	// homes works hold while the tasks run.
-	function layout(p ast.Project, works Array with Option with ModuleWork, graph TaskGraph) returns timeline.TraceLayout
+	function layout(p ast.Project, works Array with WorkSlot, graph TaskGraph) returns timeline.TraceLayout
 		var names = timeline.ModuleNames.create(0)
 		for m in 0 upto p.moduleCount() 'modules'
 			names.push(p.moduleAt(m).display())
 		end 'modules'
 		for work in works 'works'
 			match work 'held'
-				some(w) then try names.set(ast.modIndex(w.home.module), value: w.home.display()) otherwise panic("names: index out of range")
-				none then break
+				stationed(w) then try names.set(ast.modIndex(w.home.module), value: w.home.display()) otherwise panic("names: index out of range")
+				unstationed then break
 			end 'held'
 		end 'works'
 		return timeline.TraceLayout.make(path, origin: origin, prepared: prepared, modules: names, tasks: tracedTasks(graph, from: 0))
@@ -92,20 +96,20 @@ function heldForExit(options Options, hold TraceHold) returns bool
 end 'heldForExit'
 
 // exitHeldAt is where the hold that traceHoldVariable names holds an order's exit, for the holds that do.
-function exitHeldAt(options Options) returns Option with scratch.ExitPoint
+function exitHeldAt(options Options) returns scratch.ExitPoint throws Miss
 	var hold as TraceHold
 	match options.traceHold 'held'
-		some(at) then hold = at
-		none then return Option.none
+		held(at) then hold = at
+		free then throw Miss.notFound
 	end 'held'
 	return match hold 'which'
-		order gives Option.some(scratch.ExitPoint.stopping)
+		order gives scratch.ExitPoint.stopping
 		lay or
-		extend gives Option.some(scratch.ExitPoint.taken)
+		extend gives scratch.ExitPoint.taken
 		prepare or
 		task or
 		write or
-		meet gives Option.none
+		meet throws Miss.notFound
 	end 'which'
 end 'exitHeldAt'
 
@@ -123,15 +127,15 @@ function writeTrace(options Options) throws ast.OutputRefusal
 		_ = try await options.scratches.ordered() otherwise panic("driver: the scratch registry ended before the compile")
 	end 'held'
 	try layout.write() otherwise (refusal) 'refused'
-		traceClaimEnded(options, refused: Option.some(refusal.clone()))
+		traceClaimEnded(options, write: scratch.TraceWrite.refused(refusal.clone()))
 		throw refusal
 	end 'refused'
-	traceClaimEnded(options, refused: Option.none)
+	traceClaimEnded(options, write: scratch.TraceWrite.written)
 end 'writeTrace'
 
 // traceClaimEnded ends the build's claim of its trace (scratch.Registry.traceWritten), once the registry has answered.
-function traceClaimEnded(options Options, consumes refused Option with ast.OutputRefusal)
-	_ = try await options.scratches.traceWritten(refused) otherwise panic("driver: the scratch registry ended before the compile")
+function traceClaimEnded(options Options, consumes write scratch.TraceWrite)
+	_ = try await options.scratches.traceWritten(write) otherwise panic("driver: the scratch registry ended before the compile")
 end 'traceClaimEnded'
 
 // traceHoldVariable arms the trace's holds, a testing aid (CLI_REFERENCE.md, "Environment"), which hold a traced compile at a
@@ -155,11 +159,11 @@ enum TraceHold
 end 'TraceHold'
 
 // traceHoldAsked is the point that traceHoldVariable names, read once for a traced compile (Options.traceHold).
-function traceHoldAsked() returns Option with TraceHold
+function traceHoldAsked() returns TraceHold throws Miss
 	let value = try Process.environmentVariable(traceHoldVariable) otherwise ""
-	if value == "" then return Option.none
+	if value == "" then throw Miss.notFound
 	for hold in TraceHold.allCases 'holds'
-		if value == "{hold}" then return Option.some(hold)
+		if value == "{hold}" then return hold
 	end 'holds'
 	var values = ""
 	for name in TraceHold.allCaseNames 'values'
@@ -171,8 +175,8 @@ end 'traceHoldAsked'
 // holdsAt is whether traceHoldVariable holds the compile of options at hold.
 function holdsAt(options Options, hold TraceHold) returns bool
 	return match options.traceHold 'held'
-		some(at) gives at == hold
-		none gives false
+		held(at) gives at == hold
+		free gives false
 	end 'held'
 end 'holdsAt'
 
@@ -189,7 +193,7 @@ end 'traceHeld'
 // them. Neither waits on the other in the graph, and a skipped one marks all the same, so the wait ends. A compile with fewer
 // such parses holds none, nor does one that runs one task at a time, where the second could not start.
 function meetHeld(ctx frozen with Context, task Count, runs bool)
-	if ctx.turns.isSome() or not holdsAt(ctx.compile.options, hold: TraceHold.meet) then return
+	if ctx.turns.isInTurn() or not holdsAt(ctx.compile.options, hold: TraceHold.meet) then return
 	var parses = TaskIDs.create(0)
 	for at in 0 upto ctx.graph.tasks.count() 'tasks'
 		if ctx.graph.taskAt(at).stage != Stage.parse or not ctx.graph.taskAt(at).onStation then continue 'tasks'

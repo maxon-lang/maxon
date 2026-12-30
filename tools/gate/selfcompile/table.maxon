@@ -96,39 +96,52 @@ export function record(dir String, tree String, setup Setup, sample Sample) thro
 	try sys.writeNewestLines(path, lines: lines, kept: keptRows)
 end 'record'
 
-function figureIn(rows Rows, tree String, setup Setup) returns Option with Sample
+function figureIn(rows Rows, tree String, setup Setup) returns Sample throws Miss
 	for row in rows 'rows'
-		if row.isOf(tree, under: setup) then return Option.some(row.sample.clone())
+		if row.isOf(tree, under: setup) then return row.sample.clone()
 	end 'rows'
-	return Option.none
+	throw Miss.notFound
 end 'figureIn'
 
+export union Lookup implements Error
+	missing
+	failed(error sys.Failure)
+end 'Lookup'
+
 // figureOf is the figure that is recorded of the tree.
-export function figureOf(dir String, tree String, setup Setup) returns Option with Sample throws sys.Failure
-	return figureIn(try rowsAt(try tablePath(dir)), tree: tree, setup: setup)
+export function figureOf(dir String, tree String, setup Setup) returns Sample throws Lookup
+	let rows = try rowsAt(try tablePath(dir)) otherwise (error) 'failed'
+		throw Lookup.failed(error)
+	end 'failed'
+	return try figureIn(rows, tree: tree, setup: setup) otherwise throw Lookup.missing
 end 'figureOf'
 
 // carry records the figure of one tree, where there is one, of another that the compiler is built from alike.
 export function carry(dir String, from String, to String, setup Setup) throws sys.Failure
-	match try figureOf(dir, tree: from, setup: setup) 'figure'
-		some(sample) then try record(dir, tree: to, setup: setup, sample: sample)
-		none then return
-	end 'figure'
+	let sample = try figureOf(dir, tree: from, setup: setup) otherwise (error) 'unread'
+		match consumes error 'problem'
+			missing then return
+			failed(cause) then throw cause
+		end 'problem'
+	end 'unread'
+	try record(dir, tree: to, setup: setup, sample: sample)
 end 'carry'
 
 // baseOf is the newest ancestor's usable figure, the merge base itself among the candidates.
-export function baseOf(dir String, mergeBase String, setup Setup) returns Option with Base throws sys.Failure
-	let rows = try rowsAt(try tablePath(dir))
+export function baseOf(dir String, mergeBase String, setup Setup) returns Base throws Lookup
+	var rows as Rows
+	var history as String
 	// In topological order no commit comes before one that descends from it.
-	let history = try sys.gitOutput(dir, args: ["log", "--topo-order", "--format=%H %T", mergeBase.clone()])
+	try 'read'
+		rows = rowsAt(tablePath(dir))
+		history = sys.gitOutput(dir, args: ["log", "--topo-order", "--format=%H %T", mergeBase.clone()])
+	end 'read' otherwise (error) throws Lookup.failed(error)
 	for line in history.lines() 'commits'
 		let fields = line.splitOn()
 		let commit = try fields.get(0) otherwise panic("self compile: git log gave no commit in \"{line}\"")
 		let tree = try fields.get(1) otherwise panic("self compile: git log gave no tree in \"{line}\"")
-		let figure = figureIn(rows, tree: tree, setup: setup)
-		if not figure.isSome() then continue 'commits'
-		let sample = figure.unwrap()
-		if not sample.throttled then return Option.some(Base.make(commit, millis: sample.millis))
+		let sample = try figureIn(rows, tree: tree, setup: setup) otherwise continue 'commits'
+		if not sample.throttled then return Base.make(commit, millis: sample.millis)
 	end 'commits'
-	return Option.none
+	throw Lookup.missing
 end 'baseOf'

@@ -1,7 +1,5 @@
 typealias HeldCaseRun = (MxCollectedOutput, harness.StagedSpecs)
 
-typealias HeldCaseRuns = harness.Judged with HeldCaseRun
-
 let HeldCaseDirName = "cli-spec-test-a-case-that-leaves-a-process-outside-its-tree-holding-its-output-fails-naming-it"
 
 let HeldSpecName = "held"
@@ -95,32 +93,35 @@ end 'ranHeld'
 // What the runner says of output held at its deadline after the case exited.
 let HeldAtDeadlineText = " at its deadline, after it exited"
 
-// heldAttempt is one attempt: the run and what it staged, where it can be judged.
-function heldAttempt(mutates attempts harness.Attempts) returns Option with HeldCaseRun
-	var meeting = harness.Rendezvous.open()
-	let lifeSeconds = (attempts.deadlineMs() / 1000) + HolderOutlivesDeadlineSeconds as Count
-	let holding = harness.specCase(HeldCaseName, directives: StringArray.create(0), source: heldCaseSource(meeting.port(), lifeSeconds: lifeSeconds), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("started")])
-	let staged = harness.StagedSpecs.stage(HeldCaseDirName, files: [harness.specFile(HeldSpecName, cases: [holding])])
-	let attempt = attempts.next()
-	let running = async ranHeld(staged.clone(), deadlineMs: attempt.deadlineMs)
-	let answering = async harness.answeredAt(running, attempt: attempt.clone(), port: Option.some(meeting.port()))
-	var came = attempt.came(meeting, step: "the case that has heard the process leave its group")
-	match came.clone() 'left'
-		inTime(said) then came = caseExited(meeting, said: said, attempt: attempt)
-		late or
-		notInTime then break
-	end 'left'
-	let (ran, answeredMs) = await answering
-	meeting.close()
-	if not ran.stdout.contains(HeldAtDeadlineText) and not ran.stdout.contains("ran past its deadline of {attempt.deadlineMs} ms") then panic("the run failed with no case at its deadline: {ran.stdout}{ran.stderr}")
-	attempt.requireNotEarly(answeredMs)
-	if not attempts.judges(came) 'unjudged'
-		if File.exists(staged.dir.join(HeldPidFile)) then endHolder(staged, ran: ran)
-		staged.discard()
-		return Option.none
-	end 'unjudged'
-	return Option.some((ran, staged.clone()))
-end 'heldAttempt'
+function judgedHeld() returns HeldCaseRun
+	var attempts = harness.Attempts.from(FirstHeldDeadlineMs)
+	while true 'retry'
+		var meeting = harness.Rendezvous.open()
+		let lifeSeconds = (attempts.deadlineMs() / 1000) + HolderOutlivesDeadlineSeconds as Count
+		let holding = harness.specCase(HeldCaseName, directives: StringArray.create(0), source: heldCaseSource(meeting.port(), lifeSeconds: lifeSeconds), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("started")])
+		let staged = harness.StagedSpecs.stage(HeldCaseDirName, files: [harness.specFile(HeldSpecName, cases: [holding])])
+		let attempt = attempts.next()
+		let running = async ranHeld(staged.clone(), deadlineMs: attempt.deadlineMs)
+		let answering = async harness.answeredAt(running, attempt: attempt.clone(), port: harness.AnswerNotice.at(meeting.port()))
+		var came = attempt.came(meeting, step: "the case that has heard the process leave its group")
+		match came.clone() 'left'
+			inTime(said) then came = caseExited(meeting, said: said, attempt: attempt)
+			late or
+			notInTime then break
+		end 'left'
+		let (ran, answeredMs) = await answering
+		meeting.close()
+		if not ran.stdout.contains(HeldAtDeadlineText) and not ran.stdout.contains("ran past its deadline of {attempt.deadlineMs} ms") then panic("the run failed with no case at its deadline: {ran.stdout}{ran.stderr}")
+		attempt.requireNotEarly(answeredMs)
+		if not attempts.judges(came) 'unjudged'
+			if File.exists(staged.dir.join(HeldPidFile)) then endHolder(staged, ran: ran)
+			staged.discard()
+			continue 'retry'
+		end 'unjudged'
+		return (ran, staged.clone())
+	end 'retry'
+	panic("the attempt returns once judged")
+end 'judgedHeld'
 
 // On macOS a run's tree is the process groups the run holds, so a process the case's child starts that leaves its group is outside it
 // and holds the case's output pipes after the case has ended; the run waits for that output until the case's deadline, which the
@@ -130,10 +131,10 @@ end 'heldAttempt'
 // the tree there.
 test 'a case that leaves a process outside its tree holding its output fails, naming it, where the tree is groups, and the process is ended'
 	#if os(macOS)
-		let (ran, staged) = HeldCaseRuns.until(FirstHeldDeadlineMs, attempt: function(attempts) gives heldAttempt(attempts))
+		let (ran, staged) = judgedHeld()
 		endHolder(staged, ran: ran)
 		staged.discard()
-		try Expect.isTrue(ran.status.exitCode().holds(1), message: "the run exits 1 for the case that left a process holding its output: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.status.exitedWith(1), message: "the run exits 1 for the case that left a process holding its output: {ran.stdout}{ran.stderr}")
 		try Expect.contains(ran.stdout, needle: "FAIL {HeldSpecName}.md: {HeldCaseName}: the case left ", message: "the failure says the case left a process running, and does not say it ran past its deadline: {ran.stdout}")
 		try Expect.contains(ran.stdout, needle: " running: ", message: "the failure counts what the case left: {ran.stdout}")
 		try Expect.contains(ran.stdout, needle: "a process outside its tree that held its standard output and standard error{HeldAtDeadlineText}", message: "the failure names the held output: {ran.stdout}")

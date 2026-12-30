@@ -36,7 +36,11 @@ function looksAtEach(calibrated Count) returns HoldDraws
 	return draws
 end 'looksAtEach'
 
-typealias HeldBy = Option with Holder
+// HeldBy is who holds the threads of a run.
+union HeldBy
+	unheld
+	heldBy(holder Holder)
+end 'HeldBy'
 
 // Holding is what a run is held for: nothing, a reader with how many holds the run draws, or a reader that looks at every thread at each of
 // the calibrated switch points, which meets a place that a thread stands at for a step or two wherever the schedule leaves it there.
@@ -59,13 +63,13 @@ type Holds
 	var greens as GreensMade
 
 	static function none() returns Holds
-		return Holds{follows: false, greens: GreensMade.none(), holder: HeldBy.none, draws: HoldDraws.create(0), point: noHold, due: noHold, tally: HoldTally.none()}
+		return Holds{follows: false, greens: GreensMade.none(), holder: HeldBy.unheld, draws: HoldDraws.create(0), point: noHold, due: noHold, tally: HoldTally.none()}
 	end 'none'
 
 	// of are the holds draws of a run by holder.
 	static function of(consumes holder Holder, consumes draws HoldDraws) returns Holds
 		var holds = Holds.none()
-		holds.holder = HeldBy.some(holder)
+		holds.holder = HeldBy.heldBy(holder)
 		holds.follows = true
 		holds.tally.drawn = draws.count()
 		holds.draws = draws
@@ -120,9 +124,7 @@ end 'holdDue'
 // it at an address of its own making (a step of intrinsic code past its start) no system would show it.
 function standsAtCode(m Machine) returns bool
 	if m.thread.inFrame then return true
-	let at = m.program.partAt(m.thread.pc)
-	if not at.isSome() then return false
-	let part = at.unwrap()
+	let part = try m.program.partAt(m.thread.pc) otherwise return false
 	return match m.program.part(part).kind 'kind'
 		irCode or
 		routineCode gives true
@@ -149,15 +151,16 @@ function lookAtEvery(mutates m Machine)
 		let index = placeOf(at)
 		if threadAt(m.thread, slots: m.system.threads, current: m.current, index: index).live() then standing.push(stoppedThread(m, index: index))
 	end 'threads'
-	var holder = match consumes exchange(m.holding.holder, value: HeldBy.none) 'holder'
-		some(reader) gives reader
-		none gives panic("model: a hold of a run that has no holder")
+	var holder = match consumes exchange(m.holding.holder, value: HeldBy.unheld) 'holder'
+		heldBy(reader) gives reader
+		unheld gives panic("model: a hold of a run that has no holder")
 	end 'holder'
 	let seen = holder.everyThread(m.memory, threads: standing)
-	m.holding.holder = HeldBy.some(holder)
+	m.holding.holder = HeldBy.heldBy(holder)
 	m.holding.tally.looks = table.successor(m.holding.tally.looks)
-	let fault = processFault(m, seen: seen)
-	if fault.isSome() then m.found(interp.Oracle.holdTrue, what: "a debugger that has stopped every thread is told {fault.unwrap()}")
+	try requireTrueProcess(m, seen: seen) otherwise (fault) 'refused'
+		m.found(interp.Oracle.holdTrue, what: "a debugger that has stopped every thread is told {fault.message()}")
+	end 'refused'
 end 'lookAtEvery'
 
 // endHolds ends the holds of a run that is over, or goes on only to write its dump.

@@ -41,10 +41,8 @@ end 'declareHidden'
 // writtenText is the text the program writes for e on one line: the name of a local the compiler made for e (declareHidden,
 // ownership's keepValue), which messages and the debug info give.
 function writtenText(tree ast.Tree, e ast.NodeID) returns String
-	return match consumes ast.innerExtent(tree, e: e) 'extent'
-		some(x) gives ast.oneLineText(tree, begin: x.begin as Count, until: x.until as Count)
-		none gives placeText(tree, e: e)
-	end 'extent'
+	let x = try ast.innerExtent(tree, e: e) otherwise return placeText(tree, e: e)
+	return ast.oneLineText(tree, begin: x.begin as Count, until: x.until as Count)
 end 'writtenText'
 
 // targetNameRef is the name that a target of a tuple assignment writes: a target that declares it or discards is an
@@ -137,14 +135,14 @@ function lendsResult(c Checker, tree ast.Tree, e ast.NodeID) returns bool
 end 'lendsResult'
 
 // tupleSource types the tuple that the statement s takes apart, and holds it in a local of its own when it is not a place
-// that can be read once for each element. It gives none after it reported why the value is no tuple of as many elements as
+// that can be read once for each element. It throws after it reported why the value is no tuple of as many elements as
 // there are names.
-function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, names Count, site DestructureSite, mutates syn ast.NodeIDList, mutates errs diag.ErrorList) returns Option with TupleSource
+function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, names Count, site DestructureSite, mutates syn ast.NodeIDList, mutates errs diag.ErrorList) returns TupleSource throws Reported
 	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
-	if t == ast.noType then return Option.none
-	if not requireTupleOf(c, p: p, ms: ms, s: s, t: t, names: names, site: site, errs: errs) then return Option.none
+	if t == ast.noType then throw Reported.refused
+	if not requireTupleOf(c, p: p, ms: ms, s: s, t: t, names: names, site: site, errs: errs) then throw Reported.refused
 	if isPurePlace(ms.tree(), typing: c.typing, e: value) 'place'
-		return Option.some(TupleSource.make(value, ty: t, lends: placeLends(c, tree: ms.tree(), e: value)))
+		return TupleSource.make(value, ty: t, lends: placeLends(c, tree: ms.tree(), e: value))
 	end 'place'
 	let hold = ast.newLetStmt(ms.ownTree, start: ms.tree().startOf(s))
 	ast.setLetStmtNameRef(ms.ownTree, id: hold, ref: nameRefAt(ms.tree().startOf(s)))
@@ -155,7 +153,7 @@ function tupleSource(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	c.typing.nodeLocals.insert(hold as Count, value: local)
 	syn.push(hold)
 	let name = localNameExpr(c, ms: ms, start: ms.tree().startOf(value), refAt: ms.tree().startOf(s), local: local, t: t)
-	return Option.some(TupleSource.make(name, ty: t, lends: lends))
+	return TupleSource.make(name, ty: t, lends: lends)
 end 'tupleSource'
 
 // DestructureSite is the form that takes a tuple apart, which a refusal names as the author wrote it.
@@ -208,12 +206,12 @@ function bindElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if isVar then ast.setLetStmtIsVar(ms.ownTree, id: bound)
 	let t = ast.nodeType(c.typing, node: elem)
 	let name = ms.tree().nameAt(ref).clone()
-	var refusal = Option.none as Option with String
-	if isVar then refusal = varStartRefusal(p, ms: ms, t: t)
-	if refusal.isSome() 'bareNumber'
-		failAt(c, p: p, ms: ms, node: at, code: diag.errExpressionError, msg: refusal.unwrap(), errs: errs)
-		return
-	end 'bareNumber'
+	if isVar 'var'
+		try varStartRefusal(p, ms: ms, t: t) otherwise (refusal) 'bareNumber'
+			failAt(c, p: p, ms: ms, node: at, code: diag.errExpressionError, msg: refusal.message(), errs: errs)
+			return
+		end 'bareNumber'
+	end 'var'
 	bindLet(c, p: p, ms: ms, s: bound, name: name, t: t, isVar: isVar, off: offsetOf(c, p: p, ms: ms, node: at), errs: errs)
 	// An element keeps the brand its tuple gives it, as a let of it would.
 	let brand = brandOf(c, p: p, ms: ms, e: elem)
@@ -233,10 +231,11 @@ function checkDestruct(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let count = ms.tree().listLen(namesRef)
 	var syn = ast.NodeIDList.create(0)
 	let mark = errs.count()
-	match consumes tupleSource(c, p: p, ms: ms, s: s, value: ast.destructStmtInit(ms.tree(), id: s), names: count, site: DestructureSite.declared, syn: syn, errs: errs) 'source'
-		some(source) then bindElements(c, p: p, ms: ms, s: s, source: source, namesRef: namesRef, syn: syn, errs: errs)
-		none then bindRefusedElements(c, p: p, ms: ms, s: s, namesRef: namesRef, mark: mark, errs: errs)
-	end 'source'
+	if let source = try tupleSource(c, p: p, ms: ms, s: s, value: ast.destructStmtInit(ms.tree(), id: s), names: count, site: DestructureSite.declared, syn: syn, errs: errs) 'source'
+		bindElements(c, p: p, ms: ms, s: s, source: source, namesRef: namesRef, syn: syn, errs: errs)
+	end 'source' else 'none'
+		bindRefusedElements(c, p: p, ms: ms, s: s, namesRef: namesRef, mark: mark, errs: errs)
+	end 'none'
 end 'checkDestruct'
 
 // bindRefusedElements declares each name of the destructuring s with no type, so that its uses are silent, where the errors
@@ -276,9 +275,8 @@ function checkTupleAssign(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let targetsRef = ast.tupleAssignStmtTargetsRef(ms.tree(), id: s)
 	let count = ms.tree().listLen(targetsRef)
 	var syn = ast.NodeIDList.create(0)
-	match consumes tupleSource(c, p: p, ms: ms, s: s, value: ast.tupleAssignStmtValue(ms.tree(), id: s), names: count, site: DestructureSite.assigned, syn: syn, errs: errs) 'source'
-		some(source) then assignElements(c, p: p, ms: ms, s: s, source: source, targetsRef: targetsRef, syn: syn, errs: errs)
-		none then break
+	if let source = try tupleSource(c, p: p, ms: ms, s: s, value: ast.tupleAssignStmtValue(ms.tree(), id: s), names: count, site: DestructureSite.assigned, syn: syn, errs: errs) 'source'
+		assignElements(c, p: p, ms: ms, s: s, source: source, targetsRef: targetsRef, syn: syn, errs: errs)
 	end 'source'
 end 'checkTupleAssign'
 

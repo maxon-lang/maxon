@@ -26,21 +26,26 @@ type SilentChildBecame
 	end 'make'
 end 'SilentChildBecame'
 
+// NotParent is that this process is a child that a test started, and not what started one.
+enum NotParent implements Error
+	isChild
+end 'NotParent'
+
 // inSilentChild runs work, called name, in a child that runs the tests of this process again, of whose work only this does
 // anything, and is in the parent what became of the child.
-function inSilentChild(name String, work SilentChildWork) returns Option with SilentChildBecame
+function inSilentChild(name String, work SilentChildWork) returns SilentChildBecame throws NotParent
 	let asked = try Process.environmentVariable(silentChildVariable) otherwise ""
 	if asked == name 'child'
 		work()
-		return Option.none
+		throw NotParent.isChild
 	end 'child'
-	if asked != "" then return Option.none
+	if asked != "" then throw NotParent.isChild
 	var environment = EnvMap.create()
 	environment.upsert(silentChildVariable.clone(), value: name.clone())
 	var child = respawnedTests(environment, what: "childreading: {name}")
 	let output = try child.takeStdout() otherwise panic("childreading: the child's output cannot be taken")
 	let errors = try child.takeStderr() otherwise panic("childreading: the child's errors cannot be taken")
-	var reading = toolchild.ChildReading.of(output, errors: errors, boundMs: Option.some(silentChildBoundMs))
+	var reading = toolchild.ChildReading.of(output, errors: errors, boundMs: toolchild.SilenceBound.within(silentChildBoundMs))
 	var silent = false
 	var complaints = StringArray.create(0)
 	while true 'reading'
@@ -53,7 +58,7 @@ function inSilentChild(name String, work SilentChildWork) returns Option with Si
 	end 'reading'
 	_ = try child.wait(WaitDeadline.within(hungChildSleepMs as WaitDeadlineMs)) otherwise panic("childreading: the child of {name} does not end")
 	child.release()
-	return Option.some(SilentChildBecame.make(silent, at: reading.marks.sentence(), complaints: complaints))
+	return SilentChildBecame.make(silent, at: reading.marks.sentence(), complaints: complaints)
 end 'inSilentChild'
 
 // endedTree ends the tree of the silent child, as its parent does, and is true.
@@ -90,17 +95,13 @@ function neverSaysThatItRecords()
 end 'neverSaysThatItRecords'
 
 test 'a child that records a stage and falls silent is ended, and its record names the stage'
-	let became = inSilentChild("hung", work: recordsAStageAndFallsSilent)
-	if not became.isSome() then return
-	let found = became.unwrap()
+	let found = try inSilentChild("hung", work: recordsAStageAndFallsSilent) otherwise return
 	if not found.ended or found.at != "while lowering `app/a`" then panic("childreading: a silent child is not ended with what it had open: {found.ended}, {found.at}")
 end 'a child that records a stage and falls silent is ended, and its record names the stage'
 
 // expectNotEnded holds that the silent child that runs work, called name, is left to end by itself.
 function expectNotEnded(name String, work SilentChildWork)
-	let became = inSilentChild(name, work: work)
-	if not became.isSome() then return
-	let found = became.unwrap()
+	let found = try inSilentChild(name, work: work) otherwise return
 	if found.ended then panic("childreading: the child `{name}` was ended, {found.at}")
 end 'expectNotEnded'
 
@@ -133,9 +134,7 @@ function writesMarksWithinLines()
 end 'writesMarksWithinLines'
 
 test 'a line that a mark cuts is read whole, and no complaint holds a mark'
-	let became = inSilentChild("cut", work: writesMarksWithinLines)
-	if not became.isSome() then return
-	let found = became.unwrap()
+	let found = try inSilentChild("cut", work: writesMarksWithinLines) otherwise return
 	let said = found.complaints.joined(separator: "|")
 	// The run of tests that the child is writes lines of its own ahead.
 	if not said.endsWith("|panic at a.maxon:3: x|{toolchild.traceHeaderLead}0123456789abcdef|cut ") then panic("childreading: the lines are not whole: {said}")

@@ -480,12 +480,17 @@ apart from another's.
 ```maxon
 typealias NodeKey = int(0 to i64.max) implements TableKey
 
+union NextNode
+	last
+	link(key NodeKey)
+end 'NextNode'
+
 type Node
 	export var name as String
-	export var next as Option with NodeKey
+	export var next as NextNode
 
 	static function create(consumes name String) returns Self
-		return Self{name: name, next: Option.none}
+		return Self{name: name, next: NextNode.last}
 	end 'create'
 end 'Node'
 
@@ -495,7 +500,7 @@ function main() returns ExitCode
 	var nodes = Nodes.create()
 	let a = nodes.push(Node.create("a"))
 	let b = nodes.push(Node.create("b"))
-	nodes.get(a).next = Option.some(b)
+	nodes.get(a).next = NextNode.link(b)
 	nodes.set(b, value: Node.create("c"))
 	for k in nodes.keys() 'each'
 		print("{k}={nodes.get(k).name} ")
@@ -528,6 +533,8 @@ borrow of the table, so the body may push. Only a table makes one (**E3076**).
 - it is the variable of a `for` over the table's `keys()`;
 - `let key = try table.check(k) otherwise ...` gave it, and the failure leaves. Bind the result before passing it to `get`;
 - it is read out of the table's [owner](#the-owner-of-a-table);
+- a `match` or a conditional expression gives it, and each arm that gives a value gives a key of that table:
+  `let k = match link.next 'next'` with the arms `link(key) gives key` and `last gives panic("no next")`;
 - it is a parameter of a function whose parameters hold exactly one table of its key type.
 
 The last is a [precondition](/docs/language/functions/#preconditions) that the function states with no clause of its own,
@@ -541,8 +548,8 @@ them. A clone is another table, whose keys `check` gives.
 
 ### The owner of a table
 
-A record with a `Table` field owns that table, and holds at most one table of each key type (**E3005**). Every key,
-`Option` of a key and `KeyRange` of that type that the record holds, in any field or element, is a key of its table. The
+A record with a `Table` field owns that table, and holds at most one table of each key type (**E3005**). Every key and
+`KeyRange` of that type in the record belongs to its table, including a key in a union payload, field or element. The
 compiler proves each at the store and knows it at the read:
 
 ```maxon
@@ -623,46 +630,6 @@ end 'main'
 
 ```stdout
 true false
-```
-
-## Option
-
-`Option with T` is a value that may be missing: `some(value)` holds one, `none` holds nothing. It is a union of the library, and a
-program's own `Option` hides it. Use it through an alias that names the element type.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `isSome()` | `bool` | Whether the option holds a value. |
-| `unwrap(consumes self)` | `T` | The value the option holds, which it gives up. Panics on `none`. |
-| `holds(value T)` | `bool` | Whether the option holds a value equal to `value`: false for `none`. `T` is `Equatable`. |
-
-```maxon
-union Option uses T
-	some(value T)
-	none
-end 'Option'
-```
-
-```maxon
-typealias MaybeCount = Option with Count
-
-function firstEven(numbers Array with Count) returns MaybeCount
-	for n in numbers 'each'
-		if n mod 2 == 0 then return MaybeCount.some(n)
-	end 'each'
-	return MaybeCount.none
-end 'firstEven'
-
-function main() returns ExitCode
-	let found = firstEven([3, 5, 8, 9])
-	let missing = firstEven([1, 3])
-	print("{found.isSome()} {missing.isSome()} {found.unwrap()}\n")
-	return 0
-end 'main'
-```
-
-```stdout
-true false 8
 ```
 
 ## FixedArray

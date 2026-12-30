@@ -19,7 +19,7 @@ function standingScene(thread Count, sp Count, fp Count) returns StandingThread
 	let generals = target.firstVectorOf(ast.TargetArch.x64)
 	let general = (try words.slice(0, endIndex: generals) otherwise panic("stopped: too few registers")).toArray()
 	let vectorLows = table.itemsFrom(words, from: generals)
-	return StandingThread.of(thread, base: Option.some(aBase if thread == aThread else bBase), arch: ast.TargetArch.x64, pc: inPark, generals: general, vectorLows: vectorLows)
+	return StandingThread.of(thread, base: ThreadBase.known(aBase if thread == aThread else bBase), arch: ast.TargetArch.x64, pc: inPark, generals: general, vectorLows: vectorLows)
 end 'standingScene'
 
 function standingOnGreen() returns StandingThread
@@ -40,10 +40,10 @@ function sceneSidecar() returns mxdbg.MxdbgReader
 end 'sceneSidecar'
 
 // greenPlace is where the outermost frame of the green thread's calls stands.
-function greenPlace(place Option with StackPlace) returns String
+function greenPlace(place OutermostPlace) returns String
 	return match place 'place'
-		some(at) gives "{at.stack.key()} {at.below}"
-		none gives "none"
+		stands(at) gives "{at.stack.key()} {at.below}"
+		frameless gives "none"
 	end 'place'
 end 'greenPlace'
 
@@ -53,7 +53,7 @@ test 'a look at a program that stands says of its threads and of a green thread 
 		program.stands(wholeScene(sceneRunning()), threads: [standingScene(aThread, sp: minus(ownParkFp, by: 0x18), fp: ownParkFp), standingOnGreen()])
 		let told = program.look()
 		let back = program.leaves()
-		if back.readWord(aBase).unwrap() != aContext then panic("stopped: the memory given back is another")
+		if (try back.readWord(aBase) otherwise panic("Self.readWord found nothing")) != aContext then panic("stopped: the memory given back is another")
 		if told.threads.count() != 2 or told.greens.count() != 1 then panic("stopped: a look at {told.threads.count()} threads and {told.greens.count()} green threads")
 		let a = told.threads.get(0).clone()
 		let b = told.threads.get(1).clone()
@@ -61,12 +61,19 @@ test 'a look at a program that stands says of its threads and of a green thread 
 		expectWalked("the thread on its own stack", names: walkedNames(sceneSidecar(), frames: a.frames), wanted: schedulerListing)
 		expectWalked("the thread on the green thread's stack", names: walkedNames(sceneSidecar(), frames: b.frames), wanted: runningListing)
 		expectWalked("the green thread", names: walkedNames(sceneSidecar(), frames: g.frames), wanted: runningListing)
-		if a.runs != 0 or b.runs != sceneGreen or not g.runner.holds(bThread) or g.id != 1 or g.record != sceneGreen then panic("stopped: the green thread runs on another thread")
+		if a.runs != 0 or b.runs != sceneGreen or not runsOn(g.runner, thread: bThread) or g.id != 1 or g.record != sceneGreen then panic("stopped: the green thread runs on another thread")
 		let own = StackName.own(aThread).key()
 		if not greenPlace(a.outermost).startsWith("{own} ") then panic("stopped: the thread {aThread} ends at {greenPlace(a.outermost)}")
 		if greenPlace(b.outermost) != "{StackName.green(1).key()} {minus(greenHigh, by: greenMainFp + frameRecordBytes)}" then panic("stopped: the thread {bThread} ends at {greenPlace(b.outermost)}")
 	end 'looks'
 end 'a look at a program that stands says of its threads and of a green thread what a session says, and gives the memory back'
+
+function runsOn(runner GreenRunner, thread Count) returns bool
+	return match runner 'runner'
+		running(on) gives on == thread
+		parked gives false
+	end 'runner'
+end 'runsOn'
 
 // faultGuard is the guard of the own stack of each thread of the scene, and faultSp a stack pointer beside it.
 let faultGuard = 0x500000 as Count
@@ -77,7 +84,7 @@ let faultSp = faultGuard - 0x1000
 function isOverflowAt(words project.CountList, thread Count) returns bool
 	var program = StoppedProgram.of(sceneSidecar(), imageBase: 0) as StoppedProgram with WordMemory
 	program.stands(wholeScene(words), threads: [standingScene(aThread, sp: faultSp, fp: ownParkFp), standingOnGreen()])
-	return StackGuards.read(sceneSidecar()).unwrap().isOverflow(program.engine.host, thread: thread, address: minus(faultSp, by: wordBytes), stackPointer: faultSp)
+	return (try StackGuards.read(sceneSidecar()) otherwise panic("StackGuards.read found nothing")).isOverflow(program.engine.host, thread: thread, address: minus(faultSp, by: wordBytes), stackPointer: faultSp)
 end 'isOverflowAt'
 
 test 'a fault with the stack pointer beside the guard is a stack overflow of the thread that runs no green thread or has left its stack'

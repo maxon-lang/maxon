@@ -32,17 +32,17 @@ type Tool
 	end 'make'
 end 'Tool'
 
-function toolOf(kind Kind) returns Option with Tool
+function toolOf(kind Kind) returns Tool throws Miss
 	return match kind 'kind'
 		plain or
 		gzip or
-		zstd gives Option.none
-		bzip2 gives Option.some(Tool.make("bzip2", flag: "-dc", suffix: ".bz2"))
-		xz gives Option.some(Tool.make("xz", flag: "-dc", suffix: ".xz"))
-		lz4 gives Option.some(Tool.make("lz4", flag: "-dc", suffix: ".lz4"))
-		compress gives Option.some(Tool.make("uncompress", flag: "-c", suffix: ".Z"))
-		lzma gives Option.some(Tool.make("xz", flag: "-dc", suffix: ".lzma"))
-		brotli gives Option.some(Tool.make("brotli", flag: "-dc", suffix: ".br"))
+		zstd throws Miss.notFound
+		bzip2 gives Tool.make("bzip2", flag: "-dc", suffix: ".bz2")
+		xz gives Tool.make("xz", flag: "-dc", suffix: ".xz")
+		lz4 gives Tool.make("lz4", flag: "-dc", suffix: ".lz4")
+		compress gives Tool.make("uncompress", flag: "-c", suffix: ".Z")
+		lzma gives Tool.make("xz", flag: "-dc", suffix: ".lzma")
+		brotli gives Tool.make("brotli", flag: "-dc", suffix: ".br")
 	end 'kind'
 end 'toolOf'
 
@@ -178,12 +178,12 @@ end 'readAll'
 // the searcher's trouble.
 export function searchPacked(mutates searcher Searcher, path FilePath, shown String, origin Origin, isWhole bool) returns Tally
 	var file = try File.openRead(path) otherwise 'unopened'
-		searcher.trouble = Option.some("no such file or directory")
+		searcher.trouble = ReadStatus.failed("no such file or directory")
 		return Tally.empty()
 	end 'unopened'
 	let head = try file.source.readSome(headBytes as ReadCapacity) otherwise (error) 'unread'
 		try file.source.close() otherwise ignore
-		searcher.trouble = Option.some(error.displayReason())
+		searcher.trouble = ReadStatus.failed(error.displayReason())
 		return Tally.empty()
 	end 'unread'
 	let kind = kindOf(head, name: path.path)
@@ -210,12 +210,9 @@ export function searchPacked(mutates searcher Searcher, path FilePath, shown Str
 end 'searchPacked'
 
 function searchByTool(mutates searcher Searcher, kind Kind, path FilePath, shown String, origin Origin, isWhole bool) returns Tally
-	let tool = match consumes toolOf(kind) 'tool'
-		some(t) gives t
-		none panic("searchByTool: a kind that a tool reads")
-	end 'tool'
+	let tool = try toolOf(kind) otherwise panic("searchByTool: a kind that a tool reads")
 	var child = try Child.start(tool, path: path.path) otherwise (error) 'unstarted'
-		searcher.trouble = Option.some(error.displayReason())
+		searcher.trouble = ReadStatus.failed(error.displayReason())
 		return Tally.empty()
 	end 'unstarted'
 	var feed = SourceFeed.over(child, isWhole: isWhole)
@@ -251,12 +248,9 @@ export function searchPackedInput(mutates searcher Searcher, shown String, isWho
 end 'searchPackedInput'
 
 function searchInputByTool(mutates searcher Searcher, consumes source Headed with StdinReader, kind Kind, shown String, isWhole bool) returns Tally
-	let suffix = match consumes toolOf(kind) 'tool'
-		some(t) gives t.suffix.clone()
-		none gives ""
-	end 'tool'
+	let suffix = try toolOf(kind).suffix.clone() otherwise panic("searchInputByTool: a kind that a tool reads")
 	let folder = try Directory.createTemporary("maxgrep-*") otherwise 'unmade'
-		searcher.trouble = Option.some("no temporary folder can be made")
+		searcher.trouble = ReadStatus.failed("no temporary folder can be made")
 		return Tally.empty()
 	end 'unmade'
 	let path = folder.join("input{suffix}")
@@ -266,7 +260,7 @@ function searchInputByTool(mutates searcher Searcher, consumes source Headed wit
 		return found
 	end 'copied'
 	_ = Directory.removeTree(folder)
-	searcher.trouble = Option.some("standard input cannot be copied to a file")
+	searcher.trouble = ReadStatus.failed("standard input cannot be copied to a file")
 	return Tally.empty()
 end 'searchInputByTool'
 

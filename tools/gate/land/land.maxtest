@@ -90,16 +90,9 @@ function lanes(below String) returns String
 end 'lanes'
 
 function expectLanes(base String, onMain String, landing String, want String)
-	match unitedLanes(base, onMain: onMain, landing: landing) 'merged'
-		some(got) then expectText(got, want: want)
-		none then panic("merged by hand:\n{landing}\nover\n{onMain}")
-	end 'merged'
+	let got = try unitedLanes(base, onMain: onMain, landing: landing) otherwise panic("merged by hand:\n{landing}\nover\n{onMain}")
+	expectText(got, want: want)
 end 'expectLanes'
-
-// expectLanesByHand holds the merge to refusing the sides, whichever of them is main's.
-function expectLanesByHand(base String, one String, other String)
-	if unitedLanes(base, onMain: one, landing: other).isSome() or unitedLanes(base, onMain: other, landing: one).isSome() then panic("merged by tool:\n{one}\nand\n{other}")
-end 'expectLanesByHand'
 
 test 'two landings that each add a lane to the table of fuzz lanes are merged with both rows, main\'s first'
 	let base = lanes("{firstLane}{lastLane}")
@@ -113,7 +106,7 @@ end 'two landings that each add a lane to the table of fuzz lanes are merged wit
 test 'a lane\'s row changed on both sides is merged by hand'
 	let base = lanes("{firstLane}{lastLane}")
 	let beside = lanes("{firstLane}{lastLane}added\tyes\n")
-	expectLanesByHand(base, one: lanes("{firstLane}last\tyes\n"), other: lanes("{firstLane}last\tmaybe\n"))
+	expectByHand(base, one: lanes("{firstLane}last\tyes\n"), other: lanes("{firstLane}last\tmaybe\n"), resolution: Resolution.lanesUnited)
 	let changed = lanes("{firstLane}last\tyes\n")
 	let reasoned = lanes("# Another reason.\nfirst\tyes\n{lastLane}")
 	let removed = lanes(firstLane)
@@ -121,21 +114,21 @@ test 'a lane\'s row changed on both sides is merged by hand'
 	let trailed = lanes("{firstLane}{lastLane}# A note below every row.\n")
 	let twice = lanes("{firstLane}{lastLane}added\tno\n")
 	for other in [changed, reasoned, removed, reordered, trailed, twice] 'changes'
-		expectLanesByHand(base, one: other, other: beside)
+		expectByHand(base, one: other, other: beside, resolution: Resolution.lanesUnited)
 	end 'changes'
-	expectLanesByHand("", one: base, other: beside)
+	expectByHand("", one: base, other: beside, resolution: Resolution.lanesUnited)
 end 'a lane\'s row changed on both sides is merged by hand'
 
 test 'the Landed line names the commit, the gate time and the tier'
-	let none = landedLine("s", tipName: "abc", part: check.Part.only, gate: "1m", tier: Tier.none, canra: Option.none)
+	let none = landedLine("s", tipName: "abc", part: check.Part.only, gate: "1m", tier: Tier.none, canra: LandingLine.unwritten)
 	if none != "Landed: s at abc (gate 1m; tier none)" then panic("the Landed line is \"{none}\"")
-	let rebased = landedLine("s", tipName: "abc", part: check.Part.last(["def"]), gate: "1m", tier: Tier.rebased, canra: Option.none)
+	let rebased = landedLine("s", tipName: "abc", part: check.Part.last(["def"]), gate: "1m", tier: Tier.rebased, canra: LandingLine.unwritten)
 	if rebased != "Landed: s at abc (gate 1m; tier rebased)" then panic("the Landed line is \"{rebased}\"")
-	let earlier = landedLine("s", tipName: "abc", part: check.Part.earlier, gate: "1m", tier: Tier.none, canra: Option.none)
+	let earlier = landedLine("s", tipName: "abc", part: check.Part.earlier, gate: "1m", tier: Tier.none, canra: LandingLine.unwritten)
 	if earlier != "Landed: s at abc (an earlier landing of its task; gate 1m; tier none)" then panic("the Landed line is \"{earlier}\"")
-	let unstated = landedLine("s", tipName: "abc", part: check.Part.only, gate: "1m", tier: Tier.none, canra: Option.some(canraStated(StringArray.create(0))))
+	let unstated = landedLine("s", tipName: "abc", part: check.Part.only, gate: "1m", tier: Tier.none, canra: LandingLine.written(canraStated(StringArray.create(0))))
 	if unstated != "Landed: s at abc (gate 1m; tier none; Canra: not stated)" then panic("the Landed line is \"{unstated}\"")
-	let stated = landedLine("s", tipName: "abc", part: check.Part.only, gate: "1m", tier: Tier.none, canra: Option.some(canraStated(["none"])))
+	let stated = landedLine("s", tipName: "abc", part: check.Part.only, gate: "1m", tier: Tier.none, canra: LandingLine.written(canraStated(["none"])))
 	if stated != "Landed: s at abc (gate 1m; tier none; Canra: none)" then panic("the Landed line is \"{stated}\"")
 end 'the Landed line names the commit, the gate time and the tier'
 
@@ -157,9 +150,13 @@ end 'a landing takes no --only step, and says why'
 
 test 'the reason of an accepted rise is read, and an empty one or one of more than a line is refused'
 	let o = try Options.parse(["--accept-rise=the new pass: it costs this"]) otherwise panic("a reason is refused")
-	if not o.acceptRise.holds("the new pass: it costs this") then panic("the reason is misread")
+	let reason = match o.acceptRise 'policy'
+		accept(text) gives text.clone()
+		refuse gives panic("the reason is missing")
+	end 'policy'
+	if reason != "the new pass: it costs this" then panic("the reason is misread")
 	let plain = try Options.parse(StringArray.create(0)) otherwise panic("no arguments refused")
-	if plain.acceptRise.isSome() then panic("a landing with no flag has a reason")
+	if plain.acceptRise.allowsRise() then panic("a landing with no flag has a reason")
 	for bad in ["--accept-rise=", "--accept-rise=  ", "--accept-rise=one\ntwo", "--accept-rise=one\rtwo"] 'bad'
 		if parses([bad.clone()]) then panic("\"{bad}\" is taken")
 	end 'bad'
@@ -184,7 +181,7 @@ test 'land takes --continued alone'
 end 'land takes --continued alone'
 
 // writtenState is the state of a landing with a path that holds a space and one that holds a newline.
-function writtenState(acceptRise Option with String, part check.Part = check.Part.only) returns Continuation
+function writtenState(acceptRise RisePolicy, part check.Part = check.Part.only) returns Continuation
 	let moved = MovedGate.of(["maxon-bin/é b.maxon", "docs/two\nlines.md"], over: ["tools/gate/x.maxon"], resolved: StringArray.create(0))
 	var steps = suites.StepTimeList.create(0)
 	steps.push(suites.StepTime.of("corpus cases", lane: "", phase: "checks", span: 1234567890, counted: 987654321))
@@ -201,9 +198,8 @@ function expectRefusedState(text String, saying String)
 end 'expectRefusedState'
 
 test 'the continuation of a landing reads back what it was written with'
-	var none as Option with String
-	none = Option.none
-	for acceptRise in [Option.some("the new pass: it costs this"), none.clone()] 'rise'
+	let none = RisePolicy.refuse
+	for acceptRise in [RisePolicy.accept("the new pass: it costs this"), none.clone()] 'rise'
 		let written = writtenState(acceptRise)
 		let text = written.text()
 		let read = try Continuation.parse(text) otherwise (error) 'refused'
@@ -211,7 +207,7 @@ test 'the continuation of a landing reads back what it was written with'
 		end 'refused'
 		if read.head != "0123456789abcdef" or read.round != 3 or not read.compared or read.tier != Tier.rebased then panic("the landing's place is misread")
 		if read.opts.rounds != 7 or not read.opts.dryRun or read.opts.gated or not read.opts.continued then panic("the options are misread")
-		if read.opts.acceptRise.isSome() != acceptRise.isSome() then panic("the accepted rise is misread")
+		if read.opts.acceptRise.allowsRise() != acceptRise.allowsRise() then panic("the accepted rise is misread")
 		if read.waited != 5 or read.wall != 9000000000 then panic("the clock is misread")
 		if read.moved.own.joined(separator: "|") != "maxon-bin/é b.maxon|docs/two\nlines.md" then panic("the branch's paths are misread")
 		if read.moved.over.joined(separator: "|") != "tools/gate/x.maxon" or read.moved.resolved.count() != 0 then panic("main's paths are misread")
@@ -244,7 +240,7 @@ test 'an older git is said once, with what it said, and its watch asks nothing'
 	watch.everyNanos = 0
 	watch.start("git version 2.37.7")
 	if not watch.between(Repo.at("no-such-checkout")).isPassed() then panic("the watch failed a step")
-	if watch.ofFetched(Repo.at("no-such-checkout")).isSome() then panic("the watch found a conflict")
+	try watch.ofFetched(Repo.at("no-such-checkout")) otherwise panic("the watch found a conflict")
 	let said = watch.said.joined(separator: "\n")
 	if watch.said.count() != 1 or not said.startsWith("NOTE: \"git version 2.37.7\" is not git 2.38 or newer: ") then panic("the watch said \"{said}\"")
 end 'an older git is said once, with what it said, and its watch asks nothing'
@@ -260,9 +256,16 @@ test 'an entry that a checkout made is deleted, a link as itself'
 	#else
 		try Link.create(link, target: ".") otherwise panic("{link.path} cannot be made")
 	#endif
-	let ofLink = undeletedEntry(link)
-	if ofLink.isSome() or Link.exists(link) or not File.exists(file) then panic("the link was not deleted alone: {ofLink}")
-	if undeletedEntry(file).isSome() or File.exists(file) then panic("the file was not deleted")
-	if not undeletedEntry(base).isSome() or not Directory.exists(base) then panic("a directory was deleted")
-	_ = Directory.removeTree(base)
+	try deleteEntry(link) otherwise (error) 'link'
+		panic("the link was not deleted alone: {error.name()}")
+	end 'link'
+	if Link.exists(link) or not File.exists(file) then panic("the link was not deleted alone")
+	try deleteEntry(file) otherwise panic("the file was not deleted")
+	if File.exists(file) then panic("the file was not deleted")
+	try deleteEntry(base) otherwise 'refused'
+		if not Directory.exists(base) then panic("a directory was deleted")
+		_ = Directory.removeTree(base)
+		return
+	end 'refused'
+	panic("deleting a directory succeeded")
 end 'an entry that a checkout made is deleted, a link as itself'

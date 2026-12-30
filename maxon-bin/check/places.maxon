@@ -129,18 +129,18 @@ end 'GrownTable'
 typealias GrownTables = Array with GrownTable
 
 // placeField is the place of a field of p, if p is not too deep to follow one.
-function placeField(p Place, field Count) returns Option with Place
-	return placeStep(p, step: field, indexed: false)
+function placeField(p Place, field Count) returns Place throws ast.Miss
+	return try placeStep(p, step: field, indexed: false)
 end 'placeField'
 
 // placeElement is the place of the element of the collection at p whose index the local at slot holds, if p is not too deep
 // to follow one.
-function placeElement(p Place, slot Count) returns Option with Place
-	return placeStep(p, step: slot, indexed: true)
+function placeElement(p Place, slot Count) returns Place throws ast.Miss
+	return try placeStep(p, step: slot, indexed: true)
 end 'placeElement'
 
-function placeStep(p Place, step Count, indexed bool) returns Option with Place
-	if p.depth == placeDepth or p.counted then return Option.none
+function placeStep(p Place, step Count, indexed bool) returns Place throws ast.Miss
+	if p.depth == placeDepth or p.counted then throw ast.Miss.notFound
 	var out = p.clone()
 	if p.depth == 0 'first'
 		out.first = step
@@ -150,7 +150,7 @@ function placeStep(p Place, step Count, indexed bool) returns Option with Place
 		out.secondIndexed = indexed
 	end 'second'
 	out.depth = p.depth + 1
-	return Option.some(out)
+	return out
 end 'placeStep'
 
 // placeCount is the place of the count of the collection at p.
@@ -197,26 +197,39 @@ type Relation
 	end 'make'
 end 'Relation'
 
+// SidePlace is the place that a side of a comparison moves, where it is no constant.
+union SidePlace
+	constant
+	placed(place Place)
+
+	function isPlaced() returns bool
+		return match self 'side'
+			placed(_) gives true
+			constant gives false
+		end 'side'
+	end 'isPlaced'
+end 'SidePlace'
+
 // CompareSide is a side of a comparison that a state may prove: a place moved by a constant, with the span the place has
-// where it is compared, or a constant, its value the span and at none.
+// where it is compared, or a constant, its value the span.
 type CompareSide
-	export var at as Option with Place
+	export var at as SidePlace
 	export var span as Span
 	export var by as ast.I128
 
 	static function placed(consumes at Place, consumes span Span, consumes by ast.I128) returns CompareSide
-		return CompareSide{at: Option.some(at), span: span, by: by}
+		return CompareSide{at: SidePlace.placed(at), span: span, by: by}
 	end 'placed'
 
 	static function constant(value ast.I128) returns CompareSide
-		return CompareSide{at: Option.none, span: Span.exactly(value), by: ast.I128.zero()}
+		return CompareSide{at: SidePlace.constant, span: Span.exactly(value), by: ast.I128.zero()}
 	end 'constant'
 
 	// place is the place of a side that has one.
 	function place() returns Place
 		return match at 'at'
-			some(p) gives p.clone()
-			none panic("ranges: a constant side has no place")
+			placed(p) gives p.clone()
+			constant panic("ranges: a constant side has no place")
 		end 'at'
 	end 'place'
 end 'CompareSide'
@@ -290,24 +303,37 @@ type RangeState
 		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: Array.create(0), relations: Array.create(0), dead: dead, kept: kept}
 	end 'make'
 
-	// fieldSpan is what is known of an integer place that is not a local, if anything beyond its type.
-	function fieldSpan(p Place) returns Option with Span
+	// fieldIndex is where fields holds what is known of the place p.
+	function fieldIndex(p Place) returns Count throws ast.Miss
+		for i in 0 upto fields.count() 'each'
+			if fields.get(i).at.same(p) then return i
+		end 'each'
+		throw ast.Miss.notFound
+	end 'fieldIndex'
+
+	// fieldSpan is what is known of an integer place that is not a local, beyond its type.
+	function fieldSpan(p Place) returns Span throws ast.Miss
+		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
+		let i = try self.fieldIndex(p)
+		return (try fields.get(i) otherwise panic("ranges: no field span at its own index")).span.clone()
+	end 'fieldSpan'
+
+	// hasFieldSpan is whether fieldSpan knows anything of the place.
+	function hasFieldSpan(p Place) returns bool
 		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
 		for i in 0 upto fields.count() 'each'
-			if fields.get(i).at.same(p) then return Option.some(fields.get(i).span.clone())
+			if fields.get(i).at.same(p) then return true
 		end 'each'
-		return Option.none
-	end 'fieldSpan'
+		return false
+	end 'hasFieldSpan'
 
 	// refineField records what is known of an integer place that is not a local.
 	function refineField(mutates self, p Place, v Span)
 		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
-		for i in 0 upto fields.count() 'each'
-			if fields.get(i).at.same(p) 'found'
-				fields.get(i).span = v.clone()
-				return
-			end 'found'
-		end 'each'
+		if let i = try self.fieldIndex(p) 'found'
+			(try fields.get(i) otherwise panic("ranges: no field span at its own index")).span = v.clone()
+			return
+		end 'found'
 		fields.push(PlaceSpan.make(p.clone(), span: v.clone()))
 	end 'refineField'
 
@@ -347,18 +373,18 @@ type RangeState
 	end 'equate'
 
 	// gap is how far hi is known to lie above lo, if anything is known of it.
-	function gap(hi Place, lo Place) returns Option with ast.I128
+	function gap(hi Place, lo Place) returns ast.I128 throws ast.Miss
 		for i in 0 upto relations.count() 'each'
-			if relations.get(i).hi.same(hi) and relations.get(i).lo.same(lo) then return Option.some(relations.get(i).gap.clone())
+			if relations.get(i).hi.same(hi) and relations.get(i).lo.same(lo) then return relations.get(i).gap.clone()
 		end 'each'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'gap'
 
 	// least is the least that hi - lo can be by the relations, along a chain of at most three of them from hi down to lo:
 	// each says one place lies at least its gap above the next, so the gaps add, and 0 for one place. Gaps are bounded by the
 	// spans of the words and counts they relate, so three of them add far inside an I128.
-	function least(hi Place, lo Place) returns Option with ast.I128
-		if hi.same(lo) then return Option.some(ast.I128.zero())
+	function least(hi Place, lo Place) returns ast.I128 throws ast.Miss
+		if hi.same(lo) then return ast.I128.zero()
 		var found = false
 		var best = ast.I128.zero()
 		for i in 0 upto relations.count() 'first'
@@ -384,8 +410,8 @@ type RangeState
 				end 'second'
 			end 'fromHi'
 		end 'first'
-		if not found then return Option.none
-		return Option.some(best)
+		if not found then throw ast.Miss.notFound
+		return best
 	end 'least'
 
 	// relateMidpoint records what a place m that was just given a proven midpoint of low and high knows: m - low >= 0 and
@@ -475,7 +501,7 @@ type RangeState
 	function affectCollection(mutates self, holder Place, effect ast.CountEffect)
 		if effect == ast.CountEffect.countGrowOne and not dead 'grows'
 			let measure = placeCount(holder)
-			if not self.fieldSpan(measure).isSome() 'unbounded'
+			if not self.hasFieldSpan(measure) 'unbounded'
 				self.refineField(measure, v: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)))
 			end 'unbounded'
 		end 'grows'
@@ -633,11 +659,11 @@ type LoopScans
 	end 'new'
 
 	// find is the loop of the node s, if it was scanned.
-	function find(s ast.NodeID) returns Option with Count
+	function find(s ast.NodeID) returns Count throws ast.Miss
 		for i in 0 upto loops.count() 'each'
-			if loops.get(i).node == s then return Option.some(i)
+			if loops.get(i).node == s then return i
 		end 'each'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'find'
 
 	// enter begins the scan of the loop of the node s, inside the loops being scanned, and gives the loop.
@@ -687,23 +713,23 @@ type LoopScans
 		effects.truncate(effectCount)
 	end 'truncate'
 
-	// effectOn is how the body of loop may move the place q, by every effect of the body: not at all (countKeep), only up
-	// (countGrow), only down (countShrink), or any way (countChange). A count moves as the effects on its collection say;
-	// anything else that the place of an effect overlaps may become anything, and so may whatever may be assigned where the
-	// body is opaque.
-	// writesTo is how many of the effects of the loop change the place q, or none where the loop runs code that may change q
-	// unseen (an opaque effect, of a q that may be assigned).
-	function writesTo(loop Count, q Place, mutable ByteArray) returns Option with Count
+	// writesTo is how many of the effects of the loop change the place q. A loop that runs code that may change q unseen (an
+	// opaque effect, of a q that may be assigned) has no such number.
+	function writesTo(loop Count, q Place, mutable ByteArray) returns Count throws ast.Miss
 		let scan = try loops.get(loop) otherwise panic("ranges: the loop {loop} was never scanned")
 		var n = 0 as Count
 		for (i, e) in effects.enumerated() 'effects'
 			if i < scan.first or i >= scan.past then continue 'effects'
-			if e.opaque and q.mayBeAssigned(mutable) then return Option.none
+			if e.opaque and q.mayBeAssigned(mutable) then throw ast.Miss.notFound
 			if e.touches(q) then n = table.successor(n)
 		end 'effects'
-		return Option.some(n)
+		return n
 	end 'writesTo'
 
+	// effectOn is how the body of loop may move the place q, by every effect of the body: not at all (countKeep), only up
+	// (countGrow), only down (countShrink), or any way (countChange). A count moves as the effects on its collection say;
+	// anything else that the place of an effect overlaps may become anything, and so may whatever may be assigned where the
+	// body is opaque.
 	function effectOn(loop Count, q Place, mutable ByteArray) returns ast.CountEffect
 		var out = ast.CountEffect.countKeep
 		for i in (try loops.get(loop) otherwise panic("loops: index out of range")).first upto (try loops.get(loop) otherwise panic("loops: index out of range")).past 'effects'
@@ -777,14 +803,14 @@ end 'provesPrecondition'
 // boundGap is how far a for loop's bound place lies above its counter on every iteration, for a bound written as the place
 // plus by, where the body only raises the place or leaves it (risesOnly): 'bound > counter', or 'bound >= counter' for a
 // loop that reaches its bound, held by the value the loop evaluated once, which the place never falls under.
-function boundGap(by ast.I128, exact bool, inclusive bool) returns Option with ast.I128
-	return comparedGap(">=" if inclusive else ">", dx: by, dy: ast.I128.zero(), exact: exact)
+function boundGap(by ast.I128, exact bool, inclusive bool) returns ast.I128 throws ast.Miss
+	return try comparedGap(">=" if inclusive else ">", dx: by, dy: ast.I128.zero(), exact: exact)
 end 'boundGap'
 
 // startGap is how far a for loop's counter lies above its start place on every iteration, for a start written as the place
 // plus by, where the body only lowers the place or leaves it (fallsOnly): the counter only rises from where it started.
-function startGap(by ast.I128, exact bool) returns Option with ast.I128
-	return comparedGap(">=", dx: ast.I128.zero(), dy: by, exact: exact)
+function startGap(by ast.I128, exact bool) returns ast.I128 throws ast.Miss
+	return try comparedGap(">=", dx: ast.I128.zero(), dy: by, exact: exact)
 end 'startGap'
 
 // narrowedSpan is what 'x op y' leaves of x's span cur, where y has the span other.
@@ -834,12 +860,10 @@ end 'shiftedSpan'
 // comparedGap is what 'x + dx op y + dy' says of x - y, if it says something: the comparison's gap, moved by the offsets.
 // Only a sum computed exactly says anything of its operand: one that fails past its word never gets to the comparison, and
 // one computed modulo the word (exact is false) may have wrapped.
-function comparedGap(op String, dx ast.I128, dy ast.I128, exact bool) returns Option with ast.I128
-	if not exact and not (dx.isZero() and dy.isZero()) then return Option.none
-	return match consumes relationGap(op) 'gap'
-		some(g) gives Option.some(g.sub(dx).add(dy))
-		none gives Option.none
-	end 'gap'
+function comparedGap(op String, dx ast.I128, dy ast.I128, exact bool) returns ast.I128 throws ast.Miss
+	if not exact and not (dx.isZero() and dy.isZero()) then throw ast.Miss.notFound
+	let g = try relationGap(op)
+	return g.sub(dx).add(dy)
 end 'comparedGap'
 
 // comparedSpan is what 'x + dx op y' leaves of x's span cur, where y's side has the span other: cur where the sum may have
@@ -855,10 +879,10 @@ function rulesOut(s Span) returns bool
 end 'rulesOut'
 
 // relationGap is how far 'x op y' puts x above y, for a comparison that bounds x - y from below.
-function relationGap(op String) returns Option with ast.I128
-	if op == ">" then return Option.some(ast.I128.one())
-	if op == ">=" or op == "==" then return Option.some(ast.I128.zero())
-	return Option.none
+function relationGap(op String) returns ast.I128 throws ast.Miss
+	if op == ">" then return ast.I128.one()
+	if op == ">=" or op == "==" then return ast.I128.zero()
+	throw ast.Miss.notFound
 end 'relationGap'
 
 // emptyComparison is the comparison of a count with 0 that a test of whether the collection is empty proves when it
@@ -940,13 +964,13 @@ type States
 
 	// knownAt is what the state s knows of an integer place, if anything beyond its type, and leastAt the least that hi - lo can
 	// be in it by the relations: the queries of a state that is not the one being changed.
-	function knownAt(s Count, place Place) returns Option with Span
-		if place.isLocal() then return Option.some(self.spanAt(s, slot: place.root).clone())
-		return self.listAt(s).fieldSpan(place)
+	function knownAt(s Count, place Place) returns Span throws ast.Miss
+		if place.isLocal() then return self.spanAt(s, slot: place.root).clone()
+		return try self.listAt(s).fieldSpan(place)
 	end 'knownAt'
 
-	function leastAt(s Count, hi Place, lo Place) returns Option with ast.I128
-		return self.listAt(s).least(hi, lo: lo)
+	function leastAt(s Count, hi Place, lo Place) returns ast.I128 throws ast.Miss
+		return try self.listAt(s).least(hi, lo: lo)
 	end 'leastAt'
 
 	// spanAt is the span of the local at slot in the state s.
@@ -1018,13 +1042,12 @@ type States
 
 	// knownSpan is what the state s knows of a place that a relation names, for bounding another through it: a local's span
 	// is always held, and a count lies between 0 and maxElementCount where nothing else is known.
-	function knownSpan(s Count, p Place) returns Option with Span
-		match consumes self.knownAt(s, place: p) 'known'
-			some(known) then return Option.some(known)
-			none then break
+	function knownSpan(s Count, p Place) returns Span throws ast.Miss
+		if let known = try self.knownAt(s, place: p) 'known'
+			return known
 		end 'known'
-		if p.counted then return Option.some(Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)))
-		return Option.none
+		if p.counted then return Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))
+		throw ast.Miss.notFound
 	end 'knownSpan'
 
 	// tightened is the span cur of the place p in the state s, cut by each relation that bounds p by a place whose span is
@@ -1034,15 +1057,13 @@ type States
 		var hi = cur.hi.clone()
 		for i in 0 upto self.listAt(s).relations.count() 'each'
 			if self.listAt(s).relationAt(i).lo.same(p) 'below'
-				match consumes self.knownSpan(s, p: self.listAt(s).relationAt(i).hi) 'hi'
-					some(known) then hi = ast.minI128(hi, b: known.hi.sub(self.listAt(s).relationAt(i).gap))
-					none then break
+				if let known = try self.knownSpan(s, p: self.listAt(s).relationAt(i).hi) 'hi'
+					hi = ast.minI128(hi, b: known.hi.sub(self.listAt(s).relationAt(i).gap))
 				end 'hi'
 			end 'below'
 			if self.listAt(s).relationAt(i).hi.same(p) 'above'
-				match consumes self.knownSpan(s, p: self.listAt(s).relationAt(i).lo) 'lo'
-					some(known) then lo = ast.maxI128(lo, b: known.lo.add(self.listAt(s).relationAt(i).gap))
-					none then break
+				if let known = try self.knownSpan(s, p: self.listAt(s).relationAt(i).lo) 'lo'
+					lo = ast.maxI128(lo, b: known.lo.add(self.listAt(s).relationAt(i).gap))
 				end 'lo'
 			end 'above'
 		end 'each'
@@ -1054,25 +1075,24 @@ type States
 	// sideSpan is the span of a side's place in the state s, cut by its relations, or the constant of a side with none.
 	function sideSpan(s Count, side CompareSide) returns Span
 		return match side.at 'at'
-			some(p) gives self.tightened(s, p: p, cur: side.span)
-			none gives side.span.clone()
+			placed(p) gives self.tightened(s, p: p, cur: side.span)
+			constant gives side.span.clone()
 		end 'at'
 	end 'sideSpan'
 
 	// sidesGap is the least that the place of hi lies above the place of lo in the state s along a chain of relations, 0 for
-	// one place, or none where either side has no place or no chain relates them.
-	function sidesGap(s Count, hi CompareSide, lo CompareSide) returns Option with ast.I128
-		if not hi.at.isSome() or not lo.at.isSome() then return Option.none
-		return self.leastAt(s, hi: hi.place(), lo: lo.place())
+	// one place. It is a miss where either side is a constant or no chain relates the places.
+	function sidesGap(s Count, hi CompareSide, lo CompareSide) returns ast.I128 throws ast.Miss
+		if not hi.at.isPlaced() or not lo.at.isPlaced() then throw ast.Miss.notFound
+		return try self.leastAt(s, hi: hi.place(), lo: lo.place())
 	end 'sidesGap'
 
 	// provesAbove is whether every value the state s describes has hi - lo >= gap, for two sides moved by their constants: by
 	// the spans of their places, or by the relations between them.
 	function provesAbove(s Count, hi CompareSide, lo CompareSide, gap ast.I128) returns bool
 		var least = self.sideSpan(s, side: hi).lo.sub(self.sideSpan(s, side: lo).hi)
-		match consumes self.sidesGap(s, hi: hi, lo: lo) 'chain'
-			some(g) then least = ast.maxI128(least, b: g)
-			none then break
+		if let g = try self.sidesGap(s, hi: hi, lo: lo) 'chain'
+			least = ast.maxI128(least, b: g)
 		end 'chain'
 		return least.add(hi.by).sub(lo.by).ge(gap)
 	end 'provesAbove'
@@ -1150,15 +1170,13 @@ type States
 		let out = list.count()
 		list.push(RangeState.make(root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, dead: false, kept: false))
 		for i in 0 upto self.listAt(a).fields.count() 'fields'
-			match consumes self.listAt(b).fieldSpan(self.listAt(a).fieldAt(i).at) 'other'
-				some(other) then joinField(list, out: out, a: a, i: i, other: other)
-				none then break
+			if let other = try self.listAt(b).fieldSpan(self.listAt(a).fieldAt(i).at) 'other'
+				joinField(list, out: out, a: a, i: i, other: other)
 			end 'other'
 		end 'fields'
 		for i in 0 upto self.listAt(a).relations.count() 'relations'
-			match consumes self.listAt(b).gap(self.listAt(a).relationAt(i).hi, lo: self.listAt(a).relationAt(i).lo) 'other'
-				some(gap) then joinRelation(list, out: out, a: a, i: i, other: gap)
-				none then break
+			if let gap = try self.listAt(b).gap(self.listAt(a).relationAt(i).hi, lo: self.listAt(a).relationAt(i).lo) 'other'
+				joinRelation(list, out: out, a: a, i: i, other: gap)
 			end 'other'
 		end 'relations'
 		return out

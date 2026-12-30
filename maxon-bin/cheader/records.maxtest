@@ -5,8 +5,9 @@ function declaredTypes(cTarget CTarget, text String) returns HeaderDeclarations
 	return HeaderDeclarations.of(readText(cTarget, text: text))
 end 'declaredTypes'
 
-function shownReason(types CTypes, why Option with CUndecidedId) returns String
-	return " ! {undecidedText(types.undecidedAt(why.clone().unwrap()))}" if why.isSome() else ""
+function shownReason(types CTypes, why CDecision) returns String
+	let reason = try why.why() otherwise return ""
+	return " ! {undecidedText(types.undecidedAt(reason))}"
 end 'shownReason'
 
 // typesOf is each record with its size, its alignment and its members' offsets, each enum with its integer and its values, and each
@@ -18,11 +19,13 @@ function typesOf(d HeaderDeclarations) returns String
 		for field in record.fields 'fields'
 			fields.push("{field.name}@{field.offset}")
 		end 'fields'
-		if record.tail.isSome() then fields.push("{record.tail.clone().unwrap().name}[]@{record.tail.clone().unwrap().offset}")
+		if let last = try record.tail.field() 'tail'
+			fields.push("{last.name}[]@{last.offset}")
+		end 'tail'
 		let keyword = "union" if record.isUnion else "struct"
 		var text = "{keyword} {record.tag}"
 		if not record.isDefined then text = "{text} is not defined"
-		if record.isDefined and not record.undecided.isSome() then text = "{text} {record.size}/{record.alignment}: {fields.joined(separator: " ")}"
+		if record.isDefined and not record.undecided.isUndecided() then text = "{text} {record.size}/{record.alignment}: {fields.joined(separator: " ")}"
 		lines.push("{text}{shownReason(d.types, why: record.undecided)}{shownReason(d.types, why: record.byValue)}")
 	end 'records'
 	for enumeration in d.types.enums 'enums'
@@ -30,19 +33,27 @@ function typesOf(d HeaderDeclarations) returns String
 		for value in enumeration.enumerators 'values'
 			values.push("{value.name}={value.value.toString()}")
 		end 'values'
-		let integer = " {enumeration.integer.name}" if enumeration.isDefined and not enumeration.undecided.isSome() else ""
+		let integer = " {enumeration.integer.name}" if enumeration.isDefined and not enumeration.undecided.isUndecided() else ""
 		lines.push("enum {enumeration.tag}{integer}: {values.joined(separator: " ")}{shownReason(d.types, why: enumeration.undecided)}")
 	end 'enums'
 	for typedef in d.types.typedefs 'typedefs'
 		if d.positionOf(typedef.place).line == 0 then continue 'typedefs'
-		let why = d.types.undecidedOf(typedef.typeId)
-		let alignment = typedef.alignment.clone() if typedef.alignment.isSome() else d.types.alignmentOf(typedef.typeId)
-		let shown = " /{alignment.clone().unwrap()}" if alignment.isSome() else ""
+		var why = CDecision.decided
+		if let reason = try d.types.undecidedOf(typedef.typeId) 'undecided'
+			why = CDecision.undecided(reason)
+		end 'undecided'
+		var shown = ""
+		if let bytes = try d.types.alignmentOf(typedef.typeId) 'own'
+			shown = " /{bytes}"
+		end 'own'
+		if let bytes = try typedef.alignment.bytes() 'asked'
+			shown = " /{bytes}"
+		end 'asked'
 		lines.push("{typedef.name} = {d.types.textOf(typedef.typeId)}{shown}{shownReason(d.types, why: why)}")
 	end 'typedefs'
 	match d.refusal 'refusal'
-		some(refusal) then lines.push("refused: {refusal.describe()}")
-		none then break 'refusal'
+		refused(refusal) then lines.push("refused: {refusal.describe()}")
+		whole then break 'refusal'
 	end 'refusal'
 	return lines.joined(separator: "\n")
 end 'typesOf'
@@ -179,6 +190,7 @@ test 'an enum and its values'
 	definesOnWindows("enum e \{ A = 1 \} __attribute__((packed)); struct s \{ enum e a; \};", gives: "enum e signedInt: A=1\nrefused: main.c:1:32: '(' where a declaration has its type", elsewhere: "struct s 1/1: a@0\nenum e unsignedChar: A=1")
 	definesOnWindows("enum e : short \{ A = 1 \}; struct s \{ enum e a; \};", gives: "refused: main.c:1:8: ':' where cl has the values of an enum", elsewhere: "struct s 2/2: a@0\nenum e signedShort: A=1")
 	definesOnWindows("enum e : unsigned char \{ A = 256 \};", gives: "refused: main.c:1:8: ':' where cl has the values of an enum", elsewhere: "enum e: A=256 ! enum e has values that no type of C holds, or not the one that it is written with")
+	definesOnWindows("enum e \{ A = -1, B = 0x8000000000000000 \};", gives: "enum e: A=-1 B=9223372036854775808 ! enum e has a value that does not fit an int, and cl cuts it off", elsewhere: "enum e: A=-1 B=9223372036854775808 ! enum e has values that no type of C holds, or not the one that it is written with")
 	defines("enum e \{ \};", gives: "enum e: \nrefused: main.c:1:10: '\}' where an enum has a value")
 	defines("enum e \{ A B \};", gives: "enum e: \nrefused: main.c:1:12: 'B' where the values of an enum end")
 	defines("enum e \{ A = -1, \};", gives: "enum e signedInt: A=-1")
@@ -211,9 +223,9 @@ test 'the size of what is large'
 end 'the size of what is large'
 
 test 'a chain of records by value is bounded'
-	if declaredTypes(CTarget.x64Linux, text: records(255)).refusal.isSome() then panic("256 records are refused")
-	let refused = declaredTypes(CTarget.x64Linux, text: records(256)).refusal.clone()
-	if not refused.isSome() or refused.clone().unwrap().describe() != "main.c:1:7972: a record more than 256 types deep" then panic("{refused.clone().unwrap().describe()}")
+	if declaredTypes(CTarget.x64Linux, text: records(255)).refusal.isRefused() then panic("256 records are refused")
+	let refused = try declaredTypes(CTarget.x64Linux, text: records(256)).refusal.why() otherwise panic("257 records are read")
+	if refused.describe() != "main.c:1:7972: a record more than 256 types deep" then panic("{refused.describe()}")
 end 'a chain of records by value is bounded'
 
 // definesByClang is for what gcc and clang do not do alike: macOS has clang alone.

@@ -24,9 +24,9 @@ function reducedOf(text String, happens ReducePredicate, reread bool) returns Re
 	var refused = NameSet.new()
 	var succeeding = 0 as Count
 	var failing = 0 as Count
-	while reduction.candidate().isSome() and candidates.count() < reduceStepLimit 'steps'
+	while not reduction.hasEnded() and candidates.count() < reduceStepLimit 'steps'
 		if reread then reduction = try Reduction.read(reduction.written()) otherwise panic("reduce: a written reduction is not read")
-		let candidate = reduction.candidate().unwrap()
+		let candidate = try reduction.candidate() otherwise panic("reduce: a reduction that has not ended has no candidate")
 		if refused.has(candidate) then panic("reduce: a text is tried again with nothing taken out between:\n{candidate}")
 		candidates.push(candidate.clone())
 		let still = happens(candidate)
@@ -40,7 +40,7 @@ function reducedOf(text String, happens ReducePredicate, reread bool) returns Re
 		reduction.answer(still)
 		if still and reduction.text() != candidate then panic("reduce: a candidate that happens is not the text")
 	end 'steps'
-	if reduction.candidate().isSome() then panic("reduce: no end after {reduceStepLimit} candidates")
+	if not reduction.hasEnded() then panic("reduce: no end after {reduceStepLimit} candidates")
 	return Reduced.make(reduction.text().clone(), candidates: candidates, succeeding: succeeding, failing: failing)
 end 'reducedOf'
 
@@ -181,15 +181,7 @@ test 'a text that is no written reduction is refused'
 end 'a text that is no written reduction is refused'
 
 function mutantsBase() returns String
-	let compiler = match consumes project.findHome().compiler.clone() 'compiler'
-		some(dir) gives dir
-		none gives panic("reduce: the compiler finds no sources of its own")
-	end 'compiler'
-	let library = match consumes project.readTextFile(FilePath.joinedSpelling(FilePath.joinedSpelling(compiler, name: "fuzz"), name: "mutants.txt")) 'library'
-		some(text) gives text
-		none gives panic("reduce: no mutants.txt")
-	end 'library'
-	return generateMutants(1, library: library).whole.clone()
+	return generateMutants(1, library: fuzzLibraryText("mutants.txt")).whole.clone()
 end 'mutantsBase'
 
 test 'a base program of the mutants with a planted line comes to a few lines'

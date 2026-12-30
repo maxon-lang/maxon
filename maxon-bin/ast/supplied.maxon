@@ -216,11 +216,11 @@ export enum SuppliedMember
 		end 'member'
 	end 'takesName'
 
-	export function caseProperty() returns Option with CaseProperty
+	export function caseProperty() returns CaseProperty throws Miss
 		return match self 'member'
-			caseName gives Option.some(CaseProperty.caseName)
-			casePlace gives Option.some(CaseProperty.casePlace)
-			caseRawValue gives Option.some(CaseProperty.caseRaw)
+			caseName gives CaseProperty.caseName
+			casePlace gives CaseProperty.casePlace
+			caseRawValue gives CaseProperty.caseRaw
 			deepCopy or
 			caseByName or
 			caseByRawValue or
@@ -233,7 +233,7 @@ export enum SuppliedMember
 			lowestValue or
 			highestValue or
 			messageUnion or
-			caseCompanion gives Option.none
+			caseCompanion throws Miss.notFound
 		end 'member'
 	end 'caseProperty'
 
@@ -263,48 +263,75 @@ end 'SuppliedMember'
 // namedConstructionHelp says what `fromName` is where its literal names a case with a payload: a call that throws nothing.
 export let namedConstructionHelp = "The case that the literal names, built from the arguments after the name, which are its payload."
 
-// suppliedMember is the member of a type of the kind whose name under no declaration of it may take, or none.
-export function suppliedMember(kind TypeKind, name String) returns Option with SuppliedMember
-	for member in SuppliedMember.allCases 'members'
-		if member.takesName() and member.word() == name and member.ofKind(kind) then return Option.some(member)
-	end 'members'
-	return Option.none
+function suppliesName(member SuppliedMember, kind TypeKind, name String) returns bool
+	return member.takesName() and member.word() == name and member.ofKind(kind)
+end 'suppliesName'
+
+export function hasSuppliedMember(kind TypeKind, name String) returns bool
+	var member as SuppliedMember
+	return findSuppliedMember(kind, name: name, member: member)
+end 'hasSuppliedMember'
+
+export function suppliedMember(kind TypeKind, name String) returns SuppliedMember throws Miss
+	var member as SuppliedMember
+	if not findSuppliedMember(kind, name: name, member: member) then throw Miss.notFound
+	return member
 end 'suppliedMember'
 
-// casePropertyNamed is the property that name reads off a case of a type of the kind, or none.
-export function casePropertyNamed(kind TypeKind, name String) returns Option with CaseProperty
-	for member in SuppliedMember.allCases 'members'
-		if member.word() == name and member.ofKind(kind) and member.caseProperty().isSome() then return member.caseProperty()
+function findSuppliedMember(kind TypeKind, name String, sets member SuppliedMember) returns bool
+	for each in SuppliedMember.allCases 'members'
+		if not suppliesName(each, kind: kind, name: name) then continue 'members'
+		member = each
+		return true
 	end 'members'
-	return Option.none
+	member = SuppliedMember.caseName
+	return false
+end 'findSuppliedMember'
+
+export function casePropertyNamed(kind TypeKind, name String) returns CaseProperty throws Miss
+	var property as CaseProperty
+	if not findCaseProperty(kind, name: name, property: property) then throw Miss.notFound
+	return property
 end 'casePropertyNamed'
 
-// suppliedRunning is the member whose calls run a function that lowers to op, or none.
-export function suppliedRunning(op Intrinsic) returns Option with SuppliedMember
+export function hasCasePropertyNamed(kind TypeKind, name String) returns bool
+	var property as CaseProperty
+	return findCaseProperty(kind, name: name, property: property)
+end 'hasCasePropertyNamed'
+
+function findCaseProperty(kind TypeKind, name String, sets property CaseProperty) returns bool
 	for member in SuppliedMember.allCases 'members'
-		if member.runs(op) then return Option.some(member)
+		if member.word() != name or not member.ofKind(kind) then continue 'members'
+		property = try member.caseProperty() otherwise continue 'members'
+		return true
 	end 'members'
-	return Option.none
+	property = CaseProperty.caseName
+	return false
+end 'findCaseProperty'
+
+export function suppliedRunning(op Intrinsic) returns SuppliedMember throws Miss
+	for member in SuppliedMember.allCases 'members'
+		if member.runs(op) then return member
+	end 'members'
+	throw Miss.notFound
 end 'suppliedRunning'
 
-// suppliedRead is the member that a member read the check recorded as kind, written name, reads, or none where it reads
-// what a source declares, or a view.
-export function suppliedRead(kind MemberKind, name String) returns Option with SuppliedMember
+export function suppliedRead(kind MemberKind, name String) returns SuppliedMember throws Miss
 	return match kind 'kind'
 		memberEnumName or
 		memberUnionName or
-		memberCaseName gives Option.some(SuppliedMember.caseName)
+		memberCaseName gives SuppliedMember.caseName
 		memberEnumOrdinal or
 		memberUnionOrdinal or
-		memberCaseOrdinal gives Option.some(SuppliedMember.casePlace)
+		memberCaseOrdinal gives SuppliedMember.casePlace
 		memberEnumRaw or
 		memberUnionRaw or
-		memberCaseRaw gives Option.some(SuppliedMember.caseRawValue)
-		memberAllCases gives Option.some(SuppliedMember.caseList)
-		memberAllCaseNames gives Option.some(SuppliedMember.caseNameList)
-		memberSelfHandle gives Option.some(SuppliedMember.selfHandle)
-		memberOwnerHandle gives Option.some(SuppliedMember.ownerHandle)
-		memberLimit gives Option.some(SuppliedMember.lowestValue if name == lowestLimitMember else SuppliedMember.highestValue)
+		memberCaseRaw gives SuppliedMember.caseRawValue
+		memberAllCases gives SuppliedMember.caseList
+		memberAllCaseNames gives SuppliedMember.caseNameList
+		memberSelfHandle gives SuppliedMember.selfHandle
+		memberOwnerHandle gives SuppliedMember.ownerHandle
+		memberLimit gives SuppliedMember.lowestValue if name == lowestLimitMember else SuppliedMember.highestValue
 		memberUnresolved or
 		memberField or
 		memberEnumCase or
@@ -312,7 +339,7 @@ export function suppliedRead(kind MemberKind, name String) returns Option with S
 		memberRawField or
 		memberCaseRawField or
 		memberView or
-		memberPromiseInner gives Option.none
+		memberPromiseInner throws Miss.notFound
 	end 'kind'
 end 'suppliedRead'
 
@@ -324,13 +351,24 @@ export union TakenName
 	ofEvery(member SuppliedMember)
 end 'TakenName'
 
-// takenName is why no member of a type of the kinds may be named so, or none where the compiler takes the name from none: what
-// writes a declaration asks it as the check of one does.
-export function takenName(kind TypeKind, foreign ForeignKind, name String) returns Option with TakenName
-	if kind == TypeKind.unionTy and name == unionCasesMember then return Option.some(TakenName.companion)
-	if suppliesForeign(foreign, name: name) then return Option.some(TakenName.ofForeign)
-	return match suppliedMember(kind, name: name) 'supplied'
-		some(member) gives Option.some(TakenName.ofEvery(member))
-		none gives Option.none
-	end 'supplied'
+export function isTakenName(kind TypeKind, foreign ForeignKind, name String) returns bool
+	var taken as TakenName
+	return findTakenName(kind, foreign: foreign, name: name, taken: taken)
+end 'isTakenName'
+
+export function takenName(kind TypeKind, foreign ForeignKind, name String) returns TakenName throws Miss
+	var taken as TakenName
+	if not findTakenName(kind, foreign: foreign, name: name, taken: taken) then throw Miss.notFound
+	return taken
 end 'takenName'
+
+function findTakenName(kind TypeKind, foreign ForeignKind, name String, sets taken TakenName) returns bool
+	taken = TakenName.companion
+	if kind == TypeKind.unionTy and name == unionCasesMember then return true
+	taken = TakenName.ofForeign
+	if suppliesForeign(foreign, name: name) then return true
+	var member as SuppliedMember
+	if not findSuppliedMember(kind, name: name, member: member) then return false
+	taken = TakenName.ofEvery(member)
+	return true
+end 'findTakenName'

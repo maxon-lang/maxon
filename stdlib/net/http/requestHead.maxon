@@ -91,12 +91,6 @@ public union BodyFraming
 	chunked
 end 'BodyFraming'
 
-/// What looking a field up found: its value, the values of its lines joined by ", " where it has several, or nothing.
-public union FieldLookup
-	found(value String)
-	absent
-end 'FieldLookup'
-
 /// A request's head, over its bytes. The target and the fields' values are made into strings when they are asked for. The value
 /// of its `Host` is the authority of an absolute-form target where the target is one, whatever the `Host` that came said: the
 /// target decides (RFC 9112 §3.2.2).
@@ -167,8 +161,8 @@ public type RequestHead
 
 	/// The value of the field named `name`, matched as names are, without regard to case, against the bytes that came: a
 	/// common name against its spelling, a custom one against its text. The values of its lines are joined by ", " where it
-	/// has several (RFC 9110 §5.3).
-	public function field(name HttpFieldName) returns FieldLookup
+	/// has several (RFC 9110 §5.3). Throws `HttpFieldError.absent` where the head has none; `hasField` asks that alone.
+	public function field(name HttpFieldName) returns String throws HttpFieldError
 		var joined = ""
 		var seen = false
 		let lines = self.fields.count() / FieldWords
@@ -180,7 +174,8 @@ public type RequestHead
 				seen = true
 			end 'named'
 		end 'each'
-		return FieldLookup.found(joined) if seen else FieldLookup.absent
+		if not seen then throw HttpFieldError.absent
+		return joined
 	end 'field'
 end 'RequestHead'
 
@@ -314,11 +309,7 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 		return HeadParse.refused(StatusCode.httpVersionNotSupported)
 	end 'otherMajor'
 	let minor = versionDigit(bytes, start: versionStart, at: VersionMinorAt)
-	var method = HttpMethod.get
-	match methodOf(bytes, start: start, upTo: methodEnd) 'method'
-		known(m) then method = m
-		unknown then return HeadParse.refused(StatusCode.notImplemented)
-	end 'method'
+	let method = try methodOf(bytes, start: start, upTo: methodEnd) otherwise return HeadParse.refused(StatusCode.notImplemented)
 	let form = targetFormOf(bytes, start: targetStart, upTo: targetEnd, method: method)
 	match form 'targetForm'
 		malformed then return HeadParse.refused(StatusCode.badRequest)
@@ -574,21 +565,16 @@ function lineEndFrom(bytes ByteArray, at Count) returns Count
 	return i
 end 'lineEndFrom'
 
-union MethodRead
-	known(method HttpMethod)
-	unknown
-end 'MethodRead'
-
 // methodOf is the method a token names, matched as sent: a method is case-sensitive (RFC 9110 §9.1).
-function methodOf(bytes ByteArray, start Count, upTo Count) returns MethodRead
-	if bytesAre(bytes, start: start, upTo: upTo, text: "GET") then return MethodRead.known(HttpMethod.get)
-	if bytesAre(bytes, start: start, upTo: upTo, text: "POST") then return MethodRead.known(HttpMethod.post)
-	if bytesAre(bytes, start: start, upTo: upTo, text: "HEAD") then return MethodRead.known(HttpMethod.head)
-	if bytesAre(bytes, start: start, upTo: upTo, text: "PUT") then return MethodRead.known(HttpMethod.put)
-	if bytesAre(bytes, start: start, upTo: upTo, text: "DELETE") then return MethodRead.known(HttpMethod.delete)
-	if bytesAre(bytes, start: start, upTo: upTo, text: "PATCH") then return MethodRead.known(HttpMethod.patch)
-	if bytesAre(bytes, start: start, upTo: upTo, text: "OPTIONS") then return MethodRead.known(HttpMethod.options)
-	return MethodRead.unknown
+function methodOf(bytes ByteArray, start Count, upTo Count) returns HttpMethod throws HttpServerError
+	if bytesAre(bytes, start: start, upTo: upTo, text: "GET") then return HttpMethod.get
+	if bytesAre(bytes, start: start, upTo: upTo, text: "POST") then return HttpMethod.post
+	if bytesAre(bytes, start: start, upTo: upTo, text: "HEAD") then return HttpMethod.head
+	if bytesAre(bytes, start: start, upTo: upTo, text: "PUT") then return HttpMethod.put
+	if bytesAre(bytes, start: start, upTo: upTo, text: "DELETE") then return HttpMethod.delete
+	if bytesAre(bytes, start: start, upTo: upTo, text: "PATCH") then return HttpMethod.patch
+	if bytesAre(bytes, start: start, upTo: upTo, text: "OPTIONS") then return HttpMethod.options
+	throw HttpServerError.unsupportedMethod
 end 'methodOf'
 
 // The form of a request's target (RFC 9112 §3.2): a path or the asterisk of an OPTIONS, which name no host; an absolute one,

@@ -1,7 +1,18 @@
 // The turn of a compile of services that runs one task at a time (Options.oneTaskAtATime). Every arrival of such a compile, which is what
 // starts a task, goes by one service, which sends on the next only once the service of the one before has returned from it.
 
-typealias HeldTurns = Option with Turns.handle
+// ArrivalOrder is where the arrivals of a compile go: to the task's own service at once, or through the turns.
+union ArrivalOrder
+	atOnce
+	inTurn(turns Turns.handle)
+
+	function isInTurn() returns bool
+		return match self 'order'
+			atOnce gives false
+			inTurn gives true
+		end 'order'
+	end 'isInTurn'
+end 'ArrivalOrder'
 
 // WaitingArrival is an arrival that waits for its turn, and what it is sent on with.
 type WaitingArrival
@@ -56,24 +67,28 @@ function turnOver(turns Turns.handle)
 	try turns.over() otherwise panic("driver: the turns of the compile ended before it")
 end 'turnOver'
 
-typealias OwnedTurns = Option with Turns.owner
+// OwnedTurns is what orders the arrivals of a compile, which ends with it.
+union OwnedTurns
+	atOnce
+	inTurn(owner Turns.owner)
 
-// turnsFor starts the turns of a compile of options that runs one task at a time, and nothing for any other.
+	function order() returns ArrivalOrder
+		return match self 'turns'
+			atOnce gives ArrivalOrder.atOnce
+			inTurn(owner) gives ArrivalOrder.inTurn(owner.handle)
+		end 'turns'
+	end 'order'
+
+	function ended(consumes self)
+		match consumes self 'turns'
+			atOnce then return
+			inTurn(owner) then owner.stop()
+		end 'turns'
+	end 'ended'
+end 'OwnedTurns'
+
+// turnsFor starts the turns of a compile of options that runs one task at a time.
 function turnsFor(options Options) returns OwnedTurns
-	if not options.oneTaskAtATime then return OwnedTurns.none
-	return OwnedTurns.some(spawn Turns.create())
+	if not options.oneTaskAtATime then return OwnedTurns.atOnce
+	return OwnedTurns.inTurn(spawn Turns.create())
 end 'turnsFor'
-
-function turnsHandle(turns OwnedTurns) returns HeldTurns
-	return match turns 'turns'
-		some(owner) gives HeldTurns.some(owner.handle)
-		none gives HeldTurns.none
-	end 'turns'
-end 'turnsHandle'
-
-function endTurns(consumes turns OwnedTurns)
-	match consumes turns 'turns'
-		some(owner) then owner.stop()
-		none then return
-	end 'turns'
-end 'endTurns'

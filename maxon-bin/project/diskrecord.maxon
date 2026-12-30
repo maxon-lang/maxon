@@ -58,42 +58,50 @@ union StampRead
 	stamped(stamp DiskStamp)
 	unstamped
 
-	function stamp() returns Option with DiskStamp
+	function stamp() returns DiskStamp throws Miss
 		return match self 'read'
-			stamped(found) gives Option.some(found.clone())
-			unstamped gives Option.none
+			stamped(found) gives found.clone()
+			unstamped throws Miss.notFound
 		end 'read'
 	end 'stamp'
 end 'StampRead'
 
-// digestOfContent is the digest of content where it was read (contentDigest).
-function digestOfContent(content Option with String) returns Option with table.Digest
-	return match content 'content'
-		some(read) gives Option.some(contentDigest(read))
-		none gives Option.none
-	end 'content'
-end 'digestOfContent'
-
 typealias StampReads = table.StringMap with StampRead
 
-// LinkTarget is what a link names: its kind and its identity (Places), which a special file (isSpecialKind) has none of.
+// LinkPlace is the identity of what a link names (Places), which a special file (isSpecialKind) has none of.
+union LinkPlace
+	special
+	physical(identity String)
+end 'LinkPlace'
+
+// LinkTarget is what a link names: its kind and its place.
 type LinkTarget
-	var identity as Option with String
+	var place as LinkPlace
 	var kind as FileKind
 
-	static function make(consumes identity Option with String, kind FileKind) returns LinkTarget
-		return LinkTarget{identity: identity, kind: kind}
+	static function make(consumes place LinkPlace, kind FileKind) returns LinkTarget
+		return LinkTarget{place: place, kind: kind}
 	end 'make'
+
+	function identity() returns String throws Miss
+		return match place 'place'
+			physical(found) gives found.clone()
+			special throws Miss.notFound
+		end 'place'
+	end 'identity'
 
 	function sameAs(other LinkTarget) returns bool
 		if kind != other.kind then return false
-		return match identity 'identity'
-			some(named) gives match other.identity 'other'
-				some(otherNamed) gives named == otherNamed
-				none gives false
+		return match place 'place'
+			physical(named) gives match other.place 'other'
+				physical(otherNamed) gives named == otherNamed
+				special gives false
 			end 'other'
-			none gives not other.identity.isSome()
-		end 'identity'
+			special gives match other.place 'bare'
+				special gives true
+				physical gives false
+			end 'bare'
+		end 'place'
 	end 'sameAs'
 end 'LinkTarget'
 
@@ -111,11 +119,11 @@ function followedLink(path String) returns LinkFollowed
 		return linkRefused(Unlistable.make(path.clone(), reason: listFailureOfInfo(e)))
 	end 'refused'
 	// Not resolved: a pipe of a process, as `/dev/stdin` may name, has no physical path.
-	if isSpecialKind(named.kind) then return LinkFollowed.followed(LinkTarget.make(Option.none, kind: named.kind))
+	if isSpecialKind(named.kind) then return LinkFollowed.followed(LinkTarget.make(LinkPlace.special, kind: named.kind))
 	let physical = try at.resolvedPhysically() otherwise (e) 'refused'
 		return linkRefused(Unlistable.make(path.clone(), reason: listFailureOfResolve(e)))
 	end 'refused'
-	return LinkFollowed.followed(LinkTarget.make(Option.some(absolutePath(physical.path)), kind: named.kind))
+	return LinkFollowed.followed(LinkTarget.make(LinkPlace.physical(absolutePath(physical.path)), kind: named.kind))
 end 'followedLink'
 
 function linkRefused(consumes refusal Unlistable) returns LinkFollowed
@@ -161,10 +169,10 @@ function entryRead(dir String, name String) returns EntryRead
 		if refusal.vanished() then return EntryRead.leftOut
 		return EntryRead.unlistable(refusal)
 	end 'refused'
-	if not mayNameAnotherPlace(own.kind) then return EntryRead.found(Entry.make(name.clone(), kind: own.kind, link: Option.none))
+	if not mayNameAnotherPlace(own.kind) then return EntryRead.found(Entry.make(name.clone(), kind: own.kind, link: EntryLink.plain))
 	if isLeftOutDirectoryName(name) and name != ignoreMarkerName then return EntryRead.leftOut
 	return match consumes followedLink(full) 'link'
-		followed(target) gives EntryRead.found(Entry.make(name.clone(), kind: own.kind, link: Option.some(target)))
+		followed(target) gives EntryRead.found(Entry.make(name.clone(), kind: own.kind, link: EntryLink.followed(target)))
 		gone gives EntryRead.leftOut
 		refused(refusal) gives EntryRead.unlistable(refusal)
 	end 'link'
@@ -217,14 +225,6 @@ type DirectoryReading
 	end 'make'
 end 'DirectoryReading'
 
-// covering is found where it holds every entry that a listing of names holds.
-function covering(consumes found Option with DirectoryReading, names EntryNames) returns Option with DirectoryReading
-	return match consumes found 'found'
-		some(reading) gives Option.some(reading) if reading.names.covers(names) else Option.none
-		none gives Option.none
-	end 'found'
-end 'covering'
-
 // FileReading is a file as a view read it: its stamp and the digest of its bytes (contentDigest). No text is kept.
 type FileReading
 	var stamp as DiskStamp
@@ -245,23 +245,23 @@ union Reading
 	occupied
 	unlisted(names EntryNames)
 
-	function asDirectory() returns Option with DirectoryReading
+	function asDirectory() returns DirectoryReading throws Miss
 		return match self 'kind'
-			directory(reading) gives Option.some(reading.clone())
+			directory(reading) gives reading.clone()
 			file or
 			absent or
 			occupied or
-			unlisted gives Option.none
+			unlisted throws Miss.notFound
 		end 'kind'
 	end 'asDirectory'
 
-	function asFile() returns Option with FileReading
+	function asFile() returns FileReading throws Miss
 		return match self 'kind'
-			file(reading) gives Option.some(reading.clone())
+			file(reading) gives reading.clone()
 			directory or
 			absent or
 			occupied or
-			unlisted gives Option.none
+			unlisted throws Miss.notFound
 		end 'kind'
 	end 'asFile'
 
@@ -276,14 +276,24 @@ union Reading
 		end 'kind'
 	end 'holdsNoFile'
 
-	// listingOf is the names that the reading answers a listing of, or none where it is of a file.
-	function listingOf() returns Option with EntryNames
+	function answersListing() returns bool
 		return match self 'kind'
-			directory(reading) gives Option.some(reading.names.clone())
-			unlisted(names) gives Option.some(names.clone())
+			directory or
+			unlisted gives true
 			file or
 			absent or
-			occupied gives Option.none
+			occupied gives false
+		end 'kind'
+	end 'answersListing'
+
+	// listingOf is the names that the reading answers a listing of.
+	function listingOf() returns EntryNames throws Miss
+		return match self 'kind'
+			directory(reading) gives reading.names.clone()
+			unlisted(names) gives names.clone()
+			file or
+			absent or
+			occupied throws Miss.notFound
 		end 'kind'
 	end 'listingOf'
 
@@ -406,9 +416,9 @@ function entriesDigest(entries Entries) returns table.Digest
 	for entry in entries 'entries'
 		if not entryRole(entry).shapesDiscovery() then continue 'entries'
 		let named = "{entry.name}/" if entry.isDirectory() else entry.name.clone()
-		let linked = match entry.linkedPlace() 'link'
-			some(identity) gives " -> {identity}"
-			none gives ""
+		var linked = ""
+		if let identity = try entry.linkedPlace() 'link'
+			linked = " -> {identity}"
 		end 'link'
 		names.push("{named}{linked}")
 	end 'entries'
@@ -421,11 +431,11 @@ function entriesDigest(entries Entries) returns table.Digest
 	return h.digest()
 end 'entriesDigest'
 
-// recordedListingNow is the directory at path as a listing of names reads it now, or none where it cannot be listed.
-export function recordedListingNow(path String, names EntryNames) returns Option with RecordedListing
+// recordedListingNow is the directory at path as a listing of names reads it now; one that cannot be listed has none.
+export function recordedListingNow(path String, names EntryNames) returns RecordedListing throws Miss
 	return match consumes listEntries(path, names: names) 'listed'
-		listed(entries) gives Option.some(RecordedListing.of(path, names: names, entries: admitted(entries, names: names)))
-		unlistable gives Option.none
+		listed(entries) gives RecordedListing.of(path, names: names, entries: admitted(entries, names: names))
+		unlistable throws Miss.notFound
 	end 'listed'
 end 'recordedListingNow'
 
@@ -478,16 +488,18 @@ export type DiskRecord
 	// it: a check's whole listing and an event's listing of some names of one directory may be learned in either order.
 	function holdsWider(identity String, than Reading) returns bool
 		return match than 'than'
-			directory(learned) gives match self.directoryOf(identity) 'held'
-				some(held) gives held.stamp.agrees(learned.stamp) and held.names.covers(learned.names) and not learned.names.covers(held.names)
-				none gives false
-			end 'held'
+			directory(learned) gives self.listsWider(identity, than: learned)
 			file or
 			absent or
 			occupied or
 			unlisted gives false
 		end 'than'
 	end 'holdsWider'
+
+	function listsWider(identity String, than DirectoryReading) returns bool
+		let held = try self.directoryOf(identity) otherwise return false
+		return held.stamp.agrees(than.stamp) and held.names.covers(than.names) and not than.names.covers(held.names)
+	end 'listsWider'
 
 	// holdsNoFileAt is whether the record's reading of identity is of a file kept where none could be read.
 	function holdsNoFileAt(identity String) returns bool
@@ -498,58 +510,44 @@ export type DiskRecord
 
 	// unlistedAt is whether the record holds that a listing of names of the directory identity could not be read.
 	function unlistedAt(identity String, names EntryNames) returns bool
-		return match consumes readingOf(identity) 'reading'
-			some(found) gives match found 'kind'
-				unlisted(refused) gives refused.covers(names)
-				directory or
-				file or
-				absent or
-				occupied gives false
-			end 'kind'
-			none gives false
-		end 'reading'
+		let found = try readingOf(identity) otherwise return false
+		return match found 'kind'
+			unlisted(refused) gives refused.covers(names)
+			directory or
+			file or
+			absent or
+			occupied gives false
+		end 'kind'
 	end 'unlistedAt'
 
-	function readingOf(identity String) returns Option with Reading
+	function readingOf(identity String) returns Reading throws Miss
 		var slot as Count
-		if not index.find(identity, slot: slot) then return Option.none
-		return Option.some((try readings.get(index.valueAt(slot)) otherwise panic("project: an indexed reading past the record")).clone())
+		if not index.find(identity, slot: slot) then throw Miss.notFound
+		return (try readings.get(index.valueAt(slot)) otherwise panic("project: an indexed reading past the record")).clone()
 	end 'readingOf'
 
-	function directoryOf(identity String) returns Option with DirectoryReading
-		return match readingOf(identity) 'reading'
-			some(found) gives found.asDirectory()
-			none gives Option.none
-		end 'reading'
+	function directoryOf(identity String) returns DirectoryReading throws Miss
+		let reading = try self.readingOf(identity)
+		return try reading.asDirectory()
 	end 'directoryOf'
 
-	function fileOf(identity String) returns Option with FileReading
-		return match readingOf(identity) 'reading'
-			some(found) gives found.asFile()
-			none gives Option.none
-		end 'reading'
+	function fileOf(identity String) returns FileReading throws Miss
+		let reading = try self.readingOf(identity)
+		return try reading.asFile()
 	end 'fileOf'
 
 	// directoryAgreeing is the reading of the directory identity, where its stamp agrees with stamp.
-	function directoryAgreeing(identity String, stamp DiskStamp) returns Option with DirectoryReading
-		let found = directoryOf(identity)
-		let agrees = match found 'found'
-			some(reading) gives reading.stamp.agrees(stamp)
-			none gives false
-		end 'found'
-		if not agrees then return Option.none
-		return found
+	function directoryAgreeing(identity String, stamp DiskStamp) returns DirectoryReading throws Miss
+		let reading = try self.directoryOf(identity)
+		if not reading.stamp.agrees(stamp) then throw Miss.notFound
+		return reading
 	end 'directoryAgreeing'
 
 	// fileAgreeing is the reading of the file identity, where its stamp agrees with stamp.
-	function fileAgreeing(identity String, stamp DiskStamp) returns Option with FileReading
-		let found = fileOf(identity)
-		let agrees = match found 'found'
-			some(reading) gives reading.stamp.agrees(stamp)
-			none gives false
-		end 'found'
-		if not agrees then return Option.none
-		return found
+	function fileAgreeing(identity String, stamp DiskStamp) returns FileReading throws Miss
+		let reading = try self.fileOf(identity)
+		if not reading.stamp.agrees(stamp) then throw Miss.notFound
+		return reading
 	end 'fileAgreeing'
 
 	function put(mutates self, identity String, consumes reading Reading)
@@ -576,6 +574,12 @@ export type DiskReads
 		return DiskReads{stamps: 0 as Count, listings: 0 as Count, links: 0 as Count, contents: 0 as Count}
 	end 'none'
 end 'DiskReads'
+
+// PlaceIdentity is what a view keys a place by (Walk.placeKey): a view that records nothing keys none.
+export union PlaceIdentity
+	unrecorded
+	keyed(key String)
+end 'PlaceIdentity'
 
 // ViewSource is what a view reads against: nothing, as a command-line load, which records nothing and reads everything; or a
 // frozen record, with the moment before which a reading must be settled to be recorded (unsettledNanos), and the gates that
@@ -649,10 +653,9 @@ export type DiskView
 	end 'learning'
 
 	// isDirectory is whether path names a directory; identity is path's where the view records.
-	export function isDirectory(mutates self, path String, identity Option with String) returns bool
-		match consumes self.keyedStamp(identity) 'stamp'
-			some(stamp) then return stamp.isDirectory
-			none then break
+	export function isDirectory(mutates self, path String, identity PlaceIdentity) returns bool
+		if let stamp = try self.keyedStamp(identity) 'stamp'
+			return stamp.isDirectory
 		end 'stamp'
 		self.reads.stamps = table.successor(self.reads.stamps)
 		let at = try FilePath.from(path) otherwise return false
@@ -660,20 +663,22 @@ export type DiskView
 	end 'isDirectory'
 
 	// isPresent is whether a file or a directory is at path.
-	export function isPresent(mutates self, path String, identity Option with String) returns bool
-		if self.keyedStamp(identity).isSome() then return true
-		self.reads.stamps = table.successor(self.reads.stamps)
-		let at = try FilePath.from(path) otherwise return false
-		return File.exists(at)
+	export function isPresent(mutates self, path String, identity PlaceIdentity) returns bool
+		try self.keyedStamp(identity) otherwise 'unstamped'
+			self.reads.stamps = table.successor(self.reads.stamps)
+			let at = try FilePath.from(path) otherwise return false
+			return File.exists(at)
+		end 'unstamped'
+		return true
 	end 'isPresent'
 
 	// entries is what the directory dir holds that names admits, or why it cannot be listed. Where the view records, a reading
 	// whose stamp agrees and that read those names is used with its links followed again, and a listing of those names is
 	// otherwise read and noted.
-	export function entries(mutates self, dir String, identity Option with String, names EntryNames) returns EntriesListed
+	export function entries(mutates self, dir String, identity PlaceIdentity, names EntryNames) returns EntriesListed
 		return match identity 'keyed'
-			some(key) gives self.keyedEntries(dir, key: self.askedFor(dir, key: key), names: names)
-			none gives self.listed(dir, names: names)
+			keyed(key) gives self.keyedEntries(dir, key: self.askedFor(dir, key: key), names: names)
+			unrecorded gives self.listed(dir, names: names)
 		end 'keyed'
 	end 'entries'
 
@@ -693,9 +698,8 @@ export type DiskView
 	end 'keyedEntries'
 
 	function readEntries(mutates self, dir String, key String, names EntryNames) returns EntriesListed
-		match consumes covering(self.used.directoryOf(key), names: names) 'used'
-			some(reading) then return EntriesListed.listed(admitted(reading.entries, names: names))
-			none then break
+		if let reading = try self.used.directoryOf(key) 'used'
+			if reading.names.covers(names) then return EntriesListed.listed(admitted(reading.entries, names: names))
 		end 'used'
 		var stamp as DiskStamp
 		match consumes self.stampOf(key) 'stamp'
@@ -703,14 +707,16 @@ export type DiskView
 			unstamped then return self.listed(dir, names: names)
 		end 'stamp'
 		if not stamp.isDirectory then return self.listed(dir, names: names)
-		let recorded = covering(self.recordedDirectory(key, stamp: stamp), names: names)
 		var read = names.clone()
-		match recorded 'read'
-			some(reading) then read = reading.names.clone()
-			none then break
-		end 'read'
+		var now as EntriesListed
+		if let reading = try self.recordedDirectory(key, stamp: stamp, names: names) 'recorded'
+			read = reading.names.clone()
+			now = self.relinked(dir, entries: reading.entries)
+		end 'recorded' else 'unrecorded'
+			now = self.listed(dir, names: names)
+		end 'unrecorded'
 		var entries as Entries
-		match consumes self.directoryNow(dir, recorded: recorded, names: names) 'now'
+		match consumes now 'now'
 			listed(found) then entries = found
 			unlistable(refusal) then return EntriesListed.unlistable(refusal)
 		end 'now'
@@ -719,73 +725,61 @@ export type DiskView
 		return EntriesListed.listed(kept)
 	end 'readEntries'
 
-	// directoryNow is the entries of dir now: the recorded ones with their links followed again, or a listing of names.
-	function directoryNow(mutates self, dir String, consumes recorded Option with DirectoryReading, names EntryNames) returns EntriesListed
-		return match consumes recorded 'recorded'
-			some(reading) gives self.relinked(dir, entries: reading.entries)
-			none gives self.listed(dir, names: names)
-		end 'recorded'
-	end 'directoryNow'
-
 	// text is the text of the file at path, read now, its stamp read first; where the view records, the reading is noted.
-	export function text(mutates self, path String, identity Option with String) returns Option with String
+	export function text(mutates self, path String, identity PlaceIdentity) returns String throws Miss
 		return match identity 'keyed'
-			some(key) gives self.keyedText(path, key: self.askedFor(path, key: key))
-			none gives self.content(path)
+			keyed(key) gives try self.keyedText(path, key: self.askedFor(path, key: key))
+			unrecorded gives try self.content(path)
 		end 'keyed'
 	end 'text'
 
-	function keyedText(mutates self, path String, key String) returns Option with String
+	function keyedText(mutates self, path String, key String) returns String throws Miss
 		let stamp = self.stampOf(key)
-		let content = self.content(path)
-		match content 'content'
-			some(read) then self.noteFile(key, stamp: stamp, text: read)
+		let content = try self.content(path) otherwise (miss) 'unread'
 			// What a caller makes of a file it could not read stands on that, whatever a later read in this view would find.
-			none then _ = self.noFileAt(key)
-		end 'content'
+			_ = self.noFileAt(key)
+			throw miss
+		end 'unread'
+		self.noteFile(key, stamp: stamp, text: content)
 		return content
 	end 'keyedText'
 
-	// digest is the digest of the bytes of the file at path (contentDigest), or none where it cannot be read: the recorded one
-	// where the view records and the stamp read now agrees with it, read and noted otherwise.
-	export function digest(mutates self, path String, identity Option with String) returns Option with table.Digest
+	// digest is the digest of the bytes of the file at path (contentDigest): the recorded one where the view records and the
+	// stamp read now agrees with it, read and noted otherwise.
+	export function digest(mutates self, path String, identity PlaceIdentity) returns table.Digest throws Miss
 		return match identity 'keyed'
-			some(key) gives self.keyedDigest(path, key: self.askedFor(path, key: key))
-			none gives digestOfContent(self.content(path))
+			keyed(key) gives try self.keyedDigest(path, key: self.askedFor(path, key: key))
+			unrecorded gives contentDigest(try self.content(path))
 		end 'keyed'
 	end 'digest'
 
-	function keyedDigest(mutates self, path String, key String) returns Option with table.Digest
-		if self.used.holdsNoFileAt(key) then return Option.none
-		match consumes self.used.fileOf(key) 'used'
-			some(reading) then return Option.some(reading.digest.clone())
-			none then break
+	function keyedDigest(mutates self, path String, key String) returns table.Digest throws Miss
+		if self.used.holdsNoFileAt(key) then throw Miss.notFound
+		if let reading = try self.used.fileOf(key) 'used'
+			return reading.digest.clone()
 		end 'used'
 		var stamp as DiskStamp
 		match consumes self.stampOf(key) 'stamp'
 			stamped(found) then stamp = found
-			unstamped then return digestOfContent(self.content(path))
+			unstamped then return contentDigest(try self.content(path))
 		end 'stamp'
-		match consumes self.recordedFile(key, stamp: stamp) 'recorded'
-			some(reading) then return self.reused(key, reading: reading)
-			none then break
+		if let reading = try self.recordedFile(key, stamp: stamp) 'recorded'
+			return self.reused(key, reading: reading)
 		end 'recorded'
 		// The path is one that was read before, and may hold a pipe by now.
 		if isSpecialFile(path) 'special'
 			_ = self.noFileAt(key)
-			return Option.none
+			throw Miss.notFound
 		end 'special'
-		return digestOfContent(self.keyedText(path, key: key))
+		return contentDigest(try self.keyedText(path, key: key))
 	end 'keyedDigest'
 
 	// fileNow is the reading now of the file at path, which key names: its stamp and the digest of its bytes, or, where none can be
 	// read, what is there instead.
 	function fileNow(mutates self, path String, key String) returns Reading
-		_ = self.keyedDigest(path, key: key)
-		return match consumes self.used.fileOf(key) 'read'
-			some(reading) gives Reading.file(reading)
-			none gives self.noFileAt(key)
-		end 'read'
+		try self.keyedDigest(path, key: key) otherwise ignore
+		let reading = try self.used.fileOf(key) otherwise return self.noFileAt(key)
+		return Reading.file(reading)
 	end 'fileNow'
 
 	// noFileAt is the reading of a file that cannot be read, which stands for the rest of the view.
@@ -811,10 +805,8 @@ export type DiskView
 			listed(found) then entries = found
 			unlistable then return Reading.unlisted(names.clone())
 		end 'now'
-		return match consumes self.used.directoryOf(key) 'used'
-			some(reading) gives Reading.directory(DirectoryReading.make(reading.stamp.clone(), names: names.clone(), entries: entries))
-			none gives Reading.unlisted(names.clone())
-		end 'used'
+		let reading = try self.used.directoryOf(key) otherwise return Reading.unlisted(names.clone())
+		return Reading.directory(DirectoryReading.make(reading.stamp.clone(), names: names.clone(), entries: entries))
 	end 'listingNow'
 
 	// placeMoved is whether the place identity names, read as was, has moved since (fileMoved, directoryMoved), read at its identity
@@ -824,7 +816,7 @@ export type DiskView
 		return match consumes was 'was'
 			file(reading) gives self.fileMovedNow(identity, was: reading)
 			directory(reading) gives self.directoryMovedNow(identity, was: reading)
-			absent gives self.keyedDigest(identity, key: identity).isSome() or self.directoryAt(identity)
+			absent gives self.readsNow(identity) or self.directoryAt(identity)
 			occupied gives not self.directoryAt(identity)
 			unlisted(names) gives self.listsNow(identity, names: names)
 		end 'was'
@@ -837,12 +829,16 @@ export type DiskView
 		end 'now'
 	end 'listsNow'
 
+	// readsNow is whether the file that identity names can be read now.
+	function readsNow(mutates self, identity String) returns bool
+		_ = try self.keyedDigest(identity, key: identity) otherwise return false
+		return true
+	end 'readsNow'
+
 	function fileMovedNow(mutates self, identity String, was FileReading) returns bool
-		if not self.keyedDigest(identity, key: identity).isSome() then return true
-		return match consumes self.used.fileOf(identity) 'now'
-			some(now) gives fileMoved(was, now: now)
-			none gives true
-		end 'now'
+		if not self.readsNow(identity) then return true
+		let now = try self.used.fileOf(identity) otherwise return true
+		return fileMoved(was, now: now)
 	end 'fileMovedNow'
 
 	function directoryMovedNow(mutates self, identity String, was DirectoryReading) returns bool
@@ -850,17 +846,15 @@ export type DiskView
 			listed then break
 			unlistable then return true
 		end 'now'
-		return match consumes self.used.directoryOf(identity) 'now'
-			some(now) gives directoryMoved(was, now: now)
-			none gives true
-		end 'now'
+		let now = try self.used.directoryOf(identity) otherwise return true
+		return directoryMoved(was, now: now)
 	end 'directoryMovedNow'
 
 	// keyedStamp is the stamp of the place identity names, where the view records and the system gave one.
-	function keyedStamp(mutates self, identity Option with String) returns Option with DiskStamp
+	function keyedStamp(mutates self, identity PlaceIdentity) returns DiskStamp throws Miss
 		return match identity 'keyed'
-			some(key) gives self.stampOf(key).stamp()
-			none gives Option.none
+			keyed(key) gives try self.stampOf(key).stamp()
+			unrecorded throws Miss.notFound
 		end 'keyed'
 	end 'keyedStamp'
 
@@ -874,17 +868,21 @@ export type DiskView
 		return read
 	end 'stampOf'
 
-	function recordedDirectory(identity String, stamp DiskStamp) returns Option with DirectoryReading
-		return match source 'source'
-			empty gives Option.none
-			over(record, _, _) gives record.directoryAgreeing(identity, stamp: stamp)
+	// recordedDirectory is the record's reading of the directory identity, where its stamp agrees with stamp and it read
+	// every entry that a listing of names holds.
+	function recordedDirectory(identity String, stamp DiskStamp, names EntryNames) returns DirectoryReading throws Miss
+		let reading = match source 'source'
+			empty throws Miss.notFound
+			over(record, _, _) gives try record.directoryAgreeing(identity, stamp: stamp)
 		end 'source'
+		if not reading.names.covers(names) then throw Miss.notFound
+		return reading
 	end 'recordedDirectory'
 
-	function recordedFile(identity String, stamp DiskStamp) returns Option with FileReading
+	function recordedFile(identity String, stamp DiskStamp) returns FileReading throws Miss
 		return match source 'source'
-			empty gives Option.none
-			over(record, _, _) gives record.fileAgreeing(identity, stamp: stamp)
+			empty throws Miss.notFound
+			over(record, _, _) gives try record.fileAgreeing(identity, stamp: stamp)
 		end 'source'
 	end 'recordedFile'
 
@@ -899,13 +897,13 @@ export type DiskView
 	function relinked(mutates self, dir String, entries Entries) returns EntriesListed
 		var now = Entries.create(0)
 		for entry in entries 'entries'
-			if not entry.link.isSome() 'plain'
+			if not entry.isLink() 'plain'
 				now.push(entry.clone())
 				continue 'entries'
 			end 'plain'
 			self.reads.links = table.successor(self.reads.links)
 			match consumes followedLink(FilePath.joinedSpelling(dir, name: entry.name)) 'link'
-				followed(target) then now.push(Entry.make(entry.name.clone(), kind: entry.kind, link: Option.some(target)))
+				followed(target) then now.push(Entry.make(entry.name.clone(), kind: entry.kind, link: EntryLink.followed(target)))
 				gone then continue 'entries'
 				refused(refusal) then return EntriesListed.unlistable(refusal)
 			end 'link'
@@ -913,12 +911,12 @@ export type DiskView
 		return EntriesListed.listed(now)
 	end 'relinked'
 
-	function content(mutates self, path String) returns Option with String
+	function content(mutates self, path String) returns String throws Miss
 		self.awaitReadOf(path)
 		self.reads.contents = table.successor(self.reads.contents)
-		let at = try FilePath.from(path) otherwise return Option.none
-		let text = try File.readText(at) otherwise return Option.none
-		return Option.some(text)
+		let at = try FilePath.from(path) otherwise throw Miss.notFound
+		let text = try File.readText(at) otherwise throw Miss.notFound
+		return text
 	end 'content'
 
 	function awaitReadOf(path String)
@@ -928,11 +926,11 @@ export type DiskView
 		end 'source'
 	end 'awaitReadOf'
 
-	function reused(mutates self, identity String, consumes reading FileReading) returns Option with table.Digest
+	function reused(mutates self, identity String, consumes reading FileReading) returns table.Digest
 		let digest = reading.digest.clone()
 		let stamp = reading.stamp.clone()
 		self.note(identity, stamp: stamp, reading: Reading.file(reading))
-		return Option.some(digest)
+		return digest
 	end 'reused'
 
 	function noteFile(mutates self, identity String, consumes stamp StampRead, text String)

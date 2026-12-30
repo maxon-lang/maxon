@@ -11,23 +11,35 @@ export enum UrlSyntaxError implements Error
 	invalidPath
 end 'UrlSyntaxError'
 
-/// A part of a URL that its text may not hold.
-export typealias UrlOptionalPart = core.Option with String
+/// A part of a URL, which its text may not hold.
+export union UrlComponent uses T
+	absent
+	written(value T)
 
-/// A URL's port, which its text may not hold.
-export typealias UrlOptionalPort = core.Option with NetworkPort
+	/// Whether the URL's text holds the part.
+	export function isWritten() returns bool
+		return match self 'part'
+			written gives true
+			absent gives false
+		end 'part'
+	end 'isWritten'
+end 'UrlComponent'
+
+export typealias UrlTextComponent = UrlComponent with String
+
+export typealias UrlPortComponent = UrlComponent with NetworkPort
 
 /// The parts of a URL as `parse` reads them from its text.
 export type UrlParts
 	export let scheme as String
 	export let path as String
-	export let userinfo as UrlOptionalPart
-	export let host as UrlOptionalPart
-	export let port as UrlOptionalPort
-	export let query as UrlOptionalPart
-	export let fragment as UrlOptionalPart
+	export let userinfo as UrlTextComponent
+	export let host as UrlTextComponent
+	export let port as UrlPortComponent
+	export let query as UrlTextComponent
+	export let fragment as UrlTextComponent
 
-	static function make(consumes scheme String, consumes path String, consumes userinfo UrlOptionalPart, consumes host UrlOptionalPart, consumes port UrlOptionalPort, consumes query UrlOptionalPart, consumes fragment UrlOptionalPart) returns UrlParts
+	static function make(consumes scheme String, consumes path String, consumes userinfo UrlTextComponent, consumes host UrlTextComponent, consumes port UrlPortComponent, consumes query UrlTextComponent, consumes fragment UrlTextComponent) returns UrlParts
 		return UrlParts{scheme: scheme, path: path, userinfo: userinfo, host: host, port: port, query: query, fragment: fragment}
 	end 'make'
 end 'UrlParts'
@@ -40,9 +52,9 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 	let len = trimmed.byteLength() as BytePos
 	var pos = 0 as BytePos
 	var scheme = ""
-	var userinfo = UrlOptionalPart.none
-	var host = UrlOptionalPart.none
-	var port = UrlOptionalPort.none
+	var userinfo = UrlTextComponent.absent
+	var host = UrlTextComponent.absent
+	var port = UrlPortComponent.absent
 	// A scheme's ':' comes before the first '/', '?' or '#'.
 	let schemeEnd = urlFirstOfBytes(trimmed, from: 0, until: len, bytes: SchemeEndBytes)
 	if schemeEnd < len and trimmed.byteAtOrPanic(schemeEnd as Count) == SchemeColonByte 'hasScheme'
@@ -58,10 +70,10 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 		if hostStart > pos 'hasUserinfo'
 			let spelled = urlByteRange(trimmed, from: pos, until: hostStart - 1)
 			try urlRequireComponent(spelled, extra: UserinfoExtraBytes, refusal: UrlSyntaxError.invalidEncoding)
-			userinfo = UrlOptionalPart.some(spelled)
+			userinfo = UrlTextComponent.written(spelled)
 		end 'hasUserinfo'
 		let authority = try urlHostAuthorityOf(urlByteRange(trimmed, from: hostStart, until: authorityEnd))
-		host = UrlOptionalPart.some(authority.host.clone())
+		host = UrlTextComponent.written(authority.host.clone())
 		port = authority.port.clone()
 		pos = authorityEnd
 	end 'hasAuthority'
@@ -69,8 +81,14 @@ export function urlPartsOf(input String) returns UrlParts throws UrlSyntaxError
 	pos = urlFirstOfBytes(trimmed, from: pos, until: len, bytes: PathEndBytes)
 	let path = urlByteRange(trimmed, from: pathStart, until: pos)
 	try urlRequireComponent(path, extra: PathExtraBytes, refusal: UrlSyntaxError.invalidPath)
-	let query = try urlMarkedPart(trimmed, at: pos, mark: QueryMarkByte, ends: QueryEndBytes)
-	let fragment = try urlMarkedPart(trimmed, at: pos, mark: FragmentMarkByte, ends: FragmentEndBytes)
+	var query = UrlTextComponent.absent
+	if urlHoldsMark(trimmed, at: pos, mark: QueryMarkByte) 'queried'
+		query = UrlTextComponent.written(try urlMarkedPart(trimmed, at: pos, ends: QueryEndBytes))
+	end 'queried'
+	var fragment = UrlTextComponent.absent
+	if urlHoldsMark(trimmed, at: pos, mark: FragmentMarkByte) 'marked'
+		fragment = UrlTextComponent.written(try urlMarkedPart(trimmed, at: pos, ends: FragmentEndBytes))
+	end 'marked'
 	return UrlParts.make(scheme, path: path, userinfo: userinfo, host: host, port: port, query: query, fragment: fragment)
 end 'urlPartsOf'
 
@@ -96,16 +114,17 @@ function urlIsScheme(spelled String) returns bool
 	return true
 end 'urlIsScheme'
 
-// The part after the `mark` at `at`, up to the first of `ends`, with `at` moved to its end; none, and `at` kept, when
-// `mark` is not there.
-function urlMarkedPart(text String, mutates at BytePos, mark Byte, ends String) returns UrlOptionalPart throws UrlSyntaxError
-	let len = text.byteLength() as BytePos
-	if at >= len or text.byteAtOrPanic(at as Count) != mark then return UrlOptionalPart.none
-	let partStart = at + 1
-	at = urlFirstOfBytes(text, from: partStart, until: len, bytes: ends)
+function urlHoldsMark(text String, at BytePos, mark Byte) returns bool
+	return at < text.byteLength() as BytePos and text.byteAtOrPanic(at as Count) == mark
+end 'urlHoldsMark'
+
+// The part after the mark at `at`, up to the first of `ends`, with `at` moved to its end.
+function urlMarkedPart(text String, mutates at BytePos, ends String) returns String throws UrlSyntaxError
+	let partStart = try at + 1 otherwise panic("urlMarkedPart: a mark lies before the text's end")
+	at = urlFirstOfBytes(text, from: partStart, until: text.byteLength() as BytePos, bytes: ends)
 	let part = urlByteRange(text, from: partStart, until: at)
 	try urlRequireComponent(part, extra: QueryExtraBytes, refusal: UrlSyntaxError.invalidEncoding)
-	return UrlOptionalPart.some(part)
+	return part
 end 'urlMarkedPart'
 
 typealias Ipv6WordCount = int(0 to 9)
@@ -186,9 +205,9 @@ let Ipv4MaxOctet = 255
 
 export type URLHostAuthority
 	export let host as String
-	export let port as UrlOptionalPort
+	export let port as UrlPortComponent
 
-	export static function create(consumes host String, consumes port UrlOptionalPort) returns URLHostAuthority
+	export static function create(consumes host String, consumes port UrlPortComponent) returns URLHostAuthority
 		return URLHostAuthority{host: host, port: port}
 	end 'create'
 end 'URLHostAuthority'
@@ -201,11 +220,11 @@ end 'urlByteIsControl'
 export function urlHostAuthorityOf(authority String) returns URLHostAuthority throws UrlSyntaxError
 	let hostEnd = try urlHostEndOf(authority)
 	let host = authority.slice(authority.startIndex(), endIndex: hostEnd).clone()
-	if hostEnd.bytePos() == authority.byteLength() then return URLHostAuthority.create(host, port: UrlOptionalPort.none)
+	if hostEnd.bytePos() == authority.byteLength() then return URLHostAuthority.create(host, port: UrlPortComponent.absent)
 	let portStart = try authority.indexAfter(hostEnd) otherwise panic("urlHostAuthorityOf: a host ending before the authority's end has a character after it")
 	if not authority.slice(hostEnd, endIndex: portStart).equals(PortSeparator) then throw UrlSyntaxError.invalidHost
-	if portStart.bytePos() == authority.byteLength() then return URLHostAuthority.create(host, port: UrlOptionalPort.none)
-	return URLHostAuthority.create(host, port: UrlOptionalPort.some(try urlPortOf(authority, from: portStart.bytePos() as BytePos)))
+	if portStart.bytePos() == authority.byteLength() then return URLHostAuthority.create(host, port: UrlPortComponent.absent)
+	return URLHostAuthority.create(host, port: UrlPortComponent.written(try urlPortOf(authority, from: portStart.bytePos() as BytePos)))
 end 'urlHostAuthorityOf'
 
 export function urlBareHost(spelled String) returns String

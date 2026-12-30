@@ -33,7 +33,7 @@ service Runner has stopPolicy Drain
 	export function attached(arguments StringArray, runEnd RunEnd.handle) returns String
 		var config = Configuration.create(Executable.path(shellPath()), deadline: unreachedMs)
 		config.arguments = arguments.clone()
-		config.runEnd = Option.some(runEnd.clone())
+		config.runEnd = RunEndBinding.bound(runEnd.clone())
 		_ = try config.run() otherwise (e) 'thrown'
 			return e.name.clone()
 		end 'thrown'
@@ -42,7 +42,7 @@ service Runner has stopPolicy Drain
 
 	export function streaming(arguments StringArray, runEnd RunEnd.handle) returns String
 		var child = try StreamingSubprocess.spawn(Executable.path(shellPath()), arguments: arguments) otherwise panic("the child did not start")
-		try child.setRunEnd(Option.some(runEnd.clone())) otherwise panic("the child took no RunEnd")
+		try child.setRunEnd(RunEndBinding.bound(runEnd.clone())) otherwise panic("the child took no RunEnd")
 		let answer = waited(child)
 		child.release()
 		return answer
@@ -72,6 +72,12 @@ function runnerMain(run String, said String, never String) returns ExitCode
 	return 0
 end 'runnerMain'
 
+// ChildHold is the trace that holds the runner's child, where one holds it.
+union ChildHold
+	free
+	held(trace ProcessTrace)
+end 'ChildHold'
+
 // runnerSaid is how the runner's run ended, which a run that waits for the status that the trace holds back never says.
 function runnerSaid(mutates out ChildPump) returns String
 	return match out.next(boundMs) 'said'
@@ -91,12 +97,19 @@ function trial(label String, run String, directory FilePath, never FilePath)
 	var out = try ChildPump.of(runner) otherwise panic("the runner's output has no pump")
 	let written = try File.readText(said) otherwise panic("the child's id cannot be read")
 	let pid = try Pid.fromString(written.trim()) otherwise panic("the child wrote no id: {written}")
-	let hold = heldChildOf(pid)
-	let held = hold.isSome()
+	var hold = ChildHold.free
+	var held = false
+	if let trace = try heldChildOf(pid) 'traced'
+		hold = ChildHold.held(trace)
+		held = true
+	end 'traced'
 	try runner.writeStdinLine("end") otherwise panic("the runner took no word to end its run")
 	let answer = runnerSaid(out)
 	let status = statusSaid(pid)
-	if held then letGoOf(hold.unwrap(), pid: pid)
+	match consumes hold 'hold'
+		held(trace) then letGoOf(trace, pid: pid)
+		free then break
+	end 'hold'
 	print("{label}: held {held}, {answer}, its status {status}, reaped once let go {reapedOnceLetGo(pid)}\n")
 	runner.closeStdin()
 	let ended = endSaid(runner)

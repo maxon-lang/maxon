@@ -44,15 +44,19 @@ function listers() returns Array with Lister
 	return [Lister.of("tar", words: none, isOnEveryHost: true), Lister.of("bsdtar", words: none, isOnEveryHost: false), Lister.of("gtar", words: none, isOnEveryHost: false), Lister.of("busybox", words: ["tar"], isOnEveryHost: false)]
 end 'listers'
 
-// The lines that `lister` gives for the archive `file` of the directory `place`, or none where the host has no such program.
+enum ToolMiss implements Error
+	notFound
+end 'ToolMiss'
+
+// The lines that `lister` gives for the archive `file` of the directory `place`. It throws where the host has no such program.
 // The file is named from there: GNU's tar takes a name with a `:`, as `C:\a.tar` has one, for a file of another machine.
-function listed(lister Lister, flags String, place FilePath, file String) returns Option with Lines
+function listed(lister Lister, flags String, place FilePath, file String) returns Lines throws ToolMiss
 	var arguments = lister.words.clone()
 	arguments.push(flags.clone())
 	arguments.push(file.clone())
 	let result = try MxSubprocess.run(Executable.name(lister.program.clone()), arguments: arguments, deadline: toolDeadlineMs, workingDirectory: WorkingDirectory.at(place.clone())) otherwise (e) 'unrun'
 		match e 'why'
-			executableNotFound then return Option.none
+			executableNotFound then throw ToolMiss.notFound
 			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
@@ -66,7 +70,7 @@ function listed(lister Lister, flags String, place FilePath, file String) return
 		end 'why'
 	end 'unrun'
 	if not result.succeeded() then panic("{lister.program} {flags} {file}: {result.stderr}")
-	return Option.some(result.stdout.lines())
+	return result.stdout.lines()
 end 'listed'
 
 function requireMayLack(lister Lister)
@@ -109,10 +113,11 @@ function main() returns ExitCode
 	for (format, file, flags, shown) in [(ArchiveFormat.tar, "a.tar", "-tvf", "tar"), (ArchiveFormat.tarGzip, "a.tar.gz", "-tzvf", "tar.gz")] 'formats'
 		written(place.join(file), format: format)
 		for lister in listers() 'listers'
-			match consumes listed(lister, flags: flags, place: place, file: file) 'found'
-				some(lines) then requireListed(lines, expected: expected, who: "{lister.program} on {file}")
-				none then requireMayLack(lister)
-			end 'found'
+			if let lines = try listed(lister, flags: flags, place: place, file: file) 'found'
+				requireListed(lines, expected: expected, who: "{lister.program} on {file}")
+			end 'found' else 'absent'
+				requireMayLack(lister)
+			end 'absent'
 		end 'listers'
 		print("{shown}: listed as written\n")
 	end 'formats'

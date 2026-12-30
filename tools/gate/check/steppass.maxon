@@ -19,11 +19,10 @@ export type StepPasses
 	end 'make'
 end 'StepPasses'
 
-// passLine is the line of the record for a pass of the step under its stamp as the work states it now; none where it states none.
-function passLine(name String, work W) uses W returns Option with String throws sys.Failure where W implements stamp.Stamped
+function passLine(name String, work W) uses W returns stamp.Reuse throws sys.Failure where W implements stamp.Stamped
 	return match try work.stamp() 'stated'
-		some(text) gives Option.some("{name}{passSeparator}{stamp.digestOf(text)}")
-		none gives Option.none
+		keyed(text) gives stamp.Reuse.keyed("{name}{passSeparator}{stamp.digestOf(text)}")
+		rerun gives stamp.Reuse.rerun
 	end 'stated'
 end 'passLine'
 
@@ -31,8 +30,8 @@ end 'passLine'
 // recorded only where the stamp after the runs is the one before them.
 function passing(passes StepPasses, name String, mutates work W) uses W throws sys.Failure where W implements stamp.Stamped
 	match try passLine(name, work: work) 'stated'
-		none then try work.run()
-		some(line) then try passingUnder(passes, name: name, line: line, work: work)
+		rerun then try work.run()
+		keyed(line) then try passingUnder(passes, name: name, line: line, work: work)
 	end 'stated'
 end 'passing'
 
@@ -55,8 +54,11 @@ function passingUnder(passes StepPasses, name String, line String, mutates work 
 	// Off the record before the runs, so that a run that fails or is killed leaves no earlier pass standing.
 	if passedBefore then try sys.writeNewestLines(path, lines: others, kept: keptPasses)
 	try work.run()
-	let after = try passLine(name, work: work)
-	if not after.holds(line) then return
+	let same = match try passLine(name, work: work) 'stated'
+		rerun gives false
+		keyed(after) gives after == line
+	end 'stated'
+	if not same then return
 	others.push(line.clone())
 	try sys.writeNewestLines(path, lines: others, kept: keptPasses)
 end 'passingUnder'

@@ -15,10 +15,10 @@
 type FirstFind
 	var found as bool
 	var why as ast.PartyWhy
-	var entry as Option with String
+	var entry as EntryMet
 
 	static function none() returns FirstFind
-		return FirstFind{found: false, why: ast.PartyWhy.none(), entry: Option.none}
+		return FirstFind{found: false, why: ast.PartyWhy.none(), entry: EntryMet.unmet}
 	end 'none'
 
 	static function cause(why ast.PartyWhy) returns FirstFind
@@ -29,9 +29,9 @@ type FirstFind
 	end 'cause'
 
 	// reached is the entry, where it is one.
-	static function reached(entry Option with String) returns FirstFind
+	static function reached(entry EntryMet) returns FirstFind
 		var find = FirstFind.none()
-		find.found = entry.isSome()
+		find.found = entry.isMet()
 		find.entry = entry.clone()
 		return find
 	end 'reached'
@@ -263,7 +263,7 @@ function notePublishedFunction(c Checker, p ast.Project, ms ast.ModuleState, fn 
 	end 'builtIn'
 	if walk.goal == WalkGoal.verdict then _ = notedPublished(c, p: p, module: module, f: fn, walk: walk)
 	if module == diag.stdlibID then return
-	if walk.goal == WalkGoal.firstEntry then walk.meets(publishedEntry(c, p: p, ms: ms, f: fn, walk: walk))
+	if walk.goal == WalkGoal.firstEntry then meetsPublishedEntry(c, p: p, ms: ms, f: fn, walk: walk)
 	notePublishedPast(publishedFacts(c, p: p, module: module).past, key: fn as Count, place: fn, walk: walk)
 end 'notePublishedFunction'
 
@@ -272,7 +272,7 @@ function notePublishedStored(c Checker, p ast.Project, code ast.StoredCode, muta
 	let node = code.node as Count
 	match walk.goal 'goal'
 		verdict then _ = noteStoredWait(c, p: p, code: code, walk: walk)
-		firstEntry then walk.meets(entryIn(facts.storedMissingEntry, key: node))
+		firstEntry then walk.meetsKept(facts.storedMissingEntry, key: node)
 		sends then break
 	end 'goal'
 	notePublishedPast(facts.storedPast, key: node, place: code.declaredBy, walk: walk)
@@ -287,15 +287,15 @@ end 'notePublishedPast'
 
 // causeOfRoot is why the node g, judged as a held root, waits on another party, where it finds a cause only past the calls it left: a
 // call through a bound of its own type parameters is then one the check cannot see.
-function causeOfRoot(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns Option with ast.PartyWhy
+function causeOfRoot(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns ast.PartyWhy throws ast.Miss
 	let unseen = table.itemAt(graph.nodes, at: g).why.cause == ast.PartyCause.callUnseen
 	if unseen or table.itemAt(graph.nodes, at: g).callsPastBound() 'unseen'
 		let find = searchRoot(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
-		if find.found then return Option.some(find.why.clone())
+		if find.found then return find.why.clone()
 	end 'unseen'
-	if table.itemAt(graph.nodes, at: g).why.cause == ast.PartyCause.noCause then return Option.none
+	if table.itemAt(graph.nodes, at: g).why.cause == ast.PartyCause.noCause then throw ast.Miss.notFound
 	graph.firsts.unseen = unseen
-	return Option.some(firstOfNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk).why.clone())
+	return firstOfNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk).why.clone()
 end 'causeOfRoot'
 
 // searchRoot is the first call the check cannot see that the calls of the node g, a held root, lead to.
@@ -305,8 +305,9 @@ function searchRoot(c Checker, p ast.Project, mutates ms ast.ModuleState, g Coun
 end 'searchRoot'
 
 // pastEntry is the first entry the target lacks that the calls the walk left reach.
-function pastEntry(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph LeftGraph, mutates walk WaitWalk) returns Option with String
+function pastEntry(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph LeftGraph, mutates walk WaitWalk) returns String throws ast.Miss
 	let left = exchange(walk.left, value: LeftCalls.create(0))
 	var search = FirstSearch.make(ast.TypeIDList.create(0), witnessOnly: walk.witnessOnly, cycle: noPlace)
-	return firstOfLeft(c, p: p, ms: ms, left: left, search: search, graph: graph, walk: walk).entry.clone()
+	let find = firstOfLeft(c, p: p, ms: ms, left: left, search: search, graph: graph, walk: walk)
+	return try find.entry.symbolMet()
 end 'pastEntry'

@@ -46,9 +46,7 @@ type HostScript
 		self.rules.push(HostRule.make(path, answer: answer.clone(), oneRequest: false))
 	end 'always'
 
-	// The answer to the next request of the path, none where its file is served.
-	function take(mutates self, path String) returns Option with HostAnswer
-		var standing = Option.none as Option with HostAnswer
+	function take(mutates self, path String) returns HostAnswer throws Miss
 		for at in 0 upto self.rules.count() 'rules'
 			var rule = self.rules.get(at).clone()
 			if rule.path != path or rule.spent then continue 'rules'
@@ -56,11 +54,16 @@ type HostScript
 				rule.spent = true
 				let answer = rule.answer.clone()
 				self.rules.set(at, value: rule)
-				return Option.some(answer)
+				return answer
 			end 'first'
-			standing = Option.some(rule.answer.clone())
 		end 'rules'
-		return standing
+		var stop = self.rules.count()
+		while stop > 0 'standing'
+			stop = stop - 1
+			let rule = (try self.rules.get(stop) otherwise panic("release host: a rule counted from the end")).clone()
+			if rule.path == path and not rule.spent then return rule.answer.clone()
+		end 'standing'
+		throw Miss.notFound
 	end 'take'
 end 'HostScript'
 
@@ -96,10 +99,11 @@ function serveReleases(mutates server TcpListener, root String, mutates rules Ho
 			break 'requests'
 		end 'stop'
 		let path = try target.cutPrefix("/") otherwise panic("release host: {target} is no path of a host")
-		match rules.take(path) 'rule'
-			some(answer) then answered.push(answeredByRule(connection, path: path, answer: answer, root: root, base: base))
-			none then answered.push(answeredWithFile(connection, path: path, root: root, method: method))
-		end 'rule'
+		if let answer = try rules.take(path) 'rule'
+			answered.push(answeredByRule(connection, path: path, answer: answer, root: root, base: base))
+		end 'rule' else 'file'
+			answered.push(answeredWithFile(connection, path: path, root: root, method: method))
+		end 'file'
 		try connection.close() otherwise ignore
 	end 'requests'
 	return answered

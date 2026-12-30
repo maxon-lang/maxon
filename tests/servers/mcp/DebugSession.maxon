@@ -131,26 +131,31 @@ public type LateSession
 	end 'make'
 end 'LateSession'
 
+public union LateStart
+	started(value LateSession)
+	endedAtStart
+end 'LateStart'
+
 // lateLineSession starts a lateLineSource program from the executable built in caseDir as request 2 and runs it with `continue`
 // as request 3, whose answer comes before the program writes; then it lets the program write and waits until it has. It is the
-// session with the answer of the `continue`, or none where the case ends at the start (endsAtStart).
-public function lateLineSession(mutates session McpSession, executable FilePath, caseDir FilePath, cleanupDirs FilePaths) returns Option with LateSession throws TestFailure
+// session with the answer of the `continue`, or `endedAtStart` where the case ends at the start (endsAtStart).
+public function lateLineSession(mutates session McpSession, executable FilePath, caseDir FilePath, cleanupDirs FilePaths) returns LateStart throws TestFailure
 	let pidFile = caseDir.join(harness.PidFileName)
 	let go = caseDir.join(GoFileName)
 	let done = caseDir.join(DoneFileName)
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), argumentsMember(["{pidFile.path}", "{go.path}", "{done.path}"]), stopTimeoutMember(ShortStopWaitSeconds)]))
-	if (try endsAtStart(session, started: started, cleanupDirs: cleanupDirs)) then return Option.none
+	if (try endsAtStart(session, started: started, cleanupDirs: cleanupDirs)) then return LateStart.endedAtStart
 	let handle = sessionHandle(started)
 	let continued = session.call(3, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
-	let identity = try tryRecordedIdentity(pidFile, launchedBy: Option.some(continued.clone())) otherwise (e) 'noPid'
+	let identity = try tryRecordedIdentity(pidFile, launchedBy: LaunchAnswer.received(continued.clone())) otherwise (e) 'noPid'
 		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: cleanupDirs)
 	end 'noPid'
 	harness.writeStagedFile(go, content: GoFileName)
-	_ = try tryWrittenText(done, launchedBy: Option.some(continued.clone()), writer: Option.some(identity)) otherwise (e) 'unwritten'
+	_ = try tryWrittenText(done, launchedBy: LaunchAnswer.received(continued.clone()), writer: WriterIdentity.known(identity)) otherwise (e) 'unwritten'
 		throw abortManagedTest(session.managed, reason: "the program under the debugger did not write its line once the case let it, after `{DebugContinueTool}` answered: {e.message()}", cleanupDirs: cleanupDirs)
 	end 'unwritten'
-	return Option.some(LateSession.make(handle, continued: continued))
+	return LateStart.started(LateSession.make(handle, continued: continued))
 end 'lateLineSession'
 
 // anchorLine is the line of LoopProgramSource that LoopAnchor ends, counted from 1.
@@ -255,14 +260,19 @@ public function httpEndsAtStart(mutates server HttpMcpServer, started JsonDoc, c
 	return true
 end 'httpEndsAtStart'
 
-// httpDebugStart makes a debug_start with argumentsJson as request 2. It is its answer, or none where the case ends at the
+public union HttpStart
+	started(value JsonDoc)
+	endedAtStart
+end 'HttpStart'
+
+// httpDebugStart makes a debug_start with argumentsJson as request 2. It is its answer, or `endedAtStart` where the case ends at the
 // start (httpEndsAtStart).
-public function httpDebugStart(mutates server HttpMcpServer, argumentsJson String, cleanupDirs FilePaths) returns Option with JsonDoc throws TestFailure
+public function httpDebugStart(mutates server HttpMcpServer, argumentsJson String, cleanupDirs FilePaths) returns HttpStart throws TestFailure
 	let started = try modernHttpCall(server.address, id: 2, tool: DebugStartTool, argumentsJson: argumentsJson) otherwise (e) 'unanswered'
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: cleanupDirs)
 	end 'unanswered'
-	if (try httpEndsAtStart(server, started: started, cleanupDirs: cleanupDirs)) then return Option.none
-	return Option.some(started)
+	if (try httpEndsAtStart(server, started: started, cleanupDirs: cleanupDirs)) then return HttpStart.endedAtStart
+	return HttpStart.started(started)
 end 'httpDebugStart'
 
 // sleeperArgumentsJson is debug_start's arguments for sleeperSource() built as executable, telling its id at meeting.
@@ -300,11 +310,11 @@ public function httpSleeperStart(mutates server HttpMcpServer, executable FilePa
 		meeting.close()
 		throw e
 	end 'unstarted'
-	if not start.isSome() 'endedAtStart'
-		meeting.close()
-		return SleeperStart.endedAtStart
-	end 'endedAtStart'
-	return SleeperStart.started(start.unwrap(), meeting: meeting)
+	match consumes start 'outcome'
+		started(answer) then return SleeperStart.started(answer, meeting: meeting)
+		endedAtStart then meeting.close()
+	end 'outcome'
+	return SleeperStart.endedAtStart
 end 'httpSleeperStart'
 
 // httpStoppedSleeper runs the sleeperSource() of an HTTP debug session to its sleep as requests 3 and 4, so its process id is
@@ -458,10 +468,30 @@ public type HeldSession
 	end 'make'
 end 'HeldSession'
 
+function judgedDebugCall(consumes session McpSession, requests StringArray, deadlineId RequestId, mutates attempts harness.Attempts, attempt harness.Attempt, consumes meeting harness.Rendezvous, step String) returns (McpSession, McpResponses, ProcessIdentity, harness.AwaitedEnd) throws AttemptError
+	let (served, answers, came, gone) = calledAtDeadline(session, requests: requests, deadlineId: deadlineId, attempt: attempt, meeting: meeting, step: step)
+	let judged = try judgedSession(served, attempts: attempts, came: came)
+	return (judged, answers, identityCame(came.line()), gone)
+end 'judgedDebugCall'
+
+function stopHeld(mutates session McpSession, held HeldSession, id RequestId) returns (McpResponses, harness.AwaitedEnd, ExitInt)
+	session.send(toolCallRequest(id, tool: DebugStopTool, argumentsJson: sessionArguments(held.handle)))
+	let ending = responses(session, count: 2)
+	let gone = harness.endOf(held.identity)
+	let code = session.close()
+	harness.discardStagedDir(held.caseDir)
+	return (ending, gone, code)
+end 'stopHeld'
+
+public union HeldStart
+	started(value HeldSession)
+	endedAtStart
+end 'HeldStart'
+
 // holdSession starts a held session in the case directory caseDirName: debug_start as request 2, then the `continue` as
-// `continueId`, unanswered, once the program has told its process id. It is none where the case ends at the start
+// `continueId`, unanswered, once the program has told its process id. It is `endedAtStart` where the case ends at the start
 // (endsAtStart).
-public function holdSession(mutates session McpSession, caseDirName String, continueId RequestId, extra StringArray = StringArray.create(0)) returns Option with HeldSession throws TestFailure
+public function holdSession(mutates session McpSession, caseDirName String, continueId RequestId, extra StringArray = StringArray.create(0)) returns HeldStart throws TestFailure
 	var meeting = harness.Rendezvous.open()
 	let held = try sessionHeldAt(meeting, session: session, caseDirName: caseDirName, continueId: continueId, extra: extra) otherwise (e) 'unheld'
 		meeting.close()
@@ -471,18 +501,18 @@ public function holdSession(mutates session McpSession, caseDirName String, cont
 	return held
 end 'holdSession'
 
-function sessionHeldAt(mutates meeting harness.Rendezvous, mutates session McpSession, caseDirName String, continueId RequestId, extra StringArray) returns Option with HeldSession throws TestFailure
+function sessionHeldAt(mutates meeting harness.Rendezvous, mutates session McpSession, caseDirName String, continueId RequestId, extra StringArray) returns HeldStart throws TestFailure
 	let executable = harness.debuggeeIn(caseDirName, source: sleeperSource())
 	let caseDir = harness.testScratchDir().join(caseDirName)
 	let started = try startHeld(session, argumentsJson: sleeperArgumentsJson(executable, meeting: meeting)) otherwise (e) 'unstarted'
 		throw abortManagedTest(session.managed, reason: "the held session did not start: {e.message()}", cleanupDirs: [caseDir.clone()])
 	end 'unstarted'
-	if (try endsAtStart(session, started: started, cleanupDirs: [caseDir.clone()])) then return Option.none
+	if (try endsAtStart(session, started: started, cleanupDirs: [caseDir.clone()])) then return HeldStart.endedAtStart
 	let handle = sessionHandle(started)
 	let identity = try continueHeld(session, continueId: continueId, argumentsJson: sessionArguments(handle, members: extra), meeting: meeting) otherwise (e) 'unheld'
 		throw abortManagedTest(session.managed, reason: "the held session did not start: {e.message()}", cleanupDirs: [caseDir.clone()])
 	end 'unheld'
-	return Option.some(HeldSession.make(handle, identity: identity, caseDir: caseDir))
+	return HeldStart.started(HeldSession.make(handle, identity: identity, caseDir: caseDir))
 end 'sessionHeldAt'
 
 function startHeld(mutates session McpSession, argumentsJson String) returns JsonDoc throws McpClientError

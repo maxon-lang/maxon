@@ -34,7 +34,10 @@ function nextOutcome(mutates reader TarOfCounted) returns String
 	let given = try reader.next() otherwise (e) 'faulted'
 		return e.displayReason()
 	end 'faulted'
-	return "an entry" if given.isSome() else "none"
+	return match given 'given'
+		entry gives "an entry"
+		ended gives "ended"
+	end 'given'
 end 'nextOutcome'
 
 function requireOutcome(mutates reader TarOfCounted, wanted String, asks Asks)
@@ -46,15 +49,15 @@ end 'requireOutcome'
 test 'behind two zero blocks the source is read to its end, and then asked no more'
 	// Two reads bring the end mark, five the rest of the content and one its end.
 	var reader = TarOfCounted.over(Counted.over(archiveAndMore(), piece: 1024, failsAt: 0))
-	requireOutcome(reader, wanted: "none", asks: 7)
-	requireOutcome(reader, wanted: "none", asks: 7)
+	requireOutcome(reader, wanted: "ended", asks: 7)
+	requireOutcome(reader, wanted: "ended", asks: 7)
 end 'behind two zero blocks the source is read to its end, and then asked no more'
 
 test 'a source that fails behind the end mark is unread, and the next call goes on'
 	var reader = TarOfCounted.over(Counted.over(archiveAndMore(), piece: 1024, failsAt: 4))
 	requireOutcome(reader, wanted: "the archive could not be read: the stream timed out", asks: 4)
-	requireOutcome(reader, wanted: "none", asks: 8)
-	requireOutcome(reader, wanted: "none", asks: 8)
+	requireOutcome(reader, wanted: "ended", asks: 8)
+	requireOutcome(reader, wanted: "ended", asks: 8)
 end 'a source that fails behind the end mark is unread, and the next call goes on'
 
 test 'a source that has ended before the end mark is whole is not asked again'
@@ -62,8 +65,8 @@ test 'a source that has ended before the end mark is whole is not asked again'
 	var bytes = ByteArray.create(0)
 	bytes.resize(512)
 	var reader = TarOfCounted.over(Counted.over(bytes, piece: 1024, failsAt: 0))
-	requireOutcome(reader, wanted: "none", asks: 2)
-	requireOutcome(reader, wanted: "none", asks: 2)
+	requireOutcome(reader, wanted: "ended", asks: 2)
+	requireOutcome(reader, wanted: "ended", asks: 2)
 end 'a source that has ended before the end mark is whole is not asked again'
 
 test 'after a read of the source that failed while an entry was passed over, no entry is current'
@@ -81,5 +84,5 @@ test 'after a read of the source that failed while an entry was passed over, no 
 	requireOutcome(reader, wanted: "the archive could not be read: the stream timed out", asks: 3)
 	let after = try reader.readContent(100) otherwise panic("readContent after an unread")
 	if not after.isEmpty() then panic("readContent gave {after.count()} bytes of an entry passed over")
-	requireOutcome(reader, wanted: "none", asks: 7)
+	requireOutcome(reader, wanted: "ended", asks: 7)
 end 'after a read of the source that failed while an entry was passed over, no entry is current'

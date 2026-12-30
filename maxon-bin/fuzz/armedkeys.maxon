@@ -1,0 +1,99 @@
+// ArmedShape is how a case has the arms of a match on a part of a table's owner give or read a key, or a run of keys, of the table.
+enum ArmedShape
+	bound = "a let of the key that an arm binds"
+	assigned = "an assignment of the key that an arm binds"
+	either = "a let of a key that each of two arms gives"
+	walked = "a let of the run that an arm binds"
+	held = "a key in the record that an arm binds"
+end 'ArmedShape'
+
+// ArmedPlace is where the call that changes the owner stands beside the match.
+enum ArmedPlace
+	before = "before the match"
+	within = "in the arm that is run"
+	leaves = "in an arm that leaves"
+	after = "after the match"
+end 'ArmedPlace'
+
+// armedCase reads the table of an owner by a key that a match on a part of the owner gives or binds, and has a call put another owner
+// in its place or grow its table, before the match, in the arm that is run, in one that leaves or after the match. A read that a
+// replacement comes before is E3057, and is past the end of the new owner's table. Calmed, the call grows the table.
+function armedCase(mutates g OrderedGen, calm bool) returns CaseText
+	let shape = chosen(g.rng, from: ArmedShape.allCases)
+	let replaces = g.rng.chance(halfTheTime)
+	var place = chosen(g.rng, from: ArmedPlace.allCases)
+	// A key in a record that an arm binds is known only where the match lends the owner's own part, which lets nothing change the
+	// owner in an arm: only a refused case changes it there, and calmed it has no call.
+	if shape == ArmedShape.held and (place == ArmedPlace.leaves or (place == ArmedPlace.within and not replaces)) then place = ArmedPlace.before
+	let still = shape == ArmedShape.held and calm
+	let copies = not still and (place == ArmedPlace.within or place == ArmedPlace.leaves or (shape != ArmedShape.held and g.rng.chance(halfTheTime)))
+	// The arm that takes the key from elsewhere in the owner is the one run.
+	let other = shape == ArmedShape.either and place != ArmedPlace.within and g.rng.chance(halfTheTime)
+	let changes = "{g.helper}Changes"
+	let owner = "{g.helper}Owner"
+	let part = "{g.helper}Part"
+	let hop = "{g.helper}Hop"
+	let keys = "{g.helper}Keys"
+	g.helpers.push(typeDeclaration("{kwType} {hop}", name: hop, fields: ["{kwVar} key {kwAs} NodeKey"], methods: [method("{kwStatic} {kwFunction} make(key NodeKey) {kwReturns} Self", name: "make", body: ["{kwReturn} Self{braced("key: key")}"])]))
+	g.helpers.push(block("{kwUnion} {part}", label: part, body: ["top", "under(key NodeKey)", "kids(run KeyRange {kwWith} NodeKey)", "held(hop {hop})"]))
+	g.helpers.push([aliased(keys, to: "Array {kwWith} NodeKey")])
+	let filled = match shape 'filled'
+		bound or
+		assigned or
+		either gives "{part}.under(k)"
+		walked gives "{part}.kids(o.nodes.keys())"
+		held gives "{part}.held({hop}.make(k))"
+	end 'filled'
+	var fill = ["{kwLet} k = o.nodes.push(9)", "o.keys.push(k)"]
+	if not other then fill.push("o.part = {filled}")
+	let empty = "{kwVar} o = Self{braced("keys: {keys}.create(0), part: {part}.top, nodes: nodesOf(4)")}"
+	let makes = method("{kwStatic} {kwFunction} make(n Tag) {kwReturns} Self", name: "make", body: joined(joined([empty], after: labelled("{kwFor} _ {kwIn} 0 {kwUpto} n", label: "fill", body: fill)), after: ["{kwReturn} o"]))
+	let subject = "o.part.clone()" if copies else "o.part"
+	let call = "{changes}(o)"
+	let left = panicking("{braced(call)}") if place == ArmedPlace.leaves else panicking("no key")
+	let sum = "got = mixed(got, worth: o.nodes.get(key))"
+	var body = ["{kwVar} got = 1 {kwAs} Tag"]
+	if place == ArmedPlace.before then body.push("_ = {call}")
+	match shape 'shape'
+		bound then body.append(matchGiving("{kwLet} key", subject: subject, binds: "under(key)", gives: "key", top: left, unread: ["kids", "held"], call: call, place: place))
+		assigned then body.append(joined(["{kwVar} key = o.nodes.push(5)"], after: matchGiving("key", subject: subject, binds: "under(key)", gives: "key", top: left, unread: ["kids", "held"], call: call, place: place)))
+		either then body.append(matchGiving("{kwLet} key", subject: subject, binds: "under(key)", gives: "key", top: tried("o.keys.get(0)", fallback: left), unread: ["kids", "held"], call: call, place: place))
+		walked then body.append(matchGiving("{kwLet} run", subject: subject, binds: "kids(run)", gives: "run.clone()", top: left, unread: ["under", "held"], call: call, place: place))
+		held then body.append(armedRead(subject, call: call, calls: place == ArmedPlace.within and not still))
+	end 'shape'
+	if place == ArmedPlace.after then body.push("_ = {call}")
+	match shape 'read'
+		bound or
+		assigned or
+		either then body.push(sum)
+		walked then body.append(labelled("{kwFor} key {kwIn} run", label: "run", body: [sum]))
+		held then break
+	end 'read'
+	body.push("{kwReturn} got")
+	let refused = replaces and (place == ArmedPlace.within or (place == ArmedPlace.after and shape != ArmedShape.held))
+	let rows = 1 if place == ArmedPlace.before else 0
+	g.helpers.push(method("{kwFunction} {changes}({kwMutates} o {owner}) {kwReturns} Tag", name: changes, body: ["o = {owner}.make({rows})" if replaces and not (refused and calm) else "_ = o.nodes.push(3)", "{kwReturn} 7"]))
+	let fields = ["{kwVar} keys {kwAs} {keys}", "{kwVar} part {kwAs} {part}"]
+	let changing = "puts another in its place" if replaces else "grows its table"
+	return summedOwner(g, owner: owner, fields: fields, makes: makes, sum: body, rows: 1, result: oneRowRead(shape == ArmedShape.walked), facts: "{OrderedTaker.armed.rawValue}, {shape.rawValue}, beside a call that {changing} {place.rawValue}", refused: refused, broken: refused)
+end 'armedCase'
+
+// matchGiving gives to the target what the match on subject gives: gives in the arm that binds, after the call where that stands
+// within, top in the arm of the part that holds no key, and nothing in those of the cases unread.
+function matchGiving(target String, subject String, binds String, gives String, top String, unread StringList, call String, place ArmedPlace) returns StringList
+	let value = "{gives} {kwIf} {call} > 0 {kwElse} {gives}" if place == ArmedPlace.within else gives.clone()
+	let none = panicking("no key")
+	var arms = ["{binds} {kwGives} {value}", "top {kwGives} {top}"]
+	for name in unread 'unread'
+		arms.push("{name} {kwGives} {none}")
+	end 'unread'
+	return labelled("{target} = {kwMatch} {subject}", label: "part", body: arms)
+end 'matchGiving'
+
+// armedRead reads the table by the key in the record that an arm binds, after the call where it calls.
+function armedRead(subject String, call String, calls bool) returns StringList
+	let read = "o.nodes.get(hop.key)"
+	let worth = "{read} {kwIf} {call} > 0 {kwElse} 0" if calls else read
+	let none = panicking("no key")
+	return labelled("{kwMatch} {subject}", label: "part", body: ["held(hop) {kwThen} got = mixed(got, worth: {worth})", "top {kwThen} {none}", "under {kwThen} {none}", "kids {kwThen} {none}"])
+end 'armedRead'

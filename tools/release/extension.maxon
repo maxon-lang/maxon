@@ -48,36 +48,41 @@ union ExtensionError implements Error
 	git(error GitError)
 	notJson(revision String)
 	noVersion(revision String)
+	missing(revision String, name String)
+
+	function isMissing() returns bool
+		return match self 'error'
+			missing gives true
+			git or
+			notJson or
+			noVersion gives false
+		end 'error'
+	end 'isMissing'
 
 	function message() returns String
 		return match self 'error'
 			git(error) gives error.message()
 			notJson(revision) gives "release: {extensionManifest} at {revision} is not JSON"
 			noVersion(revision) gives "release: {extensionManifest} at {revision} declares no version"
+			missing(revision, name) gives "release: {name} not found at {revision}"
 		end 'error'
 	end 'message'
 end 'ExtensionError'
 
-// extensionManifestField is the text of a top-level field of the extension's manifest as committed at the revision, none where
-// the revision has no manifest or the manifest no such text.
-function extensionManifestField(root String, revision String, field String, mutates processes P) uses P returns Option with String throws ExtensionError where P implements ProcessDoor
-	match consumes try fileOfExtension(root, revision: revision, path: extensionManifest, processes: processes) 'manifest'
-		some(text) then return try manifestText(text, revision: revision, field: field)
-		none then return Option.none
-	end 'manifest'
+function extensionManifestField(root String, revision String, field String, mutates processes P) uses P returns String throws ExtensionError where P implements ProcessDoor
+	let manifest = try fileOfExtension(root, revision: revision, path: extensionManifest, processes: processes)
+	let doc = try Json.parse(manifest) otherwise throw ExtensionError.notJson(revision.clone())
+	let text = try jsonText(doc, node: doc.root, name: field) otherwise throw ExtensionError.missing(revision.clone(), name: field.clone())
+	return try nonEmptyText(text) otherwise throw ExtensionError.missing(revision.clone(), name: field.clone())
 end 'extensionManifestField'
 
-function manifestText(manifest String, revision String, field String) returns Option with String throws ExtensionError
-	let doc = try Json.parse(manifest) otherwise throw ExtensionError.notJson(revision.clone())
-	match jsonText(doc, node: doc.root, name: field) 'field'
-		some(text) then return nonEmptyText(text)
-		none then return Option.none
-	end 'field'
-end 'manifestText'
-
-function fileOfExtension(root String, revision String, path String, mutates processes P) uses P returns Option with String throws ExtensionError where P implements ProcessDoor
+function fileOfExtension(root String, revision String, path String, mutates processes P) uses P returns String throws ExtensionError where P implements ProcessDoor
 	return try gitFileAt(root, revision: revision, path: path, processes: processes) otherwise (error) 'unread'
-		throw ExtensionError.git(error)
+		match error 'git'
+			missingFile then throw ExtensionError.missing(revision.clone(), name: path.clone())
+			absent or
+			failed then throw ExtensionError.git(error)
+		end 'git'
 	end 'unread'
 end 'fileOfExtension'
 
@@ -102,16 +107,19 @@ end 'refuse'
 // extensionGate decides for the release at `revision`, against `previous` or, where none is given, the newest release tag that
 // the revision does not contain: a publishing run is at the release's own tag, against which nothing would have changed. The
 // manifest and the CHANGELOG are read as committed at the revision.
-function extensionGate(root String, revision String, previous Option with String, mutates processes P) uses P returns ExtensionGate throws ExtensionError where P implements ProcessDoor
+function extensionGate(root String, revision String, previous SuppliedText, mutates processes P) uses P returns ExtensionGate throws ExtensionError where P implements ProcessDoor
 	var since = previous.clone()
-	if not since.isSome() 'newest'
-		since = try newestReleaseTag(root, notContaining: Option.some(revision.clone()), processes: processes) otherwise (error) 'untagged'
+	if not since.isGiven() 'newest'
+		let tags = try releaseTags(root, notContaining: SuppliedText.given(revision.clone()), processes: processes) otherwise (error) 'untagged'
 			throw ExtensionError.git(error)
 		end 'untagged'
+		if let newest = try tags.first().clone() 'tagged'
+			since = SuppliedText.given(newest)
+		end 'tagged'
 	end 'newest'
 	match since 'range'
-		some(tag) then return try gateSinceRelease(root, revision: revision, since: tag, processes: processes)
-		none then return try gateOfFirstRelease(root, revision: revision, processes: processes)
+		given(tag) then return try gateSinceRelease(root, revision: revision, since: tag, processes: processes)
+		omitted then return try gateOfFirstRelease(root, revision: revision, processes: processes)
 	end 'range'
 end 'extensionGate'
 
@@ -133,10 +141,11 @@ function gateSinceRelease(root String, revision String, since String, mutates pr
 	let now = try versionAt(root, revision: revision, processes: processes)
 	// A release with no manifest, or none that names a version, had no version that this one could repeat.
 	var was = ""
-	match consumes try extensionManifestField(root, revision: since, field: versionField, processes: processes) 'previous'
-		some(version) then was = version
-		none then break
-	end 'previous'
+	if let version = try extensionManifestField(root, revision: since, field: versionField, processes: processes) 'previous'
+		was = version
+	end 'previous' else (error) 'unread'
+		if not error.isMissing() then throw error
+	end 'unread'
 	let unbumped = was == now
 	if unbumped then refuseUnbumped(explanation, since: since, version: now, changed: changed)
 	let unready = try refuseContents(explanation, root: root, revision: revision, version: now, processes: processes)
@@ -146,10 +155,10 @@ function gateSinceRelease(root String, revision String, since String, mutates pr
 end 'gateSinceRelease'
 
 function versionAt(root String, revision String, mutates processes P) uses P returns String throws ExtensionError where P implements ProcessDoor
-	match consumes try extensionManifestField(root, revision: revision, field: versionField, processes: processes) 'version'
-		some(version) then return version
-		none then throw ExtensionError.noVersion(revision.clone())
-	end 'version'
+	return try extensionManifestField(root, revision: revision, field: versionField, processes: processes) otherwise (error) 'unread'
+		if error.isMissing() then throw ExtensionError.noVersion(revision.clone())
+		throw error
+	end 'unread'
 end 'versionAt'
 
 function refuseUnbumped(mutates explanation StringArray, since String, version String, changed StringArray)
@@ -170,10 +179,12 @@ function refuseContents(mutates explanation StringArray, root String, revision S
 	end 'uncalendared'
 	// The CHANGELOG is the marketplace's page of changes, published inside the extension and never corrected after.
 	var unready = false
-	match consumes try fileOfExtension(root, revision: revision, path: extensionChangelog, processes: processes) 'changelog'
-		some(changelog) then unready = refuseChangelog(explanation, changelog: changelog, version: version)
-		none then unready = refuseNoChangelog(explanation, revision: revision, version: version)
-	end 'changelog'
+	if let changelog = try fileOfExtension(root, revision: revision, path: extensionChangelog, processes: processes) 'changelog'
+		unready = refuseChangelog(explanation, changelog: changelog, version: version)
+	end 'changelog' else (error) 'unread'
+		if not error.isMissing() then throw error
+		unready = refuseNoChangelog(explanation, revision: revision, version: version)
+	end 'unread'
 	return refused or unready
 end 'refuseContents'
 
@@ -229,7 +240,7 @@ function isCount(text String) returns bool
 end 'isCount'
 
 union ExtensionRequest
-	decide(revision String, previous Option with String)
+	decide(revision String, previous SuppliedText)
 	help
 	refused(message String)
 end 'ExtensionRequest'
@@ -240,7 +251,7 @@ end 'extensionUsage'
 
 function extensionRequest(args StringArray) returns ExtensionRequest
 	var revision = headRevision.clone()
-	var previous = Option.none as Option with String
+	var previous = SuppliedText.omitted
 	for arg in args 'arguments'
 		if arg.startsWith(revisionFlag) 'at'
 			revision = (try arg.cutPrefix(revisionFlag) otherwise panic("extensionRequest: the flag starts it")).clone()
@@ -249,7 +260,7 @@ function extensionRequest(args StringArray) returns ExtensionRequest
 		end 'help' else if arg.startsWith("-") 'unknown'
 			return ExtensionRequest.refused("release: unknown argument '{arg}'")
 		end 'unknown' else 'tag'
-			previous = nonEmptyText(arg)
+			previous = try SuppliedText.given(nonEmptyText(arg)) otherwise SuppliedText.omitted
 		end 'tag'
 	end 'arguments'
 	return ExtensionRequest.decide(revision, previous: previous)
@@ -264,7 +275,7 @@ function runExtension(args StringArray, root String, mutates processes P, mutate
 end 'runExtension'
 
 // The answer on standard output, for a script to read, and what the gate says of it on standard error.
-function sayGate(root String, revision String, previous Option with String, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+function sayGate(root String, revision String, previous SuppliedText, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
 	let gate = try extensionGate(root, revision: revision, previous: previous, processes: processes) otherwise (error) 'undecided'
 		terminal.complain(error.message())
 		return exitFailed

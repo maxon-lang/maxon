@@ -32,6 +32,26 @@ enum Direction
 	end 'wanted'
 end 'Direction'
 
+// TreeEntry is whether a file has an entry in the tree, as only a file with an inode of its own does.
+union TreeEntry
+	outsideTree
+	at(entry EntryIndex)
+
+	function index() returns EntryIndex throws Miss
+		return match self 'entry'
+			at(entry) gives entry
+			outsideTree throws Miss.notFound
+		end 'entry'
+	end 'index'
+
+	function isInTree() returns bool
+		return match self 'entry'
+			at gives true
+			outsideTree gives false
+		end 'entry'
+	end 'isInTree'
+end 'TreeEntry'
+
 // OpenFile is an open file: its object, its access mode, its status flags, those of them that it was opened with and that nothing
 // changes (kept), how many descriptors, mappings and calls that wait refer to it, its entry in the tree, which only a file with an inode of
 // its own has, and its position, which only a file that has places moves; and, of a FIFO, how many openings for writing there had been where
@@ -42,14 +62,14 @@ type OpenFile
 	var access as Count
 	var flags as Count
 	var kept as Count
-	var entry as Option with EntryIndex
+	var entry as TreeEntry
 	var position as Count
 	var references as Count
 	var writersBefore as Count
 	var begun as bool
 
 	static function make(object ObjectIndex, access Count, flags Count) returns OpenFile
-		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, entry: Option.none, position: 0, references: 1, writersBefore: 0, begun: true}
+		return OpenFile{object: object, access: access, flags: flags and settableFlags, kept: 0, entry: TreeEntry.outsideTree, position: 0, references: 1, writersBefore: 0, begun: true}
 	end 'make'
 
 	function allows(direction Direction) returns bool
@@ -186,26 +206,39 @@ end 'Piece'
 
 typealias Pieces = Array with Piece
 
+// TransferPlace is where in its file a transfer moves bytes: at the file's position, or at a place that the call gave.
+union TransferPlace
+	atPosition
+	at(place Count)
+
+	function isAtPosition() returns bool
+		return match self 'place'
+			atPosition gives true
+			at gives false
+		end 'place'
+	end 'isAtPosition'
+end 'TransferPlace'
+
 // Request is what a read or a write asks to move: where the bytes go or come from, how many there are, the flags of a send or a receive
-// (MSG_), whether the call has waited, how many bytes it moved before that, and the place in the file where it is to move them, none for the
-// file's position. What a message of several buffers (pieces) sends comes from them, and what sendfile does from the system (held).
+// (MSG_), whether the call has waited, how many bytes it moved before that, and where in the file it is to move them. What a message of
+// several buffers (pieces) sends comes from them, and what sendfile does from the system (held).
 type Request
 	var address as Count
 	var bytes as Count
 	var flags as Count
 	var waited as bool
 	var before as Count
-	var place as Option with Count
+	var place as TransferPlace
 	var pieces as Pieces
 	var held as ByteArray
 
 	static function make(address Count, bytes Count, flags Count = 0) returns Request
-		return Request{address: address, bytes: bytes, flags: flags, waited: false, before: 0, place: Option.none, pieces: Pieces.create(0), held: ByteArray.create(0)}
+		return Request{address: address, bytes: bytes, flags: flags, waited: false, before: 0, place: TransferPlace.atPosition, pieces: Pieces.create(0), held: ByteArray.create(0)}
 	end 'make'
 
 	static function placed(address Count, bytes Count, place Count) returns Request
 		var request = Request.make(address, bytes: bytes)
-		request.place = Option.some(place)
+		request.place = TransferPlace.at(place)
 		return request
 	end 'placed'
 
@@ -271,7 +304,7 @@ union Transfer
 	// moved is how many bytes it moved now.
 	function moved() returns Count
 		return match self 'transfer'
-			done(value, _) gives 0 if errnoOf(value).isSome() else value
+			done(value, _) gives 0 if isFailure(value) else value
 			partly(moved, _) gives moved
 			unread(moved) gives moved
 			refused or
@@ -300,23 +333,25 @@ interface FileObject
 	function cuts(direction Direction, asked Count) returns Cuts
 	// ready is the events that an open file of the object is ready for now. A kind may keep that who asked found no room.
 	function ready(mutates self, file OpenFile) returns Count
-	// watchPoints are what a report of events of the object, which stands at the place given, hands over to the thread that gets it, none
-	// for a kind that the model's event queues and polls do not watch.
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+	// watched is whether the model's event queues and polls watch a kind, and watchPoints are what a report of events of an object of such a
+	// kind, which stands at the place given, hands over to the thread that gets it.
+	function watched() returns bool
+	function watchPoints(at ObjectIndex, events Count) returns Points
 	// closePoints are what the last close of an open file of the object hands over.
 	function closePoints(at ObjectIndex, file OpenFile) returns Points
-	// expiry is the model time at which the clock alone next makes the object ready, none where it does not.
+	// expiry is the model time at which the clock alone next makes the object ready.
 	function expiry(files OpenFiles) returns Deadline
 	function wakeSources(at ObjectIndex, files OpenFiles, mutates sources WakeSources)
 	function awaitsAccept(child ObjectIndex) returns bool
 	// clockReached is what the clock, which has reached the model time now, does to the object, and the events that it made.
 	function clockReached(mutates self, now Count) returns Count
-	// status is what fstat gives of the object at the place given, none for a kind it is a gap of.
-	function status(at ObjectIndex) returns Option with FileStatus
-	// anonymousName is what the system calls a kind of object that no file system has a name for (anon_inode_getfd), none for another.
-	function anonymousName() returns Option with String
-	// unread is how many bytes the object holds that no read has taken (FIONREAD), none for a kind it is a gap of.
-	function unread() returns Option with Count
+	// status is what fstat gives of the object at the place given, and throws for a kind it is a gap of.
+	function status(at ObjectIndex) returns FileStatus throws Miss
+	// anonymousName is what the system calls a kind of object that no file system has a name for (anon_inode_getfd), and throws for
+	// another.
+	function anonymousName() returns String throws Miss
+	// unread is how many bytes the object holds that no read has taken (FIONREAD), and throws for a kind it is a gap of.
+	function unread() returns Count throws Miss
 	// refusesTerminalRequests is whether the object is no terminal and its ioctl is known to answer ENOTTY to a request of one, false
 	// for a kind it is a gap of.
 	function refusesTerminalRequests() returns bool
@@ -327,12 +362,12 @@ interface FileObject
 	// turn is whom of those that wait in a read or a write of the object, which stands at the place given, Linux wakes.
 	function turn(at ObjectIndex, direction Direction) returns Turn
 	function kind() returns ObjectKind
-	// passes is what the last change of the object does to another one, none where it does nothing, and receives has the object take in what
-	// another one passed, and is the events that it made.
-	function passes(mutates self) returns Option with Passed
+	// passes is what the last change of the object does to another one, and throws where it does nothing, and receives has the object take in
+	// what another one passed, and is the events that it made.
+	function passes(mutates self) returns Passed throws Miss
 	function receives(mutates self, consumes passed Passed) returns Count
-	// dispatches takes what the object sends over the loopback since it was last asked, none where it sends nothing.
-	function dispatches(mutates self) returns Option with Dispatches
+	// dispatches takes what the object sends over the loopback since it was last asked, and throws where it sends nothing.
+	function dispatches(mutates self) returns Dispatches throws Miss
 	// heldBytes is what the object has taken of the host since it was made.
 	function heldBytes() returns Count
 end 'FileObject'
@@ -347,12 +382,16 @@ extension FileObject
 	end 'wakeSources'
 
 	// A kind says these alone where it can be watched, where the clock does something to it, and where its close does.
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
-		return Option.none
+	function watched() returns bool
+		return false
+	end 'watched'
+
+	function watchPoints(at ObjectIndex, events Count) returns Points
+		panic("model: the points of a kind that no event queue or poll watches")
 	end 'watchPoints'
 
 	function expiry(files OpenFiles) returns Deadline
-		return Option.none
+		return Deadline.endless
 	end 'expiry'
 
 	function clockReached(mutates self, now Count) returns Count
@@ -377,16 +416,16 @@ extension FileObject
 		return Points.create(0)
 	end 'closePoints'
 
-	function unread() returns Option with Count
-		return Option.none
+	function unread() returns Count throws Miss
+		throw Miss.notFound
 	end 'unread'
 
 	function refusesTerminalRequests() returns bool
 		return false
 	end 'refusesTerminalRequests'
 
-	function anonymousName() returns Option with String
-		return Option.none
+	function anonymousName() returns String throws Miss
+		throw Miss.notFound
 	end 'anonymousName'
 
 	function endedShort() returns Count
@@ -401,16 +440,16 @@ extension FileObject
 		return ObjectKind.other
 	end 'kind'
 
-	function passes(mutates self) returns Option with Passed
-		return Option.none
+	function passes(mutates self) returns Passed throws Miss
+		throw Miss.notFound
 	end 'passes'
 
 	function receives(mutates self, consumes passed Passed) returns Count
 		panic("model: something is passed to an object that has no peer")
 	end 'receives'
 
-	function dispatches(mutates self) returns Option with Dispatches
-		return Option.none
+	function dispatches(mutates self) returns Dispatches throws Miss
+		throw Miss.notFound
 	end 'dispatches'
 end 'FileObject'
 
@@ -436,7 +475,11 @@ type AbsentObject implements FileObject
 		panic("model: what an object that is out of its place is ready for")
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+	function watched() returns bool
+		panic("model: whether an object that is out of its place is watched")
+	end 'watched'
+
+	function watchPoints(at ObjectIndex, events Count) returns Points
 		panic("model: the points of an object that is out of its place")
 	end 'watchPoints'
 
@@ -452,11 +495,11 @@ type AbsentObject implements FileObject
 		panic("model: the clock moves an object that is out of its place")
 	end 'clockReached'
 
-	function status(at ObjectIndex) returns Option with FileStatus
+	function status(at ObjectIndex) returns FileStatus throws Miss
 		panic("model: the status of an object that is out of its place")
 	end 'status'
 
-	function unread() returns Option with Count
+	function unread() returns Count throws Miss
 		panic("model: the unread bytes of an object that is out of its place")
 	end 'unread'
 
@@ -480,7 +523,7 @@ type AbsentObject implements FileObject
 		panic("model: the kind of an object that is out of its place")
 	end 'kind'
 
-	function passes(mutates self) returns Option with Passed
+	function passes(mutates self) returns Passed throws Miss
 		panic("model: what an object that is out of its place passes")
 	end 'passes'
 
@@ -488,7 +531,7 @@ type AbsentObject implements FileObject
 		panic("model: something is passed to an object that is out of its place")
 	end 'receives'
 
-	function dispatches(mutates self) returns Option with Dispatches
+	function dispatches(mutates self) returns Dispatches throws Miss
 		panic("model: what an object that is out of its place sends")
 	end 'dispatches'
 
@@ -539,7 +582,7 @@ end 'PlacedObject'
 typealias PlacedObjects = Array with PlacedObject
 
 // OpenFiles is every open file and object of the run, what the objects hold of the host (FileObject.heldBytes), a model time
-// that no expiry of an object comes before (nextExpiry), none where no object has one, the signalfds among the objects, and the network
+// that no expiry of an object comes before (nextExpiry), the signalfds among the objects, and the network
 // that the TCP sockets among them are on.
 type OpenFiles
 	var files as OpenFileList
@@ -551,7 +594,7 @@ type OpenFiles
 	var locks as FileLocks
 
 	static function new() returns OpenFiles
-		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.none, signalfds: ObjectIndexes.create(0), net: Loopback.still(), locks: FileLocks.none()}
+		return OpenFiles{files: OpenFileList.create(0), objects: PlacedObjects.create(0), held: 0, nextExpiry: Deadline.endless, signalfds: ObjectIndexes.create(0), net: Loopback.still(), locks: FileLocks.none()}
 	end 'new'
 
 	function made(mutates self, consumes object FileObject) returns ObjectIndex
@@ -591,7 +634,7 @@ type OpenFiles
 	end 'setFlags'
 
 	// keeps gives an open file what stands in it from its opening on: the flags that nothing changes, its entry in the tree, and writersBefore.
-	function keeps(mutates self, at OpenFileIndex, flags Count, entry Option with EntryIndex, writersBefore Count)
+	function keeps(mutates self, at OpenFileIndex, flags Count, entry TreeEntry, writersBefore Count)
 		let slot = at as ElementIndex
 		if slot >= files.count() then panic("model: the open file {at}, which the run has not made")
 		files.get(slot).kept = flags
@@ -620,8 +663,9 @@ type OpenFiles
 	// stirsOf is how often the open files that a wait holds were told of anything, or how often the wait for a file's lock was woken, which no
 	// other event of the file wakes.
 	function stirsOf(wait Wait) returns Count
-		let asking = wait.on.midway().asking()
-		if asking.isSome() then return locks.wakesOf(asking.unwrap())
+		if let asking = try wait.on.midway().asking() 'asking'
+			return locks.wakesOf(asking)
+		end 'asking'
 		var stirs = 0 as Count
 		for numbered in wait.on.files() 'files'
 			stirs = ir.wrapAdd(stirs, b: self.wakesOf(numbered.file, events: reportableEvents()))
@@ -699,9 +743,8 @@ type OpenFiles
 		if events != 0 then self.woke(at, events: events)
 		let place = at as ElementIndex
 		if place >= objects.count() then panic("model: the object {at}, which the run has not made")
-		match consumes objects.get(place).object.passes() 'passes'
-			some(passed) then self.passedOn(passed)
-			none then break
+		if let passed = try objects.get(place).object.passes() 'passes'
+			self.passedOn(passed)
 		end 'passes'
 		self.dispatched(at)
 	end 'changed'
@@ -710,9 +753,8 @@ type OpenFiles
 	function dispatched(mutates self, sender ObjectIndex)
 		let place = sender as ElementIndex
 		if place >= objects.count() then panic("model: the object {sender}, which the run has not made")
-		let sent = objects.get(place).object.dispatches()
-		if not sent.isSome() then return
-		for dispatch in sent.unwrap() 'dispatches'
+		let sent = try objects.get(place).object.dispatches() otherwise return
+		for dispatch in sent 'dispatches'
 			net.send(sender, dispatch: dispatch.clone())
 		end 'dispatches'
 		self.segmentsArrived()
@@ -758,7 +800,7 @@ type OpenFiles
 		for at in 0 upto objects.count() 'objects'
 			made.push(objects.get(at).object.clockReached(now))
 		end 'objects'
-		nextExpiry = Deadline.none
+		nextExpiry = Deadline.endless
 		for placed in objects 'next'
 			nextExpiry = earlier(nextExpiry.clone(), b: placed.object.expiry(self))
 		end 'next'

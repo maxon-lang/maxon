@@ -46,15 +46,11 @@ function renameAnswerOf(mutates session Session, call jsonrpc.Call) returns json
 end 'renameAnswerOf'
 
 function renameAnswer(asked Asked, position TextPosition, index UseIndex, newName String) returns jsonrpc.Reply
-	let standing = leftOutModuleAt(asked, position: position)
+	let standing = try CursorCode.excluded(try leftOutModuleAt(asked, position: position)) otherwise CursorCode.active
 	var answer = usesAt(asked, position: position, index: index, includeDeclaration: true)
 	if answer.sites.isEmpty() 'label'
-		var read as ReadAt
-		match consumes readAt(asked, position: position) 'read'
-			some(found) then read = found
-			// The check read nothing here, as in a body that a syntax error refused, which its module's errors say.
-			none then return incompleteRename(shortRename(asked, index: index, sought: LeftOutSought.nothing, standing: standing))
-		end 'read'
+		// A syntax error can leave the body unchecked.
+		let read = try readAt(asked, position: position) otherwise return incompleteRename(shortRename(asked, index: index, sought: LeftOutSought.nothing, standing: standing))
 		let module = asked.snapshot.project.moduleAt(read.file.module)
 		let span = FileTree.of(read.file.start, finish: read.file.finish)
 		var blocks = Blocks.create(0)
@@ -88,9 +84,8 @@ function renameAnswer(asked Asked, position TextPosition, index UseIndex, newNam
 	end 'unnamed'
 	var incomplete = shortRename(asked, index: index, sought: answer.sought, standing: standing)
 	if not incomplete.isEmpty() then return incompleteRename(incomplete)
-	let captured = capturedUse(asked.snapshot.project, declarations: answer.declarations, newName: newName)
-	if captured.isSome() 'captures'
-		warnReader(captured.unwrap().warning(answer.name, newName: newName))
+	try requireNoCapture(asked.snapshot.project, declarations: answer.declarations, newName: newName) otherwise (captured) 'captures'
+		warnReader(captured.warning(answer.name, newName: newName))
 		return jsonrpc.Reply.nothing()
 	end 'captures'
 	let files = placedUses(asked, answer: answer, renaming: true, incomplete: incomplete)
@@ -106,7 +101,7 @@ function isName(text String) returns bool
 end 'isName'
 
 // shortRename are the modules that may hide a use that a rename would have to write.
-function shortRename(asked Asked, index UseIndex, sought LeftOutSought, standing Option with Count) returns IncompleteModules
+function shortRename(asked Asked, index UseIndex, sought LeftOutSought, standing CursorCode) returns IncompleteModules
 	var incomplete = index.incomplete.clone()
 	addLeftOut(asked.snapshot, sought: sought, standing: standing, into: incomplete)
 	return incomplete
@@ -133,8 +128,8 @@ function addClosers(module ast.Module, range ModuleFile, lines LineIndex, writte
 	for block in blocks 'blocks'
 		if not written.has(block.nameAt) then continue 'blocks'
 		match block.closer 'closer'
-			some(at) then into.push(RenamedSpan.name(lines.spanOf(at, until: endOfName(at, name: block.name))))
-			none then continue 'blocks'
+			named(at) then into.push(RenamedSpan.name(lines.spanOf(at, until: endOfName(at, name: block.name))))
+			unnamed then continue 'blocks'
 		end 'closer'
 	end 'blocks'
 end 'addClosers'

@@ -1,6 +1,6 @@
 interface CodeSource
 	function sidecar() returns borrowed mxdbg.MxdbgReader
-	function codeOf(f Count) returns Option with ByteArray
+	function codeOf(f Count) returns ByteArray throws Miss
 end 'CodeSource'
 
 // ImageCode is the code of an image no debugger has written a trap into, so the text its file holds is the text that runs.
@@ -16,19 +16,32 @@ type ImageCode implements CodeSource
 		return reader
 	end 'sidecar'
 
-	function codeOf(f Count) returns Option with ByteArray
+	function codeOf(f Count) returns ByteArray throws Miss
 		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
 		let past = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
-		if past > text.count() then return Option.none
+		if past > text.count() then throw Miss.notFound
 		var code = ByteArray.create(0)
 		for i in start upto past 'bytes'
 			code.push(text.get(i))
 		end 'bytes'
-		return Option.some(code)
+		return code
 	end 'codeOf'
 end 'ImageCode'
 
 let tsdSlotBytes = wordBytes
+
+// ThreadBase is what the thread register of a thread holds, which its context is found from.
+export union ThreadBase
+	baseless
+	known(address Count)
+
+	function address() returns Count throws Miss
+		return match self 'base'
+			baseless throws Miss.notFound
+			known(address) gives address
+		end 'base'
+	end 'address'
+end 'ThreadBase'
 
 // ContextRoute is how a thread's context is found from its base, the thread register's: through the thread-local slot that the
 // key the image holds at keyOffset names, among a Windows TEB's inline slots or in a macOS thread's TSD array; in the slot that
@@ -39,36 +52,34 @@ union ContextRoute
 	tsdSlot(keyOffset Count)
 	baseSlot
 	base
+	unrouted
 
-	// of is the route of a sidecar's program, none for a Windows or macOS one whose sidecar lacks the key's global.
-	static function of(reader mxdbg.MxdbgReader) returns Option with ContextRoute
+	// of is the route of a sidecar's program. A Windows or macOS one whose sidecar lacks the key's global has none.
+	static function of(reader mxdbg.MxdbgReader) returns ContextRoute throws Miss
 		let target = programTarget(reader)
-		let keyOffset = match consumes reader.globalNamed(tlsOffsetGlobal) 'key'
-			some(g) gives Option.some(g.imageOffset)
-			none gives Option.none as Option with Count
-		end 'key'
-		return match target.system 'system'
-			windows gives keyed(keyOffset, macos: false)
-			macos gives keyed(keyOffset, macos: true)
-			linux gives match target.arch 'arch'
-				x64 gives Option.some(ContextRoute.baseSlot)
-				arm64 gives Option.some(ContextRoute.base)
-				wasm32 gives panic("debugger: wasm32 has no Linux thread")
-			end 'arch'
-			wasi gives panic("debugger: no debug session walks a Wasi program")
+		match target.system 'system'
+			windows then return ContextRoute.tebSlot(try reader.globalNamed(tlsOffsetGlobal).imageOffset otherwise throw Miss.notFound)
+			macos then return ContextRoute.tsdSlot(try reader.globalNamed(tlsOffsetGlobal).imageOffset otherwise throw Miss.notFound)
+			linux then break
+			wasi then panic("debugger: no debug session walks a Wasi program")
 		end 'system'
+		return match target.arch 'arch'
+			x64 gives ContextRoute.baseSlot
+			arm64 gives ContextRoute.base
+			wasm32 gives panic("debugger: wasm32 has no Linux thread")
+		end 'arch'
 	end 'of'
 
 	// contextAt is the context of a thread of the program whose image is at imageBase, by the thread's base, 0 for a thread that
 	// has no base or no context yet.
-	function contextAt(memory M, base Option with Count, imageBase Count) uses M returns Count where M implements ProgramMemory
-		if not base.isSome() then return 0
-		let at = base.clone().unwrap()
+	function contextAt(memory M, base ThreadBase, imageBase Count) uses M returns Count where M implements ProgramMemory
+		let at = try base.address() otherwise return 0
 		return match self 'route'
 			tebSlot(keyOffset) gives memory.knownWord(plus(at, by: plus(target.tebTlsSlotsOffset, by: self.keyWord(memory, imageBase: imageBase, keyOffset: keyOffset))))
 			tsdSlot(keyOffset) gives memory.knownWord(plus(at, by: scaled(self.keyWord(memory, imageBase: imageBase, keyOffset: keyOffset), by: tsdSlotBytes)))
 			baseSlot gives memory.knownWord(at)
 			base gives at
+			unrouted gives 0
 		end 'route'
 	end 'contextAt'
 
@@ -76,14 +87,6 @@ union ContextRoute
 		return memory.knownWord(plus(imageBase, by: keyOffset))
 	end 'keyWord'
 end 'ContextRoute'
-
-// keyed is the route of a Windows or macOS program through the key at keyOffset, none where the sidecar names no key.
-function keyed(consumes keyOffset Option with Count, macos bool) returns Option with ContextRoute
-	return match consumes keyOffset 'key'
-		some(k) gives Option.some(ContextRoute.tsdSlot(k) if macos else ContextRoute.tebSlot(k))
-		none gives Option.none
-	end 'key'
-end 'keyed'
 
 // SystemRecord is where a thread's context holds the words of its system record, and by which words the frame is found that a door which
 // left a green thread's stack runs with on the worker's: the stack pointer that the thread's switch to the green thread kept, at
@@ -100,7 +103,7 @@ type SystemRecord
 	var nested as Count
 	var linkBelow as Count
 
-	static function read(reader mxdbg.MxdbgReader) returns Option with SystemRecord
+	static function read(reader mxdbg.MxdbgReader) returns SystemRecord throws Miss
 		var lacks = false
 		let (below, link) = match programTarget(reader).arch 'arch'
 			x64 gives (mxdbg.WorkerFrameBelowX64FigureName, mxdbg.NestedDoorBelowX64FigureName)
@@ -109,27 +112,40 @@ type SystemRecord
 		end 'arch'
 		let worker = figureOf(reader, name: mxdbg.ContextSwitchOffsetFigureName, lacks: lacks)
 		let record = SystemRecord{at: figureOf(reader, name: mxdbg.ContextSystemRecordOffsetFigureName, lacks: lacks), sp: figureOf(reader, name: mxdbg.SystemRecordSpOffsetFigureName, lacks: lacks), fp: figureOf(reader, name: mxdbg.SystemRecordFpOffsetFigureName, lacks: lacks), pc: figureOf(reader, name: mxdbg.SystemRecordPcOffsetFigureName, lacks: lacks), workerSp: plus(worker, by: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks)), frameBelow: figureOf(reader, name: below, lacks: lacks), nested: figureOf(reader, name: mxdbg.ContextNestedDoorOffsetFigureName, lacks: lacks), linkBelow: figureOf(reader, name: link, lacks: lacks)}
-		if lacks then return Option.none
-		return Option.some(record)
+		if lacks then throw Miss.notFound
+		return record
 	end 'read'
 
 	// workerFrame is where the frame record lies that a door which leaves a green thread's stack runs with on the worker's, by the word that the
 	// last switch to a green thread kept, none where that word is no stack pointer.
-	function workerFrame(memory M, context Count) uses M returns Option with Count where M implements ProgramMemory
+	function workerFrame(memory M, context Count) uses M returns Count throws Miss where M implements ProgramMemory
 		let kept = memory.knownWord(plus(context, by: workerSp))
-		if kept < frameBelow then return Option.none
-		return Option.some(minus(kept, by: frameBelow))
+		if kept < frameBelow then throw Miss.notFound
+		return minus(kept, by: frameBelow)
 	end 'workerFrame'
 
 	// calledAt is the frame record of the door that the record of a context is of, on the stack that the door was called on: right under the
 	// record's stack pointer. It is whole from before the door writes that word until after it clears it, on either stack while the green
 	// thread's moves. It is none where the word is 0, for a thread in no door.
-	function calledAt(memory M, context Count) uses M returns Option with Count where M implements ProgramMemory
+	function calledAt(memory M, context Count) uses M returns Count throws Miss where M implements ProgramMemory
 		let called = memory.knownWord(plus(context, by: plus(at, by: sp)))
-		if called < frameRecordBytes then return Option.none
-		return Option.some(minus(called, by: frameRecordBytes))
+		if called < frameRecordBytes then throw Miss.notFound
+		return minus(called, by: frameRecordBytes)
 	end 'calledAt'
 end 'SystemRecord'
+
+// SystemRecordLayout is whether a sidecar describes the system record of a thread's context.
+union SystemRecordLayout
+	undescribed
+	described(record SystemRecord)
+
+	function layout() returns SystemRecord throws Miss
+		return match self 'record'
+			undescribed throws Miss.notFound
+			described(record) gives record.clone()
+		end 'record'
+	end 'layout'
+end 'SystemRecordLayout'
 
 // mostNestedDoors is far past the doors that a thread uses in one another: a function on the worker's stack and a signal's handler over it
 // each call the system's code.
@@ -163,13 +179,26 @@ type SwitchedStack
 	var fp as Count
 	var pushed as Count
 
-	static function read(reader mxdbg.MxdbgReader) returns Option with SwitchedStack
+	static function read(reader mxdbg.MxdbgReader) returns SwitchedStack throws Miss
 		var lacks = false
 		let switched = SwitchedStack{to: figureOf(reader, name: mxdbg.ContextSwitchToOffsetFigureName, lacks: lacks), sp: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks), fp: figureOf(reader, name: mxdbg.SwitchRbpOffsetFigureName, lacks: lacks), pushed: figureOf(reader, name: mxdbg.StackSwitchArm64PushedBytesFigureName, lacks: lacks)}
-		if lacks then return Option.none
-		return Option.some(switched)
+		if lacks then throw Miss.notFound
+		return switched
 	end 'read'
 end 'SwitchedStack'
+
+// SwitchLayout is whether a sidecar describes where a context names the switch record that its thread goes on to.
+union SwitchLayout
+	undescribed
+	described(switched SwitchedStack)
+
+	function layout() returns SwitchedStack throws Miss
+		return match self 'switched'
+			undescribed throws Miss.notFound
+			described(switched) gives switched.clone()
+		end 'switched'
+	end 'layout'
+end 'SwitchLayout'
 
 // ReturnStub is where a program's rt.returnPreempt stands and the figures by which a walk reads a changed return: a thread
 // stopped in the stub, and the words of the thread's context and of the green thread's record that lead to the original.
@@ -182,21 +211,21 @@ type ReturnStub
 	var returnTo as Count
 
 	// of is none for a program with no stub, which changes no return.
-	static function of(reader mxdbg.MxdbgReader, textBase Count) returns Option with ReturnStub
+	static function of(reader mxdbg.MxdbgReader, textBase Count) returns ReturnStub throws Miss
 		var lacks = false
 		let frameBytes = figureOf(reader, name: mxdbg.ReturnPreemptX64FrameBytesFigureName, lacks: lacks)
 		let endingBytes = figureOf(reader, name: mxdbg.ReturnPreemptX64EndingBytesFigureName, lacks: lacks)
 		let contextGreen = figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks)
 		let returnTo = figureOf(reader, name: mxdbg.GreenReturnToOffsetFigureName, lacks: lacks)
-		if lacks then return Option.none
+		if lacks then throw Miss.notFound
 		for f in 0 upto reader.functionCount() 'functions'
 			if reader.nameOf(reader.funcs, i: f) == ir.rtSymbol(ir.Rt.rtReturnPreempt) 'found'
 				let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
 				let past = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
-				return Option.some(ReturnStub{entry: plus(textBase, by: start), bytes: minus(past, by: start), frameBytes: frameBytes, endingBytes: endingBytes, contextGreen: contextGreen, returnTo: returnTo})
+				return ReturnStub{entry: plus(textBase, by: start), bytes: minus(past, by: start), frameBytes: frameBytes, endingBytes: endingBytes, contextGreen: contextGreen, returnTo: returnTo}
 			end 'found'
 		end 'functions'
-		return Option.none
+		throw Miss.notFound
 	end 'of'
 
 	function holds(pc Count) returns bool
@@ -204,13 +233,87 @@ type ReturnStub
 	end 'holds'
 end 'ReturnStub'
 
+// ProgramStub is whether a program has the stub that a changed return leads to.
+union ProgramStub
+	stubless
+	stubbed(stub ReturnStub)
+
+	function figures() returns ReturnStub throws Miss
+		return match self 'stub'
+			stubless throws Miss.notFound
+			stubbed(stub) gives stub.clone()
+		end 'stub'
+	end 'figures'
+end 'ProgramStub'
+
+// StackLayout is whether a sidecar describes where the ends of a thread's stacks are.
+union StackLayout
+	undescribed
+	described(records StackRecords)
+
+	function layout() returns StackRecords throws Miss
+		return match self 'records'
+			undescribed throws Miss.notFound
+			described(records) gives records.clone()
+		end 'records'
+	end 'layout'
+end 'StackLayout'
+
+// WalkedGreen is which green thread keeps the changed return of a stack that is walked: the one that the context of the walked thread names,
+// or the record of one that no OS thread runs.
+union WalkedGreen
+	ofThread
+	parked(record Count)
+
+	function parkedRecord() returns Count throws Miss
+		return match self 'green'
+			ofThread throws Miss.notFound
+			parked(record) gives record
+		end 'green'
+	end 'parkedRecord'
+end 'WalkedGreen'
+
+// FrameRegisters is whether a frame of a walk has the registers that a thread stands with.
+union FrameRegisters
+	unheld
+	held(registers RegisterFile)
+
+	function file() returns RegisterFile throws Miss
+		return match self 'registers'
+			unheld throws Miss.notFound
+			held(registers) gives registers.clone()
+		end 'registers'
+	end 'file'
+
+	function isHeld() returns bool
+		return match self 'registers'
+			unheld gives false
+			held gives true
+		end 'registers'
+	end 'isHeld'
+end 'FrameRegisters'
+
+// FrameLink is the return that the link register of a frame holds: unlinked where a call pushes its return (x64), and for a frame not read
+// from registers.
+union FrameLink
+	unlinked
+	linked(address Count)
+
+	function address() returns Count throws Miss
+		return match self 'link'
+			unlinked throws Miss.notFound
+			linked(address) gives address
+		end 'link'
+	end 'address'
+end 'FrameLink'
+
 // Behind is where the registers are that a frame goes on with (FrameWalk.registerOf).
 union Behind
 	// call is a frame that stands in a call of the frame before it in the walk, or the first of one, whose registers are its own.
 	call
 	// door is one that stands in a call of a door, by whose record the walk came to it: right under its stack pointer. standing are the registers
 	// of a thread that stands in the door itself.
-	door(standing Option with RegisterFile)
+	door(standing FrameRegisters)
 	// system is one in a call of code that is not the program's.
 	system
 	// preempted is code that rt.asyncPreempt stopped, whose registers are in the frame of the stub.
@@ -221,20 +324,29 @@ end 'Behind'
 
 // RegisterFind is what one frame says of a register: its word, none where it cannot be told, or that the frame which it called has it.
 union RegisterFind
-	told(word Option with Count)
+	told(word Count)
+	untold
 	inCallee
 
-	static function unknown() returns RegisterFind
-		return RegisterFind.told(Option.none)
-	end 'unknown'
+	// held is what a register file says of a register, untold past it.
+	static function held(registers RegisterFile, number Count) returns RegisterFind
+		return RegisterFind.told(try registers.register(number) otherwise return RegisterFind.untold)
+	end 'held'
 
 	function isInCallee() returns bool
 		return match self 'find'
-			told gives false
+			told or
+			untold gives false
 			inCallee gives true
 		end 'find'
 	end 'isInCallee'
 end 'RegisterFind'
+
+// wordKept is what the program's memory says of a register that it keeps at an address, untold where it cannot be read.
+function wordKept(memory M, address Count) uses M returns RegisterFind where M implements ProgramMemory
+	let read = try memory.readWord(address) otherwise return RegisterFind.untold
+	return RegisterFind.told(read)
+end 'wordKept'
 
 // KnownSaves are the saves of the functions that a walk has asked for, so that a deep recursion reads the code of its function once.
 type KnownSaves
@@ -247,12 +359,11 @@ type KnownSaves
 	// know has it know a function's saves, and gives whether the function's code can be read.
 	function know(mutates self, code C, arch ast.TargetArch, func Count) uses C returns bool where C implements CodeSource
 		if byFunction.has(func) then return true
-		let read = code.codeOf(func)
-		if not read.isSome() then return false
+		let read = try code.codeOf(func) otherwise return false
 		let reader = code.sidecar()
 		let switches = reader.nameOf(reader.funcs, i: func) == ir.rtSymbol(ir.Rt.rtStackSwitch)
 		let prologue = reader.word(reader.funcs, i: func, field: mxdbg.MxdbgFuncPrologueOffset) as Count
-		byFunction.insert(func, value: switchSaves(arch, code: read.unwrap()) if switches else registerSaves(arch, code: read.unwrap(), prologue: prologue))
+		byFunction.insert(func, value: switchSaves(arch, code: read) if switches else registerSaves(arch, code: read, prologue: prologue))
 		return true
 	end 'know'
 
@@ -265,14 +376,13 @@ export type PhysicalFrame implements Cloneable
 	export var pc as Count
 	export var sp as Count
 	export var fp as Count
-	// none where a call pushes its return (x64) and for a frame not read from registers
-	var link as Option with Count
+	var link as FrameLink
 	export var top as bool
-	var registers as Option with RegisterFile
+	var registers as FrameRegisters
 	var behind as Behind
 
-	static function make(pc Count, sp Count, fp Count, consumes link Option with Count, top bool, consumes behind Behind = Behind.call) returns PhysicalFrame
-		return PhysicalFrame{pc: pc, sp: sp, fp: fp, link: link, top: top, registers: Option.none, behind: behind}
+	static function make(pc Count, sp Count, fp Count, consumes link FrameLink, top bool, consumes behind Behind = Behind.call) returns PhysicalFrame
+		return PhysicalFrame{pc: pc, sp: sp, fp: fp, link: link, top: top, registers: FrameRegisters.unheld, behind: behind}
 	end 'make'
 
 	// leftBy is the frame that called the door in which a thread stands, at the seed of a walk.
@@ -292,22 +402,53 @@ export let mostFrames = 100 as Count
 // frame lies above what it called (walksOn), so a chain with more of them returns into itself.
 let mostDescents = 100 as Count
 
-// StackTrail is a walk of a stack as far as it has gone (FrameWalk.goOn): the frame that it is at, none past the outermost one, and whether
-// it ended where the stack's calls return into themselves.
-type StackTrail
-	var at as Option with PhysicalFrame
-	var base as Option with Count
-	var changed as Option with ChangedReturn
-	var descents as Count
-	var broken as bool
+// TrailPosition is where a walk of a stack has come to.
+union TrailPosition
+	frame(at PhysicalFrame)
+	// outermost is past the outermost frame, or on a stack that has none.
+	outermost
+	// looped is where the stack's calls return into themselves.
+	looped
 
-	static function from(consumes at Option with PhysicalFrame, consumes base Option with Count, consumes changed Option with ChangedReturn) returns StackTrail
-		return StackTrail{at: at, base: base, changed: changed, descents: 0, broken: false}
+	function reached() returns PhysicalFrame throws Miss
+		return match self 'position'
+			frame(at) gives at.clone()
+			outermost or
+			looped throws Miss.notFound
+		end 'position'
+	end 'reached'
+
+	function isFrame() returns bool
+		return match self 'position'
+			frame gives true
+			outermost or
+			looped gives false
+		end 'position'
+	end 'isFrame'
+
+	function isLooped() returns bool
+		return match self 'position'
+			looped gives true
+			frame or
+			outermost gives false
+		end 'position'
+	end 'isLooped'
+end 'TrailPosition'
+
+// StackTrail is a walk of a stack as far as it has gone (FrameWalk.goOn).
+type StackTrail
+	var at as TrailPosition
+	var base as ThreadBase
+	var changed as ReturnChange
+	var descents as Count
+
+	static function from(consumes at TrailPosition, consumes base ThreadBase, consumes changed ReturnChange) returns StackTrail
+		return StackTrail{at: at, base: base, changed: changed, descents: 0}
 	end 'from'
 
 	// none is the trail of a stack that has no frame to walk.
 	static function none() returns StackTrail
-		return StackTrail.from(Option.none, base: Option.none, changed: Option.none)
+		return StackTrail.from(TrailPosition.outermost, base: ThreadBase.baseless, changed: ReturnChange.unchanged)
 	end 'none'
 end 'StackTrail'
 
@@ -321,16 +462,73 @@ type WalkedStack
 	end 'make'
 end 'WalkedStack'
 
-// ProgramSearch is what a search of a stack for the innermost frame in the program's own code came to: that frame and the one that it
-// called, none of which there is where the stack holds none, and whether the search ended where the stack's calls return into themselves.
-type ProgramSearch
-	var frame as Option with PhysicalFrame
-	var called as Option with PhysicalFrame
-	var broken as bool
+// CalledFrame is what a frame of a walk called: nothing that the walk came through, where it is the innermost.
+union CalledFrame
+	innermost
+	into(callee PhysicalFrame)
 
-	static function make(consumes frame Option with PhysicalFrame, consumes called Option with PhysicalFrame, broken bool) returns ProgramSearch
-		return ProgramSearch{frame: frame, called: called, broken: broken}
-	end 'make'
+	function callee() returns PhysicalFrame throws Miss
+		return match self 'called'
+			innermost throws Miss.notFound
+			into(callee) gives callee.clone()
+		end 'called'
+	end 'callee'
+
+	function hasCallee() returns bool
+		return match self 'called'
+			innermost gives false
+			into gives true
+		end 'called'
+	end 'hasCallee'
+end 'CalledFrame'
+
+// ProgramSearch is what a search of a stack for the innermost frame in the program's own code came to.
+union ProgramSearch
+	found(frame PhysicalFrame, called CalledFrame)
+	absent
+	// looped is a search that ended where the stack's calls return into themselves.
+	looped
+
+	function foundFrame() returns PhysicalFrame throws Miss
+		return match self 'search'
+			found(frame, _) gives frame.clone()
+			absent or
+			looped throws Miss.notFound
+		end 'search'
+	end 'foundFrame'
+
+	// callee is the frame that the one found called.
+	function callee() returns PhysicalFrame throws Miss
+		return match self 'search'
+			found(_, called) gives try called.callee()
+			absent or
+			looped throws Miss.notFound
+		end 'search'
+	end 'callee'
+
+	function isFound() returns bool
+		return match self 'search'
+			found gives true
+			absent or
+			looped gives false
+		end 'search'
+	end 'isFound'
+
+	function isLooped() returns bool
+		return match self 'search'
+			looped gives true
+			found or
+			absent gives false
+		end 'search'
+	end 'isLooped'
+
+	function hasCalled() returns bool
+		return match self 'search'
+			found(_, called) gives called.hasCallee()
+			absent or
+			looped gives false
+		end 'search'
+	end 'hasCalled'
 end 'ProgramSearch'
 
 // Return is a frame's return as the walk of one stop reads it. What is kept over a resume of the program is a ReturnPoint.
@@ -354,17 +552,18 @@ enum GrowPoint
 end 'GrowPoint'
 
 function contextSeed(registers RegisterFile) returns PhysicalFrame
-	var seed = PhysicalFrame.make(registers.pc, sp: registers.stackPointer(), fp: registers.framePointer(), link: registers.linkRegister(), top: true)
-	seed.registers = Option.some(registers.clone())
+	var seed = PhysicalFrame.make(registers.pc, sp: registers.stackPointer(), fp: registers.framePointer(), link: FrameLink.unlinked, top: true)
+	if let link = try registers.linkRegister() 'link'
+		seed.link = FrameLink.linked(link)
+	end 'link'
+	seed.registers = FrameRegisters.held(registers.clone())
 	return seed
 end 'contextSeed'
 
 // checkReturnOf is the word that a stopped arm64 thread holds in the register that an entry check keeps the function's return in.
-function checkReturnOf(frame PhysicalFrame) returns Option with Count
-	return match frame.registers 'registers'
-		some(r) gives r.register(arm64CheckReturnNumber())
-		none gives Option.none
-	end 'registers'
+function checkReturnOf(frame PhysicalFrame) returns Count throws Miss
+	let registers = try frame.registers.file()
+	return try registers.register(arm64CheckReturnNumber()) otherwise throw Miss.notFound
 end 'checkReturnOf'
 
 // A caller's frame is read at the call, the byte before its return address: the call may be the last instruction of its function.
@@ -377,23 +576,27 @@ function linuxSignalHandler(name String) returns bool
 	return name == ir.rtSymbol(ir.Rt.rtPreemptHandler) or name == ir.rtSymbol(ir.Rt.rtProfileHandler) or name == ir.rtSymbol(ir.Rt.rtDumpHandler) or name == ir.faultSymbol or name == ir.rtSymbol(ir.Rt.rtInterruptHandler)
 end 'linuxSignalHandler'
 
-function returnAt(memory M, sp Count, pushes Count, fp Count) uses M returns Option with Return where M implements ProgramMemory
+function returnAt(memory M, sp Count, pushes Count, fp Count) uses M returns Return throws Miss where M implements ProgramMemory
 	let slot = plus(sp, by: scaled(pushes, by: wordBytes))
-	let address = memory.readWord(slot)
-	if not address.isSome() then return Option.none
-	return Option.some(Return.make(address.unwrap(), sp: plus(slot, by: wordBytes), fp: fp))
+	let address = try memory.readWord(slot)
+	return Return.make(address, sp: plus(slot, by: wordBytes), fp: fp)
 end 'returnAt'
 
 // deepestFramePointer is the frame pointer a stack's deepest frame runs with, which holds no frame record (FrameWalk.trail).
 let deepestFramePointer = 0 as Count
 
-function callerReturn(memory M, fp Count, sp Count) uses M returns Option with Return where M implements ProgramMemory
-	if fp == deepestFramePointer then return Option.none
-	let saved = memory.readWord(fp)
-	let address = memory.readWord(plus(fp, by: wordBytes))
-	if not saved.isSome() or not address.isSome() then return Option.none
-	return Option.some(Return.make(address.unwrap(), sp: sp, fp: saved.unwrap()))
+function callerReturn(memory M, fp Count, sp Count) uses M returns Return throws Miss where M implements ProgramMemory
+	if fp == deepestFramePointer then throw Miss.notFound
+	let saved = try memory.readWord(fp)
+	let address = try memory.readWord(plus(fp, by: wordBytes))
+	return Return.make(address, sp: sp, fp: saved)
 end 'callerReturn'
+
+// VectorArea is where a Linux signal frame has its vector registers: in the ucontext, or where a word of it points.
+union VectorArea
+	inUcontext
+	pointedAt(offset Count)
+end 'VectorArea'
 
 // Offsets are from the stack pointer at the restorer's first instruction. x64's vector registers are in the FXSAVE area that
 // the ucontext points at (fpstate), arm64's in the ucontext itself.
@@ -401,12 +604,12 @@ type LinuxSigframe
 	var ucontext as Count
 	var registers as Count
 	var vectors as Count
-	var fpstate as Option with Count
+	var fpstate as VectorArea
 
 	static function of(arch ast.TargetArch) returns LinuxSigframe
 		return match arch 'arch'
-			x64 gives LinuxSigframe{ucontext: target.linuxX64SigframeUcontextOffset as Count, registers: target.linuxX64UcontextRegistersOffset as Count, vectors: target.linuxX64FpstateVectorsOffset as Count, fpstate: Option.some(target.linuxX64UcontextFpstateOffset as Count)}
-			arm64 gives LinuxSigframe{ucontext: target.linuxArm64SigframeUcontextOffset as Count, registers: target.linuxArm64UcontextRegistersOffset as Count, vectors: target.linuxArm64UcontextVectorsOffset as Count, fpstate: Option.none}
+			x64 gives LinuxSigframe{ucontext: target.linuxX64SigframeUcontextOffset as Count, registers: target.linuxX64UcontextRegistersOffset as Count, vectors: target.linuxX64FpstateVectorsOffset as Count, fpstate: VectorArea.pointedAt(target.linuxX64UcontextFpstateOffset as Count)}
+			arm64 gives LinuxSigframe{ucontext: target.linuxArm64SigframeUcontextOffset as Count, registers: target.linuxArm64UcontextRegistersOffset as Count, vectors: target.linuxArm64UcontextVectorsOffset as Count, fpstate: VectorArea.inUcontext}
 			wasm32 gives panic("debugger: wasm32 has no of")
 		end 'arch'
 	end 'of'
@@ -419,24 +622,38 @@ type FrameWalk
 	var system as ast.TargetSystem
 	var textBase as Count
 	var imageBase as Count
-	var route as Option with ContextRoute
-	var record as Option with SystemRecord
-	var switched as Option with SwitchedStack
-	var stub as Option with ReturnStub
-	var stacks as Option with StackRecords
+	var route as ContextRoute
+	var record as SystemRecordLayout
+	var switched as SwitchLayout
+	var stub as ProgramStub
+	var stacks as StackLayout
 
 	// textRvaOf is where the sidecar places the image's code from its base, at the base where it places none.
 	static function textRvaOf(reader mxdbg.MxdbgReader) returns Count
-		return match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
-			some(rva) gives rva
-			none gives 0
-		end 'rva'
+		return try reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) otherwise 0
 	end 'textRvaOf'
 
 	static function of(reader mxdbg.MxdbgReader, imageBase Count, textRva Count) returns FrameWalk
 		let target = programTarget(reader)
 		let textBase = plus(imageBase, by: textRva)
-		return FrameWalk{arch: target.arch, system: target.system, textBase: textBase, imageBase: imageBase, route: ContextRoute.of(reader), record: SystemRecord.read(reader), switched: SwitchedStack.read(reader), stub: ReturnStub.of(reader, textBase: textBase), stacks: StackRecords.read(reader)}
+		let route = try ContextRoute.of(reader) otherwise ContextRoute.unrouted
+		var record = SystemRecordLayout.undescribed
+		if let read = try SystemRecord.read(reader) 'read'
+			record = SystemRecordLayout.described(read)
+		end 'read'
+		var switched = SwitchLayout.undescribed
+		if let read = try SwitchedStack.read(reader) 'read'
+			switched = SwitchLayout.described(read)
+		end 'read'
+		var stub = ProgramStub.stubless
+		if let read = try ReturnStub.of(reader, textBase: textBase) 'read'
+			stub = ProgramStub.stubbed(read)
+		end 'read'
+		var stacks = StackLayout.undescribed
+		if let read = try StackRecords.read(reader) 'read'
+			stacks = StackLayout.described(read)
+		end 'read'
+		return FrameWalk{arch: target.arch, system: target.system, textBase: textBase, imageBase: imageBase, route: route, record: record, switched: switched, stub: stub, stacks: stacks}
 	end 'of'
 
 	// Every walk ends at its entry, rt.entry, rt.threadStart or a green thread's rt.greenStart: on Windows and macOS the
@@ -444,32 +661,30 @@ type FrameWalk
 	// thread's stack, the first frame runs with deepestFramePointer, which no record returns from.
 	// A walk of the stack of a green thread that no OS thread runs names its record as parked, which keeps the changed return
 	// of that stack: the context of a thread names the record of every other.
-	function trail(memory M, code C, seed PhysicalFrame, base Option with Count, parked Option with Count = Option.none) uses M, C returns StackTrail where M implements ProgramMemory, C implements CodeSource
+	function trail(memory M, code C, seed PhysicalFrame, base ThreadBase, parked WalkedGreen = WalkedGreen.ofThread) uses M, C returns StackTrail where M implements ProgramMemory, C implements CodeSource
 		let changed = self.changedReturn(memory, base: base, parked: parked)
-		let entered = self.programEntry(memory, code: code, seed: seed, base: base, changed: changed)
-		return StackTrail.from(self.inImage(code, frame: entered), base: base.clone(), changed: changed)
+		var trail = StackTrail.from(TrailPosition.outermost, base: base.clone(), changed: changed)
+		let entered = try self.programEntry(memory, code: code, seed: seed, base: base, changed: trail.changed) otherwise return trail
+		if self.inProgramCode(code, frame: entered) then trail.at = TrailPosition.frame(entered)
+		return trail
 	end 'trail'
 
 	// goOn takes a trail from the frame that it is at to the one that called it.
 	function goOn(memory M, code C, mutates trail StackTrail) uses M, C where M implements ProgramMemory, C implements CodeSource
-		if not trail.at.isSome() then return
-		let left = trail.at.clone().unwrap()
-		trail.at = self.inImage(code, frame: self.callerOf(memory, code: code, frame: left, base: trail.base, changed: trail.changed))
-		if not trail.at.isSome() or trail.at.clone().unwrap().sp > left.sp then return
+		let left = try trail.at.reached() otherwise return
+		trail.at = TrailPosition.outermost
+		let back = try self.callerOf(memory, code: code, frame: left, base: trail.base, changed: trail.changed) otherwise return
+		if not self.inProgramCode(code, frame: back) then return
+		let climbs = back.sp > left.sp
+		trail.at = TrailPosition.frame(back)
+		if climbs then return
 		trail.descents = table.successor(trail.descents)
 		if trail.descents <= mostDescents then return
-		trail.at = Option.none
-		trail.broken = true
+		trail.at = TrailPosition.looped
 	end 'goOn'
 
-	// inImage is a frame that a walk goes on in, none where it is outside the image's code.
-	function inImage(code C, consumes frame Option with PhysicalFrame) uses C returns Option with PhysicalFrame where C implements CodeSource
-		if not frame.isSome() or not self.inProgramCode(code, frame: frame.clone().unwrap()) then return Option.none
-		return frame
-	end 'inImage'
-
 	// frames are the innermost frames of a stack, mostFrames at most.
-	function frames(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns WalkedStack where M implements ProgramMemory, C implements CodeSource
+	function frames(memory M, code C, seed PhysicalFrame, base ThreadBase) uses M, C returns WalkedStack where M implements ProgramMemory, C implements CodeSource
 		return self.framesOn(memory, code: code, trail: self.trail(memory, code: code, seed: seed, base: base))
 	end 'frames'
 
@@ -477,11 +692,12 @@ type FrameWalk
 	function framesOn(memory M, code C, consumes trail StackTrail) uses M, C returns WalkedStack where M implements ProgramMemory, C implements CodeSource
 		var on = trail
 		var frames = PhysicalFrames.create(0)
-		while on.at.isSome() and frames.count() < mostFrames 'walk'
-			frames.push(on.at.clone().unwrap())
+		while frames.count() < mostFrames 'walk'
+			let at = try on.at.reached() otherwise break 'walk'
+			frames.push(at)
 			self.goOn(memory, code: code, trail: on)
 		end 'walk'
-		return WalkedStack.make(frames, cut: on.at.isSome() or on.broken)
+		return WalkedStack.make(frames, cut: on.at.isFrame() or on.at.isLooped())
 	end 'framesOn'
 
 	// isOfProgram is whether a frame stands in the program's own code.
@@ -492,44 +708,37 @@ type FrameWalk
 	// programFrame looks for the innermost frame in the program's own code, from where a trail is on.
 	function programFrame(memory M, code C, consumes trail StackTrail) uses M, C returns ProgramSearch where M implements ProgramMemory, C implements CodeSource
 		var on = trail
-		var called = Option.none as Option with PhysicalFrame
-		while on.at.isSome() 'frames'
-			let frame = on.at.clone().unwrap()
-			if self.isOfProgram(code, frame: frame) then return ProgramSearch.make(on.at.clone(), called: called, broken: false)
+		var called = CalledFrame.innermost
+		while true 'frames'
+			let frame = try on.at.reached() otherwise break 'frames'
+			if self.isOfProgram(code, frame: frame) then return ProgramSearch.found(frame, called: called.clone())
 			self.goOn(memory, code: code, trail: on)
-			called = Option.some(frame)
+			called = CalledFrame.into(frame)
 		end 'frames'
-		return ProgramSearch.make(Option.none, called: Option.none, broken: on.broken)
+		return ProgramSearch.looped if on.at.isLooped() else ProgramSearch.absent
 	end 'programFrame'
 
-	function contextOf(memory M, base Option with Count) uses M returns Count where M implements ProgramMemory
-		return match route 'route'
-			some(r) gives r.contextAt(memory, base: base, imageBase: imageBase)
-			none gives 0
-		end 'route'
+	function contextOf(memory M, base ThreadBase) uses M returns Count where M implements ProgramMemory
+		return route.contextAt(memory, base: base, imageBase: imageBase)
 	end 'contextOf'
 
 	// switchedTo is the switch record that the last switch of a context's thread went on to, or the next goes on to: it is named
 	// before the switch itself (rt.stackSwitch), and one onto a green thread before the thread looks at a hold of it (execute). It is 0 for
 	// a thread that has switched none.
 	function switchedTo(memory M, context Count) uses M returns Count where M implements ProgramMemory
-		return match switched 'switched'
-			some(s) gives memory.knownWord(plus(context, by: s.to))
-			none gives 0
-		end 'switched'
+		let place = try switched.layout() otherwise return 0
+		return memory.knownWord(plus(context, by: place.to))
 	end 'switchedTo'
 
 	// callSp is the stack pointer that the system record of a context holds, from before a door leaves a stack until the thread is
 	// back on it: 0 for a thread in no such call.
 	function callSp(memory M, context Count) uses M returns Count where M implements ProgramMemory
-		return match record 'record'
-			some(r) gives memory.knownWord(plus(context, by: plus(r.at, by: r.sp)))
-			none gives 0
-		end 'record'
+		let place = try record.layout() otherwise return 0
+		return memory.knownWord(plus(context, by: plus(place.at, by: place.sp)))
 	end 'callSp'
 
 	// placeOf is where a stack pointer of the thread of a base stands, by the records of its stacks as they are at this stop.
-	function placeOf(memory M, base Option with Count, thread Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
+	function placeOf(memory M, base ThreadBase, thread Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
 		return self.placeIn(memory, context: self.contextOf(memory, base: base), thread: thread, sp: sp)
 	end 'placeOf'
 
@@ -539,8 +748,7 @@ type FrameWalk
 	// switch off the stack of the one that it named last, so there the stack pointer has to be near the low end. One in the guard of the
 	// thread's signal stack is of a handler's, and on no stack.
 	function placeIn(memory M, context Count, thread Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
-		if not stacks.isSome() then return StackPlace.of(StackEnds.unrecorded(), sp: sp)
-		let records = stacks.clone().unwrap()
+		let records = try stacks.layout() otherwise return StackPlace.of(StackEnds.unrecorded(), sp: sp)
 		let held = records.endsHolding(memory, context: context, thread: thread, sp: sp)
 		if context == 0 or kindOfStack(held.name) != StackKind.unrecorded then return StackPlace.of(held, sp: sp)
 		let own = records.ownEnds(memory, context: context, thread: thread)
@@ -551,96 +759,87 @@ type FrameWalk
 
 	// hasLeftGreen is whether a door that the thread of a context is in the call of has left a green thread's stack.
 	function hasLeftGreen(memory M, context Count) uses M returns bool where M implements ProgramMemory
-		if not record.isSome() or not stacks.isSome() then return false
-		let called = record.clone().unwrap().calledAt(memory, context: context)
-		if not called.isSome() then return false
-		return kindOfStack(stacks.clone().unwrap().endsHolding(memory, context: context, thread: 0, sp: called.unwrap()).name) == StackKind.green
+		let place = try record.layout() otherwise return false
+		let records = try stacks.layout() otherwise return false
+		let called = try place.calledAt(memory, context: context) otherwise return false
+		return kindOfStack(records.endsHolding(memory, context: context, thread: 0, sp: called).name) == StackKind.green
 	end 'hasLeftGreen'
 
 	// outermostPlace is where the outermost frame of a walk stands, none for a walk of no frame.
-	function outermostPlace(memory M, base Option with Count, thread Count, physical PhysicalFrames) uses M returns Option with StackPlace where M implements ProgramMemory
-		if physical.isEmpty() then return Option.none
+	function outermostPlace(memory M, base ThreadBase, thread Count, physical PhysicalFrames) uses M returns StackPlace throws Miss where M implements ProgramMemory
+		if physical.isEmpty() then throw Miss.notFound
 		let sp = table.itemAt(physical, at: table.predecessor(physical.count())).sp
-		return Option.some(self.placeOf(memory, base: base, thread: thread, sp: sp))
+		return self.placeOf(memory, base: base, thread: thread, sp: sp)
 	end 'outermostPlace'
 
 	// keptReturnAt is where the green thread of a walked stack keeps the address of its changed return: the record parked
-	// names, else that of the green thread the context of the thread of a base names, none where neither is one.
-	function keptReturnAt(memory M, base Option with Count, parked Option with Count = Option.none) uses M returns Option with Count where M implements ProgramMemory
-		if not stub.isSome() then return Option.none
-		let s = stub.clone().unwrap()
+	// names, else that of the green thread the context of the thread of a base names. It misses where neither is one.
+	function keptReturnAt(memory M, base ThreadBase, parked WalkedGreen = WalkedGreen.ofThread) uses M returns Count throws Miss where M implements ProgramMemory
+		let s = try stub.figures()
 		var green = 0 as Count
-		if parked.isSome() 'parked'
-			green = parked.clone().unwrap()
+		if let parkedAt = try parked.parkedRecord() 'parked'
+			green = parkedAt
 		end 'parked' else 'running'
 			let context = self.contextOf(memory, base: base)
 			if context != 0 then green = memory.knownWord(plus(context, by: s.contextGreen))
 		end 'running'
-		if green == 0 then return Option.none
-		return Option.some(plus(green, by: s.returnTo))
+		if green == 0 then throw Miss.notFound
+		return plus(green, by: s.returnTo)
 	end 'keptReturnAt'
 
-	// changedReturn is what a walk of a stack reads the stub's address as, none for a program that changes no return.
-	function changedReturn(memory M, base Option with Count, parked Option with Count = Option.none) uses M returns Option with ChangedReturn where M implements ProgramMemory
-		return match stub 'stub'
-			some(s) gives Option.some(ChangedReturn.make(s.entry, original: self.keptReturn(memory, base: base, parked: parked)))
-			none gives Option.none
-		end 'stub'
+	// changedReturn is what a walk of a stack reads the stub's address as.
+	function changedReturn(memory M, base ThreadBase, parked WalkedGreen = WalkedGreen.ofThread) uses M returns ReturnChange where M implements ProgramMemory
+		let s = try stub.figures() otherwise return ReturnChange.unchanged
+		return self.keptReturn(memory, entry: s.entry, base: base, parked: parked)
 	end 'changedReturn'
 
-	function keptReturn(memory M, base Option with Count, parked Option with Count) uses M returns Option with Count where M implements ProgramMemory
-		return match consumes self.keptReturnAt(memory, base: base, parked: parked) 'at'
-			some(at) gives memory.readWord(at)
-			none gives Option.none
-		end 'at'
+	function keptReturn(memory M, entry Count, base ThreadBase, parked WalkedGreen) uses M returns ReturnChange where M implements ProgramMemory
+		let kept = try self.keptReturnAt(memory, base: base, parked: parked) otherwise return ReturnChange.unread(entry)
+		let read = try memory.readWord(kept) otherwise return ReturnChange.unread(entry)
+		return ReturnChange.kept(entry, original: read)
 	end 'keptReturn'
 
 	function standsInReturnStub(pc Count) returns bool
-		return match stub 'stub'
-			some(s) gives s.holds(pc)
-			none gives false
-		end 'stub'
+		let s = try stub.figures() otherwise return false
+		return s.holds(pc)
 	end 'standsInReturnStub'
 
 	// returnedThrough is the frame that a thread stopped in rt.returnPreempt goes on in, the caller of the changed return, at the
 	// address it returned to: what the stub changes holds nothing there, or is put back before it goes on. None where the thread
 	// stands elsewhere, or nothing keeps that address.
-	function returnedThrough(pc Count, sp Count, fp Count, changed Option with ChangedReturn) returns Option with PhysicalFrame
-		if not self.standsInReturnStub(pc) or not changed.isSome() then return Option.none
-		let s = stub.clone().unwrap()
+	function returnedThrough(pc Count, sp Count, fp Count, changed ReturnChange) returns PhysicalFrame throws Miss
+		if not self.standsInReturnStub(pc) then throw Miss.notFound
+		let address = try changed.keptOriginal() otherwise throw Miss.notFound
+		let s = try stub.figures()
 		let callerSp = returnStubCallerSp(arch, system: system, sp: sp, at: minus(pc, by: s.entry), bytes: s.bytes, frameBytes: s.frameBytes, endingBytes: s.endingBytes)
-		return match consumes changed.clone().unwrap().original.clone() 'original'
-			some(address) gives Option.some(PhysicalFrame.make(address, sp: callerSp, fp: fp, link: Option.none, top: false))
-			none gives Option.none
-		end 'original'
+		return PhysicalFrame.make(address, sp: callerSp, fp: fp, link: FrameLink.unlinked, top: false)
 	end 'returnedThrough'
 
 	// A seed outside the program's code is in a call into the system's, by the door that doorOver gives: one nested in another's by its own
 	// frame, and the outermost by the system record, as for a seed in the door that the record is of (leftThrough). Without a record (a call
 	// the stub makes with no record, such as the macOS trampoline's __sigreturn) an arm64 link register that returns into the
 	// program's code names it, or else the first of the system's frame records that does. A torn list leads nowhere.
-	function programEntry(memory M, code C, seed PhysicalFrame, base Option with Count, changed Option with ChangedReturn) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+	function programEntry(memory M, code C, seed PhysicalFrame, base ThreadBase, changed ReturnChange) uses M, C returns PhysicalFrame throws Miss where M implements ProgramMemory, C implements CodeSource
 		if seed.top and self.standsInReturnStub(seed.pc) 'returned'
-			let returned = self.returnedThrough(seed.pc, sp: seed.sp, fp: seed.fp, changed: changed)
-			if not returned.isSome() then return Option.none
-			var caller = returned.unwrap()
+			var caller = try self.returnedThrough(seed.pc, sp: seed.sp, fp: seed.fp, changed: changed)
 			caller.registers = seed.registers.clone()
-			return Option.some(caller)
+			return caller
 		end 'returned'
 		match consumes self.leftThrough(memory, code: code, frame: seed, base: base) 'left'
-			through(caller) then return Option.some(caller.leftBy(seed))
-			torn then return Option.none
+			through(caller) then return caller.leftBy(seed)
+			torn then throw Miss.notFound
 			itsFrame then break
 		end 'left'
-		if self.inProgramCode(code, frame: seed) then return Option.some(self.onOneStack(memory, code: code, seed: seed, base: base))
+		if self.inProgramCode(code, frame: seed) then return self.onOneStack(memory, code: code, seed: seed, base: base)
 		match self.doorOver(memory, context: self.contextOf(memory, base: base), sp: seed.sp) 'door'
-			nested(frameAt) then return calledFrom(memory, frameAt: frameAt)
-			torn then return Option.none
+			nested(frameAt) then return try calledFrom(memory, frameAt: frameAt)
+			torn then throw Miss.notFound
 			recorded then break
 		end 'door'
-		let recorded = self.systemEntry(memory, base: base, sp: seed.sp)
-		if recorded.isSome() then return recorded
-		return self.linkEntry(memory, code: code, seed: seed, changed: changed)
+		if let recorded = try self.systemEntry(memory, base: base, sp: seed.sp) 'recorded'
+			return recorded
+		end 'recorded'
+		return try self.linkEntry(memory, code: code, seed: seed, changed: changed)
 	end 'programEntry'
 
 	// doorOver is the innermost door in whose call the code at a stack pointer of a context's thread is. The thread's list of nested doors
@@ -648,14 +847,13 @@ type FrameWalk
 	// the signal stack, or on the code's own stack below it. The first that is neither is the code's, and where all are, the outermost door.
 	// The runtime's own listings ask the same by the same rule (doorOver, runtime/trace.maxon), but for a torn list.
 	function doorOver(memory M, context Count, sp Count) uses M returns DoorOver where M implements ProgramMemory
-		if context == 0 or not record.isSome() then return DoorOver.recorded
-		let place = record.clone().unwrap()
+		if context == 0 then return DoorOver.recorded
+		let place = try record.layout() otherwise return DoorOver.recorded
 		let bound = self.ownBound(memory, context: context, place: place)
-		var read = memory.readWord(plus(context, by: place.nested))
-		var inner = Option.none as Option with StackPlace
+		var word = plus(context, by: place.nested)
+		var inner = DoorBefore.first
 		for _ in 0 upto mostNestedDoors 'doors'
-			if not read.isSome() then return DoorOver.torn
-			let at = read.clone().unwrap()
+			let at = try memory.readWord(word) otherwise return DoorOver.torn
 			if at == 0 then return DoorOver.recorded
 			let stands = self.stackPlaceIn(memory, context: context, sp: at)
 			if not leadsOut(inner, to: stands) or (kindOfStack(stands.stack) == StackKind.own and plus(at, by: frameRecordBytes) > bound) then return DoorOver.torn
@@ -664,8 +862,8 @@ type FrameWalk
 				apart then return DoorOver.torn
 				later then break
 			end 'stands'
-			inner = Option.some(stands)
-			read = memory.readWord(minus(at, by: place.linkBelow))
+			inner = DoorBefore.door(stands)
+			word = minus(at, by: place.linkBelow)
 		end 'doors'
 		return DoorOver.torn
 	end 'doorOver'
@@ -673,14 +871,11 @@ type FrameWalk
 	// ownBound is what the frame records on the own stack of a context's thread lie below, as the runtime's listings have it (threadBound,
 	// runtime/trace.maxon): the record of the door that left the green thread's stack, where one did, and else the stack's root.
 	function ownBound(memory M, context Count, place SystemRecord) uses M returns Count where M implements ProgramMemory
-		if not stacks.isSome() then return 0
-		let root = stacks.clone().unwrap().ownEnds(memory, context: context, thread: 0).high
+		let records = try stacks.layout() otherwise return 0
+		let root = records.ownEnds(memory, context: context, thread: 0).high
 		if not self.hasLeftGreen(memory, context: context) then return root
-		let made = place.workerFrame(memory, context: context)
-		return match made 'made'
-			some(at) gives at if at < root else root
-			none gives root
-		end 'made'
+		let at = try place.workerFrame(memory, context: context) otherwise return root
+		return at if at < root else root
 	end 'ownBound'
 
 	// stackPlaceIn is placeOf by the context, whose thread needs no name.
@@ -692,12 +887,13 @@ type FrameWalk
 	// it goes on before that stack's frame pointer and, on arm64, its return address, so a thread held between them has registers of
 	// both stacks: the record it loads them from has the whole of the new one's, as the switch leaves them. An arm64 thread held
 	// before that has its return address pushed on the stack it goes off.
-	function onOneStack(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+	function onOneStack(memory M, code C, seed PhysicalFrame, base ThreadBase) uses M, C returns PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		var frame = seed.clone()
-		if not seed.top or not switched.isSome() or not self.isFunctionNamed(code, frame: seed, name: ir.rtSymbol(ir.Rt.rtStackSwitch)) then return frame
+		if not seed.top then return frame
+		let place = try switched.layout() otherwise return frame
+		if not self.isFunctionNamed(code, frame: seed, name: ir.rtSymbol(ir.Rt.rtStackSwitch)) then return frame
 		let context = self.contextOf(memory, base: base)
 		if context == 0 then return frame
-		let place = switched.clone().unwrap()
 		let onto = memory.knownWord(plus(context, by: place.to))
 		if onto == 0 then return frame
 		let resumed = memory.knownWord(plus(onto, by: place.sp))
@@ -717,7 +913,10 @@ type FrameWalk
 		let pair = target.switchReturnBytes(arch)
 		let above = plus(resumed, by: pair)
 		if switches 'onTheNew'
-			popped.link = memory.readWord(resumed)
+			popped.link = FrameLink.unlinked
+			if let link = try memory.readWord(resumed) 'link'
+				popped.link = FrameLink.linked(link)
+			end 'link'
 			popped.sp = above
 			return popped
 		end 'onTheNew'
@@ -727,186 +926,169 @@ type FrameWalk
 
 	// Where the system's code the seed stands in is a leaf, or has not yet saved the link register, the call's frame is the seed's
 	// stack and frame pointers. x64's call pushes its return, which code that keeps no frame pointer leaves the walk no way to find.
-	function linkEntry(memory M, code C, seed PhysicalFrame, changed Option with ChangedReturn) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
-		if not seed.link.isSome() then return Option.none
-		let returned = self.returnedTo(code, address: seed.link.clone().unwrap(), sp: seed.sp, fp: seed.fp, changed: changed)
-		if not returned.isSome() then return Option.none
-		let caller = returned.unwrap()
-		if self.inProgramCode(code, frame: caller) then return Option.some(caller)
-		return self.recordChainEntry(memory, code: code, seed: seed, changed: changed)
+	function linkEntry(memory M, code C, seed PhysicalFrame, changed ReturnChange) uses M, C returns PhysicalFrame throws Miss where M implements ProgramMemory, C implements CodeSource
+		let link = try seed.link.address()
+		let caller = try self.returnedTo(code, address: link, sp: seed.sp, fp: seed.fp, changed: changed)
+		if self.inProgramCode(code, frame: caller) then return caller
+		return try self.recordChainEntry(memory, code: code, seed: seed, changed: changed)
 	end 'linkEntry'
 
 	// Past its prologue, a function of the system has saved the link register in its frame record, which Apple's arm64 ABI has
 	// every function keep, so the chain of records from the seed's frame pointer leads to the first return into the program's
 	// code. Each record lies above the last, within the walk's bound of frames.
-	function recordChainEntry(memory M, code C, seed PhysicalFrame, changed Option with ChangedReturn) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+	function recordChainEntry(memory M, code C, seed PhysicalFrame, changed ReturnChange) uses M, C returns PhysicalFrame throws Miss where M implements ProgramMemory, C implements CodeSource
 		var fp = seed.fp
 		var floor = seed.sp
 		var records = 0 as Count
 		while records < mostFrames 'records'
-			if fp < floor then return Option.none
-			let back = callerReturn(memory, fp: fp, sp: plus(fp, by: frameRecordBytes))
-			if not back.isSome() then return Option.none
-			let r = back.unwrap()
-			let returned = self.returnedTo(code, address: r.address, sp: r.sp, fp: r.fp, changed: changed)
-			if not returned.isSome() then return Option.none
-			let caller = returned.unwrap()
-			if self.inProgramCode(code, frame: caller) then return Option.some(caller)
+			if fp < floor then throw Miss.notFound
+			let r = try callerReturn(memory, fp: fp, sp: plus(fp, by: frameRecordBytes))
+			let caller = try self.returnedTo(code, address: r.address, sp: r.sp, fp: r.fp, changed: changed)
+			if self.inProgramCode(code, frame: caller) then return caller
 			floor = r.sp
 			fp = r.fp
 			records = table.successor(records)
 		end 'records'
-		return Option.none
+		throw Miss.notFound
 	end 'recordChainEntry'
 
 	// returnedTo is the frame that a return word the system's code holds returns to, none where nothing keeps a changed one.
-	function returnedTo(code C, address Count, sp Count, fp Count, changed Option with ChangedReturn) uses C returns Option with PhysicalFrame where C implements CodeSource
-		return match consumes originalReturn(address, changed: changed) 'original'
-			some(at) gives Option.some(self.resumedAt(code, address: at, sp: sp, fp: fp, behind: Behind.system))
-			none gives Option.none
-		end 'original'
+	function returnedTo(code C, address Count, sp Count, fp Count, changed ReturnChange) uses C returns PhysicalFrame throws Miss where C implements CodeSource
+		let at = try originalReturn(address, changed: changed) otherwise throw Miss.notFound
+		return self.resumedAt(code, address: at, sp: sp, fp: fp, behind: Behind.system)
 	end 'returnedTo'
 
 	// systemEntry is the code that called the outermost door, for code at a stack pointer. A record whose pc, its validity flag, is 0 is no
 	// record, whatever its sp and fp hold, and one of a door used later than that code, as by a signal's handler over it, is not the code's.
-	function systemEntry(memory M, base Option with Count, sp Count) uses M returns Option with PhysicalFrame where M implements ProgramMemory
-		if not record.isSome() then return Option.none
-		let place = record.clone().unwrap()
+	function systemEntry(memory M, base ThreadBase, sp Count) uses M returns PhysicalFrame throws Miss where M implements ProgramMemory
+		let place = try record.layout()
 		let context = self.contextOf(memory, base: base)
-		if context == 0 then return Option.none
-		let called = place.calledAt(memory, context: context)
-		if called.isSome() and doorStands(self.stackPlaceIn(memory, context: context, sp: called.unwrap()), code: self.stackPlaceIn(memory, context: context, sp: sp)) == DoorStands.later then return Option.none
-		return self.recordedEntry(memory, context: context, place: place)
+		if context == 0 then throw Miss.notFound
+		if let called = try place.calledAt(memory, context: context) 'called'
+			if doorStands(self.stackPlaceIn(memory, context: context, sp: called), code: self.stackPlaceIn(memory, context: context, sp: sp)) == DoorStands.later then throw Miss.notFound
+		end 'called'
+		return try self.recordedEntry(memory, context: context, place: place)
 	end 'systemEntry'
 
-	function recordedEntry(memory M, context Count, place SystemRecord) uses M returns Option with PhysicalFrame where M implements ProgramMemory
-		if context == 0 then return Option.none
+	function recordedEntry(memory M, context Count, place SystemRecord) uses M returns PhysicalFrame throws Miss where M implements ProgramMemory
+		if context == 0 then throw Miss.notFound
 		let at = plus(context, by: place.at)
 		let pc = memory.knownWord(plus(at, by: place.pc))
-		if pc == 0 then return Option.none
-		return Option.some(PhysicalFrame.make(pc, sp: memory.knownWord(plus(at, by: place.sp)), fp: memory.knownWord(plus(at, by: place.fp)), link: Option.none, top: false, behind: Behind.door(Option.none)))
+		if pc == 0 then throw Miss.notFound
+		return PhysicalFrame.make(pc, sp: memory.knownWord(plus(at, by: place.sp)), fp: memory.knownWord(plus(at, by: place.fp)), link: FrameLink.unlinked, top: false, behind: Behind.door(FrameRegisters.unheld))
 	end 'recordedEntry'
 
 	// returnOf is where a frame returns to. The return of a door that left a stack is in the system record, since its frame on the worker's
 	// stack returns to what the thread did before it ran the green thread.
-	function returnOf(memory M, code C, frame PhysicalFrame, base Option with Count, changed Option with ChangedReturn) uses M, C returns Option with Return where M implements ProgramMemory, C implements CodeSource
-		let read = match consumes self.leftThrough(memory, code: code, frame: frame, base: base) 'left'
-			through(caller) gives Option.some(Return.make(caller.pc, sp: caller.sp, fp: caller.fp))
-			itsFrame gives self.returnWordOf(memory, code: code, frame: frame)
-			torn gives Option.none as Option with Return
+	function returnOf(memory M, code C, frame PhysicalFrame, base ThreadBase, changed ReturnChange) uses M, C returns Return throws Miss where M implements ProgramMemory, C implements CodeSource
+		var back = match consumes self.leftThrough(memory, code: code, frame: frame, base: base) 'left'
+			through(caller) gives Return.make(caller.pc, sp: caller.sp, fp: caller.fp)
+			itsFrame gives try self.returnWordOf(memory, code: code, frame: frame)
+			torn throws Miss.notFound
 		end 'left'
-		if not read.isSome() then return Option.none
-		var back = read.unwrap()
-		let returned = originalReturn(back.address, changed: changed)
-		if not returned.isSome() then return Option.none
-		back.address = returned.unwrap()
-		return Option.some(back)
+		back.address = try originalReturn(back.address, changed: changed) otherwise throw Miss.notFound
+		return back
 	end 'returnOf'
 
 	// returnWordOf is a frame's return as the stack or the link register holds it.
-	function returnWordOf(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Return where M implements ProgramMemory, C implements CodeSource
+	function returnWordOf(memory M, code C, frame PhysicalFrame) uses M, C returns Return throws Miss where M implements ProgramMemory, C implements CodeSource
 		let reader = code.sidecar()
 		let offset = lookupOffset(frame, textBase: textBase)
-		let found = reader.functionAt(offset)
-		if not found.isSome() 'outside'
-			if frame.top then return Option.none
-			return callerFrameReturn(arch, memory: memory, frame: frame, frameSize: Option.none as Option with Count)
+		let f = try reader.functionAt(offset) otherwise 'outside'
+			if frame.top then throw Miss.notFound
+			return try callerFrameReturn(arch, memory: memory, frame: frame, frameSize: FrameSize.outsideFunctions)
 		end 'outside'
-		let f = found.unwrap()
 		let size = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count
-		if ir.growsStack(reader.nameOf(reader.funcs, i: f)) then return self.askedReturn(memory, code: code, frame: frame, size: size)
+		if ir.growsStack(reader.nameOf(reader.funcs, i: f)) then return try self.askedReturn(memory, code: code, frame: frame, size: size)
 		let wake = arch == ast.TargetArch.arm64 and reader.nameOf(reader.funcs, i: f) == ir.rtSymbol(ir.Rt.rtInterruptHandler)
 		if not frame.top 'caller'
-			if wake then return recordBelowCaller(memory, fp: frame.fp)
+			if wake then return try recordBelowCaller(memory, fp: frame.fp)
 			// A Linux x64 signal stub calls the runtime with the interrupted rbp, without making its own record.
 			if arch == ast.TargetArch.x64 and system == ast.TargetSystem.linux and linuxSignalHandler(reader.nameOf(reader.funcs, i: f)) 'handler'
-				let back = returnAt(memory, sp: frame.sp, pushes: size / wordBytes, fp: frame.fp)
-				if not back.isSome() or not self.isEntryOf(code, address: back.clone().unwrap().address, name: ir.rtSymbol(ir.Rt.rtSigreturn)) then return Option.none
+				let back = try returnAt(memory, sp: frame.sp, pushes: size / wordBytes, fp: frame.fp)
+				if not self.isEntryOf(code, address: back.address, name: ir.rtSymbol(ir.Rt.rtSigreturn)) then throw Miss.notFound
 				return back
 			end 'handler'
-			return callerFrameReturn(arch, memory: memory, frame: frame, frameSize: Option.some(size))
+			return try callerFrameReturn(arch, memory: memory, frame: frame, frameSize: FrameSize.sized(size))
 		end 'caller'
 		let prologue = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
 		let at = minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
 		// The interrupt handler reserves wake storage below its frame record, leaving only fp fixed until its final ret.
 		if wake and at >= prologue 'wake'
 			let endAt = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
-			if plus(offset, by: arm64InstructionBytes) < endAt then return recordBelowCaller(memory, fp: frame.fp)
+			if plus(offset, by: arm64InstructionBytes) < endAt then return try recordBelowCaller(memory, fp: frame.fp)
 		end 'wake'
-		let read = code.codeOf(f)
-		if not read.isSome() then return Option.none
-		return topReturn(arch, memory: memory, frame: frame, code: read.unwrap(), at: at, prologue: prologue, frameSize: size)
+		let read = try code.codeOf(f)
+		return try topReturn(arch, memory: memory, frame: frame, code: read, at: at, prologue: prologue, frameSize: size)
 	end 'returnWordOf'
 
 	// registerOf is what the register of a number holds for a frame of a walk, whose frames before it are inner, the innermost first: the
 	// thread's register, the word that something kept of it as it stopped the frame's code, or, for one that calls preserve, the word that the
 	// nearest of the frames below saved it as. None where that cannot be told, as below code of the system's that saves it where it likes, and
 	// for every other register of a frame that stands in a call.
-	function registerOf(memory M, code C, frame PhysicalFrame, inner PhysicalFrames, number Count, mutates saves KnownSaves) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
+	function registerOf(memory M, code C, frame PhysicalFrame, inner PhysicalFrames, number Count, mutates saves KnownSaves) uses M, C returns Count throws Miss where M implements ProgramMemory, C implements CodeSource
 		let preserved = isPreserved(arch, number: number)
-		if not frame.top and not preserved then return Option.none
+		if not frame.top and not preserved then throw Miss.notFound
 		var on = frame.clone()
 		var i = inner.count()
 		while true 'frames'
 			match self.registerAt(memory, code: code, frame: on, number: number, preserved: preserved, inner: inner, met: i, saves: saves) 'found'
-				told(word) then return word.clone()
+				told(word) then return word
+				untold then throw Miss.notFound
 				inCallee then break 'found'
 			end 'found'
 			i = table.predecessor(i)
 			on = table.itemAt(inner, at: i).clone()
 		end 'frames'
-		return Option.none
+		throw Miss.notFound
 	end 'registerOf'
 
 	// registerAt is registerOf by what lies between the frame and the one that it called alone, the last of the first met frames of inner.
 	function registerAt(memory M, code C, frame PhysicalFrame, number Count, preserved bool, inner PhysicalFrames, met Count, mutates saves KnownSaves) uses M, C returns RegisterFind where M implements ProgramMemory, C implements CodeSource
-		if frame.registers.isSome() then return RegisterFind.told(frame.registers.clone().unwrap().register(number))
+		if let registers = try frame.registers.file() 'registers'
+			return RegisterFind.held(registers, number: number)
+		end 'registers'
 		match frame.behind 'behind'
 			preempted then return self.preemptedRegister(memory, frame: frame, number: number, passes: preserved and met > 0)
-			switched(kept) then return self.switchedRegister(memory, code: code, frame: frame, kept: kept, number: number, saves: saves) if preserved else RegisterFind.unknown()
-			system then return RegisterFind.unknown()
-			door(standing) then return self.registerPastDoor(memory, code: code, frame: frame, standing: standing, number: number, inner: inner, met: met, saves: saves) if preserved else RegisterFind.unknown()
+			switched(kept) then return self.switchedRegister(memory, code: code, frame: frame, kept: kept, number: number, saves: saves) if preserved else RegisterFind.untold
+			system then return RegisterFind.untold
+			door(standing) then return self.registerPastDoor(memory, code: code, frame: frame, standing: standing, number: number, inner: inner, met: met, saves: saves) if preserved else RegisterFind.untold
 			call then break 'behind'
 		end 'behind'
-		if not preserved or met == 0 then return RegisterFind.unknown()
+		if not preserved or met == 0 then return RegisterFind.untold
 		let called = table.itemAt(inner, at: table.predecessor(met))
-		let name = self.functionNameOf(code, frame: called)
+		let f = try self.functionOf(code, frame: called) otherwise return RegisterFind.untold
+		let reader = code.sidecar()
+		let name = reader.nameOf(reader.funcs, i: f)
 		// A function in its entry check has saved nothing, and rt.moreStack and the stub of a stop leave alone what calls preserve.
 		if name == ir.rtSymbol(ir.Rt.rtAsyncPreempt) or ir.growsStack(name) then return RegisterFind.inCallee
-		if frame.top then return RegisterFind.unknown()
+		if frame.top then return RegisterFind.untold
 		// A thread on its way through a switch has registers of either side.
-		if called.top and name == ir.rtSymbol(ir.Rt.rtStackSwitch) then return RegisterFind.unknown()
-		let f = self.functionOf(code, frame: called)
-		if not f.isSome() then return RegisterFind.unknown()
-		let found = self.savedFor(memory, code: code, caller: frame, callee: called, func: f.clone().unwrap(), at: self.pastEntry(code, frame: called, func: f.clone().unwrap()), number: number, saves: saves)
-		return RegisterFind.unknown() if found.isInCallee() and not called.top and not self.keepsAcross(code, func: f.unwrap()) else found
+		if called.top and name == ir.rtSymbol(ir.Rt.rtStackSwitch) then return RegisterFind.untold
+		let found = self.savedFor(memory, code: code, caller: frame, callee: called, func: f, at: self.pastEntry(code, frame: called, func: f), number: number, saves: saves)
+		return RegisterFind.untold if found.isInCallee() and not called.top and not self.keepsAcross(code, func: f) else found
 	end 'registerAt'
 
 	// preemptedRegister is a register of code that rt.asyncPreempt stopped. The stub leaves alone what its frame does not hold, up to its switch,
 	// so that a register which calls preserve passes to it.
 	function preemptedRegister(memory M, frame PhysicalFrame, number Count, passes bool) uses M returns RegisterFind where M implements ProgramMemory
-		return match consumes preemptedPlace(arch, sp: frame.sp, number: number) 'place'
-			some(at) gives RegisterFind.told(memory.readWord(at))
-			none gives RegisterFind.inCallee if passes else RegisterFind.unknown()
-		end 'place'
+		let at = try preemptedPlace(arch, sp: frame.sp, number: number) otherwise return RegisterFind.inCallee if passes else RegisterFind.untold
+		return wordKept(memory, address: at)
 	end 'preemptedRegister'
 
 	// registerPastDoor is a register of the code that called a door which the walk came through by its record. What the door has not saved it
 	// leaves alone itself, and is in what it calls only where the walk came from there.
-	function registerPastDoor(memory M, code C, frame PhysicalFrame, standing Option with RegisterFile, number Count, inner PhysicalFrames, met Count, mutates saves KnownSaves) uses M, C returns RegisterFind where M implements ProgramMemory, C implements CodeSource
-		let read = self.calledBy(code, frame: frame)
-		if not read.isSome() then return RegisterFind.unknown()
-		let door = read.unwrap()
+	function registerPastDoor(memory M, code C, frame PhysicalFrame, standing FrameRegisters, number Count, inner PhysicalFrames, met Count, mutates saves KnownSaves) uses M, C returns RegisterFind where M implements ProgramMemory, C implements CodeSource
+		let door = try self.calledBy(code, frame: frame) otherwise return RegisterFind.untold
 		let found = self.savedFor(memory, code: code, caller: frame, callee: frame, func: door, at: 0, number: number, saves: saves)
 		if not found.isInCallee() then return found
-		if standing.isSome() then return RegisterFind.told(standing.clone().unwrap().register(number))
-		if met == 0 or not self.keepsAcross(code, func: door) then return RegisterFind.unknown()
+		if let registers = try standing.file() 'registers'
+			return RegisterFind.held(registers, number: number)
+		end 'registers'
+		if met == 0 or not self.keepsAcross(code, func: door) then return RegisterFind.untold
 		let called = table.itemAt(inner, at: table.predecessor(met))
-		let runs = not called.top and match consumes self.functionOf(code, frame: called) 'runs'
-			some(f) gives f == door
-			none gives false
-		end 'runs'
-		return RegisterFind.inCallee if runs else RegisterFind.unknown()
+		let runs = not called.top and (try (self.functionOf(code, frame: called) == door) otherwise false)
+		return RegisterFind.inCallee if runs else RegisterFind.untold
 	end 'registerPastDoor'
 
 	// keepsAcross is whether what a function has not saved is still in the registers in what it calls: not in rt.hostCall, whose callee is the
@@ -919,43 +1101,36 @@ type FrameWalk
 
 	// savedFor is where the function func has the register that its caller goes on with, where callee stands at the offset at in it.
 	function savedFor(memory M, code C, caller PhysicalFrame, callee PhysicalFrame, func Count, at Count, number Count, mutates saves KnownSaves) uses M, C returns RegisterFind where M implements ProgramMemory, C implements CodeSource
-		if not saves.know(code, arch: arch, func: func) then return RegisterFind.unknown()
+		if not saves.know(code, arch: arch, func: func) then return RegisterFind.untold
 		var bytes = ByteArray.create(0)
-		if callee.top 'top'
-			match consumes code.codeOf(func) 'code'
-				some(read) then bytes = read
-				none then return RegisterFind.unknown()
-			end 'code'
-		end 'top'
+		if callee.top then bytes = try code.codeOf(func) otherwise return RegisterFind.untold
 		// A door that left the stack runs with a frame pointer of another one.
 		let reader = code.sidecar()
 		let recordAt = minus(caller.sp, by: frameRecordBytes) if ir.isWorkerStackDoor(reader.nameOf(reader.funcs, i: func)) else callee.fp
 		return match savedRegister(arch, frame: callee, saves: saves.of(func), code: bytes, at: at, callerSp: caller.sp, record: recordAt, number: number) 'saved'
-			kept(address) gives RegisterFind.told(memory.readWord(address))
+			kept(address) gives wordKept(memory, address: address)
 			inRegister gives RegisterFind.inCallee
-			unknown gives RegisterFind.unknown()
+			unknown gives RegisterFind.untold
 		end 'saved'
 	end 'savedFor'
 
 	// switchedRegister is a register as the switch that frame called keeps it in its record.
 	function switchedRegister(memory M, code C, frame PhysicalFrame, kept Count, number Count, mutates saves KnownSaves) uses M, C returns RegisterFind where M implements ProgramMemory, C implements CodeSource
-		let switch = self.calledBy(code, frame: frame)
-		if not switch.isSome() or not saves.know(code, arch: arch, func: switch.clone().unwrap()) then return RegisterFind.unknown()
-		for save in saves.of(switch.unwrap()) 'saves'
-			if save.number == number then return RegisterFind.told(memory.readWord(plus(kept, by: save.place.clone().unwrap())))
+		let switch = try self.calledBy(code, frame: frame) otherwise return RegisterFind.untold
+		if not saves.know(code, arch: arch, func: switch) then return RegisterFind.untold
+		for save in saves.of(switch) 'saves'
+			if save.number == number then return wordKept(memory, address: plus(kept, by: try save.place.bytesTold() otherwise panic("a switch's save tells its place")))
 		end 'saves'
-		return RegisterFind.unknown()
+		return RegisterFind.untold
 	end 'switchedRegister'
 
 	// calledBy is the function that a frame which stands in a call called by its name, none for a call through an address.
-	function calledBy(code C, frame PhysicalFrame) uses C returns Option with Count where C implements CodeSource
-		let f = self.functionOf(code, frame: frame)
-		if not f.isSome() then return Option.none
-		let read = code.codeOf(f.clone().unwrap())
-		if not read.isSome() then return Option.none
-		let distance = calledBefore(arch, code: read.unwrap(), at: self.pastEntry(code, frame: frame, func: f.unwrap()))
-		if not distance.isSome() then return Option.none
-		return code.sidecar().functionAt(plus(minus(frame.pc, by: textBase), by: distance.unwrap()))
+	function calledBy(code C, frame PhysicalFrame) uses C returns Count throws Miss where C implements CodeSource
+		let f = try self.functionOf(code, frame: frame)
+		let read = try code.codeOf(f)
+		let distance = try calledBefore(arch, code: read, at: self.pastEntry(code, frame: frame, func: f)) otherwise throw Miss.notFound
+		let callee = try code.sidecar().functionAt(plus(minus(frame.pc, by: textBase), by: distance)) otherwise throw Miss.notFound
+		return callee
 	end 'calledBy'
 
 	// pastEntry is how far a frame stands in its function func, whose last instruction may be the call that the frame stands in.
@@ -964,8 +1139,9 @@ type FrameWalk
 		return minus(minus(frame.pc, by: textBase), by: reader.word(reader.funcs, i: func, field: mxdbg.MxdbgFuncCodeStart) as Count)
 	end 'pastEntry'
 
-	function functionOf(code C, frame PhysicalFrame) uses C returns Option with Count where C implements CodeSource
-		return code.sidecar().functionAt(lookupOffset(frame, textBase: textBase))
+	function functionOf(code C, frame PhysicalFrame) uses C returns Count throws Miss where C implements CodeSource
+		let f = try code.sidecar().functionAt(lookupOffset(frame, textBase: textBase)) otherwise throw Miss.notFound
+		return f
 	end 'functionOf'
 
 	// growPoint is where a frame of a routine that ir.growsStack names stands in it. Below the top it waits in a call with its frame made.
@@ -974,16 +1150,14 @@ type FrameWalk
 		let at = self.offsetInFunction(code, frame: frame)
 		if at == 0 or self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtMoreStack)) then return GrowPoint.entered
 		if at < self.functionWord(code, frame: frame, field: mxdbg.MxdbgFuncPrologueOffset) then return GrowPoint.filling
-		return match consumes code.codeOf(code.sidecar().functionAt(minus(frame.pc, by: textBase)).unwrap()) 'code'
-			some(bytes) gives GrowPoint.leaving if returnsNext(arch, code: bytes, at: at) else GrowPoint.framed
-			none gives GrowPoint.framed
-		end 'code'
+		let bytes = try code.codeOf(try code.sidecar().functionAt(minus(frame.pc, by: textBase)) otherwise panic("MxdbgReader.functionAt found nothing")) otherwise return GrowPoint.framed
+		return GrowPoint.leaving if returnsNext(arch, code: bytes, at: at) else GrowPoint.framed
 	end 'growPoint'
 
 	// askedReturn is where a routine that ir.growsStack names goes back to: into the entry check that called it, with the stack pointer and
 	// the frame pointer that the function was entered with. Its frame of size bytes has two frame records: its own at the bottom, which
 	// returns into the check, and over it one that it makes for the function that asks. A frame pointer in the frame is of either.
-	function askedReturn(memory M, code C, frame PhysicalFrame, size Count) uses M, C returns Option with Return where M implements ProgramMemory, C implements CodeSource
+	function askedReturn(memory M, code C, frame PhysicalFrame, size Count) uses M, C returns Return throws Miss where M implements ProgramMemory, C implements CodeSource
 		let point = self.growPoint(code, frame: frame)
 		let past = match point 'point'
 			entered or
@@ -991,72 +1165,75 @@ type FrameWalk
 			filling or
 			framed gives plus(frame.sp, by: size)
 		end 'point'
-		let fp = Option.some(frame.fp) if frame.fp >= past else memory.readWord(plus(frame.sp, by: frameRecordBytes))
-		if not fp.isSome() then return Option.none
-		if arch == ast.TargetArch.x64 then return returnAt(memory, sp: past, pushes: 0, fp: fp.unwrap())
+		var fp = frame.fp
+		if frame.fp < past then fp = try memory.readWord(plus(frame.sp, by: frameRecordBytes))
+		if arch == ast.TargetArch.x64 then return try returnAt(memory, sp: past, pushes: 0, fp: fp)
 		let address = match point 'point'
 			entered or
-			filling gives frame.link.clone()
-			framed gives memory.readWord(plus(frame.sp, by: wordBytes))
-			leaving gives checkReturnOf(frame)
+			filling gives try frame.link.address()
+			framed gives try memory.readWord(plus(frame.sp, by: wordBytes))
+			leaving gives try checkReturnOf(frame)
 		end 'point'
-		if not address.isSome() then return Option.none
-		return Option.some(Return.make(address.unwrap(), sp: past, fp: fp.unwrap()))
+		return Return.make(address, sp: past, fp: fp)
 	end 'askedReturn'
 
 	// askedLink is the return of the function that asks, which its body expects in the link register. None on x64, whose call pushes it.
-	function askedLink(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
-		if arch == ast.TargetArch.x64 then return Option.none
-		return match self.growPoint(code, frame: frame) 'point'
+	function askedLink(memory M, code C, frame PhysicalFrame) uses M, C returns Count throws Miss where M implements ProgramMemory, C implements CodeSource
+		if arch == ast.TargetArch.x64 then throw Miss.notFound
+		match self.growPoint(code, frame: frame) 'point'
 			entered or
-			filling gives checkReturnOf(frame)
-			framed gives memory.readWord(plus(frame.sp, by: frameRecordBytes + wordBytes))
-			leaving gives frame.link.clone()
+			filling then return try checkReturnOf(frame)
+			framed then return try memory.readWord(plus(frame.sp, by: frameRecordBytes + wordBytes))
+			leaving then break
 		end 'point'
+		return try frame.link.address()
 	end 'askedLink'
 
 	// The frame below the trampoline's is the code the signal stopped, which is the system record's frame where that code is in
 	// the system. A return into the trampoline's first instruction and the code rt.asyncPreempt stopped are top frames: they
 	// stand at an instruction no call made. So is a function in its entry check, which has nothing on the stack.
-	function callerOf(memory M, code C, frame PhysicalFrame, base Option with Count, changed Option with ChangedReturn) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+	function callerOf(memory M, code C, frame PhysicalFrame, base ThreadBase, changed ReturnChange) uses M, C returns PhysicalFrame throws Miss where M implements ProgramMemory, C implements CodeSource
 		if self.inTrampoline(code, frame: frame) 'trampoline'
-			let stopped = self.signalStopped(memory, code: code, frame: frame)
-			if not stopped.isSome() then return Option.none
-			return self.programEntry(memory, code: code, seed: stopped.unwrap(), base: base, changed: changed)
+			let stopped = try self.signalStopped(memory, code: code, frame: frame)
+			return try self.programEntry(memory, code: code, seed: stopped, base: base, changed: changed)
 		end 'trampoline'
-		if self.unrecordedPreempt(code, frame: frame) then return self.preemptStopped(memory, code: code, frame: frame)
+		if self.unrecordedPreempt(code, frame: frame) then return try self.preemptStopped(memory, code: code, frame: frame)
 		// Nothing called rt.greenStart: a stack starts in it, and the word above its return address is whatever the stack last held.
-		if self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtGreenStart)) then return Option.none
-		let back = self.returnOf(memory, code: code, frame: frame, base: base, changed: changed)
-		if not back.isSome() then return Option.none
-		let r = back.unwrap()
+		if self.isFunctionNamed(code, frame: frame, name: ir.rtSymbol(ir.Rt.rtGreenStart)) then throw Miss.notFound
+		let r = try self.returnOf(memory, code: code, frame: frame, base: base, changed: changed)
 		// A door that left a stack goes back to another one, which may lie below.
-		if not walksOn(arch, frame: frame, back: r) and not self.leavesStack(memory, code: code, frame: frame, base: base) then return Option.none
-		let name = self.functionNameOf(code, frame: frame)
-		if ir.growsStack(name) then return Option.some(PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: self.askedLink(memory, code: code, frame: frame), top: true))
-		if name != ir.rtSymbol(ir.Rt.rtAsyncPreempt) then return Option.some(self.resumedAt(code, address: r.address, sp: r.sp, fp: r.fp))
+		if not walksOn(arch, frame: frame, back: r) and not self.leavesStack(memory, code: code, frame: frame, base: base) then throw Miss.notFound
+		let name = try self.functionNameOf(code, frame: frame) otherwise return self.resumedAt(code, address: r.address, sp: r.sp, fp: r.fp)
+		if ir.growsStack(name) 'grows'
+			var asking = PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: FrameLink.unlinked, top: true)
+			if let link = try self.askedLink(memory, code: code, frame: frame) 'link'
+				asking.link = FrameLink.linked(link)
+			end 'link'
+			return asking
+		end 'grows'
+		if name != ir.rtSymbol(ir.Rt.rtAsyncPreempt) then return self.resumedAt(code, address: r.address, sp: r.sp, fp: r.fp)
 		// The stub's frame has all the registers only over the switch that it makes.
-		return Option.some(PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: self.preemptedLink(memory, code: code, frame: frame), top: true, behind: Behind.call if frame.top else Behind.preempted))
+		var stopped = PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: FrameLink.unlinked, top: true, behind: Behind.call if frame.top else Behind.preempted)
+		if let link = try self.preemptedLink(memory, code: code, frame: frame) 'link'
+			stopped.link = FrameLink.linked(link)
+		end 'link'
+		return stopped
 	end 'callerOf'
 
 	// leftThrough is the code that called a door through which a thread leaves a green thread's stack (the backend's workerstack.maxon), for
 	// a frame of the door that the thread's system record is of. It goes by where the record says that the door was called, and not by the
 	// record's pc, which is 0 for a while as the stack moves (runtime's stackMoved). Every other frame leads on by itself: a door that wrote no
 	// record, or that has not yet, has its frame on the stack it was called on, whose record leads to its caller.
-	function leftThrough(memory M, code C, frame PhysicalFrame, base Option with Count) uses M, C returns DoorLeft where M implements ProgramMemory, C implements CodeSource
-		if not record.isSome() or not ir.isWorkerStackDoor(self.functionNameOf(code, frame: frame)) then return DoorLeft.itsFrame
-		let place = record.clone().unwrap()
+	function leftThrough(memory M, code C, frame PhysicalFrame, base ThreadBase) uses M, C returns DoorLeft where M implements ProgramMemory, C implements CodeSource
+		let place = try record.layout() otherwise return DoorLeft.itsFrame
+		let name = try self.functionNameOf(code, frame: frame) otherwise return DoorLeft.itsFrame
+		if not ir.isWorkerStackDoor(name) then return DoorLeft.itsFrame
 		let context = self.contextOf(memory, base: base)
 		if context == 0 then return DoorLeft.itsFrame
-		let read = place.calledAt(memory, context: context)
-		if not read.isSome() then return DoorLeft.itsFrame
-		let calledAt = read.unwrap()
+		let calledAt = try place.calledAt(memory, context: context) otherwise return DoorLeft.itsFrame
 		if frame.fp != calledAt and not self.isWorkerFrame(memory, context: context, place: place, frameAt: frame.fp) then return DoorLeft.itsFrame
 		return match self.doorOver(memory, context: context, sp: frame.fp) 'door'
-			recorded gives match consumes calledFrom(memory, frameAt: calledAt) 'caller'
-				some(caller) gives DoorLeft.through(caller)
-				none gives DoorLeft.torn
-			end 'caller'
+			recorded gives try DoorLeft.through(calledFrom(memory, frameAt: calledAt)) otherwise DoorLeft.torn
 			nested gives DoorLeft.itsFrame
 			torn gives DoorLeft.torn
 		end 'door'
@@ -1066,11 +1243,11 @@ type FrameWalk
 	// stack. The stack pointer that a switch kept of that stack tells it for a door that left a green thread's alone: once the thread is back
 	// on its own, the word is of a switch long past, and any frame there may lie where it says.
 	function isWorkerFrame(memory M, context Count, place SystemRecord, frameAt Count) uses M returns bool where M implements ProgramMemory
-		let made = place.workerFrame(memory, context: context)
-		return made.isSome() and made.unwrap() == frameAt and self.hasLeftGreen(memory, context: context)
+		let made = try place.workerFrame(memory, context: context) otherwise return false
+		return made == frameAt and self.hasLeftGreen(memory, context: context)
 	end 'isWorkerFrame'
 
-	function leavesStack(memory M, code C, frame PhysicalFrame, base Option with Count) uses M, C returns bool where M implements ProgramMemory, C implements CodeSource
+	function leavesStack(memory M, code C, frame PhysicalFrame, base ThreadBase) uses M, C returns bool where M implements ProgramMemory, C implements CodeSource
 		return match self.leftThrough(memory, code: code, frame: frame, base: base) 'left'
 			through gives true
 			itsFrame or
@@ -1080,15 +1257,14 @@ type FrameWalk
 
 	// The stopped code may be a leaf that keeps its return in the link register, so the stub's saved copy is its caller's way
 	// back. None on x64, whose call pushes the return.
-	function preemptedLink(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
-		return match arch 'arch'
-			x64 gives Option.none
-			arm64 gives match consumes code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64LinkBelowRecordBytesFigureName) 'below'
-				some(bytes) gives memory.readWord(minus(frame.fp, by: bytes))
-				none gives Option.none
-			end 'below'
-			wasm32 gives panic("debugger: wasm32 has no preemptedLink")
+	function preemptedLink(memory M, code C, frame PhysicalFrame) uses M, C returns Count throws Miss where M implements ProgramMemory, C implements CodeSource
+		match arch 'arch'
+			x64 then throw Miss.notFound
+			arm64 then break
+			wasm32 then panic("debugger: wasm32 has no preemptedLink")
 		end 'arch'
+		let below = try code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64LinkBelowRecordBytesFigureName) otherwise throw Miss.notFound
+		return try memory.readWord(minus(frame.fp, by: below))
 	end 'preemptedLink'
 
 	// The stub has no frame record the registers lead to in its prologue, and on arm64 once it has loaded the stopped code's frame
@@ -1101,26 +1277,21 @@ type FrameWalk
 			arm64 gives mxdbg.AsyncPreemptArm64PrologueBytesFigureName
 			wasm32 gives panic("debugger: wasm32 has no unrecordedPreempt")
 		end 'arch'
-		return match consumes code.sidecar().figureCountNamed(name) 'prologue'
-			some(bytes) gives self.offsetInFunction(code, frame: frame) < bytes or self.inPreemptEpilogue(code, frame: frame)
-			none gives true
-		end 'prologue'
+		let bytes = try code.sidecar().figureCountNamed(name) otherwise return true
+		return self.offsetInFunction(code, frame: frame) < bytes or self.inPreemptEpilogue(code, frame: frame)
 	end 'unrecordedPreempt'
 
 	function inPreemptEpilogue(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
 		return match arch 'arch'
 			x64 gives false
-			arm64 gives match consumes code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64EpilogueBytesFigureName) 'epilogue'
-				some(bytes) gives self.bytesLeftInFunction(code, frame: frame) <= bytes
-				none gives true
-			end 'epilogue'
+			arm64 gives try (self.bytesLeftInFunction(code, frame: frame) <= code.sidecar().figureCountNamed(mxdbg.AsyncPreemptArm64EpilogueBytesFigureName)) otherwise true
 			wasm32 gives panic("debugger: wasm32 has no inPreemptEpilogue")
 		end 'arch'
 	end 'inPreemptEpilogue'
 
 	// The stop wrote the stopped code's address in the word below the stack pointer it stopped the code with: the stub's frame is
 	// made by its first instruction, and on arm64 released by the one before its last.
-	function preemptStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+	function preemptStopped(memory M, code C, frame PhysicalFrame) uses M, C returns PhysicalFrame throws Miss where M implements ProgramMemory, C implements CodeSource
 		var entry = frame.sp
 		if self.offsetInFunction(code, frame: frame) == 0 'unmade'
 			entry = plus(entry, by: target.preemptResumeMoved(system))
@@ -1130,16 +1301,14 @@ type FrameWalk
 				arm64 gives mxdbg.AsyncPreemptArm64FrameBytesFigureName
 				wasm32 gives panic("debugger: wasm32 has no preemptStopped")
 			end 'arch'
-			let size = code.sidecar().figureCountNamed(name)
-			if not size.isSome() then return Option.none
-			entry = plus(entry, by: size.unwrap())
+			let size = try code.sidecar().figureCountNamed(name) otherwise throw Miss.notFound
+			entry = plus(entry, by: size)
 		end 'made'
-		let pc = memory.readWord(minus(entry, by: wordBytes))
-		if not pc.isSome() then return Option.none
-		var stopped = PhysicalFrame.make(pc.unwrap(), sp: entry, fp: frame.fp, link: frame.link.clone(), top: true)
+		let pc = try memory.readWord(minus(entry, by: wordBytes))
+		var stopped = PhysicalFrame.make(pc, sp: entry, fp: frame.fp, link: frame.link.clone(), top: true)
 		// At these instructions of the stub's the thread has the registers of the code that it stopped.
 		stopped.registers = frame.registers.clone()
-		return Option.some(stopped)
+		return stopped
 	end 'preemptStopped'
 
 	function offsetInFunction(code C, frame PhysicalFrame) uses C returns Count where C implements CodeSource
@@ -1153,10 +1322,8 @@ type FrameWalk
 	// functionWord is a field of the sidecar's row of the function a top frame stands in.
 	function functionWord(code C, frame PhysicalFrame, field Count) uses C returns Count where C implements CodeSource
 		let reader = code.sidecar()
-		return match consumes reader.functionAt(minus(frame.pc, by: textBase)) 'f'
-			some(f) gives reader.word(reader.funcs, i: f, field: field) as Count
-			none gives panic("debugger: a frame in no function has no place in one")
-		end 'f'
+		let f = try reader.functionAt(minus(frame.pc, by: textBase)) otherwise panic("debugger: a frame in no function has no place in one")
+		return reader.word(reader.funcs, i: f, field: field) as Count
 	end 'functionWord'
 
 	// The trampoline's return is no return to the code the signal stopped. On Linux the handler's return lands on its first
@@ -1170,30 +1337,28 @@ type FrameWalk
 	// at the byte before, which is the code before.
 	function resumedAt(code C, address Count, sp Count, fp Count, consumes behind Behind = Behind.call) uses C returns PhysicalFrame where C implements CodeSource
 		let placed = self.isEntryOf(code, address: address, name: ir.rtSymbol(ir.Rt.rtSigreturn)) or self.isEntryOf(code, address: address, name: ir.rtSymbol(ir.Rt.rtGreenStart))
-		return PhysicalFrame.make(address, sp: sp, fp: fp, link: Option.none, top: placed, behind: behind)
+		return PhysicalFrame.make(address, sp: sp, fp: fp, link: FrameLink.unlinked, top: placed, behind: behind)
 	end 'resumedAt'
 
 	function isEntryOf(code C, address Count, name String) uses C returns bool where C implements CodeSource
 		let reader = code.sidecar()
 		let offset = minus(address, by: textBase)
-		return match consumes reader.functionAt(offset) 'f'
-			some(f) gives reader.nameOf(reader.funcs, i: f) == name and (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) == offset
-			none gives false
-		end 'f'
+		let f = try reader.functionAt(offset) otherwise return false
+		return reader.nameOf(reader.funcs, i: f) == name and (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) == offset
 	end 'isEntryOf'
 
 	// The stopped code stands at its pc as a top frame, with every register the kernel saved, since it may be a leaf whose link
 	// register no call of its own set. The macOS trampoline holds the ucontext in its delivered register until its prologue has
 	// kept it, then in the slot macosTrampolineContextBelow under its frame record. A signal delivered at the trampoline's
 	// entry finds its ucontext in that frame's registers.
-	function signalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
+	function signalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns PhysicalFrame throws Miss where M implements ProgramMemory, C implements CodeSource
 		return match system 'system'
 			#if not os(Wasi)
-				macos gives self.macosSignalStopped(memory, code: code, frame: frame)
+				macos gives try self.macosSignalStopped(memory, code: code, frame: frame)
 			#else
 				macos gives panic("debugger: a Mach host is a macOS compiler's, and none runs on Wasi")
 			#endif
-			linux gives self.linuxSignalStopped(memory, frame: frame)
+			linux gives try self.linuxSignalStopped(memory, frame: frame)
 			windows gives panic("debugger: a walk of a Windows program met rt.sigreturn, which no Windows program has")
 			wasi gives panic("debugger: no debug session walks a Wasi program")
 		end 'system'
@@ -1202,21 +1367,17 @@ type FrameWalk
 	// The kernel's signal frame is at the stack pointer wherever the thread stands in the restorer (a signal delivered at its
 	// first instruction or at its system call too), so that a delivery on a delivery is walked to the first code outside it. An
 	// unreadable vector area ends the walk.
-	function linuxSignalStopped(memory M, frame PhysicalFrame) uses M returns Option with PhysicalFrame where M implements ProgramMemory
+	function linuxSignalStopped(memory M, frame PhysicalFrame) uses M returns PhysicalFrame throws Miss where M implements ProgramMemory
 		let layout = LinuxSigframe.of(arch)
 		let ucontext = plus(frame.sp, by: layout.ucontext)
 		let first = target.firstVectorOf(arch)
-		let general = memory.readMemory(plus(ucontext, by: layout.registers), count: try (first + 1) * wordBytes otherwise panic("debugger: a register file past memory"))
-		let area = match consumes layout.fpstate.clone() 'fpstate'
-			some(at) gives memory.readWord(plus(ucontext, by: at))
-			none gives Option.some(ucontext)
+		let saved = try memory.readMemory(plus(ucontext, by: layout.registers), count: try (first + 1) * wordBytes otherwise panic("debugger: a register file past memory"))
+		let area = match layout.fpstate 'fpstate'
+			pointedAt(at) gives try memory.readWord(plus(ucontext, by: at))
+			inUcontext gives ucontext
 		end 'fpstate'
-		if not general.isSome() or not area.isSome() then return Option.none
 		let vectorCount = try target.registerFileSize(arch) - first otherwise panic("debugger: a register file with fewer registers than general ones")
-		let vector = memory.readMemory(plus(area.unwrap(), by: layout.vectors), count: try vectorCount * vectorRegisterBytes otherwise panic("debugger: a vector file past memory"))
-		if not vector.isSome() then return Option.none
-		let saved = general.unwrap()
-		let vectorState = vector.unwrap()
+		let vectorState = try memory.readMemory(plus(area, by: layout.vectors), count: try vectorCount * vectorRegisterBytes otherwise panic("debugger: a vector file past memory"))
 		var generals = project.CountList.create(0)
 		for number in 0 upto first 'general'
 			generals.push(word(saved, at: try target.linuxSavedRegisterIndex(arch, number: number) * wordBytes otherwise panic("debugger: a saved register past memory"), width: wordBytes))
@@ -1225,63 +1386,51 @@ type FrameWalk
 		for nth in 0 upto vectorCount 'vectors'
 			vectorLows.push(word(vectorState, at: try nth * vectorRegisterBytes otherwise panic("debugger: a vector register past memory"), width: wordBytes))
 		end 'vectors'
-		return Option.some(contextSeed(RegisterFile.make(arch, pc: word(saved, at: try first * wordBytes otherwise panic("debugger: a register file past memory"), width: wordBytes), general: generals, vectorLows: vectorLows)))
+		return contextSeed(RegisterFile.make(arch, pc: word(saved, at: try first * wordBytes otherwise panic("debugger: a register file past memory"), width: wordBytes), general: generals, vectorLows: vectorLows))
 	end 'linuxSignalStopped'
 
 	#if not os(Wasi)
-		function macosSignalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
-			let context = self.deliveredContext(memory, code: code, frame: frame)
-			if not context.isSome() then return Option.none
-			let saved = memory.readWord(plus(context.unwrap(), by: target.macosUcontextMcontextOffset))
-			if not saved.isSome() then return Option.none
-			let mcontext = saved.unwrap()
-			let general = memory.readMemory(plus(mcontext, by: target.macosMcontextThreadStateOffset), count: savedGeneralBytes)
-			let vector = memory.readMemory(plus(mcontext, by: target.macosMcontextNeonStateOffset), count: savedVectorBytes)
-			if not general.isSome() or not vector.isSome() then return Option.none
-			return Option.some(contextSeed(registersOfSaved(general.unwrap(), vector: vector.unwrap())))
+		function macosSignalStopped(memory M, code C, frame PhysicalFrame) uses M, C returns PhysicalFrame throws Miss where M implements ProgramMemory, C implements CodeSource
+			let context = try self.deliveredContext(memory, code: code, frame: frame)
+			let mcontext = try memory.readWord(plus(context, by: target.macosUcontextMcontextOffset))
+			let general = try memory.readMemory(plus(mcontext, by: target.macosMcontextThreadStateOffset), count: savedGeneralBytes)
+			let vector = try memory.readMemory(plus(mcontext, by: target.macosMcontextNeonStateOffset), count: savedVectorBytes)
+			return contextSeed(registersOfSaved(general, vector: vector))
 		end 'macosSignalStopped'
 	#endif
 
-	function deliveredContext(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
+	function deliveredContext(memory M, code C, frame PhysicalFrame) uses M, C returns Count throws Miss where M implements ProgramMemory, C implements CodeSource
 		let reader = code.sidecar()
 		if frame.top 'top'
-			let f = reader.functionAt(minus(frame.pc, by: textBase)).unwrap()
+			let f = try reader.functionAt(minus(frame.pc, by: textBase)) otherwise panic("MxdbgReader.functionAt found nothing")
 			if self.offsetInFunction(code, frame: frame) < (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count) 'prologue'
-				return match frame.registers 'registers'
-					some(r) gives r.register(target.macosDeliveredContextNumber())
-					none gives Option.none
-				end 'registers'
+				let registers = try frame.registers.file()
+				return try registers.register(target.macosDeliveredContextNumber()) otherwise throw Miss.notFound
 			end 'prologue'
 		end 'top'
-		return match consumes reader.figureCountNamed(mxdbg.MacosTrampolineContextBelowFigureName) 'below'
-			some(below) gives memory.readWord(minus(frame.fp, by: below))
-			none gives Option.none
-		end 'below'
+		let below = try reader.figureCountNamed(mxdbg.MacosTrampolineContextBelowFigureName) otherwise throw Miss.notFound
+		return try memory.readWord(minus(frame.fp, by: below))
 	end 'deliveredContext'
 
 	function inProgramCode(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
-		return code.sidecar().functionAt(lookupOffset(frame, textBase: textBase)).isSome()
+		return code.sidecar().holdsCodeAt(lookupOffset(frame, textBase: textBase))
 	end 'inProgramCode'
 
 	// The frame below rt.asyncPreempt's stands at the instruction the thread was stopped at, not after a call.
 	function isFunctionNamed(code C, frame PhysicalFrame, name String) uses C returns bool where C implements CodeSource
-		return self.functionNameOf(code, frame: frame) == name
+		return try (self.functionNameOf(code, frame: frame) == name) otherwise false
 	end 'isFunctionNamed'
 
-	// functionNameOf is the name of the function that a frame is of, empty where the sidecar has none there.
-	function functionNameOf(code C, frame PhysicalFrame) uses C returns String where C implements CodeSource
+	function functionNameOf(code C, frame PhysicalFrame) uses C returns String throws Miss where C implements CodeSource
+		let f = try self.functionOf(code, frame: frame)
 		let reader = code.sidecar()
-		return match consumes reader.functionAt(lookupOffset(frame, textBase: textBase)) 'f'
-			some(f) gives reader.nameOf(reader.funcs, i: f)
-			none gives ""
-		end 'f'
+		return reader.nameOf(reader.funcs, i: f)
 	end 'functionNameOf'
 end 'FrameWalk'
 
 // calledFrom is the caller of a function whose frame record is at frameAt, on the stack that the function was called on.
-function calledFrom(memory M, frameAt Count) uses M returns Option with PhysicalFrame where M implements ProgramMemory
-	let back = memory.readWord(plus(frameAt, by: wordBytes))
-	let fp = memory.readWord(frameAt)
-	if not back.isSome() or not fp.isSome() then return Option.none
-	return Option.some(PhysicalFrame.make(back.unwrap(), sp: plus(frameAt, by: frameRecordBytes), fp: fp.unwrap(), link: Option.none, top: false, behind: Behind.door(Option.none)))
+function calledFrom(memory M, frameAt Count) uses M returns PhysicalFrame throws Miss where M implements ProgramMemory
+	let back = try memory.readWord(plus(frameAt, by: wordBytes))
+	let fp = try memory.readWord(frameAt)
+	return PhysicalFrame.make(back, sp: plus(frameAt, by: frameRecordBytes), fp: fp, link: FrameLink.unlinked, top: false, behind: Behind.door(FrameRegisters.unheld))
 end 'calledFrom'

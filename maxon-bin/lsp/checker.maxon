@@ -24,11 +24,15 @@ export type Snapshot
 	end 'showing'
 
 	// besideText is the text of the file at path where it is no source and an error stands in it.
-	export function besideText(path String) returns Option with String
+	export function besideText(path String) returns String throws Miss
 		var slot as Count
-		if not beside.find(path, slot: slot) then return Option.none
-		return Option.some(beside.valueAt(slot).clone())
+		if not beside.find(path, slot: slot) then throw Miss.notFound
+		return beside.valueAt(slot).clone()
 	end 'besideText'
+
+	function holdsBeside(path String) returns bool
+		return beside.has(path)
+	end 'holdsBeside'
 
 	// holdsSource is whether path is a source file the check read, or a directory around one, as the walk spells them.
 	export function holdsSource(path String) returns bool
@@ -106,7 +110,7 @@ export interface Checker
 	function readPlaces() returns frozen with project.RestedPlaces
 	// headersOwed is the reading of C headers that the last whole check wants before it can say all, or none. The next check
 	// after the reading finds what it read.
-	function headersOwed() returns Option with HeaderReading
+	function headersOwed() returns HeaderReading throws Miss
 	// left is called as the project leaves the session, whose checks then end.
 	function left()
 	// recordsNoMore has its later checks record nothing of what they are at (Compiler.recordsNoMore).
@@ -241,6 +245,16 @@ export type RecordReading
 	end 'make'
 end 'RecordReading'
 
+export union WorkRefusal implements Error
+	refused(reason String)
+
+	export function message() returns String
+		return match self 'refusal'
+			refused(reason) gives reason.clone()
+		end 'refusal'
+	end 'message'
+end 'WorkRefusal'
+
 // Compiler is the compiler the server runs in: its home, which decides the tier of every document, a checker of each project it holds, a generator of a program's IR, a resolver
 // of the project files it runs, each run beside the session, and the reader of the record of the release that last built the
 // project of projectDir, which reads through records and touches no file on the session's strand. The server never writes a
@@ -251,8 +265,7 @@ export interface Compiler
 	function generator() returns Generator
 	function resolver() returns Resolver
 	function recordReading(projectDir String, records DiskRecords.handle, event Count) returns RecordReading
-	// worksAs has every checker, generator and resolver made from now on work as ask says, or is why it cannot.
-	function worksAs(mutates self, ask toolchild.WorkAsk) returns Option with String
+	function worksAs(mutates self, ask toolchild.WorkAsk) throws WorkRefusal
 	// recordsNoMore has those made from now on record nothing of what they are at. How many tasks they run at once stays.
 	function recordsNoMore(mutates self)
 end 'Compiler'

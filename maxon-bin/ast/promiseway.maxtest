@@ -74,13 +74,22 @@ function instanceOver(mutates ms ModuleState, p Project, origin TypeID, inner Ty
 	return instantiateType(ms.types, reads: p.types, origin: origin, args: args)
 end 'instanceOver'
 
+function captureProblem(mutates ms ModuleState, p Project, t TypeID) returns String
+	try promiseCaptureRefusal(ms.types, reads: p.types, name: "held", t: t) otherwise (refusal) 'refused'
+		return refusal.message()
+	end 'refused'
+	panic("a capture of {typeName(ms.types, reads: p.types, t: t)} was allowed")
+end 'captureProblem'
+
 // expectCapture holds the refusal of a capture of the type t to owns, to what dropSettles answers and to naming a promise.
 function expectCapture(mutates ms ModuleState, p Project, t TypeID, owns bool)
 	let name = typeName(ms.types, reads: p.types, t: t)
-	let refusal = promiseCaptureRefusal(ms.types, reads: p.types, name: "held", t: t)
-	if refusal.isSome() != owns or dropSettles(ms.types, reads: p.types, t: t) != owns then panic("a capture of {name} is refused: {refusal.isSome()}")
-	if not owns then return
-	let text = refusal.unwrap()
+	if dropSettles(ms.types, reads: p.types, t: t) != owns then panic("dropSettles disagrees for {name}")
+	if not owns 'allowed'
+		try promiseCaptureRefusal(ms.types, reads: p.types, name: "held", t: t) otherwise panic("a capture of {name} was refused")
+		return
+	end 'allowed'
+	let text = captureProblem(ms, p: p, t: t)
 	if not text.contains("the promise ") and not text.contains("holds 'Promise with") then panic("the refusal of {name} names no promise: {text}")
 end 'expectCapture'
 
@@ -131,12 +140,15 @@ end 'holdsState'
 // expectState holds what heldServiceState answers of the type t to holds, and the refusal of a capture of t to naming the state.
 function expectState(mutates ms ModuleState, p Project, t TypeID, state TypeID, holds bool)
 	let name = typeName(ms.types, reads: p.types, t: t)
-	let found = heldServiceState(ms.types, reads: p.types, t: t)
-	if found.isSome() != holds then panic("{name} holds the state of a service: {found.isSome()}")
-	if not holds then return
-	if found.unwrap() != state then panic("{name} holds another state")
-	let refusal = promiseCaptureRefusal(ms.types, reads: p.types, name: "held", t: t)
-	if not refusal.isSome() or not refusal.unwrap().contains("the state of the service 'State'") then panic("the refusal of {name} names no state")
+	if let found = try heldServiceState(ms.types, reads: p.types, t: t) 'found'
+		if not holds then panic("{name} holds unexpected service state")
+		if found != state then panic("{name} holds another state")
+	end 'found' else 'missing'
+		if holds then panic("{name} holds no service state")
+		return
+	end 'missing'
+	let refusal = captureProblem(ms, p: p, t: t)
+	if not refusal.contains("the state of the service 'State'") then panic("the refusal of {name} names no state")
 end 'expectState'
 
 test 'a state of a service is found in every kind of type that holds it, and a capture of it is refused'
@@ -190,7 +202,7 @@ test 'the refusal of a capture names each part on the way to the promise'
 	let cases = unionOver(ms, p: p, inner: promise, at: 1)
 	let array = instanceOver(ms, p: p, origin: p.builtins.arrayOrigin, inner: cases)
 	let record = recordOver(ms, p: p, inner: array, at: 2)
-	let refusal = promiseCaptureRefusal(ms.types, reads: p.types, name: "held", t: record).unwrap()
+	let refusal = captureProblem(ms, p: p, t: record)
 	for part in ["'Record2' holds 'Array with Union1' in its field 'f1', and 'Array with Union1' holds 'Union1' as its elements, and 'Union1' holds 'Promise with", "in the payload 'v1' of its case 'c1'"] 'parts'
 		if not refusal.contains(part) then panic("no {part} in {refusal}")
 	end 'parts'

@@ -70,13 +70,13 @@ union Proof
 		end 'proof'
 	end 'artifacts'
 
-	// present is an artifact that the copy holds, or none when it holds none: a task proven by what is there before it runs is not proven.
-	function present(copy String) returns Option with String throws sys.Failure
+	// An artifact already in the copy cannot prove that the task made it.
+	function requireClean(copy String, task String) throws sys.Failure
 		for path in try self.artifacts(copy) 'artifacts'
-			if File.exists(try sys.pathOf(path)) or Directory.isDirectory(try sys.pathOf(path)) then return Option.some(path.clone())
+			let artifact = try sys.pathOf(path)
+			if File.exists(artifact) or Directory.isDirectory(artifact) then throw sys.fail("{task} would start with {path} in its copy, so the proof of what it makes would not show that it made it")
 		end 'artifacts'
-		return Option.none
-	end 'present'
+	end 'requireClean'
 
 	// removeArtifacts takes the artifacts out of the copy, so that no later task is proven by what an earlier one made.
 	function removeArtifacts(copy String) throws sys.Failure
@@ -85,45 +85,36 @@ union Proof
 		end 'artifacts'
 	end 'removeArtifacts'
 
-	// failure is what the copy lacks of the proof, or none when it holds it.
-	function failure(copy String) returns Option with String throws sys.Failure
-		return match self 'proof'
-			compilerThroughC1 gives try chainCompilerFailure(copy)
-			extensionPackaged gives try missingFailure(packagePath(copy))
-			extensionInstalled gives try installedFailure(copy)
+	function verify(copy String, context String) throws sys.Failure
+		match self 'proof'
+			compilerThroughC1 then try requireChainCompiler(copy, context: context)
+			extensionPackaged then try requireArtifact(packagePath(copy), context: context)
+			extensionInstalled then try requireInstalled(copy, context: context)
 		end 'proof'
-	end 'failure'
+	end 'verify'
 end 'Proof'
 
 function packagePath(copy String) returns String
 	return FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: extensionDirectory), name: extensionPackage)
 end 'packagePath'
 
-// chainCompilerFailure is what the copy lacks of a compiler that the chain made.
-function chainCompilerFailure(copy String) returns Option with String throws sys.Failure
-	let missing = try missingFailure(FilePath.joinedSpelling(copy, name: compilers.compilerPath()))
-	if missing.isSome() then return missing
+function requireChainCompiler(copy String, context String) throws sys.Failure
+	try requireArtifact(FilePath.joinedSpelling(copy, name: compilers.compilerPath()), context: context)
 	let stampPath = FilePath.joinedSpelling(copy, name: compilers.compilerStampPath())
-	if not File.exists(try sys.pathOf(stampPath)) then return Option.some("{stampPath} is missing, so nothing says that the chain built the compiler")
+	if not File.exists(try sys.pathOf(stampPath)) then throw sys.fail("{context}{stampPath} is missing, so nothing says that the chain built the compiler")
 	let first = sys.firstLine(try sys.readText(stampPath)).trim().clone()
-	if first != compilers.chainStampLine then return Option.some("{stampPath} begins `{first}`, not `{compilers.chainStampLine}`, so the chain did not build the compiler")
-	return Option.none
-end 'chainCompilerFailure'
+	if first != compilers.chainStampLine then throw sys.fail("{context}{stampPath} begins `{first}`, not `{compilers.chainStampLine}`, so the chain did not build the compiler")
+end 'requireChainCompiler'
 
-// missingFailure says that the file at path is missing, or is none when it is there.
-function missingFailure(path String) returns Option with String throws sys.Failure
-	if File.exists(try sys.pathOf(path)) then return Option.none
-	return Option.some("{path} is missing")
-end 'missingFailure'
+function requireArtifact(path String, context String) throws sys.Failure
+	if not File.exists(try sys.pathOf(path)) then throw sys.fail("{context}{path} is missing")
+end 'requireArtifact'
 
-// installedFailure is what the copy lacks of the package that the task made and the extension that VS Code installed from it.
-function installedFailure(copy String) returns Option with String throws sys.Failure
-	let missing = try missingFailure(packagePath(copy))
-	if missing.isSome() then return missing
+function requireInstalled(copy String, context String) throws sys.Failure
+	try requireArtifact(packagePath(copy), context: context)
 	let installed = try installedPath(copy)
-	if Directory.isDirectory(try sys.pathOf(installed)) then return Option.none
-	return Option.some("{installed} is missing, so VS Code installed no extension of {manifestPathIn(copy)}")
-end 'installedFailure'
+	if not Directory.isDirectory(try sys.pathOf(installed)) then throw sys.fail("{context}{installed} is missing, so VS Code installed no extension of {manifestPathIn(copy)}")
+end 'requireInstalled'
 
 function manifestPathIn(copy String) returns String
 	return FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: extensionDirectory), name: extensionManifest)
@@ -167,15 +158,20 @@ function repositoryProofs() returns TaskProofs
 	return proofs
 end 'repositoryProofs'
 
+union DriverSeed
+	unneeded
+	install(table hosts.Targets)
+end 'DriverSeed'
+
 // DriverTree is a tree whose driver files the step runs: its root, the directories that a copy of it holds besides the root's own
 // files, the table of targets that the root's seed is staged by when the copy is given it, and the proof of every task that its files of tasks offer.
 type DriverTree
 	var root as String
 	var directories as StringArray
-	var seed as Option with hosts.Targets
+	var seed as DriverSeed
 	var proofs as TaskProofs
 
-	static function make(root String, consumes directories StringArray, seed Option with hosts.Targets, consumes proofs TaskProofs) returns DriverTree
+	static function make(root String, consumes directories StringArray, seed DriverSeed, consumes proofs TaskProofs) returns DriverTree
 		return DriverTree{root: root.clone(), directories: directories, seed: seed.clone(), proofs: proofs}
 	end 'make'
 
@@ -184,7 +180,7 @@ type DriverTree
 	static function repository(root String, table hosts.Targets) returns DriverTree
 		var directories = compilers.sourceTrees()
 		directories.push(extensionDirectory.clone())
-		return DriverTree.make(root, directories: directories, seed: Option.some(table.clone()), proofs: repositoryProofs())
+		return DriverTree.make(root, directories: directories, seed: DriverSeed.install(table.clone()), proofs: repositoryProofs())
 	end 'repository'
 
 	// copied is the one copy that a run works in, which replaces the one an earlier run made: what git lists of the tree, as a commit of
@@ -211,8 +207,8 @@ type DriverTree
 		try sys.makeDirectories(copy)
 		try sys.copyFiles(root, to: copy, paths: held)
 		match seed.clone() 'seed'
-			some(table) then _ = try compilers.seedFor(root, tree: copy, table: table)
-			none then break
+			install(table) then _ = try compilers.seedFor(root, tree: copy, table: table)
+			unneeded then break
 		end 'seed'
 	end 'fill'
 
@@ -312,10 +308,8 @@ type DriverRuns
 		let started = sys.now()
 		let proof = try tree.proofOf(file, task: task)
 		let entry = "the task `{task}`"
-		match try proof.present(copy) 'present'
-			some(path) then throw sys.fail("{driverTasksStep}: {file}: {entry} would start with {path} in its copy, so the proof of what it makes would not show that it made it")
-			none then break
-		end 'present'
+		let context = "{driverTasksStep}: {file}: {entry}"
+		try proof.requireClean(copy, task: context)
 		var env = sys.noEnvironment()
 		var args = [runCommand, task.clone()]
 		match proof 'prepare'
@@ -324,10 +318,8 @@ type DriverRuns
 			extensionInstalled then try self.prepareInstall(copy, env: env, args: args)
 		end 'prepare'
 		_ = try self.succeeded(copy, file: file, entry: entry, args: args, env: env)
-		match try proof.failure(copy) 'failure'
-			some(why) then throw sys.fail("{driverTasksStep}: {file}: {entry} exited with 0 and {why}")
-			none then try proof.removeArtifacts(copy)
-		end 'failure'
+		try proof.verify(copy, context: "{context} exited with 0 and ")
+		try proof.removeArtifacts(copy)
 		reportTime("{file} {task}", since: started)
 	end 'runTask'
 

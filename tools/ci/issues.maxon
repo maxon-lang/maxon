@@ -25,15 +25,10 @@ function botIssues(mutates github G, repository String, state String) uses G ret
 		for issue in try elementsOf(page, node: page.root, name: "issues") 'issues'
 			if page.hasChild(issue, key: "pull_request") then continue 'issues'
 			// The API may name no author, which is then no app.
-			let author = memberOf(page, node: issue, name: "user")
-			if not author.isSome() then continue 'issues'
-			let kind = try textOf(page, node: author.unwrap(), name: "type")
+			let author = try memberOf(page, node: issue, name: "user") otherwise continue 'issues'
+			let kind = try textOf(page, node: author, name: "type")
 			if kind != "Bot" then continue 'issues'
-			var body = ""
-			match consumes try optionalTextOf(page, node: issue, name: "body") 'body'
-				some(text) then body = text
-				none then break
-			end 'body'
+			let body = try textOrBlank(page, node: issue, name: "body")
 			let number = try numberOf(page, node: issue, name: "number") as IssueNumber
 			issues.push(BotIssue.make(number, title: try textOf(page, node: issue, name: "title"), body: body, state: try textOf(page, node: issue, name: "state")))
 		end 'issues'
@@ -42,11 +37,11 @@ function botIssues(mutates github G, repository String, state String) uses G ret
 end 'botIssues'
 
 // The oldest open issue that an app opened with `title`.
-function openIssue(mutates github G, repository String, title String) uses G returns Option with IssueNumber throws CiFault where G implements GitHub
-	for issue in try botIssues(github, repository: repository, state: "open") 'issues'
-		if issue.title == title then return Option.some(issue.number)
+function openIssue(issues BotIssues, title String) returns IssueNumber throws Miss
+	for issue in issues 'issues'
+		if issue.title == title then return issue.number
 	end 'issues'
-	return Option.none
+	throw Miss.notFound
 end 'openIssue'
 
 // The run whose lanes are near their limits.
@@ -81,13 +76,13 @@ let laneLineMiddle = "`: "
 let matrixStart = " ("
 
 // The job of a line "- `<job>`: ..." or "- `<job> (<values>)`: ...".
-function jobOfLine(line String) returns Option with String
-	let rest = try line.cutPrefix(laneLineStart) otherwise return Option.none
-	if not rest.contains(laneLineMiddle) then return Option.none
+function jobOfLine(line String) returns String throws Miss
+	let rest = try line.cutPrefix(laneLineStart) otherwise throw Miss.notFound
+	if not rest.contains(laneLineMiddle) then throw Miss.notFound
 	var lane = firstPiece(rest, delimiter: laneLineMiddle)
 	lane = firstPiece(lane, delimiter: matrixStart)
-	if lane.isEmpty() or lane.endsWith(" ") or lane.contains("(") or lane.contains("`") then return Option.none
-	return Option.some(lane)
+	if lane.isEmpty() or lane.endsWith(" ") or lane.contains("(") or lane.contains("`") then throw Miss.notFound
+	return lane
 end 'jobOfLine'
 
 // What stands before the first `delimiter` of `text`, all of it where there is none.
@@ -100,10 +95,8 @@ function nearLanesOf(text String) returns NearLanes throws CiFault
 	var lanes = NearLanes.create(0)
 	for line in text.lines() 'lines'
 		if line.isEmpty() then continue 'lines'
-		match consumes jobOfLine(line) 'job'
-			some(job) then lanes.push(NearLane.make(job, line: line.clone()))
-			none then throw refusal
-		end 'job'
+		let job = try jobOfLine(line) otherwise throw refusal
+		lanes.push(NearLane.make(job, line: line.clone()))
 	end 'lines'
 	if lanes.count() == 0 then throw refusal
 	return lanes
@@ -130,13 +123,12 @@ end 'nearLimitIssues'
 // The issue that stands for `job`'s nearness to its limit comes to name the run's lanes `listed`.
 function standFor(mutates github G, run NearRun, job String, listed String, mutates log L) uses G, L throws CiFault where G implements GitHub, L implements Log
 	let title = "The job {job} of {run.workflow} is near its time limit"
-	let issue = try openIssue(github, repository: run.repository, title: title)
-	if not issue.isSome() 'first'
+	let open = try botIssues(github, repository: run.repository, state: "open")
+	let number = try openIssue(open, title: title) otherwise 'first'
 		let body = "The run at {run.commit} has lanes of this job near their time limit: {run.url}\n\n{listed}"
 		try sayOpened(github, path: "repos/{run.repository}/issues", body: jsonObjectOf([("title", title.clone()), ("body", body)]), log: log)
 		return
 	end 'first'
-	let number = issue.unwrap()
 	// A re-run of the night's failed jobs weighs again the lanes that its first attempt ended.
 	let said = try issueText(github, repository: run.repository, number: number)
 	if said.contains("{run.url}\n\n{listed}") 'said'
@@ -161,10 +153,7 @@ function issueText(mutates github G, repository String, number IssueNumber) uses
 end 'issueText'
 
 function pushBody(answer JsonDoc, node JsonNodeId, mutates said StringArray) throws CiFault
-	match consumes try optionalTextOf(answer, node: node, name: "body") 'body'
-		some(text) then said.push(text)
-		none then said.push("")
-	end 'body'
+	said.push(try textOrBlank(answer, node: node, name: "body"))
 end 'pushBody'
 
 // Posts what opens an issue or a comment, and says where it is.

@@ -9,17 +9,21 @@ test 'the shards of a run partition the spec files'
 	for stem in stems 'stems'
 		var holders = 0 as Count
 		for k in 1 to 4 'parts'
-			let shard = parseShard("{k}/4")
-			if not shard.isSome() then panic("specselect: {k}/4 names a part")
-			if shard.unwrap().holds(stem) then holders = holders + 1
+			let shard = try parseShard("{k}/4") otherwise panic("specselect: {k}/4 names a part")
+			if shard.holds(stem) then holders = holders + 1
 		end 'parts'
 		if holders != 1 then panic("specselect: {stem} is in {holders} parts of 4")
 	end 'stems'
 end 'the shards of a run partition the spec files'
 
 test 'a shard names a part from one to at most 256 parts'
-	if parseShard("0/4").isSome() or parseShard("5/4").isSome() or parseShard("1/257").isSome() or parseShard("4").isSome() then panic("specselect: a part out of range is named")
-	if not parseShard("256/256").isSome() then panic("specselect: 256/256 is a part")
+	for value in ["0/4", "5/4", "1/257", "4"] 'refused'
+		if let shard = try parseShard(value) 'named'
+			panic("specselect: a part out of range is named: {value} is a part of {shard.count}")
+		end 'named'
+	end 'refused'
+	let last = try parseShard("256/256") otherwise panic("specselect: 256/256 is a part")
+	if last.index != 256 or last.count != 256 then panic("specselect: 256/256 is read as {last.index}/{last.count}")
 end 'a shard names a part from one to at most 256 parts'
 
 test 'a filter selects the tests whose label holds it'
@@ -58,8 +62,8 @@ function listedSpecsOf(name String, text String, options SpecOptions, machine St
 	end 'parsed'
 	var listed = ListedSpecs.create(0)
 	for test in tests 'tests'
-		let job = SpecJob.make(0, key: specresults.keyOf(name, test: test.name), test: test.clone(), listed: tally.leaveOutCause(specresults.keyOf(name, test: test.name), test: test).isSome(), byHand: tally.leavesOut(test), replayed: Option.none)
-		listed.push(ListedSpec.make(job, feature: frontMatterField(text, key: featureKey), leftOut: listedLeftOut(tally, job: job)))
+		let job = SpecJob.make(0, key: specresults.keyOf(name, test: test.name), test: test.clone(), listed: tally.excludes(specresults.keyOf(name, test: test.name), test: test), byHand: tally.leavesOut(test), replayed: JobReplay.notReplayed)
+		listed.push(ListedSpec.make(tally, job: job, feature: SpecFile.make(text.clone(), stem: fileStem(name), directory: ".").feature.clone()))
 	end 'tests'
 	return listed
 end 'listedSpecsOf'

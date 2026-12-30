@@ -1,15 +1,28 @@
 typealias CTypes = Array with ast.CType
 
+union StubReturn
+	void
+	scalar(kind ast.CType)
+
+	function hasValue() returns bool
+		return match self 'state'
+			void gives false
+			scalar(_) gives true
+		end 'state'
+	end 'hasValue'
+end 'StubReturn'
+
 // stubSignature is the signature of the argument types and the result.
-function stubSignature(args CTypes, consumes result Option with ast.CType) returns ast.ForeignSignature
+function stubSignature(args CTypes, consumes result StubReturn) returns ast.ForeignSignature
 	var values = ast.CValues.create(0)
 	for t in args 'args'
 		values.push(ast.CValue.scalar(t))
 	end 'args'
-	match consumes result 'result'
-		some(t) then return ast.ForeignSignature.make(values, result: Option.some(ast.CValue.scalar(t)))
-		none then return ast.ForeignSignature.make(values, result: Option.none)
+	let answer = match consumes result 'result'
+		scalar(t) gives ast.CResult.value(ast.CValue.scalar(t))
+		void gives ast.CResult.voidResult
 	end 'result'
+	return ast.ForeignSignature.make(values, result: answer)
 end 'stubSignature'
 
 // naturalRecord is the record of fields of the types, as C lays them out.
@@ -30,18 +43,18 @@ end 'naturalRecord'
 // mixedSignature is (f64, i32, f32, p, f64, f32, u8) -> f32: words and floats in the four register positions and above
 // them, a 32-bit float in a register and on the stack.
 function mixedSignature() returns ast.ForeignSignature
-	return stubSignature([ast.CType.float64, ast.CType.int32, ast.CType.float32, ast.CType.pointer, ast.CType.float64, ast.CType.float32, ast.CType.uint8], result: Option.some(ast.CType.float32))
+	return stubSignature([ast.CType.float64, ast.CType.int32, ast.CType.float32, ast.CType.pointer, ast.CType.float64, ast.CType.float32, ast.CType.uint8], result: StubReturn.scalar(ast.CType.float32))
 end 'mixedSignature'
 
 // alternateSignature is (i64, f32, u16, f64) -> i32: each register position in the other class of mixedSignature's.
 function alternateSignature() returns ast.ForeignSignature
-	return stubSignature([ast.CType.int64, ast.CType.float32, ast.CType.uint16, ast.CType.float64], result: Option.some(ast.CType.int32))
+	return stubSignature([ast.CType.int64, ast.CType.float32, ast.CType.uint16, ast.CType.float64], result: StubReturn.scalar(ast.CType.int32))
 end 'alternateSignature'
 
 test 'the link name of a stub spells the C type of each argument and of the result'
 	let bytes = naturalRecord([ast.CType.uint8, ast.CType.uint8, ast.CType.uint8, ast.CType.int32, ast.CType.int32])
-	let records = ast.ForeignSignature.make([keptRecord(), ast.CValue.scalar(ast.CType.uint8), bytes], result: Option.some(naturalRecord([ast.CType.uint8])))
-	let symbols = [foreignStubSymbol(stubSignature(ast.CType.allCases, result: Option.none)), foreignStubSymbol(mixedSignature()), foreignStubSymbol(stubSignature(CTypes.create(0), result: Option.some(ast.CType.byteBool))), foreignStubSymbol(records)]
+	let records = ast.ForeignSignature.make([keptRecord(), ast.CValue.scalar(ast.CType.uint8), bytes], result: ast.CResult.value(naturalRecord([ast.CType.uint8])))
+	let symbols = [foreignStubSymbol(stubSignature(ast.CType.allCases, result: StubReturn.void)), foreignStubSymbol(mixedSignature()), foreignStubSymbol(stubSignature(CTypes.create(0), result: StubReturn.scalar(ast.CType.byteBool))), foreignStubSymbol(records)]
 	let expected = ["foreign stub (i8,i16,i32,i64,u8,u16,u32,u64,bool,f32,f64,ptr) void", "foreign stub (f64,i32,f32,ptr,f64,f32,u8) f32", "foreign stub () bool", "foreign stub ([24 u8@0 f64@8 i32@16],u8,[12 u8x3@0 i32x2@4]) [1 u8@0]"]
 	for (i, symbol) in symbols.enumerated() 'symbols'
 		if symbol != expected.get(i) then panic("expected {expected.get(i)}, got {symbol}")
@@ -88,10 +101,14 @@ end 'spelledValue'
 
 test 'a kept unit keeps the layout of what a foreign function takes and returns'
 	var u = CodeUnit.new()
-	let signature = ast.ForeignSignature.make([keptRecord(), ast.CValue.scalar(ast.CType.uint16)], result: Option.some(keptRecord()))
+	let signature = ast.ForeignSignature.make([keptRecord(), ast.CValue.scalar(ast.CType.uint16)], result: ast.CResult.value(keptRecord()))
 	u.foreignFunctions.push(ForeignFunction.make("code", row: ir.ForeignFunctionRow.make("owner", lister: "lister", index: 3, name: "function", signature: signature)))
 	let kept = keptUnit(u).foreignFunctions.get(0).row.signature.clone()
-	let got = "{spelledValue(kept.args.get(0))}; {spelledValue(kept.args.get(1))}; {spelledValue(kept.result.clone().unwrap())}"
+	let answer = match kept.result 'result'
+		value(c) gives spelledValue(c)
+		voidResult gives panic("backend: lost the C result of a stored signature")
+	end 'result'
+	let got = "{spelledValue(kept.args.get(0))}; {spelledValue(kept.args.get(1))}; {answer}"
 	let record = "record of 24 at 8: uint8@0 float64@8 int32@16"
 	if kept.args.count() != 2 or got != "{record}; scalar of 2 at 2: uint16@0; {record}" then panic("the kept signature is {got}")
 end 'a kept unit keeps the layout of what a foreign function takes and returns'
@@ -115,10 +132,10 @@ function roleTableImage(platform ast.Target) returns Linked
 		wasm32 panic("{platform.name()} has no worker of a foreign library")
 	end 'return'
 	var program = CodeUnit.new()
-	emitForeignStubTable(program, signatures: [stubSignature([ast.CType.int32], result: Option.none)], platform: platform)
+	emitForeignStubTable(program, signatures: [stubSignature([ast.CType.int32], result: StubReturn.void)], platform: platform)
 	var role = CodeUnit.new()
 	emitForeignStubTable(role, symbol: foreignRoleTableSymbol, signatures: foreignRoleSignatures(platform.system), platform: platform)
-	var shares = table.Shares.make(Option.none)
+	var shares = table.Shares.make(table.ForcedSharing.asWorthwhile)
 	return accepted(link(LinkUnits.make(freeze(UnitList.create(0)), own: [u, program, role] as UnitList), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: platform, stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: true, describesLines: false, describes: false, countsCopies: false))
 end 'roleTableImage'
 

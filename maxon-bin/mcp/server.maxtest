@@ -16,14 +16,14 @@ end 'spawnQuickChild'
 // testRequest is a request for tool that was made agedMs ago.
 function testRequest(client ClientId, id JsonInt, tool String, agedMs DurationMs) returns CallRequest
 	let since = try Clock.nowMs() - (agedMs as InstantMs) otherwise panic("the system has run for less than {agedMs} ms")
-	return CallRequest.make(CallOwner.of(client, id: jsonrpc.RequestId.number("{id}")), tool: tool.clone(), since: since, deadlineMs: TestCallDeadlineMs, revision: Revision.handshake, progress: CallProgress.of(Option.none, schedule: ProgressSchedule.usual()))
+	return CallRequest.make(CallOwner.of(client, id: jsonrpc.RequestId.number("{id}")), tool: tool.clone(), since: since, deadlineMs: TestCallDeadlineMs, revision: Revision.handshake, progress: CallProgress.of(CallToken.unnamed, schedule: ProgressSchedule.usual()))
 end 'testRequest'
 
 function makeCall(key CallKey, client ClientId, id JsonInt, fate CallFate, consumes role CallRole = CallRole.answers(ChildCommand.version, product: Product.nothing), agedMs DurationMs = 0) returns RunningCall
 	let child = spawnQuickChild()
 	let compiler = try FilePath.from("maxon") otherwise panic("maxon is a valid path")
 	let request = testRequest(client, id: id, tool: "version", agedMs: agedMs)
-	var call = RunningCall.make(key, request: request, role: role, tool: "version", compiler: compiler, child: child, callDir: Option.none, progressFile: Option.none, arguments: StringArray.create(0))
+	var call = RunningCall.make(key, request: request, role: role, tool: "version", compiler: compiler, child: child, callDir: CallDir.unmade, progressFile: ProgressFile.unasked, arguments: StringArray.create(0))
 	call.fate = fate
 	return call
 end 'makeCall'
@@ -54,7 +54,7 @@ end 'readsExitAsAPrograms'
 // idleCall is a debug session with no call in flight, idle since idleSince.
 function idleCall(key CallKey, handle String, idleSince InstantMs) returns RunningCall
 	var call = makeCall(key, client: 1 as ClientId, id: 1, fate: CallFate.running, role: CallRole.debugs(handle.clone()))
-	call.request = Option.none
+	call.request = PendingRequest.nothingPending
 	call.debug.idleSince = idleSince
 	return call
 end 'idleCall'
@@ -85,7 +85,7 @@ function statelessBody(method String, members String = "") returns String
 	return "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{method}\",\"params\":\{{members}\"{MetaKey}\":\{\"{VersionMetaKey}\":\"{StatelessVersion}\",\"{CapabilitiesMetaKey}\":\{\}\}\}\}"
 end 'statelessBody'
 
-function postHeaders(mcpMethod Option with String, mcpName Option with String = Option.none, protocolVersion Option with String = Option.some(StatelessVersion)) returns McpHeaders
+function postHeaders(mcpMethod OmissibleText, mcpName OmissibleText = OmissibleText.omitted, protocolVersion OmissibleText = OmissibleText.given(StatelessVersion)) returns McpHeaders
 	return McpHeaders.make(HttpMethod.post, protocolVersion: protocolVersion.clone(), mcpMethod: mcpMethod.clone(), mcpName: mcpName.clone())
 end 'postHeaders'
 
@@ -133,14 +133,17 @@ end 'a call owner matches only the same client and request id'
 test 'receive distinguishes immediate replies from notifications'
 	let methods = McpMethods.make()
 	var session = unitSession()
-	let initReply = match consumes receive(session, methods: methods, client: StdioClientId, text: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":\{\}\}") 'init'
+	let (initId, initHandled) = receive(session, methods: methods, client: StdioClientId, text: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":\{\}\}")
+	if not initId.sameAs(jsonrpc.RequestId.number("1")) then panic("the reply of initialize is not of its request's id")
+	let initReply = match consumes initHandled 'init'
 		reply(text) gives text
 		deferred or
 		silent or
 		peerResponse panic("initialize did not return an immediate reply")
 	end 'init'
 	if not initReply.contains("\"protocolVersion\"") then panic("initialize reply missed protocolVersion: {initReply}")
-	let silentOk = match consumes receive(session, methods: methods, client: StdioClientId, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"\}") 'notice'
+	let (_, noticeHandled) = receive(session, methods: methods, client: StdioClientId, text: "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"\}")
+	let silentOk = match consumes noticeHandled 'notice'
 		silent gives true
 		reply or
 		deferred or
@@ -221,7 +224,7 @@ end 'the answer of a spec call that the server ended past the bound whose client
 test 'a spec child that was ended past its deadline is answered that its report is lost and what tells where the specs stand'
 	var call = makeCall(0, client: 1 as ClientId, id: 1, fate: CallFate.timedOut, role: CallRole.answers(ChildCommand.spec, product: Product.nothing))
 	let request = testRequest(1 as ClientId, id: 1, tool: "spec_update", agedMs: 0)
-	let reply = childAnswer(call, request: request, command: ChildCommand.spec, product: Product.nothing, exitCode: Option.none)
+	let reply = childAnswer(call, request: request, command: ChildCommand.spec, product: Product.nothing, exitCode: ChildExit.unreported)
 	endChild(call)
 	Expect.contains(reply.text, needle: "the call ran past its deadline of 1000 ms, and its requests to canra.dev were stopped; its process was ended and its report is lost: spec_outdated tells where each spec stands", message: "the late answer of spec_update")
 end 'a spec child that was ended past its deadline is answered that its report is lost and what tells where the specs stand'
@@ -237,14 +240,16 @@ end 'an exit code is read as a program own only from a child that ended by itsel
 
 test 'the idle bound counts the sessions with no call in flight and ends those past it'
 	var session = unitSession()
-	if session.earliestIdleMs(0).isSome() then panic("a server with no session has no idle time")
+	if let idle = try session.earliestIdleMs(0) 'idle'
+		panic("a server with no session has no idle time, not {idle} ms")
+	end 'idle'
 	session.calls.push(idleCall(0, handle: "earlier", idleSince: 0))
 	session.calls.push(idleCall(1, handle: "later", idleSince: 1000))
 	session.calls.push(makeCall(2, client: 1 as ClientId, id: 2, fate: CallFate.running, role: CallRole.debugs("busy")))
-	let atStart = session.earliestIdleMs(0)
-	if not atStart.holds(DebugIdleMs) then panic("the earliest session has the whole bound left at the time it fell idle")
-	let past = session.earliestIdleMs((DebugIdleMs + 500) as InstantMs)
-	if not past.holds(0 as DurationMs) then panic("a session past its bound has no time left")
+	let atStart = try session.earliestIdleMs(0) otherwise panic("the idle sessions were not counted")
+	if atStart != DebugIdleMs then panic("the earliest session has the whole bound left at the time it fell idle")
+	let past = try session.earliestIdleMs((DebugIdleMs + 500) as InstantMs) otherwise panic("the idle sessions were not counted")
+	if past != 0 then panic("a session past its bound has no time left")
 	session.endIdleSessions(DebugIdleMs as InstantMs, all: false)
 	if session.calls.get(0).fate != CallFate.ended then panic("the session idle for the bound was not ended")
 	if session.calls.get(1).fate != CallFate.running then panic("a session inside its bound was ended")
@@ -256,6 +261,18 @@ test 'the idle bound counts the sessions with no call in flight and ends those p
 	releaseChildren(session)
 	session.events.dropEmpty()
 end 'the idle bound counts the sessions with no call in flight and ends those past it'
+
+test 'the idle wait is that of the session idle longest, wherever it stands'
+	var session = unitSession()
+	session.calls.push(idleCall(0, handle: "later", idleSince: 1000))
+	session.calls.push(idleCall(1, handle: "earlier", idleSince: 0))
+	session.calls.push(idleCall(2, handle: "latest", idleSince: 2000))
+	let left = try session.earliestIdleMs((DebugIdleMs + 500) as InstantMs) otherwise panic("the idle sessions were not counted")
+	if left != 0 then panic("the session idle longest has no time left, not {left} ms")
+	session.abandonAll()
+	releaseChildren(session)
+	session.events.dropEmpty()
+end 'the idle wait is that of the session idle longest, wherever it stands'
 
 test 'parseMcpOptions validates the http port and host spellings and refuses any other word'
 	let bareHttp = match parseMcpOptions(["--http"], ordered: false) 'bare'
@@ -350,26 +367,26 @@ test 'http head admission checks apply in ruled order and first failure decides'
 end 'http head admission checks apply in ruled order and first failure decides'
 
 test 'http post admission checks the body, the headers, the revision and the method, in that order'
-	let ping = postHeaders(Option.some("ping"))
+	let ping = postHeaders(OmissibleText.given("ping"))
 	checkPostRefusal(ping, body: "\{", status: 400, snippet: "-32700")
-	checkPostRefusal(postHeaders(Option.none, protocolVersion: Option.none), body: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":\{\}\}", status: 400, snippet: "-32022")
-	checkPostRefusal(postHeaders(Option.some("ping"), protocolVersion: Option.none), body: statelessBody("ping"), status: 400, snippet: "-32020")
-	checkPostRefusal(postHeaders(Option.some("ping"), protocolVersion: Option.some("2025-11-25")), body: statelessBody("ping"), status: 400, snippet: "-32020")
-	checkPostRefusal(postHeaders(Option.none), body: statelessBody("ping"), status: 400, snippet: "-32020")
+	checkPostRefusal(postHeaders(OmissibleText.omitted, protocolVersion: OmissibleText.omitted), body: "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":\{\}\}", status: 400, snippet: "-32022")
+	checkPostRefusal(postHeaders(OmissibleText.given("ping"), protocolVersion: OmissibleText.omitted), body: statelessBody("ping"), status: 400, snippet: "-32020")
+	checkPostRefusal(postHeaders(OmissibleText.given("ping"), protocolVersion: OmissibleText.given("2025-11-25")), body: statelessBody("ping"), status: 400, snippet: "-32020")
+	checkPostRefusal(postHeaders(OmissibleText.omitted), body: statelessBody("ping"), status: 400, snippet: "-32020")
 	checkPostRefusal(ping, body: statelessBody("tools/list"), status: 400, snippet: "-32020")
 	let call = statelessBody("tools/call", members: "\"name\":\"version\",")
-	checkPostRefusal(postHeaders(Option.some("tools/call")), body: call, status: 400, snippet: "-32020")
-	checkPostRefusal(postHeaders(Option.some("tools/call"), mcpName: Option.some("build")), body: call, status: 400, snippet: "-32020")
-	checkPostRefusal(postHeaders(Option.some("tools/call"), mcpName: Option.some("=?base64?!!?=")), body: call, status: 400, snippet: "-32020")
-	expectPostServed(postHeaders(Option.some("tools/call"), mcpName: Option.some("version")), body: call)
-	expectPostServed(postHeaders(Option.some("tools/call"), mcpName: Option.some("=?base64?dmVyc2lvbg==?=")), body: call)
+	checkPostRefusal(postHeaders(OmissibleText.given("tools/call")), body: call, status: 400, snippet: "-32020")
+	checkPostRefusal(postHeaders(OmissibleText.given("tools/call"), mcpName: OmissibleText.given("build")), body: call, status: 400, snippet: "-32020")
+	checkPostRefusal(postHeaders(OmissibleText.given("tools/call"), mcpName: OmissibleText.given("=?base64?!!?=")), body: call, status: 400, snippet: "-32020")
+	expectPostServed(postHeaders(OmissibleText.given("tools/call"), mcpName: OmissibleText.given("version")), body: call)
+	expectPostServed(postHeaders(OmissibleText.given("tools/call"), mcpName: OmissibleText.given("=?base64?dmVyc2lvbg==?=")), body: call)
 	checkPostRefusal(ping, body: DefaultPingBody, status: 400, snippet: "-32602")
 	checkPostRefusal(ping, body: statelessBody("ping"), status: 404, snippet: "-32601")
-	expectPostServed(postHeaders(Option.some("server/discover")), body: statelessBody("server/discover"))
+	expectPostServed(postHeaders(OmissibleText.given("server/discover")), body: statelessBody("server/discover"))
 end 'http post admission checks the body, the headers, the revision and the method, in that order'
 
 test 'http accepts a notification with no header checks'
-	match consumes admitPost(postHeaders(Option.none, protocolVersion: Option.none), methods: McpMethods.make(), body: "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\"\}") 'admission'
+	match consumes admitPost(postHeaders(OmissibleText.omitted, protocolVersion: OmissibleText.omitted), methods: McpMethods.make(), body: "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\"\}") 'admission'
 		accepted then break
 		request or
 		refused panic("a notification is accepted whatever its headers are")

@@ -100,13 +100,13 @@ function refusedOnceWidened(p ast.Project, mutates ms ast.ModuleState, param ast
 end 'refusedOnceWidened'
 
 // keptBorrowFree is the parameter whose type argument is refused once each of widened may borrow: param, given arg, or one of
-// a type argument that the module's check queued (queueBorrowFree), and none where every one still stands.
-function keptBorrowFree(c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, widened ast.TypeIDList) returns Option with ast.TypeID
-	if refusedOnceWidened(p, ms: ms, param: param, arg: arg, widened: widened) then return Option.some(param)
+// a type argument that the module's check queued (queueBorrowFree). It misses where every one still stands.
+function keptBorrowFree(c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, widened ast.TypeIDList) returns ast.TypeID throws ast.Miss
+	if refusedOnceWidened(p, ms: ms, param: param, arg: arg, widened: widened) then return param
 	for use in c.pendingBorrowFree 'uses'
-		if refusedOnceWidened(p, ms: ms, param: use.param, arg: use.arg, widened: widened) then return Option.some(use.param)
+		if refusedOnceWidened(p, ms: ms, param: use.param, arg: use.arg, widened: widened) then return use.param
 	end 'uses'
-	return Option.none
+	throw ast.Miss.notFound
 end 'keptBorrowFree'
 
 // holdsBorrow is whether a value of the type t holds a borrow (ast.holdsBorrow).
@@ -185,23 +185,23 @@ function borrowFreeWords(p ast.Project, ms ast.ModuleState, param ast.TypeID) re
 	return "the type parameter '{nameOfType(p, ms: ms, t: param)}'"
 end 'borrowFreeWords'
 
-// borrowKeepsOut is why no bound lets the type argument arg, which lacks a capability as lacking says, stand for param, the
-// code of inFn asking it, or none where the bound that the refusal would ask for helps: arg may hold a borrow and param stands
-// only for types that hold none, or that bound lands in the 'where' of the interface whose type parameter lacks it, which
-// then may borrow, since the interface hands it out (interfaceParamMayBorrow), and a use of it takes no borrow.
-function borrowKeepsOut(c Checker, p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, param ast.TypeID, lacking ast.LackInfo, inFn ast.FuncID) returns Option with String
-	if not ast.typeEntry(ms.types, reads: p.types, t: param).mayBorrow and holdsBorrow(p, ms: ms, t: arg) then return Option.some("no bound makes it fit: {holderAgainstWords(p, ms: ms, arg: arg, param: param)}")
-	if inFn != ast.noFunc or lacking.steps.isEmpty() then return Option.none
+// borrowKeepsOut refuses, saying why, where no bound lets the type argument arg, which lacks a capability as lacking says,
+// stand for param, the code of inFn asking it, and returns where the bound that the refusal would ask for helps. No bound does
+// where arg may hold a borrow and param stands only for types that hold none, or that bound lands in the 'where' of the
+// interface whose type parameter lacks it, which then may borrow, since the interface hands it out (interfaceParamMayBorrow),
+// and a use of it takes no borrow.
+function borrowKeepsOut(c Checker, p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, param ast.TypeID, lacking ast.LackInfo, inFn ast.FuncID) throws Refusal
+	if not ast.typeEntry(ms.types, reads: p.types, t: param).mayBorrow and holdsBorrow(p, ms: ms, t: arg) then throw Refusal.because("no bound makes it fit: {holderAgainstWords(p, ms: ms, arg: arg, param: param)}")
+	if inFn != ast.noFunc or lacking.steps.isEmpty() then return
 	let last = lacking.stepAt(table.predecessor(lacking.steps.count())).clone()
-	if last.reason != ast.LackReason.lackUnbounded then return Option.none
+	if last.reason != ast.LackReason.lackUnbounded then return
 	let iface = ast.typeEntry(ms.types, reads: p.types, t: last.owner).paramOwner
-	if iface == ast.noType or ast.typeKind(ms.types, reads: p.types, t: iface) != ast.TypeKind.interfaceTy then return Option.none
-	if ast.typeEntry(ms.types, reads: p.types, t: last.owner).mayBorrow or not handsOut(p, ms: ms, iface: iface, param: last.owner) then return Option.none
+	if iface == ast.noType or ast.typeKind(ms.types, reads: p.types, t: iface) != ast.TypeKind.interfaceTy then return
+	if ast.typeEntry(ms.types, reads: p.types, t: last.owner).mayBorrow or not handsOut(p, ms: ms, iface: iface, param: last.owner) then return
 	let widened = borrowingOnceBounded(c, p: p, ms: ms, param: last.owner)
-	let kept = keptBorrowFree(c, p: p, ms: ms, param: param, arg: arg, widened: widened)
-	if not kept.isSome() then return Option.none
+	let kept = try keptBorrowFree(c, p: p, ms: ms, param: param, arg: arg, widened: widened) otherwise return
 	let lacker = nameOfType(p, ms: ms, t: last.owner)
-	return Option.some("a bound in the 'where' of '{nameOfType(p, ms: ms, t: iface)}' does not make it fit: {handOutWords(p, ms: ms, iface: iface)} returns '{lacker}' by value, so the bound lets '{lacker}' stand for a type that holds a borrow, and {borrowFreeWords(p, ms: ms, param: kept.unwrap())} stands only for types that hold none")
+	throw Refusal.because("a bound in the 'where' of '{nameOfType(p, ms: ms, t: iface)}' does not make it fit: {handOutWords(p, ms: ms, iface: iface)} returns '{lacker}' by value, so the bound lets '{lacker}' stand for a type that holds a borrow, and {borrowFreeWords(p, ms: ms, param: kept)} stands only for types that hold none")
 end 'borrowKeepsOut'
 
 // verifyBorrowFree refuses a type argument that holds a borrow for a type parameter that stands only for types that hold

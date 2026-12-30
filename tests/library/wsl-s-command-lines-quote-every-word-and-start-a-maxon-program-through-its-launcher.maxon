@@ -81,6 +81,22 @@ function escaped(text String) returns String
 	return text.replace("\n", with: "\\n").replace("\t", with: "\\t")
 end 'escaped'
 
+let noSignal = "unreported"
+
+function signalText(signal WslEndSignal) returns String
+	return match signal 'signal'
+		unreported gives noSignal.clone()
+		reported(number) gives "{number}"
+	end 'signal'
+end 'signalText'
+
+function wasRefused(start WslStart) returns bool
+	return match start 'start'
+		refused gives true
+		started gives false
+	end 'start'
+end 'wasRefused'
+
 function main() returns ExitCode
 	show(Wsl.distributionProgram("p", arguments: quotingCases()))
 	let plain = launched(WslLauncherEnds.atHangup)
@@ -108,10 +124,10 @@ function main() returns ExitCode
 	let expired = Wsl.leftRunning("out\n@@maxon-spec@@!deadline\tnot-tok\n@@maxon-spec@@!deadline\ttok'1\n", token: "tok'1")
 	print("[{escaped(expired.stderr)}], timed out {expired.timedOut}\n")
 	if expired.left.count() != 0 then panic("the deadline's frame was read as a process")
-	if expired.signal.isSome() or found.signal.isSome() then panic("a report without a signal acquired one")
+	if signalText(expired.signal) != noSignal or signalText(found.signal) != noSignal then panic("a report without a signal acquired one")
 	let ended = Wsl.leftRunning("@@maxon-spec@@!signal 9\tnot-tok\nlast@@maxon-spec@@!signal 13\ttok'1\n", token: "tok'1")
-	if not ended.left.isEmpty() or ended.timedOut or ended.startFailure.isSome() then panic("the signal was read as another report")
-	print("[{escaped(ended.stderr)}], signal {ended.signal.clone().unwrap()}\n")
+	if not ended.left.isEmpty() or ended.timedOut or wasRefused(ended.start) then panic("the signal was read as another report")
+	print("[{escaped(ended.stderr)}], signal {signalText(ended.signal)}\n")
 	showPath("D:\\a\\b/c")
 	showPath("e:\\")
 	showPath("\\\\server\\share")

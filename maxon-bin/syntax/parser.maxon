@@ -549,15 +549,15 @@ type Parser
 	// atForeignType, atForeignPointer and atForeignFunc are whether the declaration here is a foreign type, a foreign pointer or
 	// a foreign function of a foreign type.
 	function atForeignType() returns bool
-		return foreignHeader(src, toks: toks, at: self.pastExport()).holds(ForeignHeader.typeHeader)
+		return try (foreignHeader(src, toks: toks, at: self.pastExport()) == ForeignHeader.typeHeader) otherwise false
 	end 'atForeignType'
 
 	function atForeignPointer() returns bool
-		return foreignHeader(src, toks: toks, at: self.pastExport()).holds(ForeignHeader.pointerHeader)
+		return try (foreignHeader(src, toks: toks, at: self.pastExport()) == ForeignHeader.pointerHeader) otherwise false
 	end 'atForeignPointer'
 
 	function atForeignFunc() returns bool
-		return foreignHeader(src, toks: toks, at: self.pastExport()).holds(ForeignHeader.functionHeader)
+		return try (foreignHeader(src, toks: toks, at: self.pastExport()) == ForeignHeader.functionHeader) otherwise false
 	end 'atForeignFunc'
 
 	// pastExport is the token past the visibility that stands here, or here where none does.
@@ -691,9 +691,6 @@ type Parser
 		return startsCase(toks, at: pos)
 	end 'atCaseName'
 
-	// atPatternCase is whether the pattern that starts at the current token names a case: a name, or a keyword (`end`,
-	// `function`) followed by what follows a case's name in an arm. The arms are indented, so the match's own `end` is never
-	// among them.
 	// atOpenLow is whether the pattern at the current token is open below, maxon's `min to x` or `min upto x`.
 	function atOpenLow() returns bool
 		if not self.at(TokenKind.name) or self.text(self.cur()) != ast.openLowWord then return false
@@ -706,13 +703,14 @@ type Parser
 		return pos > 0 and (try toks.get(table.predecessor(pos)) otherwise panic("toks: index out of range")).kind == TokenKind.kw_to
 	end 'atOpenHigh'
 
+	// The arms are indented, so the match's own `end` is never among them.
 	function atPatternCase() returns bool
 		let k = (try toks.get(pos) otherwise panic("toks: index out of range")).kind
 		if k == TokenKind.name then return true
 		let next = table.successor(pos)
 		if next >= toks.count() then return false
 		let n = toks.get(next).kind
-		return n == TokenKind.kw_then or n == TokenKind.kw_gives or n == TokenKind.kw_or or n == TokenKind.kw_panic or n == TokenKind.lParen or n == TokenKind.dot or n == TokenKind.comma
+		return n == TokenKind.kw_then or startsArmResult(n) or n == TokenKind.kw_or or n == TokenKind.lParen or n == TokenKind.dot or n == TokenKind.comma
 	end 'atPatternCase'
 
 	// readsBody is whether the parser reads the statements of the function body whose Indent is the current token. It notes
@@ -766,10 +764,8 @@ type Parser
 	// may name (keepsName), as abandonDeclaration keeps a declaration: its uses are then consequences of the error. The parse
 	// that recovers from the error marks it abandoned once the declaration parses (recoverDeclaration).
 	function keepMember(mutates self, span MemberSpan)
-		match consumes stubWords(self, at: span.start, until: span.until, place: span.place) 'words'
-			some(words) then self.keepMemberStub(words)
-			none then return
-		end 'words'
+		let words = try stubWords(self, at: span.start, until: span.until, place: span.place) otherwise return
+		self.keepMemberStub(words)
 	end 'keepMember'
 
 	function keepMemberStub(mutates self, words StubWords)
@@ -1142,12 +1138,10 @@ type Parser
 			return
 		end 'layout'
 		let at = tree.startOf(raw) as Count
-		let text = ast.rawLiteralText(tree, id: raw)
-		if not text.isSome() 'interpolated'
+		let declared = try ast.rawLiteralText(tree, id: raw) otherwise 'interpolated'
 			errors.push(src.errorAt(diag.errRawValueNotLiteral, message: ast.interpolatedRawValue.clone(), file: self.fileNumber(), offset: at))
 			throw SyntaxError.refused
 		end 'interpolated'
-		let declared = text.unwrap()
 		try self.declaresName(declared, at: at)
 		name = declared
 	end 'namesCase'
@@ -1415,7 +1409,7 @@ function addInterpolation(mutates p Parser, mutates parts ast.StrPartsBuilder, b
 		return
 	end 'plain'
 	let spec = p.src.text.sliceBytes(specBegin, endPos: specUntil)
-	if not ast.parseFormatSpec(spec).isSome() 'overflow'
+	if not ast.isFormatSpec(spec) 'overflow'
 		let file = p.fileNumber()
 		p.errors.push(p.src.errorAt(diag.errIntegerLiteralRange, message: diag.formatFieldOverflow(spec, bound: "{ast.formatFieldBound}"), file: file, offset: until))
 		throw SyntaxError.refused
@@ -1664,10 +1658,10 @@ function pushDecl(mutates decls ast.DeclList, t ast.Tree, consumes d ast.Decl)
 	match d 'k'
 		typeDecl(td) then nestedMemberDecls(td, out: nested)
 		extensionDecl(xd) then extensionMemberDecls(xd, owner: ast.extensionOwnerName(t, xd: xd), out: nested)
-		interfaceDecl(ifd) then nestedAliasDecls(ifd.aliases, owner: ifd.name, bound: Option.some(ifd.visibility.clone()), out: nested)
+		interfaceDecl(ifd) then nestedAliasDecls(ifd.aliases, owner: ifd.name, bound: OwnerBound.boundedBy(ifd.visibility.clone()), out: nested)
 		funcDecl(_) then break
 		constDecl(_) then break
-		enumDecl(ed) then staticMemberDecls(ed.statics, owner: ed.name, bound: Option.some(ed.visibility.clone()), out: nested)
+		enumDecl(ed) then staticMemberDecls(ed.statics, owner: ed.name, bound: OwnerBound.boundedBy(ed.visibility.clone()), out: nested)
 		unionDecl(ud) then unionMemberDecls(ud, t: t, out: nested)
 		aliasDecl(_) then break
 	end 'k'
@@ -1718,14 +1712,20 @@ function withUnrunBodies(consumes written ast.TypeDecl) returns ast.TypeDecl
 end 'withUnrunBodies'
 
 function nestedMemberDecls(td ast.TypeDecl, mutates out ast.DeclList)
-	nestedAliasDecls(td.aliases, owner: td.name, bound: Option.some(td.visibility.clone()), out: out)
-	staticMemberDecls(td.statics, owner: td.name, bound: Option.some(td.visibility.clone()), out: out)
+	nestedAliasDecls(td.aliases, owner: td.name, bound: OwnerBound.boundedBy(td.visibility.clone()), out: out)
+	staticMemberDecls(td.statics, owner: td.name, bound: OwnerBound.boundedBy(td.visibility.clone()), out: out)
 	messageUnionDecl(td, out: out)
 end 'nestedMemberDecls'
 
-// nestedAliasDecls files the typealiases that the body of the declaration owner declares; bound, where there is one, is the
-// visibility of the owner, which bounds theirs.
-function nestedAliasDecls(aliases ast.AliasDeclList, owner String, bound Option with String, mutates out ast.DeclList)
+// OwnerBound is what bounds the visibility of the members that the body of a declaration declares.
+union OwnerBound
+	// unbounded is the body of an extension, which has no visibility of its own.
+	unbounded
+	boundedBy(visibility String)
+end 'OwnerBound'
+
+// nestedAliasDecls files the typealiases that the body of the declaration owner declares, their visibility bounded by bound.
+function nestedAliasDecls(aliases ast.AliasDeclList, owner String, bound OwnerBound, mutates out ast.DeclList)
 	for i in 0 upto aliases.count() 'each'
 		var a = aliases.get(i).clone()
 		a.visibility = boundedVisibility(bound, member: a.visibility)
@@ -1734,12 +1734,12 @@ function nestedAliasDecls(aliases ast.AliasDeclList, owner String, bound Option 
 	end 'each'
 end 'nestedAliasDecls'
 
-// boundedVisibility is the visibility of a member declared with the modifier member under bound, or its own where there is
-// no bound.
-function boundedVisibility(bound Option with String, member String) returns String
-	match bound 'bounded'
-		some(owner) then return ast.nestedVisibility(owner, member: member)
-		none then return member.clone()
+// boundedVisibility is the visibility of a member declared with the modifier member under bound, or its own where nothing
+// bounds it.
+function boundedVisibility(bound OwnerBound, member String) returns String
+	return match bound 'bounded'
+		boundedBy(owner) gives ast.nestedVisibility(owner, member: member)
+		unbounded gives member.clone()
 	end 'bounded'
 end 'boundedVisibility'
 
@@ -1769,7 +1769,7 @@ end 'messageUnionDecl'
 
 // unionMemberDecls files the static lets of a union's body and its companion (unionCasesDecl).
 function unionMemberDecls(ud ast.UnionDecl, t ast.Tree, mutates out ast.DeclList)
-	staticMemberDecls(ud.statics, owner: ud.name, bound: Option.some(ud.visibility.clone()), out: out)
+	staticMemberDecls(ud.statics, owner: ud.name, bound: OwnerBound.boundedBy(ud.visibility.clone()), out: out)
 	unionCasesDecl(ud, t: t, out: out)
 end 'unionMemberDecls'
 
@@ -1803,7 +1803,7 @@ function isTagLiteral(kind ast.NodeKind) returns bool
 end 'isTagLiteral'
 
 // staticMemberDecls files the static lets that the declaration owner declares, as nestedAliasDecls files its typealiases.
-function staticMemberDecls(statics ast.ConstDeclList, owner String, bound Option with String, mutates out ast.DeclList)
+function staticMemberDecls(statics ast.ConstDeclList, owner String, bound OwnerBound, mutates out ast.DeclList)
 	for i in 0 upto statics.count() 'statics'
 		var s = statics.get(i).clone()
 		s.visibility = boundedVisibility(bound, member: s.visibility)
@@ -1815,8 +1815,8 @@ end 'staticMemberDecls'
 // extensionMemberDecls files the typealiases and the static lets of an extension under the type it extends, as it writes it.
 // Each keeps its own visibility, as the extension's methods do.
 function extensionMemberDecls(xd ast.ExtensionDecl, owner String, mutates out ast.DeclList)
-	nestedAliasDecls(xd.aliases, owner: owner, bound: Option.none, out: out)
-	staticMemberDecls(xd.statics, owner: owner, bound: Option.none, out: out)
+	nestedAliasDecls(xd.aliases, owner: owner, bound: OwnerBound.unbounded, out: out)
+	staticMemberDecls(xd.statics, owner: owner, bound: OwnerBound.unbounded, out: out)
 end 'extensionMemberDecls'
 
 // parseDeclaration parses the declaration at the parser: a test, or one that Maxon.g4 names.
@@ -2024,6 +2024,13 @@ function followsRefusedLine(p Parser, from Count) returns bool
 	return false
 end 'followsRefusedLine'
 
+// RefusedPart is what a syntax error that the parser recovers from refuses.
+union RefusedPart
+	// declaration is the declaration up to the error, or the body that the error is in.
+	declaration
+	member(span MemberSpan)
+end 'RefusedPart'
+
 // recoverDeclaration goes on past the syntax error that refused the declaration that starts at mark, as maxon does: an error in
 // a function's body refuses that body alone, so the function keeps its signature, and an error in a member of a type, an enum,
 // a union, an interface or an extension refuses that member alone, so the declaration keeps its other members; the
@@ -2040,21 +2047,28 @@ function recoverDeclaration(mutates p Parser, mark ParseMark, rule BlankRule, mu
 		// no error of its own.
 		let followsBody = passedBody and body == noBody
 		passedBody = body != noBody
-		var member = Option.none as Option with MemberSpan
-		if not passedBody then member = memberAround(p, at: errorAt, declaration: mark.pos)
+		var refused = RefusedPart.declaration
+		if not passedBody 'members'
+			if let span = try memberAround(p, at: errorAt, declaration: mark.pos) 'found'
+				refused = RefusedPart.member(span)
+			end 'found'
+		end 'members'
 		// The part that the error refuses: the body or the member it is in, or else all of the declaration up to it.
 		var from = mark.pos
 		if passedBody then from = body
-		if member.isSome() then from = member.clone().unwrap().start
+		match refused.clone() 'refused'
+			member(span) then from = span.start
+			declaration then break
+		end 'refused'
 		if followsBody or followsRefusedLine(p, from: from) 'consequence'
 			_ = try p.errors.pop() otherwise panic("a declaration that a syntax error refused has no error")
 		end 'consequence'
 		if passedBody 'body'
 			passed.push(body)
 		end 'body' else 'member'
-			match consumes member 'passes'
-				some(span) then passMember(span, bodies: passed, members: passedMembers)
-				none then break 'attempts'
+			match consumes refused 'passes'
+				member(span) then passMember(span, bodies: passed, members: passedMembers)
+				declaration then break 'attempts'
 			end 'passes'
 		end 'member'
 		rewindTo(p, mark: mark)
@@ -2091,9 +2105,8 @@ function noteLostMembers(mutates p Parser, decl ast.Decl, spans MemberSpans)
 			noteLostCases(p, decl: decl, span: span)
 			continue 'spans'
 		end 'cases'
-		let name = lostMemberName(p, at: span.start, until: span.until, place: span.place)
-		if name.isSome() 'named'
-			p.tree.lostMembers.push(ast.LostMember.of(decl.nodeID(), named: true, name: name.unwrap().clone()))
+		if let name = try lostMemberName(p, at: span.start, until: span.until, place: span.place) 'named'
+			p.tree.lostMembers.push(ast.LostMember.of(decl.nodeID(), named: true, name: name.clone()))
 		end 'named' else 'unnamed'
 			p.tree.lostMembers.push(ast.LostMember.of(decl.nodeID(), named: false, name: ""))
 			// What an extension adds, its typealiases and static lets, is named as a declaration of the module is: one whose name
@@ -2119,21 +2132,21 @@ function noteLostCases(mutates p Parser, decl ast.Decl, span MemberSpan)
 	if decl.kind() == ast.DeclKind.unionDecl then p.tree.lostMembers.push(ast.LostMember.of(decl.nodeID(), named: true, name: ast.unionCasesMember))
 end 'noteLostCases'
 
-// lostMemberName is the name that the words of the member at the token at write, read no further than until, or none where
-// they write none.
-function lostMemberName(p Parser, at Count, until Count, place StubPlace) returns Option with String
+// lostMemberName is the name that the words of the member at the token at write, read no further than until, and throws Miss
+// where they write none.
+function lostMemberName(p Parser, at Count, until Count, place StubPlace) returns String throws Miss
 	let keyword = keywordAfterModifiers(p.src, toks: p.toks, at: at)
 	let kind = p.tokAt(keyword).kind
 	var nameAt = keyword
 	if kind == TokenKind.kw_function or kind == TokenKind.kw_let or kind == TokenKind.kw_var or kind == TokenKind.kw_typealias then nameAt = table.successor(keyword)
-	if nameAt >= until or kind == TokenKind.kw_end then return Option.none
+	if nameAt >= until or kind == TokenKind.kw_end then throw Miss.notFound
 	let written = p.tokAt(nameAt).kind
 	// A word before a second word, with no keyword, may be a misspelled keyword, the name then being the second.
-	if nameAt == keyword and place != StubPlace.caseBody and table.successor(nameAt) < until and p.tokAt(table.successor(nameAt)).kind == TokenKind.name then return Option.none
+	if nameAt == keyword and place != StubPlace.caseBody and table.successor(nameAt) < until and p.tokAt(table.successor(nameAt)).kind == TokenKind.name then throw Miss.notFound
 	// A case may be named by any word, as a function and a field may where their keyword is written.
 	let anyWord = place == StubPlace.caseBody or (nameAt != keyword and kind != TokenKind.kw_typealias)
-	if written != TokenKind.name and not (anyWord and isWord(written)) then return Option.none
-	return Option.some(p.text(p.tokAt(nameAt)))
+	if written != TokenKind.name and not (anyWord and isWord(written)) then throw Miss.notFound
+	return p.text(p.tokAt(nameAt))
 end 'lostMemberName'
 
 // isWord is whether kind is a keyword of the language, a word that may name what Maxon.g4 lets any word name.
@@ -2194,9 +2207,9 @@ end 'passedUntil'
 
 // memberAround is the member that the parse read last before the token at and that holds it, from where it starts to the first
 // line at its depth, at or after the token, that starts another member, or to the Dedent that closes the members: an `end`
-// line closes the member it follows. There is none where the token is outside every member read, as in the declaration's
+// line closes the member it follows. It throws Miss where the token is outside every member read, as in the declaration's
 // first line or past its members. declaration is where the declaration that holds the members starts.
-function memberAround(p Parser, at Count, declaration Count) returns Option with MemberSpan
+function memberAround(p Parser, at Count, declaration Count) returns MemberSpan throws Miss
 	var start = 0 as Count
 	var found = false
 	for s in p.members 'starts'
@@ -2205,24 +2218,24 @@ function memberAround(p Parser, at Count, declaration Count) returns Option with
 			found = true
 		end 'before'
 	end 'starts'
-	if not found then return Option.none
+	if not found then throw Miss.notFound
 	var depth = 0 as Count
 	for i in table.successor(start) upto p.toks.count() 'tokens'
 		let kind = p.toks.get(i).kind
-		if kind == TokenKind.fileEnd or kind == TokenKind.eof then return Option.none
+		if kind == TokenKind.fileEnd or kind == TokenKind.eof then throw Miss.notFound
 		if kind == TokenKind.indent 'deeper'
 			depth = table.successor(depth)
 		end 'deeper' else if kind == TokenKind.dedent 'shallower'
 			if depth == 0 'closes'
-				if at > i then return Option.none
-				return Option.some(MemberSpan.make(start, until: i, place: placeOfMembers(p, at: declaration)))
+				if at > i then throw Miss.notFound
+				return MemberSpan.make(start, until: i, place: placeOfMembers(p, at: declaration))
 			end 'closes'
 			depth = depth - 1
 		end 'shallower' else if depth == 0 and i >= at and kind != TokenKind.kw_end and startsLine(p.tokAt(table.predecessor(i)).kind) 'next'
-			return Option.some(MemberSpan.make(start, until: i, place: placeOfMembers(p, at: declaration)))
+			return MemberSpan.make(start, until: i, place: placeOfMembers(p, at: declaration))
 		end 'next'
 	end 'tokens'
-	return Option.none
+	throw Miss.notFound
 end 'memberAround'
 
 // noBody is outermostBodyAround's answer where no function body holds the token.
@@ -2292,9 +2305,8 @@ end 'noteRefusedBodies'
 // static lets its members declare. Its uses are then consequences of the error. An extension has no name of its own: what
 // its words say it may have given is kept instead (ast.LostExtension).
 function abandonDeclaration(mutates p Parser, mutates decls ast.DeclList)
-	let words = stubWords(p, at: p.pos, until: p.toks.count(), place: StubPlace.topLevel)
-	if words.isSome() 'named'
-		let stub = stubDecl(p.tree, words: words.unwrap())
+	if let words = try stubWords(p, at: p.pos, until: p.toks.count(), place: StubPlace.topLevel) 'named'
+		let stub = stubDecl(p.tree, words: words)
 		keepAbandoned(p.tree, decls: decls, stub: stub)
 	end 'named' else if p.tokAt(keywordAfterModifiers(p.src, toks: p.toks, at: p.pos)).kind == TokenKind.kw_extension 'extension'
 		noteLostExtension(p)
@@ -2302,10 +2314,8 @@ function abandonDeclaration(mutates p Parser, mutates decls ast.DeclList)
 		if p.tokAt(p.pos).kind == TokenKind.refused then p.tree.lostExtensions.push(ast.LostExtension.anything())
 		p.lostNames = p.lostNames or declaresUnread(p, at: p.pos)
 	end 'unnamed'
-	match consumes memberOwner(p, at: p.pos) 'owner'
-		some(owner) then keepAbandonedMembers(p, decls: decls, owner: owner)
-		none then return
-	end 'owner'
+	let owner = try memberOwner(p, at: p.pos) otherwise return
+	keepAbandonedMembers(p, decls: decls, owner: owner)
 end 'abandonDeclaration'
 
 // noteLostExtension records what the abandoned extension at the parser's place may have given: the type its words name, its
@@ -2313,21 +2323,19 @@ end 'abandonDeclaration'
 // `implements` and no `where` that writes a name after its type. One whose members cannot be told apart may have
 // given any member, and one whose type was not read loses names to the module.
 function noteLostExtension(mutates p Parser)
-	let target = extendedWords(p, at: table.successor(keywordAfterModifiers(p.src, toks: p.toks, at: p.pos)))
 	var parts = ast.RefusedParts.none()
 	parts.unknownClause = headMayImplement(p)
 	let members = abandonedMembers(p)
 	parts.unnamed = members.count() == 0
 	for at in members 'members'
-		let name = lostMemberName(p, at: at, until: p.toks.count(), place: StubPlace.body)
-		if name.isSome() 'named'
-			parts.addName(name.unwrap())
+		if let name = try lostMemberName(p, at: at, until: p.toks.count(), place: StubPlace.body) 'named'
+			parts.addName(name)
 		end 'named' else 'unread'
 			parts.unnamed = true
 		end 'unread'
 	end 'members'
-	if target.isSome() 'read'
-		let written = target.unwrap().split(".")
+	if let target = try extendedWords(p, at: table.successor(keywordAfterModifiers(p.src, toks: p.toks, at: p.pos))) 'read'
+		let written = target.split(".")
 		let last = try written.get(table.predecessor(written.count())) otherwise panic("an extension's target has a last name")
 		p.tree.lostExtensions.push(ast.LostExtension.of(true, target: last.clone(), parts: parts))
 	end 'read' else 'unread'
@@ -2376,43 +2384,41 @@ end 'abandonedMembers'
 // filed under, the visibility that bounds theirs, which an extension does not, and their place.
 type MemberOwner
 	var name as String
-	var bound as Option with String
+	var bound as OwnerBound
 	var place as StubPlace
 
-	static function make(name String, consumes bound Option with String, place StubPlace) returns MemberOwner
+	static function make(name String, consumes bound OwnerBound, place StubPlace) returns MemberOwner
 		return MemberOwner{name: name.clone(), bound: bound, place: place}
 	end 'make'
 end 'MemberOwner'
 
-// memberOwner is the owner that the words of the declaration at the token at name, where it is one that holds members.
-function memberOwner(p Parser, at Count) returns Option with MemberOwner
+// memberOwner is the owner that the words of the declaration at the token at name, where it is one that holds members, and
+// throws Miss where it is none.
+function memberOwner(p Parser, at Count) returns MemberOwner throws Miss
 	let keyword = keywordAfterModifiers(p.src, toks: p.toks, at: at)
 	let kind = p.tokAt(keyword).kind
 	let nameAt = table.successor(keyword)
 	if kind == TokenKind.kw_extension 'extension'
-		match consumes extendedWords(p, at: nameAt) 'target'
-			some(name) then return Option.some(MemberOwner.make(name, bound: Option.none, place: StubPlace.body))
-			none then return Option.none
-		end 'target'
+		return MemberOwner.make(try extendedWords(p, at: nameAt), bound: OwnerBound.unbounded, place: StubPlace.body)
 	end 'extension'
 	let holds = kind == TokenKind.kw_type or kind == TokenKind.kw_service or kind == TokenKind.kw_enum or kind == TokenKind.kw_union or kind == TokenKind.kw_interface
-	if not holds or nameAt >= p.toks.count() or p.tokAt(nameAt).kind != TokenKind.name then return Option.none
-	return Option.some(MemberOwner.make(p.text(p.tokAt(nameAt)), bound: Option.some(writtenVisibility(p, at: at, keyword: keyword)), place: placeOfMembers(p, at: at)))
+	if not holds or nameAt >= p.toks.count() or p.tokAt(nameAt).kind != TokenKind.name then throw Miss.notFound
+	return MemberOwner.make(p.text(p.tokAt(nameAt)), bound: OwnerBound.boundedBy(writtenVisibility(p, at: at, keyword: keyword)), place: placeOfMembers(p, at: at))
 end 'memberOwner'
 
 // extendedWords is the name of the type that the words at the token at say an extension extends, as ast.extensionOwnerName
-// writes it.
-function extendedWords(p Parser, at Count) returns Option with String
-	if at >= p.toks.count() then return Option.none
-	if p.tokAt(at).kind == TokenKind.kw_int then return Option.some(p.text(p.tokAt(at)))
+// writes it. It throws Miss where they name none.
+function extendedWords(p Parser, at Count) returns String throws Miss
+	if at >= p.toks.count() then throw Miss.notFound
+	if p.tokAt(at).kind == TokenKind.kw_int then return p.text(p.tokAt(at))
 	var name = ""
 	var i = at
 	while table.successor(i) < p.toks.count() and (p.tokAt(i).kind == TokenKind.name or p.tokAt(i).kind == TokenKind.kw_export) and p.tokAt(table.successor(i)).kind == TokenKind.dot 'qualifiers'
 		name = "{name}{p.text(p.tokAt(i))}."
 		i = table.successor(table.successor(i))
 	end 'qualifiers'
-	if i >= p.toks.count() or p.tokAt(i).kind != TokenKind.name then return Option.none
-	return Option.some("{name}{p.text(p.tokAt(i))}")
+	if i >= p.toks.count() or p.tokAt(i).kind != TokenKind.name then throw Miss.notFound
+	return "{name}{p.text(p.tokAt(i))}"
 end 'extendedWords'
 
 // keepAbandonedMembers keeps by their names alone the typealiases and the static lets that the indented members of the
@@ -2422,10 +2428,8 @@ function keepAbandonedMembers(mutates p Parser, mutates decls ast.DeclList, cons
 	var aliases = ast.AliasDeclList.create(0)
 	var statics = ast.ConstDeclList.create(0)
 	for at in abandonedMembers(p) 'members'
-		match consumes stubWords(p, at: at, until: p.toks.count(), place: owner.place) 'words'
-			some(words) then fileNestedStub(p.tree, words: words, aliases: aliases, statics: statics)
-			none then continue 'members'
-		end 'words'
+		let words = try stubWords(p, at: at, until: p.toks.count(), place: owner.place) otherwise continue 'members'
+		fileNestedStub(p.tree, words: words, aliases: aliases, statics: statics)
 	end 'members'
 	var nested = ast.DeclList.create(0)
 	nestedAliasDecls(aliases, owner: owner.name, bound: owner.bound, out: nested)
@@ -2463,7 +2467,8 @@ end 'declaresUnread'
 // declaresPointer is whether the declaration at the token at, whose keyword is the token keyword, is a foreign pointer, whose
 // keyword is a name to the lexer.
 function declaresPointer(p Parser, at Count, keyword Count) returns bool
-	return keyword > at and foreignHeader(p.src, toks: p.toks, at: table.predecessor(keyword)).holds(ForeignHeader.pointerHeader)
+	if keyword <= at then return false
+	return try (foreignHeader(p.src, toks: p.toks, at: table.predecessor(keyword)) == ForeignHeader.pointerHeader) otherwise false
 end 'declaresPointer'
 
 function keepAbandoned(mutates tree ast.Tree, mutates decls ast.DeclList, consumes stub ast.Decl)
@@ -2526,8 +2531,8 @@ function writesName(p Parser, keyword TokenKind, nameAt Count, until Count) retu
 end 'writesName'
 
 // stubWords are the words of the declaration or the member at the token at, read no further than until, where they name what
-// a stub keeps at place (keepsName).
-function stubWords(p Parser, at Count, until Count, place StubPlace) returns Option with StubWords
+// a stub keeps at place (keepsName). It throws Miss where they name none.
+function stubWords(p Parser, at Count, until Count, place StubPlace) returns StubWords throws Miss
 	let keyword = keywordAfterModifiers(p.src, toks: p.toks, at: at)
 	var kind = p.tokAt(keyword).kind
 	var nameAt = table.successor(keyword)
@@ -2539,13 +2544,13 @@ function stubWords(p Parser, at Count, until Count, place StubPlace) returns Opt
 		kind = TokenKind.kw_function
 		nameAt = keyword
 	end 'lostKeyword'
-	if nameAt >= until or not writesName(p, keyword: kind, nameAt: nameAt, until: until) then return Option.none
+	if nameAt >= until or not writesName(p, keyword: kind, nameAt: nameAt, until: until) then throw Miss.notFound
 	var isStatic = false
 	for i in at upto keyword 'modifiers'
 		if p.tokAt(i).kind == TokenKind.kw_static then isStatic = true
 	end 'modifiers'
-	if not keepsName(place, keyword: kind, isStatic: isStatic) then return Option.none
-	return Option.some(StubWords.make(kind, start: p.tokAt(at).start, name: p.text(p.tokAt(nameAt)), visibility: writtenVisibility(p, at: at, keyword: keyword), isStatic: isStatic))
+	if not keepsName(place, keyword: kind, isStatic: isStatic) then throw Miss.notFound
+	return StubWords.make(kind, start: p.tokAt(at).start, name: p.text(p.tokAt(nameAt)), visibility: writtenVisibility(p, at: at, keyword: keyword), isStatic: isStatic)
 end 'stubWords'
 
 // writtenVisibility is the visibility that the modifiers from the token at up to the keyword write, empty where they write none.
@@ -2565,7 +2570,7 @@ function keywordAfterModifiers(src Source, toks Tokens, at Count) returns Count
 	while i < toks.count() and (toks.get(i).kind == TokenKind.kw_export or toks.get(i).kind == TokenKind.kw_public or toks.get(i).kind == TokenKind.kw_static) 'modifiers'
 		i = i + 1
 	end 'modifiers'
-	return table.successor(i) if foreignHeader(src, toks: toks, at: i).isSome() else i
+	return table.successor(i) if opensForeign(src, toks: toks, at: i) else i
 end 'keywordAfterModifiers'
 
 // ForeignHeader is what a declaration that opens with `foreign` declares, by the word after it.
@@ -2575,17 +2580,27 @@ enum ForeignHeader
 	pointerHeader
 end 'ForeignHeader'
 
-// foreignHeader is what the word after the `foreign` at the token at declares, or none where no foreign declaration starts
-// there.
-function foreignHeader(src Source, toks Tokens, at Count) returns Option with ForeignHeader
+// opensForeign is whether a foreign declaration starts with a `foreign` at the token at.
+function opensForeign(src Source, toks Tokens, at Count) returns bool
+	let header = try foreignHeader(src, toks: toks, at: at) otherwise return false
+	return match header 'header'
+		typeHeader or
+		functionHeader or
+		pointerHeader gives true
+	end 'header'
+end 'opensForeign'
+
+// foreignHeader is what the word after the `foreign` at the token at declares, and throws Miss where no foreign declaration
+// starts there.
+function foreignHeader(src Source, toks Tokens, at Count) returns ForeignHeader throws Miss
 	let next = table.successor(at)
-	if at >= toks.count() or next >= toks.count() then return Option.none
-	if toks.get(at).kind != TokenKind.name or toks.get(at).text(src.text) != ast.foreignWord then return Option.none
+	if at >= toks.count() or next >= toks.count() then throw Miss.notFound
+	if toks.get(at).kind != TokenKind.name or toks.get(at).text(src.text) != ast.foreignWord then throw Miss.notFound
 	let kind = toks.get(next).kind
-	if kind == TokenKind.kw_type then return Option.some(ForeignHeader.typeHeader)
-	if kind == TokenKind.kw_function then return Option.some(ForeignHeader.functionHeader)
-	if kind == TokenKind.name and toks.get(next).text(src.text) == ast.pointerWord then return Option.some(ForeignHeader.pointerHeader)
-	return Option.none
+	if kind == TokenKind.kw_type then return ForeignHeader.typeHeader
+	if kind == TokenKind.kw_function then return ForeignHeader.functionHeader
+	if kind == TokenKind.name and toks.get(next).text(src.text) == ast.pointerWord then return ForeignHeader.pointerHeader
+	throw Miss.notFound
 end 'foreignHeader'
 
 // stubDecl is the declaration that the words of one a stub keeps name (stubWords), kept by them alone.
@@ -2617,7 +2632,7 @@ end 'stubDecl'
 
 // startsDeclarationAt is whether a declaration starts at the token at.
 function startsDeclarationAt(p Parser, at Count) returns bool
-	return startsDeclaration(p.tokAt(at).kind) or foreignHeader(p.src, toks: p.toks, at: at).isSome()
+	return startsDeclaration(p.tokAt(at).kind) or opensForeign(p.src, toks: p.toks, at: at)
 end 'startsDeclarationAt'
 
 // startsDeclaration is whether a token of kind starts a declaration: its visibility or its keyword.

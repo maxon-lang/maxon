@@ -114,29 +114,42 @@ let elfRelocationAddendAt = 16 as Count
 
 let elfRelocationTypeMask = 0xFFFFFFFF as Count
 
-// ElfObject is an object's sections and the table of its symbols, none where it has none.
+// ElfSymbols is the table of an object's symbols, which not each object has.
+union ElfSymbols
+	untabled
+	tabled(table ElfSymbolTable)
+end 'ElfSymbols'
+
+// ElfObject is an object's sections and the table of its symbols.
 type ElfObject
 	var image as target.FileSpan
 	var table as ElfSectionTable
-	var symbols as Option with ElfSymbolTable
+	var symbols as ElfSymbols
 
 	static function read(file ByteArray, image target.FileSpan) returns ElfObject throws target.FieldError
 		let table = try elfSectionsOf(file, image: image)
-		let symbols = try elfSymbolTableOf(file, image: image, table: table)
+		// The first table of symbols is the one that a linker reads.
+		var symbols = ElfSymbols.untabled
+		for (at, section) in table.sections.enumerated() 'sections'
+			if section.kind == elfSectionSymbols 'symbolTable'
+				symbols = ElfSymbols.tabled(try ElfSymbolTable.read(file, image: image, table: table, section: section, at: at as Count))
+				break 'sections'
+			end 'symbolTable'
+		end 'sections'
 		return ElfObject{image: image.clone(), table: table, symbols: symbols}
 	end 'read'
 
 	function symbolCount() returns Count
 		return match symbols 'symbols'
-			some(held) gives held.entries.length / target.elfSymbolBytes
-			none gives 0
+			tabled(held) gives held.entries.length / target.elfSymbolBytes
+			untabled gives 0
 		end 'symbols'
 	end 'symbolCount'
 
 	function symbolTable() returns borrowed ElfSymbolTable
 		return match symbols 'symbols'
-			some(held) gives held
-			none gives panic("objects: a symbol of an object without a symbol table")
+			tabled(held) gives held
+			untabled gives panic("objects: a symbol of an object without a symbol table")
 		end 'symbols'
 	end 'symbolTable'
 
@@ -151,8 +164,8 @@ type ElfObject
 	// hasSymbolTable is whether a section links to the table of the object's symbols.
 	function hasSymbolTable(link Count) returns bool
 		return match symbols 'symbols'
-			some(held) gives held.section == link
-			none gives false
+			tabled(held) gives held.section == link
+			untabled gives false
 		end 'symbols'
 	end 'hasSymbolTable'
 
@@ -166,13 +179,19 @@ type ElfObject
 	end 'isForLinkTime'
 end 'ElfObject'
 
-// ElfSymbolTable is the table that a linker reads: the place of its section, its entries, their names, and the words of the
-// sections that their own fields are too narrow for, where there are any.
+// WideIndexes is where the sections of the symbols stand: in the symbols' own fields, or in words for those that are too narrow.
+union WideIndexes
+	inSymbols
+	words(span target.FileSpan)
+end 'WideIndexes'
+
+// ElfSymbolTable is the table that a linker reads: the place of its section, its entries, their names, and the sections that
+// they are of.
 type ElfSymbolTable
 	var section as Count
 	var entries as target.FileSpan
 	var strings as target.FileSpan
-	var wideIndexes as Option with target.FileSpan
+	var wideIndexes as WideIndexes
 
 	static function read(file ByteArray, image target.FileSpan, table ElfSectionTable, section ElfSection, at Count) returns ElfSymbolTable throws target.FieldError
 		let what = "the symbol table"
@@ -180,24 +199,16 @@ type ElfSymbolTable
 		let entries = try elfSectionBytes(file, image: image, table: table, index: at, what: what)
 		if entries.length mod target.elfSymbolBytes != 0 then throw target.FieldError.impossible(what.clone(), at: section.at)
 		let strings = try elfSectionBytes(file, image: image, table: table, index: section.link, what: "the symbol names")
-		return ElfSymbolTable{section: at, entries: entries, strings: strings, wideIndexes: try elfWideIndexesOf(file, image: image, table: table, symbols: at)}
+		var wideIndexes = WideIndexes.inSymbols
+		for (other, held) in table.sections.enumerated() 'sections'
+			if held.kind == elfSectionWideIndexes and held.link == at 'words'
+				wideIndexes = WideIndexes.words(try elfSectionBytes(file, image: image, table: table, index: other as Count, what: "the sections of the symbols"))
+				break 'sections'
+			end 'words'
+		end 'sections'
+		return ElfSymbolTable{section: at, entries: entries, strings: strings, wideIndexes: wideIndexes}
 	end 'read'
 end 'ElfSymbolTable'
-
-// elfSymbolTableOf is the first table of symbols, beside which an object has none.
-function elfSymbolTableOf(file ByteArray, image target.FileSpan, table ElfSectionTable) returns Option with ElfSymbolTable throws target.FieldError
-	for (at, section) in table.sections.enumerated() 'sections'
-		if section.kind == elfSectionSymbols then return Option.some(try ElfSymbolTable.read(file, image: image, table: table, section: section, at: at as Count))
-	end 'sections'
-	return Option.none
-end 'elfSymbolTableOf'
-
-function elfWideIndexesOf(file ByteArray, image target.FileSpan, table ElfSectionTable, symbols Count) returns Option with target.FileSpan throws target.FieldError
-	for (at, section) in table.sections.enumerated() 'sections'
-		if section.kind == elfSectionWideIndexes and section.link == symbols then return Option.some(try elfSectionBytes(file, image: image, table: table, index: at as Count, what: "the sections of the symbols"))
-	end 'sections'
-	return Option.none
-end 'elfWideIndexesOf'
 
 // ElfSymbolHome is where a symbol says that it is defined, a section by its place in the model.
 union ElfSymbolHome
@@ -212,8 +223,8 @@ function elfSymbolHomeOf(file ByteArray, object ElfObject, index Count, symbol E
 	var number = symbol.section
 	if number == elfExtendedIndex 'wide'
 		match object.symbolTable().wideIndexes 'indexes'
-			some(words) then number = try littleWithin(file, span: try target.entryWithin(words, index: index, entryBytes: elfWideIndexBytes, what: what), at: 0, width: target.u32FieldBytes, what: what)
-			none then throw target.FieldError.impossible(what, at: symbol.at)
+			words(span) then number = try littleWithin(file, span: try target.entryWithin(span, index: index, entryBytes: elfWideIndexBytes, what: what), at: 0, width: target.u32FieldBytes, what: what)
+			inSymbols then throw target.FieldError.impossible(what, at: symbol.at)
 		end 'indexes'
 	end 'wide' else if number == elfSectionUndefined 'undefined'
 		return ElfSymbolHome.undefined
@@ -395,22 +406,21 @@ function elfPriorityOf(name String, family String) returns Count
 	return said if said <= elfPriorityMost else elfPriorityUnsaid
 end 'elfPriorityOf'
 
-// elfSectionRefusalOf is why the object of a section is refused, none where the section is taken or passed over.
-function elfSectionRefusalOf(name String, role ElfRole, section ElfSection) returns Option with MemberRefusal
-	if name == elfStackNote and (section.flags and elfFlagExecutes) != 0 then return Option.some(MemberRefusal.executableStack)
+// elfSectionRefusalOf throws why the object of a section is refused, and returns where the section is taken or passed over.
+function elfSectionRefusalOf(name String, role ElfRole, section ElfSection) throws MemberRefusal
+	if name == elfStackNote and (section.flags and elfFlagExecutes) != 0 then throw MemberRefusal.executableStack
 	match role 'role'
 		loaded or
 		callFrames then break
-		unknown then return Option.some(MemberRefusal.unknownSection(section.kind, section: name.clone()))
+		unknown then throw MemberRefusal.unknownSection(section.kind, section: name.clone())
 		unloaded or
 		unrelocated or
-		unreadRelocations then return Option.none
+		unreadRelocations then return
 	end 'role'
-	if (section.flags and elfFlagCompressed) != 0 then return Option.some(MemberRefusal.compressedContents(name.clone()))
-	if (section.flags and elfFlagThreadLocal) != 0 then return Option.some(MemberRefusal.threadLocal(name.clone()))
-	if (section.flags and elfFlagExecutes) != 0 and (section.flags and elfFlagWritable) != 0 then return Option.some(MemberRefusal.writableCode(name.clone()))
-	if name == ".init" or name == ".fini" then return Option.some(MemberRefusal.startFragment(name.clone()))
-	return Option.none
+	if (section.flags and elfFlagCompressed) != 0 then throw MemberRefusal.compressedContents(name.clone())
+	if (section.flags and elfFlagThreadLocal) != 0 then throw MemberRefusal.threadLocal(name.clone())
+	if (section.flags and elfFlagExecutes) != 0 and (section.flags and elfFlagWritable) != 0 then throw MemberRefusal.writableCode(name.clone())
+	if name == ".init" or name == ".fini" then throw MemberRefusal.startFragment(name.clone())
 end 'elfSectionRefusalOf'
 
 // elfAlignmentOf holds an alignment to a power of two. Zero asks for none, as one does.
@@ -432,15 +442,12 @@ function isUnfilled(role ElfRole, kind SectionKind) returns bool
 	end 'role'
 end 'isUnfilled'
 
-function elfContentsOf(role ElfRole, kind SectionKind, section ElfSection, image target.FileSpan, mutates steps StepBudget) returns Option with target.FileSpan throws target.FieldError
-	if section.kind == elfSectionInactive then return Option.none
-	if section.kind == elfSectionNoBytes 'empty'
-		if section.size > 0 and isUnfilled(role, kind: kind) then throw target.FieldError.impossible(unfilledSection, at: section.at)
-		return Option.none
-	end 'empty'
-	try steps.charge(section.size, at: section.at)
-	return Option.some(try target.spanWithin(image, at: section.offset, length: section.size, what: "a section's bytes"))
-end 'elfContentsOf'
+function elfHoldsBytes(role ElfRole, kind SectionKind, section ElfSection) returns bool throws target.FieldError
+	if section.kind == elfSectionInactive then return false
+	if section.kind != elfSectionNoBytes then return true
+	if section.size > 0 and isUnfilled(role, kind: kind) then throw target.FieldError.impossible(unfilledSection, at: section.at)
+	return false
+end 'elfHoldsBytes'
 
 // readElfSections takes each section into the model, those that no image holds as discarded ones, and says what each is to the link.
 function readElfSections(file ByteArray, object ElfObject, arch ast.TargetArch, mutates parts ObjectParts, mutates names NameBudget, mutates steps StepBudget) returns ElfRoles throws target.FieldError
@@ -450,15 +457,19 @@ function readElfSections(file ByteArray, object ElfObject, arch ast.TargetArch, 
 		try steps.charge(1, at: section.at)
 		let name = try elfSectionName(file, image: object.image, table: object.table, section: section, budget: names)
 		let role = elfRoleOf(name, section: section, arch: arch)
-		match elfSectionRefusalOf(name, role: role, section: section) 'refusal'
-			some(why) then parts.refuse(why.clone())
-			none then break
+		try elfSectionRefusalOf(name, role: role, section: section) otherwise (why) 'refusal'
+			parts.refuse(why.clone())
 		end 'refusal'
 		if parts.refused() then return roles
 		let family = elfFamilyOf(name)
 		let kind = elfKindOf(family, section: section) if role == ElfRole.loaded else SectionKind.discarded
 		let alignment = try elfAlignmentOf(section.alignment, what: "a section's alignment", at: section.at)
-		let contents = try elfContentsOf(role, kind: kind, section: section, image: object.image, steps: steps)
+		let holdsBytes = try elfHoldsBytes(role, kind: kind, section: section)
+		var contents = SectionContents.takesNone
+		if holdsBytes 'filled'
+			try steps.charge(section.size, at: section.at)
+			contents = SectionContents.held(try target.spanWithin(object.image, at: section.offset, length: section.size, what: "a section's bytes"))
+		end 'filled'
 		let isKept = role == ElfRole.loaded and (runsUnasked(kind) or (section.flags and elfFlagRetained) != 0)
 		parts.sections.push(ObjectSection.make(name.clone(), family: family.clone(), orderKey: elfOrderKeyOf(name, family: family), kind: kind, alignment: alignment, size: section.size, contents: contents, isKept: isKept))
 		roles.push(role)
@@ -541,7 +552,7 @@ function elfUndefinedBinding(reach ElfReach, at Count) returns SymbolBinding thr
 	return match reach 'reach'
 		own throws target.FieldError.impossible("a symbol of one object that it does not define", at: at)
 		link gives SymbolBinding.undefined
-		weakly gives SymbolBinding.weakExternal(Option.none, search: WeakSearch.noLibrary)
+		weakly gives SymbolBinding.weakExternal(WeakFallback.zeroAddress, search: WeakSearch.noLibrary)
 	end 'reach'
 end 'elfUndefinedBinding'
 
@@ -653,7 +664,7 @@ function cutElfCallFrames(file ByteArray, section Count, relocated ElfRelocated,
 	let held = table.itemAt(parts.sections, at: section)
 	if held.size == 0 then return
 	let name = held.name.clone()
-	let contents = held.contents.clone().unwrap()
+	let contents = try held.contents.span() otherwise panic("objects: call frames without their bytes")
 	try addCallFrames(file, section: name, contents: contents, relocations: relocated.relocations, voided: relocated.voided, parts: parts, steps: steps)
 end 'cutElfCallFrames'
 
@@ -675,10 +686,13 @@ function elfRelocatedOf(file ByteArray, object ElfObject, header Count, section 
 	var relocated = ElfRelocated.none()
 	for n in 0 upto entries.length / target.elfRelocationBytes 'relocations'
 		let entry = try ElfRelocation.read(file, entry: try target.entryWithin(entries, index: n, entryBytes: target.elfRelocationBytes, what: "a relocation"))
-		match try elfRelocationOf(entry, section: table.itemAt(parts.sections, at: section), arch: arch, parts: parts) 'relocation'
-			some(read) then takePlaced(read, relocated: relocated, parts: parts)
-			none then relocated.voided.insert(entry.at, value: true)
-		end 'relocation'
+		if elfReferenceOf(entry.number, arch: arch).asksNothing() 'unwritten'
+			if entry.symbol >= parts.symbols.count() then throw noRelocationSymbol(entry)
+			relocated.voided.insert(entry.at, value: true)
+		end 'unwritten' else 'written'
+			let read = try elfRelocationOf(entry, section: table.itemAt(parts.sections, at: section), arch: arch, parts: parts)
+			takePlaced(read, relocated: relocated, parts: parts)
+		end 'written'
 		if parts.refused() then return relocated
 	end 'relocations'
 	try orderApart(relocated.relocations, at: relocations.at)
@@ -717,24 +731,24 @@ type ElfRelocation
 	end 'read'
 end 'ElfRelocation'
 
-// elfRelocationOf is one relocation of a section, none where it asks for nothing.
-function elfRelocationOf(relocation ElfRelocation, section ObjectSection, arch ast.TargetArch, parts ObjectParts) returns Option with Placed throws target.FieldError
-	let named = try parts.symbols.get(relocation.symbol) otherwise throw target.FieldError.impossible("the symbol of a relocation", at: relocation.start)
+function noRelocationSymbol(relocation ElfRelocation) returns target.FieldError
+	return target.FieldError.impossible("the symbol of a relocation", at: relocation.start)
+end 'noRelocationSymbol'
+
+// elfRelocationOf is one relocation of a section that asks for something.
+function elfRelocationOf(relocation ElfRelocation, section ObjectSection, arch ast.TargetArch, parts ObjectParts) returns Placed throws target.FieldError
+	let named = try parts.symbols.get(relocation.symbol) otherwise throw noRelocationSymbol(relocation)
 	return match elfReferenceOf(relocation.number, arch: arch) 'reference'
-		nothing gives Option.none
-		taken(kind, route) gives Option.some(try elfPlacedOf(relocation, kind: kind, route: route, section: section, named: named.name, arch: arch))
-		absolute32 gives refusedRelocation(MemberRefusal.absolute32(section.name.clone(), symbol: named.name.clone()))
-		absoluteInCode gives refusedRelocation(MemberRefusal.absoluteInCode(section.name.clone(), symbol: named.name.clone()))
-		largeModel gives refusedRelocation(MemberRefusal.largeModel(section.name.clone(), symbol: named.name.clone()))
-		smallGot gives refusedRelocation(MemberRefusal.smallGot(section.name.clone(), symbol: named.name.clone()))
-		threadLocal gives refusedRelocation(MemberRefusal.threadLocal(named.name.clone()))
-		unknown gives refusedRelocation(MemberRefusal.unknownRelocation(relocation.number, section: section.name.clone()))
+		nothing gives panic("objects: a relocation that asks for nothing is not written")
+		taken(kind, route) gives try elfPlacedOf(relocation, kind: kind, route: route, section: section, named: named.name, arch: arch)
+		absolute32 gives Placed.refused(MemberRefusal.absolute32(section.name.clone(), symbol: named.name.clone()))
+		absoluteInCode gives Placed.refused(MemberRefusal.absoluteInCode(section.name.clone(), symbol: named.name.clone()))
+		largeModel gives Placed.refused(MemberRefusal.largeModel(section.name.clone(), symbol: named.name.clone()))
+		smallGot gives Placed.refused(MemberRefusal.smallGot(section.name.clone(), symbol: named.name.clone()))
+		threadLocal gives Placed.refused(MemberRefusal.threadLocal(named.name.clone()))
+		unknown gives Placed.refused(MemberRefusal.unknownRelocation(relocation.number, section: section.name.clone()))
 	end 'reference'
 end 'elfRelocationOf'
-
-function refusedRelocation(consumes why MemberRefusal) returns Option with Placed
-	return Option.some(Placed.refused(why))
-end 'refusedRelocation'
 
 // elfPlacedOf is a relocation whose number is read.
 function elfPlacedOf(relocation ElfRelocation, kind RelocationKind, route ReferenceRoute, section ObjectSection, named String, arch ast.TargetArch) returns Placed throws target.FieldError

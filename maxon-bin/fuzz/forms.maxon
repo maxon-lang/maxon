@@ -62,7 +62,7 @@ type FormCallees
 	var lazyTakes as StringList
 
 	static function make() returns FormCallees
-		return FormCallees{unions: ["Option"], setsTakes: StringList.create(0), lazyTakes: StringList.create(0)}
+		return FormCallees{unions: StringList.create(0), setsTakes: StringList.create(0), lazyTakes: StringList.create(0)}
 	end 'make'
 end 'FormCallees'
 
@@ -188,14 +188,13 @@ function formedProgram(source String, m ast.ParsedModule, cases OwnershipCases) 
 	for one in formableCalls(source, m: m, cases: cases) 'calls'
 		if writtenName(m.tree, call: one.node).isIn(unstarted) then continue 'calls'
 		let unit = caseNumbered(cases, number: one.number)
-		let difference = differenceOf(m.tree, call: one.node, callees: callees, nodes: one.within.nodes)
-		if difference.isSome() 'differs'
+		if let difference = try differenceOf(m.tree, call: one.node, callees: callees, nodes: one.within.nodes) 'differs'
 			// A calmed case is written with the fix, which keeps such a call direct. So is a case that the rule refuses:
 			// refusing the call would take away what its refusal comes from.
 			if unit.calmed() or unit.refused() then continue 'calls'
 			// So is a call that would add another code than the case has met, since an error of an earlier stage hides that of a later one.
-			if meetsAnother(meetings, number: one.number, code: difference.clone().unwrap().code()) then continue 'calls'
-			meetings.push(FormMeeting.make(one.number, difference: difference.unwrap()))
+			if meetsAnother(meetings, number: one.number, code: difference.code()) then continue 'calls'
+			meetings.push(FormMeeting.make(one.number, difference: difference))
 		end 'differs'
 		let grouped = usedFurther(m.tree, call: one.node, nodes: one.within.nodes)
 		calls.push(FormCall.make(one.start, close: one.close, grouped: grouped))
@@ -218,12 +217,12 @@ function caseNumbered(cases OwnershipCases, number Count) returns OwnershipCase
 	panic("fuzz: no case numbered {number}")
 end 'caseNumbered'
 
-// caseAt is the number of the case that holds the line, or none for a line of the library or of main.
-function caseAt(cases OwnershipCases, line Count) returns Option with Count
+// caseAt is the number of the case that holds the line: no case holds a line of the library or of main.
+function caseAt(cases OwnershipCases, line Count) returns Count throws Miss
 	for unit in cases 'cases'
-		if unit.firstLine() <= line and line <= unit.lastLine() then return Option.some(unit.unitNumber())
+		if unit.firstLine() <= line and line <= unit.lastLine() then return unit.unitNumber()
 	end 'cases'
-	return Option.none
+	throw Miss.notFound
 end 'caseAt'
 
 function lineOfOffset(lines LineStarts, at Count) returns Count
@@ -333,11 +332,10 @@ end 'pushParameter'
 function formFunctions(m ast.ParsedModule, lines LineStarts, cases OwnershipCases) returns FormFunctions
 	var out = FormFunctions.create(0)
 	for f in declaredFunctions(m) 'functions'
-		let number = caseAt(cases, line: lineOfOffset(lines, at: m.tree.startOf(f.decl.id) as Count))
-		if not number.isSome() then continue 'functions'
+		let number = try caseAt(cases, line: lineOfOffset(lines, at: m.tree.startOf(f.decl.id) as Count)) otherwise continue 'functions'
 		let nodes = functionNodes(m.tree, f: f)
 		let kept = keptSpans(m.tree, nodes: nodes)
-		out.push(FormFunction.make(f.decl.name.clone(), key: functionKey(f), number: number.unwrap(), nodes: nodes, kept: kept))
+		out.push(FormFunction.make(f.decl.name.clone(), key: functionKey(f), number: number, nodes: nodes, kept: kept))
 	end 'functions'
 	return out
 end 'formFunctions'
@@ -477,11 +475,11 @@ function usedFurther(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) retur
 	return false
 end 'usedFurther'
 
-// memberNamed is the call's callee as a member expression, or none for a call by a name or of what another expression gives.
-function memberNamed(tree ast.Tree, call ast.NodeID) returns Option with ast.NodeID
+// memberNamed is the call's callee as a member expression, which a call by a name or of what another expression gives has not.
+function memberNamed(tree ast.Tree, call ast.NodeID) returns ast.NodeID throws Miss
 	let callee = ast.callExprCallee(tree, id: call)
-	if tree.kindOf(callee) == ast.NodeKind.memberExpr then return Option.some(callee)
-	return Option.none
+	if tree.kindOf(callee) == ast.NodeKind.memberExpr then return callee
+	throw Miss.notFound
 end 'memberNamed'
 
 // WrittenName is the name a call writes its callee by: 'Type.name' and the method's name alone for a member of a name, the one
@@ -500,14 +498,12 @@ type WrittenName
 end 'WrittenName'
 
 function writtenName(tree ast.Tree, call ast.NodeID) returns WrittenName
-	let member = memberNamed(tree, call: call)
-	if not member.isSome() 'named'
+	let at = try memberNamed(tree, call: call) otherwise 'named'
 		let callee = ast.callExprCallee(tree, id: call)
 		var named = ""
 		if tree.kindOf(callee) == ast.NodeKind.nameExpr then named = ast.nameExprName(tree, id: callee).clone()
 		return WrittenName.make(named.clone(), plain: named.clone())
 	end 'named'
-	let at = member.unwrap()
 	let name = ast.memberExprName(tree, id: at)
 	let base = ast.memberExprObj(tree, id: at)
 	let qualified = "{ast.nameExprName(tree, id: base)}.{name}" if tree.kindOf(base) == ast.NodeKind.nameExpr else name.clone()
@@ -519,9 +515,8 @@ end 'writtenName'
 // of one green thread (ofOneThread) stays direct too: a coroutine may not have it, and the case that writes it is refused for that
 // where generic code gives it to one.
 function notFormed(tree ast.Tree, call ast.NodeID, callees FormCallees, within FormFunction) returns bool
-	let member = memberNamed(tree, call: call)
-	if member.isSome() 'member'
-		let base = ast.memberExprObj(tree, id: member.unwrap())
+	if let member = try memberNamed(tree, call: call) 'member'
+		let base = ast.memberExprObj(tree, id: member)
 		if tree.kindOf(base) == ast.NodeKind.nameExpr and callees.unions.contains(ast.nameExprName(tree, id: base)) then return true
 		if tree.kindOf(base) == ast.NodeKind.memberExpr and ast.memberExprName(tree, id: base) == ast.serviceHandleMember then return true
 	end 'member'
@@ -530,24 +525,34 @@ end 'notFormed'
 
 // isHeaderForm is whether the call is one of headerForms that a 'for' is walked by.
 function isHeaderForm(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) returns bool
-	let member = memberNamed(tree, call: call)
-	if not member.isSome() or tree.listLen(ast.callExprArgsRef(tree, id: call)) != 0 then return false
-	if not headerForms.contains(ast.memberExprName(tree, id: member.unwrap())) then return false
+	let member = try memberNamed(tree, call: call) otherwise return false
+	if tree.listLen(ast.callExprArgsRef(tree, id: call)) != 0 then return false
+	if not headerForms.contains(ast.memberExprName(tree, id: member)) then return false
 	for node in nodes 'nodes'
 		if tree.kindOf(node) == ast.NodeKind.forStmt and ast.forStmtFrom(tree, id: node) == call then return true
 	end 'nodes'
 	return false
 end 'isHeaderForm'
 
-function differenceOf(tree ast.Tree, call ast.NodeID, callees FormCallees, nodes ast.NodeIDList) returns Option with FormDifference
-	if argumentsOf(tree, call: call, listed: callees.setsTakes).count() > 0 then return Option.some(FormDifference.setsVariable)
+function takesSets(tree ast.Tree, call ast.NodeID, callees FormCallees) returns bool
+	return argumentsOf(tree, call: call, listed: callees.setsTakes).count() > 0
+end 'takesSets'
+
+// isAwaitedLazily is whether the call stands in the argument of a lazy parameter.
+function isAwaitedLazily(tree ast.Tree, call ast.NodeID, callees FormCallees, nodes ast.NodeIDList) returns bool
 	for around in nodes 'nodes'
 		if tree.kindOf(around) != ast.NodeKind.callExpr or around == call then continue 'nodes'
 		for argument in argumentsOf(tree, call: around, listed: callees.lazyTakes) 'lazy'
-			if holdsNode(tree, root: argument, node: call) then return Option.some(FormDifference.awaitsLazily)
+			if holdsNode(tree, root: argument, node: call) then return true
 		end 'lazy'
 	end 'nodes'
-	return Option.none
+	return false
+end 'isAwaitedLazily'
+
+function differenceOf(tree ast.Tree, call ast.NodeID, callees FormCallees, nodes ast.NodeIDList) returns FormDifference throws Miss
+	if takesSets(tree, call: call, callees: callees) then return FormDifference.setsVariable
+	if isAwaitedLazily(tree, call: call, callees: callees, nodes: nodes) then return FormDifference.awaitsLazily
+	throw Miss.notFound
 end 'differenceOf'
 
 // callStart is where the text of the call starts: the leftmost start of what it calls, with the parentheses around that. A
@@ -821,7 +826,7 @@ function branchedCalls(source String, calmedSource String, cases OwnershipCases,
 	var drawnFor = 0 as Count
 	var nth = 0 as Count
 	for one in formableCalls(source, m: m, cases: cases) 'calls'
-		if differenceOf(m.tree, call: one.node, callees: callees, nodes: one.within.nodes).isSome() then continue 'calls'
+		if takesSets(m.tree, call: one.node, callees: callees) or isAwaitedLazily(m.tree, call: one.node, callees: callees, nodes: one.within.nodes) then continue 'calls'
 		if one.number != drawnFor 'another'
 			// Seeds that would run past a word share their draws, which no run of the lane reaches.
 			rng = Rand.new(try (seed mod (maxWord / caseSeeds)) * caseSeeds + one.number otherwise panic("fuzz: a seed of the forms past a word"))

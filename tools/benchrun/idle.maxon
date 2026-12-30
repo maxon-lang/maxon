@@ -36,18 +36,18 @@ function idleCommand(flags Flags, stop Stop) returns ExitCode throws Failure
 	let port = try countFlag(flags, name: "port", fallback: defaultIdlePort)
 	if port > highestFirstPort then throw fail("--port is at most {highestFirstPort}: Go's server takes the port above it")
 	let period = flags.value("idle", fallback: defaultIdlePeriod)
-	let givenServer = try prebuilt(flags, name: "server")
-	let givenPeer = try prebuilt(flags, name: "peer")
+	let givenServer = BinaryPlan.prebuilt(try prebuilt(flags, name: "server")) if flags.has("server") else BinaryPlan.build
+	let givenPeer = BinaryPlan.prebuilt(try prebuilt(flags, name: "peer")) if flags.has("peer") else BinaryPlan.build
 	var go = ""
-	if not givenPeer.isSome() then go = try requireGo("the peer (bench/idle/peer) does the measuring")
+	if not givenPeer.supplied() then go = try requireGo("the peer (bench/idle/peer) does the measuring")
 	let tree = try BenchTree.of(flags)
 	let server = match givenServer 'server'
-		some(path) gives path.clone()
-		none gives try tree.buildMaxon("bench/idle/server.maxon", name: "idle-server", stop: stop)
+		prebuilt(path) gives path.clone()
+		build gives try tree.buildMaxon("bench/idle/server.maxon", name: "idle-server", stop: stop)
 	end 'server'
 	let peer = match givenPeer 'peer'
-		some(path) gives path.clone()
-		none gives try tree.buildGo(go, package: "./idle/peer", name: "idle-peer", stop: stop)
+		prebuilt(path) gives path.clone()
+		build gives try tree.buildGo(go, package: "./idle/peer", name: "idle-peer", stop: stop)
 	end 'peer'
 	try openFileLimits()
 	let sizes = ["-n", "{connections}", "-wake", "{wake}", "-idle", period]

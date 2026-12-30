@@ -1,13 +1,11 @@
-function assignRefusal(spelling String) returns Option with String
-	var launch = ProgramLaunch.make("program.exe", arguments: StringArray.create(0))
-	return launch.assign(spelling)
-end 'assignRefusal'
-
 function expectRefused(spelling String, reason String)
-	let refusal = assignRefusal(spelling)
-	if not refusal.isSome() then panic("launch test: '{spelling}' is taken when it should be refused")
-	let said = refusal.unwrap()
-	if said != reason then panic("launch test: '{spelling}' is refused with\n{said}\nwhen it should be with\n{reason}")
+	var launch = ProgramLaunch.make("program.exe", arguments: StringArray.create(0))
+	try launch.assign(spelling) otherwise (refusal) 'refused'
+		let said = refusal.message()
+		if said != reason then panic("launch test: '{spelling}' is refused with\n{said}\nwhen it should be with\n{reason}")
+		return
+	end 'refused'
+	panic("launch test: '{spelling}' was accepted, expected refusal with\n{reason}")
 end 'expectRefused'
 
 function overrides(environment Environment) returns EnvMap
@@ -20,8 +18,8 @@ end 'overrides'
 
 test 'a variable is the text before the first equals sign and the value everything after it'
 	var launch = ProgramLaunch.make("program.exe", arguments: StringArray.create(0))
-	if launch.assign("NAME=a=b").isSome() then panic("launch test: NAME=a=b is refused")
-	if launch.assign("EMPTY=").isSome() then panic("launch test: EMPTY= is refused")
+	try launch.assign("NAME=a=b") otherwise panic("launch test: NAME=a=b is refused")
+	try launch.assign("EMPTY=") otherwise panic("launch test: EMPTY= is refused")
 	if launch.additions.count() != 2 then panic("launch test: {launch.additions.count()} variables are held, not 2")
 	if launch.additions.get(0).name != "NAME" or launch.additions.get(0).value != "a=b" then panic("launch test: the first variable is {launch.additions.get(0).name}={launch.additions.get(0).value}")
 	if launch.additions.get(1).name != "EMPTY" or launch.additions.get(1).value != "" then panic("launch test: the second variable is {launch.additions.get(1).name}={launch.additions.get(1).value}")
@@ -36,7 +34,9 @@ end 'a variable with no name or no equals sign is refused by name'
 test 'the debug stream variable is the debugger own in any case'
 	let reason = "the environment variable 'maxon_debugstream' is set by the debugger itself, for a session that traces"
 	expectRefused("maxon_debugstream=x", reason: reason)
-	if not additionRefusal(debugStreamVariable, value: "x").isSome() then panic("launch test: {debugStreamVariable} is taken")
+	if try additionRefusal(debugStreamVariable, value: "x") 'passed'
+		panic("launch test: {debugStreamVariable} is taken")
+	end 'passed'
 end 'the debug stream variable is the debugger own in any case'
 
 test 'the runtime honours the worker counts from fewestWorkers to mostWorkers'
@@ -48,13 +48,15 @@ end 'the runtime honours the worker counts from fewestWorkers to mostWorkers'
 test 'the worker count is the runtime variable and the additions meet the debug stream in one environment'
 	if maxProcsAddition(3) != "MAXON_MAX_PROCS=3" then panic("launch test: the worker count is {maxProcsAddition(3)}")
 	var launch = ProgramLaunch.make("program.exe", arguments: StringArray.create(0))
-	_ = launch.assign("A=1")
-	_ = launch.assign(maxProcsAddition(2))
-	var untraced as Option with String
-	untraced = Option.none
-	let plain = overrides(environmentOf(launch, traceSegment: untraced))
+	try launch.assign("A=1") otherwise (fault) 'refused'
+		panic("launch test: {fault.message()}")
+	end 'refused'
+	try launch.assign(maxProcsAddition(2)) otherwise (fault) 'refused'
+		panic("launch test: {fault.message()}")
+	end 'refused'
+	let plain = overrides(environmentOf(launch, traceSegment: TraceSegment.untraced))
 	if not plain.contains("A") or not plain.contains("MAXON_MAX_PROCS") or plain.contains(debugStreamVariable) then panic("launch test: the untraced environment lacks its additions or holds the stream")
-	let traced = overrides(environmentOf(launch, traceSegment: Option.some("mds.1.0")))
+	let traced = overrides(environmentOf(launch, traceSegment: TraceSegment.at("mds.1.0")))
 	if not traced.contains(debugStreamVariable) or not traced.contains("A") then panic("launch test: the traced environment lacks the stream or an addition")
 end 'the worker count is the runtime variable and the additions meet the debug stream in one environment'
 

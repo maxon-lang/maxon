@@ -485,12 +485,12 @@ export type Cse
 	end 'enter'
 
 	// knownWord is the number that the path says the register r is, where it says.
-	function knownWord(f ir.IrFunction, r ir.Reg, analysis Analysis) returns Option with ir.Word
+	function knownWord(f ir.IrFunction, r ir.Reg, analysis Analysis) returns ir.Word throws Miss
 		let said = table.itemAt(known, at: ir.regIndex(r))
-		if said == Decided.unknown or f.regAt(ir.regIndex(r)) != ir.IrKind.kindScalar then return Option.none
-		if said == Decided.fails then return Option.some(0 as ir.Word)
-		if not self.isTruth(f, r: r, analysis: analysis) then return Option.none
-		return Option.some(1 as ir.Word)
+		if said == Decided.unknown or f.regAt(ir.regIndex(r)) != ir.IrKind.kindScalar then throw Miss.notFound
+		if said == Decided.fails then return 0 as ir.Word
+		if not self.isTruth(f, r: r, analysis: analysis) then throw Miss.notFound
+		return 1 as ir.Word
 	end 'knownWord'
 
 	// isTruth is whether the operation that defines r gives 0 or 1.
@@ -513,10 +513,9 @@ export type Cse
 				let r = try regs.get(i) otherwise panic("opt: a read past the list")
 				// A register read twice is named at the first of its reads.
 				if self.canon(r) != r then continue 'reads'
-				let word = self.knownWord(f, r: r, analysis: analysis)
-				if not word.isSome() then continue 'reads'
+				let word = try self.knownWord(f, r: r, analysis: analysis) otherwise continue 'reads'
 				let c = f.newReg(ir.IrKind.kindScalar)
-				editor.replace(k, x: ir.newConst(c, value: word.unwrap()))
+				editor.replace(k, x: ir.newConst(c, value: word))
 				self.name(r, to: c)
 				found = true
 			end 'reads'
@@ -552,10 +551,9 @@ export type Cse
 			let r = regs.get(i)
 			// A branch's condition is its first read.
 			if branches and i > 0 and r == ir.branchCond(f.blockAt(b).term) then passesCond = true
-			let word = self.knownWord(f, r: r, analysis: analysis)
-			if not word.isSome() then continue 'reads'
+			let word = try self.knownWord(f, r: r, analysis: analysis) otherwise continue 'reads'
 			knownRegs.push(r)
-			knownWords.push(word.unwrap())
+			knownWords.push(word)
 		end 'reads'
 		if knownRegs.count() == start and not passesCond then return
 		knownTerms.push(b)
@@ -641,9 +639,7 @@ export type Cse
 	// proveBase proves x below length by slack + c where sum is x + c, an unsigned sum of a constant that does not wrap, and
 	// the branch says sum is below length by slack, or at most length where slack is 0: x + (slack + c - 1) is below it.
 	function proveBase(mutates self, f ir.IrFunction, sum ir.Reg, length ir.Reg, slack Count, analysis Analysis)
-		let d = self.definedBy(f, r: sum, op: ir.Opcode.opBin, analysis: analysis)
-		if not d.isSome() then return
-		let x = d.unwrap()
+		let x = try self.definedBy(f, r: sum, op: ir.Opcode.opBin, analysis: analysis) otherwise return
 		var base as ir.Reg
 		var by as ir.Word
 		if not self.sumOf(f, x: x, analysis: analysis, base: base, by: by) or not ir.binUnsigned(x) or by <= 0 then return
@@ -681,9 +677,7 @@ export type Cse
 	// learnLeast records the register that the branch on cond says is at least a number, where the comparison of it with a
 	// constant says so: a length that is not 0, is 1, or is not below 1 is at least 1, whatever the form of the test.
 	function learnLeast(mutates self, f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis)
-		let x = self.definition(f, r: cond, analysis: analysis)
-		if not x.isSome() then return
-		let c = x.unwrap()
+		let c = try self.definedBy(f, r: cond, op: ir.Opcode.opCmp, analysis: analysis) otherwise return
 		var op = ir.cmpOp(c)
 		if not holds then op = negatedCmp(op)
 		var value = ir.cmpLeft(c)
@@ -693,11 +687,9 @@ export type Cse
 			value = ir.cmpRight(c)
 			bound = ir.cmpLeft(c)
 		end 'mirror'
-		let n = self.constantCount(bound)
-		if self.isConstant(value) or not n.isSome() then return
-		let least = leastWhere(op, n: n.unwrap(), unsigned: ir.cmpUnsigned(c))
-		if not least.isSome() then return
-		let by = least.unwrap()
+		if self.isConstant(value) then return
+		let n = try self.constantCount(bound) otherwise return
+		let by = try leastWhere(op, n: n, unsigned: ir.cmpUnsigned(c)) otherwise return
 		if by == 0 then return
 		leastReg.push(self.canon(value))
 		leastBy.push(by)
@@ -715,14 +707,10 @@ export type Cse
 	// subtraction does not wrap and index + (constant - 1) is below the length, as the check of a read of a word at the
 	// index is.
 	function learnFits(mutates self, f ir.IrFunction, index ir.Reg, limit ir.Reg, analysis Analysis)
-		let d = self.definedBy(f, r: limit, op: ir.Opcode.opBin, analysis: analysis)
-		if not d.isSome() then return
-		let s = d.unwrap()
+		let s = try self.definedBy(f, r: limit, op: ir.Opcode.opBin, analysis: analysis) otherwise return
 		if ir.binOp(s) != ir.BinOp.binSub or not ir.binUnsigned(s) or ir.binHasFail(s) then return
 		let length = ir.binLeft(s)
-		let by = self.constantCount(ir.binRight(s))
-		if not by.isSome() then return
-		let slack = by.unwrap()
+		let slack = try self.constantCount(ir.binRight(s)) otherwise return
 		if slack == 0 or self.leastKnown(length) < slack then return
 		self.prove(index, length: self.canon(length), slack: slack)
 	end 'learnFits'
@@ -782,9 +770,7 @@ export type Cse
 	function sumAt(mutates self, f ir.IrFunction, r ir.Reg, unsigned bool, analysis Analysis, sets base ir.Reg, sets by ir.Word) returns bool
 		base = self.canon(r)
 		by = 0
-		let d = self.definedBy(f, r: base, op: ir.Opcode.opBin, analysis: analysis)
-		if not d.isSome() then return false
-		let x = d.unwrap()
+		let x = try self.definedBy(f, r: base, op: ir.Opcode.opBin, analysis: analysis) otherwise return false
 		var added as ir.Reg
 		var amount as ir.Word
 		if not self.sumOf(f, x: x, analysis: analysis, base: added, by: amount) then return false
@@ -846,12 +832,10 @@ export type Cse
 			for e in analysis.flow.graph.pred.rowStart(s) upto analysis.flow.graph.pred.rowEnd(s) 'edges'
 				let p = analysis.flow.graph.pred.entryAt(e)
 				if not analysis.flow.graph.reachedAt(p) then continue 'edges'
-				let bound = self.edgeBound(f, p: p, to: b, j: j, analysis: analysis)
-				if not bound.isSome() 'unknown'
+				let n = try self.edgeBound(f, p: p, to: b, j: j, analysis: analysis) otherwise 'unknown'
 					proven = false
 					break 'edges'
 				end 'unknown'
-				let n = bound.unwrap()
 				if edges == 0 'first'
 					length = n
 				end 'first' else if not self.sameOperand(self.canon(length), b: self.canon(n)) 'differs'
@@ -880,40 +864,39 @@ export type Cse
 	// b below: the edge leaves a branch, or a block that ends in a jump and is entered from one segment, whose own edge
 	// leaves such a branch, on the side where the branch's condition says so. Values are SSA registers, so what the
 	// branch compared holds all the way along.
-	function edgeBound(f ir.IrFunction, p Count, to Count, j Count, analysis Analysis) returns Option with ir.Reg
-		if analysis.flow.endsInFailure(p) then return Option.none
+	function edgeBound(f ir.IrFunction, p Count, to Count, j Count, analysis Analysis) returns ir.Reg throws Miss
+		if analysis.flow.endsInFailure(p) then throw Miss.notFound
 		let from = analysis.flow.segBlockAt(p)
-		let arg = edgeArg(f, from: from, to: to, j: j)
-		if not arg.isSome() then return Option.none
+		let arg = try edgeArg(f, from: from, to: to, j: j)
 		var block = from
 		var into = to
 		for _ in 0 upto maxProofSteps 'back'
 			if f.blockAt(block).term.kind == ir.TermKind.termBranch 'branch'
 				let yes = ir.blockIndex(ir.branchIfTrue(f.blockAt(block).term))
 				let no = ir.blockIndex(ir.branchIfFalse(f.blockAt(block).term))
-				if yes == no then return Option.none
-				return self.boundAt(f, cond: ir.branchCond(f.blockAt(block).term), holds: yes == into, index: arg.unwrap(), analysis: analysis)
+				if yes == no then throw Miss.notFound
+				return try self.boundAt(f, cond: ir.branchCond(f.blockAt(block).term), holds: yes == into, index: arg, analysis: analysis)
 			end 'branch'
 			let start = analysis.flow.segBaseAt(block)
 			if f.blockAt(block).term.kind != ir.TermKind.termJump or analysis.flow.graph.pred.rowLength(start) != 1 'notPassing'
-				return Option.none
+				throw Miss.notFound
 			end 'notPassing'
 			let before = analysis.flow.graph.pred.entryAt(analysis.flow.graph.pred.rowStart(start))
-			if analysis.flow.endsInFailure(before) then return Option.none
+			if analysis.flow.endsInFailure(before) then throw Miss.notFound
 			into = block
 			block = analysis.flow.segBlockAt(before)
 		end 'back'
-		return Option.none
+		throw Miss.notFound
 	end 'edgeBound'
 
 	// boundAt is the length that the branch on cond proves index below, on its true side where holds says so and on its
 	// false side otherwise.
-	function boundAt(f ir.IrFunction, cond ir.Reg, holds bool, index ir.Reg, analysis Analysis) returns Option with ir.Reg
+	function boundAt(f ir.IrFunction, cond ir.Reg, holds bool, index ir.Reg, analysis Analysis) returns ir.Reg throws Miss
 		var low as ir.Reg
 		var high as ir.Reg
-		if self.orders(f, cond: cond, holds: holds, strict: true, analysis: analysis, low: low, high: high) and self.sameOperand(self.canon(low), b: self.canon(index)) then return Option.some(high)
-		if self.isZero(index) then return self.nonZero(f, cond: cond, holds: holds, analysis: analysis)
-		return Option.none
+		if self.orders(f, cond: cond, holds: holds, strict: true, analysis: analysis, low: low, high: high) and self.sameOperand(self.canon(low), b: self.canon(index)) then return high
+		if self.isZero(index) then return try self.nonZero(f, cond: cond, holds: holds, analysis: analysis)
+		throw Miss.notFound
 	end 'boundAt'
 
 	// orders sets low and high to the operands of the unsigned comparison that defines cond, low below high where strict and
@@ -921,9 +904,7 @@ export type Cse
 	function orders(f ir.IrFunction, cond ir.Reg, holds bool, strict bool, analysis Analysis, sets low ir.Reg, sets high ir.Reg) returns bool
 		low = ir.noReg
 		high = ir.noReg
-		let x = self.definition(f, r: cond, analysis: analysis)
-		if not x.isSome() then return false
-		let c = x.unwrap()
+		let c = try self.definedBy(f, r: cond, op: ir.Opcode.opCmp, analysis: analysis) otherwise return false
 		if not ir.cmpUnsigned(c) then return false
 		let op = ir.cmpOp(c) if holds else negatedCmp(ir.cmpOp(c))
 		let ascending = ir.CmpOp.cmpLt if strict else ir.CmpOp.cmpLe
@@ -942,37 +923,30 @@ export type Cse
 
 	// nonZero is the register that the comparison cond proves is not 0, which 0 is below, where it holds, or fails when
 	// holds is false.
-	function nonZero(f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis) returns Option with ir.Reg
-		let x = self.definition(f, r: cond, analysis: analysis)
-		if not x.isSome() then return Option.none
-		let c = x.unwrap()
+	function nonZero(f ir.IrFunction, cond ir.Reg, holds bool, analysis Analysis) returns ir.Reg throws Miss
+		let c = try self.definedBy(f, r: cond, op: ir.Opcode.opCmp, analysis: analysis)
 		let op = ir.cmpOp(c)
-		if not ((op == ir.CmpOp.cmpNe and holds) or (op == ir.CmpOp.cmpEq and not holds)) then return Option.none
-		if self.isZero(ir.cmpRight(c)) then return Option.some(ir.cmpLeft(c))
-		if self.isZero(ir.cmpLeft(c)) then return Option.some(ir.cmpRight(c))
-		return Option.none
+		if not ((op == ir.CmpOp.cmpNe and holds) or (op == ir.CmpOp.cmpEq and not holds)) then throw Miss.notFound
+		if self.isZero(ir.cmpRight(c)) then return ir.cmpLeft(c)
+		if self.isZero(ir.cmpLeft(c)) then return ir.cmpRight(c)
+		throw Miss.notFound
 	end 'nonZero'
 
-	// definition is the comparison that defines r, if one does.
-	function definition(f ir.IrFunction, r ir.Reg, analysis Analysis) returns Option with ir.Instr
-		return self.definedBy(f, r: r, op: ir.Opcode.opCmp, analysis: analysis)
-	end 'definition'
-
 	// definedBy is the instruction of the operation op that defines r, if one does.
-	function definedBy(f ir.IrFunction, r ir.Reg, op ir.Opcode, analysis Analysis) returns Option with ir.Instr
+	function definedBy(f ir.IrFunction, r ir.Reg, op ir.Opcode, analysis Analysis) returns ir.Instr throws Miss
 		let at = analysis.flow.defs.instrAt(ir.regIndex(r))
-		if at == ir.noDef then return Option.none
+		if at == ir.noDef then throw Miss.notFound
 		let x = f.instrAt(at as Count)
-		if x.op != op then return Option.none
-		return Option.some(x.clone())
+		if x.op != op then throw Miss.notFound
+		return x.clone()
 	end 'definedBy'
 
 	// constantCount is the number that a constant gives r, if it gives one and it is no less than 0.
-	function constantCount(r ir.Reg) returns Option with Count
-		if not self.isConstant(r) then return Option.none
+	function constantCount(r ir.Reg) returns Count throws Miss
+		if not self.isConstant(r) then throw Miss.notFound
 		let word = try constantValue.get(ir.regIndex(r)) otherwise panic("opt: a constant past the function's registers")
-		if word < 0 then return Option.none
-		return Option.some(word as Count)
+		if word < 0 then throw Miss.notFound
+		return word as Count
 	end 'constantCount'
 
 	// canon is the register a read of r reads once the replacements found so far are made.
@@ -985,13 +959,12 @@ export type Cse
 	// below a length that the path says is above it.
 	function provenBelow(f ir.IrFunction, index ir.Reg, length ir.Reg, analysis Analysis) returns bool
 		let named = self.canon(index)
-		let fixed = self.constantCount(named)
-		if fixed.isSome() and fixed.unwrap() < self.leastKnown(length) then return true
+		if let fixed = try self.constantCount(named) 'fixed'
+			if fixed < self.leastKnown(length) then return true
+		end 'fixed'
 		var base = ir.noReg
 		var amount = 0 as Count
-		let found = self.definedBy(f, r: named, op: ir.Opcode.opBin, analysis: analysis)
-		if found.isSome() 'defined'
-			let sum = found.unwrap()
+		if let sum = try self.definedBy(f, r: named, op: ir.Opcode.opBin, analysis: analysis) 'defined'
 			var added as ir.Reg
 			var by as ir.Word
 			if self.sumOf(f, x: sum, analysis: analysis, base: added, by: by) and ir.binUnsigned(sum) and by >= 0 'added'
@@ -1073,27 +1046,25 @@ end 'standsAside'
 // leastWhere is how much a value is at least where `value op n` holds, n being a number of 0 or more. An order, signed or
 // not, puts a value at least at n (above n for >), and so does equality; a value that an unsigned test says is not 0 is at
 // least 1, which a signed one does not, since a value below 0 is not 0 either. An upper bound says nothing of the least.
-function leastWhere(op ir.CmpOp, n Count, unsigned bool) returns Option with Count
+function leastWhere(op ir.CmpOp, n Count, unsigned bool) returns Count throws Miss
 	return match op 'op'
-		cmpEq gives Option.some(n)
-		cmpNe gives leastNonZero(n, unsigned: unsigned)
-		cmpGe gives Option.some(n)
-		cmpGt gives leastAbove(n)
-		cmpLt gives Option.none
-		cmpLe gives Option.none
+		cmpEq or
+		cmpGe gives n
+		cmpNe gives try leastNonZero(n, unsigned: unsigned)
+		cmpGt gives try leastAbove(n)
+		cmpLt or
+		cmpLe throws Miss.notFound
 	end 'op'
 end 'leastWhere'
 
 // leastNonZero is 1 where an unsigned test says a value is not n and n is 0.
-function leastNonZero(n Count, unsigned bool) returns Option with Count
-	if not unsigned or n != 0 then return Option.none
-	return Option.some(1)
+function leastNonZero(n Count, unsigned bool) returns Count throws Miss
+	if not unsigned or n != 0 then throw Miss.notFound
+	return 1
 end 'leastNonZero'
 
-// leastAbove is n plus 1, which is none where that is past a count.
-function leastAbove(n Count) returns Option with Count
-	let next = try n + 1 otherwise return Option.none
-	return Option.some(next)
+function leastAbove(n Count) returns Count throws Miss
+	return try n + 1 otherwise throw Miss.notFound
 end 'leastAbove'
 
 // agreedVersion is the version that segment s starts with when every predecessor the entry reaches (for a loop's header,
@@ -1133,7 +1104,7 @@ function agreedVersion(s Count, exits Array with Count, loopWrites bool, analysi
 end 'agreedVersion'
 
 // edgeArg is the argument that block from passes to the parameter j of block to along its one edge to it, if it has one.
-function edgeArg(f ir.IrFunction, from Count, to Count, j Count) returns Option with ir.Reg
+function edgeArg(f ir.IrFunction, from Count, to Count, j Count) returns ir.Reg throws Miss
 	let term = f.blockAt(from).term.clone()
 	var start = 0 as Count
 	if term.kind == ir.TermKind.termJump and ir.blockIndex(ir.jumpTarget(term)) == to 'jump'
@@ -1143,9 +1114,9 @@ function edgeArg(f ir.IrFunction, from Count, to Count, j Count) returns Option 
 	end 'yes' else if term.kind == ir.TermKind.termBranch and ir.blockIndex(ir.branchIfFalse(term)) == to and ir.blockIndex(ir.branchIfTrue(term)) != to 'no'
 		start = ir.branchFalseArgsStart(term)
 	end 'no' else 'other'
-		return Option.none
+		throw Miss.notFound
 	end 'other'
-	return Option.some(f.argAt(try start + j otherwise panic("opt: an argument past the pool")))
+	return f.argAt(try start + j otherwise panic("opt: an argument past the pool"))
 end 'edgeArg'
 
 // regPart is the bits of a register field, which an operand that is not there holds as 0 or ir.noReg.

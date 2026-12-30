@@ -1,7 +1,7 @@
 extension System
 	function reserveSpace(mutates self) returns MemoryIndex
 		let at = try memories.count() as MemoryIndex otherwise panic("model: more address spaces than threads")
-		memories.push(MemorySlot.none)
+		memories.push(MemorySlot.inMachine)
 		return at
 	end 'reserveSpace'
 end 'System'
@@ -120,7 +120,7 @@ extension Machine
 	end 'forgetProcessEntry'
 
 	function cloneProcess(mutates self, vfork bool) returns SyscallOutcome
-		let inC = process.libc.isSome() and not thread.inFrame
+		let inC = process.libc.isLoaded() and not thread.inFrame
 		if not thread.inFrame and (not inC or vfork) then return gapOf(GapKind.processes, what: "clone of a process outside a function of the IR")
 		let owner = try system.processes.count() as ProcessIndex otherwise panic("model: more processes than threads")
 		let index = placeOf(system.threads.count())
@@ -128,7 +128,7 @@ extension Machine
 		let space = self.childSpace(vfork)
 		let fds = process.fds.inherited(system.files)
 		system.tree.runs(process.image)
-		system.tree.setsImage(pid, entry: Option.some(process.image))
+		system.tree.setsImage(pid, entry: TreeEntry.at(process.image))
 		system.tree.holds(process.working)
 		var made = Process.make(pid, main: index, memory: space, fds: fds, image: process.image, working: process.working)
 		made.hasOwnRuntime = false
@@ -136,12 +136,12 @@ extension Machine
 		made.limits = process.limits.clone()
 		made.umask = process.umask
 		made.leftAt = retired
-		if process.libc.isSome() then made.libc = Option.some(self.libcState().forked())
+		if process.libc.isLoaded() then made.libc = Libc.libc(self.libcState().forked())
 		if not vfork 'private'
 			made.parked = process.parked.clone()
 			framesHeld = heldSum(framesHeld, b: made.parked.heldBytes())
 		end 'private'
-		system.processes.push(ProcessSlot.some(made))
+		system.processes.push(ProcessSlot.stored(made))
 		// visitSyscall advances before dispatch. The child must resume on clone itself to collect its zero result.
 		// C's code is at its next step already, whose register of the result clonedThread gives the zero.
 		var child = self.clonedThread(pid, pc: thread.pc if inC else self.stoppedInFrame())
@@ -155,9 +155,9 @@ extension Machine
 		child.stack = thread.stack.clone()
 		child.ofC = thread.ofC.clone()
 		framesHeld = heldSum(framesHeld, b: child.frames.heldBytes())
-		self.addThread(child, index: index, owner: Option.some(owner))
+		self.addThread(child, index: index, owner: ThreadOwner.process(owner))
 		if not vfork then return SyscallOutcome.returned(pid)
-		return SyscallOutcome.blocked(Wait.make(WaitOn.vfork(owner), deadline: Deadline.none, restart: RestartRule.never))
+		return SyscallOutcome.blocked(Wait.make(WaitOn.vfork(owner), deadline: Deadline.endless, restart: RestartRule.never))
 	end 'cloneProcess'
 
 	function childSpace(mutates self, vfork bool) returns MemoryIndex

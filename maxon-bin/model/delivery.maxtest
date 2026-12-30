@@ -1,5 +1,14 @@
 // The kernel's side of a signal's delivery, held to x86-64 Linux's numbers: where the frame goes, what it holds where, what
 // rt_sigreturn reads back, what becomes of a call a signal broke off, and which signal and which thread take a signal.
+test 'a stopped thread leaves an unmasked user signal pending for its process'
+	var main = runner(1)
+	main.jobStopped = true
+	let to = processTarget(main, slots: slotsOf(ThreadSlots.create(0)), current: mainThread, main: mainThread, signal: target.linuxSignalNumber("SIGUSR1"))
+	match to 'target'
+		processPending then return
+		thread(index) then Expect.fail("stopped thread {index} took the signal")
+	end 'target'
+end 'a stopped thread leaves an unmasked user signal pending for its process'
 
 // interruptedSp is a stack pointer in the middle of the pages the tests map, and altBase an alternate stack below it.
 let interruptedSp = 0x7f0000008000 as Count
@@ -112,7 +121,7 @@ test 'a signal frame holds the restorer, the stopped registers, mask and alterna
 	var memory = mappedMemory(16)
 	let place = framePlace(interruptedSp, onstack: false, alt: AltStack.none())
 	let alt = AltStack.make(altBase, size: altBytes)
-	let contents = FrameContents.make(framedRegisters(), pc: 0x401234, mask: 0x5, alt: alt, restorer: 0x401000, signal: 11, cause: SignalInfo.some(SignalCause.fault(linuxSegvMapErr, address: 0xdead)))
+	let contents = FrameContents.make(framedRegisters(), pc: 0x401234, mask: 0x5, alt: alt, restorer: 0x401000, signal: 11, cause: SignalInfo.withInfo(SignalCause.fault(linuxSegvMapErr, address: 0xdead)))
 	try storeSigframe(memory, place: place, contents: contents) otherwise panic("the frame faulted")
 	Expect.equal(load64(memory, address: place.frame), expected: 0x401000)
 	Expect.equal(place.ucontext(), expected: place.frame + 8)
@@ -126,7 +135,7 @@ end 'a signal frame holds the restorer, the stopped registers, mask and alternat
 test 'rt_sigreturn reads back the registers, the address, the mask and the alternate stack of the frame at the stack pointer'
 	var memory = mappedMemory(16)
 	let place = framePlace(interruptedSp, onstack: false, alt: AltStack.none())
-	let contents = FrameContents.make(framedRegisters(), pc: 0x401234, mask: 0x5, alt: AltStack.make(altBase, size: altBytes), restorer: 0x401000, signal: 10, cause: SignalInfo.none)
+	let contents = FrameContents.make(framedRegisters(), pc: 0x401234, mask: 0x5, alt: AltStack.make(altBase, size: altBytes), restorer: 0x401000, signal: 10, cause: SignalInfo.withoutInfo)
 	try storeSigframe(memory, place: place, contents: contents) otherwise panic("the frame faulted")
 	Expect.equal(load64(memory, address: place.siginfo()), expected: 0)
 	var handler = Registers.new()
@@ -209,9 +218,11 @@ end 'a signal breaks off a sleep of no time, and any other until the last instan
 test 'a thread takes a synchronous signal first and then the lowest, holds one it blocks, and blocks none that no program may catch'
 	let usr1 = pendingBit(target.linuxSignalNumber("SIGUSR1"))
 	let segv = pendingBit(target.linuxSignalNumber("SIGSEGV"))
-	Expect.isTrue(nextSignal(usr1 or segv).holds(target.linuxSignalNumber("SIGSEGV")), message: "SIGSEGV is not taken first")
-	Expect.isTrue(nextSignal(usr1 or pendingBit(2)).holds(2), message: "the lowest signal is not taken first")
-	Expect.isFalse(nextSignal(0).isSome(), message: "an empty set has a signal")
+	Expect.isTrue(try (nextSignal(usr1 or segv) == target.linuxSignalNumber("SIGSEGV")) otherwise false, message: "SIGSEGV is not taken first")
+	Expect.isTrue(try (nextSignal(usr1 or pendingBit(2)) == 2) otherwise false, message: "the lowest signal is not taken first")
+	if let first = try nextSignal(0) 'empty'
+		panic("an empty set has the signal {first}")
+	end 'empty'
 	var t = runner(1)
 	t.pending = usr1
 	t.sigmask = usr1
@@ -233,10 +244,12 @@ test 'a signal kill sends to the process goes to the main thread unless it block
 	var other = runner(2)
 	var blocking = runner(3)
 	blocking.sigmask = usr1
-	Expect.isTrue(processTarget(runner(1), slots: slotsOf([blocking.clone(), other.clone()] as ThreadSlots), current: mainThread, main: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).holds(mainThread), message: "the main thread does not take it")
+	Expect.isTrue(try (processTarget(runner(1), slots: slotsOf([blocking.clone(), other.clone()] as ThreadSlots), current: mainThread, main: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).index() == mainThread) otherwise false, message: "the main thread does not take it")
 	var main = runner(1)
 	main.sigmask = usr1
-	Expect.isTrue(processTarget(main.clone(), slots: slotsOf([blocking.clone(), other.clone()] as ThreadSlots), current: mainThread, main: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).holds(2), message: "the first thread that does not block it does not take it")
+	Expect.isTrue(try (processTarget(main.clone(), slots: slotsOf([blocking.clone(), other.clone()] as ThreadSlots), current: mainThread, main: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).index() == 2) otherwise false, message: "the first thread that does not block it does not take it")
 	other.sigmask = usr1
-	Expect.isFalse(processTarget(main, slots: slotsOf([blocking, other] as ThreadSlots), current: mainThread, main: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).isSome(), message: "a thread takes a signal every thread blocks")
+	if let index = try processTarget(main, slots: slotsOf([blocking, other] as ThreadSlots), current: mainThread, main: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).index() 'taken'
+		panic("a thread takes a signal every thread blocks, the one at {index}")
+	end 'taken'
 end 'a signal kill sends to the process goes to the main thread unless it blocks it, else to the first by place that does not'

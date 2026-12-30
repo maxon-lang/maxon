@@ -232,8 +232,8 @@
   and every parameter as one the call must give. Here a receiver is no argument, a callee with defaulted parameters expects a
   range (`'Integer.fromString' expects 1 to 2 argument(s) but 0 were provided`), and a static of a primitive family is named as
   the call writes it, not as `Self.fromString`.
-- **A type may contain itself wherever a value of it can exist.** `var next as Option with Node` in `Node`, a union
-  with a case that holds none of itself, `var children as Array with Folder` in `Folder`, or an interface value whose
+- **A type may contain itself wherever a value of it can exist.** A union with a case that holds none of itself,
+  `var children as Array with Folder` in `Folder`, or an interface value whose
   conformer holds the type, is accepted, where maxon refuses each as a reference cycle (`E4014`) for the order in which
   it destroys a value's parts: here a value has one owner and its drop routine frees the whole of it (see "Ownership" in
   SUBSET.md). Only a type no value of which can exist, since making one needs another first, is `E4014`,
@@ -368,12 +368,12 @@
   or not, send, await, async call, spawn or panic, no jump or failure that leaves the statement, and no read of a `lazy`
   parameter, outside the body of a closure, which making the closure does not run. So `_ = x`, `_ = p.x`, `_ = 7`,
   `_ = Color.red`, `_ = x + 1`, `_ = (x)`, `_ = x as T`, `_ = try x as T otherwise 0`, `_ = "{n}"` of a number,
-  `_ = Self{x: 1}`, `_ = Opt.some(x)` (a case of a union is made, not called), a `match` or an `if` expression whose branches do
+  `_ = Self{x: 1}`, `_ = Result.ok(x)` (a case of a union is made, not called), a `match` or an `if` expression whose branches do
   nothing, and `_ = function() gives f()` are refused, whatever the type, copyable or not; `_ = f()`, `_ = p.moved().x`,
   `_ = try f() otherwise 0`, `_ = try x as T otherwise panic("...")`, `_ = try x as T otherwise return`, `_ = try n / d`
   (which passes its failure on), `_ = m` of a lazy parameter (which runs the caller's argument), `_ = "{p}"` and `_ = p == q`
   where a type's own `toString` or `equals` runs, `_ = Self{}` whose default calls a function, `_ = await p`,
-  `_ = try h.send(m) otherwise ...`, `_ = Opt.some(f())` and `_ = x.clone()` are not. Inside what catches or passes on a
+  `_ = try h.send(m) otherwise ...`, `_ = Result.ok(f())` and `_ = x.clone()` are not. Inside what catches or passes on a
   failure, a `try` block or a test, a value that holds arithmetic or a conversion is not refused, since it may fail there. A
   discard of a value that exists does
   nothing, and for an owned value it misleads: it reads as a drop, but a discard of a place drops nothing, so `_ = c` of a
@@ -1063,8 +1063,8 @@
   raises, since its `try` covers one call.
   What stands after a `try` is therefore any expression in which something can fail, in a statement and a conditional try
   as in a `let`, and need not be a call; only a statement written without `try` must be one.
-- **An assignment drops what a union variable holds by its type.** `var m = Maybe.nothing` then `m = Maybe.some(r)`, where
-  a case of `Maybe` carries a value that cannot be dropped (a linear value), is `E3919`, whichever case `m` holds: the old
+- **An assignment drops what a union variable holds by its type.** `var m = Lease.free` then `m = Lease.held(r)`, where
+  a case of `Lease` carries a value that cannot be dropped (a linear value), is `E3919`, whichever case `m` holds: the old
   value is judged by the type of the variable, where maxon tracks which case it holds and lets a case with no such payload
   be overwritten.
 - **A parameter's convention is part of a function type.** `fn(consumes Promise with T)` does not stand where
@@ -1131,15 +1131,9 @@
   marked as for working with what names things by it (git's object names, old protocols) and never for security, on the SHA-2
   module's one block machinery (`BlockHash`: one Digest, one padding, one one-shot path; the processor's SHA instructions
   where it has them, software rounds otherwise); and `File.mode`, `File.linkMode`, `File.setTimes` and `Link` (see "The OS" in SUBSET.md), which maxon does not have.
-- **`Option` is a library type the old compiler lacks.** `stdlib/core/Option.maxon`, this compiler's own: `union Option uses T` with the
-  cases `some(value T)` and `none`, `isSome()`, and `unwrap()`, which gives the value up and panics on `none`. It is the
-  compiler's own option, moved out of `maxon-bin/table` so that every program has it. maxon's library and specs declare no `Option`,
-  and a program's own still wins, as over any name of the library: a module that declares an `Option` names its own bare, and
-  one declared in another module of the program hides the library's from the whole program, whose bare `Option` is then
-  refused with the fix of naming the program's with its module (`util.Option`).
 - **`Reading with T`, `CpuTime` and `ProcessUse` are this compiler's, additions beyond the old compiler, which does not say what a child used.**
   `Reading` (`stdlib/core/Reading.maxon`) is a union over a figure the host may not give, `value(figure T)`, `unsupported`,
-  `denied` and `ended`, with the cause kept (so it is not an `Option`) and no cause standing for a 0; it is general (a later
+  `denied` and `ended`, with the cause kept and no cause standing for a 0; it is general (a later
   `FileCreatedTime` could be a `Reading with Timestamp`), and it is named `core.Reading` by the other modules of the library.
   `CpuTime` (`create`, `user`, `system` in `DurationNanos`, `total()`, which saturates at the largest duration) and `ProcessUse`
   (`cpu`, a `Reading with CpuTime`, and `peakResident` and `peakCommit`, each a `Reading with ByteCount`, `ByteCount` being a count
@@ -1151,7 +1145,7 @@
   figure is `unsupported` before that, after `release()`, and where the system gave none. The interpreter gives the user time of a child (its
   run less the time it waited) and no other figure.
 - **`Process.list()` and `Process.entry(pid)` are this compiler's, additions beyond the old compiler, which cannot list the processes of the host.**
-  They give `ProcessEntry` values (id and parent as fields, the parent an `Option`; the name, as a view that `.clone()` keeps, and `Reading`s of the start, the processor time and the resident memory as functions of the entry) and
+  They give `ProcessEntry` values (id and parent as fields, the parent a `ProcessParent` with cases `parentless` and `child(of Pid)`; the name, as a view that `.clone()` keeps, and `Reading`s of the start, the processor time and the resident memory as functions of the entry) and
   throw the library's `ProcessError`: `list()` throws `failed` where the host cannot list, or not the whole of it for want of a descriptor or memory (or gave what the runtime's row does not), and
   `entry(pid)` throws that, and `notFound` where no listed process has the id; see "The
   OS". The interpreter halts on the row (`hostProcesses`), so a program that lists
@@ -1785,6 +1779,9 @@
   exited; the `end` run is bounded by twice the tree's end bound; a route whose program exits other than 0 is a dump not asked, and an
   end that was not complete: `TreeLeft.refused` for the exit code 6, and `unconfirmed` for any other, for a route that could not start
   and for one ended at its bound. A word that names no live child is skipped, and the interpreter halts on the row of a child that has not been collected.
+- **`__Builtins.subprocessDirectRoute(handle)` takes a child's launcher route away**, an addition beyond maxon: no later dump or end of
+  the tree runs the route, and the end at the child's exit is the one the run's start asked for, in place of the wait for a
+  transport's tree. A word that names no live child is skipped.
 - **`__Builtins.subprocessResultUsage` and `subprocessChildUsage` give the most memory a child had committed** (figure 4, bit 2 of
   figure 0) where the system keeps it of a process that has ended: Windows' peak pagefile usage. Linux and macOS do not (a reaped
   Linux child has no address space to read `VmPeak` from, `wait4` gives no such figure, and macOS's footprint peak is read from a live
@@ -1969,7 +1966,7 @@
   share one record by a reference count and each sees the other's writes; `.clone()` gives a copy that changes alone. A
   tool applies without asking only the change that keeps the program's meaning, and a copy (`.clone()`, `thaw(...)`,
   `.toArray()`) keeps it only where no program can tell it from a share: of a type that cannot change in place (a scalar, a
-  `String`, a `Character`, a view, a frozen value, and a record, union, tuple or `Option` whose every field or payload is a
+  `String`, a `Character`, a view, a frozen value, and a record, union or tuple whose every field or payload is a
   `let` of such a type), or of a source that can never be seen to differ (a constant laid out in the data, a part of a frozen
   value, a part of a temporary that its statement drops). Every other copy is a choice: `maxon fix` leaves the diagnostic
   standing, and its message names both changes, a copy with `.clone()` where the two values may change apart, or one value
@@ -2047,7 +2044,7 @@
 - The branches of a conditional, the arms of a `match` and a `try`'s value beside its `otherwise` value join all at once, as
   the elements of a literal do, where maxon joins them one pair at a time: tuples, maps and instances join part by part
   (`(1, 2) if c else (500, 2)`), a class beside an interface it implements gives the interface, a value with no type of its
-  own (`Option.none`) takes the other's, and a conditional of float constants has the range that they span (see "One type for
+  own (`Reading.denied`) takes the other's, and a conditional of float constants has the range that they span (see "One type for
   the values that meet" in SUBSET.md).
 - `Array` and `List` have the names, the signatures and the errors of maxon's stdlib, but they are built-in
   types rather than stdlib code, and keep these differences: `SlotKey` and the list's slot key API (`prepend`
@@ -2055,8 +2052,7 @@
   the old compiler has pointers and indexes; `filled` and `dropEmpty` are this compiler's own; the loop holds the array or the list it walks, so a body that pushes to it or reassigns it is
   refused (`E3186`) where maxon re-reads the live count; `sort`, `sortUnstable`, `sortBy`, `sortUnstableBy`, `cursor`, `createIterator`, `map`, `filter`, `hash()` and the static `from(source)`, which collects what an `Iterable` of the element gives, are the library's extensions of `Array` (`stdlib/collections/array/Array.maxon` and the six sort files in `stdlib/collections/array`, driftsort for `sort` and `sortBy` and pdqsort for the unstable ones, so a sort compares in the order maxon's does; a sort needs `T` `Copyable` and `Droppable`, since it copies the elements it moves with `.clone()` of what `get` lends, where maxon's `get` copies; `withIterator` is not there), `swap(i, j: j)` (maxon's, `smallSort.maxon`: a panic past the end, over the buffer's `swap`, which exchanges two elements where they are, a managed one moved and never copied or dropped) and `appendMemory(buffer)` (over the buffer's `append`) are library members written over `self.managed`, and `create(n, zeroed: false)` is an empty array with room for `n`, legal for every element (`zeroed: true` is `create(n)`; the flag is a literal), `Array` implements `Iterable` there, `Hashable` and `Equatable` where its element is both, as maxon's library declares (see "Extensions" in SUBSET.md, conditional conformance), so such an array is a `Map` key and a `Set` element, and `Cloneable` where its element is: its `hash()` is maxon's, which folds the hash of each element, or for an array of integers of any width or of a payload-free enum that declares neither `hash` nor `equals` (`ast.storageHashes`) the fold of the bytes of its storage, as maxon's `elementsHashAsStorage` chooses: an array held one to a byte (`ByteArray` among them) as the hash that `Hasher.combineBytes` gives its bytes, one held a word to an element as the bytes of its words, least significant first, so that an array of `int(i64.min to i64.max)` hashes as the `ByteArray` of its elements' eight bytes, and one of an integer type that no alias names, as a bare literal's, held in bytes, as the words of its values, as maxon's `int`; its `equals`, and `==` and `!=`, are the built-in comparison in place of an array of integers, enums or Strings, and of any other element the library's `equalsByElements` (`stdlib/core/Array.maxon`, which an array's `equals` runs, `ast.runsBuiltin`, and no code reaches by its own name), element by element through the element's `equals` as maxon's `Array.equals`; an array whose element is not both, an array of bools among them, has no `equals` (`E4006`), as in maxon; `contains` and `containsSequence` compare bools, integers, enums and Strings in place, and any other element through its `equals` by the library's `containsByElements` and `containsSequenceByElements` (the same file, run the same way), where the element is `Equatable`, as maxon's are, and otherwise do not exist (`E4006`), `reserve(n)` gives the buffer room for `n` elements exactly where it has less, so that pushing up to them moves nothing, though a capacity is no part of an array's value here (there is no `capacity()`), and `clear`, `truncate`, `resize`, `slice`, `first` and `last` are maxon's. An array never has an empty slot below its count, so a read of one (`get`, a `for`, `first`, `last`, a buffer's `get` and a buffer cursor's reads) has no test for an empty slot: the operations that empty and fill a slot are a `__SlotArray`'s (see "Primitives" in SUBSET.md), which has no buffer view to make an array of; `create(n)`, `resize` and a buffer's `setLength` grow only an element that has a zero value (`E3106`, in every tier, a type parameter included, as maxon refuses it), and over a scalar a grown slot is the element 0; `insert`, `remove`, `pop`, `truncate`, `clear`, `swap`, `set` and `exchange` keep every slot below the count filled; no expression moves an element out of an array (`E3901`), so neither a consume, a match nor a destructuring empties one; and a walk of `drain()` borrows the array while it moves elements out, and leaves it at count 0 however it ends. The one exception is an array of promises, whose element an `await` takes out and leaves empty, as maxon's does, so its reads keep the test. The interpreter and a build with `--sanitize` hold programs to it: a read with no test that finds an empty slot is a violation, `read of an empty slot`, which the corpus, `fuzz --proofs`, `spec-test --sanitize` and `corpus --sanitize` report; the indexes and counts they take are `ElementIndex`; `create(n)` and `resize` refuse an enum element
   some case of which writes a raw value or carries a payload, since a slot holds a case's ordinal and its zero is the first case, which is maxon's case of raw value 0 only where no case writes one, and take no `zeroed:`; and `String` has the byte operations `byteLength`, `byteAt`, `sliceBytes`, `toByteArray`, the static `String.from(bytes)`, and maxon's text methods (see "Text" in SUBSET.md).
-  There is no built-in `Option`, which maxon's stdlib has no more of either: an
-  operation that can miss throws.
+  A lookup that can miss throws.
 - `ByteArray` is a built-in typealias (`maxon-bin/ast/builtins_types.tsv`), and the this compiler `Bytes` buffer is
   gone for it. It is a brand of the library as maxon's is, and a built-in's `ByteArray` parameters and results wear it as
   maxon's library declares them (`String.from`, `toByteArray`, `File.readBinary`, the crypto and byte-order built-ins),
@@ -2111,9 +2107,9 @@
   written anywhere, `E3015` in an `implements`, and `E2073` through a module that declares no such name. Maxon reports a
   `with` after an undeclared base as `E2055`, which here is only a `with` after a name that is declared and takes none.
 - Generics are written as in Maxon (`uses`, `with`, `where`), with four differences: an instance is written wherever a
-  type is (`returns Option with (Box with T)`), not only through a typealias; a bound is `where T implements Shape`,
+  type is (`returns Reading with (Box with T)`), not only through a typealias; a bound is `where T implements Shape`,
   the word a type declares conformance with, rather than `where T is Shape`; a union can be generic; and a call whose
-  arguments leave a type argument open takes it from where its result goes (`return Option.none`).
+  arguments leave a type argument open takes it from where its result goes (`return Reading.denied`).
 - **A type declares a destructor to opt out of dropping, and Droppable is a structural bound.** A type or a union opts
   out of copying with `is noncopyable`, and declares a destructor to opt out of dropping, where
   Maxon has `unique` (so `is`, which only this header uses here, `noncopyable` and `destructs` are reserved). `unique` is replaced by this: every owned
@@ -3353,10 +3349,7 @@
 
   	function handle(consumes exchange HttpExchange) returns HttpAnswered
   		_ = try self.tally.record() otherwise return exchange.fail(StatusCode.serviceUnavailable)
-  		let by = match exchange.request.field(RequestField) 'by'
-  			found(value) gives value.clone()
-  			absent gives "nobody"
-  		end 'by'
+  		let by = try exchange.request.field(RequestField) otherwise "nobody"
   		var fields = HttpFields.create()
   		fields.add(MadeBy, value: TheHandler)
   		fields.add(HttpFieldName.cacheControl, value: HttpFieldValue.noStore)

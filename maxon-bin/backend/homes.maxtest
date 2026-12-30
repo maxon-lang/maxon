@@ -122,9 +122,9 @@ type HomeCode
 	function places() returns String
 		var out = ""
 		for n in 0 upto objects.count() 'objects'
-			let at = areaPlaceOf(code.fn.areaObjects, disp: code.objectAt(n) as FrameOffset)
+			let at = hasAreaPlace(code.fn.areaObjects, disp: code.objectAt(n) as FrameOffset)
 			if out != "" then out = "{out}, "
-			out = "{out}{"area" if at.isSome() else "frame"}"
+			out = "{out}{"area" if at else "frame"}"
 		end 'objects'
 		return out
 	end 'places'
@@ -171,7 +171,7 @@ test 'a look at the uses that still changes what the walk knows ends the compile
 		mirReturn(c.code.fn, value: c.word)
 		c.code.fn.endBlock()
 		var homes = chosenHomes(c, whole: true)
-		homes.facts.give(copied, address: Option.none)
+		homes.facts.give(copied, address: AddressValue.plain)
 		homes.lookAtUses(c.code.fn, whole: true)
 		return
 	end 'child'
@@ -526,7 +526,7 @@ test 'an object past the immediate of arm64 is named by its two additions togeth
 	c.pass(at)
 	mirReturn(c.code.fn, value: c.word)
 	_ = c.settle()
-	if c.code.fn.areaObjects.count() != 1 or not areaPlaceOf(c.code.fn.areaObjects, disp: 16 + 8 * 600).isSome() then panic("another object than the one named lies in the area")
+	if c.code.fn.areaObjects.count() != 1 or not hasAreaPlace(c.code.fn.areaObjects, disp: 16 + 8 * 600) then panic("another object than the one named lies in the area")
 end 'an object past the immediate of arm64 is named by its two additions together'
 
 test 'the frame keeps the words up to the last object that stays, and one for the area'
@@ -602,7 +602,7 @@ test 'an address that a loop moves on has no known place in blocks that the layo
 			var c = HomeCode.make(ast.TargetArch.x64, count: 2)
 			let last = movedOnLate(c, moves: moves, passes: passes)
 			let homes = c.settle()
-			if homes.addressIn(last).isSome() then found = "{found} {moves}/{passes}"
+			if isVirtual(last) and homes.facts.hasPlaceIn(last) then found = "{found} {moves}/{passes}"
 		end 'passes'
 	end 'moves'
 	expectText(found, expected: "")
@@ -702,10 +702,12 @@ end 'chosenHomes'
 
 // differing is in what homes differ from those of a walk of every block, or that they do not.
 function differing(homes FrameHomes, all FrameHomes, c HomeCode) returns String
-	return match homes.differsIn(all, fn: c.code.fn) 'differs'
-		some(what) gives what.clone()
-		none gives "nothing"
-	end 'differs'
+	try homes.differsIn(all, fn: c.code.fn) otherwise (difference) 'different'
+		return match consumes difference 'fact'
+			disagreement(what) gives what
+		end 'fact'
+	end 'different'
+	return "nothing"
 end 'differing'
 
 // writtenAndPassed writes a function that writes an object by its address and passes that on, and gives the register that holds it.
@@ -728,7 +730,7 @@ test 'homes that differ from those of a walk of every block are told apart'
 	var names = chosenHomes(c, whole: false)
 	table.setItemAt(names.busy, at: 0, value: false)
 	var address = chosenHomes(c, whole: false)
-	address.facts.give(at, address: Option.none)
+	address.facts.give(at, address: AddressValue.plain)
 	var reads = chosenHomes(c, whole: false)
 	table.setItemAt(reads.near, at: vregIndex(at), value: false)
 	var further = chosenHomes(c, whole: false)

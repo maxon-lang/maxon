@@ -8,12 +8,18 @@ let actionExitCode = 1 as ExitCode
 
 let noAnswerExitCode = 2 as ExitCode
 
+// How long canra.dev's answer of too many requests asks to be left alone.
+export union AskedWait
+	unstated
+	seconds(count String)
+end 'AskedWait'
+
 export union SpecFault implements Error
 	unreachable(reason String)
 	// `problem` finishes a sentence that begins with `canra.dev`.
 	malformed(problem String)
 	tooLarge(mostBytes HttpByteCap)
-	rateLimited(seconds Option with String)
+	rateLimited(wait AskedWait)
 	unexpectedStatus(status HttpStatusNumber)
 	unknownSpec(spec String)
 	quarantined(spec String)
@@ -40,7 +46,7 @@ export union SpecFault implements Error
 			unreachable(reason) gives "canra.dev cannot be reached: {reason}"
 			malformed(problem) gives "canra.dev {problem}"
 			tooLarge(mostBytes) gives "canra.dev answered with more than the {mostBytes} bytes that are read"
-			rateLimited(seconds) gives rateLimitText(seconds)
+			rateLimited(wait) gives rateLimitText(wait)
 			unexpectedStatus(status) gives "canra.dev answered {status}"
 			unknownSpec(spec) gives "canra.dev has no spec {spec}: `{specLine(commandline.specSearchVerb, operand: "<words>")}` finds one"
 			quarantined(spec) gives "canra.dev has quarantined {spec}, so nothing of it is saved"
@@ -93,10 +99,10 @@ export function workingDirectory() returns FilePath throws SpecFault
 	end 'unreadable'
 end 'workingDirectory'
 
-function rateLimitText(seconds Option with String) returns String
+function rateLimitText(wait AskedWait) returns String
 	let limited = "canra.dev is limiting the rate of requests: try again"
-	return match seconds 'wait'
-		some(count) gives "{limited} in {count} {"second" if count == "1" else "seconds"}"
-		none gives "{limited} later"
+	return match wait 'wait'
+		seconds(count) gives "{limited} in {count} {"second" if count == "1" else "seconds"}"
+		unstated gives "{limited} later"
 	end 'wait'
 end 'rateLimitText'

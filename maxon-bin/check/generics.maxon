@@ -429,10 +429,11 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let sigName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
 	let typeName = ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone()
 	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
-	let supplied = ast.suppliedMember(kindOfType(p, ms: ms, t: nt), name: sigName)
-	if supplied.isSome() and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic 'supplied'
-		requireSuppliedLookup(p, ms: ms, own: own, member: supplied.unwrap(), want: want, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, sigName: sigName, ifaceName: ifaceName, lacks: lacks)
-		return true
+	if let supplied = try ast.suppliedMember(kindOfType(p, ms: ms, t: nt), name: sigName) 'supplied'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic 'lookup'
+			requireSuppliedLookup(p, ms: ms, own: own, member: supplied, want: want, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, sigName: sigName, ifaceName: ifaceName, lacks: lacks)
+			return true
+		end 'lookup'
 	end 'supplied'
 	var m as ast.FuncID
 	if declaredOnly 'declared'
@@ -512,7 +513,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if fit == WitnessFit.otherBrands and brandedByHead(p, ms: ms, sig: sig, want: want) 'head'
 		mend = ": the brands differ, so declare {sigName}() with the brands expected, or change the brands that 'implements' or 'extends' writes for {ifaceName}"
 	end 'head' else if fit == WitnessFit.keepsLent 'keeps'
-		let at = keptLentAt(p, ms: ms, m: m, sig: sig).unwrap()
+		let at = try keptLentAt(p, ms: ms, m: m, sig: sig) otherwise panic("requireImplements: a witness that keeps a lent value at none of its parameters")
 		let kept = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).paramAt(at).clone()
 		let lent = nameOfType(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).paramAt(at).ty)
 		let declares = "of the type parameter '{nameOfType(p, ms: ms, t: kept.ty)}'" if ast.hasTypeKind(ms.types, reads: p.types, t: kept.ty, kind: ast.TypeKind.typeParam) else "with a type parameter in '{nameOfType(p, ms: ms, t: kept.ty)}'"
@@ -527,9 +528,7 @@ end 'requireImplements'
 // interface writes (extendedThrough). A written 'Self' stays one.
 function requirementThrough(p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, req ast.Requirement, consumes head Through) returns ast.RequirementAt
 	var want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: own, req: req)
-	let reached = extendedThrough(p, ms: ms, at: head, want: ast.originOf(ms.types, reads: p.types, t: req.iface))
-	if not reached.isSome() then return want
-	let seen = reached.unwrap()
+	let seen = try extendedThrough(p, ms: ms, at: head, want: ast.originOf(ms.types, reads: p.types, t: req.iface)) otherwise return want
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).params.clone()
 	for i in 0 upto want.specs.count() 'params'
 		var spec = want.specs.get(i).clone()
@@ -606,7 +605,7 @@ function builtInsBarExtension(c Checker, p ast.Project, ms ast.ModuleState, t as
 		let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).intrinsic
 		if op == ast.Intrinsic.intrNone then continue 'each'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).bounds.count() > 0 or ast.intrinsicJudgedAtCall(op) then return true
-		if not checksLibraryTier(c, p: p) and rawDoorOf(p, tt: ms.types, ft: ms.funcs, target: m).isSome() then return true
+		if not checksLibraryTier(c, p: p) and isRawDoor(p, tt: ms.types, ft: ms.funcs, target: m) then return true
 	end 'each'
 	return false
 end 'builtInsBarExtension'
@@ -623,9 +622,13 @@ function refusesUnjudgedWitness(mutates c Checker, p ast.Project, mutates ms ast
 		failAt(c, p: p, ms: ms, node: site, code: diag.errConstantOperand, msg: "'{typeName}' meets {ifaceName}'s requirement '{sigName}' with a method whose number is written in the source, which a call through {ifaceName} does not write: give the requirement another name, and meet it with a method of your own", errs: errs)
 		return true
 	end 'written'
+	if isTaking(p, ms: ms, f: m) 'taking'
+		failAt(c, p: p, ms: ms, node: site, code: diag.errForeignTakingOutside, msg: "'{typeName}' meets {ifaceName}'s requirement '{sigName}' with its supplied method, and {takingText(p, ms: ms, f: m)} which a call through {ifaceName} would do anywhere: give the requirement another name", errs: errs)
+		return true
+	end 'taking'
 	if not checksLibraryTier(c, p: p) and refusesRawWitness(c, p: p, ms: ms, site: site, m: m, errs: errs) then return true
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).intrinsic
-	if ast.elementwiseMethod(op).isSome() then return refusesElementwiseWitness(c, p: p, ms: ms, site: site, own: own, conditions: conditions, sigName: sigName, typeName: typeName, ifaceName: ifaceName, errs: errs)
+	if ast.hasElementwiseMethod(op) then return refusesElementwiseWitness(c, p: p, ms: ms, site: site, own: own, conditions: conditions, sigName: sigName, typeName: typeName, ifaceName: ifaceName, errs: errs)
 	if not ast.intrinsicJudgedAtCall(op) then return false
 	failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: "'{typeName}' says it implements {ifaceName}, but its built-in method '{sigName}' is checked where it is called, which a call through {ifaceName} skips: wrap '{typeName}' in a type of your own whose method calls it", errs: errs)
 	return true
@@ -710,12 +713,9 @@ function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m 
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).generics)
 	var args = ast.TypeIDList.create(0)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).extendedIface != ast.noType 'ofInterface'
-		match consumes ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: own, fid: m) 'bound'
-			some(a) then args = a
-			// A conformance whose clause was refused (E2056) binds none of the interface's associated types: the method is
-			// taken to meet the requirement, so that only that refusal is reported.
-			none then return WitnessFit.fits
-		end 'bound'
+		// A conformance whose clause was refused (E2056) binds none of the interface's associated types: the method is
+		// taken to meet the requirement, so that only that refusal is reported.
+		args = try ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: own, fid: m) otherwise return WitnessFit.fits
 	end 'ofInterface' else if ast.familyOfSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).ownerTy) != ast.noType 'ofFamily'
 		args.push(selfBinding(p, ms: ms, m: m, own: own, at: at, wantSpecs: want.specs, wantReturn: want.result))
 	end 'ofFamily'
@@ -725,23 +725,38 @@ function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m 
 		err = ast.substituteType(ms.types, reads: p.types, t: err, params: generics, args: args)
 	end 'bound'
 	if not sameSpecs(p, ms: ms, a: specs, b: want.specs) or ret != want.result or err != want.thrown then return WitnessFit.otherSignature
-	if keptLentAt(p, ms: ms, m: m, sig: sig).isSome() then return WitnessFit.keepsLent
+	if keepsLentValue(p, ms: ms, m: m, sig: sig) then return WitnessFit.keepsLent
 	if not meetsResult(p, ms: ms, have: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, want: wantResult, wantConv: wantConv, t: ret) then return WitnessFit.otherSignature
 	if not sameBrands(c, p: p, ms: ms, specs: specs, want: want, m: m) then return WitnessFit.otherBrands
 	return WitnessFit.fits
 end 'witnessMatches'
 
+// keepsLentValue is whether keptLentAt finds a parameter.
+function keepsLentValue(p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, sig ast.FuncID) returns bool
+	let required = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.clone()
+	for (i, spec) in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params.enumerated() 'specs'
+		if mayKeepLent(p, tt: ms.types, declared: spec.ty, conv: spec.conv, required: required, at: i as Count) then return true
+	end 'specs'
+	return false
+end 'keepsLentValue'
+
 // keptLentAt is the index of a parameter at which the method m may keep a function value that the requirement sig only lends it: one
 // that m declares by a type parameter where sig declares a function type (standsForFunction). A call through the requirement is judged
 // by what sig declares (requireNotKept), and cannot see which method runs.
-function keptLentAt(p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, sig ast.FuncID) returns Option with Count
+function keptLentAt(p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, sig ast.FuncID) returns Count throws ast.Miss
 	let required = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.clone()
 	for (i, spec) in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params.enumerated() 'specs'
-		let lent = (try required.get(i as Count) otherwise panic("check: a requirement of fewer parameters than its witness")).ty
-		if not ast.ownsValue(spec.conv) and ast.standsForFunction(ms.types, reads: p.types, declared: spec.ty, given: lent).isSome() then return Option.some(i as Count)
+		if mayKeepLent(p, tt: ms.types, declared: spec.ty, conv: spec.conv, required: required, at: i as Count) then return i as Count
 	end 'specs'
-	return Option.none
+	throw ast.Miss.notFound
 end 'keptLentAt'
+
+// mayKeepLent is whether a method may keep what it is given at its parameter at the index at, declared so with the convention
+// conv, where the requirement of the parameters required only lends it a function value there (keptLentAt).
+function mayKeepLent(p ast.Project, mutates tt ast.TypeSlot, declared ast.TypeID, conv ast.Convention, required ast.ParamSpecList, at Count) returns bool
+	let lent = (try required.get(at) otherwise panic("check: a requirement of fewer parameters than its witness")).ty
+	return not ast.ownsValue(conv) and ast.standsForAnyFunction(tt, reads: p.types, declared: declared, given: lent)
+end 'mayKeepLent'
 
 // WitnessAt is where a member of an extension of the integers is judged against a requirement: at the conformance's declaration,
 // which stands for every integer type, or at one integer type that is bound to the interface.
@@ -777,11 +792,11 @@ function selfBinding(p ast.Project, ms ast.ModuleState, m ast.FuncID, own ast.Ty
 end 'selfBinding'
 
 // instanceWitnessLack is what the members of the extension of the integers that gives the integer type arg the interface iface
-// lack of it, as the text of the first requirement that its member does not meet with `Self` bound to arg, or none where each
-// is met. The conformance's declaration holds where some integer type meets it (selfBinding), so each type bound to the
-// interface is judged here: a member that takes or gives `Self` meets a requirement that names a type of its own only at it.
-function instanceWitnessLack(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, iface ast.TypeID) returns Option with String
-	if ast.typeKind(ms.types, reads: p.types, t: arg) != ast.TypeKind.intRange then return Option.none
+// lack of it, which it throws as the text of the first requirement that its member does not meet with `Self` bound to arg. The
+// conformance's declaration holds where some integer type meets it (selfBinding), so each type bound to the interface is
+// judged here: a member that takes or gives `Self` meets a requirement that names a type of its own only at it.
+function instanceWitnessLack(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, iface ast.TypeID) throws Refusal
+	if ast.typeKind(ms.types, reads: p.types, t: arg) != ast.TypeKind.intRange then return
 	for req in ast.requirementsOf(ms.types, reads: p.types, iface: iface) 'requirements'
 		let sig = req.sig
 		let m = uniqueMethod(c, p: p, ms: ms, t: arg, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name)
@@ -789,9 +804,8 @@ function instanceWitnessLack(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: arg, req: req)
 		if witnessMatches(c, p: p, ms: ms, m: m, sig: req.sig, own: arg, at: WitnessAt.instance, want: want, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, wantConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv) == WitnessFit.fits then continue 'requirements'
 		let pair = witnessSignatures(c, p: p, ms: ms, m: m, sig: req.sig, want: want)
-		return Option.some("its method {pair.first} is generic over its `Self`, which is '{nameOfType(p, ms: ms, t: arg)}' here, and does not meet {pair.second}")
+		throw Refusal.because("its method {pair.first} is generic over its `Self`, which is '{nameOfType(p, ms: ms, t: arg)}' here, and does not meet {pair.second}")
 	end 'requirements'
-	return Option.none
 end 'instanceWitnessLack'
 
 // sameBrands is whether the method m, whose parameters are specs, declares the brands of the requirement it meets, want, of
@@ -916,26 +930,26 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			continue 'each'
 		end 'skipped'
 		let mark = errs.count()
-		match consumes givenWhere(p, ms: ms, scope: bounds.get(i).scope, withinFn: bounds.get(i).withinFn) 'given'
-			some(within) then c.boundedFn = within
-			none then continue 'each'
-		end 'given'
+		c.boundedFn = try givenWhere(p, ms: ms, scope: bounds.get(i).scope, withinFn: bounds.get(i).withinFn) otherwise continue 'each'
 		c.boundCallee = bounds.get(i).callee
-		if bounds.get(i).used.isSome() 'member'
+		if bounds.get(i).used.isMember() 'member'
 			// The fix of a bound that a declaration of a conditional extension lacks is written in its 'where'.
-			let inFn = c.boundedFn if bounds.get(i).scope.isSome() else bounds.get(i).inFn
-			requireMemberUse(c, p: p, ms: ms, off: bounds.get(i).off, use: bounds.get(i).used.clone().unwrap(), inFn: inFn, errs: errs)
+			let inFn = c.boundedFn if bounds.get(i).scope.isGuarded() else bounds.get(i).inFn
+			match bounds.get(i).used 'use'
+				member(use) then requireMemberUse(c, p: p, ms: ms, off: bounds.get(i).off, use: use.clone(), inFn: inFn, errs: errs)
+				argument then panic("verifyBounds: a bound of a type argument judged as the use of a member")
+			end 'use'
 		end 'member' else if bounds.get(i).foreignFields != ForeignFields.none 'foreign'
 			// A call of an instance that a type writes too is judged where it is written.
 			if not (bounds.get(i).foreignFields == ForeignFields.called and writesInstance(bounds, instance: bounds.get(i).argTy)) then requireForeignFields(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
-		end 'foreign' else if bounds.get(i).regionWord.isSome() 'region'
+		end 'foreign' else if bounds.get(i).regionWord.isRegion() 'region'
 			requireRegionBound(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
 		end 'region' else if bounds.get(i).carried 'carried'
 			requireCarried(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
 		end 'carried' else if bounds.get(i).receiverTy != ast.noType 'conditional'
 			requireCondition(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
 		end 'conditional' else 'bound'
-			let inFn = c.boundedFn if bounds.get(i).scope.isSome() else bounds.get(i).inFn
+			let inFn = c.boundedFn if bounds.get(i).scope.isGuarded() else bounds.get(i).inFn
 			requireConforms(c, p: p, ms: ms, off: bounds.get(i).off, arg: bounds.get(i).argTy, iface: bounds.get(i).ifaceTy, param: bounds.get(i).paramTy, inFn: inFn, errs: errs, brands: bounds.get(i).brands)
 		end 'bound'
 		failedSame = failedSince(errs, mark: mark)
@@ -943,10 +957,7 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	publishMemberBounds(p, ms: ms, bounds: bounds)
 	for i in 0 upto bounds.count() 'members'
 		if bounds.get(i).memberArgs.count() == 0 then continue 'members'
-		match consumes givenWhere(p, ms: ms, scope: bounds.get(i).scope, withinFn: bounds.get(i).withinFn) 'given'
-			some(within) then c.boundedFn = within
-			none then continue 'members'
-		end 'given'
+		c.boundedFn = try givenWhere(p, ms: ms, scope: bounds.get(i).scope, withinFn: bounds.get(i).withinFn) otherwise continue 'members'
 		requireMemberRegionBounds(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
 	end 'members'
 	c.boundedFn = ast.noFunc
@@ -969,7 +980,7 @@ end 'writesInstance'
 // refused marks it (noteReachesRefused), so that no lowering reaches the conformance that code lacks (ir.hasSoundBody).
 function requireCarried(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates errs diag.ErrorList)
 	let unconditioned = ast.ParamBoundList.create(0)
-	if not c.madeInstances.has(bound.argTy) or (bound.inFn == ast.noFunc and not bound.inStored.isSome()) 'reported'
+	if not c.madeInstances.has(bound.argTy) or (bound.inFn == ast.noFunc and not bound.inStored.isStored()) 'reported'
 		requireParamConditions(c, p: p, ms: ms, off: bound.off, arg: bound.argTy, conditions: unconditioned, inFn: bound.inFn, errs: errs, instanceBrand: bound.brands.argument)
 		return
 	end 'reported'
@@ -981,11 +992,15 @@ end 'requireCarried'
 // requireRegionBound checks one type argument against a region word of its parameter's 'where', at the instance the
 // program wrote. One over an interface's associated types is judged at each conformer's binding instead.
 function requireRegionBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
-	let word = bound.regionWord.clone().unwrap()
-	match consumes associatedOwner(p, ms: ms, t: bound.argTy) 'associated'
-		some(iface) then publishAssociatedBound(c, p: p, ms: ms, written: ast.AssociatedRegionBound.make(ast.AssociatedInstance.make(iface, param: bound.paramTy, arg: bound.argTy, word: word), off: bound.off), judged: judged, errs: errs)
-		none then judgeRegionArgument(c, p: p, ms: ms, word: word, param: bound.paramTy, arg: bound.argTy, at: c.modID, off: bound.off, site: "", judged: judged, errs: errs)
-	end 'associated'
+	let word = match bound.regionWord 'bound'
+		ofRegion(asked) gives asked
+		ofInterface gives panic("requireRegionBound: a bound of an interface has no region word")
+	end 'bound'
+	if let iface = try associatedOwner(p, ms: ms, t: bound.argTy) 'associated'
+		publishAssociatedBound(c, p: p, ms: ms, written: ast.AssociatedRegionBound.make(ast.AssociatedInstance.make(iface, param: bound.paramTy, arg: bound.argTy, word: word), off: bound.off), judged: judged, errs: errs)
+	end 'associated' else 'none'
+		judgeRegionArgument(c, p: p, ms: ms, word: word, param: bound.paramTy, arg: bound.argTy, at: c.modID, off: bound.off, site: "", judged: judged, errs: errs)
+	end 'none'
 end 'requireRegionBound'
 
 // publishAssociatedBound judges an instance over an interface's associated types at the conformers the module sees, and
@@ -1042,21 +1057,33 @@ function judgeRegionArgument(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		if judged.contains(key) then return
 		judged.push(key)
 	end 'open'
-	match consumes regionBoundRefusal(c, p: p, ms: ms, word: word, param: param, t: arg) 'refused'
-		some(why) then checkFail(at, off: off, code: diag.errRegionBound, msg: "{site}{why}", errs: errs)
-		none then return
+	try regionBoundRefusal(c, p: p, ms: ms, word: word, param: param, t: arg) otherwise (why) 'refused'
+		checkFail(at, off: off, code: diag.errRegionBound, msg: "{site}{why.message()}", errs: errs)
 	end 'refused'
 end 'judgeRegionArgument'
 
+// isInterfaceOwner is whether owner, the owner of a type parameter, is an interface, whose associated type the parameter is.
+function isInterfaceOwner(p ast.Project, ms ast.ModuleState, owner ast.TypeID) returns bool
+	return owner != ast.noType and ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy
+end 'isInterfaceOwner'
+
 // associatedOwner is the interface whose associated types the type t mentions, which only an extension of that interface
-// writes, or none.
-function associatedOwner(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
+// writes.
+function associatedOwner(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws ast.Miss
 	for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: t) 'params'
 		let owner = ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner
-		if owner != ast.noType and ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy then return Option.some(owner)
+		if isInterfaceOwner(p, ms: ms, owner: owner) then return owner
 	end 'params'
-	return Option.none
+	throw ast.Miss.notFound
 end 'associatedOwner'
+
+// mentionsAssociatedType is whether the type t mentions an associated type of an interface.
+function mentionsAssociatedType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: t) 'params'
+		if isInterfaceOwner(p, ms: ms, owner: ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner) then return true
+	end 'params'
+	return false
+end 'mentionsAssociatedType'
 
 // requireConformerRegionBounds judges an instance over the associated types of an interface, which an extension of the
 // module at wrote, once for each of conformers that implements the interface where the module sees it, at each binding of it
@@ -1086,10 +1113,8 @@ end 'conformerArgs'
 // `Conformer.Name` where the report points at an alias's name, and the conformer anywhere else in the extension.
 function conformerSite(p ast.Project, ms ast.ModuleState, bound ast.AssociatedRegionBound, at diag.ModuleID, conformer ast.TypeID) returns String
 	let shown = nameOfType(p, ms: ms, t: conformer)
-	return match consumes ast.extensionAliasAt(p, ms: ms, module: at, owner: bound.instance.iface, off: bound.off as diag.U32) 'alias'
-		some(name) gives "in '{shown}.{name}', "
-		none gives "for the conformer '{shown}', "
-	end 'alias'
+	let name = try ast.extensionAliasAt(p, ms: ms, module: at, owner: bound.instance.iface, off: bound.off as diag.U32) otherwise return "for the conformer '{shown}', "
+	return "in '{shown}.{name}', "
 end 'conformerSite'
 
 // conformerCandidates are the types that a conformance seen from the module may be of, for an extension of the module ext, one
@@ -1115,10 +1140,8 @@ function appendDeclaredTypes(p ast.Project, ms ast.ModuleState, module diag.Modu
 		let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
 		let kind = ast.declKindOf(p, ref: ref)
 		if kind != ast.DeclKind.typeDecl and kind != ast.DeclKind.unionDecl and kind != ast.DeclKind.enumDecl then continue 'decls'
-		match consumes ast.declType(p, ms: ms, ref: ref) 'typed'
-			some(t) then appendOnce(out, t: t)
-			none then continue 'decls'
-		end 'typed'
+		let t = try ast.declType(p, ms: ms, ref: ref) otherwise continue 'decls'
+		appendOnce(out, t: t)
 	end 'decls'
 end 'appendDeclaredTypes'
 
@@ -1136,44 +1159,43 @@ function appendOnce(mutates out ast.TypeIDList, t ast.TypeID)
 	if not out.contains(t) then out.push(t)
 end 'appendOnce'
 
-// regionBoundRefusal is why the type t cannot be the type parameter param, which its 'where' bounds by word, or none when
-// it can: the one judge of a region bound. A type parameter meets a word only where its own declaration's 'where' gives
+// regionBoundRefusal throws why the type t cannot be the type parameter param, which its 'where' bounds by word, where it
+// cannot: the one judge of a region bound. A type parameter meets a word only where its own declaration's 'where' gives
 // it, since a generic body is checked once against its bounds, and neither word proves the other. Whether a value moves
 // between owners is the one ownership answer, lacksCap, asked for one owner (ast.CapNeed.oneOwner), which takes the
 // parameters an argument mentions as values, so that an aggregate is `noncopyable` here only when it is whatever they are.
-function regionBoundRefusal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, word ast.RegionWord, param ast.TypeID, t ast.TypeID) returns Option with String
+function regionBoundRefusal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, word ast.RegionWord, param ast.TypeID, t ast.TypeID) throws Refusal
 	let shown = nameOfType(p, ms: ms, t: t)
 	let paramName = nameOfType(p, ms: ms, t: param)
 	let head = "so it cannot be {ast.unprovenParamNoun(ms.types, reads: p.types, t: param)}, which declares `where {paramName} implements {word.name}`"
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	if kind == ast.TypeKind.typeParam 'param'
-		if ast.typeEntry(ms.types, reads: p.types, t: t).regionBounds.contains(word) then return Option.none
-		return Option.some("{ast.unprovenParamNoun(ms.types, reads: p.types, t: t)} is not bounded `{word.name}`, {head}: {ast.unprovenParamRemedy(ms.types, reads: p.types, t: t, word: word)}")
+		if ast.typeEntry(ms.types, reads: p.types, t: t).regionBounds.contains(word) then return
+		throw Refusal.because("{ast.unprovenParamNoun(ms.types, reads: p.types, t: t)} is not bounded `{word.name}`, {head}: {ast.unprovenParamRemedy(ms.types, reads: p.types, t: t, word: word)}")
 	end 'param'
 	let notAValue = "the bound takes a value, a service handle, or a `frozen with` type that is not `noncopyable`"
-	if kind == ast.TypeKind.funcTy then return Option.some("'{shown}' is a function type, {head}: {notAValue}")
-	if kind == ast.TypeKind.interfaceTy then return Option.some("'{shown}' is an interface type, {head}: {notAValue}")
+	if kind == ast.TypeKind.funcTy then throw Refusal.because("'{shown}' is a function type, {head}: {notAValue}")
+	if kind == ast.TypeKind.interfaceTy then throw Refusal.because("'{shown}' is an interface type, {head}: {notAValue}")
 	let moves = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.oneOwner, t: t).missing
 	if word == ast.RegionWord.isolated 'isolated'
-		if moves or ast.isRegionValue(ms.types, reads: p.types, t: t, targetReads: c.reads) then return Option.none
-		return Option.some("'{shown}' is not isolated, {head}: the bound takes a value, a service handle or a `noncopyable` type")
+		if moves or ast.isRegionValue(ms.types, reads: p.types, t: t, targetReads: c.reads) then return
+		throw Refusal.because("'{shown}' is not isolated, {head}: the bound takes a value, a service handle or a `noncopyable` type")
 	end 'isolated'
-	if kind == ast.TypeKind.builtinPromise then return Option.some("'{shown}' is a promise, {head}: {notAValue}")
-	if moves then return Option.some("'{shown}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
-	if ast.isRegionValue(ms.types, reads: p.types, t: t, targetReads: c.reads) then return Option.none
-	if kind != ast.TypeKind.builtinFrozen then return Option.some("'{shown}' is not sendable, {head}: a plain value is shared with the caller; use `frozen with {sourceOfType(p, ms: ms, t: t)}`, or a value or a service handle")
+	if kind == ast.TypeKind.builtinPromise then throw Refusal.because("'{shown}' is a promise, {head}: {notAValue}")
+	if moves then throw Refusal.because("'{shown}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
+	if ast.isRegionValue(ms.types, reads: p.types, t: t, targetReads: c.reads) then return
+	if kind != ast.TypeKind.builtinFrozen then throw Refusal.because("'{shown}' is not sendable, {head}: a plain value is shared with the caller; use `frozen with {sourceOfType(p, ms: ms, t: t)}`, or a value or a service handle")
 	let held = ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0)
 	let heldName = nameOfType(p, ms: ms, t: held)
-	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.funcTy then return Option.some("'{heldName}' is a function type, {head}: {notAValue}")
-	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.interfaceTy then return Option.some("'{heldName}' is an interface type, {head}: {notAValue}")
-	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.builtinPromise then return Option.some("'{heldName}' is a promise, {head}: {notAValue}")
-	if ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.oneOwner, t: held).missing then return Option.some("'{heldName}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
+	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.funcTy then throw Refusal.because("'{heldName}' is a function type, {head}: {notAValue}")
+	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.interfaceTy then throw Refusal.because("'{heldName}' is an interface type, {head}: {notAValue}")
+	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.builtinPromise then throw Refusal.because("'{heldName}' is a promise, {head}: {notAValue}")
+	if ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.oneOwner, t: held).missing then throw Refusal.because("'{heldName}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
 	for over in ast.mentionedTypeParams(ms.types, reads: p.types, t: held) 'over'
-		if not ast.isSendableBoundParam(ms.types, reads: p.types, t: over) then return Option.some("'{shown}' is built over {ast.unprovenParamNoun(ms.types, reads: p.types, t: over)}, which is not bounded `{word.name}`, {head}: {ast.unprovenParamRemedy(ms.types, reads: p.types, t: over, word: word)}")
+		if not ast.isSendableBoundParam(ms.types, reads: p.types, t: over) then throw Refusal.because("'{shown}' is built over {ast.unprovenParamNoun(ms.types, reads: p.types, t: over)}, which is not bounded `{word.name}`, {head}: {ast.unprovenParamRemedy(ms.types, reads: p.types, t: over, word: word)}")
 	end 'over'
-	return match consumes ast.unsendableToService(ms.types, reads: p.types, t: held) 'graph'
-		some(why) gives Option.some("'{shown}' cannot be shared with another thread, {head}: {why}")
-		none gives Option.none
+	try ast.unsendableToService(ms.types, reads: p.types, t: held) otherwise (problem) 'graph'
+		throw Refusal.because("'{shown}' cannot be shared with another thread, {head}: {problem.message()}")
 	end 'graph'
 end 'regionBoundRefusal'
 
@@ -1185,7 +1207,7 @@ function requireCondition(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	// The library's elementwise method of an array, which a call of the array's built-in one runs (ast.runsBuiltin), as
 	// maxon names it.
 	var method = written.clone()
-	if ast.isElementwise(p, ms: ms, f: bound.methodFn) then method = ast.builtinOfElementwise(written).unwrap()
+	if ast.isElementwise(p, ms: ms, f: bound.methodFn) then method = try ast.builtinOfElementwise(written) otherwise panic("check: a method judged elementwise is named after no built-in")
 	let conditions = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).bounds.clone()
 	_ = refusesCondition(c, p: p, ms: ms, off: bound.off, written: method, conditions: conditions, count: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).conditionalBounds, receiver: bound.receiverTy, arg: bound.argTy, iface: bound.ifaceTy, param: bound.paramTy, inFn: bound.inFn, errs: errs, brands: bound.brands)
 end 'requireCondition'
@@ -1233,10 +1255,7 @@ function conditionsImply(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
 	var args = generics.clone()
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
-		match consumes ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: own, fid: method) 'bound'
-			some(a) then args = a
-			none then return true
-		end 'bound'
+		args = try ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: own, fid: method) otherwise return true
 	end 'ofInterface'
 	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).bounds.count() 'each'
 		let b = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).boundAt(i).clone()
@@ -1284,6 +1303,27 @@ type Lacked
 	end 'none'
 end 'Lacked'
 
+// NearestDeclaration is the declaration that lacks the fewest of its conditions among those of several met, once one is.
+union NearestDeclaration
+	unmet
+	met(conformance ast.Conformance)
+
+	function isMet() returns bool
+		return match self 'declaration'
+			met gives true
+			unmet gives false
+		end 'declaration'
+	end 'isMet'
+
+	// yieldsTo is whether each, which lacks lacked of its conditions, is nearer than the one held, which lacks least.
+	function yieldsTo(p ast.Project, ms ast.ModuleState, each ast.Conformance, lacked Count, least Count) returns bool
+		match self 'declaration'
+			met(conformance) then return lacked < least or (lacked == least and ast.isLesserHead(p, ms: ms, a: each, b: conformance))
+			unmet then return true
+		end 'declaration'
+	end 'yieldsTo'
+end 'NearestDeclaration'
+
 // conditionsLacked are the conditions under which own implements the interface whose extension adds method, a method that meets a
 // requirement of a conformance of own under conditions, that those do not give (givesBound): an instance without one would have the
 // conformance and not the method. A type that implements the interface by several declarations has the method by each, so none is
@@ -1294,20 +1334,16 @@ function conditionsLacked(c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let extended = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
 	if extended == ast.noType then return fewest
 	var asked = ast.BoundsAsked.inCode(conditions.clone())
-	var nearest as Option with ast.Conformance
-	nearest = Option.none
+	var nearest = NearestDeclaration.unmet
 	for each in ast.conformancesSeen(p, ms: ms, from: c.modID, t: own, iface: extended, asked: asked) 'seen'
 		var lacked = ast.ParamBoundList.create(0)
 		for condition in each.conditions 'conditions'
 			if not givesBound(c, p: p, ms: ms, conditions: conditions, held: condition.paramTy, want: condition.ifaceTy, brand: condition.brand) then lacked.push(condition.clone())
 		end 'conditions'
 		if lacked.isEmpty() then return Lacked.none()
-		if nearest.isSome() 'several'
-			fewest.isOneOfSeveral = true
-			let least = fewest.conditions.count()
-			if lacked.count() > least or (lacked.count() == least and not ast.isLesserHead(p, ms: ms, a: each, b: nearest.clone().unwrap())) then continue 'seen'
-		end 'several'
-		nearest = Option.some(each.clone())
+		if nearest.isMet() then fewest.isOneOfSeveral = true
+		if not nearest.yieldsTo(p, ms: ms, each: each, lacked: lacked.count(), least: fewest.conditions.count()) then continue 'seen'
+		nearest = NearestDeclaration.met(each.clone())
 		fewest.conditions = lacked
 	end 'seen'
 	return fewest
@@ -1354,16 +1390,16 @@ end 'requireConformsAsking'
 function refuseHeadBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, own ast.Brand, iface ast.TypeID, bound ast.Brand, mutates errs diag.ErrorList)
 	// A frozen value meets the bounds that the type it holds meets.
 	let held = ast.contentType(ms.types, reads: p.types, t: arg) if isFrozenType(p, ms: ms, t: arg) else arg
-	var seen = Option.none as Option with Through
+	var said as ast.Brand
 	if typeHasKind(p, ms: ms, t: held, kind: ast.TypeKind.typeParam) and indexesBoundsOf(c, p: p, ms: ms, t: held) 'indexed'
 		let root = ast.originOf(ms.types, reads: p.types, t: iface)
-		let bound = c.givenAncestors.reaching(p, ms: ms, boundedFn: c.boundedFn, t: held, root: root)
-		seen = boundThrough(p, ms: ms, bound: bound, root: root)
+		let bound = try c.givenAncestors.reaching(p, ms: ms, boundedFn: c.boundedFn, t: held, root: root) otherwise return
+		let through = try boundThrough(p, ms: ms, bound: bound, root: root) otherwise return
+		said = through.brand
 	end 'indexed' else 'scanned'
-		seen = implementedThrough(c, p: p, ms: ms, t: held, own: own, want: iface)
+		let through = try implementedThrough(c, p: p, ms: ms, t: held, own: own, want: iface) otherwise return
+		said = through.brand
 	end 'scanned'
-	if not seen.isSome() then return
-	let said = seen.unwrap().brand
 	if not brandsConflict(c, p: p, ms: ms, expected: bound, got: said) then return
 	let names = clashNames(c, p: p, ms: ms, a: iface, b: iface, aBrand: bound, bBrand: said)
 	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.headBrandMismatch(nameOfType(p, ms: ms, t: arg, b: own), head: names.second, wanted: names.first), errs: errs)
@@ -1407,9 +1443,8 @@ end 'refusesLackedCapability'
 // (borrowKeepsOut), the refusal says so in place of the bound, and offers no change.
 function failLackedCapability(c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, names BoundNames, arg ast.TypeID, param ast.TypeID, lacking ast.LackInfo, capName String, extended String, inFn ast.FuncID, mutates errs diag.ErrorList)
 	let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: capName)
-	let keptOut = borrowKeepsOut(c, p: p, ms: ms, arg: arg, param: param, lacking: lacking, inFn: inFn)
-	if keptOut.isSome() 'borrow'
-		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {capName}{extended}, but {why}, and {keptOut.unwrap()}", errs: errs)
+	try borrowKeepsOut(c, p: p, ms: ms, arg: arg, param: param, lacking: lacking, inFn: inFn) otherwise (keptOut) 'borrow'
+		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {capName}{extended}, but {why}, and {keptOut.message()}", errs: errs)
 		return
 	end 'borrow'
 	let code = undroppableCode(lacking) if lacking.nests() else diag.errBoundNotMet
@@ -1449,9 +1484,8 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if isFrozenType(p, ms: ms, t: arg) 'frozen'
 		// A frozen value meets the bounds that the type it holds meets, as maxon's immutable data keeps its type: a call
 		// through the bound runs that type's method on the contents (ir.resolveTarget), which only reads them.
-		let refusal = ast.frozenRefusal(p, ms: ms, iface: iface)
-		if refusal.isSome() 'mutating'
-			let why = refusal.unwrap()
+		try ast.frozenRefusal(p, ms: ms, iface: iface) otherwise (refusal) 'mutating'
+			let why = refusal.message()
 			failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "", why: ", and a frozen value meets it only where a call through the bound reads its contents, but {why}, and the contents of a frozen value are immutable and shared: pass an owned value, 'thaw(...)', or bound the parameter by an interface whose requirements read their receiver", errs: errs)
 			return
 		end 'mutating'
@@ -1481,7 +1515,7 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		end 'unbounded'
 		return
 	end 'parameter'
-	if arg != ast.noType and (typeIsNominal(ms.types, reads: p.types, t: arg) or ast.extensionKey(p, ms: ms, t: arg).isSome()) 'implementable'
+	if arg != ast.noType and (typeIsNominal(ms.types, reads: p.types, t: arg) or ast.hasExtensionKey(p, ms: ms, t: arg)) 'implementable'
 		requireDeclared(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, asked: asked, errs: errs, own: own)
 		return
 	end 'implementable'
@@ -1525,9 +1559,8 @@ end 'requireDeclared'
 // it is: where it is an integer type, the members of the extension of the integers that gives it iface meet it with their
 // `Self` bound to arg (instanceWitnessLack), and the conditions hold.
 function requireBoundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList, own ast.Brand)
-	let lack = instanceWitnessLack(c, p: p, ms: ms, arg: arg, iface: iface)
-	if lack.isSome() 'lacks'
-		failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "", why: ", but {lack.unwrap()}", errs: errs)
+	try instanceWitnessLack(c, p: p, ms: ms, arg: arg, iface: iface) otherwise (lack) 'lacks'
+		failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "", why: ", but {lack.message()}", errs: errs)
 		return
 	end 'lacks'
 	requireParamConditionsAsking(c, p: p, ms: ms, off: off, arg: arg, conditions: conditions, inFn: inFn, asked: asked, errs: errs, instanceBrand: own)
@@ -1631,7 +1664,7 @@ function requireInstanceBound(mutates c Checker, p ast.Project, mutates ms ast.M
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: arg)).typeParams)
 	let brands = boundBrands(p, ms: ms, t: bound.ifaceTy, declared: bound.brand, params: params, arguments: instanceBrand, index: ast.typeEntry(ms.types, reads: p.types, t: bound.paramTy).paramPlace)
 	// One type at other brands is another question.
-	if asked.answerOf(ast.AskedFor.bound, t: held, iface: want, by: bound.paramTy, argument: brands.argument, bound: brands.bound).isSome() then return
+	if asked.hasAnswer(ast.AskedFor.bound, t: held, iface: want, by: bound.paramTy, argument: brands.argument, bound: brands.bound) then return
 	if ast.isApplied(ms.types, reads: p.types, t: held) then asked.note(ast.AskedFor.bound, t: held, iface: want, by: bound.paramTy, answer: 1, argument: brands.argument, bound: brands.bound)
 	requireConformsAsking(c, p: p, ms: ms, off: off, arg: held, iface: want, param: bound.paramTy, inFn: inFn, asked: asked, errs: errs, brands: brands)
 end 'requireInstanceBound'

@@ -3,9 +3,8 @@ extension Machine
 		if id == intSignBit then return failure(linuxEsrch)
 		if id == intArgumentMask then return gapOf(GapKind.processes, what: "kill(-1) of every permitted process")
 		if id == 0 or (id and intSignBit) != 0 then return self.killGroup(id, signal: signal)
-		let found = self.childById(id)
-		if not found.isSome() then return failure(linuxEsrch)
-		return SyscallOutcome.returned(self.processSignal(found.unwrap(), signal: signal, byNumber: true))
+		let found = try self.childById(id) otherwise return failure(linuxEsrch)
+		return SyscallOutcome.returned(self.processSignal(found, signal: signal, byNumber: true))
 	end 'killByNumber'
 
 	function killGroup(mutates self, selector Count, signal Count) returns SyscallOutcome
@@ -15,9 +14,9 @@ extension Machine
 		for at in 0 upto system.children.count() 'members'
 			let index = processIndexOf(at)
 			let member = table.itemAt(system.children, at: at as Count)
-			if index == processAt or member.pgid != group or member.state == ChildState.reaped then continue 'members'
+			if index == processAt or not member.isMemberOf(group) then continue 'members'
 			// The sender knows the group number. Members can join it without notifying the sender.
-			if selector != 0 and signal != noSignal and target.signalNumbered(signal, linuxSystem: true).isSome() 'numeric'
+			if selector != 0 and signal != noSignal and target.isSignalNumber(signal, linuxSystem: true) 'numeric'
 				self.checkRecipient(index, checkAssignment: member.id == group)
 				if self.ended() then return SyscallOutcome.returned(0)
 			end 'numeric'
@@ -38,7 +37,11 @@ extension Machine
 			self.found(interp.Oracle.strayKill, what: "process {process.id} signalled process {id} outside its tree by number")
 			return
 		end 'outside'
-		if checkAssignment and assigned.isSome() and not memory.races.before(assigned.unwrap()) 'unordered'
+		let unobserved = match assigned 'assignment'
+			stampedAt(stamp) gives checkAssignment and not memory.races.before(stamp)
+			unstamped gives false
+		end 'assignment'
+		if unobserved 'unordered'
 			self.found(interp.Oracle.strayKill, what: "process {process.id} signalled pid {id} without observing its assignment to process {index}")
 		end 'unordered'
 	end 'checkRecipient'
@@ -46,10 +49,7 @@ extension Machine
 	function descendsFrom(index ProcessIndex, ancestor ProcessIndex) returns bool
 		var at = index
 		while at != firstProcess 'parents'
-			match table.itemAt(system.children, at: at as Count).parent 'owner'
-				none then return false
-				some(indexOfParent) then at = indexOfParent
-			end 'owner'
+			at = try table.itemAt(system.children, at: at as Count).parent.index() otherwise return false
 			if at == ancestor then return true
 		end 'parents'
 		return false
@@ -59,7 +59,7 @@ extension Machine
 		let state = table.itemAt(system.children, at: targetProcess as Count).state
 		if state == ChildState.reaped then return errnoWord(linuxEsrch)
 		if signal == noSignal then return 0
-		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return errnoWord(linuxEinval)
+		if not target.isSignalNumber(signal, linuxSystem: true) then return errnoWord(linuxEinval)
 		if state == ChildState.zombie then return 0
 		if byNumber 'numeric'
 			self.checkRecipient(targetProcess)

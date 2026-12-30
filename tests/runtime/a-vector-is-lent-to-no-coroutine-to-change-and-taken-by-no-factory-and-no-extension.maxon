@@ -1,0 +1,63 @@
+// A coroutine gets the words of a vector that it reads, and no place of the caller's to write one to. A spawn passes the arguments of a
+// factory in words, and a method of an extension and a value of an interface get theirs in one.
+// expect-error: E3965 at 12:11 containing a __Vector128 cannot be what an extension adds to
+// expect-error: E3965 at 18:11 containing a __Vector256 cannot be what an extension adds to
+// expect-error: E3965 at 27:31 containing a __Vector128 cannot be a parameter of a service's factory
+// expect-error: E3965 at 54:9 containing a __Vector128 cannot be a value of an interface
+// expect-error: E3965 at 60:18 containing a __Vector128 cannot be what an async call lends its coroutine to change
+interface TestLow
+	function low() returns Count
+end 'TestLow'
+
+extension __Vector128 implements TestLow
+	function low() returns Count
+		return __Raw.vectorWord(self, lane: 0)
+	end 'low'
+end '__Vector128'
+
+extension __Vector256
+	static function lanes() returns Count
+		return 4
+	end 'lanes'
+end '__Vector256'
+
+service TestHasher has stopPolicy Drain
+	var word as Count
+
+	static function create(words __Vector128) returns Self
+		return Self{word: __Raw.vectorWord(words, lane: 1)}
+	end 'create'
+
+	static function mixed(words __Vector128) returns Count
+		return __Raw.vectorWord(words, lane: 1)
+	end 'mixed'
+
+	export function told() returns Count
+		return word
+	end 'told'
+end 'TestHasher'
+
+function testRead(v __Vector128) returns Count
+	return __Raw.vectorWord(v, lane: 1)
+end 'testRead'
+
+function testChange(mutates v __Vector128) returns Count
+	v = __Raw.vectorOfWords(1, high: 2)
+	return __Raw.vectorWord(v, lane: 1)
+end 'testChange'
+
+function testLow(low TestLow) returns Count
+	return low.low()
+end 'testLow'
+
+function testBoxed(v __Vector128) returns Count
+	return testLow(v)
+end 'testBoxed'
+
+function main() returns ExitCode
+	var v = __Raw.vectorOfWords(7, high: 9)
+	let read = await async testRead(v)
+	let had = await async testChange(v)
+	print("{read} {had} {TestHasher.mixed(v)}\n")
+	return 0
+end 'main'

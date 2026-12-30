@@ -41,8 +41,7 @@ type DocsClosure
 	end 'make'
 end 'DocsClosure'
 
-// The path with `.`, `..` and empty parts folded away, none where `..` leads out of what it starts from.
-function normalizedDocPath(path String) returns Option with String
+function normalizedDocPath(path String) returns String throws Miss
 	var kept = StringArray.create(0)
 	for part in path.split("/") 'parts'
 		if hereParts.contains(part) then continue 'parts'
@@ -50,9 +49,9 @@ function normalizedDocPath(path String) returns Option with String
 			kept.push(part.clone())
 			continue 'parts'
 		end 'name'
-		_ = try kept.pop() otherwise return Option.none
+		_ = try kept.pop() otherwise throw Miss.notFound
 	end 'parts'
-	return Option.some(kept.joined(separator: "/"))
+	return kept.joined(separator: "/")
 end 'normalizedDocPath'
 
 // The targets of the text's markdown links, but those that name another place by a scheme, each once, in order.
@@ -118,19 +117,19 @@ function docsClosure(root String, seed String) returns DocsClosure throws Refusa
 		at = at + 1
 		if not current.endsWith(markdownSuffix) then continue 'queue'
 		var directory = ""
-		match consumes parentOf(current) 'parent'
-			some(parent) then directory = "{parent}/"
-			none then break
+		if let parent = try parentOf(current) 'parent'
+			directory = "{parent}/"
 		end 'parent'
 		for link in docLinks(try readFile(docs.join(current.clone()))) 'links'
 			if link.startsWith("/") 'rooted'
 				outside.push(OutsideLink.make(current, link: link))
 				continue 'links'
 			end 'rooted'
-			match consumes normalizedDocPath("{directory}{link}") 'target'
-				some(target) then try reach(target, link: link, from: current, docs: docs, queue: queue)
-				none then outside.push(OutsideLink.make(current, link: link))
-			end 'target'
+			if let target = try normalizedDocPath("{directory}{link}") 'target'
+				try reach(target, link: link, from: current, docs: docs, queue: queue)
+			end 'target' else 'none'
+				outside.push(OutsideLink.make(current, link: link))
+			end 'none'
 		end 'links'
 	end 'queue'
 	queue.sort()
@@ -143,9 +142,9 @@ function reach(target String, link String, from String, docs FilePath, mutates q
 	if not queue.contains(target) then queue.push(target.clone())
 end 'reach'
 
-function parentOf(path String) returns Option with String
-	let last = try path.findLast("/") otherwise return Option.none
-	return Option.some(path.sliceBytes(0, endPos: last.bytePos()).clone())
+function parentOf(path String) returns String throws Miss
+	let last = try path.findLast("/") otherwise throw Miss.notFound
+	return path.sliceBytes(0, endPos: last.bytePos()).clone()
 end 'parentOf'
 
 // By the document that holds them, and then by the link.
@@ -178,13 +177,12 @@ function stageDocs(root String, into FilePath, mutates terminal T) uses T throws
 end 'stageDocs'
 
 function copyDocument(from FilePath, to FilePath) throws Refusal
-	match consumes parentPathOf(to) 'parent'
-		some(parent) then try makeDirectory(parent)
-		none then break
+	if let parent = try parentPathOf(to) 'parent'
+		try makeDirectory(parent)
 	end 'parent'
 	try copyFile(from, to: to, mode: FilePermission.normal)
 end 'copyDocument'
 
-function parentPathOf(path FilePath) returns Option with FilePath
-	return Option.some(try path.parent() otherwise return Option.none)
+function parentPathOf(path FilePath) returns FilePath throws Miss
+	return try path.parent() otherwise throw Miss.notFound
 end 'parentPathOf'

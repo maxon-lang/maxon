@@ -48,9 +48,9 @@ type StagedTiers
 	// file of the runtime.
 	static function stage(scratches scratch.Registry.handle, home ast.Home, sections SourceSections, root String) returns StagedTiers
 		let at = try FilePath.from(root) otherwise panic("spec: {root} is no path")
-		var made as String
-		let problem = scratch.freshRegistered(scratches, directory: at, made: made)
-		if problem.isSome() then panic("spec: {problem.unwrap()}")
+		let made = try scratch.freshRegistered(scratches, directory: at) otherwise (unmade) 'unmade'
+			panic("spec: {unmade.message()}")
+		end 'unmade'
 		var staged = StagedTiers{home: home.clone(), root: made, files: StagedFiles.create(0), scratches: scratches.clone()}
 		for section in sections 'sections'
 			match section.kind 'kind'
@@ -76,11 +76,11 @@ type StagedTiers
 		var what = "the overlay"
 		if inRuntime 'runtime'
 			tier = tierCopy(home.runtime, root: root, name: stagedRuntimeName)
-			home.runtime = Option.some(tier.clone())
+			home.runtime = ast.HomePath.located(tier.clone())
 			what = "the runtime file"
 		end 'runtime' else 'library'
 			tier = tierCopy(home.library, root: root, name: stagedLibraryName)
-			home.library = Option.some(tier.clone())
+			home.library = ast.HomePath.located(tier.clone())
 		end 'library'
 		let path = FilePath.joinedSpelling(tier, name: FilePath.fromSlash(section.name))
 		let at = try FilePath.from(path) otherwise panic("spec: {what} '{section.name}' names no path")
@@ -113,12 +113,12 @@ end 'StagedTiers'
 
 // tierCopy is the directory under root, called name, that holds a copy of the tier found at found, made the first time a section
 // of the tier asks for it.
-function tierCopy(found Option with String, root String, name String) returns String
+function tierCopy(found ast.HomePath, root String, name String) returns String
 	let copy = FilePath.joinedSpelling(root, name: name)
 	if project.isDirectoryPath(copy) then return copy
 	let from = match found 'found'
-		some(dir) gives dir.clone()
-		none panic("spec: a section stages the {name} tier, which the compiler did not find")
+		located(dir) gives dir.clone()
+		absent panic("spec: a section stages the {name} tier, which the compiler did not find")
 	end 'found'
 	copySourceTree(from, to: copy)
 	return copy

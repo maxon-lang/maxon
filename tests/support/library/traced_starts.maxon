@@ -56,15 +56,19 @@
 		if not trace.resume(thread, signal: signal, stepping: false) then panic("the stopped thread {thread} was not resumed")
 	end 'resumed'
 
-	// interrupted stops a seized thread and is the signal its stop held, which its resume or its detach hands back: none for a thread
+	export enum ThreadStopMiss implements Error
+		notStopped
+	end 'ThreadStopMiss'
+
+	// interrupted stops a seized thread and is the signal its stop held, which its resume or its detach hands back. It throws for a thread
 	// that is not seized, which refuses the interrupt, and for one that has ended.
-	function interrupted(trace ProcessTrace, thread DebuggeeThreadId) returns Option with DebuggeeSignal
-		if not traced(ptraceInterrupt, thread: thread, data: 0) then return Option.none
-		return match trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(thread)) 'report'
-			nothing gives panic("the interrupted thread {thread} gave no stop within {reportBudgetMs} ms")
+	function interrupted(trace ProcessTrace, thread DebuggeeThreadId) returns DebuggeeSignal throws ThreadStopMiss
+		if not traced(ptraceInterrupt, thread: thread, data: 0) then throw ThreadStopMiss.notStopped
+		match trace.wait(reportBudgetMs, target: TraceWaitTarget.thread(thread)) 'report'
+			nothing then panic("the interrupted thread {thread} gave no stop within {reportBudgetMs} ms")
 			exited or
-			killed gives Option.none
-			stopped(_, signal, event) gives Option.some(signal if event == TraceEvent.signalStop else 0)
+			killed then throw ThreadStopMiss.notStopped
+			stopped(_, signal, event) then return signal if event == TraceEvent.signalStop else 0
 		end 'report'
 	end 'interrupted'
 
@@ -85,9 +89,8 @@
 				found = true
 				// A thread that a seized one made is seized already and refuses a second seize.
 				_ = traced(ptraceSeize, thread: id, data: options)
-				let stop = interrupted(trace, thread: id)
-				if stop.isSome() 'seized'
-					resumed(trace, thread: id, signal: stop.unwrap())
+				if let signal = try interrupted(trace, thread: id) 'seized'
+					resumed(trace, thread: id, signal: signal)
 				end 'seized' else 'unseized'
 					if isThreadOf(trace, pid: pid, thread: id) then panic("thread {id} of the child could not be seized")
 				end 'unseized'
@@ -96,10 +99,8 @@
 	end 'seizeAll'
 
 	export function letGo(trace ProcessTrace, thread DebuggeeThreadId)
-		match interrupted(trace, thread: thread) 'stop'
-			some(signal) then detached(trace, thread: thread, signal: signal)
-			none then return
-		end 'stop'
+		let signal = try interrupted(trace, thread: thread) otherwise return
+		detached(trace, thread: thread, signal: signal)
 	end 'letGo'
 
 	// othersLetGo detaches every thread of the child but one. A thread that a traced one makes is traced from its start, reported or not,
@@ -119,14 +120,18 @@
 		end 'rounds'
 	end 'othersLetGo'
 
-	// startedBy is the process that a thread stopped at the event of its clone made, or none for a thread of its own process and for any
+	export enum StartedProcessMiss implements Error
+		notFound
+	end 'StartedProcessMiss'
+
+	// startedBy is the process that a thread stopped at the event of its clone made, and throws for a thread of its own process and for any
 	// other stop. A stop for an interrupt and the first stop of a thread hold no signal, and the kernel's message there may be one left
 	// from an earlier clone, the thread's own or its maker's.
-	function startedBy(trace ProcessTrace, thread DebuggeeThreadId, pid Pid) returns Option with DebuggeeThreadId
-		if trace.signalAwaitingDelivery(thread) == 0 then return Option.none
-		let made = try trace.cloneChild(thread) otherwise return Option.none
-		if made != 0 and not isThreadOf(trace, pid: pid, thread: made) then return Option.some(made)
-		return Option.none
+	function startedBy(trace ProcessTrace, thread DebuggeeThreadId, pid Pid) returns DebuggeeThreadId throws StartedProcessMiss
+		if trace.signalAwaitingDelivery(thread) == 0 then throw StartedProcessMiss.notFound
+		let made = try trace.cloneChild(thread) otherwise throw StartedProcessMiss.notFound
+		if made != 0 and not isThreadOf(trace, pid: pid, thread: made) then return made
+		throw StartedProcessMiss.notFound
 	end 'startedBy'
 
 	// startReached runs the seized child until one of its threads starts a process, and leaves both stopped.
@@ -145,11 +150,11 @@
 				continue 'reports'
 			end 'ofTheStarted'
 			let plain = event == TraceEvent.signalStop
-			let start = Option.none as Option with DebuggeeThreadId if plain else startedBy(trace, thread: at, pid: pid)
-			if start.isSome() 'started'
-				let made = start.unwrap()
-				return StartReached.of(at, started: made, begun: begun.contains(made))
-			end 'started'
+			if not plain 'event'
+				if let made = try startedBy(trace, thread: at, pid: pid) 'started'
+					return StartReached.of(at, started: made, begun: begun.contains(made))
+				end 'started'
+			end 'event'
 			resumed(trace, thread: at, signal: signal if plain else 0)
 		end 'reports'
 	end 'startReached'

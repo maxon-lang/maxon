@@ -1,8 +1,6 @@
 #if os(Linux)
 	typealias LingeringRun = (MxCollectedOutput, harness.Rendezvous)
 
-	typealias LingeringRuns = harness.Judged with LingeringRun
-
 	let FirstHeldPipeDeadlineMs = 2000
 
 	let NoProfileWords = "wrote no profile: the profile ended it at its timeout"
@@ -11,30 +9,32 @@
 		return runProfiler(staged, options: options, programArguments: programArguments)
 	end 'lingeringProfile'
 
-	// lingeringAttempt is one attempt: the run and the meeting that still holds the holder, where it can be judged. The holder is
-	// held by the test from before the deadline, so a run that answers has not waited for it to end.
-	function lingeringAttempt(mutates attempts harness.Attempts, staged FilePath) returns Option with LingeringRun
-		var meeting = harness.Rendezvous.open()
-		let attempt = attempts.next()
-		let running = async lingeringProfile(staged.clone(), options: ["{TimeoutFlagPrefix}{attempt.deadlineMs}"], programArguments: [HeldPipeLingerArgument, "{meeting.port()}"])
-		let (run, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the process the target started")
-		// A target that the deadline ends before it came may have written no profile yet.
-		let reported = reportHasLineStartingWith(harness.outputLines(run.stdout), prefix: PartialPrefix) or (not came.isInTime() and run.stderr.contains(NoProfileWords))
-		if not (run.status.exitCode().holds(RefusedExitCode) and reported) then panic("the run failed with no target at its deadline: {run.status.description()}; {run.stdout}{run.stderr}")
-		attempt.requireNotEarly(answeredMs)
-		if not attempts.judges(came) 'unjudged'
-			meeting.close()
-			return Option.none
-		end 'unjudged'
-		return Option.some((run, meeting))
-	end 'lingeringAttempt'
+	// The test holds the process before the deadline so an answer proves that the profiler did not wait for its exit.
+	function judgedLingering(staged FilePath) returns LingeringRun
+		var attempts = harness.Attempts.from(FirstHeldPipeDeadlineMs)
+		while true 'retry'
+			var meeting = harness.Rendezvous.open()
+			let attempt = attempts.next()
+			let running = async lingeringProfile(staged.clone(), options: ["{TimeoutFlagPrefix}{attempt.deadlineMs}"], programArguments: [HeldPipeLingerArgument, "{meeting.port()}"])
+			let (run, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the process the target started")
+			// A target that the deadline ends before it came may have written no profile yet.
+			let reported = reportHasLineStartingWith(harness.outputLines(run.stdout), prefix: PartialPrefix) or (not came.isInTime() and run.stderr.contains(NoProfileWords))
+			if not (run.status.exitedWith(RefusedExitCode) and reported) then panic("the run failed with no target at its deadline: {run.status.description()}; {run.stdout}{run.stderr}")
+			attempt.requireNotEarly(answeredMs)
+			if not attempts.judges(came) 'unjudged'
+				meeting.close()
+				continue 'retry'
+			end 'unjudged'
+			return (run, meeting)
+		end 'retry'
+		panic("the attempt returns once judged")
+	end 'judgedLingering'
 #endif
 
 test 'a profile deadline ends the run promptly, and a process the target started in a session of its own ends with the target'
 	#if os(Linux)
 		let staged = harness.builtFixtureCalling(FixturesDirName, caseLabel: "profile-a-deadline-ends-the-run", fixture: HeldPipeFixtureName)
-		let lentStaged = staged.clone()
-		let (run, meeting) = LingeringRuns.until(FirstHeldPipeDeadlineMs, attempt: function(attempts) gives lingeringAttempt(attempts, staged: lentStaged))
+		let (run, meeting) = judgedLingering(staged)
 		try requireHeldPipeHolderEnded(run.stderr, run: run) otherwise (e) 'running'
 			meeting.close()
 			throw e

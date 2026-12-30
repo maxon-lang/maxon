@@ -81,23 +81,22 @@ function rawIntrinsics() returns RawIntrinsics
 end 'rawIntrinsics'
 
 // importOfWords is a library function that a call with words after its name is written for on system: on a system of
-// components one whose signature takes that many words, none where it has no such function, and elsewhere any function of the
+// components one whose signature takes that many words, throwing Miss where it has no such function, and elsewhere any function of the
 // system whose words are not fixed.
-function importOfWords(system ast.TargetSystem, words Count) returns Option with String
+function importOfWords(system ast.TargetSystem, words Count) returns String throws Miss
 	for host in ast.HostImport.allCases 'rows'
-		if ast.hostImportSystem(host) != system or ast.hostImportFixed(host).isSome() then continue 'rows'
-		if ast.systemReach(system) != ast.SystemReach.components then return Option.some(ast.hostImportName(host))
-		if takesWords(host, words: words) then return Option.some(ast.hostImportName(host))
+		if ast.hostImportSystem(host) != system or ast.hostImportIsVariadic(host) then continue 'rows'
+		if ast.systemReach(system) != ast.SystemReach.components then return ast.hostImportName(host)
+		if takesWords(host, words: words) then return ast.hostImportName(host)
 	end 'rows'
-	return Option.some(unimportedName) if ast.systemReach(system) == ast.SystemReach.syscalls else Option.none
+	if ast.systemReach(system) == ast.SystemReach.syscalls then return unimportedName
+	throw Miss.notFound
 end 'importOfWords'
 
 // takesWords is whether the core signature of a function of a component takes that many words.
 function takesWords(host ast.HostImport, words Count) returns bool
-	return match consumes ast.hostImportSignature(host) 'signature'
-		some(core) gives core.params.count() == words
-		none gives false
-	end 'signature'
+	let core = try ast.hostImportSignature(host) otherwise return false
+	return core.params.count() == words
 end 'takesWords'
 
 // hasForeignTypes is whether a program for target can declare a foreign type.
@@ -106,10 +105,10 @@ function hasForeignTypes(target ast.Target) returns bool
 	return ast.foreignCallsAvailable(ast.Project.new("", home: ast.Home.none(), target: target.clone()), reads: unrecorded)
 end 'hasForeignTypes'
 
-// probeCall is a call of the intrinsic on target, none for a call of an import that no function of its system takes, and for one of a function
+// probeCall is a call of the intrinsic on target, throwing Miss for a call of an import that no function of its system takes, and for one of a function
 // value that C could call where no program has a foreign type.
-function probeCall(intrinsic RawIntrinsic, target ast.Target) returns Option with String
-	if intrinsic.paramTypes.contains(functionName) and not hasForeignTypes(target) then return Option.none
+function probeCall(intrinsic RawIntrinsic, target ast.Target) returns String throws Miss
+	if intrinsic.paramTypes.contains(functionName) and not hasForeignTypes(target) then throw Miss.notFound
 	var args = ProbeWords.create(0)
 	for (i, ty) in intrinsic.paramTypes.enumerated() 'params'
 		var argument = "1"
@@ -120,14 +119,13 @@ function probeCall(intrinsic RawIntrinsic, target ast.Target) returns Option wit
 		if ty == vector256Name then argument = "__Raw.vector256OfWords(1, w1: 1, w2: 1, w3: 1)"
 		if ty == "String" then argument = "\"{codeAddressTarget}\""
 		if intrinsic.isImport() and i == 0 'name'
-			let imported = importOfWords(target.system, words: try intrinsic.paramTypes.count() - 1 otherwise panic("intrinsic reach: an import with no name"))
-			if not imported.isSome() then return Option.none
-			argument = "\"{imported.unwrap()}\""
+			let imported = try importOfWords(target.system, words: try intrinsic.paramTypes.count() - 1 otherwise panic("intrinsic reach: an import with no name"))
+			argument = "\"{imported}\""
 		end 'name'
 		let name = try intrinsic.paramNames.get(i as Count) otherwise panic("intrinsic reach: {intrinsic.name} has no parameter {i}")
 		args.push(argument if i == 0 else "{name}: {argument}")
 	end 'params'
-	return Option.some("__Raw.{intrinsic.name}({args.joined(separator: ", ")})")
+	return "__Raw.{intrinsic.name}({args.joined(separator: ", ")})"
 end 'probeCall'
 
 // probeFunction is the function that makes the call. It calls itself where a word of its frame says so, which no run does, so
@@ -155,14 +153,14 @@ end 'probeName'
 
 // lacksOn compiles the program called name that calls each of the probed intrinsics for target and gives the names of those
 // that the program is refused for.
-function lacksOn(directory TestDirectory, probed RawIntrinsics, target ast.Target, name String) returns ProbeWords
+function lacksOn(directory TestDirectory, probed RawIntrinsics, mutates called ProbeWords, target ast.Target, name String) returns ProbeWords
 	var functions = ""
 	var calls = ""
 	var made = 0 as Count
 	for intrinsic in probed 'probed'
-		let call = probeCall(intrinsic, target: target)
-		if not call.isSome() then continue 'probed'
-		functions = "{functions}{probeFunction(intrinsic, call: call.unwrap())}"
+		let call = try probeCall(intrinsic, target: target) otherwise continue 'probed'
+		called.push(intrinsic.name.clone())
+		functions = "{functions}{probeFunction(intrinsic, call: call)}"
 		// Each call stands under a condition of its own, so that none is dead after one that does not come back.
 		calls = "{calls}\tif chosen == {made} then {probeName(intrinsic)}()\n"
 		made = table.successor(made)
@@ -208,12 +206,13 @@ test 'each __Raw intrinsic is refused by the back end or the link on the targets
 				together.push(intrinsic.clone())
 			end 'together'
 		end 'every'
-		var lacked = lacksOn(made, probed: together, target: target, name: "reach-{target.name()}")
-		if apart.count() > 0 then lacked.append(lacksOn(made, probed: apart, target: target, name: "reach-{target.name()}-wide"))
+		var called = ProbeWords.create(0)
+		var lacked = lacksOn(made, probed: together, called: called, target: target, name: "reach-{target.name()}")
+		if apart.count() > 0 then lacked.append(lacksOn(made, probed: apart, called: called, target: target, name: "reach-{target.name()}-wide"))
 		for intrinsic in every 'compare'
 			// A system of components has no function of some numbers of words, so no program there calls an import of them, and no program without a
 			// foreign type has a function that C could call.
-			if not probeCall(intrinsic, target: target).isSome() then continue 'compare'
+			if not called.contains(intrinsic.name) then continue 'compare'
 			let listed = ast.intrinsicRunsOn(intrinsic.op, system: target.system) and ast.intrinsicRunsOnArch(intrinsic.op, arch: target.arch)
 			if listed != lacked.contains(intrinsic.name) then continue 'compare'
 			disagreements.push("{intrinsic.name} on {target.name()}: builtins_raw.tsv says it is {"lowered" if listed else "not lowered"}")

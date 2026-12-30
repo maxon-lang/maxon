@@ -129,6 +129,16 @@ export type Allocated
 	end 'unstaged'
 end 'Allocated'
 
+export union HeapLine
+	unreported
+	reported(heap Heap)
+end 'HeapLine'
+
+export union LineCount
+	uncounted
+	counted(lines Count)
+end 'LineCount'
+
 // Report is a report's table of stages and its total in milliseconds, and the line of the heap, which a compiler built before the
 // line existed does not print. heaps are the heap lines of every report of the text, in order: each is the process's total at its
 // report, so the first is the first compile alone and the last is all of them. lines is the sum of every report's line of the lines
@@ -136,13 +146,13 @@ end 'Allocated'
 export type Report
 	export var stages as Stages
 	export var total as FullRangeFloat
-	export var heap as Option with Heap
+	export var heap as HeapLine
 	export var heaps as Heaps
 	export var sites as Sites
-	export var lines as Option with Count
+	export var lines as LineCount
 
 	static function empty() returns Report
-		return Report{stages: Stages.create(0), total: 0.0, heap: Option.none, heaps: Heaps.create(0), sites: Sites.create(), lines: Option.none}
+		return Report{stages: Stages.create(0), total: 0.0, heap: HeapLine.unreported, heaps: Heaps.create(0), sites: Sites.create(), lines: LineCount.uncounted}
 	end 'empty'
 
 	// millisOf is the milliseconds of the stage.
@@ -156,8 +166,8 @@ export type Report
 	// heapUse is the line of the heap, which a compiler of the repository as it is prints.
 	export function heapUse() returns Heap throws sys.Failure
 		match heap 'heap'
-			some(h) then return Heap.make(h.allocations, bytes: h.bytes)
-			none then throw sys.fail("--timings: the report has no line \"{heapPrefix} ...\" of what the compiler allocated")
+			reported(h) then return Heap.make(h.allocations, bytes: h.bytes)
+			unreported then throw sys.fail("--timings: the report has no line \"{heapPrefix} ...\" of what the compiler allocated")
 		end 'heap'
 	end 'heapUse'
 
@@ -171,8 +181,8 @@ export type Report
 	// when the build compiled it.
 	export function linesCompiled() returns Count throws sys.Failure
 		match lines 'lines'
-			some(n) then return n
-			none then throw sys.fail("--timings: the output has no line \"{linesPrefix} <n>\"")
+			counted(n) then return n
+			uncounted then throw sys.fail("--timings: the output has no line \"{linesPrefix} <n>\"")
 		end 'lines'
 	end 'linesCompiled'
 end 'Report'
@@ -204,7 +214,7 @@ export function read(text String) returns Report throws sys.Failure
 		if ended and fields.count() == heapColumns and fields.get(0) == heapPrefix 'heap'
 			let heap = Heap.make(try countIn(fields, at: heapAllocationsAt, line: line), bytes: try countIn(fields, at: heapBytesAt, line: line))
 			heaps.push(Heap.make(heap.allocations, bytes: heap.bytes))
-			report.heap = Option.some(heap)
+			report.heap = HeapLine.reported(heap)
 			continue 'lines'
 		end 'heap'
 		if ended and line == allocationsTitle 'title'
@@ -232,7 +242,7 @@ export function read(text String) returns Report throws sys.Failure
 	if not ended then throw sys.fail("--timings: no table of stages ended by a \"{totalStage}\" row in\n{text}")
 	report.heaps = heaps
 	report.sites = sites
-	if linesRead then report.lines = Option.some(lines)
+	if linesRead then report.lines = LineCount.counted(lines)
 	return report
 end 'read'
 

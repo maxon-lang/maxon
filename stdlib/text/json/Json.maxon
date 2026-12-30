@@ -339,11 +339,11 @@ public type Json
 
 	/// `quote(text)` written after the bytes of `into`, with no String made. `into` is as it was where this throws.
 	public static function appendQuoted(text String, mutates into ByteArray) throws JsonQuoteError
-		match utf8FirstIllFormed(text) 'illFormed'
-			some(offset) then throw JsonQuoteError.invalidUtf8(offset)
-			none then break
-		end 'illFormed'
-		writeJsonString(text, out: into)
+		let offset = try utf8FirstIllFormed(text) otherwise 'wellFormed'
+			writeJsonString(text, out: into)
+			return
+		end 'wellFormed'
+		throw JsonQuoteError.invalidUtf8(offset)
 	end 'appendQuoted'
 
 	/// Serialize the subtree rooted at `root` to indented RFC 8259 output (two
@@ -577,10 +577,8 @@ type JsonParser
 			try decodeUnicodeEscape(escape, out: out)
 			return
 		end 'unicode'
-		match shortEscape(b) 'short'
-			some(meant) then out.push(meant)
-			none then throw JsonError.invalidEscape(position())
-		end 'short'
+		let meant = try shortEscape(b) otherwise throw JsonError.invalidEscape(position())
+		out.push(meant)
 		try advance()
 	end 'decodeEscape'
 
@@ -628,10 +626,9 @@ type JsonParser
 	end 'parseHex4'
 
 	function hexDigit() returns JsonInt throws JsonError
-		match urlsyntax.urlHexDigitOf(try peek()) 'reading'
-			value(digit) then return digit as JsonInt
-			notAHexDigit then throw JsonError.invalidEscape(position())
-		end 'reading'
+		let symbol = try peek()
+		let digit = try urlsyntax.urlHexDigitOf(symbol) otherwise throw JsonError.invalidEscape(position())
+		return digit as JsonInt
 	end 'hexDigit'
 
 	// requireDigits moves past one digit or more.
@@ -681,15 +678,15 @@ enum JsonListStep
 	closed
 end 'JsonListStep'
 
-// The byte that a `\` before `b` stands for, or none where JSON has no such escape of two bytes.
-function shortEscape(b Byte) returns core.Option with Byte
-	if b == JsonByte.quote or b == JsonByte.backslash or b == JsonByte.slash then return core.Option.some(b)
-	if b == JsonByte.lowerB then return core.Option.some(JsonByte.backspace.rawValue as Byte)
-	if b == JsonByte.lowerF then return core.Option.some(JsonByte.formFeed.rawValue as Byte)
-	if b == JsonByte.lowerN then return core.Option.some(JsonByte.newline.rawValue as Byte)
-	if b == JsonByte.lowerR then return core.Option.some(JsonByte.carriageReturn.rawValue as Byte)
-	if b == JsonByte.lowerT then return core.Option.some(JsonByte.tab.rawValue as Byte)
-	return core.Option.none
+// The byte that a `\` before `b` stands for. It is `notFound` where JSON has no such escape of two bytes.
+function shortEscape(b Byte) returns Byte throws JsonLookupError
+	if b == JsonByte.quote or b == JsonByte.backslash or b == JsonByte.slash then return b
+	if b == JsonByte.lowerB then return JsonByte.backspace.rawValue as Byte
+	if b == JsonByte.lowerF then return JsonByte.formFeed.rawValue as Byte
+	if b == JsonByte.lowerN then return JsonByte.newline.rawValue as Byte
+	if b == JsonByte.lowerR then return JsonByte.carriageReturn.rawValue as Byte
+	if b == JsonByte.lowerT then return JsonByte.tab.rawValue as Byte
+	throw JsonLookupError.notFound
 end 'shortEscape'
 
 // =============================================================================
@@ -916,13 +913,13 @@ end 'writeLineStart'
 
 // writeUtf8String writes a string or a key of the node `id`.
 function writeUtf8String(text String, id JsonNodeId, mutates out ByteArray) throws JsonWriteError
-	if utf8FirstIllFormed(text).isSome() then throw JsonWriteError.invalidUtf8(id)
+	if not utf8HoldsWellFormed(text) then throw JsonWriteError.invalidUtf8(id)
 	writeJsonString(text, out: out)
 end 'writeUtf8String'
 
 /// `Json.appendQuoted` with U+FFFD for each byte that starts no well-formed sequence, for a writer that may not fail.
 export function appendQuotedRepaired(text String, mutates into ByteArray)
-	if not utf8FirstIllFormed(text).isSome() 'wellFormed'
+	if utf8HoldsWellFormed(text) 'wellFormed'
 		writeJsonString(text, out: into)
 		return
 	end 'wellFormed'

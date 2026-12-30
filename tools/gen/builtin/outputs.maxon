@@ -118,11 +118,11 @@ function builtinsFields(t Types, built Built) returns BuiltinsFields
 		out.addType(maxonField(c, generic: false))
 	end 'interfaces'
 	for a in t.aliases 'aliases'
-		if a.brand.isSome() then out.add(a.brand.clone().unwrap(), ty: "Brand", zero: "noBrand")
+		if a.brand.isWritten() then out.add(a.brand.held("a brand"), ty: "Brand", zero: "noBrand")
 	end 'aliases'
 	for f in built.fns 'fns'
-		if f.row.field.isSome() then out.add("{output.lowerFirst(f.row.field.clone().unwrap())}Func", ty: "FuncID", zero: "noFunc")
-		if f.row.proven.isSome() then out.add("{output.lowerFirst(f.provenCheckedField())}Func", ty: "FuncID", zero: "noFunc")
+		if f.row.field.isWritten() then out.add("{output.lowerFirst(f.row.field.held("a field"))}Func", ty: "FuncID", zero: "noFunc")
+		if f.row.proven.isWritten() then out.add("{output.lowerFirst(f.provenCheckedField())}Func", ty: "FuncID", zero: "noFunc")
 	end 'fns'
 	for f in t.extraFields 'others'
 		if f.ty != typeIDName then out.add(f.name, ty: f.ty, zero: f.zero)
@@ -270,22 +270,19 @@ end 'fixedAtStartText'
 function spanReadsText(built Built) returns String
 	var sb = "\n// spanReads is, for the span entry of a built-in (the table's Spans), the arguments of a call that it takes as spans: bit i\n// for argument i.\nfunction spanReads(r Rt) returns Count\n"
 	for f in built.fns 'fns'
-		if not f.row.spans.isSome() or f.row.spans.holds(spansInline) then continue 'fns'
+		if not f.row.spans.isWritten() or f.row.spans.holds(spansInline) then continue 'fns'
 		var mask = 0 as Count
 		for i in viewIndices(f) 'views'
 			mask = try mask + ((1 as Count) shl i) otherwise panic("builtin: more parameters than the bits of a Count")
 		end 'views'
-		sb = "{sb}\tif r == Rt.rt{f.row.spans.clone().unwrap()} then return {mask}\n"
+		sb = "{sb}\tif r == Rt.rt{f.row.spans.held("a spans")} then return {mask}\n"
 	end 'fns'
 	return "{sb}\tpanic(\"ir: \{rtText(r)\} is no span entry\")\nend 'spanReads'\n"
 end 'spanReadsText'
 
 // entryWord is the Maxon expression of a type of a runtime entry's signature, which checkEntries holds to a prim or an enum.
 function entryWord(t Types, name String) returns String
-	return match consumes primMaxon(t, name: name) 'prim'
-		some(maxon) gives maxon
-		none gives maxonOwner(t, key: name)
-	end 'prim'
+	return try primMaxon(t, name: name) otherwise maxonOwner(t, key: name)
 end 'entryWord'
 
 // rtFunctionsText is the functions of the runtime's source that define entries, with their signatures, which the driver holds
@@ -367,8 +364,8 @@ function entryText(each Intrinsic, entry String, call EntryCall) returns String
 	if call.hasResult then result = "entryResultWord"
 	let recv = "recv" if call.receives else "noReg"
 	let spans = match each.spans 'spans'
-		some(span) gives "spanReads(Rt.rt{span})"
-		none gives "0"
+		written(span) gives "spanReads(Rt.rt{span})"
+		unwritten gives "0"
 	end 'spans'
 	return "rowEntry(l, p: p, ms: ms, c: c, symbol: Rt.rt{entry}, recv: {recv}, args: args, result: EntryResult.{result}, spans: {spans}, fails: {call.fails})"
 end 'entryText'
@@ -397,8 +394,8 @@ function checkText(built Built) returns String
 	for each in built.intrinsics 'intrinsics'
 		if each.checked 'checked'
 			sb = "{sb}\tif op == ast.Intrinsic.intr{each.name} 'check{each.name}'\n\t\tcheck{each.name}Args(c, p: p, ms: ms, call: call, ordered: ordered, errs: errs)\n\t\treturn\n\tend 'check{each.name}'\n"
-		end 'checked' else if each.constant.isSome() 'constant'
-			let operand = each.constant.clone().unwrap()
+		end 'checked' else if each.constant.isWritten() 'constant'
+			let operand = each.constant.held("a constant")
 			sb = "{sb}\tif op == ast.Intrinsic.intr{each.name} 'check{each.name}'\n\t\tcheckConstantOperand(c, p: p, ms: ms, call: call, target: target, ordered: ordered, index: {operand.index}, bounds: {operand.bounds}, errs: errs)\n\t\treturn\n\tend 'check{each.name}'\n"
 		end 'constant' else 'unchecked'
 			unchecked.push("op == ast.Intrinsic.intr{each.name}")
@@ -409,7 +406,7 @@ function checkText(built Built) returns String
 	sb = "{sb}\tpanic(\"check: \{op.name\} is no intrinsic\")\nend 'checkIntrinsicArgs'\n\n"
 	var restricted = StringArray.create(0)
 	for each in built.intrinsics 'restricted'
-		if each.on.isSome() or each.arch.isSome() then restricted.push("op == ast.Intrinsic.intr{each.name}")
+		if each.on.isWritten() or each.arch.isWritten() then restricted.push("op == ast.Intrinsic.intr{each.name}")
 	end 'restricted'
 	sb = "{sb}// refusesIntrinsicReach refuses a call of an intrinsic that only some systems (on) or architectures (arch) lower, in a program\n// built for another.\nfunction refusesIntrinsicReach(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool\n"
 	sb = "{sb}\tlet op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic\n"
@@ -430,19 +427,17 @@ function interpHeaders(root String) returns InterpHeaders throws EmitError
 			throw EmitError.interpreter(error)
 		end 'unread'
 		for line in src.split("\n") 'lines'
-			match consumes functionDeclared(line) 'function'
-				some(declared) then headers.upsert(declared, value: line.clone())
-				none then continue 'lines'
-			end 'function'
+			let declared = try functionDeclared(line) otherwise continue 'lines'
+			headers.upsert(declared, value: line.clone())
 		end 'lines'
 	end 'files'
 	return headers
 end 'interpHeaders'
 
 // functionDeclared is the name of the function a line declares at its start, `function name(`.
-function functionDeclared(line String) returns Option with String
-	if not line.startsWith(functionDeclarationStart) then return Option.none
-	return nameBeforeParen(line, from: functionDeclarationStart.byteLength())
+function functionDeclared(line String) returns String throws Miss
+	if not line.startsWith(functionDeclarationStart) then throw Miss.notFound
+	return try nameBeforeParen(line, from: functionDeclarationStart.byteLength())
 end 'functionDeclared'
 
 // haltReasonText is maxon-bin/interp's HaltReason: a case of each reason row, whose raw value is its name, which a program marked
@@ -470,9 +465,8 @@ function interpText(runtime RuntimeTable, runs InterpRuns, headers InterpHeaders
 			continue 'entries'
 		end 'other'
 		var arm = ""
-		let run = runOf(runs, entry: e.name)
-		if run.isSome() 'interp'
-			arm = try runArm(run.unwrap(), headers: headers)
+		if let run = try runOf(runs, entry: e.name) 'interp'
+			arm = try runArm(run, headers: headers)
 		end 'interp' else 'own'
 			arm = try entryArm(e.name, headers: headers)
 		end 'own'
@@ -482,12 +476,12 @@ function interpText(runtime RuntimeTable, runs InterpRuns, headers InterpHeaders
 	return "{sb}\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
 end 'interpText'
 
-// runOf is the run of the entry by its interp row, none where it has none.
-function runOf(runs InterpRuns, entry String) returns Option with InterpRun
+// runOf is the run of the entry by its interp row, a miss where it has none.
+function runOf(runs InterpRuns, entry String) returns InterpRun throws Miss
 	for r in runs 'runs'
-		if r.entry == entry then return Option.some(r.clone())
+		if r.entry == entry then return r.clone()
 	end 'runs'
-	return Option.none
+	throw Miss.notFound
 end 'runOf'
 
 // entryArm is the body of the dispatch's if of an entry that the interpreter's function entry+name runs.
@@ -515,11 +509,11 @@ end 'sameArm'
 // familyArm is the body of the if of the entry run that the family runs: the halt of the family's reason at the entry's symbol,
 // or the call of its handler, given the dispatch's own vm, f and x where it takes them, the entry's symbol as row, and the
 // expression of each parameter of the family; thrown where the handler returns a Halt, tried where it throws one.
-function familyArm(run InterpRun, family String, handler Option with String, reason Option with String, args FamilyArgs, headers InterpHeaders) returns String throws EmitError
+function familyArm(run InterpRun, family String, handler tsv.CellText, reason tsv.CellText, args FamilyArgs, headers InterpHeaders) returns String throws EmitError
 	if headers.contains("{entryFunctionPrefix}{run.entry}") then throw EmitError.runTwice(run.entry.clone(), how: "the family {family}")
-	if reason.isSome() then return try haltArm(run, family: family, reason: reason.clone().unwrap(), headers: headers)
-	if not handler.isSome() then return "\t\treturn\n"
-	let name = handler.clone().unwrap()
+	if reason.isWritten() then return try haltArm(run, family: family, reason: reason.held("a reason"), headers: headers)
+	if not handler.isWritten() then return "\t\treturn\n"
+	let name = handler.held("a handler")
 	let declared = try headers.get(name) otherwise throw EmitError.handlerNone(family.clone(), handler: name.clone())
 	let params = try headerParams(declared, handler: name)
 	for param in args.params 'family'
@@ -535,9 +529,8 @@ function familyArm(run InterpRun, family String, handler Option with String, rea
 			values.push(output.quoted(run.symbol))
 			continue 'params'
 		end 'row'
-		let expression = args.expressionOf(param)
-		if not expression.isSome() then throw EmitError.handlerParameter(family.clone(), handler: name.clone(), param: param.clone())
-		values.push(expression.unwrap())
+		let expression = try args.expressionOf(param) otherwise throw EmitError.handlerParameter(family.clone(), handler: name.clone(), param: param.clone())
+		values.push(expression)
 	end 'params'
 	var call = "{name}("
 	for (i, value) in values.enumerated() 'values'
@@ -558,7 +551,7 @@ end 'familyArm'
 // reaches nothing, made by the one function of the interpreter that writes a halt.
 function haltArm(run InterpRun, family String, reason String, headers InterpHeaders) returns String throws EmitError
 	if not headers.contains(haltFunction) then throw EmitError.handlerNone(family.clone(), handler: haltFunction.clone())
-	return "\t\tthrow {haltFunction}(vm, why: {haltReasonType}.{reason}, row: {output.quoted(run.symbol)}, reached: Option.none)\n"
+	return "\t\tthrow {haltFunction}(vm, why: {haltReasonType}.{reason}, row: {output.quoted(run.symbol)}, reached: Reaching.rowAlone)\n"
 end 'haltArm'
 
 // haltFunction is the interpreter's function that ends a run as unmodelled, which writes the message of every halt.
@@ -576,10 +569,9 @@ let rowParam = "row"
 // headerParams are the names of the parameters of a function's header, `function name(convention name Type, ...)`.
 function headerParams(declared String, handler String) returns StringArray throws EmitError
 	let open = functionDeclarationStart.byteLength() + handler.byteLength()
-	let close = source.closingAt(declared, from: open, open: openParenByte, close: closeParenByte)
-	if not close.isSome() then throw EmitError.handlerHeader(handler.clone())
+	let close = try source.closingAt(declared, from: open, open: openParenByte, close: closeParenByte) otherwise throw EmitError.handlerHeader(handler.clone())
 	var names = StringArray.create(0)
-	for param in paramList(declared.sliceBytes(open + 1, endPos: close.unwrap())) 'params'
+	for param in paramList(declared.sliceBytes(open + 1, endPos: close)) 'params'
 		if param == "" then continue 'params'
 		let words = param.splitOn()
 		let named = 1 as Count if words.count() > 2 and (conventions.contains(words.first()) or words.first() == setsConvention) else 0
@@ -621,7 +613,7 @@ function failureMatch(e EnumType, tabs String, withSeedLacks bool) returns Strin
 	var sb = "{tabs}return match e 'kind'\n"
 	for c in e.cases 'cases'
 		if c.seedLacks and not withSeedLacks then continue 'cases'
-		sb = "{sb}{tabs}\t{c.name} gives caseWord(ast.{output.lowerFirst(tsv.held(c.constant, what: "constant of a case of a host failure"))})\n"
+		sb = "{sb}{tabs}\t{c.name} gives caseWord(ast.{output.lowerFirst(c.constant.held("constant of a case of a host failure"))})\n"
 	end 'cases'
 	return "{sb}{tabs}end 'kind'\n"
 end 'failureMatch'
@@ -653,7 +645,7 @@ function builtinNames(t Types, built Built) returns StringArray
 		all.push(a.name.clone())
 	end 'aliases'
 	for f in built.fns 'fns'
-		if not f.row.owner.isSome() then all.push(f.row.name.clone())
+		if not f.row.owner.isWritten() then all.push(f.row.name.clone())
 	end 'fns'
 	for name in all 'names'
 		if seen.contains(name) then continue 'names'

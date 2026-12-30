@@ -1,0 +1,187 @@
+// A row's `waits=never` says that a call of it returns without waiting for anything outside the calling thread, a runtime lock of
+// short hold included (ast/builtins_functions.tsv). No program is refused and no code differs by never against parked, so this holds
+// the word to the runtime: from the runtime function of each such row, no call and no taken address leads to a park of the green
+// thread or a blocking call of the system, on each target with a scheduler. A row that names no runtime function is lowered in
+// place, and is not looked at.
+
+// waitDoors are the functions every wait of the runtime goes through: a green thread's park and a blocking call of the system.
+let waitDoors = ["parkGreen", "enterBlocking"]
+
+// unfollowed are functions whose waits are not their caller's: holdAt stands a thread at a hold that only a test of the runtime
+// sets; makeScheduler starts the program's scheduler, once; leaveProcForGood ends the thread and deadlockFatal the program; and
+// parallelHelper is where a thread of its own starts.
+let unfollowed = ["holdAt", "makeScheduler", "leaveProcForGood", "deadlockFatal", "parallelHelper"]
+
+// The tables whose rows say what they wait for, and the column of their facts.
+let waitRowTables = ["maxon-bin/ast/builtins_functions.tsv", "maxon-bin/ast/builtins_library.tsv"]
+
+let factsColumn = 8 as Count
+
+let neverFact = "waits=never"
+
+// The facts that name the runtime entry of a row's intrinsic.
+let entryFacts = ["entry=", "reaches="]
+
+// NeverRow is a row that says it never waits, with its entry and the runtime function that defines the entry.
+type NeverRow
+	export var row as String
+	export var entry as String
+	export var body as String
+
+	static function make(consumes row String, consumes entry String, consumes body String) returns Self
+		return Self{row: row, entry: entry, body: body}
+	end 'make'
+end 'NeverRow'
+
+typealias NeverRows = Array with NeverRow
+
+// RuntimeCalls is a function of a target's runtime with each function that its code calls or takes the address of.
+type RuntimeCalls
+	export var name as String
+	export var callees as StringArray
+
+	static function make(consumes name String, consumes callees StringArray) returns Self
+		return Self{name: name, callees: callees}
+	end 'make'
+end 'RuntimeCalls'
+
+typealias RuntimeCallList = Array with RuntimeCalls
+
+typealias TableCells = Array with StringArray
+
+// RuntimeNames are the names that runtime_entries.tsv gives: the function that defines each entry, and the entry of each symbol.
+type RuntimeNames
+	export var bodies as table.StringMap with String
+	export var entries as table.StringMap with String
+
+	static function read() returns Self
+		var bodies = table.StringMap.new() as table.StringMap with String
+		var entries = table.StringMap.new() as table.StringMap with String
+		for cells in tableCells("maxon-bin/ir/runtime_entries.tsv") 'rows'
+			if cells.count() < 3 then continue 'rows'
+			let kind = cells.get(0)
+			let name = cells.get(1)
+			let third = cells.get(2)
+			if kind == "entry" then entries.insert(third.clone(), value: name.clone())
+			if kind == "function" then bodies.insert(name.clone(), value: (try third.split("(").get(0) otherwise panic("{name} has no function")).clone())
+		end 'rows'
+		return Self{bodies: bodies, entries: entries}
+	end 'read'
+end 'RuntimeNames'
+
+function tableCells(path String) returns TableCells
+	let file = try FilePath.from(treeAt(path)) otherwise panic("{path} has no path")
+	let text = try File.readText(file) otherwise panic("{path} cannot be read")
+	var rows = TableCells.create(0)
+	for line in text.split("\n") 'lines'
+		rows.push(line.split("\t"))
+	end 'lines'
+	return rows
+end 'tableCells'
+
+function neverRows(names RuntimeNames) returns NeverRows
+	var rows = NeverRows.create(0)
+	for path in waitRowTables 'tables'
+		for cells in tableCells(path) 'rows'
+			if cells.count() <= factsColumn or cells.get(0) != "function" then continue 'rows'
+			let facts = cells.get(factsColumn).split(" ")
+			if not facts.contains(neverFact) then continue 'rows'
+			let row = "{cells.get(1)}.{cells.get(2)}"
+			for fact in facts 'facts'
+				for prefix in entryFacts 'prefixes'
+					if not fact.startsWith(prefix) then continue 'prefixes'
+					let entry = fact.sliceBytes(prefix.byteLength(), endPos: fact.byteLength())
+					let body = try names.bodies.get(entry) otherwise panic("{row} names the entry {entry}, which has no function row")
+					rows.push(NeverRow.make(row.clone(), entry: entry.clone(), body: body.clone()))
+				end 'prefixes'
+			end 'facts'
+		end 'rows'
+	end 'tables'
+	return rows
+end 'neverRows'
+
+function runtimeCalls(functions IrFunctionTexts, names RuntimeNames) returns RuntimeCallList
+	var calls = RuntimeCallList.create(0)
+	for f in functions 'functions'
+		var callees = StringArray.create(0)
+		for line in f.lines 'lines'
+			let op = opWord(line)
+			if op == "call" or op == "codeaddr" 'named'
+				callees.push(calleeWord(line).clone())
+			end 'named' else if op == "runtime" 'entry'
+				// An entry that no function row defines is the compiler's own code, which holds no wait of the runtime.
+				let entry = try names.entries.get(calleeWord(line).clone()) otherwise continue 'lines'
+				let body = try names.bodies.get(entry) otherwise continue 'lines'
+				callees.push(body.clone())
+			end 'entry'
+		end 'lines'
+		calls.push(RuntimeCalls.make(f.name.clone(), callees: callees))
+	end 'functions'
+	return calls
+end 'runtimeCalls'
+
+// waitingHops gives, for each function that leads to a wait, the callee that it leads there by; a door leads by itself.
+function waitingHops(calls RuntimeCallList) returns table.StringMap with String
+	var hops = table.StringMap.new() as table.StringMap with String
+	for door in waitDoors 'doors'
+		hops.insert(door.clone(), value: door.clone())
+	end 'doors'
+	var grown = true
+	while grown 'passes'
+		grown = false
+		for each in calls 'functions'
+			if hops.has(each.name) or unfollowed.contains(each.name) then continue 'functions'
+			for callee in each.callees 'callees'
+				if not hops.has(callee) then continue 'callees'
+				hops.insert(each.name.clone(), value: callee.clone())
+				grown = true
+				break 'callees'
+			end 'callees'
+		end 'functions'
+	end 'passes'
+	return hops
+end 'waitingHops'
+
+function wayToWait(hops table.StringMap with String, from String) returns String
+	var way = from.clone()
+	var at = from.clone()
+	while not waitDoors.contains(at) 'hops'
+		at = (try hops.get(at) otherwise panic("{at} leads to no wait")).clone()
+		way = "{way} > {at}"
+	end 'hops'
+	return way
+end 'wayToWait'
+
+test 'no row that says waits=never has a runtime function that leads to a park or a blocking call of the system'
+	var made = TestDirectory.make("emitted-runtime", of: "wait-words")
+	let names = RuntimeNames.read()
+	let rows = neverRows(names)
+	if rows.isEmpty() then panic("wait words: no row says {neverFact}")
+	var wrong = StringArray.create(0)
+	var defined = table.StringMap.new() as table.StringMap with bool
+	for target in ast.knownTargets() 'targets'
+		if target.isWasm() then continue 'targets'
+		let calls = runtimeCalls(runtimeIrForTarget(made, target: target), names: names)
+		var here = table.StringMap.new() as table.StringMap with bool
+		for each in calls 'functions'
+			here.insert(each.name.clone(), value: true)
+			defined.insert(each.name.clone(), value: true)
+		end 'functions'
+		let hops = waitingHops(calls)
+		if hops.count() == waitDoors.count() then panic("wait words: no function of the runtime for {target.name()} leads to a wait")
+		for row in rows 'rows'
+			if not here.has(row.body) 'absent'
+				if not ast.entryNamedMissingOn(row.entry, system: target.system) then panic("wait words: the runtime for {target.name()} has no {row.body}, the function of {row.row}")
+				continue 'rows'
+			end 'absent'
+			if hops.has(row.body) then wrong.push("{target.name()} {row.row}: {wayToWait(hops, from: row.body)}")
+		end 'rows'
+	end 'targets'
+	for name in [waitDoors, unfollowed] 'lists'
+		for each in name 'names'
+			if not defined.has(each) then wrong.push("{each} is a function of no target's runtime, and is listed here")
+		end 'names'
+	end 'lists'
+	made.ended()
+	table.assertEqStr(wrong.joined(separator: "\n"), expected: "", label: "rows that say {neverFact} and lead to a wait")
+end 'no row that says waits=never has a runtime function that leads to a park or a blocking call of the system'

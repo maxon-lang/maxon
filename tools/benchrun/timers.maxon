@@ -1,6 +1,11 @@
 // `timers`: what a service timer costs in maxon and in Go (bench/timers/gobench), at each processor count, and what an armed
 // timer costs while idle, which the Go program measures for both.
 
+union GoBaseline
+	missingGo
+	program(value String)
+end 'GoBaseline'
+
 let timersFlagsOwn = ["procs", "counts", "storm-ms", "churn-services", "churn-timers", "churn-ms", "idle-n", "idle", "timers", "gobench"]
 
 let defaultProcs = "1,2,4,8"
@@ -90,19 +95,29 @@ function timersCommand(flags Flags, stop Stop) returns ExitCode throws Failure
 	let sizes = try TimerSizes.of(flags)
 	let idleCount = try countFlag(flags, name: "idle-n", fallback: defaultIdleTimers)
 	let period = flags.value("idle", fallback: defaultTimersIdlePeriod)
-	let givenTimers = try prebuilt(flags, name: "timers")
-	let givenBaseline = try prebuilt(flags, name: "gobench")
-	var go = Option.none as Option with String
-	if not givenBaseline.isSome() then go = try findGo()
+	let givenTimers = BinaryPlan.prebuilt(try prebuilt(flags, name: "timers")) if flags.has("timers") else BinaryPlan.build
+	let givenBaseline = BinaryPlan.prebuilt(try prebuilt(flags, name: "gobench")) if flags.has("gobench") else BinaryPlan.build
+	var go = harness.Toolchain.skipped
+	if not givenBaseline.supplied() 'needed'
+		if let path = try findGo() 'found'
+			go = harness.Toolchain.command(path)
+		end 'found' else (error) 'unavailable'
+			try error.requireValid()
+		end 'unavailable'
+	end 'needed'
 	let tree = try BenchTree.of(flags)
 	let timers = match givenTimers 'timers'
-		some(path) gives path.clone()
-		none gives try tree.buildMaxon("bench/timers/timers.maxon", name: "timers", stop: stop)
+		prebuilt(path) gives path.clone()
+		build gives try tree.buildMaxon("bench/timers/timers.maxon", name: "timers", stop: stop)
 	end 'timers'
-	var baseline = givenBaseline.clone()
+	var baseline = GoBaseline.missingGo
+	match givenBaseline 'given'
+		prebuilt(path) then baseline = GoBaseline.program(path.clone())
+		build then break
+	end 'given'
 	match go 'built'
-		some(command) then baseline = Option.some(try tree.buildGo(command, package: "./timers/gobench", name: "timers-gobench", stop: stop))
-		none then break
+		command(command) then baseline = GoBaseline.program(try tree.buildGo(command, package: "./timers/gobench", name: "timers-gobench", stop: stop))
+		skipped then break
 	end 'built'
 	for p in procs 'procs'
 		for (i, count) in counts.enumerated() 'counts'
@@ -110,15 +125,15 @@ function timersCommand(flags Flags, stop Stop) returns ExitCode throws Failure
 			let args = sizes.runArguments(count, procs: p, churns: i == 0)
 			try runLanes(timers, variable: "MAXON_MAX_PROCS", label: "maxon", procs: p, args: args, stop: stop)
 			match baseline 'compared'
-				some(gobench) then try runLanes(gobench, variable: "GOMAXPROCS", label: "go", procs: p, args: args, stop: stop)
-				none then break
+				program(gobench) then try runLanes(gobench, variable: "GOMAXPROCS", label: "go", procs: p, args: args, stop: stop)
+				missingGo then break
 			end 'compared'
 		end 'counts'
 	end 'procs'
 	var skipped = Skipped.create()
 	match baseline 'idle'
-		some(gobench) then try runIdleLanes(gobench, maxon: timers, timers: idleCount, period: period, stop: stop)
-		none then skipped.add("{noGo()}: the Go lanes of timers were not run, and its idle lane, which the Go program measures, was not measured")
+		program(gobench) then try runIdleLanes(gobench, maxon: timers, timers: idleCount, period: period, stop: stop)
+		missingGo then skipped.add("{noGo()}: the Go lanes of timers were not run, and its idle lane, which the Go program measures, was not measured")
 	end 'idle'
 	skipped.printLast()
 	return exitDone

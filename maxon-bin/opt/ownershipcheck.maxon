@@ -39,27 +39,26 @@ type OwnershipCheck
 		verifier.calls.learnFunction(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
 	end 'learnCallsOf'
 
-	// broken is what is wrong with who owns the values of f as phase left it, or nothing. A value with too many
-	// states to judge is no fault of f: a note on standard error tells of it.
-	function broken(mutates self, f ir.IrFunction, phase OptPhase) returns Option with String
+	// A value with too many states to judge gets a note on standard error.
+	function broken(mutates self, f ir.IrFunction, phase OptPhase) throws VerificationFault
 		findings.clear()
 		verifier.verify(f, findings: findings)
 		self.noteUntold(f, phase: phase)
-		return self.faultOf(f, broken: "breaks the ownership of its values in the phase {phase.name}")
+		try self.faultOf(f, broken: "breaks the ownership of its values in the phase {phase.name}")
 	end 'broken'
 
-	// wronglyShared is what is wrong with the boxes of f that are to share slots, by register the number of its class or 0, or
-	// nothing.
-	function wronglyShared(mutates self, f ir.IrFunction, consumes sharers Array with Count) returns Option with String
+	// wronglyShared throws what is wrong with the boxes of f that are to share slots, by register the number of its class or
+	// 0, where anything is.
+	function wronglyShared(mutates self, f ir.IrFunction, consumes sharers Array with Count) throws VerificationFault
 		findings.clear()
 		verifier.judgeSharing(f, sharing: sharers, findings: findings)
 		self.noteUntold(f, phase: OptPhase.boxes)
-		return self.faultOf(f, broken: "has boxes that may not share their slots")
+		try self.faultOf(f, broken: "has boxes that may not share their slots")
 	end 'wronglyShared'
 
-	// faultOf is the findings of f, or nothing.
-	function faultOf(f ir.IrFunction, broken String) returns Option with String
-		if findings.count() == 0 then return Option.none
+	// faultOf throws the findings of f, where there are any.
+	function faultOf(f ir.IrFunction, broken String) throws VerificationFault
+		if findings.count() == 0 then return
 		var lines = ast.StringList from ["'{self.nameOf(f)}' {broken}:"]
 		for i in 0 upto findings.count() 'findings'
 			if i == maxReported 'more'
@@ -68,7 +67,7 @@ type OwnershipCheck
 			end 'more'
 			lines.push(self.lineOf(findings.get(i)))
 		end 'findings'
-		return Option.some(lines.joined(separator: "\n  "))
+		throw VerificationFault.broken(lines.joined(separator: "\n  "))
 	end 'faultOf'
 
 	// noteUntold says the first value of f that phase left with too many states to judge.
@@ -102,14 +101,10 @@ function declaredName(tt ast.TypeSlot, types ast.TypeTable, ft ast.FuncSlot, fun
 	return "{ast.typeName(tt, reads: types, t: owner)}.{name}"
 end 'declaredName'
 
-// loweredFault is what is wrong with who owns the values of the first of fns, a module's functions as lowered, that breaks
-// it, or nothing.
-export function loweredFault(fns ir.IrFunctionList, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable) returns Option with String
+export function loweredFault(fns ir.IrFunctionList, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable) throws VerificationFault
 	var check = OwnershipCheck.new()
 	check.learn(fns, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads)
 	for f in fns 'functions'
-		let fault = check.broken(f, phase: OptPhase.lowering)
-		if fault.isSome() then return fault
+		try check.broken(f, phase: OptPhase.lowering)
 	end 'functions'
-	return Option.none
 end 'loweredFault'

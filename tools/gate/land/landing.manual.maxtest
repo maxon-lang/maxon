@@ -275,7 +275,7 @@ function recordSkipping(r Repos, since String)
 	let before = try check.cleanKey(r.work.dir, since: since, landed: StringArray.create(0)) otherwise (error) 'unkeyed'
 		panic("no key of the tip: {error.text()}")
 	end 'unkeyed'
-	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.some("driver tasks"), verdict: sys.StepVerdict.passed)
+	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: check.StepChoice.named("driver tasks"), verdict: sys.StepVerdict.passed)
 	if not verdict.isPassed() then panic("the verdict of the skipping gate is not kept")
 end 'recordSkipping'
 
@@ -476,8 +476,8 @@ function expectCanra(r Repos, lines Count, stated String)
 	l.noticeCovered()
 	if l.canraLines.count() != lines then panic("the landing says \"{l.canraLines.joined(separator: "\n")}\"")
 	let said = match l.canra 'canra'
-		some(text) gives text.clone()
-		none gives ""
+		written(text) gives text.clone()
+		unwritten gives ""
 	end 'canra'
 	if said != stated then panic("the Landed line would say \"{said}\"")
 end 'expectCanra'
@@ -570,8 +570,8 @@ end 'expectLandedLine'
 function expectLandsOnce(r Repos, mutates l Landing, ran String)
 	expectLands(r, l: l, ran: ran)
 	match l.landedText 'landed'
-		some(line) then expectLandedLine(line)
-		none then panic("the landing said no Landed line")
+		written(line) then expectLandedLine(line)
+		unwritten then panic("the landing said no Landed line")
 	end 'landed'
 end 'expectLandsOnce'
 
@@ -937,7 +937,7 @@ end 'a gate that fails after it wrote rows takes away the pass of the commit tha
 function mainMovingAtGate(r Repos, path String, text String = "y\n") returns Script
 	r.commitOther(path, text: text)
 	var script = Script.make("", figures: unmeasured(), writes: StringArray.create(0))
-	script.pushing = Option.some(r.other.clone())
+	script.pushing = MainUpdate.pushFrom(r.other.clone())
 	return script
 end 'mainMovingAtGate'
 
@@ -1053,7 +1053,7 @@ function expectConflictAsMainMoves(r Repos, repo Repo, mutates l Landing, want S
 	expectSaid(stoppedSaying(l, ran: ran), want: want)
 	if not r.mainOfOrigin().startsWith(tipOf(r.other)) then panic("main of origin is not what the other checkout pushed")
 	if tipOf(repo) != tip or says(repo, command: "branch --show-current") != branched then panic("the landing moved the branch or the checkout")
-	if (try repo.stoppedRebase() otherwise panic("no state")).isSome() then panic("a rebase is under way")
+	if (try repo.stoppedRebase() otherwise panic("no state")).inProgress() then panic("a rebase is under way")
 	let changed = try repo.trackedChanges() otherwise panic("no status")
 	if changed != "" then panic("the checkout is left with {changed}")
 end 'expectConflictAsMainMoves'
@@ -1247,8 +1247,8 @@ test 'a push that origin took but that git says failed is a landing that pushed'
 	var l = gatedLanding(Repo.within(r.work.dir, deadlineMs: hungGitMs), rounds: 1, failing: "")
 	expectLands(r, l: l, ran: "")
 	match l.landedText 'landed'
-		some then break
-		none then panic("the landing pushed and printed no Landed line")
+		written then break
+		unwritten then panic("the landing pushed and printed no Landed line")
 	end 'landed'
 	r.remove()
 end 'a push that origin took but that git says failed is a landing that pushed'
@@ -1256,20 +1256,25 @@ end 'a push that origin took but that git says failed is a landing that pushed'
 // holderDeadlineMs ends a test whose holder of a file does not end.
 let holderDeadlineMs = 120000 as WaitDeadlineMs
 
+union Obstacle
+	clear
+	held(child StreamingSubprocess)
+	inTheWay(path String)
+end 'Obstacle'
+
 // ScriptedPause lets go of what stands in the way of git at the pause numbered letGoAt (0 for none of them): a program that holds a
 // file, or a file that the test put where a checkout writes one.
 type ScriptedPause implements HeldFilePause
 	var letGoAt as Count
-	var holder as Option with StreamingSubprocess
-	var inTheWay as Option with String
+	var obstacle as Obstacle
 	export var pauses as Count
 
 	static function none() returns ScriptedPause
-		return ScriptedPause{letGoAt: 0, holder: Option.none, inTheWay: Option.none, pauses: 0}
+		return ScriptedPause{letGoAt: 0, obstacle: Obstacle.clear, pauses: 0}
 	end 'none'
 
 	static function removing(path String, letGoAt Count) returns ScriptedPause
-		return ScriptedPause{letGoAt: letGoAt, holder: Option.none, inTheWay: Option.some(path.clone()), pauses: 0}
+		return ScriptedPause{letGoAt: letGoAt, obstacle: Obstacle.inTheWay(path.clone()), pauses: 0}
 	end 'removing'
 
 	// holding has a program of its own open the file of the path as a reader that does not share its deletion does, which is how a
@@ -1286,7 +1291,7 @@ type ScriptedPause implements HeldFilePause
 			ended gives panic("the holder of {path} ended")
 		end 'read'
 		if said != "held" then panic("the holder of {path} said \"{said}\"")
-		return ScriptedPause{letGoAt: letGoAt, holder: Option.some(child), inTheWay: Option.none, pauses: 0}
+		return ScriptedPause{letGoAt: letGoAt, obstacle: Obstacle.held(child), pauses: 0}
 	end 'holding'
 
 	function pause(mutates self)
@@ -1295,16 +1300,12 @@ type ScriptedPause implements HeldFilePause
 	end 'pause'
 
 	function letGo(mutates self)
-		let held = exchange(holder, value: Option.none as Option with StreamingSubprocess)
-		match consumes held 'holder'
-			some(child) then endHolder(child)
-			none then break
-		end 'holder'
-		match inTheWay 'file'
-			some(path) then try File.delete(try sys.pathOf(path) otherwise panic("no path")) otherwise panic("cannot remove {path}")
-			none then break
-		end 'file'
-		inTheWay = Option.none
+		let blocked = exchange(obstacle, value: Obstacle.clear)
+		match consumes blocked 'obstacle'
+			held(child) then endHolder(child)
+			inTheWay(path) then try File.delete(try sys.pathOf(path) otherwise panic("no path")) otherwise panic("cannot remove {path}")
+			clear then break
+		end 'obstacle'
 	end 'letGo'
 end 'ScriptedPause'
 
@@ -1329,7 +1330,7 @@ end 'movedMain'
 
 // expectAtRest fails unless the checkout has no rebase under way, no tracked file that differs and no untracked file.
 function expectAtRest(repo Repo)
-	if (try repo.stoppedRebase() otherwise panic("no state")).isSome() then panic("a rebase is under way")
+	if (try repo.stoppedRebase() otherwise panic("no state")).inProgress() then panic("a rebase is under way")
 	let changed = try repo.trackedChanges() otherwise panic("no status")
 	let untracked = try repo.paths(sys.untrackedListing) otherwise panic("no status")
 	if changed != "" or untracked.count() != 0 then panic("the checkout is left with {changed} and {untracked.joined(separator: " ")}")
@@ -1419,7 +1420,7 @@ end 'a conflict in a generated file that main deleted is resolved by deleting it
 			said = error.text().clone()
 		end 'failed'
 		if not said.startsWith("it stopped; the checkout is NOT put back after 5 tries: git rebase --abort: ") or not said.contains(", in the middle of the rebase") then panic("putting back said \"{said}\"")
-		if not (try r.work.stoppedRebase() otherwise panic("no state")).isSome() then panic("no rebase is under way")
+		if not (try r.work.stoppedRebase() otherwise panic("no state")).inProgress() then panic("no rebase is under way")
 		pause.letGo()
 		try r.work.putBack("it stopped", onto: onto, untracked: StringArray.create(0), pause: pause) otherwise panic("the checkout is not put back once the file is let go")
 		expectAtRest(r.work)
@@ -1668,13 +1669,13 @@ end 'timedMainAfter'
 // risingLanding is a landing whose tip's figure is a rise over that of such a main, which holds when measured again.
 function risingLanding(r Repos, o Options) returns Landing
 	var script = Script.make("", figures: heldAgain(), writes: StringArray.create(0))
-	script.tipFigure = Option.some(selfcompile.Sample.make(7500))
+	script.tipFigure = TipFigure.measured(selfcompile.Sample.make(7500))
 	return Landing.make(r.work, opts: o, checks: Checks.scripted(script))
 end 'risingLanding'
 
 function accepting(reason String) returns Options
 	var o = options(false)
-	o.acceptRise = Option.some(reason.clone())
+	o.acceptRise = RisePolicy.accept(reason.clone())
 	return o
 end 'accepting'
 
@@ -1839,8 +1840,8 @@ test 'an earlier landing compares no self compile time and says what it is'
 	expectLands(r, l: l, ran: "focused")
 	expectLines(l, want: StringArray.create(0))
 	let line = match l.landedText 'landed'
-		some(text) gives text.clone()
-		none gives "none"
+		written(text) gives text.clone()
+		unwritten gives "none"
 	end 'landed'
 	if not line.contains("(an earlier landing of its task; gate ") then panic("the Landed line is \"{line}\"")
 	r.remove()
@@ -1865,7 +1866,7 @@ test 'the last landing of a task compares with the build before the first, thoug
 	o.part = whole.clone()
 	var again = timedLanding(r, o: o, figures: heldAgain(), writes: StringArray.create(0))
 	expectStops(r, l: again, saying: heldLine(start))
-	o.acceptRise = Option.some("the task costs it")
+	o.acceptRise = RisePolicy.accept("the task costs it")
 	var accepted = timedLanding(r, o: o, figures: heldAgain(), writes: StringArray.create(0))
 	expectLands(r, l: accepted, ran: "")
 	r.remove()

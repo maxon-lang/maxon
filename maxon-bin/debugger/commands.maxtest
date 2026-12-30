@@ -135,8 +135,8 @@ test 'eventLine writes a JSON object for every reply'
 	var replies = DebugReplies.create(0)
 	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: 0, line: 3, offsets: project.CountList.create(0))))
 	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), backtrace: Backtrace.empty())))
-	replies.push(DebugReply.walked(Backtrace.empty(), green: Option.none, reason: ""))
-	replies.push(DebugReply.walked(Backtrace.empty(), green: Option.some(2), reason: "not-walkable"))
+	replies.push(DebugReply.walked(Backtrace.empty(), green: GreenSubject.stoppedThread, reason: ""))
+	replies.push(DebugReply.walked(Backtrace.empty(), green: GreenSubject.green(2), reason: "not-walkable"))
 	replies.push(DebugReply.greenThread(clearedSelection()))
 	replies.push(DebugReply.locals("main", values: ValueTree.new()))
 	var tree = ValueTree.new()
@@ -145,7 +145,7 @@ test 'eventLine writes a JSON object for every reply'
 	replies.push(DebugReply.value(tree))
 	replies.push(DebugReply.exited(0))
 	replies.push(DebugReply.crashed(5))
-	replies.push(DebugReply.lost("its helper ended", unended: Option.none))
+	replies.push(DebugReply.lost("its helper ended", unended: toolchild.EndedTree.whole))
 	replies.push(DebugReply.timedOut("a stop"))
 	replies.push(DebugReply.failed("no"))
 	replies.push(DebugReply.help(helpLines()))
@@ -176,7 +176,7 @@ function endsFromLineTen(mode WalkMode, file mxdbg.MxdbgIndex, line Count, depth
 end 'endsFromLineTen'
 
 function lineIn(file mxdbg.MxdbgIndex, line Count) returns Position
-	var p = Position.at(Option.none)
+	var p = Position.at(PositionFunc.outside)
 	p.file = file
 	p.line = line
 	return p
@@ -228,37 +228,48 @@ test 'hostChoice serves x64 Windows, x64 and arm64 Linux and arm64 macOS and ref
 	for arch in ast.TargetArch.allCases 'arches'
 		for system in ast.TargetSystem.allCases 'systems'
 			let target = ast.Target.make(arch, system: system)
-			let refusal = hostRefusal(target)
 			if servedNames.contains(target.name()) 'served'
-				if refusal.isSome() then panic("{target.name()} is refused: {refusal.unwrap()}")
+				try requireServed(target) otherwise (refusal) 'unserved'
+					panic("{target.name()} is refused: {refusal.message()}")
+				end 'unserved'
 			end 'served' else 'refused'
 				let expected = "debug: a debug session runs on x64-windows, x64-linux, arm64-linux and arm64-macos, and this compiler runs on {target.name()}"
-				if not refusal.isSome() then panic("{target.name()} is served")
-				let reason = refusal.unwrap()
-				if reason != expected then panic("{target.name()} is refused with '{reason}'")
+				try requireServed(target) otherwise (refusal) 'said'
+					if refusal.message() != expected then panic("{target.name()} is refused with '{refusal.message()}'")
+					continue 'systems'
+				end 'said'
+				panic("{target.name()} is served")
 			end 'refused'
 		end 'systems'
 	end 'arches'
 end 'hostChoice serves x64 Windows, x64 and arm64 Linux and arm64 macOS and refuses every other target by name'
 
-function hostRefusal(target ast.Target) returns Option with String
-	return match consumes hostChoice(target) 'choice'
-		served(_) gives Option.none
-		refused(reason) gives Option.some(reason)
+function requireServed(target ast.Target) throws DebugFault
+	match consumes hostChoice(target) 'choice'
+		served(_) then return
+		refused(reason) then throw DebugFault.refused(reason)
 	end 'choice'
-end 'hostRefusal'
+end 'requireServed'
+
+function numberOf(spelled String) returns Count
+	return try parseNumber(spelled) otherwise panic("'{spelled}' is no number")
+end 'numberOf'
 
 test 'a number is decimal digits or 0x and hexadecimal digits, and nothing else'
-	if parseNumber("42").unwrap() != 42 then panic("42 is not forty-two")
-	if parseNumber("0x2a").unwrap() != 42 then panic("0x2a is not forty-two")
-	if parseNumber("0x2A").unwrap() != 42 then panic("0x2A is not forty-two")
-	if parseNumber("18446744073709551615").unwrap() != u64.max then panic("u64.max is not read")
-	if parseDecimal("007").unwrap() != 7 then panic("007 is not seven")
+	if numberOf("42") != 42 then panic("42 is not forty-two")
+	if numberOf("0x2a") != 42 then panic("0x2a is not forty-two")
+	if numberOf("0x2A") != 42 then panic("0x2A is not forty-two")
+	if numberOf("18446744073709551615") != u64.max then panic("u64.max is not read")
+	if (try parseDecimal("007") otherwise panic("007 is no number")) != 7 then panic("007 is not seven")
 	for spelling in ["", "-0", "-1", "+1", "1 ", " 1", "1_0", "4x", "0x", "0xg", "18446744073709551616"] 'refused'
-		if parseNumber(spelling).isSome() then panic("'{spelling}' is a number")
+		if let number = try parseNumber(spelling) 'accepted'
+			panic("'{spelling}' is a number: {number}")
+		end 'accepted'
 	end 'refused'
 	for spelling in ["", "0x10", "0x", "-0", "1.5"] 'notDecimal'
-		if parseDecimal(spelling).isSome() then panic("'{spelling}' is a decimal number")
+		if let number = try parseDecimal(spelling) 'accepted'
+			panic("'{spelling}' is a decimal number: {number}")
+		end 'accepted'
 	end 'notDecimal'
 end 'a number is decimal digits or 0x and hexadecimal digits, and nothing else'
 

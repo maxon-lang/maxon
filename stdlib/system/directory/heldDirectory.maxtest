@@ -270,29 +270,34 @@
 		return "done"
 	end 'deletedDirectory'
 
-	// afterwards is what is at the name of a call that was done, or nothing where the call changes nothing.
-	function afterwards(call HeldCall) returns core.Option with String
+	// What a call that was done leaves at its name.
+	union Afterwards
+		unchanged
+		changed(line String)
+	end 'Afterwards'
+
+	function afterwards(call HeldCall) returns Afterwards
 		return match call 'call'
 			openDirectory or
 			openFile or
 			mode or
 			identity or
-			readLink gives core.Option.none
-			createFile gives core.Option.some("file made")
-			createDirectory gives core.Option.some("directory")
-			createLink gives core.Option.some("link there")
+			readLink gives Afterwards.unchanged
+			createFile gives Afterwards.changed("file made")
+			createDirectory gives Afterwards.changed("directory")
+			createLink gives Afterwards.changed("link there")
 			deleteFile or
-			deleteDirectory gives core.Option.some("nothing")
+			deleteDirectory gives Afterwards.changed("nothing")
 		end 'call'
 	end 'afterwards'
 
 	// expect has the line of name in wanted say after, where a call that was done changes what is there.
-	function expect(mutates wanted StringArray, name String, consumes after core.Option with String)
-		let left = match consumes after 'after'
-			some(value) gives value
-			none gives ""
+	function expect(mutates wanted StringArray, name String, consumes after Afterwards)
+		var left as String
+		match consumes after 'after'
+			changed(line) then left = line
+			unchanged then return
 		end 'after'
-		if left.isEmpty() then return
 		for (at, planted) in plantedNames.enumerated() 'names'
 			if planted == name then try wanted.set(at, value: "{name}: {left}") otherwise panic("no entry {at}")
 		end 'names'

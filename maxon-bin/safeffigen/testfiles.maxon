@@ -114,16 +114,16 @@ export type AddedCallTests
 	end 'of'
 end 'AddedCallTests'
 
-export function addedCallTests(additions ForeignAdditions, present DirectoryDeclarations, typeName String, declarations String) returns Option with AddedCallTests
+export function addedCallTests(additions ForeignAdditions, present DirectoryDeclarations, typeName String, declarations String) returns AddedCallTests throws Miss
 	let names = TestNames.of(additions.asked.topNames)
 	var blocks = StringArray.create(0)
 	for written in additions.added 'functions'
 		if present.hasTest(ast.testSymbol(callTestTitle(written.name))) then continue 'functions'
 		blocks.push(callTest(written, file: additions.asked, names: names, typeName: typeName))
 	end 'functions'
-	if blocks.isEmpty() then return Option.none
+	if blocks.isEmpty() then throw Miss.notFound
 	let whole = formattedSource(testsLabel, text: callsText(blocks, typeName: typeName, declarations: declarations))
-	return Option.some(AddedCallTests.of(formattedSource(testsLabel, text: blocks.joined(separator: "\n")), whole: whole, count: blocks.count()))
+	return AddedCallTests.of(formattedSource(testsLabel, text: blocks.joined(separator: "\n")), whole: whole, count: blocks.count())
 end 'addedCallTests'
 
 function callsText(tests StringArray, typeName String, declarations String) returns String
@@ -147,12 +147,17 @@ function callTest(written ForeignFunction, file ForeignFile, names TestNames, ty
 		let label = "" if at == 0 else "{table.itemAt(written.parameters, at: at as Count).name}: "
 		arguments.push("{label}{unknown}")
 	end 'arguments'
-	let binding = "let {names.result} = " if written.result.isSome() else ""
+	let binding = "let {names.result} = " if written.result.isReturned() else ""
 	var lines = ["\tvar {names.lib} = try {typeName}.open() otherwise panic(\"the library does not open\")\n"]
 	lines.push("\t{binding}try {names.lib}.{written.name}({arguments.joined(separator: ", ")}) otherwise ({names.failure}) 'failed'\n")
 	lines.push("\t\tpanic(\"{written.name} failed: \{{names.failure}\}\")\n\tend 'failed'\n")
 	lines.push("\t{names.lib}.close()\n")
-	if written.result.isSome() and isCompared(written.result.clone().unwrap(), numberTypes: file.numberTypes) 'compared'
+	var isHeld = false
+	match written.result 'result'
+		returned(part) then isHeld = isCompared(part, numberTypes: file.numberTypes)
+		unreturned then break
+	end 'result'
+	if isHeld 'compared'
 		lines.push("\tif {names.result} != {names.expected} then panic(\"{written.name} gave \{{names.result}\}\")\n")
 	end 'compared' else 'done'
 		lines.push("\tif not {names.done} then panic(\"{written.name} did not do what its documentation says\")\n")
@@ -163,7 +168,7 @@ end 'callTest'
 // isCompared is whether `!=` and an interpolation take a value of the part's type, which the declarations say: a mark names no
 // type yet.
 function isCompared(part ForeignPart, numberTypes StringArray) returns bool
-	if part.mark.isSome() then return false
+	if part.mark.isMarked() then return false
 	if part.typeText == boolText or part.typeText == textText or numberTypes.contains(part.typeText) then return true
 	for scalar in ast.ForeignScalar.allCases 'scalars'
 		if scalar.name == part.typeText then return true

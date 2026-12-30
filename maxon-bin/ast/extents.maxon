@@ -319,35 +319,35 @@ export function closesOuter(t Tree, from Count, until Count) returns bool
 	return false
 end 'closesOuter'
 
-// lineHolding is the code line of t.lines that holds at, or none where at stands on a line that holds no code.
-function lineHolding(t Tree, at Count) returns Option with LineSpan
+function lineHolding(t Tree, at Count) returns LineSpan throws Miss
 	let low = table.firstPlace(t.lines, key: at)
-	if low < t.lines.count() and (t.lines.get(low).begin as Count) <= at then return Option.some(t.lines.get(low).clone())
-	return Option.none
+	if low < t.lines.count() and (t.lines.get(low).begin as Count) <= at then return t.lines.get(low).clone()
+	throw Miss.notFound
 end 'lineHolding'
 
 // logicalLineBegin is where the line that holds at starts as the lexer reads lines (Tree.lines): a line that starts inside
 // brackets that close later continues the one before it, and a line that holds no code, blank or a comment, stands alone.
 export function logicalLineBegin(t Tree, at Count) returns Count
-	let held = lineHolding(t, at: at)
-	if held.isSome() then return held.unwrap().begin as Count
+	if let held = try lineHolding(t, at: at) 'held'
+		return held.begin as Count
+	end 'held'
 	return t.lineTable.startOf(at)
 end 'logicalLineBegin'
 
 // logicalLineEnd is the newline that ends the line that holds at as the lexer reads lines, or the end of its file.
 export function logicalLineEnd(t Tree, at Count) returns Count
-	let held = lineHolding(t, at: at)
-	if held.isSome() then return held.unwrap().until as Count
+	if let held = try lineHolding(t, at: at) 'held'
+		return held.until as Count
+	end 'held'
 	return t.lineTable.endOf(at)
 end 'logicalLineEnd'
 
 // logicalLineAfter is where the line after the one that holds at starts as the lexer reads lines, or the end of its file.
 export function logicalLineAfter(t Tree, at Count) returns Count
-	let held = lineHolding(t, at: at)
+	let held = try lineHolding(t, at: at) otherwise return t.lineTable.afterOf(at)
 	// A line's end is also where the next file starts when its file has no final newline, so the line is found by its
 	// last byte, which code always is.
-	if held.isSome() then return t.lineTable.afterOf(table.predecessor(held.unwrap().until as Count))
-	return t.lineTable.afterOf(at)
+	return t.lineTable.afterOf(table.predecessor(held.until as Count))
 end 'logicalLineAfter'
 
 // isIndent is whether the bytes from begin until until are tabs alone.
@@ -426,41 +426,40 @@ end 'equalsBefore'
 // exprStart is where the expression starts as it is written: at the first of the grouping parentheses it stands in, or at its
 // first token.
 export function exprStart(t Tree, e NodeID) returns Count
-	let parentheses = t.parenthesesOf(e)
-	if parentheses.isSome() then return parentheses.unwrap().opens
+	if let parentheses = try t.parenthesesOf(e) 'parentheses'
+		return parentheses.opens
+	end 'parentheses'
 	return innerStart(t, e: e)
 end 'exprStart'
 
-// exprEnd is past the expression as it is written, the grouping parentheses it stands in with it, or nothing for an expression
-// whose end it does not know: the read of an element that a destructuring makes up, which no text holds, or a try that
+// exprEnd is past the expression as it is written, the grouping parentheses it stands in with it. It throws Miss for an
+// expression whose end it does not know: the read of an element that a destructuring makes up, which no text holds, or a try that
 // handles its failure with a block.
-export function exprEnd(t Tree, e NodeID) returns Option with Count
-	let found = innerEnd(t, e: e)
-	if not found.isSome() then return Option.none
-	return Option.some(groupedEnd(t, e: e, inner: found.unwrap()))
+export function exprEnd(t Tree, e NodeID) returns Count throws Miss
+	let found = try innerEnd(t, e: e)
+	return groupedEnd(t, e: e, inner: found)
 end 'exprEnd'
 
 // groupedEnd is past the grouping parentheses that the expression e stands in, inner being past its own text.
 export function groupedEnd(t Tree, e NodeID, inner Count) returns Count
-	let parentheses = t.parenthesesOf(e)
-	if parentheses.isSome() then return parentheses.unwrap().closes
+	if let parentheses = try t.parenthesesOf(e) 'parentheses'
+		return parentheses.closes
+	end 'parentheses'
 	return inner
 end 'groupedEnd'
 
-// innerExtent is the expression's own text, without the grouping parentheses it stands in, or nothing where exprEnd is.
-export function innerExtent(t Tree, e NodeID) returns Option with Extent
-	let found = innerEnd(t, e: e)
-	if not found.isSome() then return Option.none
-	return Option.some(Extent.make(textOffset(innerStart(t, e: e)), until: textOffset(found.unwrap())))
+// innerExtent is the expression's own text, without the grouping parentheses it stands in. It throws Miss where exprEnd does.
+export function innerExtent(t Tree, e NodeID) returns Extent throws Miss
+	let found = try innerEnd(t, e: e)
+	return Extent.make(textOffset(innerStart(t, e: e)), until: textOffset(found))
 end 'innerExtent'
 
 // innerStart is where the expression's own text starts, inside the grouping parentheses it stands in: its first operand's
 // as that operand is written, and for a node that stands for a written await or cancel (Tree.writtenOver) that of what is
 // written.
 export function innerStart(t Tree, e NodeID) returns Count
-	match consumes t.writtenOverOf(e) 'over'
-		some(over) then return over.begin as Count
-		none then break
+	if let over = try t.writtenOverOf(e) 'over'
+		return over.begin as Count
 	end 'over'
 	let k = t.kindOf(e)
 	if k == NodeKind.binaryExpr then return exprStart(t, e: binaryExprL(t, id: e))
@@ -483,45 +482,46 @@ export function innerStart(t Tree, e NodeID) returns Count
 	return start
 end 'innerStart'
 
-// innerEnd is past the expression's own text, inside the grouping parentheses it stands in, or nothing where exprEnd is.
-export function innerEnd(t Tree, e NodeID) returns Option with Count
-	match consumes t.writtenOverOf(e) 'over'
-		some(over) then return Option.some(over.until as Count)
-		none then break
+// innerEnd is past the expression's own text, inside the grouping parentheses it stands in. It throws Miss where exprEnd does.
+export function innerEnd(t Tree, e NodeID) returns Count throws Miss
+	if let over = try t.writtenOverOf(e) 'over'
+		return over.until as Count
 	end 'over'
 	let k = t.kindOf(e)
 	let start = t.startOf(e) as Count
+	if k == NodeKind.memberExpr and t.text.byteAt(start) != dotByte then throw Miss.notFound
+	// A call that the checker made starts at no parenthesis.
+	if k == NodeKind.callExpr and t.text.byteAt(start) != openParenByte then throw Miss.notFound
 	return match k 'kind'
-		binaryExpr gives exprEnd(t, e: binaryExprR(t, id: e))
-		unaryExpr gives exprEnd(t, e: unaryExprE(t, id: e))
-		asyncExpr gives exprEnd(t, e: asyncExprCall(t, id: e))
-		spawnExpr gives exprEnd(t, e: spawnExprCall(t, id: e))
-		awaitExpr gives exprEnd(t, e: awaitExprE(t, id: e))
-		condExpr gives exprEnd(t, e: condExprElse(t, id: e))
-		fromExpr gives exprEnd(t, e: fromExprValue(t, id: e))
-		rangeExpr gives exprEnd(t, e: rangeExprHigh(t, id: e))
-		castExpr gives Option.some(typeEnd(t, at: wordEnd(t.text, at: start)))
-		memberExpr gives Option.none if t.text.byteAt(start) != dotByte else Option.some(wordEnd(t.text, at: skipSpace(t, at: table.successor(start))))
-		// A call that the checker made starts at no parenthesis.
-		callExpr gives Option.none if t.text.byteAt(start) != openParenByte else Option.some(closingEnd(t, at: start))
+		binaryExpr gives try exprEnd(t, e: binaryExprR(t, id: e))
+		unaryExpr gives try exprEnd(t, e: unaryExprE(t, id: e))
+		asyncExpr gives try exprEnd(t, e: asyncExprCall(t, id: e))
+		spawnExpr gives try exprEnd(t, e: spawnExprCall(t, id: e))
+		awaitExpr gives try exprEnd(t, e: awaitExprE(t, id: e))
+		condExpr gives try exprEnd(t, e: condExprElse(t, id: e))
+		fromExpr gives try exprEnd(t, e: fromExprValue(t, id: e))
+		rangeExpr gives try exprEnd(t, e: rangeExprHigh(t, id: e))
+		castExpr gives typeEnd(t, at: wordEnd(t.text, at: start))
+		memberExpr gives wordEnd(t.text, at: skipSpace(t, at: table.successor(start)))
+		callExpr gives closingEnd(t, at: start)
 		collectionLitExpr or
-		tupleExpr gives Option.some(closingEnd(t, at: start))
-		floatLit gives Option.some(floatLiteralEnd(t, at: start))
-		intLit gives Option.some(intLiteralEnd(t, at: start))
+		tupleExpr gives closingEnd(t, at: start)
+		floatLit gives floatLiteralEnd(t, at: start)
+		intLit gives intLiteralEnd(t, at: start)
 		// A name ends where its word does, unless it is a qualified one, which starts at its module's name and is the member's
 		// (Tree.becomeName): a local's name before a member or a method (`words.filter(...)`) is the name alone.
-		nameExpr gives Option.some(wordEnd(t.text, at: start) if t.text.sliceBytes(start, endPos: wordEnd(t.text, at: start)) == nameExprName(t, id: e) else qualifiedEnd(t, at: start))
+		nameExpr gives wordEnd(t.text, at: start) if t.text.sliceBytes(start, endPos: wordEnd(t.text, at: start)) == nameExprName(t, id: e) else qualifiedEnd(t, at: start)
 		selfExpr or
-		boolLit gives Option.some(wordEnd(t.text, at: start))
+		boolLit gives wordEnd(t.text, at: start)
 		strLit or
-		byteStrLit gives Option.some(tokenEnd(t, at: start))
-		charLit gives Option.some(quotedEnd(t, from: start, close: apostropheByte, interpolates: false))
+		byteStrLit gives tokenEnd(t, at: start)
+		charLit gives quotedEnd(t, from: start, close: apostropheByte, interpolates: false)
 		panicExpr or
 		structLitExpr or
-		typeQueryExpr gives Option.some(closingEnd(t, at: openingAfter(t, at: start)))
-		matchExpr gives Option.some(matchStop(t, core: matchExprMatch(t, id: e)))
-		closureExpr gives closureEnd(t, e: e)
-		tryExpr gives tryEnd(t, e: e)
+		typeQueryExpr gives closingEnd(t, at: openingAfter(t, at: start))
+		matchExpr gives matchStop(t, core: matchExprMatch(t, id: e))
+		closureExpr gives try closureEnd(t, e: e)
+		tryExpr gives try tryEnd(t, e: e)
 		none or
 		funcDecl or
 		param or
@@ -600,31 +600,31 @@ function matchStop(t Tree, core NodeID) returns Count
 end 'matchStop'
 
 // closureEnd is past the value of the closure e, the one statement that its body makes.
-function closureEnd(t Tree, e NodeID) returns Option with Count
+function closureEnd(t Tree, e NodeID) returns Count throws Miss
 	let body = closureExprBodyRef(t, id: e)
-	if t.listLen(body) == 0 then return Option.none
-	return exprEnd(t, e: returnStmtValue(t, id: t.listAt(body, index: 0 as Count) as NodeID))
+	if t.listLen(body) == 0 then throw Miss.notFound
+	return try exprEnd(t, e: returnStmtValue(t, id: t.listAt(body, index: 0 as Count) as NodeID))
 end 'closureEnd'
 
 // tryEnd is past the try e: what it covers where it passes its failure on, or what it takes the failure to.
-function tryEnd(t Tree, e NodeID) returns Option with Count
+function tryEnd(t Tree, e NodeID) returns Count throws Miss
 	let failure = tryFailure(t, e: e)
-	if not failure.handles() then return exprEnd(t, e: tryExprE(t, id: e))
-	return failureEnd(t, failure: failure)
+	if not failure.handles() then return try exprEnd(t, e: tryExprE(t, id: e))
+	return try failureEnd(t, failure: failure)
 end 'tryEnd'
 
-// failureEnd is past what a try's handler takes the failure to, or nothing where it ignores the failure or is a block.
-export function failureEnd(t Tree, failure TryFailure) returns Option with Count
+// failureEnd is past what a try's handler takes the failure to. It throws Miss where it ignores the failure or is a block.
+export function failureEnd(t Tree, failure TryFailure) returns Count throws Miss
 	return match failure 'failure'
 		passes panic("ast: a try that passes its failure on has no handler to end")
-		value(fallback) gives exprEnd(t, e: fallback)
-		panics(call) gives exprEnd(t, e: call)
-		returns(ret) gives exprEnd(t, e: returnStmtValue(t, id: ret)) if returnStmtValue(t, id: ret) != 0 else Option.some(jumpEnd(t, s: ret))
-		breaks(brk) gives Option.some(jumpEnd(t, s: brk))
-		continues(cont) gives Option.some(jumpEnd(t, s: cont))
-		throws(thr) gives exprEnd(t, e: throwStmtValue(t, id: thr))
+		value(fallback) gives try exprEnd(t, e: fallback)
+		panics(call) gives try exprEnd(t, e: call)
+		returns(ret) gives try exprEnd(t, e: returnStmtValue(t, id: ret)) if returnStmtValue(t, id: ret) != 0 else jumpEnd(t, s: ret)
+		breaks(brk) gives jumpEnd(t, s: brk)
+		continues(cont) gives jumpEnd(t, s: cont)
+		throws(thr) gives try exprEnd(t, e: throwStmtValue(t, id: thr))
 		ignores or
-		handler gives Option.none
+		handler throws Miss.notFound
 	end 'failure'
 end 'failureEnd'
 
@@ -638,12 +638,11 @@ export function openingAfter(t Tree, at Count) returns Count
 	return i
 end 'openingAfter'
 
-// exprExtent is the bytes of the expression as it is written, the grouping parentheses it stands in with it, or nothing when
-// its end is not known.
-export function exprExtent(t Tree, e NodeID) returns Option with Extent
-	let found = exprEnd(t, e: e)
-	if not found.isSome() then return Option.none
-	return Option.some(Extent.make(textOffset(exprStart(t, e: e)), until: textOffset(found.unwrap())))
+// exprExtent is the bytes of the expression as it is written, the grouping parentheses it stands in with it. It throws Miss
+// where exprEnd does.
+export function exprExtent(t Tree, e NodeID) returns Extent throws Miss
+	let found = try exprEnd(t, e: e)
+	return Extent.make(textOffset(exprStart(t, e: e)), until: textOffset(found))
 end 'exprExtent'
 
 // isOperand is whether the expression e stands as an operand: of an operator, a negation or a conditional, as the value of a

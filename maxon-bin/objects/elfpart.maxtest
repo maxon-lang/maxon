@@ -130,24 +130,37 @@ function elfLink(name String, objects ElfCraftings, machine Count = target.elfMa
 	return openedArchive(name, file: craftedArchive(files), platform: platformOf(machine))
 end 'elfLink'
 
+// ReachOutcome is whether a request was followed to a part, or refused.
+union ReachOutcome
+	refusedPart
+	reachedPart(reach PartReach)
+end 'ReachOutcome'
+
 // Reaching is a part as far as what it holds is known, or the words of why there is none.
 type Reaching
-	var reach as Option with PartReach
+	var outcome as ReachOutcome
 	var refusal as String
 
 	static function made(consumes reach PartReach) returns Reaching
-		return Reaching{reach: Option.some(reach), refusal: ""}
+		return Reaching{outcome: ReachOutcome.reachedPart(reach), refusal: ""}
 	end 'made'
 
 	static function refused(why PartRefusal) returns Reaching
-		return Reaching{reach: Option.none, refusal: partRefusalText(why)}
+		return Reaching{outcome: ReachOutcome.refusedPart, refusal: partRefusalText(why)}
 	end 'refused'
 
+	function isReached() returns bool
+		return match outcome 'outcome'
+			refusedPart gives false
+			reachedPart gives true
+		end 'outcome'
+	end 'isReached'
+
 	function part() returns borrowed PartReach
-		return match reach 'reach'
-			some(reached) gives reached
-			none gives panic("elf part test: no part: {refusal}")
-		end 'reach'
+		return match outcome 'outcome'
+			reachedPart(reach) gives reach
+			refusedPart gives panic("elf part test: no part: {refusal}")
+		end 'outcome'
 	end 'part'
 end 'Reaching'
 
@@ -172,7 +185,7 @@ end 'isOfSupportArchive'
 
 // ownMembers are the members taken but the support archive's, in the order they were.
 function ownMembers(reaching Reaching) returns String
-	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	if not reaching.isReached() then return reaching.refusal.clone()
 	var texts = ast.StringList.create(0)
 	for member in reaching.part().selection.members 'members'
 		if not isOfSupportArchive(reaching.part(), member: member) then texts.push(placeWords(memberPlaceOf(reaching.part().selection.request.archives, member: member)))
@@ -210,11 +223,11 @@ function placeOfSection(reach PartReach, number Count) returns SectionPlace
 	let own = try number - member.firstSection otherwise panic("elf part test: a section before its member's")
 	let held = reach.sectionAt(number)
 	if held.kind != SectionKind.frameShared and held.kind != SectionKind.frameEntry then return SectionPlace.make(name, header: table.successor(own), at: 0)
-	let entry = held.contents.clone().unwrap()
+	let entry = try held.contents.span() otherwise panic("elf part test: an entry of call frames without bytes")
 	for i in 0 upto member.model.sections.count() 'headers'
 		let whole = table.itemAt(member.model.sections, at: i)
-		if whole.kind != SectionKind.discarded or whole.name != elfCallFrames or not whole.contents.isSome() then continue 'headers'
-		let span = whole.contents.clone().unwrap()
+		if whole.kind != SectionKind.discarded or whole.name != elfCallFrames or not whole.contents.holdsBytes() then continue 'headers'
+		let span = try whole.contents.span() otherwise panic("elf part test: a section of call frames without bytes")
 		if entry.start >= span.start and entry.start < span.finish() then return SectionPlace.make(name, header: table.successor(i), at: entry.start - span.start)
 	end 'headers'
 	panic("elf part test: an entry of no section of call frames")
@@ -391,7 +404,7 @@ end 'a part of ELF objects takes the members, sections and call frames that ld.l
 
 // leadsFrom are what the references of the live sections of a part lead to, in the order of their sections, or why there is no part.
 function leadsFrom(reaching Reaching) returns String
-	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	if not reaching.isReached() then return reaching.refusal.clone()
 	var texts = ast.StringList.create(0)
 	for section in reaching.part().sections 'sections'
 		if not isOfSupportArchive(reaching.part(), member: reaching.part().memberHolding(section)) then pushReferences(texts, reach: reaching.part(), section: section)
@@ -401,7 +414,7 @@ end 'leadsFrom'
 
 // liveFrom are the names of the live sections, with the member of each.
 function liveFrom(reaching Reaching) returns String
-	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	if not reaching.isReached() then return reaching.refusal.clone()
 	var texts = ast.StringList.create(0)
 	for section in reaching.part().sections 'sections'
 		let member = reaching.part().memberHolding(section)
@@ -417,8 +430,8 @@ function slotText(reaching Reaching, name String) returns String
 	for slot in reaching.part().slots 'slots'
 		if slot.name != name then continue 'slots'
 		let library = match slot.library 'library'
-			some(at) gives table.itemAt(reaching.part().selection.request.system.libraries, at: at).clone()
-			none gives "own"
+			system(at) gives table.itemAt(reaching.part().selection.request.system.libraries, at: at).clone()
+			own gives "own"
 		end 'library'
 		return "{name} of {library}{" called" if slot.called else ""}{" optional" if slot.optional else ""}"
 	end 'slots'
@@ -743,7 +756,7 @@ end 'an end of a set brings the sections that only a group has, and a member may
 test 'each part of ELF objects has the routine that starts it, whose name and three more no library defines'
 	let reaching = elfReaching([elfCaller("main", calls: ast.StringList.create(0))])
 	Expect.equal(suppliedMembers(reaching), expected: "start.o dsohandle.o")
-	let start = reaching.part().known(reaching.part().selection.start.clone().unwrap()).clone()
+	let start = reaching.part().known(try reaching.part().selection.start.routineName() otherwise panic("elf part test: the part starts at no routine of its own")).clone()
 	Expect.equal(leadText(reaching.part(), leads: start, named: partStartRoutine), expected: "support {partStartRoutine}")
 	for name in [partStartRoutine.clone(), "__dso_handle", "__maxon_past_end", "__maxon_without_mode"] as ast.StringList 'names'
 		Expect.equal(ownMembers(elfReaching([elfCaller("main", calls: ["get"]), elfDefiner(["get", name.clone()])])), expected: "{name} is reserved: a(1.obj)")
@@ -811,7 +824,7 @@ end 'the support archive gives a part the functions that it reaches and no other
 
 // suppliedLeads are what the references of a function of the support archive lead to in a part, those of its own strings left out.
 function suppliedLeads(reaching Reaching, name String) returns String
-	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	if not reaching.isReached() then return reaching.refusal.clone()
 	var texts = ast.StringList.create(0)
 	for number in reaching.part().sections 'sections'
 		if reaching.part().sectionAt(number).name != ".text.{name}" or not isOfSupportArchive(reaching.part(), member: reaching.part().memberHolding(number)) then continue 'sections'
@@ -921,7 +934,7 @@ test 'each function of the support archive finds what it calls'
 		for name in names 'names'
 			let caller = elfLink("a", objects: [elfCaller("main", calls: [name.clone()], number: callOf(machine))], machine: machine)
 			let reaching = reachingOf(PartRequest.make(["main"], own: [caller], support: support.clone(), system: system.clone(), opensLibraries: false, platform: platformOf(machine)))
-			let wrong = unfollowed(reaching.part()) if reaching.reach.isSome() else reaching.refusal.clone()
+			let wrong = unfollowed(reaching.part()) if reaching.isReached() else reaching.refusal.clone()
 			if wrong != "" then lacking.push("{name}: {wrong}")
 		end 'names'
 		Expect.equal(lacking.joined(separator: "; "), expected: "")

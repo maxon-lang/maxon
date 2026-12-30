@@ -492,6 +492,10 @@ end 'TokenKind'
 A `union` declares a fixed set of cases, each of which may carry **associated values**. A value of a union
 is exactly one case with its payload, and `match` is how you read it.
 
+A lookup that can miss throws a named error. Handle a missing key with `try scores.get(name) otherwise 0`
+or ask only about presence with `scores.contains(name)`. To store an absence, declare a union beside the type
+that stores it. For example, `ProcessEntry.parent` holds a `ProcessParent` with cases `parentless` and `child(of Pid)`.
+
 ```maxon
 typealias Amount = int(i64.min to i64.max)
 
@@ -730,7 +734,7 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 A union with no payload is a bare tag. A union of two cases, one that carries a value and one that carries
 nothing, is that value alone where the value's type has a bit pattern that no value of it has (a record, an
 array, a `String`, an integer with room below its range, an enum or a `bool`, among others): the pattern stands
-for the empty case, as in `Option with Point`. Otherwise, a union of at most seven cases, each with no payload
+for the empty case, as in `NextTask` above. Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
 service handle or a promise), is one machine word: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,

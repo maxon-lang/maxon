@@ -46,7 +46,7 @@ end 'ArchiveKind'
 union PackageRequest
 	help
 	refused(message String)
-	package(target Option with String, skipTests bool)
+	package(target SuppliedText, skipTests bool)
 end 'PackageRequest'
 
 function packageUsage() returns StringArray
@@ -54,12 +54,12 @@ function packageUsage() returns StringArray
 end 'packageUsage'
 
 function packageRequest(args StringArray) returns PackageRequest
-	var target = Option.none as Option with String
+	var target = SuppliedText.omitted
 	var skipTests = false
 	for arg in args 'arguments'
 		if arg.startsWith(packageTargetFlag) 'target'
 			let named = try arg.cutPrefix(packageTargetFlag) otherwise panic("packageRequest: the flag starts it")
-			target = nonEmptyText(named)
+			target = try SuppliedText.given(nonEmptyText(named)) otherwise SuppliedText.omitted
 		end 'target' else if arg == packageSkipTestsFlag 'skip'
 			skipTests = true
 		end 'skip' else if isHelpFlag(arg) 'help'
@@ -79,7 +79,7 @@ function runPackage(args StringArray, root String, host ReleaseHost, mutates pro
 	end 'request'
 end 'runPackage'
 
-function packaged(root String, asked Option with String, skipTests bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+function packaged(root String, asked SuppliedText, skipTests bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
 	try packageAsked(root, asked: asked, skipTests: skipTests, host: host, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
 		terminal.complain(refusal.message())
 		return exitFailed
@@ -87,14 +87,14 @@ function packaged(root String, asked Option with String, skipTests bool, host Re
 	return exitOK
 end 'packaged'
 
-function packageAsked(root String, asked Option with String, skipTests bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+function packageAsked(root String, asked SuppliedText, skipTests bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	try requireBuiltCompiler(root, host: host)
 	let targets = try releaseTargetsOrRefuse(root)
 	// The host is asked for first: one that is no target packages nothing, whatever target is asked for.
 	var target = try hostReleaseTarget(targets, host: host)
 	match asked 'asked'
-		some(name) then target = try namedReleaseTarget(targets, name: name, asked: name)
-		none then break
+		given(name) then target = try namedReleaseTarget(targets, name: name, asked: name)
+		omitted then break
 	end 'asked'
 	if target.name == host.target 'native'
 		try packageNative(root, target: target, skipTests: skipTests, host: host, processes: processes, terminal: terminal)
@@ -144,18 +144,15 @@ end 'hostReleaseTarget'
 
 // The version in what a compiler answers to `version`, `maxon <version> (...)`. The words after it name the commit and the target,
 // and say nothing of the version.
-function versionInAnswer(answer String) returns Option with String
+function versionInAnswer(answer String) returns String throws Miss
 	let words = answer.splitOn()
-	let version = try words.get(versionWordPlace) otherwise return Option.none
-	return Option.some(version.clone())
+	let version = try words.get(versionWordPlace) otherwise throw Miss.notFound
+	return version.clone()
 end 'versionInAnswer'
 
 function reportedVersion(program String, root String, mutates processes P, mutates terminal T) uses P, T returns String throws Refusal where P implements ProcessDoor, T implements Terminal
 	let answer = try requiredRun(ProcessRequest.of(program, arguments: ["version"], directory: root), processes: processes, terminal: terminal)
-	match consumes versionInAnswer(answer.stdout) 'version'
-		some(version) then return version
-		none then throw Refusal.because("release: {program} version answered no version")
-	end 'version'
+	return try versionInAnswer(answer.stdout) otherwise throw Refusal.because("release: {program} version answered no version")
 end 'reportedVersion'
 
 function packageNative(root String, target ReleaseTarget, skipTests bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
@@ -181,7 +178,7 @@ function runSuites(root String, target ReleaseTarget, host ReleaseHost, mutates 
 	if host.isWindows() 'windows'
 		// A PowerShell launcher's streams cannot share a file through the process door: standard output takes the log, and
 		// standard error follows it.
-		request.outputFile = Option.some(logPath.path.clone())
+		request.outputFile = SuppliedText.given(logPath.path.clone())
 		ran = try ranResult(processes.run(request), command: request.commandText())
 		if not ran.stderr.isEmpty() then try writeFile(logPath, text: "{try readFile(logPath)}{ran.stderr}")
 	end 'windows' else 'posix'

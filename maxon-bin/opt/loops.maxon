@@ -79,11 +79,10 @@ export type LoopFacts
 					let isOwn = f.instrAt(k).op == ir.Opcode.opOwnAt
 					if isOwn then owned = true
 					// reached is the instruction that says how x reaches its array: itself, or what gave it its box.
-					let reached = Option.some(k) if isOwn else boxGiver(f, defs: flow.defs, x: f.instrAt(k))
 					var at = ir.noReg
 					var wrote = otherWrites
-					if reached.isSome() 'box'
-						let through = f.instrAt(reached.unwrap())
+					if let reached = try (k if isOwn else boxGiver(f, defs: flow.defs, x: f.instrAt(k))) 'box'
+						let through = f.instrAt(reached)
 						at = reachedPlace(through)
 						if at != ir.noReg then wrote = oneTaggedPlace if reachesTaggedWord(through) else oneBoxPlace
 					end 'box'
@@ -134,7 +133,7 @@ export type LoopFacts
 	end 'markPlaces'
 
 	// existingPreheader is the block of f that alone enters loop l, when it does by a jump to the header.
-	export function existingPreheader(f ir.IrFunction, l Count, flow ir.Flow) returns Option with Count
+	export function existingPreheader(f ir.IrFunction, l Count, flow ir.Flow) returns Count throws Miss
 		let head = loops.headerAt(l)
 		var entering = 0 as Count
 		var from = head
@@ -145,10 +144,10 @@ export type LoopFacts
 				from = p
 			end 'entering'
 		end 'preds'
-		if entering != 1 or flow.endsInFailure(from) then return Option.none
+		if entering != 1 or flow.endsInFailure(from) then throw Miss.notFound
 		let b = flow.segBlockAt(from)
-		if f.blockAt(b).term.kind != ir.TermKind.termJump then return Option.none
-		return Option.some(b)
+		if f.blockAt(b).term.kind != ir.TermKind.termJump then throw Miss.notFound
+		return b
 	end 'existingPreheader'
 
 	// isInnermost is whether loop l holds no other loop's header.

@@ -150,7 +150,10 @@ type Passed
 	end 'nothing'
 end 'Passed'
 
-typealias Passage = Option with Passed
+union Passage
+	nothingToPass
+	passing(passed Passed)
+end 'Passage'
 
 // Socket is a socket: what it keeps of bounds and its peer; the packets that were sent to it, the first first; what its own hold of its buffer (charged);
 // the halves of it that have ended; whether an error waits for its next call (sk_err, which is ECONNRESET); whether a send that waits for
@@ -166,7 +169,7 @@ type Socket implements FileObject
 	var passing as Passage
 
 	static function make(kind SocketKind, peer ObjectIndex) returns Socket
-		return Socket{keeps: kind, peer: peer, packets: SocketPackets.create(0), charged: 0, ended: SocketEnds.none(), reset: false, roomTold: false, passing: Option.none}
+		return Socket{keeps: kind, peer: peer, packets: SocketPackets.create(0), charged: 0, ended: SocketEnds.none(), reset: false, roomTold: false, passing: Passage.nothingToPass}
 	end 'make'
 
 	function wakeSources(at ObjectIndex, files OpenFiles, mutates sources WakeSources)
@@ -212,7 +215,7 @@ type Socket implements FileObject
 		end 'packets'
 		if keeps == SocketKind.packets and not packets.isEmpty() then passed.freed = packets.remove(0).cost
 		if passed.freed > 0 then memory.races.adds(channelPoint(at, part: ChannelPart.room))
-		passing = Option.some(passed)
+		passing = Passage.passing(passed)
 		return Transfer.done(errnoWord(linuxEfault) if faulted and moved == 0 else moved, events: 0)
 	end 'taken'
 
@@ -280,7 +283,7 @@ type Socket implements FileObject
 	function sends(mutates self, mutates races Races, consumes passed Passed, waited bool)
 		if waited then races.takes(channelPoint(peer, part: ChannelPart.room))
 		races.adds(channelPoint(peer, part: ChannelPart.data))
-		passing = Option.some(passed)
+		passing = Passage.passing(passed)
 	end 'sends'
 
 	// shut ends halves of the socket and the other ones of its peer, and is the events that whoever watches the socket is told of.
@@ -290,12 +293,15 @@ type Socket implements FileObject
 		var passed = Passed.nothing(peer)
 		if (halves and receivingEnded) != 0 then passed.ended = passed.ended or sendingEnded
 		if (halves and sendingEnded) != 0 then passed.ended = passed.ended or receivingEnded
-		passing = Option.some(passed)
+		passing = Passage.passing(passed)
 		return reportableEvents()
 	end 'shut'
 
-	function passes(mutates self) returns Option with Passed
-		return exchange(passing, value: Passage.none)
+	function passes(mutates self) returns Passed throws Miss
+		return match consumes exchange(passing, value: Passage.nothingToPass) 'passage'
+			nothingToPass throws Miss.notFound
+			passing(passed) gives passed
+		end 'passage'
 	end 'passes'
 
 	// receives wakes with whatever comes a send that waits for room too, which then looks for itself; a read that gives room back wakes nobody
@@ -327,12 +333,16 @@ type Socket implements FileObject
 		return events
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+	function watched() returns bool
+		return true
+	end 'watched'
+
+	function watchPoints(at ObjectIndex, events Count) returns Points
 		var points = Points.create(0)
 		if (events and linuxEpollIn) != 0 then points.push(channelPoint(at, part: ChannelPart.data))
 		if (events and linuxEpollOut) != 0 then points.push(channelPoint(peer, part: ChannelPart.room))
 		if events != 0 then points.append(ended.points(at))
-		return Option.some(points)
+		return points
 	end 'watchPoints'
 
 	function closePoints(at ObjectIndex, file OpenFile) returns Points
@@ -340,23 +350,23 @@ type Socket implements FileObject
 	end 'closePoints'
 
 	function expiry(files OpenFiles) returns Deadline
-		return Option.none
+		return Deadline.endless
 	end 'expiry'
 
 	function clockReached(mutates self, now Count) returns Count
 		return 0
 	end 'clockReached'
 
-	function status(at ObjectIndex) returns Option with FileStatus
-		return Option.some(socketStatus(at))
+	function status(at ObjectIndex) returns FileStatus throws Miss
+		return socketStatus(at)
 	end 'status'
 
-	function unread() returns Option with Count
+	function unread() returns Count throws Miss
 		var bytes = 0 as Count
 		for packet in packets 'packets'
 			bytes = heldSum(bytes, b: packet.data.left())
 		end 'packets'
-		return Option.some(bytes)
+		return bytes
 	end 'unread'
 
 	// turn is the first's alone for packets (__skb_wait_for_more_packets, unix_wait_for_peer), and everyone's for a stream.
@@ -371,12 +381,12 @@ type Socket implements FileObject
 	// closed ends both halves of the peer, which gets an error where the socket had something that no read took.
 	function closed(mutates self, file OpenFile) returns Count
 		_ = self.shut(bothEnded)
-		var passed = self.passes().unwrap()
+		var passed = try self.passes() otherwise panic("model: a socket that was shut passes nothing to its peer")
 		passed.reset = not packets.isEmpty()
 		for packet in exchange(packets, value: SocketPackets.create(0)) 'unread'
 			passed.freed = heldSum(passed.freed, b: packet.cost)
 		end 'unread'
-		passing = Option.some(passed)
+		passing = Passage.passing(passed)
 		return 0
 	end 'closed'
 

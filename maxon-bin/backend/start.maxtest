@@ -1,19 +1,22 @@
-// dataSymbolAt is where the unit defines a data symbol, which it defines once at most.
-function dataSymbolAt(u CodeUnit, symbol String) returns Option with Count
-	var found = Option.none as Option with Count
+function hasDataSymbol(u CodeUnit, symbol String) returns bool
+	var found = false
 	for def in u.dataSymbols 'symbols'
 		if def.symbol != symbol then continue 'symbols'
-		if found.isSome() then panic("the unit defines {symbol} twice")
-		found = Option.some(def.offset)
+		if found then panic("the unit defines {symbol} twice")
+		found = true
 	end 'symbols'
 	return found
-end 'dataSymbolAt'
+end 'hasDataSymbol'
 
 function definedAt(u CodeUnit, symbol String) returns Count
-	return match consumes dataSymbolAt(u, symbol: symbol) 'at'
-		some(at) gives at
-		none gives panic("the unit does not define {symbol}")
-	end 'at'
+	for (i, def) in u.dataSymbols.enumerated() 'symbols'
+		if def.symbol != symbol then continue 'symbols'
+		for j in table.successor(i as Count) upto u.dataSymbols.count() 'later'
+			if u.dataSymbols.get(j).symbol == symbol then panic("the unit defines {symbol} twice")
+		end 'later'
+		return def.offset
+	end 'symbols'
+	panic("the unit does not define {symbol}")
 end 'definedAt'
 
 // holdsAt is whether the unit's data holds the bytes from at.
@@ -25,7 +28,7 @@ function holdsAt(u CodeUnit, at Count, bytes ByteArray) returns bool
 	return true
 end 'holdsAt'
 
-function startUnitOf(platform ast.Target, consumes coverage Option with CoverageImage, consumes heapProfile Option with String) returns CodeUnit
+function startUnitOf(platform ast.Target, consumes coverage CoveragePlan, consumes heapProfile HeapProfiling) returns CodeUnit
 	return emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: coverage, heapProfile: heapProfile), options: RuntimeOptions.make(false), target: platform)
 end 'startUnitOf'
 
@@ -45,7 +48,7 @@ end 'expectHandlerFrame'
 test 'the fault and interrupt handlers describe the stack below the signal return'
 	for machine in nativeTargets 'targets'
 		if machine.system == ast.TargetSystem.windows then continue 'targets'
-		let u = startUnitOf(machine, coverage: Option.none, heapProfile: Option.none)
+		let u = startUnitOf(machine, coverage: CoveragePlan.off, heapProfile: HeapProfiling.off)
 		let arm = machine.arch == ast.TargetArch.arm64
 		let scratch = table.alignUp(signalFaultFrameSize, alignment: arm64StackAlignment)
 		expectHandlerFrame(u, symbol: faultSymbol, size: target.sum(scratch, b: arm64FrameRecordBytes) if arm else signalFaultFrameSize)
@@ -56,7 +59,7 @@ end 'the fault and interrupt handlers describe the stack below the signal return
 test 'the start unit of a build given --heap-profile holds the path of its .mxheap file above the build id the link stamps'
 	let windows = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)
 	let path = "C:/p/a.exe.mxheap"
-	let u = startUnitOf(windows, coverage: Option.none, heapProfile: Option.some(path.clone()))
+	let u = startUnitOf(windows, coverage: CoveragePlan.off, heapProfile: HeapProfiling.recording(path.clone()))
 	let id = definedAt(u, symbol: heapProfileBuildIdSymbol)
 	let at = definedAt(u, symbol: ir.rtSymbol(ir.Rt.rtHeapProfilePath))
 	if at != target.sum(id, b: heapProfileBuildIdBelow) then panic("the path is not heapProfileBuildIdBelow above the build id")
@@ -64,16 +67,23 @@ test 'the start unit of a build given --heap-profile holds the path of its .mxhe
 	target.pushZeros(zeros, n: heapProfileBuildIdBelow)
 	if not holdsAt(u, at: id, bytes: zeros) then panic("the build id's word is not laid down as zeros for the link")
 	if not holdsAt(u, at: at, bytes: systemPath(path, system: ast.TargetSystem.windows)) then panic("the path is not the one Windows' open takes")
-	let plain = startUnitOf(windows, coverage: Option.none, heapProfile: Option.none)
-	if dataSymbolAt(plain, symbol: heapProfileBuildIdSymbol).isSome() or dataSymbolAt(plain, symbol: ir.rtSymbol(ir.Rt.rtHeapProfilePath)).isSome() then panic("a plain build has the heap profile's data")
+	let plain = startUnitOf(windows, coverage: CoveragePlan.off, heapProfile: HeapProfiling.off)
+	if hasDataSymbol(plain, symbol: heapProfileBuildIdSymbol) or hasDataSymbol(plain, symbol: ir.rtSymbol(ir.Rt.rtHeapProfilePath)) then panic("a plain build has the heap profile's data")
 end
 
-// fixupOf is where the unit's code first names a symbol.
-function fixupOf(u CodeUnit, symbol String) returns Option with Count
+function hasFixup(u CodeUnit, symbol String) returns bool
 	for fixup in u.asm.symbolFixups 'fixups'
-		if fixup.symbol == symbol then return Option.some(fixup.pos)
+		if fixup.symbol == symbol then return true
 	end 'fixups'
-	return Option.none
+	return false
+end 'hasFixup'
+
+// fixupOf is where the unit's code first names a symbol.
+function fixupOf(u CodeUnit, symbol String) returns Count throws Miss
+	for fixup in u.asm.symbolFixups 'fixups'
+		if fixup.symbol == symbol then return fixup.pos
+	end 'fixups'
+	throw Miss.notFound
 end 'fixupOf'
 
 // codeDefined is whether the unit defines the code of a symbol.
@@ -86,30 +96,27 @@ end 'codeDefined'
 
 // namedAt is where the unit's code first names a symbol, which it names.
 function namedAt(u CodeUnit, symbol String) returns Count
-	return match consumes fixupOf(u, symbol: symbol) 'at'
-		some(at) gives at
-		none gives panic("the unit's code does not name {symbol}")
-	end 'at'
+	return try fixupOf(u, symbol: symbol) otherwise panic("the unit's code does not name {symbol}")
 end 'namedAt'
 
 // servingUnitOf is the start unit of a program that can open a foreign library.
 function servingUnitOf(platform ast.Target) returns CodeUnit
 	var options = RuntimeOptions.make(false)
 	options.servesForeign = true
-	return emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none, heapProfile: Option.none), options: options, target: platform)
+	return emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: CoveragePlan.off, heapProfile: HeapProfiling.off), options: options, target: platform)
 end 'servingUnitOf'
 
 test 'the entry calls the life of a worker of a foreign library where the program has one alone, before it names its fault handler'
 	let windows = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)
 	let serve = ir.rtSymbol(ir.Rt.rtServeForeign)
-	let plain = startUnitOf(windows, coverage: Option.none, heapProfile: Option.none)
-	if fixupOf(plain, symbol: serve).isSome() then panic("the entry of a plain build calls {serve}")
+	let plain = startUnitOf(windows, coverage: CoveragePlan.off, heapProfile: HeapProfiling.off)
+	if hasFixup(plain, symbol: serve) then panic("the entry of a plain build calls {serve}")
 	if codeDefined(plain, symbol: workerConsoleSymbol) then panic("a plain build has the console handler of a worker")
 	let u = servingUnitOf(windows)
 	let call = namedAt(u, symbol: serve)
 	let handler = namedAt(u, symbol: faultSymbol)
 	if call >= handler then panic("the entry names its fault handler before it calls {serve}")
-	if not fixupOf(u, symbol: workerConsoleSymbol).isSome() or not codeDefined(u, symbol: workerConsoleSymbol) then panic("the entry does not give {serve} the worker's console handler")
+	if not hasFixup(u, symbol: workerConsoleSymbol) or not codeDefined(u, symbol: workerConsoleSymbol) then panic("the entry does not give {serve} the worker's console handler")
 end
 
 // sectionCode is the code of the section that a symbol starts, with 0 for each address that the link fills in.
@@ -129,7 +136,7 @@ end 'sectionCode'
 let callBytes = 5 as Count
 
 test 'the entry of an x64 Linux program that can open a foreign library calls the role before the context, and is a plain one but for the call'
-	let plain = startUnitOf(ast.Target.linuxX64(), coverage: Option.none, heapProfile: Option.none)
+	let plain = startUnitOf(ast.Target.linuxX64(), coverage: CoveragePlan.off, heapProfile: HeapProfiling.off)
 	let u = servingUnitOf(ast.Target.linuxX64())
 	for symbol in foreignRoleSymbols(ast.TargetSystem.linux) 'symbols'
 		if codeDefined(plain, symbol: symbol) then panic("a plain build has the {symbol}")
@@ -350,23 +357,15 @@ function workerProgram() returns CodeUnit
 	return u
 end 'workerProgram'
 
-// workerStarted runs an x64 Linux program with a foreign library from entry, with the argument, and gives what it wrote and how it ended;
-// none on a host that does not run it, where it is only linked.
-function workerStarted(entry String, argument String) returns Option with MxCollectedOutput
+// The link runs on every host, even where the image cannot run.
+function expectWorkerStarted(entry String, argument String, code ExitCode, told String)
 	let platform = ast.Target.linuxX64()
 	var own = UnitList.create(0)
 	own.push(servingUnitOf(platform))
 	own.push(workerProgram())
 	let linked = linkedFrom(LinkUnits.make(testReady(platform, count: false), own: own), entry: entry, platform: platform)
-	if ast.Target.host().name() != platform.name() then return Option.none
-	return Option.some(runImageCollected(linked.image, name: "maxon_foreign_role", arguments: [argument.clone()]))
-end 'workerStarted'
-
-// expectWorkerStarted holds such a start to its exit code and to what it writes to standard error.
-function expectWorkerStarted(entry String, argument String, code ExitCode, told String)
-	let ran = workerStarted(entry, argument: argument)
-	if not ran.isSome() then return
-	let out = ran.unwrap()
+	if ast.Target.host().name() != platform.name() then return
+	let out = runImageCollected(linked.image, name: "maxon_foreign_role", arguments: [argument.clone()])
 	if target.shellExitCodeOf(out.status) != code then panic("started with {Hex.encode(argument.toByteArray())}, the program ends with {target.endWords(out.status)}, expected {code}")
 	table.assertEqStr(out.stderr, expected: told, label: "standard error")
 end 'expectWorkerStarted'
@@ -484,7 +483,7 @@ test 'the loader of an x64 Linux worker gives every thread, one of C\'s too, the
 	own.push(threadsProgram())
 	let linked = linkedFrom(LinkUnits.make(testReady(platform, count: false), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), platform: platform)
 	if ast.Target.host().name() != platform.name() then return
-	let out = runImageCollected(linked.image, name: "maxon_foreign_threads", arguments: [foreignMarkerArgument.clone()], under: Option.some(hostLoader(platform.arch)))
+	let out = runImageCollected(linked.image, name: "maxon_foreign_threads", arguments: [foreignMarkerArgument.clone()], under: ImageRunner.loader(hostLoader(platform.arch)))
 	if target.shellExitCodeOf(out.status) != servedExitCode then panic("the program {target.endWords(out.status)}: {out.stderr}")
 end 'the loader of an x64 Linux worker gives every thread, one of C\'s too, the two words of its running stack, and an entry from C has a record in them'
 
@@ -493,7 +492,7 @@ test 'the path of a coverage build follows the last counter of its image'
 	var runs = CoverageRunList.create(0)
 	runs.push(CoverageRun.make("main.counts", count: 3))
 	let path = "/p/a.mxcov"
-	let u = startUnitOf(linux, coverage: Option.some(CoverageImage.make(runs, path: path.clone())), heapProfile: Option.none)
+	let u = startUnitOf(linux, coverage: CoveragePlan.instrumented(CoverageImage.make(runs, path: path.clone())), heapProfile: HeapProfiling.off)
 	let image = definedAt(u, symbol: coverageImageSymbol)
 	let at = definedAt(u, symbol: coveragePathSymbol)
 	if at != target.sum(image, b: mxdbg.covCounterOffset(3)) then panic("the path does not follow the last counter")
@@ -601,7 +600,7 @@ end 'rt.returnPreempt leaves every register and flag as the return left them, an
 
 test 'a kept start unit keeps the kind of each section and the steps of its routines'
 	for platform in [ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as ast.TargetList 'targets'
-		let u = startUnitOf(platform, coverage: Option.none, heapProfile: Option.none)
+		let u = startUnitOf(platform, coverage: CoveragePlan.off, heapProfile: HeapProfiling.off)
 		var routines = 0 as Count
 		for section in u.sections 'sections'
 			if section.kind == SectionKind.routine then routines = routines + 1

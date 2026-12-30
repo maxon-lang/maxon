@@ -4,15 +4,23 @@
 // assignment to the variable, a call that takes it by address, and a growth of it or of a payload lent from it, which puts
 // a new box in place of the one that all empty arrays share.
 
-// lentPlace is the place among the lent places that the local is lent, or none for a variable that is lent nothing.
-function lentPlace(l Lowerer, local ast.LocalID) returns Option with Count
+// lentPlace is the place among the lent places that the local is lent.
+function lentPlace(l Lowerer, local ast.LocalID) returns Count throws Miss
 	var i = l.lentPlaces.count()
 	while i > 0 'places'
 		i = i - 1
-		if l.lentPlaceAt(i).local == local then return Option.some(i)
+		if l.lentPlaceAt(i).local == local then return i
 	end 'places'
-	return Option.none
+	throw Miss.notFound
 end 'lentPlace'
+
+// isLentPlace is whether the local is lent a place.
+function isLentPlace(l Lowerer, local ast.LocalID) returns bool
+	for i in 0 upto l.lentPlaces.count() 'places'
+		if l.lentPlaceAt(i).local == local then return true
+	end 'places'
+	return false
+end 'isLentPlace'
 
 // lendElementTo lends the variable local, of a loop, the element of the array the slot held holds at the index the slot
 // index holds.
@@ -128,9 +136,7 @@ end 'payloadForm'
 // assignLent lowers an assignment of v to a variable that is lent a place: v replaces what the place holds, which is
 // dropped, and the variable is lent the new value. It is false for any other variable.
 function assignLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, v Reg) returns bool
-	let found = lentPlace(l, local: local)
-	if not found.isSome() then return false
-	let at = found.unwrap()
+	let at = try lentPlace(l, local: local) otherwise return false
 	let place = l.lentPlaceAt(at).clone()
 	match place.source 'source'
 		element(held, index, box) then storeElementLent(l, p: p, ms: ms, box: box, held: held, index: index, v: v, t: place.ty)
@@ -202,13 +208,8 @@ function subjectWritten(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	end 'owed'
 end 'subjectWritten'
 
-// lentAddress is the place a call that takes the lent variable local by address is given: what it is lent lies there, or in
-// a slot that holds it until the call returns, and the variable is lent it again after the call (writeBack). It is noReg
-// for any other variable.
-function lentAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns Reg
-	let found = lentPlace(l, local: local)
-	if not found.isSome() then return noReg
-	let at = found.unwrap()
+// Where the call takes a slot in place of the lent value, writeBack lends the variable its value again.
+function lentAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at Count) returns Reg
 	let place = l.lentPlaceAt(at).clone()
 	let addr = match place.source 'source'
 		element(held, index, box) gives elementAddress(l, p: p, ms: ms, box: box, held: held, index: index)

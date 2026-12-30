@@ -105,11 +105,10 @@ type Row
 		return Row{loop: loop.clone(), reason: reason.clone(), line: line}
 	end 'make'
 
-	// refusal is the failure of the row where it does not admit the loop that it explains.
-	function refusal(held Loop) returns Option with String
-		if not held.endsOnTime or reason == subjectReason then return Option.none
-		return Option.some("{ledgerPath}:{line}: the loop '{held.label}' of {held.scope}, at {held.file}:{held.line}, ends on time alone, which `{reason}` does not admit. {held.fixedWaitFix()} the row reads\n{held.rowLine(subjectReason)}")
-	end 'refusal'
+	function requireAllowed(held Loop) throws Refusal
+		if not held.endsOnTime or reason == subjectReason then return
+		throw Refusal.invalid("{ledgerPath}:{line}: the loop '{held.label}' of {held.scope}, at {held.file}:{held.line}, ends on time alone, which `{reason}` does not admit. {held.fixedWaitFix()} the row reads\n{held.rowLine(subjectReason)}")
+	end 'requireAllowed'
 
 	function explains(other Loop) returns bool
 		return loop.file == other.file and self.namesAlike(other)
@@ -120,6 +119,16 @@ type Row
 		return loop.scope == other.scope and loop.label == other.label
 	end 'namesAlike'
 end 'Row'
+
+union Refusal implements Error
+	invalid(message String)
+
+	function text() returns String
+		return match self 'problem'
+			invalid(message) gives message.clone()
+		end 'problem'
+	end 'text'
+end 'Refusal'
 
 typealias Rows = Array with Row
 
@@ -176,9 +185,8 @@ function problems(report String, texts Texts) returns StringArray throws sys.Fai
 	let rows = rowsOf(texts.rows, problems: found)
 	let states = try statesOf(texts, problems: found)
 	for row in rows 'reasons'
-		match reasonFault(row, states: states) 'fault'
-			some(wrong) then found.push("{ledgerPath}:{row.line}: {wrong}")
-			none then continue 'reasons'
+		try requireReason(row, states: states) otherwise (fault) 'fault'
+			found.push("{ledgerPath}:{row.line}: {fault.text()}")
 		end 'fault'
 	end 'reasons'
 	addUnused(states, rows: rows, problems: found)
@@ -360,16 +368,16 @@ function namesNoSupportFile(file String) returns bool
 	return file.startsWith(specsRoot) or file.endsWith(testFileExtension)
 end 'namesNoSupportFile'
 
-// reasonFault is what is wrong with the reason of the row, if it is none of the closed set. lookUntil is itself a loop that looks
+// lookUntil is itself a loop that looks
 // again, for the state it is given: its row names the union, which no other may.
-function reasonFault(row Row, states States) returns Option with String
-	if row.reason == subjectReason or row.reason == pacedReason then return Option.none
-	let state = try row.reason.cutPrefix(noEventPrefix) otherwise return Option.some("\"{row.reason}\" is no reason: one is {reasonForms}")
-	if state == listedStates and stateHomes.contains(row.loop.file) then return Option.none
-	if not namesNoSupportFile(row.loop.file) then return Option.some("a program of {testsRoot} looks for a state that nothing reports with lookUntil ({stateHomes.joined(separator: ", ")}), never in a loop of its own: make {state} a member of {listedStates}, if it is none, and call lookUntil")
-	if states.contains(state) then return Option.none
-	return Option.some("\"{state}\" is no state of the closed list, which is the members of {listedStates} ({stateHomes.joined(separator: ", ")}) and the lines of {statesPath}: look for its event on every host that the test runs on, and only where there is none add the state, with why nothing reports it")
-end 'reasonFault'
+function requireReason(row Row, states States) throws Refusal
+	if row.reason == subjectReason or row.reason == pacedReason then return
+	let state = try row.reason.cutPrefix(noEventPrefix) otherwise throw Refusal.invalid("\"{row.reason}\" is no reason: one is {reasonForms}")
+	if state == listedStates and stateHomes.contains(row.loop.file) then return
+	if not namesNoSupportFile(row.loop.file) then throw Refusal.invalid("a program of {testsRoot} looks for a state that nothing reports with lookUntil ({stateHomes.joined(separator: ", ")}), never in a loop of its own: make {state} a member of {listedStates}, if it is none, and call lookUntil")
+	if states.contains(state) then return
+	throw Refusal.invalid("\"{state}\" is no state of the closed list, which is the members of {listedStates} ({stateHomes.joined(separator: ", ")}) and the lines of {statesPath}: look for its event on every host that the test runs on, and only where there is none add the state, with why nothing reports it")
+end 'requireReason'
 
 // addUnused adds each state of the ledger's own file that no row names. A member of the union has its use in hasCome and its callers.
 function addUnused(states States, rows Rows, mutates problems StringArray)
@@ -395,19 +403,28 @@ function addMismatches(rows Rows, loops Loops, mutates problems StringArray)
 	end 'loops'
 	var others = Rows.create(0)
 	for row in rows 'subjects'
-		if row.reason != subjectReason or not takeFirst(loops, taken: taken, row: row, anywhere: false, onTime: true).isSome() then others.push(row.clone())
+		if row.reason == subjectReason 'subject'
+			if let _ = try takeFirst(loops, taken: taken, row: row, anywhere: false, onTime: true) 'taken'
+				continue 'subjects'
+			end 'taken'
+		end 'subject'
+		others.push(row.clone())
 	end 'subjects'
 	var stale = Rows.create(0)
 	for row in others 'others'
-		match takeSteadyFirst(loops, taken: taken, row: row, anywhere: false) 'found'
-			some(at) then addRefusal(row, loop: try loops.get(at) otherwise panic("a loop out of the report"), problems: problems)
-			none then stale.push(row.clone())
-		end 'found'
+		let at = try takeSteadyFirst(loops, taken: taken, row: row, anywhere: false) otherwise 'stale'
+			stale.push(row.clone())
+			continue 'others'
+		end 'stale'
+		let loop = try loops.get(at) otherwise panic("a loop out of the report")
+		try row.requireAllowed(loop) otherwise (fault) 'refused'
+			problems.push(fault.text())
+		end 'refused'
 	end 'others'
 	for row in stale 'stale'
-		let fix = match takeSteadyFirst(loops, taken: taken, row: row, anywhere: true) 'moved'
-			some(at) gives "it now reads\n{movedRow(row, loop: try loops.get(at) otherwise panic("a loop out of the report"))}"
-			none gives "delete it"
+		var fix = "delete it"
+		if let at = try takeSteadyFirst(loops, taken: taken, row: row, anywhere: true) 'moved'
+			fix = "it now reads\n{movedRow(row, loop: try loops.get(at) otherwise panic("a loop out of the report"))}"
 		end 'moved'
 		problems.push("{ledgerPath}:{row.line}: {row.loop.file} has no loop '{row.loop.label}' of {row.loop.scope} that sleeps, yields or ends on time: {fix}")
 	end 'stale'
@@ -421,28 +438,22 @@ function movedRow(row Row, loop Loop) returns String
 	return loop.rowLine(subjectReason if loop.endsOnTime else row.reason.clone())
 end 'movedRow'
 
-function addRefusal(row Row, loop Loop, mutates problems StringArray)
-	match row.refusal(loop) 'refusal'
-		some(wrong) then problems.push(wrong.clone())
-		none then return
-	end 'refusal'
-end 'addRefusal'
-
 // takeSteadyFirst is takeFirst of a loop that does not end on time where there is one, and of one that does where there is none.
-function takeSteadyFirst(loops Loops, mutates taken Taken, row Row, anywhere bool) returns Option with Count
-	let steady = takeFirst(loops, taken: taken, row: row, anywhere: anywhere, onTime: false)
-	if steady.isSome() then return steady
-	return takeFirst(loops, taken: taken, row: row, anywhere: anywhere, onTime: true)
+function takeSteadyFirst(loops Loops, mutates taken Taken, row Row, anywhere bool) returns Count throws Miss
+	if let steady = try takeFirst(loops, taken: taken, row: row, anywhere: anywhere, onTime: false) 'steady'
+		return steady
+	end 'steady'
+	return try takeFirst(loops, taken: taken, row: row, anywhere: anywhere, onTime: true)
 end 'takeSteadyFirst'
 
 // takeFirst marks as taken the first loop not taken yet that ends on time or not, as onTime says, and that the row explains, or
 // anywhere that it names, and gives its place.
-function takeFirst(loops Loops, mutates taken Taken, row Row, anywhere bool, onTime bool) returns Option with Count
+function takeFirst(loops Loops, mutates taken Taken, row Row, anywhere bool, onTime bool) returns Count throws Miss
 	for (i, loop) in loops.enumerated() 'loops'
 		let fits = row.namesAlike(loop) if anywhere else row.explains(loop)
 		if not fits or loop.endsOnTime != onTime or (try taken.get(i as Count) otherwise panic("a loop with no mark")) then continue 'loops'
 		_ = try taken.set(i as Count, value: true) otherwise panic("a loop with no mark")
-		return Option.some(i as Count)
+		return i as Count
 	end 'loops'
-	return Option.none
+	throw Miss.notFound
 end 'takeFirst'

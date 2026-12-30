@@ -21,6 +21,11 @@ function trialString(doc JsonDoc, array JsonNodeId, at ElementIndex) returns Str
 	return item.stringValue.clone()
 end 'trialString'
 
+union TrialEdit
+	detect
+	saved(index Count)
+end 'TrialEdit'
+
 type RealTrial
 	var name as String
 	var editor as bool
@@ -28,7 +33,7 @@ type RealTrial
 	// Reduction can put the original text back, so the saved file must remain identifiable without a difference.
 	var edited as Count
 
-	static function make(consumes name String, editor bool, consumes states fuzz.EditStates, saved Option with Count = Option.none) returns RealTrial
+	static function make(consumes name String, editor bool, consumes states fuzz.EditStates, saved TrialEdit = TrialEdit.detect) returns RealTrial
 		let expected = editorSteps if editor else mutationSteps
 		if states.count() != expected then panic("fuzz: {name} needs {expected} states")
 		var changed = saved.clone()
@@ -45,11 +50,17 @@ type RealTrial
 				if file.path != original.path then panic("fuzz: {name} changed its file order")
 				if file.text == original.text then continue 'files'
 				if editor and step == editorSteps - 1 then panic("fuzz: {name} failed to restore {file.path}")
-				if step == primaryStep and not changed.isSome() then changed = Option.some(i as Count)
+				if step != primaryStep then continue 'files'
+				match changed 'edit'
+					detect then changed = TrialEdit.saved(i as Count)
+					saved(_) then continue 'files'
+				end 'edit'
 			end 'files'
 		end 'steps'
-		if not changed.isSome() then panic("fuzz: {name} edited no file")
-		let edited = changed.unwrap()
+		let edited = match changed 'edit'
+			detect gives panic("fuzz: {name} edited no file")
+			saved(index) gives index
+		end 'edit'
 		if edited >= paths.count() then panic("fuzz: {name} names a missing file")
 		return RealTrial{name: name, editor: editor, states: states, edited: edited}
 	end 'make'
@@ -115,7 +126,7 @@ type RealTrial
 			end 'files'
 			states.push(fuzz.GeneratedProgram.make(files))
 		end 'steps'
-		return RealTrial.make(name, editor: editor, states: states, saved: Option.some(edited))
+		return RealTrial.make(name, editor: editor, states: states, saved: TrialEdit.saved(edited))
 	end 'fromRecord'
 
 	function listing() returns String

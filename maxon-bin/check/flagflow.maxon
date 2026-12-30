@@ -147,7 +147,7 @@ function setPosition(mutates spared ast.FuncSparedMap, f ast.FuncID, position Co
 	end 'others'
 	if on then kept.push(position)
 	if kept.isEmpty() 'none'
-		_ = spared.remove(f as Count)
+		try spared.remove(f as Count) otherwise ignore
 	end 'none' else 'some'
 		spared.insert(f as Count, value: kept)
 	end 'some'
@@ -238,9 +238,7 @@ end 'notePayloads'
 // walkedCollection is the collection that the loop s walks, which it may walk through its enumerated().
 function walkedCollection(t ast.Tree, s ast.NodeID) returns ast.NodeID
 	let from = ast.forStmtFrom(t, id: s)
-	let callee = ast.memberCallee(t, call: from)
-	if not callee.isSome() then return from
-	let member = callee.unwrap()
+	let member = try ast.memberCallee(t, call: from) otherwise return from
 	return ast.memberExprObj(t, id: member) if ast.memberExprName(t, id: member) == enumeratedMethod else from
 end 'walkedCollection'
 
@@ -370,10 +368,8 @@ end 'seenAsWords'
 // namedPlace is the place of the subject that the name written bare at the node at names, by the declaration that the
 // resolve found for it where its text does not tell.
 function namedPlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, at ast.NodeID, name String) returns SubjectPlace
-	let binder = p.resolutionAt(ast.modIndex(ms.module)).localBinders.copied(at as Count)
 	let receiver = subject.index == ast.selfIndex
-	if binder.isSome() 'bound'
-		let declared = binder.unwrap()
+	if let declared = try p.resolutionAt(ast.modIndex(ms.module)).localBinders.copied(at as Count) 'bound'
 		if ms.tree().kindOf(declared) == ast.NodeKind.forStmt 'element'
 			var element as SubjectPlace
 			let lent = subject.lentBy(declared, place: element)
@@ -441,15 +437,20 @@ end 'placeMethod'
 // hasField is whether the record t, a generic or an instance of one too, has the field name.
 function hasField(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
 	let origin = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
-	return ast.typeKind(ms.types, reads: p.types, t: origin) == ast.TypeKind.record and ast.fieldNamed(p, ms: ms, from: ms.module, t: origin, name: name).isSome()
+	return ast.typeKind(ms.types, reads: p.types, t: origin) == ast.TypeKind.record and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: origin, name: name)
 end 'hasField'
+
+function recordFieldIndex(p ast.Project, ms ast.ModuleState, origin ast.TypeID, name String) returns Count throws ast.Miss
+	if ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record then throw ast.Miss.notFound
+	return try ast.fieldNamed(p, ms: ms, from: ms.module, t: origin, name: name)
+end 'recordFieldIndex'
 
 // fieldType is the type of the field name of a record of the type t, or none where t has no such field or the declarations do
 // not say its type (typeWithin).
 function fieldType(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
-	if t == ast.noType or not hasField(p, ms: ms, t: t, name: name) then return ast.noType
+	if t == ast.noType then return ast.noType
 	let origin = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
-	let at = ast.fieldNamed(p, ms: ms, from: ms.module, t: origin, name: name).unwrap()
+	let at = try recordFieldIndex(p, ms: ms, origin: origin, name: name) otherwise return ast.noType
 	return typeWithin(p, ms: ms, holder: t, t: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(at).ty)
 end 'fieldType'
 

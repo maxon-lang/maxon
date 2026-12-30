@@ -235,9 +235,8 @@ end 'cacheRootVariables'
 // another made: its build ID, which the link that made it wrote into buildIdField (backend.stampBuildId), or, for a compiler
 // whose link wrote none, as the seeds', the digest of its executable, hashed whole.
 function compilerIdentity() returns table.Digest
-	match builtId() 'stamped'
-		some(id) then return id.clone()
-		none then break
+	if let id = try builtId() 'stamped'
+		return id.clone()
 	end 'stamped'
 	let own = try Process.executablePath() otherwise panic("driver: {checkout.imageGoneText}")
 	let bytes = try File.readBinary(own) otherwise panic("driver: the compiler cannot read its own executable")
@@ -248,8 +247,7 @@ end 'compilerIdentity'
 // image in place of the zeros (backend.stampBuildId).
 let buildIdField = "maxon build id 00000000000000000000000000000000"
 
-// builtId is the build ID the link wrote into buildIdField, or none where the zeros are still there.
-function builtId() returns Option with table.Digest
+function builtId() returns table.Digest throws Miss
 	let field = buildIdField
 	let start = backend.buildIdPrefix.byteLength()
 	var hi = 0 as Word64
@@ -263,7 +261,7 @@ function builtId() returns Option with table.Digest
 		end 'decimal' else if c >= 97 and c <= 102 'letter'
 			v = (c - 87) as Word64
 		end 'letter' else 'other'
-			return Option.none
+			throw Miss.notFound
 		end 'other'
 		if c != 48 then any = true
 		if i < 16 'high'
@@ -272,9 +270,14 @@ function builtId() returns Option with table.Digest
 			lo = (lo shl 4) or v
 		end 'low'
 	end 'digits'
-	if not any then return Option.none
-	return Option.some(table.Digest.make(hi, lo: lo))
+	if not any then throw Miss.notFound
+	return table.Digest.make(hi, lo: lo)
 end 'builtId'
+
+union CacheClock
+	stamped(time Count)
+	unknown
+end 'CacheClock'
 
 // CacheSetup is how a compile uses the cache: its directory (none when the compile uses no cache), the digest of what every
 // key of the compile holds, and whether the compile compiles every module and holds what it makes to the entries it finds
@@ -290,38 +293,34 @@ type CacheSetup
 	// whose code may differ (readPrediction), so that the modules that name it find their entries before it is lowered; a compile in
 	// which a key took something that its module does not make is done again without (finishCompile).
 	var speculates as bool
-	// now is the file system's time when the compile began, which an entry's time is held to, or none where it cannot be read.
-	var now as Option with Count
+	var now as CacheClock
 	// keeping decides which modules' places are kept (cachePlaceOf).
 	var keeping as CacheKeeping
 	// index is every record of the store at dir, read as the compile began (StoreIndex.load), and store the process's writer.
 	var index as StoreIndex
-	var store as Option with SegmentStore.handle
+	var store as HeldStore
 	// writes is whether the compile puts records in the store. One that only reads it (CacheUse.reads) has no time and no writer
 	// either, so it copies no record forward, trims nothing and bounds nothing.
 	var writes as bool
 
 	static function off() returns CacheSetup
-		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: Option.none, keeping: CacheKeeping.all(), index: StoreIndex.none(), store: Option.none, writes: false}
+		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: CacheClock.unknown, keeping: CacheKeeping.everything, index: StoreIndex.none(), store: HeldStore.unopened, writes: false}
 	end 'off'
 
-	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now Option with Count, consumes store Option with SegmentStore.handle, writes bool, temporary Option with String = Option.none) returns CacheSetup
-		let keeping = CacheKeeping.of(dir, temporary: temporaryDirectory(temporary))
+	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now CacheClock, consumes store HeldStore, writes bool, temporary CacheTemporary = CacheTemporary.system) returns CacheSetup
+		let keeping = CacheKeeping.of(dir, temporary: temporary)
 		let index = StoreIndex.load(dir)
 		return CacheSetup{dir: dir, base: base, modules: modules, verifies: verifies, speculates: speculates, now: now, keeping: keeping, index: index, store: store, writes: writes}
 	end 'make'
 
 	// get is the record of kind under key that the store holds whole, its digest held as check says (storeGet).
-	function get(kind SealedKind, key table.Digest, check ContentsCheck) returns Option with SealedFile
-		return storeGet(index, store: store, kind: kind, key: key, now: now, check: check)
+	function get(kind SealedKind, key table.Digest, check ContentsCheck) returns SealedFile throws Miss
+		return try storeGet(index, store: store, kind: kind, key: key, now: now, check: check)
 	end 'get'
 
-	// contentsOf is a reader of the contents of the record that get gives, its digest held as it was read, or none.
-	function contentsOf(kind SealedKind, key table.Digest) returns Option with table.ByteReader
-		return match consumes get(kind, key: key, check: ContentsCheck.onRead) 'get'
-			some(file) gives Option.some(contentsIn(file))
-			none gives Option.none
-		end 'get'
+	function contentsOf(kind SealedKind, key table.Digest) returns table.ByteReader throws Miss
+		let file = try get(kind, key: key, check: ContentsCheck.onRead)
+		return contentsIn(file)
 	end 'contentsOf'
 
 	function put(kind SealedKind, key table.Digest, contents ByteArray)
@@ -439,10 +438,10 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 	h.addCount(entryFormat)
 	digestCompileKeyInputs(h, v: CompileKeyInputs.of(p, compiled: compiled, options: options))
 	let writes = options.cacheUse != CacheUse.reads
-	var now = Option.none as Option with Count
-	var store = Option.none as Option with SegmentStore.handle
+	var now = CacheClock.unknown
+	var store = HeldStore.unopened
 	if writes 'writing'
-		now = fileSystemNow(options.cacheDir)
+		now = try CacheClock.stamped(try fileSystemNow(options.cacheDir)) otherwise CacheClock.unknown
 		store = options.store.clone()
 	end 'writing'
 	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: now, store: store, writes: writes, temporary: options.cacheTemporary)
@@ -492,55 +491,57 @@ union CachePlace
 	end 'isKept'
 end 'CachePlace'
 
-// systemTemporary is the system's directory of temporary files, or none where the system names none.
-function systemTemporary() returns Option with String
-	let area = try Directory.temporary() otherwise return Option.none
-	return Option.some(area.path.clone())
+function systemTemporary() returns String throws Miss
+	let area = try Directory.temporary() otherwise throw Miss.notFound
+	return area.path.clone()
 end 'systemTemporary'
 
-// temporaryDirectory is temporary where given, or the system's directory of temporary files (systemTemporary).
-function temporaryDirectory(temporary Option with String) returns Option with String
+union CacheTemporary
+	chosen(dir String)
+	system
+end 'CacheTemporary'
+
+function temporaryDirectory(temporary CacheTemporary) returns String throws Miss
 	return match temporary 'temporary'
-		some(dir) gives Option.some(dir.clone())
-		none gives systemTemporary()
+		chosen(dir) gives dir.clone()
+		system gives try systemTemporary()
 	end 'temporary'
 end 'temporaryDirectory'
 
-// CacheKeeping is what the places of one compile are kept by, which the root of its cache decides: everything, where the root
-// lies in the directory of temporary files, as a test's does, whose cache goes with it; and otherwise all but what lies
-// in that directory, which it names by its physical path where one is named, or in a build directory of `maxon test`.
-type CacheKeeping
-	var keepsAll as bool
-	var temporary as Option with String
+// CacheKeeping is what the places of one compile are kept by, which the root of its cache decides: `everything`, where the
+// root lies in the directory of temporary files, as a test's does, whose cache goes with it; and otherwise all but what lies
+// in a build directory of `maxon test` or in the directory of temporary files, which `allButTemporary` names by its physical
+// path, and `allButTestBuilds` knows none of.
+union CacheKeeping
+	everything
+	allButTestBuilds
+	allButTemporary(area String)
 
-	static function all() returns CacheKeeping
-		return CacheKeeping{keepsAll: true, temporary: Option.none}
-	end 'all'
-
-	// of is the keeping of a compile whose cache is the directory cacheDir, or none, with temporary as the directory of temporary
-	// files, or none where none is named.
-	static function of(cacheDir String, temporary Option with String) returns CacheKeeping
-		if cacheDir == "" then return CacheKeeping.all()
-		var area as String
-		match temporary 'temporary'
-			some(dir) then area = dir.clone()
-			none then return CacheKeeping{keepsAll: false, temporary: Option.none}
-		end 'temporary'
+	static function of(cacheDir String, temporary CacheTemporary) returns CacheKeeping
+		if cacheDir == "" then return CacheKeeping.everything
+		let area = try temporaryDirectory(temporary) otherwise return CacheKeeping.allButTestBuilds
 		var places = project.Places.new()
 		let resolved = places.identityOf(project.absolutePath(area))
-		if project.pathBelow(places.identityOf(project.absolutePath(cacheDir)), dir: resolved).isSome() then return CacheKeeping.all()
-		return CacheKeeping{keepsAll: false, temporary: Option.some(resolved)}
+		if project.spelledBelow(places.identityOf(project.absolutePath(cacheDir)), dir: resolved) then return CacheKeeping.everything
+		return CacheKeeping.allButTemporary(resolved)
 	end 'of'
 
 	// keeps is whether a place whose physical path is path is kept.
 	function keeps(path String) returns bool
-		if keepsAll then return true
-		if inTestBuild(path) then return false
-		return match temporary 'temporary'
-			some(area) gives not project.pathBelow(path, dir: area).isSome()
-			none gives true
-		end 'temporary'
+		return match self 'keeping'
+			everything gives true
+			allButTestBuilds gives not inTestBuild(path)
+			allButTemporary(area) gives not inTestBuild(path) and not project.spelledBelow(path, dir: area)
+		end 'keeping'
 	end 'keeps'
+
+	function keepsEverything() returns bool
+		return match self 'keeping'
+			everything gives true
+			allButTestBuilds or
+			allButTemporary gives false
+		end 'keeping'
+	end 'keepsEverything'
 end 'CacheKeeping'
 
 // cachePlaceOf is the place of a module of p whose directory is dir, and the one maker of a module's place. A directory of a
@@ -548,10 +549,8 @@ end 'CacheKeeping'
 // again finds what the last run kept. A module of no directory, as the library's root, has the place of none.
 function cachePlaceOf(p ast.Project, dir String, keeping CacheKeeping) returns CachePlace
 	if dir == "" then return CachePlace.kept(table.Digest.none())
-	return match consumes project.authoredPath(p, path: dir) 'authored'
-		some(original) gives keptPlace(original, keeping: keeping)
-		none gives keptPlace(dir, keeping: keeping)
-	end 'authored'
+	let original = try project.authoredPath(p, path: dir) otherwise return keptPlace(dir, keeping: keeping)
+	return keptPlace(original, keeping: keeping)
 end 'cachePlaceOf'
 
 // keptPlace is the place of what is at path, which is no part of a staged copy, as keeping keeps it: a build directory of `maxon
@@ -802,14 +801,14 @@ function summaryOf(c Compile, p ast.Project, m Count, own ModuleDigests, digests
 end 'summaryOf'
 
 // unitNameOf is the name of kind of module m of p, whose digests are own and whose order inputs are order, with the summaries of
-// the modules it names, and none where its place is unkept, or where the unit's key of a module that m sees whole is not known.
+// the modules it names, throwing Miss where its place is unkept, or where the unit's key of a module that m sees whole is not known.
 // That of a unit is the module's first key (finalNameOf). The speculation key finds what the module made the last time its
 // shown text and those summaries were what they are (readPrediction).
-function unitNameOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, digests D, order OrderInputs) uses D returns Option with CacheName where D implements NamedDigests
+function unitNameOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, digests D, order OrderInputs) uses D returns CacheName throws Miss where D implements NamedDigests
 	var place as table.Digest
 	match own.place 'place'
 		kept(digest) then place = digest.clone()
-		unkept then return Option.none
+		unkept then throw Miss.notFound
 	end 'place'
 	let text = match kind 'kind'
 		unit gives own.source.clone()
@@ -819,16 +818,13 @@ function unitNameOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own Mod
 	// What a module shows turns on the names of the compile's other modules too (ast.SurfaceDraft.closed), which its source does
 	// not hold. The runtime's module, whose name is probed for before any stage, shows none.
 	if kind == UnitKeyKind.unit and not own.shown.equals(table.Digest.none()) then names.key.addDigest(own.shown)
-	if not addNamedSummaries(names.key, c: c, p: p, m: m, kind: kind, digests: digests) then return Option.none
-	return Option.some(names.name())
+	if not addNamedSummaries(names.key, c: c, p: p, m: m, kind: kind, digests: digests) then throw Miss.notFound
+	return names.name()
 end 'unitNameOf'
 
 // speculationKeyOf is the speculation key of module m of p, whose unit's name the order made.
 function speculationKeyOf(c Compile, p ast.Project, m Count, own ModuleDigests, digests D, order OrderInputs) uses D returns table.Digest where D implements NamedDigests
-	return match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: own, digests: digests, order: order) 'name'
-		some(name) gives name.key.clone()
-		none panic("driver: module {m}'s unit has a name and its speculation none, though both are made of its place")
-	end 'name'
+	return try unitNameOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: own, digests: digests, order: order).key.clone() otherwise panic("driver: module {m}'s unit has a name and its speculation none, though both are made of its place")
 end 'speculationKeyOf'
 
 // CacheName is the key under which a module's record is put in the build cache (NameHasher).
@@ -1023,8 +1019,17 @@ end 'addSeenSource'
 // unitNaming begins (loadedRuntime).
 let aliasedModulesMark = "aliased"
 
-// FoundEntry is the entry found under a module's key, or none.
-typealias FoundEntry = Option with CachedEntry
+union FoundEntry
+	hit(entry CachedEntry)
+	miss
+
+	function isHit() returns bool
+		return match self 'state'
+			hit(_) gives true
+			miss gives false
+		end 'state'
+	end 'isHit'
+end 'FoundEntry'
 
 // CachedEntry is an entry of the cache as a compile found it: the summary of the module it was made for, and its file, whose
 // contents hold that summary, its unit's bytes, its lint facts' (its effect facts and its references: opt.ModuleEffects,
@@ -1045,8 +1050,7 @@ type CachedEntry
 	// the runtime's module has any.
 	var runtime as EntryRun
 
-	// of is the entry that file holds, read without its digest, or none where its contents are not laid out as an entry's.
-	static function of(consumes file SealedFile, checked bool) returns Option with CachedEntry
+	static function of(consumes file SealedFile, checked bool) returns CachedEntry throws Miss
 		var held = file
 		var r = held.contents()
 		let summary = r.digest()
@@ -1055,9 +1059,9 @@ type CachedEntry
 		let facts = EntryRun.read(r)
 		let reads = EntryRun.read(r)
 		let runtime = EntryRun.read(r)
-		if r.broken or not r.atEnd() then return Option.none
+		if r.broken or not r.atEnd() then throw Miss.notFound
 		held.text = r.takeSource()
-		return Option.some(CachedEntry{summary: summary, functions: functions, file: held, checked: checked, unit: unit, facts: facts, reads: reads, runtime: runtime})
+		return CachedEntry{summary: summary, functions: functions, file: held, checked: checked, unit: unit, facts: facts, reads: reads, runtime: runtime}
 	end 'of'
 
 	// holds is whether the contents are the bytes they were written with: checked as they were read, or now.
@@ -1109,15 +1113,9 @@ enum ContentsCheck
 	onUse
 end 'ContentsCheck'
 
-// readEntry is the entry of the cache of setup under name, or nothing where the store holds none whole, held to its digest as
-// check says, or where its contents are not an entry's.
-function readEntry(setup CacheSetup, name CacheName, check ContentsCheck) returns Option with CachedEntry
-	var file as SealedFile
-	match consumes setup.get(SealedKind.entry, key: name.key, check: check) 'get'
-		some(found) then file = found
-		none then return Option.none
-	end 'get'
-	return CachedEntry.of(file, checked: check == ContentsCheck.onRead)
+function readEntry(setup CacheSetup, name CacheName, check ContentsCheck) returns CachedEntry throws Miss
+	let file = try setup.get(SealedKind.entry, key: name.key, check: check)
+	return try CachedEntry.of(file, checked: check == ContentsCheck.onRead)
 end 'readEntry'
 
 // writeEntry keeps unit, effects, references, reads and runtime, of the module own of p, whose summary is summary, in the cache of setup under name.
@@ -1144,58 +1142,54 @@ end 'writeEntry'
 // verifyFound holds the entry found for the module of work to its digest (CachedEntry.verify); a module that found none is left as it is.
 function verifyFound(mutates work ModuleWork)
 	var held as CachedEntry
-	match consumes exchange(work.found, value: FoundEntry.none) 'found'
-		some(entry) then held = entry
-		none then return
+	match consumes exchange(work.found, value: FoundEntry.miss) 'found'
+		hit(entry) then held = entry
+		miss then return
 	end 'found'
 	held.verify()
-	work.found = Option.some(held)
+	work.found = FoundEntry.hit(held)
 end 'verifyFound'
 
-// loadedReads are what the stages of the module of work read whose answer another target may give otherwise, as the entry found
-// for it holds them, since a module the compile does not lower (Reach.loaded) runs none of its stages after its constants; or
-// none where the entry's contents are not those it was written with.
-function loadedReads(work ModuleWork) returns Option with ast.TargetReads
+// A loaded module runs no stages after constants, so its target reads must come from its entry.
+function loadedReads(work ModuleWork) returns ast.TargetReads throws Miss
 	return match work.found 'f'
-		some(entry) gives readsIn(entry)
-		none panic("driver: the reads of an entry that was not found")
+		hit(entry) gives try readsIn(entry)
+		miss panic("driver: the reads of an entry that was not found")
 	end 'f'
 end 'loadedReads'
 
-function readsIn(entry CachedEntry) returns Option with ast.TargetReads
-	if not entry.holds() then return Option.none
+function readsIn(entry CachedEntry) returns ast.TargetReads throws Miss
+	if not entry.holds() then throw Miss.notFound
 	var r = entry.readerOf(entry.reads)
 	let reads = ast.TargetReads.cacheLoad(r)
 	entry.requireLoaded(r, what: "the reads of its module")
-	return Option.some(reads)
+	return reads
 end 'readsIn'
 
 // runtimeFactsBytes are facts as an entry holds them.
 function runtimeFactsBytes(facts TakenFacts) returns ByteArray
 	var w = table.CacheWriter.new()
 	match facts 'facts'
-		some(made) then made.store(w)
-		none then RuntimeFacts.none().store(w)
+		taken(made) then made.store(w)
+		untaken then RuntimeFacts.none().store(w)
 	end 'facts'
 	return w.finish()
 end 'runtimeFactsBytes'
 
-// runtimeFactsIn are the facts of the runtime's functions that entry holds, or none where its contents are not those it was
-// written with.
-function runtimeFactsIn(entry CachedEntry) returns Option with RuntimeFacts
-	if not entry.holds() then return Option.none
+function runtimeFactsIn(entry CachedEntry) returns RuntimeFacts throws Miss
+	if not entry.holds() then throw Miss.notFound
 	var r = entry.readerOf(entry.runtime)
 	let facts = RuntimeFacts.cacheLoad(r)
 	entry.requireLoaded(r, what: "the facts of its functions")
-	return Option.some(facts)
+	return facts
 end 'runtimeFactsIn'
 
 // loadedRuntimeFacts are the facts that the entry found for the module of work holds, of a module whose code the compile
 // does not make (Reach.loaded or restored).
-function loadedRuntimeFacts(work ModuleWork) returns Option with RuntimeFacts
+function loadedRuntimeFacts(work ModuleWork) returns RuntimeFacts throws Miss
 	return match work.found 'f'
-		some(entry) gives runtimeFactsIn(entry)
-		none panic("driver: the runtime facts of an entry that was not found")
+		hit(entry) gives try runtimeFactsIn(entry)
+		miss panic("driver: the runtime facts of an entry that was not found")
 	end 'f'
 end 'loadedRuntimeFacts'
 
@@ -1209,63 +1203,58 @@ type LintFacts
 	end 'make'
 end 'LintFacts'
 
-// loadedFacts are the lint facts that the entry found for the module of work holds: those of a module the compile does not
-// lower (Reach.loaded), named as every module's are (opt.ModuleEffects, check.ModuleReferences), of the module as this compile
-// numbers it; or none where the entry's contents are not those it was written with (factsIn).
-function loadedFacts(work ModuleWork) returns Option with LintFacts
+// Effect and reference facts must name the module by its number in this compile.
+function loadedFacts(work ModuleWork) returns LintFacts throws Miss
 	return match work.found 'f'
-		some(entry) gives factsIn(entry, module: work.home.module)
-		none panic("driver: the lint facts of an entry that was not found")
+		hit(entry) gives try factsIn(entry, module: work.home.module)
+		miss panic("driver: the lint facts of an entry that was not found")
 	end 'f'
 end 'loadedFacts'
 
-// factsIn are the lint facts that entry holds, or none where its contents are not those it was written with.
-function factsIn(entry CachedEntry, module diag.ModuleID) returns Option with LintFacts
-	if not entry.holds() then return Option.none
+function factsIn(entry CachedEntry, module diag.ModuleID) returns LintFacts throws Miss
+	if not entry.holds() then throw Miss.notFound
 	var r = entry.readerOf(entry.facts)
 	var effects = opt.ModuleEffects.cacheLoad(r)
 	var references = check.ModuleReferences.cacheLoad(r)
 	entry.requireLoaded(r, what: "lint facts")
 	effects.module = module
 	references.module = module
-	return Option.some(LintFacts.make(effects, references: references))
+	return LintFacts.make(effects, references: references)
 end 'factsIn'
 
-// unitOf is the unit of the module own of p that the entry found in the cache of setup holds, or none where its contents are not those it was written
-// with (unitIn).
-function unitOf(found Option with CachedEntry, setup CacheSetup, p ast.Project, own diag.ModuleID) returns Option with backend.CodeUnit
+function unitOf(found FoundEntry, setup CacheSetup, p ast.Project, own diag.ModuleID) returns backend.CodeUnit throws Miss
 	return match found 'f'
-		some(entry) gives unitIn(entry, setup: setup, p: p, own: own)
-		none panic("driver: the unit of an entry that was not found")
+		hit(entry) gives try unitIn(entry, setup: setup, p: p, own: own)
+		miss panic("driver: the unit of an entry that was not found")
 	end 'f'
 end 'unitOf'
 
-// unitIn is the unit of the module own of p that entry holds, or none where its contents are not those it was written with. Contents that held their digest and do not load are a fault of the compiler that wrote or reads them.
-function unitIn(entry CachedEntry, setup CacheSetup, p ast.Project, own diag.ModuleID) returns Option with backend.CodeUnit
-	if not entry.holds() then return Option.none
+// Contents that held their digest and do not load are a fault of the compiler that wrote or reads them.
+function unitIn(entry CachedEntry, setup CacheSetup, p ast.Project, own diag.ModuleID) returns backend.CodeUnit throws Miss
+	if not entry.holds() then throw Miss.notFound
 	var r = table.ByteReader.of(entry.textOf(entry.unit))
 	let unit = backend.readUnit(r, modules: setup.modules, p: p, own: own)
 	if r.broken or not r.atEnd() then panic("driver: the build cache's entry {entry.file.path} holds the bytes it was written with and does not load as a unit")
-	return Option.some(unit)
+	return unit
 end 'unitIn'
 
 // holdToEntry holds unit and runtime, the facts' bytes, which the emit of the module own of p made where the compile verifies the cache, to the unit of the
 // entry found under its key, which a compile that verifies the cache checked as it read it (ContentsCheck.onRead): a difference
 // is a fault of the key, which leaves out something the unit is made from.
-function holdToEntry(found Option with CachedEntry, unit backend.CodeUnit, runtime ByteArray, setup CacheSetup, p ast.Project, own diag.ModuleID)
+function holdToEntry(found FoundEntry, unit backend.CodeUnit, runtime ByteArray, setup CacheSetup, p ast.Project, own diag.ModuleID)
 	var body = table.ByteWriter.new()
 	backend.writeUnit(unit, w: body, modules: setup.modules, p: p, own: own)
 	let made = String.from(body.bytes)
 	let kept = match found 'f'
-		some(entry) gives entry.textOf(entry.unit)
-		none panic("driver: a unit is held to an entry that was not found")
+		hit(entry) gives entry.textOf(entry.unit)
+		miss panic("driver: a unit is held to an entry that was not found")
 	end 'f'
 	if made != kept 'differs'
 		panic("driver: {p.moduleAt(ast.modIndex(own)).display()} compiles to another unit than the build cache's entry under its key, so its key leaves out something its unit is made from")
 	end 'differs'
 	let keptFacts = match found 'facts'
-		some(entry) gives entry.textOf(entry.runtime)
-		none panic("driver: facts are held to an entry that was not found")
+		hit(entry) gives entry.textOf(entry.runtime)
+		miss panic("driver: facts are held to an entry that was not found")
 	end 'facts'
 	if String.from(runtime.clone()) != keptFacts 'otherFacts'
 		panic("driver: {p.moduleAt(ast.modIndex(own)).display()} has other facts of its functions than the build cache's entry under its key, so its key leaves out something they are made from")
@@ -1276,7 +1265,7 @@ end 'holdToEntry'
 // found under the module's key: no compile in which any task found an error emits a module, so none keeps an entry, and an
 // error sited in a module whose key finds one is a fault of the key, which leaves out something the module's check reads.
 function holdErrorsToEntry(work ModuleWork, errs diag.ErrorList, mark Count) throws EntryFault
-	if not work.found.isSome() then return
+	if not work.found.isHit() then return
 	for i in mark upto errs.count() 'errors'
 		if errs.get(i).site.module == work.home.module then throw EntryFault.erred(work.home.display(), code: errs.get(i).code.clone())
 	end 'errors'
@@ -1297,7 +1286,7 @@ end 'EntryFault'
 // them, and how far its stages run.
 type CachePlan
 	var entryName as CacheName
-	var found as Option with CachedEntry
+	var found as FoundEntry
 	var reach as Reach
 	// summary is the summary of the entry found; or, where speculated, the one the module is taken to make, its key finding no
 	// entry, its speculation key a prediction, and the keys of a module that reaches it being made of that prediction.
@@ -1316,7 +1305,7 @@ type CachePlan
 	var checked as FoundChecked
 
 	static function make(reach Reach) returns CachePlan
-		return CachePlan{entryName: CacheName.none(), found: FoundEntry.none, reach: reach, speculated: false, summary: table.Digest.none(), facts: table.Digest.none(), functions: FunctionTable.none(), pins: Pins.none(), looked: LookedFunctions.none(), checkedName: CacheName.none(), checked: FoundChecked.none}
+		return CachePlan{entryName: CacheName.none(), found: FoundEntry.miss, reach: reach, speculated: false, summary: table.Digest.none(), facts: table.Digest.none(), functions: FunctionTable.none(), pins: Pins.none(), looked: LookedFunctions.none(), checkedName: CacheName.none(), checked: FoundChecked.miss}
 	end 'make'
 end 'CachePlan'
 
@@ -1348,27 +1337,20 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if not c.compiled.compiles(m) then continue 'probe'
 		let slot = c.compiled.slotOf(m)
 		if (try reached.get(m) otherwise panic("reached: index out of range")) and namedSettled(c, p: p, m: m, settled: settled, plans: plans) 'named'
-			var name as CacheName
-			match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range")) 'name'
-				some(named) then name = named
-				none then continue 'probe'
-			end 'name'
-			let hit = findEntry(c, first: name, planned: planned)
-			match consumes hit 'hit'
-				some(entry) then settleModule(c, p: p, m: m, entry: entry, plan: try plans.get(slot) otherwise panic("plans: index out of range"), base: checkedBase, digests: digests, planned: planned)
-				none then break
+			let name = try unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range")) otherwise continue 'probe'
+			if let entry = try findEntry(c, first: name, planned: planned) 'hit'
+				settleModule(c, p: p, m: m, entry: entry, plan: try plans.get(slot) otherwise panic("plans: index out of range"), base: checkedBase, digests: digests, planned: planned)
 			end 'hit'
 			let latest = speculationKeyOf(c, p: p, m: m, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))
-			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isSome() 'settled'
+			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isHit() 'settled'
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
 				writeLatest(c.cache, key: latest, unit: (try plans.get(slot) otherwise panic("plans: index out of range")).entryName)
 			end 'settled' else if c.cache.speculates 'speculate'
-				match consumes readPrediction(c.cache, key: latest, m: p.moduleAt(m), keepsSpans: p.keepsSpans, planned: planned) 'last'
-					some(prediction) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), prediction: prediction, planned: planned, summaries: digests.summaries, base: checkedBase, slot: slot, m: m)
-					none then break
+				if let prediction = try readPrediction(c.cache, key: latest, m: p.moduleAt(m), keepsSpans: p.keepsSpans, planned: planned) 'last'
+					speculate(try plans.get(slot) otherwise panic("plans: index out of range"), prediction: prediction, planned: planned, summaries: digests.summaries, base: checkedBase, slot: slot, m: m)
 				end 'last'
 			end 'speculate'
-			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isSome() then takeEntry(c, p: p, m: m, plans: plans, taken: taken, planned: planned)
+			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isHit() then takeEntry(c, p: p, m: m, plans: plans, taken: taken, planned: planned)
 		end 'named'
 	end 'probe'
 	dropUntaken(plans, taken: taken)
@@ -1384,8 +1366,10 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if (try settled.get(slot) otherwise panic("settled: index out of range")) and not (try checked.get(slot) otherwise panic("checked: index out of range")) 'ready'
 			(try plans.get(slot) otherwise panic("plans: index out of range")).reach = Reach.loaded
 		end 'ready' else if (try settled.get(slot) otherwise panic("settled: index out of range")) and not c.cache.verifies 'restored'
-			(try plans.get(slot) otherwise panic("plans: index out of range")).checked = findChecked(c.cache, name: (try plans.get(slot) otherwise panic("plans: index out of range")).checkedName)
-			if (try plans.get(slot) otherwise panic("plans: index out of range")).checked.isSome() then (try plans.get(slot) otherwise panic("plans: index out of range")).reach = Reach.restored
+			if let file = try findChecked(c.cache, name: (try plans.get(slot) otherwise panic("plans: index out of range")).checkedName) 'found'
+				(try plans.get(slot) otherwise panic("plans: index out of range")).checked = FoundChecked.found(file)
+				(try plans.get(slot) otherwise panic("plans: index out of range")).reach = Reach.restored
+			end 'found'
 		end 'restored'
 	end 'loaded'
 	return plans
@@ -1431,7 +1415,7 @@ type PlannedEntry
 	var entry as FoundEntry
 
 	static function make(consumes name CacheName, consumes looked LookedFunctions, consumes entry CachedEntry) returns PlannedEntry
-		return PlannedEntry{name: name, looked: looked, entry: Option.some(entry)}
+		return PlannedEntry{name: name, looked: looked, entry: FoundEntry.hit(entry)}
 	end 'make'
 end 'PlannedEntry'
 
@@ -1439,19 +1423,17 @@ end 'PlannedEntry'
 // for the first of the lists kept under that key (readLooked) whose digests are all known and give one; or the entry of one that
 // looked at nothing (LookedFunctions.isNothing), which no list is kept for: a module that looks at anything under the key leaves
 // none there.
-function findEntry(c Compile, first CacheName, planned PlannedFunctions) returns Option with PlannedEntry
+function findEntry(c Compile, first CacheName, planned PlannedFunctions) returns PlannedEntry throws Miss
 	var lists = readLooked(c.cache, first: first)
 	lists.push(LookedFunctions.none())
 	for list in lists 'lists'
 		var looked = list.clone()
 		if not planned.fills(looked) then continue 'lists'
 		let name = finalNameOf(first, looked: looked)
-		match consumes readEntry(c.cache, name: name, check: c.cache.entryCheck()) 'read'
-			some(entry) then return Option.some(PlannedEntry.make(name, looked: looked, entry: entry))
-			none then continue 'lists'
-		end 'read'
+		let entry = try readEntry(c.cache, name: name, check: c.cache.entryCheck()) otherwise continue 'lists'
+		return PlannedEntry.make(name, looked: looked, entry: entry)
 	end 'lists'
-	return Option.none
+	throw Miss.notFound
 end 'findEntry'
 
 // settleModule makes found what plan, module m's, holds of the cache, and publishes the entry's summary and function table to the
@@ -1468,7 +1450,7 @@ function settleModule(c Compile, p ast.Project, m Count, consumes entry PlannedE
 	base.publishes(m, summary: plan.summary)
 	try digests.summaries.set(slot, value: plan.summary.clone()) otherwise panic("summaries: index out of range")
 	try digests.units.set(slot, value: held.name.key.clone()) otherwise panic("units: index out of range")
-	plan.found = exchange(held.entry, value: FoundEntry.none)
+	plan.found = exchange(held.entry, value: FoundEntry.miss)
 end 'settleModule'
 
 // takeEntry marks in taken, by place among the modules the compile compiles, each module that module m of p, which the order
@@ -1522,9 +1504,8 @@ end 'withCache'
 
 // takeToRead gives cached the build cache that the environment names where one is there, making nothing.
 function takeToRead(mutates cached Options)
-	match consumes readOnlyCacheOf(cached) 'found'
-		some(found) then takeCache(cached, dir: found.dir, compiler: found.compiler)
-		none then break
+	if let found = try readOnlyCacheOf(cached) 'found'
+		takeCache(cached, dir: found.dir, compiler: found.compiler)
 	end 'found'
 end 'takeToRead'
 
@@ -1543,10 +1524,11 @@ function takeToWrite(mutates cached Options)
 		return
 	end 'unused'
 	let compiler = compilerIdentity()
-	match consumes takeIdentity(compilers, identity: compiler.hex(), scratches: cached.scratches, held: unraced, store: cached.store) 'identity'
-		some(dir) then takeCache(cached, dir: dir, compiler: compiler)
-		none then takeNone(cached)
-	end 'identity'
+	if let dir = try takeIdentity(compilers, identity: compiler.hex(), scratches: cached.scratches, held: unraced, store: cached.store) 'identity'
+		takeCache(cached, dir: dir, compiler: compiler)
+	end 'identity' else 'none'
+		takeNone(cached)
+	end 'none'
 end 'takeToWrite'
 
 // takeNone leaves cached with no build cache, and asking for none.
@@ -1569,24 +1551,24 @@ end 'ReadOnlyCache'
 // readOnlyCacheOf is the build cache directory and compiler identity that a compile which does not write the build cache may
 // read from without creating any directory, hold, lineage, or file: options.cacheDir when already named (and present on disk),
 // or the compiler's directory under the cache root when the options ask for the cache (cacheUse) and it is not off.
-function readOnlyCacheOf(options Options) returns Option with ReadOnlyCache
-	if refusesCache(options) then return Option.none
+function readOnlyCacheOf(options Options) returns ReadOnlyCache throws Miss
+	if refusesCache(options) then throw Miss.notFound
 	if options.cacheDir != "" 'explicit'
-		if not project.isDirectoryPath(options.cacheDir) then return Option.none
-		return Option.some(ReadOnlyCache.make(options.cacheDir.clone(), compiler: options.compiler.clone()))
+		if not project.isDirectoryPath(options.cacheDir) then throw Miss.notFound
+		return ReadOnlyCache.make(options.cacheDir.clone(), compiler: options.compiler.clone())
 	end 'explicit'
-	if options.cacheUse == CacheUse.none then return Option.none
+	if options.cacheUse == CacheUse.none then throw Miss.notFound
 	let compilers = match cacheFolder(compilersFolder, mode: CacheRootMode.find) 'folder'
 		at(found) gives found.clone()
 		off or
 		absent or
 		unmade gives ""
 	end 'folder'
-	if compilers == "" then return Option.none
+	if compilers == "" then throw Miss.notFound
 	let compiler = compilerIdentity()
 	let dir = FilePath.joinedSpelling(compilers, name: compiler.hex())
-	if not project.isDirectoryPath(dir) then return Option.none
-	return Option.some(ReadOnlyCache.make(dir, compiler: compiler))
+	if not project.isDirectoryPath(dir) then throw Miss.notFound
+	return ReadOnlyCache.make(dir, compiler: compiler)
 end 'readOnlyCacheOf'
 
 // speculate takes prediction for what the module at slot will make.
@@ -1707,39 +1689,39 @@ end 'CacheRead'
 
 // CacheRefusal is asked before each try to read or append to a file of the cache at a path: a test gives one that refuses for a
 // moment, as Windows refuses a file that another program holds.
-typealias CacheRefusal = function(String) returns Option with FileAccessError
+interface CacheRefusal requires service
+	function tryAt(path String) throws FileAccessError
+end 'CacheRefusal'
 
-function neverRefused(_ String) returns Option with FileAccessError
-	return Option.none
-end 'neverRefused'
+enum CacheAccess implements CacheRefusal
+	allowed
+	denied
 
-function tryAt(at FilePath, refusal CacheRefusal) throws FileAccessError
-	match refusal(at.path) 'refusal'
-		some(e) then throw e
-		none then return
-	end 'refusal'
-end 'tryAt'
+	function tryAt(_ String) throws FileAccessError
+		if self == CacheAccess.denied then throw FileAccessError.failed
+	end 'tryAt'
+end 'CacheAccess'
 
-// readCacheFile is the text of the cache's file at path that extent takes, or none where there is none or it cannot be read. A
+// readCacheFile is the text of the cache's file at path that extent takes, throwing Miss where it cannot be read. A
 // read that the system refuses for a moment, busy (a sharing violation on Windows, which a rename replacing the file causes) or
 // denied (a file being deleted or replaced on Windows), is made again after a pause, as robustio reads on Windows: a file that
 // is not there is not waited for, since it may never be.
-function readCacheFile(path String, extent CacheRead, refusal CacheRefusal = neverRefused) returns Option with String
-	let at = try FilePath.from(path) otherwise return Option.none
+function readCacheFile(path String, extent CacheRead, refusal CacheRefusal = CacheAccess.allowed) returns String throws Miss
+	let at = try FilePath.from(path) otherwise throw Miss.notFound
 	var wait = BusyWait.momentary()
 	while true 'attempts'
 		let text = try readExtent(at.clone(), extent: extent, refusal: refusal) otherwise (e) 'refused'
-			if e != FileAccessError.busy and e != FileAccessError.accessDenied then return Option.none
-			if not wait.paused() then return Option.none
+			if e != FileAccessError.busy and e != FileAccessError.accessDenied then throw Miss.notFound
+			if not wait.paused() then throw Miss.notFound
 			continue 'attempts'
 		end 'refused'
-		return Option.some(text)
+		return text
 	end 'attempts'
 	panic("driver: a read of the cache left its attempts")
 end 'readCacheFile'
 
 function readExtent(at FilePath, extent CacheRead, refusal CacheRefusal) returns String throws FileAccessError
-	try tryAt(at, refusal: refusal)
+	try refusal.tryAt(at.path)
 	return match extent 'extent'
 		whole gives try File.readText(at)
 		head(bytes) gives String.from(try ast.readFirstBytes(at, bytes: bytes))
@@ -1750,24 +1732,17 @@ end 'readExtent'
 // readsHead reads the head of a file of the cache and is whether it is of magic and format and holds key: a file of another
 // layout or under another key is a miss.
 function readsHead(mutates r table.ByteReader, magic String, format Count, key table.Digest) returns bool
-	return holdsKey(headIn(r, magic: magic, format: format), key: key)
+	return try headIn(r, magic: magic, format: format).equals(key) otherwise false
 end 'readsHead'
-
-function holdsKey(head Option with table.Digest, key table.Digest) returns bool
-	return match head 'head'
-		some(found) gives found.equals(key)
-		none gives false
-	end 'head'
-end 'holdsKey'
 
 // headIn reads the head of a file of the cache, its magic, the format of its layout and its key, and is the key where the
 // magic and the format are magic and format.
-function headIn(mutates r table.ByteReader, magic String, format Count) returns Option with table.Digest
+function headIn(mutates r table.ByteReader, magic String, format Count) returns table.Digest throws Miss
 	let foundMagic = r.text()
 	let foundFormat = r.word()
 	let found = r.digest()
-	if r.broken or foundMagic != magic or foundFormat != format then return Option.none
-	return Option.some(found)
+	if r.broken or foundMagic != magic or foundFormat != format then throw Miss.notFound
+	return found
 end 'headIn'
 
 // headWriter is a writer of a file of the cache that holds its head, which readsHead reads.
@@ -1779,23 +1754,33 @@ function headWriter(magic String, format Count, key table.Digest) returns table.
 	return w
 end 'headWriter'
 
-// fileTime is the time the file at path was last written, in seconds on the file system's clock, or none where there is no
+// fileTime is the time the file at path was last written, in seconds on the file system's clock, throwing Miss where there is no
 // such file or it cannot be read.
-function fileTime(path String) returns Option with Count
-	let at = try FilePath.from(path) otherwise return Option.none
-	let info = try File.info(at) otherwise return Option.none
-	return Option.some(try info.modifiedTime.seconds as Count otherwise return Option.none)
+function fileTime(path String) returns Count throws Miss
+	let at = try FilePath.from(path) otherwise throw Miss.notFound
+	let info = try File.info(at) otherwise throw Miss.notFound
+	return try info.modifiedTime.seconds as Count otherwise throw Miss.notFound
 end 'fileTime'
 
+function hasFileTime(path String) returns bool
+	if let _ = try fileTime(path) 'timed'
+		return true
+	end 'timed'
+	return false
+end 'hasFileTime'
+
 // fileSystemNow is the file system's time now, as the time of a file of the cache at dir that this process writes and
-// deletes, or none where it cannot: each call names its own beside clockName (besideOf), so two compiles never write one, and
+// deletes, throwing Miss where it cannot: each call names its own beside clockName (besideOf), so two compiles never write one, and
 // one that a stopped compile left is the trim's.
-function fileSystemNow(dir String) returns Option with Count
-	if dir == "" then return Option.none
-	let clock = try FilePath.from(FilePath.joinedSpelling(dir, name: clockName)) otherwise return Option.none
+function fileSystemNow(dir String) returns Count throws Miss
+	if dir == "" then throw Miss.notFound
+	let clock = try FilePath.from(FilePath.joinedSpelling(dir, name: clockName)) otherwise throw Miss.notFound
 	let at = besideOf(clock, sweep: BesideSweep.byDirectoryOwner).path(BesideRole.written)
-	try File.writeText(at.clone(), content: "") otherwise return Option.none
-	let now = fileTime(at.path)
+	try File.writeText(at.clone(), content: "") otherwise throw Miss.notFound
+	let now = try fileTime(at.path) otherwise 'missing'
+		try File.delete(at) otherwise ignore
+		throw Miss.notFound
+	end 'missing'
 	try File.delete(at) otherwise ignore
 	return now
 end 'fileSystemNow'
@@ -1810,26 +1795,22 @@ end 'needsRefresh'
 // compile that has none (it cannot read it) does not: where its time is older than the refresh allows, it is written again
 // whole, as any write of the cache is, so that a reader meets the old bytes or the same new ones. A write that fails leaves the
 // use unrecorded, which can cost a trim that comes too early, so a miss, and never a wrong build.
-function markUsed(at Option with Count, path String, bytes String)
+function markUsed(at CacheClock, path String, bytes String)
 	var now = 0 as Count
 	match at 'n'
-		some(t) then now = t
-		none then return
+		stamped(t) then now = t
+		unknown then return
 	end 'n'
-	var written = 0 as Count
-	match fileTime(path) 'w'
-		some(t) then written = t
-		none then return
-	end 'w'
+	let written = try fileTime(path) otherwise return
 	if not needsRefresh(written, now: now) then return
 	replaceFile(path, bytes: bytes.toByteArray())
 end 'markUsed'
 
 // trimDue is whether a trim that was last done at stamp, where there was one, is due at now (trimIntervalSeconds).
-function trimDue(stamp Option with Count, now Count) returns bool
+function trimDue(stamp CacheClock, now Count) returns bool
 	return match stamp 's'
-		some(t) gives now < t or now - t >= trimIntervalSeconds
-		none gives true
+		stamped(t) gives now < t or now - t >= trimIntervalSeconds
+		unknown gives true
 	end 's'
 end 'trimDue'
 
@@ -1942,17 +1923,17 @@ type CacheFolderRow
 	end 'at'
 
 	// trimOf is what a trim does to the file at path, where it lies in this directory of root and is of a kind of it.
-	function trimOf(path String, root String) returns Option with FileTrim
+	function trimOf(path String, root String) returns FileTrim throws Miss
 		let folder = project.parentDir(path)
 		let rowFolder = match self.spread 'spread'
 			own gives folder.clone()
 			perIdentity gives project.parentDir(folder)
 		end 'spread'
-		if not FilePath.init(rowFolder).equals(self.at(root)) then return Option.none
+		if not FilePath.init(rowFolder).equals(self.at(root)) then throw Miss.notFound
 		for kind in self.kinds 'kinds'
-			if kind.names(path) then return Option.some(kind.trim)
+			if kind.names(path) then return kind.trim
 		end 'kinds'
-		return Option.none
+		throw Miss.notFound
 	end 'trimOf'
 end 'CacheFolderRow'
 
@@ -2080,10 +2061,7 @@ end 'judgedBy'
 // trimOf is what a trim does to the file at path of the cache root root: what its row says of its kind, and else FileTrim.deletesStale.
 function trimOf(path String, root String, rows CacheFolderRows) returns FileTrim
 	for row in rows 'rows'
-		match row.trimOf(path, root: root) 'trim'
-			some(found) then return found
-			none then continue 'rows'
-		end 'trim'
+		return try row.trimOf(path, root: root) otherwise continue 'rows'
 	end 'rows'
 	return FileTrim.deletesStale
 end 'trimOf'
@@ -2119,10 +2097,8 @@ function addTree(mutates tree CacheTree, dir String, root String, rows CacheFold
 			if not isRowFolder(path, root: root, rows: rows) then tree.folders.push(path)
 			continue 'each'
 		end 'directory'
-		match fileTime(path) 'time'
-			some(t) then tree.files.push(CacheFile.make(path, written: t))
-			none then continue 'each'
-		end 'time'
+		let t = try fileTime(path) otherwise continue 'each'
+		tree.files.push(CacheFile.make(path, written: t))
 	end 'each'
 end 'addTree'
 
@@ -2170,10 +2146,8 @@ end 'cachePathsIn'
 function cacheFiles(dir String) returns CacheFiles
 	var files = CacheFiles.create(0)
 	for path in cachePathsIn(dir) 'paths'
-		match fileTime(path) 'time'
-			some(t) then files.push(CacheFile.make(path.clone(), written: t))
-			none then continue 'paths'
-		end 'time'
+		let t = try fileTime(path) otherwise continue 'paths'
+		files.push(CacheFile.make(path.clone(), written: t))
 	end 'paths'
 	return files
 end 'cacheFiles'
@@ -2263,16 +2237,13 @@ end 'removalOf'
 function trimWhenDue(setup CacheSetup)
 	var now = 0 as Count
 	match setup.now 'n'
-		some(t) then now = t
-		none then return
+		stamped(t) then now = t
+		unknown then return
 	end 'n'
-	var root as String
-	match consumes rootOfCompilers(setup.dir) 'root'
-		some(found) then root = found
-		none then return
-	end 'root'
+	let root = try rootOfCompilers(setup.dir) otherwise return
 	let stamp = FilePath.joinedSpelling(project.parentDir(setup.dir), name: trimStampName)
-	if not trimDue(fileTime(stamp), now: now) then return
+	let last = try CacheClock.stamped(try fileTime(stamp)) otherwise CacheClock.unknown
+	if not trimDue(last, now: now) then return
 	let at = try FilePath.from(stamp) otherwise return
 	try File.writeText(at, content: "") otherwise return
 	_ = trimTree(root, tree: cacheTree(root), now: now)
@@ -2285,27 +2256,24 @@ end 'trimWhenDue'
 function boundWhenWritten(setup CacheSetup)
 	var writer as SegmentStore.handle
 	match setup.store 'store'
-		some(found) then writer = found.clone()
-		none then return
+		retained(found) then writer = found.clone()
+		unopened then return
 	end 'store'
-	var root as String
-	match consumes rootOfCompilers(setup.dir) 'root'
-		some(found) then root = found
-		none then return
-	end 'root'
+	let root = try rootOfCompilers(setup.dir) otherwise return
 	let bound = StoreBound.standard()
 	try writer.checkBound(root, limit: bound.limit, target: bound.target) otherwise panic("driver: the writer of the build cache ended before its compile did")
 end 'boundWhenWritten'
 
-// rootOfCompilers is the cache root whose build cache holds dir as a compiler's directory (takeIdentity), or none where dir is no
-// root's.
-function rootOfCompilers(dir String) returns Option with String
-	return match consumes cacheFolder(compilersFolder, mode: CacheRootMode.find) 'compilers'
-		at(compilers) gives Option.some(project.parentDir(compilers)) if compilers == project.parentDir(dir) else Option.none
+function rootOfCompilers(dir String) returns String throws Miss
+	var parent as String
+	match consumes cacheFolder(compilersFolder, mode: CacheRootMode.find) 'compilers'
+		at(compilers) then parent = compilers
 		off or
 		absent or
-		unmade gives Option.none
+		unmade then throw Miss.notFound
 	end 'compilers'
+	if parent != project.parentDir(dir) then throw Miss.notFound
+	return project.parentDir(parent)
 end 'rootOfCompilers'
 
 // cacheCommand is `cache`: with no verb it says where the cache is and what it holds over every directory of cacheFolderRows,
@@ -2340,24 +2308,23 @@ function foundCacheRoot() returns CacheFolder
 end 'foundCacheRoot'
 
 function rootUnlessBlocked(consumes dir String, consumes variable String) returns CacheFolder
-	match consumes fileInTheWay(dir) 'blocked'
-		some(at) then return CacheFolder.unmade(UnmadeFolder.make(dir, variable: variable, reason: project.UnmadeDirectory.notADirectory(at).reason()))
-		none then return CacheFolder.at(dir)
+	try fileInTheWay(dir) otherwise (fault) 'blocked'
+		return CacheFolder.unmade(UnmadeFolder.make(dir, variable: variable, reason: fault.reason()))
 	end 'blocked'
+	return CacheFolder.at(dir)
 end 'rootUnlessBlocked'
 
-// fileInTheWay is the nearest path at or above dir that is there and is not a directory, where there is one.
-function fileInTheWay(dir String) returns Option with String
+function fileInTheWay(dir String) throws project.UnmadeDirectory
 	var at = dir.clone()
 	while true 'up'
 		let path = try FilePath.from(at) otherwise FilePath.empty()
 		match ast.lookAt(path) 'found'
-			directory then return Option.none
-			other then return Option.some(at.clone())
+			directory then return
+			other then throw project.UnmadeDirectory.notADirectory(at.clone())
 			nothing then break
 		end 'found'
 		let parent = project.parentDir(at)
-		if parent == at then return Option.none
+		if parent == at then return
 		at = parent
 	end 'up'
 	panic("cache: the walk up from {dir} ends at a directory, a file or a root")
@@ -2489,11 +2456,7 @@ function trimCache(root String) returns ExitCode
 	let tree = cacheTree(root)
 	// The file system's time is read by writing a file in the root, which an empty trim, of one perhaps not there, never needs.
 	if tree.files.isEmpty() and tree.folders.isEmpty() then return reportDeletion(Deletion.empty())
-	var now = 0 as Count
-	match fileSystemNow(root) 'n'
-		some(t) then now = t
-		none then return failCacheCommand("cache: the file system's time cannot be read in {root}")
-	end 'n'
+	let now = try fileSystemNow(root) otherwise return failCacheCommand("cache: the file system's time cannot be read in {root}")
 	return reportDeletion(trimToBound(root, tree: tree, now: now, bound: StoreBound.standard()))
 end 'trimCache'
 
@@ -2668,32 +2631,27 @@ let unpublishedMark = "unpublished"
 
 // CheckedFile is the checked state that the order found under a module's checked key, which the module's bodies load on the
 // module's own core: the places of its records, which they read, or, where the order read it to copy it forward, the record it
-// read. FoundChecked is it, or none.
-typealias FoundChecked = Option with CheckedFile
+// read. FoundChecked records a hit or miss.
+union FoundChecked
+	found(file CheckedFile)
+	miss
+end 'FoundChecked'
 
 union CheckedFile
 	unread(at StoreLocators)
 	held(file SealedFile)
 end 'CheckedFile'
 
-// readChecked is the checked state that the cache holds under name, or none.
-function readChecked(setup CacheSetup, name CacheName) returns Option with SealedFile
-	return setup.get(SealedKind.checked, key: name.key, check: ContentsCheck.onRead)
-end 'readChecked'
-
-// findChecked is the checked state that the cache holds under name, or none, for the bodies of the module to load
+// findChecked is the checked state that the cache holds under name, for the bodies of the module to load
 // (restoreChecked): the order, which every module waits on, reads none of the states' bytes but where a copy forward is due
 // (staleCopies). It makes that copy and holds what it read for the bodies: the places it read at are of segments no copy
 // freshens, which a trim of another compile can delete before the bodies run.
-function findChecked(setup CacheSetup, name CacheName) returns FoundChecked
-	if name.isNone() then return FoundChecked.none
+function findChecked(setup CacheSetup, name CacheName) returns CheckedFile throws Miss
+	if name.isNone() then throw Miss.notFound
 	let at = setup.index.locatorsOf(SealedKind.checked, key: name.key)
-	if at.isEmpty() then return FoundChecked.none
-	if not staleCopies(at, now: setup.now) then return FoundChecked.some(CheckedFile.unread(at))
-	return match consumes readChecked(setup, name: name) 'read'
-		some(file) gives FoundChecked.some(CheckedFile.held(file))
-		none gives FoundChecked.none
-	end 'read'
+	if at.isEmpty() then throw Miss.notFound
+	if not staleCopies(at, now: setup.now) then return CheckedFile.unread(at)
+	return CheckedFile.held(try setup.get(SealedKind.checked, key: name.key, check: ContentsCheck.onRead))
 end 'findChecked'
 
 // writeChecked keeps the checked state payload under name.
@@ -2714,9 +2672,11 @@ end 'holdPlaces'
 
 // CheckedParts are what the stages of a module after its constants made, as its lower left them, taken where its inline ends:
 // its home's parts, what its check ended with, its leaves, facts and code, and where the module is, which names it in a fault.
-// Its keep makes its checked state of them (checkedState) after its emit gave its home to the link. TakenParts are those its
-// inline took, or none.
-typealias TakenParts = Option with CheckedParts
+// Its keep makes its checked state of them (checkedState) after its emit gave its home to the link.
+union TakenParts
+	taken(parts CheckedParts)
+	untaken
+end 'TakenParts'
 
 type CheckedParts
 	var later as ast.ModuleLater
@@ -2775,15 +2735,14 @@ type Restored
 	end 'make'
 end 'Restored'
 
-// takeChecked is the record of the checked state under key that the order found, or none where it is a miss.
-function takeChecked(consumes found FoundChecked, key table.Digest) returns Option with SealedFile
+function takeChecked(consumes found FoundChecked, key table.Digest) returns SealedFile throws Miss
 	let state = match consumes found 'f'
-		some(checked) gives checked
-		none panic("driver: the checked state of a module that the cache holds none of")
+		found(checked) gives checked
+		miss panic("driver: the checked state of a module that the cache holds none of")
 	end 'f'
 	return match consumes state 'state'
-		unread(at) gives wholeRecord(at, kind: SealedKind.checked, key: key, check: ContentsCheck.onRead)
-		held(file) gives Option.some(file)
+		unread(at) gives try wholeRecord(at, kind: SealedKind.checked, key: key, check: ContentsCheck.onRead)
+		held(file) gives file
 	end 'state'
 end 'takeChecked'
 
@@ -2795,11 +2754,7 @@ end 'takeChecked'
 // held. A state made on another basis is a miss too in a compile that speculates, which it has done again: the module's key was made
 // from a summary that a module it reaches may not make, and that one's facts are in the basis. In one that does not, it is a fault of the key.
 function restoreChecked(c Compile, mutates work ModuleWork) returns bool
-	var file as SealedFile
-	match consumes takeChecked(exchange(work.checkedFound, value: FoundChecked.none), key: work.checkedName.key) 'read'
-		some(read) then file = read
-		none then return false
-	end 'read'
+	var file = try takeChecked(exchange(work.checkedFound, value: FoundChecked.miss), key: work.checkedName.key) otherwise return false
 	let path = file.path.clone()
 	var r = table.CacheReader.from(exchange(file.text, value: ""), start: file.start)
 	try work.home.loadChecked(r, basis: work.basis, key: work.checkedName.key) otherwise (fault) 'otherBasis'
@@ -2836,12 +2791,10 @@ function keepChecked(c Compile, name CacheName, consumes parts CheckedParts) ret
 	let state = checkedState(held, parts: taken)
 	holdPlaces(held, path: taken.path, what: "checked state")
 	if c.cache.verifies 'verify'
-		let found = readChecked(c.cache, name: name)
-		match found 'found'
-			some(file) then holdToChecked(file, state: state, path: taken.path)
-			none then break
+		if let file = try c.cache.get(SealedKind.checked, key: name.key, check: ContentsCheck.onRead) 'found'
+			holdToChecked(file, state: state, path: taken.path)
+			return false
 		end 'found'
-		if found.isSome() then return false
 	end 'verify'
 	writeChecked(c.cache, name: name, payload: state)
 	return true

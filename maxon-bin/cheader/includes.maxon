@@ -15,11 +15,24 @@ union SourceAnswer
 	refused(why String)
 end 'SourceAnswer'
 
-union FoundHeader
+union FoundHeader implements Cloneable
 	// directory is 1 past the directory of the search that holds the header, or 0.
 	at(source Count, directory Count)
 	missing
+
+	function isFound() returns bool
+		return match self 'header'
+			at gives true
+			missing gives false
+		end 'header'
+	end 'isFound'
 end 'FoundHeader'
+
+// IncludeForm is how an #include writes the name of its header.
+union IncludeForm
+	bracketed
+	quoted(name String)
+end 'IncludeForm'
 
 // headerNamed reads the name of a header with its quotes or angle brackets.
 function headerNamed(r Reader, text String, place Place) returns HeaderName throws Stop
@@ -36,9 +49,12 @@ end 'headerNamed'
 // Maxon's own header of the name stands where ownPlace says.
 function findHeader(mutates r Reader, header HeaderName, isNext bool, place Place) returns FoundHeader throws Stop
 	try r.effort.take(header.name.byteLength(), place: place)
-	let own = standardSource(r, name: header.name)
+	var own = FoundHeader.missing
+	if let brought = try standardSource(r, name: header.name) 'brought'
+		own = FoundHeader.at(brought, directory: 0)
+	end 'brought'
 	let stands = ownPlace(r.library, cTarget: r.cTarget, name: header.name)
-	if own.isSome() and stands == OwnPlace.first then return FoundHeader.at(own.unwrap(), directory: 0)
+	if own.isFound() and stands == OwnPlace.first then return own
 	var directories = ast.StringList.create(0)
 	if header.isQuoted and not isNext 'beside'
 		directories.push(directoryOf(r.sources.pathOf(r.file.source)))
@@ -55,7 +71,7 @@ function findHeader(mutates r Reader, header HeaderName, isNext bool, place Plac
 	end 'given'
 	for (at, directory) in directories.enumerated() 'directories'
 		let isBeforeOwn = at < besides or stands != OwnPlace.beforeLibrary or not r.library.directories.contains(directory)
-		if own.isSome() and not isBeforeOwn then return FoundHeader.at(own.unwrap(), directory: 0)
+		if own.isFound() and not isBeforeOwn then return own.clone()
 		let path = header.name.clone() if isAbsolute(header.name, cTarget: r.cTarget) else headerPath(directory, name: header.name)
 		try r.effort.take(path.byteLength(), place: place)
 		match try sourceAt(r, path: path, place: place) 'answer'
@@ -64,31 +80,30 @@ function findHeader(mutates r Reader, header HeaderName, isNext bool, place Plac
 			refused(why) then throw Stop.at(place, why: "'{path}': {why}")
 		end 'answer'
 	end 'directories'
-	return FoundHeader.at(own.unwrap(), directory: 0) if own.isSome() else FoundHeader.missing
+	return own
 end 'findHeader'
 
 // standardSource is the source of a header that Maxon brings and that may be read, whose path is its name in angle brackets.
-function standardSource(mutates r Reader, name String) returns Option with Count
-	if ownPlace(r.library, cTarget: r.cTarget, name: name) == OwnPlace.unread then return Option.none
+function standardSource(mutates r Reader, name String) returns Count throws Miss
+	if ownPlace(r.library, cTarget: r.cTarget, name: name) == OwnPlace.unread then throw Miss.notFound
 	let path = "<{name}>"
 	if let known = try (r.found.get(path)).clone() 'known'
-		return known
+		return try known.at()
 	end 'known'
-	var source as Option with Count
-	match standardHeader(name, target: r.cTarget) 'text'
-		some(text) then source = Option.some(addText(r, name: path, text: text, origin: SourceOrigin.own))
-		none then source = Option.none
-	end 'text'
-	r.found.insert(path, value: source.clone())
-	return source
+	var found = FoundSource.missing
+	if let text = try standardHeader(name, target: r.cTarget) 'brought'
+		found = FoundSource.source(addText(r, name: path, text: text, origin: SourceOrigin.own))
+	end 'brought'
+	r.found.insert(path, value: found.clone())
+	return try found.at()
 end 'standardSource'
 
 // sourceAt is what is at a path, which is asked for once.
 function sourceAt(mutates r Reader, path String, place Place) returns SourceAnswer throws Stop
 	if let known = try (r.found.get(path)).clone() 'known'
 		return match known 'source'
-			some(source) gives SourceAnswer.found(source)
-			none gives SourceAnswer.missing
+			source(at) gives SourceAnswer.found(at)
+			missing gives SourceAnswer.missing
 		end 'source'
 	end 'known'
 	r.includes = table.successor(r.includes)
@@ -97,7 +112,7 @@ function sourceAt(mutates r Reader, path String, place Place) returns SourceAnsw
 	r.asked.push(AskedPath.make(path.clone(), held: heldIn(answer)))
 	match consumes answer 'answer'
 		file(bytes, identity) then return try readSource(r, path: path, bytes: bytes, identity: identity, place: place)
-		missing then r.found.insert(path.clone(), value: Option.none)
+		missing then r.found.insert(path.clone(), value: FoundSource.missing)
 		tooLarge then return SourceAnswer.refused(tooLargeText())
 		unreadable(why) then return SourceAnswer.refused(why)
 	end 'answer'
@@ -108,7 +123,7 @@ function readSource(mutates r Reader, path String, bytes ByteArray, consumes ide
 	if bytes.count() > mostFileBytes then return SourceAnswer.refused(tooLargeText())
 	try countBytes(r, n: bytes.count(), place: place)
 	let source = r.sources.add(Source.make(path.clone(), identity: identity, clean: CleanText.of(bytes), size: bytes.count(), origin: SourceOrigin.file))
-	r.found.insert(path.clone(), value: Option.some(source))
+	r.found.insert(path.clone(), value: FoundSource.source(source))
 	return SourceAnswer.found(source)
 end 'readSource'
 
@@ -141,12 +156,12 @@ end 'isAbsolute'
 
 // includeSource enters a header that an #include found, but not one that a `#pragma once` closes. quoting is the name that one with
 // quotes writes.
-function includeSource(mutates r Reader, source Count, directory Count, quoting Option with String, place Place) throws Stop
+function includeSource(mutates r Reader, source Count, directory Count, quoting IncludeForm, place Place) throws Stop
 	if r.isInFile 'file'
 		r.sources.ask(r.file.source, source: source)
 		match quoting 'quoted'
-			some(name) then r.sources.noteQuoted(r.file.source, source: source, name: name)
-			none then break
+			quoted(name) then r.sources.noteQuoted(r.file.source, source: source, name: name)
+			bracketed then break
 		end 'quoted'
 	end 'file' else 'given'
 		r.sources.give(source)
@@ -175,8 +190,8 @@ end 'includeSource'
 function enterSource(mutates r Reader, source Count, directory Count) throws Stop
 	let base = r.sources.enter(source, includer: r.file.lexed.place() if r.isInFile else noPlace)
 	match r.sources.sourceAt(source).clean.fault 'fault'
-		some(found) then throw Stop.at(try target.sum(base as Count, b: found.offset) as Place otherwise panic("cheader: a fault past its file"), why: found.why.clone())
-		none then break 'fault'
+		faulted(found) then throw Stop.at(try target.sum(base as Count, b: found.offset) as Place otherwise panic("cheader: a fault past its file"), why: found.why.clone())
+		clean then break 'fault'
 	end 'fault'
 	let opened = OpenFile.make(source, base: base as Count, firstGroup: r.groups.count(), directory: directory)
 	let outer = exchange(r.file, value: opened)

@@ -143,27 +143,23 @@ function siblingOrder(x SiblingPair, y SiblingPair) returns Ordering
 	return table.countOrder(x.first, b: y.first)
 end 'siblingOrder'
 
-// siblingPairOf is the statements of the innermost block holding both a and b that hold them, none when one statement
-// holds both: a seed between a statement and one nested in it joins no two siblings.
-function siblingPairOf(c Corpus, a Count, b Count) returns Option with SiblingPair
+// siblingPairOf is the statements of the innermost block holding both a and b that hold them. Where one statement holds both
+// there is none: a seed between a statement and one nested in it joins no two siblings.
+function siblingPairOf(c Corpus, a Count, b Count) returns SiblingPair throws Miss
 	var x = a
 	while true 'sideA'
 		var y = b
 		while true 'sideB'
 			if c.scopes.statementAt(x).block == c.scopes.statementAt(y).block 'siblings'
-				if x == y then return Option.none
-				if x < y then return Option.some(SiblingPair.make(c.scopes.statementAt(x).block, first: x, period: backward(y, by: x)))
-				return Option.some(SiblingPair.make(c.scopes.statementAt(x).block, first: y, period: backward(x, by: y)))
+				if x == y then throw Miss.notFound
+				if x < y then return SiblingPair.make(c.scopes.statementAt(x).block, first: x, period: backward(y, by: x))
+				return SiblingPair.make(c.scopes.statementAt(x).block, first: y, period: backward(x, by: y))
 			end 'siblings'
-			match c.parentOf(y) 'outerB'
-				some(p) then y = p
-				none then break 'sideB'
-			end 'outerB'
+			let p = try c.parentOf(y) otherwise break 'sideB'
+			y = p
 		end 'sideB'
-		match c.parentOf(x) 'outerA'
-			some(p) then x = p
-			none then panic("dupescan: two statements of one callable in no common block")
-		end 'outerA'
+		let p = try c.parentOf(x) otherwise panic("dupescan: two statements of one callable in no common block")
+		x = p
 	end 'sideA'
 	panic("dupescan: the blocks around a statement ended")
 end 'siblingPairOf'
@@ -177,10 +173,8 @@ function alikeStretches(c Corpus, seeds Seeds, options Options, mutates alike Al
 	var pairs = SiblingPairs.create(0)
 	for s in seeds 'seeds'
 		if c.callableHolding(c.scopes.statementAt(s.statementA).start) != c.callableHolding(c.scopes.statementAt(s.statementB).start) then continue 'seeds'
-		match siblingPairOf(c, a: s.statementA, b: s.statementB) 'pair'
-			some(pair) then pairs.push(pair.clone())
-			none then continue 'seeds'
-		end 'pair'
+		let pair = try siblingPairOf(c, a: s.statementA, b: s.statementB) otherwise continue 'seeds'
+		pairs.push(pair.clone())
 	end 'seeds'
 	pairs.sortBy(siblingOrder)
 	var stretches = Stretches.create(0)
@@ -227,12 +221,11 @@ type AlikeStatements
 	function pair(mutates self, c Corpus, a Count, b Count, options Options) returns bool
 		let x = runRegion(c, run: Run.make(a, last: a))
 		let y = runRegion(c, run: Run.make(b, last: b))
-		let known = verdicts.known(x, b: y)
-		let verdict = match known 'known'
-			some(was) gives was
-			none gives regionsAlike(c, a: x, b: y, options: options, scratch: scratch)
+		if let known = try verdicts.known(x, b: y) 'known'
+			return known
 		end 'known'
-		if not known.isSome() then verdicts.record(x, b: y, verified: verdict)
+		let verdict = regionsAlike(c, a: x, b: y, options: options, scratch: scratch)
+		verdicts.record(x, b: y, verified: verdict)
 		return verdict
 	end 'pair'
 end 'AlikeStatements'

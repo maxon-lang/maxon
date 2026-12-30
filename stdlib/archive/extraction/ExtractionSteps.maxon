@@ -89,24 +89,35 @@ function madeLink(mutates steps S, held directory.__HeldDirectory, name String, 
 	try held.createLink(name, target: target)
 end 'madeLink'
 
-typealias MaybeBusyWait = core.Option with directory.BusyWait
+union RefusalWait
+	notRefused
+	waiting(wait directory.BusyWait)
+
+	// The wait of a call that has been refused, which begins here where it has none.
+	function running(consumes self) returns directory.BusyWait
+		match consumes self 'wait'
+			waiting(wait) then return wait
+			notRefused then return directory.BusyWait.momentary()
+		end 'wait'
+	end 'running'
+end 'RefusalWait'
 
 // The waiting of one call that may be refused for a moment. Its time begins at the first refusal of that call, so what the calls
 // before it took, or the call itself, takes nothing from it: many short refusals of a long work are each waited for.
 type Patience
-	var wait as MaybeBusyWait
+	var wait as RefusalWait
 
 	static function make() returns Patience
-		return Patience{wait: MaybeBusyWait.none}
+		return Patience{wait: RefusalWait.notRefused}
 	end 'make'
 
 	// Whether a call that was refused for `cause` is made again, the pause before it taken then.
 	function asksAgain(mutates self, cause __HeldDirectoryError, isDirectory bool, pauser directory.BusyPauser) returns bool
 		if not passes(cause, isDirectory: isDirectory) then return false
-		var previous = exchange(self.wait, value: MaybeBusyWait.none)
-		var active = previous.unwrap() if previous.isSome() else directory.BusyWait.momentary()
+		var previous = exchange(self.wait, value: RefusalWait.notRefused)
+		var active = previous.running()
 		let paused = active.paused(pauser)
-		self.wait = MaybeBusyWait.some(active)
+		self.wait = RefusalWait.waiting(active)
 		return paused
 	end 'asksAgain'
 end 'Patience'

@@ -49,14 +49,13 @@ type Step
 		return "{stepKey}{since} {name}\n"
 	end 'text'
 
-	// parse is the step of a record's line, none for any other line.
-	static function parse(line String) returns Option with Step
-		let rest = try line.cutPrefix(stepKey) otherwise return Option.none
+	static function parse(line String) returns Step throws Miss
+		let rest = try line.cutPrefix(stepKey) otherwise throw Miss.notFound
 		let words = rest.split(" ")
-		let atText = try words.get(0) otherwise return Option.none
-		let at = try Nanos.fromString(atText) otherwise return Option.none
-		let name = (try rest.cutPrefix("{atText} ") otherwise return Option.none).clone()
-		return Option.some(Step.make(name, since: at))
+		let atText = try words.get(0) otherwise throw Miss.notFound
+		let at = try Nanos.fromString(atText) otherwise throw Miss.notFound
+		let name = (try rest.cutPrefix("{atText} ") otherwise throw Miss.notFound).clone()
+		return Step.make(name, since: at)
 	end 'parse'
 
 	// after is the words of the holder, with the step it is in at now.
@@ -66,54 +65,60 @@ type Step
 	end 'after'
 end 'Step'
 
+export union Progress
+	idle
+	running(name String)
+end 'Progress'
+
+union Activity
+	betweenSteps
+	working(step Step)
+end 'Activity'
+
 // Holder is one record: the holder's process, the file of its claim, its command, when it first took the lock and the step it is in.
 type Holder
 	var pid as Count
 	var claim as String
 	var command as String
 	var since as Nanos
-	var step as Option with Step
+	var step as Activity
 
-	static function make(pid Count, consumes claim String, consumes command String, since Nanos, consumes step Option with Step) returns Holder
+	static function make(pid Count, consumes claim String, consumes command String, since Nanos, consumes step Activity) returns Holder
 		return Holder{pid: pid, claim: claim, command: command, since: since, step: step}
 	end 'make'
 
 	function text() returns String
 		let stepLine = match step 'step'
-			some(s) gives s.text()
-			none gives ""
+			working(s) gives s.text()
+			betweenSteps gives ""
 		end 'step'
 		return "{pidKey}{pid}\n{claimKey}{claim}\n{commandKey}{command}\n{sinceKey}{since}\n{stepLine}{recordEnd}\n"
 	end 'text'
 
-	// parse is the record that the text holds, none for a text that is not a whole one.
-	static function parse(text String) returns Option with Holder
+	static function parse(text String) returns Holder throws Miss
 		let lines = text.split("\n")
 		// pid, claim, command, since, at most one step, the end, and the empty text after its newline.
 		let count = lines.count()
-		if count != 6 and count != 7 then return Option.none
+		if count != 6 and count != 7 then throw Miss.notFound
 		let last = try count - 1 otherwise panic("gate: a record of no line")
 		let closing = try last - 1 otherwise panic("gate: a record of one line")
-		if (try lines.get(last) otherwise "") != "" or (try lines.get(closing) otherwise "") != recordEnd then return Option.none
-		let pidText = try (try lines.get(0) otherwise "").cutPrefix(pidKey) otherwise return Option.none
-		let claim = try (try lines.get(1) otherwise "").cutPrefix(claimKey) otherwise return Option.none
-		let command = try (try lines.get(2) otherwise "").cutPrefix(commandKey) otherwise return Option.none
-		let sinceText = try (try lines.get(3) otherwise "").cutPrefix(sinceKey) otherwise return Option.none
-		let pid = try Count.fromString(pidText) otherwise return Option.none
-		let since = try Nanos.fromString(sinceText) otherwise return Option.none
-		var step = Option.none as Option with Step
-		if count == 7 'stepped'
-			step = Step.parse(try lines.get(4) otherwise "")
-			if not step.isSome() then return Option.none
-		end 'stepped'
-		return Option.some(Holder.make(pid, claim: claim.clone(), command: command.clone(), since: since, step: step))
+		if (try lines.get(last) otherwise "") != "" or (try lines.get(closing) otherwise "") != recordEnd then throw Miss.notFound
+		let pidText = try (try lines.get(0) otherwise "").cutPrefix(pidKey) otherwise throw Miss.notFound
+		let claim = try (try lines.get(1) otherwise "").cutPrefix(claimKey) otherwise throw Miss.notFound
+		let command = try (try lines.get(2) otherwise "").cutPrefix(commandKey) otherwise throw Miss.notFound
+		let sinceText = try (try lines.get(3) otherwise "").cutPrefix(sinceKey) otherwise throw Miss.notFound
+		let pid = try Count.fromString(pidText) otherwise throw Miss.notFound
+		let since = try Nanos.fromString(sinceText) otherwise throw Miss.notFound
+		var step = Activity.betweenSteps
+		if count == 7 then step = Activity.working(try Step.parse(try lines.get(4) otherwise ""))
+		return Holder.make(pid, claim: claim.clone(), command: command.clone(), since: since, step: step)
 	end 'parse'
 
 	// noteStep puts the step, or that there is none, in the record.
-	function noteStep(mutates self, stepName Option with String)
+	function noteStep(mutates self, stepName Progress)
 		match stepName 'name'
-			some(name) then step = Option.some(Step.make(oneLine(name), since: now()))
-			none then step = Option.none
+			running(name) then step = Activity.working(Step.make(oneLine(name), since: now()))
+			idle then step = Activity.betweenSteps
 		end 'name'
 	end 'noteStep'
 
@@ -122,8 +127,8 @@ type Holder
 		let held = try (now - since) as Nanos otherwise return unknownHolder
 		let holderText = "held by `{command}`, running {spanWords(held)}"
 		return match step 'step'
-			some(s) gives s.after(holderText, now: now)
-			none gives holderText
+			working(s) gives s.after(holderText, now: now)
+			betweenSteps gives holderText
 		end 'step'
 	end 'words'
 end 'Holder'
@@ -132,9 +137,9 @@ function recordPath(lockPath String) returns String
 	return "{lockPath}{recordSuffix}"
 end 'recordPath'
 
-function readHolder(lockPath String) returns Option with Holder
-	let text = try readText(recordPath(lockPath)) otherwise return Option.none
-	return Holder.parse(text)
+function readHolder(lockPath String) returns Holder throws Miss
+	let text = try readText(recordPath(lockPath)) otherwise throw Miss.notFound
+	return try Holder.parse(text)
 end 'readHolder'
 
 function writeHolder(lockPath String, holder Holder) returns bool
@@ -165,32 +170,13 @@ function releaseQuietly(consumes lock FileLock)
 	try lock.release() otherwise ignore
 end 'releaseQuietly'
 
-// holderOf is the record of the process that holds the lock of the file at lockPath now, none where that cannot be said.
-function holderOf(lockPath String) returns Option with Holder
-	match readHolder(lockPath) 'read'
-		some(first) then return heldUnder(lockPath, claim: first.claim)
-		none then return Option.none
-	end 'read'
-end 'holderOf'
-
-// heldUnder is the record of the claim, where the claim is held. The record is read again after the claim is found held: the
-// one read before may be of a hold that has ended.
-function heldUnder(lockPath String, claim String) returns Option with Holder
-	if not lockHeld(claim) then return Option.none
-	var again = readHolder(lockPath)
-	let same = match again 'read'
-		some(holder) gives holder.claim == claim
-		none gives false
-	end 'read'
-	return again if same else Option.none
-end 'heldUnder'
-
-// holderWords say who holds the lock at now, or that this cannot be said.
-function holderWords(holder Option with Holder, now Nanos) returns String
-	return match holder 'holder'
-		some(known) gives known.words(now)
-		none gives unknownHolder
-	end 'holder'
+// Read again once the claim is known to be held. The earlier record may be of a hold that ended.
+function holderWords(lockPath String, now Nanos) returns String
+	let first = try readHolder(lockPath) otherwise return unknownHolder
+	if not lockHeld(first.claim) then return unknownHolder
+	let again = try readHolder(lockPath) otherwise return unknownHolder
+	if again.claim != first.claim then return unknownHolder
+	return again.words(now)
 end 'holderWords'
 
 // waitLine is the line of a command that waits: the words of the kind of its wait, what it waits for and for how long it has.
@@ -203,24 +189,23 @@ type Claim
 	var lock as FileLock
 	var path as String
 
-	// make writes the record of this process as the holder of the lock of the file at lockPath and claims it, none where either
-	// is refused. The caller holds that lock.
-	static function make(lockPath String, command String, since Nanos) returns Option with Claim
-		let lockFile = try FilePath.from(lockPath) otherwise return Option.none
-		let directory = try lockFile.parent() otherwise return Option.none
+	// make writes the record of this process as the holder of the lock of the file at lockPath and claims it. The caller holds that lock.
+	static function make(lockPath String, command String, since Nanos) returns Claim throws Miss
+		let lockFile = try FilePath.from(lockPath) otherwise throw Miss.notFound
+		let directory = try lockFile.parent() otherwise throw Miss.notFound
 		var unremoved = StringArray.create(0)
 		let claim = ownEntryAfterSweep(directory, prefix: "{lockFile.filename()}{claimMark}", problems: unremoved)
-		let holder = Holder.make(Process.id() as Count, claim: claim.path.clone(), command: oneLine(command), since: since, step: Option.none)
-		if not writeHolder(lockPath, holder: holder) then return Option.none
+		let holder = Holder.make(Process.id() as Count, claim: claim.path.clone(), command: oneLine(command), since: since, step: Activity.betweenSteps)
+		if not writeHolder(lockPath, holder: holder) then throw Miss.notFound
 		let attempt = try FileLock.tryAcquire(claim, kind: FileLockKind.exclusive) otherwise (e) 'unclaimed'
 			deleteQuietly(recordPath(lockPath))
-			return Option.none
+			throw Miss.notFound
 		end 'unclaimed'
 		match consumes attempt 'attempt'
-			acquired(lock) then return Option.some(Claim{lock: lock, path: claim.path.clone()})
+			acquired(lock) then return Claim{lock: lock, path: claim.path.clone()}
 			heldByAnother then deleteQuietly(recordPath(lockPath))
 		end 'attempt'
-		return Option.none
+		throw Miss.notFound
 	end 'make'
 
 	// withdraw gives the claim up and removes it and the record. The caller still holds the lock of the file at lockPath.
@@ -232,17 +217,9 @@ type Claim
 end 'Claim'
 
 // noteStepIn puts the step, or that there is none, in the record of the lock of the file at lockPath, where this process wrote it.
-function noteStepIn(lockPath String, step Option with String)
-	var found = readHolder(lockPath)
-	match consumes found 'found'
-		some(holder) then noteInOwn(lockPath, holder: holder, step: step)
-		none then return
-	end 'found'
-end 'noteStepIn'
-
-function noteInOwn(lockPath String, consumes holder Holder, step Option with String)
+function noteStepIn(lockPath String, step Progress)
+	var holder = try readHolder(lockPath) otherwise return
 	if holder.pid != Process.id() as Count then return
-	var noted = holder
-	noted.noteStep(step)
-	_ = writeHolder(lockPath, holder: noted)
-end 'noteInOwn'
+	holder.noteStep(step)
+	_ = writeHolder(lockPath, holder: holder)
+end 'noteStepIn'

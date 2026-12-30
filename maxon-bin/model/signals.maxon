@@ -143,7 +143,11 @@ end 'SignalCause'
 
 typealias PendingCauses = table.IntMap with SignalCause
 
-typealias SignalInfo = Option with SignalCause
+// SignalInfo is whether the frame of a handler carries the signal's cause, as an action with SA_SIGINFO asks.
+union SignalInfo
+	withoutInfo
+	withInfo(cause SignalCause)
+end 'SignalInfo'
 
 // Raised is a signal that a thread's own step raised, which is delivered once the step has given up, Linux's force_sig_fault, with
 // the place of the code that raised it (Races.place), which its frame is written at.
@@ -207,17 +211,14 @@ function dispositionOf(signal Count, action SignalAction) returns Disposition
 end 'dispositionOf'
 
 function kernelDefaultOf(signal Count) returns target.SignalDefault
-	return match consumes target.signalNumbered(signal, linuxSystem: true) 'signal'
-		some(s) gives s.kernelDefault()
-		none gives panic("model: the signal {signal}, which Linux has none of")
-	end 'signal'
+	return try target.signalNumbered(signal, linuxSystem: true).kernelDefault() otherwise panic("model: the signal {signal}, which Linux has none of")
 end 'kernelDefaultOf'
 
 // blockable is a mask as the kernel keeps it: without the signals that no program may catch, which no thread blocks.
 function blockable(mask Count) returns Count
 	var kept = mask
 	for s in target.uncatchableSignals(true) 'signals'
-		kept = kept and not pendingBit(s.number(true).unwrap())
+		kept = kept and not pendingBit(try s.number(true) otherwise panic("model: Linux lacks the signal {s.name}"))
 	end 'signals'
 	return kept
 end 'blockable'
@@ -228,32 +229,45 @@ function maskAt(mutates memory Memory, address Count) returns Count throws Fault
 end 'maskAt'
 
 // nextSignal is the signal of a set that a thread takes first, Linux's next_signal: the lowest of the synchronous ones, and the
-// lowest where it holds none of them; none for an empty set.
-function nextSignal(set Count) returns Option with Count
-	if set == 0 then return Option.none
+// lowest where it holds none of them.
+function nextSignal(set Count) returns Count throws Miss
+	if set == 0 then throw Miss.notFound
 	var synchronous = 0 as Count
 	for name in synchronousSignals 'synchronous'
 		synchronous = synchronous or pendingBit(target.linuxSignalNumber(name))
 	end 'synchronous'
 	let from = (set and synchronous) if (set and synchronous) != 0 else set
 	for signal in 1 upto signalSlots 'signals'
-		if (from and pendingBit(signal as Count)) != 0 then return Option.some(signal as Count)
+		if (from and pendingBit(signal as Count)) != 0 then return signal as Count
 	end 'signals'
 	panic("model: a set of signals with a bit past the last signal")
 end 'nextSignal'
 
-// processTarget is the thread that a signal sent to the running thread's process goes to: its main thread, at main, where it does not
-// block the signal, else the first by place that can take it. Only SIGKILL and SIGCONT can wake a stopped group.
-function processTarget(running ModelThread, slots ThreadSlots, current ThreadIndex, main ThreadIndex, signal Count) returns Option with ThreadIndex
+// A process-directed signal stays pending for the process when no thread can take it.
+union SignalTarget
+	processPending
+	thread(index ThreadIndex)
+
+	function index() returns ThreadIndex throws Miss
+		return match self 'target'
+			thread(index) gives index
+			processPending throws Miss.notFound
+		end 'target'
+	end 'index'
+end 'SignalTarget'
+
+// processTarget is the thread that a signal sent to the running thread's process goes to: its main thread, at main, where it can
+// take the signal, else the first by place that can take it. Only SIGKILL and SIGCONT can wake a stopped group.
+function processTarget(running ModelThread, slots ThreadSlots, current ThreadIndex, main ThreadIndex, signal Count) returns SignalTarget
 	let bit = pendingBit(signal)
 	let first = threadAt(running, slots: slots, current: current, index: main)
-	if first.wantsSignal(signal, bit: bit) then return Option.some(main)
+	if first.wantsSignal(signal, bit: bit) then return SignalTarget.thread(main)
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		let candidate = threadAt(running, slots: slots, current: current, index: index)
-		if candidate.process == first.process and candidate.wantsSignal(signal, bit: bit) then return Option.some(index)
+		if candidate.process == first.process and candidate.wantsSignal(signal, bit: bit) then return SignalTarget.thread(index)
 	end 'threads'
-	return Option.none
+	return SignalTarget.processPending
 end 'processTarget'
 
 extension Machine
@@ -266,9 +280,8 @@ extension Machine
 		if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
 		var asked = Words.create(0)
 		if given != 0 then asked = try memory.loadWords(given, count: signalWords) otherwise return failure(linuxEfault)
-		let found = target.signalNumbered(signal, linuxSystem: true)
-		if not found.isSome() then return failure(linuxEinval)
-		if given != 0 and not found.unwrap().catchable() then return failure(linuxEinval)
+		let found = try target.signalNumbered(signal, linuxSystem: true) otherwise return failure(linuxEinval)
+		if given != 0 and not found.catchable() then return failure(linuxEinval)
 		if signal >= signalSlots then return failure(linuxEinval)
 		let was = table.itemAt(process.actions, at: signal).words()
 		if given != 0 'set'
@@ -283,16 +296,14 @@ extension Machine
 	end 'rtSigactionCall'
 
 	// changeStack is do_sigaltstack of a stack_t for the running thread, whose stack pointer is sp: the thread has the stack it
-	// names, or keeps its own and the errno of the refusal is given. rt_sigreturn asks it of the stack_t in its frame and goes on
-	// whatever it says.
-	function changeStack(mutates self, words Words, sp Count) returns Option with Count
-		if thread.altstack.holds(sp) then return Option.some(linuxEperm)
+	// names, or keeps its own where the call is refused. rt_sigreturn asks it of the stack_t in its frame and goes on whatever it says.
+	function changeStack(mutates self, words Words, sp Count) throws Errno
+		if thread.altstack.holds(sp) then throw Errno.refused(linuxEperm)
 		let mode = stackFlagsOf(words)
-		if mode != 0 and mode != linuxSsOnstack and mode != linuxStackDisabled then return Option.some(linuxEinval)
+		if mode != 0 and mode != linuxSsOnstack and mode != linuxStackDisabled then throw Errno.refused(linuxEinval)
 		let stack = AltStack.ofWords(words)
-		if mode != linuxStackDisabled and stack.size < linuxMinSigStackSize then return Option.some(linuxEnomem)
+		if mode != linuxStackDisabled and stack.size < linuxMinSigStackSize then throw Errno.refused(linuxEnomem)
 		thread.altstack = stack
-		return Option.none
 	end 'changeStack'
 
 	// sigaltstackCall is sigaltstack(new, old) of the calling thread, as a thread starts with none: the old stack's flags are those
@@ -307,8 +318,9 @@ extension Machine
 		let was = thread.altstack.words(thread.altstack.flagsAt(sp))
 		if given != 0 'set'
 			if stackDisarms(asked) then return gapOf(GapKind.unmodelled, what: "sigaltstack with SS_AUTODISARM")
-			let refused = self.changeStack(asked, sp: sp)
-			if refused.isSome() then return failure(refused.unwrap())
+			try self.changeStack(asked, sp: sp) otherwise (refusal) 'refused'
+				return failure(refusal.errno())
+			end 'refused'
 		end 'set'
 		if old != 0 then try memory.storeWords(old, words: was) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)

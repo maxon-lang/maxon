@@ -14,7 +14,7 @@ end 'refusesForeignTarget'
 // requireForeignModule refuses td, a foreign type, where the standard library has no one module `foreign`: no declaration of
 // that module is then held to what the type's members call (requireTakenForeignTypes).
 function requireForeignModule(c Checker, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
-	if not p.library.isSome() or ast.libraryModuleNamed(p, name: ast.libraryForeignModule).isSome() then return
+	if not p.library.isLoaded() or ast.hasLibraryModuleNamed(p, name: ast.libraryForeignModule) then return
 	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errUnknownType, msg: "'{td.name}' is a foreign type, for whose members the compiler calls the functions of '{ast.ForeignWorkerMember.libraryType()}', and the standard library has no one module '{ast.libraryForeignModule}' to declare it: declare it as the compiler's own {ast.ForeignWorkerMember.libraryFile()} does, or run the compiler with its own standard library", errs: errs)
 end 'requireForeignModule'
 
@@ -26,7 +26,7 @@ enum TakenType
 	word
 	text
 	wideText
-	optionalText
+	maybeNullText
 	names
 	pointer
 	bytes
@@ -44,7 +44,7 @@ enum TakenType
 			word gives p.builtins.fullRangeIntTy
 			text gives p.builtins.stringTy
 			wideText gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.wideTextName)
-			optionalText gives libraryInstance(p, ms: ms, module: ast.libraryCoreModule, name: ast.libraryOptionName, arg: p.builtins.stringTy)
+			maybeNullText gives libraryInstance(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignMaybeNullName, arg: p.builtins.stringTy)
 			names gives ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: p.builtins.stringTy)
 			pointer gives ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignPointerName)
 			bytes gives ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: p.builtins.byteTy)
@@ -71,7 +71,7 @@ enum TakenType
 			word gives "FullRangeInt"
 			text gives "String"
 			wideText gives ast.wideTextName
-			optionalText gives "core.{ast.libraryOptionName} with String"
+			maybeNullText gives "{ast.foreignMaybeNullName} with String"
 			names gives "Array with String"
 			pointer gives ast.foreignPointerName
 			bytes gives "ByteArray"
@@ -123,7 +123,7 @@ type TakenShape
 			bound or
 			called gives Self.make([TakenType.count, TakenType.count, TakenType.text], ret: TakenType.nothing, err: TakenType.callFailure)
 			text gives Self.make([TakenType.count, TakenType.count, TakenType.text], ret: TakenType.text, err: TakenType.callFailure)
-			optionalText gives Self.make([TakenType.count, TakenType.count, TakenType.text], ret: TakenType.optionalText, err: TakenType.callFailure)
+			maybeNullText gives Self.make([TakenType.count, TakenType.count, TakenType.text], ret: TakenType.maybeNullText, err: TakenType.callFailure)
 			outOfRange or
 			nullPointer or
 			pointerOfAnother gives Self.make([TakenType.text], ret: TakenType.callFailure, err: TakenType.nothing)
@@ -173,7 +173,7 @@ end 'TakenShape'
 // takes them to be: ForeignPointer, and, where the target has foreign types, __ForeignWorker, Kept and ForeignBlock. The
 // lowering takes them as given.
 function requireTakenForeignTypes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	if not ast.libraryModuleNamed(p, name: ast.libraryForeignModule).holds(c.modID) then return
+	if not (try (ast.libraryModuleNamed(p, name: ast.libraryForeignModule) == c.modID) otherwise false) then return
 	requireTakenForeignPointer(c, p: p, ms: ms, errs: errs)
 	if not ast.foreignCallsAvailable(p, reads: c.reads) then return
 	requireCalledForeignWorker(c, p: p, ms: ms, errs: errs)
@@ -203,16 +203,16 @@ typealias TakenFields = Array with TakenField
 function requireTakenHold(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, file String, word String, mutates errs diag.ErrorList)
 	let tid = requiredLibraryType(c, p: p, ms: ms, name: name, file: file, taken: "makes a '{name}'", errs: errs)
 	if tid == ast.noType then return
-	_ = requireTakenFields(c, p: p, ms: ms, tid: tid, type: name, first: TakenField.of(ast.holdAddressName.clone(), taken: TakenType.pointer), second: TakenField.of(word.clone(), taken: TakenType.count), errs: errs)
+	try requireTakenFields(c, p: p, ms: ms, tid: tid, type: name, first: TakenField.of(ast.holdAddressName.clone(), taken: TakenType.pointer), second: TakenField.of(word.clone(), taken: TakenType.count), errs: errs) otherwise ignore
 end 'requireTakenHold'
 
-// declaringNode is the node of the declaration of the type t of the module, or none where a syntax error left the type by its
+// declaringNode is the node of the declaration of the type t of the module. It throws where a syntax error left the type by its
 // name alone, without what it declares.
-function declaringNode(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.NodeID
+function declaringNode(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.NodeID throws ast.Miss
 	let ref = ast.typeEntry(ms.types, reads: p.types, t: t).decl.clone()
 	let node = p.moduleAt(c.modIdx).declAt(ref.ordinal as Count).nodeID()
-	if ms.tree().isAbandoned(node) then return Option.none
-	return Option.some(node)
+	if ms.tree().isAbandoned(node) then throw ast.Miss.notFound
+	return node
 end 'declaringNode'
 
 // requireTakenForeignPointer refuses a standard library whose ForeignPointer is not what the compiler reads of it: its fields,
@@ -221,31 +221,28 @@ end 'declaringNode'
 function requireTakenForeignPointer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	let tid = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignPointerName)
 	if tid == ast.noType then return
-	let declared = requireTakenFields(c, p: p, ms: ms, tid: tid, type: ast.foreignPointerName, first: TakenField.of(ast.pointerWorkerName.clone(), taken: TakenType.count), second: TakenField.of(ast.pointerAddressName.clone(), taken: TakenType.word), errs: errs)
-	if not declared.isSome() then return
-	let off = declared.unwrap()
-	match ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(ast.writtenNumberMember) 'constant'
-		some(f) then requireTakenConstant(c, p: p, ms: ms, f: f, off: off, errs: errs)
-		none then break
+	let off = try requireTakenFields(c, p: p, ms: ms, tid: tid, type: ast.foreignPointerName, first: TakenField.of(ast.pointerWorkerName.clone(), taken: TakenType.count), second: TakenField.of(ast.pointerAddressName.clone(), taken: TakenType.word), errs: errs) otherwise return
+	if let f = try ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(ast.writtenNumberMember) 'constant'
+		requireTakenConstant(c, p: p, ms: ms, f: f, off: off, errs: errs)
 	end 'constant'
 end 'requireTakenForeignPointer'
 
 // requireTakenConstant refuses ForeignPointer's `constant`, the function f, where the library declares no range for the numbers
 // it takes, or where it has another shape.
 function requireTakenConstant(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, off diag.U32, mutates errs diag.ErrorList)
-	if not ast.writtenNumberBounds(p).isSome() then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "'{ast.foreignPointerName}.{ast.writtenNumberMember}' takes the numbers of '{ast.writtenNumberRange}', and the standard library's module '{ast.libraryForeignModule}' declares no range of integers of that name: declare it, or run the compiler with its own standard library", errs: errs)
+	if not ast.hasWrittenNumberBounds(p) then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "'{ast.foreignPointerName}.{ast.writtenNumberMember}' takes the numbers of '{ast.writtenNumberRange}', and the standard library's module '{ast.libraryForeignModule}' declares no range of integers of that name: declare it, or run the compiler with its own standard library", errs: errs)
 	let called = "the compiler writes a pointer constant with '{ast.foreignPointerName}.{ast.writtenNumberMember}'"
 	requireTakenShape(c, p: p, ms: ms, f: f, shape: TakenShape.pointerConstant(), called: called, remedy: "declare it so", errs: errs)
 end 'requireTakenConstant'
 
 // requireTakenFields refuses the fields of the library's type named type, tid, where they are not the two that the lowering reads and
-// writes by their places, each of its type, and gives where the type is declared, or none where it has no declaration to point at.
+// writes by their places, each of its type, and gives where the type is declared. It throws where it has no declaration to point
+// at.
 // Where an error already refused a part of the type, what it lacks is that error's.
-function requireTakenFields(c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, type String, consumes first TakenField, consumes second TakenField, mutates errs diag.ErrorList) returns Option with diag.U32
-	let declared = declaringNode(c, p: p, ms: ms, t: tid)
-	if not declared.isSome() then return Option.none
-	let off = offsetOf(c, p: p, ms: ms, node: declared.unwrap())
-	if ast.typeEntry(ms.types, reads: p.types, t: tid).hasRefusal() then return Option.some(off)
+function requireTakenFields(c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, type String, consumes first TakenField, consumes second TakenField, mutates errs diag.ErrorList) returns diag.U32 throws ast.Miss
+	let declared = try declaringNode(c, p: p, ms: ms, t: tid)
+	let off = offsetOf(c, p: p, ms: ms, node: declared)
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).hasRefusal() then return off
 	let fields = [first, second] as TakenFields
 	if not hasTakenFields(p, ms: ms, tid: tid, fields: fields) 'others'
 		var names = StringArray.create(0)
@@ -253,13 +250,13 @@ function requireTakenFields(c Checker, p ast.Project, mutates ms ast.ModuleState
 			names.push("'{field.name}'")
 		end 'named'
 		checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "the compiler reads the fields {table.joinedWords(names)} of '{type}', in this order and no others: declare them so, or run the compiler with its own standard library", errs: errs)
-		return Option.some(off)
+		return off
 	end 'others'
 	for (place, field) in fields.enumerated() 'taken'
 		if field.taken.isWritten(p, ms: ms, ty: ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(place as Count).ty) then continue 'taken'
 		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "the compiler reads the field '{field.name}' of '{type}' as {field.taken.spelled()}: declare it so, or run the compiler with its own standard library", errs: errs)
 	end 'taken'
-	return Option.some(off)
+	return off
 end 'requireTakenFields'
 
 function hasTakenFields(p ast.Project, ms ast.ModuleState, tid ast.TypeID, fields TakenFields) returns bool
@@ -286,16 +283,15 @@ function requireCalledForeignWorker(mutates c Checker, p ast.Project, mutates ms
 	let file = ast.ForeignWorkerMember.libraryFile()
 	let worker = requiredLibraryType(c, p: p, ms: ms, name: name, file: file, taken: "calls the functions of '{name}'", errs: errs)
 	if worker == ast.noType then return
-	let declared = declaringNode(c, p: p, ms: ms, t: worker)
-	if not declared.isSome() then return
-	let declaredAt = declared.unwrap()
+	let declaredAt = try declaringNode(c, p: p, ms: ms, t: worker) otherwise return
 	for member in ast.ForeignWorkerMember.allCases 'members'
 		let shape = TakenShape.of(member)
 		let called = "the compiler calls '{name}.{member.name}' for the members of a foreign type"
-		match ast.foreignWorkerFunction(p, ms: ms, member: member) 'function'
-			some(f) then requireTakenShape(c, p: p, ms: ms, f: f, shape: shape, called: called, remedy: "declare it so in {file}", errs: errs)
-			none then failAtUnlessRefused(c, p: p, ms: ms, t: worker, wanted: ast.Wanted.member(member.name.clone()), node: declaredAt, code: diag.errUnknownFunction, msg: "{called}, and the standard library declares no such function: declare it in {file} as {shape.words()}, or run the compiler with its own standard library", errs: errs)
-		end 'function'
+		if let f = try ast.foreignWorkerFunction(p, ms: ms, member: member) 'function'
+			requireTakenShape(c, p: p, ms: ms, f: f, shape: shape, called: called, remedy: "declare it so in {file}", errs: errs)
+		end 'function' else 'none'
+			failAtUnlessRefused(c, p: p, ms: ms, t: worker, wanted: ast.Wanted.member(member.name.clone()), node: declaredAt, code: diag.errUnknownFunction, msg: "{called}, and the standard library declares no such function: declare it in {file} as {shape.words()}, or run the compiler with its own standard library", errs: errs)
+		end 'none'
 	end 'members'
 end 'requireCalledForeignWorker'
 
@@ -428,16 +424,55 @@ let keeperTypeParamName = "F"
 // deadlineParam names what `setDeadline` and `serve` take.
 let deadlineParam = "deadline"
 
-// supplyForeignPointer gives the foreign pointer tid its `abandon`, which is its destructor, its `pointer`, and an `equals`,
-// by which it is Equatable.
+// supplyForeignPointer gives the foreign pointer tid its `abandon`, which is its destructor, its `pointer`, its `taking` where the
+// target has foreign types, whose bodies alone may call it, and an `equals`, by which it is Equatable.
 function supplyForeignPointer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	supplyForeignDestructor(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.abandon, waits: false, declared: declared)
 	supplyForeignReader(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.pointer, gives: ast.foreignPointerName, declared: declared)
+	if ast.foreignCallsAvailable(p, reads: c.reads) then supplyForeignTaking(c, p: p, ms: ms, td: td, tid: tid, declared: declared)
 	let equals = foreignMethod(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.equality, ret: p.builtins.boolTy)
 	keepForeignTaker(c, ms: ms, tid: tid, entry: equals, param: otherParam, ty: tid, declared: declared)
 	let equatable = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryCoreModule, name: equatableName)
 	if equatable != ast.noType then ms.types.openEntry(tid).conforms.push(equatable)
 end 'supplyForeignPointer'
+
+// supplyForeignTaking gives the foreign pointer tid its static `taking(address ForeignPointer) returns Self throws ForeignError`.
+function supplyForeignTaking(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
+	var taking = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.taking)
+	taking.isStatic = true
+	taking.retTy = tid
+	taking.errTy = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignErrorName)
+	let pointer = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignPointerName)
+	keepForeignTaker(c, ms: ms, tid: tid, entry: taking, param: takenParam, ty: pointer, declared: declared)
+end 'supplyForeignTaking'
+
+// takenParam names what `taking` takes.
+let takenParam = "address"
+
+function isTaking(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return f != ast.noFunc and (try (ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).foreignMember() == ast.ForeignMember.taking) otherwise false)
+end 'isTaking'
+
+// refusesTaking refuses (E3188) a call of target where that is a foreign pointer's `taking` and the call stands outside a method that a
+// foreign type declares in its own body, and is whether it did: nothing but the declarations beside it says that C gave the address up.
+function refusesTaking(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
+	if not isTaking(p, ms: ms, f: target) or inForeignBody(c, p: p, ms: ms) then return false
+	failAt(c, p: p, ms: ms, node: call, code: diag.errForeignTakingOutside, msg: "{takingText(p, ms: ms, f: target)} and is called only in a method that a foreign type declares in its own body, beside the C function that gives the address: write such a method, which gives the foreign pointer", errs: errs)
+	return true
+end 'refusesTaking'
+
+function takingText(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns String
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	return "'{nameOfType(p, ms: ms, t: entry.ownerTy)}.{entry.name}' makes an address of C's a value that the program has to end,"
+end 'takingText'
+
+// inForeignBody is whether the code being checked is of a method that a foreign type declares in its own body, or of a closure in one.
+// An extension's method is none of the type's own (ast.ExtMethod).
+function inForeignBody(c Checker, p ast.Project, ms ast.ModuleState) returns bool
+	if c.rootFn == ast.noFunc or not ast.isForeignLibrary(p, ms: ms, t: c.owner) then return false
+	let origin = ast.originOf(ms.types, reads: p.types, t: c.owner)
+	return try (ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).name) == c.rootFn) otherwise false
+end 'inForeignBody'
 
 // supplyForeignDestructor gives the type tid the member that ends its values, which waits says may wait.
 function supplyForeignDestructor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, member ast.ForeignMember, waits bool, mutates declared ast.FuncIDList)
@@ -495,7 +530,7 @@ end 'supplyForeignOpens'
 
 function supplyForeignOpen(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)
 	// A type that has no `close` was refused before it was given its members.
-	if ast.declaredForeignKind(td) != ast.ForeignKind.library or not ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(ast.ForeignMember.close.name).isSome() then return
+	if ast.declaredForeignKind(td) != ast.ForeignKind.library or not ast.typeEntry(ms.types, reads: p.types, t: tid).hasMethod(ast.ForeignMember.close.name) then return
 	var open = foreignEntry(c, p: p, ms: ms, td: td, tid: tid, member: ast.ForeignMember.open)
 	open.isStatic = true
 	open.generics = ownerGenerics(p, ms: ms, nt: tid)
@@ -540,10 +575,8 @@ function refuseUncrossed(mutates c Checker, p ast.Project, ms ast.ModuleState, f
 	for (i, param) in f.params.enumerated() 'params'
 		failCrossing(c, p: p, ms: ms, from: from, at: param.id, crossing: ast.foreignParameter(p, ms: ms, from: from, library: entry.ownerTy, param: entry.paramAt(i as Count)), errs: errs)
 	end 'params'
-	match consumes ast.foreignResult(p, ms: ms, from: from, name: f.name, t: entry.retTy) 'result'
-		some(crossing) then failCrossing(c, p: p, ms: ms, from: from, at: f.id, crossing: crossing, errs: errs)
-		none then return
-	end 'result'
+	let crossing = try ast.foreignResult(p, ms: ms, from: from, name: f.name, t: entry.retTy) otherwise return
+	failCrossing(c, p: p, ms: ms, from: from, at: f.id, crossing: crossing, errs: errs)
 end 'refuseUncrossed'
 
 // failCrossing refuses at the node at what crossing says does not cross.
@@ -561,16 +594,35 @@ end 'failCrossing'
 
 // failFault refuses what fault says does not cross, as a consequence where an error refused its type already.
 function failFault(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, at ast.NodeID, fault ast.ForeignFault, mutates errs diag.ErrorList)
-	let off = offsetOf(c, p: p, ms: ms, node: at)
-	// A type that an error left without a declaration has no name to say.
-	let ofType = "" if fault.ty == ast.noType else ", of the type '{nameOfType(p, ms: ms, t: fault.ty)}',"
-	let msg = "{fault.place}{ofType} does not cross to C: {crossingAdvice(c, p: p, ms: ms, from: from, fault: fault)}"
-	if fault.kind == ast.ForeignFaultKind.refusedType or restsOnRefusal(p, ms: ms, t: fault.ty) 'told'
-		diag.pushConsequence(errs, code: diag.errNotForeignCrossing, message: msg, module: c.modID, offset: off)
-		return
-	end 'told'
-	checkFail(c.modID, off: off, code: diag.errNotForeignCrossing, msg: msg, errs: errs)
+	let isTold = restsOnError(p, ms: ms, fault: fault) or nullNever(p, ms: ms, t: fault.ty)
+	failUnlessTold(c, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errNotForeignCrossing, msg: faultText(c, p: p, ms: ms, from: from, fault: fault), isTold: isTold, errs: errs)
 end 'failFault'
+
+// failUnlessTold reports msg, as a consequence where isTold: another error says what refuses it.
+function failUnlessTold(c Checker, off diag.U32, consumes code String, consumes msg String, isTold bool, mutates errs diag.ErrorList)
+	if isTold 'told'
+		diag.pushConsequence(errs, code: code, message: msg, module: c.modID, offset: off)
+	end 'told' else 'first'
+		checkFail(c.modID, off: off, code: code, msg: msg, errs: errs)
+	end 'first'
+end 'failUnlessTold'
+
+// faultText is what fault says does not cross, and why. Its type is named beside its place, but where it is known, the type named
+// that the place already names.
+function faultText(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, fault ast.ForeignFault, known ast.TypeID = ast.noType) returns String
+	// A type that an error left without a declaration has no name to say.
+	let ofType = "" if fault.ty == ast.noType or fault.ty == known else ", of the type '{nameOfType(p, ms: ms, t: fault.ty)}',"
+	return "{fault.place}{ofType} does not cross to C: {crossingAdvice(c, p: p, ms: ms, from: from, fault: fault)}"
+end 'faultText'
+
+function restsOnError(p ast.Project, ms ast.ModuleState, fault ast.ForeignFault) returns bool
+	return fault.kind == ast.ForeignFaultKind.refusedType or restsOnRefusal(p, ms: ms, t: fault.ty)
+end 'restsOnError'
+
+// nullNever is whether t is a ForeignMaybeNull of a type that C has no null for, which is refused where it is written (refusesNullValue).
+function nullNever(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.isMaybeNull(p, ms: ms, t: t) and not ast.mayBeNull(p, ms: ms, t: ast.heldCrossing(p, ms: ms, t: t))
+end 'nullNever'
 
 // restsOnRefusal is whether an error refused the declaration of t or of a typealias it implements: a refused `implements`
 // leaves a typealias without the link that would carry it to a C type.
@@ -588,7 +640,7 @@ end 'restsOnRefusal'
 function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, fault ast.ForeignFault) returns String
 	return match fault.kind 'fault'
 		refusedType gives "its type was refused"
-		otherKind gives "what crosses is a number that names a C type, 'bool', a 'type' whose every field crosses, an 'Array' of these, a 'String', a 'WideText', a 'ForeignPointer' and a foreign pointer"
+		otherKind gives "what crosses is a number that names a C type, 'bool', a 'type' whose every field crosses, an 'Array' of these, a 'String', a 'WideText', a 'ForeignPointer' and a foreign pointer, and a '{ast.foreignMaybeNullName}' of a text, a record or a foreign pointer where C has null"
 		typeParameter gives "a type parameter does not cross, as every instance of the foreign type calls the one C function, so write the type that C takes"
 		unnamedNumber gives unnamedNumberAdvice(p, ms: ms, t: fault.ty)
 		lazyArgument gives "C takes a value, and no code that makes one later: remove 'lazy'"
@@ -607,8 +659,8 @@ function crossingAdvice(c Checker, p ast.Project, ms ast.ModuleState, from ast.F
 		fixedArrayUncounted gives "an array in a record of C has its count in its type: write one, as 'FixedArray with 32 CUint8'"
 		pointerChanged gives "C would get the address of a pointer that it may put another in the place of, and the first would be left with no end: lend it with no convention, end it with 'consumes', or take a new one with 'sets'"
 		pointerHeld gives "C would keep a copy of a value that must be ended once: make it a 'ForeignPointer', the bare address, which 'pointer()' of the value gives"
-		nullableElsewhere gives "only a text, a lent record and a foreign pointer are null in C where there is none: write the type itself, without 'Option'"
-		nullablePointer gives "'ForeignPointer.none' is C's null: write 'ForeignPointer', without 'Option'"
+		nullableOutput gives "C writes null there, or a pointer in the place of one that would be left with no end: write 'sets ForeignPointer', and make it yours with '{nameOfType(p, ms: ms, t: ast.heldCrossing(p, ms: ms, t: fault.ty))}.{ast.ForeignMember.taking.name}(...)' in a method of the foreign type"
+		nullableElsewhere gives "only a text, a lent record and a foreign pointer are null in C where there is none: write the type itself, without '{ast.foreignMaybeNullName}', or a 'ForeignPointer' where C has an address there"
 		genericRecord gives "a record of C has one layout: declare a 'type' without type parameters"
 		endedRecord gives "C would get the bytes of a value that must be ended: pass a 'type' without a destructor"
 		emptyRecord gives "a record of C has at least one field"
@@ -637,8 +689,8 @@ end 'callbackReceiverAdvice'
 
 function hiddenFieldAdvice(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, fault ast.ForeignFault) returns String
 	return match fault.hidden 'hidden'
-		some(field) gives "C reads and writes every field of a record, and {fieldNotVisible(p, ms: ms, from: from.module, record: field.record, index: field.index)}"
-		none gives "C reads and writes every field of a record, and this one has a field that its own module alone names: declare a 'type' of the same fields as C has them"
+		identified(field) gives "C reads and writes every field of a record, and {fieldNotVisible(p, ms: ms, from: from.module, record: field.record, index: field.index)}"
+		undisclosed gives "C reads and writes every field of a record, and this one has a field that its own module alone names: declare a 'type' of the same fields as C has them"
 	end 'hidden'
 end 'hiddenFieldAdvice'
 
@@ -720,20 +772,18 @@ function requireForeignFields(mutates c Checker, p ast.Project, mutates ms ast.M
 end 'requireForeignFields'
 
 function checkForeignLibraries(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
-	let named = ast.foreignLibraries(p, ms: ms, module: c.modID, td: td)
 	// Nothing else types the clause. Checking it here reports each name that binds nothing, and the error or consequence in
 	// the declaration refuses the type (ast.Typing.refusedTypes), so that no lowering reads its libraries.
-	if not named.isSome() 'unbound'
+	let libraries = try ast.foreignLibraries(p, ms: ms, module: c.modID, td: td) otherwise 'unbound'
 		_ = checkExpr(c, p: p, ms: ms, e: td.library, errs: errs)
 		return
 	end 'unbound'
-	let libraries = named.unwrap()
 	if libraries.isEmpty() then failForeignLibraryName(c, p: p, ms: ms, at: td.library, errs: errs)
 	for library in libraries 'libraries'
 		var name as String
 		match library.name 'text'
-			some(text) then name = text.clone()
-			none then name = ""
+			known(text) then name = text.clone()
+			undetermined then name = ""
 		end 'text'
 		if name == "" 'unnamed'
 			failForeignLibraryName(c, p: p, ms: ms, at: library.at, errs: errs)

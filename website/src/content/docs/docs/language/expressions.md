@@ -254,7 +254,7 @@ an [array literal](/docs/language/overview/#array-and-dictionary-literals) is:
   give: `3.5 if c else 1.0` is a `float(1.0 to 3.5)`, which goes to any float alias that holds it with no cast.
 - A class beside an interface that it implements gives the interface, and function values called alike join.
 - Tuples, arrays and maps join part by part, and each literal is built as the join: `(1, 2) if c else (500, 2)`.
-- A branch with no type of its own, such as `Option.none` or `Array.create(0)`, takes the type that the others give.
+- A branch with no type of its own, such as `Reading.denied` or `Array.create(0)`, takes the type that the others give.
 - A branch that is a conditional or a `match` itself gives its values to the expression around it, so
   `a if c else (b if d else e)`, `(a if c else b) if d else e` and a `match` of the three have one type.
 

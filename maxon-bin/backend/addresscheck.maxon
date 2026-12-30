@@ -129,7 +129,7 @@ type AddressPlaces
 	// the frame for what lies there.
 	function judgeRefused(mutates self, k Count)
 		for refusal in facts.refused.clone() 'refused'
-			if refusal.rule == AddressRule.otherHome and not objectOf(facts, address: refusal.address).isSome() then continue 'refused'
+			if refusal.rule == AddressRule.otherHome and not namesObject(facts, address: refusal.address) then continue 'refused'
 			self.fault(refusal.rule, k: k, madeAt: refusal.address.madeAt)
 		end 'refused'
 	end 'judgeRefused'
@@ -154,8 +154,8 @@ type AddressPlaces
 	end 'inAreaAbove'
 
 	function exchangeHeld(mutates self, a MReg, other MReg)
-		let left = facts.physical.at(countOfMReg(a))
-		let right = facts.physical.at(countOfMReg(other))
+		let left = try AddressValue.stack(facts.physical.at(countOfMReg(a))) otherwise AddressValue.plain
+		let right = try AddressValue.stack(facts.physical.at(countOfMReg(other))) otherwise AddressValue.plain
 		facts.give(a, address: right)
 		facts.give(other, address: left)
 	end 'exchangeHeld'
@@ -168,18 +168,16 @@ type AddressPlaces
 		let indexed = maskCount(operands as RegMask) > 1
 		for i in 0 upto operandCount(x) 'operands'
 			if not inMask(operands, i: i) then continue 'operands'
-			let base = facts.held(operandAt(x, index: i), named: true, k: k)
-			if not base.isSome() then continue 'operands'
-			let address = base.unwrap()
+			let address = try facts.held(operandAt(x, index: i), named: true, k: k) otherwise continue 'operands'
 			let bytes = 1 as ObjectBytes if indexed else (try addressUnit(x.form) as ObjectBytes otherwise panic("backend: a form that reaches past memory"))
 			let start = address.disp if x.ref != MRef.none else (try ((address.disp as FullRangeInt) + (x.aux as FullRangeInt)) as FrameOffset otherwise panic("backend: an address past any frame"))
-			if address.object.isSome() or (address.kind == AddressKind.offset and self.inArea(start, bytes: bytes)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
+			if address.object.isNamed() or (address.kind == AddressKind.offset and self.inArea(start, bytes: bytes)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
 		end 'operands'
 		let fixed = addressRegisters(x.form)
 		for i in 0 upto facts.physical.list.count() 'fixed'
 			let address = (try facts.physical.list.get(i) otherwise panic("backend: an address past the held")).clone()
 			if address.place >= firstVirtual as Count or not maskHas(fixed, number: regNumOfCount(address.place)) then continue 'fixed'
-			if address.object.isSome() or (address.kind == AddressKind.offset and self.inAreaAbove(address.disp)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
+			if address.object.isNamed() or (address.kind == AddressKind.offset and self.inAreaAbove(address.disp)) then self.fault(AddressRule.otherHome, k: k, madeAt: address.madeAt)
 		end 'fixed'
 	end 'reachMemory'
 end 'AddressPlaces'
@@ -429,11 +427,11 @@ type AddressWalk
 		let x = fn.instrAt(k)
 		match x.kind 'kind'
 			target then self.stepTarget(fn, convs: convs, x: x, k: k)
-			copy then places.facts.give(x.a, address: places.facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k))
+			copy then places.facts.give(x.a, address: try AddressValue.stack(places.facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k)) otherwise AddressValue.plain)
 			spill then self.stepSpill(fn, x: x, k: k)
 			reload or
 			restore then self.stepReload(fn, x: x, k: k)
-			areaBase then places.facts.give(x.a, address: Option.none)
+			areaBase then places.facts.give(x.a, address: AddressValue.plain)
 			areaTake or
 			areaGive then places.facts.forget(implicitDefs(x, convs: convs))
 			frameSetup then self.enterFrame(fn, k: k)
@@ -446,26 +444,29 @@ type AddressWalk
 	// enterFrame is the prologue, which on arm64 leaves the address of the arguments on the stack in a register that no value is
 	// given.
 	function enterFrame(mutates self, fn MirFunction, k Count)
-		if entersWithAddress(fn) then places.facts.give(arm64PhysReg(arm64IncomingBase), address: Option.some(StackAddress.make(AddressKind.offset, disp: imm32Of(arm64IncomingDisp(fn)) as FrameOffset, madeAt: k)))
+		if entersWithAddress(fn) then places.facts.give(arm64PhysReg(arm64IncomingBase), address: AddressValue.stack(StackAddress.make(AddressKind.offset, disp: imm32Of(arm64IncomingDisp(fn)) as FrameOffset, madeAt: k)))
 	end 'enterFrame'
 
 	function stepSpill(mutates self, fn MirFunction, x MInstr, k Count)
 		self.reachSlot(fn, x: x, k: k)
 		let slot = spillSlotOf(x) as Count
 		if isWordMove(x, arch: fn.arch) 'word'
-			places.facts.physical.put(slotPlace(slot), address: places.facts.held(x.a, named: fn.arch == ast.TargetArch.x64, k: k))
+			places.facts.physical.put(slotPlace(slot), address: try AddressValue.stack(places.facts.held(x.a, named: fn.arch == ast.TargetArch.x64, k: k)) otherwise AddressValue.plain)
 			return
 		end 'word'
 		let words = slotWordsOf(movesWholeWide(x))
 		let lowest = try slot - vectorSlotBelow(fn.arch, words: words) otherwise panic("backend: a vector's slot below its first")
 		for i in 0 upto words 'covered'
-			places.facts.physical.put(slotPlace(addCounts(lowest, b: i)), address: Option.none)
+			places.facts.physical.put(slotPlace(addCounts(lowest, b: i)), address: AddressValue.plain)
 		end 'covered'
 	end 'stepSpill'
 
 	function stepReload(mutates self, fn MirFunction, x MInstr, k Count)
 		self.reachSlot(fn, x: x, k: k)
-		if isWordMove(x, arch: fn.arch) then places.facts.give(x.a, address: places.facts.physical.at(slotPlace(spillSlotOf(x) as Count)))
+		if isWordMove(x, arch: fn.arch) 'reload'
+			let held = try AddressValue.stack(places.facts.physical.at(slotPlace(spillSlotOf(x) as Count))) otherwise AddressValue.plain
+			places.facts.give(x.a, address: held)
+		end 'reload'
 	end 'stepReload'
 
 	// reachSlot holds the move of a spill slot to words that no object of an area would lie in.
@@ -520,12 +521,12 @@ type AddressWalk
 			return
 		end 'first'
 		if self.isEnteredAlike(b) then return
-		let none = Option.none as Option with StackAddress
 		var before = exchange((try entered.get(b) otherwise panic("backend: a block past the function's")), value: StackAddresses.create(0))
 		var grew = false
 		for i in 0 upto before.count() 'before'
 			let old = before.get(i).clone()
-			let now = self.placedAt(old.place, address: joined(places.facts, a: Option.some(old.clone()), b: places.facts.physical.at(old.place)))
+			let incoming = try AddressValue.stack(places.facts.physical.at(old.place)) otherwise AddressValue.plain
+			let now = self.placedAt(old.place, address: try joined(places.facts, a: AddressValue.stack(old.clone()), b: incoming) otherwise panic("backend: a place lost its address at a join"))
 			if now.same(old) then continue 'before'
 			grew = true
 			before.set(i, value: now)
@@ -534,7 +535,7 @@ type AddressWalk
 		for i in 0 upto places.facts.physical.list.count() 'new'
 			let address = (try places.facts.physical.list.get(i) otherwise panic("backend: an address past the held")).clone()
 			if holdsPlace(before, place: address.place, count: there) then continue 'new'
-			before.push(self.placedAt(address.place, address: joined(places.facts, a: none, b: Option.some(address.clone()))))
+			before.push(self.placedAt(address.place, address: mixedOf(places.facts, a: AddressValue.stack(address.clone()), b: AddressValue.plain)))
 			grew = true
 		end 'new'
 		try entered.set(b, value: before) otherwise panic("backend: a block past the function's")
@@ -552,8 +553,8 @@ type AddressWalk
 	end 'isEnteredAlike'
 
 	// placedAt is an address that is there, as place holds it.
-	function placedAt(place Count, address Option with StackAddress) returns StackAddress
-		var out = address.clone().unwrap()
+	function placedAt(place Count, consumes address StackAddress) returns StackAddress
+		var out = address
 		out.place = place
 		return out
 	end 'placedAt'
@@ -590,15 +591,14 @@ type AddressWalk
 		end 'rounds'
 		// The crossings of a block are together, in the order of its calls, so one walk up the block answers them all.
 		var found = AddressFaults.create(0)
-		var lookedAt = Option.none as Option with Count
 		var up = 0 as Count
 		var live = 0 as RegMask
 		var c = crossings.count()
 		while c > 0 'crossings'
 			c = c - 1
 			let crossing = (try crossings.get(c) otherwise panic("backend: a crossing past the function's")).clone()
-			if not lookedAt.holds(crossing.block) 'block'
-				lookedAt = Option.some(crossing.block)
+			let following = table.successor(c)
+			if following == crossings.count() or table.itemAt(crossings, at: following).block != crossing.block 'block'
 				up = fn.blockEnd(crossing.block)
 				live = 0
 			end 'block'

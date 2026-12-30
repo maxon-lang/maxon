@@ -1,0 +1,52 @@
+// `taking` makes an address of C's a value to be ended, so only the methods in a foreign type's own body call it, and the closures in
+// them, and its static functions. A function, a method of another type and an extension of the foreign type are refused.
+// expect-error: E3188 at 32:21 containing 'Stream.taking' makes an address of C's a value that the program has to end, and is called only in a method that a foreign type declares in its own body, beside the C function that gives the address: write such a method, which gives the foreign pointer
+// expect-error: E3188 at 40:21 containing 'Stream.taking' makes an address of C's a value that the program has to end, and is called only in a method that a foreign type declares in its own body, beside the C function that gives the address: write such a method, which gives the foreign pointer
+// expect-error: E3188 at 45:26 containing 'Stream.taking' makes an address of C's a value that the program has to end, and is called only in a method that a foreign type declares in its own body, beside the C function that gives the address: write such a method, which gives the foreign pointer
+// unsupported-targets: wasm32-wasi
+foreign pointer Stream
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function fopen_s(sets stream ForeignPointer, name String, mode String) returns CInt
+	foreign function fclose(consumes stream Stream) returns CInt
+
+	export function opened(mutates self, name String) returns Stream throws ForeignError
+		var address as ForeignPointer
+		_ = try self.fopen_s(address, name: name, mode: "r")
+		return try Stream.taking(address)
+	end 'opened'
+
+	export function byClosure(mutates self, address ForeignPointer) returns Stream
+		let take = function() gives try Stream.taking(address) otherwise panic("C set no stream")
+		return take()
+	end 'byClosure'
+
+	// given is a static function of the type's own.
+	export static function given(address ForeignPointer) returns Stream throws ForeignError
+		return try Stream.taking(address)
+	end 'given'
+end 'Crt'
+
+extension Crt
+	export function reopened(mutates self, address ForeignPointer) returns Stream throws ForeignError
+		return try Stream.taking(address)
+	end 'reopened'
+end 'Crt'
+
+type Files
+	export var count as CInt
+
+	static function first(address ForeignPointer) returns Stream throws ForeignError
+		return try Stream.taking(address)
+	end 'first'
+end 'Files'
+
+function taken(mutates crt Crt, address ForeignPointer) returns bool
+	let stream = try Stream.taking(address) otherwise return false
+	_ = try crt.fclose(stream) otherwise return false
+	return true
+end 'taken'
+
+function main() returns ExitCode
+	return 0
+end 'main'

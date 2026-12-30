@@ -78,12 +78,28 @@ end 'GroupName'
 
 export typealias GroupNames = Array with GroupName
 
+let noSuchSubpattern = "reference to non-existent subpattern"
+
+// FurthestReference is the reference by number to the highest group, with where it stands.
+union FurthestReference
+	unreferred
+	to(group GroupIndex, pattern String, first Count, last Count)
+
+	function reaches(group Count) returns bool
+		return match self 'reference'
+			unreferred gives false
+			to(furthest, _, _, _) gives furthest as Count >= group
+		end 'reference'
+	end 'reaches'
+end 'FurthestReference'
+
 type Tree
 	var nodes = Nodes.create(0)
 	var root = 0 as Count
 	var names = GroupNames.create(0)
 	// groups is how many groups the pattern has, the whole match as the first.
 	var groups = 1 as Count
+	var furthest = FurthestReference.unreferred
 
 	static function empty() returns Tree
 		return Tree{}
@@ -94,6 +110,16 @@ type Tree
 		nodes.push(node)
 		return at
 	end 'add'
+
+	// requireReferred refuses a reference to a group that no pattern has. It is for when every pattern is parsed: a reference may
+	// stand before its group.
+	function requireReferred() throws RegexError
+		if not furthest.reaches(groups) then return
+		match furthest 'furthest'
+			to(_, pattern, first, last) then throw RegexError.syntax(pattern.clone(), message: noSuchSubpattern.clone(), first: first, last: last)
+			unreferred panic("Tree.requireReferred: no reference reaches a group")
+		end 'furthest'
+	end 'requireReferred'
 
 	function node(at Count) returns borrowed Node
 		return try nodes.get(at) otherwise panic("Tree.node: a place in the tree")

@@ -23,6 +23,11 @@
 // say of its address, so a place names the locals that something between the two gives or takes a value: those are unsettled
 // there, and shown as unavailable. A statement that no such code can stand for, as one between a call and a join, has no place.
 
+union StatementBoundary
+	blockEdge
+	anchor(index Count)
+end 'StatementBoundary'
+
 // DebugPlace is a place of the statement of span, at an offset of its unit's code: when a stop there is at the statement, the
 // locals that are unsettled there, by name and by the body that declares each, and whether held array elements are.
 export type DebugPlace
@@ -498,7 +503,7 @@ type StatementPlaces
 		end 'jumped'
 		let start = anchorPlace(fn, i: i)
 		if start >= fn.blockEnd(b) 'left'
-			if not runsOnInto(fn, lay: lay, b: b).isSome() then return false
+			if not runsOn(fn, lay: lay, b: b) or lay.nextOf(positionIn(lay, b: b)) == noNextBlock then return false
 			return self.hasStopAt(on, at: lay.codeEndAt(b))
 		end 'left'
 		for k in start upto fn.blockEnd(b) 'walk'
@@ -556,20 +561,19 @@ type StatementPlaces
 			let k = anchorPlace(fn, i: i)
 			let at = codeFrom(fn, lay: lay, b: b, k: k)
 			if at < lay.codeEndAt(b) 'code'
-				self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: Option.some(i), at: at)
+				self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: StatementBoundary.anchor(i), at: at)
 				self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
 				return true
 			end 'code'
 			if self.placeOnward(u, f: f, fn: fn, lay: lay, reach: reach, i: i, span: span) then return true
 			between.clear()
-			let last = lastWritten(fn, lay: lay, b: b, k: fn.blockEnd(b))
-			if last.isSome() 'behind'
-				self.passBack(f, fn: fn, reach: reach, b: b, from: table.successor(last.clone().unwrap()), upTo: Option.some(i))
-				return self.placeBehind(u, f: f, fn: fn, lay: lay, x: last.unwrap(), b: b, lands: lay.nextOf(positionIn(lay, b: b)), fell: true, span: span)
+			if let last = try lastWritten(fn, lay: lay, b: b, k: fn.blockEnd(b)) 'behind'
+				self.passBack(f, fn: fn, reach: reach, b: b, from: table.successor(last), upTo: StatementBoundary.anchor(i))
+				return self.placeBehind(u, f: f, fn: fn, lay: lay, x: last, b: b, lands: lay.nextOf(positionIn(lay, b: b)), fell: true, span: span)
 			end 'behind'
 		end 'laid'
 		self.findEntries(fn, lay: lay)
-		self.passBack(f, fn: fn, reach: reach, b: b, from: 0, upTo: Option.some(i))
+		self.passBack(f, fn: fn, reach: reach, b: b, from: 0, upTo: StatementBoundary.anchor(i))
 		let all = self.placeInto(u, f: f, fn: fn, lay: lay, reach: reach, b: b, lands: landingOf(lay, b: b), span: span)
 		clearFlags(passed, set: passedBlocks)
 		return all
@@ -579,13 +583,13 @@ type StatementPlaces
 	// it, as long as those run only when its block has run, and is whether there is such code.
 	function placeOnward(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, i Count, span ir.Word) returns bool
 		var b = table.itemAt(fn.anchorBlock, at: i)
-		self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: Option.some(i), at: lay.codeEndAt(b))
+		self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: StatementBoundary.anchor(i), at: lay.codeEndAt(b))
 		var next = lay.nextOf(positionIn(lay, b: b))
 		while lay.runsOnlyAfter(fn, b: b, next: next) 'onward'
 			blocksApart = table.successor(blocksApart)
 			b = try next as Count otherwise panic("backend: a block that runs on into none")
 			let at = codeFrom(fn, lay: lay, b: b, k: fn.blockFirst(b))
-			self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: Option.none, at: at)
+			self.passUpTo(f, fn: fn, lay: lay, reach: reach, b: b, after: StatementBoundary.blockEdge, at: at)
 			if at < lay.codeEndAt(b) 'code'
 				self.add(u, f: f, span: span, at: at, when: mxdbg.MxdbgPlaceWhen.always)
 				return true
@@ -617,12 +621,10 @@ type StatementPlaces
 	function placeOnEntry(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, e Count, lands ir.Index, span ir.Word) returns bool
 		let from = table.itemAt(entryBlock, at: e)
 		let k = table.itemAt(entryAt, at: e)
-		let last = lastWritten(fn, lay: lay, b: from, k: minCount(table.successor(k), b: fn.blockEnd(from))) if lay.codeEndAt(from) != notPlaced else Option.none as Option with Count
-		if not last.isSome() 'through'
-			self.passBack(f, fn: fn, reach: reach, b: from, from: 0, upTo: Option.none)
+		let x = try lastWritten(fn, lay: lay, b: from, k: minCount(table.successor(k), b: fn.blockEnd(from))) otherwise 'through'
+			self.passBack(f, fn: fn, reach: reach, b: from, from: 0, upTo: StatementBoundary.blockEdge)
 			return self.placeInto(u, f: f, fn: fn, lay: lay, reach: reach, b: from, lands: lands, span: span)
 		end 'through'
-		let x = last.unwrap()
 		if k < fn.blockEnd(from) and isTableEntryAt(fn, k: k) then return false
 		if x < k then self.passIn(f, fn: fn, reach: reach, b: from, from: table.successor(x), upTo: k)
 		let fell = lands == lay.nextOf(positionIn(lay, b: from)) and codeFrom(fn, lay: lay, b: from, k: table.successor(x)) == lay.codeEndAt(from)
@@ -662,13 +664,13 @@ type StatementPlaces
 
 	// passUpTo adds to between what block b's definitions and ends past the entry after of the list, or from its start, say up
 	// to the code at at, that place's own among them.
-	function passUpTo(mutates self, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, b Count, after Option with Count, at Count)
+	function passUpTo(mutates self, f ir.IrFunction, fn MirFunction, lay BlockLayout, reach ReachFlow, b Count, after StatementBoundary, at Count)
 		for x in reach.eventsOf.rowStart(b) upto reach.eventsOf.rowEnd(b) 'events'
 			let e = reach.eventsOf.entryAt(x)
 			if codeFrom(fn, lay: lay, b: b, k: anchorPlace(fn, i: e)) > at then return
 			let follows = match after 'after'
-				some(i) gives happensBefore(fn, i: i, other: e)
-				none gives true
+				anchor(i) gives happensBefore(fn, i: i, other: e)
+				blockEdge gives true
 			end 'after'
 			if follows then self.pass(f, e: e)
 		end 'events'
@@ -676,12 +678,12 @@ type StatementPlaces
 
 	// passBack adds to between what block b's definitions and ends say from the instruction from on, up to the entry upTo of the
 	// list where there is one.
-	function passBack(mutates self, f ir.IrFunction, fn MirFunction, reach ReachFlow, b Count, from Count, upTo Option with Count)
+	function passBack(mutates self, f ir.IrFunction, fn MirFunction, reach ReachFlow, b Count, from Count, upTo StatementBoundary)
 		for x in reach.eventsOf.rowStart(b) upto reach.eventsOf.rowEnd(b) 'events'
 			let e = reach.eventsOf.entryAt(x)
 			let precedes = match upTo 'upTo'
-				some(i) gives happensBefore(fn, i: e, other: i)
-				none gives true
+				anchor(i) gives happensBefore(fn, i: e, other: i)
+				blockEdge gives true
 			end 'upTo'
 			if precedes and anchorPlace(fn, i: e) >= from then self.pass(f, e: e)
 		end 'events'
@@ -711,10 +713,10 @@ type StatementPlaces
 				entryBlock.push(b)
 				entryAt.push(k)
 			end 'instrs'
-			match consumes runsOnInto(fn, lay: lay, b: b) 'on'
-				some(next) then entryTarget.push(next)
-				none then continue 'blocks'
-			end 'on'
+			if not runsOn(fn, lay: lay, b: b) then continue 'blocks'
+			let next = lay.nextOf(positionIn(lay, b: b))
+			if next == noNextBlock then continue 'blocks'
+			entryTarget.push(next as Count)
 			entryBlock.push(b)
 			entryAt.push(fn.blockEnd(b))
 		end 'blocks'
@@ -1166,24 +1168,21 @@ function hasCode(fn MirFunction, lay BlockLayout, b Count, k Count) returns bool
 	return lay.codeEndAt(b) != notPlaced and lay.codeAtAt(k) < codeFrom(fn, lay: lay, b: b, k: table.successor(k))
 end 'hasCode'
 
-// lastWritten is the last instruction before k of block b, which is laid out, that wrote code of its own.
-function lastWritten(fn MirFunction, lay BlockLayout, b Count, k Count) returns Option with Count
+// lastWritten is the last instruction before k of block b that wrote code of its own.
+function lastWritten(fn MirFunction, lay BlockLayout, b Count, k Count) returns Count throws Miss
+	if lay.codeEndAt(b) == notPlaced then throw Miss.notFound
 	var j = k
 	while j > fn.blockFirst(b) 'back'
 		j = table.predecessor(j)
-		if hasCode(fn, lay: lay, b: b, k: j) then return Option.some(j)
+		if hasCode(fn, lay: lay, b: b, k: j) then return j
 	end 'back'
-	return Option.none
+	throw Miss.notFound
 end 'lastWritten'
 
-// runsOnInto is the block that block b of fn runs on into, past its last instruction, where it does.
-function runsOnInto(fn MirFunction, lay BlockLayout, b Count) returns Option with Count
+function runsOn(fn MirFunction, lay BlockLayout, b Count) returns bool
 	let ends = fn.blockEnd(b)
-	if lay.codeEndAt(b) == notPlaced or (ends > fn.blockFirst(b) and transfers(fn.instrAt(table.predecessor(ends)))) then return Option.none
-	let next = lay.nextOf(positionIn(lay, b: b))
-	if next == noNextBlock then return Option.none
-	return Option.some(next as Count)
-end 'runsOnInto'
+	return lay.codeEndAt(b) != notPlaced and (ends <= fn.blockFirst(b) or not transfers(fn.instrAt(table.predecessor(ends))))
+end 'runsOn'
 
 // landingOf is the block whose start control reaches out of block b, which has no code: b itself where it is laid out.
 function landingOf(lay BlockLayout, b Count) returns ir.Index

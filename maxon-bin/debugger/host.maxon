@@ -66,13 +66,39 @@ union FaultClass
 	end 'words'
 end 'FaultClass'
 
-// faultWords are a stop's fault as its report has it (StopReport), empty for a stop that is no fault.
-function faultWords(fault Option with FaultClass) returns String
-	return match fault 'fault'
-		some(f) gives f.words()
-		none gives ""
-	end 'fault'
-end 'faultWords'
+// ThreadHold is which threads a hold keeps stopped: every one, or all but the one that a step runs.
+union ThreadHold
+	every
+	allBut(spared Count)
+
+	function spares(id Count) returns bool
+		return match self 'hold'
+			every gives false
+			allBut(spared) gives spared == id
+		end 'hold'
+	end 'spares'
+
+	function spared() returns Count throws Miss
+		return match self 'hold'
+			every throws Miss.notFound
+			allBut(spared) gives spared
+		end 'hold'
+	end 'spared'
+end 'ThreadHold'
+
+// StopFault is the fault of a stop, noFault for a stop that is none.
+union StopFault
+	noFault
+	faulted(kind FaultClass)
+
+	// words are the fault as a stop's report has it (StopReport), empty for a stop that is no fault.
+	function words() returns String
+		return match self 'fault'
+			noFault gives ""
+			faulted(kind) gives kind.words()
+		end 'fault'
+	end 'words'
+end 'StopFault'
 
 function unnamedFaultWords(code Count, host HostKind) returns String
 	return match host 'host'
@@ -93,24 +119,26 @@ export type ProgramEnd
 	end 'make'
 end 'ProgramEnd'
 
-// LaunchRefusal is why a launch was refused, and why a program it had started by then could not be ended, none where it had
-// started none or ended it.
+// LaunchRefusal is why a launch was refused, and what became of a program it had started by then, whole where it had started
+// none.
 type LaunchRefusal
 	var reason as String
-	var unended as Option with String
+	var unended as toolchild.EndedTree
 
 	static function unstarted(consumes reason String) returns LaunchRefusal
-		return LaunchRefusal{reason: reason, unended: Option.none}
+		return LaunchRefusal{reason: reason, unended: toolchild.EndedTree.whole}
 	end 'unstarted'
 
-	static function abandoned(consumes reason String, consumes unended Option with String) returns LaunchRefusal
+	static function abandoned(consumes reason String, consumes unended toolchild.EndedTree) returns LaunchRefusal
 		return LaunchRefusal{reason: reason, unended: unended}
 	end 'abandoned'
 
 	// words are the refusal as it is said.
 	function words() returns String
-		if not unended.isSome() then return reason.clone()
-		return "{reason}; {unended.clone().unwrap()}"
+		return match unended 'tree'
+			whole gives reason.clone()
+			partly(left) gives "{reason}; {left}"
+		end 'tree'
 	end 'words'
 end 'LaunchRefusal'
 
@@ -147,34 +175,35 @@ interface DebugHost extends ProgramMemory, Droppable
 	// writeMemory and setTrapFlag change a host that must stop a thread of the program to write its memory, or that steps a thread by
 	// its next run (ptrace's).
 	function writeMemory(mutates self, address Count, bytes ByteArray) returns bool
-	function registers(thread Count) returns Option with RegisterFile
+	function registers(thread Count) returns RegisterFile throws Miss
 	function setProgramCounter(thread Count, address Count) returns bool
 	function setTrapFlag(mutates self, thread Count, armed bool) returns bool
-	function holdThreads(mutates self, spared Option with Count)
+	function holdThreads(mutates self, hold ThreadHold)
 	function letHeldGo(mutates self)
 	// breakIn stops the running program, whose stop the host's next waits report as paused, and gives whether it could.
 	function breakIn(mutates self) returns bool
 	function detach(mutates self) returns bool
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
+	function awaitOwnEnd(mutates self, boundMs Count) returns ProgramExit throws Miss
 	function terminate(mutates self)
 	function abandon(mutates self)
-	// abandon may be asked again: it ends once more what an earlier one left. unended is why the last end of the program left it or a
-	// process of its tree running, none where it left nothing.
-	function unended() returns Option with String
+	// abandon may be asked again: it ends once more what an earlier one left. unended is what the last end of the program left of it
+	// and its tree.
+	function unended() returns toolchild.EndedTree
 	function threadList() returns project.CountList
 	// A thread that has not run its start has no base yet.
-	function threadBase(thread Count) returns Option with Count
+	function threadBase(thread Count) returns Count throws Miss
 	// inSystemCall is whether a stopped thread stands in a system call its own code made, which no pc outside the image shows: a
 	// program that calls the kernel itself (Linux's) makes its calls from the image.
 	function inSystemCall(thread Count) returns bool
 	function imageBase() returns Count
 	function ended() returns bool
-	// programEnd is how the program ended: none before its exit has been read, and for a launch that did not ask for the end of its
-	// tree at its exit (ProgramLaunch.endsTreeAtExit).
-	function programEnd() returns Option with ProgramEnd
+	// programEnd is how the program ended, not found before its exit has been read, and for a launch that did not ask for the end
+	// of its tree at its exit (ProgramLaunch.endsTreeAtExit).
+	function programEnd() returns ProgramEnd throws Miss
 	function takeOutput(mutates self) returns StringArray
-	function outputFailure() returns Option with String
-	function traceAnswer(mutates self, count Count) returns Option with DebugReply
+	// requireOutput is refused where a read of the program's output failed.
+	function requireOutput() throws DebugFault
+	function traceAnswer(mutates self, count Count) returns DebugReply throws Miss
 end 'DebugHost'
 
 // ProgramOutput is where the program's stdout and stderr go: through a pipe into the host's output queue, a line at a time
@@ -210,15 +239,28 @@ end 'ProgramOutput'
 // the pump stops turning and the program blocks on its pipe until the queue is taken, so nothing it writes is lost.
 let outputQueueCapBytes = 4194304 as Count
 
+// OutputCut is whether every read of the program's output has succeeded, and else why the first that failed did.
+union OutputCut
+	whole
+	cut(reason String)
+
+	function requireWhole() throws DebugFault
+		match self 'output'
+			whole then return
+			cut(reason) then throw DebugFault.refused(reason.clone())
+		end 'output'
+	end 'requireWhole'
+end 'OutputCut'
+
 // OutputSink is the host's queue of the output that the program wrote and no front end has taken, a line or a piece to an
 // entry, its bytes, and why a read of it failed, which the session reports.
 type OutputSink implements ChildLineSink
 	var lines as StringArray
 	var queuedBytes as Count
-	var brokenBy as Option with String
+	var cut as OutputCut
 
 	static function new() returns OutputSink
-		return OutputSink{lines: StringArray.create(0), queuedBytes: 0, brokenBy: Option.none}
+		return OutputSink{lines: StringArray.create(0), queuedBytes: 0, cut: OutputCut.whole}
 	end 'new'
 
 	function heard(mutates self, stream StdioStream, text String)
@@ -233,16 +275,19 @@ type OutputSink implements ChildLineSink
 	// isDue is whether the queued output ends a wait at an instant: once it is due, or is a piece by then.
 	function isDue(ask HostWait, nowNanos Count) returns bool
 		if lines.count() == 0 then return false
-		return match ask.outputDueNanos 'due'
-			some(nanos) gives nowNanos >= nanos or queuedBytes >= gatheredOutputBytes
-			none gives false
+		return match ask.outputDue 'due'
+			at(nanos) gives nowNanos >= nanos or queuedBytes >= gatheredOutputBytes
+			never gives false
 		end 'due'
 	end 'isDue'
 
 	// A broken read drops its reader, which closes the debugger's end of the pipe, so the program's further writes fail
 	// instead of blocking.
 	function broken(mutates self, stream StdioStream, reason String)
-		if not brokenBy.isSome() then brokenBy = Option.some(reason.clone())
+		match cut 'cut'
+			whole then cut = OutputCut.cut(reason.clone())
+			cut then break
+		end 'cut'
 	end 'broken'
 
 	// A held stream, as a broken one, is the program's output cut at its exit, which the session reports.
@@ -266,38 +311,34 @@ end 'HostChoice'
 
 // hostChoice is the host of a debug session on the target the debugger runs on, decided at run time.
 export function hostChoice(target ast.Target) returns HostChoice
-	return match consumes hostKindOf(target) 'kind'
-		some(kind) gives HostChoice.served(kind)
-		none gives HostChoice.refused("debug: a debug session runs on {servedTargets()}, and this compiler runs on {target.name()}")
-	end 'kind'
+	if not serves(target) then return HostChoice.refused("debug: a debug session runs on {servedTargets()}, and this compiler runs on {target.name()}")
+	return match target.system 'system'
+		windows gives HostChoice.served(HostKind.debugPort)
+		macos gives HostChoice.served(HostKind.machTask)
+		linux gives HostChoice.served(HostKind.processTrace)
+		wasi gives panic("debugger: no host for a WASI session")
+	end 'system'
 end 'hostChoice'
 
-// hostKindOf is the host that serves a debug session on a target, none for a target no host serves.
-function hostKindOf(target ast.Target) returns Option with HostKind
+function serves(target ast.Target) returns bool
 	return match target.system 'system'
-		windows gives servedOn(target, arch: ast.TargetArch.x64, kind: HostKind.debugPort)
-		macos gives servedOn(target, arch: ast.TargetArch.arm64, kind: HostKind.machTask)
+		windows gives target.arch == ast.TargetArch.x64
+		macos gives target.arch == ast.TargetArch.arm64
 		linux gives match target.arch 'arch'
 			x64 or
-			arm64 gives Option.some(HostKind.processTrace)
-			wasm32 gives Option.none
+			arm64 gives true
+			wasm32 gives false
 		end 'arch'
-		wasi gives Option.none
+		wasi gives false
 	end 'system'
-end 'hostKindOf'
-
-// servedOn is the host of a system that serves one processor of it.
-function servedOn(target ast.Target, arch ast.TargetArch, kind HostKind) returns Option with HostKind
-	if target.arch == arch then return Option.some(kind)
-	return Option.none
-end 'servedOn'
+end 'serves'
 
 // servedTargets names every known target a host serves, in the known targets' order, as a refusal lists them; the debuginfo
 // suite's refusals and the MCP cases' HostRefusalPrefix pin the text.
 export function servedTargets() returns String
 	var names = StringArray.create(0)
 	for target in ast.knownTargets() 'targets'
-		if hostKindOf(target).isSome() then names.push(target.name())
+		if serves(target) then names.push(target.name())
 	end 'targets'
 	return table.joinedWords(names)
 end 'servedTargets'
@@ -332,39 +373,33 @@ export function holdsStops(kind HostKind) returns bool
 	end 'kind'
 end 'holdsStops'
 
-// targetRefusal is why a program built for a target is refused where it must run on the target this compiler runs on, none for
-// a program built for it. Every command that starts a program asks it before anything starts.
-function targetRefusal(executable String, builtFor String) returns Option with String
+// requireHostTarget refuses a program built for another target than the one this compiler runs on, where it must run.
+// Every command that starts a program asks it before anything starts.
+function requireHostTarget(executable String, builtFor String) throws DebugFault
 	let own = ast.Target.host().name()
-	if builtFor == own then return Option.none
-	return Option.some("{executable}: the program is built for {builtFor}, and this debugger runs on {own}: build it for {own}")
-end 'targetRefusal'
+	if builtFor == own then return
+	throw DebugFault.refused("{executable}: the program is built for {builtFor}, and this debugger runs on {own}: build it for {own}")
+end 'requireHostTarget'
 
 // launchOn starts the launch's program under the host of that kind, with the debug stream on where a ring is given and the
 // stop hold where it is asked for, and drives the session; a program built for another target than the one the debugger
 // runs on is refused before it starts.
-function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, aids SessionAids, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
+function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring SessionRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, aids SessionAids, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
 	if aids.stopHold != StopHoldAsk.off and not holdsStops(kind) then panic("debugger: a stop hold asked of a host that has none")
-	match consumes targetRefusal(program.executable, builtFor: reader.target()) 'target'
-		some(reason) then return refusedSession(front, refusal: LaunchRefusal.unstarted(reason))
-		none then break
+	try requireHostTarget(program.executable, builtFor: reader.target()) otherwise (reason) 'target'
+		return refusedSession(front, refusal: LaunchRefusal.unstarted(reason.message()))
 	end 'target'
-	return match kind 'kind'
-		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring, reader: reader), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
-		#if not os(Wasi)
-			machTask gives match consumes StackGuards.read(reader) 'guards'
-				some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: aids.stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
-				none gives refusedSession(front, refusal: LaunchRefusal.unstarted(guardsLacking(program.executable)))
-			end 'guards'
-			processTrace gives match consumes StackGuards.read(reader) 'guards'
-				some(guards) gives drive(PtraceHost.launch(program, output: output, ring: ring, guards: guards), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
-				none gives refusedSession(front, refusal: LaunchRefusal.unstarted(guardsLacking(program.executable)))
-			end 'guards'
-		#else
-			machTask gives panic("debugger: a Mach host is a macOS compiler's, and none runs on Wasi")
-			processTrace gives panic("debugger: a ptrace host is a Linux compiler's, and none runs on Wasi")
-		#endif
-	end 'kind'
+	if kind == HostKind.debugPort then return drive(WindowsHost.launch(program, output: output, ring: ring, reader: reader), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
+	#if not os(Wasi)
+		let guards = try StackGuards.read(reader) otherwise return refusedSession(front, refusal: LaunchRefusal.unstarted(guardsLacking(program.executable)))
+		return match kind 'kind'
+			debugPort gives panic("debugger: the Windows host asks for no guards")
+			machTask gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: aids.stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
+			processTrace gives drive(PtraceHost.launch(program, output: output, ring: ring, guards: guards), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, countsWaits: aids.countsWaits, scratches: scratches, front: front)
+		end 'kind'
+	#else
+		panic("debugger: a Mach host is a macOS compiler's and a ptrace host a Linux compiler's, and none runs on Wasi")
+	#endif
 end 'launchOn'
 
 // guardsLacking is why a host that tells a stack overflow from another fault by the stacks' guards refuses a program whose sidecar

@@ -66,7 +66,7 @@ let unbroughtStandardHeaders = ["aio.h", "arpa/inet.h", "complex.h", "cpio.h", "
 // that C or POSIX gives one.
 function isStandardName(name String) returns bool
 	for cTarget in CTarget.allCases 'targets'
-		if standardHeader(name, target: cTarget).isSome() then return true
+		if bringsStandardHeader(name, target: cTarget) then return true
 	end 'targets'
 	return unbroughtStandardHeaders.contains(name)
 end 'isStandardName'
@@ -76,8 +76,7 @@ let ownHeaderPrefix = "__maxon/"
 
 // GivenLibrary is the C library whose headers a reading takes.
 export type GivenLibrary
-	// library is none for Maxon's own headers.
-	var library as Option with CLibrary
+	var library as TakenLibrary
 	// isChosen is false until the directories were looked through, where a reading that ends there leaves it.
 	var isChosen as bool
 	// directories are those that hold a part of the library, in the order of the search.
@@ -88,15 +87,21 @@ export type GivenLibrary
 	export var measured as String
 
 	static function ownHeaders(isChosen bool, cTarget CTarget) returns GivenLibrary
-		return GivenLibrary{library: Option.none, isChosen: isChosen, directories: StringArray.create(0), lacking: LibraryParts.create(0), measured: measuredLibraries(cTarget)}
+		return GivenLibrary{library: TakenLibrary.own, isChosen: isChosen, directories: StringArray.create(0), lacking: LibraryParts.create(0), measured: measuredLibraries(cTarget)}
 	end 'ownHeaders'
 
 	function isOwn() returns bool
-		return not library.isSome()
+		return match library 'taken'
+			own gives true
+			system gives false
+		end 'taken'
 	end 'isOwn'
 
 	export function text() returns String
-		return "Maxon's own" if self.isOwn() else library.clone().unwrap().rawValue
+		return match library 'taken'
+			own gives "Maxon's own"
+			system(which) gives which.rawValue
+		end 'taken'
 	end 'text'
 
 	// lackingText says which part of the library a header may be in that no directory holds, or nothing where all are given.
@@ -108,6 +113,26 @@ export type GivenLibrary
 		return "" if parts.isEmpty() else "; {directories.joined(separator: ", ")} holds a part of {self.text()}, and the rest is not given: {parts.joined(separator: ", and ")}"
 	end 'lackingText'
 end 'GivenLibrary'
+
+// TakenLibrary is which headers of a C library a reading takes.
+union TakenLibrary implements Cloneable
+	// own is Maxon's own headers.
+	own
+	system(which CLibrary)
+
+	function holds(wanted CLibrary) returns bool
+		return match self 'taken'
+			own gives false
+			system(which) gives which == wanted
+		end 'taken'
+	end 'holds'
+end 'TakenLibrary'
+
+// HeaderAbsence is whether it is known that a system has no header of a name that is nowhere.
+union HeaderAbsence
+	known
+	unknown(why String)
+end 'HeaderAbsence'
 
 // findLibrary looks for a C library in the directories, and refuses two and one of another processor.
 function findLibrary(mutates r Reader) returns GivenLibrary throws Stop
@@ -128,7 +153,7 @@ function findLibrary(mutates r Reader) returns GivenLibrary throws Stop
 			if isRead and not hasSigns(r, answer: found, signs: part.signs) then try refuseHeader(r, path: directory, why: "the directory holds {part.library.rawValue} for another processor, and the headers are read for {r.cTarget.rawValue}")
 			if not part.tells or given.library.holds(part.library) then continue 'parts'
 			if not given.isOwn() then try refuseHeader(r, path: directory, why: "the directory holds {part.library.rawValue}, and {first} {given.text()}: the headers are read with one C library")
-			given.library = Option.some(part.library)
+			given.library = TakenLibrary.system(part.library)
 			first = directory.clone()
 		end 'parts'
 		if holds then directories.push(directory.clone())
@@ -192,10 +217,10 @@ function ownPlace(library GivenLibrary, cTarget CTarget, name String) returns Ow
 	return OwnPlace.last if library.library.holds(CLibrary.musl) or sharedHeaders.contains(name) else OwnPlace.beforeLibrary
 end 'ownPlace'
 
-// absenceUnknown is why it is not known that a system has no header of a name that is nowhere, or none where that is known.
-function absenceUnknown(r Reader, name String) returns Option with String
-	if r.library.isOwn() then return Option.some("whether there is a header <{name}>, which the C library may have: give the directory of its headers with {r.settings.asker.words().includeWord}")
-	if not r.library.lacking.isEmpty() then return Option.some("whether there is a header <{name}>{r.library.lackingText()}")
-	if unreadCompilerHeaders.contains(name) or name.endsWith(unreadCompilerSuffix) then return Option.some("whether there is a header <{name}>, which the compiler brings: give the directory of the compiler's own headers with {r.settings.asker.words().includeWord}")
-	return Option.none
+// absenceUnknown is whether it is known that a system has no header of a name that is nowhere.
+function absenceUnknown(r Reader, name String) returns HeaderAbsence
+	if r.library.isOwn() then return HeaderAbsence.unknown("whether there is a header <{name}>, which the C library may have: give the directory of its headers with {r.settings.asker.words().includeWord}")
+	if not r.library.lacking.isEmpty() then return HeaderAbsence.unknown("whether there is a header <{name}>{r.library.lackingText()}")
+	if unreadCompilerHeaders.contains(name) or name.endsWith(unreadCompilerSuffix) then return HeaderAbsence.unknown("whether there is a header <{name}>, which the compiler brings: give the directory of the compiler's own headers with {r.settings.asker.words().includeWord}")
+	return HeaderAbsence.known
 end 'absenceUnknown'

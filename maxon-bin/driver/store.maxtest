@@ -128,10 +128,7 @@ type EditSequence
 	// replace changes the one place in the file that holds was into now.
 	function replace(mutates self, module String, file String, was String, now String)
 		let text = textOf(module, file: file)
-		let at = match findText(text, needle: was) 'found'
-			some(found) gives found
-			none panic("{editPath(module, file: file)} does not hold {was}")
-		end 'found'
+		let at = try findText(text, needle: was) otherwise panic("{editPath(module, file: file)} does not hold {was}")
 		let after = try at + was.byteLength() otherwise panic("store: a text past the count")
 		put(module, file: file, text: "{text.sliceBytes(0, endPos: at)}{now}{text.sliceBytes(after, endPos: text.byteLength())}")
 	end 'replace'
@@ -148,8 +145,9 @@ type EditSequence
 		let snapshot = self.checkTexts()
 		var fresh = editStore(process, home: home, tier: tier)
 		let expected = checkedBy(fresh, files: project.SourceFiles.overDisk(files.clone()), version: version)
-		let difference = snapshotDifference(what, version: version, snapshot: snapshot, expected: expected)
-		if difference.isSome() then panic("{difference.unwrap().message}")
+		try snapshotDifference(what, version: version, snapshot: snapshot, expected: expected) otherwise (difference) 'refused'
+			panic("{difference.message()}")
+		end 'refused'
 		return snapshot
 	end 'checkedAsFresh'
 
@@ -466,10 +464,7 @@ test 'a module kept by a settled stamp that agrees keeps the text it was checked
 	let error = onlyErrorOf(second, what: "the second check")
 	if formattedErrors(second.errors) != formattedErrors(first.errors) then panic("the second check reports\n{formattedErrors(second.errors)}where the first reported\n{formattedErrors(first.errors)}")
 	if programModules(second) != "" then panic("the second check checked again [{programModules(second)}] of a project whose stamps all agree with the record's")
-	let text = match consumes lsp.checkedTextIn(second, path: error.file) 'checked'
-		some(read) gives read
-		none panic("the second check holds no text of {error.file}")
-	end 'checked'
+	let text = try lsp.checkedTextIn(second, path: error.file) otherwise panic("the second check holds no text of {error.file}")
 	if text != keptShelfText then panic("the second check holds the text\n{text}\nof the kept module, not the one it was checked in")
 	var places = project.Places.new()
 	let findings = lsp.findingsOf(second, document: lsp.Document.opened(lsp.uriOfPath(error.file), text: text.clone(), version: 0), places: places)
@@ -483,12 +478,12 @@ test 'the store loads the library with every use its lint counts, its files of t
 	var process = TestProcess.start()
 	let home = checkoutHome()
 	let library = match home.library 'library'
-		some(path) gives path.clone()
-		none panic("the checkout has no library")
+		located(path) gives path.clone()
+		absent panic("the checkout has no library")
 	end 'library'
 	let store = directoryStore(library, process: process, home: checkoutHome())
 	let view = project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none())
-	var lap = LoadLap.make(store.root.path(), options: store.options.clone(), gates: project.WorkGates.none(), files: project.SourceFiles.disk(), basis: Basis.of(HeldCheck.none), added: project.CountList.create(0), stale: project.CountList.create(0), view: view)
+	var lap = LoadLap.make(store.root.path(), options: store.options.clone(), gates: project.WorkGates.none(), files: project.SourceFiles.disk(), basis: Basis.of(HeldCheck.unchecked), added: project.CountList.create(0), stale: project.CountList.create(0), view: view)
 	var loaded = false
 	while not loaded 'steps'
 		loaded = lap.stepped()
@@ -551,9 +546,9 @@ function stagedHome(made TestDirectory) returns ast.Home
 	try File.writeText(library.join("services").join("Stops.maxon"), content: stagedStopsText) otherwise panic("the library's stop policies cannot be written")
 	try File.writeText(specs.join("first.md"), content: stagedSpecText("first")) otherwise panic("the first spec file cannot be written")
 	var home = checkoutHome()
-	home.library = Option.some(library.path.clone())
-	home.specs = Option.some(specs.path.clone())
-	home.tests = Option.none
+	home.library = ast.HomePath.located(library.path.clone())
+	home.specs = ast.HomePath.located(specs.path.clone())
+	home.tests = ast.HomePath.absent
 	return home
 end 'stagedHome'
 

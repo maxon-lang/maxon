@@ -27,7 +27,7 @@ end 'checkoutMade'
 // checkoutHomeMade makes the checkout at dir and gives the home of a compiler built in its slot.
 function checkoutHomeMade(dir FilePath) returns ast.Home
 	checkoutMade(dir)
-	return homeFrom(dir.join(compilerDirName).join(".maxon").path, executable: Option.none)
+	return homeFrom(dir.join(compilerDirName).join(".maxon").path, executable: CompilerImage.unlocated)
 end 'checkoutHomeMade'
 
 // corpusTierNamed names the corpus tier of the file at path under home: a test of the runtime, of the library, a support file, or none.
@@ -83,17 +83,17 @@ function corpusHeld(home ast.Home) returns ast.StringList
 	var held = ast.StringList.create(0)
 	for found in [home.tests.clone(), home.specs.clone()] 'found'
 		match found 'dir'
-			some(dir) then held.push(dir.clone())
-			none then continue 'found'
+			located(dir) then held.push(dir.clone())
+			absent then continue 'found'
 		end 'dir'
 	end 'found'
 	return held
 end 'corpusHeld'
 
-function isAt(found Option with String, expected FilePath) returns bool
+function isAt(found ast.HomePath, expected FilePath) returns bool
 	return match found 'found'
-		some(dir) gives samePlace(dir, b: expected.path)
-		none gives false
+		located(dir) gives samePlace(dir, b: expected.path)
+		absent gives false
 	end 'found'
 end 'isAt'
 
@@ -109,14 +109,14 @@ test 'a test of the runtime or the library is a file below the corpus of the hom
 		table.madeDirectory(fake.join(tree))
 	end 'fakeTrees'
 	let fakeRuntime = sourceMade(fake, relative: "tests/runtime/f.maxon")
-	let fakeHome = homeFrom(fake.join("bin").path, executable: Option.none)
+	let fakeHome = homeFrom(fake.join("bin").path, executable: CompilerImage.unlocated)
 	let above = base.join("above")
 	let installed = above.join(testsDirName).join("installed")
 	for tree in [runtimeDirName, libraryDirName] 'installedTrees'
 		table.madeDirectory(installed.join(tree))
 	end 'installedTrees'
 	table.madeDirectory(above.join(specsDirName))
-	let installedHome = homeFrom(installed.path, executable: Option.none)
+	let installedHome = homeFrom(installed.path, executable: CompilerImage.unlocated)
 	var checks = TierChecks.create(0)
 	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/runtime/r.maxon"), expected: "a test of the runtime", what: "the home's own"))
 	checks.push(TierCheck.make(belowDir(checkout, relative: "tests/library/l.maxon"), expected: "a test of the library", what: "the home's own"))
@@ -153,18 +153,24 @@ let otherRelease = "seed-2026-01-02-000000000000"
 
 let seedTarget = "x64-windows"
 
+// SeedRecord is whether the record beside a staged seed names a release.
+union SeedRecord
+	unrecorded
+	naming(release String)
+end 'SeedRecord'
+
 // seedStaged stages below the checkout at dir a seed of the release it pins with its release's runtime and library, as
-// fetch-seed does, the seed's record naming release where one is given, and gives the seed's executable.
-function seedStaged(dir FilePath, release Option with String) returns FilePath
+// fetch-seed does, with the record that record says beside it, and gives the seed's executable.
+function seedStaged(dir FilePath, record SeedRecord) returns FilePath
 	let staging = dir.join(".bootstrap").join("lib-{pinnedRelease}-{seedTarget}")
 	for tree in [runtimeDirName, libraryDirName] 'trees'
 		table.madeDirectory(staging.join(tree))
 	end 'trees'
 	let exe = staging.join("maxon.exe")
-	match release 'release'
-		some(tag) then _ = textMade(staging, relative: "maxon.exe.tag", text: "{tag} {seedTarget}\n")
-		none then break
-	end 'release'
+	match record 'record'
+		naming(tag) then _ = textMade(staging, relative: "maxon.exe.tag", text: "{tag} {seedTarget}\n")
+		unrecorded then break
+	end 'record'
 	return exe
 end 'seedStaged'
 
@@ -176,7 +182,7 @@ function roleWrongs(home ast.Home, dir FilePath, compiler bool, corpus bool, wha
 	checks.push(TierCheck.make(belowDir(dir, relative: "tests/runtime/r.maxon"), expected: "a test of the runtime" if corpus else "ordinary", what: what.clone()))
 	var wrong = wrongTiers(home, checks: checks)
 	if compiler and not isAt(home.compiler, expected: dir.join(compilerDirName)) then wrong.push("{what}: its home has not the compiler tier of the checkout")
-	if not compiler and home.compiler.isSome() then wrong.push("{what}: its home has a compiler tier")
+	if not compiler and home.inCheckout() then wrong.push("{what}: its home has a compiler tier")
 	let held = corpusHeld(home)
 	if corpus and held.count() != 2 then wrong.push("{what}: its home has not the checkout's corpus and spec tests")
 	if not corpus 'noCorpus'
@@ -192,22 +198,22 @@ test 'the compiler tier is the checkout of a build of it or of the seed it pins,
 	let bare = base.join("bare")
 	table.madeDirectory(bare.join("start"))
 	_ = sourceMade(bare, relative: "maxon-bin/c.maxon")
-	let bareHome = homeFrom(bare.join("start").path, executable: Option.none)
+	let bareHome = homeFrom(bare.join("start").path, executable: CompilerImage.unlocated)
 	let checkout = base.join("checkout")
 	checkoutMade(checkout)
 	_ = textMade(checkout, relative: "tools/scripts/seed-tag", text: "{pinnedRelease}\n")
-	let pinnedSeed = seedStaged(checkout, release: Option.some(pinnedRelease))
-	let pinnedHome = homeFrom(parentDir(pinnedSeed.path), executable: Option.some(pinnedSeed.clone()))
+	let pinnedSeed = seedStaged(checkout, record: SeedRecord.naming(pinnedRelease))
+	let pinnedHome = homeFrom(parentDir(pinnedSeed.path), executable: CompilerImage.runsFrom(pinnedSeed.clone()))
 	let unpinned = base.join("unpinned")
 	checkoutMade(unpinned)
 	_ = textMade(unpinned, relative: "tools/scripts/seed-tag", text: "{pinnedRelease}\n")
-	let unpinnedSeed = seedStaged(unpinned, release: Option.some(otherRelease))
-	let unpinnedHome = homeFrom(parentDir(unpinnedSeed.path), executable: Option.some(unpinnedSeed.clone()))
+	let unpinnedSeed = seedStaged(unpinned, record: SeedRecord.naming(otherRelease))
+	let unpinnedHome = homeFrom(parentDir(unpinnedSeed.path), executable: CompilerImage.runsFrom(unpinnedSeed.clone()))
 	let unrecorded = base.join("unrecorded")
 	checkoutMade(unrecorded)
 	_ = textMade(unrecorded, relative: "tools/scripts/seed-tag", text: "{pinnedRelease}\n")
-	let unrecordedSeed = seedStaged(unrecorded, release: Option.none)
-	let unrecordedHome = homeFrom(parentDir(unrecordedSeed.path), executable: Option.some(unrecordedSeed.clone()))
+	let unrecordedSeed = seedStaged(unrecorded, record: SeedRecord.unrecorded)
+	let unrecordedHome = homeFrom(parentDir(unrecordedSeed.path), executable: CompilerImage.runsFrom(unrecordedSeed.clone()))
 	let fake = base.join("fake")
 	checkoutMade(fake)
 	let prefix = fake.join("prefix")
@@ -215,11 +221,11 @@ test 'the compiler tier is the checkout of a build of it or of the seed it pins,
 		table.madeDirectory(prefix.join(tree))
 	end 'installed'
 	_ = textMade(prefix, relative: "maxon.exe.tag", text: "{pinnedRelease} {seedTarget}\n")
-	let fakeHome = homeFrom(prefix.path, executable: Option.some(prefix.join("maxon.exe")))
+	let fakeHome = homeFrom(prefix.path, executable: CompilerImage.runsFrom(prefix.join("maxon.exe")))
 	let c2 = checkout.join(compilerDirName).join(".maxon")
-	let c2Home = homeFrom(c2.path, executable: Option.some(c2.join("maxon.exe")))
+	let c2Home = homeFrom(c2.path, executable: CompilerImage.runsFrom(c2.join("maxon.exe")))
 	table.madeDirectory(checkout.join("bin"))
-	let c1Home = homeFrom(checkout.join("bin").path, executable: Option.some(checkout.join("bin").join("maxon.exe")))
+	let c1Home = homeFrom(checkout.join("bin").path, executable: CompilerImage.runsFrom(checkout.join("bin").join("maxon.exe")))
 	var wrong = roleWrongs(bareHome, dir: bare, compiler: false, corpus: false, what: "a start below a directory holding only maxon-bin")
 	wrong.append(roleWrongs(pinnedHome, dir: checkout, compiler: true, corpus: false, what: "the seed the checkout pins"))
 	wrong.append(roleWrongs(unpinnedHome, dir: unpinned, compiler: false, corpus: false, what: "a seed whose record names another release"))

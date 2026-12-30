@@ -122,17 +122,25 @@ function zeroTail(pieces SegmentSizes, part Count) returns Count
 	return try taken.size - taken.held otherwise panic("link: a segment that holds more than it takes")
 end 'zeroTail'
 
-// firstPartPast is the first part whose pages take the parts together past most bytes, none where all have room. Each part is
-// held to its own bound where it is laid; this holds them together, so that every distance among the image's sections fits.
-function firstPartPast(shapes PartShapes, most Count, pageBytes Count) returns Option with Count
+union PartOverflow implements Error
+	atPart(index Count)
+
+	export function message() returns String
+		return match self 'fault'
+			atPart(index) gives "the parts exceed the image's page budget at part {index}"
+		end 'fault'
+	end 'message'
+end 'PartOverflow'
+
+// The bound across the parts keeps every distance among the image's sections in reach.
+function firstPartPast(shapes PartShapes, most Count, pageBytes Count) throws PartOverflow
 	var taken = 0 as Count
 	for part in 0 upto shapes.count() 'parts'
 		for segment in table.itemAt(shapes, at: part) 'segments'
 			taken = target.sum(taken, b: table.alignUp(segment.size, alignment: pageBytes))
 		end 'segments'
-		if taken > most then return Option.some(part)
+		if taken > most then throw PartOverflow.atPart(part)
 	end 'parts'
-	return Option.none
 end 'firstPartPast'
 
 // partTablesBytes is the room of the tables of the parts, one after another, with the word of zero that ends them.
@@ -158,7 +166,7 @@ end 'partSectionsFrom'
 
 // partPlacementOf is where the image puts the segments of the part at a place among the parts, whose addresses count from base, and its call
 // frames, where the image has them among its own.
-function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count, consumes callFrames Option with Count) returns objects.PartPlacement
+function partPlacementOf(rooms SectionRooms, sections ImageSections, part Count, base Count, consumes callFrames objects.CallFramesPlace) returns objects.PartPlacement
 	var starts = table.Places.create(0)
 	var numbers = table.Places.create(0)
 	var sectionStarts = table.Places.create(0)
@@ -190,7 +198,8 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 	while rest.count() > 0 'parts'
 		let part = rest.pop()
 		let owner = part.owner.clone()
-		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base), callFrames: image.partFramesAt(index))
+		let callFrames = try objects.CallFramesPlace.inImage(image.partFramesAt(index)) otherwise objects.CallFramesPlace.inPart
+		let placement = partPlacementOf(rooms, sections: image.partSections, part: index, base: part.layout.placementBase(image.base), callFrames: callFrames.clone())
 		let placed = try objects.placedPart(part.layout, placement: placement) otherwise (why) 'refused'
 			return PlacedParts.refused(RefusedPart.make(owner, why: why))
 		end 'refused'
@@ -204,9 +213,9 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 			ids.append(codeBuildId(bytes))
 		end 'segments'
 		// They lie in a segment that the file has as the memory has it.
-		if image.partFramesAt(index).isSome() and placed.callFrameBytes().count() > 0 'frames'
-			target.copyInto(image.file, at: image.partFramesAt(index).unwrap(), src: placed.callFrameBytes())
-			ids.append(codeBuildId(placed.callFrameBytes()))
+		match callFrames 'frames'
+			inImage(offset) then writeFrameBytes(image.file, offset: offset, bytes: placed.callFrameBytes(), ids: ids)
+			inPart then break 'frames'
 		end 'frames'
 		let written = objects.partTableOf(placed, owner: owner, start: target.sum(image.constRva, b: tableAt))
 		target.copyInto(constants, at: tableAt, src: written)
@@ -214,6 +223,15 @@ function placeParts(mutates image Image, consumes parts ForeignParts, rooms Sect
 		tableAt = target.sum(tableAt, b: written.count())
 		index = table.successor(index)
 	end 'parts'
-	if image.partRows.isSome() then writePartRows(image.file, rows: image.partRows.clone().unwrap(), frames: frames)
+	match image.partRows 'rows'
+		recorded(rows) then writePartRows(image.file, rows: rows, frames: frames)
+		omitted then break 'rows'
+	end 'rows'
 	return PlacedParts.placed(codeBuildId(ids))
 end 'placeParts'
+
+function writeFrameBytes(mutates file ByteArray, offset Count, bytes ByteArray, mutates ids ByteArray)
+	if bytes.count() == 0 then return
+	target.copyInto(file, at: offset, src: bytes)
+	ids.append(codeBuildId(bytes))
+end 'writeFrameBytes'

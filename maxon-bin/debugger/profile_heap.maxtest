@@ -61,7 +61,7 @@ end 'heapDataOf'
 
 function heapTestReport(consumes buckets mxdbg.MxheapBuckets, view HeapView, rate Count, status mxdbg.MxheapStatus) returns ProfileReport
 	let data = heapDataOf(buckets, rate: rate, status: status)
-	return heapReportOf(heapSidecar(), data: data, view: view, executable: "app.exe", exitCode: Option.none, minPercent: 0.0)
+	return heapReportOf(heapSidecar(), data: data, view: view, executable: "app.exe", exitCode: SeenExit.unwatched, minPercent: 0.0)
 end 'heapTestReport'
 
 test 'scaleHeapSample scales a stack by the reciprocal of the chance its mean box was sampled, as Go does'
@@ -82,10 +82,7 @@ end 'scaleHeapSample scales nothing at rate 1 and gives nothing for a stack with
 
 // estimateOf is the estimate of figures that a heap holds.
 function estimateOf(objects Count, bytes Count, rate Count) returns HeapSample
-	return match consumes scaleHeapSample(objects, bytes: bytes, rate: rate) 'estimate'
-		some(sample) gives sample
-		none gives panic("scaleHeapSample({objects}, {bytes}, {rate}) gives no estimate")
-	end 'estimate'
+	return try scaleHeapSample(objects, bytes: bytes, rate: rate) otherwise panic("scaleHeapSample({objects}, {bytes}, {rate}) gives no estimate")
 end 'estimateOf'
 
 function expectScaled(objects Count, bytes Count, rate Count, expectedObjects Count, expectedBytes Count)
@@ -160,15 +157,20 @@ end 'a run that ended by a panic is partial and a truncated stack is counted'
 
 let heapFiguresFault = "its figures add up to more than a heap can hold, so the file is damaged"
 
-// DamagedHeap is data as a file may hold it and what heapDataFault says of it.
+union DataVerdict
+	passes
+	refused(words String)
+end 'DataVerdict'
+
+// DamagedHeap is data as a file may hold it and what requireHeapData says of it.
 type DamagedHeap
 	var label as String
 	var rate as Count
 	var buckets as mxdbg.MxheapBuckets
-	var fault as Option with String
+	var verdict as DataVerdict
 
-	static function make(consumes label String, rate Count, consumes buckets mxdbg.MxheapBuckets, consumes fault Option with String) returns DamagedHeap
-		return DamagedHeap{label: label, rate: rate, buckets: buckets, fault: fault}
+	static function make(consumes label String, rate Count, consumes buckets mxdbg.MxheapBuckets, consumes verdict DataVerdict) returns DamagedHeap
+		return DamagedHeap{label: label, rate: rate, buckets: buckets, verdict: verdict}
 	end 'make'
 end 'DamagedHeap'
 
@@ -193,35 +195,36 @@ function damagedHeaps() returns DamagedHeaps
 	let ordinary = [ofGrower(small, peak: small, exit: small)]
 	let notSampled = commandline.mostHeapProfileRate + 1
 	var rows = DamagedHeaps.create(0)
-	rows.push(DamagedHeap.make("the rate none", rate: 0, buckets: ordinary.clone(), fault: Option.some("it holds the rate 0, which no run samples at")))
-	rows.push(DamagedHeap.make("a rate past the most", rate: notSampled, buckets: ordinary.clone(), fault: Option.some("it holds the rate {notSampled}, which no run samples at")))
-	rows.push(DamagedHeap.make("the greatest rate", rate: u64.max, buckets: ordinary.clone(), fault: Option.some("it holds the rate {u64.max}, which no run samples at")))
-	rows.push(DamagedHeap.make("the most rate a run samples at", rate: commandline.mostHeapProfileRate, buckets: ordinary.clone(), fault: Option.none))
-	rows.push(DamagedHeap.make("one stack with the greatest figures", rate: 1, buckets: [ofGrower(most, peak: most, exit: most)], fault: Option.none))
-	rows.push(DamagedHeap.make("one stack in two buckets, too many bytes", rate: 1, buckets: [ofGrower(mostBytes, peak: none, exit: none), ofGrower(mostBytes, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
-	rows.push(DamagedHeap.make("two stacks, too many bytes between them", rate: 1, buckets: [ofGrower(mostBytes, peak: none, exit: none), ofMain(mostBytes, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
-	rows.push(DamagedHeap.make("too many objects alone", rate: 1, buckets: [ofGrower(mostObjects, peak: none, exit: none), ofMain(mostObjects, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
-	rows.push(DamagedHeap.make("the peak alone", rate: 1, buckets: [ofGrower(small, peak: mostBytes, exit: none), ofMain(small, peak: mostBytes, exit: none)], fault: Option.some(heapFiguresFault)))
-	rows.push(DamagedHeap.make("the exit alone", rate: 1, buckets: [ofGrower(small, peak: none, exit: mostBytes), ofMain(small, peak: none, exit: mostBytes)], fault: Option.some(heapFiguresFault)))
-	rows.push(DamagedHeap.make("a figure that no scaling holds", rate: 2, buckets: [ofGrower(mostBytes, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
-	rows.push(DamagedHeap.make("a box too small for any sample to stand for", rate: commandline.mostHeapProfileRate, buckets: [ofGrower(mostObjects, peak: none, exit: none)], fault: Option.some(heapFiguresFault)))
+	rows.push(DamagedHeap.make("the rate none", rate: 0, buckets: ordinary.clone(), verdict: DataVerdict.refused("it holds the rate 0, which no run samples at")))
+	rows.push(DamagedHeap.make("a rate past the most", rate: notSampled, buckets: ordinary.clone(), verdict: DataVerdict.refused("it holds the rate {notSampled}, which no run samples at")))
+	rows.push(DamagedHeap.make("the greatest rate", rate: u64.max, buckets: ordinary.clone(), verdict: DataVerdict.refused("it holds the rate {u64.max}, which no run samples at")))
+	rows.push(DamagedHeap.make("the most rate a run samples at", rate: commandline.mostHeapProfileRate, buckets: ordinary.clone(), verdict: DataVerdict.passes))
+	rows.push(DamagedHeap.make("one stack with the greatest figures", rate: 1, buckets: [ofGrower(most, peak: most, exit: most)], verdict: DataVerdict.passes))
+	rows.push(DamagedHeap.make("one stack in two buckets, too many bytes", rate: 1, buckets: [ofGrower(mostBytes, peak: none, exit: none), ofGrower(mostBytes, peak: none, exit: none)], verdict: DataVerdict.refused(heapFiguresFault)))
+	rows.push(DamagedHeap.make("two stacks, too many bytes between them", rate: 1, buckets: [ofGrower(mostBytes, peak: none, exit: none), ofMain(mostBytes, peak: none, exit: none)], verdict: DataVerdict.refused(heapFiguresFault)))
+	rows.push(DamagedHeap.make("too many objects alone", rate: 1, buckets: [ofGrower(mostObjects, peak: none, exit: none), ofMain(mostObjects, peak: none, exit: none)], verdict: DataVerdict.refused(heapFiguresFault)))
+	rows.push(DamagedHeap.make("the peak alone", rate: 1, buckets: [ofGrower(small, peak: mostBytes, exit: none), ofMain(small, peak: mostBytes, exit: none)], verdict: DataVerdict.refused(heapFiguresFault)))
+	rows.push(DamagedHeap.make("the exit alone", rate: 1, buckets: [ofGrower(small, peak: none, exit: mostBytes), ofMain(small, peak: none, exit: mostBytes)], verdict: DataVerdict.refused(heapFiguresFault)))
+	rows.push(DamagedHeap.make("a figure that no scaling holds", rate: 2, buckets: [ofGrower(mostBytes, peak: none, exit: none)], verdict: DataVerdict.refused(heapFiguresFault)))
+	rows.push(DamagedHeap.make("a box too small for any sample to stand for", rate: commandline.mostHeapProfileRate, buckets: [ofGrower(mostObjects, peak: none, exit: none)], verdict: DataVerdict.refused(heapFiguresFault)))
 	return rows
 end 'damagedHeaps'
-
-function toldFault(consumes fault Option with String) returns String
-	return match consumes fault 'fault'
-		some(words) gives words
-		none gives "no fault"
-	end 'fault'
-end 'toldFault'
 
 test 'one check refuses the data that no run can have written, and every view of the data it passes is reported'
 	let reader = heapSidecar()
 	for row in damagedHeaps() 'rows'
 		let data = heapDataOf(row.buckets.clone(), rate: row.rate, status: mxdbg.MxheapStatus.completed)
-		let got = heapDataFault(reader, data: data)
-		table.assertEqStr(toldFault(got.clone()), expected: toldFault(row.fault.clone()), label: row.label.clone())
-		if got.isSome() then continue 'rows'
+		try requireHeapData(reader, data: data) otherwise (fault) 'unreportable'
+			match row.verdict 'failure'
+				passes then panic("{row.label} was refused: {fault.message()}")
+				refused(words) then table.assertEqStr(fault.message(), expected: words, label: row.label)
+			end 'failure'
+			continue 'rows'
+		end 'unreportable'
+		match row.verdict 'success'
+			passes then break
+			refused(words) then panic("{row.label} passed, expected refusal: {words}")
+		end 'success'
 		for view in HeapView.allCases 'views'
 			let report = heapTestReport(row.buckets.clone(), view: view, rate: row.rate, status: mxdbg.MxheapStatus.completed)
 			expectIn(row.label.clone(), text: report.text(), part: "total: ")
@@ -230,17 +233,22 @@ test 'one check refuses the data that no run can have written, and every view of
 	end 'rows'
 end 'one check refuses the data that no run can have written, and every view of the data it passes is reported'
 
+function expectUnplaced(reader mxdbg.MxdbgReader, callers Array with Count, expected String)
+	var buckets = mxdbg.MxheapBuckets.create(0)
+	buckets.push(allocatedBucket(callers, objects: 1, bytes: 16))
+	let data = heapDataOf(buckets, rate: 1, status: mxdbg.MxheapStatus.completed)
+	try requireNamedStacks(reader, data: data) otherwise (fault) 'refused'
+		table.assertEqStr(fault.message(), expected: expected, label: "the fault")
+		return
+	end 'refused'
+	panic("expected a stack refusal: {expected}")
+end 'expectUnplaced'
+
 test 'a stack of the data is refused unless every frame is a return address into a function of the sidecar'
 	let reader = heapSidecar()
 	var held = mxdbg.MxheapBuckets.create(0)
 	held.push(allocatedBucket([heapAllocatorReturn, heapGrowerReturn, heapMainReturn], objects: 1, bytes: 16))
-	if heapStackFault(reader, data: heapDataOf(held, rate: 1, status: mxdbg.MxheapStatus.completed)).isSome() then panic("a stack of placed return addresses is refused")
-	var beyond = mxdbg.MxheapBuckets.create(0)
-	beyond.push(allocatedBucket([heapAllocatorReturn, heapFirstUnplaced + 1], objects: 1, bytes: 16))
-	let fault = heapStackFault(reader, data: heapDataOf(beyond, rate: 1, status: mxdbg.MxheapStatus.completed))
-	if not fault.isSome() then panic("a return address past the code is not refused")
-	table.assertEqStr(fault.unwrap(), expected: "bucket 0 names the code offset 65, which no function of the debug info returns to", label: "the fault")
-	var zero = mxdbg.MxheapBuckets.create(0)
-	zero.push(allocatedBucket([0], objects: 1, bytes: 16))
-	if not heapStackFault(reader, data: heapDataOf(zero, rate: 1, status: mxdbg.MxheapStatus.completed)).isSome() then panic("the return address 0 is not refused")
+	try requireNamedStacks(reader, data: heapDataOf(held, rate: 1, status: mxdbg.MxheapStatus.completed)) otherwise panic("a stack of placed return addresses is refused")
+	expectUnplaced(reader, callers: [heapAllocatorReturn, heapFirstUnplaced + 1], expected: "bucket 0 names the code offset 65, which no function of the debug info returns to")
+	expectUnplaced(reader, callers: [0], expected: "bucket 0 names the code offset 0, which no function of the debug info returns to")
 end 'a stack of the data is refused unless every frame is a return address into a function of the sidecar'

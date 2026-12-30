@@ -51,7 +51,7 @@ function archiveChecksumRefusal(root FilePath) returns String
 	return ""
 end 'archiveChecksumRefusal'
 
-function archiveWindowsHost(consumes systemRoot Option with String, searchPath StringArray) returns ReleaseHost
+function archiveWindowsHost(consumes systemRoot SuppliedText, searchPath StringArray) returns ReleaseHost
 	return ReleaseHost.make(windowsTarget, systemRoot: systemRoot, searchPath: searchPath)
 end 'archiveWindowsHost'
 
@@ -115,17 +115,17 @@ end 'an archive of a suffix that nothing packs is refused'
 test 'a Windows host packs a zip with its own bsdtar, and is refused without it'
 	let root = archiveRoot(FilePermission.executable)
 	var processes = StandInProcesses.make()
-	let none = Option.none as Option with String
+	let none = SuppliedText.omitted
 	Expect.equal(archiveRefusal(root, suffix: "zip", host: archiveWindowsHost(none, searchPath: StringArray.create(0)), processes: processes), expected: "release: SYSTEMROOT is unset, so System32/tar.exe cannot be found")
 	let empty = archiveDirectoryOf(StringArray.create(0))
 	let missing = FilePath.joinedSpelling(empty.path, name: "System32/tar.exe")
-	Expect.equal(archiveRefusal(root, suffix: "zip", host: archiveWindowsHost(Option.some(empty.path.clone()), searchPath: StringArray.create(0)), processes: processes), expected: "release: no {missing}, the bsdtar Windows 10 1803 and later ship, which packs and unpacks every archive here")
+	Expect.equal(archiveRefusal(root, suffix: "zip", host: archiveWindowsHost(SuppliedText.given(empty.path.clone()), searchPath: StringArray.create(0)), processes: processes), expected: "release: no {missing}, the bsdtar Windows 10 1803 and later ship, which packs and unpacks every archive here")
 	let windows = archiveDirectoryOf(["System32/tar.exe"])
 	let systemTar = FilePath.joinedSpelling(windows.path, name: "System32/tar.exe")
 	var scripted = ScriptedProcesses.make()
 	scripted.on("{systemTar} -a -c -f payload.zip payload")
 	var terminal = RecordedTerminal.make()
-	try makeArchive("dist", stem: "payload", suffix: "zip", host: archiveWindowsHost(Option.some(windows.path.clone()), searchPath: StringArray.create(0)), root: root.path, processes: scripted, terminal: terminal) otherwise (refusal) 'refused'
+	try makeArchive("dist", stem: "payload", suffix: "zip", host: archiveWindowsHost(SuppliedText.given(windows.path.clone()), searchPath: StringArray.create(0)), root: root.path, processes: scripted, terminal: terminal) otherwise (refusal) 'refused'
 		panic("refused: {refusal.message()} {terminal.errors}")
 	end 'refused'
 	let packed = try scripted.requests.get(0) otherwise panic("nothing ran")
@@ -154,7 +154,7 @@ test 'a host that is not Windows packs a zip with a bsdtar where it has one, and
 	var none = StandInProcesses.make()
 	none.missing = ["bsdtar", "zip"]
 	// The tar of macOS and of Windows is a bsdtar, which packs and unpacks a zip.
-	none.tarSaid = Option.some(archiveGnuTar.clone())
+	none.tarSaid = SuppliedText.given(archiveGnuTar.clone())
 	Expect.equal(archiveRefusal(root, suffix: "zip", host: hostOf(linuxTarget), processes: none), expected: "release: nothing here writes dist/payload.zip — install bsdtar (libarchive-tools) or zip")
 	_ = Directory.removeTree(root)
 end 'a host that is not Windows packs a zip with a bsdtar where it has one, and with zip where it has none'
@@ -164,7 +164,7 @@ test 'an archive that nothing unpacks is refused'
 	var processes = StandInProcesses.make()
 	Expect.equal(archiveUnpackRefusal(root, archive: "dist/payload.rar", host: liveHost(), processes: processes), expected: "release: no unpacker reads dist/payload.rar")
 	processes.missing = ["bsdtar", "unzip"]
-	processes.tarSaid = Option.some(archiveGnuTar.clone())
+	processes.tarSaid = SuppliedText.given(archiveGnuTar.clone())
 	Expect.equal(archiveUnpackRefusal(root, archive: "dist/payload.zip", host: hostOf(linuxTarget), processes: processes), expected: "release: nothing here reads dist/payload.zip — install bsdtar (libarchive-tools) or unzip")
 	_ = Directory.removeTree(root)
 end 'an archive that nothing unpacks is refused'
@@ -244,7 +244,7 @@ test 'a Windows host takes for a tarball the first tar of PATH that takes a mode
 	let tools = archiveDirectoryOf(["system/tar.exe", "gnu/tar.exe", "Git/usr/bin/tar.exe", "Git/mingw64/libexec/git-core/git"])
 	let system = FilePath.joinedSpelling(tools.path, name: "system")
 	let gnu = FilePath.joinedSpelling(tools.path, name: "gnu")
-	let none = Option.none as Option with String
+	let none = SuppliedText.omitted
 	let systemTar = FilePath.joinedSpelling(system, name: "tar.exe")
 	let gnuTar = FilePath.joinedSpelling(gnu, name: "tar.exe")
 	var onPath = ScriptedProcesses.make()

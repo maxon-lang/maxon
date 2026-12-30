@@ -93,13 +93,13 @@ end 'alike'
 test 'each scalar of C has the first register of its class as an argument and as a result in every convention'
 	for cType in ast.CType.allCases 'types'
 		let expected = alike(scalarAlone(cType))
-		expectEverywhere(stubSignature([cType], result: Option.some(cType)), win64: expected, sysV: expected, aapcs64: expected, apple: expected)
+		expectEverywhere(stubSignature([cType], result: StubReturn.scalar(cType)), win64: expected, sysV: expected, aapcs64: expected, apple: expected)
 	end 'types'
 end 'each scalar of C has the first register of its class as an argument and as a result in every convention'
 
 test 'an argument on Win64 has the register of its position, whichever its class, and past the fourth a word of the stack'
 	let windows = ast.Target.windowsX64()
-	expectPlaces(stubSignature(CTypes.create(0), result: Option.none), platform: windows, expected: " -> nothing, stack 0")
+	expectPlaces(stubSignature(CTypes.create(0), result: StubReturn.void), platform: windows, expected: " -> nothing, stack 0")
 	expectPlaces(alternateSignature(), platform: windows, expected: "word0[0..8], float1[0..4], word2[0..2], float3[0..8] -> word0[0..4], stack 0")
 	expectPlaces(mixedSignature(), platform: windows, expected: "float0[0..8], word1[0..4], float2[0..4], word3[0..8], stack+0[0..8], stack+8[0..4], stack+16[0..1] -> float0[0..4], stack 24")
 end 'an argument on Win64 has the register of its position, whichever its class, and past the fourth a word of the stack'
@@ -213,12 +213,12 @@ function recordRows() returns RecordRows
 end 'recordRows'
 
 function recordSignature(consumes args ast.CValues) returns ast.ForeignSignature
-	return ast.ForeignSignature.make(args, result: Option.none)
+	return ast.ForeignSignature.make(args, result: ast.CResult.voidResult)
 end 'recordSignature'
 
 test 'a record alone, as the argument and as the result, has the places of its size and its fields in each convention'
 	for row in recordRows() 'rows'
-		let signature = ast.ForeignSignature.make([row.value.clone()], result: Option.some(row.value.clone()))
+		let signature = ast.ForeignSignature.make([row.value.clone()], result: ast.CResult.value(row.value.clone()))
 		expectEverywhere(signature, win64: row.win64, sysV: row.sysV, aapcs64: row.arm64, apple: row.arm64)
 	end 'rows'
 end 'a record alone, as the argument and as the result, has the places of its size and its fields in each convention'
@@ -304,10 +304,10 @@ test 'the address of a copy, and of the room for a result, takes the place of a 
 	args.push(ast.CValue.scalar(d))
 	let lastWord = "{copyIn("word7[0..8]")}, {copyIn("stack+0[0..8]")}, float0[0..8] -> nothing, stack 8"
 	expectEverywhere(recordSignature(args), from: 7, win64: "{copyIn("stack+24[0..8]")}, {copyIn("stack+32[0..8]")}, stack+40[0..8] -> nothing, stack 48", sysV: "{run(8, size: 24)}, {run(32, size: 24)}, float0[0..8] -> nothing, stack 56", aapcs64: lastWord, apple: lastWord)
-	let hidden = ast.ForeignSignature.make([ast.CValue.scalar(i64), ast.CValue.scalar(d), large.clone(), naturalRecord([ast.CType.uint16, ast.CType.uint16]), ast.CValue.scalar(ast.CType.int32)], result: Option.some(large.clone()))
+	let hidden = ast.ForeignSignature.make([ast.CValue.scalar(i64), ast.CValue.scalar(d), large.clone(), naturalRecord([ast.CType.uint16, ast.CType.uint16]), ast.CValue.scalar(ast.CType.int32)], result: ast.CResult.value(large.clone()))
 	let inOwn = "word0[0..8], float0[0..8], {copyIn("word1[0..8]")}, word2[0..4], word3[0..4] -> {memoryAt(ownRegister)}, stack 0"
 	expectEverywhere(hidden, win64: "word1[0..8], float2[0..8], {copyIn("word3[0..8]")}, stack+0[0..4], stack+8[0..4] -> {memoryAt("word0[0..8]")}, stack 16", sysV: "word1[0..8], float0[0..8], {run(0, size: 24)}, word2[0..4], word3[0..4] -> {memoryAt("word0[0..8]")}, stack 24", aapcs64: inOwn, apple: inOwn)
-	let homogeneous = ast.ForeignSignature.make([naturalRecord(repeated(ast.CType.uint8, count: 3)), naturalRecord(repeated(ast.CType.float32, count: 3)), ast.CValue.scalar(ast.CType.int8)], result: Option.some(naturalRecord(repeated(d, count: 4))))
+	let homogeneous = ast.ForeignSignature.make([naturalRecord(repeated(ast.CType.uint8, count: 3)), naturalRecord(repeated(ast.CType.float32, count: 3)), ast.CValue.scalar(ast.CType.int8)], result: ast.CResult.value(naturalRecord(repeated(d, count: 4))))
 	let inFloats = "word0[0..3], float0[0..4] float1[4..8] float2[8..12], word1[0..1] -> float0[0..8] float1[8..16] float2[16..24] float3[24..32], stack 0"
 	expectEverywhere(homogeneous, win64: "{copyIn("word1[0..8]")}, {copyIn("word2[0..8]")}, word3[0..1] -> {memoryAt("word0[0..8]")}, stack 0", sysV: "word1[0..3], float0[0..8] float1[8..12], word2[0..1] -> {memoryAt("word0[0..8]")}, stack 0", aapcs64: inFloats, apple: inFloats)
 end 'the address of a copy, and of the room for a result, takes the place of a word'
@@ -323,7 +323,7 @@ test 'a scalar on the stack takes a word, and on Apple its own size alone'
 end 'a scalar on the stack takes a word, and on Apple its own size alone'
 
 test 'a caller widens a whole number of less than 32 bits in every convention but Win64'
-	let signature = stubSignature([ast.CType.int8], result: Option.none)
+	let signature = stubSignature([ast.CType.int8], result: StubReturn.void)
 	for platform in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)] 'platforms'
 		if not foreignCallPlaces(signature, platform: platform).widensNarrow then panic("{platform.name()} leaves the high bits of a narrow argument")
 	end 'platforms'

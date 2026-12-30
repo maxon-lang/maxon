@@ -11,10 +11,9 @@
 	// returns, and whose others are the runtime's.
 	function spinningEngine(built BuiltProgram) returns DebugEngine with PtraceHost
 		let reader = built.reader()
-		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(reader)).unwrap()
+		let entry = try codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(reader)) otherwise panic("codeEntryOf found nothing")
 		var engine = launchedEngine(ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0)), reader: reader)
-		let reached = reachFrom(engine, entry: entry, offset: deliveryTarget(engine, name: "export::spin"), name: "spin")
-		if reached.isSome() then panic("{reached.unwrap()}")
+		mustReach(engine, entry: entry, offset: deliveryTarget(engine, name: "export::spin"), name: "spin")
 		return engine
 	end 'spinningEngine'
 
@@ -41,14 +40,27 @@
 	// leftUnheard lets a stopped thread alone run into the exit call, and returns once its stop on the way out waits to be read.
 	function leftUnheard(mutates host PtraceHost, id Count)
 		makeExit(host, id: id)
-		host.resumed(host.indexOf(id).unwrap())
+		host.resumed(try host.indexOf(id) otherwise panic("PtraceHost.indexOf found nothing"))
 		if not host.trace.awaitReport(waiterReportMs, target: TraceWaitTarget.thread(id as DebuggeeThreadId)) then panic("the thread did not stop on its way out")
 	end 'leftUnheard'
 
 	function endsAfterDetach(mutates host PtraceHost) returns bool
 		_ = host.child.signalled(Signal.kill)
-		return host.awaitOwnEnd(waiterReportMs as Count).unwrap().name == "exited"
+		let ended = try host.awaitOwnEnd(waiterReportMs as Count) otherwise panic("PtraceHost.awaitOwnEnd found nothing")
+		return ended.name == "exited"
 	end 'endsAfterDetach'
+
+	// hearsEvent is whether the host has an event for the report.
+	function hearsEvent(mutates host PtraceHost, report TraceReport) returns bool
+		_ = try host.heard(report, collecting: false) otherwise return false
+		return true
+	end 'hearsEvent'
+
+	// takesTrap is whether the trap of the thread at i is a stop of the program.
+	function takesTrap(mutates host PtraceHost, i Count) returns bool
+		_ = try host.raisedTrap(i, collecting: false) otherwise return false
+		return true
+	end 'takesTrap'
 
 	function firstLeavesAlone() throws TestFailure
 		let built = BuiltProgram.build("waiter-first-leaves", source: deliverySource, options: StringArray.create(0))
@@ -74,9 +86,12 @@
 		let leaves = anotherOf(engine.host)
 		leftUnheard(engine.host, id: leaves)
 		engine.host.stopAll()
-		let left = engine.host.indexOf(leaves)
+		var owes = false
+		if let at = try engine.host.indexOf(leaves) 'listed'
+			owes = engine.host.threadAt(at).owes()
+		end 'listed'
 		try Expect.isFalse(engine.host.someThreadRuns(), message: "the stop of the program waits for no stop of a thread that leaves")
-		try Expect.isFalse(left.isSome() and engine.host.threadAt(left.unwrap()).owes(), message: "a thread that leaves owes no stop")
+		try Expect.isFalse(owes, message: "a thread that leaves owes no stop")
 		try Expect.isTrue(engine.host.detach(), message: "a detach waits for no stop of a thread that leaves")
 		try Expect.isTrue(endsAfterDetach(engine.host), message: "the program that was let go ends")
 		built.discard()
@@ -105,7 +120,7 @@
 		let wayOut = engine.host.trace.wait(0, target: itsReports)
 		_ = engine.host.child.signalled(Signal.kill)
 		if not engine.host.trace.awaitReport(waiterReportMs, target: itsReports) then panic("the killed thread did not end")
-		try Expect.isFalse(engine.host.heard(wayOut, collecting: false).isSome(), message: "a thread that has ended since its stop is let go as one that stands there is")
+		try Expect.isFalse(hearsEvent(engine.host, report: wayOut), message: "a thread that has ended since its stop is let go as one that stands there is")
 		try Expect.equal(engine.ownEvent(waiterReportMs as Count).name, expected: "exited", message: "the end of the program is heard")
 		built.discard()
 	end 'killedAtWayOut'
@@ -136,8 +151,8 @@
 		var engine = spinningEngine(built)
 		let gone = anotherOf(engine.host)
 		goneBehindTheHost(engine, id: gone)
-		let at = engine.host.indexOf(gone).unwrap()
-		try Expect.isFalse(engine.host.raisedTrap(at, collecting: false).isSome(), message: "a trap of a thread that is gone is no stop")
+		let at = try engine.host.indexOf(gone) otherwise panic("PtraceHost.indexOf found nothing")
+		try Expect.isFalse(takesTrap(engine.host, i: at), message: "a trap of a thread that is gone is no stop")
 		try Expect.equal(engine.host.queued.count(), expected: 0, message: "no trap of a thread that is gone is kept to report")
 		engine.terminate()
 		built.discard()
@@ -163,7 +178,7 @@
 	function lostBeforeItsReports() throws TestFailure
 		let built = BuiltProgram.build("waiter-lost-first", source: deliverySource, options: StringArray.create(0))
 		var engine = spinningEngine(built)
-		if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+		try engine.finish(0) otherwise panic("the finish answered before the program ran")
 		let helper = helperOf(engine.host.child.processId())
 		try helper.signal(Signal.stop) otherwise panic("the helper cannot be stopped")
 		endedUnheard(engine.host)
@@ -181,43 +196,61 @@
 		built.discard()
 	end 'lostBeforeItsReports'
 
+	function parkedCode(host H, at Count, thread Count) uses H returns ByteArray throws Miss where H implements DebugHost
+		let code = try host.readMemory(at, count: 1)
+		if not hasRegisters(host, thread: thread) then throw Miss.notFound
+		return code
+	end 'parkedCode'
+
+	test 'an unreadable parked instruction fails the parked program check'
+		var host = CodeHost.new()
+		host.show(ShownThread.make(stepper, registers: spinAt(host.codeEnd, sp: spinSp)))
+		if let _ = try parkedCode(host, at: host.codeEnd, thread: stepper) 'read'
+			panic("an instruction outside the program was read")
+		end 'read'
+	end 'an unreadable parked instruction fails the parked program check'
+
 	// answersNothingPastItsEnd holds a host to having no program to ask once the program that it launched has ended.
-	function answersNothingPastItsEnd(mutates engine DebugEngine with H, built BuiltProgram) uses H throws TestFailure where H implements DebugHost
-		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(engine.reader)).unwrap()
-		match consumes engine.waitLoader(entry) 'loader'
-			parked then break
-			refused(reason) then panic("{reason}")
-		end 'loader'
+	function answersNothingPastItsEnd(mutates engine DebugEngine with H, at Count) uses H throws ParkFailure where H implements DebugHost
 		let thread = engine.thread
-		let at = plus(engine.frameWalk.textBase, by: entry)
-		let code = engine.host.readMemory(at, count: 1)
-		try Expect.isTrue(code.isSome() and engine.host.registers(thread).isSome(), message: "the parked program can be read")
+		let code = try parkedCode(engine.host, at: at, thread: thread) otherwise throw ParkFailure.unreadable
 		engine.host.terminate()
-		try Expect.equal(engine.ownEvent(waiterReportMs as Count).name, expected: "exited", message: "the end of the program is heard")
-		try Expect.isFalse(engine.host.readMemory(at, count: 1).isSome(), message: "a read of the program's memory")
-		try Expect.isFalse(engine.host.writeMemory(at, bytes: code.unwrap()), message: "a write of the program's memory")
-		try Expect.isFalse(engine.host.breakIn(), message: "a break-in")
-		try Expect.isTrue(engine.host.threadList().isEmpty(), message: "the threads")
-		try Expect.isFalse(engine.host.registers(thread).isSome() or engine.host.threadBase(thread).isSome() or engine.host.inSystemCall(thread), message: "what a thread had")
-		try Expect.isFalse(engine.host.setProgramCounter(thread, address: at) or engine.host.setTrapFlag(thread, armed: true), message: "a change of a thread")
-		engine.terminate()
+		try 'answers'
+			Expect.equal(engine.ownEvent(waiterReportMs as Count).name, expected: "exited", message: "the end of the program is heard")
+			Expect.isFalse(readsMemory(engine.host, address: at), message: "a read of the program's memory")
+			Expect.isFalse(engine.host.writeMemory(at, bytes: code), message: "a write of the program's memory")
+			Expect.isFalse(engine.host.breakIn(), message: "a break-in")
+			Expect.isTrue(engine.host.threadList().isEmpty(), message: "the threads")
+			Expect.isFalse(hasRegisters(engine.host, thread: thread) or hasBase(engine.host, thread: thread) or engine.host.inSystemCall(thread), message: "what a thread had")
+			Expect.isFalse(engine.host.setProgramCounter(thread, address: at) or engine.host.setTrapFlag(thread, armed: true), message: "a change of a thread")
+		end 'answers' otherwise (failure) 'failed'
+			match failure 'assertion'
+				assertion then throw ParkFailure.assertion(failure)
+			end 'assertion'
+		end 'failed'
 	end 'answersNothingPastItsEnd'
 
-	function endedOnThisHost(built BuiltProgram, registry LaunchRegistry) throws TestFailure
-		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
-		let system = ast.Target.host().system
-		if system == ast.TargetSystem.linux 'linux'
-			var engine = launchedEngine(program, reader: built.reader())
-			try answersNothingPastItsEnd(engine, built: built)
-		end 'linux' else if system == ast.TargetSystem.windows 'windows'
-			var engine = windowsEngine(program, reader: built.reader())
-			try answersNothingPastItsEnd(engine, built: built)
-		end 'windows' else 'macos'
-			if system != ast.TargetSystem.macos then panic("a debug session on a host that the debugger does not serve")
-			var engine = macEngine(program, reader: built.reader(), ring: Option.none, registry: registry)
-			try answersNothingPastItsEnd(engine, built: built)
-		end 'macos'
-	end 'endedOnThisHost'
+	// readsMemory, hasRegisters and hasBase are whether a host answers each of the program.
+	function readsMemory(host H, address Count) uses H returns bool where H implements DebugHost
+		if let _ = try host.readMemory(address, count: 1) 'read'
+			return true
+		end 'read'
+		return false
+	end 'readsMemory'
+
+	function hasRegisters(host H, thread Count) uses H returns bool where H implements DebugHost
+		if let _ = try host.registers(thread) 'read'
+			return true
+		end 'read'
+		return false
+	end 'hasRegisters'
+
+	function hasBase(host H, thread Count) uses H returns bool where H implements DebugHost
+		if let _ = try host.threadBase(thread) 'read'
+			return true
+		end 'read'
+		return false
+	end 'hasBase'
 
 	test 'a session ends a stopped Linux program one of whose threads is gone'
 		if ast.Target.host().system != ast.TargetSystem.linux then return
@@ -271,14 +304,6 @@
 
 	test 'a host reads, changes and stops nothing of a program that has ended'
 		let built = BuiltProgram.build("waiter-past-the-end", source: deliverySource, options: StringArray.create(0))
-		let registry = LaunchRegistry.start()
-		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		try endedOnThisHost(built, registry: registry) otherwise (failure) 'failed'
-			registry.ended()
-			throw failure
-		end 'failed'
-		Scheduler.unpinFromMachine()
-		registry.ended()
-		built.discard()
+		try ParkCheck.pastEnd.run(built)
 	end 'a host reads, changes and stops nothing of a program that has ended'
 #endif

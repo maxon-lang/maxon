@@ -181,35 +181,42 @@ let machoAccessSizeOf4 = 2 as Count
 
 let machoAccessSizeOf8 = 3 as Count
 
-// machoAccessScaleOf is by how much an instruction scales the place in a page that it holds, none for an instruction that holds
-// none.
-function machoAccessScaleOf(instruction Count) returns Option with AccessScale
-	if (instruction and machoAddMask) == machoAddBits then return Option.some(0)
-	if (instruction and machoAccessMask) != machoAccessBits then return Option.none
+// machoAccessScaleOf is by how much an instruction scales the place in a page that it holds, and throws for an instruction that
+// holds none.
+function machoAccessScaleOf(instruction Count) returns AccessScale throws Miss
+	if (instruction and machoAddMask) == machoAddBits then return 0
+	if (instruction and machoAccessMask) != machoAccessBits then throw Miss.notFound
 	let size = instruction shr machoAccessSizeShift
 	let does = (instruction shr machoAccessDoesShift) and machoAccessDoesMask
 	if (instruction and machoAccessOfVector) != 0 'vector'
-		if does < machoAccessOf16 then return Option.some(accessScale(size))
-		return Option.some(machoScaleOf16) if size == 0 else Option.none
+		if does < machoAccessOf16 then return accessScale(size)
+		if size == 0 then return machoScaleOf16
+		throw Miss.notFound
 	end 'vector'
 	// The codes that are left among those of the two greatest sizes are a prefetch and no instruction at all.
-	if (size == machoAccessSizeOf8 and does >= 2) or (size == machoAccessSizeOf4 and does == 3) then return Option.none
-	return Option.some(accessScale(size))
+	if (size == machoAccessSizeOf8 and does >= 2) or (size == machoAccessSizeOf4 and does == 3) then throw Miss.notFound
+	return accessScale(size)
 end 'machoAccessScaleOf'
 
 function accessScale(size Count) returns AccessScale
 	return try size as AccessScale otherwise panic("objects: a size of more than two bits")
 end 'accessScale'
 
-// machoInstructionKindOf is what a record that asks for a part of an instruction writes into it, none where the instruction is not
-// one that has the part, or has something there already.
-function machoInstructionKindOf(reference MachoReference, instruction Count) returns Option with RelocationKind
+// kindIfHeld is the kind of a relocation of an instruction whose bits under a mask are as that kind needs them.
+function kindIfHeld(consumes kind RelocationKind, instruction Count, mask Count, bits Count) returns RelocationKind throws Miss
+	if (instruction and mask) != bits then throw Miss.notFound
+	return kind
+end 'kindIfHeld'
+
+// machoInstructionKindOf is what a record that asks for a part of an instruction writes into it. It throws where the instruction
+// is not one that has the part, or has something there already.
+function machoInstructionKindOf(reference MachoReference, instruction Count) returns RelocationKind throws Miss
 	match reference 'reference'
-		branch then return Option.some(RelocationKind.branch26) if (instruction and (machoBranchMask or machoBranchField)) == machoBranchBits else Option.none
+		branch then return try kindIfHeld(RelocationKind.branch26, instruction: instruction, mask: machoBranchMask or machoBranchField, bits: machoBranchBits)
 		page or
-		wordPage then return Option.some(RelocationKind.page21) if (instruction and (machoPageMask or machoPageField)) == machoPageBits else Option.none
-		wordPageOffset then return Option.some(RelocationKind.pageOffset12(accessScale(machoAccessSizeOf8))) if (instruction and (machoWordLoadMask or machoOffsetField)) == machoWordLoadBits else Option.none
-		pageOffset then break
+		wordPage then return try kindIfHeld(RelocationKind.page21, instruction: instruction, mask: machoPageMask or machoPageField, bits: machoPageBits)
+		wordPageOffset then return try kindIfHeld(RelocationKind.pageOffset12(accessScale(machoAccessSizeOf8)), instruction: instruction, mask: machoWordLoadMask or machoOffsetField, bits: machoWordLoadBits)
+		pageOffset then return try kindIfHeld(RelocationKind.pageOffset12(try machoAccessScaleOf(instruction)), instruction: instruction, mask: machoOffsetField, bits: 0)
 		address or
 		sectionAddress or
 		subtrahend or
@@ -219,11 +226,6 @@ function machoInstructionKindOf(reference MachoReference, instruction Count) ret
 		signedPointer or
 		unknown then panic("objects: a relocation of no instruction")
 	end 'reference'
-	if (instruction and machoOffsetField) != 0 then return Option.none
-	return match machoAccessScaleOf(instruction) 'scale'
-		some(scale) gives Option.some(RelocationKind.pageOffset12(scale))
-		none gives Option.none
-	end 'scale'
 end 'machoInstructionKindOf'
 
 // The instructions that count from their own place to another within an object: beside the branches, `b.cond`, `cbz` and `cbnz`,
@@ -264,15 +266,15 @@ let machoNearLowShift = 29 as Count
 
 let machoNearLowField = 3 as Count
 
-// machoReachOf is how far an instruction counts from its own place, in bytes, none for one that does not.
-function machoReachOf(instruction Count) returns Option with FullRangeInt
-	if (instruction and machoBranchMask) == machoBranchBits then return Option.some(machoReachIn(instruction, bits: machoBranchReach))
+// machoReachOf is how far an instruction counts from its own place, in bytes, and throws for one that does not.
+function machoReachOf(instruction Count) returns FullRangeInt throws Miss
+	if (instruction and machoBranchMask) == machoBranchBits then return machoReachIn(instruction, bits: machoBranchReach)
 	let held = instruction shr machoReachShift
 	let test = instruction and machoTestMask
-	if test == machoBitTestBits then return Option.some(machoReachIn(held, bits: machoBitTestReach))
-	if test == machoZeroTestBits or (instruction and machoConditionMask) == machoConditionBits or (instruction and machoLiteralMask) == machoLiteralBits then return Option.some(machoReachIn(held, bits: machoShortReach))
-	if (instruction and machoPageMask) != machoNearBits then return Option.none
-	return Option.some(machoReachIn(held, bits: machoShortReach, low: (instruction shr machoNearLowShift) and machoNearLowField))
+	if test == machoBitTestBits then return machoReachIn(held, bits: machoBitTestReach)
+	if test == machoZeroTestBits or (instruction and machoConditionMask) == machoConditionBits or (instruction and machoLiteralMask) == machoLiteralBits then return machoReachIn(held, bits: machoShortReach)
+	if (instruction and machoPageMask) != machoNearBits then throw Miss.notFound
+	return machoReachIn(held, bits: machoShortReach, low: (instruction shr machoNearLowShift) and machoNearLowField)
 end 'machoReachOf'
 
 // machoReachIn is the distance with a sign whose bits past the two lowest are the low bits of a number.

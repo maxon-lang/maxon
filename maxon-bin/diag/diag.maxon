@@ -217,16 +217,23 @@ export enum FixKind
 	end 'rule'
 end 'FixKind'
 
+// FixNature is the kind of change that a fix is, where it names one.
+export union FixNature
+	// unnamed is the fix of a diagnostic whose message names no change.
+	unnamed
+	named(kind FixKind)
+end 'FixNature'
+
 // Fix is the change that a diagnostic's message names, as edits of the source that are made together, the kind of change
 // it is and its standing, which the kind decides (FixKind.rule) but for a change that would take a comment
 // (ast.takesComment). A diagnostic whose message names no change has none.
 export type Fix
-	export var kind as Option with FixKind
+	export var kind as FixNature
 	export var edits as FixEdits
 	export var standing as FixStanding
 
 	export static function none() returns Fix
-		return Fix{kind: Option.none, edits: FixEdits.create(0), standing: FixStanding.onlyChange}
+		return Fix{kind: FixNature.unnamed, edits: FixEdits.create(0), standing: FixStanding.onlyChange}
 	end 'none'
 
 	// make is a fix of a kind whose rule is the same for every fix of it.
@@ -241,7 +248,7 @@ export type Fix
 			releasesNothing or
 			namedByNoneKept panic("fix: a fix of kind '{kind.word()}' is judged by its rule {kind.rule().name}: make it with Fix.judged")
 		end 'rule'
-		return Fix{kind: Option.some(kind), edits: edits, standing: standing}
+		return Fix{kind: FixNature.named(kind), edits: edits, standing: standing}
 	end 'make'
 
 	// judged is a fix of a kind whose rule is a predicate of each fix, which holds is rule's answer for this one: the only
@@ -249,13 +256,16 @@ export type Fix
 	export static function judged(kind FixKind, consumes edits FixEdits, rule FixRule, holds bool) returns Fix
 		if kind.rule() != rule then panic("fix: a fix of kind '{kind.word()}' is judged by {kind.rule().name}, not by {rule.name}")
 		let standing = FixStanding.onlyChange if holds else FixStanding.choice
-		return Fix{kind: Option.some(kind), edits: edits, standing: standing}
+		return Fix{kind: FixNature.named(kind), edits: edits, standing: standing}
 	end 'judged'
 
 	// joined adds the edits of other to this fix, which keeps its kind where it has one and is a choice where either is. An
 	// edit both make is made once, as where two interfaces require one method lent.
 	export function joined(mutates self, other Fix)
-		if not kind.isSome() then kind = other.kind.clone()
+		match kind 'own'
+			unnamed then kind = other.kind.clone()
+			named then break
+		end 'own'
 		for edit in other.edits 'edits'
 			if not makes(edit) then edits.push(edit.clone())
 		end 'edits'
@@ -272,16 +282,16 @@ export type Fix
 
 	export function isKind(wanted FixKind) returns bool
 		return match kind 'kind'
-			some(k) gives k == wanted
-			none gives false
+			named(k) gives k == wanted
+			unnamed gives false
 		end 'kind'
 	end 'isKind'
 
 	// word is the word of the fix's kind, by which a summary counts it.
 	export function word() returns String
 		return match kind 'kind'
-			some(k) gives k.word()
-			none panic("fix: the word of no fix")
+			named(k) gives k.word()
+			unnamed panic("fix: the word of no fix")
 		end 'kind'
 	end 'word'
 
@@ -359,6 +369,27 @@ export type LackedMember
 	end 'make'
 end 'LackedMember'
 
+// LackMark is whether a compile error is one whose message has yet to name the modules that add a member its module lacks.
+export union LackMark
+	unmarked
+	lacks(member LackedMember)
+
+	export function isMarked() returns bool
+		return match self 'mark'
+			lacks gives true
+			unmarked gives false
+		end 'mark'
+	end 'isMarked'
+
+	// member is the member that a marked error lacks, and throws Miss of an unmarked one.
+	export function member() returns LackedMember throws Miss
+		return match self 'mark'
+			lacks(lacked) gives lacked.clone()
+			unmarked throws Miss.notFound
+		end 'mark'
+	end 'member'
+end 'LackMark'
+
 export type CompileError
 	export var code as String
 	export var message as String
@@ -390,7 +421,7 @@ export type CompileError
 	// unqualifiedAt is where that name is written, which the error's site may not be: the site of a cast's unknown type is its 'as'.
 	export var unqualifiedAt as U32
 	// lacked is the member that a module of the library lacks, until the compile that failed has asked which modules add it.
-	export var lacked as Option with LackedMember
+	export var lacked as LackMark
 	export var fix as Fix
 	export var cause as ErrorCause
 	// rank is set of a refusal of the search for instances alone, as the search takes it.
@@ -415,7 +446,7 @@ export type CompileError
 	end 'unplaced'
 
 	static function of(consumes code String, consumes message String, consumes file String, line Count, col Count, consumes site Site, located bool, placed bool) returns CompileError
-		return CompileError{code: code, message: message, file: file, line: line, col: col, site: site, located: located, placed: placed, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, lacked: Option.none, fix: Fix.none(), cause: ErrorCause.none, rank: SearchRank.none(), measure: 0 as Count, uncoded: false}
+		return CompileError{code: code, message: message, file: file, line: line, col: col, site: site, located: located, placed: placed, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, lacked: LackMark.unmarked, fix: Fix.none(), cause: ErrorCause.none, rank: SearchRank.none(), measure: 0 as Count, uncoded: false}
 	end 'of'
 
 	export static function withoutCode(consumes message String) returns CompileError

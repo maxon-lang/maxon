@@ -286,11 +286,16 @@ export union InlineVerdict
 	refusedShape
 end 'InlineVerdict'
 
+export union InlineDecision
+	unexamined
+	judged(verdict InlineVerdict)
+end 'InlineDecision'
+
 // InlineVerdicts are, where a compile explains its inlining, the last verdict of classify on each function of a module, by
 // the function's place in the module's list, and nothing otherwise.
 export type InlineVerdicts
 	export var explains as bool
-	export var byPlace as Array with Option with InlineVerdict
+	export var byPlace as Array with InlineDecision
 
 	export static function of(explains bool) returns InlineVerdicts
 		return InlineVerdicts{explains: explains, byPlace: Array.create(0)}
@@ -300,9 +305,9 @@ export type InlineVerdicts
 	function record(mutates self, place Count, consumes verdict InlineVerdict)
 		if not explains then return
 		while byPlace.count() <= place 'grow'
-			byPlace.push(Option.none)
+			byPlace.push(InlineDecision.unexamined)
 		end 'grow'
-		byPlace.set(place, value: Option.some(verdict))
+		byPlace.set(place, value: InlineDecision.judged(verdict))
 	end 'record'
 end 'InlineVerdicts'
 
@@ -1347,10 +1352,11 @@ function findResultReads(mutates plan InlinePlan, mutates joins BoxJoins, f ir.I
 			readAs(plan, r: ir.regIndex(ir.ownedArray(x)), how: readOtherwise)
 			continue 'instrs'
 		end 'own'
-		let moved = ir.movedOutOf(x)
-		if moved != ir.noReg and plan.addrObjAt(ir.regIndex(moved)) != noAddr 'moves'
-			if x.op == ir.Opcode.opTakeAt then readAs(plan, r: ir.regIndex(ir.takeAtSrc(x)), how: readOtherwise)
-			continue 'instrs'
+		if let moved = try ir.movedOutOf(x) 'moves'
+			if plan.addrObjAt(ir.regIndex(moved)) != noAddr 'known'
+				if x.op == ir.Opcode.opTakeAt then readAs(plan, r: ir.regIndex(ir.takeAtSrc(x)), how: readOtherwise)
+				continue 'instrs'
+			end 'known'
 		end 'moves'
 		plan.scratch.clear()
 		ir.instrReads(f, x: x, out: plan.scratch)

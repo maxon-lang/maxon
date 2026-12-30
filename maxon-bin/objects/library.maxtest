@@ -62,8 +62,8 @@ end 'fixture'
 
 function imageText(image LibraryImage) returns String
 	let ownName = match image.ownName 'own'
-		some(name) gives name.clone()
-		none gives "-"
+		named(name) gives name.clone()
+		unnamed gives "-"
 	end 'own'
 	var text = "{image.processor.name()}/{image.system.name()} {ownName}: {image.names.joined(separator: " ")}"
 	if not image.reexports.isEmpty() then text = "{text} + {image.reexports.joined(separator: " ")}"
@@ -130,7 +130,7 @@ test 'the names of three slices for one target are those of each, and a slice fo
 	var images = LibraryImages.create(0)
 	for (names, arch) in [(["a", "b", "c"], ast.TargetArch.arm64), (["a", "d"], ast.TargetArch.x64), (["a", "b"], ast.TargetArch.arm64), (["a", "c"], ast.TargetArch.arm64)] 'slices'
 		let held = names.clone() as ast.StringList
-		images.push(LibraryImage.make(LibraryProcessor.targeted(arch), system: LibrarySystem.targeted(ast.TargetSystem.macos), ownName: Option.none, names: held, reexports: ast.StringList.create(0), needs: ast.StringList.create(0), loads: ImageLoads.none()))
+		images.push(LibraryImage.make(LibraryProcessor.targeted(arch), system: LibrarySystem.targeted(ast.TargetSystem.macos), ownName: OwnName.unnamed, names: held, reexports: ast.StringList.create(0), needs: ast.StringList.create(0), loads: ImageLoads.none()))
 	end 'slices'
 	keepSharedNames(images, slices: ["arm64", "x86_64", "arm64e", "arm64 of the kind 12"])
 	var said = ast.StringList.create(0)
@@ -637,9 +637,11 @@ function withoutDynamicTable(file ByteArray) returns ByteArray
 end 'withoutDynamicTable'
 
 function narrowSlicesOf(file ByteArray) returns MachoSlices
-	let slices = try machoSlicesOf(file, wide: false) otherwise panic("objects test: the slices are not read")
-	if not slices.isSome() then panic("objects test: too many slices")
-	return slices.unwrap().clone()
+	let read = try machoSlicesOf(file, wide: false) otherwise panic("objects test: the slices are not read")
+	return match read 'file'
+		universal(slices) gives slices.clone()
+		classFile gives panic("objects test: too many slices")
+	end 'file'
 end 'narrowSlicesOf'
 
 // withSliceMagics is a universal file whose slices each start with another word.
@@ -916,8 +918,8 @@ let clrEntryAt = coffHeaderBytes + peDirectoryCountAt64 + 4 + peClrDirectory * p
 function exportHeaderAt(file ByteArray) returns Count
 	var image as PeImage
 	match consumes try peImageOf(file) otherwise panic("objects test: the headers are not read") 'headers'
-		some(read) then image = read
-		none then panic("objects test: no PE image")
+		windows(read) then image = read
+		dosProgram then panic("objects test: no PE image")
 	end 'headers'
 	let directory = try peDirectoryOf(file, image: image, index: peExportDirectory) otherwise panic("objects test: no export directory")
 	let span = try peSpanAt(file, image: image, address: directory.address, what: "the export directory") otherwise panic("objects test: the export directory is not in the file")

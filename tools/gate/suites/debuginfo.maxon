@@ -152,15 +152,15 @@ function anyLine(all StringArray, expect Expect) returns bool
 end 'anyLine'
 
 // indexFrom is where the needle is first in the text at or after from.
-function indexFrom(text String, needle String, from Count) returns Option with Count
-	if needle.byteLength() > text.byteLength() then return Option.none
+function indexFrom(text String, needle String, from Count) returns Count throws Miss
+	if needle.byteLength() > text.byteLength() then throw Miss.notFound
 	let last = text.byteLength() - needle.byteLength()
 	var at = from
 	while at <= last 'search'
-		if text.sliceBytes(at, endPos: text.byteLength()).startsWith(needle) then return Option.some(at)
+		if text.sliceBytes(at, endPos: text.byteLength()).startsWith(needle) then return at
 		at = at + 1
 	end 'search'
-	return Option.none
+	throw Miss.notFound
 end 'indexFrom'
 
 // pausedInLine is whether the line is a pause's stop whose first frame in the file is the owner's, or one that stood in no
@@ -171,12 +171,9 @@ end 'indexFrom'
 function pausedInLine(text String, owner String, file String) returns bool
 	if text.startsWith(pausedOutside) then return true
 	if not text.startsWith("\{\"event\":\"stop\",\"reason\":\"pause\",\"function\":") then return false
-	let frames = indexFrom(text, needle: "\"backtrace\":[", from: 0)
-	if not frames.isSome() then return false
-	let first = indexFrom(text, needle: "\"file\":\"{file}\"", from: frames.unwrap())
-	if not first.isSome() then return false
+	let frames = try indexFrom(text, needle: "\"backtrace\":[", from: 0) otherwise return false
+	let at = try indexFrom(text, needle: "\"file\":\"{file}\"", from: frames) otherwise return false
 	let named = "\"function\":\"export::{owner}\","
-	let at = first.unwrap()
 	return at >= named.byteLength() and text.sliceBytes(at - named.byteLength(), endPos: at) == named
 end 'pausedInLine'
 
@@ -201,29 +198,28 @@ let stopFrames = "backtrace"
 
 let walkedFrames = "frames"
 
-// framesListed are the frames that an event's line lists under key, none where it lists none.
-function framesListed(line String, key String) returns Option with ListedFrames
-	let doc = try Json.parse(line) otherwise return Option.none
-	let list = try doc.getChild(doc.root, key: key) otherwise return Option.none
-	let count = try doc.arrayLength(list) otherwise return Option.none
+// framesListed are the frames that an event's line lists under key.
+function framesListed(line String, key String) returns ListedFrames throws Miss
+	let doc = try Json.parse(line) otherwise throw Miss.notFound
+	let list = try doc.getChild(doc.root, key: key) otherwise throw Miss.notFound
+	let count = try doc.arrayLength(list) otherwise throw Miss.notFound
 	var frames = ListedFrames.create(0)
 	for i in 0 upto count 'frames'
-		let frame = try doc.arrayAt(list, index: i) otherwise return Option.none
-		let number = try doc.getInt(frame, key: "frame") otherwise return Option.none
-		let name = try doc.getString(frame, key: "function") otherwise return Option.none
-		frames.push(ListedFrame.make(try number as Count otherwise return Option.none, name: name, inlined: doc.hasChild(frame, key: "inlined")))
+		let frame = try doc.arrayAt(list, index: i) otherwise throw Miss.notFound
+		let number = try doc.getInt(frame, key: "frame") otherwise throw Miss.notFound
+		let name = try doc.getString(frame, key: "function") otherwise throw Miss.notFound
+		frames.push(ListedFrame.make(try number as Count otherwise throw Miss.notFound, name: name, inlined: doc.hasChild(frame, key: "inlined")))
 	end 'frames'
-	return Option.some(frames)
+	return frames
 end 'framesListed'
 
 // oneFrameAtPause is whether the line is a pause's stop whose backtrace lists the function in one frame alone, which is no
 // inlined body.
 function oneFrameAtPause(text String, named String) returns bool
 	if not text.startsWith(pauseStopHead) then return false
-	let listed = framesListed(text, key: stopFrames)
-	if not listed.isSome() then return false
+	let listed = try framesListed(text, key: stopFrames) otherwise return false
 	var frames = 0 as Count
-	for frame in listed.unwrap() 'frames'
+	for frame in listed 'frames'
 		if frame.name != named then continue 'frames'
 		if frame.inlined then return false
 		frames = try frames + 1 otherwise panic("gate: a count of frames past Count")
@@ -247,9 +243,8 @@ function partsMatch(text String, parts StringArray, ends bool) returns bool
 			let need = try at + part.byteLength() otherwise text.byteLength()
 			return text.endsWith(part) and need <= text.byteLength()
 		end 'final'
-		let found = indexFrom(text, needle: part, from: at)
-		if not found.isSome() then return false
-		at = try found.unwrap() + part.byteLength() otherwise text.byteLength()
+		let found = try indexFrom(text, needle: part, from: at) otherwise return false
+		at = try found + part.byteLength() otherwise text.byteLength()
 	end 'each'
 	return not ends or at == text.byteLength()
 end 'partsMatch'
@@ -279,20 +274,18 @@ function isLowerOrDigit(c Byte) returns bool
 	return isDigit(c) or (c >= lowestLetter and c <= highestLetter)
 end 'isLowerOrDigit'
 
-// rangeEnd is where the place of a local's line starts: after `        <name>  [0x<hex>, 0x<hex>)  `, or nothing.
-function rangeEnd(text String, name String) returns Option with Count
+// rangeEnd is where the place of a local's line starts: after `        <name>  [0x<hex>, 0x<hex>)  `. It throws for another line.
+function rangeEnd(text String, name String) returns Count throws Miss
 	let start = "        {name}  [0x"
-	if not text.startsWith(start) then return Option.none
-	let close = indexFrom(text, needle: ")  ", from: start.byteLength())
-	if not close.isSome() then return Option.none
-	return Option.some(try close.unwrap() + 3 otherwise text.byteLength())
+	if not text.startsWith(start) then throw Miss.notFound
+	let close = try indexFrom(text, needle: ")  ", from: start.byteLength())
+	return try close + 3 otherwise text.byteLength()
 end 'rangeEnd'
 
 // inRegisterLine is a line of a local of the name whose place is a register, `r<letters or digits>` or `x<digits>`, then `  :`.
 function inRegisterLine(text String, name String) returns bool
-	let place = rangeEnd(text, name: name)
-	if not place.isSome() then return false
-	let rest = text.sliceBytes(place.unwrap(), endPos: text.byteLength()).clone()
+	let place = try rangeEnd(text, name: name) otherwise return false
+	let rest = text.sliceBytes(place, endPos: text.byteLength()).clone()
 	if rest.byteLength() < 2 then return false
 	let first = rest.byteAt(0)
 	if first != 114 as Byte and first != 120 as Byte then return false
@@ -308,15 +301,11 @@ end 'inRegisterLine'
 // offset that is not 0.
 function placedGlobalLine(text String, name String) returns bool
 	if not text.startsWith("    [") then return false
-	let start = afterMark(text, mark: "] {name}  imageOffset=0x", from: 0)
-	if not start.isSome() then return false
-	let from = start.unwrap()
+	let from = try afterMark(text, mark: "] {name}  imageOffset=0x", from: 0) otherwise return false
 	let bytesMark = "  slotBytes="
-	let found = indexFrom(text, needle: bytesMark, from: from)
-	if not found.isSome() then return false
-	let to = found.unwrap()
-	let offset = hexValue(text, from: from, to: to)
-	if not offset.isSome() or offset.unwrap() == 0 then return false
+	let to = try indexFrom(text, needle: bytesMark, from: from) otherwise return false
+	let offset = try hexValue(text, from: from, to: to) otherwise return false
+	if offset == 0 then return false
 	return allDigits(text.sliceBytes(try to + bytesMark.byteLength() otherwise text.byteLength(), endPos: text.byteLength()).clone())
 end 'placedGlobalLine'
 
@@ -325,14 +314,12 @@ end 'placedGlobalLine'
 function inSlotLine(text String, names String) returns bool
 	for i in 0 upto names.byteLength() 'names'
 		let name = names.sliceBytes(i, endPos: i + 1).clone()
-		let place = rangeEnd(text, name: name)
-		if not place.isSome() then continue 'names'
-		let rest = text.sliceBytes(place.unwrap(), endPos: text.byteLength()).clone()
+		let place = try rangeEnd(text, name: name) otherwise continue 'names'
+		let rest = text.sliceBytes(place, endPos: text.byteLength()).clone()
 		if not rest.startsWith("[rbp") and not rest.startsWith("[x29") then continue 'names'
 		let sign = rest.sliceBytes(4, endPos: rest.byteLength()).clone()
 		if not sign.startsWith("-0x") and not sign.startsWith("+0x") then continue 'names'
-		let close = indexFrom(sign, needle: "]  :", from: 3)
-		if close.isSome() then return true
+		if sign.sliceBytes(3, endPos: sign.byteLength()).contains("]  :") then return true
 	end 'names'
 	return false
 end 'inSlotLine'
@@ -360,8 +347,9 @@ end 'localLines'
 function rangesOf(lines StringArray, name String) returns LocalRanges
 	var ranges = LocalRanges.create(0)
 	for line in lines 'lines'
-		let range = localRange(line, name: name)
-		if range.isSome() then ranges.push(range.unwrap())
+		if let range = try localRange(line, name: name) 'range'
+			ranges.push(range)
+		end 'range'
 	end 'lines'
 	return ranges
 end 'rangesOf'
@@ -372,20 +360,19 @@ function rangesIn(all StringArray, owner String, name String) returns LocalRange
 end 'rangesIn'
 
 // firstStart is where the first of ranges starts.
-function firstStart(ranges LocalRanges) returns Option with Count
-	if ranges.count() == 0 then return Option.none
+function firstStart(ranges LocalRanges) returns Count throws Miss
+	if ranges.count() == 0 then throw Miss.notFound
 	var least = ranges.get(0).start
 	for r in ranges 'ranges'
 		if r.start < least then least = r.start
 	end 'ranges'
-	return Option.some(least)
+	return least
 end 'firstStart'
 
 function endsBeforeIn(all StringArray, owner String, name String, later String) returns bool
 	let held = rangesIn(all, owner: owner, name: name)
-	let laterStart = firstStart(rangesIn(all, owner: owner, name: later))
-	if held.count() == 0 or not laterStart.isSome() then return false
-	let start = laterStart.unwrap()
+	if held.count() == 0 then return false
+	let start = try firstStart(rangesIn(all, owner: owner, name: later)) otherwise return false
 	for r in held 'held'
 		if r.stop > start then return false
 	end 'held'
@@ -393,9 +380,8 @@ function endsBeforeIn(all StringArray, owner String, name String, later String) 
 end 'endsBeforeIn'
 
 function heldAtIn(all StringArray, owner String, name String, later String, byValue bool) returns bool
-	let laterStart = firstStart(rangesIn(all, owner: owner, name: later))
-	if not laterStart.isSome() then return false
-	return holdsAt(all, owner: owner, name: name, at: laterStart.unwrap(), byValue: byValue)
+	let laterStart = try firstStart(rangesIn(all, owner: owner, name: later)) otherwise return false
+	return holdsAt(all, owner: owner, name: name, at: laterStart, byValue: byValue)
 end 'heldAtIn'
 
 // holdsAt is whether a record of the local name of export::owner that has a place holds at the code at, one by reference
@@ -423,9 +409,7 @@ function noRecordsOverlap(all StringArray) returns bool
 			continue 'lines'
 		end 'function'
 		if line.contains("optimized-out") then continue 'lines'
-		let range = rangeAt(line, from: localIndent.byteLength())
-		if not range.isSome() then continue 'lines'
-		let r = range.unwrap()
+		let r = try rangeAt(line, from: localIndent.byteLength()) otherwise continue 'lines'
 		let local = line.sliceBytes(localIndent.byteLength(), endPos: r.nameEnd).clone()
 		let key = localOverlapKey(line, local: local, from: r.nameEnd)
 		for (i, k) in keys.enumerated() 'earlier'
@@ -440,20 +424,21 @@ function noRecordsOverlap(all StringArray) returns bool
 end 'noRecordsOverlap'
 
 function localOverlapKey(line String, local String, from Count) returns String
-	let body = indexFrom(line, needle: inlinedBodyMark, from: from)
 	var bodyText = ""
 	var pieceStop = line.byteLength()
-	if body.isSome() 'inlined'
-		let bodyAt = body.unwrap()
+	if let bodyAt = try indexFrom(line, needle: inlinedBodyMark, from: from) 'inlined'
 		bodyText = line.sliceBytes(bodyAt, endPos: line.byteLength()).clone()
 		pieceStop = bodyAt
 	end 'inlined' else 'own'
-		let typeSep = indexFrom(line, needle: typeSeparator, from: from)
-		if typeSep.isSome() then pieceStop = typeSep.unwrap()
+		if let typeSep = try indexFrom(line, needle: typeSeparator, from: from) 'typeSep'
+			pieceStop = typeSep
+		end 'typeSep'
 	end 'own'
 	let piecePrefix = line.sliceBytes(from, endPos: pieceStop)
-	let pieceAt = indexFrom(piecePrefix, needle: " +0x", from: 0)
-	let pieceText = piecePrefix.sliceBytes(pieceAt.unwrap(), endPos: piecePrefix.byteLength()).clone() if pieceAt.isSome() else ""
+	var pieceText = ""
+	if let pieceAt = try indexFrom(piecePrefix, needle: " +0x", from: 0) 'piece'
+		pieceText = piecePrefix.sliceBytes(pieceAt, endPos: piecePrefix.byteLength()).clone()
+	end 'piece'
 	return "{local} {line.contains(secondWordMark)}{pieceText} {bodyText}"
 end 'localOverlapKey'
 
@@ -469,28 +454,22 @@ end 'LocalRange'
 
 typealias LocalRanges = Array with LocalRange
 
-// localRange is the range of a line `        <name>  [0x<start>, 0x<stop>)  `, or nothing for another line.
-function localRange(text String, name String) returns Option with LocalRange
+// localRange is the range of a line `        <name>  [0x<start>, 0x<stop>)  `. It throws for another line.
+function localRange(text String, name String) returns LocalRange throws Miss
 	let start = "        {name}  [0x"
-	if not text.startsWith(start) then return Option.none
-	let comma = indexFrom(text, needle: ", 0x", from: start.byteLength())
-	if not comma.isSome() then return Option.none
-	let commaAt = comma.unwrap()
-	let close = indexFrom(text, needle: ")  ", from: commaAt)
-	if not close.isSome() then return Option.none
-	let from = hexValue(text, from: start.byteLength(), to: commaAt)
-	let to = hexValue(text, from: try commaAt + 4 otherwise text.byteLength(), to: close.unwrap())
-	if not from.isSome() or not to.isSome() then return Option.none
-	return Option.some(LocalRange.make(from.unwrap(), stop: to.unwrap()))
+	if not text.startsWith(start) then throw Miss.notFound
+	let commaAt = try indexFrom(text, needle: ", 0x", from: start.byteLength())
+	let close = try indexFrom(text, needle: ")  ", from: commaAt)
+	let from = try hexValue(text, from: start.byteLength(), to: commaAt)
+	let to = try hexValue(text, from: try commaAt + 4 otherwise text.byteLength(), to: close)
+	return LocalRange.make(from, stop: to)
 end 'localRange'
 
 // blockHeld is whether a line is `    [<number>] <header>` and the lines after it are the following.
 function blockHeld(all StringArray, header String, following StringArray) returns bool
 	for (i, line) in all.enumerated() 'lines'
 		if not line.startsWith("    [") then continue 'lines'
-		let close = indexFrom(line, needle: "] ", from: 5)
-		if not close.isSome() then continue 'lines'
-		let closeAt = close.unwrap()
+		let closeAt = try indexFrom(line, needle: "] ", from: 5) otherwise continue 'lines'
 		let number = line.sliceBytes(5, endPos: closeAt).clone()
 		if not allDigits(number) then continue 'lines'
 		let after = try closeAt + 2 otherwise line.byteLength()
@@ -586,7 +565,7 @@ function constantsExpected() returns Expects
 	all.push(constantAddressLine("node", marks: "", typeName: "Node"))
 	all.push(constantAddressLine("text", marks: "", typeName: "String"))
 	all.push(constantAddressLine("folded", marks: "", typeName: "String"))
-	all.push(constantAddressLine("optional", marks: "", typeName: "Option with String"))
+	all.push(constantAddressLine("reading", marks: "", typeName: "Reading with String"))
 	// unread's local is marked with the inline site too where unread is inlined.
 	all.push(Expect.line(parts(["        shape  [0x", ")  constant-address +0x", " *", " : Shape"]), ends: true))
 	all.push(Expect.lineStarts("  constant words ("))
@@ -666,40 +645,39 @@ function lineRows(dump String) returns LineRows
 		end 'table'
 		if not inside then continue 'lines'
 		if not line.startsWith(lineRowOpen) then break 'lines'
-		let gap = indexFrom(line, needle: "  ", from: lineRowOpen.byteLength())
-		if not gap.isSome() then panic("gate: a line table's row with no place: {line}")
-		let placeStart = gap.unwrap()
-		let at = hexValue(line, from: lineRowOpen.byteLength(), to: placeStart)
-		if not at.isSome() then panic("gate: a line table's row whose offset is not hexadecimal: {line}")
+		let placeStart = try indexFrom(line, needle: "  ", from: lineRowOpen.byteLength()) otherwise panic("gate: a line table's row with no place: {line}")
+		let at = try hexValue(line, from: lineRowOpen.byteLength(), to: placeStart) otherwise panic("gate: a line table's row whose offset is not hexadecimal: {line}")
 		let rest = line.sliceBytes(try placeStart + 2 otherwise panic("gate: an offset past memory"), endPos: line.byteLength()).clone()
-		let place = match consumes indexFrom(rest, needle: "  [", from: 0) 'tags'
-			some(tagsAt) gives rest.sliceBytes(0, endPos: tagsAt).clone()
-			none gives rest.clone()
-		end 'tags'
-		rows.push(LineRow.make(at.unwrap(), place: place, entry: rest.contains(lineEntryTag)))
+		let place = try rest.sliceBytes(0, endPos: indexFrom(rest, needle: "  [", from: 0)).clone() otherwise rest.clone()
+		rows.push(LineRow.make(at, place: place, entry: rest.contains(lineEntryTag)))
 	end 'lines'
 	return rows
 end 'lineRows'
 
 // placeAt is the place of the row that the code at at, in the range, is on: the last row of the range that starts at or before
 // it.
-function placeAt(rows LineRows, at Count, range CodeRange) returns Option with String
-	var found = Option.none as Option with String
-	var start = range.lo
-	for row in rows 'rows'
-		if row.at < start or row.at > at or row.at >= range.hi then continue 'rows'
-		start = row.at
-		found = Option.some(row.place.clone())
+function placeAt(rows LineRows, at Count, range CodeRange) returns String throws Miss
+	if at < range.lo or at >= range.hi then throw Miss.notFound
+	for (i, row) in rows.enumerated() 'rows'
+		if row.at < range.lo or row.at > at then continue 'rows'
+		var best = i as Count
+		var start = row.at
+		for (j, candidate) in rows.enumerated() 'later'
+			if j <= i or candidate.at < start or candidate.at > at then continue 'later'
+			best = j as Count
+			start = candidate.at
+		end 'later'
+		return (try rows.get(best) otherwise panic("gate: a selected line row is missing")).place.clone()
 	end 'rows'
-	return found
+	throw Miss.notFound
 end 'placeAt'
 
 // lineEntryIn is where control first enters the line of localsFile in the range.
-function lineEntryIn(rows LineRows, line Count, range CodeRange) returns Option with Count
+function lineEntryIn(rows LineRows, line Count, range CodeRange) returns Count throws Miss
 	for row in rows 'rows'
-		if row.entry and row.at >= range.lo and row.at < range.hi and onLine(row.place, line: line) then return Option.some(row.at)
+		if row.entry and row.at >= range.lo and row.at < range.hi and onLine(row.place, line: line) then return row.at
 	end 'rows'
-	return Option.none
+	throw Miss.notFound
 end 'lineEntryIn'
 
 function onLine(place String, line Count) returns bool
@@ -721,14 +699,10 @@ function localsStops(suite Suite, exe String, lines LocalsLines, t String) throw
 	let namedLine = try functionLineIn(dump, name: "export::named", what: what)
 	let named = lineRange(namedLine, indent: functionIndent, what: "function")
 	let breakpoint = functionBreakpoint(namedLine, range: named)
-	let stop = placeAt(rows, at: breakpoint, range: named)
-	if breakpoint >= named.hi or not stop.isSome() then throw sys.fail("debug info: a breakpoint on named in {what} stops at {hexText(breakpoint)}, outside its code and line rows [{hexText(named.lo)}, {hexText(named.hi)})")
-	let place = stop.unwrap()
+	let place = try placeAt(rows, at: breakpoint, range: named) otherwise throw sys.fail("debug info: a breakpoint on named in {what} stops at {hexText(breakpoint)}, outside its code and line rows [{hexText(named.lo)}, {hexText(named.hi)})")
 	if not onLine(place, line: lines.named) then throw sys.fail("debug info: a breakpoint on named in {what} stops at {hexText(breakpoint)}, on {place}, not on its first statement's line {lines.named}")
 	let across = lineRange(try functionLineIn(dump, name: "export::across", what: what), indent: functionIndent, what: "function")
-	let entry = lineEntryIn(rows, line: lines.across, range: across)
-	if not entry.isSome() then throw sys.fail("debug info: control enters no line {lines.across} of across in {what}")
-	let enters = entry.unwrap()
+	let enters = try lineEntryIn(rows, line: lines.across, range: across) otherwise throw sys.fail("debug info: control enters no line {lines.across} of across in {what}")
 	if not holdsAt(dump.lines(), owner: "across", name: "a", at: enters, byValue: false) then throw sys.fail("debug info: no record of a in across holds at {hexText(enters)}, where control enters line {lines.across} and the session prints a, in {what}")
 end 'localsStops'
 
@@ -789,13 +763,13 @@ function holdingsExpected() returns Expects
 	all.push(Expect.block("Segment  Struct  size=40 align=8  fields=3", following: lines(["        +0x0000  from : Point (in place)", "        +0x0010  to : Point (in place)", "        +0x0020  id : Count"])))
 	all.push(Expect.block("Shape  Struct  size=48 align=8  fields=2", following: lines(["        +0x0000  edge : Segment (in place)", "        +0x0028  tag : Count"])))
 	all.push(Expect.block("Named  Struct  size=24 align=8  fields=2", following: lines(["        +0x0000  count : Count", "        +0x0008  name : String"])))
-	all.push(Expect.block("Option with String  Union  size=16 align=8  fields=2", following: lines(["        +0x0000  some : String", "        +0x0001  none : void"])))
+	all.push(Expect.block("Reading with String  Union  size=16 align=8  fields=2", following: lines(["        +0x0000  known : String", "        +0x0001  missing : void"])))
 	all.push(Expect.block("Array with Point  Array  size=16 align=8  fields=0", following: lines(["        element : Point (in place)"])))
 	all.push(Expect.block("Array with Count  Array  size=8 align=8  fields=0", following: lines(["        element : Count"])))
 	all.push(Expect.block("Array with String  Array  size=16 align=8  fields=0", following: lines(["        element : String"])))
 	all.push(Expect.block("Array with Color  Array  size=1 align=8  fields=0", following: lines(["        element : Color"])))
 	all.push(Expect.block("Array with Named  Array  size=8 align=8  fields=0", following: lines(["        element : Named"])))
-	all.push(Expect.block("Array with (Option with String)  Array  size=16 align=8  fields=0", following: lines(["        element : Option with String"])))
+	all.push(Expect.block("Array with (Reading with String)  Array  size=16 align=8  fields=0", following: lines(["        element : Reading with String"])))
 	all.push(Expect.block("Marked  Union  size=8 align=8  fields=3", following: lines(["        +0x0001  at : Point", "        +0x0002  label : Named", "        +0x0003  nowhere : void"])))
 	all.push(Expect.block("Array with Marked  Array  size=8 align=8  fields=0", following: lines(["        element : Marked"])))
 	// By reference, or as the word of a number that its function gives back, where the target has registers for that.
@@ -947,7 +921,7 @@ function holdingsSteps(source String) returns SessionSteps
 	all.push(countOf("boxed.count", display: "16"))
 	all.push(countOf("found.hit.y", display: "18"))
 	// A union held as its payload's String words, its case with the String.
-	all.push(textOf("label.some", display: quoted("tagged", length: 6)))
+	all.push(textOf("label.known", display: quoted("tagged", length: 6)))
 	// Elements: a record held in place, a word, a String, a byte, a box, and a union held as String words, the String niche
 	// and a String.
 	all.push(countOf("points.[1].x", display: "32"))
@@ -957,8 +931,8 @@ function holdingsSteps(source String) returns SessionSteps
 	all.push(valueOf("colors.[2]", typeName: "Color", kind: "Enum", display: "blue"))
 	all.push(countOf("boxes.[1].count", display: "51"))
 	all.push(textOf("boxes.[1].name", display: quoted("fifty-one", length: 9)))
-	all.push(valueOf("labels.[0]", typeName: "Option with String", kind: "Union", display: "none"))
-	all.push(textOf("labels.[1].some", display: quoted("held", length: 4)))
+	all.push(valueOf("labels.[0]", typeName: "Reading with String", kind: "Union", display: "missing"))
+	all.push(textOf("labels.[1].known", display: quoted("held", length: 4)))
 	// A union held as a tagged word: a case with a payload, a case with none, and both as elements.
 	all.push(SessionStep.make("print marked", event: Expect.lineStarts("\{\"event\":\"value\",\"value\":\{\"name\":\"marked\",\"type\":\"Marked\",\"kind\":\"Union\",\"display\":\"label\",")))
 	all.push(countOf("marked.label.count", display: "60"))
@@ -968,15 +942,15 @@ function holdingsSteps(source String) returns SessionSteps
 	all.push(valueOf("marks.[1]", typeName: "Marked", kind: "Union", display: "nowhere"))
 	// Values known when the program is built: the empty case of a union held as String words, as an address and as a byte, an
 	// enum's case, and Strings whose words, or second word, no register holds.
-	all.push(valueOf("unlabelled", typeName: "Option with String", kind: "Union", display: "none"))
-	all.push(valueOf("unplaced", typeName: "Option with Point", kind: "Union", display: "none"))
-	all.push(valueOf("unflagged", typeName: "Option with bool", kind: "Union", display: "none"))
+	all.push(valueOf("unlabelled", typeName: "Reading with String", kind: "Union", display: "missing"))
+	all.push(valueOf("unplaced", typeName: "Reading with Point", kind: "Union", display: "missing"))
+	all.push(valueOf("unflagged", typeName: "Reading with bool", kind: "Union", display: "missing"))
 	all.push(valueOf("tint", typeName: "Color", kind: "Enum", display: "green"))
 	all.push(textOf("empty", display: quoted("", length: 0)))
 	all.push(textOf("long", display: quoted("a literal that is far too long to be held in two words", length: 54)))
 	// The same as fields of a record split into one place a word.
-	all.push(valueOf("blank.label", typeName: "Option with String", kind: "Union", display: "none"))
-	all.push(valueOf("blank.spot", typeName: "Option with Point", kind: "Union", display: "none"))
+	all.push(valueOf("blank.label", typeName: "Reading with String", kind: "Union", display: "missing"))
+	all.push(valueOf("blank.spot", typeName: "Reading with Point", kind: "Union", display: "missing"))
 	all.push(textOf("blank.title", display: quoted("a title too long to be held in two words", length: 40)))
 	all.push(countOf("blank.size", display: "71"))
 	// A parameter taken by value.
@@ -1023,12 +997,12 @@ function constantsSteps(source String) returns SessionSteps
 	all.push(breakAt(turnLine, owner: "turned", file: constantsFile))
 	all.push(breakAt(endLine, owner: "main", file: constantsFile))
 	pushStopReads(all, stop: stopAt("run", reason: "breakpoint", owner: "main", line: grownLine, file: constantsFile), counts: [("grown.[3]", "44")], texts: Reads.create(0))
-	let unreadTexts = [("shape.named", quoted("a title that only code which never runs reads", length: 45)), ("optional.some", quoted("an optional text that only code which never runs reads", length: 54))]
+	let unreadTexts = [("shape.named", quoted("a title that only code which never runs reads", length: 45)), ("reading.known", quoted("an optional text that only code which never runs reads", length: 54))]
 	pushStopReads(all, stop: stopAt("continue", reason: "breakpoint", owner: "unread", line: unreadLine, file: constantsFile), counts: [("list.[1]", "55")], texts: unreadTexts)
 	// The first pass's values are constants of the program, so a record that outlives the pass shows them on the second.
 	pushPassReads(all, line: turnLine, index: "0", element: ("[2]", "33"), motto: quoted("a motto long enough that no word of it holds it inline", length: 54))
 	pushPassReads(all, line: turnLine, index: "1", element: ("[1]", "55"), motto: quoted("a motto long enough that no word of it holds it inline, turned", length: 62))
-	let endTexts = [("text", quoted("a string literal that is far too long to be held inline", length: 55)), ("folded", quoted("a string literal whose every use the compiler works out", length: 55)), ("label.named", quoted("a title long enough that no word of it holds it inline", length: 54)), ("words.[1]", quoted("a second name that is too long to be held in two words", length: 54)), ("optional.some", quoted("an optional string that is much too long to be inline", length: 53))]
+	let endTexts = [("text", quoted("a string literal that is far too long to be held inline", length: 55)), ("folded", quoted("a string literal whose every use the compiler works out", length: 55)), ("label.named", quoted("a title long enough that no word of it holds it inline", length: 54)), ("words.[1]", quoted("a second name that is too long to be held in two words", length: 54)), ("reading.known", quoted("an optional string that is much too long to be inline", length: 53))]
 	pushStopReads(all, stop: stopAt("continue", reason: "breakpoint", owner: "main", line: endLine, file: constantsFile), counts: [("tile.square", "2"), ("list.[2]", "33"), ("node.point.y", "6")], texts: endTexts)
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
@@ -1524,19 +1498,16 @@ end 'ParamCheck'
 // functionBreakpoint is where a breakpoint on the function of a dump's line, of the range, stops: its start plus its prologue.
 function functionBreakpoint(text String, range CodeRange) returns Count
 	let prologueAt = pastMark(text, mark: prologueMark, from: range.nameEnd, what: "function")
-	let prologueEnd = indexFrom(text, needle: " ", from: prologueAt)
-	if not prologueEnd.isSome() then panic("gate: a function's line that ends at its prologue: {text}")
-	let prologue = hexValue(text, from: prologueAt, to: prologueEnd.unwrap())
-	if not prologue.isSome() then panic("gate: a prologue that is not hexadecimal: {text}")
-	return try range.lo + prologue.unwrap() otherwise panic("gate: a breakpoint past memory")
+	let prologueEnd = try indexFrom(text, needle: " ", from: prologueAt) otherwise panic("gate: a function's line that ends at its prologue: {text}")
+	let prologue = try hexValue(text, from: prologueAt, to: prologueEnd) otherwise panic("gate: a prologue that is not hexadecimal: {text}")
+	return try range.lo + prologue otherwise panic("gate: a breakpoint past memory")
 end 'functionBreakpoint'
 
 // functionParams is how many parameter words the function of a dump's line, of the range, is passed.
 function functionParams(text String, range CodeRange) returns Count
 	let at = pastMark(text, mark: paramsMark, from: range.nameEnd, what: "function")
-	let stop = indexFrom(text, needle: " ", from: at)
-	if not stop.isSome() then panic("gate: a function's line that ends at its parameters: {text}")
-	return try Count.fromString(text.sliceBytes(at, endPos: stop.unwrap()).clone()) otherwise panic("gate: a count of parameters that is no count: {text}")
+	let stop = try indexFrom(text, needle: " ", from: at) otherwise panic("gate: a function's line that ends at its parameters: {text}")
+	return try Count.fromString(text.sliceBytes(at, endPos: stop).clone()) otherwise panic("gate: a count of parameters that is no count: {text}")
 end 'functionParams'
 
 let localIndent = "        "
@@ -1624,13 +1595,11 @@ function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
 	try heldParameters(dump, what: "the params program built for {t}")
 	try noConstantPlaces(dump, what: "the params program built for {t}")
 	if not t.startsWith("arm64-") then return
-	let layout = try dumpedPart(suite, exe: exe, parts: ["layout"])
-	let rva = textRva(layout)
-	if not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
+	let rva = try imageTextRva(suite, exe: exe)
 	let name = "export::{paramsLoop}"
 	let line = try functionLineIn(dump, name: name, what: exe)
 	let range = lineRange(line, indent: functionIndent, what: "function")
-	try arm64EntryOnly(try sys.readBytes(exe), rva: rva.unwrap(), range: range, breakpoint: functionBreakpoint(line, range: range), what: "{name} of {exe}")
+	try arm64EntryOnly(try sys.readBytes(exe), rva: rva, range: range, breakpoint: functionBreakpoint(line, range: range), what: "{name} of {exe}")
 end 'paramsHeld'
 
 // noConstantPlaces fails where the dump of the functions of what has a parameter by reference at a constant, whose place the
@@ -1814,10 +1783,10 @@ let arm64WordBytes = 4
 function arm64EntryOnly(code ByteArray, rva Count, range CodeRange, breakpoint Count, what String) throws sys.Failure
 	var at = range.lo
 	while at < range.hi 'words'
-		let offset = try rva + at otherwise throw sys.fail("debug info: the code of {what} is past the image")
+		let offset = try imageOffset(rva, code: at, what: what)
 		let word = (try code.readWord32(offset) otherwise throw sys.fail("debug info: the code of {what} is past the image")) as Count
-		let target = arm64BranchTarget(word, at: at)
-		if target.holds(breakpoint) then throw sys.fail("debug info: the branch at {hexText(at)} of {what} goes to where a breakpoint on it stops, {hexText(breakpoint)}, so the breakpoint stops each time it is taken and not once per call")
+		let returnsToStop = try (arm64BranchTarget(word, at: at) == breakpoint) otherwise false
+		if returnsToStop then throw sys.fail("debug info: the branch at {hexText(at)} of {what} goes to where a breakpoint on it stops, {hexText(breakpoint)}, so the breakpoint stops each time it is taken and not once per call")
 		at = try at + arm64WordBytes otherwise throw sys.fail("debug info: the code of {what} is past the image")
 	end 'words'
 end 'arm64EntryOnly'
@@ -1852,23 +1821,23 @@ let arm64CondBits = 19
 
 let arm64TestBits = 14
 
-// arm64BranchTarget is where the arm64 instruction word at the code offset at goes to, or nothing for one that is no branch
+// arm64BranchTarget is where the arm64 instruction word at the code offset at goes to. It throws for one that is no branch
 // within its function.
-function arm64BranchTarget(word Count, at Count) returns Option with Count
-	if (word and arm64BranchMask) == arm64Branch then return branchedTo(word, shift: 0, bits: arm64BranchBits, at: at)
-	if (word and arm64CondMask) == arm64CondBranch or (word and arm64TestMask) == arm64CompareBranch then return branchedTo(word, shift: arm64FieldShift, bits: arm64CondBits, at: at)
-	if (word and arm64TestMask) == arm64TestBranch then return branchedTo(word, shift: arm64FieldShift, bits: arm64TestBits, at: at)
-	return Option.none
+function arm64BranchTarget(word Count, at Count) returns Count throws Miss
+	if (word and arm64BranchMask) == arm64Branch then return try branchedTo(word, shift: 0, bits: arm64BranchBits, at: at)
+	if (word and arm64CondMask) == arm64CondBranch or (word and arm64TestMask) == arm64CompareBranch then return try branchedTo(word, shift: arm64FieldShift, bits: arm64CondBits, at: at)
+	if (word and arm64TestMask) == arm64TestBranch then return try branchedTo(word, shift: arm64FieldShift, bits: arm64TestBits, at: at)
+	throw Miss.notFound
 end 'arm64BranchTarget'
 
-// branchedTo is the place a branch at at goes to by the signed field of its word, in words, or nothing before the code.
-function branchedTo(word Count, shift FieldShift, bits FieldBits, at Count) returns Option with Count
+// branchedTo is the place a branch at at goes to by the signed field of its word, in words. It throws for a place before the code.
+function branchedTo(word Count, shift FieldShift, bits FieldBits, at Count) returns Count throws Miss
 	let span = (1 as Count) shl bits
 	let field = (word shr shift) and (span - 1)
-	if field < span / 2 then return Option.some(try at + field * arm64WordBytes otherwise panic("gate: a branch past memory"))
+	if field < span / 2 then return try at + field * arm64WordBytes otherwise panic("gate: a branch past memory")
 	let back = try (span - field) * arm64WordBytes otherwise panic("gate: a field past its span")
-	if back > at then return Option.none
-	return Option.some(at - back)
+	if back > at then throw Miss.notFound
+	return at - back
 end 'branchedTo'
 
 // shownUnreadable is how many of the parameter words a failure names.
@@ -1901,49 +1870,38 @@ let rangeMiddle = ", 0x"
 let rangeClose = 41 as Byte
 
 // rangeAt is the code range of the line whose name starts at from.
-function rangeAt(text String, from Count) returns Option with CodeRange
-	let open = indexFrom(text, needle: rangeOpen, from: from)
-	if not open.isSome() then return Option.none
-	let nameEnd = open.unwrap()
-	let middle = indexFrom(text, needle: rangeMiddle, from: nameEnd)
-	if not middle.isSome() then return Option.none
-	let loEnd = middle.unwrap()
+function rangeAt(text String, from Count) returns CodeRange throws Miss
+	let nameEnd = try indexFrom(text, needle: rangeOpen, from: from)
+	let loEnd = try indexFrom(text, needle: rangeMiddle, from: nameEnd)
 	var close = loEnd
 	while close < text.byteLength() and text.byteAt(close) != rangeClose 'close'
 		close = close + 1
 	end 'close'
-	let lo = hexValue(text, from: try nameEnd + rangeOpen.byteLength() otherwise panic("gate: an offset past memory"), to: loEnd)
-	let hi = hexValue(text, from: try loEnd + rangeMiddle.byteLength() otherwise panic("gate: an offset past memory"), to: close)
-	if not lo.isSome() or not hi.isSome() then return Option.none
-	return Option.some(CodeRange.make(nameEnd, lo: lo.unwrap(), hi: hi.unwrap()))
+	let lo = try hexValue(text, from: try nameEnd + rangeOpen.byteLength() otherwise panic("gate: an offset past memory"), to: loEnd)
+	let hi = try hexValue(text, from: try loEnd + rangeMiddle.byteLength() otherwise panic("gate: an offset past memory"), to: close)
+	return CodeRange.make(nameEnd, lo: lo, hi: hi)
 end 'rangeAt'
 
 // lineRange is the code range of a dump's line of what (a local or a function), whose name starts past indent.
 function lineRange(text String, indent String, what String) returns CodeRange
-	let at = rangeAt(text, from: indent.byteLength())
-	if not at.isSome() then panic("gate: a {what}'s line with no code range: {text}")
-	return at.unwrap()
+	return try rangeAt(text, from: indent.byteLength()) otherwise panic("gate: a {what}'s line with no code range: {text}")
 end 'lineRange'
 
 // pastMark is where the text after mark starts on a dump's line of what, past from.
 function pastMark(text String, mark String, from Count, what String) returns Count
-	return match consumes afterMark(text, mark: mark, from: from) 'found'
-		some(at) gives at
-		none gives panic("gate: a {what}'s line with no \"{mark}\": {text}")
-	end 'found'
+	return try afterMark(text, mark: mark, from: from) otherwise panic("gate: a {what}'s line with no \"{mark}\": {text}")
 end 'pastMark'
 
-// afterMark is where the text after mark starts, past from, or nothing where mark is not there.
-function afterMark(text String, mark String, from Count) returns Option with Count
-	let found = indexFrom(text, needle: mark, from: from)
-	if not found.isSome() then return Option.none
-	return Option.some(try found.unwrap() + mark.byteLength() otherwise panic("gate: an offset past memory"))
+// afterMark is where the text after mark starts, past from. It throws where mark is not there.
+function afterMark(text String, mark String, from Count) returns Count throws Miss
+	let found = try indexFrom(text, needle: mark, from: from)
+	return try found + mark.byteLength() otherwise panic("gate: an offset past memory")
 end 'afterMark'
 
-// hexValue is the number the lowercase hexadecimal digits of the text from from up to to spell, or nothing where another byte
+// hexValue is the number the lowercase hexadecimal digits of the text from from up to to spell. It throws where another byte
 // is among them or there is none.
-function hexValue(text String, from Count, to Count) returns Option with Count
-	if from >= to then return Option.none
+function hexValue(text String, from Count, to Count) returns Count throws Miss
+	if from >= to then throw Miss.notFound
 	var value = 0 as Count
 	for at in from upto to 'digits'
 		let c = text.byteAt(at) as Count
@@ -1953,11 +1911,11 @@ function hexValue(text String, from Count, to Count) returns Option with Count
 		end 'decimal' else if c >= lowestLetter as Count and c < lowestLetter as Count + 6 'letter'
 			digit = try c - lowestLetter as Count + 10 otherwise panic("gate: a digit below a")
 		end 'letter' else 'other'
-			return Option.none
+			throw Miss.notFound
 		end 'other'
 		value = try value * 16 + digit otherwise panic("gate: an offset past memory")
 	end 'digits'
-	return Option.some(value)
+	return value
 end 'hexValue'
 
 // FaultAddresses are a fault line's two addresses as it spells them, `0x<hex>`: the faulting instruction's and the code
@@ -1971,26 +1929,24 @@ type FaultAddresses
 	end 'make'
 end 'FaultAddresses'
 
-// faultAddresses are the addresses of the fault line, `rip=0x<hex> diag_base=0x<hex>`, none where the text holds none.
-function faultAddresses(text String) returns Option with FaultAddresses
-	let rip = hexAfter(text, key: "rip=")
-	let base = hexAfter(text, key: "diag_base=")
-	if not rip.isSome() or not base.isSome() then return Option.none
-	return Option.some(FaultAddresses.make(rip.unwrap(), base: base.unwrap()))
+// faultAddresses are the addresses of the fault line, `rip=0x<hex> diag_base=0x<hex>`.
+function faultAddresses(text String) returns FaultAddresses throws Miss
+	let rip = try hexAfter(text, key: "rip=")
+	let base = try hexAfter(text, key: "diag_base=")
+	return FaultAddresses.make(rip, base: base)
 end 'faultAddresses'
 
-// hexAfter is the `0x<hex>` that follows the first key of the text, none where no digit follows it.
-function hexAfter(text String, key String) returns Option with String
-	let at = indexFrom(text, needle: "{key}0x", from: 0)
-	if not at.isSome() then return Option.none
-	let start = try at.unwrap() + key.byteLength() otherwise panic("gate: a fault line past memory")
+// hexAfter is the `0x<hex>` that follows the first key of the text.
+function hexAfter(text String, key String) returns String throws Miss
+	let at = try indexFrom(text, needle: "{key}0x", from: 0)
+	let start = try at + key.byteLength() otherwise panic("gate: a fault line past memory")
 	var stop = try start + 2 otherwise panic("gate: a fault line past memory")
 	let digits = stop
 	while stop < text.byteLength() and isLowerOrDigit(text.byteAt(stop)) and (isDigit(text.byteAt(stop)) or text.byteAt(stop) <= 102 as Byte) 'hex'
 		stop = stop + 1
 	end 'hex'
-	if stop == digits then return Option.none
-	return Option.some(text.sliceBytes(start, endPos: stop).clone())
+	if stop == digits then throw Miss.notFound
+	return text.sliceBytes(start, endPos: stop).clone()
 end 'hexAfter'
 
 // buildOne builds the source to out with the flags, uncached, and gives the executable.
@@ -2203,6 +2159,16 @@ enum ReadEnd
 	broke
 end 'ReadEnd'
 
+union ReadGoal
+	endOfOutput
+	through(line Expect)
+end 'ReadGoal'
+
+union ReadProgress
+	reading
+	stopped(reason ReadEnd)
+end 'ReadProgress'
+
 // FedSession is what a batch session fed its commands on standard input while it runs wrote: the lines of its standard
 // output, how many came up to the ready line of its detach (FeedRest.letGo), and the lines of its standard error and the
 // reads that broke.
@@ -2215,106 +2181,104 @@ type FedSession
 		return FedSession{said: StringArray.create(0), detachedAt: 0, errors: StringArray.create(0)}
 	end 'new'
 
-	// problem feeds the session the plan's first commands, reads its output up to the line the plan awaits, does what the plan
-	// does there, ends its input and reads it to its end; it is the first thing that went otherwise.
-	function problem(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, plan FeedPlan) returns Option with String
-		let unwritten = writeCommands(child, commands: plan.first)
-		if unwritten.isSome() then return unwritten
-		let awaited = self.readUntil(pump, until: Option.some(plan.awaited.clone()), waitMs: fedAnswerMs)
-		if awaited != ReadEnd.reached then return Option.some("it never wrote {plan.awaited.text()}: its output {readEndText(awaited)}")
-		let went = match plan.rest 'rest'
-			letGo(go, written, later) gives self.letGoProblem(child, pump: pump, go: go, written: written, later: later)
-			finishOfEntry gives self.finishProblem(child)
+	// feed sends the session the plan's first commands, reads its output up to the line the plan awaits, does what the plan
+	// does there, ends its input and reads it to its end.
+	function feed(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, plan FeedPlan) throws sys.Failure
+		try writeCommands(child, commands: plan.first)
+		let awaited = self.readUntil(pump, until: ReadGoal.through(plan.awaited.clone()), waitMs: fedAnswerMs)
+		if awaited != ReadEnd.reached then throw sys.fail("it never wrote {plan.awaited.text()}: its output {readEndText(awaited)}")
+		match plan.rest 'rest'
+			letGo(go, written, later) then try self.letGo(child, pump: pump, go: go, written: written, later: later)
+			finishOfEntry then try self.finishEntry(child)
 		end 'rest'
-		if went.isSome() then return went
 		child.closeStdin()
-		let ending = self.readUntil(pump, until: Option.none, waitMs: fedAnswerMs)
-		if ending != ReadEnd.ended then return Option.some("after the end of its input its output {readEndText(ending)}")
+		let ending = self.readUntil(pump, until: ReadGoal.endOfOutput, waitMs: fedAnswerMs)
+		if ending != ReadEnd.ended then throw sys.fail("after the end of its input its output {readEndText(ending)}")
 		let limit = WaitDeadline.within(fedAnswerMs as WaitDeadlineMs)
 		let waited = try child.wait(limit) otherwise (e) 'unwaited'
-			return Option.some("its exit was not had: {e.displayReason()}")
+			throw sys.fail("its exit was not had: {e.displayReason()}")
 		end 'unwaited'
 		let code = sys.shellExitCodeOf(waited)
-		if code != 0 then return Option.some("it exited with code {code}")
-		return Option.none
-	end 'problem'
+		if code != 0 then throw sys.fail("it exited with code {code}")
+	end 'feed'
 
-	// letGoProblem lets the detached program write its second line, holds the session's standard output quiet while it waits
+	// letGo lets the detached program write its second line, holds the session's standard output quiet while it waits
 	// for its next command, and gives it the commands later.
-	function letGoProblem(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, go String, written String, later String) returns Option with String
+	function letGo(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, go String, written String, later String) throws sys.Failure
 		detachedAt = said.count()
 		try sys.writeText(go, text: "") otherwise (e) 'ungone'
-			return Option.some("the case could not let the program go on: {e.text()}")
+			throw sys.fail("the case could not let the program go on: {e.text()}")
 		end 'ungone'
-		let writtenPath = try FilePath.from(written) otherwise return Option.some("{written} is not a path")
+		let writtenPath = try FilePath.from(written) otherwise throw sys.fail("{written} is not a path")
 		let started = Clock.nowMs()
 		while not File.exists(writtenPath) 'second'
-			if Clock.remainingMs(started, deadlineMs: fedAnswerMs) == 0 then return Option.some("the detached program made no {written}, so it never wrote its second line")
+			if Clock.remainingMs(started, deadlineMs: fedAnswerMs) == 0 then throw sys.fail("the detached program made no {written}, so it never wrote its second line")
 			sleep(detachedPollMs)
 		end 'second'
-		let quiet = self.readUntil(pump, until: Option.none, waitMs: detachedQuietMs)
-		if said.count() > detachedAt then return Option.some("it wrote `{said.get(detachedAt)}` after its detach, while it waited for its next command")
-		if quiet != ReadEnd.timedOut then return Option.some("its output {readEndText(quiet)} while it waited for its next command after its detach")
-		if later == "" then return Option.none
-		return writeCommands(child, commands: later)
-	end 'letGoProblem'
+		let quiet = self.readUntil(pump, until: ReadGoal.endOfOutput, waitMs: detachedQuietMs)
+		if said.count() > detachedAt then throw sys.fail("it wrote `{said.get(detachedAt)}` after its detach, while it waited for its next command")
+		if quiet != ReadEnd.timedOut then throw sys.fail("its output {readEndText(quiet)} while it waited for its next command after its detach")
+		if later == "" then return
+		try writeCommands(child, commands: later)
+	end 'letGo'
 
-	// finishProblem gives the session the commands that finish out of the entry in whose frame its pause stands, and none where
+	// finishEntry gives the session the commands that finish out of the entry in whose frame its pause stands, and none where
 	// it stands in none.
-	function finishProblem(mutates child StreamingSubprocess) returns Option with String
-		let at = self.enteredAt()
-		if not at.isSome() then return Option.none
-		return writeCommands(child, commands: commandLines(finishSteps(at.unwrap())))
-	end 'finishProblem'
+	function finishEntry(mutates child StreamingSubprocess) throws sys.Failure
+		let at = try self.enteredAt() otherwise return
+		try writeCommands(child, commands: commandLines(finishSteps(at)))
+	end 'finishEntry'
 
 	// enteredAt is the number of the entry's frame at the session's pause (entryFrame).
-	function enteredAt() returns Option with Count
+	function enteredAt() returns Count throws Miss
 		let paused = pausedAnywhere().event.clone()
 		for line in said 'lines'
-			if paused.matchesLine(line) then return entryFrame(line)
+			if paused.matchesLine(line) then return try entryFrame(line)
 		end 'lines'
-		return Option.none
+		throw Miss.notFound
 	end 'enteredAt'
 
-	// readUntil reads the session's standard output into said up to the line until, or to its end for none, for at most waitMs.
-	function readUntil(mutates self, mutates pump ChildPump, until Option with Expect, waitMs DurationMs) returns ReadEnd
+	// readUntil reads the session's standard output into said up to the line until, or to its end, for at most waitMs.
+	function readUntil(mutates self, mutates pump ChildPump, until ReadGoal, waitMs DurationMs) returns ReadEnd
 		let started = Clock.nowMs()
 		while true 'lines'
 			let event = pump.nextWithin(waitMs, started: started, deadlineMs: waitMs)
-			let stopped = self.took(event, until: until)
-			if stopped.isSome() then return stopped.unwrap()
+			match self.took(event, until: until) 'progress'
+				reading then break
+				stopped(reason) then return reason
+			end 'progress'
 		end 'lines'
 		panic("gate: the read of a session's output ended")
 	end 'readUntil'
 
-	function took(mutates self, event PumpEvent, until Option with Expect) returns Option with ReadEnd
+	function took(mutates self, event PumpEvent, until ReadGoal) returns ReadProgress
 		return match event 'event'
 			said(stream, text) gives self.heard(stream, text: text, until: until)
-			closed(stream) gives Option.some(ReadEnd.ended) if stream == StdioStream.stdout else Option.none
+			closed(stream) gives ReadProgress.stopped(ReadEnd.ended) if stream == StdioStream.stdout else ReadProgress.reading
 			broke(stream, reason) gives self.broken(stream, reason: reason)
 			held(stream) gives self.broken(stream, reason: HeldStreams.ofStream(stream).heldReason())
-			silent gives Option.some(ReadEnd.timedOut)
-			exhausted gives Option.some(ReadEnd.ended)
+			silent gives ReadProgress.stopped(ReadEnd.timedOut)
+			exhausted gives ReadProgress.stopped(ReadEnd.ended)
 		end 'event'
 	end 'took'
 
-	function heard(mutates self, stream StdioStream, text String, until Option with Expect) returns Option with ReadEnd
+	function heard(mutates self, stream StdioStream, text String, until ReadGoal) returns ReadProgress
 		if stream != StdioStream.stdout 'error'
 			errors.push(text.clone())
-			return Option.none
+			return ReadProgress.reading
 		end 'error'
 		said.push(text.clone())
 		let reached = match until 'until'
-			some(line) gives line.matchesLine(text)
-			none gives false
+			through(line) gives line.matchesLine(text)
+			endOfOutput gives false
 		end 'until'
-		if reached then return Option.some(ReadEnd.reached)
-		return Option.none
+		if reached then return ReadProgress.stopped(ReadEnd.reached)
+		return ReadProgress.reading
 	end 'heard'
 
-	function broken(mutates self, stream StdioStream, reason String) returns Option with ReadEnd
+	function broken(mutates self, stream StdioStream, reason String) returns ReadProgress
 		errors.push("the read of its {"standard output" if stream == StdioStream.stdout else "standard error"} broke: {reason}")
-		return Option.some(ReadEnd.broke)
+		return ReadProgress.stopped(ReadEnd.broke)
 	end 'broken'
 
 	// requireLinesFrom fails where the lines of its standard output from an index on are not the expected ones.
@@ -2376,12 +2340,18 @@ function fedSession(suite Suite, args Array with String, plan FeedPlan, session 
 		throw sys.fail("debug info: the output of {session} cannot be read: {e.displayReason()}")
 	end 'untaken'
 	var fed = FedSession.new()
-	let problem = fed.problem(child, pump: pump, plan: plan)
-	_ = child.endTree()
-	pump.release(child)
-	if problem.isSome() then throw sys.fail("debug info: {session}: {problem.unwrap()}\n{fed.shown()}")
+	try fed.feed(child, pump: pump, plan: plan) otherwise (problem) 'failed'
+		releaseSession(child, pump: pump)
+		throw sys.fail("debug info: {session}: {problem.text()}\n{fed.shown()}")
+	end 'failed'
+	releaseSession(child, pump: pump)
 	return fed
 end 'fedSession'
+
+function releaseSession(mutates child StreamingSubprocess, consumes pump ChildPump)
+	_ = child.endTree()
+	pump.release(child)
+end 'releaseSession'
 
 // heldSettlementSession runs the batch session of the detach program with `run` on standard input, under a stop timeout the
 // program outlasts while it waits: once the case lets it go on, it writes its second line and ends while the session waits for
@@ -2416,12 +2386,11 @@ union FeedRest
 	finishOfEntry
 end 'FeedRest'
 
-// writeCommands writes the commands on a fed session's standard input, and is why it could not.
-function writeCommands(mutates child StreamingSubprocess, commands String) returns Option with String
+// writeCommands writes the commands on a fed session's standard input.
+function writeCommands(mutates child StreamingSubprocess, commands String) throws sys.Failure
 	try child.writeStdin(commands) otherwise (e) 'unwritten'
-		return Option.some("its commands could not be written: {e.displayReason()}")
+		throw sys.fail("its commands could not be written: {e.displayReason()}")
 	end 'unwritten'
-	return Option.none
 end 'writeCommands'
 
 // commandLines are the commands of the steps as a session reads them on standard input, one a line.
@@ -2846,16 +2815,15 @@ let longEntry = "runtime::streq"
 // above the code it stopped (pausedInLine).
 let entryStubPrefix = "rt."
 
-// entryFrame is the number that a pause's stop gives the entry's frame, none where it lists none or a delivery's frames stand
+// entryFrame is the number that a pause's stop gives the entry's frame, unless a delivery's frames stand
 // above it.
-function entryFrame(stopped String) returns Option with Count
-	let listed = framesListed(stopped, key: stopFrames)
-	if not listed.isSome() then return Option.none
-	for frame in listed.unwrap() 'frames'
-		if frame.name == longEntry then return Option.some(frame.number)
-		if frame.name.startsWith(entryStubPrefix) then return Option.none
+function entryFrame(stopped String) returns Count throws Miss
+	let listed = try framesListed(stopped, key: stopFrames)
+	for frame in listed 'frames'
+		if frame.name == longEntry then return frame.number
+		if frame.name.startsWith(entryStubPrefix) then throw Miss.notFound
 	end 'frames'
-	return Option.none
+	throw Miss.notFound
 end 'entryFrame'
 
 // finishSteps finish the entry from its frame, which stops in its caller at the compare, and then step over the next such
@@ -2888,19 +2856,20 @@ function finishOutOfLongEntry(suite Suite, root String) throws sys.Failure
 	steps.push(pausedAnywhere())
 	let session = "the batch session of {exe} fed `run` and `pause`, then, by the frame of {longEntry} at the pause, what finishes out of it"
 	let plan = FeedPlan.make(commandLines(steps), awaited: pausedAnywhere().event.clone(), rest: FeedRest.finishOfEntry)
-	var fed = try fedSession(one, args: [oneSecondStops, exe.clone()], plan: plan, session: session)
-	var pauses = 1 as Count
-	while pauses < mostPausesOfLongEntry and not fed.enteredAt().isSome() 'again'
-		fed = try fedSession(one, args: [oneSecondStops, exe.clone()], plan: plan, session: session)
-		pauses = pauses + 1
+	for attempt in 0 upto mostPausesOfLongEntry 'again'
+		let fed = try fedSession(one, args: [oneSecondStops, exe.clone()], plan: plan, session: session)
+		let at = try fed.enteredAt() otherwise 'miss'
+			if attempt + 1 < mostPausesOfLongEntry then continue 'again'
+			throw sys.fail("debug info: none of {mostPausesOfLongEntry} pauses finds the thread in {longEntry}: {session}\n{fed.shown()}")
+		end 'miss'
+		var held = SessionSteps.create(0)
+		held.push(steps.get(0).clone())
+		held.push(SessionStep.make("pause", event: Expect.pausedWithOneFrame(longEntry.clone())))
+		held.append(finishSteps(at))
+		try framedEvents(fed.said.joined(separator: "\n"), session: session, steps: held)
+		return
 	end 'again'
-	let at = fed.enteredAt()
-	if not at.isSome() then throw sys.fail("debug info: none of {pauses} pauses finds the thread in {longEntry}: {session}\n{fed.shown()}")
-	var held = SessionSteps.create(0)
-	held.push(steps.get(0).clone())
-	held.push(SessionStep.make("pause", event: Expect.pausedWithOneFrame(longEntry.clone())))
-	held.append(finishSteps(at.unwrap()))
-	try framedEvents(fed.said.joined(separator: "\n"), session: session, steps: held)
+	panic("gate: no pause attempts")
 end 'finishOutOfLongEntry'
 
 // oneSecondStops is the stop budget of a session that waits for a program that does not stop.
@@ -3066,9 +3035,8 @@ let maxProcsVariable = "MAXON_MAX_PROCS"
 function walkedFrameOf(output String, listing Expect, named String) returns Count throws sys.Failure
 	for line in output.lines() 'lines'
 		if not listing.matchesLine(line) then continue 'lines'
-		let listed = framesListed(line, key: walkedFrames)
-		if not listed.isSome() then continue 'lines'
-		for frame in listed.unwrap() 'frames'
+		let listed = try framesListed(line, key: walkedFrames) otherwise continue 'lines'
+		for frame in listed 'frames'
 			if frame.name == named then return frame.number
 		end 'frames'
 	end 'lines'
@@ -3318,8 +3286,7 @@ end 'motionRan'
 function motionHeld(out sys.Ran, exe String, steps SessionSteps, run MotionRun) throws sys.Failure
 	let session = "{commandsArgument(steps)} of {exe} {run.programArgs.joined(separator: " ")}"
 	if out.succeeded != run.succeeds then throw sys.fail("debug info: the batch session {session} {"succeeds" if out.succeeded else "fails"} ({out.ending}): {out.standardOutput}")
-	let difference = sessionDifference(out.standardOutput, session: session, steps: steps, ending: run.ending)
-	if difference.isSome() then throw difference.unwrap().failure(out.standardOutput)
+	try framedEvents(out.standardOutput, session: session, steps: steps, ending: run.ending)
 end 'motionHeld'
 
 function dumpedPart(suite Suite, exe String, parts Array with String) returns String throws sys.Failure
@@ -3341,33 +3308,27 @@ end 'requireDumpHolds'
 
 function startIn(suite Suite, exe String, name String) returns Count throws sys.Failure
 	let dump = try dumpedPart(suite, exe: exe, parts: ["functions"])
-	let start = functionStart(dump, name: name)
-	if not start.isSome() then throw sys.fail("debug info: the dump of {exe} gives no start of {name}: {firstBytes(dump, count: 400)}")
-	return start.unwrap()
+	return try functionStart(dump, name: name) otherwise throw sys.fail("debug info: the dump of {exe} gives no start of {name}: {firstBytes(dump, count: 400)}")
 end 'startIn'
 
 // functionStart is the start of the function of the name in a dump of the functions.
-function functionStart(dump String, name String) returns Option with Count
-	let line = functionLine(dump, name: name)
-	if not line.isSome() then return Option.none
-	let range = rangeAt(line.unwrap(), from: functionIndent.byteLength())
-	if not range.isSome() then return Option.none
-	return Option.some(range.unwrap().lo)
+function functionStart(dump String, name String) returns Count throws Miss
+	let line = try functionLine(dump, name: name)
+	let range = try rangeAt(line, from: functionIndent.byteLength())
+	return range.lo
 end 'functionStart'
 
 // functionLine is the line of the function of the name in a dump of the functions, `    <name>  [0x<hex>, ...`.
-function functionLine(dump String, name String) returns Option with String
+function functionLine(dump String, name String) returns String throws Miss
 	let marker = "{functionIndent}{name}{rangeOpen}"
 	for line in dump.lines() 'lines'
-		if line.startsWith(marker) then return Option.some(line.clone())
+		if line.startsWith(marker) then return line.clone()
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'functionLine'
 
 function functionLineIn(dump String, name String, what String) returns String throws sys.Failure
-	let line = functionLine(dump, name: name)
-	if not line.isSome() then throw sys.fail("debug info: the dump of {what} has no {name}: {firstBytes(dump, count: 400)}")
-	return line.unwrap()
+	return try functionLine(dump, name: name) otherwise throw sys.fail("debug info: the dump of {what} has no {name}: {firstBytes(dump, count: 400)}")
 end 'functionLineIn'
 
 let parkedReady = "\{\"event\":\"ready\",\"state\":\"parked\"\}"
@@ -3375,10 +3336,11 @@ let parkedReady = "\{\"event\":\"ready\",\"state\":\"parked\"\}"
 let readyPrefix = "\{\"event\":\"ready\",\"state\":\""
 
 // framedEvents fails on the first difference of a batch session's standard output from what its steps expect
-// (sessionDifference).
-function framedEvents(output String, session String, steps SessionSteps) throws sys.Failure
-	let difference = sessionDifference(output, session: session, steps: steps, ending: Expects.create(0))
-	if difference.isSome() then throw difference.unwrap().failure(output)
+// (checkSession).
+function framedEvents(output String, session String, steps SessionSteps, ending Expects = Expects.create(0)) throws sys.Failure
+	try checkSession(output, session: session, steps: steps, ending: ending) otherwise (fault) 'mismatch'
+		throw fault.difference().failure(output)
+	end 'mismatch'
 end 'framedEvents'
 
 // FramedLine is a line a batch session must write at its place, and the check that names it.
@@ -3393,10 +3355,20 @@ end 'FramedLine'
 
 typealias FramedLines = Array with FramedLine
 
-// sessionDifference is the first line of a batch session's standard output that is not what its steps expect, or the first
+union SessionMismatch implements Error
+	differed(detail Difference)
+
+	function difference() returns Difference
+		return match self 'mismatch'
+			differed(detail) gives detail.clone()
+		end 'mismatch'
+	end 'difference'
+end 'SessionMismatch'
+
+// checkSession reports the first line of a batch session's standard output that is not what its steps expect, or the first
 // line missing or past the end: the session opens with the ready line of the parked program, answers each command with its
 // step's event and a ready line, and ends with the lines of ending.
-function sessionDifference(output String, session String, steps SessionSteps, ending Expects) returns Option with Difference
+function checkSession(output String, session String, steps SessionSteps, ending Expects) throws SessionMismatch
 	var framed = FramedLines.create(0)
 	framed.push(FramedLine.make("the opening of the batch session of {session}", expect: Expect.lineStarts(parkedReady)))
 	for (i, step) in steps.enumerated() 'steps'
@@ -3414,12 +3386,11 @@ function sessionDifference(output String, session String, steps SessionSteps, en
 	end 'ending'
 	for (i, want) in framed.enumerated() 'lines'
 		let at = i as Count
-		if at >= events.count() then return Option.some(Difference.make(want.check, expected: want.expect.text(), actual: "no line: the session wrote {events.count()} lines"))
-		if not want.expect.matchesLine(events.get(at)) then return Option.some(Difference.make(want.check, expected: want.expect.text(), actual: events.get(at)))
+		if at >= events.count() then throw SessionMismatch.differed(Difference.make(want.check, expected: want.expect.text(), actual: "no line: the session wrote {events.count()} lines"))
+		if not want.expect.matchesLine(events.get(at)) then throw SessionMismatch.differed(Difference.make(want.check, expected: want.expect.text(), actual: events.get(at)))
 	end 'lines'
-	if events.count() > framed.count() then return Option.some(Difference.make("the end of the batch session of {session}", expected: "no line after the ready line of its last command", actual: events.get(framed.count())))
-	return Option.none
-end 'sessionDifference'
+	if events.count() > framed.count() then throw SessionMismatch.differed(Difference.make("the end of the batch session of {session}", expected: "no line after the ready line of its last command", actual: events.get(framed.count())))
+end 'checkSession'
 
 // inputSession holds the batch session that reads its commands from standard input (--commands=-) to the events of the one
 // that lists them, and help to its event.
@@ -3501,9 +3472,7 @@ end 'launchRefused'
 
 function checkFaultLine(suite Suite, compiler String, exe String, name String, args StringArray) throws sys.Failure
 	let fault = try sys.ran(suite.root, env: suite.env, name: name, args: args)
-	let found = faultAddresses(fault.output)
-	if not found.isSome() then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
-	let addresses = found.unwrap()
+	let addresses = try faultAddresses(fault.output) otherwise throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
 	let named = try sys.ran(suite.root, env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={addresses.rip}", "diag_base={addresses.base}"]))
 	if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={addresses.rip} diag_base={addresses.base} of {exe} symbolizes to {named.output}, not {overflowLine}")
 end 'checkFaultLine'
@@ -3524,34 +3493,39 @@ function faultRunner(suite Suite, t String, exe String) returns FaultRunner thro
 	end 'wsl'
 	if t == h.target then return FaultRunner.run(exe.clone(), args: StringArray.create(0))
 	return match consumes try runsTarget(h, t: t) 'why'
-		some(reason) gives FaultRunner.skipped(reason)
-		none gives FaultRunner.run(exe.clone(), args: StringArray.create(0))
+		skipped(reason) gives FaultRunner.skipped(reason)
+		runnable gives FaultRunner.run(exe.clone(), args: StringArray.create(0))
 	end 'why'
 end 'faultRunner'
 
 // imageOffsetsSymbolize holds --symbolize's image= form to its code offsets: an offset from the image's start, as macOS's
 // sample prints one, names what the code offset that the place of the code takes off it names, on every target.
 function imageOffsetsSymbolize(suite Suite, exe String) throws sys.Failure
-	let layout = try dumpedPart(suite, exe: exe, parts: ["layout"])
-	let rva = textRva(layout)
-	if not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
+	let rva = try imageTextRva(suite, exe: exe)
 	let offset = 16 as Count
 	let bare = try debugRan(suite, rest: ["--symbolize", exe.clone(), hexText(offset)], input: "")
 	if not bare.succeeded then throw sys.fail("debug info: {hexText(offset)} of {exe} does not symbolize: {bare.output}")
-	let image = "image={hexText(try rva.unwrap() + offset otherwise 0)}"
+	let image = "image={hexText(try imageOffset(rva, code: offset, what: exe))}"
 	let named = try debugRan(suite, rest: ["--symbolize", exe.clone(), image.clone()], input: "")
 	if not named.succeeded or named.output != bare.output then throw sys.fail("debug info: {image} of {exe} symbolizes to \"{named.output}\", not \"{bare.output}\"")
 end 'imageOffsetsSymbolize'
 
+function imageOffset(rva Count, code Count, what String) returns Count throws sys.Failure
+	return try rva + code otherwise throw sys.fail("debug info: the code of {what} is past the image")
+end 'imageOffset'
+
+function imageTextRva(suite Suite, exe String) returns Count throws sys.Failure
+	let layout = try dumpedPart(suite, exe: exe, parts: ["layout"])
+	return try textRva(layout) otherwise throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
+end 'imageTextRva'
+
 // textRva is the figure of the layout's line `ImageTextRva = <n>`, where the code starts in the image.
-function textRva(layout String) returns Option with Count
-	let at = afterMark(layout, mark: "ImageTextRva = ", from: 0)
-	if not at.isSome() then return Option.none
-	let start = at.unwrap()
+function textRva(layout String) returns Count throws Miss
+	let start = try afterMark(layout, mark: "ImageTextRva = ", from: 0)
 	var stop = start
 	while stop < layout.byteLength() and isDigit(layout.byteAt(stop)) 'digits'
 		stop = stop + 1
 	end 'digits'
-	if stop == start then return Option.none
-	return Option.some(try Count.fromString(layout.sliceBytes(start, endPos: stop).clone()) otherwise 0)
+	if stop == start then throw Miss.notFound
+	return try Count.fromString(layout.sliceBytes(start, endPos: stop).clone()) otherwise throw Miss.notFound
 end 'textRva'

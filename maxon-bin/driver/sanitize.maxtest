@@ -93,7 +93,7 @@ end 'runtimeSanitizing'
 
 // plantedBuild compiles source as the program name in made on shared, with plant in its main and debug info where debugInfo
 // says, keeping its IR as lowered for the interpreter.
-function plantedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant Option with Plant, debugInfo bool) returns CompiledProgram
+function plantedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant TestPlant, debugInfo bool) returns CompiledProgram
 	var options = testOptions(shared.blankOptions())
 	options.keepsLowered = true
 	options.debugInfo = debugInfo
@@ -102,13 +102,13 @@ end 'plantedBuild'
 
 // uncountedBuild compiles source as plantedBuild does, with the options `maxon execute` builds it with, which count no
 // allocations.
-function uncountedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant Option with Plant) returns CompiledProgram
+function uncountedBuild(shared SharedRuntime, made TestDirectory, name String, source String, plant TestPlant) returns CompiledProgram
 	var options = shared.blankOptions()
 	options.buildsToRun(RunImage.executed)
 	return plantedBuildWith(shared, made: made, name: name, source: source, plant: plant, options: options)
 end 'uncountedBuild'
 
-function plantedBuildWith(shared SharedRuntime, made TestDirectory, name String, source String, plant Option with Plant, consumes options Options) returns CompiledProgram
+function plantedBuildWith(shared SharedRuntime, made TestDirectory, name String, source String, plant TestPlant, consumes options Options) returns CompiledProgram
 	var planted = options
 	planted.plant = plant.clone()
 	var errs = diag.ErrorList.create(0)
@@ -144,8 +144,8 @@ end 'sanitizerReport'
 // expectSanitizedRunsAsPlain compiles source as the programs label-plain and label-checked, on plain and on sanitized, and
 // holds the sanitized build to printing what the plain one prints, with no report of --sanitize.
 function expectSanitizedRunsAsPlain(made TestDirectory, plain SharedRuntime, sanitized SharedRuntime, label String, source String)
-	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: Option.none, debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: Option.none, debugInfo: false)
+	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: TestPlant.clean, debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: TestPlant.clean, debugInfo: false)
 	table.assertEqStr(cleanRun(made, name: "{label}-checked"), expected: cleanRun(made, name: "{label}-plain"), label: "what a sanitized build of {label} prints")
 end 'expectSanitizedRunsAsPlain'
 
@@ -153,10 +153,10 @@ end 'expectSanitizedRunsAsPlain'
 // as label-planted (plain) and label-caught (sanitized) with plant, and holds the sanitized build of the unplanted program to
 // printing what the plain one prints. It gives the planted program that the interpreter runs and what the unplanted one prints.
 function plantedPrograms(made TestDirectory, plain SharedRuntime, sanitized SharedRuntime, label String, source String, plant Plant) returns (CompiledProgram, String)
-	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: Option.none, debugInfo: false)
-	let planted = plantedBuild(plain, made: made, name: "{label}-planted", source: source, plant: Option.some(plant.clone()), debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: Option.none, debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "{label}-caught", source: source, plant: Option.some(plant.clone()), debugInfo: false)
+	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: TestPlant.clean, debugInfo: false)
+	let planted = plantedBuild(plain, made: made, name: "{label}-planted", source: source, plant: TestPlant.planted(plant.clone()), debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: TestPlant.clean, debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "{label}-caught", source: source, plant: TestPlant.planted(plant.clone()), debugInfo: false)
 	let printed = cleanRun(made, name: "{label}-plain")
 	table.assertEqStr(cleanRun(made, name: "{label}-checked"), expected: printed, label: "what a sanitized build of {label} prints unplanted")
 	return (planted, printed)
@@ -369,7 +369,7 @@ test 'a heap plant is silent or stopped by its own leak check in a plain build, 
 		for section in heapSections(plant) 'sections'
 			if not report.contains(section) then panic("sanitize: the report of {plant.name} has no `{section}`: {report}")
 		end 'sections'
-		_ = uncountedBuild(sanitized, made: made, name: "{plant.name}-uncounted", source: heapPlantSource(plant), plant: Option.some(Plant.heapPlant(plant)))
+		_ = uncountedBuild(sanitized, made: made, name: "{plant.name}-uncounted", source: heapPlantSource(plant), plant: TestPlant.planted(Plant.heapPlant(plant)))
 		table.assertEqStr(sanitizerReport(made, name: "{plant.name}-uncounted"), expected: sanitizerReport(made, name: "{plant.name}-caught"), label: "the report of {plant.name} by a sanitized build that counts no allocations")
 		interpretedHeap(planted, plant: plant)
 		plainHeapPlanted(made, name: "{plant.name}-planted", plant: plant, printed: printed)
@@ -435,6 +435,12 @@ function freedReadProgram(plant FreedReadPlant) returns String
 	end 'plant'
 end 'freedReadProgram'
 
+// InterpreterFinding is the violation that the interpreter reports of a plant, by its kind.
+union InterpreterFinding
+	silent
+	violation(kind Count)
+end 'InterpreterFinding'
+
 // FreedReadSaid is what the reports of a plant of a read say: the place that a sanitized build's report names in its first
 // line, what follows it and the sections that follow the line, and the kind the interpreter reports, which takes an address
 // lent into an array that grew for a stale borrow, the array's own room being no freed box, and a second drop for a double
@@ -443,14 +449,14 @@ type FreedReadSaid
 	var site as String
 	var detail as String
 	var sections as StringArray
-	var interpreted as Option with Count
+	var interpreted as InterpreterFinding
 
-	static function of(site String, detail String, consumes sections StringArray, interpreted Option with Count) returns FreedReadSaid
+	static function of(site String, detail String, consumes sections StringArray, interpreted InterpreterFinding) returns FreedReadSaid
 		return FreedReadSaid{site: site.clone(), detail: detail.clone(), sections: sections, interpreted: interpreted.clone()}
 	end 'of'
 
 	// freedBox is what is said of a read at site of a freed box, which was freed and allocated.
-	static function freedBox(site String, detail String, interpreted Option with Count) returns FreedReadSaid
+	static function freedBox(site String, detail String, interpreted InterpreterFinding) returns FreedReadSaid
 		return FreedReadSaid.of(site, detail: detail, sections: ["freed at: 0x", "allocated at: 0x"], interpreted: interpreted)
 	end 'freedBox'
 end 'FreedReadSaid'
@@ -459,20 +465,20 @@ function freedReadSaid(plant FreedReadPlant) returns FreedReadSaid
 	return match plant 'plant'
 		textByte or
 		element or
-		field gives FreedReadSaid.freedBox(plantedFunction, detail: ": a read of a freed ", interpreted: Option.some(ir.useAfterFreeViolation))
-		lentElement gives FreedReadSaid.of(plantedFunction, detail: ": a read of the room that ", sections: ["allocated at: 0x"], interpreted: Option.some(ir.staleBorrowViolation))
-		textCopy gives FreedReadSaid.freedBox("copy String", detail: ": a read of a freed string", interpreted: Option.some(ir.useAfterFreeViolation))
-		elementsCopy gives FreedReadSaid.freedBox("copy stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: Option.some(ir.useAfterFreeViolation))
-		recordCopy gives FreedReadSaid.freedBox("copy export::Item", detail: ": a read of a freed Item", interpreted: Option.some(ir.useAfterFreeViolation))
-		unionCopy gives FreedReadSaid.freedBox("copy export::Held", detail: ": a read of a freed Held", interpreted: Option.some(ir.useAfterFreeViolation))
-		recordDrop gives FreedReadSaid.freedBox("drop export::Item", detail: ": a read of a freed Item", interpreted: Option.some(ir.doubleFreeViolation))
-		bufferCopy gives FreedReadSaid.freedBox("copy stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array buffer", interpreted: Option.none)
-		interfaceCopy gives FreedReadSaid.freedBox("copy export::Named", detail: ": a read of a freed Item", interpreted: Option.some(ir.useAfterFreeViolation))
-		arrayDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: Option.some(ir.doubleFreeViolation))
-		bytesDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Byte=int(0 to 255)", detail: ": a read of a freed byte array", interpreted: Option.some(ir.doubleFreeViolation))
-		bufferDrop gives FreedReadSaid.freedBox("drop stdlib::Array with String", detail: ": a read of a freed array buffer", interpreted: Option.none)
+		field gives FreedReadSaid.freedBox(plantedFunction, detail: ": a read of a freed ", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		lentElement gives FreedReadSaid.of(plantedFunction, detail: ": a read of the room that ", sections: ["allocated at: 0x"], interpreted: InterpreterFinding.violation(ir.staleBorrowViolation))
+		textCopy gives FreedReadSaid.freedBox("copy String", detail: ": a read of a freed string", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		elementsCopy gives FreedReadSaid.freedBox("copy stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		recordCopy gives FreedReadSaid.freedBox("copy export::Item", detail: ": a read of a freed Item", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		unionCopy gives FreedReadSaid.freedBox("copy export::Held", detail: ": a read of a freed Held", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		recordDrop gives FreedReadSaid.freedBox("drop export::Item", detail: ": a read of a freed Item", interpreted: InterpreterFinding.violation(ir.doubleFreeViolation))
+		bufferCopy gives FreedReadSaid.freedBox("copy stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array buffer", interpreted: InterpreterFinding.silent)
+		interfaceCopy gives FreedReadSaid.freedBox("copy export::Named", detail: ": a read of a freed Item", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
+		arrayDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: InterpreterFinding.violation(ir.doubleFreeViolation))
+		bytesDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Byte=int(0 to 255)", detail: ": a read of a freed byte array", interpreted: InterpreterFinding.violation(ir.doubleFreeViolation))
+		bufferDrop gives FreedReadSaid.freedBox("drop stdlib::Array with String", detail: ": a read of a freed array buffer", interpreted: InterpreterFinding.silent)
 		byteStore or
-		wordStore gives FreedReadSaid.freedBox(plantedFunction, detail: ": a read of a freed byte array", interpreted: Option.some(ir.useAfterFreeViolation))
+		wordStore gives FreedReadSaid.freedBox(plantedFunction, detail: ": a read of a freed byte array", interpreted: InterpreterFinding.violation(ir.useAfterFreeViolation))
 	end 'plant'
 end 'freedReadSaid'
 
@@ -503,7 +509,7 @@ end 'plainFreedReadPlanted'
 // plainTwiceFreed is plainFreedReadPlanted of a plant that frees a box twice.
 function plainTwiceFreed(made TestDirectory, name String, plain SharedRuntime, plant FreedReadPlant, printed String)
 	leakStopped(made, name: name)
-	_ = uncountedBuild(plain, made: made, name: "{name}-uncounted", source: freedReadProgram(plant), plant: Option.some(Plant.freedReadPlant(plant)))
+	_ = uncountedBuild(plain, made: made, name: "{name}-uncounted", source: freedReadProgram(plant), plant: TestPlant.planted(Plant.freedReadPlant(plant)))
 	table.assertEqStr(cleanRun(made, name: "{name}-uncounted"), expected: printed, label: "what a plain build of {plant.name} that counts no allocations prints planted")
 end 'plainTwiceFreed'
 
@@ -529,8 +535,8 @@ test 'a read of a freed box is silent in a plain build and reported as a use aft
 			if not report.contains(section) then panic("sanitize: the report of {plant.name} has no `{section}`: {report}")
 		end 'sections'
 		match said.interpreted 'interpreter'
-			some(kind) then interpretedFreedRead(planted, plant: plant, kind: kind)
-			none then continue 'plants'
+			violation(kind) then interpretedFreedRead(planted, plant: plant, kind: kind)
+			silent then continue 'plants'
 		end 'interpreter'
 	end 'plants'
 	made.ended()
@@ -542,8 +548,8 @@ let liveFillSource = "typealias Counts = Array with Count\n\ntype Marked\n\tvar 
 
 test 'a sanitized build clones and drops live values that hold the fill of a freed box as the plain build does'
 	var made = TestDirectory.make("sanitize", of: "livefill")
-	_ = plantedBuild(runtimeSanitizing(made, sanitizes: false), made: made, name: "live-plain", source: liveFillSource, plant: Option.none, debugInfo: false)
-	_ = plantedBuild(runtimeSanitizing(made, sanitizes: true), made: made, name: "live-checked", source: liveFillSource, plant: Option.none, debugInfo: false)
+	_ = plantedBuild(runtimeSanitizing(made, sanitizes: false), made: made, name: "live-plain", source: liveFillSource, plant: TestPlant.clean, debugInfo: false)
+	_ = plantedBuild(runtimeSanitizing(made, sanitizes: true), made: made, name: "live-checked", source: liveFillSource, plant: TestPlant.clean, debugInfo: false)
 	table.assertEqStr(cleanRun(made, name: "live-checked"), expected: cleanRun(made, name: "live-plain"), label: "what a sanitized build prints of clones of live values that hold the fill")
 	made.ended()
 end 'a sanitized build clones and drops live values that hold the fill of a freed box as the plain build does'
@@ -566,7 +572,7 @@ let listenSource = "function main() returns ExitCode\n\tlet listener = try TcpLi
 
 test 'a sanitized build of a program that listens is built and runs clean'
 	var made = TestDirectory.make("sanitize", of: "listen")
-	_ = plantedBuild(runtimeSanitizing(made, sanitizes: true), made: made, name: "listen", source: listenSource, plant: Option.none, debugInfo: false)
+	_ = plantedBuild(runtimeSanitizing(made, sanitizes: true), made: made, name: "listen", source: listenSource, plant: TestPlant.clean, debugInfo: false)
 	_ = cleanRun(made, name: "listen")
 	made.ended()
 end 'a sanitized build of a program that listens is built and runs clean'
@@ -593,10 +599,7 @@ function nativeVerdict(made TestDirectory, name String, printed String) returns 
 		return LeakVerdict.clean
 	end 'exited'
 	if target.shellExitCodeOf(out.status) == backend.leakExitCode and not out.stderr.contains(sanitizerReportStart) then return LeakVerdict.leaked
-	let report = match sanitizerReportOf(out) 'report'
-		some(line) gives line.clone()
-		none gives panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)} and no report, which is neither clean nor a leak: {out.stdout}{out.stderr}")
-	end 'report'
+	let report = try sanitizerReportOf(out) otherwise panic("sanitize: {name} ends with exit {target.shellExitCodeOf(out.status)} and no report, which is neither clean nor a leak: {out.stdout}{out.stderr}")
 	if report.startsWith("{sanitizerReportStart}{ir.violationName(ir.leakViolation)}{sanitizerSiteStart}{leakAtEndSite}") then return LeakVerdict.leaked
 	panic("sanitize: {name} reports `{report}`, which is no leak")
 end 'nativeVerdict'
@@ -617,10 +620,10 @@ test 'the leak exit, a sanitized build whether it counts its allocations or not,
 	let plain = runtimeSanitizing(made, sanitizes: false)
 	let sanitized = runtimeSanitizing(made, sanitizes: true)
 	let source = readText(keptOnEarlyExitPath)
-	_ = uncountedBuild(plain, made: made, name: "kept-plain", source: source, plant: Option.none)
-	let counted = plantedBuild(plain, made: made, name: "kept-counted", source: source, plant: Option.none, debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "kept-sanitized-counted", source: source, plant: Option.none, debugInfo: false)
-	_ = uncountedBuild(sanitized, made: made, name: "kept-sanitized", source: source, plant: Option.none)
+	_ = uncountedBuild(plain, made: made, name: "kept-plain", source: source, plant: TestPlant.clean)
+	let counted = plantedBuild(plain, made: made, name: "kept-counted", source: source, plant: TestPlant.clean, debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "kept-sanitized-counted", source: source, plant: TestPlant.clean, debugInfo: false)
+	_ = uncountedBuild(sanitized, made: made, name: "kept-sanitized", source: source, plant: TestPlant.clean)
 	let printed = cleanRun(made, name: "kept-plain")
 	let leakExit = nativeVerdict(made, name: "kept-counted", printed: printed)
 	table.assertEqStr(nativeVerdict(made, name: "kept-sanitized-counted", printed: printed).name, expected: leakExit.name, label: "the counted sanitized build's verdict beside the leak exit's")
@@ -634,22 +637,22 @@ function exitedWith(code ExitInt, stderr String) returns ProgramOutput
 	return ProgramOutput.make(TerminationStatus.exited(code), stdout: "", stderr: stderr.clone())
 end 'exitedWith'
 
-function reportOfRun(code ExitInt, stderr String) returns Option with String
-	return sanitizerReportOf(exitedWith(code, stderr: stderr))
+function reportOfRun(code ExitInt, stderr String) returns String throws Miss
+	return try sanitizerReportOf(exitedWith(code, stderr: stderr))
 end 'reportOfRun'
+
+function readsAsReported(code ExitInt, stderr String) returns bool
+	return try (reportOfRun(code, stderr: stderr) != "") otherwise false
+end 'readsAsReported'
 
 test 'a report of the sanitizer is its exit code and a line that starts as one after what the program wrote to standard error, and neither alone'
 	let report = "{sanitizerReportStart}proven access out of range{sanitizerSiteStart}main: index 8, count 8"
 	let after = "the program's own line\n{report}\n"
-	let read = reportOfRun(backend.sanitizerExitCode as ExitInt, stderr: after)
-	let found = match read 'found'
-		some(line) gives line.clone()
-		none gives panic("sanitize: a report after the program's own line on standard error is not read")
-	end 'found'
+	let found = try reportOfRun(backend.sanitizerExitCode as ExitInt, stderr: after) otherwise panic("sanitize: a report after the program's own line on standard error is not read")
 	table.assertEqStr(found, expected: report, label: "the report read")
-	if reportOfRun(0, stderr: after).isSome() then panic("sanitize: a program that prints a report and exits 0 reads as reported")
-	if reportOfRun(1, stderr: after).isSome() then panic("sanitize: a program that prints a report and exits 1 reads as reported")
-	if reportOfRun(backend.sanitizerExitCode as ExitInt, stderr: "exits as a report and says {sanitizerReportStart}late\n").isSome() then panic("sanitize: a line that holds the start of a report past its own start reads as reported")
+	if readsAsReported(0, stderr: after) then panic("sanitize: a program that prints a report and exits 0 reads as reported")
+	if readsAsReported(1, stderr: after) then panic("sanitize: a program that prints a report and exits 1 reads as reported")
+	if readsAsReported(backend.sanitizerExitCode as ExitInt, stderr: "exits as a report and says {sanitizerReportStart}late\n") then panic("sanitize: a line that holds the start of a report past its own start reads as reported")
 end 'a report of the sanitizer is its exit code and a line that starts as one after what the program wrote to standard error, and neither alone'
 
 // reportingSource is a program that ends as a report of the sanitizer does, whatever it is built with.
@@ -686,8 +689,8 @@ test 'a report of --sanitize names the file, line and column of its access where
 	let sanitized = runtimeSanitizing(made, sanitizes: true)
 	let plant = AccessPlant.elementRead
 	let kind = ir.violationName(plantedViolation(plant))
-	_ = plantedBuild(sanitized, made: made, name: "located", source: elementReadSource, plant: Option.some(Plant.accessPlant(plant)), debugInfo: true)
-	_ = plantedBuild(sanitized, made: made, name: "unlocated", source: elementReadSource, plant: Option.some(Plant.accessPlant(plant)), debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "located", source: elementReadSource, plant: TestPlant.planted(Plant.accessPlant(plant)), debugInfo: true)
+	_ = plantedBuild(sanitized, made: made, name: "unlocated", source: elementReadSource, plant: TestPlant.planted(Plant.accessPlant(plant)), debugInfo: false)
 	let located = sanitizerReport(made, name: "located")
 	let unlocated = sanitizerReport(made, name: "unlocated")
 	made.ended()
@@ -737,10 +740,7 @@ function stagedProgram(shared SharedRuntime, made TestDirectory, name String, ca
 	var start = CompileStart.on(shared, options: options, alone: false, errs: errs)
 	let first = start.first
 	var walk = project.Walk.new()
-	var memory = match consumes start.add(ProgramSource.stored(root.clone()), errs: errs) 'found'
-		some(files) gives files
-		none gives panic("sanitize: no program at {root}: {joinErrors(errs)}")
-	end 'found'
+	var memory = try start.add(ProgramSource.stored(root.clone()), errs: errs) otherwise panic("sanitize: no program at {root}: {joinErrors(errs)}")
 	let goal = goalOf(exe, options: options)
 	var p = start.p.clone()
 	stageDiscovered(p, first: first, goal: goal, options: options, memory: memory, walk: walk, errs: errs)
@@ -753,24 +753,20 @@ end 'stagedProgram'
 // workOf is the work of the module of staged that holds the function whose symbol is name.
 function workOf(staged StagedProgram, name String) returns borrowed ModuleWork
 	for slot in 0 upto staged.run.work.count() 'modules'
-		let matched = match staged.run.work.get(slot) 'held'
-			some(w) gives hasSymbol(staged, fns: w.inlineSource, name: name)
-			none gives false
+		match staged.run.work.get(slot) 'held'
+			stationed(w) then return try workWithSymbol(staged, work: w, name: name) otherwise continue 'modules'
+			unstationed then continue 'modules'
 		end 'held'
-		if matched then return match staged.run.work.get(slot) 'found'
-			some(w) gives w
-			none panic("sanitize: matched slot has no work")
-		end 'found'
 	end 'modules'
 	panic("sanitize: no module of the program has a function {name}")
 end 'workOf'
 
-function hasSymbol(staged StagedProgram, fns ir.IrFunctionList, name String) returns bool
-	for f in fns 'functions'
-		if symbolOf(staged, f: f) == name then return true
+function workWithSymbol(staged StagedProgram, work ModuleWork, name String) returns borrowed ModuleWork throws Miss
+	for f in work.inlineSource 'functions'
+		if symbolOf(staged, f: f) == name then return work
 	end 'functions'
-	return false
-end 'hasSymbol'
+	throw Miss.notFound
+end 'workWithSymbol'
 
 // functionIn is the function of fns, functions of staged, whose symbol is name.
 function functionIn(staged StagedProgram, fns ir.IrFunctionList, name String) returns ir.IrFunction
@@ -893,9 +889,8 @@ let noFault = "nothing"
 function loweredFault(compiled CompiledProgram) returns String
 	let ms = ast.ModuleState.ofProject()
 	for i in 0 upto compiled.generated.modules.count() 'modules'
-		match consumes opt.loweredFault(compiled.generated.modules.get(i), tt: ms.types, types: compiled.p.types, b: compiled.p.builtins, ft: ms.funcs, funcReads: compiled.p.funcs) 'fault'
-			some(text) then return text
-			none then continue 'modules'
+		try opt.loweredFault(compiled.generated.modules.get(i), tt: ms.types, types: compiled.p.types, b: compiled.p.builtins, ft: ms.funcs, funcReads: compiled.p.funcs) otherwise (text) 'fault'
+			return text.message()
 		end 'fault'
 	end 'modules'
 	return noFault.clone()
@@ -919,9 +914,9 @@ test 'the ownership verifier names a drop that is left out or made twice in the 
 	var made = TestDirectory.make("sanitize", of: "ownership")
 	let plain = runtimeSanitizing(made, sanitizes: false)
 	for plant in HeapPlant.allCases 'plants'
-		let whole = plantedBuild(plain, made: made, name: "{plant.name}-plain", source: heapPlantSource(plant), plant: Option.none, debugInfo: false)
+		let whole = plantedBuild(plain, made: made, name: "{plant.name}-plain", source: heapPlantSource(plant), plant: TestPlant.clean, debugInfo: false)
 		table.assertEqStr(loweredFault(whole), expected: noFault, label: "what is wrong with the program of {plant.name} unplanted")
-		let planted = plantedBuild(plain, made: made, name: "{plant.name}-planted", source: heapPlantSource(plant), plant: Option.some(Plant.heapPlant(plant)), debugInfo: false)
+		let planted = plantedBuild(plain, made: made, name: "{plant.name}-planted", source: heapPlantSource(plant), plant: TestPlant.planted(Plant.heapPlant(plant)), debugInfo: false)
 		let found = loweredFault(planted)
 		let expected = plantFault(plant)
 		if not found.contains(expected) then panic("sanitize: the ownership verifier says `{found}` of {plant.name}, not `{expected}`")

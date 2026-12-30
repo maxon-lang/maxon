@@ -5,6 +5,7 @@
 // point where a wait must be parked, so that nothing is queued there: the claim's release ends the parked wait; a wait that
 // another member of an awaitAny beat stays parked, and answers once the resumed child raises; a second wait, the exception
 // still queued, answers at once; and after the claim has ended every wait says `released`.
+// with: process_facts
 //> a parked wait ended with its claim true
 //> the claim's port given back true
 //> the other member won true
@@ -13,6 +14,7 @@
 //> held at the breakpoint true
 //> a wait at the breakpoint ended with its claim true
 //> a wait after the claim released true
+//> a receive with no claim unclaimed
 //> exit 0
 typealias ByteIndex = int(0 to 0xFFFFFFFF)
 
@@ -102,6 +104,14 @@ function endsWithTheClaim(mutates task MachTask) returns bool
 	return await parked == MachExceptionArrival.released
 end 'endsWithTheClaim'
 
+// receiveRefusal is what a receive that does not wait is refused with.
+function receiveRefusal(task MachTask) returns String
+	let exception = try task.receive(0) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "received {exception.kind.name}"
+end 'receiveRefusal'
+
 // abandoned ends, reaps and releases a child that a failed step leaves suspended or stopped, and gives that step's code.
 function abandoned(mutates child StreamingSubprocess, mutates task MachTask, code ExitCode) returns ExitCode
 	task.close()
@@ -127,15 +137,14 @@ function driven(mutates task MachTask, entry DebuggeeAddress, original ByteArray
 	print("the beaten wait saw the exception {await beaten == MachExceptionArrival.queued}\n")
 	let again = task.exceptionArrival()
 	print("queued before the wait {await again == MachExceptionArrival.queued}\n")
-	let hit = task.receive(0)
-	if not hit.isSome() then return 14
-	var stop = hit.unwrap()
+	var stop = try task.receive(0) otherwise return 14
 	let entryWord = try entry as RegisterWord otherwise panic("an address of user space is below the sign bit")
 	print("held at the breakpoint {stop.kind == MachExceptionKind.breakpoint and stop.subcode == entryWord}\n")
 	try task.writeCode(entry, content: original) otherwise return 15
 	print("a wait at the breakpoint ended with its claim {endsWithTheClaim(task)}\n")
 	let after = task.exceptionArrival()
 	print("a wait after the claim released {await after == MachExceptionArrival.released}\n")
+	print("a receive with no claim {receiveRefusal(task)}\n")
 	// The claim is ended, so the reply port is all that is left of it.
 	if not task.reply(stop, handled: true) then return 16
 	return 0
@@ -168,6 +177,6 @@ function main() returns ExitCode
 	let code = try child.wait() otherwise return abandoned(child, task: task, code: 18)
 	task.close()
 	child.release()
-	print("exit {code.exitCode().unwrap()}\n")
+	print("exit {codeOfExit(code)}\n")
 	return 0
 end 'main'

@@ -169,10 +169,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -350,10 +347,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -707,10 +701,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -1088,10 +1079,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -1332,10 +1320,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -1710,10 +1695,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -1799,7 +1781,7 @@ the location, fetched: 200 connection=close [get https://localhost/moved?- body=
 
 <!-- test: http-tls.a-redirect-is-followed-to-https-and-refused-from-it -->
 <!-- procs: 1 -->
-A plain server's `301` to the TLS server is followed under the options that the request was sent with, and `url()` is the `https` URL that answered. The TLS server's `301` to a plain listener is `redirectRefused(insecure)`, and the listener's first connection is the one that the program makes to it afterwards.
+A plain server's `301` to the TLS server is followed under the options that the request was sent with, and `answerer()` is `server` with the `https` URL that answered. The TLS server's `301` to a plain listener is `redirectRefused(insecure)`, and the listener's first connection is the one that the program makes to it afterwards.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
@@ -1927,10 +1909,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -1997,9 +1976,9 @@ function followedToHttps(plainPort NetworkPort, location String) returns String
 	let response = try HttpClient.send(request, tls: clientOptions()) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-	let answered = match response.url() 'answered'
-		some(from) gives from.toString() == location
-		none gives false
+	let answered = match response.answerer() 'answered'
+		server(from) gives from.toString() == location
+		program gives false
 	end 'answered'
 	return "{response.statusCode().number()} [{response.body()}] url-is-the-location={answered}"
 end 'followedToHttps'
@@ -2229,9 +2208,9 @@ function fetch(url String) returns String
 	let response = try HttpClient.send(request, tls: clientWithCertificate()) otherwise (error) 'failed'
 		return "error {describeHttp(error)}"
 	end 'failed'
-	let query = match response.url() 'answered'
-		some(from) gives try from.query() otherwise "-"
-		none gives "no url"
+	let query = match response.answerer() 'answered'
+		server(from) gives try from.query() otherwise "-"
+		program gives "no url"
 	end 'answered'
 	return "{response.statusCode().number()} {query} [{response.body()}]"
 end 'fetch'
@@ -2397,10 +2376,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -2619,10 +2595,7 @@ function describeRequest(request RequestHead, body ByteArray, security HttpConne
 		plaintext gives "http"
 		tls(_, _, _, _) gives "https"
 	end 'scheme'
-	let authority = match request.field(HttpFieldName.host) 'authority'
-		found(value) gives value.clone()
-		absent gives "-"
-	end 'authority'
+	let authority = try request.field(HttpFieldName.host) otherwise "-"
 	let target = request.target()
 	let absolute = target.startsWith("https://") or target.startsWith("http://")
 	let address = try URL.parse(target if absolute else "{scheme}://{authority}{target}")
@@ -2836,10 +2809,7 @@ type EchoHandler implements HttpHandler
 			plaintext gives "http"
 			tls(_, _, _, _) gives "https"
 		end 'security'
-		let authority = match live.request.field(HttpFieldName.host) 'authority'
-			found(value) gives value.clone()
-			absent gives "-"
-		end 'authority'
+		let authority = try live.request.field(HttpFieldName.host) otherwise "-"
 		let url = try URL.parse("{scheme}://{authority}{live.request.target()}") otherwise return live.fail(StatusCode.badRequest)
 		let host = try url.host() otherwise "-"
 		let authorityHost = try url.authorityHost() otherwise "-"
@@ -3198,10 +3168,7 @@ type FieldHandler implements HttpHandler
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var live = exchange
-		let seen = match live.request.field(HttpFieldName from "Proxy-Authorization") 'field'
-			found(value) gives value.clone()
-			absent gives "none"
-		end 'field'
+		let seen = try live.request.field(HttpFieldName from "Proxy-Authorization") otherwise "none"
 		let body = "{live.request.method.name} {live.request.target()} proxy-authorization={seen}"
 		return live.respondWith(StatusCode.ok, body: body, contentType: HttpFieldValue.plainText)
 	end 'handle'

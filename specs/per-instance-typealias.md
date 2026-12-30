@@ -811,7 +811,7 @@ typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
 	export typealias Items = Array with T
-	export typealias Maybe = Option with T
+	export typealias Link = LinkState with T
 	export var items as Items
 
 	static function create() returns Self
@@ -846,10 +846,10 @@ function make() returns StrWrapper.Items
 	return out
 end 'make'
 
-function unwrap(m IntWrapper.Maybe) returns Integer
+function unwrap(m IntWrapper.Link) returns Integer
 	return match m 'kind'
-		some(x) gives x
-		none gives 0
+		next(x) gives x
+		endOfList gives 0
 	end 'kind'
 end 'unwrap'
 
@@ -873,9 +873,14 @@ function main() returns ExitCode
 	var list = ItemsList.create(0)
 	list.push(a.clone())
 	let casted = b as IntWrapper.Items
-	print("{list.count()} {casted.count()} {sizeof(IntWrapper.Items)} {unwrap(IntWrapper.Maybe.some(4))}\n")
+	print("{list.count()} {casted.count()} {sizeof(IntWrapper.Items)} {unwrap(IntWrapper.Link.next(4))}\n")
 	return 0
 end 'main'
+
+union LinkState uses T
+	next(value T)
+	endOfList
+end 'LinkState'
 ```
 ```exitcode
 0
@@ -1303,7 +1308,7 @@ typealias Integer = int(i64.min to i64.max)
 
 type Wrapper uses T
 	export typealias Items = Array with T
-	export typealias Maybe = Option with T
+	export typealias Link = LinkState with T
 	export var n as Integer
 end 'Wrapper'
 
@@ -1312,11 +1317,11 @@ typealias TreeWrapper = Wrapper with Tree
 
 type Node
 	export var kids as NodeWrapper.Items
-	export var next as NodeWrapper.Maybe
+	export var next as NodeWrapper.Link
 	export var n as Integer
 
 	static function leaf(n Integer) returns Self
-		return Self{kids: NodeWrapper.Items.create(0), next: NodeWrapper.Maybe.none, n: n}
+		return Self{kids: NodeWrapper.Items.create(0), next: NodeWrapper.Link.endOfList, n: n}
 	end 'leaf'
 end 'Node'
 
@@ -1341,6 +1346,11 @@ function main() returns ExitCode
 	print("{a.kids.count()} {count(Tree.branch(kids))}\n")
 	return 0
 end 'main'
+
+union LinkState uses T
+	next(value T)
+	endOfList
+end 'LinkState'
 ```
 ```exitcode
 0

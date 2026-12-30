@@ -12,8 +12,8 @@ type ReadingLine
 	// toldAs is what tells the line from every other of the run.
 	function toldAs() returns String
 		return match finding.subject 'subject'
-			some(subject) gives "{subject.name} {finding.text}"
-			none gives finding.text.clone()
+			named(subject) gives "{subject.name} {finding.text}"
+			unnamed gives finding.text.clone()
 		end 'subject'
 	end 'toldAs'
 end 'ReadingLine'
@@ -28,7 +28,7 @@ type ReadingPlace
 	// names the function type.
 	var words as String
 	var asked as String
-	var parameter as Option with String
+	var parameter as FindingName
 	var here as String
 	// there is C's type as a difference says it, with what stands behind a typedef, and written as the header writes it.
 	var there as String
@@ -40,11 +40,11 @@ type ReadingPlace
 	// ofParameter is the parameter of a foreign function at a position, from 1.
 	static function ofParameter(position Count, crossing Crossing) returns ReadingPlace
 		let named = "parameter {position} '{crossing.name}'"
-		return ReadingPlace{around: "", words: named.clone(), asked: named, parameter: Option.some(crossing.name.clone()), here: crossing.text.clone(), there: "", written: "", isResult: false, isGivenByC: false}
+		return ReadingPlace{around: "", words: named.clone(), asked: named, parameter: FindingName.named(crossing.name.clone()), here: crossing.text.clone(), there: "", written: "", isResult: false, isGivenByC: false}
 	end 'ofParameter'
 
-	static function ofResult(result Option with Crossing) returns ReadingPlace
-		return ReadingPlace{around: "", words: "the result", asked: "the result", parameter: Option.none, here: resultText(result), there: "", written: "", isResult: true, isGivenByC: true}
+	static function ofResult(result CrossingResult) returns ReadingPlace
+		return ReadingPlace{around: "", words: "the result", asked: "the result", parameter: FindingName.unnamed, here: resultText(result), there: "", written: "", isResult: true, isGivenByC: true}
 	end 'ofResult'
 
 	// within is the parameter at a position, from 1, of the function type called, which stands at this place.
@@ -52,7 +52,7 @@ type ReadingPlace
 		return ReadingPlace{around: "{self.line()}: ", words: "its parameter {position}", asked: "parameter {position} of '{called.name}'", parameter: parameter.clone(), here: crossing.text.clone(), there: "", written: "", isResult: false, isGivenByC: true}
 	end 'within'
 
-	function resultWithin(result Option with Crossing, called CrossingFunction) returns ReadingPlace
+	function resultWithin(result CrossingResult, called CrossingFunction) returns ReadingPlace
 		return ReadingPlace{around: "{self.line()}: ", words: "its result", asked: "the result of '{called.name}'", parameter: parameter.clone(), here: resultText(result), there: "", written: "", isResult: true, isGivenByC: false}
 	end 'resultWithin'
 
@@ -104,10 +104,10 @@ type ReadingPlace
 	end 'sides'
 end 'ReadingPlace'
 
-function resultText(result Option with Crossing) returns String
+function resultText(result CrossingResult) returns String
 	return match result 'result'
-		some(crossing) gives crossing.text.clone()
-		none gives "none"
+		returned(crossing) gives crossing.text.clone()
+		voidResult gives "none"
 	end 'result'
 end 'resultText'
 
@@ -118,9 +118,8 @@ let numberTypedefs = ["int8_t", "uint8_t", "int16_t", "uint16_t", "int32_t", "ui
 // an address leads to: `uLongf * (unsigned long *)`.
 function cTypeText(types cheader.CTypes, id cheader.CTypeId) returns String
 	let text = types.textOf(id)
-	let typedef = types.typedefOf(id)
-	if not typedef.isSome() then return withNumberBehind(types, id: id, text: text)
-	if numberTypedefs.contains(types.typedefAt(typedef.unwrap()).name) then return text
+	let typedef = try types.typedefOf(id) otherwise return withNumberBehind(types, id: id, text: text)
+	if numberTypedefs.contains(types.typedefAt(typedef).name) then return text
 	let behind = types.resolvedText(id)
 	return text if behind == text else "{text} ({behind})"
 end 'cTypeText'
@@ -144,8 +143,8 @@ function withNumberBehind(types cheader.CTypes, id cheader.CTypeId, text String)
 			undecided then break 'levels'
 		end 'form'
 	end 'levels'
-	let typedef = types.typedefOf(led)
-	if led == id or not typedef.isSome() or numberTypedefs.contains(types.typedefAt(typedef.unwrap()).name) or not isNumberType(types, id: led) then return text.clone()
+	let typedef = try types.typedefOf(led) otherwise return text.clone()
+	if led == id or numberTypedefs.contains(types.typedefAt(typedef).name) or not isNumberType(types, id: led) then return text.clone()
 	return "{text} ({text.replace(types.textOf(led), with: types.resolvedText(led))})"
 end 'withNumberBehind'
 
@@ -167,8 +166,9 @@ end 'isNumberType'
 
 // cValueName names the type of a value with no qualifier: the typedef that the header writes it by, or the type.
 function cValueName(types cheader.CTypes, id cheader.CTypeId) returns String
-	let typedef = types.typedefOf(id)
-	if typedef.isSome() then return types.typedefAt(typedef.unwrap()).name.clone()
+	if let typedef = try types.typedefOf(id) 'typedef'
+		return types.typedefAt(typedef).name.clone()
+	end 'typedef'
 	return match types.node(id).form 'form'
 		record(record) gives types.recordText(record)
 		enumeration(enumeration) gives types.enumText(enumeration)
@@ -231,12 +231,11 @@ type HeaderRun
 		return HeaderRun{wideUnit: program.wideUnit.clone(), wideBytes: program.wideBytes, pointers: PointerUses.new(), differences: RecordDifferences.create(0), told: ToldLines.new()}
 	end 'of'
 
-	// differenceAt names the function where the difference of a record was told, or is none.
-	function differenceAt(identity Count, record cheader.CRecordId, byValue bool) returns Option with String
+	function differenceAt(identity Count, record cheader.CRecordId, byValue bool) returns String throws Miss
 		for difference in differences 'differences'
-			if difference.identity == identity and difference.record == record and difference.byValue == byValue then return Option.some(difference.user.clone())
+			if difference.identity == identity and difference.record == record and difference.byValue == byValue then return difference.user.clone()
 		end 'differences'
-		return Option.none
+		throw Miss.notFound
 	end 'differenceAt'
 
 	// learn takes what a reading found that later functions refer to.
@@ -248,13 +247,13 @@ type HeaderRun
 		differences.append(reading.differences.clone())
 	end 'learn'
 
-	// firstSaid is the function whose line has said the text, or none where no line has, which one of user now does.
-	function firstSaid(mutates self, text String, user PlacedName) returns Option with PlacedName
+	// firstSaid is the function whose line has said the text, recording user on a miss.
+	function firstSaid(mutates self, text String, user PlacedName) returns PlacedName throws Miss
 		let first = try (told.get(text)).clone() otherwise 'new'
 			told.insert(text.clone(), value: user.clone())
-			return Option.none
+			throw Miss.notFound
 		end 'new'
-		return Option.some(first)
+		return first
 	end 'firstSaid'
 end 'HeaderRun'
 
@@ -291,14 +290,14 @@ type FunctionReading
 	end 'status'
 
 	// add adds a line. A place of the header that a line names is where the function is declared, or a field of a record.
-	function add(mutates self, kind HeaderFindingKind, text String, parameter Option with String, at cheader.HeaderPosition)
-		var finding = HeaderFinding.make(kind, text: text.clone(), place: Option.some(at.clone()))
+	function add(mutates self, kind HeaderFindingKind, text String, parameter FindingName, at cheader.HeaderPosition)
+		var finding = HeaderFinding.make(kind, text: text.clone(), place: HeaderSite.located(at.clone()))
 		finding.parameter = parameter.clone()
 		lines.push(ReadingLine.make(finding, isOfRecord: false))
 	end 'add'
 
 	// say adds a difference in its own words.
-	function say(mutates self, text String, parameter Option with String)
+	function say(mutates self, text String, parameter FindingName)
 		let own = position.clone()
 		self.add(HeaderFindingKind.difference, text: differenceText(own, text: text), parameter: parameter, at: own)
 	end 'say'
@@ -309,12 +308,12 @@ type FunctionReading
 	end 'differ'
 
 	// undecide adds why the function is not decided, and where in the header stands what is not known.
-	function undecide(mutates self, why String, parameter Option with String, at cheader.HeaderPosition)
+	function undecide(mutates self, why String, parameter FindingName, at cheader.HeaderPosition)
 		self.add(HeaderFindingKind.undecided, text: notDecidedText(at, why: why), parameter: parameter, at: at)
 	end 'undecide'
 
 	// undecideHere is undecide where what is not known stands in the function's own declaration.
-	function undecideHere(mutates self, why String, parameter Option with String)
+	function undecideHere(mutates self, why String, parameter FindingName)
 		let own = position.clone()
 		self.undecide(why, parameter: parameter, at: own)
 	end 'undecideHere'
@@ -323,23 +322,23 @@ type FunctionReading
 	function depend(mutates self, condition HeaderCondition, asks String, place ReadingPlace, at cheader.HeaderPosition)
 		self.add(HeaderFindingKind.condition, text: "agrees if {asks} ({at.text()})", parameter: place.parameter, at: at)
 		var line = try lines.pop() otherwise panic("driver: a condition that was just added is gone")
-		line.finding.condition = Option.some(condition)
+		line.finding.condition = FindingCondition.required(condition)
 		lines.push(line)
 	end 'depend'
 
 	// ofField makes the line that was added last one about a field of a record, which stands in the header there.
 	function ofField(mutates self, name String, at cheader.HeaderPosition)
 		var line = try lines.pop() otherwise panic("driver: a line about a field that no line is added for")
-		if not name.isEmpty() then line.finding.field = Option.some(name.clone())
-		line.finding.place = Option.some(at.clone())
+		if not name.isEmpty() then line.finding.field = FindingName.named(name.clone())
+		line.finding.place = HeaderSite.located(at.clone())
 		line.isOfRecord = line.finding.kind == HeaderFindingKind.condition
 		lines.push(line)
 	end 'ofField'
 
 	// note adds a line about the record subject, which changes no answer.
 	function note(mutates self, subject PlacedName, text String, at cheader.HeaderPosition)
-		var finding = HeaderFinding.make(HeaderFindingKind.note, text: text.clone(), place: Option.some(at.clone()))
-		finding.subject = Option.some(subject.clone())
+		var finding = HeaderFinding.make(HeaderFindingKind.note, text: text.clone(), place: HeaderSite.located(at.clone()))
+		finding.subject = CrossingDeclaration.named(subject.clone())
 		lines.push(ReadingLine.make(finding, isOfRecord: true))
 	end 'note'
 
@@ -358,8 +357,8 @@ type FunctionReading
 					let told = line.toldAs()
 					if own.has(told) then continue 'lines'
 					own.insert(told.clone(), value: true)
-					finding.saidUnder = run.firstSaid(told, user: declared)
-					if finding.saidUnder.isSome() and kind != HeaderFindingKind.condition then continue 'lines'
+					finding.saidUnder = try CrossingDeclaration.named(run.firstSaid(told, user: declared)) otherwise CrossingDeclaration.unnamed
+					if finding.saidUnder.isNamed() and kind != HeaderFindingKind.condition then continue 'lines'
 				end 'record'
 				findings.push(finding)
 			end 'lines'

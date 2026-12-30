@@ -1,3 +1,77 @@
+union SidecarFlag
+	required(value String)
+	omitted
+end 'SidecarFlag'
+
+union TraceStop
+	held(value TraceHold)
+	free
+end 'TraceStop'
+
+// TestPlant is the defect that a test has a program compiled with (Options.plant).
+union TestPlant
+	planted(value Plant)
+	clean
+end 'TestPlant'
+
+union LinkParts
+	given(value backend.ForeignParts)
+	automatic
+
+	function isGiven() returns bool
+		return match self 'state'
+			given(_) gives true
+			automatic gives false
+		end 'state'
+	end 'isGiven'
+end 'LinkParts'
+
+union SearchStart
+	named(value String)
+	automatic
+end 'SearchStart'
+
+union SharePolicy
+	forced(value table.ForcedSharing)
+	automatic
+end 'SharePolicy'
+
+// ProgressFile is whether the parent of a command asked for its progress, and the file to write it to (takenTestProgressFile).
+union ProgressFile
+	named(value String)
+	quiet
+end 'ProgressFile'
+
+union CommandSignals
+	connected(value toolchild.CommandSignals.handle)
+	detached
+end 'CommandSignals'
+
+// WorkerName is whether a run is the worker of another, whose selection it reads from the file named.
+union WorkerName
+	named(value String)
+	omitted
+
+	function isNamed() returns bool
+		return match self 'state'
+			named(_) gives true
+			omitted gives false
+		end 'state'
+	end 'isNamed'
+
+	function path() returns String
+		return match self 'worker'
+			named(file) gives file.clone()
+			omitted panic("driver: no worker file")
+		end 'worker'
+	end 'path'
+end 'WorkerName'
+
+union ArgumentState
+	malformed(value MalformedValue)
+	valid
+end 'ArgumentState'
+
 let diagnosticsExitCode = 1 as ExitCode
 
 let irExtension = ".ir"
@@ -32,7 +106,7 @@ type Options
 	var coverage as bool
 	// sidecarFlag is the first option of the command line that needs the debug-info sidecar (commandline.sidecarFlagIn), which a
 	// build that writes none refuses (refusedWithoutSidecar).
-	var sidecarFlag as Option with String
+	var sidecarFlag as SidecarFlag
 	// honoursHashEnvironment makes the executable, or the interpreter's run, read MAXON_HASH_SEED and MAXON_HASH_TIER
 	// (--hash-env, which the runners imply); without it the program draws its hash seed and takes the processor's tier.
 	var honoursHashEnvironment as bool
@@ -60,7 +134,7 @@ type Options
 	// trace is the file that the timeline of a build or check's tasks is written to, or nothing.
 	var trace as String
 	// traceHold is the point that traceHoldVariable holds the traced compile at, read once with --trace.
-	var traceHold as Option with TraceHold
+	var traceHold as TraceStop
 	// keepsLowered keeps the IR as lowered, before the optimizer changes it for codegen, for the interpreter to run after
 	// the executable is made, as a test does.
 	var keepsLowered as bool
@@ -72,9 +146,9 @@ type Options
 	// of its IR (CompileStart).
 	var keepsCode as bool
 	// plant is a defect that a test of --sanitize writes into the IR as lowered (plantIn), which no command line sets.
-	var plant as Option with Plant
+	var plant as TestPlant
 	// foreignParts are the parts of static libraries that a test of the image gives the link, which no command line sets.
-	var foreignParts as Option with backend.ForeignParts
+	var foreignParts as LinkParts
 	// missesLetFields makes the check take every let field for a var (ast.Project.missesLetFields), so that a test can
 	// run a program that writes one, which no command line and no environment variable sets.
 	var missesLetFields as bool
@@ -86,7 +160,7 @@ type Options
 	var judgesClosureWaits as bool
 	// searchedFrom is the function of a test of the runtime that the lowering keeps one call, by its written name
 	// (ast.writtenName): the one that the machine model's search starts at, of the test's harness line.
-	var searchedFrom as Option with String
+	var searchedFrom as SearchStart
 	// reversesModules runs the modules of each stage in another order that keeps each after the modules it names, which
 	// shows that what a compile makes does not depend on that order.
 	var reversesModules as bool
@@ -94,7 +168,7 @@ type Options
 	var reversesSettling as bool
 	// forcedSharing has every run of work that can be split in shares (the optimizer's, the emit's and the link's) split always or
 	// never, whatever the processors do, which shows that what a compile makes does not depend on it. Only a test sets it.
-	var forcedSharing as Option with table.ForcedSharing
+	var forcedSharing as SharePolicy
 	// oneTaskAtATime has a compile of services start a task only once the one before it has returned (Turns), and no task split its work,
 	// so that whatever runs in the compile is in the one task that is open. An ask of one task at a time sets it (takeAsk), and a test.
 	var oneTaskAtATime as bool
@@ -105,7 +179,7 @@ type Options
 	var replaysCommand as bool
 	// progressFile is the file that a parent asked the command to tell its progress in (toolchild.testProgressVariable), none
 	// where none did.
-	var progressFile as Option with String
+	var progressFile as ProgressFile
 	// sourceOrder is the order the parse reads each module's files and their declarations in (MAXON_SOURCE_ORDER), which run
 	// reads once and every compile of the process keeps (atHome).
 	var sourceOrder as ast.SourceOrder
@@ -131,7 +205,7 @@ type Options
 	var stagedFrom as String
 	// testsRoot is the root of the project that a file of tests named as the path is read in, where the command decided it
 	// (projectOfPath), which a compile done again reads too.
-	var testsRoot as Option with String
+	var testsRoot as project.TestsRoot
 	// checksTests makes a check read every module's files of tests with its source, so that they are held to the same rules.
 	var checksTests as bool
 	// owesNoMain makes a compile ask for no `main`: one that leaves out a project's files of tests, which as one that reads them
@@ -150,8 +224,8 @@ type Options
 	// cacheDir is the build cache's directory, or nothing for a compile that uses none; compiler is the digest of the compiler
 	// that every key holds; verifiesCache compiles every module and holds what it makes to the entries the cache has.
 	var cacheDir as String
-	// cacheTemporary is the directory of temporary files that CacheKeeping uses instead of the system's (systemTemporary), or none.
-	var cacheTemporary as Option with String
+	// cacheTemporary is the directory of temporary files that CacheKeeping goes by: a chosen one, or the system's (systemTemporary).
+	var cacheTemporary as CacheTemporary
 	// cacheUse is what the command's programs ask of the build cache that the environment names, as each is prepared
 	// (withCache): they write it where the command's row of the roster says (commandline.takesBuildCache) and otherwise take
 	// none. The runner of a project file's run asks what the command's use gives it (CacheUse.ofRunner).
@@ -237,10 +311,10 @@ type Options
 	// registered with, so that an order's exit removes them (toolchild.exitOnOrder).
 	var scratches as scratch.Registry.handle
 	// store is the process's one writer of the build cache (SegmentStore), which every compile that uses the cache puts through.
-	var store as Option with SegmentStore.handle
+	var store as HeldStore
 	// signals is the process's one watch of the signals that ask it to end, which a program that has the compiler's standard input is
 	// told of to (programInput).
-	var signals as Option with toolchild.CommandSignals.handle
+	var signals as CommandSignals
 	// ordered is whether the command's standard input carries the order alone (commandline.exitOnStdinEofFlag), which no program
 	// it runs may read: programInput.
 	var ordered as bool
@@ -249,19 +323,23 @@ type Options
 	var commandLine as StringArray
 	// worker is the file of commandline.runWorkerFlag, which makes the command the worker of another run of it
 	// (workers.maxon). Only the command itself reads it: the options of its compiles (blank) have none.
-	var worker as Option with String
+	var worker as WorkerName
 	// log is the level of each category of the compiler's log (--log=), whose lines say what a run did and change nothing it makes.
 	var log as CompilerLog
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{program: ast.ProgramChoice.ordinary, scratches: scratches.clone(), store: Option.none, signals: Option.none, home: home, defines: projectfile.Defines.create(0), foreignLibraries: projectfile.ForeignEntries.create(0), foreignLooks: freeze(ForeignLooks.create(0)), heldSources: freeze(project.SourceFileList.create(0)), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, keepsTyping: false, keepsCode: false, plant: Option.none, foreignParts: Option.none, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, searchedFrom: Option.none, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, reversesSettling: false, forcedSharing: Option.none, oneTaskAtATime: false, work: toolchild.WorkAsk.none(), replaysCommand: false, progressFile: Option.none, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, owesNoMain: false, declarationsOnly: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", cacheTemporary: Option.none, cacheUse: CacheUse.none, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reachesAlso: ast.StringList.create(0), holdsWholeLibrary: false, checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
+		return Options{program: ast.ProgramChoice.ordinary, scratches: scratches.clone(), store: HeldStore.unopened, signals: CommandSignals.detached, home: home, defines: projectfile.Defines.create(0), foreignLibraries: projectfile.ForeignEntries.create(0), foreignLooks: freeze(ForeignLooks.create(0)), heldSources: freeze(project.SourceFileList.create(0)), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: SidecarFlag.omitted, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, keepsTyping: false, keepsCode: false, plant: TestPlant.clean, foreignParts: LinkParts.automatic, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, searchedFrom: SearchStart.automatic, timings: false, metrics: "", trace: "", traceHold: TraceStop.free, reversesModules: false, reversesSettling: false, forcedSharing: SharePolicy.automatic, oneTaskAtATime: false, work: toolchild.WorkAsk.none(), replaysCommand: false, progressFile: ProgressFile.quiet, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: project.TestsRoot.undecided, compilesTestsOnly: false, checksTests: false, owesNoMain: false, declarationsOnly: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", cacheTemporary: CacheTemporary.system, cacheUse: CacheUse.none, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reachesAlso: ast.StringList.create(0), holdsWholeLibrary: false, checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: WorkerName.omitted, log: CompilerLog.new()}
 	end 'new'
 
-	// sharing is how the tasks of the compile split their work, none for as the processors allow (table.Shares).
-	function sharing() returns Option with table.ForcedSharing
-		return Option.some(table.ForcedSharing.never) if oneTaskAtATime else forcedSharing.clone()
+	// sharing is how the tasks of the compile split their work (table.Shares).
+	function sharing() returns table.ForcedSharing
+		if oneTaskAtATime then return table.ForcedSharing.never
+		return match forcedSharing 'forced'
+			forced(how) gives how
+			automatic gives table.ForcedSharing.asWorthwhile
+		end 'forced'
 	end 'sharing'
 
 	// records is whether the compiles of the process record what they are at.
@@ -353,7 +431,7 @@ type Options
 		replaysCommand = true
 		metrics = ""
 		trace = ""
-		traceHold = Option.none
+		traceHold = TraceStop.free
 		emitMap = false
 		deliversBuild = false
 	end 'replays'
@@ -405,8 +483,8 @@ type Options
 	// signalWatch is signals, which a command that runs a program or serves a session has.
 	function signalWatch() returns toolchild.CommandSignals.handle
 		return match signals 'signals'
-			some(watch) gives watch.clone()
-			none panic("driver: a command runs a program or a session with no watch of its signals (Options.signals)")
+			connected(watch) gives watch.clone()
+			detached panic("driver: a command runs a program or a session with no watch of its signals (Options.signals)")
 		end 'signals'
 	end 'signalWatch'
 
@@ -486,17 +564,17 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	let firstArgument = try args.get(1) otherwise ""
 	if firstArgument.startsWith(replay.seedPrefix) then return runWithHashSeed(firstArgument, args: args, signals: signals)
 	var options = Options.new(project.findHome(), scratches: scratches)
-	options.store = Option.some(store.clone())
-	options.signals = Option.some(signals.clone())
+	options.store = HeldStore.retained(store.clone())
+	options.signals = CommandSignals.connected(signals.clone())
 	options.commandLine = args.clone()
-	options.progressFile = takenTestProgressFile()
+	options.progressFile = try ProgressFile.named(try takenTestProgressFile()) otherwise ProgressFile.quiet
 	var command = ""
 	var words = StringArray.create(0)
 	var positionals = StringArray.create(0)
 	var seen = StringArray.create(0)
 	var output = ""
 	var unknownTarget = ""
-	var malformed = Option.none as Option with MalformedValue
+	var malformed = ArgumentState.valid
 	var programArguments = false
 	var askedDebugInfo = DebugInfoAsk.unsaid
 	for i in 1 upto args.count() 'arguments'
@@ -576,12 +654,12 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 			end 'codegen' else if arg == commandline.exitOnStdinEofFlag 'ordered'
 				options.ordered = true
 			end 'ordered' else if hasPrefix(arg, prefix: commandline.runWorkerFlag) 'runWorker'
-				options.worker = Option.some(afterPrefix(arg, prefix: commandline.runWorkerFlag).clone())
+				options.worker = WorkerName.named(afterPrefix(arg, prefix: commandline.runWorkerFlag).clone())
 			end 'runWorker' else if arg == commandline.timingsFlag 'timings'
 				options.timings = true
 			end 'timings' else if hasPrefix(arg, prefix: commandline.traceFlag) 'trace'
 				options.trace = afterPrefix(arg, prefix: commandline.traceFlag).clone()
-				options.traceHold = traceHoldAsked()
+				options.traceHold = try TraceStop.held(try traceHoldAsked()) otherwise TraceStop.free
 			end 'trace' else if hasPrefix(arg, prefix: commandline.metricsFlag) 'metrics'
 				options.metrics = afterPrefix(arg, prefix: commandline.metricsFlag).clone()
 			end 'metrics' else if hasPrefix(arg, prefix: commandline.emitIrFunctionFlag) 'irFunction'
@@ -591,41 +669,41 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 				output = afterPrefix(arg, prefix: commandline.outputFlag).clone()
 			end 'output' else if hasPrefix(arg, prefix: commandline.targetFlag) 'target'
 				let name = afterPrefix(arg, prefix: commandline.targetFlag)
-				match consumes ast.targetNamed(name) 'named'
-					some(target) then options.target = target
-					none then unknownTarget = name.clone()
-				end 'named'
+				if let target = try ast.targetNamed(name) 'named'
+					options.target = target
+				end 'named' else 'none'
+					unknownTarget = name.clone()
+				end 'none'
 			end 'target' else if hasPrefix(arg, prefix: commandline.programFlag) 'program'
 				options.program = ast.ProgramChoice.marked(afterPrefix(arg, prefix: commandline.programFlag).clone())
 			end 'program' else if hasPrefix(arg, prefix: commandline.defineFlag) 'define'
 				match consumes projectfile.defineFromPair(afterPrefix(arg, prefix: commandline.defineFlag)) 'pair'
 					pair(define) then options.defines.push(define)
-					noSeparator then malformed = Option.some(MalformedValue.make(arg.clone(), fix: "{commandline.defineFlag} takes <name>=<value>"))
+					noSeparator then malformed = ArgumentState.malformed(MalformedValue.make(arg.clone(), fix: "{commandline.defineFlag} takes <name>=<value>"))
 				end 'pair'
 			end 'define' else if hasPrefix(arg, prefix: commandline.logFlag) 'log'
-				match consumes logSettingOf(afterPrefix(arg, prefix: commandline.logFlag)) 'setting'
-					some(setting) then options.log.apply(setting)
-					none then malformed = Option.some(MalformedValue.make(arg.clone(), fix: logFix()))
-				end 'setting'
+				if let setting = try logSettingOf(afterPrefix(arg, prefix: commandline.logFlag)) 'setting'
+					options.log.apply(setting)
+				end 'setting' else 'none'
+					malformed = ArgumentState.malformed(MalformedValue.make(arg.clone(), fix: logFix()))
+				end 'none'
 			end 'log' else 'commandOption'
 				words.push(arg.clone())
 			end 'commandOption'
 		end 'option'
 	end 'arguments'
-	match commandline.refusalOfCommandLine(command, options: seen, words: positionals) 'refused'
-		some(code) then return code
-		none then break
+	try commandline.refuseCommandLine(command, options: seen, words: positionals) otherwise (refused) 'refused'
+		return refused.exitCode()
 	end 'refused'
-	options.sidecarFlag = commandline.sidecarFlagIn(seen)
+	if let flag = try commandline.sidecarFlagIn(seen) 'sidecar'
+		options.sidecarFlag = SidecarFlag.required(flag)
+	end 'sidecar'
 	match malformed 'malformed'
-		some(value) then return refusedOptionValue(value, command: command)
-		none then break
+		malformed(value) then return refusedOptionValue(value, command: command)
+		valid then break
 	end 'malformed'
 	let orderValue = try Process.environmentVariable(sourceOrderVariable) otherwise ""
-	match sourceOrderNamed(orderValue) 'sourceOrder'
-		some(order) then options.sourceOrder = order
-		none then return refusedSourceOrder(orderValue, command: command)
-	end 'sourceOrder'
+	options.sourceOrder = try sourceOrderNamed(orderValue) otherwise return refusedSourceOrder(orderValue, command: command)
 	if unknownTarget != "" 'unknownTarget'
 		printError("error: unknown --target '{unknownTarget}' (expected one of: {ast.targetRoster()})\n")
 		return diagnosticsExitCode
@@ -645,20 +723,23 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 		return 0
 	end 'noCommand'
 	if options.target.isWasm() 'wasm'
-		match refusedForWasm(seen, command: command, target: options.target) 'refused'
-			some(code) then return code
-			none then break
+		try refusedForWasm(seen, command: command, target: options.target) otherwise (exit) 'refused'
+			return exit.code()
 		end 'refused'
 	end 'wasm'
 	var rest = StringArray.create(0)
 	rest.push(command.clone())
 	rest.append(words.clone())
 	options.buildsFor(command, asked: askedDebugInfo)
-	if options.sidecarFlag.isSome() and not options.debugInfo then return refusedWithoutSidecar(options.sidecarFlag.unwrap(), projectTurnsOff: false)
-	if options.worker.isSome() 'asked'
-		match takeRunAsk(command, options: options) 'ask'
-			some(code) then return code
-			none then break
+	if not options.debugInfo 'withoutSidecar'
+		match options.sidecarFlag 'flag'
+			required(flag) then return refusedWithoutSidecar(flag, projectTurnsOff: false)
+			omitted then break
+		end 'flag'
+	end 'withoutSidecar'
+	if options.worker.isNamed() 'asked'
+		if let code = try takeRunAsk(command, options: options) 'ask'
+			return code
 		end 'ask'
 	end 'asked'
 	if options.metrics != "" 'metrics'
@@ -667,7 +748,7 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 		end 'refused'
 	end 'metrics'
 	// A worker says nothing that its run has said.
-	if commandline.warnsOfUnmadeCache(command) and not options.worker.isSome() 'warns'
+	if commandline.warnsOfUnmadeCache(command) and not options.worker.isNamed() 'warns'
 		warnOfUnmadeCache()
 		try store.warnOfRefusals() otherwise panic("driver: the writer of the build cache ended before its command")
 	end 'warns'
@@ -679,27 +760,43 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	toolchild.exitWatched(watch, scratches: options.scratches, code: code)
 end 'run'
 
-// wasmRefusalOf is why a build for a WebAssembly target cannot honour the option flag, none for an option it honours.
-function wasmRefusalOf(flag String) returns Option with String
-	if flag == commandline.coverageFlag or flag == commandline.heapProfileFlag then return Option.some("a WebAssembly program has no debug-info sidecar, which places what it counts")
-	if flag == commandline.debugStreamFlag then return Option.some("a WebAssembly program shares no segment with a monitor, which the debug stream writes its events to")
-	if flag == commandline.emitMapFlag then return Option.some("a WebAssembly module has no symbol map: its functions are numbered")
-	if flag == commandline.fastPreemptionFlag then return Option.some("a WebAssembly program is never preempted")
-	if flag == commandline.keepEntryChecksFlag then return Option.some("a WebAssembly function has no entry check, since no stack of a WebAssembly program grows")
-	return Option.none
+// CommandRefusal is why what was asked of the driver is refused: its one error that carries nothing but the reason.
+union CommandRefusal implements Error
+	refused(reason String)
+
+	function message() returns String
+		return match self 'problem'
+			refused(reason) gives reason.clone()
+		end 'problem'
+	end 'message'
+end 'CommandRefusal'
+
+// wasmRefusalOf throws why a build for a WebAssembly target cannot honour the option flag, where it cannot.
+function wasmRefusalOf(flag String) throws CommandRefusal
+	if flag == commandline.coverageFlag or flag == commandline.heapProfileFlag then throw CommandRefusal.refused("a WebAssembly program has no debug-info sidecar, which places what it counts")
+	if flag == commandline.debugStreamFlag then throw CommandRefusal.refused("a WebAssembly program shares no segment with a monitor, which the debug stream writes its events to")
+	if flag == commandline.emitMapFlag then throw CommandRefusal.refused("a WebAssembly module has no symbol map: its functions are numbered")
+	if flag == commandline.fastPreemptionFlag then throw CommandRefusal.refused("a WebAssembly program is never preempted")
+	if flag == commandline.keepEntryChecksFlag then throw CommandRefusal.refused("a WebAssembly function has no entry check, since no stack of a WebAssembly program grows")
 end 'wasmRefusalOf'
 
-// refusedForWasm refuses the first of the options seen that a build for the WebAssembly target has no implementation of
-// (wasmRefusalOf), as E3104 refuses a call of what the target's system lacks, and is the code the command's refusal ends with.
-function refusedForWasm(seen StringArray, command String, target ast.Target) returns Option with ExitCode
+union CommandExit implements Error
+	refused(code ExitCode)
+
+	function code() returns ExitCode
+		return match self 'exit'
+			refused(code) gives code
+		end 'exit'
+	end 'code'
+end 'CommandExit'
+
+function refusedForWasm(seen StringArray, command String, target ast.Target) throws CommandExit
 	for flag in seen 'seen'
-		let refusal = wasmRefusalOf(flag)
-		if refusal.isSome() 'refused'
-			printError("error: {flag} has no {target.name()} implementation: {refusal.unwrap()}\n")
-			return Option.some(commandline.refusedExitCodeOf(command))
+		try wasmRefusalOf(flag) otherwise (refusal) 'refused'
+			printError("error: {flag} has no {target.name()} implementation: {refusal.message()}\n")
+			throw CommandExit.refused(commandline.refusedExitCodeOf(command))
 		end 'refused'
 	end 'seen'
-	return Option.none
 end 'refusedForWasm'
 
 // dispatched is the code that dispatch ends command with, or refusedOutput's where an output could not be written.
@@ -713,7 +810,7 @@ end 'dispatched'
 // judged is code, the code a command ends with, which the worker of another run says on the last line of its report: without
 // one, that run takes the worker's end for a death of the compiler.
 function judged(code ExitCode, options Options) returns ExitCode
-	if options.worker.isSome() then sendReport(WorkerMessage.verdict(code))
+	if options.worker.isNamed() then sendReport(WorkerMessage.verdict(code))
 	return code
 end 'judged'
 
@@ -761,10 +858,7 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	if command == commandline.safeffiCommandName then return try safeffiCommand(rest, output: output, options: options)
 	let path = (try rest.get(1) otherwise panic("driver: the roster gives {command} a path at least")).clone()
 	if command == commandline.checkCommandName 'check'
-		match judgedByPinnedRelease(command, paths: [path.clone()], options: options) 'release'
-			some(code) then return code
-			none then return checkPath(path, options: options)
-		end 'release'
+		return try judgedByPinnedRelease(command, paths: [path.clone()], options: options) otherwise return checkPath(path, options: options)
 	end 'check'
 	if command == commandline.executeCommandName then return try executeProgram(path, arguments: wordsFrom(rest, first: 2), options: options)
 	if command == commandline.fmtCommandName then return try formatCommand(rest)
@@ -788,7 +882,7 @@ end 'takesSignals'
 // decided by the words as well as the command: a command that serves sessions also has forms that read nothing, and one that
 // were taken for a session would never see its parent's order.
 function readsInputAsData(command String, rest StringArray) returns bool
-	if command == commandline.lspCommandName then return not questionAsked(rest).isSome()
+	if command == commandline.lspCommandName then return not asksQuestion(rest)
 	if command != commandline.debugCommandName then return command == commandline.mcpCommandName or command == commandline.dapCommandName
 	match debugFormOf(rest) 'form'
 		batch or
@@ -819,10 +913,10 @@ let sourceOrderVariable = "MAXON_SOURCE_ORDER"
 let reversedSourceOrder = "reversed"
 
 // sourceOrderNamed is the order that value, of sourceOrderVariable, names, where unset reads as empty: forward.
-function sourceOrderNamed(value String) returns Option with ast.SourceOrder
-	if value == "" then return Option.some(ast.SourceOrder.forward)
-	if value == reversedSourceOrder then return Option.some(ast.SourceOrder.reversed)
-	return Option.none
+function sourceOrderNamed(value String) returns ast.SourceOrder throws Miss
+	if value == "" then return ast.SourceOrder.forward
+	if value == reversedSourceOrder then return ast.SourceOrder.reversed
+	throw Miss.notFound
 end 'sourceOrderNamed'
 
 // refusedSourceOrder refuses every command, before it runs, under a value of sourceOrderVariable that names no order.
@@ -850,7 +944,7 @@ end 'buildCommand'
 // buildThroughSteps compiles and runs the program of each run of a project file until one describes the build, and builds it
 // to output, the executable that --output= names or "".
 function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode throws ast.OutputRefusal
-	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
+	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: BuildControl.free) 'step'
 		resolved(described, settings) gives try buildDescribed(described, settings: settings, output: output, options: options)
 		rooted(directory, _) gives try buildRoot(directory, output: output, options: options)
 		ended(code) gives code
@@ -874,7 +968,7 @@ end 'StepsEnd'
 // says, until one describes a build or the runs end; hold holds each runner's build (buildPath). Each runner is built with the
 // home of the command's options, reports its compile as they do (--timings, --metrics=) and takes the build cache for what
 // their use gives it (CacheUse.ofRunner), with none of their other options.
-function describedThroughSteps(consumes step projectfile.Step, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
+function describedThroughSteps(consumes step projectfile.Step, options Options, streams projectfile.ProgramStreams, hold BuildControl) returns StepsEnd
 	return match consumes step 'step'
 		run(request) gives describedAfterRunner(request, options: options, streams: streams, hold: hold)
 		resolved(described) gives settledEnd(described, target: options.target)
@@ -896,10 +990,9 @@ end 'settledEnd'
 // describedAfterRunner compiles the program of the run, with its target as the function it starts in, runs it, and goes on
 // through the steps after it, or ends stopped where hold stopped the build. The compile gives its errors back, as the
 // refusal of a program that could not be built. A run inside a run of the same target or task is refused before it is compiled.
-function describedAfterRunner(request projectfile.RunRequest, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
-	match consumes projectfile.refusedAgain(request) 'again'
-		some(refused) then return describedThroughSteps(refused, options: options, streams: streams, hold: hold)
-		none then break
+function describedAfterRunner(request projectfile.RunRequest, options Options, streams projectfile.ProgramStreams, hold BuildControl) returns StepsEnd
+	try projectfile.requireNotRunning(request) otherwise (running) 'again'
+		return describedThroughSteps(running.refusal(), options: options, streams: streams, hold: hold)
 	end 'again'
 	var swept = StringArray.create(0)
 	let runner = try projectfile.runnerPath(request, extension: executableExtension(hostTarget()), swept: swept) otherwise (refusal) 'unplaced'
@@ -939,12 +1032,12 @@ function describedAfterRunner(request projectfile.RunRequest, options Options, s
 			toolchild.exitAsCommand(options.scratches, ordered: options.ordered, code: 0)
 		end 'notRunAgain'
 		match options.progressFile 'progress'
-			some(file) then toolchild.noteProjectFileRun(file)
-			none then break
+			named(file) then toolchild.noteProjectFileRun(file)
+			quiet then break
 		end 'progress'
 		match hold 'hold'
-			some(held) then held.programStarts()
-			none then break 'hold'
+			held(held) then held.programStarts()
+			free then break 'hold'
 		end 'hold'
 		let files = projectfile.RunnerFiles.beside(runner)
 		let written = [files.description.clone(), files.mark.clone()]
@@ -988,9 +1081,8 @@ function builtAndRepeated(source String, output String, settings projectfile.Set
 	if reportBreakingChanges(projectDir) == RecordVerdict.refused then return commandline.refusedExitCode
 	var built = options.builtWith(settings)
 	built.recordedProject = ProjectRecord.keptFor(projectDir.clone())
-	match consumes sidecarRefusal(built, settings: settings) 'sidecar'
-		some(code) then return code
-		none then break
+	try sidecarRefusal(built, settings: settings) otherwise (exit) 'sidecar'
+		return exit.code()
 	end 'sidecar'
 	built.keepsRunning = rebuild
 	let code = try deliveredBuild(source, output: output, options: built)
@@ -998,13 +1090,11 @@ function builtAndRepeated(source String, output String, settings projectfile.Set
 	return exitOf(projectfile.repeatedWithOutput(output, target: options.target, input: options.programInput(projectfile.ProgramPlace.followed)))
 end 'builtAndRepeated'
 
-// sidecarRefusal is the exit of a build under settings, once it is refused, where built, its options, were given an option that
-// needs the debug-info sidecar and write none.
-function sidecarRefusal(built Options, settings projectfile.Settings) returns Option with ExitCode
-	if built.debugInfo then return Option.none
+function sidecarRefusal(built Options, settings projectfile.Settings) throws CommandExit
+	if built.debugInfo then return
 	match built.sidecarFlag 'sidecar'
-		some(flag) then return Option.some(refusedWithoutSidecar(flag, projectTurnsOff: not settings.debugInfo))
-		none then return Option.none
+		required(flag) then throw CommandExit.refused(refusedWithoutSidecar(flag, projectTurnsOff: not settings.debugInfo))
+		omitted then return
 	end 'sidecar'
 end 'sidecarRefusal'
 
@@ -1022,9 +1112,8 @@ end 'refusedWithoutSidecar'
 // runCommand is `run`: the task of the working directory's file of tasks that the first word names, with the words after it
 // as its arguments, or with none the list of its tasks (maxon-bin/projectfile). The first commandline.programArgumentsMark only ends the flags.
 function runCommand(rest StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
-	match runByPinnedRelease(options) 'release'
-		some(code) then return code
-		none then break
+	if let code = try runByPinnedRelease(options) 'release'
+		return code
 	end 'release'
 	var words = ast.StringList.create(0)
 	var marked = false
@@ -1067,7 +1156,7 @@ function checkedAt(place ProgramPlace, options Options) returns ExitCode
 		var errs = checkErrorsOf(place.path, options: checked)
 		return report(errs)
 	end 'tests'
-	return buildPath(place.path, output: "", options: checked, hold: Option.none).unstopped().code
+	return buildPath(place.path, output: "", options: checked, hold: BuildControl.free).unstopped().code
 end 'checkedAt'
 
 // checkErrorsOf are what refuses the check of the program at path. `check --tests` accepts nothing that `check` of it refuses:
@@ -1077,32 +1166,28 @@ end 'checkedAt'
 function checkErrorsOf(path String, options Options) returns diag.ErrorList
 	var answered = options.clone()
 	answered.answersErrors = true
-	var first = buildPath(path, output: "", options: answered, hold: Option.none).unstopped()
+	var first = buildPath(path, output: "", options: answered, hold: BuildControl.free).unstopped()
 	var errs = exchange(first.errors, value: diag.ErrorList.create(0))
 	if not options.checksTests then return errs
 	let scope = TestlessScope.after(errs, met: first.met.clone()) if first.testsBesideSources else TestlessScope.nothing
-	let from = scope.checksFrom()
-	if from.isSome() 'testless'
+	if let from = try scope.checksFrom() 'testless'
 		var built = answered.clone()
 		built.checksTests = false
 		built.owesNoMain = true
-		built.checksFrom = from.unwrap()
+		built.checksFrom = from
 		built.trace = ""
-		built.traceHold = Option.none
+		built.traceHold = TraceStop.free
 		// A compile with no error compared the declarations of the C libraries and said what it could not decide.
 		if errs.isEmpty() then built.foreignLooks = freeze(ForeignLooks.create(0))
-		var second = buildPath(path, output: "", options: built, hold: Option.none).unstopped()
+		var second = buildPath(path, output: "", options: built, hold: BuildControl.free).unstopped()
 		addErrorsAtNewPlaces(errs, found: second.errors)
 	end 'testless'
 	return errs
 end 'checkErrorsOf'
 
-// refusedProgramPath is the exit of command, refused the program at path (programPathRefusal) once it is printed, or none where
-// the path names a program.
-function refusedProgramPath(command String, path String, home ast.Home) returns Option with ExitCode
-	return match consumes programPathRefusal(command, path: path, home: home) 'refused'
-		some(reason) gives Option.some(printedRefusal(reason, code: commandline.refusedExitCodeOf(command)))
-		none gives Option.none
+function refusedProgramPath(command String, path String, home ast.Home) throws CommandExit
+	try programPathRefusal(command, path: path, home: home) otherwise (reason) 'refused'
+		throw CommandExit.refused(printedRefusal(reason.message(), code: commandline.refusedExitCodeOf(command)))
 	end 'refused'
 end 'refusedProgramPath'
 
@@ -1118,9 +1203,8 @@ end 'printedRefusal'
 // compiles every path given as one program.
 function buildPaths(paths StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	let path = try paths.first() otherwise panic("driver: a build of paths names none")
-	match consumes refusedProgramPath(commandline.buildCommandName, path: path, home: options.home) 'refused'
-		some(code) then return code
-		none then break
+	try refusedProgramPath(commandline.buildCommandName, path: path, home: options.home) otherwise (exit) 'refused'
+		return exit.code()
 	end 'refused'
 	if project.isDirectoryPath(path) then return try buildThroughSteps(projectfile.directoryBuildStep(path, word: projectfile.DirectoryWord.sole, depth: 0, kind: projectfile.RunKind.built, basis: projectfile.Basis.none()), output: output, options: options)
 	return try buildRoot(path, output: output, options: options)
@@ -1136,9 +1220,8 @@ function buildRoot(path String, output String, options Options) returns ExitCode
 		refused(refusal) then return printRefusal(refusal)
 	end 'settings'
 	let built = options.builtWith(settings)
-	match consumes sidecarRefusal(built, settings: settings) 'sidecar'
-		some(code) then return code
-		none then break
+	try sidecarRefusal(built, settings: settings) otherwise (exit) 'sidecar'
+		return exit.code()
 	end 'sidecar'
 	return match consumes projectfile.pathOutput(path, requested: output, target: options.target, program: built.program) 'output'
 		named(exe) gives try deliveredBuild(path, output: exe, options: built)
@@ -1151,10 +1234,16 @@ function isRunner(command String) returns bool
 	return command == commandline.corpusCommandName or command == commandline.specTestCommandName or command == commandline.testCommandName or command == commandline.selftestCommandName or command == commandline.fuzzCommandName
 end 'isRunner'
 
+// executableStemBytes bounds what a temporary executable takes of its program's name, which leaves room for all that goes
+// round it in the names of the executable, its sidecar and its staging.
+let executableStemBytes = 64 as Count
+
 // executableName is the name that execute gives the executable of the program at path: the name of the file or directory
-// that path leads to, without its extension and with the executable's.
+// that path leads to, without its extension and with the executable's. The system takes the name, and can delete it, whatever
+// path is: it is cut, and holds no `:`, which Windows reads as a stream of a file.
 function executableName(path String, suffix String) returns String
-	return "{project.withoutExtension(ast.lastComponent(project.absolutePath(path)))}{suffix}"
+	let stem = project.withoutExtension(ast.lastComponent(project.absolutePath(path))).replace(":", with: "_")
+	return "{table.utf8Prefix(stem, most: executableStemBytes)}{suffix}"
 end 'executableName'
 
 let dotByte = 46 as Byte
@@ -1162,9 +1251,8 @@ let dotByte = 46 as Byte
 // executeProgram builds the program to a temporary executable, with the settings that `check` of it takes (programSettings)
 // and its C declarations followed, runs it and passes on what it wrote and its exit code.
 function executeProgram(path String, arguments StringArray, options Options) returns ExitCode throws ast.OutputRefusal
-	match consumes refusedProgramPath(commandline.executeCommandName, path: path, home: options.home) 'refused'
-		some(code) then return code
-		none then break
+	try refusedProgramPath(commandline.executeCommandName, path: path, home: options.home) otherwise (exit) 'refused'
+		return exit.code()
 	end 'refused'
 	var building as Options
 	match consumes programSettings(path, compiles: true, options: options) 'settings'
@@ -1262,14 +1350,6 @@ function counted(count Count, one String, many String) returns String
 	if count == 1 then return "{count} {one}"
 	return "{count} {many}"
 end 'counted'
-
-// heldText is the text that text holds, or absent where it holds none.
-function heldText(text Option with String, absent String) returns String
-	return match text 'text'
-		some(held) gives held.clone()
-		none gives absent.clone()
-	end 'text'
-end 'heldText'
 
 function report(mutates errs diag.ErrorList) returns ExitCode
 	printError(diagnosticsText(errs, sections: SourceSections.create(0)))

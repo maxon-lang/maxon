@@ -52,17 +52,30 @@ let importExportAs = 4 as Count
 // The characters that decorate a symbol of x86 ahead of its name.
 let importPrefixes = ["?", "@", "_"]
 
+// PartSection are the bytes of a section of an import table that a member of GNU's form may have.
+union PartSection
+	absent
+	held(span target.FileSpan)
+
+	function isHeld() returns bool
+		return match self 'section'
+			absent gives false
+			held gives true
+		end 'section'
+	end 'isHeld'
+end 'PartSection'
+
 // GnuImportPart is what a member of GNU's form holds of an import table.
 type GnuImportPart
 	var processor as LibraryProcessor
 	var at as Count
 	var describes as bool
-	var importName as Option with target.FileSpan
-	var dllName as Option with target.FileSpan
+	var importName as PartSection
+	var dllName as PartSection
 	var defined as ast.StringList
 	var undefined as ast.StringList
 
-	static function make(consumes processor LibraryProcessor, at Count, describes bool, consumes importName Option with target.FileSpan, consumes dllName Option with target.FileSpan, consumes defined ast.StringList, consumes undefined ast.StringList) returns GnuImportPart
+	static function make(consumes processor LibraryProcessor, at Count, describes bool, consumes importName PartSection, consumes dllName PartSection, consumes defined ast.StringList, consumes undefined ast.StringList) returns GnuImportPart
 		return GnuImportPart{processor: processor, at: at, describes: describes, importName: importName, dllName: dllName, defined: defined, undefined: undefined}
 	end 'make'
 end 'GnuImportPart'
@@ -87,8 +100,8 @@ end 'coffMember'
 function coffObject(file ByteArray, image target.FileSpan, header CoffHeader, mutates budget NameBudget, mutates set ImageSet, mutates parts GnuImportParts) returns MemberRead throws target.FieldError
 	var imports = false
 	var describes = false
-	var importName = Option.none as Option with target.FileSpan
-	var dllName = Option.none as Option with target.FileSpan
+	var importName = PartSection.absent
+	var dllName = PartSection.absent
 	let sections = try coffSectionsOf(file, image: image, header: header)
 	let ofLinkTime = try isForLinkTime(file, image: image, header: header, sections: sections)
 	if ofLinkTime then return MemberRead.notALibrary(MemberRefusal.linkTimeCode(LinkTimeCompiler.gcc).describe())
@@ -98,9 +111,9 @@ function coffObject(file ByteArray, image target.FileSpan, header CoffHeader, mu
 		let ofDescriptor = try coffSectionNameStartsWith(file, image: image, header: header, section: section, prefix: descriptorSection)
 		if ofDescriptor then describes = true
 		let ofImportName = try coffSectionNameStartsWith(file, image: image, header: header, section: section, prefix: importNameSection)
-		if ofImportName then importName = Option.some(try coffSectionBytes(file, image: image, section: section))
+		if ofImportName then importName = PartSection.held(try coffSectionBytes(file, image: image, section: section))
 		let ofDllName = try coffSectionNameStartsWith(file, image: image, header: header, section: section, prefix: dllNameSection)
-		if ofDllName then dllName = Option.some(try coffSectionBytes(file, image: image, section: section))
+		if ofDllName then dllName = PartSection.held(try coffSectionBytes(file, image: image, section: section))
 	end 'sections'
 	let processor = coffProcessorOf(header.machine)
 	let externals = try coffExternalsOf(file, image: image, header: header, budget: budget)
@@ -108,7 +121,7 @@ function coffObject(file ByteArray, image target.FileSpan, header CoffHeader, mu
 		var defined = ast.StringList.create(0)
 		var undefined = ast.StringList.create(0)
 		for symbol in externals 'symbols'
-			if symbol.definition.isSome() 'defined'
+			if symbol.definition.isDefinition() 'defined'
 				defined.push(symbol.name.clone())
 			end 'defined' else 'undefined'
 				undefined.push(symbol.name.clone())
@@ -118,7 +131,7 @@ function coffObject(file ByteArray, image target.FileSpan, header CoffHeader, mu
 		parts.push(GnuImportPart.make(processor, at: image.start, describes: describes, importName: importName, dllName: dllName, defined: defined, undefined: undefined))
 		return MemberRead.read
 	end 'machinery'
-	let at = set.draftAt(processor, system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: Option.none as Option with String)
+	let at = set.draftAt(processor, system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: OwnName.unnamed)
 	for symbol in externals 'names'
 		if not isCoffFunction(sections, symbol: symbol) then continue 'names'
 		// The compiler for x86 puts an underscore before a C name.
@@ -190,7 +203,7 @@ end 'shortImportOf'
 
 function shortImportMember(file ByteArray, image target.FileSpan, mutates budget NameBudget, mutates set ImageSet) returns MemberRead throws target.FieldError
 	let import = try shortImportOf(file, image: image, budget: budget)
-	let at = set.draftAt(coffProcessorOf(import.machine), system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: Option.some(import.dll.clone()))
+	let at = set.draftAt(coffProcessorOf(import.machine), system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: OwnName.named(import.dll.clone()))
 	if (import.kinds and importTypeMask) != importCode then return MemberRead.read
 	let symbol = import.symbol.clone()
 	let nameType = (import.kinds shr importNameTypeShift) and importNameTypeMask
@@ -223,25 +236,23 @@ end 'withoutImportPrefix'
 function addGnuImports(file ByteArray, parts GnuImportParts, mutates budget NameBudget, mutates set ImageSet) throws target.FieldError
 	var dllOfEnd = table.StringMap.new() as table.StringMap with String
 	for part in parts 'ends'
-		if part.describes or part.importName.isSome() then continue 'ends'
+		if part.describes or part.importName.isHeld() then continue 'ends'
 		match part.dllName 'named'
-			some(section) then try addDllName(file, section: section, defined: part.defined, budget: budget, dllOf: dllOfEnd)
-			none then continue 'ends'
+			held(section) then try addDllName(file, section: section, defined: part.defined, budget: budget, dllOf: dllOfEnd)
+			absent then continue 'ends'
 		end 'named'
 	end 'ends'
 	var dllOfDescriptor = table.StringMap.new() as table.StringMap with String
 	for part in parts 'descriptors'
 		if not part.describes then continue 'descriptors'
-		match dllOfFirst(part.undefined, dllOf: dllOfEnd) 'referred'
-			some(dll) then nameDll(part.defined, dll: dll, dllOf: dllOfDescriptor)
-			none then continue 'descriptors'
-		end 'referred'
+		let dll = try dllOfFirst(part.undefined, dllOf: dllOfEnd) otherwise continue 'descriptors'
+		nameDll(part.defined, dll: dll, dllOf: dllOfDescriptor)
 	end 'descriptors'
 	for part in parts 'functions'
-		if part.describes or not part.dllName.isSome() then continue 'functions'
+		if part.describes or not part.dllName.isHeld() then continue 'functions'
 		match part.importName 'imported'
-			some(section) then try addImport(file, part: part, section: section, dllOf: dllOfDescriptor, budget: budget, set: set)
-			none then continue 'functions'
+			held(section) then try addImport(file, part: part, section: section, dllOf: dllOfDescriptor, budget: budget, set: set)
+			absent then continue 'functions'
 		end 'imported'
 	end 'functions'
 end 'addGnuImports'
@@ -257,22 +268,18 @@ function nameDll(symbols ast.StringList, dll String, mutates dllOf table.StringM
 end 'nameDll'
 
 // dllOfFirst is the DLL of the first of the symbols that one is known for.
-function dllOfFirst(symbols ast.StringList, dllOf table.StringMap with String) returns Option with String
+function dllOfFirst(symbols ast.StringList, dllOf table.StringMap with String) returns String throws Miss
 	for symbol in symbols 'symbols'
-		if dllOf.has(symbol) then return Option.some((try dllOf.get(symbol) otherwise panic("objects: a symbol that the map has and does not give")).clone())
+		if dllOf.has(symbol) then return (try dllOf.get(symbol) otherwise panic("objects: a symbol that the map has and does not give")).clone()
 	end 'symbols'
-	return Option.none
+	throw Miss.notFound
 end 'dllOfFirst'
 
 function addImport(file ByteArray, part GnuImportPart, section target.FileSpan, dllOf table.StringMap with String, mutates budget NameBudget, mutates set ImageSet) throws target.FieldError
-	var dll as String
-	match dllOfFirst(part.undefined, dllOf: dllOf) 'referred'
-		some(found) then dll = found.clone()
-		none then throw target.FieldError.impossible("an import whose DLL the library does not name", at: part.at)
-	end 'referred'
+	let dll = try dllOfFirst(part.undefined, dllOf: dllOf) otherwise throw target.FieldError.impossible("an import whose DLL the library does not name", at: part.at)
 	// One member names the DLL for them all, and the image of each import is found by that name.
 	try budget.charge(dll, at: part.at)
-	let at = set.draftAt(part.processor, system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: Option.some(dll))
+	let at = set.draftAt(part.processor, system: LibrarySystem.targeted(ast.TargetSystem.windows), ownName: OwnName.named(dll))
 	// An import by number has no name.
 	if section.length <= importHintBytes or not importsCode(part.defined) then return
 	set.addName(at, name: try stringTableName(file, strings: section, at: importHintBytes, budget: budget))

@@ -88,49 +88,53 @@ function readPack(mutates r Reader, name CToken) throws Stop
 		end 'tokens'
 	end 'names'
 	try expandLine(r, from: 1)
+	if isShownPack(r, tokens: r.expanded, name: name) then return
 	let action = try packAction(r, tokens: r.expanded, name: name)
-	match action 'action'
-		some(found) then r.packs.push(found.clone())
-		none then return
-	end 'action'
+	r.packs.push(action.clone())
 	let text = try table.predecessor(r.packs.count()) as SpellingId otherwise panic("cheader: more packs than their bound")
 	try r.countInAll(1)
 	r.output.push(CToken.make(CTokenKind.pack, spaceBefore: false, text: text, place: name.place, use: name.use))
 end 'readPack'
 
-// packAction reads the tokens after `pack`: `()`, `(n)`, `(show)`, `(push)`, `(push, n)`, `(push, name)`, `(push, name, n)` and the
-// same with pop. It is none for `(show)`, which does nothing.
-function packAction(r Reader, tokens CTokens, name CToken) returns Option with PackAction throws Stop
+// isShownPack is whether the tokens after `pack` are `(show)`, which does nothing.
+function isShownPack(r Reader, tokens CTokens, name CToken) returns bool
+	if tokens.count() != 3 then return false
+	let isCall = tokenAt(tokens, at: 0, past: name.place).kind == CTokenKind.leftParen and tokenAt(tokens, at: 2, past: name.place).kind == CTokenKind.rightParen
+	return isCall and r.spellings.textOf(tokenAt(tokens, at: 1, past: name.place).text) == "show"
+end 'isShownPack'
+
+// packAction reads the tokens after `pack`: `()`, `(n)`, `(push)`, `(push, n)`, `(push, name)`, `(push, name, n)` and the same
+// with pop.
+function packAction(r Reader, tokens CTokens, name CToken) returns PackAction throws Stop
 	let count = tokens.count()
 	let isCall = count > 1 and tokenAt(tokens, at: 0, past: name.place).kind == CTokenKind.leftParen and tokenAt(tokens, at: table.predecessor(max(count, 1)), past: name.place).kind == CTokenKind.rightParen
 	if not isCall then throw Stop.at(name.place, why: "a #pragma pack with no parentheses")
-	if count == 2 then return Option.some(PackAction.make(PackKind.set, name: Option.none, alignment: Option.none))
+	if count == 2 then return PackAction.make(PackKind.set, name: CPackName.unlabelled, alignment: CPacking.target)
 	let first = tokenAt(tokens, at: 1, past: name.place)
 	if first.kind == CTokenKind.number 'set'
 		if count > 3 then throw Stop.at(name.place, why: "a #pragma pack of more than a number")
-		return Option.some(PackAction.make(PackKind.set, name: Option.none, alignment: Option.some(try packAlignment(r, token: first))))
+		return PackAction.make(PackKind.set, name: CPackName.unlabelled, alignment: CPacking.packed(try packAlignment(r, token: first)))
 	end 'set'
 	let word = r.spellings.textOf(first.text)
-	if word == "show" and count == 3 then return Option.none
 	if word != "push" and word != "pop" then throw Stop.at(first.place, why: "a #pragma pack of '{shortened(word)}'")
 	let kind = PackKind.push if word == "push" else PackKind.pop
-	var label = Option.none as Option with String
-	var alignment = Option.none as Option with PackAlignment
+	var label = CPackName.unlabelled
+	var alignment = CPacking.target
 	var at = 2 as Count
 	while target.sum(at, b: 1) < count 'parts'
 		let part = tokenAt(tokens, at: table.successor(at), past: name.place)
 		if tokenAt(tokens, at: at, past: name.place).kind != CTokenKind.comma then throw Stop.at(name.place, why: "a #pragma pack whose parts no ',' stands between")
 		if part.kind == CTokenKind.name and at == 2 'label'
-			label = Option.some(r.spellings.textOf(part.text))
+			label = CPackName.labelled(r.spellings.textOf(part.text))
 		end 'label' else if part.kind == CTokenKind.number and target.sum(at, b: 3) == count 'number'
-			alignment = Option.some(try packAlignment(r, token: part))
+			alignment = CPacking.packed(try packAlignment(r, token: part))
 		end 'number' else 'wrong'
 			throw Stop.at(part.place, why: "a #pragma pack that says more than a name and a number")
 		end 'wrong'
 		at = target.sum(at, b: 2)
 	end 'parts'
-	if kind == PackKind.pop and alignment.isSome() and not r.cTarget.packIsExpanded() then throw Stop.at(name.place, why: "a #pragma pack that pops and sets a number, which gcc does not take")
-	return Option.some(PackAction.make(kind, name: label, alignment: alignment))
+	if kind == PackKind.pop and alignment.isPacked() and not r.cTarget.packIsExpanded() then throw Stop.at(name.place, why: "a #pragma pack that pops and sets a number, which gcc does not take")
+	return PackAction.make(kind, name: label, alignment: alignment)
 end 'packAction'
 
 function packAlignment(r Reader, token CToken) returns PackAlignment throws Stop

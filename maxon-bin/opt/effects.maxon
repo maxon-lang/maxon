@@ -38,10 +38,10 @@ export type ArgBinding
 		return ArgBinding{kind: ArgKind.value, at: 0, levels: levels}
 	end 'reaching'
 
-	// onlyParam is the one parameter a value reaches, at any depth, alone, or none.
-	function onlyParam() returns Option with Count
-		if levels.rows() == 0 then return Option.none
-		return levels.onlyParam(0)
+	// onlyParam is the one parameter a value reaches, at any depth, alone.
+	function onlyParam() returns Count throws Miss
+		if kind != ArgKind.value or levels.rows() == 0 then throw Miss.notFound
+		return try levels.onlyParam(0)
 	end 'onlyParam'
 end 'ArgBinding'
 
@@ -605,17 +605,19 @@ export type ReachRows
 		return self.anyAt(row, at: paramWords)
 	end 'resultsAny'
 
-	// onlyParam is the one parameter the row reaches, at any depth, alone, or none.
-	function onlyParam(row Count) returns Option with Count
-		if self.other(row) or self.made(row) or self.resultsAny(row) != 0 as Word64 then return Option.none
-		var only = Option.none as Option with Count
+	// onlyParam is the one parameter the row reaches, at any depth, alone.
+	function onlyParam(row Count) returns Count throws Miss
+		if self.other(row) or self.made(row) or self.resultsAny(row) != 0 as Word64 then throw Miss.notFound
 		for word in 0 upto paramWords 'words'
 			let any = self.paramsAny(row, word: word)
 			if any == 0 as Word64 then continue 'words'
-			if only.isSome() or withoutLowestBit(any) != 0 as Word64 then return Option.none
-			only = Option.some(placeOfBit(any, word: word))
+			if withoutLowestBit(any) != 0 as Word64 then throw Miss.notFound
+			for later in table.successor(word) upto paramWords 'rest'
+				if self.paramsAny(row, word: later) != 0 as Word64 then throw Miss.notFound
+			end 'rest'
+			return placeOfBit(any, word: word)
 		end 'words'
-		return only
+		throw Miss.notFound
 	end 'onlyParam'
 
 	function isEmpty(row Count) returns bool
@@ -767,59 +769,126 @@ export type ReachRows
 	end 'setParamsOnly'
 end 'ReachRows'
 
-typealias SlotStores = Array with Option with ir.Reg
+union SlotStore
+	unwritten
+	multiple
+	single(source ir.Reg)
 
-typealias Roots = Array with Option with Count
+	function source() returns ir.Reg throws Miss
+		match self 'state'
+			unwritten or
+			multiple then throw Miss.notFound
+			single(v) then return v
+		end 'state'
+	end 'source'
+end 'SlotStore'
+
+typealias SlotStores = Array with SlotStore
+
+union AllocationRoot
+	unrooted
+	allocation(at Count)
+
+	function index() returns Count throws Miss
+		match self 'state'
+			unrooted then throw Miss.notFound
+			allocation(v) then return v
+		end 'state'
+	end 'index'
+
+	function rooted() returns bool
+		return match self 'state'
+			unrooted gives false
+			allocation(_) gives true
+		end 'state'
+	end 'rooted'
+end 'AllocationRoot'
+
+typealias Roots = Array with AllocationRoot
 
 typealias CallPlaces = Array with Count
 
-typealias AreaArgs = Array with Option with ir.Reg
+union AreaArg
+	direct
+	indirect(address ir.Reg)
+
+	function address() returns ir.Reg throws Miss
+		match self 'state'
+			direct then throw Miss.notFound
+			indirect(v) then return v
+		end 'state'
+	end 'address'
+
+	function hasArea() returns bool
+		return match self 'state'
+			direct gives false
+			indirect(_) gives true
+		end 'state'
+	end 'hasArea'
+end 'AreaArg'
+
+typealias AreaArgs = Array with AreaArg
 
 // areaArgs are, by instruction of f, the argument that a call passes as the area its callee writes its result to, if any.
 function areaArgs(p ast.Project, ms ast.ModuleState, f ir.IrFunction) returns AreaArgs
-	var areas = AreaArgs.create(0)
+	var areas = AreaArgs.filled(f.instrs.count(), value: AreaArg.direct)
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
-		if x.op != ir.Opcode.opCall 'notCall'
-			areas.push(Option.none)
-			continue 'instrs'
-		end 'notCall'
-		let word = ir.resultAreaWord(p, ms: ms, fid: ir.callCallee(f, x: x))
-		if not word.isSome() 'noArea'
-			areas.push(Option.none)
-			continue 'instrs'
-		end 'noArea'
-		let at = word.clone().unwrap()
+		if x.op != ir.Opcode.opCall then continue 'instrs'
+		let at = try ir.resultAreaWord(p, ms: ms, fid: ir.callCallee(f, x: x)) otherwise continue 'instrs'
 		if at >= ir.callArgsCount(x) then panic("opt: a call that passes no area for its callee's result")
-		areas.push(Option.some(f.argAt(try ir.callArgsStart(x) + at otherwise panic("opt: arguments past memory"))))
+		let arg = f.argAt(try ir.callArgsStart(x) + at otherwise panic("opt: arguments past memory"))
+		table.setItemAt(areas, at: k, value: AreaArg.indirect(arg))
 	end 'instrs'
 	return areas
 end 'areaArgs'
 
-typealias StoreCounts = Array with Count
+union WordHolder
+	ordinary
+	parameter(index Count)
+
+	function param() returns Count throws Miss
+		match self 'state'
+			ordinary then throw Miss.notFound
+			parameter(v) then return v
+		end 'state'
+	end 'param'
+
+	function holdsParam() returns bool
+		return match self 'state'
+			ordinary gives false
+			parameter(_) gives true
+		end 'state'
+	end 'holdsParam'
+end 'WordHolder'
 
 // WordHolders are, by slot of a function, the parameter whose word the slot holds until the function gives it back in a register
 // (ir.WordPlan), if any. The facts say of it what they say of the caller's place, which it stands for: its address is one that the
 // function was given, so a write through it is a write of the parameter.
-typealias WordHolders = Array with Option with Count
+typealias WordHolders = Array with WordHolder
 
 function wordHolders(f ir.IrFunction, defs Definitions) returns WordHolders
-	var holders = WordHolders.filled(f.slots.count(), value: Option.none)
+	var holders = WordHolders.filled(f.slots.count(), value: WordHolder.ordinary)
 	for x in f.instrs 'instrs'
 		if x.op != ir.Opcode.opGiveWord then continue 'instrs'
-		let def = table.itemAt(defs, at: ir.regIndex(ir.giveWordSrc(x))).clone()
-		if not def.isSome() then continue 'instrs'
-		let held = f.instrAt(def.unwrap())
-		if held.op == ir.Opcode.opLoadSlot then table.setItemAt(holders, at: ir.loadSlotSlot(held), value: Option.some(ir.giveWordParam(x)))
+		let def = try table.itemAt(defs, at: ir.regIndex(ir.giveWordSrc(x))).index() otherwise continue 'instrs'
+		let held = f.instrAt(def)
+		if held.op == ir.Opcode.opLoadSlot then table.setItemAt(holders, at: ir.loadSlotSlot(held), value: WordHolder.parameter(ir.giveWordParam(x)))
 	end 'instrs'
 	return holders
 end 'wordHolders'
 
-// heldParam is the parameter whose holder the instruction x gives the address of, if any.
-function heldParam(x ir.Instr, holders WordHolders) returns Option with Count
-	if x.op != ir.Opcode.opSlotAddr then return Option.none
-	return table.itemAt(holders, at: ir.slotAddrSlot(x)).clone()
-end 'heldParam'
+union ResultArea
+	direct
+	parameter(index Count)
+
+	function occupies(word Count) returns bool
+		return match self 'area'
+			direct gives false
+			parameter(index) gives index == word
+		end 'area'
+	end 'occupies'
+end 'ResultArea'
 
 // placeOfArg is the address of the place that the call k of f, as lowering left it, puts the word of its argument at place back in
 // (ir.takeWordsBack), or the argument itself where no word comes back for it. The address of a variable was made before the call.
@@ -869,7 +938,7 @@ type Reaches
 	var holders as WordHolders
 	var callPlaces as CallPlaces
 	var areas as AreaArgs
-	var resultArea as Option with Count
+	var resultArea as ResultArea
 	var numbers as NumberMask
 	var held as ReachRows
 	var gathered as ReachRows
@@ -882,7 +951,7 @@ type Reaches
 	// instructions give, in as many sweeps over them as it takes for none to grow. The result area holds what the call gives,
 	// so it is a record of the function's own.
 	// A register given by a block's parameter may hold anything, and one of numbers, which hold a number, nothing.
-	static function of(f ir.IrFunction, defs Definitions, consumes areas AreaArgs, consumes resultArea Option with Count, numbers ir.RegList) returns Reaches
+	static function of(f ir.IrFunction, defs Definitions, consumes areas AreaArgs, consumes resultArea ResultArea, numbers ir.RegList) returns Reaches
 		let mask = numberMask(f, numbers: numbers)
 		var callPlaces = CallPlaces.create(0)
 		var calls = 0 as Count
@@ -899,8 +968,7 @@ type Reaches
 		rooted.resize(f.instrs.count())
 		var rootRows = 0 as Count
 		for root in roots 'roots'
-			if not root.isSome() then continue 'roots'
-			let k = root.clone().unwrap()
+			let k = try root.index() otherwise continue 'roots'
 			if table.itemAt(rooted, at: k) then continue 'roots'
 			table.setItemAt(rooted, at: k, value: true)
 			table.setItemAt(contentsAt, at: k, value: rootRows)
@@ -935,17 +1003,12 @@ type Reaches
 		let x = f.instrAt(k)
 		if ir.opEffectOf(x) == ir.OpEffect.place or x.op == ir.Opcode.opSlotAddr then return false
 		if x.op == ir.Opcode.opStoreSlot or x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot then return false
-		if table.itemAt(areas, at: k).isSome() then return false
+		if table.itemAt(areas, at: k).hasArea() then return false
 		if x.dst == ir.noReg or numberAt(numbers, r: x.dst) then return true
 		if ir.makesOwn(x) or x.op == ir.Opcode.opLoadParam or ir.opEffectOf(x) == ir.OpEffect.effect then return true
 		if x.op == ir.Opcode.opLoadGlobal or x.op == ir.Opcode.opGlobalAddr then return true
 		return x.op == ir.Opcode.opCall and table.itemAt(callPlaces, at: k) < trackedCalls
 	end 'settles'
-
-	// onlyStore is the register that the one store of slot gives it, or none where more than one store or none does.
-	function onlyStore(slot Count) returns Option with ir.Reg
-		return (try stores.get(slot) otherwise panic("opt: a slot past the function's")).clone()
-	end 'onlyStore'
 
 	// contentsOf is the first row of the levels that the record made by the instruction root holds.
 	function contentsOf(root Count) returns Count
@@ -956,9 +1019,8 @@ type Reaches
 	// in them: the one record the function made that r is known to address, or else any record the function made and any a
 	// call returned that r reaches.
 	function addHeldOf(mutates self, r ir.Reg, depth Count)
-		let root = table.itemAt(roots, at: ir.regIndex(r))
-		if root.isSome() 'rooted'
-			let at = try self.contentsOf(root.clone().unwrap()) + depth otherwise panic("opt: rows past memory")
+		if let root = try table.itemAt(roots, at: ir.regIndex(r)).index() 'rooted'
+			let at = try self.contentsOf(root) + depth otherwise panic("opt: rows past memory")
 			_ = self.stepB.unionRows(0, source: self.contents, sourceRow: at, count: 1)
 			_ = self.stepB.unionRows(0, source: self.stray, sourceRow: 0, count: 1)
 			return
@@ -985,7 +1047,7 @@ type Reaches
 	// reachesNothing is whether what a load through r gives reaches nothing at any depth: r reaches nothing itself and is
 	// rooted at no record.
 	function reachesNothing(r ir.Reg) returns bool
-		return self.regs.isEmpty(ir.regIndex(r)) and not table.itemAt(roots, at: ir.regIndex(r)).isSome()
+		return self.regs.isEmpty(ir.regIndex(r)) and not table.itemAt(roots, at: ir.regIndex(r)).rooted()
 	end 'reachesNothing'
 
 	// levelsOf is what a value read through r reaches at each depth below it, all ReachDepths of them, in rows of its own, or
@@ -1048,8 +1110,7 @@ type Reaches
 			self.held.copyRows(1, source: self.slots, sourceRow: ir.slotAddrSlot(x), count: 1)
 			grew = self.widenStored(x.dst) or grew
 		end 'slotAddress'
-		let area = table.itemAt(areas, at: k).clone()
-		if area.isSome() 'area'
+		if let area = try table.itemAt(areas, at: k).address() 'area'
 			self.computeGiven(f, k: k, x: x, reads: reads)
 			self.stepA.copyRows(0, source: self.given, sourceRow: 0, count: 1)
 			self.held.copyRows(0, source: self.stepA, sourceRow: 0, count: 1)
@@ -1061,7 +1122,7 @@ type Reaches
 			self.stepA.copyRows(0, source: self.held, sourceRow: 0, count: 1)
 			_ = self.held.unionRows(1, source: self.stepA, sourceRow: 0, count: 1)
 			self.held.clearRows(0, count: 1)
-			grew = self.widenStored(area.unwrap()) or grew
+			grew = self.widenStored(area) or grew
 		end 'area'
 		if x.op == ir.Opcode.opStoreSlot then return self.slots.unionRows(ir.storeSlotSlot(x), source: self.regs, sourceRow: ir.regIndex(ir.storeSlotSrc(x)), count: 1) or grew
 		if x.dst == ir.noReg or numberAt(numbers, r: x.dst) then return grew
@@ -1073,17 +1134,18 @@ type Reaches
 	// which the call's facts in the join say more of, and another call a value that may be lent from what it was given.
 	function computeGiven(mutates self, f ir.IrFunction, k Count, x ir.Instr, mutates reads ir.RegList)
 		self.given.clearRows(0, count: 1)
-		let lent = heldParam(x, holders: holders)
-		if lent.isSome() 'lent'
-			self.given.markParam(0, index: lent.unwrap())
-			return
-		end 'lent'
+		if x.op == ir.Opcode.opSlotAddr 'slot'
+			if let lent = try table.itemAt(holders, at: ir.slotAddrSlot(x)).param() 'lent'
+				self.given.markParam(0, index: lent)
+				return
+			end 'lent'
+		end 'slot'
 		if ir.makesOwn(x) 'own'
 			self.given.markMade(0)
 			return
 		end 'own'
 		if x.op == ir.Opcode.opLoadParam 'loadParam'
-			if resultArea.isSome() and resultArea.clone().unwrap() == ir.loadParamParam(x) 'area'
+			if resultArea.occupies(ir.loadParamParam(x)) 'area'
 				self.given.markMade(0)
 				return
 			end 'area'
@@ -1124,9 +1186,8 @@ type Reaches
 	// widenAddressedSlot widens the slot whose address place is, where one is, by what a store through place puts in it, which a
 	// load of the slot gives: the row of held at depth 1.
 	function widenAddressedSlot(mutates self, f ir.IrFunction, place ir.Reg) returns bool
-		let root = table.itemAt(roots, at: ir.regIndex(place))
-		if not root.isSome() then return false
-		let made = f.instrAt(root.clone().unwrap())
+		let root = try table.itemAt(roots, at: ir.regIndex(place)).index() otherwise return false
+		let made = f.instrAt(root)
 		if made.op != ir.Opcode.opSlotAddr then return false
 		return self.slots.unionRows(ir.slotAddrSlot(made), source: self.held, sourceRow: 1, count: 1)
 	end 'widenAddressedSlot'
@@ -1136,9 +1197,8 @@ type Reaches
 	// may address a record the function made or a call returned. A store into a parameter's record or one from outside is a
 	// write of the function's.
 	function widenStored(mutates self, place ir.Reg) returns bool
-		let root = table.itemAt(roots, at: ir.regIndex(place))
-		if root.isSome() 'root'
-			let at = self.contentsOf(root.clone().unwrap())
+		if let root = try table.itemAt(roots, at: ir.regIndex(place)).index() 'root'
+			let at = self.contentsOf(root)
 			if not self.contents.unionRows(at, source: self.held, sourceRow: 0, count: ReachDepths) then return false
 			self.addHeldToAnyHeld()
 			return true
@@ -1178,25 +1238,18 @@ function numberAt(mask NumberMask, r ir.Reg) returns bool
 	return try mask.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
 end 'numberAt'
 
-// slotStores are the register that the one store of each slot of f gives it, or none where more than one store or none does.
 function slotStores(f ir.IrFunction) returns SlotStores
-	var stores = SlotStores.create(0)
-	var seen = StoreCounts.create(0)
-	for _ in 0 upto f.slots.count() 'slots'
-		stores.push(Option.none)
-		seen.push(0)
-	end 'slots'
+	var stores = SlotStores.filled(f.slots.count(), value: SlotStore.unwritten)
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
 		if x.op != ir.Opcode.opStoreSlot then continue 'instrs'
 		let s = ir.storeSlotSlot(x)
-		let times = try (try seen.get(s) otherwise panic("opt: a slot past the function's")) + 1 otherwise panic("opt: stores past memory")
-		try seen.set(s, value: times) otherwise panic("opt: a slot past the function's")
-		if times == 1 'first'
-			try stores.set(s, value: Option.some(ir.storeSlotSrc(x))) otherwise panic("opt: a slot past the function's")
-		end 'first' else 'again'
-			try stores.set(s, value: Option.none) otherwise panic("opt: a slot past the function's")
-		end 'again'
+		let state = match table.itemAt(stores, at: s) 'stores'
+			unwritten gives SlotStore.single(ir.storeSlotSrc(x))
+			single(_) gives SlotStore.multiple
+			multiple gives SlotStore.multiple
+		end 'stores'
+		table.setItemAt(stores, at: s, value: state)
 	end 'instrs'
 	return stores
 end 'slotStores'
@@ -1206,33 +1259,33 @@ end 'slotStores'
 function rootsOf(f ir.IrFunction, defs Definitions, stores SlotStores, holders WordHolders) returns Roots
 	var roots = Roots.create(0)
 	for r in 0 upto f.regs.count() 'regs'
-		roots.push(rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.regOf(r)))
+		let root = try AllocationRoot.allocation(rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.regOf(r))) otherwise AllocationRoot.unrooted
+		roots.push(root)
 	end 'regs'
 	return roots
 end 'rootsOf'
 
-function rootOf(f ir.IrFunction, defs Definitions, stores SlotStores, holders WordHolders, r ir.Reg) returns Option with Count
-	let def = try defs.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
-	if not def.isSome() then return Option.none
-	let k = def.clone().unwrap()
+function rootOf(f ir.IrFunction, defs Definitions, stores SlotStores, holders WordHolders, r ir.Reg) returns Count throws Miss
+	let k = try table.itemAt(defs, at: ir.regIndex(r)).index()
 	let x = f.instrAt(k)
-	if heldParam(x, holders: holders).isSome() then return Option.none
-	if ir.makesOwn(x) then return Option.some(k)
-	if x.op == ir.Opcode.opFieldAddr then return rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.fieldAddrObj(x))
-	if ir.makesOwned(x) then return rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.ownedArray(x))
+	if x.op == ir.Opcode.opSlotAddr and table.itemAt(holders, at: ir.slotAddrSlot(x)).holdsParam() then throw Miss.notFound
+	if ir.makesOwn(x) then return k
+	if x.op == ir.Opcode.opFieldAddr then return try rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.fieldAddrObj(x))
+	if ir.makesOwned(x) then return try rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.ownedArray(x))
 	if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot 'slot'
 		let slot = ir.loadSlotSlot(x) if x.op == ir.Opcode.opLoadSlot else ir.moveSlotSlot(x)
-		let stored = try stores.get(slot) otherwise panic("opt: a slot past the function's")
-		if stored.isSome() then return rootOf(f, defs: defs, stores: stores, holders: holders, r: stored.clone().unwrap())
+		let stored = try table.itemAt(stores, at: slot).source()
+		return try rootOf(f, defs: defs, stores: stores, holders: holders, r: stored)
 	end 'slot'
-	return Option.none
+	throw Miss.notFound
 end 'rootOf'
 
 // functionEffects are the facts of f and of the bodies of the closures it holds, which name what they call and drop in refs.
 function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, calls ir.CallRecord, mutates refs EffectRefs) returns FunctionEffects
 	var facts = FunctionEffects.of(refs.funcRef(f.decl), params: f.paramCount)
 	let defs = definitions(f)
-	var reaches = Reaches.of(f, defs: defs, areas: areaArgs(p, ms: ms, f: f), resultArea: f.resultArea(), numbers: calls.numbersOf(f))
+	let resultArea = try ResultArea.parameter(f.resultArea()) otherwise ResultArea.direct
+	var reaches = Reaches.of(f, defs: defs, areas: areaArgs(p, ms: ms, f: f), resultArea: resultArea, numbers: calls.numbersOf(f))
 	var ends = false
 	for b in f.blocks 'blocks'
 		if b.term.kind == ir.TermKind.termRet 'ret'
@@ -1247,7 +1300,7 @@ function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunct
 	end 'blocks'
 	if not ends then facts.effect = true
 	// A call of a C function runs code the compiler never sees.
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).foreignMember().isSome() then facts.effect = true
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).isForeign() then facts.effect = true
 	for k in 0 upto f.instrs.count() 'instrs'
 		noteInstr(p, ms: ms, facts: facts, f: f, k: k, reaches: reaches, defs: defs, refs: refs)
 	end 'instrs'
@@ -1263,27 +1316,33 @@ function noteWrite(mutates facts FunctionEffects, reaches Reaches, r ir.Reg)
 	_ = facts.writes.unionRows(0, source: reaches.regs, sourceRow: ir.regIndex(r), count: 1)
 end 'noteWrite'
 
-// Definitions are the instruction that gives each register of a function, by register, or none for one that a block's
-// parameter or no instruction gives, or that more than one gives.
-typealias Definitions = Array with Option with Count
+union Definition
+	unassigned
+	multiple
+	instruction(at Count)
+
+	function index() returns Count throws Miss
+		match self 'state'
+			unassigned or
+			multiple then throw Miss.notFound
+			instruction(v) then return v
+		end 'state'
+	end 'index'
+end 'Definition'
+
+typealias Definitions = Array with Definition
 
 function definitions(f ir.IrFunction) returns Definitions
-	var defs = Definitions.create(0)
-	var seen as Array with bool
-	seen = Array.create(0)
-	for _ in 0 upto f.regs.count() 'regs'
-		defs.push(Option.none)
-		seen.push(false)
-	end 'regs'
+	var defs = Definitions.filled(f.regs.count(), value: Definition.unassigned)
 	for k in 0 upto f.instrs.count() 'instrs'
 		if f.instrAt(k).dst == ir.noReg then continue 'instrs'
 		let r = ir.regIndex(f.instrAt(k).dst)
-		if (try seen.get(r) otherwise panic("opt: a register past the function's")) 'again'
-			try defs.set(r, value: Option.none) otherwise panic("opt: a register past the function's")
-		end 'again' else 'first'
-			try seen.set(r, value: true) otherwise panic("opt: a register past the function's")
-			try defs.set(r, value: Option.some(k)) otherwise panic("opt: a register past the function's")
-		end 'first'
+		let state = match table.itemAt(defs, at: r) 'defined'
+			unassigned gives Definition.instruction(k)
+			instruction(_) gives Definition.multiple
+			multiple gives Definition.multiple
+		end 'defined'
+		table.setItemAt(defs, at: r, value: state)
 	end 'instrs'
 	return defs
 end 'definitions'
@@ -1294,8 +1353,8 @@ function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts Func
 	let x = f.instrAt(k)
 	if x.op == ir.Opcode.opStoreAt and isTaken(f, r: ir.storeAtSrc(x), defs: defs) then return
 	if x.op == ir.Opcode.opStoreSlot 'held'
-		let param = table.itemAt(reaches.holders, at: ir.storeSlotSlot(x)).clone()
-		if param.isSome() and not isGiven(f, r: ir.storeSlotSrc(x), param: param.clone().unwrap(), defs: defs) then facts.writes.markParam(0, index: param.unwrap())
+		let param = try table.itemAt(reaches.holders, at: ir.storeSlotSlot(x)).param() otherwise return
+		if not isGiven(f, r: ir.storeSlotSrc(x), param: param, defs: defs) then facts.writes.markParam(0, index: param)
 		return
 	end 'held'
 	let effect = ir.opEffectOf(x)
@@ -1316,9 +1375,11 @@ function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts Func
 	end 'call'
 	if effect == ir.OpEffect.callValue 'callValue'
 		let closure = bindingOf(f, r: f.argAt(ir.callValueArgsStart(x)), reaches: reaches, defs: defs, refs: refs)
-		let param = closure.onlyParam()
-		if closure.kind != ArgKind.value or not param.isSome() then facts.effect = true
-		if closure.kind == ArgKind.value and param.isSome() and not facts.called.contains(param.clone().unwrap()) then facts.called.push(param.clone().unwrap())
+		if let param = try closure.onlyParam() 'parameter'
+			if not facts.called.contains(param) then facts.called.push(param)
+		end 'parameter' else 'unknown'
+			facts.effect = true
+		end 'unknown'
 	end 'callValue'
 	if effect == ir.OpEffect.copy and refs.copiesThroughTable(p, ms: ms, t: ir.copyTy(f, x: x)) then facts.effect = true
 	if effect == ir.OpEffect.drop and refs.releases(p, ms: ms, t: ir.droppedType(f, x: x)) 'drop'
@@ -1330,30 +1391,28 @@ end 'noteInstr'
 // isTaken is whether a call gave the word r back, and isGiven whether it did or the function was passed it for its
 // parameter param.
 function isTaken(f ir.IrFunction, r ir.Reg, defs Definitions) returns bool
-	let def = table.itemAt(defs, at: ir.regIndex(r)).clone()
-	return def.isSome() and f.instrAt(def.unwrap()).op == ir.Opcode.opTakeWord
+	let def = try table.itemAt(defs, at: ir.regIndex(r)).index() otherwise return false
+	return f.instrAt(def).op == ir.Opcode.opTakeWord
 end 'isTaken'
 
 function isGiven(f ir.IrFunction, r ir.Reg, param Count, defs Definitions) returns bool
-	if isTaken(f, r: r, defs: defs) then return true
-	let def = table.itemAt(defs, at: ir.regIndex(r)).clone()
-	if not def.isSome() then return false
-	let x = f.instrAt(def.unwrap())
-	return x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) == param
+	let def = try table.itemAt(defs, at: ir.regIndex(r)).index() otherwise return false
+	let x = f.instrAt(def)
+	return x.op == ir.Opcode.opTakeWord or (x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) == param)
 end 'isGiven'
 
 // bindingOf is what the register r of f, an argument of a call, is bound to: the closure or the named function that the
 // instruction giving it makes, through a slot that one store alone gives a value, or else what it reaches.
 function bindingOf(f ir.IrFunction, r ir.Reg, mutates reaches Reaches, defs Definitions, mutates refs EffectRefs) returns ArgBinding
-	let def = try defs.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
-	if def.isSome() 'given'
-		let x = f.instrAt(def.clone().unwrap())
+	if let def = try table.itemAt(defs, at: ir.regIndex(r)).index() 'given'
+		let x = f.instrAt(def)
 		if x.op == ir.Opcode.opClosure or x.op == ir.Opcode.opFrameClosure or x.op == ir.Opcode.opBodyValue then return ArgBinding.of(ArgKind.closure, at: ir.madeBody(f, x: x))
 		if x.op == ir.Opcode.opFuncValue then return ArgBinding.of(ArgKind.function, at: refs.funcRef(ir.funcValueCallee(f, x: x)))
 		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot 'slot'
 			let slot = ir.loadSlotSlot(x) if x.op == ir.Opcode.opLoadSlot else ir.moveSlotSlot(x)
-			let stored = reaches.onlyStore(slot)
-			if stored.isSome() then return bindingOf(f, r: stored.clone().unwrap(), reaches: reaches, defs: defs, refs: refs)
+			if let stored = try table.itemAt(reaches.stores, at: slot).source() 'unique'
+				return bindingOf(f, r: stored, reaches: reaches, defs: defs, refs: refs)
+			end 'unique'
 		end 'slot'
 	end 'given'
 	return ArgBinding.reaching(reaches.levelsOf(r))

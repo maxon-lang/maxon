@@ -5,21 +5,24 @@ function writeProgram(dir FilePath, name String, mode FilePermission) returns St
 	return at.path.clone()
 end 'writeProgram'
 
-function expectLocated(found Option with String, wanted String) throws Failure
-	let got = match found 'found'
-		some(path) gives path.clone()
-		none gives "none"
-	end 'found'
+function expectLocated(got String, wanted String) throws Failure
 	if got != wanted then throw fail("located {got}, not {wanted}")
 end 'expectLocated'
 
 function expectUnrunnable(configured String, installed String) throws Failure
 	_ = try locateGo(configured, searchPath: "", installed: installed) otherwise (error) 'refused'
-		if not error.text().contains("is not an executable file") then throw fail("refused as {error.text()}")
+		match error 'problem'
+			missing then throw fail("the configured executable was only missing")
+			invalid(reason) then requireUnrunnable(reason)
+		end 'problem'
 		return
 	end 'refused'
 	throw fail("{configured} was taken for the go command")
 end 'expectUnrunnable'
+
+function requireUnrunnable(error Failure)
+	if not error.text().contains("is not an executable file") then panic("refused as {error.text()}")
+end 'requireUnrunnable'
 
 function checkLocatingGo(dir FilePath) throws Failure
 	let configured = try writeProgram(dir.join("configured"), name: "go", mode: FilePermission.executable)
@@ -27,16 +30,24 @@ function checkLocatingGo(dir FilePath) throws Failure
 	let installed = try writeProgram(dir.join("installed"), name: "go", mode: FilePermission.executable)
 	let missing = dir.join("none").path.clone()
 	let searchPath = [missing.clone(), "", dir.join("listed").path.clone()].joined(separator: pathListSeparator())
-	try expectLocated(try locateGo(configured, searchPath: searchPath, installed: installed), wanted: configured)
-	try expectLocated(try locateGo("", searchPath: searchPath, installed: installed), wanted: listed)
-	try expectLocated(try locateGo("", searchPath: missing, installed: installed), wanted: installed)
-	try expectLocated(try locateGo("", searchPath: missing, installed: missing), wanted: "none")
+	try expectLocated(try locateGo(configured, searchPath: searchPath, installed: installed) otherwise throw fail("expected an executable"), wanted: configured)
+	try expectLocated(try locateGo("", searchPath: searchPath, installed: installed) otherwise throw fail("expected an executable"), wanted: listed)
+	try expectLocated(try locateGo("", searchPath: missing, installed: installed) otherwise throw fail("expected an executable"), wanted: installed)
+	if let found = try locateGo("", searchPath: missing, installed: missing) 'found'
+		throw fail("unexpected executable {found}")
+	end 'found' else (error) 'absent'
+		try error.requireValid()
+	end 'absent'
 	try expectUnrunnable(missing, installed: installed)
 	try expectUnrunnable(dir.path, installed: installed)
 	#if not os(Windows)
 		let plain = try writeProgram(dir.join("plain"), name: "go", mode: FilePermission.normal)
 		try expectUnrunnable(plain, installed: installed)
-		try expectLocated(try locateGo("", searchPath: dir.join("plain").path, installed: missing), wanted: "none")
+		if let found = try locateGo("", searchPath: dir.join("plain").path, installed: missing) 'found'
+			throw fail("unexpected executable {found}")
+		end 'found' else (error) 'absent'
+			try error.requireValid()
+		end 'absent'
 	#endif
 end 'checkLocatingGo'
 
@@ -45,11 +56,15 @@ function checkLocatingClang(dir FilePath) throws Failure
 	let installed = try writeProgram(dir.join("installed"), name: "clang", mode: FilePermission.executable)
 	let missing = dir.join("none").path.clone()
 	let searchPath = dir.join("listed").path.clone()
-	try expectLocated(try locateClang(Option.some(missing.clone()), installed: Option.some(installed.clone()), searchPath: searchPath), wanted: missing)
-	try expectLocated(try locateClang(Option.none, installed: Option.some(installed.clone()), searchPath: searchPath), wanted: installed)
-	try expectLocated(try locateClang(Option.none, installed: Option.some(missing.clone()), searchPath: searchPath), wanted: listed)
-	try expectLocated(try locateClang(Option.none, installed: Option.none, searchPath: searchPath), wanted: listed)
-	try expectLocated(try locateClang(Option.none, installed: Option.none, searchPath: missing), wanted: "none")
+	try expectLocated(try locateClang(SettingText.supplied(missing.clone()), installed: SettingText.supplied(installed.clone()), searchPath: searchPath) otherwise throw fail("expected an executable"), wanted: missing)
+	try expectLocated(try locateClang(SettingText.unset, installed: SettingText.supplied(installed.clone()), searchPath: searchPath) otherwise throw fail("expected an executable"), wanted: installed)
+	try expectLocated(try locateClang(SettingText.unset, installed: SettingText.supplied(missing.clone()), searchPath: searchPath) otherwise throw fail("expected an executable"), wanted: listed)
+	try expectLocated(try locateClang(SettingText.unset, installed: SettingText.unset, searchPath: searchPath) otherwise throw fail("expected an executable"), wanted: listed)
+	if let found = try locateClang(SettingText.unset, installed: SettingText.unset, searchPath: missing) 'found'
+		throw fail("unexpected executable {found}")
+	end 'found' else (error) 'absent'
+		try error.requireValid()
+	end 'absent'
 end 'checkLocatingClang'
 
 test 'clang is the one given, else LLVM s installed one, else the PATH s'

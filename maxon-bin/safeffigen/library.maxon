@@ -6,10 +6,10 @@ type FoundLibrary implements Cloneable
 	var names as StringArray
 	// lacks is, for a name that only some slices of a universal library have, those that lack it.
 	var lacks as table.StringMap with String
-	var assumption as Option with String
+	var assumption as Assumption
 
 	static function new() returns FoundLibrary
-		return FoundLibrary{exported: table.StringMap.new(), names: StringArray.create(0), lacks: table.StringMap.new(), assumption: Option.none}
+		return FoundLibrary{exported: table.StringMap.new(), names: StringArray.create(0), lacks: table.StringMap.new(), assumption: Assumption.unassumed}
 	end 'new'
 
 	// take keeps the exports of the library at a place among names.
@@ -19,11 +19,10 @@ type FoundLibrary implements Cloneable
 		end 'names'
 	end 'take'
 
-	// lackedBy is what lacks a symbol: file, which is the library's, or slices of it. It is none where the library has the symbol.
-	function lackedBy(symbol String, file String) returns Option with String
-		if exported.has(symbol) then return Option.none
-		return Option.some("{lacks.getOr(symbol, fallback: "")} of {file}" if lacks.has(symbol) else file.clone())
-	end 'lackedBy'
+	// lackingText is what lacks a symbol that the library does not have in all of it: file, which is the library's, or slices of it.
+	function lackingText(symbol String, file String) returns String
+		return "{lacks.getOr(symbol, fallback: "")} of {file}" if lacks.has(symbol) else file.clone()
+	end 'lackingText'
 
 	// isOwn is whether the library has the symbol, in some of its slices at least.
 	function isOwn(symbol String) returns bool
@@ -61,7 +60,7 @@ function libraryFor(file objects.LibraryFile, fileName String, path String, targ
 	let first = table.itemAt(images, at: 0)
 	match file.format 'format'
 		pe then found.names.push(fileName.clone())
-		elf then found.names.push(textOr(first.ownName.clone(), fallback: fileName))
+		elf then found.names.push(first.ownName.textOr(fileName))
 		macho or
 		tbd then nameInstalled(found, installName: first.ownName, fileName: fileName)
 		archive then panic("safeffigen: an archive is read as one library")
@@ -76,36 +75,38 @@ function libraryFor(file objects.LibraryFile, fileName String, path String, targ
 end 'libraryFor'
 
 // nameInstalled names a library of macOS by its install name where that is a path, which dyld opens as it is.
-function nameInstalled(mutates found FoundLibrary, installName Option with String, fileName String)
-	if installName.isSome() 'installed'
-		let name = installName.clone().unwrap()
-		if name.startsWith("/") 'absolute'
-			found.names.push(name)
-			return
-		end 'absolute'
-		found.assumption = Option.some("the library calls itself '{cheader.shownName(name)}', and the worker has no rpath: '{fileName}' is looked for where dyld looks for a plain name")
+function nameInstalled(mutates found FoundLibrary, installName objects.OwnName, fileName String)
+	match installName 'installed'
+		named(name) then nameByInstallName(found, installName: name, fileName: fileName)
+		unnamed then found.names.push(fileName.clone())
 	end 'installed'
-	found.names.push(fileName.clone())
 end 'nameInstalled'
+
+function nameByInstallName(mutates found FoundLibrary, installName String, fileName String)
+	if installName.startsWith("/") 'absolute'
+		found.names.push(installName.clone())
+		return
+	end 'absolute'
+	found.assumption = Assumption.assumed("the library calls itself '{cheader.shownName(installName)}', and the worker has no rpath: '{fileName}' is looked for where dyld looks for a plain name")
+	found.names.push(fileName.clone())
+end 'nameByInstallName'
 
 // archivedLibraries are the DLLs that an import library is of. An archive of objects alone is a static library, itself.
 function archivedLibraries(images objects.LibraryImages, fileName String, path String, target String) returns FoundLibrary throws NoLibrary
 	var found = FoundLibrary.new()
 	for image in images 'images'
-		if not image.ownName.isSome() then continue 'images'
-		found.names.push(image.ownName.clone().unwrap())
+		match image.ownName 'own'
+			named(name) then found.names.push(name.clone())
+			unnamed then continue 'images'
+		end 'own'
 		found.take(image.names, from: table.predecessor(found.names.count()))
 	end 'images'
 	if not found.names.isEmpty() then return found
-	let named = match consumes ast.targetNamed(target) 'target'
-		some(known) gives known
-		none panic("safeffigen: declarations for {target}, which is no target")
-	end 'target'
+	let named = try ast.targetNamed(target) otherwise panic("safeffigen: declarations for {target}, which is no target")
 	if not ast.namesStaticLibrary(path) then throw NoLibrary.because("'{fileName}' is a static library, which `has library` knows by a name that ends in `.lib` or `.a`: give the file such a name")
 	if named.system != ast.TargetSystem.windows 'spelled'
-		match consumes ast.windowsSpellingText(path) 'ofWindows'
-			some(why) then throw NoLibrary.because("'{fileName}' is a static library, and `has library` cannot name it by '{path}', which {why}")
-			none then break
+		try ast.windowsSpellingText(path) otherwise (why) 'ofWindows'
+			throw NoLibrary.because("'{fileName}' is a static library, and `has library` cannot name it by '{path}', which {why.message()}")
 		end 'ofWindows'
 	end 'spelled'
 	found.names.push(path.clone())

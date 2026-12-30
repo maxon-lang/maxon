@@ -12,10 +12,14 @@ let shortRun = "8"
 
 function needsFixture(body String) returns bool
 	let key = Markdown.commentKey(body)
-	let value = match consumes Markdown.commentValue(body) 'value'
-		some(v) gives v
-		none gives ""
-	end 'value'
+	#if bootstrap(true)
+		let value = match consumes Markdown.commentValue(body) 'value'
+			some(v) gives v
+			none gives ""
+		end 'value'
+	#else
+		let value = try Markdown.commentValue(body) otherwise ""
+	#endif
 	if key == "unsupported-targets" then return value.contains(hosts.target())
 	if key == "native-only" 'native'
 		return value.startsWith("foreignProgram") or value.startsWith("debugger") or value.startsWith("crossProcessWait")
@@ -23,51 +27,68 @@ function needsFixture(body String) returns bool
 	return ["manual", "skip", "runs", "args", "network", "host", "procs", "preempt", "schedule", "env", "stdin", "tier", "logtrace", "asynctrace", "bootstrap", "expect-left-running", "expect-deadlock", "deadline-ms", "memory-limit", "expect-free", "expect-scheduler"].contains(key)
 end 'needsFixture'
 
-function spec(path String, text String, doc MarkdownDocument, item SpecCase) returns Option with Program
+function spec(path String, text String, doc MarkdownDocument, item SpecCase) returns Program throws Miss
 	for note in item.comments 'comments'
-		if needsFixture(note.comment.body) then return Option.none
+		if needsFixture(note.comment.body) then throw Miss.notFound
 	end 'comments'
 	var files = splitter.Sources.create(0)
 	var run = true
 	for i in item.firstBlock upto item.untilBlock 'blocks'
 		let block = try doc.blocks.get(i) otherwise panic("a spec case lies outside its document")
 		if block.tag == Markdown.maxonFenceTag() 'source'
-			if files.count() != 0 then return Option.none
-			let split = splitter.project(text.sliceBytes(block.begin, endPos: block.until))
-			if not split.isSome() then return Option.none
-			files = split.unwrap()
+			if files.count() != 0 then throw Miss.notFound
+			files = try splitter.project(text.sliceBytes(block.begin, endPos: block.until)) otherwise throw Miss.notFound
 		end 'source' else if block.tag == "maxoncstderr" or block.tag == "maxoncstderr:{hosts.target()}" 'errors'
 			run = false
 		end 'errors'
 	end 'blocks'
-	if files.count() == 0 then return Option.none
-	let marker = item.marker.comment.caseName()
-	if not marker.isSome() then return Option.none
-	let title = marker.unwrap()
-	return Option.some(Program.make("{path}:{title}", files: files, run: run, args: StringArray.create(0)))
+	if files.count() == 0 then throw Miss.notFound
+	#if bootstrap(true)
+		let title = match consumes item.marker.comment.caseName() 'marker'
+			some(name) gives name
+			none throws Miss.notFound
+		end 'marker'
+	#else
+		let title = try item.marker.comment.caseName() otherwise throw Miss.notFound
+	#endif
+	return Program.make("{path}:{title}", files: files, run: run, args: StringArray.create(0))
 end 'spec'
 
-function corpus(root String, path String, group String) returns Option with Program throws sys.Failure
-	let source = try sys.readText(sys.inRoot(root, path: path))
+union CorpusError implements Error
+	excluded
+	unread(cause sys.Failure)
+end 'CorpusError'
+
+function corpus(root String, path String, group String) returns Program throws CorpusError
+	let source = try sys.readText(sys.inRoot(root, path: path)) otherwise (cause) 'failed'
+		throw CorpusError.unread(cause)
+	end 'failed'
 	var files = splitter.single(source.clone())
 	var run = true
 	for line in source.lines() 'lines'
 		let body = try line.trim().cutPrefix("// ").clone() otherwise continue 'lines'
-		if needsFixture(body) then return Option.none
+		if needsFixture(body) then throw CorpusError.excluded
 		let key = Markdown.commentKey(body)
 		if key == "expect-error" then run = false
 		if key == "with" 'additional'
-			let held = Markdown.commentValue(body)
-			if not held.isSome() then return Option.none
-			let support = held.unwrap()
-			if not splitter.safePart(support) or support == "main" then return Option.none
+			#if bootstrap(true)
+				let support = match consumes Markdown.commentValue(body) 'value'
+					some(name) gives name
+					none throws CorpusError.excluded
+				end 'value'
+			#else
+				let support = try Markdown.commentValue(body) otherwise throw CorpusError.excluded
+			#endif
+			if not splitter.safePart(support) or support == "main" then throw CorpusError.excluded
 			let name = "{support}{splitter.sourceSuffix}"
-			let extra = try sys.readText(sys.inRoot(root, path: "tests/support/{name}"))
+			let extra = try sys.readText(sys.inRoot(root, path: "tests/support/{name}")) otherwise (cause) 'failed'
+				throw CorpusError.unread(cause)
+			end 'failed'
 			files.push(splitter.Source.make(name, text: extra))
 		end 'additional'
 	end 'lines'
-	if group == errorsRoot and run then return Option.none
-	return Option.some(Program.make(path.clone(), files: files, run: run, args: StringArray.create(0)))
+	if group == errorsRoot and run then throw CorpusError.excluded
+	return Program.make(path.clone(), files: files, run: run, args: StringArray.create(0))
 end 'corpus'
 
 function examples(root String, mutates pool Pool) throws sys.Failure
@@ -89,7 +110,7 @@ function examples(root String, mutates pool Pool) throws sys.Failure
 		end 'other'
 		var args = StringArray.create(0)
 		if ["fannkuch-redux.maxon", "nbody.maxon", "binary-trees.maxon", "spectral-norm.maxon"].contains(name) then args.push(shortRun)
-		pool.add(Option.some(Program.make(path, files: files, run: true, args: args)))
+		pool.add(Program.make(path, files: files, run: true, args: args))
 	end 'names'
 end 'examples'
 
@@ -107,10 +128,10 @@ function docs(root String, mutates pool Pool) throws sys.Failure
 			if not block.isWholeProgram() 'marked'
 				marked = try marked + 1 otherwise panic("gate: more marked blocks than a count holds")
 			end 'marked' else if block.isTest() 'test'
-				pool.add(Option.none)
+				pool.exclude()
 			end 'test' else 'program'
 				let program = try names.get(i) otherwise panic("gate: a sample without its name")
-				pool.add(Option.some(Program.make(program.clone(), files: splitter.single(splitter.normalized(suites.wholeProgramOf(block))), run: true, args: StringArray.create(0))))
+				pool.add(Program.make(program.clone(), files: splitter.single(splitter.normalized(suites.wholeProgramOf(block))), run: true, args: StringArray.create(0)))
 			end 'program'
 		end 'samples'
 	end 'names'
@@ -135,10 +156,21 @@ function collect(root String, mutates pool Pool) throws sys.Failure
 			let text = try sys.readText(sys.inRoot(root, path: path))
 			let doc = MarkdownDocument.scan(text)
 			for item in doc.cases 'cases'
-				pool.add(spec(path, text: text, doc: doc, item: item))
+				let program = try spec(path, text: text, doc: doc, item: item) otherwise 'excluded'
+					pool.exclude()
+					continue 'cases'
+				end 'excluded'
+				pool.add(program)
 			end 'cases'
 		end 'specs' else if path.endsWith(splitter.sourceSuffix) 'corpus'
-			pool.add(try corpus(root, path: path, group: group))
+			let program = try corpus(root, path: path, group: group) otherwise (error) 'refused'
+				match consumes error 'reason'
+					excluded then pool.exclude()
+					unread(cause) then throw cause
+				end 'reason'
+				continue 'files'
+			end 'refused'
+			pool.add(program)
 		end 'corpus'
 	end 'files'
 end 'collect'

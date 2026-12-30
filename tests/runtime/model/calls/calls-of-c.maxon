@@ -56,8 +56,8 @@ foreign type C has library "libc.so.6"
 	foreign function memcpy(mutates to Letters, from Address, bytes CSize) returns Address
 	foreign function strnlen(text String, most CSize) returns CSize
 	foreign function strdup(text String) returns Address
-	foreign function strchr(text String, letter CInt) returns Option with String
-	foreign function getenv(name String) returns Option with String
+	foreign function strchr(text String, letter CInt) returns ForeignMaybeNull with String
+	foreign function getenv(name String) returns ForeignMaybeNull with String
 	foreign function pthread_key_create(key Address, destructor Address) returns CInt
 	foreign function pthread_getspecific(key CUint32) returns Address
 	foreign function pthread_setspecific(key CUint32, value Address) returns CInt
@@ -166,13 +166,13 @@ function values(mutates c C) throws ForeignError
 	let copy = try c.strdup("copied")
 	print("strdup: a copy of its own, as long: {try c.strlen(copy)}\n")
 	try c.free(copy)
-	let found = try c.strchr("apple", letter: 0x70)
-	let absent = try c.strchr("apple", letter: 0x7A)
-	print("strchr: from the first p of apple: {orNull(found)}, and of a letter that is not there: {orNull(absent)}\n")
-	let path = try c.getenv("PATH")
+	print("strchr: from the first p of apple: {try fromLetter(c, letter: 0x70)}, and of a letter that is not there: {try fromLetter(c, letter: 0x7A)}\n")
 	let ownPath = try Process.environmentVariable("PATH") otherwise ""
-	let unset = try c.getenv("MAXON_NO_SUCH_VARIABLE")
-	print("getenv: the search path is the program's own: {path.isSome() and orNull(path) == ownPath}, and a variable that is not set: {orNull(unset)}\n")
+	let path = match try c.getenv("PATH") 'path'
+		value(given) gives given == ownPath
+		null gives false
+	end 'path'
+	print("getenv: the search path is the program's own: {path}, and a variable that is not set: {try variable(c, name: "MAXON_NO_SUCH_VARIABLE")}\n")
 	try keys(c)
 	try threads(c)
 end 'values'
@@ -231,12 +231,19 @@ function lettersAt(mutates c C, address Address) returns String throws ForeignEr
 	return letters.joined(separator: " ")
 end 'lettersAt'
 
-function orNull(text Option with String) returns String
-	return match text 'text'
-		some(given) gives given.clone()
-		none gives "null"
+function fromLetter(mutates c C, letter CInt) returns String throws ForeignError
+	return match try c.strchr("apple", letter: letter) 'text'
+		value(given) gives given.clone()
+		null gives "null"
 	end 'text'
-end 'orNull'
+end 'fromLetter'
+
+function variable(mutates c C, name String) returns String throws ForeignError
+	return match try c.getenv(name) 'text'
+		value(given) gives given.clone()
+		null gives "null"
+	end 'text'
+end 'variable'
 
 // answer is an int that a function of C's gave, and errno where that is -1.
 function answer(worker Count, name String, words Count, first Count = 0, second Count = 0) returns String

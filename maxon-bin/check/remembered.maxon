@@ -127,13 +127,13 @@ type Remembered uses T
 
 	// placeOf is where what a reading of e found stands, where one read it among the surroundings that it has here, about to be
 	// read where place expects it.
-	function placeOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, place Expected) returns Option with Count
+	function placeOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, place Expected) returns Count throws ast.Miss
 		var slot as Count
-		if not places.find(e as Count, slot: slot) then return Option.none
+		if not places.find(e as Count, slot: slot) then throw ast.Miss.notFound
 		for at in places.valueAt(slot) 'each'
-			if table.itemAt(surroundings, at: at).areHere(c, p: p, ms: ms, place: place) then return Option.some(at)
+			if table.itemAt(surroundings, at: at).areHere(c, p: p, ms: ms, place: place) then return at
 		end 'each'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'placeOf'
 
 	function note(mutates self, e ast.NodeID, consumes around Surroundings, consumes what T) where T implements Droppable
@@ -150,7 +150,8 @@ typealias FailedReadings = Remembered with bool
 // failedAs is whether the expression e was read where a value of want of brand brand is expected, among the surroundings it has
 // here, and found wrong, by a reading whose errors were dropped.
 function failedAs(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast.TypeID, brand ast.Brand) returns bool
-	return c.failedReadings.placeOf(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: false)).isSome()
+	let at = try c.failedReadings.placeOf(c, p: p, ms: ms, e: e, place: Expected.make(want, brand: brand, isHint: false)) otherwise return false
+	return table.itemAt(c.failedReadings.found, at: at)
 end 'failedAs'
 
 // noteFailedAs remembers what failedAs asks. stores is as in surroundingsOf.
@@ -166,10 +167,8 @@ typealias ResultsFound = Remembered with ast.TypeID
 // among these surroundings in an earlier reading, or noType where none did. A closure in d others that each hold a return is
 // so read again for each of the d, and not twice as often at each.
 function resultFound(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID) returns ast.TypeID
-	return match c.resultsFound.placeOf(c, p: p, ms: ms, e: value, place: expectedOfBody(c)) 'found'
-		some(at) gives table.itemAt(c.resultsFound.found, at: at)
-		none gives ast.noType
-	end 'found'
+	let at = try c.resultsFound.placeOf(c, p: p, ms: ms, e: value, place: expectedOfBody(c)) otherwise return ast.noType
+	return table.itemAt(c.resultsFound.found, at: at)
 end 'resultFound'
 
 // noteResultFound remembers what resultFound asks, once the reading that found result is forgotten.
@@ -207,9 +206,8 @@ typealias PartsKnown = table.IntMap with StatedPart
 // stands is known then, so the values join as they did, and none is read to find that out: a value in d others, each of which
 // joins it, is read again for each of the d, and not twice as often at each.
 function recallJoin(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, place Expected) returns bool
-	let at = c.joinsMade.placeOf(c, p: p, ms: ms, e: e, place: place)
-	if not at.isSome() then return false
-	for part in table.itemAt(c.joinsMade.found, at: at.unwrap()).clone() 'parts'
+	let at = try c.joinsMade.placeOf(c, p: p, ms: ms, e: e, place: place) otherwise return false
+	for part in table.itemAt(c.joinsMade.found, at: at).clone() 'parts'
 		c.partsKnown.insert(part.node as Count, value: part.clone())
 	end 'parts'
 	return true
@@ -219,7 +217,7 @@ end 'recallJoin'
 function endRecalled(mutates c Checker, e ast.NodeID)
 	for at in c.joinsMade.places.expect(e as Count, what: "join made").clone() 'made'
 		for part in table.itemAt(c.joinsMade.found, at: at).clone() 'parts'
-			_ = c.partsKnown.remove(part.node as Count)
+			try c.partsKnown.remove(part.node as Count) otherwise ignore
 		end 'parts'
 	end 'made'
 end 'endRecalled'
@@ -239,7 +237,7 @@ end 'noteJoin'
 // gave it, which its place joins.
 function readStated(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part StatedPart, mutates errs diag.ErrorList) returns ast.TypeID
 	if checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs) == ast.noType then return ast.noType
-	c.partStated = Option.some(part.clone())
+	c.partStated = LastStated.stated(part.clone())
 	return part.first
 end 'readStated'
 
@@ -247,7 +245,7 @@ end 'readStated'
 // noType where it was no such reading.
 function statedAt(c Checker, node ast.NodeID) returns ast.TypeID
 	return match c.partStated 'read'
-		some(part) gives part.want if part.node == node else ast.noType
-		none gives ast.noType
+		stated(part) gives part.want if part.node == node else ast.noType
+		unstated gives ast.noType
 	end 'read'
 end 'statedAt'

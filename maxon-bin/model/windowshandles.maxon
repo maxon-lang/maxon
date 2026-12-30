@@ -14,6 +14,10 @@ enum WinObjectKind
 	packet
 end 'WinObjectKind'
 
+function waitableKind(kind WinObjectKind) returns bool
+	return kind == WinObjectKind.event or kind == WinObjectKind.timer
+end 'waitableKind'
+
 extension WinObject
 	function identity() returns (WinObjectKind, Count)
 		return match self 'object'
@@ -31,10 +35,17 @@ extension WinObject
 		return kind == otherKind and id == otherId
 	end 'equals'
 
-	function waitableId() returns Option with Count
+	function waitableId() returns Count throws Miss
 		let (kind, id) = self.identity()
-		return Option.some(id) if kind == WinObjectKind.event or kind == WinObjectKind.timer else Option.none
+		if waitableKind(kind) then return id
+		throw Miss.notFound
 	end 'waitableId'
+
+	// isWaitable is whether it is a waitable object of its own, an event or a timer.
+	function isWaitable() returns bool
+		let (kind, _) = self.identity()
+		return waitableKind(kind)
+	end 'isWaitable'
 end 'WinObject'
 
 type WinHandle
@@ -46,7 +57,18 @@ type WinHandle
 	end 'make'
 end 'WinHandle'
 
-typealias WinSlot = Option with WinHandle
+// WinSlot is a slot of the table of handles.
+union WinSlot
+	closed
+	open(handle WinHandle)
+
+	function isOpen() returns bool
+		return match self 'slot'
+			open gives true
+			closed gives false
+		end 'slot'
+	end 'isOpen'
+end 'WinSlot'
 
 typealias WinSlots = Array with WinSlot
 
@@ -63,11 +85,11 @@ type WindowsHandles
 	var slots as WinSlots
 	var free as Words
 
-	function idOfKind(handle Count, kind WinObjectKind) returns Option with Count
-		let found = self.lookup(handle)
-		if not found.isSome() then return Option.none
-		let (actual, id) = found.unwrap().object.identity()
-		return Option.some(id) if actual == kind else Option.none
+	function idOfKind(handle Count, kind WinObjectKind) returns Count throws Miss
+		let found = try self.lookup(handle)
+		let (actual, id) = found.object.identity()
+		if actual == kind then return id
+		throw Miss.notFound
 	end 'idOfKind'
 
 	static function new() returns WindowsHandles
@@ -75,7 +97,7 @@ type WindowsHandles
 	end 'new'
 
 	function open(mutates self, consumes object WinObject, canWait bool = true) returns Count
-		let slot = WinSlot.some(WinHandle.make(object, canWait: canWait))
+		let slot = WinSlot.open(WinHandle.make(object, canWait: canWait))
 		var at = slots.count()
 		if free.isEmpty() 'append'
 			slots.push(slot)
@@ -86,26 +108,27 @@ type WindowsHandles
 		return windowsHandleAt(ir.wrapAdd(standardStreams, b: at))
 	end 'open'
 
-	function slotOf(handle Count) returns Option with Count
-		let offset = try handle - firstWinHandle otherwise return Option.none
-		if offset mod windowsHandleStride != 0 then return Option.none
+	function slotOf(handle Count) returns Count throws Miss
+		let offset = try handle - firstWinHandle otherwise throw Miss.notFound
+		if offset mod windowsHandleStride != 0 then throw Miss.notFound
 		let at = offset / windowsHandleStride
-		if at >= slots.count() or not table.itemAt(slots, at: at).isSome() then return Option.none
-		return Option.some(at)
+		if at >= slots.count() then throw Miss.notFound
+		return at
 	end 'slotOf'
 
-	function lookup(handle Count) returns WinSlot
-		return match consumes self.slotOf(handle) 'place'
-			none gives WinSlot.none
-			some(at) gives table.itemAt(slots, at: at).clone()
-		end 'place'
+	function lookup(handle Count) returns WinHandle throws Miss
+		let at = try self.slotOf(handle)
+		return match table.itemAt(slots, at: at) 'slot'
+			open(held) gives held.clone()
+			closed throws Miss.notFound
+		end 'slot'
 	end 'lookup'
 
 	function holds(object WinObject) returns bool
 		for slot in slots 'slots'
 			let same = match slot 'slot'
-				some(held) gives held.object.equals(object)
-				none gives false
+				open(held) gives held.object.equals(object)
+				closed gives false
 			end 'slot'
 			if same then return true
 		end 'slots'
@@ -113,10 +136,9 @@ type WindowsHandles
 	end 'holds'
 
 	function close(mutates self, handle Count) returns bool
-		let found = self.slotOf(handle)
-		if not found.isSome() then return false
-		let at = found.unwrap()
-		table.setItemAt(slots, at: at, value: WinSlot.none)
+		let at = try self.slotOf(handle) otherwise return false
+		if not table.itemAt(slots, at: at).isOpen() then return false
+		table.setItemAt(slots, at: at, value: WinSlot.closed)
 		free.push(at)
 		return true
 	end 'close'
@@ -139,23 +161,20 @@ extension Machine
 		return thread.tid
 	end 'winGetCurrentThreadId'
 
-	function windowsThread(handle Count) returns Option with ThreadIndex
-		if handle == winCurrentThread then return Option.some(current)
-		return match consumes process.windows.handles.idOfKind(handle, kind: WinObjectKind.worker) 'handle'
-			none gives Option.none
-			some(index) gives Option.some(placeOf(index))
-		end 'handle'
+	function windowsThread(handle Count) returns ThreadIndex throws Miss
+		if handle == winCurrentThread then return current
+		let index = try process.windows.handles.idOfKind(handle, kind: WinObjectKind.worker)
+		return placeOf(index)
 	end 'windowsThread'
 
-	function windowsHandle(handle Count) returns WinSlot
-		if handle == winCurrentThread then return WinSlot.some(WinHandle.make(WinObject.worker(current), canWait: true))
-		return process.windows.handles.lookup(handle)
+	function windowsHandle(handle Count) returns WinHandle throws Miss
+		if handle == winCurrentThread then return WinHandle.make(WinObject.worker(current), canWait: true)
+		return try process.windows.handles.lookup(handle)
 	end 'windowsHandle'
 
 	function winGetThreadId(mutates self, args Words) returns Count
-		let index = self.windowsThread(argumentAt(args, at: 0))
-		if not index.isSome() then return self.winFailure(windowsInvalidHandle)
-		return threadAt(thread, slots: system.threads, current: current, index: index.unwrap()).tid
+		let index = try self.windowsThread(argumentAt(args, at: 0)) otherwise return self.winFailure(windowsInvalidHandle)
+		return threadAt(thread, slots: system.threads, current: current, index: index).tid
 	end 'winGetThreadId'
 
 	function winCloseHandle(mutates self, args Words) returns Count
@@ -178,9 +197,7 @@ extension Machine
 		end 'options'
 		let source = argumentAt(args, at: 1)
 		if source == own then return self.importGap("DuplicateHandle of a process", kind: GapKind.processes)
-		let held = self.windowsHandle(source)
-		if not held.isSome() then return self.winFailure(windowsInvalidHandle)
-		let original = held.unwrap()
+		let original = try self.windowsHandle(source) otherwise return self.winFailure(windowsInvalidHandle)
 		let made = process.windows.handles.open(original.object.clone(), canWait: original.canWait)
 		self.storeWord(argumentAt(args, at: 3), value: made)
 		return 1

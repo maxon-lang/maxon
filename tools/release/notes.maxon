@@ -78,24 +78,29 @@ end 'withoutBlankEnds'
 
 type CommitsSince
 	// The tag the commits follow, none where there is no release yet and every commit is listed.
-	var since as Option with String
+	var since as SuppliedText
 	// A line for each commit, newest first.
 	var commits as StringArray
 
-	static function make(consumes since Option with String, commits StringArray) returns Self
+	static function make(consumes since SuppliedText, commits StringArray) returns Self
 		return Self{since: since, commits: commits.clone()}
 	end 'make'
 end 'CommitsSince'
 
 // commitsSince lists what has landed since `since`, or since the newest release tag where none is given.
-function commitsSince(root String, since Option with String, mutates processes P) uses P returns CommitsSince throws GitError where P implements ProcessDoor
+function commitsSince(root String, since SuppliedText, mutates processes P) uses P returns CommitsSince throws GitError where P implements ProcessDoor
 	var tag = since.clone()
-	let everyTag = Option.none as Option with String
-	if not tag.isSome() then tag = try newestReleaseTag(root, notContaining: everyTag, processes: processes)
+	let everyTag = SuppliedText.omitted
+	if not tag.isGiven() 'latest'
+		let tags = try releaseTags(root, notContaining: everyTag, processes: processes)
+		if let newest = try tags.first().clone() 'tagged'
+			tag = SuppliedText.given(newest)
+		end 'tagged'
+	end 'latest'
 	var arguments = ["log", commitLineFormat.clone()]
 	match tag 'since'
-		some(name) then arguments.push("{name}..HEAD")
-		none then break
+		given(name) then arguments.push("{name}..HEAD")
+		omitted then break
 	end 'since'
 	let log = try gitOutput(root, arguments: arguments, processes: processes)
 	return CommitsSince.make(tag, commits: log.lines())
@@ -103,7 +108,7 @@ end 'commitsSince'
 
 union NotesRequest
 	section(version String)
-	commits(since Option with String)
+	commits(since SuppliedText)
 	help
 	refused(message String)
 end 'NotesRequest'
@@ -113,28 +118,28 @@ function notesUsage() returns StringArray
 end 'notesUsage'
 
 function notesRequest(args StringArray) returns NotesRequest
-	var section = Option.none as Option with String
-	var since = Option.none as Option with String
+	var section = SuppliedText.omitted
+	var since = SuppliedText.omitted
 	var commits = false
 	for arg in args 'arguments'
 		if arg.startsWith(sectionFlag) 'section'
-			section = Option.some((try arg.cutPrefix(sectionFlag) otherwise panic("notesRequest: the flag starts it")).clone())
+			section = SuppliedText.given((try arg.cutPrefix(sectionFlag) otherwise panic("notesRequest: the flag starts it")).clone())
 			commits = false
 		end 'section' else if arg == commitsFlag 'commits'
 			commits = true
-			section = Option.none
+			section = SuppliedText.omitted
 		end 'commits' else if isHelpFlag(arg) 'help'
 			return NotesRequest.help
 		end 'help' else if arg.startsWith("-") 'unknown'
 			return NotesRequest.refused(unknownArgumentMessage(arg))
 		end 'unknown' else 'tag'
-			since = nonEmptyText(arg)
+			since = try SuppliedText.given(nonEmptyText(arg)) otherwise SuppliedText.omitted
 		end 'tag'
 	end 'arguments'
 	if commits then return NotesRequest.commits(since)
 	match section 'section'
-		some(version) then return NotesRequest.section(version.clone())
-		none then return NotesRequest.refused("release: pass {sectionFlag}<X.Y.Z> or {commitsFlag} (see --help)")
+		given(version) then return NotesRequest.section(version.clone())
+		omitted then return NotesRequest.refused("release: pass {sectionFlag}<X.Y.Z> or {commitsFlag} (see --help)")
 	end 'section'
 end 'notesRequest'
 
@@ -156,14 +161,14 @@ function saySection(root String, version String, mutates terminal T) uses T retu
 	return exitOK
 end 'saySection'
 
-function sayCommits(root String, since Option with String, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+function sayCommits(root String, since SuppliedText, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
 	let listed = try commitsSince(root, since: since, processes: processes) otherwise (error) 'unlisted'
 		terminal.complain(error.message())
 		return exitFailed
 	end 'unlisted'
 	match listed.since 'since'
-		some(tag) then terminal.complain("release: {listed.commits.count()} commit(s) since {tag}\n")
-		none then terminal.complain("release: no release tag yet — every commit is in the first release")
+		given(tag) then terminal.complain("release: {listed.commits.count()} commit(s) since {tag}\n")
+		omitted then terminal.complain("release: no release tag yet — every commit is in the first release")
 	end 'since'
 	for line in listed.commits 'commits'
 		terminal.say(line)

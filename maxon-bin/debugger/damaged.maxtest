@@ -106,16 +106,14 @@ function consumed(reader mxdbg.MxdbgReader) returns Count
 		for i in 0 upto reader.placeCount() 'places'
 			answered = plus(answered, by: presentedPlace(reader, i: i, offset: offset).depth)
 		end 'places'
-		let found = reader.functionAt(offset)
-		if not found.isSome() then continue 'offsets'
-		let f = found.unwrap()
+		let f = try reader.functionAt(offset) otherwise continue 'offsets'
 		answered = plus(answered, by: reader.heldAt(f, offset: offset).count())
-		var reading = readingOf(Option.some(registersOf(arch, pc: 0, sp: heldBox, fp: heldFramePointer, lr: 0)))
+		var reading = readingOf(FrameRegisters.held(registersOf(arch, pc: 0, sp: heldBox, fp: heldFramePointer, lr: 0)))
 		var held = HeldElements.none()
 		let memory = WordMemory.of(heldBox, words: [3, 3, heldBuffer, 10, 20, 30])
 		reading.hold(memory, reader: reader, offset: offset, hides: true, view: held)
 		reading.held = held
-		let scope = LocalScope.make(f, offset: offset, site: outerSite(reader, offset: offset, out: 0), place: Option.none)
+		let scope = LocalScope.make(f, offset: offset, site: outerSite(reader, offset: offset, out: 0), view: StopView.hiding(0))
 		answered = plus(answered, by: renderLocals(memory, reader: reader, scope: scope, reading: reading).roots.count())
 	end 'offsets'
 	for line in 1 to 12 'lines'
@@ -135,14 +133,26 @@ function consumed(reader mxdbg.MxdbgReader) returns Count
 	end 'functions'
 	answered = plus(answered, by: completionsOf("b ", reader: reader).count())
 	for i in 0 upto reader.typeCount() 'types'
-		if leafOf(reader, typeId: i).isSome() then answered = plus(answered, by: 1)
+		if let leaf = try leafOf(reader, typeId: i) 'leaf'
+			let size = match leaf 'kind'
+				integer(bytes, _) gives bytes
+				byte or
+				truth or
+				character gives 1 as Count
+			end 'kind'
+			answered = plus(answered, by: size)
+		end 'leaf'
 	end 'types'
 	for k in 0 upto reader.localCount() 'locals'
 		answered = plus(answered, by: reader.functionOfLocal(k))
 	end 'locals'
 	answered = plus(answered, by: FrameWalk.of(reader, imageBase: 0, textRva: 0).textBase)
-	if GreenLayout.read(reader).isSome() then answered = plus(answered, by: 1)
-	if StackGuards.read(reader).isSome() then answered = plus(answered, by: 1)
+	if let layout = try GreenLayout.read(reader) 'read'
+		answered = plus(answered, by: layout.recordBytes)
+	end 'read'
+	if let guards = try StackGuards.read(reader) 'read'
+		answered = plus(answered, by: guards.guard)
+	end 'read'
 	return answered
 end 'consumed'
 

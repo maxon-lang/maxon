@@ -9,25 +9,28 @@ export function pathUnder(root String, rest String) returns String
 end 'pathUnder'
 
 // belowAbsolute is what of full lies below the directory base, its names apart as full writes them: empty where full is base
-// itself, none where it lies outside, by spelling alone. The two are spelled alike, both whole or both from one directory,
+// itself. The two are spelled alike, both whole or both from one directory,
 // and are compared whole names at a time, as the host compares paths (FilePath.canonicalForCompare).
-export function belowAbsolute(full String, base String) returns Option with String
+export function belowAbsolute(full String, base String) returns String throws Miss
+	if not isBelowAbsolute(full, base: base) then throw Miss.notFound
 	let n = base.byteLength()
-	if full.byteLength() < n then return Option.none
-	if FilePath.canonicalForCompare(full.sliceBytes(0, endPos: n)) != FilePath.canonicalForCompare(base) then return Option.none
-	if full.byteLength() == n then return Option.some("")
+	if full.byteLength() == n then return ""
 	// A base that is a root alone ends in its separator (project.absolutePath keeps it), and the names below it follow directly.
-	if FilePath.rootLengthOf(base) == n then return Option.some(full.sliceBytes(n, endPos: full.byteLength()).clone())
-	if not FilePath.isSeparator(full.byteAt(n)) then return Option.none
-	return Option.some(full.sliceBytes(n + 1, endPos: full.byteLength()).clone())
+	if FilePath.rootLengthOf(base) == n then return full.sliceBytes(n, endPos: full.byteLength()).clone()
+	return full.sliceBytes(n + 1, endPos: full.byteLength()).clone()
 end 'belowAbsolute'
 
-// originalOf is the file or directory of the project at original that path, of the staged copy at copy, was copied from, and
-// none where path is no part of the copy or there is none. path and copy are spelled alike, as belowAbsolute takes them.
-export function originalOf(path String, copy String, original String) returns Option with String
-	if original == "" or copy == "" then return Option.none
-	return match consumes belowAbsolute(path, base: copy) 'below'
-		some(rest) gives Option.some(pathUnder(original, rest: FilePath.toSlash(rest)))
-		none gives Option.none
-	end 'below'
+export function isBelowAbsolute(full String, base String) returns bool
+	let n = base.byteLength()
+	if full.byteLength() < n then return false
+	if FilePath.canonicalForCompare(full.sliceBytes(0, endPos: n)) != FilePath.canonicalForCompare(base) then return false
+	return full.byteLength() == n or FilePath.rootLengthOf(base) == n or FilePath.isSeparator(full.byteAt(n))
+end 'isBelowAbsolute'
+
+// originalOf is the file or directory of the project at original that path, of the staged copy at copy, was copied from.
+// path and copy are spelled alike, as belowAbsolute takes them.
+export function originalOf(path String, copy String, original String) returns String throws Miss
+	if original == "" or copy == "" then throw Miss.notFound
+	let rest = try belowAbsolute(path, base: copy)
+	return pathUnder(original, rest: FilePath.toSlash(rest))
 end 'originalOf'

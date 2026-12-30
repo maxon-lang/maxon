@@ -74,8 +74,8 @@ function logged(mutates b Fn, sink ir.Reg, text String)
 end 'logged'
 
 function written(mutates vm Vm, path String, content String)
-	let refused = try writeFile(vm, row: testRow, text: path, content: content.toByteArray(), executable: false) otherwise panic("a write in the working directory halted")
-	if refused.isSome() then panic("a write of {path} in the working directory was refused")
+	let answer = try writeFile(vm, row: testRow, text: path, content: content.toByteArray(), executable: false) otherwise panic("a write in the working directory halted")
+	if answer.isRefused() then panic("a write of {path} in the working directory was refused")
 end 'written'
 
 function nodeOf(mutates vm Vm, path String) returns Count
@@ -369,21 +369,19 @@ test 'the program directory is held exactly and the system roots are the only na
 		let files = MachineFiles.starting(system)
 		let windows = system == ast.TargetSystem.windows
 		if files.listable(files.root) then panic("{ast.systemName(system)} lists the root")
-		if files.entryOf(files.root, name: "bin").isSome() or files.answersMiss(files.root, name: "bin") then panic("{ast.systemName(system)} answers for bin")
-		let binaryFound = files.entryOf(files.root, name: "maxon")
-		if not binaryFound.isSome() then panic("{ast.systemName(system)} holds no program directory")
-		let binary = binaryFound.unwrap()
+		if files.holdsName(files.root, name: "bin") or files.answersMiss(files.root, name: "bin") then panic("{ast.systemName(system)} answers for bin")
+		let binary = try files.entryOf(files.root, name: "maxon") otherwise panic("{ast.systemName(system)} holds no program directory")
 		if not files.listable(binary) or files.nodeAt(binary).names.count() != 1 then panic("{ast.systemName(system)} does not list exactly one program directory entry")
 		let program = windowsExecutableName if windows else posixExecutableName
-		if not files.entryOf(binary, name: program).isSome() then panic("{ast.systemName(system)} holds no {program}")
+		if not files.holdsName(binary, name: program) then panic("{ast.systemName(system)} holds no {program}")
 		for other in ["{program}.mxdbg", "program.COM", "program.BAT", "nothing-of-this-name", "sh"] 'misses'
 			if not files.answersMiss(binary, name: other) then panic("{ast.systemName(system)} did not answer a miss of {other} in its program directory")
 		end 'misses'
 		if files.answersMiss(files.root, name: "usr") then panic("{ast.systemName(system)} answers a miss in its root")
-		let etc = files.entryOf(files.root, name: linuxConfigurationName)
-		if etc.isSome() != (system == ast.TargetSystem.linux) then panic("{ast.systemName(system)}: /etc held {etc.isSome()}")
-		if not etc.isSome() then continue 'systems'
-		let configuration = etc.unwrap()
+		let held = files.holdsName(files.root, name: linuxConfigurationName)
+		if held != (system == ast.TargetSystem.linux) then panic("{ast.systemName(system)}: /etc held {held}")
+		if not held then continue 'systems'
+		let configuration = try files.entryOf(files.root, name: linuxConfigurationName) otherwise panic("{ast.systemName(system)} holds no /etc")
 		for name in [linuxSslDirectoryName, linuxPkiDirectoryName] 'roots'
 			if not files.answersMiss(configuration, name: name) then panic("a Linux /etc does not lack {name}")
 		end 'roots'
@@ -433,16 +431,14 @@ function runOverLinks(p ast.Project, main ir.IrFunction, names ast.StringList, t
 	var job = Interp.new(vm)
 	executeProcess(job, p: p, modules: modules, paths: paths)
 	finishProcess(job.m.vm)
-	if job.m.vm.violations.count() != 0 or job.m.vm.halted.isSome() then panic("{job.m.vm.violations.count()} violations, halted {job.m.vm.halted.isSome()}")
+	if job.m.vm.violations.count() != 0 or job.m.vm.halted.isMet() then panic("{job.m.vm.violations.count()} violations, halted {job.m.vm.halted.isMet()}")
 	return String.from(job.m.vm.stdout.clone())
 end 'runOverLinks'
 
 // entryAtName is the node a directory holds under a name, a link among them as itself.
 function entryAtName(mutates vm Vm, directory String, name String) returns Count
 	let into = nodeOf(vm, path: directory)
-	let held = vm.machine.files.entryOf(into, name: name)
-	if not held.isSome() then panic("{directory} holds no {name}")
-	return held.unwrap()
+	return try vm.machine.files.entryOf(into, name: name) otherwise panic("{directory} holds no {name}")
 end 'entryAtName'
 
 function textOfFile(mutates vm Vm, path String) returns String
@@ -477,32 +473,42 @@ function expectSameRefusal(refusal Refusal, wanted Refusal, what String)
 	if refusal != wanted then panic("{what} was refused otherwise: {refusal.name}, not {wanted.name}")
 end 'expectSameRefusal'
 
-function expectRefused(refused Option with Refusal, wanted Refusal, what String)
-	if not refused.isSome() then panic("{what} was not refused")
-	expectSameRefusal(refused.clone().unwrap(), wanted: wanted, what: what)
+// refusalOf is the refusal of an answer that must be one.
+function refusalOf(answer CallAnswer, what String) returns Refusal
+	return match answer 'answer'
+		done panic("{what} was not refused")
+		refused(refusal) gives refusal
+	end 'answer'
+end 'refusalOf'
+
+function expectRefused(answer CallAnswer, wanted Refusal, what String)
+	expectSameRefusal(refusalOf(answer, what: what), wanted: wanted, what: what)
 end 'expectRefused'
 
-function expectDone(refused Option with Refusal, what String)
-	if refused.isSome() then panic("{what} was refused: {refused.clone().unwrap().name}")
+function expectDone(answer CallAnswer, what String)
+	match answer 'answer'
+		refused(refusal) then panic("{what} was refused: {refusal.name}")
+		done then break
+	end 'answer'
 end 'expectDone'
 
 function lookedAt(mutates vm Vm, path String) returns Reach
 	return try reached(vm, row: testRow, text: path) otherwise panic("a look at {path} halted")
 end 'lookedAt'
 
-function movedTo(mutates vm Vm, source String, dest String, replace bool = true) returns Option with Refusal
+function movedTo(mutates vm Vm, source String, dest String, replace bool = true) returns CallAnswer
 	return try moved(vm, row: testRow, source: source, dest: dest, replace: replace) otherwise panic("a move of {source} halted")
 end 'movedTo'
 
-function fileDeleted(mutates vm Vm, path String, takesLink bool = false) returns Option with Refusal
+function fileDeleted(mutates vm Vm, path String, takesLink bool = false) returns CallAnswer
 	return try deletedFile(vm, row: testRow, text: path, takesLink: takesLink) otherwise panic("a delete of {path} halted")
 end 'fileDeleted'
 
-function linkIsDeleted(mutates vm Vm, path String) returns Option with Refusal
+function linkIsDeleted(mutates vm Vm, path String) returns CallAnswer
 	return try deletedLink(vm, row: testRow, text: path) otherwise panic("a delete of the link {path} halted")
 end 'linkIsDeleted'
 
-function directoryDeleted(mutates vm Vm, path String) returns Option with Refusal
+function directoryDeleted(mutates vm Vm, path String) returns CallAnswer
 	return try deletedDirectory(vm, row: testRow, text: path) otherwise panic("a directory delete of {path} halted")
 end 'directoryDeleted'
 
@@ -624,7 +630,10 @@ function expectLookHalts(mutates vm Vm, path String, fragment String)
 end 'expectLookHalts'
 
 function expectHaltedOutside(vm Vm, fragment String)
-	let halted = vm.halted.clone().unwrap()
+	let halted = match consumes vm.halted.clone() 'halting'
+		met(what) gives what
+		unmet panic("the run did not halt")
+	end 'halting'
 	if halted.reason != HaltReason.outsideMachine or not table.contains(halted.text, fragment: fragment) then panic("halted with: {halted.text}")
 end 'expectHaltedOutside'
 
@@ -901,7 +910,7 @@ end 'longName'
 function expectFailure(consumes reach Reach, wanted Failure, what String)
 	match consumes reach 'reach'
 		node(_) then panic("{what} was not refused")
-		refused(refusal) then expectFailed(Option.some(refusal), wanted: wanted, what: what)
+		refused(refusal) then expectFailed(CallAnswer.refused(refusal), wanted: wanted, what: what)
 	end 'reach'
 end 'expectFailure'
 
@@ -912,16 +921,22 @@ function nodeReached(consumes reach Reach, what String) returns Count
 	end 'reach'
 end 'nodeReached'
 
-function expectFailed(refused Option with Refusal, wanted Failure, what String)
-	if not refused.isSome() then panic("{what} was not refused")
-	let failure = refused.clone().unwrap().failure()
+function expectFailed(answer CallAnswer, wanted Failure, what String)
+	let failure = refusalOf(answer, what: what).failure()
 	if failure != wanted then panic("{what} failed as {failure.name}")
 end 'expectFailed'
 
-function expectHeldInvalid(refused Option with Refusal, what String)
-	if not refused.isSome() then panic("{what} was not refused")
-	if heldCaseOf(refused.clone().unwrap()) != ast.errorHeldInvalidName then panic("{what} is no invalid name")
+function expectHeldInvalid(answer CallAnswer, what String)
+	if heldCaseOf(refusalOf(answer, what: what)) != ast.errorHeldInvalidName then panic("{what} is no invalid name")
 end 'expectHeldInvalid'
+
+// makingAnswer is makingRefusal's judgement of a name as an answer.
+function makingAnswer(vm Vm, directory Count, name String) returns CallAnswer
+	try makingRefusal(vm, directory: directory, name: name) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
+	return CallAnswer.done
+end 'makingAnswer'
 
 // NAME_MAX is 255 bytes on Linux and macOS, and PATH_MAX, the terminator among it, 4096 bytes and 1024.
 test 'a name past 255 bytes is refused by each call, as a name under a directory alone'
@@ -941,11 +956,11 @@ test 'a name past 255 bytes is refused by each call, as a name under a directory
 	let work = vm.working
 	match consumes try namedEntry(vm, row: testRow, directory: work, name: past) otherwise panic("a held look halted") 'held'
 		node(_) then panic("a held look found it")
-		refused(refusal) then expectHeldInvalid(Option.some(refusal), what: "a held look")
+		refused(refusal) then expectHeldInvalid(CallAnswer.refused(refusal), what: "a held look")
 	end 'held'
-	expectHeldInvalid(makingRefusal(vm, directory: work, name: past), what: "a held create")
+	expectHeldInvalid(makingAnswer(vm, directory: work, name: past), what: "a held create")
 	match consumes try movedNew(vm, move: Move.make(work, name: "file", other: work, otherName: past)) otherwise panic("a held move halted") 'move'
-		refused(refusal) then expectHeldInvalid(Option.some(refusal), what: "a held move")
+		refused(refusal) then expectHeldInvalid(CallAnswer.refused(refusal), what: "a held move")
 		done or
 		unsupported then panic("a held move to it was not refused")
 	end 'move'
@@ -997,12 +1012,12 @@ end 'a Windows machine s junction holds a full path of a drive and refuses the t
 // The stored form is the runtime's own, which a program reads back with Link.target.
 test 'a Windows machine s link holds its target with a backslash for each slash'
 	for (target, stored) in [("a/b", "a\\b"), ("..\\b", "..\\b"), ("/a", "\\a"), ("C:/a", "C:\\a"), ("//s/sh", "\\\\s\\sh")] 'targets'
-		let written = windowsStoredTarget(target)
-		if not written.isSome() then panic("{target} has no stored form")
-		if written.unwrap() != stored then panic("{target} is stored as another text than {stored}")
+		let written = try windowsStoredTarget(target) otherwise panic("{target} has no stored form")
+		if written != stored then panic("{target} is stored as another text than {stored}")
 	end 'targets'
 	for target in ["C:a", "C:", "\\\\?\\C:\\a", "\\\\.\\pipe\\a", "\\??\\C:\\a"] 'unmodelled'
-		if windowsStoredTarget(target).isSome() then panic("{target} is modelled")
+		let modelled = try windowsStoredTarget(target) otherwise continue 'unmodelled'
+		panic("{target} is modelled as {modelled}")
 	end 'unmodelled'
 end 'a Windows machine s link holds its target with a backslash for each slash'
 
@@ -1116,7 +1131,7 @@ test 'a Windows machine follows a link to the kind that it was made for alone'
 	for (target, directoryIfMissing, wanted) in [("C:\\work\\dir", false, LinkLead.directory), ("C:\\work\\file", true, LinkLead.file), ("C:\\work\\none", false, LinkLead.file), ("C:\\work\\none", true, LinkLead.directory), ("dir", true, LinkLead.unheld), ("C:\\Windows\\none", true, LinkLead.unheld), ("C:\\work\\relative", true, LinkLead.unheld)] 'made'
 		let leads = leadAtMaking(vm, row: testRow, target: target, directoryIfMissing: directoryIfMissing)
 		if leads != wanted then panic("a link to {target} is made for {leads.name}, not {wanted.name}")
-		if vm.halted.isSome() or vm.fatal != fatalNone then panic("the look at {target} ended the run")
+		if vm.halted.isMet() or vm.fatal != fatalNone then panic("the look at {target} ended the run")
 	end 'made'
 	windowsLinked(vm, name: "to-file", target: "C:\\work\\later", leads: LinkLead.file)
 	junctionTo(vm, name: "to-directory", target: "C:\\work\\later")

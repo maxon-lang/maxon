@@ -59,7 +59,7 @@ end 'ranInBatch'
 // runRunner runs the native runner, or the transport to it, and gives how it ended. It has no deadline of its own, since
 // each of its runs has one. A signal that asks benchrun to end is passed on to it, and it is waited for, so that it removes
 // what it made.
-function runRunner(name String, args StringArray, stop Stop, route Option with LauncherRoute = Option.none) returns TerminationStatus throws Failure
+function runRunner(name String, args StringArray, stop Stop, route LauncherReach = LauncherReach.direct) returns TerminationStatus throws Failure
 	try stop.requireNone()
 	var child = try StreamingSubprocess.spawnTraceable(Executable.name(name.clone()), arguments: args.clone(), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise (e) 'unstarted'
 		throw fail("cannot run {name}: {e.displayReason()}{temporaryHint()}")
@@ -84,7 +84,7 @@ end 'runRunner'
 
 function runInWSL(runner String, dir String, rounds Count, results String, stop Stop) returns TerminationStatus throws Failure
 	let launch = try wslBatch(runner, dir: dir, rounds: rounds, results: results)
-	return try runRunner(Wsl.executable().displayName(), args: launch.arguments, stop: stop, route: Option.some(launch.route.clone()))
+	return try runRunner(Wsl.executable().displayName(), args: launch.arguments, stop: stop, route: LauncherReach.through(launch.route.clone()))
 end 'runInWSL'
 
 function wslBatch(runner String, dir String, rounds Count, results String) returns WslRun throws Failure
@@ -136,13 +136,13 @@ end 'maxonUsage'
 function runCommandLine(flags Flags, maxonOnly bool, stop Stop) returns ExitCode throws Failure
 	try requireLine(flags, own: ["compiler", "root", "target", "rounds", "results", "program"])
 	let o = try buildOptionsOf(flags, out: "", maxonOnly: maxonOnly)
-	let rounds = try roundsGiven(flags.given("rounds"), variable: Option.none)
+	let rounds = try roundsGiven(try SettingText.supplied(flags.given("rounds")) otherwise SettingText.unset, variable: SettingText.unset)
 	var file = flags.value("results", fallback: "")
 	if file == "" then file = "bench-maxon-{o.target.name}.txt" if maxonOnly else "bench-{o.target.name}.txt"
 	try requireWritable(file)
 	let ending = try runLocal(RunOptions.make(o, rounds: rounds, results: file), stop: stop)
 	// The runner has written the report and told what was wrong.
 	if ending.isSuccess() then return exitDone
-	if ending.exitCode().holds(exitInvalid as ExitInt) then return exitInvalid
+	if ending.exitedWith(exitInvalid as ExitInt) then return exitInvalid
 	throw fail("the batch's runner {ending.description()}")
 end 'runCommandLine'

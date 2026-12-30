@@ -46,11 +46,17 @@ let PastSuccessStatuses = 300
 
 let ProxyAuthenticationRequiredStatus = 407
 
+// What a proxy is sent to say who asks it: nothing, or the Proxy-Authorization of a user name and password.
+union HttpProxyLogin
+	anonymous
+	basic(value HttpFieldValue)
+end 'HttpProxyLogin'
+
 /// An HTTP proxy, reached over plain `http`: its address, and the user name and password it is sent, if it has any.
 public type HttpProxyServer
 	let host as String
 	let port as NetworkPort
-	var credentials as core.Option with HttpFieldValue
+	var credentials as HttpProxyLogin
 
 	/// The proxy at `url`, which is `http://host:port`, or `host:port`; the port is 80 where none is named. A user name and
 	/// password ahead of the host (`http://name:secret@host:port`) are percent-decoded and sent to the proxy. Throws
@@ -65,7 +71,7 @@ public type HttpProxyServer
 	/// Send the proxy this user name and password, taken as they are, in place of any of its address. Throws
 	/// `HttpError.proxyFailed(invalidCredentials)` for a user name with a colon, or for a control byte in either.
 	public function setCredentials(mutates self, user String, password String) throws HttpError
-		self.credentials = core.Option.some(try httpBasicCredentialsOf(user.toByteArray(), password: password.toByteArray()))
+		self.credentials = HttpProxyLogin.basic(try httpBasicCredentialsOf(user.toByteArray(), password: password.toByteArray()))
 	end 'setCredentials'
 
 	// read is `at` of an address that has its scheme.
@@ -84,10 +90,10 @@ public type HttpProxyServer
 			throw HttpError.proxyFailed(HttpProxyError.invalidAddress)
 		end 'marked'
 		let port = try address.port() otherwise httpDefaultPortOf(HttpUrlScheme.http)
-		var credentials = core.Option.none as core.Option with HttpFieldValue
+		var credentials = HttpProxyLogin.anonymous
 		if let userinfo = try address.userinfo() 'named'
 			let (user, password) = httpUserAndPasswordOf(userinfo)
-			credentials = core.Option.some(try httpBasicCredentialsOf(user, password: password))
+			credentials = HttpProxyLogin.basic(try httpBasicCredentialsOf(user, password: password))
 		end 'named'
 		return HttpProxyServer{host: host, port: port, credentials: credentials}
 	end 'read'
@@ -134,11 +140,17 @@ end 'httpBasicCredentialsOf'
 // The Proxy-Authorization of a head that `server` reads is its own where it has credentials, and otherwise what `headers`
 // holds.
 function httpHoldProxyCredentials(mutates headers HttpHeaders, server HttpProxyServer)
-	if not server.credentials.isSome() then return
-	_ = headers.remove(ProxyAuthorizationField)
-	let name = try HttpFieldName.of(ProxyAuthorizationField) otherwise panic("httpHoldProxyCredentials: a field's name")
-	headers.hold(name, value: server.credentials.clone().unwrap())
+	match server.credentials 'login'
+		anonymous then return
+		basic(value) then httpReplaceProxyCredentials(headers, value: value)
+	end 'login'
 end 'httpHoldProxyCredentials'
+
+function httpReplaceProxyCredentials(mutates headers HttpHeaders, value HttpFieldValue)
+	_ = headers.remove(ProxyAuthorizationField)
+	let name = try HttpFieldName.of(ProxyAuthorizationField) otherwise panic("httpReplaceProxyCredentials: a field's name")
+	headers.hold(name, value: value.clone())
+end 'httpReplaceProxyCredentials'
 
 // Where the requests of a send go, by the `proxy` it was given. The environment is read here, once for the send.
 union HttpProxying
@@ -189,14 +201,14 @@ union HttpRoute
 		end 'scheme'
 	end 'by'
 
-	// The proxy that reads the request's own head, if one does.
-	function headReader() returns core.Option with HttpProxyServer
+	// Whether a proxy reads the request's own head.
+	function isForwarded() returns bool
 		return match self 'route'
-			forwarded(server) gives core.Option.some(server.clone())
+			forwarded gives true
 			direct or
-			tunnelled gives core.Option.none
+			tunnelled gives false
 		end 'route'
-	end 'headReader'
+	end 'isForwarded'
 
 	// The connection that a request for `target` is sent over.
 	function connect(target HttpConnectTarget, start InstantMs, timeoutMs HttpExchangeDeadlineMs) returns net.TcpClient throws HttpError

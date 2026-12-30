@@ -130,6 +130,26 @@ function genericsOf(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast
 	return ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics)
 end 'genericsOf'
 
+// EntryMet is the first runtime entry the target lacks that a walk met, by its symbol.
+union EntryMet
+	unmet
+	met(symbol String)
+
+	function isMet() returns bool
+		return match self 'entry'
+			met(_) gives true
+			unmet gives false
+		end 'entry'
+	end 'isMet'
+
+	function symbolMet() returns String throws ast.Miss
+		return match self 'entry'
+			met(symbol) gives symbol.clone()
+			unmet throws ast.Miss.notFound
+		end 'entry'
+	end 'symbolMet'
+end 'EntryMet'
+
 // WaitWalk is what the judging of functions keeps while it reads the facts: its goal; the first cause of a wait on another
 // party; each instance it reached (InstanceMemo), with what it may wait for; the parameters a function calls; the calls it leaves (left);
 // the type parameters of the function a publication judges (roots), and the bound calls through them left for the publication; the sends
@@ -151,7 +171,7 @@ type WaitWalk
 	// metEntry is the first runtime entry the target lacks that a walk of the goal firstEntry met, by its symbol; where witnessOnly,
 	// the first met in a function of the library that the walk entered by the witness of a type (witnessDepth, which counts those
 	// the walk is in), since what it met by a call of its own was refused where it was made (targetreach.maxon).
-	var metEntry as Option with String
+	var metEntry as EntryMet
 	var witnessOnly as bool
 	var witnessDepth as Count
 	// publishes is whether the walk is one of a publication, which leaves a call of what the module has yet to judge (isOpenFunction).
@@ -175,7 +195,7 @@ type WaitWalk
 	var bodies as Count
 
 	static function make(goal WalkGoal, looksPast bool, consumes why ast.PartyWhy, consumes paramUses ParamUses, consumes targets BoundTargets) returns WaitWalk
-		return WaitWalk{goal: goal, looksPast: looksPast, why: why, instances: InstanceMemo.new(), paramUses: paramUses, targets: targets, roots: ast.TypeIDList.create(0), unresolved: BoundSet.new(), unresolvedAfter: table.Places.create(0), found: SendSet.new(), metEntry: Option.none, witnessOnly: false, witnessDepth: 0, publishes: false, judged: Judged.new(), left: LeftCalls.create(0), causeAfter: 0, unseenAfter: 0, gathers: false, root: ast.noFunc, endsAtWait: false, nestings: TypeNestings.new(), chain: ChainPlace.none(), bodies: 0}
+		return WaitWalk{goal: goal, looksPast: looksPast, why: why, instances: InstanceMemo.new(), paramUses: paramUses, targets: targets, roots: ast.TypeIDList.create(0), unresolved: BoundSet.new(), unresolvedAfter: table.Places.create(0), found: SendSet.new(), metEntry: EntryMet.unmet, witnessOnly: false, witnessDepth: 0, publishes: false, judged: Judged.new(), left: LeftCalls.create(0), causeAfter: 0, unseenAfter: 0, gathers: false, root: ast.noFunc, endsAtWait: false, nestings: TypeNestings.new(), chain: ChainPlace.none(), bodies: 0}
 	end 'make'
 
 	// begin starts a walk from one more root, whose type parameters are params: on a new epoch of the memo, with no cause, no bound call
@@ -203,7 +223,7 @@ type WaitWalk
 		self.why.clear()
 		self.unresolved.empty()
 		self.found.empty()
-		self.metEntry = Option.none
+		self.metEntry = EntryMet.unmet
 		self.chain = ChainPlace.none()
 	end 'beginsCall'
 
@@ -237,11 +257,17 @@ type WaitWalk
 
 	// meets keeps entry, where it is one, as the first the walk met, unless the walk is for what a witness runs alone and is in no
 	// function of the library that it entered by one: any other entry it meets is refused where it is called.
-	function meets(mutates self, entry Option with String)
-		if not entry.isSome() or self.metEntry.isSome() then return
+	function meets(mutates self, entry EntryMet)
+		if not entry.isMet() or self.metEntry.isMet() then return
 		if self.witnessOnly and self.witnessDepth == 0 then return
 		self.metEntry = entry.clone()
 	end 'meets'
+
+	// meetsKept is meets of the entry that entries holds at key, where it holds one.
+	function meetsKept(mutates self, entries ast.EntryMap, key Count)
+		let symbol = try entryIn(entries, key: key) otherwise return
+		self.meets(EntryMet.met(symbol))
+	end 'meetsKept'
 
 	// finds is whether the walk has what its goal looks for first: for a verdict a call the check cannot see, which no other cause goes
 	// before, or any cause of a wait on another party where the walk endsAtWait; or an entry the target
@@ -250,7 +276,7 @@ type WaitWalk
 		return match self.goal 'goal'
 			verdict gives self.why.cause == ast.PartyCause.callUnseen or (self.endsAtWait and self.why.cause != ast.PartyCause.noCause)
 			sends gives false
-			firstEntry gives self.metEntry.isSome()
+			firstEntry gives self.metEntry.isMet()
 		end 'goal'
 	end 'finds'
 
@@ -593,8 +619,8 @@ typealias ClosureHolders = table.IntMap with JudgedRoot
 function keepClosureWaits(mutates c Checker, fid ast.FuncID, from WaitMarks)
 	var holder = JudgedRoot.function(c.rootFn)
 	match c.storedNow 'stored'
-		some(code) then holder = JudgedRoot.stored(code.clone())
-		none then break
+		stored(code) then holder = JudgedRoot.stored(code.clone())
+		unstored then break
 	end 'stored'
 	var fact = factNoting(table.itemsFrom(c.waitNotes, from: from.notes), vias: table.itemsFrom(c.blindVias, from: from.vias), calls: table.itemsFrom(c.waitCalls, from: from.calls), bounds: table.itemsFrom(c.waitBounds, from: from.bounds))
 	fact.sends = table.itemsFrom(c.waitSends, from: from.sends)
@@ -609,18 +635,16 @@ end 'keepClosureWaits'
 // sends as its own facts.
 function startStoredCode(mutates c Checker, consumes code ast.StoredCode)
 	startUses(c, node: code.node, inField: true)
-	c.storedNow = Option.some(code)
+	c.storedNow = CodeStored.stored(code)
 	startWaits(c)
 end 'startStoredCode'
 
 // finishStoredWaits keeps the facts of the stored code startStoredCode began, and is whether there are any: stored code whose
 // facts hold nothing is kept with none, which a reader takes to run nothing that waits or sends (storedHasFacts).
 function finishStoredWaits(mutates c Checker) returns bool
-	var now as Option with ast.StoredCode
-	now = Option.none
-	let code = match consumes exchange(c.storedNow, value: now) 'now'
-		some(code) gives code
-		none panic("check: stored code finished that none began")
+	let code = match consumes exchange(c.storedNow, value: CodeStored.unstored) 'now'
+		stored(code) gives code
+		unstored panic("check: stored code finished that none began")
 	end 'now'
 	if notedNothing(c) then return false
 	let fact = takeFact(c)
@@ -686,16 +710,15 @@ function keepEdgesOf(mutates c Checker, consumes edges WaitCallList, pending Pen
 		return
 	end 'function'
 	match pending.readerStored 'stored'
-		some(code) then addEdges(c.storedWaits, key: code.node as Count, edges: edges)
-		none then break
+		stored(code) then addEdges(c.storedWaits, key: code.node as Count, edges: edges)
+		unstored then break
 	end 'stored'
 end 'keepEdgesOf'
 
 // addEdges adds edges to the facts facts holds at key, where the check kept any, each after those of the sites before its own: a walk
 // meets the calls of a function in the same order whichever of their callees are of another module.
 function addEdges(mutates facts WaitFacts, key Count, consumes edges WaitCallList)
-	if not facts.has(key) then return
-	var fact = facts.remove(key).unwrap()
+	var fact = try facts.remove(key) otherwise return
 	for edge in edges 'edges'
 		let at = edge.site()
 		var place = fact.calls.count() as Count
@@ -908,10 +931,10 @@ export type ParamUses
 		return self.ids.keyOf(f as Count, node: givenNode(place, given: given), args: args) as Count
 	end 'keyOf'
 
-	function known(key Count) returns Option with ParamUse
+	function known(key Count) returns ParamUse throws ast.Miss
 		var slot as Count
-		if not places.find(key, slot: slot) or repeated.has(table.itemAt(rounds, at: places.valueAt(slot))) then return Option.none
-		return Option.some(table.itemAt(found, at: places.valueAt(slot)).clone())
+		if not places.find(key, slot: slot) or repeated.has(table.itemAt(rounds, at: places.valueAt(slot))) then throw ast.Miss.notFound
+		return table.itemAt(found, at: places.valueAt(slot)).clone()
 	end 'known'
 
 	// foundSoFar is what the rounds found of the parameter key, which is being judged.
@@ -998,8 +1021,9 @@ function paramUse(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.Fu
 	let own = ownParamUse(c, p: p, ms: ms, f: start.fn, place: place, walk: walk)
 	if own.given.count() == 0 or start.args.count() == 0 then return own
 	let key = walk.paramUses.keyOf(start.fn, args: start.args, place: place, given: start.chain.given)
-	let known = walk.paramUses.known(key)
-	if known.isSome() then return known.unwrap()
+	if let known = try walk.paramUses.known(key) 'known'
+		return known
+	end 'known'
 	var found = UseWalk.new()
 	found.asks(key, next: start)
 	let use = useFrom(c, p: p, ms: ms, found: found, walk: walk)
@@ -1077,8 +1101,9 @@ function ownParamUse(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast
 	if c.waits.valueAt(slot).params.contains(place) then return ParamUse.call()
 	if c.waits.valueAt(slot).passes.count() == 0 then return ParamUse.none()
 	let key = walk.paramUses.keyOf(f, args: ast.TypeIDList.create(0), place: place, given: ownGiven)
-	let settled = walk.paramUses.known(key)
-	if settled.isSome() then return settled.unwrap()
+	if let settled = try walk.paramUses.known(key) 'settled'
+		return settled
+	end 'settled'
 	if walk.paramUses.onPath.has(key) 'again'
 		let held = ast.contentType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramTypeAt(place))
 		var known = walk.paramUses.foundSoFar(key)
@@ -1104,7 +1129,7 @@ function roundUse(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.Fu
 		if passed.isParam and passed.param == place then use.joins(passedUse(c, p: p, ms: ms, passed: passed, walk: walk))
 	end 'each'
 	walk.chain = outer
-	_ = walk.paramUses.onPath.remove(key)
+	try walk.paramUses.onPath.remove(key) otherwise ignore
 	walk.paramUses.keep(key, use: use)
 	return use
 end 'roundUse'
@@ -1152,20 +1177,18 @@ function writtenTo(c Checker, p ast.Project, ms ast.ModuleState, passed PassedVa
 	var slot as Count
 	if not c.typing.calls.find(call as Count, slot: slot) then return WrittenTo.unplaced
 	let info = share(c.typing.calls.valueAt(slot))
-	let placed = argumentPlace(info.ordered, value: passed.value)
-	if not placed.isSome() then return WrittenTo.unplaced
-	let place = placed.unwrap()
+	let place = try argumentPlace(info.ordered, value: passed.value) otherwise return WrittenTo.unplaced
 	if info.kind != ast.CallKind.callBound then return WrittenTo.parameter(calleeArgs(p, ms: ms, info: info), place: place)
 	let receiver = ast.contentType(ms.types, reads: p.types, t: info.receiverTy)
 	return WrittenTo.requirement(receiver, bound: ast.BoundCall.make(receiver, requirement: info.method, role: ast.BoundRole.given(place)))
 end 'writtenTo'
 
 // argumentPlace is where value stands among the arguments ordered, by the place of its parameter.
-function argumentPlace(ordered ast.NodeIDList, value ast.NodeID) returns Option with Count
+function argumentPlace(ordered ast.NodeIDList, value ast.NodeID) returns Count throws ast.Miss
 	for (at, argument) in ordered.enumerated() 'place'
-		if argument == value then return Option.some(at as Count)
+		if argument == value then return at as Count
 	end 'place'
-	return Option.none
+	throw ast.Miss.notFound
 end 'argumentPlace'
 
 // paramsUse is what a call of f, judged with no arguments known, does with the first function value it is given that it calls, or hands
@@ -1448,7 +1471,7 @@ function foundOf(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, mu
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	match walk.goal 'goal'
 		verdict then return notedPublished(c, p: p, module: module, f: fn, walk: walk)
-		firstEntry then walk.meets(publishedEntry(c, p: p, ms: ms, f: fn, walk: walk))
+		firstEntry then meetsPublishedEntry(c, p: p, ms: ms, f: fn, walk: walk)
 		sends then noteSendsFound(c, p: p, module: module, fn: fn, walk: walk)
 	end 'goal'
 	return ast.Waiting.waitsNever
@@ -1595,11 +1618,24 @@ end 'followStoredAt'
 function foundOfStored(c Checker, p ast.Project, code ast.StoredCode, mutates walk WaitWalk) returns ast.Waiting
 	match walk.goal 'goal'
 		verdict then return noteStoredWait(c, p: p, code: code, walk: walk)
-		firstEntry then walk.meets(entryIn(publishedFacts(c, p: p, module: code.module).storedMissingEntry, key: code.node as Count) if code.module != c.modID or walk.publishes else Option.none)
+		firstEntry then meetsStoredEntry(c, p: p, code: code, walk: walk)
 		sends then noteStoredSends(c, p: p, code: code, walk: walk)
 	end 'goal'
 	return ast.Waiting.waitsNever
 end 'foundOfStored'
+
+// meetsPublishedEntry meets the entry that the publication of f's module kept of it (publishedEntry).
+function meetsPublishedEntry(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates walk WaitWalk)
+	let symbol = try publishedEntry(c, p: p, ms: ms, f: f, walk: walk) otherwise return
+	walk.meets(EntryMet.met(symbol))
+end 'meetsPublishedEntry'
+
+// meetsStoredEntry meets the entry that the publication of code's module kept of it, which the module being checked has only
+// in a walk of its own publication.
+function meetsStoredEntry(c Checker, p ast.Project, code ast.StoredCode, mutates walk WaitWalk)
+	if code.module == c.modID and not walk.publishes then return
+	walk.meetsKept(publishedFacts(c, p: p, module: code.module).storedMissingEntry, key: code.node as Count)
+end 'meetsStoredEntry'
 
 // noteStoredSends is noteSendsFound for stored code.
 function noteStoredSends(c Checker, p ast.Project, code ast.StoredCode, mutates walk WaitWalk)
@@ -1873,18 +1909,16 @@ end 'BoundTargets'
 // conformingMethod is the method of the type t that meets the requirement by conformance, with the type arguments it runs at.
 function conformingMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance Count, mutates targets BoundTargets) returns BoundAnswer
 	let unseen = BoundAnswer.make(BoundTarget.unseen, isMade: false, given: ownGiven)
-	let found = witnessBy(c, p: p, ms: ms, t: t, requirement: requirement, conformance: conformance, targets: targets)
-	if not found.isSome() then return unseen
-	let method = found.clone().unwrap().method
-	let view = found.unwrap().view
+	let found = try witnessBy(c, p: p, ms: ms, t: t, requirement: requirement, conformance: conformance, targets: targets) otherwise return unseen
+	let method = found.method
+	let view = found.view
 	var written = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).typeParams)
 	var args = ast.typeArgsOf(ms.types, reads: p.types, t: t)
 	var isMade = false
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
-		let bound = ast.conformerArgs(p, ms: ms, declaring: view, recv: t, fid: method)
-		if not bound.isSome() then return unseen
-		written = bound.clone().unwrap().written.clone()
-		args = bound.unwrap().at.clone()
+		let bound = try ast.conformerArgs(p, ms: ms, declaring: view, recv: t, fid: method) otherwise return unseen
+		written = bound.clone().written.clone()
+		args = bound.at.clone()
 		isMade = not arePartsOf(p, ms: ms, args: args, t: t)
 	end 'ofInterface' else if ast.familyOfSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).ownerTy) != ast.noType 'ofFamily'
 		args = ast.oneType(ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: t))
@@ -1895,14 +1929,16 @@ function conformingMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, 
 end 'conformingMethod'
 
 // witnessBy is the method that conformance runs for the requirement on the type t, and the module that finds it.
-function witnessBy(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance Count, mutates targets BoundTargets) returns Option with ast.WitnessingMethod
-	if conformance == ownConformance then return ast.witnessingMethod(p, ms: ms, from: c.modID, t: t, requirement: requirement, asked: targets.asked)
-	if conformance == unseenConformance then return Option.none
+function witnessBy(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, conformance Count, mutates targets BoundTargets) returns ast.WitnessingMethod throws ast.Miss
+	if conformance == ownConformance 'own'
+		return try ast.witnessingMethod(p, ms: ms, from: c.modID, t: t, requirement: requirement, asked: targets.asked) otherwise throw ast.Miss.notFound
+	end 'own'
+	if conformance == unseenConformance then throw ast.Miss.notFound
 	let module = table.itemAt(targets.conferred.conformances, at: conformance).module
 	return match consumes ast.methodLookup(p, ms: ms, from: module, t: t, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).name) 'lookup'
-		found(method) gives Option.some(ast.WitnessingMethod.make(method, view: module))
-		absent gives Option.none
-		ambiguous(_, _) gives Option.none
+		found(method) gives ast.WitnessingMethod.make(method, view: module)
+		absent throws ast.Miss.notFound
+		ambiguous(_, _) throws ast.Miss.notFound
 	end 'lookup'
 end 'witnessBy'
 
@@ -1989,8 +2025,6 @@ end 'partyWhyOf'
 // exprText is the text an expression is written with, inside the grouping parentheses it stands in, for a message that quotes
 // it.
 function exprText(tree ast.Tree, e ast.NodeID) returns String
-	return match consumes ast.innerExtent(tree, e: e) 'extent'
-		some(x) gives tree.text.sliceBytes(x.begin as Count, endPos: x.until as Count).clone()
-		none gives placeText(tree, e: e)
-	end 'extent'
+	let x = try ast.innerExtent(tree, e: e) otherwise return placeText(tree, e: e)
+	return tree.text.sliceBytes(x.begin as Count, endPos: x.until as Count).clone()
 end 'exprText'

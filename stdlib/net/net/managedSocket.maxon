@@ -235,16 +235,29 @@ function ipv4Literal(host __ManagedMemory with Byte, from Count, to Count) retur
 	return quad
 end 'ipv4Literal'
 
+// Where an IPv6 literal writes its `::`: nowhere, or behind this many of the bytes of its groups.
+union Ipv6Ellipsis
+	unwritten
+	written(bytesBefore Count)
+
+	function isElided() returns bool
+		return match self 'gap'
+			unwritten gives false
+			written gives true
+		end 'gap'
+	end 'isElided'
+end 'Ipv6Ellipsis'
+
 // ipv6Literal is the 16 bytes of the IPv6 address a host spells: eight groups of one to four hex digits between colons, a run
 // of zero groups written once as `::`, and the last two groups as a dotted quad where it ends with one, as Go's parseIPv6 reads
 // them.
 export function ipv6Literal(host __ManagedMemory with Byte) returns ByteArray throws __ManagedSocketError
 	let length = host.length()
 	var groups = ByteArray.create(0)
-	var ellipsis = core.Option.none as core.Option with Count
+	var ellipsis = Ipv6Ellipsis.unwritten
 	var at = 0 as Count
 	if length >= 2 and (try host.byteAt(0) otherwise nulByte) == colonByte and (try host.byteAt(1) otherwise nulByte) == colonByte 'leading'
-		ellipsis = core.Option.some(0 as Count)
+		ellipsis = Ipv6Ellipsis.written(0)
 		at = 2
 	end 'leading'
 	while at < length and groups.count() < ipv6Bytes 'groups'
@@ -259,7 +272,7 @@ export function ipv6Literal(host __ManagedMemory with Byte) returns ByteArray th
 		if digits.isEmpty() or digits.count() > 4 then throw __ManagedSocketError.resolveFailed
 		let value = try Count.fromDigits(String.from(digits), base: groupRadix) otherwise throw __ManagedSocketError.resolveFailed
 		if at < length and (try host.byteAt(at) otherwise nulByte) == dotByte 'quad'
-			if (not ellipsis.isSome() and groups.count() != 12) or groups.count() > 12 'misplaced'
+			if (not ellipsis.isElided() and groups.count() != 12) or groups.count() > 12 'misplaced'
 				throw __ManagedSocketError.resolveFailed
 			end 'misplaced'
 			groups.append(try ipv4Literal(host, from: start, to: length))
@@ -274,20 +287,28 @@ export function ipv6Literal(host __ManagedMemory with Byte) returns ByteArray th
 		end 'notColon'
 		at = at + 1
 		if (try host.byteAt(at) otherwise nulByte) == colonByte 'ellipsis'
-			if ellipsis.isSome() then throw __ManagedSocketError.resolveFailed
-			ellipsis = core.Option.some(groups.count())
+			if ellipsis.isElided() then throw __ManagedSocketError.resolveFailed
+			ellipsis = Ipv6Ellipsis.written(groups.count())
 			at = at + 1
 		end 'ellipsis'
 	end 'groups'
 	if at != length then throw __ManagedSocketError.resolveFailed
+	match ellipsis 'gap'
+		unwritten then return try ipv6Whole(groups)
+		written(bytesBefore) then return try ipv6Expanded(groups, gap: bytesBefore)
+	end 'gap'
+end 'ipv6Literal'
+
+// An address without a `::` writes every group.
+function ipv6Whole(consumes groups ByteArray) returns ByteArray throws __ManagedSocketError
+	if groups.count() != ipv6Bytes then throw __ManagedSocketError.resolveFailed
+	return groups
+end 'ipv6Whole'
+
+// The groups a `::` leaves out are zeros at the `gap`, and it stands for at least one of them.
+function ipv6Expanded(groups ByteArray, gap Count) returns ByteArray throws __ManagedSocketError
 	let found = groups.count()
-	if not ellipsis.isSome() 'whole'
-		if found != ipv6Bytes then throw __ManagedSocketError.resolveFailed
-		return groups
-	end 'whole'
-	// A `::` stands for at least one group of zeros.
 	if found == ipv6Bytes then throw __ManagedSocketError.resolveFailed
-	let gap = ellipsis.unwrap()
 	var address = ByteArray.create(0)
 	for i in 0 upto gap 'before'
 		address.push(try groups.get(i) otherwise nulByte)
@@ -299,4 +320,4 @@ export function ipv6Literal(host __ManagedMemory with Byte) returns ByteArray th
 		address.push(groups.get(i))
 	end 'after'
 	return address
-end 'ipv6Literal'
+end 'ipv6Expanded'

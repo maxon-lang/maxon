@@ -78,21 +78,18 @@ end 'collectParts'
 
 // tellPart tells two types apart by what names them where they are spelled alike and are two declarations (partOrigin).
 function tellPart(p Project, ms ModuleState, a TypeID, b TypeID, mutates q Qualifiers)
-	let left = partOrigin(p, ms: ms, t: a)
-	let right = partOrigin(p, ms: ms, t: b)
-	if not left.isSome() or not right.isSome() then return
-	let l = left.unwrap()
-	let r = right.unwrap()
+	let l = try partOrigin(p, ms: ms, t: a) otherwise return
+	let r = try partOrigin(p, ms: ms, t: b) otherwise return
 	if sameOrigin(l, other: r) or originName(p, ms: ms, o: l) != originName(p, ms: ms, o: r) then return
 	tellOrigins(p, ms: ms, a: l, b: r, q: q)
 end 'tellPart'
 
 // partOrigin is what names the type t: the typealias that brands a function type, and the origin of any other type. A function
 // type of no brand is spelled by its parameters and its result alone, which have origins of their own.
-function partOrigin(p Project, ms ModuleState, t TypeID) returns Option with ClashOrigin
-	if typeKind(ms.types, reads: p.types, t: t) != TypeKind.funcTy then return Option.some(ClashOrigin.ofType(p, ms: ms, t: originOf(ms.types, reads: p.types, t: t)))
-	if funcIsBrand(ms.types, reads: p.types, t: t) then return Option.some(ClashOrigin.ofDecl(funcBrandDecl(ms.types, reads: p.types, t: t)))
-	return Option.none
+function partOrigin(p Project, ms ModuleState, t TypeID) returns ClashOrigin throws Miss
+	if typeKind(ms.types, reads: p.types, t: t) != TypeKind.funcTy then return ClashOrigin.ofType(p, ms: ms, t: originOf(ms.types, reads: p.types, t: t))
+	if funcIsBrand(ms.types, reads: p.types, t: t) then return ClashOrigin.ofDecl(funcBrandDecl(ms.types, reads: p.types, t: t))
+	throw Miss.notFound
 end 'partOrigin'
 
 // sameOrigin is whether two origins are one: one declaration, or one type that no declaration made.
@@ -134,10 +131,7 @@ function qualifyOrigin(p Project, ms ModuleState, mine ClashOrigin, other ClashO
 	var before = ""
 	var after = ""
 	if not mine.hasDecl and typeKind(ms.types, reads: p.types, t: mine.ty) == TypeKind.typeParam 'parameter'
-		after = match consumes parameterOwner(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, param: mine.ty) 'owner'
-			some(name) gives " (type parameter of '{name}')"
-			none gives " (type parameter)"
-		end 'owner'
+		after = try " (type parameter of '{parameterOwner(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, param: mine.ty)}')" otherwise " (type parameter)"
 	end 'parameter' else if not mine.hasDecl 'builtIn'
 		after = " ({builtInOrigin})"
 	end 'builtIn' else if other.hasDecl and mine.decl.module == other.decl.module 'sameModule'

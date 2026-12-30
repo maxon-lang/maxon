@@ -1,0 +1,88 @@
+// `subprocessDirectRoute` takes away what an end through the route came to, with the route: after an end of a child's tree that the
+// system refused, which leaves the run's end to be made, a later end of the child is judged by its own tree. The route's program,
+// this program run again, exits with a code that says nothing of the tree. Where only the end of the job is refused (testRefuseJobEnd),
+// the end's kills of its members land and the end at the child's exit is made before the route is taken away; where each member is
+// refused too (testRefuseKill), the child runs on and the route is taken away first.
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> refused at the job alone: unconfirmed, os error 5
+//> then, once the route was taken away: ended after the exit
+//> refused at the job and each member: unconfirmed, os error 5
+//> then, once the route was taken away: ended after the exit
+
+let routeWord = "route"
+
+let routeExitCode = 3
+
+let childLine = "child"
+
+let childArgc = 4 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if streq(ownArgument(1), right: routeWord) then return routeExitCode
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	exitEndedFirst(rendezvous)
+	directFirst(rendezvous)
+	rendezvousClose(rendezvous)
+	schedUnpin()
+	return 0
+end 'main'
+
+// exitEndedFirst has the refused end kill the child, so the end at its exit is made before the route is taken away.
+function exitEndedFirst(rendezvous Count)
+	let child = routedChild(rendezvous)
+	let member = heldMember(rendezvous, line: childLine, step: "the child that the refused end kills")
+	print("refused at the job alone: {runEndSaid(child, holds: testRefuseJobEnd)}\n")
+	exitAwaited(child)
+	subprocessDirectRoute(child)
+	memberLetGo(member)
+	print("then, once the route was taken away: {treeEndSaid(subprocessEndAtDeadline(child))}\n")
+	subprocessReleaseHandle(child)
+end 'exitEndedFirst'
+
+// directFirst has the refused end kill nothing, so the route is taken away before the child exits.
+function directFirst(rendezvous Count)
+	let child = routedChild(rendezvous)
+	let member = heldMember(rendezvous, line: childLine, step: "the child that the refused end leaves running")
+	// Each hold is a word of its own, so one call cannot set them together.
+	for hold in [testRefuseJobEnd, testRefuseKill, testShortTreeEnd] 'holds'
+		testHoldsChange(schedulerOfThread(), clear: 0, add: hold)
+	end 'holds'
+	let answer = subprocessEndTree(child)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("refused at the job and each member: {treeEndSaid(answer)}\n")
+	subprocessDirectRoute(child)
+	memberLetEnd(member)
+	exitAwaited(child)
+	print("then, once the route was taken away: {treeEndSaid(subprocessEndAtDeadline(child))}\n")
+	subprocessReleaseHandle(child)
+end 'directFirst'
+
+// routedChild starts a streaming child that asks for an end of its tree at its exit, held at the rendezvous, and gives it the route.
+function routedChild(rendezvous Count) returns Count
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: awaitVerb)
+	token(argv, text: portOfRendezvous(rendezvous))
+	token(argv, text: childLine)
+	let flags = streamingInputNone or streamingOutputInherit or streamingErrorsInherit or spawnFlagEndsTreeAtExit
+	let child = subprocessSpawnStreaming(ownPath(), argv: argv, argc: childArgc, cwd: "", flags: flags, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if child == noHandle then panic("the child did not start")
+	let route = bytesWithOwnBox()
+	token(route, text: ownPath())
+	token(route, text: routeWord)
+	subprocessLauncherRoute(child, program: ownPath(), argv: route, argc: 2)
+	dropBytes(route)
+	return child
+end 'routedChild'
+
+// exitAwaited returns once the child has exited and the end at its exit has been made.
+function exitAwaited(child Count)
+	let answer = subprocessWaitExit(child, ms: memberWithinMs)
+	if answer == noHandle or answer == waitTimedOutAnswer then panic("the child did not exit: {failureSaid()}")
+end 'exitAwaited'

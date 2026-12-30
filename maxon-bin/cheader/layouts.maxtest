@@ -68,8 +68,8 @@ type RecordReading
 	function read(mutates self, cTarget CTarget) returns HeaderDeclarations
 		while true 'paragraphs'
 			let declared = HeaderDeclarations.of(readText(cTarget, text: lines.joined(separator: "\n")))
-			if not declared.refusal.isSome() then return declared
-			match declared.refusal.clone().unwrap() 'where'
+			if not declared.refusal.isRefused() then return declared
+			match try declared.refusal.why() otherwise panic("cheader: a refused reading with no refusal") 'where'
 				refused(_, line, _, message) then self.refuse(line, message: message)
 			end 'where'
 		end 'paragraphs'
@@ -95,9 +95,9 @@ function rowDeclarations(rows RecordRows) returns String
 	return lines.joined(separator: "\n")
 end 'rowDeclarations'
 
-function offsetIn(types CTypes, id CTypeId, name String) returns Option with Count
+function offsetIn(types CTypes, id CTypeId, name String) returns Count throws Miss
 	return match types.formOf(id) 'form'
-		record(record) gives offsetInRecord(types, record: types.recordAt(record), name: name)
+		record(record) gives try offsetInRecord(types, record: types.recordAt(record), name: name)
 		void or
 		integer or
 		float32 or
@@ -107,33 +107,36 @@ function offsetIn(types CTypes, id CTypeId, name String) returns Option with Cou
 		function or
 		enumeration or
 		typedef or
-		undecided gives Option.none
+		undecided throws Miss.notFound
 	end 'form'
 end 'offsetIn'
 
-function offsetInRecord(types CTypes, record CRecord, name String) returns Option with Count
-	if record.tail.isSome() and record.tail.clone().unwrap().name == name then return Option.some(record.tail.clone().unwrap().offset)
+function offsetInRecord(types CTypes, record CRecord, name String) returns Count throws Miss
+	if let last = try record.tail.field() 'tail'
+		if last.name == name then return last.offset
+	end 'tail'
 	for field in record.fields 'fields'
-		if field.name == name then return Option.some(field.offset)
+		if field.name == name then return field.offset
 		if not field.name.isEmpty() then continue 'fields'
-		let inner = offsetIn(types, id: field.typeId, name: name)
-		if inner.isSome() then return Option.some(target.sum(field.offset, b: inner.unwrap()))
+		if let inner = try offsetIn(types, id: field.typeId, name: name) 'inner'
+			return target.sum(field.offset, b: inner)
+		end 'inner'
 	end 'fields'
-	return Option.none
+	throw Miss.notFound
 end 'offsetInRecord'
 
-function rowAnswer(types CTypes, id CTypeId, query String) returns Option with Count
-	if query == "size" then return types.sizeOf(id)
-	if query == "align" then return types.alignmentOf(id)
-	return offsetIn(types, id: id, name: table.itemAt(query.split(" "), at: 1))
+function rowAnswer(types CTypes, id CTypeId, query String) returns Count throws Miss
+	if query == "size" then return try types.sizeOf(id)
+	if query == "align" then return try types.alignmentOf(id)
+	return try offsetIn(types, id: id, name: table.itemAt(query.split(" "), at: 1))
 end 'rowAnswer'
 
 // typedefNamed is the type that a header's typedef of a name stands for.
-function typedefNamed(d HeaderDeclarations, name String) returns Option with CTypeId
+function typedefNamed(d HeaderDeclarations, name String) returns CTypeId throws Miss
 	for typedef in d.types.typedefs 'typedefs'
-		if typedef.name == name then return Option.some(typedef.typeId)
+		if typedef.name == name then return typedef.typeId
 	end 'typedefs'
-	return Option.none
+	throw Miss.notFound
 end 'typedefNamed'
 
 typealias RowNotes = table.StringMap with StringArray
@@ -145,18 +148,18 @@ function checkRows(cTarget CTarget, mutates notes RowNotes, mutates order String
 	let d = reading.read(cTarget)
 	var wrong = StringArray.create(0)
 	for (at, row) in rows.enumerated() 'rows'
-		let named = typedefNamed(d, name: "row_{at}")
 		var why = "it is not read"
-		if named.isSome() 'named'
-			let id = named.unwrap()
-			let undecided = d.types.undecidedOf(id)
-			let answer = rowAnswer(d.types, id: id, query: row.query)
-			if not undecided.isSome() and answer.isSome() 'decided'
-				let text = "{answer.unwrap()}"
-				if not row.isOne() or text != table.itemAt(row.answers, at: 0) then wrong.push("{cTarget.rawValue}: {row.name}, {row.query}: {text}, and the compilers give {row.answers.joined(separator: " and ")}")
-				continue 'rows'
+		if let id = try typedefNamed(d, name: "row_{at}") 'named'
+			if let undecided = try d.types.undecidedOf(id) 'undecided'
+				why = undecidedText(d.types.undecidedAt(undecided))
+			end 'undecided' else 'decided'
+				if let answer = try rowAnswer(d.types, id: id, query: row.query) 'answered'
+					let text = "{answer}"
+					if not row.isOne() or text != table.itemAt(row.answers, at: 0) then wrong.push("{cTarget.rawValue}: {row.name}, {row.query}: {text}, and the compilers give {row.answers.joined(separator: " and ")}")
+					continue 'rows'
+				end 'answered'
+				why = "it is not defined"
 			end 'decided'
-			why = undecidedText(d.types.undecidedAt(undecided.unwrap())) if undecided.isSome() else "it is not defined"
 		end 'named'
 		note(notes, order: order, line: "{row.name}: {why}", cTarget: cTarget)
 	end 'rows'

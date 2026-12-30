@@ -503,7 +503,7 @@ The element type comes from all the elements at once, and a map's key and value 
 values, so the order they are written in never changes it. Numbers give the alias that holds them all, or the range they
 span: `[1.5, 1]` holds `1.0`, and beside a `Price`, `[price, 7]` is an `Array with Price`. A class beside an interface that
 it implements gives the interface, and function values called alike join: beside one that takes a `Tally`, one that takes
-a narrower `Few` makes every element of the narrower type. A value with no type of its own, such as `Option.none`, takes
+a narrower `Few` makes every element of the narrower type. A value with no type of its own, such as `Reading.denied`, takes
 the type that the others give. Elements that no one type holds, such as `["a", 1]` or two unrelated aliases, are **E3005**,
 in words that name both types. A generic service's message
 that no instance types takes the instance that another element names, at any depth (see [Generic Types](/docs/language/composite-types/#generic-types)).

@@ -82,56 +82,58 @@ export union Parsed
 end 'Parsed'
 
 // findKeySeparator searches by bytes, not grapheme clusters, so a test name starting with a combining mark after `: ` still splits.
-function findKeySeparator(key String) returns Option with Count
+function findKeySeparator(key String) returns Count throws Miss
 	let sepLen = keySeparator.byteLength()
 	let keyLen = key.byteLength()
-	if keyLen < sepLen then return Option.none
+	if keyLen < sepLen then throw Miss.notFound
 	let limit = keyLen - sepLen
 	for at in 0 upto limit + 1 'scan'
-		if key.sliceBytes(at, endPos: at + sepLen) == keySeparator then return Option.some(at)
+		if key.sliceBytes(at, endPos: at + sepLen) == keySeparator then return at
 	end 'scan'
-	return Option.none
+	throw Miss.notFound
 end 'findKeySeparator'
 
-// specNameProblem is why spec cannot name a spec file in a key, or none when it can.
-export function specNameProblem(spec String) returns Option with String
-	if spec.isEmpty() then return Option.some("spec file name is empty")
-	if findKeySeparator(spec).isSome() then return Option.some("spec file name cannot contain `{keySeparator}`")
-	return Option.none
-end 'specNameProblem'
+function holdsKeySeparator(key String) returns bool
+	return try (findKeySeparator(key) < key.byteLength()) otherwise false
+end 'holdsKeySeparator'
 
-// testNameProblem is why test cannot name a spec test in a key, or none when it can.
-export function testNameProblem(test String) returns Option with String
-	if test.isEmpty() then return Option.some("test marker has no name")
-	return Option.none
-end 'testNameProblem'
+// requireSpecName refuses a spec that cannot name a spec file in a key.
+export function requireSpecName(spec String) throws UnusableName
+	if spec.isEmpty() then throw UnusableName.unusable("spec file name is empty")
+	if holdsKeySeparator(spec) then throw UnusableName.unusable("spec file name cannot contain `{keySeparator}`")
+end 'requireSpecName'
+
+// requireTestName refuses a test that cannot name a spec test in a key.
+export function requireTestName(test String) throws UnusableName
+	if test.isEmpty() then throw UnusableName.unusable("test marker has no name")
+end 'requireTestName'
 
 // keyOf builds the key `file.md: test` from validated spec and test names.
 export function keyOf(spec String, test String) returns String
-	let specFault = specNameProblem(spec)
-	if specFault.isSome() then panic("specresults: {specFault.unwrap()}: {spec}")
-	let testFault = testNameProblem(test)
-	if testFault.isSome() then panic("specresults: {testFault.unwrap()}")
+	try requireSpecName(spec) otherwise (fault) 'spec'
+		panic("specresults: {fault.message()}: {spec}")
+	end 'spec'
+	try requireTestName(test) otherwise (fault) 'test'
+		panic("specresults: {fault.message()}")
+	end 'test'
 	return "{spec}{keySeparator}{test}"
 end 'keyOf'
 
 // splitKey splits `file.md: test` into its spec file name and test name, or says which part is missing.
 export function splitKey(key String) returns KeySplit
-	let found = findKeySeparator(key)
-	if not found.isSome() then return KeySplit.invalid("names no spec file before its test (a row is `file.md: test`)")
-	let at = found.unwrap()
+	let at = try findKeySeparator(key) otherwise return KeySplit.invalid("names no spec file before its test (a row is `file.md: test`)")
 	if at == 0 then return KeySplit.invalid("names no spec file before `{keySeparator}` (a row is `file.md: test`)")
 	let testStart = try at + keySeparator.byteLength() otherwise return KeySplit.invalid("names no test after `{keySeparator}` (a row is `file.md: test`)")
 	if testStart >= key.byteLength() then return KeySplit.invalid("names no test after `{keySeparator}` (a row is `file.md: test`)")
 	return KeySplit.parts(key.sliceBytes(0, endPos: at).clone(), test: key.sliceBytes(testStart, endPos: key.byteLength()).clone())
 end 'splitKey'
 
-function outcomeOfTag(tag String) returns Option with Outcome
-	if tag == passedTag then return Option.some(Outcome.passed)
-	if tag == failedTag then return Option.some(Outcome.failed)
-	if tag == unsupportedTag then return Option.some(Outcome.skipped)
-	if tag == manualTag then return Option.some(Outcome.manual)
-	return Option.none
+function outcomeOfTag(tag String) returns Outcome throws Miss
+	if tag == passedTag then return Outcome.passed
+	if tag == failedTag then return Outcome.failed
+	if tag == unsupportedTag then return Outcome.skipped
+	if tag == manualTag then return Outcome.manual
+	throw Miss.notFound
 end 'outcomeOfTag'
 
 // formatLine is one tab-separated line of a saved results file.
@@ -182,18 +184,19 @@ export function parse(text String, source String) returns Parsed
 		let tagField = fields.get(0)
 		let keyField = fields.get(1)
 		let detailField = fields.get(2)
-		let key = table.unescapedField(keyField)
-		let detail = table.unescapedField(detailField)
-		if not key.isSome() or not detail.isSome() 'escapes'
+		var keyText = ""
+		var detail = ""
+		try 'escapes'
+			keyText = try table.unescapedField(keyField)
+			detail = try table.unescapedField(detailField)
+		end 'escapes' otherwise 'unwritten'
 			return Parsed.invalid("{source}: line {lineNumber} has a field that is not written as results are")
-		end 'escapes'
-		let outcome = outcomeOfTag(tagField)
-		if not outcome.isSome() 'tag'
+		end 'unwritten'
+		let outcome = try outcomeOfTag(tagField) otherwise 'tag'
 			return Parsed.invalid("{source}: line {lineNumber} has the tag {tagField}, which no result has")
 		end 'tag'
-		let keyText = key.unwrap()
 		match consumes splitKey(keyText) 'split'
-			parts(spec, test) then rows.push(Row.make(spec, test: test, outcome: outcome.unwrap(), detail: detail.unwrap()))
+			parts(spec, test) then rows.push(Row.make(spec, test: test, outcome: outcome, detail: detail))
 			invalid(reason) then return Parsed.invalid("{source}: line {lineNumber}: {keyText}: {reason}")
 		end 'split'
 	end 'each'

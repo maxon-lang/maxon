@@ -59,24 +59,24 @@
 	type Named
 		export var name as String
 		export var digit as Digit
-		export var wide as Option with WideText
+		export var wide as ForeignMaybeNull with WideText
 	end 'Named'
 
 	typealias OfTexts = function(mutates Calls, String, WideText)
 
-	typealias OfMaybeTexts = function(mutates Calls, Option with String, Option with WideText)
+	typealias OfMaybeTexts = function(mutates Calls, ForeignMaybeNull with String, ForeignMaybeNull with WideText)
 
 	typealias OfNamed = function(mutates Calls, Named)
 
 	typealias OfNamedValue = function(mutates Calls, consumes Named)
 
-	typealias OfPointers = function(mutates Calls, consumes Stream, ForeignPointer, consumes Option with Stream) returns Stream
+	typealias OfPointers = function(mutates Calls, consumes Stream, ForeignPointer, consumes ForeignMaybeNull with Stream) returns Stream
 
-	typealias OfMaybePointer = function(mutates Calls, consumes Option with Stream) returns Option with Stream
+	typealias OfMaybePointer = function(mutates Calls, consumes ForeignMaybeNull with Stream) returns ForeignMaybeNull with Stream
 
 	typealias OfAddress = function(mutates Calls, ForeignPointer) returns ForeignPointer
 
-	typealias OfAll = function(mutates Calls, String, WideText, Named, Option with String, ForeignPointer, Digit) returns ForeignPointer
+	typealias OfAll = function(mutates Calls, String, WideText, Named, ForeignMaybeNull with String, ForeignPointer, Digit) returns ForeignPointer
 
 	// The functions of the scene. That of the texts has the first slot, whose routine the spoiled ones call.
 	let textsFunction = 0 as Count
@@ -155,40 +155,38 @@
 		return shown
 	end 'wideShown'
 
-	function maybeShown(text Option with String) returns String
-		return match text 'text'
-			some(given) gives shown(given)
-			none gives "none"
-		end 'text'
-	end 'maybeShown'
-
-	function maybeWideShown(text Option with WideText, worker Count) returns String
-		return match text 'text'
-			some(given) gives wideShown(given, worker: worker)
-			none gives "none"
-		end 'text'
-	end 'maybeWideShown'
-
 	function takesTexts(text String, wide WideText, worker Count)
 		print("[{shown(text)}, {wideShown(wide, worker: worker)}] ")
 	end 'takesTexts'
 
-	function takesMaybeTexts(text Option with String, wide Option with WideText, worker Count)
-		print("[{maybeShown(text)}, {maybeWideShown(wide, worker: worker)}] ")
+	function takesMaybeTexts(mutates _ Calls, text ForeignMaybeNull with String, wide ForeignMaybeNull with WideText, worker Count)
+		let first = match text 'text'
+			value(given) gives shown(given)
+			null gives "none"
+		end 'text'
+		let second = match wide 'wide'
+			value(given) gives wideShown(given, worker: worker)
+			null gives "none"
+		end 'wide'
+		print("[{first}, {second}] ")
 	end 'takesMaybeTexts'
 
 	function takesNamed(named Named, worker Count)
-		print("[{shown(named.name)}, {named.digit}, {maybeWideShown(named.wide, worker: worker)}] ")
+		let wide = match named.wide 'wide'
+			value(given) gives wideShown(given, worker: worker)
+			null gives "none"
+		end 'wide'
+		print("[{shown(named.name)}, {named.digit}, {wide}] ")
 	end 'takesNamed'
 
 	function takesNamedValue(consumes named Named, worker Count)
 		takesNamed(named, worker: worker)
 	end 'takesNamedValue'
 
-	function isThere(consumes stream Option with Stream) returns bool
+	function isThere(mutates _ Calls, consumes stream ForeignMaybeNull with Stream) returns bool
 		return match consumes stream 'stream'
-			some(given) gives ended(given)
-			none gives false
+			value(given) gives ended(given)
+			null gives false
 		end 'stream'
 	end 'isThere'
 
@@ -197,16 +195,16 @@
 		return true
 	end 'ended'
 
-	function takesPointers(mutates _ Calls, consumes stream Stream, address ForeignPointer, consumes other Option with Stream) returns Stream
+	function takesPointers(mutates c Calls, consumes stream Stream, address ForeignPointer, consumes other ForeignMaybeNull with Stream) returns Stream
 		let isSame = stream.pointer() == address
 		let isNull = address == ForeignPointer.none
-		print("[the same {isSame}, there {isThere(other)}, null {isNull}] ")
+		print("[the same {isSame}, there {isThere(c, stream: other)}, null {isNull}] ")
 		return stream
 	end 'takesPointers'
 
-	function takesMaybePointer(mutates _ Calls, consumes stream Option with Stream) returns Option with Stream
-		print("[there {isThere(stream)}] ")
-		return Option.none
+	function takesMaybePointer(mutates c Calls, consumes stream ForeignMaybeNull with Stream) returns ForeignMaybeNull with Stream
+		print("[there {isThere(c, stream: stream)}] ")
+		return ForeignMaybeNull.null
 	end 'takesMaybePointer'
 
 	// goesOn has C call a function that gives it the address of this worker's pointer, where isAnother is true as one of another worker, as far as the
@@ -233,7 +231,7 @@
 		return answered(record, result: 0)
 	end 'callsWithin'
 
-	function takesAll(mutates _ Calls, _ String, _ WideText, _ Named, _ Option with String, address ForeignPointer, _ Digit) returns ForeignPointer
+	function takesAll(mutates _ Calls, _ String, _ WideText, _ Named, _ ForeignMaybeNull with String, address ForeignPointer, _ Digit) returns ForeignPointer
 		return address.clone()
 	end 'takesAll'
 
@@ -430,7 +428,7 @@
 		sceneKnown(worker, index: withinScene, scene: __Raw.codeAddress("callsWithin"))
 		let isAnother = part == anotherPart
 		let taking = (function(mutates _ Calls, text String, wide WideText) gives takesTexts(text, wide: wide, worker: worker)) as OfTexts
-		let maybeTexts = (function(mutates _ Calls, text Option with String, wide Option with WideText) gives takesMaybeTexts(text, wide: wide, worker: worker)) as OfMaybeTexts
+		let maybeTexts = (function(mutates c Calls, text ForeignMaybeNull with String, wide ForeignMaybeNull with WideText) gives takesMaybeTexts(c, text: text, wide: wide, worker: worker)) as OfMaybeTexts
 		let named = (function(mutates _ Calls, given Named) gives takesNamed(given, worker: worker)) as OfNamed
 		let namedValue = (function(mutates _ Calls, consumes given Named) gives takesNamedValue(given, worker: worker)) as OfNamedValue
 		let pointers = takesPointers as OfPointers

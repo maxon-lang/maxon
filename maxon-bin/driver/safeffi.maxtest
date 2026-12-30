@@ -305,7 +305,7 @@ end 'onMacWithSystem'
 // toolRan runs a tool of the system that makes what a test cannot.
 function toolRan(tool String, arguments StringArray)
 	let ran = try Subprocess.run(Executable.name(tool.clone()), arguments: arguments, deadline: 10000) otherwise panic("safeffi test: {tool} cannot be run")
-	mustHold(ran.status.exitCode().holds(0), what: "{tool} failed")
+	mustHold(ran.status.exitedWith(0), what: "{tool} failed")
 end 'toolRan'
 
 function mustPass(findings LibraryFindings, saying String)
@@ -865,8 +865,17 @@ function overwrite(mutates bytes ByteArray, name String, with String)
 	let wanted = withNul(name)
 	let written = withNul(with)
 	mustHold(written.count() <= wanted.count(), what: "'{with}' is longer than '{name}'")
-	var found = Option.none as Option with Count
-	for at in 0 upto bytes.count() 'places'
+	let at = try lastPlaceOf(bytes, wanted: wanted) otherwise panic("safeffi test: the library holds no '{name}'")
+	for i in 0 upto wanted.count() 'written'
+		let b = try written.get(i) otherwise 0
+		try bytes.set(target.sum(at, b: i as Count), value: b) otherwise panic("safeffi test: a place past the library")
+	end 'written'
+end 'overwrite'
+
+function lastPlaceOf(bytes ByteArray, wanted ByteArray) returns Count throws Miss
+	var at = bytes.count()
+	while at > 0 'places'
+		at = table.predecessor(at)
 		var matches = true
 		for (i, b) in wanted.enumerated() 'bytes'
 			let there = try bytes.get(target.sum(at, b: i as Count)) otherwise 'past'
@@ -875,15 +884,10 @@ function overwrite(mutates bytes ByteArray, name String, with String)
 			end 'past'
 			if there != b then matches = false
 		end 'bytes'
-		if matches then found = Option.some(at)
+		if matches then return at
 	end 'places'
-	mustHold(found.isSome(), what: "the library holds no '{name}'")
-	let at = found.unwrap()
-	for i in 0 upto wanted.count() 'written'
-		let b = try written.get(i) otherwise 0
-		try bytes.set(target.sum(at, b: i as Count), value: b) otherwise panic("safeffi test: a place past the library")
-	end 'written'
-end 'overwrite'
+	throw Miss.notFound
+end 'lastPlaceOf'
 
 // dynamicEntryAt is the offset of the first entry of tag in the dynamic table of a checked-in ELF library.
 function dynamicEntryAt(bytes ByteArray, tag Byte) returns Count
@@ -1340,7 +1344,7 @@ function linuxCached(dir String, places StringArray, cache String) returns Libra
 	let types = declaring(["libzzt.so"], functions: ["total"], file: FilePath.joinedSpelling(dir, name: farFile))
 	let linux = ast.Target.linuxX64()
 	let none = StringArray.create(0)
-	return checkDeclarations(types, named: none, target: linux, host: linux, places: places, overrides: none, cache: Option.some(cache.clone()))
+	return checkDeclarations(types, named: none, target: linux, host: linux, places: places, overrides: none, cache: LoaderCache.available(cache.clone()))
 end 'linuxCached'
 
 // cacheOf writes, as the file name of dir, a cache that holds the paths, each behind lead.
@@ -1375,8 +1379,8 @@ test 'a Linux library that the cache of the loader leads to in another file is n
 	// The cache alone has it.
 	let alone = cacheOf(made.path, name: "alone", lead: nul, paths: [apart.clone()])
 	mustRefuse(linuxCached(app, places: StringArray.create(0), cache: alone), saying: led)
-	mustRead(hostLoaderCache(ast.Target.linuxX64()).unwrap(), wanted: "/etc/ld.so.cache")
-	mustHold(not hostLoaderCache(macosOn(ast.TargetArch.arm64)).isSome(), what: "a cache on macOS")
+	mustRead(try hostLoaderCache(ast.Target.linuxX64()) otherwise panic("hostLoaderCache found nothing"), wanted: "/etc/ld.so.cache")
+	mustHold(not hasLoaderCache(macosOn(ast.TargetArch.arm64)), what: "a cache on macOS")
 	made.ended()
 end
 

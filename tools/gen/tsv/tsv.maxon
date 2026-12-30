@@ -19,17 +19,23 @@ export type Row
 		return cols.count()
 	end 'count'
 
+	// writes is whether the cell at at writes something, so is not noneCell.
+	export function writes(at Count) returns bool
+		return column(at) != noneCell
+	end 'writes'
+
+	// cell is what the cell at at writes, unwritten where it is noneCell.
+	export function cell(at Count) returns CellText
+		if not writes(at) then return CellText.unwritten
+		return CellText.written(column(at))
+	end 'cell'
+
 	// text is the text of the cell at at, empty where it is noneCell.
 	export function text(at Count) returns String
-		let cell = column(at)
-		if cell == noneCell then return ""
-		return cell
+		let written = column(at)
+		if written == noneCell then return ""
+		return written
 	end 'text'
-
-	// optional is the text of the cell at at, none where it is noneCell.
-	export function optional(at Count) returns Option with String
-		return optionalCell(column(at))
-	end 'optional'
 
 	// number is the integer of the cell at at, which is not negative.
 	export function number(at Count) returns Count throws CellError
@@ -110,27 +116,6 @@ end 'rows'
 
 // noneCell is a cell that holds nothing.
 export let noneCell = "-"
-
-// optionalCell is the text of a cell, none where it is noneCell.
-export function optionalCell(cell String) returns Option with String
-	if cell == noneCell then return Option.none
-	return Option.some(cell.clone())
-end 'optionalCell'
-
-export function sameText(a Option with String, b Option with String) returns bool
-	return match a 'a'
-		some(text) gives b.holds(text)
-		none gives not b.isSome()
-	end 'a'
-end 'sameText'
-
-// held is for a caller that has found o holds a text; what names it for the panic otherwise.
-export function held(o Option with String, what String) returns String
-	return match o 'o'
-		some(text) gives text.clone()
-		none gives panic("gen: no {what}")
-	end 'o'
-end 'held'
 
 // words are the words of a cell, none where it is noneCell.
 export function words(cell String) returns StringArray
@@ -233,17 +218,8 @@ end 'unsigned'
 // integer is the integer of a cell of the row at line, which a signed word holds.
 export function integer(cell String, line Count) returns FullRangeInt throws CellError
 	let n = try numberOf(cell, line: line, holds: Holds.signed)
-	return match consumes ascii.signedOf(n.negative, magnitude: n.magnitude) 'signed'
-		some(v) gives v
-		none throws CellError.number(line, cell: cell.clone(), why: NumberRefusal.outOfRange(Holds.signed))
-	end 'signed'
+	return try ascii.signedOf(n.negative, magnitude: n.magnitude) otherwise throw CellError.number(line, cell: cell.clone(), why: NumberRefusal.outOfRange(Holds.signed))
 end 'integer'
-
-// optionalInteger is a cell's integer, none where the cell is none.
-export function optionalInteger(cell String, line Count) returns Option with FullRangeInt throws CellError
-	if cell == noneCell then return Option.none
-	return Option.some(try integer(cell, line: line))
-end 'optionalInteger'
 
 // pattern is the bit pattern of a cell of the row at line: 0x and hexadecimal digits, up to its 64 bits.
 export function pattern(cell String, line Count) returns Pattern throws CellError

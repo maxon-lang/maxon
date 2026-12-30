@@ -12,21 +12,23 @@ let RootsDirName = "roots"
 
 let MetricsFileName = "metrics.tsv"
 
-// firstDifference is the first offset where first and second differ, the shorter one's length where it is the other's start,
-// and none where they are the same bytes.
-function firstDifference(first ByteArray, second ByteArray) returns Option with Count
+union Difference implements Error
+	at(offset Count)
+end 'Difference'
+
+function compareBytes(first ByteArray, second ByteArray) throws Difference
 	let shorter = first.count() if first.count() < second.count() else second.count()
 	for at in 0 upto shorter 'bytes'
-		if first.get(at) != second.get(at) then return Option.some(at)
+		if first.get(at) != second.get(at) then throw Difference.at(at)
 	end 'bytes'
-	if first.count() == second.count() then return Option.none
-	return Option.some(shorter)
-end 'firstDifference'
+	if first.count() != second.count() then throw Difference.at(shorter)
+end 'compareBytes'
 
 public function expectSameBytes(first ByteArray, second ByteArray, firstName String, secondName String, why String) throws TestFailure
-	match firstDifference(first, second: second) 'compared'
-		some(at) then try Expect.fail("{secondName} ({second.count()} bytes) first differs from {firstName} ({first.count()} bytes) at byte offset {at}: {why}")
-		none then return
+	try compareBytes(first, second: second) otherwise (difference) 'compared'
+		match difference 'offset'
+			at(place) then try Expect.fail("{secondName} ({second.count()} bytes) first differs from {firstName} ({first.count()} bytes) at byte offset {place}: {why}")
+		end 'offset'
 	end 'compared'
 end 'expectSameBytes'
 
@@ -131,7 +133,7 @@ public type SameOutputBuilds
 	public function refusal(run BuildRun) returns String throws TestFailure
 		let built = self.spawn(run)
 		let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
-		try Expect.isTrue(built.status.exitCode().holds(1), message: "the '{run.label}' build of a program with errors {built.status.description()}. {said}")
+		try Expect.isTrue(built.status.exitedWith(1), message: "the '{run.label}' build of a program with errors {built.status.description()}. {said}")
 		try Expect.equal(built.stdout, expected: "", message: "the '{run.label}' build of a program with errors wrote to stdout. {said}")
 		return withoutCarriageReturns(built.stderr)
 	end 'refusal'

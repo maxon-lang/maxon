@@ -4,6 +4,45 @@
 // (the bytes of literals, counted texts and float constants) is mapped where nothing may write it, so a write through a
 // literal's address faults.
 
+union FrameRows
+	omitted
+	recorded(rows FramePartRows)
+end 'FrameRows'
+
+union FrameOffsets
+	omitted
+	assigned(places table.Places)
+end 'FrameOffsets'
+
+union PeLayout
+	unmapped
+	loaded(layout PeLoad)
+end 'PeLayout'
+
+union ImageFrames
+	frameless
+	recorded(frames FrameTable)
+
+	function hasFrames() returns bool
+		return match self 'state'
+			frameless gives false
+			recorded(_) gives true
+		end 'state'
+	end 'hasFrames'
+end 'ImageFrames'
+
+union PartUnwindPlan
+	omitted
+	computed(parts PartUnwinds)
+
+	function hasUnwinds() returns bool
+		return match self 'state'
+			omitted gives false
+			computed(_) gives true
+		end 'state'
+	end 'hasUnwinds'
+end 'PartUnwindPlan'
+
 // Image is an executable's file, its format, and where its parts are: the address the image is loaded at, and the code,
 // the read-only data, the data and the import slots by their offset from it (their RVA), how many import slots there are,
 // and the code, the read-only data and the data by their offset in the file. An image with parts also has a section for each segment of
@@ -21,19 +60,19 @@ type Image
 	var constOffset as Count
 	var dataOffset as Count
 	var partSections as ImageSections
-	var partRows as Option with FramePartRows
-	var partFrames as Option with table.Places
-	var peLoad as Option with PeLoad
+	var partRows as FrameRows
+	var partFrames as FrameOffsets
+	var peLoad as PeLayout
 
 	static function make(consumes file ByteArray, format ast.ImageFormat, base Count, textRva Count, constRva Count, dataRva Count, iatRva Count, importSlots Count, codeOffset Count, constOffset Count, dataOffset Count) returns Image
-		return Image{file: file, format: format, base: base, textRva: textRva, constRva: constRva, dataRva: dataRva, iatRva: iatRva, importSlots: importSlots, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, partSections: ImageSections.create(0), partRows: Option.none, partFrames: Option.none, peLoad: Option.none}
+		return Image{file: file, format: format, base: base, textRva: textRva, constRva: constRva, dataRva: dataRva, iatRva: iatRva, importSlots: importSlots, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, partSections: ImageSections.create(0), partRows: FrameRows.omitted, partFrames: FrameOffsets.omitted, peLoad: PeLayout.unmapped}
 	end 'make'
 
-	// partFramesAt is where from the image's start the entries of a part are, none in an image that leaves them in the part.
-	function partFramesAt(part Count) returns Option with Count
+	// An image may leave the frame entries in the part.
+	function partFramesAt(part Count) returns Count throws Miss
 		return match partFrames 'frames'
-			some(places) gives Option.some(table.itemAt(places, at: part))
-			none gives Option.none
+			assigned(places) gives table.itemAt(places, at: part)
+			omitted throws Miss.notFound
 		end 'frames'
 	end 'partFramesAt'
 
@@ -45,8 +84,8 @@ type Image
 
 	function peLayout() returns borrowed PeLoad
 		match peLoad 'layout'
-			some(layout) then return layout
-			none then panic("link: a PE without its section layout")
+			loaded(layout) then return layout
+			unmapped then panic("link: a PE without its section layout")
 		end 'layout'
 	end 'peLayout'
 
@@ -100,12 +139,12 @@ type ImageLayout
 	var dataSize as Count
 	var entryOffset as Count
 	var relocated as project.CountList
-	var frames as Option with FrameTable
+	var frames as ImageFrames
 	var partRooms as SectionRooms
-	var partUnwinds as Option with PartUnwinds
+	var partUnwinds as PartUnwindPlan
 
-	static function make(codeSize Count, constSize Count, dataSize Count, entryOffset Count, consumes relocated project.CountList, consumes frames Option with FrameTable = Option.none) returns ImageLayout
-		return ImageLayout{codeSize: codeSize, constSize: constSize, dataSize: dataSize, entryOffset: entryOffset, relocated: relocated, frames: frames, partRooms: SectionRooms.create(0), partUnwinds: Option.none}
+	static function make(codeSize Count, constSize Count, dataSize Count, entryOffset Count, consumes relocated project.CountList, consumes frames ImageFrames = ImageFrames.frameless) returns ImageLayout
+		return ImageLayout{codeSize: codeSize, constSize: constSize, dataSize: dataSize, entryOffset: entryOffset, relocated: relocated, frames: frames, partRooms: SectionRooms.create(0), partUnwinds: PartUnwindPlan.omitted}
 	end 'make'
 end 'ImageLayout'
 
@@ -260,7 +299,7 @@ end 'buildIdField'
 // deliveredBytesOf is the bytes of the files that the image and the bytes beside it (sidecar, symbolMap) make of the delivery's
 // executable. A Mach-O image is signed under the executable's name first, with the get-task-allow entitlement where it is
 // attachable (RuntimeOptions.attachable); Windows and Linux attach to any image, and a wasm module is delivered as the linker wrote it. The image's file is taken from it.
-function deliveredBytesOf(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray) returns ast.DeliveredBytes
+function deliveredBytesOf(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar ast.DeliveryContent, consumes symbolMap ast.DeliveryContent) returns ast.DeliveredBytes
 	let format = image.format
 	let bytes = match format 'format'
 		pe or
@@ -273,6 +312,6 @@ end 'deliveredBytesOf'
 
 // writeImage places the image as the delivery's executable, with the files beside it whose bytes sidecar and symbolMap hold,
 // through the door (ast.deliver).
-function writeImage(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray, log Logger) throws ast.OutputRefusal
+function writeImage(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar ast.DeliveryContent, consumes symbolMap ast.DeliveryContent, log Logger) throws ast.OutputRefusal
 	try ast.deliver(delivery, contents: deliveredBytesOf(image, delivery: delivery, attachable: attachable, sidecar: sidecar, symbolMap: symbolMap), log: log)
 end 'writeImage'

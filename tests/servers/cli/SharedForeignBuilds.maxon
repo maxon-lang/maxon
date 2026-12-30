@@ -111,23 +111,34 @@ end 'ForeignBuild'
 // SettledMarker is in the error of a difference that what is asked for at the start of the file settles.
 public let SettledMarker = "asked for at the start of"
 
+enum Miss implements Error
+	notFound
+end 'Miss'
+
+function pasteHeading(lines StringArray) returns ElementIndex throws Miss
+	for (index, line) in lines.enumerated() 'lines'
+		if line.contains(LinesMarker) then return index
+	end 'lines'
+	throw Miss.notFound
+end 'pasteHeading'
+
 // pasted is declarations with the lines that said gives put in place of those that it names, unchanged.
 public function pasted(declarations String, said String) returns String throws TestFailure
-	var heading = Option.none as Option with String
+	let lines = said.split("\n")
+	let at = try pasteHeading(lines) otherwise 'missing'
+		try Expect.fail("no lines to paste are given:\n{said}")
+		panic("a failed assertion throws")
+	end 'missing'
 	var block = StringArray.create(0)
-	for line in said.split("\n") 'lines'
-		if not heading.isSome() 'before'
-			if line.contains(LinesMarker) then heading = Option.some(line.clone())
-			continue 'lines'
-		end 'before'
+	for (index, line) in lines.enumerated() 'lines'
+		if index <= at then continue 'lines'
 		if line.startsWith("error ") then break 'lines'
 		block.push(line.clone())
 	end 'lines'
-	try Expect.isTrue(heading.isSome(), message: "no lines to paste are given:\n{said}")
 	while not block.isEmpty() and block.last().isEmpty() 'trailing'
 		_ = block.pop()
 	end 'trailing'
-	let (first, last) = try pastedRange(heading.unwrap())
+	let (first, last) = try pastedRange(try lines.get(at) otherwise panic("the heading is in the lines"))
 	var made = StringArray.create(0)
 	var number = 0 as Count
 	for line in declarations.split("\n") 'held'

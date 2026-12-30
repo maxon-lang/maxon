@@ -207,7 +207,7 @@ end 'recordPlaceOf'
 // place's physical identity, so that every spelling of it, through every link, has one file. A project's record and an output's
 // build record are both found by it, and both obey the keeping of the cache root that holds folder (keptPlace): the file of an
 // unkept place is neither written nor read.
-function placeByIdentity(consumes folder CacheFolder, path String, extension String, temporary Option with String = Option.none) returns RecordPlace
+function placeByIdentity(consumes folder CacheFolder, path String, extension String, temporary CacheTemporary = CacheTemporary.system) returns RecordPlace
 	var dir as String
 	match consumes folder 'folder'
 		at(found) then dir = found
@@ -215,7 +215,7 @@ function placeByIdentity(consumes folder CacheFolder, path String, extension Str
 		absent or
 		unmade then return RecordPlace.none
 	end 'folder'
-	match keptPlace(path, keeping: CacheKeeping.of(dir, temporary: temporaryDirectory(temporary))) 'keeping'
+	match keptPlace(path, keeping: CacheKeeping.of(dir, temporary: temporary)) 'keeping'
 		unkept then return RecordPlace.unkept
 		kept then break
 	end 'keeping'
@@ -237,21 +237,20 @@ end 'identityDigest'
 // recordedReleaseOf is the release the record of the project at projectDir names.
 function recordedReleaseOf(projectDir String) returns RecordedRelease throws RecordError
 	return match consumes recordPlaceOf(projectDir, mode: CacheRootMode.find) 'place'
-		at(path) gives try recordedReleaseIn(path, content: readCacheFile(path, extent: CacheRead.whole))
+		at(path) gives try readReleaseRecord(path)
 		none or
 		unkept or
 		unidentified gives RecordedRelease.absent
 	end 'place'
 end 'recordedReleaseOf'
 
-// recordedReleaseIn is the release the record at record names, content being what a read of it gave.
-function recordedReleaseIn(record String, consumes content Option with String) returns RecordedRelease throws RecordError
-	var text as String
-	match consumes content 'read'
-		some(read) then text = read
-		none then return try unreadRecord(record)
-	end 'read'
-	let held = text.trim()
+function readReleaseRecord(record String) returns RecordedRelease throws RecordError
+	let content = try readCacheFile(record, extent: CacheRead.whole) otherwise return try unreadRecord(record)
+	return try recordedReleaseIn(record, content: content)
+end 'readReleaseRecord'
+
+function recordedReleaseIn(record String, consumes content String) returns RecordedRelease throws RecordError
+	let held = content.trim()
 	let rank = try ReleaseRank.ofRelease(held) otherwise throw RecordError.malformed(record.clone(), held: held.clone())
 	return RecordedRelease.recorded(held.clone(), rank: rank)
 end 'recordedReleaseIn'
@@ -259,7 +258,7 @@ end 'recordedReleaseIn'
 // unreadRecord is what a record that could not be read says: nothing where it is not there, as after a `cache clear` that ran
 // while it was read, and otherwise a refusal.
 function unreadRecord(record String) returns RecordedRelease throws RecordError
-	if fileTime(record).isSome() then throw RecordError.unreadable(record.clone())
+	if hasFileTime(record) then throw RecordError.unreadable(record.clone())
 	return RecordedRelease.absent
 end 'unreadRecord'
 
@@ -404,7 +403,7 @@ end 'recordAfter'
 // directory to mostRecords (boundRecords).
 function keepRecord(path String)
 	let line = "{recordedTextOf(compilerRelease())}{lineEnd}"
-	if readCacheFile(path, extent: CacheRead.whole).holds(line) then return
+	if (try (readCacheFile(path, extent: CacheRead.whole) == line) otherwise false) then return
 	let at = try FilePath.from(path) otherwise return
 	try replaceWhole(at, bytes: line.toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise ignore
 	boundRecords(project.parentDir(path))
@@ -485,11 +484,8 @@ function answerFromRecord(path String, json bool) returns ExitCode
 		return commandline.refusedExitCode
 	end 'missing'
 	var walk = project.Walk.new()
-	var projectDir as String
-	match consumes project.governingProjectFile(project.directoryAt(project.absolutePath(path)), ceiling: Option.none, walk: walk) 'governing'
-		some(file) then projectDir = project.parentDir(file)
-		none then return refuseOutsideProjects(path)
-	end 'governing'
+	let file = try project.governingProjectFile(project.directoryAt(project.absolutePath(path)), ceiling: project.SearchCeiling.unbounded, walk: walk) otherwise return refuseOutsideProjects(path)
+	let projectDir = project.parentDir(file)
 	let recorded = try recordedReleaseOf(projectDir) otherwise (e) 'unusable'
 		refuseRecord(e)
 		return commandline.refusedExitCode

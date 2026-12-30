@@ -74,10 +74,9 @@ type Memcheck implements sys.DirectoryWork
 		var args = words(memcheckRun)
 		args.push(try self.linuxPath(exe))
 		let out = try ranOnLinux(suite.root, host: suite.host, env: suite.env, args: args)
-		match memcheckProblem(program, output: out.output) 'problem'
-			some(problem) then throw sys.fail("{out.output}\n{memcheckStep}: {program.path}: {problem}")
-			none then break
-		end 'problem'
+		try checkMemcheck(program, output: out.output) otherwise (problem) 'failure'
+			throw sys.fail("{out.output}\n{memcheckStep}: {program.path}: {problem.text()}")
+		end 'failure'
 		if not out.succeeded then throw sys.fail("{out.output}\n{memcheckStep}: {program.path}: {out.endText()}")
 	end 'held'
 
@@ -88,12 +87,12 @@ type Memcheck implements sys.DirectoryWork
 
 	static function run(suite Suite, tools StepTools) throws sys.Failure
 		if suite.host.target != wslTarget 'other'
-			let why = try runsTarget(suite.host, t: wslTarget)
-			if why.isSome() 'skip'
-				skip(memcheckStep, why: why.unwrap())
-				return
-			end 'skip'
-			tools.require(Need.wsl)
+			let target = try runsTarget(suite.host, t: wslTarget)
+			match target 'target'
+				skipped(why) then skip(memcheckStep, why: why)
+				runnable then tools.require(Need.wsl)
+			end 'target'
+			if not target.canRun() then return
 		end 'other' else 'native'
 			tools.require(Need.env)
 		end 'native'
@@ -110,11 +109,9 @@ type Memcheck implements sys.DirectoryWork
 	end 'run'
 end 'Memcheck'
 
-// memcheckProblem is what keeps a run of a program under memcheck, which wrote output, from passing: a run without the stops that the
-// program is there for shows nothing of them.
-function memcheckProblem(program MemcheckProgram, output String) returns Option with String
-	if not output.contains(preemptCountsMark) then return Option.some("the program wrote no counts of its preemption")
-	if output.contains(program.unseenMark) then return Option.some(program.unseen.clone())
-	if not output.contains(noErrorsMark) then return Option.some("memcheck reports errors")
-	return Option.none
-end 'memcheckProblem'
+// A run without the stops the program is there for shows nothing of them.
+function checkMemcheck(program MemcheckProgram, output String) throws sys.Failure
+	if not output.contains(preemptCountsMark) then throw sys.fail("the program wrote no counts of its preemption")
+	if output.contains(program.unseenMark) then throw sys.fail(program.unseen)
+	if not output.contains(noErrorsMark) then throw sys.fail("memcheck reports errors")
+end 'checkMemcheck'

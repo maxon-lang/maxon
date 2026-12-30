@@ -94,16 +94,16 @@ export union CodeWalk
 		return not self.isLeaf() and not self.equals(CodeWalk.opaque)
 	end 'promisesRecord'
 
-	// check is what an entry check of code of this case is to a stop, in a row of its own, and none for program code with a frame,
-	// whose row holds its check: the function has pushed nothing and written nothing over its return yet, whatever its body is.
-	function check() returns Option with CodeWalk
+	// Program code with a frame includes the check in its row. Other checks have a row of their own because the
+	// function has pushed nothing and written nothing over its return yet.
+	function check() returns CodeWalk throws Miss
 		return match self 'walk'
-			program gives Option.none
-			programLeaf gives Option.some(CodeWalk.programLeaf(0, prologue: 0))
+			program throws Miss.notFound
+			programLeaf gives CodeWalk.programLeaf(0, prologue: 0)
 			framed or
 			framedLeaf or
 			leaf or
-			opaque gives Option.some(CodeWalk.leaf(0, prologue: 0))
+			opaque gives CodeWalk.leaf(0, prologue: 0)
 		end 'walk'
 	end 'check'
 end 'CodeWalk'
@@ -136,8 +136,6 @@ export type CodeMap
 	var starts as project.CountList
 	var says as ByteArray
 	var codeBytes as Count
-	// last is the byte of the section added last.
-	var last as Option with Count
 
 	static function of(links LinkUnitList, wanted bool, codeBytes Count) returns CodeMap
 		var map = CodeMap.create()
@@ -153,10 +151,11 @@ export type CodeMap
 				let asks = l.sectionAt(s).asksDepth
 				let standsForC = l.sectionAt(s).standsForC
 				var at = l.placedStart(s)
-				let check = walk.check()
-				if l.hasCheck(s) and not l.cutAt(s) and check.isSome() 'apart'
-					map.add(check.unwrap(), at: at, asks: false, standsForC: standsForC)
-					at = l.placed(s, offset: l.bodyStart(s))
+				if l.hasCheck(s) and not l.cutAt(s) 'apart'
+					if let check = try walk.check() 'kept'
+						map.add(check, at: at, asks: false, standsForC: standsForC)
+						at = l.placed(s, offset: l.bodyStart(s))
+					end 'kept'
 				end 'apart'
 				map.add(walk, at: at, asks: asks, standsForC: standsForC)
 			end 'sections'
@@ -167,7 +166,7 @@ export type CodeMap
 
 	// create is a map of no row yet, of rows that add gives in the order of the code and close ends.
 	export static function create() returns CodeMap
-		return CodeMap{wanted: true, starts: project.CountList.create(0), says: ByteArray.create(0), codeBytes: 0, last: Option.none}
+		return CodeMap{wanted: true, starts: project.CountList.create(0), says: ByteArray.create(0), codeBytes: 0}
 	end 'create'
 
 	// add adds the row of code of walk that starts at at in the code, of a function that asks for its whole depth where asks says so,
@@ -175,12 +174,8 @@ export type CodeMap
 	export function add(mutates self, consumes walk CodeWalk, at Count, asks bool, standsForC bool = false)
 		if starts.count() == 0 and at != 0 then panic("link: code before the first section")
 		let byte = walk.byte(asks) or (codeRowStandsForC if standsForC else 0)
-		let goesOn = match last 'last'
-			some(before) gives before == byte and not walk.isRowOfItsOwn()
-			none gives false
-		end 'last'
+		let goesOn = says.count() > 0 and says.get(says.count() - 1) as Count == byte and not walk.isRowOfItsOwn()
 		if not goesOn then self.addRow(at, byte: byte)
-		last = Option.some(byte)
 	end 'add'
 
 	// close adds the last row, of codeOutside, where the code ends.

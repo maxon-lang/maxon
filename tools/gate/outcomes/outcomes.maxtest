@@ -5,17 +5,25 @@ function table(rows String) returns Table
 end 'table'
 
 function expectMatch(mutates known Table, version String, name String, earlier Outcome, today Outcome)
-	let new = known.difference(version, name: name, earlier: earlier, today: today)
-	if new.isSome() then panic("unexpected difference: {new.unwrap()}")
+	try known.requireMatch(version, name: name, earlier: earlier, today: today) otherwise (error) 'mismatch'
+		panic("unexpected difference: {error.message()}")
+	end 'mismatch'
 end 'expectMatch'
+
+function expectDifference(mutates known Table, version String, name String, earlier Outcome, today Outcome, why String) returns String
+	try known.requireMatch(version, name: name, earlier: earlier, today: today) otherwise (error) 'mismatch'
+		return error.message()
+	end 'mismatch'
+	panic("{why}")
+end 'expectDifference'
 
 test 'refusals compare error codes without their order, repeats or wording'
 	var known = table("")
 	let old = refusal("error E3210: a\nerror E2001: b\nerror E3210: c\n")
 	expectMatch(known, version: "0.6.0", name: "one", earlier: old, today: refusal("error E2001: another message\nerror E3210: refers to E3099\n"))
 	let one = refusal("error E2001: a\n")
-	if not known.difference("0.6.0", name: "one", earlier: old, today: one).isSome() then panic("a code vanished")
-	if not known.difference("0.6.0", name: "one", earlier: accepted(), today: one).isSome() then panic("a new refusal passed")
+	_ = expectDifference(known, version: "0.6.0", name: "one", earlier: old, today: one, why: "a code vanished")
+	_ = expectDifference(known, version: "0.6.0", name: "one", earlier: accepted(), today: one, why: "a new refusal passed")
 	if known.matched() != 0 then panic("a table with no rows matched")
 end 'refusals compare error codes without their order, repeats or wording'
 
@@ -26,25 +34,30 @@ test 'a known refusal has a release, a program, both outcomes and evidence of it
 	let ok = execution(TerminationStatus.exited(0), stdout: "abc", stderr: "")
 	expectMatch(known, version: "0.6.0", name: "modules-1", earlier: refused, today: ok)
 	if known.matched() != 1 or known.unused().joined(separator: "\n") != missed then panic("wrong missing rows")
-	if not known.difference("0.7.0", name: "modules-1", earlier: refused, today: ok).isSome() then panic("wrong release")
-	if not known.difference("0.6.0", name: "other", earlier: refused, today: ok).isSome() then panic("wrong program")
+	_ = expectDifference(known, version: "0.7.0", name: "modules-1", earlier: refused, today: ok, why: "wrong release")
+	_ = expectDifference(known, version: "0.6.0", name: "other", earlier: refused, today: ok, why: "wrong program")
 	let other = refusal("error E2001: no expression")
-	if not known.difference("0.6.0", name: "modules-1", earlier: other, today: ok).isSome() then panic("wrong form")
+	_ = expectDifference(known, version: "0.6.0", name: "modules-1", earlier: other, today: ok, why: "wrong form")
 	let crash = execution(TerminationStatus.signalled(11), stdout: "", stderr: "")
-	if not known.difference("0.6.0", name: "modules-1", earlier: refused, today: crash).isSome() then panic("signal hidden")
+	_ = expectDifference(known, version: "0.6.0", name: "modules-1", earlier: refused, today: crash, why: "signal hidden")
 end 'a known refusal has a release, a program, both outcomes and evidence of its form'
+
+function reviewedOutput(name String, key String, today Outcome, reason String, earlier Outcome) returns Table
+	var known = table("0.6.0\t{name}\t{key}\t{today.key}\t-\t{reason}")
+	expectMatch(known, version: "0.6.0", name: name, earlier: earlier, today: today)
+	return known
+end 'reviewedOutput'
 
 test 'reviewed output matches one program, its exit and both streams'
 	let a = execution(TerminationStatus.exited(0), stdout: "a", stderr: "bc")
 	let b = execution(TerminationStatus.exited(0), stdout: "ab", stderr: "c")
-	var known = table("0.6.0\tmodules-6\t{a.key}\t{b.key}\t-\t#854")
-	expectMatch(known, version: "0.6.0", name: "modules-6", earlier: a, today: b)
+	var known = reviewedOutput("modules-6", key: a.key, today: b, reason: "#854", earlier: a)
 	if known.matched() != 1 then panic("the stream boundary was lost")
-	if not known.difference("0.6.0", name: "modules-7", earlier: a, today: b).isSome() then panic("wrong program")
+	_ = expectDifference(known, version: "0.6.0", name: "modules-7", earlier: a, today: b, why: "wrong program")
 	let printed = execution(TerminationStatus.exited(0), stdout: "new", stderr: "c")
 	let exited = execution(TerminationStatus.exited(3), stdout: "ab", stderr: "c")
 	for change in [printed, exited] 'changes'
-		if not known.difference("0.6.0", name: "modules-6", earlier: a, today: change).isSome() then panic("change hidden")
+		_ = expectDifference(known, version: "0.6.0", name: "modules-6", earlier: a, today: change, why: "change hidden")
 	end 'changes'
 end 'reviewed output matches one program, its exit and both streams'
 
@@ -52,8 +65,8 @@ test 'a compiler panic cannot pass as a refusal or agreement'
 	var known = table("0.6.0\tmodules-*\tfailed\taccept\tno drop routine\tfault of 0.6.0")
 	let crash = refusal("error E3906: a\npanic at routines: no drop routine")
 	expectMatch(known, version: "0.6.0", name: "modules-1", earlier: crash, today: accepted())
-	if not known.difference("0.6.0", name: "modules-1", earlier: crash, today: crash).isSome() then panic("both panicked")
-	if not known.difference("0.6.0", name: "modules-1", earlier: failed("build timeout"), today: accepted()).isSome() then panic("a timeout became a panic")
+	_ = expectDifference(known, version: "0.6.0", name: "modules-1", earlier: crash, today: crash, why: "both panicked")
+	_ = expectDifference(known, version: "0.6.0", name: "modules-1", earlier: failed("build timeout"), today: accepted(), why: "a timeout became a panic")
 end 'a compiler panic cannot pass as a refusal or agreement'
 
 test 'a comparison row needs an explanation and cannot hide arbitrary results'
@@ -69,22 +82,25 @@ test 'deltas require a common refusal and account for every changed code'
 	let removed = refusal("error E3900: x")
 	expectMatch(known, version: "0.7.0", name: "standard-2", earlier: old, today: removed)
 	let extra = refusal("error E3900: x\nerror E3944: new")
-	if not known.difference("0.7.0", name: "standard-2", earlier: old, today: extra).isSome() then panic("new code")
+	_ = expectDifference(known, version: "0.7.0", name: "standard-2", earlier: old, today: extra, why: "new code")
 	let alone = refusal("error E2045: FoldedRaw")
-	if not known.difference("0.7.0", name: "standard-2", earlier: alone, today: accepted()).isSome() then panic("accepted")
+	_ = expectDifference(known, version: "0.7.0", name: "standard-2", earlier: alone, today: accepted(), why: "accepted")
 end 'deltas require a common refusal and account for every changed code'
 
-test 'only the address of a lone release nil pointer panic is unstable'
+function nilPointerPanic(address String, stdout String = "kept", extra String = "") returns Outcome
 	let prefix = "panic: nil pointer or invalid memory access at rip=0x"
-	let crash = execution(TerminationStatus.exited(1), stdout: "kept", stderr: "{prefix}00007ff741c4514e\n")
-	let stable = execution(TerminationStatus.exited(1), stdout: "kept", stderr: "{prefix}<address>\n")
+	return execution(TerminationStatus.exited(1), stdout: stdout, stderr: "{prefix}{address}\n{extra}")
+end 'nilPointerPanic'
+
+test 'only the address of a lone release nil pointer panic is unstable'
+	let address = "00007ff741c4514e"
+	let crash = nilPointerPanic(address)
+	let stable = nilPointerPanic("<address>")
 	let ok = execution(TerminationStatus.exited(0), stdout: "", stderr: "")
-	var known = table("0.6.0\tone\t{stable.key}\t{ok.key}\t-\tfault of 0.6.0")
-	expectMatch(known, version: "0.6.0", name: "one", earlier: crash, today: ok)
-	let extra = execution(TerminationStatus.exited(1), stdout: "kept", stderr: "{prefix}00007ff741c4514e\nmore\n")
-	if not known.difference("0.6.0", name: "one", earlier: extra, today: ok).isSome() then panic("panic text lost")
-	let changed = execution(TerminationStatus.exited(1), stdout: "other", stderr: "{prefix}00007ff741c4514e\n")
-	if not known.difference("0.6.0", name: "one", earlier: changed, today: ok).isSome() then panic("stdout lost")
+	var known = reviewedOutput("one", key: stable.key, today: ok, reason: "fault of 0.6.0", earlier: crash)
+	for (changed, why) in [(nilPointerPanic(address, extra: "more\n"), "panic text lost"), (nilPointerPanic(address, stdout: "other"), "stdout lost")] 'changes'
+		_ = expectDifference(known, version: "0.6.0", name: "one", earlier: changed, today: ok, why: why)
+	end 'changes'
 	if releaseKey("0.7.0", old: crash) != crash.key then panic("other releases affected")
 end 'only the address of a lone release nil pointer panic is unstable'
 
@@ -100,10 +116,10 @@ test 'the spelling exception needs the old parser evidence and two refusals'
 	let other = refusal("error E2001: another error")
 	let wrongSide = refusal("error E2010: {wording}")
 	for previous in [different, other, accepted()] 'older'
-		if not known.difference("0.6.0", name: "standard-1", earlier: previous, today: wrongSide).isSome() then panic("missing evidence")
+		_ = expectDifference(known, version: "0.6.0", name: "standard-1", earlier: previous, today: wrongSide, why: "missing evidence")
 	end 'older'
 	for current in [accepted(), failed("build timeout"), execution(TerminationStatus.exited(0), stdout: "", stderr: "")] 'outcomes'
-		if not known.difference("0.6.0", name: "standard-1", earlier: old, today: current).isSome() then panic("wrong outcome")
+		_ = expectDifference(known, version: "0.6.0", name: "standard-1", earlier: old, today: current, why: "wrong outcome")
 	end 'outcomes'
 	for invalid in [row.replace("0.6.0", with: "0.7.0"), row.replace(wording, with: "breaks"), row.replace("E2001", with: "E3005")] 'invalid'
 		let parsed = try readTable("{header}\n{invalid}") otherwise continue 'invalid'
@@ -120,11 +136,10 @@ test 'an old address printed before an allocation panic can vary without losing 
 	if releaseKey("0.7.0", old: first) == releaseKey("0.7.0", old: moved) then panic("masked another release")
 	let today = execution(TerminationStatus.exited(0), stdout: "num 8\n", stderr: "")
 	var empty = table("")
-	let message = empty.difference("0.6.0", name: "lend", earlier: first, today: today).unwrap()
+	let message = expectDifference(empty, version: "0.6.0", name: "lend", earlier: first, today: today, why: "missing difference")
 	let key = releaseKey("0.6.0", old: first)
 	if not message.contains(key) or not message.contains("2028504760328") then panic("missing stable key or original output")
-	var reviewed = table("0.6.0\tlend\t{key}\t{today.key}\t-\tfault of 0.6.0 printed addresses")
-	if reviewed.difference("0.6.0", name: "lend", earlier: moved, today: today).isSome() then panic("reported key did not match")
+	_ = reviewedOutput("lend", key: key, today: today, reason: "fault of 0.6.0 printed addresses", earlier: moved)
 end 'an old address printed before an allocation panic can vary without losing a changed value'
 
 test 'a rebuilt panic keeps the message and frame count in the table and full addresses for equality'
@@ -135,7 +150,7 @@ test 'a rebuilt panic keeps the message and frame count in the table and full ad
 	let after = execution(status, stdout: "", stderr: updated)
 	if before.key != after.key then panic("build details changed the stamp")
 	var empty = table("")
-	if not empty.difference("0.7.0", name: "panic", earlier: before, today: after).isSome() then panic("lost the actual difference")
+	_ = expectDifference(empty, version: "0.7.0", name: "panic", earlier: before, today: after, why: "lost the actual difference")
 	for changed in [trace.replace("arm 7", with: "arm 6"), trace.replace(" 0x5", with: ""), trace.replace("0x1", with: "oops")] 'changed'
 		if execution(status, stdout: "", stderr: changed).key == before.key then panic("lost a change to the panic")
 	end 'changed'

@@ -19,17 +19,19 @@ export type CallbackArgument
 		return CallbackArgument{ty: ty, conv: conv, crossing: crossing, word: word, record: record}
 	end 'make'
 
-	// recordInC is the record that C has for the argument, by value or behind an address, or none for any other.
-	export function recordInC() returns Option with CValue
-		return match crossing 'crossing'
-			byValue(value) gives Option.some(value.clone()) if value.isRecord else Option.none
-			address(value, _) gives Option.some(value.clone())
-			text(_, _) gives Option.none
-			pointer(_) gives Option.none
-			elements(_) gives panic("ast: an array that C gives a callback")
-			callback gives panic("ast: a function that C gives a callback")
-			refused(fault) gives panic("ast: {fault.place} does not cross to a callback")
+	export function recordInC() returns CValue throws Miss
+		var recordValue as CValue
+		match crossing 'crossing'
+			byValue(value) then recordValue = value.clone()
+			address(value, _) then return value.clone()
+			text or
+			pointer throws Miss.notFound
+			elements then panic("ast: an array that C gives a callback")
+			callback then panic("ast: a function that C gives a callback")
+			refused(fault) then panic("ast: {fault.place} does not cross to a callback")
 		end 'crossing'
+		if not recordValue.isRecord then throw Miss.notFound
+		return recordValue
 	end 'recordInC'
 end 'CallbackArgument'
 
@@ -61,6 +63,11 @@ export function scopeOf(p Project, ms ModuleState, library TypeID, mutates reads
 	return ForeignScope.of(p, module: typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: library)).decl.module, reads: reads)
 end 'scopeOf'
 
+export union CallbackResult
+	value(crossing ForeignCrossing)
+	voidResult
+end 'CallbackResult'
+
 // CallbackLayout is the layout of the area of a callback type: the scope that declares the foreign type of its library, by
 // which what crosses is laid out, the arguments past the library value, the texts in the order that the worker copies them,
 // the result, and how many bytes lie before the first text.
@@ -69,10 +76,10 @@ export type CallbackLayout
 	export var arguments as CallbackArguments
 	export var texts as CallbackTexts
 	export var resultTy as TypeID
-	export var result as Option with ForeignCrossing
+	export var result as CallbackResult
 	export var fixedBytes as Count
 
-	export static function make(consumes from ForeignScope, consumes arguments CallbackArguments, consumes texts CallbackTexts, resultTy TypeID, consumes result Option with ForeignCrossing, fixedBytes Count) returns CallbackLayout
+	export static function make(consumes from ForeignScope, consumes arguments CallbackArguments, consumes texts CallbackTexts, resultTy TypeID, consumes result CallbackResult, fixedBytes Count) returns CallbackLayout
 		return CallbackLayout{from: from, arguments: arguments, texts: texts, resultTy: resultTy, result: result, fixedBytes: fixedBytes}
 	end 'make'
 
@@ -81,7 +88,7 @@ export type CallbackLayout
 		let library = funcParamType(ms.types, reads: p.types, t: t, index: 0)
 		let from = scopeOf(p, ms: ms, library: library, reads: reads)
 		let resultTy = funcResult(ms.types, reads: p.types, t: t)
-		let result = callbackResult(p, ms: ms, from: from, t: resultTy, place: "")
+		let result = try CallbackResult.value(callbackResult(p, ms: ms, from: from, t: resultTy, place: "")) otherwise CallbackResult.voidResult
 		var layout = CallbackLayout.make(from, arguments: CallbackArguments.create(0), texts: CallbackTexts.create(0), resultTy: resultTy, result: result, fixedBytes: 0)
 		let room = layout.resultBytes()
 		let words = alignedUp(room if room > sizeofWord else sizeofWord, alignment: foreignBlockAlignment)
@@ -98,9 +105,8 @@ export type CallbackLayout
 		let ty = funcParamType(ms.types, reads: p.types, t: t, index: index)
 		let conv = funcParamConv(ms.types, reads: p.types, t: t, index: index)
 		var argument = CallbackArgument.make(ty, conv: conv, crossing: givenToCallback(p, ms: ms, from: from, t: ty, conv: conv, place: ""), word: word, record: 0)
-		match argument.recordInC() 'record'
-			some(value) then argument.record = self.recordRoom(value)
-			none then break
+		if let value = try argument.recordInC() 'record'
+			argument.record = self.recordRoom(value)
 		end 'record'
 		match argument.crossing 'text'
 			text(wide, _) then texts.push(CallbackText.make(word, unitBytes: from.textUnitBytes(wide)))
@@ -148,16 +154,16 @@ export type CallbackLayout
 			args.push(argument.crossing.passed())
 		end 'arguments'
 		return match result 'result'
-			some(crossing) gives ForeignSignature.make(args, result: Option.some(crossing.passed()))
-			none gives ForeignSignature.make(args, result: Option.none)
+			value(crossing) gives ForeignSignature.make(args, result: CResult.value(crossing.passed()))
+			voidResult gives ForeignSignature.make(args, result: CResult.voidResult)
 		end 'result'
 	end 'signature'
 
 	// resultBytes is how many bytes C has for the result.
 	export function resultBytes() returns Count
 		return match result 'result'
-			some(crossing) gives crossing.passed().size
-			none gives 0 as Count
+			value(crossing) gives crossing.passed().size
+			voidResult gives 0 as Count
 		end 'result'
 	end 'resultBytes'
 
@@ -165,8 +171,8 @@ export type CallbackLayout
 	// function that the program declares narrower do, so the program writes the area a whole word, extended, and the worker gives C all of it.
 	export function resultIsWholeNumber() returns bool
 		return match result 'result'
-			some(crossing) gives crossing.passed().isWholeNumber()
-			none gives false
+			value(crossing) gives crossing.passed().isWholeNumber()
+			voidResult gives false
 		end 'result'
 	end 'resultIsWholeNumber'
 end 'CallbackLayout'

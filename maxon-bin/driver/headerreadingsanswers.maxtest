@@ -10,15 +10,15 @@ end 'firstAnswer'
 // spelledFinding is what a finding says for a tool: its kind, its condition, its parameter, its field and its place.
 function spelledFinding(finding HeaderFinding) returns String
 	let condition = match finding.condition 'condition'
-		some(held) gives held.name.clone()
-		none gives "none"
+		required(held) gives held.name.clone()
+		unconditional gives "none"
 	end 'condition'
 	let place = match finding.place 'place'
-		some(held) gives held.text()
-		none gives "none"
+		located(held) gives held.text()
+		unplaced gives "none"
 	end 'place'
-	let parameter = finding.parameter.clone().unwrap() if finding.parameter.isSome() else "none"
-	let field = finding.field.clone().unwrap() if finding.field.isSome() else "none"
+	let parameter = finding.parameter.text("none")
+	let field = finding.field.text("none")
 	return "{finding.kind.name} {condition} {parameter} {field} {place}"
 end 'spelledFinding'
 
@@ -43,7 +43,10 @@ test 'an answer has the names of both declarations and where C has its own'
 	let answer = firstAnswer(library, header: "\nvoid f(int a, int);\n")
 	table.assertEqStr(answer.declared.name, expected: "f", label: "the name")
 	table.assertEqStr("{answer.declared.at.file}:{answer.declared.at.line}", expected: "foreign.maxon:2", label: "the declaration")
-	table.assertEqStr(answer.header.clone().unwrap().text(), expected: "pairs.h:2", label: "the prototype")
+	table.assertEqStr(match answer.header 'prototype'
+		located(at) gives at.text()
+		unplaced gives panic("missing prototype")
+	end 'prototype', expected: "pairs.h:2", label: "the prototype")
 	var names = StringArray.create(0)
 	for name in answer.names 'names'
 		names.push("{name.here}={name.there}")
@@ -63,7 +66,10 @@ test 'a name of C that an answer holds by itself is cut where a message cuts it'
 	let record = CheckedProgram.on(linuxTarget, source: "type Holding\n\tvar x as CInt\nend 'Holding'\n\nforeign type Lib has library \"libc.so.6\"\n\tforeign function f(p Holding)\nend 'Lib'\n")
 	for (header, label) in [("struct holding \{\n\tint x;\n\tint {long};\n\};\nvoid f(const struct holding *p);\n", "a field that C has and the program has not"), ("struct holding \{\n\tint x;\n\tint {long}[];\n\};\nvoid f(const struct holding *p);\n", "an array at the end of a record")] 'fields'
 		let answer = firstAnswer(record, header: header)
-		table.assertEqStr(table.itemAt(answer.findings, at: table.predecessor(answer.findings.count())).field.clone().unwrap(), expected: cut, label: label)
+		match table.itemAt(answer.findings, at: table.predecessor(answer.findings.count())).field 'field'
+			named(name) then table.assertEqStr(name, expected: cut, label: label)
+			unnamed then panic("missing field for {label}")
+		end 'field'
 	end 'fields'
 end 'a name of C that an answer holds by itself is cut where a message cuts it'
 
@@ -74,9 +80,9 @@ function findingsSaid(answers HeaderAnswers) returns String
 		for answer in held.functions 'functions'
 			for finding in answer.findings 'findings'
 				var line = "{answer.declared.name}: {spelledFinding(finding)}"
-				if finding.saidUnder.isSome() 'under'
-					let first = finding.saidUnder.clone().unwrap()
-					line = "{line}, said under {first.name} at {first.at.file}:{first.at.line}"
+				match finding.saidUnder 'under'
+					unnamed then break
+					named(first) then line = "{line}, said under {first.name} at {first.at.file}:{first.at.line}"
 				end 'under'
 				lines.push(line)
 			end 'findings'

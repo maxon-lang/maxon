@@ -3,6 +3,18 @@
 //   clock <resolutionNanos>
 //   <workload> <bytesPerOp> <iterations> <repeats> <bestNanos> <digest>
 
+export union Resolution
+	ungated
+	timed(value Count)
+
+	export function nanos() returns Count throws Miss
+		return match self 'state'
+			ungated throws Miss.notFound
+			timed(held) gives held.clone()
+		end 'state'
+	end 'nanos'
+end 'Resolution'
+
 let outputFields = 6 as Count
 
 let outputLayout = "workload bytesPerOp iterations repeats bestNanos digest"
@@ -125,8 +137,8 @@ export typealias Runnables = Array with Runnable
 export function runOnce(runnable Runnable, leak ExitInt) returns ArmOutput throws Failure
 	let run = try ranForVerification(runnable.command, name: runnable.name)
 	let checked = match runnable.kind 'arm'
-		maxon gives Option.some(leak)
-		peer gives Option.none as Option with ExitInt
+		maxon gives LeakCheck.checked(leak)
+		peer gives LeakCheck.unchecked
 	end 'arm'
 	try verifyExit(runnable.name, at: "a full run", run: run, leak: checked)
 	return try parseOutput(runnable.name, printed: run.stdout)
@@ -163,9 +175,13 @@ export type Collected
 		return Self{cells: Cells.create(0), places: CellPlaces.create(), order: StringArray.create(0), arms: StringArray.create(0), resolutions: Resolutions.create(0)}
 	end 'create'
 
-	export function cell(workload String, arm String) returns Option with Cell
-		let at = try places.get(cellKey(workload, arm: arm)) otherwise return Option.none
-		return Option.some((try cells.get(at) otherwise panic("Collected: a place past the cells")).clone())
+	export function hasCell(workload String, arm String) returns bool
+		return places.contains(cellKey(workload, arm: arm))
+	end 'hasCell'
+
+	export function cell(workload String, arm String) returns Cell throws Miss
+		let at = try places.get(cellKey(workload, arm: arm)) otherwise throw Miss.notFound
+		return (try cells.get(at) otherwise panic("Collected: a place past the cells")).clone()
 	end 'cell'
 
 	// take keeps the best time of the workload of the arm.
@@ -188,14 +204,14 @@ function cellKey(workload String, arm String) returns String
 	return "{workload}\t{arm}"
 end 'cellKey'
 
-export typealias Resolutions = Array with Option with Count
+export typealias Resolutions = Array with Resolution
 
 // armResolution is the clock resolution of one run. A Maxon program that prints no clock line has none; every other arm
 // prints exactly one.
-function armResolution(arm String, kind ArmKind, clocks Counts) returns Option with Count throws Failure
-	if kind == ArmKind.maxon and clocks.count() == 0 then return Option.none
+function armResolution(arm String, kind ArmKind, clocks Counts) returns Resolution throws Failure
+	if kind == ArmKind.maxon and clocks.count() == 0 then return Resolution.ungated
 	if clocks.count() != 1 then throw Failure.verification("{arm} printed {clocks.count()} '{clockLayout}' lines, not one")
-	return Option.some(clocks.get(0))
+	return Resolution.timed(clocks.get(0))
 end 'armResolution'
 
 // Shape is one thing that the rows of a workload say, and the arms that printed it.
@@ -272,34 +288,41 @@ function requireResolved(collected Collected, raiseIn String) throws Failure
 	for workload in collected.order 'workloads'
 		for (i, arm) in collected.arms.enumerated() 'arms'
 			let clock = try collected.resolutions.get(i).clone() otherwise panic("requireResolved: an arm with no resolution")
-			let held = collected.cell(workload, arm: arm)
-			if not clock.isSome() or not held.isSome() then continue 'arms'
-			let resolution = clock.unwrap()
-			let cell = held.unwrap()
+			let resolution = try clock.nanos() otherwise continue 'arms'
+			let cell = try collected.cell(workload, arm: arm) otherwise continue 'arms'
 			let floor = try resolvableTicks * resolution otherwise throw Failure.verification("{arm} states a clock resolution past any time: {resolution} ns")
 			if cell.nanos < floor then throw Failure.verification("{arm} timed {workload} at {cell.nanos} ns, under {resolvableTicks} times its clock's {resolution} ns resolution ({floor} ns): the reading cannot resolve it. Raise {workload}'s base iterations {raiseIn}")
 		end 'arms'
 	end 'workloads'
 end 'requireResolved'
 
+function mixedClocks(arm String) returns Failure
+	return Failure.verification("{arm} printed a '{clockLayout}' line in some runs and not in others")
+end 'mixedClocks'
+
 // resolutionOf is the largest clock resolution of an arm's runs, which every run or none of them prints.
-function resolutionOf(runnable Runnable, at Count, ran Counts, runs ArmOutputs) returns Option with Count throws Failure
-	var largest = 0 as Count
+function resolutionOf(runnable Runnable, at Count, ran Counts, runs ArmOutputs) returns Resolution throws Failure
+	var largest = Resolution.ungated
 	var seen = false
-	var resolved = false
 	for (i, output) in runs.enumerated() 'runs'
 		let maker = try ran.get(i) otherwise panic("resolutionOf: a run that no arm made")
 		if maker != at then continue 'runs'
 		let clock = try armResolution(runnable.name, kind: runnable.kind, clocks: output.clocks)
-		if seen and resolved != clock.isSome() then throw Failure.verification("{runnable.name} printed a '{clockLayout}' line in some runs and not in others")
-		seen = true
-		resolved = clock.isSome()
-		if not resolved then continue 'runs'
-		let nanos = clock.unwrap()
-		if nanos > largest then largest = nanos
+		if not seen 'first'
+			largest = clock
+			seen = true
+			continue 'runs'
+		end 'first'
+		if let nanos = try clock.nanos() 'measured'
+			let previous = try largest.nanos() otherwise throw mixedClocks(runnable.name)
+			largest = Resolution.timed(max(previous, nanos))
+		end 'measured' else 'ungated'
+			if let previous = try largest.nanos() 'mixed'
+				throw mixedClocks(runnable.name)
+			end 'mixed'
+		end 'ungated'
 	end 'runs'
-	if not resolved then return Option.none
-	return Option.some(largest)
+	return largest
 end 'resolutionOf'
 
 // judged verifies the runs of every runnable against one another and takes the best time of each cell. `runs` are the timed
@@ -343,8 +366,8 @@ function describeResolutions(collected Collected) returns String
 	var parts = StringArray.create(0)
 	for (i, arm) in collected.arms.enumerated() 'arms'
 		parts.push(match try collected.resolutions.get(i).clone() otherwise panic("describeResolutions: an arm with no resolution") 'clock'
-			some(nanos) gives "{arm} {nanos} ns"
-			none gives "{arm} prints no clock line, not gated"
+			timed(nanos) gives "{arm} {nanos} ns"
+			ungated gives "{arm} prints no clock line, not gated"
 		end 'clock')
 	end 'arms'
 	return parts.joined(separator: ", ")

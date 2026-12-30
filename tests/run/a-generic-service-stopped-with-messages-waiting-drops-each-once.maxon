@@ -83,14 +83,20 @@ type OneClient uses M implements ClientKey with M
 	end 'clientOf'
 end 'OneClient'
 
+// Shelf is the items that a service holds, where it holds any.
+union Shelf uses T
+	bare
+	shelved(items frozen with (Array with T))
+end 'Shelf'
+
 service Keeper uses T implements Ends, Sink has stopPolicy Discard
 	typealias Single = OneClient with Keeper.Message
 	var seen as Tally
-	var held as Option with (frozen with (Array with T))
+	var held as Shelf with T
 	var fair as PerClientFair with (Keeper.Message, Single)
 
 	static function create(consumes like Tag with T) returns Self
-		return Self{seen: 0, held: Option.none, fair: PerClientFair.create(Single.make())}
+		return Self{seen: 0, held: Shelf.bare, fair: PerClientFair.create(Single.make())}
 	end 'create'
 
 	function bump(mutates self)
@@ -106,7 +112,7 @@ service Keeper uses T implements Ends, Sink has stopPolicy Discard
 	end 'last'
 
 	export function keep(mutates self, items frozen with (Array with T))
-		self.held = Option.some(share(items))
+		self.held = Shelf.shelved(share(items))
 		self.bump()
 	end 'keep'
 
@@ -143,16 +149,16 @@ end 'Keeper'
 service Drainer uses T implements Ends, Sink has stopPolicy Drain
 	typealias Single = OneClient with Drainer.Message
 	var seen as Tally
-	var held as Option with (frozen with (Array with T))
+	var held as Shelf with T
 	var fair as PerClientFair with (Drainer.Message, Single)
 
 	static function create(consumes like Tag with T) returns Self
-		return Self{seen: 0, held: Option.none, fair: PerClientFair.create(Single.make())}
+		return Self{seen: 0, held: Shelf.bare, fair: PerClientFair.create(Single.make())}
 	end 'create'
 
 	static function once(consumes like Tag with T, items frozen with (Array with T)) returns Self
 		print("one-shot of {items.count()}\n")
-		return Self{seen: 0, held: Option.some(share(items)), fair: PerClientFair.create(Single.make())}
+		return Self{seen: 0, held: Shelf.shelved(share(items)), fair: PerClientFair.create(Single.make())}
 	end 'once'
 
 	function bump(mutates self)
@@ -168,7 +174,7 @@ service Drainer uses T implements Ends, Sink has stopPolicy Drain
 	end 'last'
 
 	export function keep(mutates self, items frozen with (Array with T))
-		self.held = Option.some(share(items))
+		self.held = Shelf.shelved(share(items))
 		self.bump()
 	end 'keep'
 

@@ -34,13 +34,13 @@ Follow what `maxon-bin/` does now; `docs/SUBSET.md` ("Ownership", "Generics", "P
 | a closed set of kinds | a `union` with payload cases and methods that `match self` (`ast.Decl` in `maxon-bin/ast/decls.maxon`), or an `enum`; code over every member matches on every one, or ends an `if` chain in `panic` (`maxon-bin/resolve/resolve.maxon`) |
 | a reference to a shared thing | a handle: `ast.FuncID`, `ast.TypeID`, `ast.NodeID`, `diag.ModuleID`, an index into a table the owner holds |
 | a compile error | append to a `mutates errs diag.ErrorList` with `diag.pushSiteError` (or `check.checkFail`) and return |
-| a result that can fail | a result union (`LexResult`, `ParseResult`: `ok(...)` / `err(...)`) or `Option with T` (the library's core `stdlib/core/Option.maxon`: nothing is built in), taken with `match consumes` |
+| a result that can fail | `throws` the package's error (`table.MapMiss`, a package's `Miss.notFound`), taken with `try … otherwise …`; in the front end, a result union (`LexResult`, `ParseResult`: `ok(...)` / `err(...)`), taken with `match consumes`; a value absent where it is stored: a union of its owner's whose cases name the states |
 | a broken invariant | `panic("what broke")`, also as `try ... otherwise panic("...")` on a cast that cannot fail |
 | an integer of a width | typealiased ranges (`diag.U32`, `ast.U16`); arithmetic that can fail takes `try`, `try x as T otherwise ...` |
 
 Programs use maxon's built-in names (`Array`, `Map`, `push`, `append(other)`, `contains`, `clone()`, `ByteArray`,
 `File.readText(path)` with `FilePath`, `Subprocess.run`), built-ins that fail throw (`try a.pop() otherwise ...`), error
-enums and `throws` exist (docs/SUBSET.md "Errors of the program"), there is no built-in `Option` (the library's core `Option`, named bare), and another
+enums and `throws` exist (docs/SUBSET.md "Errors of the program"), there is no `Option` (a lookup that can miss throws, and a presence test asks a `bool` predicate), and another
 module's names are always qualified (`ast.Tree`; `maxon qualify maxon-bin` writes missing qualifiers). `maxon
 rename` rewrites built-in names by what the checker resolved. New code follows the error style of the code around it
 (result unions in the front end).
@@ -51,7 +51,7 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
 - Store a value with `consumes` and pass a fresh value or `.copy()`; strings and records into constructors are
   `consumes` parameters.
 - Take an owned value out of a field or element with `exchange(place, value: fresh)` (`check.checkerStartMod`), out
-  of a union or `Option` with `match consumes`.
+  of a union with `match consumes`.
 - A `consumes` parameter is not mutable: `var mc = c` first.
 - `a[i]` borrows: bind a scalar freely (`let n = a[i]`), `.copy()` anything else, assign through `a[i] = v`.
 - Exclusivity (`E3186`): an argument passed `mutates`/`consumes`/`sets` may not overlap another argument, and

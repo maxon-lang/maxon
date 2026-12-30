@@ -103,9 +103,7 @@ type Links
 				continue 'scan'
 			end 'code'
 			if byte == linkOpening 'open'
-				let found = linkAt(text, at: at)
-				if found.isSome() 'link'
-					let link = found.unwrap()
+				if let link = try linkAt(text, at: at) 'link'
 					out = "{out}{text.sliceBytes(plain, endPos: at)}{try self.renderedLink(text, link: link, from: from, line: line)}"
 					at = link.after
 					plain = at
@@ -190,8 +188,8 @@ function codeSpanEnd(text String, at Count) returns Count
 	return opened
 end 'codeSpanEnd'
 
-// linkAt is the link that the bracket at at opens, none where it opens none on this line.
-function linkAt(text String, at Count) returns Option with Link
+// linkAt is the link that the bracket at at opens, a miss where it opens none on this line.
+function linkAt(text String, at Count) returns Link throws Miss
 	var close = successor(at)
 	while close < text.byteLength() 'label'
 		let byte = text.byteAt(close)
@@ -199,16 +197,16 @@ function linkAt(text String, at Count) returns Option with Link
 			close = codeSpanEnd(text, at: close)
 			continue 'label'
 		end 'code'
-		if byte == linkOpening then return Option.none
+		if byte == linkOpening then throw Miss.notFound
 		if byte == linkClosing then break 'label'
 		close = successor(close)
 	end 'label'
-	if not byteIs(text, at: successor(close), byte: targetOpening) then return Option.none
+	if not byteIs(text, at: successor(close), byte: targetOpening) then throw Miss.notFound
 	let targetStart = try close + 2 otherwise panic("skills: a target starts past the line")
 	var targetEnd = targetStart
 	while targetEnd < text.byteLength() and text.byteAt(targetEnd) != targetClosing 'target'
 		targetEnd = successor(targetEnd)
 	end 'target'
-	if targetEnd >= text.byteLength() then return Option.none
-	return Option.some(Link.make(successor(at), textEnd: close, targetStart: targetStart, targetEnd: targetEnd, after: successor(targetEnd)))
+	if targetEnd >= text.byteLength() then throw Miss.notFound
+	return Link.make(successor(at), textEnd: close, targetStart: targetStart, targetEnd: targetEnd, after: successor(targetEnd))
 end 'linkAt'

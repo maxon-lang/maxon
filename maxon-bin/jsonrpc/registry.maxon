@@ -52,46 +52,57 @@ export union Handled
 	peerResponse(doc JsonDoc, message Message)
 end 'Handled'
 
+// Handling is what a session does with a method that it takes: it answers a request, hears a notification, or takes one and
+// does nothing with it.
+union Handling uses Request, Notification
+	answers(handler Request)
+	hears(handler Notification)
+	ignores
+end 'Handling'
+
 export type Method uses S
 	export typealias RequestHandler = function(mutates S, Call) returns Reply
 	export typealias NotificationHandler = function(mutates S, Call)
-	typealias RequestSlot = Option with RequestHandler
-	typealias NotificationSlot = Option with NotificationHandler
+	typealias MethodHandling = Handling with (RequestHandler, NotificationHandler)
 	export var name as String
 	export var capability as Capability
-	var onRequest as RequestSlot
-	var onNotification as NotificationSlot
+	var handling as MethodHandling
 
 	export static function request(consumes name String, consumes capability Capability, consumes handler RequestHandler) returns Self
-		return Self{name: name, capability: capability, onRequest: RequestSlot.some(handler), onNotification: NotificationSlot.none}
+		return Self{name: name, capability: capability, handling: MethodHandling.answers(handler)}
 	end 'request'
 
 	export static function notification(consumes name String, consumes capability Capability, consumes handler NotificationHandler) returns Self
-		return Self{name: name, capability: capability, onRequest: RequestSlot.none, onNotification: NotificationSlot.some(handler)}
+		return Self{name: name, capability: capability, handling: MethodHandling.hears(handler)}
 	end 'notification'
 
 	// ignored is a notification the session takes and does nothing with.
 	static function ignored(consumes name String) returns Self
-		return Self{name: name, capability: Capability.unadvertised, onRequest: RequestSlot.none, onNotification: NotificationSlot.none}
+		return Self{name: name, capability: Capability.unadvertised, handling: MethodHandling.ignores}
 	end 'ignored'
 
 	export function kind() returns MethodKind
-		if self.onRequest.isSome() then return MethodKind.request
-		return MethodKind.notification
+		return match self.handling 'handling'
+			answers gives MethodKind.request
+			hears or
+			ignores gives MethodKind.notification
+		end 'handling'
 	end 'kind'
 
 	function respond(mutates state S, call Call) returns Handled
-		match self.onRequest 'slot'
-			some(handler) then return handledOf(call.id, reply: handler(state, call))
-			none then return Handled.reply(notFoundText(call))
-		end 'slot'
+		match self.handling 'handling'
+			answers(handler) then return handledOf(call.id, reply: handler(state, call))
+			hears or
+			ignores then return Handled.reply(notFoundText(call))
+		end 'handling'
 	end 'respond'
 
 	function notify(mutates state S, call Call)
-		match self.onNotification 'slot'
-			some(handler) then handler(state, call)
-			none then return
-		end 'slot'
+		match self.handling 'handling'
+			hears(handler) then handler(state, call)
+			answers or
+			ignores then return
+		end 'handling'
 	end 'notify'
 end 'Method'
 

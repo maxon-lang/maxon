@@ -38,11 +38,12 @@ type MachoPiece implements table.Keyed
 	var isTied as bool
 	// How many names that the link sees lie in it, and a weak one that starts something in it.
 	var names as Count
-	var leader as Option with SymbolIndex
+	// The name by which the piece is chosen, where it has a weak one.
+	var leader as GroupLeader
 	var isKept as bool
 
 	static function make(index Count, start MachoStart, finish Count) returns MachoPiece
-		return MachoPiece{index: index as SectionIndex, start: start.at, finish: finish, isWeak: start.isWeak, isTied: start.isTied, names: 0, leader: Option.none, isKept: false}
+		return MachoPiece{index: index as SectionIndex, start: start.at, finish: finish, isWeak: start.isWeak, isTied: start.isTied, names: 0, leader: GroupLeader.none, isKept: false}
 	end 'make'
 
 	function sortKey() returns Count
@@ -54,7 +55,7 @@ type MachoPiece implements table.Keyed
 		if symbol.says(machoSymbolNotStripped) then isKept = true
 		if not symbol.isExternal() then return
 		names = table.successor(names)
-		if symbol.isWeakDefinition() then leader = Option.some(place)
+		if symbol.isWeakDefinition() then leader = GroupLeader.symbol(place)
 	end 'holdSymbol'
 
 	// isChosen is whether a link takes the piece or another object's by the one name that it has. With more names than that one, what
@@ -89,7 +90,7 @@ typealias MachoRanges = Array with MachoRange
 type MachoMap
 	var pieces as Array with MachoPieces
 	var alignments as table.Places
-	var contents as Array with Option with target.FileSpan
+	var contents as Array with SectionContents
 	var starts as table.Places
 	var ranges as MachoRanges
 	var firstSymbol as Count
@@ -120,9 +121,8 @@ type MachoMap
 
 	// reference is a relocation of the address of a place in a piece, by the piece's own symbol, which no other object's stands for.
 	function reference(at SectionOffset, place OwnPlace, kind RelocationKind) returns Relocation
-		let past = bytesPastField(kind)
-		if not past.isSome() then panic("objects: a reference that is no address")
-		let addend = signedPlace(target.sum(place.at as Count, b: past.unwrap()))
+		let past = try bytesPastField(kind) otherwise panic("objects: a reference that is no address")
+		let addend = signedPlace(target.sum(place.at as Count, b: past))
 		return Relocation.make(at, symbol: self.symbolOf(place.section), kind: kind.clone(), addend: addend, route: ReferenceRoute.itself)
 	end 'reference'
 
@@ -136,14 +136,15 @@ type MachoMap
 		return distance(address, from: self.addressOf(self.pieceAt(section, offset: 0).index, at: 0))
 	end 'offsetIn'
 
-	// sectionHolding is the section that an address lies in, none for an address of no section.
-	function sectionHolding(address Count) returns Option with Count
+	// sectionHolding is the section that an address lies in, and throws for an address of no section.
+	function sectionHolding(address Count) returns Count throws Miss
 		let after = table.firstPlace(ranges, key: address)
 		// The first range whose start is not before the address, or the one before it.
-		if after < ranges.count() and table.itemAt(ranges, at: after).address == address then return Option.some(table.itemAt(ranges, at: after).section)
-		let before = try after - 1 otherwise return Option.none
+		if after < ranges.count() and table.itemAt(ranges, at: after).address == address then return table.itemAt(ranges, at: after).section
+		let before = try after - 1 otherwise throw Miss.notFound
 		let range = table.itemAt(ranges, at: before)
-		return Option.some(range.section) if address < range.finish else Option.none
+		if address < range.finish then return range.section
+		throw Miss.notFound
 	end 'sectionHolding'
 end 'MachoMap'
 
@@ -167,7 +168,9 @@ function machoMapOf(object MachoObject, roles MachoRoles, starts Array with Mach
 		end 'starts'
 		map.pieces.push(pieces)
 		map.alignments.push(try machoAlignmentOf(section, role: table.itemAt(roles, at: at)))
-		map.contents.push(try machoContentsOf(section, image: object.image))
+		var contents = SectionContents.takesNone
+		if not isMachoZeros(section) then contents = SectionContents.held(try machoBytesOf(section, image: object.image))
+		map.contents.push(contents)
 	end 'sections'
 	try countMachoNames(object, map: map)
 	return map
@@ -192,40 +195,26 @@ function machoRangesOf(object MachoObject) returns MachoRanges throws target.Fie
 	return ranges
 end 'machoRangesOf'
 
-// MachoPlace is a place in a section of the object.
-type MachoPlace
-	var section as Count
-	var offset as Count
+// namesAPlace is whether a symbol says a place in a section: a debugger's says none, and neither does one of no section.
+function namesAPlace(symbol MachoSymbol) returns bool
+	return not symbol.isForDebugger() and symbol.kind() == machoSymbolInSection
+end 'namesAPlace'
 
-	static function make(section Count, offset Count) returns MachoPlace
-		return MachoPlace{section: section, offset: offset}
-	end 'make'
-end 'MachoPlace'
-
-// machoPlaceOf is where a symbol of a section stands, none for a debugger's, one of no section and one outside its own.
-function machoPlaceOf(symbol MachoSymbol, object MachoObject) returns Option with MachoPlace throws target.FieldError
-	if symbol.isForDebugger() or symbol.kind() != machoSymbolInSection then return Option.none
-	let section = try object.sectionAt(symbol.section, what: "a symbol's section", at: symbol.start)
-	return match machoOffsetOf(symbol, section: table.itemAt(object.sections, at: section)) 'offset'
-		some(at) gives Option.some(MachoPlace.make(section, offset: at))
-		none gives Option.none
-	end 'offset'
-end 'machoPlaceOf'
-
-// machoOffsetOf is where in its section a symbol stands, none for one that stands outside it.
-function machoOffsetOf(symbol MachoSymbol, section MachoSection) returns Option with Count
-	let offset = try symbol.value - section.address otherwise return Option.none
-	return Option.some(offset) if offset <= section.size else Option.none
+// machoOffsetOf is where in its section a symbol stands, and throws for one that stands outside it.
+function machoOffsetOf(symbol MachoSymbol, section MachoSection) returns Count throws Miss
+	let offset = try symbol.value - section.address otherwise throw Miss.notFound
+	if offset <= section.size then return offset
+	throw Miss.notFound
 end 'machoOffsetOf'
 
 // countMachoNames says of each piece what the symbols in it do.
 function countMachoNames(object MachoObject, mutates map MachoMap) throws target.FieldError
 	for (i, symbol) in object.symbols.enumerated() 'symbols'
-		let found = try machoPlaceOf(symbol, object: object)
-		if not found.isSome() then continue 'symbols'
-		let place = found.unwrap()
-		let piece = map.placeAt(place.section, offset: place.offset)
-		(try (try map.pieces.get(place.section) otherwise panic("objects: a section past the last")).get(piece) otherwise panic("objects: a piece past the last")).holdSymbol(symbol, place: i as SymbolIndex)
+		if not namesAPlace(symbol) then continue 'symbols'
+		let section = try object.sectionAt(symbol.section, what: "a symbol's section", at: symbol.start)
+		let offset = try machoOffsetOf(symbol, section: table.itemAt(object.sections, at: section)) otherwise continue 'symbols'
+		let piece = map.placeAt(section, offset: offset)
+		(try (try map.pieces.get(section) otherwise panic("objects: a section past the last")).get(piece) otherwise panic("objects: a piece past the last")).holdSymbol(symbol, place: i as SymbolIndex)
 	end 'symbols'
 end 'countMachoNames'
 
@@ -269,11 +258,11 @@ function machoStartsOf(object MachoObject, roles MachoRoles, mutates steps StepB
 	try steps.charge(object.symbols.count(), at: object.image.start)
 	if not object.cutsAtSymbols then return named
 	for symbol in object.symbols 'symbols'
-		let found = try machoPlaceOf(symbol, object: object)
-		if not found.isSome() or symbol.says(machoSymbolAlternateEntry) then continue 'symbols'
-		let place = found.unwrap()
-		if not isCutKind(table.itemAt(roles, at: place.section).kindInModel()) then continue 'symbols'
-		if place.offset < table.itemAt(object.sections, at: place.section).size then (try named.get(place.section) otherwise panic("objects: a section past the last")).push(MachoStart.make(place.offset, isWeak: symbol.isWeakDefinition()))
+		if not namesAPlace(symbol) then continue 'symbols'
+		let section = try object.sectionAt(symbol.section, what: "a symbol's section", at: symbol.start)
+		let offset = try machoOffsetOf(symbol, section: table.itemAt(object.sections, at: section)) otherwise continue 'symbols'
+		if symbol.says(machoSymbolAlternateEntry) or not isCutKind(table.itemAt(roles, at: section).kindInModel()) then continue 'symbols'
+		if offset < table.itemAt(object.sections, at: section).size then (try named.get(section) otherwise panic("objects: a section past the last")).push(MachoStart.make(offset, isWeak: symbol.isWeakDefinition()))
 	end 'symbols'
 	var starts = SectionStarts.create(0)
 	for i in 0 upto named.count() 'sections'
@@ -404,7 +393,7 @@ end 'joinedStarts'
 // crossByInstructions takes each instruction of a section of code that counts to another place of it and has no relocation.
 function crossByInstructions(file ByteArray, object MachoObject, section MachoSection, starts MachoStarts, mutates crossings MachoCrossings, mutates steps StepBudget) throws target.FieldError
 	let relocated = try machoRelocatedPlaces(file, records: try machoRecordsOf(section, image: object.image), steps: steps)
-	let contents = (try machoContentsOf(section, image: object.image)).unwrap()
+	let contents = try machoBytesOf(section, image: object.image)
 	let width = target.u32FieldBytes as Count
 	var next = 0 as Count
 	for n in 0 upto contents.length / width 'instructions'
@@ -414,10 +403,10 @@ function crossByInstructions(file ByteArray, object MachoObject, section MachoSe
 			next = table.successor(next)
 		end 'passed'
 		if next < relocated.count() and table.itemAt(relocated, at: next) == at then continue 'instructions'
-		let reach = machoReachOf(try littleWithin(file, span: contents, at: at, width: target.u32FieldBytes, what: "an instruction"))
-		if not reach.isSome() then continue 'instructions'
+		let instruction = try littleWithin(file, span: contents, at: at, width: target.u32FieldBytes, what: "an instruction")
+		let reach = try machoReachOf(instruction) otherwise continue 'instructions'
 		// A word of data may be read as an instruction that leads out of its section.
-		let ahead = try signedPlace(at) + reach.unwrap() otherwise continue 'instructions'
+		let ahead = try signedPlace(at) + reach otherwise continue 'instructions'
 		let leads = try ahead as Count otherwise continue 'instructions'
 		if leads <= section.size then crossings.cross(starts, first: min(at, leads), last: max(at, leads))
 	end 'instructions'

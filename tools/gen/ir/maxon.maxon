@@ -430,7 +430,7 @@ end 'setFlagLine'
 
 // failFlagLines set the flag that says the failure block n of a constructor is there, for a block that has one.
 function failFlagLines(x Operand, n String) returns String
-	if not x.flag.isSome() then return ""
+	if not x.flag.isWritten() then return ""
 	return "\tif {n} != noBlock '{n}'\n\t{setFlagLine(x)}\tend '{n}'\n"
 end 'failFlagLines'
 
@@ -452,7 +452,7 @@ end 'emitMaxonCtors'
 
 function emitMaxonCtor(mutates w String, o Op, name String, withArgs bool)
 	var params = ""
-	if o.result.isSome() then params = "dst Reg"
+	if o.result.isWritten() then params = "dst Reg"
 	for x in o.operands 'params'
 		if isEdgeArgs(x) and not withArgs then continue 'params'
 		for p in maxonParams(x) 'each'
@@ -462,7 +462,7 @@ function emitMaxonCtor(mutates w String, o Op, name String, withArgs bool)
 	var doc = o.doc.clone()
 	if hasEdgeArgs(o) and not withArgs then doc = "{doc} Its edges pass no arguments; new{o.name}With takes them."
 	w = "{w}// {doc}\nfunction {name}({params}) returns {maxonRecord(o)}\n\tvar r = {maxonRecord(o)}.make({maxonConst(o)})\n"
-	if o.result.isSome() then w = "{w}\tr.dst = dst\n"
+	if o.result.isWritten() then w = "{w}\tr.dst = dst\n"
 	for x in o.operands 'sets'
 		if isEdgeArgs(x) and not withArgs then continue 'sets'
 		w = "{w}{maxonSets(o, x: x)}"
@@ -506,7 +506,7 @@ function emitMaxonGetters(mutates w String, t Table)
 			if optional(x) 'optional'
 				let has = maxonHas(o, x: x)
 				w = "{w}function {has}({v} {rec}) returns bool\n{maxonKindCheck(o, accessor: has)}\treturn {maxonPresent(o, x: x)}\nend '{has}'\n\n"
-				w = "{w}function {g}({params}) returns Option with {maxonType(x)}\n\tif not {has}({v}) 'absent'\n\t\treturn Option.none\n\tend 'absent'\n\treturn Option.some({maxonRead(o, x: x)})\nend '{g}'\n\n"
+				w = "{w}function {g}({params}) returns {maxonType(x)} throws Miss\n\tif not {has}({v}) then throw Miss.notFound\n\treturn {maxonRead(o, x: x)}\nend '{g}'\n\n"
 				continue 'operands'
 			end 'optional'
 			w = "{w}function {g}({params}) returns {maxonType(x)}\n{maxonKindCheck(o, accessor: g)}\treturn {maxonRead(o, x: x)}\nend '{g}'\n\n"
@@ -516,10 +516,10 @@ end 'emitMaxonGetters'
 
 function emitMaxonQueries(mutates w String, t Table)
 	let instrs = opsOf(t, term: false)
-	w = "{w}// instrDef is the register an instruction writes, if it writes one.\nfunction instrDef(x Instr) returns Option with Reg\n"
+	w = "{w}// instrDef is the register an instruction writes, if it writes one.\nfunction instrDef(x Instr) returns Reg throws Miss\n"
 	emitDispatch(w, t: t, sel: "x.op", list: instrs, arm: Arm.def)
 	w = "{w}\tpanic(\"ir: an instruction has no opcode\")\nend 'instrDef'\n\n"
-	w = "{w}// instrFail is the block an instruction goes to when its check fails, if it has one.\nfunction instrFail(x Instr) returns Option with BlockID\n"
+	w = "{w}// instrFail is the block an instruction goes to when its check fails, if it has one.\nfunction instrFail(x Instr) returns BlockID throws Miss\n"
 	emitDispatch(w, t: t, sel: "x.op", list: instrs, arm: Arm.fail)
 	w = "{w}\tpanic(\"ir: an instruction has no opcode\")\nend 'instrFail'\n\n"
 	// Only the operations that have a check are asked of, and every other one is the answer at the end: a pass asks it of
@@ -527,7 +527,7 @@ function emitMaxonQueries(mutates w String, t Table)
 	w = "{w}// instrCanFail is whether an instruction has a block it goes to when its check fails, which instrFail gives.\nfunction instrCanFail(x Instr) returns bool\n"
 	var checked = Ids.create(0)
 	for i in instrs 'instrs'
-		if failOperand(opAt(t, i: i)).isSome() then checked.push(i)
+		if hasFailOperand(opAt(t, i: i)) then checked.push(i)
 	end 'instrs'
 	emitDispatch(w, t: t, sel: "x.op", list: checked, arm: Arm.canFail)
 	w = "{w}\treturn false\nend 'instrCanFail'\n\n"
@@ -643,16 +643,14 @@ end 'printedHeads'
 
 // headOf is a text of the template up to its first space or bracket, which ends the words it starts.
 function headOf(text String) returns String
-	return match consumes firstOf(text, a: " ", b: "(") 'stop'
-		some(at) gives text.sliceBytes(0, endPos: at).clone()
-		none gives text.clone()
-	end 'stop'
+	let at = try firstOf(text, a: " ", b: "(") otherwise return text.clone()
+	return text.sliceBytes(0, endPos: at).clone()
 end 'headOf'
 
 // endsHeads is whether a part of the template holds a space or a bracket, which ends the words the text starts with.
 function endsHeads(p Part) returns bool
 	return match p 'part'
-		text(text) gives firstOf(text, a: " ", b: "(").isSome()
+		text(text) gives holdsEither(text, a: " ", b: "(")
 		operand gives false
 	end 'part'
 end 'endsHeads'
@@ -673,16 +671,21 @@ function crossOperand(mutates heads StringArray, t Table, o Op, name String) thr
 	end 'other'
 end 'crossOperand'
 
-// firstOf is the place of the first byte of text that is a or b, a byte each, none where there is none.
-function firstOf(text String, a String, b String) returns Option with Count
+// firstOf is the place of the first byte of text that is a or b, a byte each, a miss where there is none.
+function firstOf(text String, a String, b String) returns Count throws Miss
 	let ca = a.byteAt(0)
 	let cb = b.byteAt(0)
 	for i in 0 upto text.byteLength() 'bytes'
 		let c = text.byteAt(i)
-		if c == ca or c == cb then return Option.some(i)
+		if c == ca or c == cb then return i
 	end 'bytes'
-	return Option.none
+	throw Miss.notFound
 end 'firstOf'
+
+// holdsEither is whether text holds a or b.
+function holdsEither(text String, a String, b String) returns bool
+	return text.contains(a) or text.contains(b)
+end 'holdsEither'
 
 let dotByte = 46 as Byte
 
@@ -769,19 +772,19 @@ function printOperand(mutates w String, mutates pr Printing, o Op, name String) 
 		w = "{w}\t\tif {maxonGetter(o, x: x)}({v}) '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\"\n\t\tend '{n}'\n"
 	end 'flag' else if optional(x) 'optional'
 		flush(w, pr: pr)
-		w = "{w}\t\tif {maxonHas(o, x: x)}({v}) '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}{maxonText(o, x: x, unwrap: true)}\"\n\t\tend '{n}'\n"
+		w = "{w}\t\tif {maxonHas(o, x: x)}({v}) '{n}'\n\t\t\tlet shown = try {maxonCall(o, x: x)} otherwise panic(\"ir: an operand that is there is not read\")\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}{maxonText(o, x: x, get: "shown")}\"\n\t\tend '{n}'\n"
 	end 'optional' else if isEdgeArgs(x) 'edge'
 		flush(w, pr: pr)
-		w = "{w}\t\tif {maxonGetter(o, x: x)}Count({v}) > 0 '{n}'\n\t\t\ttext = \"\{text\}({maxonText(o, x: x, unwrap: false)})\"\n\t\tend '{n}'\n"
+		w = "{w}\t\tif {maxonGetter(o, x: x)}Count({v}) > 0 '{n}'\n\t\t\ttext = \"\{text\}({maxonText(o, x: x, get: maxonCall(o, x: x))})\"\n\t\tend '{n}'\n"
 	end 'edge' else 'plain'
-		pr.pending = "{pr.pending}{maxonText(o, x: x, unwrap: false)}"
+		pr.pending = "{pr.pending}{maxonText(o, x: x, get: maxonCall(o, x: x))}"
 	end 'plain'
 end 'printOperand'
 
 function maxonPrintOp(mutates w String, o Op) throws Problem
 	let v = maxonVar(o)
 	var pr = Printing.make()
-	if o.result.isSome() then pr.pending = "\{resultText({v}.dst)\}"
+	if o.result.isWritten() then pr.pending = "\{resultText({v}.dst)\}"
 	for p in try templateParts(o.text, line: o.line) 'parts'
 		match p 'part'
 			text(text) then try printText(pr, o: o, text: text)
@@ -796,13 +799,18 @@ function maxonPrintOp(mutates w String, o Op) throws Problem
 	w = "{w}\t\treturn text\n"
 end 'maxonPrintOp'
 
-// maxonText is the interpolation that prints an operand, unwrapping an optional one that is there.
-function maxonText(o Op, x Operand, unwrap bool) returns String
+// maxonCall is the call of an operand's getter.
+function maxonCall(o Op, x Operand) returns String
 	let v = maxonVar(o)
 	let g = maxonGetter(o, x: x)
-	var get = "{g}({v})"
-	if usesPool(x) then get = "{g}(f, {v}: {v})"
-	if unwrap then get = "{get}.unwrap()"
+	if usesPool(x) then return "{g}(f, {v}: {v})"
+	return "{g}({v})"
+end 'maxonCall'
+
+// maxonText is the interpolation that prints an operand whose value the expression get gives.
+function maxonText(o Op, x Operand, get String) returns String
+	let v = maxonVar(o)
+	let g = maxonGetter(o, x: x)
 	return match x.kind 'kind'
 		reg or
 		errorReg gives "%\{{get}\}"
@@ -882,11 +890,11 @@ end 'emitMaxonRelocations'
 // relocatedResult is how a relocation renames the register an operation writes.
 function relocatedResult(o Op, v String) returns String
 	return match o.result 'result'
-		some(result) gives match result 'some'
+		written(result) gives match result 'some'
 			value gives "\t\t{v}.dst = renamedReg(at.names, r: {v}.dst)\n"
 			optional gives "\t\tif {v}.dst != noReg 'value'\n\t\t\t{v}.dst = renamedReg(at.names, r: {v}.dst)\n\t\tend 'value'\n"
 		end 'some'
-		none gives ""
+		unwritten gives ""
 	end 'result'
 end 'relocatedResult'
 
@@ -942,7 +950,7 @@ end 'emitMaxonPlaces'
 // placesArm is the arm of an operation in placeInstr or placeTerm.
 function placesArm(o Op, v String) returns String
 	var body = ""
-	if o.result.isSome() then body = placed("{v}.dst", field: "dst", list: "regs", count: "1")
+	if o.result.isWritten() then body = placed("{v}.dst", field: "dst", list: "regs", count: "1")
 	for x in o.operands 'operands'
 		body = "{body}{placedOperand(o, x: x, v: v)}"
 	end 'operands'
@@ -1113,7 +1121,7 @@ function emitMaxonFrameBoxes(mutates w String, t Table)
 		if o.term then continue 'ops'
 		for x in o.operands 'operands'
 			if x.kind != Kind.frameBox then continue 'operands'
-			let count = "frameAreaBoxes({boxWords(o, x: x)})" if x.count.isSome() else "1"
+			let count = "frameAreaBoxes({boxWords(o, x: x)})" if x.count.isWritten() else "1"
 			w = "{w}\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n\t\tfirst = {maxonGetter(o, x: x)}(x)\n\t\tcount = {count}\n\t\treturn true\n\tend '{maxonCase(o)}'\n"
 		end 'operands'
 	end 'ops'

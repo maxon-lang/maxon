@@ -20,20 +20,41 @@ export type Heading
 	end 'make'
 end 'Heading'
 
+// HeadingSaid is the heading that a line is, or plain for a line that is none.
+export union HeadingSaid
+	plain
+	heading(found Heading)
+
+	export function isHeading() returns bool
+		return match self 'said'
+			plain gives false
+			heading(_) gives true
+		end 'said'
+	end 'isHeading'
+
+	// held is for a caller that has found the line a heading.
+	export function held() returns Heading
+		return match self 'said'
+			plain gives panic("markdown: a line that is no heading")
+			heading(found) gives found.clone()
+		end 'said'
+	end 'held'
+end 'HeadingSaid'
+
 // DocumentLine is a line of a document, without its end. A line of a fenced block, its fences included, is no heading.
 export type DocumentLine
 	export var text as String
 	export var fenced as bool
-	export var heading as Option with Heading
+	export var heading as HeadingSaid
 
-	static function make(consumes text String, fenced bool, consumes heading Option with Heading) returns Self
+	static function make(consumes text String, fenced bool, consumes heading HeadingSaid) returns Self
 		return DocumentLine{text: text, fenced: fenced, heading: heading}
 	end 'make'
 
 	export function isHeading(level Count) returns bool
 		return match heading 'kind'
-			some(found) gives found.level == level
-			none gives false
+			heading(found) gives found.level == level
+			plain gives false
 		end 'kind'
 	end 'isHeading'
 end 'DocumentLine'
@@ -49,8 +70,12 @@ export function linesOf(src String) returns DocumentLines
 	for line in text.split(lineFeed) 'lines'
 		let fenced = insideBlock(structure.blocks, at: lineStart)
 		lineStart = try lineStart + line.byteLength() + lineFeed.byteLength() otherwise panic("a line ends past the text")
-		var heading = Option.none as Option with Heading
-		if not fenced then heading = headingOf(line)
+		var heading = HeadingSaid.plain
+		if not fenced 'prose'
+			if let found = try headingOf(line) 'marked'
+				heading = HeadingSaid.heading(found)
+			end 'marked'
+		end 'prose'
 		lines.push(DocumentLine.make(line.clone(), fenced: fenced, heading: heading))
 	end 'lines'
 	return lines
@@ -64,13 +89,13 @@ function insideBlock(blocks Array with FencedBlock, at Count) returns bool
 	return false
 end 'insideBlock'
 
-function headingOf(line String) returns Option with Heading
+function headingOf(line String) returns Heading throws Miss
 	var level = 0 as Count
 	while level < line.byteLength() and line.byteAt(level) == headingMark 'marks'
 		level = level + 1
 	end 'marks'
-	if level == 0 or level >= line.byteLength() or line.byteAt(level) != headingSpace then return Option.none
-	return Option.some(Heading.make(level, title: line.sliceBytes(level, endPos: line.byteLength()).trim().clone()))
+	if level == 0 or level >= line.byteLength() or line.byteAt(level) != headingSpace then throw Miss.notFound
+	return Heading.make(level, title: line.sliceBytes(level, endPos: line.byteLength()).trim().clone())
 end 'headingOf'
 
 // withoutClosingBreak is text without the line of three hyphens that ends it, and the white space before it.

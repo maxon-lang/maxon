@@ -157,7 +157,7 @@ extension Machine
 	// cBlocksSignals blocks every signal and keeps the mask of before at old, 0 for nowhere, and says whether the run goes on.
 	function cBlocksSignals(mutates self, set Count, old Count) returns bool
 		self.storeWord(set, value: everySignal)
-		return self.cSystem([linuxSigBlock, set, old, linuxSignalMaskBytes] as Words).isSome()
+		return self.cSystem([linuxSigBlock, set, old, linuxSignalMaskBytes] as Words).isReturned()
 	end 'cBlocksSignals'
 
 	// cThrdCreate is thrd_create(thread, code, argument).
@@ -178,7 +178,7 @@ extension Machine
 			return
 		end 'clones'
 		if step == createUnblocks 'unblocks'
-			if not self.cSystem([linuxSigSetMask, self.keptAt(keptThird), 0, linuxSignalMaskBytes] as Words).isSome() then return
+			if not self.cSystem([linuxSigSetMask, self.keptAt(keptThird), 0, linuxSignalMaskBytes] as Words).isReturned() then return
 			if self.kept(keptSecond) == cThreadDone 'made'
 				self.cReturnsInt(cThreadDone)
 				return
@@ -187,12 +187,12 @@ extension Machine
 			return
 		end 'unblocks'
 		if step == createUnmaps 'unmaps'
-			if self.cSystem([self.kept(keptFirst), cThreadMappingBytes] as Words).isSome() then self.cReturnsInt(cThreadError)
+			if self.cSystem([self.kept(keptFirst), cThreadMappingBytes] as Words).isReturned() then self.cReturnsInt(cThreadError)
 			return
 		end 'unmaps'
-		match consumes self.cSystem([0, cThreadMappingBytes, linuxProtNone, linuxMapAnonPrivate or linuxMapStack, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words) 'mapping'
-			none then return
-			some(start) then self.createdMapping(start)
+		match self.cSystem([0, cThreadMappingBytes, linuxProtNone, linuxMapAnonPrivate or linuxMapStack, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words) 'mapping'
+			unreturned then return
+			returned(start) then self.createdMapping(start)
 		end 'mapping'
 	end 'cThrdCreate'
 
@@ -209,9 +209,9 @@ extension Machine
 	function createdArea(mutates self)
 		let start = self.kept(keptFirst)
 		let low = ir.wrapAdd(start, b: linuxPageBytes)
-		match consumes self.cSystem([low, cThreadMappingBytes - linuxPageBytes, linuxProtReadWrite] as Words) 'protected'
-			none then return
-			some(answer) then self.createdMemory(answer, start: start)
+		match self.cSystem([low, cThreadMappingBytes - linuxPageBytes, linuxProtReadWrite] as Words) 'protected'
+			unreturned then return
+			returned(answer) then self.createdMemory(answer, start: start)
 		end 'protected'
 	end 'createdArea'
 
@@ -236,10 +236,13 @@ extension Machine
 		let id = descriptorWord(pointer, word: DescriptorWord.tid)
 		self.cThreadsAre(table.successor(self.libcState().threads))
 		thread.pc = cAddress(CFunction.startThread)
-		let made = self.cSystem([linuxCloneCThreadFlags, top, id, id, pointer] as Words)
-		if not made.isSome() then return
+		var made as Count
+		match self.cSystem([linuxCloneCThreadFlags, top, id, id, pointer] as Words) 'clone'
+			returned(answer) then made = answer
+			unreturned then return
+		end 'clone'
 		thread.pc = cStepAddress(CFunction.thrdCreate, step: createUnblocks)
-		let refused = isErrno(made.unwrap())
+		let refused = isErrno(made)
 		if refused 'uncounted'
 			self.cThreadsAre(table.predecessor(self.libcState().threads))
 		end 'uncounted' else 'taken'
@@ -251,7 +254,7 @@ extension Machine
 	function stackTaken(mutates self, pointer Count)
 		var state = self.libcState()
 		state.stacks.push(pointer)
-		process.libc = Option.some(state)
+		process.libc = Libc.libc(state)
 	end 'stackTaken'
 
 	function stackGiven(mutates self, pointer Count)
@@ -261,14 +264,14 @@ extension Machine
 			if other != pointer then left.push(other)
 		end 'stacks'
 		state.stacks = left
-		process.libc = Option.some(state)
+		process.libc = Libc.libc(state)
 	end 'stackGiven'
 
 	// cThreadsAre sets how many threads C counts (__nptl_nthreads), which it does with locked instructions.
 	function cThreadsAre(mutates self, count Count)
 		var state = self.libcState()
 		state.threads = count
-		process.libc = Option.some(state)
+		process.libc = Libc.libc(state)
 	end 'cThreadsAre'
 
 	// cStartThread is start_thread, the code of C that a thread begins in and ends by.
@@ -299,7 +302,7 @@ extension Machine
 		if step == startGivesStack 'gives'
 			let start = self.loadWord(self.ownWord(DescriptorWord.mapping))
 			let unused = target.alignDown(ir.wrapSub(thread.regs.sp(), b: start), alignment: linuxPageBytes)
-			if unused <= cLeastStack or self.cSystem([start, unused - cLeastStack, linuxMadvDontNeed] as Words).isSome() then self.goesOn()
+			if unused <= cLeastStack or self.cSystem([start, unused - cLeastStack, linuxMadvDontNeed] as Words).isReturned() then self.goesOn()
 			return
 		end 'gives'
 		if step == startExits 'exits'
@@ -309,7 +312,7 @@ extension Machine
 		let start = self.loadWord(self.ownWord(DescriptorWord.mapping))
 		thread.ofC = CThread.on(StackSpan.make(ir.wrapAdd(start, b: linuxPageBytes), high: ir.wrapAdd(start, b: cThreadMappingBytes - linuxPageBytes)))
 		thread.stack = thread.ofC.stack.clone()
-		if self.cSystem([linuxSigSetMask, self.ownWord(DescriptorWord.mask), 0, linuxSignalMaskBytes] as Words).isSome() then self.goesOn()
+		if self.cSystem([linuxSigSetMask, self.ownWord(DescriptorWord.mask), 0, linuxSignalMaskBytes] as Words).isReturned() then self.goesOn()
 	end 'cStartThread'
 
 	function startedCode(mutates self)
@@ -440,7 +443,7 @@ extension Machine
 		if place != 0 then self.store(place, value: result and intArgumentMask, width: ir.RawWidth.width32)
 		if self.halted() then return
 		self.stackGiven(pointer)
-		if self.cSystem([mapping, cThreadMappingBytes] as Words).isSome() then self.cReturnsInt(cThreadDone)
+		if self.cSystem([mapping, cThreadMappingBytes] as Words).isReturned() then self.cReturnsInt(cThreadDone)
 	end 'joined'
 
 	// cPthreadExit is pthread_exit(result). C's unwinder asks each frame of the thread that has a personality before it leaves it, and goes on where C
@@ -451,17 +454,15 @@ extension Machine
 		var returned = self.loadWord(thread.regs.sp())
 		var frame = thread.regs.fp()
 		while not self.halted() 'frames'
-			let step = cStepAt(returned)
-			if step.isSome() 'c'
-				self.leavesC(step.unwrap().called)
+			if let step = try cStepAt(returned) 'c'
+				self.leavesC(step.called)
 				return
 			end 'c'
-			let part = program.partAt(returned)
-			if not part.isSome() 'unknown'
+			let part = try program.partAt(returned) otherwise 'unknown'
 				self.gap(GapKind.unmodelled, what: "an exit of a thread from code at {returned:x}, of which the image has no frame")
 				return
 			end 'unknown'
-			if self.leavesStub(part.unwrap()) then return
+			if self.leavesStub(part) then return
 			returned = self.loadWord(wordsPast(frame, words: 1))
 			frame = self.loadWord(frame)
 		end 'frames'

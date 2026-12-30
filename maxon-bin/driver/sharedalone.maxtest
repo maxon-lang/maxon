@@ -28,7 +28,7 @@ function preparedSharing(options Options, staging LibraryPlans) returns SharedRu
 	var errs = diag.ErrorList.create(0)
 	let shared = SharedRuntime.prepare(options, errs: errs, staging: staging)
 	requireClean(errs, what: "SharedRuntime.prepare")
-	if not shared.library.isSome() then panic("sharedalone: the runtime shares no library")
+	if not shared.library.isReady() then panic("sharedalone: the runtime shares no library")
 	return shared
 end 'preparedSharing'
 
@@ -38,17 +38,11 @@ end 'preparedUnstaged'
 
 typealias Executables = Array with ByteArray
 
-function compilesOnBuild(shared SharedRuntime, options Options) returns bool
-	return shared.buildFor(options).isSome()
-end 'compilesOnBuild'
-
-// buildModuleFor is the module whose files of tests the build that options compile on was made with, or none where they
-// compile alone.
-function buildModuleFor(shared SharedRuntime, options Options) returns Option with String
-	return match consumes shared.buildFor(options) 'build'
-		some(build) gives Option.some(build.module.clone())
-		none gives Option.none
-	end 'build'
+// buildModuleFor is the module whose files of tests the build that options compile on was made with, which they do
+// not where they compile alone.
+function buildModuleFor(shared SharedRuntime, options Options) returns String throws Miss
+	let build = try shared.buildFor(options)
+	return build.module.clone()
 end 'buildModuleFor'
 
 enum KeyField
@@ -83,7 +77,7 @@ function differingIn(field KeyField, base Options) returns Options
 		keepsSpans then options.debugInfo = not options.debugInfo
 		tier then options.checkedTier = diag.CodeTier.lint
 		sourceOrder then options.sourceOrder = ast.SourceOrder.reversed
-		runtime then options.home.runtime = Option.some("another-runtime")
+		runtime then options.home.runtime = ast.HomePath.located("another-runtime")
 	end 'field'
 	return options
 end 'differingIn'
@@ -122,7 +116,7 @@ test 'a program whose compile key differs from the shared build in any field com
 	base.compiler = table.Digest.make(2, lo: 2)
 	let shared = preparedUnstaged(base)
 	let program = shared.blankOptions()
-	if not compilesOnBuild(shared, options: program) then panic("a program of the build's own key compiles on no build")
+	if not shared.hasBuildFor(program) then panic("a program of the build's own key compiles on no build")
 	let built = SharedKey.of(BuiltPart.library, options: base).inputs.clone()
 	if not ast.sameStrings(keyFieldNames(), b: KeyField.allCaseNames) then panic("the fields of CompileKeyInputs are {keyFieldNames().joined(separator: " ")}, and the cases {KeyField.allCaseNames.joined(separator: " ")}: KeyField names each field, in order, and differingIn makes a program that differs in it")
 	var served = ast.StringList.create(0)
@@ -130,13 +124,13 @@ test 'a program whose compile key differs from the shared build in any field com
 		let differing = differingIn(field, base: program)
 		let key = keyOfCase(field, options: differing)
 		if key.digest().equals(built.digest()) then panic("the case of {field.name} has the build's own key")
-		if built.serves(key.clone()) or compilesOnBuild(shared, options: differing) then served.push(field.name.clone())
+		if built.serves(key.clone()) or shared.hasBuildFor(differing) then served.push(field.name.clone())
 	end 'fields'
 	if not served.isEmpty() then panic("a program that differs from the build in one of these fields compiles on it: {served.joined(separator: " ")}")
 	var debugBase = base.clone()
 	debugBase.debugInfo = true
 	let debugged = preparedUnstaged(debugBase)
-	if not compilesOnBuild(debugged, options: debugged.blankOptions()) then panic("a program with debug info compiles on no build made with it")
+	if not debugged.hasBuildFor(debugged.blankOptions()) then panic("a program with debug info compiles on no build made with it")
 	sharing.made.ended()
 end 'a program whose compile key differs from the shared build in any field compiles on none'
 
@@ -149,7 +143,7 @@ test 'the switch that the link alone settles shares the build, which holds the u
 	let moving = preparedUnstaged(movingBase)
 	var moves = shared.blankOptions()
 	moves.runtimeSwitches.keepsEntryChecks = true
-	if not compilesOnBuild(shared, options: moves) then panic("a program that keeps its entry checks compiles on no build made without that")
+	if not shared.hasBuildFor(moves) then panic("a program that keeps its entry checks compiles on no build made without that")
 	var executables = Executables.create(0)
 	for (name, build) in [("plain", shared), ("moving", moving)] 'builds'
 		let output = FilePath.joinedSpelling(sharing.made.madeBelow(name), name: "program.exe")
@@ -171,10 +165,10 @@ test 'a shared build that verified its IR serves a program that does not verify,
 	let unverified = preparedUnstaged(base)
 	var verifying = verified.blankOptions()
 	verifying.verifyIr = true
-	if not compilesOnBuild(verified, options: verifying) then panic("a program that verifies compiles on no verified build")
-	if not compilesOnBuild(verified, options: verified.blankOptions()) then panic("a program that does not verify compiles on no verified build")
-	if not compilesOnBuild(unverified, options: unverified.blankOptions()) then panic("a program that does not verify compiles on no unverified build")
-	if compilesOnBuild(unverified, options: verifying) then panic("a program that verifies compiles on a build that did not")
+	if not verified.hasBuildFor(verifying) then panic("a program that verifies compiles on no verified build")
+	if not verified.hasBuildFor(verified.blankOptions()) then panic("a program that does not verify compiles on no verified build")
+	if not unverified.hasBuildFor(unverified.blankOptions()) then panic("a program that does not verify compiles on no unverified build")
+	if unverified.hasBuildFor(verifying) then panic("a program that verifies compiles on a build that did not")
 	sharing.made.ended()
 end 'a shared build that verified its IR serves a program that does not verify, and one that did not serves no program that does'
 
@@ -194,12 +188,12 @@ end 'Unkept'
 function unkeptOptions(unkept Unkept, base Options) returns Options
 	var options = base.clone()
 	match unkept 'unkept'
-		plant then options.plant = Option.some(Plant.shiftPlant)
+		plant then options.plant = TestPlant.planted(Plant.shiftPlant)
 		missesLetFields then options.missesLetFields = true
 		refusesForeignLentParts then options.refusesForeignLentParts = true
 		judgesClosureWaits then options.judgesClosureWaits = true
-		searchedFrom then options.searchedFrom = Option.some("main")
-		forcedSharing then options.forcedSharing = Option.some(table.ForcedSharing.always)
+		searchedFrom then options.searchedFrom = SearchStart.named("main")
+		forcedSharing then options.forcedSharing = SharePolicy.forced(table.ForcedSharing.always)
 		emitIr then options.emitIr = true
 		explainsInline then options.explainsInline = true
 		emitsReach then options.emitsReach = true
@@ -213,23 +207,23 @@ test 'a program with an option no key holds, a report or IR that a shared build 
 	let base = sharing.options.clone()
 	let shared = preparedUnstaged(base)
 	for unkept in Unkept.allCases 'options'
-		if compilesOnBuild(shared, options: unkeptOptions(unkept, base: shared.blankOptions())) then panic("a program with {unkept.name} compiles on a shared build")
+		if shared.hasBuildFor(unkeptOptions(unkept, base: shared.blankOptions())) then panic("a program with {unkept.name} compiles on a shared build")
 	end 'options'
 	var lowered = shared.blankOptions()
 	lowered.keepsLowered = true
 	var text = shared.blankOptions()
 	text.keepsIrText = true
-	if compilesOnBuild(shared, options: lowered) then panic("a program that keeps the lowered IR compiles on a build that kept none")
+	if shared.hasBuildFor(lowered) then panic("a program that keeps the lowered IR compiles on a build that kept none")
 	var keepingBase = base.clone()
 	keepingBase.keepsLowered = true
 	keepingBase.keepsIrText = true
 	let keeping = preparedUnstaged(keepingBase)
-	if not compilesOnBuild(keeping, options: lowered) then panic("a program that keeps the lowered IR compiles on no build that kept it")
-	if not compilesOnBuild(keeping, options: text) then panic("a program that keeps the text of its IR compiles on no build that kept what it is written of")
-	if not compilesOnBuild(keeping, options: shared.blankOptions()) then panic("a program that keeps no IR compiles on no build that kept it")
+	if not keeping.hasBuildFor(lowered) then panic("a program that keeps the lowered IR compiles on no build that kept it")
+	if not keeping.hasBuildFor(text) then panic("a program that keeps the text of its IR compiles on no build that kept what it is written of")
+	if not keeping.hasBuildFor(shared.blankOptions()) then panic("a program that keeps no IR compiles on no build that kept it")
 	var tierCopy = shared.blankOptions()
-	tierCopy.home.library = Option.some(FilePath.joinedSpelling(sharing.made.path, name: "another-library"))
-	if compilesOnBuild(shared, options: tierCopy) then panic("a program with a library of its own compiles on the shared one")
+	tierCopy.home.library = ast.HomePath.located(FilePath.joinedSpelling(sharing.made.path, name: "another-library"))
+	if shared.hasBuildFor(tierCopy) then panic("a program with a library of its own compiles on the shared one")
 	sharing.made.ended()
 end 'a program with an option no key holds, a report or IR that a shared build keeps none of compiles on none'
 
@@ -242,10 +236,10 @@ test 'a program staged in a module with files of tests compiles on the build mad
 	tested.stagedModule = moduleWithTests.clone()
 	var testless = tested.clone()
 	testless.stagedModule = moduleWithoutTests.clone()
-	if not buildModuleFor(staged, options: tested).holds(moduleWithTests) then panic("a program staged in {moduleWithTests} compiles on no build made with its files of tests")
-	if not buildModuleFor(staged, options: testless).holds("") then panic("a program staged in {moduleWithoutTests} compiles on no plain build")
-	if compilesOnBuild(unstaged, options: tested) then panic("a program staged in {moduleWithTests} compiles on a build made without its files of tests")
-	if not buildModuleFor(unstaged, options: testless).holds("") then panic("a program staged in {moduleWithoutTests} compiles on no plain build where no build is staged")
+	if not (try (buildModuleFor(staged, options: tested) == moduleWithTests) otherwise false) then panic("a program staged in {moduleWithTests} compiles on no build made with its files of tests")
+	if not (try (buildModuleFor(staged, options: testless) == "") otherwise false) then panic("a program staged in {moduleWithoutTests} compiles on no plain build")
+	if unstaged.hasBuildFor(tested) then panic("a program staged in {moduleWithTests} compiles on a build made without its files of tests")
+	if not (try (buildModuleFor(unstaged, options: testless) == "") otherwise false) then panic("a program staged in {moduleWithoutTests} compiles on no plain build where no build is staged")
 	sharing.made.ended()
 end 'a program staged in a module with files of tests compiles on the build made with them, or else alone'
 
@@ -255,7 +249,7 @@ test 'a build whose library writes a name of the debug stream serves no program'
 	var sharing = SharingTest.make("stream-names")
 	_ = writtenBelow(madeIn(sharing.library, name: "streamed"), name: "Streamed.maxon", text: "public function streamed()\n\t_ = __DebugStream.nameId(\"library\")\nend 'streamed'\n")
 	let shared = preparedUnstaged(sharing.options)
-	if compilesOnBuild(shared, options: shared.blankOptions()) then panic("a program compiles on a build whose library writes a name of the debug stream")
+	if shared.hasBuildFor(shared.blankOptions()) then panic("a program compiles on a build whose library writes a name of the debug stream")
 	sharing.made.ended()
 end 'a build whose library writes a name of the debug stream serves no program'
 

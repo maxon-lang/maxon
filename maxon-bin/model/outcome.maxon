@@ -32,14 +32,14 @@ end 'GapKind'
 // cfunctions.tsv alone would let run whole.
 let processGapCauses = ["library", "libc", "ptrace", "shell", "perl", "listener"]
 
-export function directiveKindNamed(name String) returns Option with GapKind
+export function directiveKindNamed(name String) returns GapKind throws Miss
 	for cause in processGapCauses 'causes'
-		if name == "processes {cause}" then return Option.some(GapKind.processes)
+		if name == "processes {cause}" then return GapKind.processes
 	end 'causes'
 	for kind in GapKind.allCases 'kinds'
-		if kind.isDirective() and kind.name == name then return Option.some(kind)
+		if kind.isDirective() and kind.name == name then return kind
 	end 'kinds'
-	return Option.none
+	throw Miss.notFound
 end 'directiveKindNamed'
 
 export function directiveKindNames() returns String
@@ -66,7 +66,7 @@ end 'Gap'
 // ended while others of the process go on, the call sends its thread a signal as it returns a word (SIGPIPE of a write that nobody can read,
 // SIGXFSZ of a file past its limit), the process was sent a signal whose default action ends it, the call gave the
 // calling thread new registers and a place to run (rt_sigreturn or execve), or the call is a gap.
-union SyscallOutcome
+union SyscallOutcome implements Error
 	returned(value Count)
 	blocked(wait Wait)
 	exited(code Count)
@@ -77,6 +77,17 @@ union SyscallOutcome
 	gap(gap Gap)
 end 'SyscallOutcome'
 
+// Errno is a refusal of a call by its errno, which the caller answers with failure(errno) or errnoWord(errno).
+union Errno implements Error
+	refused(errno Count)
+
+	function errno() returns Count
+		return match self 'refusal'
+			refused(errno) gives errno
+		end 'refusal'
+	end 'errno'
+end 'Errno'
+
 // failure is a call that failed with an errno, which the kernel returns as the negative of it (errnoWord).
 function failure(errno Count) returns SyscallOutcome
 	return SyscallOutcome.returned(errnoWord(errno))
@@ -86,11 +97,13 @@ function errnoWord(errno Count) returns Count
 	return ir.wrapSub(0, b: errno)
 end 'errnoWord'
 
-// errnoOf is the errno of a call that failed, by the word that it returned, none for a result.
-function errnoOf(value Count) returns Option with Count
-	let errno = ir.wrapSub(0, b: value)
-	return Option.some(errno) if errno != 0 and errno < linuxErrnoLimit else Option.none
-end 'errnoOf'
+function isFailure(value Count) returns bool
+	return value > errnoWord(linuxErrnoLimit)
+end 'isFailure'
+
+function requireSuccess(value Count) throws Errno
+	if isFailure(value) then throw Errno.refused(ir.wrapSub(0, b: value))
+end 'requireSuccess'
 
 function gapOf(kind GapKind, what String) returns SyscallOutcome
 	return SyscallOutcome.gap(Gap.make(kind, what: what.clone()))
@@ -117,33 +130,51 @@ export union ModelEnd
 	gap(kind GapKind, what String, symbol String)
 	found(failure interp.OracleFailure)
 
-	// exitCode is the code of an exit, none for the other ends.
-	export function exitCode() returns Option with Count
+	// exitCode is the code of an exit, and throws for the other ends.
+	export function exitCode() returns Count throws Miss
 		return match self 'ending'
-			exited(code) gives Option.some(code)
+			exited(code) gives code
 			signal or
 			gap or
-			found gives Option.none
+			found throws Miss.notFound
 		end 'ending'
 	end 'exitCode'
 
-	// gapKind is the kind of the gap the run ended in, none for every other end.
-	export function gapKind() returns Option with GapKind
+	export function isExit() returns bool
+		return match self 'ending'
+			exited gives true
+			signal or
+			gap or
+			found gives false
+		end 'ending'
+	end 'isExit'
+
+	// gapKind is the kind of the gap the run ended in, and throws for every other end.
+	export function gapKind() returns GapKind throws Miss
 		return match self 'ending'
 			exited or
 			signal or
-			found gives Option.none
-			gap(kind, _, _) gives Option.some(kind)
+			found throws Miss.notFound
+			gap(kind, _, _) gives kind
 		end 'ending'
 	end 'gapKind'
 
-	// finding is what an oracle found, none for the other ends.
-	function finding() returns Option with interp.OracleFailure
+	export function isGap() returns bool
 		return match self 'ending'
 			exited or
 			signal or
-			gap gives Option.none
-			found(failure) gives Option.some(failure.clone())
+			found gives false
+			gap gives true
+		end 'ending'
+	end 'isGap'
+
+	// finding is what an oracle found, and throws for the other ends.
+	function finding() returns interp.OracleFailure throws Miss
+		return match self 'ending'
+			exited or
+			signal or
+			gap throws Miss.notFound
+			found(failure) gives failure.clone()
 		end 'ending'
 	end 'finding'
 
@@ -176,6 +207,12 @@ type ScheduleFold
 	end 'digest'
 end 'ScheduleFold'
 
+// MarkReached is whether a run has entered a function that its mark names, and at how many switch points it did.
+export union MarkReached
+	unreached
+	reachedAt(switchPoints Count)
+end 'MarkReached'
+
 // ModelOutcome is how a run of the model ended and what the process had written to its standard output and its standard error
 // by then, how many switch points the run met (Search.calibrated reads it), how many steps it took, the digest of its schedule
 // (ScheduleFold; that of no switch in one made with no run), what the probes of the
@@ -187,9 +224,9 @@ export type ModelOutcome
 	export var out as ByteArray
 	export var err as ByteArray
 	export var switchPoints as Count
-	// markedAt is the switch points that the run had reached at the first entry of a function of its mark (Schedule.mark), none
-	// where it had no mark or entered none.
-	export var markedAt as Option with Count
+	// markedAt is the switch points that the run had reached at the first entry of a function of its mark (Schedule.mark),
+	// unreached where it had no mark or entered none.
+	export var markedAt as MarkReached
 	export var steps as Count
 	export var scheduleDigest as table.Digest
 	export var probes as ProbeTally
@@ -200,7 +237,7 @@ export type ModelOutcome
 	export var races as RaceReports
 
 	export static function make(consumes ending ModelEnd, consumes out ByteArray, consumes err ByteArray, switchPoints Count, steps Count) returns ModelOutcome
-		return ModelOutcome{ending: ending, out: out, err: err, switchPoints: switchPoints, markedAt: Option.none, steps: steps, scheduleDigest: ScheduleFold.new().digest(), probes: ProbeTally.none(), stops: StopTally.none(), holds: HoldTally.none(), moves: 0, forcedMoves: 0, races: RaceReports.create(0)}
+		return ModelOutcome{ending: ending, out: out, err: err, switchPoints: switchPoints, markedAt: MarkReached.unreached, steps: steps, scheduleDigest: ScheduleFold.new().digest(), probes: ProbeTally.none(), stops: StopTally.none(), holds: HoldTally.none(), moves: 0, forcedMoves: 0, races: RaceReports.create(0)}
 	end 'make'
 
 	export function text() returns String

@@ -17,12 +17,12 @@ export type CFunction
 	var isFound as bool
 	// undecided is why the function is not to be compared, whatever its result and its parameters are: it is inline, it is declared
 	// twice in two ways, an attribute of it is not known, or its signature has a reason of its own.
-	export var undecided as Option with CUndecidedId
+	export var undecided as CDecision
 	// The words that the declarations say of the result, and of each parameter at its place among them.
 	export let resultAnnotations as CAnnotations
 	export let parameterAnnotations as CParameterAnnotations
 
-	static function make(consumes name String, consumes symbol String, typeId CTypeId, signature CSignatureId, names CNamesId, place Place, isInline bool, consumes undecided Option with CUndecidedId, consumes resultAnnotations CAnnotations, consumes parameterAnnotations CParameterAnnotations) returns CFunction
+	static function make(consumes name String, consumes symbol String, typeId CTypeId, signature CSignatureId, names CNamesId, place Place, isInline bool, consumes undecided CDecision, consumes resultAnnotations CAnnotations, consumes parameterAnnotations CParameterAnnotations) returns CFunction
 		return CFunction{name: name, symbol: symbol, typeId: typeId, signature: signature, names: names, place: place, isInline: isInline, isFound: true, undecided: undecided, resultAnnotations: resultAnnotations, parameterAnnotations: parameterAnnotations}
 	end 'make'
 end 'CFunction'
@@ -55,8 +55,8 @@ export type HeaderDeclarations
 	export var variables as CVariables
 	var givenNames as CGivenNames
 	var functionIds as CNameIds
-	// refusal is what ended the reading before the end of the headers. What stands before it is told.
-	export var refusal as Option with HeaderRefusal
+	// refusal is how the reading ended. What stands before a refusal is told.
+	export var refusal as HeaderEnd
 	var unit as HeaderUnit
 	// reached is, for each header that was given, whether its reading comes to each file.
 	var reached as ReachedFiles
@@ -69,7 +69,7 @@ export type HeaderDeclarations
 		return HeaderDeclarations.made(parser, refusal: refusal)
 	end 'of'
 
-	static function made(consumes parser CParser, consumes refusal Option with HeaderRefusal) returns HeaderDeclarations
+	static function made(consumes parser CParser, consumes refusal HeaderEnd) returns HeaderDeclarations
 		return HeaderDeclarations{declared: parser.declared, reached: parser.unit.sources.reachedFiles(), cTarget: parser.unit.cTarget, types: parser.types, functions: parser.functions, variables: parser.variables, givenNames: parser.givenNames, functionIds: parser.functionIds, refusal: refusal, unit: parser.unit}
 	end 'made'
 
@@ -150,9 +150,9 @@ export type HeaderDeclarations
 		return types.namedFunctionText(f.signature, name: f.name, names: names)
 	end 'prototypeText'
 
-	export function functionNamed(name String) returns Option with CFunctionId
-		let id = try functionIds.get(name) otherwise return Option.none
-		return Option.some(try id as CFunctionId otherwise panic("cheader: a function past its range"))
+	export function functionNamed(name String) returns CFunctionId throws Miss
+		let id = try functionIds.get(name) otherwise throw Miss.notFound
+		return try id as CFunctionId otherwise panic("cheader: a function past its range")
 	end 'functionNamed'
 
 	export function functionAt(id CFunctionId) returns borrowed CFunction
@@ -165,10 +165,10 @@ export type HeaderDeclarations
 		return table.itemAt(givenNames.lists, at: target.sum(f.names as Count, b: at))
 	end 'parameterNames'
 
-	// macroNamed is where the macro is defined that name stands for at the end of the headers, or none. A name may be that of a
+	// macroNamed is where the macro is defined that name stands for at the end of the headers. A name may be that of a
 	// function too, which the header hides behind the macro.
-	export function macroNamed(name String) returns Option with HeaderPosition
-		return unit.macroNamed(name)
+	export function macroNamed(name String) returns HeaderPosition throws Miss
+		return try unit.macroNamed(name)
 	end 'macroNamed'
 
 	// positionOf is the file, the line and the column of a place of the headers.
@@ -188,14 +188,15 @@ export type HeaderDeclarations
 		return try reached.get(given).get(unit.sources.sourceOf(place)) otherwise false
 	end 'isIn'
 
-	// library is the C library whose headers were read, or none where the reading ended before it was chosen.
-	export function library() returns Option with GivenLibrary
-		return Option.some(unit.library.clone()) if unit.library.isChosen else Option.none
+	// library is the C library whose headers were read. A reading that ended before it was chosen is a miss.
+	export function library() returns GivenLibrary throws Miss
+		if unit.library.isChosen then return unit.library.clone()
+		throw Miss.notFound
 	end 'library'
 
 	// cLibraryHeaderOf is the header of the C library that a place is in or is reached through, by the name that C gives it.
-	export function cLibraryHeaderOf(place Place) returns Option with String
-		return unit.sources.cLibraryHeaderOf(place, library: unit.library)
+	export function cLibraryHeaderOf(place Place) returns String throws Miss
+		return try unit.sources.cLibraryHeaderOf(place, library: unit.library)
 	end 'cLibraryHeaderOf'
 
 	// asked is what each path that the reading asked for held, in the order of asking.
@@ -221,28 +222,28 @@ export function readWithMacros(consumes settings HeaderSettings, headers ast.Str
 	var r = Reader.new(settings, files: files)
 	r.listsMacros = true
 	let stopped = readInto(r, headers: headers)
-	let listed = CListedMacros.create(0) if stopped.isSome() else listMacros(r)
+	let listed = CListedMacros.create(0) if stopped.isRefused() else listMacros(r)
 	var parser = CParser.make(HeaderUnit.of(r, refusal: stopped))
 	let refusal = parser.readAll()
-	let macros = COwnMacros.create(0) if refusal.isSome() else parser.valuesOf(listed)
+	let macros = COwnMacros.create(0) if refusal.isRefused() else parser.valuesOf(listed)
 	return HeaderWithMacros.make(HeaderDeclarations.made(parser, refusal: refusal), macros: macros)
 end 'readWithMacros'
 
 extension CParser
 	// readAll reads the declarations of the unit, and gives what ended the reading before the end of the headers.
-	function readAll(mutates self) returns Option with HeaderRefusal
+	function readAll(mutates self) returns HeaderEnd
 		let last = tokenOf(unit.tokens, at: unit.tokens.count()).place
 		var refusal = unit.refusal.clone()
 		try 'reading'
 			self.readUnit()
-			if not refusal.isSome() then self.checkPacks()
+			if not refusal.isRefused() then self.checkPacks()
 		end 'reading' otherwise (stop) 'stopped'
 			// Tokens that end at a refusal may end inside a declaration, which is then not what is wrong.
 			let refused = match stop 'stop'
 				at or
 				ending gives stop.fault()
 			end 'stop'
-			if refused.place != last or not refusal.isSome() then refusal = Option.some(unit.refusalAt(refused.place, why: refused.why))
+			if refused.place() != last or not refusal.isRefused() then refusal = HeaderEnd.refused(unit.refusalAt(refused.place(), why: refused.why()))
 		end 'stopped'
 		self.joinSymbols()
 		declared = CDeclaredCounts.of(types)

@@ -192,13 +192,31 @@ public function utf8IsWellFormed(bytes ArrayView with Byte) returns bool
 	return true
 end 'utf8IsWellFormed'
 
-/// The place of the first byte of `text` that starts no well-formed sequence.
-function utf8FirstIllFormed(text String) returns core.Option with Count
+// What a lookup in a JSON text or its bytes throws where there is nothing to give.
+enum JsonLookupError implements Error
+	notFound
+end 'JsonLookupError'
+
+// How many bytes at the start of `text` are of well-formed sequences: all of them, or as many as stand before the first
+// byte that starts none.
+function utf8WellFormedLength(text String) returns Count
 	var position = 0 as BytePos
 	while position < text.byteLength() 'eachSequence'
 		let width = utf8SequenceWidth(text, pos: position)
-		if width == 0 then return core.Option.some(position as Count)
+		if width == 0 then break 'eachSequence'
 		position = position + (width as BytePos)
 	end 'eachSequence'
-	return core.Option.none
+	return position as Count
+end 'utf8WellFormedLength'
+
+/// The place of the first byte of `text` that starts no well-formed sequence. It is `notFound` where every byte is of one.
+function utf8FirstIllFormed(text String) returns Count throws JsonLookupError
+	let place = utf8WellFormedLength(text)
+	if place == text.byteLength() then throw JsonLookupError.notFound
+	return place
 end 'utf8FirstIllFormed'
+
+// Walks the text in place: `utf8IsWellFormed` would take a copy of its bytes.
+function utf8HoldsWellFormed(text String) returns bool
+	return text.isAscii() or utf8WellFormedLength(text) == text.byteLength()
+end 'utf8HoldsWellFormed'

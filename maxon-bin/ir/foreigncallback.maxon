@@ -133,20 +133,17 @@ end 'bytesAddress'
 // callbackAddress is the address of the code of a body of the callback type t, which the function being lowered makes at its first use of it.
 function callbackAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, body CallbackBody, t ast.TypeID) returns Reg
 	let name = "{body.rawValue} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t)}"
-	let made = match bodyNamed(l.b.f, name: name) 'made'
-		some(index) gives index
-		none gives callbackBody(l, p: p, ms: ms, body: body, t: t, name: name)
-	end 'made'
+	let made = try bodyNamed(l.b.f, name: name) otherwise callbackBody(l, p: p, ms: ms, body: body, t: t, name: name)
 	let code = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newBodyAddress(code, body: made))
 	return code
 end 'callbackAddress'
 
-function bodyNamed(f IrFunction, name String) returns Option with Count
+function bodyNamed(f IrFunction, name String) returns Count throws Miss
 	for (i, body) in f.bodies.enumerated() 'bodies'
-		if body.name == name then return Option.some(i as Count)
+		if body.name == name then return i as Count
 	end 'bodies'
-	return Option.none
+	throw Miss.notFound
 end 'bodyNamed'
 
 function callbackBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, body CallbackBody, t ast.TypeID, name String) returns Count
@@ -220,8 +217,8 @@ function runCallback(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'values'
 	let result = callFunctionValue(l, p: p, ms: ms, target: box, t: t, args: args)
 	match layout.result.clone() 'result'
-		some(crossing) then answerCallback(l, p: p, ms: ms, call: call, crossing: crossing, t: layout.resultTy, v: result)
-		none then break
+		value(crossing) then answerCallback(l, p: p, ms: ms, call: call, crossing: crossing, t: layout.resultTy, v: result)
+		voidResult then break
 	end 'result'
 	goTo(l, target: done)
 	failCallback(l, call: call, status: status, done: done)
@@ -235,8 +232,8 @@ function callbackCrossesPointer(layout ast.CallbackLayout) returns bool
 		if crossesPointer(argument.crossing) then return true
 	end 'arguments'
 	return match layout.result 'result'
-		some(crossing) gives crossesPointer(crossing)
-		none gives false
+		value(crossing) gives crossesPointer(crossing)
+		voidResult gives false
 	end 'result'
 end 'callbackCrossesPointer'
 
@@ -308,7 +305,7 @@ function answerPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'pointer'
 	let null = konst(l, value: 0 as Word)
 	storePlaced(l, place: place, cType: ast.CType.pointer, v: null)
-	let given = optionIsGiven(l, p: p, ms: ms, t: t, v: v)
+	let given = isNotNull(l, p: p, ms: ms, t: t, v: v)
 	let after = branchAround(l, cond: given)
 	let pointer = givenValue(l, p: p, ms: ms, t: t, v: v)
 	let address = checkedPointer(l, p: p, ms: ms, call: call, t: ast.heldCrossing(p, ms: ms, t: t), box: pointer)

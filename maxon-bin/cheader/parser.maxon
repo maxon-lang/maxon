@@ -8,7 +8,11 @@ union CMeaning
 	object
 end 'CMeaning'
 
-typealias MaybeMeaning = Option with CMeaning
+// CHiddenMeaning is what an ordinary name stood for before a list of parameters declared it.
+union CHiddenMeaning implements Cloneable
+	unmeant
+	meant(meaning CMeaning)
+end 'CHiddenMeaning'
 
 // CTag is what a tag stands for, and the scope that it was first named in: 0 outside all lists of parameters.
 type CTag
@@ -22,14 +26,18 @@ type CTag
 	end 'make'
 end 'CTag'
 
-typealias MaybeTag = Option with CTag
+// CHiddenTag is what a tag stood for before a list of parameters declared it.
+union CHiddenTag implements Cloneable
+	untagged
+	tagged(tag CTag)
+end 'CHiddenTag'
 
 // HiddenName is a name that a list of parameters declares, and what it stood for before.
 type HiddenName
 	var name as Count
-	var meaning as MaybeMeaning
+	var meaning as CHiddenMeaning
 
-	static function make(name Count, consumes meaning MaybeMeaning) returns HiddenName
+	static function make(name Count, consumes meaning CHiddenMeaning) returns HiddenName
 		return HiddenName{name: name, meaning: meaning}
 	end 'make'
 end 'HiddenName'
@@ -38,25 +46,22 @@ typealias HiddenNames = Array with HiddenName
 
 type HiddenTag
 	var name as Count
-	var tag as MaybeTag
+	var tag as CHiddenTag
 
-	static function make(name Count, consumes tag MaybeTag) returns HiddenTag
+	static function make(name Count, consumes tag CHiddenTag) returns HiddenTag
 		return HiddenTag{name: name, tag: tag}
 	end 'make'
 end 'HiddenTag'
 
 typealias HiddenTags = Array with HiddenTag
 
-// CPacking is the value of `#pragma pack`, none for the target's own.
-typealias CPacking = Option with PackAlignment
-
 // PushedPack is a `pack(push)`: where it stands, its name, and what the packing was before it.
 type PushedPack
 	var place as Place
-	var name as Option with String
+	var name as CPackName
 	var packing as CPacking
 
-	static function make(place Place, consumes name Option with String, consumes packing CPacking) returns PushedPack
+	static function make(place Place, consumes name CPackName, consumes packing CPacking) returns PushedPack
 		return PushedPack{place: place, name: name, packing: packing}
 	end 'make'
 end 'PushedPack'
@@ -101,7 +106,7 @@ type CParser
 
 	static function make(consumes unit HeaderUnit) returns CParser
 		let cTarget = unit.cTarget
-		return CParser{types: CTypes.new(cTarget), words: wordsOf(unit.spellings, cTarget: cTarget), unit: unit, cursor: 0, scope: 0, meanings: table.IntMap.new(), tags: table.IntMap.new(), hiddenNames: HiddenNames.create(0), hiddenTags: HiddenTags.create(0), packing: Option.none, packStack: PushedPacks.create(0), packPlace: noPlace, typeDepths: Words32.create(0), recordDepths: Words32.create(0), required: Words32.create(0), functions: CFunctions.create(0), variables: CVariables.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new(), claimed: CTokenSpans.create(0), declared: CDeclaredCounts.none(), usedSize: false}
+		return CParser{types: CTypes.new(cTarget), words: wordsOf(unit.spellings, cTarget: cTarget), unit: unit, cursor: 0, scope: 0, meanings: table.IntMap.new(), tags: table.IntMap.new(), hiddenNames: HiddenNames.create(0), hiddenTags: HiddenTags.create(0), packing: CPacking.target, packStack: PushedPacks.create(0), packPlace: noPlace, typeDepths: Words32.create(0), recordDepths: Words32.create(0), required: Words32.create(0), functions: CFunctions.create(0), variables: CVariables.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new(), claimed: CTokenSpans.create(0), declared: CDeclaredCounts.none(), usedSize: false}
 	end 'make'
 
 	function kindAt(at Count) returns CTokenKind
@@ -274,21 +279,21 @@ type CParser
 			push then packStack.push(PushedPack.make(at, name: action.name.clone(), packing: packing.clone()))
 			pop then try self.popPack(action.name, place: at)
 		end 'kind'
-		if action.alignment.isSome() then packing = action.alignment.clone()
+		if action.alignment.isPacked() then packing = action.alignment.clone()
 	end 'readPack'
 
-	function popPack(mutates self, name Option with String, place Place) throws Stop
+	function popPack(mutates self, name CPackName, place Place) throws Stop
 		if packStack.isEmpty() then throw Stop.at(place, why: "a #pragma pack(pop) with no push before it")
 		let wanted = match name 'name'
-			some(text) gives text.clone()
-			none gives ""
+			labelled(text) gives text.clone()
+			unlabelled gives ""
 		end 'name'
 		while true 'pushes'
 			let last = try packStack.pop() otherwise throw Stop.at(place, why: "a #pragma pack(pop) of '{wanted}', which no push names: the compilers do not agree on what it does")
 			packing = last.packing.clone()
 			let isNamed = match last.name 'name'
-				some(text) gives text == wanted
-				none gives false
+				labelled(text) gives text == wanted
+				unlabelled gives false
 			end 'name'
 			if wanted.isEmpty() or isNamed then return
 		end 'pushes'
@@ -298,7 +303,7 @@ type CParser
 	// in the library, has other layouts than it says.
 	function checkPacks() throws Stop
 		if not packStack.isEmpty() then throw Stop.at(packStack.last().place, why: "a #pragma pack(push) with no pop")
-		if packing.isSome() then throw Stop.at(packPlace, why: "a #pragma pack that is in force at the end of the headers")
+		if packing.isPacked() then throw Stop.at(packPlace, why: "a #pragma pack that is in force at the end of the headers")
 	end 'checkPacks'
 end 'CParser'
 
@@ -330,23 +335,27 @@ extension CParser implements ConstantNames
 		return CReadType.make(read, next: next)
 	end 'typeInside'
 
-	function castAt(mutates self, at Count, readsPointers bool) returns Option with CastType throws Stop
-		if not self.startsType(at) then return Option.none
+	function startsCast(at Count) returns bool
+		return self.startsType(at)
+	end 'startsCast'
+
+	function castAt(mutates self, at Count, readsPointers bool) returns CastType throws Stop
 		let read = try self.typeInside(at)
 		if self.kindAt(read.next) != CTokenKind.rightParen then throw Stop.at(self.placeAt(read.next), why: "{self.shownAt(read.next)} where the type of a cast ends")
 		let next = table.successor(read.next)
-		let integer = self.integerOf(read.typeId)
-		if integer.isSome() then return Option.some(CastType.make(integer.unwrap(), next: next))
-		if readsPointers and types.pointedAt(read.typeId).isSome() then return Option.some(CastType.toPointer(read.typeId, next: next))
-		let kind = "a type that the reader does not compute" if types.undecidedOf(read.typeId).isSome() else "which is no integer"
+		if let integer = try self.integerOf(read.typeId) 'integer'
+			return CastType.make(integer, next: next)
+		end 'integer'
+		if readsPointers and types.isPointer(read.typeId) then return CastType.toPointer(read.typeId, next: next)
+		let kind = "a type that the reader does not compute" if types.isUndecided(read.typeId) else "which is no integer"
 		throw Stop.at(self.placeAt(at), why: "a cast to {types.textOf(read.typeId)}, {kind}")
 	end 'castAt'
 
-	// integerOf is the integer type that a value of the type is, an enum that of its values, or none for any other type.
-	function integerOf(id CTypeId) returns Option with CInteger
+	// integerOf is the integer type that a value of the type is, an enum that of its values, which no other type has.
+	function integerOf(id CTypeId) returns CInteger throws Miss
 		return match types.formOf(id) 'form'
-			integer(integer) gives Option.some(integer)
-			enumeration(enumeration) gives self.enumInteger(enumeration)
+			integer(integer) gives integer
+			enumeration(enumeration) gives try self.enumInteger(enumeration)
 			void or
 			float32 or
 			float64 or
@@ -355,19 +364,20 @@ extension CParser implements ConstantNames
 			function or
 			record or
 			typedef or
-			undecided gives Option.none
+			undecided throws Miss.notFound
 		end 'form'
 	end 'integerOf'
 
-	function enumInteger(id CEnumId) returns Option with CInteger
+	function enumInteger(id CEnumId) returns CInteger throws Miss
 		let held = types.enumAt(id)
-		return Option.some(held.integer) if held.isDefined and not held.undecided.isSome() else Option.none
+		if held.isDefined and not held.undecided.isUndecided() then return held.integer
+		throw Miss.notFound
 	end 'enumInteger'
 
-	function valueAt(mutates self, at Count, isAsked bool) returns Option with NamedValue throws Stop
+	function valueAt(mutates self, at Count, isAsked bool) returns NamedValue throws Stop
 		let word = self.wordAt(at)
-		if word == CWord.sizeofWord or word == CWord.alignofWord then return Option.some(try self.measureAt(at, isSize: word == CWord.sizeofWord))
-		if word == CWord.offsetofWord then return Option.some(try self.offsetAt(at))
+		if word == CWord.sizeofWord or word == CWord.alignofWord then return try self.measureAt(at, isSize: word == CWord.sizeofWord)
+		if word == CWord.offsetofWord then return try self.offsetAt(at)
 		if word != CWord.other then throw Stop.at(self.placeAt(at), why: "{self.shownAt(at)}, which the reader has no value for")
 		let place = self.placeAt(at)
 		let text = self.textAt(at)
@@ -377,7 +387,7 @@ extension CParser implements ConstantNames
 			throw Stop.ending(place, why: self.unknownText(at))
 		end 'unknown'
 		return match meaning 'meaning'
-			enumerator(number) gives Option.some(NamedValue.make(number.clone(), next: table.successor(at)))
+			enumerator(number) gives NamedValue.make(number.clone(), next: table.successor(at))
 			unsure(why) throws Stop.at(place, why: self.reasonText(why))
 			functionName throws Stop.at(place, why: "'{shortened(text)}', a function, whose address the reader does not compute")
 			typedefName or
@@ -406,29 +416,33 @@ extension CParser implements ConstantNames
 			let next = table.successor(read.next)
 			if isSize and self.kindAt(next) == CTokenKind.leftBrace then throw Stop.at(place, why: "the size of a value that is written out")
 			if not isSize and self.hasUnsureElements(read.typeId) then throw Stop.at(place, why: "{self.shownAt(at)} of {types.textOf(read.typeId)}, which {unsureElements}")
-			let measured = types.sizeOf(read.typeId) if isSize else types.alignmentOf(read.typeId)
-			return match measured 'measured'
-				some(n) gives NamedValue.make(CNumber.of(n, integer: self.sizeType()), next: next)
-				none throws Stop.at(place, why: "{self.shownAt(at)} of {types.textOf(read.typeId)}{self.whyUnmeasured(read.typeId)}")
-			end 'measured'
+			let measured = try self.measureOf(read.typeId, isSize: isSize) otherwise throw Stop.at(place, why: "{self.shownAt(at)} of {types.textOf(read.typeId)}{self.whyUnmeasured(read.typeId)}")
+			return NamedValue.make(CNumber.of(measured, integer: self.sizeType()), next: next)
 		end 'type'
 		if not isSize and unit.cTarget.isCl() then throw Stop.at(place, why: "{self.shownAt(at)} of what is no type")
-		return match try self.literalAt(operand) 'literal'
-			some(literal) gives NamedValue.make(CNumber.of(literal.integer.bits(unit.cTarget) / 8, integer: self.sizeType()), next: literal.next)
-			none throws Stop.at(place, why: "{"the size" if isSize else "the alignment"} of an expression")
-		end 'literal'
+		let literal = try self.literalAt(operand) otherwise (unfound) 'unfound'
+			match unfound 'why'
+				absent then throw Stop.at(place, why: "{"the size" if isSize else "the alignment"} of an expression")
+				stopped(why) then throw why.clone()
+			end 'why'
+		end 'unfound'
+		return NamedValue.make(CNumber.of(literal.integer.bits(unit.cTarget) / 8, integer: self.sizeType()), next: literal.next)
 	end 'measureAt'
 
+	function measureOf(id CTypeId, isSize bool) returns Count throws Miss
+		if isSize then return try types.sizeOf(id)
+		return try types.alignmentOf(id)
+	end 'measureOf'
+
 	function whyUnmeasured(id CTypeId) returns String
-		return match types.undecidedOf(id) 'undecided'
-			some(why) gives ": {self.reasonText(why)}"
-			none gives ", which has no size here"
-		end 'undecided'
+		let why = try types.undecidedOf(id) otherwise return ", which has no size here"
+		return ": {self.reasonText(why)}"
 	end 'whyUnmeasured'
 
-	// literalAt is the type of the number or the character at a token, in parentheses or not and under any of `+`, `-`, `~` and `!`, or
-	// none where another expression stands there. What stands around the literal is kept in a list and takes no stack.
-	function literalAt(at Count) returns Option with CastType throws Stop
+	// literalAt is the type of the number or the character at a token, in parentheses or not and under any of `+`, `-`, `~` and `!`.
+	// Where another expression stands there it throws `Unfound.absent`. What stands around the literal is kept in a list and takes
+	// no stack.
+	function literalAt(at Count) returns CastType throws Unfound
 		var around = CTokenKinds.create(0)
 		var next = at
 		while isAroundLiteral(self.kindAt(next)) 'around'
@@ -436,8 +450,10 @@ extension CParser implements ConstantNames
 			next = table.successor(next)
 		end 'around'
 		let token = self.tokenAt(next)
-		if token.kind != CTokenKind.number and token.kind != CTokenKind.character then return Option.none
-		var integer = try literalType(unit.spellings, token: token, cTarget: unit.cTarget)
+		if token.kind != CTokenKind.number and token.kind != CTokenKind.character then throw Unfound.absent
+		var integer = try literalType(unit.spellings, token: token, cTarget: unit.cTarget) otherwise (stop) 'stopped'
+			throw Unfound.stopped(stop)
+		end 'stopped'
 		next = table.successor(next)
 		while not around.isEmpty() 'outward'
 			let kind = around.pop()
@@ -445,10 +461,10 @@ extension CParser implements ConstantNames
 				integer = CInteger.signedInt if kind == CTokenKind.bang else integer.promoted()
 				continue 'outward'
 			end 'operator'
-			if self.kindAt(next) != CTokenKind.rightParen then return Option.none
+			if self.kindAt(next) != CTokenKind.rightParen then throw Unfound.absent
 			next = table.successor(next)
 		end 'outward'
-		return Option.some(CastType.make(integer, next: next))
+		return CastType.make(integer, next: next)
 	end 'literalAt'
 
 	// offsetAt is the value of `__builtin_offsetof(type, member)` at a token, whose member may be a path: `a.b[2].c`.
@@ -469,12 +485,11 @@ extension CParser implements ConstantNames
 				let index = try self.constantAt(next, rules: ConstantRules.constant(unit.cTarget))
 				unit.effort.rise()
 				if index.number.value.isNeg() or self.kindAt(index.next) != CTokenKind.rightBracket then throw Stop.at(place, why: "an offset with an index that is no number of an element")
-				let element = types.elementOf(inner)
-				let size = types.sizeOf(element.clone().unwrap()) if element.isSome() else Option.none as MaybeCount
-				let distance = productIn(size, b: Option.some(index.number.value.lo))
-				if not distance.isSome() then throw Stop.at(place, why: "an offset in an array of no known size")
-				offset = target.sum(offset, b: distance.clone().unwrap())
-				inner = element.clone().unwrap()
+				let element = try types.elementOf(inner) otherwise throw Stop.at(place, why: unsizedArray)
+				let size = try types.sizeOf(element) otherwise throw Stop.at(place, why: unsizedArray)
+				let distance = try productIn(size, b: index.number.value.lo) otherwise throw Stop.at(place, why: unsizedArray)
+				offset = target.sum(offset, b: distance)
+				inner = element
 				next = table.successor(index.next)
 			end 'element' else 'member'
 				let found = try self.memberNamed(inner, name: self.textAt(next), place: place)
@@ -492,44 +507,50 @@ extension CParser implements ConstantNames
 
 	// memberNamed is the member of a record, with its offset, looked for in the records with no name of their own too.
 	function memberNamed(mutates self, id CTypeId, name String, place Place) returns CField throws Stop
-		let record = self.laidOutRecord(id)
-		if not record.isSome() then throw Stop.at(place, why: "an offset in {types.textOf(id)}{self.whyUnmeasured(id)}")
+		let record = try self.laidOutRecord(id) otherwise throw Stop.at(place, why: "an offset in {types.textOf(id)}{self.whyUnmeasured(id)}")
 		var seen = SeenRecords.new()
-		return match try self.memberIn(record.clone().unwrap(), name: name, place: place, seen: seen) 'found'
-			some(field) gives field.clone()
-			none throws Stop.at(place, why: "an offset of '{shortened(name)}', which {types.textOf(id)} does not have")
-		end 'found'
+		return try self.memberIn(record, name: name, place: place, seen: seen) otherwise (unfound) 'unfound'
+			match unfound 'why'
+				absent then throw Stop.at(place, why: "an offset of '{shortened(name)}', which {types.textOf(id)} does not have")
+				stopped(why) then throw why.clone()
+			end 'why'
+		end 'unfound'
 	end 'memberNamed'
 
 	// laidOutRecord is the record that a type is, where its members have their offsets.
-	function laidOutRecord(id CTypeId) returns MaybeRecord
-		let record = types.recordOf(id)
-		if not record.isSome() then return Option.none
-		let held = types.recordAt(record.clone().unwrap())
-		return record if held.isDefined and not held.undecided.isSome() else Option.none
+	function laidOutRecord(id CTypeId) returns CRecordId throws Miss
+		let record = try types.recordOf(id)
+		let held = types.recordAt(record)
+		if not held.isDefined or held.undecided.isUndecided() then throw Miss.notFound
+		return record
 	end 'laidOutRecord'
 
 	// memberIn is memberNamed in one record. seen holds the records that were looked through, which cl lets a record hold any number of
 	// times with no name.
-	function memberIn(mutates self, record CRecordId, name String, place Place, mutates seen SeenRecords) returns Option with CField throws Stop
-		if seen.has(record as Count) then return Option.none
+	function memberIn(mutates self, record CRecordId, name String, place Place, mutates seen SeenRecords) returns CField throws Unfound
+		if seen.has(record as Count) then throw Unfound.absent
 		seen.insert(record as Count, value: true)
 		let count = types.recordAt(record).fields.count()
-		try unit.effort.take(count, place: place)
+		try unit.effort.take(count, place: place) otherwise (stop) 'stopped'
+			throw Unfound.stopped(stop)
+		end 'stopped'
 		for at in 0 upto count 'fields'
 			let field = table.itemAt(types.recordAt(record).fields, at: at)
-			if field.name == name then return Option.some(field.clone())
+			if field.name == name then return field.clone()
 			if not field.name.isEmpty() then continue 'fields'
 			let offset = field.offset
-			let inner = self.laidOutRecord(field.typeId)
-			if not inner.isSome() then continue 'fields'
-			let found = try self.memberIn(inner.clone().unwrap(), name: name, place: place, seen: seen)
-			if not found.isSome() then continue 'fields'
-			let member = found.unwrap()
-			return Option.some(CField.make(name.clone(), typeId: member.typeId, offset: target.sum(offset, b: member.offset), place: member.place))
+			let inner = try self.laidOutRecord(field.typeId) otherwise continue 'fields'
+			let member = try self.memberIn(inner, name: name, place: place, seen: seen) otherwise (unfound) 'unfound'
+				match unfound 'why'
+					absent then continue 'fields'
+					stopped(why) then throw Unfound.stopped(why.clone())
+				end 'why'
+			end 'unfound'
+			return CField.make(name.clone(), typeId: member.typeId, offset: target.sum(offset, b: member.offset), place: member.place)
 		end 'fields'
-		let tail = types.recordAt(record).tail.clone()
-		return tail if tail.isSome() and tail.clone().unwrap().name == name else Option.none
+		let last = try types.recordAt(record).tail.field() otherwise throw Unfound.absent
+		if last.name == name then return last
+		throw Unfound.absent
 	end 'memberIn'
 
 	// reasonText is a reason after the name of what it is said of.
@@ -539,6 +560,14 @@ extension CParser implements ConstantNames
 end 'CParser'
 
 typealias SeenRecords = table.IntMap with bool
+
+// Unfound is why a lookup that may end the reading gives nothing.
+union Unfound implements Error
+	absent
+	stopped(why Stop)
+end 'Unfound'
+
+let unsizedArray = "an offset in an array of no known size"
 
 typealias CTokenKinds = Array with CTokenKind
 

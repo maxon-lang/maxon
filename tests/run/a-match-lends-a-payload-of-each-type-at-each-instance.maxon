@@ -1,6 +1,6 @@
 // Pins a borrowed result that lies in what a match binds, at each type a payload may have: a generic type's field, element and
 // record payloads lent to be changed and read at each instance, a float, a function value, an interface value, a scalar of an
-// Option, a tuple that only an instance makes, a union in a tuple, an Option that is itself a payload, and frozen records,
+// Maybe, a tuple that only an instance makes, a union in a tuple, a Maybe that is itself a payload, and frozen records,
 // Strings, elements and points, of which thaw gives a copy.
 // with: overwrites
 //> 11 12 13 7000
@@ -51,7 +51,7 @@ typealias PointCase = Case with Point
 
 typealias ShownCase = Case with Shows
 
-typealias OptionalCase = Case with Option with Point
+typealias OptionalCase = Case with Maybe with Point
 
 typealias Pair = (String, Word)
 
@@ -199,7 +199,7 @@ union Wrapped
 	octets(values Smalls)
 	frozenText(value frozen with String)
 	tupled(t Labelled)
-	optional(o Option with Rec)
+	optional(o Maybe with Rec)
 	nothing
 end 'Wrapped'
 
@@ -226,7 +226,7 @@ function labelText(label Label) returns borrowed String
 	end 'held'
 end 'labelText'
 
-function recordName(record Option with Rec) returns borrowed String
+function recordName(record Maybe with Rec) returns borrowed String
 	match record 'held'
 		some(r) then return r.name
 		none then return "none"
@@ -242,11 +242,11 @@ end 'Bare'
 
 type Holder
 	export var bare as Bare
-	export var small as Option with Small
-	export var color as Option with Color
+	export var small as Maybe with Small
+	export var color as Maybe with Color
 
 	static function make(consumes bare Bare) returns Self
-		return Self{bare: bare, small: Option.some(3), color: Option.some(Color.green)}
+		return Self{bare: bare, small: Maybe.some(3), color: Maybe.some(Color.green)}
 	end 'make'
 
 	function theReal() returns borrowed Level
@@ -397,8 +397,8 @@ function instances()
 	var shown = ShownCase.of(Point.make(1, y: 2), b: Point.make(3, y: 4), values: [Point.make(5, y: 6), Point.make(7, y: 8)])
 	change(shown, a: Point.make(31, y: 1), b: Point.make(32, y: 1), c: Point.make(33, y: 1))
 	print("{shown.packedValue().show()} {shown.valueOfTwoCases().show()} {shown.element().show()} {shown.record().x}\n")
-	var optionals = OptionalCase.of(Option.none, b: Option.none, values: [Option.none, Option.none])
-	change(optionals, a: Option.some(Point.make(41, y: 1)), b: Option.some(Point.make(42, y: 1)), c: Option.some(Point.make(43, y: 1)))
+	var optionals = OptionalCase.of(Maybe.none, b: Maybe.none, values: [Maybe.none, Maybe.none])
+	change(optionals, a: Maybe.some(Point.make(41, y: 1)), b: Maybe.some(Point.make(42, y: 1)), c: Maybe.some(Point.make(43, y: 1)))
 	print("{optionals.packedValue().clone().unwrap().x} {optionals.valueOfTwoCases().clone().unwrap().x} {optionals.element().clone().unwrap().x} {optionals.record().x}\n")
 	let pairs = PairReading.of((long("pair"), 17))
 	let pair = pairs.value()
@@ -417,8 +417,8 @@ function payloads()
 	let d = real.theSmall()
 	let e = real.theColor()
 	real.bare = Bare.nothing
-	real.small = Option.none
-	real.color = Option.some(Color.red)
+	real.small = Maybe.none
+	real.color = Maybe.some(Color.red)
 	let over = overwrite()
 	print("{a} {b(1)} {c.show()} {d} {e == Color.green} {over}\n")
 end 'payloads'
@@ -427,8 +427,8 @@ function wrappedPayloads()
 	let octets = Wrapped.octets([1, 50])
 	let frozenText = Wrapped.frozenText(freeze(long("frozen text")))
 	let tupled = Wrapped.tupled((5, Label.words(long("tupled"))))
-	let optional = Wrapped.optional(Option.some(Rec.make("optional")))
-	let absent = Wrapped.optional(Option.none)
+	let optional = Wrapped.optional(Maybe.some(Rec.make("optional")))
+	let absent = Wrapped.optional(Maybe.none)
 	let a = wrappedOctet(octets)
 	let b = wrappedText(frozenText)
 	let c = wrappedText(tupled)
@@ -464,3 +464,15 @@ function main() returns ExitCode
 	frozenPayloads()
 	return 0
 end 'main'
+
+union Maybe uses T
+	some(value T)
+	none
+
+	function unwrap(consumes self) returns T
+		match consumes self 'o'
+			some(v) then return v
+			none then panic("unwrap of a Maybe that holds no value")
+		end 'o'
+	end 'unwrap'
+end 'Maybe'

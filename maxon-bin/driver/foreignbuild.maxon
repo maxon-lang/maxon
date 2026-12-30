@@ -51,12 +51,16 @@ type ForeignLook
 		end 'found'
 	end 'taken'
 
-	// lacking is the plan of the look where it adds something, or none.
-	function lacking() returns Option with DeclarationsPlan
+	function isLacking() returns bool
 		return match found 'found'
-			holds gives Option.none
-			planned(plan) gives Option.some(plan.plan.clone()) if plan.plan.written().isSome() else Option.none
+			holds gives false
+			planned(plan) gives plan.plan.writes()
 		end 'found'
+	end 'isLacking'
+
+	function lacking() returns DeclarationsPlan throws Miss
+		if not self.isLacking() then throw Miss.notFound
+		return self.plan()
 	end 'lacking'
 
 	// plan is what the entry's declarations lack, of a look that found no agreement.
@@ -89,7 +93,7 @@ function declaredBuild(path String, output String, options Options) returns Exit
 	var errs = diag.ErrorList.create(0)
 	let followed = followedOptions(path, options: options, errs: errs)
 	if not errs.isEmpty() then return report(errs)
-	return buildPath(path, output: output, options: followed, hold: Option.none).unstopped().code
+	return buildPath(path, output: output, options: followed, hold: BuildControl.free).unstopped().code
 end 'declaredBuild'
 
 // followedOptions are options for a compile of the program at path that compares the declarations of its C libraries
@@ -143,10 +147,8 @@ end 'spelledFrom'
 // which after a link leads elsewhere than its spelling.
 function pathFrom(here FilePath, path String) returns String
 	let named = try FilePath.from(path) otherwise return path.clone()
-	return match consumes ast.belowAbsolute(named.anchoredAt(here).path, base: here.path) 'below'
-		some(rest) gives "." if rest.isEmpty() else FilePath.toSlash(rest)
-		none gives path.clone()
-	end 'below'
+	let rest = try ast.belowAbsolute(named.anchoredAt(here).path, base: here.path) otherwise return path.clone()
+	return "." if rest.isEmpty() else FilePath.toSlash(rest)
 end 'pathFrom'
 
 // followedDeclarations looks at each entry for the target of options and writes what the declarations lack. errs takes what keeps
@@ -162,9 +164,9 @@ end 'followedDeclarations'
 function lookedAt(options Options, use AgreementUse, mutates errs diag.ErrorList) returns ForeignLooks
 	var looks = ForeignLooks.create(0)
 	for entry in options.foreignLibraries 'entries'
-		let line = lineFor(entry, target: options.target)
-		if not entry.isFor(options.target) or not line.isSome() then continue 'entries'
-		let asked = agreementBefore(line.unwrap(), options: options, use: use)
+		if not entry.isFor(options.target) then continue 'entries'
+		let line = try lineFor(entry, target: options.target) otherwise continue 'entries'
+		let asked = agreementBefore(line, options: options, use: use)
 		match asked.standing 'standing'
 			holds then looks.push(ForeignLook.make(entry, found: LookFound.holds(asked.clone())))
 			reads(reason) then addReadLook(looks, entry: entry, asked: asked, reason: reason, options: options, errs: errs)
@@ -181,12 +183,11 @@ end 'lookedAt'
 function writtenOver(consumes files project.SourceFiles, looks ForeignLooks, isMarked bool) returns project.SourceFiles
 	var texts = project.SourceFileList.create(0)
 	for look in looks 'looks'
-		let lacking = look.lacking()
-		if not lacking.isSome() then continue 'looks'
-		let plan = lacking.unwrap()
+		let plan = try look.lacking() otherwise continue 'looks'
 		if waits(plan, isMarked: isMarked) then continue 'looks'
-		let written = plan.written()
-		if written.isSome() then texts.push(project.SourceFile.make(plan.line.output, text: written.unwrap()))
+		if let written = try plan.written() 'written'
+			texts.push(project.SourceFile.make(plan.line.output, text: written))
+		end 'written'
 	end 'looks'
 	var over = files
 	return project.SourceFiles.overDisk(heldOver(over.take(), held: freeze(texts)))
@@ -198,9 +199,8 @@ function waits(plan DeclarationsPlan, isMarked bool) returns bool
 	return isMarked and not plan.isNewFile() and not plan.isMarked()
 end 'waits'
 
-// lineFor is what the engine is asked of entry for target, or none for a target that has no foreign types.
-function lineFor(entry projectfile.ForeignEntry, target ast.Target) returns Option with GenerationLine
-	let cTarget = try cheader.CTarget.fromRawValue(target.name()) otherwise return Option.none
+function lineFor(entry projectfile.ForeignEntry, target ast.Target) returns GenerationLine throws Miss
+	let cTarget = try cheader.CTarget.fromRawValue(target.name()) otherwise throw Miss.notFound
 	var headers = HeaderRequest.new(cheader.Asker.projectEntry)
 	for directory in entry.includes 'includes'
 		headers.include(directory)
@@ -216,7 +216,7 @@ function lineFor(entry projectfile.ForeignEntry, target ast.Target) returns Opti
 	for pattern in entry.only 'only'
 		only.push(pattern.clone())
 	end 'only'
-	return Option.some(GenerationLine.make(entry.header.clone(), library: entry.library.clone(), typeName: entry.name.clone(), output: entry.output.clone(), only: only, headers: headers, cTarget: cTarget, tests: false))
+	return GenerationLine.make(entry.header.clone(), library: entry.library.clone(), typeName: entry.name.clone(), output: entry.output.clone(), only: only, headers: headers, cTarget: cTarget, tests: false)
 end 'lineFor'
 
 function addReadLook(mutates looks ForeignLooks, entry projectfile.ForeignEntry, asked AskedAgreement, reason AgreementReason, options Options, mutates errs diag.ErrorList)
@@ -239,28 +239,28 @@ end 'addPlanned'
 // keptBare is the program that declares nothing of the last of looks that was planned with one, the one read last. It reads the
 // whole library, so one reading serves every entry of a program, their declarations being below the one root.
 function keptBare(looks ForeignLooks) returns KeptBare
-	var kept = Option.none as KeptBare
-	for look in looks 'looks'
-		match look.found 'found'
+	var at = looks.count()
+	while at > 0 'looks'
+		at = table.predecessor(at)
+		match table.itemAt(looks, at: at).found 'found'
 			holds then continue 'looks'
-			planned(plan) then kept = Option.some(share(plan.plan.bare))
+			planned(plan) then return KeptBare.retained(share(plan.plan.bare))
 		end 'found'
 	end 'looks'
-	return kept
+	return KeptBare.unheld
 end 'keptBare'
 
 function logReading(options Options, entry projectfile.ForeignEntry, reason AgreementReason)
 	var attrs = [LogAttr.string(declarationsAttribute, value: entry.output.clone()), LogAttr.string(reasonAttribute, value: reason.name())]
-	match reason.path() 'path'
-		some(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
-		none then break
+	if let path = try reason.path() 'path'
+		attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 	end 'path'
 	options.log.logger(LogCategory.build).info(readingMessage, attrs: attrs)
 end 'logReading'
 
 function isAnyLacking(looks ForeignLooks) returns bool
 	for look in looks 'looks'
-		if look.lacking().isSome() then return true
+		if look.isLacking() then return true
 	end 'looks'
 	return false
 end 'isAnyLacking'
@@ -322,9 +322,7 @@ function writtenPlans(looks ForeignLooks, mutates entries projectfile.ForeignEnt
 	let isMarked = isAnyMarked(looks)
 	var plans = DeclarationsPlans.create(0)
 	for look in looks 'lacking'
-		let lacking = look.lacking()
-		if not lacking.isSome() then continue 'lacking'
-		let plan = lacking.unwrap()
+		let plan = try look.lacking() otherwise continue 'lacking'
 		if waits(plan, isMarked: isMarked) then continue 'lacking'
 		plans.push(plan)
 		entries.push(look.entry.clone())
@@ -355,11 +353,12 @@ function sharingLines(output String, options Options) returns GenerationLines
 	for other in options.foreignLibraries 'others'
 		if other.isFor(options.target) or not project.samePlace(other.output, b: output) then continue 'others'
 		let target = match other.target 'target'
-			some(named) gives named.clone()
-			none gives panic("driver: an entry for every target is not for {options.target.name()}")
+			only(named) gives named.clone()
+			every panic("driver: an entry for every target is not for {options.target.name()}")
 		end 'target'
-		let line = lineFor(other, target: target)
-		if line.isSome() then sharers.push(line.unwrap())
+		if let line = try lineFor(other, target: target) 'line'
+			sharers.push(line)
+		end 'line'
 	end 'others'
 	return sharers
 end 'sharingLines'
@@ -367,7 +366,7 @@ end 'sharingLines'
 // requireComparedAdditions requires that the program at path compiles with what plans add held in memory, and that nothing which it
 // then declares differs. What it finds stands at the lines of the files as they are on disk.
 function requireComparedAdditions(plans DeclarationsPlans, entries projectfile.ForeignEntries, path String, options Options, mutates errs diag.ErrorList)
-	let place = ProgramPlace.make(path.clone(), testsRoot: Option.none, settings: projectfile.Settings.undescribed())
+	let place = ProgramPlace.make(path.clone(), testsRoot: project.TestsRoot.undecided, settings: projectfile.Settings.undescribed())
 	var refutations = EntryRefutationList.create(0)
 	match consumes comparedAdditions(plans, place: place, options: options.comparing()) 'checked'
 		uncompiled(errors) then errs.append(errors)
@@ -492,8 +491,8 @@ function comparedDeclarations(p ast.Project, options Options, known Known, mutat
 	var isTold = true
 	for (at, look) in options.foreignLooks.enumerated() 'looks'
 		match table.itemAt(comparison.restsOn, at: at as Count) 'rests'
-			some(paths) then asked.append(paths)
-			none then isTold = false
+			recorded(paths) then asked.append(paths)
+			untracked then isTold = false
 		end 'rests'
 		isTold = isTold and isOfTheCompile(look.found.seen(), output: look.entry.output, known: known)
 	end 'looks'
@@ -512,7 +511,7 @@ type LooksComparison
 	end 'make'
 end 'LooksComparison'
 
-typealias LooksRests = Array with Option with cheader.AskedPaths
+typealias LooksRests = Array with ReadingPaths
 
 // comparedLooks compares what p declares with each of looks. errs takes what is not C's, and what each shared file is to change.
 function comparedLooks(looks ForeignLooks, p ast.Project, options Options, mutates errs diag.ErrorList) returns LooksComparison
@@ -521,7 +520,7 @@ function comparedLooks(looks ForeignLooks, p ast.Project, options Options, mutat
 	var refutations = EntryRefutationList.create(0)
 	var bare = keptBare(looks)
 	for look in looks 'looks'
-		restsOn.push(comparedLook(look, p: p, options: options, bare: bare, said: said, refutations: refutations, errs: errs))
+		restsOn.push(try ReadingPaths.recorded(comparedLook(look, p: p, options: options, bare: bare, said: said, refutations: refutations, errs: errs)) otherwise ReadingPaths.untracked)
 	end 'looks'
 	let changes = sharedChangesOf(errs, refutations: refutations, root: p.root, files: project.SourceFiles.overDisk(thaw(options.heldSources)), options: options)
 	errs.append(changes)
@@ -533,8 +532,9 @@ function heldPlans(options Options) returns DeclarationsPlans
 	var plans = DeclarationsPlans.create(0)
 	if options.heldSources.isEmpty() then return plans
 	for look in options.foreignLooks 'looks'
-		let lacking = look.lacking()
-		if lacking.isSome() then plans.push(lacking.unwrap())
+		if let lacking = try look.lacking() 'lacking'
+			plans.push(lacking)
+		end 'lacking'
 	end 'looks'
 	return plans
 end 'heldPlans'
@@ -557,53 +557,52 @@ function warnOfNotices(said NoticeLines, plans DeclarationsPlans)
 	end 'warnings'
 end 'warnOfNotices'
 
-// comparedLook is comparedDeclarations of one entry, and gives the paths that its comparison rests on, or none where a later build
+// comparedLook is comparedDeclarations of one entry, and gives the paths that its comparison rests on, and fails where a later build
 // could not hold it to them. said takes what the comparison says and refutes nothing, and refutations what it does. bare is
 // the run's program that declares nothing, which a plan made here reads where there is none yet.
-function comparedLook(look ForeignLook, p ast.Project, options Options, mutates bare KeptBare, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+function comparedLook(look ForeignLook, p ast.Project, options Options, mutates bare KeptBare, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns cheader.AskedPaths throws Miss
 	let program = ComparedProgram.ofEntry(p, typeName: look.entry.name, output: look.entry.output, options: options)
 	return match look.found 'found'
-		planned(plan) gives comparedByPlan(plan, entry: look.entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
-		holds(asked) gives comparedByAgreement(asked, entry: look.entry, program: program, options: options, bare: bare, said: said, refutations: refutations, errs: errs)
+		planned(plan) gives try comparedByPlan(plan, entry: look.entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
+		holds(asked) gives try comparedByAgreement(asked, entry: look.entry, program: program, options: options, bare: bare, said: said, refutations: refutations, errs: errs)
 	end 'found'
 end 'comparedLook'
 
-function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates bare KeptBare, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates bare KeptBare, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns cheader.AskedPaths throws Miss
 	match asked.atComparison(program) 'agreement'
 		agrees(paths, notices) then return agreed(paths, notices: notices, entry: entry, options: options, said: said)
 		reads(reason) then logReading(options, entry: entry, reason: reason)
 	end 'agreement'
 	let planned = try AskedPlan.of(asked, sharers: sharingLines(entry.output, options: options), options: options, kept: bare) otherwise (refusal) 'unwritable'
 		errs.push(refusal.diagnostic())
-		return Option.none
+		throw Miss.notFound
 	end 'unwritable'
 	match planned 'bare'
-		planned(plan) then bare = Option.some(share(plan.plan.bare))
+		planned(plan) then bare = KeptBare.retained(share(plan.plan.bare))
 		refused then break
 	end 'bare'
-	return match consumes planned 'planned'
-		planned(plan) gives comparedByPlan(plan, entry: entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
-		refused(refusal) gives refusedLook(refusal, entry: entry, options: options, errs: errs)
+	match consumes planned 'planned'
+		planned(plan) then return try comparedByPlan(plan, entry: entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
+		refused(refusal) then addRefusal(errs, entry: entry, target: options.target.name(), refusal: refusal)
 	end 'planned'
+	throw Miss.notFound
 end 'comparedByAgreement'
 
-function agreed(paths cheader.AskedPaths, notices NoticeLines, entry projectfile.ForeignEntry, options Options, mutates said NoticeLines) returns Option with cheader.AskedPaths
+function agreed(paths cheader.AskedPaths, notices NoticeLines, entry projectfile.ForeignEntry, options Options, mutates said NoticeLines) returns cheader.AskedPaths
 	options.log.logger(LogCategory.build).info(agreeMessage, attrs: [LogAttr.string(declarationsAttribute, value: entry.output.clone())])
 	said.append(notices.clone())
-	return Option.some(paths.clone())
+	return paths.clone()
 end 'agreed'
 
-function refusedLook(consumes refusal PlanRefusal, entry projectfile.ForeignEntry, options Options, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
-	addRefusal(errs, entry: entry, target: options.target.name(), refusal: refusal)
-	return Option.none
-end 'refusedLook'
-
-function comparedByPlan(plan AskedPlan, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+function comparedByPlan(plan AskedPlan, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns cheader.AskedPaths throws Miss
 	let compared = plan.comparedAnew(program, options: options)
 	said.append(compared.notices)
 	let refuted = addDifferences(errs, entry: entry, checked: compared.checked, plan: plan.plan, options: options)
 	refutations.push(EntryRefutations.make(entry.clone(), plan: plan.plan.clone(), refuted: refuted))
-	return compared.asked.clone()
+	return match consumes compared.asked 'paths'
+		recorded(paths) gives paths
+		untracked throws Miss.notFound
+	end 'paths'
 end 'comparedByPlan'
 
 // isOfTheCompile is whether the compile read the texts seen of the directory of output: an editor may have saved another in between,
@@ -639,20 +638,25 @@ end 'areSameSources'
 // reportsDeclarations is whether `check` and `lint` of the program at place, whose build's settings options have, say anything of
 // its C libraries: a single file of tests is read in its project and says nothing of them.
 function reportsDeclarations(place ProgramPlace, options Options) returns bool
-	return not options.foreignLibraries.isEmpty() and not place.testsRoot.isSome()
+	return not options.foreignLibraries.isEmpty() and not place.testsRoot.isDecided()
 end 'reportsDeclarations'
+
+union DeclarationCompile
+	compiled(options Options)
+	stopped
+end 'DeclarationCompile'
 
 // ReportedDeclarations are what `check` and `lint` make of the C libraries of their program before they compile it.
 type ReportedDeclarations
 	// errors are each entry that cannot be read, and each whose declarations lack something.
 	var errors as diag.ErrorList
 	// compiled are the options of the compile that compares the declarations as a build's does, with what a build would write held
-	// in place of the disk. None where a build stops before its compile, or would write a mark to decide: only the written text
-	// can place what is wrong with one.
-	var compiled as Option with Options
+	// in place of the disk. `stopped` where a build stops before its compile, or would write a mark to decide: only the written
+	// text can place what is wrong with one.
+	var compiled as DeclarationCompile
 	var plans as DeclarationsPlans
 
-	static function make(consumes errors diag.ErrorList, consumes compiled Option with Options, consumes plans DeclarationsPlans) returns Self
+	static function make(consumes errors diag.ErrorList, consumes compiled DeclarationCompile, consumes plans DeclarationsPlans) returns Self
 		return Self{errors: errors, compiled: compiled, plans: plans}
 	end 'make'
 end 'ReportedDeclarations'
@@ -670,10 +674,10 @@ function reportedDeclarations(place ProgramPlace, options Options) returns Repor
 	let plans = writtenPlans(looks, entries: entries)
 	let stops = not errs.isEmpty() or plans.containsWhere(function(plan DeclarationsPlan) gives plan.isMarked())
 	addLacking(errs, looks: looks, place: place, options: looking)
-	if stops then return ReportedDeclarations.make(errs, compiled: Option.none, plans: plans)
+	if stops then return ReportedDeclarations.make(errs, compiled: DeclarationCompile.stopped, plans: plans)
 	looking.heldSources = freeze(heldTexts(plans, place: place))
 	looking.foreignLooks = freeze(looks)
-	return ReportedDeclarations.make(errs, compiled: Option.some(looking), plans: plans)
+	return ReportedDeclarations.make(errs, compiled: DeclarationCompile.compiled(looking), plans: plans)
 end 'reportedDeclarations'
 
 // declarationErrorsOf are what `check` of the program at place, compiled with the options of a check, checked, says where it
@@ -687,18 +691,24 @@ end 'declarationErrorsOf'
 // addDeclarationErrors adds to errs what reported says of the C libraries of the program at path: each error of its compile at a
 // place where errs has none, and each found before it.
 function addDeclarationErrors(mutates errs diag.ErrorList, path String, reported ReportedDeclarations)
-	if reported.compiled.isSome() 'compared'
-		addErrorsAtNewPlaces(errs, found: checkErrorsOf(path, options: reported.compiled.clone().unwrap()))
-		placeAllOnDisk(errs, plans: reported.plans)
+	match reported.compiled 'compared'
+		compiled(options) then addCompiledErrors(errs, path: path, options: options, plans: reported.plans)
+		stopped then break
 	end 'compared'
 	errs.append(reported.errors.clone())
 end 'addDeclarationErrors'
 
+function addCompiledErrors(mutates errs diag.ErrorList, path String, options Options, plans DeclarationsPlans)
+	addErrorsAtNewPlaces(errs, found: checkErrorsOf(path, options: options))
+	placeAllOnDisk(errs, plans: plans)
+end 'addCompiledErrors'
+
 // addLacking adds to errs each look whose declarations lack something, by what they are in the files that lie over the disk.
 function addLacking(mutates errs diag.ErrorList, looks ForeignLooks, place ProgramPlace, options Options, over project.SourceFiles = project.SourceFiles.disk())
 	for look in looks 'looks'
-		let lacking = look.lacking()
-		if lacking.isSome() then errs.push(lackingError(look.entry, plan: lacking.unwrap(), place: place, options: options, over: over))
+		if let lacking = try look.lacking() 'lacking'
+			errs.push(lackingError(look.entry, plan: lacking, place: place, options: options, over: over))
+		end 'lacking'
 	end 'looks'
 end 'addLacking'
 
@@ -750,12 +760,8 @@ end 'namesListed'
 // foreignTypePlace is where the file at output, as over or the disk has it, declares the foreign type typeName for the target of
 // options.
 function foreignTypePlace(options Options, output String, typeName String, over project.SourceFiles) returns ast.ErrorLocation
-	let text = textOver(over, path: output)
-	if not text.isSome() then panic("driver: {output}, whose additions were planned, cannot be read")
-	return match safeffigen.foreignTypePlace(safeffigen.DirectorySource.make(output, text: text.unwrap()), typeName: typeName, target: options.target) 'place'
-		some(at) gives at.clone()
-		none panic("driver: {output}, whose additions to `{typeName}` were planned, declares no foreign type of that name")
-	end 'place'
+	let text = try textOver(over, path: output) otherwise panic("driver: {output}, whose additions were planned, cannot be read")
+	return try safeffigen.foreignTypePlace(safeffigen.DirectorySource.make(output, text: text), typeName: typeName, target: options.target) otherwise panic("driver: {output}, whose additions to `{typeName}` were planned, declares no foreign type of that name")
 end 'foreignTypePlace'
 
 // addRefusal adds to errs why entry is not read for target: at the place in the header where the reader stopped, and otherwise at the
@@ -823,7 +829,7 @@ function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.Fo
 		end 'unfitting'
 		for (f, finding) in declaredType.functions.enumerated() 'functions'
 			match finding.verdict 'verdict'
-				missing(instead) then addMissing(errs, name: finding.declared, said: findings.missingSaid(declaredType, name: finding.declared.name, instead: instead, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)), entry: entry, target: findings.target.name(), isShared: isShared, refuted: refuted)
+				missing(instead) then addMissing(errs, name: finding.declared, said: findings.missingSaid(declaredType, name: finding.declared.name, instead: instead, header: try HeaderSource.standard(headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)) otherwise HeaderSource.other), entry: entry, target: findings.target.name(), isShared: isShared, refuted: refuted)
 				notChecked(_, why) then addUnchecked(errs, finding: finding, why: why, declaredType: declaredType, entry: entry, isSaid: not findings.optionErrors.isEmpty())
 				found or
 				foundNeeded or
@@ -835,7 +841,7 @@ end 'addLibraryDifferences'
 
 // addMissing adds what is said of the function name, which the library of target lacks.
 function addMissing(mutates errs diag.ErrorList, name PlacedName, said MissingSaid, entry projectfile.ForeignEntry, target String, isShared bool, mutates refuted Refutations)
-	let settled = missingSettled(said, entry: entry, target: target) if isShared else Option.none as Option with String
+	let settled = Settlement.shared(missingSettled(said, entry: entry, target: target)) if isShared else Settlement.single
 	addRefutedAt(errs, name: name, isFunction: true, message: missingMessage(said, entry: entry, isShared: isShared), settled: settled, refuted: refuted)
 end 'addMissing'
 
@@ -849,17 +855,20 @@ function missingMessage(said MissingSaid, entry projectfile.ForeignEntry, isShar
 end 'missingMessage'
 
 // missingSettled is what is said of such a function of a shared file where the changes to the file settle it.
-function missingSettled(said MissingSaid, entry projectfile.ForeignEntry, target String) returns Option with String
+function missingSettled(said MissingSaid, entry projectfile.ForeignEntry, target String) returns String
 	return match said 'said'
-		ofLibrary(text) gives Option.some(diag.foreignSettledShared(text, output: entry.output))
-		ofCLibrary(text) gives Option.some(diag.foreignOfCLibrarySettled(text, output: entry.output, target: target))
+		ofLibrary(text) gives diag.foreignSettledShared(text, output: entry.output)
+		ofCLibrary(text) gives diag.foreignOfCLibrarySettled(text, output: entry.output, target: target)
 	end 'said'
 end 'missingSettled'
 
 // targetAdvice ends what is said against a declaration of an entry for every target: a header that differs between two targets
 // is not mended by an edit of the one declaration, nor by writing it anew.
 function targetAdvice(entry projectfile.ForeignEntry) returns String
-	return "" if entry.target.isSome() else diag.foreignEntryForEveryTarget()
+	return match entry.target 'target'
+		only gives ""
+		every gives diag.foreignEntryForEveryTarget()
+	end 'target'
 end 'targetAdvice'
 
 // neighboursOf are the other entries of the target whose files of declarations stand in the directory of entry's, which is one
@@ -874,11 +883,11 @@ function neighboursOf(entry projectfile.ForeignEntry, options Options) returns p
 end 'neighboursOf'
 
 // holderOf is the entry of neighbours whose file of declarations holds the place at.
-function holderOf(at ast.ErrorLocation, neighbours projectfile.ForeignEntries) returns Option with projectfile.ForeignEntry
+function holderOf(at ast.ErrorLocation, neighbours projectfile.ForeignEntries) returns projectfile.ForeignEntry throws Miss
 	for other in neighbours 'others'
-		if project.samePlace(at.file, b: other.output) then return Option.some(other.clone())
+		if project.samePlace(at.file, b: other.output) then return other.clone()
 	end 'others'
-	return Option.none
+	throw Miss.notFound
 end 'holderOf'
 
 // unwrittenDifference is what is said of a declaration that differs and is not on disk, so that there is nothing to correct in
@@ -945,23 +954,24 @@ function addAnswerDifferences(mutates errs diag.ErrorList, entry projectfile.For
 			condition or
 			note then continue 'findings'
 		end 'kind'
-		let held = holderOf(subject.at, neighbours: neighbours)
-		if isDifference and held.isSome() 'neighbours'
-			addNeighbourDifference(errs, said: said, at: subject.at, entry: entry, neighbour: held.unwrap(), isUnwritable: finding.isUnwritable)
-			continue 'findings'
-		end 'neighbours'
+		if isDifference 'difference'
+			if let held = try holderOf(subject.at, neighbours: neighbours) 'neighbours'
+				addNeighbourDifference(errs, said: said, at: subject.at, entry: entry, neighbour: held, isUnwritable: finding.isUnwritable)
+				continue 'findings'
+			end 'neighbours'
+		end 'difference'
 		var message as String
-		var settled = Option.none as Option with String
+		var settled = Settlement.single
 		if not isDifference 'gone'
 			if isShared 'shared'
 				message = diag.foreignNotInHeaderShared(said, output: entry.output, entry: entry.name, projectFile: entry.projectFileName()) if isFunction else diag.foreignConstantNotInHeaderShared(said, output: entry.output, entry: entry.name, projectFile: entry.projectFileName())
-				settled = Option.some(diag.foreignSettledShared(said, output: entry.output) if isFunction else diag.foreignConstantSettledShared(said, output: entry.output))
+				settled = Settlement.shared(diag.foreignSettledShared(said, output: entry.output) if isFunction else diag.foreignConstantSettledShared(said, output: entry.output))
 			end 'shared' else 'one'
 				message = "{diag.foreignNotInHeader(said, entry: entry.name, projectFile: entry.projectFileName())}{targetAdvice(entry)}"
 			end 'one'
 		end 'gone' else if isShared 'shared'
 			message = diag.foreignDiffersShared(said, output: entry.output, entry: entry.name, projectFile: entry.projectFileName())
-			settled = Option.some(diag.foreignSettledShared(said, output: entry.output))
+			settled = Settlement.shared(diag.foreignSettledShared(said, output: entry.output))
 		end 'shared' else if isAdded(subject.at.line, plan: plan) and project.samePlace(subject.at.file, b: entry.output) 'unwritten'
 			// Nothing of it is on disk to correct or to delete: what it takes from its directory is what differs.
 			message = unwrittenDifference(said, entry: entry, neighbours: neighbours)
@@ -975,7 +985,7 @@ end 'addAnswerDifferences'
 
 // addRefutedAt adds that message refutes the declaration name, which refuted takes with what is said of it where it is
 // settled.
-function addRefutedAt(mutates errs diag.ErrorList, name PlacedName, isFunction bool, consumes message String, consumes settled Option with String, mutates refuted Refutations)
+function addRefutedAt(mutates errs diag.ErrorList, name PlacedName, isFunction bool, consumes message String, consumes settled Settlement, mutates refuted Refutations)
 	refuted.push(Refutation.make(safeffigen.RefutedName.make(name.name.clone(), isFunction: isFunction), at: errs.count(), settled: settled))
 	errs.push(differenceAt(name.at, message: message))
 end 'addRefutedAt'

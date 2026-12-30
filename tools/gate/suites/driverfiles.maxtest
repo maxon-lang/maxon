@@ -65,7 +65,7 @@ end 'copyOf'
 // with the directories and the proofs given and no seed in its copy.
 function testRuns(root String, consumes directories StringArray, consumes proofs TaskProofs) returns DriverRuns
 	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
-	return DriverRuns.make(DriverTree.make(root, directories: directories, seed: Option.none, proofs: proofs), compiler: compiler.path, release: compilers.Release.make("none", compiler: compiler.path), node: nodeProgram)
+	return DriverRuns.make(DriverTree.make(root, directories: directories, seed: DriverSeed.unneeded, proofs: proofs), compiler: compiler.path, release: compilers.Release.make("none", compiler: compiler.path), node: nodeProgram)
 end 'testRuns'
 
 // driverTasksFailure runs the step as testRuns have it and gives what it failed with, or "" when it passed; the tree is removed.
@@ -84,7 +84,7 @@ test 'the copy is what git lists of the working tree'
 	let root = taskTree(names, texts: ["", "", "ignored.txt\n", "", "", "", ""])
 	git(root, args: ["add", "kept.txt", "gone.txt"])
 	sys.remove(FilePath.joinedSpelling(root, name: "gone.txt"))
-	let tree = DriverTree.make(root, directories: ["dir"], seed: Option.none, proofs: TaskProofs.create(0))
+	let tree = DriverTree.make(root, directories: ["dir"], seed: DriverSeed.unneeded, proofs: TaskProofs.create(0))
 	let copy = try tree.copied() otherwise panic("the tree cannot be copied")
 	var present = StringArray.create(0)
 	for name in names 'names'
@@ -96,7 +96,7 @@ end 'the copy is what git lists of the working tree'
 
 test 'a tree that is no git working tree is refused naming it'
 	let root = plainTree(["a.txt"], texts: [""])
-	let tree = DriverTree.make(root, directories: StringArray.create(0), seed: Option.none, proofs: TaskProofs.create(0))
+	let tree = DriverTree.make(root, directories: StringArray.create(0), seed: DriverSeed.unneeded, proofs: TaskProofs.create(0))
 	let copy = try tree.copied() otherwise (error) 'refused'
 		sys.removeTree(root)
 		if not error.text().contains("{root} is not a git working tree") then panic("the copy of a tree that git does not list failed with \"{error.text()}\"")
@@ -108,7 +108,7 @@ end 'a tree that is no git working tree is refused naming it'
 
 test 'every copy of a tree is at the same place and replaces the one before'
 	let root = taskTree(["a.txt"], texts: [""])
-	let tree = DriverTree.make(root, directories: StringArray.create(0), seed: Option.none, proofs: TaskProofs.create(0))
+	let tree = DriverTree.make(root, directories: StringArray.create(0), seed: DriverSeed.unneeded, proofs: TaskProofs.create(0))
 	let first = try tree.copied() otherwise panic("the tree cannot be copied")
 	let leftover = FilePath.joinedSpelling(first, name: "leftover.txt")
 	try sys.writeText(leftover, text: "") otherwise panic("cannot write {leftover}")
@@ -189,21 +189,30 @@ test 'a task whose proof is there before it runs fails the step naming it'
 	if not failure.contains(present) or not failure.contains("{driverTasksStep}: {packageTasks}: the task `{packageTask}`") then panic("the step failed with \"{failure}\", not naming {present} for the task before it ran")
 end 'a task whose proof is there before it runs fails the step naming it'
 
+function expectProofFailure(copy String, saying String)
+	try Proof.compilerThroughC1.verify(copy, context: "") otherwise (error) 'failed'
+		if not error.text().contains(saying) then panic("the proof failed with {error.text()}")
+		return
+	end 'failed'
+	panic("a compiler that the chain did not stamp passed as the chain's")
+end 'expectProofFailure'
+
 // The task `build` passes only for a compiler that the chain made, not one that a compiler built of itself and left unstamped.
 test 'the proof of the task build is a compiler whose stamp says the chain built it'
 	let copy = try sys.scratchDirectory("drivertasks-proof-") otherwise panic("no scratch directory")
 	let compiler = FilePath.joinedSpelling(copy, name: compilers.compilerPath())
 	try sys.makeDirectories(try sys.directoryOf(compiler) otherwise panic("no directory")) otherwise panic("cannot make the compiler's directory")
 	try sys.writeText(compiler, text: "") otherwise panic("cannot write the compiler")
-	let unstamped = try Proof.compilerThroughC1.failure(copy) otherwise panic("the proof could not be read")
+	expectProofFailure(copy, saying: "is missing, so nothing says that the chain built the compiler")
 	let stampPath = FilePath.joinedSpelling(copy, name: compilers.compilerStampPath())
 	try sys.writeText(stampPath, text: "built by hand\n") otherwise panic("cannot write the stamp")
-	let other = try Proof.compilerThroughC1.failure(copy) otherwise panic("the proof could not be read")
+	expectProofFailure(copy, saying: "begins `built by hand`")
 	try sys.writeText(stampPath, text: "{compilers.chainStampLine}\nsources x\n") otherwise panic("cannot write the stamp")
-	let chained = try Proof.compilerThroughC1.failure(copy) otherwise panic("the proof could not be read")
+	try Proof.compilerThroughC1.verify(copy, context: "") otherwise (error) 'failed'
+		sys.removeTree(copy)
+		panic("the chain's compiler failed the proof: {error.text()}")
+	end 'failed'
 	sys.removeTree(copy)
-	if not unstamped.isSome() or not other.isSome() then panic("a compiler that the chain did not stamp passed as the chain's")
-	if chained.isSome() then panic("the chain's compiler failed the proof")
 end 'the proof of the task build is a compiler whose stamp says the chain built it'
 
 // releaseRefusal is what the verb of the installed release over the root's file of tasks fails with, or "" when it passes.
@@ -261,8 +270,10 @@ function acknowledgeBuild(mutates child StreamingSubprocess, mutates pump ChildP
 	let started = Clock.nowMs()
 	while not output.said.contains(buildOutputLine) or not output.errors.contains(buildErrorLine) 'lines'
 		let event = pump.nextWithin(buildResponseMs, started: started, deadlineMs: buildResponseMs)
-		let stopped = output.took(event, until: Option.none)
-		if stopped.isSome() then throw sys.fail("before both launcher lines arrived the output {readEndText(stopped.unwrap())}")
+		match output.took(event, until: ReadGoal.endOfOutput) 'progress'
+			reading then break
+			stopped(reason) then throw sys.fail("before both launcher lines arrived the output {readEndText(reason)}")
+		end 'progress'
 	end 'lines'
 	try child.writeStdin("continue\n") otherwise (e) 'unwritten'
 		throw sys.fail("cannot acknowledge the launcher: {e.displayReason()}")
@@ -271,7 +282,7 @@ function acknowledgeBuild(mutates child StreamingSubprocess, mutates pump ChildP
 	let status = try child.wait(WaitDeadline.within(buildResponseMs as WaitDeadlineMs)) otherwise (e) 'unended'
 		throw sys.fail("cannot wait for the build task: {e.displayReason()}")
 	end 'unended'
-	if not status.exitCode().holds(buildAcknowledged) then throw sys.fail("the build task {status.description()}, expected an exit with {buildAcknowledged}")
+	if not status.exitedWith(buildAcknowledged) then throw sys.fail("the build task {status.description()}, expected an exit with {buildAcknowledged}")
 end 'acknowledgeBuild'
 
 test 'the build task streams both launcher outputs before exit and returns its exit code'

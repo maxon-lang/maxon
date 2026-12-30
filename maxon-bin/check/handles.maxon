@@ -118,40 +118,39 @@ function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.
 	for i in 0 upto reqs.count() 'requirements'
 		let sig = reqs.get(i).sig
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
-		let met = handleMethod(c, p: p, ms: ms, state: state, conformance: conformance, req: reqs.get(i))
-		if not met.isSome() 'refused'
+		let method = try handleMethod(c, p: p, ms: ms, state: state, conformance: conformance, req: reqs.get(i)) otherwise 'refused'
 			diag.pushConsequence(errs, code: diag.errNotAMessage, message: "'{name}' is not a message of '{names.first}'", module: c.modID, offset: off)
 			continue 'requirements'
 		end 'refused'
-		let method = met.unwrap()
 		if not isMessage(p, ms: ms, method: method) 'notMessage'
-			let declared = bodyDeclares(p, ms: ms, owner: origin, name: name)
+			let declared = ast.hasBodyMethod(p, ms: ms, t: origin, name: name)
 			let how = ", but not as an `export` or `public` instance method" if declared else " in an extension, not as an `export` or `public` method of the service"
 			let place = "on `{names.first}`" if declared else "in `service {names.first}`"
 			refuseNoMessage(c, p: p, ms: ms, state: state, name: name, off: off, msg: "`interface {names.second}` requires `{name}`, and `service {names.first}` implements it{how} — so it is not a message of `{names.first}`, and `{names.second}.handle` cannot send it to every service behind it. Declare `{name}` {place} as an `export` or `public` instance method", errs: errs)
 			continue 'requirements'
 		end 'notMessage'
 		if not givesBackAsRequired(c, p: p, ms: ms, off: off, state: state, req: reqs.get(i), method: method, errs: errs) then continue 'requirements'
-		let disagreement = messageDisagreement(p, ms: ms, method: method, service: names.first, iface: names.second, name: name)
-		if disagreement.isSome() then checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: disagreement.unwrap(), errs: errs)
+		try messageDisagreement(p, ms: ms, method: method, service: names.first, iface: names.second, name: name) otherwise (disagreement) 'refused'
+			checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: disagreement.message(), errs: errs)
+		end 'refused'
 	end 'requirements'
 end 'requireHandleMessages'
 
 // handleMethod is the method of the type state that a send of the requirement req through a handle runs, the one that the
-// module declaring the conformance finds (ast.methodLookup). There is none where the state lacks it, two extensions add it,
+// module declaring the conformance finds (ast.methodLookup). It misses where the state lacks it, two extensions add it,
 // an error refused it, or it does not fit the requirement: the conformance or the declaration is refused and says why, and
 // nothing of such a method may be read as the requirement's.
-function handleMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, conformance ast.Conformance, req ast.Requirement) returns Option with ast.FuncID
+function handleMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, conformance ast.Conformance, req ast.Requirement) returns ast.FuncID throws ast.Miss
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name.clone()
 	let method = onlyFound(ast.methodLookup(p, ms: ms, from: conformance.module, t: origin, name: name))
-	if method == ast.noFunc or refusedAsDeclared(p, ms: ms, m: method) then return Option.none
+	if method == ast.noFunc or refusedAsDeclared(p, ms: ms, m: method) then throw ast.Miss.notFound
 	// Judged as the conformance's own check judges it: for the declaration, through the interface that its clause writes.
 	let own = ast.selfType(ms.types, reads: p.types, declTy: origin)
 	let declared = requirementWith(p, ms: ms, iface: conformance.head, sig: req.sig)
 	let want = requirementThrough(p, ms: ms, own: own, req: declared, head: Through.make(conformance.headBrand, ty: conformance.head))
-	if declaredFit(c, p: p, ms: ms, m: method, sig: req.sig, own: own, want: want) != WitnessFit.fits then return Option.none
-	return Option.some(method)
+	if declaredFit(c, p: p, ms: ms, m: method, sig: req.sig, own: own, want: want) != WitnessFit.fits then throw ast.Miss.notFound
+	return method
 end 'handleMethod'
 
 // requirementWith is the requirement of iface whose signature is sig, at the bindings iface gives it.
@@ -171,23 +170,22 @@ end 'requirementWith'
 function givesBackAsRequired(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, state ast.TypeID, req ast.Requirement, method ast.FuncID, mutates errs diag.ErrorList) returns bool
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).sendErrTy == ast.noType or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).sendErrTy != ast.noType then return true
 	let question = ast.LinearQuestion.certainAt(ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs))
-	let linear = ast.firstLost(p, ms: ms, search: c.caps, kind: method, question: question)
-	if not linear.isSome() then return true
-	checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: ast.handleLosesArgumentsText(p, ms: ms, state: state, req: req, method: method, linear: linear.unwrap()), errs: errs)
+	let linear = try ast.firstLost(p, ms: ms, search: c.caps, kind: method, question: question) otherwise return true
+	checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: ast.handleLosesArgumentsText(p, ms: ms, state: state, req: req, method: method, linear: linear), errs: errs)
 	return false
 end 'givesBackAsRequired'
 
-// messageDisagreement is why the handle of service is no handle of iface for the message method, named name, where its send or
+// messageDisagreement throws why the handle of service is no handle of iface for the message method, named name, where its send or
 // the await of its reply may fail beyond what the requirement it meets declares, which a send through the interface handle
 // passes and awaits: the conformance holds its parameters, reply and error to the requirement's, its send fails with busy where
 // its policy may refuse it, and its await with serviceStopped where a stop of its service may drop it and the error it throws
 // lacks that case. A shedding policy may refuse at the send as any other may, so no message here fails busy at its await alone.
-function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncID, service String, iface String, name String) returns Option with String
+function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncID, service String, iface String, name String) throws Refusal
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
 	if ast.answersBusy(handler, voidTy: p.builtins.voidTy) 'refused'
-		return Option.some("the message '{service}.{name}' replies and names a policy that may refuse it while its service is behind, so its send may fail with busy, which a send through the interface handle cannot, and a send through '{iface}.handle' fails and is awaited only as '{iface}.{name}' declares for every service behind it: send it through '{service}.handle', whose sender handles what it may fail with")
+		throw Refusal.because("the message '{service}.{name}' replies and names a policy that may refuse it while its service is behind, so its send may fail with busy, which a send through the interface handle cannot, and a send through '{iface}.handle' fails and is awaited only as '{iface}.{name}' declares for every service behind it: send it through '{service}.handle', whose sender handles what it may fail with")
 	end 'refused'
-	if not ast.awaitWidens(ms.types, reads: p.types, f: handler) then return Option.none
+	if not ast.awaitWidens(ms.types, reads: p.types, f: handler) then return
 	let thrown = ast.replyErrorOf(handler)
 	let needed = "a case `{ast.serviceStoppedCaseName}`"
 	var remedy = ""
@@ -196,7 +194,7 @@ function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncI
 	end 'silent' else 'throws'
 		remedy = "give '{nameOfType(p, ms: ms, t: thrown)}' {needed}"
 	end 'throws'
-	return Option.some("the reply of '{service}.{name}' may fail with {ast.serviceStoppedCaseName}, since a stop of '{service}' may drop the queued messages, and '{iface}.{name}' does not declare it: {remedy}, or send it through '{service}.handle'")
+	throw Refusal.because("the reply of '{service}.{name}' may fail with {ast.serviceStoppedCaseName}, since a stop of '{service}' may drop the queued messages, and '{iface}.{name}' does not declare it: {remedy}, or send it through '{service}.handle'")
 end 'messageDisagreement'
 
 // callInterfaceSend types a send through an interface handle of the requirement of its interface named so: its arguments

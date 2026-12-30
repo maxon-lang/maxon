@@ -71,15 +71,11 @@ end 'windowsMemberRefusal'
 // elfFormOf is what an ELF file is to a link for a processor.
 function elfFormOf(file ByteArray, image target.FileSpan, arch ast.TargetArch) returns MemberForm throws target.FieldError
 	let identity = try elfIdentityOf(file, image: image)
-	let own = match target.elfArchOf(identity.machine) 'arch'
-		some(found) gives found == arch
-		none gives false
-	end 'arch'
+	let own = try (target.elfArchOf(identity.machine) == arch) otherwise false
 	if not own then return MemberForm.unread(MemberRefusal.otherProcessor(elfProcessorOf(identity.machine).name()))
-	match unlinkedElfForm(identity) 'form'
-		some(what) then return MemberForm.unread(MemberRefusal.otherFormat(what.clone()))
-		none then break
-	end 'form'
+	try requireLinkedElfForm(identity) otherwise (form) 'unread'
+		return MemberForm.unread(MemberRefusal.otherFormat(form.describe()))
+	end 'unread'
 	return match elfSystemOf(identity.osAbi) 'system'
 		targeted gives MemberForm.elfObject
 		other(called) gives MemberForm.unread(MemberRefusal.otherTarget("an object for {called}"))

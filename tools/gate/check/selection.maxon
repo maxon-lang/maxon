@@ -76,7 +76,7 @@ function classify(root String, path String) returns PathKind
 	end 'benchmark'
 	if path.startsWith(suites.corpusDirectory) and (path.endsWith(programExtension) or path.endsWith(fixExtension) or path.endsWith(fixedExtension)) 'program'
 		// The corpus refuses the files of a project of tests of its own as programs (directoryRole in maxon-bin/driver/test.maxon).
-		if suites.testProjectOf(root, path: path).isSome() then return PathKind.noCase
+		if suites.inTestProject(root, path: path) then return PathKind.noCase
 		if present(root, path: programCase(path)) then return PathKind.program
 		return PathKind.noCase
 	end 'program'
@@ -103,31 +103,36 @@ function programCase(path String) returns String
 	return "{stem}{fixExtension}"
 end 'programCase'
 
+function hasTestedLibraryModule(root String, path String) returns bool
+	if let _ = try testedLibraryModule(root, path: path) 'found'
+		return true
+	end 'found'
+	return false
+end 'hasTestedLibraryModule'
+
 // testedLibraryModule is the module of the library, by its directory below stdlib/, of a changed file of tests of it (libraryTest),
 // when that directory holds a file of tests that `stdlib's tests` runs: the base of the library (core, _helpers) as any other
-// module. Any other path has none.
-function testedLibraryModule(root String, path String) returns Option with String
-	if classify(root, path: path) != PathKind.libraryTest then return Option.none
+// module.
+function testedLibraryModule(root String, path String) returns String throws Miss
+	if classify(root, path: path) != PathKind.libraryTest then throw Miss.notFound
 	let below = try path.cutPrefix(libraryDirectory) otherwise panic("gate: {path} is no path of the library")
 	var parts = below.split("/")
 	_ = try parts.pop() otherwise panic("gate: a path of stdlib/ with no name")
-	if parts.count() == 0 then return Option.none
+	if parts.count() == 0 then throw Miss.notFound
 	let module = parts.joined(separator: "/")
 	let files = try suites.libraryTestFiles(root, module: module) otherwise (error) 'unlisted'
 		panic("gate: {error.text()}")
 	end 'unlisted'
-	if files.count() == 0 then return Option.none
-	return Option.some(module)
+	if files.count() == 0 then throw Miss.notFound
+	return module
 end 'testedLibraryModule'
 
 // testedLibraryModules are the modules of the paths (testedLibraryModule), each once, in the order of the paths.
 function testedLibraryModules(root String, paths StringArray) returns StringArray
 	var modules = StringArray.create(0)
 	for path in paths 'paths'
-		match testedLibraryModule(root, path: path) 'module'
-			some(m) then once(modules, path: m)
-			none then continue 'paths'
-		end 'module'
+		let m = try testedLibraryModule(root, path: path) otherwise continue 'paths'
+		once(modules, path: m)
 	end 'paths'
 	return modules
 end 'testedLibraryModules'

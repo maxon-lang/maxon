@@ -27,10 +27,18 @@ let pathSeparator = "/"
 
 let workingDirectory = "."
 
-// filterFault is why no filter can name the file; none where one can.
-function filterFault(file String) returns Option with String
-	if not file.contains(filterSeparator) then return Option.none
-	return Option.some("{file}: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it")
+union FilterFault implements Error
+	unfilterable(file String)
+
+	function message() returns String
+		return match self 'fault'
+			unfilterable(file) gives "{file}: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it"
+		end 'fault'
+	end 'message'
+end 'FilterFault'
+
+function filterFault(file String) throws FilterFault
+	if file.contains(filterSeparator) then throw FilterFault.unfilterable(file.clone())
 end 'filterFault'
 
 // testRunArguments are the compiler's arguments that run the tests of the named files of the directory dir. A filter is a file's
@@ -54,11 +62,7 @@ end 'testRunArguments'
 
 // runDirectoryOf is the directory that `maxon test` is given to run the file of the repository at root.
 function runDirectoryOf(root String, file String) returns String
-	match testProjectOf(root, path: file) 'project'
-		some(project) then return project.clone()
-		none then break
-	end 'project'
-	return directoryOfFile(file)
+	return try testProjectOf(root, path: file) otherwise directoryOfFile(file)
 end 'runDirectoryOf'
 
 // directoryOfFile is the directory of the file, a path from the repository's root with slashes: workingDirectory for one of the root.
@@ -69,16 +73,20 @@ export function directoryOfFile(file String) returns String
 	return parts.joined(separator: pathSeparator)
 end 'directoryOfFile'
 
+enum TestProjectMiss implements Error
+	notFound
+end 'TestProjectMiss'
+
 // testProjectOf is the project of tests of its own, in the repository at root, that holds the path, as tests/servers/ holds its files:
-// the outermost directory below the corpus's that holds a project file, a project of the corpus's own directory of projects being a case and none.
-export function testProjectOf(root String, path String) returns Option with String
-	if not path.startsWith(corpusDirectory) or path.startsWith(corpusProjectsDirectory) then return Option.none
+// the outermost directory below the corpus's that holds a project file, a project of the corpus's own directory of projects being a case instead.
+function testProjectOf(root String, path String) returns String throws TestProjectMiss
+	if not path.startsWith(corpusDirectory) or path.startsWith(corpusProjectsDirectory) then throw TestProjectMiss.notFound
 	var dir = ""
 	for part in path.split(pathSeparator) 'parts'
-		if dir.startsWith(corpusDirectory) and holdsProjectFile(root, dir: dir) then return Option.some(dir.clone())
+		if dir.startsWith(corpusDirectory) and holdsProjectFile(root, dir: dir) then return dir
 		dir = "{dir}{pathSeparator}{part}" if dir != "" else part.clone()
 	end 'parts'
-	return Option.none
+	throw TestProjectMiss.notFound
 end 'testProjectOf'
 
 function holdsProjectFile(root String, dir String) returns bool

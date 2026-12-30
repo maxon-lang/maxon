@@ -10,15 +10,27 @@ let instructionTarget = "--target=x64-linux"
 
 let instructionFallback = "per 1000 lines"
 
+union Input
+	counted(instructions Count)
+	refused
+
+	function isCounted() returns bool
+		return match self 'input'
+			counted(_) gives true
+			refused gives false
+		end 'input'
+	end 'isCounted'
+end 'Input'
+
 // The earlier compiler's count of its own build is already in the table. Multiplying its index by the ratio on
 // those very inputs keeps source growth out of the index, without having to keep that compiler. Only a compiler
 // refusal of the sources of every row to compare with (countedAgainst) takes the comparison per thousand lines.
-function instructionLink(raw Count, lines Count, previous Row, onPrevious Option with Count) returns InstructionCount throws sys.Failure
+function instructionLink(raw Count, lines Count, previous Row, onPrevious Input) returns InstructionCount throws sys.Failure
 	let before = previous.instructions.clone()
 	if raw == 0 or before.raw == 0 or before.index <= 0.0 then throw sys.fail("no instruction count to compare")
 	match onPrevious 'input'
-		some(count) then return InstructionCount.make(raw, index: before.index * ((count as FullRangeFloat) / (before.raw as FullRangeFloat)), basis: previous.commit)
-		none then break
+		counted(count) then return InstructionCount.make(raw, index: before.index * ((count as FullRangeFloat) / (before.raw as FullRangeFloat)), basis: previous.commit)
+		refused then break
 	end 'input'
 	let oldLines = compiledLines(previous.lines, library: previous.library)
 	if oldLines == 0 or lines == 0 then throw sys.fail("no compiled lines for the instruction comparison")
@@ -32,7 +44,7 @@ end 'linuxPath'
 
 // The count is of a cold build of one committed tree, including its own runtime and library. The same arguments on both
 // inputs leave the version defines at their defaults. A failed launch or counter is never a compiler refusal.
-function countedInput(root String, tree String, work String, revision String, spelling hosts.OutputSpelling) returns Option with Count throws sys.Failure
+function countedInput(root String, tree String, work String, revision String, spelling hosts.OutputSpelling) returns Input throws sys.Failure
 	let archive = FilePath.joinedSpelling(work, name: "sources.tar")
 	let commit = try sys.gitOutput(tree, args: ["rev-parse", "--verify", "--end-of-options", "{revision}^\{commit\}"])
 	_ = try sys.gitOutput(tree, args: ["archive", "--format=tar", "--output={archive}", commit.clone(), "--", "maxon-bin", "runtime", "stdlib"])
@@ -45,12 +57,12 @@ function countedInput(root String, tree String, work String, revision String, sp
 end 'countedInput'
 
 // Python itself exits 2 when the launcher is missing. Only the launcher can say that the compiler refused this input.
-function instructionReading(output String, succeeded bool, refused bool, problem String) returns Option with Count throws sys.Failure
-	if refused and output == "build refused" then return Option.none
+function instructionReading(output String, succeeded bool, refused bool, problem String) returns Input throws sys.Failure
+	if refused and output == "build refused" then return Input.refused
 	if not succeeded then throw sys.fail("WSL: {problem}")
 	let count = try Count.fromString(output) otherwise throw sys.fail("WSL returned no instruction count")
 	if count == 0 then throw sys.fail("WSL returned a zero instruction count")
-	return Option.some(count)
+	return Input.counted(count)
 end 'instructionReading'
 
 function countInstructions(root String, tree String, work String, options Options, record Record) returns InstructionCount throws sys.Failure
@@ -63,18 +75,21 @@ function countInstructions(root String, tree String, work String, options Option
 	if not built.succeeded then throw sys.fail("Linux C2: {built.endText()}: {sys.firstLine(built.output)}")
 	let spelling = try hosts.outputSpelling(tree, compiler: c1)
 	let own = try countedInput(root, tree: tree, work: work, revision: record.commit, spelling: spelling)
-	if not own.isSome() then throw sys.fail("the Linux compiler refused its own tree")
-	let raw = own.unwrap()
+	var raw as Count
+	match own 'own'
+		counted(n) then raw = n
+		refused then throw sys.fail("the Linux compiler refused its own tree")
+	end 'own'
 	let text = try sys.readText(try sys.absolute(root, path: options.table))
 	let against = try countedAgainst(text, record: record, control: options.control)
 	if against.isEmpty() then return InstructionCount.make(raw, index: 100.0, basis: "")
 	let lines = compiledLines(record.lines, library: record.library)
 	for previous in against 'against'
-		var compared = Option.some(raw)
+		var compared = Input.counted(raw)
 		if not sameCommit(record.commit, b: previous.commit) then compared = try countedInput(root, tree: root, work: work, revision: previous.commit, spelling: spelling)
-		if compared.isSome() then return try instructionLink(raw, lines: lines, previous: previous, onPrevious: compared)
+		if compared.isCounted() then return try instructionLink(raw, lines: lines, previous: previous, onPrevious: compared)
 	end 'against'
-	return try instructionLink(raw, lines: lines, previous: against.get(against.count() - 1), onPrevious: Option.none)
+	return try instructionLink(raw, lines: lines, previous: against.get(against.count() - 1), onPrevious: Input.refused)
 end 'countInstructions'
 
 function noteInstructions(root String, tree String, work String, options Options, mutates record Record)

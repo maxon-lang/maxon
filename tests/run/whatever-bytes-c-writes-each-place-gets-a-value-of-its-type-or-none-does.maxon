@@ -58,8 +58,6 @@ typealias Fews = Array with Few
 
 foreign pointer Stream
 
-typealias MaybeStream = Option with Stream
-
 type Inner
 	export var wide as Wide
 	export var digits as Digits
@@ -85,7 +83,15 @@ type Row
 end 'Row'
 
 foreign type Writes has library writesName
-	foreign function which_copy(from Bytes, mutates n Few, mutates row Row, mutates list Fews, sets stream Option with Stream) returns Few
+	foreign function which_copy(from Bytes, mutates n Few, mutates row Row, mutates list Fews, sets stream ForeignPointer) returns Few
+
+	// ended tells whether C set a stream.
+	export static function ended(address ForeignPointer) returns String
+		if address == ForeignPointer.none then return "none"
+		let stream = try Stream.taking(address) otherwise panic("an address of C is no stream")
+		stream.abandon()
+		return "given"
+	end 'ended'
 end 'Writes'
 
 foreign type Leaves has library leavesLibraries
@@ -263,28 +269,16 @@ function replyOf(state RandomBits) returns Reply
 	return reply
 end 'replyOf'
 
-function ended(consumes stream MaybeStream) returns String
-	return match consumes stream 'stream'
-		some(given) gives abandoned(given)
-		none gives "none"
-	end 'stream'
-end 'ended'
-
-function abandoned(consumes stream Stream) returns String
-	stream.abandon()
-	return "given"
-end 'abandoned'
-
 // given makes the call and tells what each place has after it.
 function given(mutates c Writes, bytes Bytes) returns String
 	var n = 15 as Few
 	var row = Row.sample()
 	var list = [11, 12, 13] as Fews
-	var stream as MaybeStream
+	var stream as ForeignPointer
 	let result = try c.which_copy(bytes, n: n, row: row, list: list, stream: stream) otherwise (e) 'failed'
 		return "{callText(e)} {n} {row.shown()} {list.joined(" ")}"
 	end 'failed'
-	return "{result} {n} {row.shown()} {list.joined(" ")} {ended(stream)}"
+	return "{result} {n} {row.shown()} {list.joined(" ")} {Writes.ended(stream)}"
 end 'given'
 
 let unchanged = "outOfRange(which_copy) 15 true 1 0.5 7 8 9 11 12 13"

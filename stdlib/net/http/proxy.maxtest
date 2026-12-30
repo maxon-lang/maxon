@@ -19,8 +19,8 @@ end 'credentialsText'
 
 function fieldText(server HttpProxyServer) returns String
 	return match server.credentials 'held'
-		some(value) gives value.value()
-		none gives "none"
+		basic(value) gives value.value()
+		anonymous gives "none"
 	end 'held'
 end 'fieldText'
 
@@ -104,11 +104,11 @@ function headFor(url String, proxy String) returns String
 	var request = proxyRequest(url)
 	try request.setHeader("proxy-authorization", value: CallersField) otherwise panic("a field")
 	let target = try httpConnectTargetOf(request.url()) otherwise panic("a target for {url}")
-	var forProxy = core.Option.none as core.Option with HttpProxyServer
+	var route = HttpRoute.direct
 	if not proxy.isEmpty() 'named'
-		forProxy = core.Option.some(try HttpProxyServer.at(proxy) otherwise panic("a proxy's address"))
+		route = HttpRoute.forwarded(try HttpProxyServer.at(proxy) otherwise panic("a proxy's address"))
 	end 'named'
-	return httpBuildRequest(request, target: target, forProxy: forProxy)
+	return httpBuildRequest(request, target: target, route: route)
 end 'headFor'
 
 test 'A head for a proxy asks for the whole URL, with no user, password or fragment'
@@ -126,7 +126,7 @@ test 'The Host of a caller stays in its field, and the line keeps the authority 
 	request.setBody("b")
 	let target = try httpConnectTargetOf(request.url()) otherwise panic("a target")
 	let server = try HttpProxyServer.at("p:1") otherwise panic("a proxy's address")
-	expectRead("Host", got: httpBuildRequest(request, target: target, forProxy: core.Option.some(server)), want: "GET http://example.com/ HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\nContent-Length: 1\r\n\r\nb")
+	expectRead("Host", got: httpBuildRequest(request, target: target, route: HttpRoute.forwarded(server)), want: "GET http://example.com/ HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\nContent-Length: 1\r\n\r\nb")
 end 'The Host of a caller stays in its field, and the line keeps the authority of the URL'
 
 function connectHead(url String, proxy String) returns String

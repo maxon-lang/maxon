@@ -12,15 +12,15 @@ type HttpCall
 	var method as HttpMethod
 	var url as String
 	var headers as HttpHeaders
-	var body as Option with String
+	var body as SuppliedText
 	var deadline as HttpExchangeDeadlineMs
 
 	static function get(url String) returns Self
-		return Self{method: HttpMethod.get, url: url.clone(), headers: HttpHeaders.create(), body: Option.none, deadline: httpDeadlineMs}
+		return Self{method: HttpMethod.get, url: url.clone(), headers: HttpHeaders.create(), body: SuppliedText.omitted, deadline: httpDeadlineMs}
 	end 'get'
 
 	static function post(url String, body String) returns Self
-		return Self{method: HttpMethod.post, url: url.clone(), headers: HttpHeaders.create(), body: Option.some(body.clone()), deadline: httpDeadlineMs}
+		return Self{method: HttpMethod.post, url: url.clone(), headers: HttpHeaders.create(), body: SuppliedText.given(body.clone()), deadline: httpDeadlineMs}
 	end 'post'
 
 	// The name and the value are the program's own, which a head may carry.
@@ -39,9 +39,9 @@ type HttpReply
 		return Self{status: status, headers: headers.clone(), body: body.clone()}
 	end 'make'
 
-	function header(name String) returns Option with String
-		let value = try self.headers.get(name) otherwise return Option.none
-		return Option.some(value.clone())
+	function header(name String) returns String throws Miss
+		let value = try self.headers.get(name) otherwise throw Miss.notFound
+		return value.clone()
 	end 'header'
 end 'HttpReply'
 
@@ -125,8 +125,8 @@ type LiveHttp implements HttpDoor
 			try request.setHeader(name, value: value) otherwise panic("LiveHttp.send: a header the call holds is one a head carries")
 		end 'headers'
 		match call.body 'body'
-			some(text) then request.setBody(text)
-			none then break
+			given(text) then request.setBody(text)
+			omitted then break
 		end 'body'
 		var limits = HttpClientLimits.create()
 		limits.timeoutMs = call.deadline

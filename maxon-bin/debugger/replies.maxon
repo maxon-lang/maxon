@@ -37,14 +37,81 @@ export enum PauseStand
 	onBrokenStack
 
 	// location is the word for a stop that is not in the program's own code, which its motions are refused with.
-	function location() returns Option with String
+	function location() returns String throws Miss
 		return match self 'stand'
-			inProgram gives Option.none
-			outsideProgram gives Option.some(pausedOutsideProgram.clone())
-			onBrokenStack gives Option.some(pausedOnBrokenStack.clone())
+			inProgram throws Miss.notFound
+			outsideProgram gives pausedOutsideProgram.clone()
+			onBrokenStack gives pausedOnBrokenStack.clone()
 		end 'stand'
 	end 'location'
 end 'PauseStand'
+
+// GreenSubject is the thread that a walk, a selection or an answer is of: the stopped thread, or a green thread.
+export union GreenSubject
+	stoppedThread
+	green(id Count)
+
+	export function id() returns Count throws Miss
+		return match self 'subject'
+			stoppedThread throws Miss.notFound
+			green(id) gives id
+		end 'subject'
+	end 'id'
+
+	// field is the green thread's id under a key after a comma, nothing for the stopped thread.
+	function field(key String) returns String
+		return match self 'subject'
+			stoppedThread gives ""
+			green(id) gives countField(key, value: id)
+		end 'subject'
+	end 'field'
+end 'GreenSubject'
+
+// GreenMount is what green thread an OS thread runs.
+export union GreenMount
+	noGreen
+	running(id Count)
+
+	export function id() returns Count throws Miss
+		return match self 'mount'
+			noGreen throws Miss.notFound
+			running(id) gives id
+		end 'mount'
+	end 'id'
+
+	function field(key String) returns String
+		return match self 'mount'
+			noGreen gives ""
+			running(id) gives countField(key, value: id)
+		end 'mount'
+	end 'field'
+end 'GreenMount'
+
+// OsMount is what OS thread runs a green thread.
+export union OsMount
+	unmounted
+	mounted(os Count)
+
+	function isMounted() returns bool
+		return match self 'mount'
+			unmounted gives false
+			mounted gives true
+		end 'mount'
+	end 'isMounted'
+
+	function field(key String) returns String
+		return match self 'mount'
+			unmounted gives ""
+			mounted(os) gives countField(key, value: os)
+		end 'mount'
+	end 'field'
+end 'OsMount'
+
+// RefusedAt is the instruction that the refusal of an address names the start of, where it names one.
+export union RefusedAt
+	noInstruction
+	instruction(at Count)
+end 'RefusedAt'
 
 // StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none; fired are the breakpoints that stopped it, each
 // owner's.
@@ -61,11 +128,10 @@ export type StopReport
 	export var backtrace as Backtrace
 	export var stand as PauseStand
 	export var fired as FiredHolds
-	// green is the green thread the stopped thread runs, none where it runs none.
-	export var green as Option with Count
+	export var green as GreenMount
 
 	export static function make(reason StopReason, consumes fault String, consumes functionName String, file mxdbg.MxdbgIndex, line Count, column Count, offset Count, machine Count, consumes source SourceLines, consumes backtrace Backtrace) returns StopReport
-		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, backtrace: backtrace, stand: PauseStand.inProgram, fired: FiredHolds.create(0), green: Option.none}
+		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, backtrace: backtrace, stand: PauseStand.inProgram, fired: FiredHolds.create(0), green: GreenMount.noGreen}
 	end 'make'
 
 	// conditionUnreadable is whether an owner's breakpoint stopped the program because its condition could not be read there.
@@ -90,11 +156,11 @@ export type BreakAnswer
 	export var candidates as StringArray
 	export var reason as String
 	export var target as String
-	export var instructionStart as Option with Count
+	export var instructionStart as RefusedAt
 	export var condition as String
 
 	export static function make(consumes action String, consumes functionName String, file mxdbg.MxdbgIndex, line Count, consumes offsets project.CountList) returns BreakAnswer
-		return BreakAnswer{action: action, functionName: functionName, file: file, line: line, offsets: offsets, views: StopViews.create(0), candidates: StringArray.create(0), reason: "", target: "", instructionStart: Option.none, condition: ""}
+		return BreakAnswer{action: action, functionName: functionName, file: file, line: line, offsets: offsets, views: StopViews.create(0), candidates: StringArray.create(0), reason: "", target: "", instructionStart: RefusedAt.noInstruction, condition: ""}
 	end 'make'
 end 'BreakAnswer'
 
@@ -149,13 +215,25 @@ export type ThreadPlace
 	end 'make'
 end 'ThreadPlace'
 
-// ThreadStand is where a thread stands as `threads` lists it: its place, none where it stands in no code of the image or its
-// frames cannot be read, and whether its code is the system's, outside the image.
+// StandPlace is the place of a thread's stand, unplaced where it stands in no code of the image or its frames cannot be read.
+export union StandPlace
+	unplaced
+	at(place ThreadPlace)
+
+	export function spot() returns ThreadPlace throws Miss
+		return match self 'stand'
+			unplaced throws Miss.notFound
+			at(place) gives place.clone()
+		end 'stand'
+	end 'spot'
+end 'StandPlace'
+
+// ThreadStand is where a thread stands as `threads` lists it: its place, and whether its code is the system's, outside the image.
 export type ThreadStand
-	export var place as Option with ThreadPlace
+	export var place as StandPlace
 	export var system as bool
 
-	export static function make(consumes place Option with ThreadPlace, system bool) returns ThreadStand
+	export static function make(consumes place StandPlace, system bool) returns ThreadStand
 		return ThreadStand{place: place, system: system}
 	end 'make'
 end 'ThreadStand'
@@ -164,12 +242,12 @@ end 'ThreadStand'
 // stands.
 export type OsThreadRow
 	export var id as Count
-	export var green as Option with Count
+	export var green as GreenMount
 	export var stopped as bool
 	export var stand as ThreadStand
 
 	export static function make(id Count, stopped bool, consumes stand ThreadStand) returns OsThreadRow
-		return OsThreadRow{id: id, green: Option.none, stopped: stopped, stand: stand}
+		return OsThreadRow{id: id, green: GreenMount.noGreen, stopped: stopped, stand: stand}
 	end 'make'
 end 'OsThreadRow'
 
@@ -178,10 +256,10 @@ export type GreenRow
 	export var id as Count
 	export var status as String
 	export var held as bool
-	export var os as Option with Count
+	export var os as OsMount
 	export var stand as ThreadStand
 
-	export static function make(id Count, consumes status String, held bool, consumes os Option with Count, consumes stand ThreadStand) returns GreenRow
+	export static function make(id Count, consumes status String, held bool, consumes os OsMount, consumes stand ThreadStand) returns GreenRow
 		return GreenRow{id: id, status: status, held: held, os: os, stand: stand}
 	end 'make'
 end 'GreenRow'
@@ -214,15 +292,15 @@ function greenEventName(action GreenAction) returns String
 	end 'action'
 end 'greenEventName'
 
-// GreenAnswer is the answer of `gt`, `gt-park` or `gt-resume`: the id it names (none for a cleared selection), its result,
-// and why it was refused, empty for none.
+// GreenAnswer is the answer of `gt`, `gt-park` or `gt-resume`: the thread it names (the stopped one for a cleared selection),
+// its result, and why it was refused, empty for none.
 export type GreenAnswer
 	export var action as GreenAction
-	export var id as Option with Count
+	export var id as GreenSubject
 	export var result as String
 	export var reason as String
 
-	export static function make(action GreenAction, consumes id Option with Count, consumes result String, consumes reason String) returns GreenAnswer
+	export static function make(action GreenAction, consumes id GreenSubject, consumes result String, consumes reason String) returns GreenAnswer
 		return GreenAnswer{action: action, id: id, result: result, reason: reason}
 	end 'make'
 end 'GreenAnswer'
@@ -230,8 +308,8 @@ end 'GreenAnswer'
 export union DebugReply
 	breakpoint(answer BreakAnswer)
 	stopped(stop StopReport)
-	// walked is a backtrace: of a green thread where green names one, and why it has no frames where reason is not empty.
-	walked(backtrace Backtrace, green Option with Count, reason String)
+	// walked is a backtrace of a thread, and why it has no frames where reason is not empty.
+	walked(backtrace Backtrace, green GreenSubject, reason String)
 	// frameSelected is the logical frame `frame` selected.
 	frameSelected(frame Frame)
 	threads(view ThreadsView)
@@ -240,9 +318,9 @@ export union DebugReply
 	value(tree ValueTree)
 	exited(code Count)
 	crashed(status Count)
-	// lost is the end of a program whose exit is not known, for a reason (LossReason.words), and why part of its tree may run on, none where
-	// all of it is known to have ended.
-	lost(reason String, unended Option with String)
+	// lost is the end of a program whose exit is not known, for a reason (LossReason.words), and why part of its tree may run on, `whole`
+	// where all of it is known to have ended.
+	lost(reason String, unended toolchild.EndedTree)
 	timedOut(waitingFor String)
 	failed(message String)
 	help(commands StringArray)
@@ -257,7 +335,7 @@ function eventLine(reply DebugReply, sources SourceFiles) returns String
 	return match reply 'which'
 		breakpoint(answer) gives breakpointObject(answer, sources: sources)
 		stopped(stop) gives stopObject(stop, sources: sources)
-		walked(backtrace, green, reason) gives "\{\"event\":\"backtrace\"{optionalCount("green", value: green)},{backtraceFields("frames", backtrace: backtrace, reason: noBacktraceReason if reason == "" else reason.clone(), sources: sources)}\}"
+		walked(backtrace, green, reason) gives "\{\"event\":\"backtrace\"{green.field("green")},{backtraceFields("frames", backtrace: backtrace, reason: noBacktraceReason if reason == "" else reason.clone(), sources: sources)}\}"
 		frameSelected(frame) gives "\{\"event\":\"frame\",{frameFields(frame, sources: sources)}\}"
 		threads(view) gives threadsObject(view, sources: sources)
 		greenThread(answer) gives greenObject(answer)
@@ -318,15 +396,16 @@ function breakpointObject(answer BreakAnswer, sources SourceFiles) returns Strin
 	if answer.reason != "" then out = "{out},\"reason\":{jsonrpc.quotedText(answer.reason)}"
 	if answer.condition != "" then out = "{out},\"condition\":{jsonrpc.quotedText(answer.condition)}"
 	return match answer.instructionStart 'start'
-		some(at) gives "{out},\"instructionStart\":{jsonrpc.quotedText(hexWord(at))}\}"
-		none gives "{out}\}"
+		instruction(at) gives "{out},\"instructionStart\":{jsonrpc.quotedText(hexWord(at))}\}"
+		noInstruction gives "{out}\}"
 	end 'start'
 end 'breakpointObject'
 
 function stopObject(stop StopReport, sources SourceFiles) returns String
 	var out = "\{\"event\":\"stop\",\"reason\":{jsonrpc.quotedText(stop.reason.name)}"
-	let location = stop.stand.location()
-	if location.isSome() then out = "{out},\"location\":{jsonrpc.quotedText(location.unwrap())}"
+	if let location = try stop.stand.location() 'outside'
+		out = "{out},\"location\":{jsonrpc.quotedText(location)}"
+	end 'outside'
 	if stop.conditionUnreadable(BreakOwner.console) then out = "{out},\"condition\":{jsonrpc.quotedText(conditionUnreadableWord)}"
 	if stop.fault != "" then out = "{out},\"fault\":{jsonrpc.quotedText(stop.fault)}"
 	out = "{out}{placeFields(stop.functionName, file: stop.file, line: stop.line, sources: sources)},\"col\":{stop.column},\"offset\":{jsonrpc.quotedText(hexWord(stop.offset))},\"machine\":{stop.machine}"
@@ -340,13 +419,10 @@ function backtraceFields(key String, backtrace Backtrace, reason String, sources
 	return "{list},\"{key}Truncated\":true" if backtrace.more else list
 end 'backtraceFields'
 
-// optionalCount is a count under its key after a comma, nothing for none.
-function optionalCount(key String, value Option with Count) returns String
-	return match value 'value'
-		some(n) gives ",\"{key}\":{n}"
-		none gives ""
-	end 'value'
-end 'optionalCount'
+// countField is a count under its key after a comma.
+function countField(key String, value Count) returns String
+	return ",\"{key}\":{value}"
+end 'countField'
 
 // placeFields are a place's function, when it is in one, and its file and line.
 function placeFields(functionName String, file mxdbg.MxdbgIndex, line Count, sources SourceFiles) returns String
@@ -374,8 +450,8 @@ function threadPlaceText(stand ThreadStand, sources SourceFiles, rendering Rende
 		text gives systemPhrase(stand)
 	end 'system'
 	return match stand.place 'place'
-		some(p) gives "{placeText(p, sources: sources, rendering: rendering)}{system}"
-		none gives system
+		at(p) gives "{placeText(p, sources: sources, rendering: rendering)}{system}"
+		unplaced gives system
 	end 'place'
 end 'threadPlaceText'
 
@@ -393,17 +469,20 @@ end 'runtimePhrase'
 // systemPhrase is a thread's phrase of being in a system call, after its place where it has one.
 function systemPhrase(stand ThreadStand) returns String
 	if not stand.system then return ""
-	return ",{systemText}" if stand.place.isSome() else systemText
+	return match stand.place 'place'
+		at gives ",{systemText}"
+		unplaced gives systemText.clone()
+	end 'place'
 end 'systemPhrase'
 
 function threadsObject(view ThreadsView, sources SourceFiles) returns String
 	var os = StringArray.create(0)
 	for t in view.os 'os'
-		os.push("\{\"id\":{t.id}{optionalCount("green", value: t.green)},\"stopped\":{t.stopped}{threadPlaceText(t.stand, sources: sources, rendering: Rendering.events)}\}")
+		os.push("\{\"id\":{t.id}{t.green.field("green")},\"stopped\":{t.stopped}{threadPlaceText(t.stand, sources: sources, rendering: Rendering.events)}\}")
 	end 'os'
 	var green = StringArray.create(0)
 	for g in view.green 'green'
-		green.push("\{\"id\":{g.id},\"status\":{jsonrpc.quotedText(g.status)},\"held\":{g.held}{optionalCount("os", value: g.os)}{threadPlaceText(g.stand, sources: sources, rendering: Rendering.events)}\}")
+		green.push("\{\"id\":{g.id},\"status\":{jsonrpc.quotedText(g.status)},\"held\":{g.held}{g.os.field("os")}{threadPlaceText(g.stand, sources: sources, rendering: Rendering.events)}\}")
 	end 'green'
 	return "\{\"event\":\"threads\",\"scheduler\":{view.scheduler},\"os\":{jsonArray(os)},\"green\":{jsonArray(green)},\"truncated\":{view.truncated}\}"
 end 'threadsObject'
@@ -415,9 +494,9 @@ function greenObject(answer GreenAnswer) returns String
 	let head = "\{\"event\":{jsonrpc.quotedText(greenEventName(answer.action))}"
 	let result = ",\"result\":{jsonrpc.quotedText(answer.result)}"
 	return match answer.action 'action'
-		select gives "{head}{result}{optionalCount("id", value: answer.id)}{reason}\}"
+		select gives "{head}{result}{answer.id.field("id")}{reason}\}"
 		park or
-		resume gives "{head}{optionalCount("id", value: answer.id)}{result}{reason}\}"
+		resume gives "{head}{answer.id.field("id")}{result}{reason}\}"
 	end 'action'
 end 'greenObject'
 

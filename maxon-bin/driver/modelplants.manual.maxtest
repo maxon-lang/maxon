@@ -24,7 +24,7 @@ let plantedRunMs = 1800000 as Count
 
 // stageRun is how the compiler at executable ended, run in the stage with arguments under plantPins.
 function stageRun(executable String, stage String, arguments StringArray) returns ProgramOutput
-	let ran = runExecutable(executable, runner: TargetRunner.native, directory: stage, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: plantedRunMs, pins: plantPins(), serial: 0, runEnd: Option.none)
+	let ran = runExecutable(executable, runner: TargetRunner.native, directory: stage, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: plantedRunMs, pins: plantPins(), serial: 0, runEnd: HeldRunEnd.unheld)
 	return outputOfRan(ran, what: executable)
 end 'stageRun'
 
@@ -79,11 +79,11 @@ function searchedRed(compiler String, stage String, image CorpusImage, seeds Cou
 		var size = done if done > firstBatchSeeds else firstBatchSeeds
 		let left = seeds - done
 		if size > left then size = left
-		if met.limit.isSome() then size = 1
+		if met.limit.isLimited() then size = 1
 		let first = done + 1
 		let out = stageRun(compiler, stage: stage, arguments: [commandline.fuzzCommandName.clone(), commandline.fuzzSchedulerFlag.clone(), "{commandline.modelFlagPrefix}{image.modelTarget()}", "{commandline.fuzzSeedFlag}{first}", "{commandline.fuzzCountFlag}{size}"])
 		if not out.status.isSuccess() 'red'
-			if not out.status.exitCode().holds(diagnosticsExitCode as ExitInt) then panic("modelplants: the lane cannot run the harness:\n{out.stdout}{out.stderr}")
+			if not out.status.exitedWith(diagnosticsExitCode as ExitInt) then panic("modelplants: the lane cannot run the harness:\n{out.stdout}{out.stderr}")
 			match consumes met.take(out.stdout) 'batch'
 				found(line) then return BatchRed.found(line)
 				exceeded(reason) then return BatchRed.exceeded(reason)
@@ -106,9 +106,9 @@ function besideBound(line String, seeds Count) returns String
 	return "{finder} {bound}: {afterFirstPart(line)}"
 end 'besideBound'
 
-// unfoundFault is why the row, planted in stage, did not turn its harness red as it says, or none. It says the seed that found
+// unfoundFault throws why the row, planted in stage, did not turn its harness red as it says. It prints the seed that found
 // it beside the seeds it may take, how many reds of other texts came before it, and the time.
-function unfoundFault(row PlantRow, stage String, plants String, image CorpusImage) returns Option with String
+function unfoundFault(row PlantRow, stage String, plants String, image CorpusImage) throws RunFault
 	let started = Clock.nowMs()
 	var met = LaneReds.make(row.red.clone(), limit: row.steps.clone())
 	let answer = searchedRed(stageCompiler(stage, row: row), stage: stage, image: image, seeds: row.seeds, met: met)
@@ -116,34 +116,42 @@ function unfoundFault(row PlantRow, stage String, plants String, image CorpusIma
 	let named = "{plants}: row `{row.name}` ({row.file})"
 	match consumes answer 'answer'
 		found(line) then printError("{named}: red after {elapsed} ms, past {met.passedOver} reds of other texts, by {besideBound(line, seeds: row.seeds)}\n")
-		exceeded(reason) then return Option.some("{named}: {reason}")
-		gapped(line) then return Option.some("{named}: a run meets a gap of the model, which is no red of the fault's: {line}")
-		unfound then return Option.some("{named}: the harness stays green for seeds 1 to {row.seeds}, for {elapsed} ms: nothing finds the fault" if met.lines.isEmpty() else "{named}: the harness turns red, and by no seed from 1 to {row.seeds} with `{row.red}`, for {elapsed} ms. The other texts, each at its first seed:\n{met.lines.joined(separator: newlineText)}")
+		exceeded(reason) then throw RunFault.failed("{named}: {reason}")
+		gapped(line) then throw RunFault.failed("{named}: a run meets a gap of the model, which is no red of the fault's: {line}")
+		unfound then throw RunFault.failed("{named}: the harness stays green for seeds 1 to {row.seeds}, for {elapsed} ms: nothing finds the fault" if met.lines.isEmpty() else "{named}: the harness turns red, and by no seed from 1 to {row.seeds} with `{row.red}`, for {elapsed} ms. The other texts, each at its first seed:\n{met.lines.joined(separator: newlineText)}")
 		unnamed then panic("modelplants: {named}: a search ends with a batch that names no seed")
 	end 'answer'
-	return Option.none
 end 'unfoundFault'
 
 // plantedRowFault plants the row, at the place number of the plants file at plants of the harness, in a stage of its own, and
-// is why it did not turn the harness red as it says, or none.
-function plantedRowFault(harness String, row PlantRow, number Count, plants String) returns Option with String
+// throws why it did not turn the harness red as it says.
+function plantedRowFault(harness String, row PlantRow, number Count, plants String) throws RunFault
 	let stage = plantStage(harness, row: number)
-	let changed = FilePath.joinedSpelling(stage, name: row.file)
-	let text = readText(changed)
-	var fault = rowFault(row, plants: plants, text: text)
-	if not fault.isSome() 'applies'
-		try File.writeText(FilePath.init(changed), content: planted(row, text: text)) otherwise panic("modelplants: {changed} cannot be written")
-		var errs = diag.ErrorList.create(0)
-		let expect = readExpectation(runtimeTestFile("{harness}{sourceExtension}"), errs: errs)
-		if errs.count() > 0 then panic("modelplants: {joinErrors(errs)}")
-		let image = CorpusImage.linux if CorpusImage.linux.runs(expect) else CorpusImage.windows
-		if not image.runs(expect) then panic("modelplants: no model image runs {harness}")
-		fault = unfoundFault(row, stage: stage, plants: plants, image: image)
-	end 'applies'
+	try stagedRowFault(harness, row: row, stage: stage, plants: plants) otherwise (fault) 'fault'
+		removePlantStage(stage)
+		throw fault
+	end 'fault'
+	removePlantStage(stage)
+end 'plantedRowFault'
+
+function removePlantStage(stage String)
 	let left = Directory.removeTree(FilePath.init(stage))
 	if not left.isEmpty() then panic("modelplants: the stage {stage} cannot be removed")
-	return fault
-end 'plantedRowFault'
+end 'removePlantStage'
+
+// stagedRowFault is plantedRowFault in stage.
+function stagedRowFault(harness String, row PlantRow, stage String, plants String) throws RunFault
+	let changed = FilePath.joinedSpelling(stage, name: row.file)
+	let text = readText(changed)
+	try rowFault(row, plants: plants, text: text)
+	try File.writeText(FilePath.init(changed), content: planted(row, text: text)) otherwise panic("modelplants: {changed} cannot be written")
+	var errs = diag.ErrorList.create(0)
+	let expect = readExpectation(runtimeTestFile("{harness}{sourceExtension}"), errs: errs)
+	if errs.count() > 0 then panic("modelplants: {joinErrors(errs)}")
+	let image = CorpusImage.linux if CorpusImage.linux.runs(expect) else CorpusImage.windows
+	if not image.runs(expect) then panic("modelplants: no model image runs {harness}")
+	try unfoundFault(row, stage: stage, plants: plants, image: image)
+end 'stagedRowFault'
 
 // requirePlantTurnsRed plants the row called name of the plants file of the harness, and fails where it does not turn the harness red
 // as it says.
@@ -151,10 +159,10 @@ function requirePlantTurnsRed(harness String, name String)
 	let plants = plantsFile(harness)
 	for (number, row) in plantRows(readText(plants), path: plants, abi: abiTable()).enumerated() 'rows'
 		if row.name != name then continue 'rows'
-		match consumes plantedRowFault(harness, row: row, number: number as Count, plants: plants) 'fault'
-			some(fault) then panic("modelplants: {fault}")
-			none then return
+		try plantedRowFault(harness, row: row, number: number as Count, plants: plants) otherwise (fault) 'fault'
+			panic("modelplants: {fault.message()}")
 		end 'fault'
+		return
 	end 'rows'
 	panic("modelplants: {plants} has no row `{name}`")
 end 'requirePlantTurnsRed'

@@ -12,29 +12,39 @@ typealias Runs = Array with KeyRange with RowKey
 
 typealias Links = Array with Link
 
+union Up
+	top
+	under(row RowKey)
+end 'Up'
+
+union Held
+	empty
+	keys(ks Keys)
+end 'Held'
+
 type Link
-	export var up as Option with RowKey
+	export var up as Up
 	export var ks as Keys
 
-	static function make(consumes up Option with RowKey, consumes ks Keys) returns Link
+	static function make(consumes up Up, consumes ks Keys) returns Link
 		return Link{up: up, ks: ks}
 	end 'make'
 end 'Link'
 
 type Graph
 	export var ks as Keys
-	export var held as Option with Keys
+	export var held as Held
 	export var runs as Runs
 	export var links as Links
 	export var rows as Rows
 
 	static function filled(n Num) returns Graph
-		var g = Graph{ks: Keys.create(0), held: Option.none, runs: Runs.create(0), links: Links.create(0), rows: Rows.create()}
+		var g = Graph{ks: Keys.create(0), held: Held.empty, runs: Runs.create(0), links: Links.create(0), rows: Rows.create()}
 		for i in 0 upto n 'fill'
 			let k = g.rows.push(i as Num)
 			g.ks.push(k)
 			g.runs.push(g.rows.keys())
-			g.links.push(Link.make(Option.some(k), ks: [k]))
+			g.links.push(Link.make(Up.under(k), ks: [k]))
 		end 'fill'
 		return g
 	end 'filled'
@@ -73,20 +83,26 @@ function assigned(mutates g Graph) returns Num
 	return g.rows.get(k)
 end 'assigned'
 
-function unwrapped(mutates g Graph) returns Num
-	let k = try g.held.clone().unwrap().get(emptied(g)) otherwise panic("none")
+function held(mutates g Graph) returns Num
+	let k = match g.held.clone() 'ks'
+		keys(ks) gives try ks.get(emptied(g)) otherwise panic("none")
+		empty gives panic("none")
+	end 'ks'
 	return g.rows.get(k)
-end 'unwrapped'
+end 'held'
 
 function inner(mutates g Graph) returns Num
-	let k = (try g.links.clone().get(emptied(g)) otherwise panic("none")).up.clone().unwrap()
+	let k = match (try g.links.clone().get(emptied(g)) otherwise panic("none")).up 'up'
+		under(row) gives row
+		top gives panic("none")
+	end 'up'
 	return g.rows.get(k)
 end 'inner'
 
 function matched(mutates g Graph) returns Num
 	match (try g.links.clone().get(emptied(g)) otherwise panic("none")).up 'up'
-		some(k) then return g.rows.get(k)
-		none then return 0
+		under(k) then return g.rows.get(k)
+		top then return 0
 	end 'up'
 end 'matched'
 
@@ -152,18 +168,18 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// expect-error: E3057 at 67:19
-// expect-error: E3057 at 73:19
-// expect-error: E3057 at 78:19
+// expect-error: E3057 at 77:19
 // expect-error: E3057 at 83:19
-// expect-error: E3057 at 88:33
-// expect-error: E3057 at 96:26
-// expect-error: E3057 at 105:26
-// expect-error: E3057 at 111:19
-// expect-error: E3976 at 115:14
-// expect-error: E3976 at 119:15
-// expect-error: E3057 at 124:11
-// expect-error: E3057 at 130:20
-// expect-error: E3057 at 138:19
-// expect-error: E3057 at 143:19
-// expect-error: E3057 at 147:38
+// expect-error: E3057 at 91:19
+// expect-error: E3057 at 99:19
+// expect-error: E3057 at 104:34
+// expect-error: E3057 at 112:26
+// expect-error: E3057 at 121:26
+// expect-error: E3057 at 127:19
+// expect-error: E3976 at 131:14
+// expect-error: E3976 at 135:15
+// expect-error: E3057 at 140:11
+// expect-error: E3057 at 146:20
+// expect-error: E3057 at 154:19
+// expect-error: E3057 at 159:19
+// expect-error: E3057 at 163:38

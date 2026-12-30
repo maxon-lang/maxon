@@ -121,10 +121,10 @@ function pageAligned(address Count) returns bool
 	return (address and pageMask) == 0
 end 'pageAligned'
 
-// pagesRoundedUp is a length of bytes as a whole number of pages in bytes, none past the space.
-function pagesRoundedUp(length Count) returns Option with Count
-	if length > userSpaceEnd then return Option.none
-	return Option.some((length + pageMask) and not pageMask)
+// pagesRoundedUp is a length of bytes as a whole number of pages in bytes, and throws for one past the space.
+function pagesRoundedUp(length Count) returns Count throws Miss
+	if length > userSpaceEnd then throw Miss.notFound
+	return (length + pageMask) and not pageMask
 end 'pagesRoundedUp'
 
 function pageOf(address Count) returns Count
@@ -201,7 +201,7 @@ export type Memory
 	// mapProbeStack maps the stack of the probes, past the end of the process's space, so that no call of the process finds it in its
 	// way and no limit of the process counts it.
 	function mapProbeStack(mutates self)
-		mapped.set(probeStackLow, limit: probeStackTop, value: Option.some(linuxProtReadWrite), extra: noView)
+		mapped.set(probeStackLow, limit: probeStackTop, value: SpanValue.holds(linuxProtReadWrite), extra: noView)
 		cacheHolds = false
 	end 'mapProbeStack'
 
@@ -228,9 +228,7 @@ export type Memory
 	function base(mutates self, address Count, access Access) returns Count throws Fault
 		let page = pageOf(address)
 		if cacheHolds and cachedPage == page and self.allows(cachedProtection, access: access) then return cachedBase
-		let range = mapped.find(address)
-		if not range.isSome() then throw Fault.of(access, address: address)
-		let place = range.unwrap()
+		let place = try mapped.find(address) otherwise throw Fault.of(access, address: address)
 		let protection = areaProtection(mapped.valueAt(place))
 		if not self.allows(protection, access: access) then throw Fault.of(access, address: address)
 		let view = mapped.extraAt(place)
@@ -270,13 +268,13 @@ export type Memory
 
 	// isOfCode is whether an address is in a page that the processor runs code from.
 	function isOfCode(address Count) returns bool
-		let at = mapped.find(address)
-		return at.isSome() and (areaProtection(mapped.valueAt(at.unwrap())) and linuxProtExec) != 0
+		let at = try mapped.find(address) otherwise return false
+		return (areaProtection(mapped.valueAt(at)) and linuxProtExec) != 0
 	end 'isOfCode'
 
 	function isOfArea(address Count, flag Count) returns bool
-		let at = mapped.find(address)
-		return at.isSome() and (mapped.valueAt(at.unwrap()) and flag) != 0
+		let at = try mapped.find(address) otherwise return false
+		return (mapped.valueAt(at) and flag) != 0
 	end 'isOfArea'
 
 	// heldBytes is what the pages hold of the host: the arena, with the room it grew past its pages, which never shrinks, so
@@ -357,10 +355,7 @@ export type Memory
 
 	function loadWordAs(mutates self, address Count, width ir.RawWidth, how AccessClass) returns Count throws Fault
 		let count = ir.rawWidthBytes(width)
-		if how.isAtomic() and not stores.held.isEmpty() 'held'
-			let seen = try self.loadsHeld(address, count: count, how: how)
-			if seen.isSome() then return seen.unwrap()
-		end 'held'
+		if how.isAtomic() and not stores.held.isEmpty() then return try self.loadsHeld(address, count: count, how: how)
 		return try self.loadWordBytes(address, count: count, how: how)
 	end 'loadWordAs'
 
@@ -439,36 +434,35 @@ export type Memory
 		end 'bytes'
 	end 'writeBytes'
 
-	// peekBytes is the first count bytes from an address as a reader outside of the process has them, none where a page of them is not
-	// mapped or not to be read. A page that the process has not touched holds the zeros that it would find there, and is not made.
-	export function peekBytes(address Count, count Count) returns Option with ByteArray
+	// peekBytes is the first count bytes from an address as a reader outside of the process has them, and throws where a page of them is
+	// not mapped or not to be read. A page that the process has not touched holds the zeros that it would find there, and is not made.
+	export function peekBytes(address Count, count Count) returns ByteArray throws Miss
 		var bytes = ByteArray.create(0)
 		var at = address
 		var left = count
 		while left > 0 'pages'
-			let found = mapped.find(at)
-			if not found.isSome() then return Option.none
-			let range = found.unwrap()
+			let range = try mapped.find(at)
 			let view = mapped.extraAt(range)
-			if not self.allows(areaProtection(mapped.valueAt(range)), access: Access.read) or (view != noView and self.isPast(view, address: at)) then return Option.none
+			if not self.allows(areaProtection(mapped.valueAt(range)), access: Access.read) or (view != noView and self.isPast(view, address: at)) then throw Miss.notFound
 			let room = bytesToPageEnd(at)
 			let taken = left if left < room else room
-			match self.heldPage(at, view: view) 'page'
-				some(page) then bytes.append(self.arenaBytes(heldSum(pageStart(page), b: at and pageMask), count: taken))
-				none then bytes.growFilled(heldSum(bytes.count(), b: taken), value: 0 as Byte)
-			end 'page'
+			if let page = try self.heldPage(at, view: view) 'page'
+				bytes.append(self.arenaBytes(heldSum(pageStart(page), b: at and pageMask), count: taken))
+			end 'page' else 'untouched'
+				bytes.growFilled(heldSum(bytes.count(), b: taken), value: 0 as Byte)
+			end 'untouched'
 			at = ir.wrapAdd(at, b: taken)
 			left = ir.wrapSub(left, b: taken)
 		end 'pages'
-		return Option.some(bytes)
+		return bytes
 	end 'peekBytes'
 
-	// heldPage is the page of the arena that is at an address, which a view has mapped where it is one, none where nothing touched it.
-	function heldPage(address Count, view Count) returns Option with Count
+	// heldPage is the page of the arena that is at an address, which a view has mapped where it is one, and throws where nothing touched it.
+	function heldPage(address Count, view Count) returns Count throws Miss
 		var slot as Count
-		if slots.find(pageOf(address), slot: slot) then return Option.some(slots.valueAt(slot))
-		if view == noView then return Option.none
-		return self.contentsAt(views.view(view).contents).frameAt(views.view(view).pageAt(address))
+		if slots.find(pageOf(address), slot: slot) then return slots.valueAt(slot)
+		if view == noView then throw Miss.notFound
+		return try self.contentsAt(views.view(view).contents).frameAt(views.view(view).pageAt(address))
 	end 'heldPage'
 
 	function arenaBytes(from Count, count Count) returns ByteArray
@@ -479,9 +473,8 @@ export type Memory
 		var at = address
 		let limit = ir.wrapAdd(address, b: length)
 		while at < limit 'ranges'
-			let range = mapped.find(at)
-			if not range.isSome() then return false
-			at = mapped.upperAt(range.unwrap())
+			let range = try mapped.find(at) otherwise return false
+			at = mapped.upperAt(range)
 		end 'ranges'
 		return true
 	end 'isMapped'
@@ -527,52 +520,54 @@ export type Memory
 		return at == mapped.count() or mapped.lowerAt(at) >= limit
 	end 'isFree'
 
-	// findFree is the highest address below the ceiling of the mappings with room for a length of bytes, none where the space
-	// has none.
-	function findFree(length Count) returns Option with Count
+	// findFree is the highest address below the ceiling of the mappings with room for a length of bytes, and throws where the
+	// space has none.
+	function findFree(length Count) returns Count throws Miss
 		var top = mmapCeiling
 		var index = mapped.count()
 		while index > 0 'ranges'
 			index = index - 1
 			if mapped.lowerAt(index) >= top then continue 'ranges'
-			let candidate = try top - length otherwise return Option.none
+			let candidate = try top - length otherwise throw Miss.notFound
 			if mapped.upperAt(index) <= candidate then break 'ranges'
 			top = mapped.lowerAt(index)
 		end 'ranges'
-		let found = try top - length otherwise return Option.none
-		if found < mmapFloor then return Option.none
-		return Option.some(found)
+		let found = try top - length otherwise throw Miss.notFound
+		if found < mmapFloor then throw Miss.notFound
+		return found
 	end 'findFree'
 
-	function findAlignedFree(bytes Count, alignment Count) returns Option with Count
+	function findAlignedFree(bytes Count, alignment Count) returns Count throws Miss
 		let padding = table.predecessor(alignment)
-		let room = try bytes + padding otherwise return Option.none
-		let place = self.findFree(room)
-		if not place.isSome() then return Option.none
-		return Option.some(ir.wrapAdd(place.unwrap(), b: padding) and not padding)
+		let room = try bytes + padding otherwise throw Miss.notFound
+		let place = try self.findFree(room)
+		return ir.wrapAdd(place, b: padding) and not padding
 	end 'findAlignedFree'
 
 	// map makes a range of an aligned address and a length that is a whole number of pages mapped, zero, over whatever it covers.
 	function map(mutates self, address Count, length Count, protection Count, flags Count = 0)
-		self.replace(address, length: length, word: Option.some(wordOfArea(protection, flags: flags)))
+		self.replace(address, length: length, word: SpanValue.holds(wordOfArea(protection, flags: flags)))
 	end 'map'
 
 	function unmap(mutates self, address Count, length Count)
 		virtualHigh = self.peakVirtualPages()
-		self.replace(address, length: length, word: Option.none)
+		self.replace(address, length: length, word: SpanValue.cleared)
 	end 'unmap'
 
 	// replace takes the memory of a span, which is then mapped anew or not at all. The kernel orders that before a later mapping of
 	// the address, so what was done with the span has no history past it. No processor reaches the span any more
 	// when the kernel gives the memory away (its TLB flush), so the stores to it that any thread holds go out first, as they do where a
 	// span is protected or discarded.
-	function replace(mutates self, address Count, length Count, word Option with Count, view Count = noView)
+	function replace(mutates self, address Count, length Count, word SpanValue, view Count = noView)
 		self.drainsWithin(address, length: length)
 		self.wipe(address, length: length)
 		let seen = self.viewsIn(address, length: length)
 		self.drop(address, length: length)
 		self.place(address, length: length, word: word.clone(), view: view)
-		if word.isSome() then self.settles(address, limit: ir.wrapAdd(address, b: length), word: word.clone().unwrap(), view: view)
+		match word 'mapped'
+			holds(held) then self.settles(address, limit: ir.wrapAdd(address, b: length), word: held, view: view)
+			cleared then break
+		end 'mapped'
 		if races.started then races.forgetDiscards(address, length: length)
 		self.viewsLeft(seen)
 	end 'replace'
@@ -584,7 +579,7 @@ export type Memory
 		let limit = ir.wrapAdd(address, b: length)
 		var at = address
 		while at < limit 'ranges'
-			let range = mapped.find(at).unwrap()
+			let range = try mapped.find(at) otherwise panic("model: a protection passes a mapped range and meets {at:x}, which none holds")
 			let past = smaller(mapped.upperAt(range), b: limit)
 			let view = mapped.extraAt(range)
 			self.changes(range, address: at, limit: past, word: protectedArea(mapped.valueAt(range), protection: protection, view: view, isShared: self.isSharedArea(view)))
@@ -617,7 +612,7 @@ export type Memory
 
 	// place sets the mapped ranges over an aligned span: it is what a word says where there is one, with the view of a file that it is of, and is
 	// unmapped otherwise.
-	function place(mutates self, address Count, length Count, consumes word Option with Count, view Count)
+	function place(mutates self, address Count, length Count, consumes word SpanValue, view Count)
 		if not pageAligned(address) or not pageAligned(length) or length == 0 or length > userSpaceEnd or address > userSpaceEnd - length then panic("model: a range that no mapping can be")
 		let limit = try address + length otherwise panic("model: a range past the address space")
 		mapped.set(address, limit: limit, value: word, extra: view)
@@ -672,9 +667,7 @@ export type Memory
 	end 'drop'
 
 	function free(mutates self, page Count)
-		match slots.remove(page) 'freed'
-			some(slot) then self.release(slot)
-			none then return
-		end 'freed'
+		let slot = try slots.remove(page) otherwise return
+		self.release(slot)
 	end 'free'
 end 'Memory'

@@ -88,11 +88,10 @@ type CorpusJob
 		return job
 	end 'renumbered'
 
-	// moveGap is what the program's move-gap directive says of its native run, none for a run of the machine model, which moves
-	// no stack.
-	function moveGap() returns Option with String
-		if expect.image != CorpusImage.native then return Option.none
-		return expect.moveGap.clone()
+	// moveGap is what the program's move-gap directive says of its native run. A run of the machine model moves no stack.
+	function moveGap() returns String throws Miss
+		if expect.image != CorpusImage.native then throw Miss.notFound
+		return try expect.moveGap.why()
 	end 'moveGap'
 end 'CorpusJob'
 
@@ -114,6 +113,19 @@ type Copies
 	end 'of'
 end 'Copies'
 
+// JobReplay is what a run gives a test in place of running it: nothing, or the result that an earlier run kept.
+union JobReplay
+	notReplayed
+	replayed(result TestResult)
+
+	function isReplayed() returns bool
+		return match self 'replay'
+			replayed(_) gives true
+			notReplayed gives false
+		end 'replay'
+	end 'isReplayed'
+end 'JobReplay'
+
 // SpecJob is a test of a spec file: the file, by its place among the run's, the test's key in the output and in the list of
 // the tests that passed, the test, whether that list has it, which leaves the test out of a run that skips them, and whether
 // the test is run by hand and the run leaves it out (byHand), which the summary names, and the result that a run which takes
@@ -125,15 +137,15 @@ type SpecJob
 	var test as SpecTest
 	var listed as bool
 	var byHand as bool
-	var replayed as ResultSlot
+	var replayed as JobReplay
 
-	static function make(file Count, consumes key String, consumes test SpecTest, listed bool, byHand bool, consumes replayed ResultSlot) returns SpecJob
+	static function make(file Count, consumes key String, consumes test SpecTest, listed bool, byHand bool, consumes replayed JobReplay) returns SpecJob
 		return SpecJob{file: file, key: key, test: test, listed: listed, byHand: byHand, replayed: replayed}
 	end 'make'
 
 	// isLeftOut is whether the run gives the test a result without compiling it.
 	function isLeftOut() returns bool
-		return listed or byHand or replayed.isSome()
+		return listed or byHand or replayed.isReplayed()
 	end 'isLeftOut'
 
 	// leftOutResult is the result of a test that the run leaves out: one that is run by hand is counted and named, one whose result
@@ -141,11 +153,17 @@ type SpecJob
 	function leftOutResult() returns TestResult
 		if byHand and not listed then return TestResult.of(TestOutcome.testManual)
 		return match replayed 'replayed'
-			some(result) gives result.clone()
-			none gives TestResult.of(TestOutcome.testLeftOut)
+			replayed(result) gives result.clone()
+			notReplayed gives TestResult.of(TestOutcome.testLeftOut)
 		end 'replayed'
 	end 'leftOutResult'
 end 'SpecJob'
+
+// SpecFeature is the feature that the front matter of a spec file names.
+union SpecFeature
+	unnamed
+	named(feature String)
+end 'SpecFeature'
 
 // SpecFile is a spec file whose tests a run runs: its text, which the tests are ranges of, its name without its directory
 // and extension, the absolute path of its directory, and the feature its front matter names.
@@ -153,10 +171,10 @@ type SpecFile
 	var text as String
 	var stem as String
 	var directory as String
-	var feature as Option with String
+	var feature as SpecFeature
 
 	static function make(consumes text String, consumes stem String, consumes directory String) returns SpecFile
-		let feature = frontMatterField(text, key: featureKey)
+		let feature = try SpecFeature.named(try frontMatterField(text, key: featureKey)) otherwise SpecFeature.unnamed
 		return SpecFile{text: text, stem: stem, directory: directory, feature: feature}
 	end 'make'
 end 'SpecFile'
@@ -221,9 +239,6 @@ type Bench
 		return Bench{runtimes: runtimes, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width.clone(), board: board}
 	end 'make'
 end 'Bench'
-
-// LeftExecutable is the executable of a test that the system kept from being deleted.
-typealias LeftExecutable = Option with String
 
 // Staged is what the compile of a test gave: what became of it, or the run of its executable that it waits for.
 union Staged
@@ -309,18 +324,18 @@ type SharedExecutable
 end 'SharedExecutable'
 
 // SpecPending is a test of a spec file that compiled, whose executable is run, and then, where the run sanitizes, compiled
-// again with the sanitizer and run again; build is what the compile says of the executable, and declaration that of the constants
-// that the program of a case with a `vectors:` line was given, which its sanitized build is given too.
+// again with the sanitizer and run again; build is what the compile says of the executable, and declaration what the runner
+// declared for its program, which its sanitized build is given too.
 type SpecPending
 	var index as Count
 	var exe as String
 	var test as SpecTest
 	var file as Count
 	var build as SpecBuild
-	var declaration as Option with String
+	var declaration as CaseDeclaration
 	var aloneChecks as AloneChecks
 
-	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, consumes build SpecBuild, consumes declaration Option with String) returns SpecPending
+	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, consumes build SpecBuild, consumes declaration CaseDeclaration) returns SpecPending
 		return SpecPending{index: index, exe: exe, test: test, file: file, build: build, declaration: declaration, aloneChecks: AloneChecks.none()}
 	end 'make'
 
@@ -583,7 +598,7 @@ type CorpusTally
 				return diagnosticsExitCode
 			end 'still'
 		end 'moved'
-		if failures.count() == 0 and not deaths.happened() and not alone.fault().isSome() then return 0
+		if failures.count() == 0 and not deaths.happened() and not alone.isRefused() then return 0
 		return diagnosticsExitCode
 	end 'finish'
 end 'CorpusTally'
@@ -604,7 +619,7 @@ function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun St
 	var command = match run 'command'
 		sanitized gives [commandline.hashEnvironmentFlag, commandline.sanitizeFlag, commandline.executeCommandName]
 		interpreted gives [commandline.hashEnvironmentFlag, commandline.interpCommandName]
-		modelled gives modelCommand(Option.none, target: image.modelTarget())
+		modelled gives modelCommand(ModelSchedule.inTurn, target: image.modelTarget())
 		native or
 		buildCase or
 		compiler gives compilerRerun.clone()
@@ -693,8 +708,18 @@ type Slowest
 	end 'list'
 end 'Slowest'
 
-// ResultSlot is the result of a test, once it is in and until it is taken in.
-typealias ResultSlot = Option with TestResult
+// ResultSlot is the place of a test's result, which holds it once it is in and until it is taken in.
+union ResultSlot
+	vacant
+	arrived(result TestResult)
+
+	function hasArrived() returns bool
+		return match self 'slot'
+			arrived(_) gives true
+			vacant gives false
+		end 'slot'
+	end 'hasArrived'
+end 'ResultSlot'
 
 typealias ResultSlots = Array with ResultSlot
 
@@ -716,7 +741,7 @@ type Ledger
 	static function make(tests Count, consumes tally Tally) returns Ledger
 		var results = ResultSlots.create(0)
 		for _ in 0 upto tests 'slots'
-			results.push(Option.none)
+			results.push(ResultSlot.vacant)
 		end 'slots'
 		return Ledger{results: results, taken: 0, tally: tally, deaths: CompilerDeaths.none()}
 	end 'make'
@@ -728,17 +753,17 @@ type Ledger
 	// store keeps the result of the test at index until it is taken in.
 	function store(mutates self, index Count, consumes result TestResult)
 		if result.failedRun == FailedRun.compiler then deaths.noteCaseDied()
-		try results.set(index, value: Option.some(result)) otherwise panic("results: index out of range")
+		try results.set(index, value: ResultSlot.arrived(result)) otherwise panic("results: index out of range")
 	end 'store'
 
 	// holds is whether the result of the test at index is in, or was taken in.
 	function holds(index Count) returns bool
-		return index < taken or (try results.get(index) otherwise panic("results: index out of range")).isSome()
+		return index < taken or (try results.get(index) otherwise panic("results: index out of range")).hasArrived()
 	end 'holds'
 
 	// takeReady takes in, in test order, the results that every result before them was taken in before.
 	function takeReady(mutates self, jobs Jobs)
-		while taken < results.count() and results.get(taken).isSome() 'ready'
+		while taken < results.count() and results.get(taken).hasArrived() 'ready'
 			self.takeNext(jobs)
 		end 'ready'
 	end 'takeReady'
@@ -751,7 +776,7 @@ type Ledger
 	function takeAll(mutates self, jobs Jobs) returns project.CountList
 		var missing = project.CountList.create(0)
 		while taken < results.count() 'each'
-			if results.get(taken).isSome() 'in'
+			if results.get(taken).hasArrived() 'in'
 				self.takeNext(jobs)
 			end 'in' else 'missing'
 				missing.push(taken)
@@ -763,7 +788,11 @@ type Ledger
 
 	function takeNext(mutates self, jobs Jobs)
 		let index = taken
-		let result = exchange(try results.get(index) otherwise panic("results: index out of range"), value: ResultSlot.none).unwrap()
+		var result as TestResult
+		match consumes exchange(try results.get(index) otherwise panic("results: index out of range"), value: ResultSlot.vacant) 'slot'
+			arrived(held) then result = held
+			vacant then panic("test: a result is taken in before it is in")
+		end 'slot'
 		taken = offsetBy(taken, by: 1)
 		match consumes exchange(tally, value: Tally.none) 'tally'
 			none then panic("test: a result is taken in while the tally is out")
@@ -1073,8 +1102,8 @@ service Board has stopPolicy Drain
 			sharing.insert(first, value: left)
 			return
 		end 'others'
-		_ = sharing.remove(first)
-		_ = discarded(scratch.executableAt(first), debugInfo: bench.corpus.base.debugInfo)
+		try sharing.remove(first) otherwise ignore
+		try discarded(scratch.executableAt(first), debugInfo: bench.corpus.base.debugInfo) otherwise ignore
 	end 'endCopy'
 
 	function sayStart(bench frozen with Bench, index Count)
@@ -1225,17 +1254,19 @@ function isLeftOut(job Job) returns bool
 	end 'job'
 end 'isLeftOut'
 
+function statedMoveGap(job Job) returns String throws Miss
+	return match job 'job'
+		corpus(value) gives try value.moveGap()
+		spec throws Miss.notFound
+	end 'job'
+end 'statedMoveGap'
+
 // moveGapVerdict is what a result of a job comes to where the job's program says a move-gap and the run moves stacks, which it
 // does at every check for such a program (CorpusOptions.programAssignments): the program that fails is skipped for the run, which
 // names it, and one that passes fails, since the reason no longer holds.
 function moveGapVerdict(job Job, consumes result TestResult, stackMoves Count) returns TestResult
 	if stackMoves == 0 or (result.outcome != TestOutcome.testPassed and result.outcome != TestOutcome.testFailed) then return result
-	let said = match job 'job'
-		corpus(value) gives value.moveGap()
-		spec(_) gives Option.none as Option with String
-	end 'job'
-	if not said.isSome() then return result
-	let why = said.clone().unwrap()
+	let why = try statedMoveGap(job) otherwise return result
 	if result.outcome == TestOutcome.testPassed then return TestResult.failed("the case says `{moveGapPrefix} {why}` and passes where every check moves stacks: remove the directive")
 	return TestResult.skippedForRunOrHost("left out of the move mode: {why}")
 end 'moveGapVerdict'
@@ -1346,16 +1377,15 @@ end 'runPending'
 function runCompiledProgram(bench frozen with Bench, consumes pending CorpusPending)
 	var result = runNativeRuns(pending.exe, expect: pending.expect, runs: pending.runs, options: bench.corpus, serial: pending.index, runScratch: bench.scratch)
 	if result.outcome == TestOutcome.testPassed 'passed'
-		match consumes CaseCompile.ofCorpus(bench.runtimes.sanitized, job: corpusJobAt(bench.jobs, index: pending.index), build: CorpusBuild.sanitized, corpus: bench.corpus) 'sanitized'
-			some(compile) then result = keepingTimes(sanitizedProgramRun(compile, expect: pending.expect, exe: bench.scratch.sanitizedExecutableAt(pending.index), options: bench.corpus, serial: pending.index, runScratch: bench.scratch), earlier: result)
-			none then break
+		if let compile = try CaseCompile.ofCorpus(bench.runtimes.sanitized, job: corpusJobAt(bench.jobs, index: pending.index), build: CorpusBuild.sanitized, corpus: bench.corpus) 'sanitized'
+			result = keepingTimes(sanitizedProgramRun(compile, expect: pending.expect, exe: bench.scratch.sanitizedExecutableAt(pending.index), options: bench.corpus, serial: pending.index, runScratch: bench.scratch), earlier: result)
 		end 'sanitized'
 	end 'passed'
 	releaseExecutable(bench)
 	if result.outcome != TestOutcome.testFailed and pending.interprets 'interpreted'
 		result = interpretedAfter(result, compiled: pending.compiled, expect: pending.expect, pins: bench.corpus.pins)
 	end 'interpreted'
-	if not pending.shared then _ = discarded(pending.exe, debugInfo: bench.corpus.base.debugInfo)
+	if not pending.shared then try discarded(pending.exe, debugInfo: bench.corpus.base.debugInfo) otherwise ignore
 	settleJob(bench, index: pending.index, result: result.checkedAs(pending.aloneChecks))
 end 'runCompiledProgram'
 
@@ -1380,7 +1410,7 @@ function ranSpecTest(runtimes RunRuntimes, pending SpecPending, file SpecFile, o
 		let sanitized = sanitizedSpecRun(runtimes, test: pending.test, text: file.text, declaration: pending.declaration.clone(), exe: sanitizedExe, serial: pending.index, options: options)
 		result = keepingTimes(sanitized, earlier: result)
 	end 'sanitized'
-	_ = discarded(pending.exe, debugInfo: buildsWithDebugInfo(pending.test, target: options.target))
+	try discarded(pending.exe, debugInfo: buildsWithDebugInfo(pending.test, target: options.target)) otherwise ignore
 	return result
 end 'ranSpecTest'
 
@@ -1406,6 +1436,6 @@ end 'keepingTimes'
 // doneBuilt is a test that is done once compiled, whose executable at exe is deleted where the compile made it (built), with
 // its sidecar where it was built with debugInfo.
 function doneBuilt(consumes result TestResult, exe String, built bool, debugInfo bool = false) returns Staged
-	if built then _ = discarded(exe, debugInfo: debugInfo)
+	if built then try discarded(exe, debugInfo: debugInfo) otherwise ignore
 	return Staged.done(result)
 end 'doneBuilt'

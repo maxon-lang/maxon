@@ -60,8 +60,8 @@ function argumentsToldOf(plan SpecPlan, lines LeftOutLines) returns SeenNames
 	var told = SeenNames.create()
 	for call in plan.calls 'calls'
 		match call.leftOutBy 'left'
-			some(place) then tellOfArgument(told, set: (try lines.get(place) otherwise panic("specs: a call is left out by a line")).set, operation: call.vector.operation)
-			none then continue 'calls'
+			listed(place) then tellOfArgument(told, set: (try lines.get(place) otherwise panic("specs: a call is left out by a line")).set, operation: call.vector.operation)
+			unlisted then continue 'calls'
 		end 'left'
 	end 'calls'
 	return told
@@ -91,10 +91,8 @@ end 'argumentKey'
 // Whether the field of a function's arguments is one that is told of: itself, or the bytes of it spelled in hexadecimal.
 function isToldOf(field String, operation String, told SeenNames) returns bool
 	if told.contains(argumentKey(operation, argument: field)) then return true
-	return match consumes nameSpelledAsHex(field) 'spelled'
-		some(stem) gives told.contains(argumentKey(operation, argument: stem))
-		none gives false
-	end 'spelled'
+	let stem = try nameSpelledAsHex(field) otherwise return false
+	return told.contains(argumentKey(operation, argument: stem))
 end 'isToldOf'
 
 function givenArguments(mutates plan SpecPlan, lines LeftOutLines) returns GivenArguments
@@ -103,7 +101,7 @@ function givenArguments(mutates plan SpecPlan, lines LeftOutLines) returns Given
 	var places = ArgumentPlaces.create()
 	var at = 0 as ElementIndex
 	for call in plan.calls 'calls'
-		if call.isNameable and not call.leftOutBy.isSome() 'asked'
+		if call.isNameable and not call.leftOutBy.isListed() 'asked'
 			let size = identityOf(call.vector.given).byteLength()
 			for field in argumentsOf(call.vector) 'fields'
 				if isToldOf(field.name, operation: call.vector.operation, told: told) then continue 'fields'
@@ -125,8 +123,9 @@ end 'givenArguments'
 // The record of asking names the argument.
 function nameUnwritableArguments(mutates plan SpecPlan, arguments GivenArguments)
 	for given in arguments 'each'
-		let fault = textFault(given.argument)
-		if fault.isSome() then plan.problems.push("an argument's name {given.argument:q} {fault.clone().unwrap()}")
+		try requireRecordText(given.argument) otherwise (fault) 'unfit'
+			plan.problems.push("an argument's name {given.argument:q} {fault.reason()}")
+		end 'unfit'
 	end 'each'
 end 'nameUnwritableArguments'
 
@@ -138,17 +137,13 @@ end 'byCost'
 
 // Asks the vectors that carry the argument, the cheapest first, until one shows it read.
 function readingOf(mutates given GivenArgument, plan SpecPlan, rewrites SpecRewrites, mutates run SpecRun, mutates answers A) uses A returns ArgumentReading where A implements SpecAnswers
-	if textFault(given.argument).isSome() then return ArgumentReading.unheard
+	if not isRecordText(given.argument) then return ArgumentReading.unheard
 	given.carriers.sortBy(function(a ArgumentCarrier, b ArgumentCarrier) gives byCost(a, b: b))
 	var reading = ArgumentReading.unheard
 	for carrier in given.carriers 'carriers'
 		let call = try plan.calls.get(carrier.call) otherwise panic("specs: a carrier is a call of the plan")
 		let asked = asAsked(call.vector, rewrites: rewrites)
-		var answered = ""
-		match consumes answerBefore(call.result, vector: asked, argument: given.argument, run: run, answers: answers) 'before'
-			some(identity) then answered = identity
-			none then continue 'carriers'
-		end 'before'
+		let answered = try answerBefore(call.result, vector: asked, argument: given.argument, run: run, answers: answers) otherwise continue 'carriers'
 		reading = ArgumentReading.unread
 		if changesAnswer(asked, argument: given.argument, answered: answered, run: run, answers: answers) then return ArgumentReading.read
 	end 'carriers'
@@ -166,17 +161,18 @@ function changesAnswer(vector SpecVector, argument String, answered String, muta
 end 'changesAnswer'
 
 // The identity of the answer to the vector as it stands: the one its run got, or, for a vector of another part of the
-// spec, the one it gets now. There is none where the vector gets no answer.
-function answerBefore(result CallResult, vector SpecVector, argument String, mutates run SpecRun, mutates answers A) uses A returns core.Option with String where A implements SpecAnswers
+// spec, the one it gets now. It is `notFound` where the vector gets no answer.
+function answerBefore(result CallResult, vector SpecVector, argument String, mutates run SpecRun, mutates answers A) uses A returns String throws SpecLookupError where A implements SpecAnswers
 	match result 'result'
-		passed(answer) then return core.Option.some(answer.clone())
-		failed(_, answer) then return answer.clone()
+		passed(answer) then return answer.clone()
+		failedAnswering(_, answer) then return answer.clone()
+		failed then throw SpecLookupError.notFound
 		notRun then break
 	end 'result'
 	run.reporter.vectorBegan(run.name, id: vector.id, argument: argument)
 	match consumes replyTo(vector, answers: answers) 'reply'
-		answered(answer) then return core.Option.some(answerIdentity(answer))
-		refused then return core.Option.none
+		answered(answer) then return answerIdentity(answer)
+		refused then throw SpecLookupError.notFound
 	end 'reply'
 end 'answerBefore'
 

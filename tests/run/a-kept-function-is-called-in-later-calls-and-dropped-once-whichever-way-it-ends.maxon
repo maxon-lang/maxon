@@ -74,7 +74,10 @@ typealias Named = function(mutates Keeper, ForeignPointer, CInt) returns CInt
 
 typealias KeptNamed = Kept with Named
 
-typealias Hold = Option with KeptNamed
+union Hold
+	empty
+	holding(kept KeptNamed)
+end 'Hold'
 
 function opened() returns Keeper
 	return try Keeper.open() otherwise panic("open")
@@ -137,17 +140,17 @@ end 'toldAround'
 
 // taken is what a hold has, which has nothing then.
 function taken(mutates held Hold) returns KeptNamed
-	return match consumes exchange(held, value: Hold.none) 'held'
-		some(kept) gives kept
-		none gives panic("nothing is held")
+	return match consumes exchange(held, value: Hold.empty) 'held'
+		holding(kept) gives kept
+		empty gives panic("nothing is held")
 	end 'held'
 end 'taken'
 
 // left ends a hold that has nothing, and one that has a kept function too.
 function left(mutates c Keeper, consumes held Hold)
 	match consumes held 'held'
-		some(kept) then released(c, kept: kept)
-		none then return
+		holding(kept) then released(c, kept: kept)
+		empty then return
 	end 'held'
 end 'left'
 
@@ -161,7 +164,7 @@ function whileItRuns(mutates c Keeper) returns String
 	let told = Told.named("runs")
 	let kept = try c.keep((function(mutates lib Keeper, during ForeignPointer, n CInt) gives toldAround(told, c: lib, during: during, n: n)) as Named) otherwise panic("keep")
 	let address = kept.pointer()
-	var held = Hold.some(kept)
+	var held = Hold.holding(kept)
 	let n = try c.which_copy(function(lib, _, _) gives releases(lib, held: held), called: address, n: 5) otherwise panic("the call failed")
 	left(c, held: held)
 	return "the run that it was released in gave {n}"
@@ -169,12 +172,12 @@ end 'whileItRuns'
 
 function keepsInner(mutates c Keeper, mutates held Hold) returns CInt
 	let kept = try keptOf(c, name: "inner") otherwise panic("keep")
-	left(c, held: exchange(held, value: Hold.some(kept)))
+	left(c, held: exchange(held, value: Hold.holding(kept)))
 	return 0
 end 'keepsInner'
 
 function withinCall(mutates c Keeper) returns String
-	var held = Hold.none
+	var held = Hold.empty
 	let asking = try c.keep(asks as Named) otherwise panic("keep")
 	_ = try c.which_copy(function(lib, _, _) gives keepsInner(lib, held: held), called: asking.pointer(), n: 0) otherwise panic("the call failed")
 	released(c, kept: asking)

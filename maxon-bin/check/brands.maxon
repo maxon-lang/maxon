@@ -170,9 +170,8 @@ function calledThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, met
 	var seen = ast.noBrand
 	if iface != ast.noType and typeHasKind(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: iface), kind: ast.TypeKind.interfaceTy) 'member'
 		let t = ast.contentType(ms.types, reads: p.types, t: receiver.ty)
-		match consumes implementedThrough(c, p: p, ms: ms, t: t, own: receiver.brand, want: iface) 'implemented'
-			some(implemented) then seen = implemented.brand
-			none then break
+		if let implemented = try implementedThrough(c, p: p, ms: ms, t: t, own: receiver.brand, want: iface) 'implemented'
+			seen = implemented.brand
 		end 'implemented'
 	end 'member'
 	if seen == ast.noBrand then return Through.make(receiver.brand, ty: receiver.ty)
@@ -210,10 +209,8 @@ function brandOfWrittenType(p ast.Project, ms ast.ModuleState, tr ast.NodeID, t 
 	if writesParts(p, ms: ms, tr: tr, t: t) then return ast.recordedPartBrand(p, ms: ms, module: ms.module, node: tr, index: wholePart)
 	if ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) > 0 then return ast.noBrand
 	if ast.isInstanceMember(ms.types, reads: p.types, t: t) then return writtenMemberBrand(p, ms: ms, tr: tr, t: t)
-	match ast.nodeDecl(p, ms: ms, node: tr as Count) 'decl'
-		some(ref) then return brandOfAliasWritten(p, ms: ms, ref: ref, nested: nested)
-		none then return ast.noBrand
-	end 'decl'
+	let ref = try ast.nodeDecl(p, ms: ms, node: tr as Count) otherwise return ast.noBrand
+	return brandOfAliasWritten(p, ms: ms, ref: ref, nested: nested)
 end 'brandOfWrittenType'
 
 // brandOfAliasWritten is the brand of a place written with the name of the declaration ref: the typealias's own where it
@@ -235,9 +232,8 @@ end 'isPartedType'
 // of that member of the instance that the typealias before it names (`IntWrapper.Idx`), and none for a type written bare or
 // through the generic type (`Wrapper.Idx`), which every instance meets.
 function writtenMemberBrand(p ast.Project, ms ast.ModuleState, tr ast.NodeID, t ast.TypeID) returns ast.Brand
-	let slot = ast.resolutionOf(p, ms: ms).memberSlotOf(tr)
-	if not slot.isSome() then return ast.noBrand
-	return instanceMemberBrand(p, ms: ms, owner: brandOfAlias(p, ms: ms, ref: ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap()).owner, nested: false), t: t)
+	let slot = try ast.resolutionOf(p, ms: ms).memberSlotOf(tr) otherwise return ast.noBrand
+	return instanceMemberBrand(p, ms: ms, owner: brandOfAlias(p, ms: ms, ref: ast.resolutionOf(p, ms: ms).memberRefAt(slot).owner, nested: false), t: t)
 end 'writtenMemberBrand'
 
 // instanceMemberBrand is the brand of a value of the type t that came through a value or a typealias of the brand owner: where t
@@ -263,8 +259,8 @@ end 'payloadBrand'
 // constructedBrand is the brand that the case which call constructs is seen through: that of the typealias its head is
 // written with (headBrand).
 function constructedBrand(p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.Brand
-	let head = calleeObject(ms, call: call)
-	return headBrand(p, ms: ms, node: head.unwrap()) if head.isSome() else ast.noBrand
+	let head = try calleeObject(ms, call: call) otherwise return ast.noBrand
+	return headBrand(p, ms: ms, node: head)
 end 'constructedBrand'
 
 // seenBrand is the brand that a use has of a member of a generic type, the one place that says what a member seen through an
@@ -276,31 +272,26 @@ end 'constructedBrand'
 function seenBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.Brand, through Through) returns ast.Brand
 	if ast.isOwnerBrand(declared) then return heldBrand(through.selfBrand)
 	if declared != ast.noBrand then return declared
-	match consumes seenInstance(p, ms: ms, t: t, through: through) 'instance'
-		some(instance) then return memberArgBrand(p, ms: ms, t: t, instance: instance)
-		none then return ast.noBrand
-	end 'instance'
+	let instance = try seenInstance(p, ms: ms, t: t, through: through) otherwise return ast.noBrand
+	return memberArgBrand(p, ms: ms, t: t, instance: instance)
 end 'seenBrand'
 
 // unwalkedBrand is the brand of a member that is seen without a walk of its parts: one that has none, one written `Self`,
 // and one whose brand is whole (isWholeBrand).
-function unwalkedBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.Brand, through Through) returns Option with ast.Brand
-	if not isPartedType(p, ms: ms, t: t) or ast.isOwnerBrand(declared) then return Option.some(seenBrand(p, ms: ms, t: t, declared: declared, through: through))
-	if isWholeBrand(p, declared: declared) then return Option.some(declared)
-	return Option.none
+function unwalkedBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.Brand, through Through) returns ast.Brand throws ast.Miss
+	if not isPartedType(p, ms: ms, t: t) or ast.isOwnerBrand(declared) then return seenBrand(p, ms: ms, t: t, declared: declared, through: through)
+	if isWholeBrand(p, declared: declared) then return declared
+	throw ast.Miss.notFound
 end 'unwalkedBrand'
 
 // composedSeenBrand is seenBrand of a member that may be a tuple or an instance, whose brand is that of its parts.
 function composedSeenBrand(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, declared ast.Brand, through Through) returns ast.Brand
-	match consumes unwalkedBrand(p, ms: ms, t: t, declared: declared, through: through) 'unwalked'
-		some(b) then return b
-		none then break
+	if let b = try unwalkedBrand(p, ms: ms, t: t, declared: declared, through: through) 'unwalked'
+		return b
 	end 'unwalked'
 	var known = SeenParts.new()
-	match consumes seenInstance(p, ms: ms, t: t, through: through) 'instance'
-		some(instance) then return partsThrough(p, ms: ms, t: t, declared: declared, instance: instance, known: known)
-		none then return declared
-	end 'instance'
+	let instance = try seenInstance(p, ms: ms, t: t, through: through) otherwise return declared
+	return partsThrough(p, ms: ms, t: t, declared: declared, instance: instance, known: known)
 end 'composedSeenBrand'
 
 // KnownParts is what a walk of the parts of a type found of each type and brand of a part it has met, so that a type which
@@ -314,12 +305,23 @@ type KnownParts uses V
 		return Self{types: ast.TypeIDList.create(0), brands: ast.BrandColumn.create(0), found: Array.create(0)}
 	end 'new'
 
-	function placeOf(t ast.TypeID, b ast.Brand) returns Option with Count
+	function placeOf(t ast.TypeID, b ast.Brand) returns Count throws ast.Miss
 		for i in 0 upto types.count() 'known'
-			if types.get(i) == t and (try brands.get(i) otherwise panic("brands: index out of range")) == b then return Option.some(i as Count)
+			if isAt(i, t: t, b: b) then return i as Count
 		end 'known'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'placeOf'
+
+	function holds(t ast.TypeID, b ast.Brand) returns bool
+		for i in 0 upto types.count() 'known'
+			if isAt(i, t: t, b: b) then return true
+		end 'known'
+		return false
+	end 'holds'
+
+	function isAt(i Count, t ast.TypeID, b ast.Brand) returns bool
+		return (try types.get(i) otherwise panic("types: index out of range")) == t and (try brands.get(i) otherwise panic("brands: index out of range")) == b
+	end 'isAt'
 
 	function add(mutates self, t ast.TypeID, b ast.Brand, consumes held V)
 		types.push(t)
@@ -333,19 +335,19 @@ typealias SeenParts = KnownParts with ast.Brand
 typealias NamedParts = KnownParts with Count
 
 // seenInstance is the instance that a member of type t is seen through from what through says, with the brand that binds
-// its arguments: none where that names no instance, as no brand does.
-function seenInstance(p ast.Project, ms ast.ModuleState, t ast.TypeID, through Through) returns Option with Through
-	if through.brand == ast.noBrand or t == ast.noType then return Option.none
+// its arguments. It throws where that names no instance, as no brand does.
+function seenInstance(p ast.Project, ms ast.ModuleState, t ast.TypeID, through Through) returns Through throws ast.Miss
+	if through.brand == ast.noBrand or t == ast.noType then throw ast.Miss.notFound
 	// A handle is seen through the instance it was spawned through, and a view through its array's.
 	let brand = ast.handleInstanceBrand(ast.viewedBrand(through.brand))
 	if ast.isPartsBrand(brand) 'written'
-		if through.ty == ast.noType then return Option.none
-		return Option.some(through.over(brand, at: ast.argumentsType(ms.types, reads: p.types, t: through.ty)))
+		if through.ty == ast.noType then throw ast.Miss.notFound
+		return through.over(brand, at: ast.argumentsType(ms.types, reads: p.types, t: through.ty))
 	end 'written'
-	if not ast.isDeclBrand(brand) then return Option.none
+	if not ast.isDeclBrand(brand) then throw ast.Miss.notFound
 	let target = brandTarget(p, ms: ms, b: brand)
-	if target == ast.noType then return Option.none
-	return Option.some(through.over(brand, at: ast.argumentsType(ms.types, reads: p.types, t: target)))
+	if target == ast.noType then throw ast.Miss.notFound
+	return through.over(brand, at: ast.argumentsType(ms.types, reads: p.types, t: target))
 end 'seenInstance'
 
 // memberArgBrand is the brand of a member of type t that the instance (seenInstance) gives it: of a typealias that each
@@ -386,13 +388,11 @@ end 'partsThrough'
 // seenPartThrough is composedSeenBrand of a part of type t in a walk of the parts that are seen through the instance
 // (partsThrough).
 function seenPartThrough(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, declared ast.Brand, instance Through, mutates known SeenParts) returns ast.Brand
-	match consumes unwalkedBrand(p, ms: ms, t: t, declared: declared, through: instance) 'unwalked'
-		some(b) then return b
-		none then break
+	if let b = try unwalkedBrand(p, ms: ms, t: t, declared: declared, through: instance) 'unwalked'
+		return b
 	end 'unwalked'
-	match known.placeOf(t, b: declared) 'known'
-		some(at) then return try known.found.get(at) otherwise panic("found: index out of range")
-		none then break
+	if let at = try known.placeOf(t, b: declared) 'known'
+		return try known.found.get(at) otherwise panic("found: index out of range")
 	end 'known'
 	let seen = partsThrough(p, ms: ms, t: t, declared: declared, instance: instance, known: known)
 	known.add(t, b: declared, held: seen)
@@ -505,9 +505,7 @@ function calleeThrough(c Checker, p ast.Project, ms ast.ModuleState, call ast.No
 		let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: member).declaredOn()
 		return Through.implemented(written, ty: iface, own: receiverBrand(c, p: p, ms: ms, call: call))
 	end 'interface'
-	let found = calleeObject(ms, call: call)
-	if not found.isSome() then return Through.typealiased(ast.noBrand)
-	let object = found.unwrap()
+	let object = try calleeObject(ms, call: call) otherwise return Through.typealiased(ast.noBrand)
 	let head = headBrand(p, ms: ms, node: object)
 	if head != ast.noBrand then return Through.typealiased(head)
 	return valueThrough(c, p: p, ms: ms, e: object)
@@ -518,9 +516,7 @@ end 'calleeThrough'
 // interface adds.
 function givenArgumentsBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, method ast.FuncID) returns ast.Brand
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface == ast.noType then return calleeThrough(c, p: p, ms: ms, call: call).brand
-	let found = calleeObject(ms, call: call)
-	if not found.isSome() then return ast.noBrand
-	let object = found.unwrap()
+	let object = try calleeObject(ms, call: call) otherwise return ast.noBrand
 	let receiver = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: object))
 	let own = brandOf(c, p: p, ms: ms, e: object)
 	return addedArgumentsBrand(c, p: p, ms: ms, method: method, receiver: receiver, own: own)
@@ -532,9 +528,8 @@ end 'givenArgumentsBrand'
 function addedArgumentsBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, receiver ast.TypeID, own ast.Brand) returns ast.Brand
 	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
 	var through = ast.noBrand
-	match consumes implementedThrough(c, p: p, ms: ms, t: receiver, own: own, want: iface) 'implemented'
-		some(seen) then through = seen.brand
-		none then break
+	if let seen = try implementedThrough(c, p: p, ms: ms, t: receiver, own: own, want: iface) 'implemented'
+		through = seen.brand
 	end 'implemented'
 	var parts = ast.BrandColumn.create(0)
 	parts.push(own)
@@ -548,12 +543,10 @@ end 'addedArgumentsBrand'
 // requirement or a method that an extension adds, the brand it is seen through where the head, the bound or the interface
 // that receiver gives writes one (implementedThrough), which calleeThrough reads.
 function noteInterfaceThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, want ast.TypeID, receiver ast.TypeID)
-	let object = calleeObject(ms, call: call)
-	if not object.isSome() then return
-	let own = brandOf(c, p: p, ms: ms, e: object.unwrap())
-	let seen = implementedThrough(c, p: p, ms: ms, t: receiver, own: own, want: want)
-	if not seen.isSome() then return
-	let b = seen.unwrap().brand
+	let object = try calleeObject(ms, call: call) otherwise return
+	let own = brandOf(c, p: p, ms: ms, e: object)
+	let seen = try implementedThrough(c, p: p, ms: ms, t: receiver, own: own, want: want) otherwise return
+	let b = seen.brand
 	if b != ast.noBrand then ms.tables.setPartBrand(call, index: calleePart, b: b)
 end 'noteInterfaceThrough'
 
@@ -591,16 +584,16 @@ function refusesLeavingBrand(mutates c Checker, p ast.Project, ms ast.ModuleStat
 	let expected = entry.errBrand
 	// Another type of error is refused as that, by the range analysis.
 	if thrown != e then return
-	let found = conflictNames(c, p: p, ms: ms, a: thrown, b: e, aBrand: expected, bBrand: brand)
-	if not found.isSome() then return
-	let names = found.unwrap()
-	let at = offsetOf(c, p: p, ms: ms, node: source)
-	if ms.tree().kindOf(source) == ast.NodeKind.throwStmt 'throw'
-		let value = ast.throwStmtValue(ms.tree(), id: source)
-		checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: diag.thrownTypeMismatch(names.second, expected: names.first), fix: rebrandFix(c, p: p, ms: ms, e: value, expected: expected, place: thrown, names: names), errs: errs)
-		return
-	end 'throw'
-	checkFail(c.modID, off: at, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.second, enclosing: names.first), errs: errs)
+	try conflictNames(c, p: p, ms: ms, a: thrown, b: e, aBrand: expected, bBrand: brand) otherwise (conflict) 'conflicting'
+		let names = conflict.names()
+		let at = offsetOf(c, p: p, ms: ms, node: source)
+		if ms.tree().kindOf(source) == ast.NodeKind.throwStmt 'throw'
+			let value = ast.throwStmtValue(ms.tree(), id: source)
+			checkFailFixed(c.modID, off: at, code: diag.errTypeMismatch, msg: diag.thrownTypeMismatch(names.second, expected: names.first), fix: rebrandFix(c, p: p, ms: ms, e: value, expected: expected, place: thrown, names: names), errs: errs)
+			return
+		end 'throw'
+		checkFail(c.modID, off: at, code: diag.errErrorTypeMismatch, msg: diag.propagateMismatch(names.second, enclosing: names.first), errs: errs)
+	end 'conflicting'
 end 'refusesLeavingBrand'
 
 // isMessagesUnionMember is whether word, written after a service or a message of one, names a union of its messages.
@@ -644,10 +637,7 @@ end 'declaredFunc'
 function brandOfAlias(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, nested bool) returns ast.Brand
 	if not ast.declIsAlias(p, ref: ref) then return ast.noBrand
 	if not nested and ast.isNestedAlias(ast.declName(p, ref: ref)) then return ast.noBrand
-	let target = match ast.declType(p, ms: ms, ref: ref) 'target'
-		some(t) gives t
-		none gives ast.noType
-	end 'target'
+	let target = try ast.declType(p, ms: ms, ref: ref) otherwise ast.noType
 	if target == ast.noType then return ast.noBrand
 	// A tuple's typealias conflicts only through its items' brands (brandsConflict), so one whose items carry none is a
 	// brand that refuses nothing: it carries the typealias to the messages that name the value.
@@ -670,10 +660,7 @@ function declareAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad ast.Al
 		return
 	end 'function'
 	if ad.instance == 0 then return
-	let declared = match ast.declType(p, ms: ms, ref: ref) 'declared'
-		some(t) gives t
-		none gives ast.noType
-	end 'declared'
+	let declared = try ast.declType(p, ms: ms, ref: ref) otherwise ast.noType
 	if writesParts(p, ms: ms, tr: ad.instance, t: declared) then _ = declarePartsBrand(p, ms: ms, tr: ad.instance, t: declared, at: ad.id)
 end 'declareAliasBrands'
 
@@ -683,10 +670,7 @@ end 'declareAliasBrands'
 // brands does not fit it (refusesFunctionBrands). Any other position is compared by its type alone, as maxon compares an
 // instance of a generic type whatever its typealias, and a typealias with no such tuple records nothing.
 function declareFuncAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad ast.AliasDecl, ref ast.DeclRef)
-	let t = match ast.declType(p, ms: ms, ref: ref) 'declared'
-		some(declared) gives declared
-		none gives ast.noType
-	end 'declared'
+	let t = try ast.declType(p, ms: ms, ref: ref) otherwise ast.noType
 	if t == ast.noType or not ast.funcIsBrand(ms.types, reads: p.types, t: t) then return
 	let paramsRef = ast.funcTypeParamsRef(ms.tree(), id: ad.fn)
 	let n = ms.tree().listLen(paramsRef)
@@ -914,10 +898,7 @@ function declaresInstanceMember(p ast.Project, ms ast.ModuleState, t ast.TypeID)
 	for i in 0 upto count 'decls'
 		let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
 		if not ast.declIsAlias(p, ref: ref) then continue 'decls'
-		let declared = match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
-			some(t) gives t
-			none gives ast.noType
-		end 'declared'
+		let declared = try ast.declType(p, ms: ms, ref: ref) otherwise ast.noType
 		if ast.isInstanceMember(ms.types, reads: p.types, t: declared) and ast.typeEntry(ms.types, reads: p.types, t: declared).instanceMemberOf == origin then return true
 	end 'decls'
 	return false
@@ -1020,9 +1001,8 @@ end 'keptBrand'
 // alone names, so none is asked of a type.
 function keptItemBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, b ast.Brand, mutates known SeenParts) returns ast.Brand
 	if not isLiteralBrand(c, ms: ms, b: b) then return b
-	match known.placeOf(ast.noType, b: b) 'known'
-		some(at) then return try known.found.get(at) otherwise panic("found: index out of range")
-		none then break
+	if let at = try known.placeOf(ast.noType, b: b) 'known'
+		return try known.found.get(at) otherwise panic("found: index out of range")
 	end 'known'
 	var parts = ast.BrandColumn.create(0)
 	for i in 0 upto partCount(p, ms: ms, b: b) 'items'
@@ -1036,10 +1016,8 @@ end 'keptItemBrand'
 // typeNameBrand is the brand of the typealias that the name at node names, as the base of a static call or of a `from`.
 function typeNameBrand(p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.Brand
 	if node == 0 then return ast.noBrand
-	match ast.nodeDecl(p, ms: ms, node: node as Count) 'decl'
-		some(ref) then return brandOfAlias(p, ms: ms, ref: ref, nested: false)
-		none then return ast.noBrand
-	end 'decl'
+	let ref = try ast.nodeDecl(p, ms: ms, node: node as Count) otherwise return ast.noBrand
+	return brandOfAlias(p, ms: ms, ref: ref, nested: false)
 end 'typeNameBrand'
 
 // callBrand is the brand of a call's result: the one its function declares, seen through what it is called on (seenBrand,
@@ -1097,27 +1075,23 @@ function viewOfArray(p ast.Project, ms ast.ModuleState, owner ast.TypeID, result
 	return ast.originOf(ms.types, reads: p.types, t: owner) == p.builtins.arrayOrigin and ast.originOf(ms.types, reads: p.types, t: result) == p.builtins.arrayViewOrigin
 end 'viewOfArray'
 
-// calleeObject is the value a method is called on, or the type a static call is made through, and none where the callee is no
-// member.
-function calleeObject(ms ast.ModuleState, call ast.NodeID) returns Option with ast.NodeID
-	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return Option.none
-	let callee = ast.memberCallee(ms.tree(), call: call)
-	if not callee.isSome() then return Option.none
-	return Option.some(ast.memberExprObj(ms.tree(), id: callee.unwrap()))
+// calleeObject is the value a method is called on, or the type a static call is made through, where the callee is a member.
+function calleeObject(ms ast.ModuleState, call ast.NodeID) returns ast.NodeID throws ast.Miss
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then throw ast.Miss.notFound
+	let callee = try ast.memberCallee(ms.tree(), call: call) otherwise throw ast.Miss.notFound
+	return ast.memberExprObj(ms.tree(), id: callee)
 end 'calleeObject'
 
 // receiverBrand is the brand of the value a method is called on, which its `Self` result carries.
 function receiverBrand(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.Brand
-	let object = calleeObject(ms, call: call)
-	if not object.isSome() then return ast.noBrand
-	return brandOf(c, p: p, ms: ms, e: object.unwrap())
+	let object = try calleeObject(ms, call: call) otherwise return ast.noBrand
+	return brandOf(c, p: p, ms: ms, e: object)
 end 'receiverBrand'
 
 // staticBaseBrand is the brand of the typealias that a static call is made through, which its `Self` result carries.
 function staticBaseBrand(p ast.Project, ms ast.ModuleState, call ast.NodeID) returns ast.Brand
-	let object = calleeObject(ms, call: call)
-	if not object.isSome() then return ast.noBrand
-	return typeNameBrand(p, ms: ms, node: object.unwrap())
+	let object = try calleeObject(ms, call: call) otherwise return ast.noBrand
+	return typeNameBrand(p, ms: ms, node: object)
 end 'staticBaseBrand'
 
 // memberBrand is the brand of a read of a field, as the field is declared, and of a view, the view of its value's brand.
@@ -1247,9 +1221,8 @@ end 'partCount'
 function partsBrandCount(p ast.Project, ms ast.ModuleState, b ast.Brand) returns Count
 	let module = ast.partsBrandModule(b)
 	let node = ast.partsBrandNode(b)
-	match ast.composedIndex(node) 'composed'
-		some(composed) then return ast.composedCountOf(p, ms: ms, module: module, index: composed)
-		none then break
+	if let composed = try ast.composedIndex(node) 'composed'
+		return ast.composedCountOf(p, ms: ms, module: module, index: composed)
 	end 'composed'
 	if module != ms.module then panic("check: a brand names a node of another module")
 	let k = ms.tree().kindOf(node)
@@ -1293,7 +1266,7 @@ end 'partBrandAt'
 // isLiteralBrand is whether b is the brand of a tuple literal of the module being checked (literalTupleBrand), whose items'
 // brands only the check of their expressions knows.
 function isLiteralBrand(c Checker, ms ast.ModuleState, b ast.Brand) returns bool
-	if not ast.isPartsBrand(b) or ast.partsBrandModule(b) != c.modID or ast.composedIndex(ast.partsBrandNode(b)).isSome() then return false
+	if not ast.isPartsBrand(b) or ast.partsBrandModule(b) != c.modID or ast.isComposedNode(ast.partsBrandNode(b)) then return false
 	return ms.tree().kindOf(ast.partsBrandNode(b)) == ast.NodeKind.tupleExpr
 end 'isLiteralBrand'
 
@@ -1335,9 +1308,8 @@ end 'namedTypePart'
 function namedItemPart(p ast.Project, ms ast.ModuleState, mutates words ast.TypeWords, t ast.TypeID, b ast.Brand, q ast.Qualifiers, mutates known NamedParts) returns Count
 	if isNamedByBrand(p, ms: ms, t: t, b: b) and (not ast.isPartsBrand(b) or isPartedType(p, ms: ms, t: t)) 'branded'
 		if not ast.isPartsBrand(b) then return words.words(brandName(p, ms: ms, b: b, t: t, q: q))
-		match known.placeOf(t, b: b) 'known'
-			some(at) then return try known.found.get(at) otherwise panic("found: index out of range")
-			none then break
+		if let at = try known.placeOf(t, b: b) 'known'
+			return try known.found.get(at) otherwise panic("found: index out of range")
 		end 'known'
 		var items = ast.PartPlaces.create(0)
 		for i in 0 upto namedPartCount(p, ms: ms, t: t) 'items'
@@ -1402,9 +1374,8 @@ end 'valueName'
 // valuePart is valueName as a part of the words of a message. known holds the places in words of the literals named.
 function valuePart(c Checker, p ast.Project, ms ast.ModuleState, mutates words ast.TypeWords, t ast.TypeID, b ast.Brand, q ast.Qualifiers, mutates known NamedParts) returns Count
 	if not isLiteralBrand(c, ms: ms, b: b) then return namedTypePart(p, ms: ms, words: words, t: t, b: b, q: q)
-	match known.placeOf(t, b: b) 'known'
-		some(at) then return try known.found.get(at) otherwise panic("found: index out of range")
-		none then break
+	if let at = try known.placeOf(t, b: b) 'known'
+		return try known.found.get(at) otherwise panic("found: index out of range")
 	end 'known'
 	let elems = ast.tupleExprElemsRef(ms.tree(), id: ast.partsBrandNode(b))
 	var items = ast.PartPlaces.create(0)
@@ -1431,10 +1402,7 @@ end 'operandBrand'
 
 // brandTarget is the instance that the typealias of brand b names: two brands are told apart only where they name one.
 function brandTarget(p ast.Project, ms ast.ModuleState, b ast.Brand) returns ast.TypeID
-	return match ast.declType(p, ms: ms, ref: ast.brandDecl(b)) 'target'
-		some(t) gives t
-		none gives ast.noType
-	end 'target'
+	return try ast.declType(p, ms: ms, ref: ast.brandDecl(b)) otherwise ast.noType
 end 'brandTarget'
 
 // brandName is how a message names the typealias of brand b, by its declared name (`Holder.Items` for one a type's body
@@ -1457,16 +1425,16 @@ function brandSpelling(c Checker, p ast.Project, ms ast.ModuleState, b ast.Brand
 end 'brandSpelling'
 
 // conflictNames names the type a, of brand aBrand, against the type b, of brand bBrand, where a value of bBrand may not go
-// where aBrand is declared (brandsConflict), and is none otherwise.
-function conflictNames(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, aBrand ast.Brand, bBrand ast.Brand) returns Option with ClashNames
-	if not brandsConflict(c, p: p, ms: ms, expected: aBrand, got: bBrand) then return Option.none
-	return Option.some(clashNames(c, p: p, ms: ms, a: a, b: b, aBrand: aBrand, bBrand: bBrand))
+// where aBrand is declared (brandsConflict): it throws the names where it may not.
+function conflictNames(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, aBrand ast.Brand, bBrand ast.Brand) throws BrandConflict
+	if not brandsConflict(c, p: p, ms: ms, expected: aBrand, got: bBrand) then return
+	throw BrandConflict.clash(clashNames(c, p: p, ms: ms, a: a, b: b, aBrand: aBrand, bBrand: bBrand))
 end 'conflictNames'
 
 // extendedThrough is what a value of the interface of at is seen through as a value of the interface declaration want, which
 // that interface is or extends: the brand of the parts that each 'extends' on the way writes (ast.headBrandAt), seen through
 // the one before.
-function extendedThrough(p ast.Project, mutates ms ast.ModuleState, consumes at Through, want ast.TypeID) returns Option with Through
+function extendedThrough(p ast.Project, mutates ms ast.ModuleState, consumes at Through, want ast.TypeID) returns Through throws ast.Miss
 	var seen = at
 	while ast.originOf(ms.types, reads: p.types, t: seen.ty) != want 'up'
 		let origin = ast.originOf(ms.types, reads: p.types, t: seen.ty)
@@ -1479,11 +1447,11 @@ function extendedThrough(p ast.Project, mutates ms ast.ModuleState, consumes at 
 			written = ast.headBrandAt(p, ms: ms, origin: origin, place: i)
 			break 'parents'
 		end 'parents'
-		if next == ast.noType then return Option.none
+		if next == ast.noType then throw ast.Miss.notFound
 		let carried = composedSeenBrand(p, ms: ms, t: next, declared: written, through: seen)
 		seen = Through.make(argumentsAlone(p, ms: ms, b: carried), ty: next)
 	end 'up'
-	return Option.some(seen)
+	return seen
 end 'extendedThrough'
 
 // argumentsAlone is the brand that a head, an 'extends' or a bound written with the brand b gives what meets it: a typealias
@@ -1500,54 +1468,49 @@ end 'argumentsAlone'
 
 // implementedThrough is what a value of the type t, of the brand own, is seen through as a value of the interface want, which
 // t is, implements or is bounded by: the brand of the parts of the interface that the head, the 'extends' or the bound on the
-// way writes, seen through what holds it, and none where nothing says t reaches want. A value of a type says it in its head
+// way writes, seen through what holds it. It throws where nothing says t reaches want. A value of a type says it in its head
 // alone, never in the arguments it is written with.
-function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Brand, want ast.TypeID) returns Option with Through
-	if t == ast.noType then return Option.none
+function implementedThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, own ast.Brand, want ast.TypeID) returns Through throws ast.Miss
+	if t == ast.noType then throw ast.Miss.notFound
 	let root = ast.originOf(ms.types, reads: p.types, t: want)
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) 'bounded'
-		let bound = scannedBound(c, p: p, ms: ms, t: t, root: root)
-		return boundThrough(p, ms: ms, bound: bound, root: root)
+		let bound = try scannedBound(c, p: p, ms: ms, t: t, root: root)
+		return try boundThrough(p, ms: ms, bound: bound, root: root)
 	end 'bounded'
 	if typeHasKind(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t), kind: ast.TypeKind.interfaceTy) 'interfaceValue'
-		if not ast.reachesInterface(ms.types, reads: p.types, have: t, want: root) then return Option.none
-		return extendedThrough(p, ms: ms, at: Through.make(own, ty: t), want: root)
+		if not ast.reachesInterface(ms.types, reads: p.types, have: t, want: root) then throw ast.Miss.notFound
+		return try extendedThrough(p, ms: ms, at: Through.make(own, ty: t), want: root)
 	end 'interfaceValue'
 	var written as Through
 	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: t, iface: want) 'source'
 		found(conformance) then written = Through.make(conformance.headBrand, ty: conformance.head)
-		ambiguous(_, _) then return Option.none
-		absent then return Option.none
+		ambiguous(_, _) then throw ast.Miss.notFound
+		absent then throw ast.Miss.notFound
 	end 'source'
 	let carried = composedSeenBrand(p, ms: ms, t: written.ty, declared: written.brand, through: Through.make(own, ty: t))
 	let head = argumentsAlone(p, ms: ms, b: carried)
-	return extendedThrough(p, ms: ms, at: Through.make(head, ty: written.ty), want: root)
+	return try extendedThrough(p, ms: ms, at: Through.make(head, ty: written.ty), want: root)
 end 'implementedThrough'
 
-// boundThrough is implementedThrough of a type parameter by bound, the first of its bounds that reaches root, none where it has
-// none.
-function boundThrough(p ast.Project, mutates ms ast.ModuleState, bound Option with ast.ParamBound, root ast.TypeID) returns Option with Through
-	if not bound.isSome() then return Option.none
-	let found = bound.clone().unwrap()
-	let alone = argumentsAlone(p, ms: ms, b: found.brand)
-	return extendedThrough(p, ms: ms, at: Through.make(alone, ty: found.ifaceTy), want: root)
+// boundThrough is implementedThrough of a type parameter by bound, the first of its bounds that reaches root.
+function boundThrough(p ast.Project, mutates ms ast.ModuleState, bound ast.ParamBound, root ast.TypeID) returns Through throws ast.Miss
+	let alone = argumentsAlone(p, ms: ms, b: bound.brand)
+	return try extendedThrough(p, ms: ms, at: Through.make(alone, ty: bound.ifaceTy), want: root)
 end 'boundThrough'
 
 // madeCursorThrough is what the cursor that factory, a requirement of a bound, makes of a value seen through collection is
 // seen through as a value of the interface want: the bound that the interface puts on the factory's result, seen through the
 // bound of the value.
-function madeCursorThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, collection Through, factory ast.FuncID, want ast.TypeID) returns Option with Through
-	let found = implementedThrough(c, p: p, ms: ms, t: collection.ty, own: collection.brand, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).ownerTy)
-	if not found.isSome() then return Option.none
-	let source = found.unwrap()
+function madeCursorThrough(c Checker, p ast.Project, mutates ms ast.ModuleState, collection Through, factory ast.FuncID, want ast.TypeID) returns Through throws ast.Miss
+	let source = try implementedThrough(c, p: p, ms: ms, t: collection.ty, own: collection.brand, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).ownerTy)
 	let root = ast.originOf(ms.types, reads: p.types, t: want)
 	for bound in ast.typeEntry(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: factory).retTy).bounds.clone() 'each'
 		if not ast.reachesInterface(ms.types, reads: p.types, have: bound.ifaceTy, want: root) then continue 'each'
 		let carried = composedSeenBrand(p, ms: ms, t: bound.ifaceTy, declared: bound.brand, through: source)
 		let head = argumentsAlone(p, ms: ms, b: carried)
-		return extendedThrough(p, ms: ms, at: Through.make(head, ty: bound.ifaceTy), want: root)
+		return try extendedThrough(p, ms: ms, at: Through.make(head, ty: bound.ifaceTy), want: root)
 	end 'each'
-	return Option.none
+	throw ast.Miss.notFound
 end 'madeCursorThrough'
 
 // boundBrands are the brands that a bound of the parameter at index of params brings (BoundBrands): that of its argument among
@@ -1569,9 +1532,8 @@ function givenBrand(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, dec
 		return declared
 	end 'parameter'
 	if not isPartedType(p, ms: ms, t: t) or isWholeBrand(p, declared: declared) then return declared
-	match known.placeOf(t, b: declared) 'known'
-		some(at) then return try known.found.get(at) otherwise panic("found: index out of range")
-		none then break
+	if let at = try known.placeOf(t, b: declared) 'known'
+		return try known.found.get(at) otherwise panic("found: index out of range")
 	end 'known'
 	var parts = ast.BrandColumn.create(0)
 	var changed = false
@@ -1609,7 +1571,7 @@ type Brought
 
 	// enters is whether the parts of a value of type t and brand b are yet to be read.
 	function enters(mutates self, t ast.TypeID, b ast.Brand) returns bool
-		if walked.placeOf(t, b: b).isSome() then return false
+		if walked.holds(t, b: b) then return false
 		walked.add(t, b: b, held: b)
 		return true
 	end 'enters'
@@ -1740,21 +1702,19 @@ function brandAs(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.Typ
 	if not isConformerAt(p, ms: ms, place: at, valueType: t) then return brandOfType(p, ms: ms, b: own, t: t, at: at)
 	let iface = ast.argumentsType(ms.types, reads: p.types, t: at)
 	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 then return ast.noBrand
-	match consumes implementedThrough(c, p: p, ms: ms, t: ast.argumentsType(ms.types, reads: p.types, t: t), own: own, want: iface) 'seen'
-		some(seen) then return seen.brand
-		none then return ast.noBrand
-	end 'seen'
+	let seen = try implementedThrough(c, p: p, ms: ms, t: ast.argumentsType(ms.types, reads: p.types, t: t), own: own, want: iface) otherwise return ast.noBrand
+	return seen.brand
 end 'brandAs'
 
 // brandClash names the two sides of the conflict between the brand expected at a place of the type place and the brand of the
-// value, and is none where they agree.
-function brandClash(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, expected ast.Brand, place ast.TypeID, value ast.NodeID) returns Option with ClashNames
+// value: it throws the names where they disagree.
+function brandClash(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, expected ast.Brand, place ast.TypeID, value ast.NodeID) throws BrandConflict
 	let got = brandAtPlace(c, p: p, ms: ms, e: value, place: place)
-	if not brandsConflict(c, p: p, ms: ms, expected: expected, got: got) then return Option.none
+	if not brandsConflict(c, p: p, ms: ms, expected: expected, got: got) then return
 	let valueType = ast.nodeType(c.typing, node: value)
 	// A conformer's brand is that of the interface, which names both sides then.
-	if isConformerAt(p, ms: ms, place: place, valueType: valueType) then return Option.some(clashNames(c, p: p, ms: ms, a: place, b: place, aBrand: expected, bBrand: got))
-	return Option.some(clashNames(c, p: p, ms: ms, a: brandPlaceType(p, ms: ms, expected: expected, place: place, valueType: valueType), b: valueType, aBrand: expected, bBrand: got))
+	if isConformerAt(p, ms: ms, place: place, valueType: valueType) then throw BrandConflict.clash(clashNames(c, p: p, ms: ms, a: place, b: place, aBrand: expected, bBrand: got))
+	throw BrandConflict.clash(clashNames(c, p: p, ms: ms, a: brandPlaceType(p, ms: ms, expected: expected, place: place, valueType: valueType), b: valueType, aBrand: expected, bBrand: got))
 end 'brandClash'
 
 // isConformerAt is whether a value of the type valueType at a place of the type place is a conformer of an interface there,
@@ -1786,28 +1746,39 @@ end 'brandPlaceType'
 // which a cast to the place's typealias re-brands at no cost, and is what fix writes. wrong says where the value goes,
 // reported at at.
 function refusesBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID, wrong Mismatch, at diag.U32, mutates errs diag.ErrorList) returns bool
-	let doubt = brandDoubt(c, p: p, ms: ms, e: e, expected: expected, place: place)
-	if not doubt.isSome() then return false
-	return refusesDoubtedBrand(c, p: p, ms: ms, doubt: doubt.unwrap(), e: e, expected: expected, place: place, wrong: wrong, at: at, errs: errs)
+	try brandDoubt(c, p: p, ms: ms, e: e, expected: expected, place: place) otherwise (doubt) 'doubted'
+		return refusesDoubtedBrand(c, p: p, ms: ms, doubt: doubt, e: e, expected: expected, place: place, wrong: wrong, at: at, errs: errs)
+	end 'doubted'
+	return false
 end 'refusesBrand'
+
+// BrandConflict is two types whose brands may not go where one another is declared, by their names.
+union BrandConflict implements Error
+	clash(names ClashNames)
+
+	function names() returns ClashNames
+		return match self 'conflict'
+			clash(names) gives names.clone()
+		end 'conflict'
+	end 'names'
+end 'BrandConflict'
 
 // BrandDoubt is what is left to judge of a value at a place of a brand: a collection literal, by its elements, a tuple
 // literal, by its items, or a brand that conflicts with the place's.
-union BrandDoubt
+union BrandDoubt implements Error
 	elements
 	items
 	clash(names ClashNames)
 end 'BrandDoubt'
 
-// brandDoubt is none where the value e keeps to the brand expected at a place of the type place. It needs no Mismatch, so
-// a caller whose Mismatch is a text asks it before wording one for refusesDoubtedBrand.
-function brandDoubt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID) returns Option with BrandDoubt
-	if expected == ast.noBrand then return Option.none
-	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.collectionLitExpr then return Option.some(BrandDoubt.elements)
-	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.tupleExpr and mergesByParts(p, ms: ms, b: expected) then return Option.some(BrandDoubt.items)
-	return match consumes brandClash(c, p: p, ms: ms, expected: expected, place: place, value: e) 'clash'
-		some(names) gives Option.some(BrandDoubt.clash(names))
-		none gives Option.none
+// brandDoubt throws what is left to judge of the value e at a place of brand expected and type place, where it does not keep
+// to that brand. It needs no Mismatch, so a caller whose Mismatch is a text asks it before wording one for refusesDoubtedBrand.
+function brandDoubt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, expected ast.Brand, place ast.TypeID) throws BrandDoubt
+	if expected == ast.noBrand then return
+	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.collectionLitExpr then throw BrandDoubt.elements
+	if e != 0 and ms.tree().kindOf(e) == ast.NodeKind.tupleExpr and mergesByParts(p, ms: ms, b: expected) then throw BrandDoubt.items
+	try brandClash(c, p: p, ms: ms, expected: expected, place: place, value: e) otherwise (conflict) 'clash'
+		throw BrandDoubt.clash(conflict.names())
 	end 'clash'
 end 'brandDoubt'
 
@@ -1843,9 +1814,7 @@ function rebrandFix(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, 
 	let target = rebrandTarget(c, p: p, ms: ms, e: e, expected: expected, place: place)
 	// A literal's head is its brand, so where the place's typealias names the same type it is written as the head.
 	if ms.tree().kindOf(site) == ast.NodeKind.fromExpr and ast.nodeType(c.typing, node: site) == brandTarget(p, ms: ms, b: expected) 'headed'
-		let found = ast.exprExtent(ms.tree(), e: ast.fromExprHead(ms.tree(), id: site))
-		if found.isSome() 'written'
-			let extent = found.unwrap()
+		if let extent = try ast.exprExtent(ms.tree(), e: ast.fromExprHead(ms.tree(), id: site)) 'written'
 			var edits = diag.FixEdits.create(0)
 			edits.push(diag.FixEdit.make(ms.tree().module, begin: extent.begin, until: extent.until, text: target.clone()))
 			return diag.Fix.judged(diag.FixKind.cast, edits: edits, rule: diag.FixRule.keepsValue, holds: true)
@@ -2051,19 +2020,19 @@ function brandBefore(c Checker, local ast.LocalID, from Count) returns ast.Brand
 	return c.typing.localAt(local as Count).brand
 end 'brandBefore'
 
-// joinedBrandClash names the two sides where the value of a branch, an arm or a fallback carries another brand than the values
-// it is joined with (brandsConflict), as maxon refuses a merge of two brands, and is none where it does not. A match joins its
-// arms one at a time: joined is the brand of those before, which the arm's own brand becomes where they carried none
-// (MatchState.brand), and other their type. at is the type that the two join at.
-function joinedBrandClash(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, joined ast.Brand, other ast.TypeID, value ast.NodeID, at ast.TypeID) returns Option with ClashNames
+// refuseJoinedBrand throws the two sides where the value of a branch, an arm or a fallback carries another brand than the values
+// it is joined with (brandsConflict), as maxon refuses a merge of two brands. A match joins its arms one at a time: joined is the
+// brand of those before, which the arm's own brand becomes where they carried none (MatchState.brand), and other their type. at
+// is the type that the two join at.
+function refuseJoinedBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, joined ast.Brand, other ast.TypeID, value ast.NodeID, at ast.TypeID) throws BrandConflict
 	// Where a side only implements the interface they join at, the two meet as values of it (brandAs).
 	let valueType = ast.nodeType(c.typing, node: value)
 	let meetsAsInterface = isConformerAt(p, ms: ms, place: at, valueType: other) or isConformerAt(p, ms: ms, place: at, valueType: valueType)
 	let place = at if meetsAsInterface else valueType
 	let expected = brandAs(c, p: p, ms: ms, t: other, own: joined, at: place)
-	if expected == ast.noBrand then return Option.none
-	return brandClash(c, p: p, ms: ms, expected: expected, place: place, value: value)
-end 'joinedBrandClash'
+	if expected == ast.noBrand then return
+	try brandClash(c, p: p, ms: ms, expected: expected, place: place, value: value)
+end 'refuseJoinedBrand'
 
 // setLocalBrand gives the local that the let at node binds the brand b.
 function setLocalBrand(mutates c Checker, node ast.NodeID, brand ast.Brand)
@@ -2097,45 +2066,38 @@ function paramBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, call a
 		return brandOf(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: call))
 	end 'operator'
 	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return heldBrand(spec.brand)
-	var declaredTy = spec.ty
-	match consumes declaredParam(c, p: p, ms: ms, call: call, spec: spec) 'declared'
-		some(declared) then declaredTy = declared.ty
-		none then return composedSeenBrand(p, ms: ms, t: spec.ty, declared: spec.brand, through: calleeThrough(c, p: p, ms: ms, call: call)) if member or ast.isOwnerBrand(spec.brand) else spec.brand
-	end 'declared'
+	let declared = try declaredParam(c, p: p, ms: ms, call: call, spec: spec) otherwise return composedSeenBrand(p, ms: ms, t: spec.ty, declared: spec.brand, through: calleeThrough(c, p: p, ms: ms, call: call)) if member or ast.isOwnerBrand(spec.brand) else spec.brand
 	let through = calleeThrough(c, p: p, ms: ms, call: call)
-	return composedSeenBrand(p, ms: ms, t: declaredTy, declared: spec.brand, through: through)
+	return composedSeenBrand(p, ms: ms, t: declared.ty, declared: spec.brand, through: through)
 end 'paramBrand'
 
 // declaredParam is the parameter spec as the function that call calls declares it, whose type names what an instance
-// binds, and none where the call records no function: a case's payload is seen where it is typed (payloadSpecs), and a
+// binds. It throws where the call records no function: a case's payload is seen where it is typed (payloadSpecs), and a
 // function value has its own (callValue).
-function declaredParam(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, spec ast.ParamSpec) returns Option with ast.ParamSpec
+function declaredParam(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, spec ast.ParamSpec) returns ast.ParamSpec throws ast.Miss
 	let called = calledFunc(c, call: call)
-	if called == ast.noFunc then return Option.none
+	if called == ast.noFunc then throw ast.Miss.notFound
 	let fn = declaredFunc(p, ms: ms, fn: called)
 	if let at = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramRoster().positionOfName(spec.name) 'found'
-		return Option.some(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramAt(at).clone())
+		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramAt(at).clone()
 	end 'found'
-	return Option.some(spec.clone())
+	return spec.clone()
 end 'declaredParam'
 
 // refusesParameterBrand is refusesBrand of an argument of the parameter spec of callee, whose Mismatch is a text, worded
 // only where the brand is in doubt.
 function refusesParameterBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, expected ast.Brand, spec ast.ParamSpec, callee String, at diag.U32, mutates errs diag.ErrorList) returns bool
-	let doubt = brandDoubt(c, p: p, ms: ms, e: value, expected: expected, place: spec.ty)
-	if not doubt.isSome() then return false
-	return refusesDoubtedBrand(c, p: p, ms: ms, doubt: doubt.unwrap(), e: value, expected: expected, place: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: at, errs: errs)
+	try brandDoubt(c, p: p, ms: ms, e: value, expected: expected, place: spec.ty) otherwise (doubt) 'doubted'
+		return refusesDoubtedBrand(c, p: p, ms: ms, doubt: doubt, e: value, expected: expected, place: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), at: at, errs: errs)
+	end 'doubted'
+	return false
 end 'refusesParameterBrand'
 
 // refusesArgumentBrand refuses the argument value of the parameter spec of callee at call, whose brand is expected
 // (paramBrand). A literal at a parameter of no brand of its own is held to the elements' brand (refusesLiteralElements).
 function refusesArgumentBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, expected ast.Brand, spec ast.ParamSpec, callee String, at diag.U32, mutates errs diag.ErrorList) returns bool
 	if not isLiteralOfNoBrand(ms, e: value, expected: expected) then return refusesParameterBrand(c, p: p, ms: ms, value: value, expected: expected, spec: spec, callee: callee, at: at, errs: errs)
-	var declared = spec.clone()
-	match consumes declaredParam(c, p: p, ms: ms, call: call, spec: spec) 'declared'
-		some(found) then declared = found
-		none then break
-	end 'declared'
+	var declared = try declaredParam(c, p: p, ms: ms, call: call, spec: spec) otherwise spec.clone()
 	return refusesLiteralElements(c, p: p, ms: ms, literal: value, taken: declared, through: calleeThrough(c, p: p, ms: ms, call: call), place: spec.ty, errs: errs)
 end 'refusesArgumentBrand'
 
@@ -2159,11 +2121,12 @@ function refusesOperandBrands(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	if not isNumberType(p, ms: ms, t: l) or not isNumberType(p, ms: ms, t: r) then return false
 	let left = operandBrand(c, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e), t: l)
 	let right = operandBrand(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)
-	match consumes conflictNames(c, p: p, ms: ms, a: l, b: r, aBrand: left, bBrand: right) 'clash'
-		some(names) then checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operandAliasMismatch(op, left: names.first, right: names.second), errs: errs)
-		none then return false
+	try conflictNames(c, p: p, ms: ms, a: l, b: r, aBrand: left, bBrand: right) otherwise (conflict) 'clash'
+		let names = conflict.names()
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operandAliasMismatch(op, left: names.first, right: names.second), errs: errs)
+		return true
 	end 'clash'
-	return true
+	return false
 end 'refusesOperandBrands'
 
 // functionOfValue is the named function that the value of e is, a function's name or a let or a constant bound to one,

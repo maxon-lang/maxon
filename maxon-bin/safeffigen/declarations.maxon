@@ -4,19 +4,6 @@
 let arrayFieldName = "values"
 
 extension Shapes
-	// requireFunction throws where a function is left out whatever its types are. lackedBy is the file of a library that lacks it.
-	function requireFunction(id Count, lackedBy Option with String) throws LeftOut
-		let f = table.itemAt(d.functions, at: id)
-		if f.isInline then throw LeftOut.because("is an inline function")
-		if lackedBy.isSome() then throw LeftOut.because("is not in {cheader.shownName(lackedBy.clone().unwrap())}")
-		if ast.isReservedName(f.symbol) then throw LeftOut.because("starts with `__`, which Maxon reserves, {calledThroughC}")
-		if not syntax.takesName(syntax.NamedPlace.foreignFunction, name: f.symbol) then throw LeftOut.because("has a name that Maxon cannot write, {calledThroughC}")
-		if ast.takenName(ast.TypeKind.record, foreign: ast.ForeignKind.library, name: f.symbol).isSome() then throw LeftOut.because("has the name of a member that every foreign type has, {calledThroughC}")
-		let refused = self.signatureRefusal(d.types.signatureAt(f.signature))
-		if refused.isSome() then throw LeftOut.because(refused.unwrap())
-		if f.undecided.isSome() then throw LeftOut.because(self.undecidedText(f.undecided.clone().unwrap()))
-	end 'requireFunction'
-
 	function functionShape(id Count, mutates reach Reach) returns ForeignFunction throws LeftOut
 		let f = table.itemAt(d.functions, at: id)
 		let count = d.types.signatureAt(f.signature).parameters.count()
@@ -28,7 +15,13 @@ extension Shapes
 			part.name = name
 			parts.push(part)
 		end 'parameters'
-		return ForeignFunction.make(f.symbol.clone(), parameters: parts, result: namedResult(try self.functionResult(id, reach: reach)))
+		let result = d.types.signatureAt(f.signature).result
+		self.see(result, reach: reach)
+		var given = ForeignResult.unreturned
+		if not d.types.isVoid(result) 'given'
+			given = ForeignResult.returned(namedPart(try self.functionResult(id, reach: reach)))
+		end 'given'
+		return ForeignFunction.make(f.symbol.clone(), parameters: parts, result: given)
 	end 'functionShape'
 
 	// name gives an item its name in the file.
@@ -101,9 +94,14 @@ extension Shapes
 
 	function typedefConstantType(typedef cheader.CTypedefId, integer cheader.CInteger, mutates reach Reach) returns String throws LeftOut
 		self.seeTypedef(typedef, reach: reach)
-		let named = try self.typedefText(typedef, reach: reach)
-		if named.isSome() then return named.unwrap()
-		return textOr(try self.numberText(d.types.typedefAt(typedef).typeId, reach: reach), fallback: self.integerText(integer))
+		match self.namingOf(typedef) 'naming'
+			builtIn(text) then return text.clone()
+			ownAlias then return self.ownAliasText(typedef, reach: reach)
+			behind then break
+		end 'naming'
+		let named = d.types.typedefAt(typedef).typeId
+		if self.isNumberType(named) then return try self.numberText(named, reach: reach)
+		return self.integerText(integer)
 	end 'typedefConstantType'
 
 	function recordDeclaration(item Item, name String, mutates reach Reach, mutates notes ForeignFile) returns String throws LeftOut
@@ -114,10 +112,9 @@ extension Shapes
 		for (at, field) in held.fields.enumerated() 'fields'
 			let written = table.itemAt(names, at: at as Count).clone()
 			forms.push(try self.fieldForm(field.typeId, made: MadeName.inItem(item.key, part: fieldName(field, at: at as Count), within: d.types.recordText(id), isNamed: not field.name.isEmpty()), reach: reach))
-			let to = d.types.pointedAt(field.typeId)
-			if not to.isSome() then continue 'fields'
-			if self.isPlainChar(to.clone().unwrap()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a text; where C only reads the record, `{textText}` is valid"))
-			if d.types.isFunction(to.unwrap()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a function: `keep(f).pointer()`, `ForeignPointer.none` or `ForeignPointer.constant(n)`"))
+			let to = try d.types.pointedAt(field.typeId) otherwise continue 'fields'
+			if self.isPlainChar(to.clone()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a text; where C only reads the record, `{textText}` is valid"))
+			if d.types.isFunction(to) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a function: `keep(f).pointer()`, `ForeignPointer.none` or `ForeignPointer.constant(n)`"))
 		end 'fields'
 		return self.recordBlock(self.recordComment(item, id: id), size: held.size, name: name, names: names, forms: forms)
 	end 'recordDeclaration'
@@ -161,9 +158,8 @@ extension Shapes
 		let parameter = self.parameterOf(item)
 		let names = memberNames([WantedName.made(arrayFieldName.clone(), place: syntax.NamedPlace.field)])
 		let form = try self.fieldForm(parameter.written, made: item.made, reach: reach)
-		let size = d.types.sizeOf(parameter.written)
-		if not size.isSome() then panic("safeffigen: an array of no known size is written")
-		return self.recordBlock(self.parameterComment(item), size: size.unwrap(), name: name, names: names, forms: [form])
+		let size = try d.types.sizeOf(parameter.written) otherwise panic("safeffigen: an array of no known size is written")
+		return self.recordBlock(self.parameterComment(item), size: size, name: name, names: names, forms: [form])
 	end 'arrayDeclaration'
 
 	function callbackDeclaration(item Item, name String, mutates reach Reach, mutates notes ForeignFile) returns String throws LeftOut
@@ -188,9 +184,10 @@ extension Shapes
 
 	// calledSignature is that of a function type or of a pointer to one.
 	function calledSignature(id cheader.CTypeId) returns cheader.CSignatureId
-		let own = d.types.signatureOf(id)
-		if own.isSome() then return own.unwrap()
-		return d.types.signatureOf(d.types.pointedAt(id).unwrap()).unwrap()
+		if let own = try d.types.signatureOf(id) 'own'
+			return own
+		end 'own'
+		return try d.types.signatureOf(try d.types.pointedAt(id) otherwise panic("safeffigen: CTypes.pointedAt found nothing")) otherwise panic("safeffigen: CTypes.signatureOf found nothing")
 	end 'calledSignature'
 
 	// isNaming is whether a typedef only names a record, an enum or a foreign pointer, which the file has or lists by its own name.
@@ -212,20 +209,27 @@ extension Shapes
 	end 'isNaming'
 
 	function namesWrittenPointer(to cheader.CTypeId, reach Reach) returns bool
-		let record = d.types.recordOf(to)
-		return record.isSome() and reach.has(ItemKey.of(ItemKind.foreignPointer, number: record.unwrap() as Count))
+		let record = try d.types.recordOf(to) otherwise return false
+		return reach.has(ItemKey.of(ItemKind.foreignPointer, number: record as Count))
 	end 'namesWrittenPointer'
 end 'Shapes'
 
-function namedResult(consumes result Option with ForeignPart) returns Option with ForeignPart
-	if not result.isSome() then return Option.none
-	var part = result.unwrap()
-	part.name = resultWords.clone()
-	return Option.some(part)
+// namedResult is a result by the name that a sentence calls it.
+function namedResult(consumes result ForeignResult) returns ForeignResult
+	return match consumes result 'result'
+		unreturned gives ForeignResult.unreturned
+		returned(part) gives ForeignResult.returned(namedPart(part))
+	end 'result'
 end 'namedResult'
 
+function namedPart(consumes part ForeignPart) returns ForeignPart
+	var named = part
+	named.name = resultWords.clone()
+	return named
+end 'namedPart'
+
 function takesField(place syntax.NamedPlace, name String) returns bool
-	return syntax.takesName(place, name: name) and not ast.takenName(ast.TypeKind.record, foreign: ast.ForeignKind.ordinary, name: name).isSome()
+	return syntax.takesName(place, name: name) and not ast.isTakenName(ast.TypeKind.record, foreign: ast.ForeignKind.ordinary, name: name)
 end 'takesField'
 
 function recordIdOf(number Count) returns cheader.CRecordId
@@ -243,17 +247,17 @@ function numberConstant(name String, value ast.I128, isHex bool, typeText String
 end 'numberConstant'
 
 // pointerConstant is a constant of a pointer that a number is cast to.
-function pointerConstant(name String, address ast.I128, isHex bool, numbers Option with ast.IntBounds) returns String throws LeftOut
+function pointerConstant(name String, address ast.I128, isHex bool, numbers ast.PointerNumbers) returns String throws LeftOut
 	if not ast.isWritablePointer(address, numbers: numbers) then throw LeftOut.because(unwritableAddress(numbers))
 	if address.isZero() then return "let {name} = {pointerText}.{ast.pointerNoneName}\n"
 	return "let {name} = {pointerText}.{ast.writtenNumberMember}({integerText(address, isHex: isHex)})\n"
 end 'pointerConstant'
 
 // unwritableAddress is why a pointer whose address is not writable is left out.
-function unwritableAddress(numbers Option with ast.IntBounds) returns String
+function unwritableAddress(numbers ast.PointerNumbers) returns String
 	return match numbers 'numbers'
-		some(range) gives "is a pointer to an address outside {range.lo.toString()} to {range.hi.toString()}, which a program gets from C"
-		none gives "is a pointer to an address, and the standard library declares no numbers that `{pointerText}.{ast.writtenNumberMember}` takes"
+		bounded(range) gives "is a pointer to an address outside {range.lo.toString()} to {range.hi.toString()}, which a program gets from C"
+		nullOnly gives "is a pointer to an address, and the standard library declares no numbers that `{pointerText}.{ast.writtenNumberMember}` takes"
 	end 'numbers'
 end 'unwritableAddress'
 

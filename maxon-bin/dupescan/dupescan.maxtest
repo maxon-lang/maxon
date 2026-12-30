@@ -1940,8 +1940,7 @@ function runCopy(c Corpus, a Count, b Count, count Count, unitA Count, unitB Cou
 	let runA = runOf(c, first: a, count: count)
 	let runB = runOf(c, first: b, count: count)
 	var scratch = Scratch.new()
-	let matches = align(c, a: runA, b: runB, threshold: alikeEnough, scratch: scratch).matches.clone()
-	return Verified.make(runA, b: runB, unitA: unitA, unitB: unitB, matches: matches)
+	return Verified.aligned(c, a: runA, b: runB, unitA: unitA, unitB: unitB, threshold: alikeEnough, scratch: scratch)
 end 'runCopy'
 
 function emptyPeriodic() returns Periodic
@@ -2097,10 +2096,9 @@ function bruteGroups(c Corpus, copies Verifieds, least Count) returns PlaceSets
 		for mask in 1 upto powerOfTwo(component.count()) 'subsets'
 			let set = subsetOf(component, mask: mask)
 			if set.count() < 3 or not b.clique(c, set: set) then continue 'subsets'
-			let places = b.places(c, set: set)
-			if not places.isSome() then continue 'subsets'
+			let places = try b.places(c, set: set) otherwise continue 'subsets'
 			valid.push(set)
-			validPlaces.push(places.unwrap())
+			validPlaces.push(places)
 		end 'subsets'
 		for i in 0 upto valid.count() 'valid'
 			if inLarger(listAt(valid, at: i), among: valid) then continue 'valid'
@@ -2279,9 +2277,7 @@ type Brute
 	// joinsBy is whether the site s's end e is of a copy that joins s to t.
 	function joinsBy(c Corpus, e Count, s Count, t Count) returns bool
 		if not listAt(sites, at: t).contains(partnerEnd(e)) then return false
-		let narrowed = narrowedBy(c, copies: kept, copy: e / 2, onA: e mod 2 == 0, p: regionAt(commons, at: s), q: regionAt(commons, at: t))
-		if not narrowed.isSome() then return false
-		let pair = narrowed.unwrap()
+		let pair = try narrowedBy(c, copies: kept, copy: e / 2, onA: e mod 2 == 0, p: regionAt(commons, at: s), q: regionAt(commons, at: t)) otherwise return false
 		return holdsSize(c, region: pair.a, unit: table.itemAt(units, at: e), least: least) and holdsSize(c, region: pair.b, unit: table.itemAt(units, at: partnerEnd(e)), least: least)
 	end 'joinsBy'
 
@@ -2303,7 +2299,7 @@ type Brute
 	end 'clique'
 
 	// places is the set's places if it is a group: the narrowing is taken in the other order from the search's.
-	function places(c Corpus, set Links) returns Option with Regions
+	function places(c Corpus, set Links) returns Regions throws Miss
 		let n = set.count()
 		var places = Regions.create(0)
 		for s in set 'members'
@@ -2341,9 +2337,7 @@ type Brute
 						k = k - 1
 						let e = table.itemAt(mine, at: k)
 						if not self.joinsBy(c, e: e, s: s, t: t) then continue 'ends'
-						let narrowed = narrowedBy(c, copies: kept, copy: e / 2, onA: e mod 2 == 0, p: regionAt(places, at: i), q: regionAt(places, at: j))
-						if not narrowed.isSome() then return Option.none
-						let pair = narrowed.unwrap()
+						let pair = try narrowedBy(c, copies: kept, copy: e / 2, onA: e mod 2 == 0, p: regionAt(places, at: i), q: regionAt(places, at: j))
 						if regionOrder(pair.a, y: regionAt(places, at: i)) == Ordering.equalTo and regionOrder(pair.b, y: regionAt(places, at: j)) == Ordering.equalTo then continue 'ends'
 						try places.set(i, value: pair.a.clone()) otherwise panic("dupescan: a member past the places")
 						try places.set(j, value: pair.b.clone()) otherwise panic("dupescan: a member past the places")
@@ -2354,19 +2348,19 @@ type Brute
 		end 'narrowing'
 		for i in 0 upto n 'sized'
 			let e = table.itemAt(listAt(sites, at: table.itemAt(set, at: i)), at: 0)
-			if not holdsSize(c, region: regionAt(places, at: i), unit: table.itemAt(units, at: e), least: least) then return Option.none
+			if not holdsSize(c, region: regionAt(places, at: i), unit: table.itemAt(units, at: e), least: least) then throw Miss.notFound
 		end 'sized'
 		for i in 0 upto n 'first'
 			for j in forward(i, by: 1) upto n 'second'
 				let s = table.itemAt(set, at: i)
 				for e in listAt(sites, at: s) 'ends'
 					if not self.joinsBy(c, e: e, s: s, t: table.itemAt(set, at: j)) then continue 'ends'
-					if restricted(c, copies: kept, copy: e / 2, onA: e mod 2 == 0, p: regionAt(places, at: i), q: regionAt(places, at: j)).similarity() < alikeEnough then return Option.none
+					if restricted(c, copies: kept, copy: e / 2, onA: e mod 2 == 0, p: regionAt(places, at: i), q: regionAt(places, at: j)).similarity() < alikeEnough then throw Miss.notFound
 					break 'ends'
 				end 'ends'
 			end 'second'
 		end 'first'
-		return Option.some(places)
+		return places
 	end 'places'
 end 'Brute'
 

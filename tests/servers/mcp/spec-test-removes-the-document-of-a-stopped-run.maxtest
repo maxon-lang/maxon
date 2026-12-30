@@ -14,7 +14,7 @@ function stoppedRunStage(port String) returns CallStage
 	let source = "{saveResultsFakeCompilerSource("maxon-spec-results 1\n", afterWrite: afterWrite)}\n{harness.cameToSource()}"
 	let (caseDir, specs) = stagedFakeCompilerCheckout(StoppedRunCaseDirName, source: source)
 	let temp = harness.freshCaseDir(StoppedRunTempDirName)
-	return CallStage.of([pathMember(specs)], environment: tempAreaAt(temp), counted: Option.some(temp.clone()), discards: [temp.clone(), caseDir.clone()])
+	return CallStage.of([pathMember(specs)], environment: tempAreaAt(temp), counted: CountedFiles.under(temp.clone()), discards: [temp.clone(), caseDir.clone()])
 end 'stoppedRunStage'
 
 test 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'
@@ -24,6 +24,9 @@ test 'spec_test past its deadline answers an error, removes its results file, en
 	try expectTextCopyMatchesStructured(call.next)
 	try Expect.contains(structuredText(late, key: ErrorKey), needle: DeadlineMarker, message: "the answer must say the call ran past its deadline: {toolCallText(late)}")
 	try Expect.isFalse(structuredHas(late, key: "total"), message: "a timed-out run must not answer counts: {toolCallText(late)}")
-	try Expect.equal(call.filesLeft.clone().unwrap(), expected: 0, message: "the stopped run's results file outlived the call's answer in the server's scratch directory")
+	match call.filesLeft 'files'
+		counted(total) then try Expect.equal(total, expected: 0, message: "the stopped run's results file outlived the call's answer in the server's scratch directory")
+		untracked then panic("the staged directory must have been counted")
+	end 'files'
 	try expectEndedAtDeadline(call)
 end 'spec_test past its deadline answers an error, removes its results file, ends its child tree and keeps serving'

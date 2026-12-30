@@ -327,12 +327,19 @@ export union SearchStart
 		end 'start'
 	end 'drawnOver'
 
-	function mark() returns Option with SearchMark
+	function mark() returns SearchMark throws Miss
 		return match self 'start'
-			wholeRun gives Option.none
-			atEntry(mark, _) gives Option.some(mark.clone())
+			wholeRun throws Miss.notFound
+			atEntry(mark, _) gives mark.clone()
 		end 'start'
 	end 'mark'
+
+	function isMarked() returns bool
+		return match self 'start'
+			wholeRun gives false
+			atEntry gives true
+		end 'start'
+	end 'isMarked'
 
 	// note is what the line that describes a search says of its start, after the rest.
 	function note() returns String
@@ -342,6 +349,32 @@ export union SearchStart
 		end 'start'
 	end 'note'
 end 'SearchStart'
+
+// GaveUp is the thread that gave the processor up last, where one did since a switch point took note.
+union GaveUp
+	nobody
+	thread(index ThreadIndex)
+
+	function isThread(wanted ThreadIndex) returns bool
+		return match self 'last'
+			thread(index) gives index == wanted
+			nobody gives false
+		end 'last'
+	end 'isThread'
+end 'GaveUp'
+
+// DeferredKnobs is whether a search has begun, and, where it has not, the knobs that it turns on as it does.
+union DeferredKnobs
+	begun
+	deferred(knobs Knobs)
+
+	function isBegun() returns bool
+		return match self 'search'
+			begun gives true
+			deferred gives false
+		end 'search'
+	end 'isBegun'
+end 'DeferredKnobs'
 
 // Search is the scheduler of a search's run: the strategy, knobs and processors a seed draws, with the streams it draws the
 // rest from as the run asks. A seed, the calibrated count of switch points and the start of the search name every answer it gives.
@@ -367,32 +400,34 @@ type Search implements Scheduler
 	var order as Ranks
 	var step as Count
 	var syncStep as bool
-	var gaveUp as Option with ThreadIndex
+	var gaveUp as GaveUp
 	var yielding as bool
 	// spinners are the threads whose last switch point was a spin pause.
 	var spinners as ThreadIndexes
 	var debts as Debts
-	// deferred are the knobs that the search turns on once it begins, none once it has: until then every knob is off and no switch
-	// point is counted towards a change point.
-	var deferred as Option with Knobs
+	// deferred are the knobs that the search turns on once it begins: until then every knob is off and no switch point is counted towards a
+	// change point.
+	var deferred as DeferredKnobs
 
 	// drawn is the search of a seed over the count of switch points of the program's calibration run (calibrationRun).
 	static function drawn(seed ir.Word, calibrated Count, processors ProcessorChoices, start SearchStart = SearchStart.wholeRun) returns Search
 		let knobs = Knobs.drawn(seed)
 		let strategy = Strategy.drawn(seed, calibrated: start.drawnOver(calibrated), preemption: knobs.preemption)
 		var search = Search.make(seed, strategy: strategy, knobs: knobs, processors: processors)
-		if start.mark().isSome() then search.defers()
+		if start.isMarked() then search.defers()
 		return search
 	end 'drawn'
 
 	// defers holds the search off until it begins (searchBegins).
 	function defers(mutates self)
-		deferred = Option.some(exchange(knobs, value: Knobs.none()))
+		deferred = DeferredKnobs.deferred(exchange(knobs, value: Knobs.none()))
 	end 'defers'
 
 	function searchBegins(mutates self)
-		if not deferred.isSome() then return
-		knobs = exchange(deferred, value: Option.none as Option with Knobs).unwrap()
+		match consumes exchange(deferred, value: DeferredKnobs.begun) 'held'
+			deferred(turnedOn) then knobs = turnedOn
+			begun then return
+		end 'held'
 	end 'searchBegins'
 
 	static function make(seed ir.Word, consumes strategy Strategy, consumes knobs Knobs, processors ProcessorChoices = ProcessorChoices.every()) returns Search
@@ -408,12 +443,15 @@ type Search implements Scheduler
 		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
-		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, reachesAgainAt: 0, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, spinners: ThreadIndexes.create(0), debts: Debts.create(0), deferred: Option.none}
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, reachesAgainAt: 0, futexRate: futexRate, epollRate: epollRate, selfEndRate: selfEndRate, cutRate: cutRate, schedule: interp.Rng.stream(seed, of: interp.DrawStream.modelTurns), clock: clock, spuriousDraws: spuriousDraws, breaks: breaks, delays: interp.Rng.stream(seed, of: interp.DrawStream.signalDelays), takes: interp.Rng.stream(seed, of: interp.DrawStream.takes), looks: interp.Rng.stream(seed, of: interp.DrawStream.looks), inodes: interp.Rng.stream(seed, of: interp.DrawStream.inodes), order: order, step: 0, syncStep: false, gaveUp: GaveUp.nobody, yielding: false, spinners: ThreadIndexes.create(0), debts: Debts.create(0), deferred: DeferredKnobs.begun}
 	end 'make'
 
 	// describe is the search in a line: its strategy, its processors and the knobs it turns on.
 	function describe() returns String
-		let turned = deferred.clone().unwrap() if deferred.isSome() else knobs.clone()
+		let turned = match deferred 'search'
+			deferred(held) gives held.clone()
+			begun gives knobs.clone()
+		end 'search'
 		return "{strategy.text(turned.preemption)}, processors {processorCount}, knobs on: {turned.text()}"
 	end 'describe'
 
@@ -425,7 +463,7 @@ type Search implements Scheduler
 	end 'isPct'
 
 	function beforeSwitchPoint(mutates self, point SwitchPoint, running ThreadIndex)
-		if not isTick(point) and not deferred.isSome() 'counted'
+		if not isTick(point) and deferred.isBegun() 'counted'
 			step = try step + 1 otherwise panic("model: more switch points than a word counts")
 			for level in strategy.levelsAt(step) 'changes'
 				self.fallTo(running, level: Level.changed(level))
@@ -433,8 +471,8 @@ type Search implements Scheduler
 		end 'counted'
 		if not isSpinPause(point) and spinners.contains(running) then spinners = othersThan(spinners, running: running)
 		syncStep = isSyncStep(point)
-		yielding = gaveUp.holds(running)
-		gaveUp = Option.none
+		yielding = gaveUp.isThread(running)
+		gaveUp = GaveUp.nobody
 	end 'beforeSwitchPoint'
 
 	function pick(mutates self, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
@@ -460,7 +498,7 @@ type Search implements Scheduler
 	// highest is the thread that can run with the highest priority of PCT's order that owes no turn to a thread that can run.
 	function highest(runnable ThreadIndexes) returns ThreadIndex
 		for thread in runnable 'known'
-			if not self.rankOf(thread).isSome() then panic("model: thread {thread} can run, which the search was not told of")
+			if not self.isRanked(thread) then panic("model: thread {thread} can run, which the search was not told of")
 		end 'known'
 		for ranked in order 'ranks'
 			if runnable.contains(ranked.thread) and not self.owesAny(ranked.thread, runnable: runnable) then return ranked.thread
@@ -475,18 +513,25 @@ type Search implements Scheduler
 		return false
 	end 'owesAny'
 
-	function rankOf(thread ThreadIndex) returns Option with Count
-		for at in 0 upto order.count() 'ranks'
-			if table.itemAt(order, at: at).thread == thread then return Option.some(at)
+	function isRanked(thread ThreadIndex) returns bool
+		for ranked in order 'ranks'
+			if ranked.thread == thread then return true
 		end 'ranks'
-		return Option.none
+		return false
+	end 'isRanked'
+
+	function rankOf(thread ThreadIndex) returns Count throws Miss
+		for at in 0 upto order.count() 'ranks'
+			if table.itemAt(order, at: at).thread == thread then return at
+		end 'ranks'
+		throw Miss.notFound
 	end 'rankOf'
 
 	// created gives a thread a first priority at a rank uniform among the first priorities, as PCT draws one distinct priority for
 	// each thread.
 	function created(mutates self, thread ThreadIndex)
 		if not self.isPct() then return
-		if self.rankOf(thread).isSome() then panic("model: thread {thread} made twice")
+		if self.isRanked(thread) then panic("model: thread {thread} made twice")
 		var firsts = 0 as Count
 		while firsts < order.count() and table.itemAt(order, at: firsts).level.isFirst() 'firsts'
 			firsts = firsts + 1
@@ -501,7 +546,7 @@ type Search implements Scheduler
 		if self.isPct() 'pct'
 			self.fallTo(thread, level: Level.yielded)
 		end 'pct' else 'random'
-			gaveUp = Option.some(thread)
+			gaveUp = GaveUp.thread(thread)
 		end 'random'
 	end 'yielded'
 
@@ -543,7 +588,7 @@ type Search implements Scheduler
 				if creditor != thread and not self.owes(thread, creditor: creditor) then debts.push(Debt.make(thread, creditor: creditor))
 			end 'creditors'
 		end 'pct' else 'random'
-			gaveUp = Option.some(thread)
+			gaveUp = GaveUp.thread(thread)
 		end 'random'
 	end 'ticked'
 
@@ -557,10 +602,7 @@ type Search implements Scheduler
 	// fallTo moves a thread down PCT's order to a level, below every thread at its first priority, below those at a higher level
 	// and above those at a lower one, and below every thread that fell there before it.
 	function fallTo(mutates self, thread ThreadIndex, consumes level Level)
-		let at = match self.rankOf(thread) 'rank'
-			some(rank) gives rank
-			none gives panic("model: thread {thread} falls in an order that does not hold it")
-		end 'rank'
+		let at = try self.rankOf(thread) otherwise panic("model: thread {thread} falls in an order that does not hold it")
 		_ = try order.remove(at) otherwise panic("model: a rank past the order")
 		var to = 0 as Count
 		while to < order.count() and not level.isAbove(table.itemAt(order, at: to).level) 'below'
@@ -575,14 +617,14 @@ type Search implements Scheduler
 		panic("model: the search has no knob for a wait of {call.name} that ends by itself")
 	end 'spurious'
 
-	function selfEndAfter(mutates self, call SystemCall) returns Option with Count
-		if not knobs.brokenCalls or not coin(breaks, oneIn: selfEndRate) then return Option.none
-		return Option.some(logUniform(breaks, least: shortestSelfEnd, most: longestSelfEnd))
+	function selfEndAfter(mutates self, call SystemCall) returns SelfEndDraw
+		if not knobs.brokenCalls or not coin(breaks, oneIn: selfEndRate) then return SelfEndDraw.keepsWaiting
+		return SelfEndDraw.endsAfter(logUniform(breaks, least: shortestSelfEnd, most: longestSelfEnd))
 	end 'selfEndAfter'
 
-	function cutAt(mutates self, places Count) returns Option with Count
-		if not knobs.brokenCalls or not coin(breaks, oneIn: cutRate) then return Option.none
-		return Option.some(try 1 + breaks.intN(places) otherwise panic("model: a cut past the word"))
+	function cutAt(mutates self, places Count) returns Cutting
+		if not knobs.brokenCalls or not coin(breaks, oneIn: cutRate) then return Cutting.whole
+		return Cutting.cutAt(try 1 + breaks.intN(places) otherwise panic("model: a cut past the word"))
 	end 'cutAt'
 
 	// A jump is a stall of the machine. One that reaches a deadline wakes a thread, which takes the processor where it ranks higher,
@@ -611,9 +653,9 @@ type Search implements Scheduler
 		return knobs.lateLooks and coin(looks, oneIn: fairOneIn)
 	end 'looksLate'
 
-	function inodeOf(mutates self, freed Count) returns Option with Count
-		if not coin(inodes, oneIn: fairOneIn) then return Option.none
-		return Option.some(inodes.intN(freed))
+	function inodeOf(mutates self, freed Count) returns InodeDraw
+		if not coin(inodes, oneIn: fairOneIn) then return InodeDraw.freshNumber
+		return InodeDraw.reused(inodes.intN(freed))
 	end 'inodeOf'
 
 	function processors() returns ProcessorCount
@@ -638,23 +680,36 @@ end 'searchText'
 // searchedStores are the store buffers of a search's run, which hold nothing until the search begins.
 function searchedStores(seed ir.Word, processors ProcessorCount, start SearchStart) returns StoreBuffers
 	var buffers = StoreBuffers.drawn(seed, processors: processors)
-	if start.mark().isSome() then buffers.defers()
+	if start.isMarked() then buffers.defers()
 	return buffers
 end 'searchedStores'
 
 // searchedNetwork is the loopback of a search's run, which holds no segment up until the search begins.
 function searchedNetwork(seed ir.Word, start SearchStart) returns Loopback
 	var net = Loopback.drawn(seed)
-	if start.mark().isSome() then net.defers()
+	if start.isMarked() then net.defers()
 	return net
 end 'searchedNetwork'
+
+// Marking is the mark that a calibration run looks for, where it looks for one.
+export union Marking
+	unmarked
+	marked(mark SearchMark)
+
+	function mark() returns SearchMark throws Miss
+		return match self 'marking'
+			marked(mark) gives mark.clone()
+			unmarked throws Miss.notFound
+		end 'marking'
+	end 'mark'
+end 'Marking'
 
 // Schedule is how a run decides which thread runs: round robin, as a run in turn does; round robin as a calibration run does, which
 // notes the first entry of a marked function; round robin with each thread that ends left at its exit for as long as another can
 // run; or the search a seed draws over the program's calibrated count of switch points.
 export union Schedule
 	roundRobin
-	calibrating(mark Option with SearchMark)
+	calibrating(mark Marking)
 	lingering(calibrated Count)
 	searched(calibrated Count, processors ProcessorChoices, start SearchStart)
 
@@ -676,13 +731,13 @@ export union Schedule
 		end 'schedule'
 	end 'scheduler'
 
-	// mark is the function whose first entry the run notes and a search starts at, none where it has none.
-	function mark() returns Option with SearchMark
+	// mark is the function whose first entry the run notes and a search starts at, and throws where it has none.
+	function mark() returns SearchMark throws Miss
 		return match self 'schedule'
 			roundRobin or
-			lingering gives Option.none
-			calibrating(mark) gives mark.clone()
-			searched(_, _, start) gives start.mark()
+			lingering throws Miss.notFound
+			calibrating(marking) gives try marking.mark()
+			searched(_, _, start) gives try start.mark()
 		end 'schedule'
 	end 'mark'
 
@@ -721,6 +776,6 @@ end 'Schedule'
 // calibrationRun is a program's calibration run, round robin with every knob off at calibrationSeed. PCT draws its change points
 // over its count of switch points (Schedule.searched), and a search from a mark starts after those that the run had reached at the
 // first entry of the mark (ModelOutcome.markedAt).
-export function calibrationRun(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, steps Count, consumes mark Option with SearchMark) returns ModelOutcome
+export function calibrationRun(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, steps Count, consumes mark Marking) returns ModelOutcome
 	return run(program, linked: linked, lowered: lowered, input: input, args: args, env: env, seed: calibrationSeed, schedule: Schedule.calibrating(mark), steps: steps, races: RaceMode.unwatched)
 end 'calibrationRun'

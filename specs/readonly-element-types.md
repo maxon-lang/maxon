@@ -1136,7 +1136,7 @@ typealias Bumpers = Array with Bumper
 
 typealias Pair = (Points, Num)
 
-typealias MaybePoint = Option with Point
+typealias PointSlot = Slot with Point
 
 type Inner
 	export var p as Point
@@ -1198,10 +1198,10 @@ function nestedField()
 end 'nestedField'
 
 function optionFrozen()
-	let o = freeze(MaybePoint.some(Point.create(1)))
+	let o = freeze(PointSlot.held(Point.create(1)))
 	match o 'm'
-		some(p) then bumpAny(p)
-		none then return
+		held(p) then bumpAny(p)
+		free then return
 	end 'm'
 end 'optionFrozen'
 
@@ -1213,6 +1213,11 @@ function main() returns ExitCode
 	optionFrozen()
 	return 0
 end 'main'
+
+union Slot uses T
+	held(value T)
+	free
+end 'Slot'
 ```
 ```maxoncstderr
 error E3197: specs/readonly-element-types/error.f2.maxon:58:3: 'b' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'

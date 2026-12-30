@@ -79,7 +79,7 @@ function withProduct(shared SharedRuntime, name String, consumes product Product
 	var ready = thaw(build.ready)
 	try ready.products.set(moduleNamed(build, name: name), value: freeze(product)) otherwise panic("sharedcorpus: a module past the products")
 	build.ready = freeze(ready)
-	planted.library = Option.some(build)
+	planted.library = PreparedLibrary.ready(build)
 	return planted
 end 'withProduct'
 
@@ -144,7 +144,7 @@ test 'a run of enough programs compiles the library once, for its first and its 
 	corpus.options.unshared = true
 	if corpus.planned(jobs).options.sharesLibrary then panic("sharedcorpus: a run given --no-shared-library shares the library")
 	var unshared = shared.clone()
-	unshared.library = Option.none
+	unshared.library = PreparedLibrary.unprepared
 	_ = corpus.pendingOf(unshared, job: job)
 	// With the library's source gone, whatever still compiles was compiled before.
 	if not Directory.removeTree(try FilePath.from(corpus.library) otherwise panic("sharedcorpus: the library has no path")).isEmpty() then panic("sharedcorpus: the library cannot be deleted")
@@ -182,11 +182,11 @@ test 'a sanitized build is made on a shared library of its own, and a run that c
 	var errs = diag.ErrorList.create(0)
 	let twin = corpusRuntime(corpus.options, jobs: [Job.corpus(job.clone())], build: CorpusBuild.sanitized, errs: errs)
 	requireClean(errs, what: "the sanitized runtime of the run")
-	if not twin.library.isSome() then panic("sharedcorpus: the sanitized runtime of the run shares no library")
-	let runScratch = try Scratch.make(corpus.made.process.scratches(), store: Option.none, kind: "maxon-shared-corpus", suffix: "") otherwise panic("sharedcorpus: the scratch of a run cannot be made")
+	if not twin.library.isReady() then panic("sharedcorpus: the sanitized runtime of the run shares no library")
+	let runScratch = try Scratch.make(corpus.made.process.scratches(), store: HeldStore.unopened, kind: "maxon-shared-corpus", suffix: "") otherwise panic("sharedcorpus: the scratch of a run cannot be made")
 	let exe = stagedExecutable(corpus.made.path, name: "looped", target: hostTarget())
-	let held = sanitizedProgramRun(CaseCompile.ofCorpus(twin, job: job, build: CorpusBuild.sanitized, corpus: corpus.options).unwrap(), expect: job.expect, exe: exe, options: corpus.options, serial: 0, runScratch: runScratch)
-	let differs = sanitizedProgramRun(CaseCompile.ofCorpus(laidOutOtherwise(twin), job: job, build: CorpusBuild.sanitized, corpus: corpus.options).unwrap(), expect: job.expect, exe: exe, options: corpus.options, serial: 0, runScratch: runScratch)
+	let held = sanitizedProgramRun(try CaseCompile.ofCorpus(twin, job: job, build: CorpusBuild.sanitized, corpus: corpus.options) otherwise panic("sharedcorpus: a run that sanitizes makes no sanitized build of {job.name}"), expect: job.expect, exe: exe, options: corpus.options, serial: 0, runScratch: runScratch)
+	let differs = sanitizedProgramRun(try CaseCompile.ofCorpus(laidOutOtherwise(twin), job: job, build: CorpusBuild.sanitized, corpus: corpus.options) otherwise panic("sharedcorpus: a run that sanitizes makes no sanitized build of {job.name}"), expect: job.expect, exe: exe, options: corpus.options, serial: 0, runScratch: runScratch)
 	_ = runScratch.finish()
 	corpus.made.ended()
 	if held.outcome != TestOutcome.testPassed then panic("sharedcorpus: {held.detail}")

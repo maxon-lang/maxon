@@ -31,36 +31,26 @@ end 'answerHover'
 // that is kept from programs.
 function hoverAt(session Session, asked Asked, position TextPosition) returns jsonrpc.Reply
 	var read as ReadAt
-	match consumes readAt(asked, position: position) 'read'
-		some(found) then read = found
-		none then return jsonrpc.Reply.nothing()
-	end 'read'
-	match consumes siteAt(asked, read: read) 'site'
-		some(site) then return markdownReply(describe(asked.snapshot.project, module: read.file.module, site: site))
-		none then break 'site'
+	read = try readAt(asked, position: position) otherwise return jsonrpc.Reply.nothing()
+	if let site = try siteAt(asked, read: read) 'site'
+		return markdownReply(describe(asked.snapshot.project, module: read.file.module, site: site))
 	end 'site'
-	match consumes selfAt(asked.snapshot.project, read: read) 'self'
-		some(text) then return markdownReply(text)
-		none then break 'self'
+	if let text = try selfAt(asked.snapshot.project, read: read) 'self'
+		return markdownReply(text)
 	end 'self'
-	match consumes keywordAt(asked.document.text, at: asked.document.lines().byteOf(position)) 'keyword'
-		some(text) then return markdownReply(text)
-		none then return jsonrpc.Reply.nothing()
-	end 'keyword'
+	let text = try keywordAt(asked.document.text, at: asked.document.lines().byteOf(position)) otherwise return jsonrpc.Reply.nothing()
+	return markdownReply(text)
 end 'hoverAt'
 
 // keywordAt describes the keyword of the language that the byte at of a document's text is part of, which a word of a
 // comment or a string never is.
-function keywordAt(text String, at Count) returns Option with String
+function keywordAt(text String, at Count) returns String throws Miss
 	var token as syntax.Token
-	let tokens = try documentTokens(text) otherwise return Option.none
-	match consumes coveringToken(tokens, at: at) 'token'
-		some(found) then token = found
-		none then return Option.none
-	end 'token'
+	let tokens = try documentTokens(text) otherwise throw Miss.notFound
+	token = try coveringToken(tokens, at: at)
 	let word = token.text(text)
-	if not ast.isReserved(word) then return Option.none
-	return Option.some("{CodeFenceOpen}{word}{CodeFenceClose}\n\n`{word}` is a Maxon language keyword.")
+	if not ast.isReserved(word) then throw Miss.notFound
+	return "{CodeFenceOpen}{word}{CodeFenceClose}\n\n`{word}` is a Maxon language keyword."
 end 'keywordAt'
 
 function markdownReply(text String) returns jsonrpc.Reply
@@ -92,10 +82,11 @@ end 'textObject'
 function describe(p ast.Project, module Count, site NameSite) returns String
 	let referent = site.referent.clone()
 	var described as String
-	match consumes placeOf(p, referent: referent) 'place'
-		some(place) then described = withProse(codeOf(declaredSignature(p, referent: referent, place: place)), prose: docCommentAbove(moduleOf(p, id: place.module).tree, at: place.at))
-		none then described = tableHover(p, referent: referent)
-	end 'place'
+	if let place = try placeOf(p, referent: referent) 'place'
+		described = withProse(codeOf(declaredSignature(p, referent: referent, place: place)), prose: docCommentAbove(moduleOf(p, id: place.module).tree, at: place.at))
+	end 'place' else 'none'
+		described = tableHover(p, referent: referent)
+	end 'none'
 	let stated = withProse(described, prose: factsOf(p, referent: referent))
 	let captured = capturedFlowLines(p, module: module, referent: referent, at: site.at)
 	let held = flowLines(p, module: module, node: site.node) if captured.isEmpty() else captured
@@ -136,10 +127,8 @@ end 'capturedFlowLines'
 // isWritten is whether the byte at is among those the expression e writes.
 function isWritten(tree ast.Tree, e ast.NodeID, at Count) returns bool
 	if at < ast.exprStart(tree, e: e) then return false
-	return match ast.exprEnd(tree, e: e) 'finish'
-		some(finish) gives at < finish
-		none gives false
-	end 'finish'
+	let finish = try ast.exprEnd(tree, e: e) otherwise return false
+	return at < finish
 end 'isWritten'
 
 function codeOf(text String) returns String
@@ -218,10 +207,7 @@ end 'tableHover'
 // functionHover describes a function that no name of the source declares, as a lookup the compiler makes for a type is.
 function functionHover(p ast.Project, func ast.FuncID) returns String
 	let entry = funcEntryOf(p, func: func)
-	let help = match consumes suppliedBy(entry.clone()) 'supplied'
-		some(member) gives member.help()
-		none gives ast.builtinHelp(p, func: func)
-	end 'supplied'
+	let help = try suppliedBy(entry.clone()).help() otherwise ast.builtinHelp(p, func: func)
 	return withProse(codeOf(functionSignature(p, entry: entry)), prose: help)
 end 'functionHover'
 
@@ -231,10 +217,7 @@ function builtinSignature(p ast.Project, ordinal ast.DeclOrdinal) returns String
 	let decl = p.stdlib.declAt(ordinal as Count)
 	let name = qualifiedName(p, name: decl.name(), declaredIn: diag.stdlibID)
 	if decl.kind() != ast.DeclKind.aliasDecl then return "type {name}"
-	let t = match p.stdlib.tables.declType(ordinal) 'declared'
-		some(found) gives found
-		none panic("builtinSignature: a typealias of the built-in table stands for no type")
-	end 'declared'
+	let t = try p.stdlib.tables.declType(ordinal) otherwise panic("builtinSignature: a typealias of the built-in table stands for no type")
 	return "typealias {name} = {ast.aliasedSpelling(ast.TypeSlot.none(), reads: p.types, t: t, ref: ast.DeclRef.make(diag.stdlibID, ordinal: ordinal))}"
 end 'builtinSignature'
 
@@ -322,10 +305,11 @@ end 'roleOf'
 // functionRole says whose member a function that the compiler makes for a type is, and nothing of any other.
 function functionRole(p ast.Project, func ast.FuncID) returns String
 	let entry = funcEntryOf(p, func: func)
-	return match consumes suppliedBy(entry.clone()) 'supplied'
-		some(_) gives memberRole(p, owner: SuppliedOwner.type(entry.ownerTy))
-		none gives ""
-	end 'supplied'
+	if entry.module == diag.stdlibID then return ""
+	for member in ast.SuppliedMember.allCases 'members'
+		if member.runs(entry.intrinsic) then return memberRole(p, owner: SuppliedOwner.type(entry.ownerTy))
+	end 'members'
+	return ""
 end 'functionRole'
 
 // typeNameOf names the type t as the project's code writes it: a type of the library or of a scriptlib package that a
@@ -377,10 +361,8 @@ end 'declaredAbove'
 function localRole(p ast.Project, module diag.ModuleID, local ast.LocalID) returns String
 	let entry = p.typingAt(moduleIndex(module)).localAt(local as Count)
 	if not entry.isParam then return "Local of type `{brandedName(p, t: entry.ty, brand: entry.brand)}`."
-	return match consumes parameterDeclaredAt(moduleOf(p, id: module), node: entry.definedAt) 'declared'
-		some(declared) gives "Parameter of `{declared.declaring.name}`."
-		none gives ""
-	end 'declared'
+	let declared = try parameterDeclaredAt(moduleOf(p, id: module), node: entry.definedAt) otherwise return ""
+	return "Parameter of `{declared.declaring.name}`."
 end 'localRole'
 
 // ParameterPlace is a parameter where its module declares it: the function, and the parameter's place among its parameters.
@@ -395,13 +377,13 @@ end 'ParameterPlace'
 
 // parameterDeclaredAt is the parameter that node declares, none where no function of the module declares one there, as a
 // closure's parameter is not.
-function parameterDeclaredAt(m ast.Module, node ast.NodeID) returns Option with ParameterPlace
+function parameterDeclaredAt(m ast.Module, node ast.NodeID) returns ParameterPlace throws Miss
 	for f in functionsOf(m) 'functions'
 		for (place, declared) in f.params.enumerated() 'params'
-			if declared.id == node then return Option.some(ParameterPlace.of(f.clone(), place: place as Count))
+			if declared.id == node then return ParameterPlace.of(f.clone(), place: place as Count)
 		end 'params'
 	end 'functions'
-	return Option.none
+	throw Miss.notFound
 end 'parameterDeclaredAt'
 
 // factsOf is what the check makes of the referent: what a local holds and what it owes, what a parameter's convention asks
@@ -442,15 +424,9 @@ end 'localFacts'
 // chooses its function where it runs, and is not listed.
 function calledWith(p ast.Project, module diag.ModuleID, definedAt ast.NodeID) returns String
 	var declared as ParameterPlace
-	match consumes parameterDeclaredAt(moduleOf(p, id: module), node: definedAt) 'declared'
-		some(found) then declared = found
-		none then return ""
-	end 'declared'
+	declared = try parameterDeclaredAt(moduleOf(p, id: module), node: definedAt) otherwise return ""
 	var func as ast.FuncID
-	match consumes moduleOf(p, id: module).tables.nodeFunc(declared.declaring.id) 'function'
-		some(found) then func = found
-		none then return ""
-	end 'function'
+	func = try moduleOf(p, id: module).tables.nodeFunc(declared.declaring.id) otherwise return ""
 	var shown = ast.StringList.create(0)
 	var total = 0 as Count
 	for caller in 0 upto p.moduleCount() 'modules'
@@ -500,18 +476,16 @@ end 'callSite'
 // by its name where no function holds it.
 function callerName(p ast.Project, m ast.Module, offset Count, home diag.ModuleID) returns String
 	var caller as ast.FuncDecl
-	match consumes ModuleFunctions.of(m).holding(offset) 'holding'
-		some(found) then caller = found
-		none then return fileNameAt(m, offset: offset)
-	end 'holding'
+	caller = try ModuleFunctions.of(m).holding(offset) otherwise return fileNameAt(m, offset: offset)
 	var title as String
 	if caller.testName != "" 'test'
 		title = ast.testHeading(caller.testName)
 	end 'test' else 'named'
-		match consumes m.tables.nodeFunc(caller.id) 'function'
-			some(func) then title = ast.funcTitle(p, tt: ast.TypeSlot.none(), ft: ast.FuncSlot.none(), f: func)
-			none then title = caller.name.clone()
-		end 'function'
+		if let func = try m.tables.nodeFunc(caller.id) 'function'
+			title = ast.funcTitle(p, tt: ast.TypeSlot.none(), ft: ast.FuncSlot.none(), f: func)
+		end 'function' else 'none'
+			title = caller.name.clone()
+		end 'none'
 	end 'named'
 	if m.id == home then return title
 	return "{ast.moduleLinkPath(p, modID: m.id)}.{title}"
@@ -556,8 +530,9 @@ function capabilityOfValue(p ast.Project, module Count, node ast.NodeID) returns
 	let tree = share(p.moduleAt(module).tree)
 	let value = ast.throughPanicTry(tree, e: ast.through(tree, e: node))
 	let kind = tree.kindOf(value)
-	let given = ast.givesAnother(tree, typing: p.typingAt(module), e: value)
-	if given.isSome() then return capabilityOfValue(p, module: module, node: given.unwrap())
+	if let given = try ast.givesAnother(tree, typing: p.typingAt(module), e: value) 'cast'
+		return capabilityOfValue(p, module: module, node: given)
+	end 'cast'
 	if kind == ast.NodeKind.nameExpr then return capabilityOfName(p, module: module, node: value)
 	if kind == ast.NodeKind.selfExpr then return capabilityOfReceiver(p, module: module, offset: tree.startOf(value) as Count)
 	if kind == ast.NodeKind.memberExpr then return capabilityOfMember(p, module: module, node: value)
@@ -592,10 +567,8 @@ function capabilityOfSelfField(p ast.Project, module Count, node ast.NodeID, hol
 end 'capabilityOfSelfField'
 
 function capabilityOfReceiver(p ast.Project, module Count, offset Count) returns Capability
-	return match consumes receiverAt(p, module: module, offset: offset) 'receiver'
-		some(receiver) gives capabilityOfLocal(p, module: module, entry: receiver)
-		none gives Capability.any
-	end 'receiver'
+	let receiver = try receiverAt(p, module: module, offset: offset) otherwise return Capability.any
+	return capabilityOfLocal(p, module: module, entry: receiver)
 end 'capabilityOfReceiver'
 
 function capabilityOfMember(p ast.Project, module Count, node ast.NodeID) returns Capability
@@ -694,10 +667,8 @@ end 'obligationOf'
 
 // declarationFacts is functionFacts of the function that the module declares at node, empty where node declares none.
 function declarationFacts(p ast.Project, module diag.ModuleID, node ast.NodeID) returns String
-	return match consumes moduleOf(p, id: module).tables.nodeFunc(node) 'declared'
-		some(func) gives functionFacts(p, func: func)
-		none gives ""
-	end 'declared'
+	let func = try moduleOf(p, id: module).tables.nodeFunc(node) otherwise return ""
+	return functionFacts(p, func: func)
 end 'declarationFacts'
 
 // functionFacts is what a call of func does to its receiver, and why it may wait on another party.
@@ -778,7 +749,7 @@ function commentProse(comment String) returns String
 end 'commentProse'
 
 // selfAt describes the receiver that a `self` at the byte of read names, by the type the check gave it.
-function selfAt(p ast.Project, read ReadAt) returns Option with String
+function selfAt(p ast.Project, read ReadAt) returns String throws Miss
 	let tree = share(p.moduleAt(read.file.module).tree)
 	let typing = p.typingAt(read.file.module)
 	for at in 1 upto tree.records.count() 'records'
@@ -787,31 +758,26 @@ function selfAt(p ast.Project, read ReadAt) returns Option with String
 		let start = tree.startOf(id) as Count
 		if read.offset < start or read.offset > start + SelfWord.byteLength() then continue 'records'
 		let typed = typing.types.at(id as Count)
-		if typed == ast.noType then return Option.none
+		if typed == ast.noType then throw Miss.notFound
 		let named = typeNameOf(p, t: typed)
 		let stated = withProse(codeOf("{SelfWord} {named}"), prose: receiverClassAt(p, module: read.file.module, offset: read.offset, named: named))
-		return Option.some(withProse(stated, prose: flowLines(p, module: read.file.module, node: id)))
+		return withProse(stated, prose: flowLines(p, module: read.file.module, node: id))
 	end 'records'
-	return Option.none
+	throw Miss.notFound
 end 'selfAt'
 
 // receiverClassAt is the receiver's type with what the convention of the method whose body holds the offset asks of it.
 function receiverClassAt(p ast.Project, module Count, offset Count, named String) returns String
-	return match consumes receiverAt(p, module: module, offset: offset) 'receiver'
-		some(receiver) gives "{named}, {conventionClass(receiver.conv)}"
-		none gives ""
-	end 'receiver'
+	let receiver = try receiverAt(p, module: module, offset: offset) otherwise return ""
+	return "{named}, {conventionClass(receiver.conv)}"
 end 'receiverClassAt'
 
 // receiverAt is the receiver of the method of module whose declaration spans the offset.
-function receiverAt(p ast.Project, module Count, offset Count) returns Option with ast.LocalEntry
+function receiverAt(p ast.Project, module Count, offset Count) returns ast.LocalEntry throws Miss
 	var method as ast.FuncDecl
-	match consumes ModuleFunctions.of(p.moduleAt(module)).holding(offset) 'holding'
-		some(found) then method = found
-		none then return Option.none
-	end 'holding'
+	method = try ModuleFunctions.of(p.moduleAt(module)).holding(offset)
 	for local in p.typingAt(module).locals 'locals'
-		if local.isSelf and local.definedAt == method.id then return Option.some(local.clone())
+		if local.isSelf and local.definedAt == method.id then return local.clone()
 	end 'locals'
-	return Option.none
+	throw Miss.notFound
 end 'receiverAt'

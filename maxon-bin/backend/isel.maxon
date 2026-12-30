@@ -67,6 +67,18 @@ function blockOf(b ir.BlockID) returns MBlockID
 	return try b as MBlockID otherwise panic("backend: a branch to no block")
 end 'blockOf'
 
+union BoxInput
+	unused
+	loaded(reg MReg)
+
+	function subject() returns MReg
+		return match self 'read'
+			unused gives panic("backend: a call needs a box value it did not load")
+			loaded(held) gives held
+		end 'read'
+	end 'subject'
+end 'BoxInput'
+
 // Selector writes one module's functions into its unit. The rules get no project, so what the instructions of the
 // function name by a handle that only the project can spell is looked up once, before the function is selected.
 export type Selector
@@ -278,7 +290,7 @@ export type Selector
 	// mulhi.u of the same operands follows it in its block (BlockPairs), so that one multiply that gives both words selects
 	// both (x64's mul).
 	function pairsHigh(mutates self, f ir.IrFunction) returns bool
-		return pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt).isSome()
+		return pairs.hasPartner(f, defs: defs, b: irBlock, at: irAt)
 	end 'pairsHigh'
 
 	// pairedLow is whether the instruction being selected, a mulhi.u, is the high half of a pair whose low half was selected
@@ -286,18 +298,6 @@ export type Selector
 	function pairedLow(mutates self, f ir.IrFunction) returns bool
 		return pairs.isPartner(f, defs: defs, b: irBlock, at: irAt)
 	end 'pairedLow'
-
-	// carryPairs is whether the instruction being selected, a sum or a difference of words, is the first half of a pair:
-	// the carry or the borrow out of the same three words follows it in its block (BlockPairs), which the one add or
-	// subtract gives as well.
-	function carryPairs(mutates self, f ir.IrFunction) returns bool
-		return pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt).isSome()
-	end 'carryPairs'
-
-	// carryPartnerReg is the register of the carry or the borrow of the pair whose sum or difference is being selected.
-	function carryPartnerReg(mutates self, f ir.IrFunction) returns ir.Reg
-		return f.instrAt(pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt).unwrap()).dst
-	end 'carryPartnerReg'
 
 	// carryPaired is whether the instruction being selected, a carry or a borrow out, is the second half of a pair whose
 	// first half was selected before it and gave its word.
@@ -319,7 +319,7 @@ export type Selector
 		let word = self.beforePassed(f, at: out)
 		if word == noInstrBefore or f.instrAt(word).op != ir.Opcode.opCarry then return false
 		if carryAdds(ir.carryOp(f.instrAt(word))) != carryAdds(ir.carryOp(f.instrAt(irAt))) then return false
-		return pairs.partnerOf(f, defs: defs, b: irBlock, at: word).holds(out)
+		return try (pairs.partnerOf(f, defs: defs, b: irBlock, at: word) == out) otherwise false
 	end 'carryChained'
 
 	// beforePassed is the instruction of the block being selected before at with only what a pairing passes over between
@@ -341,7 +341,7 @@ export type Selector
 
 	// pairedHigh is the register of the high half of the pair whose low half is being selected.
 	function pairedHigh(mutates self, f ir.IrFunction) returns ir.Reg
-		let high = pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt).unwrap()
+		let high = try pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt) otherwise panic("backend: {fnSymbol} selects instruction {irAt} of block b{irBlock} as the low half of a pair, which has no high half")
 		return f.instrAt(high).dst
 	end 'pairedHigh'
 
@@ -551,11 +551,8 @@ export type Selector
 		end 'kept'
 	end 'takeResult'
 
-	function takeError(mutates self, err Option with ir.Reg)
-		match err 'throws'
-			some(r) then self.copy(vregOf(r), src: physOfNumber(internalErrorOf(arch)))
-			none then return
-		end 'throws'
+	function takeError(mutates self, err ir.Reg)
+		if err != ir.noReg then self.copy(vregOf(err), src: physOfNumber(internalErrorOf(arch)))
 	end 'takeError'
 
 	// callWords calls a symbol with the words args[start] on, count of them, and takes the word it returns into dst: a
@@ -576,7 +573,7 @@ export type Selector
 	// callLowered makes the call that call describes from inputs: the address of its callee first where a register holds it,
 	// then its arguments in their order, then the call.
 	function callLowered(mutates self, call LoweredCall, f ir.IrFunction, inputs CallInputs)
-		let boxValue = self.readBoxValue(call, inputs: inputs)
+		let boxValue = try BoxInput.loaded(self.readBoxValue(call, inputs: inputs)) otherwise BoxInput.unused
 		let target = self.calleeTarget(call.callee, inputs: inputs)
 		for arg in call.args 'args'
 			self.passArg(arg, f: f, inputs: inputs, boxValue: boxValue)
@@ -589,10 +586,10 @@ export type Selector
 
 	// readBoxValue reads the value that the box of the interface value holds before the address of the table entry is made,
 	// where the call passes it first (witnessCall): the order the code of every method call has.
-	function readBoxValue(mutates self, call LoweredCall, inputs CallInputs) returns Option with MReg
-		if call.args.count() == 0 then return Option.none
+	function readBoxValue(mutates self, call LoweredCall, inputs CallInputs) returns MReg throws Miss
+		if call.args.count() == 0 then throw Miss.notFound
 		return match call.args.get(0) 'first'
-			subjectValue gives Option.some(self.load(inputs.subjectOf(), disp: imm32Of(ifaceValueOffset)))
+			subjectValue gives self.load(inputs.subjectOf(), disp: imm32Of(ifaceValueOffset))
 			word or
 			address or
 			boxBytes or
@@ -604,7 +601,7 @@ export type Selector
 			subjectWord or
 			subjectPlace or
 			failureSite or
-			failureMessage gives Option.none
+			failureMessage throws Miss.notFound
 		end 'first'
 	end 'readBoxValue'
 
@@ -622,7 +619,7 @@ export type Selector
 		return self.addImm(witnesses, imm: imm32Of(try entry * tableEntrySize(arch) otherwise panic("backend: a table past memory")))
 	end 'tableEntryAddress'
 
-	function passArg(mutates self, arg CallArg, f ir.IrFunction, inputs CallInputs, boxValue Option with MReg)
+	function passArg(mutates self, arg CallArg, f ir.IrFunction, inputs CallInputs, boxValue BoxInput)
 		match arg 'arg'
 			word(value) then self.passWord(self.constant(value))
 			address(symbol) then self.passWord(self.address(symbol.clone()))
@@ -632,7 +629,7 @@ export type Selector
 			operandsFrom(first) then self.passOperands(f, operands: inputs.operandsOf(), first: first)
 			operand(at) then self.passOperand(f, operands: inputs.operandsOf(), at: at)
 			firstWord then self.passWord(inputs.valueOf().firstWord())
-			subjectValue then self.addArg(boxValue.clone().unwrap(), float: table.hasArg(inputs.operandsOf().floats, place: 0, wide: f.wideArgs))
+			subjectValue then self.addArg(boxValue.subject(), float: table.hasArg(inputs.operandsOf().floats, place: 0, wide: f.wideArgs))
 			subjectWord then self.passWord(self.load(inputs.subjectOf(), disp: imm32Of(ifaceWordOffset)))
 			subjectPlace then self.passWord(self.addImm(inputs.subjectOf(), imm: imm32Of(ifaceValueOffset)))
 			failureSite then self.passLiteral(inputs.failureOf().site)
@@ -705,15 +702,15 @@ export type Selector
 	// ty, or of ast.noType (allocCall). prepare named every type that reaches here in a build given --sanitize. allocateWork is the
 	// same call for the routines.
 	function allocBox(mutates self, f ir.IrFunction, dst MReg, bytes Count, kind Count, ty ast.TypeID)
-		self.callLowered(allocCall(ir.Rt.rtAlloc, record: self.boxRecordOf(kind, ty: ty)), f: f, inputs: CallInputs.box(bytes))
+		let tracking = try BoxTracking.tracked(self.boxRecordOf(kind, ty: ty)) otherwise BoxTracking.untracked
+		self.callLowered(allocCall(ir.Rt.rtAlloc, record: tracking), f: f, inputs: CallInputs.box(bytes))
 		self.copy(dst, src: physOfNumber(internalResultOf(arch)))
 	end 'allocBox'
 
-	// boxRecordOf is what a box of kind holding a value of the type ty names in a build given --sanitize, and none in another.
-	function boxRecordOf(kind Count, ty ast.TypeID) returns Option with BoxRecord
-		if not sanitized then return Option.none
-		if ty == ast.noType then return Option.some(BoxRecord.make(kind, typeName: Option.none))
-		return Option.some(BoxRecord.make(kind, typeName: Option.some(u.namedType(ty).clone())))
+	function boxRecordOf(kind Count, ty ast.TypeID) returns BoxRecord throws Miss
+		if not sanitized then throw Miss.notFound
+		if ty == ast.noType then return BoxRecord.make(kind, typeName: BoxTypeName.anonymous)
+		return BoxRecord.make(kind, typeName: BoxTypeName.named(u.namedType(ty).clone()))
 	end 'boxRecordOf'
 
 	// jumpWith jumps to a block that takes one parameter, passing it value.
@@ -844,7 +841,7 @@ export type Selector
 	// pushes computes none.
 	function storeOwnedAt(mutates self, f ir.IrFunction, ins ir.Instr, made MReg)
 		var stored = made
-		if ir.ownAtHasKey(ins) then stored = self.offset(made, disp: imm32Of(ir.ownAtKey(ins).unwrap()))
+		if ir.ownAtHasKey(ins) then stored = self.offset(made, disp: imm32Of(try ir.ownAtKey(ins) otherwise panic("backend: an OwnAt that has a key names none")))
 		let base = ir.ownAtBase(ins)
 		if self.definedBy(f, r: base, op: ir.Opcode.opSlotAddr) 'frame'
 			self.storeInSlot(ir.slotAddrSlot(f.instrAt(self.defOf(base))), offset: ir.ownAtOffset(ins), src: stored)
@@ -1300,9 +1297,9 @@ export function runtimeConstantsOf(f ir.IrFunction, defs DefAtList, start Count,
 		let r = f.argAt(try start + at otherwise panic("backend: an argument past the pool"))
 		let defined = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
 		if defined != noDefAt and f.instrAt(defined as Count).op == ir.Opcode.opConst 'constant'
-			constants.operands.push(Option.some(f.instrAt(defined as Count).imm))
+			constants.operands.push(RuntimeOperand.constant(f.instrAt(defined as Count).imm))
 		end 'constant' else 'other'
-			constants.operands.push(Option.none)
+			constants.operands.push(RuntimeOperand.variable)
 		end 'other'
 	end 'operands'
 	return constants
@@ -1347,9 +1344,8 @@ function emitCarry(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let word = carryFlag(sel, fn: fn, ins: ins, chained: chained)
 	let result = sel.resultOf(ins.dst)
 	sel.copy(result, src: word)
-	if sel.carryPairs(fn) 'paired'
-		let partner = sel.carryPartnerReg(fn)
-		sel.flagInto(partner, cond: outCond)
+	if let partner = try sel.pairs.partnerOf(fn, defs: sel.defs, b: sel.irBlock, at: sel.irAt) 'paired'
+		sel.flagInto(fn.instrAt(partner).dst, cond: outCond)
 	end 'paired'
 end 'emitCarry'
 
@@ -1439,10 +1435,8 @@ end 'emitThreadContext'
 function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if meetsUnreachedCall(sel, fn: fn, ins: ins, call: HostCall.byName) then return
 	let name = ir.callImportName(fn, x: ins)
-	match ast.hostImportNamed(sel.system, name: name) 'host'
-		some(host) then emitImportCall(sel, fn: fn, ins: ins, host: host, start: ir.callImportArgsStart(ins), count: ir.callImportArgsCount(ins))
-		none then panic("backend: the runtime calls the library function {name}, which the import rows of abi.tsv have no row for on {ast.systemName(sel.system)}: the checker refuses that call (E3993)")
-	end 'host'
+	let host = try ast.hostImportNamed(sel.system, name: name) otherwise panic("backend: the runtime calls the library function {name}, which the import rows of abi.tsv have no row for on {ast.systemName(sel.system)}: the checker refuses that call (E3993)")
+	emitImportCall(sel, fn: fn, ins: ins, host: host, start: ir.callImportArgsStart(ins), count: ir.callImportArgsCount(ins))
 end 'emitCallImport'
 
 // emitImportCall calls a library function with the count words of the pool from start, by the host convention, through rt.hostCall.
@@ -1509,7 +1503,7 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 			arm64 then sel.arm64CompareWith(x, value: 0)
 			wasm32 then panic("backend: wasm32 has no emitShift")
 		end 'arch'
-		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
+		sel.failTo(MCond.notEqual, block: try ir.binFail(ins) otherwise panic("backend: a checked operation has no failure block"))
 	end 'lost'
 	if not left and not ir.binUnsigned(ins) 'sign'
 		let sign = match sel.arch 'arch'
@@ -1535,7 +1529,7 @@ function emitShiftInWord(mutates sel Selector, ins ir.Instr, x MReg, count MReg)
 	if left and ir.binHasFail(ins) 'verify'
 		let back = shiftedBy(sel, left: false, unsigned: unsigned, x: shifted, count: count)
 		sel.compare(back, b: x)
-		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
+		sel.failTo(MCond.notEqual, block: try ir.binFail(ins) otherwise panic("backend: a checked operation has no failure block"))
 	end 'verify'
 	return shifted
 end 'emitShiftInWord'
@@ -1654,7 +1648,7 @@ function emitCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.callSymbol(symbol)
 	if givesWords then takeWords(sel, fn: fn, count: sel.calleeWords.valueAt(slot).count())
 	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
-	sel.takeError(ir.callErrReg(ins))
+	sel.takeError(try ir.callErrReg(ins) otherwise ir.noReg)
 end 'emitCall'
 
 // takeWords puts the count words that the call being selected gave back in the registers of its takewords.
@@ -1804,7 +1798,7 @@ function emitCallWitness(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let call = witnessCall(ir.callWitnessSlot(ins), recv: ir.callWitnessRecv(ins))
 	sel.callLowered(call, f: fn, inputs: CallInputs.call(operands, closure: iface))
 	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
-	sel.takeError(ir.callWitnessErrReg(ins))
+	sel.takeError(try ir.callWitnessErrReg(ins) otherwise ir.noReg)
 	if call.frees then sel.callLowered(freeBoxCall(), f: fn, inputs: CallInputs.subject(iface))
 end 'emitCallWitness'
 
@@ -1912,11 +1906,14 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 	let start = ir.callRuntimeArgsStart(ins)
 	let slow = sel.mir.addBlock()
 	let done = sel.mir.addBlock()
-	let owned = ownedBefore(fn, defs: sel.defs, first: fn.blockAt(sel.irBlock).first, at: sel.irAt)
-	let box = argAt(fn, start: start, index: 0) if not owned.isSome() else vregOf(ir.ownedArray(fn.instrAt(owned.clone().unwrap())))
+	let owned = try OwnedArray.owned(ownedBefore(fn, defs: sel.defs, first: fn.blockAt(sel.irBlock).first, at: sel.irAt)) otherwise OwnedArray.shared
+	let box = match owned 'source'
+		shared gives argAt(fn, start: start, index: 0)
+		owned(at) gives vregOf(ir.ownedArray(fn.instrAt(at)))
+	end 'source'
 	let index = argAt(fn, start: start, index: 1)
 	// Whether anything past the call names the array that an own gave.
-	let kept = owned.isSome() and table.itemAt(sel.readCount, at: ir.regIndex(fn.argAt(start))) > 1
+	let kept = owned.isOwned() and table.itemAt(sel.readCount, at: ir.regIndex(fn.argAt(start))) > 1
 	sel.passesOn = box if kept else noMReg
 	if kept then sel.anchors.givenLate(fn.argAt(start), at: sel.irAt)
 	// A push has no room only where its buffer is full, which grows by a factor, so it seldom does; an insert below the end is
@@ -1938,8 +1935,8 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 	sel.mir.writeBlock(slow)
 	if ir.callFailure(fn, x: ins) != ir.noFailure 'failure'
 		emitFailure(sel, fn: fn, at: ir.callFailure(fn, x: ins))
-	end 'failure' else if owned.isSome() 'owned'
-		let own = fn.instrAt(owned.clone().unwrap()).clone()
+	end 'failure' else if owned.isOwned() 'owned'
+		let own = fn.instrAt(owned.instruction()).clone()
 		var array as MReg
 		if pushes and (entry == InPlaceEntry.arrayInsert or entry == InPlaceEntry.bytesInsert) 'push'
 			sel.addArg(box, float: false)
@@ -1988,19 +1985,38 @@ function storeOwnedLate(mutates sel Selector, fn ir.IrFunction, own ir.Instr, ma
 	sel.storeOwned(fn, ins: own, made: made)
 end 'storeOwnedLate'
 
+union OwnedArray
+	shared
+	owned(index Count)
+
+	function isOwned() returns bool
+		return match self 'state'
+			shared gives false
+			owned(_) gives true
+		end 'state'
+	end 'isOwned'
+
+	function instruction() returns Count
+		return match self 'read'
+			shared gives panic("backend: a shared array has no own instruction")
+			owned(held) gives held
+		end 'read'
+	end 'instruction'
+end 'OwnedArray'
+
 // ownedBefore is the instruction that makes the array its own that the call at at of fn, a runtime entry written in place,
 // grows, where it comes right before the call in the block that starts at first and with only what a pairing passes over
-// between (ir.passedOver); none for any other call. The test it makes is then the slow arm's alone: rt.array.empty has no
+// between (ir.passedOver). The test it makes is then the slow arm's alone: rt.array.empty has no
 // room, so the arm that has room never runs with it, and nothing between reads what the own gives. defs is where fn defines
 // each register.
-function ownedBefore(fn ir.IrFunction, defs DefAtList, first Count, at Count) returns Option with Count
+function ownedBefore(fn ir.IrFunction, defs DefAtList, first Count, at Count) returns Count throws Miss
 	let x = fn.instrAt(at)
-	if x.op != ir.Opcode.opCallRuntime then return Option.none
+	if x.op != ir.Opcode.opCallRuntime then throw Miss.notFound
 	let start = ir.callRuntimeArgsStart(x)
-	if ir.callRuntimeArgsCount(x) == 0 or ir.callFailure(fn, x: x) != ir.noFailure then return Option.none
+	if ir.callRuntimeArgsCount(x) == 0 or ir.callFailure(fn, x: x) != ir.noFailure then throw Miss.notFound
 	let d = try defs.get(ir.regIndex(fn.argAt(start))) otherwise panic("defs: index out of range")
-	if d == noDefAt or (d as Count) < first or (d as Count) >= at or not ir.makesOwned(fn.instrAt(d as Count)) then return Option.none
-	if not ir.allPassedOver(fn, first: table.successor(d as Count), endAt: at) then return Option.none
+	if d == noDefAt or (d as Count) < first or (d as Count) >= at or not ir.makesOwned(fn.instrAt(d as Count)) then throw Miss.notFound
+	if not ir.allPassedOver(fn, first: table.successor(d as Count), endAt: at) then throw Miss.notFound
 	let constants = runtimeConstantsOf(fn, defs: defs, start: start, count: ir.callRuntimeArgsCount(x))
 	let grows = match consumes runtimeShape(fn, ins: x, constants: constants) 'shape'
 		inPlace(entry, _, _) gives growsInPlace(entry)
@@ -2015,8 +2031,8 @@ function ownedBefore(fn ir.IrFunction, defs DefAtList, first Count, at Count) re
 		failing or
 		entry gives false
 	end 'shape'
-	if not grows then return Option.none
-	return Option.some(d as Count)
+	if not grows then throw Miss.notFound
+	return d as Count
 end 'ownedBefore'
 
 // isOwnedLater is whether the instruction own of fn is made in the slow arm of the call after it, before endAt (ownedBefore).
@@ -2026,8 +2042,7 @@ function isOwnedLater(fn ir.IrFunction, defs DefAtList, own Count, endAt Count) 
 		at = table.successor(at)
 	end 'between'
 	if at == endAt then return false
-	let taker = ownedBefore(fn, defs: defs, first: own, at: at)
-	return taker.isSome() and taker.unwrap() == own
+	return try (ownedBefore(fn, defs: defs, first: own, at: at) == own) otherwise false
 end 'isOwnedLater'
 
 // noteLatePlaces sets late, by instruction of fn, to whether it computes the address of a place whose own is made in the
@@ -2207,10 +2222,8 @@ end 'emitElemAddrAt'
 
 // emitServiceEnding passes the entry the service and the address of the code of its state type's finish.
 function emitServiceEnding(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let routine = match ir.callRuntimeRoutine(fn, x: ins) 'routine'
-		some(r) gives sel.address(sel.calleeSymbol(r))
-		none gives panic("backend: the ending of a service names no finish")
-	end 'routine'
+	let finish = try ir.callRuntimeRoutine(fn, x: ins) otherwise panic("backend: the ending of a service names no finish")
+	let routine = sel.address(sel.calleeSymbol(finish))
 	sel.addArg(vregOf(fn.argAt(ir.callRuntimeArgsStart(ins))), float: false)
 	sel.addArg(routine, float: false)
 	sel.callSymbol(ir.rtSymbol(ir.Rt.rtServiceEnding))
@@ -2242,10 +2255,8 @@ end 'emitFrameClosure'
 // what it owns (endClosureRoutine).
 function emitEndClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if sel.sanitized then sel.callWithClosure(ir.rtSymbol(ir.Rt.rtSanitizeFramedClosureEnd), closure: ir.endClosureSrc(ins))
-	match consumes endClosureRoutine(fn, x: ins, symbol: sel.fnSymbol) 'routine'
-		some(symbol) then sel.callWithClosure(symbol, closure: ir.endClosureSrc(ins))
-		none then return
-	end 'routine'
+	let symbol = try endClosureRoutine(fn, x: ins, symbol: sel.fnSymbol) otherwise return
+	sel.callWithClosure(symbol, closure: ir.endClosureSrc(ins))
 end 'emitEndClosure'
 
 // emitBodyAddress gives the address of the code of a body of the function, which the runtime calls by the internal
@@ -2284,8 +2295,8 @@ function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.copy(record, src: physOfNumber(internalResultOf(sel.arch)))
 	sel.fillBox(fn, box: record, stores: lowering.stores, values: lowering.values)
 	match lowering.acquire 'acquire'
-		some(call) then sel.callLowered(call, f: fn, inputs: CallInputs.subject(record))
-		none then return
+		acquire(call) then sel.callLowered(call, f: fn, inputs: CallInputs.subject(record))
+		posted then return
 	end 'acquire'
 end 'emitWhen'
 
@@ -2315,17 +2326,21 @@ function startCoroutine(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, lo
 	sel.callLowered(lowering.create, f: fn, inputs: CallInputs.nothing)
 	sel.takeResult(ins.dst, float: false)
 	let g = vregOf(ins.dst)
-	var record = g
-	if lowering.image.isSome() 'image'
-		let image = lowering.image.clone().unwrap()
-		record = sel.newTemp()
-		sel.callLowered(image.alloc, f: fn, inputs: CallInputs.box(image.bytes))
-		sel.copy(record, src: physOfNumber(internalResultOf(sel.arch)))
-		sel.store(g, disp: imm32Of(image.at), src: record)
+	let record = match lowering.image 'image'
+		imaged(image) gives newCoroutineRecord(sel, fn: fn, g: g, image: image)
+		direct gives g
 	end 'image'
 	sel.fillBox(fn, box: record, stores: lowering.stores, values: lowering.values)
 	sel.callLowered(lowering.start, f: fn, inputs: CallInputs.subject(g))
 end 'startCoroutine'
+
+function newCoroutineRecord(mutates sel Selector, fn ir.IrFunction, g MReg, image CoroutineImage) returns MReg
+	let record = sel.newTemp()
+	sel.callLowered(image.alloc, f: fn, inputs: CallInputs.box(image.bytes))
+	sel.copy(record, src: physOfNumber(internalResultOf(sel.arch)))
+	sel.store(g, disp: imm32Of(image.at), src: record)
+	return record
+end 'newCoroutineRecord'
 
 // valueWords is how many words the count arguments from first of fn's pool hold.
 function valueWords(fn ir.IrFunction, first Count, count Count) returns Count
@@ -2646,10 +2661,8 @@ end 'selectFunction'
 
 // originSpan is what the span column holds for code of origin in a selection that traces (HotLoops.trace).
 function originSpan(origin ir.BlockOrigin) returns ir.Word
-	return match consumes ir.sourceBlockOf(origin) 'origin'
-		some(block) gives try block as ir.Word otherwise panic("backend: a block past what a span holds")
-		none gives ir.noSpan
-	end 'origin'
+	let block = try ir.sourceBlockOf(origin) otherwise return ir.noSpan
+	return try block as ir.Word otherwise panic("backend: a block past what a span holds")
 end 'originSpan'
 
 // siteCallees are the link names of the callees of f's inline sites.
@@ -2725,6 +2738,18 @@ function stackTaken(fn MirFunction, framed bool) returns Count
 	end 'arch'
 end 'stackTaken'
 
+union CheckedForm
+	unchanged
+	unchecked(whole ir.IrFunction)
+
+	function hasChecks() returns bool
+		return match self 'state'
+			unchanged gives false
+			unchecked(_) gives true
+		end 'state'
+	end 'hasChecks'
+end 'CheckedForm'
+
 // SourceForms gives the emit of a module the source form of one of its functions: the IR it had before the expansion of
 // the primitives, leaf inlining and the passes after it, whose instructions hold no more values at once than the program
 // as written. The emit asks for it only where a hot loop of the optimized IR does not fit, since E5001 is whether a loop of
@@ -2734,8 +2759,8 @@ export interface SourceForms
 	// sourceOf is the source form of the function at place at of the module's functions fns.
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns SourceForm
 	// uncheckedOf is the function at place at as the optimizer left it, where the code the emit compiles has checks of
-	// --sanitize written into it, and none where that code is the optimizer's own.
-	function uncheckedOf(at Count) returns Option with ir.IrFunction
+	// --sanitize written into it.
+	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
 	// stops is whether what is made with the forms is thrown away, so that the emit need go no further.
 	function stops() returns bool
 end 'SourceForms'
@@ -2760,8 +2785,8 @@ type AsWritten implements SourceForms
 		return SourceForm.compiled
 	end 'sourceOf'
 
-	function uncheckedOf(at Count) returns Option with ir.IrFunction
-		return Option.none
+	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
+		throw Miss.notFound
 	end 'uncheckedOf'
 
 	function stops() returns bool
@@ -2811,7 +2836,7 @@ function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	var written = PressureRefusalList.create(0)
 	match source.found 'found'
 		compiled then written = optimized.refusals.clone()
-		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, unchecked: forms.uncheckedOf(at), form: form, path: path, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
+		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, unchecked: try CheckedForm.unchecked(forms.uncheckedOf(at)) otherwise CheckedForm.unchanged, form: form, path: path, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
 		straight then break
 	end 'found'
 	if written.count() > 0 'refused'
@@ -2826,12 +2851,12 @@ end 'selectOrRefuse'
 // optimized loops: the optimized body, without the checks of --sanitize where unchecked gives the function so, is selected
 // once more to find where the code over its pools was written, and the same body of form is then tested for the loops that
 // hold that code. Where the unchecked body fits, there is none.
-function refusalsAsWritten(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, consumes unchecked Option with ir.IrFunction, form ir.IrFunction, path project.CountList, optimized Count, symbol String, instance bool, closure bool) returns PressureRefusalList
-	let checked = unchecked.isSome()
+function refusalsAsWritten(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, consumes unchecked CheckedForm, form ir.IrFunction, path project.CountList, optimized Count, symbol String, instance bool, closure bool) returns PressureRefusalList
+	let checked = unchecked.hasChecks()
 	var bare as ir.IrFunction
 	bare = match consumes unchecked 'unchecked'
-		some(whole) gives bodyAt(whole, path: path, depth: 0)
-		none gives f.clone()
+		unchecked(whole) gives bodyAt(whole, path: path, depth: 0)
+		unchanged gives f.clone()
 	end 'unchecked'
 	bare.keepsSpans = false
 	let traced = selectFunction(sel, p: p, ms: ms, f: bare, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.trace)
@@ -2874,10 +2899,7 @@ function firstNamed(mutates seen table.StringMap with (Array with T), symbol Str
 	var slot as Count
 	if seen.find(symbol, slot: slot) and seen.valueAt(slot).contains(item) then return false
 	var list as Array with T
-	list = match consumes seen.remove(symbol) 'others'
-		some(others) gives others
-		none gives Array.create(0)
-	end 'others'
+	list = try seen.remove(symbol) otherwise Array.create(0)
 	list.push(item.clone())
 	seen.insert(symbol.clone(), value: list)
 	return true
@@ -2959,10 +2981,8 @@ end 'bodySymbol'
 // throwsError is whether the code of f gives an error beside its result: where its own declaration throws, or, for a start body,
 // its call does.
 export function throwsError(p ast.Project, ms ast.ModuleState, f ir.IrFunction) returns bool
-	return match f.ownDecl() 'declared'
-		some(decl) gives ast.funcEntry(ms.funcs, funcReads: p.funcs, f: decl).errTy != ast.noType
-		none gives f.startBody.errTy != ast.noType
-	end 'declared'
+	let decl = try f.ownDecl() otherwise return f.startBody.errTy != ast.noType
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: decl).errTy != ast.noType
 end 'throwsError'
 
 // captureDropSymbol is the link name of the routine that drops what a closure of the body with the link name body owns.
@@ -3058,10 +3078,8 @@ end 'selectFunctionTree'
 // (ir.runtimeStartName).
 function nameRuntimeStart(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, symbol String, fid ast.FuncID)
 	if not ast.isRuntimeModule(p, modID: ms.module) then return
-	match consumes ir.runtimeStartName(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name) 'start'
-		some(name) then u.addWaitName(symbol, name: name)
-		none then return
-	end 'start'
+	let name = try ir.runtimeStartName(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name) otherwise return
+	u.addWaitName(symbol, name: name)
 end 'nameRuntimeStart'
 
 // placementOf is how the code of the function fid, and of the bodies its code makes, is placed.
@@ -3147,8 +3165,8 @@ type NoForms implements SourceForms
 		return SourceForm.compiled
 	end 'sourceOf'
 
-	function uncheckedOf(at Count) returns Option with ir.IrFunction
-		return Option.none
+	function uncheckedOf(at Count) returns ir.IrFunction throws Miss
+		throw Miss.notFound
 	end 'uncheckedOf'
 
 	function stops() returns bool
@@ -3205,7 +3223,7 @@ end 'runUnit'
 function moduleSelector(p ast.Project, ms ast.ModuleState, verifies bool) returns Selector
 	var unrecorded = ast.TargetReads.none()
 	var sel = Selector.new(verifies, target: p.targetReadBy(unrecorded))
-	sel.u.system = Option.some(p.targetReadBy(unrecorded).system)
+	sel.u.system = UnitSystem.targeted(p.targetReadBy(unrecorded).system)
 	sel.u.origin = unitOrigin(p, ms: ms)
 	sel.harvest = LocalHarvest.new(p.reportsReach)
 	return sel
@@ -3234,9 +3252,8 @@ function selectModuleFunction(mutates sel Selector, p ast.Project, mutates ms as
 	nameRuntimeStart(sel.u, p: p, ms: ms, symbol: linkage.symbol, fid: f.decl)
 	sel.placement = placementOf(p, ms: ms, fid: f.decl)
 	var unrecorded = ast.TargetReads.none()
-	match consumes ir.foreignFunctionRow(p, ms: ms, fn: f.decl, targetReads: unrecorded) 'foreign'
-		some(row) then sel.u.foreignFunctions.push(ForeignFunction.make(linkage.symbol.clone(), row: row))
-		none then break
+	if let row = try ir.foreignFunctionRow(p, ms: ms, fn: f.decl, targetReads: unrecorded) 'foreign'
+		sel.u.foreignFunctions.push(ForeignFunction.make(linkage.symbol.clone(), row: row))
 	end 'foreign'
 	var path = project.CountList.create(0)
 	var source = Source.new()

@@ -128,10 +128,12 @@ function brokenRun(codeMemory Count, constantsAt Count, sectionAt Count) returns
 	for _ in 0 upto 2 'without'
 		sections.push(ImageSection.make(0, size: 0, fileOffset: 0, number: 1))
 	end 'without'
-	return match consumes partsBrokenAt(segments, sections: sections) 'broken'
-		some(name) gives name
-		none gives "whole"
+	try partsBrokenAt(segments, sections: sections) otherwise (fault) 'broken'
+		return match fault 'fault'
+			displaced(segment) gives segment.clone()
+		end 'fault'
 	end 'broken'
+	return "whole"
 end 'brokenRun'
 
 test 'the writer of a Mach-O image refuses a gap between the segments of the parts, an overlap, a start inside a page and a section elsewhere'
@@ -193,7 +195,7 @@ type TextSection
 	end 'make'
 end 'TextSection'
 
-function textSectionNamed(file ByteArray, name String) returns Option with TextSection
+function textSectionNamed(file ByteArray, name String) returns TextSection throws Miss
 	let text = target.machoSegmentNamed(file, commands: target.machoCommandsOf(file), name: target.machoTextSegment)
 	for i in 0 upto segmentHalf(file, segment: text, field: segmentSectionsField) 'sections'
 		let header = target.sum(text.start, b: target.sum(target.segmentCommandBaseSize, b: target.product(i, b: target.sectionHeaderSize)))
@@ -201,9 +203,9 @@ function textSectionNamed(file ByteArray, name String) returns Option with TextS
 		let rva = try target.readLittle(file, at: target.sum(header, b: sectionAddressField), width: target.machoU64Bytes) - machoTextVmAddr otherwise panic("a section below the image")
 		let offset = target.readLittle(file, at: target.sum(header, b: target.sectOffsetField), width: target.machoU32Bytes)
 		let size = target.readLittle(file, at: target.sum(header, b: target.sectSizeField), width: target.machoU64Bytes)
-		return Option.some(TextSection.make(rva, offset: offset, bytes: (try file.slice(offset, endIndex: target.sum(offset, b: size)) otherwise panic("a section past the file")).toArray()))
+		return TextSection.make(rva, offset: offset, bytes: (try file.slice(offset, endIndex: target.sum(offset, b: size)) otherwise panic("a section past the file")).toArray())
 	end 'sections'
-	return Option.none
+	throw Miss.notFound
 end 'textSectionNamed'
 
 let entryPlaceField = 8 as Count
@@ -225,14 +227,14 @@ test 'the unwind table of a Mach-O image answers for the code of every part by i
 	let rooms = roomsOf(shapesOf(parts), pageBytes: target.machoPageBytes)
 	let linked = linkedMachoParts(parts)
 	let file = signedForTest(linked.image)
-	let info = textSectionNamed(file, name: "__unwind_info").unwrap()
-	let frames = textSectionNamed(file, name: "__eh_frame").unwrap()
+	let info = try textSectionNamed(file, name: "__unwind_info") otherwise panic("the image has no section __unwind_info")
+	let frames = try textSectionNamed(file, name: "__eh_frame") otherwise panic("the image has no section __eh_frame")
 	Expect.equal(target.readLittle(frames.bytes, at: try frames.bytes.count() - frameLengthBytes otherwise panic("no end"), width: target.machoU32Bytes), expected: 0 as Count, message: "the end of the call frames")
 	var compact = 0 as Count
 	var byEntry = 0 as Count
 	var words = project.CountList.create(0)
 	for (i, part) in parts.enumerated() 'parts'
-		let placement = partPlacementOf(rooms, sections: linked.image.partSections, part: i as Count, base: 0, callFrames: Option.none)
+		let placement = partPlacementOf(rooms, sections: linked.image.partSections, part: i as Count, base: 0, callFrames: objects.CallFramesPlace.inPart)
 		for unwind in part.layout.codeUnwinds() 'rows'
 			let code = placement.placeOf(unwind.code)
 			let answer = unwindAnswerAt(info.bytes, offset: target.sum(code, b: unwind.bytes / 2))
@@ -242,7 +244,10 @@ test 'the unwind table of a Mach-O image answers for the code of every part by i
 				compact(encoding, personality, handlers) then compact = target.sum(compact, b: try expectCompact(answer, encoding: encoding, personality: personality, handlers: handlers))
 				callFrames(_) then byEntry = target.sum(byEntry, b: try expectByEntry(answer, frames: frames, width: target.machoU64Bytes, bytes: unwind.bytes))
 			end 'way'
-			if answer.personality.isSome() then words.push(try answer.personality.unwrap() - target.product(routineOfRow(unwind.way), b: wordBytes) otherwise panic("a word before the first"))
+			match answer.personality 'personality'
+				plain then break 'personality'
+				routine(place) then words.push(try place - target.product(routineOfRow(unwind.way), b: wordBytes) otherwise panic("a word before the first"))
+			end 'personality'
 		end 'rows'
 		// Pages of two parts have code between them that no row is of.
 		if i > 0 then Expect.equal(unwindAnswerAt(info.bytes, offset: try placement.startOf(objects.PartSegment.code) - 1 otherwise panic("no code before")).encoding, expected: 0 as Count)
@@ -266,7 +271,7 @@ test 'the call frames of the parts of a Mach-O image stand without a gap, so tha
 		if part.layout.callFrameSize().size > 0 then framed = table.successor(framed)
 	end 'parts'
 	Expect.isTrue(framed > 1, message: "{framed} parts with entries have a place between them")
-	let frames = textSectionNamed(signedForTest(linkedMachoParts(parts).image), name: "__eh_frame").unwrap()
+	let frames = try textSectionNamed(signedForTest(linkedMachoParts(parts).image), name: "__eh_frame") otherwise panic("the image has no section __eh_frame")
 	var at = 0 as Count
 	var entries = 0 as Count
 	while true 'entries'
@@ -283,7 +288,7 @@ test 'the unwind table of a Mach-O image with parts ends where the code of the l
 	let code = objects.PartSegment.code.ordinal as Count
 	let room = table.itemAt(roomsOf(shapesOf(parts), pageBytes: target.machoPageBytes), at: code).clone()
 	let image = linkedMachoParts(parts).image.clone()
-	let info = textSectionNamed(signedForTest(image), name: "__unwind_info").unwrap()
+	let info = try textSectionNamed(signedForTest(image), name: "__unwind_info") otherwise panic("the image has no section __unwind_info")
 	let finish = target.sum(table.itemAt(image.partSections, at: code).rva, b: room.size)
 	Expect.isTrue(finish mod target.machoPageBytes != 0, message: "the code of the last part ends inside a page")
 	Expect.equal(unwindAnswerAt(info.bytes, offset: finish - 1).finish, expected: finish)
@@ -292,9 +297,9 @@ end 'the unwind table of a Mach-O image with parts ends where the code of the la
 
 // framedPartsImage is an image with the frames of its code, which C calls, and with parts, whose bytes the link has not placed.
 function framedPartsImage(frames FrameTable, parts ForeignParts) returns Image
-	var layout = ImageLayout.make(framedCodeBytes(), constSize: 0, dataSize: target.product(target.foreignPersonalities, b: wordBytes), entryOffset: 0, relocated: project.CountList.create(0), frames: Option.some(frames.clone()))
+	var layout = ImageLayout.make(framedCodeBytes(), constSize: 0, dataSize: target.product(target.foreignPersonalities, b: wordBytes), entryOffset: 0, relocated: project.CountList.create(0), frames: ImageFrames.recorded(frames.clone()))
 	layout.partRooms = roomsOf(shapesOf(parts), pageBytes: target.machoPageBytes)
-	layout.partUnwinds = Option.some(PartUnwinds.of(parts, personalities: [0, 8, 16]))
+	layout.partUnwinds = PartUnwindPlan.computed(PartUnwinds.of(parts, personalities: [0, 8, 16]))
 	return buildMachOImage(layout, imports: libSystemImports(1), stamp: ImageStamp.unnamed())
 end 'framedPartsImage'
 
@@ -304,8 +309,8 @@ test 'the unwind table of a Mach-O image with parts has the program\x27s own fra
 	let parts = casePartsOf([framesCase()], platform: macosTarget)
 	let image = framedPartsImage(frames, parts: parts)
 	let file = signedForTest(image)
-	let info = textSectionNamed(file, name: "__unwind_info").unwrap()
-	let entries = textSectionNamed(file, name: "__eh_frame").unwrap()
+	let info = try textSectionNamed(file, name: "__unwind_info") otherwise panic("the image has no section __unwind_info")
+	let entries = try textSectionNamed(file, name: "__eh_frame") otherwise panic("the image has no section __eh_frame")
 	for range in frames.ranges 'ranges'
 		let code = target.sum(image.textRva, b: range.start)
 		let answer = unwindAnswerAt(info.bytes, offset: code)
@@ -314,17 +319,30 @@ test 'the unwind table of a Mach-O image with parts has the program\x27s own fra
 	end 'ranges'
 	// testFrames leaves out the 16 bytes from 32 on.
 	Expect.equal(unwindAnswerAt(info.bytes, offset: target.sum(image.textRva, b: 32)).encoding, expected: 0 as Count)
-	Expect.equal(image.partFramesAt(0).unwrap(), expected: target.sum(entries.offset, b: openFrameBytes(Option.some(frames.clone()))), message: "where the entries of the part follow the program\x27s")
-	Expect.isFalse(textSectionNamed(signedForTest(framedImage(framedCodeBytes(), frames: frames)), name: "__unwind_info").isSome(), message: "an image without a part has no table")
+	Expect.equal(try image.partFramesAt(0) otherwise panic("the image gives part 0 no place for its call frames"), expected: target.sum(entries.offset, b: openFrameBytes(ImageFrames.recorded(frames.clone()))), message: "where the entries of the part follow the program\x27s")
+	if let section = try textSectionNamed(signedForTest(framedImage(framedCodeBytes(), frames: frames)), name: "__unwind_info") 'unexpected'
+		panic("an image without a part has a table at {section.offset}")
+	end 'unexpected'
 end 'the unwind table of a Mach-O image with parts has the program\x27s own frames as rows too, and none for the code that starts a worker'
+
+function overflowPart(sizes SegmentSizes, frames ImageFrames) returns Count
+	try firstFramesPast(sizes, frames: frames) otherwise (fault) 'overflow'
+		return match fault 'fault'
+			atPart(index) gives index
+		end 'fault'
+	end 'overflow'
+	panic("the call frames fit")
+end 'overflowPart'
 
 test 'the first part whose call frames lie past the reach of a row of the unwind table is named'
 	// A row holds 24 bits of an offset, and an end of four bytes follows the entries.
 	let reach = 0x1000000 as Count
 	let fits = [objects.SegmentSize.make(100, size: 100), objects.SegmentSize.make(reach - 104, size: reach - 104)] as SegmentSizes
-	Expect.isFalse(firstFramesPast(fits, frames: Option.none).isSome())
-	Expect.isTrue(firstFramesPast([objects.SegmentSize.make(100, size: 100), objects.SegmentSize.make(reach, size: reach), objects.SegmentSize.make(8, size: 8)] as SegmentSizes, frames: Option.none).holds(1))
-	Expect.isTrue(firstFramesPast(fits, frames: Option.some(testFrames())).holds(1), message: "the program\x27s own entries come first")
+	try firstFramesPast(fits, frames: ImageFrames.frameless) otherwise (fault) 'overflow'
+		panic("{fault.message()}")
+	end 'overflow'
+	Expect.isTrue(overflowPart([objects.SegmentSize.make(100, size: 100), objects.SegmentSize.make(reach, size: reach), objects.SegmentSize.make(8, size: 8)] as SegmentSizes, frames: ImageFrames.frameless) == 1)
+	Expect.isTrue(overflowPart(fits, frames: ImageFrames.recorded(testFrames())) == 1, message: "the program\x27s own entries come first")
 end 'the first part whose call frames lie past the reach of a row of the unwind table is named'
 
 test 'codesign accepts a Mach-O image with parts of static libraries'
@@ -340,16 +358,23 @@ end 'codesign accepts a Mach-O image with parts of static libraries'
 // routineOfRow is which of the part's personality routines a row names.
 function routineOfRow(way objects.UnwindWay) returns Count
 	return match way 'way'
-		compact(_, personality, _) gives personality.clone().unwrap()
+		compact(_, personality, _) gives listedPlace(personality)
 		callFrames(_) gives panic("a row by an entry that names a routine")
 	end 'way'
 end 'routineOfRow'
 
-function expectCompact(answer UnwindAnswer, encoding Count, personality Option with Count, handlers Option with objects.PartAddress) returns Count throws TestFailure
+function listedPlace(personality objects.UnwindPersonality) returns Count
+	return match personality 'personality'
+		listed(at) gives at
+		noRoutine gives panic("a compact row without a routine")
+	end 'personality'
+end 'listedPlace'
+
+function expectCompact(answer UnwindAnswer, encoding Count, personality objects.UnwindPersonality, handlers objects.UnwindHandlers) returns Count throws TestFailure
 	// The index of the personality and the mark of a table stand in bits of their own.
 	try Expect.equal(answer.encoding and 0x8FFFFFFF, expected: encoding and 0x8FFFFFFF)
-	try Expect.equal(answer.lsda.isSome(), expected: handlers.isSome())
-	try Expect.equal(answer.personality.isSome(), expected: personality.isSome())
+	try Expect.equal(answer.lsda.hasTable(), expected: handlers.isPlaced())
+	try Expect.equal(answer.personality.hasRoutine(), expected: personality.isListed())
 	return 1
 end 'expectCompact'
 

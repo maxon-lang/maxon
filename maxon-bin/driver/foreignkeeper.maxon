@@ -20,7 +20,10 @@ type KeptLook
 	end 'make'
 end 'KeptLook'
 
-typealias HeldLook = Option with frozen with KeptLook
+union HeldLook
+	retained(value frozen with KeptLook)
+	unheld
+end 'HeldLook'
 
 typealias HeldLooks = Array with HeldLook
 
@@ -68,7 +71,7 @@ service ForeignKeeper has stopPolicy Drain
 	export function asks(mutates self, ident Count, consumes keys StringArray) returns HeldLooks
 		var kept = HeldLooks.create(0)
 		for key in keys 'keys'
-			kept.push(self.lookAt(key))
+			kept.push(try HeldLook.retained(self.lookAt(key)) otherwise HeldLook.unheld)
 		end 'keys'
 		askers = askers.clone().filter(function(asker LookAsker) gives asker.ident != ident)
 		askers.push(LookAsker.make(ident, keys: keys))
@@ -92,11 +95,11 @@ service ForeignKeeper has stopPolicy Drain
 		askers = askers.clone().filter(function(asker LookAsker) gives asker.ident != ident)
 	end 'leaves'
 
-	function lookAt(key String) returns HeldLook
+	function lookAt(key String) returns frozen with KeptLook throws Miss
 		for held in looks 'looks'
-			if held.key == key then return Option.some(share(held.look))
+			if held.key == key then return share(held.look)
 		end 'looks'
-		return Option.none
+		throw Miss.notFound
 	end 'lookAt'
 
 	function isAsked(key String) returns bool
@@ -131,9 +134,8 @@ typealias ServedEntries = Array with ServedEntry
 function servedEntries(options Options, place ProgramPlace) returns ServedEntries
 	var served = ServedEntries.create(0)
 	for entry in options.foreignLibraries 'entries'
-		let asked = lineFor(entry, target: options.target)
-		if not entry.isFor(options.target) or not asked.isSome() then continue 'entries'
-		var line = asked.unwrap()
+		if not entry.isFor(options.target) then continue 'entries'
+		var line = try lineFor(entry, target: options.target) otherwise continue 'entries'
 		line.output = pathInProgram(place, path: entry.output)
 		served.push(ServedEntry.make(entry, line: line, key: lookKey(entry, target: options.target)))
 	end 'entries'
@@ -189,7 +191,7 @@ type StoppableHeaders implements cheader.HeaderFiles
 	end 'read'
 end 'StoppableHeaders'
 
-// ReadingEnd is what one attempt to read an entry gave, none where a file moved under it, and what it learned of the disk.
+// ReadingEnd is what one attempt to read an entry gave, unheld where a file moved under it, and what it learned of the disk.
 type ReadingEnd
 	var look as HeldLook
 	var learned as project.DiskRecord
@@ -200,7 +202,7 @@ type ReadingEnd
 end 'ReadingEnd'
 
 // lookedUpAnew reads what owed asks for, with places read through walk.
-function lookedUpAnew(owed OwedReading, options Options, consumes headers StoppableHeaders, mutates walk project.Walk) returns HeldLook
+function lookedUpAnew(owed OwedReading, options Options, consumes headers StoppableHeaders, mutates walk project.Walk) returns frozen with KeptLook throws Miss
 	let line = owed.served.line.clone()
 	var places = project.RestedPlaces.new()
 	// Before either is looked for: one that comes later has then moved.
@@ -208,32 +210,31 @@ function lookedUpAnew(owed OwedReading, options Options, consumes headers Stoppa
 	places.keepFile(line.library, walk: walk)
 	if not owed.whole 'agreement'
 		match agreementBefore(line, options: options, use: AgreementUse.read).standing 'standing'
-			holds(agreement, _) then return settledLook(KeptFound.agreed(agreement.declaredAsKept(), crossing: agreement.crossing.clone()), asked: agreement.asked, places: places, walk: walk)
+			holds(agreement, _) then return try settledLook(KeptFound.agreed(agreement.declaredAsKept(), crossing: agreement.crossing.clone()), asked: agreement.asked, places: places, walk: walk)
 			reads then break
 		end 'standing'
 	end 'agreement'
 	var errs = diag.ErrorList.create(0)
 	let found = try foreignReadingOf(line, headers: headers) otherwise (refusal) 'unwritable'
 		errs.push(refusal.diagnostic())
-		return Option.some(freeze(KeptLook.make(KeptFound.refused(errs), places: freeze(places))))
+		return freeze(KeptLook.make(KeptFound.refused(errs), places: freeze(places)))
 	end 'unwritable'
 	return match consumes found 'found'
-		read(reading) gives settledLook(KeptFound.read(reading.clone()), asked: reading.askedPaths(), places: places, walk: walk)
+		read(reading) gives try settledLook(KeptFound.read(reading.clone()), asked: reading.askedPaths(), places: places, walk: walk)
 		refused(refusal) gives refusedLookOf(refusal, owed: owed, options: options, places: places)
 	end 'found'
 end 'lookedUpAnew'
 
-function refusedLookOf(consumes refusal PlanRefusal, owed OwedReading, options Options, consumes places project.RestedPlaces) returns HeldLook
+function refusedLookOf(consumes refusal PlanRefusal, owed OwedReading, options Options, consumes places project.RestedPlaces) returns frozen with KeptLook
 	var errs = diag.ErrorList.create(0)
 	addRefusal(errs, entry: owed.served.entry, target: options.target.name(), refusal: refusal)
-	return Option.some(freeze(KeptLook.make(KeptFound.refused(errs), places: freeze(places))))
+	return freeze(KeptLook.make(KeptFound.refused(errs), places: freeze(places)))
 end 'refusedLookOf'
 
-// settledLook is the look of found, which rests on asked, or none where one of them changed as it was read.
-function settledLook(consumes found KeptFound, asked cheader.AskedPaths, consumes places project.RestedPlaces, mutates walk project.Walk) returns HeldLook
+function settledLook(consumes found KeptFound, asked cheader.AskedPaths, consumes places project.RestedPlaces, mutates walk project.Walk) returns frozen with KeptLook throws Miss
 	var kept = places
-	if not keepsAsked(kept, asked: asked, walk: walk) then return Option.none
-	return Option.some(freeze(KeptLook.make(found, places: freeze(kept))))
+	if not keepsAsked(kept, asked: asked, walk: walk) then throw Miss.notFound
+	return freeze(KeptLook.make(found, places: freeze(kept)))
 end 'settledLook'
 
 // keepsAsked keeps in places the readings of asked, read before, and is whether each still holds what it held. The places are read
@@ -246,7 +247,9 @@ function keepsAsked(mutates places project.RestedPlaces, asked cheader.AskedPath
 	let libraries = HostLibraryFileSystem.make()
 	for each in asked 'asked'
 		// Of what is not known to have been read, no look finds the same.
-		if each.held.isSame(each.held) and pathChange(each, headers: headers, libraries: libraries).isSome() then return false
+		if each.held.isSame(each.held) 'stable'
+			try pathChange(each, headers: headers, libraries: libraries) otherwise return false
+		end 'stable'
 	end 'asked'
 	return true
 end 'keepsAsked'
@@ -285,8 +288,10 @@ type ForeignHeaderReading implements lsp.HeaderReading
 			var ended = await (try work.reads(asked.clone(), options: options.clone(), headers: StoppableHeaders.make(gates, stop: stop), view: view) otherwise panic("driver: the service of a reading of headers ended before it"))
 			try records.learn(exchange(ended.learned, value: project.DiskRecord.new())) otherwise panic("driver: the record of the disk ended before a reading of headers")
 			if stop.isStopRequested() then return false
-			if not ended.look.isSome() then continue 'attempts'
-			try keeper.keep(asked.served.key.clone(), look: ended.look.clone().unwrap()) otherwise panic("driver: the keeper of the headers ended before a reading of them")
+			match consumes ended.look 'look'
+				unheld then continue 'attempts'
+				retained(look) then try keeper.keep(asked.served.key.clone(), look: look) otherwise panic("driver: the keeper of the headers ended before a reading of them")
+			end 'look'
 			return true
 		end 'attempts'
 		return false

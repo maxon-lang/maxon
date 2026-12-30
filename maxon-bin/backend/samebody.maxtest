@@ -47,8 +47,7 @@ function dataUnit(origin String, value Count, identity String) returns CodeUnit
 	return u
 end 'dataUnit'
 
-// faultOf is what the link finds wrong with the one symbol that both units define.
-function faultOf(first CodeUnit, second CodeUnit) returns String
+function compareDefinitions(first CodeUnit, second CodeUnit) throws DefinitionFault
 	var own = UnitList.create(0)
 	own.push(first.clone())
 	own.push(second.clone())
@@ -68,18 +67,30 @@ function faultOf(first CodeUnit, second CodeUnit) returns String
 		end 'data'
 		links.push(l)
 	end 'units'
-	return match consumes sharedSymbolFault(links, units: units, defined: defined, first: 1, again: 2) 'fault'
-		some(text) gives text
-		none gives ""
-	end 'fault'
-end 'faultOf'
+	try sharedSymbolFault(links, units: units, defined: defined, first: 1, again: 2)
+end 'compareDefinitions'
 
-// expectFault holds the two units to the fault whose text after the symbol and the origins is difference, where the second was made
-// now and where the build cache kept it.
+function expectSame(first CodeUnit, second CodeUnit)
+	try compareDefinitions(first, second: second) otherwise (fault) 'made'
+		panic("two units made now: {fault.message()}")
+	end 'made'
+	try compareDefinitions(first, second: keptUnit(second)) otherwise (fault) 'kept'
+		panic("a unit made now and a kept one: {fault.message()}")
+	end 'kept'
+end 'expectSame'
+
+function expectDifference(first CodeUnit, second CodeUnit, expected String, label String)
+	try compareDefinitions(first, second: second) otherwise (fault) 'different'
+		table.assertEqStr(fault.message(), expected: expected, label: label)
+		return
+	end 'different'
+	panic("{label}: expected {expected}")
+end 'expectDifference'
+
 function expectFault(first CodeUnit, second CodeUnit, symbol String, difference String)
-	let expected = "" if difference == "" else "the symbol '{symbol}' names two different things, one of the module 'left' and one of the module 'right': {difference}"
-	table.assertEqStr(faultOf(first, second: second), expected: expected, label: "two units made now")
-	table.assertEqStr(faultOf(first, second: keptUnit(second)), expected: expected, label: "a unit made now and a kept one")
+	let expected = "the symbol '{symbol}' names two different things, one of the module 'left' and one of the module 'right': {difference}"
+	expectDifference(first, second: second, expected: expected, label: "two units made now")
+	expectDifference(first, second: keptUnit(second), expected: expected, label: "a unit made now and a kept one")
 end 'expectFault'
 
 let left = "the module 'left'"
@@ -88,7 +99,7 @@ let right = "the module 'right'"
 
 test 'an instance that two modules lowered alike is one thing, whatever a pass made of its code in each'
 	let second = SharedMade.make(2, calls: "app::two", lowered: loweredAs("one"))
-	expectFault(loweredFirst().unit(left), second: second.unit(right), symbol: sharedSymbol, difference: "")
+	expectSame(loweredFirst().unit(left), second: second.unit(right))
 end 'an instance that two modules lowered alike is one thing, whatever a pass made of its code in each'
 
 test 'an instance that two modules lowered differently is a fault that names the symbol, both modules and what their code calls'
@@ -113,7 +124,7 @@ end 'a function that stands for C in one module alone is a fault'
 
 test 'a routine, which has no digest, is compared by its code'
 	let first = SharedMade.make(1, calls: "app::one", lowered: ir.LoweredForm.sole)
-	expectFault(first.unit(left), second: first.unit(right), symbol: sharedSymbol, difference: "")
+	expectSame(first.unit(left), second: first.unit(right))
 	expectFault(first.unit(left), second: SharedMade.make(2, calls: "app::one", lowered: ir.LoweredForm.sole).unit(right), symbol: sharedSymbol, difference: "their code differs")
 	expectFault(first.unit(left), second: SharedMade.make(1, calls: "app::two", lowered: ir.LoweredForm.sole).unit(right), symbol: sharedSymbol, difference: "one refers to 'app::one' where the other refers to 'app::two'")
 end 'a routine, which has no digest, is compared by its code'
@@ -132,12 +143,12 @@ test 'a routine whose return lies in another place in each unit is a fault'
 	made.lowered = loweredAs("one")
 	var instance = made.unit(right)
 	instance.setSectionLeaf(1, prologue: 1)
-	expectFault(made.unit(left), second: instance, symbol: sharedSymbol, difference: "")
+	expectSame(made.unit(left), second: instance)
 end 'a routine whose return lies in another place in each unit is a fault'
 
 test 'a constant is compared by its data, and the name of a type by the type'
 	let first = dataUnit(left, value: 1, identity: "")
-	expectFault(first, second: dataUnit(right, value: 1, identity: ""), symbol: datumSymbol, difference: "")
+	expectSame(first, second: dataUnit(right, value: 1, identity: ""))
 	expectFault(first, second: dataUnit(right, value: 2, identity: ""), symbol: datumSymbol, difference: "their data differs")
 	expectFault(dataUnit(left, value: 0, identity: "left::Id"), second: dataUnit(right, value: 0, identity: "right::Id"), symbol: datumSymbol, difference: "one is the type 'left::Id' and the other 'right::Id'")
 end 'a constant is compared by its data, and the name of a type by the type'
@@ -152,7 +163,7 @@ end 'codeNamingUnit'
 
 test 'a constant that holds the address of code is compared by the functions that it names'
 	let first = codeNamingUnit(left, named: "app::one")
-	expectFault(first, second: codeNamingUnit(right, named: "app::one"), symbol: datumSymbol, difference: "")
+	expectSame(first, second: codeNamingUnit(right, named: "app::one"))
 	expectFault(first, second: codeNamingUnit(right, named: "app::two"), symbol: datumSymbol, difference: "they hold the addresses of different functions")
 end 'a constant that holds the address of code is compared by the functions that it names'
 
@@ -165,7 +176,7 @@ function linkDiffering()
 	ready.push(dataUnit(right, value: 2, identity: ""))
 	var own = UnitList.create(0)
 	own.push(dataUnit(left, value: 1, identity: ""))
-	var shares = table.Shares.make(Option.none)
+	var shares = table.Shares.make(table.ForcedSharing.asWorthwhile)
 	_ = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false, keepsEntryChecks: false), platform: ast.Target.linuxX64(), stamp: ImageStamp.unnamed(), shares: shares, mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
 end 'linkDiffering'
 

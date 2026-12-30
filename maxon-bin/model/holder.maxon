@@ -73,30 +73,70 @@ end 'SeenFrame'
 
 export typealias SeenFrames = Array with SeenFrame
 
+// SeenEnd is where a reader says that the outermost frame of a thread stands, where it says so.
+export union SeenEnd
+	unplaced
+	placed(place SeenPlace)
+
+	function seen() returns SeenPlace throws Miss
+		return match self 'end'
+			placed(place) gives place.clone()
+			unplaced throws Miss.notFound
+		end 'end'
+	end 'seen'
+end 'SeenEnd'
+
 // SeenThread is what a reader says of a thread: its frames, the innermost first, where the outermost of them stands, the record of the green
 // thread that it runs, 0 for none, and whether the reader says that it missed a frame.
 export type SeenThread
 	var tid as Count
 	var frames as SeenFrames
-	var place as Option with SeenPlace
+	var place as SeenEnd
 	var runs as Count
 	var missed as bool
 
-	export static function make(tid Count, consumes frames SeenFrames, consumes place Option with SeenPlace, runs Count, missed bool) returns SeenThread
+	export static function make(tid Count, consumes frames SeenFrames, consumes place SeenEnd, runs Count, missed bool) returns SeenThread
 		return SeenThread{tid: tid, frames: frames, place: place, runs: runs, missed: missed}
 	end 'make'
 end 'SeenThread'
 
 export typealias SeenThreads = Array with SeenThread
 
+// GreenRunner is whether a thread runs a green thread, and which, by its id.
+export union GreenRunner
+	unrun
+	runBy(tid Count)
+
+	function isRun() returns bool
+		return match self 'green'
+			runBy gives true
+			unrun gives false
+		end 'green'
+	end 'isRun'
+
+	function isSame(other GreenRunner) returns bool
+		return match other 'other'
+			runBy(tid) gives self.isRunBy(tid)
+			unrun gives not self.isRun()
+		end 'other'
+	end 'isSame'
+
+	function isRunBy(wanted Count) returns bool
+		return match self 'green'
+			runBy(tid) gives tid == wanted
+			unrun gives false
+		end 'green'
+	end 'isRunBy'
+end 'GreenRunner'
+
 // SeenGreen is what a reader says of a green thread, by the address of its record: its id, the thread that runs it and its frames.
 export type SeenGreen
 	var record as Count
 	var id as Count
-	var runner as Option with Count
+	var runner as GreenRunner
 	var frames as SeenFrames
 
-	export static function make(record Count, id Count, consumes runner Option with Count, consumes frames SeenFrames) returns SeenGreen
+	export static function make(record Count, id Count, consumes runner GreenRunner, consumes frames SeenFrames) returns SeenGreen
 		return SeenGreen{record: record, id: id, runner: runner, frames: frames}
 	end 'make'
 end 'SeenGreen'

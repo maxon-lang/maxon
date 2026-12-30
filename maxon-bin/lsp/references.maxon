@@ -38,7 +38,7 @@ function referenceNodes(mutates session Session, asked Asked, position TextPosit
 	let index = session.indexFor(asked)
 	var incomplete = index.incomplete.clone()
 	let answer = usesAt(asked, position: position, index: index, includeDeclaration: includeDeclaration)
-	addLeftOut(asked.snapshot, sought: answer.sought, standing: leftOutModuleAt(asked, position: position), into: incomplete)
+	addLeftOut(asked.snapshot, sought: answer.sought, standing: try CursorCode.excluded(try leftOutModuleAt(asked, position: position)) otherwise CursorCode.active, into: incomplete)
 	let files = placedUses(asked, answer: answer, renaming: false, incomplete: incomplete)
 	var locations = JsonNodeIdArray.create(0)
 	for file in files 'files'
@@ -56,23 +56,26 @@ function placedUses(asked Asked, answer UseAnswer, renaming bool, mutates incomp
 	while next < answer.sites.count() 'files'
 		let first = answer.sites.get(next)
 		let module = asked.snapshot.project.moduleAt(first.module)
-		let held = PlacedFile.holding(module, at: first.at)
-		if not held.isSome() 'absent'
+		let file = try PlacedFile.holding(module, at: first.at) otherwise 'absent'
 			incomplete.add(module.display(), cause: IncompleteCause.unchecked)
 			next = table.successor(next)
 			continue 'files'
 		end 'absent'
-		let file = held.unwrap()
 		let range = ModuleFile.of(first.module, start: file.start, finish: file.finish)
-		let uri = asked.uriOf(file.path)
-		if not uri.isSome() then incomplete.add(module.display(), cause: IncompleteCause.unchecked)
+		let begin = next
+		while next < answer.sites.count() 'range'
+			let site = answer.sites.get(next)
+			if site.module != range.module or not range.holds(site.at) then break 'range'
+			next = table.successor(next)
+		end 'range'
+		let uri = try asked.uriOf(file.path) otherwise 'missing'
+			incomplete.add(module.display(), cause: IncompleteCause.unchecked)
+			continue 'files'
+		end 'missing'
 		var written = SelectedUses.new()
 		var spans = Renamed.create(0)
-		while next < answer.sites.count() 'names'
-			let site = answer.sites.get(next)
-			if site.module != range.module or not range.holds(site.at) then break 'names'
-			next = table.successor(next)
-			if not uri.isSome() then continue 'names'
+		for index in begin upto next 'names'
+			let site = table.itemAt(answer.sites, at: index)
 			// Self and Message resolve to declarations whose names the program spells another way.
 			if renaming and not site.inLiteral and nameSpelledAt(module.tree, start: site.at) != answer.name then continue 'names'
 			let start = range.byteOf(site.at)
@@ -82,7 +85,7 @@ function placedUses(asked Asked, answer UseAnswer, renaming bool, mutates incomp
 		end 'names'
 		if spans.isEmpty() then continue 'files'
 		if renaming then addClosers(module, range: range, lines: file.lines, written: written, into: spans)
-		files.push(RenamedFile.of(uri.unwrap(), spans: spans))
+		files.push(RenamedFile.of(uri, spans: spans))
 	end 'files'
 	return files
 end 'placedUses'

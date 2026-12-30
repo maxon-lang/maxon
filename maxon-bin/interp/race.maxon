@@ -349,12 +349,12 @@ type Shadow
 	end 'hasUnorderedRead'
 
 	// unorderedWriter is the racer of the last write of a place, of t's family, that what t does now is unordered with.
-	function unorderedWriter(at Count, t Count, clocks Clocks) returns Option with Count
-		if at >= writeT.count() then return Option.none
+	function unorderedWriter(at Count, t Count, clocks Clocks) returns Count throws Miss
+		if at >= writeT.count() then throw Miss.notFound
 		let w = writeT.get(at)
-		if w == 0 or clocks.familyOf(w) != clocks.familyOf(t) then return Option.none
-		if clocks.ordered(w, c: try writeC.get(at) otherwise panic("writeC: index out of range"), t: t) then return Option.none
-		return Option.some(w)
+		if w == 0 or clocks.familyOf(w) != clocks.familyOf(t) then throw Miss.notFound
+		if clocks.ordered(w, c: try writeC.get(at) otherwise panic("writeC: index out of range"), t: t) then throw Miss.notFound
+		return w
 	end 'unorderedWriter'
 
 	// readRacing is a read since the last write that the write of t now is unordered with, or 0.
@@ -522,10 +522,7 @@ type Race
 
 	// takePoint takes what the point of a key has, which leaves none there.
 	function takePoint(mutates self, key Count) returns table.Known
-		return match consumes points.remove(key) 'point'
-			some(held) gives held
-			none gives table.Known.none()
-		end 'point'
+		return try points.remove(key) otherwise table.Known.none()
 	end 'takePoint'
 
 	// putPoint gives the point of a key what it has.
@@ -750,28 +747,28 @@ function raceWritten(mutates vm Vm, c Count, t Count)
 	if o == 0 then return
 	_ = vm.race.writers.access(o, t: t, write: false, clocks: vm.race.clocks)
 	if not vm.race.spans.holds(o) then return
-	let index = indexInHolder(vm, o: o, c: c)
-	if not index.isSome() then return
-	let reader = vm.race.spans.unorderedReader(o, index: index.unwrap(), t: t, clocks: vm.race.clocks)
-	if reader.isSome() then raceFails(vm, t: t, write: true, place: cellText(vm, c: c), other: reader.unwrap(), otherWrote: false)
+	let index = try indexInHolder(vm, o: o, c: c) otherwise return
+	if let reader = try vm.race.spans.unorderedReader(o, index: index, t: t, clocks: vm.race.clocks) 'reader'
+		raceFails(vm, t: t, write: true, place: cellText(vm, c: c), other: reader, otherWrote: false)
+	end 'reader'
 end 'raceWritten'
 
 // indexInHolder is the index of the element, byte or word that the cell c of the object o is. The index of an element of an
 // array is kept in its cell, which an insert or a remove leaves stale, so it counts only where the array holds that cell there,
 // and else every cell of the array is given its index again.
-function indexInHolder(mutates vm Vm, o Count, c Count) returns Option with Count
+function indexInHolder(mutates vm Vm, o Count, c Count) returns Count throws Miss
 	let kind = vm.h.oKindAt(o)
-	if kind == kindBytes then return Option.some(vm.h.cellIndexAt(c))
-	if kind == kindBox then return Option.some(try c - vm.h.oDataAt(o) otherwise panic("interp: a word before its box"))
+	if kind == kindBytes then return vm.h.cellIndexAt(c)
+	if kind == kindBox then return try c - vm.h.oDataAt(o) otherwise panic("interp: a word before its box")
 	if kind != kindArray then panic("interp: a whole read of {objectText(vm, o: o)}")
 	let data = vm.h.oDataAt(o)
-	if hintHolds(vm, data: data, c: c) then return Option.some(vm.h.cellIndexAt(c))
+	if hintHolds(vm, data: data, c: c) then return vm.h.cellIndexAt(c)
 	for i in 0 upto vm.h.elementCountAt(data) 'elements'
 		let held = try vm.h.unwatchedElementsAt(data).get(i) otherwise panic("unwatchedElementsAt: index out of range")
 		try vm.h.cellIndex.set(held, value: i) otherwise panic("Heap.cellIndex: an index past the end")
 	end 'elements'
-	if hintHolds(vm, data: data, c: c) then return Option.some(vm.h.cellIndexAt(c))
-	return Option.none
+	if hintHolds(vm, data: data, c: c) then return vm.h.cellIndexAt(c)
+	throw Miss.notFound
 end 'indexInHolder'
 
 // hintHolds is whether the element list data holds the cell c at the index that c keeps.
@@ -817,24 +814,21 @@ end 'recordWholeRead'
 // raceEarlierWrites reports the first cell of a span of the object o whose last write nothing orders before t's read of it.
 function raceEarlierWrites(mutates vm Vm, o Count, start Count, stop Count, t Count)
 	for i in start upto stop 'elements'
-		let found = cellAt(vm, o: o, i: i)
-		if not found.isSome() then continue 'elements'
-		let cell = found.unwrap()
-		let writer = vm.race.cells.unorderedWriter(cell, t: t, clocks: vm.race.clocks)
-		if writer.isSome() 'raced'
-			raceFails(vm, t: t, write: false, place: cellText(vm, c: cell), other: writer.unwrap(), otherWrote: true)
+		let cell = try cellAt(vm, o: o, i: i) otherwise continue 'elements'
+		if let writer = try vm.race.cells.unorderedWriter(cell, t: t, clocks: vm.race.clocks) 'raced'
+			raceFails(vm, t: t, write: false, place: cellText(vm, c: cell), other: writer, otherWrote: true)
 			return
 		end 'raced'
 	end 'elements'
 end 'raceEarlierWrites'
 
-// cellAt is the cell of the element, byte or word at index i of the object o, none for a byte that has none, of which no write
-// was recorded.
-function cellAt(vm Vm, o Count, i Count) returns Option with Count
+// cellAt is the cell of the element, byte or word at index i of the object o. It throws for a byte that has none, of which no
+// write was recorded.
+function cellAt(vm Vm, o Count, i Count) returns Count throws Miss
 	let kind = vm.h.oKindAt(o)
-	if kind == kindBox then return Option.some(vm.h.field(o, i: i))
+	if kind == kindBox then return vm.h.field(o, i: i)
 	let data = vm.h.oDataAt(o)
-	if kind == kindArray then return Option.some(try vm.h.unwatchedElementsAt(data).get(i) otherwise panic("unwatchedElementsAt: index out of range"))
+	if kind == kindArray then return try vm.h.unwatchedElementsAt(data).get(i) otherwise panic("unwatchedElementsAt: index out of range")
 	if kind != kindBytes then panic("interp: a whole read of {objectText(vm, o: o)}")
-	return madeByteCell(vm, data: data, i: i)
+	return try madeByteCell(vm, data: data, i: i)
 end 'cellAt'

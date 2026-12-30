@@ -18,31 +18,37 @@
 		end 'make'
 	end 'ListedEntry'
 
-	// An archive that is a list, and ends in `fault` where it has one.
+	// How a list of entries ends.
+	union ListEnd
+		whole
+		faulted(cause archiveentry.ArchiveError)
+	end 'ListEnd'
+
+	// An archive that is a list, and ends as `ending` says.
 	type ListedArchive implements archiveentry.ArchiveReader
 		let listed as Listed
-		var fault as core.Option with archiveentry.ArchiveError
+		var ending as ListEnd
 		var position as Count
 		var content as stream.BytesSource
 
 		static function of(consumes listed Listed) returns ListedArchive
-			return ListedArchive{listed: listed, fault: core.Option.none, position: 0, content: stream.BytesSource.over(ByteArray.create(0))}
+			return ListedArchive{listed: listed, ending: ListEnd.whole, position: 0, content: stream.BytesSource.over(ByteArray.create(0))}
 		end 'of'
 
 		static function faulty(consumes listed Listed, consumes fault archiveentry.ArchiveError) returns ListedArchive
-			return ListedArchive{listed: listed, fault: core.Option.some(fault), position: 0, content: stream.BytesSource.over(ByteArray.create(0))}
+			return ListedArchive{listed: listed, ending: ListEnd.faulted(fault), position: 0, content: stream.BytesSource.over(ByteArray.create(0))}
 		end 'faulty'
 
-		function next(mutates self) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
+		function next(mutates self) returns archiveentry.EntryOrEnd throws archiveentry.ArchiveError
 			let item = try self.listed.get(self.position) otherwise 'ended'
-				match self.fault 'fault'
-					some(kept) then throw kept.clone()
-					none then return archiveentry.MaybeArchiveEntry.none
-				end 'fault'
+				match self.ending 'ending'
+					faulted(kept) then throw kept.clone()
+					whole then return archiveentry.EntryOrEnd.ended
+				end 'ending'
 			end 'ended'
 			self.position = try self.position + 1 otherwise panic("a listed archive")
 			self.content = stream.BytesSource.over(item.content.clone())
-			return archiveentry.MaybeArchiveEntry.some(item.entry.clone())
+			return archiveentry.EntryOrEnd.entry(item.entry.clone())
 		end 'next'
 
 		function readContent(mutates self, most stream.ReadCapacity) returns ByteArray throws archiveentry.ArchiveError
@@ -315,10 +321,6 @@
 		return try Directory.createTemporary("extraction-*") otherwise panic("no temporary directory")
 	end 'workplace'
 
-	function linkAt(path filepath.FilePath) returns core.Option with String
-		return core.Option.some(try file.Link.target(path) otherwise return core.Option.none)
-	end 'linkAt'
-
 	// Everything below `base`, a line for each entry in the order of their paths: `d/`, `f = content`, `l -> target`, and for
 	// what is none of these `s is namedPipe`, with STAGE for the name of a private directory, and `*` behind a file that its
 	// owner may execute.
@@ -333,10 +335,11 @@
 		for path in try Directory.list(directory) otherwise panic("cannot list {directory.path}") 'entries'
 			let name = path.filename()
 			let shown = "{prefix}{"STAGE" if name.startsWith(StagePrefix) else name}"
-			match linkAt(path) 'link'
-				some(target) then lines.push("{shown} -> {target.replace("\\", with: "/")}")
-				none then drawEntry(path, shown: shown, lines: lines)
-			end 'link'
+			let target = try file.Link.target(path) otherwise 'plain'
+				drawEntry(path, shown: shown, lines: lines)
+				continue 'entries'
+			end 'plain'
+			lines.push("{shown} -> {target.replace("\\", with: "/")}")
 		end 'entries'
 	end 'drawBelow'
 
@@ -542,7 +545,7 @@
 
 	// Extract an archive that is refused into a directory that is missing and into one that holds files and a link outside,
 	// and hold both to being as they were.
-	function requireRefused(listed Listed, fault core.Option with archiveentry.ArchiveError, limits ArchiveLimits, expected String)
+	function requireRefused(listed Listed, ending ListEnd, limits ArchiveLimits, expected String)
 		for isMissing in [true, false] 'places'
 			let base = filled()
 			if linksMade() then link(base.join("into/out"), target: "../outside")
@@ -550,7 +553,7 @@
 			let before = picture(base)
 			for existing in [ExistingFiles.refuse, ExistingFiles.replace, ExistingFiles.keep] 'answers'
 				var reader = ListedArchive.of(listed.clone())
-				reader.fault = fault.clone()
+				reader.ending = ending.clone()
 				var steps = ScriptedSteps.plain()
 				let answer = answered(reader, steps: steps, into: into, limits: limits, existing: existing)
 				requireText(answer, expected: expected, what: "the answer")
@@ -561,7 +564,7 @@
 	end 'requireRefused'
 
 	function requireHostile(listed Listed, expected String)
-		requireRefused(listed, fault: core.Option.none, limits: ArchiveLimits.create(AmpleLimits), expected: expected)
+		requireRefused(listed, ending: ListEnd.whole, limits: ArchiveLimits.create(AmpleLimits), expected: expected)
 	end 'requireHostile'
 
 	test 'an archive that would write twice, through a link of its own or out of the directory changes nothing'
@@ -594,7 +597,7 @@
 	test 'a device, a fault of the archive and one behind its last entry leave the directory as it was'
 		requireHostile([fileOf("f", content: "1"), bare("d", kind: archiveentry.ArchiveEntryKind.special)], expected: "archive: not supported: a device or a FIFO, \"d\"")
 		for fault in [archiveentry.ArchiveError.cutOff, archiveentry.ArchiveError.endMissing, archiveentry.ArchiveError.unsafePath("../x")] 'faults'
-			requireRefused([fileOf("stays", content: "1"), directoryOf("d")], fault: core.Option.some(fault.clone()), limits: ArchiveLimits.create(AmpleLimits), expected: "archive: {fault.displayReason()}")
+			requireRefused([fileOf("stays", content: "1"), directoryOf("d")], ending: ListEnd.faulted(fault.clone()), limits: ArchiveLimits.create(AmpleLimits), expected: "archive: {fault.displayReason()}")
 		end 'faults'
 	end 'a device, a fault of the archive and one behind its last entry leave the directory as it was'
 
@@ -604,7 +607,7 @@
 		if expected == "done" 'fits'
 			requireFits(listed, limits: limits)
 		end 'fits' else 'passes'
-			requireRefused(listed, fault: core.Option.none, limits: limits, expected: expected)
+			requireRefused(listed, ending: ListEnd.whole, limits: limits, expected: expected)
 		end 'passes'
 	end 'limited'
 
@@ -625,14 +628,14 @@
 		// The names, the target of each as the archive has it, and the text that the second link gets.
 		let links = [linkOf("l", target: "xyz"), hardLinkOf("m", target: "l")]
 		requireFits(links, limits: ArchiveLimits.create(9))
-		requireRefused(links, fault: core.Option.none, limits: ArchiveLimits.create(8), expected: "tooLarge")
+		requireRefused(links, ending: ListEnd.whole, limits: ArchiveLimits.create(8), expected: "tooLarge")
 	end 'content, copies, names and targets count as bytes, and entries and the directories they imply as entries'
 
 	test 'a name and a target count for each entry that the reader gives with them, whether or not a name of theirs is new'
 		let again = [directoryOf("d/e"), directoryOf("d/e"), directoryOf("d")]
 		requireFits(again, limits: ArchiveLimits.create(7, entries: 4))
-		requireRefused(again, fault: core.Option.none, limits: ArchiveLimits.create(6, entries: 4), expected: "tooLarge")
-		requireRefused(again, fault: core.Option.none, limits: ArchiveLimits.create(7, entries: 3), expected: "tooManyEntries")
+		requireRefused(again, ending: ListEnd.whole, limits: ArchiveLimits.create(6, entries: 4), expected: "tooLarge")
+		requireRefused(again, ending: ListEnd.whole, limits: ArchiveLimits.create(7, entries: 3), expected: "tooManyEntries")
 		let deep = "{deepPath(5)}f"
 		var links = [fileOf(deep, content: "")]
 		for number in 10 upto 15 'links'
@@ -641,7 +644,7 @@
 		// Five names of two bytes, and the one long path in each entry.
 		let bytes = 6 * deep.byteLength() + 10
 		requireFits(links, limits: ArchiveLimits.create(bytes as FileSize))
-		requireRefused(links, fault: core.Option.none, limits: ArchiveLimits.create((bytes - 1) as FileSize), expected: "tooLarge")
+		requireRefused(links, ending: ListEnd.whole, limits: ArchiveLimits.create((bytes - 1) as FileSize), expected: "tooLarge")
 	end 'a name and a target count for each entry that the reader gives with them, whether or not a name of theirs is new'
 
 	// An archive that never ends.
@@ -661,10 +664,10 @@
 			return EndlessArchive{isOneFile: true, stated: stated, piece: piece, given: 0}
 		end 'ofOneFile'
 
-		function next(mutates self) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
+		function next(mutates self) returns archiveentry.EntryOrEnd throws archiveentry.ArchiveError
 			self.given = try self.given + 1 otherwise panic("a test ends before")
 			let kind = archiveentry.ArchiveEntryKind.file(self.stated) if self.isOneFile else archiveentry.ArchiveEntryKind.directory
-			return archiveentry.MaybeArchiveEntry.some(named("d", kind: kind))
+			return archiveentry.EntryOrEnd.entry(named("d", kind: kind))
 		end 'next'
 
 		function readContent(mutates self, most stream.ReadCapacity) returns ByteArray throws archiveentry.ArchiveError

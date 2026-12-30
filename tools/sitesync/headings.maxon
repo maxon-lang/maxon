@@ -93,14 +93,11 @@ type PageDocument
 			if source.isFenced(index) then continue 'lines'
 			let line = source.line(index)
 			let place = "{label}:{index + 1}"
-			let refusal = blockRefusal(source, index: index)
-			if refusal.isSome() 'block'
-				problems.push("{place}: {refusal.unwrap()}")
+			try checkHeadingBlock(source, index: index) otherwise (refusal) 'block'
+				problems.push("{place}: {refusal.message()}")
 				continue 'lines'
 			end 'block'
-			let depth = headingDepthAt(line, at: 0)
-			if not depth.isSome() then continue 'lines'
-			let level = depth.unwrap()
+			let level = try headingDepthAt(line, at: 0) otherwise continue 'lines'
 			let written = headingText(line.sliceBytes(level as Count, endPos: line.byteLength()))
 			var plain = written.clone()
 			match readInline(written) 'inline'
@@ -114,25 +111,46 @@ type PageDocument
 	end 'read'
 end 'PageDocument'
 
-// blockRefusal is why the line, outside any fenced block, holds what a reader of headings by line would misread, or
-// nothing where it does not.
-function blockRefusal(source FencedLines, index Count) returns Option with String
+union BlockFault implements Error
+	refused(reason String)
+
+	function message() returns String
+		return match self 'fault'
+			refused(reason) gives reason.clone()
+		end 'fault'
+	end 'message'
+end 'BlockFault'
+
+function checkHeadingBlock(source FencedLines, index Count) throws BlockFault
 	let line = source.line(index)
 	let indent = spacesEnd(line)
-	if indent <= 3 and Markdown.startsWithAt(line, at: indent, until: line.byteLength(), prefix: tildeFence) then return Option.some("a fence of tildes: fence the block with backticks")
-	if indent >= 1 and indent <= 3 and headingDepthAt(line, at: indent).isSome() then return Option.some("an indented heading: {plainHeadingFix}")
-	if holdsContainedHeading(line) or isHeadingOfListItem(source, index: index) then return Option.some("a heading in a block quote or a list item: {plainHeadingFix}")
-	if isUnderline(source, index: index) then return Option.some("a setext underline, which makes the text above it a heading: put a blank line before a break, and {plainHeadingFix}")
-	if opensUnclosedComment(line) then return Option.some("a comment that does not close on its line, which would hide the headings in it: close it with `{Markdown.commentCloser()}` on this line")
-	return Option.none
-end 'blockRefusal'
+	if indent <= 3 and Markdown.startsWithAt(line, at: indent, until: line.byteLength(), prefix: tildeFence) then throw BlockFault.refused("a fence of tildes: fence the block with backticks")
+	if indent >= 1 and indent <= 3 and hasHeadingAt(line, at: indent) then throw BlockFault.refused("an indented heading: {plainHeadingFix}")
+	if holdsContainedHeading(line) or isHeadingOfListItem(source, index: index) then throw BlockFault.refused("a heading in a block quote or a list item: {plainHeadingFix}")
+	if isUnderline(source, index: index) then throw BlockFault.refused("a setext underline, which makes the text above it a heading: put a blank line before a break, and {plainHeadingFix}")
+	if opensUnclosedComment(line) then throw BlockFault.refused("a comment that does not close on its line, which would hide the headings in it: close it with `{Markdown.commentCloser()}` on this line")
+end 'checkHeadingBlock'
+
+function hasHeadingAt(line String, at Count) returns bool
+	if let found = try headingDepthAt(line, at: at) 'present'
+		return true
+	end 'present'
+	return false
+end 'hasHeadingAt'
+
+function hasListMarker(line String, at Count) returns bool
+	if let found = try listMarkerEnd(line, at: at) 'present'
+		return true
+	end 'present'
+	return false
+end 'hasListMarker'
 
 // isHeadingOfListItem is whether the line is a heading, however far indented, that the content of a list item above it
 // holds. One that no list item holds is code.
 function isHeadingOfListItem(source FencedLines, index Count) returns bool
 	let line = source.line(index)
 	let start = Markdown.indentEnd(line, begin: 0, until: line.byteLength())
-	if start == 0 or not headingDepthAt(line, at: start).isSome() then return false
+	if start == 0 or not hasHeadingAt(line, at: start) then return false
 	let column = columnAt(line, until: start)
 	var above = index
 	while above > 0 'above'
@@ -140,8 +158,9 @@ function isHeadingOfListItem(source FencedLines, index Count) returns bool
 		if source.isFenced(above) or source.isBlankLine(above) then continue 'above'
 		let held = source.line(above)
 		let first = Markdown.indentEnd(held, begin: 0, until: held.byteLength())
-		let marker = listMarkerEnd(held, at: first)
-		if marker.isSome() and not isThematicBreak(held) and column > columnAt(held, until: marker.unwrap()) then return true
+		if let marker = try listMarkerEnd(held, at: first) 'marker'
+			if not isThematicBreak(held) and column > columnAt(held, until: marker) then return true
+		end 'marker'
 		if first == 0 then return false
 	end 'above'
 	return false
@@ -184,14 +203,14 @@ end 'quoteEnd'
 
 // headingDepthAt is the depth of the ATX heading that starts at at: a run of one to six `#`, then a space, a tab or the
 // end of the line.
-function headingDepthAt(line String, at Count) returns Option with HeadingDepth
+function headingDepthAt(line String, at Count) returns HeadingDepth throws Miss
 	let length = line.byteLength()
-	if at >= length or line.byteAt(at) != hashByte then return Option.none
+	if at >= length or line.byteAt(at) != hashByte then throw Miss.notFound
 	let stop = runEnd(line, at: at)
 	let run = try stop - at otherwise panic("sitesync: a run ends before it starts")
-	let depth = try run as HeadingDepth otherwise return Option.none
-	if stop < length and not isSpaceOrTab(line.byteAt(stop)) then return Option.none
-	return Option.some(depth)
+	let depth = try run as HeadingDepth otherwise throw Miss.notFound
+	if stop < length and not isSpaceOrTab(line.byteAt(stop)) then throw Miss.notFound
+	return depth
 end 'headingDepthAt'
 
 function isSpaceOrTab(c Byte) returns bool
@@ -205,32 +224,28 @@ function holdsContainedHeading(line String) returns bool
 	var contained = false
 	while at < length 'markers'
 		var after = at + 1
-		if line.byteAt(at) != greaterByte 'list'
-			let marker = listMarkerEnd(line, at: at)
-			if not marker.isSome() then break 'markers'
-			after = marker.unwrap()
-		end 'list'
+		if line.byteAt(at) != greaterByte then after = try listMarkerEnd(line, at: at) otherwise break 'markers'
 		contained = true
 		at = Markdown.indentEnd(line, begin: after, until: length)
 	end 'markers'
-	return contained and headingDepthAt(line, at: at).isSome()
+	return contained and hasHeadingAt(line, at: at)
 end 'holdsContainedHeading'
 
 // listMarkerEnd is where the list marker at at ends: `-`, `+`, `*`, or up to nine digits and `.` or `)`, each before a
 // space or a tab.
-function listMarkerEnd(line String, at Count) returns Option with Count
+function listMarkerEnd(line String, at Count) returns Count throws Miss
 	let length = line.byteLength()
 	let stop = digitsEnd(line, at: at)
-	if stop >= length or stop > past(at, count: 9) then return Option.none
+	if stop >= length or stop > past(at, count: 9) then throw Miss.notFound
 	let c = line.byteAt(stop)
 	if stop == at 'bullet'
-		if c != hyphenByte and c != plusByte and c != asteriskByte then return Option.none
+		if c != hyphenByte and c != plusByte and c != asteriskByte then throw Miss.notFound
 	end 'bullet' else if c != periodByte and c != closingParenByte 'ordinal'
-		return Option.none
+		throw Miss.notFound
 	end 'ordinal'
 	let after = stop + 1
-	if after >= length or not isSpaceOrTab(line.byteAt(after)) then return Option.none
-	return Option.some(after)
+	if after >= length or not isSpaceOrTab(line.byteAt(after)) then throw Miss.notFound
+	return after
 end 'listMarkerEnd'
 
 // digitsEnd is where the digits that start at at end.
@@ -263,9 +278,8 @@ function opensUnclosedComment(line String) returns bool
 	let length = line.byteLength()
 	var at = 0 as Count
 	while at < length 'line'
-		let span = codeSpanAt(line, at: at)
-		if span.isSome() 'span'
-			at = span.unwrap().until
+		if let span = try codeSpanAt(line, at: at) 'span'
+			at = span.until
 			continue 'line'
 		end 'span'
 		if not Markdown.startsWithAt(line, at: at, until: length, prefix: Markdown.commentOpener()) 'other'
@@ -273,9 +287,7 @@ function opensUnclosedComment(line String) returns bool
 			continue 'line'
 		end 'other'
 		// The closer may share the opener's hyphens, as in `<!-->`.
-		let closed = pastFirst(line, needle: Markdown.commentCloser(), at: at + 2)
-		if not closed.isSome() then return true
-		at = closed.unwrap()
+		at = try pastFirst(line, needle: Markdown.commentCloser(), at: at + 2) otherwise return true
 	end 'line'
 	return false
 end 'opensUnclosedComment'
@@ -300,8 +312,9 @@ union InlineText
 end 'InlineText'
 
 function readInline(text String) returns InlineText
-	let unlisted = unlistedCharacter(text)
-	if unlisted.isSome() then return InlineText.refused("the heading holds `{unlisted.unwrap()}`, a character whose place in an id is not known: write it in ASCII")
+	if let unlisted = try unlistedCharacter(text) 'unlisted'
+		return InlineText.refused("the heading holds `{unlisted}`, a character whose place in an id is not known: write it in ASCII")
+	end 'unlisted'
 	let length = text.byteLength()
 	var shown = ""
 	var literal = 0 as Count
@@ -309,9 +322,7 @@ function readInline(text String) returns InlineText
 	var underscoreOpened = false
 	var at = 0 as Count
 	while at < length 'text'
-		let span = codeSpanAt(text, at: at)
-		if span.isSome() 'span'
-			let code = span.unwrap()
+		if let code = try codeSpanAt(text, at: at) 'span'
 			shown = "{shown}{text.sliceBytes(literal, endPos: at)}{codeText(code.content(text))}"
 			at = code.until
 			literal = at
@@ -333,22 +344,23 @@ function readInline(text String) returns InlineText
 			at = run.until
 			continue 'text'
 		end 'delimiter'
-		let refused = refusedAt(text, at: at)
-		if refused.isSome() then return InlineText.refused("the heading holds `{refused.unwrap()}` outside a code span, which the site may show as other than written: put it in a code span or write it otherwise")
+		if let refused = try refusedAt(text, at: at) 'refused'
+			return InlineText.refused("the heading holds `{refused}` outside a code span, which the site may show as other than written: put it in a code span or write it otherwise")
+		end 'refused'
 		at = pastLiteral(text, at: at)
 	end 'text'
 	return InlineText.plain("{shown}{text.sliceBytes(literal, endPos: length)}")
 end 'readInline'
 
 // refusedAt is the refused text that starts at at, a `:` before a letter among them, which opens a directive.
-function refusedAt(text String, at Count) returns Option with String
+function refusedAt(text String, at Count) returns String throws Miss
 	let length = text.byteLength()
 	for refused in refusedTexts 'refused'
-		if Markdown.startsWithAt(text, at: at, until: length, prefix: refused) then return Option.some(refused.clone())
+		if Markdown.startsWithAt(text, at: at, until: length, prefix: refused) then return refused.clone()
 	end 'refused'
 	let next = past(at, count: 1)
-	if text.byteAt(at) == colonByte and next < length and isAsciiLetter(text.byteAt(next)) then return Option.some(text.sliceBytes(at, endPos: past(next, count: 1)).clone())
-	return Option.none
+	if text.byteAt(at) == colonByte and next < length and isAsciiLetter(text.byteAt(next)) then return text.sliceBytes(at, endPos: past(next, count: 1)).clone()
+	throw Miss.notFound
 end 'refusedAt'
 
 // codeText is a code span's contents as a reader sees them: one space less at each end where both ends have one and the
@@ -361,7 +373,7 @@ function codeText(content String) returns String
 end 'codeText'
 
 // unlistedCharacter is the first character of the text outside ASCII that deletedCharacters does not list.
-function unlistedCharacter(text String) returns Option with String
+function unlistedCharacter(text String) returns String throws Miss
 	let length = text.byteLength()
 	var at = 0 as Count
 	while at < length 'text'
@@ -377,10 +389,10 @@ function unlistedCharacter(text String) returns Option with String
 			width = 3
 		end 'three'
 		let character = text.sliceBytes(at, endPos: at + width).clone()
-		if not deletedCharacters.contains(character) then return Option.some(character)
+		if not deletedCharacters.contains(character) then return character
 		at = at + width
 	end 'text'
-	return Option.none
+	throw Miss.notFound
 end 'unlistedCharacter'
 
 // CharacterClass is a character as CommonMark's flanking rules see it.

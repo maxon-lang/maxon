@@ -10,51 +10,55 @@
 // program without a main.
 
 // StageFault is what a stage found of a program: what shows it, which its identity is made of, and what a report says.
-type StageFault
-	var evidence as FindingEvidence
-	var message as String
+union StageFault implements Error
+	found(evidence FindingEvidence, message String)
 
-	static function make(consumes evidence FindingEvidence, consumes message String) returns StageFault
-		return StageFault{evidence: evidence, message: message}
-	end 'make'
+	function evidence() returns FindingEvidence
+		return match self 'fault'
+			found(evidence, _) gives evidence.clone()
+		end 'fault'
+	end 'evidence'
+
+	function message() returns String
+		return match self 'fault'
+			found(_, message) gives message.clone()
+		end 'fault'
+	end 'message'
 end 'StageFault'
 
-// errorFault is the finding that one of errs is, or none: an error that hid a refusal, for a mutant with a stray token a refusal that
+// errorFault throws the finding that one of errs is: an error that hid a refusal, for a mutant with a stray token a refusal that
 // is not of its syntax, and, where unplacedFaults says so, one with no place in the source but that of a program without a main.
-function errorFault(errs diag.ErrorList, strays bool, unplacedFaults bool) returns Option with StageFault
+function errorFault(errs diag.ErrorList, strays bool, unplacedFaults bool) throws StageFault
 	for error in errs 'errors'
-		if error.message.startsWith(ast.hiddenRefusalNote) then return Option.some(StageFault.make(FindingEvidence.hiddenRefusal(error.code.clone()), message: "the compiler hid a refusal: {joinErrors(errs)}"))
-		if unplacedFaults and not error.placed and error.code != diag.errNoMainFunction then return Option.some(StageFault.make(FindingEvidence.unplacedError(error.code.clone()), message: "the compiler refuses the program at no place in its source: {joinErrors(errs)}"))
-		if strays and diag.codeTier(error.code) == diag.CodeTier.build and not isSyntaxCode(error.code) then return Option.some(StageFault.make(FindingEvidence.strayToken(error.code.clone()), message: "the checker reports more than the syntax error of the one line that is wrong: {joinErrors(errs)}"))
+		if error.message.startsWith(ast.hiddenRefusalNote) then throw StageFault.found(FindingEvidence.hiddenRefusal(error.code.clone()), message: "the compiler hid a refusal: {joinErrors(errs)}")
+		if unplacedFaults and not error.placed and error.code != diag.errNoMainFunction then throw StageFault.found(FindingEvidence.unplacedError(error.code.clone()), message: "the compiler refuses the program at no place in its source: {joinErrors(errs)}")
+		if strays and diag.codeTier(error.code) == diag.CodeTier.build and not isSyntaxCode(error.code) then throw StageFault.found(FindingEvidence.strayToken(error.code.clone()), message: "the checker reports more than the syntax error of the one line that is wrong: {joinErrors(errs)}")
 	end 'errors'
-	return Option.none
 end 'errorFault'
 
-function faultMessage(consumes fault Option with StageFault) returns Option with String
-	return match consumes fault 'fault'
-		some(found) gives Option.some(found.message.clone())
-		none gives Option.none
-	end 'fault'
-end 'faultMessage'
-
-// mutantFault is why the check of the mutant fails the run, or none.
-function mutantFault(mutant fuzz.Mutant, errs diag.ErrorList) returns Option with String
-	return faultMessage(errorFault(errs, strays: mutant.strays, unplacedFaults: false))
+// mutantFault throws why the check of the mutant fails the run.
+function mutantFault(mutant fuzz.Mutant, errs diag.ErrorList) throws RunFault
+	try errorFault(errs, strays: mutant.strays, unplacedFaults: false) otherwise (fault) 'refused'
+		throw RunFault.failed(fault.message())
+	end 'refused'
 end 'mutantFault'
 
-// formatFault is why the formatter's answer to text fails the run, or none.
-function formatFault(text String) returns Option with StageFault
-	return match consumes syntax.formatSource(generatedPath, text: text) 'first'
-		refused(_) gives Option.none
-		formatted(once) gives secondFormatFault(once)
+// formatFault throws why the formatter's answer to text fails the run.
+function formatFault(text String) throws StageFault
+	match consumes syntax.formatSource(generatedPath, text: text) 'first'
+		refused(_) then return
+		formatted(once) then try secondFormatFault(once)
 	end 'first'
 end 'formatFault'
 
-function secondFormatFault(once String) returns Option with StageFault
-	return match consumes syntax.formatSource(generatedPath, text: once) 'second'
-		refused(errs) gives Option.some(StageFault.make(FindingEvidence.formatterRefuses, message: "the formatter refuses what it wrote: {joinErrors(errs)}\n{once}"))
-		formatted(twice) gives Option.none if twice == once else Option.some(StageFault.make(FindingEvidence.formatterChanges, message: "the formatter changes what it wrote:\n{once}\ninto\n{twice}"))
+function secondFormatFault(once String) throws StageFault
+	var twice as String
+	match consumes syntax.formatSource(generatedPath, text: once) 'second'
+		refused(errs) then throw StageFault.found(FindingEvidence.formatterRefuses, message: "the formatter refuses what it wrote: {joinErrors(errs)}\n{once}")
+		formatted(again) then twice = again
 	end 'second'
+	if twice == once then return
+	throw StageFault.found(FindingEvidence.formatterChanges, message: "the formatter changes what it wrote:\n{once}\ninto\n{twice}")
 end 'secondFormatFault'
 
 // MutantStage is one thing that --every-target does with a mutant.
@@ -71,11 +75,19 @@ union MutantStage
 		end 'stage'
 	end 'isEmission'
 
-	function compileTier() returns Option with diag.CodeTier
+	function isCompiled() returns bool
 		return match self 'stage'
-			formats gives Option.none
-			lints gives Option.some(diag.CodeTier.lint)
-			emits(_) gives Option.some(diag.CodeTier.build)
+			formats gives false
+			lints gives true
+			emits(_) gives true
+		end 'stage'
+	end 'isCompiled'
+
+	function compileTier() returns diag.CodeTier throws Miss
+		return match self 'stage'
+			formats throws Miss.notFound
+			lints gives diag.CodeTier.lint
+			emits(_) gives diag.CodeTier.build
 		end 'stage'
 	end 'compileTier'
 
@@ -169,7 +181,7 @@ function builtErrors(shared SharedRuntime, program fuzz.GeneratedProgram, tier d
 	options.generatesCode = tier == diag.CodeTier.build
 	options.verifyIr = true
 	options.checkedTier = tier
-	if not shared.buildFor(options).isSome() then panic("fuzz: the library of {options.target.name()} serves no mutant")
+	if not shared.hasBuildFor(options) then panic("fuzz: the library of {options.target.name()} serves no mutant")
 	var errs = diag.ErrorList.create(0)
 	var start = CompileStart.on(shared, options: options, alone: false, errs: errs)
 	let memory = discoverGenerated(start.p, program: program, errs: errs)
@@ -186,28 +198,53 @@ function refusesProgram(errs diag.ErrorList) returns bool
 	return false
 end 'refusesProgram'
 
-// StageOutcome is what a stage made of a program: whether the compiler refuses it, and what was found where that is a finding.
+// StageVerdict is what a judge of a stage found of a program.
+union StageVerdict
+	passed
+	faulted(fault StageFault)
+
+	function fault() returns StageFault throws Miss
+		return match self 'verdict'
+			passed throws Miss.notFound
+			faulted(fault) gives fault.clone()
+		end 'verdict'
+	end 'fault'
+end 'StageVerdict'
+
+// StageOutcome is what a stage made of a program: whether the compiler refuses it, and what was found.
 type StageOutcome
 	var refused as bool
-	var fault as Option with StageFault
+	var verdict as StageVerdict
 
-	static function make(refused bool, consumes fault Option with StageFault) returns StageOutcome
-		return StageOutcome{refused: refused, fault: fault}
+	static function make(refused bool, consumes verdict StageVerdict) returns StageOutcome
+		return StageOutcome{refused: refused, verdict: verdict}
 	end 'make'
 end 'StageOutcome'
+
+function formatOutcome(text String) returns StageOutcome
+	var verdict = StageVerdict.passed
+	try formatFault(text) otherwise (found) 'faulted'
+		verdict = StageVerdict.faulted(found)
+	end 'faulted'
+	return StageOutcome.make(false, verdict: verdict)
+end 'formatOutcome'
 
 // stageOutcome runs the stage on text, on the stage's build.
 function stageOutcome(stage MutantStage, build SharedRuntime, text String, strays bool) returns StageOutcome
 	return match stage 'stage'
-		formats gives StageOutcome.make(false, fault: formatFault(text))
-		lints gives compiledOutcome(build, text: text, tier: diag.CodeTier.lint, strays: strays)
-		emits(_) gives compiledOutcome(build, text: text, tier: diag.CodeTier.build, strays: false)
+		formats gives formatOutcome(text)
+		lints gives compiledOutcome(build, program: fuzz.GeneratedProgram.oneFile(text.clone()), tier: diag.CodeTier.lint, strays: strays)
+		emits(_) gives compiledOutcome(build, program: fuzz.GeneratedProgram.oneFile(text.clone()), tier: diag.CodeTier.build, strays: false)
 	end 'stage'
 end 'stageOutcome'
 
-function compiledOutcome(build SharedRuntime, text String, tier diag.CodeTier, strays bool) returns StageOutcome
-	let errs = builtErrors(build, program: fuzz.GeneratedProgram.oneFile(text.clone()), tier: tier)
-	return StageOutcome.make(refusesProgram(errs), fault: errorFault(errs, strays: strays, unplacedFaults: true))
+function compiledOutcome(build SharedRuntime, program fuzz.GeneratedProgram, tier diag.CodeTier, strays bool) returns StageOutcome
+	let errs = builtErrors(build, program: program, tier: tier)
+	var verdict = StageVerdict.passed
+	try errorFault(errs, strays: strays, unplacedFaults: true) otherwise (found) 'faulted'
+		verdict = StageVerdict.faulted(found)
+	end 'faulted'
+	return StageOutcome.make(refusesProgram(errs), verdict: verdict)
 end 'compiledOutcome'
 
 // StrayedLine is the line of a mutant that holds its stray token, and the same line of the program that the mutant is of, both
@@ -244,8 +281,8 @@ function strayedLine(whole String, text String) returns StrayedLine
 	panic("fuzz: a mutant with a stray token is the program it is of")
 end 'strayedLine'
 
-// withoutStray is text with its line that holds the stray token written without it, or none where text has no such line.
-function withoutStray(text String, line StrayedLine) returns Option with String
+// withoutStray is text with its line that holds the stray token written without it. It throws where text has no such line.
+function withoutStray(text String, line StrayedLine) returns String throws Miss
 	var lines = ast.StringList.create(0)
 	var mended = false
 	for held in text.split("\n") 'lines'
@@ -257,47 +294,76 @@ function withoutStray(text String, line StrayedLine) returns Option with String
 		end 'strayed'
 		lines.push(held.clone())
 	end 'lines'
-	if not mended then return Option.none
-	return Option.some(lines.joined(separator: "\n"))
+	if not mended then throw Miss.notFound
+	return lines.joined(separator: "\n")
 end 'withoutStray'
+
+// Straying is the line with the stray token of a finding of the lane's rule for one, which no other finding has.
+union Straying
+	notStrayed
+	strayed(line StrayedLine)
+
+	function line() returns StrayedLine throws Miss
+		return match self 'finding'
+			notStrayed throws Miss.notFound
+			strayed(line) gives line.clone()
+		end 'finding'
+	end 'line'
+
+	function isStrayed() returns bool
+		return match self 'finding'
+			notStrayed gives false
+			strayed(_) gives true
+		end 'finding'
+	end 'isStrayed'
+end 'Straying'
+
+// ReducedInput is what a candidate of a reduction stands for: the whole program, or the file of a project that was drawn.
+union ReducedInput
+	text
+	draw(reduction ProjectReduction)
+end 'ReducedInput'
 
 // MutantTrial tries the candidates of the reduction of a finding at the stage that showed it, on that stage's build alone.
 type MutantTrial implements CandidateTrial
-	var projectTrial = Option.none as Option with ProjectReduction
+	var input = ReducedInput.text
 	var stage as MutantStage
 	var build as SharedRuntime
-	// strayed is the line with the stray token of a finding of the lane's rule for one, none for any other.
-	var strayed as Option with StrayedLine
+	var strayed as Straying
 
-	static function make(consumes stage MutantStage, consumes build SharedRuntime, consumes strayed Option with StrayedLine) returns MutantTrial
+	static function make(consumes stage MutantStage, consumes build SharedRuntime, consumes strayed Straying) returns MutantTrial
 		return MutantTrial{stage: stage, build: build, strayed: strayed}
 	end 'make'
 
-	function tried(candidate String) returns Option with String
-		let outcome = match projectTrial 'input'
-			some(project) gives realOutcome(project.options, stage: stage, build: build, trial: project.trial.replacing(candidate))
-			none gives stageOutcome(stage, build: build, text: candidate, strays: strayed.isSome())
+	function tried(candidate String) returns String throws Miss
+		let outcome = match input 'input'
+			draw(reduction) gives realOutcome(reduction.options, stage: stage, build: build, trial: reduction.trial.replacing(candidate))
+			text gives stageOutcome(stage, build: build, text: candidate, strays: strayed.isStrayed())
 		end 'input'
-		if not outcome.fault.isSome() then return Option.none
-		let identity = findingIdentity(outcome.fault.clone().unwrap().evidence.clone())
+		let fault = try outcome.verdict.fault()
+		let identity = findingIdentity(fault.evidence())
 		// The rule of a stray token holds where the token is all that is wrong, so the candidate has to compile without it.
-		if outcome.fault.clone().unwrap().evidence.isStray() and not self.strayedAlone(candidate) then return Option.none
-		return Option.some(identity)
+		if fault.evidence().isStray() and not self.strayedAlone(candidate) then throw Miss.notFound
+		return identity
 	end 'tried'
 
 	function strayedAlone(candidate String) returns bool
-		let mended = withoutStray(candidate, line: strayed.clone().unwrap())
-		if not mended.isSome() then return false
-		return not stageOutcome(stage, build: build, text: mended.clone().unwrap(), strays: false).refused
+		let line = try strayed.line() otherwise panic("fuzz: a reduction of a stray token with no stray line")
+		let mended = try withoutStray(candidate, line: line) otherwise return false
+		return not stageOutcome(stage, build: build, text: mended.clone(), strays: false).refused
 	end 'strayedAlone'
 end 'MutantTrial'
 
 // mutantTrialText is what the reducer's workers are told of how to try a candidate of a finding: its stage, and the line with its
 // stray token and that line without it where the finding is of that rule.
-function mutantTrialText(stage Count, strayed Option with StrayedLine, real Option with RealTrial = Option.none) returns String
-	if real.isSome() then return "{stage}\n{projectTrialMark}{real.clone().unwrap().written()}"
-	if not strayed.isSome() then return "{stage}"
-	return "{stage}\n{strayed.clone().unwrap().written()}"
+function mutantTrialText(stage Count, strayed Straying, real ProgramOrigin = ProgramOrigin.generated) returns String
+	if let trial = try real.trial() 'drawn'
+		return "{stage}\n{projectTrialMark}{trial.written()}"
+	end 'drawn'
+	if let line = try strayed.line() 'strayed'
+		return "{stage}\n{line.written()}"
+	end 'strayed'
+	return "{stage}"
 end 'mutantTrialText'
 
 // reducingMutants is a worker of the lane that tries the candidates of the reduction that its record holds.
@@ -309,32 +375,31 @@ function reducingMutants(options FuzzOptions) returns ExitCode
 		return 0
 	end 'formats'
 	let lines = job.trial.split("\n")
-	let at = parseSeed(try lines.get(0) otherwise panic("fuzz: a reduction of no stage"))
-	if not at.isSome() then panic("fuzz: a reduction of no stage")
-	var strayed = Option.none as Option with StrayedLine
-	var projectTrial = Option.none as Option with ProjectReduction
+	let at = try parseSeed(try lines.get(0) otherwise panic("fuzz: a reduction of no stage")) otherwise panic("fuzz: a reduction of no stage")
+	var strayed = Straying.notStrayed
+	var input = ReducedInput.text
 	if lines.count() > 1 'context'
 		let second = table.itemAt(lines, at: 1)
 		if second.startsWith(projectTrialMark) 'project'
 			let archive = try second.cutPrefix(projectTrialMark) otherwise panic("fuzz: missing project trial")
-			projectTrial = Option.some(ProjectReduction.make(options, trial: RealTrial.read(archive)))
+			input = ReducedInput.draw(ProjectReduction.make(options, trial: RealTrial.read(archive)))
 		end 'project' else 'stray'
-			strayed = Option.some(StrayedLine.read(lines, at: 1))
+			strayed = Straying.strayed(StrayedLine.read(lines, at: 1))
 		end 'stray'
 	end 'context'
-	let stage = mutantStage(at.unwrap())
+	let stage = mutantStage(at)
 	var errs = diag.ErrorList.create(0)
 	var build = stageBuild(options.base, stage: stage, errs: errs)
 	if errs.count() > 0 then return report(errs)
 	var trial = MutantTrial.make(stage.clone(), build: build, strayed: strayed)
-	trial.projectTrial = projectTrial
+	trial.input = input
 	reducedCandidates(options.record, trial: trial)
 	return 0
 end 'reducingMutants'
 
 // foundThroughStages takes the mutant of the seed numbered number, a mutant of whole, through its stages from the part from on,
 // each a part of the seed, counts it, and says whether a stage that did not end the worker found a fault.
-function foundThroughStages(options FuzzOptions, seed Count, number Count, name String, mutant fuzz.Mutant, whole String, builds SharedRuntimes, counted FuzzTally, handed fuzzwalk.SeedSet, from Count, mutates tally FuzzTally, real Option with RealTrial) returns bool
+function foundThroughStages(options FuzzOptions, seed Count, number Count, name String, mutant fuzz.Mutant, whole String, builds SharedRuntimes, counted FuzzTally, handed fuzzwalk.SeedSet, from Count, mutates tally FuzzTally, real ProgramOrigin) returns bool
 	var found = false
 	var refused = false
 	for (s, stage) in mutantStages().enumerated() 'stages'
@@ -342,19 +407,18 @@ function foundThroughStages(options FuzzOptions, seed Count, number Count, name 
 		if refused and stage.isEmission() then break 'stages'
 		let part = MutantPart.of(number, stage: s as Count)
 		if part.number() < from then continue 'stages'
-		if s == 0 and real.isSome() and not real.clone().unwrap().editor then continue 'stages'
-		let partName = "{name}, {stage.label(real: real.isSome())}"
+		if s == 0 and real.isCompiledOnly() then continue 'stages'
+		let partName = "{name}, {stage.label(real: real.isDrawn())}"
 		recordPart(options.record, seed: seed, part: fuzzwalk.Part.make(part.number(), name: partName.clone()), counted: counted, countedParts: tally, handed: handed)
 		let build = try builds.get(s as Count) otherwise panic("fuzz: a stage with no build")
 		let outcome = match real 'input'
-			some(project) gives realOutcome(options, stage: stage, build: build, trial: project)
-			none gives stageOutcome(stage, build: build, text: mutant.text, strays: mutant.strays)
+			drawn(trial) gives realOutcome(options, stage: stage, build: build, trial: trial)
+			generated gives stageOutcome(stage, build: build, text: mutant.text, strays: mutant.strays)
 		end 'input'
 		if not stage.isEmission() then refused = refused or outcome.refused
-		if not outcome.fault.isSome() then continue 'stages'
-		let fault = outcome.fault.clone().unwrap()
-		let strayed = Option.some(strayedLine(whole, text: mutant.text)) if fault.evidence.isStray() else Option.none as Option with StrayedLine
-		foundInWorker(options, finding: Finding.make(findingIdentity(fault.evidence.clone()), seed: seed, part: part.number(), name: partName.clone(), message: fault.message.clone(), program: mutant.text.clone(), strayed: strayed, real: real.clone()))
+		let fault = try outcome.verdict.fault() otherwise continue 'stages'
+		let strayed = Straying.strayed(strayedLine(whole, text: mutant.text)) if fault.evidence().isStray() else Straying.notStrayed
+		foundInWorker(options, finding: Finding.make(findingIdentity(fault.evidence()), seed: seed, part: part.number(), name: partName.clone(), message: fault.message(), program: mutant.text.clone(), strayed: strayed, real: real.clone()))
 		found = true
 	end 'stages'
 	tally.judged.units = table.successor(tally.judged.units)
@@ -370,26 +434,52 @@ function lastPartOf(number Count, everyTarget bool) returns Count
 	return MutantPart.of(number, stage: last).number()
 end 'lastPartOf'
 
+// syntheticFailure throws why a mutant that the generator wrote fails: the check's answer, or else the formatter's.
+function syntheticFailure(mutant fuzz.Mutant, errs diag.ErrorList) throws RunFault
+	try mutantFault(mutant, errs: errs)
+	try formatFault(mutant.text) otherwise (found) 'format'
+		throw RunFault.failed(found.message())
+	end 'format'
+end 'syntheticFailure'
+
+// drawnFailure throws why a drawn mutant fails: the check's answer, and, for an editor's sequence, the store's.
+function drawnFailure(options FuzzOptions, mutant fuzz.Mutant, errs diag.ErrorList, trial RealTrial) throws RunFault
+	var found = ast.StringList.create(0)
+	try mutantFault(mutant, errs: errs) otherwise (checked) 'refused'
+		found.push(checked.message())
+	end 'refused'
+	if trial.editor 'editor'
+		try sequenceDifference(options, states: trial.states, source: trial.name) otherwise (difference) 'differs'
+			found.push(difference.message())
+		end 'differs'
+	end 'editor'
+	try joinedFaults(found)
+end 'drawnFailure'
+
+function mutantFailure(options FuzzOptions, mutant fuzz.Mutant, errs diag.ErrorList, real ProgramOrigin) throws RunFault
+	match real 'program'
+		drawn(trial) then try drawnFailure(options, mutant: mutant, errs: errs, trial: trial)
+		generated then try syntheticFailure(mutant, errs: errs)
+	end 'program'
+end 'mutantFailure'
+
 // judgeMutants judges the mutants of a seed in turn and adds what they came to to the tally: each that fails is reported, and
 // the seed fails once. Each is a variant of the seed's record before the compiler is given it, and a part of the seed there,
 // beside counted, what the seeds before came to, handed, those of them handed over, and tally. A firstPart is the part that a
 // seed which has failed goes on at: those before it are judged already, and the seed gets no verdict. builds are those of
 // --every-target (mutantBuilds).
-function judgeMutants(options FuzzOptions, seed Count, library String, libraries FixLibraries, counted FuzzTally, handed fuzzwalk.SeedSet, firstPart Option with Count, mutates tally FuzzTally, builds SharedRuntimes = SharedRuntimes.create(0), real Option with RealTrial = Option.none)
-	let damaged = damagedDraw(seed)
-	if damaged.isSome() 'damaged'
-		judgeDamagedSeed(options, seed: seed, draw: damaged.unwrap(), counted: counted, handed: handed, firstPart: firstPart, tally: tally)
+function judgeMutants(options FuzzOptions, seed Count, library String, libraries FixLibraries, counted FuzzTally, handed fuzzwalk.SeedSet, firstPart SeedStart, mutates tally FuzzTally, builds SharedRuntimes = SharedRuntimes.create(0), real ProgramOrigin = ProgramOrigin.generated)
+	if let damaged = try damagedDraw(seed) 'damaged'
+		judgeDamagedSeed(options, seed: seed, draw: damaged, counted: counted, handed: handed, firstPart: firstPart, tally: tally)
 		return
 	end 'damaged'
 	var variants = fuzz.Mutants.create(0)
 	var whole = ""
-	let deep = deepNestDraw(seed)
-	if deep.isSome() 'deepNest'
-		let nested = fuzz.deepNestCase(deep.unwrap().ordinal)
+	if let deep = try deepNestDraw(seed) 'deepNest'
+		let nested = fuzz.deepNestCase(deep.ordinal)
 		variants.push(fuzz.Mutant.make(nested.program.clone(), changed: nested.label.clone(), strays: false))
 		whole = nested.program.clone()
-	end 'deepNest' else if real.isSome() 'edited'
-		let trial = real.clone().unwrap()
+	end 'deepNest' else if let trial = try real.trial() 'edited'
 		recordRealTrial(options.record, trial: trial)
 		variants.push(fuzz.Mutant.make(trial.text(), changed: trial.name.clone(), strays: false))
 	end 'edited' else 'synthetic'
@@ -399,13 +489,12 @@ function judgeMutants(options FuzzOptions, seed Count, library String, libraries
 	end 'synthetic'
 	var failed = false
 	// The parts before this one are judged.
-	var from = 1 as Count
-	if firstPart.isSome() then from = firstPart.clone().unwrap()
+	let from = firstPart.from()
 	for (at, mutant) in variants.enumerated() 'mutants'
 		let number = table.successor(at as Count)
 		let program = match real 'input'
-			some(project) gives project.primary()
-			none gives fuzz.GeneratedProgram.oneFile(mutant.text.clone())
+			drawn(trial) gives trial.primary()
+			generated gives fuzz.GeneratedProgram.oneFile(mutant.text.clone())
 		end 'input'
 		keepProgram(options.record, stem: "{recordedStem}{variantMark}{number}", program: program)
 		if lastPartOf(number, everyTarget: options.everyTarget) < from then continue 'mutants'
@@ -418,21 +507,12 @@ function judgeMutants(options FuzzOptions, seed Count, library String, libraries
 		let errs = checkedOnLibrary(options, program: program, libraries: libraries)
 		tally.judged.units = table.successor(tally.judged.units)
 		if not errs.isEmpty() then tally.judged.refused = table.successor(tally.judged.refused)
-		var why = mutantFault(mutant, errs: errs)
-		if real.isSome() 'project'
-			let trial = real.clone().unwrap()
-			if trial.editor 'editor'
-				let difference = faultMessage(sequenceDifference(options, states: trial.states, source: trial.name))
-				if difference.isSome() then why = Option.some("{why.unwrap()}\n{difference.unwrap()}" if why.isSome() else difference.unwrap())
-			end 'editor'
-		end 'project' else if not why.isSome() 'format'
-			why = faultMessage(formatFault(mutant.text))
-		end 'format'
-		if not why.isSome() then continue 'mutants'
-		reportFailure(options, seed: seed, message: "{name}: {why.unwrap()}", whole: not failed and not firstPart.isSome() and tally.printsNextWhole())
-		failed = true
+		try mutantFailure(options, mutant: mutant, errs: errs, real: real) otherwise (why) 'faulted'
+			reportFailure(options, seed: seed, message: "{name}: {why.message()}", whole: not failed and not firstPart.isResumed() and tally.printsNextWhole())
+			failed = true
+		end 'faulted'
 	end 'mutants'
-	if firstPart.isSome() then return
+	if firstPart.isResumed() then return
 	// The verdict is counted only here, so that no record of a part holds it.
 	if failed 'failed'
 		tally.failures = table.successor(tally.failures)
@@ -441,9 +521,8 @@ function judgeMutants(options FuzzOptions, seed Count, library String, libraries
 	end 'clean'
 end 'judgeMutants'
 
-function judgeDamagedSeed(options FuzzOptions, seed Count, draw DamagedDraw, counted FuzzTally, handed fuzzwalk.SeedSet, firstPart Option with Count, mutates tally FuzzTally)
-	var from = 1 as Count
-	if firstPart.isSome() then from = firstPart.clone().unwrap()
+function judgeDamagedSeed(options FuzzOptions, seed Count, draw DamagedDraw, counted FuzzTally, handed fuzzwalk.SeedSet, firstPart SeedStart, mutates tally FuzzTally)
+	let from = firstPart.from()
 	var failed = false
 	if from <= 1 'run'
 		let partName = draw.label()
@@ -452,17 +531,16 @@ function judgeDamagedSeed(options FuzzOptions, seed Count, draw DamagedDraw, cou
 		recordPart(options.record, seed: seed, part: fuzzwalk.Part.make(1, name: partName.clone()), counted: counted, countedParts: tally, handed: handed)
 		let outcome = judgeDamagedFile(options, seed: seed, draw: draw, recordStem: stem)
 		tally.judged.units = table.successor(tally.judged.units)
-		if outcome.fault.isSome() 'fault'
-			let fault = outcome.fault.unwrap()
+		if let fault = try outcome.verdict.fault() 'fault'
 			if options.everyTarget 'everyTarget'
-				foundInWorker(options, finding: Finding.make(findingIdentity(fault.evidence.clone()), seed: seed, part: 1, name: partName.clone(), message: fault.message.clone(), program: outcome.text.clone(), strayed: Option.none))
+				foundInWorker(options, finding: Finding.make(findingIdentity(fault.evidence()), seed: seed, part: 1, name: partName.clone(), message: fault.message(), program: outcome.text.clone(), strayed: Straying.notStrayed))
 			end 'everyTarget' else 'single'
-				reportFailure(options, seed: seed, message: "{partName}: {fault.message}", whole: not firstPart.isSome() and tally.printsNextWhole())
+				reportFailure(options, seed: seed, message: "{partName}: {fault.message()}", whole: not firstPart.isResumed() and tally.printsNextWhole())
 			end 'single'
 			failed = true
 		end 'fault'
 	end 'run'
-	if firstPart.isSome() then return
+	if firstPart.isResumed() then return
 	if failed 'failed'
 		tally.failures = table.successor(tally.failures)
 	end 'failed' else 'clean'

@@ -1,5 +1,10 @@
 // Whether a run of an arm ended and printed as it must: what a harness checks before it takes the run's figures.
 
+export union LeakCheck
+	unchecked
+	checked(value ExitInt)
+end 'LeakCheck'
+
 // stderrShown is how much of a failed run's standard error its failure quotes.
 let stderrShown = 2000 as Count
 
@@ -15,15 +20,18 @@ function quotedStderr(run Completed) returns String
 end 'quotedStderr'
 
 // verifyExit requires the exit code, and takes `leak`, the leak check's, for a leak; an arm that is not Maxon's has none.
-export function verifyExit(arm String, at String, run Completed, leak Option with ExitInt, expected ExitInt = 0) throws Failure
-	let ended = run.status.exitCode()
-	if ended.isSome() 'exited'
-		let code = ended.unwrap()
-		if leak.holds(code) then throw Failure.verification("{arm}: LEAK - exit {code} at {at}")
-		if code == expected then return
-	end 'exited'
+export function verifyExit(arm String, at String, run Completed, leak LeakCheck, expected ExitInt = 0) throws Failure
+	match leak 'leak'
+		checked(code) then try checkLeak(run, code: code, at: at, arm: arm)
+		unchecked then break
+	end 'leak'
+	if run.status.exitedWith(expected) then return
 	throw Failure.verification("{arm}: {run.status.description()} at {at}, expected exit {expected}\nstderr: {quotedStderr(run)}")
 end 'verifyExit'
+
+function checkLeak(run Completed, code ExitInt, at String, arm String) throws Failure
+	if run.status.exitedWith(code) then throw Failure.verification("{arm}: LEAK - exit {code} at {at}")
+end 'checkLeak'
 
 export function verifyOutput(arm String, at String, run Completed, expected String) throws Failure
 	let printed = run.stdout.replace("\r\n", with: "\n")

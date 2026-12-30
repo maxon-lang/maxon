@@ -39,7 +39,7 @@ type View
 
 	// leaves has the pages of the file from one up to another be entered no more.
 	function leaves(mutates self, from Count, past Count)
-		entered.set(from, limit: past, value: Option.none, extra: 0)
+		entered.set(from, limit: past, value: SpanValue.cleared, extra: 0)
 	end 'leaves'
 end 'View'
 
@@ -76,7 +76,7 @@ type Views
 	function enters(mutates self, name Count, page Count)
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
-		list.get(at).entered.set(page, limit: table.successor(page), value: Option.some(0), extra: 0)
+		list.get(at).entered.set(page, limit: table.successor(page), value: SpanValue.holds(0), extra: 0)
 	end 'enters'
 
 	function leaves(mutates self, name Count, from Count, past Count)
@@ -89,15 +89,15 @@ type Views
 	function reaches(mutates self, name Count, page Count) returns bool
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
-		if list.get(at).reached.find(page).isSome() then return false
-		list.get(at).reached.set(page, limit: table.successor(page), value: Option.some(0), extra: 0)
+		if list.get(at).reached.hasRangeAt(page) then return false
+		list.get(at).reached.set(page, limit: table.successor(page), value: SpanValue.holds(0), extra: 0)
 		return true
 	end 'reaches'
 
 	function loses(mutates self, name Count, from Count, past Count)
 		let at = self.place(name)
 		if at >= list.count() then panic("model: a range names no view")
-		list.get(at).reached.set(from, limit: past, value: Option.none, extra: 0)
+		list.get(at).reached.set(from, limit: past, value: SpanValue.cleared, extra: 0)
 	end 'loses'
 
 	// startsAt has a view start at another's first page, where that is before its own.
@@ -159,17 +159,17 @@ extension Memory
 		return names
 	end 'viewsIn'
 
-	// mappedAt is an address that the running process has a page of a file at, none where it has it at none.
-	function mappedAt(at ContentsIndex, page Count) returns Option with Count
+	// mappedAt is an address that the running process has a page of a file at, and throws where it has it at none.
+	function mappedAt(at ContentsIndex, page Count) returns Count throws Miss
 		for range in 0 upto mapped.count() 'ranges'
 			let name = mapped.extraAt(range)
 			if name == noView or views.view(name).contents != at then continue 'ranges'
 			let seen = views.view(name)
 			if page < seen.first then continue 'ranges'
 			let address = seen.addressOf(page)
-			if address >= mapped.lowerAt(range) and address < mapped.upperAt(range) then return Option.some(address)
+			if address >= mapped.lowerAt(range) and address < mapped.upperAt(range) then return address
 		end 'ranges'
-		return Option.none
+		throw Miss.notFound
 	end 'mappedAt'
 
 	// mapView maps a view for a length, over whatever that covers. It takes a reference to the file, which its caller made.
@@ -178,7 +178,7 @@ extension Memory
 		let from = view.first
 		let word = wordOfArea(protection, flags: flags, isShared: not view.isPrivate)
 		let name = self.viewNamed(view)
-		self.replace(address, length: length, word: Option.some(word), view: name)
+		self.replace(address, length: length, word: SpanValue.holds(word), view: name)
 		views.leaves(name, from: from, past: ir.wrapAdd(from, b: pageOf(length)))
 		views.loses(name, from: from, past: ir.wrapAdd(from, b: pageOf(length)))
 	end 'mapView'
@@ -236,14 +236,14 @@ extension Memory
 		let frame = self.frameOf(its, page: page)
 		if access == Access.write then return self.ownCopy(pageOf(address), frame: frame)
 		allowed = allowed and not linuxProtWrite
-		onDiscard = races.discarded.find(address).isSome()
+		onDiscard = races.discarded.hasRangeAt(address)
 		return frame
 	end 'viewPage'
 
 	// entersPage is an access of a page of a shared view. The first store to a page moves the times of the file, and gives it storage. In a file of
 	// a file system in memory a load comes before it that enters the page (vma_wants_writenotify), and in one of a disk only a store does.
 	function entersPage(mutates self, name Count, its ContentsIndex, page Count, access Access, mutates allowed Count)
-		if views.view(name).entered.find(page).isSome() then return
+		if views.view(name).entered.hasRangeAt(page) then return
 		if access == Access.write 'stores'
 			views.stored.push(views.view(name).file)
 			self.givesStorage(its, from: page, past: table.successor(page))
@@ -282,15 +282,14 @@ extension Memory
 		for at in 0 upto mapped.count() 'ranges'
 			let name = mapped.extraAt(at)
 			if name == noView then continue 'ranges'
-			let page = self.lostFrom(name)
-			if not page.isSome() then continue 'ranges'
+			let page = try self.lostFrom(name) otherwise continue 'ranges'
 			if not followed.contains(name) then followed.push(name)
-			let lost = views.view(name).addressOf(page.unwrap())
+			let lost = views.view(name).addressOf(page)
 			let from = lost if lost > mapped.lowerAt(at) else mapped.lowerAt(at)
 			if from < mapped.upperAt(at) then self.pagesTaken(from, length: ir.wrapSub(mapped.upperAt(at), b: from), isCaller: isCaller)
 		end 'ranges'
 		for name in followed 'views'
-			let lost = self.lostFrom(name).unwrap()
+			let lost = try self.lostFrom(name) otherwise panic("model: a view that was followed to a cut has lost no page to one")
 			views.leaves(name, from: lost, past: highestAddress)
 			views.loses(name, from: lost, past: highestAddress)
 			let cuts = self.contentsAt(views.view(name).contents).cuts.count()
@@ -298,12 +297,12 @@ extension Memory
 		end 'views'
 	end 'cutsFollowed'
 
-	// lostFrom is the first page that a view has yet to lose to a cut of its file, none where it followed them all.
-	function lostFrom(name Count) returns Option with Count
+	// lostFrom is the first page that a view has yet to lose to a cut of its file, and throws where it followed them all.
+	function lostFrom(name Count) returns Count throws Miss
 		let its = views.view(name).contents
 		let seen = views.view(name).cutsSeen
-		if seen == self.contentsAt(its).cuts.count() then return Option.none
-		return Option.some(leastFrom(self.contentsAt(its).cuts, at: seen))
+		if seen == self.contentsAt(its).cuts.count() then throw Miss.notFound
+		return leastFrom(self.contentsAt(its).cuts, at: seen)
 	end 'lostFrom'
 
 	// pagesTaken takes the pages of a span that are the address space's own.
@@ -336,9 +335,7 @@ extension Memory
 
 	// faultsPast is whether an access that its page refused is one that the protection allows, past the end of the file that is mapped there.
 	function faultsPast(fault Fault) returns bool
-		let range = mapped.find(fault.address())
-		if not range.isSome() then return false
-		let at = range.unwrap()
+		let at = try mapped.find(fault.address()) otherwise return false
 		if mapped.extraAt(at) == noView or not self.allows(areaProtection(mapped.valueAt(at)), access: fault.access()) then return false
 		return self.isPast(mapped.extraAt(at), address: fault.address())
 	end 'faultsPast'

@@ -494,10 +494,10 @@ type Generator
 	end 'anyType'
 
 	// valueType is the type anyType picks, unless it is a slot key, which only an insert makes.
-	function valueType(mutates self) returns Option with Count
+	function valueType(mutates self) returns Count throws Miss
 		let t = self.anyType()
-		if self.tyAt(t).kind == Kind.kSlotKey then return Option.none
-		return Option.some(t)
+		if self.tyAt(t).kind == Kind.kSlotKey then throw Miss.notFound
+		return t
 	end 'valueType'
 
 	// elementType is a type an array, a slot map or an option holds.
@@ -513,26 +513,22 @@ type Generator
 	end 'elementType'
 
 	// recordIndex is the index of the record that declares t, when t is a record.
-	function recordIndex(t Count) returns Option with Count
+	function recordIndex(t Count) returns Count throws Miss
 		for i in 0 upto records.count() 'each'
-			if records.get(i).t == t then return Option.some(i)
+			if records.get(i).t == t then return i
 		end 'each'
-		return Option.none
+		throw Miss.notFound
 	end 'recordIndex'
 
-	function isRecord(t Count) returns bool
-		return self.recordIndex(t).isSome()
-	end 'isRecord'
-
-	function unionIndex(t Count) returns Option with Count
+	function unionIndex(t Count) returns Count throws Miss
 		for i in 0 upto unions.count() 'each'
-			if unions.get(i).t == t then return Option.some(i)
+			if unions.get(i).t == t then return i
 		end 'each'
-		return Option.none
+		throw Miss.notFound
 	end 'unionIndex'
 
 	function isUnion(t Count) returns bool
-		return self.unionIndex(t).isSome()
+		return self.unions.containsWhere(function(u Union) gives u.t == t)
 	end 'isUnion'
 
 	function isBox(t Count) returns bool
@@ -955,9 +951,7 @@ type Generator
 		let frozen = self.tyAt(pt).kind == Kind.kFrozen
 		var held = pt
 		if frozen then held = self.tyAt(pt).argAt(0)
-		let ri = self.recordIndex(held)
-		if not ri.isSome() then return
-		let r = ri.unwrap()
+		let r = try self.recordIndex(held) otherwise return
 		let src = self.placeAt(p).src.clone()
 		let outerMutable = self.placeAt(p).mutable
 		let below = depth - 1
@@ -975,6 +969,16 @@ type Generator
 		end 'fields'
 	end 'walk'
 
+	// walkFor appends to found what a walk from p finds that serves the use: any place for a read, and for a change, when
+	// mutable is set, only one that can be changed.
+	function walkFor(mutates self, mutates found project.CountList, p Count, accept Accept, depth Count, mutable bool)
+		var walked = project.CountList.create(0)
+		self.walk(walked, p: p, accept: accept, depth: depth)
+		for k in 0 upto walked.count() 'walked'
+			if not mutable or self.placeAt(walked.get(k)).mutable then found.push(walked.get(k))
+		end 'walked'
+	end 'walkFor'
+
 	// placesWhere are the places whose type accept takes that can be read, or changed when mutable is set.
 	function placesWhere(mutates self, accept Accept, mutable bool) returns project.CountList
 		var found = project.CountList.create(0)
@@ -987,12 +991,7 @@ type Generator
 			if mutable and (not self.varAt(v).mutable or (self.varAt(v).frozen > 0 and not careless)) then continue 'each'
 			let rootMutable = self.varAt(v).mutable and (self.varAt(v).frozen == 0 or careless)
 			let root = self.wholeOf(v, mutable: rootMutable)
-			var walked = project.CountList.create(0)
-			self.walk(walked, p: root, accept: accept, depth: 3)
-			for k in 0 upto walked.count() 'walked'
-				if mutable and not self.placeAt(walked.get(k)).mutable then continue 'walked'
-				found.push(walked.get(k))
-			end 'walked'
+			self.walkFor(found, p: root, accept: accept, depth: 3, mutable: mutable)
 		end 'each'
 		return found
 	end 'placesWhere'
@@ -1002,33 +1001,30 @@ type Generator
 		return self.placesWhere(Accept.of(want), mutable: mutable)
 	end 'places'
 
-	function place(mutates self, want Count, mutable bool) returns Option with Count
+	function place(mutates self, want Count, mutable bool) returns Count throws Miss
 		let ps = self.places(want, mutable: mutable)
-		if ps.count() == 0 then return Option.none
-		return Option.some(self.pickIn(ps))
+		if ps.count() == 0 then throw Miss.notFound
+		return self.pickIn(ps)
 	end 'place'
 
 	// assignedPlace is a mutable place of type want that a statement may overwrite whole, which 'self' itself is not.
-	function assignedPlace(mutates self, want Count) returns Option with Count
-		let found = self.place(want, mutable: true)
-		if not found.isSome() then return Option.none
-		if self.placeAt(found.clone().unwrap()).src == kwSelf then return Option.none
+	function assignedPlace(mutates self, want Count) returns Count throws Miss
+		let found = try self.place(want, mutable: true)
+		if self.placeAt(found).src == kwSelf then throw Miss.notFound
 		return found
 	end 'assignedPlace'
 
 	// placeOf is a place of the instance of the generic kind over e.
-	function placeOf(mutates self, kind Kind, e Count, mutable bool) returns Option with Count
+	function placeOf(mutates self, kind Kind, e Count, mutable bool) returns Count throws Miss
 		let t = self.instanceOf(kind, e: e)
-		return self.place(t, mutable: mutable)
+		return try self.place(t, mutable: mutable)
 	end 'placeOf'
 
 	// valuePlace is a place of the type valueType picks: one to overwrite whole when assigned, or one to read.
-	function valuePlace(mutates self, assigned bool) returns Option with Count
-		let picked = self.valueType()
-		if not picked.isSome() then return Option.none
-		let t = picked.unwrap()
-		if assigned then return self.assignedPlace(t)
-		return self.place(t, mutable: false)
+	function valuePlace(mutates self, assigned bool) returns Count throws Miss
+		let t = try self.valueType()
+		if assigned then return try self.assignedPlace(t)
+		return try self.place(t, mutable: false)
 	end 'valuePlace'
 
 	// movable are the variables that own a value of type want and may give it away here.
@@ -1051,18 +1047,21 @@ type Generator
 		var leaf = depth <= 0
 		if not leaf then leaf = self.chance(40)
 		if leaf 'leaf'
-			let stored = self.storedRead(tCount)
-			if stored.isSome() then return stored.unwrap()
+			if let stored = try self.storedRead(tCount) 'stored'
+				return stored
+			end 'stored'
 			return literal(self.pick(10))
 		end 'leaf'
 		let n = self.pick(12)
 		if n < 3 then return self.arithmetic(depth)
 		if n < 7 'collection'
-			let c = self.question("count()", options: false)
-			if c.isSome() then return c.unwrap()
+			if let c = try self.question("count()", options: false) 'c'
+				return c
+			end 'c'
 		end 'collection' else if n < 9 'call'
-			let c = self.callReturning(tCount, depth: depth)
-			if c.isSome() then return c.unwrap()
+			if let c = try self.callReturning(tCount, depth: depth) 'called'
+				return c
+			end 'called'
 		end 'call' else if n < 10 'conditional'
 			return self.condExpr(tCount, depth: depth)
 		end 'conditional'
@@ -1074,9 +1073,7 @@ type Generator
 	// The left operand is a count that is stored, cast to Count as a loop's variable needs, so the operation is on Count and not
 	// on constants or a loop's range, whose result would be a signed word.
 	function arithmetic(mutates self, depth Depth) returns String
-		let found = self.place(tCount, mutable: false)
-		if not found.isSome() then return literal(self.pick(10))
-		let p = found.unwrap()
+		let p = try self.place(tCount, mutable: false) otherwise return literal(self.pick(10))
 		var op = arithmeticOp(self.pick(5))
 		let left = "({self.placeAt(p).src} {kwAs} Count)"
 		var right = self.countExpr(lower(depth))
@@ -1099,7 +1096,7 @@ type Generator
 
 	// question is a call that asks a variable in scope about its contents: the collection call of a collection, and with
 	// options, isSome of an option.
-	function question(mutates self, collectionCall String, options bool) returns Option with String
+	function question(mutates self, collectionCall String, options bool) returns String throws Miss
 		var found = StringList.create(0)
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
@@ -1111,17 +1108,16 @@ type Generator
 				found.push("{self.varAt(v).name}.isSome()")
 			end 'option'
 		end 'each'
-		if found.count() == 0 then return Option.none
-		return Option.some((try found.get(self.pick(found.count())) otherwise panic("fuzz: a pick from an empty list")).clone())
+		if found.count() == 0 then throw Miss.notFound
+		return (try found.get(self.pick(found.count())) otherwise panic("fuzz: a pick from an empty list")).clone()
 	end 'question'
 
 	// storedRead is a place of type t in scope, read, now and then where there is one.
-	function storedRead(mutates self, t Count) returns Option with String
-		let found = self.place(t, mutable: false)
-		if found.isSome() 'some'
-			if self.chance(60) then return Option.some(self.placeAt(found.unwrap()).src.clone())
+	function storedRead(mutates self, t Count) returns String throws Miss
+		if let found = try self.place(t, mutable: false) 'some'
+			if self.chance(60) then return self.placeAt(found).src.clone()
 		end 'some'
-		return Option.none
+		throw Miss.notFound
 	end 'storedRead'
 
 	function boolExpr(mutates self, depth Depth) returns String
@@ -1132,8 +1128,9 @@ type Generator
 				if self.pick(2) == 0 then return kwTrue.clone()
 				return kwFalse.clone()
 			end 'literal'
-			let stored = self.storedRead(tBool)
-			if stored.isSome() then return stored.unwrap()
+			if let stored = try self.storedRead(tBool) 'stored'
+				return stored
+			end 'stored'
 			let left = self.countExpr(0)
 			let right = self.countExpr(0)
 			return "{left} < {right}"
@@ -1158,49 +1155,47 @@ type Generator
 			return "({left}) {op} ({right})"
 		end 'junction'
 		if n < 6 'query'
-			let c = self.question("isEmpty()", options: true)
-			if c.isSome() then return c.unwrap()
+			if let c = try self.question("isEmpty()", options: true) 'c'
+				return c
+			end 'c'
 		end 'query' else if n < 7 'call'
-			let c = self.callReturning(tBool, depth: depth)
-			if c.isSome() then return c.unwrap()
+			if let c = try self.callReturning(tBool, depth: depth) 'called'
+				return c
+			end 'called'
 		end 'call' else if n < 8 'held'
 			let interpolation = self.chance(35)
 			let broken = self.heldBroken()
 			if interpolation 'interpolation'
-				let c = self.heldInterpolationCompare(broken, elements: false)
-				if c.isSome() then return c.unwrap()
+				if let c = try self.heldInterpolationCompare(broken, elements: false) 'c'
+					return c
+				end 'c'
 			end 'interpolation' else 'compare'
-				let c = self.heldCompare(broken, elements: false)
-				if c.isSome() then return c.unwrap()
+				if let c = try self.heldCompare(broken, elements: false) 'c'
+					return c
+				end 'c'
 			end 'compare'
 		end 'held'
 		return kwTrue.clone()
 	end 'boolExpr'
 
 	// ownedFromStorage is a value of type t taken from storage, as an owned copy or by moving a whole variable.
-	function ownedFromStorage(mutates self, t Count) returns Option with String
+	function ownedFromStorage(mutates self, t Count) returns String throws Miss
 		if self.careless() 'careless'
 			// A move out of a place that is not a whole local that owns its value: a field, a borrow, an element.
-			let found = self.place(t, mutable: false)
-			if found.isSome() 'borrowed'
-				let p = found.unwrap()
-				if not self.placeAt(p).whole then return Option.some(self.placeAt(p).src.clone())
+			if let p = try self.place(t, mutable: false) 'borrowed'
+				if not self.placeAt(p).whole then return self.placeAt(p).src.clone()
 			end 'borrowed'
 			let seen = self.visible()
 			for i in 0 upto seen.count() 'locals'
 				let v = seen.get(i)
 				if self.varAt(v).t == t and not self.varAt(v).owned 'borrow'
-					if self.chance(50) then return Option.some(self.varAt(v).name.clone())
+					if self.chance(50) then return self.varAt(v).name.clone()
 				end 'borrow'
 			end 'locals'
-			let c = self.collectionOf(t)
-			if c.isSome() 'collection'
-				let cv = c.unwrap()
-				let e = self.elementOf(cv, mutable: false)
-				if e.isSome() 'element'
+			if let c = try self.collectionOf(t) 'collection'
+				if let p = try self.elementOf(c, mutable: false) 'element'
 					// Passed to keep, the element is moved wherever the value stands: a binding's initial value would borrow it.
-					let p = e.unwrap()
-					return Option.some("keep({self.placeAt(p).src})")
+					return "keep({self.placeAt(p).src})"
 				end 'element'
 			end 'collection'
 			// A field of a value that is only a temporary.
@@ -1210,7 +1205,7 @@ type Generator
 						if self.chance(40) 'taken'
 							let fieldName = self.recordAt(ri).fieldAt(k).name.clone()
 							let value = self.recordExpr(ri, depth: 1)
-							return Option.some("{value}.{fieldName}")
+							return "{value}.{fieldName}"
 						end 'taken'
 					end 'candidate'
 				end 'fields'
@@ -1222,7 +1217,7 @@ type Generator
 			if self.chance(30) 'taken'
 				let v = self.pickIn(opts)
 				self.setMoved(v, moved: true)
-				return Option.some("{self.varAt(v).name}.unwrap()")
+				return "{self.varAt(v).name}.unwrap()"
 			end 'taken'
 		end 'options'
 		let moves = self.movable(t)
@@ -1230,15 +1225,13 @@ type Generator
 			if self.chance(55) 'taken'
 				let v = self.pickIn(moves)
 				self.setMoved(v, moved: true)
-				return Option.some(self.varAt(v).name.clone())
+				return self.varAt(v).name.clone()
 			end 'taken'
 		end 'moves'
-		let copied = self.place(t, mutable: false)
-		if copied.isSome() 'copy'
-			let p = copied.unwrap()
-			return Option.some("{self.placeAt(p).src}.clone()")
+		if let p = try self.place(t, mutable: false) 'copy'
+			return "{self.placeAt(p).src}.clone()"
 		end 'copy'
-		return Option.none
+		throw Miss.notFound
 	end 'ownedFromStorage'
 
 	// ownedUnderTry is an owned value for an operand of a try expression beside what fails with another error type. That try is
@@ -1262,14 +1255,16 @@ type Generator
 		let below = lower(level)
 		if level > 0 'storage'
 			if self.chance(15) 'drawn'
-				let s = self.ownedFromStorage(t)
-				if s.isSome() then return s.unwrap()
+				if let s = try self.ownedFromStorage(t) 's'
+					return s
+				end 's'
 			end 'drawn'
 		end 'storage'
 		if level > 0 'call'
 			if self.chance(12) 'drawn'
-				let c = self.callReturning(t, depth: level)
-				if c.isSome() then return c.unwrap()
+				if let c = try self.callReturning(t, depth: level) 'called'
+					return c
+				end 'called'
 			end 'drawn'
 		end 'call'
 		if level > 0 'conditional'
@@ -1283,20 +1278,21 @@ type Generator
 				return quoted("{braced(c)}x{self.textTail()}")
 			end 'interpolated'
 			if n < 5 'storage'
-				let s = self.ownedFromStorage(t)
-				if s.isSome() then return s.unwrap()
+				if let s = try self.ownedFromStorage(t) 's'
+					return s
+				end 's'
 			end 'storage'
 			return quoted("s{self.pick(5)}")
 		end 'string'
 		if k == Kind.kRecord 'record'
-			let ri = self.recordIndex(t).unwrap()
+			let ri = try self.recordIndex(t) otherwise panic("fuzz: a record type with no record")
 			if level > 0 and self.constable(ri) 'constant'
 				if self.chance(25) then return "{self.tyAt(t).name}.{constName}.clone()"
 			end 'constant'
 			return self.recordExpr(ri, depth: level)
 		end 'record'
 		if k == Kind.kUnion 'union'
-			let ui = self.unionIndex(t).unwrap()
+			let ui = try self.unionIndex(t) otherwise panic("fuzz: a union type with no union")
 			return self.unionExpr(ui, depth: level)
 		end 'union'
 		if k == Kind.kArray 'array'
@@ -1309,14 +1305,16 @@ type Generator
 				let value = self.owned(elemT, depth: below)
 				return "{typeText}.filled({count}, value: {value})"
 			end 'filled'
-			let s = self.ownedFromStorage(t)
-			if s.isSome() then return s.unwrap()
+			if let s = try self.ownedFromStorage(t) 's'
+				return s
+			end 's'
 			return "{self.typeExpr(t)}.create(0)"
 		end 'array'
 		if k == Kind.kSlotMap or k == Kind.kList 'collection'
 			if self.chance(30) 'storage'
-				let s = self.ownedFromStorage(t)
-				if s.isSome() then return s.unwrap()
+				if let s = try self.ownedFromStorage(t) 's'
+					return s
+				end 's'
 			end 'storage'
 			return "{self.typeExpr(t)}.create()"
 		end 'collection'
@@ -1329,8 +1327,9 @@ type Generator
 	// smallExpr is a Small: a literal, or a Small that is in scope.
 	function smallExpr(mutates self, depth Depth) returns String
 		if depth > 0 and self.chance(30) 'place'
-			let found = self.place(tByte, mutable: false)
-			if found.isSome() then return self.placeAt(found.unwrap()).src.clone()
+			if let found = try self.place(tByte, mutable: false) 'found'
+				return self.placeAt(found).src.clone()
+			end 'found'
 		end 'place'
 		return literal(self.pick(201))
 	end 'smallExpr'
@@ -1385,20 +1384,20 @@ type Generator
 			return "{typeText}.some({value})"
 		end 'some'
 		if n < 6 'pop'
-			let a = self.placeOf(Kind.kArray, e: elem, mutable: true)
-			if a.isSome() 'array'
-				let p = a.unwrap()
+			if let p = try self.placeOf(Kind.kArray, e: elem, mutable: true) 'array'
 				let typeText = self.typeExpr(t)
 				let value = self.owned(elem, depth: below)
 				if lazily then return "{typeText}.some({value})"
 				return "{typeText}.some({kwTry} {self.placeAt(p).src}.pop() {kwOtherwise} {value})"
 			end 'array'
 		end 'pop' else if n < 7 'first'
-			let a = self.placeOf(Kind.kArray, e: elem, mutable: false)
-			if a.isSome() then return "firstOf({self.placeAt(a.unwrap()).src})"
+			if let a = try self.placeOf(Kind.kArray, e: elem, mutable: false) 'a'
+				return "firstOf({self.placeAt(a).src})"
+			end 'a'
 		end 'first'
-		let s = self.ownedFromStorage(t)
-		if s.isSome() then return s.unwrap()
+		if let s = try self.ownedFromStorage(t) 's'
+			return s
+		end 's'
 		return "{self.typeExpr(t)}.none"
 	end 'optionExpr'
 
@@ -1407,19 +1406,19 @@ type Generator
 		let elem = self.tyAt(t).argAt(0)
 		let below = lower(depth)
 		if self.chance(40) 'held'
-			let p = self.place(t, mutable: false)
-			if p.isSome() then return self.placeAt(p.unwrap()).src.clone()
+			if let p = try self.place(t, mutable: false) 'p'
+				return self.placeAt(p).src.clone()
+			end 'p'
 		end 'held'
-		let pool = self.placeOf(Kind.kSlotMap, e: elem, mutable: true)
-		if pool.isSome() 'pool'
+		if let pool = try self.placeOf(Kind.kSlotMap, e: elem, mutable: true) 'pool'
 			if self.chance(60) 'insert'
-				let p = pool.unwrap()
 				let value = self.owned(elem, depth: below)
-				return "{self.placeAt(p).src}.insert({value})"
+				return "{self.placeAt(pool).src}.insert({value})"
 			end 'insert'
 		end 'pool'
-		let again = self.place(t, mutable: false)
-		if again.isSome() then return self.placeAt(again.unwrap()).src.clone()
+		if let again = try self.place(t, mutable: false) 'again'
+			return self.placeAt(again).src.clone()
+		end 'again'
 		return self.freshSlotKey(elem, depth: depth)
 	end 'slotKeyExpr'
 
@@ -1453,12 +1452,10 @@ type Generator
 	// matchExpr is a match over a union or an option that gives a value of type t in each arm. It spans lines, so it is only the
 	// initial value of a binding.
 	function matchExpr(mutates self, t Count, depth Depth) returns String
-		let subject = self.matchSubject()
-		if not subject.isSome() then return self.owned(t, depth: lower(depth))
-		let found = subject.unwrap()
+		let found = try self.matchSubject() otherwise return self.owned(t, depth: lower(depth))
 		let armList = self.armsOf(found.t)
 		let label = self.label()
-		let arms = self.armTexts(armList, gives: Option.some(t), depth: depth)
+		let arms = self.armTexts(armList, goal: ArmGoal.value(t), depth: depth)
 		return "{kwMatch} {found.src} {label}\n{self.armLines(arms)}{kwEnd} {label}"
 	end 'matchExpr'
 
@@ -1473,7 +1470,7 @@ type Generator
 	end 'armLines'
 
 	// matchSubject is a place or a fresh value of a union or option type, with the arms that cover it.
-	function matchSubject(mutates self) returns Option with Subject
+	function matchSubject(mutates self) returns Subject throws Miss
 		var candidates = SubjectList.create(0)
 		for u in 0 upto unions.count() 'unions'
 			let t = self.unionAt(u).t
@@ -1493,8 +1490,8 @@ type Generator
 				candidates.push(Subject.make(self.varAt(v).name.clone(), t: self.tyAt(self.varAt(v).t).argAt(0)))
 			end 'frozen'
 		end 'each'
-		if candidates.count() == 0 then return Option.none
-		return Option.some((try candidates.get(self.pick(candidates.count())) otherwise panic("fuzz: a pick from an empty list")).clone())
+		if candidates.count() == 0 then throw Miss.notFound
+		return (try candidates.get(self.pick(candidates.count())) otherwise panic("fuzz: a pick from an empty list")).clone()
 	end 'matchSubject'
 
 	function armsOf(t Count) returns ArmList
@@ -1506,7 +1503,7 @@ type Generator
 			found.push(Arm.make("none", payload: FieldList.create(0)))
 			return found
 		end 'option'
-		let ui = self.unionIndex(t).unwrap()
+		let ui = try self.unionIndex(t) otherwise panic("fuzz: a match over a type that is neither a union nor an option")
 		for case in self.unionAt(ui).cases 'cases'
 			found.push(Arm.make(case.name.clone(), payload: case.payload.clone()))
 		end 'cases'
@@ -1532,60 +1529,60 @@ type Generator
 
 	// Calls
 	// callReturning is a call of a function that returns t, or a method; its arguments follow the parameters' conventions.
-	function callReturning(mutates self, t Count, depth Depth) returns Option with String
+	function callReturning(mutates self, t Count, depth Depth) returns String throws Miss
 		var candidates = project.CountList.create(0)
 		for i in 0 upto fns.count() 'each'
 			if fns.get(i).hasRet and fns.get(i).ret == t then candidates.push(i)
 		end 'each'
 		if t == tCount 'count'
 			if self.chance(30) 'library'
-				let s = self.libraryCount(depth)
-				if s.isSome() then return s
+				if let s = try self.libraryCount(depth) 'counted'
+					return s
+				end 'counted'
 			end 'library'
-			let m = self.methodCall(tCount, depth: depth)
-			if m.isSome() then return m
+			if let m = try self.methodCall(tCount, depth: depth) 'method'
+				return m
+			end 'method'
 		end 'count'
-		if candidates.count() == 0 then return self.libraryCall(t, depth: depth)
+		if candidates.count() == 0 then return try self.libraryCall(t, depth: depth)
 		let f = self.pickIn(candidates)
 		let name = self.fnAt(f).name.clone()
 		let params = self.fnAt(f).params.clone()
-		return self.callText(name, params: params, depth: depth)
+		return try self.callText(name, params: params, depth: depth)
 	end 'callReturning'
 
 	// callText writes a call with an argument for each parameter, following its convention.
-	function callText(mutates self, callee String, params ParamList, depth Depth) returns Option with String
-		return self.callTextRoots(callee, params: params, depth: depth, earlier: project.CountList.create(0))
+	function callText(mutates self, callee String, params ParamList, depth Depth) returns String throws Miss
+		return try self.callTextRoots(callee, params: params, depth: depth, earlier: project.CountList.create(0))
 	end 'callText'
 
 	// callTextRoots is a call whose arguments may reuse the variables of earlier ones, such as the receiver.
-	function callTextRoots(mutates self, callee String, params ParamList, depth Depth, earlier project.CountList) returns Option with String
+	function callTextRoots(mutates self, callee String, params ParamList, depth Depth, earlier project.CountList) returns String throws Miss
 		var parts = StringList.create(0)
 		var roots = earlier.clone()
 		for i in 0 upto params.count() 'each'
-			let arg = self.argument(params.get(i).clone(), depth: depth, earlier: roots)
-			if not arg.isSome() then return Option.none
+			let arg = try self.argument(params.get(i).clone(), depth: depth, earlier: roots)
 			if recentOK then roots.push(self.placeAt(recent).root)
 			if i == 0 'first'
-				parts.push(arg.unwrap())
+				parts.push(arg)
 			end 'first' else 'labelled'
-				parts.push("{params.get(i).name}: {arg.unwrap()}")
+				parts.push("{params.get(i).name}: {arg}")
 			end 'labelled'
 		end 'each'
-		return Option.some("{callee}({parts.joined(separator: ", ")})")
+		return "{callee}({parts.joined(separator: ", ")})"
 	end 'callTextRoots'
 
 	// callTextFirst is a call whose first argument is given.
-	function callTextFirst(mutates self, fi Count, first String, depth Depth) returns Option with String
+	function callTextFirst(mutates self, fi Count, first String, depth Depth) returns String throws Miss
 		var parts = StringList.create(0)
 		parts.push(first.clone())
 		let params = self.fnAt(fi).params.clone()
 		let name = self.fnAt(fi).name.clone()
 		for i in 1 upto params.count() 'each'
-			let arg = self.argument(params.get(i).clone(), depth: depth, earlier: project.CountList.create(0))
-			if not arg.isSome() then return Option.none
-			parts.push("{params.get(i).name}: {arg.unwrap()}")
+			let arg = try self.argument(params.get(i).clone(), depth: depth, earlier: project.CountList.create(0))
+			parts.push("{params.get(i).name}: {arg}")
 		end 'each'
-		return Option.some("{name}({parts.joined(separator: ", ")})")
+		return "{name}({parts.joined(separator: ", ")})"
 	end 'callTextFirst'
 
 	// pickOverlapping is a place among ps that lies in a variable an earlier argument used, in the way an adversarial program
@@ -1600,15 +1597,15 @@ type Generator
 
 	// argument is an argument for a parameter: a read for a let, a place that can change for mutates, an owned value for consumes.
 	// Sometimes it is a place the arguments before it already used, to try the exclusivity rule.
-	function argument(mutates self, p Param, depth Depth, earlier project.CountList) returns Option with String
+	function argument(mutates self, p Param, depth Depth, earlier project.CountList) returns String throws Miss
 		recentOK = false
 		if p.conv == kwMutates 'mutates'
 			let candidates = self.places(p.t, mutable: true)
 			let ps = self.notSelf(candidates)
-			if ps.count() == 0 then return Option.none
-			return Option.some(self.placeArgument(ps, earlier: earlier))
+			if ps.count() == 0 then throw Miss.notFound
+			return self.placeArgument(ps, earlier: earlier)
 		end 'mutates'
-		if p.conv == kwConsumes then return Option.some(self.owned(p.t, depth: lower(depth)))
+		if p.conv == kwConsumes then return self.owned(p.t, depth: lower(depth))
 		if p.conv == kwSets 'sets'
 			// A variable with no value, which the call gives one.
 			let name = self.fresh("v")
@@ -1616,13 +1613,13 @@ type Generator
 			let v = self.declare(name, t: p.t, owned: true, mutable: true)
 			self.setMoved(v, moved: true)
 			pendingInit.push(v)
-			return Option.some(name)
+			return name
 		end 'sets'
 		if self.chance(60) 'read'
 			let ps = self.places(p.t, mutable: false)
-			if ps.count() > 0 then return Option.some(self.placeArgument(ps, earlier: earlier))
+			if ps.count() > 0 then return self.placeArgument(ps, earlier: earlier)
 		end 'read'
-		return Option.some(self.owned(p.t, depth: lower(depth)))
+		return self.owned(p.t, depth: lower(depth))
 	end 'argument'
 
 	// placeArgument is one of the places ps, which is not empty, as an argument, and makes it the recent one.
@@ -1635,13 +1632,13 @@ type Generator
 	end 'placeArgument'
 
 	// methodRecord is a record that has methods, when one has.
-	function methodRecord(mutates self) returns Option with Count
+	function methodRecord(mutates self) returns Count throws Miss
 		var recs = project.CountList.create(0)
 		for i in 0 upto records.count() 'each'
 			if records.get(i).methods.count() > 0 then recs.push(i)
 		end 'each'
-		if recs.count() == 0 then return Option.none
-		return Option.some(self.pickIn(recs))
+		if recs.count() == 0 then throw Miss.notFound
+		return self.pickIn(recs)
 	end 'methodRecord'
 
 	// anyMethod is one of the methods of record ri, which has some.
@@ -1651,12 +1648,10 @@ type Generator
 	end 'anyMethod'
 
 	// methodCall calls a method of a record that returns a Count: one that reads, one that changes, one that consumes.
-	function methodCall(mutates self, t Count, depth Depth) returns Option with String
-		let picked = self.methodRecord()
-		if not picked.isSome() then return Option.none
-		let ri = picked.unwrap()
+	function methodCall(mutates self, t Count, depth Depth) returns String throws Miss
+		let ri = try self.methodRecord()
 		let m = self.anyMethod(ri)
-		if not m.hasRet or m.ret != t or m.params.count() > 0 then return Option.none
+		if not m.hasRet or m.ret != t or m.params.count() > 0 then throw Miss.notFound
 		let rt = self.recordAt(ri).t
 		if m.recv == kwConsumes 'consumes'
 			let moves = self.movable(rt)
@@ -1664,39 +1659,41 @@ type Generator
 			if not fresh then fresh = not self.chance(60)
 			if fresh 'fresh'
 				let value = self.recordExpr(ri, depth: lower(depth))
-				return Option.some("{value}.{m.name}()")
+				return "{value}.{m.name}()"
 			end 'fresh'
 			let v = self.pickIn(moves)
 			self.setMoved(v, moved: true)
-			return Option.some("{self.varAt(v).name}.{m.name}()")
+			return "{self.varAt(v).name}.{m.name}()"
 		end 'consumes'
-		let found = self.place(rt, mutable: false)
-		if found.isSome() then return Option.some("{self.placeAt(found.unwrap()).src}.{m.name}()")
-		return Option.none
+		if let found = try self.place(rt, mutable: false) 'found'
+			return "{self.placeAt(found).src}.{m.name}()"
+		end 'found'
+		throw Miss.notFound
 	end 'methodCall'
 
 	// libraryCount is a call of the library's generic functions that gives a Count.
-	function libraryCount(mutates self, depth Depth) returns Option with String
+	function libraryCount(mutates self, depth Depth) returns String throws Miss
 		let meterT = self.meterType()
 		let meters = self.places(meterT, mutable: false)
 		if meters.count() > 0 'meters'
 			if self.chance(60) 'total'
 				let metered = self.pickIn(meters)
-				return Option.some("total({self.placeAt(metered).src})")
+				return "total({self.placeAt(metered).src})"
 			end 'total'
 		end 'meters'
-		let a = self.placeOf(Kind.kArray, e: tCount, mutable: true)
-		if a.isSome() then return Option.some("shrink({self.placeAt(a.unwrap()).src})")
+		if let a = try self.placeOf(Kind.kArray, e: tCount, mutable: true) 'a'
+			return "shrink({self.placeAt(a).src})"
+		end 'a'
 		if sharing 'sharing'
 			let frozen = self.varsOf(Kind.kFrozen)
 			for i in 0 upto frozen.count() 'each'
 				let v = frozen.get(i)
 				if self.tyAt(self.varAt(v).t).argAt(0) == meterT and not self.varAt(v).moved 'meter'
-					return Option.some("totalFrozen({self.varAt(v).name})")
+					return "totalFrozen({self.varAt(v).name})"
 				end 'meter'
 			end 'each'
 		end 'sharing'
-		return Option.none
+		throw Miss.notFound
 	end 'libraryCount'
 
 	function meterType(mutates self) returns Count
@@ -1704,33 +1701,35 @@ type Generator
 	end 'meterType'
 
 	// libraryCall is a call of a library function that gives a value of type t.
-	function libraryCall(mutates self, t Count, depth Depth) returns Option with String
+	function libraryCall(mutates self, t Count, depth Depth) returns String throws Miss
 		let below = lower(depth)
 		if self.tyAt(t).kind == Kind.kRecord and self.tyAt(t).name == "Meter" 'meter'
 			let n = self.countExpr(below)
-			return Option.some("Meter.make({n})")
+			return "Meter.make({n})"
 		end 'meter' else if self.tyAt(t).kind == Kind.kOption 'option'
 			let elemT = self.tyAt(t).argAt(0)
-			let a = self.placeOf(Kind.kArray, e: elemT, mutable: false)
-			if a.isSome() then return Option.some("firstOf({self.placeAt(a.unwrap()).src})")
+			if let a = try self.placeOf(Kind.kArray, e: elemT, mutable: false) 'a'
+				return "firstOf({self.placeAt(a).src})"
+			end 'a'
 		end 'option'
-		if not self.managed(t) then return Option.none
+		if not self.managed(t) then throw Miss.notFound
 		let n = self.pick(4)
 		if n == 0 'keep'
 			let value = self.owned(t, depth: below)
-			return Option.some("keep({self.typedOf(t, value: value)})")
+			return "keep({self.typedOf(t, value: value)})"
 		end 'keep'
 		if n == 1 'pass2'
 			let first = self.owned(t, depth: below)
 			let second = self.owned(t, depth: below)
 			let which = self.boolExpr(below)
-			return Option.some("pass2({self.typedOf(t, value: first)}, b: {self.typedOf(t, value: second)}, first: {which})")
+			return "pass2({self.typedOf(t, value: first)}, b: {self.typedOf(t, value: second)}, first: {which})"
 		end 'pass2'
 		if n == 2 'dup'
-			let p = self.place(t, mutable: false)
-			if p.isSome() then return Option.some("dup({self.placeAt(p.unwrap()).src})")
+			if let p = try self.place(t, mutable: false) 'p'
+				return "dup({self.placeAt(p).src})"
+			end 'p'
 		end 'dup'
-		return Option.none
+		throw Miss.notFound
 	end 'libraryCall'
 
 	// typedOf is a value of type t that names its type, so a call that infers its type arguments from it gets t: an integer
@@ -1747,7 +1746,7 @@ type Generator
 	end 'careless'
 
 	// collectionOf is a collection in scope whose elements are of type t.
-	function collectionOf(mutates self, t Count) returns Option with Count
+	function collectionOf(mutates self, t Count) returns Count throws Miss
 		var found = project.CountList.create(0)
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
@@ -1758,8 +1757,8 @@ type Generator
 				if self.tyAt(self.varAt(v).t).argAt(0) == t then found.push(v)
 			end 'sequence'
 		end 'each'
-		if found.count() == 0 then return Option.none
-		return Option.some(self.pickIn(found))
+		if found.count() == 0 then throw Miss.notFound
+		return self.pickIn(found)
 	end 'collectionOf'
 
 	// notSelf leaves out 'self' itself: a method's receiver cannot be passed as a mutates argument, and a field of it can.
@@ -1819,22 +1818,18 @@ type Generator
 	end 'takeGuards'
 
 	// elementOf is a place for an element of a collection variable: it needs the guard that the element exists.
-	function elementOf(mutates self, v Count, mutable bool) returns Option with Count
-		let found = self.elementPlace(v, mutable: mutable)
-		if found.isSome() 'some'
-			let p = found.unwrap()
-			self.takeGuards(p)
-			return Option.some(p)
-		end 'some'
-		return Option.none
+	function elementOf(mutates self, v Count, mutable bool) returns Count throws Miss
+		let p = try self.elementPlace(v, mutable: mutable)
+		self.takeGuards(p)
+		return p
 	end 'elementOf'
 
 	// elementPlace is a place for an element of a collection variable, with the guard that the element exists among its guards.
 	// Nothing is written for it, so a caller that does not use the place leaves no guard behind. The read of one is a try, so a
 	// lazy argument has none.
-	function elementPlace(mutates self, v Count, mutable bool) returns Option with Count
-		if lazily then return Option.none
-		if self.varAt(v).moved or (mutable and (not self.varAt(v).mutable or self.varAt(v).frozen > 0)) then return Option.none
+	function elementPlace(mutates self, v Count, mutable bool) returns Count throws Miss
+		if lazily then throw Miss.notFound
+		if self.varAt(v).moved or (mutable and (not self.varAt(v).mutable or self.varAt(v).frozen > 0)) then throw Miss.notFound
 		let name = self.varAt(v).name.clone()
 		let t = self.varAt(v).t
 		let k = self.tyAt(t).kind
@@ -1842,16 +1837,16 @@ type Generator
 		if k == Kind.kArray or k == Kind.kList 'collection'
 			// The first element, which get lends, read: a try with a value on a failure covers no assignment's target (E2001).
 			let elemT = self.tyAt(t).argAt(0)
-			return Option.some(self.firstElement(whole, name: name, elemT: elemT, holder: "collection"))
+			return self.firstElement(whole, name: name, elemT: elemT, holder: "collection")
 		end 'collection'
 		if k == Kind.kFrozen 'frozen'
 			let held = self.tyAt(t).argAt(0)
 			if self.tyAt(held).kind == Kind.kArray 'array'
 				let heldElemT = self.tyAt(held).argAt(0)
-				return Option.some(self.firstElement(whole, name: name, elemT: heldElemT, holder: "array"))
+				return self.firstElement(whole, name: name, elemT: heldElemT, holder: "array")
 			end 'array'
 		end 'frozen'
-		return Option.none
+		throw Miss.notFound
 	end 'elementPlace'
 
 	// firstElement is the place of the first element of the collection whole, named name, which panics where holder is empty.
@@ -1981,9 +1976,7 @@ type Generator
 	end 'nonEmptyBlock'
 
 	function actDeclare(mutates self, depth Depth) returns bool
-		let picked = self.valueType()
-		if not picked.isSome() then return false
-		let t = picked.unwrap()
+		let t = try self.valueType() otherwise return false
 		let name = self.fresh("v")
 		let isVar = self.chance(55)
 		var init = self.owned(t, depth: 2)
@@ -1994,9 +1987,7 @@ type Generator
 	end 'actDeclare'
 
 	function actUninit(mutates self, depth Depth) returns bool
-		let picked = self.valueType()
-		if not picked.isSome() then return false
-		let t = picked.unwrap()
+		let t = try self.valueType() otherwise return false
 		let name = self.fresh("v")
 		self.line("{kwVar} {name} {kwAs} {self.tyAt(t).src}")
 		let v = self.declare(name, t: t, owned: true, mutable: true)
@@ -2033,9 +2024,7 @@ type Generator
 	end 'openIf'
 
 	function actAssign(mutates self, depth Depth) returns bool
-		let found = self.valuePlace(true)
-		if not found.isSome() then return false
-		let p = found.unwrap()
+		let p = try self.valuePlace(true) otherwise return false
 		let t = self.placeAt(p).t
 		let value = self.owned(t, depth: 2)
 		self.line("{self.placeAt(p).src} = {value}")
@@ -2044,10 +2033,8 @@ type Generator
 	end 'actAssign'
 
 	function actFieldAssign(mutates self, depth Depth) returns bool
-		let found = self.recordPlace(false)
-		if not found.isSome() then return false
-		let p = found.unwrap()
-		let ri = self.recordIndex(self.placeAt(p).t).unwrap()
+		let p = try self.recordPlace(false) otherwise return false
+		let ri = try self.recordIndex(self.placeAt(p).t) otherwise panic("fuzz: a place of a record with no record")
 		let assignable = self.assignableFields(ri, smallOnly: false)
 		if assignable.count() == 0 then return false
 		let f = self.pickIn(assignable)
@@ -2085,9 +2072,8 @@ type Generator
 		if n < 2 'stored'
 			var t = tString
 			if n == 1 then t = tBool
-			let found = self.place(t, mutable: false)
-			if found.isSome() 'some'
-				self.line(printed(self.placeAt(found.unwrap()).src))
+			if let found = try self.place(t, mutable: false) 'some'
+				self.line(printed(self.placeAt(found).src))
 				return true
 			end 'some'
 		end 'stored'
@@ -2098,9 +2084,7 @@ type Generator
 
 	// actDiscard binds an owned value to a name that nothing reads, so it is dropped where its scope ends.
 	function actDiscard(mutates self, depth Depth) returns bool
-		let picked = self.valueType()
-		if not picked.isSome() then return false
-		let t = picked.unwrap()
+		let t = try self.valueType() otherwise return false
 		if self.scalar(t) then return false
 		let value = self.owned(t, depth: 2)
 		let name = self.fresh("d")
@@ -2114,9 +2098,8 @@ type Generator
 		let name = self.fnAt(f).name.clone()
 		let params = self.fnAt(f).params.clone()
 		let returnsValue = self.fnAt(f).hasRet
-		let text = self.callText(name, params: params, depth: 2)
-		if not text.isSome() then return false
-		self.writeCall(text.unwrap(), hasValue: returnsValue)
+		let text = try self.callText(name, params: params, depth: 2) otherwise return false
+		self.writeCall(text, hasValue: returnsValue)
 		return true
 	end 'actCall'
 
@@ -2131,9 +2114,9 @@ type Generator
 
 	// actMatchLet binds the value of a match, whose arms each give an owned value.
 	function actMatchLet(mutates self, depth Depth) returns bool
-		let picked = self.valueType()
-		if not picked.isSome() or depth <= 0 then return false
-		let t = picked.unwrap()
+		let picked = try self.valueType() otherwise return false
+		if depth <= 0 then return false
+		let t = picked
 		let name = self.fresh("v")
 		let text = self.matchExpr(t, depth: 2)
 		if not text.startsWith("{kwMatch} ") then return false
@@ -2143,9 +2126,7 @@ type Generator
 	end 'actMatchLet'
 
 	function actMethod(mutates self, depth Depth) returns bool
-		let picked = self.methodRecord()
-		if not picked.isSome() then return false
-		let ri = picked.unwrap()
+		let ri = try self.methodRecord() otherwise return false
 		let m = self.anyMethod(ri)
 		let rt = self.recordAt(ri).t
 		var receiver = ""
@@ -2158,9 +2139,7 @@ type Generator
 			receiver = self.varAt(v).name.clone()
 			root = v
 		end 'consumes' else 'place'
-			let found = self.place(rt, mutable: m.recv == kwMutates)
-			if not found.isSome() then return false
-			let p = found.unwrap()
+			let p = try self.place(rt, mutable: m.recv == kwMutates) otherwise return false
 			receiver = self.placeAt(p).src.clone()
 			root = self.placeAt(p).root
 		end 'place'
@@ -2172,9 +2151,8 @@ type Generator
 	function callMethod(mutates self, receiver String, root Count, m Fn) returns bool
 		var earlier = project.CountList.create(0)
 		earlier.push(root)
-		let text = self.callTextRoots("{receiver}.{m.name}", params: m.params.clone(), depth: 2, earlier: earlier)
-		if not text.isSome() then return false
-		self.writeCall(text.unwrap(), hasValue: m.hasRet)
+		let text = try self.callTextRoots("{receiver}.{m.name}", params: m.params.clone(), depth: 2, earlier: earlier) otherwise return false
+		self.writeCall(text, hasValue: m.hasRet)
 		return true
 	end 'callMethod'
 
@@ -2306,9 +2284,8 @@ type Generator
 	end 'actReturn'
 
 	function actMatch(mutates self, depth Depth) returns bool
-		let found = self.matchSubject()
-		if not found.isSome() or depth <= 0 then return false
-		let subject = found.unwrap()
+		let subject = try self.matchSubject() otherwise return false
+		if depth <= 0 then return false
 		var rooted = false
 		var root = 0 as Count
 		let seen = self.visible()
@@ -2332,7 +2309,7 @@ type Generator
 		let label = self.label()
 		self.line("{kwMatch} {subject} {label}")
 		if rooted then (try vars.get(root) otherwise panic("Generator.vars: an index past the end")).frozen = try self.varAt(root).frozen + 1 otherwise panic("fuzz: more borrows than memory")
-		let texts = self.armTexts(arms, gives: Option.none, depth: 0)
+		let texts = self.armTexts(arms, goal: ArmGoal.statement, depth: 0)
 		self.indentMore()
 		for i in 0 upto texts.count() 'arms'
 			self.line(texts.get(i))
@@ -2343,9 +2320,8 @@ type Generator
 	end 'matchOn'
 
 	// armTexts are the arms of a match over the arms' cases, each in a scope of its own that starts with the moves made before
-	// the match: an arm that gives an owned value of type gives, or one whose statement uses a binding. What any arm moved is
-	// moved after the match.
-	function armTexts(mutates self, arms ArmList, gives Option with Count, depth Depth) returns StringList
+	// the match, and what each does is the goal. What any arm moved is moved after the match.
+	function armTexts(mutates self, arms ArmList, goal ArmGoal, depth Depth) returns StringList
 		var texts = StringList.create(0)
 		let state = self.moveState()
 		var states = MoveStates.create(0)
@@ -2354,21 +2330,23 @@ type Generator
 			self.push()
 			let pattern = self.armPattern(arms.get(i).clone())
 			self.declareBound(pattern.bound)
-			if gives.isSome() 'value'
-				// The match is a binding's initial value, which gives an arm no type to fit.
-				let t = gives.clone().unwrap()
-				let value = self.typedOf(t, value: self.owned(t, depth: lower(depth)))
-				texts.push("{pattern.text} {kwGives} {value}")
-			end 'value' else 'statement'
-				let action = self.armAction(pattern.bound)
-				texts.push("{pattern.text} {kwThen} {action}")
-			end 'statement'
+			match goal 'goal'
+				value(t) then texts.push(self.givingArm(pattern.text, t: t, depth: depth))
+				statement then texts.push("{pattern.text} {kwThen} {self.armAction(pattern.bound)}")
+			end 'goal'
 			states.push(self.moveState())
 			self.pop()
 		end 'arms'
 		self.mergeMoves(states)
 		return texts
 	end 'armTexts'
+
+	// givingArm is an arm that gives an owned value of type t. Its match is a binding's initial value, which gives an arm no type
+	// to fit.
+	function givingArm(mutates self, pattern String, t Count, depth Depth) returns String
+		let value = self.typedOf(t, value: self.owned(t, depth: lower(depth)))
+		return "{pattern} {kwGives} {value}"
+	end 'givingArm'
 
 	// declareBound declares each of bound as a variable that borrows its value.
 	function declareBound(mutates self, bound ParamList)
@@ -2385,9 +2363,7 @@ type Generator
 			if b.t == tCount or b.t == tString then return printed(b.name)
 			if self.managed(b.t) 'managed'
 				if self.chance(50) 'assigned'
-					let target = self.place(b.t, mutable: true)
-					if target.isSome() 'some'
-						let p = target.unwrap()
+					if let p = try self.place(b.t, mutable: true) 'some'
 						if self.placeAt(p).src != kwSelf then return "{self.placeAt(p).src} = {b.name}.clone()"
 					end 'some'
 					return "_ = {b.name}.clone()"
@@ -2398,7 +2374,7 @@ type Generator
 	end 'armAction'
 
 	// Collections
-	function collectionVar(mutates self, kinds KindList) returns Option with Count
+	function collectionVar(mutates self, kinds KindList) returns Count throws Miss
 		var found = project.CountList.create(0)
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
@@ -2408,14 +2384,12 @@ type Generator
 				if self.tyAt(self.varAt(v).t).kind == kinds.get(k) then found.push(v)
 			end 'kinds'
 		end 'each'
-		if found.count() == 0 then return Option.none
-		return Option.some(self.pickIn(found))
+		if found.count() == 0 then throw Miss.notFound
+		return self.pickIn(found)
 	end 'collectionVar'
 
 	function actArray(mutates self, depth Depth) returns bool
-		let found = self.collectionVar(KindList from [Kind.kArray])
-		if not found.isSome() then return false
-		let v = found.unwrap()
+		let v = try self.collectionVar(KindList from [Kind.kArray]) otherwise return false
 		let name = self.varAt(v).name.clone()
 		let t = self.varAt(v).t
 		let elem = self.tyAt(t).argAt(0)
@@ -2468,8 +2442,7 @@ type Generator
 		let elem = self.tyAt(t).argAt(0)
 		// The element that get lends is read only (elementPlace), and a changeable array has it replaced by a set.
 		let mutable = self.varAt(v).mutable and self.tyAt(t).kind == Kind.kArray and self.varAt(v).frozen == 0
-		let found = self.elementOf(v, mutable: false)
-		let p = found.unwrap()
+		let p = try self.elementOf(v, mutable: false) otherwise panic("fuzz: an array that a statement works on lends no first element")
 		let src = self.placeAt(p).src.clone()
 		let collection = self.varAt(v).name.clone()
 		let n = self.pick(6)
@@ -2483,27 +2456,25 @@ type Generator
 		end 'copy' else if n < 5 and elem == tCount 'print'
 			self.line(printed(src))
 		end 'print' else 'other'
-			let ri = self.recordIndex(elem)
-			if ri.isSome() and mutable 'record'
-				let r = ri.unwrap()
-				for k in 0 upto self.recordAt(r).fields.count() 'fields'
-					if self.recordAt(r).fieldAt(k).isVar and self.recordAt(r).fieldAt(k).t == tCount 'count'
-						let fieldName = self.recordAt(r).fieldAt(k).name.clone()
-						let value = self.countExpr(1)
-						self.writeElementField(collection, at: "0", field: fieldName, value: value)
-						return
-					end 'count'
-				end 'fields'
-			end 'record'
+			if mutable 'writable'
+				if let r = try self.recordIndex(elem) 'record'
+					for k in 0 upto self.recordAt(r).fields.count() 'fields'
+						if self.recordAt(r).fieldAt(k).isVar and self.recordAt(r).fieldAt(k).t == tCount 'count'
+							let fieldName = self.recordAt(r).fieldAt(k).name.clone()
+							let value = self.countExpr(1)
+							self.writeElementField(collection, at: "0", field: fieldName, value: value)
+							return
+						end 'count'
+					end 'fields'
+				end 'record'
+			end 'writable'
 			self.line("_ = {src}.clone()")
 		end 'other'
 	end 'elementStatement'
 
 	function actElement(mutates self, depth Depth) returns bool
 		// An element of one collection passed with an argument that may change another, or the same one.
-		let found = self.collectionVar(allCollections())
-		if not found.isSome() then return false
-		let v = found.unwrap()
+		let v = try self.collectionVar(allCollections()) otherwise return false
 		let elem = self.elementTypeOf(self.varAt(v).t)
 		if self.tyAt(elem).kind == Kind.kSlotKey then return false
 		let mark = self.guardedBegin()
@@ -2514,22 +2485,20 @@ type Generator
 
 	// elementCall passes the first element of a collection to a function that takes one, or copies it.
 	function elementCall(mutates self, v Count, elem Count)
-		let found = self.elementOf(v, mutable: false)
-		if not found.isSome() 'none'
+		let found = try self.elementOf(v, mutable: false) otherwise 'none'
 			self.line(printNothing)
 			return
 		end 'none'
-		let src = self.placeAt(found.unwrap()).src.clone()
+		let src = self.placeAt(found).src.clone()
 		if elem == tCount or elem == tString 'printable'
 			self.line(printed(src))
 			return
 		end 'printable'
 		for f in 0 upto fns.count() 'fns'
 			if self.fnAt(f).params.count() >= 1 and self.fnAt(f).paramAt(0).t == elem and self.fnAt(f).paramAt(0).conv == "" 'takes'
-				let text = self.callTextFirst(f, first: src, depth: 2)
-				if text.isSome() 'called'
+				if let text = try self.callTextFirst(f, first: src, depth: 2) 'called'
 					let producesValue = self.fnAt(f).hasRet
-					self.writeCall(text.unwrap(), hasValue: producesValue)
+					self.writeCall(text, hasValue: producesValue)
 					return
 				end 'called'
 			end 'takes'
@@ -2538,19 +2507,16 @@ type Generator
 	end 'elementCall'
 
 	function actSlotMap(mutates self, depth Depth) returns bool
-		let found = self.mutableCollection(Kind.kSlotMap)
-		if not found.isSome() then return false
-		let v = found.unwrap()
+		let v = try self.mutableCollection(Kind.kSlotMap) otherwise return false
 		let name = self.varAt(v).name.clone()
 		let elem = self.tyAt(self.varAt(v).t).argAt(0)
 		let n = self.pick(6)
 		if n < 2 'insert'
 			self.insertKey(name, e: elem)
 		end 'insert' else if n < 3 'remove'
-			let held = self.placeOf(Kind.kSlotKey, e: elem, mutable: false)
-			if held.isSome() 'some'
+			if let held = try self.placeOf(Kind.kSlotKey, e: elem, mutable: false) 'some'
 				let kept = self.fresh("v")
-				let key = self.placeAt(held.unwrap()).src.clone()
+				let key = self.placeAt(held).src.clone()
 				let fallback = self.owned(elem, depth: 2)
 				self.line("{kwLet} {kept} = {kwTry} {name}.remove({key}) {kwOtherwise} {fallback}")
 				_ = self.declare(kept, t: elem, owned: true, mutable: false)
@@ -2562,9 +2528,8 @@ type Generator
 			self.elementStatement2(v)
 			self.guardedEnd(mark)
 		end 'element' else if n < 5 'contains'
-			let held = self.placeOf(Kind.kSlotKey, e: elem, mutable: false)
-			if held.isSome() 'some'
-				self.line(printed("{name}.contains({self.placeAt(held.unwrap()).src})"))
+			if let held = try self.placeOf(Kind.kSlotKey, e: elem, mutable: false) 'some'
+				self.line(printed("{name}.contains({self.placeAt(held).src})"))
 				return true
 			end 'some'
 			return false
@@ -2575,10 +2540,9 @@ type Generator
 	end 'actSlotMap'
 
 	// mutableCollection is a variable in scope of the kind of collection, where the one collectionVar finds is mutable.
-	function mutableCollection(mutates self, kind Kind) returns Option with Count
-		let found = self.collectionVar(KindList from [kind])
-		if not found.isSome() then return Option.none
-		if not self.varAt(found.clone().unwrap()).mutable then return Option.none
+	function mutableCollection(mutates self, kind Kind) returns Count throws Miss
+		let found = try self.collectionVar(KindList from [kind])
+		if not self.varAt(found).mutable then throw Miss.notFound
 		return found
 	end 'mutableCollection'
 
@@ -2597,12 +2561,11 @@ type Generator
 		let elem = self.elementTypeOf(self.varAt(v).t)
 		// A list's element is read only (elementPlace).
 		let mutable = self.varAt(v).mutable and self.tyAt(self.varAt(v).t).kind != Kind.kList
-		let found = self.elementOf(v, mutable: mutable)
-		if not found.isSome() 'none'
+		let found = try self.elementOf(v, mutable: mutable) otherwise 'none'
 			self.line(printNothing)
 			return
 		end 'none'
-		let src = self.placeAt(found.unwrap()).src.clone()
+		let src = self.placeAt(found).src.clone()
 		let n = self.pick(4)
 		if n < 1 and mutable 'assign'
 			let value = self.owned(elem, depth: 1)
@@ -2643,9 +2606,7 @@ type Generator
 	// out of either end or of an index, writes a field of an element that get lends, does something with the first element,
 	// or prints the count.
 	function actList(mutates self, depth Depth) returns bool
-		let found = self.mutableCollection(Kind.kList)
-		if not found.isSome() then return false
-		let v = found.unwrap()
+		let v = try self.mutableCollection(Kind.kList) otherwise return false
 		let name = self.varAt(v).name.clone()
 		let element = self.tyAt(self.varAt(v).t).argAt(0)
 		let n = self.pick(10)
@@ -2686,9 +2647,7 @@ type Generator
 	// false, where the element is no record with a field to assign.
 	function lentWrite(mutates self, v Count) returns bool
 		let elem = self.tyAt(self.varAt(v).t).argAt(0)
-		let ri = self.recordIndex(elem)
-		if not ri.isSome() then return false
-		let r = ri.unwrap()
+		let r = try self.recordIndex(elem) otherwise return false
 		let assignable = self.assignableFields(r, smallOnly: false)
 		let smalls = self.assignableFields(r, smallOnly: true)
 		if assignable.count() == 0 then return false
@@ -2752,10 +2711,8 @@ type Generator
 	end 'readField'
 
 	function actBox(mutates self, depth Depth) returns bool
-		let found = self.recordPlace(true)
-		if not found.isSome() then return false
-		let p = found.unwrap()
-		let ri = self.recordIndex(self.placeAt(p).t).unwrap()
+		let p = try self.recordPlace(true) otherwise return false
+		let ri = try self.recordIndex(self.placeAt(p).t) otherwise panic("fuzz: a place of a box with no record")
 		let item = self.recordAt(ri).fieldAt(0).t
 		let src = self.placeAt(p).src.clone()
 		let n = self.pick(3)
@@ -2775,23 +2732,18 @@ type Generator
 		let n = self.pick(4)
 		if n == 0 'grow'
 			let meterT = self.meterType()
-			let m = self.assignedPlace(meterT)
-			if m.isSome() 'some'
-				self.line("growTwice({self.placeAt(m.unwrap()).src})")
+			if let m = try self.assignedPlace(meterT) 'some'
+				self.line("growTwice({self.placeAt(m).src})")
 				return true
 			end 'some'
 		end 'grow' else if n == 1 'overwrite'
-			let a = self.valuePlace(true)
-			if not a.isSome() then return false
-			let p = a.unwrap()
+			let p = try self.valuePlace(true) otherwise return false
 			let t = self.placeAt(p).t
 			let value = self.owned(t, depth: 1)
 			self.line("overwrite({self.placeAt(p).src}, value: {value})")
 			return true
 		end 'overwrite' else if n == 2 'keep'
-			let picked = self.valueType()
-			if not picked.isSome() then return false
-			let t = picked.unwrap()
+			let t = try self.valueType() otherwise return false
 			if not self.managed(t) then return false
 			let name = self.fresh("v")
 			let value = self.owned(t, depth: 2)
@@ -2799,9 +2751,7 @@ type Generator
 			_ = self.declare(name, t: t, owned: true, mutable: false)
 			return true
 		end 'keep' else 'pass2'
-			let picked = self.valueType()
-			if not picked.isSome() then return false
-			let t = picked.unwrap()
+			let t = try self.valueType() otherwise return false
 			let name = self.fresh("v")
 			let first = self.owned(t, depth: 1)
 			let second = self.owned(t, depth: 1)
@@ -2922,11 +2872,10 @@ type Generator
 		fns.push(Fn.make(name, params: params, hasRet: hasFnRet, ret: fnRet, recv: ""))
 	end 'writeFunction'
 
-	// takes has main call the function name of a part where a seed draws one, and adds its declarations to parts. It comes
-	// before start, which writes main.
-	function takes(mutates self, name String, consumes drawn Option with StringList, mutates parts StringList)
-		if not drawn.isSome() then return
-		parts.append(drawn.unwrap())
+	// takes has main call the function name of a part that a seed drew, and adds its declarations to parts. It comes before
+	// start, which writes main.
+	function takes(mutates self, name String, consumes drawn StringList, mutates parts StringList)
+		parts.append(drawn)
 		sections.push(name.clone())
 	end 'takes'
 
@@ -2979,8 +2928,9 @@ type Generator
 		if self.chance(70) 'list'
 			elem = self.elementType()
 			if self.chance(60) 'writable'
-				let found = self.writableRecord()
-				if found.isSome() then elem = found.unwrap()
+				if let found = try self.writableRecord() 'found'
+					elem = found
+				end 'found'
 			end 'writable'
 			let l = self.declareCollection(Kind.kList, e: elem)
 			self.addElement(l, e: elem, add: "append")
@@ -3008,16 +2958,16 @@ type Generator
 
 	// writableRecord is a record with a field to assign, for a list whose elements lentWrite writes: one with a Small field
 	// where there is one, more often than not.
-	function writableRecord(mutates self) returns Option with Count
+	function writableRecord(mutates self) returns Count throws Miss
 		var found = project.CountList.create(0)
 		var smalls = project.CountList.create(0)
 		for i in 0 upto records.count() 'records'
 			if self.assignableFields(i, smallOnly: false).count() > 0 then found.push(records.get(i).t)
 			if self.assignableFields(i, smallOnly: true).count() > 0 then smalls.push(records.get(i).t)
 		end 'records'
-		if smalls.count() > 0 and self.chance(85) then return Option.some(self.pickIn(smalls))
-		if found.count() == 0 then return Option.none
-		return Option.some(self.pickIn(found))
+		if smalls.count() > 0 and self.chance(85) then return self.pickIn(smalls)
+		if found.count() == 0 then throw Miss.notFound
+		return self.pickIn(found)
 	end 'writableRecord'
 
 	// assignableFields are the indexes of the var fields of the record ri, or only those of them that are Small.
@@ -3031,7 +2981,7 @@ type Generator
 	end 'assignableFields'
 
 	// recordPlace is a mutable place of a record with fields, or of a box when boxes.
-	function recordPlace(mutates self, boxes bool) returns Option with Count
+	function recordPlace(mutates self, boxes bool) returns Count throws Miss
 		var found = project.CountList.create(0)
 		for i in 0 upto records.count() 'records'
 			let rt = self.recordAt(i).t
@@ -3039,12 +2989,12 @@ type Generator
 			if boxes then wanted = self.isBox(rt)
 			if wanted then found.append(self.places(rt, mutable: true))
 		end 'records'
-		if found.count() == 0 then return Option.none
-		return Option.some(self.pickIn(found))
+		if found.count() == 0 then throw Miss.notFound
+		return self.pickIn(found)
 	end 'recordPlace'
 
 	// anyPlace is a place of any managed type that is in scope, to be borrowed.
-	function anyPlace(mutates self, mutable bool) returns Option with Count
+	function anyPlace(mutates self, mutable bool) returns Count throws Miss
 		var found = project.CountList.create(0)
 		let seen = self.visible()
 		for i in 0 upto seen.count() 'each'
@@ -3054,9 +3004,7 @@ type Generator
 			if name != kwSelf or not mutable 'whole'
 				found.push(self.addPlace(Place.new(name.clone(), t: self.varAt(v).t, root: v, mutable: false, whole: true)))
 			end 'whole'
-			let ri = self.recordIndex(self.varAt(v).t)
-			if ri.isSome() 'record'
-				let r = ri.unwrap()
+			if let r = try self.recordIndex(self.varAt(v).t) 'record'
 				for k in 0 upto self.recordAt(r).fields.count() 'fields'
 					if self.managed(self.recordAt(r).fieldAt(k).t) and (not mutable or self.recordAt(r).fieldAt(k).isVar) 'field'
 						let fieldName = self.recordAt(r).fieldAt(k).name.clone()
@@ -3065,35 +3013,30 @@ type Generator
 				end 'fields'
 			end 'record'
 		end 'each'
-		if found.count() == 0 then return Option.none
-		return Option.some(self.pickIn(found))
+		if found.count() == 0 then throw Miss.notFound
+		return self.pickIn(found)
 	end 'anyPlace'
 
 	// actBoth passes a borrowed place and a place that is changed to a generic function that reads the first after it changed the
 	// second: a borrow into what is changed is a use after free. The checker has to see the overlap.
 	function actBoth(mutates self, depth Depth) returns bool
-		let found = self.collectionVar(allCollections())
-		if found.isSome() 'collection'
+		if let v = try self.collectionVar(allCollections()) 'collection'
 			if self.chance(40) 'element'
-				let v = found.unwrap()
 				let mark = self.guardedBegin()
 				self.bothElement(v)
 				self.guardedEnd(mark)
 				return true
 			end 'element'
 		end 'collection'
-		let borrowed = self.anyPlace(false)
-		if not borrowed.isSome() then return false
-		return self.bothWith(borrowed.unwrap())
+		let borrowed = try self.anyPlace(false) otherwise return false
+		return self.bothWith(borrowed)
 	end 'actBoth'
 
 	function bothElement(mutates self, v Count)
-		let found = self.elementOf(v, mutable: false)
-		if not found.isSome() 'none'
+		let p = try self.elementOf(v, mutable: false) otherwise 'none'
 			self.line(printNothing)
 			return
 		end 'none'
-		let p = found.unwrap()
 		if not self.managed(self.placeAt(p).t) 'plain'
 			self.line(printNothing)
 			return
@@ -3102,15 +3045,11 @@ type Generator
 	end 'bothElement'
 
 	function bothWith(mutates self, borrowed Count) returns bool
-		let found = self.anyPlace(true)
-		if not found.isSome() then return false
-		var changed = found.unwrap()
+		var changed = try self.anyPlace(true) otherwise return false
 		let adversarial = self.adversarial()
 		if adversarial 'adversarial'
 			let borrowedT = self.placeAt(borrowed).t
-			let c = self.collectionOf(borrowedT)
-			if c.isSome() 'collection'
-				let root = c.unwrap()
+			if let root = try self.collectionOf(borrowedT) 'collection'
 				if self.varAt(root).mutable 'mutable'
 					changed = self.addPlace(Place.new(self.varAt(root).name.clone(), t: self.varAt(root).t, root: root, mutable: false, whole: false))
 				end 'mutable'
@@ -3134,9 +3073,7 @@ type Generator
 
 	// actSet declares a variable with no value and has a function that takes it as a sets parameter initialise it.
 	function actSet(mutates self, depth Depth) returns bool
-		let found = self.valuePlace(false)
-		if not found.isSome() then return false
-		let p = found.unwrap()
+		let p = try self.valuePlace(false) otherwise return false
 		let t = self.placeAt(p).t
 		let name = self.fresh("v")
 		self.line("{kwVar} {name} {kwAs} {self.tyAt(t).src}")
@@ -3257,7 +3194,7 @@ type Generator
 
 	// passTarget is now and then a function written before whose one lazy parameter has type t, to pass a read on to; with
 	// needsValue, one that returns a value.
-	function passTarget(mutates self, t Count, needsValue bool) returns Option with Count
+	function passTarget(mutates self, t Count, needsValue bool) returns Count throws Miss
 		var earlier = project.CountList.create(0)
 		for i in 0 upto lazyFns.count() 'earlier'
 			let params = lazyFns.get(i).params.clone()
@@ -3265,8 +3202,8 @@ type Generator
 			if needsValue and not lazyFns.get(i).hasRet then continue 'earlier'
 			earlier.push(i)
 		end 'earlier'
-		if earlier.count() == 0 or not self.chance(30) then return Option.none
-		return Option.some(self.pickIn(earlier))
+		if earlier.count() == 0 or not self.chance(30) then throw Miss.notFound
+		return self.pickIn(earlier)
 	end 'passTarget'
 
 	// passedCall is a call of the function at, which takes the lazy parameter param for its own.
@@ -3289,9 +3226,7 @@ type Generator
 
 	// lazyRead writes a statement that reads the lazy parameter param of type t.
 	function lazyRead(mutates self, t Count, param String)
-		let target = self.passTarget(t, needsValue: false)
-		if target.isSome() 'passed'
-			let at = target.unwrap()
+		if let at = try self.passTarget(t, needsValue: false) 'passed'
 			let valued = (try lazyFns.get(at) otherwise panic("lazyFns: index out of range")).hasRet
 			let call = self.passedCall(at, param: param)
 			self.writeCall(call, hasValue: valued)
@@ -3309,8 +3244,9 @@ type Generator
 
 	// lazyValue is an expression that reads the lazy parameter param of type t and can stand in a string.
 	function lazyValue(mutates self, t Count, param String) returns String
-		let target = self.passTarget(t, needsValue: true)
-		if target.isSome() then return self.passedCall(target.unwrap(), param: param)
+		if let target = try self.passTarget(t, needsValue: true) 'target'
+			return self.passedCall(target, param: param)
+		end 'target'
 		if self.scalar(t) or t == tString then return self.shownRead(t, param: param)
 		return "measured({param})"
 	end 'lazyValue'
@@ -3446,10 +3382,12 @@ type Generator
 		for param in f.params 'params'
 			if param.defaultText != "" and not self.chance(70) then continue 'params'
 			lazily = true
-			let arg = self.lazyArgument(param.t, roots: roots)
+			let arg = try self.lazyArgument(param.t, roots: roots) otherwise 'none'
+				lazily = false
+				return false
+			end 'none'
 			lazily = false
-			if not arg.isSome() then return false
-			parts.push("{param.name}: {arg.unwrap()}")
+			parts.push("{param.name}: {arg}")
 		end 'params'
 		if f.changes 'changes'
 			var changed = ""
@@ -3478,34 +3416,35 @@ type Generator
 	// lazyArgument is an argument for a lazy parameter of type t that reads the caller's places, whose variables it adds to
 	// roots: a place, a call of a function whose arguments are places, a copy, or a string made of a place. A careless program
 	// passes any call, which may change or move what it reads.
-	function lazyArgument(mutates self, t Count, mutates roots project.CountList) returns Option with String
-		if self.careless() then return self.callReturning(t, depth: 1)
+	function lazyArgument(mutates self, t Count, mutates roots project.CountList) returns String throws Miss
+		if self.careless() then return try self.callReturning(t, depth: 1)
 		let form = self.pick(3)
 		if form == 1 'call'
-			let call = self.lazyCall(t, roots: roots)
-			if call.isSome() then return call
+			if let call = try self.lazyCall(t, roots: roots) 'called'
+				return call
+			end 'called'
 		end 'call'
 		let ps = self.places(t, mutable: false)
 		if ps.count() > 0 'place'
 			let pl = self.pickIn(ps)
 			roots.push(self.placeAt(pl).root)
-			if form == 2 and self.managed(t) then return Option.some("{self.placeAt(pl).src}.clone()")
-			return Option.some(self.placeAt(pl).src.clone())
+			if form == 2 and self.managed(t) then return "{self.placeAt(pl).src}.clone()"
+			return self.placeAt(pl).src.clone()
 		end 'place'
 		if t == tString 'text'
 			let shown = self.places(tCount, mutable: false)
-			if shown.count() == 0 then return Option.some(quoted("lazy text"))
+			if shown.count() == 0 then return quoted("lazy text")
 			let pl = self.pickIn(shown)
 			roots.push(self.placeAt(pl).root)
-			return Option.some(quoted("lazy {braced(self.placeAt(pl).src)}"))
+			return quoted("lazy {braced(self.placeAt(pl).src)}")
 		end 'text'
-		if t == tCount then return Option.some("{literal(self.pick(10))} {kwAs} Count")
-		if t == tBool then return Option.some(kwFalse.clone())
-		return Option.none
+		if t == tCount then return "{literal(self.pick(10))} {kwAs} Count"
+		if t == tBool then return kwFalse.clone()
+		throw Miss.notFound
 	end 'lazyArgument'
 
 	// lazyCall is a call of a function that returns t and takes each of its parameters with no convention, a place for each.
-	function lazyCall(mutates self, t Count, mutates roots project.CountList) returns Option with String
+	function lazyCall(mutates self, t Count, mutates roots project.CountList) returns String throws Miss
 		var candidates = project.CountList.create(0)
 		for i in 0 upto fns.count() 'fns'
 			if not fns.get(i).hasRet or fns.get(i).ret != t then continue 'fns'
@@ -3515,13 +3454,13 @@ type Generator
 			end 'params'
 			if plain then candidates.push(i)
 		end 'fns'
-		if candidates.count() == 0 then return Option.none
+		if candidates.count() == 0 then throw Miss.notFound
 		let f = self.pickIn(candidates)
 		let params = self.fnAt(f).params.clone()
 		var parts = StringList.create(0)
 		for k in 0 upto params.count() 'params'
 			let ps = self.places(params.get(k).t, mutable: false)
-			if ps.count() == 0 then return Option.none
+			if ps.count() == 0 then throw Miss.notFound
 			let pl = self.pickIn(ps)
 			roots.push(self.placeAt(pl).root)
 			if k == 0 'first'
@@ -3530,15 +3469,13 @@ type Generator
 				parts.push("{params.get(k).name}: {self.placeAt(pl).src}")
 			end 'labelled'
 		end 'params'
-		return Option.some("{self.fnAt(f).name}({parts.joined(separator: ", ")})")
+		return "{self.fnAt(f).name}({parts.joined(separator: ", ")})"
 	end 'lazyCall'
 
 	// actTargetHold assigns to a part of an element with a value that changes the collection: the address of the element is
 	// taken before the value is computed, so the store would land where the element used to be.
 	function actTargetHold(mutates self, depth Depth) returns bool
-		let found = self.collectionVar(allCollections())
-		if not found.isSome() then return false
-		let v = found.unwrap()
+		let v = try self.collectionVar(allCollections()) otherwise return false
 		if not self.varAt(v).mutable or carelessPercent == 0 then return false
 		let mark = self.guardedBegin()
 		self.targetHold(v)
@@ -3549,12 +3486,11 @@ type Generator
 	function targetHold(mutates self, v Count)
 		let t = self.varAt(v).t
 		let elem = self.elementTypeOf(t)
-		let found = self.elementOf(v, mutable: true)
-		if not found.isSome() 'none'
+		let found = try self.elementOf(v, mutable: true) otherwise 'none'
 			self.line(printNothing)
 			return
 		end 'none'
-		var target = self.placeAt(found.unwrap()).src.clone()
+		var target = self.placeAt(found).src.clone()
 		if elem == tCount 'whole'
 			// An element, which get lends, is assigned only through a field, since a try with a value on a failure covers
 			// no assignment's target (E2001).
@@ -3562,12 +3498,10 @@ type Generator
 			return
 		end 'whole'
 		if elem != tCount 'record'
-			let ri = self.recordIndex(elem)
-			if not ri.isSome() 'plain'
+			let r = try self.recordIndex(elem) otherwise 'plain'
 				self.line(printNothing)
 				return
 			end 'plain'
-			let r = ri.unwrap()
 			var located = false
 			for k in 0 upto self.recordAt(r).fields.count() 'fields'
 				if self.recordAt(r).fieldAt(k).t == tCount and self.recordAt(r).fieldAt(k).isVar 'count'
@@ -3617,13 +3551,8 @@ type Generator
 		for i in 0 upto seen.count() 'each'
 			let v = seen.get(i)
 			let changeable = self.varAt(v).mutable
-			let first = self.elementPlace(v, mutable: changeable)
-			if not first.isSome() then continue 'each'
-			var walked = project.CountList.create(0)
-			self.walk(walked, p: first.unwrap(), accept: accept, depth: 2)
-			for k in 0 upto walked.count() 'walked'
-				if not mutable or self.placeAt(walked.get(k)).mutable then found.push(walked.get(k))
-			end 'walked'
+			let first = try self.elementPlace(v, mutable: changeable) otherwise continue 'each'
+			self.walkFor(found, p: first, accept: accept, depth: 2, mutable: mutable)
 		end 'each'
 		return found
 	end 'pathPlaces'
@@ -3643,7 +3572,7 @@ type Generator
 
 	// siblingCall is a call that gives result, of type t, and is written after the borrowed place in one expression. With broken
 	// set it changes or consumes the place or what it lies in; otherwise it reads them or works on another variable.
-	function siblingCall(mutates self, borrowed Count, t Count, result String, broken bool) returns Option with String
+	function siblingCall(mutates self, borrowed Count, t Count, result String, broken bool) returns String throws Miss
 		let path = self.around(borrowed)
 		var calls = SiblingList.create(0)
 		if broken 'broken'
@@ -3654,18 +3583,20 @@ type Generator
 				if self.tyAt(self.placeAt(q).t).kind == Kind.kArray 'array'
 					calls.push(Sibling.make(SiblingKind.erase, src: self.placeAt(q).src.clone(), name: "", v: 0))
 				end 'array'
-				let m = self.stringMethod(self.placeAt(q).t, recv: kwMutates)
-				if m.isSome() and t == tString 'method'
-					calls.push(Sibling.make(SiblingKind.mutatingMethod, src: self.placeAt(q).src.clone(), name: m.unwrap(), v: 0))
-				end 'method'
+				if let m = try self.stringMethod(self.placeAt(q).t, recv: kwMutates) 'm'
+					if t == tString 'method'
+						calls.push(Sibling.make(SiblingKind.mutatingMethod, src: self.placeAt(q).src.clone(), name: m, v: 0))
+					end 'method'
+				end 'm'
 			end 'each'
 			let root = self.placeAt(borrowed).root
 			if self.movesFrom(root) 'moves'
 				calls.push(Sibling.make(SiblingKind.swallow, src: "", name: "", v: root))
-				let m = self.stringMethod(self.varAt(root).t, recv: kwConsumes)
-				if m.isSome() and t == tString 'method'
-					calls.push(Sibling.make(SiblingKind.consumingMethod, src: "", name: m.unwrap(), v: root))
-				end 'method'
+				if let m = try self.stringMethod(self.varAt(root).t, recv: kwConsumes) 'm'
+					if t == tString 'method'
+						calls.push(Sibling.make(SiblingKind.consumingMethod, src: "", name: m, v: root))
+					end 'method'
+				end 'm'
 			end 'moves'
 		end 'broken' else 'reading'
 			for i in 0 upto path.count() 'each'
@@ -3685,21 +3616,21 @@ type Generator
 				if self.movesFrom(v) then calls.push(Sibling.make(SiblingKind.swallow, src: "", name: "", v: v))
 			end 'each'
 		end 'reading'
-		if calls.count() == 0 then return Option.none
+		if calls.count() == 0 then throw Miss.notFound
 		let c = (try calls.get(self.pick(calls.count())) otherwise panic("fuzz: a pick from an empty list")).clone()
-		if c.kind == SiblingKind.rebuild then return Option.some("rebuildReturning({c.src}, result: {result})")
-		if c.kind == SiblingKind.erase then return Option.some("eraseReturning({c.src}, result: {result})")
-		if c.kind == SiblingKind.mutatingMethod then return Option.some("{c.src}.{c.name}()")
+		if c.kind == SiblingKind.rebuild then return "rebuildReturning({c.src}, result: {result})"
+		if c.kind == SiblingKind.erase then return "eraseReturning({c.src}, result: {result})"
+		if c.kind == SiblingKind.mutatingMethod then return "{c.src}.{c.name}()"
 		if c.kind == SiblingKind.swallow 'swallow'
 			self.setMoved(c.v, moved: true)
 			// The variable is typed, as look's place is, so that a match or a conditional of literals fixes T.
-			return Option.some("swallowReturning({self.typedOf(self.varAt(c.v).t, value: self.varAt(c.v).name)}, result: {result})")
+			return "swallowReturning({self.typedOf(self.varAt(c.v).t, value: self.varAt(c.v).name)}, result: {result})"
 		end 'swallow'
 		if c.kind == SiblingKind.consumingMethod 'consuming'
 			self.setMoved(c.v, moved: true)
-			return Option.some("{self.varAt(c.v).name}.{c.name}()")
+			return "{self.varAt(c.v).name}.{c.name}()"
 		end 'consuming'
-		return Option.some("lookReturning({c.src}, result: {result})")
+		return "lookReturning({c.src}, result: {result})"
 	end 'siblingCall'
 
 	// movesFrom says whether the variable can be given away at this point.
@@ -3720,46 +3651,39 @@ type Generator
 	end 'textTail'
 
 	// stringMethod is the method of a record that gives a String and has the convention, if there is one.
-	function stringMethod(t Count, recv String) returns Option with String
-		let ri = self.recordIndex(t)
-		if not ri.isSome() then return Option.none
-		let r = ri.unwrap()
+	function stringMethod(t Count, recv String) returns String throws Miss
+		let r = try self.recordIndex(t)
 		for method in self.recordAt(r).methods 'each'
 			let m = method.clone()
-			if m.hasRet and m.ret == tString and m.recv == recv and m.params.count() == 0 'found'
-				return Option.some(m.name.clone())
-			end 'found'
+			if m.hasRet and m.ret == tString and m.recv == recv and m.params.count() == 0 then return m.name.clone()
 		end 'each'
-		return Option.none
+		throw Miss.notFound
 	end 'stringMethod'
 
 	// heldCompare is a comparison of a place with a later operand, which is a call, another place or a literal. A comparison
 	// written inside a condition has no guard to put elements behind, so it takes none.
-	function heldCompare(mutates self, broken bool, elements bool) returns Option with String
-		let picked = self.heldLeft(elements)
-		if not picked.isSome() then return Option.none
-		let left = picked.unwrap()
-		let later = self.laterOperand(left, broken: broken)
-		if not later.isSome() then return Option.none
+	function heldCompare(mutates self, broken bool, elements bool) returns String throws Miss
+		let left = try self.heldLeft(elements)
+		let later = try self.laterOperand(left, broken: broken)
 		self.takeGuards(left)
 		let op = self.equality()
 		if not self.varAt(self.placeAt(left).root).moved 'held'
 			if self.chance(20) 'swapped'
 				// The call is evaluated first, so the place is read after whatever it did, which is only a legal read when the
 				// call did not give the place away.
-				return Option.some("{later.unwrap()} {op} {self.placeAt(left).src}")
+				return "{later} {op} {self.placeAt(left).src}"
 			end 'swapped'
 		end 'held'
-		return Option.some("{self.placeAt(left).src} {op} {later.unwrap()}")
+		return "{self.placeAt(left).src} {op} {later}"
 	end 'heldCompare'
 
 	// heldLeft is a place of a String, or less often of a Count, on a path that may be held, to read first.
-	function heldLeft(mutates self, elements bool) returns Option with Count
+	function heldLeft(mutates self, elements bool) returns Count throws Miss
 		var accept = Accept.of(tString)
 		if self.chance(15) then accept = Accept.of(tCount)
 		let candidates = self.pathPlaces(accept, mutable: false, elements: elements)
-		if candidates.count() == 0 then return Option.none
-		return Option.some(self.pickIn(candidates))
+		if candidates.count() == 0 then throw Miss.notFound
+		return self.pickIn(candidates)
 	end 'heldLeft'
 
 	// equality is one of the two equality operators.
@@ -3778,20 +3702,22 @@ type Generator
 		self.line("{kwEnd} {label}")
 	end 'printIf'
 
-	function laterOperand(mutates self, left Count, broken bool) returns Option with String
+	function laterOperand(mutates self, left Count, broken bool) returns String throws Miss
 		var result = quoted("s{self.pick(3)}")
 		let leftT = self.placeAt(left).t
 		if leftT == tCount then result = typed(Kind.kCount, value: literal(self.pick(3)))
 		let n = self.pick(10)
-		if n < 6 then return self.siblingCall(left, t: leftT, result: result, broken: broken)
+		if n < 6 then return try self.siblingCall(left, t: leftT, result: result, broken: broken)
 		if n < 8 and leftT == tString 'call'
-			let c = self.callReturning(tString, depth: 2)
-			if c.isSome() then return c
+			if let c = try self.callReturning(tString, depth: 2) 'called'
+				return c
+			end 'called'
 		end 'call' else if n < 9 'place'
-			let p = self.place(leftT, mutable: false)
-			if p.isSome() then return Option.some(self.placeAt(p.unwrap()).src.clone())
+			if let p = try self.place(leftT, mutable: false) 'p'
+				return self.placeAt(p).src.clone()
+			end 'p'
 		end 'place'
-		return Option.some(result)
+		return result
 	end 'laterOperand'
 
 	// actHeldCompare writes a comparison as a condition, as a printed value or as a bool that is kept.
@@ -3799,9 +3725,7 @@ type Generator
 		let broken = self.heldBroken()
 		var wrote = false
 		let mark = self.guardedBegin()
-		let found = self.heldCompare(broken, elements: true)
-		if found.isSome() 'some'
-			let text = found.unwrap()
+		if let text = try self.heldCompare(broken, elements: true) 'some'
 			wrote = true
 			let n = self.pick(3)
 			if n == 0 'condition'
@@ -3822,40 +3746,35 @@ type Generator
 	// with no text between them. Lowering joins the parts from the left, so the first stays a borrow while the call runs, whereas
 	// a text between the parts is joined to the first at once. A scalar first part is converted at once as well, and a call that
 	// comes first leaves nothing borrowed.
-	function heldInterpolation(mutates self, broken bool, elements bool) returns Option with String
-		let picked = self.heldLeft(elements)
-		if not picked.isSome() then return Option.none
-		let left = picked.unwrap()
-		var call as Option with String
-		call = Option.none
-		var haveCall = false
-		if self.chance(15) 'direct'
-			call = self.callReturning(tString, depth: 2)
-			haveCall = call.isSome()
-		end 'direct'
-		if not haveCall 'sibling'
-			let result = quoted("s{self.pick(3)}")
-			call = self.siblingCall(left, t: tString, result: result, broken: broken)
-			haveCall = call.isSome()
-		end 'sibling'
-		if not haveCall then return Option.none
+	function heldInterpolation(mutates self, broken bool, elements bool) returns String throws Miss
+		let left = try self.heldLeft(elements)
+		let callText = try self.heldCall(left, broken: broken)
 		self.takeGuards(left)
-		let callText = call.unwrap()
 		let leftSrc = self.placeAt(left).src.clone()
 		if not self.varAt(self.placeAt(left).root).moved 'held'
-			if self.chance(15) then return Option.some("{braced(callText)}{braced(leftSrc)}")
+			if self.chance(15) then return "{braced(callText)}{braced(leftSrc)}"
 		end 'held'
-		if self.chance(15) then return Option.some("{braced(leftSrc)} {braced(callText)}")
-		return Option.some("{braced(leftSrc)}{braced(callText)}")
+		if self.chance(15) then return "{braced(leftSrc)} {braced(callText)}"
+		return "{braced(leftSrc)}{braced(callText)}"
 	end 'heldInterpolation'
 
+	// heldCall is the call that stands after the borrowed place left: now and then any that gives a String, else a sibling.
+	function heldCall(mutates self, left Count, broken bool) returns String throws Miss
+		if self.chance(15) 'direct'
+			if let call = try self.callReturning(tString, depth: 2) 'called'
+				return call
+			end 'called'
+		end 'direct'
+		let result = quoted("s{self.pick(3)}")
+		return try self.siblingCall(left, t: tString, result: result, broken: broken)
+	end 'heldCall'
+
 	// heldInterpolationCompare compares such a string with a literal.
-	function heldInterpolationCompare(mutates self, broken bool, elements bool) returns Option with String
-		let found = self.heldInterpolation(broken, elements: elements)
-		if not found.isSome() then return Option.none
+	function heldInterpolationCompare(mutates self, broken bool, elements bool) returns String throws Miss
+		let found = try self.heldInterpolation(broken, elements: elements)
 		let op = self.equality()
 		let which = self.pick(3)
-		return Option.some("\"{found.unwrap()}\" {op} \"s{which}\"")
+		return "\"{found}\" {op} \"s{which}\""
 	end 'heldInterpolationCompare'
 
 	// actHeldInterpolation uses such a string where strings are used: printed, kept, passed as an argument and compared.
@@ -3865,25 +3784,22 @@ type Generator
 		let mark = self.guardedBegin()
 		let n = self.pick(4)
 		if n == 0 'printed'
-			let found = self.heldInterpolation(broken, elements: true)
-			if found.isSome() 'some'
-				self.line(printedText(found.unwrap()))
+			if let found = try self.heldInterpolation(broken, elements: true) 'some'
+				self.line(printedText(found))
 				wrote = true
 			end 'some'
 		end 'printed' else if n < 3 'kept'
-			let found = self.heldInterpolation(broken, elements: true)
-			if found.isSome() 'some'
+			if let found = try self.heldInterpolation(broken, elements: true) 'some'
 				let name = self.fresh("v")
-				var value = "\"{found.unwrap()}\""
+				var value = "\"{found}\""
 				if n == 2 then value = "keep({value})"
 				self.line("{kwLet} {name} = {value}")
 				_ = self.declare(name, t: tString, owned: true, mutable: false)
 				wrote = true
 			end 'some'
 		end 'kept' else 'compared'
-			let found = self.heldInterpolationCompare(broken, elements: true)
-			if found.isSome() 'some'
-				self.printIf(found.unwrap())
+			if let found = try self.heldInterpolationCompare(broken, elements: true) 'some'
+				self.printIf(found)
 				wrote = true
 			end 'some'
 		end 'compared'
@@ -3919,9 +3835,8 @@ type Generator
 	// sharedExpr is a new owner of a frozen value: a share of one that is in scope, or a new one.
 	function sharedExpr(mutates self, t Count, depth Depth) returns String
 		let inner = self.tyAt(t).argAt(0)
-		let found = self.place(t, mutable: false)
-		if found.isSome() 'share'
-			if self.chance(35) then return "share({self.placeAt(found.unwrap()).src})"
+		if let found = try self.place(t, mutable: false) 'share'
+			if self.chance(35) then return "share({self.placeAt(found).src})"
 		end 'share'
 		let value = self.owned(inner, depth: lower(depth))
 		return "freeze({value})"
@@ -4010,8 +3925,9 @@ type Generator
 		var found = HeldRecords.create(0)
 		for i in 0 upto order.count() 'each'
 			let v = try all.get(order.get(i)) otherwise panic("fuzz: a shuffled index past the end")
-			let ri = self.recordIndex(self.tyAt(self.varAt(v).t).argAt(0))
-			if ri.isSome() then found.push(HeldRecord.make(v, ri: ri.unwrap()))
+			if let ri = try self.recordIndex(self.tyAt(self.varAt(v).t).argAt(0)) 'ri'
+				found.push(HeldRecord.make(v, ri: ri))
+			end 'ri'
 		end 'each'
 		return found
 	end 'frozenRecords'

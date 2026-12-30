@@ -6,14 +6,6 @@ union LeftOut implements Error
 	because(why String)
 end 'LeftOut'
 
-// textOr is a text, or fallback where there is none.
-function textOr(consumes text Option with String, fallback String) returns String
-	return match consumes text 'text'
-		some(held) gives held
-		none gives fallback.clone()
-	end 'text'
-end 'textOr'
-
 typealias NamesById = table.IntMap with String
 
 typealias WrittenNames = table.StringMap with String
@@ -48,7 +40,7 @@ let resultPart = "result"
 let resultWords = "the result"
 
 // An assumption names no type and no parameter that stands where it is listed, so that those that say one thing are one group.
-let nullableForm = "`Option with` its type"
+let nullableForm = "`ForeignMaybeNull with` its type"
 
 let mayBeNullText = "may be null: pass `ForeignPointer.none`, or `ForeignPointer.constant(n)` where C gives a number a meaning"
 
@@ -73,9 +65,14 @@ end 'ExactName'
 
 let sizeName = "size_t"
 
-function optionText(of String) returns String
-	return "Option with {of}"
-end 'optionText'
+// maybeNullForm is what a choice writes before a type of the user's that may be null.
+function maybeNullForm() returns String
+	return "{ast.foreignMaybeNullName} with"
+end 'maybeNullForm'
+
+function maybeNullText(of String) returns String
+	return "{maybeNullForm()} {of}"
+end 'maybeNullText'
 
 function arrayText(of String) returns String
 	return "Array with {of}"
@@ -154,14 +151,14 @@ type Said
 	end 'nothing'
 
 	function has(word cheader.CAnnotationWord) returns bool
-		return self.find(word).isSome()
+		return try (self.find(word).word == word) otherwise false
 	end 'has'
 
-	function find(word cheader.CAnnotationWord) returns Option with cheader.CAnnotation
+	function find(word cheader.CAnnotationWord) returns cheader.CAnnotation throws Miss
 		for held in words 'words'
-			if held.word == word then return Option.some(held.clone())
+			if held.word == word then return held.clone()
 		end 'words'
-		return Option.none
+		throw Miss.notFound
 	end 'find'
 
 	function hasAny(among AnnotationWords) returns bool
@@ -194,26 +191,39 @@ type Said
 	end 'writes'
 
 	// readCount is the count that C reads, and writtenCount the one that it writes.
-	function readCount() returns Option with Counted
-		return self.countOf(readCountWords)
+	function readCount() returns Counted throws Miss
+		return try self.countOf(readCountWords)
 	end 'readCount'
 
-	function writtenCount() returns Option with Counted
-		return self.countOf(writtenCountWords)
+	function writtenCount() returns Counted throws Miss
+		return try self.countOf(writtenCountWords)
 	end 'writtenCount'
 
-	function countOf(counted AnnotationWords) returns Option with Counted
+	function countOf(counted AnnotationWords) returns Counted throws Miss
 		for word in counted 'counted'
-			let held = self.find(word)
-			if not held.isSome() then continue 'counted'
+			let held = try self.find(word) otherwise continue 'counted'
 			let unit = CountUnit.bytes if byteCountWords.contains(word) else CountUnit.elements
-			return Option.some(Counted.make(textOr(held.unwrap().argument.clone(), fallback: ""), unit: unit))
+			let count = match held.argument 'argument'
+				bare gives ""
+				written(text) gives text.clone()
+			end 'argument'
+			return Counted.make(count, unit: unit)
 		end 'counted'
-		return Option.none
+		throw Miss.notFound
 	end 'countOf'
 end 'Said'
 
 typealias AnnotationWords = Array with cheader.CAnnotationWord
+
+// TypedefNaming is where the text of a typedef of a number is found.
+union TypedefNaming
+	// builtIn is a type that Maxon declares.
+	builtIn(text String)
+	// ownAlias is an alias of the file's own.
+	ownAlias
+	// behind is what stands behind the typedef.
+	behind
+end 'TypedefNaming'
 
 // Shapes is a reading with the names that its declarations have in the file.
 type Shapes
@@ -236,10 +246,10 @@ type Shapes
 	let saysSizes as bool
 	// present is what is declared already: a record of it is built by its own factory.
 	let present as DirectoryDeclarations
-	// constantNumbers are those that the library's `ForeignPointer.constant` takes, or none (ast.writtenNumberBounds).
-	let constantNumbers as Option with ast.IntBounds
+	// constantNumbers are those that the library's `ForeignPointer.constant` takes, or only null (ast.writtenNumberBounds).
+	let constantNumbers as ast.PointerNumbers
 
-	static function of(consumes d cheader.HeaderDeclarations, consumes macros cheader.COwnMacros, request GenerationRequest, present DirectoryDeclarations, consumes constantNumbers Option with ast.IntBounds) returns Shapes
+	static function of(consumes d cheader.HeaderDeclarations, consumes macros cheader.COwnMacros, request GenerationRequest, present DirectoryDeclarations, consumes constantNumbers ast.PointerNumbers) returns Shapes
 		let targets = fileTargets(request, own: d.cTarget)
 		let saysSizes = targets.count() == 1 and not request.isForSharedFile
 		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), targets: targets, saysSizes: saysSizes, present: present.clone(), constantNumbers: constantNumbers}
@@ -268,9 +278,9 @@ type Shapes
 	end 'nameByTypedefs'
 
 	function namePointer(mutates self, to cheader.CTypeId, name String)
-		let record = d.types.recordOf(to)
-		if not record.isSome() or d.types.isConst(to) then return
-		let id = record.unwrap()
+		let record = try d.types.recordOf(to) otherwise return
+		if d.types.isConst(to) then return
+		let id = record
 		if pointerNames.has(id as Count) then otherPointers.push(OtherPointer.make(id, name: name))
 		keepFirst(pointerNames, key: id as Count, name: name)
 	end 'namePointer'
@@ -323,44 +333,70 @@ end 'keepFirst'
 
 // Numbers, enums and bool.
 extension Shapes
-	// numberText is a number or a bool by value, through the typedefs that it is written by, or none for any other type.
-	function numberText(id cheader.CTypeId, mutates reach Reach) returns Option with String throws LeftOut
+	// isNumberType is whether a value of the type is a number or a bool, which numberText then writes.
+	function isNumberType(id cheader.CTypeId) returns bool
 		var next = id
 		while true 'typedefs'
-			let typedef = d.types.typedefOf(next)
-			if not typedef.isSome() then break 'typedefs'
-			let named = try self.typedefText(typedef.clone().unwrap(), reach: reach)
-			if named.isSome() then return named
-			next = d.types.typedefAt(typedef.unwrap()).typeId
+			let typedef = try d.types.typedefOf(next) otherwise break 'typedefs'
+			match self.namingOf(typedef) 'naming'
+				builtIn or
+				ownAlias then return true
+				behind then next = d.types.typedefAt(typedef).typeId
+			end 'naming'
 		end 'typedefs'
 		return match d.types.node(next).form.clone() 'form'
-			integer(integer) gives Option.some(self.integerText(integer))
-			float32 gives Option.some(ast.ForeignScalar.CFloat.name)
-			float64 gives Option.some(ast.ForeignScalar.CDouble.name)
-			enumeration(enumeration) gives Option.some(try self.enumText(enumeration, reach: reach))
+			integer or
+			float32 or
+			float64 or
+			enumeration gives true
 			void or
 			pointer or
 			array or
 			function or
 			record or
 			typedef or
-			undecided gives Option.none
+			undecided gives false
+		end 'form'
+	end 'isNumberType'
+
+	// numberText is a number or a bool by value, through the typedefs that it is written by.
+	function numberText(id cheader.CTypeId, mutates reach Reach) returns String throws LeftOut
+		var next = id
+		while true 'typedefs'
+			let typedef = try d.types.typedefOf(next) otherwise break 'typedefs'
+			match self.namingOf(typedef) 'naming'
+				builtIn(text) then return text.clone()
+				ownAlias then return self.ownAliasText(typedef, reach: reach)
+				behind then next = d.types.typedefAt(typedef).typeId
+			end 'naming'
+		end 'typedefs'
+		return match d.types.node(next).form.clone() 'form'
+			integer(integer) gives self.integerText(integer)
+			float32 gives ast.ForeignScalar.CFloat.name
+			float64 gives ast.ForeignScalar.CDouble.name
+			enumeration(enumeration) gives try self.enumText(enumeration, reach: reach)
+			void or
+			pointer or
+			array or
+			function or
+			record or
+			typedef or
+			undecided gives panic("safeffigen: '{d.types.textOf(id)}' is no number")
 		end 'form'
 	end 'numberText'
 
-	// typedefText is what a typedef of a number is by its own name: the alias of an exact width, or one of the file's for a typedef of
-	// an own header. It is none where what stands behind the typedef says it.
-	function typedefText(id cheader.CTypedefId, mutates reach Reach) returns Option with String throws LeftOut
+	// namingOf says what a typedef of a number is by its own name: the alias of an exact width, or one of the file's for a typedef of
+	// an own header. Any other leaves it to what stands behind it.
+	function namingOf(id cheader.CTypedefId) returns TypedefNaming
 		let held = d.types.typedefAt(id)
-		let scalar = d.types.scalarOf(held.typeId)
-		if scalar.isSome() 'scalar'
-			let cType = scalar.unwrap()
-			if held.name == sizeName and cType == ast.CType.uint64 then return Option.some(ast.ForeignScalar.CSize.name)
-			if isExactName(held.name) and cType != ast.CType.pointer then return Option.some(aliasOfCType(cType))
+		if let scalar = try d.types.scalarOf(held.typeId) 'scalar'
+			let cType = scalar
+			if held.name == sizeName and cType == ast.CType.uint64 then return TypedefNaming.builtIn(ast.ForeignScalar.CSize.name)
+			if isExactName(held.name) and cType != ast.CType.pointer then return TypedefNaming.builtIn(aliasOfCType(cType))
 		end 'scalar'
-		if not d.isOwn(held.place) then return Option.none
+		if not d.isOwn(held.place) then return TypedefNaming.behind
 		return match d.types.formOf(held.typeId).clone() 'form'
-			integer(integer) gives Option.some(boolText.clone() if integer == cheader.CInteger.boolean else self.asked(ItemKey.of(ItemKind.alias, number: id as Count), name: held.name, made: MadeName.inFunction(held.name, part: ""), place: held.place, reach: reach))
+			integer(integer) gives TypedefNaming.builtIn(boolText.clone()) if integer == cheader.CInteger.boolean else TypedefNaming.ownAlias
 			void or
 			float32 or
 			float64 or
@@ -370,9 +406,15 @@ extension Shapes
 			record or
 			enumeration or
 			typedef or
-			undecided gives Option.none
+			undecided gives TypedefNaming.behind
 		end 'form'
-	end 'typedefText'
+	end 'namingOf'
+
+	// ownAliasText is the name of the file's alias for a typedef, which is then an item of the file.
+	function ownAliasText(id cheader.CTypedefId, mutates reach Reach) returns String
+		let held = d.types.typedefAt(id)
+		return self.asked(ItemKey.of(ItemKind.alias, number: id as Count), name: held.name, made: MadeName.inFunction(held.name, part: ""), place: held.place, reach: reach)
+	end 'ownAliasText'
 
 	// integerText is an integer of C by the name that Maxon gives that type.
 	function integerText(integer cheader.CInteger) returns String
@@ -399,7 +441,9 @@ extension Shapes
 	// enumText is the alias of an own enum with a name, and the number that any other one is.
 	function enumText(id cheader.CEnumId, mutates reach Reach) returns String throws LeftOut
 		let held = d.types.enumAt(id)
-		if held.undecided.isSome() then throw LeftOut.because(self.undecidedText(held.undecided.clone().unwrap()))
+		if let why = try held.undecided.why() 'undecided'
+			throw LeftOut.because(self.undecidedText(why))
+		end 'undecided'
 		if not held.isDefined then throw LeftOut.because("names `{d.types.enumText(id)}`, which is defined nowhere")
 		let name = self.enumName(id)
 		if name.isEmpty() or not d.isOwn(held.place) then return self.integerText(held.integer)
@@ -414,7 +458,7 @@ extension Shapes
 		for cTarget in targets 'targets'
 			let judged = cTarget if isLong else d.cTarget
 			let range = rangeText(integer.bits(judged), isSigned: integer.isSigned(judged))
-			texts.push(TargetText.make(cTarget, text: Option.some("typealias {name} = int({range}) implements {base}\n")))
+			texts.push(TargetText.make(cTarget, lines: TargetLines.written("typealias {name} = int({range}) implements {base}\n")))
 		end 'targets'
 		return underConditions(texts, indent: "")
 	end 'aliasText'
@@ -424,11 +468,10 @@ extension Shapes
 		var next = d.types.typedefAt(id).typeId
 		var base = ""
 		while base.isEmpty() 'typedefs'
-			let typedef = d.types.typedefOf(next)
-			if not typedef.isSome() then break 'typedefs'
-			let held = d.types.typedefAt(typedef.unwrap())
+			let typedef = try d.types.typedefOf(next) otherwise break 'typedefs'
+			let held = d.types.typedefAt(typedef)
 			if held.name == sizeName then base = ast.ForeignScalar.CSize.name
-			if isExactName(held.name) then base = aliasOfCType(d.types.scalarOf(held.typeId).unwrap())
+			if isExactName(held.name) then base = aliasOfCType(try d.types.scalarOf(held.typeId) otherwise panic("safeffigen: CTypes.scalarOf found nothing"))
 			next = held.typeId
 		end 'typedefs'
 		return match d.types.formOf(next).clone() 'form'
@@ -476,10 +519,13 @@ extension Shapes
 		return self.asked(ItemKey.of(ItemKind.foreignPointer, number: id as Count), name: name, made: MadeName.inFunction(pointerText, part: ""), place: d.types.recordAt(id).place, reach: reach)
 	end 'foreignPointerText'
 
-	// whyNot is why a record cannot be written, or none.
-	function whyNot(id cheader.CRecordId, mutates reach Reach) returns Option with String
-		return self.verdictOf(id, reach: reach).why.clone()
-	end 'whyNot'
+	// requireWritten throws where a record cannot be written.
+	function requireWritten(id cheader.CRecordId, mutates reach Reach) throws LeftOut
+		match self.verdictOf(id, reach: reach) 'verdict'
+			fits then return
+			refused(why) then throw LeftOut.because("names {self.recordText(id)}, which {why}")
+		end 'verdict'
+	end 'requireWritten'
 
 	// verdictOf judges a record after those that it holds, however deep they stand in it.
 	function verdictOf(id cheader.CRecordId, mutates reach Reach) returns RecordVerdict
@@ -493,8 +539,9 @@ extension Shapes
 			end 'judged'
 			let before = waiting.count()
 			for field in d.types.recordAt(next).fields 'fields'
-				let held = d.types.recordOf(self.innermost(field.typeId))
-				if held.isSome() and not reach.verdicts.has(held.clone().unwrap() as Count) then waiting.push(held.unwrap())
+				if let held = try d.types.recordOf(self.innermost(field.typeId)) 'held'
+					if not reach.verdicts.has(held.clone() as Count) then waiting.push(held)
+				end 'held'
 			end 'fields'
 			if waiting.count() > before then continue 'waiting'
 			reach.verdicts.insert(next as Count, value: self.judged(next, reach: reach))
@@ -505,9 +552,7 @@ extension Shapes
 	function innermost(id cheader.CTypeId) returns cheader.CTypeId
 		var inner = id
 		while true 'arrays'
-			let element = d.types.elementOf(inner)
-			if not element.isSome() then return inner
-			inner = element.unwrap()
+			inner = try d.types.elementOf(inner) otherwise return inner
 		end 'arrays'
 		panic("safeffigen: an array with no element")
 	end 'innermost'
@@ -516,79 +561,77 @@ extension Shapes
 	function judged(id cheader.CRecordId, reach Reach) returns RecordVerdict
 		let held = d.types.recordAt(id)
 		if held.isUnion then return refusedRecord("is a union")
-		if held.undecided.isSome() 'undecided'
-			let undecided = d.types.undecidedAt(held.undecided.clone().unwrap())
+		if let why = try held.undecided.why() 'undecided'
+			let undecided = d.types.undecidedAt(why)
 			return refusedRecord(undecided.why.clone() if undecided.subject == d.types.recordText(id) else cheader.undecidedText(undecided))
 		end 'undecided'
 		if not held.isDefined then return refusedRecord("is defined nowhere")
-		if held.tail.isSome() then return refusedRecord("ends in an array with no length")
+		if held.tail.isFlexible() then return refusedRecord("ends in an array with no length")
 		if held.fields.isEmpty() then return refusedRecord("has no field")
 		var numbers = 0 as Count
 		for (at, field) in held.fields.enumerated() 'fields'
 			let inner = self.innermost(field.typeId)
-			let undecided = d.types.undecidedOf(inner)
 			var one = 1 as Count
 			let shown = "has the field '{fieldName(field, at: at as Count)}'"
-			let unheld = self.unheldArray(field.typeId)
-			if unheld.isSome() then return refusedRecord("{shown}, {unheld.unwrap()}")
-			let record = d.types.recordOf(inner)
-			if record.isSome() 'record'
-				let within = reach.verdicts.expect(record.clone().unwrap() as Count, what: "the verdict on a field's record")
-				if d.types.recordAt(record.clone().unwrap()).isUnion then return refusedRecord("{shown}, a union")
-				if within.why.isSome() then return refusedRecord(table.shownText("{shown} of {self.recordText(record.unwrap())}, which {within.why.clone().unwrap()}", most: mostReasonBytes))
-				one = within.numbers
-			end 'record' else if undecided.isSome() 'undecided'
-				return refusedRecord("{shown}: {self.undecidedText(undecided.unwrap())}")
-			end 'undecided'
+			try self.requireHeldArray(field.typeId) otherwise (left) 'unheld'
+				match left 'why'
+					because(why) then return refusedRecord("{shown}, {why}")
+				end 'why'
+			end 'unheld'
+			if let record = try d.types.recordOf(inner) 'record'
+				if d.types.recordAt(record).isUnion then return refusedRecord("{shown}, a union")
+				match reach.verdicts.expect(record as Count, what: "the verdict on a field's record") 'within'
+					refused(why) then return refusedRecord(table.shownText("{shown} of {self.recordText(record)}, which {why}", most: mostReasonBytes))
+					fits(within) then one = within
+				end 'within'
+			end 'record' else 'other'
+				if let why = try d.types.undecidedOf(inner) 'undecided'
+					return refusedRecord("{shown}: {self.undecidedText(why)}")
+				end 'undecided'
+			end 'other'
 			let more = try one * self.elementsOf(field.typeId) + numbers otherwise ast.maxCLeaves + 1
 			numbers = more
 			if numbers > ast.maxCLeaves then return refusedRecord("holds more than {ast.maxCLeaves} numbers")
 		end 'fields'
-		return match d.types.shapeOf(id) 'shape'
-			some(shape) gives shapedRecord(shape, numbers: numbers)
-			none gives refusedRecord("has a layout that is not known")
-		end 'shape'
+		let shape = try d.types.shapeOf(id) otherwise return refusedRecord("has a layout that is not known")
+		return shapedRecord(shape, numbers: numbers)
 	end 'judged'
 
-	// unheldArray is what an array is that no `FixedArray` holds, however deep in it that stands, or none.
-	function unheldArray(id cheader.CTypeId) returns Option with String
+	// requireHeldArray throws where an array is one that no `FixedArray` holds, however deep in it that stands.
+	function requireHeldArray(id cheader.CTypeId) throws LeftOut
 		var inner = id
 		while true 'arrays'
-			let element = d.types.elementOf(inner)
-			if not element.isSome() then return Option.none
-			let unheld = self.unheldLength(d.types.arrayLengthOf(inner).unwrap())
-			if unheld.isSome() then return unheld
-			inner = element.unwrap()
+			let element = try d.types.elementOf(inner) otherwise return
+			try self.requireHeldLength(try d.types.arrayLengthOf(inner) otherwise panic("safeffigen: CTypes.arrayLengthOf found nothing"))
+			inner = element
 		end 'arrays'
 		panic("safeffigen: an array with no element")
-	end 'unheldArray'
+	end 'requireHeldArray'
 
-	function unheldLength(length cheader.CArrayLength) returns Option with String
-		return match length 'length'
-			exactly(count) gives Option.some("an array of no elements") if count == 0 else Option.none as Option with String
-			unwritten gives Option.some("an array with no length")
-			undecided(why) gives Option.some("an array, and {self.undecidedText(why)}")
+	function requireHeldLength(length cheader.CArrayLength) throws LeftOut
+		match length 'length'
+			exactly(count) then try requireElements(count)
+			unwritten then throw LeftOut.because("an array with no length")
+			undecided(why) then throw LeftOut.because("an array, and {self.undecidedText(why)}")
 		end 'length'
-	end 'unheldLength'
+	end 'requireHeldLength'
 
 	// elementsOf is how many elements an array of arrays has in all, at most one more than a record may hold, and 1 for no array.
 	function elementsOf(id cheader.CTypeId) returns Count
 		var count = 1 as Count
 		var inner = id
 		while true 'arrays'
-			let element = d.types.elementOf(inner)
-			if not element.isSome() then return count
-			count = try count * exactLength(d.types.arrayLengthOf(inner).unwrap()) otherwise ast.maxCLeaves + 1
+			let element = try d.types.elementOf(inner) otherwise return count
+			count = try count * exactLength(try d.types.arrayLengthOf(inner) otherwise panic("safeffigen: CTypes.arrayLengthOf found nothing")) otherwise ast.maxCLeaves + 1
 			count = min(count, ast.maxCLeaves + 1)
-			inner = element.unwrap()
+			inner = element
 		end 'arrays'
 		panic("safeffigen: an array with no element")
 	end 'elementsOf'
 
 	// recordValue is a record by its name in the file.
 	function recordValue(id cheader.CRecordId, made MadeName, mutates reach Reach) returns String throws LeftOut
-		let why = self.whyNot(id, reach: reach)
-		if why.isSome() then throw LeftOut.because("names {self.recordText(id)}, which {why.unwrap()}")
+		try self.requireWritten(id, reach: reach)
 		return self.asked(ItemKey.of(ItemKind.record, number: id as Count), name: self.recordName(id), made: made, place: d.types.recordAt(id).place, reach: reach)
 	end 'recordValue'
 
@@ -596,7 +639,9 @@ extension Shapes
 	function recordByValue(id cheader.CRecordId, made MadeName, mutates reach Reach) returns String throws LeftOut
 		let name = try self.recordValue(id, made: made, reach: reach)
 		let held = d.types.recordAt(id)
-		if held.byValue.isSome() then throw LeftOut.because(self.undecidedText(held.byValue.clone().unwrap()))
+		if let why = try held.byValue.why() 'undecided'
+			throw LeftOut.because(self.undecidedText(why))
+		end 'undecided'
 		if held.size > ast.maxBytesByValue then throw LeftOut.because("passes {self.recordText(id)} by value, which has more than {ast.maxBytesByValue} bytes")
 		return name
 	end 'recordByValue'
@@ -606,32 +651,27 @@ extension Shapes
 		var inner = id
 		while true 'pointers'
 			inner = self.innermost(inner)
-			let to = d.types.pointedAt(inner)
-			if not to.isSome() then break 'pointers'
-			inner = to.unwrap()
+			inner = try d.types.pointedAt(inner) otherwise break 'pointers'
 		end 'pointers'
-		let undecided = d.types.undecidedOf(inner)
-		let record = d.types.recordOf(inner)
-		if not record.isSome() 'other'
-			if undecided.isSome() then throw LeftOut.because(self.undecidedText(undecided.unwrap()))
+		let id = try d.types.recordOf(inner) otherwise 'other'
+			if let why = try d.types.undecidedOf(inner) 'undecided'
+				throw LeftOut.because(self.undecidedText(why))
+			end 'undecided'
 			return
 		end 'other'
-		let id = record.unwrap()
 		if self.isForeign(id) then return
-		let why = self.whyNot(id, reach: reach)
-		if why.isSome() then throw LeftOut.because("names {self.recordText(id)}, which {why.unwrap()}")
+		try self.requireWritten(id, reach: reach)
 	end 'requirePointee'
 
 	// fieldForm is the type of a field, or of an element of an array: every pointer is an address, the one pointer that a field may
 	// hold.
 	function fieldForm(id cheader.CTypeId, made MadeName, mutates reach Reach) returns FieldForm throws LeftOut
 		self.see(id, reach: reach)
-		let element = d.types.elementOf(id)
-		if element.isSome() 'array'
-			let each = try self.fieldForm(element.clone().unwrap(), made: made, reach: reach)
-			return FieldForm.array(exactLength(d.types.arrayLengthOf(id).unwrap()), element: each)
+		if let element = try d.types.elementOf(id) 'array'
+			let each = try self.fieldForm(element.clone(), made: made, reach: reach)
+			return FieldForm.array(exactLength(try d.types.arrayLengthOf(id) otherwise panic("safeffigen: CTypes.arrayLengthOf found nothing")), element: each)
 		end 'array'
-		if d.types.pointedAt(id).isSome() then return FieldForm.address
+		if d.types.isPointer(id) then return FieldForm.address
 		let written = try self.valueText(id, made: made, reach: reach)
 		return match d.types.formOf(id).clone() 'form'
 			integer(integer) gives FieldForm.boolean if integer == cheader.CInteger.boolean else FieldForm.integer(written)
@@ -675,22 +715,39 @@ extension Shapes
 	// factoryOf is the name of the factory of the record of C's that is called written: the one that the fields give, those of
 	// the declaration where it is there already.
 	function factoryOf(id cheader.CRecordId, written String) returns String
-		let declared = present.fieldsOf(written)
-		let names = memberNames(declaredFields(declared.clone().unwrap()) if declared.isSome() else wantedFields(d.types.recordAt(id)))
+		let names = self.fieldNamesOf(id, written: written)
 		return table.itemAt(names, at: table.predecessor(names.count())).clone()
 	end 'factoryOf'
 
+	// fieldNamesOf are the names of the fields of a record of C's and of its factory, those of its declaration where there is one.
+	function fieldNamesOf(id cheader.CRecordId, written String) returns StringArray
+		let declared = try present.fieldsOf(written) otherwise return memberNames(wantedFields(d.types.recordAt(id)))
+		return memberNames(declaredFields(declared.clone()))
+	end 'fieldNamesOf'
+
 	// valueText is a number or a record.
 	function valueText(id cheader.CTypeId, made MadeName, mutates reach Reach) returns String throws LeftOut
-		let number = try self.numberText(id, reach: reach)
-		if number.isSome() then return number.unwrap()
-		let record = d.types.recordOf(id)
-		if record.isSome() then return try self.recordValue(record.unwrap(), made: made, reach: reach)
-		let undecided = d.types.undecidedOf(id)
-		if undecided.isSome() then throw LeftOut.because(self.undecidedText(undecided.unwrap()))
+		if self.isNumberType(id) then return try self.numberText(id, reach: reach)
+		if let record = try d.types.recordOf(id) 'record'
+			return try self.recordValue(record, made: made, reach: reach)
+		end 'record'
+		if let why = try d.types.undecidedOf(id) 'undecided'
+			throw LeftOut.because(self.undecidedText(why))
+		end 'undecided'
 		panic("safeffigen: '{d.types.textOf(id)}' is the type of no value")
 	end 'valueText'
 end 'Shapes'
+
+function requireElements(count Count) throws LeftOut
+	if count == 0 then throw LeftOut.because("an array of no elements")
+end 'requireElements'
+
+// ArrayParameter is how an array parameter whose length the header writes is passed.
+union ArrayParameter
+	// asPointer is by the pointer that C passes.
+	asPointer
+	asRecord(part ForeignPart)
+end 'ArrayParameter'
 
 // FieldForm is how the type of a field, or of an element of an array, is written.
 union FieldForm
@@ -748,12 +805,12 @@ end 'memberNames'
 let mostReasonBytes = 300 as Count
 
 function refusedRecord(consumes why String) returns RecordVerdict
-	return RecordVerdict.make(Option.some(why), numbers: 0)
+	return RecordVerdict.refused(why)
 end 'refusedRecord'
 
 function shapedRecord(shape cheader.CRecordShape, numbers Count) returns RecordVerdict
 	return match shape 'shape'
-		natural gives RecordVerdict.make(Option.none, numbers: numbers)
+		natural gives RecordVerdict.fits(numbers)
 		packed gives refusedRecord("is packed")
 		alignedPastFields gives refusedRecord("is aligned past its fields")
 	end 'shape'
@@ -780,87 +837,94 @@ extension Shapes
 		let parameter = table.itemAt(d.types.signatureAt(f.signature).parameters, at: at)
 		let made = MadeName.inFunction(f.name, part: name)
 		self.see(parameter.written, reach: reach)
-		if d.types.elementOf(parameter.written).isSome() 'array'
-			let sized = try self.sizedArray(parameter, key: ItemKey.of(ItemKind.arrayRecord, number: id, at: at), made: made, reach: reach)
-			if sized.isSome() then return sized.unwrap()
+		if d.types.isArray(parameter.written) 'array'
+			match try self.sizedArray(parameter, key: ItemKey.of(ItemKind.arrayRecord, number: id, at: at), made: made, reach: reach) 'sized'
+				asRecord(part) then return part.clone()
+				asPointer then break
+			end 'sized'
 		end 'array'
-		let to = d.types.pointedAt(parameter.typeId)
-		if not to.isSome() 'value'
-			let record = d.types.recordOf(parameter.typeId)
-			if record.isSome() then return ForeignPart.passed(ast.Convention.convConsumes, typeText: try self.recordByValue(record.unwrap(), made: made, reach: reach))
+		let to = try d.types.pointedAt(parameter.typeId) otherwise 'value'
+			if let record = try d.types.recordOf(parameter.typeId) 'record'
+				return ForeignPart.passed(ast.Convention.convConsumes, typeText: try self.recordByValue(record, made: made, reach: reach))
+			end 'record'
 			return ForeignPart.plain(try self.valueText(parameter.typeId, made: made, reach: reach))
 		end 'value'
 		let said = Said.of((try f.parameterAnnotations.get(at) otherwise cheader.CAnnotations.create(0)).clone())
 		let key = self.callbackKey(parameter.written, other: ItemKey.of(ItemKind.callbackOf, number: id, at: at))
-		return try self.pointerPart(to.unwrap(), said: said, key: key, made: made, place: parameter.place, reach: reach)
+		return try self.pointerPart(to, said: said, key: key, made: made, place: parameter.place, reach: reach)
 	end 'parameterPart'
 
-	// sizedArray is an array parameter whose length the header writes: a record that holds as many, since C does not say where a
-	// shorter one ends. It is none where a pointer says as much.
-	function sizedArray(parameter cheader.CParameter, consumes key ItemKey, made MadeName, mutates reach Reach) returns Option with ForeignPart throws LeftOut
-		if self.unheldArray(parameter.written).isSome() then return Option.none
+	// sizedArray is how an array parameter whose length the header writes is passed: a record that holds as many, since C does not
+	// say where a shorter one ends, unless a pointer says as much.
+	function sizedArray(parameter cheader.CParameter, consumes key ItemKey, made MadeName, mutates reach Reach) returns ArrayParameter throws LeftOut
+		try self.requireHeldArray(parameter.written) otherwise return ArrayParameter.asPointer
 		let elements = self.elementsOf(parameter.written)
 		try self.requirePointee(parameter.written, reach: reach)
-		let record = d.types.recordOf(self.innermost(parameter.written))
-		let each = self.verdictOf(record.unwrap(), reach: reach).numbers if record.isSome() else 1 as Count
-		if (try elements * each otherwise ast.maxCLeaves + 1) > ast.maxCLeaves then return Option.none
+		if let each = try self.numbersInElement(parameter.written, reach: reach) 'counted'
+			if (try elements * each otherwise ast.maxCLeaves + 1) > ast.maxCLeaves then return ArrayParameter.asPointer
+		end 'counted'
 		_ = try self.fieldForm(parameter.written, made: made, reach: reach)
 		let name = self.asked(key, name: "", made: made, place: parameter.place, reach: reach)
-		let element = d.types.elementOf(parameter.written).unwrap()
-		let outer = exactLength(d.types.arrayLengthOf(parameter.written).unwrap())
+		let element = try d.types.elementOf(parameter.written) otherwise panic("safeffigen: CTypes.elementOf found nothing")
+		let outer = exactLength(try d.types.arrayLengthOf(parameter.written) otherwise panic("safeffigen: CTypes.arrayLengthOf found nothing"))
 		let many = arrayText((try self.fieldForm(element, made: made, reach: reach)).text())
 		let assumption = "C declares `{d.types.textOf(parameter.written)}`: exactly {outer} elements; where C takes another number, write `{many}`"
 		let isConst = d.types.isConst(parameter.written)
-		return Option.some(ForeignPart.assumed(ast.Convention.convLet if isConst else ast.Convention.convMutates, typeText: name, assumption: assumption, instead: [ForeignChoice.of(ChoiceForm.many if isConst else ChoiceForm.filled, typeText: many)]))
+		return ArrayParameter.asRecord(ForeignPart.assumed(ast.Convention.convLet if isConst else ast.Convention.convMutates, typeText: name, assumption: assumption, instead: [ForeignChoice.of(ChoiceForm.many if isConst else ChoiceForm.filled, typeText: many)]))
 	end 'sizedArray'
+
+	// numbersInElement is how many numbers one element of an array holds. A record that is refused has no count of them.
+	function numbersInElement(array cheader.CTypeId, mutates reach Reach) returns Count throws Miss
+		let record = try d.types.recordOf(self.innermost(array)) otherwise return 1
+		return match self.verdictOf(record, reach: reach) 'verdict'
+			fits(numbers) gives numbers
+			refused throws Miss.notFound
+		end 'verdict'
+	end 'numbersInElement'
 
 	// callbackKey is the item of a pointer to a function: that of its typedef, which every place that names it shares, or other.
 	function callbackKey(id cheader.CTypeId, consumes other ItemKey) returns ItemKey
-		return match d.types.typedefOf(id) 'typedef'
-			some(typedef) gives ItemKey.of(ItemKind.callback, number: typedef as Count)
-			none gives self.pointedCallbackKey(id, other: other)
-		end 'typedef'
+		let typedef = try d.types.typedefOf(id) otherwise return self.pointedCallbackKey(id, other: other)
+		return ItemKey.of(ItemKind.callback, number: typedef as Count)
 	end 'callbackKey'
 
 	// pointedCallbackKey is callbackKey for `done *`, a pointer to a typedef of a function type.
 	function pointedCallbackKey(id cheader.CTypeId, consumes other ItemKey) returns ItemKey
-		let to = d.types.pointedAt(id)
-		if not to.isSome() then return other
-		return match d.types.typedefOf(to.unwrap()) 'typedef'
-			some(typedef) gives ItemKey.of(ItemKind.callback, number: typedef as Count)
-			none gives other
-		end 'typedef'
+		let to = try d.types.pointedAt(id) otherwise return other
+		let typedef = try d.types.typedefOf(to) otherwise return other
+		return ItemKey.of(ItemKind.callback, number: typedef as Count)
 	end 'pointedCallbackKey'
 
 	// pointerPart is a parameter that points at to.
 	function pointerPart(to cheader.CTypeId, said Said, consumes key ItemKey, made MadeName, place cheader.Place, mutates reach Reach) returns ForeignPart throws LeftOut
 		let isConst = d.types.isConst(to)
-		if d.types.isFunction(to) then return self.callbackPart(d.types.signatureOf(to).unwrap(), key: key, made: made, place: place, reach: reach)
+		if d.types.isFunction(to) then return self.callbackPart(try d.types.signatureOf(to) otherwise panic("safeffigen: CTypes.signatureOf found nothing"), key: key, made: made, place: place, reach: reach)
 		if d.types.isVoid(to) then return untypedPart(isConst, said: said)
 		if self.isWide(to) then return self.widePart(isConst, said: said)
 		if self.isPlainChar(to) then return self.charPart(to, isConst: isConst, said: said)
-		let record = d.types.recordOf(to)
-		if record.isSome() then return try self.recordPart(record.unwrap(), isConst: isConst, said: said, made: made, reach: reach)
+		if let record = try d.types.recordOf(to) 'record'
+			return try self.recordPart(record, isConst: isConst, said: said, made: made, reach: reach)
+		end 'record'
 		try self.requirePointee(to, reach: reach)
-		if d.types.pointedAt(to).isSome() then return self.addressPart(to, isConst: isConst, said: said, reach: reach)
-		if d.types.elementOf(to).isSome() 'array'
-			let unheld = self.unheldArray(to)
-			if unheld.isSome() then throw LeftOut.because("points at {unheld.unwrap()}")
+		if d.types.isPointer(to) then return self.addressPart(to, isConst: isConst, said: said, reach: reach)
+		if d.types.isArray(to) 'array'
+			try self.requireHeldArray(to) otherwise (left) 'unheld'
+				match left 'why'
+					because(why) then throw LeftOut.because("points at {why}")
+				end 'why'
+			end 'unheld'
 			return arraysPart((try self.fieldForm(to, made: made, reach: reach)).text(), isConst: isConst, said: said)
 		end 'array'
 		return self.numberPart(try self.valueText(to, made: made, reach: reach), isByte: self.isByte(to), isConst: isConst, said: said)
 	end 'pointerPart'
 
 	function isWide(id cheader.CTypeId) returns bool
-		return match d.types.wideCharacterOf(id) 'wide'
-			some(character) gives character == cheader.CWideCharacter.wcharT
-			none gives false
-		end 'wide'
+		return try (d.types.wideCharacterOf(id) == cheader.CWideCharacter.wcharT) otherwise false
 	end 'isWide'
 
-	function integerOf(id cheader.CTypeId) returns Option with cheader.CInteger
+	function integerOf(id cheader.CTypeId) returns cheader.CInteger throws Miss
 		return match d.types.formOf(id).clone() 'form'
-			integer(integer) gives Option.some(integer)
+			integer(integer) gives integer
 			void or
 			float32 or
 			float64 or
@@ -870,19 +934,18 @@ extension Shapes
 			record or
 			enumeration or
 			typedef or
-			undecided gives Option.none
+			undecided throws Miss.notFound
 		end 'form'
 	end 'integerOf'
 
 	function isPlainChar(id cheader.CTypeId) returns bool
-		let integer = self.integerOf(id)
-		return integer.isSome() and integer.unwrap() == cheader.CInteger.plainChar
+		return try (self.integerOf(id) == cheader.CInteger.plainChar) otherwise false
 	end 'isPlainChar'
 
 	// isByte is whether what is pointed at may be a text of a library that writes its characters as numbers.
 	function isByte(id cheader.CTypeId) returns bool
-		let integer = self.integerOf(id)
-		return integer.isSome() and (integer.clone().unwrap() == cheader.CInteger.signedChar or integer.unwrap() == cheader.CInteger.unsignedChar)
+		let integer = try self.integerOf(id) otherwise return false
+		return integer == cheader.CInteger.signedChar or integer == cheader.CInteger.unsignedChar
 	end 'isByte'
 
 	// wideUnitText is the element of an array of `wchar_t`, whose sign no library reads.
@@ -892,20 +955,29 @@ extension Shapes
 
 	function widePart(isConst bool, said Said) returns ForeignPart
 		if isConst or said.has(cheader.CAnnotationWord.salInZ) and not said.writes() then return lentText(wideText, said: said, isConst: isConst)
-		if said.writtenCount().isSome() then return writtenArray(self.wideUnitText(), said: said)
+		if let counted = try writtenArray(self.wideUnitText(), said: said) 'counted'
+			return counted
+		end 'counted'
 		return markedPointer([ForeignChoice.of(ChoiceForm.wideText, typeText: wideText.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(self.wideUnitText()))], said: said)
 	end 'widePart'
 
 	function charPart(to cheader.CTypeId, isConst bool, said Said) returns ForeignPart
-		let unit = self.integerText(self.integerOf(to).unwrap())
-		if said.readCount().isSome() and isConst then return readArray(unit, said: said)
+		let unit = self.integerText(try self.integerOf(to) otherwise panic("Shapes.integerOf found nothing"))
+		if isConst 'read'
+			if let counted = try readArray(unit, said: said) 'counted'
+				return counted
+			end 'counted'
+		end 'read'
 		let isText = said.has(cheader.CAnnotationWord.salInZ)
 		if isConst or isText and not said.writes() then return lentText(textText, said: said, isConst: isConst)
-		if said.writtenCount().isSome() then return writtenArray(byteText, said: said)
+		if let counted = try writtenArray(byteText, said: said) 'counted'
+			return counted
+		end 'counted'
 		// A text that C writes over, with no count, has no one character to give.
 		if not isText 'character'
-			let settled = settledPlace(unit, said: said)
-			if settled.isSome() then return settled.unwrap()
+			if let settled = try settledPlace(unit, said: said) 'settled'
+				return settled
+			end 'settled'
 		end 'character'
 		return markedPointer([ForeignChoice.of(ChoiceForm.text, typeText: textText.clone()), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(unit)), ForeignChoice.of(ChoiceForm.changed, typeText: unit.clone())], said: said)
 	end 'charPart'
@@ -913,39 +985,45 @@ extension Shapes
 	function recordPart(id cheader.CRecordId, isConst bool, said Said, made MadeName, mutates reach Reach) returns ForeignPart throws LeftOut
 		if self.isForeign(id) 'foreign'
 			let name = self.foreignPointerText(id, reach: reach)
-			if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: optionText(name), assumption: "lent: write `consumes` where C ends it (E3919 asks)")
+			if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: maybeNullText(name), assumption: "lent: write `consumes` where C ends it (E3919 asks)")
 			let orNull = "" if said.forbidsNull() else ", and {nullableForm} where null is allowed"
 			var instead = ForeignChoices.create(0)
-			if not said.forbidsNull() then instead.push(ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)))
+			if not said.forbidsNull() then instead.push(ForeignChoice.of(ChoiceForm.oneOrNull, typeText: maybeNullText(name)))
 			return ForeignPart.assumed(ast.Convention.convLet, typeText: name, assumption: "lent: write `consumes` where C ends it (E3919 asks){orNull}", instead: instead)
 		end 'foreign'
 		let name = try self.recordValue(id, made: made, reach: reach)
 		if isConst 'read'
-			if said.readCount().isSome() then return readArray(name, said: said)
+			if let counted = try readArray(name, said: said) 'counted'
+				return counted
+			end 'counted'
 			if said.has(cheader.CAnnotationWord.salIn) or said.has(cheader.CAnnotationWord.salInZ) then return ForeignPart.plain(name)
-			if said.has(cheader.CAnnotationWord.salInOpt) then return ForeignPart.plain(optionText(name))
+			if said.has(cheader.CAnnotationWord.salInOpt) then return ForeignPart.plain(maybeNullText(name))
 			var read = lentOrNullChoices(name, form: ChoiceForm.one)
 			read.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)))
 			read.push(yourPointer(ChoiceForm.one))
-			// `Option with` the record takes the null, so no header's word of one is said of the address.
+			// `ForeignMaybeNull with` the record takes the null, so no header's word of one is said of the address.
 			return markedPointer(read, said: Said.nothing())
 		end 'read'
-		let settled = settledPlace(name, said: said)
-		if settled.isSome() then return settled.unwrap()
-		return markedPointer([ForeignChoice.of(ChoiceForm.changed, typeText: name.clone()), ForeignChoice.of(ChoiceForm.written, typeText: name.clone()), ForeignChoice.of(ChoiceForm.one, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(name)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)), yourPointer(ChoiceForm.one)], said: said)
+		if let settled = try settledPlace(name, said: said) 'settled'
+			return settled
+		end 'settled'
+		return markedPointer([ForeignChoice.of(ChoiceForm.changed, typeText: name.clone()), ForeignChoice.of(ChoiceForm.written, typeText: name.clone()), ForeignChoice.of(ChoiceForm.one, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: maybeNullText(name)), ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(name)), ForeignChoice.of(ChoiceForm.many, typeText: arrayText(name)), yourPointer(ChoiceForm.one)], said: said)
 	end 'recordPart'
 
 	function numberPart(unit String, isByte bool, isConst bool, said Said) returns ForeignPart
 		var choices = ForeignChoices.create(0)
 		if isConst 'read'
-			if said.readCount().isSome() then return readArray(unit, said: said)
+			if let counted = try readArray(unit, said: said) 'counted'
+				return counted
+			end 'counted'
 			choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(unit)))
 			choices.push(ForeignChoice.yours(ChoiceForm.one, typeText: "", own: OwnDeclaration.recordOf(unit.clone())))
 			if isByte then choices.push(ForeignChoice.of(ChoiceForm.text, typeText: textText.clone()))
 			return markedPointer(choices, said: said)
 		end 'read'
-		let settled = settledPlace(unit, said: said)
-		if settled.isSome() then return settled.unwrap()
+		if let settled = try settledPlace(unit, said: said) 'settled'
+			return settled
+		end 'settled'
 		choices = placeChoices(unit)
 		if isByte then choices.push(ForeignChoice.of(ChoiceForm.text, typeText: textText.clone()))
 		return markedPointer(choices, said: said)
@@ -953,8 +1031,7 @@ extension Shapes
 
 	// addressPart is a parameter that points at a pointer.
 	function addressPart(to cheader.CTypeId, isConst bool, said Said, mutates reach Reach) returns ForeignPart
-		let target = d.types.pointedAt(to).unwrap()
-		let record = d.types.recordOf(target)
+		let target = try d.types.pointedAt(to) otherwise panic("safeffigen: CTypes.pointedAt found nothing")
 		var choices = ForeignChoices.create(0)
 		if isConst 'read'
 			choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(pointerText)))
@@ -964,21 +1041,27 @@ extension Shapes
 		let isOutput = (said.has(cheader.CAnnotationWord.salOutptr) or said.has(cheader.CAnnotationWord.salOutptrOpt) or said.has(cheader.CAnnotationWord.salOutptrResultMaybeNull)) and not said.reads()
 		let orNull = isOutput and not said.has(cheader.CAnnotationWord.salOutptr)
 		let isUntyped = d.types.isVoid(target)
-		if record.isSome() and self.isForeign(record.clone().unwrap()) 'foreign'
-			let name = self.foreignPointerText(record.unwrap(), reach: reach)
-			if isOutput then return ForeignPart.passed(ast.Convention.convSets, typeText: optionText(name) if orNull else name)
+		if self.isForeignPointee(target) 'foreign'
+			let name = self.foreignPointerText(try d.types.recordOf(target) otherwise panic("safeffigen: CTypes.recordOf found nothing"), reach: reach)
+			if isOutput then return ForeignPart.passed(ast.Convention.convSets, typeText: pointerText.clone() if orNull else name)
 			choices.push(ForeignChoice.of(ChoiceForm.written, typeText: name.clone()))
-			choices.push(ForeignChoice.of(ChoiceForm.writtenOrNull, typeText: optionText(name)))
-		end 'foreign' else if isUntyped or record.isSome() 'yours'
+			choices.push(ForeignChoice.of(ChoiceForm.writtenOrNull, typeText: pointerText.clone()))
+		end 'foreign' else 'other'
 			if isOutput and isUntyped then return ForeignPart.passed(ast.Convention.convSets, typeText: pointerText.clone())
-			choices.push(yourPointer(ChoiceForm.written))
-		end 'yours'
-		choices.push(ForeignChoice.of(ChoiceForm.written, typeText: pointerText.clone()))
+			if isUntyped or d.types.isRecord(target) then choices.push(yourPointer(ChoiceForm.written))
+			choices.push(ForeignChoice.of(ChoiceForm.written, typeText: pointerText.clone()))
+		end 'other'
 		choices.push(ForeignChoice.of(ChoiceForm.changed, typeText: pointerText.clone()))
 		choices.push(ForeignChoice.of(ChoiceForm.many, typeText: arrayText(pointerText)))
 		choices.push(ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(pointerText)))
 		return markedPointer(choices, said: said)
 	end 'addressPart'
+
+	// isForeignPointee is whether a pointer to the type is a foreign pointer.
+	function isForeignPointee(id cheader.CTypeId) returns bool
+		let record = try d.types.recordOf(id) otherwise return false
+		return self.isForeign(record)
+	end 'isForeignPointee'
 end 'Shapes'
 
 // markedPointer is a pointer, or what is of no type, that the user decides: the one maker of such a mark. Each offers the address
@@ -986,7 +1069,7 @@ end 'Shapes'
 function markedPointer(consumes choices ForeignChoices, said Said, mark ForeignMark = ForeignMark.pointer) returns ForeignPart
 	var all = choices
 	if not offersAddress(all) then all.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
-	let assumption = Option.some(mayBeNullText.clone()) if said.saysNullElsewhere() else Option.none as Option with String
+	let assumption = Assumption.assumed(mayBeNullText.clone()) if said.saysNullElsewhere() else Assumption.unassumed
 	return ForeignPart.marked(mark, choices: all, assumption: assumption)
 end 'markedPointer'
 
@@ -1015,32 +1098,34 @@ end 'arraysPart'
 
 // settledPlace is a place that C writes, where the header says how. One that C is said to read too is changed, whichever
 // words say the two, and is left to the user where the value that C reads may be null.
-function settledPlace(unit String, said Said) returns Option with ForeignPart
-	let changed = Option.some(ForeignPart.passed(ast.Convention.convMutates, typeText: unit.clone()))
+function settledPlace(unit String, said Said) returns ForeignPart throws Miss
+	let changed = ForeignPart.passed(ast.Convention.convMutates, typeText: unit.clone())
 	if said.has(cheader.CAnnotationWord.salInout) then return changed
 	if said.has(cheader.CAnnotationWord.salOut) 'out'
-		if not said.reads() then return Option.some(ForeignPart.passed(ast.Convention.convSets, typeText: unit.clone()))
-		return Option.none if said.saysNull() else changed
+		if not said.reads() then return ForeignPart.passed(ast.Convention.convSets, typeText: unit.clone())
+		if said.saysNull() then throw Miss.notFound
+		return changed
 	end 'out'
-	if said.writtenCount().isSome() then return Option.some(writtenArray(unit, said: said))
-	return Option.none
+	return try writtenArray(unit, said: said)
 end 'settledPlace'
 
-function writtenArray(unit String, said Said) returns ForeignPart
-	let written = said.writtenCount().unwrap()
-	let read = said.readCount()
+// writtenArray is an array that C writes, where the header says how many it writes.
+function writtenArray(unit String, said Said) returns ForeignPart throws Miss
+	let written = try said.writtenCount()
 	var size = "give an array of that size"
 	if written.unit == CountUnit.bytes then size = "give an array that holds them"
 	var counts = "C may write up to {written.text()}"
-	if read.isSome() 'both'
-		counts = "{counts} and reads up to {read.unwrap().text()}"
+	if let read = try said.readCount() 'both'
+		counts = "{counts} and reads up to {read.text()}"
 		size = "give an array that holds the more"
 	end 'both'
 	return ForeignPart.assumed(ast.Convention.convMutates, typeText: arrayText(unit), assumption: "{counts}: {size}")
 end 'writtenArray'
 
-function readArray(unit String, said Said) returns ForeignPart
-	return ForeignPart.assumed(ast.Convention.convLet, typeText: arrayText(unit), assumption: "C reads up to {said.readCount().unwrap().text()}")
+// readArray is an array that C reads, where the header says how many it reads.
+function readArray(unit String, said Said) returns ForeignPart throws Miss
+	let read = try said.readCount()
+	return ForeignPart.assumed(ast.Convention.convLet, typeText: arrayText(unit), assumption: "C reads up to {read.text()}")
 end 'readArray'
 
 function lentText(name String, said Said, isConst bool) returns ForeignPart
@@ -1049,15 +1134,22 @@ function lentText(name String, said Said, isConst bool) returns ForeignPart
 	let lent = "{text} up to its zero, lent for the call: {how}"
 	let kept = "; where C keeps it, or reads past its zero, `{pointerText}` to memory of C's"
 	var instead = [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())]
-	if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: optionText(name), assumption: "{lent}{kept}", instead: instead)
+	if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: maybeNullText(name), assumption: "{lent}{kept}", instead: instead)
 	let orNull = "" if said.forbidsNull() else ", and null is not allowed ({nullableForm} if it is)"
-	if not said.forbidsNull() then instead.push(ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)))
+	if not said.forbidsNull() then instead.push(ForeignChoice.of(ChoiceForm.oneOrNull, typeText: maybeNullText(name)))
 	return ForeignPart.assumed(ast.Convention.convLet, typeText: name.clone(), assumption: "{lent}{orNull}{kept}", instead: instead)
 end 'lentText'
 
 function untypedPart(isConst bool, said Said) returns ForeignPart
-	if isConst and said.readCount().isSome() then return readArray(byteText, said: said)
-	if not isConst and said.writtenCount().isSome() then return writtenArray(byteText, said: said)
+	if isConst 'read'
+		if let counted = try readArray(byteText, said: said) 'counted'
+			return counted
+		end 'counted'
+	end 'read' else 'written'
+		if let counted = try writtenArray(byteText, said: said) 'counted'
+			return counted
+		end 'counted'
+	end 'written'
 	var choices = ForeignChoices.create(0)
 	choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
 	if not isConst then choices.push(ForeignChoice.of(ChoiceForm.filled, typeText: arrayText(byteText)))
@@ -1073,39 +1165,35 @@ end 'untypedPart'
 
 // Results.
 extension Shapes
-	// functionResult is what a function gives, or none.
-	function functionResult(id Count, mutates reach Reach) returns Option with ForeignPart throws LeftOut
+	// functionResult is what a function of a result gives.
+	function functionResult(id Count, mutates reach Reach) returns ForeignPart throws LeftOut
 		let f = table.itemAt(d.functions, at: id)
 		let result = d.types.signatureAt(f.signature).result
-		self.see(result, reach: reach)
-		if d.types.isVoid(result) then return Option.none
 		let made = MadeName.inFunction(f.name, part: resultPart)
-		let to = d.types.pointedAt(result)
-		if not to.isSome() then return Option.some(ForeignPart.plain(try self.givenValue(result, made: made, reach: reach)))
+		let target = try d.types.pointedAt(result) otherwise return ForeignPart.plain(try self.givenValue(result, made: made, reach: reach))
 		let said = Said.of(f.resultAnnotations.clone())
-		let target = to.unwrap()
-		if self.isWide(target) then return Option.some(ForeignPart.marked(ForeignMark.owner, choices: [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())]))
-		if self.isPlainChar(target) then return Option.some(givenText(d.types.isConst(target), said: said))
-		if self.isByte(target) then return Option.some(givenBytes(said))
+		if self.isWide(target) then return ForeignPart.marked(ForeignMark.owner, choices: [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())])
+		if self.isPlainChar(target) then return givenText(d.types.isConst(target), said: said)
+		if self.isByte(target) then return givenBytes(said)
 		if not d.types.isFunction(target) then try self.requirePointee(target, reach: reach)
-		return Option.some(self.givenPointer(target, said: said, reach: reach))
+		return self.givenPointer(target, said: said, reach: reach)
 	end 'functionResult'
 
 	// givenValue is a number or a record that a function gives by value.
 	function givenValue(id cheader.CTypeId, made MadeName, mutates reach Reach) returns String throws LeftOut
-		let record = d.types.recordOf(id)
-		if record.isSome() then return try self.recordByValue(record.unwrap(), made: made, reach: reach)
+		if let record = try d.types.recordOf(id) 'record'
+			return try self.recordByValue(record, made: made, reach: reach)
+		end 'record'
 		return try self.valueText(id, made: made, reach: reach)
 	end 'givenValue'
 
 	// givenPointer is a pointer to no text that a function gives.
 	function givenPointer(to cheader.CTypeId, said Said, mutates reach Reach) returns ForeignPart
-		let record = d.types.recordOf(to)
-		if not record.isSome() or not self.isForeign(record.clone().unwrap()) then return ForeignPart.marked(ForeignMark.owner, choices: addressChoices(said))
-		let name = self.foreignPointerText(record.unwrap(), reach: reach)
+		if not self.isForeignPointee(to) then return ForeignPart.marked(ForeignMark.owner, choices: addressChoices(said))
+		let name = self.foreignPointerText(try d.types.recordOf(to) otherwise panic("safeffigen: CTypes.recordOf found nothing"), reach: reach)
 		var choices = ForeignChoices.create(0)
 		if not said.saysNull() then choices.push(ForeignChoice.of(ChoiceForm.owned, typeText: name.clone()))
-		if not said.forbidsNull() then choices.push(ForeignChoice.of(ChoiceForm.ownedOrNull, typeText: optionText(name)))
+		if not said.forbidsNull() then choices.push(ForeignChoice.of(ChoiceForm.ownedOrNull, typeText: maybeNullText(name)))
 		choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
 		return ForeignPart.marked(ForeignMark.owner, choices: choices)
 	end 'givenPointer'
@@ -1117,7 +1205,7 @@ function addressChoices(said Said) returns ForeignChoices
 	var choices = ForeignChoices.create(0)
 	choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
 	if not said.saysNull() then choices.push(ForeignChoice.yours(ChoiceForm.owned, typeText: "", own: OwnDeclaration.foreignPointer))
-	if not said.forbidsNull() then choices.push(ForeignChoice.yours(ChoiceForm.ownedOrNull, typeText: "Option with", own: OwnDeclaration.foreignPointer))
+	if not said.forbidsNull() then choices.push(ForeignChoice.yours(ChoiceForm.ownedOrNull, typeText: maybeNullForm(), own: OwnDeclaration.foreignPointer))
 	return choices
 end 'addressChoices'
 
@@ -1125,18 +1213,18 @@ end 'addressChoices'
 function keptTextChoices(said Said) returns ForeignChoices
 	var choices = ForeignChoices.create(0)
 	if not said.saysNull() then choices.push(ForeignChoice.of(ChoiceForm.keptText, typeText: textText.clone()))
-	if not said.forbidsNull() then choices.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: optionText(textText)))
+	if not said.forbidsNull() then choices.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: maybeNullText(textText)))
 	return choices
 end 'keptTextChoices'
 
 function givenText(isConst bool, said Said) returns ForeignPart
 	if isConst 'kept'
 		let mayThrow = not said.saysNull() and not said.forbidsNull()
-		let null = ": a null result throws `nullPointer` (`{optionText(textText)}` if it may be null)" if mayThrow else ""
+		let null = ": a null result throws `nullPointer` (`{maybeNullText(textText)}` if it may be null)" if mayThrow else ""
 		let instead = "; where C gives its length instead, or the address is given back to C, `{pointerText}`"
-		let typeText = optionText(textText) if said.saysNull() else textText.clone()
+		let typeText = maybeNullText(textText) if said.saysNull() else textText.clone()
 		var others = [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())]
-		if mayThrow then others.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: optionText(textText)))
+		if mayThrow then others.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: maybeNullText(textText)))
 		return ForeignPart.assumed(ast.Convention.convLet, typeText: typeText, assumption: "a text up to its zero{null}, and nothing frees the text{instead}", instead: others)
 	end 'kept'
 	var choices = keptTextChoices(said)
@@ -1176,8 +1264,7 @@ extension Shapes
 	// callbackShape is a function type of C as one that the program gives: C lends what it passes, for the call alone.
 	function callbackShape(id cheader.CSignatureId, key ItemKey, name String, mutates reach Reach) returns ForeignFunction throws LeftOut
 		let signature = d.types.signatureAt(id)
-		let refused = self.signatureRefusal(signature)
-		if refused.isSome() then throw LeftOut.because(refused.unwrap())
+		try self.requireSignature(signature)
 		let names = self.signatureNames(signature)
 		let within = self.callbackName(key)
 		var parts = ForeignParts.create(0)
@@ -1187,7 +1274,10 @@ extension Shapes
 			part.name = named
 			parts.push(part)
 		end 'parameters'
-		let result = try self.callbackResult(signature.result, made: MadeName.inItem(key, part: resultPart, within: within, isNamed: true), reach: reach)
+		var result = ForeignResult.unreturned
+		if not d.types.isVoid(signature.result) 'given'
+			result = ForeignResult.returned(try self.callbackResult(signature.result, made: MadeName.inItem(key, part: resultPart, within: within, isNamed: true), reach: reach))
+		end 'given'
 		return ForeignFunction.make(name.clone(), parameters: parts, result: result)
 	end 'callbackShape'
 
@@ -1197,28 +1287,29 @@ extension Shapes
 		return d.types.typedefAt(try key.number as cheader.CTypedefId otherwise panic("safeffigen: a typedef past its range")).name.clone()
 	end 'callbackName'
 
-	// signatureRefusal is why no function of Maxon's has the signature, whatever its parts are.
-	function signatureRefusal(signature cheader.CSignature) returns Option with String
-		if not signature.hasPrototype then return Option.some("has no prototype")
-		if signature.isVariadic then return Option.some("is variadic")
-		if not signature.convention.isEmpty() then return Option.some("is called as {signature.convention}")
+	// requireSignature throws where no function of Maxon's has the signature, whatever its parts are.
+	function requireSignature(signature cheader.CSignature) throws LeftOut
+		if not signature.hasPrototype then throw LeftOut.because("has no prototype")
+		if signature.isVariadic then throw LeftOut.because("is variadic")
+		if not signature.convention.isEmpty() then throw LeftOut.because("is called as {signature.convention}")
 		for parameter in signature.parameters 'parameters'
-			if self.isVariableList(parameter.written) then return Option.some("takes a `{variableListName}`, which C alone makes")
+			if self.isVariableList(parameter.written) then throw LeftOut.because("takes a `{variableListName}`, which C alone makes")
 		end 'parameters'
-		if signature.undecided.isSome() then return Option.some(self.undecidedText(signature.undecided.clone().unwrap()))
-		return Option.none
-	end 'signatureRefusal'
+		if let why = try signature.undecided.why() 'undecided'
+			throw LeftOut.because(self.undecidedText(why))
+		end 'undecided'
+	end 'requireSignature'
 
 	// isVariableList is whether a type is written as a `va_list`, through however many typedefs. Only C's own code makes one,
 	// whatever a header says that it is.
 	function isVariableList(written cheader.CTypeId) returns bool
 		var next = written
-		while d.types.typedefOf(next).isSome() 'typedefs'
-			let held = d.types.typedefAt(d.types.typedefOf(next).unwrap())
+		while true 'typedefs'
+			let held = d.types.typedefAt(try d.types.typedefOf(next) otherwise return false)
 			if held.name == variableListName then return true
 			next = held.typeId
 		end 'typedefs'
-		return false
+		panic("safeffigen: a typedef of itself")
 	end 'isVariableList'
 
 	// signatureNames are the names of the parameters of a function type, as those of a function.
@@ -1232,45 +1323,45 @@ extension Shapes
 
 	function lentToCallback(id cheader.CTypeId, made MadeName, mutates reach Reach) returns ForeignPart throws LeftOut
 		self.see(id, reach: reach)
-		let pointed = d.types.pointedAt(id)
-		if not pointed.isSome() 'value'
-			let record = d.types.recordOf(id)
-			if record.isSome() then throw LeftOut.because("gives {self.recordText(record.unwrap())} by value, which a function that C calls takes from its address alone")
+		let to = try d.types.pointedAt(id) otherwise 'value'
+			if let record = try d.types.recordOf(id) 'record'
+				throw LeftOut.because("gives {self.recordText(record)} by value, which a function that C calls takes from its address alone")
+			end 'record'
 			return ForeignPart.plain(try self.valueText(id, made: made, reach: reach))
 		end 'value'
-		let to = pointed.unwrap()
 		if d.types.isVoid(to) then return markedPointer(lentChoices(OwnDeclaration.record), said: Said.nothing())
 		if self.isWide(to) then return lentCallbackText(wideText, form: ChoiceForm.wideText)
 		if self.isPlainChar(to) then return lentCallbackText(textText, form: ChoiceForm.text)
-		let record = d.types.recordOf(to)
-		if record.isSome() 'record'
-			let held = record.unwrap()
+		if let record = try d.types.recordOf(to) 'record'
+			let held = record
 			if self.isForeign(held) then return ForeignPart.assumed(ast.Convention.convLet, typeText: self.foreignPointerText(held, reach: reach), assumption: "lent for the call of the function; C gives no null")
-			let why = self.whyNot(held, reach: reach)
-			if why.isSome() then return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "the address of {self.recordText(held)}, which {why.unwrap()}")
+			match self.verdictOf(held, reach: reach) 'verdict'
+				refused(why) then return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "the address of {self.recordText(held)}, which {why}")
+				fits then break
+			end 'verdict'
 			let name = try self.recordValue(held, made: made, reach: reach)
 			var choices = lentOrNullChoices(name, form: ChoiceForm.one)
 			choices.push(yourPointer(ChoiceForm.one))
 			return markedPointer(choices, said: Said.nothing())
 		end 'record'
-		let scalar = d.types.scalarOf(to)
-		if not scalar.isSome() or scalar.unwrap() == ast.CType.pointer then return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "an address: C declares `{d.types.textOf(id)}`")
+		let isNumber = try (d.types.scalarOf(to) != ast.CType.pointer) otherwise false
+		if not isNumber then return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "an address: C declares `{d.types.textOf(id)}`")
 		var choices = lentChoices(OwnDeclaration.recordOf(try self.valueText(to, made: made, reach: reach)))
 		if self.isByte(to) then choices.append(lentOrNullChoices(textText, form: ChoiceForm.text))
 		return markedPointer(choices, said: Said.nothing())
 	end 'lentToCallback'
 
-	function callbackResult(id cheader.CTypeId, made MadeName, mutates reach Reach) returns Option with ForeignPart throws LeftOut
-		if d.types.isVoid(id) then return Option.none
+	// callbackResult is what a function type of a result gives.
+	function callbackResult(id cheader.CTypeId, made MadeName, mutates reach Reach) returns ForeignPart throws LeftOut
 		self.see(id, reach: reach)
-		let pointed = d.types.pointedAt(id)
-		if not pointed.isSome() then return Option.some(ForeignPart.plain(try self.givenValue(id, made: made, reach: reach)))
-		let record = d.types.recordOf(pointed.clone().unwrap())
-		if record.isSome() and self.isForeign(record.clone().unwrap()) 'foreign'
-			let name = self.foreignPointerText(record.unwrap(), reach: reach)
-			return Option.some(ForeignPart.marked(ForeignMark.owner, choices: [ForeignChoice.of(ChoiceForm.given, typeText: name.clone()), ForeignChoice.of(ChoiceForm.given, typeText: optionText(name)), ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())]))
-		end 'foreign'
-		return Option.some(ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "an address that C can still read when the function has returned"))
+		let pointed = try d.types.pointedAt(id) otherwise return ForeignPart.plain(try self.givenValue(id, made: made, reach: reach))
+		if let record = try d.types.recordOf(pointed) 'record'
+			if self.isForeign(record) 'foreign'
+				let name = self.foreignPointerText(record, reach: reach)
+				return ForeignPart.marked(ForeignMark.owner, choices: [ForeignChoice.of(ChoiceForm.given, typeText: name.clone()), ForeignChoice.of(ChoiceForm.given, typeText: maybeNullText(name)), ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())])
+			end 'foreign'
+		end 'record'
+		return ForeignPart.assumed(ast.Convention.convLet, typeText: pointerText.clone(), assumption: "an address that C can still read when the function has returned")
 	end 'callbackResult'
 end 'Shapes'
 
@@ -1282,7 +1373,7 @@ end 'lentCallbackText'
 
 // lentOrNullChoices are those of what C lends for a call, or gives no address of.
 function lentOrNullChoices(name String, form ChoiceForm) returns ForeignChoices
-	return [ForeignChoice.of(form, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name))]
+	return [ForeignChoice.of(form, typeText: name.clone()), ForeignChoice.of(ChoiceForm.oneOrNull, typeText: maybeNullText(name))]
 end 'lentOrNullChoices'
 
 // lentChoices are those of a pointer that C passes to a function that it calls, to what own says.
@@ -1290,7 +1381,7 @@ function lentChoices(own OwnDeclaration) returns ForeignChoices
 	var choices = ForeignChoices.create(0)
 	choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))
 	choices.push(ForeignChoice.yours(ChoiceForm.one, typeText: "", own: own.clone()))
-	if isWholeRecord(own) then choices.push(ForeignChoice.yours(ChoiceForm.oneOrNull, typeText: "Option with", own: own.clone()))
+	if isWholeRecord(own) then choices.push(ForeignChoice.yours(ChoiceForm.oneOrNull, typeText: maybeNullForm(), own: own.clone()))
 	return choices
 end 'lentChoices'
 

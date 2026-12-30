@@ -970,7 +970,7 @@ typealias IndexList = List with Index
 
 typealias ByIndex = Map with Index, Index
 
-typealias Opt = Option with Index
+typealias Mark = Position with Index
 
 function id(v Index) returns Index
 	return v
@@ -1021,7 +1021,7 @@ function main() returns ExitCode
 	_ = pick(1 as Index, b: 'a' + 1)
 	let f = function(v Index) gives v
 	_ = f('a' + 1)
-	let o = Opt.some(1)
+	let o = Mark.at(1)
 	let s = IndexSet from ['a' + 1]
 	let l = IndexList from ['a' + 1]
 	let xs = Indexes from ['a' + 1]
@@ -1044,6 +1044,11 @@ function main() returns ExitCode
 	print("{i} {w} {u} {v}\n")
 	return 0
 end 'main'
+
+union Position uses T
+	at(value T)
+	outside
+end 'Position'
 ```
 ```maxoncstderr
 error E3005: specs/char-literal-to-int/error.c1.maxon:22:37: Value 8 is outside the range of 'Index' (int(0 to 3))

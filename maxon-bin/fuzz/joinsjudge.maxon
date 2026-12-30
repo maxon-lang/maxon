@@ -68,6 +68,17 @@ export type JoinFault
 	end 'make'
 end 'JoinFault'
 
+// ToldApart is thrown by a judge that finds a fault.
+union ToldApart implements Error
+	by(fault JoinFault)
+
+	function fault() returns JoinFault
+		return match self 'told'
+			by(found) gives found.clone()
+		end 'told'
+	end 'fault'
+end 'ToldApart'
+
 export typealias JoinFaults = Array with JoinFault
 
 // The messages that name the branches of a merge in the order they stand.
@@ -78,11 +89,11 @@ let probeRefusalStart = "argument type mismatch for 'x': expected 'Marker', got 
 
 let erasedName = "erased"
 
-// joinProbedType is the type that a probe's refusal names, or none for any other message.
-export function joinProbedType(message String) returns Option with String
-	let rest = try message.cutPrefix(probeRefusalStart) otherwise return Option.none
-	let shown = try rest.cutSuffix("'") otherwise return Option.none
-	return Option.some(shown.clone())
+// joinProbedType is the type that a probe's refusal names, which no other message does.
+export function joinProbedType(message String) returns String throws Miss
+	let rest = try message.cutPrefix(probeRefusalStart) otherwise throw Miss.notFound
+	let shown = try rest.cutSuffix("'") otherwise throw Miss.notFound
+	return shown.clone()
 end 'joinProbedType'
 
 // joinRefusal is the refusal of the errors that the codes and the messages, one of each for each error, say.
@@ -124,18 +135,13 @@ export function joinSegments(output String, count Count) returns StringList
 	end 'each'
 	for part in output.split("== p") 'parts'
 		let pieces = part.split("\n")
-		let number = parsedCount(try pieces.get(0) otherwise "")
-		if not number.isSome() then continue 'parts'
+		let number = try Count.fromDigits(try pieces.get(0) otherwise "") otherwise continue 'parts'
 		let head = (try pieces.get(0) otherwise panic("fuzz: a part of no line")).byteLength()
 		if head == part.byteLength() then continue 'parts'
-		try segments.set(number.unwrap(), value: part.sliceBytes(head + 1, endPos: part.byteLength()).clone()) otherwise panic("fuzz: a run prints of a placement it has not")
+		try segments.set(number, value: part.sliceBytes(head + 1, endPos: part.byteLength()).clone()) otherwise panic("fuzz: a run prints of a placement it has not")
 	end 'parts'
 	return segments
 end 'joinSegments'
-
-function parsedCount(text String) returns Option with Count
-	return Option.some(try Count.fromDigits(text) otherwise return Option.none)
-end 'parsedCount'
 
 // judgeJoinValues holds what each accepted placement printed to what was drawn. printed are the parts of the run's output,
 // one for each placement.
@@ -145,8 +151,9 @@ export function judgeJoinValues(c JoinCase, placements JoinPlacements, verdicts 
 		if not verdictAt(verdicts, at: at as Count).isAccepted() then continue 'placements'
 		let got = try printed.get(at as Count) otherwise panic("fuzz: a placement with no output")
 		if placement.container.twinned() 'closure'
-			let fault = twinValueFault(placement, at: at as Count, got: got, placements: placements, verdicts: verdicts, printed: printed)
-			if fault.isSome() then faults.push(fault.clone().unwrap())
+			try twinValueFault(placement, at: at as Count, got: got, placements: placements, verdicts: verdicts, printed: printed) otherwise (told) 'apart'
+				faults.push(told.fault())
+			end 'apart'
 			continue 'placements'
 		end 'closure'
 		let wanted = joinExpected(c, placement: placement)
@@ -156,17 +163,17 @@ export function judgeJoinValues(c JoinCase, placements JoinPlacements, verdicts 
 	return faults
 end 'judgeJoinValues'
 
-// twinValueFault is how the closure at at, which printed got, prints other than its twin, or none. A twin that is not accepted
+// twinValueFault throws where the closure at at, which printed got, prints other than its twin. A twin that is not accepted
 // prints nothing, and the judge of the verdicts tells that.
-function twinValueFault(placement JoinPlacement, at Count, got String, placements JoinPlacements, verdicts JoinVerdicts, printed StringList) returns Option with JoinFault
-	if placement.twin then return Option.none
+function twinValueFault(placement JoinPlacement, at Count, got String, placements JoinPlacements, verdicts JoinVerdicts, printed StringList) throws ToldApart
+	if placement.twin then return
 	let next = table.successor(at)
-	let twin = try placements.get(next) otherwise return Option.none
-	if not twin.twin or twin.container != placement.container or orderText(placements, at: next) != orderText(placements, at: at) then return Option.none
-	if not verdictAt(verdicts, at: next).isAccepted() then return Option.none
+	let twin = try placements.get(next) otherwise return
+	if not twin.twin or twin.container != placement.container or orderText(placements, at: next) != orderText(placements, at: at) then return
+	if not verdictAt(verdicts, at: next).isAccepted() then return
 	let wanted = try printed.get(next) otherwise panic("fuzz: a twin with no output")
-	if got == wanted then return Option.none
-	return Option.some(JoinFault.make(JoinJudge.value, container: placement.container, first: at, second: next, detail: "the closure of the order {orderText(placements, at: at)} prints:\n{got}where its twin, the named function, prints:\n{wanted}"))
+	if got == wanted then return
+	throw ToldApart.by(JoinFault.make(JoinJudge.value, container: placement.container, first: at, second: next, detail: "the closure of the order {orderText(placements, at: at)} prints:\n{got}where its twin, the named function, prints:\n{wanted}"))
 end 'twinValueFault'
 
 // judgeJoinVerdicts holds the verdicts of the placements to one another: of one container in its orders, and of the array
@@ -180,28 +187,31 @@ export function judgeJoinVerdicts(c JoinCase, placements JoinPlacements, verdict
 			if placement.container == container then orders.push(at as Count)
 		end 'placements'
 		if orders.count() == 0 then continue 'containers'
-		let erased = erasedFault(container, orders: orders, verdicts: verdicts)
-		if erased.isSome() then faults.push(erased.clone().unwrap())
+		try erasedFault(container, orders: orders, verdicts: verdicts) otherwise (told) 'erased'
+			faults.push(told.fault())
+		end 'erased'
 		if container.twinned() 'closures'
-			let apart_ = twinVerdictFault(container, orders: orders, placements: placements, verdicts: verdicts)
-			if apart_.isSome() then faults.push(apart_.clone().unwrap())
+			try twinVerdictFault(container, orders: orders, placements: placements, verdicts: verdicts) otherwise (told) 'twins'
+				faults.push(told.fault())
+			end 'twins'
 			continue 'containers'
 		end 'closures'
-		let fault = orderFault(c, container: container, orders: orders, placements: placements, verdicts: verdicts)
-		if fault.isSome() 'apart'
-			faults.push(fault.clone().unwrap())
-		end 'apart' else 'alike'
-			settled.push(container)
-		end 'alike'
+		try orderFault(c, container: container, orders: orders, placements: placements, verdicts: verdicts) otherwise (told) 'apart'
+			faults.push(told.fault())
+			continue 'containers'
+		end 'apart'
+		settled.push(container)
 	end 'containers'
 	if c.typedAlone() and settled.contains(JoinContainer.array) and settled.contains(JoinContainer.call) 'compared'
-		let fault = formsFault(JoinJudge.call, one: JoinContainer.array, other: JoinContainer.call, placements: placements, verdicts: verdicts)
-		if fault.isSome() then faults.push(fault.clone().unwrap())
+		try formsFault(JoinJudge.call, one: JoinContainer.array, other: JoinContainer.call, placements: placements, verdicts: verdicts) otherwise (told) 'forms'
+			faults.push(told.fault())
+		end 'forms'
 	end 'compared'
 	for nested in JoinContainers from [JoinContainer.chained, JoinContainer.grouped] 'nested'
 		if not settled.contains(JoinContainer.matched) or not settled.contains(nested) then continue 'nested'
-		let fault = formsFault(JoinJudge.grouping, one: JoinContainer.matched, other: nested, placements: placements, verdicts: verdicts)
-		if fault.isSome() then faults.push(fault.clone().unwrap())
+		try formsFault(JoinJudge.grouping, one: JoinContainer.matched, other: nested, placements: placements, verdicts: verdicts) otherwise (told) 'grouped'
+			faults.push(told.fault())
+		end 'grouped'
 	end 'nested'
 	return faults
 end 'judgeJoinVerdicts'
@@ -210,35 +220,33 @@ function verdictAt(verdicts JoinVerdicts, at Count) returns borrowed JoinVerdict
 	return try verdicts.get(at) otherwise panic("fuzz: a placement with no verdict")
 end 'verdictAt'
 
-function erasedFault(container JoinContainer, orders project.CountList, verdicts JoinVerdicts) returns Option with JoinFault
+function erasedFault(container JoinContainer, orders project.CountList, verdicts JoinVerdicts) throws ToldApart
 	for at in orders 'orders'
 		let message = verdictAt(verdicts, at: at).message()
 		if not containsText(message, needle: erasedName) then continue 'orders'
-		return Option.some(JoinFault.make(JoinJudge.erased, container: container, first: at, second: at, detail: "it says: {message}"))
+		throw ToldApart.by(JoinFault.make(JoinJudge.erased, container: container, first: at, second: at, detail: "it says: {message}"))
 	end 'orders'
-	return Option.none
 end 'erasedFault'
 
-// orderFault is how two orders of one container are told apart, or none.
-function orderFault(c JoinCase, container JoinContainer, orders project.CountList, placements JoinPlacements, verdicts JoinVerdicts) returns Option with JoinFault
+// orderFault throws where two orders of one container are told apart.
+function orderFault(c JoinCase, container JoinContainer, orders project.CountList, placements JoinPlacements, verdicts JoinVerdicts) throws ToldApart
 	let first = try orders.get(0) otherwise panic("fuzz: a container with no order")
 	let one = verdictAt(verdicts, at: first)
 	for at in orders 'answers'
 		let other = verdictAt(verdicts, at: at)
-		if other.answer() != one.answer() then return Option.some(apart(JoinJudge.verdict, container: container, first: first, second: at, placements: placements, verdicts: verdicts))
+		if other.answer() != one.answer() then throw ToldApart.by(apart(JoinJudge.verdict, container: container, first: first, second: at, placements: placements, verdicts: verdicts))
 	end 'answers'
 	// A call's refusal stands at one argument and names the other, which the order decides.
-	if not one.isAccepted() and container == JoinContainer.call then return Option.none
+	if not one.isAccepted() and container == JoinContainer.call then return
 	let judge = JoinJudge.type if one.isAccepted() else JoinJudge.text
 	for at in orders 'messages'
-		if namesSorted(verdictAt(verdicts, at: at).message()) != namesSorted(one.message()) then return Option.some(apart(judge, container: container, first: first, second: at, placements: placements, verdicts: verdicts))
+		if namesSorted(verdictAt(verdicts, at: at).message()) != namesSorted(one.message()) then throw ToldApart.by(apart(judge, container: container, first: first, second: at, placements: placements, verdicts: verdicts))
 	end 'messages'
-	return Option.none
 end 'orderFault'
 
-// twinVerdictFault is the first closure of the container that the check answers otherwise than its twin, or none. orders are
+// twinVerdictFault throws at the first closure of the container that the check answers otherwise than its twin. orders are
 // the places of the container's placements, each closure's followed by its twin's.
-function twinVerdictFault(container JoinContainer, orders project.CountList, placements JoinPlacements, verdicts JoinVerdicts) returns Option with JoinFault
+function twinVerdictFault(container JoinContainer, orders project.CountList, placements JoinPlacements, verdicts JoinVerdicts) throws ToldApart
 	for index in 0 upto orders.count() 'pairs'
 		let closure = orders.get(index)
 		if (try placements.get(closure) otherwise panic("fuzz: no placement {closure}")).twin then continue 'pairs'
@@ -246,9 +254,8 @@ function twinVerdictFault(container JoinContainer, orders project.CountList, pla
 		let said = verdictAt(verdicts, at: closure)
 		let told = verdictAt(verdicts, at: twin)
 		if said.answer() == told.answer() then continue 'pairs'
-		return Option.some(JoinFault.make(JoinJudge.twin, container: container, first: closure, second: twin, detail: "the closure of the order {orderText(placements, at: closure)} is {said.answer()}: {said.message()}\nits twin, the named function, is {told.answer()}: {told.message()}"))
+		throw ToldApart.by(JoinFault.make(JoinJudge.twin, container: container, first: closure, second: twin, detail: "the closure of the order {orderText(placements, at: closure)} is {said.answer()}: {said.message()}\nits twin, the named function, is {told.answer()}: {told.message()}"))
 	end 'pairs'
-	return Option.none
 end 'twinVerdictFault'
 
 function apart(judge JoinJudge, container JoinContainer, first Count, second Count, placements JoinPlacements, verdicts JoinVerdicts) returns JoinFault
@@ -267,16 +274,16 @@ function orderText(placements JoinPlacements, at Count) returns String
 	return "({parts.joined(separator: " ")})"
 end 'orderText'
 
-// formsFault is how two forms of one place, one and other, are told apart by judge, or none: the array literal and the call, or
+// formsFault throws where judge tells two forms of one place, one and other, apart: the array literal and the call, or
 // the match and conditionals in one another. Each container gives one answer and, where accepted, one type, so the first order
 // of each speaks for all.
-function formsFault(judge JoinJudge, one JoinContainer, other JoinContainer, placements JoinPlacements, verdicts JoinVerdicts) returns Option with JoinFault
+function formsFault(judge JoinJudge, one JoinContainer, other JoinContainer, placements JoinPlacements, verdicts JoinVerdicts) throws ToldApart
 	let first = firstPlacementIn(placements, container: one)
 	let second = firstPlacementIn(placements, container: other)
 	let said = verdictAt(verdicts, at: first)
 	let told = verdictAt(verdicts, at: second)
-	if said.isAccepted() == told.isAccepted() and (not said.isAccepted() or said.message() == told.message()) then return Option.none
-	return Option.some(JoinFault.make(judge, container: one, first: first, second: second, detail: "{one.name} is {said.answer()}: {said.message()}\n{other.name} is {told.answer()}: {told.message()}"))
+	if said.isAccepted() == told.isAccepted() and (not said.isAccepted() or said.message() == told.message()) then return
+	throw ToldApart.by(JoinFault.make(judge, container: one, first: first, second: second, detail: "{one.name} is {said.answer()}: {said.message()}\n{other.name} is {told.answer()}: {told.message()}"))
 end 'formsFault'
 
 function firstPlacementIn(placements JoinPlacements, container JoinContainer) returns Count

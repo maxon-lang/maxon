@@ -75,17 +75,20 @@ typealias LibraryRuns = Array with LibrarySlots
 // librariesOf are the runs of a part's words by library, those of the type's own libraries left over at the end.
 function librariesOf(layout PartLayout) returns LibraryRuns
 	var runs = LibraryRuns.create(0)
-	var last = Option.none as Option with Count
+	var last = 0 as Count
 	for i in 0 upto layout.slots.count() 'slots'
 		let slot = table.itemAt(layout.reach.slots, at: layout.slots.get(i))
-		if not slot.library.isSome() then break 'slots'
-		let library = slot.library.clone().unwrap()
-		if last.holds(library) 'same'
+		var library as Count
+		match slot.library 'library'
+			system(place) then library = place
+			own then break 'slots'
+		end 'library'
+		if not runs.isEmpty() and last == library 'same'
 			let run = table.predecessor(runs.count())
 			(try runs.get(run) otherwise panic("objects: a run past the last")).count = table.successor(table.itemAt(runs, at: run).count)
 			continue 'slots'
 		end 'same'
-		last = Option.some(library)
+		last = library
 		runs.push(LibrarySlots.make(table.itemAt(layout.reach.selection.request.system.libraries, at: library).clone(), first: i))
 	end 'slots'
 	return runs
@@ -205,8 +208,10 @@ export function partTableOf(part PlacedPart, owner String, start Count) returns 
 	setRange(header, at: target.partTableFunctionsOffset, start: rows.functionsAt(), count: rows.functions)
 	setRange(header, at: target.partTableImportedAddressesOffset, start: rows.importedAddressesAt(), count: rows.importedAddresses)
 	setRange(header, at: target.partTableAddressesOffset, start: rows.addressesAt(), count: rows.addresses)
-	let routine = part.layout.reach.selection.start.clone()
-	if routine.isSome() then setWord(header, at: target.partTableStartRoutineOffset, value: placeLedTo(part, leads: part.layout.reach.known(routine.unwrap())))
+	match part.layout.reach.selection.start 'routine'
+		routine(name) then setWord(header, at: target.partTableStartRoutineOffset, value: placeLedTo(part, leads: part.layout.reach.known(name)))
+		runtime then break
+	end 'routine'
 	setWord(header, at: target.partTableStartOffset, value: start)
 	setWord(header, at: target.partTableWordsOffset, value: part.placement.placeOf(PartAddress.make(PieceRun.relocatedConstants, at: firstWordAt(part.layout))))
 	for (i, routine) in part.layout.personalities.enumerated() 'personalities'
@@ -221,7 +226,7 @@ end 'partTableOf'
 
 // placeLedTo is where a target that the part holds is, from the image's start.
 function placeLedTo(part PlacedPart, leads LinkTarget) returns Count
-	return part.placement.placeOf(addressOf(part.layout, leads: leads).unwrap())
+	return part.placement.placeOf(try addressOf(part.layout, leads: leads) otherwise panic("objects: a place that a part table states and the part does not hold"))
 end 'placeLedTo'
 
 // firstWordAt is where the word of the first name of a dynamic library stands, which the others follow.

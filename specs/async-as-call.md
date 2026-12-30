@@ -3373,14 +3373,17 @@ It never leaves the service code that made it, and the promise is awaited there.
 ```maxon
 typealias Tally = int(0 to 1000)
 typealias TallyReply = Reply with Tally
-typealias MaybeReply = Option with TallyReply
+union ReplyState
+	pending(reply TallyReply)
+	idle
+end 'ReplyState'
 
 type Waiting
 	export var tag as String
-	export var held as MaybeReply
+	export var held as ReplyState
 
 	static function none(n Count) returns Self
-		return Self{tag: "waiting {n} on the heap", held: MaybeReply.none}
+		return Self{tag: "waiting {n} on the heap", held: ReplyState.idle}
 	end 'none'
 end 'Waiting'
 

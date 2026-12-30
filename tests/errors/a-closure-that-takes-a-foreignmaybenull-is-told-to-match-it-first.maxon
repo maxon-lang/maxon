@@ -1,0 +1,60 @@
+// A ForeignMaybeNull is lent to no function that the program calls, so where a closure takes one the advice is a match before
+// the closure and no parameter. A record that holds one is lent to a function, and is told of both.
+// expect-error: E3919 at 29:38 containing match 'given' before the closure and capture what that gives
+// expect-error: E3102 at 46:8 containing match 'given' before the closure and capture what that gives
+// expect-error: E3102 at 55:20 containing copy what the closure reads of 'inner' into a 'let' before it and capture that, or make the closure in a function that is lent 'inner' by a parameter, which the closure borrows
+// unsupported-targets: wasm32-wasi
+foreign pointer Stream
+
+typealias Is = function() returns bool
+
+type Inner
+	export var number as CInt
+	export var name as ForeignMaybeNull with String
+
+	static function make() returns Self
+		return Self{number: 1, name: ForeignMaybeNull.null}
+	end 'make'
+end 'Inner'
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function getenv(name String) returns ForeignMaybeNull with String
+	foreign function fopen(name String, mode String) returns ForeignMaybeNull with Stream
+	foreign function fclose(consumes stream Stream) returns CInt
+	foreign function inner(inner Inner) returns CInt
+end 'Crt'
+
+function pointer(mutates crt Crt) throws ForeignError
+	let given = try crt.fopen("name", mode: "r")
+	let isNull = function() gives match given 'given'
+		value(_) gives false
+		null gives true
+	end 'given'
+	print("{isNull()}\n")
+	match consumes given 'given'
+		value(stream) then _ = try crt.fclose(stream)
+		null then print("null\n")
+	end 'given'
+end 'pointer'
+
+function text(mutates crt Crt) throws ForeignError
+	let given = try crt.getenv("name")
+	let isNull = function() gives match given 'given'
+		value(_) gives false
+		null gives true
+	end 'given'
+	match given 'given'
+		value(text) then print("{text} {isNull()}\n")
+		null then print("null\n")
+	end 'given'
+end 'text'
+
+function record()
+	let inner = Inner.make()
+	let isOne = function() gives inner.number == 1
+	print("{isOne()} {inner.number}\n")
+end 'record'
+
+function main() returns ExitCode
+	return 0
+end 'main'

@@ -1,7 +1,7 @@
 // keptOf is what a view of an empty record read of the file at path, as a stored check keeps it.
 function keptOf(path FilePath) returns frozen with project.RestedPlaces
 	var walk = project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
-	if not walk.digest(path.path).isSome() then panic("the file {path.path} cannot be read")
+	_ = try walk.digest(path.path) otherwise panic("the file {path.path} cannot be read")
 	return freeze(project.RestedPlaces.readBy(walk.view))
 end 'keptOf'
 
@@ -59,10 +59,7 @@ function tiersOf(climbs Climbs) returns String
 end 'tiersOf'
 
 function tierOf(climbs Climbs, uri String) returns bool
-	return match consumes climbIn(climbs, uri: uri) 'placed'
-		some(placed) gives placed.libraryTier
-		none panic("the record's service climbed no document of {uri}")
-	end 'placed'
+	return try climbIn(climbs, uri: uri).libraryTier otherwise panic("the record's service climbed no document of {uri}")
 end 'tierOf'
 
 test 'the parse tier of a document is read once in an event, and again in the next'
@@ -73,7 +70,7 @@ test 'the parse tier of a document is read once in an event, and again in the ne
 	table.madeDirectory(base.join("elsewhere"))
 	let link = base.join(LibraryLinkName)
 	table.plantedLink(link, target: base.join(project.libraryDirName))
-	let records = spawn DiskRecords.create(project.WorkGates.none(), home: project.homeFrom(base.path, executable: Option.none))
+	let records = spawn DiskRecords.create(project.WorkGates.none(), home: project.homeFrom(base.path, executable: project.CompilerImage.unlocated))
 	let checkout = tiersOf(climbsIn(records.handle, base: base, event: 1))
 	table.removedLink(link)
 	table.plantedLink(link, target: base.join("elsewhere"))
@@ -102,7 +99,7 @@ test 'a runtime or library test file of a directory called tests outside the hom
 	asked.push(ClimbAsked.make("home-library-test", path: home.join(project.testsDirName).join(project.libraryTestsDirName).join("a.maxon").path.clone()))
 	asked.push(ClimbAsked.make("scratch-runtime-test", path: base.join("scratch").join(project.testsDirName).join(project.runtimeDirName).join("a.maxon").path.clone()))
 	asked.push(ClimbAsked.make("scratch-library-test", path: base.join("scratch").join(project.testsDirName).join(project.libraryTestsDirName).join("a.maxon").path.clone()))
-	let records = spawn DiskRecords.create(project.WorkGates.none(), home: project.homeFrom(home.path, executable: Option.none))
+	let records = spawn DiskRecords.create(project.WorkGates.none(), home: project.homeFrom(home.path, executable: project.CompilerImage.unlocated))
 	let climbs = await (try records.handle.climbs(asked, folders: Folders.create(0), event: 1) otherwise panic("the record of the disk ended before its question"))
 	records.stop()
 	_ = Directory.removeTree(base)
@@ -116,15 +113,16 @@ test 'a project file whose targets could not be read moves once it can be read, 
 	let base = scratchRoot("refused-once")
 	let file = fileIn(base, name: "app.maxproj", text: refusedOnceManifest)
 	let records = spawn DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
-	let before = await (try records.handle.text(file.path.clone(), event: 1) otherwise panic("the record of the disk ended before its question"))
+	let asked = try records.handle.text(file.path.clone(), event: 1) otherwise panic("the record of the disk ended before its question")
+	let before = try (await asked == refusedOnceManifest) otherwise false
 	try File.delete(file) otherwise panic("the file {file.path} cannot be deleted")
-	let roster = await (try records.handle.roster(file.path.clone(), held: Option.none, conditions: projectfile.runnerConditions(), event: 1) otherwise panic("the record of the disk ended before its question"))
+	let roster = await (try records.handle.roster(file.path.clone(), source: projectfile.ProjectText.onDisk, conditions: projectfile.runnerConditions(), event: 1) otherwise panic("the record of the disk ended before its question"))
 	writtenFile(file, text: refusedOnceManifest)
 	let baseline = await (try records.handle.baseline(file.path.clone(), rested: freeze(project.RestedPlaces.new()), compiled: freeze(project.RestedPlaces.new()), event: 1) otherwise panic("the record of the disk ended before its question"))
 	let moved = movedIn(records.handle, kept: baseline.kept, event: 2)
 	records.stop()
 	_ = Directory.removeTree(base)
-	if not before.isSome() then panic("the project file could not be read while it was there")
+	if not before then panic("the project file could not be read while it was there")
 	match roster 'roster'
 		refused then break
 		declared or
@@ -134,7 +132,7 @@ test 'a project file whose targets could not be read moves once it can be read, 
 end 'a project file whose targets could not be read moves once it can be read, though the same event read it before and after'
 
 // recordKeptIn are the places kept in event of the record at record of the project in projectDir.
-function recordKeptIn(records DiskRecords.handle, record Option with String, projectDir FilePath, event Count) returns frozen with project.RestedPlaces
+function recordKeptIn(records DiskRecords.handle, record RecordPath, projectDir FilePath, event Count) returns frozen with project.RestedPlaces
 	let read = await (try records.keptRecord(record.clone(), projectDir: projectDir.path.clone(), event: event) otherwise panic("the record of the disk ended before its question"))
 	return share(read.kept)
 end 'recordKeptIn'
@@ -148,8 +146,8 @@ test 'the record of a project moves once it is rewritten, and once the link the 
 	let record = base.join("kept.record")
 	writtenFile(record, text: "one")
 	let records = spawn DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
-	let kept = recordKeptIn(records.handle, record: Option.some(record.path.clone()), projectDir: link, event: 1)
-	let without = recordKeptIn(records.handle, record: Option.none, projectDir: link, event: 1)
+	let kept = recordKeptIn(records.handle, record: RecordPath.named(record.path.clone()), projectDir: link, event: 1)
+	let without = recordKeptIn(records.handle, record: RecordPath.unnamed, projectDir: link, event: 1)
 	let stayed = movedIn(records.handle, kept: kept, event: 2) or movedIn(records.handle, kept: without, event: 2)
 	writtenFile(record, text: "another")
 	let rewritten = movedIn(records.handle, kept: kept, event: 3)
@@ -189,10 +187,10 @@ test 'discovery over disk skips dot-prefixed files including open buffers and ho
 	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
 	var walk = project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
 	var errs = diag.ErrorList.create(0)
-	let found = project.discoverProjectInto(p, rootPath: base.path, testsRoot: Option.none, files: project.SourceFiles.overDisk(held), walk: walk, errs: errs)
+	let found = try (project.discoverProjectInto(p, rootPath: base.path, testsRoot: project.TestsRoot.undecided, files: project.SourceFiles.overDisk(held), walk: walk, errs: errs).mode == project.SourceMode.overDisk) otherwise false
 	if linkedMarker then table.removedLink(skip.join(project.ignoreMarkerName))
 	_ = Directory.removeTree(base)
-	if not found.isSome() or errs.count() != 0 then panic("discovery failed with dot-prefixed files: {errs.count()} error(s)")
+	if not found or errs.count() != 0 then panic("discovery failed with dot-prefixed files: {errs.count()} error(s)")
 	let rootFiles = p.moduleAt(ast.modIndex(p.rootModule)).filePaths.clone()
 	if rootFiles.count() != 1 or rootFiles.get(0) != mainFile.path then panic("root module read unexpected files: {rootFiles.joined(separator: ", ")}")
 	if p.moduleCount() != 1 then panic("unexpected child module count: {p.moduleCount()}")

@@ -135,8 +135,8 @@ test 'the scan of the library names every module that a module of it needs thoug
 	for scan in scansOf(p) 'modules'
 		let module = p.moduleAt(scan.place)
 		for need in ast.unwrittenNeeds(module.tier, tree: module.tree, decls: module.decls, leftOut: false) 'needs'
-			let needed = ast.neededModule(p, from: module.id, need: need)
-			if needed.isSome() and not needed.holds(module.id) and not scan.named.contains(ast.modIndex(needed.unwrap())) then report = "{report}{module.path} needs the module {ast.neededLibraryName(need)}: write a name of it\n"
+			let needed = try ast.neededModule(p, from: module.id, need: need) otherwise continue 'needs'
+			if needed != module.id and not scan.named.contains(ast.modIndex(needed)) then report = "{report}{module.path} needs the module {ast.neededLibraryName(need)}: write a name of it\n"
 		end 'needs'
 	end 'modules'
 	if report != "" then panic("the scan of the library leaves out modules that its resolve depends on, which a program that reaches the library by its scan gives no tasks:\n{report}")
@@ -155,10 +155,7 @@ end 'isPlainName'
 // parse does not.
 function holdsBranch(module ast.Module) returns bool
 	for path in module.filePaths 'files'
-		let text = match consumes project.readTextFile(path) 'read'
-			some(held) gives held
-			none gives ""
-		end 'read'
+		let text = try project.readTextFile(path) otherwise ""
 		if text.contains("#if") then return true
 	end 'files'
 	return false
@@ -227,7 +224,7 @@ function compiledFixture(files project.SourceFiles, options Options, addsFixture
 	var walk = project.Walk.new()
 	if not project.discoverFilesInto(p, rootPath: fixtureProgram, files: files, walk: walk, errs: errs) then panic("the fixture program has no root module")
 	if addsFixtureLibrary then project.addLibraryFiles(p, dir: fixtureLibrary, files: files, errs: errs)
-	if not p.library.isSome() then panic("the project has no library: the fixture's is not one, or the options' home is not the checkout's (checkoutHome)")
+	if not p.library.isLoaded() then panic("the project has no library: the fixture's is not one, or the options' home is not the checkout's (checkoutHome)")
 	_ = compileDiscovered(p, memory: files.clone(), first: 0, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, errs: errs)
 	return p
 end 'compiledFixture'
@@ -326,20 +323,20 @@ end 'a small program reaches the library modules that its code names and no more
 test 'a library names index with an old magic is refused and rebuilt'
 	var made = TestDirectory.make("libindex-magic", of: "test")
 	let setup = IndexSetup.make(made.path.clone(), key: table.Hasher.new().digest(), stamp: 100, newest: 50)
-	let store = made.process.writer()
+	let store = HeldStore.retained(made.process.writer())
 	var old = headWriter("old maxon library names index", format: indexFormat, key: setup.key)
 	old.count(setup.stamp)
 	old.count(0)
 	storeAppend(store, dir: setup.dir, kind: SealedKind.index, key: setup.key, record: old.bytes)
 	settledStore(store)
-	let stale = readIndex(setup, index: StoreIndex.load(setup.dir), store: Option.none)
+	let stale = readIndex(setup, index: StoreIndex.load(setup.dir), store: HeldStore.unopened)
 	if stale.present 'accepted'
 		made.ended()
 		panic("an index written with the old magic was accepted")
 	end 'accepted'
 	writeIndex(setup, index: StoreIndex.load(setup.dir), store: store, modules: IndexedModules.create(0))
 	settledStore(store)
-	let rebuilt = readIndex(setup, index: StoreIndex.load(setup.dir), store: Option.none)
+	let rebuilt = readIndex(setup, index: StoreIndex.load(setup.dir), store: HeldStore.unopened)
 	made.ended()
 	if not rebuilt.present or rebuilt.modules.count() != 0 'rebuilt'
 		panic("the rebuilt library names index was not read back")
@@ -411,10 +408,7 @@ test 'a names index whose word changed on disk is scanned again, gives the words
 	let key = (try cold.held.get(0) otherwise panic("the names index is not held")).key.clone()
 	let locators = StoreIndex.load(options.cacheDir).locatorsOf(SealedKind.index, key: key)
 	let at = try locators.get(0) otherwise panic("the names index lies nowhere")
-	let bytes = match consumes readRecordText(at) 'read'
-		some(text) gives text.toByteArray()
-		none gives panic("the names index cannot be read")
-	end 'read'
+	let bytes = try readRecordText(at).toByteArray() otherwise panic("the names index cannot be read")
 	let record = wordRecord(indexedWord)
 	let wordEnd = try at.offset + placeOf(bytes, needle: record) + record.count() otherwise panic("the word lies past memory")
 	changeByte(at.segment, place: table.predecessor(wordEnd))
@@ -454,8 +448,8 @@ function recordedFixtureFile(made TestDirectory, group String, name String, text
 	return file
 end 'recordedFixtureFile'
 
-function freshnessWord(f Freshness) returns String
-	return match f 'freshness'
+function freshnessWord(plan BuildPlan, cacheDir String) returns String
+	return match consumes freshness(plan.record, key: plan.key, compiler: plan.compiler, cacheDir: cacheDir) 'freshness'
 		fresh(_) gives "fresh"
 		stale(reason) gives reason.name()
 	end 'freshness'
@@ -468,20 +462,15 @@ test 'a build record holds the words of the library that decide its reach, and a
 	var files = LibraryFiles.create(0)
 	files.push(LibraryModuleFiles.make(1, files: [loud.clone()]))
 	files.push(LibraryModuleFiles.make(2, files: [quiet.clone()]))
-	let compiler = table.Hasher.new().digest()
-	let key = table.Hasher.new().digest()
-	let before = match consumes reachNow(files, compiler: compiler, cacheDir: made.path) 'read'
-		some(digest) gives digest
-		none gives table.Digest.none()
-	end 'read'
-	let plan = BuildPlan.make(FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}"), key: key.clone(), compiler: compiler.clone())
+	let plan = fixtureBuildPlan(made)
+	let before = try reachNow(files, compiler: plan.compiler, cacheDir: made.path) otherwise panic("the fixture library's words could not be read")
 	keepBuildRecord(plan, output: "out", written: ast.StringList.create(0), inputs: [RecordedInput.libraryWords(files.clone(), digest: before.clone())])
-	let kept = freshnessWord(freshness(plan.record, key: key, compiler: compiler, cacheDir: made.path))
+	let kept = freshnessWord(plan, cacheDir: made.path)
 	let quietText = "public function quiet() returns ExitCode\n\treturn 2\nend 'quiet'\n"
 	try File.writeText(FilePath.init(quiet), content: "{quietText}\n// a comment is no word\n") otherwise panic("the fixture file {quiet} cannot be written")
-	let commented = freshnessWord(freshness(plan.record, key: key, compiler: compiler, cacheDir: made.path))
+	let commented = freshnessWord(plan, cacheDir: made.path)
 	try File.writeText(FilePath.init(quiet), content: "{quietText}\nextension String\n\tpublic function loudly() returns String\n\t\treturn self\n\tend 'loudly'\nend 'String'\n") otherwise panic("the fixture file {quiet} cannot be written")
-	let gained = freshnessWord(freshness(plan.record, key: key, compiler: compiler, cacheDir: made.path))
+	let gained = freshnessWord(plan, cacheDir: made.path)
 	made.ended()
 	if before.equals(table.Digest.none()) then panic("the fixture library's words could not be read")
 	if kept != "fresh" then panic("a record of the library's words as they are found its output {kept}")
@@ -495,7 +484,7 @@ test 'a compile that scans the library records the words that a later build find
 	_ = recordedFixtureFile(made, group: "lib/util", name: "Util.maxon", text: "public function utilCode() returns ExitCode\n\treturn 0\nend 'utilCode'\n")
 	_ = recordedFixtureFile(made, group: "lib/idle", name: "Idle.maxon", text: "public function idleCode() returns ExitCode\n\treturn 0\nend 'idleCode'\n")
 	_ = recordedFixtureFile(made, group: "program", name: "main.maxon", text: "function main() returns ExitCode\n\treturn utilCode()\nend 'main'\n")
-	let home = ast.Home.make(Option.none, library: Option.some(made.madeBelow("lib")), scriptlib: Option.none, compiler: Option.none, specs: Option.none, tests: Option.none)
+	let home = ast.Home.make(ast.HomePath.absent, library: ast.HomePath.located(made.madeBelow("lib")), scriptlib: ast.HomePath.absent, compiler: ast.HomePath.absent, specs: ast.HomePath.absent, tests: ast.HomePath.absent)
 	let options = made.process.options(home, cache: TestCache.dedicated(made.madeBelow("cache")))
 	var errs = diag.ErrorList.create(0)
 	var p = discoverDiskCheckProject(made.madeBelow("program"), options: options, errs: errs)
@@ -511,8 +500,7 @@ test 'a compile that scans the library records the words that a later build find
 		let found = wordsDigest(project.scanModule(module.files, heads: project.LibraryHeads.none(), memory: project.SourceFiles.disk()).words())
 		if not recorded.equals(found) then differing = "{differing} {module.files.joined(separator: ",")}"
 	end 'modules'
-	let now = reachNow(run.compile.libraryFiles, compiler: options.compiler, cacheDir: made.madeBelow("empty"))
-	let agrees = now.isSome() and compiledReach(run.compile, known: known).equals(now.unwrap())
+	let agrees = try compiledReach(run.compile, known: known).equals(try reachNow(run.compile.libraryFiles, compiler: options.compiler, cacheDir: made.madeBelow("empty"))) otherwise false
 	made.ended()
 	if withFiles != 3 then panic("the compile scans {withFiles} modules that have files, not the 3 of the fixture's library")
 	if differing != "" then panic("the compile holds other words than the files do of{differing}")
@@ -548,8 +536,7 @@ end 'modifiedAt'
 function discoverDiskCheckProject(program String, options Options, mutates errs diag.ErrorList) returns ast.Project
 	var p = projectFor(options)
 	var walk = project.Walk.new()
-	var testsBesideSources as bool
-	_ = discoverChecked(p, rootPath: program, files: project.SourceFiles.disk(), goal: Goal.instances, options: options, walk: walk, errs: errs, testsBesideSources: testsBesideSources)
+	try discoverChecked(p, rootPath: program, files: project.SourceFiles.disk(), goal: Goal.instances, options: options, walk: walk, errs: errs) otherwise ignore
 	return p
 end 'discoverDiskCheckProject'
 
@@ -561,7 +548,7 @@ function readOnlyCheckCompile(program String, options Options, label String) ret
 end 'readOnlyCheckCompile'
 
 function requireReadOnlyCheckUnchanged(program String, options Options, cacheDir String, snapshotBefore String, label String)
-	let checked = buildPath(program, output: "", options: options, hold: Option.none).unstopped()
+	let checked = buildPath(program, output: "", options: options, hold: BuildControl.free).unstopped()
 	requireClean(checked.errors, what: label)
 	let snapshotAfter = directorySnapshot(cacheDir)
 	if snapshotAfter != snapshotBefore then panic("{label} wrote to the cache:\nbefore:\n{snapshotBefore}\nafter:\n{snapshotAfter}")
@@ -581,7 +568,7 @@ test 'check reads a warm libindex read-only without writing to the cache and det
 	let mainPath = FilePath.joinedSpelling(program, name: "main.maxon")
 	try File.writeText(FilePath.init(mainPath), content: "function main() returns ExitCode\n\treturn utilCode()\nend 'main'\n") otherwise panic("cannot write main.maxon")
 	let cacheDir = made.madeBelow("cache")
-	let home = ast.Home.make(Option.none, library: Option.some(libDir.clone()), scriptlib: Option.none, compiler: Option.none, specs: Option.none, tests: Option.none)
+	let home = ast.Home.make(ast.HomePath.absent, library: ast.HomePath.located(libDir.clone()), scriptlib: ast.HomePath.absent, compiler: ast.HomePath.absent, specs: ast.HomePath.absent, tests: ast.HomePath.absent)
 	var options = made.process.options(home, cache: TestCache.dedicated(cacheDir.clone()))
 	options.answersErrors = true
 	// Seed a warm, settled libindex for the fixture library in cacheDir.
@@ -606,7 +593,7 @@ test 'check reads a warm libindex read-only without writing to the cache and det
 		end 'named'
 		indexed.push(IndexedModule.make(scan.words(), named: named))
 	end 'modules'
-	let store = made.process.writer()
+	let store = HeldStore.retained(made.process.writer())
 	writeIndex(warmSetup, index: StoreIndex.load(cacheDir), store: store, modules: indexed)
 	settledStore(store)
 	let snapshotBefore = directorySnapshot(cacheDir)

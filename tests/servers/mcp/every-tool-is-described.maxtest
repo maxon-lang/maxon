@@ -24,10 +24,7 @@ function toolList() returns JsonDoc
 end 'toolList'
 
 function hinted(listed JsonDoc, tool String, hint String) returns bool
-	return match annotationOf(listed, tool: tool, hint: hint) 'said'
-		some(value) gives value
-		none gives false
-	end 'said'
+	return try annotationOf(listed, tool: tool, hint: hint) otherwise false
 end 'hinted'
 
 test 'each tool has a title of its own and a schema of its structured answer'
@@ -39,17 +36,17 @@ test 'each tool has a title of its own and a schema of its structured answer'
 		try Expect.isFalse(title.isEmpty(), message: "`{name}` has a title")
 		try Expect.isFalse(titles.contains(title), message: "`{name}`'s title `{title}` is another tool's too")
 		titles.push(title)
-		let problem = schemaProblem(listed, tool: name)
-		if problem.isSome() then throw failTest(problem.unwrap())
+		try checkSchema(listed, tool: name) otherwise (problem) 'invalid'
+			throw failTest(problem.message())
+		end 'invalid'
 	end 'tools'
 end 'each tool has a title of its own and a schema of its structured answer'
 
 test 'each tool says whether it reads only, repeats, destroys and reaches past the server'
 	let listed = toolList()
 	for name in toolNames(listed) 'tools'
-		let destructive = annotationOf(listed, tool: name, hint: DestructiveHint)
-		let openWorld = annotationOf(listed, tool: name, hint: OpenWorldHint)
-		try Expect.isTrue(destructive.isSome() and openWorld.isSome(), message: "`{name}` states both hints whose default is true")
+		let annotations = annotationsOf(listed, tool: name)
+		try Expect.isTrue(listed.hasChild(annotations, key: DestructiveHint) and listed.hasChild(annotations, key: OpenWorldHint), message: "`{name}` states both hints whose default is true")
 		try Expect.equal(hinted(listed, tool: name, hint: ReadOnlyHint), expected: ReadOnlyTools.contains(name), message: "`{name}`: {ReadOnlyHint}")
 		try Expect.equal(hinted(listed, tool: name, hint: IdempotentHint), expected: RepeatableTools.contains(name), message: "`{name}`: {IdempotentHint}")
 		try Expect.equal(hinted(listed, tool: name, hint: DestructiveHint), expected: DestructiveTools.contains(name), message: "`{name}`: {DestructiveHint}")

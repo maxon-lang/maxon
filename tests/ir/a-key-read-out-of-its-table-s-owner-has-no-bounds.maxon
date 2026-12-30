@@ -1,5 +1,5 @@
 // A key read out of the record that owns its table indexes the table with no `bounds`: a field of the owner, a key that an
-// element of its table stores, through an Option's unwrap and a match, and the keys of a run it stores.
+// element of its table stores, which a match gives out of a union or a copy of it, and the keys of a run it stores.
 // expect-ir: field has no bounds
 // expect-ir: element has no bounds
 // expect-ir: matched has no bounds
@@ -8,40 +8,57 @@ typealias NodeKey = int(0 to i64.max) implements TableKey
 
 typealias Nodes = Table with (NodeKey, Node)
 
+// Parent is the node that a node hangs under.
+union Parent
+	rootless
+	under(key NodeKey)
+end 'Parent'
+
+// Root is the node that a tree hangs from.
+union Root
+	unplanted
+	planted(key NodeKey)
+end 'Root'
+
 type Node
-	var parent as Option with NodeKey
+	var parent as Parent
 	var weight as Count
 
-	static function make(consumes parent Option with NodeKey, weight Count) returns Node
+	static function make(consumes parent Parent, weight Count) returns Node
 		return Node{parent: parent, weight: weight}
 	end 'make'
 end 'Node'
 
 type Tree
 	var nodes as Nodes
-	var root as Option with NodeKey
+	var root as Root
 	var leaves as KeyRange with NodeKey
 
 	static function make() returns Tree
 		let nodes = Nodes.create()
 		let leaves = nodes.keys()
-		return Tree{nodes: nodes, root: Option.none, leaves: leaves}
+		return Tree{nodes: nodes, root: Root.unplanted, leaves: leaves}
 	end 'make'
 end 'Tree'
 
 function field(t Tree) returns Count
-	return t.nodes.get(t.root.clone().unwrap()).weight
+	return match t.root.clone() 'root'
+		planted(k) gives t.nodes.get(k).weight
+		unplanted gives panic("the tree has no root")
+	end 'root'
 end 'field'
 
 function element(t Tree, k NodeKey) returns Count
-	let up = t.nodes.get(k).parent.clone().unwrap()
-	return t.nodes.get(up).weight
+	return match t.nodes.get(k).parent 'parent'
+		under(up) gives t.nodes.get(up).weight
+		rootless gives panic("the node has no parent")
+	end 'parent'
 end 'element'
 
 function matched(t Tree, k NodeKey) returns Count
 	return match t.nodes.get(k).parent.clone() 'parent'
-		some(up) gives t.nodes.get(up).weight
-		none gives 0
+		under(up) gives t.nodes.get(up).weight
+		rootless gives 0
 	end 'parent'
 end 'matched'
 

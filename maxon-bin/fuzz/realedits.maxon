@@ -80,18 +80,16 @@ function shortenWord(mutates m Mutator, at Count) returns EditorChange
 	return EditorChange.shortened(at, text: tokens.joined(separator: ""))
 end 'shortenWord'
 
-function editorDraw(mutates m Mutator, kind RealEdit) returns Option with EditorChange
-	let drawn = match kind 'edit'
-		word gives m.drawn(function(line ProgramLine) gives not unfinishedWords(tokensOf(line.text)).isEmpty())
-		block gives m.drawn(function(line ProgramLine) gives wordAt(tokensOf(line.text), at: 0) == kwEnd)
-		line gives m.filled()
+function editorDraw(mutates m Mutator, kind RealEdit) returns EditorChange throws Miss
+	let at = match kind 'edit'
+		word gives try m.drawn(function(line ProgramLine) gives not unfinishedWords(tokensOf(line.text)).isEmpty())
+		block gives try m.drawn(function(line ProgramLine) gives wordAt(tokensOf(line.text), at: 0) == kwEnd)
+		line gives try m.filled()
 		mutation or
 		declaration panic("fuzz: {kind.name} isn't an editor draw")
 	end 'edit'
-	if not drawn.isSome() then return Option.none
-	let at = drawn.unwrap()
-	if kind == RealEdit.word then return Option.some(shortenWord(m, at: at))
-	return Option.some(EditorChange.deleted(at))
+	if kind == RealEdit.word then return shortenWord(m, at: at)
+	return EditorChange.deleted(at)
 end 'editorDraw'
 
 function editorStates(mutates m Mutator, program GeneratedProgram, file Count, first EditorChange) returns EditStates
@@ -154,8 +152,9 @@ export function editSequence(seed Count, program GeneratedProgram, kind RealEdit
 	for offset in 0 upto count 'files'
 		let at = wrapAdd(first, b: offset) mod count
 		m.lines = programLinesOf(sourceAt(program, at: at))
-		let drawn = editorDraw(m, kind: kind)
-		if drawn.isSome() then return editorStates(m, program: program, file: at, first: drawn.unwrap())
+		if let drawn = try editorDraw(m, kind: kind) 'drawn'
+			return editorStates(m, program: program, file: at, first: drawn)
+		end 'drawn'
 	end 'files'
 	// Even empty files admit an unfinished declaration.
 	let prefix = match kind 'typing'

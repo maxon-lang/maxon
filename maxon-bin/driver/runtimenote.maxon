@@ -29,27 +29,25 @@ function runtimeVersusHead(runtimeDir String) returns RuntimeVersusHead
 end 'runtimeVersusHead'
 
 // runtimeSourcesDigest is the digest of the files a compile of the directory reads (project.runtimeReadings), each by its name
-// and its text in the order of their names, and none where one of them cannot be read.
-function runtimeSourcesDigest(runtimeDir String) returns Option with String
+// and its text in the order of their names. It throws where one of them cannot be read.
+function runtimeSourcesDigest(runtimeDir String) returns String throws Miss
 	var walk = project.Walk.new()
 	var files = project.filesEndingIn(runtimeDir, suffix: project.sourceExtension, walk: walk)
 	files.sort()
 	var hasher = table.Hasher.new()
 	for file in files 'files'
-		let text = try File.readText(FilePath.init(file)) otherwise return Option.none
+		let text = try File.readText(FilePath.init(file)) otherwise throw Miss.notFound
 		hasher.addText(ast.lastComponent(file))
 		hasher.addText(text)
 	end 'files'
 	let shown = hasher.digest().hex()
-	return Option.some(shown.sliceBytes(0 as Count, endPos: runtimeDigestShown).clone())
+	return shown.sliceBytes(0 as Count, endPos: runtimeDigestShown).clone()
 end 'runtimeSourcesDigest'
 
 // runtimeDigestPhrase names the sources of the directory by their digest, or says that they cannot be read.
 function runtimeDigestPhrase(runtimeDir String) returns String
-	return match consumes runtimeSourcesDigest(runtimeDir) 'digest'
-		some(shown) gives "runtime digest {shown}"
-		none gives "a file of runtime/ cannot be read for its digest"
-	end 'digest'
+	let shown = try runtimeSourcesDigest(runtimeDir) otherwise return "a file of runtime/ cannot be read for its digest"
+	return "runtime digest {shown}"
 end 'runtimeDigestPhrase'
 
 // runtimeNoteSuffix is what a line that reports a run on the machine model adds at its end to name the runtime/ that the run
@@ -57,8 +55,8 @@ end 'runtimeDigestPhrase'
 // and where git cannot say, that and why.
 function runtimeNoteSuffix(home ast.Home) returns String
 	let runtimeDir = match consumes home.runtime.clone() 'found'
-		some(dir) gives dir
-		none panic("driver: a run on the machine model compiled a runtime that the home does not have")
+		located(dir) gives dir
+		absent panic("driver: a run on the machine model compiled a runtime that the home does not have")
 	end 'found'
 	return match consumes runtimeVersusHead(runtimeDir) 'head'
 		same gives ""

@@ -233,7 +233,7 @@ end 'removeTestOutputs'
 // in bin/, what is removed too.
 export function inScratch(root String, compiler String, args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
 	let dir = try sys.scratchDirectory("maxon-specs-")
-	let out = try compilers.ran(root, env: env, name: compiler, args: args, directory: Option.some(dir.clone())) otherwise (error) 'unstarted'
+	let out = try compilers.ran(root, env: env, name: compiler, args: args, directory: compilers.Working.inDirectory(dir.clone())) otherwise (error) 'unstarted'
 		sys.removeTree(dir)
 		removeTestOutputs(root)
 		throw error
@@ -333,11 +333,11 @@ function recordsStarting(text String, prefix String) returns StringArray
 	return found
 end 'recordsStarting'
 
-// toolsLine is the line of the runs of the tests that start a process of the host, or none when no such test ran.
-function toolsLine(text String) returns Option with String
+// toolsLine is the line of the runs of the tests that start a process of the host.
+function toolsLine(text String) returns String throws Miss
 	let found = recordsStarting(text, prefix: toolRunsPrefix)
-	if found.count() == 0 then return Option.none
-	return Option.some(found.get(0).clone())
+	if found.count() == 0 then throw Miss.notFound
+	return found.get(0).clone()
 end 'toolsLine'
 
 let digitZero = 48 as Byte
@@ -353,43 +353,41 @@ function digitsEnd(text String, start Count) returns Count
 	return stop
 end 'digitsEnd'
 
-// countedAt is where the number and the word after it end in the line from start, `<digits><word>`, or nothing.
-function countedAt(line String, start Count, word String) returns Option with Count
+// countedAt is where the number and the word after it end in the line from start, `<digits><word>`. It throws where the line has no
+// such text there.
+function countedAt(line String, start Count, word String) returns Count throws Miss
 	let after = digitsEnd(line, start: start)
-	if after == start then return Option.none
-	if not line.sliceBytes(after, endPos: line.byteLength()).startsWith(word) then return Option.none
-	return Option.some(try after + word.byteLength() otherwise panic("gate: a line past the count"))
+	if after == start then throw Miss.notFound
+	if not line.sliceBytes(after, endPos: line.byteLength()).startsWith(word) then throw Miss.notFound
+	return try after + word.byteLength() otherwise panic("gate: a line past the count")
 end 'countedAt'
 
-// countsOf is the runner's count of the run, `<n> passed, <n> failed, <n> skipped`, from the start of the first line that has it,
-// or none when it printed none.
-export function countsOf(text String) returns Option with String
+// countsOf is the runner's count of the run, `<n> passed, <n> failed, <n> skipped`, from the start of the first line that has it.
+export function countsOf(text String) returns String throws Miss
 	for line in text.lines() 'lines'
-		let passed = countedAt(line, start: 0, word: " passed, ")
-		if not passed.isSome() then continue 'lines'
-		let failed = countedAt(line, start: passed.unwrap(), word: " failed, ")
-		if not failed.isSome() then continue 'lines'
-		let skipped = countedAt(line, start: failed.unwrap(), word: " skipped")
-		if not skipped.isSome() then continue 'lines'
-		return Option.some(line.sliceBytes(0, endPos: skipped.unwrap()).clone())
+		let passed = try countedAt(line, start: 0, word: " passed, ") otherwise continue 'lines'
+		let failed = try countedAt(line, start: passed, word: " failed, ") otherwise continue 'lines'
+		let skipped = try countedAt(line, start: failed, word: " skipped") otherwise continue 'lines'
+		return line.sliceBytes(0, endPos: skipped).clone()
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'countsOf'
 
 function countsShown(text String) returns String
-	return match countsOf(text) 'counts'
-		some(c) gives c.clone()
-		none gives "the runner printed no counts"
-	end 'counts'
+	return try countsOf(text) otherwise "the runner printed no counts"
 end 'countsShown'
+
+function isLostCount(line String) returns bool
+	let after = try countedAt(line, start: 0, word: " tests of ") otherwise return false
+	return line.sliceBytes(after, endPos: line.byteLength()).endsWith(" did not pass")
+end 'isLostCount'
 
 // lostLines are the records of the tests of the list that did not pass, `LOST file.md: test: what` with the lines that continue
 // it, and the runner's line of how many tests of the list did not pass.
 export function lostLines(text String) returns StringArray
 	var lost = recordsStarting(text, prefix: "LOST ")
 	for line in text.lines() 'lines'
-		let tests = countedAt(line, start: 0, word: " tests of ")
-		if tests.isSome() and line.endsWith(" did not pass") then lost.push(line.clone())
+		if isLostCount(line) then lost.push(line.clone())
 	end 'lines'
 	return lost
 end 'lostLines'
@@ -443,10 +441,7 @@ export function requiredOn(root String, compiler String, target String) throws s
 	try requireCovers(root)
 	let args = try specTestArgs(root, flags: ["{targetFlag}{target}", requireFlag])
 	let out = try inScratch(root, compiler: compiler, args: args, env: sys.noEnvironment())
-	let counts = try match countsOf(out.output) 'counts'
-		some(c) gives c.clone()
-		none throws noCount(out)
-	end 'counts'
+	let counts = try countsOf(out.output) otherwise throw noCount(out)
 	if not out.succeeded then throw failedRun(out.output, ending: out.endText(), counts: counts)
 	print("specs on {target}: {counts}; {recordsStarting(out.output, prefix: "NEW ").count()} new, to add to the list of {target} with: maxon spec-test specs {targetFlag}{target} {recordPassedFlag}\n")
 end 'requiredOn'
@@ -454,14 +449,10 @@ end 'requiredOn'
 // requiredOf judges a run that was held to the list, whose rows were before.
 function requiredOf(root String, run SpecRun, compiler String, set SpecSet, before passedrows.Rows, recording bool, namesScoped bool) throws sys.Failure
 	let out = run.ran.output.clone()
-	match toolsLine(out) 'tools'
-		some(tools) then print("{tools}\n")
-		none then break
+	if let tools = try toolsLine(out) 'tools'
+		print("{tools}\n")
 	end 'tools'
-	let counts = try match countsOf(out) 'counts'
-		some(c) gives c.clone()
-		none throws noCount(run.ran)
-	end 'counts'
+	let counts = try countsOf(out) otherwise throw noCount(run.ran)
 	if not run.ran.succeeded then throw failedRun(out, ending: run.ran.endText(), counts: counts)
 	if recording then try recordOnLinux(root, compiler: compiler, set: set)
 	let rows = try passedrows.read(root, path: passedPath())
@@ -529,15 +520,28 @@ end 'record'
 
 // assertWsl fails unless WSL can run a Linux program: wsl.exe is installed and its default distribution starts one.
 export function assertWsl() throws sys.Failure
-	let readiness = Wsl.readiness()
-	let problem = readiness.problem()
-	if not problem.isSome() then return
-	let said = "the Linux corpus runs under WSL, and {problem.unwrap()}"
-	match readiness 'readiness'
-		unstarted(error) then throw sys.Failure.overran(said) if error.deadlineFired() else sys.fail(said)
-		ready or
-		noDistribution then throw sys.fail(said)
-	end 'readiness'
+	#if bootstrap(true)
+		let readiness = Wsl.readiness()
+		var problem as String
+		match consumes readiness.problem() 'problem'
+			some(text) then problem = text
+			none then return
+		end 'problem'
+		let said = "the Linux corpus runs under WSL, and {problem}"
+		match readiness 'readiness'
+			unstarted(error) then throw sys.Failure.overran(said) if error.deadlineFired() else sys.fail(said)
+			ready or
+			noDistribution then throw sys.fail(said)
+		end 'readiness'
+	#else
+		try Wsl.requireReady() otherwise (e) 'unready'
+			let said = "the Linux corpus runs under WSL, and {e.message()}"
+			match e 'why'
+				unstarted(error) then throw sys.Failure.overran(said) if error.deadlineFired() else sys.fail(said)
+				noDistribution then throw sys.fail(said)
+			end 'why'
+		end 'unready'
+	#endif
 end 'assertWsl'
 
 // linuxArgs are the arguments of the runner's run for x64-linux of the tests that another host's pass leaves for it to record

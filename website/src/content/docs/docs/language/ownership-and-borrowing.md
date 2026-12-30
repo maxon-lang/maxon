@@ -425,7 +425,7 @@ end 'main'
 ```
 
 A `let` field is read-only wherever it is reached, and so is every place inside it: a field of it at any depth, an
-element of an array it holds, a member of a tuple it holds, a union's or an `Option`'s payload. That holds for a path
+element of an array it holds, a member of a tuple it holds, a union's payload. That holds for a path
 the program writes and for a place a method lends. A lend gives its caller the access it would have to the place if it
 named the place itself:
 
@@ -716,8 +716,8 @@ variable or in a field of another. A record that has a destructor of its own sti
 
 A temporary, a value that no variable or field holds, is dropped where what is written for it holds nothing to end,
 whatever its type may hold: a union case with no payload, a case whose payloads hold nothing to end, a tuple or a record
-literal whose every part does the same, and a conditional or a `match` that gives only such values. So `Option.none` may
-be lent to a parameter of type `Option with Txn`, or be its default. A call's result, a variable, and a branch that
+literal whose every part does the same, and a conditional or a `match` that gives only such values. So `Transaction.idle` may
+be lent to a parameter of type `Transaction` with cases `idle` and `active(txn Txn)`, or be its default. A call's result, a variable, and a branch that
 gives a `Txn` are **E3919**. A union that has a destructor of its own is ended by it, whichever case it holds.
 
 ## Values in Flight
@@ -1029,7 +1029,7 @@ home has no key 2
   after `try table.check(key)` whose failure leaves, in a function whose parameters hold one table of its type (a
   [precondition](/docs/language/functions/#preconditions) that every call proves), and where it is read out of the table's owner.
 - **The owner.** A record that takes no type parameter owns the table of its `Table` field, at most one table of each
-  key type (**E3005**). Every key, `Option` of a key and `KeyRange` of that
+  key type (**E3005**). Every key, key in a union payload and `KeyRange` of that
   type that the record holds is a key of its table, proven where it is stored and known where it is read.
 - **Removal.** Nothing removes an element, so a key stays a key of its table while the table lives. Replacing the
   table whole ends its keys. Where entries come and go, use a [`SlotMap`](/docs/stdlib/collections/#slotmap), whose

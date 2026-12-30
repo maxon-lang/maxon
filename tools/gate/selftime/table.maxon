@@ -39,13 +39,12 @@ enum Kind
 		end 'kind'
 	end 'words'
 
-	// parse reads a row of the table: none for a line that is no row.
-	function parse(line String) returns Option with Row
+	function parse(line String) returns Row throws Miss
 		match self 'kind'
-			builds then return parseRow(line)
-			growth then return parseDatedRow(line, last: datedCellHost)
-			accepted then return parseDatedRow(line, last: acceptedCellReason)
-			controls then return parseRow(line, control: true)
+			builds then return try parseRow(line)
+			growth then return try parseDatedRow(line, last: datedCellHost)
+			accepted then return try parseDatedRow(line, last: acceptedCellReason)
+			controls then return try parseRow(line, control: true)
 		end 'kind'
 	end 'parse'
 end 'Kind'
@@ -167,17 +166,17 @@ export type InstructionCount
 		return "{raw}{indexStart}{index:.6}{suffix})"
 	end 'cell'
 
-	static function read(cell String) returns Option with InstructionCount
-		if cell == absentCell then return Option.some(InstructionCount.absent(""))
-		let parts = (try cell.cutSuffix(")") otherwise return Option.none).split(indexStart)
-		if parts.count() != 2 then return Option.none
-		let raw = try Count.fromString(parts.get(0)) otherwise return Option.none
+	static function read(cell String) returns InstructionCount throws Miss
+		if cell == absentCell then return InstructionCount.absent("")
+		let parts = (try cell.cutSuffix(")") otherwise throw Miss.notFound).split(indexStart)
+		if parts.count() != 2 then throw Miss.notFound
+		let raw = try Count.fromString(parts.get(0)) otherwise throw Miss.notFound
 		let fields = parts.get(1).split(", ")
-		if fields.count() < 1 or fields.count() > 2 then return Option.none
-		let index = try FullRangeFloat.fromString(fields.get(0)) otherwise return Option.none
-		if raw == 0 or index <= 0.0 then return Option.none
+		if fields.count() < 1 or fields.count() > 2 then throw Miss.notFound
+		let index = try FullRangeFloat.fromString(fields.get(0)) otherwise throw Miss.notFound
+		if raw == 0 or index <= 0.0 then throw Miss.notFound
 		let basis = fields.get(1).clone() if fields.count() == 2 else ""
-		return Option.some(InstructionCount.make(raw, index: index, basis: basis))
+		return InstructionCount.make(raw, index: index, basis: basis)
 	end 'read'
 end 'InstructionCount'
 
@@ -359,6 +358,10 @@ type Row
 	function sameMeasurement(other Row) returns bool
 		return host == other.host and sameCommit(commit, b: other.commit) and after == other.after
 	end 'sameMeasurement'
+
+	function isOf(sha String, machine String) returns bool
+		return host == machine and sameCommit(commit, b: sha)
+	end 'isOf'
 end 'Row'
 
 typealias Rows = Array with Row
@@ -404,11 +407,11 @@ end 'cellsOf'
 
 // parseRow reads a line of the table. A row that was written before the Host column has no such cell, and a row of an earlier Host
 // column has a target alone: both are the coordinator's (readHostCell); the first rows have no cell after the C2's either, and the
-// rows before the Library lines column none from it on, nor the rows before the spread columns or the Lint ms column from them on. It is none for a line that
+// rows before the Library lines column none from it on, nor the rows before the spread columns or the Lint ms column from them on. It throws for a line that
 // is no row.
-function parseRow(line String, control bool = false) returns Option with Row
+function parseRow(line String, control bool = false) returns Row throws Miss
 	let cells = cellsOf(line)
-	if cells.count() <= cellC2 then return Option.none
+	if cells.count() <= cellC2 then throw Miss.notFound
 	var hostText = ""
 	if cells.count() > cellHost then hostText = cells.get(cellHost).clone()
 	let cached = figureAt(cells, at: cellCached)
@@ -416,33 +419,28 @@ function parseRow(line String, control bool = false) returns Option with Row
 	let spreads = Spreads.make(figureAt(cells, at: cellC2Spread), cached: figureAt(cells, at: cellCachedSpread), peak: figureAt(cells, at: cellPeakSpread), lint: figureAt(cells, at: cellLintSpread))
 	let watch = cells.get(cellWatch).clone() if cells.count() > cellWatch else ""
 	var row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: countAt(cells, at: cellLines), library: countAt(cells, at: cellLibrary), c2: figure(cells.get(cellC2)), cached: cached, lint: figureAt(cells, at: cellLint), peak: peak, spreads: spreads, state: RowState.read(watch))
-	if row.date == "" or row.commit == "" then return Option.none
+	if row.date == "" or row.commit == "" then throw Miss.notFound
 	row.fullWidth = cells.count() > cellLintSpread
 	let at = controlInstructions if control else cellInstructions
-	if cells.count() > at 'counted'
-		match consumes InstructionCount.read(cells.get(at)) 'measured'
-			some(value) then row.instructions = value
-			none then return Option.none
-		end 'measured'
-	end 'counted'
+	if cells.count() > at then row.instructions = try InstructionCount.read(cells.get(at))
 	if control 'control'
-		if cells.count() <= cellAfter or cells.get(cellAfter) == "" then return Option.none
+		if cells.count() <= cellAfter or cells.get(cellAfter) == "" then throw Miss.notFound
 		row.after = cells.get(cellAfter).clone()
 	end 'control'
-	return Option.some(row)
+	return row
 end 'parseRow'
 
 // parseDatedRow reads a line of a table whose rows begin with date, commit and host and go on to the cell at last: the figures that a
-// row of the builds has are 0 in it. It is none for a line that is no row.
-function parseDatedRow(line String, last Count) returns Option with Row
+// row of the builds has are 0 in it. It throws for a line that is no row.
+function parseDatedRow(line String, last Count) returns Row throws Miss
 	let cells = cellsOf(line)
-	if cells.count() <= last then return Option.none
+	if cells.count() <= last then throw Miss.notFound
 	let date = cells.get(datedCellDate)
-	let commit = try cells.get(datedCellCommit) otherwise return Option.none
-	let host = try cells.get(datedCellHost) otherwise return Option.none
+	let commit = try cells.get(datedCellCommit) otherwise throw Miss.notFound
+	let host = try cells.get(datedCellHost) otherwise throw Miss.notFound
 	let row = Row.make(line.clone(), date: date.clone(), commit: commit.clone(), host: host.clone(), lines: 0, library: 0, c2: 0.0, cached: 0.0, lint: 0.0, peak: 0.0, spreads: Spreads.none(), state: RowState.quietHost)
-	if row.date == "" or row.commit == "" then return Option.none
-	return Option.some(row)
+	if row.date == "" or row.commit == "" then throw Miss.notFound
+	return row
 end 'parseDatedRow'
 
 // acceptedRow is the line of the accepted rises that starts the base of each figure at the commit's row of the host.
@@ -485,12 +483,19 @@ type History
 		return history
 	end 'read'
 
-	// rowOf is the row of the builds of the host's measurement of the commit.
-	function rowOf(commit String, host String) returns Option with Row
+	function hasRow(commit String, host String) returns bool
 		for row in builds 'rows'
-			if row.host == host and sameCommit(row.commit, b: commit) then return Option.some(row.clone())
+			if row.isOf(commit, machine: host) then return true
 		end 'rows'
-		return Option.none
+		return false
+	end 'hasRow'
+
+	// rowOf is the row of the builds of the host's measurement of the commit.
+	function rowOf(commit String, host String) returns Row throws Miss
+		for row in builds 'rows'
+			if row.isOf(commit, machine: host) then return row.clone()
+		end 'rows'
+		throw Miss.notFound
 	end 'rowOf'
 
 	// accepts is whether the figure's rise is accepted at the row.
@@ -504,7 +509,7 @@ type History
 	function requireAcceptances() throws sys.Failure
 		for each in accepted 'accepted'
 			for name in each.figures 'figures'
-				if not figureNamed(name).isSome() then throw sys.fail("the accepted rise \"{each.row.text}\" names no figure \"{name}\": the figures are {figureNames()}")
+				if not hasFigure(name) then throw sys.fail("the accepted rise \"{each.row.text}\" names no figure \"{name}\": the figures are {figureNames()}")
 			end 'figures'
 			if each.reason == "" then throw sys.fail("the accepted rise \"{each.row.text}\" has no reason")
 			try self.requireBuildsRow(each.row.commit, of: each.row)
@@ -519,7 +524,7 @@ type History
 	end 'requireControls'
 
 	function requireBuildsRow(commit String, of Row) throws sys.Failure
-		if not self.rowOf(commit, host: of.host).isSome() then throw sys.fail("the row \"{of.text}\" names {commit}, which has no row of {of.host} among the builds")
+		if not self.hasRow(commit, host: of.host) then throw sys.fail("the row \"{of.text}\" names {commit}, which has no row of {of.host} among the builds")
 	end 'requireBuildsRow'
 end 'History'
 
@@ -554,10 +559,8 @@ type Table
 		var out = Rows.create(0)
 		for i in first upto stop 'rows'
 			let line = try lines.get(i) otherwise panic("selftime: a row past the lines")
-			match consumes kind.parse(line) 'row'
-				some(row) then out.push(row)
-				none then throw sys.fail("the row \"{line}\" of the table of {kind.words()} cannot be read")
-			end 'row'
+			let row = try kind.parse(line) otherwise throw sys.fail("the row \"{line}\" of the table of {kind.words()} cannot be read")
+			out.push(row)
 		end 'rows'
 		return out
 	end 'parsed'
@@ -607,20 +610,15 @@ end 'checkTables'
 // withRows is the text with the rows of its kind's table put in the order of the commits' times, the order they are in when the times are
 // equal, one row for each measurement (Row.sameMeasurement), the one that comes first: the text's lines but for the rows are as they
 // are. replacing is the one row that is to take the place of the earlier row of its measurement, or to follow the rows of its time.
-function withRows(text String, kind Kind, replacing Option with Row) returns String throws sys.Failure
+function withRows(text String, kind Kind, consumes replacing Rows) returns String throws sys.Failure
 	let table = try Table.find(text, kind: kind)
 	let read = try table.parsed()
 	var kept = Rows.create(0)
-	var replacement = Rows.create(0)
-	match replacing 'replacing'
-		some(r) then replacement.push(r.clone())
-		none then replacement.clear()
-	end 'replacing'
 	var placed = false
 	for row in read 'rows'
 		var next = row.clone()
 		// A replaced row keeps its place, which is where the watch judges it.
-		for r in replacement 'replaced'
+		for r in replacing 'replaced'
 			if not row.sameMeasurement(r) then continue 'replaced'
 			next = r.clone()
 			placed = true
@@ -631,7 +629,7 @@ function withRows(text String, kind Kind, replacing Option with Row) returns Str
 		end 'kept'
 		if not seen then kept.push(next.clone())
 	end 'rows'
-	if not placed then kept.append(replacement)
+	if not placed then kept.append(replacing)
 	// Commits that one rebase made can share a time: a stable sort keeps them in the order their rows were added.
 	var sorted = Rows.create(0)
 	for row in kept 'insert'
@@ -679,10 +677,8 @@ function insertRow(text String, record Record) returns String throws sys.Failure
 end 'insertRow'
 
 function withLine(text String, kind Kind, line String) returns String throws sys.Failure
-	match consumes kind.parse(line) 'row'
-		some(row) then return try withRows(text, kind: kind, replacing: Option.some(row))
-		none then throw sys.fail("the row \"{line}\" cannot be read back")
-	end 'row'
+	let row = try kind.parse(line) otherwise throw sys.fail("the row \"{line}\" cannot be read back")
+	return try withRows(text, kind: kind, replacing: [row])
 end 'withLine'
 
 // union merges the two sides of the file that both changed from base: the rows that either side added to any table and none that a
@@ -691,7 +687,7 @@ end 'withLine'
 export function union(base String, ours String, theirs String) returns String throws sys.Failure
 	var merged = rows.union(base, ours: ours, theirs: theirs)
 	for kind in Kind.allCases 'kinds'
-		merged = try withRows(merged, kind: kind, replacing: Option.none)
+		merged = try withRows(merged, kind: kind, replacing: Rows.create(0))
 	end 'kinds'
 	return merged
 end 'union'

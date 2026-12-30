@@ -3977,7 +3977,7 @@ b renewed through a function value, long enough for the heap
 ```
 
 <!-- test: promises-and-the-library-option -->
-### A promise, the library's `Option`, and a value that is never made
+### A promise, a generic `Slot`, and a value that is never made
 An assignment whose value fails leaves the payload as it was.
 
 ```maxon
@@ -4002,11 +4002,11 @@ type Port
 	end 'create'
 end 'Port'
 
-typealias MaybeTurns = Option with Turns
+typealias MaybeTurns = Slot with Turns
 
-typealias MaybeText = Option with String
+typealias MaybeText = Slot with String
 
-typealias MaybePort = Option with Port
+typealias MaybePort = Slot with Port
 
 function slow(n Turns) returns Turns
 	return n
@@ -4076,6 +4076,11 @@ function main() returns ExitCode
 	options()
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -6326,7 +6331,7 @@ end 'Maybe'
 
 typealias Label = function() returns String
 
-typealias Held = Option with Maybe
+typealias Held = Slot with Maybe
 
 union Text
 	text(s String)
@@ -6365,21 +6370,26 @@ function changeAll(mutates m Maybe, mutates t Text, mutates h Held)
 		none then print("")
 	end 'text'
 	match h 'method'
-		some(mutates inner) then print(show(function() gives inner.label(), n: inner.renewed()))
-		none then print("")
+		held(mutates inner) then print(show(function() gives inner.label(), n: inner.renewed()))
+		free then print("")
 	end 'method'
 	match h 'again'
-		some(mutates inner) then print(show(function() gives inner.label(), n: match inner 'inner'
+		held(mutates inner) then print(show(function() gives inner.label(), n: match inner 'inner'
 			some(mutates p) gives renewPort(p)
 			none gives 0 as Turns
 		end 'inner'))
-		none then print("")
+		free then print("")
 	end 'again'
 end 'changeAll'
 
 function main() returns ExitCode
 	return 0
 end 'main'
+
+union Slot uses T
+	held(value T)
+	free
+end 'Slot'
 ```
 ```maxoncstderr
 error E3186: specs/match-mutates/error.a-binding-replaced-while-a-closure-reads-it.maxon:74:76: 'p' is borrowed by the closure passed to this call, a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends

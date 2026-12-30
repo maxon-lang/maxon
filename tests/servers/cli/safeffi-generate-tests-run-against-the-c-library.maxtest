@@ -26,7 +26,7 @@ let UsersDeclarations = "type Cell\n\texport let value as CInt\nend 'Cell'\n\nty
 let ConsumedStream = "(stream FILE)"
 
 // ShapeSettlements is what settles the declarations of ShapesHeader: each mark, and the `consumes` of ConsumedStream.
-let ShapeSettlements = [["end DecidePointer", "sets end ForeignPointer"], ["left DecidePointer, right DecidePointer", "left div_t, right div_t"], ["function(mutates Crt, DecidePointer, DecidePointer)", "function(mutates Crt, Cell, Cell)"], ["base DecideType", "mutates base Ints"], ["compare DecideCallback", "compare qsort_compare"], ["returns DecideOwner", "returns Option with FILE"], [ConsumedStream, "(consumes stream FILE)"]]
+let ShapeSettlements = [["end DecidePointer", "sets end ForeignPointer"], ["left DecidePointer, right DecidePointer", "left div_t, right div_t"], ["function(mutates Crt, DecidePointer, DecidePointer)", "function(mutates Crt, Cell, Cell)"], ["base DecideType", "mutates base Ints"], ["compare DecideCallback", "compare qsort_compare"], ["returns DecideOwner", "returns ForeignMaybeNull with FILE"], [ConsumedStream, "(consumes stream FILE)"]]
 
 #if os(Windows)
 	let NothingFile = "NUL"
@@ -93,7 +93,7 @@ function generated(generating SafeffiCase, more StringArray = StringArray.create
 	var arguments = [SafeffiCommandWord, SafeffiGenerateVerb, "crt.h", "--library={cLibraryOf(generating)}", "--type=Crt", "--output=crt.maxon"]
 	arguments.append(more.clone())
 	let ran = harness.spawnCompiler(arguments, staged: generating.treeCase.tree)
-	try Expect.isTrue(ran.status.exitCode().holds(0), message: "`maxon safeffi generate` {ran.status.description()}: {ran.stderr}")
+	try Expect.isTrue(ran.status.exitedWith(0), message: "`maxon safeffi generate` {ran.status.description()}: {ran.stderr}")
 end 'generated'
 
 // generatedWithTests writes the declarations of crt.h for the host, and their tests.
@@ -157,7 +157,7 @@ function tested(generating SafeffiCase, path String) returns MxCollectedOutput
 end 'tested'
 
 function expectPassed(ran MxCollectedOutput, count Count, what String) throws TestFailure
-	try Expect.isTrue(ran.status.exitCode().holds(0), message: "{what} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.status.exitedWith(0), message: "{what} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
 	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).contains(" {count} pass\n"), message: "{what} did not pass {count}:\n{ran.stdout}{ran.stderr}")
 end 'expectPassed'
 
@@ -167,7 +167,7 @@ test 'safeffi generate --tests writes a complete test that passes against the C 
 	try expectPassed(tested(generating, path: CompleteTestsName), count: 1, what: "the complete test")
 	try rewrite(generating, name: "crt.maxon", settlements: [["end 'Crt'\n", "\tforeign function not_in_any_library() returns CInt\nend 'Crt'\n"]])
 	let lacking = tested(generating, path: CompleteTestsName)
-	try Expect.isTrue(lacking.status.exitCode().holds(1), message: "the complete test of a function that the library lacks {lacking.status.description()}")
+	try Expect.isTrue(lacking.status.exitedWith(1), message: "the complete test of a function that the library lacks {lacking.status.description()}")
 	try Expect.contains("{lacking.stdout}{lacking.stderr}", needle: "the library lacks not_in_any_library", message: "the complete test does not name the function that the library lacks:\n{lacking.stdout}{lacking.stderr}")
 	generating.discard()
 end 'safeffi generate --tests writes a complete test that passes against the C library and names what it lacks'
@@ -176,7 +176,7 @@ test 'safeffi generate --tests writes a test of each function, and one compile a
 	let generating = libraryCase("unfinished", header: ThreeFunctionsHeader)
 	try generatedWithTests(generating)
 	let open = tested(generating, path: ".")
-	try Expect.isTrue(open.status.exitCode().holds(2), message: "`maxon test` of the unfinished tests {open.status.description()}:\n{open.stdout}{open.stderr}")
+	try Expect.isTrue(open.status.exitedWith(2), message: "`maxon test` of the unfinished tests {open.status.description()}:\n{open.stdout}{open.stderr}")
 	let errors = harness.withoutCarriageReturns(open.stderr)
 	try Expect.equal(errors.split("error E").count(), expected: 4 as Count, message: "not one error for each unfinished test:\n{errors}")
 	for name in ["decideNumber", "decideText"] 'unknown'
@@ -204,8 +204,8 @@ test 'the unfinished tests pass once each name is declared, with no generated li
 	settled = try insertedBefore(settled, anchor: "\ttry lib.qsort(", lines: "\tvar decideBase = [5, -3, 9, 1] as Ints\n\tlet decideCount = 4\n\tlet decideWidth = 4\n")
 	settled = try insertedBefore(settled, anchor: "\tif not decideDone then panic(\"qsort ", lines: "\tlet decideDone = (try decideBase.get(0) otherwise 0) == -3\n")
 	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.fopen(", lines: "\tlet decidePath = \"{NothingFile}\"\n\tlet decideMode = \"r\"\n")
-	settled = try insertedBefore(settled, anchor: "\tif not decideDone then panic(\"fopen ", lines: "\tmatch consumes result 'result'\n\t\tsome(held) then held.abandon()\n\t\tnone then panic(\"no stream\")\n\tend 'result'\n\tlet decideDone = true\n")
-	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.fclose(", lines: "\tlet opened = try lib.fopen(\"{NothingFile}\", mode: \"r\") otherwise panic(\"no stream\")\n\tlet decideStream = opened.unwrap()\n\tlet decideResult = 0\n")
+	settled = try insertedBefore(settled, anchor: "\tif not decideDone then panic(\"fopen ", lines: "\tmatch consumes result 'result'\n\t\tvalue(held) then held.abandon()\n\t\tnull then panic(\"no stream\")\n\tend 'result'\n\tlet decideDone = true\n")
+	settled = try insertedBefore(settled, anchor: "\tlet result = try lib.fclose(", lines: "\tlet opened = try lib.fopen(\"{NothingFile}\", mode: \"r\") otherwise panic(\"no stream\")\n\tlet decideStream = match consumes opened 'opened'\n\t\tvalue(held) gives held\n\t\tnull gives panic(\"no stream\")\n\tend 'opened'\n\tlet decideResult = 0\n")
 	settled = "{settled}\nfunction decideCompare(mutates _ Crt, a Cell, b Cell) returns CInt\n\treturn -1 if a.value < b.value else 1\nend 'decideCompare'\n"
 	harness.writeStagedFile(generating.treeCase.tree.join(CallsTestsName), content: settled)
 	try expectOnlyAdded(written, settled: settled)
@@ -217,14 +217,14 @@ let SplitterTestsName = "split.maxtest"
 
 // SplitterSettlements is what settles the declarations of the header of splitterHeader: the text that C keeps its place in is memory
 // of C's, which `malloc` gives.
-let SplitterSettlements = [["str DecidePointer, delim String, saveptr DecidePointer) returns DecideOwner", "str ForeignPointer, delim String, mutates saveptr ForeignPointer) returns Option with String"], ["size CSize) returns DecideOwner", "size CSize) returns ForeignPointer"], ["dest DecideType, src DecideType, count CSize) returns DecideOwner", "dest ForeignPointer, src Array with CUint8, count CSize) returns ForeignPointer"], ["block DecideType", "block ForeignPointer"]]
+let SplitterSettlements = [["str DecidePointer, delim String, saveptr DecidePointer) returns DecideOwner", "str ForeignPointer, delim String, mutates saveptr ForeignPointer) returns ForeignMaybeNull with String"], ["size CSize) returns DecideOwner", "size CSize) returns ForeignPointer"], ["dest DecideType, src DecideType, count CSize) returns DecideOwner", "dest ForeignPointer, src Array with CUint8, count CSize) returns ForeignPointer"], ["block DecideType", "block ForeignPointer"]]
 
 function splitterHeader() returns String
 	return "#include <stddef.h>\n\nchar *{SplitterName}(char *str, const char *delim, char **saveptr);\nvoid *malloc(size_t size);\nvoid *memcpy(void *dest, const void *src, size_t count);\nvoid free(void *block);\n"
 end 'splitterHeader'
 
 function splitterTest() returns String
-	return "typealias Letters = Array with CUint8\n\ntest 'the text is split where C keeps it'\n\tvar lib = try Crt.open() otherwise panic(\"the library does not open\")\n\tlet text = try lib.malloc(4) otherwise panic(\"no memory\")\n\t_ = try lib.memcpy(text, src: [97, 44, 98, 0] as Letters, count: 4) otherwise panic(\"no copy\")\n\tvar place = ForeignPointer.none\n\tlet first = try lib.{SplitterName}(text, delim: \",\", saveptr: place) otherwise panic(\"no first piece\")\n\tlet second = try lib.{SplitterName}(ForeignPointer.none, delim: \",\", saveptr: place) otherwise panic(\"no second piece\")\n\ttry lib.free(text) otherwise panic(\"the memory is not freed\")\n\tlib.close()\n\tlet pieces = \"\{first.unwrap()\} \{second.unwrap()\}\"\n\tif pieces != \"a b\" then panic(\"the text is split into \{pieces\}\")\nend 'the text is split where C keeps it'\n"
+	return "typealias Letters = Array with CUint8\n\ntest 'the text is split where C keeps it'\n\tvar lib = try Crt.open() otherwise panic(\"the library does not open\")\n\tlet text = try lib.malloc(4) otherwise panic(\"no memory\")\n\t_ = try lib.memcpy(text, src: [97, 44, 98, 0] as Letters, count: 4) otherwise panic(\"no copy\")\n\tvar place = ForeignPointer.none\n\tlet first = try lib.{SplitterName}(text, delim: \",\", saveptr: place) otherwise panic(\"no first piece\")\n\tlet second = try lib.{SplitterName}(ForeignPointer.none, delim: \",\", saveptr: place) otherwise panic(\"no second piece\")\n\ttry lib.free(text) otherwise panic(\"the memory is not freed\")\n\tlib.close()\n\tlet head = match first 'first'\n\t\tvalue(text) gives text.clone()\n\t\tnull gives \"none\"\n\tend 'first'\n\tlet tail = match second 'second'\n\t\tvalue(text) gives text.clone()\n\t\tnull gives \"none\"\n\tend 'second'\n\tlet pieces = \"\{head\} \{tail\}\"\n\tif pieces != \"a b\" then panic(\"the text is split into \{pieces\}\")\nend 'the text is split where C keeps it'\n"
 end 'splitterTest'
 
 // expectOffered holds the line of the choices of a place to offer the address as it is.

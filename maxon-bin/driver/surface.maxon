@@ -23,43 +23,37 @@ enum ApiKind
 	requirement
 end 'ApiKind'
 
-// declaresType is whether a declaration of the kind is a type, whose name a program writes where a type goes.
-function declaresType(kind ApiKind) returns bool
-	return typeKindOf(kind).isSome()
-end 'declaresType'
-
-// typeKindOf is the kind of the type that a declaration of the kind declares, or none where it declares no type. An alias is
-// taken for a type with no cases, so of the members the compiler supplies it has only the one that every type has.
-function typeKindOf(kind ApiKind) returns Option with ast.TypeKind
+// An alias has no cases, so it gets only the member the compiler supplies for every type.
+function typeKindOf(kind ApiKind) returns ast.TypeKind throws Miss
 	return match kind 'kind'
-		typeDecl gives Option.some(ast.TypeKind.record)
-		serviceDecl gives Option.some(ast.TypeKind.record)
-		aliasDecl gives Option.some(ast.TypeKind.record)
-		enumDecl gives Option.some(ast.TypeKind.enumTy)
-		unionDecl gives Option.some(ast.TypeKind.unionTy)
-		interfaceDecl gives Option.some(ast.TypeKind.interfaceTy)
-		functionDecl gives Option.none
-		constantDecl gives Option.none
-		method gives Option.none
-		field gives Option.none
-		staticConstant gives Option.none
-		memberAlias gives Option.none
-		enumCase gives Option.none
-		unionCase gives Option.none
-		requirement gives Option.none
+		typeDecl or
+		serviceDecl or
+		aliasDecl gives ast.TypeKind.record
+		enumDecl gives ast.TypeKind.enumTy
+		unionDecl gives ast.TypeKind.unionTy
+		interfaceDecl gives ast.TypeKind.interfaceTy
+		functionDecl or
+		constantDecl or
+		method or
+		field or
+		staticConstant or
+		memberAlias or
+		enumCase or
+		unionCase or
+		requirement throws Miss.notFound
 	end 'kind'
 end 'typeKindOf'
 
-// ApiFeature is a declaration of the public surface: its owner, the type it is a member of, or none for a top-level declaration;
+// ApiFeature is a declaration of the public surface: its owner, the type it is a member of, or topLevel for a top-level declaration;
 // its name; what it is; and where it is declared, its file named from the directory that holds the library.
 type ApiFeature
-	var owner as Option with String
+	var owner as ast.ReservationOwner
 	var name as String
 	var kind as ApiKind
 	var file as String
 	var line as Count
 
-	static function make(consumes owner Option with String, consumes name String, kind ApiKind, consumes file String, line Count) returns ApiFeature
+	static function make(consumes owner ast.ReservationOwner, consumes name String, kind ApiKind, consumes file String, line Count) returns ApiFeature
 		return ApiFeature{owner: owner, name: name, kind: kind, file: file, line: line}
 	end 'make'
 
@@ -72,10 +66,10 @@ end 'ApiFeature'
 typealias ApiFeatures = Array with ApiFeature
 
 // memberSpelling is `owner.name`, or the name alone where there is no owner.
-function memberSpelling(owner Option with String, name String) returns String
+function memberSpelling(owner ast.ReservationOwner, name String) returns String
 	return match owner 'owner'
-		some(held) gives "{held}.{name}"
-		none gives name.clone()
+		memberOf(held) gives "{held}.{name}"
+		topLevel gives name.clone()
 	end 'owner'
 end 'memberSpelling'
 
@@ -106,24 +100,33 @@ type DeclaredNames
 	function addFeatures(mutates self, features ApiFeatures)
 		for feature in features 'features'
 			match feature.owner 'owner'
-				some(held) then self.addMember(held, name: feature.name)
-				none then self.addTopLevel(feature.name, kind: typeKindOf(feature.kind))
+				memberOf(held) then self.addMember(held, name: feature.name)
+				topLevel then self.addFeatureName(feature)
 			end 'owner'
 		end 'features'
 	end 'addFeatures'
 
-	// addTopLevel adds a top-level name, and the kind of the type it declares, which replaces one it was given before.
-	function addTopLevel(mutates self, name String, kind Option with ast.TypeKind)
+	function addFeatureName(mutates self, feature ApiFeature)
+		let kind = try typeKindOf(feature.kind) otherwise 'untyped'
+			self.addTopLevelName(feature.name)
+			return
+		end 'untyped'
+		self.addTopLevelType(feature.name, kind: kind)
+	end 'addFeatureName'
+
+	function addTopLevelName(mutates self, name String)
 		topLevel.insert(name.clone(), value: true)
-		match kind 'kind'
-			some(held) then types.insert(name.clone(), value: held)
-			none then return
-		end 'kind'
-	end 'addTopLevel'
+	end 'addTopLevelName'
+
+	// addTopLevelType adds a top-level name that declares a type of kind, which replaces a kind it was given before.
+	function addTopLevelType(mutates self, name String, kind ast.TypeKind)
+		self.addTopLevelName(name)
+		types.insert(name.clone(), value: kind)
+	end 'addTopLevelType'
 
 	function addMember(mutates self, owner String, name String)
 		if not types.has(owner) then types.insert(owner.clone(), value: ast.TypeKind.record)
-		members.insert(memberSpelling(Option.some(owner.clone()), name: name), value: true)
+		members.insert(memberSpelling(ast.ReservationOwner.memberOf(owner.clone()), name: name), value: true)
 	end 'addMember'
 
 	function declaresTopLevel(name String) returns bool
@@ -135,11 +138,9 @@ type DeclaredNames
 	end 'isType'
 
 	function hasMember(owner String, name String) returns bool
-		if members.has(memberSpelling(Option.some(owner.clone()), name: name)) then return true
-		return match types.copied(owner) 'owner'
-			some(kind) gives ast.suppliedMember(kind, name: name).isSome()
-			none gives false
-		end 'owner'
+		if members.has(memberSpelling(ast.ReservationOwner.memberOf(owner.clone()), name: name)) then return true
+		let kind = try types.copied(owner) otherwise return false
+		return ast.hasSuppliedMember(kind, name: name)
 	end 'hasMember'
 end 'DeclaredNames'
 
@@ -148,8 +149,8 @@ end 'DeclaredNames'
 // in it once, where the first target that keeps it declares it, and the files of tests are left out.
 function stdlibSurface(options Options) returns ApiFeatures
 	let library = match options.home.library 'library'
-		some(dir) gives dir.clone()
-		none gives panic("driver: the public surface of the library is asked of a compiler that has no library")
+		located(dir) gives dir.clone()
+		absent gives panic("driver: the public surface of the library is asked of a compiler that has no library")
 	end 'library'
 	var walk = SurfaceWalk.new(project.parentDir(library))
 	for target in ast.knownTargets() 'targets'
@@ -167,7 +168,7 @@ function declaredLibrary(dir String, target ast.Target, options Options) returns
 	var forTarget = options.clone()
 	forTarget.target = target.clone()
 	var p = projectFor(forTarget)
-	if not project.loadProjectInto(p, rootPath: dir, testsRoot: Option.none, errs: errs) then panic("driver: the library at {dir} cannot be loaded")
+	if not project.loadProjectInto(p, rootPath: dir, testsRoot: project.TestsRoot.undecided, errs: errs) then panic("driver: the library at {dir} cannot be loaded")
 	if errs.count() == 0 then _ = declareFront(p, options: forTarget, errs: errs)
 	if errs.count() > 0 'failed'
 		ast.locateAllErrors(p, errs: errs)
@@ -206,7 +207,7 @@ type SurfaceWalk
 	// extension declares is filed among the module's declarations under its owner's name too, and is added as its member instead.
 	function addTopLevel(mutates self, module ast.Module, name String, visibility String, kind ApiKind, node ast.NodeID) returns bool
 		if ast.isNestedAlias(name) or not isPublic(visibility) then return false
-		self.add(module, owner: Option.none, name: name, kind: kind, node: node)
+		self.add(module, owner: ast.ReservationOwner.topLevel, name: name, kind: kind, node: node)
 		return true
 	end 'addTopLevel'
 
@@ -225,7 +226,7 @@ type SurfaceWalk
 		let owner = decl.name()
 		if not self.addTopLevel(module, name: owner, visibility: decl.visibility(), kind: kind, node: decl.nodeID()) then return
 		for c in cases 'cases'
-			self.add(module, owner: Option.some(owner.clone()), name: c.caseName(), kind: caseKind, node: c.caseNode())
+			self.add(module, owner: ast.ReservationOwner.memberOf(owner.clone()), name: c.caseName(), kind: caseKind, node: c.caseNode())
 		end 'cases'
 		self.addBody(module, owner: owner, aliases: aliases, statics: decl.staticLets(), methods: methods)
 	end 'addCased'
@@ -233,10 +234,8 @@ type SurfaceWalk
 	// addExtension adds what an extension adds to a public type, whatever the extension's own visibility: a member that a program
 	// can name through the type.
 	function addExtension(mutates self, p ast.Project, module ast.Module, xd ast.ExtensionDecl)
-		match consumes extendedOwner(p, module: module, xd: xd) 'owner'
-			some(owner) then self.addBody(module, owner: owner, aliases: xd.aliases, statics: xd.statics, methods: xd.methods)
-			none then return
-		end 'owner'
+		let owner = try extendedOwner(p, module: module, xd: xd) otherwise return
+		self.addBody(module, owner: owner, aliases: xd.aliases, statics: xd.statics, methods: xd.methods)
 	end 'addExtension'
 
 	// addBody adds the public typealiases, static lets and methods that a declaration of owner, or an extension of it, declares.
@@ -253,35 +252,31 @@ type SurfaceWalk
 	end 'addBody'
 
 	function addMember(mutates self, module ast.Module, owner String, name String, visibility String, kind ApiKind, node ast.NodeID)
-		if isPublic(visibility) then self.add(module, owner: Option.some(owner.clone()), name: name, kind: kind, node: node)
+		if isPublic(visibility) then self.add(module, owner: ast.ReservationOwner.memberOf(owner.clone()), name: name, kind: kind, node: node)
 	end 'addMember'
 
 	// add adds the declaration at node, unless it is the library's own by its name (ast.namesReserved), a file of tests declares
 	// it or a target walked before declared it.
-	function add(mutates self, module ast.Module, owner Option with String, name String, kind ApiKind, node ast.NodeID)
-		if ast.namesReserved(owner.clone(), name: name) then return
+	function add(mutates self, module ast.Module, owner ast.ReservationOwner, name String, kind ApiKind, node ast.NodeID)
+		if ast.namesReserved(owner, name: name) then return
 		let spelling = memberSpelling(owner, name: name)
-		match consumes firstLibraryNodeLocation(seen, key: spelling, module: module, node: node, root: root) 'loc'
-			some(pair) then features.push(ApiFeature.make(owner.clone(), name: name.clone(), kind: kind, file: pair.0, line: pair.1))
-			none then return
-		end 'loc'
+		let pair = try firstLibraryNodeLocation(seen, key: spelling, module: module, node: node, root: root) otherwise return
+		features.push(ApiFeature.make(owner.clone(), name: name.clone(), kind: kind, file: pair.0, line: pair.1))
 	end 'add'
 end 'SurfaceWalk'
 
 typealias LibraryLocation = (String, Count)
 
 // firstLibraryNodeLocation records key in seen the first time it is visited for a non-test node of module, and returns the
-// slash-separated path below root and line number; none when key was already seen or node is in a `.maxtest` file.
-function firstLibraryNodeLocation(mutates seen NameSet, key String, module ast.Module, node ast.NodeID, root String) returns Option with LibraryLocation
-	if seen.has(key) then return Option.none
+// slash-separated path below root and line number. Test nodes must not hide a later declaration in a source file.
+function firstLibraryNodeLocation(mutates seen NameSet, key String, module ast.Module, node ast.NodeID, root String) returns LibraryLocation throws Miss
+	if seen.has(key) then throw Miss.notFound
 	let at = ast.locateModuleOffset(module, offset: module.tree.reportStartOf(node))
-	if ast.endsWithMaxtest(at.file) then return Option.none
-	let file = match consumes project.pathBelow(at.file, dir: root) 'below'
-		some(relative) gives FilePath.toSlash(relative)
-		none gives panic("driver: {at.file} of the library lies outside {root}")
-	end 'below'
+	if ast.endsWithMaxtest(at.file) then throw Miss.notFound
+	let relative = try project.pathBelow(at.file, dir: root) otherwise panic("driver: {at.file} of the library lies outside {root}")
+	let file = FilePath.toSlash(relative)
 	seen.insert(key.clone(), value: true)
-	return Option.some((file, at.line))
+	return (file, at.line)
 end 'firstLibraryNodeLocation'
 
 // CaseNode is a case of an enum or a union, or a requirement of an interface: a member its owner declares by name alone.
@@ -324,24 +319,18 @@ function isPublic(visibility String) returns bool
 	return ast.visibilityOf(visibility) == ast.Visibility.everyone
 end 'isPublic'
 
-// extendedOwner is the name of the type that the extension xd of module extends, as the resolver bound its target, or the word
-// of the primitive it extends; none where that type is not public or is no part of the surface (addTopLevel), so that no program
-// names what the extension adds to it.
-function extendedOwner(p ast.Project, module ast.Module, xd ast.ExtensionDecl) returns Option with String
+// An extension of a private type adds no names a program can use.
+function extendedOwner(p ast.Project, module ast.Module, xd ast.ExtensionDecl) returns String throws Miss
 	if not xd.isInt 'named'
-		match consumes p.resolutionAt(ast.modIndex(module.id)).decls.copied(xd.target as Count) 'bound'
-			some(ref) then return publicTypeName(ast.moduleDecl(p, ref: ref))
-			none then break
+		if let ref = try p.resolutionAt(ast.modIndex(module.id)).decls.copied(xd.target as Count) 'bound'
+			return try publicTypeName(ast.moduleDecl(p, ref: ref))
 		end 'bound'
 	end 'named'
-	return match consumes check.extendedPrimitive(module.tree, xd: xd) 'primitive'
-		some(_) gives Option.some(ast.extensionOwnerName(module.tree, xd: xd))
-		none gives panic("driver: an extension of {module.display()} extends {ast.extensionOwnerName(module.tree, xd: xd)}, which the check binds to no type")
-	end 'primitive'
+	let primitive = try check.extendedPrimitive(module.tree, xd: xd) otherwise panic("driver: an extension of {module.display()} extends {ast.extensionOwnerName(module.tree, xd: xd)}, which the check binds to no type")
+	return primitive.word()
 end 'extendedOwner'
 
-// publicTypeName is the name of the type that an extension's target binds to, or none where it is not on the surface.
-function publicTypeName(decl ast.Decl) returns Option with String
+function publicTypeName(decl ast.Decl) returns String throws Miss
 	match decl 'd'
 		typeDecl(_) then break
 		enumDecl(_) then break
@@ -352,8 +341,8 @@ function publicTypeName(decl ast.Decl) returns Option with String
 		constDecl(cd) then panic("driver: an extension of the constant {cd.name}")
 		extensionDecl(_) then panic("driver: an extension of an extension")
 	end 'd'
-	if decl.level() != ast.Visibility.everyone then return Option.none
-	return Option.some(decl.name())
+	if decl.level() != ast.Visibility.everyone then throw Miss.notFound
+	return decl.name()
 end 'publicTypeName'
 
 // builtinNames are the names that the compiler's built-in tables declare: the library std's declarations, the fields, methods
@@ -365,7 +354,12 @@ function builtinNames() returns DeclaredNames
 	var ms = ast.lendProject(p)
 	// A type of std is taken for a record here, until the type table, after it, gives it its kind.
 	for decl in p.stdlib.decls 'decls'
-		if not ast.isNestedAlias(decl.name()) then names.addTopLevel(decl.name(), kind: Option.some(ast.TypeKind.record) if decl.isType() else Option.none)
+		if ast.isNestedAlias(decl.name()) then continue 'decls'
+		if decl.isType() 'type'
+			names.addTopLevelType(decl.name(), kind: ast.TypeKind.record)
+		end 'type' else 'plain'
+			names.addTopLevelName(decl.name())
+		end 'plain'
 	end 'decls'
 	for slot in p.builtins.stdlibTypeMap.inKeyOrder() 'types'
 		addBuiltinType(names, p: p, ms: ms, t: p.builtins.stdlibTypeMap.valueAt(slot))
@@ -377,7 +371,7 @@ function builtinNames() returns DeclaredNames
 		names.addMember(ast.typeEntry(ms.types, reads: p.types, t: view.owner).name, name: view.name)
 	end 'views'
 	for word in [check.printWord, check.printErrorWord, check.panicWord] 'words'
-		names.addTopLevel(word, kind: Option.none)
+		names.addTopLevelName(word)
 	end 'words'
 	ast.giveBack(p, ms: ms)
 	return names
@@ -386,7 +380,7 @@ end 'builtinNames'
 // addBuiltinType adds a built-in type, its methods and cases, and the methods the table gives it where it is a primitive.
 function addBuiltinType(mutates names DeclaredNames, p ast.Project, ms ast.ModuleState, t ast.TypeID)
 	let owner = ast.typeEntry(ms.types, reads: p.types, t: t).name.clone()
-	names.addTopLevel(owner, kind: Option.some(ast.typeKind(ms.types, reads: p.types, t: t)))
+	names.addTopLevelType(owner, kind: ast.typeKind(ms.types, reads: p.types, t: t))
 	for field in ast.typeEntry(ms.types, reads: p.types, t: t).fields 'fields'
 		names.addMember(owner, name: field.name)
 	end 'fields'
@@ -396,10 +390,8 @@ function addBuiltinType(mutates names DeclaredNames, p ast.Project, ms ast.Modul
 	for c in ast.typeEntry(ms.types, reads: p.types, t: t).cases 'cases'
 		names.addMember(owner, name: c.name)
 	end 'cases'
-	match ast.primitiveMethodsOf(p.builtins, t: t) 'primitive'
-		some(primitive) then addTableMethods(names, owner: owner, methods: ast.methodTable(p.builtins, primitive: primitive))
-		none then return
-	end 'primitive'
+	let primitive = try ast.primitiveMethodsOf(p.builtins, t: t) otherwise return
+	addTableMethods(names, owner: owner, methods: ast.methodTable(p.builtins, primitive: primitive))
 end 'addBuiltinType'
 
 function addTableMethods(mutates names DeclaredNames, owner String, methods ast.FuncIDMap)

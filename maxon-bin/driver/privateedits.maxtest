@@ -28,14 +28,14 @@ type KeptStep
 	let touched as ast.StringList
 	let also as ModuleEdits
 	let runsOnce as bool
-	let refused as Option with String
+	let refused as ExpectedCode
 
 	static function make(what String, module String, before String, after String, lowers Count, touched ast.StringList = ast.StringList.create(0), also ModuleEdits = ModuleEdits.create(0), runsOnce bool = false) returns KeptStep
-		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: lowers, touched: touched.clone(), also: also.clone(), runsOnce: runsOnce, refused: Option.none}
+		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: lowers, touched: touched.clone(), also: also.clone(), runsOnce: runsOnce, refused: ExpectedCode.clean}
 	end 'make'
 
 	static function refusing(what String, module String, before String, after String, code String) returns KeptStep
-		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: 0, touched: ast.StringList.create(0), also: ModuleEdits.create(0), runsOnce: false, refused: Option.some(code.clone())}
+		return KeptStep{what: what.clone(), module: module.clone(), before: before.clone(), after: after.clone(), lowers: 0, touched: ast.StringList.create(0), also: ModuleEdits.create(0), runsOnce: false, refused: ExpectedCode.code(code.clone())}
 	end 'refusing'
 end 'KeptStep'
 
@@ -115,8 +115,11 @@ function expectSteps(use String, modules BesideModules, steps KeptSteps, others 
 		for name in step.touched 'touched'
 			program.touch(name, mark: at as Count)
 		end 'touched'
-		if step.refused.isSome() 'refusal'
-			let code = step.refused.clone().unwrap()
+		if step.refused.isCode() 'refusal'
+			let code = match step.refused 'expected'
+				code(named) gives named.clone()
+				clean panic("test: expected a refusal")
+			end 'expected'
 			let kept = program.answerOf(buildCacheEdit(program, runtime: runtime, options: program.measured(options)))
 			let anewAnswer = program.answerOf(buildCacheEdit(program, runtime: runtime, options: anew))
 			if not anewAnswer.contains(code) then faults.push("after {step.what}, a build from nothing does not report {code}:\n{anewAnswer}")
@@ -233,11 +236,11 @@ function expectRedoneFinds(use String, build ProgramBuild)
 	let plain = "function grown(x Num) returns Num\n"
 	let program = LayeredProgram.of(made, modules: [BesideModule.make("low", text: "export typealias Num = int(0 to 1000000)\n\n{generic}{uncopied()}\treturn x\nend 'grown'\n\nexport function thin(n Num) returns Num\n\treturn grown(n)\nend 'thin'\n"), BesideModule.make("mid", text: "export function sum(n low.Num) returns low.Num\n\treturn low.thin(n)\nend 'sum'\n"), BesideModule.make("top", text: "export function told(n Count) returns Count\n\treturn mid.sum(4) as Count\nend 'told'\n"), toldMain(1)])
 	let runtime = editRuntime(uncachedOptions(made))
-	let slow = spawn SegmentStore.create(Option.some(slowStoreMs))
+	let slow = spawn SegmentStore.create(StoreDelay.afterMs(slowStoreMs))
 	var options = spanOptions(made)
 	for edit in [ModuleEdit.make("low", before: generic, after: generic), ModuleEdit.make("low", before: generic, after: plain), ModuleEdit.make("low", before: plain, after: "{generic}\t// a comment\n")] 'builds'
 		program.edit(edit.module, before: edit.before, after: edit.after)
-		if edit.before == plain then options.store = Option.some(slow.handle.clone())
+		if edit.before == plain then options.store = HeldStore.retained(slow.handle.clone())
 		let built = build(program, runtime, program.measured(options))
 		if not built.errors.isEmpty() then panic("the build reports {joinErrors(built.errors)}")
 	end 'builds'

@@ -62,9 +62,8 @@ type TypeParents
 
 	function add(mutates self, child Count, parent Count)
 		var listed = project.CountList.create(0)
-		match consumes parents.copied(child) 'listed'
-			some(found) then listed = found
-			none then break
+		if let found = try parents.copied(child) 'listed'
+			listed = found
 		end 'listed'
 		listed.push(parent)
 		parents.insert(child, value: listed)
@@ -102,6 +101,11 @@ type TypeParents
 	end 'children'
 end 'TypeParents'
 
+union FamilyAnchor
+	unjoined
+	first(owner Count)
+end 'FamilyAnchor'
+
 // familyOf is the family of the method or the requirement called name that target declares. A declaration of the library that does
 // not exist for a module of the program (ast.isConcealed) is of no family of the module's own, which may take its name.
 function familyOf(p ast.Project, target Place, name String) returns Family
@@ -110,10 +114,7 @@ function familyOf(p ast.Project, target Place, name String) returns Family
 	let home = moduleIndex(target.module)
 	addMembers(p, module: home, name: name, into: members)
 	var asking as FamilyMember
-	match consumes memberDeclaredAt(members, place: target) 'declared'
-		some(found) then asking = found
-		none then return Family.apart
-	end 'declared'
+	asking = try memberDeclaredAt(members, place: target) otherwise return Family.apart
 	var parents = TypeParents.none()
 	for m in 0 upto p.moduleCount() 'modules'
 		if m != home then addMembers(p, module: m, name: name, into: members)
@@ -127,16 +128,15 @@ function familyOf(p ast.Project, target Place, name String) returns Family
 	var required = project.CountList.create(0)
 	// A type that meets two interfaces' requirements of one name meets them with one method, its own or a default.
 	for child in parents.children() 'children'
-		var first as Option with Count
-		first = Option.none
+		var anchor = FamilyAnchor.unjoined
 		for above in parents.withAncestors(p, child: child) 'above'
 			if concealsType(p, owner: above, from: target.module) then continue 'above'
 			let ofLibrary = isRequiredByLibrary(p, owner: above, name: name)
 			if ofLibrary then required.push(above)
 			if not ofLibrary and not declaring.has(above) then continue 'above'
-			match first 'first'
-				some(one) then groups.join(one, other: above)
-				none then first = Option.some(above)
+			match anchor 'first'
+				first(one) then groups.join(one, other: above)
+				unjoined then anchor = FamilyAnchor.first(above)
 			end 'first'
 		end 'above'
 	end 'children'
@@ -174,11 +174,11 @@ function concealsType(p ast.Project, owner Count, from diag.ModuleID) returns bo
 	return entry.hasDecl and ast.declConcealed(p, ref: entry.decl, from: from)
 end 'concealsType'
 
-function memberDeclaredAt(members FamilyMembers, place Place) returns Option with FamilyMember
+function memberDeclaredAt(members FamilyMembers, place Place) returns FamilyMember throws Miss
 	for member in members 'members'
-		if member.place.sameAs(place) then return Option.some(member.clone())
+		if member.place.sameAs(place) then return member.clone()
 	end 'members'
-	return Option.none
+	throw Miss.notFound
 end 'memberDeclaredAt'
 
 // typeHandleOf is the handle that stands for the type t and each instance of it.
@@ -205,10 +205,8 @@ end 'addMembers'
 function addRequirements(p ast.Project, m ast.Module, ordinal Count, methods ast.FuncSigList, name String, mutates into FamilyMembers)
 	for sig in methods 'requirements'
 		if sig.name != name then continue 'requirements'
-		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addRequirements: too many declarations")) 'declared'
-			some(iface) then into.push(FamilyMember.of(typeHandleOf(p, t: iface), place: Place.of(m.id, at: nameStartOf(m.tree, id: sig.id)), level: m.declAt(ordinal).level()))
-			none then continue 'requirements'
-		end 'declared'
+		let iface = try m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addRequirements: too many declarations")) otherwise continue 'requirements'
+		into.push(FamilyMember.of(typeHandleOf(p, t: iface), place: Place.of(m.id, at: nameStartOf(m.tree, id: sig.id)), level: m.declAt(ordinal).level()))
 	end 'requirements'
 end 'addRequirements'
 
@@ -216,10 +214,7 @@ function addMethods(p ast.Project, m ast.Module, methods ast.FuncDeclList, name 
 	for method in methods 'methods'
 		if method.name != name then continue 'methods'
 		var func as ast.FuncID
-		match consumes m.tables.nodeFunc(method.id) 'function'
-			some(found) then func = found
-			none then continue 'methods'
-		end 'function'
+		func = try m.tables.nodeFunc(method.id) otherwise continue 'methods'
 		let slot = ast.FuncSlot.none()
 		let entry = ast.funcEntry(slot, funcReads: p.funcs, f: func)
 		let owner = entry.declaredOn()
@@ -228,15 +223,27 @@ function addMethods(p ast.Project, m ast.Module, methods ast.FuncDeclList, name 
 	end 'methods'
 end 'addMethods'
 
+union ConformanceSource
+	declaration(ordinal Count)
+	extensionBlock
+
+	function ordinal() returns Count throws Miss
+		return match self 'source'
+			declaration(index) gives index
+			extensionBlock throws Miss.notFound
+		end 'source'
+	end 'ordinal'
+end 'ConformanceSource'
+
 // Stated is one conformance that a declaration or an extension of a module states: the node that states it, and the
 // declaration's ordinal among the module's, none for an extension's.
 type Stated
 	var owner as ast.TypeID
 	var iface as ast.TypeID
 	var site as ast.NodeID
-	var declaring as Option with Count
+	var declaring as ConformanceSource
 
-	static function of(owner ast.TypeID, iface ast.TypeID, site ast.NodeID, consumes declaring Option with Count) returns Stated
+	static function of(owner ast.TypeID, iface ast.TypeID, site ast.NodeID, consumes declaring ConformanceSource) returns Stated
 		return Stated{owner: owner, iface: iface, site: site, declaring: declaring}
 	end 'of'
 end 'Stated'
@@ -250,18 +257,15 @@ function statedConformances(p ast.Project, module Count) returns Stateds
 	var stated = Stateds.create(0)
 	for (ordinal, decl) in m.decls.enumerated() 'decls'
 		var declared as ast.TypeID
-		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("statedConformances: too many declarations")) 'declared'
-			some(found) then declared = found
-			none then continue 'decls'
-		end 'declared'
+		declared = try m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("statedConformances: too many declarations")) otherwise continue 'decls'
 		let entry = typeEntryOf(p, t: declared)
 		for parent in entry.conforms 'conforms'
-			stated.push(Stated.of(entry.id, iface: parent, site: decl.nodeID(), declaring: Option.some(ordinal as Count)))
+			stated.push(Stated.of(entry.id, iface: parent, site: decl.nodeID(), declaring: ConformanceSource.declaration(ordinal as Count)))
 		end 'conforms'
 	end 'decls'
 	for k in 0 upto m.tables.partCount() 'parts'
 		for conform in m.tables.extConformsAt(k) 'extensions'
-			stated.push(Stated.of(typeEntryOf(p, t: conform.owner).id, iface: conform.iface, site: conform.site, declaring: Option.none))
+			stated.push(Stated.of(typeEntryOf(p, t: conform.owner).id, iface: conform.iface, site: conform.site, declaring: ConformanceSource.extensionBlock))
 		end 'extensions'
 	end 'parts'
 	return stated

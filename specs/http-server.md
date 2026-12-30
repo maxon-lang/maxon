@@ -138,10 +138,7 @@ as `host()` and the brackets in `authorityHost()`.
 <!-- procs: 1 -->
 ```maxon
 function hostOf(head RequestHead) returns String
-	return match head.field(HttpFieldName.host) 'lookup'
-		found(value) gives value.clone()
-		absent gives "no-host"
-	end 'lookup'
+	return try head.field(HttpFieldName.host) otherwise "no-host"
 end 'hostOf'
 
 function describe(head RequestHead) returns String
@@ -258,10 +255,7 @@ status=200 agreed=true sent=21120
 <!-- procs: 1 -->
 ```maxon
 function valueOf(head RequestHead, name HttpFieldName) returns String
-	return match head.field(name) 'lookup'
-		found(value) gives value.clone()
-		absent gives "absent"
-	end 'lookup'
+	return try head.field(name) otherwise "absent"
 end 'valueOf'
 
 type TagHandler implements HttpHandler
@@ -322,10 +316,7 @@ type AcceptHandler implements HttpHandler
 	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
-		let accepted = match exchange.request.field(HttpFieldName.accept) 'lookup'
-			found(value) gives value.clone()
-			absent gives "absent"
-		end 'lookup'
+		let accepted = try exchange.request.field(HttpFieldName.accept) otherwise "absent"
 		return exchange.respondWith(StatusCode.ok, body: accepted, contentType: HttpFieldValue.plainText)
 	end 'handle'
 end 'AcceptHandler'
@@ -744,10 +735,7 @@ type NotingHandler implements HttpHandler
 	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
-		let note = match exchange.request.field(NoteField) 'lookup'
-			found(value) gives value.clone()
-			absent gives "absent"
-		end 'lookup'
+		let note = try exchange.request.field(NoteField) otherwise "absent"
 		print("path={exchange.request.target()} note={note}\n")
 		return exchange.respondWith(StatusCode.ok, body: "served", contentType: HttpFieldValue.plainText)
 	end 'handle'
@@ -1018,10 +1006,7 @@ end 'main'
 let ReadBufferBytes = 4096
 
 function hostOf(head RequestHead) returns String
-	return match head.field(HttpFieldName.host) 'lookup'
-		found(value) gives value.clone()
-		absent gives "absent"
-	end 'lookup'
+	return try head.field(HttpFieldName.host) otherwise "absent"
 end 'hostOf'
 
 type HostHandler implements HttpHandler
@@ -1110,10 +1095,7 @@ status=200 [x: /p?q=/x?y]
 let ReadBufferBytes = 4096
 
 function fieldText(head RequestHead, name HttpFieldName) returns String
-	return match head.field(name) 'lookup'
-		found(value) gives value.clone()
-		absent gives "absent"
-	end 'lookup'
+	return try head.field(name) otherwise "absent"
 end 'fieldText'
 
 type TightHandler implements HttpHandler
@@ -1737,10 +1719,7 @@ handler reads is the target's, whatever `Host` came with it (RFC 9112 §3.2.2). 
 let ReadBufferBytes = 4096
 
 function hostOf(head RequestHead) returns String
-	return match head.field(HttpFieldName.host) 'lookup'
-		found(value) gives value.clone()
-		absent gives "absent"
-	end 'lookup'
+	return try head.field(HttpFieldName.host) otherwise "absent"
 end 'hostOf'
 
 type SeenHandler implements HttpHandler
@@ -1821,10 +1800,7 @@ status=200 [get /after host=x]
 let ReadBufferBytes = 4096
 
 function hostOf(head RequestHead) returns String
-	return match head.field(HttpFieldName.host) 'lookup'
-		found(value) gives value.clone()
-		absent gives "no-host"
-	end 'lookup'
+	return try head.field(HttpFieldName.host) otherwise "no-host"
 end 'hostOf'
 
 type SeenHandler implements HttpHandler
@@ -1919,7 +1895,7 @@ function outcomeOf(which String) returns String
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
 	let said = run.stderr.contains("Http{"FieldValue" if which == "value" else "FieldName"} from a literal")
-	return "exit {run.status.exitCode().unwrap()}, stdout [{run.stdout}], names the literal's door: {said}"
+	return "exit {codeOfExit(run.status)}, stdout [{run.stdout}], names the literal's door: {said}"
 end 'outcomeOf'
 
 function main() returns ExitCode
@@ -1932,6 +1908,14 @@ function main() returns ExitCode
 	print("name: {outcomeOf("name")}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -2062,6 +2046,7 @@ function nameOf(e HttpFieldError) returns String
 	return match e 'e'
 		invalidName gives "invalidName"
 		invalidValue gives "invalidValue"
+		absent gives "absent"
 	end 'e'
 end 'nameOf'
 

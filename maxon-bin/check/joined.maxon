@@ -150,7 +150,7 @@ function readValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		values.numbers.add(t, p: p, ms: ms)
 		return true
 	end 'number'
-	values.parts.push(JoinedPart.make(node, ty: t, reading: noReading(), settled: true, slot: slot, statedAt: ast.noType))
+	values.parts.push(JoinedPart.make(node, ty: t, reading: FirstReading.unkept, settled: true, slot: slot, statedAt: ast.noType))
 	return true
 end 'readValue'
 
@@ -172,8 +172,8 @@ function joinedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	var oneType = true
 	var waits = false
 	for part in values.parts 'parts'
-		waits = waits or part.waits.isSome()
-		if part.waits.isSome() or part.ty == p.builtins.neverTy then continue 'parts'
+		waits = waits or part.waits.isWaiting()
+		if part.waits.isWaiting() or part.ty == p.builtins.neverTy then continue 'parts'
 		oneType = oneType and (own == ast.noType or part.ty == own)
 		own = part.ty
 	end 'parts'
@@ -193,7 +193,7 @@ function joinedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			let met = metValues(c, p: p, ms: ms, values: values, meeting: meeting)
 			at = joinedForms(c, p: p, ms: ms, values: met, join: join)
 		end 'forms'
-		if join.isRefused() or join.unjoined.isSome() 'refused'
+		if join.isRefused() or join.unjoined.isClashed() 'refused'
 			// The arms of a branch whose types are known clash whatever another arm has wrong.
 			let told = match place.site 'site'
 				elements(_) gives refusesByItself(c, p: p, ms: ms, parts: values.parts, call: 0 as ast.NodeID, errs: errs)
@@ -236,11 +236,11 @@ function joinedBesideWaiting(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	var join = GivenJoin.new(ofValues: true)
 	let outer = goingsAmong(c, p: p, ms: ms, values: met)
 	_ = joinWritten(p, ms: ms, parts: forms, over: Joining.values, outer: outer, join: join, targetReads: c.reads)
-	if not join.isRefused() and not join.unjoined.isSome() then return at
+	if not join.isRefused() and not join.unjoined.isClashed() then return at
 	var isRefused = false
 	var hidden = diag.ErrorList.create(0)
 	for part in values.parts 'waiting'
-		if not part.waits.isSome() then continue 'waiting'
+		if not part.waits.isWaiting() then continue 'waiting'
 		let told = toldReadAs(c, p: p, ms: ms, part: part, want: at)
 		if told.isEmpty() then continue 'waiting'
 		isRefused = true
@@ -276,7 +276,7 @@ function widenedByWaiting(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var all = met.clone()
 	var outgrown = false
 	for part in parts 'waiting'
-		if not part.waits.isSome() then continue 'waiting'
+		if not part.waits.isWaiting() then continue 'waiting'
 		let held = waitingNumbers(c, p: p, ms: ms, e: part.node, want: at)
 		outgrown = outgrown or outgrows(p, ms: ms, held: held, at: at, targetReads: c.reads)
 		// The value nests each number, so it has the whole word there by itself, as a typed one does.
@@ -286,7 +286,7 @@ function widenedByWaiting(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if not outgrown then return at
 	var join = GivenJoin.new(ofValues: true)
 	let wider = joinedForms(c, p: p, ms: ms, values: all, join: join)
-	return at if join.isRefused() or join.unjoined.isSome() else bareRange(p, ms: ms, t: wider)
+	return at if join.isRefused() or join.unjoined.isClashed() else bareRange(p, ms: ms, t: wider)
 end 'widenedByWaiting'
 
 // outgrows is whether held, the integers that a waiting value holds (waitingNumbers), has one that the signed word of at at its
@@ -322,10 +322,10 @@ end 'wantJoined'
 
 // meetingOf is what each of values, those of the place, is read beside.
 function meetingOf(p ast.Project, mutates ms ast.ModuleState, values JoinedValues, place JoinPlace) returns Meeting
-	var held = p.builtins.anon64Ty if values.numbers.integers.isSome() else ast.noType
+	var held = p.builtins.anon64Ty if values.numbers.integers.isSpanning() else ast.noType
 	var floats = false
 	for part in values.parts 'parts'
-		if part.waits.isSome() or part.ty == p.builtins.neverTy then continue 'parts'
+		if part.waits.isWaiting() or part.ty == p.builtins.neverTy then continue 'parts'
 		held = mergedBeside(p, ms: ms, a: held, b: part.ty)
 		floats = floats or ast.isFloatType(ms.types, reads: p.types, t: part.ty)
 	end 'parts'
@@ -347,7 +347,7 @@ end 'metValueOf'
 function metValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, values JoinedValues, meeting Meeting) returns MetValues
 	var met = MetValues.create(0)
 	for part in values.parts 'parts'
-		if part.waits.isSome() or part.ty == p.builtins.neverTy then continue 'parts'
+		if part.waits.isWaiting() or part.ty == p.builtins.neverTy then continue 'parts'
 		met.push(metValue(c, p: p, ms: ms, node: part.node, own: part.ty, meeting: meeting))
 	end 'parts'
 	if values.numbers.isEmpty() then return met
@@ -377,13 +377,13 @@ function joinedForms(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'other'
 		filled.push(whole)
 	end 'filled'
-	var written = Option.none as Option with ast.TypeIDList
+	var written = WrittenArguments.unwritten
 	if holdsNarrowRange(p, ms: ms, types: eachOnce(filled)) 'spanned'
 		var spans = ast.TypeIDList.create(0)
 		for value in values 'written'
 			spans.push(filledForm(p, ms: ms, form: value.form, own: value.given, spansWords: true))
 		end 'written'
-		written = Option.some(spans)
+		written = WrittenArguments.written(spans)
 	end 'spanned'
 	return defaultOf(p, ms: ms, filled: filled, written: written, outer: outer, join: join, targetReads: c.reads)
 end 'joinedForms'
@@ -416,7 +416,7 @@ end 'readUnwanted'
 // nothing expected.
 function refuseEveryWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, mutates errs diag.ErrorList)
 	for part in parts 'waiting'
-		if not part.waits.isSome() then continue 'waiting'
+		if not part.waits.isWaiting() then continue 'waiting'
 		readUnwanted(c, p: p, ms: ms, part: part, call: 0 as ast.NodeID, told: errs)
 		return
 	end 'waiting'
@@ -431,12 +431,16 @@ function refuseJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		let own = ast.nodeType(c.typing, node: node)
 		if own != ast.noType and own != p.builtins.neverTy then met.push(metValue(c, p: p, ms: ms, node: node, own: own, meeting: meeting))
 	end 'nodes'
-	if join.unheld.isSome() and not join.apart.isSome() 'unheld'
-		refuseUnheld(c, p: p, ms: ms, refused: join.unheld.clone().unwrap(), met: met, nodes: nodes, place: place, errs: errs)
+	if let numbers = try join.unheldAlone() 'unheld'
+		refuseUnheld(c, p: p, ms: ms, refused: numbers, met: met, nodes: nodes, place: place, errs: errs)
 		return
 	end 'unheld'
-	let (earlier, later) = unjoinedValues(c, p: p, ms: ms, refused: join.refusal().unwrap(), met: met)
-	tellUnjoined(c, p: p, ms: ms, earlier: earlier, later: later, nodes: nodes, isAliases: join.apart.isSome(), site: place.siteOf(earlier.node, b: later.node, nodes: nodes), errs: errs)
+	try join.refusal() otherwise (unjoined) 'unjoined'
+		let (earlier, later) = unjoinedValues(c, p: p, ms: ms, refused: unjoined.parts(), met: met)
+		tellUnjoined(c, p: p, ms: ms, earlier: earlier, later: later, nodes: nodes, isAliases: join.apart.isClashed(), site: place.siteOf(earlier.node, b: later.node, nodes: nodes), errs: errs)
+		return
+	end 'unjoined'
+	panic("refuseJoined: a refused join with neither parts nor numbers that refused it")
 end 'refuseJoined'
 
 // unjoinedValues are the two of met that a refusal of their join at refused names, in the order of the source. Which two they
@@ -457,7 +461,7 @@ end 'unjoinedValues'
 // join that refuses the values, which would hide it.
 function refusesByItself(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, call ast.NodeID, mutates errs diag.ErrorList) returns bool
 	for part in parts 'waiting'
-		if not part.waits.isSome() then continue 'waiting'
+		if not part.waits.isWaiting() then continue 'waiting'
 		var told = diag.ErrorList.create(0)
 		readUnwanted(c, p: p, ms: ms, part: part, call: call, told: told)
 		var refused = false
@@ -502,30 +506,50 @@ function asWritten(c Checker, p ast.Project, ms ast.ModuleState, a MetValue, b M
 	return (a.clone(), b.clone())
 end 'asWritten'
 
+// ChosenValue is one of the values that a refusal of integers that no word holds looks to, where one is met.
+union ChosenValue
+	unchosen
+	chosen(value MetValue)
+
+	function isChosen() returns bool
+		return match self 'value'
+			chosen(_) gives true
+			unchosen gives false
+		end 'value'
+	end 'isChosen'
+
+	function held() returns MetValue throws ast.Miss
+		match self 'value'
+			chosen(value) then return value.clone()
+			unchosen then throw ast.Miss.notFound
+		end 'value'
+	end 'held'
+end 'ChosenValue'
+
 // refuseUnheld refuses integers of met, the values of nodes, that no word holds, which refused says where they join: a
 // value that may be negative there and one that may pass i64.max, each the first by its name. Where the values join at an
 // alias that is wider than each, no two of them may show it, and the span is told alone.
 function refuseUnheld(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, refused RefusedNumbers, met MetValues, nodes ast.NodeIDList, place JoinPlace, mutates errs diag.ErrorList)
-	var low = Option.none as Option with MetValue
-	var high = Option.none as Option with MetValue
-	var last = Option.none as Option with MetValue
+	var low = ChosenValue.unchosen
+	var high = ChosenValue.unchosen
+	var last = ChosenValue.unchosen
 	for value in met 'values'
 		let part = value.partAt(p, ms: ms, at: refused.at)
 		if part == ast.noType or not ast.isIntType(ms.types, reads: p.types, t: part) then continue 'values'
-		last = Option.some(value.clone())
-		if heldLo(ms.types, reads: p.types, t: part).lt(ast.I128.zero()) then low = namedFirst(p, ms: ms, best: low, value: value, at: refused.at)
-		if heldHi(ms.types, reads: p.types, t: part).gt(heldHi(ms.types, reads: p.types, t: p.builtins.anon64Ty)) then high = namedFirst(p, ms: ms, best: high, value: value, at: refused.at)
+		last = ChosenValue.chosen(value.clone())
+		if heldLo(ms.types, reads: p.types, t: part).lt(ast.I128.zero()) then low = ChosenValue.chosen(namedFirst(p, ms: ms, best: low, value: value, at: refused.at))
+		if heldHi(ms.types, reads: p.types, t: part).gt(heldHi(ms.types, reads: p.types, t: p.builtins.anon64Ty)) then high = ChosenValue.chosen(namedFirst(p, ms: ms, best: high, value: value, at: refused.at))
 	end 'values'
 	let span = diag.noCommonIntegerType(refused.span.lo.toString(), high: refused.span.hi.toString())
-	if not low.isSome() or not high.isSome() 'unshown'
+	if not low.isChosen() or not high.isChosen() 'unshown'
 		match place.site 'site'
-			elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: last.unwrap().node), code: diag.errTypeMismatch, msg: span, errs: errs)
+			elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: (try last.held() otherwise panic("refuseUnheld: numbers that no word holds, and no value that is an integer")).node), code: diag.errTypeMismatch, msg: span, errs: errs)
 			branches(_, off) then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: span, errs: errs)
 		end 'site'
 		return
 	end 'unshown'
-	let negative = low.unwrap()
-	let past = high.unwrap()
+	let negative = try low.held() otherwise panic("refuseUnheld: no negative value among those shown")
+	let past = try high.held() otherwise panic("refuseUnheld: no value past a word among those shown")
 	let (_, later) = asWritten(c, p: p, ms: ms, a: negative, b: past)
 	match place.siteOf(negative.node, b: past.node, nodes: nodes) 'site'
 		elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errTypeMismatch, msg: span, errs: errs)
@@ -533,13 +557,13 @@ function refuseUnheld(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'site'
 end 'refuseUnheld'
 
-// namedFirst is the one of best and value whose integer at the place at has the name that sorts first, best where both
-// have one.
-function namedFirst(p ast.Project, ms ast.ModuleState, best Option with MetValue, value MetValue, at table.Places) returns Option with MetValue
-	if not best.isSome() then return Option.some(value.clone())
+// namedFirst is value, or the one that best has chosen where the name of the integer of value at the place at does not sort
+// before that one's.
+function namedFirst(p ast.Project, ms ast.ModuleState, best ChosenValue, value MetValue, at table.Places) returns MetValue
+	let held = try best.held() otherwise return value.clone()
 	let name = wordOperandName(p, ms: ms, t: partOfType(p, ms: ms, t: value.own, at: at))
-	let other = wordOperandName(p, ms: ms, t: partOfType(p, ms: ms, t: best.clone().unwrap().own, at: at))
-	return Option.some(value.clone()) if name.compare(other) == Ordering.lessThan else best.clone()
+	let other = wordOperandName(p, ms: ms, t: partOfType(p, ms: ms, t: held.own, at: at))
+	return value.clone() if name.compare(other) == Ordering.lessThan else held
 end 'namedFirst'
 
 // tellUnjoined refuses at site the values earlier and later of nodes, those of the place, which join at nothing. isAliases
@@ -547,9 +571,7 @@ end 'namedFirst'
 function tellUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, earlier MetValue, later MetValue, nodes ast.NodeIDList, isAliases bool, site JoinSite, mutates errs diag.ErrorList)
 	let a = earlier.own
 	let b = later.own
-	let instances = messagesApart(p, ms: ms, a: a, b: b, how: Apart.twoInstances, targetReads: c.reads)
-	if instances.isSome() 'instances'
-		let pair = instances.unwrap()
+	if let pair = try messagesApart(p, ms: ms, a: a, b: b, how: Apart.twoInstances, targetReads: c.reads) 'instances'
 		match site 'site'
 			elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: messageIn(c, p: p, ms: ms, e: later.node, t: pair.second)), code: diag.errTypeMismatch, msg: twoInstancesText(p, ms: ms, pair: pair), errs: errs)
 			branches(clash, off) then failAtClash(c, off: off, clash: clash, msg: twoInstancesText(p, ms: ms, pair: pair), errs: errs)
@@ -604,7 +626,7 @@ end 'readForJoin'
 // it wants, so it is read again wherever it has another type and no box or handle is made of it. A let of a literal of bare
 // numbers is built again where it is coerced.
 function readsAgain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, place JoinPlace) returns bool
-	if part.waits.isSome() or part.ty == p.builtins.neverTy then return false
+	if part.waits.isWaiting() or part.ty == p.builtins.neverTy then return false
 	if place.converts() and isConvertedAtMerge(c, p: p, ms: ms, t: part.ty, at: part.want) then return false
 	if waitsFor(p, ms: ms, t: part.ty, want: part.want, targetReads: c.reads) then return true
 	if ast.sameType(ms.types, reads: p.types, a: part.ty, b: part.want) or constantLiteral(c, p: p, ms: ms, node: part.node) != 0 then return false
@@ -624,13 +646,13 @@ end 'isConvertedAtMerge'
 function readWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, place JoinPlace, mutates errs diag.ErrorList) returns bool
 	var typed = false
 	for part in parts 'typed'
-		typed = typed or not part.waits.isSome()
+		typed = typed or not part.waits.isWaiting()
 	end 'typed'
 	var readings = Readings.create(0)
 	var stood = LeftMarksList.create(0)
 	var moved = Reading.since(0 as ast.NodeID, from: leftNow(c), c: c)
 	for i in 0 upto parts.count() 'waiting'
-		if not table.itemAt(parts, at: i).waits.isSome() 'other'
+		if not table.itemAt(parts, at: i).waits.isWaiting() 'other'
 			if not readings.isEmpty() then parts.get(i).movePast(moved)
 			continue 'waiting'
 		end 'other'
@@ -639,7 +661,10 @@ function readWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let t = readAsWanted(c, p: p, ms: ms, part: part, readings: readings, errs: errs)
 		if t == ast.noType or refusesNoValue(c, p: p, ms: ms, node: part.node, t: t, place: place, errs: errs) then return false
 		moved.add(try readings.last() otherwise panic("readWaiting: a reading that was not added"))
-		stood.push(part.waits.clone().unwrap())
+		match part.waits 'standing'
+			waits(marks) then stood.push(marks.clone())
+			read then panic("readWaiting: a part that waits has no place to stand")
+		end 'standing'
 		parts.get(i).ty = t
 	end 'waiting'
 	if not readings.isEmpty() then placeReadings(c, readings: readings, at: stood)
@@ -716,7 +741,10 @@ end 'coerceColumn'
 function unmadeOf(parts JoinedParts) returns UnmadeValues
 	var unmade = UnmadeValues.create(0)
 	for part in parts 'parts'
-		if part.refused.isSome() then unmade.push(UnmadeValue.make(part.node, ty: part.ty, told: part.refused.clone().unwrap(), isOpen: false))
+		match part.refused 'refusal'
+			told(errors) then unmade.push(UnmadeValue.make(part.node, ty: part.ty, told: errors.clone(), isOpen: false))
+			unrefused then continue 'parts'
+		end 'refusal'
 	end 'parts'
 	return unmade
 end 'unmadeOf'
@@ -776,12 +804,25 @@ function tellUnmade(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	failJoin(c, p: p, ms: ms, off: off, clash: clash, a: t if isLater else beside, b: beside if isLater else t, errs: errs, advice: "{unbuilt}{written}")
 end 'tellUnmade'
 
+// TryBeside is the try whose call's value the values of a fallback stand beside, where those are being read.
+union TryBeside
+	noTry
+	beside(call TriedCall)
+
+	function triedCall() returns TriedCall throws ast.Miss
+		match self 'try'
+			beside(call) then return call.clone()
+			noTry then throw ast.Miss.notFound
+		end 'try'
+	end 'triedCall'
+end 'TryBeside'
+
 // BranchedValues are the values of a branching expression, a conditional, a match or a try beside its 'otherwise' value,
 // which are read as they come and join once, after the last (joinBranches). stated is what the context states of the
 // expression's value, or noType, needed what each value is made before it joins (neededOfBranch), nodes the values that are
 // ones, in the order of the source, unconverted whether one could not be made what was needed, which leaves no join,
 // incomplete whether a match among them leaves a case out, which leaves the expression no type, and tried the try whose
-// fallback gives the values that are read, once its call's value is among nodes, or none. A branch that is a conditional or
+// fallback gives the values that are read, once its call's value is among nodes. A branch that is a conditional or
 // a match in turn has no type of its own here: the values that it gives are among the others (JoinPlace.nested), so that the
 // join does not depend on which of the branches stand in which.
 type BranchedValues
@@ -792,12 +833,12 @@ type BranchedValues
 	var nodes as ast.NodeIDList
 	var unconverted as bool
 	var incomplete as bool
-	var tried as Option with TriedCall
-	// arm is the arm being read, by its index in Checker.standingArms, or none where no value of the expression is a match's.
-	var arm as Option with Count
+	var tried as TryBeside
+	// arm is the arm being read, where the values are a match's.
+	var arm as ArmAround
 
 	static function make(consumes place JoinPlace, stated ast.TypeID, needed ast.TypeID) returns Self
-		return Self{place: place, stated: stated, needed: needed, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0), unconverted: false, incomplete: false, tried: Option.none, arm: Option.none}
+		return Self{place: place, stated: stated, needed: needed, values: JoinedValues.new(), nodes: ast.NodeIDList.create(0), unconverted: false, incomplete: false, tried: TryBeside.noTry, arm: ArmAround.noArm}
 	end 'make'
 
 	// hasValues is whether a value was read, one that never comes among them.
@@ -820,8 +861,7 @@ type BranchedValues
 
 	// standFrom says that the values whose parts were added after the first from stand in the arm being read.
 	function standFrom(mutates self, from Count)
-		if not arm.isSome() then return
-		let innermost = arm.clone().unwrap()
+		let innermost = try arm.at() otherwise return
 		for i in from upto values.parts.count() 'given'
 			values.parts.get(i).stands = JoinStand.arms(innermost)
 		end 'given'
@@ -843,7 +883,7 @@ function readBranchPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if branches.stated == ast.noType then return readValue(c, p: p, ms: ms, values: branches.values, node: node, slot: slot, place: branches.place, errs: errs)
 	let t = checkPart(c, p: p, ms: ms, value: node, want: branches.stated, hinted: false, errs: errs)
 	if t == ast.noType then return false
-	branches.values.parts.push(JoinedPart.make(node, ty: t, reading: noReading(), settled: true, slot: slot, statedAt: ast.noType))
+	branches.values.parts.push(JoinedPart.make(node, ty: t, reading: FirstReading.unkept, settled: true, slot: slot, statedAt: ast.noType))
 	return true
 end 'readBranchPart'
 
@@ -853,7 +893,7 @@ function giveBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let at = table.predecessor(branches.values.parts.count())
 	let node = table.itemAt(branches.values.parts, at: at).node
 	let boxes = not c.returned and goesBoxed(p, ms: ms, branches: branches, t: branches.partType(at))
-	if not table.itemAt(branches.values.parts, at: at).waits.isSome() and not boxes 'read'
+	if not table.itemAt(branches.values.parts, at: at).waits.isWaiting() and not boxes 'read'
 		let given = expectedGiven(c, p: p, ms: ms, node: node, t: table.itemAt(branches.values.parts, at: at).ty, expect: branches.needed, errs: errs)
 		if given == ast.noType 'unconverted'
 			branches.unconverted = true
@@ -892,11 +932,11 @@ function readBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let read = readBranchPart(c, p: p, ms: ms, branches: branches, node: node, errs: errs)
 	branches.standFrom(before)
 	if not read then return false
-	if branches.tried.isSome() 'fallback'
+	if let tried = try branches.tried.triedCall() 'fallback'
 		let last = table.predecessor(branches.partCount())
 		let mark = errs.count()
-		let t = fallbackGiven(c, p: p, ms: ms, tried: branches.tried.clone().unwrap(), node: node, t: branches.partType(last), errs: errs)
-		if t == ast.noType and (failedSince(errs, mark: mark) or not table.itemAt(branches.values.parts, at: last).waits.isSome()) then return false
+		let t = fallbackGiven(c, p: p, ms: ms, tried: tried, node: node, t: branches.partType(last), errs: errs)
+		if t == ast.noType and (failedSince(errs, mark: mark) or not table.itemAt(branches.values.parts, at: last).waits.isWaiting()) then return false
 		branches.retype(last, t: t)
 		// One that never comes is no value of the try.
 		if t == p.builtins.neverTy then return true
@@ -944,7 +984,7 @@ end 'changesNumber'
 // goesAsRead is whether the value part goes into what it wants as it was read: it is not a literal to be built as another
 // type, nor does it wait for its type or hold a message that is still open.
 function goesAsRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart) returns bool
-	if part.waits.isSome() then return false
+	if part.waits.isWaiting() then return false
 	if part.ty == p.builtins.neverTy or isConvertedAtMerge(c, p: p, ms: ms, t: part.ty, at: part.want) then return true
 	if waitsFor(p, ms: ms, t: part.ty, want: part.want, targetReads: c.reads) then return false
 	if ast.sameType(ms.types, reads: p.types, a: part.ty, b: part.want) then return true
@@ -1017,7 +1057,7 @@ function joinedBranches(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		let part = partOf(branches.values.parts, node: node)
 		// What the place made a value of already, in a box say, is not made that again.
 		let isMade = part.ty != own and isValueOf(c, p: p, ms: ms, t: part.ty, want: at)
-		if not part.refused.isSome() and (own == p.builtins.neverTy or isMade or isConvertedAtMerge(c, p: p, ms: ms, t: own, at: at)) then continue 'nodes'
+		if not part.refused.isRefused() and (own == p.builtins.neverTy or isMade or isConvertedAtMerge(c, p: p, ms: ms, t: own, at: at)) then continue 'nodes'
 		unmade.push(node)
 	end 'nodes'
 	if unmade.isEmpty() then return at
@@ -1034,7 +1074,7 @@ function branchSite(site JoinSite) returns (Clash, diag.U32)
 end 'branchSite'
 
 // refusesJoinedBrands refuses, where judged, the first of the values of branches, which join at at, that carries another
-// brand than the ones before it (joinedBrandClash), and notes the brand that each that only implements at has there
+// brand than the ones before it (refuseJoinedBrand), and notes the brand that each that only implements at has there
 // (noteConformedBrand). It is whether it refused one, at the site that joins it and the value that gave the brand.
 function refusesJoinedBrands(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, branches BranchedValues, at ast.TypeID, judged bool, mutates errs diag.ErrorList) returns bool
 	var brand = ast.noBrand
@@ -1042,13 +1082,14 @@ function refusesJoinedBrands(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	for value in branches.nodes 'values'
 		let t = ast.nodeType(c.typing, node: value)
 		if t == p.builtins.neverTy then continue 'values'
-		let clashing = joinedBrandClash(c, p: p, ms: ms, joined: brand, other: at, value: value, at: at) if judged else Option.none
-		if clashing.isSome() 'refused'
-			let names = clashing.unwrap()
-			let (clash, off) = branchSite(branches.place.site.clone() if brand == ast.noBrand else branches.place.siteOf(value, b: branded, nodes: branches.nodes))
-			failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs)
-			return true
-		end 'refused'
+		if judged 'judged'
+			try refuseJoinedBrand(c, p: p, ms: ms, joined: brand, other: at, value: value, at: at) otherwise (conflict) 'refused'
+				let names = conflict.names()
+				let (clash, off) = branchSite(branches.place.site.clone() if brand == ast.noBrand else branches.place.siteOf(value, b: branded, nodes: branches.nodes))
+				failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs)
+				return true
+			end 'refused'
+		end 'judged'
 		noteConformedBrand(c, p: p, ms: ms, value: value, joined: at)
 		if not isInertBrand(c, p: p, ms: ms, b: brand) then continue 'values'
 		brand = adoptedBrand(brand, given: brandAs(c, p: p, ms: ms, t: t, own: brandOf(c, p: p, ms: ms, e: value), at: at))

@@ -19,10 +19,30 @@ let mostSeconds = 9223372036854775807 as Count
 // is: an address inside its code apart from returnOffset, which the loader holds every function's code to be longer than.
 export let interruptOffset = 2 as Count
 
-typealias RaisedSignal = Option with Raised
+// RaisedSignal is the signal that a thread's own step raised, until it is delivered.
+union RaisedSignal
+	unraised
+	raised(signal Raised)
 
-// SavedMask is a thread's own mask of signals, while a poll has put another in its place.
-typealias SavedMask = Option with Count
+	function isRaised() returns bool
+		return match self 'signal'
+			raised gives true
+			unraised gives false
+		end 'signal'
+	end 'isRaised'
+end 'RaisedSignal'
+
+// SavedMask is where a thread's own mask of signals is: in its sigmask, or saved while a poll has put another in its place.
+union SavedMask
+	ownInPlace
+	saved(mask Count)
+end 'SavedMask'
+
+// ThreadOwner is the process that a thread which is added belongs to.
+union ThreadOwner
+	runningProcess
+	process(index ProcessIndex)
+end 'ThreadOwner'
 
 // ThreadState is whether a thread can run, waits in a system call, or has ended.
 union ThreadState
@@ -56,12 +76,12 @@ type ParkedTable
 		return chains.has(sp)
 	end 'holds'
 
-	// on is the place in the table of the chain on the stack that a note names by green and number (StackNote), none where none is.
-	function on(green Count, number Count) returns Option with Count
+	// on is the place in the table of the chain on the stack that a note names by green and number (StackNote).
+	function on(green Count, number Count) returns Count throws Miss
 		for slot in chains.inKeyOrder() 'slots'
-			if self.chainAt(slot).isOn(green, number: number) then return Option.some(slot)
+			if self.chainAt(slot).isOn(green, number: number) then return slot
 		end 'slots'
-		return Option.none
+		throw Miss.notFound
 	end 'on'
 
 	function chainAt(slot Count) returns borrowed FrameChain
@@ -73,9 +93,10 @@ type ParkedTable
 		chains.insert(sp, value: chain)
 	end 'park'
 
-	// take is the chain parked at sp, which leaves the table, none where none is.
-	function take(mutates self, sp Count) returns Option with FrameChain
-		return chains.remove(sp)
+	// take is the chain parked at sp, which leaves the table.
+	function take(mutates self, sp Count) returns FrameChain throws Miss
+		let chain = try chains.remove(sp) otherwise throw Miss.notFound
+		return chain
 	end 'take'
 
 	// discardWithin drops every chain parked on a stack the runtime gave out again, to start on or to move to: at a stack pointer in [low, high). It is the
@@ -88,10 +109,8 @@ type ParkedTable
 		end 'slots'
 		var bytes = 0 as Count
 		for sp in within 'dropped'
-			match consumes chains.remove(sp) 'chain'
-				some(chain) then bytes = heldSum(bytes, b: chain.heldBytes())
-				none then panic("model: a chain parked at {sp:x} that the table does not hold")
-			end 'chain'
+			let chain = try chains.remove(sp) otherwise panic("model: a chain parked at {sp:x} that the table does not hold")
+			bytes = heldSum(bytes, b: chain.heldBytes())
 		end 'dropped'
 		return bytes
 	end 'discardWithin'
@@ -127,11 +146,11 @@ type StackSpan
 	end 'holds'
 
 	// heldFor is the first of the stack pointers liveSps that lies in it.
-	function heldFor(liveSps Words) returns Option with Count
+	function heldFor(liveSps Words) returns Count throws Miss
 		for live in liveSps 'live'
-			if self.holds(live) then return Option.some(live)
+			if self.holds(live) then return live
 		end 'live'
-		return Option.none
+		throw Miss.notFound
 	end 'heldFor'
 
 	function text() returns String
@@ -143,14 +162,14 @@ end 'StackSpan'
 // rt.greenStart where the link keeps it, stack the span of the stack the record names and liveSps the stack pointers of the
 // threads that have not ended, the switching one's among them: a stack that starts drops the chains parked on it, which the
 // runtime made it again over, and one that a thread's stack pointer is in runs twice.
-function switchIn(mutates parked ParkedTable, sp Count, firstWord Count, greenStart Option with Count, stack StackSpan, liveSps Words) returns SwitchIn
-	match consumes parked.take(sp) 'parked'
-		some(chain) then return SwitchIn.resumes(chain)
-		none then break
+function switchIn(mutates parked ParkedTable, sp Count, firstWord Count, greenStart LinkedAddress, stack StackSpan, liveSps Words) returns SwitchIn
+	if let chain = try parked.take(sp) 'parked'
+		return SwitchIn.resumes(chain)
 	end 'parked'
-	if not greenStart.holds(firstWord) then return SwitchIn.runsTwice("a switch to the stack at {sp:x}, which no frames are parked at and which does not start: a thread runs on it or ran off it")
-	let live = stack.heldFor(liveSps)
-	if live.isSome() then return SwitchIn.runsTwice("a start of {stack.text()}, which a thread runs on at {live.unwrap():x}")
+	if not greenStart.isAt(firstWord) then return SwitchIn.runsTwice("a switch to the stack at {sp:x}, which no frames are parked at and which does not start: a thread runs on it or ran off it")
+	if let live = try stack.heldFor(liveSps) 'live'
+		return SwitchIn.runsTwice("a start of {stack.text()}, which a thread runs on at {live:x}")
+	end 'live'
 	return SwitchIn.starts(parked.discardWithin(stack.low, high: stack.high))
 end 'switchIn'
 
@@ -221,7 +240,7 @@ type ModelThread
 	var timerBits as Count
 	var cpuDue as Count
 	var deliversAt as Count
-	var broken as BrokenWait
+	var broken as WaitBreak
 	var raised as RaisedSignal
 	var steps as Count
 	var kernelSteps = 0 as Count
@@ -248,7 +267,7 @@ type ModelThread
 	var savedMask as SavedMask
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{filters: Words.create(0), regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, comm: programName, parentDeathSignal: noSignal, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, affinity: processorMask(mostProcessors), cpu: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.none}
+		return ModelThread{filters: Words.create(0), regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, comm: programName, parentDeathSignal: noSignal, born: 0, process: firstProcess, locals: ThreadLocals.atFs(0), lastError: 0, suspendCount: 0, suspendAt: 0, suspended: false, raisedPriority: false, windowsReserve: StackSpan.none(), stackGuarantee: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, causes: PendingCauses.new(), forProcess: 0, keeps: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: WaitBreak.unbroken, raised: RaisedSignal.unraised, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, affinity: processorMask(mostProcessors), cpu: 0, askedContext: 0, codeGiven: false, stack: StackSpan.none(), going: StackGoing.none, goingAt: 0, left: 0, leftAt: 0, savedMask: SavedMask.ownInPlace}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -341,12 +360,28 @@ type ModelThread
 		end 'state'
 	end 'waitsOnLock'
 
-	// lockOf is the word of the lock that the thread waits for, where the thread at a place holds it.
-	function lockOf(holder ThreadIndex) returns Option with Count
+	function waitsOnWindows() returns bool
 		return match state 'state'
-			blocked(wait) gives wait.on.lockOf(holder)
+			blocked(wait) gives wait.sleep == Sleep.asleep and wait.on.isWindows()
 			runnable or
-			exited gives Option.none
+			exited gives false
+		end 'state'
+	end 'waitsOnWindows'
+
+	function waitsOnPort(port Count) returns bool
+		return match state 'state'
+			blocked(wait) gives wait.sleep == Sleep.asleep and wait.on.isWindowsPortAt(port)
+			runnable or
+			exited gives false
+		end 'state'
+	end 'waitsOnPort'
+
+	// lockOf is the word of the lock that the thread waits for, where the thread at a place holds it.
+	function lockOf(holder ThreadIndex) returns Count throws Miss
+		return match state 'state'
+			blocked(wait) gives try wait.on.lockOf(holder)
+			runnable or
+			exited throws Miss.notFound
 		end 'state'
 	end 'lockOf'
 
@@ -377,7 +412,7 @@ type ModelThread
 	function breakWait(mutates self) returns NumberedFiles
 		let wait = self.waitEnded()
 		let files = wait.on.files()
-		broken = Option.some(wait)
+		broken = WaitBreak.broken(wait)
 		deliversAt = steps
 		return files
 	end 'breakWait'
@@ -395,24 +430,24 @@ type ModelThread
 		return try steps * stepNanos otherwise mostElapsedNanos
 	end 'cpuNanos'
 
-	// deadline is the model time at which the thread's wait ends by itself, none for a thread that does not wait or waits
+	// deadline is the model time at which the thread's wait ends by itself, endless for a thread that does not wait or waits
 	// with no end.
 	function deadline() returns Deadline
 		return match state 'state'
 			blocked(wait) gives wait.deadline.clone()
 			runnable or
-			exited gives Option.none
+			exited gives Deadline.endless
 		end 'state'
 	end 'deadline'
 
 	// dueBy is the model time at which the thread's wait ends by itself: its deadline, or the next expiry that the wait watches
-	// (WaitOn.expiry), whichever is first; none for a thread that does not wait, that was woken or whose wait has no end.
+	// (WaitOn.expiry), whichever is first; endless for a thread that does not wait, that was woken or whose wait has no end.
 	function dueBy(files OpenFiles) returns Deadline
-		if not self.sleepsOn() then return Option.none
+		if not self.sleepsOn() then return Deadline.endless
 		return match state 'state'
 			blocked(wait) gives earlier(wait.deadline.clone(), b: wait.on.expiry(files))
 			runnable or
-			exited gives Option.none
+			exited gives Deadline.endless
 		end 'state'
 	end 'dueBy'
 
@@ -425,12 +460,12 @@ type ModelThread
 		end 'state'
 	end 'waitsRemade'
 
-	// heldFile is the open file that the thread's wait holds under a number, none for a number that it holds none under.
-	function heldFile(fd Count) returns Option with OpenFileIndex
+	// heldFile is the open file that the thread's wait holds under a number.
+	function heldFile(fd Count) returns OpenFileIndex throws Miss
 		return match state 'state'
-			blocked(wait) gives wait.on.file(fd)
+			blocked(wait) gives try wait.on.file(fd)
 			runnable or
-			exited gives Option.none
+			exited throws Miss.notFound
 		end 'state'
 	end 'heldFile'
 
@@ -474,7 +509,7 @@ type ModelThread
 	// standsAtCall is whether the thread is still in the system call that it made: it waits, a signal broke the wait off, or the wait is
 	// over and the answer not taken.
 	function standsAtCall() returns bool
-		return self.waits() or broken.isSome() or resume == Resume.answered
+		return self.waits() or broken.isBroken() or resume == Resume.answered
 	end 'standsAtCall'
 
 	// midway is how far the call is that the thread waits in and that is made again (Midway).
@@ -549,7 +584,7 @@ type ModelThread
 	function endedItself(mutates self, reached Count) returns NumberedFiles
 		if self.selfEndPoint() > reached then return NumberedFiles.create(0)
 		let answer = match state 'state'
-			blocked(wait) gives wait.selfEnd.clone().unwrap().answer
+			blocked(wait) gives wait.selfEndAnswer()
 			runnable or
 			exited gives panic("model: the end by itself of a wait of a thread that does not wait")
 		end 'state'
@@ -704,34 +739,33 @@ extension Machine
 
 	// answered is the answer of a call that returned, after which a thread that waits for an open file may have what it waits for, and
 	// a timer that such a wait watches may have been armed.
-	function answered(mutates self, value Count) returns Option with Count
+	function answered(mutates self, value Count) returns CallReturn
 		self.waitersMoved()
 		self.dueMoved()
-		return Option.some(value)
+		return CallReturn.returned(value)
 	end 'answered'
 
-	// waits makes the running thread wait in the call it stands at, of the number, none for its answer, or answers it where the wait
+	// waits makes the running thread wait in the call it stands at, of the number, which leaves it unreturned, or answers it where the wait
 	// is one that may end by itself (endedEarly) and does now. A thread with a signal to take does not wait: the signal breaks the
 	// wait off as it begins, as Linux's wait loops find it pending.
-	function waits(mutates self, number Count, consumes wait Wait) returns Option with Count
+	function waits(mutates self, number Count, consumes wait Wait) returns CallReturn
 		if thread.interruptedByPending(process.sharedPending, on: wait.on) 'signalled'
-			thread.broken = Option.some(wait)
+			thread.broken = WaitBreak.broken(wait)
 			thread.deliversAt = thread.steps
-			return Option.none
+			return CallReturn.unreturned
 		end 'signalled'
 		let call = try SystemCall.fromRawValue(number) otherwise panic("model: a wait in the call {number}, which the table has no row of")
 		var begun = wait
-		let own = begun.on.ownEnd()
-		if own.isSome() 'mayEnd'
-			if system.scheduler.spurious(call) then return own
-			begun.selfEnd = self.selfEndOf(call, answer: own.unwrap())
+		if let own = try begun.on.ownEnd() 'mayEnd'
+			if system.scheduler.spurious(call) then return CallReturn.returned(own)
+			begun.selfEnd = self.selfEndOf(call, answer: own)
 		end 'mayEnd'
 		self.block(begun)
-		return Option.none
+		return CallReturn.unreturned
 	end 'waits'
 
 	// waitsMidway is waits of a call that may have moved a part of its bytes, which another thread may wait for.
-	function waitsMidway(mutates self, number Count, consumes wait Wait) returns Option with Count
+	function waitsMidway(mutates self, number Count, consumes wait Wait) returns CallReturn
 		let hasMoved = wait.on.midway().moved() > 0
 		let answer = self.waits(number, wait: wait)
 		if hasMoved 'moved'
@@ -741,11 +775,11 @@ extension Machine
 		return answer
 	end 'waitsMidway'
 
-	// selfEndOf is the end by itself, with the answer, of a wait of the call that begins now, none where the scheduler gives it none.
-	function selfEndOf(mutates self, call SystemCall, answer Count) returns Option with SelfEnd
+	// selfEndOf is whether a wait of the call that begins now ends by itself, with the answer, as the scheduler draws it.
+	function selfEndOf(mutates self, call SystemCall, answer Count) returns SelfEndPlan
 		return match system.scheduler.selfEndAfter(call) 'after'
-			some(points) gives Option.some(SelfEnd.make(ir.wrapAdd(switchPoints, b: points), answer: answer))
-			none gives Option.none
+			endsAfter(points) gives SelfEndPlan.endsAt(SelfEnd.make(ir.wrapAdd(switchPoints, b: points), answer: answer))
+			keepsWaiting gives SelfEndPlan.keepsWaiting
 		end 'after'
 	end 'selfEndOf'
 
@@ -806,7 +840,7 @@ extension Machine
 		end 'plain'
 		// A clock jump can cross several timers. Only simultaneous signals compete by handle order.
 		while hasCome(system.nextDue, now: now) 'crossed'
-			let due = system.nextDue.clone().unwrap()
+			let due = try system.nextDue.time() otherwise panic("model: the clock has reached a deadline that has no end")
 			self.windowsTimersReached(due)
 			self.deadlinesAt(due)
 		end 'crossed'
@@ -826,7 +860,7 @@ extension Machine
 		self.dueMoved()
 	end 'deadlinesAt'
 
-	// earliestDue is the earliest deadline of the run, with what is on its way over the loopback, none where nothing has one.
+	// earliestDue is the earliest deadline of the run, with what is on its way over the loopback, endless where nothing has one.
 	function earliestDue() returns Deadline
 		let next = earlier(earliestDeadline(thread, slots: system.threads, current: current, files: system.files), b: system.files.nextArrival())
 		if process.windows.waitables.isEmpty() then return next
@@ -892,7 +926,7 @@ extension Machine
 			try memory.storeWordAs(argumentAt(args, at: backend.cloneParentTidArg), value: tid, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return gapOf(GapKind.unmodelled, what: "clone that writes the thread's id where no memory is")
 		end 'id'
 		self.addThread(child, index: index)
-		system.tree.namesThread(process.id, thread: tid, entry: Option.some(process.image))
+		system.tree.namesThread(process.id, thread: tid, entry: TreeEntry.at(process.image))
 		return SyscallOutcome.returned(tid)
 	end 'cloneCall'
 
@@ -909,10 +943,13 @@ extension Machine
 		return child
 	end 'clonedThread'
 
-	function addThread(mutates self, consumes child ModelThread, index ThreadIndex, consumes owner Option with ProcessIndex = Option.none)
+	function addThread(mutates self, consumes child ModelThread, index ThreadIndex, consumes owner ThreadOwner = ThreadOwner.runningProcess)
 		var made = child
 		made.born = system.clock.elapsed
-		made.process = owner.unwrap() if owner.isSome() else processAt
+		made.process = match owner 'owner'
+			runningProcess gives processAt
+			process(owning) gives owning
+		end 'owner'
 		// Only a worker clone shares the file table.
 		if made.process == processAt then process.fds.sharedSinceSweep = true
 		system.threads.push(made)
@@ -972,9 +1009,9 @@ extension Machine
 		let holder = word and lockHolderMask
 		if holder == 0 or holder == thread.tid then return gapOf(GapKind.unmodelled, what: "FUTEX_LOCK_PI of a lock that {"no thread" if holder == 0 else "the caller"} holds")
 		try memory.storeWordAs(address, value: word or lockWaited, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise return failure(linuxEfault)
-		let owner = self.taskById(holder)
-		if not owner.isSome() or self.locksGone(owner.clone().unwrap()) then return failure(linuxEsrch)
-		return SyscallOutcome.blocked(Wait.make(WaitOn.lockPi(address, owner: owner.unwrap()), deadline: Deadline.none, restart: RestartRule.remade))
+		let owner = try self.taskById(holder) otherwise return failure(linuxEsrch)
+		if self.locksGone(owner) then return failure(linuxEsrch)
+		return SyscallOutcome.blocked(Wait.make(WaitOn.lockPi(address, owner: owner), deadline: Deadline.endless, restart: RestartRule.remade))
 	end 'futexLockPiCall'
 
 	// futexTrylockPiCall is futex(address, FUTEX_TRYLOCK_PI) of a lock that no thread holds, which the caller then does (futex_lock_pi_atomic): the word
@@ -990,7 +1027,7 @@ extension Machine
 	end 'futexTrylockPiCall'
 
 	function lacksLockState(mutates self) returns bool
-		return system.scheduler.cutAt(1).isSome()
+		return system.scheduler.cutAt(1).isCut()
 	end 'lacksLockState'
 
 	// locksGone is whether the thread at a place is past the release of its locks at its end (FUTEX_STATE_DEAD). After that of an execve it
@@ -1017,13 +1054,12 @@ extension Machine
 		let from = processAt
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
-			let address = threadAt(thread, slots: system.threads, current: current, index: index).lockOf(current)
-			if not address.isSome() then continue 'threads'
+			let address = try threadAt(thread, slots: system.threads, current: current, index: index).lockOf(current) otherwise continue 'threads'
 			memory.races.wakes(index)
 			var waiter = self.takeThread(index)
 			self.entersProcess(waiter.process)
 			let acting = memory.races.actsAs(index, from: waiter.callPlace)
-			try memory.storeWordAs(address.unwrap(), value: waiter.tid or lockWaited or lockHolderDied, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise panic("model: a lock whose word its waiter has unmapped")
+			try memory.storeWordAs(address, value: waiter.tid or lockWaited or lockHolderDied, width: ir.RawWidth.width32, how: AccessClass.relaxedReadModifyWrite) otherwise panic("model: a lock whose word its waiter has unmapped")
 			memory.races.actsAgain(acting)
 			self.entersProcess(from)
 			_ = waiter.woken(0)
@@ -1078,9 +1114,8 @@ extension Machine
 		let which = argumentAt(args, at: 0)
 		if countsThread(which) then return self.threadClockCall(args)
 		if which == linuxClockProcessCpu then return timespecStored(memory, address: argumentAt(args, at: 1), nanos: self.processCpu(thread.process).nanos())
-		let nanos = system.clock.reading(which, threadCpu: thread.cpuNanos())
-		if not nanos.isSome() then return gapOf(GapKind.unmodelled, what: "clock_gettime of the clock {which}")
-		return timespecStored(memory, address: argumentAt(args, at: 1), nanos: nanos.unwrap())
+		let nanos = try system.clock.reading(which, threadCpu: thread.cpuNanos()) otherwise return gapOf(GapKind.unmodelled, what: "clock_gettime of the clock {which}")
+		return timespecStored(memory, address: argumentAt(args, at: 1), nanos: nanos)
 	end 'clockGettimeCall'
 
 	// nanosleepCall is nanosleep(timespec, remaining): the calling thread waits until the clock has run the time.
@@ -1095,16 +1130,16 @@ extension Machine
 	end 'nanosleepCall'
 
 	function sleepFor(span Count) returns SyscallOutcome
-		let deadline = Deadline.some(system.clock.after(span))
+		let deadline = Deadline.at(system.clock.after(span))
 		let restart = restartOf(SystemCall.nanosleep, deadline: deadline)
 		return SyscallOutcome.blocked(Wait.make(WaitOn.sleep, deadline: deadline, restart: restart))
 	end 'sleepFor'
 
-	// deadlineAt is the deadline that a timeout at an address gives a call that waits from now, none for the address 0.
+	// deadlineAt is the deadline that a timeout at an address gives a call that waits from now, endless for the address 0.
 	function deadlineAt(mutates self, address Count) returns AskedDeadline
-		if address == 0 then return AskedDeadline.until(Deadline.none)
+		if address == 0 then return AskedDeadline.until(Deadline.endless)
 		return match consumes timespecAt(memory, address: address) 'timeout'
-			nanos(span) gives AskedDeadline.until(Deadline.some(system.clock.after(span)))
+			nanos(span) gives AskedDeadline.until(Deadline.at(system.clock.after(span)))
 			refused(outcome) gives AskedDeadline.refused(outcome)
 		end 'timeout'
 	end 'deadlineAt'
@@ -1114,25 +1149,25 @@ extension Machine
 	// timeout or no cause, which Linux allows (Machine.waits). A word that does not hold the value is EAGAIN.
 	function futexWaitCall(mutates self, args Words) returns SyscallOutcome
 		let address = argumentAt(args, at: futexAddressArg)
-		var deadline = Deadline.none
+		var deadline = Deadline.endless
 		match consumes self.deadlineAt(argumentAt(args, at: futexTimeoutArg)) 'timeout'
 			until(asked) then deadline = asked
 			refused(outcome) then return outcome
 		end 'timeout'
 		if address mod futexWordBytes != 0 then return failure(linuxEinval)
-		let refusal = self.futexRefusal(address, value: argumentAt(args, at: futexValueArg))
-		if refusal.isSome() then return failure(refusal.unwrap())
+		try self.requireFutexValue(address, value: argumentAt(args, at: futexValueArg)) otherwise (refusal) 'refused'
+			return failure(refusal.errno())
+		end 'refused'
 		let restart = restartOf(SystemCall.futex, deadline: deadline)
 		return SyscallOutcome.blocked(Wait.make(WaitOn.futex(address), deadline: deadline, restart: restart))
 	end 'futexWaitCall'
 
-	// futexRefusal is the errno of a wait on the futex word at an address as it begins: EFAULT where the word cannot be read, EAGAIN
-	// where it does not hold the value.
-	function futexRefusal(mutates self, address Count, value Count) returns Option with Count
-		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise return Option.some(linuxEfault)
-		if word != (value and cIntMask) then return Option.some(linuxEagain)
-		return Option.none
-	end 'futexRefusal'
+	// requireFutexValue refuses a wait on the futex word at an address as it begins: EFAULT where the word cannot be read, EAGAIN where
+	// it does not hold the value.
+	function requireFutexValue(mutates self, address Count, value Count) throws Errno
+		let word = try memory.loadWordAs(address, width: ir.RawWidth.width32, how: AccessClass.relaxed) otherwise throw Errno.refused(linuxEfault)
+		if word != (value and cIntMask) then throw Errno.refused(linuxEagain)
+	end 'requireFutexValue'
 
 	// tgkillCall is tgkill(process id, thread id, signal): a signal to one thread, SI_TKILL.
 	function tgkillCall(mutates self, args Words) returns SyscallOutcome
@@ -1140,21 +1175,19 @@ extension Machine
 		if group != process.id and aboveZero(group) 'other'
 			let tid = argumentAt(args, at: 1) and cIntMask
 			if not aboveZero(tid) then return failure(linuxEinval)
-			let found = self.taskById(tid)
-			if not found.isSome() then return failure(linuxEsrch)
-			let index = found.unwrap()
+			let index = try self.taskById(tid) otherwise return failure(linuxEsrch)
 			let peer = threadAt(thread, slots: system.threads, current: current, index: index)
 			let owner = peer.process
 			if not peer.live() or table.itemAt(system.children, at: owner as Count).id != group then return failure(linuxEsrch)
 			let signal = argumentAt(args, at: 2) and cIntMask
 			if signal == noSignal then return SyscallOutcome.returned(0)
-			if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
+			if not target.isSignalNumber(signal, linuxSystem: true) then return failure(linuxEinval)
 			self.checkRecipient(owner)
 			if not self.ended() 'deliver'
 				let from = processAt
 				let cause = SignalCause.sent(linuxSiTkill, by: process.id, outsideGroup: false)
 				self.entersProcess(owner)
-				if self.posted(Option.some(index), checked: index, signal: signal, cause: cause, ofProcess: false) then self.startExit(signal)
+				if self.posted(SignalTarget.thread(index), checked: index, signal: signal, cause: cause, ofProcess: false) then self.startExit(signal)
 				self.entersProcess(from)
 			end 'deliver'
 			return SyscallOutcome.returned(0)
@@ -1162,14 +1195,14 @@ extension Machine
 		return match consumes signalSent(thread, slots: system.threads, current: current, process: process.id, args: args) 'sent'
 			refused(errno) gives failure(errno)
 			probed gives SyscallOutcome.returned(0)
-			to(index, signal) gives self.sent(Option.some(index), checked: index, signal: signal, code: linuxSiTkill)
+			to(index, signal) gives self.sent(SignalTarget.thread(index), checked: index, signal: signal, code: linuxSiTkill)
 		end 'sent'
 	end 'tgkillCall'
 
 	// namesProcess is whether a call's pid_t names the running process: by 0, by its id, or by the id of one of its threads, each a
 	// task that find_task_by_vpid finds.
 	function namesProcess(pid Count) returns bool
-		return process.isNamedBy(pid) or liveThreadOf(thread, slots: system.threads, current: current, tid: pid).isSome()
+		return process.isNamedBy(pid) or isLiveThread(thread, slots: system.threads, current: current, tid: pid)
 	end 'namesProcess'
 
 	// priorityTarget is the thread that getpriority or setpriority (call) of PRIO_PROCESS names by who: the calling thread by 0,
@@ -1179,10 +1212,8 @@ extension Machine
 		if which != linuxPrioProcess then return PriorityTarget.refused(gapOf(GapKind.unmodelled, what: "{callName(call)} of the kind {which}"))
 		let who = argumentAt(args, at: 1)
 		if who == 0 then return PriorityTarget.thread(current)
-		return match consumes liveThreadOf(thread, slots: system.threads, current: current, tid: who) 'found'
-			some(index) gives PriorityTarget.thread(index)
-			none gives PriorityTarget.refused(failure(linuxEsrch))
-		end 'found'
+		let index = try liveThreadOf(thread, slots: system.threads, current: current, tid: who) otherwise return PriorityTarget.refused(failure(linuxEsrch))
+		return PriorityTarget.thread(index)
 	end 'priorityTarget'
 
 	// getpriorityCall is getpriority(which, who) of a thread: linuxNiceBias less its nice value.
@@ -1310,31 +1341,45 @@ function signalSent(running ModelThread, slots ThreadSlots, current ThreadIndex,
 	let tid = argumentAt(args, at: 1) and cIntMask
 	if not aboveZero(group) or not aboveZero(tid) then return SignalSent.refused(linuxEinval)
 	if group != process then return SignalSent.refused(linuxEsrch)
-	let found = liveThreadOf(running, slots: slots, current: current, tid: tid)
-	if not found.isSome() then return SignalSent.refused(linuxEsrch)
+	let found = try liveThreadOf(running, slots: slots, current: current, tid: tid) otherwise return SignalSent.refused(linuxEsrch)
 	if signal == noSignal then return SignalSent.probed
-	if not target.signalNumbered(signal, linuxSystem: true).isSome() then return SignalSent.refused(linuxEinval)
-	return SignalSent.to(found.unwrap(), signal: signal)
+	if not target.isSignalNumber(signal, linuxSystem: true) then return SignalSent.refused(linuxEinval)
+	return SignalSent.to(found, signal: signal)
 end 'signalSent'
 
-// liveInProcess is the places of the threads of the running one's process that have not ended.
-function liveInProcess(running ModelThread, slots ThreadSlots, current ThreadIndex) returns ThreadIndexes
+union ThreadSelection
+	anyThread
+	identified(tid Count)
+
+	function includes(wanted Count) returns bool
+		return match self 'selection'
+			anyThread gives true
+			identified(tid) gives tid == wanted
+		end 'selection'
+	end 'includes'
+end 'ThreadSelection'
+
+// liveInProcess is the places of the selected threads of the running one's process that have not ended.
+function liveInProcess(running ModelThread, slots ThreadSlots, current ThreadIndex, selection ThreadSelection = ThreadSelection.anyThread) returns ThreadIndexes
 	var live = ThreadIndexes.create(0)
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		let t = threadAt(running, slots: slots, current: current, index: index)
-		if t.live() and t.process == running.process then live.push(index)
+		if t.live() and t.process == running.process and selection.includes(t.tid) then live.push(index)
 	end 'threads'
 	return live
 end 'liveInProcess'
 
-// liveThreadOf is the place of the thread whose id is tid, none where no thread of the running one's process that has not ended has it.
-function liveThreadOf(running ModelThread, slots ThreadSlots, current ThreadIndex, tid Count) returns Option with ThreadIndex
-	for index in liveInProcess(running, slots: slots, current: current) 'threads'
-		if threadAt(running, slots: slots, current: current, index: index).tid == tid then return Option.some(index)
-	end 'threads'
-	return Option.none
+// liveThreadOf is the place of the thread of the running one's process that has not ended and whose id is tid.
+function liveThreadOf(running ModelThread, slots ThreadSlots, current ThreadIndex, tid Count) returns ThreadIndex throws Miss
+	let live = liveInProcess(running, slots: slots, current: current, selection: ThreadSelection.identified(tid))
+	return try live.get(0) otherwise throw Miss.notFound
 end 'liveThreadOf'
+
+function isLiveThread(running ModelThread, slots ThreadSlots, current ThreadIndex, tid Count) returns bool
+	let live = liveInProcess(running, slots: slots, current: current, selection: ThreadSelection.identified(tid))
+	return not live.isEmpty()
+end 'isLiveThread'
 
 // othersStay is whether a thread of the running one's process but itself has neither ended nor begun its exit. The last to begin it ends the process with
 // its own code (synchronize_group_exit of kernel/exit.c).
@@ -1419,11 +1464,12 @@ end 'BlockedStep'
 // Here and in the functions below, running is the thread at the place current, and slots hold the others; shared are the signals
 // pending for each process, by its place.
 function blockedStep(running ModelThread, slots ThreadSlots, current ThreadIndex, shared Words, consumes earliest Deadline) returns BlockedStep
-	let signalled = signalledWaiter(running, slots: slots, current: current, shared: shared)
-	if signalled.isSome() then return BlockedStep.deliver(signalled.unwrap())
+	if let signalled = try signalledWaiter(running, slots: slots, current: current, shared: shared) 'signalled'
+		return BlockedStep.deliver(signalled)
+	end 'signalled'
 	match consumes earliest 'earliest'
-		some(at) then return BlockedStep.wake(at)
-		none then break
+		at(time) then return BlockedStep.wake(time)
+		endless then break
 	end 'earliest'
 	return BlockedStep.hang
 end 'blockedStep'
@@ -1444,19 +1490,19 @@ function runnableOf(running ModelThread, slots ThreadSlots, current ThreadIndex)
 end 'runnableOf'
 
 // signalledWaiter is the first thread, by its place, that waits with a signal pending that it does not block.
-function signalledWaiter(running ModelThread, slots ThreadSlots, current ThreadIndex, shared Words) returns Option with ThreadIndex
+function signalledWaiter(running ModelThread, slots ThreadSlots, current ThreadIndex, shared Words) returns ThreadIndex throws Miss
 	for at in 0 upto slots.count() 'threads'
 		let index = placeOf(at)
 		let t = threadAt(running, slots: slots, current: current, index: index)
-		if t.waitsSignalled(table.itemAt(shared, at: t.process as Count)) then return Option.some(index)
+		if t.waitsSignalled(table.itemAt(shared, at: t.process as Count)) then return index
 	end 'threads'
-	return Option.none
+	throw Miss.notFound
 end 'signalledWaiter'
 
-// earliestDeadline is the earliest model time at which a wait of a thread ends by itself, none where no wait has an end: its
+// earliestDeadline is the earliest model time at which a wait of a thread ends by itself, endless where no wait has an end: its
 // deadline, or an expiry that it watches, which files know.
 function earliestDeadline(running ModelThread, slots ThreadSlots, current ThreadIndex, files OpenFiles) returns Deadline
-	var earliest = Deadline.none
+	var earliest = Deadline.endless
 	for at in 0 upto slots.count() 'threads'
 		earliest = earlier(earliest, b: threadAt(running, slots: slots, current: current, index: placeOf(at)).dueBy(files))
 	end 'threads'

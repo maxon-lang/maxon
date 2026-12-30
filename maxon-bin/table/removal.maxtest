@@ -1,10 +1,16 @@
-// failureOf is why deleteFileOrLink deleted nothing at a path, or none where it deleted what was there.
-function failureOf(path FilePath) returns Option with FileFailure
+// deletes is whether deleteFileOrLink deletes what is at a path.
+function deletes(path FilePath) returns bool
+	try deleteFileOrLink(path) otherwise return false
+	return true
+end 'deletes'
+
+// findsNothing is whether deleteFileOrLink refuses a path as one with nothing there.
+function findsNothing(path FilePath) returns bool
 	try deleteFileOrLink(path) otherwise (e) 'kept'
-		return Option.some(e.failure())
+		return e.failure() == FileFailure.notFound
 	end 'kept'
-	return Option.none
-end 'failureOf'
+	return false
+end 'findsNothing'
 
 test 'a file and a link are deleted, the link and not what it leads to, and a directory stays'
 	let base = try Directory.createTemporary("table-removal-*") otherwise panic("no temporary directory")
@@ -20,11 +26,11 @@ test 'a file and a link are deleted, the link and not what it leads to, and a di
 		madeDirectory(target)
 		plantedLink(link, target: target)
 		if target.filename() == "gone" then try Directory.delete(target) otherwise panic("{target.path} cannot be deleted")
-		if failureOf(link).isSome() then panic("the link to {target.path} was not deleted")
-		if not failureOf(link).holds(FileFailure.notFound) then panic("the link to {target.path} is still there")
+		if not deletes(link) then panic("the link to {target.path} was not deleted")
+		if not findsNothing(link) then panic("the link to {target.path} is still there")
 	end 'targets'
 	if not File.exists(inner) then panic("the delete of a link reached what it leads to")
-	if failureOf(file).isSome() or File.exists(file) then panic("the file was not deleted")
-	if not failureOf(directory).isSome() or not File.exists(inner) then panic("a directory was deleted")
+	if not deletes(file) or File.exists(file) then panic("the file was not deleted")
+	if deletes(directory) or not File.exists(inner) then panic("a directory was deleted")
 	_ = Directory.removeTree(base)
 end 'a file and a link are deleted, the link and not what it leads to, and a directory stays'

@@ -47,10 +47,9 @@ export type Folder
 		return isPlain and files >= heldLeast
 	end 'isHeldFor'
 
-	// opened is the directory held open, or none where it is searched by the paths of its files.
-	export function opened(files Count) returns Option with OpenDirectory
-		if not self.isHeldFor(files) then return Option.none
-		return Option.some(try OpenDirectory.open(path) otherwise return Option.none)
+	export function opened(files Count) returns OpenDirectory throws Miss
+		if not self.isHeldFor(files) then throw Miss.notFound
+		return try OpenDirectory.open(path) otherwise throw Miss.notFound
 	end 'opened'
 
 	export function shownOf(name String) returns String
@@ -90,6 +89,11 @@ end 'Level'
 
 typealias Levels = Array with frozen with Level
 
+union FileSystems
+	any
+	restricted(device FileDevice)
+end 'FileSystems'
+
 // Place is a directory to walk, with all that a walk of it needs to know of the directories above.
 export type Place
 	var path as FilePath
@@ -102,10 +106,9 @@ export type Place
 	var levels as Levels
 	// above is the directories that it is in, where links are followed.
 	var above as FilePathArray
-	// stayOn is the file system that the walk from its path does not leave, none where it goes anywhere.
-	var stayOn as Option with FileDevice
+	var stayOn as FileSystems
 
-	static function make(consumes path FilePath, consumes shown String, consumes whole String, depth Count, consumes levels Levels, consumes above FilePathArray, consumes stayOn Option with FileDevice) returns Place
+	static function make(consumes path FilePath, consumes shown String, consumes whole String, depth Count, consumes levels Levels, consumes above FilePathArray, consumes stayOn FileSystems) returns Place
 		return Place{path: path, shown: shown, whole: whole, depth: depth, levels: levels, above: above, stayOn: stayOn}
 	end 'make'
 end 'Place'
@@ -141,20 +144,19 @@ export type Listing
 		filesBefore.push(files.names.count())
 	end 'pushPlace'
 
-	// next is the next step in the order of the walk, none at the end.
-	function next(mutates self) returns Option with Step
+	function next(mutates self) returns Step throws Miss
 		let before = try filesBefore.get(entered) otherwise files.names.count()
 		if taken < before 'file'
 			let name = try files.names.get(taken) otherwise panic("Listing.next: a file before the next place")
 			taken = after(taken)
-			return Option.some(Step.file(files.found(name)))
+			return Step.file(files.found(name))
 		end 'file'
 		entered = after(entered)
-		return Option.some(Step.directory(try places.remove(0) otherwise return Option.none))
+		return Step.directory(try places.remove(0) otherwise throw Miss.notFound)
 	end 'next'
 
 	// nextRun is the files up to the next directory, so many at most, or the directory where none come before it.
-	export function nextRun(mutates self, most Count) returns Option with Run
+	export function nextRun(mutates self, most Count) returns Run throws Miss
 		let before = try filesBefore.get(entered) otherwise files.names.count()
 		if taken < before 'files'
 			var folder = files.emptied()
@@ -162,10 +164,10 @@ export type Listing
 				folder.names.push((try files.names.get(taken) otherwise panic("Listing.nextRun: a file before the next place")).clone())
 				taken = after(taken)
 			end 'names'
-			return Option.some(Run.files(folder))
+			return Run.files(folder)
 		end 'files'
 		entered = after(entered)
-		return Option.some(Run.directory(try places.remove(0) otherwise return Option.none))
+		return Run.directory(try places.remove(0) otherwise throw Miss.notFound)
 	end 'nextRun'
 end 'Listing'
 
@@ -212,34 +214,32 @@ export type Surveyor
 	export function roots(mutates self) returns Steps
 		var steps = Steps.create(0)
 		for path in settings.paths.clone() 'paths'
-			let step = self.start(path)
-			if step.isSome() then steps.push(step.unwrap())
+			if let step = try self.start(path) 'step'
+				steps.push(step)
+			end 'step'
 		end 'paths'
 		return steps
 	end 'roots'
 
 	// start is the step that a path of the command line is.
-	export function start(mutates self, spelled String) returns Option with Step
+	export function start(mutates self, spelled String) returns Step throws Miss
 		let path = try FilePath.from(spelled) otherwise 'unnamed'
 			problems.push("{spelled}: no such file or directory")
-			return Option.none
+			throw Miss.notFound
 		end 'unnamed'
 		if spelled != "-" and not File.exists(path) 'missing'
 			problems.push("{spelled}: no such file or directory")
-			return Option.none
+			throw Miss.notFound
 		end 'missing'
-		if spelled == "-" or not Directory.exists(path) then return Option.some(Step.file(Found.make(path, shown: spelled.clone(), isNamed: true)))
-		if settings.mostDepth.reached(0) then return Option.none
+		if spelled == "-" or not Directory.exists(path) then return Step.file(Found.make(path, shown: spelled.clone(), isNamed: true))
+		if settings.mostDepth.reached(0) then throw Miss.notFound
 		var levels = Levels.create(0)
 		let whole = slashed(path.resolve(try Directory.currentPath() otherwise FilePath.empty()).path)
 		if settings.ignoreParent then self.pushParents(levels, whole: whole)
-		var stayOn = Option.none as Option with FileDevice
-		if settings.oneFileSystem 'one'
-			stayOn = self.deviceOf(path, shown: spelled)
-			if not stayOn.isSome() then return Option.none
-		end 'one'
+		var stayOn = FileSystems.any
+		if settings.oneFileSystem then stayOn = FileSystems.restricted(try self.deviceOf(path, shown: spelled))
 		let shown = "" if settings.isDefaultPath else spelled.clone() if endsWithSeparator(spelled) else "{spelled}{FilePath.separator()}"
-		return Option.some(Step.directory(Place.make(path, shown: shown, whole: whole if whole.endsWith("/") else "{whole}/", depth: 0, levels: levels, above: FilePathArray.create(0), stayOn: stayOn)))
+		return Step.directory(Place.make(path, shown: shown, whole: whole if whole.endsWith("/") else "{whole}/", depth: 0, levels: levels, above: FilePathArray.create(0), stayOn: stayOn))
 	end 'start'
 
 	// pushParents reads the ignore files of the directories above one, from the root down.
@@ -327,20 +327,19 @@ export type Surveyor
 
 	// leavesSystem is whether a directory is not one that a walk which stays on a file system goes into: it is on another, or
 	// does not tell.
-	function leavesSystem(mutates self, path FilePath, shown String, stayOn Option with FileDevice) returns bool
+	function leavesSystem(mutates self, path FilePath, shown String, stayOn FileSystems) returns bool
 		return match stayOn 'root'
-			some(root) gives not self.deviceOf(path, shown: shown).holds(root)
-			none gives false
+			restricted(root) gives try (self.deviceOf(path, shown: shown) != root) otherwise true
+			any gives false
 		end 'root'
 	end 'leavesSystem'
 
-	// deviceOf is the file system of a directory, none where it cannot be told, which is a problem of the walk.
-	function deviceOf(mutates self, path FilePath, shown String) returns Option with FileDevice
+	function deviceOf(mutates self, path FilePath, shown String) returns FileDevice throws Miss
 		let device = try File.device(path) otherwise 'untold'
 			problems.push("{shown}: the directory cannot be read")
-			return Option.none
+			throw Miss.notFound
 		end 'untold'
-		return Option.some(device)
+		return device
 	end 'deviceOf'
 
 	// visit adds an entry of a directory to what of it is walked, but for one that is not.
@@ -458,6 +457,18 @@ export type Surveyor
 	end 'ignoredBy'
 end 'Surveyor'
 
+union TimeOrder
+	ungathered
+	sorted(files TimedFiles)
+
+	function isSorted() returns bool
+		return match self 'state'
+			ungathered gives false
+			sorted gives true
+		end 'state'
+	end 'isSorted'
+end 'TimeOrder'
+
 // Walker gives the files of a walk one by one, in the order that was asked for.
 export type Walker
 	export var surveyor as Surveyor
@@ -466,7 +477,7 @@ export type Walker
 	var roots as Steps
 	var within = Listings.create(0)
 	// timed is every file, the last first, where the order is one of time.
-	var timed as Option with TimedFiles
+	var timed as TimeOrder
 
 	export static function make(consumes surveyor Surveyor) returns Walker
 		var own = surveyor
@@ -475,57 +486,51 @@ export type Walker
 	end 'make'
 
 	export static function over(consumes surveyor Surveyor, consumes roots Steps) returns Walker
-		return Walker{settings: surveyor.settings.clone(), surveyor: surveyor, roots: roots, timed: Option.none}
+		return Walker{settings: surveyor.settings.clone(), surveyor: surveyor, roots: roots, timed: TimeOrder.ungathered}
 	end 'over'
 
-	// next is the next file, none where there are no more.
-	export function next(mutates self) returns Option with Found
+	export function next(mutates self) returns Found throws Miss
 		return match settings.order 'order'
-			unordered gives self.nextWalked()
-			by(key, reversed) gives self.nextWalked() if isByPath(settings) else self.nextTimed(key, reversed: reversed)
+			unordered gives try self.nextWalked()
+			by(key, reversed) gives try self.nextWalked() if isByPath(settings) else try self.nextTimed(key, reversed: reversed)
 		end 'order'
 	end 'next'
 
-	function nextTimed(mutates self, key settings.SortKey, reversed bool) returns Option with Found
-		if not timed.isSome() 'gather'
+	function nextTimed(mutates self, key settings.SortKey, reversed bool) returns Found throws Miss
+		if not timed.isSorted() 'gather'
 			var files = TimedFiles.create(0)
 			while true 'files'
-				let next = self.nextWalked()
-				if not next.isSome() then break 'files'
-				let found = next.unwrap()
+				let found = try self.nextWalked() otherwise break 'files'
 				let time = timeOf(found.path, key: key)
 				files.push(TimedFile.make(found, time: time, place: files.count()))
 			end 'files'
 			files.sortBy(function(a TimedFile, b TimedFile) gives b.compare(a, reversed: reversed))
-			timed = Option.some(files)
+			timed = TimeOrder.sorted(files)
 		end 'gather'
 		return match timed 'timed'
-			some(mutates files) gives lastOf(files)
-			none gives Option.none
+			sorted(mutates files) gives try lastOf(files)
+			ungathered panic("Walker.nextTimed: the files have been sorted")
 		end 'timed'
 	end 'nextTimed'
 
-	function nextWalked(mutates self) returns Option with Found
+	function nextWalked(mutates self) returns Found throws Miss
 		while true 'steps'
-			let step = self.nextStep()
-			if not step.isSome() then return Option.none
-			match consumes step.unwrap() 'step'
-				file(found) then return Option.some(found)
+			match consumes try self.nextStep() 'step'
+				file(found) then return found
 				directory(place) then within.push(surveyor.read(place))
 			end 'step'
 		end 'steps'
-		return Option.none
+		panic("Walker.nextWalked: the walk ends at the last step")
 	end 'nextWalked'
 
-	function nextStep(mutates self) returns Option with Step
+	function nextStep(mutates self) returns Step throws Miss
 		while not within.isEmpty() 'within'
 			var listing = within.pop()
-			let step = listing.next()
-			if not step.isSome() then continue 'within'
+			let step = try listing.next() otherwise continue 'within'
 			within.push(listing)
 			return step
 		end 'within'
-		return Option.some(try roots.remove(0) otherwise return Option.none)
+		return try roots.remove(0) otherwise throw Miss.notFound
 	end 'nextStep'
 end 'Walker'
 
@@ -546,9 +551,7 @@ end 'namedRules'
 function globalRules(settings frozen with settings.Settings, mutates notes StringArray) returns Rules
 	var rules = Rules.empty(settings.ignoreCaseOfFiles)
 	if not settings.ignoreVcs or not settings.ignoreGlobal then return rules
-	let file = globalIgnoreFile()
-	if not file.isSome() then return rules
-	let path = file.unwrap()
+	let path = try globalIgnoreFile() otherwise return rules
 	let text = try File.readText(path) otherwise return rules
 	tellWrong(notes, name: path.path, wrong: rules.addLines(text), settings: settings)
 	return rules
@@ -589,9 +592,9 @@ end 'TimedFile'
 
 typealias TimedFiles = Array with TimedFile
 
-function lastOf(mutates files TimedFiles) returns Option with Found
-	let last = try files.pop() otherwise return Option.none
-	return Option.some(last.found.clone())
+function lastOf(mutates files TimedFiles) returns Found throws Miss
+	let last = try files.pop() otherwise throw Miss.notFound
+	return last.found.clone()
 end 'lastOf'
 
 function timeOf(path FilePath, key settings.SortKey) returns Timestamp
@@ -635,7 +638,7 @@ function endsWithSeparator(path String) returns bool
 end 'endsWithSeparator'
 
 // globalIgnoreFile is the ignore file that git's configuration names, or the one that git reads where it names none.
-function globalIgnoreFile() returns Option with FilePath
+function globalIgnoreFile() returns FilePath throws Miss
 	let home = try Process.environmentVariable("HOME") otherwise try Process.environmentVariable("USERPROFILE") otherwise ""
 	let configured = try Process.environmentVariable("XDG_CONFIG_HOME") otherwise ""
 	let configuration = configured if not configured.isEmpty() else "{home}/.config"
@@ -645,9 +648,9 @@ function globalIgnoreFile() returns Option with FilePath
 		let named = excludesFileIn(text)
 		if named.isEmpty() then continue 'files'
 		let whole = "{home}{named.sliceBytes(1, endPos: named.byteLength())}" if named.startsWith("~/") else named
-		return Option.some(try FilePath.from(whole) otherwise return Option.none)
+		return try FilePath.from(whole) otherwise throw Miss.notFound
 	end 'files'
-	return Option.some(try FilePath.from("{configuration}/git/ignore") otherwise return Option.none)
+	return try FilePath.from("{configuration}/git/ignore") otherwise throw Miss.notFound
 end 'globalIgnoreFile'
 
 // excludesFileIn is the value of core.excludesFile in the text of a configuration, empty where it has none.

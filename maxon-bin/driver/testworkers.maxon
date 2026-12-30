@@ -31,8 +31,7 @@ let moveCountFileName = "moves"
 
 // toldMoveCountFile is the file of the moves that the run told its worker of, or "" where it moves no stack.
 function toldMoveCountFile(told WorkerSelection) returns String
-	let file = told.setting(moveCountFileSetting)
-	return file.unwrap() if file.isSome() else ""
+	return try told.setting(moveCountFileSetting) otherwise ""
 end 'toldMoveCountFile'
 
 // TestRun is such a run, as its supervisor takes it: its cases as the first worker lists them, of each of which the run knows
@@ -51,7 +50,7 @@ type TestRun implements SupervisedRun
 	var pins as HashPins
 	var paths as ast.StringList
 	var mintable as project.SourceFileList
-	// progress is what the run's writer of its progress is told of the cases and of each result, none for a run of the corpus.
+	// progress is what the run's writer of its progress is told of the cases and of each result. A run of the corpus reports none.
 	var progress as TestProgressHandle
 
 	static function corpus(options CorpusOptions, consumes settings toolchild.ChildSettings) returns TestRun
@@ -60,7 +59,7 @@ type TestRun implements SupervisedRun
 		tally.runsForeignTarget = options.target.name() != hostTarget().name()
 		tally.moveCountFile = options.moveCountFile.clone()
 		tally.alone = AloneTally.make(options.comparesAlone)
-		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: Option.none}
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: TestProgressHandle.unreported}
 	end 'corpus'
 
 	static function specs(consumes tally SpecRun, consumes settings toolchild.ChildSettings, consumes rerun StringArray, pins HashPins, consumes progress TestProgressHandle) returns TestRun
@@ -116,10 +115,9 @@ type TestRun implements SupervisedRun
 			return
 		end 'sharing'
 		if word != presentWord then throw FieldFault.unread
-		match consumes hostCapabilityNamed(try fields.word()) 'named'
-			some(capability) then ledger.notePresent(capability)
-			none then throw FieldFault.unread
-		end 'named'
+		let name = try fields.word()
+		let capability = try hostCapabilityNamed(name) otherwise throw FieldFault.unread
+		ledger.notePresent(capability)
 	end 'takeReport'
 
 	function listed(mutates self, cases Count)
@@ -270,9 +268,8 @@ function parsedCorpusCase(mutates fields FieldReader, serial Count) returns Job 
 	let file = try fields.text()
 	var hosts = HostCapabilities.create(0)
 	for word in try fields.texts() 'hosts'
-		let capability = hostCapabilityNamed(word)
-		if not capability.isSome() then throw FieldFault.unread
-		hosts.push(capability.unwrap())
+		let capability = try hostCapabilityNamed(word) otherwise throw FieldFault.unread
+		hosts.push(capability)
 	end 'hosts'
 	var expect = Expectation.new()
 	expect.hosts = hosts

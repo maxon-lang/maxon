@@ -17,8 +17,8 @@ type PlannedHolds
 
 	static function of(program ModelProgram, count HoldsPerRun) returns PlannedHolds
 		return match program.held 'held'
-			some(sidecar) gives PlannedHolds{count: count as Count, sidecar: share(sidecar)}
-			none gives panic("driver: holds of a program that was not compiled to be held")
+			held(sidecar) gives PlannedHolds{count: count as Count, sidecar: share(sidecar)}
+			unread gives panic("driver: holds of a program that was not compiled to be held")
 		end 'held'
 	end 'of'
 
@@ -50,8 +50,8 @@ end 'heldHere'
 			return ModelBytes{memory: memory}
 		end 'of'
 
-		function readSystem(address Count, count Count) returns Option with ByteArray
-			return memory.peekBytes(address, count: count)
+		function readSystem(address Count, count Count) returns ByteArray throws debugger.Miss
+			return try memory.peekBytes(address, count: count) otherwise throw debugger.Miss.notFound
 		end 'readSystem'
 	end 'ModelBytes'
 
@@ -82,7 +82,8 @@ end 'heldHere'
 
 	// standingOf is a thread of the machine as a host reads it. The system shows a thread pointer of 0 until the program gives the thread one.
 	function standingOf(thread model.StoppedThread) returns debugger.StandingThread
-		let base = Option.some(thread.threadPointer) if thread.threadPointer != 0 else Option.none as Option with Count
+		var base = debugger.ThreadBase.baseless
+		if thread.threadPointer != 0 then base = debugger.ThreadBase.known(thread.threadPointer)
 		return debugger.StandingThread.of(thread.tid, base: base, arch: ast.TargetArch.x64, pc: thread.pc, generals: thread.generals.clone(), vectorLows: thread.vectorLows.clone())
 	end 'standingOf'
 
@@ -93,15 +94,19 @@ end 'heldHere'
 		end 'threads'
 		var greens = model.SeenGreens.create(0)
 		for green in look.greens 'greens'
-			greens.push(model.SeenGreen.make(green.record, id: green.id, runner: green.runner.clone(), frames: seenFrames(green.frames)))
+			let runner = match green.runner 'runner'
+				running(tid) gives model.GreenRunner.runBy(tid)
+				parked gives model.GreenRunner.unrun
+			end 'runner'
+			greens.push(model.SeenGreen.make(green.record, id: green.id, runner: runner, frames: seenFrames(green.frames)))
 		end 'greens'
 		return model.SeenProcess.make(threads, greens: greens)
 	end 'seenProcess'
 
 	function seenThread(look debugger.ToldThread) returns model.SeenThread
 		let place = match look.outermost 'outermost'
-			some(at) gives Option.some(model.SeenPlace.make(ownerOf(at.stack), below: at.below))
-			none gives Option.none as Option with model.SeenPlace
+			stands(at) gives model.SeenEnd.placed(model.SeenPlace.make(ownerOf(at.stack), below: at.below))
+			frameless gives model.SeenEnd.unplaced
 		end 'outermost'
 		return model.SeenThread.make(look.id, frames: seenFrames(look.frames), place: place, runs: look.runs, missed: look.truncated)
 	end 'seenThread'

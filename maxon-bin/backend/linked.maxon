@@ -1,6 +1,16 @@
 // What a link made: the executable, and, for a model of the machine that runs it (link's describes), the parts it runs it by:
 // where each symbol the code reaches is, what each live part of the image came from, and the segments a loader maps.
 
+export union PartPlacementResult
+	accepted
+	refused(part RefusedPart)
+end 'PartPlacementResult'
+
+union NearestSymbol
+	seeking
+	located(slot Count)
+end 'NearestSymbol'
+
 // Linked is the executable of a link, the map of its code's symbols and the lines of its code when the link was asked for
 // them, the build ID of its code and the code's size, none and 0 for an image of WebAssembly, whether the program runs the
 // scheduler (SchedulerChoice), whether its code reaches an entry whose call starts a process of the host (ir.rtHostStarts),
@@ -20,10 +30,10 @@ export type Linked
 	// refused is what the link found that the runtime of the target cannot give the program (LinkRefusals): no image is made then.
 	export var refused as ast.StringList
 	// refusedPart is the part that the link could not place, in which case no image is made.
-	export var refusedPart as Option with RefusedPart
+	export var refusedPart as PartPlacementResult
 
 	static function make(consumes image Image, consumes symbolMap String, consumes lines CodeLines, consumes buildId ByteArray, codeBytes Count, scheduled bool, startsHostProcess bool, consumes copies InstanceCopies, consumes parts LinkedParts) returns Linked
-		return Linked{image: image, symbolMap: symbolMap, lines: lines, buildId: buildId, codeBytes: codeBytes, scheduled: scheduled, startsHostProcess: startsHostProcess, countsAllocations: false, copies: copies, parts: parts, refused: ast.StringList.create(0), refusedPart: Option.none}
+		return Linked{image: image, symbolMap: symbolMap, lines: lines, buildId: buildId, codeBytes: codeBytes, scheduled: scheduled, startsHostProcess: startsHostProcess, countsAllocations: false, copies: copies, parts: parts, refused: ast.StringList.create(0), refusedPart: PartPlacementResult.accepted}
 	end 'make'
 
 	// refusing is the link of a program that the runtime of its target cannot run, which made no image.
@@ -36,47 +46,55 @@ export type Linked
 	// refusingPart is the link of a program whose part cannot be placed, which made no image.
 	static function refusingPart(consumes refused RefusedPart, consumes copies InstanceCopies, format ast.ImageFormat) returns Linked
 		var linked = Linked.refusing(ast.StringList.create(0), copies: copies, format: format)
-		linked.refusedPart = Option.some(refused)
+		linked.refusedPart = PartPlacementResult.refused(refused)
 		return linked
 	end 'refusingPart'
 
-	// resolve is the address that the code's references to symbol reach, where the link keeps what it names: in a program
-	// whose way puts a substitute in its place (SchedulerChoice), the substitute's.
-	export function resolve(symbol String) returns Option with Count
+	export function hasSymbol(symbol String) returns bool
 		parts.requireDescribed()
 		var slot as Count
-		if parts.addresses.find(symbol, slot: slot) then return Option.some(parts.addresses.valueAt(slot))
-		return Option.none
+		return parts.addresses.find(symbol, slot: slot)
+	end 'hasSymbol'
+
+	// resolve is the address that the code's references to symbol reach, where the link keeps what it names: in a program
+	// whose way puts a substitute in its place (SchedulerChoice), the substitute's.
+	export function resolve(symbol String) returns Count throws Miss
+		parts.requireDescribed()
+		var slot as Count
+		if parts.addresses.find(symbol, slot: slot) then return parts.addresses.valueAt(slot)
+		throw Miss.notFound
 	end 'resolve'
 
 	// symbolAt is the symbol that starts at address or the nearest below it, of those the link keeps in the section that holds it, with
-	// how far past the symbol's start the address is; none where no section does or no symbol names it.
-	export function symbolAt(address Count) returns Option with SymbolOffset
-		let section = self.sectionAt(address)
-		if not section.isSome() then return Option.none
-		let low = section.unwrap().start
-		var symbol = ""
-		var nearest = low
+	// how far past the symbol's start the address is.
+	export function symbolAt(address Count) returns SymbolOffset throws Miss
+		let section = try self.sectionAt(address)
+		var nearest = NearestSymbol.seeking
 		// Two symbols of one address name one thing: the first in the table's order, which is the same for one link.
 		for slot in parts.addresses.inTableOrder() 'symbols'
 			let begun = parts.addresses.valueAt(slot)
-			if begun < nearest or begun > address or (begun == nearest and symbol != "") then continue 'symbols'
-			nearest = begun
-			symbol = parts.addresses.keyAt(slot).clone()
+			if begun < section.start or begun > address then continue 'symbols'
+			let farther = match nearest 'prior'
+				located(old) gives parts.addresses.valueAt(old) >= begun
+				seeking gives false
+			end 'prior'
+			if farther then continue 'symbols'
+			nearest = NearestSymbol.located(slot)
 		end 'symbols'
-		if symbol == "" or nearest > address then return Option.none
-		return Option.some(SymbolOffset.make(symbol, past: address - nearest))
+		match nearest 'found'
+			seeking then throw Miss.notFound
+			located(slot) then return SymbolOffset.make(parts.addresses.keyAt(slot).clone(), past: after(parts.addresses.valueAt(slot), at: address))
+		end 'found'
 	end 'symbolAt'
 
-	// sectionAt is the live part of the image that holds address, and none where no part does: the headers, the gaps that
-	// align a section and the addresses past the image.
-	export function sectionAt(address Count) returns Option with LinkedSection
+	// The headers, alignment gaps and addresses past the image lie outside every section.
+	export function sectionAt(address Count) returns LinkedSection throws Miss
 		parts.requireDescribed()
-		if parts.starts.count() == 0 or address < parts.starts.get(0) then return Option.none
+		if parts.starts.count() == 0 or address < parts.starts.get(0) then throw Miss.notFound
 		let (after, _) = parts.starts.binarySearch(table.successor(address))
 		let found = try parts.sections.get(table.predecessor(after as Count)) otherwise panic("link: a part past the image's")
-		if address >= found.finish then return Option.none
-		return Option.some(found.clone())
+		if address >= found.finish then throw Miss.notFound
+		return found.clone()
 	end 'sectionAt'
 
 	export function windows() returns bool
@@ -136,56 +154,53 @@ export type Linked
 		return parts.sections
 	end 'sections'
 
-	// routineSymbol is the symbol a unit of the link gave the routine of kind of the type ty (RoutineSet.symbol), none where no
-	// unit's code reaches it.
-	export function routineSymbol(kind RoutineKind, ty ast.TypeID) returns Option with String
+	export function routineSymbol(kind RoutineKind, ty ast.TypeID) returns String throws Miss
 		parts.requireDescribed()
-		return parts.routines.known(kind, ty: ty)
+		return try parts.routines.known(kind, ty: ty)
 	end 'routineSymbol'
 
-	// typeSymbol is the symbol of the data that names the type ty (CodeUnit.typeNameOf), none where no unit's code names it.
-	export function typeSymbol(ty ast.TypeID) returns Option with String
+	export function typeSymbol(ty ast.TypeID) returns String throws Miss
 		parts.requireDescribed()
-		return parts.types.copied(ty as Count)
+		return try parts.types.copied(ty as Count) otherwise throw Miss.notFound
 	end 'typeSymbol'
 
 	// stubNamed is the signature of the C functions that the stub of a symbol calls, and stubListed that of an entry of the table of stubs of
-	// a symbol: none where the symbol is of no stub, or of no table with such an entry.
-	export function stubNamed(symbol String) returns Option with ast.ForeignSignature
+	// a symbol.
+	export function stubNamed(symbol String) returns ast.ForeignSignature throws Miss
 		parts.requireDescribed()
 		var slot as Count
-		if parts.stubs.find(symbol, slot: slot) then return Option.some(parts.stubs.valueAt(slot).clone())
-		return Option.none
+		if parts.stubs.find(symbol, slot: slot) then return parts.stubs.valueAt(slot).clone()
+		throw Miss.notFound
 	end 'stubNamed'
 
-	export function stubListed(symbol String, entry Count) returns Option with ast.ForeignSignature
+	export function stubListed(symbol String, entry Count) returns ast.ForeignSignature throws Miss
 		parts.requireDescribed()
 		var slot as Count
-		if not parts.stubTables.find(symbol, slot: slot) then return Option.none
-		return Option.some((try parts.stubTables.valueAt(slot).get(entry) otherwise return Option.none).clone())
+		if not parts.stubTables.find(symbol, slot: slot) then throw Miss.notFound
+		return (try parts.stubTables.valueAt(slot).get(entry) otherwise throw Miss.notFound).clone()
 	end 'stubListed'
 
 	// textAddress is where the image holds the bytes of a literal the code of the unit at place unit of the layout points at
-	// (stringInto), none where that unit keeps no such literal.
-	export function textAddress(unit Count, text String) returns Option with Count
+	// (stringInto).
+	export function textAddress(unit Count, text String) returns Count throws Miss
 		parts.requireDescribed()
-		return addressIn(parts.texts, unit: unit, key: text)
+		return try addressIn(parts.texts, unit: unit, key: text)
 	end 'textAddress'
 
 	// countedTextAddress is where the image holds a counted text (DataSection.countedTextOffset) that some unit's code points
-	// at, none where no unit keeps it: every unit's copy holds the same bytes.
-	export function countedTextAddress(text String) returns Option with Count
+	// at. Every unit's copy holds the same bytes.
+	export function countedTextAddress(text String) returns Count throws Miss
 		parts.requireDescribed()
 		var slot as Count
-		if parts.counted.find(text, slot: slot) then return Option.some(parts.counted.valueAt(slot))
-		return Option.none
+		if parts.counted.find(text, slot: slot) then return parts.counted.valueAt(slot)
+		throw Miss.notFound
 	end 'countedTextAddress'
 
 	// depthWordAddress is where the image holds the word of the stack depth of the function symbol (__Raw.calleeStackDepth)
-	// that the code of the unit at place unit of the layout reads, none where that unit keeps no such word.
-	export function depthWordAddress(unit Count, symbol String) returns Option with Count
+	// that the code of the unit at place unit of the layout reads.
+	export function depthWordAddress(unit Count, symbol String) returns Count throws Miss
 		parts.requireDescribed()
-		return addressIn(parts.depthWords, unit: unit, key: symbol)
+		return try addressIn(parts.depthWords, unit: unit, key: symbol)
 	end 'depthWordAddress'
 end 'Linked'
 
@@ -194,12 +209,11 @@ export union ImageStart
 	pe(entry Count)
 end 'ImageStart'
 
-// addressIn is the address that the map of the unit at place unit of the layout holds of key, none where it holds none.
-function addressIn(units Array with table.StringMap with Count, unit Count, key String) returns Option with Count
+function addressIn(units Array with table.StringMap with Count, unit Count, key String) returns Count throws Miss
 	let addresses = try units.get(unit) otherwise panic("link: a unit past the layout's")
 	var slot as Count
-	if addresses.find(key, slot: slot) then return Option.some(addresses.valueAt(slot))
-	return Option.none
+	if addresses.find(key, slot: slot) then return addresses.valueAt(slot)
+	throw Miss.notFound
 end 'addressIn'
 
 // SectionSource is what a live part of a linked image came from (SectionKind): the code of an IR function, by its link name
@@ -211,6 +225,18 @@ export union SectionSource
 	intrinsic(symbol String)
 	data
 end 'SectionSource'
+
+export union AreaUse
+	ordinary
+	takes(area AreaTake)
+
+	function takesArea() returns bool
+		return match self 'state'
+			ordinary gives false
+			takes(_) gives true
+		end 'state'
+	end 'takesArea'
+end 'AreaUse'
 
 // LinkedSection is a live part of a linked image, from its first address up to the one past its last, and what it came from: a
 // section of code, whose walk says what it is to a stop of a green thread (the map of the code), or the read-only data or the data
@@ -234,13 +260,13 @@ export type LinkedSection
 	export var pushedBytes as Count
 	export var chainBytes as Count
 	export var areaBytes as Count
-	export var area as Option with AreaTake
+	export var area as AreaUse
 	export var finish as Count
 	export var source as SectionSource
 	export var walk as CodeWalk
 
 	static function make(start Count, finish Count, consumes source SectionSource, consumes walk CodeWalk) returns LinkedSection
-		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, askedDepth: 0, asksDepth: false, stackBytes: 0, pushedBytes: 0, chainBytes: 0, areaBytes: 0, area: Option.none, finish: finish, source: source, walk: walk}
+		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, askedDepth: 0, asksDepth: false, stackBytes: 0, pushedBytes: 0, chainBytes: 0, areaBytes: 0, area: AreaUse.ordinary, finish: finish, source: source, walk: walk}
 	end 'make'
 
 	// checked is a section of code that is entered at entry, has its body at body and asks its stack for bytes between, and for the depth
@@ -257,8 +283,8 @@ export type LinkedSection
 
 	// framed is the part of a compiled function whose code is section, with what it takes of its stack, alone and with its calls, and of the area
 	// there.
-	static function framed(consumes part LinkedSection, section CodeSection, chain Count, consumes area Option with AreaTake) returns LinkedSection
-		if area.isSome() != (section.areaBytes > 0) then panic("link: a compiled section that takes an area says nowhere where, or says where and takes none")
+	static function framed(consumes part LinkedSection, section CodeSection, chain Count, consumes area AreaUse) returns LinkedSection
+		if area.takesArea() != (section.areaBytes > 0) then panic("link: a compiled section that takes an area says nowhere where, or says where and takes none")
 		var made = part
 		made.stackBytes = section.stackBytes
 		made.pushedBytes = section.pushedBytes
@@ -384,10 +410,11 @@ end 'LinkedParts'
 function addSymbols(from table.IntMap with String, mutates into table.IntMap with String)
 	for slot in from.inKeyOrder() 'symbols'
 		let ty = from.keyAt(slot)
-		match consumes into.copied(ty) 'known'
-			some(symbol) then requireSameSymbol(symbol, other: from.valueAt(slot))
-			none then into.insert(ty, value: from.valueAt(slot).clone())
-		end 'known'
+		if let symbol = try into.copied(ty) 'known'
+			requireSameSymbol(symbol, other: from.valueAt(slot))
+		end 'known' else 'none'
+			into.insert(ty, value: from.valueAt(slot).clone())
+		end 'none'
 	end 'symbols'
 end 'addSymbols'
 
@@ -480,7 +507,7 @@ function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit
 	var nextArea = 0 as Count
 	for s in 0 upto l.liveCode.count() 'sections'
 		let section = l.sectionAt(s)
-		let area = takeOfSection(u.areas, section: s, next: nextArea)
+		let area = try AreaUse.takes(takeOfSection(u.areas, section: s, next: nextArea)) otherwise AreaUse.ordinary
 		while symbol < u.codeSymbols.count() and u.codeSymbolAt(symbol).offset < section.code 'before'
 			symbol = table.successor(symbol)
 		end 'before'
@@ -494,7 +521,7 @@ function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit
 		let bytes = 0 as Count if l.cutAt(s) else section.checkedBytes
 		var askedDepth = 0 as Count
 		if section.checkAsks and not l.cutAt(s) 'whole'
-			askedDepth = addressIn(parts.depthWords, unit: unit, key: named).unwrap()
+			askedDepth = try addressIn(parts.depthWords, unit: unit, key: named) otherwise panic("link: {named} asks for its depth and the link kept no word of it")
 		end 'whole'
 		let chain = 0 as Count if l.chains.isEmpty() else table.itemAt(l.chains, at: s)
 		match section.kind 'kind'

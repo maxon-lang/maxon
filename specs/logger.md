@@ -468,8 +468,8 @@ function main() returns ExitCode
 	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 3
-	if not run.status.exitCode().holds(5) 'wrongExit'
-		print("child exited {run.status.exitCode().unwrap()}\n")
+	if not run.status.exitedWith(5) 'wrongExit'
+		print("child exited {codeOfExit(run.status)}\n")
 		return 1
 	end 'wrongExit'
 	let expected = [" level=INFO msg=one", " level=INFO msg=two", " level=INFO msg=three", " level=ERROR msg=boom"]
@@ -487,6 +487,14 @@ function main() returns ExitCode
 	print("ok\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0

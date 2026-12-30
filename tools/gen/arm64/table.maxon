@@ -43,31 +43,80 @@ type BitField
 	end 'make'
 end 'BitField'
 
-// Operand is one operand of a form: its parameter's name, what it is, and its field, none for a word, which no field holds;
-// its access is none where it is no register, and its scale none where its field counts no units.
+// OperandField is where an operand's field is, or nowhere for a word, which no field holds.
+union OperandField
+	unfielded
+	field(bits BitField)
+
+	function isWritten() returns bool
+		return match self 'field'
+			unfielded gives false
+			field(_) gives true
+		end 'field'
+	end 'isWritten'
+end 'OperandField'
+
+// UnitScale is the scale that an operand row writes, which the row of a field that counts units has.
+union UnitScale
+	unitless
+	units(scale FullRangeInt)
+
+	function isScaled() returns bool
+		return match self 'field'
+			unitless gives false
+			units(_) gives true
+		end 'field'
+	end 'isScaled'
+end 'UnitScale'
+
+// FormFixup is the fixup of the field of a form that a reference patches, which a form with such a field has.
+union FormFixup
+	unfixed
+	fixed(kind String)
+
+	function isFixed() returns bool
+		return match self 'patch'
+			unfixed gives false
+			fixed(_) gives true
+		end 'patch'
+	end 'isFixed'
+
+	// kindName is for a caller that has found the form fixed.
+	function kindName() returns String
+		return match self 'patch'
+			unfixed gives panic("arm64: a form with no fixup")
+			fixed(kind) gives kind.clone()
+		end 'patch'
+	end 'kindName'
+end 'FormFixup'
+
+// Operand is one operand of a form: its parameter's name, what it is, and its field, unfielded for a word, which no field holds;
+// its access is unwritten where it is no register, and its scale unitless where its field counts no units.
 type Operand
 	var name as String
 	var kind as Kind
-	var field as Option with BitField
-	var access as Option with insn.Access
+	var field as OperandField
+	var access as insn.AccessSaid
 	var vector as bool
 	var stack as bool
 	var signed as bool
 	var invert as bool
-	var scale as Option with FullRangeInt
+	var scale as UnitScale
 
 	static function named(consumes name String, kind Kind) returns Operand
-		return Operand{name: name, kind: kind, field: Option.none, access: Option.none, vector: false, stack: false, signed: false, invert: false, scale: Option.none}
+		return Operand{name: name, kind: kind, field: OperandField.unfielded, access: insn.AccessSaid.unwritten, vector: false, stack: false, signed: false, invert: false, scale: UnitScale.unitless}
 	end 'named'
 
 	// read is an operand row.
 	static function read(row tsv.Row) returns Operand throws tsv.CellError
 		let word = row.column(3)
 		var o = Operand.named(row.column(2), kind: try Kind.fromName(word) otherwise throw tsv.CellError.notWord(row.line, word: word.clone(), words: Kind.allCaseNames))
-		let at = try tsv.optionalInteger(row.column(4), line: row.line)
-		let width = try tsv.optionalInteger(row.column(5), line: row.line)
-		if at.isSome() and width.isSome() then o.field = Option.some(BitField.make(at.unwrap(), width: width.unwrap()))
-		o.access = try insn.readAccess(row.column(6), line: row.line)
+		var at = 0 as FullRangeInt
+		if row.writes(4) then at = try tsv.integer(row.column(4), line: row.line)
+		var width = 0 as FullRangeInt
+		if row.writes(5) then width = try tsv.integer(row.column(5), line: row.line)
+		if row.writes(4) and row.writes(5) then o.field = OperandField.field(BitField.make(at, width: width))
+		if row.writes(6) then o.access = insn.AccessSaid.written(try insn.readAccess(row.column(6), line: row.line))
 		for attributeWord in tsv.words(row.column(7)) 'attributes'
 			let attribute = try Attribute.fromName(attributeWord) otherwise throw tsv.CellError.notWord(row.line, word: attributeWord.clone(), words: Attribute.allCaseNames)
 			match attribute 'attribute'
@@ -77,20 +126,23 @@ type Operand
 				invert then o.invert = true
 			end 'attribute'
 		end 'attributes'
-		o.scale = try tsv.optionalInteger(row.column(8), line: row.line)
+		if row.writes(8) then o.scale = UnitScale.units(try tsv.integer(row.column(8), line: row.line))
 		return o
 	end 'read'
 
 	// bits is the operand's field, which the check has made sure it has.
 	function bits() returns BitField
-		return field.clone().unwrap()
+		return match field 'field'
+			unfielded gives panic("arm64: {name} has no field")
+			field(bits) gives bits.clone()
+		end 'field'
 	end 'bits'
 
 	// unitScale is the scale of a field that counts units, which the check has made sure it has.
 	function unitScale() returns FullRangeInt
 		return match scale 'scale'
-			some(s) gives s
-			none gives panic("arm64: {name} counts no units")
+			units(s) gives s
+			unitless gives panic("arm64: {name} counts no units")
 		end 'scale'
 	end 'unitScale'
 end 'Operand'
@@ -106,10 +158,10 @@ type Form
 	var direct as bool
 	// holds is whether instruction selection asks whether the form's offset holds a value (arm64<Name>Holds).
 	var holds as bool
-	var fixup as Option with String
+	var fixup as FormFixup
 
 	static function named(consumes name String, consumes mnemonic String, opcode tsv.Pattern, line Count) returns Form
-		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, opcode: opcode, operands: Operands.create(0), direct: false, holds: false, fixup: Option.none}
+		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, opcode: opcode, operands: Operands.create(0), direct: false, holds: false, fixup: FormFixup.unfixed}
 	end 'named'
 
 	// addOperand adds an operand, and a register to the registers its encoder takes.
@@ -231,8 +283,8 @@ end 'addOperand'
 function addFixup(mutates forms Forms, row tsv.Row) throws insn.Problem
 	try requireOwner(row, forms: forms)
 	var last = try forms.pop() otherwise panic("arm64: a fixup of no form")
-	if last.fixup.isSome() then throw insn.Problem.at(arch, line: row.line, what: "{last.core.name} has two fixups")
-	last.fixup = Option.some(row.column(2))
+	if last.fixup.isFixed() then throw insn.Problem.at(arch, line: row.line, what: "{last.core.name} has two fixups")
+	last.fixup = FormFixup.fixed(row.column(2))
 	forms.push(last)
 end 'addFixup'
 

@@ -1,3 +1,10 @@
+// NotedTypes is whether some module notes a refused type, unasked until a type is asked about.
+enum NotedTypes
+	unasked
+	clean
+	noted
+end 'NotedTypes'
+
 // RefusedReach answers, for one module's search of the bodies that are sound to lower, whether a type that code of a module
 // holds reaches one that the check refused (ast.Typing.refusedTypes). The answers rest on the types, the refused ones and what
 // a module sees of the others, none of which changes once the checks that the search's module waited on have ended, so each
@@ -6,10 +13,10 @@ type RefusedReach
 	// views are found by the module's type slot (ast.moduleSlot), through places.
 	var views as ViewReaches
 	var places as table.IntMap with Count
-	var anyNoted as Option with bool
+	var anyNoted as NotedTypes
 
 	static function new() returns RefusedReach
-		return RefusedReach{views: ViewReaches.create(0), places: table.IntMap.new(), anyNoted: Option.none}
+		return RefusedReach{views: ViewReaches.create(0), places: table.IntMap.new(), anyNoted: NotedTypes.unasked}
 	end 'new'
 
 	function reaches(mutates self, p ast.Project, ms ast.ModuleState, module diag.ModuleID, t ast.TypeID) returns bool
@@ -20,11 +27,10 @@ type RefusedReach
 
 	// notesRefused is whether any module notes a refused type: where none does, no type reaches one.
 	function notesRefused(mutates self, p ast.Project) returns bool
-		if not anyNoted.isSome() then anyNoted = Option.some(someModuleNotesRefused(p))
-		return match anyNoted 'asked'
-			some(noted) gives noted
-			none gives panic("ir: the modules were not asked for their refused types")
-		end 'asked'
+		if anyNoted == NotedTypes.unasked 'ask'
+			anyNoted = NotedTypes.noted if someModuleNotesRefused(p) else NotedTypes.clean
+		end 'ask'
+		return anyNoted == NotedTypes.noted
 	end 'notesRefused'
 
 	function viewOf(mutates self, p ast.Project, ms ast.ModuleState, module diag.ModuleID) returns Count
@@ -71,8 +77,13 @@ type ViewReach
 			end 'known'
 			walked.insert(part as Count, value: true)
 			let origin = ast.originOf(ms.types, reads: p.types, t: part)
-			let key = ast.extensionKey(p, ms: ms, t: part)
-			if self.sees(p, ms: ms, origin: origin) or (key.isSome() and not key.holds(origin) and self.sees(p, ms: ms, origin: key.unwrap())) 'refused'
+			var refused = self.sees(p, ms: ms, origin: origin)
+			if not refused 'extension'
+				if let key = try ast.extensionKey(p, ms: ms, t: part) 'key'
+					refused = key != origin and self.sees(p, ms: ms, origin: key)
+				end 'key'
+			end 'extension'
+			if refused 'refused'
 				found.insert(part as Count, value: true)
 				found.insert(t as Count, value: true)
 				return true
@@ -104,11 +115,12 @@ type ViewReach
 	// declaring module records, or by an extension of it, which the module that writes the extension records, and which code
 	// sees by the rule of the extension's members (ast.extensionSources).
 	function sees(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns bool
-		if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and refusedIn(p, module: ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, origin: origin).isSome() then return true
-		if refusedIn(p, module: module, origin: origin).isSome() then return true
+		if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and notesType(p, module: ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, origin: origin) then return true
+		if notesType(p, module: module, origin: origin) then return true
 		for source in sources 'sources'
-			let refused = refusedIn(p, module: source.module, origin: origin)
-			if refused.isSome() and source.sees(refused.clone().unwrap()) then return true
+			if let refused = try refusedIn(p, module: source.module, origin: origin) 'refused'
+				if source.sees(refused.clone()) then return true
+			end 'refused'
 		end 'sources'
 		return false
 	end 'sees'
@@ -123,11 +135,17 @@ function someModuleNotesRefused(p ast.Project) returns bool
 	return false
 end 'someModuleNotesRefused'
 
+// notesType is whether module notes the type origin refused.
+function notesType(p ast.Project, module diag.ModuleID, origin ast.TypeID) returns bool
+	if module == diag.stdlibID then return false
+	return p.typingAt(ast.modIndex(module)).refusedTypes.has(origin as Count)
+end 'notesType'
+
 // refusedIn is, where module notes the type origin refused, whether what it refused is seen wherever the module is reached:
 // an extension at home.
-function refusedIn(p ast.Project, module diag.ModuleID, origin ast.TypeID) returns Option with bool
-	if module == diag.stdlibID then return Option.none
+function refusedIn(p ast.Project, module diag.ModuleID, origin ast.TypeID) returns bool throws Miss
+	if module == diag.stdlibID then throw Miss.notFound
 	var slot as Count
-	if not p.typingAt(ast.modIndex(module)).refusedTypes.find(origin as Count, slot: slot) then return Option.none
-	return Option.some(p.typingAt(ast.modIndex(module)).refusedTypes.valueAt(slot))
+	if not p.typingAt(ast.modIndex(module)).refusedTypes.find(origin as Count, slot: slot) then throw Miss.notFound
+	return p.typingAt(ast.modIndex(module)).refusedTypes.valueAt(slot)
 end 'refusedIn'

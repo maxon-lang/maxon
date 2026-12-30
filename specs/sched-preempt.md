@@ -1244,9 +1244,17 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_PREEMPT": "maybe"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	print("child exit={run.status.exitCode().unwrap()}\n")
+	print("child exit={codeOfExit(run.status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 child exit=2

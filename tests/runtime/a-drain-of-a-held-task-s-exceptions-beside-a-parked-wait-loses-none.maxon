@@ -56,12 +56,12 @@ function testDrained(task MachTask)
 		Scheduler.yield()
 		if not task.suspend() then panic("the child's task was not held")
 		while true 'drain'
-			var got = task.receive(0)
-			if not got.isSome() then break 'drain'
-			let exception = got.unwrap()
-			let identity = task.identity(exception.thread)
-			if not identity.isSome() then panic("a thread that waits for its answer has no identity")
-			let thread = identity.unwrap().threadId
+			let exception = try task.receive(0) otherwise (e) 'taken'
+				if e != MachError.budgetSpent then panic("the drain ended for {e.name}, not for having taken every exception")
+				break 'drain'
+			end 'taken'
+			let identity = try task.identity(exception.thread) otherwise panic("a thread that waits for its answer has no identity")
+			let thread = identity.threadId
 			if exception.kind != MachExceptionKind.badAccess or faulted.contains(thread) then panic("an exception that no fault of the child's raised")
 			faulted.push(thread)
 			// Held to the end: an exception dropped unanswered ends the child.

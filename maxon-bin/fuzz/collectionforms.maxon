@@ -136,231 +136,142 @@ type CollectionCell
 
 	// decision is what the meetings say, as that of the first table does.
 	function decision() returns HeldDecision
-		var met = HeldMets.create(0)
+		var refused = HeldDecisions.create(0)
 		for meeting in CollectionMeeting.allCases 'meetings'
-			met.push(self.meet(meeting))
+			try self.meet(meeting) otherwise (refusal) 'refused'
+				refused.push(HeldDecision.make(refusal.answer(), arm: self.asked(meeting)))
+			end 'refused'
 		end 'meetings'
-		let refusal = refusalOf(met, cell: self.text())
-		if refusal.isSome() then return refusal.clone().unwrap()
+		if refused.count() > 0 then return decidingRefusal(refused)
 		return writtenDecision(self.keeps(), code: self.code(), keptArm: "kept {held.name} {destination.name}", ruledArm: "ruled {change.name} {destination.name}")
 	end 'decision'
 
-	function meet(meeting CollectionMeeting) returns HeldMet
-		return match meeting 'meeting'
-			heldOfCollection gives HeldMet.make(self.offeredHeld(), asked: "heldOfCollection {collection.name} {held.name}")
-			changeOfCollection gives HeldMet.make(self.offeredChange(), asked: "changeOfCollection {collection.name} {change.name}")
-			walkOfCollection gives HeldMet.make(self.walkable(), asked: "walkOfCollection {collection.name} {destination.name}")
-			heldUnderChange gives HeldMet.make(self.madeAndEnded(), asked: "heldUnderChange {held.name} {change.name}")
+	function meet(meeting CollectionMeeting) throws HeldRefusal
+		match meeting 'meeting'
+			heldOfCollection then try self.offeredHeld()
+			changeOfCollection then try self.offeredChange()
+			walkOfCollection then try self.walkable()
+			heldUnderChange then try self.madeAndEnded()
 		end 'meeting'
 	end 'meet'
 
+	// asked names a meeting and the members that it asks of.
+	function asked(meeting CollectionMeeting) returns String
+		return match meeting 'meeting'
+			heldOfCollection gives "heldOfCollection {collection.name} {held.name}"
+			changeOfCollection gives "changeOfCollection {collection.name} {change.name}"
+			walkOfCollection gives "walkOfCollection {collection.name} {destination.name}"
+			heldUnderChange gives "heldUnderChange {held.name} {change.name}"
+		end 'meeting'
+	end 'asked'
+
 	// offeredHeld refuses what no method of the collection gives. A new member of either answers whether one does.
-	function offeredHeld() returns Option with HeldAnswer
-		let none = Option.some(HeldAnswer.unwritable(Unwritable.noSuchHold))
-		return match held 'held'
-			element gives match collection 'ofElement'
-				// A Set and a String have no method that lends one: their cursor's current() does.
-				array or
-				fixedArray or
-				list or
-				map or
-				set or
-				slots or
-				slotMap or
-				cell or
-				table or
-				sideTable or
-				text or
-				jsonDoc gives Option.none
-			end 'ofElement'
-			key gives match collection 'ofKey'
-				map or
-				slotMap or
-				table or
-				jsonDoc gives Option.none
-				array or
-				fixedArray or
-				list or
-				set or
-				slots or
-				cell or
-				sideTable or
-				text gives none
-			end 'ofKey'
-			entry gives match collection 'ofEntry'
-				map gives Option.none
-				array or
-				fixedArray or
-				list or
-				set or
-				slots or
-				slotMap or
-				cell or
-				table or
-				sideTable or
-				text or
-				jsonDoc gives none
-			end 'ofEntry'
-			view gives match collection 'ofView'
-				array or
-				fixedArray or
-				table or
-				text or
-				jsonDoc gives Option.none
-				list or
-				map or
-				set or
-				slots or
-				slotMap or
-				cell or
-				sideTable gives none
-			end 'ofView'
-			cursor gives match collection 'ofCursor'
-				array or
-				list or
-				map or
-				set or
-				slotMap or
-				text or
-				jsonDoc gives Option.none
-				fixedArray or
-				slots or
-				cell or
-				table or
-				sideTable gives none
-			end 'ofCursor'
-			holder gives match collection 'ofHolder'
-				array or
-				fixedArray or
-				list or
-				map or
-				set or
-				slotMap or
-				table or
-				text or
-				jsonDoc gives Option.none
-				slots or
-				cell or
-				sideTable gives none
-			end 'ofHolder'
-			closure gives Option.none
+	function offeredHeld() throws HeldRefusal
+		match held 'held'
+			element then try self.offeredElement()
+			key then try self.offeredKey()
+			entry then try self.offeredEntry()
+			view then try self.offeredView()
+			cursor then try self.offeredCursor()
+			holder then try self.offeredHolder()
+			closure then return
 		end 'held'
 	end 'offeredHeld'
 
-	// offeredChange refuses the change that no method of the collection makes. A new member of either answers whether one
-	// does.
-	function offeredChange() returns Option with HeldAnswer
-		let none = Option.some(HeldAnswer.unwritable(Unwritable.noSuchChange))
-		return match change 'change'
-			inserted gives match collection 'ofInsert'
-				array or
-				list or
-				map or
-				set or
-				slots or
-				slotMap or
-				cell or
-				table or
-				jsonDoc gives Option.none
-				fixedArray or
-				sideTable or
-				text gives none
-			end 'ofInsert'
-			removed gives match collection 'ofRemove'
-				array or
-				list or
-				map or
-				set or
-				slots or
-				slotMap or
-				cell or
-				jsonDoc gives Option.none
-				fixedArray or
-				table or
-				sideTable or
-				text gives none
-			end 'ofRemove'
-			cleared gives match collection 'ofClear'
-				array or
-				list or
-				cell or
-				jsonDoc gives Option.none
-				fixedArray or
-				map or
-				set or
-				slots or
-				slotMap or
-				table or
-				sideTable or
-				text gives none
-			end 'ofClear'
-			replacedElement gives match collection 'ofReplace'
-				array or
-				fixedArray or
-				list or
-				map or
-				slots or
-				slotMap or
-				cell or
-				table or
-				sideTable or
-				jsonDoc gives Option.none
-				// What a Set and a String lend is only read.
-				set or
-				text gives none
-			end 'ofReplace'
-			reordered gives match collection 'ofReorder'
-				array or
-				jsonDoc gives Option.none
-				fixedArray or
-				list or
-				map or
-				set or
-				slots or
-				slotMap or
-				cell or
-				table or
-				sideTable or
-				text gives none
-			end 'ofReorder'
-			grown gives match collection 'ofGrow'
-				array or
-				table or
-				sideTable or
-				jsonDoc gives Option.none
-				fixedArray or
-				list or
-				map or
-				set or
-				slots or
-				slotMap or
-				cell or
-				text gives none
-			end 'ofGrow'
-			drained gives match collection 'ofDrain'
-				array or
-				slots or
-				jsonDoc gives Option.none
-				fixedArray or
-				list or
-				map or
-				set or
-				slotMap or
-				cell or
-				table or
-				sideTable or
-				text gives none
-			end 'ofDrain'
-			replacedWhole or
-			movedWhole or
-			ended gives Option.none
-		end 'change'
-	end 'offeredChange'
+	// offersHeld is whether offeredHeld passes the cell.
+	function offersHeld() returns bool
+		try self.offeredHeld() otherwise return false
+		return true
+	end 'offersHeld'
 
-	// walkable refuses the for over a collection that is not Iterable.
-	function walkable() returns Option with HeldAnswer
-		if destination != CollectionDestination.walked then return Option.none
-		return match collection 'collection'
+	function offeredElement() throws HeldRefusal
+		match collection 'ofElement'
+			// A Set and a String have no method that lends one: their cursor's current() does.
+			array or
+			fixedArray or
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			table or
+			sideTable or
+			text or
+			jsonDoc then return
+		end 'ofElement'
+	end 'offeredElement'
+
+	function offeredKey() throws HeldRefusal
+		match collection 'ofKey'
+			map or
+			slotMap or
+			table or
+			jsonDoc then return
+			array or
+			fixedArray or
+			list or
+			set or
+			slots or
+			cell or
+			sideTable or
+			text then throw HeldRefusal.unwritable(Unwritable.noSuchHold)
+		end 'ofKey'
+	end 'offeredKey'
+
+	function offeredEntry() throws HeldRefusal
+		match collection 'ofEntry'
+			map then return
+			array or
+			fixedArray or
+			list or
+			set or
+			slots or
+			slotMap or
+			cell or
+			table or
+			sideTable or
+			text or
+			jsonDoc then throw HeldRefusal.unwritable(Unwritable.noSuchHold)
+		end 'ofEntry'
+	end 'offeredEntry'
+
+	function offeredView() throws HeldRefusal
+		match collection 'ofView'
+			array or
+			fixedArray or
+			table or
+			text or
+			jsonDoc then return
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			sideTable then throw HeldRefusal.unwritable(Unwritable.noSuchHold)
+		end 'ofView'
+	end 'offeredView'
+
+	function offeredCursor() throws HeldRefusal
+		match collection 'ofCursor'
+			array or
+			list or
+			map or
+			set or
+			slotMap or
+			text or
+			jsonDoc then return
+			fixedArray or
+			slots or
+			cell or
+			table or
+			sideTable then throw HeldRefusal.unwritable(Unwritable.noSuchHold)
+		end 'ofCursor'
+	end 'offeredCursor'
+
+	function offeredHolder() throws HeldRefusal
+		match collection 'ofHolder'
 			array or
 			fixedArray or
 			list or
@@ -368,31 +279,187 @@ type CollectionCell
 			set or
 			slotMap or
 			table or
-			text gives Option.none
+			text or
+			jsonDoc then return
 			slots or
-			cell gives Option.some(HeldAnswer.impossible(diag.errUnsupportedFeature))
+			cell or
+			sideTable then throw HeldRefusal.unwritable(Unwritable.noSuchHold)
+		end 'ofHolder'
+	end 'offeredHolder'
+
+	// offeredChange refuses the change that no method of the collection makes. A new member of either answers whether one
+	// does.
+	function offeredChange() throws HeldRefusal
+		match change 'change'
+			inserted then try self.offeredInsert()
+			removed then try self.offeredRemove()
+			cleared then try self.offeredClear()
+			replacedElement then try self.offeredReplace()
+			reordered then try self.offeredReorder()
+			grown then try self.offeredGrow()
+			drained then try self.offeredDrain()
+			replacedWhole or
+			movedWhole or
+			ended then return
+		end 'change'
+	end 'offeredChange'
+
+	function offeredInsert() throws HeldRefusal
+		match collection 'ofInsert'
+			array or
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			table or
+			jsonDoc then return
+			fixedArray or
+			sideTable or
+			text then throw HeldRefusal.unwritable(Unwritable.noSuchChange)
+		end 'ofInsert'
+	end 'offeredInsert'
+
+	function offeredRemove() throws HeldRefusal
+		match collection 'ofRemove'
+			array or
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			jsonDoc then return
+			fixedArray or
+			table or
+			sideTable or
+			text then throw HeldRefusal.unwritable(Unwritable.noSuchChange)
+		end 'ofRemove'
+	end 'offeredRemove'
+
+	function offeredClear() throws HeldRefusal
+		match collection 'ofClear'
+			array or
+			list or
+			cell or
+			jsonDoc then return
+			fixedArray or
+			map or
+			set or
+			slots or
+			slotMap or
+			table or
+			sideTable or
+			text then throw HeldRefusal.unwritable(Unwritable.noSuchChange)
+		end 'ofClear'
+	end 'offeredClear'
+
+	function offeredReplace() throws HeldRefusal
+		match collection 'ofReplace'
+			array or
+			fixedArray or
+			list or
+			map or
+			slots or
+			slotMap or
+			cell or
+			table or
+			sideTable or
+			jsonDoc then return
+			// What a Set and a String lend is only read.
+			set or
+			text then throw HeldRefusal.unwritable(Unwritable.noSuchChange)
+		end 'ofReplace'
+	end 'offeredReplace'
+
+	function offeredReorder() throws HeldRefusal
+		match collection 'ofReorder'
+			array or
+			jsonDoc then return
+			fixedArray or
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			table or
+			sideTable or
+			text then throw HeldRefusal.unwritable(Unwritable.noSuchChange)
+		end 'ofReorder'
+	end 'offeredReorder'
+
+	function offeredGrow() throws HeldRefusal
+		match collection 'ofGrow'
+			array or
+			table or
+			sideTable or
+			jsonDoc then return
+			fixedArray or
+			list or
+			map or
+			set or
+			slots or
+			slotMap or
+			cell or
+			text then throw HeldRefusal.unwritable(Unwritable.noSuchChange)
+		end 'ofGrow'
+	end 'offeredGrow'
+
+	function offeredDrain() throws HeldRefusal
+		match collection 'ofDrain'
+			array or
+			slots or
+			jsonDoc then return
+			fixedArray or
+			list or
+			map or
+			set or
+			slotMap or
+			cell or
+			table or
+			sideTable or
+			text then throw HeldRefusal.unwritable(Unwritable.noSuchChange)
+		end 'ofDrain'
+	end 'offeredDrain'
+
+	// walkable refuses the for over a collection that is not Iterable.
+	function walkable() throws HeldRefusal
+		if destination != CollectionDestination.walked then return
+		match collection 'collection'
+			array or
+			fixedArray or
+			list or
+			map or
+			set or
+			slotMap or
+			table or
+			text then return
+			slots or
+			cell then throw HeldRefusal.impossible(diag.errUnsupportedFeature)
 			// A view of a JsonDoc is one of its nodes, which a for walks as it walks an array's.
-			jsonDoc gives Option.none if held == CollectionHeld.view else Option.some(HeldAnswer.impossible(diag.errUnsupportedFeature))
+			jsonDoc then try refuseWhere(held != CollectionHeld.view, refusal: HeldRefusal.impossible(diag.errUnsupportedFeature))
 			// A side table has no element to hand out, and is told so where its type is judged.
-			sideTable gives Option.some(HeldAnswer.impossible(diag.errTypeMismatch))
+			sideTable then throw HeldRefusal.impossible(diag.errTypeMismatch)
 		end 'collection'
 	end 'walkable'
 
 	// madeAndEnded is what no text writes of a collection that the statement makes, and what the rule refuses there whatever
 	// is held.
-	function madeAndEnded() returns Option with HeldAnswer
-		if change != CollectionChange.ended then return Option.none
+	function madeAndEnded() throws HeldRefusal
+		if change != CollectionChange.ended then return
 		// A walk of a side table is refused whatever it reads there.
-		if collection == LibraryCollection.sideTable and destination != CollectionDestination.walked then return Option.some(HeldAnswer.unwritable(Unwritable.sideTableByPlace))
-		return match held 'held'
-			closure gives Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
+		if collection == LibraryCollection.sideTable and destination != CollectionDestination.walked then throw HeldRefusal.unwritable(Unwritable.sideTableByPlace)
+		match held 'held'
+			closure then throw HeldRefusal.unwritable(Unwritable.capturesByName)
 			// The method that gives such a key puts an element in, which changes a variable.
-			key gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable)) if self.keyIsValue() else Option.none
+			key then try refuseWhere(self.keyIsValue(), refusal: HeldRefusal.impossible(diag.errAssignToImmutable))
 			element or
 			entry or
 			view or
 			cursor or
-			holder gives Option.none
+			holder then return
 		end 'held'
 	end 'madeAndEnded'
 
@@ -1077,7 +1144,7 @@ type CollectionText
 	function helpers() returns Blocks
 		let coll = self.typeName()
 		var all = self.aliases()
-		if cell.held == CollectionHeld.holder and cell.offeredHeld().isSome() == false then all.push(fieldRecord("{helper}Holder", field: "walk", kind: self.heldType(self.recorded())))
+		if cell.held == CollectionHeld.holder and cell.offersHeld() then all.push(fieldRecord("{helper}Holder", field: "walk", kind: self.heldType(self.recorded())))
 		if self.holdsRecords() and cell.change == CollectionChange.replacedElement then all.push(block("{kwFunction} {helper}Put({kwMutates} v {helper}Row, {kwConsumes} value String)", label: "{helper}Put", body: ["v = {helper}Row.make(value)"]))
 		if cell.collection != LibraryCollection.sideTable then all.push(block("{kwFunction} {helper}Make(pick Tag) {kwReturns} {coll}", label: "{helper}Make", body: self.making()))
 		if cell.collection == LibraryCollection.table 'table'

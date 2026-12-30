@@ -26,20 +26,20 @@ end 'engineIn'
 
 function finishing(consumes after ScriptedEvents) returns DebugEngine with CodeHost
 	var engine = onGreenStack(after)
-	if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+	try engine.finish(0) otherwise panic("the finish answered before the program ran")
 	return engine
 end 'finishing'
 
 function pausing(consumes after ScriptedEvents) returns DebugEngine with CodeHost
 	var engine = divertedRun(after)
-	if engine.pause().isSome() then panic("the pause answered before the program stopped")
+	try engine.pause() otherwise panic("the pause answered before the program stopped")
 	return engine
 end 'pausing'
 
 function eventsOf(events HostEvents) returns ScriptedEvents
 	var scripted = ScriptedEvents.create(0)
 	for event in events 'events'
-		scripted.push(ScriptedEvent.make(event.clone(), shows: Option.none))
+		scripted.push(ScriptedEvent.make(event.clone(), shows: ShownChange.unchanged))
 	end 'events'
 	return scripted
 end 'eventsOf'
@@ -116,7 +116,7 @@ test 'a detach is answered by the end that comes before it, and a detached progr
 	try expectOver(gone, failed: true, label: "a loss before the program was let go")
 	for (exit, line) in [(ProgramExit.lost(LossReason.exitUntold), lostLine(untoldWords)), (ProgramExit.exited(endedCode), replyLine(DebugReply.exited(endedCode)))] 'ends'
 		var engine = divertedRun(eventsOf([HostEvent.paused]))
-		engine.host.ownEnd = Option.some(exit.clone())
+		engine.host.ownEnd = OwnEnd.ends(exit.clone())
 		try Expect.equal(replyLine(engine.detach()), expected: replyLine(DebugReply.detached), message: "the program is let go")
 		try Expect.equal(replyLine(engine.awaitDetachedEnd(1000)), expected: line, message: "its own end")
 	end 'ends'
@@ -169,10 +169,8 @@ end 'the session s end takes a loss for the program s end'
 
 // lastWords is what the end of the commands has the front end say of the program, nothing where that is no news.
 function lastWords(mutates engine DebugEngine with CodeHost) returns String
-	return match consumes engine.sessionEnd() 'told'
-		some(reply) gives replyLine(reply)
-		none gives ""
-	end 'told'
+	let told = try engine.sessionEnd() otherwise return ""
+	return replyLine(told)
 end 'lastWords'
 
 test 'the end of the commands tells the end that another process brought at a stop, and the loss of an exit, and not the exit that it brings itself'
@@ -187,7 +185,7 @@ test 'the end of the commands tells the end that another process brought at a st
 end 'the end of the commands tells the end that another process brought at a stop, and the loss of an exit, and not the exit that it brings itself'
 
 // unendedOf is why part of the tree of a lost program may run on, by the reply that says the loss.
-function unendedOf(reply DebugReply) returns Option with String
+function unendedOf(reply DebugReply) returns toolchild.EndedTree
 	return match reply 'reply'
 		lost(_, unended) gives unended.clone()
 		breakpoint or
@@ -223,8 +221,11 @@ end 'a loss says why part of the program s tree may run on, and the session exit
 test 'a finish of a frame that the stack no longer holds says so'
 	var engine = onGreenStack(ScriptedEvents.create(0))
 	let frame = 40 as Count
-	let answer = engine.finish(frame).unwrap()
-	try Expect.equal(replyLine(answer), expected: replyLine(DebugReply.failed("frame {frame} is not on the stack as it stands now: ask for the backtrace again")), message: "the finish's answer")
+	var refusal = ""
+	try engine.finish(frame) otherwise (fault) 'refused'
+		refusal = fault.message()
+	end 'refused'
+	try Expect.equal(replyLine(DebugReply.failed(refusal)), expected: replyLine(DebugReply.failed("frame {frame} is not on the stack as it stands now: ask for the backtrace again")), message: "the finish's answer")
 	try Expect.isTrue(engine.state == ProgramState.stopped, message: "the program stands where it stood")
 end 'a finish of a frame that the stack no longer holds says so'
 
@@ -241,10 +242,7 @@ end 'opened'
 
 // helperOf is the process that holds the exit of a program: its parent on Linux.
 function helperOf(program Pid) returns ProcessHandle
-	match consumes runHelper(program) 'helper'
-		some(helper) then return helper
-		none then panic("the program has no helper of its own")
-	end 'helper'
+	return try runHelper(program) otherwise panic("the program has no helper of its own")
 end 'helperOf'
 
 function endedByKill(consumes ended ProcessHandle)
@@ -255,11 +253,8 @@ end 'endedByKill'
 
 // settledBySources is the line of what a wait makes of sources that have come.
 function settledBySources(mutates child ProgramChild, came WakeSources) returns String
-	let settled = child.settled(came, line: ClientLine.unasked(), ask: HostWait.within(1000))
-	return match settled 'settled'
-		some(event) gives eventWords(event)
-		none gives "nothing"
-	end 'settled'
+	let event = try child.settled(came, line: ClientLine.unasked(), ask: HostWait.within(1000)) otherwise return "nothing"
+	return eventWords(event)
 end 'settledBySources'
 
 function eventWords(event HostEvent) returns String
@@ -301,7 +296,7 @@ test 'an exit that the helper did not tell before its end is lost, whichever the
 		endedByKill(opened(child.processId()))
 		endedByKill(helper)
 		try Expect.equal(settledBySources(child, came: came), expected: untoldWords, message: "the exit was not told")
-		try Expect.isTrue(child.ended and child.unended.isSome(), message: "the program's end finished the child, and nothing vouches for its tree")
+		try Expect.isTrue(child.ended and not child.unended.isWhole(), message: "the program's end finished the child, and nothing vouches for its tree")
 		child.child.release()
 	end 'orders'
 end 'an exit that the helper did not tell before its end is lost, whichever the wait hears first'
@@ -329,14 +324,21 @@ test 'the end of the helper of a program that runs on is a loss, once, and its e
 	child.abandon()
 	_ = try program.waitExit() otherwise panic("the program's end cannot be waited for")
 	program.close()
-	try Expect.isTrue(child.unended.isSome(), message: "nothing vouches for the tree")
+	try Expect.isFalse(child.unended.isWhole(), message: "nothing vouches for the tree")
 	child.child.release()
 end 'the end of the helper of a program that runs on is a loss, once, and its end takes the program'
+
+function refusalWords(refusal WaitRefusal) returns String
+	return match refusal 'refusal'
+		unrefused gives panic("the system refused no wait")
+		refused(reason) gives reason.words()
+	end 'refusal'
+end 'refusalWords'
 
 test 'a wait that the system refuses loses the program once'
 	var waits = SessionWaits.new()
 	var unasked = ClientLine.unasked()
 	let came = [waits.heard(Arrival.refused("the wait for the program's end", error: "denied"), line: unasked)] as WakeSources
 	try Expect.isTrue(came.contains(WakeSource.lost), message: "a refusal is heard as a loss")
-	try Expect.equal(waits.refusal.clone().unwrap().words(), expected: "the system refused the wait for the program's end (denied), and the debugger ended it", message: "the loss's words")
+	try Expect.equal(refusalWords(waits.refusal.clone()), expected: "the system refused the wait for the program's end (denied), and the debugger ended it", message: "the loss's words")
 end 'a wait that the system refuses loses the program once'

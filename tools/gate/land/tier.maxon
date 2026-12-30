@@ -124,13 +124,17 @@ function resolutionOf(path String) returns Resolution
 	return Resolution.byHand
 end 'resolutionOf'
 
-// mergedSides is the merge of the three sides of a file by its resolution, none for sides that are merged by hand.
-function mergedSides(resolution Resolution, path String, base String, onMain String, landing String) returns Option with String throws sys.Failure
+union MergeText
+	byHand
+	merged(content String)
+end 'MergeText'
+
+function mergedSides(resolution Resolution, path String, base String, onMain String, landing String) returns MergeText throws sys.Failure
 	return match resolution 'resolution'
-		rowsSorted gives Option.some(try passedrows.union(base, ours: onMain, theirs: landing))
-		selfTimes gives Option.some(try selftime.union(base, ours: onMain, theirs: landing))
-		bulletsUnited gives unitedNotes(base, onMain: onMain, landing: landing)
-		lanesUnited gives unitedLanes(base, onMain: onMain, landing: landing)
+		rowsSorted gives MergeText.merged(try passedrows.union(base, ours: onMain, theirs: landing))
+		selfTimes gives MergeText.merged(try selftime.union(base, ours: onMain, theirs: landing))
+		bulletsUnited gives try MergeText.merged(unitedNotes(base, onMain: onMain, landing: landing)) otherwise MergeText.byHand
+		lanesUnited gives try MergeText.merged(unitedLanes(base, onMain: onMain, landing: landing)) otherwise MergeText.byHand
 		byHand gives panic("land: {path} is merged by hand")
 		regenerate gives panic("land: {path} is written again, not merged")
 	end 'resolution'
@@ -191,14 +195,14 @@ end 'onlyAddsLanes'
 
 // unitedLanes merges the two sides of the table of fuzz lanes that both changed from base, where each side only added rows: every
 // row of both, main's first where the two added at one place, and a row both added once. Anything else, an ancestor with no row
-// and one lane added with two different rows among it, is none, which is a conflict by hand.
-function unitedLanes(base String, onMain String, landing String) returns Option with String
-	let baseTable = try parsedLanes(base) otherwise return Option.none
-	let mainTable = try parsedLanes(onMain) otherwise return Option.none
-	let landingTable = try parsedLanes(landing) otherwise return Option.none
-	if baseTable.blocks.count() == 0 then return Option.none
-	if not onlyAddsLanes(mainTable, base: baseTable) or not onlyAddsLanes(landingTable, base: baseTable) then return Option.none
+// and one lane added with two different rows among it, requires a manual merge.
+function unitedLanes(base String, onMain String, landing String) returns String throws Miss
+	let baseTable = try parsedLanes(base) otherwise throw Miss.notFound
+	let mainTable = try parsedLanes(onMain) otherwise throw Miss.notFound
+	let landingTable = try parsedLanes(landing) otherwise throw Miss.notFound
+	if baseTable.blocks.count() == 0 then throw Miss.notFound
+	if not onlyAddsLanes(mainTable, base: baseTable) or not onlyAddsLanes(landingTable, base: baseTable) then throw Miss.notFound
 	let united = LaneTable.make(rows.unionRows(baseTable.blocks, ours: mainTable.blocks, theirs: landingTable.blocks), tail: baseTable.tail)
-	let merged = try parsedLanes(united.text()) otherwise return Option.none
-	return Option.some(merged.text())
+	let merged = try parsedLanes(united.text()) otherwise throw Miss.notFound
+	return merged.text()
 end 'unitedLanes'

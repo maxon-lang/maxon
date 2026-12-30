@@ -213,13 +213,13 @@ export type ModuleHome
 	// setParsedFor makes target the target that the module's parse, which made the record, was made for, and the record with it
 	// (Module.parsedFor).
 	export function setParsedFor(mutates self, target Target)
-		record.parsedFor = knownTargetIndex(target)
+		record.parsedFor = try MadeFor.target(knownTargetIndex(target)) otherwise MadeFor.untracked
 		record.madeFor = record.parsedFor.clone()
 	end 'setParsedFor'
 
 	// setMadeFor makes target the target that the stages after the module's parse are made for (Module.madeFor).
 	export function setMadeFor(mutates self, target Target)
-		record.madeFor = knownTargetIndex(target)
+		record.madeFor = try MadeFor.target(knownTargetIndex(target)) otherwise MadeFor.untracked
 	end 'setMadeFor'
 
 	// noteNamed records which version of each module that resolved names the module's resolve read in p (Module.namedFor).
@@ -815,16 +815,26 @@ end 'requireNamedVersions'
 // requireVersionsOf is requireNamedVersions of module, a module of p.
 export function requireVersionsOf(p Project, module Module)
 	for named in module.namedFor 'named'
-		let other = otherVersionOf(p, module: module, named: named)
-		if other.isSome() then panic("ast: {other.unwrap()}")
+		try otherVersionOf(p, module: module, named: named) otherwise (other) 'refused'
+			panic("ast: {other.message()}")
+		end 'refused'
 	end 'named'
 end 'requireVersionsOf'
 
-// otherVersionOf says that p holds another version of the module that named names than the one that module was made against, or is none.
-function otherVersionOf(p Project, module Module, named ModuleVersion) returns Option with String
+union VersionFault implements Error
+	conflict(reason String)
+
+	export function message() returns String
+		return match self 'fault'
+			conflict(reason) gives reason.clone()
+		end 'fault'
+	end 'message'
+end 'VersionFault'
+
+function otherVersionOf(p Project, module Module, named ModuleVersion) throws VersionFault
 	let held = p.moduleAt(modIndex(named.module))
-	if named.stands(held) then return Option.none
-	return Option.some("{module.display()} is kept, and the compile reads another version of {held.display()} than the one it names")
+	if named.stands(held) then return
+	throw VersionFault.conflict("{module.display()} is kept, and the compile reads another version of {held.display()} than the one it names")
 end 'otherVersionOf'
 
 // requireOneVersion stops the compile where a module of p that compiled does not hold names another that compiled holds, unless settles, or
@@ -832,25 +842,23 @@ end 'otherVersionOf'
 // looked up in another may stand for another declaration there, which no check would notice, but for a compile that settles what the
 // two publish: the places are of what is published alike (HeldPlaces).
 function requireOneVersion(p Project, compiled CompiledSet, settles bool)
-	let mixed = mixedVersions(p, compiled: compiled, settles: settles)
-	if mixed.isSome() then panic("ast: {mixed.unwrap()}")
+	try mixedVersions(p, compiled: compiled, settles: settles) otherwise (mixed) 'refused'
+		panic("ast: {mixed.message()}")
+	end 'refused'
 end 'requireOneVersion'
 
-// mixedVersions is the first module that requireOneVersion stops the compile for, with the other it names, in words, or none.
-function mixedVersions(p Project, compiled CompiledSet, settles bool) returns Option with String
+function mixedVersions(p Project, compiled CompiledSet, settles bool) throws VersionFault
 	for m in 0 upto p.moduleCount() 'modules'
 		if compiled.compiles(m) then continue 'modules'
 		for named in p.moduleAt(m).namedFor 'named'
 			let d = modIndex(named.module)
 			if compiled.compiles(d) 'again'
 				if named.hides or settles then continue 'named'
-				return Option.some("{p.moduleAt(m).display()} is kept, and the compile makes {p.moduleAt(d).display()}, which it names, again")
+				throw VersionFault.conflict("{p.moduleAt(m).display()} is kept, and the compile makes {p.moduleAt(d).display()}, which it names, again")
 			end 'again'
-			let other = otherVersionOf(p, module: p.moduleAt(m), named: named)
-			if other.isSome() then return other
+			try otherVersionOf(p, module: p.moduleAt(m), named: named)
 		end 'named'
 	end 'modules'
-	return Option.none
 end 'mixedVersions'
 
 // requireOneView stops the compile where a task of the project looks up what one module's products say of another in a base that
@@ -957,7 +965,7 @@ type TaskView
 	var base as frozen with CompileBase
 	var models as ProductTrie
 	// held is the slot of the compiled module whose task reads the view, or noneSlot, and heldProducts its products, found
-	// once: empty exactly where held is noneSlot. It is a list of at most one, not an Option, because a read lends a place in
+	// once: empty exactly where held is noneSlot. It is a list of at most one because a read lends a place in
 	// them, and a match binding is not a place a function may lend.
 	var held as Count
 	var heldProducts as ModelList
@@ -1182,11 +1190,16 @@ end 'tablesOf'
 // nodeDecl is the declaration that the name or the type written at node, in the module of ms, is bound to: by the resolve,
 // or, for a type written Owner.member, which the resolve leaves unbound, by the stage of the check that found the typealias
 // it names.
-export function nodeDecl(p Project, ms ModuleState, node Count) returns Option with DeclRef
-	let bound = p.resolutionAt(modIndex(ms.module)).decls.copied(node)
-	if bound.isSome() then return bound
-	return ms.tables.memberDecl(node)
+export function nodeDecl(p Project, ms ModuleState, node Count) returns DeclRef throws Miss
+	if let bound = try p.resolutionAt(modIndex(ms.module)).decls.copied(node) 'bound'
+		return bound
+	end 'bound'
+	return try ms.tables.memberDecl(node)
 end 'nodeDecl'
+
+export function hasNodeDecl(p Project, ms ModuleState, node Count) returns bool
+	return p.resolutionAt(modIndex(ms.module)).decls.has(node) or ms.tables.hasMemberDecl(node)
+end 'hasNodeDecl'
 
 // lendProject lends sharedSlot of the tables to work of the project as a whole, which reads every other slot and holds no
 // module's parts.
@@ -1343,14 +1356,14 @@ export function moduleTypeSlot(p Project, module diag.ModuleID) returns borrowed
 	return p.types.slotAt(moduleSlot(module))
 end 'moduleTypeSlot'
 
-export function typeScratchRefusal(p Project, module diag.ModuleID, what String) returns Option with String
-	return p.types.slotAt(moduleSlot(module)).scratchRefusal(what)
+export function typeScratchRefusal(p Project, module diag.ModuleID, what String) throws TableRefusal
+	try p.types.slotAt(moduleSlot(module)).scratchRefusal(what)
 end 'typeScratchRefusal'
 
-export function funcScratchRefusal(p Project, module diag.ModuleID, what String) returns Option with String
-	return p.funcs.slotAt(moduleSlot(module)).scratchRefusal(what)
+export function funcScratchRefusal(p Project, module diag.ModuleID, what String) throws TableRefusal
+	try p.funcs.slotAt(moduleSlot(module)).scratchRefusal(what)
 end 'funcScratchRefusal'
 
-export function tablesScratchRefusal(p Project, module diag.ModuleID, what String) returns Option with String
-	return p.moduleAt(modIndex(module)).tables.scratchRefusal(what)
+export function tablesScratchRefusal(p Project, module diag.ModuleID, what String) throws TableRefusal
+	try p.moduleAt(modIndex(module)).tables.scratchRefusal(what)
 end 'tablesScratchRefusal'

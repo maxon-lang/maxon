@@ -7,10 +7,25 @@ end 'honouring'
 
 let unskipped = "none"
 
-function requireSkip(got Option with String, want String, what String)
-	let text = heldText(got, absent: unskipped)
-	if text != want then panic("{what} is \"{text}\", want \"{want}\"")
+function requireSkip(got String, want String, what String)
+	if got != want then panic("{what} is \"{got}\", want \"{want}\"")
 end 'requireSkip'
+
+// caseSkip is why the runner does not run the test for the host's target, or unskipped.
+function caseSkip(test SpecTest, honours RunHonours) returns String
+	try skipReasonFor(test, text: "", target: hostTarget(), honours: honours) otherwise (skipped) 'skipped'
+		return skipped.message()
+	end 'skipped'
+	return unskipped.clone()
+end 'caseSkip'
+
+// targetSkipText is why the test does not run for the target, or unskipped.
+function targetSkipText(test SpecTest, target ast.Target) returns String
+	try targetSkip(test, target: target) otherwise (skipped) 'skipped'
+		return skipped.message()
+	end 'skipped'
+	return unskipped.clone()
+end 'targetSkipText'
 
 function directed(directive String) returns SpecTest
 	var test = SpecTest.make("t")
@@ -21,16 +36,18 @@ end 'directed'
 // unsupportedTake has the run take the test with this key as the runner stages it for x64-linux: unsupported for the reason
 // skipReasonFor gives.
 function unsupportedTake(mutates tally SpecRun, key String, test SpecTest)
-	let target = ast.targetNamed("x64-linux")
-	if not target.isSome() then panic("x64-linux is no target of the compiler")
-	let reason = skipReasonFor(test, text: "", target: target.unwrap(), honours: tally.honours)
-	tally.take(SpecJob.make(0, key: key.clone(), test: test.clone(), listed: false, byHand: false, replayed: Option.none), result: TestResult.unsupported(heldText(reason, absent: unskipped)))
+	let target = targetOrPanic("x64-linux")
+	var reason = unskipped.clone()
+	try skipReasonFor(test, text: "", target: target, honours: tally.honours) otherwise (skipped) 'skipped'
+		reason = skipped.message()
+	end 'skipped'
+	tally.take(SpecJob.make(0, key: key.clone(), test: test.clone(), listed: false, byHand: false, replayed: JobReplay.notReplayed), result: TestResult.unsupported(reason))
 end 'unsupportedTake'
 
 test 'a spec test that names a capability of the host is skipped where the host lacks it and runs where it has it'
 	let test = directed("host: ipv6")
-	requireSkip(skipReasonFor(test, text: "", target: hostTarget(), honours: honouring(HostCapabilities.create(0))), want: ipv6Lacked, what: "the skip on a host without IPv6")
-	requireSkip(skipReasonFor(test, text: "", target: hostTarget(), honours: honouring([HostCapability.ipv6])), want: "none", what: "the skip on a host with IPv6")
+	requireSkip(caseSkip(test, honours: honouring(HostCapabilities.create(0))), want: ipv6Lacked, what: "the skip on a host without IPv6")
+	requireSkip(caseSkip(test, honours: honouring([HostCapability.ipv6])), want: "none", what: "the skip on a host with IPv6")
 end 'a spec test that names a capability of the host is skipped where the host lacks it and runs where it has it'
 
 test 'a held row skipped for a capability the host lacks is kept, and one that network: live leaves out is lost'
@@ -71,11 +88,19 @@ function requireNamedApart(reason String)
 	if tally.unsupported != 1 or named != "p ({reason})" then panic("the tally counts {tally.unsupported} unsupported on the target and names {named} skipped")
 end 'requireNamedApart'
 
+function requireHostSkip(run RunHonours, hosts HostCapabilities, want String, what String)
+	var text = unskipped.clone()
+	try run.hostSkipOf(hosts) otherwise (skip) 'skipped'
+		text = skip.message()
+	end 'skipped'
+	table.assertEqStr(text, expected: want, label: what)
+end 'requireHostSkip'
+
 test 'a program of the corpus that names a capability of the host is skipped for the host where it lacks it, apart from the target'
 	let needs = corpusExpectation("// host: ipv6")
-	requireSkip(honouring(HostCapabilities.create(0)).hostSkipOf(needs.hosts), want: ipv6Lacked, what: "the program's skip on a host without IPv6")
-	requireSkip(honouring([HostCapability.ipv6]).hostSkipOf(needs.hosts), want: "none", what: "the program's skip on a host with IPv6")
-	if hostCapabilityNamed("ipv7").isSome() then panic("a host line may name ipv7, which is no capability")
+	requireHostSkip(honouring(HostCapabilities.create(0)), hosts: needs.hosts, want: ipv6Lacked, what: "the program's skip on a host without IPv6")
+	requireHostSkip(honouring([HostCapability.ipv6]), hosts: needs.hosts, want: "none", what: "the program's skip on a host with IPv6")
+	if namesHostCapability("ipv7") then panic("a host line may name ipv7, which is no capability")
 end 'a program of the corpus that names a capability of the host is skipped for the host where it lacks it, apart from the target'
 
 test 'a skip for the run or the host is staged, sent by a worker and named apart from one for the target'
@@ -95,9 +120,9 @@ let wakeLacked = "needs a host with kernel waits that end within a quarter of a 
 
 function requireNeeded(capability HostCapability, lacked String)
 	let line = "host: {capability.rawValue}"
-	requireSkip(skipReasonFor(directed(line), text: "", target: hostTarget(), honours: honouring(HostCapabilities.create(0))), want: lacked, what: "a spec test's skip for `{line}`")
-	requireSkip(honouring(HostCapabilities.create(0)).hostSkipOf(corpusExpectation("// {line}").hosts), want: lacked, what: "a program's skip for `{line}`")
-	requireSkip(honouring([capability]).hostSkipOf(corpusExpectation("// {line}").hosts), want: "none", what: "a program's skip for `{line}` on a host that has it")
+	requireSkip(caseSkip(directed(line), honours: honouring(HostCapabilities.create(0))), want: lacked, what: "a spec test's skip for `{line}`")
+	requireHostSkip(honouring(HostCapabilities.create(0)), hosts: corpusExpectation("// {line}").hosts, want: lacked, what: "a program's skip for `{line}`")
+	requireHostSkip(honouring([capability]), hosts: corpusExpectation("// {line}").hosts, want: "none", what: "a program's skip for `{line}` on a host that has it")
 end 'requireNeeded'
 
 test 'openssl and submillisecond-wake are capabilities of the host, each with the reason a case that lacks it is skipped'
@@ -138,9 +163,9 @@ function opensslServes() returns bool
 	while digits < patchWord.byteLength() and patchWord.byteAt(digits) >= zeroByte and patchWord.byteAt(digits) <= nineByte 'digits'
 		digits = digits + 1
 	end 'digits'
-	let major = parseCount(parts.get(0)).unwrap()
-	let minor = parseCount(parts.get(1)).unwrap()
-	let patch = parseCount(patchWord.sliceBytes(0, endPos: digits)).unwrap()
+	let major = try parseCount(parts.get(0)) otherwise panic("openssl version says: {result.stdout}")
+	let minor = try parseCount(parts.get(1)) otherwise panic("openssl version says: {result.stdout}")
+	let patch = try parseCount(patchWord.sliceBytes(0, endPos: digits)) otherwise panic("openssl version says: {result.stdout}")
 	return major > opensslMajor or (major == opensslMajor and (minor > opensslMinor or (minor == opensslMinor and patch >= opensslPatch)))
 end 'opensslServes'
 
@@ -205,7 +230,7 @@ function stagedSkip(expect Expectation, options CorpusOptions) returns String
 end 'stagedSkip'
 
 test 'a program of the corpus that says network: live is skipped as a spec test is, and runs with the flag'
-	requireSkip(skipReasonFor(directed("network: live"), text: "", target: hostTarget(), honours: RunHonours.nothing()), want: networkLeftOut, what: "a spec test's skip without the flag")
+	requireSkip(caseSkip(directed("network: live"), honours: RunHonours.nothing()), want: networkLeftOut, what: "a spec test's skip without the flag")
 	let live = corpusExpectation("// network: live")
 	var process = TestProcess.start()
 	var options = CorpusOptions.new(process.options(project.findHome()))
@@ -224,7 +249,7 @@ test 'a run that only compiles honours network: live without the flag, for a spe
 	let honours = try probedHonours(options, jobs: Jobs.create(0), shared: SharedRuntime.none(process.registry.handle)) otherwise (refusal) 'refused'
 		panic("a run that only compiles probes nothing, and is refused: {refusal.message()}")
 	end 'refused'
-	requireSkip(skipReasonFor(directed("network: live"), text: "", target: hostTarget(), honours: honours), want: "none", what: "a spec test's skip in a run that only compiles")
+	requireSkip(caseSkip(directed("network: live"), honours: honours), want: "none", what: "a spec test's skip in a run that only compiles")
 	options.honours = honours.clone()
 	table.assertEqStr(stagedSkip(corpusExpectation("// network: live"), options: options), expected: unskipped, label: "a program's skip in a run that only compiles")
 	process.ended()
@@ -263,13 +288,13 @@ test 'the probe of ipv6 for wasm32-wasi finds none, since the target refuses the
 end 'the probe of ipv6 for wasm32-wasi finds none, since the target refuses the program that binds a socket'
 
 test 'a probe that ends other than present or absent fails the run, and is never read as absent'
-	requireSkip(Option.some(probeVerdictText(exitVerdict(probePresentExit, what: "the probe", stderr: ""))), want: "present", what: "the verdict of exit 0")
-	requireSkip(Option.some(probeVerdictText(exitVerdict(probeAbsentExit, what: "the probe", stderr: ""))), want: "absent", what: "the verdict of exit 1")
-	requireSkip(Option.some(probeVerdictText(exitVerdict(probeFailedExit, what: "the probe", stderr: "boom"))), want: "failed: the probe exited 2, which is neither 0 (present) nor 1 (absent); stderr: boom", what: "the verdict of exit 2")
+	requireSkip(probeVerdictText(exitVerdict(probePresentExit, what: "the probe", stderr: "")), want: "present", what: "the verdict of exit 0")
+	requireSkip(probeVerdictText(exitVerdict(probeAbsentExit, what: "the probe", stderr: "")), want: "absent", what: "the verdict of exit 1")
+	requireSkip(probeVerdictText(exitVerdict(probeFailedExit, what: "the probe", stderr: "boom")), want: "failed: the probe exited 2, which is neither 0 (present) nor 1 (absent); stderr: boom", what: "the verdict of exit 2")
 	let unstarted = probeVerdictText(probeVerdictOf(HostCapability.ipv6, runner: TargetRunner.wsl("/v/launcher"), ran: ExecutableRun.cannotStart("no wsl.exe")))
-	requireSkip(Option.some(unstarted), want: "failed: the probe of host: ipv6 through WSL did not start: no wsl.exe", what: "the verdict of a probe that did not start")
+	requireSkip(unstarted, want: "failed: the probe of host: ipv6 through WSL did not start: no wsl.exe", what: "the verdict of a probe that did not start")
 	let late = probeVerdictText(probeVerdictOf(HostCapability.ipv6, runner: TargetRunner.native, ran: ExecutableRun.timedOut("hung")))
-	requireSkip(Option.some(late), want: "failed: the probe of host: ipv6 through the host's own runner timed out: hung", what: "the verdict of a probe that timed out")
+	requireSkip(late, want: "failed: the probe of host: ipv6 through the host's own runner timed out: hung", what: "the verdict of a probe that timed out")
 end 'a probe that ends other than present or absent fails the run, and is never read as absent'
 
 test 'a run that only compiles compiles no probe and holds every capability present'
@@ -283,7 +308,7 @@ end 'a run that only compiles compiles no probe and holds every capability prese
 let fencedText = "generic\nwindows\n"
 
 function requireFence(test SpecTest, base String, target String, want String)
-	let got = heldText(fenceText(test, text: fencedText, base: base, target: targetOrPanic(target)), absent: unskipped)
+	let got = try fenceText(test, text: fencedText, base: base, target: targetOrPanic(target)) otherwise unskipped.clone()
 	if got != want then panic("the {base} block on {target} is \"{got}\", want \"{want}\"")
 end 'requireFence'
 
@@ -295,7 +320,7 @@ test 'a result block for a target replaces the unqualified one on that target al
 		test.fences.push(SpecFence.make(base.toLower(), line: 0, open: 0, start: 0, finish: 7, after: 8))
 	end 'eachKind'
 	for target in ast.knownTargets() 'eachTarget'
-		requireSkip(targetSkip(test, target: target), want: "none", what: "the skip on {target.name()}")
+		requireSkip(targetSkipText(test, target: target), want: "none", what: "the skip on {target.name()}")
 	end 'eachTarget'
 	for base in [stdoutFence, exitFence, stderrFence, compilerErrorFence, logTraceFence] 'eachBase'
 		requireFence(test, base: base, target: "x64-windows", want: "windows")
@@ -304,7 +329,7 @@ test 'a result block for a target replaces the unqualified one on that target al
 	end 'eachBase'
 	var windowsOnly = SpecTest.make("w")
 	windowsOnly.fences.push(SpecFence.make("Stdout:x64-windows", line: 0, open: 8, start: 8, finish: 15, after: 19))
-	requireSkip(targetSkip(windowsOnly, target: targetOrPanic("x64-linux")), want: "none", what: "the skip of a test with only a Windows block")
+	requireSkip(targetSkipText(windowsOnly, target: targetOrPanic("x64-linux")), want: "none", what: "the skip of a test with only a Windows block")
 	requireFence(windowsOnly, base: stdoutFence, target: "x64-linux", want: "none")
 	requireFence(windowsOnly, base: stdoutFence, target: "x64-windows", want: "windows")
 end 'a result block for a target replaces the unqualified one on that target alone, and every other target runs against the unqualified one'
@@ -375,7 +400,7 @@ function describedProgram(made TestDirectory, name String, source String) return
 	var test = SpecTest.make(name.clone())
 	test.directives.push(debugInfoDirective.clone())
 	var errs = diag.ErrorList.create(0)
-	let build = compileSpecSource(shared, exe: stagedExecutable(made.path, name: name, target: hostTarget()), test: test, program: CaseProgram.make(source.clone(), declaration: Option.none), options: specCaseOptions(shared.blankOptions(), test: test, verifies: false), errs: errs)
+	let build = compileSpecSource(shared, exe: stagedExecutable(made.path, name: name, target: hostTarget()), test: test, program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: test, verifies: false), errs: errs)
 	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
 	return SpecBuild.of(build.generated)
 end 'describedProgram'
@@ -510,7 +535,7 @@ function describes(made TestDirectory, shared SharedRuntime, name String, direct
 	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
 	var errs = diag.ErrorList.create(0)
 	let source = parsed.text.sliceBytes(parsed.test.sourceStart, endPos: parsed.test.sourceFinish)
-	_ = compileSpecSource(shared, exe: exe, test: parsed.test, program: CaseProgram.make(source.clone(), declaration: Option.none), options: specCaseOptions(shared.blankOptions(), test: parsed.test, verifies: false), errs: errs)
+	_ = compileSpecSource(shared, exe: exe, test: parsed.test, program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: parsed.test, verifies: false), errs: errs)
 	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
 	return existsAt(mxdbg.sidecarPathOf(exe))
 end 'describes'
@@ -654,7 +679,7 @@ function halfRuntimeOptions(made TestDirectory) returns Options
 	let runtime = made.madeBelow(project.runtimeDirName)
 	_ = writtenHere(made, name: "{project.runtimeDirName}/half.maxon", text: halfWrittenRuntime)
 	var options = made.process.options(project.findHome(), cache: TestCache.cold)
-	options.home.runtime = Option.some(runtime)
+	options.home.runtime = ast.HomePath.located(runtime)
 	return options
 end 'halfRuntimeOptions'
 
@@ -684,7 +709,7 @@ function firstRead(text String) returns project.SourceFileList
 end 'firstRead'
 
 test 'a later worker of a run that writes blocks refuses a spec file that it reads as another text than the first'
-	var run = TestRun.specs(unwrittenRun(SpecOptions.new(), before: PassedRows.create(0), host: hostTarget().name()), settings: toolchild.ChildSettings.create(0), rerun: StringArray.create(0), pins: HashPins.forRun(), progress: Option.none)
+	var run = TestRun.specs(unwrittenRun(SpecOptions.new(), before: PassedRows.create(0), host: hostTarget().name()), settings: toolchild.ChildSettings.create(0), rerun: StringArray.create(0), pins: HashPins.forRun(), progress: TestProgressHandle.unreported)
 	var fields = FieldWriter.new()
 	fields.text("blocks.md")
 	fields.text("first\n")
@@ -711,9 +736,9 @@ end 'hardText'
 function printedSpecText(made TestDirectory, shared SharedRuntime, name String, source String, text String) returns String
 	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(shared, exe: exe, test: SpecTest.make(name.clone()), program: CaseProgram.make(source.clone(), declaration: Option.some(specTextDeclaration(text, awaiting: Option.none))), options: specCaseOptions(shared.blankOptions(), test: SpecTest.make(name.clone()), verifies: false), errs: errs)
+	_ = compileSpecSource(shared, exe: exe, test: SpecTest.make(name.clone()), program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.declared(specTextDeclaration(text))), options: specCaseOptions(shared.blankOptions(), test: SpecTest.make(name.clone()), verifies: false), errs: errs)
 	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
-	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: made.path, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: 10000, pins: HashPins.forRun(), serial: 0, runEnd: Option.none) 'run'
+	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: made.path, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: 10000, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld) 'run'
 		ran(out) gives withoutCarriageReturns(out.stdout, loneToo: false)
 		leftRunning(_, _) panic("spec: the program {name} left a process running")
 		cannotStart(reason) panic("spec: the program {name} did not start: {reason}")
@@ -737,13 +762,13 @@ test 'fix gives back a one-file block without the constant that the runner decla
 	let block = "function main() returns ExitCode\n\treturn 0\nend 'main'"
 	let test = parsedCase("fixed", directives: "<!-- vectors: own/enc -->\n", source: "{block}\n", blocks: "```exitcode\n0\n```\n").test.clone()
 	let added = "\nfunction coreAnchor()\nend 'coreAnchor'"
-	let declaration = analysedSpecText(test)
+	let declaration = try analysedSpecText(test) otherwise panic("spec: the case with a vectors line declares no constant")
 	for after in ["", "{added}\n"] 'afters'
 		var files = project.SourceFileList.create(0)
-		files.push(project.SourceFile.make(fragmentToken, text: "{fragmentText(test, source: block, declaration: declaration)}{after}"))
-		let outcome = FixOutcome.undone(files, left: Option.none, said: "", rounds: 0)
+		files.push(project.SourceFile.make(fragmentToken, text: "{fragmentText(test, source: block, declaration: CaseDeclaration.declared(declaration.clone()))}{after}"))
+		let outcome = FixOutcome.undone(files, left: ExpectedCode.clean, said: "", rounds: 0)
 		let wanted = block.clone() if after == "" else "{block}\n{added}"
-		table.assertEqStr(fixedBlock(block, sections: SourceSections.create(0), outcome: outcome, declaration: declaration), expected: wanted, label: "the block fixed with `{after}` after the constant")
+		table.assertEqStr(fixedBlock(block, sections: SourceSections.create(0), outcome: outcome, declaration: CaseDeclaration.declared(declaration.clone())), expected: wanted, label: "the block fixed with `{after}` after the constant")
 	end 'afters'
 end 'fix gives back a one-file block without the constant that the runner declares after it, a declaration that a fix added below it kept'
 

@@ -32,10 +32,11 @@ type MachoPointerForm
 	end 'make'
 end 'MachoPointerForm'
 
-function machoPointerFormOf(encoding Count) returns Option with MachoPointerForm
-	if encoding == framePointerWide or encoding == framePointerSigned8 then return Option.some(MachoPointerForm.make(target.u64FieldBytes, isByWord: false))
-	if encoding == framePointerSigned4 then return Option.some(MachoPointerForm.make(target.u32FieldBytes, isByWord: false))
-	return Option.some(MachoPointerForm.make(target.u32FieldBytes, isByWord: true)) if encoding == framePointerByWord4 else Option.none
+function machoPointerFormOf(encoding Count) returns MachoPointerForm throws Miss
+	if encoding == framePointerWide or encoding == framePointerSigned8 then return MachoPointerForm.make(target.u64FieldBytes, isByWord: false)
+	if encoding == framePointerSigned4 then return MachoPointerForm.make(target.u32FieldBytes, isByWord: false)
+	if encoding == framePointerByWord4 then return MachoPointerForm.make(target.u32FieldBytes, isByWord: true)
+	throw Miss.notFound
 end 'machoPointerFormOf'
 
 enum MachoPointerRole
@@ -58,13 +59,33 @@ end 'MachoFramePointer'
 
 typealias MachoFramePointers = Array with MachoFramePointer
 
+// SaidForm is the form that a CIE says of one of the pointers of its FDEs, where it says one.
+union SaidForm
+	unsaid
+	said(form MachoPointerForm)
+
+	function stated() returns MachoPointerForm throws Miss
+		match self 'form'
+			said(held) then return held.clone()
+			unsaid then throw Miss.notFound
+		end 'form'
+	end 'stated'
+
+	function isSaid() returns bool
+		return match self 'form'
+			unsaid gives false
+			said gives true
+		end 'form'
+	end 'isSaid'
+end 'SaidForm'
+
 // MachoFrameForm is what a CIE says of the pointers of its FDEs, and its own pointer.
 type MachoFrameForm
 	var code as MachoPointerForm
-	var handlers as Option with MachoPointerForm
+	var handlers as SaidForm
 	var pointers as MachoFramePointers
 
-	static function make(consumes code MachoPointerForm, consumes handlers Option with MachoPointerForm, consumes pointers MachoFramePointers) returns MachoFrameForm
+	static function make(consumes code MachoPointerForm, consumes handlers SaidForm, consumes pointers MachoFramePointers) returns MachoFrameForm
 		return MachoFrameForm{code: code, handlers: handlers, pointers: pointers}
 	end 'make'
 end 'MachoFrameForm'
@@ -89,8 +110,8 @@ function machoFrameFormOf(file ByteArray, frame FrameRecord, what String) return
 	let length = try target.readUleb(file, at: table.successor(dataStep.next), bound: finish, what: what)
 	let data = try target.spanWithin(frame.span, at: distance(length.next, from: frame.span.start), length: length.value, what: what)
 	var pointers = MachoFramePointers.create(0)
-	var code = Option.none as Option with MachoPointerForm
-	var handlers = Option.none as Option with MachoPointerForm
+	var code = SaidForm.unsaid
+	var handlers = SaidForm.unsaid
 	var at = 0 as Count
 	for letter in table.itemsFrom(augmentation.toByteArray(), from: 1) 'letters'
 		// A signal's frame, and a function that signs its return address with the other key: neither has data.
@@ -98,9 +119,7 @@ function machoFrameFormOf(file ByteArray, frame FrameRecord, what String) return
 		if letter != 'P' and letter != 'L' and letter != 'R' then return unread
 		let encoding = try littleWithin(file, span: data, at: at, width: target.u8FieldBytes, what: what)
 		at = table.successor(at)
-		let form = machoPointerFormOf(encoding)
-		if not form.isSome() then return MachoFrameRead.unread("a pointer of the encoding {encoding}")
-		let read = form.unwrap().clone()
+		let read = try machoPointerFormOf(encoding) otherwise return MachoFrameRead.unread("a pointer of the encoding {encoding}")
 		if letter == 'P' 'personality'
 			if not pointers.isEmpty() then return unread
 			pointers.push(MachoFramePointer.make(target.sum(distance(data.start, from: frame.span.start), b: at), role: MachoPointerRole.personality, form: read))
@@ -109,16 +128,16 @@ function machoFrameFormOf(file ByteArray, frame FrameRecord, what String) return
 		end 'personality'
 		if read.isByWord then return MachoFrameRead.unread("a pointer of the encoding {encoding}")
 		if letter == 'L' 'handlers'
-			if handlers.isSome() then return unread
-			handlers = Option.some(read)
+			if handlers.isSaid() then return unread
+			handlers = SaidForm.said(read)
 		end 'handlers' else 'code'
-			if code.isSome() then return unread
-			code = Option.some(read)
+			if code.isSaid() then return unread
+			code = SaidForm.said(read)
 		end 'code'
 	end 'letters'
 	return match consumes code 'code'
-		some(form) gives MachoFrameRead.read(MachoFrameForm.make(form, handlers: handlers, pointers: pointers))
-		none gives unread
+		said(form) gives MachoFrameRead.read(MachoFrameForm.make(form, handlers: handlers, pointers: pointers))
+		unsaid gives unread
 	end 'code'
 end 'machoFrameFormOf'
 
@@ -128,10 +147,9 @@ function machoCodePointersOf(file ByteArray, frame FrameRecord, form MachoFrameF
 	let dataAt = target.sum(frameCodeAt, b: target.product(form.code.width as Count, b: 2))
 	let length = try target.readUleb(file, at: target.sum(frame.span.start, b: dataAt), bound: frame.span.finish(), what: what)
 	let data = try target.spanWithin(frame.span, at: distance(length.next, from: frame.span.start), length: length.value, what: what)
-	if form.handlers.isSome() 'handlers'
-		let held = form.handlers.clone().unwrap()
-		let table = try target.spanWithin(data, at: 0, length: held.width as Count, what: what)
-		pointers.push(MachoFramePointer.make(distance(table.start, from: frame.span.start), role: MachoPointerRole.handlers, form: held))
+	if let held = try form.handlers.stated() 'handlers'
+		let lsda = try target.spanWithin(data, at: 0, length: held.width as Count, what: what)
+		pointers.push(MachoFramePointer.make(distance(lsda.start, from: frame.span.start), role: MachoPointerRole.handlers, form: held))
 	end 'handlers'
 	return pointers
 end 'machoCodePointersOf'
@@ -176,15 +194,12 @@ type MachoUnwindBytes
 	end 'make'
 end 'MachoUnwindBytes'
 
-// machoUnwindBytesOf are none for a member that its relocations refuse.
-function machoUnwindBytesOf(file ByteArray, object MachoObject, map MachoMap, section Count, mutates parts ObjectParts, mutates steps StepBudget) returns Option with MachoUnwindBytes throws target.FieldError
-	let given = try machoRelocationsOf(file, object: object, map: map, section: section, parts: parts, steps: steps)
-	if parts.refused() then return Option.none
-	let contents = match table.itemAt(map.contents, at: section) 'contents'
-		some(span) gives span.clone()
-		none throws target.FieldError.impossible(unfilledSection, at: table.itemAt(object.sections, at: section).start)
+// machoUnwindBytesOf are a section of unwind information with the relocations that its object gives for it.
+function machoUnwindBytesOf(object MachoObject, map MachoMap, section Count, consumes given Relocations) returns MachoUnwindBytes throws target.FieldError
+	match table.itemAt(map.contents, at: section) 'contents'
+		held(span) then return MachoUnwindBytes.make(span.clone(), given: given)
+		takesNone then throw target.FieldError.impossible(unfilledSection, at: table.itemAt(object.sections, at: section).start)
 	end 'contents'
-	return Option.some(MachoUnwindBytes.make(contents, given: given))
 end 'machoUnwindBytesOf'
 
 // readMachoFrames cuts the object's call frames, and gives its FDEs in the order of their code.
@@ -192,9 +207,9 @@ function readMachoFrames(file ByteArray, object MachoObject, roles MachoRoles, m
 	let before = parts.sections.count()
 	for (i, role) in roles.enumerated() 'sections'
 		if not role.holds(MachoUnwind.callFrames) then continue 'sections'
-		let held = try machoUnwindBytesOf(file, object: object, map: map, section: i as Count, parts: parts, steps: steps)
-		if not held.isSome() then return MachoFrames.create(0)
-		let unwind = held.unwrap()
+		let given = try machoRelocationsOf(file, object: object, map: map, section: i as Count, parts: parts, steps: steps)
+		if parts.refused() then return MachoFrames.create(0)
+		let unwind = try machoUnwindBytesOf(object, map: map, section: i as Count, given: given)
 		let section = table.itemAt(object.sections, at: i as Count)
 		let holder = MachoFrameHolder.make(FrameSection.make(machoSectionText(section), contents: unwind.contents), address: section.address)
 		var voided = VoidedPlaces.new()
@@ -213,15 +228,13 @@ end 'readMachoFrames'
 
 function machoFrameOf(file ByteArray, entry SectionIndex, map MachoMap, parts ObjectParts) returns MachoFrame throws target.FieldError
 	let section = table.itemAt(parts.sections, at: entry as Count)
-	let bytes = section.contents.clone().unwrap()
+	let bytes = try section.contents.span() otherwise panic("objects: an entry of call frames without its bytes")
 	let address = try section.relocations.first() otherwise panic("objects: a frame without the relocation of its code")
 	let width = address.kind.width()
 	let length = try frameRangeOf(file, frame: bytes, width: width, what: machoRangeText)
-	let code = ownPlaceLedTo(address, parts: parts)
-	if not code.isSome() then panic("objects: a frame of no code")
-	let place = code.unwrap().clone()
-	try requireMachoRun(place, length: length, parts: parts, at: bytes.start)
-	return MachoFrame.make(map.addressOf(place.section, at: place.at), length: length, code: place, entry: entry, start: bytes.start)
+	let code = try ownPlaceLedTo(address, parts: parts) otherwise panic("objects: a frame of no code")
+	try requireMachoRun(code, length: length, parts: parts, at: bytes.start)
+	return MachoFrame.make(map.addressOf(code.section, at: code.at), length: length, code: code, entry: entry, start: bytes.start)
 end 'machoFrameOf'
 
 // requireMachoRun holds the code that a frame or a row is of to its section, whose pieces it has joined.
@@ -270,10 +283,7 @@ function machoFrameRelocations(file ByteArray, holder MachoFrameHolder, given Re
 				continue 'pointers'
 			end 'given'
 			if isVoid then continue 'pointers'
-			match try machoPlainPointer(file, holder: holder, place: place, pointer: pointer, map: map, parts: parts) 'plain'
-				some(relocation) then all.push(relocation.clone())
-				none then continue 'pointers'
-			end 'plain'
+			try takeMachoPlainPointer(file, holder: holder, place: place, pointer: pointer, map: map, parts: parts, all: all)
 		end 'pointers'
 	end 'entries'
 	if next < given.count() then throw strayRelocation(frames.contents.start, what: frames.what)
@@ -313,41 +323,38 @@ function machoGivenPointer(relocation Relocation, pointer MachoFramePointer, map
 	return relocation.clone()
 end 'machoGivenPointer'
 
-// machoPlainPointer is a pointer that holds how far it is from what it is to, none where it is to nothing.
-function machoPlainPointer(file ByteArray, holder MachoFrameHolder, place Count, pointer MachoFramePointer, map MachoMap, parts ObjectParts) returns Option with Relocation throws target.FieldError
+// takeMachoPlainPointer adds the relocation of a pointer that holds how far it is from what it is to, where it is to something.
+function takeMachoPlainPointer(file ByteArray, holder MachoFrameHolder, place Count, pointer MachoFramePointer, map MachoMap, parts ObjectParts, mutates all Relocations) throws target.FieldError
 	let contents = holder.frames.contents.clone()
 	let width = pointer.form.width
 	let held = ast.u64BitsToSigned(target.signExtended(try littleWithin(file, span: contents, at: place, width: width, what: holder.frames.what), bits: target.product(width as Count, b: target.bitsPerByte)))
-	if pointer.role == MachoPointerRole.handlers and held == 0 then return Option.none
+	if pointer.role == MachoPointerRole.handlers and held == 0 then return
 	let fault = target.FieldError.impossible("a pointer of {holder.frames.what} to no section", at: target.sum(contents.start, b: place))
 	if pointer.form.isByWord then throw fault
 	let ahead = try (target.sum(holder.address, b: place) as FullRangeInt) + held otherwise throw fault.clone()
 	let address = try ahead as Count otherwise throw fault.clone()
-	let found = map.sectionHolding(address)
-	if not found.isSome() then throw fault
-	let section = found.unwrap()
+	let section = try map.sectionHolding(address) otherwise throw fault
 	let offset = map.offsetIn(section, address: address)
 	let piece = map.pieceAt(section, offset: offset)
 	if table.itemAt(parts.sections, at: piece.index as Count).kind == SectionKind.discarded then throw fault
 	let relocation = map.reference(place as SectionOffset, place: OwnPlace.make(piece.index, at: distance(offset, from: piece.start) as SectionOffset), kind: machoPointerKind(pointer.form))
 	if pointer.role == MachoPointerRole.personality then try requireMachoPersonality(relocation, parts: parts, at: contents.start)
-	return Option.some(relocation)
-end 'machoPlainPointer'
+	all.push(relocation)
+end 'takeMachoPlainPointer'
 
 // machoLoadedPlace is the place in a section that an image holds to which a relocation leads, which must be one.
 function machoLoadedPlace(relocation Relocation, parts ObjectParts, at Count) returns OwnPlace throws target.FieldError
 	let fault = target.FieldError.impossible("an address of an unwind entry in no section of its object", at: at)
-	let place = ownPlaceLedTo(relocation, parts: parts)
-	if not place.isSome() then throw fault
-	let held = place.unwrap().clone()
-	if table.itemAt(parts.sections, at: held.section as Count).kind == SectionKind.discarded then throw fault
-	return held
+	let place = try ownPlaceLedTo(relocation, parts: parts) otherwise throw fault
+	if table.itemAt(parts.sections, at: place.section as Count).kind == SectionKind.discarded then throw fault
+	return place
 end 'machoLoadedPlace'
 
 // requireMachoPersonality holds a personality routine that the object defines to its code.
 function requireMachoPersonality(relocation Relocation, parts ObjectParts, at Count) throws target.FieldError
-	let section = sectionOf(table.itemAt(parts.symbols, at: relocation.symbol as Count).binding)
-	if section.isSome() and table.itemAt(parts.sections, at: section.unwrap() as Count).kind != SectionKind.code then throw target.FieldError.impossible("a personality routine that is no code", at: at)
+	if let section = try sectionOf(table.itemAt(parts.symbols, at: relocation.symbol as Count).binding) 'section'
+		if table.itemAt(parts.sections, at: section as Count).kind != SectionKind.code then throw target.FieldError.impossible("a personality routine that is no code", at: at)
+	end 'section'
 end 'requireMachoPersonality'
 
 // The fields of a row: its function, how long that is, how its frame is unwound, its personality routine and its LSDA.
@@ -407,9 +414,9 @@ function readMachoRows(file ByteArray, object MachoObject, roles MachoRoles, map
 	var runs = MachoRuns.create(0)
 	for (i, role) in roles.enumerated() 'sections'
 		if not role.holds(MachoUnwind.compactRows) then continue 'sections'
-		let held = try machoUnwindBytesOf(file, object: object, map: map, section: i as Count, parts: parts, steps: steps)
-		if not held.isSome() then return runs
-		let unwind = held.unwrap()
+		let given = try machoRelocationsOf(file, object: object, map: map, section: i as Count, parts: parts, steps: steps)
+		if parts.refused() then return runs
+		let unwind = try machoUnwindBytesOf(object, map: map, section: i as Count, given: given)
 		if unwind.contents.length mod machoRowBytes != 0 then throw target.FieldError.impossible("rows of unwind information that are not whole", at: table.itemAt(object.sections, at: i as Count).start)
 		var next = 0 as Count
 		for n in 0 upto unwind.contents.length / machoRowBytes 'rows'
@@ -417,10 +424,7 @@ function readMachoRows(file ByteArray, object MachoObject, roles MachoRoles, map
 			try steps.charge(1, at: bytes.start)
 			let own = try machoRowFieldsOf(unwind.given, next: next, base: target.product(n, b: machoRowBytes), at: bytes.start)
 			next = target.sum(next, b: own.count)
-			match try machoRowOf(file, bytes: bytes, fields: own, frames: frames, map: map, parts: parts) 'row'
-				some(row) then rows.push(row.clone())
-				none then break
-			end 'row'
+			try takeMachoRow(file, bytes: bytes, fields: own, frames: frames, map: map, parts: parts, rows: rows)
 			if parts.refused() then return runs
 		end 'rows'
 	end 'sections'
@@ -430,7 +434,7 @@ function readMachoRows(file ByteArray, object MachoObject, roles MachoRoles, map
 		let at = table.firstPlace(rows, key: frame.address)
 		if at < rows.count() and table.itemAt(rows, at: at).address == frame.address then continue 'frames'
 		let entry = machoFrameReference(parts, entry: frame.entry)
-		addMachoRow(parts, code: frame.code, contents: Option.none, relocations: [map.reference(machoRowFunctionAt as SectionOffset, place: frame.code, kind: RelocationKind.absolute64), entry])
+		addMachoRow(parts, code: frame.code, contents: SectionContents.takesNone, relocations: [map.reference(machoRowFunctionAt as SectionOffset, place: frame.code, kind: RelocationKind.absolute64), entry])
 		described.push(MachoRow.make(frame.address, length: frame.length, start: frame.start))
 	end 'frames'
 	described.sortBy(function(a MachoRow, b MachoRow) gives table.countOrder(a.address, b: b.address))
@@ -444,7 +448,7 @@ end 'readMachoRows'
 
 function addMachoRuns(rows MachoRows, map MachoMap, mutates runs MachoRuns)
 	for row in rows 'rows'
-		let section = map.sectionHolding(row.address).unwrap()
+		let section = try map.sectionHolding(row.address) otherwise panic("objects: an unwind entry of code in no section")
 		let first = map.offsetIn(section, address: row.address)
 		runs.push(MachoRun.make(section, first: first, last: target.sum(first, b: table.predecessor(row.length))))
 	end 'rows'
@@ -466,15 +470,35 @@ function requireMachoRowsApart(rows MachoRows) throws target.FieldError
 	end 'rows'
 end 'requireMachoRowsApart'
 
+// RowField is a field of an address in a row, which a relocation writes where the row names one.
+union RowField
+	unwritten
+	written(relocation Relocation)
+
+	function relocation() returns Relocation throws Miss
+		match self 'field'
+			written(held) then return held.clone()
+			unwritten then throw Miss.notFound
+		end 'field'
+	end 'relocation'
+
+	function isWritten() returns bool
+		return match self 'field'
+			unwritten gives false
+			written gives true
+		end 'field'
+	end 'isWritten'
+end 'RowField'
+
 // MachoRowFields are the relocations of one row, each by its field.
 type MachoRowFields
-	var code as Option with Relocation
-	var personality as Option with Relocation
-	var handlers as Option with Relocation
+	var code as RowField
+	var personality as RowField
+	var handlers as RowField
 	var count as Count
 
 	static function new() returns MachoRowFields
-		return MachoRowFields{code: Option.none, personality: Option.none, handlers: Option.none, count: 0}
+		return MachoRowFields{code: RowField.unwritten, personality: RowField.unwritten, handlers: RowField.unwritten, count: 0}
 	end 'new'
 end 'MachoRowFields'
 
@@ -489,11 +513,11 @@ function machoRowFieldsOf(given Relocations, next Count, base Count, at Count) r
 		if not isAbsolute(relocation.kind) then throw stray
 		fields.count = table.successor(fields.count)
 		if field == machoRowFunctionAt 'code'
-			fields.code = Option.some(relocation.clone())
+			fields.code = RowField.written(relocation.clone())
 		end 'code' else if field == machoRowPersonalityAt 'personality'
-			fields.personality = Option.some(relocation.clone())
+			fields.personality = RowField.written(relocation.clone())
 		end 'personality' else if field == machoRowHandlersAt 'handlers'
-			fields.handlers = Option.some(relocation.clone())
+			fields.handlers = RowField.written(relocation.clone())
 		end 'handlers' else 'stray'
 			throw stray
 		end 'stray'
@@ -501,21 +525,24 @@ function machoRowFieldsOf(given Relocations, next Count, base Count, at Count) r
 	return fields
 end 'machoRowFieldsOf'
 
-// machoRowOf adds the section of a row, and gives the code that it is of, none for a row of no length, which is of no code.
-function machoRowOf(file ByteArray, bytes target.FileSpan, fields MachoRowFields, frames MachoFrames, map MachoMap, mutates parts ObjectParts) returns Option with MachoRow throws target.FieldError
+// takeMachoRow adds the section of a row, and the code that it is of to the rows. A row of no length is of no code.
+function takeMachoRow(file ByteArray, bytes target.FileSpan, fields MachoRowFields, frames MachoFrames, map MachoMap, mutates parts ObjectParts, mutates rows MachoRows) throws target.FieldError
 	let what = "a row of unwind information"
 	let length = try littleWithin(file, span: bytes, at: machoRowLengthAt, width: target.u32FieldBytes, what: what)
 	let encoding = try littleWithin(file, span: bytes, at: machoRowEncodingAt, width: target.u32FieldBytes, what: what)
-	if length == 0 then return Option.none
+	if length == 0 then return
 	let mode = (encoding shr machoRowModeShift) and machoRowModeMask
-	if not fields.code.isSome() then throw target.FieldError.impossible("{what} of no function", at: bytes.start)
-	let code = try machoLoadedPlace(fields.code.clone().unwrap(), parts: parts, at: bytes.start)
+	var code as OwnPlace
+	match fields.code 'function'
+		written(relocation) then code = try machoLoadedPlace(relocation, parts: parts, at: bytes.start)
+		unwritten then throw target.FieldError.impossible("{what} of no function", at: bytes.start)
+	end 'function'
 	if table.itemAt(parts.sections, at: code.section as Count).kind != SectionKind.code then throw target.FieldError.impossible("{what} of no code", at: bytes.start)
 	if encoding != 0 and mode != machoRowFrameless and mode != machoRowDwarf and mode != machoRowFrame and mode != machoRowSignedFrame 'unknown'
 		parts.refuse(MemberRefusal.unknownUnwindRow(mode, section: "{machoLinkerSegment},{machoCompactUnwind}"))
-		return Option.none
+		return
 	end 'unknown'
-	if (encoding and machoRowPersonalityMask) != 0 or ((encoding and machoRowHasHandlers) != 0) != fields.handlers.isSome() then throw target.FieldError.impossible("the encoding of {what}", at: bytes.start)
+	if (encoding and machoRowPersonalityMask) != 0 or ((encoding and machoRowHasHandlers) != 0) != fields.handlers.isWritten() then throw target.FieldError.impossible("the encoding of {what}", at: bytes.start)
 	try requireMachoRun(code, length: length, parts: parts, at: bytes.start)
 	let address = map.addressOf(code.section, at: code.at)
 	var relocations = [map.reference(machoRowFunctionAt as SectionOffset, place: code, kind: RelocationKind.absolute64)]
@@ -527,18 +554,19 @@ function machoRowOf(file ByteArray, bytes target.FileSpan, fields MachoRowFields
 		relocations.push(machoFrameReference(parts, entry: frame.entry))
 	end 'dwarf'
 	match fields.personality 'personality'
-		some(held) then relocations.push(try machoRowPersonality(held, parts: parts, at: bytes.start))
-		none then try requireMachoNothing(file, bytes: bytes, at: machoRowPersonalityAt, what: what)
+		written(held) then relocations.push(try machoRowPersonality(held, parts: parts, at: bytes.start))
+		unwritten then try requireMachoNothing(file, bytes: bytes, at: machoRowPersonalityAt, what: what)
 	end 'personality'
-	if not fields.handlers.isSome() then try requireMachoNothing(file, bytes: bytes, at: machoRowHandlersAt, what: what)
+	if not fields.handlers.isWritten() then try requireMachoNothing(file, bytes: bytes, at: machoRowHandlersAt, what: what)
 	// Of a function that an FDE describes, the unwinder reads the LSDA that the FDE names.
-	if fields.handlers.isSome() and mode != machoRowDwarf 'handlers'
-		let held = fields.handlers.clone().unwrap()
-		relocations.push(map.reference(machoRowHandlersAt as SectionOffset, place: try machoLoadedPlace(held, parts: parts, at: bytes.start), kind: held.kind))
-	end 'handlers'
-	addMachoRow(parts, code: code, contents: Option.some(bytes.clone()), relocations: relocations)
-	return Option.some(MachoRow.make(address, length: length, start: bytes.start))
-end 'machoRowOf'
+	if mode != machoRowDwarf 'ownHandlers'
+		if let held = try fields.handlers.relocation() 'handlers'
+			relocations.push(map.reference(machoRowHandlersAt as SectionOffset, place: try machoLoadedPlace(held, parts: parts, at: bytes.start), kind: held.kind))
+		end 'handlers'
+	end 'ownHandlers'
+	addMachoRow(parts, code: code, contents: SectionContents.held(bytes.clone()), relocations: relocations)
+	rows.push(MachoRow.make(address, length: length, start: bytes.start))
+end 'takeMachoRow'
 
 // requireMachoNothing holds a field of an address that no relocation writes to be of none.
 function requireMachoNothing(file ByteArray, bytes target.FileSpan, at Count, what String) throws target.FieldError
@@ -564,7 +592,7 @@ function machoFrameReference(mutates parts ObjectParts, entry SectionIndex) retu
 	return Relocation.make(machoRowEncodingAt as SectionOffset, symbol: symbol, kind: RelocationKind.sectionRelative32, addend: 0, route: ReferenceRoute.itself)
 end 'machoFrameReference'
 
-function addMachoRow(mutates parts ObjectParts, code OwnPlace, consumes contents Option with target.FileSpan, consumes relocations Relocations)
+function addMachoRow(mutates parts ObjectParts, code OwnPlace, consumes contents SectionContents, consumes relocations Relocations)
 	let name = "{machoLinkerSegment},{machoCompactUnwind}"
 	var section = ObjectSection.make(name.clone(), family: name, orderKey: "", kind: SectionKind.compactRow, alignment: ast.wordBytes, size: machoRowBytes, contents: contents, isKept: false)
 	section.relocations = relocations

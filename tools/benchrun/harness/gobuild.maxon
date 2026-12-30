@@ -144,16 +144,30 @@ end 'GoSpec'
 export type GoBuild
 	export var executables as ExecutableMap
 	export var directory as FilePath
+	export var command as String
 	export var version as String
 
-	static function make(consumes executables ExecutableMap, directory FilePath, version String) returns Self
-		return Self{executables: executables, directory: directory.clone(), version: version.clone()}
+	static function make(consumes executables ExecutableMap, directory FilePath, command String, version String) returns Self
+		return Self{executables: executables, directory: directory.clone(), command: command.clone(), version: version.clone()}
 	end 'make'
+
+	// joined is the builds that one go command made of several packages into one directory, as one build.
+	export static function joined(builds GoBuilds) returns Self
+		var all = try builds.get(0).clone() otherwise panic("GoBuild.joined: no build")
+		for build in builds 'builds'
+			for (name, exe) in build.executables 'programs'
+				all.executables.upsert(name.clone(), value: exe.clone())
+			end 'programs'
+		end 'builds'
+		return all
+	end 'joined'
 
 	export function executable(variant String) returns String
 		return try executables.get(variant).clone() otherwise panic("GoBuild: no variant {variant} was built")
 	end 'executable'
 end 'GoBuild'
+
+export typealias GoBuilds = Array with GoBuild
 
 export function buildGoVariants(checkout Checkout, go String, spec GoSpec) returns GoBuild throws Failure
 	let env = goEnvironment(spec.targetEnv)
@@ -179,5 +193,5 @@ export function buildGoVariants(checkout Checkout, go String, spec GoSpec) retur
 		_ = try buildCached(building, exe: exe, stamp: stamp, what: "go build for the {variant.name} variant{spec.targetLabel}")
 		executables.upsert(variant.name.clone(), value: exe.path.clone())
 	end 'variants'
-	return GoBuild.make(executables, directory: spec.outDir, version: version)
+	return GoBuild.make(executables, directory: spec.outDir, command: go, version: version)
 end 'buildGoVariants'

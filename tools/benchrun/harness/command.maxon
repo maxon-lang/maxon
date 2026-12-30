@@ -1,5 +1,10 @@
 // A program that a harness runs to its end: what it is started with, and what it gave and used.
 
+export union CommandOutput
+	captured
+	file(value FilePath)
+end 'CommandOutput'
+
 // How long a program may take before it and every process it started are ended: a backstop against a hang, not a measure.
 export let buildDeadlineMs = 1200000 as WaitDeadlineMs
 
@@ -16,12 +21,12 @@ export type Command
 	// environment is added to this process's own.
 	export var environment as EnvMap
 	export var deadlineMs as WaitDeadlineMs
-	export var runEnd as Option with RunEnd.handle
+	export var runEnd as RunEndBinding
 	// outputTo takes standard output byte for byte, where it is not to be read as text.
-	export var outputTo as Option with FilePath
+	export var outputTo as CommandOutput
 
 	export static function make(program String, arguments StringArray) returns Self
-		return Self{program: program.clone(), arguments: arguments.clone(), directory: "", environment: EnvMap.create(), deadlineMs: buildDeadlineMs, runEnd: Option.none, outputTo: Option.none}
+		return Self{program: program.clone(), arguments: arguments.clone(), directory: "", environment: EnvMap.create(), deadlineMs: buildDeadlineMs, runEnd: RunEndBinding.unbound, outputTo: CommandOutput.captured}
 	end 'make'
 
 	export function text() returns String
@@ -36,8 +41,8 @@ export type Command
 		if directory != "" then config.workingDirectory = WorkingDirectory.at(FilePath.init(directory))
 		config.runEnd = runEnd.clone()
 		match outputTo 'output'
-			some(path) then config.standardOutput = OutputDestination.file(path.clone())
-			none then break
+			file(path) then config.standardOutput = OutputDestination.file(path.clone())
+			captured then break
 		end 'output'
 		let started = Clock.nowNanos()
 		let out = try config.run()
@@ -52,11 +57,11 @@ export type Completed
 	export var stderr as String
 	export var wallNanos as DurationNanos
 	// cpu and peakBytes are what the process used, where the system measured it.
-	export var cpu as Option with DurationNanos
-	export var peakBytes as Option with ByteCount
+	export var cpu as Reading with CpuTime
+	export var peakBytes as Reading with ByteCount
 
 	static function make(out MxCollectedOutput, wallNanos DurationNanos) returns Self
-		return Self{status: out.status.clone(), stdout: out.stdout.clone(), stderr: out.stderr.clone(), wallNanos: wallNanos, cpu: cpuOf(out.usage.cpu), peakBytes: peakOf(out.usage.peakResident)}
+		return Self{status: out.status.clone(), stdout: out.stdout.clone(), stderr: out.stderr.clone(), wallNanos: wallNanos, cpu: out.usage.cpu.clone(), peakBytes: out.usage.peakResident.clone()}
 	end 'make'
 
 	export function succeeded() returns bool
@@ -68,24 +73,6 @@ export type Completed
 		return "({status.description()}):\n{stdout}\n{stderr}"
 	end 'transcript'
 end 'Completed'
-
-function cpuOf(reading Reading with CpuTime) returns Option with DurationNanos
-	return match reading 'cpu'
-		value(time) gives Option.some(time.total())
-		unsupported or
-		denied or
-		ended gives Option.none
-	end 'cpu'
-end 'cpuOf'
-
-function peakOf(reading Reading with ByteCount) returns Option with ByteCount
-	return match reading 'peak'
-		value(bytes) gives Option.some(bytes)
-		unsupported or
-		denied or
-		ended gives Option.none
-	end 'peak'
-end 'peakOf'
 
 // unfinished says why a program gave no status.
 function unfinished(command Command, error MxSubprocessError) returns String

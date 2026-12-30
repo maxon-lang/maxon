@@ -52,26 +52,33 @@ type SlotAddrs
 			if x.op == ir.Opcode.opSlotAddr 'addr'
 				if not table.itemAt(kept, at: ir.slotAddrSlot(x)) then ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0 as ir.Word))
 			end 'addr' else if x.op == ir.Opcode.opLoadAt 'load'
-				let v = self.promotedSlot(ir.loadAtAddr(x))
-				if v.isSome() then ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v.unwrap()))
+				if let v = try self.promotedSlot(ir.loadAtAddr(x)) 'v'
+					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v))
+				end 'v'
 			end 'load' else if x.op == ir.Opcode.opLoadByteAt 'loadByte'
-				let v = self.promotedSlot(ir.loadByteAtAddr(x))
-				if v.isSome() then ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v.unwrap()))
+				if let v = try self.promotedSlot(ir.loadByteAtAddr(x)) 'v'
+					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v))
+				end 'v'
 			end 'loadByte' else if x.op == ir.Opcode.opStoreAt 'store'
-				let v = self.promotedSlot(ir.storeAtAddr(x))
-				if v.isSome() then ir.putInstr(f, k: k, x: ir.newStoreSlot(v.unwrap(), src: ir.storeAtSrc(x), borrow: false))
+				if let v = try self.promotedSlot(ir.storeAtAddr(x)) 'v'
+					ir.putInstr(f, k: k, x: ir.newStoreSlot(v, src: ir.storeAtSrc(x), borrow: false))
+				end 'v'
 			end 'store' else if x.op == ir.Opcode.opStoreByteAt 'storeByte'
-				let v = self.promotedSlot(ir.storeByteAtAddr(x))
-				if v.isSome() then ir.putInstr(f, k: k, x: ir.newStoreSlot(v.unwrap(), src: ir.storeByteAtSrc(x), borrow: false))
+				if let v = try self.promotedSlot(ir.storeByteAtAddr(x)) 'v'
+					ir.putInstr(f, k: k, x: ir.newStoreSlot(v, src: ir.storeByteAtSrc(x), borrow: false))
+				end 'v'
 			end 'storeByte' else if x.op == ir.Opcode.opVecLoad 'vectorLoad'
-				let v = self.promotedSlot(ir.vecLoadAddr(x))
-				if v.isSome() then ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v.unwrap()))
+				if let v = try self.promotedSlot(ir.vecLoadAddr(x)) 'v'
+					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: v))
+				end 'v'
 			end 'vectorLoad' else if x.op == ir.Opcode.opVecStore 'vectorStore'
-				let v = self.promotedSlot(ir.vecStoreAddr(x))
-				if v.isSome() then ir.putInstr(f, k: k, x: ir.newStoreSlot(v.unwrap(), src: ir.vecStoreSrc(x), borrow: false))
+				if let v = try self.promotedSlot(ir.vecStoreAddr(x)) 'v'
+					ir.putInstr(f, k: k, x: ir.newStoreSlot(v, src: ir.vecStoreSrc(x), borrow: false))
+				end 'v'
 			end 'vectorStore' else if ir.ownsArrayPlace(x) 'own'
-				let v = self.promotedSlot(ir.ownAtBase(x))
-				if v.isSome() then ir.putInstr(f, k: k, x: ir.newOwnSlot(x.dst, slot: v.unwrap(), src: ir.ownedArray(x), packed: ir.ownAtPacked(x)))
+				if let v = try self.promotedSlot(ir.ownAtBase(x)) 'v'
+					ir.putInstr(f, k: k, x: ir.newOwnSlot(x.dst, slot: v, src: ir.ownedArray(x), packed: ir.ownAtPacked(x)))
+				end 'v'
 			end 'own'
 		end 'rewrite'
 		return true
@@ -157,18 +164,16 @@ type SlotAddrs
 	end 'keepRead'
 
 	// promotedSlot is the slot whose address addr is, where that slot is made loads and stores.
-	function promotedSlot(addr ir.Reg) returns Option with Count
+	function promotedSlot(addr ir.Reg) returns Count throws Miss
 		let slot = table.itemAt(slotOfReg, at: ir.regIndex(addr))
-		if slot == noSlotAddr or table.itemAt(kept, at: slot - 1) then return Option.none
-		return Option.some(slot - 1)
+		if slot == noSlotAddr or table.itemAt(kept, at: slot - 1) then throw Miss.notFound
+		return slot - 1
 	end 'promotedSlot'
 
 	// debugSlot is promotedSlot of the place offset past addr, as ir.nameSlots takes it.
 	function debugSlot(addr ir.Reg, offset Count) returns Count
-		return match self.promotedSlot(addr) 'slot'
-			some(v) gives v if offset == 0 else ir.noBinding
-			none gives ir.notInSlot
-		end 'slot'
+		let v = try self.promotedSlot(addr) otherwise return ir.notInSlot
+		return v if offset == 0 else ir.noBinding
 	end 'debugSlot'
 end 'SlotAddrs'
 
@@ -194,8 +199,9 @@ end 'promotableKind'
 // registersOfKind is whether the register x defines, and each register x reads from the place from on (reads holds what
 // x reads), is of kind.
 function registersOfKind(f ir.IrFunction, x ir.Instr, reads ir.RegList, from Count, kind ir.IrKind) returns bool
-	let defined = ir.instrDef(x)
-	if defined.isSome() and kindOf(f, r: defined.unwrap()) != kind then return false
+	if let defined = try ir.instrDef(x) 'defined'
+		if kindOf(f, r: defined) != kind then return false
+	end 'defined'
 	for i in from upto reads.count() 'reads'
 		if kindOf(f, r: table.itemAt(reads, at: i)) != kind then return false
 	end 'reads'

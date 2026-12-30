@@ -1,3 +1,8 @@
+union ProcThread
+	running(value String)
+	idle
+end 'ProcThread'
+
 // asyncTracedSource starts two green threads that each sleep, and awaits both: every kind of event a green thread's life has
 // but a preemption.
 let asyncTracedSource = "typealias Integer = int(i64.min to i64.max)\n\nfunction napper(n Integer) returns Integer\n\tsleep(1)\n\treturn n\nend 'napper'\n\nfunction main() returns ExitCode\n\tlet first = async napper(1)\n\tlet second = async napper(2)\n\tlet one = await first\n\t_ = await second\n\treturn try one as ExitCode otherwise panic(\"out of range\")\nend 'main'\n"
@@ -31,15 +36,15 @@ enum TracedState
 	ended
 end 'TracedState'
 
-// nextState is the state the event name leaves a green thread in from from, in Go's order, or none where that order forbids it.
-function nextState(from TracedState, name String) returns Option with TracedState
-	if from == TracedState.runnable and name == "GoStart" then return Option.some(TracedState.running)
-	if from == TracedState.blocked and name == "GoUnblock" then return Option.some(TracedState.runnable)
-	if from != TracedState.running then return Option.none
-	if name == "GoSched" or name == "GoPreempt" or name == "GoSysBlock" then return Option.some(TracedState.runnable)
-	if name == "GoSleep" or name.startsWith("GoBlock") then return Option.some(TracedState.blocked)
-	if name == "GoEnd" then return Option.some(TracedState.ended)
-	return Option.none
+// nextState is the state the event name leaves a green thread in from from, in Go's order, throwing where that order forbids it.
+function nextState(from TracedState, name String) returns TracedState throws Miss
+	if from == TracedState.runnable and name == "GoStart" then return TracedState.running
+	if from == TracedState.blocked and name == "GoUnblock" then return TracedState.runnable
+	if from != TracedState.running then throw Miss.notFound
+	if name == "GoSched" or name == "GoPreempt" or name == "GoSysBlock" then return TracedState.runnable
+	if name == "GoSleep" or name.startsWith("GoBlock") then return TracedState.blocked
+	if name == "GoEnd" then return TracedState.ended
+	throw Miss.notFound
 end 'nextState'
 
 // TracedGreen is a green thread of a trace, by the id its lines give, and the state its events so far leave it in.
@@ -59,9 +64,9 @@ typealias TracedGreens = Array with TracedGreen
 type TracedProc
 	var id as String
 	var started as bool
-	var green as Option with String
+	var green as ProcThread
 
-	static function make(consumes id String, started bool, consumes green Option with String) returns TracedProc
+	static function make(consumes id String, started bool, consumes green ProcThread) returns TracedProc
 		return TracedProc{id: id, started: started, green: green}
 	end 'make'
 end 'TracedProc'
@@ -98,14 +103,11 @@ type TraceOrder
 		let id = (try fields.get(1).cutPrefix(traceGreenPrefix) otherwise panic("async trace: {sink}: the line {line} names no green thread")).clone()
 		if not offProcessor.contains(name) 'onProcessor'
 			self.checkRuns(line, proc: fields.get(2), name: name, green: id, sink: sink)
-			self.holds(fields.get(2), started: true, green: Option.some(id.clone()) if name == "GoStart" else Option.none)
+			self.holds(fields.get(2), started: true, green: ProcThread.running(id.clone()) if name == "GoStart" else ProcThread.idle)
 		end 'onProcessor'
 		for i in 0 upto greens.count() 'known'
 			if greens.get(i).id == id 'found'
-				let next = match consumes nextState(greens.get(i).state, name: name) 'next'
-					some(state) gives state
-					none gives panic("async trace: {sink}: {line} comes out of Go's order")
-				end 'next'
+				let next = try nextState(greens.get(i).state, name: name) otherwise panic("async trace: {sink}: {line} comes out of Go's order")
 				if next == TracedState.ended then ended = try ended + 1 otherwise panic("async trace: more ends than lines")
 				greens.set(i, value: TracedGreen.make(id, state: next))
 				return
@@ -120,7 +122,7 @@ type TraceOrder
 		let starts = name == "ProcStart"
 		if not starts and name != "ProcStop" then panic("async trace: {sink}: the line {line} is no processor's event")
 		if self.isStarted(proc) == starts then panic("async trace: {sink}: {line} is of a processor that the trace has {"started" if starts else "stopped"} already")
-		self.holds(proc, started: starts, green: Option.none)
+		self.holds(proc, started: starts, green: ProcThread.idle)
 	end 'stepProc'
 
 	// checkRuns holds the line of an event of a green thread to its processor: started, and with no other green thread's run on it, nor for
@@ -130,8 +132,8 @@ type TraceOrder
 		for held in procs 'known'
 			if held.id != proc then continue 'known'
 			let own = match held.green 'last'
-				some(last) gives last == green and name != "GoStart"
-				none gives true
+				running(last) gives last == green and name != "GoStart"
+				idle gives true
 			end 'last'
 			if not own then panic("async trace: {sink}: {line} is of a processor that the trace last gave to a green thread that has not left it")
 		end 'known'
@@ -146,7 +148,7 @@ type TraceOrder
 	end 'isStarted'
 
 	// holds takes what a processor runs from now: the green thread that starts on it, or none.
-	function holds(mutates self, proc String, started bool, consumes green Option with String)
+	function holds(mutates self, proc String, started bool, consumes green ProcThread)
 		for i in 0 upto procs.count() 'known'
 			if procs.get(i).id != proc then continue 'known'
 			procs.set(i, value: TracedProc.make(proc.clone(), started: started, green: green))

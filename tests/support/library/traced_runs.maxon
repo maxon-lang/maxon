@@ -8,22 +8,26 @@
 // with: library/traced_reports
 
 #if os(Linux)
-	// heldChildOf stops the one thread of the runner's child at a trace of this thread's, none where the child was not to be held.
-	export function heldChildOf(pid Pid) returns Option with ProcessTrace
+	export enum HeldChildMiss implements Error
+		notHeld
+	end 'HeldChildMiss'
+
+	// heldChildOf stops the one thread of the runner's child at a trace of this thread's, and throws where the child was not to be held.
+	export function heldChildOf(pid Pid) returns ProcessTrace throws HeldChildMiss
 		if not Scheduler.pinToMachine() then panic("the test has no machine to trace from")
 		var trace = ProcessTrace.create()
 		let thread = pid as DebuggeeThreadId
-		if trace.seize(thread) and trace.interrupt(thread) and stopIn(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))).isSome() then return Option.some(trace)
+		if trace.seize(thread) and trace.interrupt(thread) and hasStop(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))) then return trace
 		trace.close()
-		return Option.none
+		throw HeldChildMiss.notHeld
 	end 'heldChildOf'
 
 	// letGoOf takes the end that the trace of the runner's child holds back, which gives the child's status to the runner.
 	export function letGoOf(consumes trace ProcessTrace, pid Pid)
 		var held = trace
-		let ended = endIn(held.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(pid as DebuggeeThreadId)))
+		let ended = hasEnd(held.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(pid as DebuggeeThreadId)))
 		held.close()
-		if not ended.isSome() then panic("the end of the child {pid} was not reported to its tracer within {boundMs} ms")
+		if not ended then panic("the end of the child {pid} was not reported to its tracer within {boundMs} ms")
 	end 'letGoOf'
 
 	// statusSaid is what became of the status of a child whose run has thrown its end, read from /proc, since a look through a handle would

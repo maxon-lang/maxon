@@ -46,7 +46,7 @@ function optionNumber(argument String, option String) returns Count throws CiFau
 end 'optionNumber'
 
 // `fallback` is the repository where the arguments name none.
-function greenRequest(arguments StringArray, fallback Option with String) returns GreenRequest throws CiFault
+function greenRequest(arguments StringArray, fallback SuppliedText) returns GreenRequest throws CiFault
 	var places = StringArray.create(0)
 	var timeout = defaultTimeoutMinutes
 	var poll = defaultPollSeconds
@@ -70,8 +70,8 @@ function greenRequest(arguments StringArray, fallback Option with String) return
 		repository = places.last().clone()
 	end 'named' else 'environment'
 		match fallback 'repository'
-			some(name) then repository = name.clone()
-			none then throw CiFault.failed("no repository given")
+			given(name) then repository = name.clone()
+			omitted then throw CiFault.failed("no repository given")
 		end 'repository'
 	end 'environment'
 	return GreenRequest.make(places.first().clone(), repository: repository, timeout: timeout, poll: poll)
@@ -135,19 +135,19 @@ end 'lookAtPending'
 function lookAtRuns(mutates github G, request GreenRequest) uses G returns Look throws CiFault where G implements GitHub
 	let answer = try github.get("repos/{request.repository}/actions/workflows/ci.yml/runs?head_sha={queryValue(request.commit)}&per_page=100")
 	var runs = 0 as Count
-	var unfinished = Option.none as Option with String
+	var unfinished = SuppliedText.omitted
 	for run in try listOf(answer, node: answer.root, name: "workflow_runs") 'runs'
 		let event = try textOf(answer, node: run, name: "event")
 		if event == "pull_request" then continue 'runs'
 		runs = try runs + 1 otherwise panic("lookAtRuns: a run past the most")
 		let status = try textOf(answer, node: run, name: "status")
-		if not unfinished.isSome() and status != "completed" then unfinished = Option.some(try textOf(answer, node: run, name: "html_url"))
+		if not unfinished.isGiven() and status != "completed" then unfinished = SuppliedText.given(try textOf(answer, node: run, name: "html_url"))
 	end 'runs'
 	let commit = request.commit.clone()
 	if runs == 0 then return Look.waiting("no ci.yml run for {commit} yet")
 	match unfinished 'unfinished'
-		some(url) then return Look.waiting("waiting for CI on {commit}: {url} is not finished")
-		none then return Look.stopped("::error title=No CI verdict for the tagged commit::ci.yml's runs of {commit} finished without publishing {VerdictContext}. A release relies on CI's verdict on the tagged commit: push it to a branch CI runs on (main, release/X.Y.Z), or dispatch it: gh workflow run ci.yml --ref <branch>, then tag once it is green.")
+		given(url) then return Look.waiting("waiting for CI on {commit}: {url} is not finished")
+		omitted then return Look.stopped("::error title=No CI verdict for the tagged commit::ci.yml's runs of {commit} finished without publishing {VerdictContext}. A release relies on CI's verdict on the tagged commit: push it to a branch CI runs on (main, release/X.Y.Z), or dispatch it: gh workflow run ci.yml --ref <branch>, then tag once it is green.")
 	end 'unfinished'
 end 'lookAtRuns'
 
@@ -183,7 +183,8 @@ function greenCommand(args StringArray) returns ExitCode
 	var github = liveGitHub()
 	var time = SystemTime.make()
 	var log = ActionsLog.ofEnvironment()
-	let request = try greenRequest(args, fallback: environmentSetting("GITHUB_REPOSITORY")) otherwise (fault) 'refused'
+	let fallback = try SuppliedText.given(environmentSetting("GITHUB_REPOSITORY")) otherwise SuppliedText.omitted
+	let request = try greenRequest(args, fallback: fallback) otherwise (fault) 'refused'
 		return stoppedBy("green", fault: fault, log: log)
 	end 'refused'
 	return try waitForGreen(request, github: github, time: time, log: log) otherwise (fault) 'failed'

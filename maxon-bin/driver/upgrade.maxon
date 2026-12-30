@@ -116,13 +116,16 @@ function installOrigin(home ast.Home) returns InstallOrigin
 	let exe = try Process.executablePath() otherwise return InstallOrigin.unlocated
 	let executable = exe.path.clone()
 	if isInHomebrewKeg(executable) then return InstallOrigin.homebrewKeg(executable.clone())
-	let library = match home.library 'library'
-		some(dir) gives dir.clone()
-		none gives ""
+	var library as String
+	match home.library 'library'
+		located(found) then library = found.clone()
+		absent then return InstallOrigin.unrecognised(executable.clone())
 	end 'library'
-	if library == "" then return InstallOrigin.unrecognised(executable.clone())
 	let root = project.parentDir(library)
-	if home.inCheckout() then return InstallOrigin.sourceCheckout(project.parentDir(home.compiler.clone().unwrap()))
+	match home.compiler 'compiler'
+		located(dir) then return InstallOrigin.sourceCheckout(project.parentDir(dir))
+		absent then break
+	end 'compiler'
 	if project.samePlace(project.parentDir(executable), b: FilePath.joinedSpelling(root, name: scriptInstallBinDirName)) then return InstallOrigin.scriptInstall(root.clone())
 	return InstallOrigin.unrecognised(executable.clone())
 end 'installOrigin'
@@ -221,9 +224,7 @@ function upgradeScriptInstall(root String, dryRun bool) returns ExitCode
 	environment.set(commandline.installRootVariable, value: root)
 	if hostIsWindows() 'windows'
 		let noPowerShell = "Windows PowerShell, which runs the install script, is looked for under the absolute directory {systemRootVariable} names, and it names none here"
-		let found = windowsPowerShell()
-		if not found.isSome() then return refuseUpgrade(noPowerShell)
-		let shell = found.unwrap()
+		let shell = try windowsPowerShell() otherwise return refuseUpgrade(noPowerShell)
 		environment.set(powerShellModulePathVariable, value: shell.modules)
 		let script = "{presumeScriptFailed}; & ([scriptblock]::Create((irm {windowsInstallScriptUrl}))) {noPathUpdateSwitch}; {forwardScriptStatus}"
 		let installer = UpgradeStep.make(shell.program.clone(), arguments: argumentsEndingIn(powerShellOptions, last: script))

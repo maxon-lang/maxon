@@ -24,12 +24,12 @@ end 'chargedFrame'
 
 let runBilledNanos = 125000000 as Count
 
-function cpuRunEnded(consumes ending ProfileEnding, consumes durationNanos Option with Count, consumes bill CpuBill, minPercent ProfileShare = 0.0) returns ProfileRun
-	return ProfileRun.make("app.exe", ending: ending, kind: ProfileRunKind.cpu(100, durationNanos: durationNanos, lostSamples: 0, foreignLibraries: false, bill: bill), minPercent: minPercent)
+function cpuRunEnded(consumes ending ProfileEnding, consumes durationNanos CpuDuration, consumes bill CpuBill, minPercent ProfileShare = 0.0) returns ProfileRun
+	return ProfileRun.make("app.exe", ending: ending, kind: ProfileRunKind.cpu(100, duration: durationNanos, lostSamples: 0, foreignLibraries: false, bill: bill), minPercent: minPercent)
 end 'cpuRunEnded'
 
 function completedRun(minPercent ProfileShare = 0.0, durationNanos Count = 100000000) returns ProfileRun
-	return cpuRunEnded(ProfileEnding.exited(Option.some(0 as Count)), durationNanos: Option.some(durationNanos), bill: CpuBill.billed(runBilledNanos, withChildren: true), minPercent: minPercent)
+	return cpuRunEnded(ProfileEnding.exited(SeenExit.exitCode(0)), durationNanos: CpuDuration.lasted(durationNanos), bill: CpuBill.billed(runBilledNanos, withChildren: true), minPercent: minPercent)
 end 'completedRun'
 
 function sampleSet() returns ProfileAccumulator
@@ -107,7 +107,7 @@ test 'samples that were lost are no samples taken, however many'
 end 'samples that were lost are no samples taken, however many'
 
 test 'a run ended at its captures says so in place of an exit code, and is not partial'
-	let report = sampleSet().finish(cpuRunEnded(ProfileEnding.atCaptures(200), durationNanos: Option.none, bill: CpuBill.billed(runBilledNanos, withChildren: false)))
+	let report = sampleSet().finish(cpuRunEnded(ProfileEnding.atCaptures(200), durationNanos: CpuDuration.cutShort, bill: CpuBill.billed(runBilledNanos, withChildren: false)))
 	if not report.text().startsWith("profile: app.exe\nended at 200 captures: the profile ended the program, as --captures= asks, so this profile describes the part that ran\nsamples: 23 at 100 Hz\ncpu billed: 0.125s from the program's start to its end, its start and the profile's own cost in it included\n") then panic("profile report: a run ended at its captures does not say so:\n{report.text()}")
 	expectNeither("a run ended at its captures has an exit code", report: report, inText: "target exit code", inJson: "targetExitCode")
 	if report.text().contains("PARTIAL") then panic("profile report: a run ended at its captures is partial")
@@ -115,7 +115,7 @@ test 'a run ended at its captures says so in place of an exit code, and is not p
 end 'a run ended at its captures says so in place of an exit code, and is not partial'
 
 test 'a run cut off is partial and has no exit code'
-	let report = sampleSet().finish(cpuRunEnded(ProfileEnding.stillRunning, durationNanos: Option.none, bill: CpuBill.ungiven))
+	let report = sampleSet().finish(cpuRunEnded(ProfileEnding.stillRunning, durationNanos: CpuDuration.cutShort, bill: CpuBill.ungiven))
 	if not report.text().contains("PARTIAL: the program was still running when sampling stopped — this profile describes the part that ran\n") then panic("profile report: a cut off run is not partial")
 	expectNeither("a cut off run has an exit code", report: report, inText: "target exit code", inJson: "targetExitCode")
 	if not report.json().contains("\"runCompleted\":false") then panic("profile report: a cut off run is complete in its json")

@@ -27,9 +27,10 @@ extension Writer
 				var needs = Reach.new()
 				_ = try shapes.functionShape(id, reach: needs) otherwise panic("safeffigen: a function that was found is not")
 				needs.keep()
-				let why = self.inTheWay(needs, own: Option.none)
-				if why.isSome() 'apart'
-					self.keepApart(f.name, why: why.unwrap())
+				try self.requireNothingInTheWay(needs, own: Asked.needsAlone) otherwise (left) 'apart'
+					match left 'why'
+						because(why) then self.keepApart(f.name, why: why.clone())
+					end 'why'
 					continue 'functions'
 				end 'apart'
 			end 'new'
@@ -65,20 +66,19 @@ extension Writer
 		return not present.declares(shapes.nameOf(key))
 	end 'isWritten'
 
-	// clashWithDirectory is why a new file cannot be written beside what its directory declares, or none. What the directory
-	// declares as the header has it is left to it, and the comparison holds it to the header.
-	function clashWithDirectory() returns Option with String
-		if present.declares(request.typeName) or present.declaresElsewhere(request.typeName) then return Option.some("the directory declares `{request.typeName}` already: give the library a directory of its own, or its foreign type another name")
-		let libraryKind = present.kindOf(libraryName)
-		if present.declaresElsewhere(libraryName) or libraryKind.isSome() and libraryKind.unwrap() != Declared.constant then return Option.some(self.takenText(libraryName))
+	// requireNoClash throws where a new file cannot be written beside what its directory declares. What the directory declares as
+	// the header has it is left to it, and the comparison holds it to the header.
+	function requireNoClash() throws LeftOut
+		if present.declares(request.typeName) or present.declaresElsewhere(request.typeName) then throw LeftOut.because("the directory declares `{request.typeName}` already: give the library a directory of its own, or its foreign type another name")
+		let isLibraryTaken = try (present.kindOf(libraryName) != Declared.constant) otherwise false
+		if present.declaresElsewhere(libraryName) or isLibraryTaken then throw LeftOut.because(self.takenText(libraryName))
 		for at in order 'items'
 			let key = table.itemAt(reach.items, at: at).key.clone()
 			let name = shapes.nameOf(key)
-			let held = present.kindOf(name)
-			if present.declaresElsewhere(name) or held.isSome() and not isHeldAs(key.kind, held: held.unwrap()) then return Option.some(self.takenText(name))
+			let isTaken = try (not isHeldAs(key.kind, held: present.kindOf(name))) otherwise false
+			if present.declaresElsewhere(name) or isTaken then throw LeftOut.because(self.takenText(name))
 		end 'items'
-		return Option.none
-	end 'clashWithDirectory'
+	end 'requireNoClash'
 
 	function takenText(name String) returns String
 		let held = self.elsewhereText(present.whereElsewhere(name, isFunction: false)) if present.declaresElsewhere(name) else "declared there for something else in this directory"
@@ -89,67 +89,78 @@ extension Writer
 	function setsAside(mutates self, item Item) returns bool
 		if setAside.has(item.key.text()) then return true
 		let name = shapes.nameOf(item.key)
-		let held = present.kindOf(name)
-		if held.isSome() and isHeldAs(item.key.kind, held: held.unwrap()) then return false
+		if let held = try present.kindOf(name) 'held'
+			if isHeldAs(item.key.kind, held: held) then return false
+		end 'held'
 		var needs = Reach.new()
 		needs.add(item)
-		let why = self.inTheWay(needs, own: Option.some(item.key.clone()))
-		if not why.isSome() then return false
-		setAside.insert(item.key.text(), value: true)
-		self.keepApart(name, why: why.unwrap())
-		return true
+		try self.requireNothingInTheWay(needs, own: Asked.about(item.key.clone())) otherwise (left) 'apart'
+			setAside.insert(item.key.text(), value: true)
+			match left 'why'
+				because(why) then self.keepApart(name, why: why.clone())
+			end 'why'
+			return true
+		end 'apart'
+		return false
 	end 'setsAside'
 
-	// inTheWay is why what needs asks for cannot be added, or none, own being the item that is asked about where it is one. A
-	// constant that needs reaches only through the type of its enum is none of what is needed.
-	function inTheWay(mutates self, mutates needs Reach, own Option with ItemKey) returns Option with String
+	// requireNothingInTheWay throws where what needs asks for cannot be added. A constant that needs reaches only through the type
+	// of its enum is none of what is needed.
+	function requireNothingInTheWay(mutates self, mutates needs Reach, own Asked) throws LeftOut
 		var values = EnumeratorValues.new()
 		_ = expandItems(shapes, reach: needs, first: 0, present: present, partial: partialEnums, values: values)
 		for item in needs.items 'needs'
-			let isOwn = own.isSome() and item.key.text() == own.clone().unwrap().text()
-			if item.key.kind.isValue() and not isOwn then continue 'needs'
-			let why = self.whyApart(item)
-			if why.isSome() then return why
+			if item.key.kind.isValue() and not own.isAbout(item.key) then continue 'needs'
+			try self.requireJoinable(item)
 		end 'needs'
-		return Option.none
-	end 'inTheWay'
+	end 'requireNothingInTheWay'
 
-	function whyApart(item Item) returns Option with String
+	// requireJoinable throws where an item cannot stand beside what the declarations have.
+	function requireJoinable(item Item) throws LeftOut
 		let name = shapes.nameOf(item.key)
-		let held = present.kindOf(name)
-		if not held.isSome() 'undeclared'
-			if present.declaresElsewhere(name) then return Option.some(self.conditionToChange(present.whereElsewhere(name, isFunction: false)))
-			return Option.none
+		let held = try present.kindOf(name) otherwise 'undeclared'
+			if present.declaresElsewhere(name) then throw LeftOut.because(self.conditionToChange(present.whereElsewhere(name, isFunction: false)))
+			return
 		end 'undeclared'
-		if isHeldAs(item.key.kind, held: held.unwrap()) and not self.isUsedForAnother(item.key, name: name) then return Option.none
-		return Option.some("the declarations have `{name}` for something else: rename that declaration")
-	end 'whyApart'
+		if isHeldAs(item.key.kind, held: held) and not self.isUsedForAnother(item.key, name: name) then return
+		throw LeftOut.because("the declarations have `{name}` for something else: rename that declaration")
+	end 'requireJoinable'
 
 	// isUsedForAnother is whether a function that is there is typed with name where the header has another record or enum than
 	// the one of key, and none is where it has that one.
 	function isUsedForAnother(key ItemKey, name String) returns bool
-		let kind = key.kind.tagged()
-		if not kind.isSome() then return false
+		let kind = try key.kind.tagged() otherwise return false
 		var isOwn = false
 		var isOther = false
 		for f in shapes.d.functions 'functions'
-			let signature = present.signatureOf(f.symbol)
-			if not signature.isSome() then continue 'functions'
+			let signature = try present.signatureOf(f.symbol) otherwise continue 'functions'
 			let there = shapes.d.types.signatureAt(f.signature)
-			for (i, used) in signature.unwrap().enumerated() 'parts'
+			for (i, used) in signature.enumerated() 'parts'
 				if used != name then continue 'parts'
 				var typeThere = there.result
 				if i < there.parameters.count() then typeThere = table.itemAt(there.parameters, at: i as Count).typeId
-				let behind = namedBehind(shapes.d.types, id: typeThere)
-				if not behind.isSome() then continue 'parts'
-				let meant = behind.unwrap()
-				if meant.kind == kind.clone().unwrap() and meant.number == key.number then isOwn = true
-				if meant.kind != kind.clone().unwrap() or meant.number != key.number then isOther = true
+				let meant = try namedBehind(shapes.d.types, id: typeThere) otherwise continue 'parts'
+				if meant.kind == kind.clone() and meant.number == key.number then isOwn = true
+				if meant.kind != kind.clone() or meant.number != key.number then isOther = true
 			end 'parts'
 		end 'functions'
 		return isOther and not isOwn
 	end 'isUsedForAnother'
 end 'Writer'
+
+// Asked is what a question of what is in the way is about.
+union Asked
+	// needsAlone asks of what is needed, about no item of its own.
+	needsAlone
+	about(key ItemKey)
+
+	function isAbout(other ItemKey) returns bool
+		return match self 'asked'
+			needsAlone gives false
+			about(key) gives key.text() == other.text()
+		end 'asked'
+	end 'isAbout'
+end 'Asked'
 
 // isHeldAs is whether a declaration that is held answers for an item of the kind.
 function isHeldAs(kind ItemKind, held Declared) returns bool
@@ -166,36 +177,36 @@ function isHeldAs(kind ItemKind, held Declared) returns bool
 	end 'kind'
 end 'isHeldAs'
 
-// namedBehind is the record or the enum that a value of the type is of or leads to, or none.
-function namedBehind(types cheader.CTypes, id cheader.CTypeId) returns Option with ItemKey
+// namedBehind is the record or the enum that a value of the type is of or leads to.
+function namedBehind(types cheader.CTypes, id cheader.CTypeId) returns ItemKey throws Miss
 	return match types.formOf(id).clone() 'form'
-		pointer(to) gives namedBehind(types, id: to)
-		array(element, _) gives namedBehind(types, id: element)
-		record(record) gives Option.some(ItemKey.of(ItemKind.record, number: record as Count))
-		enumeration(enumeration) gives Option.some(ItemKey.of(ItemKind.enumeration, number: enumeration as Count))
+		pointer(to) gives try namedBehind(types, id: to)
+		array(element, _) gives try namedBehind(types, id: element)
+		record(record) gives ItemKey.of(ItemKind.record, number: record as Count)
+		enumeration(enumeration) gives ItemKey.of(ItemKind.enumeration, number: enumeration as Count)
 		void or
 		integer or
 		float32 or
 		float64 or
 		function or
-		undecided gives Option.none
+		undecided throws Miss.notFound
 		typedef(_) panic("safeffigen: a resolved type that is a typedef")
 	end 'form'
 end 'namedBehind'
 
 extension ItemKind
-	// tagged is the kind of what C gives a tag that an item of this kind declares, or none.
-	function tagged() returns Option with ItemKind
+	// tagged is the kind of what C gives a tag that an item of this kind declares.
+	function tagged() returns ItemKind throws Miss
 		return match self 'kind'
 			foreignPointer or
-			record gives Option.some(ItemKind.record)
-			enumeration gives Option.some(ItemKind.enumeration)
+			record gives ItemKind.record
+			enumeration gives ItemKind.enumeration
 			alias or
 			enumerator or
 			macro or
 			arrayRecord or
 			callback or
-			callbackOf gives Option.none
+			callbackOf throws Miss.notFound
 		end 'kind'
 	end 'tagged'
 end 'ItemKind'

@@ -1,0 +1,136 @@
+// A record that C lays out and that holds a ForeignMaybeNull, by itself or in a record inside it, is a local, a parameter, a result, a
+// module's `let` and a field of another such record. It is refused as an element, a type argument, a payload, a message's
+// parameter and a field of any type that C does not lay out, written or inferred, and the refusal names the field that holds the null.
+// expect-error: E3931 at 25:20 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 27:20 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 29:30 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be an element of a tuple
+// expect-error: E3931 at 31:30 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be an element of a tuple
+// expect-error: E3931 at 33:24 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 35:24 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 70:22 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a field of 'InnerKeeper', which C does not lay out (the field 'numbers' of 'InnerKeeper', of the type 'Array with CInt', does not cross to C: a record of C holds its array in itself, or an address: make it a 'FixedArray' with its count, as 'FixedArray with 32 CUint8' is 'uint8_t[32]', or a 'ForeignPointer')
+// expect-error: E3931 at 75:22 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be a field of 'OuterKeeper', which C does not lay out (the field 'numbers' of 'OuterKeeper', of the type 'Array with CInt', does not cross to C: a record of C holds its array in itself, or an address: make it a 'FixedArray' with its count, as 'FixedArray with 32 CUint8' is 'uint8_t[32]', or a 'ForeignPointer')
+// expect-error: E3931 at 79:23 containing 'OuterKeeper' holds a ForeignMaybeNull in its field 'outer.inner.name', so it cannot be a field of 'Through', which C does not lay out (the field 'numbers' of the field 'keeper' of 'Through', of the type 'Array with CInt', does not cross to C: a record of C holds its array in itself, or an address: make it a 'FixedArray' with its count, as 'FixedArray with 32 CUint8' is 'uint8_t[32]', or a 'ForeignPointer')
+// expect-error: E3931 at 83:14 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a union's payload
+// expect-error: E3931 at 84:14 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be a union's payload
+// expect-error: E3931 at 95:52 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a parameter of a message
+// expect-error: E3931 at 99:34 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be the result of a message
+// expect-error: E3931 at 127:13 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 128:15 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 129:25 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be an element of a tuple
+// expect-error: E3931 at 131:9 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 131:28 containing 'Outer' holds a ForeignMaybeNull in its field 'inner.name', so it cannot be a type argument, the element of a collection among them
+// unsupported-targets: wasm32-wasi
+typealias MaybeText = ForeignMaybeNull with String
+
+typealias Inners = Array with Inner
+
+typealias Outers = Array with Outer
+
+typealias InnerPair = (CInt, Inner)
+
+typealias OuterPair = (CInt, Outer)
+
+typealias MaybeInner = Perhaps with Inner
+
+typealias MaybeOuter = Perhaps with Outer
+
+typealias PlainInner = ForeignMaybeNull with Inner
+
+typealias PlainOuter = ForeignMaybeNull with Outer
+
+union Perhaps uses T
+	some(value T)
+	none
+end 'Perhaps'
+
+type Inner
+	export var number as CInt
+	export var name as ForeignMaybeNull with String
+
+	static function make() returns Self
+		return Self{number: 1, name: MaybeText.null}
+	end 'make'
+end 'Inner'
+
+type Outer
+	export var number as CInt
+	export var inner as Inner
+
+	static function make() returns Self
+		return Self{number: 2, inner: Inner.make()}
+	end 'make'
+end 'Outer'
+
+type Outermost
+	export var outer as Outer
+end 'Outermost'
+
+type InnerKeeper
+	export var numbers as Array with CInt
+	export var inner as Inner
+end 'InnerKeeper'
+
+type OuterKeeper
+	export var numbers as Array with CInt
+	export var outer as Outer
+end 'OuterKeeper'
+
+type Through
+	export var keeper as OuterKeeper
+end 'Through'
+
+union Held
+	inner(inner Inner)
+	outer(outer Outer)
+	neither
+end 'Held'
+
+service Keeps implements Ends has stopPolicy Drain
+	var number as CInt
+
+	static function create() returns Self
+		return Self{number: 0}
+	end 'create'
+
+	export function keep(mutates self, consumes inner Inner)
+		self.number = inner.number
+	end 'keep'
+
+	export function outer() returns Outer
+		return Outer.make()
+	end 'outer'
+
+	function finish(consumes self)
+	end 'finish'
+end 'Keeps'
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function inner(inner Inner) returns CInt
+	foreign function outer(outer Outer) returns CInt
+	foreign function outermost(outermost Outermost) returns CInt
+	foreign function perhaps(inner ForeignMaybeNull with Inner, outer PlainOuter) returns CInt
+end 'Crt'
+
+let moduleInner = Inner.make()
+
+function passed(inner Inner, outer Outer) returns Inner
+	return inner.clone() if outer.number == 2 else outer.inner.clone()
+end 'passed'
+
+function isGiven(_ T) uses T returns bool
+	return true
+end 'isGiven'
+
+function inferred() returns bool
+	let inner = passed(Inner.make(), outer: Outer.make())
+	let outer = Outer.make()
+	let list = [inner.clone()]
+	let others = [outer.clone()]
+	let pair = (1 as CInt, outer.clone())
+	let giver = function() gives inner.clone()
+	return isGiven(inner) and isGiven(outer) and list.count() == others.count() and pair.0 == giver().number
+end 'inferred'
+
+function main() returns ExitCode
+	return 0
+end 'main'

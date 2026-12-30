@@ -113,10 +113,14 @@ Apply these standards when writing or reviewing any code:
 - **Consolidate redundant match arms** — collapse multiple cases with the same result into one.
 - **No thin wrapper functions** — remove functions that do nothing but delegate to one other call.
 - **No sentinel return values** — a result is a sentinel when it stands for none, failed, or not found
-  and some caller acts on that by comparing it with `""`, `-1`, or similar. Return `Option with T` when
-  absence is a normal outcome, throw when absence breaks an invariant or the work failed, or return a named
-  union when the outcome has states worth naming. Not sentinels: text every caller only concatenates or
-  prints (an empty report, a hint suffix, an empty executable suffix), a three-way compare's `-1`, the
+  and some caller acts on that by comparing it with `""`, `-1`, or similar. A function that can find nothing,
+  or fail, throws a named error, which the caller takes with `try … otherwise …`; a value that may be absent
+  where it is stored (a field, an element, a parameter) is a union declared beside its owner whose cases name
+  its states; a result is a named union only when each outcome is a state worth naming and none is a failure
+  (`LineOrEnd.ended`, `ProcessWait.stillRunning`), never a union generic in its one payload (but for
+  `ForeignMaybeNull`, where C gives null). To ask only whether a pure lookup would find something, call a
+  `bool` predicate (`contains`, `has…`), never the lookup. Not sentinels: text every caller only concatenates
+  or prints (an empty report, a hint suffix, an empty executable suffix), a three-way compare's `-1`, the
   empty text of the token past the last one, the anonymous identity (`UnnamedTypeId`), and real domain
   values.
 - **Blank lines for readability** — around control flow statements and between logical sections.

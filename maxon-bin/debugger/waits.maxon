@@ -35,35 +35,61 @@ typealias Arrivals = Array with Promise with Arrival
 
 typealias AskedReads = Array with Promise with jsonrpc.ClientRead
 
+// WaitBound is how long a wait may last, 0 ms for a look at what has come.
+union WaitBound
+	unbounded
+	within(ms Count)
+
+	function ms() returns Count throws Miss
+		return match self 'bound'
+			unbounded throws Miss.notFound
+			within(ms) gives ms
+		end 'bound'
+	end 'ms'
+end 'WaitBound'
+
+// OutputDue is whether the program's queued output ends a wait, and the instant from which it does, 0 for at once.
+union OutputDue
+	never
+	at(nanos Count)
+
+	function nanos() returns Count throws Miss
+		return match self 'due'
+			never throws Miss.notFound
+			at(nanos) gives nanos
+		end 'due'
+	end 'nanos'
+end 'OutputDue'
+
 // HostWait is what one wait on the program is for: its next event, and, for a front end that serves its client meanwhile, the
-// client's message (onLine) or the program's output (outputDueNanos).
+// client's message (onLine) or the program's output (outputDue).
 type HostWait
-	// boundMs is none for a wait with no bound, and 0 for a look at what has come.
-	var boundMs as Option with Count
+	var boundMs as WaitBound
 	var onLine as bool
-	// outputDueNanos is the instant from which the program's queued output ends the wait, 0 for at once, and none for a wait that no
-	// output ends.
-	var outputDueNanos as Option with Count
+	var outputDue as OutputDue
 
 	static function within(boundMs Count) returns HostWait
-		return HostWait{boundMs: Option.some(boundMs), onLine: false, outputDueNanos: Option.none}
+		return HostWait{boundMs: WaitBound.within(boundMs), onLine: false, outputDue: OutputDue.never}
 	end 'within'
 
-	static function serving(consumes boundMs Option with Count, onLine bool, consumes outputDueNanos Option with Count) returns HostWait
-		return HostWait{boundMs: boundMs, onLine: onLine, outputDueNanos: outputDueNanos}
+	static function serving(consumes boundMs WaitBound, onLine bool, consumes outputDue OutputDue) returns HostWait
+		return HostWait{boundMs: boundMs, onLine: onLine, outputDue: outputDue}
 	end 'serving'
 
 	// left is the wait with what an instant's time since has left of its bound.
 	function left(started InstantMs) returns HostWait
 		return match boundMs 'bound'
-			some(ms) gives HostWait.serving(Option.some(Clock.remainingMs(started, deadlineMs: ms as DurationMs) as Count), onLine: onLine, outputDueNanos: outputDueNanos.clone())
-			none gives self.clone()
+			within(ms) gives HostWait.serving(WaitBound.within(Clock.remainingMs(started, deadlineMs: ms as DurationMs) as Count), onLine: onLine, outputDue: outputDue.clone())
+			unbounded gives self.clone()
 		end 'bound'
 	end 'left'
 
 	// isLook is whether the wait has no time, or none left.
 	function isLook() returns bool
-		return boundMs.holds(0)
+		return match boundMs 'bound'
+			within(ms) gives ms == 0
+			unbounded gives false
+		end 'bound'
 	end 'isLook'
 end 'HostWait'
 
@@ -88,21 +114,34 @@ type WaitCounts
 	end 'line'
 end 'WaitCounts'
 
+// HeardLine is the message of the client's that has come and that nothing has taken.
+union HeardLine
+	unheard
+	heard(text jsonrpc.ClientRead)
+
+	function isHeard() returns bool
+		return match self 'line'
+			unheard gives false
+			heard gives true
+		end 'line'
+	end 'isHeard'
+end 'HeardLine'
+
 // ClientLine is the client's next message, asked of the service that reads it: awaited beside the program, and kept across the waits
 // that end without it.
 type ClientLine
 	// asked holds at most the one read that is asked, until a wait of several sources borrows it, and parked holds it from then on.
 	var asked as AskedReads
 	var parked as Arrivals
-	var read as Option with jsonrpc.ClientRead
+	var read as HeardLine
 
 	// unasked is a line nobody has asked for, as a wait for the program alone has.
 	static function unasked() returns ClientLine
-		return ClientLine{asked: AskedReads.create(0), parked: Arrivals.create(0), read: Option.none}
+		return ClientLine{asked: AskedReads.create(0), parked: Arrivals.create(0), read: HeardLine.unheard}
 	end 'unasked'
 
 	function isAsked() returns bool
-		return asked.count() > 0 or parked.count() > 0 or read.isSome()
+		return asked.count() > 0 or parked.count() > 0 or read.isHeard()
 	end 'isAsked'
 
 	function ask(mutates self, consumes promised Promise with jsonrpc.ClientRead)
@@ -111,26 +150,26 @@ type ClientLine
 	end 'ask'
 
 	function hasCome() returns bool
-		return read.isSome()
+		return read.isHeard()
 	end 'hasCome'
 
-	function take(mutates self) returns Option with jsonrpc.ClientRead
-		return exchange(self.read, value: Option.none as Option with jsonrpc.ClientRead)
+	function take(mutates self) returns jsonrpc.ClientRead throws Miss
+		return match consumes exchange(self.read, value: HeardLine.unheard) 'read'
+			heard(text) gives text
+			unheard throws Miss.notFound
+		end 'read'
 	end 'take'
 
 	// awaited waits for the message alone.
 	function awaited(mutates self) returns jsonrpc.ClientRead
 		if asked.count() > 0 then return await asked.remove(0)
 		if parked.count() > 0 then self.came(await parked.remove(0))
-		return match consumes self.take() 'read'
-			some(text) gives text
-			none gives panic("debugger: a wait for a client's message that nobody asked for")
-		end 'read'
+		return try self.take() otherwise panic("debugger: a wait for a client's message that nobody asked for")
 	end 'awaited'
 
 	function came(mutates self, consumes arrival Arrival)
 		match consumes arrival 'arrival'
-			line(text) then read = Option.some(text)
+			line(text) then read = HeardLine.heard(text)
 			woke or
 			refused or
 			givenUp then panic("debugger: the read of the client ended with no message")
@@ -146,6 +185,12 @@ type ClientLine
 	end 'isStillReading'
 end 'ClientLine'
 
+// WaitRefusal is what the system refused a source to wait for, if it refused one.
+union WaitRefusal
+	unrefused
+	refused(reason LossReason)
+end 'WaitRefusal'
+
 // SessionWaits are the sources that are parked, each once.
 type SessionWaits
 	// sources names the source of each of arrivals.
@@ -155,10 +200,10 @@ type SessionWaits
 	// eventOwed is whether the program's event ended a wait, and the host has yet to take it.
 	var eventOwed as bool
 	// refusal is what the system refused a source to wait for, which ends the session's hold of its program.
-	var refusal as Option with LossReason
+	var refusal as WaitRefusal
 
 	static function new() returns SessionWaits
-		return SessionWaits{sources: WakeSources.create(0), arrivals: Arrivals.create(0), counts: WaitCounts.make(0, empty: 0), eventOwed: false, refusal: Option.none}
+		return SessionWaits{sources: WakeSources.create(0), arrivals: Arrivals.create(0), counts: WaitCounts.make(0, empty: 0), eventOwed: false, refusal: WaitRefusal.unrefused}
 	end 'new'
 
 	function isParked(source WakeSource) returns bool
@@ -246,7 +291,7 @@ type SessionWaits
 	function heard(mutates self, consumes arrival Arrival, mutates line ClientLine) returns WakeSource
 		match consumes arrival 'arrival'
 			woke(source) then return self.wokenBy(source)
-			line(text) then line.read = Option.some(text)
+			line(text) then line.read = HeardLine.heard(text)
 			refused(what, error) then return self.refusedBy(LossReason.refused(what, error: error))
 			givenUp(reason) then panic("debugger: {reason}")
 		end 'arrival'
@@ -259,7 +304,7 @@ type SessionWaits
 	end 'wokenBy'
 
 	function refusedBy(mutates self, consumes reason LossReason) returns WakeSource
-		refusal = Option.some(reason)
+		refusal = WaitRefusal.refused(reason)
 		return WakeSource.lost
 	end 'refusedBy'
 end 'SessionWaits'

@@ -206,18 +206,17 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone()
 	var made = ty
 	var args = headArgs(p, ms: ms, ty: ty, generics: generics)
-	var chosen = Option.none as Option with Reading
+	var chosen = ElementChoice.unread
 	if ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0 'bare'
 		// Where the element that the type states is no parameter of it, the literal chooses nothing.
-		let param = indexOfType(generics, t: ast.typeArgAt(ms.types, reads: p.types, t: declared, index: 0))
-		if param.isSome() 'chosen'
+		if let param = try indexOfType(generics, t: ast.typeArgAt(ms.types, reads: p.types, t: declared, index: 0)) 'chosen'
 			let from = leftNow(c)
 			let mark = errs.count()
 			let hints = hintedArguments(c, p: p, ms: ms, params: generics, specs: specs, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy)
 			let literal = checkExpecting(c, p: p, ms: ms, e: value, want: hintAt(hints, index: 0), errs: errs, isHint: true)
 			if literal == ast.noType or failedSince(errs, mark: mark) then return ast.noType
-			chosen = Option.some(Reading.since(value, from: from, c: c))
-			try args.set(param.unwrap(), value: growableElement(p, ms: ms, element: ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0))) otherwise panic("args: index out of range")
+			chosen = ElementChoice.chosenBy(Reading.since(value, from: from, c: c))
+			try args.set(param, value: growableElement(p, ms: ms, element: ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0))) otherwise panic("args: index out of range")
 		end 'chosen'
 		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
 		if made == ast.noType then return ast.noType
@@ -238,12 +237,18 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 	return made
 end 'checkFromArrayLiteral'
 
+// ElementChoice is whether an array literal has been read for the element of its type, by the reading that chose it.
+union ElementChoice
+	unread
+	chosenBy(reading Reading)
+end 'ElementChoice'
+
 // fitsLiteral makes the array literal value one of the type want, and is whether it is one. chosen is the reading of the
-// literal that chose the element of want, none where it is not read yet.
-function fitsLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, consumes chosen Option with Reading, want ast.TypeID, mutates errs diag.ErrorList) returns bool
+// literal that chose the element of want, where it is read already.
+function fitsLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, consumes chosen ElementChoice, want ast.TypeID, mutates errs diag.ErrorList) returns bool
 	match consumes chosen 'chosen'
-		none then return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) != ast.noType
-		some(reading) then return refitsChosen(c, p: p, ms: ms, reading: reading, want: want, errs: errs)
+		unread then return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) != ast.noType
+		chosenBy(reading) then return refitsChosen(c, p: p, ms: ms, reading: reading, want: want, errs: errs)
 	end 'chosen'
 end 'fitsLiteral'
 
@@ -407,10 +412,8 @@ function literalAdvice(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let value = ast.through(ms.tree(), e: node)
 	if wanted == ast.noType or not writesLiteral(ms, value: value) then return ""
 	if not writtenFrom(c, p: p, ms: ms, ty: wanted, value: value, brand: brand) then return ""
-	match consumes headBeforeFrom(c, p: p, ms: ms, ty: wanted, brand: brand) 'head'
-		some(head) then return "; write '{head} from {writtenText(ms.tree(), e: value)}'"
-		none then return ""
-	end 'head'
+	let head = try headBeforeFrom(c, p: p, ms: ms, ty: wanted, brand: brand) otherwise return ""
+	return "; write '{head} from {writtenText(ms.tree(), e: value)}'"
 end 'literalAdvice'
 
 // writesLiteral is whether value is a literal that a type is written from: a string literal with nothing interpolated, or
@@ -488,24 +491,21 @@ function elementFits(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	return not brandsConflict(c, p: p, ms: ms, expected: brand, got: got)
 end 'elementFits'
 
-// headBeforeFrom is how the code of the module being checked names the type ty, of the brand brand, before 'from', or none where
+// headBeforeFrom is how the code of the module being checked names the type ty, of the brand brand, before 'from'. It throws where
 // it cannot: an instance that no typealias names, a type that no declaration made, and one that the module does not see.
-function headBeforeFrom(c Checker, p ast.Project, ms ast.ModuleState, ty ast.TypeID, brand ast.Brand) returns Option with String
+function headBeforeFrom(c Checker, p ast.Project, ms ast.ModuleState, ty ast.TypeID, brand ast.Brand) returns String throws ast.Miss
 	var ref as ast.DeclRef
 	if ast.isDeclBrand(brand) 'alias'
 		ref = ast.brandDecl(brand)
 	end 'alias' else 'nominal'
-		if partTypeCount(p, ms: ms, t: ty) > 0 then return Option.none
-		match consumes ast.originDecl(p, ms: ms, t: ty) 'declared'
-			some(declared) then ref = declared
-			none then return Option.none
-		end 'declared'
+		if partTypeCount(p, ms: ms, t: ty) > 0 then throw ast.Miss.notFound
+		ref = try ast.originDecl(p, ms: ms, t: ty) otherwise throw ast.Miss.notFound
 	end 'nominal'
-	if not ast.declVisibleFrom(p, ref: ref, from: c.modID) then return Option.none
+	if not ast.declVisibleFrom(p, ref: ref, from: c.modID) then throw ast.Miss.notFound
 	let name = ast.declName(p, ref: ref)
 	let prefix = modulePrefixHere(c, p: p, module: ref.module)
-	if prefix != "" then return Option.some("{prefix}{name}")
-	return Option.some(ast.spellingBesideOwn(p, ms: ms, modIdx: ast.modIndex(c.modID), declarer: ref.module, name: name.clone()))
+	if prefix != "" then return "{prefix}{name}"
+	return ast.spellingBesideOwn(p, ms: ms, modIdx: ast.modIndex(c.modID), declarer: ref.module, name: name.clone())
 end 'headBeforeFrom'
 
 // joinAdvice is literalAdvice of the values nodes of one place, of the types types, for a refusal between its types a and b:

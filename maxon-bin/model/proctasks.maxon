@@ -30,16 +30,16 @@ extension Machine
 	function taskProcess(index ProcessIndex) returns borrowed Process
 		if index == processAt then return process
 		match table.itemAt(system.processes, at: index as Count) 'slot'
-			some(held) then return held
-			none then panic("model: the task's process has no slot")
+			stored(held) then return held
+			inMachine then panic("model: the task's process has no slot")
 		end 'slot'
 	end 'taskProcess'
 
 	function taskMemory(index MemoryIndex) returns borrowed Memory
 		if index == process.memory then return memory
 		match table.itemAt(system.memories, at: index as Count) 'slot'
-			some(held) then return held
-			none then panic("model: the task's address space has no slot")
+			stored(held) then return held
+			inMachine then panic("model: the task's address space has no slot")
 		end 'slot'
 	end 'taskMemory'
 
@@ -47,9 +47,7 @@ extension Machine
 		if text.held.left() == 0 'empty'
 			if text.next > 0 and text.which != OwnFile.cmdline and text.which != OwnFile.children then return SyscallOutcome.returned(0)
 			if not system.tree.entry(entry).isNamed then return failure(linuxEsrch)
-			let found = self.taskById(text.tid)
-			if not found.isSome() then return gapOf(GapKind.processes, what: "the task of {system.tree.pathOf(entry)}")
-			let index = found.unwrap()
+			let index = try self.taskById(text.tid) otherwise return gapOf(GapKind.processes, what: "the task of {system.tree.pathOf(entry)}")
 			let whole = system.tree.directory(system.tree.entry(entry).above).listing == Listing.ofProcess
 			if text.which == OwnFile.cmdline 'args'
 				let t = threadAt(thread, slots: system.threads, current: current, index: index)
@@ -58,10 +56,12 @@ extension Machine
 				let original = processAt
 				let owner = t.process
 				self.entersProcess(owner)
-				let bytes = memory.cmdlineAt(text.next, asked: asked)
+				let bytes = try memory.cmdlineAt(text.next, asked: asked) otherwise 'unread'
+					self.entersProcess(original)
+					return gapOf(GapKind.processes, what: "unreadable argv in {system.tree.pathOf(entry)}")
+				end 'unread'
 				self.entersProcess(original)
-				if not bytes.isSome() then return gapOf(GapKind.processes, what: "unreadable argv in {system.tree.pathOf(entry)}")
-				text.held = Chunk.of(bytes.unwrap())
+				text.held = Chunk.of(bytes)
 			end 'args' else if text.which == OwnFile.children 'children'
 				let records = self.childRecords(index, text: text, asked: asked)
 				text.held = Chunk.of(records)
@@ -113,8 +113,8 @@ extension Machine
 		let owner = self.taskProcess(t.process)
 		let space = self.taskMemory(owner.memory)
 		let parent = match child.parent 'owner'
-			none gives initPid
-			some(parentIndex) gives 0 as Count if t.process == firstProcess else table.itemAt(system.children, at: parentIndex as Count).id
+			parentless gives initPid
+			parent(above) gives 0 as Count if t.process == firstProcess else table.itemAt(system.children, at: above as Count).id
 		end 'owner'
 		let threads = self.taskCount(t.process)
 		let state = "Z (zombie)" if not t.live() else "T (stopped)" if t.jobStopped else "S (sleeping)" if t.sleepsOn() else "R (running)"
@@ -137,25 +137,23 @@ end 'Machine'
 
 extension Memory
 	// The reaper rewrites its argument bytes after exec. get_mm_cmdline reads them again at each file position.
-	function cmdlineAt(from Count, asked Count) returns Option with ByteArray
-		if argsStart >= argsEnd then return Option.some(ByteArray.create(0))
+	function cmdlineAt(from Count, asked Count) returns ByteArray throws Miss
+		if argsStart >= argsEnd then return ByteArray.create(0)
 		let room = ir.wrapSub(envEnd, b: argsStart)
-		if from >= room then return Option.some(ByteArray.create(0))
+		if from >= room then return ByteArray.create(0)
 		var bytes = ir.wrapSub(argsEnd, b: argsStart)
-		let endByte = self.peekBytes(table.predecessor(argsEnd), count: 1)
-		if not endByte.isSome() then return Option.none
+		let endByte = try self.peekBytes(table.predecessor(argsEnd), count: 1)
 		// A nonzero final argument byte tells get_mm_cmdline that setproctitle has used the environment too.
-		if table.itemAt(endByte.unwrap(), at: 0) != 0 'title'
-			let title = self.peekBytes(argsStart, count: smaller(room, b: linuxPageBytes))
-			if not title.isSome() then return Option.none
+		if table.itemAt(endByte, at: 0) != 0 'title'
+			let title = try self.peekBytes(argsStart, count: smaller(room, b: linuxPageBytes))
 			bytes = 0
-			for byte in title.unwrap() 'titleBytes'
+			for byte in title 'titleBytes'
 				bytes = table.successor(bytes)
 				if byte == 0 then break 'titleBytes'
 			end 'titleBytes'
 		end 'title'
-		if from >= bytes then return Option.some(ByteArray.create(0))
-		return self.peekBytes(ir.wrapAdd(argsStart, b: from), count: smaller(ir.wrapSub(bytes, b: from), b: asked))
+		if from >= bytes then return ByteArray.create(0)
+		return try self.peekBytes(ir.wrapAdd(argsStart, b: from), count: smaller(ir.wrapSub(bytes, b: from), b: asked))
 	end 'cmdlineAt'
 end 'Memory'
 
@@ -198,7 +196,10 @@ end 'taskStatus'
 // then the signal until a wait takes it (wait_task_stopped of kernel/exit.c), and else the thread's own.
 function exitCodeTold(t ModelThread, child Child, whole bool) returns Count
 	if whole and (child.step != ExitStep.running or child.state != ChildState.live) then return child.status
-	if whole and t.jobStopped then return child.jobNotice.clone().unwrap() shr waitExitShift if child.jobNotice.isSome() else 0
+	if whole and t.jobStopped 'stopped'
+		let stopped = try child.jobNotice.status() otherwise return 0
+		return stopped shr waitExitShift
+	end 'stopped'
 	if t.tid == child.id then return child.leaderStatus
 	return 0 if t.hasMemory() else t.leavesWith
 end 'exitCodeTold'

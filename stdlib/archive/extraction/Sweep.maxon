@@ -44,19 +44,29 @@ type SweepRefusal
 	end 'spelled'
 end 'SweepRefusal'
 
-typealias MaybeSweepRefusal = core.Option with SweepRefusal
+union FirstRefusal
+	nothingRefused
+	refused(refusal SweepRefusal)
+
+	function isRefused() returns bool
+		return match self 'first'
+			refused gives true
+			nothingRefused gives false
+		end 'first'
+	end 'isRefused'
+end 'FirstRefusal'
 
 type Sweep
 	// Whether a call that is busy is waited for: until one has stayed busy for its whole wait. The private directory cannot go
 	// then, and the entries behind that one may be as many as an archive has.
 	var waits as bool
 	// The first call that was refused: what follows it is mostly its consequence.
-	var refusal as MaybeSweepRefusal
+	var refusal as FirstRefusal
 	// What another program put in or below a directory that came back, and where it is.
 	var strays as StringArray
 
 	static function make() returns Sweep
-		return Sweep{waits: true, refusal: MaybeSweepRefusal.none, strays: StringArray.create(0)}
+		return Sweep{waits: true, refusal: FirstRefusal.nothingRefused, strays: StringArray.create(0)}
 	end 'make'
 
 	// Remove the entry `name` of `held`, which stands for `node` and need not be there, and give whether it is not there now. One
@@ -75,7 +85,7 @@ type Sweep
 		if cause == __HeldDirectoryError.notFound or cause == __HeldDirectoryError.invalidName then return true
 		if passes(cause, isDirectory: isDirectory) then self.waits = false
 		let isOfStrays = cause == __HeldDirectoryError.notEmpty and not self.strays.isEmpty()
-		if not self.refusal.isSome() and not isOfStrays then self.refusal = MaybeSweepRefusal.some(SweepRefusal.make(step, name: name.clone(), node: node, cause: cause))
+		if not self.refusal.isRefused() and not isOfStrays then self.refusal = FirstRefusal.refused(SweepRefusal.make(step, name: name.clone(), node: node, cause: cause))
 		return false
 	end 'isAbsent'
 
@@ -144,7 +154,7 @@ type Sweep
 	// `stood` in the place of the extraction still holds is another program's, unless a call before was refused.
 	function deleteGathered(mutates self, mutates steps S, held directory.__HeldDirectory, nodes EntryNodes, node NodeIndex, stood bool, base filepath.FilePath) uses S where S implements ExtractionSteps
 		try deleted(steps, held: held, name: "{node}", isDirectory: true, waits: self.waits) otherwise (e) 'refused'
-			if e == __HeldDirectoryError.notEmpty and stood and not self.refusal.isSome() 'stray'
+			if e == __HeldDirectoryError.notEmpty and stood and not self.refusal.isRefused() 'stray'
 				self.strays.push("below {nodes.diskPath(base, node: node).path} ({GatherName}/{node})")
 				return
 			end 'stray'
@@ -186,8 +196,8 @@ type Sweep
 	// What kept the private directory, or nothing where it is gone.
 	function reason(nodes EntryNodes) returns String
 		let refused = match self.refusal 'refusal'
-			some(kept) gives ", and {kept.spelled(nodes)}"
-			none gives ""
+			refused(kept) gives ", and {kept.spelled(nodes)}"
+			nothingRefused gives ""
 		end 'refusal'
 		return "{refused}{straysReason(self.strays)}"
 	end 'reason'

@@ -24,17 +24,17 @@ end 'HeaderSettings'
 // PackAction is what a `#pragma pack` does. The stack that it works on is the reader's of the declarations.
 type PackAction
 	var kind as PackKind
-	var name as Option with String
-	// alignment is the new packing, or none for the target's own.
-	var alignment as Option with PackAlignment
+	var name as CPackName
+	// alignment is the new packing.
+	var alignment as CPacking
 
-	static function make(kind PackKind, consumes name Option with String, alignment Option with PackAlignment) returns PackAction
+	static function make(kind PackKind, consumes name CPackName, alignment CPacking) returns PackAction
 		return PackAction{kind: kind, name: name, alignment: alignment.clone()}
 	end 'make'
 end 'PackAction'
 
 enum PackKind
-	// set is `pack(n)`, and `pack()` where the alignment is none.
+	// set is `pack(n)`, and `pack()` where the packing is the target's own.
 	set
 	// push and pop set the alignment too where they name one.
 	push
@@ -42,6 +42,26 @@ enum PackKind
 end 'PackKind'
 
 typealias PackAlignment = int(1 to 16)
+
+// CPacking is the value of `#pragma pack`.
+union CPacking implements Cloneable
+	// target is the target's own, which a `#pragma pack` that sets no number leaves.
+	target
+	packed(alignment PackAlignment)
+
+	function isPacked() returns bool
+		return match self 'packing'
+			target gives false
+			packed gives true
+		end 'packing'
+	end 'isPacked'
+end 'CPacking'
+
+// CPackName is the name that a `pack(push)` or a `pack(pop)` may give.
+union CPackName implements Cloneable
+	unlabelled
+	labelled(name String)
+end 'CPackName'
 
 typealias PackActions = Array with PackAction
 
@@ -71,7 +91,7 @@ type HeaderUnit
 	var packs as PackActions
 	var spellings as Spellings
 	var sources as Sources
-	var refusal as Option with HeaderRefusal
+	var refusal as HeaderEnd
 	var macroUses as MacroUses
 	var macros as MacroTable
 	var library as GivenLibrary
@@ -80,7 +100,7 @@ type HeaderUnit
 	// asked is what each path that the reading asked for held, in the order of asking.
 	var asked as AskedPaths
 
-	static function of(consumes r Reader, consumes refusal Option with HeaderRefusal) returns HeaderUnit
+	static function of(consumes r Reader, consumes refusal HeaderEnd) returns HeaderUnit
 		return HeaderUnit{effort: r.effort, cTarget: r.cTarget, tokens: r.output, packs: r.packs, spellings: r.spellings, sources: r.sources, refusal: refusal, macroUses: r.macroUses, macros: r.macros, library: r.library, salMarks: r.salMarks, asked: r.asked}
 	end 'of'
 
@@ -88,8 +108,9 @@ type HeaderUnit
 		return spellings.textOf(token.text)
 	end 'textOf'
 
-	function useOf(token CToken) returns Option with MacroUse
-		return Option.none if token.use == 0 else Option.some(table.itemAt(macroUses, at: table.predecessor(token.use as Count)).clone())
+	function useOf(token CToken) returns MacroUse throws Miss
+		if token.use == 0 then throw Miss.notFound
+		return table.itemAt(macroUses, at: table.predecessor(token.use as Count)).clone()
 	end 'useOf'
 
 	// placeInFile is where the file writes what gave a token: the token itself, or the name of the outermost macro it came from.
@@ -97,18 +118,15 @@ type HeaderUnit
 		return token.place if token.use == 0 else table.itemAt(macroUses, at: table.predecessor(token.use as Count)).place
 	end 'placeInFile'
 
-	// macroNamed is where the macro is defined that name stands for at the end of the headers, or none.
-	function macroNamed(name String) returns Option with HeaderPosition
-		let handle = match spellings.find(name) 'spelling'
-			some(id) gives macros.named(id)
-			none gives 0
-		end 'spelling'
-		if handle == 0 then return Option.none
+	// macroNamed is where the macro is defined that name stands for at the end of the headers.
+	function macroNamed(name String) returns HeaderPosition throws Miss
+		let handle = try macros.named(spellings.find(name)) otherwise 0
+		if handle == 0 then throw Miss.notFound
 		let macro = macros.at(handle)
 		return match macro.form 'form'
 			object or
-			function gives Option.some(sources.position(macro.place))
-			builtIn gives Option.none
+			function gives sources.position(macro.place)
+			builtIn throws Miss.notFound
 		end 'form'
 	end 'macroNamed'
 
@@ -161,7 +179,20 @@ typealias OpenFiles = Array with OpenFile
 
 typealias PlaceList = Array with Count
 
-typealias FoundSources = table.StringMap with (Option with Count)
+// FoundSource is what was found at a path.
+union FoundSource implements Cloneable
+	missing
+	source(at Count)
+
+	function at() returns Count throws Miss
+		return match self 'found'
+			missing throws Miss.notFound
+			source(at) gives at
+		end 'found'
+	end 'at'
+end 'FoundSource'
+
+typealias FoundSources = table.StringMap with FoundSource
 
 // Removal is whether an `#undef` took a name away.
 enum Removal
@@ -174,6 +205,14 @@ enum Removal
 end 'Removal'
 
 typealias SeenIdentities = table.StringMap with bool
+
+// Expanding is whose the expansion of a macro is: the text's, or that of a listed macro, which is used nowhere.
+enum Expanding
+	text
+	listed
+	// listedPlaceDependent is a listed macro whose expansion has read a built-in that has a value where it stands.
+	listedPlaceDependent
+end 'Expanding'
 
 // Reader is the state of the preprocessor. It is the machine of C11's 6.10.3.4 as gcc and clang build it, which cl shares: a stack
 // of contexts, each the rest of a macro's expansion, over the file. A macro is disabled while its context is on the stack, and its
@@ -190,7 +229,7 @@ type Reader
 	// parameterOf is 1 past the number of the parameter that each spelling names in the definition that is read, or 0.
 	var parameterOf as Words32
 	var sources as Sources
-	// found is the source at each path that was asked for, or none for one with no file, and asked is what each of them held, in
+	// found is what each path that was asked for has, and asked is what each of them held, in
 	// the order of asking.
 	var found as FoundSources
 	var asked as AskedPaths
@@ -212,7 +251,7 @@ type Reader
 	var condition as CTokens
 	var unknowns as table.IntMap with Unanswered
 	// unanswered is the question that ended the last condition, where it was one with no answer.
-	var unanswered as MaybeUnanswered
+	var unanswered as ConditionEnd
 	// unsettled holds, by its spelling, each name that may be a macro and may not.
 	var unsettled as table.IntMap with Unsettled
 	var directivePlace as Place
@@ -246,14 +285,13 @@ type Reader
 	// ownDefines are the `#define`s of the files, in the order in which they are read, where listsMacros asks for them.
 	var ownDefines as COwnDefines
 	var listsMacros as bool
-	// builtInValues counts the built-in macros that were read for a value, and metUnsettled is whether a name that the reader does
-	// not know has ended an expansion.
-	var builtInValues as Count
+	var expanding as Expanding
+	// metUnsettled is whether a name that the reader does not know has ended an expansion.
 	var metUnsettled as bool
 
 	static function new(consumes settings HeaderSettings, consumes files HeaderFiles) returns Reader
 		let cTarget = settings.cTarget
-		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false, cTarget: cTarget), files: files, spellings: Spellings.new(), macros: MacroTable.new(), removals: table.IntMap.new(), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), asked: AskedPaths.create(0), once: SeenIdentities.new(), onceSources: SourceNumbers.new(), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: Option.none, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), effort: Effort.none(), macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, macrosOfLibrary: LibraryMacros.empty(), output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new(), salWords: table.IntMap.new(), salMarks: CSalMarks.create(0), ownDefines: COwnDefines.create(0), listsMacros: false, builtInValues: 0, metUnsettled: false}
+		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false, cTarget: cTarget), files: files, spellings: Spellings.new(), macros: MacroTable.new(), removals: table.IntMap.new(), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), asked: AskedPaths.create(0), once: SeenIdentities.new(), onceSources: SourceNumbers.new(), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: ConditionEnd.answered, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), effort: Effort.none(), macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, macrosOfLibrary: LibraryMacros.empty(), output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new(), salWords: table.IntMap.new(), salMarks: CSalMarks.create(0), ownDefines: COwnDefines.create(0), listsMacros: false, expanding: Expanding.text, metUnsettled: false}
 		for word in CAnnotationWord.allCases 'words'
 			if not word.isSal() then continue 'words'
 			r.salWords.insert(r.spellings.internText(word.rawValue) as Count, value: word)
@@ -331,9 +369,9 @@ function readHeaders(consumes settings HeaderSettings, headers ast.StringList, c
 	return HeaderUnit.of(r, refusal: refusal)
 end 'readHeaders'
 
-// readInto reads the headers into r, decides whose each file is, and gives what ended the reading before their end.
-function readInto(mutates r Reader, headers ast.StringList) returns Option with HeaderRefusal
-	var refusal = Option.none as Option with HeaderRefusal
+// readInto reads the headers into r, decides whose each file is, and gives how the reading ended.
+function readInto(mutates r Reader, headers ast.StringList) returns HeaderEnd
+	var refusal = HeaderEnd.whole
 	try 'reading'
 		readTexts(r)
 		let library = findLibrary(r)
@@ -347,7 +385,7 @@ function readInto(mutates r Reader, headers ast.StringList) returns Option with 
 			at or
 			ending gives stop.fault()
 		end 'stop'
-		refusal = Option.some(refusedAt(r.sources, place: fault.place, why: fault.why))
+		refusal = HeaderEnd.refused(refusedAt(r.sources, place: fault.place(), why: fault.why()))
 	end 'stopped'
 	r.sources.decideOwners(r.library)
 	return refusal
@@ -376,7 +414,7 @@ end 'addText'
 function readHeader(mutates r Reader, path String) throws Stop
 	let answer = try sourceAt(r, path: path, place: r.lastPlace)
 	match consumes answer 'answer'
-		found(source) then try includeSource(r, source: source, directory: 0, quoting: Option.none, place: r.lastPlace)
+		found(source) then try includeSource(r, source: source, directory: 0, quoting: IncludeForm.bracketed, place: r.lastPlace)
 		missing then try refuseHeader(r, path: path, why: "there is no such file")
 		refused(why) then try refuseHeader(r, path: path, why: why)
 	end 'answer'

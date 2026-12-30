@@ -1,5 +1,43 @@
 // A bench that compares a self-timed program built by each Maxon arm with its Go counterpart.
 
+export union Toolchain
+	skipped
+	command(value String)
+
+	export function path() returns String throws Miss
+		return match self 'state'
+			skipped throws Miss.notFound
+			command(held) gives held.clone()
+		end 'state'
+	end 'path'
+
+	export function available() returns bool
+		return match self 'state'
+			skipped gives false
+			command gives true
+		end 'state'
+	end 'available'
+end 'Toolchain'
+
+export union GoRun
+	skipped
+	built(value GoBuild)
+
+	export function program() returns GoBuild throws Miss
+		return match self 'state'
+			skipped throws Miss.notFound
+			built(held) gives held.clone()
+		end 'state'
+	end 'program'
+
+	export function isBuilt() returns bool
+		return match self 'state'
+			skipped gives false
+			built gives true
+		end 'state'
+	end 'isBuilt'
+end 'GoRun'
+
 export let commonMaxonSource = "bench/common/BenchProgram.maxon"
 
 export let commonGoDirectory = "bench/common/go"
@@ -26,7 +64,7 @@ export type BenchBuild
 	// outDir is the output directory, and base the one below it that this build's programs go to.
 	export var outDir as FilePath
 	export var base as FilePath
-	export var go as Option with String
+	export var go as Toolchain
 	export var variants as GoVariants
 	export var goTargetEnv as EnvMap
 	export var goExeSuffix as String
@@ -34,32 +72,32 @@ export type BenchBuild
 	export var maxonExeSuffix as String
 	export var targetLabel as String
 
-	export static function create(consumes plan Plan, outDir FilePath, consumes go Option with String) returns Self
+	export static function create(consumes plan Plan, outDir FilePath, consumes go Toolchain) returns Self
 		return Self{plan: plan, outDir: outDir.clone(), base: outDir.clone(), go: go, variants: GoVariants.create(0), goTargetEnv: EnvMap.create(), goExeSuffix: executableSuffix(), maxonArgs: StringArray.create(0), maxonExeSuffix: executableSuffix(), targetLabel: ""}
 	end 'create'
 end 'BenchBuild'
 
 export type BuiltBench
 	// go is the Go program in each variant, absent where there is no Go.
-	export var go as Option with GoBuild
+	export var go as GoRun
 	export var arms as MaxonArms
 
-	static function make(consumes go Option with GoBuild, consumes arms MaxonArms) returns Self
+	static function make(consumes go GoRun, consumes arms MaxonArms) returns Self
 		return Self{go: go, arms: arms}
 	end 'make'
 end 'BuiltBench'
 
 // buildBench builds the Go program once for each variant and every Maxon arm with the source that the benches share.
 export function buildBench(checkout Checkout, spec BenchSpec, build BenchBuild) returns BuiltBench throws Failure
-	var goBuilt = Option.none as Option with GoBuild
-	if build.go.isSome() 'toolchain'
+	var goBuilt = GoRun.skipped
+	if let go = try build.go.path() 'toolchain'
 		var program = GoSpec.create(checkout.root.joinPath(FilePath.init(spec.goDirectory)), outDir: build.base.join(goOutDirName))
 		program.dependencies.push(checkout.root.joinPath(FilePath.init(commonGoDirectory)))
 		program.targetEnv = build.goTargetEnv.clone()
 		program.exeSuffix = build.goExeSuffix.clone()
 		program.variants = build.variants.clone()
 		program.targetLabel = build.targetLabel.clone()
-		goBuilt = Option.some(try buildGoVariants(checkout, go: build.go.clone().unwrap(), spec: program))
+		goBuilt = GoRun.built(try buildGoVariants(checkout, go: go, spec: program))
 	end 'toolchain'
 	var programs = ProgramSources.create(0)
 	programs.push(ProgramSource.make(spec.maxonStem, path: checkout.root.joinPath(FilePath.init(spec.maxonSource))))
@@ -78,8 +116,8 @@ end 'buildBench'
 export function runContext(checkout Checkout, host String, built BuiltBench) returns SessionContext throws Failure
 	var described = host.clone()
 	match built.go 'toolchain'
-		some(go) then described = "{described}, {goRelease(go.version)}"
-		none then break
+		built(go) then described = "{described}, {goRelease(go.version)}"
+		skipped then break
 	end 'toolchain'
 	return try SessionContext.of(checkout, host: described)
 end 'runContext'
@@ -101,8 +139,8 @@ end 'armLines'
 export function runHeader(spec BenchSpec, context SessionContext, options ArmOptions, built BuiltBench, details StringArray) returns String
 	var header = sessionHeader(spec.name, context: context, details: details, options: options)
 	match built.go 'toolchain'
-		some(go) then header = "{header}  {go.version}\n"
-		none then break
+		built(go) then header = "{header}  {go.version}\n"
+		skipped then break
 	end 'toolchain'
 	return "{header}{armLines(built.arms, stem: spec.maxonStem)}"
 end 'runHeader'

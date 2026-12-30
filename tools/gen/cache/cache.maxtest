@@ -35,7 +35,7 @@ function generated(src String, roots String) returns String
 	let files = try g.run() otherwise (error) 'refused'
 		panic("{output.quoted(src)} is refused: {error.text()}")
 	end 'refused'
-	return tsv.held(try files.get(layerOf("ast")) otherwise panic("no layer of ast"), what: "file of ast")
+	return (try files.get(layerOf("ast")) otherwise panic("no layer of ast")).held("file of ast")
 end 'generated'
 
 function expectRefusal(src String, roots String, says String)
@@ -72,29 +72,36 @@ test 'a range no typealias names is stored by its text, and refused as a part of
 end 'a range no typealias names is stored by its text, and refused as a part of a type whose functions are named'
 
 test 'the scans read a line as the regular expressions did'
-	let t = typeHeader("export union U uses A, B implements Error").unwrap()
+	let t = try typeHeader("export union U uses A, B implements Error") otherwise panic("a union is not read")
 	if t.kind != DeclKind.unionDecl or t.name != "U" or t.rest != "A, B" then panic("the uses of a union that implements are not read")
 	// implements with no space after it is no clause: the parameters run to the line's end.
-	if typeHeader("type T uses A implements").unwrap().rest != "A implements" then panic("implements with no space after it ends the parameters")
-	if typeHeader("type T(").isSome() then panic("a name followed by no clause is taken")
-	if not typeHeader("enum E").isSome() then panic("a bare enum is not read")
-	let a = aliasHeader("typealias N = int(0 to 9)").unwrap()
+	if (try typeHeader("type T uses A implements") otherwise panic("a type is not read")).rest != "A implements" then panic("implements with no space after it ends the parameters")
+	if let taken = try typeHeader("type T(") 'taken'
+		panic("a name followed by no clause is taken as {taken.name}")
+	end 'taken'
+	if (try typeHeader("enum E") otherwise panic("a bare enum is not read")).name != "E" then panic("a bare enum is read under another name")
+	let a = try aliasHeader("typealias N = int(0 to 9)") otherwise panic("an alias is not read")
 	if a.name != "N" or a.rest != "int(0 to 9)" then panic("an alias is not read")
-	if aliasHeader("typealias N = ").isSome() then panic("an alias of nothing is taken")
-	let f = fieldLine("\texport var x as Array with (Count)").unwrap()
+	if let taken = try aliasHeader("typealias N = ") 'aliased'
+		panic("an alias of nothing is taken as {taken.name}")
+	end 'aliased'
+	let f = try fieldLine("\texport var x as Array with (Count)") otherwise panic("a field is not read")
 	if f.name != "x" or f.rest != "Array with (Count)" then panic("a field is not read")
-	if fieldLine("\t\tvar x as Count").isSome() then panic("a local is taken as a field")
-	let c = caseLine("\tpair(a A, b (B)) = 3").unwrap()
+	if let taken = try fieldLine("\t\tvar x as Count") 'local'
+		panic("a local is taken as the field {taken.name}")
+	end 'local'
+	let c = try caseLine("\tpair(a A, b (B)) = 3") otherwise panic("a case is not read")
 	if c.name != "pair" or c.rest != "a A, b (B)" or not c.raw then panic("a case's payload ends at the wrong parenthesis: {c.rest}")
-	let greedy = caseLine("\tone(a) = (b)").unwrap()
+	let greedy = try caseLine("\tone(a) = (b)") otherwise panic("a case is not read")
 	if greedy.rest != "a) = (b" or greedy.raw then panic("the payload is not the longest that the line's end follows: {greedy.rest}")
-	if caseLine("\tone(a) junk").isSome() then panic("a case with text after its payload is taken")
+	if let taken = try caseLine("\tone(a) junk") 'junk'
+		panic("a case with text after its payload is taken as {taken.name}")
+	end 'junk'
 	let parts = splitTop("a (B, C), d E")
 	if parts.count() != 2 then panic("a comma inside parentheses splits a payload")
 end 'the scans read a line as the regular expressions did'
 
-// tableModule is the part of module table that a digest's map reaches.
-let tableModule = "type IntMap uses V\nend 'IntMap'\n\ntype StringMap uses V\nend 'StringMap'"
+let tableModule = "type IntMap uses V\nend 'IntMap'\n\ntype StringMap uses V\nend 'StringMap'\n\nunion Slot uses T\n\toccupied(value T)\n\tvacant\nend 'Slot'"
 
 // digestWorld is the world of one file of module ast and of tableModule.
 function digestWorld(src String) returns World throws Problem
@@ -117,7 +124,7 @@ function generatedLayer(consumes w World, rows String, module String) returns St
 	end 'table'
 	var g = Gen.make(w, table: table, outside: output.Outside.empty())
 	let files = try g.run()
-	return tsv.held(try files.get(layerOf(module)) otherwise panic("no layer of {module}"), what: "file of {module}")
+	return (try files.get(layerOf(module)) otherwise panic("no layer of {module}")).held("file of {module}")
 end 'generatedLayer'
 
 function expectDigestRefusal(src String, rows String, says String)
@@ -155,13 +162,13 @@ test 'a digest writes a map by names in the order of the names, and a list of te
 	expectDigestRefusal("typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar nodes as table.StringMap with NodeID\nend 'Facts'", rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:3: ast.Facts.nodes: the type NodeID is a position")
 end 'a digest writes a map by names in the order of the names, and a list of texts'
 
-test 'a digest writes an Option by its case, in the module of what it may hold'
-	let src = "type Place\n\tvar at as Count\nend 'Place'\n\ntype Facts\n\tvar place as Option with Place\nend 'Facts'"
+test 'a digest writes a generic union by its case in the module of its payload'
+	let src = "type Place\n\tvar at as Count\nend 'Place'\n\ntype Facts\n\tvar place as table.Slot with Place\nend 'Facts'"
 	let got = digested(src, rows: "digest\tast\tFacts")
-	Expect.contains(got, needle: "\tdigestOptionOfPlace(h, v: v.place)\n")
-	Expect.contains(got, needle: "function digestOptionOfPlace(mutates h table.Hasher, v Option with Place)\n\tmatch v 'v'\n\t\tsome(p0) then digestOptionOfPlaceSome(h, p0: p0)\n\t\tnone then h.addCount(1)\n\tend 'v'\n")
-	expectDigestRefusal("typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar node as Option with NodeID\nend 'Facts'", rows: "digest\tast\tFacts", says: "core.Option.some.value: the type NodeID is a position")
-end 'a digest writes an Option by its case, in the module of what it may hold'
+	Expect.contains(got, needle: "\tdigestTableSlotOfPlace(h, v: v.place)\n")
+	Expect.contains(got, needle: "function digestTableSlotOfPlace(mutates h table.Hasher, v table.Slot with Place)\n\tmatch v 'v'\n\t\toccupied(p0) then digestTableSlotOfPlaceOccupied(h, p0: p0)\n\t\tvacant then h.addCount(1)\n\tend 'v'\n")
+	expectDigestRefusal("typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar node as table.Slot with NodeID\nend 'Facts'", rows: "digest\tast\tFacts", says: "table.Slot.occupied.value: the type NodeID is a position")
+end 'a digest writes a generic union by its case in the module of its payload'
 
 test 'a basis writes a position as its store does, which a digest of the same record refuses'
 	let src = "typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar diverges as bool\n\tvar node as NodeID\nend 'Facts'"
@@ -237,7 +244,7 @@ function heldTableFile(rows String) returns String
 	var outs = output.Outputs.create(0)
 	for (i, m) in layers().enumerated() 'layers'
 		let code = try files.get(i) otherwise panic("no file of layer {m}")
-		if code.isSome() then outs.push(output.Output.make(outputPath(m), code: tsv.held(code, what: "file of a layer")))
+		if code.isWritten() then outs.push(output.Output.make(outputPath(m), code: code.held("file of a layer")))
 	end 'layers'
 	let applied = try g.outside.applied(outs) otherwise panic("a row names no declaration")
 	var tableFile = ""
@@ -288,17 +295,17 @@ test 'a row of no kind of the table is refused at its line'
 end 'a row of no kind of the table is refused at its line'
 
 // optionsRun is the file of driver that the option rows of table generate over options whose fields are those of fields, beside
-// the records key and link rows feed, an enum and an alias of an array, or the generator's refusal.
-function optionsRun(fields String, table String) returns String throws CacheError
+// the records key and link rows feed, an enum, an alias of an array and the declarations of others, or the generator's refusal.
+function optionsRun(fields String, table String, others String = "") returns String throws CacheError
 	var w = World.new()
 	let records = "type CompileKeyInputs\n\tvar verifyIr as bool\n\tvar coverage as bool\n\tvar cacheName as String\n\tvar order as Order\nend 'CompileKeyInputs'\n\ntype BuildKeyInputs\n\tvar emitsIr as bool\nend 'BuildKeyInputs'\n"
-	try readFile(w, module: "driver", file: "maxon-bin/driver/test.maxon", lines: "typealias Names = Array with String\n\nenum Order\n\tforward\n\treversed\nend 'Order'\n\ntype Options\n{fields}end 'Options'\n\n{records}".lines()) otherwise panic("the options are refused")
+	try readFile(w, module: "driver", file: "maxon-bin/driver/test.maxon", lines: "typealias Names = Array with String\n\nenum Order\n\tforward\n\treversed\nend 'Order'\n\ntype Options\n{fields}end 'Options'\n\n{records}\n{others}".lines()) otherwise panic("the options are refused")
 	return try generatedLayer(w, rows: table, module: "driver")
 end 'optionsRun'
 
 // optionsRefusal is what the generator says of the option rows of table over options whose fields are those of fields.
-function optionsRefusal(fields String, table String) returns String
-	let got = try optionsRun(fields, table: table) otherwise (error) 'refused'
+function optionsRefusal(fields String, table String, others String = "") returns String
+	let got = try optionsRun(fields, table: table, others: others) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	panic("the option rows were accepted, where a test expects a refusal: {got}")
@@ -323,8 +330,9 @@ test 'every field of the options is classified once, and a row feeds a field of 
 	end 'targeted'
 end 'every field of the options is classified once, and a row feeds a field of its class record'
 
-// predicateFields are options of each kind of field that the predicate of an observe or an uncached row tests, and one it cannot.
-let predicateFields = "\tvar emitIr as bool\n\tvar trace as String\n\tvar names as Names\n\tvar depth as Count\n\tvar root as Option with String\n"
+let rootChoice = "union RootChoice\n\tselected(path String)\n\tinherited\nend 'RootChoice'"
+
+let predicateFields = "\tvar emitIr as bool\n\tvar trace as String\n\tvar names as Names\n\tvar depth as Count\n\tvar root as RootChoice\n"
 
 // predicateRows classify predicateFields: emitIr, trace and names as many, depth as counted and root as single.
 function predicateRows(many String, counted String, single String) returns String
@@ -340,30 +348,46 @@ end 'predicateCode'
 let manyTests = "options.emitIr or options.trace != \"\" or not options.names.isEmpty()"
 
 // expectPredicates holds the predicate named of class, which the bool, the String and the array of predicateFields are, and the
-// predicate other, with the Option an uncached row, to testing namedTests and otherTests, and named to refusing the Count by its
+// predicate other, with root an uncached row, to testing namedTests and otherTests, and named to refusing the Count by its
 // class's kinds.
 function expectPredicates(class String, named String, namedTests String, other String, otherTests String, kinds String) throws TestFailure
-	let got = try optionsRun(predicateFields, table: predicateRows(class, counted: "none", single: "uncached")) otherwise (error) 'refused'
-		panic("{class} rows of a bool, a String and an alias of an array, and an uncached row of an Option, are refused: {error.text()}")
+	let got = try optionsRun(predicateFields, table: predicateRows(class, counted: "none", single: "uncached"), others: rootChoice) otherwise (error) 'refused'
+		panic("{class} rows of a bool, a String and an alias of an array, and an uncached row of RootChoice, are refused: {error.text()}")
 	end 'refused'
 	try Expect.contains(got, needle: predicateCode(named, tests: namedTests))
 	try Expect.contains(got, needle: predicateCode(other, tests: otherTests))
-	let counted = optionsRefusal(predicateFields, table: predicateRows("none", counted: class, single: "none"))
+	let counted = optionsRefusal(predicateFields, table: predicateRows("none", counted: class, single: "none"), others: rootChoice)
 	try Expect.contains(counted, needle: "maxon-bin/driver/cache.tsv:4: the option depth is of class {class}, and its type Count is none that {named} tests: the {class} rows name a field of {kinds}")
 end 'expectPredicates'
 
-test 'an observe or an uncached row admits a bool, a String or an Array with alias, and an uncached row an Option with, which its class s predicate tests, and refuses a field of any other type by name'
+test 'an observe or an uncached row admits a bool, a String or an Array with alias, and an uncached row a union, which its class s predicate tests, and refuses a field of any other type by name'
 	let observeKinds = "bool (set), String (not empty) or an `Array with` alias (not empty)"
-	try expectPredicates("observe", named: "observesCompile", namedTests: manyTests, other: "refusesCache", otherTests: "options.root.isSome()", kinds: observeKinds)
-	try expectPredicates("uncached", named: "refusesCache", namedTests: "{manyTests} or options.root.isSome()", other: "observesCompile", otherTests: "false", kinds: "bool (set), String (not empty), an `Array with` alias (not empty) or `Option with` (holding a value)")
-	let optional = optionsRefusal(predicateFields, table: predicateRows("none", counted: "none", single: "observe"))
-	Expect.contains(optional, needle: "maxon-bin/driver/cache.tsv:5: the option root is of class observe, and its type Option with String is none that observesCompile tests: the observe rows name a field of {observeKinds}")
-	let none = try optionsRun(predicateFields, table: predicateRows("none", counted: "none", single: "none")) otherwise (error) 'unset'
+	try expectPredicates("observe", named: "observesCompile", namedTests: manyTests, other: "refusesCache", otherTests: "rootIsSet(options)", kinds: observeKinds)
+	try expectPredicates("uncached", named: "refusesCache", namedTests: "{manyTests} or rootIsSet(options)", other: "observesCompile", otherTests: "false", kinds: "bool (set), String (not empty), an `Array with` alias (not empty) or a union with one case that holds nothing (holding another)")
+	let observed = optionsRefusal(predicateFields, table: predicateRows("none", counted: "none", single: "observe"), others: rootChoice)
+	Expect.contains(observed, needle: "maxon-bin/driver/cache.tsv:5: the option root is of class observe, and its type RootChoice is none that observesCompile tests: the observe rows name a field of {observeKinds}")
+	let none = try optionsRun(predicateFields, table: predicateRows("none", counted: "none", single: "none"), others: rootChoice) otherwise (error) 'unset'
 		panic("options with no observe or uncached row are refused: {error.text()}")
 	end 'unset'
 	Expect.contains(none, needle: predicateCode("observesCompile", tests: "false"))
 	Expect.contains(none, needle: predicateCode("refusesCache", tests: "false"))
-end 'an observe or an uncached row admits a bool, a String or an Array with alias, and an uncached row an Option with, which its class s predicate tests, and refuses a field of any other type by name'
+end 'an observe or an uncached row admits a bool, a String or an Array with alias, and an uncached row a union, which its class s predicate tests, and refuses a field of any other type by name'
+
+test 'an uncached row admits a union with one case that holds nothing, which is set where it holds another'
+	let fields = "\tvar plant as Plant\n"
+	let row = "option\tplant\tuncached\t-\t-\n"
+	let got = try optionsRun(fields, table: row, others: "union Plant\n\tunplanted\n\tplanted(at Count, name String)\n\tbare(at Count)\nend 'Plant'") otherwise (error) 'refused'
+		panic("an uncached row of a union with one empty case is refused: {error.text()}")
+	end 'refused'
+	Expect.contains(got, needle: "function plantIsSet(options Options) returns bool\n\treturn match options.plant 'plant'\n\t\tunplanted gives false\n\t\tplanted(_, _) gives true\n\t\tbare(_) gives true\n\tend 'plant'\nend 'plantIsSet'")
+	Expect.contains(got, needle: predicateCode("refusesCache", tests: "plantIsSet(options)"))
+	let twoEmpty = optionsRefusal(fields, table: row, others: "union Plant\n\tunplanted\n\tpulled\n\tplanted(at Count)\nend 'Plant'")
+	Expect.contains(twoEmpty, needle: "maxon-bin/driver/cache.tsv:1: the option plant is of class uncached, and its type Plant is none that refusesCache tests")
+	let noneEmpty = optionsRefusal(fields, table: row, others: "union Plant\n\tplanted(at Count)\n\tpulled(at Count)\nend 'Plant'")
+	Expect.contains(noneEmpty, needle: "its type Plant is none that refusesCache tests")
+	let observed = optionsRefusal(fields, table: "option\tplant\tobserve\t-\t-\n", others: "union Plant\n\tunplanted\n\tplanted(at Count)\nend 'Plant'")
+	Expect.contains(observed, needle: "its type Plant is none that observesCompile tests")
+end 'an uncached row admits a union with one case that holds nothing, which is set where it holds another'
 
 // keyFields are options whose fields a key row each feeds, beside one that a link row feeds.
 let keyFields = "\tvar verifyIr as bool\n\tvar coverage as bool\n\tvar cacheName as String\n\tvar order as Order\n\tvar emitIr as bool\n"

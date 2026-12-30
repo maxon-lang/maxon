@@ -35,13 +35,16 @@ public function listedToolEntry(listed JsonDoc, tool String) returns JsonNodeId
 	panic("no tool `{tool}` is listed")
 end 'listedToolEntry'
 
-// annotationOf is what the tool's annotation hint says, none where it says nothing.
-public function annotationOf(listed JsonDoc, tool String, hint String) returns Option with bool
+function annotationsOf(listed JsonDoc, tool String) returns JsonNodeId
 	let entry = listedToolEntry(listed, tool: tool)
-	let annotations = try listed.getChild(entry, key: AnnotationsKey) otherwise panic("`{tool}` has no `{AnnotationsKey}`: {harness.jsonText(listed)}")
-	if not listed.hasChild(annotations, key: hint) then return Option.none
+	return try listed.getChild(entry, key: AnnotationsKey) otherwise panic("`{tool}` has no `{AnnotationsKey}`: {harness.jsonText(listed)}")
+end 'annotationsOf'
+
+public function annotationOf(listed JsonDoc, tool String, hint String) returns bool throws Miss
+	let annotations = annotationsOf(listed, tool: tool)
+	if not listed.hasChild(annotations, key: hint) then throw Miss.notFound
 	let value = try listed.getBool(annotations, key: hint) otherwise panic("`{tool}`'s `{hint}` is not a boolean")
-	return Option.some(value)
+	return value
 end 'annotationOf'
 
 public function outputSchemaOf(listed JsonDoc, tool String) returns JsonNodeId
@@ -49,22 +52,19 @@ public function outputSchemaOf(listed JsonDoc, tool String) returns JsonNodeId
 	return try listed.getChild(entry, key: OutputSchemaKey) otherwise panic("`{tool}` has no `{OutputSchemaKey}`")
 end 'outputSchemaOf'
 
-// schemaProblem is why the schema at `schema` of `listed` does not describe an answer's structured content: a property with no
-// type or no description, a schema that refuses more properties, or one that requires more than the tool's name.
-public function schemaProblem(listed JsonDoc, tool String) returns Option with String
+public function checkSchema(listed JsonDoc, tool String) throws McpClientError
 	let schema = outputSchemaOf(listed, tool: tool)
-	if (try listed.getString(schema, key: SchemaTypeKey) otherwise "") != "object" then return Option.some("`{tool}`: the schema is not of an object")
-	if listed.hasChild(schema, key: "additionalProperties") then return Option.some("`{tool}`: the schema restricts further properties")
-	if harness.joined(textListAt(listed, node: schema, key: SchemaRequiredKey), separator: ",") != "tool" then return Option.some("`{tool}`: the schema requires other than `tool`")
-	let properties = try listed.getChild(schema, key: SchemaPropertiesKey) otherwise return Option.some("`{tool}`: the schema names no properties")
+	if (try listed.getString(schema, key: SchemaTypeKey) otherwise "") != "object" then throw McpClientError.failed("`{tool}`: the schema is not of an object")
+	if listed.hasChild(schema, key: "additionalProperties") then throw McpClientError.failed("`{tool}`: the schema restricts further properties")
+	if harness.joined(textListAt(listed, node: schema, key: SchemaRequiredKey), separator: ",") != "tool" then throw McpClientError.failed("`{tool}`: the schema requires other than `tool`")
+	let properties = try listed.getChild(schema, key: SchemaPropertiesKey) otherwise throw McpClientError.failed("`{tool}`: the schema names no properties")
 	for name in listed.get(properties).keys 'properties'
 		let property = try listed.getChild(properties, key: name) otherwise panic("a key of `{SchemaPropertiesKey}` has a value")
-		if not listed.hasChild(property, key: SchemaTypeKey) then return Option.some("`{tool}`: `{name}` has no type")
-		if not listed.hasChild(property, key: SchemaDescriptionKey) then return Option.some("`{tool}`: `{name}` has no description")
+		if not listed.hasChild(property, key: SchemaTypeKey) then throw McpClientError.failed("`{tool}`: `{name}` has no type")
+		if not listed.hasChild(property, key: SchemaDescriptionKey) then throw McpClientError.failed("`{tool}`: `{name}` has no description")
 	end 'properties'
-	if not listed.hasChild(properties, key: "tool") then return Option.some("`{tool}`: the schema does not describe `tool`")
-	return Option.none
-end 'schemaProblem'
+	if not listed.hasChild(properties, key: "tool") then throw McpClientError.failed("`{tool}`: the schema does not describe `tool`")
+end 'checkSchema'
 
 function kindName(kind JsonKind) returns String
 	return match kind 'kind'
@@ -89,42 +89,38 @@ function allowedTypes(listed JsonDoc, schema JsonNodeId) returns StringArray
 	return textListAt(listed, node: schema, key: SchemaTypeKey)
 end 'allowedTypes'
 
-// conformanceProblem is why the value at `value` of `answer` does not conform to the schema at `schema` of `listed`: a type
-// that the schema does not allow, a required property that is missing, or a property that the schema does not describe.
-public function conformanceProblem(listed JsonDoc, schema JsonNodeId, answer JsonDoc, value JsonNodeId, at String) returns Option with String
+function checkConformance(listed JsonDoc, schema JsonNodeId, answer JsonDoc, value JsonNodeId, at String) throws McpClientError
 	let allowed = allowedTypes(listed, schema: schema)
 	let kind = answer.get(value).kind
 	let named = kindName(kind)
 	let whole = kind == JsonKind.jsonNumber and allowed.contains("integer") and isWholeNumber(answer, node: value)
-	if not allowed.contains(named) and not whole then return Option.some("{at} is a {named}, and the schema allows {harness.joined(allowed, separator: "|")}")
+	if not allowed.contains(named) and not whole then throw McpClientError.failed("{at} is a {named}, and the schema allows {harness.joined(allowed, separator: "|")}")
 	if listed.hasChild(schema, key: SchemaRequiredKey) 'required'
 		for name in textListAt(listed, node: schema, key: SchemaRequiredKey) 'names'
-			if not answer.hasChild(value, key: name) then return Option.some("{at} lacks `{name}`")
+			if not answer.hasChild(value, key: name) then throw McpClientError.failed("{at} lacks `{name}`")
 		end 'names'
 	end 'required'
 	if kind == JsonKind.jsonObject and listed.hasChild(schema, key: SchemaPropertiesKey) 'object'
 		let properties = try listed.getChild(schema, key: SchemaPropertiesKey) otherwise panic("just found")
 		for name in answer.get(value).keys 'members'
-			if not listed.hasChild(properties, key: name) then return Option.some("{at}.{name} is not described")
+			if not listed.hasChild(properties, key: name) then throw McpClientError.failed("{at}.{name} is not described")
 			let property = try listed.getChild(properties, key: name) otherwise panic("just found")
 			let member = try answer.getChild(value, key: name) otherwise panic("a key has a value")
-			let problem = conformanceProblem(listed, schema: property, answer: answer, value: member, at: "{at}.{name}")
-			if problem.isSome() then return problem.clone()
+			try checkConformance(listed, schema: property, answer: answer, value: member, at: "{at}.{name}")
 		end 'members'
 	end 'object'
 	if kind == JsonKind.jsonArray and listed.hasChild(schema, key: SchemaItemsKey) 'array'
 		let items = try listed.getChild(schema, key: SchemaItemsKey) otherwise panic("just found")
 		for (index, entry) in answer.get(value).children.enumerated() 'entries'
-			let problem = conformanceProblem(listed, schema: items, answer: answer, value: entry, at: "{at}[{index}]")
-			if problem.isSome() then return problem.clone()
+			try checkConformance(listed, schema: items, answer: answer, value: entry, at: "{at}[{index}]")
 		end 'entries'
 	end 'array'
-	return Option.none
-end 'conformanceProblem'
+end 'checkConformance'
 
 // expectConforms holds a tool's answer to the schema that `listed` gives the tool.
 public function expectConforms(listed JsonDoc, tool String, answer JsonDoc) throws TestFailure
 	let structured = try answer.getChild(resultNode(answer), key: "structuredContent") otherwise throw failTest("`{tool}` answered no `structuredContent`: {harness.jsonText(answer)}")
-	let problem = conformanceProblem(listed, schema: outputSchemaOf(listed, tool: tool), answer: answer, value: structured, at: tool)
-	if problem.isSome() then throw failTest("{problem.unwrap()}: {toolCallText(answer)}")
+	try checkConformance(listed, schema: outputSchemaOf(listed, tool: tool), answer: answer, value: structured, at: tool) otherwise (problem) 'mismatch'
+		throw failTest("{problem.message()}: {toolCallText(answer)}")
+	end 'mismatch'
 end 'expectConforms'

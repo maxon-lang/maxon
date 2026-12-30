@@ -50,9 +50,11 @@ test 'a module between reads the target and casts the ExitCode of a kept module'
 	requireLater("between", files: [LaterFile.of("pick", text: probeSource), LaterFile.of("side", text: side), LaterFile.of("", text: printing("side.go()"))], remade: "x64-linux: side", codes: noCodes())
 end 'a module between reads the target and casts the ExitCode of a kept module'
 
+let measuredValues = "export union Measurement uses T\n\tobserved(value T)\n\tpredicted(value T)\n\n\texport function isObserved() returns bool\n\t\treturn match self 'source'\n\t\t\tobserved(_) gives true\n\t\t\tpredicted(_) gives false\n\t\tend 'source'\n\tend 'isObserved'\n\n\texport function holds(value T) returns bool where T implements Equatable\n\t\treturn match self 'source'\n\t\t\tobserved(held) gives held == value\n\t\t\tpredicted(_) gives false\n\t\tend 'source'\n\tend 'holds'\nend 'Measurement'\n\n"
+
 test 'a composite type of ExitCode that a kept module gives'
-	let pick = "export typealias Codes = Array with ExitCode\n\nexport typealias Pair = (ExitCode, Count)\n\nexport typealias Maker = function(ExitCode) returns ExitCode\n\nexport function codes() returns Codes\n\treturn [3]\nend 'codes'\n\nexport function pair() returns Pair\n\treturn (3, 4)\nend 'pair'\n\nexport function maybe() returns Option with ExitCode\n\treturn Option.some(3)\nend 'maybe'\n\nexport function maker() returns Maker\n\treturn function(n ExitCode) gives n\nend 'maker'\n"
-	let body = "let codes = pick.codes()\nlet (a, b) = pick.pair()\nlet held = pick.maybe()\nlet made = pick.maker()\nif held.isSome() then print(\"\{codes.count()\} \{a\} \{b\} \{made(2)\}\\n\")\n"
+	let pick = "export typealias Codes = Array with ExitCode\n\nexport typealias Pair = (ExitCode, Count)\n\nexport typealias Maker = function(ExitCode) returns ExitCode\n\nexport function codes() returns Codes\n\treturn [3]\nend 'codes'\n\nexport function pair() returns Pair\n\treturn (3, 4)\nend 'pair'\n\n{measuredValues}export function measured() returns Measurement with ExitCode\n\treturn Measurement.observed(3)\nend 'measured'\n\nexport function maker() returns Maker\n\treturn function(n ExitCode) gives n\nend 'maker'\n"
+	let body = "let codes = pick.codes()\nlet (a, b) = pick.pair()\nlet held = pick.measured()\nlet made = pick.maker()\nif held.isObserved() then print(\"\{codes.count()\} \{a\} \{b\} \{made(2)\}\\n\")\n"
 	requirePick("composite", pick: pick, main: doing(body), remade: firstAlone, codes: noCodes())
 end 'a composite type of ExitCode that a kept module gives'
 
@@ -123,9 +125,11 @@ end 'functions and a type that others, declared before them on a later target al
 
 // crossingSource gives ExitCode, and typealiases of instances over it, in each form that another module can hold it in, and crossingBody
 // reads each one. A module between, crossingBetween, passes them on.
-let crossingSource = "export typealias Codes = Array with ExitCode\n\nexport typealias Rows = Array with Codes\n\nexport typealias Judge = function(ExitCode) returns ExitCode\n\nexport typealias Both = (ExitCode, Count)\n\nexport union Ended\n\tcode(value ExitCode)\n\tlost\nend 'Ended'\n\nexport type Box\n\texport var code as ExitCode\n\n\texport static function make() returns Box\n\t\treturn Box\{code: 3\}\n\tend 'make'\nend 'Box'\n\nexport type Holder uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Holder with T\n\t\treturn Holder\{held: held\}\n\tend 'of'\nend 'Holder'\n\nexport typealias CodeHolder = Holder with ExitCode\n\nexport let Code = 5 as ExitCode\n\nexport function rows() returns Rows\n\treturn [[1, 2], [3]]\nend 'rows'\n\nexport function judged(f Judge, n ExitCode = 4) returns ExitCode\n\treturn f(n)\nend 'judged'\n\nexport function both() returns Both\n\treturn (3, 4)\nend 'both'\n\nexport function ended() returns Ended\n\treturn Ended.code(3)\nend 'ended'\n\nexport function maybe() returns Option with ExitCode\n\treturn Option.some(3)\nend 'maybe'\n\nexport function holder() returns CodeHolder\n\treturn Holder.of(3 as ExitCode)\nend 'holder'\n\nexport function raise(mutates n ExitCode)\n\tn = 7\nend 'raise'\n"
+function crossingSource() returns String
+	return "export typealias Codes = Array with ExitCode\n\nexport typealias Rows = Array with Codes\n\nexport typealias Judge = function(ExitCode) returns ExitCode\n\nexport typealias Both = (ExitCode, Count)\n\nexport union Ended\n\tcode(value ExitCode)\n\tlost\nend 'Ended'\n\nexport type Box\n\texport var code as ExitCode\n\n\texport static function make() returns Box\n\t\treturn Box\{code: 3\}\n\tend 'make'\nend 'Box'\n\nexport type Holder uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Holder with T\n\t\treturn Holder\{held: held\}\n\tend 'of'\nend 'Holder'\n\nexport typealias CodeHolder = Holder with ExitCode\n\nexport let Code = 5 as ExitCode\n\nexport function rows() returns Rows\n\treturn [[1, 2], [3]]\nend 'rows'\n\nexport function judged(f Judge, n ExitCode = 4) returns ExitCode\n\treturn f(n)\nend 'judged'\n\nexport function both() returns Both\n\treturn (3, 4)\nend 'both'\n\nexport function ended() returns Ended\n\treturn Ended.code(3)\nend 'ended'\n\n{measuredValues}export function measured() returns Measurement with ExitCode\n\treturn Measurement.observed(3)\nend 'measured'\n\nexport function holder() returns CodeHolder\n\treturn Holder.of(3 as ExitCode)\nend 'holder'\n\nexport function raise(mutates n ExitCode)\n\tn = 7\nend 'raise'\n"
+end 'crossingSource'
 
-let crossingBody = "let rows = pick.rows()\nlet mine = [1, 2] as pick.Codes\nlet (a, b) = pick.both()\nvar box = pick.Box.make()\nbox.code = 9\nvar n = pick.Code\npick.raise(n)\nlet own = pick.Holder.of(pick.holder().held)\nmatch pick.ended() 'ended'\n\tcode(value) then print(\"\{value\}\")\n\tlost then print(\"lost\")\nend 'ended'\nprint(\"\{rows.count()\} \{mine.count()\} \{a\} \{b\} \{box.code\} \{n\} \{own.held\} \{pick.maybe().holds(3)\} \{pick.judged(function(k) gives k)\}\\n\")\n"
+let crossingBody = "let rows = pick.rows()\nlet mine = [1, 2] as pick.Codes\nlet (a, b) = pick.both()\nvar box = pick.Box.make()\nbox.code = 9\nvar n = pick.Code\npick.raise(n)\nlet own = pick.Holder.of(pick.holder().held)\nmatch pick.ended() 'ended'\n\tcode(value) then print(\"\{value\}\")\n\tlost then print(\"lost\")\nend 'ended'\nprint(\"\{rows.count()\} \{mine.count()\} \{a\} \{b\} \{box.code\} \{n\} \{own.held\} \{pick.measured().holds(3)\} \{pick.judged(function(k) gives k)\}\\n\")\n"
 
 function crossingBetween() returns String
 	return "export function go() returns Count\n{indented(crossingBody)}\treturn 1\nend 'go'\n"
@@ -139,21 +143,21 @@ end 'requireCrossing'
 let hiddenCodes = "typealias Hidden = Array with ExitCode\n\nfunction early(codes Hidden) returns Count\n\treturn codes.count()\nend 'early'\n"
 
 test 'each form of ExitCode that a kept module gives, read by a main that differs'
-	requireCrossing("crossing-kept", pick: crossingSource, main: printingOnLinux, remade: mainRemade, codes: noCodes())
+	requireCrossing("crossing-kept", pick: crossingSource(), main: printingOnLinux, remade: mainRemade, codes: noCodes())
 end 'each form of ExitCode that a kept module gives, read by a main that differs'
 
 test 'each form of ExitCode that a module gives whose body alone differs'
-	let pick = crossingSource.replace("\tn = 7\n", with: "{indented(printingOnLinux)}\tn = 7\n")
+	let pick = crossingSource().replace("\tn = 7\n", with: "{indented(printingOnLinux)}\tn = 7\n")
 	requireCrossing("crossing-body", pick: pick, main: "", remade: pickRemade, codes: noCodes())
 	requireCrossing("crossing-bodies", pick: pick, main: printingOnLinux, remade: reachersRemade, codes: noCodes())
 end 'each form of ExitCode that a module gives whose body alone differs'
 
 test 'each form of ExitCode that a module gives after unexported declarations of a later target alone'
-	requireCrossing("crossing-hidden", pick: "{onLinuxAlone(hiddenCodes)}\n{crossingSource}", main: "", remade: "x64-linux: main, mid, pick", codes: ["E3219"])
+	requireCrossing("crossing-hidden", pick: "{onLinuxAlone(hiddenCodes)}\n{crossingSource()}", main: "", remade: "x64-linux: main, mid, pick", codes: ["E3219"])
 end 'each form of ExitCode that a module gives after unexported declarations of a later target alone'
 
 test 'each form of ExitCode that a module gives after unexported declarations of the first target alone'
-	requireCrossing("crossing-hidden-back", pick: "{onLinux("", other: hiddenCodes)}\n{crossingSource}", main: printingOnLinux, remade: "x64-linux: main, mid, pick", codes: ["E3219"])
+	requireCrossing("crossing-hidden-back", pick: "{onLinux("", other: hiddenCodes)}\n{crossingSource()}", main: printingOnLinux, remade: "x64-linux: main, mid, pick", codes: ["E3219"])
 end 'each form of ExitCode that a module gives after unexported declarations of the first target alone'
 
 // An instance is given the conformances by which its type arguments meet their bounds, which other modules declare: namesSource

@@ -284,7 +284,7 @@ function finish(mutates server OpensslServer) returns String
 			closeNotify = true
 		end 'closed'
 	end 'eachLine'
-	return "exit={status.exitCode().unwrap()} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
+	return "exit={codeOfExit(status)} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
 end 'finish'
 
 function readLine(mutates stream TlsStream) returns String throws StreamError
@@ -371,6 +371,14 @@ function main() returns ExitCode
 	unstage(directory)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 TLS_AES_128_GCM_SHA256: reply=gnip protocol=tls13 suite=tls13/aes128GcmSha256 then peer ended | exit=0 protocol=TLSv1.3 suite=TLS_AES_128_GCM_SHA256 peer=- closeNotify=true errors=0
@@ -614,7 +622,7 @@ function finish(mutates server OpensslServer) returns String
 			closeNotify = true
 		end 'closed'
 	end 'eachLine'
-	return "exit={status.exitCode().unwrap()} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
+	return "exit={codeOfExit(status)} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
 end 'finish'
 
 function readLine(mutates stream TlsStream) returns String throws StreamError
@@ -711,6 +719,14 @@ function main() returns ExitCode
 	unstage(directory)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 ECDHE-ECDSA-AES128-GCM-SHA256: reply=gnip protocol=tls12 suite=tls12/ecdheEcdsaAes128GcmSha256 then peer ended | exit=0 protocol=TLSv1.2 suite=ECDHE-ECDSA-AES128-GCM-SHA256 peer=- closeNotify=true errors=0
@@ -963,7 +979,7 @@ function finish(mutates server OpensslServer) returns String
 			closeNotify = true
 		end 'closed'
 	end 'eachLine'
-	return "exit={status.exitCode().unwrap()} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
+	return "exit={codeOfExit(status)} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
 end 'finish'
 
 function readLine(mutates stream TlsStream) returns String throws StreamError
@@ -1051,6 +1067,14 @@ function main() returns ExitCode
 	unstage(directory)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 tls13: reply=gnip protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 then peer ended | exit=0 protocol=TLSv1.3 suite=TLS_CHACHA20_POLY1305_SHA256 peer=CN=alice closeNotify=true errors=0
@@ -1293,7 +1317,7 @@ function finish(mutates server OpensslServer) returns String
 			closeNotify = true
 		end 'closed'
 	end 'eachLine'
-	return "exit={status.exitCode().unwrap()} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
+	return "exit={codeOfExit(status)} protocol={valueAfter(lines, prefix: "Protocol version: ")} suite={valueAfter(lines, prefix: "Ciphersuite: ")} peer={valueAfter(lines, prefix: "Peer certificate: ").replace(" ", with: "")} closeNotify={closeNotify} errors={faults}"
 end 'finish'
 
 function readLine(mutates stream TlsStream) returns String throws StreamError
@@ -1385,6 +1409,14 @@ function main() returns ExitCode
 	unstage(directory)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 tls13 shutdownWrite: reply=gnip protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 then peer ended | exit=0 protocol=TLSv1.3 suite=TLS_CHACHA20_POLY1305_SHA256 peer=- closeNotify=true errors=0
@@ -1655,7 +1687,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	if not heard and result.stderr.contains(abandonedInputMarker) 'abandoned'
 		return ClientOutcome.abandoned
 	end 'abandoned'
-	return ClientOutcome.observed("exit={result.status.exitCode().unwrap()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
+	return ClientOutcome.observed("exit={codeOfExit(result.status)} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
 function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
@@ -1704,6 +1736,14 @@ function main() returns ExitCode
 	unstage(directory)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 TLS_AES_128_GCM_SHA256: server[sent=hello protocol=tls13 suite=tls13/aes128GcmSha256 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256]
@@ -1973,7 +2013,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	if not heard and result.stderr.contains(abandonedInputMarker) 'abandoned'
 		return ClientOutcome.abandoned
 	end 'abandoned'
-	return ClientOutcome.observed("exit={result.status.exitCode().unwrap()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
+	return ClientOutcome.observed("exit={codeOfExit(result.status)} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
 function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
@@ -2032,6 +2072,14 @@ function main() returns ExitCode
 	unstage(directory)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 ECDHE-ECDSA-AES128-GCM-SHA256: server[sent=hello protocol=tls12 suite=tls12/ecdheEcdsaAes128GcmSha256 peers=0 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.2, Cipher is ECDHE-ECDSA-AES128-GCM-SHA256]
@@ -2304,7 +2352,7 @@ function attemptClient(directory String, port NetworkPort, options StringArray, 
 	if not heard and result.stderr.contains(abandonedInputMarker) 'abandoned'
 		return ClientOutcome.abandoned
 	end 'abandoned'
-	return ClientOutcome.observed("exit={result.status.exitCode().unwrap()} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
+	return ClientOutcome.observed("exit={codeOfExit(result.status)} heard={heard} verification={valueAfter(lines, prefix: "Verification: ")} negotiated={valueAfter(lines, prefix: "New, ")}")
 end 'attemptClient'
 
 function exchange(label String, directory String, serverOptions TlsServerOptions, clientOptions StringArray, timeoutMs WaitDeadlineMs) returns String
@@ -2360,6 +2408,14 @@ function main() returns ExitCode
 	unstage(directory)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 tls13: server[sent=hello protocol=tls13 suite=tls13/chaCha20Poly1305Sha256 peers=1 then ended] s_client[exit=0 heard=true verification=OK negotiated=TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256]
@@ -2879,10 +2935,7 @@ type InteropHandler implements HttpHandler
 			plaintext gives "plaintext"
 			tls(protocol, _, alpn, chain) gives "{protocol.name} alpn={alpnName(alpn)} {chainSummary(chain)}"
 		end 'security'
-		let authority = match live.request.field(HttpFieldName.host) 'authority'
-			found(value) gives value.clone()
-			absent gives "-"
-		end 'authority'
+		let authority = try live.request.field(HttpFieldName.host) otherwise "-"
 		let address = try URL.parse("{scheme}://{authority}{live.request.target()}") otherwise return live.fail(StatusCode.badRequest)
 		let query = try address.query() otherwise "-"
 		let summary = "{live.request.method.name} {address.path}?{query} body={String.from(live.requestBody)} {connection}\n"
@@ -2931,7 +2984,7 @@ function attemptClient(directory String, port NetworkPort, request String, optio
 		end 'abandoned'
 		return ClientOutcome.observed("unanswered")
 	end 'unanswered'
-	return ClientOutcome.observed("exit={result.status.exitCode().unwrap()} verification={valueAfter(lines, prefix: "Verification: ")} {status} [{answer}]")
+	return ClientOutcome.observed("exit={codeOfExit(result.status)} verification={valueAfter(lines, prefix: "Verification: ")} {status} [{answer}]")
 end 'attemptClient'
 
 function runClient(directory String, port NetworkPort, request String, options StringArray) returns String
@@ -3000,6 +3053,14 @@ function main() returns ExitCode
 	unstage(directory)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 plain server

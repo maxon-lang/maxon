@@ -61,11 +61,8 @@ type JoinTally
 		let counts = try word.cutPrefix(joinTallyStart) otherwise return false
 		let parts = counts.split(joinTallySeparator)
 		if parts.count() != joinTallyWords then return false
-		let placements = parseSeed(parts.get(1))
-		let taken = parseSeed(parts.get(2))
-		if not placements.isSome() or not taken.isSome() then return false
-		let had = placements.clone().unwrap()
-		let took = taken.clone().unwrap()
+		let had = try parseSeed(parts.get(1)) otherwise return false
+		let took = try parseSeed(parts.get(2)) otherwise return false
 		let name = parts.get(0)
 		for (at, family) in fuzz.JoinFamily.allCases.enumerated() 'families'
 			if family.name == name then self.addAt(at as Count, placements: had, taken: took)
@@ -91,22 +88,63 @@ end 'familyCount'
 
 typealias JoinTexts = Array with ast.StringList
 
-typealias JoinProbedTypes = Array with Option with String
+// ProbedType is what the check's answer to a placement's probe says of the type that its place holds.
+union ProbedType
+	unshown
+	shown(name String)
+end 'ProbedType'
+
+typealias JoinProbedTypes = Array with ProbedType
+
+// GeneratorFault is whether the generator's own program is at fault, and why.
+union GeneratorFault
+	sound
+	broken(why String)
+
+	function why() returns String throws Miss
+		return match self 'generator'
+			sound throws Miss.notFound
+			broken(why) gives why.clone()
+		end 'generator'
+	end 'why'
+
+	function isBroken() returns bool
+		return match self 'generator'
+			sound gives false
+			broken(_) gives true
+		end 'generator'
+	end 'isBroken'
+end 'GeneratorFault'
+
+// StrayedProgram is the fault of the generator's own program.
+union StrayedProgram implements Error
+	strayed(why String)
+
+	function message() returns String
+		return match self 'fault'
+			strayed(why) gives why.clone()
+		end 'fault'
+	end 'message'
+end 'StrayedProgram'
+
+// strayRefusal is the fault of a program that is refused for an error of no placement.
+function strayRefusal(error diag.CompileError) returns StrayedProgram
+	return StrayedProgram.strayed("the generator wrote a program that is refused for {error.code} at line {error.line}: {error.message}")
+end 'strayRefusal'
 
 // JoinReading is what the errors of one check say of each of a program's placements: the codes and the messages of those that
-// refuse what its place holds, and the type its probe named. broken is why they are no placement's, where one is not.
+// refuse what its place holds, and the type its probe named.
 type JoinReading
 	var codes as JoinTexts
 	var messages as JoinTexts
 	var probed as JoinProbedTypes
-	var broken as Option with String
 
 	static function new(placements Count) returns JoinReading
-		var reading = JoinReading{codes: JoinTexts.create(0), messages: JoinTexts.create(0), probed: JoinProbedTypes.create(0), broken: Option.none}
+		var reading = JoinReading{codes: JoinTexts.create(0), messages: JoinTexts.create(0), probed: JoinProbedTypes.create(0)}
 		for _ in 0 upto placements 'each'
 			reading.codes.push(ast.StringList.create(0))
 			reading.messages.push(ast.StringList.create(0))
-			reading.probed.push(Option.none)
+			reading.probed.push(ProbedType.unshown)
 		end 'each'
 		return reading
 	end 'new'
@@ -129,60 +167,71 @@ type JoinReading
 	end 'refuse'
 end 'JoinReading'
 
-function joinSpanAt(spans fuzz.JoinSpans, line Count) returns Option with Count
+function joinSpanAt(spans fuzz.JoinSpans, line Count) returns Count throws Miss
 	for (at, span) in spans.enumerated() 'spans'
-		if line >= span.first and line <= span.last then return Option.some(at as Count)
+		if line >= span.first and line <= span.last then return at as Count
 	end 'spans'
-	return Option.none
+	throw Miss.notFound
 end 'joinSpanAt'
 
 // readJoins checks the program and reads its errors placement by placement. A refusal of what a place holds is the placement's
 // verdict; any other error but the probe's is the generator's, unless the placement is refused already.
-function readJoins(options FuzzOptions, program fuzz.JoinProgram, probes bool, libraries FixLibraries) returns JoinReading
+function readJoins(options FuzzOptions, program fuzz.JoinProgram, probes bool, libraries FixLibraries) returns JoinReading throws StrayedProgram
 	let generated = fuzz.GeneratedProgram.oneFile(program.text.clone())
 	keepProgram(options.record, stem: recordedStem, program: generated)
 	var reading = JoinReading.new(program.spans.count())
 	for error in checkedOnLibrary(options, program: generated, libraries: libraries) 'errors'
 		if error.consequence then continue 'errors'
-		let found = joinSpanAt(program.spans, line: error.line)
+		let at = try joinSpanAt(program.spans, line: error.line) otherwise 'outside'
+			throw strayRefusal(error)
+		end 'outside'
 		// The one code of the syntax ones that a program that parses may get says a number needs an alias.
-		if not found.isSome() or (isSyntaxCode(error.code) and error.code != diag.errIntegerLiteralRange) 'stray'
-			reading.broken = Option.some("the generator wrote a program that is refused for {error.code} at line {error.line}: {error.message}")
-			return reading
-		end 'stray'
-		let at = found.unwrap()
+		if isSyntaxCode(error.code) and error.code != diag.errIntegerLiteralRange then throw strayRefusal(error)
 		let span = try program.spans.get(at) otherwise panic("fuzz: no span {at}")
 		if error.line <= span.built 'built'
 			reading.refuse(at, error: error)
 			continue 'errors'
 		end 'built'
-		let shown = fuzz.joinProbedType(error.message)
-		if probes and shown.isSome() 'probed'
-			try reading.probed.set(at, value: shown.clone()) otherwise panic("fuzz: no placement {at}")
-			continue 'errors'
-		end 'probed'
+		if probes 'probing'
+			if let shown = try fuzz.joinProbedType(error.message) 'probed'
+				try reading.probed.set(at, value: ProbedType.shown(shown.clone())) otherwise panic("fuzz: no placement {at}")
+				continue 'errors'
+			end 'probed'
+		end 'probing'
 		if reading.isRefused(at) then continue 'errors'
-		reading.broken = Option.some("the generator wrote a use of what a place holds that is refused for {error.code} at line {error.line}: {error.message}")
-		return reading
+		throw StrayedProgram.strayed("the generator wrote a use of what a place holds that is refused for {error.code} at line {error.line}: {error.message}")
 	end 'errors'
 	return reading
 end 'readJoins'
 
+// AcceptedRun is what a run of the accepted placements showed wrong: nothing, where it has not failed or none was run.
+union AcceptedRun
+	unfaulted
+	failed(why String)
+
+	function why() returns String throws Miss
+		return match self 'run'
+			unfaulted throws Miss.notFound
+			failed(why) gives why.clone()
+		end 'run'
+	end 'why'
+end 'AcceptedRun'
+
 // JoinJudged is what a case came to in some containers: each placement and its verdict, what the judges found, how a run of the
-// accepted placements failed, and why the generator's own program is at fault, where it is.
+// accepted placements failed, and whether the generator's own program is at fault.
 type JoinJudged
 	var placements as fuzz.JoinPlacements
 	var verdicts as fuzz.JoinVerdicts
 	var faults as fuzz.JoinFaults
-	var ran as Option with String
-	var broken as Option with String
+	var ran as AcceptedRun
+	var generator as GeneratorFault
 
 	static function new(consumes placements fuzz.JoinPlacements) returns JoinJudged
 		var verdicts = fuzz.JoinVerdicts.create(0)
 		for _ in 0 upto placements.count() 'each'
 			verdicts.push(fuzz.JoinVerdict.refused("", text: ""))
 		end 'each'
-		return JoinJudged{placements: placements, verdicts: verdicts, faults: fuzz.JoinFaults.create(0), ran: Option.none, broken: Option.none}
+		return JoinJudged{placements: placements, verdicts: verdicts, faults: fuzz.JoinFaults.create(0), ran: AcceptedRun.unfaulted, generator: GeneratorFault.sound}
 	end 'new'
 
 	function placementsAt(indices project.CountList) returns fuzz.JoinPlacements
@@ -218,27 +267,21 @@ type JoinRun
 	end 'make'
 end 'JoinRun'
 
-// JoinRound is one check of some of a case's placements: the program of them, what the check said of it, and the places among
+// JoinRound is one check of some of a case's placements: what the check said of the program of them, and the places among
 // them of those that nothing refuses.
 type JoinRound
-	var program as fuzz.JoinProgram
 	var reading as JoinReading
 	var unrefused as project.CountList
 
-	static function make(consumes program fuzz.JoinProgram, consumes reading JoinReading, consumes unrefused project.CountList) returns JoinRound
-		return JoinRound{program: program, reading: reading, unrefused: unrefused}
+	static function make(consumes reading JoinReading, consumes unrefused project.CountList) returns JoinRound
+		return JoinRound{reading: reading, unrefused: unrefused}
 	end 'make'
 end 'JoinRound'
 
-// joinRound checks the program of the placements asked of and gives each that is refused its verdict, or is none where the
-// generator is at fault.
-function joinRound(run JoinRun, c fuzz.JoinCase, asked project.CountList, probes bool, mutates judged JoinJudged) returns Option with JoinRound
+// joinRound checks the program of the placements asked of and gives each that is refused its verdict.
+function joinRound(run JoinRun, c fuzz.JoinCase, asked project.CountList, probes bool, mutates judged JoinJudged) returns JoinRound throws StrayedProgram
 	let program = fuzz.joinProgram(c, library: run.library, placements: judged.placementsAt(asked), probes: probes)
-	let reading = readJoins(run.options, program: program, probes: probes, libraries: run.libraries)
-	if reading.broken.isSome() 'broken'
-		judged.broken = reading.broken.clone()
-		return Option.none
-	end 'broken'
+	let reading = try readJoins(run.options, program: program, probes: probes, libraries: run.libraries)
 	var unrefused = project.CountList.create(0)
 	for (k, at) in asked.enumerated() 'placements'
 		if reading.isRefused(k as Count) 'refused'
@@ -247,66 +290,76 @@ function joinRound(run JoinRun, c fuzz.JoinCase, asked project.CountList, probes
 			unrefused.push(k as Count)
 		end 'unrefused'
 	end 'placements'
-	return Option.some(JoinRound.make(program, reading: reading, unrefused: unrefused))
+	return JoinRound.make(reading, unrefused: unrefused)
 end 'joinRound'
 
 // probeJoins gives each placement its verdict by the programs that name the types of what they hold. An error may keep the check
 // from saying anything of a later placement, which is then asked of again.
-function probeJoins(run JoinRun, c fuzz.JoinCase, mutates judged JoinJudged)
+function probeJoins(run JoinRun, c fuzz.JoinCase, mutates judged JoinJudged) throws StrayedProgram
 	var pending = table.placesUpTo(judged.placements.count())
 	while pending.count() > 0 'asked'
-		let checked = joinRound(run, c: c, asked: pending, probes: true, judged: judged)
-		if not checked.isSome() then return
-		let round = checked.clone().unwrap()
+		let round = try joinRound(run, c: c, asked: pending, probes: true, judged: judged)
 		var left = project.CountList.create(0)
 		for k in round.unrefused 'placements'
 			let at = try pending.get(k) otherwise panic("fuzz: no placement asked of at {k}")
 			let shown = try round.reading.probed.get(k) otherwise panic("fuzz: no placement {k}")
-			if shown.isSome() 'accepted'
-				judged.setVerdict(at, verdict: fuzz.JoinVerdict.accepted(shown.clone().unwrap()))
-			end 'accepted' else 'silent'
-				left.push(at)
-			end 'silent'
+			match shown 'probe'
+				shown(name) then judged.setVerdict(at, verdict: fuzz.JoinVerdict.accepted(name.clone()))
+				unshown then left.push(at)
+			end 'probe'
 		end 'placements'
-		if left.count() == pending.count() 'nothing'
-			judged.broken = Option.some("the check says nothing of any placement of the program")
-			return
-		end 'nothing'
+		if left.count() == pending.count() then throw StrayedProgram.strayed("the check says nothing of any placement of the program")
 		pending = left
 	end 'asked'
 end 'probeJoins'
 
-// printingJoins is the program that prints what the accepted placements hold, once the check accepts it whole: a placement that
-// the program without its probe is refused for takes that refusal as its verdict. None where no placement is left.
-function printingJoins(run JoinRun, c fuzz.JoinCase, mutates judged JoinJudged) returns Option with fuzz.JoinProgram
+// printableJoins gives a placement that the program without its probe is refused for that refusal as its verdict, until the
+// check accepts the program of the accepted placements whole.
+function printableJoins(run JoinRun, c fuzz.JoinCase, mutates judged JoinJudged) throws StrayedProgram
 	var asked = judged.acceptedIndices()
 	while asked.count() > 0 'asked'
-		let checked = joinRound(run, c: c, asked: asked, probes: false, judged: judged)
-		if not checked.isSome() then return Option.none
-		let round = checked.clone().unwrap()
-		if round.unrefused.count() == asked.count() then return Option.some(round.program.clone())
+		let round = try joinRound(run, c: c, asked: asked, probes: false, judged: judged)
+		if round.unrefused.count() == asked.count() then return
 		asked = judged.acceptedIndices()
 	end 'asked'
-	return Option.none
-end 'printingJoins'
+end 'printableJoins'
 
-// ranJoins runs the program under the interpreter and as an executable, and judges what it prints.
-function ranJoins(run JoinRun, c fuzz.JoinCase, program fuzz.JoinProgram, mutates judged JoinJudged, mutates tally FuzzTally) throws ast.OutputRefusal
+// settledJoins gives each placement its verdict.
+function settledJoins(run JoinRun, c fuzz.JoinCase, mutates judged JoinJudged) throws StrayedProgram
+	try probeJoins(run, c: c, judged: judged)
+	try printableJoins(run, c: c, judged: judged)
+end 'settledJoins'
+
+// acceptedRun throws how the run of the program that the interpreter's compile takes, and its run as an executable, failed.
+function acceptedRun(run JoinRun, generated fuzz.GeneratedProgram, outcome GeneratedRun, mutates tally FuzzTally) throws JudgeFault
+	try runFault(outcome, judged: outcome.oracleFailures) otherwise (fault) 'refused'
+		throw JudgeFault.failed(fault.message())
+	end 'refused'
+	if outcome.timedOut then throw JudgeFault.failed("a program of the lane runs out of steps")
+	if outcome.exitCode != 0 then throw JudgeFault.failed("a program of the lane ends with exit code {outcome.exitCode}, having printed:\n{outcome.stdout}")
+	let check = try compareNative(run.shared, program: generated, lane: run.options.lane, outcome: outcome, pins: run.options.pins, tally: tally) otherwise (refusal) 'unwritten'
+		throw JudgeFault.output(refusal)
+	end 'unwritten'
+	if check.mismatch != "" then throw JudgeFault.failed("the executable and the interpreter differ: {check.mismatch}")
+end 'acceptedRun'
+
+// ranJoins runs the program that prints what the accepted placements hold under the interpreter and as an executable, and judges
+// what it prints.
+function ranJoins(run JoinRun, c fuzz.JoinCase, mutates judged JoinJudged, mutates tally FuzzTally) throws ast.OutputRefusal
+	let asked = judged.acceptedIndices()
+	let program = fuzz.joinProgram(c, library: run.library, placements: judged.placementsAt(asked), probes: false)
 	let generated = fuzz.GeneratedProgram.oneFile(program.text.clone())
 	let outcome = runRecorded(run.options, program: generated, stem: recordedStem, everySchedule: false, runs: true)
 	if outcome.rejected 'rejected'
-		judged.ran = Option.some("the check accepts a program that the interpreter's compile refuses: {outcome.rejectedText}")
+		judged.ran = AcceptedRun.failed("the check accepts a program that the interpreter's compile refuses: {outcome.rejectedText}")
 		return
 	end 'rejected'
-	var fault = runFault(outcome, judged: outcome.oracleFailures)
-	if not fault.isSome() and outcome.timedOut then fault = Option.some("a program of the lane runs out of steps")
-	if not fault.isSome() and outcome.exitCode != 0 then fault = Option.some("a program of the lane ends with exit code {outcome.exitCode}, having printed:\n{outcome.stdout}")
-	if not fault.isSome() 'native'
-		let check = try compareNative(run.shared, program: generated, lane: run.options.lane, outcome: outcome, pins: run.options.pins, tally: tally)
-		if check.mismatch != "" then fault = Option.some("the executable and the interpreter differ: {check.mismatch}")
-	end 'native'
-	judged.ran = fault
-	let asked = judged.acceptedIndices()
+	try acceptedRun(run, generated: generated, outcome: outcome, tally: tally) otherwise (fault) 'failed'
+		match fault 'fault'
+			failed(why) then judged.ran = AcceptedRun.failed(why.clone())
+			output(refusal) then throw refusal.clone()
+		end 'fault'
+	end 'failed'
 	var verdicts = fuzz.JoinVerdicts.create(0)
 	for at in asked 'accepted'
 		verdicts.push((try judged.verdicts.get(at) otherwise panic("fuzz: no placement {at}")).clone())
@@ -327,11 +380,11 @@ function judgedJoins(run JoinRun, c fuzz.JoinCase, containers fuzz.JoinContainer
 		if containers.contains(container) then taken.push(container)
 	end 'containers'
 	var judged = JoinJudged.new(fuzz.joinPlacements(c, containers: taken))
-	probeJoins(run, c: c, judged: judged)
-	if judged.broken.isSome() then return judged
-	let program = printingJoins(run, c: c, judged: judged)
-	if judged.broken.isSome() then return judged
-	if runs and program.isSome() then try ranJoins(run, c: c, program: program.clone().unwrap(), judged: judged, tally: tally)
+	try settledJoins(run, c: c, judged: judged) otherwise (fault) 'strayed'
+		judged.generator = GeneratorFault.broken(fault.message())
+		return judged
+	end 'strayed'
+	if runs and judged.acceptedIndices().count() > 0 then try ranJoins(run, c: c, judged: judged, tally: tally)
 	let verdictFaults = fuzz.judgeJoinVerdicts(c, placements: judged.placements, verdicts: judged.verdicts)
 	judged.faults.append(verdictFaults)
 	return judged
@@ -354,11 +407,11 @@ type JoinFound
 	end 'containers'
 end 'JoinFound'
 
-function faultAlike(faults fuzz.JoinFaults, like fuzz.JoinFault) returns Option with fuzz.JoinFault
+function faultAlike(faults fuzz.JoinFaults, like fuzz.JoinFault) returns fuzz.JoinFault throws Miss
 	for fault in faults 'faults'
-		if fault.judge == like.judge and fault.container == like.container then return Option.some(fault.clone())
+		if fault.judge == like.judge and fault.container == like.container then return fault.clone()
 	end 'faults'
-	return Option.none
+	throw Miss.notFound
 end 'faultAlike'
 
 // reducedFault is the smallest case, by one value or wrap at a time, in which the fault's judge still faults its container.
@@ -369,10 +422,9 @@ function reducedFault(run JoinRun, consumes found JoinFound, mutates tally FuzzT
 		smaller = false
 		for candidate in best.c.smaller() 'candidates'
 			let judged = try judgedJoins(run, c: candidate, containers: best.containers(), runs: best.fault.judge == fuzz.JoinJudge.value, tally: tally)
-			if judged.broken.isSome() then continue 'candidates'
-			let again = faultAlike(judged.faults, like: best.fault)
-			if not again.isSome() then continue 'candidates'
-			best = JoinFound.make(candidate.clone(), placements: judged.placements.clone(), fault: again.clone().unwrap())
+			if judged.generator.isBroken() then continue 'candidates'
+			let again = try faultAlike(judged.faults, like: best.fault) otherwise continue 'candidates'
+			best = JoinFound.make(candidate.clone(), placements: judged.placements.clone(), fault: again.clone())
 			smaller = true
 			break 'candidates'
 		end 'candidates'
@@ -421,16 +473,14 @@ function joinRunReport(run JoinRun, c fuzz.JoinCase, fault String, mutates tally
 	for container in fuzz.joinContainers(c) 'containers'
 		var best = c.clone()
 		let alone = try judgedJoins(run, c: best, containers: [container], runs: true, tally: tally)
-		if not alone.ran.isSome() then continue 'containers'
-		var found = alone.ran.clone().unwrap()
+		var found = try alone.ran.why() otherwise continue 'containers'
 		var smaller = true
 		while smaller 'shrink'
 			smaller = false
 			for candidate in best.smaller() 'candidates'
 				let judged = try judgedJoins(run, c: candidate, containers: [container], runs: true, tally: tally)
-				if not judged.ran.isSome() then continue 'candidates'
+				found = try judged.ran.why() otherwise continue 'candidates'
 				best = candidate.clone()
-				found = judged.ran.clone().unwrap()
 				smaller = true
 				break 'candidates'
 			end 'candidates'
@@ -459,16 +509,35 @@ function joinsGenerated(seed Count, library String) returns fuzz.GeneratedProgra
 	return fuzz.GeneratedProgram.oneFile(fuzz.joinProgram(c, library: library, placements: placements, probes: false).text.clone())
 end 'joinsGenerated'
 
+// joinsFault throws why what a case came to fails its seed.
+function joinsFault(run JoinRun, c fuzz.JoinCase, judged JoinJudged, mutates tally FuzzTally) throws JudgeFault
+	if let why = try judged.generator.why() 'generator'
+		throw JudgeFault.failed(why.clone())
+	end 'generator'
+	if let failed = try judged.ran.why() 'ran'
+		let report = try joinRunReport(run, c: c, fault: failed, tally: tally) otherwise (refusal) 'unwritten'
+			throw JudgeFault.output(refusal)
+		end 'unwritten'
+		throw JudgeFault.failed(report)
+	end 'ran'
+	if judged.faults.count() == 0 then return
+	let report = try faultReport(run, c: c, judged: judged, tally: tally) otherwise (refusal) 'unreported'
+		throw JudgeFault.output(refusal)
+	end 'unreported'
+	throw JudgeFault.failed(report)
+end 'joinsFault'
+
 // judgeJoins judges the case of a seed of the joins generator and adds what it came to to the tally.
 function judgeJoins(options FuzzOptions, seed Count, library String, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	let run = JoinRun.make(options.clone(), library: library.clone(), libraries: libraries.clone(), shared: shared.clone())
 	let c = fuzz.drawJoinCase(seed)
 	let judged = try judgedJoins(run, c: c, containers: fuzz.JoinContainer.allCases, runs: true, tally: tally)
 	tally.joins.count(c.family, placements: judged.placements.count(), taken: judged.acceptedIndices().count())
-	var fault = judged.broken.clone()
-	if not fault.isSome() and judged.ran.isSome() then fault = Option.some(try joinRunReport(run, c: c, fault: judged.ran.clone().unwrap(), tally: tally))
-	if not fault.isSome() and judged.faults.count() > 0 then fault = Option.some(try faultReport(run, c: c, judged: judged, tally: tally))
-	judgedSeed(options, seed: seed, fault: fault, tally: tally)
+	var faults = ast.StringList.create(0)
+	try joinsFault(run, c: c, judged: judged, tally: tally) otherwise (fault) 'failed'
+		try pushJudged(fault, faults: faults)
+	end 'failed'
+	judgedSeed(options, seed: seed, faults: faults, tally: tally)
 end 'judgeJoins'
 
 // joinsShareFailed reports each share of the placements that a run of enough seeds falls short of, and says whether one does.

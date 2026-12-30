@@ -72,15 +72,18 @@ type MadeEntry
 	end 'make'
 end 'MadeEntry'
 
-typealias MaybeMade = core.Option with MadeEntry
+union NodeMade
+	notMade
+	made(entry MadeEntry)
+end 'NodeMade'
 
-typealias MaybeMadeArray = Array with MaybeMade
+typealias NodesMade = Array with NodeMade
 
 type EntryNodes
 	// Each node after the node of its directory.
 	var all as EntryNodeArray
-	// What was made for each node, or `none` until it is.
-	var entries as MaybeMadeArray
+	// What was made for each node, `notMade` until it is.
+	var entries as NodesMade
 	var byName as NodesByName
 	// The node of the directory that the archive's names are below: the root, or the last of the directories of the program's
 	// path that were not there.
@@ -89,8 +92,8 @@ type EntryNodes
 	static function make() returns EntryNodes
 		var all = EntryNodeArray.create(0)
 		all.push(EntryNode.make("", parent: RootNode, kind: EntryNodeKind.directory))
-		var entries = MaybeMadeArray.create(0)
-		entries.push(MaybeMade.none)
+		var entries = NodesMade.create(0)
+		entries.push(NodeMade.notMade)
 		return EntryNodes{all: all, entries: entries, byName: NodesByName.create(), top: RootNode}
 	end 'make'
 
@@ -109,21 +112,21 @@ type EntryNodes
 	function add(mutates self, parent NodeIndex, name String, consumes kind EntryNodeKind) returns NodeIndex
 		let added = self.count()
 		self.all.push(EntryNode.make(name.clone(), parent: parent, kind: kind))
-		self.entries.push(MaybeMade.none)
+		self.entries.push(NodeMade.notMade)
 		try self.byName.insert(NodeName.make(parent, name: name.clone()), value: added) otherwise panic("EntryNodes.add: the name has a node")
 		return added
 	end 'add'
 
 	// Remember what was made for `node`.
 	function noteMade(mutates self, node NodeIndex, consumes made MadeEntry)
-		try self.entries.set(node, value: MaybeMade.some(made)) otherwise panic("EntryNodes.noteMade: the node was added")
+		try self.entries.set(node, value: NodeMade.made(made)) otherwise panic("EntryNodes.noteMade: the node was added")
 	end 'noteMade'
 
 	// What was made for `node`, whose entry the extraction has made.
 	function madeOf(node NodeIndex) returns borrowed MadeEntry
 		match try self.entries.get(node) otherwise panic("EntryNodes.madeOf: the node was added") 'made'
-			some(made) then return made
-			none then panic("EntryNodes.madeOf: the entry was made")
+			made(entry) then return entry
+			notMade then panic("EntryNodes.madeOf: the entry was made")
 		end 'made'
 	end 'madeOf'
 

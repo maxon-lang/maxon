@@ -44,7 +44,11 @@ end 'viewedTypeName'
 // of it that the task waited on.
 function expectCompiled(view Project, module diag.ModuleID, path String, lent bool)
 	table.assertEqStr(view.moduleAt(modIndex(module)).path, expected: path, label: "the record of module {path}")
-	if view.moduleAt(modIndex(module)).tables.heldRefusal(module).isSome() != lent then panic("the view refuses the tables of module {path}: {not lent}")
+	if try view.moduleAt(modIndex(module)).tables.heldRefusal(module) 'allowed'
+		if lent then panic("the view allows a read of the lent tables of {path}")
+	end 'allowed' else 'refused'
+		if not lent then panic("the view refuses the tables of module {path}")
+	end 'refused'
 	expectCount(viewInputs(view).of(moduleSlot(module), present: everySegment), expected: Phase.bodies.ordinal, label: "the segments of module {path} the task waited on")
 end 'expectCompiled'
 
@@ -108,10 +112,11 @@ function versionsProject(named Target, held Target, hides bool) returns Project
 	var p = Project.new("", home: Home.none(), target: Target.host())
 	var kept = pathModule(keptPath)
 	var versions = VersionList.create(0)
-	versions.push(ModuleVersion.make(1 as diag.ModuleID, parsedFor: knownTargetIndex(named), madeFor: knownTargetIndex(named), hides: hides))
+	let index = try knownTargetIndex(named) otherwise panic("a test target is unknown")
+	versions.push(ModuleVersion.make(1 as diag.ModuleID, parsedFor: MadeFor.target(index), madeFor: MadeFor.target(index), hides: hides))
 	kept.namedFor = freeze(versions)
 	var other = pathModule(otherPath)
-	other.madeFor = knownTargetIndex(held)
+	other.madeFor = MadeFor.target(try knownTargetIndex(held) otherwise panic("a held target is unknown"))
 	_ = addModule(p, m: kept)
 	_ = addModule(p, m: other)
 	return p
@@ -122,12 +127,16 @@ test 'a kept module stands beside the one version of a module that it names'
 	let first = targets.get(0)
 	let later = targets.get(1)
 	let same = versionsProject(first, held: first, hides: false)
-	if mixedVersions(same, compiled: marksOf(false, other: false), settles: false).isSome() then panic("the version that a kept module names is refused")
-	if not mixedVersions(same, compiled: marksOf(false, other: true), settles: false).isSome() then panic("a module that the compile makes again is taken for the version a kept one names")
-	if mixedVersions(same, compiled: marksOf(true, other: true), settles: false).isSome() then panic("a module that the compile makes is held to the version it named before")
-	if not mixedVersions(versionsProject(first, held: later, hides: false), compiled: marksOf(false, other: false), settles: false).isSome() then panic("another target's version of a module is taken for the one a kept module names")
+	try mixedVersions(same, compiled: marksOf(false, other: false), settles: false) otherwise panic("the version that a kept module names is refused")
+	if try mixedVersions(same, compiled: marksOf(false, other: true), settles: false) 'passed'
+		panic("a module that the compile makes again is taken for the version a kept one names")
+	end 'passed'
+	try mixedVersions(same, compiled: marksOf(true, other: true), settles: false) otherwise panic("a module that the compile makes is held to the version it named before")
+	if try mixedVersions(versionsProject(first, held: later, hides: false), compiled: marksOf(false, other: false), settles: false) 'passed'
+		panic("another target's version of a module is taken for the one a kept module names")
+	end 'passed'
 	for other in [false, true] 'hidden'
-		if mixedVersions(versionsProject(first, held: later, hides: true), compiled: marksOf(false, other: other), settles: false).isSome() then panic("a module that hides a name from a kept one is held to the version its resolve met")
+		try mixedVersions(versionsProject(first, held: later, hides: true), compiled: marksOf(false, other: other), settles: false) otherwise panic("a module that hides a name from a kept one is held to the version its resolve met")
 	end 'hidden'
 end 'a kept module stands beside the one version of a module that it names'
 

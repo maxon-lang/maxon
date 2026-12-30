@@ -15,13 +15,11 @@ end 'ChildEnd'
 // finishes at its exit drains a pipe that a process left holding it, which the wait's own bound does not reach.
 function endedWithin(mutates child ProgramChild, label String) returns ChildEnd
 	let started = Clock.nowMs()
-	let code = match child.awaitOwnEnd(childWaitMs) 'exit'
-		some(exit) gives match exit 'known'
-			exited(code) gives code
-			lost(reason) gives panic("{label}: the program's exit is lost: {reason.words()}")
-		end 'known'
-		none gives panic("{label}: the program did not end in {childWaitMs} ms")
-	end 'exit'
+	let exit = try child.awaitOwnEnd(childWaitMs) otherwise panic("{label}: the program did not end in {childWaitMs} ms")
+	let code = match exit 'known'
+		exited(code) gives code
+		lost(reason) gives panic("{label}: the program's exit is lost: {reason.words()}")
+	end 'known'
 	if Clock.remainingMs(started, deadlineMs: childWaitMs as DurationMs) == 0 then panic("{label}: the program's end took {childWaitMs} ms or more to be waited for")
 	let lines = child.takeOutput().count()
 	return ChildEnd.make(code, lines: lines)
@@ -61,7 +59,7 @@ function heldOutputProgram() returns ProgramLaunch
 end 'heldOutputProgram'
 
 function startedChild(launch ProgramLaunch) returns ProgramChild
-	return match consumes ProgramChild.startProgram(launch, output: ProgramOutput.events, ring: Option.none, traced: false) 'start'
+	return match consumes ProgramChild.startProgram(launch, output: ProgramOutput.events, ring: SessionRing.unrequested, traced: false) 'start'
 		started(program) gives program
 		refused(why) gives panic("host child test: the program is refused: {why.words()}")
 	end 'start'
@@ -76,10 +74,10 @@ test 'a program that ends by itself and leaves a process holding its output is f
 end 'a program that ends by itself and leaves a process holding its output is finished at its exit'
 
 // leftWords is why an end left the program, or "" where it left nothing.
-function leftWords(unended Option with String) returns String
+function leftWords(unended toolchild.EndedTree) returns String
 	return match unended 'left'
-		some(reason) gives reason.clone()
-		none gives ""
+		partly(reason) gives reason.clone()
+		whole gives ""
 	end 'left'
 end 'leftWords'
 
@@ -87,7 +85,7 @@ end 'leftWords'
 test 'what is known of a program is the answer of the last end of its tree, which names the program'
 	var child = startedChild(endingLaunch())
 	let process = child.processId()
-	child.unended = Option.some("an earlier end left it")
+	child.unended = toolchild.EndedTree.partly("an earlier end left it")
 	child.endTree()
 	try Expect.equal(leftWords(child.unended), expected: "", message: "a tree that this end took is left by no end")
 	child.child.release()
@@ -191,8 +189,8 @@ end 'a line that no other follows waits for one look more'
 let heldUntilNanos = 5000000 as Count
 
 test 'held output is due at its instant or once it is a piece, and at once where none was sent lately'
-	let held = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(heldUntilNanos))
-	let atOnce = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(0))
+	let held = HostWait.serving(WaitBound.unbounded, onLine: true, outputDue: OutputDue.at(heldUntilNanos))
+	let atOnce = HostWait.serving(WaitBound.unbounded, onLine: true, outputDue: OutputDue.at(0))
 	var output = OutputSink.new()
 	try Expect.isFalse(output.isDue(atOnce, nowNanos: heldUntilNanos), message: "no output is never due")
 	output.heard(StdioStream.stdout, text: writtenLine)
@@ -208,13 +206,13 @@ end 'held output is due at its instant or once it is a piece, and at once where 
 
 test 'the instant of held output is waited for only while output is held'
 	var child = startedChild(endingLaunch())
-	let ask = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(u64.max))
+	let ask = HostWait.serving(WaitBound.unbounded, onLine: true, outputDue: OutputDue.at(u64.max))
 	child.parkHeld(ask)
 	let idle = child.waits.isParked(WakeSource.held)
 	child.output.heard(StdioStream.stdout, text: writtenLine)
 	child.parkHeld(HostWait.within(1))
 	let unasked = child.waits.isParked(WakeSource.held)
-	child.parkHeld(HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(plus(Clock.nowNanos() as Count, by: outputHoldNanos))))
+	child.parkHeld(HostWait.serving(WaitBound.unbounded, onLine: true, outputDue: OutputDue.at(plus(Clock.nowNanos() as Count, by: outputHoldNanos))))
 	let holding = child.waits.isParked(WakeSource.held)
 	child.waits.giveUpBounds()
 	let over = child.waits.isParked(WakeSource.held)

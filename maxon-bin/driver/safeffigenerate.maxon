@@ -43,10 +43,16 @@ function refusedUnparsed(path String, consumes errors diag.ErrorList) returns Ex
 	return refusedGeneration("{path} cannot be read as Maxon, so nothing is added")
 end 'refusedUnparsed'
 
+// GenerationOption is an option that `safeffi generate` cannot do without, as its command line gives it.
+union GenerationOption
+	written(text String)
+	unwritten
+end 'GenerationOption'
+
 function generationAskedOf(paths StringArray, flags StringArray, output String, options Options) returns GenerationAsked
 	var headers = HeaderRequest.new(cheader.Asker.commandLine)
-	var library = Option.none as Option with String
-	var typeName = Option.none as Option with String
+	var library = GenerationOption.unwritten
+	var typeName = GenerationOption.unwritten
 	var only = StringArray.create(0)
 	for word in flags 'flags'
 		if word.startsWith(commandline.headerFlag) then return refusedGenerationLine("{word}: the header is the word after `{commandline.safeffiGenerateVerb}`, and {commandline.headerFlag} is of `{commandline.safeffiCommandName} {commandline.safeffiCheckVerb}`")
@@ -57,22 +63,33 @@ function generationAskedOf(paths StringArray, flags StringArray, output String, 
 		end 'header'
 		if word == commandline.jsonFlag then return refusedGenerationLine("{word}: only `{commandline.safeffiCommandName} {commandline.safeffiCheckVerb}` takes it")
 		if word.startsWith(commandline.libraryFlag) 'library'
-			if library.isSome() then return refusedGenerationLine("{word}: the declarations are of one library, which {commandline.libraryFlag}{library.clone().unwrap()} names already")
-			library = Option.some(afterPrefix(word, prefix: commandline.libraryFlag).clone())
+			match library 'duplicate'
+				written(first) then return refusedGenerationLine("{word}: the declarations are of one library, which {commandline.libraryFlag}{first} names already")
+				unwritten then break
+			end 'duplicate'
+			library = GenerationOption.written(afterPrefix(word, prefix: commandline.libraryFlag).clone())
 		end 'library' else if word.startsWith(commandline.typeFlag) 'type'
-			typeName = Option.some(afterPrefix(word, prefix: commandline.typeFlag).clone())
+			typeName = GenerationOption.written(afterPrefix(word, prefix: commandline.typeFlag).clone())
 		end 'type' else if word.startsWith(commandline.onlyFlag) 'only'
 			only.push(afterPrefix(word, prefix: commandline.onlyFlag).clone())
 		end 'only'
 	end 'flags'
 	if paths.isEmpty() then return refusedGenerationLine("name the header to read after `{commandline.safeffiGenerateVerb}`")
-	if not library.isSome() then return refusedGenerationLine("{commandline.libraryFlag}<file> is missing, the library whose functions are declared")
-	if not typeName.isSome() then return refusedGenerationLine("{commandline.typeFlag}<Name> is missing, the name of the foreign type")
+	var libraryText as String
+	match consumes library 'library'
+		written(text) then libraryText = text
+		unwritten then return refusedGenerationLine("{commandline.libraryFlag}<file> is missing, the library whose functions are declared")
+	end 'library'
+	var typeNameText as String
+	match consumes typeName 'typeName'
+		written(text) then typeNameText = text
+		unwritten then return refusedGenerationLine("{commandline.typeFlag}<Name> is missing, the name of the foreign type")
+	end 'typeName'
 	if output == "" then return refusedGenerationLine("{commandline.outputFlag}<file.maxon> is missing, the file that is written")
 	if not ast.lastComponent(output).endsWith(project.sourceExtension) then return refusedGenerationLine("{commandline.outputFlag}{output}: the declarations are written to a {project.sourceExtension} file")
 	let cTarget = try cheader.CTarget.fromRawValue(options.target.name()) otherwise return refusedGenerationLine("{commandline.targetFlag}{options.target.name()}: the target has no `foreign type`, so no header is read for it")
 	let header = paths.get(0).clone()
-	return GenerationAsked.asked(GenerationLine.make(header, library: library.unwrap(), typeName: typeName.unwrap(), output: output.clone(), only: only, headers: headers, cTarget: cTarget, tests: options.checksTests))
+	return GenerationAsked.asked(GenerationLine.make(header, library: libraryText, typeName: typeNameText, output: output.clone(), only: only, headers: headers, cTarget: cTarget, tests: options.checksTests))
 end 'generationAskedOf'
 
 function refusedGenerationLine(reason String) returns GenerationAsked
@@ -86,7 +103,7 @@ let bareMessage = "reading the library's names"
 // alone sees: declarations are compiled with their directory, so a name of a package is free for one of them.
 function bareOptions(options Options) returns Options
 	var bare = options.clone()
-	bare.home.scriptlib = Option.none
+	bare.home.scriptlib = ast.HomePath.absent
 	return bare
 end 'bareOptions'
 
@@ -102,38 +119,52 @@ function bareProgramAt(options Options, path String) returns ast.Project
 	return p
 end 'bareProgramAt'
 
-// KeyedBare is a bareProgramAt with the key of the library it was read under (libraryKey), none where no key was asked of
+union BareKey
+	keyed(key table.Digest)
+	unkeyed
+end 'BareKey'
+
+// KeyedBare is a bareProgramAt with the key of the library it was read under (libraryKey), unkeyed where no key was asked of
 // that reading. The key is taken before the reading.
 type KeyedBare
 	var program as frozen with ast.Project
-	var under as Option with table.Digest
+	var under as BareKey
 
-	static function make(consumes program frozen with ast.Project, consumes under Option with table.Digest) returns Self
+	static function make(consumes program frozen with ast.Project, consumes under BareKey) returns Self
 		return Self{program: program, under: under}
 	end 'make'
 
-	// serves is whether the reading answers for an entry whose agreement would be kept by wanted, none where none is kept of
+	// serves is whether the reading answers for an entry whose agreement would be kept by wanted, unkeyed where no key is kept of
 	// it: an agreement says what the names of the library of its key keep out.
-	function serves(wanted Option with table.Digest) returns bool
+	function serves(wanted BareKey) returns bool
 		return match wanted 'wanted'
-			some(key) gives under.isSome() and under.clone().unwrap().equals(key)
-			none gives true
+			keyed(key) gives match under 'under'
+				keyed(actual) gives actual.equals(key)
+				unkeyed gives false
+			end 'under'
+			unkeyed gives true
 		end 'wanted'
 	end 'serves'
 end 'KeyedBare'
 
 // KeptBare is a reading that its caller keeps, since each reads the whole library.
-typealias KeptBare = Option with frozen with KeyedBare
+union KeptBare
+	retained(held frozen with KeyedBare)
+	unheld
+end 'KeptBare'
 
 // keptOrRead is kept where it serves an entry of the key under, and a reading made now otherwise.
-function keptOrRead(kept KeptBare, options Options, path String, under Option with table.Digest) returns frozen with KeyedBare
-	if kept.isSome() 'kept'
-		let held = kept.clone().unwrap()
-		if held.serves(under) then return held
+function keptOrRead(kept KeptBare, options Options, path String, under BareKey) returns frozen with KeyedBare
+	return match kept 'kept'
+		retained(held) gives share(held) if held.serves(under) else readKeyedBare(options, path: path, under: under)
+		unheld gives readKeyedBare(options, path: path, under: under)
 	end 'kept'
+end 'keptOrRead'
+
+function readKeyedBare(options Options, path String, under BareKey) returns frozen with KeyedBare
 	let program = freeze(bareProgramAt(options, path: path))
 	return freeze(KeyedBare.make(program, under: under.clone()))
-end 'keptOrRead'
+end 'readKeyedBare'
 
 // bareProgramThrough is bareProgramAt with every place that it reads read through walk first, so that what changes as it is made is
 // seen by a later look at them.
@@ -145,7 +176,7 @@ function bareProgramThrough(options Options, path String, mutates walk project.W
 	for m in 0 upto p.moduleCount() 'modules'
 		if m == ast.modIndex(p.rootModule) then continue 'modules'
 		for file in p.moduleAt(m).filePaths 'files'
-			_ = walk.digest(file)
+			try walk.digest(file) otherwise ignore
 		end 'files'
 	end 'modules'
 	project.parseModules(p, first: first, memory: memory, errs: unsaid)
@@ -167,8 +198,12 @@ end 'bareLibraryAt'
 
 // subjectOf is what a note is of, which each note of a declaration has.
 function subjectOf(note safeffigen.ForeignNote) returns String
-	if not note.subject.isSome() then panic("driver: a mark or a left out declaration with no subject")
-	return note.subject.clone().unwrap()
+	return match note.subject 'subject'
+		wholeFile panic("driver: a mark or a left out declaration with no subject")
+		declaration(name) gives name.clone()
+		unlessNamed(name, _) gives name.clone()
+		member(name, _) gives name.clone()
+	end 'subject'
 end 'subjectOf'
 
 // memberLines are the names under a heading, a comma between two, in as many lines as they take.
@@ -193,9 +228,12 @@ end 'headedLines'
 function assumedLines(file safeffigen.ForeignFile) returns String
 	var assumed = safeffigen.NoteGroups.new()
 	for note in file.assumptions 'assumptions'
-		if not note.subject.isSome() then continue 'assumptions'
-		let part = "({note.part.clone().unwrap()})" if note.part.isSome() else ""
-		assumed.add(note.text, member: "{subjectOf(note)}{part}")
+		match note.subject 'subject'
+			wholeFile then continue 'assumptions'
+			declaration(name) then assumed.add(note.text, member: name.clone())
+			unlessNamed(name, _) then assumed.add(note.text, member: name.clone())
+			member(name, part) then assumed.add(note.text, member: "{name}({part})")
+		end 'subject'
 	end 'assumptions'
 	if assumed.groups.isEmpty() then return ""
 	return "assumptions:\n{headedLines(assumed)}"
@@ -205,7 +243,12 @@ end 'assumedLines'
 function closingLines(file safeffigen.ForeignFile) returns String
 	var closing = ""
 	for note in file.assumptions 'assumptions'
-		if not note.subject.isSome() then closing = "{closing}{note.text}\n"
+		match note.subject 'subject'
+			wholeFile then closing = "{closing}{note.text}\n"
+			declaration or
+			unlessNamed or
+			member then continue 'assumptions'
+		end 'subject'
 	end 'assumptions'
 	return closing
 end 'closingLines'
@@ -232,8 +275,12 @@ function writtenReport(plan GenerationPlan, line GenerationLine) returns String
 	if not file.marks.isEmpty() 'marks'
 		var marked = safeffigen.NoteGroups.new()
 		for note in file.marks 'notes'
-			if not note.part.isSome() then panic("driver: a mark that stands at no parameter, field or result")
-			marked.add(subjectOf(note), member: note.part.clone().unwrap())
+			match note.subject 'subject'
+				member(name, part) then marked.add(name.clone(), member: part.clone())
+				wholeFile or
+				declaration or
+				unlessNamed then panic("driver: a mark that stands at no parameter, field or result")
+			end 'subject'
 		end 'notes'
 		report = "{report}{counted(file.marks.count(), one: "place", many: "places")} to decide, marked in the file with its choices:\n{groupLines(marked)}"
 	end 'marks'

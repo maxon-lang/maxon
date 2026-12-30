@@ -56,6 +56,18 @@ let walkForms = 2 as Count
 // fillWords is how many words of TakenPlaces.filled a store has: its segment and the instruction after it.
 let fillWords = 2 as Count
 
+union PlaceRoot
+	indirect
+	slot(index Count)
+
+	function inSlot() returns bool
+		return match self 'place'
+			indirect gives false
+			slot(_) gives true
+		end 'place'
+	end 'inSlot'
+end 'PlaceRoot'
+
 // TakenPlaces holds the TakeAts of one function to their rule.
 type TakenPlaces
 	var flow as ir.Flow
@@ -65,7 +77,7 @@ type TakenPlaces
 	// and the registers that the address of the place was reached through.
 	var take as Count
 	var place as Spot
-	var slot as Option with Count
+	var slot as PlaceRoot
 	var bytes as Count
 	var owners as ir.RegList
 	// borrows is, by register, whether it is the register the value was read into or was projected out of it.
@@ -81,7 +93,7 @@ type TakenPlaces
 	var stale as Array with bool
 
 	static function new() returns TakenPlaces
-		return TakenPlaces{flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), take: 0, place: Spot.make(ir.noReg, offset: 0), slot: Option.none, bytes: 0, owners: ir.RegList.create(0), borrows: Array.create(0), states: Array.create(0), stack: Array.create(0), filled: Array.create(0), pastFill: Array.create(0), fresh: Array.create(0), stale: Array.create(0)}
+		return TakenPlaces{flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), take: 0, place: Spot.make(ir.noReg, offset: 0), slot: PlaceRoot.indirect, bytes: 0, owners: ir.RegList.create(0), borrows: Array.create(0), states: Array.create(0), stack: Array.create(0), filled: Array.create(0), pastFill: Array.create(0), fresh: Array.create(0), stale: Array.create(0)}
 	end 'new'
 
 	// judge appends to findings each way that a TakeAt of f breaks the rule, where calls answers for the arguments of f's
@@ -111,8 +123,8 @@ type TakenPlaces
 		let x = f.instrAt(k)
 		take = k
 		place = Spot.of(f, defs: flow.defs, address: ir.takeAtAddr(x), offset: 0)
-		slot = Option.none
-		if definedBy(f, defs: flow.defs, r: place.root, op: ir.Opcode.opSlotAddr) then slot = Option.some(ir.slotAddrSlot(f.instrAt(defOf(flow.defs, r: place.root))))
+		slot = PlaceRoot.indirect
+		if definedBy(f, defs: flow.defs, r: place.root, op: ir.Opcode.opSlotAddr) then slot = PlaceRoot.slot(ir.slotAddrSlot(f.instrAt(defOf(flow.defs, r: place.root))))
 		bytes = bytesOf(f.kindAt(x.dst))
 		owners.clear()
 		var at = place.root
@@ -234,7 +246,7 @@ type TakenPlaces
 
 	// movesPlace is whether x gives the root of the place, which may be another one each time x runs.
 	function movesPlace(x ir.Instr) returns bool
-		return x.dst == place.root and not slot.isSome() and x.op != ir.Opcode.opLoadParam
+		return x.dst == place.root and not slot.inSlot() and x.op != ir.Opcode.opLoadParam
 	end 'movesPlace'
 
 	// readHere is whether an instruction read the register that the TakeAt takes from the place, whole.
@@ -249,10 +261,8 @@ type TakenPlaces
 	// whole is whether x reads, writes, moves or drops exactly the place.
 	function whole(f ir.IrFunction, x ir.Instr) returns bool
 		if ir.instrNamesSlot(x) then return x.op != ir.Opcode.opSlotAddr and isSlot(slot, named: ir.instrSlot(x))
-		return match accessed(f, defs: flow.defs, x: x) 'place'
-			some(at) gives self.isPlace(f, spot: at)
-			none gives false
-		end 'place'
+		let at = try accessed(f, defs: flow.defs, x: x) otherwise return false
+		return self.isPlace(f, spot: at)
 	end 'whole'
 
 	function isPlace(f ir.IrFunction, spot Spot) returns bool
@@ -502,9 +512,8 @@ type TakenPlaces
 	// accessContact is contactOf of an instruction that reads or writes memory.
 	function accessContact(mutates self, f ir.IrFunction, x ir.Instr) returns Contact
 		if ir.instrNamesSlot(x) then return self.slotContact(f, x: x)
-		match accessed(f, defs: flow.defs, x: x) 'place'
-			some(at) then return self.spotContact(f, x: x, root: at.root, offset: at.offset)
-			none then break
+		if let at = try accessed(f, defs: flow.defs, x: x) 'place'
+			return self.spotContact(f, x: x, root: at.root, offset: at.offset)
 		end 'place'
 		// A read of what an array or a String holds, where that is the value taken.
 		if motionOf(x) == Motion.read and self.operandsApart(f, x: x) then return Contact.apart
@@ -515,7 +524,7 @@ type TakenPlaces
 	function slotContact(f ir.IrFunction, x ir.Instr) returns Contact
 		let named = ir.instrSlot(x)
 		if isSlot(slot, named: named) then return Contact.fills if x.op == ir.Opcode.opStoreSlot else Contact.reaches
-		if slot.isSome() then return Contact.apart
+		if slot.inSlot() then return Contact.apart
 		if x.op == ir.Opcode.opDropSlot and f.slotAt(named) != ir.IrKind.kindString then return Contact.reaches
 		return Contact.apart if self.outsideFrame(f) else Contact.reaches
 	end 'slotContact'
@@ -532,7 +541,7 @@ type TakenPlaces
 		// The value that was in the place does not hold the place.
 		if root == ir.takeAtSrc(f.instrAt(take)) or root == f.instrAt(take).dst then return Contact.apart
 		if not samePlace(f, defs: flow.defs, a: root, b: place.root) 'other'
-			let bothSlots = slot.isSome() and definedBy(f, defs: flow.defs, r: root, op: ir.Opcode.opSlotAddr)
+			let bothSlots = slot.inSlot() and definedBy(f, defs: flow.defs, r: root, op: ir.Opcode.opSlotAddr)
 			return Contact.apart if bothSlots else Contact.reaches
 		end 'other'
 		let size = accessBytes(f, x: x)
@@ -550,17 +559,17 @@ type TakenPlaces
 		for r in scratch 'reads'
 			let kind = f.kindAt(r)
 			if kind == ir.IrKind.kindString or r == y.dst or r == ir.takeAtSrc(y) or definedByConstant(f, defs: flow.defs, r: r) and not definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opSlotAddr) then continue 'reads'
-			if slot.isSome() and kind != ir.IrKind.kindScalar then continue 'reads'
+			if slot.inSlot() and kind != ir.IrKind.kindScalar then continue 'reads'
 			return false
 		end 'reads'
 		return true
 	end 'operandsApart'
 end 'TakenPlaces'
 
-function isSlot(slot Option with Count, named Count) returns bool
+function isSlot(slot PlaceRoot, named Count) returns bool
 	return match slot 'slot'
-		some(own) gives own == named
-		none gives false
+		slot(own) gives own == named
+		indirect gives false
 	end 'slot'
 end 'isSlot'
 
@@ -575,23 +584,22 @@ function enterNext(mutates stack Array with Count, flow ir.Flow, s Count, mutate
 end 'enterNext'
 
 // accessed is where x reads or writes one value through an address or in a box, if it does.
-function accessed(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Option with Spot
-	if x.op == ir.Opcode.opLoadField then return Option.some(Spot.of(f, defs: defs, address: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x)))
-	if x.op == ir.Opcode.opStoreField then return Option.some(Spot.of(f, defs: defs, address: ir.storeFieldObj(x), offset: ir.storeFieldOffset(x)))
-	if x.op == ir.Opcode.opOwnAt then return Option.some(Spot.of(f, defs: defs, address: ir.ownAtBase(x), offset: ir.ownAtOffset(x)))
-	let address = accessedAddress(x)
-	if address == ir.noReg then return Option.none
-	return Option.some(Spot.of(f, defs: defs, address: address, offset: 0))
+function accessed(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Spot throws Miss
+	if x.op == ir.Opcode.opLoadField then return Spot.of(f, defs: defs, address: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x))
+	if x.op == ir.Opcode.opStoreField then return Spot.of(f, defs: defs, address: ir.storeFieldObj(x), offset: ir.storeFieldOffset(x))
+	if x.op == ir.Opcode.opOwnAt then return Spot.of(f, defs: defs, address: ir.ownAtBase(x), offset: ir.ownAtOffset(x))
+	let address = try accessedAddress(x)
+	return Spot.of(f, defs: defs, address: address, offset: 0)
 end 'accessed'
 
-// accessedAddress is the address that x reads, writes, moves or drops one value through, or noReg.
-function accessedAddress(x ir.Instr) returns ir.Reg
+// accessedAddress is the address that x reads, writes, moves or drops one value through.
+function accessedAddress(x ir.Instr) returns ir.Reg throws Miss
 	if x.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(x)
 	if x.op == ir.Opcode.opLoadByteAt then return ir.loadByteAtAddr(x)
 	if x.op == ir.Opcode.opStoreAt then return ir.storeAtAddr(x)
 	if x.op == ir.Opcode.opStoreByteAt then return ir.storeByteAtAddr(x)
 	if x.op == ir.Opcode.opDropAt then return ir.dropAtAddr(x)
-	return ir.movedOutOf(x)
+	return try ir.movedOutOf(x) otherwise throw Miss.notFound
 end 'accessedAddress'
 
 // accessBytes is how many bytes x accesses from its address on. A drop says no kind, and two values never overlap: the

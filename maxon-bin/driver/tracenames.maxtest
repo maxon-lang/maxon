@@ -76,22 +76,19 @@ end 'pushLine'
 // namedCallLines is the lines of the call at a code offset, those of hidden functions among them where hidden says.
 function namedCallLines(reader mxdbg.MxdbgReader, offset Count, hidden bool) returns StringArray
 	var lines = StringArray.create(0)
-	let found = reader.functionAt(offset)
-	if not found.isSome() then return lines
-	let f = found.unwrap()
+	let f = try reader.functionAt(offset) otherwise return lines
 	var place = NamedPlace.make(mxdbg.MxdbgNoSourceFile, line: 0, column: 0)
-	match reader.rowAt(f, offset: offset) 'row'
-		some(r) then place = NamedPlace.held(reader, table: reader.lines, row: r, file: mxdbg.MxdbgLineFileId, line: mxdbg.MxdbgLineLine, column: mxdbg.MxdbgLineCol)
-		none then break
+	if let r = try reader.rowAt(f, offset: offset) 'row'
+		place = NamedPlace.held(reader, table: reader.lines, row: r, file: mxdbg.MxdbgLineFileId, line: mxdbg.MxdbgLineLine, column: mxdbg.MxdbgLineCol)
 	end 'row'
-	var site = reader.siteAt(offset)
-	while site.isSome() 'sites'
-		let s = site.clone().unwrap()
-		pushLine(lines, reader: reader, name: reader.nameOf(reader.sites, i: s), place: place, origin: reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteOrigin), hidden: hidden)
-		place = NamedPlace.held(reader, table: reader.sites, row: s, file: mxdbg.MxdbgInlineSiteCallFileId, line: mxdbg.MxdbgInlineSiteCallLine, column: mxdbg.MxdbgInlineSiteCallCol)
-		let parent = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteParent)
-		site = Option.none if parent == mxdbg.MxdbgNoInlineSite else Option.some(parent as Count)
-	end 'sites'
+	if let innermost = try reader.siteAt(offset) 'inlined'
+		var s = innermost
+		while true 'sites'
+			pushLine(lines, reader: reader, name: reader.nameOf(reader.sites, i: s), place: place, origin: reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteOrigin), hidden: hidden)
+			place = NamedPlace.held(reader, table: reader.sites, row: s, file: mxdbg.MxdbgInlineSiteCallFileId, line: mxdbg.MxdbgInlineSiteCallLine, column: mxdbg.MxdbgInlineSiteCallCol)
+			s = try reader.parentSite(s) otherwise break 'sites'
+		end 'sites'
+	end 'inlined'
 	pushLine(lines, reader: reader, name: reader.displayNameOf(f), place: place, origin: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin), hidden: hidden)
 	return lines
 end 'namedCallLines'
@@ -99,9 +96,7 @@ end 'namedCallLines'
 // framedAt is whether the function at a code offset had made its frame there, for one that keeps a frame record and is not about to
 // return, as those are that the cases of namedBlocks stop.
 function framedAt(reader mxdbg.MxdbgReader, offset Count) returns bool
-	let found = reader.functionAt(offset)
-	if not found.isSome() then return false
-	let f = found.unwrap()
+	let f = try reader.functionAt(offset) otherwise return false
 	let into = try offset - (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) otherwise panic("trace names: a function that starts past its code")
 	return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) > 0 and into >= reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
 end 'framedAt'

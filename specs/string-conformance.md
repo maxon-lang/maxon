@@ -505,11 +505,19 @@ function main() returns ExitCode
 	let first = spawnChild(me)
 	let second = spawnChild(me)
 	let third = spawnChild(me)
-	print("children exit={first.status.exitCode().unwrap()} {second.status.exitCode().unwrap()} {third.status.exitCode().unwrap()}\n")
+	print("children exit={codeOfExit(first.status)} {codeOfExit(second.status)} {codeOfExit(third.status)}\n")
 	print("children printed a hash: {first.stdout.count() > 1 and second.stdout.count() > 1 and third.stdout.count() > 1}\n")
 	print("not all equal: {not (first.stdout == second.stdout and second.stdout == third.stdout)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0

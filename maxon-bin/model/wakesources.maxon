@@ -28,17 +28,26 @@ end 'FdTable'
 
 extension Machine
 	// A parent can observe the leader's exit in proc and signal the remaining threads.
-	function parentOfLeaderless() returns Option with ProcessIndex
-		if processAt == firstProcess then return Option.none
-		if threadAt(thread, slots: system.threads, current: current, index: process.main).live() then return Option.none
-		return table.itemAt(system.children, at: processAt as Count).parent.clone()
+	function parentOfLeaderless() returns ProcessIndex throws Miss
+		if not self.isLeaderless() then throw Miss.notFound
+		return try table.itemAt(system.children, at: processAt as Count).parent.index()
 	end 'parentOfLeaderless'
+
+	function leaderlessHasParent() returns bool
+		return self.isLeaderless() and table.itemAt(system.children, at: processAt as Count).parent.isParented()
+	end 'leaderlessHasParent'
+
+	// isLeaderless is whether the process, not the first, has lost its leader thread.
+	function isLeaderless() returns bool
+		return processAt != firstProcess and not threadAt(thread, slots: system.threads, current: current, index: process.main).live()
+	end 'isLeaderless'
 
 	function followWaits(mutates self, mutates reached ProcessIndexes)
 		var sources = WakeSources.none()
-		let parent = self.parentOfLeaderless()
-		if parent.isSome() then sources.processes.push(parent.unwrap())
-		let monitor = self.monitorContext()
+		if let parent = try self.parentOfLeaderless() 'orphaned'
+			sources.processes.push(parent)
+		end 'orphaned'
+		let monitor = try RuntimeContext.context(try self.monitorContext()) otherwise RuntimeContext.unknownContext
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
 			let t = threadAt(thread, slots: system.threads, current: current, index: index)
@@ -51,7 +60,7 @@ extension Machine
 			let child = table.itemAt(system.children, at: at)
 			if child.state != ChildState.live or reached.contains(index) then continue 'processes'
 			// A sender needs no shared descriptor. Only a child can supply an exit notification.
-			let direct = sources.signalSenders or sources.processes.contains(index) or (sources.childSignal and child.parent.holds(processAt))
+			let direct = sources.signalSenders or sources.processes.contains(index) or (sources.childSignal and child.parent.isProcess(processAt))
 			let space = sources.sharedSpace and self.sharesSpace(index)
 			if sources.accepts or direct or space or self.taskProcess(index).fds.holdsAny(sources.objects, files: system.files) then reached.push(index)
 		end 'processes'

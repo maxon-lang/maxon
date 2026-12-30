@@ -98,21 +98,34 @@ end 'carriesPath'
 // listOf is the entries of a variable that holds a list, the empty ones left out.
 function listOf(value String, separator Byte) returns ast.StringList
 	var entries = ast.StringList.create(0)
-	for entry in splitAt(value, separator: separator, quote: Option.none) 'entries'
+	for entry in splitAt(value, separator: separator, quoting: Quoting.unquoted) 'entries'
 		if entry != "" then entries.push(entry.clone())
 	end 'entries'
 	return entries
 end 'listOf'
 
+// How quotes keep a separator of a list from cutting it.
+union Quoting
+	unquoted
+	quotedBy(quote Byte)
+
+	function isQuote(b Byte) returns bool
+		return match self 'quoting'
+			unquoted gives false
+			quotedBy(quote) gives b == quote
+		end 'quoting'
+	end 'isQuote'
+end 'Quoting'
+
 // splitAt is a value cut at each separator, the empty pieces kept. A separator between two quotes cuts nothing, and the quotes
 // are left out, as Go's SplitList reads Windows's PATH.
-function splitAt(value String, separator Byte, consumes quote Option with Byte) returns ast.StringList
+function splitAt(value String, separator Byte, quoting Quoting) returns ast.StringList
 	var pieces = ast.StringList.create(0)
 	var piece = ByteArray.create(0)
 	var quoted = false
 	for at in 0 upto value.byteLength() 'bytes'
 		let b = value.byteAt(at)
-		if quote.isSome() and b == quote.clone().unwrap() 'quoting'
+		if quoting.isQuote(b) 'quoting'
 			quoted = not quoted
 		end 'quoting' else if b == separator and not quoted 'cut'
 			pieces.push(String.from(piece.clone()))
@@ -128,18 +141,15 @@ end 'splitAt'
 // searchEntries are the directories that PATH names, none where it is unset or empty. An empty entry is `.` on POSIX and
 // names nothing on Windows.
 function searchEntries(vm Vm) returns ast.StringList
-	let path = vm.environment.valueOf(pathVariable)
 	var entries = ast.StringList.create(0)
-	if not path.isSome() then return entries
-	let value = path.unwrap()
-	if value == "" then return entries
+	let value = try vm.environment.setValue(pathVariable) otherwise return entries
 	if vm.machine.files.windowsMachine() 'windows'
-		for entry in splitAt(value, separator: windowsListSeparator, quote: Option.some(windowsListQuote)) 'quoted'
+		for entry in splitAt(value, separator: windowsListSeparator, quoting: Quoting.quotedBy(windowsListQuote)) 'quoted'
 			if entry != "" then entries.push(entry.clone())
 		end 'quoted'
 		return entries
 	end 'windows'
-	for entry in splitAt(value, separator: posixListSeparator, quote: Option.none) 'posix'
+	for entry in splitAt(value, separator: posixListSeparator, quoting: Quoting.unquoted) 'posix'
 		entries.push(currentDirectoryEntry.clone() if entry == "" else entry.clone())
 	end 'posix'
 	return entries
@@ -155,12 +165,7 @@ function variantsOf(vm Vm, name String) returns ast.StringList
 		return variants
 	end 'posix'
 	if lastComponentHasExtension(name) then variants.push(name.clone())
-	let set = vm.environment.valueOf(pathExtensionsVariable)
-	var extensions = defaultPathExtensions.clone()
-	if set.isSome() 'given'
-		let value = set.unwrap()
-		if value != "" then extensions = value.clone()
-	end 'given'
+	let extensions = try vm.environment.setValue(pathExtensionsVariable) otherwise defaultPathExtensions.clone()
 	for suffix in listOf(extensions, separator: windowsListSeparator) 'extensions'
 		let dotted = suffix.clone() if suffix.byteAt(0) == extensionDot else ".{suffix}"
 		variants.push("{name}{dotted}")
@@ -205,13 +210,12 @@ function pastDotSegments(path String) returns String
 end 'pastDotSegments'
 
 // pathInDirectory is a name that carries its path, read against a child's directory, as the runtime's pathInDirectory reads it:
-// as it stands for the caller's own directory or an absolute name, and none where the directory is relative to a working
+// as it stands for the caller's own directory or an absolute name. It throws where the directory is relative to a working
 // directory that is removed.
-function pathInDirectory(vm Vm, name String, directory String) returns Option with String
-	if directory == "" or isAbsolutePath(name, windows: vm.machine.files.windowsMachine()) then return Option.some(name.clone())
-	let whole = anchoredHere(vm, text: directory)
-	if not whole.isSome() then return Option.none
-	return Option.some(anchored(whole.unwrap(), text: pastDotSegments(name)))
+function pathInDirectory(vm Vm, name String, directory String) returns String throws Miss
+	if directory == "" or isAbsolutePath(name, windows: vm.machine.files.windowsMachine()) then return name.clone()
+	let whole = try anchoredHere(vm, text: directory)
+	return anchored(whole, text: pastDotSegments(name))
 end 'pathInDirectory'
 
 // A Probe is what one text of a lookup names on the machine: its executable or a file that may not be executed, each with the
@@ -222,24 +226,59 @@ union Probe
 	directory
 	absent(refusal Refusal)
 
-	function runnable() returns Option with Candidate
+	function runnable() returns Candidate throws Miss
 		return match self 'probe'
-			runs(path, node) gives Option.some(Candidate.make(path.clone(), node: node))
-			unexecutable(_) gives Option.none
-			directory gives Option.none
-			absent(_) gives Option.none
+			runs(path, node) gives Candidate.make(path.clone(), node: node)
+			unexecutable(_) throws Miss.notFound
+			directory throws Miss.notFound
+			absent(_) throws Miss.notFound
 		end 'probe'
 	end 'runnable'
 
-	function unexecutablePath() returns Option with String
+	// passedOver is the file that the search passes over at it, one that may not be executed.
+	function passedOver() returns String throws Miss
 		return match self 'probe'
-			runs(_, _) gives Option.none
-			unexecutable(path) gives Option.some(path.clone())
-			directory gives Option.none
-			absent(_) gives Option.none
+			runs(_, _) throws Miss.notFound
+			unexecutable(path) gives path.clone()
+			directory throws Miss.notFound
+			absent(_) throws Miss.notFound
 		end 'probe'
-	end 'unexecutablePath'
+	end 'passedOver'
 end 'Probe'
+
+// The first file that a search passed over as one that may not be executed.
+union PassedOver
+	unpassed
+	passed(path String)
+
+	function isPassed() returns bool
+		return match self 'over'
+			unpassed gives false
+			passed(_) gives true
+		end 'over'
+	end 'isPassed'
+end 'PassedOver'
+
+// The file that a search found through the working directory and keeps back.
+union KeptFile
+	unkept
+	kept(file Candidate)
+
+	function isKept() returns bool
+		return match self 'held'
+			unkept gives false
+			kept(_) gives true
+		end 'held'
+	end 'isKept'
+
+	// keepsAnother is whether a file is kept that is not that of a node.
+	function keepsAnother(node Count) returns bool
+		return match self 'held'
+			unkept gives false
+			kept(file) gives file.node != node
+		end 'held'
+	end 'keepsAnother'
+end 'KeptFile'
 
 // A Candidate is a file of the machine that the search would start: its path and its node, which says whether two paths name one
 // file.
@@ -255,7 +294,7 @@ end 'Candidate'
 function probeOf(mutates vm Vm, row String, n Count, text String) returns Probe throws Halt
 	match heldAs(vm.machine.files, n: n) 'held'
 		executable then return Probe.runs(shownPath(vm, text: pastDotSegments(text)), node: n)
-		foreign then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(text.clone()))
+		foreign then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Reaching.naming(text.clone()))
 		directory then return Probe.directory
 		unexecutable then return Probe.unexecutable(shownPath(vm, text: pastDotSegments(text)))
 	end 'held'
@@ -290,9 +329,8 @@ end 'programInEntry'
 // a name in each directory of the search.
 function programNamed(mutates vm Vm, row String, name String, directory String) returns ProgramAt throws Halt
 	if not carriesPath(name, windows: vm.machine.files.windowsMachine()) then return try searchedProgram(vm, row: row, name: name)
-	let placed = pathInDirectory(vm, name: name, directory: directory)
-	if not placed.isSome() then return ProgramAt.unanchored
-	return try programAtPath(vm, row: row, name: placed.unwrap())
+	let placed = try pathInDirectory(vm, name: name, directory: directory) otherwise return ProgramAt.unanchored
+	return try programAtPath(vm, row: row, name: placed)
 end 'programNamed'
 
 // searchedProgram is the runtime's walkedSearchPath: Windows's current directory, unless NoDefaultCurrentDirectoryInExePath is
@@ -302,27 +340,32 @@ end 'programNamed'
 // holds a file of ends the run, as does a file of the machine that the system would start.
 function searchedProgram(mutates vm Vm, row String, name String) returns ProgramAt throws Halt
 	let windows = vm.machine.files.windowsMachine()
-	var kept as Option with Candidate
-	kept = Option.none
-	var passedOver as Option with String
-	passedOver = Option.none
-	if windows and not vm.environment.valueOf(noCurrentDirectoryVariable).isSome() 'current'
+	var kept = KeptFile.unkept
+	var passedOver = PassedOver.unpassed
+	if windows and not vm.environment.holds(noCurrentDirectoryVariable) 'current'
 		let held = try programInEntry(vm, row: row, directory: "", name: name)
-		kept = held.runnable()
+		if let candidate = try held.runnable() 'runnable'
+			kept = KeptFile.kept(candidate.clone())
+		end 'runnable'
 	end 'current'
 	for entry in searchEntries(vm) 'directories'
 		let probe = try programInEntry(vm, row: row, directory: entry, name: name)
-		if not passedOver.isSome() then passedOver = probe.unexecutablePath()
-		let runnable = probe.runnable()
-		if not runnable.isSome() then continue 'directories'
-		let found = runnable.unwrap()
-		if kept.isSome() and kept.clone().unwrap().node != found.node then break 'directories'
+		if let path = try probe.passedOver() 'passed'
+			if not passedOver.isPassed() then passedOver = PassedOver.passed(path.clone())
+		end 'passed'
+		let found = try probe.runnable() otherwise continue 'directories'
+		if kept.keepsAnother(found.node) then break 'directories'
 		if isAbsolutePath(entry, windows: windows) then return ProgramAt.runs(found.path.clone())
-		if not kept.isSome() then kept = Option.some(found.clone())
+		if not kept.isKept() then kept = KeptFile.kept(found.clone())
 	end 'directories'
-	if kept.isSome() then return ProgramAt.foundRelative(kept.clone().unwrap().path.clone())
-	if not passedOver.isSome() then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(name.clone()))
-	return ProgramAt.unexecutable(passedOver.unwrap())
+	match consumes kept 'kept'
+		kept(file) then return ProgramAt.foundRelative(file.path.clone())
+		unkept then break
+	end 'kept'
+	match consumes passedOver 'passed'
+		passed(path) then return ProgramAt.unexecutable(path)
+		unpassed then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Reaching.naming(name.clone()))
+	end 'passed'
 end 'searchedProgram'
 
 // programAtPath is the program at a path that the program's text carries, tried in place: the executable runs, a directory is

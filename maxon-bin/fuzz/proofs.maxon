@@ -271,19 +271,17 @@ type ProofGen
 
 	// focusedCursor is the cursor of the focus when there is one that a statement may change, or any cursor.
 	function focusedCursor(mutates self) returns String
-		let focused = self.focusedPlace()
-		if focused.isSome() 'focused'
-			let place = focused.unwrap()
+		if let place = try self.focusedPlace() 'focused'
 			if cursors.contains(place) then return place
 		end 'focused'
 		return self.cursorPlace()
 	end 'focusedCursor'
 
 	// focusedPlace is the place of one of the facts the statement is under, most of the time there is one.
-	function focusedPlace(mutates self) returns Option with String
-		if focusPlaces.count() == 0 or not self.chance(proofFocusPercent) then return Option.none
+	function focusedPlace(mutates self) returns String throws Miss
+		if focusPlaces.count() == 0 or not self.chance(proofFocusPercent) then throw Miss.notFound
 		let at = self.pick(focusPlaces.count())
-		return Option.some((try focusPlaces.get(at) otherwise panic("focusPlaces: index out of range")).clone())
+		return (try focusPlaces.get(at) otherwise panic("focusPlaces: index out of range")).clone()
 	end 'focusedPlace'
 
 	// variant is the place itself, or the place a step to either side. An index the checker knows is one number outside its
@@ -359,16 +357,17 @@ type ProofGen
 
 	// mutationTarget is the array a statement changes: the one of a fact the statement is under, half of the time.
 	function mutationTarget(mutates self) returns Count
-		let focused = self.focusedArray(50)
-		if focused.isSome() then return focused.unwrap()
+		if let focused = try self.focusedArray(50) 'focused'
+			return focused
+		end 'focused'
 		return self.randomArray()
 	end 'mutationTarget'
 
 	// focusedArray is the array of one of the facts the statement is under, percent of the time there is one.
-	function focusedArray(mutates self, percent Count) returns Option with Count
-		if focusArrays.count() == 0 or not self.chance(percent) then return Option.none
+	function focusedArray(mutates self, percent Count) returns Count throws Miss
+		if focusArrays.count() == 0 or not self.chance(percent) then throw Miss.notFound
 		let at = self.pick(focusArrays.count())
-		return Option.some(try focusArrays.get(at) otherwise panic("focusArrays: index out of range"))
+		return try focusArrays.get(at) otherwise panic("focusArrays: index out of range")
 	end 'focusedArray'
 
 	// atom is a comparison, and when it states something an access can use, it sets the focus.
@@ -377,8 +376,9 @@ type ProofGen
 		let r = self.pick(100)
 		if r < 60 'against'
 			var array = self.randomArray()
-			let focused = self.focusedArray(proofFocusPercent)
-			if focused.isSome() then array = focused.unwrap()
+			if let focused = try self.focusedArray(proofFocusPercent) 'focused'
+				array = focused
+			end 'focused'
 			let place = self.readPlace()
 			let text = self.arrayAt(array).text.clone()
 			condFocused = true
@@ -1065,8 +1065,9 @@ type ProofGen
 	function forStatement(mutates self, depth Count)
 		let v = self.fresh("k")
 		var array = self.randomArray()
-		let focused = self.focusedArray(proofFocusPercent)
-		if focused.isSome() then array = focused.unwrap()
+		if let focused = try self.focusedArray(proofFocusPercent) 'focused'
+			array = focused
+		end 'focused'
 		var bound = "{self.arrayAt(array).text}.count()"
 		let r = self.pick(100)
 		if r >= 50 and r < 62 'less'
@@ -1150,8 +1151,9 @@ type ProofGen
 		var clamp = ""
 		if kind < 60 'stepping'
 			place = self.focusedCursor()
-			let focused = self.focusedArray(proofFocusPercent)
-			if focused.isSome() then array = focused.unwrap()
+			if let focused = try self.focusedArray(proofFocusPercent) 'focused'
+				array = focused
+			end 'focused'
 			let row24 = "{place} = idx({self.pick(3)})"
 			self.line(row24)
 			var bound = "{self.arrayAt(array).text}.count()"
@@ -1219,8 +1221,9 @@ type ProofGen
 	// its sum cannot fail, and the step stays inside too.
 	function midpointStatement(mutates self)
 		var array = self.listedArray()
-		let focused = self.focusedArray(proofFocusPercent)
-		if focused.isSome() then array = focused.unwrap()
+		if let focused = try self.focusedArray(proofFocusPercent) 'focused'
+			array = focused
+		end 'focused'
 		let low = self.readPlace()
 		let high = self.readPlace()
 		let guarded = self.chance(75)
@@ -1242,9 +1245,8 @@ type ProofGen
 	// divideStatement divides by an index or a count, which is proven to be more than 0 only under the right guard.
 	function divideStatement(mutates self)
 		var divisor = self.readPlace()
-		let focused = self.focusedPlace()
-		if focused.isSome() 'focused'
-			divisor = focused.unwrap()
+		if let focused = try self.focusedPlace() 'focused'
+			divisor = focused
 			if divisor == "0" then divisor = self.readPlace()
 		end 'focused' else if self.chance(40) 'count'
 			let array = self.randomArray()
@@ -1285,9 +1287,8 @@ type ProofGen
 	// convertStatement converts a place to a small range, which is proven only under a guard on its size.
 	function convertStatement(mutates self)
 		var place = self.readPlace()
-		let focused = self.focusedPlace()
-		if focused.isSome() 'focused'
-			place = focused.unwrap()
+		if let focused = try self.focusedPlace() 'focused'
+			place = focused
 			if containsText(place, needle: " {kwAs} ") then place = self.readPlace()
 		end 'focused'
 		let r = self.fresh("r")
@@ -1507,23 +1508,20 @@ end 'generateProof'
 export function proofAccessTally(source String) returns project.CountList
 	var accesses = 0 as Count
 	var proven = 0 as Count
-	let marker = textPosition(source, needle: proofScenarioMarker)
 	var tally = project.CountList.create(0)
-	if not marker.isSome() 'none'
+	var start = try textPosition(source, needle: proofScenarioMarker) otherwise 'unmarked'
 		tally.push(accesses)
 		tally.push(proven)
 		return tally
-	end 'none'
-	var start = marker.unwrap()
+	end 'unmarked'
 	let n = source.byteLength()
 	for i in start upto n 'bytes'
 		if source.byteAt(i) == newlineByte 'line'
 			let text = source.sliceBytes(start, endPos: i)
 			start = i + 1
-			let access = proofAccessAt(text)
-			if access.isSome() 'access'
+			if let access = try proofAccessAt(text) 'access'
 				accesses = table.successor(accesses)
-				if not containsText(text.sliceBytes(0, endPos: access.unwrap()), needle: "{kwTry} ") 'bare'
+				if not containsText(text.sliceBytes(0, endPos: access), needle: "{kwTry} ") 'bare'
 					proven = table.successor(proven)
 				end 'bare'
 			end 'access'
@@ -1535,21 +1533,19 @@ export function proofAccessTally(source String) returns project.CountList
 end 'proofAccessTally'
 
 // proofAccessAt is where the first access of a line begins, when it has one.
-function proofAccessAt(text String) returns Option with Count
+function proofAccessAt(text String) returns Count throws Miss
 	var found = false
 	var first = 0 as Count
 	for needle in proofAccessNeedles() 'needles'
-		let at = textPosition(text, needle: needle)
-		if at.isSome() 'some'
-			let k = at.unwrap()
+		if let k = try textPosition(text, needle: needle) 'some'
 			if not found or k < first 'earlier'
 				found = true
 				first = k
 			end 'earlier'
 		end 'some'
 	end 'needles'
-	if not found then return Option.none
-	return Option.some(first)
+	if not found then throw Miss.notFound
+	return first
 end 'proofAccessAt'
 
 // proofAccessNeedles are how an access of a scenario is written: a get, a set, a first, a last, a pop and a remove.

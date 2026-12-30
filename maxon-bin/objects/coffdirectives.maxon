@@ -28,11 +28,11 @@ end 'CommonAlignment'
 
 typealias CommonAlignments = Array with CommonAlignment
 
-// alignmentOfPower is the alignment that a word says as a power of two, none where it says none that is read.
-function alignmentOfPower(written String) returns Option with Count
-	let power = try decimalNumber(written, what: "an alignment", at: 0) otherwise return Option.none
-	if power > commonAlignmentPowerMost then return Option.none
-	return Option.some((1 as Count) shl power)
+// alignmentOfPower is the alignment that a word says as a power of two, and throws where it says none that is read.
+function alignmentOfPower(written String) returns Count throws Miss
+	let power = try decimalNumber(written, what: "an alignment", at: 0) otherwise throw Miss.notFound
+	if power > commonAlignmentPowerMost then throw Miss.notFound
+	return (1 as Count) shl power
 end 'alignmentOfPower'
 
 function separatesWords(b Byte) returns bool
@@ -100,11 +100,12 @@ function addDirective(word String, mutates parts CoffParts)
 		let fields = value.split(",")
 		if fields.count() == 2 'two'
 			let symbol = fields.get(0)
-			let alignment = alignmentOfPower(fields.get(1))
-			if symbol.byteLength() > 0 and alignment.isSome() 'read'
-				parts.alignments.push(CommonAlignment.make(symbol.clone(), alignment: alignment.unwrap(), word: word.clone()))
-				return
-			end 'read'
+			if symbol.byteLength() > 0 'named'
+				if let alignment = try alignmentOfPower(fields.get(1)) 'read'
+					parts.alignments.push(CommonAlignment.make(symbol.clone(), alignment: alignment, word: word.clone()))
+					return
+				end 'read'
+			end 'named'
 		end 'two'
 	end 'common'
 	parts.model.refuse(unknown)
@@ -114,8 +115,8 @@ function readDirectives(file ByteArray, mutates parts CoffParts) throws target.F
 	for i in 0 upto parts.model.sections.count() 'sections'
 		let section = table.itemAt(parts.model.sections, at: i).clone()
 		if section.kind != SectionKind.directives then continue 'sections'
-		if not section.contents.isSome() then panic("objects: directives without their bytes")
-		for word in try directiveWords(file, span: section.contents.unwrap()) 'words'
+		let bytes = try section.contents.span() otherwise panic("objects: directives without their bytes")
+		for word in try directiveWords(file, span: bytes) 'words'
 			addDirective(word, parts: parts)
 		end 'words'
 	end 'sections'

@@ -49,13 +49,44 @@ enum RelayMarks
 	both
 end 'RelayMarks'
 
+union Recording
+	off
+	recording(marks RelayMarks)
+
+	function isRecording() returns bool
+		return match self 'state'
+			off gives false
+			recording gives true
+		end 'state'
+	end 'isRecording'
+
+	function holds(wanted RelayMarks) returns bool
+		return match self 'state'
+			off gives false
+			recording(held) gives held == wanted
+		end 'state'
+	end 'holds'
+end 'Recording'
+
+union RelayPlant
+	unplanted
+	planted(entry String)
+
+	function isPlanted() returns bool
+		return match self 'state'
+			unplanted gives false
+			planted gives true
+		end 'state'
+	end 'isPlanted'
+end 'RelayPlant'
+
 // RelayRecord is what the relay asks of the record: how the server makes it, none where it makes none, and where a test has the server
 // die (toolchild.WorkPlant), as an entry writes it.
 type RelayRecord
-	var marks as Option with RelayMarks
-	var plant as Option with String
+	var marks as Recording
+	var plant as RelayPlant
 
-	static function of(consumes marks Option with RelayMarks, consumes plant Option with String) returns RelayRecord
+	static function of(consumes marks Recording, consumes plant RelayPlant) returns RelayRecord
 		return RelayRecord{marks: marks, plant: plant}
 	end 'of'
 end 'RelayRecord'
@@ -73,16 +104,47 @@ enum WorkKind
 	generate
 end 'WorkKind'
 
+union NamedRoot
+	unplaced
+	project(path String)
+
+	function isPlaced() returns bool
+		return match self 'state'
+			unplaced gives false
+			project gives true
+		end 'state'
+	end 'isPlaced'
+
+	function holds(wanted String) returns bool
+		return match self 'state'
+			unplaced gives false
+			project(held) gives held == wanted
+		end 'state'
+	end 'holds'
+end 'NamedRoot'
+
+union WorkMethod
+	background
+	request(name String)
+
+	function holds(wanted String) returns bool
+		return match self 'state'
+			background gives false
+			request(held) gives held == wanted
+		end 'state'
+	end 'holds'
+end 'WorkMethod'
+
 // RelayedWork is a piece of work as its notice names it: the root of its project, none where the work comes before the project is
 // known or is of no one project; the uris of the open documents that wait for it or whose text it reads, none where it is
 // attributed to no document; and the method of the request that it answers.
 type RelayedWork
 	var kind as WorkKind
-	var root as Option with String
+	var root as NamedRoot
 	var documents as StringArray
-	var method as Option with String
+	var method as WorkMethod
 
-	static function of(kind WorkKind, consumes root Option with String, consumes documents StringArray, consumes method Option with String = Option.none) returns RelayedWork
+	static function of(kind WorkKind, consumes root NamedRoot, consumes documents StringArray, consumes method WorkMethod = WorkMethod.background) returns RelayedWork
 		return RelayedWork{kind: kind, root: root, documents: documents, method: method}
 	end 'of'
 end 'RelayedWork'
@@ -103,30 +165,28 @@ union WorkNotice
 		let node = params.finish(doc)
 		return jsonrpc.notificationText(MethodRelayWork, doc: doc, params: node)
 	end 'text'
-
-	// read is the notice that the params of a `maxon/relayWork` message hold, none where they hold none.
-	static function read(doc JsonDoc, params JsonNodeId) returns Option with WorkNotice
-		return try noticeIn(doc, params: params) otherwise Option.none
-	end 'read'
 end 'WorkNotice'
 
 function putBegun(number WorkNumber, work RelayedWork, mutates params jsonrpc.ObjectBuilder, mutates doc JsonDoc)
 	params.putNumber(doc, key: WorkBeginsKey, number: number as JsonInt)
 	params.putText(doc, key: WorkKindKey, text: work.kind.name)
 	match work.root 'root'
-		some(path) then params.putText(doc, key: WorkRootKey, text: path)
-		none then params.put(doc, key: WorkRootKey, node: JsonNode.nullNode())
+		project(path) then params.putText(doc, key: WorkRootKey, text: path)
+		unplaced then params.put(doc, key: WorkRootKey, node: JsonNode.nullNode())
 	end 'root'
 	var uris = JsonNodeIdArray.create(0)
 	for uri in work.documents 'documents'
 		uris.push(doc.add(jsonrpc.textNode(uri)))
 	end 'documents'
 	params.put(doc, key: WorkDocumentsKey, node: JsonNode.arrayNode(uris))
-	params.putOptionalText(doc, key: WorkMethodKey, text: work.method)
+	match work.method 'method'
+		request(method) then params.putText(doc, key: WorkMethodKey, text: method)
+		background then break
+	end 'method'
 end 'putBegun'
 
-function noticeIn(doc JsonDoc, params JsonNodeId) returns Option with WorkNotice throws JsonAccessError
-	if doc.hasChild(params, key: WorkEndsKey) then return Option.some(WorkNotice.ends(try workNumberAt(doc, params: params, key: WorkEndsKey)))
+function noticeIn(doc JsonDoc, params JsonNodeId) returns WorkNotice throws JsonAccessError
+	if doc.hasChild(params, key: WorkEndsKey) then return WorkNotice.ends(try workNumberAt(doc, params: params, key: WorkEndsKey))
 	let number = try workNumberAt(doc, params: params, key: WorkBeginsKey)
 	let kindName = try doc.getString(params, key: WorkKindKey)
 	let kind = try WorkKind.fromName(kindName) otherwise throw JsonAccessError.wrongType
@@ -137,11 +197,15 @@ function noticeIn(doc JsonDoc, params JsonNodeId) returns Option with WorkNotice
 		if uri.kind != JsonKind.jsonString then throw JsonAccessError.wrongType
 		uris.push(uri.stringValue.clone())
 	end 'documents'
-	var root = Option.none as Option with String
-	if doc.get(try doc.getChild(params, key: WorkRootKey)).kind != JsonKind.jsonNull then root = Option.some(try doc.getString(params, key: WorkRootKey))
-	var method = Option.none as Option with String
-	if doc.hasChild(params, key: WorkMethodKey) then method = Option.some(try doc.getString(params, key: WorkMethodKey))
-	return Option.some(WorkNotice.begins(number, work: RelayedWork.of(kind, root: root, documents: uris, method: method)))
+	var root = NamedRoot.unplaced
+	let node = doc.get(try doc.getChild(params, key: WorkRootKey))
+	if node.kind != JsonKind.jsonNull 'named'
+		if node.kind != JsonKind.jsonString then throw JsonAccessError.wrongType
+		root = NamedRoot.project(node.stringValue.clone())
+	end 'named'
+	var method = WorkMethod.background
+	if doc.hasChild(params, key: WorkMethodKey) then method = WorkMethod.request(try doc.getString(params, key: WorkMethodKey))
+	return WorkNotice.begins(number, work: RelayedWork.of(kind, root: root, documents: uris, method: method))
 end 'noticeIn'
 
 function workNumberAt(doc JsonDoc, params JsonNodeId, key String) returns WorkNumber throws JsonAccessError
@@ -149,31 +213,22 @@ function workNumberAt(doc JsonDoc, params JsonNodeId, key String) returns WorkNu
 	return try number as WorkNumber otherwise throw JsonAccessError.wrongType
 end 'workNumberAt'
 
-// relayAskIn is what the relay asks in the params of an `initialize`, none where it asks for nothing, or for a version that is not
-// spoken here.
-function relayAskIn(doc JsonDoc, params JsonNodeId) returns Option with RelayAsk
-	let asked = try askIn(doc, params: params) otherwise return Option.none
-	let replays = try doc.getBool(asked, key: RelayAskReplayKey) otherwise return Option.none
-	return Option.some(RelayAsk.replay if replays else RelayAsk.notices)
+function relayAskIn(doc JsonDoc, params JsonNodeId) returns RelayAsk throws JsonAccessError
+	let asked = try askIn(doc, params: params)
+	let replays = try doc.getBool(asked, key: RelayAskReplayKey)
+	return RelayAsk.replay if replays else RelayAsk.notices
 end 'relayAskIn'
 
 // relayRecordIn is what the relay asks of the record in the params of an `initialize`. A word that is not known here asks for nothing.
 function relayRecordIn(doc JsonDoc, params JsonNodeId) returns RelayRecord
-	let asked = try askIn(doc, params: params) otherwise return RelayRecord.of(Option.none, plant: Option.none)
-	return RelayRecord.of(marksIn(doc, asked: asked), plant: textIn(doc, asked: asked, key: RelayAskPlantKey))
+	let asked = try askIn(doc, params: params) otherwise return RelayRecord.of(Recording.off, plant: RelayPlant.unplanted)
+	var marks = Recording.off
+	if let word = try doc.getString(asked, key: RelayAskMarksKey) 'asked'
+		marks = try Recording.recording(RelayMarks.fromName(word)) otherwise Recording.off
+	end 'asked'
+	let plant = try RelayPlant.planted(doc.getString(asked, key: RelayAskPlantKey)) otherwise RelayPlant.unplanted
+	return RelayRecord.of(marks, plant: plant)
 end 'relayRecordIn'
-
-function marksIn(doc JsonDoc, asked JsonNodeId) returns Option with RelayMarks
-	return match consumes textIn(doc, asked: asked, key: RelayAskMarksKey) 'word'
-		some(word) gives try Option.some(RelayMarks.fromName(word)) otherwise Option.none
-		none gives Option.none
-	end 'word'
-end 'marksIn'
-
-function textIn(doc JsonDoc, asked JsonNodeId, key String) returns Option with String
-	if not doc.hasChild(asked, key: key) then return Option.none
-	return try Option.some(doc.getString(asked, key: key)) otherwise Option.none
-end 'textIn'
 
 // askIn is the relay's own member of the params of an `initialize`, of the version spoken here.
 function askIn(doc JsonDoc, params JsonNodeId) returns JsonNodeId throws JsonAccessError
@@ -191,14 +246,16 @@ function askingInitializeText(id jsonrpc.RequestId, doc JsonDoc, params JsonNode
 	members.putNumber(asking, key: RelayAskVersionKey, number: RelayProtocolVersion)
 	members.putBool(asking, key: RelayAskReplayKey, flag: ask == RelayAsk.replay)
 	match record.marks 'marks'
-		some(marks) then members.putText(asking, key: RelayAskMarksKey, text: marks.name)
-		none then break
+		recording(marks) then members.putText(asking, key: RelayAskMarksKey, text: marks.name)
+		off then break
 	end 'marks'
-	members.putOptionalText(asking, key: RelayAskPlantKey, text: record.plant)
+	match record.plant 'plant'
+		planted(plant) then members.putText(asking, key: RelayAskPlantKey, text: plant)
+		unplanted then break
+	end 'plant'
 	let asked = members.finish(asking)
 	var options = jsonrpc.ObjectBuilder.create()
-	if doc.hasChild(params, key: RelayAskHolderKey) 'options'
-		let given = try doc.getChild(params, key: RelayAskHolderKey) otherwise panic("askingInitializeText: the options were just found")
+	if let given = try doc.getChild(params, key: RelayAskHolderKey) 'options'
 		copyMembers(doc, node: given, but: RelayAskKey, object: options, into: asking)
 	end 'options'
 	options.putNode(RelayAskKey, node: asked)

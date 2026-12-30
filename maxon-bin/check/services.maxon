@@ -153,7 +153,7 @@ end 'callSend'
 // the declaration of state has no method of the name, a syntax error may have taken one that would be the message, even from
 // behind a method that an extension adds, and the use is that error's.
 function refuseNoMessage(c Checker, p ast.Project, ms ast.ModuleState, state ast.TypeID, name String, off diag.U32, consumes msg String, mutates errs diag.ErrorList)
-	if not bodyDeclares(p, ms: ms, owner: state, name: name) and refusalMayGive(c, p: p, ms: ms, t: state, wanted: ast.Wanted.member(name.clone())) 'lost'
+	if not ast.hasBodyMethod(p, ms: ms, t: state, name: name) and refusalMayGive(c, p: p, ms: ms, t: state, wanted: ast.Wanted.member(name.clone())) 'lost'
 		diag.pushConsequence(errs, code: diag.errNotAMessage, message: msg, module: c.modID, offset: off)
 		return
 	end 'lost'
@@ -264,7 +264,7 @@ function callPost(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'interface'
 	let messages = postedUnion(c, p: p, ms: ms, node: call, handle: handle, errs: errs)
 	if messages == ast.noType then return ast.noType
-	let messageArg = ast.firstArgument(ms.tree(), call: call).unwrap()
+	let messageArg = try ast.firstArgument(ms.tree(), call: call) otherwise panic("check: 'post' passed its argument count with no argument")
 	if not checkPostedMessage(c, p: p, ms: ms, e: messageArg, handle: handle, messages: messages, errs: errs) 'badMessage'
 		return ast.noType
 	end 'badMessage'
@@ -335,11 +335,12 @@ function checkPostedMessage(mutates c Checker, p ast.Project, mutates ms ast.Mod
 			if args.count() > 0 then queueInstanceBounds(c, p: p, ms: ms, off: off, method: handler, args: args)
 			// One the instance does not have is E3017 alone.
 			let question = ast.LinearQuestion.certainAt(args.clone())
-			let linear = ast.firstLost(p, ms: ms, search: c.caps, kind: handler, question: question)
-			if linear.isSome() and meetsOwnWhere(c, p: p, ms: ms, off: off, kind: handler, args: args) 'linear'
-				let phrase = ast.postedKindPhrase(stateName, kind: kind, written: named.isWritten())
-				failAt(c, p: p, ms: ms, node: e, code: diag.errLinearPosted, msg: ast.postedLinearText(phrase, linear: ast.linearText(p, ms: ms, param: linear.unwrap())), errs: errs)
-				return false
+			if let linear = try ast.firstLost(p, ms: ms, search: c.caps, kind: handler, question: question) 'linear'
+				if meetsOwnWhere(c, p: p, ms: ms, off: off, kind: handler, args: args) 'own'
+					let phrase = ast.postedKindPhrase(stateName, kind: kind, written: named.isWritten())
+					failAt(c, p: p, ms: ms, node: e, code: diag.errLinearPosted, msg: ast.postedLinearText(phrase, linear: ast.linearText(p, ms: ms, param: linear)), errs: errs)
+					return false
+				end 'own'
 			end 'linear'
 			posted.push(PostedKind.make(e, kind: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: handler)))
 		end 'handled'
@@ -466,10 +467,9 @@ end 'meetsOwnWhere'
 // requireInstanceState is requireServiceState for the state of a generic service at the instance the spawn e starts, told at
 // the spawn (ast.instanceStateRefusal).
 function requireInstanceState(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList)
-	match consumes ast.instanceStateRefusal(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, state: state) 'refusal'
-		some(refusal) then failAt(c, p: p, ms: ms, node: e, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
-		none then break
-	end 'refusal'
+	try ast.instanceStateRefusal(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, state: state) otherwise (denied) 'denied'
+		failCrossingAt(c, p: p, ms: ms, node: e, denied: denied, errs: errs)
+	end 'denied'
 end 'requireInstanceState'
 
 // spawnSpelling is how maxon names the spawn e in its refusals, `spawn Box.create(…)`.
@@ -537,25 +537,23 @@ type SpawnTarget
 	end 'make'
 end 'SpawnTarget'
 
-// spawnTarget is what the spawn e starts, or none where the name before its method names no record, or its lookup was refused:
+// spawnTarget is what the spawn e starts. It throws where the name before its method names no record, or its lookup was refused:
 // the call reports that.
-function spawnTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with SpawnTarget
+function spawnTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns SpawnTarget throws ast.Miss
 	let callee = ast.callExprCallee(ms.tree(), id: ast.spawnExprCall(ms.tree(), id: e))
 	var named as ast.TypeID
 	_ = typeNamedQuietly(c, p: p, ms: ms, name: ast.memberExprObj(ms.tree(), id: callee), named: named)
-	if named == ast.noType then return Option.none
+	if named == ast.noType then throw ast.Miss.notFound
 	let orig = ast.originOf(ms.types, reads: p.types, t: named)
-	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.record then return Option.none
-	return Option.some(SpawnTarget.make(callee, named: named, orig: orig, method: methodNamed(p, ms: ms, t: orig, name: ast.memberExprName(ms.tree(), id: callee))))
+	if ast.typeKind(ms.types, reads: p.types, t: orig) != ast.TypeKind.record then throw ast.Miss.notFound
+	return SpawnTarget.make(callee, named: named, orig: orig, method: methodNamed(p, ms: ms, t: orig, name: ast.memberExprName(ms.tree(), id: callee)))
 end 'spawnTarget'
 
 // requireFactoryFixes refuses, before the spawn e's call is typed, a spawn through the bare name of a generic service whose
 // factory names one of the type's parameters in none of its parameters, as maxon does (E2015): a spawn reads the type
 // arguments off the factory's arguments. It is false when it refused the spawn.
 function requireFactoryFixes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
-	let spawned = spawnTarget(c, p: p, ms: ms, e: e)
-	if not spawned.isSome() then return true
-	let target = spawned.unwrap()
+	let target = try spawnTarget(c, p: p, ms: ms, e: e) otherwise return true
 	let orig = target.orig
 	if ast.typeEntry(ms.types, reads: p.types, t: target.named).typeArgs.count() > 0 or ast.typeEntry(ms.types, reads: p.types, t: orig).typeParams.count() == 0 then return true
 	let factory = target.method
@@ -599,10 +597,10 @@ end 'requireSpawnHead'
 function nameStandsForNothing(c Checker, p ast.Project, ms ast.ModuleState, name ast.NodeID) returns bool
 	let spelling = ast.nameExprName(ms.tree(), id: name)
 	if spelling == "Self" or spelling == ast.rootQualifier or spelling == ast.stdlibQualifier then return false
-	if lookupLocal(c, name: spelling) != ast.noLocal or ast.nodeDecl(p, ms: ms, node: name as Count).isSome() then return false
+	if lookupLocal(c, name: spelling) != ast.noLocal or ast.hasNodeDecl(p, ms: ms, node: name as Count) then return false
 	if typeParamNamed(c, p: p, ms: ms, e: name) != ast.noType or ast.startsQualifiedName(p, module: c.modID, name: spelling) then return false
 	let rt = selfRecord(p, ms: ms, fn: c.fn)
-	return rt == ast.noType or not ast.fieldNamed(p, ms: ms, from: ms.module, t: rt, name: spelling).isSome()
+	return rt == ast.noType or not ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: spelling)
 end 'nameStandsForNothing'
 
 // refuseSpawnHead is E3134 at the spawn e, for the reason its target names no type, with the one form a spawn takes.
@@ -614,9 +612,7 @@ end 'refuseSpawnHead'
 // requireStaticFactory is E3134 for a spawn whose target `T.m` is an instance method of the declared type T, as maxon
 // refuses it: a spawn calls its factory directly, and there is no service yet for a message to reach.
 function requireStaticFactory(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
-	let spawned = spawnTarget(c, p: p, ms: ms, e: e)
-	if not spawned.isSome() then return true
-	let target = spawned.unwrap()
+	let target = try spawnTarget(c, p: p, ms: ms, e: e) otherwise return true
 	let method = target.method
 	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic then return true
 	let written = exprText(ms.tree(), e: target.callee)
@@ -742,9 +738,8 @@ function requireNoDropOfLinears(mutates c Checker, p ast.Project, mutates ms ast
 			finish then continue 'roots'
 			notRoot then panic("check: ast.heldMethodsOf gave a function that is no root")
 		end 'root'
-		let linear = ast.firstLost(p, ms: ms, search: c.caps, kind: held.fn, question: ast.LinearQuestion.declared)
-		if not linear.isSome() then continue 'roots'
-		if not ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: held.fn).isSome() then missingUnrun(c, p: p, ms: ms, td: td, state: state, kind: held.fn, linear: linear.unwrap(), errs: errs)
+		let linear = try ast.firstLost(p, ms: ms, search: c.caps, kind: held.fn, question: ast.LinearQuestion.declared) otherwise continue 'roots'
+		if not ast.hasUnrun(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: held.fn) then missingUnrun(c, p: p, ms: ms, td: td, state: state, kind: held.fn, linear: linear, errs: errs)
 	end 'roots'
 end 'requireNoDropOfLinears'
 
@@ -769,18 +764,16 @@ end 'missingUnrun'
 // (E3216), or cannot be dropped and does not implement Ends (E3956), at its declaration td.
 function requireServiceState(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: state).fields.count() 'fields'
-		let refusal = ast.heldStateRefusal(ms.types, reads: p.types, state: state, index: i)
-		if not refusal.isSome() then continue 'fields'
-		let refused = refusal.unwrap()
-		let field = declaredField(td, name: ast.typeEntry(ms.types, reads: p.types, t: state).fieldAt(i).name)
-		failAt(c, p: p, ms: ms, node: field.decl, code: refused.code.clone(), msg: refused.message.clone(), errs: errs)
+		try ast.heldStateRefusal(ms.types, reads: p.types, state: state, index: i) otherwise (denied) 'denied'
+			let field = declaredField(td, name: ast.typeEntry(ms.types, reads: p.types, t: state).fieldAt(i).name)
+			failCrossingAt(c, p: p, ms: ms, node: field.decl, denied: denied, errs: errs)
+		end 'denied'
 	end 'fields'
 	// What the state of a generic service holds is known at each instance, which its spawn judges (requireInstanceState).
 	if td.typeParams.count() > 0 then return
-	match consumes ast.heldPromiseRefusal(p, ms: ms, state: state) 'refusal'
-		some(refusal) then failAt(c, p: p, ms: ms, node: td.id, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
-		none then break
-	end 'refusal'
+	try ast.heldPromiseRefusal(p, ms: ms, state: state) otherwise (denied) 'denied'
+		failCrossingAt(c, p: p, ms: ms, node: td.id, denied: denied, errs: errs)
+	end 'denied'
 	requireEnds(c, p: p, ms: ms, td: td, state: state, errs: errs)
 end 'requireServiceState'
 
@@ -882,10 +875,11 @@ end 'requireMessage'
 // refusesUncrossingResult refuses a reply or an error of type t, which verb says what returns it, when it cannot cross back
 // from the service to the sender, under code; advice ends the message.
 function refusesUncrossingResult(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, code String, what String, verb String, t ast.TypeID, advice String, mutates errs diag.ErrorList) returns bool
-	let refusal = unsendable(p, ms: ms, t: t)
-	if not refusal.isSome() then return false
-	failAt(c, p: p, ms: ms, node: node, code: code.clone(), msg: ast.resultCrossingText(what, verb: verb, typeName: nameOfType(p, ms: ms, t: t), why: refusal.unwrap(), advice: advice), errs: errs)
-	return true
+	try unsendable(p, ms: ms, t: t) otherwise (refusal) 'refused'
+		failAt(c, p: p, ms: ms, node: node, code: code.clone(), msg: ast.resultCrossingText(what, verb: verb, typeName: nameOfType(p, ms: ms, t: t), why: refusal.message(), advice: advice), errs: errs)
+		return true
+	end 'refused'
+	return false
 end 'refusesUncrossingResult'
 
 // requireCrossing refuses a parameter of a factory or a message fn that does not take what crosses into the service: one that
@@ -910,21 +904,20 @@ function crossingParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		let declaredTy = (try declared.get(i) otherwise panic("a parameter of {what} that it does not declare")).ty
 		if ast.isSendableBoundParam(ms.types, reads: p.types, t: declaredTy) then continue 'params'
 		if ast.mentionsTypeParam(ms.types, reads: p.types, t: param.ty) then continue 'params'
-		let refusal = unsendable(p, ms: ms, t: param.ty)
-		if refusal.isSome() 'unsendable'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: ast.paramCrossingText(param.name, what: what, typeName: nameOfType(p, ms: ms, t: param.ty), why: refusal.unwrap()), errs: errs)
+		try unsendable(p, ms: ms, t: param.ty) otherwise (refusal) 'unsendable'
+			failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: ast.paramCrossingText(param.name, what: what, typeName: nameOfType(p, ms: ms, t: param.ty), why: refusal.message()), errs: errs)
 		end 'unsendable'
 	end 'params'
 end 'crossingParams'
 
-// unsendable is why a value of type t cannot cross into or out of a service, or none when it can: the rule of what crosses
+// unsendable throws why a value of type t cannot cross into or out of a service, where it cannot: the rule of what crosses
 // between threads, ast.unsendableToService.
-function unsendable(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Option with String
+function unsendable(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) throws ast.CrossingProblem
 	if t == ast.noType 'untyped'
 		// The type's declaration failed, and was refused there.
-		return Option.none
+		return
 	end 'untyped'
-	return ast.unsendableToService(ms.types, reads: p.types, t: t)
+	try ast.unsendableToService(ms.types, reads: p.types, t: t)
 end 'unsendable'
 
 // verifyHolders is E3221 for each message, and each factory, of a service the module declares, that may wait on another party:
@@ -947,8 +940,9 @@ function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.Module
 		let method = root.fn
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
 		var named = entry.name.clone()
-		let ofMessage = ast.unrunMessageName(named)
-		if ofMessage.isSome() then named = ofMessage.clone().unwrap()
+		if let ofMessage = try ast.unrunMessageName(named) 'ofMessage'
+			named = ofMessage.clone()
+		end 'ofMessage'
 		let kind = match root.root 'root'
 			message gives "message"
 			unrun gives "unrun body of the message"

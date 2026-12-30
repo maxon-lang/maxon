@@ -76,12 +76,12 @@ test 'a right shift by a count that may be negative fails, and else has the span
 	if not far.span.same(Span.make(ast.I128.fromInt(-1), hi: ast.I128.zero())) then panic("spans: a shift past the word is not 0 or -1")
 end 'a right shift by a count that may be negative fails, and else has the span of the counts that are not'
 
-// bounded is what an operator that bounds its result gives of two values, or none for a division by 0.
-function bounded(op String, a ast.I128, b ast.I128) returns Option with ast.I128
-	if op == "and" then return Option.some(ast.bitwise(ast.BitsOp.bitAnd, a: a, b: b))
-	if b.isZero() then return Option.none
-	if op == "/" then return Option.some(ast.quoTrunc(a, b: b))
-	if op == "mod" then return Option.some(ast.modTrunc(a, b: b))
+// bounded is what an operator that bounds its result gives of two values. It misses for a division by 0.
+function bounded(op String, a ast.I128, b ast.I128) returns ast.I128 throws ast.Miss
+	if op == "and" then return ast.bitwise(ast.BitsOp.bitAnd, a: a, b: b)
+	if b.isZero() then throw ast.Miss.notFound
+	if op == "/" then return ast.quoTrunc(a, b: b)
+	if op == "mod" then return ast.modTrunc(a, b: b)
 	panic("spans: '{op}' is no operator of these tests")
 end 'bounded'
 
@@ -95,9 +95,8 @@ function expectHolds(op String, l Span, r Span)
 	while a.le(l.hi) 'left'
 		var b = r.lo.clone()
 		while b.le(r.hi) 'right'
-			match bounded(op, a: a, b: b) 'value'
-				some(v) then expectHeld(given.span, v: v, what: "{a.toString()} {op} {b.toString()}")
-				none then break
+			if let v = try bounded(op, a: a, b: b) 'value'
+				expectHeld(given.span, v: v, what: "{a.toString()} {op} {b.toString()}")
 			end 'value'
 			b = b.add(ast.I128.one())
 		end 'right'

@@ -3,7 +3,7 @@
 // and dump grace, after the trap that frames the shell's refusal; wsl.exe's own run has the transport's backstop past them.
 test 'wsl runs the program under the run\'s launcher in one shell command line'
 	let launch = runnerLaunch(TargetRunner.wsl("C:\\Dev\\run dir\\launcher"), exe: "C:\\Dev\\out dir\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), deadlineMs: 10000)
-	let token = launch.wslToken.clone().unwrap()
+	let token = try launch.reach.token() otherwise panic("runners: a wsl run has no token")
 	let got = launch.arguments.clone()
 	var wanted = StringArray.create(0)
 	wanted.push("--exec")
@@ -14,7 +14,10 @@ test 'wsl runs the program under the run\'s launcher in one shell command line'
 	for i in 0 upto wanted.count() 'arguments'
 		if got.get(i) != wanted.get(i) then panic("runners: argument {i} of wsl is {got.get(i)} when it should be {wanted.get(i)}")
 	end 'arguments'
-	let route = launch.route.clone().unwrap()
+	let route = match launch.reach 'reach'
+		throughWsl(route, _) gives route.clone()
+		host panic("runners: a wsl run has no launcher route")
+	end 'reach'
 	let asking = route.arguments.joined(separator: " ")
 	if asking != "--exec /bin/sh -c exec '/mnt/c/Dev/run dir/launcher' \"$(printf '\\001maxon-launch-ask')\" '{token}' \"$0\"" then panic("runners: the route of a wsl run asks with {asking}")
 	if launch.deadlineMs != 130000 then panic("runners: wsl.exe's run has a deadline of {launch.deadlineMs} ms when it should be the backstop of 130000 ms")
@@ -59,7 +62,7 @@ test 'the launcher of a run through WSL starts the program it is given and ends 
 		arguments.push("42-7")
 		arguments.push(program.clone())
 		arguments.push(launchedArgument.clone())
-		let run = runExecutable(launcher, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
+		let run = runExecutable(launcher, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld)
 		let out = match consumes run 'run'
 			ran(value) gives value
 			leftRunning(_, running) gives panic("runners: the launched program left {running.joined(separator: ", ")} running")
@@ -82,9 +85,8 @@ end 'vendoredWasmtimeIn'
 
 // wasmtimePathOf is the wasmtime that choice runs through, which it must.
 function wasmtimePathOf(choice RunnerChoice) returns String
-	let runner = choice.runner()
-	if not runner.isSome() then panic("runners: no runner was found")
-	return match runner.unwrap() 'runner'
+	let runner = try choice.runner() otherwise panic("runners: no runner was found")
+	return match runner 'runner'
 		wasmtime(path) gives path.clone()
 		native or
 		wsl gives panic("runners: the runner is not wasmtime")
@@ -109,7 +111,7 @@ test 'wasmtime starts the component after its flags, with the variables of the r
 		wanted.push(word.clone())
 	end 'arguments'
 	if launch.arguments.joined(separator: "|") != wanted.joined(separator: "|") then panic("runners: wasmtime is started with {launch.arguments.joined(separator: "|")} when it should be {wanted.joined(separator: "|")}")
-	if launch.route.isSome() then panic("runners: a wasmtime run has a launcher route")
+	if launch.reach.isRouted() then panic("runners: a wasmtime run has a launcher route")
 	if launch.deadlineMs != 10000 then panic("runners: a wasmtime run has a deadline of {launch.deadlineMs} ms when it should be its own")
 end 'wasmtime starts the component after its flags, with the variables of the run as environment and its own arguments after the module'
 
@@ -182,11 +184,13 @@ test 'the vendored wasmtime is the runner of the WebAssembly target where a dire
 	writeTestFile(tool, text: "")
 	let wasm = wasmTargetOfTheCompiler()
 	let home = checkoutHome()
-	let foundPath = wasmtimePathOf(wasmtimeRunner(home, vendored: project.vendoredToolFrom(below, name: wasmtimeName), search: ""))
-	let missing = wasmtimeRunner(home, vendored: project.vendoredToolFrom(sibling, name: wasmtimeName), search: "")
+	let foundPath = wasmtimePathOf(wasmtimeRunner(home, vendored: try VendoredTool.at(try project.vendoredToolFrom(below, name: wasmtimeName)) otherwise VendoredTool.absent, search: ""))
+	let missing = wasmtimeRunner(home, vendored: try VendoredTool.at(try project.vendoredToolFrom(sibling, name: wasmtimeName)) otherwise VendoredTool.absent, search: "")
 	made.ended()
 	if foundPath != tool then panic("runners: the wasmtime found is {foundPath} when it is {tool}")
-	if missing.runner().isSome() then panic("runners: a search from a directory with no vendor directory above it found a wasmtime")
+	if let found = try missing.runner() 'found'
+		panic("runners: a search from a directory with no vendor directory above it found a wasmtime: {found.name}")
+	end 'found'
 	if missing.isElsewhere() then panic("runners: a missing wasmtime is a run on another host")
 	let refusal = noRunnerText(wasm, choice: missing)
 	if not refusal.endsWith("the executables of wasm32-wasi: wasmtime was not found: install wasmtime and put it on PATH, or run tools/scripts/fetch-vendor.sh wasmtime in the checkout") then panic("runners: the refusal of a run with no wasmtime is {refusal}")
@@ -198,36 +202,46 @@ test 'an installed compiler finds wasmtime on PATH and gives only installation a
 	let tool = directory.join("{wasmtimeName}{ast.executableSuffix(hostTarget().system)}")
 	try File.writeText(tool, content: "", mode: FilePermission.executable) otherwise panic("runners: cannot plant wasmtime on PATH")
 	let home = ast.Home.none()
-	let installed = wasmtimeOnPath(directory.path)
+	let isOnPath = try (wasmtimeOnPath(directory.path) == tool.path) otherwise false
 	let vendor = vendoredWasmtimeIn(made.path)
-	let preferred = wasmtimePathOf(wasmtimeRunner(checkoutHome(), vendored: Option.some(vendor.clone()), search: directory.path))
-	let missing = wasmtimeRunner(home, vendored: Option.some(vendor.clone()), search: "")
+	let preferred = wasmtimePathOf(wasmtimeRunner(checkoutHome(), vendored: VendoredTool.at(vendor.clone()), search: directory.path))
+	let missing = wasmtimeRunner(home, vendored: VendoredTool.at(vendor.clone()), search: "")
 	made.ended()
-	if not installed.isSome() or installed.unwrap() != tool.path then panic("runners: wasmtime on PATH was not found")
+	if not isOnPath then panic("runners: wasmtime on PATH was not found")
 	if preferred != vendor then panic("runners: wasmtime on PATH displaced the checkout's")
 	let refusal = noRunnerText(wasmTargetOfTheCompiler(), choice: missing)
 	if not refusal.endsWith("the executables of wasm32-wasi: wasmtime was not found: install wasmtime and put it on PATH") then panic("runners: an installed compiler said {refusal}")
 end 'an installed compiler finds wasmtime on PATH and gives only installation advice when it is absent'
 
 test 'wasmtime on PATH must support the component exit code setting'
-	let old = wasmtimeRefusal("wasmtime 26.0.1 (build)\n")
-	if not old.isSome() or old.unwrap() != "found wasmtime 26.0.1 on PATH: -S cli-exit-with-code=y requires wasmtime 27.0.0 or later" then panic("runners: the refusal must name both versions and the setting")
-	if wasmtimeRefusal("wasmtime 27.0.0 (build)\r\n").isSome() then panic("runners: the first supported wasmtime was refused")
-	if wasmtimeRefusal("wasmtime 28.0.0").isSome() then panic("runners: a newer wasmtime was refused")
-	if not wasmtimeRefusal("wasmtime unknown").isSome() then panic("runners: an unknown version was accepted")
+	if try wasmtimeRefusal("wasmtime 26.0.1 (build)\n") 'old'
+		panic("runners: a wasmtime older than the setting was accepted")
+	end 'old' else (refusal) 'named'
+		if refusal.message() != "found wasmtime 26.0.1 on PATH: -S cli-exit-with-code=y requires wasmtime 27.0.0 or later" then panic("runners: the refusal must name both versions and the setting")
+	end 'named'
+	try wasmtimeRefusal("wasmtime 27.0.0 (build)\r\n") otherwise panic("runners: the first supported wasmtime was refused")
+	try wasmtimeRefusal("wasmtime 28.0.0") otherwise panic("runners: a newer wasmtime was refused")
+	if try wasmtimeRefusal("wasmtime unknown") 'passed'
+		panic("runners: an unknown version was accepted")
+	end 'passed'
 end 'wasmtime on PATH must support the component exit code setting'
+
+// checkoutWasmtime is the vendored wasmtime of the checkout that home is in.
+function checkoutWasmtime(home ast.Home) returns String throws Miss
+	if not home.inCheckout() then throw Miss.notFound
+	return try project.vendoredTool(wasmtimeName) otherwise throw Miss.notFound
+end 'checkoutWasmtime'
 
 test 'a run for the WebAssembly target has a runner where the compiler finds a vendored wasmtime and says how to fetch it where it finds none'
 	let choice = runnerFor(wasmTargetOfTheCompiler())
-	let vendored = project.vendoredTool(wasmtimeName)
 	let home = project.findHome()
-	if home.inCheckout() and vendored.isSome() 'found'
-		if wasmtimePathOf(choice) != vendored.unwrap() then panic("runners: the runner of wasm32-wasi is not the vendored wasmtime")
+	if let vendored = try checkoutWasmtime(home) 'found'
+		if wasmtimePathOf(choice) != vendored then panic("runners: the runner of wasm32-wasi is not the vendored wasmtime")
 	end 'found' else 'missing'
 		let search = try Process.environmentVariable(interp.pathVariable) otherwise ""
-		let expected = wasmtimeRunner(home, vendored: Option.none, search: search)
-		if expected.runner().isSome() 'onPath'
-			if wasmtimePathOf(choice) != wasmtimePathOf(expected) then panic("runners: the runner of wasm32-wasi is not the wasmtime on PATH")
+		let expected = wasmtimeRunner(home, vendored: VendoredTool.absent, search: search)
+		if let found = try expected.runner() 'onPath'
+			if wasmtimePathOf(choice) != wasmtimePathOf(expected) then panic("runners: the runner of wasm32-wasi is not the wasmtime on PATH, {found.name}")
 		end 'onPath' else 'absent'
 			let refusal = noRunnerText(wasmTargetOfTheCompiler(), choice: choice)
 			if refusal != noRunnerText(wasmTargetOfTheCompiler(), choice: expected) then panic("runners: unexpected wasmtime refusal {refusal}")
@@ -257,7 +271,7 @@ end 'quotedWords'
 test 'a native run starts the executable with its own arguments alone'
 	let launch = runnerLaunch(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), deadlineMs: 10000)
 	if launch.arguments.joined(separator: "|") != quotedWords().joined(separator: "|") then panic("runners: a native run's arguments are not the program's")
-	if launch.route.isSome() then panic("runners: a native run has a launcher route")
+	if launch.reach.isRouted() then panic("runners: a native run has a launcher route")
 	if launch.deadlineMs != 10000 then panic("runners: a native run has a deadline of {launch.deadlineMs} ms when it should be its own")
 end 'a native run starts the executable with its own arguments alone'
 
@@ -322,12 +336,17 @@ union HeldSource
 	runtimeTest(source String)
 end 'HeldSource'
 
+// reachablePath is the path of this host at hostPath as a program that runner runs spells it, which must reach the host's files.
+function reachablePath(hostPath String, runner TargetRunner) returns String
+	return try programPath(hostPath, runner: runner) otherwise panic("runners: a program that {runnerName(runner)} runs is told to use {hostPath}, and it reaches no file of this host")
+end 'reachablePath'
+
 // reachedStatements are the statements that say the program's point is reached to a test that holds signal, in a program that
 // runner runs.
 function reachedStatements(signal HeldSignal, runner TargetRunner) returns String
 	return match signal 'signal'
 		connection(listener) gives "var told = try TcpClient.connect(\"{loopbackHost}\", port: {listener.port()}, deadlineMs: {connectMs}) otherwise panic(\"no test is listening\")\n\t_ = try told.send(\"{reachedLine}\\n\") otherwise panic(\"cannot tell the test\")\n\ttry told.close() otherwise panic(\"cannot end the connection\")"
-		marker(path) gives markerWrite(programPath(path, runner: runner).unwrap())
+		marker(path) gives markerWrite(reachablePath(path, runner: runner))
 	end 'signal'
 end 'reachedStatements'
 
@@ -335,7 +354,7 @@ end 'reachedStatements'
 function runtimeReachedStatements(signal HeldSignal, runner TargetRunner) returns String
 	return match signal 'signal'
 		connection(listener) gives "tellTest(\"{listener.port()}\", line: \"{reachedLine}\")"
-		marker(path) gives "var refused = 0 as Count\n\tlet marker = bytesWithOwnBox()\n\tbytesAppendStr(marker, text: \"{programPath(path, runner: runner).unwrap()}\")\n\tlet file = fileOpen(marker, how: openToWrite, errorAddress: __Raw.addressOf(refused))\n\tif refused != 0 then panic(\"no marker\")\n\tfileClose(file, errorAddress: __Raw.addressOf(refused))\n\tdropBytes(marker)"
+		marker(path) gives "var refused = 0 as Count\n\tlet marker = bytesWithOwnBox()\n\tbytesAppendStr(marker, text: \"{reachablePath(path, runner: runner)}\")\n\tlet file = fileOpen(marker, how: openToWrite, errorAddress: __Raw.addressOf(refused))\n\tif refused != 0 then panic(\"no marker\")\n\tfileClose(file, errorAddress: __Raw.addressOf(refused))\n\tdropBytes(marker)"
 	end 'signal'
 end 'runtimeReachedStatements'
 
@@ -356,10 +375,10 @@ function stallSource() returns String
 end 'stallSource'
 
 // endedPort is where the end of a run that holds signal is told, if the signal is a listener.
-function endedPort(signal HeldSignal) returns Option with NetworkPort
+function endedPort(signal HeldSignal) returns NetworkPort throws Miss
 	return match signal 'signal'
-		connection(listener) gives Option.some(listener.port())
-		marker(path) gives Option.none
+		connection(listener) gives listener.port()
+		marker(path) throws Miss.notFound
 	end 'signal'
 end 'endedPort'
 
@@ -372,10 +391,19 @@ function tellEnded(port NetworkPort)
 	try told.close() otherwise ignore
 end 'tellEnded'
 
-// runTelling is runExecutable, and then tells the listener at endedTo, where it has one, that the run has ended.
-function runTelling(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count, runEnd Option with RunEnd.handle, endedTo Option with NetworkPort) returns ExecutableRun
+// EndTold is whom a run tells that it has ended.
+union EndTold
+	nobody
+	port(listening NetworkPort)
+end 'EndTold'
+
+// runTelling is runExecutable, and then tells whom endedTo names that the run has ended.
+function runTelling(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count, runEnd HeldRunEnd, endedTo EndTold) returns ExecutableRun
 	let run = runExecutable(exe, runner: runner, directory: directory, environment: environment, arguments: arguments, input: input, deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: runEnd)
-	if endedTo.isSome() then tellEnded(endedTo.clone().unwrap())
+	match endedTo 'told'
+		port(listening) then tellEnded(listening)
+		nobody then break
+	end 'told'
 	return run
 end 'runTelling'
 
@@ -432,34 +460,33 @@ type LinuxHost
 	end 'make'
 end 'LinuxHost'
 
-// linuxHost is where a case of x64-linux runs, or none on a host that runs no Linux executable, where the case has nothing to run.
-function linuxHost() returns Option with LinuxHost
+// linuxHost is where a case of x64-linux runs. It throws on a host that runs no Linux executable, where the case has nothing to run.
+function linuxHost() returns LinuxHost throws Miss
 	let target = targetOrPanic("x64-linux")
 	let choice = runnerFor(target)
-	if not choice.isRunnable() then return Option.none
-	return Option.some(LinuxHost.make(target.clone(), choice: choice))
+	if not choice.isRunnable() then throw Miss.notFound
+	return LinuxHost.make(target.clone(), choice: choice)
 end 'linuxHost'
 
-// wslHost is linuxHost where the host runs x64 Linux executables through WSL, and none elsewhere: a case of what WSL's launcher
+// wslHost is linuxHost where the host runs x64 Linux executables through WSL, and throws elsewhere: a case of what WSL's launcher
 // route does has nothing to run on a host that runs them itself.
-function wslHost() returns Option with LinuxHost
-	let host = linuxHost()
-	if not host.isSome() then return Option.none
-	let linux = host.unwrap()
+function wslHost() returns LinuxHost throws Miss
+	let linux = try linuxHost()
 	return match linux.choice 'choice'
-		throughWsl gives Option.some(linux.clone())
+		throughWsl gives linux.clone()
 		runs or
 		absent or
 		wslUnready or
-		toolMissing gives Option.none
+		toolMissing throws Miss.notFound
 	end 'choice'
 end 'wslHost'
 
 // runnerIn is the runner of a choice for a case of target that works in held, where its launcher through WSL is built and lasts as
 // long as the directory does.
 function runnerIn(choice RunnerChoice, target ast.Target, held TestDirectory) returns TargetRunner
-	let standing = choice.runner()
-	if standing.isSome() then return standing.unwrap()
+	if let standing = try choice.runner() 'standing'
+		return standing
+	end 'standing'
 	let shared = prepareSharedRuntime(target, given: held.process.options(project.findHome()))
 	return madeRunner(choice.clone(), shared: shared, dir: held.path)
 end 'runnerIn'
@@ -498,7 +525,8 @@ function heldRunIn(name String, source HeldSource, held TestDirectory, environme
 	let exe = heldExecutable(held, name: name, source: source, signal: signal, what: what, target: target, runner: runner)
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
-	let running = async runTelling(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle), endedTo: endedPort(signal))
+	let endedTo = try EndTold.port(try endedPort(signal)) otherwise EndTold.nobody
+	let running = async runTelling(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.held(runEnd.handle), endedTo: endedTo)
 	let listening = endWhenReached(asking, signal: signal, running: running)
 	let run = await running
 	signalEnded(listening)
@@ -514,7 +542,7 @@ function runOnce(name String, source String, deadlineMs Count, what String, targ
 	var made = TestDirectory.make(runnerUse, of: name)
 	let runner = runnerIn(choice, target: target, held: made)
 	let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
-	let run = runSource(shared, dir: made.path, name: name, source: source, target: target, runner: runner, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
+	let run = runSource(shared, dir: made.path, name: name, source: source, target: target, runner: runner, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld)
 	made.ended()
 	return run
 end 'runOnce'
@@ -543,18 +571,18 @@ function timedOutOf(run ExecutableRun, what String) returns String
 	end 'run'
 end 'timedOutOf'
 
-// requireEach holds the report of what to hold each of wanted.
-function requireEach(report String, wanted StringArray, what String)
+// requireEach holds text, which what names, to hold each of wanted.
+function requireEach(text String, wanted StringArray, what String)
 	for needle in wanted 'wanted'
-		if not findText(report, needle: needle).isSome() then panic("runners: the report of {what} holds no `{needle}`: {report}")
+		if not text.contains(needle) then panic("{what} holds no `{needle}`: {text}")
 	end 'wanted'
 end 'requireEach'
 
 test 'a program that outlives its deadline is reported with what it wrote until it was ended'
 	let made = TestDirectory.make(runnerUse, of: "stall")
 	let report = timedOutOf(heldRun("stall", source: HeldSource.program(stallSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program", target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native)), what: "the stalling program")
-	requireEach(report, wanted: ["timed out: ", "stderr: on the error stream", "\nmaxon: SIGQUIT: runtime state\n", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state", "stdout:\nbefore the stall"], what: "a stalled program")
-	if findText(report, needle: "after the stall").isSome() then panic("runners: the report of a stalled program holds what it never wrote: {report}")
+	requireEach(report, wanted: ["timed out: ", "stderr: on the error stream", "\nmaxon: SIGQUIT: runtime state\n", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state", "stdout:\nbefore the stall"], what: "runners: the report of a stalled program")
+	if report.contains("after the stall") then panic("runners: the report of a stalled program holds what it never wrote: {report}")
 end 'a program that outlives its deadline is reported with what it wrote until it was ended'
 
 // acceptSource parks on the event entry of a listener that nothing connects to, and says its point is reached once it is parked there: a
@@ -568,8 +596,8 @@ end 'acceptSource'
 // runtime's state that the deadline asked it for, whole: its first and last lines, the line of the parked entry and the stacks of the
 // green threads before its end, which the program names and the runner does not.
 function requireDump(report String, route String, named String = "")
-	requireEach(report, wanted: ["timed out: ", "stdout:\nlistening", "maxon: SIGQUIT: runtime state\n", "\nentry 0x", ", read green thread 0x", "\nstack trace, build ", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state"], what: "a program parked at its deadline, run {route}")
-	if findText(report, needle: "(in export::main)").isSome() then panic("runners: the runner names the calls of the dump of a program parked at its deadline, run {route}: {report}")
+	requireEach(report, wanted: ["timed out: ", "stdout:\nlistening", "maxon: SIGQUIT: runtime state\n", "\nentry 0x", ", read green thread 0x", "\nstack trace, build ", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state"], what: "runners: the report of a program parked at its deadline, run {route}")
+	if report.contains("(in export::main)") then panic("runners: the runner names the calls of the dump of a program parked at its deadline, run {route}: {report}")
 	let traces = match consumes splitTraces(report) 'split'
 		parted(found, _) gives found
 		malformed(reason) gives panic("runners: the dump of a program parked at its deadline, run {route}, holds a trace that is refused, {reason}: {report}")
@@ -635,10 +663,10 @@ let childEntryWaiter = ": process, read green thread 0x"
 // dump of its runtime state: the line of the child's entry with what a look at the child found, and the line of the green thread
 // parked on it with how long it has waited.
 function requireChildDump(report String, target ast.Target, route String)
-	requireEach(report, wanted: ["maxon: SIGQUIT: runtime state\n", childEntryWaiter, childWaitWords(target), " waiting, id ", ", parked ", " ns ago or less: 0x", "\nstack trace, build ", "maxon: SIGQUIT: end of runtime state"], what: "a program parked on its child at its deadline, run {route}")
+	requireEach(report, wanted: ["maxon: SIGQUIT: runtime state\n", childEntryWaiter, childWaitWords(target), " waiting, id ", ", parked ", " ns ago or less: 0x", "\nstack trace, build ", "maxon: SIGQUIT: end of runtime state"], what: "runners: the report of a program parked on its child at its deadline, run {route}")
 	let waiter = betweenTexts(report, start: childEntryWaiter, stop: ",")
 	let line = "\ngreen thread 0x{waiter} waiting, id "
-	if not findText(report, needle: line).isSome() then panic("runners: the report of a program parked on its child at its deadline, run {route}, holds no `{line}`, of the green thread that waits on the child's entry: {report}")
+	if not report.contains(line) then panic("runners: the report of a program parked on its child at its deadline, run {route}, holds no `{line}`, of the green thread that waits on the child's entry: {report}")
 	let parked = betweenTexts(report, start: line, stop: "\n")
 	if not parked.contains(", parked ") or not parked.contains(" ns ago or less: 0x") then panic("runners: the green thread that waits on the child's entry, run {route}, is not said to have parked: {report}")
 end 'requireChildDump'
@@ -657,9 +685,7 @@ test 'a program parked on its child at its deadline is reported with the child r
 end 'a program parked on its child at its deadline is reported with the child running and how long it parked'
 
 test 'a Linux program parked on its child at its deadline is reported through WSL with the child and how long it parked'
-	let host = wslHost()
-	if not host.isSome() then return
-	let linux = host.unwrap()
+	let linux = try wslHost() otherwise return
 	let made = TestDirectory.make(runnerUse, of: "wsl-child-parked")
 	let report = timedOutOf(heldRun("wsl-child-parked", source: HeldSource.runtimeTest(childWaitSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program parked on its child", target: linux.target, choice: linux.choice), what: "the Linux program parked on its child")
 	requireChildDump(report, target: linux.target, route: "through WSL")
@@ -683,9 +709,9 @@ function requireRunDeadline(shared SharedRuntime, made TestDirectory, name Strin
 	if errs.count() > 0 then panic("runners: {name} does not compile: {joinErrors(errs)}")
 	if compiled.generated.startsHostProcess != startsHostProcess then panic("runners: the link of {name} says it starts a process of the host: {compiled.generated.startsHostProcess}")
 	let wanted = hostProcessDeadlineMs if startsHostProcess else testRunDeadlineMs
-	let given = runDeadlineMs(Option.none, startsHostProcess: compiled.generated.startsHostProcess)
+	let given = runDeadlineMs(StatedDeadline.unstated, startsHostProcess: compiled.generated.startsHostProcess)
 	if given != wanted then panic("runners: {name} runs under {given} ms, not {wanted}")
-	if runDeadlineMs(Option.some(statedDeadlineMs), startsHostProcess: compiled.generated.startsHostProcess) != statedDeadlineMs then panic("runners: a stated deadline does not win over the link of {name}")
+	if runDeadlineMs(StatedDeadline.within(statedDeadlineMs), startsHostProcess: compiled.generated.startsHostProcess) != statedDeadlineMs then panic("runners: a stated deadline does not win over the link of {name}")
 end 'requireRunDeadline'
 
 test 'a program whose link starts a process of the host has the long deadline, and one that starts none the short'
@@ -704,7 +730,7 @@ test 'a fed program parked at its deadline is reported with the dump of its runt
 	let run = heldRun("parked", source: HeldSource.program(acceptSource()), made: made, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked program", target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native))
 	let report = timedOutOf(run, what: "the fed parked program")
 	requireDump(report, route: "with a fed standard input")
-	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
+	if not report.contains("{ir.maxProcsVariable}=2") then panic("runners: the report of a fed program names no worker count of its environment: {report}")
 end 'a fed program parked at its deadline is reported with the dump of its runtime state'
 
 // Reading the sidecar across the WSL mount may spend the runtime's two seconds for names before it gets to main.
@@ -725,17 +751,15 @@ end 'requireWslDump'
 // Through WSL the run's own process is wsl.exe, which runs no Maxon scheduler: the deadline asks the Linux program for its dump, and
 // ends its tree, through the run's launcher route.
 test 'a Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
-	let host = wslHost()
-	if not host.isSome() then return
-	requireWslDump("wsl-parked", linux: host.unwrap(), environment: StringArray.create(0), input: StandardInput.text(""), route: "through WSL")
+	let host = try wslHost() otherwise return
+	requireWslDump("wsl-parked", linux: host, environment: StringArray.create(0), input: StandardInput.text(""), route: "through WSL")
 end 'a Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 
 test 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
-	let host = wslHost()
-	if not host.isSome() then return
+	let host = try wslHost() otherwise return
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	requireWslDump("wsl-fed-parked", linux: host.unwrap(), environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), route: "through WSL with a fed standard input")
+	requireWslDump("wsl-fed-parked", linux: host, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), route: "through WSL with a fed standard input")
 end 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 
 // notStartedReason is why a run that must not have started did not: the run of what ended some other way is a fault of the test's.
@@ -775,15 +799,13 @@ end 'exitsBySource'
 // native start does: through WSL its launcher's exec reports it, with the token of the run, and a program that exits 126 or 127 by
 // itself is a program that ran.
 test 'a Linux executable that cannot be started is reported as not started, and one that exits 126 or 127 is not'
-	let host = linuxHost()
-	if not host.isSome() then return
-	let linux = host.unwrap()
+	let linux = try linuxHost() otherwise return
 	var made = TestDirectory.make(runnerUse, of: "unstartable")
 	let runner = runnerIn(linux.choice, target: linux.target, held: made)
 	let absent = FilePath.joinedSpelling(made.path, name: "absent")
-	let absentReason = notStartedReason(runExecutable(absent, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none), what: "the executable that names nothing")
+	let absentReason = notStartedReason(runExecutable(absent, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld), what: "the executable that names nothing")
 	if absentReason != "SubprocessError.executableNotFound: the system found no such program" then panic("runners: the start of an executable that names nothing is refused as: {absentReason}")
-	let directoryReason = notStartedReason(runExecutable(made.path, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none), what: "the directory that is no executable")
+	let directoryReason = notStartedReason(runExecutable(made.path, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld), what: "the directory that is no executable")
 	if not directoryReason.startsWith("SubprocessError.spawnFailed: the system refused to start the program (") then panic("runners: the start of a directory is refused as: {directoryReason}")
 	for code in [126 as ExitCode, 127 as ExitCode] 'codes'
 		let ended = exitCodeOfRan(runOnce("exits-{code}", source: exitsBySource(code), deadlineMs: table.toolDeadlineMs, what: "the program that exits {code}", target: linux.target, choice: linux.choice), what: "the program that exits {code}")
@@ -796,16 +818,25 @@ end 'a Linux executable that cannot be started is reported as not started, and o
 let wslToken = "42-7"
 
 // startOf is what a run of wsl.exe that ended as status, having written stderr, says of its program's start.
-function startOf(stderr String, status TerminationStatus) returns Option with String
-	return wslRefusedStart(Wsl.leftRunning(stderr, token: wslToken), status: status)
+function startOf(stderr String, status TerminationStatus) throws RunFault
+	try wslRefusedStart(Wsl.leftRunning(stderr, token: wslToken), status: status)
 end 'startOf'
 
-// requireStart holds what a run says of its program's start to wanted, the reason it was refused for, or none for a program that ran.
-function requireStart(got Option with String, wanted Option with String, what String)
-	let gotText = got.clone().unwrap() if got.isSome() else "no refusal"
-	let wantedText = wanted.clone().unwrap() if wanted.isSome() else "no refusal"
-	if got.isSome() != wanted.isSome() or gotText != wantedText then panic("runners: {what} gives {gotText} where it should give {wantedText}")
-end 'requireStart'
+// requireRefusedStart holds a run that ended with status, after it wrote stderr, to be refused its start for wanted.
+function requireRefusedStart(stderr String, status TerminationStatus, wanted String, what String)
+	try startOf(stderr, status: status) otherwise (refusal) 'refused'
+		if refusal.message() != wanted then panic("runners: {what} gives {refusal.message()} where it should give {wanted}")
+		return
+	end 'refused'
+	panic("runners: {what} gives no refusal where it should give {wanted}")
+end 'requireRefusedStart'
+
+// requireStarted holds a run that ended with status, after it wrote stderr, to be one of a program that ran.
+function requireStarted(stderr String, status TerminationStatus, what String)
+	try startOf(stderr, status: status) otherwise (refusal) 'refused'
+		panic("runners: {what} gives {refusal.message()} where it should give no refusal")
+	end 'refused'
+end 'requireStarted'
 
 // shellRefusal is the standard error of a run whose shell refused the start with message and then framed it as status.
 function shellRefusal(message String, status ExitCode) returns String
@@ -823,21 +854,21 @@ end 'launcherRefusal'
 // wsl.exe's own failure is told by an exit code that no Linux program has.
 test 'a start that WSL refuses is told from a program that exits 126 or 127 by the frames of its refusal'
 	let denied = "/bin/sh: 1: exec: /x: Permission denied\n"
-	requireStart(startOf(shellRefusal(denied, status: 126), status: TerminationStatus.exited(126)), wanted: Option.some(spawnFailedReason("WSL's shell could not execute the run's launcher and exited 126: {denied.trim()}")), what: "the shell's refusal of 126")
+	requireRefusedStart(shellRefusal(denied, status: 126), status: TerminationStatus.exited(126), wanted: spawnFailedReason("WSL's shell could not execute the run's launcher and exited 126: {denied.trim()}"), what: "the shell's refusal of 126")
 	let missing = "/bin/sh: 1: exec: /x: not found\n"
-	requireStart(startOf(shellRefusal(missing, status: 127), status: TerminationStatus.exited(127)), wanted: Option.some(spawnFailedReason("WSL's shell could not execute the run's launcher and exited 127: {missing.trim()}")), what: "the shell's refusal of 127")
+	requireRefusedStart(shellRefusal(missing, status: 127), status: TerminationStatus.exited(127), wanted: spawnFailedReason("WSL's shell could not execute the run's launcher and exited 127: {missing.trim()}"), what: "the shell's refusal of 127")
 	let errnos = [2 as Count, 20 as Count, 13 as Count, 26 as Count]
 	let reasons = [executableNotFoundReason.clone(), executableNotFoundReason.clone(), spawnFailedReason("os error 13"), busyReason.clone()]
 	for i in 0 upto errnos.count() 'errnos'
 		let errno = errnos.get(i)
-		requireStart(startOf(launcherRefusal(errno, token: wslToken), status: TerminationStatus.exited(126)), wanted: Option.some(reasons.get(i).clone()), what: "the launcher's refusal with errno {errno}")
+		requireRefusedStart(launcherRefusal(errno, token: wslToken), status: TerminationStatus.exited(126), wanted: reasons.get(i).clone(), what: "the launcher's refusal with errno {errno}")
 	end 'errnos'
-	requireStart(startOf(launcherRefusal(2, token: "another"), status: TerminationStatus.exited(127)), wanted: Option.none, what: "a frame of another run")
-	requireStart(startOf(denied, status: TerminationStatus.exited(126)), wanted: Option.none, what: "a program that wrote the shell's message and exited 126")
-	requireStart(startOf("", status: TerminationStatus.exited(127)), wanted: Option.none, what: "a program that exited 127")
-	requireStart(startOf("", status: TerminationStatus.exited(255)), wanted: Option.none, what: "a program that exited 255")
-	requireStart(startOf("", status: TerminationStatus.signalled(9)), wanted: Option.none, what: "a program that was killed")
-	requireStart(startOf("", status: TerminationStatus.exited(4294967295)), wanted: Option.some(spawnFailedReason("wsl.exe failed with exit 4294967295, which is past any exit status of a Linux program: run wsl.exe for its message")), what: "wsl.exe's own failure")
+	requireStarted(launcherRefusal(2, token: "another"), status: TerminationStatus.exited(127), what: "a frame of another run")
+	requireStarted(denied, status: TerminationStatus.exited(126), what: "a program that wrote the shell's message and exited 126")
+	requireStarted("", status: TerminationStatus.exited(127), what: "a program that exited 127")
+	requireStarted("", status: TerminationStatus.exited(255), what: "a program that exited 255")
+	requireStarted("", status: TerminationStatus.signalled(9), what: "a program that was killed")
+	requireRefusedStart("", status: TerminationStatus.exited(4294967295), wanted: spawnFailedReason("wsl.exe failed with exit 4294967295, which is past any exit status of a Linux program: run wsl.exe for its message"), what: "wsl.exe's own failure")
 end 'a start that WSL refuses is told from a program that exits 126 or 127 by the frames of its refusal'
 
 // mapOrderSource prints the keys of a map in its order, which the hash seed decides.
@@ -862,10 +893,7 @@ end 'interpretedFailure'
 
 // printedOf is what the failed interpreted run printed, from its detail.
 function printedOf(result TestResult) returns String
-	let at = match consumes findText(result.detail, needle: actualMarker) 'actual'
-		some(at) gives at
-		none gives panic("runners: the failure names no actual output: {result.detail}")
-	end 'actual'
+	let at = try findText(result.detail, needle: actualMarker) otherwise panic("runners: the failure names no actual output: {result.detail}")
 	return result.detail.sliceBytes(try at + actualMarker.byteLength() otherwise panic("runners: a detail past a word"), endPos: result.detail.byteLength()).clone()
 end 'printedOf'
 
@@ -936,9 +964,9 @@ end 'compilerStdout'
 // rerunNoteIn is the note of the first line of stdout that has a rerun command, from its `(` to its `)`.
 function rerunNoteIn(stdout String) returns String
 	for line in stdout.split("\n") 'lines'
-		if not findText(line, needle: rerunMarker).isSome() then continue 'lines'
-		let start = findText(line, needle: " (").unwrap()
-		let finish = try (findText(line, needle: "): ").unwrap() + 1) otherwise panic("runners: a note past a word")
+		if not line.contains(rerunMarker) then continue 'lines'
+		let start = try findText(line, needle: " (") otherwise panic("runners: a line that names a rerun has no ` (` before it: {line}")
+		let finish = try ((try findText(line, needle: "): ") otherwise panic("runners: a line that names a rerun has no `): ` after it: {line}")) + 1) otherwise panic("runners: a note past a word")
 		return line.sliceBytes(start, endPos: finish).clone()
 	end 'lines'
 	panic("runners: no line names a rerun:\n{stdout}")
@@ -1071,7 +1099,7 @@ function holderRun() returns ExecutableRun
 	var listener = try TcpListener.bind(loopbackHost, port: 0) otherwise panic("runners: the test cannot listen on the loopback")
 	let port = listener.port()
 	let (shell, arguments) = holderShell(exe, port: "{port}", directory: made.path)
-	let running = async runTelling(shell, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: leaverDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none, endedTo: Option.some(port))
+	let running = async runTelling(shell, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: leaverDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: HeldRunEnd.unheld, endedTo: EndTold.port(port))
 	letChildGoWhenHolderRuns(listener)
 	let run = await running
 	try listener.close() otherwise ignore
@@ -1146,9 +1174,7 @@ end 'a program whose leftover holds its output is reported naming it before its 
 // Through WSL the Linux program's tree is its launcher's, which ends what the program left once it has ended and names each
 // in a frame; the Linux process is not one this host can ask of.
 test 'a Linux program that panics after it starts a process is reported through WSL naming it'
-	let host = linuxHost()
-	if not host.isSome() then return
-	let linux = host.unwrap()
+	let linux = try linuxHost() otherwise return
 	let what = "the Linux program that panics leaving a sleeper"
 	let (entry, _) = leftSleeper(runOnce("wsl-panicker", source: leaverSource(panicsEnding), deadlineMs: leaverDeadlineMs, what: what, target: linux.target, choice: linux.choice), what: what)
 	if not entry.endsWith(" sleep") then panic("runners: {what} is reported leaving {entry}, not its sleeper")
@@ -1162,15 +1188,13 @@ let outlivedDeadlineMs = 500 as Count
 // Through WSL the launcher holds the program's deadline, counted from its start inside Linux, asks it for its dump, ends its tree and
 // frames the deadline, which the report takes out.
 test 'a Linux program that outlives its deadline is reported through WSL as its launcher ended it, with its dump'
-	let host = linuxHost()
-	if not host.isSome() then return
-	let linux = host.unwrap()
+	let linux = try linuxHost() otherwise return
 	let what = "the Linux program that outlives its deadline"
 	let report = timedOutOf(runOnce("wsl-outliving", source: outlivingSource, deadlineMs: outlivedDeadlineMs, what: what, target: linux.target, choice: linux.choice), what: what)
 	for wanted in ["timed out: the program ran past its deadline of {outlivedDeadlineMs} ms", "maxon: SIGQUIT: runtime state\n", "stdout:\nbefore the stall"] 'wanted'
-		if not findText(report, needle: wanted).isSome() then panic("runners: the report of {what} holds no `{wanted}`: {report}")
+		if not report.contains(wanted) then panic("runners: the report of {what} holds no `{wanted}`: {report}")
 	end 'wanted'
-	if findText(report, needle: descendantsFramePrefix).isSome() then panic("runners: the report of {what} holds a frame of its launcher: {report}")
+	if report.contains(descendantsFramePrefix) then panic("runners: the report of {what} holds a frame of its launcher: {report}")
 end 'a Linux program that outlives its deadline is reported through WSL as its launcher ended it, with its dump'
 
 // endedKind is how a run that its Windows deadline or RunEnd ended is reported: the reason of a run that did not start, or outlived.
@@ -1184,7 +1208,7 @@ function endedKind(consumes run StartedRun) returns String
 	end 'run'
 end 'endedKind'
 
-function wslStart(runEnd Option with RunEnd.handle) returns RunStart
+function wslStart(runEnd HeldRunEnd) returns RunStart
 	let runner = TargetRunner.wsl("C:\\Dev\\launcher")
 	let launch = runnerLaunch(runner, exe: "C:\\Dev\\prog.exe", arguments: StringArray.create(0), forwarded: StringArray.create(0), deadlineMs: outlivedDeadlineMs)
 	let exe = try FilePath.from("C:\\Dev\\prog.exe") otherwise panic("runners: no path")
@@ -1194,8 +1218,9 @@ end 'wslStart'
 // requireWslEnd holds the end of a run whose wsl.exe exited with code: signalled, where its launcher framed SIGPIPE, and exited where
 // it framed nothing.
 function requireWslEnd(code ExitInt, signal bool)
-	let start = wslStart(Option.none)
-	let frame = "@@maxon-spec@@!signal 13\t{start.launch.wslToken.clone().unwrap()}\n" if signal else ""
+	let start = wslStart(HeldRunEnd.unheld)
+	let token = try start.launch.reach.token() otherwise panic("runners: a wsl run has no token")
+	let frame = "@@maxon-spec@@!signal 13\t{token}\n" if signal else ""
 	let run = exitedRun(start, status: TerminationStatus.exited(code), stdout: "", stderr: "message{frame}", treeEnd: ExitTreeEnd.notAsked, held: ast.StringList.create(0))
 	let (status, kept) = match consumes run 'run'
 		exited(ending, _, text, _) gives (ending, text)
@@ -1218,12 +1243,12 @@ end 'WSL distinguishes SIGPIPE from a program that exits with its number or its 
 // Through WSL the Windows run's own deadline is the transport's backstop: a run it ends is a wsl.exe that did not end, never the
 // program's time out, which its launcher frames; a run whose RunEnd was asked is the RunEnd's end.
 test 'a run through WSL that its backstop ended is reported as a transport that did not end'
-	let backstopped = endedKind(endedRun(wslStart(Option.none), survivors: "", stdout: "", stderr: "hung"))
+	let backstopped = endedKind(endedRun(wslStart(HeldRunEnd.unheld), survivors: "", stdout: "", stderr: "hung"))
 	if not backstopped.startsWith("the transport did not end: the run through WSL lasted 120500 ms, past the deadline of 500 ms") then panic("runners: a run through WSL that its backstop ended is reported as {backstopped}")
 	let runEnd = spawn RunEnd.create()
 	let asked = try await runEnd.handle.end() otherwise false
 	if not asked then panic("runners: the RunEnd was not asked")
-	let ended = endedKind(endedRun(wslStart(Option.some(runEnd.handle)), survivors: "", stdout: "", stderr: ""))
+	let ended = endedKind(endedRun(wslStart(HeldRunEnd.held(runEnd.handle)), survivors: "", stdout: "", stderr: ""))
 	runEnd.stop()
 	if ended != "outlived" then panic("runners: a run through WSL that its RunEnd ended is reported as {ended}")
 end 'a run through WSL that its backstop ended is reported as a transport that did not end'
@@ -1267,9 +1292,7 @@ end 'lineOf'
 // that was started before the run and is told to look once the run has returned, so that the time of a new wsl.exe session does not
 // stand between the end and the look; a control process of the distribution, which runs throughout, must be seen by the same look.
 test 'a Linux program that times out leaving a sleeper in its own group leaves nothing running'
-	let host = wslHost()
-	if not host.isSome() then return
-	let linux = host.unwrap()
+	let linux = try wslHost() otherwise return
 	let made = TestDirectory.make(runnerUse, of: "wsl-group")
 	var pids = TestDirectory.make(runnerUse, of: "wsl-group-pid")
 	let runner = runnerIn(linux.choice, target: linux.target, held: pids)
@@ -1278,12 +1301,12 @@ test 'a Linux program that times out leaving a sleeper in its own group leaves n
 	var controlOutput = try control.takeStdout() otherwise panic("runners: the control's output cannot be taken")
 	let controlId = lineOf(controlOutput, what: "control's id")
 	var probeWords = StringArray.create(0)
-	probeWords.push(programPath(pidFile, runner: runner).unwrap())
+	probeWords.push(reachablePath(pidFile, runner: runner))
 	probeWords.push(controlId.clone())
 	var probe = try StreamingSubprocess.spawn(Wsl.executable(), arguments: distributionShell(groupProbeScript, words: probeWords)) otherwise panic("runners: the probe did not start")
 	var answers = try probe.takeStdout() otherwise panic("runners: the probe's output cannot be taken")
 	if lineOf(answers, what: "probe") != "ready" then panic("runners: the probe did not say it is ready")
-	let source = groupSleeperSource(programPath(pidFile, runner: runner).unwrap())
+	let source = groupSleeperSource(reachablePath(pidFile, runner: runner))
 	_ = timedOutOf(heldRun("wsl-group", source: HeldSource.program(source), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program that leaves a sleeper in its own group", target: linux.target, choice: linux.choice), what: "the Linux program that leaves a sleeper in its own group")
 	try probe.writeStdinLine("look") otherwise panic("runners: the probe cannot be told to look")
 	let sleeperAnswer = lineOf(answers, what: "probe's answer for the sleeper")
@@ -1316,8 +1339,8 @@ test 'a test that is run by hand runs alone, in the corpus and among the spec te
 	if runsAlone(Job.corpus(CorpusJob.make("tests/run/b.maxon", name: "run/b.maxon", expect: Expectation.new(), leftOut: false, byHand: false, copying: Copies.single(0)))) then panic("runners: a program of the corpus that says nothing runs alone")
 	var byHand = SpecTest.make("a-test-run-by-hand")
 	byHand.manual = true
-	if not runsAlone(Job.spec(SpecJob.make(0, key: "a.md: a-test-run-by-hand", test: byHand, listed: false, byHand: false, replayed: Option.none))) then panic("runners: a spec test that is run by hand runs beside other tests")
-	if runsAlone(Job.spec(SpecJob.make(0, key: "a.md: a-test", test: SpecTest.make("a-test"), listed: false, byHand: false, replayed: Option.none))) then panic("runners: a spec test that says nothing runs alone")
+	if not runsAlone(Job.spec(SpecJob.make(0, key: "a.md: a-test-run-by-hand", test: byHand, listed: false, byHand: false, replayed: JobReplay.notReplayed))) then panic("runners: a spec test that is run by hand runs beside other tests")
+	if runsAlone(Job.spec(SpecJob.make(0, key: "a.md: a-test", test: SpecTest.make("a-test"), listed: false, byHand: false, replayed: JobReplay.notReplayed))) then panic("runners: a spec test that says nothing runs alone")
 end 'a test that is run by hand runs alone, in the corpus and among the spec tests'
 
 // deepReport is what a program that panics with stacks of a number of frames writes: its message first, then a line of each frame.
@@ -1333,14 +1356,14 @@ test 'the report of a failed program keeps the beginning of a stream, where a pa
 	let message = "panic at main.maxon:3: the message"
 	let long = streamsNote(deepReport(message, frames: 500), stderr: deepReport(message, frames: 500))
 	for wanted in ["; stderr: {message}\n  at frame 0\n", "; stdout:\n{message}\n", "  at frame 499"] 'wanted'
-		if not findText(long, needle: wanted).isSome() then panic("runners: the report of a long stream holds no `{wanted}`: {long}")
+		if not long.contains(wanted) then panic("runners: the report of a long stream holds no `{wanted}`: {long}")
 	end 'wanted'
-	if findText(long, needle: "  at frame 250\n").isSome() then panic("runners: the report of a long stream is not cut: {long}")
+	if long.contains("  at frame 250\n") then panic("runners: the report of a long stream is not cut: {long}")
 	let short = deepReport(message, frames: 30)
 	if streamsNote("", stderr: short) != "; stderr: {trimSpace(short)}" then panic("runners: the report of a short stream is cut: {streamsNote("", stderr: short)}")
 	let dumped = streamsNote("", stderr: "{deepReport(message, frames: 500)}{dumpFirstLine}{deepReport("state", frames: 500)}")
 	for wanted in ["; stderr: {message}\n", "\n{dumpFirstLine}state\n  at frame 0\n", "\n  at frame 250\n"] 'dumped'
-		if not findText(dumped, needle: wanted).isSome() then panic("runners: the report of a stream that ends with a dump holds no `{wanted}`: {dumped}")
+		if not dumped.contains(wanted) then panic("runners: the report of a stream that ends with a dump holds no `{wanted}`: {dumped}")
 	end 'dumped'
 end 'the report of a failed program keeps the beginning of a stream, where a panic says its message, and its end'
 
@@ -1363,13 +1386,11 @@ end 'lateSource'
 // The runtime's own dump is as late on a machine whose processors are taken, which no test can arrange; Windows has no signal that a
 // program could answer late.
 test 'a program that answers the ask for its dump late is reported with its answer'
-	let host = linuxHost()
-	if not host.isSome() then return
-	let linux = host.unwrap()
+	let linux = try linuxHost() otherwise return
 	let made = TestDirectory.make(runnerUse, of: "late")
 	let run = heldRun("late", source: HeldSource.program(lateSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the late program", target: linux.target, choice: linux.choice)
 	let report = timedOutOf(run, what: "the late program")
-	if not findText(report, needle: "stderr: answered late").isSome() then panic("runners: the report of a program that answered late holds no answer: {report}")
+	if not report.contains("stderr: answered late") then panic("runners: the report of a program that answered late holds no answer: {report}")
 end 'a program that answers the ask for its dump late is reported with its answer'
 
 // The run deletes the executable that a repeated program's copies share when as many jobs that name its place have ended as it has

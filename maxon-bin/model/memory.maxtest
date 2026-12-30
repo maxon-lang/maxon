@@ -8,19 +8,12 @@ function mappedMemory(pages Count) returns Memory
 	return memory
 end 'mappedMemory'
 
-function loadFault(mutates memory Memory, address Count) returns Option with Fault
-	try memory.loadWord(address, width: ir.RawWidth.width8) otherwise (fault) 'refused'
-		return Option.some(fault)
-	end 'refused'
-	return Option.none
-end 'loadFault'
-
-function storeFault(mutates memory Memory, address Count, width ir.RawWidth) returns Option with Fault
-	try memory.storeWord(address, value: 1, width: width) otherwise (fault) 'refused'
-		return Option.some(fault)
-	end 'refused'
-	return Option.none
-end 'storeFault'
+// guardedMemory is mappedMemory whose second page has the protection.
+function guardedMemory(pages Count, protection Count) returns Memory
+	var memory = mappedMemory(pages)
+	memory.protect(base + linuxPageBytes, length: linuxPageBytes, protection: protection)
+	return memory
+end 'guardedMemory'
 
 function load(mutates memory Memory, address Count, width ir.RawWidth) returns Count
 	return try memory.loadWord(address, width: width) otherwise panic("a load of a mapped page faulted")
@@ -39,16 +32,23 @@ function load64(mutates memory Memory, address Count) returns Count
 end 'load64'
 
 function expectReadFault(mutates memory Memory, address Count, what String)
-	expectFault(loadFault(memory, address: address), access: Access.read, address: address, what: what)
+	_ = try memory.loadWord(address, width: ir.RawWidth.width8) otherwise (fault) 'refused'
+		expectFault(fault, access: Access.read, address: address, what: what)
+		return
+	end 'refused'
+	panic("{what}: no fault")
 end 'expectReadFault'
 
-function expectWriteFault(mutates memory Memory, address Count, width ir.RawWidth, what String)
-	expectFault(storeFault(memory, address: address, width: width), access: Access.write, address: address, what: what)
+// expectWriteFault holds a store at address to fault at the address faulting.
+function expectWriteFault(mutates memory Memory, address Count, width ir.RawWidth, faulting Count, what String)
+	try memory.storeWord(address, value: 1, width: width) otherwise (fault) 'refused'
+		expectFault(fault, access: Access.write, address: faulting, what: what)
+		return
+	end 'refused'
+	panic("{what}: no fault")
 end 'expectWriteFault'
 
-function expectFault(found Option with Fault, access Access, address Count, what String)
-	if not found.isSome() then panic("{what}: no fault")
-	let fault = found.clone().unwrap()
+function expectFault(fault Fault, access Access, address Count, what String)
 	if fault.access() != access or fault.address() != address then panic("{what}: the fault is a {fault.text()}")
 end 'expectFault'
 
@@ -90,10 +90,9 @@ test 'a load of an unmapped page is a fault that names the address'
 end 'a load of an unmapped page is a fault that names the address'
 
 test 'a store to a page with no permission is a fault, and a load of it too'
-	var memory = mappedMemory(3)
-	memory.protect(base + linuxPageBytes, length: linuxPageBytes, protection: linuxProtNone)
+	var memory = guardedMemory(3, protection: linuxProtNone)
 	let guard = base + linuxPageBytes
-	expectWriteFault(memory, address: guard, width: ir.RawWidth.width64, what: "a store to the guard page")
+	expectWriteFault(memory, address: guard, width: ir.RawWidth.width64, faulting: guard, what: "a store to the guard page")
 	expectReadFault(memory, address: guard + 7, what: "a load of the guard page")
 	store64(memory, address: base, value: 7)
 	store64(memory, address: base + 2 * linuxPageBytes, value: 9)
@@ -104,15 +103,14 @@ test 'a page without write permission is read and refuses a store'
 	store64(memory, address: base, value: 5)
 	memory.protect(base, length: linuxPageBytes, protection: linuxProtRead)
 	Expect.equal(load64(memory, address: base), expected: 5)
-	expectWriteFault(memory, address: base, width: ir.RawWidth.width8, what: "a store to a read-only page")
+	expectWriteFault(memory, address: base, width: ir.RawWidth.width8, faulting: base, what: "a store to a read-only page")
 end 'a page without write permission is read and refuses a store'
 
 test 'an access across a page that refuses it faults at the first address in that page and changes nothing'
-	var memory = mappedMemory(2)
-	memory.protect(base + linuxPageBytes, length: linuxPageBytes, protection: linuxProtRead)
+	var memory = guardedMemory(2, protection: linuxProtRead)
 	let straddle = base + linuxPageBytes - 4
 	store(memory, address: straddle, value: 0, width: ir.RawWidth.width32)
-	expectFault(storeFault(memory, address: straddle, width: ir.RawWidth.width64), access: Access.write, address: base + linuxPageBytes, what: "a store across into a read-only page")
+	expectWriteFault(memory, address: straddle, width: ir.RawWidth.width64, faulting: base + linuxPageBytes, what: "a store across into a read-only page")
 	Expect.equal(load(memory, address: straddle, width: ir.RawWidth.width32), expected: 0)
 end 'an access across a page that refuses it faults at the first address in that page and changes nothing'
 
@@ -169,12 +167,14 @@ end 'a range is mapped over a range of another protection and splits and joins i
 
 test 'room for a mapping of no address is found below the ceiling and above what is mapped'
 	var memory = Memory.new()
-	let first = memory.findFree(4 * linuxPageBytes).unwrap()
+	let first = try memory.findFree(4 * linuxPageBytes) otherwise panic("no room is found in a space that has it")
 	Expect.equal(first, expected: mmapCeiling - 4 * linuxPageBytes)
 	memory.map(first, length: 4 * linuxPageBytes, protection: readWrite)
-	let second = memory.findFree(linuxPageBytes).unwrap()
+	let second = try memory.findFree(linuxPageBytes) otherwise panic("no room is found in a space that has it")
 	Expect.equal(second, expected: first - linuxPageBytes)
-	Expect.isFalse(memory.findFree(mmapCeiling).isSome(), message: "a length no space holds")
+	if let room = try memory.findFree(mmapCeiling) 'found'
+		panic("a length no space holds has room at {room:x}")
+	end 'found'
 end 'room for a mapping of no address is found below the ceiling and above what is mapped'
 
 test 'a vector of each width is stored and loaded by its words, and bytes are written and read'
@@ -219,10 +219,10 @@ test 'a write outside the stack that writes are confined to faults at every widt
 	store64(memory, address: stack.low, value: 1)
 	store64(memory, address: stack.high - bytesPerWord, value: 1)
 	for width in ir.RawWidth.allCases 'widths'
-		expectWriteFault(memory, address: base, width: width, what: "a store below the stack")
-		expectWriteFault(memory, address: stack.high, width: width, what: "a store above the stack")
+		expectWriteFault(memory, address: base, width: width, faulting: base, what: "a store below the stack")
+		expectWriteFault(memory, address: stack.high, width: width, faulting: stack.high, what: "a store above the stack")
 	end 'widths'
-	expectWriteFault(memory, address: stack.high - 4, width: ir.RawWidth.width64, what: "a store across the end of the stack")
+	expectWriteFault(memory, address: stack.high - 4, width: ir.RawWidth.width64, faulting: stack.high - 4, what: "a store across the end of the stack")
 	var refused = false
 	try memory.writeBytes(base, bytes: b"abc") otherwise 'refused'
 		refused = true
@@ -237,10 +237,10 @@ end 'a write outside the stack that writes are confined to faults at every width
 test 'the stack of the probes is in no span of the process and counts to no limit of it'
 	var memory = mappedMemory(1)
 	let held = memory.mappedBytes()
-	let room = memory.findFree(linuxPageBytes).unwrap()
+	let room = try memory.findFree(linuxPageBytes) otherwise panic("no room is found in a space that has it")
 	memory.mapProbeStack()
 	Expect.equal(memory.mappedBytes(), expected: held)
-	Expect.equal(memory.findFree(linuxPageBytes).unwrap(), expected: room)
+	Expect.equal(try memory.findFree(linuxPageBytes) otherwise panic("no room is found in a space that has it"), expected: room)
 	Expect.isTrue(memory.isFree(userSpaceEnd - linuxPageBytes, length: linuxPageBytes))
 	store64(memory, address: probeStackTop - bytesPerWord, value: 3)
 	memory.map(room, length: linuxPageBytes, protection: readWrite)

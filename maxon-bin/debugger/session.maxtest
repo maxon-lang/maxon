@@ -1,12 +1,20 @@
+function millisOf(spelled String) returns Count
+	return try stopTimeoutMs(spelled) otherwise panic("'{spelled}' is no number of seconds")
+end 'millisOf'
+
 test 'a stop timeout is decimal seconds from a millisecond to an hour'
-	if stopTimeoutMsOfSeconds(0.0 / 0.0).isSome() then panic("NaN is not a stop timeout")
-	if stopTimeoutMs("5").unwrap() != 5000 then panic("5 seconds is not 5000 ms")
-	if stopTimeoutMs("0.25").unwrap() != 250 then panic("0.25 seconds is not 250 ms")
-	if stopTimeoutMs(".5").unwrap() != 500 then panic(".5 seconds is not 500 ms")
-	if stopTimeoutMs("1.0005").unwrap() != 1000 then panic("a fourth decimal is not dropped")
-	if stopTimeoutMs("3600").unwrap() != 3600000 then panic("an hour is not 3600000 ms")
+	if let millis = try stopTimeoutMsOfSeconds(0.0 / 0.0) 'accepted'
+		panic("NaN is not a stop timeout: {millis}")
+	end 'accepted'
+	if millisOf("5") != 5000 then panic("5 seconds is not 5000 ms")
+	if millisOf("0.25") != 250 then panic("0.25 seconds is not 250 ms")
+	if millisOf(".5") != 500 then panic(".5 seconds is not 500 ms")
+	if millisOf("1.0005") != 1000 then panic("a fourth decimal is not dropped")
+	if millisOf("3600") != 3600000 then panic("an hour is not 3600000 ms")
 	for spelled in ["", "0", "0.0", "0.0004", "0x10", "0x0.5", "1.0x5", "3600.001", "-1", "-0.5", "1.-5", "ten", "1.5s"] 'refused'
-		if stopTimeoutMs(spelled).isSome() then panic("'{spelled}' is a number of seconds")
+		if let millis = try stopTimeoutMs(spelled) 'accepted'
+			panic("'{spelled}' is a number of seconds: {millis}")
+		end 'accepted'
 	end 'refused'
 end 'a stop timeout is decimal seconds from a millisecond to an hour'
 
@@ -69,9 +77,9 @@ type ToldClient implements SessionClient
 		asks.push(SessionAsk.terminate if isOver or text == endMessage else SessionAsk.line(text.clone()))
 	end 'keepAsk'
 
-	function nextAsk(mutates self) returns Option with SessionAsk
-		if asks.count() == 0 then return Option.none
-		return Option.some(asks.remove(0))
+	function nextAsk(mutates self) returns SessionAsk throws Miss
+		if asks.count() == 0 then throw Miss.notFound
+		return asks.remove(0)
 	end 'nextAsk'
 
 	function answered(mutates self, consumes replies DebugReplies, state ProgramState, sources SourceFiles)
@@ -120,8 +128,8 @@ end 'expectTold'
 
 test 'what is held of the output goes before the client s message, before its answer and before the program s exit'
 	var after = ScriptedEvents.create(0)
-	after.push(ScriptedEvent.make(HostEvent.woken, shows: Option.none))
-	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: Option.none))
+	after.push(ScriptedEvent.make(HostEvent.woken, shows: ShownChange.unchanged))
+	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: ShownChange.unchanged))
 	expectTold(divertedRun(after), written: ["held", "written before the answer", "written before the exit"], messages: ["threads", lastMessage], expected: ["held", "heard threads", "written before the answer", "answered {replyLine(DebugReply.failed(runningMessage))}", "written before the exit", "settled ended", "heard terminate", "answered"])
 end 'what is held of the output goes before the client s message, before its answer and before the program s exit'
 
@@ -135,7 +143,7 @@ end 'what is held of the output goes before a stop'
 // ends the host gives as unended.
 function sessionExit(unended StringArray, messages StringArray, answers StringArray) returns ExitCode
 	var after = ScriptedEvents.create(0)
-	after.push(ScriptedEvent.make(HostEvent.woken, shows: Option.none))
+	after.push(ScriptedEvent.make(HostEvent.woken, shows: ShownChange.unchanged))
 	var running = divertedRun(after)
 	running.host.unendedBy = unended.clone()
 	var expected = StringArray.create(0)

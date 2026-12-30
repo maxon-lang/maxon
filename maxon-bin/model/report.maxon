@@ -22,9 +22,7 @@ function reported(mutates m Machine, lowered opt.LoweredLists) returns ModelOutc
 	endHolds(m)
 	var outcome = m.outcome()
 	outcome.races = raceReports(m, lowered: lowered)
-	let finding = outcome.ending.finding()
-	if not finding.isSome() then return outcome
-	var failure = finding.unwrap()
+	var failure = try outcome.ending.finding() otherwise return outcome
 	// A teardown finding can outlive the address space that would write the dump.
 	if failure.oracle == interp.Oracle.probe or failure.oracle == interp.Oracle.leftBehind then return outcome
 	failure.found = "{failure.found}\n{dumped(m, lowered: lowered)}"
@@ -54,7 +52,7 @@ function dumped(mutates m Machine, lowered opt.LoweredLists) returns String
 	let errors = m.system.files.written(backend.linuxStderrFd)
 	let written = String.from((try errors.slice(before, endIndex: errors.count()) otherwise panic("model: the process took back what it wrote")).toArray())
 	let how = m.takeEnding()
-	if how.exitCode().holds(dumpExitCode) then return written.trimEnd().clone()
+	if (try (how.exitCode() == dumpExitCode) otherwise false) then return written.trimEnd().clone()
 	return "{written}the dump of the runtime's state did not end: after SIGQUIT and at most {dumpSteps} steps the process ended as {firstLine(how.text())}"
 end 'dumped'
 
@@ -69,7 +67,7 @@ extension Machine
 	// threadsText is a line for each thread the process made: what it does, when its wait ends by itself from now, whether it is the
 	// runtime's monitor, and the functions of the IR it runs, the innermost first.
 	function threadsText(mutates self) returns String
-		let monitor = self.monitorContext()
+		let monitor = try RuntimeContext.context(try self.monitorContext()) otherwise RuntimeContext.unknownContext
 		var text = ""
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
@@ -103,8 +101,8 @@ extension Machine
 	function standStill(mutates self) returns bool
 		if not thread.runnable() then return false
 		thread.sigmask = not (0 as Count)
-		thread.raised = RaisedSignal.none
-		self.block(Wait.make(WaitOn.sleep, deadline: Deadline.none, restart: RestartRule.never))
+		thread.raised = RaisedSignal.unraised
+		self.block(Wait.make(WaitOn.sleep, deadline: Deadline.endless, restart: RestartRule.never))
 		return true
 	end 'standStill'
 end 'Machine'
@@ -112,8 +110,8 @@ end 'Machine'
 // dueText is when a wait ends by itself, from now.
 function dueText(consumes due Deadline, now Count) returns String
 	return match consumes due 'due'
-		some(at) gives ", due in {at - now if at > now else 0} ns"
-		none gives " with no deadline"
+		at(time) gives ", due in {time - now if time > now else 0} ns"
+		endless gives " with no deadline"
 	end 'due'
 end 'dueText'
 

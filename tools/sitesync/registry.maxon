@@ -4,8 +4,6 @@ typealias TsvRows = Array with TsvRow
 
 typealias CodeEntries = Array with CodeEntry
 
-typealias TierNote = Option with String
-
 // The name of each stage, by the stage digit of its codes.
 typealias StageNames = Map with (String, String)
 
@@ -75,12 +73,9 @@ type CodeEntry
 end 'CodeEntry'
 
 function errorCodesBody(root FilePath, mutates problems Problems) returns String
-	let registry = repoText(root, path: errorCodeRegistry, problems: problems)
-	let messages = repoText(root, path: errorMessages, problems: problems)
-	if not registry.isSome() or not messages.isSome() then return ""
-	let registryText = registry.unwrap()
+	let (registryText, messages) = try repoPair(root, first: errorCodeRegistry, second: errorMessages, problems: problems) otherwise return ""
 	let bands = stageNames(registryText, problems: problems)
-	var codes = codeEntries(registryText, messages: messages.unwrap(), problems: problems)
+	var codes = codeEntries(registryText, messages: messages, problems: problems)
 	codes.sortBy(function(a, b) gives a.code.compare(b.code))
 	var sections = [errorCodesIntroduction]
 	for digit in 0 upto stageDigits 'stages'
@@ -133,9 +128,7 @@ function codeEntries(registry String, messages String, mutates problems Problems
 	end 'messages'
 	var codes = CodeEntries.create(0)
 	for row in tsvRows(registry) 'codes'
-		var note = TierNote.none
-		if row.fields.count() >= codeColumns and isErrorCode(row.field(1)) then note = tierNote(row.field(5))
-		if not note.isSome() 'refused'
+		let tier = try codeTier(row) otherwise 'refused'
 			problems.push("{errorCodeRegistry}:{row.line}: not a row of constant, code, maxon, halts, meaning and tier (build or lint)")
 			continue 'codes'
 		end 'refused'
@@ -144,10 +137,9 @@ function codeEntries(registry String, messages String, mutates problems Problems
 		var name = maxonCase.clone()
 		if maxonCase == "-" then name = constantName(constant)
 		var doc = [row.field(4)]
-		let tier = note.unwrap()
-		if not tier.isEmpty() 'noted'
+		if tier == CodeTier.lint 'noted'
 			doc.push("")
-			doc.push(tier.clone())
+			doc.push(lintTierNote.clone())
 		end 'noted'
 		var worded = StringArray.create(0)
 		for message in messageRows 'worded'
@@ -181,13 +173,15 @@ function isErrorCode(code String) returns bool
 	return true
 end 'isErrorCode'
 
-// tierNote is what the page says of a code of a tier of codes.tsv, nothing to say of one that every compile checks, or
-// nothing where the text is no tier.
-function tierNote(tier String) returns Option with String
-	if tier == "build" then return Option.some("")
-	if tier == "lint" then return Option.some(lintTierNote.clone())
-	return Option.none
-end 'tierNote'
+enum CodeTier
+	build = "build"
+	lint = "lint"
+end 'CodeTier'
+
+function codeTier(row TsvRow) returns CodeTier throws Miss
+	if row.fields.count() < codeColumns or not isErrorCode(row.field(1)) then throw Miss.notFound
+	return try CodeTier.fromRawValue(row.field(5)) otherwise throw Miss.notFound
+end 'codeTier'
 
 // constantName is the name of a code that the registry's constant gives: without `Err`, its first letter in lower case.
 function constantName(constant String) returns String
@@ -248,9 +242,8 @@ function docToMarkdown(doc StringArray) returns String
 			blocks.close()
 			continue 'lines'
 		end 'break'
-		let item = listItemText(line)
-		if item.isSome() 'item'
-			blocks.startItem(item.unwrap())
+		if let item = try listItemText(line) 'item'
+			blocks.startItem(item)
 		end 'item' else 'text'
 			blocks.continueWith(line)
 		end 'text'
@@ -261,13 +254,13 @@ end 'docToMarkdown'
 
 // listItemText is what follows the `-` or `*` and the white space that open a list item, of a line without white space at
 // its ends.
-function listItemText(line String) returns Option with String
+function listItemText(line String) returns String throws Miss
 	let length = line.byteLength()
 	let mark = line.byteAt(0)
-	if (mark != hyphenByte and mark != asteriskByte) or length < 2 then return Option.none
-	if not isSpaceOrTab(line.byteAt(1)) then return Option.none
+	if (mark != hyphenByte and mark != asteriskByte) or length < 2 then throw Miss.notFound
+	if not isSpaceOrTab(line.byteAt(1)) then throw Miss.notFound
 	let start = Markdown.indentEnd(line, begin: 1, until: length)
-	return Option.some(line.sliceBytes(start, endPos: length).clone())
+	return line.sliceBytes(start, endPos: length).clone()
 end 'listItemText'
 
 // ProseBlocks collects the blocks of a documentation. At most one of the paragraph and the list is open at a time.

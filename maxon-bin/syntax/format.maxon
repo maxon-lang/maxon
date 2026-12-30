@@ -390,23 +390,32 @@ function sameLexeme(input Source, t Token, out Source, u Token) returns bool
 	var otherAt = u.start as Count
 	for i in 0 upto mine.count() 'each'
 		if not sameBytes(input.text, begin: at, until: mine.get(i).begin, other: out.text, otherBegin: otherAt, otherUntil: theirs.get(i).begin) then return false
-		let inner = firstTokenDifference(input, toks: interpolationTokens(input, span: mine.get(i)), out: out, again: interpolationTokens(out, span: theirs.get(i)))
-		if inner.isSome() then return false
+		try requireSameTokens(input, toks: interpolationTokens(input, span: mine.get(i)), out: out, again: interpolationTokens(out, span: theirs.get(i))) otherwise return false
 		at = mine.get(i).until
 		otherAt = theirs.get(i).until
 	end 'each'
 	return sameBytes(input.text, begin: at, until: t.endOffset(), other: out.text, otherBegin: otherAt, otherUntil: u.endOffset())
 end 'sameLexeme'
 
-// firstTokenDifference is the index of the first token of toks, from a formatter's input, that again, the tokens of its
-// output, does not hold at that index, or none where the two are the same tokens.
-function firstTokenDifference(input Source, toks Tokens, out Source, again Tokens) returns Option with Count
+// TokenChange is the first token of a formatter's input that its output does not hold where the input has it.
+union TokenChange implements Error
+	at(index Count)
+
+	function message() returns String
+		return match self 'change'
+			at(index) gives "token {index}"
+		end 'change'
+	end 'message'
+end 'TokenChange'
+
+// requireSameTokens throws the first token of toks, from a formatter's input, that again, the tokens of its output, does not
+// hold at its index, and returns where the two are the same tokens.
+function requireSameTokens(input Source, toks Tokens, out Source, again Tokens) throws TokenChange
 	for i in 0 upto toks.count() 'each'
-		if i >= again.count() or not sameLexeme(input, t: toks.get(i), out: out, u: again.get(i)) then return Option.some(i)
+		if i >= again.count() or not sameLexeme(input, t: toks.get(i), out: out, u: again.get(i)) then throw TokenChange.at(i)
 	end 'each'
-	if again.count() > toks.count() then return Option.some(toks.count())
-	return Option.none
-end 'firstTokenDifference'
+	if again.count() > toks.count() then throw TokenChange.at(toks.count())
+end 'requireSameTokens'
 
 // directiveTokens is the tokens of the directive lines, in order, which are none of the program's once it is resolved.
 function directiveTokens(lines DirectiveLines) returns Tokens
@@ -423,25 +432,22 @@ end 'directiveTokens'
 // whatever it was in the input.
 function verifyFormat(file String, input Parser, out String)
 	var errs = diag.ErrorList.create(0)
-	var difference = Option.none as Option with Count
-	var directiveDifference = Option.none as Option with Count
 	try 'again'
 		let again = formattingParser(file, text: out, errs: errs)
 		if String.from(again.format.out) != out then panic("formatting the formatted {file} changes it")
-		difference = firstTokenDifference(input.src, toks: input.toks, out: again.src, again: again.toks)
-		directiveDifference = firstTokenDifference(input.src, toks: directiveTokens(input.directives), out: again.src, again: directiveTokens(again.directives))
+		// A second format that reports an error is refused for that below, whatever its tokens.
+		if errs.count() == 0 'parsed'
+			try requireSameTokens(input.src, toks: input.toks, out: again.src, again: again.toks) otherwise (change) 'tokens'
+				panic("formatting {file} changed its {change.message()}")
+			end 'tokens'
+			try requireSameTokens(input.src, toks: directiveTokens(input.directives), out: again.src, again: directiveTokens(again.directives)) otherwise (change) 'directives'
+				panic("formatting {file} changed {change.message()} of its directive lines")
+			end 'directives'
+		end 'parsed'
 	end 'again' otherwise 'refused'
 		if errs.count() == 0 then panic("the formatting of the formatted {file} failed with no error")
 	end 'refused'
 	if errs.count() > 0 then panic("the formatted {file} does not parse: {errs.get(0).format()}")
-	match difference 'difference'
-		some(i) then panic("formatting {file} changed its token {i}")
-		none then break
-	end 'difference'
-	match directiveDifference 'directives'
-		some(i) then panic("formatting {file} changed token {i} of its directive lines")
-		none then return
-	end 'directives'
 end 'verifyFormat'
 
 // Span is a range of a text, as offsets into it.

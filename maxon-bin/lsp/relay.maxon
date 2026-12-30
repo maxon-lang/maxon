@@ -59,15 +59,84 @@ typealias InFlightRequests = Array with InFlightRequest
 
 typealias RelayDocuments = Array with RelayDocument
 
-typealias DocumentVersion = Option with JsonInt
+union DocumentVersion
+	unstated
+	stated(value JsonInt)
+end 'DocumentVersion'
 
 typealias AskNumber = int(0 to u64.max)
 
-typealias WriteWait = Option with checkout.SlotWait
+union WriteWait
+	ready
+	waiting(wait checkout.SlotWait)
+
+	function isWaiting() returns bool
+		return match self 'state'
+			ready gives false
+			waiting gives true
+		end 'state'
+	end 'isWaiting'
+end 'WriteWait'
 
 typealias OpeningMethods = jsonrpc.Registry with Opening
 
-typealias RetryWait = Option with DoublingPause
+union RetryWait
+	fresh
+	paused(pause DoublingPause)
+end 'RetryWait'
+
+union InitializeKey
+	unasked
+	asked(key String)
+
+	function holds(wanted String) returns bool
+		return match self 'state'
+			unasked gives false
+			asked(held) gives held == wanted
+		end 'state'
+	end 'holds'
+end 'InitializeKey'
+
+union InitializedBody
+	waiting
+	received(body String)
+end 'InitializedBody'
+
+union ReadReport
+	clear
+	reported(reason String)
+
+	function holds(wanted String) returns bool
+		return match self 'state'
+			clear gives false
+			reported(held) gives held == wanted
+		end 'state'
+	end 'holds'
+end 'ReadReport'
+
+union Warning
+	silent
+	untold(text String)
+
+	function isUntold() returns bool
+		return match self 'state'
+			silent gives false
+			untold gives true
+		end 'state'
+	end 'isUntold'
+end 'Warning'
+
+union HeldService
+	serving
+	held(hold HeldAll)
+
+	function isHeld() returns bool
+		return match self 'state'
+			serving gives false
+			held gives true
+		end 'state'
+	end 'isHeld'
+end 'HeldService'
 
 union SessionEnd
 	ended(shutdownRequested bool)
@@ -134,16 +203,11 @@ function contentModifiedText(id jsonrpc.RequestId, text String) returns String
 	return jsonrpc.errorResponseText(id, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.contentModified, text: text))
 end 'contentModifiedText'
 
-function statedVersion(doc JsonDoc, item JsonNodeId) returns DocumentVersion
-	let version = try doc.getInt(item, key: VersionKey) otherwise return DocumentVersion.none
-	return DocumentVersion.some(version)
-end 'statedVersion'
-
 // openedDocumentOf is the document that a didOpen notification opens as named.
 function openedDocumentOf(doc JsonDoc, named NamedDocument) returns RelayDocument throws JsonAccessError
 	let languageId = try doc.getString(named.item, key: LanguageIdKey)
 	let text = try doc.getString(named.item, key: TextKey)
-	return RelayDocument.make(named.uri.clone(), languageId: languageId, text: text, version: statedVersion(doc, item: named.item))
+	return RelayDocument.make(named.uri.clone(), languageId: languageId, text: text, version: try DocumentVersion.stated(doc.getInt(named.item, key: VersionKey)) otherwise DocumentVersion.unstated)
 end 'openedDocumentOf'
 
 type RelayDocument
@@ -164,8 +228,8 @@ type RelayDocument
 		item.putText(doc, key: UriKey, text: self.uri)
 		item.putText(doc, key: LanguageIdKey, text: self.languageId)
 		match self.version 'version'
-			some(number) then item.putNumber(doc, key: VersionKey, number: number)
-			none then break
+			stated(number) then item.putNumber(doc, key: VersionKey, number: number)
+			unstated then break
 		end 'version'
 		item.putText(doc, key: TextKey, text: self.text)
 		let itemNode = item.finish(doc)
@@ -178,8 +242,8 @@ type RelayDocument
 	function changedTo(mutates self, consumes newText String, consumes stated DocumentVersion)
 		self.text = newText
 		match consumes stated 'stated'
-			some(number) then self.version = DocumentVersion.some(number)
-			none then break
+			stated(number) then self.version = DocumentVersion.stated(number)
+			unstated then break
 		end 'stated'
 	end 'changedTo'
 end 'RelayDocument'
@@ -192,17 +256,17 @@ type InFlightRequest
 	var key as String
 	var method as String
 	// The open document that it asks of, none where it names no open one.
-	var document as Option with String
+	var document as RequestUri
 
-	static function of(asked jsonrpc.RequestId, id jsonrpc.RequestId, method String, consumes document Option with String = Option.none) returns InFlightRequest
+	static function of(asked jsonrpc.RequestId, id jsonrpc.RequestId, method String, consumes document RequestUri = RequestUri.unspecified) returns InFlightRequest
 		return Self{id: id.clone(), asked: asked.clone(), key: idKey(asked), method: method.clone(), document: document}
 	end 'of'
 end 'InFlightRequest'
 
-// takeAnswered takes the request that an answer under key is to off requests, none where none of them was asked under it.
-function takeAnswered(mutates requests InFlightRequests, key String) returns Option with InFlightRequest
-	let at = try requests.findFirstWhere(function(request InFlightRequest) gives request.key == key) otherwise return Option.none
-	return Option.some(try requests.remove(at) otherwise panic("takeAnswered: the request was just found"))
+// takeAnswered takes the request that an answer under key is to off requests, and throws for an unknown key.
+function takeAnswered(mutates requests InFlightRequests, key String) returns InFlightRequest throws Miss
+	let at = try requests.findFirstWhere(function(request InFlightRequest) gives request.key == key) otherwise throw Miss.notFound
+	return try requests.remove(at) otherwise panic("takeAnswered: the request was just found")
 end 'takeAnswered'
 
 // cancelTexts are the cancels to pass on for a client's cancel of params, each under the id that the one asked knows. A request that is
@@ -210,11 +274,8 @@ end 'takeAnswered'
 function cancelTexts(requests InFlightRequests, doc JsonDoc, params JsonNodeId) returns StringArray
 	var texts = StringArray.create(0)
 	let node = try doc.getChild(params, key: CancelledIdKey) otherwise return texts
-	var key = ""
-	match consumes jsonrpc.requestIdAt(doc, node: node) 'id'
-		some(id) then key = idKey(id)
-		none then return texts
-	end 'id'
+	let id = try jsonrpc.requestIdAt(doc, node: node) otherwise return texts
+	let key = idKey(id)
 	for request in requests 'requests'
 		if idKey(request.id) == key then texts.push(cancelText(request.asked))
 	end 'requests'
@@ -235,22 +296,22 @@ type Relay
 	let gates as project.WorkGates
 	var initializeAnswered as bool
 	// The key of the id under which the client's initialize request is asked, none before a compiler is.
-	var initializeKey as Option with String
+	var initializeKey as InitializeKey
 	// The number of the last request to a compiler (newAsk).
 	var nextAsk as AskNumber
-	var initializedBody as Option with String
+	var initializedBody as InitializedBody
 	var stateNotices as StringArray
 	var documents as RelayDocuments
 	var inFlight as InFlightRequests
 	var compilers as RelayCompilers
-	var current as Option with Generation
+	var current as HeldGeneration
 	var nextGeneration as Generation
 	var attached as FileStamp
 	var served as FileStamp
 	var refusalTold as FileStamp
 	// Whether a start was refused of a file that is not there, since the last that was made: it has no stamp to tell it by.
 	var toldGone as bool
-	var unreadableTold as Option with String
+	var unreadableTold as ReadReport
 	var slotWrite as WriteWait
 	var retry as RetryWait
 	var recheckArmed as bool
@@ -267,30 +328,30 @@ type Relay
 	var fileChange as ChangeNumber
 	// The last change of the open documents: of a text, or of which are open.
 	var documentChange as ChangeNumber
-	var episode as Option with Episode
+	var episode as HeldEpisode
 	// Whether the session goes on without the disk cache.
 	var cacheless as bool
 	// Whether each compiler is asked to run one task at a time, since one died only as it ran as usual, and what the user is still to be
 	// told of that.
 	var oneTaskAtATime as bool
-	var oneTaskUntold as Option with String
+	var oneTaskUntold as Warning
 	// Where a test has each compiler die (toolchild.WorkPlant), as an entry writes it.
-	var plant as Option with String
+	var plant as RelayPlant
 	let silenceMs as DurationMs
-	var heldAll as Option with HeldAll
+	var heldAll as HeldService
 	// How many of the last episodes in a row a file alone began, where everything is held.
 	var fileStarts as Count
 	var holds as Holds
 	var counts as DeathCounts
 	var keptFindings as KeptFindings
 	var shown as ShownDocuments
-	var trial as Option with Generation
+	var trial as HeldGeneration
 	var trialPause as RetryWait
 	var trialArmed as bool
-	var triedLast as Option with InstantMs
+	var triedLast as RelayTime
 
 	static function make(input jsonrpc.ClientInput.handle, source ChildSource, childArguments StringArray, initializeBody String, initializeId jsonrpc.RequestId, inProcessAnswer String, watch WatchSupport, gates project.WorkGates) returns Relay
-		return Self{input: input.clone(), source: source.clone(), slot: source.executable(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializeKey: Option.none, nextAsk: 0, initializedBody: Option.none, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), compilers: RelayCompilers.create(0), current: Option.none, nextGeneration: 0, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, toldGone: false, unreadableTold: Option.none, slotWrite: Option.none, retry: RetryWait.none, recheckArmed: false, restartDue: false, startWaits: false, shutdownRequested: false, shutsDown: false, arrivals: RelayArrivals.create(0), changes: 0, closeChange: 0, fileChange: 0, documentChange: 0, episode: Option.none, cacheless: false, oneTaskAtATime: false, oneTaskUntold: Option.none, plant: Option.none, silenceMs: silenceOf(gates), heldAll: Option.none, fileStarts: 0, holds: Holds.create(0), counts: DeathCounts.create(), keptFindings: KeptFindings.create(0), shown: ShownDocuments.create(0), trial: Option.none, trialPause: RetryWait.none, trialArmed: false, triedLast: Option.none}
+		return Self{input: input.clone(), source: source.clone(), slot: source.executable(), childArguments: childArguments.clone(), initializeBody: initializeBody.clone(), initializeId: initializeId.clone(), inProcessAnswer: inProcessAnswer.clone(), watch: watch, gates: gates.clone(), initializeAnswered: false, initializeKey: InitializeKey.unasked, nextAsk: 0, initializedBody: InitializedBody.waiting, stateNotices: StringArray.create(0), documents: RelayDocuments.create(0), inFlight: InFlightRequests.create(0), compilers: RelayCompilers.create(0), current: HeldGeneration.detached, nextGeneration: 0, attached: FileStamp.absent, served: FileStamp.absent, refusalTold: FileStamp.absent, toldGone: false, unreadableTold: ReadReport.clear, slotWrite: WriteWait.ready, retry: RetryWait.fresh, recheckArmed: false, restartDue: false, startWaits: false, shutdownRequested: false, shutsDown: false, arrivals: RelayArrivals.create(0), changes: 0, closeChange: 0, fileChange: 0, documentChange: 0, episode: HeldEpisode.settled, cacheless: false, oneTaskAtATime: false, oneTaskUntold: Warning.silent, plant: RelayPlant.unplanted, silenceMs: silenceOf(gates), heldAll: HeldService.serving, fileStarts: 0, holds: Holds.create(0), counts: DeathCounts.create(), keptFindings: KeptFindings.create(0), shown: ShownDocuments.create(0), trial: HeldGeneration.detached, trialPause: RetryWait.fresh, trialArmed: false, triedLast: RelayTime.unset}
 	end 'make'
 
 	function report(reason String)
@@ -422,20 +483,22 @@ type Relay
 			return
 		end 'relayOnly'
 		if method == MethodShutdown then self.shutdownRequested = true
-		let document = self.documentAsked(doc, method: method, params: params)
-		match self.heldReason(method, document: document) 'held'
-			some(reason) then self.send(contentModifiedText(id, text: reason))
-			none then self.callUnheld(id, doc: doc, method: method, params: params, document: document)
+		var document = RequestUri.unspecified
+		var opened = RequestUri.unspecified
+		if let uri = try self.documentAsked(doc, method: method, params: params) 'named'
+			if containsDocument(self.documents, uri: uri) then opened = RequestUri.named(uri.clone())
+			document = RequestUri.named(uri)
+		end 'named'
+		try self.requireUnheld(method, document: document, opened: opened) otherwise (denied) 'held'
+			self.send(contentModifiedText(id, text: denied.message()))
+			return
 		end 'held'
-	end 'call'
-
-	function callUnheld(mutates self, id jsonrpc.RequestId, consumes doc JsonDoc, method String, params JsonNodeId, document Option with String)
-		if not self.current.isSome() and method != MethodShutdown then self.lookForTheImage()
+		if not self.current.isAttached() and method != MethodShutdown then self.lookForTheImage()
 		match self.current 'child'
-			some(generation) then self.forwardCall(generation, id: id, doc: doc, method: method, params: params, document: document)
-			none then self.refuseWhileDetached(id, method: method)
+			attached(generation) then self.forwardCall(generation, id: id, doc: doc, method: method, params: params, document: opened)
+			detached then self.refuseWhileDetached(id, method: method)
 		end 'child'
-	end 'callUnheld'
+	end 'call'
 
 	// lookForTheImage starts the compiler of an image that was gone and is back, at a request that none serves, ahead of the pause:
 	// an upgrade takes it away for a moment.
@@ -444,18 +507,18 @@ type Relay
 		self.slotChanged(true)
 	end 'lookForTheImage'
 
-	// documentAsked is the uri of the document that a request asks of, none where it names none. A compile to IR names a path.
-	function documentAsked(doc JsonDoc, method String, params JsonNodeId) returns Option with String
+	// documentAsked is the uri of the document that a request asks of, and throws where it names none. A compile to IR names a path.
+	function documentAsked(doc JsonDoc, method String, params JsonNodeId) returns String throws Miss
 		if method != MethodGenerateIr 'named'
-			let named = try namedDocumentOf(doc, params: params) otherwise return Option.none
-			return Option.some(named.uri)
+			let named = try namedDocumentOf(doc, params: params) otherwise throw Miss.notFound
+			return named.uri
 		end 'named'
-		let path = try generatedPathIn(doc, params: params) otherwise return Option.none
+		let path = try generatedPathIn(doc, params: params) otherwise throw Miss.notFound
 		for document in self.documents 'documents'
-			if spelledAlike(documentPathOf(document.uri), b: path) then return Option.some(document.uri.clone())
+			if spelledAlike(documentPathOf(document.uri), b: path) then return document.uri.clone()
 		end 'documents'
-		let file = try FilePath.from(path) otherwise return Option.none
-		return Option.some(fileUriOf(file))
+		let file = try FilePath.from(path) otherwise throw Miss.notFound
+		return fileUriOf(file)
 	end 'documentAsked'
 
 	// The relay answers `maxon/compiler` from the session's source rather than passing it to a compiler, so that it is answered
@@ -466,9 +529,9 @@ type Relay
 		self.send(jsonrpc.resultResponseText(id, doc: doc, result: result))
 	end 'answerCompiler'
 
-	function forwardCall(mutates self, generation Generation, id jsonrpc.RequestId, consumes doc JsonDoc, method String, params JsonNodeId, document Option with String)
+	function forwardCall(mutates self, generation Generation, id jsonrpc.RequestId, consumes doc JsonDoc, method String, params JsonNodeId, consumes document RequestUri)
 		let asked = self.newAsk()
-		self.inFlight.push(InFlightRequest.of(asked, id: id, method: method, document: openedAmong(self.documents, uri: document)))
+		self.inFlight.push(InFlightRequest.of(asked, id: id, method: method, document: document))
 		self.sendTo(generation, body: jsonrpc.requestText(asked, method: method, doc: doc, params: params))
 	end 'forwardCall'
 
@@ -477,10 +540,8 @@ type Relay
 			self.slotChanged(false)
 			return
 		end 'ours'
-		match self.askerOf(idKey(id)) 'asked'
-			some(asker) then self.sendTo(asker.generation, body: jsonrpc.resultResponseText(asker.id, doc: doc, result: result))
-			none then return
-		end 'asked'
+		let asker = try self.askerOf(idKey(id)) otherwise return
+		self.sendTo(asker.generation, body: jsonrpc.resultResponseText(asker.id, doc: doc, result: result))
 	end 'answeredByClient'
 
 	function refusedByClient(mutates self, id jsonrpc.RequestId, failure jsonrpc.Failure)
@@ -489,10 +550,8 @@ type Relay
 			if self.source.isSlot() then self.report("the client refused to watch {self.slot.path}, so a compiler built there after this session began is not picked up until the session restarts: {failure.text}")
 			return
 		end 'ours'
-		match self.askerOf(idKey(id)) 'asked'
-			some(asker) then self.sendTo(asker.generation, body: jsonrpc.errorResponseText(asker.id, failure: failure))
-			none then return
-		end 'asked'
+		let asker = try self.askerOf(idKey(id)) otherwise return
+		self.sendTo(asker.generation, body: jsonrpc.errorResponseText(asker.id, failure: failure))
 	end 'refusedByClient'
 
 	function notified(mutates self, body String, doc JsonDoc, method String, params JsonNodeId) returns bool
@@ -527,8 +586,8 @@ type Relay
 
 	function forward(mutates self, body String)
 		match self.current 'child'
-			some(generation) then self.sendTo(generation, body: body)
-			none then return
+			attached(generation) then self.sendTo(generation, body: body)
+			detached then return
 		end 'child'
 	end 'forward'
 
@@ -548,8 +607,8 @@ type Relay
 			return
 		end 'held'
 		match self.current 'child'
-			some(generation) then self.sendNoticed(generation, body: body, uri: uri, change: change)
-			none then return
+			attached(generation) then self.sendNoticed(generation, body: body, uri: uri, change: change)
+			detached then return
 		end 'child'
 		if method == MethodDidChange then self.editPassed(uri, change: change)
 		self.tryHeld()
@@ -572,10 +631,10 @@ type Relay
 	end 'refuseWhileDetached'
 
 	function detachedText() returns String
-		if self.slotWrite.isSome() then return checkout.slotBeingWrittenText(self.slot)
+		if self.slotWrite.isWaiting() then return checkout.slotBeingWrittenText(self.slot)
 		match self.heldAll 'heldAll'
-			some(held) then return held.text()
-			none then break
+			held(reason) then return reason.text()
+			serving then break
 		end 'heldAll'
 		let recovers = self.restartDue or not self.compilers.isEmpty()
 		return EndedText if recovers or not self.source.isSlot() else checkout.noSlotText
@@ -583,7 +642,7 @@ type Relay
 
 	function remember(mutates self, body String, method String)
 		if method == MethodInitialized 'initialized'
-			self.initializedBody = Option.some(body.clone())
+			self.initializedBody = InitializedBody.received(body.clone())
 		end 'initialized' else if method == MethodDidChangeWorkspaceFolders or method == MethodWorkspaceTrust 'stateful'
 			self.stateNotices.push(body.clone())
 		end 'stateful'
@@ -623,7 +682,7 @@ type Relay
 	function rememberChanged(mutates self, doc JsonDoc, named NamedDocument, consumes text String, change ChangeNumber) throws JsonAccessError
 		for mutates held in self.documents 'eachDocument'
 			if sameDocument(held.uri, b: named.uri) 'changed'
-				held.changedTo(text, stated: statedVersion(doc, item: named.item))
+				held.changedTo(text, stated: try DocumentVersion.stated(doc.getInt(named.item, key: VersionKey)) otherwise DocumentVersion.unstated)
 				held.changedAt = change
 				return
 			end 'changed'
@@ -656,12 +715,12 @@ type Relay
 	// One that is to start though unchanged (restartDue) starts only where a pause ended, so that no notice starts it before the pause
 	// allows.
 	function slotChanged(mutates self, pauseEnded bool)
-		if self.shutdownRequested and not self.current.isSome() then return
+		if self.shutdownRequested and not self.current.isAttached() then return
 		let stamp = try FileStamp.of(self.slot) otherwise (failure) 'unreadable'
 			self.slotUnreadable(failure)
 			return
 		end 'unreadable'
-		self.unreadableTold = Option.none
+		self.unreadableTold = ReadReport.clear
 		let restarts = pauseEnded and self.restartDue
 		if restarts or (stamp.exists() and stamp.changedSince(self.attached)) 'replaced'
 			match self.attach(stamp, initial: false) 'attachment'
@@ -673,12 +732,12 @@ type Relay
 				failed(reason) then self.report(reason)
 			end 'attachment'
 		end 'replaced'
-		self.slotWrite = Option.none
+		self.slotWrite = WriteWait.ready
 	end 'slotChanged'
 
 	function slotUnreadable(mutates self, failure FileAccessError)
 		let told = self.toldUnreadable(failure)
-		if self.slotWrite.isSome() or checkout.readFoundTheSlotBusy(failure) 'written'
+		if self.slotWrite.isWaiting() or checkout.readFoundTheSlotBusy(failure) 'written'
 			self.awaitTheWrite()
 			return
 		end 'written'
@@ -690,36 +749,36 @@ type Relay
 	function toldUnreadable(mutates self, failure FileAccessError) returns bool
 		let reason = "could not read the compiler's file at {self.slot.path}: {failure.name}"
 		if self.unreadableTold.holds(reason) then return false
-		self.unreadableTold = Option.some(reason.clone())
+		self.unreadableTold = ReadReport.reported(reason.clone())
 		self.report(reason)
 		return true
 	end 'toldUnreadable'
 
 	function awaitTheWrite(mutates self)
-		let held = exchange(self.slotWrite, value: WriteWait.none)
+		let held = exchange(self.slotWrite, value: WriteWait.ready)
 		var wait = match consumes held 'write'
-			some(underway) gives underway
-			none gives checkout.SlotWait.begin()
+			waiting(underway) gives underway
+			ready gives checkout.SlotWait.begin()
 		end 'write'
 		if wait.newlyLong() 'long'
 			self.report("the compiler at {self.slot.path} is still open for writing; it will be started when the write finishes.")
 		end 'long'
 		if not self.recheckArmed then self.armRecheck(wait.nextPauseMs())
-		self.slotWrite = Option.some(wait)
+		self.slotWrite = WriteWait.waiting(wait)
 	end 'awaitTheWrite'
 
 	// retryLater looks at the slot again after a pause that doubles from one refusal to the next, and begins again at the first for a
 	// refusal the client is newly told of (anew): what refused a read or a start of it other than a write (a scanner holding a new
 	// image, a permission) can clear with no change to the file and no notice.
 	function retryLater(mutates self, anew bool)
-		if anew then self.retry = RetryWait.none
+		if anew then self.retry = RetryWait.fresh
 		if self.recheckArmed then return
-		var pause = match consumes exchange(self.retry, value: RetryWait.none) 'retry'
-			some(held) gives held
-			none gives checkout.slotPause()
+		var pause = match consumes exchange(self.retry, value: RetryWait.fresh) 'retry'
+			paused(held) gives held
+			fresh gives checkout.slotPause()
 		end 'retry'
 		self.armRecheck(pause.take())
-		self.retry = RetryWait.some(pause)
+		self.retry = RetryWait.paused(pause)
 	end 'retryLater'
 
 	function armRecheck(mutates self, pauseMs DurationMs)
@@ -744,7 +803,7 @@ type Relay
 		let isNew = stamp.changedSince(self.attached)
 		self.judgeAnew()
 		// A later version forgets the deaths that the episode counts.
-		if self.refusesOverBound(HeldEpisode.none if isNew else self.episode.clone()) then return AttachOutcome.detached
+		if self.refusesOverBound(HeldEpisode.settled if isNew else self.episode.clone()) then return AttachOutcome.detached
 		let cached = not self.cacheless and (isNew or not self.startsCacheless())
 		let tool = try self.spawnSlot(cached) otherwise (failure) 'unspawned'
 			if checkout.spawnFoundTheSlotBusy(failure) 'beingWritten'
@@ -755,10 +814,10 @@ type Relay
 			if not self.startRefused(stamp) then return AttachOutcome.refusedAgain
 			return AttachOutcome.failed(self.unstartedText(failure))
 		end 'unspawned'
-		let marks = self.marksAsked(isNew)
+		let marks = try Recording.recording(self.marksAsked(isNew)) otherwise Recording.off
 		if isNew then self.forgetDeaths()
 		self.toldGone = false
-		self.heldAll = Option.none
+		self.heldAll = HeldService.serving
 		self.retireServing()
 		let replaces = not initial and stamp.changedSince(self.served)
 		self.attached = stamp.clone()
@@ -766,20 +825,23 @@ type Relay
 		self.countStart()
 		let unheld = self.unheldDocuments()
 		let generation = self.begun(tool, role: CompilerRole.serves, cached: cached, replaces: replaces)
-		self.current = Option.some(generation)
+		self.current = HeldGeneration.attached(generation)
 		self.replay(generation, given: unheld, marks: marks, initial: initial)
 		return AttachOutcome.attached
 	end 'attach'
 
-	// marksAsked is how the next compiler that serves records what it is at, none for a version of the binary that no compiler died of
-	// (isNew), for a start that no death brought and for the first replay after an end from outside (Episode.recordsNext).
-	function marksAsked(isNew bool) returns Option with RelayMarks
-		if isNew then return Option.none
-		if self.oneTaskAtATime then return Option.some(RelayMarks.alone)
+	function recordsNext(isNew bool) returns bool
+		if isNew then return false
+		if self.oneTaskAtATime then return true
 		return match self.episode 'episode'
-			some(begun) gives Option.some(RelayMarks.both) if begun.recordsNext() else Option.none
-			none gives Option.none
+			ongoing(begun) gives begun.recordsNext()
+			settled gives false
 		end 'episode'
+	end 'recordsNext'
+
+	function marksAsked(isNew bool) returns RelayMarks throws Miss
+		if not self.recordsNext(isNew) then throw Miss.notFound
+		return RelayMarks.alone if self.oneTaskAtATime else RelayMarks.both
 	end 'marksAsked'
 
 	function unstartedText(failure MxSubprocessError) returns String
@@ -789,37 +851,36 @@ type Relay
 	// mayStart is whether a compiler may start in place of the one that serves, which then ends.
 	function mayStart() returns bool
 		let ends = self.endingCompilers()
-		return ends < MostEndingAtAStart or (ends == MostEndingAtAStart and not self.current.isSome())
+		return ends < MostEndingAtAStart or (ends == MostEndingAtAStart and not self.current.isAttached())
 	end 'mayStart'
 
 	// refusesOverBound holds everything, and says so in the log, where one start more would pass a bound on the compilers, which
 	// is a defect that ends no session. counting is the episode that counts the start.
 	function refusesOverBound(mutates self, counting HeldEpisode) returns bool
-		var bound as String
-		match boundPassed(self.compilers.count(), ending: self.endingCompilers(), episode: counting) 'bound'
-			some(passed) then bound = passed.clone()
-			none then return false
+		try requireStartWithin(self.compilers.count(), ending: self.endingCompilers(), episode: counting) otherwise (failure) 'bound'
+			let bound = failure.message()
+			self.report("no further compiler is started, as {bound}; nothing is checked until a file changes. {DefectText}")
+			let manner = deathMannerOf(counting, otherwise: DeathManner.of(bound, isFromOutside: false))
+			self.retireServing()
+			self.episode = HeldEpisode.settled
+			self.restartDue = false
+			self.holdAll(manner, taken: self.changes)
+			return true
 		end 'bound'
-		self.report("no further compiler is started, as {bound}; nothing is checked until a file changes. {DefectText}")
-		let manner = deathMannerOf(counting, otherwise: DeathManner.of(bound.clone(), isFromOutside: false))
-		self.retireServing()
-		self.episode = Option.none
-		self.restartDue = false
-		self.holdAll(manner, taken: self.changes)
-		return true
+		return false
 	end 'refusesOverBound'
 
 	function startsCacheless() returns bool
 		return match self.episode 'episode'
-			some(held) gives held.startsCacheless
-			none gives false
+			ongoing(held) gives held.startsCacheless
+			settled gives false
 		end 'episode'
 	end 'startsCacheless'
 
 	function countStart(mutates self)
 		match self.episode 'episode'
-			some(mutates held) then held.started()
-			none then return
+			ongoing(mutates held) then held.started()
+			settled then return
 		end 'episode'
 	end 'countStart'
 
@@ -827,7 +888,7 @@ type Relay
 	function unheldDocuments() returns StringArray
 		var uris = StringArray.create(0)
 		for document in self.documents 'documents'
-			if not self.holdOf(document.uri).isSome() then uris.push(document.uri.clone())
+			if not self.isHeld(document.uri) then uris.push(document.uri.clone())
 		end 'documents'
 		return uris
 	end 'unheldDocuments'
@@ -857,27 +918,27 @@ type Relay
 	function spawnSlot(cached bool) returns toolchild.ToolChild throws MxSubprocessError
 		let name = self.slot.filename()
 		if self.gates.refusesSpawnOf(name) 'held'
-			self.gates.tellSpawnOf(name, pid: Option.none)
+			self.gates.tellSpawnOf(name, spawned: project.SpawnMade.unmade)
 			throw MxSubprocessError.spawnFailed(SpawnHeldReason)
 		end 'held'
 		var updates = EnvMap.create()
 		if not cached then updates.upsert(commandline.cacheRootVariable.clone(), value: commandline.cacheOff.clone())
 		let tool = try toolchild.ToolChild.spawnEndingTree(self.slot, arguments: self.childArguments, environment: Environment.inheritUpdating(updates)) otherwise (failure) 'refused'
-			self.gates.tellSpawnOf(name, pid: Option.none)
+			self.gates.tellSpawnOf(name, spawned: project.SpawnMade.unmade)
 			throw failure
 		end 'refused'
 		let pid = try tool.process.processId() otherwise 'unnamed'
-			self.gates.tellSpawnOf(name, pid: Option.none)
+			self.gates.tellSpawnOf(name, spawned: project.SpawnMade.unmade)
 			return tool
 		end 'unnamed'
-		self.gates.tellSpawnOf(name, pid: Option.some(pid))
+		self.gates.tellSpawnOf(name, spawned: project.SpawnMade.made(pid))
 		return tool
 	end 'spawnSlot'
 
 	// replay gives the compiler of generation the session as it is, but of the open documents only those given, and asks it to say when
 	// it has settled them, and to record what it is at as marks says. The first compiler of a session (initial), or one that answers its
 	// `initialize` still, that has nothing to replay is given the client's own messages.
-	function replay(mutates self, generation Generation, given StringArray, marks Option with RelayMarks, initial bool = false)
+	function replay(mutates self, generation Generation, given StringArray, marks Recording, initial bool = false)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.replay: the compiler was just found")
 		let isFirst = (initial or not self.initializeAnswered) and self.documents.isEmpty()
@@ -886,14 +947,14 @@ type Relay
 			self.opens(generation, id: asked, question: RelayQuestion.initialize)
 		end 'swallowed' else 'forwarded'
 			self.takeInitialize()
-			self.initializeKey = Option.some(idKey(asked))
+			self.initializeKey = InitializeKey.asked(idKey(asked))
 			self.inFlight.push(InFlightRequest.of(asked, id: self.initializeId, method: jsonrpc.InitializeMethod))
 		end 'forwarded'
-		let record = RelayRecord.of(Option.none if isFirst else marks.clone(), plant: self.plant.clone())
+		let record = RelayRecord.of(Recording.off if isFirst else marks.clone(), plant: self.plant.clone())
 		self.sendTo(generation, body: self.initializeAsking(asked, ask: RelayAsk.notices if isFirst else RelayAsk.replay, record: record))
 		match self.initializedBody.clone() 'initialized'
-			some(body) then self.sendTo(generation, body: body)
-			none then break
+			received(body) then self.sendTo(generation, body: body)
+			waiting then break
 		end 'initialized'
 		for notice in self.stateNotices.clone() 'eachNotice'
 			self.sendTo(generation, body: notice)
@@ -907,14 +968,14 @@ type Relay
 			return
 		end 'nothingReplayed'
 		self.ask(generation, question: RelayQuestion.documents)
-		if marks.isSome() then self.watchSilence(generation, since: Clock.nowMs())
+		if marks.isRecording() then self.watchSilence(generation, since: Clock.nowMs())
 	end 'replay'
 
 	// takeInitialize takes the client's initialize request off those that a compiler is to answer.
 	function takeInitialize(mutates self)
-		match exchange(self.initializeKey, value: Option.none as Option with String) 'asked'
-			some(key) then _ = takeAnswered(self.inFlight, key: key)
-			none then return
+		match exchange(self.initializeKey, value: InitializeKey.unasked) 'asked'
+			asked(key) then try takeAnswered(self.inFlight, key: key) otherwise ignore
+			unasked then return
 		end 'asked'
 	end 'takeInitialize'
 
@@ -941,8 +1002,8 @@ type Relay
 	// one that died.
 	function retireServing(mutates self)
 		match self.current 'child'
-			some(generation) then self.retireCurrent(generation)
-			none then break
+			attached(generation) then self.retireCurrent(generation)
+			detached then break
 		end 'child'
 		for mutates compiler in self.compilers 'compilers'
 			if compiler.role == CompilerRole.serves then compiler.role = CompilerRole.retired
@@ -952,7 +1013,7 @@ type Relay
 	function retireCurrent(mutates self, generation Generation)
 		self.failInFlight(ReplacedText, sparesInitialize: true)
 		self.takeBackFrom(generation)
-		self.current = Option.none
+		self.current = HeldGeneration.detached
 		self.retire(generation)
 	end 'retireCurrent'
 
@@ -969,8 +1030,8 @@ type Relay
 	function startEndedFromOutside(mutates self, status TerminationStatus)
 		self.restartDue = true
 		match self.episode 'episode'
-			some(mutates held) then held.startRefused()
-			none then break
+			ongoing(mutates held) then held.startRefused()
+			settled then break
 		end 'episode'
 		let started = self.attached.clone()
 		if self.startRefused(started) then self.report("the compiler at {self.slot.path} was ended from outside ({target.endWords(status)}); it is started again.")
@@ -980,7 +1041,7 @@ type Relay
 	// session ends is the client's, and what it leaves unanswered is refused once no more can come.
 	function shutDown(mutates self)
 		self.shutsDown = true
-		self.current = Option.none
+		self.current = HeldGeneration.detached
 		for mutates compiler in self.compilers 'compilers'
 			if compiler.role != CompilerRole.serves then compiler.role = CompilerRole.retired
 			compiler.child.end(self.arrivals)
@@ -1047,10 +1108,8 @@ end 'Relay'
 
 // silenceOf is how long a compiler that replays and records what it is at may be silent before it is taken for hung.
 function silenceOf(gates project.WorkGates) returns DurationMs
-	match gates.settingNamed(SilenceSettingName) 'setting'
-		some(written) then return try (try int.fromString(written.trim()) otherwise panic("relay: the gates' silence is '{written}'")) as DurationMs otherwise panic("relay: the gates' silence is '{written}'")
-		none then return table.silentChildBound as DurationMs
-	end 'setting'
+	let written = try gates.settingNamed(SilenceSettingName) otherwise return table.silentChildBound as DurationMs
+	return try (try int.fromString(written.trim()) otherwise panic("relay: the gates' silence is '{written}'")) as DurationMs otherwise panic("relay: the gates' silence is '{written}'")
 end 'silenceOf'
 
 // reapBoundMs is what the end of every compiler takes at most: that of a write it does not read, its own, and the last that it wrote.
@@ -1058,35 +1117,40 @@ function reapBoundMs() returns DurationMs
 	return try StuckWriteMs + (toolchild.endBoundMs() as DurationMs) + ReapDeadlineMs otherwise panic("relay: the bounds of an end add up to a pause")
 end 'reapBoundMs'
 
-// boundPassed names the bound on the compilers that one start more would pass, none where it passes none: alive are running,
-// ending of them end, and episode counts the start.
-function boundPassed(alive Count, ending Count, episode HeldEpisode) returns Option with String
-	if alive >= MostAlive then return Option.some("{alive} compilers are running already")
-	if ending > MostEndingAtAStart then return Option.some("{ending} compilers are still ending")
-	match episode 'episode'
-		some(counted) then return spentBound(counted)
-		none then return Option.none
-	end 'episode'
-end 'boundPassed'
+function requireStartWithin(alive Count, ending Count, episode HeldEpisode) throws WorkRefusal
+	if alive >= MostAlive then throw WorkRefusal.refused("{alive} compilers are running already")
+	if ending > MostEndingAtAStart then throw WorkRefusal.refused("{ending} compilers are still ending")
+	try episode.requireStart()
+end 'requireStartWithin'
 
-function spentBound(episode Episode) returns Option with String
-	if not episode.isSpent() then return Option.none
-	return Option.some("{episode.starts} compilers were started for one death, and it allows no more")
-end 'spentBound'
+extension HeldEpisode
+	function requireStart() throws WorkRefusal
+		match self 'episode'
+			ongoing(begun) then try begun.requireStart()
+			settled then return
+		end 'episode'
+	end 'requireStart'
+end 'HeldEpisode'
+
+extension Episode
+	function requireStart() throws WorkRefusal
+		if self.isSpent() then throw WorkRefusal.refused("{self.starts} compilers were started for one death, and it allows no more")
+	end 'requireStart'
+end 'Episode'
 
 // deathMannerOf is how the last compiler that died in episode ended, and otherwise where none is counted.
 function deathMannerOf(episode HeldEpisode, otherwise DeathManner) returns DeathManner
 	match episode 'episode'
-		some(counted) then return lastDeathMannerOf(counted, otherwise: otherwise)
-		none then return otherwise.clone()
+		ongoing(counted) then return lastDeathMannerOf(counted, otherwise: otherwise)
+		settled then return otherwise.clone()
 	end 'episode'
 end 'deathMannerOf'
 
 function lastDeathMannerOf(episode Episode, otherwise DeathManner) returns DeathManner
-	let last = episode.cachedDeath.clone() if episode.cachedDeath.isSome() else episode.death.clone()
+	let last = episode.cachedDeath.clone() if episode.cachedDeath.isRecorded() else episode.death.clone()
 	match last 'death'
-		some(note) then return note.manner.clone()
-		none then return otherwise.clone()
+		noted(note) then return note.manner.clone()
+		unrecorded then return otherwise.clone()
 	end 'death'
 end 'lastDeathMannerOf'
 
@@ -1139,7 +1203,7 @@ end 'openingExit'
 // checkout its client's roots hold or from its own image (childSourceOf), and holds no session of its own.
 export function relay() returns ExitCode
 	// Read before anything else: an upgrade writes the next compiler at this path.
-	let image = ownImage()
+	let image = try RunningImage.located(Process.executablePath()) otherwise RunningImage.gone
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	let code = match consumes relayedSession(input.handle, image: image) 'end'
 		ended(shutdownRequested) gives exitCodeOf(shutdownRequested)
@@ -1150,7 +1214,7 @@ export function relay() returns ExitCode
 end 'relay'
 
 // relayedSession answers the client that input reads until its `initialize`, and relays the session from there.
-function relayedSession(input jsonrpc.ClientInput.handle, image Option with FilePath) returns SessionEnd
+function relayedSession(input jsonrpc.ClientInput.handle, image RunningImage) returns SessionEnd
 	let methods = openingMethods()
 	var opening = Opening.make()
 	var body = ""
@@ -1174,20 +1238,17 @@ function relayedSession(input jsonrpc.ClientInput.handle, image Option with File
 	end 'parsed'
 end 'relayedSession'
 
-function relayAccepted(input jsonrpc.ClientInput.handle, image Option with FilePath, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, shutdownRequested bool) returns SessionEnd
-	match consumes childSourceOf(doc, image: image) 'source'
-		some(source) then return relaySource(input, source: source, initializeBody: initializeBody, doc: doc, message: message, shutdownRequested: shutdownRequested)
-		none then return SessionEnd.broken(checkout.imageGoneText.clone())
-	end 'source'
+function relayAccepted(input jsonrpc.ClientInput.handle, image RunningImage, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, shutdownRequested bool) returns SessionEnd
+	let source = try childSourceOf(doc, image: image) otherwise return SessionEnd.broken(checkout.imageGoneText.clone())
+	return relaySource(input, source: source, initializeBody: initializeBody, doc: doc, message: message, shutdownRequested: shutdownRequested)
 end 'relayAccepted'
 
 function relaySource(input jsonrpc.ClientInput.handle, source ChildSource, initializeBody String, doc JsonDoc, consumes message jsonrpc.Message, shutdownRequested bool) returns SessionEnd
 	let id = requestIdOf(message)
 	var relay = Relay.make(input, source: source, childArguments: relayedArguments(), initializeBody: initializeBody, initializeId: id, inProcessAnswer: initializeAnswerText(id), watch: watchSupportOf(doc), gates: project.WorkGates.ofEnvironment())
 	relay.cacheless = commandline.cacheIsOff()
-	match toolchild.plantedDeaths().atStage 'planted'
-		some(plant) then relay.plant = Option.some(plant.entry())
-		none then break
+	if let plant = try toolchild.plantedDeaths().atStage.workPlant() 'planted'
+		relay.plant = RelayPlant.planted(plant.entry())
 	end 'planted'
 	relay.shutdownRequested = shutdownRequested
 	relay.begin()

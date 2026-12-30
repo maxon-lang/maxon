@@ -374,13 +374,18 @@ export function keptFromPrograms(name String) returns bool
 	return isReservedName(name) and name != debugStreamTypeName and name != enumLookupErrorName and callerLocationNamed(name) == CallerLocation.none
 end 'keptFromPrograms'
 
+export union ReservationOwner
+	memberOf(owner String)
+	topLevel
+end 'ReservationOwner'
+
 // namesReserved is whether a declaration of the library is its own: its name is reserved, or that of the type it is a member
 // of, which owner gives. No documentation offers one.
-export function namesReserved(owner Option with String, name String) returns bool
+export function namesReserved(owner ReservationOwner, name String) returns bool
 	if isReservedName(name) then return true
 	return match owner 'owner'
-		some(held) gives isReservedName(held)
-		none gives false
+		memberOf(held) gives isReservedName(held)
+		topLevel gives false
 	end 'owner'
 end 'namesReserved'
 
@@ -601,16 +606,21 @@ export typealias AliasReachMap = table.IntMap with AliasReach
 
 export typealias NodeSlotMap = table.IntMap with Count
 
+export union EnclosingBody
+	inside(ordinal DeclOrdinal)
+	outside
+end 'EnclosingBody'
+
 // UnboundName is a name written without a module that no declaration of the module or built-in has: a name of another module
 // that the source has not qualified, which the qualify command qualifies, or a name the checker refuses.
 export type UnboundName
 	export var name as String
 	export var offset as TextOffset
 	// enclosing is the module's declaration of a type, an enum, a union or an extension whose body holds the name, where a
-	// method of that type outranks every other module's declaration; none outside such a body.
-	export var enclosing as Option with DeclOrdinal
+	// method of that type outranks every other module's declaration.
+	export var enclosing as EnclosingBody
 
-	export static function make(consumes name String, offset diag.U32, consumes enclosing Option with DeclOrdinal) returns UnboundName
+	export static function make(consumes name String, offset diag.U32, consumes enclosing EnclosingBody) returns UnboundName
 		return UnboundName{name: name, offset: offset as TextOffset, enclosing: enclosing}
 	end 'make'
 end 'UnboundName'
@@ -737,7 +747,7 @@ export type Resolution
 		let key = dep as Count
 		noteBuilt(key, built: built)
 		if depSeen.has(key) 'seen'
-			if not aliasDeps.isEmpty() then _ = aliasDeps.remove(key)
+			if not aliasDeps.isEmpty() then try aliasDeps.remove(key) otherwise ignore
 			return
 		end 'seen'
 		insertDep(dep, key: key, offset: offset, built: built)
@@ -757,10 +767,7 @@ export type Resolution
 		var slot as Count
 		if aliasDeps.find(key, slot: slot) 'aliases'
 			if aliasDeps.valueAt(slot).contains(ordinal) then return
-			var named = match consumes aliasDeps.remove(key) 'named'
-				some(list) gives list
-				none gives OrdinalList.create(0)
-			end 'named'
+			var named = try aliasDeps.remove(key) otherwise OrdinalList.create(0)
 			named.push(ordinal)
 			aliasDeps.insert(key, value: named)
 			return
@@ -821,11 +828,10 @@ export type Resolution
 		memberRefs.push(ref)
 	end 'addMemberRef'
 
-	// memberSlotOf is the place in memberRefs of the type written as a member at node, or none where node is no such type.
-	export function memberSlotOf(node NodeID) returns Option with Count
+	export function memberSlotOf(node NodeID) returns Count throws Miss
 		var slot as Count
-		if not memberSlots.find(node as Count, slot: slot) then return Option.none
-		return Option.some(memberSlots.valueAt(slot))
+		if not memberSlots.find(node as Count, slot: slot) then throw Miss.notFound
+		return memberSlots.valueAt(slot)
 	end 'memberSlotOf'
 
 	export function typeParamAt(at Count) returns borrowed TypeParam
@@ -1008,11 +1014,17 @@ export union LentFate
 	kept
 	replaced(through StringList)
 
-	// through is by which functions the value may be replaced, or none where it is kept.
-	export function through() returns Option with StringList
+	export function passesThrough() returns bool
 		return match self 'fate'
-			kept gives Option.none
-			replaced(names) gives Option.some(names.clone())
+			kept gives false
+			replaced(_) gives true
+		end 'fate'
+	end 'passesThrough'
+
+	export function through() returns StringList throws Miss
+		return match self 'fate'
+			kept throws Miss.notFound
+			replaced(names) gives names.clone()
 		end 'fate'
 	end 'through'
 end 'LentFate'
@@ -1835,38 +1847,38 @@ export type Typing
 	export function forgetNode(mutates self, node NodeID)
 		let key = node as Count
 		types.remove(key)
-		_ = names.remove(key)
-		_ = members.remove(key)
-		_ = calls.remove(key)
-		_ = structLits.remove(key)
-		_ = arith.remove(key)
-		_ = returnedNumbers.remove(key)
-		_ = patterns.remove(key)
-		_ = closures.remove(key)
-		_ = iterations.remove(key)
-		_ = hooks.remove(key)
-		_ = jumps.remove(key)
-		_ = matchSubjects.remove(key)
-		_ = nodeLocals.remove(key)
-		_ = indexes.remove(key)
-		_ = drains.remove(key)
-		_ = expansions.remove(key)
-		_ = funcLocals.remove(key)
-		_ = awaitedLends.remove(key)
-		_ = lentTries.remove(key)
-		_ = fallbackHolds.remove(key)
-		_ = rebrands.remove(key)
-		_ = castLiterals.remove(key)
-		_ = boxes.remove(key)
-		_ = staticInstances.remove(key)
-		_ = parallelCrossings.remove(key)
-		_ = startCrossings.remove(key)
-		_ = ownerHandles.remove(key)
-		_ = rawReads.remove(key)
-		_ = mergedStops.remove(key)
-		_ = mergedBusy.remove(key)
-		_ = counts.remove(key)
-		_ = operands.remove(key)
+		try names.remove(key) otherwise ignore
+		try members.remove(key) otherwise ignore
+		try calls.remove(key) otherwise ignore
+		try structLits.remove(key) otherwise ignore
+		try arith.remove(key) otherwise ignore
+		try returnedNumbers.remove(key) otherwise ignore
+		try patterns.remove(key) otherwise ignore
+		try closures.remove(key) otherwise ignore
+		try iterations.remove(key) otherwise ignore
+		try hooks.remove(key) otherwise ignore
+		try jumps.remove(key) otherwise ignore
+		try matchSubjects.remove(key) otherwise ignore
+		try nodeLocals.remove(key) otherwise ignore
+		try indexes.remove(key) otherwise ignore
+		try drains.remove(key) otherwise ignore
+		try expansions.remove(key) otherwise ignore
+		try funcLocals.remove(key) otherwise ignore
+		try awaitedLends.remove(key) otherwise ignore
+		try lentTries.remove(key) otherwise ignore
+		try fallbackHolds.remove(key) otherwise ignore
+		try rebrands.remove(key) otherwise ignore
+		try castLiterals.remove(key) otherwise ignore
+		try boxes.remove(key) otherwise ignore
+		try staticInstances.remove(key) otherwise ignore
+		try parallelCrossings.remove(key) otherwise ignore
+		try startCrossings.remove(key) otherwise ignore
+		try ownerHandles.remove(key) otherwise ignore
+		try rawReads.remove(key) otherwise ignore
+		try mergedStops.remove(key) otherwise ignore
+		try mergedBusy.remove(key) otherwise ignore
+		try counts.remove(key) otherwise ignore
+		try operands.remove(key) otherwise ignore
 	end 'forgetNode'
 
 	// localType is the type of the local id.

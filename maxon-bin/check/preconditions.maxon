@@ -71,21 +71,12 @@ end 'sigNamed'
 function declareFunctionPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, byExtension RequirementsByMethod, mutates errs diag.ErrorList)
 	let states = statesOwn(p, ms: ms, fid: fid)
 	if unrunPreconditions(c, p: p, ms: ms, fid: fid, states: states, errs: errs) then return
-	let met = requirementMetBy(c, p: p, ms: ms, fid: fid, byExtension: byExtension)
-	if states or not met.isSome() 'own'
-		var terms = ast.RequireTermList.create(0)
-		if states then terms = lowerPreconditions(c, p: p, ms: ms, fid: fid, lines: ast.ownBody(p, ms: ms, f: fid).clauses, errs: errs)
-		terms.append(inferKeyTies(p, ms: ms, fid: fid))
-		if terms.count() > 0 then ms.funcs.openEntry(fid).preconditions = terms
-	end 'own'
-	if states and isMessage(p, ms: ms, method: fid) 'message'
-		failAtFirstLine(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' states 'requires' clauses of its own, and a message states none: it has only the clauses of a requirement it meets, which every send of it and every case of its message union prove; test the condition in the message and throw, or state it on a method the message calls", errs: errs)
-		c.refusedPreconditions.push(fid)
+	let requirement = try requirementMetBy(c, p: p, ms: ms, fid: fid, byExtension: byExtension) otherwise 'unmet'
+		_ = declareOwnPreconditions(c, p: p, ms: ms, fid: fid, states: states, errs: errs)
 		return
-	end 'message'
-	if not met.isSome() then return
-	let requirement = met.unwrap()
+	end 'unmet'
 	if states 'restated'
+		if not declareOwnPreconditions(c, p: p, ms: ms, fid: fid, states: states, errs: errs) then return
 		let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: requirement.iface)).name.clone()
 		failAtFirstLine(c, p: p, ms: ms, fid: fid, code: diag.errRequiresRestated, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' meets the requirement '{ifaceName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).name}', whose 'requires' clauses it inherits and a caller through '{ifaceName}' proves: it may state none of its own; state the precondition on the requirement, or test the condition in the method", errs: errs)
 		c.refusedPreconditions.push(fid)
@@ -95,21 +86,32 @@ function declareFunctionPreconditions(mutates c Checker, p ast.Project, mutates 
 	ms.funcs.openEntry(fid).preconditions = inherited
 end 'declareFunctionPreconditions'
 
+// declareOwnPreconditions gives fid the preconditions of its own: its 'requires' clauses, where states says it has some, and
+// its key ties. It refuses the clauses of a message, and is false where it did.
+function declareOwnPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, states bool, mutates errs diag.ErrorList) returns bool
+	var terms = ast.RequireTermList.create(0)
+	if states then terms = lowerPreconditions(c, p: p, ms: ms, fid: fid, lines: ast.ownBody(p, ms: ms, f: fid).clauses, errs: errs)
+	terms.append(inferKeyTies(p, ms: ms, fid: fid))
+	if terms.count() > 0 then ms.funcs.openEntry(fid).preconditions = terms
+	if not states or not isMessage(p, ms: ms, method: fid) then return true
+	failAtFirstLine(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' states 'requires' clauses of its own, and a message states none: it has only the clauses of a requirement it meets, which every send of it and every case of its message union prove; test the condition in the message and throw, or state it on a method the message calls", errs: errs)
+	c.refusedPreconditions.push(fid)
+	return false
+end 'declareOwnPreconditions'
+
 // unrunPreconditions gives fid, where it is the unrun body of a message, its message's preconditions, which every send of
 // the message proves of the arguments the body is given, and refuses lines of its own, which nothing would prove. It is
 // false for any other function.
 function unrunPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, states bool, mutates errs diag.ErrorList) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
-	let ofMessage = ast.unrunMessageName(entry.name)
-	if not ofMessage.isSome() then return false
+	let ofMessage = try ast.unrunMessageName(entry.name) otherwise return false
 	if states 'own'
-		failAtFirstLine(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the unrun body of '{ofMessage.clone().unwrap()}' states 'requires' clauses of its own, which no send proves: it has its message's alone; test the condition in the body", errs: errs)
+		failAtFirstLine(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the unrun body of '{ofMessage.clone()}' states 'requires' clauses of its own, which no send proves: it has its message's alone; test the condition in the body", errs: errs)
 		c.refusedPreconditions.push(fid)
 		return true
 	end 'own'
-	let message = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)).findMethod(ofMessage.clone().unwrap())
-	if message.isSome() 'declared'
-		let inherited = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: message.unwrap()).preconditions.clone()
+	if let message = try ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)).findMethod(ofMessage.clone()) 'declared'
+		let inherited = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: message).preconditions.clone()
 		ms.funcs.openEntry(fid).preconditions = inherited
 	end 'declared'
 	return true
@@ -133,23 +135,20 @@ function requirementsMetByExtensions(c Checker, p ast.Project, ms ast.ModuleStat
 	return out
 end 'requirementsMetByExtensions'
 
-// requirementMetBy is a requirement that fid, a function of the module, meets, or none: one that takes what fid takes, of
+// requirementMetBy is a requirement that fid, a function of the module, meets: one that takes what fid takes, of
 // an interface that its type says it implements or that an extension of the module says it does (byExtension), and, for a
 // method that an extension of an interface adds, of that interface or of one it extends. A method that meets several has
 // the preconditions of any of them: holdToRequirement refuses the conformance of one whose own differ.
-function requirementMetBy(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, byExtension RequirementsByMethod) returns Option with ast.Requirement
+function requirementMetBy(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, byExtension RequirementsByMethod) returns ast.Requirement throws ast.Miss
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
 	let extended = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).extendedIface
 	if extended != ast.noType 'ofInterface'
-		return firstTaken(p, ms: ms, fid: fid, named: ast.requirementsNamed(ms.types, reads: p.types, iface: extended, name: name))
+		return try firstTaken(p, ms: ms, fid: fid, named: ast.requirementsNamed(ms.types, reads: p.types, iface: extended, name: name))
 	end 'ofInterface'
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy
-	let ownerOrigin = originUnlessParam(p, ms: ms, t: owner)
-	if ownerOrigin.isSome() 'declared'
-		let origin = ownerOrigin.unwrap()
+	if let origin = try originUnlessParam(p, ms: ms, t: owner) 'declared'
 		for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.count() 'interfaces'
-			let taken = firstTaken(p, ms: ms, fid: fid, named: ast.requirementsNamed(ms.types, reads: p.types, iface: ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(i), name: name))
-			if not taken.isSome() then continue 'interfaces'
+			let taken = try firstTaken(p, ms: ms, fid: fid, named: ast.requirementsNamed(ms.types, reads: p.types, iface: ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(i), name: name)) otherwise continue 'interfaces'
 			// An extension's method that the type's own method of the name outranks meets nothing, nor does one beside a method of
 			// the type that does not exist for the module: the type's declaration is met by its own (ast.witnessingMethod).
 			if ownMethod(p, ms: ms, t: owner, name: name) != ast.noFunc and ownMethod(p, ms: ms, t: owner, name: name) != fid or meetingMethod(c, p: p, ms: ms, owner: owner, name: name) != fid then break 'interfaces'
@@ -157,16 +156,16 @@ function requirementMetBy(c Checker, p ast.Project, ms ast.ModuleState, fid ast.
 		end 'interfaces'
 	end 'declared'
 	var slot as Count
-	if byExtension.find(fid as Count, slot: slot) then return Option.some(byExtension.valueAt(slot).clone())
-	return Option.none
+	if byExtension.find(fid as Count, slot: slot) then return byExtension.valueAt(slot).clone()
+	throw ast.Miss.notFound
 end 'requirementMetBy'
 
 // firstTaken is the first of the requirements named that takes what the method fid takes.
-function firstTaken(p ast.Project, ms ast.ModuleState, fid ast.FuncID, named ast.RequirementList) returns Option with ast.Requirement
+function firstTaken(p ast.Project, ms ast.ModuleState, fid ast.FuncID, named ast.RequirementList) returns ast.Requirement throws ast.Miss
 	for requirement in named 'named'
-		if takesWhat(p, ms: ms, fid: fid, sig: requirement.sig) then return Option.some(requirement.clone())
+		if takesWhat(p, ms: ms, fid: fid, sig: requirement.sig) then return requirement.clone()
 	end 'named'
-	return Option.none
+	throw ast.Miss.notFound
 end 'firstTaken'
 
 // takesWhat is whether the method fid takes what the requirement sig does, so that each comparison of the requirement's
@@ -337,20 +336,18 @@ type KeyTables
 	end 'new'
 end 'KeyTables'
 
-// originUnlessParam is the origin of t, which holds the members an instance has: none for no type and for a type parameter,
-// which has none to follow.
-function originUnlessParam(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
-	if t == ast.noType or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then return Option.none
-	return Option.some(ast.originOf(ms.types, reads: p.types, t: t))
+// originUnlessParam is the origin of t, which holds the members an instance has; it is a miss for no type and for a type
+// parameter, which has none to follow.
+function originUnlessParam(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws ast.Miss
+	if t == ast.noType or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then throw ast.Miss.notFound
+	return ast.originOf(ms.types, reads: p.types, t: t)
 end 'originUnlessParam'
 
 // findKeyTables adds to tables holder, named path, where it is a Table of the key, and otherwise each such table among its
 // fields, to the depth the range analysis follows.
 function findKeyTables(p ast.Project, ms ast.ModuleState, holder ast.RequireSide, path String, key ast.TypeID, mutates tables KeyTables)
 	let t = holder.ty
-	let heldOrigin = originUnlessParam(p, ms: ms, t: t)
-	if not heldOrigin.isSome() then return
-	let origin = heldOrigin.unwrap()
+	let origin = try originUnlessParam(p, ms: ms, t: t) otherwise return
 	if origin == p.builtins.tableOrigin 'table'
 		if ast.tableKeyType(ms.types, reads: p.types, t: t) != key then return
 		tables.sides.push(holder.clone())
@@ -408,13 +405,15 @@ function lowerConjunction(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		if ast.isComparisonOp(op) and op != "!=" 'comparison'
 			let l = ast.binaryExprL(ms.tree(), id: e)
 			let r = ast.binaryExprR(ms.tree(), id: e)
-			let x = lowerSide(p, ms: ms, fid: fid, e: l)
-			let y = lowerSide(p, ms: ms, fid: fid, e: r)
-			var integers = ast.DeclRefList.create(0)
-			if x.isSome() and y.isSome() and areNumbers(p, ms: ms, fid: fid, l: l, r: r, integers: integers) 'lowered'
-				terms.push(ast.RequireTerm.make(line, x: x.unwrap(), op: op.clone(), y: y.unwrap(), text: exprText(ms.tree(), e: e), lineText: lineText.clone(), integers: integers))
-				return true
-			end 'lowered'
+			if let x = try lowerSide(p, ms: ms, fid: fid, e: l) 'left'
+				if let y = try lowerSide(p, ms: ms, fid: fid, e: r) 'right'
+					var integers = ast.DeclRefList.create(0)
+					if areNumbers(p, ms: ms, fid: fid, l: l, r: r, integers: integers) 'lowered'
+						terms.push(ast.RequireTerm.make(line, x: x, op: op.clone(), y: y, text: exprText(ms.tree(), e: e), lineText: lineText.clone(), integers: integers))
+						return true
+					end 'lowered'
+				end 'right'
+			end 'left'
 		end 'comparison'
 	end 'binary'
 	failForm(c, p: p, ms: ms, e: e, errs: errs)
@@ -549,7 +548,7 @@ end 'isNumberBeside'
 
 function charLitBeside(p ast.Project, ms ast.ModuleState, e ast.NodeID, other OperandType, mutates integers ast.DeclRefList) returns bool
 	return match other 'other'
-		known(ty) gives codepointBeside(p, ms: ms, e: e, other: ty).isSome()
+		known(ty) gives isCodepointBeside(p, ms: ms, e: e, other: ty)
 		untyped(constant) gives besideUntyped(p, ms: ms, e: e, constant: constant, integers: integers)
 	end 'other'
 end 'charLitBeside'
@@ -557,10 +556,15 @@ end 'charLitBeside'
 // besideUntyped is whether e is a number beside constant, which has no type yet: a character literal is one where the constant
 // is an integer, which termTyping judges once it has a type.
 function besideUntyped(p ast.Project, ms ast.ModuleState, e ast.NodeID, constant ast.DeclRef, mutates integers ast.DeclRefList) returns bool
-	if not codepointBeside(p, ms: ms, e: e, other: p.builtins.countTy).isSome() then return false
+	if not isCodepointBeside(p, ms: ms, e: e, other: p.builtins.countTy) then return false
 	integers.push(constant.clone())
 	return true
 end 'besideUntyped'
+
+// isCodepointBeside is whether codepointBeside finds a code point.
+function isCodepointBeside(p ast.Project, ms ast.ModuleState, e ast.NodeID, other ast.TypeID) returns bool
+	return isCharLitBesideInt(p, ms: ms, e: e, other: other) and ast.hasCharLitCodepoint(ms.tree(), id: e)
+end 'isCodepointBeside'
 
 // isLineNumber is whether a value of t is a number in a line: an integer, the receiver of a member of an extension of the
 // integers, or a value of an enum whose cases are integers. One of an enum whose raw values were refused counts as one, since
@@ -587,9 +591,7 @@ function operandType(p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, 
 		let both = areNumbers(p, ms: ms, fid: fid, l: ast.binaryExprL(ms.tree(), id: e), r: ast.binaryExprR(ms.tree(), id: e), integers: integers)
 		return OperandType.known(p.builtins.countTy if both else ast.noType)
 	end 'sum'
-	let place = lowerPlace(p, ms: ms, fid: fid, e: e)
-	if not place.isSome() then panic("check: the operand {e} of a lowered 'requires' clause is no side")
-	let side = place.unwrap()
+	let side = try lowerPlace(p, ms: ms, fid: fid, e: e) otherwise panic("check: the operand {e} of a lowered 'requires' clause is no side")
 	if side.isPlace() then return OperandType.known(side.ty)
 	let value = try ast.lentDeclConst(p, ms: ms, ref: side.constant) otherwise return OperandType.untyped(side.constant.clone())
 	return OperandType.known(value.ty)
@@ -597,71 +599,53 @@ end 'operandType'
 
 // lowerSide is the side of a comparison that the integer expression e of a line of fid's precondition is, if it is one: a
 // number, a constant moved by a number, or an integer place of the receiver or a parameter moved by a number.
-function lowerSide(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.NodeID) returns Option with ast.RequireSide
+function lowerSide(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.NodeID) returns ast.RequireSide throws ast.Miss
 	let t = ms.tree()
-	match consumes literalOf(t, e: e) 'literal'
-		some(v) then return Option.some(ast.RequireSide.literal(v))
-		none then break
+	if let v = try literalOf(t, e: e) 'literal'
+		return ast.RequireSide.literal(v)
 	end 'literal'
 	if t.kindOf(e) == ast.NodeKind.binaryExpr 'sum'
 		let op = ast.binaryExprOp(t, id: e)
-		if op != "+" and op != "-" then return Option.none
-		match consumes literalOf(t, e: ast.binaryExprR(t, id: e)) 'right'
-			some(v) then return shiftedSide(lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprL(t, id: e)), by: v.neg() if op == "-" else v)
-			none then break
+		if op != "+" and op != "-" then throw ast.Miss.notFound
+		if let v = try literalOf(t, e: ast.binaryExprR(t, id: e)) 'right'
+			return shiftSide(try lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprL(t, id: e)), by: v.neg() if op == "-" else v)
 		end 'right'
-		match consumes constantSide(p, ms: ms, e: ast.binaryExprR(t, id: e)) 'rightConstant'
-			some(k) then return movedSide(lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprL(t, id: e)), by: k.constant, move: ast.RequireMove.moveDown if op == "-" else ast.RequireMove.moveUp)
-			none then break
+		if let k = try constantSide(p, ms: ms, e: ast.binaryExprR(t, id: e)) 'rightConstant'
+			return try movedSide(try lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprL(t, id: e)), by: k.constant, move: ast.RequireMove.moveDown if op == "-" else ast.RequireMove.moveUp)
 		end 'rightConstant'
-		if op == "-" then return Option.none
-		match consumes literalOf(t, e: ast.binaryExprL(t, id: e)) 'left'
-			some(v) then return shiftedSide(lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprR(t, id: e)), by: v)
-			none then break
+		if op == "-" then throw ast.Miss.notFound
+		if let v = try literalOf(t, e: ast.binaryExprL(t, id: e)) 'left'
+			return shiftSide(try lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprR(t, id: e)), by: v)
 		end 'left'
-		return match consumes constantSide(p, ms: ms, e: ast.binaryExprL(t, id: e)) 'leftConstant'
-			some(k) gives movedSide(lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprR(t, id: e)), by: k.constant, move: ast.RequireMove.moveUp)
-			none gives Option.none
-		end 'leftConstant'
+		let k = try constantSide(p, ms: ms, e: ast.binaryExprL(t, id: e))
+		return try movedSide(try lowerSide(p, ms: ms, fid: fid, e: ast.binaryExprR(t, id: e)), by: k.constant, move: ast.RequireMove.moveUp)
 	end 'sum'
-	let place = lowerPlace(p, ms: ms, fid: fid, e: e)
-	if not place.isSome() then return Option.none
-	let side = place.unwrap()
-	if side.isPlace() and not side.counted and not ast.isIntegerFor(ms.types, reads: p.types, t: side.ty, use: ast.SelfUse.comparison) then return Option.none
-	return Option.some(side)
+	let side = try lowerPlace(p, ms: ms, fid: fid, e: e)
+	if side.isPlace() and not side.counted and not ast.isIntegerFor(ms.types, reads: p.types, t: side.ty, use: ast.SelfUse.comparison) then throw ast.Miss.notFound
+	return side
 end 'lowerSide'
 
 // literalOf is the value of a number written in a line, or of one negated, or the code point of a character literal, which
 // lowerConjunction refuses where it is no number (codepointBeside).
-function literalOf(t ast.Tree, e ast.NodeID) returns Option with ast.I128
-	if t.kindOf(e) == ast.NodeKind.intLit then return Option.some(ast.intLitValue(t, id: e))
+function literalOf(t ast.Tree, e ast.NodeID) returns ast.I128 throws ast.Miss
+	if t.kindOf(e) == ast.NodeKind.intLit then return ast.intLitValue(t, id: e)
 	if t.kindOf(e) == ast.NodeKind.charLit 'codepoint'
-		return match ast.charLitCodepoint(t, id: e) 'one'
-			some(cp) gives Option.some(ast.I128.fromCount(cp))
-			none gives Option.none
-		end 'one'
+		let cp = try ast.charLitCodepoint(t, id: e)
+		return ast.I128.fromCount(cp)
 	end 'codepoint'
 	if t.kindOf(e) == ast.NodeKind.unaryExpr and ast.unaryExprOp(t, id: e) == "-" and t.kindOf(ast.unaryExprE(t, id: e)) == ast.NodeKind.intLit 'negated'
-		return Option.some(ast.intLitValue(t, id: ast.unaryExprE(t, id: e)).neg())
+		return ast.intLitValue(t, id: ast.unaryExprE(t, id: e)).neg()
 	end 'negated'
-	return Option.none
+	throw ast.Miss.notFound
 end 'literalOf'
 
-function shiftedSide(consumes side Option with ast.RequireSide, by ast.I128) returns Option with ast.RequireSide
-	return match consumes side 'side'
-		some(s) gives Option.some(shiftSide(s, by: by))
-		none gives Option.none
-	end 'side'
-end 'shiftedSide'
-
 // movedSide is side moved by the constant ref, which a side may be by one constant at most.
-function movedSide(consumes side Option with ast.RequireSide, by ast.DeclRef, move ast.RequireMove) returns Option with ast.RequireSide
-	if not side.isSome() then return Option.none
-	var out = side.unwrap()
-	if out.moved != ast.RequireMove.moveNone then return Option.none
+function movedSide(consumes side ast.RequireSide, by ast.DeclRef, move ast.RequireMove) returns ast.RequireSide throws ast.Miss
+	var out = side
+	if out.moved != ast.RequireMove.moveNone then throw ast.Miss.notFound
 	out.moved = move
 	out.offset = by.clone()
-	return Option.some(out)
+	return out
 end 'movedSide'
 
 function shiftSide(consumes s ast.RequireSide, by ast.I128) returns ast.RequireSide
@@ -672,44 +656,38 @@ end 'shiftSide'
 
 // lowerPlace is the side that e names, moved by nothing: a constant, the receiver, a parameter, a field of one of those or of a
 // field of it, or the count() of an array that one of those is.
-function lowerPlace(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.NodeID) returns Option with ast.RequireSide
+function lowerPlace(p ast.Project, ms ast.ModuleState, fid ast.FuncID, e ast.NodeID) returns ast.RequireSide throws ast.Miss
 	let t = ms.tree()
 	let k = t.kindOf(e)
 	if k == ast.NodeKind.nameExpr 'name'
 		let name = ast.nameExprName(t, id: e)
 		let i = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramRoster().positionOfName(name) otherwise 'notParam'
 			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver 'selfField'
-				match consumes fieldSide(p, ms: ms, holder: receiverSide(p, ms: ms, fid: fid), name: name) 'field'
-					some(side) then return Option.some(side)
-					none then break
+				if let side = try fieldSide(p, ms: ms, holder: receiverSide(p, ms: ms, fid: fid), name: name) 'field'
+					return side
 				end 'field'
 			end 'selfField'
-			return constantSide(p, ms: ms, e: e)
+			return try constantSide(p, ms: ms, e: e)
 		end 'notParam'
-		return Option.some(ast.RequireSide.placed(ast.RequireRoot.requireParam, param: i, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).ty))
+		return ast.RequireSide.placed(ast.RequireRoot.requireParam, param: i, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).ty)
 	end 'name'
-	if k == ast.NodeKind.selfExpr and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver then return Option.some(receiverSide(p, ms: ms, fid: fid))
+	if k == ast.NodeKind.selfExpr and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).hasReceiver then return receiverSide(p, ms: ms, fid: fid)
 	if k == ast.NodeKind.memberExpr 'member'
-		match consumes lowerPlace(p, ms: ms, fid: fid, e: ast.memberExprObj(t, id: e)) 'holder'
-			some(holder) then return fieldSide(p, ms: ms, holder: holder, name: ast.memberExprName(t, id: e))
-			none then return constantSide(p, ms: ms, e: e)
-		end 'holder'
+		let holder = try lowerPlace(p, ms: ms, fid: fid, e: ast.memberExprObj(t, id: e)) otherwise return try constantSide(p, ms: ms, e: e)
+		return try fieldSide(p, ms: ms, holder: holder, name: ast.memberExprName(t, id: e))
 	end 'member'
 	if k == ast.NodeKind.callExpr 'call'
-		let found = ast.memberCallee(t, call: e)
-		if not found.isSome() or t.listLen(ast.callExprArgsRef(t, id: e)) != 0 then return Option.none
-		let callee = found.unwrap()
-		let collection = lowerPlace(p, ms: ms, fid: fid, e: ast.memberExprObj(t, id: callee))
-		if not collection.isSome() then return Option.none
-		var out = collection.unwrap()
+		let callee = try ast.memberCallee(t, call: e)
+		if t.listLen(ast.callExprArgsRef(t, id: e)) != 0 then throw ast.Miss.notFound
+		var out = try lowerPlace(p, ms: ms, fid: fid, e: ast.memberExprObj(t, id: callee))
 		if not out.isPlace() or out.counted or not isMeasuredType(p, ms: ms, t: out.ty) or not measuresCount(p, ms: ms, t: out.ty, name: ast.memberExprName(t, id: callee)) 'notACount'
-			return Option.none
+			throw ast.Miss.notFound
 		end 'notACount'
 		out.counted = true
 		out.ty = p.builtins.countTy
-		return Option.some(out)
+		return out
 	end 'call'
-	return Option.none
+	throw ast.Miss.notFound
 end 'lowerPlace'
 
 function receiverSide(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns ast.RequireSide
@@ -718,16 +696,11 @@ end 'receiverSide'
 
 // fieldSide is the side that names the field name of the record that holder is, if holder is a place not too deep to follow
 // one and its record has the field.
-function fieldSide(p ast.Project, ms ast.ModuleState, consumes holder ast.RequireSide, name String) returns Option with ast.RequireSide
-	if not holder.isPlace() or holder.counted or holder.depth == placeDepth as Count or holder.ty == ast.noType then return Option.none
-	let heldOrigin = originUnlessParam(p, ms: ms, t: holder.ty)
-	if not heldOrigin.isSome() then return Option.none
-	let origin = heldOrigin.unwrap()
-	if ast.typeKind(ms.types, reads: p.types, t: origin) != ast.TypeKind.record then return Option.none
-	return match consumes ast.fieldNamed(p, ms: ms, from: ms.module, t: origin, name: name) 'field'
-		some(index) gives Option.some(fieldOf(holder, index: index, ty: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(index).ty))
-		none gives Option.none
-	end 'field'
+function fieldSide(p ast.Project, ms ast.ModuleState, consumes holder ast.RequireSide, name String) returns ast.RequireSide throws ast.Miss
+	if not holder.isPlace() or holder.counted or holder.depth == placeDepth as Count or holder.ty == ast.noType then throw ast.Miss.notFound
+	let origin = try originUnlessParam(p, ms: ms, t: holder.ty)
+	let index = try recordFieldIndex(p, ms: ms, origin: origin, name: name) otherwise throw ast.Miss.notFound
+	return fieldOf(holder, index: index, ty: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(index).ty)
 end 'fieldSide'
 
 function fieldOf(consumes holder ast.RequireSide, index Count, ty ast.TypeID) returns ast.RequireSide
@@ -743,10 +716,8 @@ function fieldOf(consumes holder ast.RequireSide, index Count, ty ast.TypeID) re
 end 'fieldOf'
 
 // constantSide is the side that names a constant, if e names one.
-function constantSide(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with ast.RequireSide
-	let bound = ast.nodeDecl(p, ms: ms, node: e as Count)
-	if not bound.isSome() then return Option.none
-	let ref = bound.unwrap()
-	if not ast.declIsConst(p, ref: ref) then return Option.none
-	return Option.some(ast.RequireSide.constantNamed(ref))
+function constantSide(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.RequireSide throws ast.Miss
+	let ref = try ast.nodeDecl(p, ms: ms, node: e as Count)
+	if not ast.declIsConst(p, ref: ref) then throw ast.Miss.notFound
+	return ast.RequireSide.constantNamed(ref)
 end 'constantSide'

@@ -30,7 +30,7 @@ union Installer
 	end 'stalledAnswer'
 
 	// A request that installs into `root`, the version where one is given and else the latest.
-	function request(root FilePath, version Option with String) returns ProcessRequest
+	function request(root FilePath, version SuppliedText) returns ProcessRequest
 		var request = match self 'installer'
 			shell gives shellInstall(version)
 			powershell(program) gives powershellInstall(program, directory: parentDirectory(root), version: version)
@@ -51,48 +51,47 @@ function installers() returns Installers
 end 'installers'
 
 // `curl ... | sh -s -- ...`.
-function shellInstall(version Option with String) returns ProcessRequest
+function shellInstall(version SuppliedText) returns ProcessRequest
 	var arguments = ["-s", "--"]
 	match version 'version'
-		some(number) then arguments.append(["--version", number.clone()])
-		none then break
+		given(number) then arguments.append(["--version", number.clone()])
+		omitted then break
 	end 'version'
 	arguments.append(["--force", "--no-modify-path", "--no-claude-plugin"])
 	var request = ProcessRequest.of("sh", arguments: arguments, directory: repositoryRoot)
-	request.input = Option.some(standInRead(repositoryRoot, name: "website/public/install.sh"))
+	request.input = SuppliedText.given(standInRead(repositoryRoot, name: "website/public/install.sh"))
 	return request
 end 'shellInstall'
 
 // The installer runs from a copy in the directory, which is the test's own: a path that the child resolved from another place than
 // this process does would find no installer there, where in a checkout it can find another checkout's.
-function powershellInstall(program String, directory FilePath, version Option with String) returns ProcessRequest
+function powershellInstall(program String, directory FilePath, version SuppliedText) returns ProcessRequest
 	let copy = directory.join("install.ps1")
 	try copyFile(standInPath(repositoryRoot, name: "website/public/install.ps1"), to: copy, mode: FilePermission.normal) otherwise panic("cannot copy install.ps1")
 	let script = copy.path.replace("'", with: "''")
 	var words = "-Force -NoPathUpdate -NoClaudePlugin"
 	match version 'version'
-		some(number) then words = "-Version {number} {words}"
-		none then break
+		given(number) then words = "-Version {number} {words}"
+		omitted then break
 	end 'version'
 	return ProcessRequest.of(program, arguments: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "& '{script}' {words}; exit $LASTEXITCODE"], directory: directory.path)
 end 'powershellInstall'
 
 // The compiler that the installed release holds: a script, and on Windows a program that runs, since install.ps1 starts it.
-function installedBinary() returns Option with String
+function installedBinary() returns String throws Miss
 	#if os(Windows)
-		match environmentOption(windowsRootVariable) 'root'
-			some(root) then return Option.some(FilePath.joinedSpelling(root, name: "System32/whoami.exe"))
-			none then panic("{windowsRootVariable} is unset")
-		end 'root'
+		let root = try environmentText(windowsRootVariable) otherwise panic("{windowsRootVariable} is unset")
+		return FilePath.joinedSpelling(root, name: "System32/whoami.exe")
 	#else
-		return Option.none
+		throw Miss.notFound
 	#endif
 end 'installedBinary'
 
 // A mirror of one release, whose compiler says its version.
 function installMirror() returns FilePath
 	let mirror = testDirectory("install-mirror")
-	stageRelease(mirror.join("v{installVersion}"), tag: "v{installVersion}", target: scriptTarget(), payload: "maxon {installVersion}", directories: installedDirectories, binary: installedBinary())
+	let binary = try SuppliedText.given(installedBinary()) otherwise SuppliedText.omitted
+	stageRelease(mirror.join("v{installVersion}"), tag: "v{installVersion}", target: scriptTarget(), payload: "maxon {installVersion}", directories: installedDirectories, binary: binary)
 	return mirror
 end 'installMirror'
 
@@ -125,13 +124,13 @@ type InstallAttempt
 end 'InstallAttempt'
 
 // Installs from a release host of the mirror that answers as the script says, with a stall limit where one is given.
-function installOver(installer Installer, mirror FilePath, consumes script HostScript, version Option with String, stallSeconds Option with String = Option.none) returns InstallAttempt
+function installOver(installer Installer, mirror FilePath, consumes script HostScript, version SuppliedText, stallSeconds SuppliedText = SuppliedText.omitted) returns InstallAttempt
 	let root = testDirectory("install").join("root")
 	var request = installer.request(root, version: version)
 	request.environment.upsert("HOME", value: parentDirectory(root).path.clone())
 	match stallSeconds 'stall'
-		some(seconds) then request.environment.upsert(stallVariable.clone(), value: seconds.clone())
-		none then break
+		given(seconds) then request.environment.upsert(stallVariable.clone(), value: seconds.clone())
+		omitted then break
 	end 'stall'
 	return InstallAttempt.make(ranWhileServing(mirror, script: script, request: request), root: root)
 end 'installOver'
@@ -141,7 +140,7 @@ test 'an installer asks again once after a gateway timeout of the checksums and 
 	let sums = "v{installVersion}/{checksumsAsset}"
 	let archive = installArchive()
 	for installer in installers() 'installers'
-		let attempt = installOver(installer, mirror: mirror, script: timingOutOnce([sums.clone(), archive.clone()]), version: Option.some(installVersion.clone()))
+		let attempt = installOver(installer, mirror: mirror, script: timingOutOnce([sums.clone(), archive.clone()]), version: SuppliedText.given(installVersion.clone()))
 		attempt.hosted.expectAskedAgain([sums.clone(), archive.clone()])
 		try attempt.expectInstalled()
 		Expect.equal(answersStarting(attempt.hosted.answered, start: "200 {archive}"), expected: 1, message: installer.name())
@@ -153,7 +152,7 @@ end 'an installer asks again once after a gateway timeout of the checksums and o
 test 'an installer fails at once on a release that the host answers 404 for, naming the URL'
 	let mirror = installMirror()
 	for installer in installers() 'installers'
-		let attempt = installOver(installer, mirror: mirror, script: HostScript.make(), version: Option.some(missingVersion.clone()))
+		let attempt = installOver(installer, mirror: mirror, script: HostScript.make(), version: SuppliedText.given(missingVersion.clone()))
 		try attempt.hosted.run.expectFailure(["{attempt.hosted.base}/v{missingVersion}/{checksumsAsset}", "404"])
 		Expect.equal(attempt.hosted.answered.count(), expected: 1, message: installer.name())
 		attempt.remove()
@@ -168,7 +167,7 @@ test 'with no version an installer looks the latest release up, asking again aft
 		var script = timingOutOnce(["latest"])
 		script.always("latest", answer: HostAnswer.redirect(latestPath.clone()))
 		script.always(latestPath, answer: HostAnswer.status(200))
-		let attempt = installOver(installer, mirror: mirror, script: script, version: Option.none)
+		let attempt = installOver(installer, mirror: mirror, script: script, version: SuppliedText.omitted)
 		attempt.hosted.expectAskedAgain(["latest"])
 		try attempt.expectInstalled()
 		Expect.contains(attempt.hosted.run.said, needle: "installing Maxon {installVersion}", message: installer.name())
@@ -183,7 +182,7 @@ test 'an installer fails at once on a latest release that the host answers 404 f
 	for installer in installers() 'installers'
 		var script = HostScript.make()
 		script.always("latest", answer: HostAnswer.status(404))
-		let attempt = installOver(installer, mirror: mirror, script: script, version: Option.none)
+		let attempt = installOver(installer, mirror: mirror, script: script, version: SuppliedText.omitted)
 		try attempt.hosted.run.expectFailure(["{attempt.hosted.base}/latest", "404"])
 		Expect.equal(attempt.hosted.answered.count(), expected: 1, message: installer.name())
 		Expect.isFalse(Directory.exists(attempt.root.join("bin")), message: "{installer.name()} installed something after a lookup that was answered 404")
@@ -198,7 +197,7 @@ function expectStalledArchiveAskedAgain(installer Installer, mirror FilePath) th
 	let archive = installArchive()
 	var script = HostScript.make()
 	script.once(archive, answer: HostAnswer.stall)
-	let attempt = installOver(installer, mirror: mirror, script: script, version: Option.some(installVersion.clone()), stallSeconds: Option.some("1"))
+	let attempt = installOver(installer, mirror: mirror, script: script, version: SuppliedText.given(installVersion.clone()), stallSeconds: SuppliedText.given("1"))
 	try attempt.expectInstalled()
 	try Expect.contains(attempt.hosted.run.said, needle: "{attempt.hosted.base}/{archive} {installer.stalledAnswer()}", message: installer.name())
 	try Expect.equal(answersStarting(attempt.hosted.answered, start: "stalled {archive}"), expected: 1, message: installer.name())

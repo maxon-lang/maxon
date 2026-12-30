@@ -29,15 +29,36 @@ let codeLetter = "E"
 
 let codeDigits = 4 as Count
 
+// MaxonName is the name that maxon gives a code where it differs from the code's own.
+union MaxonName
+	unnamed
+	named(name String)
+
+	export function isNamed() returns bool
+		return match self 'maxon'
+			unnamed gives false
+			named(_) gives true
+		end 'maxon'
+	end 'isNamed'
+
+	// held is for a caller that has found it named.
+	export function held() returns String
+		return match self 'maxon'
+			unnamed gives panic("diag: no maxon name")
+			named(name) gives name.clone()
+		end 'maxon'
+	end 'held'
+end 'MaxonName'
+
 type CodeRow
 	var constant as String
 	var code as String
-	var maxon as Option with String
+	var maxon as MaxonName
 	var halts as bool
 	var meaning as String
 	var lint as bool
 
-	static function make(consumes constant String, consumes code String, consumes maxon Option with String, halts bool, consumes meaning String, lint bool) returns CodeRow
+	static function make(consumes constant String, consumes code String, consumes maxon MaxonName, halts bool, consumes meaning String, lint bool) returns CodeRow
 		return CodeRow{constant: constant, code: code, maxon: maxon, halts: halts, meaning: meaning, lint: lint}
 	end 'make'
 end 'CodeRow'
@@ -87,10 +108,10 @@ function parseCodes(src String) returns CodeRows throws CodeError
 		let lint = try line.choice(5, first: lintTierWord, second: buildTierWord) otherwise (error) 'tier'
 			throw CodeError.cell(error)
 		end 'tier'
-		let r = CodeRow.make(line.column(0), code: line.column(1), maxon: line.optional(2), halts: halts, meaning: line.column(4), lint: lint)
+		let r = CodeRow.make(line.column(0), code: line.column(1), maxon: MaxonName.named(line.column(2)) if line.writes(2) else MaxonName.unnamed, halts: halts, meaning: line.column(4), lint: lint)
 		if not isConstantName(r.constant) then throw CodeError.constant(at, name: r.constant.clone())
 		if not isCode(r.code) then throw CodeError.code(at, text: r.code.clone())
-		if r.maxon.isSome() and not isLowerName(tsv.held(r.maxon, what: "maxon name")) then throw CodeError.maxonName(at, name: line.column(2))
+		if r.maxon.isNamed() and not isLowerName(r.maxon.held()) then throw CodeError.maxonName(at, name: line.column(2))
 		if r.meaning == "" then throw CodeError.noMeaning(at, constant: r.constant.clone())
 		if constants.contains(r.constant) then throw CodeError.twice(at, constant: r.constant.clone())
 		if rows.count() > 0 'order'

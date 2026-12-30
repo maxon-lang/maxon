@@ -365,6 +365,12 @@ export enum ReductionFault implements Error
 	tooManyAnswers
 end 'ReductionFault'
 
+// PendingCandidate is the candidate that a reduction waits for an answer to, where it has not ended.
+union PendingCandidate
+	ended
+	waiting(candidate String)
+end 'PendingCandidate'
+
 // Reduction is a reduction under way: the smallest text so far, and the candidate that waits for its answer.
 export type Reduction
 	var current as String
@@ -375,13 +381,13 @@ export type Reduction
 	var anchor as ReduceCursor
 	var failures as Count
 	var tried as NameSet
-	var pending as Option with String
+	var pending as PendingCandidate
 
 	// resumed is the reduction of text from cursor on, as a removal leaves it.
 	static function resumed(consumes text String, consumes cursor ReduceCursor) returns Reduction
 		let outline = Outline.of(text)
 		let anchor = cursor.clone()
-		var reduction = Reduction{current: text, outline: outline, cursor: cursor, anchor: anchor, failures: 0, tried: NameSet.new(), pending: Option.none}
+		var reduction = Reduction{current: text, outline: outline, cursor: cursor, anchor: anchor, failures: 0, tried: NameSet.new(), pending: PendingCandidate.ended}
 		reduction.seek()
 		return reduction
 	end 'resumed'
@@ -395,10 +401,7 @@ export type Reduction
 
 	// read is the reduction that written wrote.
 	export static function read(state String) returns Reduction throws ReductionFault
-		let cut = match consumes table.cutAtByte(state, byte: newlineByte, from: 0) 'cut'
-			some(c) gives c
-			none throws ReductionFault.noHeader
-		end 'cut'
+		let cut = try table.cutAtByte(state, byte: newlineByte, from: 0) otherwise throw ReductionFault.noHeader
 		var fields = StringList.create(0)
 		for field in cut.before.split(" ") 'fields'
 			fields.push(field.clone())
@@ -415,7 +418,7 @@ export type Reduction
 		if bytes != cut.after.byteLength() then throw ReductionFault.otherLength
 		var reduction = Reduction.resumed(cut.after.clone(), cursor: ReduceCursor.make(stage, place: place, size: size, start: start, removedInRound: removed == kwTrue))
 		for _ in 0 upto failures 'refused'
-			if not reduction.pending.isSome() then throw ReductionFault.tooManyAnswers
+			if reduction.hasEnded() then throw ReductionFault.tooManyAnswers
 			reduction.answer(false)
 		end 'refused'
 		return reduction
@@ -430,17 +433,24 @@ export type Reduction
 		return current
 	end 'text'
 
-	// candidate is the text to try next, or none where the reduction has ended.
-	export function candidate() returns Option with String
-		return pending.clone()
+	export function hasEnded() returns bool
+		return match pending 'pending'
+			ended gives true
+			waiting(_) gives false
+		end 'pending'
+	end 'hasEnded'
+
+	// candidate is the text to try next, which a reduction that has ended has none of.
+	export function candidate() returns String throws Miss
+		return match pending 'pending'
+			ended throws Miss.notFound
+			waiting(next) gives next.clone()
+		end 'pending'
 	end 'candidate'
 
 	// answer says whether the same thing still happens to the candidate.
 	export function answer(mutates self, stillHappens bool)
-		let candidate = match consumes pending.clone() 'pending'
-			some(c) gives c
-			none gives panic("reduce: an answer to no candidate")
-		end 'pending'
+		let candidate = try self.candidate() otherwise panic("reduce: an answer to no candidate")
 		if not stillHappens 'refused'
 			tried.insert(candidate, value: true)
 			failures = table.successor(failures)
@@ -490,7 +500,7 @@ export type Reduction
 
 	// seek sets the next candidate from the cursor on, one that was not refused since the last removal.
 	function seek(mutates self)
-		pending = Option.none
+		pending = PendingCandidate.ended
 		while true 'places'
 			if cursor.place >= outline.places(cursor.stage) 'stageEnd'
 				if not self.nextStage() then return
@@ -505,7 +515,7 @@ export type Reduction
 				end 'run'
 				let candidate = outline.without(cursor.stage, place: cursor.place, chosen: chosen)
 				if not tried.has(candidate) 'new'
-					pending = Option.some(candidate)
+					pending = PendingCandidate.waiting(candidate)
 					return
 				end 'new'
 				cursor.start = wrapAdd(cursor.start, b: self.stride())

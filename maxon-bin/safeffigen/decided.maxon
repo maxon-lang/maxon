@@ -16,12 +16,40 @@ typealias PartWordsList = Array with PartWords
 
 type SignatureWords implements Cloneable
 	var parameters as PartWordsList
-	var result as Option with PartWords
+	var result as ResultWords
 
 	static function new() returns SignatureWords
-		return SignatureWords{parameters: PartWordsList.create(0), result: Option.none}
+		return SignatureWords{parameters: PartWordsList.create(0), result: ResultWords.unwritten}
 	end 'new'
 end 'SignatureWords'
+
+// ResultWords is how a signature writes its result.
+union ResultWords implements Cloneable
+	unwritten
+	written(words PartWords)
+
+	function words() returns PartWords throws Miss
+		return match self 'result'
+			unwritten throws Miss.notFound
+			written(words) gives words.clone()
+		end 'result'
+	end 'words'
+end 'ResultWords'
+
+// DeclaredAs is what a declaration that has decisions declares.
+union DeclaredAs
+	// foreignFunction is a function of the foreign type.
+	foreignFunction
+	// calledType is a type of a function that C calls, which names the foreign type.
+	calledType(typeName String)
+
+	function isCalled() returns bool
+		return match self 'declared'
+			foreignFunction gives false
+			calledType gives true
+		end 'declared'
+	end 'isCalled'
+end 'DeclaredAs'
 
 typealias SignatureList = Array with SignatureWords
 
@@ -59,7 +87,8 @@ type FileTypes
 			ordinary then self.takeRecord(tree, td: td, isOwn: isOwn)
 			library or
 			kept or
-			block then return
+			block or
+			maybeNull then return
 		end 'kind'
 	end 'takeType'
 
@@ -92,13 +121,12 @@ type FileTypes
 	end 'isReplacedPointer'
 end 'FileTypes'
 
-// decidedText is own, the target's declaration of a function, or of a type of a function that C calls where calledBy names the
-// foreign type, with what places has decided in it. places are the code of the declaration's places in the file, the one that the
-// target compiles first.
-function decidedText(own String, written ForeignFunction, places StringArray, calledBy Option with String, types FileTypes) returns String
+// decidedText is own, the target's declaration of a function or of a type of a function that C calls, with what places has decided
+// in it. places are the code of the declaration's places in the file, the one that the target compiles first.
+function decidedText(own String, written ForeignFunction, places StringArray, declared DeclaredAs, types FileTypes) returns String
 	var signatures = SignatureList.create(0)
 	for place in places 'places'
-		signatures.push(signatureWords(place, isCalled: calledBy.isSome()))
+		signatures.push(signatureWords(place, isCalled: declared.isCalled()))
 	end 'places'
 	var parameters = ForeignParts.create(0)
 	for (at, part) in written.parameters.enumerated() 'parameters'
@@ -112,32 +140,23 @@ function decidedText(own String, written ForeignFunction, places StringArray, ca
 			break 'named'
 		end 'named'
 		for signature in signatures 'decisions'
-			let words = parameterWords(signature, at: at as Count, name: part.name, count: written.parameters.count())
-			if not words.isSome() then continue 'decisions'
-			let taken = takenPart(held, words: words.unwrap(), types: types)
-			if not taken.isSome() then continue 'decisions'
-			held = taken.unwrap()
+			let words = try parameterWords(signature, at: at as Count, name: part.name, count: written.parameters.count()) otherwise continue 'decisions'
+			held = try takenPart(held, words: words, types: types) otherwise continue 'decisions'
 			break 'decisions'
 		end 'decisions'
 		parameters.push(held)
 	end 'parameters'
 	var result = written.result.clone()
-	if result.isSome() 'result'
-		for signature in signatures 'results'
-			if not signature.result.isSome() then continue 'results'
-			let taken = takenPart(written.result.clone().unwrap(), words: signature.result.clone().unwrap(), types: types)
-			if not taken.isSome() then continue 'results'
-			result = taken
-			break 'results'
-		end 'results'
+	match written.result 'result'
+		returned(own) then result = ForeignResult.returned(decidedResult(own, signatures: signatures, types: types))
+		unreturned then break
 	end 'result'
 	let decided = ForeignFunction.make(written.name.clone(), parameters: parameters, result: result)
-	var line = "foreign function {signatureText(decided)}"
-	var starts = "foreign function "
-	if calledBy.isSome() 'called'
-		line = calledTypeText(calledBy.clone().unwrap(), written: decided)
-		starts = "typealias "
-	end 'called'
+	let line = match declared 'declared'
+		foreignFunction gives "foreign function {signatureText(decided)}"
+		calledType(typeName) gives calledTypeText(typeName, written: decided)
+	end 'declared'
+	let starts = "typealias " if declared.isCalled() else "foreign function "
 	var lines = StringArray.create(0)
 	for held in own.split("\n") 'lines'
 		if held.trim().startsWith(starts) 'signature'
@@ -149,32 +168,41 @@ function decidedText(own String, written ForeignFunction, places StringArray, ca
 	return lines.joined(separator: "\n")
 end 'decidedText'
 
+// decidedResult is own as the first signature that says how its result is written and offers that, or as it is.
+function decidedResult(own ForeignPart, signatures SignatureList, types FileTypes) returns ForeignPart
+	for signature in signatures 'results'
+		let words = try signature.result.words() otherwise continue 'results'
+		return try takenPart(own, words: words, types: types) otherwise continue 'results'
+	end 'results'
+	return own.clone()
+end 'decidedResult'
+
 // parameterWords are those of a signature for the parameter at at: by its place where the signature has as many as count, else by
 // its name.
-function parameterWords(signature SignatureWords, at Count, name String, count Count) returns Option with PartWords
-	if signature.parameters.count() == count then return Option.some(table.itemAt(signature.parameters, at: at).clone())
+function parameterWords(signature SignatureWords, at Count, name String, count Count) returns PartWords throws Miss
+	if signature.parameters.count() == count then return table.itemAt(signature.parameters, at: at).clone()
 	for words in signature.parameters 'named'
-		if words.name == name and not name.isEmpty() then return Option.some(words.clone())
+		if words.name == name and not name.isEmpty() then return words.clone()
 	end 'named'
-	return Option.none
+	throw Miss.notFound
 end 'parameterWords'
 
-// takenPart is part written as words say, or none where the target's part does not offer that.
-function takenPart(part ForeignPart, words PartWords, types FileTypes) returns Option with ForeignPart
-	if not offers(part, words: words, types: types) then return Option.none
+// takenPart is part written as words say. A target's part that does not offer that is a miss.
+function takenPart(part ForeignPart, words PartWords, types FileTypes) returns ForeignPart throws Miss
+	if not offers(part, words: words, types: types) then throw Miss.notFound
 	var convention = ast.Convention.convLet
 	for held in ast.Convention.allCases 'conventions'
 		if conventionWord(held).trim() == words.convention then convention = held
 	end 'conventions'
 	var taken = ForeignPart.passed(convention, typeText: words.typeText.clone())
 	taken.name = part.name.clone()
-	return Option.some(taken)
+	return taken
 end 'takenPart'
 
 // offers is whether the target's part may be written as words say: a mark takes one of its choices, and any other part what it is
 // or what its comment says instead.
 function offers(part ForeignPart, words PartWords, types FileTypes) returns bool
-	if part.mark.isSome() 'marked'
+	if part.mark.isMarked() 'marked'
 		for choice in part.choices 'choices'
 			if isChoice(choice, words: words, types: types) then return true
 		end 'choices'
@@ -254,7 +282,7 @@ function signatureWords(code String, isCalled bool) returns SignatureWords
 		end 'next'
 		part.push(word.clone())
 	end 'words'
-	if not result.isEmpty() then signature.result = Option.some(partWords(result, isNamed: false))
+	if not result.isEmpty() then signature.result = ResultWords.written(partWords(result, isNamed: false))
 	return signature
 end 'signatureWords'
 

@@ -99,6 +99,11 @@ public function dapRunGatedSession(mutates session S, consumes keeper GateKeeper
 	keeper.stop()
 end 'dapRunGatedSession'
 
+union LaunchStatus
+	unrefused
+	refused(reason String)
+end 'LaunchStatus'
+
 // DapClient drives one `maxon dap` over its stdio under Content-Length framing. A message read while the client waits for
 // another is kept, in arrival order, for a later wait: an event can arrive ahead of the response it follows
 // (`configurationDone` answers before its `stopped` event), so nothing read is dropped.
@@ -109,7 +114,7 @@ public type DapClient
 	var nextSequenceNumber as DapSequenceNumber
 	var stashed as StringArray
 	var asked as StringArray
-	var launchRefusal as Option with String
+	var launch as LaunchStatus
 	var adapterErrors as String
 
 	public static function start(binary FilePath = harness.testedCompilerPath(), environment Environment = Environment.inherit) returns DapClient
@@ -117,7 +122,7 @@ public type DapClient
 		var spawned = harness.spawnServer(binary, arguments: [DapCommandName], environment: environment, what: what)
 		let out = harness.serverOutput(spawned, what: what)
 		let errors = harness.ErrorRead.beside(spawned, what: what)
-		return Self{process: spawned, errors: errors, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0), asked: StringArray.create(0), launchRefusal: Option.none, adapterErrors: ""}
+		return Self{process: spawned, errors: errors, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0), asked: StringArray.create(0), launch: LaunchStatus.unrefused, adapterErrors: ""}
 	end 'start'
 
 	// release ends the adapter's input, which ends its session, and says whether it exited 0 in time.
@@ -179,7 +184,7 @@ public type DapClient
 			throw DapClientError.failed("sending `{command}` failed: {failure.explained()}")
 		end 'unsent'
 		let response = try self.awaitMessageMatching(function(doc) gives dapAnswersRequest(doc, seq: seq), wanted: "the response to `{command}`")
-		if command == LaunchCommand and not dapSuccess(response) then self.launchRefusal = Option.some(dapRefusalText(response))
+		if command == LaunchCommand and not dapSuccess(response) then self.launch = LaunchStatus.refused(dapRefusalText(response))
 		return response
 	end 'request'
 
@@ -222,7 +227,10 @@ public type DapClient
 	// failOnRefusedLaunch ends a wait for what only a launched program produces: a refused `launch` has none, so the wait
 	// would run to its deadline and fail with no cause.
 	function failOnRefusedLaunch(wanted String) throws DapClientError
-		if self.launchRefusal.isSome() then throw DapClientError.failed("the adapter refused `{LaunchCommand}`, so {wanted} cannot arrive: {self.launchRefusal.clone().unwrap()}")
+		match self.launch 'status'
+			unrefused then return
+			refused(reason) then throw DapClientError.failed("the adapter refused `{LaunchCommand}`, so {wanted} cannot arrive: {reason}")
+		end 'status'
 	end 'failOnRefusedLaunch'
 
 	// holdsEvent is whether an event of a kind has arrived and is kept unread: what the client knows of the order of a
@@ -544,15 +552,27 @@ function dapStringsOf(doc JsonDoc, key String, field String) returns StringArray
 	return values
 end 'dapStringsOf'
 
+public function pausedFrames(mutates client DapClient, threadId DapNumber) returns StringArray throws DapClientError
+	let arguments = dapThreadArguments(threadId)
+	_ = try client.request(PauseCommand, argumentsJson: arguments)
+	_ = try client.awaitEvent(StoppedEvent)
+	return dapStackFrameNames(try client.request(StackTraceCommand, argumentsJson: arguments))
+end 'pausedFrames'
+
 public function dapStackFrameNames(doc JsonDoc) returns StringArray
 	return dapStringsOf(doc, key: StackFramesKey, field: NameKey)
 end 'dapStackFrameNames'
 
+public union FramePath
+	unresolved
+	resolved(path String)
+end 'FramePath'
+
 public type DapFrameSource
 	public var name as String
-	public var path as Option with String
+	public var path as FramePath
 
-	public static function create(name String, path Option with String) returns DapFrameSource
+	public static function create(name String, path FramePath) returns DapFrameSource
 		return Self{name: name.clone(), path: path.clone()}
 	end 'create'
 end 'DapFrameSource'
@@ -560,14 +580,14 @@ end 'DapFrameSource'
 public typealias DapFrameSourceArray = Array with DapFrameSource
 
 // dapStackFrameSources are the source objects of the frames of a stack trace that have one: the name the sidecar records for the
-// file, and the path the adapter reads it from, none where it names none.
+// file, and the path the adapter reads it from where it names one.
 public function dapStackFrameSources(doc JsonDoc) returns DapFrameSourceArray
 	var sources = DapFrameSourceArray.create(0)
 	for node in dapListNodes(doc, key: StackFramesKey) 'eachFrame'
 		let source = try doc.getChild(node, key: SourceKey) otherwise continue 'eachFrame'
 		let name = try doc.getString(source, key: NameKey) otherwise panic("dap tests: the source of a frame carries no `{NameKey}`: {harness.jsonText(doc)}")
 		let path = try doc.getString(source, key: PathKey) otherwise ""
-		sources.push(DapFrameSource.create(name, path: Option.some(path.clone()) if not path.isEmpty() else Option.none))
+		sources.push(DapFrameSource.create(name, path: FramePath.unresolved if path.isEmpty() else FramePath.resolved(path.clone())))
 	end 'eachFrame'
 	return sources
 end 'dapStackFrameSources'
@@ -821,34 +841,40 @@ public let SingleProcessorEnv = "\{\"MAXON_MAX_PROCS\":\"1\"\}"
 // A walk over the gated call waits on the case, not on the clock: this bounds only a walk the case never releases.
 public let GatedWalkBudgetSeconds = 60
 
+union GateState
+	held(meeting harness.Rendezvous)
+	lifted
+
+	function release(consumes self)
+		match consumes self 'gate'
+			held(open) then open.close()
+			lifted then return
+		end 'gate'
+	end 'release'
+end 'GateState'
+
 // GateKeeper holds the rendezvous of a gate in a service, which ends it with the service: a session that holds a gate may be dropped
 // by a failure, and a rendezvous cannot be.
 public service GateKeeper implements Ends has stopPolicy Drain
-	var meeting as Option with harness.Rendezvous
+	var meeting as GateState
 
 	static function open() returns Self
-		return Self{meeting: Option.some(harness.Rendezvous.open())}
+		return Self{meeting: GateState.held(harness.Rendezvous.open())}
 	end 'open'
 
 	export function port() returns NetworkPort
 		return match self.meeting 'meeting'
-			some(held) gives held.port()
-			none gives panic("the gate was lifted before its port was asked")
+			held(open) gives open.port()
+			lifted gives panic("the gate was lifted before its port was asked")
 		end 'meeting'
 	end 'port'
 
 	export function lift(mutates self)
-		match consumes exchange(self.meeting, value: Option.none as Option with harness.Rendezvous) 'meeting'
-			some(held) then held.close()
-			none then return
-		end 'meeting'
+		exchange(self.meeting, value: GateState.lifted).release()
 	end 'lift'
 
 	function finish(consumes self)
-		match consumes self.meeting 'meeting'
-			some(held) then held.close()
-			none then return
-		end 'meeting'
+		self.meeting.release()
 	end 'finish'
 end 'GateKeeper'
 

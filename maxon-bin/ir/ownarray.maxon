@@ -1,10 +1,10 @@
 // runtimeCall is the call of the runtime entry symbol, by which lowering makes every one. An array that the entry may grow
 // (rtGrows) is given as one that may be written (ownArray), so no code that grows an array says so itself.
 function runtimeCall(mutates l Lowerer, dst Reg, symbol Rt, args RegList, routine ast.FuncID, proven bool, lends bool = false) returns Instr
-	return match consumes rtGrows(symbol) 'grows'
-		some(growth) gives growingCall(l, growth: growth, dst: dst, symbol: symbol, args: args, routine: routine, proven: proven, lends: lends)
-		none gives l.b.callRuntime(dst, symbol: symbol, args: args, routine: routine, proven: proven, lends: lends)
+	if let growth = try rtGrows(symbol) 'grows'
+		return growingCall(l, growth: growth, dst: dst, symbol: symbol, args: args, routine: routine, proven: proven, lends: lends)
 	end 'grows'
+	return l.b.callRuntime(dst, symbol: symbol, args: args, routine: routine, proven: proven, lends: lends)
 end 'runtimeCall'
 
 function growingCall(mutates l Lowerer, growth EntryGrowth, dst Reg, symbol Rt, args RegList, routine ast.FuncID, proven bool, lends bool) returns Instr
@@ -39,9 +39,8 @@ function ownArray(mutates l Lowerer, arr Reg, packed bool) returns Reg
 	let read = l.b.f.instrAt(at).clone()
 	if makesOwned(read) or makesRoom(read) then return arr
 	if read.op == Opcode.opLoadSlot 'slot'
-		match lentPlaceOf(l, slot: loadSlotSlot(read)) 'lent'
-			some(place) then return ownLent(l, at: place, arr: arr, packed: packed)
-			none then break
+		if let place = try lentPlaceOf(l, slot: loadSlotSlot(read)) 'lent'
+			return ownLent(l, at: place, arr: arr, packed: packed)
 		end 'lent'
 		let d = newReg(l, kind: IrKind.kindManaged)
 		emit(l, i: newOwnSlot(d, slot: loadSlotSlot(read), src: arr, packed: packed))
@@ -120,12 +119,12 @@ function definedAt(l Lowerer, r Reg) returns Count
 	return l.b.f.instrs.count()
 end 'definedAt'
 
-// lentPlaceOf is the place among the lent places whose variable has the slot, or none for the slot of any other variable.
-function lentPlaceOf(l Lowerer, slot Count) returns Option with Count
+// lentPlaceOf is the place among the lent places whose variable has the slot.
+function lentPlaceOf(l Lowerer, slot Count) returns Count throws Miss
 	var i = l.lentPlaces.count()
 	while i > 0 'places'
 		i = i - 1
-		if l.lentPlaceAt(i).slot == slot then return Option.some(i)
+		if l.lentPlaceAt(i).slot == slot then return i
 	end 'places'
-	return Option.none
+	throw Miss.notFound
 end 'lentPlaceOf'

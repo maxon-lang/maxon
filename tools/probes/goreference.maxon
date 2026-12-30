@@ -3,6 +3,18 @@
 // whose verdicts are compared with the library's: sound data must read the same, and a difference on damaged data is
 // counted by its kind.
 
+union GoReference
+	unavailable
+	built(value FilePath)
+
+	function available() returns bool
+		return match self 'state'
+			unavailable gives false
+			built gives true
+		end 'state'
+	end 'available'
+end 'GoReference'
+
 // referenceSource is the Go program, below the checkout.
 let referenceSource = "tools/probes/goreference"
 
@@ -10,18 +22,24 @@ let goBuildDeadlineMs = 600000 as WaitDeadlineMs
 
 let referenceDeadlineMs = 120000 as WaitDeadlineMs
 
-// buildReference builds the Go program into `directory`, or gives none where no `go` is on the PATH.
-function buildReference(root FilePath, directory FilePath) returns Option with FilePath throws Failure
+union ReferenceError implements Error
+	missingGo
+	failed(reason Failure)
+end 'ReferenceError'
+
+function buildReference(root FilePath, directory FilePath) returns FilePath throws ReferenceError
 	let program = directory.join("goreference{executableSuffix()}")
 	var build = Launch.make(Executable.name("go"), arguments: ["build", "-o", program.path.clone(), "."], deadline: goBuildDeadlineMs)
 	build.directory = WorkingDirectory.at(root.join(referenceSource))
-	var config = try build.configuration()
+	var config = try build.configuration() otherwise (reason) 'invalid'
+		throw ReferenceError.failed(reason)
+	end 'invalid'
 	let output = try config.run() otherwise (e) 'unstarted'
-		if isMissingExecutable(e) then return Option.none
-		throw fail("go build of {referenceSource}: {e.displayReason()}")
+		if isMissingExecutable(e) then throw ReferenceError.missingGo
+		throw ReferenceError.failed(fail("go build of {referenceSource}: {e.displayReason()}"))
 	end 'unstarted'
-	if exitStatusOf(output.status) != 0 then throw fail("go build of {referenceSource}: {endingOf(output.status)}\n{output.stderr}")
-	return Option.some(program)
+	if exitStatusOf(output.status) != 0 then throw ReferenceError.failed(fail("go build of {referenceSource}: {endingOf(output.status)}\n{output.stderr}"))
+	return program
 end 'buildReference'
 
 function isMissingExecutable(error MxSubprocessError) returns bool
@@ -59,29 +77,29 @@ let writeOrdersFlag = "--write"
 
 // The cases that wait for the Go program, and the archives that it is to write. Without one, none are kept.
 type ReferenceBatch
-	var program as Option with FilePath
+	var program as GoReference
 	var cases as ReferenceCases
 	var orders as ZipOrders
 
-	static function create(consumes program Option with FilePath) returns Self
+	static function create(consumes program GoReference) returns Self
 		return Self{program: program, cases: ReferenceCases.create(0), orders: ZipOrders.create(0)}
 	end 'create'
 
 	function order(mutates self, consumes order ZipOrder)
-		if not self.program.isSome() then return
+		if not self.program.available() then return
 		self.orders.push(order)
 	end 'order'
 
 	function add(mutates self, kind DataFormat, consumes bytes ByteArray, mine ArchiveReading, sound bool, what String)
-		if not self.program.isSome() then return
+		if not self.program.available() then return
 		self.cases.push(ReferenceCase.make(kind, bytes: bytes, mine: mine, sound: sound, what: what))
 	end 'add'
 
 	// run has the Go program take `given` and make `made`, both files of the working directory.
 	function run(flags StringArray, given FilePath, made FilePath) throws Failure
 		let built = match self.program 'program'
-			some(path) gives path.clone()
-			none panic("ReferenceBatch.run: cases were kept for no program")
+			built(path) gives path.clone()
+			unavailable panic("ReferenceBatch.run: cases were kept for no program")
 		end 'program'
 		var arguments = flags.clone()
 		arguments.append([given.path.clone(), made.path.clone()])

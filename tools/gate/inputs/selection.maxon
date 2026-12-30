@@ -38,18 +38,18 @@ function severalArguments(line String) returns bool
 	return false
 end 'severalArguments'
 
-function topic(body String) returns Option with Topic
+function topic(body String) returns Topic throws Miss
 	let text = body.toLower()
-	if mentions(text, terms: [".rawvalue", "enum-struct-backing", "enum-nested-backing", "enum-function-backing"]) then return Option.some(Topic.rawValueUse)
-	if mentions(text, terms: ["constant", "field-default", "fold-const", "static let "]) then return Option.some(Topic.constant)
-	if mentions(text, terms: ["tuple", "inline-record", "declared-record", "let ("]) then return Option.some(Topic.tuple)
-	if text.contains("closure-capture") or (text.contains("function(") and text.contains(") gives")) then return Option.some(Topic.closure)
-	if mentions(text, terms: ["conformance", "generic-instance"]) then return Option.some(Topic.generic)
+	if mentions(text, terms: [".rawvalue", "enum-struct-backing", "enum-nested-backing", "enum-function-backing"]) then return Topic.rawValueUse
+	if mentions(text, terms: ["constant", "field-default", "fold-const", "static let "]) then return Topic.constant
+	if mentions(text, terms: ["tuple", "inline-record", "declared-record", "let ("]) then return Topic.tuple
+	if text.contains("closure-capture") or (text.contains("function(") and text.contains(") gives")) then return Topic.closure
+	if mentions(text, terms: ["conformance", "generic-instance"]) then return Topic.generic
 	var afterMatch = false
 	var arm = false
 	var number = false
 	for line in text.lines() 'lines'
-		if line.contains(",") and severalArguments(line) then return Option.some(Topic.generic)
+		if line.contains(",") and severalArguments(line) then return Topic.generic
 		if afterMatch and line.contains("(") and (line.contains(") then") or line.contains(") gives")) then arm = true
 		afterMatch = line.contains("match ")
 		if line.contains("print") 'output'
@@ -57,11 +57,11 @@ function topic(body String) returns Option with Topic
 			if mentions(tail, terms: ["number", "float", "integer"]) then number = true
 		end 'output'
 	end 'lines'
-	if arm or mentions(text, terms: ["match-payload", "match-owned", "match-binding"]) then return Option.some(Topic.payload)
-	if mentions(text, terms: ["float-type", "float-compare", "range-", "type-cast", "as int(", "is int(", "as float(", "is float("]) then return Option.some(Topic.rangeCast)
-	if number or mentions(text, terms: ["format", "tostring(", "tohex(", "todecimal(", "decimal(", "hexadecimal("]) then return Option.some(Topic.formatting)
-	if mentions(text, terms: ["lazy", "default", "otherwise: "]) then return Option.some(Topic.defaultValue)
-	return Option.none
+	if arm or mentions(text, terms: ["match-payload", "match-owned", "match-binding"]) then return Topic.payload
+	if mentions(text, terms: ["float-type", "float-compare", "range-", "type-cast", "as int(", "is int(", "as float(", "is float("]) then return Topic.rangeCast
+	if number or mentions(text, terms: ["format", "tostring(", "tohex(", "todecimal(", "decimal(", "hexadecimal("]) then return Topic.formatting
+	if mentions(text, terms: ["lazy", "default", "otherwise: "]) then return Topic.defaultValue
+	throw Miss.notFound
 end 'topic'
 
 // This is a filter for trusted checkout programs. A fixture dependent on the host cannot supply a stable output.
@@ -125,18 +125,18 @@ type Pool
 		return Pool{group: group.clone(), seen: seen, excluded: 0, duplicate: 0, eligible: Candidates.create(0), fixtures: Candidates.create(0)}
 	end 'make'
 
-	function add(mutates self, consumes value Option with Program)
-		if not value.isSome() 'excluded'
-			excluded = next(excluded)
-			return
-		end 'excluded'
-		var p = value.unwrap()
+	function exclude(mutates self)
+		excluded = next(excluded)
+	end 'exclude'
+
+	function add(mutates self, consumes value Program)
+		var p = value
 		var digest = Digest.create(HashAlgorithm.sha256)
 		var fixture = false
 		var main = false
 		for file in p.files 'files'
 			if group == libraryRoot and file.text.contains("__") 'private'
-				excluded = next(excluded)
+				self.exclude()
 				return
 			end 'private'
 			if p.run and usesHost(file.text, benchmark: p.args.count() > 0) then fixture = true
@@ -144,7 +144,7 @@ type Pool
 			digest.update("{file.name}\0{file.text.byteLength()}\0{file.text}".toByteArray())
 		end 'files'
 		if p.run and (not main or (fixture and group != libraryRoot)) 'unsafe'
-			excluded = next(excluded)
+			self.exclude()
 			return
 		end 'unsafe'
 		let identity = Hex.encode(digest.finalize())
@@ -179,9 +179,8 @@ function byTopic(items Candidates, mutates selected Programs, limit Count) retur
 		for part in items.get(i).program.files 'files'
 			body = "{body}\n{part.text}"
 		end 'files'
-		let found = topic(body)
-		if not found.isSome() then continue 'items'
-		let at = found.unwrap().ordinal as Count
+		let found = try topic(body) otherwise continue 'items'
+		let at = found.ordinal as Count
 		if not order.contains(at) then order.push(at)
 		(try buckets.get(at) otherwise panic("a topic without a bucket")).push(i)
 	end 'items'

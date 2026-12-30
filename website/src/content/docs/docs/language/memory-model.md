@@ -100,8 +100,7 @@ Programs use the safe library types built on them: `Array`, `File`, `Directory`,
 `Scheduler`, `Clock`, `Console`, `Math` and `HeapStats`.
 
 A plain enum value comes from `Enum.fromRawValue(raw)`, which throws `noSuchRawValue` for a value no case carries,
-and a union value from its case constructor; a cast from an integer is **E3009**. A value that may be absent is a
-union with an absent case, such as the library's `Option`.
+and a union value from its case constructor; a cast from an integer is **E3009**.
 
 ### Stacks
 

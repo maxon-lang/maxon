@@ -31,6 +31,27 @@ export enum AddressEffect
 	mixes
 end 'AddressEffect'
 
+// FormTwin is the form that stands in the place of another in a second encoding or width, where a form has one.
+export union FormTwin
+	twinless
+	twinned(form String)
+
+	export function isTwinned() returns bool
+		return match self 'twin'
+			twinless gives false
+			twinned(_) gives true
+		end 'twin'
+	end 'isTwinned'
+
+	// held is for a caller that has found the twin; what names it for the panic otherwise.
+	export function held(what String) returns String
+		return match self 'twin'
+			twinless gives panic("isa: no {what}")
+			twinned(form) gives form.clone()
+		end 'twin'
+	end 'held'
+end 'FormTwin'
+
 // Form is what the machine IR asks of one form: its register operands in machine order (the definition, then the operand a
 // two-address form reuses, then the others it reads), the registers it reads and writes that no operand names, as masks over
 // the target's register file, its effects, what it does with an address into the stack, and the names of its twins.
@@ -62,12 +83,12 @@ export type Form
 	export var addressOperands as Count
 	export var stackOperands as Count
 	export var addressRegisters as RegMask
-	export var vexTwin as Option with String
-	export var wideTwin as Option with String
+	export var vexTwin as FormTwin
+	export var wideTwin as FormTwin
 
 	// named is a form of a name with no operands, effects or twins, which the instruction set's own sets.
 	export static function named(consumes name String) returns Form
-		return Form{name: name, operands: 0, vectorOperands: 0, defines: false, reuses: false, commutes: false, call: false, ret: false, patchField: false, rematerializable: false, setsFlags: false, readsFlags: false, readsMemory: false, writesMemory: false, fixedUses: 0, fixedDefs: 0, clobbers: 0, addressEffect: AddressEffect.none, addressUnit: 0, addressOperands: 0, stackOperands: 0, addressRegisters: 0, vexTwin: Option.none, wideTwin: Option.none}
+		return Form{name: name, operands: 0, vectorOperands: 0, defines: false, reuses: false, commutes: false, call: false, ret: false, patchField: false, rematerializable: false, setsFlags: false, readsFlags: false, readsMemory: false, writesMemory: false, fixedUses: 0, fixedDefs: 0, clobbers: 0, addressEffect: AddressEffect.none, addressUnit: 0, addressOperands: 0, stackOperands: 0, addressRegisters: 0, vexTwin: FormTwin.twinless, wideTwin: FormTwin.twinless}
 	end 'named'
 end 'Form'
 
@@ -125,20 +146,17 @@ export type Named
 		return roles.contains(role)
 	end 'has'
 
-	// form is the form of a role, none where no row names it.
-	export function form(role NamedRole) returns Option with String
+	// form is the form of a role, a miss where no row names it.
+	export function form(role NamedRole) returns String throws Miss
 		for (i, r) in roles.enumerated() 'roles'
-			if r == role then return Option.some((try forms.get(i) otherwise panic("isa: a role with no form")).clone())
+			if r == role then return (try forms.get(i) otherwise panic("isa: a role with no form")).clone()
 		end 'roles'
-		return Option.none
+		throw Miss.notFound
 	end 'form'
 
 	// names is whether a row names given the form of a role.
 	export function names(role NamedRole, given String) returns bool
-		return match form(role) 'named'
-			some(f) gives f == given
-			none gives false
-		end 'named'
+		return try (form(role) == given) otherwise false
 	end 'names'
 end 'Named'
 
@@ -161,28 +179,69 @@ export enum Role
 	imm
 end 'Role'
 
+// ParamLetter is the field of the machine instruction that holds a parameter, which a register's parameter alone has.
+export union ParamLetter
+	unlettered
+	lettered(letter String)
+
+	export function holds(wanted String) returns bool
+		return match self 'field'
+			unlettered gives false
+			lettered(letter) gives letter == wanted
+		end 'field'
+	end 'holds'
+end 'ParamLetter'
+
+// ParamType is the Maxon type of a parameter, which a displacement's and an immediate's alone has.
+export union ParamType
+	untyped
+	typed(ty String)
+
+	export function isTyped() returns bool
+		return match self 'maxon'
+			untyped gives false
+			typed(_) gives true
+		end 'maxon'
+	end 'isTyped'
+
+	export function holds(wanted String) returns bool
+		return match self 'maxon'
+			untyped gives false
+			typed(ty) gives ty == wanted
+		end 'maxon'
+	end 'holds'
+
+	// held is for a caller that has found the parameter typed.
+	export function held() returns String
+		return match self 'maxon'
+			untyped gives panic("isa: a parameter of no type")
+			typed(ty) gives ty.clone()
+		end 'maxon'
+	end 'held'
+end 'ParamType'
+
 // ShapeParam is one parameter of an encoder: its name, its role, for a register the field of the machine instruction that
 // holds it (a, b or c) and whether it is a vector one, and for a displacement or an immediate its Maxon type.
 export type ShapeParam
 	export var name as String
 	export var role as Role
-	export var letter as Option with String
+	export var letter as ParamLetter
 	export var vector as bool
-	export var ty as Option with String
+	export var ty as ParamType
 
 	// register is the parameter of a register, in the field of its letter.
 	export static function register(consumes name String, role Role, consumes letter String, vector bool) returns ShapeParam
-		return ShapeParam{name: name, role: role, letter: Option.some(letter), vector: vector, ty: Option.none}
+		return ShapeParam{name: name, role: role, letter: ParamLetter.lettered(letter), vector: vector, ty: ParamType.untyped}
 	end 'register'
 
 	// typed is the parameter of a displacement or an immediate, of its Maxon type.
 	export static function typed(consumes name String, role Role, consumes ty String) returns ShapeParam
-		return ShapeParam{name: name, role: role, letter: Option.none, vector: false, ty: Option.some(ty)}
+		return ShapeParam{name: name, role: role, letter: ParamLetter.unlettered, vector: false, ty: ParamType.typed(ty)}
 	end 'typed'
 
 	// untyped is the parameter of a condition or a reference, which is neither a register nor a value of a Maxon type.
 	export static function untyped(consumes name String, role Role) returns ShapeParam
-		return ShapeParam{name: name, role: role, letter: Option.none, vector: false, ty: Option.none}
+		return ShapeParam{name: name, role: role, letter: ParamLetter.unlettered, vector: false, ty: ParamType.untyped}
 	end 'untyped'
 end 'ShapeParam'
 

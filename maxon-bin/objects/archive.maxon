@@ -49,6 +49,12 @@ end 'ArchiveMember'
 
 typealias ArchiveMembers = Array with ArchiveMember
 
+// LongNames is an archive's table of long member names, as far as one has been passed.
+union LongNames
+	untabled
+	tabled(span target.FileSpan)
+end 'LongNames'
+
 function isArchive(file ByteArray, image target.FileSpan) returns bool
 	return startsAt(file, span: image, at: 0, prefix: archiveMagic)
 end 'isArchive'
@@ -63,19 +69,19 @@ end 'memberNumber'
 // are taken from the budget.
 function archiveMembersOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns ArchiveMembers throws target.FieldError
 	var members = ArchiveMembers.create(0)
-	var longNames = Option.none as Option with target.FileSpan
+	var longNames = LongNames.untabled
 	var at = archiveMagicBytes
 	while at < image.length 'members'
 		let entry = try archiveEntryAt(file, image: image, at: at)
 		at = entry.next
 		if entry.written == longNamesMember 'table'
-			longNames = Option.some(entry.data.clone())
+			longNames = LongNames.tabled(entry.data.clone())
 			continue 'members'
 		end 'table'
-		match consumes try archiveMemberOf(file, entry: entry, longNames: longNames, budget: budget) 'member'
-			some(member) then members.push(member)
-			none then continue 'members'
-		end 'member'
+		if isSymbolMapEntry(entry.written) then continue 'members'
+		let member = try archiveMemberOf(file, entry: entry, longNames: longNames, budget: budget)
+		if member.name.startsWith(bsdSymbolMapPrefix) then continue 'members'
+		members.push(member)
 	end 'members'
 	return members
 end 'archiveMembersOf'
@@ -109,15 +115,19 @@ function headedMember(written String) returns String
 	return "the member '{shownName(written)}'"
 end 'headedMember'
 
-// archiveMemberOf is the member that an entry names, none for a symbol map.
-function archiveMemberOf(file ByteArray, entry ArchiveEntry, longNames Option with target.FileSpan, mutates budget NameBudget) returns Option with ArchiveMember throws target.FieldError
+// isSymbolMapEntry is whether an entry is, by the name that its header writes, a symbol map of GNU's or COFF's.
+function isSymbolMapEntry(written String) returns bool
+	return written == symbolMapMember or written == symbolMap64Member or written.startsWith(specialMemberPrefix)
+end 'isSymbolMapEntry'
+
+// archiveMemberOf is the member that an entry names, which is BSD's symbol map where its name says so.
+function archiveMemberOf(file ByteArray, entry ArchiveEntry, longNames LongNames, mutates budget NameBudget) returns ArchiveMember throws target.FieldError
 	let written = entry.written.clone()
 	let header = entry.header.clone()
 	let data = entry.data.clone()
 	var name = written.clone()
 	var bytes = data.clone()
 	if written.startsWith("/") 'slashed'
-		if written == symbolMapMember or written == symbolMap64Member or written.startsWith(specialMemberPrefix) then return Option.none
 		let offset = try decimalNumber(withoutFirstByte(written), what: "the offset of the long name of {headedMember(written)}", at: header.start)
 		name = try longName(file, longNames: longNames, offset: offset, header: header, what: "the long name of {headedMember(written)}")
 	end 'slashed' else if written.startsWith(bsdLongNamePrefix) 'bsd'
@@ -129,17 +139,16 @@ function archiveMemberOf(file ByteArray, entry ArchiveEntry, longNames Option wi
 	end 'gnu'
 	// A symbol map's name is charged too: a long one of the table may be named by every member.
 	try budget.charge(name, at: header.start)
-	if name.startsWith(bsdSymbolMapPrefix) then return Option.none
-	return Option.some(ArchiveMember.make(name, header: header, span: bytes))
+	return ArchiveMember.make(name, header: header, span: bytes)
 end 'archiveMemberOf'
 
 // longName is the name at an offset into the table of long names, which GNU's form ends with a slash and a line feed and
 // COFF's with a NUL.
-function longName(file ByteArray, longNames Option with target.FileSpan, offset Count, header target.FileSpan, what String) returns String throws target.FieldError
+function longName(file ByteArray, longNames LongNames, offset Count, header target.FileSpan, what String) returns String throws target.FieldError
 	var table as target.FileSpan
 	match longNames 'table'
-		some(found) then table = found.clone()
-		none then throw target.FieldError.impossible("{what} in an archive without a table of them", at: header.start)
+		tabled(span) then table = span.clone()
+		untabled then throw target.FieldError.impossible("{what} in an archive without a table of them", at: header.start)
 	end 'table'
 	let rest = try spanFrom(table, at: offset, what: what)
 	var text = ByteArray.create(0)
@@ -166,38 +175,29 @@ end 'ArchiveSymbol'
 
 typealias ArchiveSymbols = Array with ArchiveSymbol
 
-// archiveSymbolMapOf is the symbol map of the archive at a span, none where it has none. The maps stand before every member:
-// COFF's second is taken where there is one, else GNU's in 64 bits, else the first, which both write.
-function archiveSymbolMapOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns Option with ArchiveSymbols throws target.FieldError
-	var first = Option.none as Option with target.FileSpan
-	var second = Option.none as Option with target.FileSpan
-	var wide = Option.none as Option with target.FileSpan
+typealias MapSpans = Array with target.FileSpan
+
+// archiveSymbolMapOf are the names of the symbol map of the archive at a span, none where it has no map. The maps stand before
+// every member: COFF's second is taken where there is one, else GNU's in 64 bits, else the first, which both write.
+function archiveSymbolMapOf(file ByteArray, image target.FileSpan, mutates budget NameBudget) returns ArchiveSymbols throws target.FieldError
+	var narrow = MapSpans.create(0)
+	var wide = MapSpans.create(0)
 	var at = archiveMagicBytes
 	while at < image.length 'maps'
 		let entry = try archiveEntryAt(file, image: image, at: at)
 		at = entry.next
 		if entry.written == symbolMap64Member 'wide'
-			wide = Option.some(entry.data.clone())
-		end 'wide' else if entry.written != symbolMapMember 'member'
+			wide.push(entry.data.clone())
+		end 'wide' else if entry.written == symbolMapMember 'narrow'
+			narrow.push(entry.data.clone())
+		end 'narrow' else 'member'
 			break 'maps'
-		end 'member' else if first.isSome() 'second'
-			second = Option.some(entry.data.clone())
-		end 'second' else 'first'
-			first = Option.some(entry.data.clone())
-		end 'first'
+		end 'member'
 	end 'maps'
-	match second 'coff'
-		some(data) then return Option.some(try coffSymbolMap(file, data: data, budget: budget))
-		none then break
-	end 'coff'
-	match wide 'wide'
-		some(data) then return Option.some(try gnuSymbolMap(file, data: data, width: target.u64FieldBytes, budget: budget))
-		none then break
-	end 'wide'
-	match first 'gnu'
-		some(data) then return Option.some(try gnuSymbolMap(file, data: data, width: target.u32FieldBytes, budget: budget))
-		none then return Option.none
-	end 'gnu'
+	if narrow.count() > 1 then return try coffSymbolMap(file, data: narrow.last(), budget: budget)
+	if not wide.isEmpty() then return try gnuSymbolMap(file, data: wide.last(), width: target.u64FieldBytes, budget: budget)
+	if not narrow.isEmpty() then return try gnuSymbolMap(file, data: narrow.first(), width: target.u32FieldBytes, budget: budget)
+	return ArchiveSymbols.create(0)
 end 'archiveSymbolMapOf'
 
 // What an error of a symbol map says it was reading.

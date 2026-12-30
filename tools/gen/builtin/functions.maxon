@@ -116,7 +116,7 @@ type ConstantOperand
 		end 'index'
 		let spec = cut.rest()
 		let span = Cut.of(spec, separator: rangeSeparator)
-		if span.after.isSome() 'range'
+		if span.after.isWritten() 'range'
 			let least = try tsv.unsigned(span.before, line: row.line) otherwise (error) 'least'
 				throw FunctionError.cell(path.clone(), error: error)
 			end 'least'
@@ -148,64 +148,140 @@ function parseTargetNames(value String, fact String, row tsv.Row, path String) r
 	return names
 end 'parseTargetNames'
 
-// FunctionRow is a function row: the cells of a built-in function or method, a list's words apart, with its raw row's. A cell
-// or a fact that the row leaves out is none.
+// Width is the width of an access that a row writes, or leaves out.
+union Width
+	unwritten
+	written(bytes FullRangeInt)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+
+	// held is for a caller that has found it written; what names it for the panic otherwise.
+	function held(what String) returns FullRangeInt
+		return match self 'written'
+			unwritten gives panic("builtin: no {what}")
+			written(bytes) gives bytes
+		end 'written'
+	end 'held'
+end 'Width'
+
+// TargetList is the systems or the architectures that a row names, or leaves out.
+union TargetList
+	unwritten
+	written(names StringArray)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+
+	function sameAs(other TargetList) returns bool
+		return match self 'written'
+			unwritten gives not other.isWritten()
+			written(names) gives other.holds(names)
+		end 'written'
+	end 'sameAs'
+
+	function holds(wanted StringArray) returns bool
+		return match self 'written'
+			unwritten gives false
+			written(names) gives names == wanted
+		end 'written'
+	end 'holds'
+
+	// held is for a caller that has found it written; what names it for the panic otherwise.
+	function held(what String) returns StringArray
+		return match self 'written'
+			unwritten gives panic("builtin: no {what}")
+			written(names) gives names.clone()
+		end 'written'
+	end 'held'
+end 'TargetList'
+
+// ConstantSaid is the constant operand that a row writes, or leaves out.
+union ConstantSaid
+	unwritten
+	written(operand ConstantOperand)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+
+	// held is for a caller that has found it written; what names it for the panic otherwise.
+	function held(what String) returns ConstantOperand
+		return match self 'written'
+			unwritten gives panic("builtin: no {what}")
+			written(operand) gives operand.clone()
+		end 'written'
+	end 'held'
+end 'ConstantSaid'
+
+// FunctionRow is a function row: the cells of a built-in function or method, a list's words apart, with its raw row's.
 type FunctionRow
 	export var source as String
 	export var help as String
 	export var message as String
-	export var owner as Option with String
+	export var owner as tsv.CellText
 	export var name as String
 	export var isStatic as bool
-	export var receiver as Option with String
+	export var receiver as tsv.CellText
 	export var params as StringArray
-	export var result as Option with String
-	export var generic as Option with String
+	export var result as tsv.CellText
+	export var generic as tsv.CellText
 	export var bounds as StringArray
-	export var thrown as Option with String
+	export var thrown as tsv.CellText
 	export var intrinsic as String
 	export var lends as bool
 	export var place as bool
-	export var field as Option with String
+	export var field as tsv.CellText
 	export var checked as bool
-	export var first as Option with String
+	export var first as tsv.CellText
 	export var mayOverlap as bool
 	export var runtimeOnly as bool
 	export var diverges as bool
 	export var needsAvx2 as bool
 	export var atCall as bool
-	export var instead as Option with String
+	export var instead as tsv.CellText
 	export var raw as bool
-	export var rawSurface as Option with Surface
+	export var rawSurface as DoorSaid
 	export var rawHidden as bool
-	export var requirement as Option with String
-	export var count as Option with String
-	export var measure as Option with String
-	export var width as Option with FullRangeInt
-	export var proven as Option with String
-	export var spans as Option with String
+	export var requirement as tsv.CellText
+	export var count as tsv.CellText
+	export var measure as tsv.CellText
+	export var width as Width
+	export var proven as tsv.CellText
+	export var spans as tsv.CellText
 	export var whole as Ints
-	export var entry as Option with String
-	export var reaches as Option with String
-	export var lower as Option with String
-	export var resultOf as Option with String
-	export var resultParts as Option with String
-	export var constant as Option with ConstantOperand
-	export var on as Option with StringArray
-	export var arch as Option with StringArray
-	export var waits as Option with String
+	export var entry as tsv.CellText
+	export var reaches as tsv.CellText
+	export var lower as tsv.CellText
+	export var resultOf as tsv.CellText
+	export var resultParts as tsv.CellText
+	export var constant as ConstantSaid
+	export var on as TargetList
+	export var arch as TargetList
+	export var waits as tsv.CellText
 	export var familyFacts as StringArray
 
 	static function fromRow(row tsv.Row, path String) returns FunctionRow throws FunctionError
 		let help = row.text(10).trim().clone() if row.count() == 11 else ""
-		var f = FunctionRow{source: "{path}:{row.line}", help: help, message: "", owner: row.optional(1), name: row.column(2), isStatic: false, receiver: Option.none, params: paramList(row.column(4)), result: row.optional(5), generic: Option.none, bounds: StringArray.create(0), thrown: row.optional(6), intrinsic: row.column(7), lends: false, place: false, field: Option.none, checked: false, first: Option.none, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, atCall: false, instead: row.optional(9), raw: false, rawSurface: Option.none, rawHidden: false, requirement: Option.none, count: Option.none, measure: Option.none, width: Option.none, proven: Option.none, spans: Option.none, whole: Ints.create(0), entry: Option.none, reaches: Option.none, lower: Option.none, resultOf: Option.none, resultParts: Option.none, constant: Option.none, on: Option.none, arch: Option.none, waits: Option.none, familyFacts: StringArray.create(0)}
+		var f = FunctionRow{source: "{path}:{row.line}", help: help, message: "", owner: row.cell(1), name: row.column(2), isStatic: false, receiver: tsv.CellText.unwritten, params: paramList(row.column(4)), result: row.cell(5), generic: tsv.CellText.unwritten, bounds: StringArray.create(0), thrown: row.cell(6), intrinsic: row.column(7), lends: false, place: false, field: tsv.CellText.unwritten, checked: false, first: tsv.CellText.unwritten, mayOverlap: false, runtimeOnly: false, diverges: false, needsAvx2: false, atCall: false, instead: row.cell(9), raw: false, rawSurface: DoorSaid.unwritten, rawHidden: false, requirement: tsv.CellText.unwritten, count: tsv.CellText.unwritten, measure: tsv.CellText.unwritten, width: Width.unwritten, proven: tsv.CellText.unwritten, spans: tsv.CellText.unwritten, whole: Ints.create(0), entry: tsv.CellText.unwritten, reaches: tsv.CellText.unwritten, lower: tsv.CellText.unwritten, resultOf: tsv.CellText.unwritten, resultParts: tsv.CellText.unwritten, constant: ConstantSaid.unwritten, on: TargetList.unwritten, arch: TargetList.unwritten, waits: tsv.CellText.unwritten, familyFacts: StringArray.create(0)}
 		let receiverCell = row.column(3)
 		if receiverCell != tsv.noneCell 'receiver'
 			let receiver = try Receiver.fromRawValue(receiverCell) otherwise throw FunctionError.cell(path.clone(), error: row.notWord(3, words: receiverWords()))
 			match receiver 'taken'
 				ofType then f.isStatic = true
 				mutates or
-				consumes then f.receiver = Option.some(receiver.rawValue.clone())
+				consumes then f.receiver = tsv.CellText.written(receiver.rawValue.clone())
 			end 'taken'
 		end 'receiver'
 		var said = StringArray.create(0)
@@ -223,7 +299,7 @@ type FunctionRow
 	function readFact(mutates self, w String, row tsv.Row, path String) throws FunctionError
 		let fact = Cut.of(w, separator: factSeparator)
 		let key = fact.before.clone()
-		if not fact.after.isSome() 'flag'
+		if not fact.after.isWritten() 'flag'
 			if key == checkedFact then checked = true
 			if key == mayOverlapFact then mayOverlap = true
 			if key == runtimeOnlyFact then runtimeOnly = true
@@ -241,29 +317,29 @@ type FunctionRow
 			message = value.clone()
 			return
 		end 'message'
-		if key == genericFact then generic = Option.some(value.replace(boundSeparator, with: wordSeparator))
+		if key == genericFact then generic = tsv.CellText.written(value.replace(boundSeparator, with: wordSeparator))
 		if key == boundFact then bounds.push(value.replace(boundSeparator, with: wordSeparator))
-		if key == fieldFact then field = Option.some(value.clone())
-		if key == firstFact then first = Option.some(value.clone())
-		if key == requiresFact then requirement = Option.some(value.clone())
-		if key == countFact then count = Option.some(value.clone())
-		if key == measureFact then measure = Option.some(value.clone())
-		if key == provenFact then proven = Option.some(value.clone())
-		if key == spansFact then spans = Option.some(value.clone())
-		if key == entryFact then entry = Option.some(value.clone())
-		if key == reachesFact then reaches = Option.some(value.clone())
-		if key == lowerFact then lower = Option.some(value.clone())
-		if key == resultOfFact then resultOf = Option.some(value.clone())
-		if key == resultPartsFact then resultParts = Option.some(value.clone())
-		if key == constantFact then constant = Option.some(try ConstantOperand.parse(value, row: row, path: path))
-		if key == onFact then on = Option.some(try parseTargetNames(value, fact: onFact, row: row, path: path))
-		if key == archFact then arch = Option.some(try parseTargetNames(value, fact: archFact, row: row, path: path))
-		if key == waitsFact then waits = Option.some(value.clone())
+		if key == fieldFact then field = tsv.CellText.written(value.clone())
+		if key == firstFact then first = tsv.CellText.written(value.clone())
+		if key == requiresFact then requirement = tsv.CellText.written(value.clone())
+		if key == countFact then count = tsv.CellText.written(value.clone())
+		if key == measureFact then measure = tsv.CellText.written(value.clone())
+		if key == provenFact then proven = tsv.CellText.written(value.clone())
+		if key == spansFact then spans = tsv.CellText.written(value.clone())
+		if key == entryFact then entry = tsv.CellText.written(value.clone())
+		if key == reachesFact then reaches = tsv.CellText.written(value.clone())
+		if key == lowerFact then lower = tsv.CellText.written(value.clone())
+		if key == resultOfFact then resultOf = tsv.CellText.written(value.clone())
+		if key == resultPartsFact then resultParts = tsv.CellText.written(value.clone())
+		if key == constantFact then constant = ConstantSaid.written(try ConstantOperand.parse(value, row: row, path: path))
+		if key == onFact then on = TargetList.written(try parseTargetNames(value, fact: onFact, row: row, path: path))
+		if key == archFact then arch = TargetList.written(try parseTargetNames(value, fact: archFact, row: row, path: path))
+		if key == waitsFact then waits = tsv.CellText.written(value.clone())
 		if key == widthFact or key == wholeFact 'number'
 			let n = try tsv.integer(value, line: row.line) otherwise (error) 'integer'
 				throw FunctionError.cell(path.clone(), error: error)
 			end 'integer'
-			if key == widthFact then width = Option.some(n)
+			if key == widthFact then width = Width.written(n)
 			if key == wholeFact then whole.push(n)
 			return
 		end 'number'
@@ -274,24 +350,24 @@ type FunctionRow
 	// key is how a message names the row: its owner and its name, a free function's name after the dot alone.
 	export function key() returns String
 		return match owner 'owner'
-			some(ownerKey) gives "{ownerKey}.{name}"
-			none gives ".{name}"
+			written(ownerKey) gives "{ownerKey}.{name}"
+			unwritten gives ".{name}"
 		end 'owner'
 	end 'key'
 
 	// methodOwner is the owner of a row that the caller knows is a method.
 	function methodOwner() returns String
 		return match owner 'owner'
-			some(ownerKey) gives ownerKey.clone()
-			none gives panic("builtin: {name} is a free function, where a method is wanted")
+			written(ownerKey) gives ownerKey.clone()
+			unwritten gives panic("builtin: {name} is a free function, where a method is wanted")
 		end 'owner'
 	end 'methodOwner'
 
 	// receiverConvention is how a method takes its receiver: let, where its receiver cell names no other convention.
 	function receiverConvention() returns String
 		return match receiver 'receiver'
-			some(conv) gives conv.clone()
-			none gives letConvention.clone()
+			written(conv) gives conv.clone()
+			unwritten gives letConvention.clone()
 		end 'receiver'
 	end 'receiverConvention'
 
@@ -449,7 +525,7 @@ function addRaw(mutates fs Functions, row tsv.Row, path String) throws FunctionE
 	end 'hidden'
 	var f = fs.pop()
 	f.raw = true
-	f.rawSurface = Surface.ofRow(row, at: 1)
+	f.rawSurface = DoorSaid.written(Surface.fromRow(row, at: 1)) if row.writes(1) else DoorSaid.unwritten
 	f.rawHidden = hidden
 	fs.push(f)
 end 'addRaw'

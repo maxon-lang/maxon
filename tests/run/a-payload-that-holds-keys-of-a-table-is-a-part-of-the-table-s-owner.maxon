@@ -1,0 +1,192 @@
+// What an arm binds out of a part of a table's owner is a part of the owner: a key in a record, an array or a union that it binds,
+// and a run of keys, are the table's, in a copy of the part as far as the bound value is the key or the run.
+typealias Num = int(0 to 1000)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+typealias Keys = Array with RowKey
+
+typealias Links = Array with Link
+
+typealias Graphs = Array with Graph
+
+union Up
+	top
+	under(row RowKey)
+end 'Up'
+
+type Hop
+	export var to as RowKey
+	export var worth as Num
+
+	static function make(to RowKey, worth Num) returns Hop
+		return Hop{to: to, worth: worth}
+	end 'make'
+end 'Hop'
+
+union Tie
+	loose
+	tied(hop Hop)
+	kids(run KeyRange with RowKey)
+	many(ks Keys)
+	both(hop Hop, up Up)
+end 'Tie'
+
+type Link
+	export var up as Up
+	export var tie as Tie
+
+	static function make(consumes up Up, consumes tie Tie) returns Link
+		return Link{up: up, tie: tie}
+	end 'make'
+end 'Link'
+
+type Graph
+	export var ks as Keys
+	export var up as Up
+	export var tie as Tie
+	export var links as Links
+	export var rows as Rows
+
+	static function filled(n Num) returns Graph
+		var g = Graph{ks: Keys.create(0), up: Up.top, tie: Tie.loose, links: Links.create(0), rows: Rows.create()}
+		for i in 0 upto n 'fill'
+			let k = g.rows.push((i + 10) mod 1000)
+			g.ks.push(k)
+			g.up = Up.under(k)
+			g.tie = Tie.tied(Hop.make(k, worth: 1))
+			g.links.push(Link.make(Up.under(k), tie: Tie.kids(g.rows.keys())))
+		end 'fill'
+		return g
+	end 'filled'
+end 'Graph'
+
+function emptied(mutates g Graph) returns Num
+	g = Graph.filled(0)
+	return 0
+end 'emptied'
+
+function grown(mutates g Graph) returns Num
+	_ = g.rows.push(7)
+	return 0
+end 'grown'
+
+function summed(run KeyRange with RowKey, t Rows) returns Num
+	var got = 0 as Num
+	for k in run 'run'
+		got = (got + t.get(k)) mod 1000
+	end 'run'
+	return got
+end 'summed'
+
+function held(g Graph) returns Num
+	return match g.tie 'tie'
+		tied(hop) gives (g.rows.get(hop.to) + hop.worth) mod 1000
+		loose or
+		kids or
+		many or
+		both gives 0
+	end 'tie'
+end 'held'
+
+function listed(g Graph) returns Num
+	match g.tie 'tie'
+		many(ks) then return g.rows.get(try ks.get(1) otherwise return 1)
+		loose or
+		tied or
+		kids or
+		both then return 0
+	end 'tie'
+end 'listed'
+
+function within(g Graph) returns Num
+	return match g.tie 'tie'
+		both(hop, up) gives match up 'up'
+			under(row) gives (g.rows.get(row) + g.rows.get(hop.to)) mod 1000
+			top gives 0
+		end 'up'
+		loose or
+		tied or
+		kids or
+		many gives 0
+	end 'tie'
+end 'within'
+
+function run(g Graph) returns Num
+	var got = 0 as Num
+	for link in g.links 'links'
+		match link.tie 'tie'
+			kids(run) then got = (got + summed(run, t: g.rows)) mod 1000
+			loose or
+			tied or
+			many or
+			both then break
+		end 'tie'
+	end 'links'
+	return got
+end 'run'
+
+function runOfCopy(mutates g Graph) returns Num
+	return match (try g.links.clone().get(1) otherwise panic("no link")).tie 'tie'
+		kids(run) gives (grown(g) + summed(run, t: g.rows)) mod 1000
+		loose or
+		tied or
+		many or
+		both gives 0
+	end 'tie'
+end 'runOfCopy'
+
+function overCopy(mutates g Graph) returns Num
+	var got = 0 as Num
+	for link in g.links.clone() 'links'
+		match link.tie 'tie'
+			tied(hop) then got = (got + g.rows.get(hop.to)) mod 1000
+			loose or
+			kids or
+			many or
+			both then got = (got + grown(g) + 1) mod 1000
+		end 'tie'
+	end 'links'
+	return got
+end 'overCopy'
+
+// The payload is itself the owner of a table, whose keys are its own table's.
+type Holder
+	export var held as Held
+	export var rows as Rows
+
+	static function make(consumes held Held) returns Holder
+		return Holder{held: held, rows: Rows.create()}
+	end 'make'
+end 'Holder'
+
+union Held
+	empty
+	graph(g Graph)
+end 'Held'
+
+function ownerWithin(h Holder) returns Num
+	return match h.held 'held'
+		graph(g) gives match g.up 'up'
+			under(row) gives g.rows.get(row)
+			top gives 0
+		end 'up'
+		empty gives 0
+	end 'held'
+end 'ownerWithin'
+
+function main() returns ExitCode
+	var g = Graph.filled(3)
+	print("{held(g)} {run(g)} {runOfCopy(g)} {overCopy(g)}\n")
+	let k = try g.ks.get(1) otherwise panic("no key")
+	g.tie = Tie.both(Hop.make(k, worth: 0), up: Up.under(k))
+	print("{within(g)} ")
+	g.tie = Tie.many([k, k])
+	print("{listed(g)} {ownerWithin(Holder.make(Held.graph(Graph.filled(2))))}\n")
+	return 0
+end 'main'
+
+//> 13 64 21 3
+//> 22 11 11

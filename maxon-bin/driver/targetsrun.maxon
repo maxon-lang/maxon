@@ -2,18 +2,34 @@
 // cannot run it says nothing of the program: one that a check refused (diag.ErrorCause.targetLacksEntry), and one whose link finds
 // the static libraries of other targets alone to be wrong, where some target takes each of them.
 
+// LibraryFit is how a library's objects stand to the target that it was judged for: another target's, and how, or not found to be.
+union LibraryFit
+	unopposed
+	anothers(how objects.OtherTarget)
+
+	function isAnothers() returns bool
+		return match self 'fit'
+			unopposed gives false
+			anothers gives true
+		end 'fit'
+	end 'isAnothers'
+end 'LibraryFit'
+
 // JudgedLibrary is a static library that a clause of the program names, as the link of one target found it.
 type JudgedLibrary
 	// site is where its errors stand among the modules of the compile that judged it.
 	var site as diag.Site
 	// named tells the clause and the library in words that the compile of every target says alike.
 	var named as String
-	// other is how its objects are another target's, none where they are not.
-	var other as Option with objects.OtherTarget
+	var fit as LibraryFit
 
-	static function make(consumes site diag.Site, consumes named String, consumes other Option with objects.OtherTarget) returns JudgedLibrary
-		return JudgedLibrary{site: site, named: named, other: other}
+	static function make(consumes site diag.Site, consumes named String, consumes fit LibraryFit) returns JudgedLibrary
+		return JudgedLibrary{site: site, named: named, fit: fit}
 	end 'make'
+
+	function standsAt(where diag.Site) returns bool
+		return site.module == where.module and site.offset == where.offset
+	end 'standsAt'
 end 'JudgedLibrary'
 
 typealias JudgedLibraries = Array with JudgedLibrary
@@ -25,7 +41,7 @@ function librariesTaken(checks TargetChecks) returns TakenLibraries
 	var taken = table.StringMap.new() as TakenLibraries
 	for done in checks 'checks'
 		for library in done.libraries 'libraries'
-			if not library.other.isSome() then taken.insert(library.named.clone(), value: true)
+			if not library.fit.isAnothers() then taken.insert(library.named.clone(), value: true)
 		end 'libraries'
 	end 'checks'
 	return taken
@@ -36,19 +52,19 @@ end 'librariesTaken'
 function leavesToOthers(done TargetCheck, taken TakenLibraries) returns bool
 	var others = false
 	for library in done.libraries 'libraries'
-		if not library.other.isSome() then continue 'libraries'
+		if not library.fit.isAnothers() then continue 'libraries'
 		if not taken.has(library.named) then return false
 		others = true
 	end 'libraries'
 	return others
 end 'leavesToOthers'
 
-// libraryAt is the library whose errors stand at site, none where no library's do.
-function libraryAt(done TargetCheck, site diag.Site) returns Option with JudgedLibrary
+// libraryAt is the library whose errors stand at site.
+function libraryAt(done TargetCheck, site diag.Site) returns JudgedLibrary throws Miss
 	for library in done.libraries 'libraries'
-		if library.site.module == site.module and library.site.offset == site.offset then return Option.some(library.clone())
+		if library.standsAt(site) then return library.clone()
 	end 'libraries'
-	return Option.none
+	throw Miss.notFound
 end 'libraryAt'
 
 // refusalsOf are the errors of done that say the program does not run on its target, each with the cause
@@ -59,7 +75,7 @@ function refusalsOf(done TargetCheck, taken TakenLibraries) returns diag.ErrorLi
 	var refusals = diag.ErrorList.create(0)
 	for e in done.errs 'errors'
 		var refusal = e.clone()
-		if leaves and libraryAt(done, site: e.site).isSome() then refusal.cause = diag.ErrorCause.targetLacksEntry
+		if leaves and (try libraryAt(done, site: e.site).standsAt(e.site) otherwise false) then refusal.cause = diag.ErrorCause.targetLacksEntry
 		if refusal.cause == diag.ErrorCause.targetLacksEntry then refusals.push(refusal)
 	end 'errors'
 	return refusals
@@ -92,10 +108,10 @@ end 'refusedByTestsAlone'
 // readsAnotherSystem is whether done names a library of another system's objects.
 function readsAnotherSystem(done TargetCheck) returns bool
 	for library in done.libraries 'libraries'
-		let ofAnother = match library.other 'other'
-			some(how) gives how == objects.OtherTarget.system
-			none gives false
-		end 'other'
+		let ofAnother = match library.fit 'fit'
+			anothers(how) gives how == objects.OtherTarget.system
+			unopposed gives false
+		end 'fit'
 		if ofAnother then return true
 	end 'libraries'
 	return false
@@ -126,12 +142,11 @@ end 'errorsOfTargetsThatRun'
 function addTargetErrors(mutates all diag.ErrorList, mutates said table.StringMap with bool, done TargetCheck)
 	var saying = ast.StringList.create(0)
 	for e in done.errs 'errors'
-		let judged = libraryAt(done, site: e.site)
-		if judged.isSome() 'library'
-			let library = judged.unwrap()
+		if let judged = try libraryAt(done, site: e.site) 'library'
+			let library = judged
 			let fault = "{e.code} {library.named}"
 			let any = "any {library.named}"
-			if said.has(fault) or (library.other.isSome() and said.has(any)) then continue 'errors'
+			if said.has(fault) or (library.fit.isAnothers() and said.has(any)) then continue 'errors'
 			saying.push(fault)
 			saying.push(any)
 		end 'library'

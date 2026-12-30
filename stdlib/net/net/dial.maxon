@@ -101,15 +101,14 @@ end 'partition'
 // list is that one address, so the first of it is the same.
 function forResolve(consumes addresses ByteArrays) returns ByteArray
 	var list = addresses
-	var first = core.Option.none as core.Option with ByteArray
-	for address in list.drain() 'addresses'
-		if isIPv4(address) then return address
-		if not first.isSome() then first = core.Option.some(address)
+	var chosen = 0 as Count
+	for at in 0 upto list.count() 'addresses'
+		if isIPv4(list.get(at)) 'first'
+			chosen = at
+			break 'addresses'
+		end 'first'
 	end 'addresses'
-	return match consumes first 'first'
-		some(address) gives address
-		none gives panic("forResolve: a host's addresses are never empty (hostAddresses)")
-	end 'first'
+	return try list.remove(chosen) otherwise panic("forResolve: a host's addresses are never empty (hostAddresses)")
 end 'forResolve'
 
 // dial is the end of Go's Dialer.DialContext for "tcp", whose Dialer is dual-stack: the addresses partitioned by family and
@@ -120,6 +119,19 @@ function dial(consumes addresses ByteArrays, port NetworkPort, started InstantMs
 	partition(addresses, primaries: primaries, fallbacks: fallbacks)
 	return try dialParallel(primaries, fallbacks: fallbacks, port: port, started: started, deadlineMs: deadlineMs, primaryAfterMs: startsAtOnce)
 end 'dial'
+
+// The first error of a racer's dials, which is the one the dial gives where none connects (Go's primaryErr, firstErr).
+union DialFirstError
+	unfailed
+	failed(error __ManagedSocketError)
+
+	function hasFailed() returns bool
+		return match self 'held'
+			unfailed gives false
+			failed gives true
+		end 'held'
+	end 'hasFailed'
+end 'DialFirstError'
 
 // dialParallel is Go's sysDialer.dialParallel: the primaries' racer starts at once and the fallbacks' racer fallbackDelayMs
 // later, or at once where the primaries' has failed by then; the first connection made is kept and the other racer retired;
@@ -142,7 +154,7 @@ function dialParallel(consumes primaries ByteArrays, consumes fallbacks ByteArra
 	let fallbackStarted = Clock.nowMs()
 	racing.push(async dialSerial(fallbacks.clone(), port: port, started: started, deadlineMs: deadlineMs, startAfterMs: fallbackDelayMs))
 	roles.push(Racer.fallback)
-	var primaryFailure = core.Option.none as core.Option with __ManagedSocketError
+	var primaryFailure = DialFirstError.unfailed
 	while not racing.isEmpty() 'race'
 		let ready = racing.awaitAny()
 		let finished = try racing.remove(ready) otherwise panic("dialParallel: awaitAny named no racer")
@@ -154,7 +166,7 @@ function dialParallel(consumes primaries ByteArrays, consumes fallbacks ByteArra
 			return socket
 		end 'won' else (e) 'lost'
 			if role == Racer.primary 'primary'
-				primaryFailure = core.Option.some(e)
+				primaryFailure = DialFirstError.failed(e)
 				let waiting = (fallbackDelayMs as clock.DurationMs) > Clock.elapsedMs(fallbackStarted)
 				if waiting and not racing.isEmpty() 'headStart'
 					retire(racing.pop())
@@ -166,9 +178,9 @@ function dialParallel(consumes primaries ByteArrays, consumes fallbacks ByteArra
 		end 'lost'
 	end 'race'
 	racing.dropEmpty()
-	match consumes primaryFailure 'failure'
-		some(e) then throw dialFailure(e)
-		none then panic("dialParallel: both racers failed and the primaries' gave no error")
+	match primaryFailure 'failure'
+		failed(e) then throw dialFailure(e)
+		unfailed then panic("dialParallel: both racers failed and the primaries' gave no error")
 	end 'failure'
 end 'dialParallel'
 
@@ -185,24 +197,24 @@ end 'retire'
 // once in a cancelled coroutine. startAfterMs is the racer's wait before its first connect (dialParallel).
 function dialSerial(consumes addresses ByteArrays, port NetworkPort, started InstantMs, deadlineMs SocketDeadlineMs, startAfterMs sleep.Milliseconds) returns __ManagedSocket throws __ManagedSocketError
 	if startAfterMs > 0 then sleep.sleep(startAfterMs)
-	var firstFailure = core.Option.none as core.Option with __ManagedSocketError
+	var firstFailure = DialFirstError.unfailed
 	let count = addresses.count()
 	for i in 0 upto count 'addresses'
 		let remaining = (count - i) as AddressesLeft
 		let milliseconds = try partialDeadlineMs(started, deadlineMs: deadlineMs, remaining: remaining) otherwise (e) 'outOfTime'
-			if not firstFailure.isSome() then firstFailure = core.Option.some(e)
+			if not firstFailure.hasFailed() then firstFailure = DialFirstError.failed(e)
 			break 'addresses'
 		end 'outOfTime'
 		let address = addresses.get(i)
 		let socket = try __ManagedSocket.dialSingle(address, port: port, milliseconds: milliseconds) otherwise (e) 'unconnected'
-			if not firstFailure.isSome() then firstFailure = core.Option.some(e)
+			if not firstFailure.hasFailed() then firstFailure = DialFirstError.failed(e)
 			continue 'addresses'
 		end 'unconnected'
 		return socket
 	end 'addresses'
-	match consumes firstFailure 'failure'
-		some(e) then throw e
-		none then panic("dialSerial: a racer was given no address")
+	match firstFailure 'failure'
+		failed(e) then throw e
+		unfailed then panic("dialSerial: a racer was given no address")
 	end 'failure'
 end 'dialSerial'
 

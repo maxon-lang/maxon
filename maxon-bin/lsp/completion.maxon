@@ -97,35 +97,33 @@ extension Session
 	end 'speculate'
 
 	// takeSpeculation is the speculation of the project ident, taken off the list, where its check is one.
-	function takeSpeculation(mutates self, ident ProjectIdent) returns Option with Speculation
+	function takeSpeculation(mutates self, ident ProjectIdent) returns Speculation throws Miss
 		var at = 0 as Count
 		while at < speculations.count() and speculations.get(at).ident != ident 'speculations'
 			at = table.successor(at)
 		end 'speculations'
-		if at == speculations.count() then return Option.none
-		return Option.some(try speculations.remove(at) otherwise panic("Session.takeSpeculation: the speculation was just found"))
+		if at == speculations.count() then throw Miss.notFound
+		return try speculations.remove(at) otherwise panic("Session.takeSpeculation: the speculation was just found")
 	end 'takeSpeculation'
 
 	// speculationEnded answers the completion of the speculation whose check ended: with the members its check typed, or as
 	// content modified where its document changed or closed meanwhile, or its check was stopped, which only a change asks for.
 	function speculationEnded(mutates self, consumes speculation Speculation, consumes ending CheckEnd)
-		let answered = match consumes ending 'ending'
-			checked(checker, snapshot) gives self.speculationTakenIn(speculation.ident, checker: checker, found: Option.some(snapshot))
-			stopped(checker) gives self.speculationTakenIn(speculation.ident, checker: checker, found: Option.none)
+		let (checker, answered) = match consumes ending 'ending'
+			checked(owner, snapshot) gives (owner, ProjectSnapshot.checked(snapshot))
+			stopped(owner) gives (owner, ProjectSnapshot.unchecked)
 		end 'ending'
-		if self.outdated(speculation.on) or not answered.isSome() 'modified'
-			writeContentLengthFrame(outdatedText(speculation.id, method: MethodCompletion))
-			return
-		end 'modified'
-		writeContentLengthFrame(completionResponseText(speculation.id, offered: membersOffered(answered.unwrap(), path: speculation.path)))
+		if let due = try self.endCheck(speculation.ident, checker: checker) 'due'
+			panic("Session.speculationEnded: the project at {due} was due while its speculative check ran")
+		end 'due'
+		if not self.outdated(speculation.on) 'current'
+			if let snapshot = try answered.latest() 'answered'
+				writeContentLengthFrame(completionResponseText(speculation.id, offered: membersOffered(snapshot, path: speculation.path)))
+				return
+			end 'answered'
+		end 'current'
+		writeContentLengthFrame(outdatedText(speculation.id, method: MethodCompletion))
 	end 'speculationEnded'
-
-	// speculationTakenIn gives the project ident back the checker of its speculative check, and is the snapshot it found, where
-	// it was not stopped.
-	function speculationTakenIn(mutates self, ident ProjectIdent, consumes checker Checker, consumes found Option with frozen with Snapshot) returns Option with frozen with Snapshot
-		if self.endCheck(ident, checker: checker).isSome() then panic("Session.speculationTakenIn: the project was due while its speculative check ran")
-		return found
-	end 'speculationTakenIn'
 end 'Session'
 
 // answerCompletion offers the members of the receiver before the dot the cursor follows, or the member name it is in: a
@@ -133,39 +131,32 @@ end 'Session'
 // compiler reads it there, and its end answers the request. Anywhere else it offers nothing, at once.
 function answerCompletion(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	let position = try positionOf(call) otherwise return jsonrpc.Reply.invalidParams(call)
-	var at = 0 as Count
-	match session.requestedDocument(call.doc, params: call.params) 'open'
-		some(found) then at = found
-		none then return jsonrpc.Reply.nothing()
-	end 'open'
+	let at = try session.requestedDocument(call.doc, params: call.params) otherwise return jsonrpc.Reply.nothing()
 	let document = session.openedAt(at)
 	let lines = document.lines()
-	match consumes speculativeTextOf(document.text, lines: lines, at: lines.byteOf(position)) 'speculative'
-		some(text) then session.speculate(call, i: at, text: text)
-		none then return completionReply(OfferedList.create(0))
-	end 'speculative'
+	let text = try speculativeTextOf(document.text, lines: lines, at: lines.byteOf(position)) otherwise return completionReply(OfferedList.create(0))
+	session.speculate(call, i: at, text: text)
 	return jsonrpc.Reply.deferred
 end 'answerCompletion'
 
 // speculativeTextOf is the text with the line of the byte at written as the placeholder read of the receiver before the dot
-// that the cursor follows, or the member name it is in; none where no dot is there, or nothing on the line before the dot
-// can be its receiver.
-function speculativeTextOf(text String, lines LineIndex, at Count) returns Option with String
+// that the cursor follows, or the member name it is in. A dot needs a receiver on its own line.
+function speculativeTextOf(text String, lines LineIndex, at Count) returns String throws Miss
 	var start = at
 	while start > 0 and ast.isIdentByte(text.byteAt(start - 1)) 'member'
 		start = start - 1
 	end 'member'
-	if start == 0 or text.byteAt(start - 1) != DotByte then return Option.none
+	if start == 0 or text.byteAt(start - 1) != DotByte then throw Miss.notFound
 	let dot = start - 1
 	let receiver = receiverStart(text, dot: dot)
-	if receiver == dot then return Option.none
+	if receiver == dot then throw Miss.notFound
 	let lineBegin = lines.lineStart(lines.lineOf(dot))
 	var indentEnd = lineBegin
 	while indentEnd < receiver and text.byteAt(indentEnd) == TabByte 'indent'
 		indentEnd = indentEnd + 1
 	end 'indent'
 	let lineEnd = lines.lineEnd(lines.lineOf(dot))
-	return Option.some("{text.sliceBytes(0, endPos: indentEnd)}_ = {text.sliceBytes(receiver, endPos: dot)}.{CompletionPlaceholder}{text.sliceBytes(lineEnd, endPos: text.byteLength())}")
+	return "{text.sliceBytes(0, endPos: indentEnd)}_ = {text.sliceBytes(receiver, endPos: dot)}.{CompletionPlaceholder}{text.sliceBytes(lineEnd, endPos: text.byteLength())}"
 end 'speculativeTextOf'
 
 // receiverStart is where the receiver that ends at the dot begins on its line: a run of names, dots, and the calls and
@@ -194,11 +185,7 @@ end 'receiverStart'
 // reaches.
 function membersOffered(snapshot Snapshot, path String) returns OfferedList
 	var offered = OfferedList.create(0)
-	var file as ModuleFile
-	match consumes moduleFileOf(snapshot, path: path) 'file'
-		some(found) then file = found
-		none then return offered
-	end 'file'
+	let file = try moduleFileOf(snapshot, path: path) otherwise return offered
 	let p = share(snapshot.project)
 	let tree = share(p.moduleAt(file.module).tree)
 	for at in 1 upto tree.records.count() 'records'
@@ -215,11 +202,24 @@ end 'membersOffered'
 // pushMembers pushes the members of the receiver that the module reaches: what its type declares, and what the compiler
 // gives it. A module outside the library tiers is offered nothing that is kept from programs.
 function pushMembers(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, mutates into OfferedList)
-	match consumes receiverType(p, module: module, functions: functions, receiver: receiver) 'typed'
-		some(through) then pushTypedMembers(p, module: module, functions: functions, receiver: receiver, through: through, into: into)
-		none then pushUntypedMembers(p, module: module, functions: functions, receiver: receiver, into: into)
-	end 'typed'
+	if let through = try receiverType(p, module: module, functions: functions, receiver: receiver) 'typed'
+		pushTypedMembers(p, module: module, functions: functions, receiver: receiver, through: through, into: into)
+	end 'typed' else 'untyped'
+		pushUntypedMembers(p, module: module, functions: functions, receiver: receiver, into: into)
+	end 'untyped'
 end 'pushMembers'
+
+union CompletionScope
+	moduleLevel
+	inFunction(id ast.FuncID)
+
+	function bounds() returns ast.FuncID
+		return match self 'scope'
+			moduleLevel gives ast.noFunc
+			inFunction(id) gives id
+		end 'scope'
+	end 'bounds'
+end 'CompletionScope'
 
 // pushTypedMembers pushes the members of a value's type, its fields and methods, or of a type's name, its cases and static
 // functions.
@@ -230,17 +230,18 @@ function pushTypedMembers(p ast.Project, module Count, functions ModuleFunctions
 	let content = ast.contentType(ast.TypeSlot.none(), reads: p.types, t: typed)
 	let isHandle = through.isValue and ast.hasTypeKind(ast.TypeSlot.none(), reads: p.types, t: content, kind: ast.TypeKind.builtinService)
 	let isOwner = through.isValue and ast.hasTypeKind(ast.TypeSlot.none(), reads: p.types, t: content, kind: ast.TypeKind.builtinOwner)
+	let scope = try CompletionScope.inFunction(try functionHolding(p.moduleAt(module), functions: functions, node: receiver)) otherwise CompletionScope.moduleLevel
 	if not isHandle 'declared'
 		pushDeclaredMembers(p, module: module, origin: origin, through: through, into: into)
-		pushReachedMethods(p, module: module, functions: functions, receiver: receiver, through: through, into: into)
+		pushReachedMethods(p, module: module, scope: scope, through: through, into: into)
 	end 'declared'
 	// A call through an owner that names no method of the owner's own is made through a handle of the service.
 	if isHandle or isOwner then pushHandleMembers(p, handle: content, through: through, from: p.moduleAt(module).id, into: into)
-	pushSupplied(p, module: module, functions: functions, receiver: receiver, through: through, into: into)
+	pushSupplied(p, module: module, scope: scope, receiver: receiver, through: through, into: into)
 	if through.isValue 'value'
 		pushRawFields(p, module: module, t: typed, into: into)
 	end 'value' else 'type'
-		pushServiceMembers(p, owner: through.named(), message: Option.none, into: into)
+		pushServiceMembers(p, owner: through.named(), message: check.MadeAfter.ofType, into: into)
 	end 'type'
 end 'pushTypedMembers'
 
@@ -268,16 +269,11 @@ end 'pushDeclaredMembers'
 
 // pushReachedMethods pushes the methods that a call on the receiver finds beside those that the declaration of its type
 // writes (check.methodsReached).
-function pushReachedMethods(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, through Receiver, mutates into OfferedList)
+function pushReachedMethods(p ast.Project, module Count, scope CompletionScope, through Receiver, mutates into OfferedList)
 	let from = p.moduleAt(module).id
 	var ms = ast.ModuleState.ofFinished()
 	let content = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: through.ty))
-	var boundedFn = ast.noFunc
-	match consumes functionHolding(p.moduleAt(module), functions: functions, node: receiver) 'held'
-		some(func) then boundedFn = func
-		none then break
-	end 'held'
-	let reached = check.methodsReached(p, ms: ms, from: from, boundedFn: boundedFn, content: content, onValue: through.isValue)
+	let reached = check.methodsReached(p, ms: ms, from: from, boundedFn: scope.bounds(), content: content, onValue: through.isValue)
 	for requirement in reached.requirements 'requirements'
 		pushCallable(p, func: requirement, through: through, from: from, into: into)
 	end 'requirements'
@@ -297,7 +293,7 @@ function pushUntypedMembers(p ast.Project, module Count, functions ModuleFunctio
 	let tree = share(p.moduleAt(module).tree)
 	if tree.kindOf(receiver) == ast.NodeKind.nameExpr 'sized'
 		for member in ast.SuppliedMember.allCases 'limits'
-			if member.ofKind(ast.TypeKind.intRange) and not member.onValue() and ast.sizedLimitRead(p, res: p.resolutionAt(module), tree: tree, head: receiver, member: member.word()).isSome() then pushOffered(member.word(), kind: completionKindOf(member.form()), into: into)
+			if member.ofKind(ast.TypeKind.intRange) and not member.onValue() and ast.isSizedLimitRead(p, res: p.resolutionAt(module), tree: tree, head: receiver, member: member.word()) then pushOffered(member.word(), kind: completionKindOf(member.form()), into: into)
 		end 'limits'
 		return
 	end 'sized'
@@ -306,19 +302,13 @@ function pushUntypedMembers(p ast.Project, module Count, functions ModuleFunctio
 		return
 	end 'static'
 	if tree.kindOf(receiver) != ast.NodeKind.memberExpr then return
-	match consumes namedType(p, module: module, functions: functions, e: ast.memberExprObj(tree, id: receiver)) 'owner'
-		some(owner) then pushAfterMember(p, module: module, owner: owner, name: ast.memberExprName(tree, id: receiver), into: into)
-		none then return
-	end 'owner'
+	let owner = try namedType(p, module: module, functions: functions, e: ast.memberExprObj(tree, id: receiver)) otherwise return
+	pushAfterMember(p, module: module, owner: owner, name: ast.memberExprName(tree, id: receiver), into: into)
 end 'pushUntypedMembers'
 
 // pushStaticSelf pushes what `self` offers in a static function, which has no `self`: the handle, in a factory that has it.
 function pushStaticSelf(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, mutates into OfferedList)
-	var func as ast.FuncID
-	match consumes functionHolding(p.moduleAt(module), functions: functions, node: receiver) 'held'
-		some(found) then func = found
-		none then return
-	end 'held'
+	let func = try functionHolding(p.moduleAt(module), functions: functions, node: receiver) otherwise return
 	if funcEntryOf(p, func: func).hasReceiver then return
 	let ms = ast.ModuleState.ofFinished()
 	let handle = ast.SuppliedMember.selfHandle
@@ -332,12 +322,13 @@ end 'pushStaticSelf'
 // pushAfterMember pushes what is written after the member name of the type owner, where it names no value and no type: the
 // errors of a message, or what the tag of a case with a payload answers.
 function pushAfterMember(p ast.Project, module Count, owner NamedType, name String, mutates into OfferedList)
-	pushServiceMembers(p, owner: owner, message: Option.some(name.clone()), into: into)
+	pushServiceMembers(p, owner: owner, message: check.MadeAfter.ofMessage(name.clone()), into: into)
 	let ms = ast.ModuleState.ofFinished()
-	if not check.payloadCaseOf(p, ms: ms, t: owner.ty, name: name).isSome() then return
+	if not check.hasPayloadCase(p, ms: ms, t: owner.ty, name: name) then return
 	for member in ast.SuppliedMember.allCases 'members'
-		if not member.caseProperty().isSome() or not member.ofKind(ast.TypeKind.unionTy) then continue 'members'
-		if member == ast.SuppliedMember.caseRawValue and not check.readsRawValue(p, ms: ms, t: owner.ty) then continue 'members'
+		if not member.ofKind(ast.TypeKind.unionTy) then continue 'members'
+		let property = try member.caseProperty() otherwise continue 'members'
+		if property == ast.CaseProperty.caseRaw and not check.readsRawValue(p, ms: ms, t: owner.ty) then continue 'members'
 		pushOffered(member.word(), kind: completionKindOf(member.form()), into: into)
 	end 'members'
 	pushRawFields(p, module: module, t: owner.ty, into: into)
@@ -345,20 +336,20 @@ end 'pushAfterMember'
 
 // pushSupplied pushes the members that the compiler gives the receiver, but for the methods it grants a type, which are
 // among the type's own.
-function pushSupplied(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, through Receiver, mutates into OfferedList)
+function pushSupplied(p ast.Project, module Count, scope CompletionScope, receiver ast.NodeID, through Receiver, mutates into OfferedList)
 	let kind = ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: through.ty)
 	for member in ast.SuppliedMember.allCases 'members'
 		if member.onValue() != through.isValue or not member.ofKind(kind) then continue 'members'
-		if accepts(p, module: module, functions: functions, receiver: receiver, through: through, member: member) then pushOffered(member.word(), kind: completionKindOf(member.form()), into: into)
+		if accepts(p, module: module, scope: scope, receiver: receiver, through: through, member: member) then pushOffered(member.word(), kind: completionKindOf(member.form()), into: into)
 	end 'members'
 end 'pushSupplied'
 
 // accepts is whether the check takes member, which a type of t's kind has, after the receiver.
-function accepts(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, through Receiver, member ast.SuppliedMember) returns bool
+function accepts(p ast.Project, module Count, scope CompletionScope, receiver ast.NodeID, through Receiver, member ast.SuppliedMember) returns bool
 	let t = through.ty
 	var ms = ast.ModuleState.ofFinished()
 	return match member 'member'
-		deepCopy gives copies(p, module: module, functions: functions, receiver: receiver, t: t)
+		deepCopy gives copies(p, scope: scope, t: t)
 		caseByName or
 		caseName or
 		casePlace or
@@ -371,58 +362,49 @@ function accepts(p ast.Project, module Count, functions ModuleFunctions, receive
 		keyEquality or
 		lowestValue or
 		highestValue gives false
-		selfHandle gives readsSelfHandle(p, module: module, functions: functions, receiver: receiver, t: t)
+		selfHandle gives readsSelfHandle(p, module: module, scope: scope, receiver: receiver, t: t)
 		messageUnion or
-		caseCompanion gives check.suppliedTypeNamed(p, owner: t, word: member.word()).isSome()
+		caseCompanion gives check.hasSuppliedType(p, owner: t, word: member.word())
 	end 'member'
 end 'accepts'
 
-function copies(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, t ast.TypeID) returns bool
+function copies(p ast.Project, scope CompletionScope, t ast.TypeID) returns bool
 	var ms = ast.ModuleState.ofFinished()
 	var search = ast.CapSearch.new()
-	var boundedFn = ast.noFunc
-	match consumes functionHolding(p.moduleAt(module), functions: functions, node: receiver) 'held'
-		some(func) then boundedFn = func
-		none then break
-	end 'held'
-	return ast.copyingOf(p, ms: ms, search: search, boundedFn: boundedFn, t: t).isCopy()
+	return ast.copyingOf(p, ms: ms, search: search, boundedFn: scope.bounds(), t: t).isCopy()
 end 'copies'
 
 // readsSelfHandle is whether receiver is `self` in a message of the service whose state is of the type t, which has no field
 // of the name `self.handle` would read.
-function readsSelfHandle(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, t ast.TypeID) returns bool
+function readsSelfHandle(p ast.Project, module Count, scope CompletionScope, receiver ast.NodeID, t ast.TypeID) returns bool
 	if p.moduleAt(module).tree.kindOf(receiver) != ast.NodeKind.selfExpr then return false
-	let ms = ast.ModuleState.ofFinished()
-	return match consumes functionHolding(p.moduleAt(module), functions: functions, node: receiver) 'held'
-		some(func) gives check.runsAsMessageOf(p, ms: ms, f: func, state: t)
-		none gives false
-	end 'held'
+	return match scope 'scope'
+		moduleLevel gives false
+		inFunction(id) gives check.runsAsMessageOf(p, ms: ast.ModuleState.ofFinished(), f: id, state: t)
+	end 'scope'
 end 'readsSelfHandle'
 
 // pushRawFields pushes the fields of the record that the raw values of the enum or union t are, which a value of it and the
 // name of a case read straight off the case.
 function pushRawFields(p ast.Project, module Count, t ast.TypeID, mutates into OfferedList)
 	var ms = ast.ModuleState.ofFinished()
-	var record as ast.TypeID
-	match consumes check.rawRecordOf(p, ms: ms, t: t) 'raw'
-		some(found) then record = found
-		none then return
-	end 'raw'
+	let record = try check.rawRecordOf(p, ms: ms, t: t) otherwise return
 	let kind = ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: t)
 	let entry = typeEntryOf(p, t: record)
 	let m = p.moduleAt(module)
 	for (i, field) in entry.fields.enumerated() 'fields'
-		if ast.casePropertyNamed(kind, name: field.name).isSome() or check.madeWithRawValue(p, ms: ms, record: record, index: i as Count) then continue 'fields'
+		if ast.hasCasePropertyNamed(kind, name: field.name) or check.madeWithRawValue(p, ms: ms, record: record, index: i as Count) then continue 'fields'
 		pushField(field.name, level: field.level, owner: entry.decl.module, p: p, from: m.id, library: m.tier.inLibraryTier(), into: into)
 	end 'fields'
 end 'pushRawFields'
 
 // pushServiceMembers pushes the types that the compiler makes and names after the type owner, or after its message where
 // message gives one.
-function pushServiceMembers(p ast.Project, owner NamedType, message Option with String, mutates into OfferedList)
+function pushServiceMembers(p ast.Project, owner NamedType, message check.MadeAfter, mutates into OfferedList)
 	for member in ast.ServiceMember.allCases 'members'
-		if member.ofMessage() != message.isSome() then continue 'members'
-		if check.madeTypeNamed(p, written: owner.written.clone(), owner: owner.ty, message: message.clone(), word: member.word()).isSome() then pushOffered(member.word(), kind: CompletionKind.classType, into: into)
+		if member.ofMessage() != message.isMessage() then continue 'members'
+		let made = try madeNameAfter(p, owner: owner, message: message.clone(), word: member.word()) otherwise continue 'members'
+		pushOffered(made.word, kind: CompletionKind.classType, into: into)
 	end 'members'
 end 'pushServiceMembers'
 
@@ -459,10 +441,10 @@ end 'handleTakes'
 type Receiver
 	let ty as ast.TypeID
 	let isValue as bool
-	let written as Option with ast.DeclRef
+	let written as check.BoundHead
 	let generic as bool
 
-	static function of(ty ast.TypeID, isValue bool, consumes written Option with ast.DeclRef, generic bool) returns Receiver
+	static function of(ty ast.TypeID, isValue bool, consumes written check.BoundHead, generic bool) returns Receiver
 		return Receiver{ty: ty, isValue: isValue, written: written, generic: generic}
 	end 'of'
 
@@ -472,10 +454,8 @@ type Receiver
 	function reaches(entry ast.FuncEntry) returns bool
 		if isValue then return not entry.isStatic
 		if entry.isStatic then return true
-		return match consumes suppliedBy(entry.clone()) 'supplied'
-			some(member) gives member == ast.SuppliedMember.keyHash or member == ast.SuppliedMember.keyEquality
-			none gives false
-		end 'supplied'
+		let member = try suppliedBy(entry.clone()) otherwise return false
+		return member == ast.SuppliedMember.keyHash or member == ast.SuppliedMember.keyEquality
 	end 'reaches'
 
 	// named is the type that the receiver's name stands for, where the receiver is one.
@@ -485,21 +465,17 @@ type Receiver
 end 'Receiver'
 
 // receiverType is the type the check gave the receiver: a value's, or the type that the receiver names.
-function receiverType(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID) returns Option with Receiver
+function receiverType(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID) returns Receiver throws Miss
 	let typed = p.typingAt(module).types.at(receiver as Count)
-	if typed != ast.noType then return Option.some(Receiver.of(typed, isValue: true, written: Option.none, generic: false))
-	return match consumes namedType(p, module: module, functions: functions, e: receiver) 'named'
-		some(named) gives Option.some(Receiver.of(named.ty, isValue: false, written: named.written.clone(), generic: named.generic))
-		none gives Option.none
-	end 'named'
+	if typed != ast.noType then return Receiver.of(typed, isValue: true, written: check.BoundHead.compilerMade, generic: false)
+	let named = try namedType(p, module: module, functions: functions, e: receiver)
+	return Receiver.of(named.ty, isValue: false, written: named.written.clone(), generic: named.generic)
 end 'receiverType'
 
 // pushPrimitiveMethods pushes the built-in methods of a primitive that has no declaration to hold them.
 function pushPrimitiveMethods(p ast.Project, through Receiver, from diag.ModuleID, mutates into OfferedList)
-	match ast.primitiveMethodsOf(p.builtins, t: through.ty) 'primitive'
-		some(primitive) then pushMappedMethods(p, methods: ast.methodTable(p.builtins, primitive: primitive), through: through, from: from, into: into)
-		none then return
-	end 'primitive'
+	let primitive = try ast.primitiveMethodsOf(p.builtins, t: through.ty) otherwise return
+	pushMappedMethods(p, methods: ast.methodTable(p.builtins, primitive: primitive), through: through, from: from, into: into)
 end 'pushPrimitiveMethods'
 
 function pushMappedMethods(p ast.Project, methods ast.FuncIDMap, through Receiver, from diag.ModuleID, mutates into OfferedList)
@@ -519,7 +495,7 @@ end 'pushMethod'
 function pushCallable(p ast.Project, func ast.FuncID, through Receiver, from diag.ModuleID, mutates into OfferedList)
 	let entry = funcEntryOf(p, func: func)
 	// No source can name an unrun body, which only the compiler calls.
-	if not through.reaches(entry) or ast.unrunMessageName(entry.name).isSome() then return
+	if not through.reaches(entry) or ast.isUnrunName(entry.name) then return
 	if not moduleOf(p, id: from).tier.inLibraryTier() and methodKeptFromPrograms(p, func: func) then return
 	pushOffered(entry.name, kind: CompletionKind.method, into: into)
 end 'pushCallable'

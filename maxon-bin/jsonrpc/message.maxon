@@ -85,13 +85,13 @@ export function writtenNumber(doc JsonDoc, node JsonNodeId) returns String
 	return try doc.numberText(node) otherwise panic("jsonrpc: writtenNumber is asked of a number alone")
 end 'writtenNumber'
 
-// wholeMember is the member of that key where it is a whole number that JsonInt holds. getInt drops a fraction, which only
-// the number's text still shows whole: a float rounds a small one away.
-export function wholeMember(doc JsonDoc, object JsonNodeId, key String) returns Option with JsonInt
-	let whole = try doc.getInt(object, key: key) otherwise return Option.none
+// wholeMember is the member of that key where it is a whole number that JsonInt holds, and throws Miss where it is not.
+// getInt drops a fraction, which only the number's text still shows whole: a float rounds a small one away.
+export function wholeMember(doc JsonDoc, object JsonNodeId, key String) returns JsonInt throws Miss
+	let whole = try doc.getInt(object, key: key) otherwise throw Miss.notFound
 	let node = try doc.getChild(object, key: key) otherwise panic("jsonrpc: the member '{key}' was just read")
-	if spellsFraction(writtenNumber(doc, node: node)) then return Option.none
-	return Option.some(whole)
+	if spellsFraction(writtenNumber(doc, node: node)) then throw Miss.notFound
+	return whole
 end 'wholeMember'
 
 // spellsFraction is whether the text of a JSON number has a digit other than 0 after its point, once its exponent has moved
@@ -132,27 +132,39 @@ function spellsFraction(written String) returns bool
 	return lastNonZero > point
 end 'spellsFraction'
 
-// requestIdAt is the request id the node holds, where it holds a number or a string.
-export function requestIdAt(doc JsonDoc, node JsonNodeId) returns Option with RequestId
+// hasWholeMember is whether the member of that key is a whole number that JsonInt holds (wholeMember).
+export function hasWholeMember(doc JsonDoc, object JsonNodeId, key String) returns bool
+	_ = try wholeMember(doc, object: object, key: key) otherwise return false
+	return true
+end 'hasWholeMember'
+
+// requestIdAt is the request id the node holds, and throws Miss where it holds neither a number nor a string.
+export function requestIdAt(doc JsonDoc, node JsonNodeId) returns RequestId throws Miss
 	return match idReadAt(doc, node: node) 'read'
-		valid(id) gives Option.some(id.clone())
+		valid(id) gives id.clone()
 		absent or
-		unusable gives Option.none
+		unusable throws Miss.notFound
 	end 'read'
 end 'requestIdAt'
+
+// FailureData is what an error carries beside its code and its text.
+export union FailureData
+	bare
+	// carried is the error's `data` member, the root of its own document.
+	carried(doc JsonDoc)
+end 'FailureData'
 
 export type Failure
 	export var code as JsonInt
 	export var text as String
-	// data is the error's `data` member, the root of its own document.
-	export var data = Option.none as Option with JsonDoc
+	export var data = FailureData.bare
 
 	export static function of(code ErrorCode, text String) returns Failure
 		return Self{code: code.rawValue as JsonInt, text: text.clone()}
 	end 'of'
 
 	export static function withData(code ErrorCode, text String, consumes data JsonDoc) returns Failure
-		return Self{code: code.rawValue as JsonInt, text: text.clone(), data: Option.some(data)}
+		return Self{code: code.rawValue as JsonInt, text: text.clone(), data: FailureData.carried(data)}
 	end 'withData'
 
 	export static function received(code JsonInt, text String) returns Failure
@@ -229,14 +241,6 @@ export type ObjectBuilder
 	export function putText(mutates self, mutates doc JsonDoc, key String, text String)
 		self.put(doc, key: key, node: textNode(text))
 	end 'putText'
-
-	// putOptionalText puts the member only where there is a text, since the protocol's optional members are left out.
-	export function putOptionalText(mutates self, mutates doc JsonDoc, key String, text Option with String)
-		match text 'text'
-			some(held) then self.putText(doc, key: key, text: held)
-			none then return
-		end 'text'
-	end 'putOptionalText'
 
 	export function putNumber(mutates self, mutates doc JsonDoc, key String, number JsonInt)
 		self.put(doc, key: key, node: JsonNode.numberNode(number as JsonFloat))
@@ -369,7 +373,7 @@ function failureOf(doc JsonDoc, id RequestId) returns Message throws Refusal
 	let code = try doc.getInt(error, key: CodeMember) otherwise throw invalidRequest(id, problem: "the error has no integer 'code'")
 	let text = try doc.getString(error, key: MessageMember) otherwise throw invalidRequest(id, problem: "the error has no 'message'")
 	var failure = Failure.received(code, text: text)
-	if doc.hasChild(error, key: DataMember) then failure.data = Option.some(documentOf(doc, node: try doc.getChild(error, key: DataMember) otherwise panic("a data member was just found")))
+	if doc.hasChild(error, key: DataMember) then failure.data = FailureData.carried(documentOf(doc, node: try doc.getChild(error, key: DataMember) otherwise panic("a data member was just found")))
 	return Message.failure(id.clone(), failure: failure)
 end 'failureOf'
 
@@ -387,8 +391,8 @@ export function errorResponseText(id RequestId, failure Failure) returns String
 	error.putNumber(doc, key: CodeMember, number: failure.code)
 	error.putText(doc, key: MessageMember, text: failure.text)
 	match failure.data 'data'
-		some(held) then error.putNode(DataMember, node: copyNode(held, node: held.root, into: doc))
-		none then break
+		carried(held) then error.putNode(DataMember, node: copyNode(held, node: held.root, into: doc))
+		bare then break
 	end 'data'
 	let payload = error.finish(doc)
 	return addressedText(id, members: memberText(doc, key: ErrorMember, value: payload))

@@ -73,11 +73,23 @@ enum DeclaredKind
 	end 'isBlock'
 end 'DeclaredKind'
 
+union DeclarationOwner
+	topLevel
+	memberOf(name String)
+
+	function isMember() returns bool
+		return match self 'owner'
+			topLevel gives false
+			memberOf gives true
+		end 'owner'
+	end 'isMember'
+end 'DeclarationOwner'
+
 // ModuleDeclaration is one declaration or member: its name, the type that holds a member, how far its name reaches, and the
 // bytes of the module's text that its name takes.
 type ModuleDeclaration
 	var name as String
-	var owner as Option with String
+	var owner as DeclarationOwner
 	var kind as DeclaredKind
 	var level as ast.Visibility
 	var node as ast.NodeID
@@ -88,15 +100,15 @@ type ModuleDeclaration
 	var endRef as ast.NodeID
 	var value as ast.NodeID
 
-	static function make(consumes name String, consumes owner Option with String, kind DeclaredKind, level ast.Visibility, node ast.NodeID, at Count, until Count, closer ast.NodeID = NoNode, endRef ast.NodeID = NoNode, value ast.NodeID = NoNode) returns ModuleDeclaration
+	static function make(consumes name String, consumes owner DeclarationOwner, kind DeclaredKind, level ast.Visibility, node ast.NodeID, at Count, until Count, closer ast.NodeID = NoNode, endRef ast.NodeID = NoNode, value ast.NodeID = NoNode) returns ModuleDeclaration
 		return ModuleDeclaration{name: name, owner: owner, kind: kind, level: level, node: node, at: at, until: until, closer: closer, endRef: endRef, value: value}
 	end 'make'
 
 	// spelled is the name with the type that holds the declaration, where one does.
 	function spelled() returns String
 		return match owner 'holder'
-			some(holder) gives "{holder}.{name}"
-			none gives name.clone()
+			memberOf(holder) gives "{holder}.{name}"
+			topLevel gives name.clone()
 		end 'holder'
 	end 'spelled'
 end 'ModuleDeclaration'
@@ -104,11 +116,11 @@ end 'ModuleDeclaration'
 typealias ModuleDeclarations = Array with ModuleDeclaration
 
 // declaredAt is the declaration or member whose name starts at the byte at, none where no such name starts there.
-function declaredAt(module ast.Module, at Count) returns Option with ModuleDeclaration
+function declaredAt(module ast.Module, at Count) returns ModuleDeclaration throws Miss
 	for declared in declarationsOf(module) 'declared'
-		if declared.at == at then return Option.some(declared.clone())
+		if declared.at == at then return declared.clone()
 	end 'declared'
-	return Option.none
+	throw Miss.notFound
 end 'declaredAt'
 
 // DeclaredParameters are the parameters of a function or a requirement, or the payloads of a union's case, and the node
@@ -164,17 +176,17 @@ end 'addSignatureLists'
 
 // declaredWithParameterAt is the function, requirement or case that declares the parameter or payload whose name starts at
 // the byte at, which a call of it writes as a label; none where no parameter's name starts there.
-function declaredWithParameterAt(module ast.Module, at Count) returns Option with ModuleDeclaration
+function declaredWithParameterAt(module ast.Module, at Count) returns ModuleDeclaration throws Miss
 	for list in parameterListsOf(module) 'lists'
 		for param in list.params 'parameters'
 			if nameStartOf(module.tree, id: param.id) != at then continue 'parameters'
 			for declared in declarationsOf(module) 'declared'
-				if declared.node == list.node then return Option.some(declared.clone())
+				if declared.node == list.node then return declared.clone()
 			end 'declared'
 			panic("declaredWithParameterAt: a parameter of no declaration of its module")
 		end 'parameters'
 	end 'lists'
-	return Option.none
+	throw Miss.notFound
 end 'declaredWithParameterAt'
 
 // declarationsOf are the module's declarations and their members, each once. A name with a dot is one the parser files
@@ -207,9 +219,9 @@ end 'isDeclaredInSource'
 
 function addDeclaration(tree ast.Tree, decl ast.Decl, mutates into ModuleDeclarations)
 	match decl 'decl'
-		funcDecl(f) then into.push(functionDeclaration(tree, f: f, kind: DeclaredKind.function, owner: Option.none))
-		constDecl(c) then into.push(lineDeclaration(tree, id: c.id, name: c.name, kind: DeclaredKind.constant, level: decl.level(), owner: Option.none, value: c.value))
-		aliasDecl(a) then into.push(lineDeclaration(tree, id: a.id, name: a.name, kind: DeclaredKind.typeAlias, level: decl.level(), owner: Option.none))
+		funcDecl(f) then into.push(functionDeclaration(tree, f: f, kind: DeclaredKind.function, owner: DeclarationOwner.topLevel))
+		constDecl(c) then into.push(lineDeclaration(tree, id: c.id, name: c.name, kind: DeclaredKind.constant, level: decl.level(), owner: DeclarationOwner.topLevel, value: c.value))
+		aliasDecl(a) then into.push(lineDeclaration(tree, id: a.id, name: a.name, kind: DeclaredKind.typeAlias, level: decl.level(), owner: DeclarationOwner.topLevel))
 		typeDecl(t) then addType(tree, decl: decl, t: t, into: into)
 		enumDecl(e) then addHolder(tree, decl: decl, name: e.name, at: nameStartOf(tree, id: e.id), kind: DeclaredKind.enumeration, closer: e.closer, endRef: e.endRef, into: into)
 		unionDecl(u) then addHolder(tree, decl: decl, name: u.name, at: nameStartOf(tree, id: u.id), kind: DeclaredKind.union, closer: u.closer, endRef: u.endRef, into: into)
@@ -222,7 +234,7 @@ end 'addDeclaration'
 // addType adds the type t, which decl declares: a foreign pointer, a line of its own, or one with members and an `end`.
 function addType(tree ast.Tree, decl ast.Decl, t ast.TypeDecl, mutates into ModuleDeclarations)
 	if ast.declaredForeignKind(t) == ast.ForeignKind.pointer 'pointer'
-		into.push(lineDeclaration(tree, id: t.id, name: t.name, kind: DeclaredKind.record, level: decl.level(), owner: Option.none))
+		into.push(lineDeclaration(tree, id: t.id, name: t.name, kind: DeclaredKind.record, level: decl.level(), owner: DeclarationOwner.topLevel))
 		return
 	end 'pointer'
 	addHolder(tree, decl: decl, name: t.name, at: nameStartOf(tree, id: t.id), kind: DeclaredKind.record, closer: t.closer, endRef: t.endRef, into: into)
@@ -230,13 +242,13 @@ end 'addType'
 
 // addHolder adds a declaration that has members, and each of them.
 function addHolder(tree ast.Tree, decl ast.Decl, name String, at Count, kind DeclaredKind, closer ast.NodeID, endRef ast.NodeID, mutates into ModuleDeclarations)
-	into.push(ModuleDeclaration.make(name.clone(), owner: Option.none, kind: kind, level: decl.level(), node: decl.nodeID(), at: at, until: ast.nameEnd(tree, at: at), closer: closer, endRef: endRef))
+	into.push(ModuleDeclaration.make(name.clone(), owner: DeclarationOwner.topLevel, kind: kind, level: decl.level(), node: decl.nodeID(), at: at, until: ast.nameEnd(tree, at: at), closer: closer, endRef: endRef))
 	for method in methodsOf(decl) 'methods'
 		let written = match ast.bodyOf(method) 'body'
 			written(_) gives DeclaredKind.method
 			foreign(_) gives DeclaredKind.foreignFunction
 		end 'body'
-		into.push(functionDeclaration(tree, f: method, kind: written, owner: Option.some(name.clone())))
+		into.push(functionDeclaration(tree, f: method, kind: written, owner: DeclarationOwner.memberOf(name.clone())))
 	end 'methods'
 	for sig in requirementsOf(decl) 'requirements'
 		addLine(tree, holder: name, id: sig.id, name: sig.name, kind: DeclaredKind.requirement, level: decl.level(), into: into)
@@ -293,15 +305,15 @@ end 'addUnionCases'
 
 // addLine adds a member that a logical line declares, under the type that holds it.
 function addLine(tree ast.Tree, holder String, id ast.NodeID, name String, kind DeclaredKind, level ast.Visibility, mutates into ModuleDeclarations, value ast.NodeID = NoNode)
-	into.push(lineDeclaration(tree, id: id, name: name, kind: kind, level: level, owner: Option.some(holder.clone()), value: value))
+	into.push(lineDeclaration(tree, id: id, name: name, kind: kind, level: level, owner: DeclarationOwner.memberOf(holder.clone()), value: value))
 end 'addLine'
 
-function lineDeclaration(tree ast.Tree, id ast.NodeID, name String, kind DeclaredKind, level ast.Visibility, consumes owner Option with String, value ast.NodeID = NoNode) returns ModuleDeclaration
+function lineDeclaration(tree ast.Tree, id ast.NodeID, name String, kind DeclaredKind, level ast.Visibility, consumes owner DeclarationOwner, value ast.NodeID = NoNode) returns ModuleDeclaration
 	let at = nameStartOf(tree, id: id)
 	return ModuleDeclaration.make(name.clone(), owner: owner, kind: kind, level: level, node: id, at: at, until: ast.nameEnd(tree, at: at), value: value)
 end 'lineDeclaration'
 
-function functionDeclaration(tree ast.Tree, f ast.FuncDecl, kind DeclaredKind, consumes owner Option with String) returns ModuleDeclaration
+function functionDeclaration(tree ast.Tree, f ast.FuncDecl, kind DeclaredKind, consumes owner DeclarationOwner) returns ModuleDeclaration
 	let (name, at) = listedNameOf(tree, f: f)
 	return ModuleDeclaration.make(name.clone(), owner: owner, kind: kind, level: ast.visibilityOf(f.visibility), node: f.id, at: at, until: endOfName(at, name: name), closer: f.closer, endRef: f.endRef)
 end 'functionDeclaration'

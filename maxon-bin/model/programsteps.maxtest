@@ -8,13 +8,13 @@ end 'traceRig'
 function expectTraceGap(mutates m Machine, what String) throws TestFailure
 	try Expect.isTrue(m.ended(), message: what)
 	let ending = m.takeEnding()
-	try Expect.isTrue(ending.gapKind().holds(GapKind.processes), message: ending.text())
+	try Expect.isTrue(try (ending.gapKind() == GapKind.processes) otherwise false, message: ending.text())
 	try Expect.isTrue(ending.text().contains(what), message: ending.text())
 end 'expectTraceGap'
 
 test 'cat retries only the unwritten tail and closes a drained pipe before exiting'
 	var m = traceRig()
-	var trace = ProgramTrace.start(programSteps("cat").unwrap(), args: ["cat", "-"] as Texts)
+	var trace = ProgramTrace.start(try programSteps("cat") otherwise panic("model: cat has no trace"), args: ["cat", "-"] as Texts)
 	trace.toStep(ProgramStep.statOutput)
 	m.receivedTrace(trace, answer: 0)
 	Expect.isTrue(trace.action() == ProgramStep.statInput)
@@ -45,7 +45,7 @@ end 'cat retries only the unwritten tail and closes a drained pipe before exitin
 test 'the loader precedes the exit of both true and false'
 	for name in ["true", "false"] as Texts 'programs'
 		var m = traceRig()
-		var trace = ProgramTrace.start(programSteps(name).unwrap(), args: [name.clone()] as Texts)
+		var trace = ProgramTrace.start(try programSteps(name) otherwise panic("model: {name} has no trace"), args: [name.clone()] as Texts)
 		Expect.isTrue(trace.action() == ProgramStep.openCache)
 		for step in loaderSteps 'loader'
 			Expect.isTrue(trace.action() == step)
@@ -56,12 +56,19 @@ test 'the loader precedes the exit of both true and false'
 	end 'programs'
 end 'the loader precedes the exit of both true and false'
 
+function spanOf(text String) returns Count
+	return try sleepSpan(text) otherwise panic("{text} reads as no span")
+end 'spanOf'
+
 test 'sleep converts decimal seconds to guest nanoseconds'
-	Expect.equal(sleepSpan("0").unwrap(), expected: 0)
-	Expect.equal(sleepSpan("0.5").unwrap(), expected: nanosPerSecond / 2)
-	Expect.equal(sleepSpan("600.000000001").unwrap(), expected: 600 * nanosPerSecond + 1)
-	Expect.isTrue(not sleepSpan("0.5s").isSome())
-	Expect.isTrue(not sleepSpan("0.0000000001").isSome())
+	Expect.equal(spanOf("0"), expected: 0)
+	Expect.equal(spanOf("0.5"), expected: nanosPerSecond / 2)
+	Expect.equal(spanOf("600.000000001"), expected: 600 * nanosPerSecond + 1)
+	for text in ["0.5s", "0.0000000001"] as Texts 'refused'
+		if let span = try sleepSpan(text) 'read'
+			Expect.fail("{text} reads as {span}")
+		end 'read'
+	end 'refused'
 end 'sleep converts decimal seconds to guest nanoseconds'
 
 test 'true and false print information only for a sole help or version operand'
@@ -69,13 +76,13 @@ test 'true and false print information only for a sole help or version operand'
 		for option in ["--help", "--version"] as Texts 'options'
 			var m = traceRig()
 			var image = ExecImage.make(m.process.image, path: "/bin/{name}", args: ["other", option.clone()] as Texts, env: Texts.create(0))
-			image.steps = programSteps(name)
+			image.steps = ImageSteps.traced(try programSteps(name) otherwise panic("model: {name} has no trace"))
 			m.traceArguments(image)
 			try expectTraceGap(m, what: option)
 			image.args.push("extra")
 			var ordinary = traceRig()
 			ordinary.traceArguments(image)
-			Expect.isTrue(ordinary.process.trace.isSome())
+			Expect.isTrue(ordinary.process.trace.isTracing())
 		end 'options'
 	end 'programs'
 end 'true and false print information only for a sole help or version operand'
@@ -84,7 +91,7 @@ test 'untraced system program failures stop before a synthetic exit'
 	for step in [ProgramStep.openLibc, ProgramStep.openInput, ProgramStep.statInput, ProgramStep.statOutput, ProgramStep.readInput, ProgramStep.writeOutput, ProgramStep.closeInput, ProgramStep.closeOutput, ProgramStep.clockNanosleep] as ProgramSteps 'failures'
 		var m = traceRig()
 		let name = "sleep" if step == ProgramStep.clockNanosleep else "cat"
-		var trace = ProgramTrace.start(programSteps(name).unwrap(), args: [name.clone(), "1"] as Texts)
+		var trace = ProgramTrace.start(try programSteps(name) otherwise panic("model: {name} has no trace"), args: [name.clone(), "1"] as Texts)
 		trace.toStep(step)
 		m.receivedTrace(trace, answer: errnoWord(linuxEpipe if step == ProgramStep.writeOutput else linuxEacces))
 		try expectTraceGap(m, what: step.name)
@@ -94,7 +101,7 @@ end 'untraced system program failures stop before a synthetic exit'
 test 'cat refuses only the same regular file across descriptors'
 	for (mode, device, inode) in [(linuxModeRegular, 1 as Count, 2 as Count), (linuxModeRegular, 2, 2), (linuxModeRegular, 1, 3), (linuxModeFifo, 1, 2)] 'files'
 		var m = traceRig()
-		var trace = ProgramTrace.start(programSteps("cat").unwrap(), args: ["cat", "file"] as Texts)
+		var trace = ProgramTrace.start(try programSteps("cat") otherwise panic("model: cat has no trace"), args: ["cat", "file"] as Texts)
 		trace.toStep(ProgramStep.statOutput)
 		m.storeWord(traceBuffer + linuxStatModeOffset, value: mode)
 		m.storeWord(traceBuffer + linuxStatDeviceOffset, value: 1)

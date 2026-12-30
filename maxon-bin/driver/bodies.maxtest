@@ -1,14 +1,13 @@
 // checkoutHome is the home of the checkout these tests run in, found as the build finds its own (project.homeFrom), from the
 // working directory that their paths are named from.
 function checkoutHome() returns ast.Home
-	return project.homeFrom(table.workingDirectory().path, executable: Option.none)
+	return project.homeFrom(table.workingDirectory().path, executable: project.CompilerImage.unlocated)
 end 'checkoutHome'
 
 // treeAt is the path of a file or a tree of the checkout, which a test runs at no fixed place of.
 function treeAt(path String) returns String
-	let library = checkoutHome().library.clone()
-	if not library.isSome() then panic("the checkout has no library")
-	let root = try (try FilePath.from(library.unwrap()) otherwise panic("the library has no path")).parent() otherwise panic("the library has no directory")
+	let library = foundTier(checkoutHome().library)
+	let root = try (try FilePath.from(library) otherwise panic("the library has no path")).parent() otherwise panic("the library has no directory")
 	return FilePath.joinedSpelling(root.path, name: path)
 end 'treeAt'
 
@@ -34,8 +33,8 @@ type TestProcess
 	// options are those of a compile at home in this process.
 	function options(consumes home ast.Home, cache TestCache = TestCache.run) returns Options
 		var options = Options.new(home, scratches: registry.handle)
-		options.store = self.writer()
-		options.signals = Option.some(signals.handle.clone())
+		options.store = HeldStore.retained(self.writer())
+		options.signals = CommandSignals.connected(signals.handle.clone())
 		var directory as String
 		match cache 'cache'
 			run then directory = testCacheDirectory(try TestCompiler.path() otherwise panic("test: no compiler copy for the run")).path.clone()
@@ -46,9 +45,9 @@ type TestProcess
 		return options
 	end 'options'
 
-	// writer is the process's writer of the build cache, as Options.store holds it.
-	function writer() returns Option with SegmentStore.handle
-		return Option.some(store.handle.clone())
+	// writer is the process's writer of the build cache, as a handle.
+	function writer() returns SegmentStore.handle
+		return store.handle.clone()
 	end 'writer'
 
 	// scratches is the registry that holds what the test makes (emptyTemporaryDirectory), until removeMadeTree removes it.
@@ -82,16 +81,16 @@ end 'compiledRuntime'
 
 // settledStore waits until store has written every record put through it, since a compile reads only the records written when
 // it began (StoreIndex.load): a test that compiles again after a compile waits here between them.
-function settledStore(store Option with SegmentStore.handle)
+function settledStore(store HeldStore)
 	match store 'store'
-		some(writer) then awaitAppends(writer)
-		none then panic("test: a compile with no writer of the build cache (Options.store) waits for its records")
+		retained(writer) then awaitAppends(writer)
+		unopened then panic("test: a compile with no writer of the build cache (Options.store) waits for its records")
 	end 'store'
 end 'settledStore'
 
 // settledBuild builds the project at path to output with options, and waits until the records it put are written (settledStore).
 function settledBuild(path String, output String, options Options) returns PathBuild
-	let built = buildPath(path, output: output, options: options, hold: Option.none).unstopped()
+	let built = buildPath(path, output: output, options: options, hold: BuildControl.free).unstopped()
 	settledStore(options.store)
 	return built
 end 'settledBuild'
@@ -192,10 +191,7 @@ function loweredProgram(mutates p ast.Project, path String, text String) returns
 end 'loweredProgram'
 
 function loadProjectAt(path String, mutates errs diag.ErrorList) returns ast.Project
-	return match consumes project.loadProject(path, home: checkoutHome(), target: ast.Target.host(), errs: errs) 'pr'
-		some(pv) gives pv
-		none panic("{path}: cannot be loaded")
-	end 'pr'
+	return try project.loadProject(path, home: checkoutHome(), target: ast.Target.host(), errs: errs) otherwise panic("{path}: cannot be loaded")
 end 'loadProjectAt'
 
 function expectChecked(path String)
@@ -264,7 +260,9 @@ end 'lint reports a refusal at each stage of the check'
 
 test 'lint reports a refusal of a policy bound where its service names it'
 	var made = TestDirectory.make("lint", of: "policy")
-	copyTree("../../tests/modules/a-generic-policys-bound-is-met-where-its-service-names-it", into: made.path)
+	try copyTree("../../tests/modules/a-generic-policys-bound-is-met-where-its-service-names-it", into: made.path) otherwise (refusal) 'uncopied'
+		panic("lint: {refusal.message()}")
+	end 'uncopied'
 	let file = made.root.join("svc").join("svc.maxon")
 	let source = withoutCarriageReturns(readText(file.path), loneToo: false)
 	let conformance = "extension shapes.Meter implements names.Namer\n\tfunction name() returns String\n\t\treturn \"meter\"\n\tend 'name'\nend 'Meter'\n\n"
@@ -324,6 +322,14 @@ test 'lint finds the generic in a shared default after refusing the first caller
 	expectLintCodes(made.path, codes: "E3004 E3064")
 	made.ended()
 end 'lint finds the generic in a shared default after refusing the first caller'
+
+// The `open` that the compiler supplies this type is generic, takes no value of its type parameter and has no body.
+test 'lint judges a generic foreign type none of whose fields takes its type parameter'
+	var made = TestDirectory.make("lint", of: "foreign-open")
+	writeTestFile(made.root.join("main.maxon").path, text: "foreign type Counting uses T has library \"ucrtbase.dll\"\n\tforeign function abs(n CInt) returns CInt\n\n\tfunction twice(mutates self) returns CInt throws ForeignError\n\t\treturn try self.abs(-2)\n\tend 'twice'\nend 'Counting'\n\ntypealias CountingTexts = Counting with String\n\nfunction main() returns ExitCode\n\tvar counting = try CountingTexts.open() otherwise panic(\"a worker did not start\")\n\tprint(\"\{try counting.twice() otherwise -1\}\\n\")\n\tcounting.close()\n\treturn 0\nend 'main'\n")
+	expectLintCodes(made.path, codes: "")
+	made.ended()
+end 'lint judges a generic foreign type none of whose fields takes its type parameter'
 
 function expectFirstErrorAt(path String, errs diag.ErrorList, code String, line Count, col Count)
 	let first = try errs.get(0) otherwise panic("{path}: expected {code}, got none")
@@ -456,7 +462,7 @@ test 'a build that compiles the runtime refuses the default of a requirement tha
 	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: "interface Shape\n\tfunction at(a Count = 7) returns Count\nend 'Shape'\n\nfunction over(s Shape) returns Count\n\treturn s.at()\nend 'over'\n\ntype Box implements Shape\n\tvar n as Count\n\n\tstatic function make() returns Box\n\t\treturn Box\{n: 1\}\n\tend 'make'\n\n\tfunction at(a Count = 1) returns Count\n\t\treturn a\n\tend 'at'\nend 'Box'\n\nfunction main() returns ExitCode\n\tprint(\"\{over(Box.make())\}\\n\")\n\treturn 0\nend 'main'\n")
 	var options = made.process.options(project.findHome())
 	options.answersErrors = true
-	let built = buildPath(made.path, output: stagedExecutable(made.path, name: "program", target: hostTarget()), options: options, hold: Option.none).unstopped()
+	let built = buildPath(made.path, output: stagedExecutable(made.path, name: "program", target: hostTarget()), options: options, hold: BuildControl.free).unstopped()
 	made.ended()
 	if built.errors.count() != 1 or built.errors.get(0).code != diag.errUnsupportedFeature then panic("the build reports {joinErrors(built.errors)}, not the refusal of the requirement's default alone")
 end 'a build that compiles the runtime refuses the default of a requirement that a call through its interface leaves out'

@@ -16,13 +16,17 @@ test 'a sample of the brands generator is judged by its truth, and a program cal
 	var tally = FuzzTally.new()
 	for seed in 1 upto brandsSampleCount + 1 'seeds'
 		var program = fuzz.generateBrands(seed, library: library)
-		let fault = brandsFault(options, program: program, libraries: libraries, tally: tally)
-		if fault.isSome() then panic("fuzz: the brands generator's seed {seed}: {fault.unwrap()}")
+		try brandsFault(options, program: program, libraries: libraries, tally: tally) otherwise (fault) 'refused'
+			panic("fuzz: the brands generator's seed {seed}: {fault.message()}")
+		end 'refused'
 		if not program.cases.containsWhere(function(each fuzz.BrandCase) gives each.breaks()) then continue 'seeds'
 		// The calm program is refused nothing, as a compiler that lost every brand would refuse the program nothing.
 		program.files = program.calmed.clone()
-		let blind = brandsFault(options, program: program, libraries: libraries, tally: tally)
-		if not blind.isSome() or not blind.clone().unwrap().contains("accepts cases whose value goes to a place of another brand") then panic("fuzz: the judge of brands passes seed {seed} where the checker refuses nothing")
+		var blind = ""
+		try brandsFault(options, program: program, libraries: libraries, tally: tally) otherwise (fault) 'blind'
+			blind = fault.message()
+		end 'blind'
+		if not blind.contains("accepts cases whose value goes to a place of another brand") then panic("fuzz: the judge of brands passes seed {seed} where the checker refuses nothing")
 	end 'seeds'
 	process.ended()
 end 'a sample of the brands generator is judged by its truth, and a program calmed in its place is refused by the judge'

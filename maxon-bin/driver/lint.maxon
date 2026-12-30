@@ -22,9 +22,8 @@ function lintCommand(rest StringArray, options Options) returns ExitCode throws 
 			paths.push(word.clone())
 		end 'path'
 	end 'words'
-	match judgedByPinnedRelease(commandline.lintCommandName, paths: paths.clone() as ast.StringList, options: options) 'release'
-		some(code) then return code
-		none then break 'release'
+	if let code = try judgedByPinnedRelease(commandline.lintCommandName, paths: paths.clone() as ast.StringList, options: options) 'release'
+		return code
 	end 'release'
 	return match consumes namedProgramOf(paths, options: options) 'program'
 		placed(place, subject) gives try lintPlaced(place, subject: subject, fixes: fixes, options: options)
@@ -70,7 +69,7 @@ function programOfSources(dir String, target String, options Options) returns Na
 	let subject = target.clone() if target != "" else dir.clone()
 	return match consumes sourcesOf(dir, target: target, command: projectfile.SourcesCommand.lint, options: options) 'sources'
 		walk gives programOfPath(dir, options: options)
-		described(built, settings) gives NamedProgram.placed(ProgramPlace.make(projectfile.sourceOf(built), testsRoot: Option.none, settings: settings), subject: subject)
+		described(built, settings) gives NamedProgram.placed(ProgramPlace.make(projectfile.sourceOf(built), testsRoot: project.TestsRoot.undecided, settings: settings), subject: subject)
 		rooted(place) gives NamedProgram.placed(place, subject: subject)
 		refused(refusal) gives NamedProgram.refused(printRefusal(refusal))
 	end 'sources'
@@ -116,35 +115,44 @@ end 'lintTiered'
 // every host, and the same as those `lint --fix` repairs. What the declarations of its C libraries lack is reported as `check`
 // reports it, of the program that unlinted, the options before the lint's own, compile.
 function lintTargets(place ProgramPlace, options Options, unlinted Options) returns ExitCode
-	var declarations = Option.none as Option with ReportedDeclarations
 	let described = place.settled(unlinted)
 	// A host that the project leaves unjudged cannot compile its declarations.
 	let judged = judgedTargets(ast.knownTargets(), entries: described.foreignLibraries).targets.clone()
-	if ast.targetIndex(judged, target: unlinted.target).isSome() and reportsDeclarations(place, options: described) then declarations = Option.some(reportedDeclarations(place, options: checkedOptionsOf(place, options: unlinted)))
-	var held = freeze(project.SourceFileList.create(0))
-	if declarations.isSome() 'declarations'
-		let reported = declarations.clone().unwrap()
-		if reported.compiled.isSome() 'compiled'
-			held = reported.compiled.clone().unwrap().heldSources.clone()
-		end 'compiled' else 'stopped'
-			// What a lint found of the program would follow from what its declarations lack.
-			var errs = reported.errors.clone()
-			return report(errs)
-		end 'stopped'
+	if ast.containsTarget(judged, target: unlinted.target) and reportsDeclarations(place, options: described) 'declarations'
+		let reported = reportedDeclarations(place, options: checkedOptionsOf(place, options: unlinted))
+		match reported.compiled 'compilation'
+			compiled(compilation) then return lintWithDeclarations(place, options: options, declarations: DeclarationReport.checked(reported.clone()), held: compilation.heldSources)
+			stopped then break
+		end 'compilation'
+		// What a lint found of the program would follow from what its declarations lack.
+		var errs = reported.errors.clone()
+		return report(errs)
 	end 'declarations'
+	return lintWithDeclarations(place, options: options, declarations: DeclarationReport.unchecked, held: freeze(project.SourceFileList.create(0)))
+end 'lintTargets'
+
+union DeclarationReport
+	checked(reported ReportedDeclarations)
+	unchecked
+end 'DeclarationReport'
+
+function lintWithDeclarations(place ProgramPlace, options Options, declarations DeclarationReport, held frozen with project.SourceFileList) returns ExitCode
 	var prog as FixProgram
 	match consumes lintRead(place, options: options) 'program'
 		read(found) then prog = found
 		refused(code) then return code
 	end 'program'
-	if prog.leftOut.isSome() then printError(prog.leftOut.clone().unwrap())
+	prog.leftOut.report()
 	prog.base.reportsAs(options)
 	prog.reportsAll = false
 	prog.files = heldOver(prog.files.clone(), held: held)
 	var errs = checkFixing(prog, libraries: noFixLibraries(), lanes: CheckLanes.everyCore, checked: FixTargets.whereVerdictsDiffer).errs.clone()
-	if declarations.isSome() then addDeclarationErrors(errs, path: place.path, reported: declarations.clone().unwrap())
+	match declarations 'declarations'
+		checked(reported) then addDeclarationErrors(errs, path: place.path, reported: reported)
+		unchecked then break
+	end 'declarations'
 	return report(errs)
-end 'lintTargets'
+end 'lintWithDeclarations'
 
 // heldOver is files with the text of each of held in place of that of the file at its place, and after them each of held that no
 // file of files is at.
@@ -179,7 +187,7 @@ end 'fixForLint'
 // lintRepairs are the writes of the repairs of `lint --fix` in the program prog, which lintRead read.
 function lintRepairs(consumes prog FixProgram) returns SourceWrites
 	let firsts = prog.files.clone()
-	let outcome = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.everyCore, expected: Option.none, only: Option.none, choices: false)
+	let outcome = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.everyCore, expected: ExpectedCode.clean, only: FixSelection.all, choices: false)
 	printError(outcome.said)
 	return changedWrites(firsts, outcome: outcome, lead: WrittenLead.repaired)
 end 'lintRepairs'

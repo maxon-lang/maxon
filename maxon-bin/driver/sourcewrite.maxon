@@ -69,9 +69,11 @@ function wroteSources(writes SourceWrites) returns bool throws ast.OutputRefusal
 end 'wroteSources'
 
 // readFirstText is the first read of the source at path by a command, refused in errs where it cannot be read.
-function readFirstText(path String, mutates errs diag.ErrorList) returns Option with String
-	let text = project.readTextFile(path)
-	if not text.isSome() then project.pushUnreadableSource(errs, path: path)
+function readFirstText(path String, mutates errs diag.ErrorList) returns String throws Miss
+	let text = try project.readTextFile(path) otherwise 'unread'
+		project.pushUnreadableSource(errs, path: path)
+		throw Miss.notFound
+	end 'unread'
 	return text
 end 'readFirstText'
 
@@ -89,8 +91,9 @@ end 'holdsUnreadable'
 function readListed(files ast.StringList, mutates errs diag.ErrorList) returns project.SourceFileList
 	var held = project.SourceFileList.create(0)
 	for path in files 'files'
-		let text = readFirstText(path, errs: errs)
-		if text.isSome() then held.push(project.SourceFile.make(path.clone(), text: text.unwrap()))
+		if let text = try readFirstText(path, errs: errs) 'text'
+			held.push(project.SourceFile.make(path.clone(), text: text))
+		end 'text'
 	end 'files'
 	return held
 end 'readListed'
@@ -121,11 +124,13 @@ type FileSlots
 
 	// slotOf is the slot of file: a file met first takes the next one, the count of the files before it.
 	function slotOf(mutates self, file String) returns Count
-		if spelled.has(file) then return try spelled.get(file) otherwise panic("driver: a file that was met has no slot")
+		if let slot = try spelled.get(file) 'metSpelling'
+			return slot
+		end 'metSpelling'
 		let place = self.keyOf(file)
 		var slot = files.count()
-		if placed.has(place) 'met'
-			slot = try placed.get(place) otherwise panic("driver: a place that was met has no slot")
+		if let found = try placed.get(place) 'met'
+			slot = found
 		end 'met' else 'first'
 			files.push(file.clone())
 			placed.insert(place, value: slot)
@@ -140,13 +145,20 @@ type FileSlots
 		return self.slotOf(file) == met
 	end 'takes'
 
-	// find is the slot of file, or nothing for a file that was not met.
-	function find(mutates self, file String) returns Option with Count
-		if spelled.has(file) then return Option.some(try spelled.get(file) otherwise panic("driver: a file that was met has no slot"))
+	function find(mutates self, file String) returns Count throws Miss
+		if let slot = try spelled.get(file) 'metSpelling'
+			return slot
+		end 'metSpelling'
 		let place = self.keyOf(file)
-		if placed.has(place) then return Option.some(try placed.get(place) otherwise panic("driver: a place that was met has no slot"))
-		return Option.none
+		return try placed.get(place) otherwise throw Miss.notFound
 	end 'find'
+
+	function contains(mutates self, file String) returns bool
+		if let _ = try self.find(file) 'met'
+			return true
+		end 'met'
+		return false
+	end 'contains'
 
 	// byPath is the files with their slots in the order of their paths, the order the files are written in.
 	function byPath() returns FileSlotList
@@ -171,14 +183,26 @@ end 'FileSlot'
 
 typealias FileSlotList = Array with FileSlot
 
-// TakenSlots is the slot that each file of a list of them has taken, none for one that no edit is of yet: a command takes a
+union SlotUse
+	taken(index Count)
+	available
+
+	function index() returns Count throws Miss
+		return match self 'state'
+			taken(at) gives at
+			available throws Miss.notFound
+		end 'state'
+	end 'index'
+end 'SlotUse'
+
+// TakenSlots is the slot that each file of a list of them has taken, `available` for one that no edit is of yet: a command takes a
 // file's slot once, however many of its places it edits.
-typealias TakenSlots = Array with Option with Count
+typealias TakenSlots = Array with SlotUse
 
 function noSlotsTaken(files Count) returns TakenSlots
 	var taken = TakenSlots.create(0)
 	for _ in 0 upto files 'files'
-		taken.push(Option.none)
+		taken.push(SlotUse.available)
 	end 'files'
 	return taken
 end 'noSlotsTaken'
@@ -219,7 +243,7 @@ type FirstTexts
 	end 'textAt'
 
 	function isTorn(mutates self, file String) returns bool
-		return torn.find(file).isSome()
+		return torn.contains(file)
 	end 'isTorn'
 
 	// writeFields writes the files and their texts, which takeFields takes in from the report of a unit.

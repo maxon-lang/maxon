@@ -42,14 +42,12 @@ function armBlock(t ast.Tree, s ast.NodeID, arm IfArm) returns diag.U32
 end 'armBlock'
 
 // takenArm is the one arm that the `if` s of module runs where the type parameters of the code around it are bound, where an
-// instance constant is its condition or `not` of it, and none for any other.
-function takenArm(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, s ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns Option with IfArm
+// instance constant is its condition or `not` of it.
+function takenArm(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, s ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns IfArm throws Miss
 	let mi = ast.modIndex(module)
-	let decided = ast.instanceCondition(p.moduleAt(mi).tree, typing: p.typingAt(mi), cond: ast.ifStmtCond(p.moduleAt(mi).tree, id: s))
-	if not decided.isSome() then return Option.none
-	let condition = decided.unwrap()
+	let condition = try ast.instanceCondition(p.moduleAt(mi).tree, typing: p.typingAt(mi), cond: ast.ifStmtCond(p.moduleAt(mi).tree, id: s)) otherwise throw Miss.notFound
 	let answer = instanceAnswer(p, ms: ms, info: callInfoAt(p, module: module, node: condition.call), bindParams: bindParams, bindArgs: bindArgs)
-	return Option.some(IfArm.holds if answer != condition.negated else IfArm.fails)
+	return IfArm.holds if answer != condition.negated else IfArm.fails
 end 'takenArm'
 
 // sitesRun are those of recorded, the uses of code of module, that the code runs where its type parameters are bound: each but
@@ -61,9 +59,8 @@ function sitesRun(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleI
 	for site in recorded 'ifs'
 		if p.moduleAt(mi).tree.kindOf(site) != ast.NodeKind.ifStmt then continue 'ifs'
 		decides = true
-		let taken = takenArm(p, ms: ms, module: module, s: site, bindParams: bindParams, bindArgs: bindArgs)
-		if not taken.isSome() then panic("ir: an 'if' that no instance constant decides is recorded as a use")
-		let ref = armBlock(p.moduleAt(mi).tree, s: site, arm: otherArm(taken.unwrap()))
+		let taken = try takenArm(p, ms: ms, module: module, s: site, bindParams: bindParams, bindArgs: bindArgs) otherwise panic("ir: an 'if' that no instance constant decides is recorded as a use")
+		let ref = armBlock(p.moduleAt(mi).tree, s: site, arm: otherArm(taken))
 		for i in 0 upto p.moduleAt(mi).tree.listLen(ref) 'statements'
 			untaken.add(p.moduleAt(mi).tree, root: p.moduleAt(mi).tree.listAt(ref, index: i) as ast.NodeID)
 		end 'statements'

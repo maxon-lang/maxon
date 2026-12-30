@@ -124,20 +124,25 @@ function pairedCommand(flags Flags, bench Paired, stop Stop) returns ExitCode th
 	for flag in row.counts 'sizes'
 		sizes.push(try countFlag(flags, name: flag.name, fallback: flag.fallback))
 	end 'sizes'
-	let go = try findGo()
+	var go = harness.Toolchain.skipped
+	if let path = try findGo() 'found'
+		go = harness.Toolchain.command(path)
+	end 'found' else (error) 'unavailable'
+		try error.requireValid()
+	end 'unavailable'
 	let tree = try BenchTree.of(flags)
 	for build in row.maxonBuilds 'builds'
 		_ = try tree.buildMaxon(build.source, name: build.program, stop: stop)
 	end 'builds'
 	match go 'built'
-		some(command) then _ = try tree.buildGo(command, package: row.goPackage, name: row.goProgram, stop: stop)
-		none then break
+		command(command) then _ = try tree.buildGo(command, package: row.goPackage, name: row.goProgram, stop: stop)
+		skipped then break
 	end 'built'
 	try runPairedLanes("maxon", lanes: row.maxonLanes, tree: tree, sizes: sizes, stop: stop)
 	var skipped = Skipped.create()
 	match go 'compared'
-		some(_) then try runPairedLanes("go", lanes: row.goLanes, tree: tree, sizes: sizes, stop: stop)
-		none then skipped.add("{noGo()}: the Go lanes of {bench.rawValue} were not run")
+		command then try runPairedLanes("go", lanes: row.goLanes, tree: tree, sizes: sizes, stop: stop)
+		skipped then skipped.add("{noGo()}: the Go lanes of {bench.rawValue} were not run")
 	end 'compared'
 	skipped.printLast()
 	return exitDone

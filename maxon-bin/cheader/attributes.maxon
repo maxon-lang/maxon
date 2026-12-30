@@ -96,20 +96,143 @@ function declspecEffect(name String) returns CAttributeEffect
 end 'declspecEffect'
 
 // CFault is why something is not decided, before it is known what it is said of.
-type CFault implements Cloneable
-	var why as String
-	var place as Place
+union CFault implements Error, Cloneable
+	because(reason String, at Place)
 
-	static function make(consumes why String, place Place) returns CFault
-		return CFault{why: why, place: place}
-	end 'make'
+	function why() returns String
+		return match self 'fault'
+			because(reason, _) gives reason.clone()
+		end 'fault'
+	end 'why'
+
+	function place() returns Place
+		return match self 'fault'
+			because(_, at) gives at
+		end 'fault'
+	end 'place'
 end 'CFault'
 
-typealias MaybeFault = Option with CFault
+// CBlame is the fault that something keeps, the first of those that met it.
+union CBlame implements Cloneable
+	clean
+	blamed(fault CFault)
 
-typealias MaybeCount = Option with Count
+	function isBlamed() returns bool
+		return match self 'blame'
+			clean gives false
+			blamed gives true
+		end 'blame'
+	end 'isBlamed'
 
-typealias MaybeWord = Option with CModeWidth
+	// check throws the fault that is kept.
+	function check() throws CFault
+		match self 'blame'
+			clean then return
+			blamed(fault) then throw fault.clone()
+		end 'blame'
+	end 'check'
+end 'CBlame'
+
+// CWordAt is where a word stands that changes a layout or a type.
+union CWordAt implements Cloneable
+	unwritten
+	written(at Place)
+
+	function isWritten() returns bool
+		return match self 'word'
+			unwritten gives false
+			written gives true
+		end 'word'
+	end 'isWritten'
+end 'CWordAt'
+
+// CAlignment is the alignment that an attribute asks for.
+export union CAlignment implements Cloneable
+	// natural is that of the type, where no attribute asks for one.
+	natural
+	asked(bytes Count)
+
+	function isAsked() returns bool
+		return match self 'alignment'
+			natural gives false
+			asked gives true
+		end 'alignment'
+	end 'isAsked'
+
+	function bytes() returns Count throws Miss
+		return match self 'alignment'
+			natural throws Miss.notFound
+			asked(count) gives count
+		end 'alignment'
+	end 'bytes'
+
+	function isSame(other CAlignment) returns bool
+		return match self 'alignment'
+			natural gives not other.isAsked()
+			asked(bytes) gives match other 'other'
+				natural gives false
+				asked(otherBytes) gives bytes == otherBytes
+			end 'other'
+		end 'alignment'
+	end 'isSame'
+
+	// atLeast is the alignment asked for, or otherwise where none is, and never less than otherwise.
+	function atLeast(otherwise Count) returns Count
+		return match self 'alignment'
+			natural gives otherwise
+			asked(bytes) gives max(bytes, otherwise)
+		end 'alignment'
+	end 'atLeast'
+end 'CAlignment'
+
+// CWidth is the width that a `mode` asks for.
+union CWidth implements Cloneable
+	unasked
+	asked(width CModeWidth)
+
+	function isAsked() returns bool
+		return match self 'width'
+			unasked gives false
+			asked gives true
+		end 'width'
+	end 'isAsked'
+
+	function value() returns CModeWidth throws Miss
+		return match self 'width'
+			unasked throws Miss.notFound
+			asked(width) gives width
+		end 'width'
+	end 'value'
+end 'CWidth'
+
+// COtherCall is the calling convention of a declaration.
+union COtherCall implements Cloneable
+	// target is the target's one, which a word that changes nothing on it leaves.
+	target
+	other(word String, at Place)
+
+	function isOther() returns bool
+		return match self 'call'
+			target gives false
+			other gives true
+		end 'call'
+	end 'isOther'
+
+	// name is the word of another convention, or empty for the target's.
+	function name() returns String
+		return match self 'call'
+			target gives ""
+			other(word, _) gives word.clone()
+		end 'call'
+	end 'name'
+
+	function check() throws CFault
+		match self 'call'
+			target then return
+			other(word, at) then throw CFault.because("has the calling convention '{word}', which is not the one of the target", at: at)
+		end 'call'
+	end 'check'
+end 'COtherCall'
 
 // CModeWidth is the integer width of a `mode`.
 enum CModeWidth
@@ -122,90 +245,88 @@ end 'CModeWidth'
 // CAttributes are what the attributes and the conventions at one place of a declaration say together.
 type CAttributes implements Cloneable
 	// packed and aligned hold their own place, for a place where the compilers pass over them.
-	var packed as MaybeFault
-	var aligned as MaybeFault
-	var alignment as MaybeCount
+	var packed as CWordAt
+	var aligned as CWordAt
+	var alignment as CAlignment
 	// ofBody is the alignment that cl gives the record too whose braces follow the attribute.
-	var ofBody as MaybeCount
+	var ofBody as CAlignment
 	// isByWord is whether the alignment comes from `_Alignas`, which no typedef and no function takes.
 	var isByWord as bool
-	var mode as MaybeFault
-	var width as MaybeWord
-	var transparent as MaybeFault
-	var otherCall as MaybeFault
-	// convention is the word that otherCall names.
-	var convention as String
+	var mode as CWordAt
+	var width as CWidth
+	var transparent as CWordAt
+	var otherCall as COtherCall
 	var isInline as bool
-	var fault as MaybeFault
+	var fault as CBlame
 	var nonnull as CNonnull
 	var returnsNonnull as bool
 
 	static function none() returns CAttributes
-		return CAttributes{packed: Option.none, aligned: Option.none, alignment: Option.none, ofBody: Option.none, isByWord: false, mode: Option.none, width: Option.none, transparent: Option.none, otherCall: Option.none, convention: "", isInline: false, fault: Option.none, nonnull: CNonnull.none(), returnsNonnull: false}
+		return CAttributes{packed: CWordAt.unwritten, aligned: CWordAt.unwritten, alignment: CAlignment.natural, ofBody: CAlignment.natural, isByWord: false, mode: CWordAt.unwritten, width: CWidth.unasked, transparent: CWordAt.unwritten, otherCall: COtherCall.target, isInline: false, fault: CBlame.clean, nonnull: CNonnull.none(), returnsNonnull: false}
 	end 'none'
 
 	// join takes up what another place says.
 	function join(mutates self, other CAttributes)
-		packed = eitherOf(packed, other: other.packed)
-		aligned = eitherOf(aligned, other: other.aligned)
-		alignment = higher(alignment, b: other.alignment)
-		ofBody = higher(ofBody, b: other.ofBody)
+		keepPlace(packed, other: other.packed)
+		keepPlace(aligned, other: other.aligned)
+		raiseAlignment(alignment, by: other.alignment)
+		raiseAlignment(ofBody, by: other.ofBody)
 		isByWord = isByWord or other.isByWord
-		if other.width.isSome() then width = other.width.clone()
-		mode = eitherOf(mode, other: other.mode)
-		transparent = eitherOf(transparent, other: other.transparent)
-		if not otherCall.isSome() then convention = other.convention.clone()
-		otherCall = eitherOf(otherCall, other: other.otherCall)
+		if other.width.isAsked() then width = other.width.clone()
+		keepPlace(mode, other: other.mode)
+		keepPlace(transparent, other: other.transparent)
+		if not otherCall.isOther() then otherCall = other.otherCall.clone()
 		isInline = isInline or other.isInline
-		fault = eitherOf(fault, other: other.fault)
+		keepBlame(fault, other: other.fault)
 		nonnull.join(other.nonnull)
 		returnsNonnull = returnsNonnull or other.returnsNonnull
 	end 'join'
 
 	function raise(mutates self, n Count)
-		alignment = higher(alignment, b: Option.some(n))
+		raiseAlignment(alignment, by: CAlignment.asked(n))
 	end 'raise'
 
 	function call(mutates self, word String, place Place)
-		if otherCall.isSome() then return
-		otherCall = faultAt("has the calling convention '{word}', which is not the one of the target", place: place)
-		convention = word.clone()
+		if otherCall.isOther() then return
+		otherCall = COtherCall.other(word.clone(), at: place)
 	end 'call'
 
-	// misplaced is why a declaration is not decided whose attributes stand where the compilers pass over what they say of a type, or
-	// none where they say nothing of one.
-	function misplaced() returns MaybeFault
-		let found = eitherOf(eitherOf(fault, other: otherCall), other: self.placedFault(passedOverText))
-		return eitherOf(found, other: ignoredFault("transparent_union", at: transparent))
-	end 'misplaced'
+	// requirePlaced throws why a declaration is not decided whose attributes stand where the compilers pass over what they say of a
+	// type.
+	function requirePlaced() throws CFault
+		try fault.check()
+		try otherCall.check()
+		try self.requireNoLayoutWords(passedOverText)
+		try requireUnwritten("transparent_union", at: transparent, why: passedOverText)
+	end 'requirePlaced'
 
-	// placedFault says of the first word that changes a layout or a type what is wrong with its place, or is none where there is none.
-	function placedFault(why String) returns MaybeFault
-		var found = wordFault("packed", at: packed, why: why)
-		found = eitherOf(found, other: wordFault("aligned", at: aligned, why: why))
-		return eitherOf(found, other: wordFault("mode", at: mode, why: why))
-	end 'placedFault'
+	// requireNoLayoutWords throws of the first word that changes a layout or a type what is wrong with its place.
+	function requireNoLayoutWords(why String) throws CFault
+		try requireUnwritten("packed", at: packed, why: why)
+		try requireUnwritten("aligned", at: aligned, why: why)
+		try requireUnwritten("mode", at: mode, why: why)
+	end 'requireNoLayoutWords'
 
 	// unplaced is the attributes without the words that change a layout or a type.
 	function unplaced() returns CAttributes
 		var rest = self.clone()
-		rest.packed = Option.none
-		rest.aligned = Option.none
-		rest.alignment = Option.none
-		rest.ofBody = Option.none
+		rest.packed = CWordAt.unwritten
+		rest.aligned = CWordAt.unwritten
+		rest.alignment = CAlignment.natural
+		rest.ofBody = CAlignment.natural
 		rest.isByWord = false
-		rest.mode = Option.none
-		rest.width = Option.none
+		rest.mode = CWordAt.unwritten
+		rest.width = CWidth.unasked
 		return rest
 	end 'unplaced'
 
-	// transparentFault is why a union is not decided that the attribute is on.
-	function transparentFault() returns MaybeFault
-		return match transparent 'transparent'
-			some(held) gives faultAt("is a transparent union, which a call passes as its first member", place: held.place)
-			none gives Option.none
+	// requireNoTransparent throws why a union is not decided that the attribute is on.
+	function requireNoTransparent() throws CFault
+		match transparent 'transparent'
+			written(at) then throw CFault.because("is a transparent union, which a call passes as its first member", at: at)
+			unwritten then return
 		end 'transparent'
-	end 'transparentFault'
+	end 'requireNoTransparent'
 end 'CAttributes'
 
 // CPlacedAttributes are the attributes that stand at one place, by what the target's compilers give them to.
@@ -223,16 +344,9 @@ type CPlacedAttributes
 		let owner = attributeOwner(place, spelling: spelling, cTarget: cTarget)
 		var given = read.clone()
 		if spelling == CAttributeSpelling.declspec and countsAlone(place, spelling: spelling, cTarget: cTarget) then given.ofBody = read.alignment.clone()
-		let why = match owner 'owner'
-			declared or
-			tagged gives Option.none as MaybeFault
-			passedOver gives read.placedFault(passedOverText)
-			pointed or
-			refused gives read.placedFault(unsharedText)
-		end 'owner'
-		if why.isSome() 'unowned'
+		try requireOwned(read, owner: owner) otherwise (fault) 'unowned'
 			given = read.unplaced()
-			given.fault = eitherOf(given.fault, other: why)
+			blameWith(given.fault, fault: fault)
 		end 'unowned'
 		if not place.isBesideTag() 'elsewhere'
 			declared.join(given)
@@ -246,56 +360,78 @@ type CPlacedAttributes
 	end 'take'
 end 'CPlacedAttributes'
 
-function faultAt(consumes why String, place Place) returns MaybeFault
-	return Option.some(CFault.make(why, place: place))
-end 'faultAt'
+// requireOwned throws why a word that changes a layout or a type is not decided where the compilers give it to nothing, or not
+// all to the same.
+function requireOwned(read CAttributes, owner CAttributeOwner) throws CFault
+	match owner 'owner'
+		declared or
+		tagged then return
+		passedOver then try read.requireNoLayoutWords(passedOverText)
+		pointed or
+		refused then try read.requireNoLayoutWords(unsharedText)
+	end 'owner'
+end 'requireOwned'
 
 // blame says why something is not decided, where nothing did before.
-function blame(mutates held MaybeFault, consumes why String, place Place)
-	if not held.isSome() then held = faultAt(why, place: place)
+function blame(mutates held CBlame, consumes why String, place Place)
+	if not held.isBlamed() then held = CBlame.blamed(CFault.because(why, at: place))
 end 'blame'
+
+function blameWith(mutates held CBlame, consumes fault CFault)
+	if not held.isBlamed() then held = CBlame.blamed(fault)
+end 'blameWith'
+
+function keepBlame(mutates held CBlame, other CBlame)
+	if not held.isBlamed() then held = other.clone()
+end 'keepBlame'
+
+// blamePassedOver blames held for a word of attributes that changes a layout or a type, where the compilers pass over it.
+function blamePassedOver(mutates held CBlame, attributes CAttributes)
+	try attributes.requireNoLayoutWords(passedOverText) otherwise (fault) 'placed'
+		blameWith(held, fault: fault)
+	end 'placed'
+end 'blamePassedOver'
+
+function keepPlace(mutates held CWordAt, other CWordAt)
+	if not held.isWritten() then held = other.clone()
+end 'keepPlace'
+
+// raiseAlignment takes the greater of two alignments that attributes ask for.
+function raiseAlignment(mutates held CAlignment, by CAlignment)
+	match by 'alignment'
+		natural then return
+		asked(bytes) then held = CAlignment.asked(held.atLeast(bytes))
+	end 'alignment'
+end 'raiseAlignment'
 
 function lowerText(asked Count, own Count, whose String) returns String
 	return "has the alignment {asked}, which is less than the {own} of its {whose}"
 end 'lowerText'
-
-function eitherOf(first MaybeFault, other MaybeFault) returns MaybeFault
-	return first.clone() if first.isSome() else other.clone()
-end 'eitherOf'
 
 // passedOverText and unsharedText are what is said of an attribute by its place, after its name.
 let passedOverText = "where the compilers pass over it"
 
 let unsharedText = "where the compilers refuse it or do not all give it to the same"
 
-function ignoredFault(name String, at MaybeFault) returns MaybeFault
-	return wordFault(name, at: at, why: passedOverText)
-end 'ignoredFault'
+// requireUnwritten throws why, after its name, where a word stands.
+function requireUnwritten(name String, at CWordAt, why String) throws CFault
+	match at 'word'
+		written(place) then throw CFault.because("has '{name}' {why}", at: place)
+		unwritten then return
+	end 'word'
+end 'requireUnwritten'
 
-function wordFault(name String, at MaybeFault, why String) returns MaybeFault
-	return match at 'attribute'
-		some(held) gives faultAt("has '{name}' {why}", place: held.place)
-		none gives Option.none
-	end 'attribute'
-end 'wordFault'
-
-// higher is the greater of two alignments, either of which may be none.
-function higher(a MaybeCount, b MaybeCount) returns MaybeCount
-	if not a.isSome() then return b.clone()
-	return Option.some(max(a.clone().unwrap(), b.clone().unwrap())) if b.isSome() else a.clone()
-end 'higher'
-
-// modeWidth is the width that `mode(name)` gives an integer, or none for a mode that is no integer's or that Maxon has no type for.
-function modeWidth(name String) returns MaybeWord
+// modeWidth is the width that `mode(name)` gives an integer. A mode that is no integer's or that Maxon has no type for is a miss.
+function modeWidth(name String) returns CModeWidth throws Miss
 	return match name 'mode'
 		"QI" or
-		"byte" gives Option.some(CModeWidth.byte)
-		"HI" gives Option.some(CModeWidth.half)
-		"SI" gives Option.some(CModeWidth.single)
+		"byte" gives CModeWidth.byte
+		"HI" gives CModeWidth.half
+		"SI" gives CModeWidth.single
 		"DI" or
 		"word" or
-		"pointer" gives Option.some(CModeWidth.double)
-		default gives Option.none
+		"pointer" gives CModeWidth.double
+		default throws Miss.notFound
 	end 'mode'
 end 'modeWidth'
 

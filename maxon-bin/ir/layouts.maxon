@@ -28,10 +28,12 @@ function recordInPlaceWords(tt ast.TypeSlot, reads ast.TypeTable, record ast.Typ
 	if counted.find(record as Count, slot: slot) then return counted.valueAt(slot)
 	var words = 0 as Count
 	for i in 0 upto fieldsOf(tt, reads: reads, owner: record) 'each'
-		let taken = match consumes ast.inlinedRecord(tt, reads: reads, owner: record, index: i) 'inlined'
-			some(inner) gives recordInPlaceWords(tt, reads: reads, record: inner, counted: counted)
-			none gives fieldWords(tt, reads: reads, owner: record, index: i)
-		end 'inlined'
+		var taken = 0 as Count
+		if let inner = try ast.inlinedRecord(tt, reads: reads, owner: record, index: i) 'inlined'
+			taken = recordInPlaceWords(tt, reads: reads, record: inner, counted: counted)
+		end 'inlined' else 'whole'
+			taken = fieldWords(tt, reads: reads, owner: record, index: i)
+		end 'whole'
 		words = try words + taken otherwise panic("ir: a box past memory")
 	end 'each'
 	let boxed = boxBytes(words, tagged: false) / wordBytes
@@ -142,10 +144,8 @@ function fieldHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner 
 	// A view of an array keeps its words among the record's or the tuple's own, which then borrows what the view does, as a
 	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
 	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return Holding.heldInline(viewWords)
-	return match consumes ast.inlinedRecord(tt, reads: reads, owner: owner, index: index) 'inlined'
-		some(field) gives Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
-		none gives formHolding(tt, reads: reads, t: t) if ast.isTupleType(tt, reads: reads, t: owner) else memberHolding(tt, reads: reads, t: t, owner: owner, declared: declaredFieldType(tt, reads: reads, owner: owner, index: index))
-	end 'inlined'
+	let field = try ast.inlinedRecord(tt, reads: reads, owner: owner, index: index) otherwise return formHolding(tt, reads: reads, t: t) if ast.isTupleType(tt, reads: reads, t: owner) else memberHolding(tt, reads: reads, t: t, owner: owner, declared: declaredFieldType(tt, reads: reads, owner: owner, index: index))
+	return Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
 end 'fieldHolding'
 
 // memberHolding is how a member of the record or the union owner, declared as declared, keeps its value of the type t: in its
@@ -515,7 +515,8 @@ function foreignWords(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) re
 	return match ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).foreignKind 'kind'
 		ordinary or
 		kept or
-		block gives 0
+		block or
+		maybeNull gives 0
 		library gives 1
 		pointer gives 2
 	end 'kind'

@@ -45,23 +45,30 @@ function sortedNames(names ast.StringList) returns String
 	return once.joined(separator: " ")
 end 'sortedNames'
 
+// pushDefined adds a name to the ones that the archive stands in for, else to the ones that it defines.
+function pushDefined(name String, rank DefinitionRank, mutates defined ast.StringList, mutates standing ast.StringList)
+	if rank == DefinitionRank.weakAlias 'alias'
+		standing.push(name.clone())
+	end 'alias' else 'own'
+		defined.push(name.clone())
+	end 'own'
+end 'pushDefined'
+
 test 'the support archive defines, stands in for and needs these names'
 	let externals = try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read")
 	var defined = ast.StringList.create(0)
 	var standing = ast.StringList.create(0)
 	var defines = table.StringMap.new() as table.StringMap with bool
 	for symbol in externals 'definitions'
-		if not symbol.definition.isSome() then continue 'definitions'
+		match symbol.definition 'definition'
+			defined(rank) then pushDefined(symbol.name, rank: rank, defined: defined, standing: standing)
+			referenced then continue 'definitions'
+		end 'definition'
 		defines.insert(symbol.name.clone(), value: true)
-		if symbol.definition.clone().unwrap() == DefinitionRank.weakAlias 'alias'
-			standing.push(symbol.name.clone())
-		end 'alias' else 'own'
-			defined.push(symbol.name.clone())
-		end 'own'
 	end 'definitions'
 	var needed = ast.StringList.create(0)
 	for symbol in externals 'references'
-		if not symbol.definition.isSome() and not defines.has(symbol.name) then needed.push(symbol.name.clone())
+		if not symbol.definition.isDefinition() and not defines.has(symbol.name) then needed.push(symbol.name.clone())
 	end 'references'
 	// The division and conversions of 128-bit integers and the product and quotient of _Complex numbers, the constants
 	// that they read, what /GS and the stack's growth call, the pointers of /guard:cf and /guard:xfg, atexit, at_quick_exit and
@@ -83,10 +90,7 @@ test 'each old name stands for a function of the system, which has no name of it
 	let system = systemIndex()
 	var wrong = ast.StringList.create(0)
 	for old in oldNames() 'old'
-		let calls = match system.placeOf(old.target) 'place'
-			some(found) gives not found.data
-			none gives false
-		end 'place'
+		let calls = try (not system.placeOf(old.target).data) otherwise false
 		if not calls or system.has(old.name) then wrong.push(old.name.clone())
 	end 'old'
 	Expect.equal(wrong.joined(separator: " "), expected: "")
@@ -293,7 +297,7 @@ function machoExternalsOf(consumes holder LinkArchive) returns MacosExternals
 				common then defined.push(name.clone())
 				pointer then panic("objects test: a symbol of COFF in {held.name}")
 			end 'binding'
-			if not definesAlone(symbol.binding) and definedPlaceOf(symbol.binding).isSome() then weak.push(name)
+			if not definesAlone(symbol.binding) and isPlaced(symbol.binding) then weak.push(name)
 		end 'symbols'
 	end 'members'
 	let undefined = without(needed, others: defined)
@@ -369,7 +373,7 @@ end 'macosReaching'
 // suppliedOfMacos are the names in the live pieces of code and data that the support archive gives, and how many rows live with
 // them.
 function suppliedOfMacos(reaching Reaching) returns String
-	if not reaching.reach.isSome() then return reaching.refusal.clone()
+	if not reaching.isReached() then return reaching.refusal.clone()
 	let reach = reaching.part()
 	var names = ast.StringList.create(0)
 	var rows = 0 as Count
@@ -378,9 +382,9 @@ function suppliedOfMacos(reaching Reaching) returns String
 		if not isOfSupportArchive(reach, member: member) then continue 'sections'
 		if reach.sectionAt(number).kind == SectionKind.compactRow then rows = table.successor(rows)
 		for symbol in member.model.symbols 'symbols'
-			let section = sectionOf(symbol.binding)
-			if not section.isSome() or symbol.name.startsWith(assemblerNamePrefix) or symbol.name.contains(",") then continue 'symbols'
-			if target.sum(member.firstSection, b: section.unwrap() as Count) == number then names.push(symbol.name.clone())
+			let section = try sectionOf(symbol.binding) otherwise continue 'symbols'
+			if symbol.name.startsWith(assemblerNamePrefix) or symbol.name.contains(",") then continue 'symbols'
+			if target.sum(member.firstSection, b: section as Count) == number then names.push(symbol.name.clone())
 		end 'symbols'
 	end 'sections'
 	return "{sortedNames(names)}; {rows} rows"
@@ -408,7 +412,7 @@ test 'each function of the support archive of macOS finds what it calls'
 	var lacking = ast.StringList.create(0)
 	for name in names 'names'
 		let reaching = macosReaching([name.clone()], support: support, system: system)
-		if not reaching.reach.isSome() then lacking.push("{name}: {reaching.refusal}")
+		if not reaching.isReached() then lacking.push("{name}: {reaching.refusal}")
 	end 'names'
 	Expect.equal(lacking.joined(separator: "; "), expected: "")
 	Expect.equal(names.count() > 30, expected: true)

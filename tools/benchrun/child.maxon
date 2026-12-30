@@ -4,9 +4,9 @@ type ChildMeasurement
 	var stdout as String
 	var status as TerminationStatus
 	var wall as Count
-	var rss as Option with Count
+	var rss as Reading with ByteCount
 
-	static function make(consumes stdout String, consumes status TerminationStatus, wall Count, consumes rss Option with Count) returns Self
+	static function make(consumes stdout String, consumes status TerminationStatus, wall Count, consumes rss Reading with ByteCount) returns Self
 		return Self{stdout: stdout, status: status, wall: wall, rss: rss}
 	end 'make'
 
@@ -24,12 +24,12 @@ end 'ChildRun'
 
 let residentBytesPerKiB = 1024 as Count
 
-function residentKiB(reading Reading with ByteCount) returns Option with Count
+function residentKiB(reading Reading with ByteCount) returns Count throws Miss
 	return match reading 'peak'
-		value(bytes) gives Option.some((bytes as Count) / residentBytesPerKiB)
+		value(bytes) gives (bytes as Count) / residentBytesPerKiB
 		unsupported or
 		denied or
-		ended gives Option.none
+		ended throws Miss.notFound
 	end 'peak'
 end 'residentKiB'
 
@@ -37,18 +37,37 @@ end 'residentKiB'
 // on the slowest host.
 let childRunDeadlineMs = 600000 as WaitDeadlineMs
 
+union ImageDirectory
+	uncreated
+	created(value FilePath)
+
+	function path() returns FilePath throws Miss
+		return match self 'state'
+			uncreated throws Miss.notFound
+			created(held) gives held.clone()
+		end 'state'
+	end 'path'
+
+	function ready() returns bool
+		return match self 'state'
+			uncreated gives false
+			created gives true
+		end 'state'
+	end 'ready'
+end 'ImageDirectory'
+
 // RunImages gives each run the file that it starts, a copy of the benchmark that is made and removed outside the clock.
 // Windows can keep one load address for each executable file, biasing all runs of that file alike, so there each run has a
 // fresh copy beside the original, as gate selftouch does. Elsewhere one copy of each serves the whole batch, in a temporary
 // directory, since a batch can be on a share that does not allow execution.
 type RunImages
 	// directory holds the copies of the batch, once there is one.
-	var directory as Option with FilePath
+	var directory as ImageDirectory
 	// copies is the copy of each executable that has one.
 	var copies as ImagePaths
 
 	static function none() returns Self
-		return Self{directory: Option.none, copies: ImagePaths.create()}
+		return Self{directory: ImageDirectory.uncreated, copies: ImagePaths.create()}
 	end 'none'
 
 	function imageOf(mutates self, exe String) returns FilePath throws Failure
@@ -67,14 +86,14 @@ type RunImages
 			if let made = try copies.get(exe).clone() 'known'
 				return try pathOf(made)
 			end 'known'
-			if not directory.isSome() 'first'
+			if not directory.ready() 'first'
 				let made = try Directory.createTemporary("maxon-bench-run-*") otherwise throw fail("cannot create a temporary directory for {exe}")
-				directory = Option.some(made)
+				directory = ImageDirectory.created(made)
 			end 'first'
 			// The two implementations of a benchmark have one name, so each copy is in a directory named as its original's is.
 			let source = try pathOf(exe)
 			let parent = try source.parent() otherwise throw fail("cannot find the directory of {exe}")
-			let own = directory.clone().unwrap().join(parent.filename())
+			let own = (try directory.path() otherwise panic("the image directory has not been created")).join(parent.filename())
 			try makeDirectories(own)
 			let copy = own.join(name)
 			try copied(exe, to: copy.path, mode: FilePermission.executable)
@@ -93,8 +112,8 @@ type RunImages
 
 	function removeAll()
 		match directory 'made'
-			some(dir) then removeTree(dir)
-			none then return
+			created(dir) then removeTree(dir)
+			uncreated then return
 		end 'made'
 	end 'removeAll'
 end 'RunImages'
@@ -140,7 +159,7 @@ function measureChild(exe String, mutates images RunImages, stop Stop, deadline 
 	end 'uncopied'
 	var config = Configuration.create(Executable.path(image.clone()), deadline: deadline)
 	config.standardError = OutputDestination.inherit
-	config.runEnd = Option.some(stop.runEnd())
+	config.runEnd = RunEndBinding.bound(stop.runEnd())
 	let started = Clock.nowNanos()
 	let out = try config.run() otherwise (error) 'unfinished'
 		images.ran(image)
@@ -150,5 +169,5 @@ function measureChild(exe String, mutates images RunImages, stop Stop, deadline 
 	let elapsed = Clock.elapsedNanos(started)
 	images.ran(image)
 	try stop.requireNone()
-	return ChildRun.finished(ChildMeasurement.make(out.stdout.clone(), status: out.status.clone(), wall: elapsed as Count, rss: residentKiB(out.usage.peakResident)))
+	return ChildRun.finished(ChildMeasurement.make(out.stdout.clone(), status: out.status.clone(), wall: elapsed as Count, rss: out.usage.peakResident.clone()))
 end 'measureChild'

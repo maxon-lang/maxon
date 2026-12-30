@@ -143,10 +143,7 @@ end 'fileEditsAt'
 function newFileEdits(session Session, asked Asked, path String) returns FileEdits
 	if project.sameSpelling(asked.checkedPath, b: path) then return FileEdits.of(path.clone(), uri: asked.document.uri.clone(), text: asked.document.text.clone(), lines: asked.document.lines())
 	var uri = ""
-	match consumes asked.uriOf(path) 'uri'
-		some(named) then uri = named
-		none then panic("fileEditsAt: a fix edits a file whose path is no path")
-	end 'uri'
+	uri = try asked.uriOf(path) otherwise panic("fileEditsAt: a fix edits a file whose path is no path")
 	for open in session.documents 'documents'
 		if sameDocument(open.uri, b: uri) then return FileEdits.of(path.clone(), uri: open.uri.clone(), text: open.text.clone(), lines: open.lines())
 	end 'documents'
@@ -156,33 +153,28 @@ end 'newFileEdits'
 
 // checkedTextOf is the text of the file at path as the snapshot's check read it.
 function checkedTextOf(snapshot Snapshot, path String) returns String
-	return match consumes checkedTextIn(snapshot, path: path) 'checked'
-		some(text) gives text
-		none panic("checkedTextOf: the check read no text of the file")
-	end 'checked'
+	return try checkedTextIn(snapshot, path: path) otherwise panic("checkedTextOf: the check read no text of the file")
 end 'checkedTextOf'
 
 // checkedTextIn is the text of the file at path as the snapshot's check read it, where it read some of it: a module's file,
 // the excerpts of it that modules are (project.excerptText), or a file that is no source (Snapshot.besideText).
-export function checkedTextIn(snapshot Snapshot, path String) returns Option with String
-	return match consumes moduleFileOf(snapshot, path: path) 'file'
-		some(file) gives Option.some(snapshot.project.moduleAt(file.module).tree.text.sliceBytes(file.start, endPos: file.finish).clone())
-		none gives textBesideModules(snapshot, path: path)
-	end 'file'
+export function checkedTextIn(snapshot Snapshot, path String) returns String throws Miss
+	if let file = try moduleFileOf(snapshot, path: path) 'source'
+		return snapshot.project.moduleAt(file.module).tree.text.sliceBytes(file.start, endPos: file.finish).clone()
+	end 'source'
+	if let beside = try snapshot.besideText(path) 'beside'
+		return beside
+	end 'beside'
+	return try excerptedTextOf(snapshot, path: path)
 end 'checkedTextIn'
 
-function textBesideModules(snapshot Snapshot, path String) returns Option with String
-	let beside = snapshot.besideText(path)
-	return beside if beside.isSome() else excerptedTextOf(snapshot, path: path)
-end 'textBesideModules'
-
 // excerptedTextOf are the lines the check read of the file at path as excerpts, each at its place and every other line empty.
-function excerptedTextOf(snapshot Snapshot, path String) returns Option with String
+function excerptedTextOf(snapshot Snapshot, path String) returns String throws Miss
 	var lines = StringArray.create(0)
 	for m in 0 upto snapshot.project.moduleCount() 'modules'
 		let module = snapshot.project.moduleAt(m)
 		for file in module.files 'files'
-			if not project.excerptedFrom(file.path).isSome() or not project.sameSpelling(project.holdingFile(file.path), b: path) then continue 'files'
+			if not project.isExcerpt(file.path) or not project.sameSpelling(project.holdingFile(file.path), b: path) then continue 'files'
 			let own = module.tree.text.sliceBytes(file.start as Count, endPos: file.endOff as Count).split("\n")
 			for (at, line) in own.enumerated() 'lines'
 				if at as Count >= lines.count() then lines.push("")
@@ -190,8 +182,8 @@ function excerptedTextOf(snapshot Snapshot, path String) returns Option with Str
 			end 'lines'
 		end 'files'
 	end 'modules'
-	if lines.isEmpty() then return Option.none
-	return Option.some(lines.joined(separator: "\n"))
+	if lines.isEmpty() then throw Miss.notFound
+	return lines.joined(separator: "\n")
 end 'excerptedTextOf'
 
 // fixSubject is what the first edit of the fix changes, as the check read it, or what it writes where it changes nothing:

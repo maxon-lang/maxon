@@ -118,9 +118,7 @@ test 'a note with a bar or a line end is one cell'
 end 'a note with a bar or a line end is one cell'
 
 function expectRow(line String, host String, c2 FullRangeFloat)
-	let row = parseRow(line)
-	if not row.isSome() then panic("{line} is not read")
-	let read = row.unwrap()
+	let read = try parseRow(line) otherwise panic("{line} is not read")
 	if read.host != host or read.c2 != c2 or read.cached != 0.0 then panic("{line} is read as {read.host} {read.c2}")
 end 'expectRow'
 
@@ -129,15 +127,17 @@ test 'old rows are read as the coordinator machines'
 	let targetOnly = "| 2026-10-02 | abc1235 | old | 150000 | 900 | 1200 | 1800 | — | — | — | x64-linux | |"
 	expectRow(old, host: coordinator, c2: 1800.0)
 	expectRow(targetOnly, host: "coordinator x64-linux", c2: 1800.0)
-	if parseRow("| Date | Commit |").isSome() then panic("a row with no C2 cell is read")
+	if let unexpected = try parseRow("| Date | Commit |") 'unexpected'
+		panic("a row with no C2 cell is read: {unexpected.commit}")
+	end 'unexpected'
 end 'old rows are read as the coordinator machines'
 
 test 'a row before the Library lines column is read with none, and is compared with nothing'
 	let before = "| 2026-12-01 | abc1236 | old | 190000 | 900 | 1200 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |"
-	let read = parseRow(before).unwrap()
+	let read = try parseRow(before) otherwise panic("a row with no Library lines cell is not read")
 	if read.lines != 190000 or read.library != 0 then panic("{before} is read with {read.lines} and {read.library} lines")
 	let written = recordOf(pc, date: "2026-12-02", commit: "abc1237", lines: 190000, c2: 2000, cached: 600)
-	let back = parseRow(written.row()).unwrap()
+	let back = try parseRow(written.row()) otherwise panic("a row that was written is not read back")
 	if back.lines != 150000 or back.library != testLibraryLines then panic("{written.row()} is read with {back.lines} and {back.library} lines")
 	var text = tableHead.clone()
 	for i in 0 upto 5 'old'
@@ -354,7 +354,7 @@ test 'a row before the Lint ms column has no cell, keeps its text, and is left o
 	let current = linted("old0", lint: 60000)
 	let old = "{try current.row().cutSuffix(" | 60000 | — | — |") otherwise panic("missing lint and instruction cells")} |"
 	if old.contains("60000") then panic("an old row has a lint cell: {old}")
-	let read = parseRow(old).unwrap()
+	let read = try parseRow(old) otherwise panic("a row with no Lint ms cell is not read")
 	if read.lint != 0.0 or read.spreads.lint != 0.0 then panic("an old row is read with a lint of {read.lint}")
 	let oldRows = tableOfOld(old)
 	var text = oldRows.clone()
@@ -379,12 +379,12 @@ test 'the Lint ms and Lint spread % cells precede Instructions, a dash for a lin
 	var r = linted("lint0000", lint: 61000)
 	r.spreads.lint = 3.2
 	if not r.row().endsWith("| — | — | — | 61000 | 3.2 | — |") then panic("the row is {r.row()}")
-	let back = parseRow(r.row()).unwrap()
+	let back = try parseRow(r.row()) otherwise panic("a row with a lint that was written is not read back")
 	if back.lint != 61000.0 or back.spreads.lint != 3.2 or back.text != r.row() then panic("the row is read back as {back.lint} ms, {back.spreads.lint}% and\n{back.text}")
 	if back.c2 != 2000.0 or back.library != testLibraryLines or back.spreads.c2 != 0.0 then panic("the cells before the lint's are not read as they were")
 	let untimed = recordOf(coordinator, date: "2026-11-01", commit: "none0000", lines: 190000, c2: 2000, cached: 0)
 	if not untimed.row().endsWith("| — | — | — | — | — | — |") then panic("a record with no lint has the row {untimed.row()}")
-	if parseRow(untimed.row()).unwrap().lint != 0.0 then panic("a dash is read as a lint")
+	if (try parseRow(untimed.row()) otherwise panic("a row with no lint that was written is not read back")).lint != 0.0 then panic("a dash is read as a lint")
 end 'the Lint ms and Lint spread % cells precede Instructions, a dash for a lint not timed, and a row written is read back the same'
 
 test 'a lint that does not exit 0 fails its timing and names its output'
@@ -446,7 +446,7 @@ test 'a record that did not settle is compared, reads as possibly perturbed, and
 	if c.marked() or c.cell != "unsettled" or not c.text().startsWith("unsettled: the machine did not settle") then panic("an unsettled record that rose nothing: \"{c.cell}\" \"{c.text()}\"")
 	unsettled.watch = w.cell.clone()
 	expectLeftOutOfMedians(unsettled)
-	let row = parseRow(unsettled.row()).unwrap()
+	let row = try parseRow(unsettled.row()) otherwise panic("an unsettled row that was written is not read back")
 	if row.state != RowState.unsettled then panic("an unsettled row is read as quiet")
 	let merged = try union(emptyTable(), ours: tableOf(repeated(unsettled, times: 1)), theirs: tableOf(repeated(quietRecord(), times: 1))) otherwise panic("the union failed")
 	if not merged.contains("unsettled, C2 +50.0%") then panic("the union lost the unsettled row")
@@ -477,7 +477,9 @@ test 'a throttled measurement cannot start a watch, confirm it or become a base'
 	if watched(quietRecord(), history: first).gain != "" then panic("a throttled row began the base")
 	let text = tableOf(first)
 	let rows = try History.read(text) otherwise panic("cannot read the throttled rows")
-	if replay(rows, host: coordinator, figure: Watched.c2).judgementOf("c0").isSome() then panic("the replay compared a throttled row")
+	if let unexpected = try replay(rows, host: coordinator, figure: Watched.c2).judgementOf("c0") 'unexpected'
+		panic("the replay compared a throttled row: {unexpected.commit}")
+	end 'unexpected'
 	expectUnaccepted(text, commit: "c0", figures: ["C2"], reason: "why", words: "throttled machine")
 	expectNoControl(tableOf(history), record: named(slow, commit: "c4"), words: "the control was throttled")
 end 'a throttled measurement cannot start a watch, confirm it or become a base'
@@ -919,10 +921,16 @@ test 'a second quiet row in turn under the base confirms a gain, which begins th
 	if gainsIn(history, commit: "c5") != "" then panic("one row confirms \"{gainsIn(history, commit: "c5")}\"")
 	if gainsIn(history, commit: "c6") != "C2" then panic("two rows in turn confirm \"{gainsIn(history, commit: "c6")}\"")
 	let accepted = try withGainsAccepted(tableOf(history), record: named(flat(1800), commit: "c6")) otherwise panic("the gain is refused")
-	expectCell(judgedIn(accepted.unwrap().text, record: flat(1990)), cell: "C2 +10.6%")
+	match accepted 'gains'
+		confirmed(result) then expectCell(judgedIn(result.text, record: flat(1990)), cell: "C2 +10.6%")
+		unconfirmed then panic("a confirmed gain was missed")
+	end 'gains'
 	expectCell(judgedIn(tableOf(history), record: flat(1990)), cell: "")
 	let none = try withGainsAccepted(tableOf(history), record: named(flat(1800), commit: "c5")) otherwise panic("a row with no gain confirmed is refused")
-	if none.isSome() then panic("a gain of one row is accepted")
+	match none 'single'
+		confirmed(_) then panic("a gain of one row is accepted")
+		unconfirmed then break
+	end 'single'
 end 'a second quiet row in turn under the base confirms a gain, which begins the base there'
 
 test 'a row within the base ends the rows under it, and a busy or unsettled one is not counted'

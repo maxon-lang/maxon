@@ -27,14 +27,14 @@ export type TextCut
 	end 'of'
 end 'TextCut'
 
-// cutAtByte cuts a text at the first of a byte at or after an offset, as Go's strings.Cut does, and is none where the text holds
-// no such byte there.
-export function cutAtByte(text String, byte Byte, from Count) returns Option with TextCut
+// cutAtByte cuts a text at the first of a byte at or after an offset, as Go's strings.Cut does, and throws Miss where the text
+// holds no such byte there.
+export function cutAtByte(text String, byte Byte, from Count) returns TextCut throws Miss
 	for at in from upto text.byteLength() 'scan'
 		if text.byteAt(at) != byte then continue 'scan'
-		return Option.some(TextCut.of(text.sliceBytes(0, endPos: at).clone(), after: text.sliceBytes(successor(at), endPos: text.byteLength()).clone()))
+		return TextCut.of(text.sliceBytes(0, endPos: at).clone(), after: text.sliceBytes(successor(at), endPos: text.byteLength()).clone())
 	end 'scan'
-	return Option.none
+	throw Miss.notFound
 end 'cutAtByte'
 
 // appendRange appends the bytes of text from begin until until.
@@ -92,17 +92,24 @@ export function joinedWords(words Array with String) returns String
 	return joined
 end 'joinedWords'
 
+// LastStar is the last `*` that matchesPattern met, to which a name that does not fit goes back.
+union LastStar
+	unstarred
+	// after is the place in the pattern past the `*`.
+	starred(after Count)
+end 'LastStar'
+
 // matchesPattern is whether a pattern gives the whole of a name: `*` is any run of characters, and every other character itself.
 export function matchesPattern(name String, pattern String) returns bool
 	var at = 0 as Count
 	var next = 0 as Count
-	// star is the place after the last `*`, and tried how much of the name that one took, which grows where the rest does not fit.
-	var star = Option.none as Option with Count
+	// star is the last `*`, and tried how much of the name that one took, which grows where the rest does not fit.
+	var star = LastStar.unstarred
 	var tried = 0 as Count
 	while at < name.byteLength() 'name'
 		if next < pattern.byteLength() and pattern.byteAt(next) == '*' 'any'
 			next = successor(next)
-			star = Option.some(next)
+			star = LastStar.starred(next)
 			tried = at
 			continue 'name'
 		end 'any'
@@ -111,10 +118,12 @@ export function matchesPattern(name String, pattern String) returns bool
 			at = successor(at)
 			continue 'name'
 		end 'same'
-		if not star.isSome() then return false
+		match star 'back'
+			unstarred then return false
+			starred(after) then next = after
+		end 'back'
 		tried = successor(tried)
 		at = tried
-		next = star.clone().unwrap()
 	end 'name'
 	while next < pattern.byteLength() and pattern.byteAt(next) == '*' 'rest'
 		next = successor(next)
@@ -136,11 +145,11 @@ let rawEscapeBytes = [backslashByte, newlineByte, carriageReturnByte, tabByte]
 
 let escapeCodeBytes = [backslashByte, lowerN, lowerR, lowerT]
 
-function mapEscapeByte(value Byte, from Array with Byte, to Array with Byte) returns Option with Byte
+function mapEscapeByte(value Byte, from Array with Byte, to Array with Byte) returns Byte throws Miss
 	for i in 0 upto from.count() 'each'
-		if from.get(i) == value then return Option.some(try to.get(i) otherwise panic("table: escape table mismatch"))
+		if from.get(i) == value then return try to.get(i) otherwise panic("table: escape table mismatch")
 	end 'each'
-	return Option.none
+	throw Miss.notFound
 end 'mapEscapeByte'
 
 // escapedField is text as a field of a line that a tab or a line end would break.
@@ -148,16 +157,17 @@ export function escapedField(text String) returns String
 	var out = ByteArray.create(0)
 	for i in 0 upto text.byteLength() 'each'
 		let c = text.byteAt(i)
-		match mapEscapeByte(c, from: rawEscapeBytes, to: escapeCodeBytes) 'escaped'
-			some(code) then out.append([backslashByte, code])
-			none then out.push(c)
-		end 'escaped'
+		if let code = try mapEscapeByte(c, from: rawEscapeBytes, to: escapeCodeBytes) 'escaped'
+			out.append([backslashByte, code])
+		end 'escaped' else 'none'
+			out.push(c)
+		end 'none'
 	end 'each'
 	return String.from(out)
 end 'escapedField'
 
-// unescapedField is the text that escapedField made the field of, or none where the field is none it makes.
-export function unescapedField(text String) returns Option with String
+// unescapedField is the text that escapedField made the field of, and throws Miss where the field is none it makes.
+export function unescapedField(text String) returns String throws Miss
 	var out = ByteArray.create(0)
 	let length = text.byteLength()
 	var index = 0 as Count
@@ -168,14 +178,28 @@ export function unescapedField(text String) returns Option with String
 			out.push(byte)
 			continue 'each'
 		end 'plain'
-		if index >= length then return Option.none
-		let decoded = mapEscapeByte(text.byteAt(index), from: escapeCodeBytes, to: rawEscapeBytes)
-		if not decoded.isSome() then return Option.none
-		out.push(decoded.unwrap())
+		if index >= length then throw Miss.notFound
+		let decoded = try mapEscapeByte(text.byteAt(index), from: escapeCodeBytes, to: rawEscapeBytes) otherwise throw Miss.notFound
+		out.push(decoded)
 		index = index + 1
 	end 'each'
-	return Option.some(String.from(out))
+	return String.from(out)
 end 'unescapedField'
+
+// utf8ContinuationFirst and utf8ContinuationEnd bound the bytes that continue a character of UTF-8, which no cut begins with.
+let utf8ContinuationFirst = 128 as Byte
+
+let utf8ContinuationEnd = 192 as Byte
+
+// utf8Prefix is the longest start of text, of at most most bytes, that ends where a character does.
+export function utf8Prefix(text String, most Count) returns String
+	if text.byteLength() <= most then return text.clone()
+	var kept = most
+	while kept > 0 and text.byteAt(kept) >= utf8ContinuationFirst and text.byteAt(kept) < utf8ContinuationEnd 'character'
+		kept = kept - 1
+	end 'character'
+	return "{text.sliceBytes(0 as Count, endPos: kept)}"
+end 'utf8Prefix'
 
 // shownText is text from outside as a line may show it: well-formed UTF-8 with no control character, a `?` in the place of
 // each byte or character that is not, and cut where it is longer than most bytes.

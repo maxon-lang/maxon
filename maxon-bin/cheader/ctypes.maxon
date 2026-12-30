@@ -13,6 +13,34 @@ export typealias CSignatureId = int(0 to u32.max)
 
 export typealias CUndecidedId = int(0 to u32.max)
 
+// CDecision is whether the reader decides something, or why it does not.
+export union CDecision implements Cloneable
+	decided
+	undecided(why CUndecidedId)
+
+	export function isUndecided() returns bool
+		return match self 'decision'
+			decided gives false
+			undecided gives true
+		end 'decision'
+	end 'isUndecided'
+
+	export function why() returns CUndecidedId throws Miss
+		return match self 'decision'
+			decided throws Miss.notFound
+			undecided(reason) gives reason
+		end 'decision'
+	end 'why'
+
+	// isSame is whether both are decided, or neither for the same reason.
+	function isSame(other CDecision) returns bool
+		return match self 'decision'
+			decided gives not other.isUndecided()
+			undecided(reason) gives try (other.why() == reason) otherwise false
+		end 'decision'
+	end 'isSame'
+end 'CDecision'
+
 export union CTypeForm
 	void
 	integer(integer CInteger)
@@ -78,10 +106,10 @@ export type CTypedef
 	export let name as String
 	export let typeId as CTypeId
 	export let place as Place
-	// alignment is the one that an attribute gives values of the typedef, or none where they have that of its type.
-	export let alignment as Option with Count
+	// alignment is the one that an attribute gives values of the typedef, or natural where they have that of its type.
+	export let alignment as CAlignment
 
-	static function make(consumes name String, typeId CTypeId, place Place, consumes alignment Option with Count) returns CTypedef
+	static function make(consumes name String, typeId CTypeId, place Place, consumes alignment CAlignment) returns CTypedef
 		return CTypedef{name: name, typeId: typeId, place: place, alignment: alignment}
 	end 'make'
 end 'CTypedef'
@@ -101,6 +129,27 @@ end 'CField'
 
 export typealias CFieldList = Array with CField
 
+// CRecordTail is how a record ends.
+export union CRecordTail implements Cloneable
+	sized
+	// flexible is a last member `T x[]` or `T x[0]`, which is not among the fields. Its type is the array.
+	flexible(last CField)
+
+	export function isFlexible() returns bool
+		return match self 'tail'
+			sized gives false
+			flexible gives true
+		end 'tail'
+	end 'isFlexible'
+
+	export function field() returns CField throws Miss
+		return match self 'tail'
+			sized throws Miss.notFound
+			flexible(last) gives last.clone()
+		end 'tail'
+	end 'field'
+end 'CRecordTail'
+
 // CRecord is a struct or a union, one for each definition: two types are the same record exactly where they name the same one.
 export type CRecord
 	export let isUnion as bool
@@ -114,16 +163,15 @@ export type CRecord
 	export var size as Count
 	export var alignment as Count
 	export var fields as CFieldList
-	// tail is the last member where it is `T x[]` or `T x[0]`, which is not among the fields. Its type is the array.
-	export var tail as Option with CField
+	export var tail as CRecordTail
 	// undecided is why the record's layout is not known.
-	export var undecided as Option with CUndecidedId
+	export var undecided as CDecision
 	// byValue is why it is not known how a call passes the record, whose layout is known: it holds an array of no elements, for which
 	// the compilers do not choose the same registers.
-	export var byValue as Option with CUndecidedId
+	export var byValue as CDecision
 
 	static function named(consumes tag String, isUnion bool, place Place) returns CRecord
-		return CRecord{isUnion: isUnion, tag: tag, alias: "", place: place, isDefined: false, size: 0, alignment: 1, fields: CFieldList.create(0), tail: Option.none, undecided: Option.none, byValue: Option.none}
+		return CRecord{isUnion: isUnion, tag: tag, alias: "", place: place, isDefined: false, size: 0, alignment: 1, fields: CFieldList.create(0), tail: CRecordTail.sized, undecided: CDecision.decided, byValue: CDecision.decided}
 	end 'named'
 end 'CRecord'
 
@@ -164,12 +212,40 @@ export type CEnum
 	export var fitsBothSigns as bool
 	export var enumerators as CEnumerators
 	export var unsure as CUnsureEnumerators
-	export var undecided as Option with CUndecidedId
+	export var undecided as CDecision
 
 	static function named(consumes tag String, place Place) returns CEnum
-		return CEnum{tag: tag, alias: "", place: place, isDefined: false, integer: CInteger.signedInt, fitsBothSigns: false, enumerators: CEnumerators.create(0), unsure: CUnsureEnumerators.create(0), undecided: Option.none}
+		return CEnum{tag: tag, alias: "", place: place, isDefined: false, integer: CInteger.signedInt, fitsBothSigns: false, enumerators: CEnumerators.create(0), unsure: CUnsureEnumerators.create(0), undecided: CDecision.decided}
 	end 'named'
 end 'CEnum'
+
+// CWrittenCount is the N of `T x[N]` and of `T x[static N]`, where a parameter is written so.
+export union CWrittenCount implements Cloneable
+	unstated
+	stated(written Count)
+
+	export function isStated() returns bool
+		return match self 'count'
+			unstated gives false
+			stated gives true
+		end 'count'
+	end 'isStated'
+
+	export function count() returns Count throws Miss
+		return match self 'stated'
+			unstated throws Miss.notFound
+			stated(written) gives written
+		end 'stated'
+	end 'count'
+
+	// isAtLeast is whether it is n or more, an unstated one counting as 0.
+	function isAtLeast(n Count) returns bool
+		return match self 'count'
+			unstated gives n == 0
+			stated(written) gives written >= n
+		end 'count'
+	end 'isAtLeast'
+end 'CWrittenCount'
 
 export type CParameter
 	// name is the one that this declaration gives the parameter, or empty.
@@ -178,13 +254,12 @@ export type CParameter
 	// stands for.
 	export let typeId as CTypeId
 	export let written as CTypeId
-	// writtenCount is the N of `T x[N]` and of `T x[static N]`.
-	export let writtenCount as Option with Count
+	export let writtenCount as CWrittenCount
 	export let place as Place
 	// annotations are the words that the declaration says of the parameter.
 	export let annotations as CAnnotations
 
-	static function make(name String, typeId CTypeId, written CTypeId, consumes writtenCount Option with Count, place Place, consumes annotations CAnnotations) returns CParameter
+	static function make(name String, typeId CTypeId, written CTypeId, consumes writtenCount CWrittenCount, place Place, consumes annotations CAnnotations) returns CParameter
 		return CParameter{name: name.clone(), typeId: typeId, written: written, writtenCount: writtenCount, place: place, annotations: annotations}
 	end 'make'
 end 'CParameter'
@@ -203,13 +278,13 @@ export type CSignature
 	export var convention as String
 	// undecided is why a call through the type is not known, whatever its result and parameters are: a list that is variadic or has
 	// no prototype, another convention, or an attribute that the reader does not know.
-	export var undecided as Option with CUndecidedId
+	export var undecided as CDecision
 	// hasUnknown is whether the type has more to it than its result and its parameters, which the reader does not follow: a convention,
 	// or an attribute. It is then one with itself alone.
 	var hasUnknown as bool
 
 	static function make(result CTypeId, consumes parameters CParameters, isVariadic bool, hasPrototype bool) returns CSignature
-		return CSignature{result: result, parameters: parameters, isVariadic: isVariadic, hasPrototype: hasPrototype, convention: "", undecided: Option.none, hasUnknown: false}
+		return CSignature{result: result, parameters: parameters, isVariadic: isVariadic, hasPrototype: hasPrototype, convention: "", undecided: CDecision.decided, hasUnknown: false}
 	end 'make'
 end 'CSignature'
 
@@ -303,10 +378,10 @@ export type CTypes
 		return table.itemAt(undecideds, at: id as Count)
 	end 'undecidedAt'
 
-	// typedefOf is the typedef that the header writes the type by, or none.
-	export function typedefOf(id CTypeId) returns Option with CTypedefId
+	// typedefOf is the typedef that the header writes the type by.
+	export function typedefOf(id CTypeId) returns CTypedefId throws Miss
 		return match self.node(id).form 'form'
-			typedef(typedef) gives Option.some(typedef)
+			typedef(typedef) gives typedef
 			void or
 			integer or
 			float32 or
@@ -316,7 +391,7 @@ export type CTypes
 			function or
 			record or
 			enumeration or
-			undecided gives Option.none
+			undecided throws Miss.notFound
 		end 'form'
 	end 'typedefOf'
 
@@ -325,9 +400,8 @@ export type CTypes
 		var next = id
 		var isConst = self.node(id).qualifiers.isConst
 		while true 'typedefs'
-			let typedef = self.typedefOf(next)
-			if not typedef.isSome() then return CResolved.make(next, isConst: isConst)
-			next = self.typedefAt(typedef.unwrap()).typeId
+			let typedef = try self.typedefOf(next) otherwise return CResolved.make(next, isConst: isConst)
+			next = self.typedefAt(typedef).typeId
 			isConst = isConst or self.node(next).qualifiers.isConst
 		end 'typedefs'
 		panic("cheader: a typedef with no type")
@@ -357,23 +431,25 @@ export type CTypes
 		end 'form'
 	end 'isConst'
 
-	// wideCharacterOf is the wide character that the header writes the type as, itself or through typedefs of its own, or none.
-	export function wideCharacterOf(id CTypeId) returns Option with CWideCharacter
-		let named = self.wideTypedefOf(id)
-		if not named.isSome() then return Option.none
-		let name = self.typedefAt(named.unwrap()).name.clone()
-		return Option.some(try CWideCharacter.fromRawValue(name) otherwise panic("cheader: a wide character of no name"))
+	// wideCharacterOf is the wide character that the header writes the type as, itself or through typedefs of its own.
+	export function wideCharacterOf(id CTypeId) returns CWideCharacter throws Miss
+		let named = try self.wideTypedefOf(id)
+		let name = self.typedefAt(named).name.clone()
+		return try CWideCharacter.fromRawValue(name) otherwise panic("cheader: a wide character of no name")
 	end 'wideCharacterOf'
 
-	// wideTypedefOf is the typedef of a wide character that wideCharacterOf finds, or none.
-	function wideTypedefOf(id CTypeId) returns Option with CTypedefId
+	// writesWideCharacter is whether wideCharacterOf finds one.
+	export function writesWideCharacter(id CTypeId) returns bool
+		return try (self.wideTypedefOf(id) <= u32.max) otherwise false
+	end 'writesWideCharacter'
+
+	// wideTypedefOf is the typedef of a wide character that wideCharacterOf finds.
+	function wideTypedefOf(id CTypeId) returns CTypedefId throws Miss
 		var next = id
 		while true 'typedefs'
-			let typedef = self.typedefOf(next)
-			if not typedef.isSome() then return Option.none
-			let named = typedef.unwrap()
+			let named = try self.typedefOf(next)
 			let held = self.typedefAt(named)
-			if isWideCharacterName(held.name) then return Option.some(named)
+			if isWideCharacterName(held.name) then return named
 			next = held.typeId
 		end 'typedefs'
 		panic("cheader: a typedef with no type")
@@ -384,9 +460,7 @@ export type CTypes
 		var next = start
 		while true 'typedefs'
 			if next == sought then return true
-			let behind = self.typedefOf(self.typedefAt(next).typeId)
-			if not behind.isSome() then return false
-			next = behind.unwrap()
+			next = try self.typedefOf(self.typedefAt(next).typeId) otherwise return false
 		end 'typedefs'
 		panic("cheader: a typedef with no type")
 	end 'passesThrough'
@@ -408,12 +482,8 @@ export type CTypes
 	end 'isVoid'
 
 	export function isFunction(id CTypeId) returns bool
-		return self.signatureOf(id).isSome()
-	end 'isFunction'
-
-	export function signatureOf(id CTypeId) returns Option with CSignatureId
 		return match self.formOf(id) 'form'
-			function(signature) gives Option.some(signature)
+			function gives true
 			void or
 			integer or
 			float32 or
@@ -423,14 +493,13 @@ export type CTypes
 			record or
 			enumeration or
 			typedef or
-			undecided gives Option.none
+			undecided gives false
 		end 'form'
-	end 'signatureOf'
+	end 'isFunction'
 
-	// recordOf is the record that the type is. An array of records is none.
-	export function recordOf(id CTypeId) returns Option with CRecordId
+	export function isRecord(id CTypeId) returns bool
 		return match self.formOf(id) 'form'
-			record(record) gives Option.some(record)
+			record gives true
 			void or
 			integer or
 			float32 or
@@ -440,22 +509,55 @@ export type CTypes
 			function or
 			enumeration or
 			typedef or
-			undecided gives Option.none
+			undecided gives false
+		end 'form'
+	end 'isRecord'
+
+	export function signatureOf(id CTypeId) returns CSignatureId throws Miss
+		return match self.formOf(id) 'form'
+			function(signature) gives signature
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			record or
+			enumeration or
+			typedef or
+			undecided throws Miss.notFound
+		end 'form'
+	end 'signatureOf'
+
+	// recordOf is the record that the type is. An array of records is a miss.
+	export function recordOf(id CTypeId) returns CRecordId throws Miss
+		return match self.formOf(id) 'form'
+			record(record) gives record
+			void or
+			integer or
+			float32 or
+			float64 or
+			pointer or
+			array or
+			function or
+			enumeration or
+			typedef or
+			undecided throws Miss.notFound
 		end 'form'
 	end 'recordOf'
 
 	// recordWithin is the record that the type is, or that the elements of an array are.
-	function recordWithin(id CTypeId) returns Option with CRecordId
-		return self.recordOf(self.innermost(id))
+	function recordWithin(id CTypeId) returns CRecordId throws Miss
+		return try self.recordOf(self.innermost(id))
 	end 'recordWithin'
 
 	// innermost is what the elements of an array of arrays are, or the type itself where it is none.
 	function innermost(id CTypeId) returns CTypeId
 		var inner = id
-		while self.elementOf(inner).isSome() 'arrays'
-			inner = self.elementOf(inner).unwrap()
+		while true 'arrays'
+			inner = try self.elementOf(inner) otherwise return inner
 		end 'arrays'
-		return inner
+		panic("cheader: an array with no end")
 	end 'innermost'
 
 	function isEnum(id CTypeId) returns bool
@@ -474,55 +576,61 @@ export type CTypes
 		end 'form'
 	end 'isEnum'
 
-	// scalarOf is the number, bool or pointer that a value of the type is, or none for any other type and for one that is not
-	// decided. An enum is the type that the target's compiler gives it.
-	export function scalarOf(id CTypeId) returns Option with ast.CType
+	// scalarOf is the number, bool or pointer that a value of the type is, which no other type is and no undecided one. An enum is
+	// the type that the target's compiler gives it.
+	export function scalarOf(id CTypeId) returns ast.CType throws Miss
 		return match self.formOf(id) 'form'
-			integer(integer) gives Option.some(integer.cType(cTarget))
-			float32 gives Option.some(ast.CType.float32)
-			float64 gives Option.some(ast.CType.float64)
-			pointer gives Option.some(ast.CType.pointer)
-			enumeration(enumeration) gives self.enumScalar(enumeration)
+			integer(integer) gives integer.cType(cTarget)
+			float32 gives ast.CType.float32
+			float64 gives ast.CType.float64
+			pointer gives ast.CType.pointer
+			enumeration(enumeration) gives try self.enumScalar(enumeration)
 			void or
 			array or
 			function or
 			record or
 			typedef or
-			undecided gives Option.none
+			undecided throws Miss.notFound
 		end 'form'
 	end 'scalarOf'
 
-	function enumScalar(id CEnumId) returns Option with ast.CType
+	function enumScalar(id CEnumId) returns ast.CType throws Miss
 		let held = self.enumAt(id)
-		if not held.isDefined or held.undecided.isSome() then return Option.none
-		return Option.some(held.integer.cType(cTarget))
+		if not held.isDefined or held.undecided.isUndecided() then throw Miss.notFound
+		return held.integer.cType(cTarget)
 	end 'enumScalar'
 
 	// undecidedOf is why a value of the type is not known, whatever it is part of: a pointer to such a type is known. A record or an
 	// enum that is never defined is none of these.
-	export function undecidedOf(id CTypeId) returns Option with CUndecidedId
+	export function undecidedOf(id CTypeId) returns CUndecidedId throws Miss
 		return match self.formOf(id) 'form'
-			undecided(why) gives Option.some(why)
-			array(element, length) gives self.undecidedArray(element, length: length)
-			record(record) gives self.recordAt(record).undecided.clone()
-			enumeration(enumeration) gives self.enumAt(enumeration).undecided.clone()
+			undecided(why) gives why
+			array(element, length) gives try self.undecidedArray(element, length: length)
+			record(record) gives try self.recordAt(record).undecided.why()
+			enumeration(enumeration) gives try self.enumAt(enumeration).undecided.why()
 			void or
 			integer or
 			float32 or
 			float64 or
 			pointer or
 			function or
-			typedef gives Option.none
+			typedef throws Miss.notFound
 		end 'form'
 	end 'undecidedOf'
 
+	// isUndecided is whether undecidedOf finds a reason.
+	function isUndecided(id CTypeId) returns bool
+		return try (self.undecidedOf(id) <= u32.max) otherwise false
+	end 'isUndecided'
+
 	// undecidedByValue is why it is not known how a call passes a value of the type or gives it back: undecidedOf, or a reason of
 	// its own that does not hold behind a pointer.
-	export function undecidedByValue(id CTypeId) returns Option with CUndecidedId
-		let whole = self.undecidedOf(id)
-		if whole.isSome() then return whole
+	export function undecidedByValue(id CTypeId) returns CUndecidedId throws Miss
+		if let whole = try self.undecidedOf(id) 'whole'
+			return whole
+		end 'whole'
 		return match self.formOf(id) 'form'
-			record(record) gives self.recordAt(record).byValue.clone()
+			record(record) gives try self.recordAt(record).byValue.why()
 			void or
 			integer or
 			float32 or
@@ -532,15 +640,15 @@ export type CTypes
 			function or
 			enumeration or
 			typedef or
-			undecided gives Option.none
+			undecided throws Miss.notFound
 		end 'form'
 	end 'undecidedByValue'
 
-	function undecidedArray(element CTypeId, length CArrayLength) returns Option with CUndecidedId
+	function undecidedArray(element CTypeId, length CArrayLength) returns CUndecidedId throws Miss
 		return match length 'length'
-			undecided(why) gives Option.some(why)
+			undecided(why) gives why
 			exactly or
-			unwritten gives self.undecidedOf(element)
+			unwritten gives try self.undecidedOf(element)
 		end 'length'
 	end 'undecidedArray'
 end 'CTypes'

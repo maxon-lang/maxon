@@ -121,25 +121,28 @@ let portableSegmentNameBytes = 31 as Count
 
 let largestSegmentSerial = 99999 as SegmentSerial
 
-function expectSameTail(name String, found String, tail String)
-	if found != tail then panic("pidspace test: the tail of {name} is {found}, not {tail}")
-end 'expectSameTail'
-
 function expectTail(name String, tail String)
-	match consumes entryTail(name, prefix: sweptPrefix) 'tail'
-		some(found) then expectSameTail(name, found: found, tail: tail)
-		none then panic("pidspace test: {name} has no tail")
-	end 'tail'
+	let found = try entryTail(name, prefix: sweptPrefix) otherwise panic("pidspace test: {name} has no tail")
+	if found != tail then panic("pidspace test: the tail of {name} is {found}, not {tail}")
 end 'expectTail'
 
-test 'the tail of an entry of any pid space is read, and none where the name has no tail or is no entry'
+function expectNoTail(name String, why EntryNameError)
+	let found = try entryTail(name, prefix: sweptPrefix) otherwise (e) 'refused'
+		if e != why then panic("pidspace test: {name} gives no tail for {e.name}, not {why.name}")
+		return
+	end 'refused'
+	panic("pidspace test: {name} has the tail {found}")
+end 'expectNoTail'
+
+test 'the tail of an entry of any pid space is read, and a name with no tail or that is no entry says which it is'
 	let other = PidSpace.of("Linux", namespace: "elsewhere")
 	expectTail("{other.entryNameOf(sweptPrefix, pid: Process.id())}-10", tail: "10")
 	expectTail("{PidSpace.own().entryNameOf(sweptPrefix, pid: Process.id())}-left-over", tail: "left-over")
-	for name in [PidSpace.own().entryName(sweptPrefix), "{sweptPrefix}a-0-1", "other", sweptPrefix] 'untailed'
-		if entryTail(name, prefix: sweptPrefix).isSome() then panic("pidspace test: {name} has a tail")
-	end 'untailed'
-end 'the tail of an entry of any pid space is read, and none where the name has no tail or is no entry'
+	expectNoTail(PidSpace.own().entryName(sweptPrefix), why: EntryNameError.untailed)
+	for name in ["{sweptPrefix}a-0-1", "other", sweptPrefix] 'noEntry'
+		expectNoTail(name, why: EntryNameError.otherPrefix)
+	end 'noEntry'
+end 'the tail of an entry of any pid space is read, and a name with no tail or that is no entry says which it is'
 
 test 'the name of a segment of the largest serial fills the 31 bytes of a portable segment name, and carries the pid space'
 	let longest = segmentName(largestSegmentSerial)
@@ -185,7 +188,7 @@ test 'the entry door sweeps the entries of ended processes of its prefix and nam
 	try Directory.createAll(ended.clone()) otherwise panic("{ended.path} cannot be made")
 	try Directory.createAll(otherPrefix.clone()) otherwise panic("{otherPrefix.path} cannot be made")
 	var problems = StringArray.create(0)
-	let own = ownEntryAfterSweep(dir, prefix: sweptPrefix, problems: problems, tail: core.Option.some("x.exe"))
+	let own = ownEntryAfterSweep(dir, prefix: sweptPrefix, problems: problems, tail: OwnEntryTail.tailed("x.exe"))
 	if not problems.isEmpty() then panic("the sweep of {dir.path} met problems: {problems.joined(separator: "; ")}")
 	expectGone(ended, what: "the entry of an ended process")
 	expectStays(otherPrefix, what: "an entry of another prefix")

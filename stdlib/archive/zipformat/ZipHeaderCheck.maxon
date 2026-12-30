@@ -122,12 +122,10 @@ export type ZipHeaderCheck implements ZipRangeTaker
 		var compressedSize = self.fields.compressedSize as ZipSize
 		var size = self.fields.size as ZipSize
 		if compressedSize == zipWordAllOnes or size == zipWordAllOnes 'zip64'
-			var item = ByteArray.create(0)
-			match layout.zip64Item(extra) 'item'
-				some(data) then item = data.clone()
-				none then break
-			end 'item'
-			if layout.broken or layout.countOf(zipZip64ExtraId) != 1 or item.count() < zipLocalZip64Bytes then throw ZipFault.badStructure(self.headerStart, problem: "a local header needs a ZIP64 field with both sizes")
+			let unfit = ZipFault.badStructure(self.headerStart, problem: "a local header needs a ZIP64 field with both sizes")
+			if layout.broken or layout.countOf(zipZip64ExtraId) != 1 then throw unfit
+			let item = try layout.zip64Item(extra) otherwise panic("ZipHeaderCheck.compareSizes: one ZIP64 item is counted")
+			if item.count() < zipLocalZip64Bytes then throw unfit
 			if size == zipWordAllOnes then size = zipLongAt(item, at: 0)
 			if compressedSize == zipWordAllOnes then compressedSize = zipLongAt(item, at: zipZip64ValueBytes)
 		end 'zip64'
@@ -147,10 +145,8 @@ export type ZipHeaderCheck implements ZipRangeTaker
 		let storedCrc = zipCrc(self.listed.name)
 		for span in layout.spans 'fields'
 			if span.id != zipUnicodePathExtraId then continue
-			match zipUnicodeName(span.data(extra), storedCrc: storedCrc) 'path'
-				some(path) then try self.requireSamePath(path, judged: judged)
-				none then continue
-			end 'path'
+			let path = try zipUnicodeName(span.data(extra), storedCrc: storedCrc) otherwise continue
+			try self.requireSamePath(path, judged: judged)
 		end 'fields'
 	end 'compareUnicodePaths'
 

@@ -16,29 +16,46 @@ let stagingDigestDigits = 12 as Count
 // (ownEntry), by which a later build removes the entries of processes that have ended.
 let stagingEntryPrefix = "process-"
 
+export union DeliveryPath
+	beside(path String)
+	omitted
+
+	export function isPlaced() returns bool
+		return match self 'path'
+			beside gives true
+			omitted gives false
+		end 'path'
+	end 'isPlaced'
+end 'DeliveryPath'
+
+export union StaleSidecarMiss implements Error
+	unreadable(error FileAccessError)
+	current
+end 'StaleSidecarMiss'
+
 // Delivery is the set of files a build places at its output: the executable, its debug info where the build keeps it, the map of
 // its symbols where the build writes one, and the path of the counts of a coverage run, at which it places nothing and removes
 // what is there, as it removes an earlier executable's debug info where the build keeps none (superseded).
 export type Delivery
 	export var executable as String
-	export var sidecar as Option with String
-	export var symbolMap as Option with String
+	export var sidecar as DeliveryPath
+	export var symbolMap as DeliveryPath
 	export var counts as String
 
 	// of is the delivery of a build to output, with its debug info where debugInfo and the map of its symbols where mapsSymbols.
 	export static function of(output String, debugInfo bool, mapsSymbols bool) returns Delivery
-		var sidecar = Option.none as Option with String
-		if debugInfo then sidecar = Option.some(mxdbg.sidecarPathOf(output))
-		var symbolMap = Option.none as Option with String
-		if mapsSymbols then symbolMap = Option.some("{output}{mapExtension}")
+		var sidecar = DeliveryPath.omitted
+		if debugInfo then sidecar = DeliveryPath.beside(mxdbg.sidecarPathOf(output))
+		var symbolMap = DeliveryPath.omitted
+		if mapsSymbols then symbolMap = DeliveryPath.beside("{output}{mapExtension}")
 		return Delivery{executable: output.clone(), sidecar: sidecar, symbolMap: symbolMap, counts: mxdbg.mxcovPathOf(output)}
 	end 'of'
 
 	// files are the paths the delivery places, in the order the door places them: the debug info, the map, the executable last.
 	export function files() returns StringList
 		var files = StringList.create(0)
-		pushSome(files, path: sidecar)
-		pushSome(files, path: symbolMap)
+		pushBeside(files, path: sidecar)
+		pushBeside(files, path: symbolMap)
 		files.push(executable.clone())
 		return files
 	end 'files'
@@ -50,11 +67,14 @@ export type Delivery
 
 	// staleSidecar is the debug info an earlier executable left at the output where this set keeps none: a sidecar of whatever
 	// version (holdsSidecar), and no other file.
-	export function staleSidecar() returns Option with FilePath throws FileAccessError
-		if sidecar.isSome() then return Option.none
+	export function staleSidecar() returns FilePath throws StaleSidecarMiss
+		if sidecar.isPlaced() then throw StaleSidecarMiss.current
 		let at = deliveredPath(mxdbg.sidecarPathOf(executable))
-		if not try holdsSidecar(at) then return Option.none
-		return Option.some(at)
+		let stale = try holdsSidecar(at) otherwise (e) 'unread'
+			throw StaleSidecarMiss.unreadable(e)
+		end 'unread'
+		if not stale then throw StaleSidecarMiss.current
+		return at
 	end 'staleSidecar'
 
 	// superseded are the files an earlier build or run left at the output that this set has none for: the counts, and the stale
@@ -64,13 +84,13 @@ export type Delivery
 		var superseded = FilePathArray.create(0)
 		let countsAt = deliveredPath(counts)
 		if holdsNoDirectory(countsAt) then superseded.push(countsAt)
-		let stale = try self.staleSidecar() otherwise (e) 'unread'
-			throw DeliveryRefusal.refused(executable.clone(), step: "reading {mxdbg.sidecarPathOf(executable)}", reason: accessRefusal(e.failure(), act: "read"))
+		let stale = try self.staleSidecar() otherwise (miss) 'unread'
+			match miss 'stale'
+				current then return superseded
+				unreadable(e) then throw DeliveryRefusal.refused(executable.clone(), step: "reading {mxdbg.sidecarPathOf(executable)}", reason: accessRefusal(e.failure(), act: "read"))
+			end 'stale'
 		end 'unread'
-		match stale 'stale'
-			some(path) then superseded.push(path.clone())
-			none then break 'stale'
-		end 'stale'
+		superseded.push(stale)
 		return superseded
 	end 'superseded'
 end 'Delivery'
@@ -126,23 +146,28 @@ function stagingOf(output FilePath) returns FilePath
 	return directory.join(name)
 end 'stagingOf'
 
-function pushSome(mutates files StringList, path Option with String)
+function pushBeside(mutates files StringList, path DeliveryPath)
 	match path 'path'
-		some(at) then files.push(at.clone())
-		none then return
+		beside(at) then files.push(at.clone())
+		omitted then return
 	end 'path'
-end 'pushSome'
+end 'pushBeside'
 
 function deliveredPath(path String) returns FilePath
 	return try FilePath.from(path) otherwise panic("ast: the delivered file {path} is not a path")
 end 'deliveredPath'
 
+export union DeliveryContent
+	includeBytes(bytes ByteArray)
+	omitted
+end 'DeliveryContent'
+
 export type DeliveredBytes
 	export var executable as ByteArray
-	export var sidecar as Option with ByteArray
-	export var symbolMap as Option with ByteArray
+	export var sidecar as DeliveryContent
+	export var symbolMap as DeliveryContent
 
-	export static function make(consumes executable ByteArray, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray) returns DeliveredBytes
+	export static function make(consumes executable ByteArray, consumes sidecar DeliveryContent, consumes symbolMap DeliveryContent) returns DeliveredBytes
 		return DeliveredBytes{executable: executable, sidecar: sidecar, symbolMap: symbolMap}
 	end 'make'
 end 'DeliveredBytes'
@@ -222,24 +247,29 @@ type Failure
 	end 'of'
 end 'Failure'
 
+union StrandedOriginal
+	kept(path FilePath)
+	nothingThere
+end 'StrandedOriginal'
+
 // Strand is a file the door could not put back: where its earlier file is, where nothing was there, where the new one is, and
 // the refusal.
 type Strand
-	var earlier as Option with FilePath
+	var earlier as StrandedOriginal
 	var fresh as FilePath
 	var reason as String
 
-	static function make(consumes earlier Option with FilePath, fresh FilePath, consumes reason String) returns Strand
+	static function make(consumes earlier StrandedOriginal, fresh FilePath, consumes reason String) returns Strand
 		return Strand{earlier: earlier, fresh: fresh.clone(), reason: reason}
 	end 'make'
 
 	// keptIn is the strand with each of its files that lies in a process's entry of staging moved out of it to a name of
 	// strandedPrefix, which no sweep removes; a file the system will not move stays where it is.
 	function keptIn(staging FilePath, pausing BusyPauser) returns Strand
-		var earlierKept = Option.none as Option with FilePath
+		var earlierKept = StrandedOriginal.nothingThere
 		match earlier 'earlier'
-			some(path) then earlierKept = Option.some(strandedOutOf(path, staging: staging, pausing: pausing))
-			none then break
+			kept(path) then earlierKept = StrandedOriginal.kept(strandedOutOf(path, staging: staging, pausing: pausing))
+			nothingThere then break
 		end 'earlier'
 		return Strand.make(earlierKept, fresh: strandedOutOf(fresh, staging: staging, pausing: pausing), reason: reason.clone())
 	end 'keptIn'
@@ -247,8 +277,8 @@ type Strand
 	// earlierText is where the earlier file is, as E6002 names it.
 	function earlierText() returns String
 		return match earlier 'earlier'
-			some(path) gives path.path.clone()
-			none gives nothingEarlier.clone()
+			kept(path) gives path.path.clone()
+			nothingThere gives nothingEarlier.clone()
 		end 'earlier'
 	end 'earlierText'
 end 'Strand'
@@ -287,16 +317,20 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes, log
 	let entry = ownEntry(staging, log: log)
 	let placings = placingsOf(delivery, contents: contents, entry: entry)
 	var asides = FilePathArray.create(0)
-	var unstaged = try stageAll(placings, output: delivery.executable, entry: entry, staging: staging)
-	if unstaged.isSome() 'unstaged'
-		leave(asides, keep: StringList.create(0), entry: entry)
-		throw OutputRefusal.delivery(refusalOf(delivery.executable, failure: unstaged.unwrap()))
+	try stageAll(placings, output: delivery.executable, entry: entry, staging: staging) otherwise (refusal) 'unstaged'
+		match refusal 'cleanup'
+			delivery then leave(asides, keep: StringList.create(0), entry: entry)
+			unwritable or
+			unusable then break
+		end 'cleanup'
+		throw refusal
 	end 'unstaged'
 	var changes = Changes.create(0)
 	for target in superseded 'superseded'
-		var kept = removeAside(target, entry: entry, changes: changes, asides: asides, pausing: pausing)
-		if kept.isSome() 'kept'
-			throw OutputRefusal.delivery(undone(delivery, failure: kept.unwrap(), placings: placings, firstStaged: 0, changes: changes, asides: asides, entry: entry, pausing: pausing))
+		try removeAside(target, entry: entry, changes: changes, asides: asides, pausing: pausing) otherwise (problem) 'kept'
+			match consumes problem 'reason'
+				refused(failure) then throw OutputRefusal.delivery(undone(delivery, failure: failure, placings: placings, firstStaged: 0, changes: changes, asides: asides, entry: entry, pausing: pausing))
+			end 'reason'
 		end 'kept'
 	end 'superseded'
 	for (at, placing) in placings.enumerated() 'files'
@@ -308,16 +342,17 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes, log
 	leave(asides, keep: StringList.create(0), entry: entry)
 end 'deliver'
 
-// removeAside moves the file at target, which the set has none for, aside into entry, and is why it could not; one that has gone
-// meanwhile is removed.
-function removeAside(target FilePath, entry FilePath, mutates changes Changes, mutates asides FilePathArray, pausing BusyPauser) returns Option with Failure
+union RemovalFailure implements Error
+	refused(failure Failure)
+end 'RemovalFailure'
+
+function removeAside(target FilePath, entry FilePath, mutates changes Changes, mutates asides FilePathArray, pausing BusyPauser) throws RemovalFailure
 	let aside = asideIn(entry, target: target)
 	try renameWhileBusy(target.clone(), to: aside.clone(), pausing: pausing) otherwise (e) 'unmoved'
-		if e == FileRenameError.notFound then return Option.none
-		return Option.some(Failure.of("removing the earlier {target.path}", reason: renameRefusal(e)))
+		if e == FileRenameError.notFound then return
+		throw RemovalFailure.refused(Failure.of("removing the earlier {target.path}", reason: renameRefusal(e)))
 	end 'unmoved'
 	changes.push(Change.make(target, earlier: movedAsideFrom(aside, asides: asides)))
-	return Option.none
 end 'removeAside'
 
 // ownEntry is this process's own entry of staging, the one name the door writes in and the sweep spares while the process runs,
@@ -366,43 +401,47 @@ end 'undone'
 function placingsOf(delivery Delivery, consumes contents DeliveredBytes, entry FilePath) returns Placings
 	var given = contents
 	var placings = Placings.create(0)
-	addBeside(placings, path: delivery.sidecar, bytes: exchange(given.sidecar, value: Option.none as Option with ByteArray), entry: entry, what: "debug info")
-	addBeside(placings, path: delivery.symbolMap, bytes: exchange(given.symbolMap, value: Option.none as Option with ByteArray), entry: entry, what: "symbol map")
+	addBeside(placings, path: delivery.sidecar, bytes: exchange(given.sidecar, value: DeliveryContent.omitted), entry: entry, what: "debug info")
+	addBeside(placings, path: delivery.symbolMap, bytes: exchange(given.symbolMap, value: DeliveryContent.omitted), entry: entry, what: "symbol map")
 	placings.push(Placing.make(deliveredPath(delivery.executable), bytes: exchange(given.executable, value: ByteArray.create(0)), mode: FilePermission.executable, entry: entry))
 	return placings
 end 'placingsOf'
 
 // addBeside adds the file beside the executable at path with bytes, which a delivery has exactly where its build made them.
-function addBeside(mutates placings Placings, path Option with String, consumes bytes Option with ByteArray, entry FilePath, what String)
-	if bytes.isSome() != path.isSome() then panic("ast: the {what} that a build made does not match what it delivers")
+function addBeside(mutates placings Placings, path DeliveryPath, consumes bytes DeliveryContent, entry FilePath, what String)
+	let supplied = match bytes 'supplied'
+		includeBytes gives true
+		omitted gives false
+	end 'supplied'
+	if supplied != path.isPlaced() then panic("ast: the {what} that a build made does not match what it delivers")
 	match consumes bytes 'bytes'
-		some(content) then placings.push(Placing.make(besidePath(path), bytes: content, mode: FilePermission.normal, entry: entry))
-		none then return
+		includeBytes(content) then placings.push(Placing.make(besidePath(path), bytes: content, mode: FilePermission.normal, entry: entry))
+		omitted then return
 	end 'bytes'
 end 'addBeside'
 
-function besidePath(path Option with String) returns FilePath
+function besidePath(path DeliveryPath) returns FilePath
 	match path 'path'
-		some(at) then return deliveredPath(at)
-		none then panic("ast: a file beside the executable that the delivery does not place")
+		beside(at) then return deliveredPath(at)
+		omitted then panic("ast: a file beside the executable that the delivery does not place")
 	end 'path'
 end 'besidePath'
 
 // stageAll writes every placing's bytes to its staged file, making entry where it is missing (makeEntry). An entry that went from
 // under the first pass, as another delivery of this process removes it once it is empty, is made again by a second, whose refusal
-// is final. It is none, or why nothing was staged; an output whose directory the compiler cannot write in is refused.
-function stageAll(placings Placings, output String, entry FilePath, staging FilePath) returns Option with Failure throws OutputRefusal
+// is final.
+function stageAll(placings Placings, output String, entry FilePath, staging FilePath) throws OutputRefusal
 	var first = try stageOnce(placings, output: output, entry: entry, staging: staging)
 	match consumes first 'first'
-		staged then return Option.none
-		refused(failure) then return Option.some(failure)
+		staged then return
+		refused(failure) then throw OutputRefusal.delivery(refusalOf(output, failure: failure))
 		vanished then break
 	end 'first'
 	var second = try stageOnce(placings, output: output, entry: entry, staging: staging)
-	return match consumes second 'second'
-		staged gives Option.none
-		refused(failure) gives Option.some(failure)
-		vanished(failure) gives Option.some(failure)
+	match consumes second 'second'
+		staged then return
+		refused(failure) then throw OutputRefusal.delivery(refusalOf(output, failure: failure))
+		vanished(failure) then throw OutputRefusal.delivery(refusalOf(output, failure: failure))
 	end 'second'
 end 'stageAll'
 
@@ -471,7 +510,7 @@ end 'movedAsideFrom'
 function placingRefusal(error ReplaceError, staged FilePath, target FilePath) returns Failure
 	var failure = Failure.of("renaming {staged.path} to {target.path}", reason: replaceRefusal(error))
 	match error 'why'
-		stranded(_, aside) then failure.strands.push(Strand.make(Option.some(aside.clone()), fresh: staged, reason: "moving {aside.path} back to {target.path} was refused"))
+		stranded(_, aside) then failure.strands.push(Strand.make(StrandedOriginal.kept(aside.clone()), fresh: staged, reason: "moving {aside.path} back to {target.path} was refused"))
 		unwritten or
 		unrenamed or
 		directoryThere or
@@ -504,14 +543,14 @@ end 'putBack'
 // deleteNew deletes the new file placed at target, where nothing was before it; a refusal is added to strands.
 function deleteNew(target FilePath, mutates strands Strands, pausing BusyPauser)
 	try deleteWhileBusy(target.clone(), pausing: pausing) otherwise (e) 'undeleted'
-		strands.push(Strand.make(Option.none, fresh: target, reason: "deleting the new {target.path}: {accessRefusal(e.failure(), act: "delete")}"))
+		strands.push(Strand.make(StrandedOriginal.nothingThere, fresh: target, reason: "deleting the new {target.path}: {accessRefusal(e.failure(), act: "delete")}"))
 	end 'undeleted'
 end 'deleteNew'
 
 // moveBack renames the earlier file at aside back over the new one at target; a refusal is added to strands.
 function moveBack(aside FilePath, target FilePath, mutates strands Strands, pausing BusyPauser)
 	try renameWhileBusy(aside.clone(), to: target.clone(), pausing: pausing) otherwise (e) 'unmoved'
-		strands.push(Strand.make(Option.some(aside.clone()), fresh: target, reason: "moving {aside.path} back to {target.path}: {renameRefusal(e)}"))
+		strands.push(Strand.make(StrandedOriginal.kept(aside.clone()), fresh: target, reason: "moving {aside.path} back to {target.path}: {renameRefusal(e)}"))
 	end 'unmoved'
 end 'moveBack'
 
@@ -520,8 +559,8 @@ function strandedPaths(strands Strands) returns StringList
 	var paths = StringList.create(0)
 	for strand in strands 'strands'
 		match strand.earlier 'earlier'
-			some(path) then paths.push(path.path.clone())
-			none then break
+			kept(path) then paths.push(path.path.clone())
+			nothingThere then break
 		end 'earlier'
 		paths.push(strand.fresh.path.clone())
 	end 'strands'

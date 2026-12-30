@@ -95,17 +95,19 @@ function hostOf(request HttpRequest, target HttpConnectTarget) returns HttpField
 	return target.authority.clone()
 end 'hostOf'
 
-// `forProxy` is the proxy that is asked to make the request: its line names the whole URL (RFC 9112 §3.2.2). A head without
-// one is read by the server, directly or through a tunnel, and carries no Proxy-Authorization, the caller's included.
-function writeRequestHead(mutates out ByteArray, request HttpRequest, target HttpConnectTarget, forProxy core.Option with HttpProxyServer)
+// A proxy that is asked to make the request (`forwarded`) reads its head, whose line names the whole URL (RFC 9112 §3.2.2).
+// Any other head is read by the server, directly or through a tunnel, and carries no Proxy-Authorization, the caller's
+// included.
+function writeRequestHead(mutates out ByteArray, request HttpRequest, target HttpConnectTarget, route HttpRoute)
 	var fields = request.requestHeaders.clone()
 	out.appendString(httpMethodToString(request.httpMethod))
 	out.appendString(StartLineSeparator)
-	match forProxy 'reader'
-		some(server) then httpHoldProxyCredentials(fields, server: server)
-		none then _ = fields.remove(ProxyAuthorizationField)
+	match route 'reader'
+		forwarded(server) then httpHoldProxyCredentials(fields, server: server)
+		direct or
+		tunnelled then _ = fields.remove(ProxyAuthorizationField)
 	end 'reader'
-	if forProxy.isSome() 'absolute'
+	if route.isForwarded() 'absolute'
 		out.appendString(httpSchemeText(target.scheme))
 		out.appendString(SchemeAuthoritySeparator)
 		target.authority.writeTo(out)

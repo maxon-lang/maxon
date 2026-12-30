@@ -2,6 +2,30 @@
 // Map, derived from Map.maxon. Each is a text substitution that fails where the text is not as it expects it
 // (bench/maparms/README.md).
 
+union Declaration
+	single
+	through(value String)
+
+	function closing() returns String throws Miss
+		return match self 'state'
+			single throws Miss.notFound
+			through(held) gives held.clone()
+		end 'state'
+	end 'closing'
+end 'Declaration'
+
+union MapMembers
+	standard
+	extended(value String)
+
+	function text() returns String throws Miss
+		return match self 'state'
+			standard throws Miss.notFound
+			extended(held) gives held.clone()
+		end 'state'
+	end 'text'
+end 'MapMembers'
+
 // The rows of a program in which the arm's map type and how an insert row makes its map are written.
 let armBegin = "// The arm begins."
 
@@ -70,21 +94,28 @@ enum MapArm
 	c = "C"
 	w = "W"
 
-	// copy is the copy of Map that the arm's program uses, none where it uses the library's own.
-	function copy() returns Option with MapCopy
+	// copy is the copy of Map that the arm's program uses, throwing where it uses the library's own.
+	function copy() returns MapCopy throws Miss
 		return match self 'arm'
 			g2 or
-			g1 gives Option.none
+			g1 throws Miss.notFound
 			s2 or
 			s1 or
-			h gives Option.some(MapCopy.copies)
+			h gives MapCopy.copies
 			p or
-			k gives Option.some(MapCopy.extended)
-			r gives Option.some(MapCopy.base)
-			c gives Option.some(MapCopy.retired)
-			w gives Option.some(MapCopy.walkTwice)
+			k gives MapCopy.extended
+			r gives MapCopy.base
+			c gives MapCopy.retired
+			w gives MapCopy.walkTwice
 		end 'arm'
 	end 'copy'
+
+	function usesCopy() returns bool
+		if let copy = try self.copy() 'staged'
+			return true
+		end 'staged'
+		return false
+	end 'usesCopy'
 end 'MapArm'
 
 typealias MapArms = Array with MapArm
@@ -171,16 +202,16 @@ function edgesHold(text String, start Count, stop Count, edges WordEdges) return
 end 'edgesHold'
 
 // findBounded is where the needle next is, at or after `from`, with the word edges asked for.
-function findBounded(text String, needle String, from Count, edges WordEdges) returns Option with Count
+function findBounded(text String, needle String, from Count, edges WordEdges) returns Count throws Miss
 	let length = text.byteLength()
 	var at = from
 	while at < length 'search'
-		let found = try text.sliceBytes(at, endPos: length).findFirst(needle) otherwise return Option.none
+		let found = try text.sliceBytes(at, endPos: length).findFirst(needle) otherwise throw Miss.notFound
 		let start = try at + found.bytePos() otherwise panic("findBounded: a match lies inside the text")
-		if edgesHold(text, start: start, stop: past(start, by: needle.byteLength()), edges: edges) then return Option.some(start)
+		if edgesHold(text, start: start, stop: past(start, by: needle.byteLength()), edges: edges) then return start
 		at = past(start, by: 1)
 	end 'search'
-	return Option.none
+	throw Miss.notFound
 end 'findBounded'
 
 // replacedBounded replaces every occurrence of the needle that has the word edges asked for.
@@ -188,10 +219,7 @@ function replacedBounded(text String, needle String, replacement String, edges W
 	var pieces = StringArray.create(0)
 	var copied = 0 as Count
 	while true 'matches'
-		let start = match findBounded(text, needle: needle, from: copied, edges: edges) 'next'
-			some(at) gives at
-			none gives text.byteLength()
-		end 'next'
+		let start = try findBounded(text, needle: needle, from: copied, edges: edges) otherwise text.byteLength()
 		pieces.push(text.sliceBytes(copied, endPos: start).clone())
 		if start >= text.byteLength() then break
 		copied = start + needle.byteLength()
@@ -224,37 +252,34 @@ function lineAt(lines StringArray, at Count) returns String
 	return try lines.get(at).clone() otherwise panic("lineAt: no line {at}")
 end 'lineAt'
 
-// declarationEnd is the last line of a declaration that starts at `first`: that line, or the next one that is `closing`. A
-// line feed must follow it.
-function declarationEnd(lines StringArray, first Count, closing Option with String) returns Option with Count
+// declarationEnd is the last line of the declaration that a line starting with `opening` begins at `first`, not before
+// `floor`: that line, or the next one that is `closing`. A line feed must follow it.
+function declarationEnd(lines StringArray, first Count, closing Declaration, floor Count, opening String) returns Count throws Miss
+	if first < floor or not lineAt(lines, at: first).startsWith(opening) then throw Miss.notFound
 	var at = first
-	if closing.isSome() 'through'
-		let closer = closing.clone().unwrap()
+	if let closer = try closing.closing() 'through'
 		at = past(at, by: 1)
 		while at < lines.count() and lineAt(lines, at: at) != closer 'body'
 			at = at + 1
 		end 'body'
 	end 'through'
-	if past(at, by: 1) >= lines.count() then return Option.none
-	return Option.some(at)
+	if past(at, by: 1) >= lines.count() then throw Miss.notFound
+	return at
 end 'declarationEnd'
 
 // withoutDeclaration removes each declaration that a line starting with `opening` begins, with the `//` lines above it. The
 // text's first line stays.
-function withoutDeclaration(text String, opening String, closing Option with String) returns String
+function withoutDeclaration(text String, opening String, closing Declaration) returns String
 	let lines = text.split("\n")
 	var kept = StringArray.create(0)
 	var copied = 0 as Count
 	var floor = 1 as Count
 	var at = 0 as Count
 	while at < lines.count() 'lines'
-		var found = Option.none as Option with Count
-		if at >= floor and lineAt(lines, at: at).startsWith(opening) then found = declarationEnd(lines, first: at, closing: closing)
-		if not found.isSome() 'other'
+		let last = try declarationEnd(lines, first: at, closing: closing, floor: floor, opening: opening) otherwise 'other'
 			at = at + 1
 			continue 'lines'
 		end 'other'
-		let last = found.unwrap()
 		var first = at
 		while first > floor and lineAt(lines, at: first - 1).startsWith("//") 'commented'
 			first = first - 1
@@ -319,24 +344,29 @@ end 'collapsedBlankLines'
 // The names that only the generic Map has, none of which a copy's code may keep.
 let genericNames = ["Key", "Value", "uses Key", "where Key", "MapTable", "MapIterator"]
 
+typealias NameMatch = (Count, String)
+
+typealias NameMatches = Array with NameMatch
+
 // leftoverName is the first generic name that the code of a copy, its comment lines aside, still holds.
-function leftoverName(text String) returns Option with String
+function leftoverName(text String) returns String throws Miss
 	var code = StringArray.create(0)
 	for line in text.split("\n") 'lines'
 		if not trimmedIndent(line).startsWith("//") then code.push(line.clone())
 	end 'lines'
 	let joined = code.joined(separator: "\n")
-	var first = joined.byteLength()
-	var found = Option.none as Option with String
+	var matches = NameMatches.create(0)
 	for name in genericNames 'names'
-		let held = findBounded(joined, needle: name, from: 0, edges: WordEdges.both)
-		if not held.isSome() then continue 'names'
-		let at = held.unwrap()
-		if at >= first then continue 'names'
-		first = at
-		found = Option.some(name.clone())
+		let at = try findBounded(joined, needle: name, from: 0, edges: WordEdges.both) otherwise continue 'names'
+		matches.push((at, name.clone()))
 	end 'names'
-	return found
+	var (first, chosen) = try matches.get(0).clone() otherwise throw Miss.notFound
+	for (at, name) in matches 'places'
+		if at >= first then continue 'places'
+		first = at
+		chosen = name.clone()
+	end 'places'
+	return chosen
 end 'leftoverName'
 
 // The line of Map.maxon that the extended members go before.
@@ -349,14 +379,14 @@ let keyPlaceholder = "__KEY__"
 
 // specialisedMap is Map.maxon with Key and Value written out and its types renamed after the program's alias, as a module of
 // its own. `members`, for the extended copy, are added to the map.
-function specialisedMap(mapText String, program MapProgram, members Option with String) returns String throws harness.Failure
+function specialisedMap(mapText String, program MapProgram, members MapMembers) returns String throws harness.Failure
 	let alias = program.alias()
 	let key = program.key()
 	let table = "{alias}Table"
 	// The copy reaches the Map module's public names through it, and a typealias may not name a plain type (E2015), so the
 	// table's own aliases are written out.
-	var text = withoutDeclaration(mapText, opening: "public enum MapError ", closing: Option.some("end 'MapError'"))
-	text = withoutDeclaration(text, opening: "public typealias EntryCount ", closing: Option.none)
+	var text = withoutDeclaration(mapText, opening: "public enum MapError ", closing: Declaration.through("end 'MapError'"))
+	text = withoutDeclaration(text, opening: "public typealias EntryCount ", closing: Declaration.single)
 	for name in ["MapError", "EntryCount"] 'reached'
 		text = replacedBounded(text, needle: name, replacement: "map.{name}", edges: WordEdges.both)
 	end 'reached'
@@ -375,13 +405,12 @@ function specialisedMap(mapText String, program MapProgram, members Option with 
 		text = replacedBounded(text, needle: "{name} with {key}, {mapValue}", replacement: name, edges: WordEdges.opening)
 	end 'instances'
 	text = collapsedBlankLines(text)
-	match leftoverName(text) 'generic'
-		some(name) then throw harness.Failure.build("the copy {alias} keeps '{name}' of the generic Map")
-		none then break
+	if let name = try leftoverName(text) 'generic'
+		throw harness.Failure.build("the copy {alias} keeps '{name}' of the generic Map")
 	end 'generic'
-	if members.isSome() 'extended'
+	if let extra = try members.text() 'extended'
 		if text.countOccurrences(createAnchor) != 1 then throw harness.Failure.build("Map.maxon no longer has one '{createAnchor.trim()}' to put the P and K arms' members before")
-		let written = members.clone().unwrap().replace(tablePlaceholder, with: table).replace(keyPlaceholder, with: key)
+		let written = extra.replace(tablePlaceholder, with: table).replace(keyPlaceholder, with: key)
 		text = text.replace(createAnchor, with: "{written}\n{createAnchor}")
 	end 'extended'
 	return text
@@ -418,27 +447,28 @@ function isValueText(text String) returns bool
 end 'isValueText'
 
 // droppedTableAt reads the drop whose text after `_ = exchange(` is `rest`.
-function droppedTableAt(before String, rest String) returns Option with DroppedTable
-	let index = try rest.cutPrefix(tableLookup) otherwise return Option.none
-	if index == "" or not isWordByte(index.byteAt(0)) then return Option.none
+function droppedTableAt(before String, rest String) returns DroppedTable throws Miss
+	let index = try rest.cutPrefix(tableLookup) otherwise throw Miss.notFound
+	if index == "" or not isWordByte(index.byteAt(0)) then throw Miss.notFound
 	let name = "{index.sliceBytes(0, endPos: 1)}"
-	let looked = try index.sliceBytes(1, endPos: index.byteLength()).cutPrefix("{tableLookupEnd}{dropValue}") otherwise return Option.none
-	let value = try looked.cutSuffix(")") otherwise return Option.none
-	if not isValueText(value) then return Option.none
-	return Option.some(DroppedTable.make(before, table: "{tableLookup}{name}{tableLookupEnd}", value: value))
+	let looked = try index.sliceBytes(1, endPos: index.byteLength()).cutPrefix("{tableLookupEnd}{dropValue}") otherwise throw Miss.notFound
+	let value = try looked.cutSuffix(")") otherwise throw Miss.notFound
+	if not isValueText(value) then throw Miss.notFound
+	return DroppedTable.make(before, table: "{tableLookup}{name}{tableLookupEnd}", value: value)
 end 'droppedTableAt'
 
-function droppedTable(line String) returns Option with DroppedTable
+function droppedTable(line String) returns DroppedTable throws Miss
 	var from = 0 as Count
 	while from < line.byteLength() 'drops'
-		let found = try line.sliceBytes(from, endPos: line.byteLength()).findFirst(dropHead) otherwise return Option.none
+		let found = try line.sliceBytes(from, endPos: line.byteLength()).findFirst(dropHead) otherwise throw Miss.notFound
 		let start = try from + found.bytePos() otherwise panic("droppedTable: a match lies inside the line")
 		let after = past(start, by: dropHead.byteLength())
-		let dropped = droppedTableAt("{line.sliceBytes(0, endPos: start)}", rest: "{line.sliceBytes(after, endPos: line.byteLength())}")
-		if dropped.isSome() then return dropped
+		if let dropped = try droppedTableAt("{line.sliceBytes(0, endPos: start)}", rest: "{line.sliceBytes(after, endPos: line.byteLength())}") 'found'
+			return dropped
+		end 'found'
 		from = past(start, by: 1)
 	end 'drops'
-	return Option.none
+	throw Miss.notFound
 end 'droppedTable'
 
 function requireDrops(found Count, what String) throws harness.Failure
@@ -452,12 +482,10 @@ function retiringMap(text String) returns String throws harness.Failure
 	var lines = StringArray.create(0)
 	var found = 0 as Count
 	for line in text.split("\n") 'lines'
-		let dropped = droppedTable(line)
-		if not dropped.isSome() 'kept'
+		let drop = try droppedTable(line) otherwise 'kept'
 			lines.push(line.clone())
 			continue 'lines'
 		end 'kept'
-		let drop = dropped.unwrap()
 		lines.push("{drop.before}retired.push(exchange({drop.table}, value: {drop.value}))")
 		found = past(found, by: 1)
 	end 'lines'
@@ -481,9 +509,7 @@ function walkingMap(text String, walkCleared String) returns String throws harne
 	var lines = StringArray.create(0)
 	var found = 0 as Count
 	for (i, line) in split.enumerated() 'lines'
-		let dropped = droppedTable(line)
-		if dropped.isSome() 'drop'
-			let drop = dropped.unwrap()
+		if let drop = try droppedTable(line) 'drop'
 			// The walk goes on a line of its own, so the drop must be a whole line.
 			if isTabs(drop.before) and past(i as Count, by: 1) < split.count() 'whole'
 				lines.push("{drop.before}({drop.table}).walkCleared()")
@@ -584,7 +610,7 @@ end 'heldSource'
 // mapArmSource is the program that the arm compiles, derived from its program's text.
 function mapArmSource(programText String, planned PlannedMapArm) returns String throws harness.Failure
 	var text = programText.clone()
-	if planned.arm.copy().isSome() then text = try withoutSharedMap(text, planned: planned)
+	if planned.arm.usesCopy() then text = try withoutSharedMap(text, planned: planned)
 	let stem = planned.program.rawValue
 	return match planned.arm 'arm'
 		g2 or

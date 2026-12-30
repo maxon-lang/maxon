@@ -92,7 +92,7 @@ function main() returns ExitCode
 		return 4
 	end 'notRun'
 	if not made.succeeded() 'noJunction'
-		print("mklink exit {made.status.exitCode().unwrap()}: {made.stdout}{made.stderr}\n")
+		print("mklink exit {codeOfExit(made.status)}: {made.stdout}{made.stderr}\n")
 		return 5
 	end 'noJunction'
 	let root = try base.resolvedPhysically() otherwise return 6
@@ -110,6 +110,14 @@ function main() returns ExitCode
 	try Directory.delete(base) otherwise return 13
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -239,11 +247,19 @@ function main() returns ExitCode
 	let child = try MxSubprocess.run(Executable.path(me), arguments: [scratch.path.clone()], deadline: childRunDeadlineMs, workingDirectory: WorkingDirectory.at(scratch)) otherwise return 4
 	print(child.stdout)
 	if not child.succeeded() 'childFailed'
-		print("the child ended with {child.status.exitCode().unwrap()}: {child.stderr}\n")
+		print("the child ended with {codeOfExit(child.status)}: {child.stderr}\n")
 		return 5
 	end 'childFailed'
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0

@@ -1,0 +1,188 @@
+// `setLauncherRoute(LauncherReach.direct)` takes a route given before away: no later end of the child runs the route's command, what
+// an end through it left incomplete does not hold against the next end, and the child's exit ends its tree or leaves it as the run
+// asked at its start, where a child with a route waits for its tree at its exit. The removal of a route that an end is running
+// returns once that end is done with it, and a route given after a removal is run. The child is this program, which reads its input
+// to a line, and so is the route's command, which writes a file where it runs, one that is held once the test lets it go.
+// unsupported-targets: wasm32-wasi
+// native-only: streams
+// with: bounds
+// with: rendezvous
+// deadline-ms: 60000
+//> an end of a child whose route was taken away was complete: true
+//> the route's command ran: false
+//> an end through a route whose command fails was complete: false
+//> the route's command ran: true
+//> the next end, once the route was taken away, was complete: true
+//> the route's command ran: false
+//> the end at the exit of a child that asked for none: not asked
+//> the end at the exit of a child that asked for one: ended
+//> the command of a route taken away while an end ran it had run: true
+//> an end through a route given after a removal was complete: true
+//> the route's command ran: true
+
+let childDeadlineMs = 60000 as WaitDeadlineMs
+
+// How long a parked child sleeps, which only the end of its tree cuts short.
+let parkMs = 60000 as Milliseconds
+
+let childWord = "child"
+
+let awaitMode = "await"
+
+let failingMode = "fail"
+
+let heldMode = "held"
+
+function selfCommand(mode String, argument String) returns (Executable, StringArray)
+	let own = try Process.executablePath() otherwise panic("this program's path is unknown")
+	var arguments = StringArray.create(0)
+	arguments.push(childWord)
+	arguments.push(mode.clone())
+	arguments.push(argument.clone())
+	return (Executable.path(own.clone()), arguments)
+end 'selfCommand'
+
+// routeRun is the route's command: it writes the file at path, and fails in the mode that asks for it.
+function routeRun(mode String, path String) returns ExitCode
+	let file = try FilePath.from(path) otherwise return 3
+	try File.writeText(file, content: mode) otherwise return 4
+	return 2 if mode == failingMode else 0
+end 'routeRun'
+
+// holdUntilLetGo tells the test the port it listens on, and returns once the test has connected there.
+function holdUntilLetGo(testPort String)
+	var listener = try TcpListener.bind(LoopbackHost, port: 0) otherwise panic("the route's command cannot listen")
+	try listener.setAcceptDeadline(HangBoundMs) otherwise panic("the wait to be let go has no bound")
+	tellTest(testPort, line: "{listener.port()}")
+	var connection = try listener.accept() otherwise panic("nothing let the route's command go")
+	try connection.close() otherwise ignore
+	try listener.close() otherwise ignore
+end 'holdUntilLetGo'
+
+// child is this program run again: by its arguments, a child of the test or a route's command, the held one of which runs on once the
+// test lets it go.
+function child(args StringArray) returns ExitCode
+	let mode = try args.get(2) otherwise return 3
+	if mode == "park" 'park'
+		sleep(parkMs)
+		return 0
+	end 'park'
+	if mode == awaitMode 'await'
+		var input = Console.stdin()
+		_ = try input.readLine() otherwise return 3
+		return 0
+	end 'await'
+	if mode == heldMode then holdUntilLetGo(try args.get(4) otherwise return 3)
+	return routeRun(mode, path: try args.get(3) otherwise return 3)
+end 'child'
+
+function routeTo(mode String, marker String) returns LauncherReach
+	let (executable, arguments) = selfCommand(mode, argument: marker)
+	return LauncherReach.through(LauncherRoute.create(executable, arguments: arguments))
+end 'routeTo'
+
+function heldRouteTo(marker String, port String) returns LauncherReach
+	let (executable, arguments) = selfCommand(heldMode, argument: marker)
+	var withPort = arguments.clone()
+	withPort.push(port.clone())
+	return LauncherReach.through(LauncherRoute.create(executable, arguments: withPort))
+end 'heldRouteTo'
+
+function spawned(mode String, endsTreeAtExit bool) returns StreamingSubprocess
+	let (executable, arguments) = selfCommand(mode, argument: "")
+	return try StreamingSubprocess.spawnTraceable(executable, arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, endsTreeAtExit: endsTreeAtExit) otherwise panic("the {mode} child did not start")
+end 'spawned'
+
+function setRoute(mutates running StreamingSubprocess, route LauncherReach)
+	try running.setLauncherRoute(route) otherwise panic("the route was refused")
+end 'setRoute'
+
+function isEnded(treeEnd TreeEnd) returns bool
+	return match treeEnd 'treeEnd'
+		ended gives true
+		left gives false
+	end 'treeEnd'
+end 'isEnded'
+
+// ran says whether the route's command wrote its marker, and removes it.
+function ran(marker String) returns bool
+	let file = try FilePath.from(marker) otherwise panic("no marker path")
+	let wrote = File.exists(file)
+	if wrote then try File.delete(file) otherwise panic("the marker stays")
+	return wrote
+end 'ran'
+
+// endAtExit is what the end of the tree at the exit did, of a child that exits by itself after its route was given and taken away.
+function endAtExit(marker String, endsTreeAtExit bool) returns String
+	var running = spawned(awaitMode, endsTreeAtExit: endsTreeAtExit)
+	setRoute(running, route: routeTo("write", marker: marker))
+	setRoute(running, route: LauncherReach.direct)
+	try running.writeStdinLine("go") otherwise panic("the child takes no input")
+	_ = try running.wait(WaitDeadline.within(childDeadlineMs)) otherwise panic("the child did not exit")
+	let treeEnd = try running.exitTreeEnd() otherwise panic("a waited child tells of the end at its exit")
+	running.release()
+	return match treeEnd 'treeEnd'
+		notAsked gives "not asked"
+		ended gives "ended"
+		notEnded gives "not ended"
+	end 'treeEnd'
+end 'endAtExit'
+
+// removedWhileRun takes a route away while the end of a `RunEnd` runs it, its command held. The command is let go from a coroutine,
+// which on one thread runs only where the removal waits: a removal that waited for nothing would return before the command had
+// written its file.
+function removedWhileRun(marker String)
+	var rendezvous = Rendezvous.open()
+	var running = spawned("park", endsTreeAtExit: false)
+	setRoute(running, route: heldRouteTo(marker, port: rendezvous.port()))
+	let runEnd = spawn RunEnd.create()
+	try running.setRunEnd(RunEndBinding.bound(runEnd.handle)) otherwise panic("the RunEnd was not bound")
+	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	let commandPort = rendezvous.told("the command of the route that the end runs")
+	let releasing = async tellTest(commandPort, line: "go")
+	setRoute(running, route: LauncherReach.direct)
+	print("the command of a route taken away while an end ran it had run: {ran(marker)}\n")
+	await releasing
+	_ = await ending
+	running.release()
+	runEnd.stop()
+	rendezvous.close()
+end 'removedWhileRun'
+
+// givenAgain gives a child a route once one was taken away, and ends its tree through it.
+function givenAgain(marker String)
+	var running = spawned("park", endsTreeAtExit: false)
+	setRoute(running, route: routeTo("write", marker: marker))
+	setRoute(running, route: LauncherReach.direct)
+	setRoute(running, route: routeTo("write", marker: marker))
+	print("an end through a route given after a removal was complete: {isEnded(running.endTree())}\n")
+	running.release()
+	print("the route's command ran: {ran(marker)}\n")
+end 'givenAgain'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 then return child(args)
+	let root = try Directory.createTemporary("launcher-route-direct-*") otherwise panic("no temporary directory")
+	let marker = FilePath.joinedSpelling(root.path, name: "route-ran")
+	var direct = spawned("park", endsTreeAtExit: false)
+	setRoute(direct, route: routeTo("write", marker: marker))
+	setRoute(direct, route: LauncherReach.direct)
+	print("an end of a child whose route was taken away was complete: {isEnded(direct.endTree())}\n")
+	direct.release()
+	print("the route's command ran: {ran(marker)}\n")
+	var retried = spawned("park", endsTreeAtExit: false)
+	setRoute(retried, route: routeTo(failingMode, marker: marker))
+	print("an end through a route whose command fails was complete: {isEnded(retried.endTree())}\n")
+	print("the route's command ran: {ran(marker)}\n")
+	setRoute(retried, route: LauncherReach.direct)
+	print("the next end, once the route was taken away, was complete: {isEnded(retried.endTree())}\n")
+	retried.release()
+	print("the route's command ran: {ran(marker)}\n")
+	print("the end at the exit of a child that asked for none: {endAtExit(marker, endsTreeAtExit: false)}\n")
+	print("the end at the exit of a child that asked for one: {endAtExit(marker, endsTreeAtExit: true)}\n")
+	removedWhileRun(marker)
+	givenAgain(marker)
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'

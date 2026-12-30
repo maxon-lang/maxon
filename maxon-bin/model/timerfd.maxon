@@ -46,12 +46,16 @@ type TimerFd implements FileObject
 		return Point.of(PointKind.timer, id: at as Count)
 	end 'pointOf'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
-		return Option.some([TimerFd.pointOf(at)] as Points)
+	function watched() returns bool
+		return true
+	end 'watched'
+
+	function watchPoints(at ObjectIndex, events Count) returns Points
+		return [TimerFd.pointOf(at)] as Points
 	end 'watchPoints'
 
 	function expiry(files OpenFiles) returns Deadline
-		return Option.some(due) if armed else Option.none
+		return Deadline.at(due) if armed else Deadline.endless
 	end 'expiry'
 
 	// clockReached counts the expirations that the model time now has reached: however many there were, they are one event.
@@ -70,12 +74,12 @@ type TimerFd implements FileObject
 		return linuxEpollIn
 	end 'clockReached'
 
-	function anonymousName() returns Option with String
-		return Option.some("timerfd")
+	function anonymousName() returns String throws Miss
+		return "timerfd"
 	end 'anonymousName'
 
-	function status(at ObjectIndex) returns Option with FileStatus
-		return Option.none
+	function status(at ObjectIndex) returns FileStatus throws Miss
+		throw Miss.notFound
 	end 'status'
 
 	function closed(mutates self, file OpenFile) returns Count
@@ -89,14 +93,14 @@ type TimerFd implements FileObject
 end 'TimerFd'
 
 extension OpenFiles
-	// timerTaken takes the timer that an object is out of its place (taken), none for an object that is no timer, which stays.
-	function timerTaken(mutates self, at ObjectIndex) returns Option with TimerFd
+	// timerTaken takes the timer that an object is out of its place (taken), and throws for an object that is no timer, which stays.
+	function timerTaken(mutates self, at ObjectIndex) returns TimerFd throws Miss
 		let object = self.taken(at)
 		let timer = try object as TimerFd otherwise 'other'
 			self.put(at, object: object)
-			return Option.none
+			throw Miss.notFound
 		end 'other'
-		return Option.some(timer)
+		return timer
 	end 'timerTaken'
 end 'OpenFiles'
 
@@ -120,9 +124,7 @@ extension Machine
 	end 'timerfdSettimeCall'
 
 	function settimeOf(mutates self, at ObjectIndex, args Words) returns SyscallOutcome
-		let taken = system.files.timerTaken(at)
-		if not taken.isSome() then return failure(linuxEinval)
-		var timer = taken.unwrap()
+		var timer = try system.files.timerTaken(at) otherwise return failure(linuxEinval)
 		let outcome = self.settime(timer, at: at, args: args)
 		system.files.put(at, object: timer)
 		return outcome

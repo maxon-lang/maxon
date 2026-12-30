@@ -44,15 +44,15 @@ export type Index
 	var places as RecordPlaces
 
 	// open reads the index of a directory, an empty one where there is none.
-	export static function open(folder FilePath, root String, needles ByteNeedleList) returns Option with Index
-		let given = try FilePath.from(root) otherwise return Option.none
-		let here = try Directory.currentPath() otherwise return Option.none
+	export static function open(folder FilePath, root String, needles ByteNeedleList) returns Index throws Miss
+		let given = try FilePath.from(root) otherwise throw Miss.notFound
+		let here = try Directory.currentPath() otherwise throw Miss.notFound
 		let whole = given.resolve(here).normalize().comparisonSpelling()
 		let file = folder.join("{hashOf(whole.toByteArray()):016x}.index")
 		var index = Index{root: root.clone(), file: file, asked: Asked.of(needles), bytes: ByteArray.create(0), places: RecordPlaces.create()}
-		let content = try File.readBinary(index.file) otherwise return Option.some(index)
+		let content = try File.readBinary(index.file) otherwise return index
 		index.read(content.clone())
-		return Option.some(index)
+		return index
 	end 'open'
 
 	function read(mutates self, consumes content ByteArray)
@@ -148,26 +148,34 @@ function stampOf(info FileInfo) returns Word64
 	return hashOf("{info.size} {info.modifiedTime} {created}".toByteArray())
 end 'stampOf'
 
+export union IndexUse
+	unindexed
+	indexed(index frozen with Index)
+end 'IndexUse'
+
 // Keeper is what one thread has of the index: the index itself, and the records of the files that it read.
 export type Keeper
-	let index as Option with frozen with Index
+	let index as IndexUse
 	export var fresh = Records.create(0)
 
-	export static function make(index Option with frozen with Index) returns Keeper
+	export static function make(index IndexUse) returns Keeper
 		return Keeper{index: index.clone()}
 	end 'make'
 
 	// keepsNone is whether there is no index, so that a file is searched whatever its path.
 	export function keepsNone() returns bool
-		return not index.isSome()
+		return match index 'index'
+			unindexed gives true
+			indexed gives false
+		end 'index'
 	end 'keepsNone'
 
 	// search searches a file, but for one that the index says cannot match.
 	export function search(mutates self, mutates searcher search.Searcher, path FilePath, shown String, origin search.Origin, isPlain bool) returns search.Tally
 		let known = index.clone()
 		return match known 'index'
-			some(held) gives self.searchKnown(held, searcher: searcher, path: path, shown: shown, origin: origin, isPlain: isPlain)
-			none gives searchPlain(searcher, path: path, shown: shown, origin: origin, isPlain: isPlain)
+			indexed(held) gives self.searchKnown(held, searcher: searcher, path: path, shown: shown, origin: origin, isPlain: isPlain)
+			unindexed gives searchPlain(searcher, path: path, shown: shown, origin: origin, isPlain: isPlain)
 		end 'index'
 	end 'search'
 
@@ -202,7 +210,7 @@ export function searchIn(mutates searcher search.Searcher, directory OpenDirecto
 end 'searchIn'
 
 function unopened(mutates searcher search.Searcher) returns search.Tally
-	searcher.trouble = Option.some("no such file or directory")
+	searcher.trouble = search.ReadStatus.failed("no such file or directory")
 	return search.Tally.empty()
 end 'unopened'
 

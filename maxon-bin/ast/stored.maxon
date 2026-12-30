@@ -6,6 +6,11 @@
 // needs, a lint past a failure to the refused declarations it reaches, the wait inference to what it may wait for and send,
 // and the settling of reads (check/reads.maxon) to the type parameters that it reads at the site's type arguments.
 
+export union StoredInteger
+	folded(value I128)
+	unknown
+end 'StoredInteger'
+
 // StoredCode is one piece of stored code a site runs: the module whose tree holds it, its node there, the type parameters it
 // may name (its function's, or its type's; a raw value names none) and what the site binds them to, in the site's own terms,
 // and for a parameter's default the function whose text holds it (noFunc for any other). isValue is whether it is the value of
@@ -19,7 +24,7 @@ export type StoredCode
 	export var args as TypeIDList
 	export var declaredBy as FuncID
 	export var isValue as bool
-	export var known as Option with I128
+	export var known as StoredInteger
 	export var computedInPlace as bool
 	// takenAs is, of a default that a site leaves out, the type of the parameter or the field that it goes to, as the declaration
 	// writes it, and none for any other code; owned is whether that place owns what it is given.
@@ -27,7 +32,7 @@ export type StoredCode
 	export var owned as bool
 
 	export static function make(module diag.ModuleID, node NodeID, consumes params TypeIDList, consumes args TypeIDList, declaredBy FuncID) returns StoredCode
-		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: declaredBy, isValue: false, known: Option.none, computedInPlace: false, takenAs: noType, owned: false}
+		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: declaredBy, isValue: false, known: StoredInteger.unknown, computedInPlace: false, takenAs: noType, owned: false}
 	end 'make'
 
 	// isDefault is whether it is a default that a site leaves out.
@@ -37,7 +42,7 @@ export type StoredCode
 
 	// ofValue is the value node of a constant or of a case, which only a static let of a generic type gives type parameters.
 	export static function ofValue(module diag.ModuleID, node NodeID, consumes params TypeIDList, consumes args TypeIDList) returns StoredCode
-		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: noFunc, isValue: true, known: Option.none, computedInPlace: false, takenAs: noType, owned: false}
+		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: noFunc, isValue: true, known: StoredInteger.unknown, computedInPlace: false, takenAs: noType, owned: false}
 	end 'ofValue'
 
 	// isSameText is whether other is this text at these type arguments.
@@ -90,27 +95,52 @@ export type StoredWalk
 		return StoredWalk{read: StoredCodeList.create(0), inside: StoredCodeList.create(0), followed: FollowedCodeList.create(0)}
 	end 'new'
 
-	// placeOf is where code stands among those the walk is in, or none: the same text at the same type arguments. Such code runs
+	// placeOf is where code stands among those the walk is in: the same text at the same type arguments. Such code runs
 	// inside itself, so a walk that followed it would not end.
-	export function placeOf(code StoredCode) returns Option with Count
-		for i in 0 upto inside.count() 'outer'
-			if inside.get(i).isSameText(code) then return Option.some(i)
-		end 'outer'
-		return Option.none
+	export function placeOf(code StoredCode) returns Count throws Miss
+		var index as Count
+		if not self.findPlace(code, index: index) then throw Miss.notFound
+		return index
 	end 'placeOf'
 
+	export function hasPlace(code StoredCode) returns bool
+		var index as Count
+		return self.findPlace(code, index: index)
+	end 'hasPlace'
+
+	function findPlace(code StoredCode, sets index Count) returns bool
+		for i in 0 upto inside.count() 'outer'
+			if not inside.get(i).isSameText(code) then continue 'outer'
+			index = i
+			return true
+		end 'outer'
+		index = inside.count()
+		return false
+	end 'findPlace'
+
 	// noteOf is what the walk noted of code, given witnesses, where it has gone through it since it entered the outermost code it
-	// is in, and none where it has not.
-	export function noteOf(mutates self, code StoredCode, witnesses WitnessList) returns Option with StoredNote
-		if inside.count() == 0 'outermost'
-			followed.clear()
-			return Option.none
-		end 'outermost'
-		for i in 0 upto followed.count() 'each'
-			if followed.get(i).isOf(code, given: witnesses) then return Option.some(followed.get(i).note.clone())
-		end 'each'
-		return Option.none
+	// is in.
+	export function noteOf(mutates self, code StoredCode, witnesses WitnessList) returns StoredNote throws Miss
+		var index as Count
+		if not self.findNote(code, witnesses: witnesses, index: index) then throw Miss.notFound
+		return try followed.get(index).note.clone() otherwise panic("ast: a stored note lies outside the walk")
 	end 'noteOf'
+
+	export function hasNote(mutates self, code StoredCode, witnesses WitnessList) returns bool
+		var index as Count
+		return self.findNote(code, witnesses: witnesses, index: index)
+	end 'hasNote'
+
+	function findNote(mutates self, code StoredCode, witnesses WitnessList, sets index Count) returns bool
+		if inside.count() == 0 then followed.clear()
+		for i in 0 upto followed.count() 'each'
+			if not followed.get(i).isOf(code, given: witnesses) then continue 'each'
+			index = i
+			return true
+		end 'each'
+		index = followed.count()
+		return false
+	end 'findNote'
 
 	// follow notes that the walk has gone through code, given witnesses, to its end.
 	export function follow(mutates self, consumes code StoredCode, consumes witnesses WitnessList, consumes note StoredNote)
@@ -150,47 +180,52 @@ end 'readsRawValues'
 
 // namedCase is the case of an enum or a union that the expression e of tree names: `Type.case`, or the name of a constant or of
 // a `let` whose value names one. Any other expression may hold any case of its type.
-export function namedCase(p Project, ms ModuleState, tree Tree, typing Typing, e NodeID) returns Option with Count
+export function namedCase(p Project, ms ModuleState, tree Tree, typing Typing, e NodeID) returns Count throws Miss
 	let read = through(tree, e: e)
 	var member as Count
 	if typing.members.find(read as Count, slot: member) 'member'
 		let kind = typing.members.valueAt(member).kind
-		if kind == MemberKind.memberEnumCase or kind == MemberKind.memberUnionCase then return Option.some(typing.members.valueAt(member).enumCase)
+		if kind == MemberKind.memberEnumCase or kind == MemberKind.memberUnionCase then return typing.members.valueAt(member).enumCase
 	end 'member'
 	var name as Count
-	if not typing.names.find(read as Count, slot: name) then return Option.none
+	if not typing.names.find(read as Count, slot: name) then throw Miss.notFound
 	if typing.names.valueAt(name).kind == NameKind.nameConst 'constant'
-		return (try lentDeclConst(p, ms: ms, ref: typing.names.valueAt(name).decl) otherwise return Option.none).namedCaseIndex()
+		return try (try lentDeclConst(p, ms: ms, ref: typing.names.valueAt(name).decl) otherwise throw Miss.notFound).namedCaseIndex()
 	end 'constant'
-	if typing.names.valueAt(name).kind != NameKind.nameLocal then return Option.none
+	if typing.names.valueAt(name).kind != NameKind.nameLocal then throw Miss.notFound
 	let written = try typing.locals.get(typing.names.valueAt(name).local as Count) otherwise panic("ast: a name reads a local that is not declared")
 	let init = letInit(tree, entry: written)
-	if init == 0 then return Option.none
-	return namedCase(p, ms: ms, tree: tree, typing: typing, e: init)
+	if init == 0 then throw Miss.notFound
+	return try namedCase(p, ms: ms, tree: tree, typing: typing, e: init)
 end 'namedCase'
 
 // namedRawCase is the case whose raw value the member read at site of tree answers with, where the read names it
-// (namedCase), or none: a read through any other value answers with whichever case that value holds.
-export function namedRawCase(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID) returns Option with Count
+// (namedCase). A read through any other value answers with whichever case that value holds.
+export function namedRawCase(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID) returns Count throws Miss
 	var slot as Count
-	if not typing.members.find(site as Count, slot: slot) then return Option.none
+	if not typing.members.find(site as Count, slot: slot) then throw Miss.notFound
 	let kind = typing.members.valueAt(slot).kind
-	if not readsRawValues(kind) then return Option.none
-	if kind == MemberKind.memberCaseRaw or kind == MemberKind.memberCaseRawField then return Option.some(typing.members.valueAt(slot).enumCase)
-	return namedCase(p, ms: ms, tree: tree, typing: typing, e: memberExprObj(tree, id: site))
+	if not readsRawValues(kind) then throw Miss.notFound
+	if kind == MemberKind.memberCaseRaw or kind == MemberKind.memberCaseRawField then return typing.members.valueAt(slot).enumCase
+	return try namedCase(p, ms: ms, tree: tree, typing: typing, e: memberExprObj(tree, id: site))
 end 'namedRawCase'
 
 export typealias CaseIndexList = Array with Count
 
+export union RawCaseSelection
+	named(index Count)
+	byValue
+end 'RawCaseSelection'
+
 // rawCasesBuilt are the cases of the enum or union origin, whose raw values are values, that a read of them builds: the case
 // named (namedRawCase), or every case where the value read says which. The finder of the instances a read needs and its
 // lowering must agree on them.
-export function rawCasesBuilt(p Project, ms ModuleState, origin TypeID, named Option with Count) returns CaseIndexList
+export function rawCasesBuilt(p Project, ms ModuleState, origin TypeID, named RawCaseSelection) returns CaseIndexList
+	match named 'selection'
+		named(index) then return CaseIndexList from [index]
+		byValue then break
+	end 'selection'
 	var cases = CaseIndexList.create(0)
-	if named.isSome() 'named'
-		cases.push(named.clone().unwrap())
-		return cases
-	end 'named'
 	for i in 0 upto typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'cases'
 		cases.push(i)
 	end 'cases'
@@ -205,7 +240,7 @@ function rawValuesRead(p Project, ms ModuleState, tree Tree, typing Typing, site
 	if rawKindOf(p, ms: ms, t: origin) != RawKind.value then return
 	let declaring = typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	if declaring == diag.stdlibID then return
-	let named = namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)
+	let named = try RawCaseSelection.named(namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)) otherwise RawCaseSelection.byValue
 	for i in rawCasesBuilt(p, ms: ms, origin: origin, named: named) 'cases'
 		let node = typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr
 		out.push(plainValueCode(declaring, node: node))
@@ -220,41 +255,40 @@ end 'plainValueCode'
 // RawRead is a read of the raw value of the enum or union owner: of the case named, or of whichever a value holds.
 type RawRead
 	var owner as TypeID
-	var named as Option with Count
+	var named as RawCaseSelection
 
-	static function make(owner TypeID, consumes named Option with Count) returns Self
+	static function make(owner TypeID, consumes named RawCaseSelection) returns Self
 		return Self{owner: owner, named: named}
 	end 'make'
 end 'RawRead'
 
 // rawReadAt is the read that site makes of a raw value, if it makes one: a member read, a value or a case that goes where a
 // number or a text does (Typing.rawReads), or a lookup by raw value, which compares each case's.
-function rawReadAt(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID) returns Option with RawRead
-	let info = try typing.members.get(site as Count) otherwise return unmemberedRawRead(p, ms: ms, typing: typing, site: site)
-	if readsRawValues(info.kind) then return Option.some(RawRead.make(info.ownerTy, named: namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)))
-	if info.kind == MemberKind.memberEnumCase and isNumberConstant(ms.types, reads: p.types, t: nodeType(typing, node: site)) then return Option.some(RawRead.make(info.ownerTy, named: Option.some(info.enumCase)))
-	return unmemberedRawRead(p, ms: ms, typing: typing, site: site)
+function rawReadAt(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID) returns RawRead throws Miss
+	let info = try typing.members.get(site as Count) otherwise return try unmemberedRawRead(p, ms: ms, typing: typing, site: site)
+	if readsRawValues(info.kind) then return RawRead.make(info.ownerTy, named: try RawCaseSelection.named(namedRawCase(p, ms: ms, tree: tree, typing: typing, site: site)) otherwise RawCaseSelection.byValue)
+	if info.kind == MemberKind.memberEnumCase and isNumberConstant(ms.types, reads: p.types, t: nodeType(typing, node: site)) then return RawRead.make(info.ownerTy, named: RawCaseSelection.named(info.enumCase))
+	return try unmemberedRawRead(p, ms: ms, typing: typing, site: site)
 end 'rawReadAt'
 
 // unmemberedRawRead is rawReadAt of a site that is no member read of a raw value.
-function unmemberedRawRead(p Project, ms ModuleState, typing Typing, site NodeID) returns Option with RawRead
-	if typing.rawReads.has(site as Count) then return Option.some(RawRead.make(contentType(ms.types, reads: p.types, t: nodeType(typing, node: site)), named: Option.none))
-	let call = try typing.calls.get(site as Count) otherwise return Option.none
-	if call.intrinsic != Intrinsic.intrEnumFromRawValue then return Option.none
-	return Option.some(RawRead.make(funcEntry(ms.funcs, funcReads: p.funcs, f: call.fn).ownerTy, named: Option.none))
+function unmemberedRawRead(p Project, ms ModuleState, typing Typing, site NodeID) returns RawRead throws Miss
+	if typing.rawReads.has(site as Count) then return RawRead.make(contentType(ms.types, reads: p.types, t: nodeType(typing, node: site)), named: RawCaseSelection.byValue)
+	let call = try typing.calls.get(site as Count) otherwise throw Miss.notFound
+	if call.intrinsic != Intrinsic.intrEnumFromRawValue then throw Miss.notFound
+	return RawRead.make(funcEntry(ms.funcs, funcReads: p.funcs, f: call.fn).ownerTy, named: RawCaseSelection.byValue)
 end 'unmemberedRawRead'
 
 // rawNumbersRead are the expressions that the read of a raw value at site runs where the raw values are numbers (rawNumberRuns).
 function rawNumbersRead(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID, mutates out StoredCodeList)
-	let found = rawReadAt(p, ms: ms, tree: tree, typing: typing, site: site)
-	if not found.isSome() then return
-	let read = found.unwrap()
+	let read = try rawReadAt(p, ms: ms, tree: tree, typing: typing, site: site) otherwise return
 	let origin = typeEntry(ms.types, reads: p.types, t: read.owner).effectiveOrigin()
 	if not rawNumbersRun(p, ms: ms, t: origin) then return
 	let declaring = typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	for i in rawCasesBuilt(p, ms: ms, origin: origin, named: read.named) 'cases'
-		let runs = rawNumberRuns(p, ms: ms, t: origin, index: i)
-		if runs.isSome() then out.push(plainValueCode(declaring, node: runs.unwrap()))
+		if let runs = try rawNumberRuns(p, ms: ms, t: origin, index: i) 'runs'
+			out.push(plainValueCode(declaring, node: runs))
+		end 'runs'
 	end 'cases'
 end 'rawNumbersRead'
 
@@ -317,8 +351,9 @@ end 'fieldDefault'
 // the default's stub holds this to what its scope is left with (ir.requireUnseen).
 function leavesSeen(p Project, mutates ms ModuleState, reading Typing, code StoredCode) returns bool
 	let key = storedKey(code)
-	let known = ms.defaultsLeaving.copied(key)
-	if known.isSome() then return known.unwrap()
+	if let known = try ms.defaultsLeaving.copied(key) 'known'
+		return known
+	end 'known'
 	// A default met inside its own making is refused (ir.refuseEndless), after the finder of instances asked here.
 	ms.defaultsLeaving.insert(key.clone(), value: false)
 	let leaves = findsSeen(p, ms: ms, reading: reading, code: code)
@@ -395,7 +430,7 @@ export function constantCode(p Project, ms ModuleState, typing Typing, site Node
 	end 'instance'
 	let args = params.clone()
 	var code = StoredCode.ofValue(ref.module, node: node, params: params, args: args)
-	code.known = knownInteger(p, ms: ms, ref: ref)
+	code.known = try StoredInteger.folded(knownInteger(p, ms: ms, ref: ref)) otherwise StoredInteger.unknown
 	code.computedInPlace = computesInPlace(p, ms: ms, ref: ref)
 	return code
 end 'constantCode'

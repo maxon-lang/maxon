@@ -35,6 +35,7 @@ enum OrderedTaker
 	owner = "the literal of a table and keys of it"
 	walked = "a loop over a copy of a part of a table's owner"
 	copied = "a key read out of a copy of a part of a table's owner"
+	armed = "a key that a match on a part of a table's owner gives"
 	ended = "a default that reads what it makes and ends"
 
 	// keepsPlaces is whether the taker's parts stand in one order alone, none of them left out.
@@ -53,6 +54,7 @@ enum OrderedTaker
 			owner or
 			walked or
 			copied or
+			armed or
 			ended gives false
 			pairs or
 			exchanged or
@@ -86,6 +88,7 @@ enum OrderedTaker
 			owner or
 			walked or
 			copied or
+			armed or
 			ended gives false
 		end 'taker'
 	end 'takesFailure'
@@ -112,11 +115,53 @@ end 'LocalUse'
 
 typealias OrderedKinds = Array with NestedKind
 
-// OrderedPart is a part: its number, its type, a number's where it has no kind, and what it is made of. inner is what
-// computing it prints before its own number.
+// PartType is the type of a part: a number's, or that of a kind of nested value.
+union PartType
+	number
+	nested(kind NestedKind)
+
+	function typeName() returns String
+		return match self 'type'
+			number gives "Tag"
+			nested(kind) gives kind.typeName()
+		end 'type'
+	end 'typeName'
+
+	// value is a value of the type of the number n.
+	function value(n Count) returns String
+		return match self 'type'
+			number gives "{n}"
+			nested(kind) gives kind.value(n)
+		end 'type'
+	end 'value'
+
+	function worth(e String, n Count) returns String
+		return match self 'type'
+			number gives e.clone()
+			nested(kind) gives kind.worth(e, n: n)
+		end 'type'
+	end 'worth'
+
+	// isCopiedKind is whether the type is of a kind whose values are copied, which a number's is not.
+	function isCopiedKind() returns bool
+		return match self 'type'
+			number gives false
+			nested(kind) gives kind.isCopied()
+		end 'type'
+	end 'isCopiedKind'
+
+	function nestedKind() returns NestedKind
+		return match self 'type'
+			number gives panic("fuzz: a number has no kind of nested value")
+			nested(kind) gives kind
+		end 'type'
+	end 'nestedKind'
+end 'PartType'
+
+// OrderedPart is a part: its number, its type and what it is made of. inner is what computing it prints before its own number.
 type OrderedPart
 	var id as Count
-	var kind as Option with NestedKind
+	var type_ as PartType
 	var n as Count
 	var conv as OrderedConv
 	// optional is whether its parameter or field has a default, and written whether the case writes it all the same.
@@ -129,22 +174,18 @@ type OrderedPart
 	var value as String
 	var inner as String
 
-	function typeName() returns String
-		return self.kind.clone().unwrap().typeName() if self.kind.isSome() else "Tag"
-	end 'typeName'
-
-	static function make(id Count, consumes kind Option with NestedKind, n Count, conv OrderedConv) returns Self
-		let value = kind.clone().unwrap().value(n) if kind.isSome() else "{n}"
-		return Self{id: id, kind: kind, n: n, conv: conv, optional: false, written: true, risked: false, fails: false, use: LocalUse.nothing, value: value, inner: ""}
+	static function make(id Count, consumes type_ PartType, n Count, conv OrderedConv) returns Self
+		let value = type_.value(n)
+		return Self{id: id, type_: type_, n: n, conv: conv, optional: false, written: true, risked: false, fails: false, use: LocalUse.nothing, value: value, inner: ""}
 	end 'make'
 
 	// made is a value of its type of the number from.
 	function made(from Count) returns String
-		return self.kind.clone().unwrap().value(from) if self.kind.isSome() else "{from}"
+		return self.type_.value(from)
 	end 'made'
 
 	function worth(e String) returns String
-		return self.kind.clone().unwrap().worth(e, n: self.n) if self.kind.isSome() else e.clone()
+		return self.type_.worth(e, n: self.n)
 	end 'worth'
 
 	function expression() returns String
@@ -186,6 +227,19 @@ type OrderedLocal
 	end 'make'
 end 'OrderedLocal'
 
+// CaseLocal is whether a case declares the local, and what it is.
+union CaseLocal
+	undeclared
+	declared(held OrderedLocal)
+
+	function isDeclared() returns bool
+		return match self 'local'
+			undeclared gives false
+			declared(_) gives true
+		end 'local'
+	end 'isDeclared'
+end 'CaseLocal'
+
 // mixedModulus is the digestModulus of ownership.txt.
 let mixedModulus = 997 as Count
 
@@ -217,10 +271,10 @@ type OrderedGen
 	var parts as OrderedParts
 	// order is the places of the parts written, as they are written.
 	var order as project.CountList
-	var local as Option with OrderedLocal
+	var local as CaseLocal
 
 	static function new(seed Count, helper String) returns Self
-		return Self{rng: Rand.new(seed), helper: helper.clone(), helpers: Blocks.create(0), parts: OrderedParts.create(0), order: project.CountList.create(0), local: Option.none}
+		return Self{rng: Rand.new(seed), helper: helper.clone(), helpers: Blocks.create(0), parts: OrderedParts.create(0), order: project.CountList.create(0), local: CaseLocal.undeclared}
 	end 'new'
 
 	function number(mutates self) returns Count
@@ -233,8 +287,8 @@ type OrderedGen
 		if not taker.ownsParts() then conv = chosen(self.rng, from: OrderedConv.allCases)
 		if conv == OrderedConv.late and not lazyTakers.contains(taker) then conv = OrderedConv.lent
 		let n = self.number()
-		if self.rng.pick(3) > 0 then return OrderedPart.make(id, kind: Option.some(chosen(self.rng, from: orderedKinds(taker))), n: n, conv: conv)
-		var out = OrderedPart.make(id, kind: Option.none, n: n, conv: conv)
+		if self.rng.pick(3) > 0 then return OrderedPart.make(id, type_: PartType.nested(chosen(self.rng, from: orderedKinds(taker))), n: n, conv: conv)
+		var out = OrderedPart.make(id, type_: PartType.number, n: n, conv: conv)
 		if nests and self.rng.chance(halfTheTime) then self.nest(out)
 		return out
 	end 'drawn'
@@ -312,8 +366,8 @@ type OrderedGen
 		let mover = chosen(self.rng, from: eager)
 		var held = OrderedLocal.make(chosen(self.rng, from: copiedKinds()), n: self.number())
 		let taken = table.itemAt(self.parts, at: mover).clone()
-		let whole = taken.kind.isSome() and taken.kind.clone().unwrap().isCopied() and taken.conv == OrderedConv.given and self.rng.chance(halfTheTime)
-		if whole then held = OrderedLocal.make(taken.kind.clone().unwrap(), n: taken.n)
+		let whole = taken.type_.isCopiedKind() and taken.conv == OrderedConv.given and self.rng.chance(halfTheTime)
+		if whole then held = OrderedLocal.make(taken.type_.nestedKind(), n: taken.n)
 		let eats = "{self.helper}Eats"
 		if not whole then self.helpers.push(method("{kwFunction} {eats}({kwConsumes} x {held.kind.typeName()}) {kwReturns} Tag", name: eats, body: ["{kwReturn} {held.kind.worth("x", n: held.n)}"]))
 		let moved = "kept.clone()" if calm else "kept"
@@ -328,7 +382,7 @@ type OrderedGen
 			end 'reads'
 			try self.parts.set(at, value: part) otherwise panic("fuzz: a part past the last")
 		end 'parts'
-		self.local = Option.some(held)
+		self.local = CaseLocal.declared(held)
 	end 'drawLocal'
 
 	// probed is the value of part, which it has only where probe, a read of the local, gives what the local is worth.
@@ -355,7 +409,7 @@ type OrderedGen
 				late gives "{kwLazy} "
 			end 'conv'
 			let fallback = " = {part.omitted()}" if part.optional else ""
-			out.push("{conv}{table.itemAt(orderedNames, at: at as Count)} {part.typeName()}{fallback}")
+			out.push("{conv}{table.itemAt(orderedNames, at: at as Count)} {part.type_.typeName()}{fallback}")
 		end 'parts'
 		return out.joined(separator: ", ")
 	end 'parameters'
@@ -425,9 +479,10 @@ type OrderedGen
 
 	// kept is the line that declares the local, where the case has one.
 	function kept() returns StringList
-		if not self.local.isSome() then return StringList.create(0)
-		let held = self.local.clone().unwrap()
-		return ["{kwLet} kept = {held.kind.value(held.n)}"]
+		return match self.local 'local'
+			undeclared gives StringList.create(0)
+			declared(held) gives ["{kwLet} kept = {held.kind.value(held.n)}"]
+		end 'local'
 	end 'kept'
 
 	// first and second are the expressions of the two parts of a taker that has a place for each.
@@ -478,14 +533,14 @@ function orderedRecord(mutates g OrderedGen) returns StringList
 	let name = "{g.helper}Record"
 	var fields = StringList.create(0)
 	for (at, part) in g.parts.enumerated() 'parts'
-		let held = " = {part.omitted()} {kwAs} {part.typeName()}" if part.optional else " {kwAs} {part.typeName()}"
+		let held = " = {part.omitted()} {kwAs} {part.type_.typeName()}" if part.optional else " {kwAs} {part.type_.typeName()}"
 		fields.push("{kwVar} {table.itemAt(orderedNames, at: at as Count)}{held}")
 	end 'parts'
 	let throwing = " {kwThrows} Boom" if g.riskedPart() else ""
 	let made = method("{kwStatic} {kwFunction} made() {kwReturns} Self{throwing}", name: "made", body: joined(g.kept(), after: ["{kwReturn} Self{braced(g.arguments(named: true))}"]))
 	let taken = method("{kwStatic} {kwFunction} taken({kwConsumes} one Self) {kwReturns} Tag", name: "taken", body: g.reads("0", prefix: "one."))
 	g.helpers.push(typeDeclaration("{kwType} {name}", name: name, fields: fields, methods: [made, taken]))
-	g.local = Option.none
+	g.local = CaseLocal.undeclared
 	return ["{kwReturn} {name}.taken({"{kwTry} " if g.riskedPart() else ""}{name}.made())"]
 end 'orderedRecord'
 
@@ -494,7 +549,7 @@ function orderedCarton(mutates g OrderedGen) returns StringList
 	var payloads = StringList.create(0)
 	var names = StringList.create(0)
 	for (at, part) in g.parts.enumerated() 'parts'
-		payloads.push("{table.itemAt(orderedNames, at: at as Count)} {part.typeName()}")
+		payloads.push("{table.itemAt(orderedNames, at: at as Count)} {part.type_.typeName()}")
 		names.push(table.itemAt(orderedNames, at: at as Count).clone())
 	end 'parts'
 	let bound = names.joined(separator: ", ")
@@ -521,9 +576,9 @@ function orderedPairs(mutates g OrderedGen, kind NestedKind) returns OrderedPart
 	let count = g.rng.atLeast(1, extra: pairKeys.count())
 	for key in pairKeys 'pairs'
 		if parts.count() / 2 == count then break 'pairs'
-		parts.push(OrderedPart.make(table.successor(parts.count()), kind: Option.none, n: key, conv: OrderedConv.given))
+		parts.push(OrderedPart.make(table.successor(parts.count()), type_: PartType.number, n: key, conv: OrderedConv.given))
 		let n = g.number()
-		parts.push(OrderedPart.make(table.successor(parts.count()), kind: Option.some(kind), n: n, conv: OrderedConv.given))
+		parts.push(OrderedPart.make(table.successor(parts.count()), type_: PartType.nested(kind), n: n, conv: OrderedConv.given))
 	end 'pairs'
 	return parts
 end 'orderedPairs'
@@ -644,6 +699,7 @@ function orderedText(mutates g OrderedGen, taker OrderedTaker, kind NestedKind, 
 		owner or
 		walked or
 		copied or
+		armed or
 		ended gives panic("fuzz: {taker.rawValue} takes no parts")
 	end 'taker'
 end 'orderedText'
@@ -762,8 +818,8 @@ function walkedCase(mutates g OrderedGen, calm bool) returns CaseText
 	let filled = method("{kwStatic} {kwFunction} make(n Tag) {kwReturns} Self", name: "make", body: joined(joined(["{kwVar} o = Self{braced("links: {list}.create(0), nodes: nodesOf(4)")}"], after: labelled("{kwFor} _ {kwIn} 0 {kwUpto} n", label: "fill", body: ["{kwLet} k = o.nodes.push(9)", "o.links.push({link}.make(Option.some(k)))"])), after: ["{kwReturn} o"]))
 	var walk = StringList.create(0)
 	if place == 0 then walk.push("got = mixed(got, worth: {changes}(o))")
-	let read = "o.nodes.get(link.up.clone().unwrap())"
-	walk.push("got = mixed({"mixed(got, worth: {changes}(o))" if place == 1 else "got"}, worth: {read})")
+	let before = "mixed(got, worth: {changes}(o))" if place == 1 else "got"
+	walk.append(labelled("{kwMatch} link.up", label: "up", body: ["some(key) {kwThen} got = mixed({before}, worth: o.nodes.get(key))", "none {kwThen} {panicking("no key")}"]))
 	if place == 2 then walk.push("got = mixed(got, worth: {changes}(o))")
 	let sum = joined(joined(["{kwVar} got = 1 {kwAs} Tag"], after: labelled("{kwFor} link {kwIn} o.links.clone()", label: "walk", body: walk)), after: ["{kwReturn} got"])
 	let change = "o = {owner}.make(0)" if replaces and not calm else "_ = o.nodes.push(3)"
@@ -787,6 +843,7 @@ function orderedCase(d CaseDraw, helper String, calm bool) returns CaseText
 	if taker == OrderedTaker.owner then return ownerCase(g, calm: calm)
 	if taker == OrderedTaker.walked then return walkedCase(g, calm: calm)
 	if taker == OrderedTaker.copied then return copiedCase(g, calm: calm)
+	if taker == OrderedTaker.armed then return armedCase(g, calm: calm)
 	let kind = chosen(g.rng, from: orderedKinds(taker))
 	if taker == OrderedTaker.pairs 'pairs'
 		let parts = orderedPairs(g, kind: kind)
@@ -794,10 +851,10 @@ function orderedCase(d CaseDraw, helper String, calm bool) returns CaseText
 	end 'pairs' else if taker.keepsPlaces() 'slotted'
 		let at = g.rng.pick(2)
 		let n = g.number()
-		g.fixedParts([OrderedPart.make(1, kind: Option.none, n: at, conv: OrderedConv.given), OrderedPart.make(2, kind: Option.some(kind), n: n, conv: OrderedConv.given)])
+		g.fixedParts([OrderedPart.make(1, type_: PartType.number, n: at, conv: OrderedConv.given), OrderedPart.make(2, type_: PartType.nested(kind), n: n, conv: OrderedConv.given)])
 	end 'slotted' else if taker == OrderedTaker.keys 'keys'
 		let ends = g.rng.pick(3)
-		g.fixedParts([OrderedPart.make(1, kind: Option.none, n: 0, conv: OrderedConv.given), OrderedPart.make(2, kind: Option.none, n: ends, conv: OrderedConv.given)])
+		g.fixedParts([OrderedPart.make(1, type_: PartType.number, n: 0, conv: OrderedConv.given), OrderedPart.make(2, type_: PartType.number, n: ends, conv: OrderedConv.given)])
 		if g.rng.chance(halfTheTime) then g.order = [1, 0] as project.CountList
 	end 'keys' else 'called'
 		g.drawParts(taker, from: 0, nests: true)
@@ -808,7 +865,7 @@ function orderedCase(d CaseDraw, helper String, calm bool) returns CaseText
 	let refused = g.readsMoved(g.eager())
 	let broken = g.readsMoved(trace.ran)
 	let risked = g.riskedPart()
-	let has = g.local.isSome()
+	let has = g.local.isDeclared()
 	let text = orderedText(g, taker: taker, kind: kind, result: trace.result)
 	let runs = "{helper}Runs"
 	g.helpers.push(method("{kwFunction} {runs}() {kwReturns} Tag{" {kwThrows} Boom" if risked else ""}", name: runs, body: joined(g.kept(), after: text.lines)))

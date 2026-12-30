@@ -57,13 +57,9 @@ extension Machine
 			self.gap(GapKind.unmodelled, what: "VirtualAlloc at {address} with protection {protection}")
 			return 0
 		end 'unsupported'
-		let rounded = pagesRoundedUp(length)
-		if not rounded.isSome() then return self.winFailure(winNotEnoughMemory)
-		let bytes = rounded.unwrap()
+		let bytes = try pagesRoundedUp(length) otherwise return self.winFailure(winNotEnoughMemory)
 		if address == 0 and (flags == winReserve or flags == (winReserve or winTopDown) or flags == (winReserve or winCommit)) 'reserve'
-			let place = process.windows.reservations.reserve(memory, bytes: bytes, alignment: windowsAllocationGranularity, committed: (flags and winCommit) != 0)
-			if not place.isSome() then return self.winFailure(winNotEnoughMemory)
-			return place.unwrap()
+			return try process.windows.reservations.reserve(memory, bytes: bytes, alignment: windowsAllocationGranularity, committed: (flags and winCommit) != 0) otherwise return self.winFailure(winNotEnoughMemory)
 		end 'reserve'
 		if flags == winCommit and address != 0 'commit'
 			if not process.windows.reservations.covers(address, bytes: bytes) then return self.winFailure(winInvalidAddress)
@@ -84,9 +80,7 @@ extension Machine
 			return 1
 		end 'release'
 		if flags == winDecommit and pageAligned(address) and length != 0 'decommit'
-			let rounded = pagesRoundedUp(length)
-			if not rounded.isSome() then return self.winFailure(winInvalidAddress)
-			let bytes = rounded.unwrap()
+			let bytes = try pagesRoundedUp(length) otherwise return self.winFailure(winInvalidAddress)
 			if not process.windows.reservations.covers(address, bytes: bytes) then return self.winFailure(winInvalidAddress)
 			memory.map(address, length: bytes, protection: linuxProtNone)
 			return 1
@@ -97,28 +91,24 @@ extension Machine
 end 'Machine'
 
 extension Spans
-	function reserve(mutates self, mutates memory Memory, bytes Count, alignment Count, committed bool) returns Option with Count
-		let place = memory.findAlignedFree(bytes, alignment: alignment)
-		if not place.isSome() then return Option.none
-		let start = place.unwrap()
+	function reserve(mutates self, mutates memory Memory, bytes Count, alignment Count, committed bool) returns Count throws Miss
+		let start = try memory.findAlignedFree(bytes, alignment: alignment)
 		memory.map(start, length: bytes, protection: linuxProtReadWrite if committed else linuxProtNone)
-		self.set(start, limit: ir.wrapAdd(start, b: bytes), value: Option.some(start), extra: 0)
-		return Option.some(start)
+		self.set(start, limit: ir.wrapAdd(start, b: bytes), value: SpanValue.holds(start), extra: 0)
+		return start
 	end 'reserve'
 
 	function releaseRange(mutates self, mutates memory Memory, address Count) returns bool
-		let found = self.find(address)
-		if not found.isSome() then return false
-		let index = found.unwrap()
+		let index = try self.find(address) otherwise return false
 		if self.lowerAt(index) != address then return false
 		let past = self.upperAt(index)
 		memory.unmap(address, length: ir.wrapSub(past, b: address))
-		self.set(address, limit: past, value: Option.none, extra: 0)
+		self.set(address, limit: past, value: SpanValue.cleared, extra: 0)
 		return true
 	end 'releaseRange'
 
 	function covers(address Count, bytes Count) returns bool
-		let found = self.find(address)
-		return found.isSome() and bytes <= ir.wrapSub(self.upperAt(found.unwrap()), b: address)
+		let found = try self.find(address) otherwise return false
+		return bytes <= ir.wrapSub(self.upperAt(found), b: address)
 	end 'covers'
 end 'Spans'

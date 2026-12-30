@@ -133,16 +133,16 @@ function startsAt(text String, at Count, needle String) returns bool
 	return Markdown.startsWithAt(text, at: at, until: text.byteLength(), prefix: needle)
 end 'startsAt'
 
-// quotedStop is where the label or character that opens at open ends, after its closing apostrophe, or nothing where its
+// quotedStop is where the label or character that opens at open ends, after its closing apostrophe, and throws Miss where its
 // line ends first.
-function quotedStop(text String, open Count) returns Option with Count
+function quotedStop(text String, open Count) returns Count throws Miss
 	var at = table.successor(open)
 	while at < text.byteLength() and text.byteAt(at) != ast.byteNewline 'quoted'
 		let c = text.byteAt(at)
-		if c == byteApostrophe then return Option.some(table.successor(at))
+		if c == byteApostrophe then return table.successor(at)
 		at = table.successor(table.successor(at)) if c == byteBackslash else table.successor(at)
 	end 'quoted'
-	return Option.none
+	throw Miss.notFound
 end 'quotedStop'
 
 // stringStop is where the string that opens at open ends: after its closing quote, or where its line does. With
@@ -224,10 +224,9 @@ function scanTokens(text String) returns ScanTokens
 			kind = ScanKind.byteText
 			stop = stringStop(text, open: stop, interpolates: false)
 		end 'bytes' else if c == byteApostrophe 'apostrophe'
-			let closed = quotedStop(text, open: at)
-			if closed.isSome() 'closed'
+			if let closed = try quotedStop(text, open: at) 'closed'
 				kind = ScanKind.quoted
-				stop = closed.unwrap()
+				stop = closed
 			end 'closed'
 		end 'apostrophe' else if wordStop > at 'word'
 			kind = ScanKind.word
@@ -238,6 +237,12 @@ function scanTokens(text String) returns ScanTokens
 	end 'pieces'
 	return found
 end 'scanTokens'
+
+// FirstBreak is where a line of code that a bracket holds open first breaks.
+union FirstBreak
+	unbroken
+	brokeAfter(last Count)
+end 'FirstBreak'
 
 // ClauseView is a text the conversion reads, a part of the document or the text of a string of one, and where in the
 // document each of its bytes, and its end, stands. The edits of a view are edits of the document.
@@ -314,19 +319,25 @@ type ClauseView
 	function lineLast(from Count) returns Count
 		var depth = 0 as Count
 		var last = from
-		var broken = Option.none as Option with Count
+		var broken = FirstBreak.unbroken
 		for i in from upto self.count() 'tokens'
 			if self.tokenAt(i).kind == ScanKind.lineBreak 'break'
 				if depth == 0 then return last
-				if not broken.isSome() then broken = Option.some(last)
+				match broken 'first'
+					unbroken then broken = FirstBreak.brokeAfter(last)
+					brokeAfter then break
+				end 'first'
 				continue 'tokens'
 			end 'break'
 			if self.opens(i) then depth = table.successor(depth)
 			if self.closes(i) and depth > 0 then depth = table.predecessor(depth)
 			last = i
 		end 'tokens'
-		if depth > 0 and broken.isSome() then return broken.unwrap()
-		return last
+		if depth == 0 then return last
+		return match broken 'unclosed'
+			unbroken gives last
+			brokeAfter(kept) gives kept
+		end 'unclosed'
 	end 'lineLast'
 
 	// nextCode is the first token at or after i that is no line break, or the count.
@@ -348,21 +359,21 @@ type ClauseView
 	end 'pastDeclarationWords'
 
 	// oldNameAt is where the token at i says the old policy name: as a word, or as the label of the `end` that closes the
-	// declaration of that name. Any other label, as one that quotes the name in a message, says nothing.
-	function oldNameAt(i Count) returns Option with Count
-		if self.isWord(i, word: oldPolicyName) then return Option.some(self.tokenAt(i).begin)
-		if i == 0 or not self.isWord(table.predecessor(i), word: endWord) or self.tokenAt(i).kind != ScanKind.quoted then return Option.none
-		if text.sliceBytes(self.tokenAt(i).begin, endPos: self.tokenAt(i).until) != "'{oldPolicyName}'" then return Option.none
-		return Option.some(table.successor(self.tokenAt(i).begin))
+	// declaration of that name. Any other label, as one that quotes the name in a message, says nothing: it throws Miss there.
+	function oldNameAt(i Count) returns Count throws Miss
+		if self.isWord(i, word: oldPolicyName) then return self.tokenAt(i).begin
+		if i == 0 or not self.isWord(table.predecessor(i), word: endWord) or self.tokenAt(i).kind != ScanKind.quoted then throw Miss.notFound
+		if text.sliceBytes(self.tokenAt(i).begin, endPos: self.tokenAt(i).until) != "'{oldPolicyName}'" then throw Miss.notFound
+		return table.successor(self.tokenAt(i).begin)
 	end 'oldNameAt'
 
-	// annotationAt is the annotation that the code at i starts, `@policy` or `@workers`, or nothing.
-	function annotationAt(i Count) returns Option with AnnotationKind
-		if not self.isMark(i, mark: byteAtSign) or not self.joined(i) then return Option.none
+	// annotationAt is the annotation that the code at i starts, `@policy` or `@workers`, and throws Miss where it starts none.
+	function annotationAt(i Count) returns AnnotationKind throws Miss
+		if not self.isMark(i, mark: byteAtSign) or not self.joined(i) then throw Miss.notFound
 		let word = table.successor(i)
-		if self.isWord(word, word: policyAnnotationWord) then return Option.some(AnnotationKind.backlog)
-		if self.isWord(word, word: ast.workersSetting) then return Option.some(AnnotationKind.workers)
-		return Option.none
+		if self.isWord(word, word: policyAnnotationWord) then return AnnotationKind.backlog
+		if self.isWord(word, word: ast.workersSetting) then return AnnotationKind.workers
+		throw Miss.notFound
 	end 'annotationAt'
 
 	// hasOperand is whether an operand stands after the word of the annotation at i, apart from it.
@@ -439,10 +450,10 @@ function opensTail(view ClauseView, i Count) returns bool
 	return view.isWord(i, word: "is") or view.isWord(i, word: "uses") or view.isWord(i, word: "implements") or view.isWord(i, word: "where")
 end 'opensTail'
 
-function stopPolicyOf(view ClauseView, i Count) returns Option with String
-	if view.isWord(i, word: drainsWord) then return Option.some(ast.drainStopPolicy)
-	if view.isWord(i, word: discardsWord) then return Option.some(ast.discardStopPolicy)
-	return Option.none
+function stopPolicyOf(view ClauseView, i Count) returns String throws Miss
+	if view.isWord(i, word: drainsWord) then return ast.drainStopPolicy
+	if view.isWord(i, word: discardsWord) then return ast.discardStopPolicy
+	throw Miss.notFound
 end 'stopPolicyOf'
 
 function serviceHeaderAt(view ClauseView, first Count) returns ServiceHeader
@@ -453,13 +464,12 @@ function serviceHeaderAt(view ClauseView, first Count) returns ServiceHeader
 	if view.tokenAt(name).kind != ScanKind.word and not view.isMark(name, mark: byteLBrace) and not view.isMark(name, mark: byteAtSign) then return ServiceHeader.other
 	let nameLast = nameLastOf(view, i: name)
 	let after = table.successor(nameLast)
-	let policy = stopPolicyOf(view, i: after)
-	if not policy.isSome() 'unsaid'
+	let policy = try stopPolicyOf(view, i: after) otherwise 'unsaid'
 		if not opensTail(view, i: after) then return ServiceHeader.other
 		return ServiceHeader.unworded
 	end 'unsaid'
 	if not opensTail(view, i: table.successor(after)) then return ServiceHeader.other
-	return ServiceHeader.ended(EndedHeader.make(nameLast, word: after, policy: policy.unwrap().clone()))
+	return ServiceHeader.ended(EndedHeader.make(nameLast, word: after, policy: policy.clone()))
 end 'serviceHeaderAt'
 
 // lacksClause is whether the header from first has no clause on its line or below it, and a line of code follows it, as a
@@ -545,9 +555,7 @@ type ClauseConversion
 
 	function renames(mutates self, view ClauseView)
 		for i in 0 upto view.count() 'words'
-			let found = view.oldNameAt(i)
-			if not found.isSome() then continue 'words'
-			let begin = found.unwrap()
+			let begin = try view.oldNameAt(i) otherwise continue 'words'
 			self.replace(view, begin: begin, until: try begin + oldPolicyName.byteLength() otherwise panic("clauses: a name past its view"), replacement: newPolicyName.clone())
 			counts.renamedPolicies = table.successor(counts.renamedPolicies)
 		end 'words'
@@ -559,13 +567,13 @@ type ClauseConversion
 		var annotated = false
 		var first = view.nextCode(0 as Count)
 		while first < view.count() 'code'
-			let annotation = view.annotationAt(first)
-			let isAnnotation = annotation.isSome()
-			if not isAnnotation 'declaration'
+			var isAnnotation = false
+			if let kind = try view.annotationAt(first) 'annotation'
+				isAnnotation = true
+				if not annotated then self.annotation(view, first: first, kind: kind)
+			end 'annotation' else 'declaration'
 				self.header(view, first: first)
-			end 'declaration' else if not annotated 'alone'
-				self.annotation(view, first: first, kind: annotation.unwrap())
-			end 'alone'
+			end 'declaration'
 			annotated = isAnnotation
 			var at = first
 			while at < view.count() and view.tokenAt(at).kind != ScanKind.lineBreak 'rest'
@@ -604,9 +612,7 @@ type ClauseConversion
 		let lineEnd = lineEndAt(view.text, at: view.tokenAt(operand).begin)
 		if view.tokenAt(last).until > lineEnd then return
 		let target = view.nextCode(table.successor(last))
-		let found = clausePlace(view, target: target, kind: kind)
-		if not found.isSome() then return
-		let place = found.unwrap()
+		let place = try clausePlace(view, target: target, kind: kind) otherwise return
 		let clause = " {clauseOf(kind)} {self.copied(view, first: operand, last: last)}"
 		self.removeAnnotation(view, first: first, last: last)
 		self.replace(view, begin: place, until: place, replacement: clause.clone())
@@ -643,9 +649,8 @@ type ClauseConversion
 		for i in 0 upto view.count() 'oneLine'
 			if view.tokenAt(i).kind == ScanKind.lineBreak then return
 		end 'oneLine'
-		let annotation = view.annotationAt(0 as Count)
-		if annotation.isSome() 'annotated'
-			self.annotationSpan(view, kind: annotation.unwrap())
+		if let annotation = try view.annotationAt(0 as Count) 'annotated'
+			self.annotationSpan(view, kind: annotation)
 			return
 		end 'annotated'
 		if view.lineLast(0 as Count) != table.predecessor(view.count()) then return
@@ -668,18 +673,18 @@ type ClauseConversion
 end 'ClauseConversion'
 
 // clausePlace is the offset of view where the clause of an annotation goes in the declaration that the line at target
-// opens, or nothing where it opens none that takes it: at the end of a function's header, before the first `requires` on
+// opens, and throws Miss where it opens none that takes it: at the end of a function's header, before the first `requires` on
 // it, and before the label of a parallel loop.
-function clausePlace(view ClauseView, target Count, kind AnnotationKind) returns Option with Count
+function clausePlace(view ClauseView, target Count, kind AnnotationKind) returns Count throws Miss
 	if kind == AnnotationKind.backlog 'message'
 		let at = view.pastDeclarationWords(target)
-		if not view.isWord(at, word: functionWord) then return Option.none
-		return Option.some(view.tokenAt(beforeRequires(view, first: at)).until)
+		if not view.isWord(at, word: functionWord) then throw Miss.notFound
+		return view.tokenAt(beforeRequires(view, first: at)).until
 	end 'message'
-	if not view.isWord(target, word: parallelWord) then return Option.none
+	if not view.isWord(target, word: parallelWord) then throw Miss.notFound
 	let last = view.lineLast(target)
-	if last == target or view.tokenAt(last).kind != ScanKind.quoted then return Option.none
-	return Option.some(view.tokenAt(table.predecessor(last)).until)
+	if last == target or view.tokenAt(last).kind != ScanKind.quoted then throw Miss.notFound
+	return view.tokenAt(table.predecessor(last)).until
 end 'clausePlace'
 
 // beforeRequires is the last token of the function's header that starts at first, or the one before its first `requires`
@@ -713,9 +718,8 @@ function decodedText(view ClauseView, i Count) returns ClauseView
 		let c = view.text.byteAt(at)
 		var after = table.successor(at)
 		if c == byteBackslash and after < stop 'escape'
-			let decoded = escapedByte(view.text.byteAt(after))
-			if decoded.isSome() 'named'
-				out.push(decoded.unwrap())
+			if let decoded = try escapedByte(view.text.byteAt(after)) 'named'
+				out.push(decoded)
 				places.push(view.placeOf(at))
 				at = table.successor(after)
 				continue 'text'
@@ -734,13 +738,13 @@ function decodedText(view ClauseView, i Count) returns ClauseView
 	return ClauseView.make(String.from(out), places: places)
 end 'decodedText'
 
-// escapedByte is the byte that the escape of c writes, or nothing for one the conversion keeps as it is written.
-function escapedByte(c Byte) returns Option with Byte
-	if c == byteLowerN then return Option.some(ast.byteNewline)
-	if c == byteLowerT then return Option.some(byteTab)
-	if c == byteLowerR then return Option.some(byteCR)
-	if c == byteBackslash or c == byteQuote or c == byteApostrophe or c == byteLBrace or c == byteRBrace then return Option.some(c)
-	return Option.none
+// escapedByte is the byte that the escape of c writes, and throws Miss for one the conversion keeps as it is written.
+function escapedByte(c Byte) returns Byte throws Miss
+	if c == byteLowerN then return ast.byteNewline
+	if c == byteLowerT then return byteTab
+	if c == byteLowerR then return byteCR
+	if c == byteBackslash or c == byteQuote or c == byteApostrophe or c == byteLBrace or c == byteRBrace then return c
+	throw Miss.notFound
 end 'escapedByte'
 
 // surroundingsOf are the lines inside each `<!-- within` comment of a Markdown document that stands outside its fenced

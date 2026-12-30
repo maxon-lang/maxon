@@ -16,8 +16,8 @@ let stringDrop = "drop String"
 // homeTests is the directory of the corpus that the compiler finds.
 function homeTests() returns String
 	return match consumes project.findHome().tests.clone() 'tests'
-		some(dir) gives dir
-		none gives panic("the compiler finds no directory of tests")
+		located(dir) gives dir
+		absent gives panic("the compiler finds no directory of tests")
 	end 'tests'
 end 'homeTests'
 
@@ -42,13 +42,14 @@ function modelProgramAt(file String, isHeld bool = false) returns ModelProgram
 	let process = TestProcess.start()
 	var errs = diag.ErrorList.create(0)
 	let expect = readExpectation(file, errs: errs)
-	let compiled = compileForModel(file, options: modelOptions(process.options(home, cache: TestCache.cold), expect: expect), reader: ModelReader.holds if isHeld else ModelReader.runs, errs: errs)
+	let compiled = try compileForModel(file, options: modelOptions(process.options(home, cache: TestCache.cold), expect: expect), reader: ModelReader.holds if isHeld else ModelReader.runs, errs: errs) otherwise 'failed'
+		process.ended()
+		if errs.count() > 0 then panic("model image: {file} does not compile: {joinErrors(errs)}")
+		panic("model image: {file} compiled to no image")
+	end 'failed'
 	process.ended()
 	if errs.count() > 0 then panic("model image: {file} does not compile: {joinErrors(errs)}")
-	return match consumes compiled 'compiled'
-		some(program) gives program
-		none gives panic("model image: {file} compiled to no image")
-	end 'compiled'
+	return compiled
 end 'modelProgramAt'
 
 // elfLoadSegments are the segments of an ELF image: its code, its read-only data and its data.
@@ -56,19 +57,14 @@ let elfLoadSegments = 3 as Count
 
 // resolved is the address symbol resolves to, which the test needs the link to keep.
 function resolved(linked backend.Linked, symbol String) returns Count
-	return match consumes linked.resolve(symbol) 'address'
-		some(found) gives found
-		none gives panic("model image: {symbol} resolves to nothing the link keeps")
-	end 'address'
+	return try linked.resolve(symbol) otherwise panic("model image: {symbol} resolves to nothing the link keeps")
 end 'resolved'
 
 // sourceAt is what the part of the image that symbol resolves to came from.
 function sourceAt(linked backend.Linked, symbol String) returns backend.SectionSource
 	let address = resolved(linked, symbol: symbol)
-	return match consumes linked.sectionAt(address) 'section'
-		some(section) gives section.source
-		none gives panic("model image: {symbol} resolves to {address:x}, which no part of the image holds")
-	end 'section'
+	let section = try linked.sectionAt(address) otherwise panic("model image: {symbol} resolves to {address:x}, which no part of the image holds")
+	return section.source
 end 'sourceAt'
 
 // routineSteps are the steps of the routine symbol resolves to, which must be a routine's of a step at least.
@@ -123,11 +119,11 @@ end 'startWritesHash'
 test 'a program holds the word of its hash seed, and its start writes it, only where its code reads the hash state'
 	let state = ir.rtSymbol(ir.Rt.rtHashState)
 	let hashing = modelProgramOf(hashingTest)
-	if not hashing.image.linked.resolve(state).isSome() then panic("model image: {hashingTest} hashes and holds no {state}")
+	if not hashing.image.linked.hasSymbol(state) then panic("model image: {hashingTest} hashes and holds no {state}")
 	if not startWritesHash(hashing.image.linked) then panic("model image: {hashingTest} hashes, and its start writes no hash state")
 	for name in [schedulerFreeTest, scheduledTest] 'hashless'
 		let program = modelProgramOf(name)
-		if program.image.linked.resolve(state).isSome() then panic("model image: {name} hashes nothing and holds {state}")
+		if program.image.linked.hasSymbol(state) then panic("model image: {name} hashes nothing and holds {state}")
 		if startWritesHash(program.image.linked) then panic("model image: {name} hashes nothing, and its start writes the hash state")
 	end 'hashless'
 end 'a program holds the word of its hash seed, and its start writes it, only where its code reads the hash state'
@@ -137,10 +133,8 @@ test 'a routine linked for the model is its steps, one after another, from its s
 	let linked = program.image.linked
 	let symbol = ir.rtSymbol(ir.Rt.rtMainGreen)
 	let steps = routineSteps(linked, symbol: symbol)
-	let section = match consumes linked.sectionAt(steps.get(0).at) 'section'
-		some(found) gives found
-		none gives panic("model image: no part of the image holds {symbol}'s first step")
-	end 'section'
+	let first = try steps.get(0).at otherwise panic("model image: {symbol} has no steps")
+	let section = try linked.sectionAt(first) otherwise panic("model image: no part of the image holds {symbol}'s first step")
 	var at = section.start
 	for step in steps 'steps'
 		if step.at != at then panic("model image: a step of {symbol} starts at {step.at:x}, not at {at:x}, where the one before it ends")
@@ -176,7 +170,7 @@ test 'the function that says what the parking protocol owes is linked for the mo
 		irFunction(name, _) then table.assertEqStr(name, expected: owed, label: "the IR function that {owed} resolves to")
 		default panic("model image: {owed} is not IR of the runtime")
 	end 'owed'
-	if modelProgramOf(schedulerFreeTest).image.linked.resolve(owed).isSome() then panic("model image: {schedulerFreeTest}, which runs no scheduler, holds {owed}")
+	if modelProgramOf(schedulerFreeTest).image.linked.hasSymbol(owed) then panic("model image: {schedulerFreeTest}, which runs no scheduler, holds {owed}")
 	var made = TestDirectory.make("model-roots", of: scheduledTest)
 	let exe = compileRuntimeTestAt(runtimeTestFile(scheduledTest), made: made, name: "ordinary", target: ast.Target.linuxX64(), countAllocations: false, mapsSymbols: true)
 	if not linksDoor(exe, door: ir.Rt.rtStackSwitch) then panic("model image: the map of an ordinary build of {scheduledTest} names no switch of a stack")
@@ -240,7 +234,7 @@ end 'argNames'
 // stringFreeingTest.
 test 'the allocator and a drop routine that a lowered call names are the code the image links of each'
 	let allocating = modelProgramOf(schedulerFreeTest)
-	let alloc = backend.allocCall(ir.Rt.rtAlloc, record: Option.none)
+	let alloc = backend.allocCall(ir.Rt.rtAlloc, record: backend.BoxTracking.untracked)
 	let allocator = calleeSymbol(alloc)
 	match consumes sourceAt(allocating.image.linked, symbol: allocator) 'allocator'
 		irFunction(name, _) then table.assertEqStr(name, expected: allocator, label: "the IR function the entry of the allocator resolves to")
@@ -252,8 +246,8 @@ test 'the allocator and a drop routine that a lowered call names are the code th
 end 'the allocator and a drop routine that a lowered call names are the code the image links of each'
 
 test 'a lowered call passes its arguments in the order the entries of the runtime and the routines read them'
-	table.assertEqStr(argNames(backend.allocCall(ir.Rt.rtAlloc, record: Option.none)), expected: "boxBytes;", label: "an allocation")
-	let typed = backend.allocCall(ir.Rt.rtAlloc, record: Option.some(backend.BoxRecord.make(ir.interfaceValueBoxKind, typeName: Option.none)))
+	table.assertEqStr(argNames(backend.allocCall(ir.Rt.rtAlloc, record: backend.BoxTracking.untracked)), expected: "boxBytes;", label: "an allocation")
+	let typed = backend.allocCall(ir.Rt.rtAlloc, record: backend.BoxTracking.tracked(backend.BoxRecord.make(ir.interfaceValueBoxKind, typeName: backend.BoxTypeName.anonymous)))
 	table.assertEqStr(calleeSymbol(typed), expected: ir.rtSymbol(ir.Rt.rtAllocTyped), label: "the callee of an allocation that names its box")
 	table.assertEqStr(argNames(typed), expected: "boxBytes;word {ir.interfaceValueBoxKind};word 0;", label: "an allocation that names its box")
 	table.assertEqStr(argNames(backend.typeRoutineCall(stringDrop.clone())), expected: "value;", label: "a routine's call")
@@ -614,10 +608,13 @@ test 'a program that the link refuses is an error of its compile for the machine
 	let file = writtenSource(made, name: "unlinked", source: unlinkedSource)
 	let process = TestProcess.start()
 	var errs = diag.ErrorList.create(0)
-	let compiled = compileForModel(file, options: modelOptions(process.options(project.findHome(), cache: TestCache.cold), expect: Expectation.new()), reader: ModelReader.runs, errs: errs)
+	var compiled = false
+	if let _ = try compileForModel(file, options: modelOptions(process.options(project.findHome(), cache: TestCache.cold), expect: Expectation.new()), reader: ModelReader.runs, errs: errs) 'linked'
+		compiled = true
+	end 'linked'
 	process.ended()
 	made.ended()
-	if compiled.isSome() then panic("model image: a program that the link refuses has an image")
+	if compiled then panic("model image: a program that the link refuses has an image")
 	let refused = "reaches 'rt.heapProfilePath', which no unit of the program defines"
 	if errs.count() != 1 or not joinErrors(errs).contains(refused) then panic("model image: expected one error that {refused}, got {joinErrors(errs)}")
 end 'a program that the link refuses is an error of its compile for the machine model too'

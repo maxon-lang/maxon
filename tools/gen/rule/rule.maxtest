@@ -82,7 +82,7 @@ end 'a condition, a literal or a variable named twice narrows what an earlier ru
 
 // selectionRules are instruction selection rules: some that select by the operands, and then one per IR operation that
 // matches all of it (the rule of loadField already does), but the one of the operation left out, where one is.
-function selectionRules(leftOut Option with String, t Tables) returns String
+function selectionRules(leftOut tsv.CellText, t Tables) returns String
 	var b = "(bin.add x (const [c])) && fitsImm32(c) => (AddRegImm x [c])\n(branch (cmp.lt.unsigned x y) [yes] [no]) => (CmpRegReg x y) (JccRel32 [MCond.below] [yes]) (JmpRel32 [no])\nd:(loadField obj [off]) => (LoadRegBaseDisp d obj [off])\n(loadRaw.8 a) => (MovzxRegByteBaseDisp r a [0])\n(loadRaw a) => (LoadRegBaseDisp r a [0])\n"
 	for o in t.ir.ops 'ops'
 		let isLeftOut = leftOut.holds(o.name)
@@ -103,11 +103,11 @@ test 'instruction selection rules are checked against the instruction set'
 	let m = try readMachine(repositoryRoot, name: "x64") otherwise (error) 'x64'
 		panic("x64 is refused: {error.text()}")
 	end 'x64'
-	let all = selectionRules(Option.none, t: t)
+	let all = selectionRules(tsv.CellText.unwritten, t: t)
 	_ = try generateMachine("x64.rules", src: all, m: m, tables: t) otherwise (problem) 'refused'
 		panic("refused with {output.quoted(problem.text())}")
 	end 'refused'
-	let cases = [selectionRules(Option.some("Bin"), t: t), "(bin.add x y) => (AddRegRegReg x y)\n{all}", "(bin.add x y) => (AddRegReg x)\n{all}", "(bin.add x y) => (AddRegReg x z)\n{all}", "(bin.add x y) => (AddRegReg.wide x y)\n{all}", "(cmp x y) => (CmpRegReg x y) (SetccRax [MCond.equal])\n{all}", "(bin x y) => (MovRegReg x y)\n{all}", "d:(bin x y) => (AddRegReg x y)\n{all}", "(bin x y) => (CmpRegReg x y)\n{all}", "(bin rax y) => (AddRegReg rax y)\n{all}", "(bin x y) => (helper) (Ud2)\n{all}", all.replaceFirst("(loadRaw a)", with: "(loadRaw.16 a)"), "d:(bin x y) && fitsImm32(d) => (MovRegReg d x) (AddRegReg d y)\n{all}"]
+	let cases = [selectionRules(tsv.CellText.written("Bin"), t: t), "(bin.add x y) => (AddRegRegReg x y)\n{all}", "(bin.add x y) => (AddRegReg x)\n{all}", "(bin.add x y) => (AddRegReg x z)\n{all}", "(bin.add x y) => (AddRegReg.wide x y)\n{all}", "(cmp x y) => (CmpRegReg x y) (SetccRax [MCond.equal])\n{all}", "(bin x y) => (MovRegReg x y)\n{all}", "d:(bin x y) => (AddRegReg x y)\n{all}", "(bin x y) => (CmpRegReg x y)\n{all}", "(bin rax y) => (AddRegReg rax y)\n{all}", "(bin x y) => (helper) (Ud2)\n{all}", all.replaceFirst("(loadRaw a)", with: "(loadRaw.16 a)"), "d:(bin x y) && fitsImm32(d) => (MovRegReg d x) (AddRegReg d y)\n{all}"]
 	let says = ["x64.rules: no rule matches every bin", "there is no x64 form or choice AddRegRegReg", "AddRegReg takes 2 operands (dest src), and the rule gives it 1", "AddRegReg's src reads z, which nothing defines before it", "an x64 form has no binding and no suffixes", "there is no x64 form or choice SetccRax", "MovRegReg's dest defines x, a register of the pattern", "no form defines d, the result", "bin gives a register, and no form defines one", "rax is a register or a name of the selector's", "a helper is the only result of its rule", "no rule matches every loadRaw.32", "the condition reads d, the result, which no form has defined yet"]
 	for (i, rules) in cases.enumerated() 'cases'
 		let want = try says.get(i) otherwise panic("no message for case {i}")

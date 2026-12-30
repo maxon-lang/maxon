@@ -41,9 +41,10 @@ function safeffiCheck(paths StringArray, flags StringArray, output String, optio
 			json = true
 		end 'json'
 	end 'flags'
-	match headers.stray() 'stray'
-		some(option) then return refusedSafeffiLine(commandline.safeffiCheckVerb, reason: "{option}: {commandline.includeFlag} and {commandline.safeffiDefineFlag} are for the headers of {commandline.headerFlag}, and none is given")
-		none then break
+	try headers.stray() otherwise (fault) 'stray'
+		match fault 'fault'
+			stray(option) then return refusedSafeffiLine(commandline.safeffiCheckVerb, reason: "{option}: {commandline.includeFlag} and {commandline.safeffiDefineFlag} are for the headers of {commandline.headerFlag}, and none is given")
+		end 'fault'
 	end 'stray'
 	return match consumes namedProgramOf(paths, options: options) 'program'
 		placed(place, subject) gives checkedNamedProgram(place, subject: subject, named: named, headers: headers, json: json, options: options)
@@ -90,8 +91,11 @@ end 'EntriesComparison'
 function comparedEntries(place ProgramPlace, options Options, mutates errs diag.ErrorList) returns EntriesComparison
 	let reported = reportedDeclarations(place, options: declarationsOptions(place, options: options))
 	errs.append(reported.errors.clone())
-	if not reported.compiled.isSome() then return EntriesComparison.stopped
-	let compiled = reported.compiled.clone().unwrap()
+	var compiled as Options
+	match reported.compiled 'compile'
+		stopped then return EntriesComparison.stopped
+		compiled(held) then compiled = held.clone()
+	end 'compile'
 	var found = diag.ErrorList.create(0)
 	let p = compiledApart(place, options: compiled, errs: found)
 	if found.count() > 0 'uncompiled'
@@ -141,9 +145,9 @@ end 'printReportLine'
 // printedUncovered prints what the libraries of the types of declared that no entry for the target covers have of their
 // functions. p compiled what plans hold, so each place is moved to its line on disk.
 function printedUncovered(p ast.Project, declared ast.TypeIDList, plans DeclarationsPlans, named StringArray, json bool, options Options) returns ExitCode
-	var coveringFile = Option.none as Option with String
+	var coveringFile = CoveringFile.uncovered
 	for entry in options.foreignLibraries 'entries'
-		if entry.isFor(options.target) then coveringFile = Option.some(entry.projectFileName())
+		if entry.isFor(options.target) then coveringFile = CoveringFile.projectFile(entry.projectFileName())
 	end 'entries'
 	var types = DeclaredLibraryTypes.create(0)
 	for each in declaredLibraryTypes(p, types: uncoveredTypes(p, declared: declared, entries: options.foreignLibraries, target: options.target)) 'uncovered'
@@ -275,16 +279,14 @@ end 'declarationsOptions'
 function compiledDeclarations(place ProgramPlace, consumes files project.SourceFiles, options Options, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns ast.Project
 	var p = projectFor(options)
 	var walk = project.Walk.new()
-	var testsBesideSources as bool
-	match consumes discoverChecked(p, rootPath: place.path, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
-		some(memory) then _ = compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, errs: errs, settles: settles)
-		none then break
+	if let found = try discoverChecked(p, rootPath: place.path, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs) 'found'
+		_ = compileDiscovered(p, memory: found.memory, first: 0, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, errs: errs, settles: settles)
 	end 'found'
 	return p
 end 'compiledDeclarations'
 
 // checkedDirectory is checkedForeignFunctions of the program that files gives, as data.
-function checkedDirectory(place ProgramPlace, consumes files project.SourceFiles, named StringArray, headers HeaderRequest, options Options, kept KeptBare = Option.none) returns CheckedDirectory
+function checkedDirectory(place ProgramPlace, consumes files project.SourceFiles, named StringArray, headers HeaderRequest, options Options, kept KeptBare = KeptBare.unheld) returns CheckedDirectory
 	let checked = declarationsOptions(place, options: options)
 	var errs = diag.ErrorList.create(0)
 	let p = compiledDeclarations(place, files: files, options: checked, errs: errs)
@@ -352,8 +354,7 @@ typealias LibraryTypeDecls = Array with LibraryTypeDecl
 function libraryTypesOf(p ast.Project, m Count) returns ast.DeclRefList
 	var found = ast.DeclRefList.create(0)
 	for (ordinal, d) in p.moduleAt(m).decls.enumerated() 'decls'
-		let declared = d.record()
-		if not declared.isSome() or ast.declaredForeignKind(declared.unwrap()) != ast.ForeignKind.library then continue 'decls'
+		if d.foreignKind() != ast.ForeignKind.library then continue 'decls'
 		found.push(ast.DeclRef.make(p.moduleAt(m).id, ordinal: try ordinal as ast.DeclOrdinal otherwise panic("driver: a declaration past the ordinals")))
 	end 'decls'
 	return found
@@ -365,7 +366,7 @@ function libraryTypeDecls(p ast.Project) returns LibraryTypeDecls
 	for m in 0 upto p.moduleCount() 'modules'
 		if not holdsTheProgram(p.moduleAt(m).tier) then continue 'modules'
 		for ref in libraryTypesOf(p, m: m) 'types'
-			found.push(LibraryTypeDecl.make(ref.clone(), at: declaredAt(p, m: m, node: ast.moduleDecl(p, ref: ref).record().unwrap().id)))
+			found.push(LibraryTypeDecl.make(ref.clone(), at: declaredAt(p, m: m, node: ast.moduleDecl(p, ref: ref).nodeID())))
 		end 'types'
 	end 'modules'
 	return found
@@ -379,9 +380,8 @@ function foreignLibraryTypes(p ast.Project) returns ast.TypeIDList
 	placed.sortBy(function(a LibraryTypeDecl, b LibraryTypeDecl) gives placeOrder(a.at, b: b.at))
 	var types = ast.TypeIDList.create(0)
 	for each in placed 'types'
-		let declared = ast.declType(p, ms: ms, ref: each.ref)
-		if not declared.isSome() then panic("driver: a foreign type of a program with no error has no type")
-		types.push(declared.unwrap())
+		let declared = try ast.declType(p, ms: ms, ref: each.ref) otherwise panic("driver: a foreign type of a program with no error has no type")
+		types.push(declared)
 	end 'types'
 	return types
 end 'foreignLibraryTypes'
@@ -396,8 +396,8 @@ type ForeignDeclaration
 	var record as ast.TypeDecl
 
 	static function of(p ast.Project, t ast.TypeID) returns Self
-		let ref = ast.originDecl(p, ms: ast.ModuleState.ofProject(), t: t).unwrap()
-		return Self{module: ref.module, record: ast.moduleDecl(p, ref: ref).record().unwrap()}
+		let ref = try ast.originDecl(p, ms: ast.ModuleState.ofProject(), t: t) otherwise panic("driver: a foreign type has no declaration")
+		return Self{module: ref.module, record: try ast.moduleDecl(p, ref: ref).record() otherwise panic("driver: a foreign type is declared by something other than a type")}
 	end 'of'
 
 	function placed(p ast.Project, name String, node ast.NodeID) returns PlacedName
@@ -412,8 +412,10 @@ type ForeignDeclaration
 	function libraries(p ast.Project) returns StringArray
 		var names = StringArray.create(0)
 		for library in self.clause(p) 'clause'
-			if not library.name.isSome() then panic("driver: a program with no error names a library by what the compile does not know")
-			names.push(library.name.clone().unwrap())
+			match library.name 'name'
+				known(text) then names.push(text.clone())
+				undetermined then panic("driver: a program with no error names a library by what the compile does not know")
+			end 'name'
 		end 'clause'
 		return names
 	end 'libraries'
@@ -428,19 +430,21 @@ type ForeignDeclaration
 			let holder = p.moduleAt(ast.modIndex(constant.module))
 			if not holder.tier.bindsDefines() then continue 'clause'
 			let bare = ast.declName(p, ref: constant)
-			var last = Option.none as Option with String
-			for define in defines 'defines'
-				if define.namesConstant(bare, path: holder.path) then last = Option.some("{define.name}={define.value}")
+			var i = defines.count()
+			while i > 0 'defines'
+				i = table.predecessor(i)
+				let define = table.itemAt(defines, at: i)
+				if not define.namesConstant(bare, path: holder.path) then continue 'defines'
+				let last = "{define.name}={define.value}"
+				if not setting.contains(last) then setting.push(last)
+				break 'defines'
 			end 'defines'
-			if last.isSome() and not setting.contains(last.clone().unwrap()) then setting.push(last.unwrap())
 		end 'clause'
 		return setting
 	end 'definesOfLibraries'
 
 	function clause(p ast.Project) returns ast.ForeignLibraries
-		let read = ast.foreignLibraries(p, ms: ast.ModuleState.idle(module), module: module, td: record)
-		if not read.isSome() then panic("driver: a program with no error names a library by a name that binds nothing")
-		return read.unwrap()
+		return try ast.foreignLibraries(p, ms: ast.ModuleState.idle(module), module: module, td: record) otherwise panic("driver: a program with no error names a library by a name that binds nothing")
 	end 'clause'
 
 	// functions are the `foreign function`s of the type, in order.
@@ -469,9 +473,8 @@ end 'declaredLibraryTypes'
 // file that the copy was made of.
 function declaredAt(p ast.Project, m Count, node ast.NodeID) returns ast.ErrorLocation
 	var at = ast.locateModuleOffset(p.moduleAt(m), offset: p.moduleAt(m).tree.startOf(node))
-	match consumes project.authoredPath(p, path: at.file) 'authored'
-		some(original) then at.file = original
-		none then break
+	if let original = try project.authoredPath(p, path: at.file) 'authored'
+		at.file = original.clone()
 	end 'authored'
 	return at
 end 'declaredAt'
@@ -530,13 +533,18 @@ let linuxLoaderCache = "/etc/ld.so.cache"
 // glibc takes, before a file of a directory of LD_LIBRARY_PATH, one of the same name a level below this directory in it.
 let glibcHwcapsDirectory = "glibc-hwcaps"
 
-function hostLoaderCache(host ast.Target) returns Option with String
+function hasLoaderCache(host ast.Target) returns bool
 	return match host.system 'system'
-		linux gives Option.some(linuxLoaderCache)
+		linux gives true
 		macos or
 		windows or
-		wasi gives Option.none as Option with String
+		wasi gives false
 	end 'system'
+end 'hasLoaderCache'
+
+function hostLoaderCache(host ast.Target) returns String throws Miss
+	if not hasLoaderCache(host) then throw Miss.notFound
+	return linuxLoaderCache
 end 'hostLoaderCache'
 
 // cachedPaths are the paths in the loader's cache whose last name is name, none where it cannot be read. It holds each as a text
@@ -567,7 +575,9 @@ function isInHwcaps(directory String, name String, mutates disk LibraryDisk) ret
 	let at = try FilePath.from(pathIn(directory, name: glibcHwcapsDirectory)) otherwise return false
 	let levels = try Directory.list(at) otherwise return false
 	for level in levels 'levels'
-		if disk.fileAt(pathIn(level.path, name: name)).isSome() then return true
+		if let _ = try disk.fileAt(pathIn(level.path, name: name)) 'present'
+			return true
+		end 'present'
 	end 'levels'
 	return false
 end 'isInHwcaps'
@@ -644,20 +654,18 @@ function linuxPlaces(arch ast.TargetArch) returns StringArray
 	var places = StringArray.create(0)
 	places.append(linuxLibraryDirectories.clone())
 	places.append(linuxWideLibraryDirectories.clone())
-	let triplet = linuxTripletOf(arch)
-	if not triplet.isSome() then return places
-	let name = triplet.unwrap()
+	let name = try linuxTripletOf(arch) otherwise return places
 	for directory in linuxLibraryDirectories 'bases'
 		places.push(FilePath.joinedSpelling(directory, name: name))
 	end 'bases'
 	return places
 end 'linuxPlaces'
 
-function linuxTripletOf(arch ast.TargetArch) returns Option with String
+function linuxTripletOf(arch ast.TargetArch) returns String throws Miss
 	return match arch 'arch'
-		x64 gives Option.some("x86_64-linux-gnu")
-		arm64 gives Option.some("aarch64-linux-gnu")
-		wasm32 gives Option.none
+		x64 gives "x86_64-linux-gnu"
+		arm64 gives "aarch64-linux-gnu"
+		wasm32 throws Miss.notFound
 	end 'arch'
 end 'linuxTripletOf'
 
@@ -680,9 +688,10 @@ type ExportedNames
 	end 'addImage'
 
 	// lackingSlices are the slices of file that lack a name which others of it have.
-	function lackingSlices(name String, file String) returns Option with String
-		if not lackedBy.has(name) then return Option.none
-		return Option.some("{lackedBy.getOr(name, fallback: "")} of {file}")
+	function lackingSlices(name String, file String) returns String throws Miss
+		var slot as Count
+		if not lackedBy.find(name, slot: slot) then throw Miss.notFound
+		return "{lackedBy.valueAt(slot)} of {file}"
 	end 'lackingSlices'
 
 	function add(mutates self, names ast.StringList)
@@ -725,18 +734,26 @@ union Dependency
 	end 'link'
 
 	// fileWith is the file of a followed library that has name.
-	function fileWith(name String) returns Option with String
+	function fileWith(name String) returns String throws Miss
 		return match self 'dependency'
-			followed(_, file, _, _, exported, _) gives fileIfHeld(file, exported: exported, name: name)
-			notRead gives Option.none
-			unsearched gives Option.none
+			followed(_, file, _, _, exported, _) gives try fileIfHeld(file, exported: exported, name: name)
+			notRead throws Miss.notFound
+			unsearched throws Miss.notFound
 		end 'dependency'
 	end 'fileWith'
+
+	function lackingSlices(name String) returns String throws Miss
+		return match self 'dependency'
+			followed(_, file, _, _, names, _) gives try names.lackingSlices(name, file: file)
+			notRead or
+			unsearched throws Miss.notFound
+		end 'dependency'
+	end 'lackingSlices'
 end 'Dependency'
 
-function fileIfHeld(file String, exported ExportedNames, name String) returns Option with String
-	if exported.has(name) then return Option.some(file.clone())
-	return Option.none
+function fileIfHeld(file String, exported ExportedNames, name String) returns String throws Miss
+	if exported.has(name) then return file.clone()
+	throw Miss.notFound
 end 'fileIfHeld'
 
 typealias Dependencies = Array with Dependency
@@ -847,8 +864,8 @@ end 'wantEach'
 // that the image gives itself, by which the loader answers another that needs it.
 function queueNeeded(image objects.LibraryImage, source String, disk LibraryDisk, searched bool, ofSystem bool, inherited StringArray, mutates walk DependencyWalk)
 	match image.ownName 'own'
-		some(name) then walk.seen.insert(name.clone(), value: true)
-		none then break
+		named(name) then walk.seen.insert(name.clone(), value: true)
+		unnamed then break
 	end 'own'
 	var runPaths = StringArray.create(0)
 	let loaderDir = disk.loaderDirectory(source)
@@ -862,29 +879,71 @@ function queueNeeded(image objects.LibraryImage, source String, disk LibraryDisk
 	wantEach(image.loads.unsearched, link: DependencyLink.needs, source: source, searched: false, ofSystem: ofSystem, runPaths: runPaths, walk: walk)
 end 'queueNeeded'
 
+union LibraryPath
+	named(path String)
+	unresolved
+end 'LibraryPath'
+
+union CoveringFile
+	projectFile(file String)
+	uncovered
+end 'CoveringFile'
+
+union LoaderCache
+	available(path String)
+	unavailable
+end 'LoaderCache'
+
+union FileCandidate
+	found(file FoundFile)
+	absent
+
+	function file(consumes self) returns FoundFile throws Miss
+		return match consumes self 'candidate'
+			found(held) gives held
+			absent throws Miss.notFound
+		end 'candidate'
+	end 'file'
+end 'FileCandidate'
+
+function keepFirstFile(mutates choice FileCandidate, consumes candidate FoundFile)
+	match choice 'candidate'
+		found then return
+		absent then choice = FileCandidate.found(candidate)
+	end 'candidate'
+end 'keepFirstFile'
+
+union NamedChoice
+	matched(answer LibraryAnswer)
+	unmatched
+end 'NamedChoice'
+
 // LibraryAnswer is what answers for a declared library: a file read for the target; a file for another target, which a Linux
 // loader passes over; nothing, and why; or nothing because more than one `--library=` file would.
 union LibraryAnswer
 	read(file String, exported ExportedNames, dependencies Dependencies)
 	otherTarget(file String, reason String)
-	unread(file Option with String, reason String)
+	unread(file LibraryPath, reason String)
 	contested(reason String)
 
-	function file() returns Option with String
+	function file() returns String throws Miss
 		return match self 'answer'
-			read(file, _, _) gives Option.some(file.clone())
-			otherTarget(file, _) gives Option.some(file.clone())
-			unread(file, _) gives file.clone()
-			contested gives Option.none
+			read(file, _, _) gives file.clone()
+			otherTarget(file, _) gives file.clone()
+			unread(file, _) gives match file 'path'
+				named(path) gives path.clone()
+				unresolved throws Miss.notFound
+			end 'path'
+			contested throws Miss.notFound
 		end 'answer'
 	end 'file'
 
-	function reason() returns Option with String
+	function reason() returns String throws Miss
 		return match self 'answer'
-			read gives Option.none
-			otherTarget(_, reason) gives Option.some(reason.clone())
-			unread(_, reason) gives Option.some(reason.clone())
-			contested(reason) gives Option.some(reason.clone())
+			read throws Miss.notFound
+			otherTarget(_, reason) gives reason.clone()
+			unread(_, reason) gives reason.clone()
+			contested(reason) gives reason.clone()
 		end 'answer'
 	end 'reason'
 
@@ -967,28 +1026,24 @@ end 'Holding'
 function holdingIn(exported ExportedNames, dependencies Dependencies, name String) returns Holding
 	if exported.has(name) then return Holding.itself
 	for dependency in dependencies 'dependencies'
-		match consumes dependency.fileWith(name) 'file'
-			some(file) then return Holding.needed(file)
-			none then continue 'dependencies'
-		end 'file'
+		let file = try dependency.fileWith(name) otherwise continue 'dependencies'
+		return Holding.needed(file)
 	end 'dependencies'
 	return Holding.nowhere
 end 'holdingIn'
 
 // lackingSlicesIn are the slices that lack a name which others of the same file have, in the declared library's file or in one
 // behind it.
-function lackingSlicesIn(exported ExportedNames, declared String, dependencies Dependencies, name String) returns Option with String
-	let own = exported.lackingSlices(name, file: declared)
-	if own.isSome() then return own
+function lackingSlicesIn(exported ExportedNames, declared String, dependencies Dependencies, name String) returns String throws Miss
+	if let own = try exported.lackingSlices(name, file: declared) 'own'
+		return own
+	end 'own'
 	for dependency in dependencies 'dependencies'
-		let behind = match dependency 'dependency'
-			followed(_, file, _, _, names, _) gives names.lackingSlices(name, file: file)
-			notRead gives Option.none as Option with String
-			unsearched gives Option.none as Option with String
-		end 'dependency'
-		if behind.isSome() then return behind
+		if let behind = try dependency.lackingSlices(name) 'behind'
+			return behind
+		end 'behind'
 	end 'dependencies'
-	return Option.none
+	throw Miss.notFound
 end 'lackingSlicesIn'
 
 // HadInstead is what the libraries have in the place of a function that they have not: the names nearest to its, or the function
@@ -1017,12 +1072,12 @@ type LibraryReport
 		return Self{declared: declared, answer: answer, asked: 0, found: 0}
 	end 'make'
 
-	function lackingSlices(name String) returns Option with String
+	function lackingSlices(name String) returns String throws Miss
 		return match answer 'answer'
-			read(_, exported, dependencies) gives lackingSlicesIn(exported, declared: declared, dependencies: dependencies, name: name)
-			otherTarget gives Option.none
-			unread gives Option.none
-			contested gives Option.none
+			read(_, exported, dependencies) gives try lackingSlicesIn(exported, declared: declared, dependencies: dependencies, name: name)
+			otherTarget or
+			unread or
+			contested throws Miss.notFound
 		end 'answer'
 	end 'lackingSlices'
 end 'LibraryReport'
@@ -1256,15 +1311,15 @@ type LibrarySearch
 	var overrides as StringArray
 	var moving as StringArray
 	// cache is the loader's cache, where the host's loader has one.
-	var cache as Option with String
+	var cache as LoaderCache
 	var named as NamedLibraries
 	// asker is by whose words a finding names what gave a library.
 	var asker as cheader.Asker
 	// coveringFile is the project file whose entries cover the types that are not looked up, where it has any.
-	var coveringFile as Option with String
+	var coveringFile as CoveringFile
 
-	static function make(target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray, cache Option with String, consumes named NamedLibraries, asker cheader.Asker) returns Self
-		return Self{target: target.clone(), host: host.clone(), places: places.clone(), overrides: overrides.clone(), moving: moving.clone(), cache: cache.clone(), named: named, asker: asker, coveringFile: Option.none}
+	static function make(target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray, cache LoaderCache, consumes named NamedLibraries, asker cheader.Asker) returns Self
+		return Self{target: target.clone(), host: host.clone(), places: places.clone(), overrides: overrides.clone(), moving: moving.clone(), cache: cache.clone(), named: named, asker: asker, coveringFile: CoveringFile.uncovered}
 	end 'make'
 
 	function sameName(a String, b String) returns bool
@@ -1279,21 +1334,19 @@ type LibrarySearch
 	function answerFor(declared String, dir String, mutates record SearchRecord) returns LibraryAnswer
 		if ast.namesStaticLibrary(declared) then return self.staticAnswer(declared, dir: dir, record: record)
 		let asked = askedNameOf(declared, system: target.system)
-		let given = self.namedAnswer(declared, asked: asked, dir: dir, record: record)
-		if given.isSome() then return given.unwrap()
-		match consumes self.movedBy(asked) 'moved'
-			some(variable) then return self.missing("{variable} is set, which may put another file in the place of '{declared}', and the command does not follow it")
-			none then break
+		if let given = try self.namedAnswer(declared, asked: asked, dir: dir, record: record) 'named'
+			return given
+		end 'named'
+		if let variable = try self.movedBy(asked) 'moved'
+			return self.missing("{variable} is set, which may put another file in the place of '{declared}', and the command does not follow it")
 		end 'moved'
-		match consumes self.overriding(asked, declared: declared, loaderDir: dir, programDir: dir, disk: record.disk) 'overriding'
-			some(file) then return self.answerOfFile(file, declared: declared, asked: asked, dir: dir, record: record)
-			none then break
+		if let file = try self.overriding(asked, declared: declared, loaderDir: dir, programDir: dir, disk: record.disk) 'overriding'
+			return self.answerOfFile(file, declared: declared, asked: asked, dir: dir, record: record)
 		end 'overriding'
 		if target.system == ast.TargetSystem.macos and startsWithMark(asked) then return self.markedAnswer(declared, asked: asked, dir: dir, record: record)
 		if namesAPath(declared, system: target.system) then return self.answerOfFile(record.disk.file(asked), declared: declared, asked: asked, dir: dir, record: record)
-		match consumes self.foundAt(asked, declared: declared, dir: dir, disk: record.disk) 'found'
-			some(file) then return self.answerOfFile(file, declared: declared, asked: asked, dir: dir, record: record)
-			none then break
+		if let file = try self.foundAt(asked, declared: declared, dir: dir, disk: record.disk) 'found'
+			return self.answerOfFile(file, declared: declared, asked: asked, dir: dir, record: record)
 		end 'found'
 		if target.name() != host.name() then return self.missing("no file of this name is beside the source file, and the system's directories are searched for the host's own target alone")
 		return self.missing("no file of this name is beside the source file or where the system looks")
@@ -1313,12 +1366,13 @@ type LibrarySearch
 
 	// staticAnswer is what answers for a static library: a `--library=` file that fits it, or the file that the link reads.
 	function staticAnswer(declared String, dir String, mutates record SearchRecord) returns LibraryAnswer
-		let given = self.namedAnswer(declared, asked: declared, dir: dir, record: record)
-		if given.isSome() then return given.unwrap()
+		if let given = try self.namedAnswer(declared, asked: declared, dir: dir, record: record) 'named'
+			return given
+		end 'named'
 		return match consumes staticLibraryPlace(declared, directory: dir, system: target.system, hostSystem: host.system) 'place'
 			at(read, spelled) gives self.answerOfStatic(read, path: spelled, declared: declared, dir: dir, record: record)
-			elsewhere(spelled) gives LibraryAnswer.unread(Option.some(spelled), reason: "{objects.noFileThere}; {objects.ownPathFix}")
-			nowhere(why) gives LibraryAnswer.unread(Option.none, reason: "it {why}")
+			elsewhere(spelled) gives LibraryAnswer.unread(LibraryPath.named(spelled), reason: "{objects.noFileThere}; {objects.ownPathFix}")
+			nowhere(why) gives LibraryAnswer.unread(LibraryPath.unresolved, reason: "it {why}")
 		end 'place'
 	end 'staticAnswer'
 
@@ -1327,23 +1381,23 @@ type LibrarySearch
 		var bytes as ByteArray
 		match consumes record.disk.bytes(read) 'bytes'
 			read(found) then bytes = found
-			absent then return LibraryAnswer.unread(Option.some(path.clone()), reason: "{objects.noFileThere}; {objects.ownPathFix}")
-			unread(reason) then return LibraryAnswer.unread(Option.some(path.clone()), reason: reason)
+			absent then return LibraryAnswer.unread(LibraryPath.named(path.clone()), reason: "{objects.noFileThere}; {objects.ownPathFix}")
+			unread(reason) then return LibraryAnswer.unread(LibraryPath.named(path.clone()), reason: reason)
 		end 'bytes'
 		return match consumes libraryContentIn(bytes) 'content'
-			unread(reason, _) gives LibraryAnswer.unread(Option.some(path.clone()), reason: reason)
+			unread(reason, _) gives LibraryAnswer.unread(LibraryPath.named(path.clone()), reason: reason)
 			read(held) gives self.answerOfRead(path, file: held, declared: declared, asked: declared, advice: "", programDir: dir, record: record)
 		end 'content'
 	end 'answerOfStatic'
 
 	// movedBy is the first variable that is set which may put another file in the place of asked.
-	function movedBy(asked String) returns Option with String
-		if target.system != ast.TargetSystem.macos or target.name() != host.name() then return Option.none
+	function movedBy(asked String) returns String throws Miss
+		if target.system != ast.TargetSystem.macos or target.name() != host.name() then throw Miss.notFound
 		for variable in moving 'variables'
 			if macosFrameworkMovingVariables.contains(variable) and not isFrameworkPath(asked) then continue 'variables'
-			return Option.some(variable.clone())
+			return variable.clone()
 		end 'variables'
-		return Option.none
+		throw Miss.notFound
 	end 'movedBy'
 
 	// markedAnswer answers for a declared name that starts with a mark: a program's `@loader_path` and `@executable_path` are both
@@ -1353,9 +1407,8 @@ type LibrarySearch
 			let inside = "{mark}/"
 			if not asked.startsWith(inside) then continue 'marks'
 			let beside = pathIn(dir, name: afterPrefix(asked, prefix: inside))
-			match consumes record.disk.fileAt(beside) 'beside'
-				some(file) then return self.answerOfFile(file, declared: declared, asked: asked, dir: dir, record: record)
-				none then break
+			if let file = try record.disk.fileAt(beside) 'beside'
+				return self.answerOfFile(file, declared: declared, asked: asked, dir: dir, record: record)
 			end 'beside'
 			return self.missing("no file is there beside the source file, where the program looks for '{declared}'")
 		end 'marks'
@@ -1364,111 +1417,124 @@ type LibrarySearch
 
 	// foundAt is the first file of the name asked that a loader of the target takes, beside the directory dir and, for the host's own
 	// target, where the system looks. A macOS program takes whatever file is beside it, and asks dyld only where there is none.
-	function foundAt(asked String, declared String, dir String, mutates disk LibraryDisk) returns Option with FoundFile
+	function foundAt(asked String, declared String, dir String, mutates disk LibraryDisk) returns FoundFile throws Miss
 		let beside = pathIn(dir, name: asked)
-		if target.system == ast.TargetSystem.linux then return self.foundByGlibc(asked, declared: declared, programDir: dir, beside: [beside], disk: disk)
+		if target.system == ast.TargetSystem.linux then return try self.foundByGlibc(asked, declared: declared, programDir: dir, beside: [beside], disk: disk)
 		var candidates = StringArray.create(0)
 		var following = places.clone()
 		if target.system == ast.TargetSystem.macos 'macos'
-			if disk.isTaken(beside) then return Option.some(disk.file(beside))
+			if disk.isTaken(beside) then return disk.file(beside)
 			following = expandedDirectories(places, loaderDir: dir, programDir: dir)
 		end 'macos' else 'windows'
 			candidates.push(beside)
 		end 'windows'
 		if target.name() == host.name() then candidates.append(inEach(following, name: asked))
-		return self.firstThere(candidates, declared: declared, asked: asked, disk: disk)
+		return try self.firstThere(candidates, declared: declared, asked: asked, disk: disk)
 	end 'foundAt'
 
 	// foundByGlibc is what a Linux loader takes for a plain name: a file of LD_LIBRARY_PATH, then the one beside, which the program
 	// tries for a name that it declares and no loader for a needed one, then the system's. Only the host's own target has the first
 	// and the last. Which of two directories of the system comes first is not known here, nor whether the loader's cache is followed
 	// to a file of another directory.
-	function foundByGlibc(asked String, declared String, programDir String, beside StringArray, mutates disk LibraryDisk) returns Option with FoundFile
+	function foundByGlibc(asked String, declared String, programDir String, beside StringArray, mutates disk LibraryDisk) returns FoundFile throws Miss
 		let isHosts = target.name() == host.name()
 		var ahead = StringArray.create(0)
-		var barrier = Option.none as Option with FoundFile
+		var barrier = FileCandidate.absent
 		if isHosts 'overrides'
 			for directory in overrides 'directories'
 				let expanded = directory.replace("$\{ORIGIN\}", with: programDir).replace("$ORIGIN", with: programDir)
 				if expanded.contains("$") 'mark'
-					barrier = Option.some(FoundFile.unjudged(pathIn(directory, name: asked), reason: unexpandedMarkReason))
+					barrier = FileCandidate.found(FoundFile.unjudged(pathIn(directory, name: asked), reason: unexpandedMarkReason))
 					break 'directories'
 				end 'mark'
 				if isInHwcaps(expanded, name: asked, disk: disk) 'levels'
-					barrier = Option.some(FoundFile.unjudged(pathIn(expanded, name: asked), reason: hwcapsReason))
+					barrier = FileCandidate.found(FoundFile.unjudged(pathIn(expanded, name: asked), reason: hwcapsReason))
 					break 'directories'
 				end 'levels'
 				ahead.push(pathIn(expanded, name: asked))
 			end 'directories'
 		end 'overrides'
-		if not barrier.isSome() then ahead.append(beside.clone())
-		let first = self.firstThere(ahead, declared: declared, asked: asked, disk: disk)
-		if self.isTaken(first, declared: declared, asked: asked) then return first
-		if barrier.isSome() then return barrier
-		if not isHosts then return first
-		let system = inEach(places, name: asked)
+		match barrier 'beside'
+			found then break
+			absent then ahead.append(beside.clone())
+		end 'beside'
+		var first = FileCandidate.absent
+		if let early = try self.firstThere(ahead, declared: declared, asked: asked, disk: disk) 'early'
+			if not self.isPassedOver(early.content, declared: declared, asked: asked) then return early
+			first = FileCandidate.found(early)
+		end 'early'
+		match consumes barrier 'barrier'
+			found(blocked) then return blocked
+			absent then break
+		end 'barrier'
+		if not isHosts then return try first.file()
 		var files = StringArray.create(0)
-		for candidate in system 'system'
-			if self.takesAt(candidate, declared: declared, asked: asked, disk: disk) then addEachOnce(files, added: [disk.physicalPath(candidate)])
+		var taken = FileCandidate.absent
+		for candidate in inEach(places, name: asked) 'system'
+			let file = try disk.fileAt(candidate) otherwise continue 'system'
+			if self.isPassedOver(file.content, declared: declared, asked: asked) 'passed'
+				keepFirstFile(first, candidate: file)
+				continue 'system'
+			end 'passed'
+			addEachOnce(files, added: [disk.physicalPath(candidate)])
+			keepFirstFile(taken, candidate: file)
 		end 'system'
-		if files.count() > 1 then return Option.some(FoundFile.unjudged(files.get(0), reason: severalPlacesReason))
-		match consumes self.cachedElsewhere(files, declared: declared, asked: asked, disk: disk) 'cached'
-			some(path) then return Option.some(FoundFile.unjudged(path, reason: "the loader's cache leads to '{path}' for this name, and which file the loader takes is not judged"))
-			none then break
+		if files.count() > 1 then return FoundFile.unjudged(files.get(0), reason: severalPlacesReason)
+		if let path = try self.cachedElsewhere(files, declared: declared, asked: asked, disk: disk) 'cached'
+			return FoundFile.unjudged(path, reason: "the loader's cache leads to '{path}' for this name, and which file the loader takes is not judged")
 		end 'cached'
-		let later = self.firstThere(system, declared: declared, asked: asked, disk: disk)
-		if self.isTaken(later, declared: declared, asked: asked) or not first.isSome() then return later
-		return first
+		return try taken.file() otherwise (try first.file())
 	end 'foundByGlibc'
-
-	// isTaken is whether a search gave a file that the loader does not go past.
-	function isTaken(found Option with FoundFile, declared String, asked String) returns bool
-		if not found.isSome() then return false
-		return not self.isPassedOver(found.clone().unwrap().content, declared: declared, asked: asked)
-	end 'isTaken'
 
 	// takesAt is whether there is a file at path that the loader does not go past.
 	function takesAt(path String, declared String, asked String, mutates disk LibraryDisk) returns bool
-		return self.isTaken(disk.fileAt(path), declared: declared, asked: asked)
+		let found = try disk.fileAt(path) otherwise return false
+		return not self.isPassedOver(found.content, declared: declared, asked: asked)
 	end 'takesAt'
 
 	// cachedElsewhere is a path that the loader's cache has for asked, whose file the loader would take and is none of files.
-	function cachedElsewhere(files StringArray, declared String, asked String, mutates disk LibraryDisk) returns Option with String
-		if not cache.isSome() then return Option.none
-		for path in cachedPaths(cache.clone().unwrap(), name: asked) 'paths'
-			if self.takesAt(path, declared: declared, asked: asked, disk: disk) and not files.contains(disk.physicalPath(path)) then return Option.some(path.clone())
+	function cachedElsewhere(files StringArray, declared String, asked String, mutates disk LibraryDisk) returns String throws Miss
+		var cachePath as String
+		match cache 'cache'
+			available(at) then cachePath = at.clone()
+			unavailable then throw Miss.notFound
+		end 'cache'
+		for path in cachedPaths(cachePath, name: asked) 'paths'
+			if self.takesAt(path, declared: declared, asked: asked, disk: disk) and not files.contains(disk.physicalPath(path)) then return path.clone()
 		end 'paths'
-		return Option.none
+		throw Miss.notFound
 	end 'cachedElsewhere'
 
 	// overriding is the file that stands for the name asked, a path too, where dyld looks before any other place, which it does not
 	// for the path of a framework.
-	function overriding(asked String, declared String, loaderDir String, programDir String, mutates disk LibraryDisk) returns Option with FoundFile
-		if target.system != ast.TargetSystem.macos or target.name() != host.name() or isFrameworkPath(asked) then return Option.none
+	function overriding(asked String, declared String, loaderDir String, programDir String, mutates disk LibraryDisk) returns FoundFile throws Miss
+		if target.system != ast.TargetSystem.macos or target.name() != host.name() or isFrameworkPath(asked) then throw Miss.notFound
 		for directory in expandedDirectories(overrides, loaderDir: loaderDir, programDir: programDir) 'directories'
 			let candidate = pathIn(directory, name: fileNameOf(asked, system: target.system))
-			let found = disk.fileAt(candidate)
-			if self.isTaken(found, declared: declared, asked: asked) then return found
-			if isInCacheDirectory(candidate) then return Option.some(FoundFile.unjudged(candidate, reason: overridingSystemReason))
+			if let found = try disk.fileAt(candidate) 'found'
+				if not self.isPassedOver(found.content, declared: declared, asked: asked) then return found
+			end 'found'
+			if isInCacheDirectory(candidate) then return FoundFile.unjudged(candidate, reason: overridingSystemReason)
 		end 'directories'
-		return Option.none
+		throw Miss.notFound
 	end 'overriding'
 
 	// firstThere is the first of the candidates that is a file which the loader of the target does not go past, else the first that it
 	// goes past. A file that dyld comes to after a place that the system keeps in its cache is not known to be the one that it loads.
-	function firstThere(candidates StringArray, declared String, asked String, mutates disk LibraryDisk) returns Option with FoundFile
+	function firstThere(candidates StringArray, declared String, asked String, mutates disk LibraryDisk) returns FoundFile throws Miss
 		var pastSystem = false
-		var passed = Option.none as Option with FoundFile
+		var passed = FileCandidate.absent
 		for candidate in candidates 'candidates'
-			let found = disk.fileAt(candidate)
-			if self.isTaken(found, declared: declared, asked: asked) 'taken'
-				if pastSystem then return Option.some(FoundFile.behindSystem(candidate))
-				return found
-			end 'taken'
-			if not passed.isSome() then passed = found
+			if let found = try disk.fileAt(candidate) 'found'
+				if not self.isPassedOver(found.content, declared: declared, asked: asked) 'taken'
+					if pastSystem then return FoundFile.behindSystem(candidate)
+					return found
+				end 'taken'
+				keepFirstFile(passed, candidate: found)
+			end 'found'
 			if target.system == ast.TargetSystem.macos and isInCacheDirectory(candidate) then pastSystem = true
 		end 'candidates'
-		return passed
+		return try passed.file()
 	end 'firstThere'
 
 	// isPassedOver is whether the loader of the target goes on to the next place past a file: Linux's past a library of another
@@ -1498,7 +1564,7 @@ type LibrarySearch
 	// isAskedImage is whether an image of the file is of the declared library: an archive's is of a DLL that it names, and that of
 	// its objects is of a static library.
 	function isAskedImage(file objects.LibraryFile, image objects.LibraryImage, declared String, asked String) returns bool
-		if ast.namesStaticLibrary(declared) then return file.format == objects.LibraryFormat.archive and not image.ownName.isSome()
+		if ast.namesStaticLibrary(declared) then return file.format == objects.LibraryFormat.archive and not image.ownName.isNamed()
 		return file.format != objects.LibraryFormat.archive or self.ownNameIs(image, declared: declared, asked: asked)
 	end 'isAskedImage'
 
@@ -1506,15 +1572,14 @@ type LibrarySearch
 	function missing(reason String) returns LibraryAnswer
 		var fix = nameItsFile(asker)
 		if target.system == ast.TargetSystem.macos then fix = "{fix}, for a system library of macOS the SDK's `.tbd`"
-		return LibraryAnswer.unread(Option.none as Option with String, reason: "{reason}{fix}")
+		return LibraryAnswer.unread(LibraryPath.unresolved, reason: "{reason}{fix}")
 	end 'missing'
 
-	// namedAnswer is the answer of the `--library=` files that fit declared, none where none fits. One that holds it for the
+	// namedAnswer is the answer of the `--library=` files that fit declared, and fails where no file fits. One that holds it for the
 	// target answers, whatever else fits; two that do are an error, and neither answers.
-	function namedAnswer(declared String, asked String, dir String, mutates record SearchRecord) returns Option with LibraryAnswer
+	function namedAnswer(declared String, asked String, dir String, mutates record SearchRecord) returns LibraryAnswer throws Miss
 		var holding = StringArray.create(0)
-		var chosen = Option.none as Option with LibraryAnswer
-		var refused = Option.none as Option with LibraryAnswer
+		var choice = NamedChoice.unmatched
 		for library in named 'named'
 			if not self.fits(library, declared: declared, asked: asked) then continue 'named'
 			record.fit(library.spelled)
@@ -1522,14 +1587,19 @@ type LibrarySearch
 			if answer.holds() 'holds'
 				if holding.contains(library.spelled) then continue 'named'
 				holding.push(library.spelled.clone())
-				chosen = Option.some(answer)
+				choice = NamedChoice.matched(answer)
 			end 'holds' else 'holdsNothing'
-				if not refused.isSome() then refused = Option.some(answer)
+				match choice 'refusal'
+					unmatched then choice = NamedChoice.matched(answer)
+					matched then break
+				end 'refusal'
 			end 'holdsNothing'
 		end 'named'
-		if holding.count() > 1 then return Option.some(LibraryAnswer.contested(record.clash(declared, files: holding, asker: asker)))
-		if chosen.isSome() then return chosen
-		return refused
+		if holding.count() > 1 then return LibraryAnswer.contested(record.clash(declared, files: holding, asker: asker))
+		return match consumes choice 'choice'
+			matched(answer) gives answer
+			unmatched throws Miss.notFound
+		end 'choice'
 	end 'namedAnswer'
 
 	// answers is whether the `--library=` file library is the one for the declared name.
@@ -1559,8 +1629,11 @@ type LibrarySearch
 	// ownNameIs is whether the name that an image gives itself is the declared one. An install name of Mach-O is a path, whose
 	// last name a declared plain name is.
 	function ownNameIs(image objects.LibraryImage, declared String, asked String) returns bool
-		if not image.ownName.isSome() then return false
-		let own = image.ownName.clone().unwrap()
+		var own as String
+		match image.ownName 'own'
+			named(name) then own = name.clone()
+			unnamed then return false
+		end 'own'
 		let last = ast.lastComponent(own)
 		return self.sameName(own, b: declared) or self.sameName(own, b: asked) or self.sameName(last, b: declared) or self.sameName(last, b: asked)
 	end 'ownNameIs'
@@ -1574,7 +1647,7 @@ type LibrarySearch
 	// no names. An archive says it of the DLLs that it imports, and of its objects where the declared library is static.
 	function answerOf(path String, content LibraryContent, declared String, asked String, advice String, programDir String, mutates record SearchRecord) returns LibraryAnswer
 		return match content 'content'
-			unread(reason, _) gives LibraryAnswer.unread(Option.some(path.clone()), reason: "{reason}{advice}")
+			unread(reason, _) gives LibraryAnswer.unread(LibraryPath.named(path.clone()), reason: "{reason}{advice}")
 			read(file) gives self.answerOfRead(path, file: file, declared: declared, asked: asked, advice: advice, programDir: programDir, record: record)
 		end 'content'
 	end 'answerOf'
@@ -1623,7 +1696,10 @@ type LibrarySearch
 		if file.format != objects.LibraryFormat.archive then return "it is a dynamic library, which the type names by its own name"
 		var dlls = ast.StringList.create(0)
 		for image in file.images 'images'
-			if image.ownName.isSome() then dlls.push(cheader.shownName(image.ownName.clone().unwrap()))
+			match image.ownName 'own'
+				named(name) then dlls.push(cheader.shownName(name))
+				unnamed then continue 'images'
+			end 'own'
 		end 'images'
 		if dlls.isEmpty() then return "it is an archive that holds no function for {target.name()}"
 		return "it is an import library: the type names {table.joinedWords(dlls)}"
@@ -1648,15 +1724,15 @@ type LibrarySearch
 				listUnread(needed, reason: record.clash(needed.name, files: given, asker: asker), walk: walk, dependencies: dependencies)
 				continue 'wanted'
 			end 'contested'
-			var found = Option.none as Option with FoundFile
+			var found = FileCandidate.absent
 			if not given.isEmpty() 'named'
-				found = Option.some(record.disk.file(given.get(0)))
+				found = FileCandidate.found(record.disk.file(given.get(0)))
 			end 'named' else if not needed.filtee 'sought'
-				found = self.neededFile(needed, programDir: walk.programDir, disk: record.disk)
+				found = try FileCandidate.found(self.neededFile(needed, programDir: walk.programDir, disk: record.disk)) otherwise FileCandidate.absent
 			end 'sought'
 			match consumes found 'found'
-				some(file) then self.followInto(needed, file: file, given: not given.isEmpty(), disk: record.disk, walk: walk, dependencies: dependencies)
-				none then listUnread(needed, reason: filteeNotSoughtReason if needed.filtee else notAtHandReason, walk: walk, dependencies: dependencies)
+				found(file) then self.followInto(needed, file: file, given: not given.isEmpty(), disk: record.disk, walk: walk, dependencies: dependencies)
+				absent then listUnread(needed, reason: filteeNotSoughtReason if needed.filtee else notAtHandReason, walk: walk, dependencies: dependencies)
 			end 'found'
 		end 'wanted'
 	end 'follow'
@@ -1694,10 +1770,10 @@ type LibrarySearch
 	end 'addNeeded'
 
 	// neededFile is the file that the search gives for a needed library that no `--library=` names.
-	function neededFile(needed NeededName, programDir String, mutates disk LibraryDisk) returns Option with FoundFile
+	function neededFile(needed NeededName, programDir String, mutates disk LibraryDisk) returns FoundFile throws Miss
 		return match target.system 'system'
-			linux gives self.neededElfFile(needed, programDir: programDir, disk: disk)
-			macos gives self.neededMachoFile(needed, programDir: programDir, disk: disk)
+			linux gives try self.neededElfFile(needed, programDir: programDir, disk: disk)
+			macos gives try self.neededMachoFile(needed, programDir: programDir, disk: disk)
 			windows or
 			wasi gives panic("driver: a library for {target.name()} names '{needed.name}' as one that it needs")
 		end 'system'
@@ -1705,29 +1781,32 @@ type LibrarySearch
 
 	// neededElfFile looks where glibc does for a library that no run path says anything about: a path is the loader's own, which is
 	// read for the host's own target alone. glibc does not look beside the file that needs a name.
-	function neededElfFile(needed NeededName, programDir String, mutates disk LibraryDisk) returns Option with FoundFile
+	function neededElfFile(needed NeededName, programDir String, mutates disk LibraryDisk) returns FoundFile throws Miss
 		let name = needed.name.clone()
-		if not needed.runPaths.isEmpty() then return Option.some(FoundFile.unjudged(name, reason: runPathReason))
+		if not needed.runPaths.isEmpty() then return FoundFile.unjudged(name, reason: runPathReason)
 		if namesAPath(name, system: target.system) 'path'
-			return disk.fileAt(name) if target.name() == host.name() else Option.none
+			if target.name() != host.name() then throw Miss.notFound
+			return try disk.fileAt(name)
 		end 'path'
-		let found = self.foundByGlibc(name, declared: name, programDir: programDir, beside: StringArray.create(0), disk: disk)
-		if found.isSome() then return found
+		if let found = try self.foundByGlibc(name, declared: name, programDir: programDir, beside: StringArray.create(0), disk: disk) 'found'
+			return found
+		end 'found'
 		let beside = pathIn(project.parentDir(needed.source), name: name)
-		if disk.fileAt(beside).isSome() then return Option.some(FoundFile.unjudged(beside, reason: "'{beside}' is beside the library that needs it, where the loader does not look"))
-		return Option.none
+		if let _ = try disk.fileAt(beside) 'beside'
+			return FoundFile.unjudged(beside, reason: "'{beside}' is beside the library that needs it, where the loader does not look")
+		end 'beside'
+		throw Miss.notFound
 	end 'neededElfFile'
 
 	// neededMachoFile is, for the host's own target, what dyld finds: a file that stands for the name before any other place; else
 	// where the name says, a bare one in the working directory; else in DYLD_FALLBACK_LIBRARY_PATH by its last name. For another
 	// target a name that starts with a mark is read beside the file that needs it.
-	function neededMachoFile(needed NeededName, programDir String, mutates disk LibraryDisk) returns Option with FoundFile
+	function neededMachoFile(needed NeededName, programDir String, mutates disk LibraryDisk) returns FoundFile throws Miss
 		let name = needed.name.clone()
 		let beside = disk.loaderDirectory(needed.source)
-		if target.name() != host.name() then return self.neededBeside(name, dir: beside, disk: disk)
-		match consumes self.overriding(name, declared: name, loaderDir: beside, programDir: programDir, disk: disk) 'overriding'
-			some(file) then return Option.some(file)
-			none then break
+		if target.name() != host.name() then return try self.neededBeside(name, dir: beside, disk: disk)
+		if let file = try self.overriding(name, declared: name, loaderDir: beside, programDir: programDir, disk: disk) 'overriding'
+			return file
 		end 'overriding'
 		var candidates = StringArray.create(0)
 		if name.startsWith("{loaderPathMark}/") 'loader'
@@ -1741,17 +1820,18 @@ type LibrarySearch
 		end 'spelled'
 		let fallback = expandedDirectories(self.fallbackPlaces(), loaderDir: beside, programDir: programDir)
 		candidates.append(inEach(fallback, name: fileNameOf(name, system: target.system)))
-		return self.firstThere(candidates, declared: name, asked: name, disk: disk)
+		return try self.firstThere(candidates, declared: name, asked: name, disk: disk)
 	end 'neededMachoFile'
 
-	function neededBeside(name String, dir String, mutates disk LibraryDisk) returns Option with FoundFile
+	function neededBeside(name String, dir String, mutates disk LibraryDisk) returns FoundFile throws Miss
 		for mark in installNameMarks 'marks'
 			let inside = "{mark}/"
 			if not name.startsWith(inside) then continue 'marks'
-			let found = disk.fileAt(pathIn(dir, name: afterPrefix(name, prefix: inside)))
-			if found.isSome() then return found
+			if let found = try disk.fileAt(pathIn(dir, name: afterPrefix(name, prefix: inside))) 'found'
+				return found
+			end 'found'
 		end 'marks'
-		return Option.none
+		throw Miss.notFound
 	end 'neededBeside'
 
 	// fallbackPlaces are the places of DYLD_FALLBACK_LIBRARY_PATH, where alone dyld looks for what a library needs once its own
@@ -1779,7 +1859,7 @@ type LibrarySearch
 	function namedDependencies(name String, mutates record SearchRecord) returns StringArray
 		let fileName = fileNameOf(name, system: target.system)
 		var holding = StringArray.create(0)
-		var first = Option.none as Option with String
+		var first = LibraryPath.unresolved
 		for library in named 'named'
 			let namesItself = match library.content 'content'
 				read(file) gives self.givesItself(file, declared: name, asked: name)
@@ -1787,10 +1867,18 @@ type LibrarySearch
 			end 'content'
 			if not namesItself and not self.sameName(fileNameOf(library.spelled, system: target.system), b: fileName) then continue 'named'
 			record.fit(library.spelled)
-			if not first.isSome() then first = Option.some(library.spelled.clone())
+			match first 'first'
+				unresolved then first = LibraryPath.named(library.spelled.clone())
+				named then break
+			end 'first'
 			if self.holdsTarget(library.content) and not holding.contains(library.spelled) then holding.push(library.spelled.clone())
 		end 'named'
-		if holding.isEmpty() and first.isSome() then holding.push(first.unwrap())
+		if holding.isEmpty() 'fallback'
+			match consumes first 'first'
+				named(path) then holding.push(path)
+				unresolved then break
+			end 'first'
+		end 'fallback'
 		return holding
 	end 'namedDependencies'
 
@@ -1830,9 +1918,9 @@ type Lookup
 		var slot as Count
 		if resolved.find(key, slot: slot) then return resolved.valueAt(slot)
 		var answer = search.answerFor(declared, dir: dir, record: record)
-		let file = answer.file()
-		let reason = answer.reason()
-		let answered = "{declared}\n{heldText(file, absent: "")}\n{heldText(reason, absent: "")}"
+		let file = try answer.file() otherwise ""
+		let reason = try answer.reason() otherwise ""
+		let answered = "{declared}\n{file}\n{reason}"
 		var earlier as Count
 		if said.find(answered, slot: earlier) 'saidAlready'
 			let place = said.valueAt(earlier)
@@ -1871,9 +1959,8 @@ type Lookup
 
 	function hadInstead(name String, libraries project.CountList, mutates known ExportedNames) returns HadInstead
 		for place in libraries 'libraries'
-			match reportAt(reports, place: place).lackingSlices(name) 'slices'
-				some(lackedBy) then return HadInstead.inOtherSlices(lackedBy.clone())
-				none then continue 'libraries'
+			if let lackedBy = try reportAt(reports, place: place).lackingSlices(name) 'slices'
+				return HadInstead.inOtherSlices(lackedBy)
 			end 'slices'
 		end 'libraries'
 		if known.listed.isEmpty() then addExports(known, reports: reports, libraries: libraries)
@@ -1986,7 +2073,7 @@ type LibraryFindings
 
 	// summaryLine is the report's last line, where a function was not found or a library was not read, a declared one or one behind
 	// it, without which the program may not load it whatever functions were found.
-	function summaryLine() returns Option with String
+	function summaryLine() returns String throws Miss
 		var declared = StringArray.create(0)
 		var needed = StringArray.create(0)
 		for entry in reports 'reports'
@@ -2000,11 +2087,11 @@ type LibraryFindings
 		if neededCount > 0 then unread.push("{counted(neededCount, one: "needed library", many: "needed libraries")} not read")
 		let counts = self.unfoundCounts()
 		if unread.isEmpty() 'allRead'
-			if counts.isEmpty() then return Option.none
-			return Option.some(counts.joined(separator: ", "))
+			if counts.isEmpty() then throw Miss.notFound
+			return counts.joined(separator: ", ")
 		end 'allRead'
 		let lead = "found" if counts.isEmpty() else counts.joined(separator: ", ")
-		return Option.some("{lead}; {unread.joined(separator: "; ")}")
+		return "{lead}; {unread.joined(separator: "; ")}"
 	end 'summaryLine'
 
 	// distinctNames is how many libraries the names are of. A Windows name is one whatever its letter case.
@@ -2026,7 +2113,7 @@ type LibraryFindings
 				match finding.verdict 'verdict'
 					found then continue 'functions'
 					foundNeeded(library, file) then lines.push("{place}'{finding.declared.name}' is found in {file}, a needed library of {library}\n")
-					missing(instead) then lines.push("{place}{self.missingLine(declaredType, name: finding.declared.name, instead: instead, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count))}\n")
+					missing(instead) then lines.push("{place}{self.missingLine(declaredType, name: finding.declared.name, instead: instead, header: try HeaderSource.standard(headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)) otherwise HeaderSource.other)}\n")
 					notFound(instead, _, why) then lines.push("{place}{notFoundText(finding.declared.name, libraries: self.declaredNamesAt(declaredType.libraries), instead: instead, why: why)}\n")
 					notChecked(_, why) then lines.push("{place}'{finding.declared.name}' is not checked: {why}\n")
 				end 'verdict'
@@ -2035,9 +2122,8 @@ type LibraryFindings
 		for entry in reports 'reports'
 			lines.push(libraryReportText(entry))
 		end 'reports'
-		match self.summaryLine() 'summary'
-			some(summary) then lines.push("{summary}\n")
-			none then break
+		if let summary = try self.summaryLine() 'summary'
+			lines.push("{summary}\n")
 		end 'summary'
 		return lines.joined(separator: "")
 	end 'text'
@@ -2052,10 +2138,14 @@ type LibraryFindings
 
 	// missingSaid is what is said of a function that is missing from the libraries of its type: whose it is, where header of the
 	// system's C library declares it and none of them is that library.
-	function missingSaid(declaredType TypeFinding, name String, instead HadInstead, header Option with String) returns MissingSaid
+	function missingSaid(declaredType TypeFinding, name String, instead HadInstead, header HeaderSource) returns MissingSaid
 		let libraries = self.declaredNamesAt(declaredType.libraries)
 		let said = missingText(name, libraries: libraries, instead: instead)
-		if not header.isSome() then return MissingSaid.ofLibrary(said)
+		var declaredIn as String
+		match header 'header'
+			standard(path) then declaredIn = path.clone()
+			other then return MissingSaid.ofLibrary(said)
+		end 'header'
 		match instead 'own'
 			nearest then break
 			inOtherSlices then return MissingSaid.ofLibrary(said)
@@ -2063,11 +2153,11 @@ type LibraryFindings
 		for library in libraries 'libraries'
 			if isSystemsCLibrary(library, system: target.system) then return MissingSaid.ofLibrary(said)
 		end 'libraries'
-		return MissingSaid.ofCLibrary("{said}, which belongs to the system's C library (<{header.clone().unwrap()}> declares it)")
+		return MissingSaid.ofCLibrary("{said}, which belongs to the system's C library (<{declaredIn}> declares it)")
 	end 'missingSaid'
 
 	// missingLine is what `safeffi check` says after the place of a function that is missing.
-	function missingLine(declaredType TypeFinding, name String, instead HadInstead, header Option with String) returns String
+	function missingLine(declaredType TypeFinding, name String, instead HadInstead, header HeaderSource) returns String
 		return match self.missingSaid(declaredType, name: name, instead: instead, header: header) 'said'
 			ofLibrary(text) gives text.clone()
 			ofCLibrary(text) gives "{text}: declare it in a foreign type of its own for that library"
@@ -2100,9 +2190,8 @@ type LibraryFindings
 			items.push(entry.object(doc))
 		end 'types'
 		fields.array(doc, key: "types", items: items)
-		match self.summaryLine() 'summary'
-			some(summary) then fields.text(doc, key: "summary", value: summary)
-			none then break
+		if let summary = try self.summaryLine() 'summary'
+			fields.text(doc, key: "summary", value: summary)
 		end 'summary'
 		headers.addReading(fields, doc: doc)
 		return "{fields.root(doc)}\n"
@@ -2145,7 +2234,7 @@ function libraryReportText(entry LibraryReport) returns String
 		read(file, _, dependencies) gives readReportText(entry, file: file, dependencies: dependencies)
 		otherTarget(file, reason) gives "{entry.declared} ({file}): not checked: {reason}\n"
 		unread(file, reason) gives unreadReportText(entry.declared, file: file, reason: reason)
-		contested(reason) gives unreadReportText(entry.declared, file: Option.none, reason: reason)
+		contested(reason) gives unreadReportText(entry.declared, file: LibraryPath.unresolved, reason: reason)
 	end 'answer'
 end 'libraryReportText'
 
@@ -2164,9 +2253,11 @@ function readReportText(entry LibraryReport, file String, dependencies Dependenc
 	return lines
 end 'readReportText'
 
-function unreadReportText(declared String, file Option with String, reason String) returns String
-	if not file.isSome() then return "{declared}: not checked: {reason}\n"
-	return "{declared} ({file.clone().unwrap()}): not checked: {reason}\n"
+function unreadReportText(declared String, file LibraryPath, reason String) returns String
+	return match file 'file'
+		unresolved gives "{declared}: not checked: {reason}\n"
+		named(path) gives "{declared} ({path}): not checked: {reason}\n"
+	end 'file'
 end 'unreadReportText'
 
 // placePrefix is what a line of the report about a place of the program starts with.
@@ -2183,8 +2274,12 @@ end 'addPlace'
 function libraryJson(entry LibraryReport, mutates doc JsonDoc) returns JsonNodeId
 	var fields = JsonFields.new()
 	fields.text(doc, key: "name", value: entry.declared)
-	fields.textIfAny(doc, key: "file", value: entry.answer.file())
-	fields.textIfAny(doc, key: "reason", value: entry.answer.reason())
+	if let file = try entry.answer.file() 'file'
+		fields.text(doc, key: "file", value: file)
+	end 'file'
+	if let reason = try entry.answer.reason() 'reason'
+		fields.text(doc, key: "reason", value: reason)
+	end 'reason'
 	match entry.answer 'answer'
 		read(_, _, dependencies) then addDependencies(fields, doc: doc, dependencies: dependencies)
 		otherTarget then break
@@ -2270,13 +2365,16 @@ function addNearest(mutates fields JsonFields, mutates doc JsonDoc, nearest obje
 	for exported in nearest.exported 'exported'
 		names.push(namedJson(exported, key: "kind", value: "export", doc: doc))
 	end 'exported'
-	if nearest.cppSymbol.isSome() then names.push(namedJson(nearest.cppSymbol.clone().unwrap(), key: "kind", value: "c++", doc: doc))
+	match nearest.cppSymbol 'cpp'
+		matched(symbol) then names.push(namedJson(symbol, key: "kind", value: "c++", doc: doc))
+		unmatched then break
+	end 'cpp'
 	fields.array(doc, key: "nearest", items: names)
 end 'addNearest'
 
 // checkDeclarations looks up each function of types for target on host, where named are the `--library=` files, places the
 // directories that the host's system searches for a plain name and overrides those that it searches before any other place.
-function checkDeclarations(types DeclaredLibraryTypes, named StringArray, target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray = StringArray.create(0), cache Option with String = Option.none, coveringFile Option with String = Option.none) returns LibraryFindings
+function checkDeclarations(types DeclaredLibraryTypes, named StringArray, target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray = StringArray.create(0), cache LoaderCache = LoaderCache.unavailable, coveringFile CoveringFile = CoveringFile.uncovered) returns LibraryFindings
 	var disk = LibraryDisk.new()
 	var libraries = NamedLibraries.create(0)
 	for spelled in named 'named'
@@ -2288,9 +2386,9 @@ function checkDeclarations(types DeclaredLibraryTypes, named StringArray, target
 end 'checkDeclarations'
 
 // lookedUpOnHost is checkDeclarations of types for target, looked for where this host looks.
-function lookedUpOnHost(types DeclaredLibraryTypes, named StringArray, target ast.Target, coveringFile Option with String = Option.none) returns LibraryFindings
+function lookedUpOnHost(types DeclaredLibraryTypes, named StringArray, target ast.Target, coveringFile CoveringFile = CoveringFile.uncovered) returns LibraryFindings
 	let host = hostTarget()
-	return checkDeclarations(types, named: named, target: target, host: host, places: hostPlaces(host), overrides: hostOverrides(host), moving: hostMovingVariables(host), cache: hostLoaderCache(host), coveringFile: coveringFile)
+	return checkDeclarations(types, named: named, target: target, host: host, places: hostPlaces(host), overrides: hostOverrides(host), moving: hostMovingVariables(host), cache: try LoaderCache.available(hostLoaderCache(host)) otherwise LoaderCache.unavailable, coveringFile: coveringFile)
 end 'lookedUpOnHost'
 
 // lookedUp looks up each function of types as search does, which asks disk.
@@ -2336,11 +2434,11 @@ function optionErrorsOf(search LibrarySearch, record SearchRecord) returns Strin
 	return errors
 end 'optionErrorsOf'
 
-function pushUnfitting(mutates errors StringArray, option String, fits bool, coveringFile Option with String)
+function pushUnfitting(mutates errors StringArray, option String, fits bool, coveringFile CoveringFile)
 	if fits then return
 	match coveringFile 'entries'
-		some(file) then errors.push("{option} fits no library of a foreign type that {file} has no entry for: the library of an entry is the file that the entry names")
-		none then errors.push("{option} fits no library that the program declares")
+		projectFile(file) then errors.push("{option} fits no library of a foreign type that {file} has no entry for: the library of an entry is the file that the entry names")
+		uncovered then errors.push("{option} fits no library that the program declares")
 	end 'entries'
 end 'pushUnfitting'
 

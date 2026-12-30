@@ -12,15 +12,28 @@ typealias LineCounts = Array with Count
 
 typealias MoreFailures = map.Map with (String, Count)
 
+// Which vectors the launch asks a check for.
+union VectorAsked
+	every
+	only(identity String)
+
+	function isEvery() returns bool
+		return match self 'asked'
+			every gives true
+			only gives false
+		end 'asked'
+	end 'isEvery'
+end 'VectorAsked'
+
 // What the launch asks of a check: where its records go, the part of the spec it checks, and the one vector it checks
 // where one is named.
 type SpecRun
 	let name as String
 	var reporter as SpecReporter
 	let part as SpecPart
-	let vector as core.Option with String
+	let vector as VectorAsked
 
-	static function make(name String, consumes reporter SpecReporter, consumes part SpecPart, consumes vector core.Option with String) returns Self
+	static function make(name String, consumes reporter SpecReporter, consumes part SpecPart, consumes vector VectorAsked) returns Self
 		return Self{name: name.clone(), reporter: reporter, part: part, vector: vector}
 	end 'make'
 
@@ -28,7 +41,7 @@ type SpecRun
 	// nothing to say so.
 	static function under(name String, consumes reporter SpecReporter) returns Self
 		match reporter 'launch'
-			silent then return Self.make(name, reporter: SpecReporter.silent, part: SpecPart.whole, vector: core.Option.none)
+			silent then return Self.make(name, reporter: SpecReporter.silent, part: SpecPart.whole, vector: VectorAsked.every)
 			runner or
 			kept then return Self.make(name, reporter: reporter.clone(), part: partOf(Process.environmentVariableOrEmpty(partVariable)), vector: vectorAsked())
 		end 'launch'
@@ -36,8 +49,8 @@ type SpecRun
 
 	function asks(id String) returns bool
 		return match vector 'named'
-			some(wanted) gives wanted == id
-			none gives true
+			only(wanted) gives wanted == id
+			every gives true
 		end 'named'
 	end 'asks'
 end 'SpecRun'
@@ -54,23 +67,27 @@ function replyTo(vector SpecVector, mutates answers A) uses A returns SpecReply 
 	return SpecReply.answered(answer)
 end 'replyTo'
 
-// Why the check fails, or none where it holds. The runner is told the counts and what became of the vector asked for.
-function runCheck(spec SavedSpec, mutates run SpecRun, mutates answers A) uses A returns core.Option with String where A implements SpecAnswers
+// Throws why the check fails. The runner is told the counts and what became of the vector asked for.
+function runCheck(spec SavedSpec, mutates run SpecRun, mutates answers A) uses A throws SpecMismatch where A implements SpecAnswers
 	let plan = checkedPlan(spec, run: run, answers: answers)
-	let failure = failureOf(plan, name: spec.name)
-	var outcome = CheckOutcome.held
-	if failure.isSome() then outcome = CheckOutcome.failed
+	try requireNoFailure(plan, name: spec.name) otherwise (failure) 'failed'
+		tellCheck(plan, spec: spec, run: run, outcome: CheckOutcome.failed)
+		throw failure
+	end 'failed'
+	tellCheck(plan, spec: spec, run: run, outcome: CheckOutcome.held)
+end 'runCheck'
+
+function tellCheck(plan SpecPlan, spec SavedSpec, mutates run SpecRun, outcome CheckOutcome)
 	tellCounts(countsOf(plan, spec: spec, part: run.part), spec: spec, run: run, outcome: outcome)
 	tellVector(plan, spec: spec, run: run)
-	return failure
-end 'runCheck'
+end 'tellCheck'
 
 // The plan of the check with what each call came to, and every problem that asking showed.
 function checkedPlan(spec SavedSpec, mutates run SpecRun, mutates answers A) uses A returns SpecPlan where A implements SpecAnswers
 	var plan = planOf(spec)
 	checkLaunch(plan, run: run)
 	runCalls(plan, rewrites: spec.rewrites, run: run, answers: answers)
-	if not run.vector.isSome() then askUnread(plan, spec: spec, run: run, answers: answers)
+	if run.vector.isEvery() then askUnread(plan, spec: spec, run: run, answers: answers)
 	return plan
 end 'checkedPlan'
 
@@ -81,20 +98,21 @@ function checkLaunch(mutates plan SpecPlan, run SpecRun)
 		part then break
 	end 'part'
 	match run.vector 'named'
-		some(id) then nameVectorFault(plan, id: id)
-		none then return
+		only(id) then nameVectorFault(plan, id: id)
+		every then return
 	end 'named'
 end 'checkLaunch'
 
 function nameVectorFault(mutates plan SpecPlan, id String)
-	let fault = textFault(id)
-	if fault.isSome() then plan.problems.push("{vectorVariable} {id:q} {fault.clone().unwrap()}")
+	try requireRecordText(id) otherwise (fault) 'unfit'
+		plan.problems.push("{vectorVariable} {id:q} {fault.reason()}")
+	end 'unfit'
 end 'nameVectorFault'
 
 function runCalls(mutates plan SpecPlan, rewrites SpecRewrites, mutates run SpecRun, mutates answers A) uses A where A implements SpecAnswers
 	var place = 0 as Count
 	for mutates call in plan.calls 'calls'
-		if call.isNameable and not call.leftOutBy.isSome() and run.part.holds(place) and run.asks(call.vector.id) 'asked'
+		if call.isNameable and not call.leftOutBy.isListed() and run.part.holds(place) and run.asks(call.vector.id) 'asked'
 			let asked = asAsked(call.vector, rewrites: rewrites)
 			call.isExpectedRewritten = not rewrites.isEmpty() and identityOf(asked.expected) != identityOf(call.vector.expected)
 			call.result = resultOf(asked, run: run, answers: answers)
@@ -106,11 +124,12 @@ end 'runCalls'
 
 function nameDisputesThatPass(mutates plan SpecPlan)
 	for call in plan.calls 'calls'
-		if not call.disputedBy.isSome() then continue 'calls'
+		if not call.disputedBy.isListed() then continue 'calls'
 		match call.result 'result'
 			passed then plan.problems.push("vector {call.vector.id} is disputed and passes: delete it from the dispute")
 			notRun or
-			failed then continue 'calls'
+			failed or
+			failedAnswering then continue 'calls'
 		end 'result'
 	end 'calls'
 end 'nameDisputesThatPass'
@@ -138,14 +157,14 @@ function resultOf(asked SpecVector, mutates run SpecRun, mutates answers A) uses
 	for _ in 0 upto asked.repeats as Count 'calls'
 		match consumes replyTo(asked, answers: answers) 'reply'
 			answered(answer) then given.push(answer)
-			refused(problem) then return CallResult.failed(refusalText(problem, line: asked.line), answer: core.Option.none)
+			refused(problem) then return CallResult.failed(refusalText(problem, line: asked.line))
 		end 'reply'
 	end 'calls'
 	let identity = answerIdentity(try given.first() otherwise panic("specs: a vector states at least one call"))
-	match consumes vectorFailure(asked, answers: given) 'judged'
-		some(text) then return CallResult.failed(text, answer: core.Option.some(identity))
-		none then return CallResult.passed(identity)
-	end 'judged'
+	try requireVectorHolds(asked, answers: given) otherwise (mismatch) 'failed'
+		return CallResult.failedAnswering(mismatch.reason(), answer: identity)
+	end 'failed'
+	return CallResult.passed(identity)
 end 'resultOf'
 
 // An argument is at fault in one vector, so its line is told; the other problems are of the connecting file.
@@ -157,10 +176,10 @@ function refusalText(problem SpecProblem, line Count) returns String
 	end 'why'
 end 'refusalText'
 
-function countAt(mutates counts LineCounts, line core.Option with ElementIndex)
+function countAt(mutates counts LineCounts, line SpecPlace)
 	match line 'line'
-		some(place) then addOne(counts, place: place)
-		none then return
+		listed(place) then addOne(counts, place: place)
+		unlisted then return
 	end 'line'
 end 'countAt'
 
@@ -192,7 +211,8 @@ type CheckCounts
 		if call.isExpectedRewritten then rewritten = try rewritten + 1 otherwise panic("specs: more vectors than a count holds")
 		match call.result 'result'
 			passed then tally.passed = try tally.passed + 1 otherwise panic("specs: more vectors than a count holds")
-			failed then tally.failed = try tally.failed + 1 otherwise panic("specs: more vectors than a count holds")
+			failed or
+			failedAnswering then tally.failed = try tally.failed + 1 otherwise panic("specs: more vectors than a count holds")
 			notRun then return
 		end 'result'
 	end 'take'
@@ -249,17 +269,17 @@ end 'tellReasons'
 
 // A reason that no record can hold has failed the check already.
 function tellReason(mutates run SpecRun, kind ReasonKind, count Count, reason String)
-	if not reasonFault(reason).isSome() then run.reporter.reason(run.name, kind: kind, count: count, reason: reason)
+	if isReason(reason) then run.reporter.reason(run.name, kind: kind, count: count, reason: reason)
 end 'tellReason'
 
 // What the check did with the one vector asked for. A runner fails a run in which no spec ran it.
 function tellVector(plan SpecPlan, spec SavedSpec, mutates run SpecRun)
 	var id = ""
 	match run.vector 'named'
-		some(wanted) then id = wanted.clone()
-		none then return
+		only(wanted) then id = wanted.clone()
+		every then return
 	end 'named'
-	if textFault(id).isSome() then return
+	if not isRecordText(id) then return
 	tellOutcome(run, id: id, outcome: outcomeFor(plan, lines: spec.leftOut, run: run, id: id))
 end 'tellVector'
 
@@ -272,7 +292,7 @@ function tellOutcome(mutates run SpecRun, id String, outcome AskedOutcome)
 end 'tellOutcome'
 
 function tellLeftOutVector(mutates run SpecRun, id String, reason String, outcome AskedOutcome)
-	if not reasonFault(reason).isSome() then run.reporter.asked(run.name, id: id, outcome: outcome)
+	if isReason(reason) then run.reporter.asked(run.name, id: id, outcome: outcome)
 end 'tellLeftOutVector'
 
 function outcomeFor(plan SpecPlan, lines LeftOutLines, run SpecRun, id String) returns AskedOutcome
@@ -281,8 +301,8 @@ function outcomeFor(plan SpecPlan, lines LeftOutLines, run SpecRun, id String) r
 	for call in plan.calls 'calls'
 		if run.part.holds(place) and call.vector.id == id 'asked'
 			match call.leftOutBy 'left'
-				some(line) then return AskedOutcome.leftOut((try lines.get(line) otherwise panic("specs: a call is left out by a line")).reason.clone())
-				none then outcome = AskedOutcome.ran
+				listed(line) then return AskedOutcome.leftOut((try lines.get(line) otherwise panic("specs: a call is left out by a line")).reason.clone())
+				unlisted then outcome = AskedOutcome.ran
 			end 'left'
 		end 'asked'
 		place = try place + 1 otherwise panic("specs: more vectors than a count holds")
@@ -313,7 +333,8 @@ type SpecFailures
 		match call.result 'result'
 			notRun then return
 			passed then self.addAsked()
-			failed(failure, answer) then self.addFailure(call, failure: failure, answer: answer)
+			failed(failure) then self.addFailure(call, failure: failure, answered: false)
+			failedAnswering(failure, _) then self.addFailure(call, failure: failure, answered: true)
 		end 'result'
 	end 'take'
 
@@ -322,9 +343,9 @@ type SpecFailures
 	end 'addAsked'
 
 	// A disputed vector that gets another answer is what its dispute says.
-	function addFailure(mutates self, call SpecCall, failure String, answer core.Option with String)
+	function addFailure(mutates self, call SpecCall, failure String, answered bool)
 		self.addAsked()
-		if call.disputedBy.isSome() and answer.isSome() then return
+		if call.disputedBy.isListed() and answered then return
 		failed = try failed + 1 otherwise panic("specs: more vectors than a count holds")
 		if failed > shownFailures 'counted'
 			self.countMore(call.vector.operation)
@@ -355,13 +376,13 @@ type SpecFailures
 	end 'moreText'
 end 'SpecFailures'
 
-// The problems of the connecting file and then the calls that failed, or none where there is neither.
-function failureOf(plan SpecPlan, name String) returns core.Option with String
+// Throws the problems of the connecting file and then the calls that failed, where there is either.
+function requireNoFailure(plan SpecPlan, name String) throws SpecMismatch
 	var failures = SpecFailures.create()
 	for call in plan.calls 'calls'
 		failures.take(call)
 	end 'calls'
-	if failures.failed == 0 and plan.problems.isEmpty() then return core.Option.none
+	if failures.failed == 0 and plan.problems.isEmpty() then return
 	var message = "{__SpecCopy.printable(name)}:"
 	if failures.failed > 0 then message = "{message} vectors that fail: {failures.failed} of {failures.asked} asked"
 	if failures.failed > 0 and not plan.problems.isEmpty() then message = "{message};"
@@ -375,5 +396,5 @@ function failureOf(plan SpecPlan, name String) returns core.Option with String
 	if plan.problems.count() > shownProblems then message = "{message}\n    and {plan.problems.count() - shownProblems} more problems"
 	message = "{message}{failures.lines}"
 	if failures.failed > shownFailures then message = "{message}\n    and {failures.failed - shownFailures} more: {failures.moreText()}"
-	return core.Option.some(message)
-end 'failureOf'
+	throw SpecMismatch.differs(message)
+end 'requireNoFailure'

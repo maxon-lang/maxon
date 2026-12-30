@@ -245,7 +245,7 @@ end 'FileSystem'
 union NodeBody
 	directory(at DirectoryIndex)
 	link(path String)
-	image(process Count, entry Option with EntryIndex, ended bool)
+	image(process Count, entry TreeEntry, ended bool)
 	ownProcess(ofThread bool)
 	fifo(pipe ObjectIndex)
 	device(which Device)
@@ -494,7 +494,7 @@ type Tree
 		_ = self.madeIn(processes, name: "self", body: NodeBody.ownProcess(false), permissions: everyonesMode, owner: rootUserId, now: realtimeEpochNanos)
 		_ = self.madeIn(processes, name: "thread-self", body: NodeBody.ownProcess(true), permissions: everyonesMode, owner: rootUserId, now: realtimeEpochNanos)
 		self.namesProcess(firstProcessId)
-		self.setsImage(firstProcessId, entry: Option.some(self.entryAt(programPath)))
+		self.setsImage(firstProcessId, entry: TreeEntry.at(self.entryAt(programPath)))
 		var at = processes
 		for name in ["sys", "net", "core"] 'settings'
 			at = self.directoryIn(at, name: name, permissions: listedMode, owner: rootUserId, listing: Listing.partly)
@@ -548,21 +548,21 @@ type Tree
 	// namesProcess gives /proc the directory of a process, with that of its main thread.
 	function namesProcess(mutates self, process Count)
 		let own = self.directoryIn(self.entryAt("/{processesName}"), name: "{process}", permissions: listedMode, owner: modelUserId, listing: Listing.ofProcess)
-		self.namesTaskFiles(own, tid: process, whole: true, image: NodeBody.image(process, entry: Option.none, ended: false))
+		self.namesTaskFiles(own, tid: process, whole: true, image: NodeBody.image(process, entry: TreeEntry.outsideTree, ended: false))
 		_ = self.directoryIn(own, name: "task", permissions: listedMode, owner: modelUserId, listing: Listing.ofThreads)
 		_ = self.directoryIn(own, name: "fd", permissions: ownListedMode, owner: modelUserId, listing: Listing.ofDescriptors)
 		self.namesThread(process, thread: process)
 		self.namesGroupLists(own)
 	end 'namesProcess'
 
-	// namesThread gives a process the directory of a thread, whose image is an entry, none where that is not known yet (setsImage).
-	function namesThread(mutates self, process Count, thread Count, entry Option with EntryIndex = Option.none)
+	// namesThread gives a process the directory of a thread, whose image is an entry, outside the tree where that is not known yet (setsImage).
+	function namesThread(mutates self, process Count, thread Count, entry TreeEntry = TreeEntry.outsideTree)
 		let at = self.directoryIn(self.entryAt("/{processesName}/{process}/task"), name: "{thread}", permissions: listedMode, owner: modelUserId, listing: Listing.ofThread)
 		self.namesTaskFiles(at, tid: thread, whole: false, image: NodeBody.image(process, entry: entry.clone(), ended: false))
 	end 'namesThread'
 
-	// setsImage has a process and each of its threads run an image, none where its memory is gone.
-	function setsImage(mutates self, process Count, entry Option with EntryIndex)
+	// setsImage has a process and each of its threads run an image, outside the tree where its memory is gone.
+	function setsImage(mutates self, process Count, entry TreeEntry)
 		self.setsImageOf("/{processesName}/{process}", process: process, entry: entry)
 		for at in self.directory(self.entryAt("/{processesName}/{process}/task")).names.clone() 'threads'
 			self.setsImageOf("/{processesName}/{process}/task/{self.entry(at).name}", process: process, entry: entry)
@@ -572,12 +572,12 @@ type Tree
 	// threadLeavesImage is that a thread of a process has given up its memory. By that of the first, /proc shows the image of the process too
 	// (proc_exe_link of fs/proc/base.c).
 	function threadLeavesImage(mutates self, process Count, thread Count)
-		if thread == process then self.setsImageOf("/{processesName}/{process}", process: process, entry: Option.none)
-		self.setsImageOf("/{processesName}/{process}/task/{thread}", process: process, entry: Option.none)
+		if thread == process then self.setsImageOf("/{processesName}/{process}", process: process, entry: TreeEntry.outsideTree)
+		self.setsImageOf("/{processesName}/{process}/task/{thread}", process: process, entry: TreeEntry.outsideTree)
 	end 'threadLeavesImage'
 
-	function setsImageOf(mutates self, directory String, process Count, entry Option with EntryIndex)
-		self.bodied(self.entry(self.entryAt("{directory}/{imageName}")).node, body: NodeBody.image(process, entry: entry.clone(), ended: not entry.isSome()))
+	function setsImageOf(mutates self, directory String, process Count, entry TreeEntry)
+		self.bodied(self.entry(self.entryAt("{directory}/{imageName}")).node, body: NodeBody.image(process, entry: entry.clone(), ended: not entry.isInTree()))
 	end 'setsImageOf'
 
 	function namesTaskFiles(mutates self, at EntryIndex, tid Count, whole bool, consumes image NodeBody)
@@ -594,10 +594,9 @@ type Tree
 		let holder = self.entryAt("/{processesName}/{process}/fd")
 		var named = EntryIndexes.create(0)
 		for link in links 'links'
-			let before = self.childOf(holder, name: "{link.number}")
-			if before.isSome() 'again'
-				self.linkedAnew(self.entry(before.clone().unwrap()).node, link: link)
-				named.push(before.unwrap())
+			if let before = try self.childOf(holder, name: "{link.number}") 'again'
+				self.linkedAnew(self.entry(before).node, link: link)
+				named.push(before)
 				continue 'links'
 			end 'again'
 			named.push(self.madeIn(holder, name: "{link.number}", body: NodeBody.descriptor(link.clone()), permissions: link.permissions(), owner: modelUserId, now: realtimeEpochNanos))
@@ -607,7 +606,7 @@ type Tree
 			if slot >= entries.count() then panic("model: a name that the run has not made")
 			entries.get(slot).isNamed = named.contains(at)
 		end 'gone'
-		let place = self.namesOf(self.entry(holder).node).unwrap() as ElementIndex
+		let place = (try self.namesOf(self.entry(holder).node) otherwise panic("model: a directory of fds that has no names")) as ElementIndex
 		if place >= directories.count() then panic("model: a directory that the run has not made")
 		directories.get(place).names = named
 	end 'describes'
@@ -619,10 +618,10 @@ type Tree
 		nodes.get(slot).permissions = link.permissions()
 	end 'linkedAnew'
 
-	// descriptorAt is the link of an open file that an entry is, none of another file.
-	function descriptorAt(at EntryIndex) returns Option with DescriptorLink
+	// descriptorAt is the link of an open file that an entry is.
+	function descriptorAt(at EntryIndex) returns DescriptorLink throws Miss
 		return match self.nodeAt(at).body 'body'
-			descriptor(link) gives Option.some(link.clone())
+			descriptor(link) gives link.clone()
 			directory or
 			link or
 			image or
@@ -633,7 +632,7 @@ type Tree
 			systemProgram or
 			regular or
 			fixed or
-			own gives Option.none
+			own throws Miss.notFound
 		end 'body'
 	end 'descriptorAt'
 
@@ -643,17 +642,17 @@ type Tree
 		var rest = withoutSlashes(path, from: 0)
 		while rest != "" 'names'
 			let cut = nameEnd(rest)
-			at = self.childOf(at, name: rest.sliceBytes(0, endPos: cut).clone()).unwrap()
+			at = try self.childOf(at, name: rest.sliceBytes(0, endPos: cut).clone()) otherwise panic("model: the tree lacks the path {path}")
 			rest = withoutSlashes(rest, from: cut)
 		end 'names'
 		return at
 	end 'entryAt'
 
-	function childOf(holder EntryIndex, name String) returns Option with EntryIndex
+	function childOf(holder EntryIndex, name String) returns EntryIndex throws Miss
 		for at in self.directory(holder).names 'names'
-			if self.entry(at).name == name then return Option.some(at)
+			if self.entry(at).name == name then return at
 		end 'names'
-		return Option.none
+		throw Miss.notFound
 	end 'childOf'
 
 	// directoryIn is a new directory in one of the same file system, with its name there.
@@ -694,7 +693,7 @@ type Tree
 	// names gives a node one more name, in a directory, and is its entry.
 	function names(mutates self, holder EntryIndex, name String, node NodeIndex) returns EntryIndex
 		let at = self.entryMade(Entry.make(holder, name: name.clone(), node: node, isNamed: true))
-		let place = self.namesOf(self.entry(holder).node).unwrap() as ElementIndex
+		let place = (try self.namesOf(self.entry(holder).node) otherwise panic("model: a name in a file that is no directory")) as ElementIndex
 		if place >= directories.count() then panic("model: a directory that the run has not made")
 		directories.get(place).names.push(at)
 		self.countsName(node)
@@ -719,7 +718,7 @@ type Tree
 		if slot >= entries.count() then panic("model: a name that the run has not made")
 		entries.get(slot).isNamed = false
 		let holder = self.entry(self.entry(at).above).node
-		let place = self.namesOf(holder).unwrap() as ElementIndex
+		let place = (try self.namesOf(holder) otherwise panic("model: a name removed from a file that is no directory")) as ElementIndex
 		if place >= directories.count() then panic("model: a directory that the run has not made")
 		directories.get(place).loses(at)
 		self.written(holder, now: now)
@@ -844,10 +843,10 @@ type Tree
 		_ = exchange(nodes.get(slot).body, value: body)
 	end 'bodied'
 
-	// contentsOf is what has the bytes of a regular file, none of another.
-	function contentsOf(at NodeIndex) returns Option with ContentsIndex
+	// contentsOf is what has the bytes of a regular file.
+	function contentsOf(at NodeIndex) returns ContentsIndex throws Miss
 		return match self.node(at).body 'body'
-			regular(contents) gives Option.some(contents)
+			regular(contents) gives contents
 			directory or
 			link or
 			image or
@@ -858,7 +857,7 @@ type Tree
 			systemProgram or
 			fixed or
 			own or
-			descriptor gives Option.none
+			descriptor throws Miss.notFound
 		end 'body'
 	end 'contentsOf'
 
@@ -875,10 +874,10 @@ type Tree
 		return self.node(self.entry(at).node)
 	end 'nodeAt'
 
-	// namesOf is the place of a directory's names, none of another file.
-	function namesOf(at NodeIndex) returns Option with DirectoryIndex
+	// namesOf is the place of a directory's names.
+	function namesOf(at NodeIndex) returns DirectoryIndex throws Miss
 		return match self.node(at).body 'body'
-			directory(names) gives Option.some(names)
+			directory(names) gives names
 			link or
 			image or
 			ownProcess or
@@ -889,12 +888,16 @@ type Tree
 			regular or
 			fixed or
 			own or
-			descriptor gives Option.none
+			descriptor throws Miss.notFound
 		end 'body'
 	end 'namesOf'
 
+	function holdsNames(at NodeIndex) returns bool
+		return self.node(at).body.typeBits() == linuxModeDirectory
+	end 'holdsNames'
+
 	function isDirectory(at EntryIndex) returns bool
-		return self.namesOf(self.entry(at).node).isSome()
+		return self.holdsNames(self.entry(at).node)
 	end 'isDirectory'
 
 	function isDevice(at NodeIndex) returns bool
@@ -906,7 +909,7 @@ type Tree
 	end 'isLink'
 
 	function directory(at EntryIndex) returns borrowed Directory
-		return table.itemAt(directories, at: self.namesOf(self.entry(at).node).unwrap() as Count)
+		return table.itemAt(directories, at: (try self.namesOf(self.entry(at).node) otherwise panic("model: the names of a file that is no directory")) as Count)
 	end 'directory'
 
 	// lastOf walks a path but for its last name (link_path_walk), and leaves the walk at the directory that is to hold that.
@@ -940,7 +943,7 @@ type Tree
 	end 'lastOf'
 
 	// An inherited open keeps its entry even when another process takes the same pid.
-	function foreignView(at EntryIndex, process Count) returns Option with SyscallOutcome
+	function requireOwnView(at EntryIndex, process Count) throws SyscallOutcome
 		let usesCaller = match self.nodeAt(at).body 'body'
 			own(file, _) gives file.localView()
 			directory gives self.directory(at).listing == Listing.ofDescriptors
@@ -955,21 +958,22 @@ type Tree
 			fixed or
 			descriptor gives false
 		end 'body'
-		if not usesCaller or self.entry(at).above == self.entryAt("/{processesName}/{process}") then return Option.none
-		return Option.some(gapOf(GapKind.processes, what: "{self.pathOf(at)} of another process"))
-	end 'foreignView'
+		if not usesCaller or self.entry(at).above == self.entryAt("/{processesName}/{process}") then return
+		throw gapOf(GapKind.processes, what: "{self.pathOf(at)} of another process")
+	end 'requireOwnView'
 
 	// named is what a name names in the directory of a walk.
 	function named(walk Walk, name String) returns Named
-		let base = self.foreignView(walk.at, process: walk.asker.process)
-		if base.isSome() then return Named.refused(base.unwrap())
+		try self.requireOwnView(walk.at, process: walk.asker.process) otherwise (base) 'refused'
+			return Named.refused(base)
+		end 'refused'
 		if name == "" or name == "." then return Named.entry(walk.at)
 		if name == ".." then return Named.entry(self.entry(walk.at).above)
-		let found = self.childOf(walk.at, name: name)
-		if found.isSome() 'found'
-			let at = found.unwrap()
-			let refusal = self.foreignView(at, process: walk.asker.process)
-			return Named.refused(refusal.unwrap()) if refusal.isSome() else Named.entry(at)
+		if let found = try self.childOf(walk.at, name: name) 'found'
+			try self.requireOwnView(found, process: walk.asker.process) otherwise (refusal) 'refused'
+				return Named.refused(refusal)
+			end 'refused'
+			return Named.entry(found)
 		end 'found'
 		let directory = self.directory(walk.at)
 		// The conventional home of accounts with no home directory is absent from the model root.
@@ -984,9 +988,10 @@ type Tree
 	function taskNamed(root EntryIndex, name String) returns Named
 		for directory in self.directory(root).names 'processes'
 			if not self.isDirectory(directory) or self.directory(directory).listing != Listing.ofProcess then continue 'processes'
-			let threads = self.childOf(directory, name: "task").unwrap()
-			let task = self.childOf(threads, name: name)
-			if task.isSome() then return Named.entry(task.unwrap())
+			let threads = try self.childOf(directory, name: "task") otherwise panic("model: a process in /proc with no directory of threads")
+			if let task = try self.childOf(threads, name: name) 'task'
+				return Named.entry(task)
+			end 'task'
 		end 'processes'
 		return Named.refused(failure(linuxEnoent))
 	end 'taskNamed'
@@ -1004,20 +1009,20 @@ type Tree
 
 	// followed goes the way of a link that says path: by that, but for the links of /proc, which lead to their file whatever they say.
 	function followed(mutates walk Walk, link EntryIndex, path String, after String) returns Followed
-		let image = self.imageAt(link)
-		if image.isSome() then return Followed.entry(image.unwrap())
-		let descriptor = self.descriptorAt(link)
-		if not descriptor.isSome() then return goesBy(walk, path: path, after: after)
-		let entry = descriptor.unwrap().entry.clone()
-		if not entry.isSome() then return Followed.refused(gapOf(GapKind.files, what: "a way through the link to {path}, which no path names"))
-		let at = entry.unwrap()
-		let refusal = self.foreignView(at, process: walk.asker.process)
-		return Followed.refused(refusal.unwrap()) if refusal.isSome() else Followed.entry(at)
+		if let image = try self.imageAt(link) 'image'
+			return Followed.entry(image)
+		end 'image'
+		let descriptor = try self.descriptorAt(link) otherwise return goesBy(walk, path: path, after: after)
+		let at = try descriptor.entry.index() otherwise return Followed.refused(gapOf(GapKind.files, what: "a way through the link to {path}, which no path names"))
+		try self.requireOwnView(at, process: walk.asker.process) otherwise (refusal) 'refused'
+			return Followed.refused(refusal)
+		end 'refused'
+		return Followed.entry(at)
 	end 'followed'
 
-	function imageAt(at EntryIndex) returns Option with EntryIndex
+	function imageAt(at EntryIndex) returns EntryIndex throws Miss
 		return match self.nodeAt(at).body 'body'
-			image(_, entry, _) gives entry.clone()
+			image(_, entry, _) gives try entry.index()
 			directory or
 			link or
 			ownProcess or
@@ -1028,7 +1033,7 @@ type Tree
 			regular or
 			fixed or
 			own or
-			descriptor gives Option.none
+			descriptor throws Miss.notFound
 		end 'body'
 	end 'imageAt'
 
@@ -1050,10 +1055,10 @@ type Tree
 		end 'body'
 	end 'linkText'
 
-	function imageText(process Count, entry Option with EntryIndex, ended bool) returns LinkText
+	function imageText(process Count, entry TreeEntry, ended bool) returns LinkText
 		if ended then return LinkText.refused(failure(linuxEnoent))
-		if not entry.isSome() then return LinkText.refused(gapOf(GapKind.processes, what: "the image of process {process}"))
-		return LinkText.text(self.shownPath(entry.clone().unwrap()))
+		let at = try entry.index() otherwise return LinkText.refused(gapOf(GapKind.processes, what: "the image of process {process}"))
+		return LinkText.text(self.shownPath(at))
 	end 'imageText'
 
 	// shownPath is the path of an entry as the system shows it (d_path), which says so where its directory has the name no more.
@@ -1099,8 +1104,8 @@ type Tree
 		return "/" if path == "" else path
 	end 'pathOf'
 
-	// status is the status of a file, none of a directory of /proc, whose links are as many as the entries that its kernel has.
-	function status(at EntryIndex) returns Option with FileStatus
+	// status is the status of a file. It throws for a directory of /proc, whose links are as many as the entries that its kernel has.
+	function status(at EntryIndex) returns FileStatus throws Miss
 		let node = self.nodeAt(at)
 		var status = FileStatus.make(node.system.device(), inode: node.inode, mode: node.body.typeBits() or node.permissions)
 		status.links = node.links
@@ -1110,7 +1115,7 @@ type Tree
 		status.modified = node.modified
 		status.changed = node.changed
 		match node.body 'body'
-			directory(_) then return self.directoryStatus(at, status: status)
+			directory(_) then return try self.directoryStatus(at, status: status)
 			program(bytes) then status.takes(bytes)
 			systemProgram then status.takes(systemProgramBytes)
 			link(path) then status.size = path.byteLength()
@@ -1123,33 +1128,33 @@ type Tree
 			device(which) then status.special = which.number()
 			descriptor(_) then status.size = descriptorLinkBytes
 		end 'body'
-		return Option.some(status)
+		return status
 	end 'status'
 
 	// directoryStatus is the status of a directory, whose links are its own two and one of each directory in it, and none once it was removed.
-	function directoryStatus(at EntryIndex, status FileStatus) returns Option with FileStatus
+	function directoryStatus(at EntryIndex, status FileStatus) returns FileStatus throws Miss
 		let system = self.nodeAt(at).system
-		if system.isMade() then return Option.none
+		if system.isMade() then throw Miss.notFound
 		var whole = status.clone()
-		if not self.entry(at).isNamed then return Option.some(whole)
+		if not self.entry(at).isNamed then return whole
 		whole.links = 2
 		for below in self.directory(at).names 'entries'
 			if self.isDirectory(below) then whole.links = table.successor(whole.links)
 		end 'entries'
 		if system.isInMemory() 'inMemory'
 			whole.size = ir.wrapMul(ir.wrapAdd(self.directory(at).names.count(), b: 2), b: memoryNameBytes)
-			return Option.some(whole)
+			return whole
 		end 'inMemory'
 		whole.takes(diskDirectoryBytes)
-		return Option.some(whole)
+		return whole
 	end 'directoryStatus'
 end 'Tree'
 
 // describedText is what the link of an open file says.
 function describedText(link DescriptorLink) returns LinkText
 	return match link.text 'text'
-		some(text) gives LinkText.text(text.clone())
-		none gives LinkText.refused(gapOf(GapKind.files, what: "the link of the fd {link.number}, of a kind of file that the model has no name for"))
+		named(text) gives LinkText.text(text.clone())
+		unnamed gives LinkText.refused(gapOf(GapKind.files, what: "the link of the fd {link.number}, of a kind of file that the model has no name for"))
 	end 'text'
 end 'describedText'
 

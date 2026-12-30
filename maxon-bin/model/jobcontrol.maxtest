@@ -18,7 +18,7 @@ test 'a stop interrupts every worker and a blocked continue still resumes them'
 	store64(m.memory, address: scratch, value: 42)
 	m.thread.sigmask = pendingBit(resume)
 	let peer = placeOf(m.system.threads.count())
-	var sleeper = waiting(table.successor(pid), deadline: Deadline.none)
+	var sleeper = waiting(table.successor(pid), deadline: Deadline.endless)
 	sleeper.sigmask = m.thread.sigmask
 	m.addThread(sleeper, index: peer)
 	m.switchTo(mainThread)
@@ -30,13 +30,13 @@ test 'a stop interrupts every worker and a blocked continue still resumes them'
 	Expect.isFalse(m.enterRunningProcess(m.processAt))
 	Expect.isFalse(m.thread.runnable())
 	Expect.isFalse(table.itemAt(m.system.threads, at: peer as Count).runnable())
-	Expect.isTrue(table.itemAt(m.system.threads, at: peer as Count).broken.isSome())
+	Expect.isTrue(table.itemAt(m.system.threads, at: peer as Count).broken.isBroken())
 	m.switchTo(mainThread)
 	Expect.isTrue(m.thread.runnable())
 	_ = m.thread.waitEnded()
 	Expect.isTrue(m.taskLine(worker, file: OwnFile.status, whole: true).contains("State:\tT (stopped)"))
 	let bit = pendingBit(notify)
-	Expect.equal(m.takenAmong(bit).unwrap().signal, expected: notify)
+	Expect.equal((try m.takenAmong(bit) otherwise panic("the signal of the notification is not pending")).signal, expected: notify)
 	try expectWaitInfo(m, kind: linuxIdPid, id: pid, options: linuxWaitExited or linuxWaitNoHang, pid: 0, cause: 0, status: 0)
 	let stopped = try stop shl waitExitShift otherwise panic("stop signal outside wait status")
 	try expectJobEvent(m, pid: pid, options: linuxWaitStopped, cause: linuxChildStopped, signal: stop, status: stopped or waitSignalMask)
@@ -45,7 +45,9 @@ test 'a stop interrupts every worker and a blocked continue still resumes them'
 	action.flags = action.flags or linuxSaNocldstop
 	m.process.setAction(notify, action: action)
 	try expectDone(m, number: linuxSysKill, args: [pid, resume] as Words, expected: 0)
-	Expect.isFalse(m.takenAmong(bit).isSome())
+	if let again = try m.takenAmong(bit) 'again'
+		panic("the signal {again.signal} is still pending")
+	end 'again'
 	try expectJobEvent(m, pid: pid, options: linuxWaitContinued, cause: linuxChildContinued, signal: resume, status: continuedStatus)
 	m.switchTo(worker)
 	Expect.isTrue(m.enterRunningProcess(m.processAt))
@@ -63,7 +65,9 @@ test 'a continue cancels an undelivered stop and only kill can end the stopped g
 	try expectDone(m, number: linuxSysKill, args: [pid, stop] as Words, expected: 0)
 	try expectDone(m, number: linuxSysKill, args: [pid, resume] as Words, expected: 0)
 	m.switchTo(worker)
-	Expect.isFalse(m.taken().isSome())
+	if let taken = try m.taken() 'taken'
+		panic("a continue left the signal {taken.signal} pending")
+	end 'taken'
 	try expectDone(m, number: linuxSysKill, args: [pid, stop] as Words, expected: 0)
 	m.signalAtStart()
 	Expect.isFalse(m.thread.runnable())

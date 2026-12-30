@@ -71,40 +71,95 @@ type NightSeeds
 	end 'make'
 end 'NightSeeds'
 
-// Night is a lane's nightly job: where it runs, the flags after the lane's own, the seeds of a night (none for a lane that takes
-// no seed) and the job's bound in minutes.
+// Night is a lane's nightly job: where it runs, the flags after the lane's own, the seeds of a night (seedless for a lane that
+// takes no seed) and the job's bound in minutes.
 type Night
 	var hosts as NightlyHosts
 	var flags as StringArray
-	var seeds as Option with NightSeeds
+	var seeds as SeedsSaid
 	var minutes as Count
 
-	static function make(hosts NightlyHosts, consumes flags StringArray, consumes seeds Option with NightSeeds, minutes Count) returns Night
+	static function make(hosts NightlyHosts, consumes flags StringArray, consumes seeds SeedsSaid, minutes Count) returns Night
 		return Night{hosts: hosts, flags: flags, seeds: seeds, minutes: minutes}
 	end 'make'
 
-	// count is how many seeds a night has, none for a lane that takes no seed.
-	function count() returns Option with Count
+	// count is how many seeds a night has, a miss for a lane that takes no seed.
+	function count() returns Count throws Miss
 		return match seeds 'seeds'
-			some(held) gives Option.some(held.count)
-			none gives Option.none
+			seeded(held) gives held.count
+			seedless throws Miss.notFound
 		end 'seeds'
 	end 'count'
+
+	function isSeeded() returns bool
+		return match seeds 'seeds'
+			seeded(_) gives true
+			seedless gives false
+		end 'seeds'
+	end 'isSeeded'
 end 'Night'
 
-// Lane is a row of the table. first is the gate's first seed, none for a lane that takes no seed.
+// GateSeed is the gate's first seed of a lane, or seedless for a lane that takes no seed.
+union GateSeed
+	seedless
+	from(first Count)
+
+	function isSeeded() returns bool
+		return match self 'seed'
+			seedless gives false
+			from(_) gives true
+		end 'seed'
+	end 'isSeeded'
+
+	// seed is for a caller that has found the lane seeded.
+	function seed() returns Count
+		return match self 'found'
+			seedless gives panic("fuzzlanes: a lane with no seed")
+			from(first) gives first
+		end 'found'
+	end 'seed'
+end 'GateSeed'
+
+// SeedsSaid are the seeds of a night, or seedless for a lane that takes no seed.
+union SeedsSaid
+	seedless
+	seeded(seeds NightSeeds)
+end 'SeedsSaid'
+
+// NightSaid is the nightly job of a lane, or never for a lane with none.
+union NightSaid
+	never
+	nightly(night Night)
+
+	function isNightly() returns bool
+		return match self 'night'
+			never gives false
+			nightly(_) gives true
+		end 'night'
+	end 'isNightly'
+
+	// held is for a caller that has found the lane nightly.
+	function held() returns Night
+		return match self 'night'
+			never gives panic("fuzzlanes: a lane with no night")
+			nightly(night) gives night.clone()
+		end 'night'
+	end 'held'
+end 'NightSaid'
+
+// Lane is a row of the table. first is the gate's first seed, seedless for a lane that takes no seed.
 type Lane
 	var name as String
 	var counts as bool
 	var ownProcessors as bool
 	var gateFlags as StringArray
-	var first as Option with Count
+	var first as GateSeed
 	var gateCount as Count
 	var gateHosts as GateHosts
-	var night as Option with Night
+	var night as NightSaid
 	var line as Count
 
-	static function make(consumes name String, counts bool, ownProcessors bool, consumes gateFlags StringArray, consumes first Option with Count, gateCount Count, gateHosts GateHosts, consumes night Option with Night, line Count) returns Lane
+	static function make(consumes name String, counts bool, ownProcessors bool, consumes gateFlags StringArray, consumes first GateSeed, gateCount Count, gateHosts GateHosts, consumes night NightSaid, line Count) returns Lane
 		return Lane{name: name, counts: counts, ownProcessors: ownProcessors, gateFlags: gateFlags, first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, line: line}
 	end 'make'
 
@@ -129,17 +184,17 @@ type Lane
 	// gateWords are the words of the command of the lane's gate step.
 	function gateWords() returns StringArray
 		var words = self.runFlags(gateFlags)
-		if first.isSome() then words.push("--seed={first.clone().unwrap()}")
+		if first.isSeeded() then words.push("--seed={first.seed()}")
 		words.push("--count={gateCount}")
 		return words
 	end 'gateWords'
 
 	// hasOneShard is whether the lane's night runs in one shard.
 	function hasOneShard() returns bool
-		if not night.isSome() then return false
-		return match night.clone().unwrap().seeds 'seeds'
-			some(held) gives held.inOneShard
-			none gives false
+		if not night.isNightly() then return false
+		return match night.held().seeds 'seeds'
+			seeded(held) gives held.inOneShard
+			seedless gives false
 		end 'seeds'
 	end 'hasOneShard'
 
@@ -245,44 +300,46 @@ function readLane(row tsv.Row) returns Lane throws FuzzLanesError
 	let counts = try choiceOf(row, at: countsColumn, first: yesWord, second: noWord)
 	if name == standardLane and not counts then throw FuzzLanesError.uncountedStandard(row.line)
 	let ownProcessors = try choiceOf(row, at: ownProcessorsColumn, first: yesWord, second: noWord)
-	let first = try optionalNumber(row, at: gateFirstColumn)
+	var first = GateSeed.seedless
+	if row.writes(gateFirstColumn) then first = GateSeed.from(try numberAt(row, at: gateFirstColumn))
 	let gateCount = try numberAt(row, at: gateCountColumn)
 	let gateHosts = try gateHostsOf(row)
-	let night = try nightOf(row, seeded: first.isSome(), ownProcessors: ownProcessors)
+	var night = NightSaid.never
+	if row.writes(nightlyHostsColumn) 'nightly'
+		night = NightSaid.nightly(try nightOf(row, seeded: first.isSeeded(), ownProcessors: ownProcessors))
+	end 'nightly' else 'never'
+		for column in [nightlyFlagsColumn, nightlyCountColumn, nightlyShardsColumn, nightlyMinutesColumn] 'unwanted'
+			if row.writes(column) then throw FuzzLanesError.nightlyUnwanted(row.line, column: columnName(column))
+		end 'unwanted'
+	end 'never'
 	return Lane.make(name, counts: counts, ownProcessors: ownProcessors, gateFlags: tsv.words(row.column(gateFlagsColumn)), first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, line: row.line)
 end 'readLane'
 
-// nightOf is the nightly job of a row, none where nightly-hosts is none; seeded is whether the lane takes a seed, and ownProcessors
+// nightOf is the nightly job of a row whose nightly-hosts is written; seeded is whether the lane takes a seed, and ownProcessors
 // whether it spreads a run over the processors itself.
-function nightOf(row tsv.Row, seeded bool, ownProcessors bool) returns Option with Night throws FuzzLanesError
-	let word = row.column(nightlyHostsColumn)
-	if word == tsv.noneCell 'never'
-		for column in [nightlyFlagsColumn, nightlyCountColumn, nightlyShardsColumn, nightlyMinutesColumn] 'unwanted'
-			if row.column(column) != tsv.noneCell then throw FuzzLanesError.nightlyUnwanted(row.line, column: columnName(column))
-		end 'unwanted'
-		return Option.none
-	end 'never'
+function nightOf(row tsv.Row, seeded bool, ownProcessors bool) returns Night throws FuzzLanesError
 	let hosts = try nightlyHostsOf(row)
 	if row.column(nightlyMinutesColumn) == tsv.noneCell then throw FuzzLanesError.nightlyMissing(row.line, column: columnName(nightlyMinutesColumn))
 	let minutes = try numberAt(row, at: nightlyMinutesColumn)
 	if minutes <= buildMinutes then throw FuzzLanesError.shortBound(row.line, minutes: minutes)
-	let count = try optionalNumber(row, at: nightlyCountColumn)
-	if count.isSome() != seeded then throw FuzzLanesError.seedless(row.line, first: row.column(gateFirstColumn), count: row.column(nightlyCountColumn))
-	let seeds = try nightSeedsOf(row, count: count, ownProcessors: ownProcessors)
-	return Option.some(Night.make(hosts, flags: tsv.words(row.column(nightlyFlagsColumn)), seeds: seeds, minutes: minutes))
+	var seeds = SeedsSaid.seedless
+	if row.writes(nightlyCountColumn) 'counted'
+		let count = try numberAt(row, at: nightlyCountColumn)
+		if not seeded then throw FuzzLanesError.seedless(row.line, first: row.column(gateFirstColumn), count: row.column(nightlyCountColumn))
+		seeds = SeedsSaid.seeded(try nightSeedsOf(row, count: count, ownProcessors: ownProcessors))
+	end 'counted' else 'uncounted'
+		if seeded then throw FuzzLanesError.seedless(row.line, first: row.column(gateFirstColumn), count: row.column(nightlyCountColumn))
+		if row.writes(nightlyShardsColumn) then throw FuzzLanesError.shardless(row.line, column: columnName(nightlyShardsColumn))
+	end 'uncounted'
+	return Night.make(hosts, flags: tsv.words(row.column(nightlyFlagsColumn)), seeds: seeds, minutes: minutes)
 end 'nightOf'
 
 // nightSeedsOf are the seeds of a row's night, of which its nightly-count says how many.
-function nightSeedsOf(row tsv.Row, consumes count Option with Count, ownProcessors bool) returns Option with NightSeeds throws FuzzLanesError
-	let shardless = row.column(nightlyShardsColumn) == tsv.noneCell
-	if not count.isSome() 'seedless'
-		if not shardless then throw FuzzLanesError.shardless(row.line, column: columnName(nightlyShardsColumn))
-		return Option.none
-	end 'seedless'
-	if shardless then throw FuzzLanesError.nightlyMissing(row.line, column: columnName(nightlyShardsColumn))
+function nightSeedsOf(row tsv.Row, count Count, ownProcessors bool) returns NightSeeds throws FuzzLanesError
+	if not row.writes(nightlyShardsColumn) then throw FuzzLanesError.nightlyMissing(row.line, column: columnName(nightlyShardsColumn))
 	let inOneShard = try choiceOf(row, at: nightlyShardsColumn, first: oneShardWord, second: eachShardWord)
 	if inOneShard and not ownProcessors then throw FuzzLanesError.oneShard(row.line)
-	return Option.some(NightSeeds.make(count.unwrap(), inOneShard: inOneShard))
+	return NightSeeds.make(count, inOneShard: inOneShard)
 end 'nightSeedsOf'
 
 function columnName(column Count) returns String
@@ -300,11 +357,6 @@ function numberAt(row tsv.Row, at Count) returns Count throws FuzzLanesError
 		throw FuzzLanesError.cell(error)
 	end 'refused'
 end 'numberAt'
-
-function optionalNumber(row tsv.Row, at Count) returns Option with Count throws FuzzLanesError
-	if row.column(at) == tsv.noneCell then return Option.none
-	return Option.some(try numberAt(row, at: at))
-end 'optionalNumber'
 
 function gateHostsOf(row tsv.Row) returns GateHosts throws FuzzLanesError
 	let word = row.column(gateHostsColumn)

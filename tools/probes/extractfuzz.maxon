@@ -3,6 +3,18 @@
 // to leave the tree as it was, and an extraction has to give the tree that the model of `extractmodel` gives. The zip part
 // extracts such an archive too, as a zip.
 
+union Extraction
+	completed
+	refused(value ExtractError)
+
+	function wasRefused() returns bool
+		return match self 'state'
+			completed gives false
+			refused gives true
+		end 'state'
+	end 'wasRefused'
+end 'Extraction'
+
 typealias PackedTar = TarReader with PackedSource
 
 typealias MemoryZipReader = ZipReader with BytesSource
@@ -286,9 +298,8 @@ end 'drawnArchiveEntry'
 
 function drawnSymbolicLink(mutates random SeededRandom, name String) returns HeldKind
 	var depth = 0 as Count
-	match componentsOf(name) 'name'
-		some(components) then depth = components.count() - 1 if components.count() > 0 else 0 as Count
-		none then break
+	if let components = try componentsOf(name) 'name'
+		depth = components.count() - 1 if components.count() > 0 else 0 as Count
 	end 'name'
 	return HeldKind.symbolicLink(drawnLinkText(random, depth: depth))
 end 'drawnSymbolicLink'
@@ -434,8 +445,8 @@ function listingRead(consumes bytes ByteArray, format DataFormat) returns Listin
 			break 'entries'
 		end 'faulted'
 		match consumes next 'next'
-			some(entry) then listEntry(reader, entry: entry, listing: listing)
-			none then break 'entries'
+			entry(entry) then listEntry(reader, entry: entry, listing: listing)
+			ended then break 'entries'
 		end 'next'
 	end 'entries'
 	return listing
@@ -579,7 +590,7 @@ function zipSpecOf(entry DrawnEntry, mutates random SeededRandom) returns ZipSpe
 	if spec.word == EntryWord.directory then name.push(slashByte)
 	spec.name = name
 	spec.mode = entry.mode
-	if chance(random, percent: 70) then spec.stamp = MaybeZipSeconds.some(drawnStamp(random))
+	if chance(random, percent: 70) then spec.stamp = ZipStamp.stamped(drawnStamp(random))
 	drawnDos(spec, random: random)
 	return spec
 end 'zipSpecOf'
@@ -599,45 +610,49 @@ function drawnZipCase(mutates random SeededRandom, host HostFiles) returns Extra
 end 'drawnZipCase'
 
 // extractionOf extracts an archive, and gives the error where the library refuses it.
-function extractionOf(consumes bytes ByteArray, format DataFormat, into FilePath, limits ArchiveLimits, existing ExistingFiles) returns Option with ExtractError
-	return match format 'format'
-		tar gives extractedBy(PackedTar.over(PackedSource.over(bytes, isZipped: false)), into: into, limits: limits, existing: existing)
-		tarGzip gives extractedBy(PackedTar.over(PackedSource.over(bytes, isZipped: true)), into: into, limits: limits, existing: existing)
-		zip gives extractedBy(MemoryZipReader.over(BytesSource.over(bytes)), into: into, limits: limits, existing: existing)
+function extractionOf(consumes bytes ByteArray, format DataFormat, into FilePath, limits ArchiveLimits, existing ExistingFiles) throws ExtractError
+	match format 'format'
+		tar then try extractedBy(PackedTar.over(PackedSource.over(bytes, isZipped: false)), into: into, limits: limits, existing: existing)
+		tarGzip then try extractedBy(PackedTar.over(PackedSource.over(bytes, isZipped: true)), into: into, limits: limits, existing: existing)
+		zip then try extractedBy(MemoryZipReader.over(BytesSource.over(bytes)), into: into, limits: limits, existing: existing)
 		deflate or
 		gzip panic("extractionOf: {format.name} is no archive")
 	end 'format'
 end 'extractionOf'
 
-function extractedBy(consumes reader R, into FilePath, limits ArchiveLimits, existing ExistingFiles) uses R returns Option with ExtractError where R implements ArchiveReader, R implements Droppable
+function extractedBy(consumes reader R, into FilePath, limits ArchiveLimits, existing ExistingFiles) uses R throws ExtractError where R implements ArchiveReader, R implements Droppable
 	var held = reader
-	try Archive.extractFrom(held, into: into, limits: limits, existing: existing) otherwise (e) 'refused'
-		return Option.some(e)
-	end 'refused'
-	return Option.none
+	try Archive.extractFrom(held, into: into, limits: limits, existing: existing)
 end 'extractedBy'
 
-// The model's word for why the library refused, or none for an error that no extraction here comes to: a tree is on the file
+// The model's word for why the library refused, throwing for an error that no extraction here comes to: a tree is on the file
 // system of temporary files, which moves a file without replacing another, and no other program puts anything in it or in the
 // private directory, so that all that was moved can be put back.
-function givenRefusal(error ExtractError) returns Option with ExtractRefusal
+function givenRefusal(error ExtractError) returns ExtractRefusal throws Miss
 	return match error 'error'
-		archive gives Option.some(ExtractRefusal.archive)
-		duplicate gives Option.some(ExtractRefusal.duplicate)
-		behindLink gives Option.some(ExtractRefusal.behindLink)
-		targetMissing gives Option.some(ExtractRefusal.targetMissing)
-		linkLeaves gives Option.some(ExtractRefusal.linkLeaves)
-		nameRefused gives Option.some(ExtractRefusal.nameRefused)
-		uncreated gives Option.some(ExtractRefusal.uncreated)
-		inTheWay gives Option.some(ExtractRefusal.inTheWay)
-		tooLarge gives Option.some(ExtractRefusal.tooLarge)
-		tooManyEntries gives Option.some(ExtractRefusal.tooManyEntries)
+		archive gives ExtractRefusal.archive
+		duplicate gives ExtractRefusal.duplicate
+		behindLink gives ExtractRefusal.behindLink
+		targetMissing gives ExtractRefusal.targetMissing
+		linkLeaves gives ExtractRefusal.linkLeaves
+		nameRefused gives ExtractRefusal.nameRefused
+		uncreated gives ExtractRefusal.uncreated
+		inTheWay gives ExtractRefusal.inTheWay
+		tooLarge gives ExtractRefusal.tooLarge
+		tooManyEntries gives ExtractRefusal.tooManyEntries
 		unfitFileSystem or
 		unrestored or
 		leftover or
-		uncleared gives Option.none
+		uncleared throws Miss.notFound
 	end 'error'
 end 'givenRefusal'
+
+function modelledRefusal(error ExtractError) returns bool
+	if let found = try givenRefusal(error) 'present'
+		return true
+	end 'present'
+	return false
+end 'modelledRefusal'
 
 let shownDifferences = 4 as Count
 
@@ -657,10 +672,10 @@ function differing(expected StringArray, found StringArray) returns String
 end 'differing'
 
 // holdExtraction holds what an extraction into `into` did with the tree `before` to the model's verdict.
-function holdExtraction(answer Option with ExtractError, verdict ModelVerdict, before FileTree, after FileTree, into String, what String, mutates faults StringArray)
+function holdExtraction(answer Extraction, verdict ModelVerdict, before FileTree, after FileTree, into String, what String, mutates faults StringArray)
 	match answer 'answer'
-		some(error) then holdRefused(error, verdict: verdict, before: before, after: after, what: what, faults: faults)
-		none then holdDone(verdict, before: before, after: after, into: into, what: what, faults: faults)
+		refused(error) then holdRefused(error, verdict: verdict, before: before, after: after, what: what, faults: faults)
+		completed then holdDone(verdict, before: before, after: after, into: into, what: what, faults: faults)
 	end 'answer'
 end 'holdExtraction'
 
@@ -670,9 +685,8 @@ end 'threwText'
 
 function holdRefused(error ExtractError, verdict ModelVerdict, before FileTree, after FileTree, what String, mutates faults StringArray)
 	holdUntouched(error, before: before, after: after, what: what, faults: faults)
-	match givenRefusal(error) 'refusal'
-		some(refusal) then holdVerdict(refusal, verdict: verdict, threw: threwText(what, error: error), faults: faults)
-		none then break
+	if let refusal = try givenRefusal(error) 'refusal'
+		holdVerdict(refusal, verdict: verdict, threw: threwText(what, error: error), faults: faults)
 	end 'refusal'
 end 'holdRefused'
 
@@ -713,16 +727,16 @@ end 'linesOutside'
 
 // What is held of an extraction that the model does not judge: a refusal leaves the tree, and no extraction touches what
 // is outside or leaves its private directory.
-function holdUnjudged(answer Option with ExtractError, before FileTree, after FileTree, into String, what String, mutates faults StringArray)
+function holdUnjudged(answer Extraction, before FileTree, after FileTree, into String, what String, mutates faults StringArray)
 	match answer 'answer'
-		some(error) then holdUntouched(error, before: before, after: after, what: what, faults: faults)
-		none then holdInside(before, after: after, into: into, what: what, faults: faults)
+		refused(error) then holdUntouched(error, before: before, after: after, what: what, faults: faults)
+		completed then holdInside(before, after: after, into: into, what: what, faults: faults)
 	end 'answer'
 end 'holdUnjudged'
 
 function holdUntouched(error ExtractError, before FileTree, after FileTree, what String, mutates faults StringArray)
 	let threw = threwText(what, error: error)
-	if not givenRefusal(error).isSome() then faults.push("{threw}, which nothing in a sound system comes to")
+	if not modelledRefusal(error) then faults.push("{threw}, which nothing in a sound system comes to")
 	if after.lines() != before.lines() then faults.push("{threw} and left the tree otherwise: {differing(before.lines(), found: after.lines())}")
 end 'holdUntouched'
 
@@ -798,18 +812,19 @@ function countedWords(format DataFormat) returns String
 	return "zip extractions" if format == DataFormat.zip else "extractions"
 end 'countedWords'
 
-function countAnswer(answer Option with ExtractError, words String, mutates tally Tally)
+function countAnswer(answer Extraction, words String, mutates tally Tally)
 	match answer 'answer'
-		some(error) then countRefused(error, words: words, tally: tally)
-		none then tally.count("{words} done")
+		refused(error) then countRefused(error, words: words, tally: tally)
+		completed then tally.count("{words} done")
 	end 'answer'
 end 'countAnswer'
 
 function countRefused(error ExtractError, words String, mutates tally Tally)
-	match givenRefusal(error) 'refusal'
-		some(refusal) then tally.count("{words} refused: {refusal.name}")
-		none then tally.count("{words} that came to no end")
-	end 'refusal'
+	if let refusal = try givenRefusal(error) 'refusal'
+		tally.count("{words} refused: {refusal.name}")
+	end 'refusal' else 'none'
+		tally.count("{words} that came to no end")
+	end 'none'
 end 'countRefused'
 
 // checkExtraction extracts a case into its tree made anew with one rule, and a second time with `replace` where that
@@ -832,7 +847,10 @@ function checkExtractionIn(one ExtractionCase, top FilePath, existing ExistingFi
 	let verdict = verdictOf(one.listing, tree: before, into: holding, host: host, limits: one.limits, existing: existing)
 	let judged = isModelled(one.listing)
 	let found = run.faults.count()
-	let answer = extractionOf(one.bytes.clone(), format: one.format, into: into, limits: one.limits, existing: existing)
+	var answer = Extraction.completed
+	try extractionOf(one.bytes.clone(), format: one.format, into: into, limits: one.limits, existing: existing) otherwise (error) 'refused'
+		answer = Extraction.refused(error)
+	end 'refused'
 	let after = try pictureOf(top, foldsCase: host.foldsCase)
 	if judged 'first'
 		holdExtraction(answer, verdict: verdict, before: before, after: after, into: holding, what: what, faults: run.faults)
@@ -841,7 +859,7 @@ function checkExtractionIn(one ExtractionCase, top FilePath, existing ExistingFi
 		run.tally.count("{countedWords(one.format)} that the model does not judge")
 	end 'other'
 	countAnswer(answer, words: countedWords(one.format), tally: run.tally)
-	if not answer.isSome() 'done'
+	if not answer.wasRefused() 'done'
 		// The model's tree knows which links the archive made.
 		var first = after.clone()
 		match verdict 'verdict'
@@ -858,7 +876,10 @@ end 'checkExtractionIn'
 function checkSecond(one ExtractionCase, top FilePath, first FileTree, firstPicture FileTree, existing ExistingFiles, host HostFiles, mutates faults StringArray) throws Failure
 	let holding = one.shape.holding()
 	let what = "a second extraction of a {one.format.name} with replace after one with {existing.name} into a {one.shape.name} directory"
-	let answer = extractionOf(one.bytes.clone(), format: one.format, into: top.join(one.shape.given()), limits: one.limits, existing: ExistingFiles.replace)
+	var answer = Extraction.completed
+	try extractionOf(one.bytes.clone(), format: one.format, into: top.join(one.shape.given()), limits: one.limits, existing: ExistingFiles.replace) otherwise (error) 'refused'
+		answer = Extraction.refused(error)
+	end 'refused'
 	let after = try pictureOf(top, foldsCase: host.foldsCase)
 	if isModelled(one.listing) 'judged'
 		let verdict = verdictOf(one.listing, tree: first, into: holding, host: host, limits: one.limits, existing: ExistingFiles.replace)

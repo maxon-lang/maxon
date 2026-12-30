@@ -1634,7 +1634,7 @@ error E3017: specs/promise-must-use/error.the-set-of-an-element-with-a-promise-o
 ```
 
 <!-- test: error.an-option-of-a-promise-assigned-over-or-left-at-a-return-is-refused -->
-The assignment of `Option.none` drops the promise the option holds, and so does the return.
+The assignment of `Slot.none` drops the promise the slot holds, and so does the return.
 
 ```maxon
 typealias Digit = int(0 to 99)
@@ -1659,17 +1659,29 @@ function make(code Digit) returns Resp
 end 'make'
 
 function main() returns ExitCode
-	var o = Option.some(async make(1)) as Option with P
+	var o = Slot.some(async make(1)) as Slot with P
 	let x = o.isSome()
-	o = Option.none
+	o = Slot.none
 	print("{x}\n")
 	print("done\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'slot'
+			some(_) gives true
+			none gives false
+		end 'slot'
+	end 'isSome'
+end 'Slot'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.an-option-of-a-promise-assigned-over-or-left-at-a-return-is-refused.maxon:26:2: this assignment drops the value that 'o' holds, but 'Option with (Promise with Resp)' cannot be dropped ('Option with (Promise with Resp)' holds 'Promise with Resp' in the payload 'value' of its case 'some'; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor); `await` the promise and end the value it gives, or move it on
-error E3919: specs/promise-must-use/error.an-option-of-a-promise-assigned-over-or-left-at-a-return-is-refused.maxon:29:2: 'o' still holds its value at this 'return', which drops it, but 'Option with (Promise with Resp)' cannot be dropped ('Option with (Promise with Resp)' holds 'Promise with Resp' in the payload 'value' of its case 'some'; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor); `await` the promise and end the value it gives, or move it on
+error E3919: specs/promise-must-use/error.an-option-of-a-promise-assigned-over-or-left-at-a-return-is-refused.maxon:26:2: this assignment drops the value that 'o' holds, but 'Slot with (Promise with Resp)' cannot be dropped ('Slot with (Promise with Resp)' holds 'Promise with Resp' in the payload 'value' of its case 'some'; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor); `await` the promise and end the value it gives, or move it on
+error E3919: specs/promise-must-use/error.an-option-of-a-promise-assigned-over-or-left-at-a-return-is-refused.maxon:29:2: 'o' still holds its value at this 'return', which drops it, but 'Slot with (Promise with Resp)' cannot be dropped ('Slot with (Promise with Resp)' holds 'Promise with Resp' in the payload 'value' of its case 'some'; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor); `await` the promise and end the value it gives, or move it on
 ```
 
 <!-- test: an-array-of-promises-walked-by-drain-needs-no-drop-empty -->

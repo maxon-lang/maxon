@@ -572,7 +572,7 @@ function main() returns ExitCode
 	holdAndDrop(try child.processId() otherwise return 4)
 	child.closeStdin()
 	let status = try child.wait() otherwise return 8
-	print("ended {status.exitCode().unwrap()}\n")
+	print("ended {codeOfExit(status)}\n")
 	child.release()
 	return 0
 end 'main'
@@ -582,6 +582,14 @@ function holdAndDrop(pid Pid)
 	let seized = __ManagedHeldThreads.open(pid as RegisterWord, pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
 	_ = seized.add(pid as RegisterWord)
 end 'holdAndDrop'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 ended 3
@@ -852,7 +860,7 @@ function main() returns ExitCode
 		child.release()
 		return 5
 	end 'unended'
-	print("the child ended with {status.exitCode().unwrap()}\n")
+	print("the child ended with {codeOfExit(status)}\n")
 	child.release()
 	return 0
 end 'main'
@@ -882,51 +890,49 @@ end 'isItsOwn'
 function nextThreadBlock(mutates port DebugPort) returns DebuggeeAddress
 	while true 'events'
 		_ = port.continueEvent(DebugDisposition.handled)
-		let found = blockOf(port.waitEvent(EventBudgetMs))
-		if found.isSome() then return found.unwrap()
+		match port.waitEvent(EventBudgetMs) 'event'
+			threadCreated(_, _, _, threadBase) then return threadBase
+			timedOut panic("the child raised no debug event within the budget")
+			processCreated or
+			threadExited or
+			processExited or
+			libraryLoaded or
+			exception or
+			other then continue 'events'
+		end 'event'
 	end 'events'
 	panic("the wait for a thread ended")
 end 'nextThreadBlock'
-
-function blockOf(event DebugPortEvent) returns Option with DebuggeeAddress
-	return match event 'event'
-		threadCreated(_, _, _, threadBase) gives Option.some(threadBase)
-		timedOut panic("the child raised no debug event within the budget")
-		processCreated or
-		threadExited or
-		processExited or
-		libraryLoaded or
-		exception or
-		other gives Option.none
-	end 'event'
-end 'blockOf'
 
 // terminated ends the child and answers the events up to its end, whose exit code it gives.
 function terminated(mutates port DebugPort, process DebugHandle) returns DebuggeeExitCode
 	if not port.terminate(process, exitCode: TerminatedCode) then panic("the child was not terminated")
 	while true 'events'
 		_ = port.continueEvent(DebugDisposition.handled)
-		let exit = exitOf(port.waitEvent(EventBudgetMs))
-		if exit.isSome() 'exited'
-			_ = port.continueEvent(DebugDisposition.handled)
-			return exit.unwrap()
-		end 'exited'
+		var code as DebuggeeExitCode
+		match port.waitEvent(EventBudgetMs) 'event'
+			processExited(_, exitCode) then code = exitCode
+			timedOut panic("the child raised no debug event within the budget")
+			processCreated or
+			threadCreated or
+			threadExited or
+			libraryLoaded or
+			exception or
+			other then continue 'events'
+		end 'event'
+		_ = port.continueEvent(DebugDisposition.handled)
+		return code
 	end 'events'
 	panic("the wait for the end ended")
 end 'terminated'
 
-function exitOf(event DebugPortEvent) returns Option with DebuggeeExitCode
-	return match event 'event'
-		processExited(_, exitCode) gives Option.some(exitCode)
-		timedOut panic("the child raised no debug event within the budget")
-		processCreated or
-		threadCreated or
-		threadExited or
-		libraryLoaded or
-		exception or
-		other gives Option.none
-	end 'event'
-end 'exitOf'
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 first thread true; break-in true; next thread true; ended with 7
@@ -981,7 +987,7 @@ function main() returns ExitCode
 		child.release()
 		return 5
 	end 'unended'
-	print("the child ended with {status.exitCode().unwrap()}\n")
+	print("the child ended with {codeOfExit(status)}\n")
 	child.release()
 	return 0
 end 'main'
@@ -990,27 +996,30 @@ end 'main'
 function exitAfter(mutates port DebugPort) returns DebuggeeExitCode
 	while true 'events'
 		_ = port.continueEvent(DebugDisposition.handled)
-		let exit = exitOf(port.waitEvent(EventBudgetMs))
-		if exit.isSome() 'exited'
-			_ = port.continueEvent(DebugDisposition.handled)
-			return exit.unwrap()
-		end 'exited'
+		var code as DebuggeeExitCode
+		match port.waitEvent(EventBudgetMs) 'event'
+			processExited(_, exitCode) then code = exitCode
+			timedOut panic("the child raised no debug event within the budget")
+			processCreated or
+			threadCreated or
+			threadExited or
+			libraryLoaded or
+			exception or
+			other then continue 'events'
+		end 'event'
+		_ = port.continueEvent(DebugDisposition.handled)
+		return code
 	end 'events'
 	panic("the wait for the end ended")
 end 'exitAfter'
 
-function exitOf(event DebugPortEvent) returns Option with DebuggeeExitCode
-	return match event 'event'
-		processExited(_, exitCode) gives Option.some(exitCode)
-		timedOut panic("the child raised no debug event within the budget")
-		processCreated or
-		threadCreated or
-		threadExited or
-		libraryLoaded or
-		exception or
-		other gives Option.none
-	end 'event'
-end 'exitOf'
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 terminated true

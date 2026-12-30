@@ -30,7 +30,7 @@ end 'runRuntime'
 
 // loweredByRuntimeTest is how many modules the compile of the test of the runtime at file lowered, as a test of the run corpus is compiled
 // from given and on build where that serves it: its own, and the runtime's where it compiled that too.
-function loweredByRuntimeTest(made TestDirectory, file String, corpus CorpusOptions, given Options, build Option with SharedRuntime = Option.none) returns Count
+function loweredByRuntimeTest(made TestDirectory, file String, corpus CorpusOptions, given Options, build RuntimeShare = RuntimeShare.independent) returns Count
 	let metrics = made.root.join("test-metrics.tsv")
 	try File.writeText(metrics, content: "") otherwise panic("runtimecorpus: the metrics cannot be emptied")
 	var options = runtimeTestOptions(given, expect: Expectation.new(), corpus: corpus)
@@ -51,7 +51,7 @@ test 'a run of the corpus compiles the runtime once for its tests of the runtime
 	let ofRun = loweredIn(metrics)
 	if ofRun != 1 then faults.push("the run lowered {ofRun} modules for its runtime")
 	for at in 0 upto jobs.count() 'tests'
-		let lowered = loweredByRuntimeTest(made, file: corpusJobAt(jobs, index: at).file, corpus: corpus, given: shared.blankOptions(), build: Option.some(shared.clone()))
+		let lowered = loweredByRuntimeTest(made, file: corpusJobAt(jobs, index: at).file, corpus: corpus, given: shared.blankOptions(), build: RuntimeShare.shared(shared.clone()))
 		if lowered != 1 then faults.push("test {at} lowered {lowered} modules, not itself alone")
 	end 'tests'
 	let first = corpusJobAt(jobs, index: 0).file.clone()
@@ -62,12 +62,12 @@ test 'a run of the corpus compiles the runtime once for its tests of the runtime
 	var described = shared.blankOptions()
 	described.debugInfo = true
 	for (name, options, given) in [("--verify-ir", verifying, shared.blankOptions()), ("another target", foreign, shared.blankOptions()), ("--debug-info", corpus.clone(), described)] 'unserved'
-		if loweredByRuntimeTest(made, file: first, corpus: options, given: given, build: Option.some(shared.clone())) != 2 then faults.push("a test compiled with {name} compiles on a runtime compiled without it")
+		if loweredByRuntimeTest(made, file: first, corpus: options, given: given, build: RuntimeShare.shared(shared.clone())) != 2 then faults.push("a test compiled with {name} compiles on a runtime compiled without it")
 	end 'unserved'
 	var unshared = corpus.clone()
 	unshared.unshared = true
 	let bare = runRuntime(unshared, jobs: jobs, metrics: metrics)
-	if loweredByRuntimeTest(made, file: first, corpus: unshared, given: bare.blankOptions(), build: Option.some(bare.clone())) != 2 then faults.push("a test compiles on the runtime of a run that is to share none")
+	if loweredByRuntimeTest(made, file: first, corpus: unshared, given: bare.blankOptions(), build: RuntimeShare.shared(bare.clone())) != 2 then faults.push("a test compiles on the runtime of a run that is to share none")
 	made.ended()
 	if not faults.isEmpty() then panic("runtimecorpus: {faults.joined(separator: "\n")}")
 end 'a run of the corpus compiles the runtime once for its tests of the runtime, and a test that its runtime does not serve compiles it again'
@@ -124,13 +124,16 @@ test 'a test of the runtime links the same image of the same code for the machin
 	var errs = diag.ErrorList.create(0)
 	let shared = SharedRuntime.prepare(modelBuildOptions(given), errs: errs)
 	let options = modelOptions(given, expect: job.expect)
-	let onBuild = compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs, build: Option.some(shared)).unwrap()
-	let alone = compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs).unwrap()
+	let onBuild = try compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs, build: RuntimeShare.shared(shared)) otherwise panic("runtimecorpus: {job.file} does not compile on the run's runtime: {joinErrors(errs)}")
+	let alone = try compileForModel(job.file, options: options, reader: ModelReader.compares, errs: errs) otherwise panic("runtimecorpus: {job.file} does not compile alone: {joinErrors(errs)}")
 	requireClean(errs, what: job.file)
 	made.ended()
 	if not onBuild.onBuild or alone.onBuild then panic("runtimecorpus: a test compiles on the runtime made for it: {onBuild.onBuild}, and with none: {alone.onBuild}")
-	let differs = onBuild.digests.clone().unwrap().difference(alone.digests.clone().unwrap())
-	if differs.isSome() then panic("runtimecorpus: {differs.unwrap()} differs between the runtime made for the test and the compile alone")
+	try measuredDigests(onBuild.digests).difference(measuredDigests(alone.digests)) otherwise (difference) 'differs'
+		match consumes difference 'part'
+			part(what) then panic("runtimecorpus: {what} differs between the runtime made for the test and the compile alone")
+		end 'part'
+	end 'differs'
 end 'a test of the runtime links the same image of the same code for the machine model on the runtime that a run makes for it as alone'
 
 test 'a program is the same on a runtime that keeps its typing for the tests of the runtime and on one that does not'
@@ -169,18 +172,18 @@ test 'a run says that a library or a runtime that it planned does not compile, a
 	var options = linkOnlyOptions(made, name: "unused").blank()
 	let library = madeLibrary(made.path)
 	_ = writtenBelow(madeIn(library, name: "broken"), name: "Broken.maxon", text: "public function broken() returns Count\n\treturn \"text\"\nend 'broken'\n")
-	options.home.library = Option.some(library)
+	options.home.library = ast.HomePath.located(library)
 	let build = plainRuntimeOptions(CorpusOptions.new(options))
 	var elsewhere = build.clone()
-	let sound = readText(FilePath.joinedSpelling(build.home.runtime.clone().unwrap(), name: "cache.maxon"))
+	let sound = readText(FilePath.joinedSpelling(foundTier(build.home.runtime), name: "cache.maxon"))
 	let elsewhereRuntime = madeIn(made.path, name: "broken-runtime")
 	_ = writtenBelow(elsewhereRuntime, name: "cache.maxon", text: "{sound}function broken() returns Count\n\treturn \"text\"\nend 'broken'\n")
-	elsewhere.home.runtime = Option.some(elsewhereRuntime)
+	elsewhere.home.runtime = ast.HomePath.located(elsewhereRuntime)
 	var errs = diag.ErrorList.create(0)
 	let shared = SharedRuntime.prepareFor(build, cases: [build.clone(), elsewhere], compares: true, errs: errs)
 	requireClean(errs, what: "the runtime of the run")
 	made.ended()
-	if shared.library.isSome() or not shared.others.isEmpty() then panic("runtimecorpus: a run holds a build that does not compile")
+	if shared.library.isReady() or not shared.others.isEmpty() then panic("runtimecorpus: a run holds a build that does not compile")
 	let said = shared.plan.unmade.joined(separator: "\n")
 	if shared.plan.unmade.count() != 2 or not said.startsWith("the shared library does not compile, so each case that would share it compiles alone: ") or not said.contains("Broken.maxon:2:") or not said.contains("\nthe shared runtime for {hostTarget().name()} does not compile, so ") then panic("runtimecorpus: a run says of the builds that do not compile:\n{said}")
 end 'a run says that a library or a runtime that it planned does not compile, and with its first error, and goes on'
@@ -211,7 +214,7 @@ test 'cases of one module of the library that ask for two runtimes each compile 
 	let tested = madeIn(library, name: "tested")
 	_ = writtenBelow(tested, name: "Tested.maxon", text: "public function two() returns Count\n\treturn 2\nend 'two'\n")
 	_ = writtenBelow(tested, name: "Tested.maxtest", text: "test 'two is two'\n\tif two() != 2 then panic(\"not two\")\nend 'two is two'\n")
-	options.home.library = Option.some(library)
+	options.home.library = ast.HomePath.located(library)
 	let build = plainRuntimeOptions(CorpusOptions.new(options))
 	var plain = build.clone()
 	plain.stagesInLibrary = true
@@ -224,9 +227,7 @@ test 'cases of one module of the library that ask for two runtimes each compile 
 	made.ended()
 	if not shared.plan.unmade.isEmpty() then panic("runtimecorpus: {shared.plan.unmade.joined(separator: "\n")}")
 	for (name, program) in [("without", plain.clone()), ("with", described.clone())] 'programs'
-		let serving = shared.buildFor(program)
-		if not serving.isSome() then panic("runtimecorpus: a case {name} debug info compiles on no build of the library")
-		let library = serving.unwrap()
+		let library = try shared.buildFor(program) otherwise panic("runtimecorpus: a case {name} debug info compiles on no build of the library")
 		if library.module != program.stagedModule or library.key.inputs.keepsSpans != program.debugInfo then panic("runtimecorpus: a case {name} debug info compiles on the build of '{library.module}' that has it: {library.key.inputs.keepsSpans}")
 	end 'programs'
 end 'cases of one module of the library that ask for two runtimes each compile on the build of the library made for theirs'

@@ -104,18 +104,16 @@ type FileLocks
 		return FileLocks{holds: FileLockList.create(0)}
 	end 'new'
 
-	function indexOf(process ir.Word, handle Count) returns Option with ElementIndex
+	function indexOf(process ir.Word, handle Count) returns ElementIndex throws Miss
 		for (at, held) in holds.enumerated() 'holds'
-			if held.process == process and held.handle == handle then return Option.some(at)
+			if held.process == process and held.handle == handle then return at
 		end 'holds'
-		return Option.none
+		throw Miss.notFound
 	end 'indexOf'
 
 	// heldBy is the lock a handle of a process holds.
 	function heldBy(process ir.Word, handle Count) returns LockHold
-		let found = self.indexOf(process, handle: handle)
-		if not found.isSome() then return LockHold.none
-		let at = found.unwrap()
+		let at = try self.indexOf(process, handle: handle) otherwise return LockHold.none
 		if (try holds.get(at) otherwise panic("interp: a lock past the table")).exclusive then return LockHold.exclusive
 		return LockHold.shared
 	end 'heldBy'
@@ -125,13 +123,11 @@ type FileLocks
 	end 'take'
 
 	// release gives up the lock of a handle, and answers the node it was of.
-	function release(mutates self, process ir.Word, handle Count) returns Option with Count
-		let found = self.indexOf(process, handle: handle)
-		if not found.isSome() then return Option.none
-		let at = found.unwrap()
+	function release(mutates self, process ir.Word, handle Count) returns Count throws Miss
+		let at = try self.indexOf(process, handle: handle)
 		let node = (try holds.get(at) otherwise panic("interp: a lock past the table")).node
 		try holds.remove(at) otherwise panic("interp: a lock past the table")
-		return Option.some(node)
+		return node
 	end 'release'
 
 	// releaseProcess gives up every lock of a process, as the end of the process does, and answers the nodes they were of.
@@ -220,9 +216,8 @@ function writtenExisting(how ir.Word) returns ExistingFile
 	return ExistingFile.emptied
 end 'writtenExisting'
 
-// openedAt is the node of the file at the path of the call's first argument, opened in a way, or none, with the error word set to
-// an open's case.
-function openedAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, how ir.Word) returns Option with Count throws Halt
+// openedAt opens the file at the path of the call's first argument in a way, with the error word set to an open's case.
+function openedAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, how ir.Word) returns Reach throws Halt
 	let path = try bytesPathArg(vm, f: f, x: x, index: 0)
 	let reach = try openedReach(vm, row: row, text: path, how: how)
 	return try reachedNode(vm, f: f, x: x, reach: reach, cases: openCases())
@@ -235,8 +230,7 @@ let openHowIndex = 1 as Count
 function entryFileOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let how = argNum(vm, f: f, x: x, i: openHowIndex)
 	let opened = try openedAt(vm, f: f, x: x, row: "rt.file.open", how: how)
-	if not opened.isSome() then return
-	let node = opened.unwrap()
+	let node = try opened.foundNode() otherwise return
 	if how == ir.fileOpenToCreatePrivate then vm.machine.files.nodeAt(node).permissions = madePrivatePermissions
 	let path = try bytesPathArg(vm, f: f, x: x, index: 0)
 	let word = vm.descriptors.open(DescriptorKind.file, row: vm.files.open(node, way: wayOf(how), path: path, openedSize: vm.machine.files.nodeAt(node).bytes.count()))
@@ -269,14 +263,14 @@ function entryFileReadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 end 'entryFileReadAt'
 
 // readableBytes is the bytes of a handle's file from a place, at most most of them and none past its end, which a read or a send
-// takes a count of; none for a handle not open to read and for one of a directory (EISDIR, and sendfile's refusal).
-function readableBytes(vm Vm, row Count, at Count, most Count) returns Option with ByteArray
+// takes a count of; it throws for a handle not open to read and for one of a directory (EISDIR, and sendfile's refusal).
+function readableBytes(vm Vm, row Count, at Count, most Count) returns ByteArray throws Miss
 	let node = vm.files.rowAt(row).node
-	if not vm.files.rowAt(row).way.mayRead() or vm.machine.files.isDirectory(node) then return Option.none
+	if not vm.files.rowAt(row).way.mayRead() or vm.machine.files.isDirectory(node) then throw Miss.notFound
 	let size = vm.machine.files.nodeAt(node).bytes.count()
 	let from = at if at < size else size
 	let left = size - from
-	return Option.some(table.copiedBytes(vm.machine.files.nodeAt(node).bytes, start: from, stop: from + (most if most < left else left)))
+	return table.copiedBytes(vm.machine.files.nodeAt(node).bytes, start: from, stop: from + (most if most < left else left))
 end 'readableBytes'
 
 // readOpened reads up to most bytes of a handle's file from a place into the byte array of the call's argument 1, after its
@@ -285,12 +279,10 @@ end 'readableBytes'
 // open to read, and one of a directory (EISDIR), fail readFailed and read nothing.
 function readOpened(mutates vm Vm, f ir.IrFunction, x ir.Instr, row Count, at Count, most Count) returns Count throws Halt
 	if not (try roomOrFail(vm, f: f, x: x, i: 1, bytes: most, errorCase: ast.errorFileReadFailed)) then return 0
-	let held = readableBytes(vm, row: row, at: at, most: most if most < ir.transferMostBytes else ir.transferMostBytes)
-	if not held.isSome() 'refused'
+	let bytes = try readableBytes(vm, row: row, at: at, most: most if most < ir.transferMostBytes else ir.transferMostBytes) otherwise 'refused'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorFileReadFailed)
 		return 0
 	end 'refused'
-	let bytes = held.unwrap()
 	if not bytes.isEmpty() then try appendToBuffer(vm, f: f, x: x, i: 1, bytes: bytes)
 	try giveDone(vm, f: f, x: x, n: bytes.count())
 	return bytes.count()
@@ -338,9 +330,9 @@ function entryFileKeepOwner(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	end 'windows'
 	let path = try pathArg(vm, f: f, x: x, index: 1)
 	let reach = try reached(vm, row: "rt.file.keepOwner", text: path, last: LastLink.kept)
-	let found = try reachedNode(vm, f: f, x: x, reach: reach, cases: accessCases())
-	if not found.isSome() then return
-	giveNum(vm, x: x, n: vm.machine.files.modeWord(found.unwrap()))
+	let answered = try reachedNode(vm, f: f, x: x, reach: reach, cases: accessCases())
+	let n = try answered.foundNode() otherwise return
+	giveNum(vm, x: x, n: vm.machine.files.modeWord(n))
 end 'entryFileKeepOwner'
 
 function entryFileSyncDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -365,7 +357,7 @@ end 'failedUnless'
 // which the machine does not model.
 function entryFileSize(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let node = vm.files.rowAt(handleArg(vm, f: f, x: x)).node
-	if vm.machine.files.isDirectory(node) then throw unmodelled(vm, why: HaltReason.directorySize, row: "rt.file.size", reached: Option.none)
+	if vm.machine.files.isDirectory(node) then throw unmodelled(vm, why: HaltReason.directorySize, row: "rt.file.size", reached: Reaching.rowAlone)
 	try giveDone(vm, f: f, x: x, n: vm.machine.files.nodeAt(node).bytes.count())
 end 'entryFileSize'
 
@@ -433,8 +425,9 @@ end 'entryFileClose'
 
 // releaseLock gives up the lock a handle holds, and readies every thread parked in a lock of its file, whose call runs again.
 function releaseLock(mutates vm Vm, row Count)
-	let node = vm.machine.locks.release(vm.pid, handle: row)
-	if node.isSome() then readyHeldWaiters(vm, kind: ParkKind.fileLock, key: node.unwrap())
+	if let node = try vm.machine.locks.release(vm.pid, handle: row) 'node'
+		readyHeldWaiters(vm, kind: ParkKind.fileLock, key: node)
+	end 'node'
 end 'releaseLock'
 
 // releaseProcessLocks gives up the locks of a process that has ended, as its end closes its handles, and readies every thread of
@@ -469,9 +462,9 @@ end 'lockWaitOutside'
 function entryDirectoryResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try bytesPathArg(vm, f: f, x: x, index: 0)
 	var reach = Reach.refused(Refusal.noEntry)
-	if anchoredHere(vm, text: path).isSome() then reach = try reached(vm, row: "rt.directory.resolve", text: path, walker: Walker.directoryResolve)
-	let found = try reachedNode(vm, f: f, x: x, reach: reach, cases: resolveCases())
-	if not found.isSome() then return
-	let made = newBytesAppended(vm, buf: vm.machine.files.physicalPath(found.unwrap()).toByteArray())
+	if anchorsHere(vm, text: path) then reach = try reached(vm, row: "rt.directory.resolve", text: path, walker: Walker.directoryResolve)
+	let answered = try reachedNode(vm, f: f, x: x, reach: reach, cases: resolveCases())
+	let n = try answered.foundNode() otherwise return
+	let made = newBytesAppended(vm, buf: vm.machine.files.physicalPath(n).toByteArray())
 	giveRef(vm, x: x, o: made)
 end 'entryDirectoryResolve'

@@ -87,24 +87,60 @@
 		end 'of'
 	end 'TraceeStop'
 
-	export function stopIn(report TraceReport) returns Option with TraceeStop
-		return match report 'report'
+	export enum ReportMiss implements Error
+		notFound
+	end 'ReportMiss'
+
+	// stopIn is the stop of a thread that a report is.
+	export function stopIn(report TraceReport) returns TraceeStop throws ReportMiss
+		match report 'report'
 			nothing or
 			exited or
-			killed gives Option.none
-			stopped(thread, signal, event) gives Option.some(TraceeStop.of(thread, signal: signal, event: event))
+			killed then throw ReportMiss.notFound
+			stopped(thread, signal, event) then return TraceeStop.of(thread, signal: signal, event: event)
 		end 'report'
 	end 'stopIn'
 
-	// endIn is the thread whose end a report is.
-	export function endIn(report TraceReport) returns Option with DebuggeeThreadId
+	export function hasStop(report TraceReport) returns bool
 		return match report 'report'
-			exited(thread, _) gives Option.some(thread)
-			killed(thread, _) gives Option.some(thread)
 			nothing or
-			stopped gives Option.none
+			exited or
+			killed gives false
+			stopped gives true
+		end 'report'
+	end 'hasStop'
+
+	// endIn is the thread whose end a report is.
+	export function endIn(report TraceReport) returns DebuggeeThreadId throws ReportMiss
+		match report 'report'
+			exited(thread, _) then return thread
+			killed(thread, _) then return thread
+			nothing or
+			stopped then throw ReportMiss.notFound
 		end 'report'
 	end 'endIn'
+
+	export function hasEnd(report TraceReport) returns bool
+		return match report 'report'
+			exited or
+			killed gives true
+			nothing or
+			stopped gives false
+		end 'report'
+	end 'hasEnd'
+
+	// SparedThread is the thread that heldBut leaves running, where it leaves one.
+	export union SparedThread
+		noThread
+		thread(id DebuggeeThreadId)
+
+		function spares(other DebuggeeThreadId) returns bool
+			return match self 'spared'
+				noThread gives false
+				thread(id) gives id == other
+			end 'spared'
+		end 'spares'
+	end 'SparedThread'
 
 	// Tracee is a traced program that has stopped once by itself since, whose threads all run.
 	export type Tracee
@@ -149,15 +185,11 @@
 		export function next(mutates self) returns TraceReport
 			let report = trace.wait(boundMs as DebuggeeWaitMs, target: self.everyThread())
 			if not report.arrived() then panic("no report came of the traced program {pid} within {boundMs} ms")
-			let stop = stopIn(report)
-			if stop.isSome() 'stopped'
-				let at = stop.unwrap()
+			if let at = try stopIn(report) 'stopped'
 				if not threads.contains(at.thread) then threads.push(at.thread)
 				if at.event == TraceEvent.cloneEvent then self.learnsBornOf(at.thread)
 			end 'stopped'
-			let ended = endIn(report)
-			if ended.isSome() 'ended'
-				let gone = ended.unwrap()
+			if let gone = try endIn(report) 'ended'
 				var left = TracedIds.create(0)
 				for other in threads 'threads'
 					if other != gone then left.push(other)
@@ -181,9 +213,7 @@
 		// ranUntil takes the program's reports and lets each thread that stops run on, until one stops at a signal, and gives that thread.
 		export function ranUntil(mutates self, signal DebuggeeSignal) returns DebuggeeThreadId
 			while true 'reports'
-				let found = stopIn(self.next())
-				if not found.isSome() then continue 'reports'
-				let stop = found.unwrap()
+				let stop = try stopIn(self.next()) otherwise continue 'reports'
 				if stop.held == signal then return stop.thread
 				self.ran(stop.thread, signal: stop.held)
 			end 'reports'
@@ -193,9 +223,7 @@
 		// ranToClone takes the reports and lets each thread that stops run on until one has made another, and gives it, left at that stop.
 		export function ranToClone(mutates self) returns DebuggeeThreadId
 			while true 'reports'
-				let found = stopIn(self.next())
-				if not found.isSome() then continue 'reports'
-				let stop = found.unwrap()
+				let stop = try stopIn(self.next()) otherwise continue 'reports'
 				if stop.event == TraceEvent.cloneEvent then return stop.thread
 				self.ran(stop.thread, signal: stop.held)
 			end 'reports'
@@ -205,9 +233,7 @@
 		// ranToExit takes the reports and lets each thread that stops run on, until a thread stops on its way out, where it is left.
 		export function ranToExit(mutates self, thread DebuggeeThreadId)
 			while true 'reports'
-				let found = stopIn(self.next())
-				if not found.isSome() then continue 'reports'
-				let stop = found.unwrap()
+				let stop = try stopIn(self.next()) otherwise continue 'reports'
 				if stop.thread == thread and stop.event == TraceEvent.exitEvent then return
 				self.ran(stop.thread, signal: stop.held)
 			end 'reports'
@@ -225,13 +251,13 @@
 		end 'held'
 
 		// heldBut brings every thread but one to a stop, one after the other, those among them that report first meanwhile, and gives them.
-		export function heldBut(mutates self, spared Option with DebuggeeThreadId) returns TracedIds
+		export function heldBut(mutates self, spared SparedThread) returns TracedIds
 			var stopped = TracedIds.create(0)
 			var found = true
 			while found 'rounds'
 				found = false
 				for thread in threads.clone() 'threads'
-					if spared.holds(thread) or stopped.contains(thread) then continue 'threads'
+					if spared.spares(thread) or stopped.contains(thread) then continue 'threads'
 					self.held(thread)
 					stopped.push(thread)
 					found = true
@@ -291,10 +317,9 @@
 		export function ranToEnd(mutates self, thread DebuggeeThreadId) returns TraceReport
 			while true 'reports'
 				let report = self.next()
-				if endIn(report).holds(thread) then return report
-				let stop = stopIn(report)
-				if not stop.isSome() then continue 'reports'
-				let at = stop.unwrap()
+				let isItsEnd = try (endIn(report) == thread) otherwise false
+				if isItsEnd then return report
+				let at = try stopIn(report) otherwise continue 'reports'
 				self.ran(at.thread, signal: at.held)
 			end 'reports'
 			panic("the reports of the traced program left the loop that only its end leaves")

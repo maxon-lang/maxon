@@ -303,7 +303,7 @@ function machoSegments(layout ImageLayout, gotSize Count, unwindSize Count) retu
 	// The constants start on a vector's boundary, which a vector constant's aligned load needs.
 	let constLength = layout.constSize if layout.constSize > 0 else machoEmptyDataBytes
 	text.push(MachOSection.make(machoConstSectionName, size: constLength, boundary: vectorAlignment, alignment: vectorAlignment, flags: sRegular))
-	if layout.partUnwinds.isSome() then text.push(MachOSection.make(machoUnwindSectionName, size: unwindSize, boundary: wordBytes, alignment: wordBytes, flags: sRegular))
+	if layout.partUnwinds.hasUnwinds() then text.push(MachOSection.make(machoUnwindSectionName, size: unwindSize, boundary: wordBytes, alignment: wordBytes, flags: sRegular))
 	let framesSize = machoFrameBytes(layout)
 	if framesSize > 0 then text.push(MachOSection.make(machoFramesSectionName, size: framesSize, boundary: wordBytes, alignment: wordBytes, flags: sRegular))
 	var data = MachOSections.create(0)
@@ -361,7 +361,7 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	end 'linkSizes'
 	let headerBytes = target.sum(target.machHeaderSize, b: commandsSize)
 	placeSegments(segments, headerBytes: headerBytes)
-	if layout.partUnwinds.isSome() 'unwinds'
+	if layout.partUnwinds.hasUnwinds() 'unwinds'
 		// The table is laid by the places that the code has without it, for its length, which moves what follows it.
 		segments = machoSegments(layout, gotSize: gotSize, unwindSize: placedUnwindInfo(layout, segments: segments).count())
 		placeSegments(segments, headerBytes: headerBytes)
@@ -460,8 +460,11 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	end 'commands'
 	var file = ByteArray.create(signatureOffset)
 	target.copyInto(file, at: 0, src: w)
-	if layout.frames.isSome() then copyFrames(file, table: layout.frames.clone().unwrap(), text: text)
-	if layout.partUnwinds.isSome() 'unwindInfo'
+	match layout.frames 'program'
+		recorded(rows) then copyFrames(file, table: rows, text: text)
+		frameless then break 'program'
+	end 'program'
+	if layout.partUnwinds.hasUnwinds() 'unwindInfo'
 		let section = text.sectionNamed(machoUnwindSectionName)
 		let info = placedUnwindInfo(layout, segments: segments)
 		if info.count() != section.size then panic("macho: {info.count()} bytes of the unwind table against the {section.size} laid out")
@@ -475,11 +478,12 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	target.copyInto(file, at: linkeditOffset, src: chainedFixups)
 	var image = Image.asInFile(file, format: ast.ImageFormat.machO, base: base, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, iatRva: gotOffset, importSlots: imports.count())
 	image.partSections = machoPartSections(layout, segments: segments)
-	let broken = partsBrokenAt(segments, sections: image.partSections)
-	if broken.isSome() then panic("macho: {broken.unwrap()} does not start where the parts before it end")
+	try partsBrokenAt(segments, sections: image.partSections) otherwise (broken) 'broken'
+		panic("macho: {broken.message()}")
+	end 'broken'
 	match layout.partUnwinds 'frames'
-		some(parts) then image.partFrames = Option.some(partFramesOf(parts, frames: layout.frames, text: text))
-		none then break 'frames'
+		computed(parts) then image.partFrames = FrameOffsets.assigned(partFramesOf(parts, frames: layout.frames, text: text))
+		omitted then break 'frames'
 	end 'frames'
 	return image
 end 'buildMachOImage'
@@ -490,26 +494,42 @@ function machoPartSections(layout ImageLayout, segments MachOSegments) returns I
 	return partSectionsFrom(target.sum(data.fileOffset, b: data.fileSize), rooms: layout.partRooms, pageBytes: target.machoPageBytes)
 end 'machoPartSections'
 
-// partsBrokenAt is the first segment of the parts that is not where its section is or leaves a gap to the one before it, none where they are one
-// run of whole pages. One call closes the run as a program starts: over a gap that another mapping has landed in, the call takes that page too.
-function partsBrokenAt(segments MachOSegments, sections ImageSections) returns Option with String
-	var past = Option.none as Option with Count
+union PartLayoutFault implements Error
+	displaced(segment String)
+
+	export function message() returns String
+		return match self 'fault'
+			displaced(segment) gives "{segment} does not start where the parts before it end"
+		end 'fault'
+	end 'message'
+end 'PartLayoutFault'
+
+union SegmentRun
+	empty
+	endsAt(address Count)
+end 'SegmentRun'
+
+// One call closes the run as a program starts: over a gap that another mapping has landed in, the call takes that page too.
+function partsBrokenAt(segments MachOSegments, sections ImageSections) throws PartLayoutFault
+	var past = SegmentRun.empty
 	// An image without a part has no such section.
 	for (i, section) in sections.enumerated() 'parts'
 		if section.size == 0 then continue 'parts'
 		let segment = machoSegmentOf(segments, name: partSegmentName(table.itemAt(objects.PartSegment.allCases, at: i as Count)))
 		let start = target.sum(machoTextVmAddr, b: section.rva)
-		let follows = not past.isSome() or past.holds(segment.address)
-		if segment.address != start or not follows or start mod target.machoPageBytes != 0 then return Option.some(segment.name.clone())
-		past = Option.some(target.sum(segment.address, b: segment.memorySize))
+		let follows = match past 'run'
+			empty gives true
+			endsAt(address) gives segment.address == address
+		end 'run'
+		if segment.address != start or not follows or start mod target.machoPageBytes != 0 then throw PartLayoutFault.displaced(segment.name.clone())
+		past = SegmentRun.endsAt(target.sum(segment.address, b: segment.memorySize))
 	end 'parts'
-	return Option.none
 end 'partsBrokenAt'
 
 function placedUnwindInfo(layout ImageLayout, segments MachOSegments) returns ByteArray
 	return match layout.partUnwinds 'parts'
-		some(parts) gives machoUnwindInfo(layout, parts: parts, segments: segments, sections: machoPartSections(layout, segments: segments))
-		none gives panic("macho: the unwind table of an image without a part")
+		computed(parts) gives machoUnwindInfo(layout, parts: parts, segments: segments, sections: machoPartSections(layout, segments: segments))
+		omitted gives panic("macho: the unwind table of an image without a part")
 	end 'parts'
 end 'placedUnwindInfo'
 

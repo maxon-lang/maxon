@@ -106,6 +106,11 @@ function regionRange(line String) returns StringArray
 	panic("foreign parts: vmmap shows no range in {line}")
 end 'regionRange'
 
+union RegionEnd
+	after(address String)
+	before
+end 'RegionEnd'
+
 test 'the anchor of a run of a program for macOS has no access to its static libraries either'
 	let platform = hostTarget()
 	if platform.system != ast.TargetSystem.macos then return
@@ -114,20 +119,24 @@ test 'the anchor of a run of a program for macOS has no access to its static lib
 	made.ended()
 	Expect.equal(target.shellExitCodeOf(out.status), expected: 0)
 	// vmmap names a closed region otherwise than by its segment, so the parts are all that lies between the image's data and what dyld reads.
-	var next = Option.none as Option with String
+	var next = RegionEnd.before
 	var closed = 0 as Count
 	for line in out.stdout.lines() 'regions'
 		let ofImage = line.endsWith("/touching")
 		if ofImage and line.startsWith("__DATA ") 'data'
-			next = Option.some(table.itemAt(regionRange(line), at: 1).clone())
+			next = RegionEnd.after(table.itemAt(regionRange(line), at: 1).clone())
 			continue 'regions'
 		end 'data'
-		if not next.isSome() then continue 'regions'
+		var expected as String
+		match next 'boundary'
+			before then continue 'regions'
+			after(address) then expected = address.clone()
+		end 'boundary'
 		let range = regionRange(line)
-		Expect.isTrue(next.holds(table.itemAt(range, at: 0)), message: "a hole before {line}")
+		Expect.isTrue(expected == table.itemAt(range, at: 0), message: "a hole before {line}")
 		if ofImage and line.startsWith("__LINKEDIT ") then break 'regions'
 		Expect.isTrue(line.contains(closedRegion), message: line)
-		next = Option.some(table.itemAt(range, at: 1).clone())
+		next = RegionEnd.after(table.itemAt(range, at: 1).clone())
 		closed = table.successor(closed)
 	end 'regions'
 	Expect.isTrue(closed > 0, message: "no closed region in\n{out.stdout}")

@@ -11,7 +11,20 @@ let cMostSteps = 8 as Count
 
 let cFunctionBytes = cMostSteps * cStepBytes
 
-typealias CCalls = Array with Option with SystemCall
+// CCall is what a step of a function of C's asks of the system: a system call, or nothing for a step that reaches no system.
+union CCall
+	unasked
+	asks(call SystemCall)
+
+	function asked() returns SystemCall throws Miss
+		return match self 'step'
+			asks(call) gives call
+			unasked throws Miss.notFound
+		end 'step'
+	end 'asked'
+end 'CCall'
+
+typealias CCalls = Array with CCall
 
 // CLibrary is a library that the worker may load, by the name that the loader knows it by.
 enum CLibrary
@@ -24,12 +37,38 @@ enum CLibrary
 	end 'finds'
 end 'CLibrary'
 
-// LoaderFailure is why a call of the loader failed: its text, and the errno of the system's where that is why.
+// FailureErrno is the errno of a failure of the loader, where the system's is why; the text says all of any other.
+union FailureErrno
+	textOnly
+	errno(value Count)
+
+	function number() returns Count throws Miss
+		return match self 'why'
+			errno(value) gives value
+			textOnly throws Miss.notFound
+		end 'why'
+	end 'number'
+end 'FailureErrno'
+
+// LastLoaderFailure is why the last call of the loader failed, until dlerror tells it.
+union LastLoaderFailure
+	cleared
+	failed(failure LoaderFailure)
+
+	function why() returns LoaderFailure throws Miss
+		return match self 'loader'
+			failed(last) gives last.clone()
+			cleared throws Miss.notFound
+		end 'loader'
+	end 'why'
+end 'LastLoaderFailure'
+
+// LoaderFailure is why a call of the loader failed: its text, and its errno.
 type LoaderFailure
 	var text as String
-	var errno as Option with Count
+	var errno as FailureErrno
 
-	static function make(consumes text String, consumes errno Option with Count) returns LoaderFailure
+	static function make(consumes text String, consumes errno FailureErrno) returns LoaderFailure
 		return LoaderFailure{text: text, errno: errno}
 	end 'make'
 end 'LoaderFailure'
@@ -38,7 +77,7 @@ end 'LoaderFailure'
 type LibcState
 	var textAt as Count
 	var environment = 0 as Count
-	var failure = Option.none as Option with LoaderFailure
+	var failure = LastLoaderFailure.cleared
 	// destructors has the destructor of each key that pthread_key_create has given, from 0 up, 0 for none.
 	var destructors = Words.create(0)
 	// threads is how many threads C counts, those that it made and the first.
@@ -74,14 +113,30 @@ function cAddress(called CFunction) returns Count
 	return ir.wrapAdd(cCodeStart, b: ir.wrapMul(called.ordinal as Count, b: cFunctionBytes))
 end 'cAddress'
 
-// cStepAt is the step that starts at an address, none for any other address.
-function cStepAt(address Count) returns Option with CStep
-	if address < cCodeStart then return Option.none
+// startsStep is whether a step of a function of C's starts that many bytes into it.
+function startsStep(called CFunction, within Count) returns bool
+	let step = within / cStepBytes
+	return within mod cStepBytes == 0 and (step == 0 or step < cCallsOf(called).count())
+end 'startsStep'
+
+function cPosition(address Count) returns (CFunction, Count) throws Miss
+	if address < cCodeStart then throw Miss.notFound
 	let past = address - cCodeStart
-	let called = try CFunction.allCases.get(past / cFunctionBytes) otherwise return Option.none
-	let step = past mod cFunctionBytes / cStepBytes
-	if past mod cStepBytes != 0 or (step != 0 and step >= cCallsOf(called).count()) then return Option.none
-	return Option.some(CStep.make(called, step: step))
+	let called = try CFunction.allCases.get(past / cFunctionBytes) otherwise throw Miss.notFound
+	return (called, past mod cFunctionBytes)
+end 'cPosition'
+
+// isCStep is whether a step of a function of C's starts at an address.
+function isCStep(address Count) returns bool
+	let (called, within) = try cPosition(address) otherwise return false
+	return startsStep(called, within: within)
+end 'isCStep'
+
+// cStepAt is the step that starts at an address, and throws for any other address.
+function cStepAt(address Count) returns CStep throws Miss
+	let (called, within) = try cPosition(address)
+	if not startsStep(called, within: within) then throw Miss.notFound
+	return CStep.make(called, step: within / cStepBytes)
 end 'cStepAt'
 
 // The handle of a library is an address past those of the functions.
@@ -106,8 +161,9 @@ function runC(mutates m Machine, step CStep)
 	end 'unaligned'
 	if m.signalTaken(cStepBytes) then return
 	m.thread.codeGiven = false
-	let call = table.itemAt(calls, at: step.step).clone()
-	if call.isSome() and m.switchesAt(SwitchPoint.syscall(call.unwrap().rawValue)) then return
+	if let call = try table.itemAt(calls, at: step.step).asked() 'asks'
+		if m.switchesAt(SwitchPoint.syscall(call.rawValue)) then return
+	end 'asks'
 	m.stepped()
 	m.callC(step.called, step: step.step)
 end 'runC'
@@ -243,8 +299,8 @@ extension Machine
 
 	function libcState() returns LibcState
 		return match process.libc 'libc'
-			some(state) gives state.clone()
-			none gives panic("model: a function of C's in a process with no libc")
+			libc(state) gives state.clone()
+			noLoader gives panic("model: a function of C's in a process with no libc")
 		end 'libc'
 	end 'libcState'
 
@@ -258,9 +314,9 @@ extension Machine
 	end 'cAnswers'
 
 	function cCallReturned(mutates self, args Words)
-		match consumes self.cSystem(args) 'answer'
-			some(answer) then self.cAnswers(answer)
-			none then return
+		match self.cSystem(args) 'answer'
+			returned(answer) then self.cAnswers(answer)
+			unreturned then return
 		end 'answer'
 	end 'cCallReturned'
 
@@ -274,8 +330,9 @@ extension Machine
 	function standsAtCaller(mutates self, called CFunction)
 		let sp = thread.regs.sp()
 		if called == CFunction.restoreRt 'signal'
-			let handler = linked.resolve(backend.foreignSignalSymbol)
-			if handler.isSome() then self.standsAt(handler.unwrap())
+			if let handler = try linked.resolve(backend.foreignSignalSymbol) 'handler'
+				self.standsAt(handler)
+			end 'handler'
 			return
 		end 'signal'
 		let watched = memory.races.pause()
@@ -285,13 +342,14 @@ extension Machine
 	end 'standsAtCaller'
 
 	function standsAt(mutates self, address Count)
-		let part = program.partAt(address)
-		if part.isSome() then memory.races.stands(part.unwrap(), step: 0)
+		if let part = try program.partAt(address) 'part'
+			memory.races.stands(part, step: 0)
+		end 'part'
 	end 'standsAt'
 
-	// cSystem is what the system call that the row of the running step names gave, none where the run or the process ended in it. No function
-	// names a call itself, since runC made that of the row a switch point.
-	function cSystem(mutates self, args Words) returns Option with Count
+	// cSystem is what the system call that the row of the running step names comes back with. No function names a call itself, since runC made
+	// that of the row a switch point.
+	function cSystem(mutates self, args Words) returns CallReturn
 		return self.syscall(self.cCalled(), args: args)
 	end 'cSystem'
 
@@ -302,10 +360,8 @@ extension Machine
 			intrinsicRunning or
 			routineRunning gives panic("model: a system call of C's outside its functions")
 		end 'running'
-		return match table.itemAt(cCallsOf(step.called), at: step.step) 'call'
-			some(call) gives call.rawValue
-			none gives panic("model: a system call of {cFunctionName(step.called)} at a step whose row has none")
-		end 'call'
+		let call = try table.itemAt(cCallsOf(step.called), at: step.step).asked() otherwise panic("model: a system call of {cFunctionName(step.called)} at a step whose row has none")
+		return call.rawValue
 	end 'cCalled'
 
 	// cText is the text at an address up to its zero.
@@ -348,7 +404,7 @@ extension Machine
 		var state = self.libcState()
 		state.environment = wordsPast(args, words: ir.wrapAdd(count, b: 1))
 		thread.regs.setWord(hostArg(2), value: state.environment)
-		process.libc = Option.some(state)
+		process.libc = Libc.libc(state)
 		self.lowerSp(target.alignDown(thread.regs.sp(), alignment: callAlignment))
 		self.cBegins(main, returned: cStepAddress(CFunction.libcStartMain, step: mainReturned), left: cStepAddress(CFunction.libcStartMain, step: mainLeft))
 	end 'cLibcStartMain'
@@ -369,7 +425,7 @@ extension Machine
 		end 'full'
 		self.store(self.cArgument(0), value: state.destructors.count(), width: ir.RawWidth.width32)
 		state.destructors.push(self.cArgument(1))
-		process.libc = Option.some(state)
+		process.libc = Libc.libc(state)
 		self.cReturnsInt(0)
 	end 'cPthreadKeyCreate'
 
@@ -409,7 +465,7 @@ extension Machine
 			return
 		end 'mode'
 		if missingLibraries.contains(name) 'missing'
-			self.loaderAnswered(Option.some(LoaderFailure.make("{name}: cannot open shared object file", errno: Option.some(linuxEnoent))))
+			self.loaderAnswered(LastLoaderFailure.failed(LoaderFailure.make("{name}: cannot open shared object file", errno: FailureErrno.errno(linuxEnoent))))
 			self.cReturns(0)
 			return
 		end 'missing'
@@ -417,13 +473,13 @@ extension Machine
 			self.gap(GapKind.processes, what: "a load of the library {name}")
 			return
 		end 'other'
-		self.loaderAnswered(Option.none)
+		self.loaderAnswered(LastLoaderFailure.cleared)
 		self.cReturns(cHandle(library))
 	end 'cDlopen'
 
 	// cOpensFile is whether the loader has a descriptor to open the file of a library by, which the run ends as a gap without.
 	function cOpensFile(mutates self, name String) returns bool
-		if process.fds.lowestFree(0, limit: table.itemAt(process.limits, at: limitsOfFiles)).isSome() then return true
+		if process.fds.hasFree(0, limit: table.itemAt(process.limits, at: limitsOfFiles)) then return true
 		self.gap(GapKind.processes, what: "a load of the library {name} with no descriptor left to open it by")
 		return false
 	end 'cOpensFile'
@@ -433,31 +489,35 @@ extension Machine
 		let handle = self.cArgument(0)
 		let name = self.cText(self.cArgument(1))
 		if self.halted() then return
-		let asked = Option.some(CLibrary.libc) if handle == linuxRtldDefault else cLibraryAt(handle)
-		if not asked.isSome() 'handle'
-			self.gap(GapKind.processes, what: "a look up of C's {name} by the handle {handle:x}")
-			return
+		var library = CLibrary.libc
+		if handle != linuxRtldDefault 'handle'
+			library = try cLibraryAt(handle) otherwise 'unknown'
+				self.gap(GapKind.processes, what: "a look up of C's {name} by the handle {handle:x}")
+				return
+			end 'unknown'
 		end 'handle'
-		let library = asked.unwrap()
 		for called in CFunction.allCases 'functions'
-			let home = cLibraryOf(called)
-			if home.isSome() and cFunctionName(called) == name and library.finds(libraryNamed(home.unwrap())) 'found'
-				self.loaderAnswered(Option.none)
+			let home = try cLibraryOf(called) otherwise continue 'functions'
+			if cFunctionName(called) == name and library.finds(libraryNamed(home)) 'found'
+				self.loaderAnswered(LastLoaderFailure.cleared)
 				self.cReturns(cAddress(called))
 				return
 			end 'found'
 		end 'functions'
-		let lacking = cAbsentFrom(name)
-		if not lacking.isSome() or not libraryNamed(lacking.unwrap()).finds(library) 'other'
+		var lacked = false
+		if let lacking = try cAbsentFrom(name) 'absent'
+			lacked = libraryNamed(lacking).finds(library)
+		end 'absent'
+		if not lacked 'other'
 			self.gap(GapKind.processes, what: "a look up of C's {name} in {library.rawValue}")
 			return
 		end 'other'
-		self.loaderAnswered(Option.some(LoaderFailure.make("/lib/{libcDirectory}/{library.rawValue}: undefined symbol: {name}", errno: Option.none)))
+		self.loaderAnswered(LastLoaderFailure.failed(LoaderFailure.make("/lib/{libcDirectory}/{library.rawValue}: undefined symbol: {name}", errno: FailureErrno.textOnly)))
 		self.cReturns(0)
 	end 'cDlsym'
 
 	// loaderAnswered notes how a call of the loader ended, which frees the text that dlerror gave before it (_dlerror_run and dlerror of dlfcn/dlerror.c).
-	function loaderAnswered(mutates self, consumes failure Option with LoaderFailure)
+	function loaderAnswered(mutates self, consumes failure LastLoaderFailure)
 		var state = self.libcState()
 		if state.told 'freed'
 			for at in 0 upto loaderTextBytes / bytesPerWord 'words'
@@ -466,20 +526,18 @@ extension Machine
 			state.told = false
 		end 'freed'
 		state.failure = failure
-		process.libc = Option.some(state)
+		process.libc = Libc.libc(state)
 	end 'loaderAnswered'
 
 	function cDlerror(mutates self)
 		let state = self.libcState()
-		if not state.failure.isSome() 'none'
-			self.loaderAnswered(Option.none)
+		let failure = try state.failure.why() otherwise 'succeeded'
+			self.loaderAnswered(LastLoaderFailure.cleared)
 			self.cReturns(0)
 			return
-		end 'none'
-		let failure = state.failure.clone().unwrap()
+		end 'succeeded'
 		var text = failure.text.clone()
-		if failure.errno.isSome() 'system'
-			let errno = failure.errno.clone().unwrap()
+		if let errno = try failure.errno.number() 'system'
 			if errno != linuxEnoent then panic("model: an error of the loader whose text the model has none of")
 			text = "{text}: No such file or directory"
 			self.setErrno(errno)
@@ -494,10 +552,10 @@ extension Machine
 			self.faulted(fault)
 			return
 		end 'unwritten'
-		self.loaderAnswered(Option.none)
+		self.loaderAnswered(LastLoaderFailure.cleared)
 		var told = self.libcState()
 		told.told = true
-		process.libc = Option.some(told)
+		process.libc = Libc.libc(told)
 		self.cReturnsKeeping(state.textAt)
 	end 'cDlerror'
 
@@ -515,9 +573,9 @@ extension Machine
 		self.storeWord(ir.wrapAdd(new, b: linuxSigactionFlagsOffset), value: linuxSaRestart or linuxSaRestorer)
 		self.storeWord(ir.wrapAdd(new, b: linuxSigactionRestorerOffset), value: cAddress(CFunction.restoreRt))
 		self.storeWord(ir.wrapAdd(new, b: linuxSigactionMaskOffset), value: pendingBit(signal))
-		match consumes self.cSystem([signal, new, old, linuxSignalMaskBytes] as Words) 'answer'
-			some(answer) then self.signalSet(answer, old: old)
-			none then return
+		match self.cSystem([signal, new, old, linuxSignalMaskBytes] as Words) 'answer'
+			returned(answer) then self.signalSet(answer, old: old)
+			unreturned then return
 		end 'answer'
 	end 'cSignal'
 
@@ -539,32 +597,40 @@ extension Machine
 			self.cFails(linuxEnomem, result: 0)
 			return
 		end 'large'
-		let block = self.cAllocated(bytes)
-		if block.isSome() then self.cReturns(block.unwrap())
+		let block = try self.cAllocated(bytes) otherwise return
+		self.cReturns(block)
 	end 'cCalloc'
 
-	// cAllocated is a new block, whose bytes are 0, none where C has none to give and the function that asked for it has returned.
-	function cAllocated(mutates self, bytes Count) returns Option with Count
-		if bytes > longestRequest then return self.noBlock()
+	// cAllocated is a new block, whose bytes are 0, and throws where C has none to give and the function that asked for it has returned, or
+	// where the run or the process ended in the call that asks for it.
+	function cAllocated(mutates self, bytes Count) returns Count throws Miss
+		if bytes > longestRequest 'huge'
+			self.noBlock()
+			throw Miss.notFound
+		end 'huge'
 		let rounded = target.alignDown(ir.wrapAdd(bytes, b: 2 * chunkHeadBytes - 1), alignment: chunkHeadBytes)
 		let size = chunkLeastBytes if rounded < chunkLeastBytes else rounded
-		let pages = pagesRoundedUp(size)
-		if not pages.isSome() then return self.noBlock()
-		let length = pages.unwrap()
-		let asked = self.cSystem([0, length, linuxProtReadWrite, linuxMapAnonPrivate, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words)
-		if not asked.isSome() then return Option.none
-		let start = asked.unwrap()
-		if isErrno(start) then return self.noBlock()
+		let length = try pagesRoundedUp(size) otherwise 'pastAll'
+			self.noBlock()
+			throw Miss.notFound
+		end 'pastAll'
+		let start = match consumes self.cSystem([0, length, linuxProtReadWrite, linuxMapAnonPrivate, ir.bitsOfWord(backend.noFile as ir.Word), 0] as Words) 'asked'
+			returned(answer) gives answer
+			unreturned throws Miss.notFound
+		end 'asked'
+		if isErrno(start) 'refused'
+			self.noBlock()
+			throw Miss.notFound
+		end 'refused'
 		let before = ir.wrapSub(length, b: size)
 		let chunk = ir.wrapAdd(start, b: before)
 		self.storeWord(chunk, value: before)
 		self.storeWord(wordsPast(chunk, words: 1), value: size or chunkMapped)
-		return Option.some(ir.wrapAdd(chunk, b: chunkHeadBytes))
+		return ir.wrapAdd(chunk, b: chunkHeadBytes)
 	end 'cAllocated'
 
-	function noBlock(mutates self) returns Option with Count
+	function noBlock(mutates self)
 		self.cFails(linuxEnomem, result: 0)
-		return Option.none
 	end 'noBlock'
 
 	// cFree is free(block), which keeps errno (POSIX.1-2024, free).
@@ -665,10 +731,9 @@ extension Machine
 		let text = self.cArgument(0)
 		let bytes = table.successor(self.cLength(text, most: longestRequest))
 		if self.halted() then return
-		let block = self.cAllocated(bytes)
-		if not block.isSome() then return
-		self.copyRun(text, target: block.clone().unwrap(), count: bytes)
-		self.cReturns(block.unwrap())
+		let block = try self.cAllocated(bytes) otherwise return
+		self.copyRun(text, target: block, count: bytes)
+		self.cReturns(block)
 	end 'cStrdup'
 
 	function cGetenv(mutates self)
@@ -703,7 +768,7 @@ extension Machine
 			self.cCallReturned([from, to, 0] as Words)
 			return
 		end 'two'
-		self.cAnswers(to if process.fds.at(from).isSome() else errnoWord(linuxEbadf))
+		self.cAnswers(to if process.fds.isOpen(from) else errnoWord(linuxEbadf))
 	end 'cDup2'
 
 	function cGetpid(mutates self)
@@ -756,9 +821,9 @@ extension Machine
 	end 'cRaise'
 
 	function raiseKeeps(mutates self, index Count, args Words)
-		match consumes self.cSystem(args) 'answer'
-			some(answer) then self.keeps(index, value: answer)
-			none then return
+		match self.cSystem(args) 'answer'
+			returned(answer) then self.keeps(index, value: answer)
+			unreturned then return
 		end 'answer'
 		self.goesOn()
 	end 'raiseKeeps'
@@ -775,9 +840,9 @@ extension Machine
 	// frames and libc's memory too.
 	function cForks(mutates self)
 		self.goesOn()
-		match consumes self.cSystem([target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words) 'answer'
-			some(answer) then thread.regs.setWord(syscallResult(), value: answer)
-			none then return
+		match self.cSystem([target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words) 'answer'
+			returned(answer) then thread.regs.setWord(syscallResult(), value: answer)
+			unreturned then return
 		end 'answer'
 	end 'cForks'
 
@@ -792,7 +857,7 @@ extension Machine
 			if pointer != own then self.store(descriptorWord(pointer, word: DescriptorWord.tid), value: 0, width: ir.RawWidth.width32)
 		end 'stacks'
 		state.stacks = [own] as Words if state.stacks.contains(own) else Words.create(0)
-		process.libc = Option.some(state)
+		process.libc = Libc.libc(state)
 		return answer
 	end 'cForkAnswer'
 
@@ -819,9 +884,9 @@ extension Machine
 			return
 		end 'parent'
 		if step == cDaemonChild 'child'
-			match consumes self.cSystem(Words.create(0)) 'session'
-				some(answer) then self.cAnswers(answer if isErrno(answer) else 0)
-				none then return
+			match self.cSystem(Words.create(0)) 'session'
+				returned(answer) then self.cAnswers(answer if isErrno(answer) else 0)
+				unreturned then return
 			end 'session'
 			return
 		end 'child'
@@ -864,9 +929,9 @@ function libraryNamed(file String) returns CLibrary
 	return try CLibrary.fromRawValue(file) otherwise panic("model: a function of C in {file}, which no worker loads")
 end 'libraryNamed'
 
-function cLibraryAt(handle Count) returns Option with CLibrary
+function cLibraryAt(handle Count) returns CLibrary throws Miss
 	for library in CLibrary.allCases 'libraries'
-		if cHandle(library) == handle then return Option.some(library)
+		if cHandle(library) == handle then return library
 	end 'libraries'
-	return Option.none
+	throw Miss.notFound
 end 'cLibraryAt'

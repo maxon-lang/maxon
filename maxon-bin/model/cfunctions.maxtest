@@ -11,7 +11,7 @@ let pointerOfC = scratch + linuxPageBytes / 2
 // cRig is a machine whose process has a C library, about to enter a function of C's.
 function cRig(called CFunction, argument Count, seed ir.Word = 0) returns Machine
 	var m = kernelRig(ByteArray.create(0), seed: seed)
-	m.process.libc = Option.some(LibcState.make(scratch + linuxPageBytes))
+	m.process.libc = Libc.libc(LibcState.make(scratch + linuxPageBytes))
 	m.thread.locals = ThreadLocals.atFs(pointerOfC)
 	for number in 0 upto generalCount 'registers'
 		m.thread.regs.setWord(number, value: keptWord)
@@ -24,13 +24,13 @@ function cRig(called CFunction, argument Count, seed ir.Word = 0) returns Machin
 end 'cRig'
 
 function runsC(mutates m Machine)
-	runC(m, step: cStepAt(m.thread.pc).unwrap())
+	runC(m, step: try cStepAt(m.thread.pc) otherwise panic("no step of C starts where the thread stands"))
 end 'runsC'
 
 test 'every name of the table that is no gap has a case with a line of output of its own'
 	var problems = ast.StringList.create(0)
 	for name in cHeldNames 'names'
-		addCaseProblems(problems, name: name, stem: cHeldBy(name).unwrap(), constant: Option.none, grouped: true)
+		addCaseProblems(problems, name: name, stem: try cHeldBy(name) otherwise panic("model: a held name with no case"), constant: CaseConstant.unasked, grouped: true)
 	end 'names'
 	Expect.equal(problems.joined(separator: "\n"), expected: "")
 end 'every name of the table that is no gap has a case with a line of output of its own'
@@ -41,11 +41,21 @@ test 'an address of C is a step only where one starts, and each lies in the page
 		Expect.isTrue(steps <= cMostSteps, message: "{cFunctionName(called)} has more steps than lie before the next function")
 		for past in 0 upto cFunctionBytes 'bytes'
 			let starts = past mod cStepBytes == 0 and (past == 0 or past / cStepBytes < steps)
-			Expect.isTrue(cStepAt(ir.wrapAdd(cAddress(called), b: past)).isSome() == starts, message: "{past} bytes into {cFunctionName(called)}")
+			let address = ir.wrapAdd(cAddress(called), b: past)
+			Expect.isTrue(isCStep(address) == starts, message: "{past} bytes into {cFunctionName(called)}")
+			if let step = try cStepAt(address) 'lookup'
+				Expect.isTrue(starts and step.called == called)
+				Expect.equal(step.step, expected: past / cStepBytes)
+				continue 'bytes'
+			end 'lookup'
+			Expect.isFalse(starts)
 		end 'bytes'
 	end 'functions'
 	for library in CLibrary.allCases 'libraries'
-		Expect.isFalse(cStepAt(cHandle(library)).isSome(), message: "the handle of {library.rawValue} is code")
+		Expect.isFalse(isCStep(cHandle(library)), message: "the handle of {library.rawValue} is code")
+		if let step = try cStepAt(cHandle(library)) 'handle'
+			Expect.fail("the handle of {library.rawValue} calls {cFunctionName(step.called)}")
+		end 'handle'
 		Expect.isTrue(ir.wrapAdd(cHandle(library), b: cFunctionBytes) <= userSpaceEnd, message: "the handle of {library.rawValue} is past the page")
 	end 'libraries'
 end 'an address of C is a step only where one starts, and each lies in the page that Linux maps for no process'
@@ -66,7 +76,11 @@ test 'a store to a function of C and to a handle of a library is a fault of an a
 	for address in [cAddress(CFunction.signal), cHandle(CLibrary.libc)] as Words 'addresses'
 		var m = cRig(CFunction.abs, argument: 0)
 		m.storeWord(address, value: 7)
-		let raised = m.thread.raised.unwrap()
+		var raised as Raised
+		match m.thread.raised 'held'
+			raised(signal) then raised = signal.clone()
+			unraised then panic("a store to {address:x} raised no signal")
+		end 'held'
 		Expect.equal(raised.signal, expected: target.linuxSignalNumber("SIGSEGV"))
 		match raised.cause 'cause'
 			fault(code, at) then Expect.isTrue(code == linuxSegvMapErr and at == address, message: "the fault of {address:x} has the code {code} and the address {at:x}")
@@ -79,7 +93,12 @@ test 'a function of C that is entered with the stack pointer off its place is a 
 	var m = cRig(CFunction.abs, argument: 1)
 	m.thread.regs.setSp(callerStack - bytesPerWord)
 	runsC(m)
-	match m.ending.unwrap() 'end'
+	var how as ModelEnd
+	match m.ending 'run'
+		ended(last) then how = last.clone()
+		unended then panic("a call of C off its alignment did not end the run")
+	end 'run'
+	match how 'end'
 		found(failure) then Expect.contains(failure.found, needle: "a call of C's abs with the stack pointer")
 		default panic("a call of C off its alignment ended otherwise")
 	end 'end'
@@ -109,7 +128,7 @@ end 'a function of C keeps what the convention has it keep, and leaves the rest 
 test 'a library may close a number twice, and what the worker then does with it is no finding, as its own second close is'
 	var m = newRig()
 	m.memory.races.ask(RaceMode.ends)
-	m.process.libc = Option.some(LibcState.make(scratch + linuxPageBytes))
+	m.process.libc = Libc.libc(LibcState.make(scratch + linuxPageBytes))
 	let library = newEventfd(m, flags: 0)
 	let own = newEventfd(m, flags: 0)
 	m.thread.running = Running.cRunning(CStep.make(CFunction.close, step: 0))
@@ -117,10 +136,10 @@ test 'a library may close a number twice, and what the worker then does with it 
 	expectErrno(m, number: linuxSysClose, args: [library] as Words, errno: linuxEbadf)
 	m.thread.running = Running.irRunning
 	expectErrno(m, number: linuxSysClose, args: [library] as Words, errno: linuxEbadf)
-	Expect.isFalse(m.memory.races.badCall.isSome())
+	Expect.isFalse(m.memory.races.badCall.isSeen())
 	expectDone(m, number: linuxSysClose, args: [own] as Words, expected: 0)
 	expectErrno(m, number: linuxSysClose, args: [own] as Words, errno: linuxEbadf)
-	Expect.isTrue(m.memory.races.badCall.isSome())
+	Expect.isTrue(m.memory.races.badCall.isSeen())
 end 'a library may close a number twice, and what the worker then does with it is no finding, as its own second close is'
 
 function errnoOfC(mutates m Machine) returns Count
@@ -132,8 +151,8 @@ test 'a function of C that did what it was asked may have changed errno, never t
 	for (called, keeps) in [(CFunction.abs, false), (CFunction.free, true), (CFunction.dlerror, true)] 'functions'
 		var m = cRig(called, argument: 0)
 		var state = m.libcState()
-		state.failure = Option.some(LoaderFailure.make("a text", errno: Option.none))
-		m.process.libc = Option.some(state)
+		state.failure = LastLoaderFailure.failed(LoaderFailure.make("a text", errno: FailureErrno.textOnly))
+		m.process.libc = Libc.libc(state)
 		m.setErrno(kept)
 		runsC(m)
 		let errno = errnoOfC(m)
@@ -144,8 +163,8 @@ end 'a function of C that did what it was asked may have changed errno, never to
 test 'the text of an error of the loader is gone with its next call'
 	var m = cRig(CFunction.dlerror, argument: 0)
 	var state = m.libcState()
-	state.failure = Option.some(LoaderFailure.make("a text", errno: Option.none))
-	m.process.libc = Option.some(state)
+	state.failure = LastLoaderFailure.failed(LoaderFailure.make("a text", errno: FailureErrno.textOnly))
+	m.process.libc = Libc.libc(state)
 	runsC(m)
 	let text = m.thread.regs.word(handlerResult())
 	Expect.equal(storedText(m, address: text, count: 6), expected: "a text")

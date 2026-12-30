@@ -4,9 +4,8 @@ export function qualifiedStart(p Project, module diag.ModuleID, head String, res
 	if head == stdlibQualifier then return QualifiedHead.module(diag.stdlibID)
 	if head == rootQualifier then return QualifiedHead.module(qualifierRoot(p, module: module))
 	if head == scriptlibQualifier 'scriptlib'
-		match consumes scriptlibRootFor(p, module: module) 'root'
-			some(root) then return QualifiedHead.module(root)
-			none then break
+		if let root = try scriptlibRootFor(p, module: module) 'root'
+			return QualifiedHead.module(root)
 		end 'root'
 	end 'scriptlib'
 	return qualifiedHead(p, module: module, head: head, rest: rest)
@@ -32,39 +31,45 @@ export function walkQualified(p Project, from diag.ModuleID, start diag.ModuleID
 		let segName = rest.get(i).clone()
 		let cIdx = modIndex(curMod)
 		if p.moduleAt(cIdx).names.has(segName) and not passesDeclToModule(p, from: from, module: curMod, rest: rest, at: i) then break 'walk'
-		match p.moduleAt(cIdx).findChild(p, name: segName, from: from) 'sub'
-			some(nextMod) then curMod = nextMod
-			none then break 'walk'
-		end 'sub'
+		curMod = try p.moduleAt(cIdx).findChild(p, name: segName, from: from) otherwise break 'walk'
 		i = i + 1
 	end 'walk'
 	if i == rest.count() then return QualifiedEnd.modules
 	let targetName = (try rest.get(i) otherwise panic("rest: index out of range")).clone()
-	match declaredIn(p, module: curMod, name: targetName) 'found'
-		some(ord) then return QualifiedEnd.declares(DeclRef.make(curMod, ordinal: ord), within: curMod, passed: i)
-		none then break
+	if let ord = try declaredIn(p, module: curMod, name: targetName) 'found'
+		return QualifiedEnd.declares(DeclRef.make(curMod, ordinal: ord), within: curMod, passed: i)
 	end 'found'
 	if curMod == diag.stdlibID 'library'
-		match consumes libraryDeclaring(p, name: targetName) 'module'
-			some(ref) then return QualifiedEnd.declares(ref, within: curMod, passed: i)
-			none then break
+		if let ref = try libraryDeclaring(p, name: targetName) 'module'
+			return QualifiedEnd.declares(ref, within: curMod, passed: i)
 		end 'module'
 	end 'library'
 	return QualifiedEnd.undeclared(curMod, name: targetName, passed: i)
 end 'walkQualified'
 
+union HiddenDeclaration
+	first(ref DeclRef)
+	unseen
+end 'HiddenDeclaration'
+
 // libraryDeclaring is the declaration of name that `stdlib.name` stands for where no built-in has the name: the one of the
 // standard library that a bare name finds, its public declaration of that name, or failing one any, which the visibility
 // of a qualified name then refuses.
-function libraryDeclaring(p Project, name String) returns Option with DeclRef
-	var hidden = Option.none as Option with DeclRef
+function libraryDeclaring(p Project, name String) returns DeclRef throws Miss
+	var hidden = HiddenDeclaration.unseen
 	for module in p.names().libraryDeclarers(name) 'each'
-		let declared = declarationNamed(p, module: module, name: name)
-		if not declared.isSome() then continue 'each'
-		if declLevel(p, ref: declared.clone().unwrap()) == Visibility.everyone then return declared
-		if not hidden.isSome() then hidden = declared
+		let declared = try declarationNamed(p, module: module, name: name) otherwise continue 'each'
+		if declLevel(p, ref: declared) == Visibility.everyone then return declared
+		match hidden 'keep'
+			first(_) then continue 'each'
+			unseen then break
+		end 'keep'
+		hidden = HiddenDeclaration.first(declared)
 	end 'each'
-	return hidden
+	return match consumes hidden 'found'
+		first(ref) gives ref
+		unseen throws Miss.notFound
+	end 'found'
 end 'libraryDeclaring'
 
 // passesDeclToModule is whether the name rest[at], which the module declares, is passed for the module of that name under it,
@@ -74,18 +79,16 @@ function passesDeclToModule(p Project, from diag.ModuleID, module diag.ModuleID,
 	let next = try at + 1 otherwise rest.count()
 	if next >= rest.count() then return false
 	let cIdx = modIndex(module)
-	let below = match consumes p.moduleAt(cIdx).findChild(p, name: try rest.get(at) otherwise panic("rest: index out of range"), from: from) 'sub'
-		some(child) gives childDeclares(p, from: from, child: child, name: rest.get(next))
-		none gives false
-	end 'sub'
-	if not below then return false
-	if p.moduleAt(cIdx).names.has(nestedAliasName(try rest.get(at) otherwise panic("rest: index out of range"), name: rest.get(next))) then return false
-	let ord = try p.moduleAt(cIdx).names.get(try rest.get(at) otherwise panic("rest: index out of range")) otherwise panic("a name the module declares has no declaration")
+	let head = try rest.get(at) otherwise panic("rest: index out of range")
+	let child = try p.moduleAt(cIdx).findChild(p, name: head, from: from) otherwise return false
+	if not childDeclares(p, from: from, child: child, name: rest.get(next)) then return false
+	if p.moduleAt(cIdx).names.has(nestedAliasName(head, name: rest.get(next))) then return false
+	let ord = try p.moduleAt(cIdx).names.get(head) otherwise panic("a name the module declares has no declaration")
 	return not declWritesMember(moduleDecl(p, ref: DeclRef.make(module, ordinal: ord)), member: rest.get(next))
 end 'passesDeclToModule'
 
 function childDeclares(p Project, from diag.ModuleID, child diag.ModuleID, name String) returns bool
-	return p.moduleAt(modIndex(child)).names.has(name) or p.moduleAt(modIndex(child)).findChild(p, name: name, from: from).isSome()
+	return p.moduleAt(modIndex(child)).names.has(name) or p.moduleAt(modIndex(child)).hasChild(p, name: name, from: from)
 end 'childDeclares'
 
 // declWritesMember is whether the declaration writes a member of the name: a method or a field of a type, or a case of an enum
@@ -127,21 +130,21 @@ function unionWritesCase(ud UnionDecl, member String) returns bool
 	return false
 end 'unionWritesCase'
 
-// qualifiedDeclRef is the declaration that the qualified name head.rest, written in module, names, or none where it names a
-// module or nothing.
-export function qualifiedDeclRef(p Project, module diag.ModuleID, head String, rest StringList) returns Option with DeclRef
+// qualifiedDeclRef is the declaration that the qualified name head.rest, written in module, names. It throws Miss where
+// it names a module or nothing.
+export function qualifiedDeclRef(p Project, module diag.ModuleID, head String, rest StringList) returns DeclRef throws Miss
 	match qualifiedStart(p, module: module, head: head, rest: rest) 'start'
-		module(first) then return qualifiedDeclRefFrom(p, from: module, first: first, rest: rest)
-		absent then return Option.none
-		ambiguous then return Option.none
+		module(first) then return try qualifiedDeclRefFrom(p, from: module, first: first, rest: rest)
+		absent then throw Miss.notFound
+		ambiguous then throw Miss.notFound
 	end 'start'
 end 'qualifiedDeclRef'
 
-function qualifiedDeclRefFrom(p Project, from diag.ModuleID, first diag.ModuleID, rest StringList) returns Option with DeclRef
+function qualifiedDeclRefFrom(p Project, from diag.ModuleID, first diag.ModuleID, rest StringList) returns DeclRef throws Miss
 	match walkQualified(p, from: from, start: first, rest: rest) 'end'
-		modules then return Option.none
-		declares(ref, _, _) then return Option.some(ref.clone())
-		undeclared(_, _, _) then return Option.none
+		modules then throw Miss.notFound
+		declares(ref, _, _) then return ref.clone()
+		undeclared(_, _, _) then throw Miss.notFound
 	end 'end'
 end 'qualifiedDeclRefFrom'
 
@@ -178,20 +181,23 @@ function typeRefSpelled(t Tree, tr NodeID) returns String
 	return "{written} with ({bound})"
 end 'typeRefSpelled'
 
-// lostNamesOn is the module, among first and the modules that the first passed names of rest lead to from it, that a syntax
-// error left names unread in, the one nearest the end, or none.
-export function lostNamesOn(p Project, from diag.ModuleID, first diag.ModuleID, rest StringList, passed Count) returns Option with diag.ModuleID
-	var lost = Option.none as Option with diag.ModuleID
+union LostNames
+	deepest(module diag.ModuleID)
+	intact
+end 'LostNames'
+
+export function lostNamesOn(p Project, from diag.ModuleID, first diag.ModuleID, rest StringList, passed Count) returns diag.ModuleID throws Miss
+	var lost = LostNames.intact
 	var at = first
 	for i in 0 upto passed 'walk'
-		if lostNames(p, module: at) then lost = Option.some(at)
-		at = match p.moduleAt(modIndex(at)).findChild(p, name: try rest.get(i) otherwise panic("rest: index out of range"), from: from) 'sub'
-			some(child) gives child
-			none gives panic("a qualified name passes a module that is not there")
-		end 'sub'
+		if lostNames(p, module: at) then lost = LostNames.deepest(at)
+		at = try p.moduleAt(modIndex(at)).findChild(p, name: try rest.get(i) otherwise panic("rest: index out of range"), from: from) otherwise panic("a qualified name passes a module that is not there")
 	end 'walk'
-	if lostNames(p, module: at) then lost = Option.some(at)
-	return lost
+	if lostNames(p, module: at) then return at
+	return match lost 'found'
+		deepest(module) gives module
+		intact throws Miss.notFound
+	end 'found'
 end 'lostNamesOn'
 
 // lostNames is whether a syntax error left names that module declares unread (ParsedModule.lostNames): a name that it does
@@ -242,9 +248,8 @@ export function extensionRefused(p Project, ms ModuleState, from diag.ModuleID, 
 	end 'wanted'
 	if ofField then return false
 	var keys = TypeIDList.create(0)
-	match consumes extensionKey(p, ms: ms, t: t) 'own'
-		some(key) then keys.push(key)
-		none then break
+	if let key = try extensionKey(p, ms: ms, t: t) 'own'
+		keys.push(key)
 	end 'own'
 	for iface in have 'have'
 		keys.append(interfaceOrigins(ms.types, reads: p.types, iface: iface))

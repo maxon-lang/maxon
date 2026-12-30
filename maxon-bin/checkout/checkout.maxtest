@@ -91,7 +91,7 @@ test 'the compiler of a run is one copy of the running image in the run scratch,
 	let copied = try File.readBinary(copy) otherwise panic("the copy cannot be read")
 	expectTrue(copied == image, what: "the copy holds the running image's bytes")
 	let start = try File.readText(project.homeStartFileOf(copy)) otherwise panic("the copy has no file that names its home")
-	expectText(start, expected: project.homeStart().unwrap(), what: "the directory the copy's home is found from")
+	expectText(start, expected: try project.homeStart() otherwise panic("the running image has no path to find its home from"), what: "the directory the copy's home is found from")
 	try File.writeText(copy, content: "made once") otherwise panic("the copy could not be marked")
 	let again = try compilerOfRun(run) otherwise panic("the copy could not be named again")
 	expectText(again.path, expected: copy.path, what: "the copy a second call names")
@@ -106,10 +106,12 @@ test 'the release a checkout pins is held only with its own record, and is the r
 	for name in [project.libraryDirName, project.runtimeDirName, project.compilerDirName] 'tiers'
 		table.madeDirectory(root.join(name))
 	end 'tiers'
-	expectTrue(not pinnedReleaseOf(root).isSome(), what: "a checkout with no pin pins no release")
+	if let pinned = try pinnedReleaseOf(root) 'pinned'
+		panic("a checkout with no pin pins the release {pinned.tag}")
+	end 'pinned'
 	table.madeDirectory(root.join(FilePath.fromSlash("tools/scripts")))
 	try File.writeText(root.join(FilePath.fromSlash(releasePinPath)), content: "v1.2.3\n") otherwise panic("the pin cannot be written")
-	let release = pinnedReleaseOf(root).unwrap()
+	let release = try pinnedReleaseOf(root) otherwise panic("a checkout with a written pin pins no release")
 	expectText(release.tag, expected: "v1.2.3", what: "the pinned tag")
 	expectTrue(release.isRunning("1.2.3"), what: "an installed copy of the release is the release")
 	expectTrue(not release.isRunning("dev"), what: "a build of the checkout is not the release")

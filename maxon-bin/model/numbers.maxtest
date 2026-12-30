@@ -6,10 +6,16 @@ function handOn(mutates m Machine, from ThreadIndex, to ThreadIndex)
 	read(m.memory, thread: to, address: handWord, how: AccessClass.acquire)
 end 'handOn'
 
+function badCallOf(m Machine) returns BadCall
+	return try m.memory.races.badCall.call() otherwise panic("the oracle badDescriptor found no bad call where the test requires one")
+end 'badCallOf'
+
 // expectBad holds the oracle to have found what is said: "nothing", "two calls" that nothing orders, or a call on a number that is "closed".
 function expectBad(m Machine, found String, what String) throws TestFailure
-	let bad = m.memory.races.badCall.clone()
-	let got = "nothing" if not bad.isSome() else "closed" if bad.unwrap().closed else "two calls"
+	var got = "nothing"
+	if let bad = try m.memory.races.badCall.call() 'seen'
+		got = "closed" if bad.closed else "two calls"
+	end 'seen'
 	try Expect.equal(got, expected: found, message: what)
 end 'expectBad'
 
@@ -33,6 +39,12 @@ test 'the calls on a number race with an open or a close that nothing orders bef
 		m.memory.races.runs(mainThread)
 		try closeFd(m, fd: fd)
 		try expectBad(m, found: "nothing" if opened and closed else "two calls", what: "a close, the open handed over: {opened}, the uses: {closed}")
+		if opened and not closed 'unorderedClose'
+			match badCallOf(m).first.clone() 'first'
+				priorCall(access) then Expect.isFalse(siteWrites(access.site))
+				noPriorCall then panic("the close did not race with the worker's use of the number")
+			end 'first'
+		end 'unorderedClose'
 	end 'ordered'
 end 'the calls on a number race with an open or a close that nothing orders before or after them, and not with each other'
 
@@ -69,9 +81,10 @@ test 'a call on a closed number is found against the close, though the open was 
 	try closeFd(m, fd: fd)
 	try expectErrno(m, number: linuxSysRead, args: [fd, valueBuffer, 8] as Words, errno: linuxEbadf)
 	try expectBad(m, found: "closed", what: "a read after the close")
-	let bad = m.memory.races.badCall.clone().unwrap()
-	let first = bad.first.clone().unwrap()
-	try Expect.equal(siteStep(first.site), expected: closing)
+	match badCallOf(m).first.clone() 'first'
+		priorCall(access) then try Expect.equal(siteStep(access.site), expected: closing)
+		noPriorCall then panic("the call stands against no write of the number")
+	end 'first'
 end 'a call on a closed number is found against the close, though the open was at the same time of the thread'
 
 test 'an fd put in the place of another closes the number and opens it'

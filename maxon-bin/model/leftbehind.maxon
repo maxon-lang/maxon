@@ -1,3 +1,14 @@
+// Leak is what a process left behind as the program ends: the words that the leftBehind finding is made of.
+union Leak implements Error
+	left(message String)
+
+	function message() returns String
+		return match self 'fault'
+			left(message) gives message.clone()
+		end 'fault'
+	end 'message'
+end 'Leak'
+
 extension Machine
 	function endRoot(mutates self, consumes how ModelEnd, status Count)
 		if system.children.count() == 1 'alone'
@@ -5,19 +16,19 @@ extension Machine
 			return
 		end 'alone'
 		if returnedFromMain 'normal'
-			let leak = self.parentLeak()
-			if leak.isSome() 'left'
-				self.found(interp.Oracle.leftBehind, what: leak.unwrap())
+			try self.requireParentReleased() otherwise (leak) 'left'
+				self.found(interp.Oracle.leftBehind, what: leak.message())
 				return
 			end 'left'
 		end 'normal'
-		let clone = self.unexecutedChild()
-		if clone.isSome() and how.exitCode().isSome() 'unexecuted'
-			self.found(interp.Oracle.leftBehind, what: clone.unwrap())
-			return
-		end 'unexecuted'
+		if how.isExit() 'exit'
+			try self.requireChildrenExecuted() otherwise (clone) 'unexecuted'
+				self.found(interp.Oracle.leftBehind, what: clone.message())
+				return
+			end 'unexecuted'
+		end 'exit'
 		// The Linux reaper watches its program's pidfd even after the program has released the run.
-		rootEnd = Ending.some(how)
+		rootEnd = Ending.ended(how)
 		if self.shutdownPending() 'cleanup'
 			self.startExit(status)
 		end 'cleanup' else 'done'
@@ -25,18 +36,17 @@ extension Machine
 		end 'done'
 	end 'endRoot'
 
-	// unexecutedChild is a child that runs and has executed nothing as the program ends: whoever waited for the program finds a process
+	// requireChildrenExecuted refuses a child that runs and has executed nothing as the program ends: whoever waited for the program finds a process
 	// of its name, its arguments and its file, which nothing tells from the program.
-	function unexecutedChild() returns Option with String
+	function requireChildrenExecuted() throws Leak
 		for at in 1 upto system.children.count() 'children'
 			let child = table.itemAt(system.children, at: at)
 			if child.birthParent != firstProcess or child.state != ChildState.live or child.execed or child.servesRun then continue 'children'
-			return Option.some("process {child.id} has not executed yet as the program ends")
+			throw Leak.left("process {child.id} has not executed yet as the program ends")
 		end 'children'
-		return Option.none
-	end 'unexecutedChild'
+	end 'requireChildrenExecuted'
 
-	function parentLeak(mutates self) returns Option with String
+	function requireParentReleased(mutates self) throws Leak
 		for at in 1 upto system.children.count() 'children'
 			let index = processIndexOf(at)
 			let child = table.itemAt(system.children, at: at)
@@ -46,14 +56,14 @@ extension Machine
 			let released = child.released
 			let session = child.sid == id and child.pgid == id
 			let external = child.endedByOutsideGroupSignal
-			let held = self.parentHoldsChild(index)
-			if held.isSome() then return Option.some("process {id} still held by its parent through {held.unwrap()}")
+			try self.requireParentLetGo(index) otherwise (held) 'refused'
+				throw Leak.left("process {id} still held by its parent through {held.message()}")
+			end 'refused'
 			if state == ChildState.reaped or external then continue 'children'
-			if not released then return Option.some("process {id} is {state.name} at return from main")
-			if not session then return Option.some("released process {id} did not leave the program's group and session")
+			if not released then throw Leak.left("process {id} is {state.name} at return from main")
+			if not session then throw Leak.left("released process {id} did not leave the program's group and session")
 		end 'children'
-		return Option.none
-	end 'parentLeak'
+	end 'requireParentReleased'
 
 	function shutdownPending() returns bool
 		let root = table.itemAt(system.children, at: firstProcess as Count)
@@ -75,38 +85,42 @@ extension Machine
 	end 'reapOutside'
 
 	function checkShutdown(mutates self)
-		if not rootEnd.isSome() or self.shutdownPending() then return
-		let how = exchange(rootEnd, value: Ending.none).unwrap()
-		let leak = self.remainingChild()
-		if leak.isSome() 'left'
-			self.found(interp.Oracle.leftBehind, what: leak.unwrap())
+		if not rootEnd.hasEnded() or self.shutdownPending() then return
+		let how = match consumes exchange(rootEnd, value: Ending.unended) 'root'
+			ended(how) gives how
+			unended gives panic("model: the shutdown of a run whose program has not ended")
+		end 'root'
+		try self.requireNothingRemaining() otherwise (leak) 'left'
+			self.found(interp.Oracle.leftBehind, what: leak.message())
 			return
 		end 'left'
 		self.finish(how)
 	end 'checkShutdown'
 
-	function runOwner(index ProcessIndex) returns Option with Count
+	function runOwner(index ProcessIndex) returns Count throws Miss
 		var cursor = index
 		while cursor != firstProcess 'parents'
 			cursor = table.itemAt(system.children, at: cursor as Count).birthParent
 			let ancestor = table.itemAt(system.children, at: cursor as Count)
-			if ancestor.servesRun then return Option.some(ancestor.id)
+			if ancestor.servesRun then return ancestor.id
 		end 'parents'
-		return Option.none
+		throw Miss.notFound
 	end 'runOwner'
 
-	function remainingChild() returns Option with String
+	function requireNothingRemaining() throws Leak
 		for at in 1 upto system.children.count() 'children'
 			let child = table.itemAt(system.children, at: at)
 			if child.state == ChildState.reaped 'collected'
-				let resource = self.childResourceLeft(processIndexOf(at))
-				if resource.isSome() then return Option.some("process {child.id} left {resource.unwrap()}")
+				try self.requireChildReleased(processIndexOf(at)) otherwise (resource) 'refused'
+					throw Leak.left("process {child.id} left {resource.message()}")
+				end 'refused'
 				continue 'children'
 			end 'collected'
 			if child.endedByOutsideGroupSignal then continue 'children'
-			let reaper = self.runOwner(processIndexOf(at))
-			if reaper.isSome() then return Option.some("run of reaper {reaper.unwrap()} left process {child.id} {child.state.name}")
+			if let reaper = try self.runOwner(processIndexOf(at)) 'reaper'
+				throw Leak.left("run of reaper {reaper} left process {child.id} {child.state.name}")
+			end 'reaper'
 		end 'children'
-		return self.sharedPageLeft()
-	end 'remainingChild'
+		try self.requireSharedPagesReleased()
+	end 'requireNothingRemaining'
 end 'Machine'

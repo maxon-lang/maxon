@@ -118,7 +118,7 @@ public union FedChildOutcome
 	outputHeld(streams HeldStreams, report ChildRunReport)
 end 'FedChildOutcome'
 
-public function runChildFedAfterLine(exe Executable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs WaitDeadlineMs, anchor String, feed String, dumpGrace WaitDeadline = WaitDeadline.none, runEnd core.Option with RunEnd.handle = core.Option.none, endsTreeAtExit bool = false, launcherRoute core.Option with LauncherRoute = core.Option.none) returns FedChildOutcome throws MxSubprocessError
+public function runChildFedAfterLine(exe Executable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs WaitDeadlineMs, anchor String, feed String, dumpGrace WaitDeadline = WaitDeadline.none, runEnd RunEndBinding = RunEndBinding.unbound, endsTreeAtExit bool = false, launcherRoute LauncherReach = LauncherReach.direct) returns FedChildOutcome throws MxSubprocessError
 	var child = try StreamingSubprocess.spawnTraceable(exe, arguments: argv, workingDirectory: workingDirectory, environment: environment, traced: false, endsTreeAtExit: endsTreeAtExit)
 	child.setDumpGrace(dumpGrace)
 	try child.setLauncherRoute(launcherRoute) otherwise (e) 'unrouted'
@@ -149,7 +149,7 @@ public function runChildFedAfterLine(exe Executable, argv StringArray, workingDi
 	concludeChild(pump, child: child, into: capture, ending: ending)
 	let stdout = exchange(capture.stdout, value: "")
 	let stderr = exchange(capture.stderr, value: "")
-	let held = exchange(capture.heldStreams, value: core.Option.none as core.Option with HeldStreams)
+	let held = exchange(capture.heldStreams, value: RunHeldStreams.unheld)
 	let report = ChildRunReport.create(ending, stdout: stdout, stderr: stderr, elapsedMs: elapsedMs, exitTreeEnd: exitTreeEnd)
 	return try fedOutcomeOf(report, inputRefusal: inputRefusal, health: capture.health, held: held)
 end 'runChildFedAfterLine'
@@ -157,7 +157,7 @@ end 'runChildFedAfterLine'
 // A held stream is the run's own failure only where the child had exited when the deadline came; a deadline before the exit, a
 // failed wait or an exit taken elsewhere fails the run already. A pipe that the system refused fails a run whose child succeeded
 // and whose output no process held, as Go's Cmd.Wait reports the error of a copy.
-function fedOutcomeOf(consumes report ChildRunReport, consumes inputRefusal core.Option with String, consumes health OutputHealth, consumes held core.Option with HeldStreams) returns FedChildOutcome throws MxSubprocessError
+function fedOutcomeOf(consumes report ChildRunReport, consumes inputRefusal PipeRefusal, consumes health OutputHealth, consumes held RunHeldStreams) returns FedChildOutcome throws MxSubprocessError
 	let exited = match report.ending 'ending'
 		ended gives true
 		reapedElsewhere or
@@ -165,8 +165,8 @@ function fedOutcomeOf(consumes report ChildRunReport, consumes inputRefusal core
 		waitFailed gives false
 	end 'ending'
 	match consumes held 'held'
-		some(streams) then return FedChildOutcome.outputHeld(streams, report: report) if exited else FedChildOutcome.ran(report)
-		none then break
+		held(streams) then return FedChildOutcome.outputHeld(streams, report: report) if exited else FedChildOutcome.ran(report)
+		unheld then break
 	end 'held'
 	if childSucceeded(report.ending) then try requirePipesUnrefused(inputRefusal, health: health)
 	return FedChildOutcome.ran(report)
@@ -182,10 +182,10 @@ function childSucceeded(ending ChildEnd) returns bool
 end 'childSucceeded'
 
 // The input is judged first, as it is for a collected run.
-function requirePipesUnrefused(consumes inputRefusal core.Option with String, consumes health OutputHealth) throws MxSubprocessError
-	match consumes inputRefusal 'input'
-		some(reason) then throw MxSubprocessError.ioFailed(reason.clone())
-		none then break
+function requirePipesUnrefused(consumes inputRefusal PipeRefusal, consumes health OutputHealth) throws MxSubprocessError
+	match inputRefusal 'input'
+		refused(osError) then throw MxSubprocessError.ioFailed(writeRefusedReason(osError))
+		unrefused then break
 	end 'input'
 	match consumes health 'health'
 		intact then break

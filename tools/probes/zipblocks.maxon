@@ -2,6 +2,30 @@
 // ZIP64 items and end records, Unicode Path fields, bytes in front, gaps, zeros behind, and entries in another order than
 // their data. Each comes with what a reading of it has to be and with where each of its fields lies.
 
+union ZipStamp
+	omitted
+	stamped(value ZipSeconds)
+
+	function isStamped() returns bool
+		return match self 'state'
+			omitted gives false
+			stamped gives true
+		end 'state'
+	end 'isStamped'
+end 'ZipStamp'
+
+union DosTime
+	invalid
+	valid(value UnixSeconds)
+
+	function isValid() returns bool
+		return match self 'state'
+			invalid gives false
+			valid gives true
+		end 'state'
+	end 'isValid'
+end 'DosTime'
+
 typealias ZipBits = bits(64)
 
 typealias ZipWidth = int(1 to 8)
@@ -108,10 +132,6 @@ end 'putLittle'
 
 typealias ZipSeconds = int(-2147483648 to 2147483647)
 
-typealias MaybeZipSeconds = Option with ZipSeconds
-
-typealias MaybeDosSeconds = Option with UnixSeconds
-
 // An entry as it is drawn, whatever the records that hold it.
 type ZipSpec
 	// The name that the entry stands for; a directory's ends in `/`.
@@ -122,20 +142,20 @@ type ZipSpec
 	// Whether a Unix writer made it, and then its mode.
 	var isUnix as bool
 	var mode as Count
-	var stamp as MaybeZipSeconds
+	var stamp as ZipStamp
 	var dosDate as Count
 	var dosTime as Count
 	// What the DOS date and time stand for, none where they are no date.
-	var dosSeconds as MaybeDosSeconds
+	var dosSeconds as DosTime
 
 	static function make(consumes name ByteArray, word EntryWord, consumes content ByteArray) returns Self
-		return Self{name: name, word: word, content: content, isUnix: true, mode: writtenPlainBits, stamp: MaybeZipSeconds.none, dosDate: 0x21, dosTime: 0, dosSeconds: MaybeDosSeconds.some(dosFirstSecond as UnixSeconds)}
+		return Self{name: name, word: word, content: content, isUnix: true, mode: writtenPlainBits, stamp: ZipStamp.omitted, dosDate: 0x21, dosTime: 0, dosSeconds: DosTime.valid(dosFirstSecond as UnixSeconds)}
 	end 'make'
 
 	function seconds() returns UnixSeconds
 		match self.stamp 'stamp'
-			some(stamped) then return stamped as UnixSeconds
-			none then return dosSecondsOrFirst(self.dosSeconds)
+			stamped(stamped) then return stamped as UnixSeconds
+			omitted then return dosSecondsOrFirst(self.dosSeconds)
 		end 'stamp'
 	end 'seconds'
 
@@ -154,10 +174,10 @@ end 'ZipSpec'
 typealias ZipSpecs = Array with ZipSpec
 
 // The time of a DOS date and time, or 1980's first where they are no date.
-function dosSecondsOrFirst(dated MaybeDosSeconds) returns UnixSeconds
+function dosSecondsOrFirst(dated DosTime) returns UnixSeconds
 	match dated 'date'
-		some(seconds) then return seconds
-		none then return dosFirstSecond as UnixSeconds
+		valid(seconds) then return seconds
+		invalid then return dosFirstSecond as UnixSeconds
 	end 'date'
 end 'dosSecondsOrFirst'
 
@@ -191,7 +211,7 @@ function drawnDos(mutates spec ZipSpec, mutates random SeededRandom)
 		spec.dosDate = picked(random, items: [0 as Count, 0x20, 0x01, 0x01A1, 0xFF9F])
 		spec.dosTime = picked(random, items: [0 as Count, 0xF800, 0x001E])
 		let isDate = spec.dosDate == 0xFF9F and spec.dosTime == 0
-		spec.dosSeconds = MaybeDosSeconds.some(dosSecondsOf(2107, month: 12, day: 31, seconds: 0)) if isDate else MaybeDosSeconds.none
+		spec.dosSeconds = DosTime.valid(dosSecondsOf(2107, month: 12, day: 31, seconds: 0)) if isDate else DosTime.invalid
 		return
 	end 'impossible'
 	let year = sum(dosFirstYear, other: drawn(random, bound: dosYears))
@@ -203,7 +223,7 @@ function drawnDos(mutates spec ZipSpec, mutates random SeededRandom)
 	spec.dosDate = try (year - dosFirstYear) * 512 + month * 32 + day as Count otherwise panic("drawnDos: a date of 16 bits")
 	spec.dosTime = try hour * 2048 + minute * 32 + pairs as Count otherwise panic("drawnDos: a time of 16 bits")
 	let inDay = try (hour * 3600 + minute * 60 + pairs * 2) as Count otherwise panic("drawnDos: a time of a day")
-	spec.dosSeconds = MaybeDosSeconds.some(dosSecondsOf(year, month: month, day: day, seconds: inDay))
+	spec.dosSeconds = DosTime.valid(dosSecondsOf(year, month: month, day: day, seconds: inDay))
 end 'drawnDos'
 
 function dosSecondsOf(year Count, month Count, day Count, seconds Count) returns UnixSeconds
@@ -240,7 +260,7 @@ function drawnSpec(mutates random SeededRandom) returns ZipSpec
 	spec.name = name
 	spec.isUnix = spec.word == EntryWord.symbolicLink or chance(random, percent: 80)
 	spec.mode = drawn(random, bound: permissionValues)
-	if chance(random, percent: 70) then spec.stamp = MaybeZipSeconds.some(drawnStamp(random))
+	if chance(random, percent: 70) then spec.stamp = ZipStamp.stamped(drawnStamp(random))
 	drawnDos(spec, random: random)
 	return spec
 end 'drawnSpec'
@@ -495,20 +515,20 @@ end 'drawnZip64'
 // The extended timestamp fields of an entry's headers.
 function drawnTimeItems(spec ZipSpec, varied bool, mutates listed ZipItems, mutates local ZipItems, mutates random SeededRandom)
 	match spec.stamp 'stamp'
-		some(stamped) then listed.push(drawnTimeExtra(stamped, random: random))
-		none then break
+		stamped(stamped) then listed.push(drawnTimeExtra(stamped, random: random))
+		omitted then break
 	end 'stamp'
 	if not varied then return
 	// The local header's time is not looked at, and flags of another field may name no modification time.
-	if spec.stamp.isSome() and chance(random, percent: 50) then local.push(drawnTimeExtra(drawnStamp(random), random: random))
-	if not spec.stamp.isSome() and chance(random, percent: 10) then listed.push(textExtra(timeExtraId, data: ByteArray from [0, 1, 2, 3, 4]))
+	if spec.stamp.isStamped() and chance(random, percent: 50) then local.push(drawnTimeExtra(drawnStamp(random), random: random))
+	if not spec.stamp.isStamped() and chance(random, percent: 10) then listed.push(textExtra(timeExtraId, data: ByteArray from [0, 1, 2, 3, 4]))
 end 'drawnTimeItems'
 
 // drawnEntryRecords are the records of `spec`: in one form where not `varied` but for the method and the descriptor, and else in
 // any form that a reader takes.
 function drawnEntryRecords(spec ZipSpec, varied bool, mutates random SeededRandom) returns EntryRecords
 	var records = EntryRecords.of(spec)
-	if not spec.stamp.isSome() and not spec.dosSeconds.isSome() then records.goReads = false
+	if not spec.stamp.isStamped() and not spec.dosSeconds.isValid() then records.goReads = false
 	var stored = spec.name.clone()
 	var listedItems = ZipItems.create(0)
 	var localItems = ZipItems.create(0)
@@ -540,7 +560,7 @@ function drawnEntryRecords(spec ZipSpec, varied bool, mutates random SeededRando
 	let listedHints = picked(random, items: hintFlags) if varied else 0 as Count
 	var dosDate = spec.dosDate
 	var dosTime = spec.dosTime
-	if spec.stamp.isSome() and varied and chance(random, percent: 30) 'overruled'
+	if spec.stamp.isStamped() and varied and chance(random, percent: 30) 'overruled'
 		dosDate = drawn(random, bound: shortAllOnes)
 		dosTime = drawn(random, bound: shortAllOnes)
 	end 'overruled'

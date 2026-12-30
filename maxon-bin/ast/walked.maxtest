@@ -92,21 +92,26 @@ enum Question
 end 'Question'
 
 function answer(mutates ms ModuleState, p Project, q Question, t TypeID) returns bool
-	return match q 'q'
-		borrow gives holdsBorrow(ms.types, reads: p.types, t: t)
-		reply gives holdsReply(ms.types, reads: p.types, t: t)
-		owner gives holdsOwner(ms.types, reads: p.types, t: t)
-		view gives holdsView(ms.types, reads: p.types, t: t)
-		release gives releasesOnDrop(ms.types, reads: p.types, t: t)
-		witness gives copiesThroughTable(ms.types, reads: p.types, t: t)
-		bound gives threadBound(ms.types, reads: p.types, t: t).isSome()
-		sent gives unsendable(ms.types, reads: p.types, t: t).isSome()
-		shared gives unsharable(ms.types, reads: p.types, t: t).isSome()
-		toService gives unsendableToService(ms.types, reads: p.types, t: t).isSome()
-		lendable gives ownsLendable(ms.types, reads: p.types, t: t)
-		changes gives changesInPlace(ms.types, reads: p.types, t: t)
-	end 'q'
+	return try asks(ms, p: p, q: q, t: t) otherwise true
 end 'answer'
+
+function asks(mutates ms ModuleState, p Project, q Question, t TypeID) returns bool throws CrossingProblem
+	match q 'q'
+		borrow then return holdsBorrow(ms.types, reads: p.types, t: t)
+		reply then return holdsReply(ms.types, reads: p.types, t: t)
+		owner then return holdsOwner(ms.types, reads: p.types, t: t)
+		view then return holdsView(ms.types, reads: p.types, t: t)
+		release then return releasesOnDrop(ms.types, reads: p.types, t: t)
+		witness then return copiesThroughTable(ms.types, reads: p.types, t: t)
+		bound then try threadBound(ms.types, reads: p.types, t: t)
+		sent then try unsendable(ms.types, reads: p.types, t: t)
+		shared then try unsharable(ms.types, reads: p.types, t: t)
+		toService then try unsendableToService(ms.types, reads: p.types, t: t)
+		lendable then return ownsLendable(ms.types, reads: p.types, t: t)
+		changes then return changesInPlace(ms.types, reads: p.types, t: t)
+	end 'q'
+	return false
+end 'asks'
 
 // expectOfGraphs holds the answer to q of a graph of each shape over leaf to want.
 function expectOfGraphs(mutates ms ModuleState, p Project, leaf TypeID, q Question, want bool)
@@ -432,10 +437,15 @@ test 'two ladders that bind the interface under them otherwise are found to'
 	let alike = instanceAt(ms, p: p, origin: third.left, element: count)
 	let differing = instanceAt(ms, p: p, origin: second.left, element: count)
 	var reach = ClauseReach.over(ms.types, reads: p.types, entries: oneType(have))
-	expectAnswer(reach.add(ms.types, reads: p.types, entry: alike).isSome(), want: false, what: "a conflict of ladders that bind alike")
-	let found = reach.add(ms.types, reads: p.types, entry: differing)
-	if not found.isSome() then panic("two bindings of one interface and no conflict")
-	let conflict = found.unwrap()
+	try reach.add(ms.types, reads: p.types, entry: alike) otherwise panic("a conflict of ladders that bind alike")
+	var conflict as ReachConflict
+	if try reach.add(ms.types, reads: p.types, entry: differing) 'passed'
+		panic("two bindings of one interface and no conflict")
+	end 'passed' else (denied) 'denied'
+		match consumes denied 'reason'
+			conflict(detail) then conflict = detail
+		end 'reason'
+	end 'denied'
 	if conflict.origin != base or conflict.first != instanceAt(ms, p: p, origin: base, element: count) or conflict.second != instanceAt(ms, p: p, origin: base, element: byte) then panic("a conflict of another interface or other bindings")
 	if conflict.firstRoot != have or conflict.secondRoot != differing then panic("a conflict through other roots")
 	giveBack(p, ms: ms)
@@ -481,7 +491,7 @@ test 'every walk of a type that nests without end by promises ends'
 	let pinned = nestingOf(ms, p: p, leaf: pin)
 	let borrows = nestingOf(ms, p: p, leaf: p.builtins.stringCursorTy)
 	expectAnswer(holdsReply(ms.types, reads: p.types, t: replies), want: true, what: "holdsReply of a nesting type")
-	expectAnswer(threadBound(ms.types, reads: p.types, t: pinned).isSome(), want: true, what: "threadBound of a nesting type")
+	expectAnswer(answer(ms, p: p, q: Question.bound, t: pinned), want: true, what: "threadBound of a nesting type")
 	expectAnswer(holdsBorrow(ms.types, reads: p.types, t: borrows), want: true, what: "holdsBorrow of a nesting type")
 	giveBack(p, ms: ms)
 end 'every walk of a type that nests without end by promises ends'
@@ -511,7 +521,9 @@ function standingWork(mutates ms ModuleState, p Project, declared TypeID, given 
 	let gets = nestedPair(ms, p: p, leaf: given, levels: levels)
 	var walked = BindingsWalked.new()
 	var carried = TypesWalked.new()
-	expectAnswer(standsForFunctionWithin(ms.types, reads: p.types, declared: takes, given: gets, walked: walked, carried: carried).isSome(), want: false, what: "standsForFunction of a nest whose parameter stands for a Count")
+	if let found = try standsForFunctionWithin(ms.types, reads: p.types, declared: takes, given: gets, walked: walked, carried: carried) 'unexpected'
+		panic("a nest whose parameter stands for a Count stands for a function at {found}")
+	end 'unexpected'
 	return try walked.asked + carried.asked otherwise panic("walked: a count past memory")
 end 'standingWork'
 
@@ -537,9 +549,7 @@ test 'a function value in a tuple is asked for with work that grows by the level
 	let lent = nestedPair(ms, p: p, leaf: closures, levels: 16)
 	let declares = nestedPair(ms, p: p, leaf: takes, levels: 16)
 	expectAnswer(carriesFunction(ms.types, reads: p.types, t: lent), want: true, what: "carriesFunction of a nest of function values")
-	match standsForFunction(ms.types, reads: p.types, declared: declares, given: lent) 'stands'
-		some(found) then expectAnswer(found == param, want: true, what: "standsForFunction is the parameter")
-		none then panic("standsForFunction found no parameter")
-	end 'stands'
+	let found = try standsForFunction(ms.types, reads: p.types, declared: declares, given: lent) otherwise panic("standsForFunction found no parameter")
+	expectAnswer(found == param, want: true, what: "standsForFunction is the parameter")
 	giveBack(p, ms: ms)
 end 'a function value in a tuple is asked for with work that grows by the level'

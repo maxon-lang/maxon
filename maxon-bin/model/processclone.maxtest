@@ -25,7 +25,7 @@ test 'fork takes the resident pages of the current mappings and starts fresh pea
 	child.takesOver(m.memory)
 	Expect.equal(child.peakResidentPages(), expected: table.predecessor(peak))
 	Expect.equal(child.peakVirtualPages(), expected: table.predecessor(size))
-	let name = child.mapped.extraAt(child.mapped.find(private).unwrap())
+	let name = child.mapped.extraAt(try child.mapped.find(private) otherwise panic("no range holds the private page"))
 	child.viewDiscarded(name, address: private, length: linuxPageBytes)
 	Expect.equal(load64(child, address: private), expected: 3)
 	Expect.equal(child.peakResidentPages(), expected: table.predecessor(peak))
@@ -100,18 +100,18 @@ test 'a failed exec keeps the close on exec files and a successful one closes on
 	let original = exchange(m.process.fds, value: inherited)
 	putTreePath(m, path: programPath)
 	try expectErrno(m, number: linuxSysExecve, args: [treePath, 1, 0] as Words, errno: linuxEfault)
-	Expect.isTrue(m.process.fds.at(closed).isSome())
+	Expect.isTrue(m.process.fds.isOpen(closed))
 	m.closeProcessFiles(true)
-	Expect.isFalse(m.process.fds.at(closed).isSome())
-	Expect.isTrue(m.process.fds.at(kept).isSome())
-	Expect.equal(openOf(m, fd: kept), expected: original.at(kept).unwrap().file)
-	Expect.isTrue(original.at(closed).isSome())
+	Expect.isFalse(m.process.fds.isOpen(closed))
+	Expect.isTrue(m.process.fds.isOpen(kept))
+	Expect.equal(openOf(m, fd: kept), expected: (try original.at(kept) otherwise panic("the old table lacks the fd that the exec keeps")).file)
+	Expect.isTrue(original.isOpen(closed))
 end 'a failed exec keeps the close on exec files and a successful one closes only those'
 
 test 'a signal with a handler cannot interrupt the parent sharing the stack of a vfork'
 	var t = runner(firstProcessId)
 	let on = WaitOn.vfork(1)
-	t.state = ThreadState.blocked(Wait.make(on, deadline: Deadline.none, restart: RestartRule.never))
+	t.state = ThreadState.blocked(Wait.make(on, deadline: Deadline.endless, restart: RestartRule.never))
 	Expect.isFalse(t.waitsSignalled(pendingBit(target.linuxSignalNumber("SIGUSR1"))))
 	Expect.isTrue(t.waitsSignalled(pendingBit(target.linuxSignalNumber("SIGKILL"))))
 end 'a signal with a handler cannot interrupt the parent sharing the stack of a vfork'

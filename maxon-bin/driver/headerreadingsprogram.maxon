@@ -17,9 +17,9 @@ typealias PlacedNames = Array with PlacedName
 type ComparedFunction
 	var declared as PlacedName
 	var parameters as Crossings
-	var result as Option with Crossing
+	var result as CrossingResult
 
-	static function make(consumes declared PlacedName, consumes parameters Crossings, consumes result Option with Crossing) returns ComparedFunction
+	static function make(consumes declared PlacedName, consumes parameters Crossings, consumes result CrossingResult) returns ComparedFunction
 		return ComparedFunction{declared: declared, parameters: parameters, result: result}
 	end 'make'
 end 'ComparedFunction'
@@ -40,9 +40,9 @@ type ComparedType
 		source.enter(p, ms: ms, entered: t)
 		var functions = ComparedFunctions.create(0)
 		for declared in held.functions(p) 'functions'
-			let f = entry.findMethod(declared.name).unwrap()
+			let f = try entry.findMethod(declared.name) otherwise panic("driver: the foreign type {entry.name} has no method {declared.name}")
 			let parameters = source.parameters(p, ms: ms, f: f)
-			functions.push(ComparedFunction.make(declared.clone(), parameters: parameters, result: source.result(p, ms: ms, f: f)))
+			functions.push(ComparedFunction.make(declared.clone(), parameters: parameters, result: try CrossingResult.returned(source.result(p, ms: ms, f: f)) otherwise CrossingResult.voidResult))
 		end 'functions'
 		return ComparedType{declared: held.declared(p), libraries: held.libraries(p), functions: functions, definedBy: held.definesOfLibraries(p, defines: defines)}
 	end 'of'
@@ -131,6 +131,11 @@ enum HeaderClaim
 	required
 end 'HeaderClaim'
 
+union FileClaim
+	claimed(file ClaimedFile)
+	unclaimed
+end 'FileClaim'
+
 // ClaimedFile is a file of declarations whose constants are held to the header: every one but those that a `has library` of
 // the program reads, which are no constants of C.
 type ClaimedFile
@@ -191,7 +196,7 @@ type ComparedProgram
 	var uncovered as UncoveredTypes
 
 	// of gathers what is compared of the foreign types of p, in their order, and beside them. p compiled with no error.
-	static function of(p ast.Project, types ast.TypeIDList, defines projectfile.Defines, claimed Option with ClaimedFile = Option.none) returns ComparedProgram
+	static function of(p ast.Project, types ast.TypeIDList, defines projectfile.Defines, claimed FileClaim = FileClaim.unclaimed) returns ComparedProgram
 		let ms = ast.ModuleState.ofProject()
 		var reads = ast.TargetReads.none()
 		let scope = ast.ForeignScope.of(p, module: p.rootModule, reads: reads)
@@ -209,7 +214,7 @@ type ComparedProgram
 		let declared = foreignLibraryTypes(p)
 		let compared = entryTypes(p, declared: declared, typeName: typeName, output: output)
 		let claim = HeaderClaim.noted if sharingLines(output, options: options).isEmpty() else HeaderClaim.required
-		var program = ComparedProgram.of(p, types: compared, defines: options.defines, claimed: Option.some(ClaimedFile.of(p, declared: declared, output: output, claim: claim)))
+		var program = ComparedProgram.of(p, types: compared, defines: options.defines, claimed: FileClaim.claimed(ClaimedFile.of(p, declared: declared, output: output, claim: claim)))
 		for t in uncoveredTypes(p, declared: declared, entries: options.foreignLibraries, target: options.target) 'uncovered'
 			// What is compared here is covered, whatever entries the options list.
 			if compared.contains(t) then continue 'uncovered'
@@ -263,7 +268,7 @@ end 'UncoveredType'
 typealias UncoveredTypes = Array with UncoveredType
 
 // comparedConstants are the constants and number types of the modules that declare one of the types, each module once.
-function comparedConstants(p ast.Project, ms ast.ModuleState, types ast.TypeIDList, claimed Option with ClaimedFile) returns ComparedConstants
+function comparedConstants(p ast.Project, ms ast.ModuleState, types ast.TypeIDList, claimed FileClaim) returns ComparedConstants
 	var modules = DeclaringModules.create(0)
 	var constants = ComparedConstants.create(0)
 	for t in types 'types'
@@ -277,12 +282,10 @@ end 'comparedConstants'
 
 typealias DeclaringModules = Array with diag.ModuleID
 
-function addConstantsOf(mutates constants ComparedConstants, p ast.Project, ms ast.ModuleState, module diag.ModuleID, claimed Option with ClaimedFile)
+function addConstantsOf(mutates constants ComparedConstants, p ast.Project, ms ast.ModuleState, module diag.ModuleID, claimed FileClaim)
 	let m = ast.modIndex(module)
 	for (i, declaration) in p.moduleAt(m).decls.enumerated() 'declarations'
-		let found = programName(declaration)
-		if not found.isSome() then continue 'declarations'
-		let named = found.unwrap()
+		let named = try programName(declaration) otherwise continue 'declarations'
 		if ast.isInTests(p.moduleAt(m), offset: p.moduleAt(m).tree.startOf(named.node)) then continue 'declarations'
 		let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("a declaration past its range"))
 		let fact = match named.kind 'kind'
@@ -292,8 +295,8 @@ function addConstantsOf(mutates constants ComparedConstants, p ast.Project, ms a
 		let at = declaredAt(p, m: m, node: named.node)
 		var claim = HeaderClaim.own
 		match claimed 'claimed'
-			some(file) then claim = file.claimOn(ref, kind: named.kind, file: at.file)
-			none then break
+			claimed(file) then claim = file.claimOn(ref, kind: named.kind, file: at.file)
+			unclaimed then break
 		end 'claimed'
 		constants.push(ComparedConstant.make(PlacedName.make(named.name.clone(), at: at.clone()), kind: named.kind, fact: fact, claim: claim))
 	end 'declarations'
@@ -310,16 +313,16 @@ type ProgramName
 	end 'make'
 end 'ProgramName'
 
-function programName(declaration ast.Decl) returns Option with ProgramName
+function programName(declaration ast.Decl) returns ProgramName throws Miss
 	return match declaration 'declaration'
-		constDecl(c) gives Option.some(ProgramName.make(c.name.clone(), node: c.id, kind: ConstantKind.constant))
-		aliasDecl(a) gives Option.some(ProgramName.make(a.name.clone(), node: a.id, kind: ConstantKind.enumType))
+		constDecl(c) gives ProgramName.make(c.name.clone(), node: c.id, kind: ConstantKind.constant)
+		aliasDecl(a) gives ProgramName.make(a.name.clone(), node: a.id, kind: ConstantKind.enumType)
 		funcDecl or
 		typeDecl or
 		enumDecl or
 		unionDecl or
 		interfaceDecl or
-		extensionDecl gives Option.none
+		extensionDecl throws Miss.notFound
 	end 'declaration'
 end 'programName'
 
@@ -330,8 +333,9 @@ end 'constantFact'
 
 function programValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, value ast.ConstValue) returns ProgramValue
 	if ast.isForeignPointerAddress(p, ms: ms, t: value.ty) then return pointerValue(value)
-	let number = oneNumber(value.number)
-	if number.isSome() then return ProgramValue.number(number.unwrap())
+	if let number = try oneNumber(value.number) 'number'
+		return ProgramValue.number(number)
+	end 'number'
 	// A bool has no number, and only a literal's value is known.
 	if ast.typeKind(ms.types, reads: p.types, t: value.ty) == ast.TypeKind.primBool 'bool'
 		let node = ast.constantValueNode(p, ref: ref)
@@ -341,10 +345,8 @@ function programValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, value 
 		return ProgramValue.boolean(ast.boolLitValue(p.moduleAt(ast.modIndex(ref.module)).tree, id: node))
 	end 'bool'
 	if ast.isFloatType(ms.types, reads: p.types, t: value.ty) 'float'
-		var bits = writtenFloat(p.moduleAt(ast.modIndex(ref.module)).tree, e: ast.constantValueNode(p, ref: ref))
-		if value.hasFolded then bits = Option.some(value.folded.value.lo)
-		if not bits.isSome() then return ProgramValue.unknown
-		return ProgramValue.floating(crossingBits(p, ms: ms, t: value.ty, bits: bits.unwrap()))
+		let bits = value.folded.value.lo if value.hasFolded else (try writtenFloat(p.moduleAt(ast.modIndex(ref.module)).tree, e: ast.constantValueNode(p, ref: ref)) otherwise return ProgramValue.unknown)
+		return ProgramValue.floating(crossingBits(p, ms: ms, t: value.ty, bits: bits))
 	end 'float'
 	if not value.hasFolded then return ProgramValue.unknown
 	return match value.folded.kind 'folded'
@@ -359,43 +361,43 @@ end 'programValue'
 // pointerValue is the number of a constant `ForeignPointer`, as the check knows the address that it holds, or unknown.
 function pointerValue(value ast.ConstValue) returns ProgramValue
 	let part = try value.parts.get(ast.pointerAddressField) otherwise return ProgramValue.unknown
-	let number = oneNumber(part.number)
-	if not number.isSome() then return ProgramValue.unknown
-	return ProgramValue.pointer(number.unwrap())
+	return try ProgramValue.pointer(oneNumber(part.number)) otherwise ProgramValue.unknown
 end 'pointerValue'
 
 // writtenFloat is the float that a literal writes under casts and signs, which is how the declarations written of a header hold
-// one, or none for any other expression.
-function writtenFloat(tree ast.Tree, e ast.NodeID) returns Option with Count
+// one, and fails for any other expression.
+function writtenFloat(tree ast.Tree, e ast.NodeID) returns Count throws Miss
 	let kind = tree.kindOf(e)
-	if kind == ast.NodeKind.floatLit then return Option.some(ast.floatLitBits(tree, id: e))
-	if kind == ast.NodeKind.castExpr then return writtenFloat(tree, e: ast.castExprE(tree, id: e))
-	if kind != ast.NodeKind.unaryExpr or ast.unaryExprOp(tree, id: e) != "-" then return Option.none
-	let negated = writtenFloat(tree, e: ast.unaryExprE(tree, id: e))
-	if not negated.isSome() then return Option.none
-	return Option.some(ast.floatNegate(negated.unwrap()))
+	if kind == ast.NodeKind.floatLit then return ast.floatLitBits(tree, id: e)
+	if kind == ast.NodeKind.castExpr then return try writtenFloat(tree, e: ast.castExprE(tree, id: e))
+	if kind != ast.NodeKind.unaryExpr or ast.unaryExprOp(tree, id: e) != "-" then throw Miss.notFound
+	let negated = try writtenFloat(tree, e: ast.unaryExprE(tree, id: e))
+	return ast.floatNegate(negated)
 end 'writtenFloat'
 
-// oneNumber is the integer that the check knows a constant to be, or none where it knows a range or nothing.
-function oneNumber(number ast.ConstNumber) returns Option with ast.I128
-	return match number 'number'
-		between(low, high) gives Option.some(low.clone()) if low.eq(high) else Option.none
+function oneNumber(number ast.ConstNumber) returns ast.I128 throws Miss
+	match number 'number'
+		between(low, high) then return try singleBound(low, high: high)
 		noNumber or
-		rawsRefused gives Option.none
+		rawsRefused then throw Miss.notFound
 	end 'number'
 end 'oneNumber'
 
+function singleBound(low ast.I128, high ast.I128) returns ast.I128 throws Miss
+	if not low.eq(high) then throw Miss.notFound
+	return low.clone()
+end 'singleBound'
+
 // crossingBits are the bits of a float constant as C gets it, which a `CFloat` rounds.
 function crossingBits(p ast.Project, ms ast.ModuleState, t ast.TypeID, bits Count) returns Count
-	let scalar = ast.foreignScalarName(p, ms: ms, t: t)
-	if scalar.isSome() and scalar.unwrap() == ast.ForeignScalar.CFloat.name then return ast.floatSingleNearest(bits)
+	if let scalar = try ast.foreignScalarName(p, ms: ms, t: t) 'scalar'
+		if scalar == ast.ForeignScalar.CFloat.name then return ast.floatSingleNearest(bits)
+	end 'scalar'
 	return bits
 end 'crossingBits'
 
 function typeFact(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ConstantFact
-	let declared = ast.declType(p, ms: ms, ref: ref)
-	if not declared.isSome() then return ConstantFact.ungathered("the compile holds no type of it")
-	let t = declared.unwrap()
+	let t = try ast.declType(p, ms: ms, ref: ref) otherwise return ConstantFact.ungathered("the compile holds no type of it")
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.intRange then return ConstantFact.otherType
 	var reads = ast.TargetReads.none()
 	return ConstantFact.integers(ast.rangeOf(ast.typeEntry(ms.types, reads: p.types, t: t), targetReads: reads))

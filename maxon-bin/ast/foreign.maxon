@@ -3,29 +3,33 @@
 // the body their members have not, and the libraries that the clause of a foreign type names. What of a value crosses to C is
 // foreigncrossing.maxon's.
 
-// ForeignKind is what a declaration makes a type by the word `foreign`, or, for the library's Kept and ForeignBlock, by its name.
+// ForeignKind is what a declaration makes a type by the word `foreign`, or, for the library's Kept, ForeignBlock and
+// ForeignMaybeNull, by its name.
 export enum ForeignKind
 	ordinary
 	library
 	pointer
 	kept
 	block
+	maybeNull
 
 	// supplied are the members that the compiler gives a type of the kind.
 	export function supplied() returns ForeignMembers
 		return match self 'kind'
 			ordinary or
 			kept or
-			block gives ForeignMembers.create(0)
+			block or
+			maybeNull gives ForeignMembers.create(0)
 			library gives [ForeignMember.open, ForeignMember.close, ForeignMember.lastError, ForeignMember.keep, ForeignMember.release, ForeignMember.serve, ForeignMember.missingFunctions, ForeignMember.setDeadline, ForeignMember.allocate, ForeignMember.freeBlock, ForeignMember.writeBlock, ForeignMember.readBlock, ForeignMember.readMemory, ForeignMember.ender]
-			pointer gives [ForeignMember.abandon, ForeignMember.pointer, ForeignMember.equality]
+			pointer gives [ForeignMember.abandon, ForeignMember.pointer, ForeignMember.taking, ForeignMember.equality]
 		end 'kind'
 	end 'supplied'
 
 	// noun is what a message calls a type of the kind.
 	export function noun() returns String
 		return match self 'kind'
-			ordinary gives "type"
+			ordinary or
+			maybeNull gives "type"
 			library gives "foreign type"
 			pointer gives "foreign pointer"
 			kept gives "kept function"
@@ -54,6 +58,7 @@ export enum ForeignMember
 	ender
 	abandon
 	pointer
+	taking
 	equality
 
 	// method is the name of the member of the compiler's: `equals`, which no case may take, is the one that is not its case's.
@@ -75,7 +80,8 @@ export enum ForeignMember
 			readMemory or
 			ender or
 			abandon or
-			pointer gives self.name.clone()
+			pointer or
+			taking gives self.name.clone()
 			cFunction gives panic("ast: a C function has the name that the program gives it")
 		end 'member'
 	end 'method'
@@ -117,6 +123,11 @@ export function libraryForeignKind(td TypeDecl) returns ForeignKind
 	return declaredForeignKind(td)
 end 'libraryForeignKind'
 
+// libraryUnionKind is what the library's union of the name of ud is.
+export function libraryUnionKind(ud UnionDecl) returns ForeignKind
+	return ForeignKind.maybeNull if ud.name == foreignMaybeNullName else ForeignKind.ordinary
+end 'libraryUnionKind'
+
 // declaredForeignKind is what td declares by the word `foreign`.
 export function declaredForeignKind(td TypeDecl) returns ForeignKind
 	if td.foreignWord == "" then return ForeignKind.ordinary
@@ -140,12 +151,10 @@ export let foreignLastErrorName = "ForeignLastError"
 // foreignEnderName names the library's type by which any green thread ends a foreign value's worker, which its `ender` gives.
 export let foreignEnderName = "ForeignEnder"
 
-// foreignWorkerFunction is the function of the library's __ForeignWorker that member names, or none where the library has no such
-// type, or the type no such function.
-export function foreignWorkerFunction(p Project, ms ModuleState, member ForeignWorkerMember) returns Option with FuncID
+export function foreignWorkerFunction(p Project, ms ModuleState, member ForeignWorkerMember) returns FuncID throws Miss
 	let worker = libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: ForeignWorkerMember.libraryType())
-	if worker == noType then return Option.none
-	return typeEntry(ms.types, reads: p.types, t: worker).findMethod(member.name)
+	if worker == noType then throw Miss.notFound
+	return try typeEntry(ms.types, reads: p.types, t: worker).findMethod(member.name) otherwise throw Miss.notFound
 end 'foreignWorkerFunction'
 
 export let wideTextName = "WideText"
@@ -184,7 +193,8 @@ export let keptName = "Kept"
 // foreignBlockName names the library's type of a block of a worker's memory, which a library value's `allocate` gives.
 export let foreignBlockName = "ForeignBlock"
 
-export let libraryOptionName = "Option"
+// foreignMaybeNullName names the library's union of C's null and a value.
+export let foreignMaybeNullName = "ForeignMaybeNull"
 
 // suppliesForeign is whether the compiler supplies every type of the kind a member of the name.
 export function suppliesForeign(kind ForeignKind, name String) returns bool
@@ -201,7 +211,7 @@ end 'foreignTargets'
 
 // takesForeignTypes is whether a program for the target may declare a foreign type, and so give C functions of its own to call.
 export function takesForeignTypes(target Target) returns bool
-	return targetIndex(foreignTargets(), target: target).isSome()
+	return containsTarget(foreignTargets(), target: target)
 end 'takesForeignTypes'
 
 // foreignCallsAvailable is takesForeignTypes of the target of p, read by the module whose record reads is.
@@ -224,12 +234,15 @@ export function isForeignLibrary(p Project, ms ModuleState, t TypeID) returns bo
 	return t != noType and foreignKindOf(p, ms: ms, t: t) == ForeignKind.library
 end 'isForeignLibrary'
 
-// replacedText says that a function or a closure may replace the whole of what its parameter param is given, none for its
-// receiver, through the functions that it passes it on to (LentFate.replaced).
-export function replacedText(param Option with String, through StringList) returns String
+export union ReplacementSite
+	parameter(name String)
+	receiver
+end 'ReplacementSite'
+
+export function replacedText(param ReplacementSite, through StringList) returns String
 	let at = match param 'param'
-		some(name) gives "at its parameter '{name}'"
-		none gives "that it is called on"
+		parameter(name) gives "at its parameter '{name}'"
+		receiver gives "that it is called on"
 	end 'param'
 	let what = "may replace the whole value {at}"
 	if through.isEmpty() then return what
@@ -252,6 +265,11 @@ export function lentWholeText(method String, library String) returns String
 	return "'{method}' lends the whole of 'self' to be changed, and 'self' is a '{library}': {lentLibraryReason(library)}; return a field of 'self', or make the change in '{method}'"
 end 'lentWholeText'
 
+// isMaybeNull is whether t is a ForeignMaybeNull.
+export function isMaybeNull(p Project, ms ModuleState, t TypeID) returns bool
+	return t != noType and foreignKindOf(p, ms: ms, t: t) == ForeignKind.maybeNull
+end 'isMaybeNull'
+
 function isForeignPointer(p Project, ms ModuleState, t TypeID) returns bool
 	return foreignKindOf(p, ms: ms, t: t) == ForeignKind.pointer
 end 'isForeignPointer'
@@ -268,12 +286,21 @@ export function namesStaticLibrary(name String) returns bool
 	return false
 end 'namesStaticLibrary'
 
+export union LibraryPathProblem implements Error
+	refused(reason String)
+
+	export function message() returns String
+		return match self 'problem'
+			refused(reason) gives reason.clone()
+		end 'problem'
+	end 'message'
+end 'LibraryPathProblem'
+
 // windowsSpellingText is what refuses name, the path of a static library for a program of a system whose paths part at `/`
-// alone: a Windows host would read it for a path of its own. It is none where every host reads the name alike.
-export function windowsSpellingText(name String) returns Option with String
-	if name.contains("\\") then return Option.some("has a `\\`, which parts no names in a path of its program's system: write `/` between the names")
-	if startsWithDrive(name) then return Option.some("names a drive of Windows, which its program's system has none of: write its path from the folder of the file that states it, or a whole one, as `/folder/name`")
-	return Option.none
+// alone: a Windows host would read it for a path of its own.
+export function windowsSpellingText(name String) throws LibraryPathProblem
+	if name.contains("\\") then throw LibraryPathProblem.refused("has a `\\`, which parts no names in a path of its program's system: write `/` between the names")
+	if startsWithDrive(name) then throw LibraryPathProblem.refused("names a drive of Windows, which its program's system has none of: write its path from the folder of the file that states it, or a whole one, as `/folder/name`")
 end 'windowsSpellingText'
 
 // startsWithDrive is whether name starts with a drive of Windows, a letter and `:`.
@@ -283,19 +310,22 @@ function startsWithDrive(name String) returns bool
 	return (letter >= 'a' and letter <= 'z') or (letter >= 'A' and letter <= 'Z')
 end 'startsWithDrive'
 
-// ForeignLibrary is a library that the clause of a foreign type names at the node `at` of the declaring module, or none where
-// that element is no text the compile knows. through are the constants that the clause reads it by, the one that the text stands
-// in last, and none where the clause writes it.
+export union LibraryName
+	known(text String)
+	undetermined
+end 'LibraryName'
+
+// through lists the constants the clause reads in order, ending with the one that holds the text.
 export type ForeignLibrary
 	export var at as NodeID
-	export var name as Option with String
+	export var name as LibraryName
 	export var through as DeclRefList
 	export var isStatic as bool
 
-	static function make(at NodeID, consumes name Option with String, consumes through DeclRefList) returns ForeignLibrary
+	static function make(at NodeID, consumes name LibraryName, consumes through DeclRefList) returns ForeignLibrary
 		let isStatic = match name 'name'
-			some(text) gives namesStaticLibrary(text)
-			none gives false
+			known(text) gives namesStaticLibrary(text)
+			undetermined gives false
 		end 'name'
 		return ForeignLibrary{at: at, name: name, through: through, isStatic: isStatic}
 	end 'make'
@@ -303,14 +333,14 @@ end 'ForeignLibrary'
 
 export typealias ForeignLibraries = Array with ForeignLibrary
 
-// foreignLibraries are the libraries that the clause of td, a foreign type that module declares, names, in order, or none
+// foreignLibraries are the libraries that the clause of td, a foreign type that module declares, names, in order. It throws
 // where a name in it binds nothing, which the check reports. The clause, and each element of an array in it, is a String
 // literal or a constant that is one, and the clause may be an array of them, or a constant that is one.
-export function foreignLibraries(p Project, ms ModuleState, module diag.ModuleID, td TypeDecl) returns Option with ForeignLibraries
+export function foreignLibraries(p Project, ms ModuleState, module diag.ModuleID, td TypeDecl) returns ForeignLibraries throws Miss
 	var out = ForeignLibraries.create(0)
 	var seen = DeclRefList.create(0)
-	if not readClause(p, ms: ms, module: module, e: td.library, at: td.library, inArray: false, seen: seen, out: out) then return Option.none
-	return Option.some(out)
+	if not readClause(p, ms: ms, module: module, e: td.library, at: td.library, inArray: false, seen: seen, out: out) then throw Miss.notFound
+	return out
 end 'foreignLibraries'
 
 // readClause adds to out what e, an expression of module, names, and is false where a name of it binds nothing. at is the
@@ -319,7 +349,7 @@ function readClause(p Project, ms ModuleState, module diag.ModuleID, e NodeID, a
 	let tree = treeOf(p, ms: ms, module: module)
 	let kind = tree.kindOf(e)
 	if kind == NodeKind.strLit and tree.strIsPlain(strLitPartsRef(tree, id: e)) 'literal'
-		out.push(ForeignLibrary.make(at, name: Option.some(strPartsText(tree, partsRef: strLitPartsRef(tree, id: e))), through: seen.clone()))
+		out.push(ForeignLibrary.make(at, name: LibraryName.known(strPartsText(tree, partsRef: strLitPartsRef(tree, id: e))), through: seen.clone()))
 		return true
 	end 'literal'
 	if kind == NodeKind.castExpr then return readClause(p, ms: ms, module: module, e: castExprE(tree, id: e), at: at, inArray: inArray, seen: seen, out: out)
@@ -332,9 +362,12 @@ function readClause(p Project, ms ModuleState, module diag.ModuleID, e NodeID, a
 		return true
 	end 'array'
 	if kind == NodeKind.nameExpr or kind == NodeKind.memberExpr 'name'
-		let bound = nodeDecl(p, ms: ms, node: e as Count) if module == ms.module else p.resolutionAt(modIndex(module)).decls.copied(e as Count)
-		if not bound.isSome() then return false
-		let ref = bound.unwrap()
+		var ref as DeclRef
+		if module == ms.module 'own'
+			ref = try nodeDecl(p, ms: ms, node: e as Count) otherwise return false
+		end 'own' else 'other'
+			ref = try p.resolutionAt(modIndex(module)).decls.copied(e as Count) otherwise return false
+		end 'other'
 		if ref.module != diag.stdlibID and declKindOf(p, ref: ref) == DeclKind.constDecl and not holdsRef(seen, ref: ref) 'constant'
 			// seen holds the constants on the way to this one, so that a constant may stand twice in an array.
 			seen.push(ref.clone())
@@ -343,7 +376,7 @@ function readClause(p Project, ms ModuleState, module diag.ModuleID, e NodeID, a
 			return read
 		end 'constant'
 	end 'name'
-	out.push(ForeignLibrary.make(at, name: Option.none, through: seen.clone()))
+	out.push(ForeignLibrary.make(at, name: LibraryName.undetermined, through: seen.clone()))
 	return true
 end 'readClause'
 

@@ -88,16 +88,15 @@ type ReadingNest
 		return "{declared}export function nest(f bool) returns Count\n\tlet v = {lead}{value}{trail}\n\treturn counted(v)\nend 'nest'\n"
 	end 'source'
 
-	// refusal is why one readings of nestLevels levels and two of twice as many are more than the nest may take, or none.
-	function refusal(one Count, two Count) returns Option with String
+	function refusal(one Count, two Count) throws RunFault
 		let factor = match growth 'growth'
 			linear gives 5 as Count
 			square gives 10 as Count
 		end 'growth'
 		// Fewer than one a level is a reading that the count does not see.
 		let isBounded = one / (most as Count) <= nestLevels if beside == "" else (try two - one otherwise 0) / nestLevels <= (most as Count)
-		if one >= nestLevels and isBounded and two / factor <= one / 2 then return Option.none
-		return Option.some("\n{name}: {one} readings for {nestLevels} levels and {two} for twice as many")
+		if one >= nestLevels and isBounded and two / factor <= one / 2 then return
+		throw RunFault.failed("\n{name}: {one} readings for {nestLevels} levels and {two} for twice as many")
 	end 'refusal'
 end 'ReadingNest'
 
@@ -158,7 +157,7 @@ function messageNests() returns ReadingNests
 		nests.push(ReadingNest.joined("maps{side}", declared: messageJoins, open: "[1: ", close: "]", isLast: isLast, most: 6))
 		nests.push(ReadingNest.joined("arrays{side}", declared: messageJoins, open: "Array from [", close: "]", isLast: isLast, most: 6))
 		nests.push(ReadingNest.joined("kept{side}", declared: messageJoins, open: "Kept from [", close: "]", isLast: isLast, most: 6))
-		nests.push(ReadingNest.joined("some{side}", declared: messageJoins, open: "Option.some(", close: ")", isLast: isLast, most: 3))
+		nests.push(ReadingNest.joined("reading{side}", declared: messageJoins, open: "Reading.value(", close: ")", isLast: isLast, most: 3))
 		nests.push(ReadingNest.joined("calls{side}", declared: messageJoins, open: "same(", close: ")", isLast: isLast, most: 3))
 		nests.push(ReadingNest.joined("branches{side}", declared: messageJoins, open: "(", close: " if f else {openLeaf})", isLast: isLast, most: 22))
 		nests.push(ReadingNest.joined("wide{side}", declared: messageJoins, open: "", close: ", {openLeaf}", isLast: isLast, most: 16))
@@ -193,16 +192,16 @@ function returningNests() returns ReadingNests
 	return nests
 end 'returningNests'
 
-let placedCalls = "typealias Small = int(0 to 1000)\n\ntypealias Real = float(f64.min to f64.max)\n\ntypealias Give = function() returns Small\n\nfunction one() returns Small\n\treturn 1\nend 'one'\n\nfunction ran(o Option with Give) returns Small\n\treturn 1 if o.isSome() else 2\nend 'ran'\n\nfunction halved(o Option with Real) returns Real\n\treturn 1.5 if o.isSome() else 0.5\nend 'halved'\n\n"
+let placedCalls = "typealias Small = int(0 to 1000)\n\ntypealias Real = float(f64.min to f64.max)\n\ntypealias Give = function() returns Small\n\nfunction one() returns Small\n\treturn 1\nend 'one'\n\nfunction ran(o Reading with Give) returns Small\n\treturn match o 'reading'\n\t\tvalue(_) gives 1\n\t\tunsupported or\n\t\tdenied or\n\t\tended gives 2\n\tend 'reading'\nend 'ran'\n\nfunction halved(o Reading with Real) returns Real\n\treturn match o 'reading'\n\t\tvalue(_) gives 1.5\n\t\tunsupported or\n\t\tdenied or\n\t\tended gives 0.5\n\tend 'reading'\nend 'halved'\n\n"
 
 // placedNests are nests of generic calls whose type arguments the place of each says, over an argument of a type that no alias
 // names: a closure, which is read for that place at once, a branch that gives one, and a float.
 function placedNests() returns ReadingNests
 	let declared = "{countedAny}{placedCalls}"
 	var nests = ReadingNests.create(0)
-	nests.push(ReadingNest.make("placedclosures", declared: declared, open: "ran(Option.some(function() gives ", leaf: "1", close: "))", growth: ReadingGrowth.linear))
-	nests.push(ReadingNest.make("placedbranches", declared: declared, open: "ran(Option.some((function() gives ", leaf: "1", close: ") if f else one))", growth: ReadingGrowth.linear))
-	nests.push(ReadingNest.make("placedfloats", declared: declared, open: "halved(Option.some(", leaf: "1.5", close: " * 0.5 if f else 0.5))", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("placedclosures", declared: declared, open: "ran(Reading.value(function() gives ", leaf: "1", close: "))", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("placedbranches", declared: declared, open: "ran(Reading.value((function() gives ", leaf: "1", close: ") if f else one))", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("placedfloats", declared: declared, open: "halved(Reading.value(", leaf: "1.5", close: " * 0.5 if f else 0.5))", growth: ReadingGrowth.linear))
 	return nests
 end 'placedNests'
 
@@ -251,9 +250,8 @@ test 'the check reads a nest of expressions that it reads again by the level'
 	for (i, nest) in nests.enumerated() 'nests'
 		let one = try small.get(i as Count) otherwise panic("readings: no count {i}")
 		let two = try large.get(i as Count) otherwise panic("readings: no count {i}")
-		match nest.refusal(one, two: two) 'refusal'
-			some(why) then grown = "{grown}{why}"
-			none then break
+		try nest.refusal(one, two: two) otherwise (why) 'refusal'
+			grown = "{grown}{why.message()}"
 		end 'refusal'
 	end 'nests'
 	if grown != "" then panic("readings: the check reads a nest more often than its depth asks:{grown}")

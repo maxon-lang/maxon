@@ -7,7 +7,7 @@ test 'a ref arm s identity is its commit s, clean, whatever checkout is above it
 	try makeDirectories(dir.join(gitEntryName))
 	let entry = try installedRef(dir.join("out"), sha: newestRef, age: secondsApart)
 	let identity = try armIdentity(checkout, planned: PlannedArm.ofRef(newestRef), compiler: installedCompiler(entry).path)
-	let tree = identity.tree.clone().unwrap()
+	let tree = try identity.tree.identity() otherwise panic("the compiler has no checkout")
 	if tree.head != newestRef or tree.dirty then panic("the identity is {identity.description()}")
 	try removeWhole(dir)
 end 'a ref arm s identity is its commit s, clean, whatever checkout is above it'
@@ -86,8 +86,8 @@ test 'a root, a source and a compiler named through a symbolic link are judged a
 		let compiler = dir.join("compiler")
 		_ = try printedBy(Command.make("ln", arguments: ["-s", source.path.clone(), compiler.path.clone()]))
 		let identity = try armIdentity(checkout, planned: slot, compiler: compiler.path)
-		if not identity.tree.isSome() then panic("a link to a checkout's compiler is in no checkout")
-		if identity.tree.clone().unwrap().head != repo.head then panic("the identity is {identity.description()}")
+		let treeIdentity = try identity.tree.identity() otherwise panic("a link to a checkout's compiler is in no checkout")
+		if treeIdentity.head != repo.head then panic("the identity is {identity.description()}")
 		// What the commit holds and the tree does not is still the checkout's.
 		try File.delete(source) otherwise panic("the program cannot be deleted")
 		let committed = try armSource(checkout, planned: PlannedArm.ofRef(repo.head), outDir: outDir, source: linked)
@@ -135,7 +135,7 @@ test 'the flags that count are whole numbers no smaller than their least, and la
 		panic("{text} was taken")
 	end 'refused'
 	let runs = try countFrom("3", flag: "runs", least: 1)
-	let kept = try keepRefsFrom(Option.none)
+	let kept = ArmOptions.create(0).keepRefs
 	if runs != 3 or kept != defaultKeepRefs then panic("counts misread as {runs} and {kept}")
 	var options = ArmOptions.create(0)
 	options.labels = ["a"]

@@ -142,7 +142,10 @@ end 'a skip line is read for a case that waits on a filed issue, and refused wit
 test 'a tier of a module stages its case there, and one of a directory of the old library or of no module is refused'
 	let tests = readTests(caseOf("<!-- tier: stdlib/net/tls -->\n", blocks: readExit))
 	if not stagedInLibrary(tests.get(0)) or stagedModule(tests.get(0)) != "stdlib.net.tls" then panic("a case of a module's tier is not staged in it")
-	if skipReasonFor(tests.get(0), text: "", target: hostTarget(), honours: RunHonours.nothing()).isSome() then panic("a case of a module's tier is skipped")
+	let tiered = tests.get(0).clone()
+	try skipReasonFor(tiered, text: "", target: hostTarget(), honours: RunHonours.nothing()) otherwise (skip) 'skipped'
+		panic("a case of a module's tier is skipped: {skip.message()}")
+	end 'skipped'
 	requireCommentRefused("tier: stdlib/helpers/crypto", needle: "stdlib/helpers/crypto", what: "a directory of maxon's library")
 	requireCommentRefused("tier: stdlib/helpers/nowhere", needle: "stdlib/helpers/nowhere", what: "a tier the library does not have")
 	requireCommentRefused("tier: runtime", needle: "tier is stdlib", what: "a tier that is no library tier")
@@ -197,22 +200,16 @@ test 'a vectors line names a saved spec and may state from 1 to 64 parts'
 	for line in ["vectors: canra/base64", "vectors: canra/sha-2 parts=1", "vectors: a_c/b parts=64", "vectors:  own/enc \t parts=08 ", "vectors: {longestOwner}/enc"] 'lines'
 		if readTests(caseOf("<!-- {line} -->\n", blocks: readExit)).count() != 1 then panic("the line {line} is not read")
 	end 'lines'
-	let parted = vectorsOf(readTests(caseOf("<!-- vectors: canra/sha-2 parts=3 -->\n", blocks: readExit)).get(0))
-	let line = match consumes parted 'line'
-		some(found) gives found
-		none panic("a case with a vectors line names no saved spec")
-	end 'line'
+	let parted = readTests(caseOf("<!-- vectors: canra/sha-2 parts=3 -->\n", blocks: readExit)).get(0).clone()
+	let line = try vectorsOf(parted) otherwise panic("a case with a vectors line names no saved spec")
 	if line.awaits then panic("a line without the word takes vectors that await publication")
 	if line.name() != "canra/sha-2" or line.partValues().joined(separator: " ") != "1/3 2/3 3/3" then panic("the line is read as {line.name()} with the parts {line.partValues().joined(separator: " ")}")
 end 'a vectors line names a saved spec and may state from 1 to 64 parts'
 
 test 'a vectors line that ends in awaiting takes the vectors that await publication, with its parts or without'
 	for tail in ["", " parts=2"] 'tails'
-		let read = vectorsOf(readTests(caseOf("<!-- vectors: canra/sha-2{tail} awaiting -->\n", blocks: readExit)).get(0))
-		let line = match consumes read 'line'
-			some(found) gives found
-			none panic("a case with a vectors line names no saved spec")
-		end 'line'
+		let awaiting = readTests(caseOf("<!-- vectors: canra/sha-2{tail} awaiting -->\n", blocks: readExit)).get(0).clone()
+		let line = try vectorsOf(awaiting) otherwise panic("a case with a vectors line names no saved spec")
 		if not line.awaits or line.name() != "canra/sha-2" then panic("the line with `{tail}` is read as {line.name()}, awaiting {line.awaits}")
 	end 'tails'
 end 'a vectors line that ends in awaiting takes the vectors that await publication, with its parts or without'

@@ -101,9 +101,9 @@ end 'UnitSections'
 export function freezeUnits(consumes units UnitList) returns frozen with UnitList
 	var prepared = units
 	for i in 0 upto prepared.count() 'units'
-		if not prepared.get(i).linkSections.isSome() 'prepare'
+		if not prepared.get(i).linkSections.isReady() 'prepare'
 			let ready = freeze(UnitSections.of(prepared.get(i)))
-			prepared.get(i).linkSections = Option.some(ready)
+			prepared.get(i).linkSections = LinkSections.ready(ready)
 		end 'prepare'
 	end 'units'
 	return freeze(prepared)
@@ -282,8 +282,8 @@ end 'requireWholeParts'
 
 function newLinkUnit(u CodeUnit) returns LinkUnit
 	let layout = match u.linkSections 'ready'
-		some(held) gives share(held)
-		none gives freeze(UnitSections.of(u))
+		ready(held) gives share(held)
+		unprepared gives freeze(UnitSections.of(u))
 	end 'ready'
 	let sectionCount = table.predecessor(layout.sections.count())
 	let pieceCount = table.predecessor(layout.pieces.count())
@@ -692,14 +692,14 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 			markAgain(links, units: units, symbols: symbols, defined: defined, start: start, roots: roots, refusals: refusals)
 		end 'grows'
 	end 'areas'
-	var unprofiled = Option.none as Option with NameList
+	var unprofiled = ImportProfile.ordinary
 	let lateWanted = namedByLiveCode(links, id: lateFunctions)
 	if lateWanted 'late'
 		requireOneProfileGate(links, units: units, symbols: symbols, defined: defined)
 		// After every other choice, so that the two marks are of the same code but for what the door leads to.
 		let door = substitute(defined, symbols: symbols, substitutes: [Substitute.make(ir.profileDoorSymbol.clone(), alone: ir.unbracketedSymbol.clone())] as SubstituteList)
 		markAgain(links, units: units, symbols: symbols, defined: defined, start: start, roots: roots, refusals: refusals)
-		unprofiled = Option.some(calledNames(links, units: units))
+		unprofiled = ImportProfile.unprofiled(calledNames(links, units: units))
 		restore(defined, saved: door)
 		markAgain(links, units: units, symbols: symbols, defined: defined, start: start, roots: roots, refusals: refusals)
 	end 'late'
@@ -742,19 +742,27 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let roleAt = table.alignUp(constSize, alignment: linkDataAlignment)
 	if roleWanted then constSize = try roleAt + WorkerImport.allCases.count() * wordBytes otherwise panic("link: data past memory")
 	let partsAt = table.alignUp(constSize, alignment: linkDataAlignment)
-	let frames = imageFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code, parts: foreignParts)
+	let frames = try ImageFrames.recorded(imageFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code, parts: foreignParts)) otherwise ImageFrames.frameless
 	var partRooms = SectionRooms.create(0)
-	var partUnwinds = Option.none as Option with PartUnwinds
+	var partUnwinds = PartUnwindPlan.omitted
 	if foreignParts.count() > 0 'libraries'
 		let shapes = shapesOf(foreignParts)
 		let pageBytes = target.segmentPageBytes(ast.imageFormatOf(platform.system))
-		let past = firstPartPast(shapes, most: objects.partMostBytes, pageBytes: pageBytes)
-		if past.isSome() then return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: past.unwrap()).owner.clone(), why: objects.PartRefusal.tooLarge), copies: copies, format: ast.imageFormatOf(platform.system))
+		try firstPartPast(shapes, most: objects.partMostBytes, pageBytes: pageBytes) otherwise (fault) 'past'
+			let past = match fault 'part'
+				atPart(index) gives index
+			end 'part'
+			return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: past).owner.clone(), why: objects.PartRefusal.tooLarge), copies: copies, format: ast.imageFormatOf(platform.system))
+		end 'past'
 		partRooms = roomsOf(shapes, pageBytes: pageBytes)
 		if ast.imageFormatOf(platform.system) == ast.ImageFormat.machO 'unwinds'
-			let framesPast = firstFramesPast(callFrameSizesOf(foreignParts), frames: frames)
-			if framesPast.isSome() then return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: framesPast.unwrap()).owner.clone(), why: objects.PartRefusal.callFramesTooLarge), copies: copies, format: ast.ImageFormat.machO)
-			partUnwinds = Option.some(PartUnwinds.of(foreignParts, personalities: personalityPlaces(links, symbols: symbols, defined: defined, count: personalities)))
+			try firstFramesPast(callFrameSizesOf(foreignParts), frames: frames) otherwise (fault) 'tooLarge'
+				let framesPast = match fault 'part'
+					atPart(index) gives index
+				end 'part'
+				return Linked.refusingPart(RefusedPart.make(table.itemAt(foreignParts, at: framesPast).owner.clone(), why: objects.PartRefusal.callFramesTooLarge), copies: copies, format: ast.ImageFormat.machO)
+			end 'tooLarge'
+			partUnwinds = PartUnwindPlan.computed(PartUnwinds.of(foreignParts, personalities: personalityPlaces(links, symbols: symbols, defined: defined, count: personalities)))
 		end 'unwinds'
 	end 'libraries'
 	// With no part the room is the word of zero alone, for code that names the tables.
@@ -785,9 +793,8 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	foreigners.write(parts.constants, at: foreignAt, image: image)
 	if roleWanted 'role'
 		// A program with no such stubs keeps the table's zeros, each of which says none.
-		match consumes foreignStubTable(symbols, defined: defined, symbol: foreignRoleTableSymbol) 'stubs'
-			some(t) then writeForeignRoleStubs(parts.constants, at: roleAt, stubs: codeOffset(links, t: t), image: image, system: platform.system)
-			none then break 'stubs'
+		if let t = try foreignStubTable(symbols, defined: defined, symbol: foreignRoleTableSymbol) 'stubs'
+			writeForeignRoleStubs(parts.constants, at: roleAt, stubs: codeOffset(links, t: t), image: image, system: platform.system)
 		end 'stubs'
 	end 'role'
 	writePointers(platform.system, image: image, data: parts.data, pointers: imagePointers(links, live: live, positions: positions, image: image, places: places))
@@ -866,42 +873,41 @@ function addLivePointers(l LinkUnit, u CodeUnit, unit Count, defined LinkTargetL
 		if c >= codeCount or (d < dataCount and u.data.pointerAt(d).pos < u.data.codePointerAt(c).pos) 'data'
 			let pointer = u.data.pointerAt(d).clone()
 			d = table.successor(d)
-			let held = livePieceOfWord(l, offset: pointer.pos)
-			if held.isSome() 'kept'
-				let piece = held.unwrap()
+			if let held = try livePieceOfWord(l, offset: pointer.pos) 'kept'
+				let piece = held
 				if containing(l.layout.pieces, offset: pointer.target) != piece then panic("link: a pointer of the data reaches past its piece")
 				let at = LinkTarget.make(LinkTargetKind.linkData, unit: unit, part: piece, offset: pointer.target)
 				live.push(LivePointer.make(unit, piece: piece, offset: pointer.pos, reaches: PointerReach.data(pointer, at: at)))
 			end 'kept'
 		end 'data' else 'code'
 			let word = u.data.codePointerAt(c)
-			let held = livePieceOfWord(l, offset: word.pos)
-			if held.isSome() 'reached'
-				live.push(LivePointer.make(unit, piece: held.unwrap(), offset: word.pos, reaches: PointerReach.code(namedCodeAt(l, u: u, at: c, defined: defined))))
+			if let held = try livePieceOfWord(l, offset: word.pos) 'reached'
+				live.push(LivePointer.make(unit, piece: held, offset: word.pos, reaches: PointerReach.code(namedCodeAt(l, u: u, at: c, defined: defined))))
 			end 'reached'
 			c = table.successor(c)
 		end 'code'
 	end 'words'
 end 'addLivePointers'
 
-// livePieceOfWord is the live piece that holds the word of an address at offset of a unit's data, none for a word of a piece
-// that the link drops.
-function livePieceOfWord(l LinkUnit, offset Count) returns Option with Count
-	let piece = containing(l.layout.pieces, offset: offset)
-	if not l.liveDataAt(piece) then return Option.none
+function holdsLivePointer(l LinkUnit, piece Count) returns bool
+	if not l.liveDataAt(piece) then return false
 	if l.readOnlyAt(piece) then panic("link: a word that holds an address in a piece of read-only data")
-	return Option.some(piece)
+	return true
+end 'holdsLivePointer'
+
+function livePieceOfWord(l LinkUnit, offset Count) returns Count throws Miss
+	let piece = containing(l.layout.pieces, offset: offset)
+	if not holdsLivePointer(l, piece: piece) then throw Miss.notFound
+	return piece
 end 'livePieceOfWord'
 
 // dataPositions are where the words of live are in the image's data, in increasing order, which is the order the base
 // relocations list them in.
 function dataPositions(links LinkUnitList, live LivePointerList) returns project.CountList
 	var positions = project.CountList.create(0)
-	var last = Option.none as Option with Count
 	for word in live 'words'
 		let pos = pieceDataOffset(linkAt(links, i: word.unit), piece: word.piece, offset: word.offset)
-		if last.isSome() and last.unwrap() >= pos then panic("link: the pointers of the data are out of order")
-		last = Option.some(pos)
+		if positions.count() > 0 and table.itemAt(positions, at: table.predecessor(positions.count())) >= pos then panic("link: the pointers of the data are out of order")
 		positions.push(pos)
 	end 'words'
 	return positions
@@ -1256,7 +1262,7 @@ function liveNamedCode(links LinkUnitList, units LinkUnits, defined LinkTargetLi
 		let l = linkAt(links, i: unit)
 		let u = units.at(unit)
 		for i in 0 upto u.data.codePointers.count() 'words'
-			if livePieceOfWord(l, offset: u.data.codePointerAt(i).pos).isSome() then named.push(namedCodeAt(l, u: u, at: i, defined: defined))
+			if holdsLivePointer(l, piece: containing(l.layout.pieces, offset: u.data.codePointerAt(i).pos)) then named.push(namedCodeAt(l, u: u, at: i, defined: defined))
 		end 'words'
 	end 'units'
 	return named
@@ -1269,26 +1275,28 @@ function defineMade(mutates symbols SymbolIds, mutates defined LinkTargetList, i
 	_ = defineSymbol(symbols, id: id, symbol: ir.rtSymbol(rt), repeatable: false)
 end 'defineMade'
 
-// foreignStubTable is where a table of stubs (foreignStubTableSymbol, foreignRoleTableSymbol) is defined: none in a program that has no
-// such stubs, though its code may name the words that the link makes of the table.
-function foreignStubTable(symbols SymbolIds, defined LinkTargetList, symbol String) returns Option with LinkTarget
-	if lookupSymbol(symbols, symbol: symbol) == 0 then return Option.none
-	return Option.some(codeTarget(symbols, defined: defined, symbol: symbol))
+// Code can name the words of the table even in a program without stubs.
+function foreignStubTable(symbols SymbolIds, defined LinkTargetList, symbol String) returns LinkTarget throws Miss
+	let id = lookupSymbol(symbols, symbol: symbol)
+	if id == 0 then throw Miss.notFound
+	return codeDefinition(defined, id: id, symbol: symbol)
 end 'foreignStubTable'
 
 function reachForeignStubs(mutates links LinkUnitList, mutates work LiveSectionList, symbols SymbolIds, defined LinkTargetList, symbol String)
-	match consumes foreignStubTable(symbols, defined: defined, symbol: symbol) 'stubs'
-		some(t) then reachCode(links, work: work, unit: t.unit, part: t.part)
-		none then return
-	end 'stubs'
+	let t = try foreignStubTable(symbols, defined: defined, symbol: symbol) otherwise return
+	reachCode(links, work: work, unit: t.unit, part: t.part)
 end 'reachForeignStubs'
 
 // codeTarget is where the code that symbol names is defined, which some unit of the link defines.
 function codeTarget(symbols SymbolIds, defined LinkTargetList, symbol String) returns LinkTarget
-	let t = (try defined.get(lookupSymbol(symbols, symbol: symbol)) otherwise panic("defined: index out of range")).clone()
+	return codeDefinition(defined, id: lookupSymbol(symbols, symbol: symbol), symbol: symbol)
+end 'codeTarget'
+
+function codeDefinition(defined LinkTargetList, id Count, symbol String) returns LinkTarget
+	let t = (try defined.get(id) otherwise panic("defined: index out of range")).clone()
 	if t.kind != LinkTargetKind.linkCode then panic("link: no unit defines the code of {symbol}")
 	return t
-end 'codeTarget'
+end 'codeDefinition'
 
 // personalityWords is where the runtime has the words of the personality routines of a part, which hold no address in the file.
 function personalityWords(symbols SymbolIds, defined LinkTargetList) returns LinkTarget
@@ -1413,35 +1421,33 @@ function codeOffset(links LinkUnitList, t LinkTarget) returns Count
 	return l.placed(t.part, offset: t.offset)
 end 'codeOffset'
 
-// liveCodeOffset is the offset in the code of a symbol's definition, none where nothing defines it or the link drops it.
-function liveCodeOffset(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns Option with Count
-	return match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol) 'live'
-		some(t) gives Option.some(codeOffset(links, t: t))
-		none gives Option.none
-	end 'live'
+function liveCodeOffset(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns Count throws Miss
+	let t = try liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol)
+	return codeOffset(links, t: t)
 end 'liveCodeOffset'
 
 // slotFrames is the table of the frames that an unwinder of C's comes by, in an image for Linux or macOS whose program C calls. Windows is told of them
 // as the worker starts (foreignSlotsDescribed of the runtime).
-function slotFrames(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, platform ast.Target, codeBytes Count) returns Option with FrameTable
-	if platform.system == ast.TargetSystem.windows then return Option.none
-	return match consumes liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots)) 'slots'
-		some(slots) gives Option.some(framesAround(links, symbols: symbols, defined: defined, platform: platform, codeBytes: codeBytes, slots: slots))
-		none gives Option.none
-	end 'slots'
+function slotFrames(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, platform ast.Target, codeBytes Count) returns FrameTable throws Miss
+	if platform.system == ast.TargetSystem.windows then throw Miss.notFound
+	let slots = try liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots))
+	return framesAround(links, symbols: symbols, defined: defined, platform: platform, codeBytes: codeBytes, slots: slots)
 end 'slotFrames'
 
 // imageFrames is slotFrames, in an ELF image with parts a table with room for their rows, whether C calls the program or not. A Mach-O has
 // the rows of its parts in a table of another form (machounwind.maxon).
-function imageFrames(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, platform ast.Target, codeBytes Count, parts ForeignParts) returns Option with FrameTable
-	let slots = slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: codeBytes)
-	if parts.isEmpty() or ast.imageFormatOf(platform.system) != ast.ImageFormat.elf then return slots
-	var frames = match consumes slots 'slots'
-		some(rows) gives rows
-		none gives FrameTable.ofParts(platform.arch)
-	end 'slots'
+function imageFrames(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, platform ast.Target, codeBytes Count, parts ForeignParts) returns FrameTable throws Miss
+	let includesParts = not parts.isEmpty() and ast.imageFormatOf(platform.system) == ast.ImageFormat.elf
+	var frames as FrameTable
+	if let slots = try slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: codeBytes) 'slots'
+		if not includesParts then return slots
+		frames = slots
+	end 'slots' else 'onlyParts'
+		if not includesParts then throw Miss.notFound
+		frames = FrameTable.ofParts(platform.arch)
+	end 'onlyParts'
 	frames.partRows = partRowCount(parts)
-	return Option.some(frames)
+	return frames
 end 'imageFrames'
 
 function framesAround(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, platform ast.Target, codeBytes Count, slots Count) returns FrameTable
@@ -1450,10 +1456,8 @@ function framesAround(links LinkUnitList, symbols SymbolIds, defined LinkTargetL
 	let steps = emitForeignSlots(written, platform: platform)
 	var starts = CodeSpans.create(0)
 	for symbol in foreignRoleSymbols(platform.system) 'starts'
-		match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol) 'start'
-			some(t) then starts.push(CodeSpan.make(codeOffset(links, t: t), bytes: (try links.get(t.unit) otherwise panic("links: index out of range")).keptLength(t.part)))
-			none then panic("link: C calls code of an image that lacks the {symbol}")
-		end 'start'
+		let t = try liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol) otherwise panic("link: C calls code of an image that lacks the {symbol}")
+		starts.push(CodeSpan.make(codeOffset(links, t: t), bytes: (try links.get(t.unit) otherwise panic("links: index out of range")).keptLength(t.part)))
 	end 'starts'
 	starts.sortBy(function(a CodeSpan, b CodeSpan) gives table.countOrder(a.start, b: b.start))
 	return FrameTable.of(platform.arch, codeBytes: codeBytes, slots: slots, starts: starts, entrySteps: steps)
@@ -1461,16 +1465,25 @@ end 'framesAround'
 
 // hasCallbackSlots is whether the image has the code that C calls the program by, which the link keeps where the program gives C a function.
 function hasCallbackSlots(links LinkUnitList, symbols SymbolIds, defined LinkTargetList) returns bool
-	return liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots)).isSome()
+	return hasLiveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots))
 end 'hasCallbackSlots'
 
-// liveCodeTarget is where the code a symbol names is defined, when it is defined in a section the link keeps.
-function liveCodeTarget(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns Option with LinkTarget
+function hasLiveCodeTarget(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns bool
 	let id = lookupSymbol(symbols, symbol: symbol)
-	if id == 0 then return Option.none
+	return id != 0 and liveDefinition(links, t: try defined.get(id) otherwise panic("defined: index out of range"))
+end 'hasLiveCodeTarget'
+
+function liveDefinition(links LinkUnitList, t LinkTarget) returns bool
+	return t.kind == LinkTargetKind.linkCode and (try links.get(t.unit) otherwise panic("links: index out of range")).liveCodeAt(t.part)
+end 'liveDefinition'
+
+// liveCodeTarget is where the code a symbol names is defined, when it is defined in a section the link keeps.
+function liveCodeTarget(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns LinkTarget throws Miss
+	let id = lookupSymbol(symbols, symbol: symbol)
+	if id == 0 then throw Miss.notFound
 	let t = (try defined.get(id) otherwise panic("defined: index out of range")).clone()
-	if t.kind != LinkTargetKind.linkCode or not (try links.get(t.unit) otherwise panic("links: index out of range")).liveCodeAt(t.part) then return Option.none
-	return Option.some(t)
+	if not liveDefinition(links, t: t) then throw Miss.notFound
+	return t
 end 'liveCodeTarget'
 
 // pieceRva is the address in the image of the byte at an offset of a unit's data, in a live piece: in the image's read-only
@@ -1504,16 +1517,15 @@ function writeTraceFacts(mutates data ByteArray, at Count, links LinkUnitList, s
 	writeStubRange(data, at: at, entry: ir.Rt.rtHostCall, startWord: traceFactsHostCallStartOffset, endWord: traceFactsHostCallEndOffset, links: links, symbols: symbols, defined: defined, textRva: image.textRva, record: record)
 	writeStubRange(data, at: at, entry: ir.Rt.rtOnWorkerStack, startWord: traceFactsOnWorkerStackStartOffset, endWord: traceFactsOnWorkerStackEndOffset, links: links, symbols: symbols, defined: defined, textRva: image.textRva, record: record)
 	writeStubRange(data, at: at, entry: ir.Rt.rtMoveStack, startWord: traceFactsMoveStackStartOffset, endWord: traceFactsMoveStackEndOffset, links: links, symbols: symbols, defined: defined, textRva: image.textRva, record: record)
-	let greenStart = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtGreenStart))
-	if greenStart.isSome() then writeFactBelow(data, at: at, word: traceFactsGreenStartOffset, record: record, address: target.sum(image.textRva, b: greenStart.unwrap()))
+	if let greenStart = try liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtGreenStart)) 'greenStart'
+		writeFactBelow(data, at: at, word: traceFactsGreenStartOffset, record: record, address: target.sum(image.textRva, b: greenStart))
+	end 'greenStart'
 end 'writeTraceFacts'
 
 // writeStubRange writes in two words of the trace facts where a routine of the entry stub's starts and ends, and nothing in a link that
 // leaves it out.
 function writeStubRange(mutates data ByteArray, at Count, entry ir.Rt, startWord Count, endWord Count, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, textRva Count, record Count)
-	let live = liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(entry))
-	if not live.isSome() then return
-	let stub = live.unwrap()
+	let stub = try liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(entry)) otherwise return
 	let start = target.sum(textRva, b: codeOffset(links, t: stub))
 	if (try links.get(stub.unit) otherwise panic("links: index out of range")).hasCheck(stub.part) then panic("link: a routine of the entry stub's with an entry check")
 	let finish = target.sum(start, b: (try links.get(stub.unit) otherwise panic("links: index out of range")).keptLength(stub.part))
@@ -1722,23 +1734,17 @@ typealias CountLists = Array with project.CountList
 // What judges the stop on the worker's stack, rt.asyncPreempted, takes nothing of that room, and is held to asyncPreemptJudgeBytes.
 function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList)
 	var stubAt as LinkTarget
-	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) 'stub'
-		some(at) then stubAt = at
-		none then return
-	end 'stub'
+	stubAt = try liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) otherwise return
 	var depths = StackDepths.of(links, kind: StackDepthKind.everyChain, onOwnStack: false)
 	let stop = depths.taken(links, units: units, defined: defined, at: stubAt, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt))
-	let atReturn = match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtReturnPreempt)) 'atReturn'
-		some(at) gives sectionStack(links, at: at)
-		none gives 0
-	end 'atReturn'
+	let atReturn = try sectionStack(links, at: liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtReturnPreempt))) otherwise 0
 	let taken = maxOf(stop, b: atReturn)
 	if taken > asyncPreemptStackBytes then panic("link: a stop of a green thread takes {taken} bytes of its stack, past asyncPreemptStackBytes, which must grow")
 	var ownDepths = StackDepths.of(links, kind: StackDepthKind.everyChain, onOwnStack: true)
-	let judged = match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) 'judged'
-		some(at) gives ownDepths.taken(links, units: units, defined: defined, at: at, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted))
-		none gives 0
-	end 'judged'
+	var judged = 0 as Count
+	if let at = try liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted)) 'judge'
+		judged = ownDepths.taken(links, units: units, defined: defined, at: at, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempted))
+	end 'judge'
 	if judged > asyncPreemptJudgeBytes then panic("link: the judgement of a stop takes {judged} bytes of the worker's stack, past asyncPreemptJudgeBytes, which must grow")
 end 'requireAsyncPreemptRoom'
 
@@ -1921,6 +1927,11 @@ function copyPiece(mutates into ByteArray, base Count, l LinkUnit, p Count, src 
 	copyRange(into, at: try base + l.dataAtAt(p) otherwise panic("link: data past memory"), src: src, begin: l.pieceAt(p), finish: l.pieceAt(table.successor(p)))
 end 'copyPiece'
 
+union ImportProfile
+	ordinary
+	unprofiled(names NameList)
+end 'ImportProfile'
+
 // LinkImports are the library functions an executable imports: the names its table binds, in the order of their slots, and the
 // function's name of each slot. A PE imports the DLL functions its live sections call and no other, and binds them in the
 // order of their names, by byte; a Mach-O does so with its libSystem functions, in the order of ast.HostImport's cases, under
@@ -1933,9 +1944,9 @@ type LinkImports
 	var called as NameList
 	var late as NameList
 
-	// of are the imports of an image whose live code calls the functions called, and calls those of unprofiled, where that is not none, also where it
+	// of are the imports of an image whose live code calls the functions called, and calls those of unprofiled, where recorded, also where it
 	// never starts a CPU profile.
-	static function of(system ast.TargetSystem, consumes called NameList, consumes unprofiled Option with NameList, namesImportWords bool, callsBack bool) returns LinkImports
+	static function of(system ast.TargetSystem, consumes called NameList, consumes unprofiled ImportProfile, namesImportWords bool, callsBack bool) returns LinkImports
 		return match ast.imageFormatOf(system) 'format'
 			pe gives LinkImports.dll(called)
 			elf gives LinkImports.worker(namesImportWords, callsBack: callsBack)
@@ -1967,10 +1978,10 @@ type LinkImports
 
 	// libSystem is a Mach-O's table: each libSystem function called, in the order of ast.HostImport's macOS cases, under its
 	// symbol, or late under its name.
-	static function libSystem(called NameList, consumes unprofiled Option with NameList) returns LinkImports
+	static function libSystem(called NameList, consumes unprofiled ImportProfile) returns LinkImports
 		let bound = match consumes unprofiled 'split'
-			some(names) gives names
-			none gives called.clone()
+			unprofiled(names) gives names
+			ordinary gives called.clone()
 		end 'split'
 		var symbols = NameList.create(0)
 		var ordered = NameList.create(0)
@@ -2165,9 +2176,8 @@ type WaitNameTable
 		if not wanted then return rows
 		for u in 0 upto units.count() 'units'
 			for row in units.at(u).waitNames 'rows'
-				match consumes keptCodeOffset(links, symbols: symbols, defined: defined, symbol: row.symbol, unit: u) 'kept'
-					some(at) then rows.add(at, name: row.name)
-					none then continue 'rows'
+				if let at = try keptCodeOffset(links, symbols: symbols, defined: defined, symbol: row.symbol, unit: u) 'kept'
+					rows.add(at, name: row.name)
 				end 'kept'
 			end 'rows'
 		end 'units'
@@ -2234,18 +2244,21 @@ type ForeignFunctionTable
 		var made = ForeignFunctionTable{wanted: wanted, rows: ForeignTableRows.create(0), texts: TextPool.empty()}
 		if not wanted then return made
 		// The entries of the table of stubs are in the order of the units' functions, the dropped ones among them (foreignSignaturesOf).
-		let stubs = foreignStubTable(symbols, defined: defined, symbol: foreignStubTableSymbol)
-		var stub = codeOffset(links, t: stubs.clone().unwrap()) if stubs.isSome() else 0
+		let stubs = try StubBase.tableAt(codeOffset(links, t: foreignStubTable(symbols, defined: defined, symbol: foreignStubTableSymbol))) otherwise StubBase.absent
+		var offset = 0 as Count
 		for u in 0 upto units.count() 'units'
 			for foreigner in units.at(u).foreignFunctions 'functions'
-				let isReached = keptCodeOffset(links, symbols: symbols, defined: defined, symbol: foreigner.symbol, unit: u).isSome()
-				if isReached or liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreigner.row.lister).isSome() 'listed'
-					if not stubs.isSome() then panic("link: the program has a foreign function and no table of the stubs")
+				let isReached = try (liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreigner.symbol).unit == u) otherwise false
+				if isReached or hasLiveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreigner.row.lister) 'listed'
+					let stub = match stubs 'table'
+						tableAt(base) gives addCounts(base, b: offset)
+						absent gives panic("link: the program has a foreign function and no table of the stubs")
+					end 'table'
 					let owner = made.texts.add(foreigner.row.owner)
 					let name = made.texts.add(foreigner.row.name)
 					made.rows.push(ForeignTableRow.make(owner, name: name, index: foreigner.row.index, stub: stub, isReached: isReached))
 				end 'listed'
-				stub = addCounts(stub, b: foreignStubEntryBytes)
+				offset = addCounts(offset, b: foreignStubEntryBytes)
 			end 'functions'
 		end 'units'
 		made.rows.sortBy(function(a ForeignTableRow, b ForeignTableRow) gives table.countOrderAfter(table.countOrder(a.owner, b: b.owner), a: a.index, b: b.index))
@@ -2276,15 +2289,20 @@ type ForeignFunctionTable
 	end 'write'
 end 'ForeignFunctionTable'
 
+union StubBase
+	absent
+	tableAt(offset Count)
+end 'StubBase'
+
 // writeForeignRoleStubs puts the table of the stubs that a foreign worker's own code calls C through (g.foreignRoleStubs) at an offset of the
 // image's read-only data: a word for each WorkerImport in their order, which says where its stub is as a row of ForeignFunctionTable does,
-// and is 0 where the worker calls none (foreignRoleSignature). stubs is where the entries of the stubs are in the image's code.
+// and is 0 where the worker calls none (hasForeignRoleStub). stubs is where the entries of the stubs are in the image's code.
 function writeForeignRoleStubs(mutates data ByteArray, at Count, stubs Count, image Image, system ast.TargetSystem)
 	let tableRva = target.sum(image.constRva, b: at)
 	var stub = stubs
 	var row = at
 	for kind in WorkerImport.allCases 'imports'
-		if foreignRoleSignature(kind, system: system).isSome() 'stub'
+		if hasForeignRoleStub(kind, system: system) 'stub'
 			writeRowWord(data, row: row, offset: 0, value: belowTable(target.sum(image.textRva, b: stub), table: tableRva))
 			stub = addCounts(stub, b: foreignStubEntryBytes)
 		end 'stub'
@@ -2292,11 +2310,9 @@ function writeForeignRoleStubs(mutates data ByteArray, at Count, stubs Count, im
 	end 'imports'
 end 'writeForeignRoleStubs'
 
-// keptCodeOffset is the offset in the code of the definition of symbol that the unit unit made, none where the link drops it
-// or keeps another unit's, which defines it too.
-function keptCodeOffset(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String, unit Count) returns Option with Count
-	return match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol) 'live'
-		some(t) gives Option.some(codeOffset(links, t: t)) if t.unit == unit else Option.none
-		none gives Option.none
-	end 'live'
+// Several units may define the same symbol. Only the one whose definition the link keeps contributes a row.
+function keptCodeOffset(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String, unit Count) returns Count throws Miss
+	let t = try liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol)
+	if t.unit != unit then throw Miss.notFound
+	return codeOffset(links, t: t)
 end 'keptCodeOffset'

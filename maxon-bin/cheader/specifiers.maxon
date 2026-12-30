@@ -6,9 +6,36 @@ enum CStorage
 	internal
 end 'CStorage'
 
-typealias MaybeRecord = Option with CRecordId
+// CBraced is the record or the enum whose braces stand among the specifiers. One that only its tag names is not among them.
+union CBraced implements Cloneable
+	unbraced
+	record(id CRecordId)
+	enumeration(id CEnumId)
 
-typealias MaybeEnum = Option with CEnumId
+	function isBraced() returns bool
+		return match self 'braces'
+			unbraced gives false
+			record or
+			enumeration gives true
+		end 'braces'
+	end 'isBraced'
+
+	function isEnumeration() returns bool
+		return match self 'braces'
+			enumeration gives true
+			unbraced or
+			record gives false
+		end 'braces'
+	end 'isEnumeration'
+
+	function isRecord() returns bool
+		return match self 'braces'
+			record gives true
+			unbraced or
+			enumeration gives false
+		end 'braces'
+	end 'isRecord'
+end 'CBraced'
 
 // CSpecifiers are the words before the declarators of a declaration: the type that each declarator starts from, and the rest.
 type CSpecifiers
@@ -17,12 +44,11 @@ type CSpecifiers
 	var isInline as bool
 	var effects as CAttributes
 	// alone is why it is not known what the attributes do where the declaration has no declarator.
-	var alone as MaybeFault
+	var alone as CBlame
 	// beforeBraces is why it is not known what they do where the braces of a type follow them.
-	var beforeBraces as MaybeFault
+	var beforeBraces as CBlame
 	// made is the record or the enum whose braces stand here, and named one that only its tag names.
-	var madeRecord as MaybeRecord
-	var madeEnum as MaybeEnum
+	var made as CBraced
 	var isNamedTag as bool
 	// isUnknown is whether the type is one of the library's, whose name is the typedef that is declared.
 	var isUnknown as bool
@@ -33,9 +59,28 @@ type CSpecifiers
 	var finish as Count
 
 	static function start(place Place, first Count) returns CSpecifiers
-		return CSpecifiers{typeId: 0, storage: CStorage.none, isInline: false, effects: CAttributes.none(), alone: Option.none, beforeBraces: Option.none, madeRecord: Option.none, madeEnum: Option.none, isNamedTag: false, isUnknown: false, place: place, said: CAnnotations.create(0), first: first, finish: first}
+		return CSpecifiers{typeId: 0, storage: CStorage.none, isInline: false, effects: CAttributes.none(), alone: CBlame.clean, beforeBraces: CBlame.clean, made: CBraced.unbraced, isNamedTag: false, isUnknown: false, place: place, said: CAnnotations.create(0), first: first, finish: first}
 	end 'start'
 end 'CSpecifiers'
+
+// CStands is the type that a word which stands alone makes.
+union CStands
+	nothing
+	stands(form CTypeForm)
+end 'CStands'
+
+// CWordType is the type that one word or one group of words names.
+union CWordType
+	unnamed
+	named(typeId CTypeId)
+
+	function isNamed() returns bool
+		return match self 'word'
+			unnamed gives false
+			named gives true
+		end 'word'
+	end 'isNamed'
+end 'CWordType'
 
 // CTypeWords counts the words of a type that stand in any order: `long unsigned int long`.
 type CTypeWords
@@ -48,13 +93,13 @@ type CTypeWords
 	// others are the words that stand alone: void, bool, float and wide characters.
 	var others as Count
 	var doubles as Count
-	var other as Option with CTypeForm
+	var other as CStands
 	var complexes as Count
 	// noType is the word of a type that Maxon has none for.
 	var noType as String
 
 	static function none() returns CTypeWords
-		return CTypeWords{signs: 0, isUnsigned: false, chars: 0, shorts: 0, ints: 0, longs: 0, others: 0, doubles: 0, other: Option.none, complexes: 0, noType: ""}
+		return CTypeWords{signs: 0, isUnsigned: false, chars: 0, shorts: 0, ints: 0, longs: 0, others: 0, doubles: 0, other: CStands.nothing, complexes: 0, noType: ""}
 	end 'none'
 
 	function add(mutates self, word CWord, text String)
@@ -89,7 +134,7 @@ type CTypeWords
 
 	function stand(mutates self, consumes form CTypeForm)
 		others = table.successor(others)
-		other = Option.some(form)
+		other = CStands.stands(form)
 	end 'stand'
 
 	function isEmpty() returns bool
@@ -101,19 +146,19 @@ type CTypeWords
 		return target.sum(small, b: target.sum(longs, b: doubles))
 	end 'numberWords'
 
-	// integerForm is the integer type of the words, or none where C has none of them.
-	function integerForm() returns Option with CInteger
-		if signs > 1 or ints > 1 or chars > 1 or shorts > 1 or longs > 2 then return Option.none
+	// integerForm is the integer type that the words make. Some words make none in C.
+	function integerForm() returns CInteger throws Miss
+		if signs > 1 or ints > 1 or chars > 1 or shorts > 1 or longs > 2 then throw Miss.notFound
 		let widths = target.sum(target.sum(chars, b: shorts), b: min(longs, 1))
-		if widths > 1 or (chars > 0 and ints > 0) or doubles > 0 or others > 0 then return Option.none
+		if widths > 1 or (chars > 0 and ints > 0) or doubles > 0 or others > 0 then throw Miss.notFound
 		if chars == 1 'character'
-			if signs == 0 then return Option.some(CInteger.plainChar)
-			return Option.some(CInteger.unsignedChar if isUnsigned else CInteger.signedChar)
+			if signs == 0 then return CInteger.plainChar
+			return CInteger.unsignedChar if isUnsigned else CInteger.signedChar
 		end 'character'
-		if shorts == 1 then return Option.some(CInteger.unsignedShort if isUnsigned else CInteger.signedShort)
-		if longs == 1 then return Option.some(CInteger.unsignedLong if isUnsigned else CInteger.signedLong)
-		if longs == 2 then return Option.some(CInteger.unsignedLongLong if isUnsigned else CInteger.signedLongLong)
-		return Option.some(CInteger.unsignedInt if isUnsigned else CInteger.signedInt)
+		if shorts == 1 then return CInteger.unsignedShort if isUnsigned else CInteger.signedShort
+		if longs == 1 then return CInteger.unsignedLong if isUnsigned else CInteger.signedLong
+		if longs == 2 then return CInteger.unsignedLongLong if isUnsigned else CInteger.signedLongLong
+		return CInteger.unsignedInt if isUnsigned else CInteger.signedInt
 	end 'integerForm'
 end 'CTypeWords'
 
@@ -122,15 +167,15 @@ type CReadWords
 	var counted as CTypeWords
 	var qualifiers as CQualifiers
 	// typeId is a type that one word or one group of words names: a typedef, a record.
-	var typeId as Option with CTypeId
+	var typeId as CWordType
 	var isAtomic as bool
 
 	static function none() returns CReadWords
-		return CReadWords{counted: CTypeWords.none(), qualifiers: CQualifiers.none(), typeId: Option.none, isAtomic: false}
+		return CReadWords{counted: CTypeWords.none(), qualifiers: CQualifiers.none(), typeId: CWordType.unnamed, isAtomic: false}
 	end 'none'
 
 	function hasType() returns bool
-		return typeId.isSome() or not counted.isEmpty()
+		return typeId.isNamed() or not counted.isEmpty()
 	end 'hasType'
 end 'CReadWords'
 
@@ -184,7 +229,7 @@ extension CParser
 		end 'ignored'
 		if self.kindAt(first) != CTokenKind.name then return false
 		return match self.wordAt(first) 'word'
-			other gives self.typedefAt(first).isSome()
+			other gives self.namesTypedef(first)
 			constWord or
 			volatileWord or
 			voidWord or
@@ -248,14 +293,26 @@ extension CParser
 		return next
 	end 'pastIgnored'
 
-	function typedefAt(at Count) returns Option with CTypedefId
-		let meaning = try meanings.get(self.spellingAt(at)) otherwise return Option.none
+	// namesTypedef is whether typedefAt finds one.
+	function namesTypedef(at Count) returns bool
+		let meaning = try meanings.get(self.spellingAt(at)) otherwise return false
 		return match meaning 'meaning'
-			typedefName(id) gives Option.some(id)
+			typedefName gives true
 			enumerator or
 			unsure or
 			functionName or
-			object gives Option.none
+			object gives false
+		end 'meaning'
+	end 'namesTypedef'
+
+	function typedefAt(at Count) returns CTypedefId throws Miss
+		let meaning = try meanings.get(self.spellingAt(at)) otherwise throw Miss.notFound
+		return match meaning 'meaning'
+			typedefName(id) gives id
+			enumerator or
+			unsure or
+			functionName or
+			object throws Miss.notFound
 		end 'meaning'
 	end 'typedefAt'
 
@@ -282,8 +339,10 @@ extension CParser
 			end 'alignas'
 			goesOn = try self.readSpecifier(read, soFar: soFar, isMember: isMember)
 		end 'words'
-		if not soFar.typeId.isSome() then soFar.typeId = Option.some(try self.countedType(soFar.counted, place: read.place, isMember: isMember))
-		var whole = soFar.typeId.clone().unwrap()
+		var whole = match soFar.typeId 'type'
+			named(named) gives named
+			unnamed gives try self.countedType(soFar.counted, place: read.place, isMember: isMember)
+		end 'type'
 		if soFar.isAtomic then whole = try self.noMaxonType("_Atomic {types.textOf(whole)}", place: read.place)
 		read.typeId = try self.qualified(whole, more: soFar.qualifiers)
 		read.finish = cursor
@@ -377,7 +436,7 @@ extension CParser
 	end 'takeOtherCall'
 
 	function takeAlignas(mutates self, mutates read CSpecifiers, place CAttributePlace) throws Stop
-		let stands = CAttributePlace.afterBraces if read.madeRecord.isSome() or read.madeEnum.isSome() else place
+		let stands = CAttributePlace.afterBraces if read.made.isBraced() else place
 		let given = try self.readAlignas()
 		var placed = CPlacedAttributes.none()
 		placed.take(given, place: stands, spelling: CAttributeSpelling.alignas, cTarget: unit.cTarget)
@@ -394,15 +453,15 @@ extension CParser
 	// takeBeside joins what the attributes after the braces of a type say of what is declared.
 	function takeBeside(mutates read CSpecifiers, after CPlacedAttributes)
 		read.effects.join(after.declared)
-		read.alone = eitherOf(read.alone, other: after.declared.placedFault(passedOverText))
+		blamePassedOver(read.alone, attributes: after.declared)
 	end 'takeBeside'
 
 	// takeSpecified joins what an attribute among the specifiers says with what those before it do.
 	function takeSpecified(mutates read CSpecifiers, given CPlacedAttributes, place CAttributePlace, spelling CAttributeSpelling)
 		read.effects.join(given.declared)
 		read.effects.join(given.tagged)
-		if isLostBeforeBraces(place, spelling: spelling, cTarget: unit.cTarget) then read.beforeBraces = eitherOf(read.beforeBraces, other: given.declared.placedFault(passedOverText))
-		if not countsAlone(place, spelling: spelling, cTarget: unit.cTarget) then read.alone = eitherOf(read.alone, other: given.declared.placedFault(passedOverText))
+		if isLostBeforeBraces(place, spelling: spelling, cTarget: unit.cTarget) then blamePassedOver(read.beforeBraces, attributes: given.declared)
+		if not countsAlone(place, spelling: spelling, cTarget: unit.cTarget) then blamePassedOver(read.alone, attributes: given.declared)
 	end 'takeSpecified'
 
 	// startType refuses a second type in one declaration.
@@ -413,7 +472,7 @@ extension CParser
 	function takeAtomic(mutates self, mutates soFar CReadWords) returns bool throws Stop
 		if self.after() == CTokenKind.leftParen 'operand'
 			try self.startType(soFar)
-			soFar.typeId = Option.some(try self.readTypeOperand(self.place(), isAtomic: true))
+			soFar.typeId = CWordType.named(try self.readTypeOperand(self.place(), isAtomic: true))
 			return true
 		end 'operand'
 		soFar.isAtomic = true
@@ -422,7 +481,7 @@ extension CParser
 
 	function takeTypeof(mutates self, mutates soFar CReadWords) returns bool throws Stop
 		try self.startType(soFar)
-		soFar.typeId = Option.some(try self.readTypeOperand(self.place(), isAtomic: false))
+		soFar.typeId = CWordType.named(try self.readTypeOperand(self.place(), isAtomic: false))
 		return true
 	end 'takeTypeof'
 
@@ -432,50 +491,49 @@ extension CParser
 		self.step()
 		if self.kind() != CTokenKind.leftParen then try self.refuse("a _BitInt has its width")
 		try self.skipGroup()
-		soFar.typeId = Option.some(try self.noMaxonType("_BitInt", place: place))
+		soFar.typeId = CWordType.named(try self.noMaxonType("_BitInt", place: place))
 		return true
 	end 'takeBitInt'
 
 	function takeContents(mutates self, mutates soFar CReadWords) returns bool throws Stop
 		try self.startType(soFar)
-		soFar.typeId = Option.some(try self.undecidedType(CUndecidedKind.contents, subject: self.textAt(cursor), why: "holds what only its compiler knows", place: self.place()))
+		soFar.typeId = CWordType.named(try self.undecidedType(CUndecidedKind.contents, subject: self.textAt(cursor), why: "holds what only its compiler knows", place: self.place()))
 		return self.pass()
 	end 'takeContents'
 
 	function takeUnknownContents(mutates self, mutates read CSpecifiers, mutates soFar CReadWords) returns bool throws Stop
 		try self.startType(soFar)
 		read.isUnknown = true
-		soFar.typeId = Option.some(try self.undecidedType(CUndecidedKind.contents, subject: unknownContents, why: libraryContents, place: self.place()))
+		soFar.typeId = CWordType.named(try self.undecidedType(CUndecidedKind.contents, subject: unknownContents, why: libraryContents, place: self.place()))
 		return self.pass()
 	end 'takeUnknownContents'
 
 	function takeRecord(mutates self, mutates read CSpecifiers, mutates soFar CReadWords) returns bool throws Stop
 		try self.startType(soFar)
-		soFar.typeId = Option.some(try self.readRecord(read))
+		soFar.typeId = CWordType.named(try self.readRecord(read))
 		return true
 	end 'takeRecord'
 
 	function takeEnum(mutates self, mutates read CSpecifiers, mutates soFar CReadWords, isMember bool) returns bool throws Stop
 		try self.startType(soFar)
-		soFar.typeId = Option.some(try self.readEnum(read, isMember: isMember))
+		soFar.typeId = CWordType.named(try self.readEnum(read, isMember: isMember))
 		return true
 	end 'takeEnum'
 
 	// takeTypedefName takes a typedef's name where the declaration has no type yet. After one, the name is what is declared.
 	function takeTypedefName(mutates self, mutates soFar CReadWords) returns bool throws Stop
 		if soFar.hasType() or self.kind() != CTokenKind.name then return false
-		let named = self.typedefAt(cursor)
-		if not named.isSome() then return false
-		let depth = table.successor(self.depthOf(types.typedefAt(named.clone().unwrap()).typeId))
+		let named = try self.typedefAt(cursor) otherwise return false
+		let depth = table.successor(self.depthOf(types.typedefAt(named).typeId))
 		// What asks for the type goes through each of the typedefs behind the name.
 		let place = self.place()
 		try unit.effort.take(depth, place: place)
-		soFar.typeId = Option.some(try self.addType(CTypeForm.typedef(named.clone().unwrap()), qualifiers: CQualifiers.none(), depth: depth))
+		soFar.typeId = CWordType.named(try self.addType(CTypeForm.typedef(named), qualifiers: CQualifiers.none(), depth: depth))
 		return self.pass()
 	end 'takeTypedefName'
 
 	function takeCounted(mutates self, mutates soFar CReadWords, word CWord) returns bool throws Stop
-		if soFar.typeId.isSome() then try self.refuse("a type is complete")
+		if soFar.typeId.isNamed() then try self.refuse("a type is complete")
 		soFar.counted.add(word, text: self.textAt(cursor))
 		return self.pass()
 	end 'takeCounted'
@@ -500,16 +558,19 @@ extension CParser
 		end 'none'
 		let none = CQualifiers.none()
 		if counted.complexes > 0 then return try self.noMaxonType("_Complex", place: place)
-		if counted.others == 1 and counted.numberWords() == 0 and counted.other.isSome() then return try self.addType(counted.other.clone().unwrap().clone(), qualifiers: none, depth: 0)
+		if counted.others == 1 and counted.numberWords() == 0 'alone'
+			match counted.other 'other'
+				stands(form) then return try self.addType(form.clone(), qualifiers: none, depth: 0)
+				nothing then break
+			end 'other'
+		end 'alone'
 		if counted.others == 1 and not counted.noType.isEmpty() and counted.signs == counted.numberWords() then return try self.noMaxonType(counted.noType, place: place)
 		if counted.doubles == 1 and counted.others == 0 'double'
 			if counted.numberWords() == 1 then return try self.addType(CTypeForm.float64, qualifiers: none, depth: 0)
 			if counted.numberWords() == 2 and counted.longs == 1 then return try self.noMaxonType("long double", place: place)
 		end 'double'
-		return match counted.integerForm() 'integer'
-			some(integer) gives try self.addType(CTypeForm.integer(integer), qualifiers: none, depth: 0)
-			none throws Stop.at(place, why: "words that make no type of C together")
-		end 'integer'
+		let integer = try counted.integerForm() otherwise throw Stop.at(place, why: "words that make no type of C together")
+		return try self.addType(CTypeForm.integer(integer), qualifiers: none, depth: 0)
 	end 'countedType'
 
 	function hasMeaning(at Count) returns bool
@@ -522,9 +583,17 @@ extension CParser
 		self.step()
 		if self.kind() != CTokenKind.leftParen then try self.refuse("'{word}' has its operand")
 		if not self.startsType(table.successor(cursor)) 'expression'
-			let literal = self.literalIn(cursor)
+			var literal = CStands.nothing
+			if let integer = try self.literalIn(cursor) 'literal'
+				literal = CStands.stands(CTypeForm.integer(integer))
+			end 'literal'
 			try self.skipGroup()
-			if literal.isSome() and not isAtomic then return try self.addType(CTypeForm.integer(literal.unwrap()), qualifiers: CQualifiers.none(), depth: 0)
+			if not isAtomic 'plain'
+				match literal 'known'
+					stands(form) then return try self.addType(form.clone(), qualifiers: CQualifiers.none(), depth: 0)
+					nothing then break
+				end 'known'
+			end 'plain'
 			return try self.undecidedType(CUndecidedKind.contents, subject: "a '{word}'", why: "is of an expression, whose type the reader does not work out", place: place)
 		end 'expression'
 		self.step()
@@ -535,12 +604,11 @@ extension CParser
 		return read
 	end 'readTypeOperand'
 
-	// literalIn is the type of the literal that is all that the parentheses at a token hold, or none for another expression.
-	function literalIn(open Count) returns Option with CInteger
-		let literal = try self.literalAt(table.successor(open)) otherwise return Option.none
-		if not literal.isSome() then return Option.none
-		let read = literal.unwrap()
-		return Option.some(read.integer) if self.kindAt(read.next) == CTokenKind.rightParen else Option.none
+	// literalIn is the type of the literal that is all that the parentheses at a token hold. Another expression is a miss.
+	function literalIn(open Count) returns CInteger throws Miss
+		let read = try self.literalAt(table.successor(open)) otherwise throw Miss.notFound
+		if self.kindAt(read.next) == CTokenKind.rightParen then return read.integer
+		throw Miss.notFound
 	end 'literalIn'
 
 	// takesAttribute is whether an attribute stands next: `__attribute__`, `__declspec` or `[[`.
@@ -605,8 +673,8 @@ extension CParser
 		let hasOperand = self.kind() == CTokenKind.leftParen
 		match effect 'effect'
 			nothing then break 'effect'
-			packed then all.packed = faultAt(name, place: place)
-			transparent then all.transparent = faultAt(name, place: place)
+			packed then all.packed = CWordAt.written(place)
+			transparent then all.transparent = CWordAt.written(place)
 			inlined then all.isInline = true
 			nonnull then self.setNonnull(all, hasOperand: hasOperand)
 			returnsNonnull then all.returnsNonnull = true
@@ -638,15 +706,19 @@ extension CParser
 	end 'setNonnull'
 
 	function setMode(mutates all CAttributes, hasOperand bool, place Place)
-		all.mode = faultAt("mode", place: place)
-		let width = modeWidth(withoutUnderscores(self.textAt(table.successor(cursor)))) if hasOperand else Option.none as MaybeWord
-		if not width.isSome() then blame(all.fault, why: "has the mode {self.shownAt(table.successor(cursor))}, which Maxon has no integer for", place: place)
-		all.width = width
+		all.mode = CWordAt.written(place)
+		all.width = CWidth.unasked
+		if hasOperand 'operand'
+			if let width = try modeWidth(withoutUnderscores(self.textAt(table.successor(cursor)))) 'known'
+				all.width = CWidth.asked(width)
+			end 'known'
+		end 'operand'
+		if not all.width.isAsked() then blame(all.fault, why: "has the mode {self.shownAt(table.successor(cursor))}, which Maxon has no integer for", place: place)
 	end 'setMode'
 
 	// readAlignment reads the operand of `aligned` or `align`. gcc and clang take their greatest one where there is none.
 	function readAlignment(mutates self, mutates all CAttributes, hasOperand bool, place Place) throws Stop
-		all.aligned = faultAt("aligned", place: place)
+		all.aligned = CWordAt.written(place)
 		if not hasOperand 'greatest'
 			all.raise(greatestAlignment)
 			return
@@ -673,10 +745,11 @@ extension CParser
 		if self.startsType(cursor) 'type'
 			let read = try self.readTypeName()
 			if self.hasUnsureElements(read) then blame(all.fault, why: "has the alignment of {types.textOf(read)}, which {unsureElements}", place: place)
-			match types.alignmentOf(read) 'alignment'
-				some(n) then all.raise(n)
-				none then blame(all.fault, why: "has the alignment of {types.textOf(read)}, which is not known", place: place)
-			end 'alignment'
+			if let n = try types.alignmentOf(read) 'alignment'
+				all.raise(n)
+			end 'alignment' else 'unknown'
+				blame(all.fault, why: "has the alignment of {types.textOf(read)}, which is not known", place: place)
+			end 'unknown'
 		end 'type' else 'number'
 			let read = try self.constant("an alignment")
 			let isZero = match read 'operand'
@@ -686,7 +759,7 @@ extension CParser
 			if not isZero then self.align(all, by: read, place: place)
 		end 'number'
 		try self.expect(CTokenKind.rightParen, wanted: "an _Alignas ends")
-		all.aligned = faultAt("_Alignas", place: place)
+		all.aligned = CWordAt.written(place)
 		all.isByWord = true
 		return all
 	end 'readAlignas'

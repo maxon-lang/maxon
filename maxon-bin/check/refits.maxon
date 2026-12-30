@@ -119,15 +119,15 @@ end 'sameCollection'
 // refitConstant fits the use node of a constant let, of type src, to the type target that the use needs: an array, a map
 // or a tuple whose every column is an integer type that admits the numbers of the let's column. It gives true where the use is
 // the literal built again as target, false where a number does not fit, which it refuses at at in maxon's words, naming
-// the bound of the column that the type does not hold, and none where node is no such use.
-function refitConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns Option with bool
-	if not sameCollection(p, ms: ms, a: src, b: target) then return Option.none
+// the bound of the column that the type does not hold. It throws where node is no such use.
+function refitConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, mutates errs diag.ErrorList) returns bool throws ast.Miss
+	if not sameCollection(p, ms: ms, a: src, b: target) then throw ast.Miss.notFound
 	let literal = constantLiteral(c, p: p, ms: ms, node: node)
-	if literal == 0 then return Option.none
-	if not fitsShape(c, p: p, ms: ms, node: literal, want: target, nested: false) then return Option.none
-	if refusedNumber(c, p: p, ms: ms, node: literal, want: target, at: at, errs: errs) then return Option.some(false)
+	if literal == 0 then throw ast.Miss.notFound
+	if not fitsShape(c, p: p, ms: ms, node: literal, want: target, nested: false) then throw ast.Miss.notFound
+	if refusedNumber(c, p: p, ms: ms, node: literal, want: target, at: at, errs: errs) then return false
 	if isLibraryMap(p, ms: ms, t: target) and not recordMapInit(c, p: p, ms: ms, node: node, at: at, t: target, errs: errs) 'noInit'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'noInit'
 	let e = ast.through(ms.tree(), e: node)
 	recordType(c, e: node, t: target)
@@ -135,7 +135,7 @@ function refitConstant(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var name = nameInfoOf(c.typing, node: e).clone()
 	name.refit = literal
 	c.typing.names.insert(e as Count, value: name)
-	return Option.some(true)
+	return true
 end 'refitConstant'
 
 // fitsShape is whether the literal at node can be built again as want: a number as an integer type, and a tuple, an
@@ -251,10 +251,8 @@ function constantGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		needed = instantiateOver(c, p: p, ms: ms, off: at, orig: p.builtins.arrayOrigin, arg: expectedElement(p, ms: ms, want: expect), errs: errs)
 		if needed == ast.noType then return ast.noType
 	end 'view'
-	return match consumes refitConstant(c, p: p, ms: ms, node: node, at: at, src: t, target: needed, errs: errs) 'constant'
-		some(fits) gives needed if fits else ast.noType
-		none gives t
-	end 'constant'
+	let fits = try refitConstant(c, p: p, ms: ms, node: node, at: at, src: t, target: needed, errs: errs) otherwise return t
+	return needed if fits else ast.noType
 end 'constantGiven'
 
 // joinedConstants is the collection or the tuple that two constant lets, of types ta and tb, fit together where they meet
@@ -316,10 +314,7 @@ function builtAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, n
 		if literal == 0 then return false
 		if probe then return not resultReadsMutableCapture(c, node: e) and fitsShape(c, p: p, ms: ms, node: literal, want: joined, nested: false)
 		noteMet(c, ms: ms, node: node)
-		return match consumes refitConstant(c, p: p, ms: ms, node: node, at: off, src: t, target: joined, errs: errs) 'constant'
-			some(fits) gives fits
-			none gives false
-		end 'constant'
+		return try refitConstant(c, p: p, ms: ms, node: node, at: off, src: t, target: joined, errs: errs) otherwise false
 	end 'other'
 	for value in inner 'inner'
 		if not builtAs(c, p: p, ms: ms, node: value, joined: joined, off: off, errs: errs, probe: probe) then return false
@@ -428,7 +423,7 @@ function writtenParamType(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		let tr = ast.closureParamType(ms.tree(), id: ms.tree().listAt(paramsRef, index: 0) as ast.NodeID)
 		if tr == 0 then return ast.noType
 		let owner = c.owner
-		let written = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, errs: quiet)
+		let written = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, place: TypePlace.signed, errs: quiet)
 		forgetReading(c, p: p, ms: ms, reading: Reading.since(tr, from: from, c: c))
 		return written
 	end 'closure'

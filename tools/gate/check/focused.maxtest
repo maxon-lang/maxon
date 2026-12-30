@@ -72,6 +72,15 @@ end 'expectCases'
 
 let coreSteps = "compiler through C1, layout, single-line ifs, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets"
 
+// A step is chosen, skipped and found by its name alone.
+test 'no two steps of the gate have one name'
+	var names = StringArray.create(0)
+	for c in focusedOn("README.md").candidates() 'candidates'
+		if names.contains(c.name) then panic("two steps are named {c.name}")
+		names.push(c.name.clone())
+	end 'candidates'
+end 'no two steps of the gate have one name'
+
 // Every rule names a step of the gate: a step that is renamed does not leave its rule behind to match nothing.
 test 'every rule names a step'
 	var names = StringArray.create(0)
@@ -284,7 +293,7 @@ end 'a touched corpus case is run on wasm32-wasi, the one the host skips too'
 
 // The step runs every case it has on wasm32-wasi, which calls for wasmtime; a change that touches no case calls for none.
 test 'a touched corpus case needs wasmtime for its run on wasm32-wasi'
-	let host = suites.Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Option.none)
+	let host = suites.Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: suites.Part.every)
 	for (changed, needed) in [("tests/run/conditional-compilation.maxon", true), ("tests/runtime/vector-crypto.maxon", true), ("maxon-bin/backend/wasm_ops.maxon", false)] 'changes'
 		let selection = try Selection.of(repositoryRoot, changed: changedOf(changed), host: host.target, passedBefore: "", passedAfter: "") otherwise panic("{changed} is refused")
 		let needs = CaseStep.wasmCases.needs(host, selection: selection)
@@ -936,7 +945,7 @@ end 'a round of an earlier landing lints the support files that its rebase calls
 // skipping is the focused gate over the paths with the step left out by --skip.
 function skipping(changed String, step String) returns Focused
 	var run = focusedOn(changed)
-	run.skip = Option.some(step.clone())
+	run.skip = StepChoice.named(step.clone())
 	return run
 end 'skipping'
 
@@ -996,9 +1005,9 @@ end 'expectFocusedOptionsRefused'
 
 test 'the focused gate takes one skipped step'
 	let one = try FocusedOptions.parse(["--focused", "--skip=driver tasks", "--since=HEAD~1"]) otherwise panic("one skipped step is refused")
-	if not one.skip.holds("driver tasks") or one.since != "HEAD~1" then panic("the options are misread")
+	if not one.skip.names("driver tasks") or one.since != "HEAD~1" then panic("the options are misread")
 	let none = try FocusedOptions.parse(["--focused"]) otherwise panic("no options are refused")
-	if none.skip.isSome() then panic("a step is skipped by default")
+	if none.skip.isNamed() then panic("a step is skipped by default")
 	expectFocusedOptionsRefused(["--focused", "--skip=driver tasks", "--skip=examples"], want: "names one step")
 end 'the focused gate takes one skipped step'
 
@@ -1034,7 +1043,7 @@ test 'the corpus cases step is given each program its runs skip for the run or t
 	try sys.writeText(live, text: "// network: live\nfunction main() returns ExitCode\n\tsleep(1)\n\treturn 0\nend 'main'\n") otherwise panic("cannot write {live}")
 	try sys.writeText(plain, text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("cannot write {plain}")
 	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
-	let host = suites.Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Option.none)
+	let host = suites.Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: suites.Part.every)
 	let suite = suites.Suite.make(root, host: host, compiler: compiler.path)
 	let skipped = try runCorpus(suite, step: CaseStep.corpus, cases: [live, plain], t: hosts.target(), runs: corpusCaseRunFlags(hosts.target())) otherwise (error) 'failed'
 		panic("the corpus over {root} failed: {error.text()}")
@@ -1072,7 +1081,7 @@ function planning(consumes focus Focused) returns PlannedRun
 end 'planning'
 
 function expectPackages(planned PlannedRun, target String, extension bool)
-	let host = suites.Host.of(target, table: hosts.fixtureTargets(), hostOnly: true, part: Option.none)
+	let host = suites.Host.of(target, table: hosts.fixtureTargets(), hostOnly: true, part: suites.Part.every)
 	let needs = focusedNeeds(planned.steps, host: host, selection: planned.run.selection)
 	if needs.contains(suites.Need.extension) != extension then panic("{target}: {planned.run.allPaths().joined(separator: ", ")} should need extension packages: {extension}")
 end 'expectPackages'
@@ -1411,7 +1420,7 @@ end 'phase ordering derives order from StepPhase alone and preserves relative or
 // onlying is the focused gate over the paths with --only=<step>.
 function onlying(changed String, step String) returns Focused
 	var run = focusedOn(changed)
-	run.only = Option.some(step.clone())
+	run.only = StepChoice.named(step.clone())
 	return run
 end 'onlying'
 
@@ -1452,7 +1461,7 @@ end 'an unknown --only step is refused naming the valid steps'
 
 test 'the focused gate takes one --only step and refuses combining --only with --skip'
 	let one = try FocusedOptions.parse(["--focused", "--only=site pages", "--since=HEAD~1"]) otherwise panic("one --only step is refused")
-	if not one.only.holds("site pages") or one.since != "HEAD~1" then panic("the options are misread")
+	if not one.only.names("site pages") or one.since != "HEAD~1" then panic("the options are misread")
 	expectFocusedOptionsRefused(["--focused", "--only=site pages", "--only=layout"], want: "names one step")
 	expectFocusedOptionsRefused(["--focused", "--only=site pages", "--skip=layout"], want: "do not go together")
 end 'the focused gate takes one --only step and refuses combining --only with --skip'
@@ -1463,11 +1472,11 @@ test 'a --only run records no pass for gate land --gated'
 	put(root, path: "a.txt", text: "a\n")
 	let base = committed(root)
 	let before = try cleanKey(root, since: base, landed: StringArray.create(0)) otherwise panic("no clean key")
-	let passed = failureRecorded(root, before: before, since: base, skipped: Option.none, verdict: sys.StepVerdict.passed)
+	let passed = failureRecorded(root, before: before, since: base, skipped: StepChoice.unset, verdict: sys.StepVerdict.passed)
 	if not passed.isPassed() then panic("full pass failed to record")
 	let fullCount = (try recordedPasses(root, landed: StringArray.create(0)) otherwise panic("unreadable passes")).count()
 	if fullCount != 1 then panic("expected 1 recorded pass after full run, got {fullCount}")
-	let onlyRun = failureRecorded(root, before: before, since: base, skipped: Option.none, verdict: sys.StepVerdict.passed, only: Option.some("layout"))
+	let onlyRun = failureRecorded(root, before: before, since: base, skipped: StepChoice.unset, verdict: sys.StepVerdict.passed, only: StepChoice.named("layout"))
 	if not onlyRun.isPassed() then panic("--only pass verdict was not kept")
 	let afterOnly = (try recordedPasses(root, landed: StringArray.create(0)) otherwise panic("unreadable passes")).count()
 	sys.removeTree(root)
@@ -1498,33 +1507,32 @@ test 'actual landings ad119e4c and fb5eecb4 choose both interp roots and cli lin
 	if neither.contains(suites.interpRootsStep) or neither.contains(suites.cliLintStep) then panic("unrelated landing chose {neither.joined(separator: ", ")}")
 end 'actual landings ad119e4c and fb5eecb4 choose both interp roots and cli lint, and unrelated landings choose neither'
 
+function plannedSingleLine(plan Plan) returns suites.Step throws Miss
+	for p in plan 'plan'
+		if p.candidate.name != suites.singleLineIfStep then continue 'plan'
+		match p.candidate.doing 'doing'
+			suite(s) then return s.clone()
+			gate or
+			cases then panic("{suites.singleLineIfStep} is not a suite step")
+		end 'doing'
+	end 'plan'
+	throw Miss.notFound
+end 'plannedSingleLine'
+
 test 'an earlier landing refuses a single-statement block if in a changed compiler file and passes the single-line form'
 	let root = try sys.scratchDirectory("maxon-earlier-single-line-if-") otherwise panic("no scratch directory")
 	let path = "maxon-bin/objects/systemnames.maxon"
-	put(root, path: path, text: "function parseVersion(field String) returns Option with String\n\tvar version = Option.none as Option with String\n\tif field != \"-\" 'stated'\n\t\tversion = Option.some(field.clone())\n\tend 'stated'\n\treturn version\nend 'parseVersion'\n")
+	put(root, path: path, text: "function hasVersion(field String) returns bool\n\tvar stated = false\n\tif field != \"-\" 'stated'\n\t\tstated = true\n\tend 'stated'\n\treturn stated\nend 'hasVersion'\n")
 	var run = focusedAt(root, paths: [path.clone()], generatorPaths: StringArray.create(0))
 	run.earlier = true
 	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
 	run.suite.compiler = compiler.path.clone()
 	var notNeeded = StringArray.create(0)
 	var leftOut = StringArray.create(0)
-	var planned = Option.none as Option with suites.Step
-	for p in run.plan(notNeeded, leftOut: leftOut) 'plan'
-		if p.candidate.name == suites.singleLineIfStep 'found'
-			match p.candidate.doing 'doing'
-				suite(s) then planned = Option.some(s.clone())
-				gate or
-				cases then panic("{suites.singleLineIfStep} is not a suite step")
-			end 'doing'
-		end 'found'
-	end 'plan'
-	let step = match planned 'step'
-		some(s) gives s.clone()
-		none gives panic("an earlier landing did not plan {suites.singleLineIfStep}")
-	end 'step'
+	let step = try plannedSingleLine(run.plan(notNeeded, leftOut: leftOut)) otherwise panic("an earlier landing did not plan {suites.singleLineIfStep}")
 	let refused = failedText(run.suite.failureOfStep(step))
 	if not refused.replace("\\", with: "/").contains(path) then panic("the refusal did not name {path}:\n{refused}")
-	put(root, path: path, text: "function parseVersion(field String) returns Option with String\n\tvar version = Option.none as Option with String\n\tif field != \"-\" then version = Option.some(field.clone())\n\treturn version\nend 'parseVersion'\n")
+	put(root, path: path, text: "function hasVersion(field String) returns bool\n\tvar stated = false\n\tif field != \"-\" then stated = true\n\treturn stated\nend 'hasVersion'\n")
 	let after = run.suite.failureOfStep(step)
 	sys.removeTree(root)
 	if not after.isPassed() then panic("the single-line form failed:\n{failedText(after)}")

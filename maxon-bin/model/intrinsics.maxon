@@ -15,8 +15,9 @@ function runIntrinsic(mutates m Machine, lowered opt.LoweredLists, symbol String
 	m.thread.running = Running.intrinsicRunning(symbol.clone())
 	let step = ir.wrapSub(m.thread.pc, b: start)
 	m.memory.races.steps(step)
-	let point = switchPointOf(symbol, step: step)
-	if point.isSome() and m.switchesAt(point.unwrap()) then return
+	if let point = try switchPointOf(symbol, step: step) 'point'
+		if m.switchesAt(point) then return
+	end 'point'
 	if step == stubStart and ir.growsStack(symbol) and m.signalDue() 'signal'
 		if not m.switchesAt(SwitchPoint.signalEntry) then m.signalAtStart()
 		return
@@ -259,14 +260,14 @@ end 'ownStack'
 
 // switchPointOf is the switch point that a step of intrinsic code is: the start of a switch of stacks, of a thread's start and
 // of the return from a signal's handler, and a thread's exit, before which another thread may take its stack.
-function switchPointOf(symbol String, step Count) returns Option with SwitchPoint
-	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) and step == threadGone then return Option.some(SwitchPoint.syscall(linuxSysExit))
-	if symbol == ir.rtSymbol(ir.Rt.rtThreadEndWatch) then return watchPointOf(step)
-	if step != stubStart then return Option.none
-	if symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.some(SwitchPoint.stackSwitch)
-	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) then return Option.some(SwitchPoint.threadStart)
-	if symbol == ir.rtSymbol(ir.Rt.rtSigreturn) then return Option.some(SwitchPoint.sigreturn)
-	return Option.none
+function switchPointOf(symbol String, step Count) returns SwitchPoint throws Miss
+	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) and step == threadGone then return SwitchPoint.syscall(linuxSysExit)
+	if symbol == ir.rtSymbol(ir.Rt.rtThreadEndWatch) then return try watchPointOf(step)
+	if step != stubStart then throw Miss.notFound
+	if symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) then return SwitchPoint.stackSwitch
+	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) then return SwitchPoint.threadStart
+	if symbol == ir.rtSymbol(ir.Rt.rtSigreturn) then return SwitchPoint.sigreturn
+	throw Miss.notFound
 end 'switchPointOf'
 
 // The steps of rt.threadStart: its start, the new thread's first, the return of rt.workerMain, and the exit past the store that
@@ -304,7 +305,7 @@ function threadStart(mutates m Machine, step Count, start Count)
 		signalStack(m)
 		if m.halted() then return
 		noteOwnStack(m)
-		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtWorkerMain), first: own, second: Option.none, start: start, step: threadWorkerReturned)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtWorkerMain), first: own, second: SecondArg.oneWord, start: start, step: threadWorkerReturned)
 		return
 	end 'child'
 	if step == threadWorkerReturned 'gives'
@@ -324,8 +325,8 @@ end 'threadStart'
 function threadMade(mutates m Machine, args Words, child Count)
 	m.thread.pc = child
 	match consumes m.syscall(linuxSysClone, args: args) 'made'
-		some(tid) then m.thread.regs.setWord(resultNumber(false), value: tid)
-		none then return
+		returned(tid) then m.thread.regs.setWord(resultNumber(false), value: tid)
+		unreturned then return
 	end 'made'
 	m.returnFrom()
 end 'threadMade'
@@ -349,12 +350,12 @@ let watchWord = target.X64Register.r9.rawValue as Count
 
 let watchSignal = target.X64Register.r8.rawValue as Count
 
-function watchPointOf(step Count) returns Option with SwitchPoint
-	if step == stubStart then return Option.some(SwitchPoint.threadStart)
-	if step == watchLocks then return Option.some(SwitchPoint.syscall(linuxSysFutex))
-	if step == watchKills then return Option.some(SwitchPoint.syscall(linuxSysKill))
-	if step == watchExits then return Option.some(SwitchPoint.syscall(linuxSysExit))
-	return Option.none
+function watchPointOf(step Count) returns SwitchPoint throws Miss
+	if step == stubStart then return SwitchPoint.threadStart
+	if step == watchLocks then return SwitchPoint.syscall(linuxSysFutex)
+	if step == watchKills then return SwitchPoint.syscall(linuxSysKill)
+	if step == watchExits then return SwitchPoint.syscall(linuxSysExit)
+	throw Miss.notFound
 end 'watchPointOf'
 
 // threadEndWatch is rt.threadEndWatch (emitLinuxThreadEndWatch). Its thread keeps all that it has in registers, so it takes a signal at any step.
@@ -388,10 +389,9 @@ function threadEndWatch(mutates m Machine, step Count, start Count)
 		return
 	end 'answered'
 	if step == watchKills 'kills'
-		let own = m.syscall(linuxSysGetpid, args: Words.create(0))
-		if not own.isSome() then return
-		let sent = m.syscall(linuxSysKill, args: [own.unwrap(), m.thread.regs.word(watchSignal)] as Words)
-		if sent.isSome() then m.thread.pc = ir.wrapAdd(start, b: watchExits)
+		let own = try m.syscall(linuxSysGetpid, args: Words.create(0)).answer() otherwise return
+		let sent = m.syscall(linuxSysKill, args: [own, m.thread.regs.word(watchSignal)] as Words)
+		if sent.isReturned() then m.thread.pc = ir.wrapAdd(start, b: watchExits)
 		return
 	end 'kills'
 	if step == watchExits 'exits'
@@ -464,9 +464,8 @@ function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
 	let stack = m.stackOfGreen(green)
 	if m.halted() then return
 	let high = ir.wrapSub(stack.high, b: distance)
-	let live = stack.heldFor(m.liveStackPointers())
-	if live.isSome() 'twice'
-		m.found(interp.Oracle.runTwice, what: "a move to {stack.text()}, which a thread runs on at {live.unwrap():x}")
+	if let live = try stack.heldFor(m.liveStackPointers()) 'twice'
+		m.found(interp.Oracle.runTwice, what: "a move to {stack.text()}, which a thread runs on at {live:x}")
 		return
 	end 'twice'
 	let dropped = m.process.parked.discardWithin(stack.low, high: stack.high)
@@ -475,9 +474,8 @@ function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
 	m.framesGoWith(lowered, move: move)
 	let from = notedStack(m)
 	m.thread.frames.noteGoes(move, low: stack.low)
-	let other = m.process.stops.moveWith(green, move: move)
-	if other.isSome() 'foreign'
-		m.found(interp.Oracle.runtimeState, what: "the stack of the green thread {green:x} moves over [{move.lowest:x}, {move.high:x}), where a return of the green thread {other.unwrap():x} is held")
+	try m.process.stops.moveWith(green, move: move) otherwise (held) 'foreign'
+		m.found(interp.Oracle.runtimeState, what: "the stack of the green thread {green:x} moves over [{move.lowest:x}, {move.high:x}), where a return of the green thread {held.green():x} is held")
 		return
 	end 'foreign'
 	m.moves = table.successor(m.moves)
@@ -707,7 +705,7 @@ function stackSwitch(mutates m Machine)
 	m.greenLeft()
 	m.process.parked.park(sp, chain: m.thread.takeChain())
 	let liveSps = m.liveStackPointers()
-	let greenStartAddress = m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart))
+	let greenStartAddress = try LinkedAddress.at(m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart))) otherwise LinkedAddress.unlinked
 	var starting = false
 	match consumes switchIn(m.process.parked, sp: toSp, firstWord: firstWord, greenStart: greenStartAddress, stack: stack, liveSps: liveSps) 'found'
 		resumes(chain) then m.thread.giveChain(chain)
@@ -735,31 +733,29 @@ function noteGreenStack(mutates m Machine)
 	if m.halted() then return
 	let green = m.thread.regs.of(backend.greenStartWord)
 	let id = m.peekWord(ir.wrapAdd(green, b: greenIdOffset))
-	if m.holding.follows and not m.holding.greens.live.copied(green).holds(id) then panic("model: the green thread {id} at {green:x}, which nothing made, starts")
-	m.thread.frames.note = Option.some(StackNote.make(green, number: id, span: m.thread.stack.clone(), sp: m.thread.regs.sp()))
+	if m.holding.follows and not (try (m.holding.greens.live.copied(green) == id) otherwise false) then panic("model: the green thread {id} at {green:x}, which nothing made, starts")
+	m.thread.frames.note = ChainNote.noted(StackNote.make(green, number: id, span: m.thread.stack.clone(), sp: m.thread.regs.sp()))
 end 'noteGreenStack'
 
 // noteOwnStack notes the running thread's own stack, below whose top its areas lie, before the first call on it.
 function noteOwnStack(mutates m Machine)
 	let sp = m.thread.regs.sp()
-	m.thread.frames.note = Option.some(StackNote.make(0, number: m.thread.tid, span: StackSpan.make(0, high: ir.wrapAdd(sp, b: backend.ownAreasBytes())), sp: sp))
+	m.thread.frames.note = ChainNote.noted(StackNote.make(0, number: m.thread.tid, span: StackSpan.make(0, high: ir.wrapAdd(sp, b: backend.ownAreasBytes())), sp: sp))
 end 'noteOwnStack'
 
 // notedStack is the stack that the running thread's frames are on, as it was noted to start and has moved since.
 function notedStack(m Machine) returns StackSpan
 	return match m.thread.frames.note 'note'
-		some(known) gives known.span.clone()
-		none gives panic("model: a move of a stack that nothing was noted to start on")
+		noted(known) gives known.span.clone()
+		unnoted gives panic("model: a move of a stack that nothing was noted to start on")
 	end 'note'
 end 'notedStack'
 
 // runsTwice ends the run for a switch to a stack that a thread runs on or ran off. The thread first takes back the frames that it
 // left parked at the stack pointer left, which the report names what it does by.
 function runsTwice(mutates m Machine, left Count, what String)
-	match consumes m.process.parked.take(left) 'left'
-		some(chain) then m.thread.giveChain(chain)
-		none then panic("model: a switch that parked no frames")
-	end 'left'
+	let chain = try m.process.parked.take(left) otherwise panic("model: a switch that parked no frames")
+	m.thread.giveChain(chain)
 	m.found(interp.Oracle.runTwice, what: what)
 end 'runsTwice'
 
@@ -777,12 +773,12 @@ function entryStub(mutates m Machine, step Count, start Count)
 		return
 	end 'start'
 	if step == stubMainReturned and m.linked.countsAllocations 'count'
-		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtCheckLeaks), first: m.thread.regs.word(resultNumber(false)), second: Option.none, start: start, step: stubLeaksChecked)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtCheckLeaks), first: m.thread.regs.word(resultNumber(false)), second: SecondArg.oneWord, start: start, step: stubLeaksChecked)
 		return
 	end 'count'
 	if step == stubMainReturned or step == stubLeaksChecked 'exit'
 		if m.processAt == firstProcess then m.returnedFromMain = true
-		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStubExit), first: m.thread.regs.word(resultNumber(false)), second: Option.some(backend.stubExitReturned as Count), start: start, step: stubExitStep)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStubExit), first: m.thread.regs.word(resultNumber(false)), second: SecondArg.second(backend.stubExitReturned as Count), start: start, step: stubExitStep)
 		return
 	end 'exit'
 	if step == stubLibcReturned 'libc'
@@ -809,7 +805,7 @@ function stubSetUp(mutates m Machine, start Count)
 	end 'windows' else 'linux'
 		linuxEntry(m, context: context, start: start)
 	end 'linux'
-	if m.halted() or m.process.libc.isSome() then return
+	if m.halted() or m.process.libc.isLoaded() then return
 	let interrupt = m.resolve(backend.interruptSymbol())
 	m.storeWord(ir.wrapAdd(context, b: contextInterruptHandlerOffset), value: interrupt)
 	if backend.hasSignals(system) 'dump'
@@ -828,17 +824,15 @@ function linuxEntry(mutates m Machine, context Count, start Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdin), value: backend.linuxStdinFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdout), value: backend.linuxStdoutFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStderr), value: backend.linuxStderrFd as Count)
-	if m.linked.resolve(backend.foreignRoleSymbol).isSome() and entersWorker(m, processStart: processStart, start: start) then return
+	if m.linked.hasSymbol(backend.foreignRoleSymbol) and entersWorker(m, processStart: processStart, start: start) then return
 	if m.halted() then return
 	let slot = m.resolve(ir.rtSymbol(ir.Rt.rtTlsSlot))
 	let pointer = ir.wrapAdd(slot, b: threadPointerOffset)
 	m.storeWord(pointer, value: context)
 	if not stubSucceeds(m, number: linuxSysArchPrctl, args: [linuxArchSetFs, pointer] as Words, refusal: "arch_prctl(ARCH_SET_FS)") then return
 	ownStack(m, context: context)
-	match consumes guardedMap(m, bytes: stackReserveBytes, reserve: true, refusal: Option.some("the main thread's stack")) 'stack'
-		some(guard) then mainStack(m, context: context, guard: guard)
-		none then return
-	end 'stack'
+	let guard = try guardedMap(m, bytes: stackReserveBytes, reserve: true, refusal: MapRefusal.panics("the main thread's stack")) otherwise return
+	mainStack(m, context: context, guard: guard)
 	signalStack(m)
 	if m.halted() then return
 	faultActions(m)
@@ -846,7 +840,13 @@ function linuxEntry(mutates m Machine, context Count, start Count)
 	m.thread.regs.setFp(deepestFrame)
 end 'linuxEntry'
 
-function stubCall(mutates m Machine, symbol String, first Count, consumes second Option with Count, start Count, step Count)
+// SecondArg is the second argument of a call of the stub, which one that passes one word has none to set.
+union SecondArg
+	oneWord
+	second(word Count)
+end 'SecondArg'
+
+function stubCall(mutates m Machine, symbol String, first Count, consumes second SecondArg, start Count, step Count)
 	m.thread.regs.setWord(backend.internalArg(x64, index: 0) as Count, value: first)
 	setSecondArg(m, second: second)
 	m.pushReturn(ir.wrapAdd(start, b: step))
@@ -856,14 +856,14 @@ end 'stubCall'
 // stubCallsByDoor is stubCall of a door to the thread's own stack, which calls code there with word.
 function stubCallsByDoor(mutates m Machine, door ir.Rt, code ir.Rt, word Count, start Count, step Count)
 	let called = m.resolve(ir.rtSymbol(code))
-	stubCall(m, symbol: ir.rtSymbol(door), first: called, second: Option.some(word), start: start, step: step)
+	stubCall(m, symbol: ir.rtSymbol(door), first: called, second: SecondArg.second(word), start: start, step: step)
 end 'stubCallsByDoor'
 
 // setSecondArg sets the second argument of a call of the stub, which one that passes one word leaves as it is.
-function setSecondArg(mutates m Machine, consumes second Option with Count)
+function setSecondArg(mutates m Machine, consumes second SecondArg)
 	match consumes second 'second'
-		some(word) then m.thread.regs.setWord(backend.internalArg(x64, index: 1) as Count, value: word)
-		none then return
+		second(word) then m.thread.regs.setWord(backend.internalArg(x64, index: 1) as Count, value: word)
+		oneWord then return
 	end 'second'
 end 'setSecondArg'
 
@@ -871,8 +871,8 @@ end 'setSecondArg'
 // the model meets as a gap, as a kernel of the model refuses none of the stub's calls.
 function stubSucceeds(mutates m Machine, number Count, args Words, refusal String) returns bool
 	match consumes m.syscall(number, args: args) 'answer'
-		some(value) then stubAnswered(m, value: value, refusal: refusal)
-		none then return false
+		returned(value) then stubAnswered(m, value: value, refusal: refusal)
+		unreturned then return false
 	end 'answer'
 	return not m.halted()
 end 'stubSucceeds'
@@ -881,34 +881,45 @@ function stubAnswered(mutates m Machine, value Count, refusal String)
 	if value != 0 then m.gap(GapKind.unmodelled, what: "the entry stub's panic, as {refusal} answered {value:x}")
 end 'stubAnswered'
 
-function guardedMap(mutates m Machine, bytes Count, reserve bool, consumes refusal Option with String) returns Option with Count
+// Unmapped is that the stub's map of a stack and its guard page were not made: a call of them did not return, or answered a refusal.
+enum Unmapped implements Error
+	refused
+end 'Unmapped'
+
+// MapRefusal is what the stub does about a map that was refused: nothing, or panic, which names what it mapped.
+union MapRefusal
+	quiet
+	panics(what String)
+end 'MapRefusal'
+
+function guardedMap(mutates m Machine, bytes Count, reserve bool, consumes refusal MapRefusal) returns Count throws Unmapped
 	let flags = try backend.MapNumbers.of(ast.TargetSystem.linux).flags(reserve) as Count otherwise panic("model: a flag word below 0")
 	let args = [backend.noAddress as Count, bytes, linuxProtReadWrite, flags, ir.bitsOfWord(backend.noFile as ir.Word), backend.noOffset as Count] as Words
 	let address = match consumes m.syscall(linuxSysMmap, args: args) 'mapped'
-		some(value) gives value
-		none gives 0 as Count
+		returned(value) gives value
+		unreturned throws Unmapped.refused
 	end 'mapped'
-	if m.halted() then return Option.none
-	if address > ir.wrapSub(0, b: linuxErrnoLimit) 'refused'
+	if m.halted() then throw Unmapped.refused
+	if isFailure(address) 'refused'
 		match refusal 'why'
-			some(what) then m.gap(GapKind.unmodelled, what: "the entry stub's panic, as mmap of {what} answered {address:x}")
-			none then break
+			panics(what) then m.gap(GapKind.unmodelled, what: "the entry stub's panic, as mmap of {what} answered {address:x}")
+			quiet then break
 		end 'why'
-		return Option.none
+		throw Unmapped.refused
 	end 'refused'
 	let protected = match consumes m.syscall(linuxSysMprotect, args: [address, linuxPageBytes, linuxProtNone] as Words) 'guard'
-		some(value) gives value
-		none gives 1 as Count
+		returned(value) gives value
+		unreturned throws Unmapped.refused
 	end 'guard'
-	if m.halted() then return Option.none
+	if m.halted() then throw Unmapped.refused
 	if protected != 0 'unguarded'
 		match refusal 'why'
-			some(what) then stubAnswered(m, value: protected, refusal: "the guard of {what}")
-			none then break
+			panics(what) then stubAnswered(m, value: protected, refusal: "the guard of {what}")
+			quiet then break
 		end 'why'
-		return Option.none
+		throw Unmapped.refused
 	end 'unguarded'
-	return Option.some(address)
+	return address
 end 'guardedMap'
 
 function mainStack(mutates m Machine, context Count, guard Count)
@@ -922,9 +933,7 @@ end 'mainStack'
 
 // signalStack gives the running thread its signal stack, above a guard page of its own, and its context the stack's lowest address.
 function signalStack(mutates m Machine)
-	let mapped = guardedMap(m, bytes: faultStackGuarantee + linuxPageBytes, reserve: false, refusal: Option.some("the signal stack"))
-	if not mapped.isSome() then return
-	let guard = mapped.unwrap()
+	let guard = try guardedMap(m, bytes: faultStackGuarantee + linuxPageBytes, reserve: false, refusal: MapRefusal.panics("the signal stack")) otherwise return
 	let context = m.threadContext()
 	m.storeWord(ir.wrapAdd(context, b: contextSignalStackOffset), value: ir.wrapAdd(guard, b: linuxPageBytes))
 	let record = ir.wrapSub(m.thread.regs.sp(), b: linuxStackRecordBytes)

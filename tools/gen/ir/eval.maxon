@@ -63,7 +63,7 @@ function evalParamsOf(o Op) returns EvalParams throws Problem
 			words.push(EvalParam.make(output.lowerFirst(x.name), typ: "Count", kind: x.kind))
 		end 'count' else if x.kind == Kind.word 'word'
 			words.push(EvalParam.make(output.lowerFirst(x.name), typ: "Word", kind: x.kind))
-		end 'word' else if x.kind == Kind.flag or (x.kind == Kind.fail and x.flag.isSome()) 'flag'
+		end 'word' else if x.kind == Kind.flag or (x.kind == Kind.fail and x.flag.isWritten()) 'flag'
 			flags.push(EvalParam.make(output.lowerFirst(try flagOf(o, x: x)), typ: "bool", kind: x.kind))
 		end 'flag' else if x.kind != Kind.fail 'other'
 			throw Problem.notComputed(x.line, op: o.name.clone(), x: x.name.clone())
@@ -111,8 +111,8 @@ function shapeOf(t Table, o Op) returns Shape throws Problem
 end 'shapeOf'
 
 // callShape is what the evaluator of an operation that a function computes gives.
-function callShape(o Op, fits Option with String) returns Shape
-	if fits.isSome() then return Shape.outcome
+function callShape(o Op, fits tsv.CellText) returns Shape
+	if fits.isWritten() then return Shape.outcome
 	if isCheck(o) then return Shape.flag
 	return Shape.word
 end 'callShape'
@@ -122,40 +122,52 @@ end 'callShape'
 function casesShape(t Table, o Op, of String) returns Shape throws Problem
 	let cases = try casesOf(t, o: o, of: of)
 	let first = try cases.get(0) otherwise throw Problem.casesComputeNothing(o.line, op: o.name.clone(), of: of.clone())
-	return match consumes caseShape(first.eval) 'shape'
-		some(s) gives s
-		none throws Problem.casesComputeNothing(o.line, op: o.name.clone(), of: of.clone())
-	end 'shape'
+	return try caseShape(first.eval) otherwise throw Problem.casesComputeNothing(o.line, op: o.name.clone(), of: of.clone())
 end 'casesShape'
 
-// caseShape is what an evaluator gives whose cases compute as ev does, none for a case that computes nothing.
-function caseShape(ev CaseEval) returns Option with Shape
+// caseShape is what an evaluator gives whose cases compute as ev does, a miss for a case that computes nothing.
+function caseShape(ev CaseEval) returns Shape throws Miss
 	return match ev 'eval'
-		none gives Option.none
+		none throws Miss.notFound
 		wrap or
 		divide or
 		bitwise or
 		shift or
-		high gives Option.some(Shape.outcome)
+		high gives Shape.outcome
 		order or
-		range gives Option.some(Shape.flag)
-		double gives Option.some(Shape.word)
+		range gives Shape.flag
+		double gives Shape.word
 	end 'eval'
 end 'caseShape'
+
+// computes is whether a case that computes as ev does computes anything.
+function computes(ev CaseEval) returns bool
+	return match ev 'eval'
+		none gives false
+		wrap or
+		divide or
+		bitwise or
+		shift or
+		high or
+		order or
+		range or
+		double gives true
+	end 'eval'
+end 'computes'
 
 // isCheck is whether an operation is a check: it gives no value and always has a failure block, so what it computes is
 // whether it passes.
 function isCheck(o Op) returns bool
-	if o.result.isSome() then return false
+	if o.result.isWritten() then return false
 	for x in o.operands 'operands'
-		if x.kind == Kind.fail and not x.flag.isSome() then return true
+		if x.kind == Kind.fail and not x.flag.isWritten() then return true
 	end 'operands'
 	return false
 end 'isCheck'
 
 function hasCheckedFail(o Op) returns bool
 	for x in o.operands 'operands'
-		if x.kind == Kind.fail and x.flag.isSome() and x.required(OperandCell.flag) == checkedFlag then return true
+		if x.kind == Kind.fail and x.flag.isWritten() and x.required(OperandCell.flag) == checkedFlag then return true
 	end 'operands'
 	return false
 end 'hasCheckedFail'
@@ -174,14 +186,14 @@ function checkEval(t Table) throws Problem
 	for e in t.enums 'enums'
 		if dispatched.contains(e.name) then continue 'enums'
 		for c in e.cases 'cases'
-			if caseShape(c.eval).isSome() then throw Problem.undispatched(c.line, enumName: e.name.clone(), name: c.name.clone())
+			if computes(c.eval) then throw Problem.undispatched(c.line, enumName: e.name.clone(), name: c.name.clone())
 		end 'cases'
 	end 'enums'
 end 'checkEval'
 
 // checkCall refuses an operation that a function computes whose fits function and Checked flag disagree.
-function checkCall(o Op, fits Option with String) throws Problem
-	if fits.isSome() != hasCheckedFail(o) then throw Problem.fitsIffChecked(o.line, op: o.name.clone())
+function checkCall(o Op, fits tsv.CellText) throws Problem
+	if fits.isWritten() != hasCheckedFail(o) then throw Problem.fitsIffChecked(o.line, op: o.name.clone())
 	_ = try evalParamsOf(o)
 end 'checkCall'
 
@@ -199,10 +211,7 @@ end 'checkByCase'
 function checkCases(t Table, o Op, of String, over Domain, params EvalParams, want Shape) throws Problem
 	for c in try casesOf(t, o: o, of: of) 'cases'
 		let name = "{o.name}.{c.name}"
-		let got = match consumes caseShape(c.eval) 'shape'
-			some(s) gives s
-			none throws Problem.caseNothing(c.line, name: name.clone(), op: o.name.clone())
-		end 'shape'
+		let got = try caseShape(c.eval) otherwise throw Problem.caseNothing(c.line, name: name.clone(), op: o.name.clone())
 		if got == Shape.outcome and (not params.containsWhere(function(p EvalParam) gives p.name == "unsigned") or not params.containsWhere(function(p EvalParam) gives p.name == "checked")) then throw Problem.caseFlags(c.line, name: name)
 		if got == Shape.word and not over.isDoubles() then throw Problem.caseNotDoubles(c.line, name: name)
 		if got != want then throw Problem.caseShape(c.line, name: name, of: of.clone())
@@ -224,9 +233,9 @@ end 'checkCases'
 function checkHolds(holds Orders, line Count, name String, o Op, over Domain) throws Problem
 	if holds.count() == 0 then throw Problem.noOrder(line, name: name.clone())
 	if over.isDoubles() 'doubles'
-		if not over.orderFunction().isSome() then throw Problem.doublesNoFunction(o.line, op: o.name.clone())
+		if not over.namesOrder() then throw Problem.doublesNoFunction(o.line, op: o.name.clone())
 	end 'doubles' else 'words'
-		if not comparisonOperator(holds).isSome() then throw Problem.noOperator(line, name: name.clone())
+		if not hasOperator(holds) then throw Problem.noOperator(line, name: name.clone())
 	end 'words'
 end 'checkHolds'
 
@@ -241,27 +250,31 @@ end 'checkRange'
 // boundParam is the word a range case that is not of 0 compares to.
 let boundParam = "bound"
 
-// comparisonOperator is the Maxon operator that says a number is in one of the orders, none where none says it; an order
-// that two integers cannot be in, unordered, is no part of it.
-function comparisonOperator(holds Orders) returns Option with String
+// comparisonOperator is the Maxon operator that says a number is in one of the orders, a miss where none says it; an
+// order that two integers cannot be in, unordered, is no part of it.
+function comparisonOperator(holds Orders) returns String throws Miss
 	let less = holds.contains(Order.less)
 	let equal = holds.contains(Order.equal)
 	let greater = holds.contains(Order.greater)
-	if equal and not less and not greater then return Option.some("==")
-	if less and greater and not equal then return Option.some("!=")
-	if less and not equal and not greater then return Option.some("<")
-	if less and equal and not greater then return Option.some("<=")
-	if greater and not less and not equal then return Option.some(">")
-	if greater and equal and not less then return Option.some(">=")
-	return Option.none
+	if equal and not less and not greater then return "=="
+	if less and greater and not equal then return "!="
+	if less and not equal and not greater then return "<"
+	if less and equal and not greater then return "<="
+	if greater and not less and not equal then return ">"
+	if greater and equal and not less then return ">="
+	throw Miss.notFound
 end 'comparisonOperator'
+
+function hasOperator(holds Orders) returns bool
+	let less = holds.contains(Order.less)
+	let equal = holds.contains(Order.equal)
+	let greater = holds.contains(Order.greater)
+	return (less or equal or greater) and not (less and equal and greater)
+end 'hasOperator'
 
 // operatorOf is the comparison operator of orders the check found one says.
 function operatorOf(holds Orders) returns String
-	return match consumes comparisonOperator(holds) 'operator'
-		some(operator) gives operator
-		none panic("ir: orders that no comparison operator says")
-	end 'operator'
+	return try comparisonOperator(holds) otherwise panic("ir: orders that no comparison operator says")
 end 'operatorOf'
 
 function floatOrderCase(o Order) returns String
@@ -337,7 +350,7 @@ function emitEvaluator(mutates w String, t Table, o Op) throws Problem
 	match o.eval 'body'
 		none then panic("ir: {o.name} computes nothing from its words, so it has no evaluator")
 		call(func, fits) then emitCallBody(w, func: func, fits: fits, params: params)
-		lanes(func) then emitCallBody(w, func: func, fits: Option.none, params: params)
+		lanes(func) then emitCallBody(w, func: func, fits: tsv.CellText.unwritten, params: params)
 		byCase(of, over) then try emitCaseBody(w, t: t, o: o, of: of, over: over, params: params, sh: sh)
 	end 'body'
 	w = "{w}end '{name}'\n\n"
@@ -363,11 +376,11 @@ function callArgs(params EvalParams) returns String
 	return args
 end 'callArgs'
 
-function emitCallBody(mutates w String, func String, fits Option with String, params EvalParams)
+function emitCallBody(mutates w String, func String, fits tsv.CellText, params EvalParams)
 	let args = callArgs(params)
 	match fits 'fits'
-		none then w = "{w}\treturn {func}({args})\n"
-		some(f) then w = "{w}\tif checked and not {f}({args}) 'failed'\n\t\tvalue = 0\n\t\treturn {outcomeFails}\n\tend 'failed'\n\tvalue = {func}({args})\n\treturn {outcomeValue}\n"
+		unwritten then w = "{w}\treturn {func}({args})\n"
+		written(f) then w = "{w}\tif checked and not {f}({args}) 'failed'\n\t\tvalue = 0\n\t\treturn {outcomeFails}\n\tend 'failed'\n\tvalue = {func}({args})\n\treturn {outcomeValue}\n"
 	end 'fits'
 end 'emitCallBody'
 
@@ -473,10 +486,7 @@ end 'Test'
 // emitFlagCases writes whether the operation holds, a match on its cases.
 function emitFlagCases(mutates w String, o Op, e Enum, sel String, over Domain, params EvalParams) throws Problem
 	if over.isDoubles() 'doubles'
-		let order = match consumes over.orderFunction() 'order'
-			some(f) gives f
-			none panic("ir: doubles that no function orders")
-		end 'order'
+		let order = try over.orderFunction() otherwise panic("ir: doubles that no function orders")
 		w = "{w}\tlet order = {order}(bitsOfWord(a), b: bitsOfWord(b))\n"
 		emitFlagMatch(w, e: e, sel: sel, indent: "", test: Test.doubleOrder)
 		return
@@ -548,8 +558,8 @@ end 'emitFlagMatch'
 // caseCall is the call of the function a case names, on args, then the constant argument the case gives it.
 function caseCall(call CaseCall, args String) returns String
 	return match call.argument 'argument'
-		some(a) gives "{call.func}({args}, {a.name}: {a.value})"
-		none gives "{call.func}({args})"
+		passed(a) gives "{call.func}({args}, {a.name}: {a.value})"
+		unpassed gives "{call.func}({args})"
 	end 'argument'
 end 'caseCall'
 

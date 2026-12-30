@@ -38,8 +38,8 @@ end 'passedListNameFor'
 // only it writes.
 function recordsList(target String) returns bool
 	if recordingHosts().contains(target) then return true
-	let named = ast.targetNamed(target)
-	return named.isSome() and keepsOwnList(named.unwrap())
+	let named = try ast.targetNamed(target) otherwise return false
+	return keepsOwnList(named)
 end 'recordsList'
 
 // PassedRow is a row of the list: the test's key, and its scope as the targets that hold it, in the order of recordingHosts and
@@ -65,47 +65,43 @@ union PassedRowsRead
 	refused(reason String)
 end 'PassedRowsRead'
 
-// hostRank is where the name stands among the recording hosts, or nothing for a name that is none.
-function hostRank(name String) returns Option with Count
+// hostRank is where the name stands among the recording hosts, and throws for a name that is none.
+function hostRank(name String) returns Count throws Miss
 	let hosts = recordingHosts()
 	var at = 0 as Count
 	for host in hosts 'hosts'
-		if host == name then return Option.some(at)
+		if host == name then return at
 		at = offsetBy(at, by: 1)
 	end 'hosts'
-	return Option.none
+	throw Miss.notFound
 end 'hostRank'
 
-// scopeFault is why the text after a row's marker is no scope, or nothing when it is one: one or more recording hosts, each once,
+// scopeFault throws why the text after a row's marker is no scope, which is one or more recording hosts, each once,
 // in the order of recordingHosts.
-function scopeFault(scope String) returns Option with String
+function scopeFault(scope String) throws RunFault
 	let order = recordingHosts().joined(separator: scopeSeparator)
-	if scope == "" then return Option.some("the scope names no target (a scope is some of {order})")
+	if scope == "" then throw RunFault.failed("the scope names no target (a scope is some of {order})")
 	var next = 0 as Count
 	let named = scope.split(scopeSeparator)
 	for name in named 'names'
-		let rank = hostRank(name)
-		if not rank.isSome() 'unknown'
-			return Option.some("\"{name}\" is no target that records (a scope is some of {order})")
+		let position = try hostRank(name) otherwise 'unknown'
+			throw RunFault.failed("\"{name}\" is no target that records (a scope is some of {order})")
 		end 'unknown'
-		let position = rank.unwrap()
 		if position < next 'order'
-			return Option.some("\"{name}\" is repeated or out of order (a scope names its targets in the order {order})")
+			throw RunFault.failed("\"{name}\" is repeated or out of order (a scope names its targets in the order {order})")
 		end 'order'
 		next = offsetBy(position, by: 1)
 	end 'names'
-	return Option.none
 end 'scopeFault'
 
 // parsePassedRow reads a row of the list, or says why it is not one.
 function parsePassedRow(line String) returns PassedRowRead
-	let marker = findText(line, needle: scopeMarker)
-	if not marker.isSome() then return keyedRow(line, scope: "")
-	let at = marker.unwrap()
+	let at = try findText(line, needle: scopeMarker) otherwise return keyedRow(line, scope: "")
 	if at == 0 then return PassedRowRead.malformed("{line}: the row has no test before its scope")
 	let scope = line.sliceBytes(offsetBy(at, by: scopeMarker.byteLength()), endPos: line.byteLength())
-	let fault = scopeFault(scope)
-	if fault.isSome() then return PassedRowRead.malformed("{line}: {fault.unwrap()}")
+	try scopeFault(scope) otherwise (fault) 'refused'
+		return PassedRowRead.malformed("{line}: {fault.message()}")
+	end 'refused'
 	return keyedRow(line.sliceBytes(0, endPos: at), scope: scope)
 end 'parsePassedRow'
 
@@ -142,9 +138,8 @@ end 'unitedScope'
 function withOneRowToATest(rows PassedRows) returns PassedRows
 	var scopes = ScopeIndex.new()
 	for row in rows 'scopes'
-		let held = scopes.copied(row.key)
-		if held.isSome() 'repeated'
-			scopes.insert(row.key.clone(), value: unitedScope(held.unwrap(), second: row.scope))
+		if let held = try scopes.copied(row.key) 'repeated'
+			scopes.insert(row.key.clone(), value: unitedScope(held, second: row.scope))
 		end 'repeated' else 'first'
 			scopes.insert(row.key.clone(), value: row.scope.clone())
 		end 'first'

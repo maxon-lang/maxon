@@ -150,8 +150,7 @@ end 'addSharedFrame'
 // addCodeFrame adds an FDE where its code is known, and says whether it is.
 function addCodeFrame(mutates parts ObjectParts, frames FrameSection, consumes frame FrameRecord, shared SymbolIndex) returns bool
 	let address = (try frame.relocations.get(0) otherwise return false).clone()
-	let code = codeSectionOf(address, parts: parts)
-	if not code.isSome() then return false
+	let code = try codeSectionOf(address, parts: parts) otherwise return false
 	var bound = frame
 	let named = table.itemAt(parts.symbols, at: address.symbol as Count).binding.clone()
 	match named 'binding'
@@ -166,13 +165,13 @@ function addCodeFrame(mutates parts ObjectParts, frames FrameSection, consumes f
 		imageStart then break
 	end 'binding'
 	bound.relocations.push(Relocation.make(frameKindAt as SectionOffset, symbol: shared, kind: RelocationKind.behind32, addend: 0, route: ReferenceRoute.itself))
-	_ = addFrameSection(parts, frames: frames, frame: bound, kind: SectionKind.frameEntry, selection: Selection.associative(code.unwrap()))
+	_ = addFrameSection(parts, frames: frames, frame: bound, kind: SectionKind.frameEntry, selection: Selection.associative(code))
 	return true
 end 'addCodeFrame'
 
 function addFrameSection(mutates parts ObjectParts, frames FrameSection, consumes frame FrameRecord, kind SectionKind, consumes selection Selection) returns SectionIndex
 	let bytes = frame.span.length
-	var section = ObjectSection.make(frames.name.clone(), family: frames.name.clone(), orderKey: frames.name.clone(), kind: kind, alignment: frameAlignment, size: bytes, contents: Option.some(frame.span), isKept: false)
+	var section = ObjectSection.make(frames.name.clone(), family: frames.name.clone(), orderKey: frames.name.clone(), kind: kind, alignment: frameAlignment, size: bytes, contents: SectionContents.held(frame.span), isKept: false)
 	section.relocations = frame.relocations
 	return addChosenSection(parts, section: section, selection: selection)
 end 'addFrameSection'
@@ -191,14 +190,13 @@ function addLocalSymbol(mutates parts ObjectParts, name String, place SymbolPlac
 	return index
 end 'addLocalSymbol'
 
-// codeSectionOf is the section of code of its own object that an FDE is of, by the FDE's first relocation, none where that is
-// not of the address of its code or leads into no code.
-function codeSectionOf(address Relocation, parts ObjectParts) returns Option with SectionIndex
-	if address.at as Count != frameCodeAt or address.route == ReferenceRoute.word then return Option.none
-	return match ownPlaceLedTo(address, parts: parts) 'place'
-		some(place) gives Option.some(place.section) if table.itemAt(parts.sections, at: place.section as Count).kind == SectionKind.code else Option.none
-		none gives Option.none
-	end 'place'
+// codeSectionOf is the section of code of its own object that an FDE is of, by the FDE's first relocation. It throws where that
+// is not of the address of its code or leads into no code.
+function codeSectionOf(address Relocation, parts ObjectParts) returns SectionIndex throws Miss
+	if address.at as Count != frameCodeAt or address.route == ReferenceRoute.word then throw Miss.notFound
+	let place = try ownPlaceLedTo(address, parts: parts)
+	if table.itemAt(parts.sections, at: place.section as Count).kind != SectionKind.code then throw Miss.notFound
+	return place.section
 end 'codeSectionOf'
 
 // OwnPlace is a place in a section of an object's own.
@@ -211,12 +209,13 @@ type OwnPlace
 	end 'make'
 end 'OwnPlace'
 
-// bytesPastField is how far past the start of its field a relocation of an address counts from, none for one of no whole address.
-function bytesPastField(kind RelocationKind) returns Option with Count
+// bytesPastField is how far past the start of its field a relocation of an address counts from, and throws for one of no whole
+// address.
+function bytesPastField(kind RelocationKind) returns Count throws Miss
 	return match kind 'kind'
 		absolute64 or
-		distance64 gives Option.some(0)
-		pcRelative32(bias) gives Option.some(target.sum(kind.width() as Count, b: bias as Count))
+		distance64 gives 0
+		pcRelative32(bias) gives target.sum(kind.width() as Count, b: bias as Count)
 		imageRelative32 or
 		sectionRelative32 or
 		sectionIndex16 or
@@ -226,27 +225,28 @@ function bytesPastField(kind RelocationKind) returns Option with Count
 		near21 or
 		branch26 or
 		branch19 or
-		branch14 gives Option.none
+		branch14 throws Miss.notFound
 	end 'kind'
 end 'bytesPastField'
 
-// ownPlaceLedTo is the place that a relocation of an address leads to in a section of its own object, none where it leads into none.
-// The end of a section is a place of it, where a function of no code may start.
-function ownPlaceLedTo(relocation Relocation, parts ObjectParts) returns Option with OwnPlace
-	let past = bytesPastField(relocation.kind)
-	let named = definedPlaceOf(table.itemAt(parts.symbols, at: relocation.symbol as Count).binding)
-	if not past.isSome() or not named.isSome() then return Option.none
-	return match named.unwrap() 'named'
-		inSection(section, at) gives ownPlaceAhead(OwnPlace.make(section, at: at), past: past.unwrap(), addend: relocation.addend, size: table.itemAt(parts.sections, at: section as Count).size)
-		absolute gives Option.none
+// ownPlaceLedTo is the place that a relocation of an address leads to in a section of its own object, and throws where it leads
+// into none. The end of a section is a place of it, where a function of no code may start.
+function ownPlaceLedTo(relocation Relocation, parts ObjectParts) returns OwnPlace throws Miss
+	let past = try bytesPastField(relocation.kind)
+	let named = try definedPlaceOf(table.itemAt(parts.symbols, at: relocation.symbol as Count).binding)
+	return match named 'named'
+		inSection(section, at) gives try ownPlaceAhead(OwnPlace.make(section, at: at), past: past, addend: relocation.addend, size: table.itemAt(parts.sections, at: section as Count).size)
+		absolute throws Miss.notFound
 	end 'named'
 end 'ownPlaceLedTo'
 
-// ownPlaceAhead is the place that an addend leads to from some bytes before a place of a section, none for one outside the section.
-function ownPlaceAhead(place OwnPlace, past Count, addend FullRangeInt, size Count) returns Option with OwnPlace
-	let from = try place.at as FullRangeInt otherwise return Option.none
-	let ahead = try from + addend otherwise return Option.none
-	let leads = try ahead - (past as FullRangeInt) otherwise return Option.none
-	let at = try leads as Count otherwise return Option.none
-	return Option.some(OwnPlace.make(place.section, at: at as SectionOffset)) if at <= size else Option.none
+// ownPlaceAhead is the place that an addend leads to from some bytes before a place of a section, and throws for one outside the
+// section.
+function ownPlaceAhead(place OwnPlace, past Count, addend FullRangeInt, size Count) returns OwnPlace throws Miss
+	let from = try place.at as FullRangeInt otherwise throw Miss.notFound
+	let ahead = try from + addend otherwise throw Miss.notFound
+	let leads = try ahead - (past as FullRangeInt) otherwise throw Miss.notFound
+	let at = try leads as Count otherwise throw Miss.notFound
+	if at <= size then return OwnPlace.make(place.section, at: at as SectionOffset)
+	throw Miss.notFound
 end 'ownPlaceAhead'

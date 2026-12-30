@@ -12,7 +12,7 @@ let lscpuUnknown = "-"
 let describingDeadlineMs = 60000 as WaitDeadlineMs
 
 // colonField is the value of the first `key: value` line of text whose key is one of keys and whose value says something.
-function colonField(text String, keys StringArray) returns Option with String
+function colonField(text String, keys StringArray) returns String throws Miss
 	for line in text.lines() 'lines'
 		let parts = line.split(":")
 		if parts.count() < 2 then continue 'lines'
@@ -21,60 +21,51 @@ function colonField(text String, keys StringArray) returns Option with String
 		let after = try line.cutPrefix("{key}:") otherwise panic("colonField: a line starts with its first part")
 		let value = after.trim().clone()
 		if value == "" or value == lscpuUnknown then continue 'lines'
-		return Option.some(value)
+		return value
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'colonField'
 
 // answerOf is what a program that describes the machine printed, where it could be run.
-function answerOf(name String, arguments StringArray, environment EnvMap = EnvMap.create()) returns Option with String
+function answerOf(name String, arguments StringArray, environment EnvMap = EnvMap.create()) returns String throws Miss
 	var asking = Command.make(name, arguments: arguments)
 	asking.environment = environment.clone()
 	asking.deadlineMs = describingDeadlineMs
-	let done = try asking.run() otherwise return Option.none
-	if not done.succeeded() then return Option.none
-	return Option.some(done.stdout.trim().clone())
+	let done = try asking.run() otherwise throw Miss.notFound
+	if not done.succeeded() then throw Miss.notFound
+	return done.stdout.trim().clone()
 end 'answerOf'
 
 #if os(Linux)
 	// lscpuName is the processor as lscpu names it, in the words of the C locale, where there is an lscpu that knows it.
-	function lscpuName() returns Option with String
+	function lscpuName() returns String throws Miss
 		var cLocale = EnvMap.create()
 		cLocale.upsert("LC_ALL", value: "C")
-		return match answerOf("lscpu", arguments: StringArray.create(0), environment: cLocale) 'listed'
-			some(text) gives colonField(text, keys: lscpuKey)
-			none gives Option.none
-		end 'listed'
+		let text = try answerOf("lscpu", arguments: StringArray.create(0), environment: cLocale)
+		return try colonField(text, keys: lscpuKey)
 	end 'lscpuName'
 #endif
 
 // cpuName is the processor's marketing name, where the system gives one.
-export function cpuName() returns Option with String
+export function cpuName() returns String throws Miss
 	#if os(Windows)
 		let key = "HKLM\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"
-		let listed = match answerOf("reg.exe", arguments: ["query", key.clone(), "/v", "ProcessorNameString"]) 'registry'
-			some(text) gives text.clone()
-			none gives ""
-		end 'registry'
+		let listed = try answerOf("reg.exe", arguments: ["query", key.clone(), "/v", "ProcessorNameString"]) otherwise ""
 		for line in listed.lines() 'values'
 			let parts = line.split("REG_SZ")
-			if parts.count() == 2 then return Option.some(parts.get(1).trim().clone())
+			if parts.count() == 2 then return parts.get(1).trim().clone()
 		end 'values'
-		let identifier = try Process.environmentVariable("PROCESSOR_IDENTIFIER") otherwise return Option.none
-		return Option.some(identifier)
+		return try Process.environmentVariable("PROCESSOR_IDENTIFIER") otherwise throw Miss.notFound
 	#endif
 	#if os(Linux)
 		let info = try File.readText(FilePath.init("/proc/cpuinfo")) otherwise ""
-		return match colonField(info, keys: cpuinfoKeys) 'name'
-			some(name) gives Option.some(name.clone())
-			none gives lscpuName()
-		end 'name'
+		return try colonField(info, keys: cpuinfoKeys) otherwise return try lscpuName()
 	#endif
 	#if os(macOS)
-		return answerOf("/usr/sbin/sysctl", arguments: ["-n", "machdep.cpu.brand_string"])
+		return try answerOf("/usr/sbin/sysctl", arguments: ["-n", "machdep.cpu.brand_string"])
 	#endif
 	#if os(Wasi)
-		return Option.none
+		throw Miss.notFound
 	#endif
 end 'cpuName'
 
@@ -101,8 +92,6 @@ end 'systemName'
 
 // hostDescription is `<system> <machine>, <processor>`.
 export function hostDescription() returns String
-	return match cpuName() 'processor'
-		some(name) gives "{systemName()}, {name}"
-		none gives systemName()
-	end 'processor'
+	let name = try cpuName() otherwise return systemName()
+	return "{systemName()}, {name}"
 end 'hostDescription'

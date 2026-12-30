@@ -4,10 +4,13 @@
 union Unread implements Error
 	// unrecognised is a text that a reader finds no cell in, with why: it never guesses one.
 	unrecognised(why String)
+	// absent is that the program is read and has not what was asked for, which each caller takes itself.
+	absent
 
 	function reason() returns String
 		return match self 'unread'
 			unrecognised(why) gives why.clone()
+			absent gives panic("fuzz: a reader lets a miss through")
 		end 'unread'
 	end 'reason'
 end 'Unread'
@@ -17,6 +20,12 @@ typealias ReadFunctions = table.StringMap with ast.FuncDecl
 typealias ReadAliases = table.StringMap with ast.AliasDecl
 
 typealias ReadRecords = table.StringMap with ast.TypeDecl
+
+// Callee is what a call names: a declared function, or else a value that it calls.
+union Callee
+	declared(decl ast.FuncDecl)
+	value
+end 'Callee'
 
 // ReadProgram is a parsed program with its top-level declarations by name.
 type ReadProgram
@@ -73,36 +82,60 @@ type ReadProgram
 		return functions.has(name)
 	end 'declares'
 
-	// nameOf is the name that node reads, and empty where it is no name.
-	function nameOf(node ast.NodeID) returns String
-		if self.kindOf(node) != ast.NodeKind.nameExpr then return ""
+	// nameOf is the name that node reads.
+	function nameOf(node ast.NodeID) returns String throws Miss
+		if self.kindOf(node) != ast.NodeKind.nameExpr then throw Miss.notFound
 		return ast.nameExprName(parsed.tree, id: node).clone()
 	end 'nameOf'
 
-	// calleeOf is the declared function that a call names, a static one of a record included, and none where it calls a value.
-	function calleeOf(call ast.NodeID) returns Option with ast.FuncDecl
+	function names(node ast.NodeID, wanted String) returns bool
+		return try (self.nameOf(node) == wanted) otherwise false
+	end 'names'
+
+	// loneCall is the call that a statement is, with nothing bound to what it gives.
+	function loneCall(statement ast.NodeID) returns ast.NodeID throws Miss
+		if self.kindOf(statement) != ast.NodeKind.exprStmt then throw Miss.notFound
+		let call = ast.exprStmtE(parsed.tree, id: statement)
+		if self.kindOf(call) != ast.NodeKind.callExpr then throw Miss.notFound
+		return call
+	end 'loneCall'
+
+	function calleeNamed(call ast.NodeID) returns Callee
 		let callee = ast.callExprCallee(parsed.tree, id: call)
-		let named = self.nameOf(callee)
-		if named != "" 'named'
+		if let named = try self.nameOf(callee) 'named'
 			var slot as Count
-			if not functions.find(named, slot: slot) then return Option.none
-			return Option.some(functions.valueAt(slot).clone())
+			if not functions.find(named, slot: slot) then return Callee.value
+			return Callee.declared(functions.valueAt(slot).clone())
 		end 'named'
-		if self.kindOf(callee) != ast.NodeKind.memberExpr then return Option.none
-		let owner = self.nameOf(ast.memberExprObj(parsed.tree, id: callee))
-		if owner == "" then return Option.none
-		let method = self.methodNamed(owner, member: ast.memberExprName(parsed.tree, id: callee))
-		if not method.isSome() or not method.clone().unwrap().isStatic then return Option.none
-		return method
+		if self.kindOf(callee) != ast.NodeKind.memberExpr then return Callee.value
+		let owner = try self.nameOf(ast.memberExprObj(parsed.tree, id: callee)) otherwise return Callee.value
+		let method = try self.methodNamed(owner, member: ast.memberExprName(parsed.tree, id: callee)) otherwise return Callee.value
+		if not method.isStatic then return Callee.value
+		return Callee.declared(method)
+	end 'calleeNamed'
+
+	// calleeOf is the declared function that a call names, a static one of a record included.
+	function calleeOf(call ast.NodeID) returns ast.FuncDecl throws Miss
+		match consumes self.calleeNamed(call) 'callee'
+			declared(decl) then return decl
+			value then throw Miss.notFound
+		end 'callee'
 	end 'calleeOf'
 
-	// methodNamed is the method of the record declared as owner, none where it declares none of that name.
-	function methodNamed(owner String, member String) returns Option with ast.FuncDecl
+	function callsDeclared(call ast.NodeID) returns bool
+		return match self.calleeNamed(call) 'callee'
+			declared(_) gives true
+			value gives false
+		end 'callee'
+	end 'callsDeclared'
+
+	// methodNamed is the method of the record declared as owner.
+	function methodNamed(owner String, member String) returns ast.FuncDecl throws Miss
 		var at as Count
-		if not records.find(owner, slot: at) then return Option.none
+		if not records.find(owner, slot: at) then throw Miss.notFound
 		for method in records.valueAt(at).methods 'methods'
-			if method.name == member then return Option.some(method.clone())
+			if method.name == member then return method.clone()
 		end 'methods'
-		return Option.none
+		throw Miss.notFound
 	end 'methodNamed'
 end 'ReadProgram'

@@ -36,10 +36,11 @@ function writeLineIfs(text String) returns String
 	while i < lines.count() 'lines'
 		if i + 2 < lines.count() and plainCode(facts, from: i) 'three'
 			var wrote = false
-			match consumes lineIf(lines.get(i), body: lines.get(i + 1), closing: lines.get(i + 2)) 'made'
-				some(made) then wrote = appendLine(out, text: made)
-				none then out = "{out}{lines.get(i)}"
-			end 'made'
+			if let made = try lineIf(lines.get(i), body: lines.get(i + 1), closing: lines.get(i + 2)) 'made'
+				wrote = appendLine(out, text: made)
+			end 'made' else 'none'
+				out = "{out}{lines.get(i)}"
+			end 'none'
 			i = i + 3 if wrote else i + 1
 			continue 'lines'
 		end 'three'
@@ -78,27 +79,27 @@ function leadingTabs(text String) returns Count
 	return i
 end 'leadingTabs'
 
-// lineIf is the single-line if that the three lines of code, none holding a comment (plainCode), say, when they are a block
-// if that the form says the same, and none otherwise.
-function lineIf(headerLine String, body String, closing String) returns Option with String
+// lineIf is the single-line if that the three lines of code, none holding a comment (plainCode), say, when they are a
+// block if that the form says the same, and a miss otherwise.
+function lineIf(headerLine String, body String, closing String) returns String throws Miss
 	let header = (try headerLine.cutSuffix("\n") otherwise headerLine).clone()
 	let stmtLine = (try body.cutSuffix("\n") otherwise body).clone()
 	let endLine = (try closing.cutSuffix("\n") otherwise closing).clone()
 	let tabs = leadingTabs(header)
 	let indent = header.sliceBytes(0, endPos: tabs).clone()
 	let code = header.sliceBytes(tabs, endPos: header.byteLength()).clone()
-	if not code.startsWith("if ") or not code.endsWith("'") or code.startsWith("if try ") or code.startsWith("if let ") or code.startsWith("if var ") then return Option.none
+	if not code.startsWith("if ") or not code.endsWith("'") or code.startsWith("if try ") or code.startsWith("if let ") or code.startsWith("if var ") then throw Miss.notFound
 	let beforeQuote = code.sliceBytes(0, endPos: code.byteLength() - 1)
-	let open = (try beforeQuote.findLast(" '") otherwise return Option.none).bytePos()
+	let open = (try beforeQuote.findLast(" '") otherwise throw Miss.notFound).bytePos()
 	let label = code.sliceBytes(try open + 2 otherwise panic("lineif: a label lies inside its line"), endPos: code.byteLength() - 1).clone()
 	let cond = code.sliceBytes(3, endPos: open).clone()
-	if not stmtLine.startsWith("{indent}\t") or stmtLine.startsWith("{indent}\t\t") then return Option.none
+	if not stmtLine.startsWith("{indent}\t") or stmtLine.startsWith("{indent}\t\t") then throw Miss.notFound
 	let stmt = stmtLine.sliceBytes(try tabs + 1 otherwise panic("lineif: a statement lies inside its line"), endPos: stmtLine.byteLength()).clone()
-	if endLine != "{indent}end" and endLine != "{indent}end '{label}'" then return Option.none
-	if not takesLine(stmt, label: label) then return Option.none
+	if endLine != "{indent}end" and endLine != "{indent}end '{label}'" then throw Miss.notFound
+	if not takesLine(stmt, label: label) then throw Miss.notFound
 	let line = "if {cond} then {stmt}"
-	if (try tabs * tabColumns + runeCount(line) otherwise panic("lineif: a line wider than a Count")) > lineIfWidth then return Option.none
-	return Option.some("{indent}{line}\n")
+	if (try tabs * tabColumns + runeCount(line) otherwise panic("lineif: a line wider than a Count")) > lineIfWidth then throw Miss.notFound
+	return "{indent}{line}\n"
 end 'lineIf'
 
 // runeCount is how many characters of UTF-8 text holds: its bytes that start one.

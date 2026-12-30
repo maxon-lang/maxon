@@ -201,18 +201,25 @@ end 'writeRow'
 export function acceptGains(root String, table String, record Record) returns String throws sys.Failure
 	let file = try sys.absolute(root, path: table)
 	let accepted = try withGainsAccepted(try sys.readText(file), record: record)
-	if not accepted.isSome() then return ""
-	let gains = accepted.unwrap()
+	var gains as AcceptedRise
+	match consumes accepted 'gains'
+		unconfirmed then return ""
+		confirmed(result) then gains = result
+	end 'gains'
 	try sys.writeText(file, text: gains.text)
 	return "ACCEPTED: {gains.row}"
 end 'acceptGains'
 
-// withGainsAccepted is the acceptance of the gains that the record's row, which the text holds, confirms, none where it confirms none.
-function withGainsAccepted(text String, record Record) returns Option with AcceptedRise throws sys.Failure
+union GainDecision
+	unconfirmed
+	confirmed(result AcceptedRise)
+end 'GainDecision'
+
+function withGainsAccepted(text String, record Record) returns GainDecision throws sys.Failure
 	let figures = confirmedGains(try History.read(text), host: record.host, commit: record.commit)
-	if figures.count() == 0 then return Option.none
+	if figures.count() == 0 then return GainDecision.unconfirmed
 	let request = AcceptRequest.ofGains(record, figures: figures)
-	return Option.some(try acceptRise(text, request: request))
+	return GainDecision.confirmed(try acceptRise(text, request: request))
 end 'withGainsAccepted'
 
 // rowedCommits are the commits, as the rows of the table of builds abbreviate them, that the host has a row of.
@@ -279,7 +286,7 @@ typealias WatchedFigures = Array with Watched
 function acceptedFigures(names StringArray) returns WatchedFigures throws sys.Failure
 	if names.count() == 0 then throw sys.fail("selftime: name the figures that are accepted: {figureFlag}<name>, of {figureNames()}")
 	for name in names 'names'
-		if not figureNamed(name).isSome() then throw sys.fail("selftime: no figure \"{name}\": the figures are {figureNames()}")
+		if not hasFigure(name) then throw sys.fail("selftime: no figure \"{name}\": the figures are {figureNames()}")
 	end 'names'
 	var figures = WatchedFigures.create(0)
 	for figure in Watched.allCases 'figures'
@@ -299,9 +306,7 @@ function acceptRise(text String, request AcceptRequest) returns AcceptedRise thr
 	if plainCell(request.reason) == "" then throw sys.fail("selftime: an acceptance needs a reason: {reasonFlag}<text>")
 	let figures = try acceptedFigures(request.figures)
 	let history = try History.read(text)
-	let found = history.rowOf(request.commit, host: request.host)
-	if not found.isSome() then throw sys.fail("selftime: {request.commit} has no row of {request.host}")
-	let row = found.unwrap()
+	let row = try history.rowOf(request.commit, host: request.host) otherwise throw sys.fail("selftime: {request.commit} has no row of {request.host}")
 	let sha = row.commit.clone()
 	let host = row.host.clone()
 	if row.state != RowState.quietHost 'perturbed'
@@ -309,7 +314,7 @@ function acceptRise(text String, request AcceptRequest) returns AcceptedRise thr
 		throw sys.fail("selftime: the row of {sha} on {host} was measured on a {state} machine, at which no base begins")
 	end 'perturbed'
 	for figure in figures 'has'
-		if not sampleOf(figure, row: row).isSome() then throw sys.fail("selftime: the row of {sha} on {host} has no {figure.cellName()}")
+		if not hasSample(figure.ofRow(row), row: row) then throw sys.fail("selftime: the row of {sha} on {host} has no {figure.cellName()}")
 	end 'has'
 	for each in history.accepted 'accepted'
 		if each.row.host == host and sameCommit(each.row.commit, b: sha) then throw sys.fail("selftime: {sha} is already accepted on {host}: \"{each.row.text}\": add a figure to that row by hand")
@@ -317,10 +322,11 @@ function acceptRise(text String, request AcceptRequest) returns AcceptedRise thr
 	var names = StringArray.create(0)
 	for figure in figures 'marked'
 		var marked = false
-		match consumes replay(history, host: host, figure: figure).judgementOf(sha) 'judged'
-			some(judged) then marked = judged.outcome == Outcome.rose or judged.outcome == Outcome.fell
-			none then marked = false
-		end 'judged'
+		if let judged = try replay(history, host: host, figure: figure).judgementOf(sha) 'judged'
+			marked = judged.outcome == Outcome.rose or judged.outcome == Outcome.fell
+		end 'judged' else 'none'
+			marked = false
+		end 'none'
 		if not marked then throw sys.fail("{sha} is not marked for {figure.cellName()} on {host}")
 		names.push(figure.cellName())
 	end 'marked'
@@ -347,7 +353,7 @@ function controllable(row Row, replays Replays) returns bool
 	if row.state != RowState.quietHost then return false
 	var held = false
 	for each in replays 'figures'
-		if not sampleOf(each.figure, row: row).isSome() then continue 'figures'
+		if not hasSample(each.figure.ofRow(row), row: row) then continue 'figures'
 		if not each.agrees(row.commit) then return false
 		held = true
 	end 'figures'
@@ -362,18 +368,12 @@ function requireControllable(text String, commit String, host String) throws sys
 	for figure in Watched.allCases 'figures'
 		replays.push(replay(history, host: host, figure: figure))
 	end 'figures'
-	let found = history.rowOf(commit, host: host)
-	if not found.isSome() then throw sys.fail("selftime: {commit} has no row of {host}: a control measures again a commit that has one")
-	if controllable(found.unwrap(), replays: replays) then return
-	var newest = Option.none as Option with String
-	for row in history.builds 'rows'
-		if row.host == host and controllable(row, replays: replays) then newest = Option.some(row.commit.clone())
-	end 'rows'
+	let found = try history.rowOf(commit, host: host) otherwise throw sys.fail("selftime: {commit} has no row of {host}: a control measures again a commit that has one")
+	if controllable(found, replays: replays) then return
 	var offer = "no row of {host} can be controlled"
-	match newest 'newest'
-		some(sha) then offer = "the newest row that can be is that of {sha}"
-		none then break
-	end 'newest'
+	for row in history.builds 'rows'
+		if row.host == host and controllable(row, replays: replays) then offer = "the newest row that can be is that of {row.commit}"
+	end 'rows'
 	throw sys.fail("selftime: no control of {commit}: its row on {host} is not quiet and, for every figure it has, in the base or within it; {offer}")
 end 'requireControllable'
 
@@ -405,10 +405,11 @@ function addControl(text String, record Record) returns Controlled throws sys.Fa
 	let history = try History.read(updated)
 	var findings = StringArray.create(0)
 	for figure in Watched.allCases 'figures'
-		match consumes replay(history, host: record.host, figure: figure).controlOf(record.commit, after: after) 'judged'
-			some(judged) then findings.push(controlFinding(figure, judged: judged))
-			none then findings.push("{figure.cellName()} is not compared")
-		end 'judged'
+		if let judged = try replay(history, host: record.host, figure: figure).controlOf(record.commit, after: after) 'judged'
+			findings.push(controlFinding(figure, judged: judged))
+		end 'judged' else 'none'
+			findings.push("{figure.cellName()} is not compared")
+		end 'none'
 	end 'figures'
 	return Controlled.make(updated, row: line, findings: findings)
 end 'addControl'
@@ -800,16 +801,21 @@ interface Machine
 	function busyDuring(mutates self, children sys.Nanos, what String) returns String throws sys.Failure
 end 'Machine'
 
+union RunBracket
+	closed
+	opened(reading quiet.Bracket)
+end 'RunBracket'
+
 // QuietMachine is this machine, held to its own baseline.
 type QuietMachine implements Machine
 	var baseline as quiet.Baseline
 	var log as quiet.Log
-	var bracket as Option with quiet.Bracket
+	var bracket as RunBracket
 	var power as quiet.Power
 	var needsReading as bool
 
 	static function make(baseline quiet.Baseline, log quiet.Log) returns QuietMachine
-		return QuietMachine{baseline: baseline.clone(), log: log, bracket: Option.none, power: quiet.hostPower(), needsReading: true}
+		return QuietMachine{baseline: baseline.clone(), log: log, bracket: RunBracket.closed, power: quiet.hostPower(), needsReading: true}
 	end 'make'
 
 	function letOthersIn(mutates self, mutates held sys.MachineHold) returns bool throws sys.Failure
@@ -831,14 +837,14 @@ type QuietMachine implements Machine
 		// The probe can start a process. Its processor time must stay outside the bracket.
 		if needsReading then self.readPower()
 		needsReading = true
-		bracket = Option.some(try quiet.Bracket.open())
+		bracket = RunBracket.opened(try quiet.Bracket.open())
 	end 'open'
 
 	function busyDuring(mutates self, children sys.Nanos, what String) returns String throws sys.Failure
-		let opened = exchange(bracket, value: Option.none as Option with quiet.Bracket)
+		let opened = exchange(bracket, value: RunBracket.closed)
 		let result = match consumes opened 'opened'
-			some(b) gives try b.verdict(children, baseline: baseline, what: what, log: log)
-			none panic("selftime: a run was judged that no reading was taken before")
+			opened(b) gives try b.verdict(children, baseline: baseline, what: what, log: log)
+			closed panic("selftime: a run was judged that no reading was taken before")
 		end 'opened'
 		self.readPower()
 		needsReading = false

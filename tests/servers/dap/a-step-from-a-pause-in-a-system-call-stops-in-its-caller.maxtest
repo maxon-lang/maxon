@@ -16,10 +16,15 @@ function calledSystemSource(lock FilePath) returns String
 	return ["function waitOnLock()", "\tlet path = try FilePath.from({harness.quotedText(lock.path)}) otherwise panic(\"the lock's path\")", "\tprint(\"{CalledSystemAskingLine}\\n\")", "\tlet lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic(\"the lock\")", "\ttry lock.release() otherwise panic(\"the lock's release\")", "end 'waitOnLock'", "", "function main() returns ExitCode", "\twaitOnLock()", "\treturn 0 // anchor: {AfterAnchor}", "end 'main'", ""].joined(separator: "\n")
 end 'calledSystemSource'
 
-function calledSystemLockGivenUp(consumes held Option with FileLock)
+union SystemLock
+	held(lock FileLock)
+	givenUp
+end 'SystemLock'
+
+function calledSystemLockGivenUp(consumes held SystemLock)
 	match consumes held 'held'
-		some(lock) then try lock.release() otherwise panic("the gate could not run: could not give up the program's lock")
-		none then break
+		held(lock) then try lock.release() otherwise panic("the gate could not run: could not give up the program's lock")
+		givenUp then break
 	end 'held'
 end 'calledSystemLockGivenUp'
 
@@ -27,17 +32,17 @@ type CalledSystemSession implements DapSession
 	let command as String
 	let executable as FilePath
 	let source as FilePath
-	var held as Option with FileLock
+	var held as SystemLock
 	var stepReason as String
 	var frames as StringArray
 
 	static function create(command String, executable FilePath, source FilePath, consumes lock FileLock) returns CalledSystemSession
-		return Self{command: command.clone(), executable: executable.clone(), source: source.clone(), held: Option.some(lock), stepReason: "", frames: StringArray.create(0)}
+		return Self{command: command.clone(), executable: executable.clone(), source: source.clone(), held: SystemLock.held(lock), stepReason: "", frames: StringArray.create(0)}
 	end 'create'
 
 	// letGo gives up the lock that the program waits for.
 	function letGo(mutates self)
-		calledSystemLockGivenUp(exchange(self.held, value: Option.none as Option with FileLock))
+		calledSystemLockGivenUp(exchange(self.held, value: SystemLock.givenUp))
 	end 'letGo'
 
 	// finish ends the session, its lock given up, and is what its last stop was for and the frames it stood in.
@@ -64,9 +69,7 @@ type CalledSystemSession implements DapSession
 		_ = try client.awaitOutputContaining(CalledSystemAskingLine)
 		// A pause can land on the way from the program's line to the wait, which it then comes to and never leaves.
 		while true 'untilItWaits'
-			_ = try client.request(PauseCommand, argumentsJson: dapThreadArguments(CalledSystemThreadId))
-			_ = try client.awaitEvent(StoppedEvent)
-			self.frames = dapStackFrameNames(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(CalledSystemThreadId)))
+			self.frames = try pausedFrames(client, threadId: CalledSystemThreadId)
 			if self.waitsForLock() then break 'untilItWaits'
 			_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(CalledSystemThreadId))
 		end 'untilItWaits'

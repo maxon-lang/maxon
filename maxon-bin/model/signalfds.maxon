@@ -29,24 +29,28 @@ type SignalFd implements FileObject
 		return linuxEpollIn if (seen and mask) != 0 else 0
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
-		return Option.some([channelPoint(at, part: ChannelPart.data)] as Points if (events and linuxEpollIn) != 0 else Points.create(0))
+	function watched() returns bool
+		return true
+	end 'watched'
+
+	function watchPoints(at ObjectIndex, events Count) returns Points
+		return [channelPoint(at, part: ChannelPart.data)] as Points if (events and linuxEpollIn) != 0 else Points.create(0)
 	end 'watchPoints'
 
 	function expiry(files OpenFiles) returns Deadline
-		return Option.none
+		return Deadline.endless
 	end 'expiry'
 
 	function clockReached(mutates self, now Count) returns Count
 		return 0
 	end 'clockReached'
 
-	function anonymousName() returns Option with String
-		return Option.some("signalfd")
+	function anonymousName() returns String throws Miss
+		return "signalfd"
 	end 'anonymousName'
 
-	function status(at ObjectIndex) returns Option with FileStatus
-		return Option.none
+	function status(at ObjectIndex) returns FileStatus throws Miss
+		throw Miss.notFound
 	end 'status'
 
 	function kind() returns ObjectKind
@@ -136,17 +140,13 @@ extension Machine
 		return signals
 	end 'processSignals'
 
-	// takenAmong takes the first signal of a set that the running thread may, its own before the process's, whether it blocks it or not; none
-	// where none of them is pending.
-	function takenAmong(mutates self, set Count) returns Option with Taken
-		match nextSignal((thread.pending or thread.timerBits) and set) 'own'
-			some(signal) then return Option.some(self.takenOwn(signal))
-			none then break
+	// takenAmong takes the first signal of a set that the running thread may, its own before the process's, whether it blocks it or not.
+	function takenAmong(mutates self, set Count) returns Taken throws Miss
+		if let signal = try nextSignal((thread.pending or thread.timerBits) and set) 'own'
+			return self.takenOwn(signal)
 		end 'own'
-		return match nextSignal(self.processSignals() and set) 'process'
-			some(signal) gives Option.some(self.takenFromProcess(signal))
-			none gives Option.none
-		end 'process'
+		let signal = try nextSignal(self.processSignals() and set)
+		return self.takenFromProcess(signal)
 	end 'takenAmong'
 
 	// A reader may collect a process signal ahead of the thread chosen for delivery.
@@ -165,7 +165,7 @@ extension Machine
 			end 'threads'
 		end 'assigned'
 		memory.races.takesOnly(Point.ofProcess(PointKind.processSignal, process: processAt, signal: signal))
-		return Taken.make(signal, cause: process.causes.remove(signal).unwrap())
+		return Taken.make(signal, cause: try process.causes.remove(signal) otherwise panic("model: a pending signal {signal} has no cause"))
 	end 'takenFromProcess'
 
 	// signalfd4Call is signalfd4(fd, mask, mask size, flags): a signalfd, or another mask for the one that the fd is.
@@ -176,9 +176,7 @@ extension Machine
 		let mask = try maskAt(memory, address: argumentAt(args, at: 1)) otherwise return failure(linuxEfault)
 		if (flags and not (linuxOpenCloseOnExec or linuxOpenNonblock)) != 0 then return failure(linuxEinval)
 		if fd != intArgumentMask then return self.signalfdMasked(fd, mask: mask, args: args)
-		let opened = self.openedNew(SignalFd.make(mask), access: linuxOpenReadWrite, flags: flags)
-		if not opened.isSome() then return failure(linuxEmfile)
-		let made = opened.unwrap()
+		let made = try self.openedNew(SignalFd.make(mask), access: linuxOpenReadWrite, flags: flags) otherwise return failure(linuxEmfile)
 		system.files.signalfds.push(made.object)
 		return SyscallOutcome.returned(made.number)
 	end 'signalfd4Call'
@@ -205,9 +203,7 @@ extension Machine
 		if most == 0 then return failure(linuxEinval)
 		var moved = 0 as Count
 		for _ in 0 upto most 'records'
-			let next = self.takenAmong(mask)
-			if not next.isSome() then break 'records'
-			let taken = next.unwrap()
+			let taken = try self.takenAmong(mask) otherwise break 'records'
 			try storeSignalRecord(memory, at: ir.wrapAdd(address, b: moved), taken: taken) otherwise return SyscallOutcome.returned(moved if moved > 0 else errnoWord(linuxEfault))
 			moved = ir.wrapAdd(moved, b: linuxSiginfoBytes)
 		end 'records'
@@ -229,14 +225,12 @@ extension Machine
 	function rtSigtimedwaitCall(mutates self, args Words) returns SyscallOutcome
 		if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
 		let set = try maskAt(memory, address: argumentAt(args, at: 0)) otherwise return failure(linuxEfault)
-		var deadline = Deadline.none
+		var deadline = Deadline.endless
 		match consumes self.deadlineAt(argumentAt(args, at: 2)) 'timeout'
 			until(asked) then deadline = asked
 			refused(outcome) then return outcome
 		end 'timeout'
-		let found = self.takenAmong(set)
-		if not found.isSome() then return failure(linuxEagain) if hasCome(deadline, now: system.clock.elapsed) else gapOf(GapKind.unmodelled, what: "a wait of rt_sigtimedwait")
-		let taken = found.unwrap()
+		let taken = try self.takenAmong(set) otherwise return failure(linuxEagain) if hasCome(deadline, now: system.clock.elapsed) else gapOf(GapKind.unmodelled, what: "a wait of rt_sigtimedwait")
 		let info = argumentAt(args, at: 1)
 		if info == 0 then return SyscallOutcome.returned(taken.signal)
 		try memory.writeBytes(info, bytes: ByteArray.filled(linuxSiginfoBytes, value: 0 as Byte)) otherwise return failure(linuxEfault)

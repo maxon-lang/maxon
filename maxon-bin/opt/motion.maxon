@@ -367,27 +367,24 @@ function definedByConstant(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns bool
 end 'definedByConstant'
 
 // boxGiver is, for x, a clobber of f, that writes only the box of the array it is given and its buffer (a word appended, a
-// push, an insert, a reservation of room), the instruction that gave it that box; or none, for any other x or a box that no
-// instruction gave. defs is where f defines each register.
-function boxGiver(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Option with Count
-	if x.op != ir.Opcode.opCallRuntime then return Option.none
+// push, an insert, a reservation of room), the instruction that gave it that box.
+function boxGiver(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Count throws Miss
+	if x.op != ir.Opcode.opCallRuntime then throw Miss.notFound
 	let symbol = ir.callRuntimeSymbol(x)
 	if symbol != ir.Rt.rtBytesInsert and symbol != ir.Rt.rtBytesAppendWord and symbol != ir.Rt.rtBytesReserve and symbol != ir.Rt.rtArrayInsert and symbol != ir.Rt.rtArrayReserve 'entry'
-		return Option.none
+		throw Miss.notFound
 	end 'entry'
 	let box = f.argAt(ir.callRuntimeArgsStart(x))
 	let at = defs.instrAt(ir.regIndex(box))
-	if at == ir.noDef then return Option.none
-	return Option.some(at as Count)
+	if at == ir.noDef then throw Miss.notFound
+	return at as Count
 end 'boxGiver'
 
 // boxWritePlace is, for x, a box write (boxGiver), the place that its box was read from (reachedPlace), or noReg, for any
 // other x or a box that was not read from a place.
 function boxWritePlace(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns ir.Reg
-	return match boxGiver(f, defs: defs, x: x) 'given'
-		some(at) gives reachedPlace(f.instrAt(at))
-		none gives ir.noReg
-	end 'given'
+	let at = try boxGiver(f, defs: defs, x: x) otherwise return ir.noReg
+	return reachedPlace(f.instrAt(at))
 end 'boxWritePlace'
 
 // reachedPlace is the place that x reaches its array through: the address a load read it from, or that of an OwnAt

@@ -1,7 +1,7 @@
 // The searches of a pattern: the matches that Rust's regex crate gives, and the refusals that it prints.
 
 function optionsOf(dialect Dialect) returns Options
-	var options = Options.make(Option.some(0x0A))
+	var options = Options.make(Terminator.line(0x0A))
 	options.dialect = dialect
 	options.flags.multiLine = true
 	return options
@@ -21,24 +21,27 @@ function foundBy(pattern String, text String, options Options, isHeldToSimulatio
 	var out = ""
 	var from = 0 as Count
 	while from <= bytes.count() 'matches'
-		let found = regex.find(bytes, from: from, to: bytes.count())
+		var found = "none"
+		let start = from
+		var finished = false
+		if let at = try regex.find(bytes, from: from, to: bytes.count()) 'found'
+			found = spelled(at, text: text)
+			out = "{out}[{found}]"
+			from = at.stop if at.stop > at.start else past(at.stop, by: 1)
+		end 'found' else 'miss'
+			finished = true
+		end 'miss'
 		if isHeldToSimulation 'held'
-			let slow = regex.slowly(bytes, from: from, to: bytes.count())
-			try Expect.equal(spelled(found, text: text), expected: spelled(slow, text: text), message: "the automata and the simulation, {pattern}")
+			let slow = try spelled(regex.slowly(bytes, from: start, to: bytes.count()), text: text) otherwise "none"
+			try Expect.equal(found, expected: slow, message: "the automata and the simulation, {pattern}")
 		end 'held'
-		if not found.isSome() then break 'matches'
-		out = "{out}[{spelled(found, text: text)}]"
-		let at = found.unwrap()
-		from = at.stop if at.stop > at.start else past(at.stop, by: 1)
+		if finished then break 'matches'
 	end 'matches'
 	return out
 end 'foundBy'
 
-function spelled(found Option with Match, text String) returns String
-	return match found 'found'
-		some(m) gives "{m.start}:{text.sliceBytes(m.start, endPos: m.stop)}"
-		none gives "none"
-	end 'found'
+function spelled(m Match, text String) returns String
+	return "{m.start}:{text.sliceBytes(m.start, endPos: m.stop)}"
 end 'spelled'
 
 function expectMatches(pattern String, text String, expected String) throws TestFailure
@@ -104,7 +107,7 @@ end 'a word or a line holds the whole match'
 
 test 'the groups have their places'
 	var regex = Regex.compile(StringArray from ["(?P<year>\\d+)-(\\d+)(x)?"], options: optionsOf(Dialect.standard))
-	let slots = regex.captures("in 2026-12".toByteArray(), hit: Match.make(3, stop: 10), to: 10).unwrap()
+	let slots = try regex.captures("in 2026-12".toByteArray(), hit: Match.make(3, stop: 10), to: 10) otherwise panic("the date has capture groups")
 	Expect.equal(slots.get(2), expected: 3)
 	Expect.equal(slots.get(3), expected: 7)
 	Expect.equal(slots.get(4), expected: 8)
@@ -173,3 +176,33 @@ test 'a pattern is refused as Rust\'s regex crate refuses it'
 	expectMatches("(a)\\1", text: "", expected: "regex parse error:\n    (a)\\1\n       ^^\nerror: backreferences are not supported")
 	expectMatches("a\\nb", text: "", expected: "the literal \"\\n\" is not allowed in a regex\n\nConsider enabling multiline mode with the --multiline flag (or -U for short).\nWhen multiline mode is enabled, new line characters can be matched.")
 end 'a pattern is refused as Rust\'s regex crate refuses it'
+
+// expectNoSuchGroup holds a pattern of PCRE2 to the refusal of its reference to a group that it does not have, under marks.
+function expectNoSuchGroup(pattern String, marks String) throws TestFailure
+	try Expect.equal(try matchesInPcre(pattern, text: "", options: optionsOf(Dialect.pcre)), expected: "regex parse error:\n    {pattern}\n    {marks}\nerror: reference to non-existent subpattern", message: pattern)
+end 'expectNoSuchGroup'
+
+test 'a back reference to a group that the pattern does not have is refused'
+	expectNoSuchGroup("\\8", marks: "^^")
+	expectNoSuchGroup("\\1", marks: "^^")
+	expectNoSuchGroup("(a)\\2", marks: "   ^^")
+	expectNoSuchGroup("(a)|b\\3", marks: "     ^^")
+	expectNoSuchGroup("\\g2", marks: "^^^")
+	expectNoSuchGroup("\\g\{5\}", marks: "^^^^^")
+	expectNoSuchGroup("(?|(a)|(b))\\2", marks: "           ^^")
+end 'a back reference to a group that the pattern does not have is refused'
+
+test 'a condition on a group that the pattern does not have is refused'
+	expectNoSuchGroup("(?(1)a|b)", marks: "^^^^^")
+	expectNoSuchGroup("(a)(?(2)b)", marks: "   ^^^^^")
+end 'a condition on a group that the pattern does not have is refused'
+
+test 'a reference may stand before its group, which may be another pattern\'s'
+	let pcre = optionsOf(Dialect.pcre)
+	Expect.equal(matchesInPcre("\\1(a)", text: "aa", options: pcre), expected: "")
+	Expect.equal(matchesInPcre("(?(2)x|y)(a)(b)", text: "yab", options: pcre), expected: "[0:yab]")
+	let later = try Regex.compile(StringArray from ["\\1x", "(a)"], options: pcre) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	Expect.equal(later.groups, expected: 2)
+end 'a reference may stand before its group, which may be another pattern\'s'

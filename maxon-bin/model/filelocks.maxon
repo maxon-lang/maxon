@@ -26,15 +26,34 @@ end 'FileLock'
 
 typealias HeldLocks = Array with FileLock
 
-// LockWait is the wait of a call for a lock: the number of the lock or the wait that it stands behind, none once it was woken, and how often
-// it was.
+// LockBehind is what a wait for a lock stands behind, the number of a lock or of another wait, until it is woken.
+union LockBehind
+	woken
+	behind(number Count)
+
+	function isWoken() returns bool
+		return match self 'wait'
+			woken gives true
+			behind gives false
+		end 'wait'
+	end 'isWoken'
+
+	function isBehind(blocker Count) returns bool
+		return match self 'wait'
+			behind(number) gives number == blocker
+			woken gives false
+		end 'wait'
+	end 'isBehind'
+end 'LockBehind'
+
+// LockWait is the wait of a call for a lock: what it stands behind, and how often it was woken.
 type LockWait
 	var lock as FileLock
-	var behind as Option with Count
+	var behind as LockBehind
 	var wakes as Count
 
 	static function make(lock FileLock, behind Count, wakes Count) returns LockWait
-		return LockWait{lock: lock.clone(), behind: Option.some(behind), wakes: wakes}
+		return LockWait{lock: lock.clone(), behind: LockBehind.behind(behind), wakes: wakes}
 	end 'make'
 end 'LockWait'
 
@@ -58,41 +77,37 @@ type FileLocks
 	end 'numbered'
 
 	// ownedAt is the place of the lock that an open file has.
-	function ownedAt(file OpenFileIndex) returns Option with Count
+	function ownedAt(file OpenFileIndex) returns Count throws Miss
 		for at in 0 upto held.count() 'locks'
-			if table.itemAt(held, at: at).file == file then return Option.some(at)
+			if table.itemAt(held, at: at).file == file then return at
 		end 'locks'
-		return Option.none
+		throw Miss.notFound
 	end 'ownedAt'
 
 	// against is the first lock of the same file that a lock cannot stand beside.
-	function against(asked FileLock) returns Option with Count
+	function against(asked FileLock) returns Count throws Miss
 		for lock in held 'locks'
-			if lock.node == asked.node and lock.excludes(asked) then return Option.some(lock.number)
+			if lock.node == asked.node and lock.excludes(asked) then return lock.number
 		end 'locks'
-		return Option.none
+		throw Miss.notFound
 	end 'against'
 
-	function waitAt(number Count) returns Option with Count
+	function waitAt(number Count) returns Count throws Miss
 		for at in 0 upto waits.count() 'waits'
-			if table.itemAt(waits, at: at).lock.number == number then return Option.some(at)
+			if table.itemAt(waits, at: at).lock.number == number then return at
 		end 'waits'
-		return Option.none
+		throw Miss.notFound
 	end 'waitAt'
 
 	// sleeps is whether a wait still stands behind something.
 	function sleeps(number Count) returns bool
-		return match self.waitAt(number) 'wait'
-			some(at) gives table.itemAt(waits, at: at).behind.isSome()
-			none gives false
-		end 'wait'
+		let at = try self.waitAt(number) otherwise return false
+		return not table.itemAt(waits, at: at).behind.isWoken()
 	end 'sleeps'
 
 	function wakesOf(number Count) returns Count
-		return match self.waitAt(number) 'wait'
-			some(at) gives table.itemAt(waits, at: at).wakes
-			none gives 0
-		end 'wait'
+		let at = try self.waitAt(number) otherwise return 0
+		return table.itemAt(waits, at: at).wakes
 	end 'wakesOf'
 
 	// wakesBehind wakes the waits that stand right behind a lock or a wait.
@@ -100,8 +115,8 @@ type FileLocks
 		for at in 0 upto waits.count() 'waits'
 			let slot = at as ElementIndex
 			if slot >= waits.count() then panic("model: a wait for a lock past the list")
-			if not waits.get(slot).behind.holds(number) then continue 'waits'
-			waits.get(slot).behind = Option.none
+			if not waits.get(slot).behind.isBehind(number) then continue 'waits'
+			waits.get(slot).behind = LockBehind.woken
 			waits.get(slot).wakes = table.successor(waits.get(slot).wakes)
 			wakes = table.successor(wakes)
 		end 'waits'
@@ -109,9 +124,8 @@ type FileLocks
 
 	// waitTaken takes a wait off the list, and is how often it was woken.
 	function waitTaken(mutates self, number Count) returns Count
-		let found = self.waitAt(number)
-		if not found.isSome() then return 0
-		return (try waits.remove(found.unwrap()) otherwise panic("model: a wait for a lock past the list")).wakes
+		let found = try self.waitAt(number) otherwise return 0
+		return (try waits.remove(found) otherwise panic("model: a wait for a lock past the list")).wakes
 	end 'waitTaken'
 
 	// takes has an asking become a lock, behind which those stand from now on that stood behind it.
@@ -126,13 +140,12 @@ type FileLocks
 		self.wakesBehind(number)
 	end 'ends'
 
-	// gives takes the lock of an open file back, none where it has none.
-	function gives(mutates self, file OpenFileIndex) returns Option with FileLock
-		let owned = self.ownedAt(file)
-		if not owned.isSome() then return Option.none
-		let lock = try held.remove(owned.unwrap()) otherwise panic("model: a lock past the list")
+	// gives takes the lock of an open file back.
+	function gives(mutates self, file OpenFileIndex) returns FileLock throws Miss
+		let owned = try self.ownedAt(file)
+		let lock = try held.remove(owned) otherwise panic("model: a lock past the list")
 		self.wakesBehind(lock.number)
-		return Option.some(lock)
+		return lock
 	end 'gives'
 
 	// waitsBehind has an asking wait behind a lock, or behind the wait there that it cannot stand beside, and so on (__locks_insert_block).
@@ -140,20 +153,18 @@ type FileLocks
 	function waitsBehind(mutates self, lock FileLock, blocker Count)
 		let woken = self.waitTaken(lock.number)
 		var behind = blocker
-		var next = self.waitBetween(lock, blocker: behind)
-		while next.isSome() 'waits'
-			behind = next.unwrap()
-			next = self.waitBetween(lock, blocker: behind)
+		while true 'waits'
+			behind = try self.waitBetween(lock, blocker: behind) otherwise break 'waits'
 		end 'waits'
 		waits.push(LockWait.make(lock, behind: behind, wakes: woken))
 		self.wakesBehind(lock.number)
 	end 'waitsBehind'
 
-	function waitBetween(lock FileLock, blocker Count) returns Option with Count
+	function waitBetween(lock FileLock, blocker Count) returns Count throws Miss
 		for wait in waits 'waits'
-			if wait.behind.holds(blocker) and wait.lock.excludes(lock) then return Option.some(wait.lock.number)
+			if wait.behind.isBehind(blocker) and wait.lock.excludes(lock) then return wait.lock.number
 		end 'waits'
-		return Option.none
+		throw Miss.notFound
 	end 'waitBetween'
 end 'FileLocks'
 
@@ -172,8 +183,7 @@ extension Machine
 	end 'flockCall'
 
 	function locked(mutates self, file OpenFileIndex, fd Count, kind Count, waits bool) returns SyscallOutcome
-		let node = self.nodeOf(file)
-		if not node.isSome() then return gapOf(GapKind.files, what: "flock of the fd {fd}, which no path led to")
+		let node = try self.nodeOf(file) otherwise return gapOf(GapKind.files, what: "flock of the fd {fd}, which no path led to")
 		if kind == flockUnlock 'unlock'
 			self.givesLock(file)
 			return SyscallOutcome.returned(0)
@@ -187,44 +197,40 @@ extension Machine
 			polling gives panic("model: a flock that is made again in another call")
 		end 'midway'
 		if system.files.locks.sleeps(number) then return SyscallOutcome.blocked(thread.waitCopy())
-		return self.asksLock(FileLock.make(number, node: node.unwrap(), file: file, exclusive: kind == flockExclusive), fd: fd, waits: waits)
+		return self.asksLock(FileLock.make(number, node: node, file: file, exclusive: kind == flockExclusive), fd: fd, waits: waits)
 	end 'locked'
 
 	// asksLock is flock_lock_inode: a lock that the open file has already stands, one of the other kind goes first, whatever comes of the asking.
 	function asksLock(mutates self, lock FileLock, fd Count, waits bool) returns SyscallOutcome
-		let own = system.files.locks.ownedAt(lock.file)
-		if own.isSome() 'own'
-			if table.itemAt(system.files.locks.held, at: own.unwrap()).exclusive == lock.exclusive 'same'
+		if let own = try system.files.locks.ownedAt(lock.file) 'own'
+			if table.itemAt(system.files.locks.held, at: own).exclusive == lock.exclusive 'same'
 				system.files.locks.ends(lock.number)
 				return SyscallOutcome.returned(0)
 			end 'same'
 			self.givesLock(lock.file)
 		end 'own'
-		let against = system.files.locks.against(lock)
-		if not against.isSome() 'free'
+		let against = try system.files.locks.against(lock) otherwise 'free'
 			system.files.locks.takes(lock)
 			memory.races.takes(FileLock.handsOver(lock.node, exclusive: true))
 			if lock.exclusive then memory.races.takes(FileLock.handsOver(lock.node, exclusive: false))
 			return SyscallOutcome.returned(0)
 		end 'free'
 		if not waits then return failure(linuxEagain)
-		system.files.locks.waitsBehind(lock, blocker: against.unwrap())
-		let watched = Watched.make(SystemCall.flock, files: [NumberedFile.make(fd, file: lock.file)] as NumberedFiles, text: "the lock of the file of the fd {fd}", timedOut: Option.none, midway: Midway.locking(lock.number))
-		return remadeWait(watched, deadline: Deadline.none)
+		system.files.locks.waitsBehind(lock, blocker: against)
+		let watched = Watched.make(SystemCall.flock, files: [NumberedFile.make(fd, file: lock.file)] as NumberedFiles, text: "the lock of the file of the fd {fd}", timedOut: TimeoutAnswer.untimed, midway: Midway.locking(lock.number))
+		return remadeWait(watched, deadline: Deadline.endless)
 	end 'asksLock'
 
 	// givesLock gives up the lock that an open file has, if it has one.
 	function givesLock(mutates self, file OpenFileIndex)
-		let lock = system.files.locks.gives(file)
-		if not lock.isSome() then return
-		let gone = lock.unwrap()
+		let gone = try system.files.locks.gives(file) otherwise return
 		memory.races.adds(FileLock.handsOver(gone.node, exclusive: gone.exclusive))
 	end 'givesLock'
 
 	// lockingBroken is the end of a flock whose wait a signal broke off.
-	function lockingBroken(mutates self, number Count) returns Option with Count
+	function lockingBroken(mutates self, number Count) returns BrokenEnd
 		system.files.locks.ends(number)
 		self.waitersMoved()
-		return Option.none
+		return BrokenEnd.byRule
 	end 'lockingBroken'
 end 'Machine'

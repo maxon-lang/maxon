@@ -44,12 +44,21 @@ let sleeperScript = "\"$0\" child beat </dev/null 2>/dev/null &"
 // The argument that names the port of the rendezvous that a sleeper, or the middle process that starts it, says the sleeper at.
 let portArgument = 3
 
-// portGiven is the port that this program was given, or none.
-function portGiven() returns Option with String
+enum PortMiss implements Error
+	notGiven
+end 'PortMiss'
+
+// portGiven is the port that this program was given.
+function portGiven() returns String throws PortMiss
 	let args = CommandLine.args()
-	if args.count() <= portArgument then return Option.none
-	return Option.some(args.get(portArgument).clone())
+	if args.count() <= portArgument then throw PortMiss.notGiven
+	return args.get(portArgument).clone()
 end 'portGiven'
+
+function hasPort() returns bool
+	_ = try portGiven() otherwise return false
+	return true
+end 'hasPort'
 
 #if os(Windows)
 	let terminator = 0 as Byte
@@ -76,9 +85,8 @@ end 'portGiven'
 		appendToken(argv, token: executable.path)
 		appendToken(argv, token: "child")
 		appendToken(argv, token: "beat")
-		match portGiven() 'port'
-			some(port) then appendToken(argv, token: port)
-			none then break
+		if let port = try portGiven() 'port'
+			appendToken(argv, token: port)
 		end 'port'
 		return argv
 	end 'sleeperBlob'
@@ -86,7 +94,7 @@ end 'portGiven'
 	// middle detaches the sleeper, says its identity, opened while the spawn's handle holds the sleeper, on its output, unless it was
 	// given a port, which the sleeper says it at, and returns at once, so that the sleeper's parent has ended while it runs.
 	function middle() returns ExitCode
-		let argumentCount = portArgument + 1 if portGiven().isSome() else portArgument
+		let argumentCount = portArgument + 1 if hasPort() else portArgument
 		var env = Blob.create(1)
 		env.push(terminator)
 		let empty = ""
@@ -98,7 +106,7 @@ end 'portGiven'
 		let said = "{held.identity()}\n"
 		__Builtins.processClose(sleeper)
 		held.close()
-		if not portGiven().isSome() then print(said)
+		if not hasPort() then print(said)
 		return 0
 	end 'middle'
 #endif
@@ -136,10 +144,11 @@ function beat() returns ExitCode
 	let own = try Process.open(Process.id()) otherwise return 3
 	let said = "{own.identity()}"
 	own.close()
-	match portGiven() 'port'
-		some(port) then tellTest(port, line: said)
-		none then print("{said}\n")
-	end 'port'
+	if let port = try portGiven() 'port'
+		tellTest(port, line: said)
+	end 'port' else 'own'
+		print("{said}\n")
+	end 'own'
 	sleep(idleMs)
 	return 0
 end 'beat'

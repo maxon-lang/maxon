@@ -895,14 +895,14 @@ end 'ForeignError'
 Every call of a C function of a foreign type can fail with it, and so can the foreign value's `serve`. `crashed`: the worker died of a fault during the call, or on Linux and macOS of any signal, or answered it as no worker does and was ended for that; the code is
 the exception's on Windows and the signal's number on Linux and macOS, where such an answer gives 9.
 `exited`: the library ended the worker during the call; on Linux and macOS the code is 0 to 255. `ended`: the worker had already died, so no
-call was made, or during the call a [`ForeignEnder`](#foreignender) ended it, or a call that a function of the program's made did. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`, or gave null to a function of
-the program's that it calls, or `readMemory` was given `ForeignPointer.none`. `textHoldsZero`: a text the
+call was made, or during the call a [`ForeignEnder`](#foreignender) ended it, or a call that a function of the program's made did. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `ForeignMaybeNull`, or gave null to a function of
+the program's that it calls, or `readMemory` or a foreign pointer's `taking` was given `ForeignPointer.none`. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
 than the system had the memory for; where it is the text that C returned, or what it gave a function of the program's, C has already run; `allocate` and the members that copy bytes fail with it where the number of bytes is past what a call can pass, or the worker has no memory for them; and where more than 1,023 [threads that C started](/docs/language/foreign-libraries/#threads-that-c-starts) call the program at once, which the text says after the function's name.
 `outOfRange`: the function gave a number outside the range of its declared type, as its result, through a parameter that it changes or sets, or
 in a field or an element of one, or as what it gave a function of the program's; or `writeBlock` or `readBlock` reaches past the end of the block. A call that fails, by any of these errors, leaves each `mutates` argument as it was and gives no `sets` argument a value. A text is never refused: a `String`
 keeps the bytes that C gave, UTF-8 or not. `pointerOfAnother`: the call was given a pointer that another foreign value's
-worker gave, so C was not called, or `release` was given what another foreign value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's, or a function of the program's gave C such a pointer. `callbackEnded`: C called a function of the
+worker gave, so C was not called, or `release` was given what another foreign value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's, or a function of the program's gave C such a pointer. A foreign pointer's `taking` also throws `pointerOfAnother` for a nonzero `ForeignPointer.constant`. `callbackEnded`: C called a function of the
 program's that was released, or that was given for one call that has returned, and the name is that of the function's type. `protocolBroken`: C called the program back
 while no code of C's ran on its thread, left a function of the program's by a `longjmp` or an exception, ended a thread before a function that it
 had called returned, ended a call while a function that was called later on its thread waited on another fiber, or on another thread than it was
@@ -921,6 +921,30 @@ service may carry it, and it is no argument or field of what C is given (`E3934`
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `end()` | — | Ends the worker, without a wait, and cannot fail. It does nothing where an ender has ended the worker already, and after the value's `close`. |
+
+### ForeignMaybeNull
+
+What C may give or take as null, a `String`, a `WideText`, a record or a foreign pointer, declared in `stdlib/foreign/maybeNull.maxon`:
+
+```text
+union ForeignMaybeNull uses T
+	null
+	value(value T)
+end 'ForeignMaybeNull'
+```
+
+Use it in a `foreign function`, a callback whose first parameter is `mutates` a foreign type, a field of a plain
+record or a local. [Null](/docs/language/foreign-libraries/#null) gives the rules (`E3931`). Use `match` to distinguish the cases.
+
+| Case | Meaning |
+|------|-------------|
+| `ForeignMaybeNull.null` | C's null pointer. |
+| `ForeignMaybeNull.value(value T)` | What C has there: the value. The program owns one that a C function returns, and a function that C calls is lent the one it gets. |
+
+For an output that may be null, let C write a `ForeignPointer`. If C transfers ownership of a stream, call
+`try Stream.taking(address)` once in a method inside the foreign type's declaration. The resulting `Stream` belongs
+to the worker that supplied the address. Passing it to another worker throws `pointerOfAnother` at the call.
+See [An address that C may leave null](/docs/language/foreign-libraries/#an-address-that-c-may-leave-null).
 
 ### ForeignPointer
 

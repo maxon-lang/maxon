@@ -97,10 +97,7 @@ end 'callRuntimeArg'
 // call of an entry that has none.
 export function provenAccessOf(x Instr) returns ProvenAccess
 	let symbol = callRuntimeSymbol(x)
-	return match provenAccess(symbol) 'proof'
-		some(found) gives found.clone()
-		none gives panic("ir: a proven call of {rtText(symbol)}, an entry with no proven requirement")
-	end 'proof'
+	return try provenAccess(symbol) otherwise panic("ir: a proven call of {rtText(symbol)}, an entry with no proven requirement")
 end 'provenAccessOf'
 
 // emitAccess is accessEntry's call, with its result in dst, or noReg for an entry that writes and gives nothing.
@@ -462,22 +459,21 @@ end 'receiverValue'
 function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn).intrinsic
 	if op == ast.Intrinsic.intrArrayAppend and not l.given.isOf(c.node) 'append'
-		let fused = fusedAppendOf(l, p: p, ms: ms, c: c)
-		if fused.isSome() 'fused'
+		if let fused = try fusedAppendOf(l, p: p, ms: ms, c: c) 'fused'
 			let mark = l.pending.count()
 			let target = holdReceiver(l, p: p, ms: ms, c: c)
 			let box = arrayOfCall(l, p: p, ms: ms, c: c)
 			let argument = c.info(p).orderedAt(0)
 			if p.moduleAt(l.mi).tree.kindOf(argument) == ast.NodeKind.tryExpr 'through'
-				appendThrough(l, p: p, ms: ms, t: argument, source: fused.unwrap(), box: box, target: target)
+				appendThrough(l, p: p, ms: ms, t: argument, source: fused, box: box, target: target)
 			end 'through' else 'plain'
-				appendFused(l, p: p, ms: ms, source: fused.unwrap(), box: box, target: target)
+				appendFused(l, p: p, ms: ms, source: fused, box: box, target: target)
 			end 'plain'
 			popPending(l, n: mark)
 			return konst(l, value: 0 as Word)
 		end 'fused'
 	end 'append'
-	if op == ast.Intrinsic.intrArrayAppendString and not l.given.isOf(c.node) and literalOf(l, p: p, e: c.info(p).orderedAt(0)).isSome() 'literal'
+	if op == ast.Intrinsic.intrArrayAppendString and not l.given.isOf(c.node) and isLiteral(l, p: p, e: c.info(p).orderedAt(0)) 'literal'
 		let mark = l.pending.count()
 		let target = holdReceiver(l, p: p, ms: ms, c: c)
 		let box = arrayOfCall(l, p: p, ms: ms, c: c)
@@ -491,15 +487,25 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	return builtinCall(l, p: p, ms: ms, op: op, c: c, receiver: receiver, mark: mark, places: places)
 end 'lowerIntrinsic'
 
-// fusedAppendOf is what the argument of the append c is made from where it is made for the append alone.
-function fusedAppendOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite) returns Option with FusedAppend
-	let slice = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArraySlice, mustTry: true)
-	if slice != 0 then return Option.some(FusedAppend.slice(callSite(l, p: p, node: slice)))
-	let copied = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArrayViewToArray, mustTry: false)
-	if copied != 0 then return Option.some(FusedAppend.viewCopy(copied))
-	let text = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrStringToByteArray, mustTry: false)
-	if text != 0 then return Option.some(FusedAppend.textBytes(copiedNode(l, p: p, copied: text)))
-	return Option.none
+// The append alone must take the argument. A transparent try leaves the statement on failure.
+function fusedAppendOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite) returns FusedAppend throws Miss
+	if c.receiver == 0 or c.info(p).ordered.count() != 1 then throw Miss.notFound
+	var covered = c.info(p).orderedAt(0)
+	if covered == 0 then throw Miss.notFound
+	let isTry = p.moduleAt(l.mi).tree.kindOf(covered) == ast.NodeKind.tryExpr
+	if isTry 'covered'
+		if not ast.tryFailure(p.moduleAt(l.mi).tree, e: covered).transparent(p.moduleAt(l.mi).tree) then throw Miss.notFound
+		covered = ast.tryExprE(p.moduleAt(l.mi).tree, id: covered)
+	end 'covered'
+	if p.moduleAt(l.mi).tree.kindOf(covered) != ast.NodeKind.callExpr then throw Miss.notFound
+	let info = callInfoAt(p, module: l.module, node: covered)
+	if info.kind == ast.CallKind.callBound then throw Miss.notFound
+	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
+	if ast.callReceiver(p.moduleAt(l.mi).tree, e: covered, kind: info.kind) == 0 then throw Miss.notFound
+	if isTry and op == ast.Intrinsic.intrArraySlice then return FusedAppend.slice(callSite(l, p: p, node: covered))
+	if op == ast.Intrinsic.intrArrayViewToArray then return FusedAppend.viewCopy(covered)
+	if op == ast.Intrinsic.intrStringToByteArray then return FusedAppend.textBytes(copiedNode(l, p: p, copied: covered))
+	throw Miss.notFound
 end 'fusedAppendOf'
 
 // builtinCall gives the call c of the built-in op its arguments, as the built-in takes them, and lowers it on the receiver

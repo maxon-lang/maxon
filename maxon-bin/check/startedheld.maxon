@@ -76,11 +76,11 @@ function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.M
 			end 'elsewhere'
 			for made in walk.types 'types'
 				let t = ast.substituteType(ms.types, reads: p.types, t: made, params: value.params, args: value.args)
-				match consumes ast.startRefusal(ms.types, reads: p.types, callee: callee, part: ast.StartPart.temporary, t: t) 'refusal'
-					some(refusal) then failAfterBodies(o, p: p, site: callSite, code: refusal.code.clone(), msg: refusal.message.clone())
-					none then continue 'types'
-				end 'refusal'
-				return
+				try ast.startRefusal(ms.types, reads: p.types, callee: callee, part: ast.StartPart.temporary, t: t) otherwise (denied) 'denied'
+					let refusal = denied.refusal()
+					failAfterBodies(o, p: p, site: callSite, code: refusal.code.clone(), msg: refusal.message.clone())
+					return
+				end 'denied'
 			end 'types'
 			// What a default leaves out in turn is stored code's to read: by a stub, the temporaries end in the stub.
 			let stored = value.node != arg or value.module != o.c.modID
@@ -134,7 +134,7 @@ function walkHeld(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree as
 		at = table.successor(at)
 		if n == 0 or w.lazy.contains(n) then continue 'nodes'
 		let t = ast.nodeType(typing, node: n)
-		let leaves = ast.keptValue(typing, e: n).isSome() or typing.consumed.has(n as Count)
+		let leaves = typing.keptValues.has(n as Count) or typing.consumed.has(n as Count)
 		let syntax = holdsNoValue(tree, n: n)
 		// A type may carry a type of its own, as that of a 'sizeof' does, which is listed: no value comes from it to ask about.
 		if t != ast.noType and not leaves and (syntax or ast.makesOwn(tree, typing: typing, e: n)) then w.types.push(t)
@@ -202,30 +202,25 @@ end 'walkHeldTry'
 // walkHeldFallback is walkHeld of the fallback of the lent try n. One that a local holds ends what its making needs in its
 // own scope, so its type alone is added, and only where it leaves (ast.fallbackLeaves).
 function walkHeldFallback(mutates w HeldWalk, tree ast.Tree, typing ast.Typing, n ast.NodeID)
-	let hold = ast.fallbackHold(typing, e: n)
-	if not hold.isSome() 'unheld'
+	let hold = try ast.fallbackHold(typing, e: n) otherwise 'unheld'
 		w.next.push(ast.tryFallback(tree, e: n))
 		return
 	end 'unheld'
 	w.holding.push(n)
-	if ast.fallbackLeaves(typing, e: n) then w.types.push(typing.localAt(hold.unwrap() as Count).ty)
+	if ast.fallbackLeaves(typing, e: n) then w.types.push(typing.localAt(hold as Count).ty)
 end 'walkHeldFallback'
 
 // walkHeldParts adds the parts of the node n to those that w looks at, the defaults that a call at n leaves out, and a record
 // literal at n.
 function walkHeldParts(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, n ast.NodeID)
-	let literal = typing.structLits.copied(n as Count)
-	if literal.isSome() 'literal'
-		let lit = literal.unwrap()
+	if let lit = try typing.structLits.copied(n as Count) 'literal'
 		for (i, written) in lit.ordered.enumerated() 'fields'
 			if written != 0 then continue 'fields'
 			let code = ast.fieldDefault(p, ms: ms, lit: lit, place: i as Count)
 			if code.node != 0 then w.fields.push(code)
 		end 'fields'
 	end 'literal'
-	let called = typing.calls.copied(n as Count)
-	if called.isSome() 'call'
-		let info = called.unwrap()
+	if let info = try typing.calls.copied(n as Count) 'call'
 		// A map literal's call places no argument: its elements are the literal's own parts.
 		for (i, written) in info.ordered.enumerated() 'params'
 			let spec = info.paramSpecAt(i as Count).clone()

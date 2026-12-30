@@ -45,6 +45,10 @@ end 'threadsEnded'
 
 typealias Tally = int(0 to i32.max)
 
+enum OwnSignalMiss implements Error
+	notFound
+end 'OwnSignalMiss'
+
 type Heard
 	var reports as Tally
 	var clones as Tally
@@ -68,19 +72,18 @@ type Heard
 		return clones > 0 and firsts > 0 and exits > 0 and ends > 0
 	end 'every'
 
-	// hears counts a report and lets a thread that stopped run on, but one that stopped at the program's own signal, which it gives.
-	function hears(mutates self, trace ProcessTrace, report TraceReport) returns Option with DebuggeeThreadId
+	// hears counts a report and lets a thread that stopped run on, but one that stopped at the program's own signal, which it gives. It
+	// throws for every other report.
+	function hears(mutates self, trace ProcessTrace, report TraceReport) returns DebuggeeThreadId throws OwnSignalMiss
 		reports = try reports + 1 otherwise panic("more reports than are counted")
-		if endIn(report).isSome() then ends = try ends + 1 otherwise panic("more ends than are counted")
-		let found = stopIn(report)
-		if not found.isSome() then return Option.none
-		let stop = found.unwrap()
+		if hasEnd(report) then ends = try ends + 1 otherwise panic("more ends than are counted")
+		let stop = try stopIn(report) otherwise throw OwnSignalMiss.notFound
 		if stop.event == TraceEvent.cloneEvent then clones = try clones + 1 otherwise panic("more clones than are counted")
 		if stop.event == TraceEvent.otherEvent then firsts = try firsts + 1 otherwise panic("more stops than are counted")
 		if stop.event == TraceEvent.exitEvent then exits = try exits + 1 otherwise panic("more stops than are counted")
-		if stop.held == sigusr1 then return Option.some(stop.thread)
+		if stop.held == sigusr1 then return stop.thread
 		if not trace.resume(stop.thread, signal: stop.held, stepping: false) then panic("the thread {stop.thread} was not resumed")
-		return Option.none
+		throw OwnSignalMiss.notFound
 	end 'hears'
 
 	// hearsAll hears what the threads that were ending still report while the program stands at its own signal, until as many reports have been
@@ -89,7 +92,7 @@ type Heard
 		for _ in 0 upto quietWaits 'waits'
 			let report = self.next(trace, program: program, budgetMs: nothingMs)
 			if report.arrived() 'heard'
-				_ = self.hears(trace, report: report)
+				try self.hears(trace, report: report) otherwise ignore
 			end 'heard' else if foundSince(before) == reports as RegisterWord 'settled'
 				return true
 			end 'settled'
@@ -131,20 +134,21 @@ function main() returns ExitCode
 	let resumed = ProcessTrace.waitCounts()
 	if not trace.resume(pid as DebuggeeThreadId, signal: 0, stepping: false) then panic("the program was not resumed")
 	var heard = Heard.none()
-	var at = Option.none as Option with DebuggeeThreadId
+	var atItsSignal as DebuggeeThreadId
 	var last = "nothing"
-	while not at.isSome() 'untilItsOwnSignal'
+	while true 'untilItsOwnSignal'
 		let report = heard.next(trace, program: program, budgetMs: boundMs as DebuggeeWaitMs)
 		if not report.arrived() then panic("no report came of the program before its own signal, after {heard.reports} of them, the last {last}")
 		last = lastSaid(report)
-		at = heard.hears(trace, report: report)
+		atItsSignal = try heard.hears(trace, report: report) otherwise continue 'untilItsOwnSignal'
+		break 'untilItsOwnSignal'
 	end 'untilItsOwnSignal'
 	let asMany = heard.hearsAll(trace, program: program, before: resumed)
 	print("a clone, a first stop, a way out and an end were reported {heard.every()}\n")
 	let mostEmpty = heard.waits + heard.reports
 	print("the questions that found one are as many as the reports {asMany}, those that found none within the waits and the reports {emptySince(resumed) <= mostEmpty as RegisterWord}\n")
 	var tracee = Tracee.of(trace, pid: pid, entry: 0)
-	tracee.ran(at.unwrap(), signal: 0)
+	tracee.ran(atItsSignal, signal: 0)
 	streaming.closeStdin()
 	print("the program ended: {lastSaid(tracee.ranToEnd(tracee.leader()))}\n")
 	letEnd(streaming)

@@ -75,12 +75,13 @@ extension Gen
 		return (try only.get(record) otherwise panic("cache: an only row the map holds is not there")).part(2) == field
 	end 'writesField'
 
-	// maskOf is the mask that the only row of the record n takes its field's bits by, none where the digest writes its fields
-	// whole.
-	function maskOf(n Named) returns Option with String
+	// maskOf is the mask that the only row of the record n takes its field's bits by, where the digest writes no field whole.
+	function maskOf(n Named) returns String throws Miss
 		let record = "{n.module}.{n.name}"
-		if not only.contains(record) then return Option.none
-		return (try only.get(record) otherwise panic("cache: an only row the map holds is not there")).mask()
+		if not only.contains(record) then throw Miss.notFound
+		let row = (try only.get(record) otherwise panic("cache: an only row the map holds is not there")).clone()
+		if not row.isMasked() then throw Miss.notFound
+		return row.value.clone()
 	end 'maskOf'
 
 	// namesLinks is whether a digest of t names a function or a type by its link name, so that its function takes what names
@@ -102,7 +103,7 @@ extension Gen
 			array(elem) gives reachesLink(elem, seen: seen)
 			frozen(elem) gives reachesLink(elem, seen: seen)
 			stringMap(elem) gives reachesLink(elem, seen: seen)
-			intMap(elem, keys) gives keys.isSome() or reachesLink(elem, seen: seen)
+			intMap(elem, keys) gives keys.isKeyed() or reachesLink(elem, seen: seen)
 			record(n) gives partsReachLink(t, module: n.module, seen: seen)
 			union(n) gives partsReachLink(t, module: n.module, seen: seen)
 		end 'kind'
@@ -140,24 +141,34 @@ extension Gen
 		end 'kind'
 	end 'partsOf'
 
-	// refusalOf is the problem of a part of type t, declared at place, in module home, that a digest cannot write, none where it
-	// can. A record or a union is held to it at its own parts.
-	function refusalOf(mutates self, t Count, place String, home String) returns Option with Problem
+	// refusalOf refuses a part of type t, declared at place, in module home, that a digest cannot write. A record or a union
+	// is held to it at its own parts.
+	function refusalOf(mutates self, t Count, place String, home String) throws Problem
 		let rt = ty(t)
-		return match rt 'kind'
-			scalar(s) gives Option.none if not s.name.module().isSome() or s.name.link() != Link.byValue else Option.some(Problem.position(place.clone(), ty: render(t, home: home)))
+		match rt 'kind'
+			scalar(s) then try refuseNumber(s, t: t, place: place, home: home)
 			flag or
 			text or
 			bytes or
 			enum or
 			record or
-			union gives Option.none
-			array(elem) gives refusalOf(elem, place: place, home: home)
-			frozen(elem) gives refusalOf(elem, place: place, home: home)
-			intMap(elem, keys) gives refusalOf(elem, place: place, home: home) if keys.isSome() else Option.some(Problem.noKeys(place.clone(), ty: render(t, home: home)))
-			stringMap(elem) gives refusalOf(elem, place: place, home: home)
+			union then return
+			array(elem) then try refusalOf(elem, place: place, home: home)
+			frozen(elem) then try refusalOf(elem, place: place, home: home)
+			intMap(elem, keys) then try refuseIntMap(elem, keys: keys, t: t, place: place, home: home)
+			stringMap(elem) then try refusalOf(elem, place: place, home: home)
 		end 'kind'
 	end 'refusalOf'
+
+	// refuseNumber refuses the integer s of type t where it is a position, which a digest writes by no value.
+	function refuseNumber(s Scalar, t Count, place String, home String) throws Problem
+		if s.name.isAlias() and s.name.link() == Link.byValue then throw Problem.position(place.clone(), ty: render(t, home: home))
+	end 'refuseNumber'
+
+	function refuseIntMap(mutates self, elem Count, keys KeysSaid, t Count, place String, home String) throws Problem
+		if not keys.isKeyed() then throw Problem.noKeys(place.clone(), ty: render(t, home: home))
+		try refusalOf(elem, place: place, home: home)
+	end 'refuseIntMap'
 
 	// digestStmt is the statement that adds the value at e, of type t, to the digest h, in module home.
 	function digestStmt(mutates self, t Count, e String, home String) returns String
@@ -238,19 +249,13 @@ extension Gen
 
 	// keyedDigest writes a map by its keys' names, in their order, which no two keys share (MapKeys): the link names of functions,
 	// or the names of the module's stored code.
-	function keyedDigest(mutates self, elem Count, keys Option with Count, home String, head String, name String) returns String
+	function keyedDigest(mutates self, elem Count, keys KeysSaid, home String, head String, name String) returns String
 		let k = match keys 'keys'
-			some(k) gives k
-			none panic("cache: a digest of a map with no keys, which digestible refuses")
+			keyed(k) gives k
+			unkeyed panic("cache: a digest of a map with no keys, which digestible refuses")
 		end 'keys'
-		let scalar = match ty(k).scalarOf() 'scalar'
-			some(s) gives s.clone()
-			none panic("cache: keys that are no scalar, which a keys row refuses")
-		end 'scalar'
-		let kind = match mapKeysOf(scalar) 'kind'
-			some(kind) gives kind
-			none panic("cache: keys a keys row refuses")
-		end 'kind'
+		let scalar = try ty(k).scalarOf() otherwise panic("cache: keys that are no scalar, which a keys row refuses")
+		let kind = try mapKeysOf(scalar) otherwise panic("cache: keys a keys row refuses")
 		let writers = qual(linkModule, home: home)
 		var b = head.clone()
 		b = match kind 'order'
@@ -267,9 +272,8 @@ extension Gen
 		var b = ""
 		var refused = StringArray.create(0)
 		for part in parts 'parts'
-			let refusal = refusalOf(part.t, place: part.place, home: home)
-			if refusal.isSome() 'refused'
-				refused.push(refusal.unwrap().text())
+			try refusalOf(part.t, place: part.place, home: home) otherwise (problem) 'refused'
+				refused.push(problem.text())
 				continue 'parts'
 			end 'refused'
 			b = "{b}\t{digestStmt(part.t, e: "{prefix}{part.name}", home: home)}\n"
@@ -284,10 +288,8 @@ extension Gen
 		let parts = try recordParts(n) otherwise (problem) 'refused'
 			throw CacheError.problem(problem)
 		end 'refused'
-		let mask = maskOf(n)
 		var stmts = ""
-		if mask.isSome() 'masked'
-			let m = mask.unwrap()
+		if let m = try maskOf(n) 'masked'
 			for part in parts 'parts'
 				stmts = "{stmts}\th.addCount((v.{part.name} and {m}) as Count)\n"
 			end 'parts'

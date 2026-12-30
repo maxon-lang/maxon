@@ -27,7 +27,7 @@ type UnnamedLibrary
 		end 'modules'
 		let staged = UnnamedLibrary{library: library, program: writtenBelow(madeIn(made.path, name: "program"), name: "caller.maxon", text: unnamedProgramSource)}
 		for module in ["alpha", "gamma"] 'hosts'
-			staged.write(module, text: hostText(module, host: Option.some("alpha")))
+			staged.write(module, text: hostText(module, host: ExtensionHost.named("alpha")))
 		end 'hosts'
 		staged.write("beta", text: unnamedCallerSource)
 		staged.write("face", text: unnamedFaceSource)
@@ -43,15 +43,20 @@ type UnnamedLibrary
 	end 'write'
 end 'UnnamedLibrary'
 
+union ExtensionHost
+	named(module String)
+	absent
+end 'ExtensionHost'
+
 // requireHostsNamed holds errs to the two refusals of beta alone: each names the module host and its anchor, or, with no host, no
 // module at all.
-function requireHostsNamed(errs diag.ErrorList, host Option with String, of String)
+function requireHostsNamed(errs diag.ErrorList, host ExtensionHost, of String)
 	let said = formattedErrors(errs)
 	if errs.count() != 2 then panic("{of} does not report the two uses of beta alone:\n{said}")
 	for (member, e) in [("`String` member 'shout'", errs.get(0).clone()), ("`Named` member 'described'", errs.get(1).clone())] 'refusals'
 		match host 'host'
-			some(module) then requireHostNamed(e, member: member, host: module, of: of)
-			none then requireNoHostNamed(e, of: of)
+			named(module) then requireHostNamed(e, member: member, host: module, of: of)
+			absent then requireNoHostNamed(e, of: of)
 		end 'host'
 	end 'refusals'
 end 'requireHostsNamed'
@@ -69,20 +74,20 @@ end 'requireNoHostNamed'
 
 // requireEachNames holds the check of the program at each lane, and the interpreter's compile, which is none of the check's, to
 // requireHostsNamed.
-function requireEachNames(staged UnnamedLibrary, options Options, host Option with String, of String)
+function requireEachNames(staged UnnamedLibrary, options Options, host ExtensionHost, of String)
 	for errs in checkedOnEachLane(staged.program, options: options) 'lanes'
 		requireHostsNamed(errs, host: host, of: "{of}: a check of the program")
 	end 'lanes'
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new(staged.program.clone(), home: options.home.clone(), target: ast.Target.host())
-	_ = lowerOfProject(p, rootPath: staged.program, testsRoot: Option.none, options: options, errs: errs)
+	try lowerOfProject(p, rootPath: staged.program, testsRoot: project.TestsRoot.undecided, options: options, errs: errs) otherwise ignore
 	requireHostsNamed(errs, host: host, of: "{of}: the interpreter's compile of the program")
 end 'requireEachNames'
 
 test 'a program that reaches a library module which does not name an extension\'s module is told to name it'
 	var made = TestDirectory.make("library-retry", of: "unnamed-extension")
 	let staged = UnnamedLibrary.written(made)
-	requireEachNames(staged, options: made.process.options(homeOfLibrary(staged.library)), host: Option.some("alpha"), of: "the library as it is")
+	requireEachNames(staged, options: made.process.options(homeOfLibrary(staged.library)), host: ExtensionHost.named("alpha"), of: "the library as it is")
 	made.ended()
 end 'a program that reaches a library module which does not name an extension\'s module is told to name it'
 
@@ -91,9 +96,9 @@ test 'the refusal that names a module finds no error of a library file that the 
 	let staged = UnnamedLibrary.written(made)
 	_ = writtenBelow(madeIn(staged.library, name: "zbroken"), name: "Broken.maxon", text: brokenDeclaration)
 	let options = made.process.options(homeOfLibrary(staged.library))
-	requireEachNames(staged, options: options, host: Option.some("alpha"), of: "a broken module beside")
-	staged.write("alpha", text: "{hostText("alpha", host: Option.some("alpha"))}{brokenDeclaration}")
-	requireEachNames(staged, options: options, host: Option.some("alpha"), of: "the broken module that adds the members")
+	requireEachNames(staged, options: options, host: ExtensionHost.named("alpha"), of: "a broken module beside")
+	staged.write("alpha", text: "{hostText("alpha", host: ExtensionHost.named("alpha"))}{brokenDeclaration}")
+	requireEachNames(staged, options: options, host: ExtensionHost.named("alpha"), of: "the broken module that adds the members")
 	made.ended()
 end 'the refusal that names a module finds no error of a library file that the program does not reach, the module\'s own among them'
 
@@ -107,7 +112,7 @@ test 'the refusal names the module that adds the member now, where a build cache
 	end 'clean'
 	settledStore(options.store)
 	staged.write("beta", text: unnamedCallerSource)
-	for (host, of) in [(Option.some("alpha"), "alpha adds them"), (Option.some("gamma"), "gamma adds them"), (Option.none, "no module adds them"), (Option.some("alpha"), "alpha adds them again")] 'moves'
+	for (host, of) in [(ExtensionHost.named("alpha"), "alpha adds them"), (ExtensionHost.named("gamma"), "gamma adds them"), (ExtensionHost.absent, "no module adds them"), (ExtensionHost.named("alpha"), "alpha adds them again")] 'moves'
 		for module in ["alpha", "gamma"] 'hosts'
 			staged.write(module, text: hostText(module, host: host))
 		end 'hosts'
@@ -120,11 +125,11 @@ test 'the refusal names the module that adds the member now, where a build cache
 end 'the refusal names the module that adds the member now, where a build cache holds the modules around it'
 
 // hostText is the text of module, which declares the members where it is the host, and a function that a program reaches it by.
-function hostText(module String, host Option with String) returns String
+function hostText(module String, host ExtensionHost) returns String
 	let own = "{unnamedTagSource}\npublic function {module}Count() returns Count\n\treturn 1\nend '{module}Count'\n"
 	return match host 'host'
-		some(name) gives "{own}{unnamedMembersSource}" if name == module else own.clone()
-		none gives own.clone()
+		named(name) gives "{own}{unnamedMembersSource}" if name == module else own.clone()
+		absent gives own.clone()
 	end 'host'
 end 'hostText'
 
@@ -137,8 +142,8 @@ function requireStoreNames(main String, moved StringArray, of String)
 	var s = EditSequence.at(homeOfLibrary(staged.library), tier: diag.CodeTier.build)
 	s.put("", file: "main.maxon", text: main)
 	s.step("{of}, the first check", rechecked: [""])
-	requireHostsNamed(s.checkTexts().errors, host: Option.some("alpha"), of: "{of}: the store's check")
-	for host in [Option.some("gamma"), Option.none, Option.some("alpha")] 'moves'
+	requireHostsNamed(s.checkTexts().errors, host: ExtensionHost.named("alpha"), of: "{of}: the store's check")
+	for host in [ExtensionHost.named("gamma"), ExtensionHost.absent, ExtensionHost.named("alpha")] 'moves'
 		for module in ["alpha", "gamma"] 'hosts'
 			s.putAt(staged.pathOf(module), text: hostText(module, host: host))
 		end 'hosts'
@@ -187,13 +192,6 @@ function extensionDifferences(m ast.Module, xd ast.ExtensionDecl, scan project.L
 	return report
 end 'extensionDifferences'
 
-function nameOrNone(name Option with String) returns String
-	return match name 'name'
-		some(text) gives text.clone()
-		none gives "no type"
-	end 'name'
-end 'nameOrNone'
-
 test 'the scan of a library module finds the members that its extensions add and the type that names it as its parse does'
 	var errs = diag.ErrorList.create(0)
 	let p = loadProjectAt("../../tests/run/generics.maxon", errs: errs)
@@ -204,8 +202,8 @@ test 'the scan of a library module finds the members that its extensions add and
 		let module = p.moduleAt(m)
 		if not module.tier.isLibrary or module.filePaths.isEmpty() then continue 'modules'
 		let scan = project.scanModule(module.filePaths, heads: project.LibraryHeads.none(), memory: project.SourceFiles.disk())
-		let byParse = nameOrNone(ast.namedTypeOf(module))
-		let byScan = nameOrNone(scan.namedType)
+		let byParse = try ast.namedTypeOf(module) otherwise "no type"
+		let byScan = try scan.typeName() otherwise "no type"
 		if byParse != byScan and not holdsBranch(module) then report = "{report}{module.path} is named by {byParse}, and by its scan by {byScan}\n"
 		report = "{report}{memberDifferences(module, scan: scan)}"
 		scanned = table.successor(scanned)
@@ -220,8 +218,10 @@ test 'a compiled shared library with empty group directories holds no unparsed l
 	_ = writtenBelow(madeIn(group, name: "chacha"), name: "ChaCha.maxon", text: "public function sealed() returns Count\n\treturn 7\nend 'sealed'\n")
 	let given = made.process.options(homeOfLibrary(library), cache: TestCache.cold)
 	let shared = prepareCachedRuntime(hostTarget(), cacheDir: "", sharesLibrary: true, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
-	if not shared.library.isSome() then panic("the shared runtime did not compile its library")
-	let built = shared.library.clone().unwrap()
+	let built = match consumes shared.library.clone() 'library'
+		ready(build) gives build
+		unprepared panic("the shared runtime did not compile its library")
+	end 'library'
 	var emptyGroups = 0 as Count
 	for m in 0 upto built.p.moduleCount() 'groups'
 		let module = built.p.moduleAt(m)

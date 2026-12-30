@@ -20,10 +20,8 @@ test 'the directory of a root that is one file holds it, and a directory is its 
 end 'the directory of a root that is one file holds it, and a directory is its own'
 
 function requireRootDirectory(root String, expected String)
-	match consumes rootDirectory(root) 'dir'
-		some(dir) then requireSamePath(dir.path, expected: expected)
-		none then panic("the root {root} has no directory")
-	end 'dir'
+	let dir = try rootDirectory(root) otherwise panic("the root {root} has no directory")
+	requireSamePath(dir.path, expected: expected)
 end 'requireRootDirectory'
 
 // fragmentName and projectName are how the spec runner names a test's one block of source, which is also its program's root,
@@ -35,8 +33,8 @@ let projectName = "<project>"
 test 'a file the spec runner names is recorded, and read from nowhere where the host refuses its name as a path'
 	let here = table.workingDirectory().path.clone()
 	let fragmentRoot = FilePath.joinedSpelling(here, name: fragmentName)
-	let fragment = MxdbgSourcePlaces.make(fragmentRoot.clone(), runtime: Option.none, library: Option.none, scriptlib: Option.none)
-	let project = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: projectName), runtime: Option.none, library: Option.none, scriptlib: Option.none)
+	let fragment = MxdbgSourcePlaces.make(fragmentRoot.clone())
+	let project = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: projectName))
 	let file = "{projectName}/main.maxon"
 	if table.onWindows() 'windows'
 		requireReadFromNowhere(fragment, file: fragmentName, named: fragmentName)
@@ -52,7 +50,9 @@ end 'a file the spec runner names is recorded, and read from nowhere where the h
 function requireReadFromNowhere(places MxdbgSourcePlaces, file String, named String)
 	let recorded = places.recordedName(file, tier: MxdbgSourceTier.program)
 	if recorded != named then panic("the file {file} is named '{recorded}', not '{named}'")
-	if places.sourcePath(recorded).isSome() then panic("the file {file}, named {recorded}, which is no path, is read from somewhere")
+	if let read = try places.sourcePath(recorded) 'read'
+		panic("the file {file}, named {recorded}, which is no path, is read from somewhere: {read}")
+	end 'read'
 end 'requireReadFromNowhere'
 
 test 'a file of a tier is named from its tier and read from the tier of the compiler that reads it'
@@ -60,12 +60,17 @@ test 'a file of a tier is named from its tier and read from the tier of the comp
 	let library = FilePath.joinedSpelling(here, name: "home/stdlib")
 	let runtime = FilePath.joinedSpelling(here, name: "home/runtime")
 	let scriptlib = FilePath.joinedSpelling(here, name: "home/scriptlib")
-	let places = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: "proj"), runtime: Option.some(runtime.clone()), library: Option.some(library.clone()), scriptlib: Option.some(scriptlib.clone()))
-	requireTierRoundTrip(places, tier: MxdbgSourceTier.library, file: FilePath.joinedSpelling(library, name: "core/Option.maxon"), named: "stdlib/core/Option.maxon")
+	var places = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: "proj"))
+	places.holdTier(MxdbgSourceTier.runtime, directory: runtime.clone())
+	places.holdTier(MxdbgSourceTier.library, directory: library.clone())
+	places.holdTier(MxdbgSourceTier.scriptlib, directory: scriptlib.clone())
+	requireTierRoundTrip(places, tier: MxdbgSourceTier.library, file: FilePath.joinedSpelling(library, name: "core/Hasher.maxon"), named: "stdlib/core/Hasher.maxon")
 	requireTierRoundTrip(places, tier: MxdbgSourceTier.runtime, file: FilePath.joinedSpelling(runtime, name: "green.maxon"), named: "runtime/green.maxon")
 	requireTierRoundTrip(places, tier: MxdbgSourceTier.scriptlib, file: FilePath.joinedSpelling(scriptlib, name: "greeting/Greeting.maxon"), named: "scriptlib/greeting/Greeting.maxon")
-	let bare = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: "proj"), runtime: Option.none, library: Option.none, scriptlib: Option.none)
-	if bare.sourcePath("scriptlib/greeting/Greeting.maxon").isSome() then panic("a file of a tier the reader has no directory of is read from somewhere")
+	let bare = MxdbgSourcePlaces.make(FilePath.joinedSpelling(here, name: "proj"))
+	if let read = try bare.sourcePath("scriptlib/greeting/Greeting.maxon") 'read'
+		panic("a file of a tier the reader has no directory of is read from somewhere: {read}")
+	end 'read'
 	let shadow = FilePath.joinedSpelling(here, name: "proj/stdlib/core.maxon")
 	let program = places.recordedName(shadow, tier: MxdbgSourceTier.program)
 	requireSamePath(program, expected: shadow)
@@ -77,16 +82,14 @@ function requireTierRoundTrip(places MxdbgSourcePlaces, tier MxdbgSourceTier, fi
 	let recorded = places.recordedName(file, tier: tier)
 	if FilePath.init(named).isAbsolute() then requireSamePath(recorded, expected: named)
 	if not FilePath.init(named).isAbsolute() and recorded != named then panic("the file {file} is named '{recorded}', not '{named}': a relative name carries `/` on every host")
-	match consumes places.sourcePath(recorded) 'read'
-		some(path) then requireSamePath(path, expected: file)
-		none then panic("the file {file}, named {recorded}, is read from nowhere")
-	end 'read'
+	let path = try places.sourcePath(recorded) otherwise panic("the file {file}, named {recorded}, is read from nowhere")
+	requireSamePath(path, expected: file)
 end 'requireTierRoundTrip'
 
 // requireRoundTrip panics unless the file of a program whose sidecar's header names root is recorded as named, and is read
 // back from that name as the same file.
 function requireRoundTrip(root String, file String, named String)
-	let places = MxdbgSourcePlaces.make(root.clone(), runtime: Option.none, library: Option.none, scriptlib: Option.none)
+	let places = MxdbgSourcePlaces.make(root.clone())
 	requireTierRoundTrip(places, tier: MxdbgSourceTier.program, file: file, named: named)
 end 'requireRoundTrip'
 

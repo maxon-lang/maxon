@@ -206,29 +206,25 @@ enum EmptiesCase
 	texts = "texts"
 	empty = "none"
 
-	function payload() returns Option with EmptiesElement
+	function payload() returns EmptiesElement throws Miss
 		return match self 'case'
 			words or
-			more gives Option.some(EmptiesElement.word)
-			texts gives Option.some(EmptiesElement.text)
-			empty gives Option.none
+			more gives EmptiesElement.word
+			texts gives EmptiesElement.text
+			empty throws Miss.notFound
 		end 'case'
 	end 'payload'
 
 	// member is the case as the union declares it.
 	function member() returns String
-		return match self.payload() 'payload'
-			some(element) gives "{self.rawValue}(a {element.arrayName()})"
-			none gives self.rawValue
-		end 'payload'
+		let element = try self.payload() otherwise return self.rawValue
+		return "{self.rawValue}(a {element.arrayName()})"
 	end 'member'
 
 	// seen is the arm of a 'match' that gives the text of the case.
 	function seen() returns String
-		return match self.payload() 'payload'
-			some(element) gives "{self.rawValue}(a) {kwGives} \"{self.rawValue} {braced("zShow{element.rawValue}(a)")}\""
-			none gives "{self.rawValue} {kwGives} {quoted(self.rawValue)}"
-		end 'payload'
+		let element = try self.payload() otherwise return "{self.rawValue} {kwGives} {quoted(self.rawValue)}"
+		return "{self.rawValue}(a) {kwGives} \"{self.rawValue} {braced("zShow{element.rawValue}(a)")}\""
 	end 'seen'
 end 'EmptiesCase'
 
@@ -260,6 +256,12 @@ union EmptiesRun
 	inOrder
 	parallelLoop(rows String, label String)
 end 'EmptiesRun'
+
+// KeptArray is an empty array of the scene that a statement may copy, where it may read one.
+union KeptArray
+	unkept
+	named(name String)
+end 'KeptArray'
 
 // EmptiesPlace is one array of a scene: what a statement on it names, what runs one, the lines and the arm's head that such a
 // statement stands between and after, and the text around the new empty array that a renewal gives the place.
@@ -386,17 +388,17 @@ type EmptiesWriter
 		return "[{first}, {second}] {kwAs} {element.arrayName()}"
 	end 'literal'
 
-	// maker is an expression that gives a new empty array, by one of the ways a program has of making one. kept names an
-	// empty array of the scene to copy, where the statement may read one.
-	function maker(mutates self, element EmptiesElement, kept Option with String) returns String
+	// maker is an expression that gives a new empty array, by one of the ways a program has of making one, among them a copy of
+	// kept.
+	function maker(mutates self, element EmptiesElement, kept KeptArray) returns String
 		let array = element.arrayName()
 		let k = element.rawValue
 		var makers = ["{array}.create(0)", "zNone{k}()", "{array}.filled(0, value: {self.value(element)})", "(try zFull{k}(s).slice(s {kwXor} s, endIndex: s {kwXor} s) {kwOtherwise} panic({quoted("none")})).toArray()"]
 		if element.hasZero() then makers.push("{array}.create(s {kwXor} s)")
 		if element == EmptiesElement.byte then makers.push("\"\".toByteArray()")
 		match kept 'kept'
-			some(name) then makers.push("{name}.clone()")
-			none then break
+			named(name) then makers.push("{name}.clone()")
+			unkept then break
 		end 'kept'
 		return chosen(rng, from: makers)
 	end 'maker'
@@ -589,7 +591,7 @@ type EmptiesWriter
 	function otherArray(mutates self, element EmptiesElement) returns String
 		return match rng.pick(3) 'other'
 			0 gives self.literal(element)
-			1 gives self.maker(element, kept: Option.none)
+			1 gives self.maker(element, kept: KeptArray.unkept)
 			default gives "zFull{element.rawValue}(s)"
 		end 'other'
 	end 'otherArray'
@@ -762,8 +764,8 @@ type EmptiesWriter
 
 	function renewal(mutates self, dialect EmptiesDialect, element EmptiesElement, place EmptiesPlace) returns StringList
 		if dialect == EmptiesDialect.table then return self.flowed(self.drawFlow(), lines: self.inPlace(place, statement: EmptiesStatement.changes("{place.renewalHead}ZTable{element.rawValue}.create(){place.renewalTail}")))
-		let first = self.maker(element, kept: Option.some("zKept"))
-		let second = ", b: {self.maker(element, kept: Option.some("zKept"))}" if place.renewsTwice else ""
+		let first = self.maker(element, kept: KeptArray.named("zKept"))
+		let second = ", b: {self.maker(element, kept: KeptArray.named("zKept"))}" if place.renewsTwice else ""
 		return self.flowed(self.drawFlow(), lines: ["{place.renewalHead}{first}{second}{place.renewalTail}"])
 	end 'renewal'
 
@@ -776,7 +778,7 @@ type EmptiesWriter
 	// taking exchanges the array of the place for a new one, and the scene keeps what it took as an array of its own.
 	function taking(mutates self, mutates scene EmptiesScene, place EmptiesPlace, number Count) returns StringList
 		let name = "t{number}"
-		let line = "{kwVar} {name} = exchange({place.subject}, value: {self.maker(scene.element, kept: Option.some("zKept"))})"
+		let line = "{kwVar} {name} = exchange({place.subject}, value: {self.maker(scene.element, kept: KeptArray.named("zKept"))})"
 		scene.show(name)
 		scene.places.push(EmptiesPlace.plain(name.clone(), takes: true, drains: true))
 		return [line.clone()]
@@ -786,7 +788,7 @@ type EmptiesWriter
 	function draining(mutates self, mutates scene EmptiesScene, place EmptiesPlace, number Count) returns StringList
 		if not scene.sink 'first'
 			scene.sink = true
-			scene.setup.push("{tabs(1)}{kwVar} zSink = {self.maker(scene.element, kept: Option.none)}")
+			scene.setup.push("{tabs(1)}{kwVar} zSink = {self.maker(scene.element, kept: KeptArray.unkept)}")
 			scene.show("zSink")
 			scene.places.push(EmptiesPlace.plain("zSink", takes: true, drains: true))
 		end 'first'
@@ -869,7 +871,7 @@ type EmptiesWriter
 		self.elementDeclarations(element)
 		if holder != EmptiesHolder.tabled 'kept'
 			self.putDeclaration()
-			scene.setup.push("{tabs(1)}{kwLet} zKept = {self.maker(element, kept: Option.none)}")
+			scene.setup.push("{tabs(1)}{kwLet} zKept = {self.maker(element, kept: KeptArray.unkept)}")
 			scene.show("zKept")
 		end 'kept'
 		match holder 'holder'
@@ -903,7 +905,7 @@ type EmptiesWriter
 
 	// held is a new empty array for a part of a scene's holder.
 	function held(mutates self, scene EmptiesScene) returns String
-		return self.maker(scene.element, kept: Option.some("zKept"))
+		return self.maker(scene.element, kept: KeptArray.named("zKept"))
 	end 'held'
 
 	function boxOf(mutates self, scene EmptiesScene) returns String
@@ -1011,7 +1013,7 @@ type EmptiesWriter
 			let n = self.next()
 			let growth = chosen(rng, from: self.growths(EmptiesDialect.direct, element: element))
 			if growth == EmptiesGrowth.put then self.putDeclaration()
-			let held = self.maker(element, kept: Option.none)
+			let held = self.maker(element, kept: KeptArray.unkept)
 			scene.body.push("{tabs(1)}{printedText("owned {n} {growth.rawValue}")}")
 			scene.body.push("{tabs(1)}{kwLet} c{n} = {held}")
 			if rng.chance(50) 'direct'
@@ -1078,7 +1080,7 @@ type EmptiesWriter
 		return match rng.pick(8) 'start'
 			0 gives "[{self.value(element)}] {kwAs} {element.arrayName()}"
 			1 gives "zFull{element.rawValue}(s)"
-			default gives self.maker(element, kept: Option.none)
+			default gives self.maker(element, kept: KeptArray.unkept)
 		end 'start'
 	end 'watchedStart'
 
@@ -1210,10 +1212,8 @@ type EmptiesWriter
 
 	// carriedValue is a union of the case, with a new array where it has one.
 	function carriedValue(mutates self, held EmptiesCase) returns String
-		return match held.payload() 'payload'
-			some(element) gives "ZCarried.{held.rawValue}({self.maker(element, kept: Option.none)})"
-			none gives "ZCarried.{held.rawValue}"
-		end 'payload'
+		let element = try held.payload() otherwise return "ZCarried.{held.rawValue}"
+		return "ZCarried.{held.rawValue}({self.maker(element, kept: KeptArray.unkept)})"
 	end 'carriedValue'
 
 	// carriedFunction writes a function with a union of its own and its loop, there or in a function that is lent the union,
@@ -1292,10 +1292,11 @@ type EmptiesWriter
 		let label = "m{self.next()}"
 		var arms = StringList.create(0)
 		for held in EmptiesCase.allCases 'cases'
-			arms.push(match held.payload() 'payload'
-				some(element) gives self.payloadArm(held, element: element, index: index, grows: grows)
-				none gives "{held.rawValue} {kwThen} {tallied(index)}"
-			end 'payload')
+			let element = try held.payload() otherwise 'bare'
+				arms.push("{held.rawValue} {kwThen} {tallied(index)}")
+				continue 'cases'
+			end 'bare'
+			arms.push(self.payloadArm(held, element: element, index: index, grows: grows))
 		end 'cases'
 		return block("{kwMatch} c '{label}'", label: label, body: arms)
 	end 'carriedMatch'
@@ -1428,7 +1429,7 @@ type EmptiesWriter
 		var scene = EmptiesScene.new(EmptiesHolder.served, element: element, dialect: EmptiesDialect.direct)
 		var methods = ["{kwService} ZKeeper{k} {drainClause}", "{tabs(1)}{kwVar} items {kwAs} {array}", "{tabs(1)}{kwVar} other {kwAs} {array}", ""]
 		methods.append(["{tabs(1)}{kwStatic} {kwFunction} create({kwConsumes} first {array}, s Count) {kwReturns} Self", "{tabs(2)}{kwVar} mine = first", "{tabs(2)}mine.push({self.value(element)})", "{tabs(2)}{kwReturn} Self{openBrace}items: mine, other: zNone{k}(){closeBrace}", "{tabs(1)}{kwEnd} 'create'", ""])
-		scene.setup.push("{tabs(1)}{kwLet} keeper = {kwSpawn} ZKeeper{k}.create({self.maker(element, kept: Option.none)}, s: s)")
+		scene.setup.push("{tabs(1)}{kwLet} keeper = {kwSpawn} ZKeeper{k}.create({self.maker(element, kept: KeptArray.unkept)}, s: s)")
 		let shown = "{printCall}\"{braced("try {kwAwait} keeper.zShown() {kwOtherwise} \"gone\"")}\\n\"{printClose}"
 		scene.body.push("{tabs(1)}{shown}")
 		for _ in 0 upto rng.atLeast(emptiesStepsLeast, extra: emptiesStepsExtra) 'messages'
@@ -1443,14 +1444,14 @@ type EmptiesWriter
 				scene.body.push("{tabs(1)}{kwTry} keeper.zStep{n}(s) {kwOtherwise} panic({quoted("sent")})")
 			end 'stepped' else if kind == 1 'given'
 				methods.append(self.takingMessage("zTake{n}", element: element, result: "", growth: growth, last: "{tabs(2)}{target}.append(mine)"))
-				scene.body.push("{tabs(1)}{kwTry} keeper.zTake{n}({self.maker(element, kept: Option.none)}, s: s) {kwOtherwise} panic({quoted("sent")})")
+				scene.body.push("{tabs(1)}{kwTry} keeper.zTake{n}({self.maker(element, kept: KeptArray.unkept)}, s: s) {kwOtherwise} panic({quoted("sent")})")
 			end 'given' else if kind == 2 'returned'
 				methods.append(self.takingMessage("zGive{n}", element: element, result: " {kwReturns} {array}", growth: growth, last: "{tabs(2)}{kwReturn} mine"))
-				scene.body.push("{tabs(1)}{kwVar} back{n} = try {kwAwait} keeper.zGive{n}({self.maker(element, kept: Option.none)}, s: s) {kwOtherwise} zNone{k}()")
+				scene.body.push("{tabs(1)}{kwVar} back{n} = try {kwAwait} keeper.zGive{n}({self.maker(element, kept: KeptArray.unkept)}, s: s) {kwOtherwise} zNone{k}()")
 				scene.body.push("{tabs(1)}back{n}.push({self.value(element)})")
 				scene.body.push("{tabs(1)}{printed("zShow{k}(back{n})")}")
 			end 'returned' else 'renewed'
-				let emptyings = ["{target} = {self.maker(element, kept: Option.none)}", "{target}.clear()", "{target} = zNone{k}()"]
+				let emptyings = ["{target} = {self.maker(element, kept: KeptArray.unkept)}", "{target}.clear()", "{target} = zNone{k}()"]
 				let emptying = chosen(rng, from: emptyings)
 				methods.append(["{tabs(1)}{kwExport} {kwFunction} zEmpty{n}({kwMutates} {kwSelf}, s Count)", "{tabs(2)}{emptying}", "{tabs(1)}{kwEnd} 'zEmpty{n}'", ""])
 				scene.body.push("{tabs(1)}{kwTry} keeper.zEmpty{n}(s) {kwOtherwise} panic({quoted("sent")})")
@@ -1483,7 +1484,8 @@ type EmptiesWriter
 
 	// program is every declaration, every scene and main.
 	function program() returns String
-		var out = declarations.clone()
+		var out = [ownOption] as StringList
+		out.append(declarations.clone())
 		out.append(scenes.clone())
 		out.append(["{kwFunction} main() {kwReturns} ExitCode", "{tabs(1)}{kwVar} s = 0 {kwAs} Count", "{tabs(1)}{kwWhile} s < {emptiesWord} 'seed'", "{tabs(2)}s = s + 1", "{tabs(1)}{kwEnd} 'seed'"])
 		out.append(calls.clone())
@@ -1493,15 +1495,15 @@ type EmptiesWriter
 end 'EmptiesWriter'
 
 // generateEmpties is the program of empty arrays of the seed, on the seeds that take one.
-export function generateEmpties(seed Count) returns Option with GeneratedProgram
+export function generateEmpties(seed Count) returns GeneratedProgram throws Miss
 	var rng = Rand.new((seed mod maxWord) + emptiesSeedOffset)
-	if rng.pick(emptiesSeedsIn) != 0 then return Option.none
+	if rng.pick(emptiesSeedsIn) != 0 then throw Miss.notFound
 	var writer = EmptiesWriter.new(rng)
 	for holder in EmptiesHolder.allCases 'holders'
 		let element = writer.drawElement()
 		writer.writeScene(holder, element: element)
 	end 'holders'
-	return Option.some(GeneratedProgram.oneFile(writer.program()))
+	return GeneratedProgram.oneFile(writer.program())
 end 'generateEmpties'
 
 // tallied adds a number to the total of a loop over a union, which stays small enough to add to.

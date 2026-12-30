@@ -101,20 +101,42 @@ function saidRun(subject String, command CompilerCommand, compiler String, root 
 	return run
 end 'saidRun'
 
-// Why the run of `maxon <command>` did not end as a run that passed does: none where it exited 0.
-function uncleanRun(run CompilerRun, command String) returns Option with String
-	return match run.ending 'ending'
-		unended(reason) gives Option.some(reason.clone())
-		ended(status) gives uncleanStatus(status, command: command)
-	end 'ending'
-end 'uncleanRun'
+union RunFault implements Error
+	failed(reason String)
 
-function uncleanStatus(status TerminationStatus, command String) returns Option with String
-	return match status 'status'
-		signalled(signal) gives Option.some("`maxon {command}` was ended by signal {signal}")
-		exited(code) gives Option.none as Option with String if code == 0 else Option.some("`maxon {command}` exited {code}")
+	function message() returns String
+		return match self 'fault'
+			failed(reason) gives reason.clone()
+		end 'fault'
+	end 'message'
+end 'RunFault'
+
+union RunOutcome
+	green
+	red(reason String)
+
+	function isRed() returns bool
+		return match self 'state'
+			red gives true
+			green gives false
+		end 'state'
+	end 'isRed'
+end 'RunOutcome'
+
+function checkRunEnding(run CompilerRun, command String) throws RunFault
+	match run.ending 'ending'
+		unended(reason) then throw RunFault.failed(reason.clone())
+		ended(status) then try checkExit(status, command: command)
+	end 'ending'
+end 'checkRunEnding'
+
+function checkExit(status TerminationStatus, command String) throws RunFault
+	let exit = match status 'status'
+		signalled(signal) throws RunFault.failed("`maxon {command}` was ended by signal {signal}")
+		exited(code) gives code
 	end 'status'
-end 'uncleanStatus'
+	if exit != 0 then throw RunFault.failed("`maxon {command}` exited {exit}")
+end 'checkExit'
 
 // The line of a run's result and its time.
 function outcomeLine(red bool, seconds String, subject String) returns String

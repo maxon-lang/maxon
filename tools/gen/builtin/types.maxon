@@ -42,14 +42,14 @@ let byteBufferAs = "ByteArray"
 
 // TypeExpr is a type as a cell writes it: a name, given arguments when the name is generic. A typealias of the table that has
 // a brand is written by its name and read as its type, which is where the row wears its brand: brand is the field of
-// Builtins that holds it, none for a type of no brand.
+// Builtins that holds it, unwritten for a type of no brand.
 type TypeExpr
 	export var name as String
 	export var args as TypeExprs
-	export var brand as Option with String
+	export var brand as tsv.CellText
 
 	static function named(consumes name String) returns TypeExpr
-		return TypeExpr{name: name, args: TypeExprs.create(0), brand: Option.none}
+		return TypeExpr{name: name, args: TypeExprs.create(0), brand: tsv.CellText.unwritten}
 	end 'named'
 end 'TypeExpr'
 
@@ -59,7 +59,7 @@ typealias TypeExprs = Array with TypeExpr
 // its label even where it is the first, written `name:`; mayOmitLabel one after the first that a call may name by its place
 // too, written `name?`. A `name!` names a parameter only its place can fill.
 // defaultCase is the case of an enum parameter that a call leaving the argument out gives, written
-// `= case`, none for a parameter a call always gives. byteBuffer and judged are parameters written byteBufferType and
+// `= case`, unwritten for a parameter a call always gives. byteBuffer and judged are parameters written byteBufferType and
 // as one of judgedTypes.
 type Param
 	export var conv as String
@@ -68,12 +68,12 @@ type Param
 	export var labelled as bool
 	export var mayOmitLabel as bool
 	export var positionalOnly as bool
-	export var defaultCase as Option with String
+	export var defaultCase as tsv.CellText
 	export var byteBuffer as bool
 	export var judged as bool
 
 	static function make(consumes conv String, consumes name String, consumes ty TypeExpr, labelled bool, mayOmitLabel bool, positionalOnly bool, byteBuffer bool, judged bool) returns Param
-		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, defaultCase: Option.none, byteBuffer: byteBuffer, judged: judged}
+		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, defaultCase: tsv.CellText.unwritten, byteBuffer: byteBuffer, judged: judged}
 	end 'make'
 end 'Param'
 
@@ -100,35 +100,35 @@ export union TypeError implements Error
 	end 'text'
 end 'TypeError'
 
-// Cut is a text split at the first place a separator is: before it, the whole text where it is not found, and after it, none
+// Cut is a text split at the first place a separator is: before it, the whole text where it is not found, and after it, unwritten
 // where it is not found.
 type Cut
 	var before as String
-	var after as Option with String
+	var after as tsv.CellText
 
 	static function of(text String, separator String) returns Cut
 		let n = text.byteLength()
 		for at in 0 upto n 'places'
 			let rest = text.sliceBytes(at, endPos: n)
-			if rest.startsWith(separator) then return Cut{before: text.sliceBytes(0, endPos: at).clone(), after: Option.some((try rest.cutPrefix(separator) otherwise rest).clone())}
+			if rest.startsWith(separator) then return Cut{before: text.sliceBytes(0, endPos: at).clone(), after: tsv.CellText.written((try rest.cutPrefix(separator) otherwise rest).clone())}
 		end 'places'
-		return Cut{before: text.clone(), after: Option.none}
+		return Cut{before: text.clone(), after: tsv.CellText.unwritten}
 	end 'of'
 
 	// rest is the text after the separator, which the caller knows the text has.
 	function rest() returns String
 		return match after 'after'
-			some(text) gives text.clone()
-			none gives panic("builtin: {output.quoted(before)} has no separator to cut at")
+			written(text) gives text.clone()
+			unwritten gives panic("builtin: {output.quoted(before)} has no separator to cut at")
 		end 'after'
 	end 'rest'
 end 'Cut'
 
-// filled is whether an option holds a text that is not empty.
-function filled(o Option with String) returns bool
+// filled is whether a text is written and not empty.
+function filled(o tsv.CellText) returns bool
 	return match o 'o'
-		some(text) gives text != ""
-		none gives false
+		written(text) gives text != ""
+		unwritten gives false
 	end 'o'
 end 'filled'
 
@@ -136,9 +136,9 @@ end 'filled'
 function parseType(text String, aliases TypeAliases) returns TypeExpr throws TypeError
 	let parts = Cut.of(text.trim(), separator: withSeparator)
 	if parts.before == "" or parts.before.contains(wordSeparator) then throw TypeError.notName(text.clone())
-	if not parts.after.isSome() 'plain'
+	if not parts.after.isWritten() 'plain'
 		for a in aliases 'aliases'
-			if a.name != parts.before or not a.brand.isSome() then continue 'aliases'
+			if a.name != parts.before or not a.brand.isWritten() then continue 'aliases'
 			var branded = try parseType(a.ty, aliases: aliases)
 			branded.brand = a.brand.clone()
 			return branded
@@ -171,12 +171,12 @@ end 'parseParam'
 // parseSignature reads `convention name Type`, the convention left out where it is let.
 function parseSignature(text String, aliases TypeAliases) returns Param throws TypeError
 	let first = Cut.of(text, separator: wordSeparator)
-	if not first.after.isSome() then throw TypeError.notParam(text.clone())
+	if not first.after.isWritten() then throw TypeError.notParam(text.clone())
 	var conv = letConvention.clone()
 	var label = first.before.clone()
 	var tyText = first.rest()
 	let second = Cut.of(tyText, separator: wordSeparator)
-	if second.after.isSome() and conventions.contains(first.before) 'convention'
+	if second.after.isWritten() and conventions.contains(first.before) 'convention'
 		conv = first.before.clone()
 		label = second.before.clone()
 		tyText = second.rest()
@@ -223,9 +223,9 @@ end 'sourceNameOf'
 // sourceType is a type of a row as a program writes it: a branded instance by the name of its typealias, which wears the
 // brand, Self by the owner's name, and an instance with its arguments in the order the cell writes them.
 function sourceType(t Types, owner String, ty TypeExpr) returns String
-	if ty.brand.isSome() 'branded'
+	if ty.brand.isWritten() 'branded'
 		for a in t.aliases 'aliases'
-			if tsv.sameText(a.brand, b: ty.brand) then return a.name.clone()
+			if a.brand.sameAs(ty.brand) then return a.name.clone()
 		end 'aliases'
 	end 'branded'
 	if ty.name == selfName then return sourceNameOf(t, key: owner)

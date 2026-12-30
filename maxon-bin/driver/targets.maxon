@@ -3,9 +3,7 @@
 
 // targetOrPanic is the compiler's target of that name, which the caller knows is one.
 function targetOrPanic(name String) returns ast.Target
-	let target = ast.targetNamed(name)
-	if not target.isSome() then panic("{name} is no target of the compiler")
-	return target.unwrap()
+	return try ast.targetNamed(name) otherwise panic("{name} is no target of the compiler")
 end 'targetOrPanic'
 
 // hostTarget is the target of the system the compiler runs on, which a compile with no --target is for.
@@ -25,7 +23,7 @@ union TargetRunner
 end 'TargetRunner'
 
 // RunnerChoice is the runner of a target's executables on the system the compiler runs on, or why there is none: no runner
-// exists here for the target, WSL would run it and its default distribution runs no program (Wsl.readiness), or the tool that
+// exists here for the target, WSL would run it and its default distribution runs no program (Wsl.requireReady), or the tool that
 // runs it is missing (toolMissing, which says how to install it). Where WSL runs the target's executables the runner is still to be
 // made, since its launcher is compiled for the run (madeRunner). A compiler that the seed built is unready too: it can start no
 // program through WSL (runnerOnWsl).
@@ -36,14 +34,14 @@ union RunnerChoice
 	wslUnready(problem String)
 	toolMissing(problem String)
 
-	// runner is the runner of a choice that needs nothing made: none where there is none, and none through WSL.
-	function runner() returns Option with TargetRunner
+	// runner is the runner of a choice that needs nothing made, which one through WSL is not.
+	function runner() returns TargetRunner throws Miss
 		return match self 'choice'
-			runs(runner) gives Option.some(runner.clone())
+			runs(runner) gives runner.clone()
 			throughWsl or
 			absent or
 			wslUnready or
-			toolMissing gives Option.none
+			toolMissing throws Miss.notFound
 		end 'choice'
 	end 'runner'
 
@@ -107,7 +105,7 @@ function runnerFor(target ast.Target) returns RunnerChoice
 	if target.arch == host.arch and target.system == host.system then return RunnerChoice.runs(TargetRunner.native)
 	if target.system == ast.TargetSystem.wasi 'wasm'
 		let search = try Process.environmentVariable(interp.pathVariable) otherwise ""
-		return wasmtimeRunner(project.findHome(), vendored: project.vendoredTool(wasmtimeName), search: search)
+		return wasmtimeRunner(project.findHome(), vendored: try VendoredTool.at(try project.vendoredTool(wasmtimeName)) otherwise VendoredTool.absent, search: search)
 	end 'wasm'
 	return match host.system 'host'
 		windows gives runnerOnWindows(target)
@@ -130,8 +128,14 @@ end 'runnerOnWindows'
 
 function runnerOnWsl(target ast.Target) returns RunnerChoice
 	if target.arch != ast.TargetArch.x64 then return RunnerChoice.absent
-	let problem = Wsl.readiness().problem()
-	if problem.isSome() then return RunnerChoice.wslUnready(problem.unwrap())
+	#if bootstrap(true)
+		let problem = Wsl.readiness().problem()
+		if problem.isSome() then return RunnerChoice.wslUnready(problem.unwrap())
+	#else
+		try Wsl.requireReady() otherwise (e) 'unready'
+			return RunnerChoice.wslUnready(e.message())
+		end 'unready'
+	#endif
 	return RunnerChoice.throughWsl(target.clone())
 end 'runnerOnWsl'
 
@@ -156,17 +160,36 @@ function runnerName(runner TargetRunner) returns String
 	end 'runner'
 end 'runnerName'
 
-// RunnerLaunch is what a run of an executable through a runner starts: its arguments, the launcher route that reaches its
-// program for the end of the run and the token that the frames of its launcher carry, both of which a run through WSL has and no
-// other, and the deadline of the run of the process the runner starts.
+// RunnerReach is how the end of a run reaches its program: on the host, or by the launcher route through WSL, whose launcher's
+// frames carry the token.
+union RunnerReach
+	host
+	throughWsl(route LauncherRoute, token String)
+
+	function isRouted() returns bool
+		return match self 'reach'
+			host gives false
+			throughWsl gives true
+		end 'reach'
+	end 'isRouted'
+
+	function token() returns String throws Miss
+		return match self 'reach'
+			host throws Miss.notFound
+			throughWsl(_, token) gives token.clone()
+		end 'reach'
+	end 'token'
+end 'RunnerReach'
+
+// RunnerLaunch is what a run of an executable through a runner starts: its arguments, how the end of the run reaches its program,
+// and the deadline of the run of the process the runner starts.
 type RunnerLaunch
 	var arguments as StringArray
-	var route as Option with LauncherRoute
-	var wslToken as Option with String
+	var reach as RunnerReach
 	var deadlineMs as Count
 
-	static function make(consumes arguments StringArray, consumes route Option with LauncherRoute, consumes wslToken Option with String, deadlineMs Count) returns RunnerLaunch
-		return RunnerLaunch{arguments: arguments, route: route, wslToken: wslToken, deadlineMs: deadlineMs}
+	static function make(consumes arguments StringArray, consumes reach RunnerReach, deadlineMs Count) returns RunnerLaunch
+		return RunnerLaunch{arguments: arguments, reach: reach, deadlineMs: deadlineMs}
 	end 'make'
 end 'RunnerLaunch'
 
@@ -214,8 +237,8 @@ end 'withoutModulePath'
 function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, forwarded StringArray, deadlineMs Count) returns RunnerLaunch
 	var launcher as String
 	match runner 'runner'
-		native then return RunnerLaunch.make(arguments.clone(), route: Option.none, wslToken: Option.none, deadlineMs: deadlineMs)
-		wasmtime then return RunnerLaunch.make(wasmtimeArguments(exe, arguments: arguments, forwarded: forwarded), route: Option.none, wslToken: Option.none, deadlineMs: deadlineMs)
+		native then return RunnerLaunch.make(arguments.clone(), reach: RunnerReach.host, deadlineMs: deadlineMs)
+		wasmtime then return RunnerLaunch.make(wasmtimeArguments(exe, arguments: arguments, forwarded: forwarded), reach: RunnerReach.host, deadlineMs: deadlineMs)
 		wsl(path) then launcher = path.clone()
 	end 'runner'
 	let (run, token) = wslRun(exe, launcher: launcher, arguments: arguments, deadlineMs: deadlineMs)
@@ -224,16 +247,16 @@ function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, fo
 		none gives deadlineMs
 		within(ms) gives ms as Count
 	end 'transport'
-	return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()), wslToken: Option.some(token.clone()), deadlineMs: transportMs)
+	return RunnerLaunch.make(run.arguments.clone(), reach: RunnerReach.throughWsl(run.route.clone(), token: token.clone()), deadlineMs: transportMs)
 end 'runnerLaunch'
 
 // programPath is how a program of runner spells a path of this host: through WSL by the mount of its drive in the distribution. A component
 // that wasmtime runs is given no directory of the host's, and so finds none.
-function programPath(hostPath String, runner TargetRunner) returns Option with String
+function programPath(hostPath String, runner TargetRunner) returns String throws Miss
 	return match runner 'runner'
-		native gives Option.some(hostPath.clone())
-		wasmtime gives Option.none
-		wsl gives Option.some(try Wsl.path(hostPath) otherwise panic("test: {hostPath} has no drive, which WSL would find it on"))
+		native gives hostPath.clone()
+		wasmtime throws Miss.notFound
+		wsl gives try Wsl.path(hostPath) otherwise panic("test: {hostPath} has no drive, which WSL would find it on")
 	end 'runner'
 end 'programPath'
 

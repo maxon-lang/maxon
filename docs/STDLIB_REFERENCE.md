@@ -41,7 +41,7 @@ end 'main'
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
 | [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, ByteSearch, Markdown |
-| [Collections](#array) | Array, ByteCopy, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
+| [Collections](#array) | Array, ByteCopy, List, Map, Set, Cell, Table, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, Link, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, CpuProfile |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL, PercentEncoding |
 | [Data](#json) | Json, Base64, Hex, Compression, Archives, Pem, Der, Key material, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
@@ -721,9 +721,9 @@ fence's tag means stays with each reader. A comment line is a line that opens wi
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `Markdown.commentAt(text String, at Count, until Count)` | `Option with MarkdownComment` | The comment that the line of `text` from byte `at` until byte `until` holds, or none when the line, with its trailing white space left out, does not start with `<!--`. |
+| `Markdown.commentAt(text String, at Count, until Count)` | `MarkdownComment` | Reads the line from byte `at` up to `until`, ignoring trailing white space. Throws `MarkdownError.noComment` unless the line starts with `<!--`. |
 | `Markdown.commentKey(body String)` | `String` | The word a comment's body starts with, before its first `:`, or the whole body when it has none, with the white space at both ends left out. |
-| `Markdown.commentValue(body String)` | `Option with String` | The text after the body's first `:`, with the white space at both ends left out, or none where the body has no `:`. A body that ends at its `:` holds the empty text, which is not none. |
+| `Markdown.commentValue(body String)` | `String` | The text after the body's first `:`, trimmed at both ends. A final `:` gives the empty string. A body without a `:` throws `MarkdownError.noValue`. |
 | `Markdown.commentText(body String)` | `String` | The comment line that holds `body`: `<!-- body -->`. |
 | `Markdown.commentOpener()` | `String` | What opens a comment, `<!--`. |
 | `Markdown.commentCloser()` | `String` | What closes a comment, `-->`. |
@@ -745,15 +745,14 @@ A `MarkdownComment` is what `commentAt` finds:
 | `body` | `String` | The text between `<!--` and the `-->` that ends the line, with the white space at both ends left out, so that `<!--  test: x -->` and `<!-- test: x<TAB>-->` read alike. Where the line has no `-->`, the rest of the line. |
 | `closed` | `bool` | Whether the line ends with `-->`. |
 | `opensCase()` | `bool` | Whether the comment is the marker that opens a spec case: its key is `test`. |
-| `caseName()` | `Option with String` | The name the marker gives its case: the text after its `test:`, or none where the marker has no `:`. |
+| `caseName()` | `String` | The text after the marker's `test:`, trimmed as by `Markdown.commentValue`. Throws `MarkdownError.noValue` if the marker lacks a `:`. |
 
 ```maxon
 function main() returns ExitCode
 	let line = "<!--  test: counts in order\t-->"
-	let found = Markdown.commentAt(line, at: 0, until: line.byteLength())
-	if not found.isSome() then return 1
-	let comment = found.unwrap()
-	print("{comment.body}|{comment.closed}|{comment.opensCase()}|{comment.caseName().unwrap()}\n")
+	let comment = try Markdown.commentAt(line, at: 0, until: line.byteLength()) otherwise return 1
+	let name = try comment.caseName() otherwise return 1
+	print("{comment.body}|{comment.closed}|{comment.opensCase()}|{name}\n")
 	print("{Markdown.commentText(Markdown.commentKey("env: A=1"))}\n")
 	return 0
 end 'main'
@@ -763,6 +762,13 @@ end 'main'
 test: counts in order|true|true|counts in order
 <!-- env -->
 ```
+
+### MarkdownError
+
+| `MarkdownError` case | Meaning |
+|---|---|
+| `noComment` | The line does not open with `<!--`. |
+| `noValue` | The comment body has no `:`. |
 
 ### MarkdownDocument
 
@@ -779,7 +785,7 @@ and lines are counted from 1.
 | `MarkdownDocument.scan(text String)` | `MarkdownDocument` | The structure of the document `text`. |
 | `blocks` | `Array with FencedBlock` | The document's fenced blocks, in text order. |
 | `cases` | `Array with SpecCase` | The spec cases of the `## Tests` section, in text order. |
-| `tests` | `Option with Count` | The line of the document's first `## Tests` heading, or none where it has none. |
+| `tests` | `TestsHeading` | Where the first `## Tests` heading stands. |
 | `loose` | `Array with PlacedComment` | The comment lines that no case holds: in the Tests section every one, and above it the markers of a case. |
 
 ```maxon
@@ -801,6 +807,13 @@ stdout|[]|6|8|false
 
 The file ends inside the `stdout` block, which is why its second line says `false`.
 
+### TestsHeading
+
+| `TestsHeading` case | Meaning |
+|---|---|
+| `missing` | The document has no `## Tests` heading. |
+| `at(line Count)` | The first such heading is on `line`, counting from 1. |
+
 ### FencedBlock
 
 A `FencedBlock`:
@@ -817,7 +830,14 @@ A `FencedBlock`:
 | `closeLine` | `Count` | The closing fence's line, or one past the document's last line when no line closes the block. |
 | `closed` | `bool` | Whether a line closes the block. |
 | `inCase` | `bool` | Whether the block belongs to a spec case. |
-| `inner` | `Option with Count` | The line of the first fence inside the block that has a tag and as many backticks as would close it, one its author meant to open a block of its own; none when the block holds none. |
+| `inner` | `InnerFence` | The first tagged fence inside the block with enough backticks to close it. |
+
+### InnerFence
+
+| `InnerFence` case | Meaning |
+|---|---|
+| `opensAt(line Count)` | Such a fence opens on `line`. |
+| `closedCleanly` | The block holds no such fence. Check `closed` separately to tell whether it has a closing fence. |
 
 ### SpecCase
 
@@ -1328,12 +1348,17 @@ apart from another's.
 ```maxon
 typealias NodeKey = int(0 to i64.max) implements TableKey
 
+union NextNode
+	last
+	link(key NodeKey)
+end 'NextNode'
+
 type Node
 	export var name as String
-	export var next as Option with NodeKey
+	export var next as NextNode
 
 	static function create(consumes name String) returns Self
-		return Self{name: name, next: Option.none}
+		return Self{name: name, next: NextNode.last}
 	end 'create'
 end 'Node'
 
@@ -1343,7 +1368,7 @@ function main() returns ExitCode
 	var nodes = Nodes.create()
 	let a = nodes.push(Node.create("a"))
 	let b = nodes.push(Node.create("b"))
-	nodes.get(a).next = Option.some(b)
+	nodes.get(a).next = NextNode.link(b)
 	nodes.set(b, value: Node.create("c"))
 	for k in nodes.keys() 'each'
 		print("{k}={nodes.get(k).name} ")
@@ -1376,6 +1401,8 @@ borrow of the table, so the body may push. Only a table makes one (**E3076**).
 - it is the variable of a `for` over the table's `keys()`;
 - `let key = try table.check(k) otherwise ...` gave it, and the failure leaves. Bind the result before passing it to `get`;
 - it is read out of the table's [owner](#the-owner-of-a-table);
+- a `match` or a conditional expression gives it, and each arm that gives a value gives a key of that table:
+  `let k = match link.next 'next'` with the arms `link(key) gives key` and `last gives panic("no next")`;
 - it is a parameter of a function whose parameters hold exactly one table of its key type.
 
 The last is a [precondition](LANGUAGE_REFERENCE.md#preconditions) that the function states with no clause of its own,
@@ -1389,8 +1416,8 @@ them. A clone is another table, whose keys `check` gives.
 
 ### The owner of a table
 
-A record with a `Table` field owns that table, and holds at most one table of each key type (**E3005**). Every key,
-`Option` of a key and `KeyRange` of that type that the record holds, in any field or element, is a key of its table. The
+A record with a `Table` field owns that table, and holds at most one table of each key type (**E3005**). Every key and
+`KeyRange` of that type in the record belongs to its table, including a key in a union payload, field or element. The
 compiler proves each at the store and knows it at the read:
 
 ```maxon
@@ -1471,46 +1498,6 @@ end 'main'
 
 ```stdout
 true false
-```
-
-## Option
-
-`Option with T` is a value that may be missing: `some(value)` holds one, `none` holds nothing. It is a union of the library, and a
-program's own `Option` hides it. Use it through an alias that names the element type.
-
-| Member | Returns | Description |
-|--------|---------|-------------|
-| `isSome()` | `bool` | Whether the option holds a value. |
-| `unwrap(consumes self)` | `T` | The value the option holds, which it gives up. Panics on `none`. |
-| `holds(value T)` | `bool` | Whether the option holds a value equal to `value`: false for `none`. `T` is `Equatable`. |
-
-```maxon
-union Option uses T
-	some(value T)
-	none
-end 'Option'
-```
-
-```maxon
-typealias MaybeCount = Option with Count
-
-function firstEven(numbers Array with Count) returns MaybeCount
-	for n in numbers 'each'
-		if n mod 2 == 0 then return MaybeCount.some(n)
-	end 'each'
-	return MaybeCount.none
-end 'firstEven'
-
-function main() returns ExitCode
-	let found = firstEven([3, 5, 8, 9])
-	let missing = firstEven([1, 3])
-	print("{found.isSome()} {missing.isSome()} {found.unwrap()}\n")
-	return 0
-end 'main'
-```
-
-```stdout
-true false 8
 ```
 
 ## FixedArray
@@ -2828,12 +2815,18 @@ The `ByteSource` and the `ByteStore` of an open file. One read gives at most 16 
 |--------|---------|--------|-------------|
 | `readSome(mutates self, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes of the file, an empty array at its end; a read that fails throws `StreamError.failed`. |
 | `size()` | `FileSize` | `StreamError` | The size the system gives for the file, which is 0 for one that it makes up as it is read (Linux's `/proc`). |
-| `openedSize()` | `Option with FileSize` | — | The size that a regular file had when it was opened, which costs no call into the system: a reader that has come to it needs no read that gives 0 to know that it is at the end. None for anything else, and for a file whose size the system gives as 0. |
+| `openedSize()` | `FileSize` | `FileSizeError` | The size of a regular file at open time, without a system call. Throws `notStated` for other files and whenever the system reported 0. |
 | `isAtEnd()` | `bool` | — | Whether `readSome` and `readInto` are known to have come to the end of the file, without a call into the system: a reader that asks needs no last read that gives 0. False where only such a read can tell. |
 | `readAt(mutates self, offset Count, most ReadCapacity)` | `ByteArray` | `StreamError` | Up to `most` bytes from `offset`, empty at or past the end, leaving what `readSome` gives next as it was. A file that has no offsets, a pipe or a socket, throws `StreamError.failed`. |
 | `readInto(mutates self, mutates buffer ByteArray, most Count = 16777216)` | `FileSize` | `StreamError` | Appends what comes next in the file to `buffer`, up to `most` bytes and no more than the room it has left (`capacity()` less `count()`), and gives how many: 0 at the end of the file, or where the buffer has no room. The buffer never grows, so one that is cleared and read into again costs no allocation. |
 | `readIntoAt(mutates self, offset Count, mutates buffer ByteArray, most Count = 16777216)` | `FileSize` | `StreamError` | Appends to `buffer` as `readInto` does, from `offset`, leaving what `readSome` and `readInto` give next as it was. A file that has no offsets throws `StreamError.failed`. |
 | `close(destructs self)` | — | `FileAccessError` | Closes the file. |
+
+### FileSizeError
+
+| `FileSizeError` case | Meaning |
+|---|---|
+| `notStated` | The file has no known positive size at open time. Read until `readSome` gives an empty array. |
 
 ### StdinSource
 
@@ -3395,7 +3388,7 @@ The interpreter runs the process's own handle and the signals the program sends 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `pid` | `Pid` | — | The process's id. |
-| `parent` | `Option with Pid` | — | Its parent's id, `none` for a process that the host gives no parent. |
+| `parent` | `ProcessParent` | — | The parent recorded in the process listing. |
 | `name()` | `borrowed String` | — | The name the host gives the executable. It views the listing's buffer and is valid while the entry lives; `.clone()` keeps it longer. |
 | `startTime()` | `Reading with Timestamp` | — | When the process started, in UTC. |
 | `cpu()` | `Reading with CpuTime` | — | The processor time the process has used. |
@@ -3405,6 +3398,17 @@ The interpreter runs the process's own handle and the signals the program sends 
 
 An entry is a value that is never refreshed and stays good after the call that gave it. The identity of a process is its id with its start
 time, since an id is used again once its process has ended.
+
+### ProcessParent
+
+| `ProcessParent` case | Meaning |
+|---|---|
+| `child(of Pid)` | The host gave the parent's id. |
+| `parentless` | The host gave no parent. |
+
+| Method | Returns | Description |
+|---|---|---|
+| `isChildOf(pid Pid)` | `bool` | `entry.parent.isChildOf(pid)` is true only for `child(pid)`. |
 
 ### ProcessError
 
@@ -3423,7 +3427,7 @@ or the signal a host has no number for.
 
 ### Reading with T
 
-A figure that a host may not give is a `Reading with T`, never a 0 and never an `Option`, because the cause stays:
+A `Reading with T` tells why a host could not give a figure, so a reading of 0 is unambiguous.
 
 | `Reading` case | Meaning |
 |----------------|---------|
@@ -4050,7 +4054,7 @@ deadline first sends the child SIGQUIT on Linux and macOS (to the child alone, n
 `Local\maxon-dump-<pid>` on Windows ([CLI reference](CLI_REFERENCE.md), exit codes), waits up to `ms` for it to exit, and
 then ends the tree as it would; the collected standard error holds the dump, and the run is still a `timeout`. A child that has
 exited by the deadline, and on Windows one that runs no Maxon scheduler, is not asked and gets no wait. `none` asks for no dump.
-A child that has a `launcherRoute` is asked through it instead: the route's command runs with the verb `dump`, and the wait begins
+A child with `launcherRoute` set to `through(route)` is asked through it instead: the route's command runs with the verb `dump`, and the wait begins
 once it has exited, so the dump of a Linux program that runs under WSL, where the child is `wsl.exe`, is asked of the program itself.
 
 | Method | Returns | Description |
@@ -4144,13 +4148,12 @@ names, and starts in the Windows working directory as WSL translates it.
 | `Wsl.executable()` | `Executable` | `wsl.exe`, by name. |
 | `Wsl.useUtf8Messages()` | — | Has every `wsl.exe` that this program starts from then on write its own messages to a pipe or a file in UTF-8, where it writes UTF-16 otherwise, by setting `WSL_UTF8=1` in this program's environment, which a child inherits. A `wsl.exe` that predates the variable ignores it. |
 | `Wsl.messageText(written)` | `String` | What `wsl.exe` itself wrote to a pipe or a file, given as its bytes. Bytes that start with a UTF-16 byte order mark or hold a zero byte, as no UTF-8 message does, are read as UTF-16LE, without the mark, where half of a surrogate pair and an odd last byte read as U+FFFD; any others are given as they are. |
-| `Wsl.maxonRun(program, launcher:, arguments:, ends:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`, under the launcher at `launcher`, a path of the same kind: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The launcher is a program built for x64 Linux that calls `Wsl.serveLaunch()` (below): one that does nothing else serves any program, and a program that calls it can be given as both paths. The launcher starts first, starts the program and ends as it ends (`runtime/README.md`, `linux_reaper.maxon`). WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them, as `ends` says ([`WslLauncherEnds`](#wsllauncherends)): with `atExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with the run's token, which `Wsl.leftRunning` takes out; with `atExitOrDeadline` it also holds the run's deadline, counted from the program's start inside Linux, and the Windows run takes `transportDeadline`, a backstop past it. Each call draws a token of its own from the system's random source, [`WslRun.token`](#wslrun), by which the route's asker finds this run's launcher and no other's, and which `Wsl.leftRunning` takes to read the run's frames. A `WslRun` is for one run: call `maxonRun` again for another. A `Configuration` takes the route as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the Windows run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended`, `survived`, or `refused` where Linux refused the launcher a signal, for the Linux tree. A launcher the command does not find has nothing below it to end, its program having exited, or has not started and is ended by WSL's hangup once it does: the end is complete, and no dump is asked. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. A start that the distribution's shell or the launcher refuses is framed with the token whatever `ends` says ([`WslStartFailure`](#wslstartfailure)), which `Wsl.leftRunning` reads. Throws `WslError.noDrive` where either path has no drive. |
+| `Wsl.maxonRun(program, launcher:, arguments:, ends:)` | `WslRun` | The run of the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`, under the launcher at `launcher`, a path of the same kind: its `arguments`, those of `wsl.exe`, and its `route`, the `LauncherRoute` that reaches the program's Linux tree (`WslRun`). The launcher is a program built for x64 Linux that calls `Wsl.serveLaunch()` (below): one that does nothing else serves any program, and a program that calls it can be given as both paths. The launcher starts first, starts the program and ends as it ends (`runtime/README.md`, `linux_reaper.maxon`). WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. The Linux processes are outside the tree of the Windows run of `wsl.exe`, so the launcher ends them, as `ends` says ([`WslLauncherEnds`](#wsllauncherends)): with `atExit`, once the program has ended, the launcher ends every process of the program's tree still running and writes a line of each at the end of the program's standard error, framed with the run's token, which `Wsl.leftRunning` takes out; with `atExitOrDeadline` it also holds the run's deadline, counted from the program's start inside Linux, and the Windows run takes `transportDeadline`, a backstop past it. Each call draws a token of its own from the system's random source, [`WslRun.token`](#wslrun), by which the route's asker finds this run's launcher and no other's, and which `Wsl.leftRunning` takes to read the run's frames. A `WslRun` is for one run: call `maxonRun` again for another. A `Configuration` takes `LauncherReach.through(run.route.clone())` as its `launcherRoute`, a `StreamingSubprocess` with `setLauncherRoute` and `runChildFedAfterLine` as `launcherRoute`, and the Windows run's deadline, its `RunEnd` and `endTree()` then run a second `wsl.exe` command with the verb `dump` or `end`: the program is sent SIGQUIT (its dump, within `dumpGrace`), or the whole tree below the launcher is ended and the command exits once it is, 0 when every process has ended, so that `endTree()` is `ended`, `survived`, or `refused` where Linux refused the launcher a signal, for the Linux tree. A launcher the command does not find has nothing below it to end, its program having exited, or has not started and is ended by WSL's hangup once it does: the end is complete, and no dump is asked. WSL's hangup to the launcher once `wsl.exe` has ended ends the tree only for a run that dies. A start that the distribution's shell or the launcher refuses is framed with the token whatever `ends` says ([`WslStartFailure`](#wslstartfailure)), which `Wsl.leftRunning` reads. Throws `WslError.noDrive` where either path has no drive. |
 | `Wsl.serveLaunch()` | — | Makes this program one that `maxonRun` can be given as its launcher. A process that `maxonRun`'s line or route started as a launcher serves there before `main` runs and ends there; in every process that reaches this call it returns at once. Only a program whose code reaches a call of it holds the launcher's code: any other, started as a launcher, exits 127 with a message that names the reserved argument. Only Linux has a launcher. |
 | `Wsl.leftRunning(stderr, token:)` | `WslLeftRunning` | Extracts the launcher's reports from standard error. The [result](#wslleftrunning) holds the program's output, the processes left running and any signal, timeout or start failure. `token` is the run's [`WslRun.token`](#wslrun). A frame runs from the last `@@maxon-spec@@!` on a line to a tab and the token at the end of that line. It may follow output on the same line. A frame with another token or no token stays in `stderr`. |
 | `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Such a program runs under no launcher, so it is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
-| `Wsl.readiness()` | `WslReadiness` | Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution, waits up to 5 minutes for it to exit, ends the probe's process tree (`wsl.exe` leaves `wslhost.exe` running in it) and judges how it ended with `readinessOf`. `unstarted(error)` when `wsl.exe` does not start or does not exit within the wait. |
-| `Wsl.readinessOf(status)` | `WslReadiness` | What a probe's end says: `ready` for an exit with 0, and `noDistribution(status)` for any other end, as `wsl.exe` exits on a host with no distribution installed. |
-| `WslReadiness.problem()` | `Option with String` | Why WSL runs no program, or none for `ready`: with the fix (`wsl --install`, or `wsl --install -d Ubuntu` and starting it once), but for a probe that its deadline ended, which is slow or hangs. |
+| `Wsl.requireReady()` | — | Runs `/bin/true` in the default distribution, waits up to 5 minutes, ends the probe's process tree (including `wslhost.exe`) and checks the result with `requireReadyOf`. Throws `WslUnready.unstarted(error)` on a failed start or wait. |
+| `Wsl.requireReadyOf(status TerminationStatus)` | — | Accepts a probe that exited with 0. Throws `WslUnready.noDistribution(status)` for any other end. |
 | `Wsl.path(windowsPath)` | `String` | The path in WSL of a Windows path with a drive: `C:\dir\file` becomes `/mnt/c/dir/file`, with the drive letter in lower case and each `\` a `/`. Throws `WslError.noDrive` when the path does not start with a drive letter and a colon. |
 
 A launcher of any program is this one, built with `maxon build --target=x64-linux`:
@@ -4171,7 +4174,7 @@ function main() returns ExitCode
 	let run = try Wsl.maxonRun("C:\\out\\app", launcher: "C:\\out\\launcher", arguments: args, ends: WslLauncherEnds.atHangup) otherwise return 1
 	var config = Configuration.create(Wsl.executable(), deadline: 60000)
 	config.arguments = run.arguments.clone()
-	config.launcherRoute = Option.some(run.route.clone())
+	config.launcherRoute = LauncherReach.through(run.route.clone())
 	let result = try config.run() otherwise return 1
 	return match result.status 'status'
 		exited(code) gives try code as ExitCode otherwise 1
@@ -4234,9 +4237,23 @@ What `Wsl.leftRunning` found in the standard error of a program whose tree WSL's
 | `stderr` | `String` | The program's standard error without the launcher's frames. |
 | `left` | `DescendantProcessArray` | Each process the launcher ended once the program had ended. |
 | `timedOut` | `bool` | Whether the launcher ended the program's tree at the deadline it holds (`WslLauncherEnds.atExitOrDeadline`). |
-| `startFailure` | `Option with WslStartFailure` | Why the program did not start, where it did not: the frame of the refusal that carries the run's token, written by the shell or the launcher alone. A program that exits 126 or 127 itself has none. |
-| `signal` | `Option with Count` | The Linux signal that ended the program, reported by `atExit` or `atExitOrDeadline`. An ordinary exit, a refused start and a timeout have no signal frame. |
-| `WslLeftRunning.create(stderr String, left DescendantProcessArray, timedOut bool, startFailure Option with WslStartFailure, signal Option with Count = Option.none)` | `WslLeftRunning` | Constructs the report. The signal defaults to `none`. |
+| `start` | `WslStart` | Whether the shell or launcher reported a refusal with this run's token. |
+| `signal` | `WslEndSignal` | What `atExit` or `atExitOrDeadline` reported about the signal that ended the program. |
+| `WslLeftRunning.create(stderr String, consumes left DescendantProcessArray, timedOut bool, start WslStart, signal WslEndSignal = WslEndSignal.unreported)` | `WslLeftRunning` | Constructs the report. |
+
+### WslStart
+
+| `WslStart` case | Meaning |
+|---|---|
+| `started` | No refusal frame. A program that exits 126 or 127 itself counts as started. |
+| `refused(failure WslStartFailure)` | The shell or the launcher reported why it could not start the program. |
+
+### WslEndSignal
+
+| `WslEndSignal` case | Meaning |
+|---|---|
+| `unreported` | No signal frame, as on an ordinary exit, a refused start or a timeout. |
+| `reported(number Count)` | The Linux signal that ended the program. |
 
 ### WslStartFailure
 
@@ -4254,20 +4271,16 @@ in the standard error before the frame, and the errno is not known to it. It say
 nothing, or what it names cannot be executed. It is Linux's number (`LinuxErrno`), not an `OsErrorCode`, which is Windows' code. Each is a frame with the run's token written by the one that refused, so a program that
 exits 126 or 127 itself is a program that ran.
 
-### WslReadiness
+### WslUnready
 
-```maxon
-union WslReadiness
-	ready
-	unstarted(error MxSubprocessError)
-	noDistribution(status TerminationStatus)
-end 'WslReadiness'
-```
+| `WslUnready` case | Meaning |
+|---|---|
+| `unstarted(error MxSubprocessError)` | The probe could not start or finish, for example when `wsl.exe` is missing or the wait timed out. |
+| `noDistribution(status TerminationStatus)` | The probe ran and failed, as on a host with no distribution installed. |
 
-What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program. `ready` is a probe that exited 0;
-`unstarted(error)` is a probe that did not run to its end, because `wsl.exe` did not start (WSL is not installed) or ran past the
-probe's deadline; `noDistribution(status)` is a probe `wsl.exe` ran and that did not exit with 0, as on a host with no
-distribution installed. `WslReadiness.problem()` ([Wsl](#wsl)) gives the fix.
+| Method | Returns | Description |
+|---|---|---|
+| `message()` | `String` | Explains the failure. Suggests installing WSL (`wsl --install`) or installing and starting a distribution (`wsl --install -d Ubuntu`). A timeout reports a slow or hung probe. |
 
 ### WorkingDirectory
 
@@ -4301,8 +4314,8 @@ assign the fields you need, then run it. `ms` is the run's deadline, a `WaitDead
 | `standardError` | `OutputDestination` | `collect` up to 16 MiB |
 | `deadline` | `WaitDeadlineMs` | as given |
 | `dumpGrace` | [`WaitDeadline`](#waitdeadline) | `none` |
-| `launcherRoute` | `Option with` `LauncherRoute` | `none` |
-| `runEnd` | `Option with` [`RunEnd`](#runend)`.handle` | `none` |
+| `launcherRoute` | [`LauncherReach`](#launcherreach) | `direct` |
+| `runEnd` | [`RunEndBinding`](#runendbinding) | `unbound` |
 | `endsTreeAtExit` | `bool` | `false` |
 | `platformOptions` | `PlatformOptions` | `PlatformOptions.defaults()` |
 
@@ -4335,6 +4348,13 @@ Knobs that only one OS reads. On Windows a child shares this program's console, 
 | `windowsCreateNewProcessGroup` | `bool` | Makes the child lead a process group of its own on Windows. |
 | `PlatformOptions.defaults()` | `PlatformOptions` | Both fields false. |
 
+### LauncherReach
+
+| `LauncherReach` case | Meaning |
+|---|---|
+| `direct` | Reach the child through its own process. |
+| `through(route LauncherRoute)` | Use the route to request a dump or end the program's tree before ending the transport. |
+
 ### LauncherRoute
 
 How a run reaches the program of a child whose own process is only the transport to where the program runs (`wsl.exe` for a Linux
@@ -4358,12 +4378,19 @@ which comes after the process has left the job's count. What still runs at the b
 | `arguments` | `StringArray` | Its arguments, before the verb. |
 | `LauncherRoute.create(executable Executable, arguments StringArray)` | `LauncherRoute` | Takes both. |
 
+### RunEndBinding
+
+| `RunEndBinding` case | Meaning |
+|---|---|
+| `unbound` | No `RunEnd` controls this run. |
+| `bound(runEnd RunEnd.handle)` | The service can end this run as its deadline would. |
+
 ### RunEnd
 
 `RunEnd` is a service, the end of a run that its caller asks for, as Go's `context` is for `exec.CommandContext`.
 `spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends with `stop()`, and its
-`handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd`, and `runChildFedAfterLine`
-takes as `runEnd`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
+`handle`. Wrap the handle in `RunEndBinding.bound(handle)` for `Configuration.runEnd`, `StreamingSubprocess.setRunEnd`
+or the `runEnd` argument of `runChildFedAfterLine`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
 the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, the run's own ends of the child's pipes are closed once the run has read every byte they held at the end (so a process outside the tree that holds them, on macOS one the child started, which leads a group of its own, does not hold the run, and nothing the child wrote before the end is lost), and `run()` throws `timeout` or
 `treeNotEnded` carrying what the child had written (a `StreamingSubprocess`'s `wait` throws them too, and a fed child run reports
 `ChildEnd.deadline`). The error carries the time the run took: `run()`'s duration, and for a `wait` the time that wait took,
@@ -4473,7 +4500,7 @@ What a run that collected its output gives. It has public fields and a factory.
 | `pid` | `Pid` | The child's process id, for display: the run reaped the child by the time it returned, so the id may name another process and is never opened |
 | `durationMs` | `DurationMs` | Wall time the run took |
 | `usage` | `ProcessUse` | What the child used, as the reap that took it measured it: its processor time and its peak resident memory, each `unsupported` where the system gave none |
-| `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`, or the wait for the tree of a run with a `launcherRoute`: [LauncherRoute](#launcherroute)) |
+| `exitTreeEnd` | `ExitTreeEnd` | What the end of the tree at the child's exit did (`Configuration.endsTreeAtExit`, or the wait for the tree of a run with `launcherRoute` set to `through(route)`: [LauncherRoute](#launcherroute)) |
 | `succeeded()` | `bool` | Exited with code 0 |
 
 ### TerminationStatus
@@ -4493,7 +4520,7 @@ with the code. A Windows process is always `exited`: one that ended abnormally w
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `isSuccess()` | `bool` | True for `exited(0)`. |
-| `exitCode()` | `Option with ExitInt` | The code the process exited with, `none` for one that a signal ended. |
+| `exitedWith(code ExitInt)` | `bool` | True only for `exited(code)`. To read the code or signal number, `match` the status. |
 | `description()` | `String` | `exited with 3`, or `ended by signal 9 (SIGKILL)`, with the signal's name where the host has one for its number. |
 
 An interpolation of a status writes the name of its case alone, since it writes a union itself.
@@ -4791,8 +4818,8 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, and otherwise `left` with what is left ([TreeLeft](#treeleft)): `survived` when a process of the tree was seen to run on after those five seconds, `refused(osError)` when part of the tree runs because the system refused a signal of the end, and `unconfirmed(reason)` when nothing can say that the tree has ended: the time for the end passed before it was done, its processes could not all be listed, the kill was refused and no wait saw the child end within those five seconds, the handle is released, or, on Linux, the run's reaper was ended from outside before it: such an end ends the child and what descends from it, and a process of the tree whose parent had ended may run on. An end that left part of the tree running may be asked for again: it ends what is left, within a bound of its own, and its answer takes the place of the earlier one. A tree that has ended is ended once. |
 | `endAtDeadline()` | `TreeEnd` | — | Ends the child's run as a deadline the caller keeps ends it: the whole tree, as `endTree()` ends it, and each output stream with what its pipe holds, so a read parked on it returns. Where the child had exited by then, a stream whose pipe a process other than the child still held is held: its read gives what the pipe held and then throws `StreamError.outputHeld`; otherwise every stream reads to its end. Answers what `endTree()` answers. A read parks until its pipe ends or its run does, which this, `endTree()`, a `RunEnd`, a `wait` deadline and `release()` make; the child's exit alone ends no read. |
 | `setDumpGrace(grace WaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
-| `setLauncherRoute(route Option with LauncherRoute)` | — | `MxSubprocessError` | Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree()` reach the child's program through it, the dump asked within the grace and the tree below the program's launcher ended before the child's own process. Throws what starting the route's command would. Nothing after `release()`. |
-| `setRunEnd(runEnd Option with RunEnd.handle)` | — | `MxSubprocessError` | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. Throws `ioFailed` where a task's coroutine is cancelled and a `RunEnd` is behind on its messages: the child runs on, and the `RunEnd` of `runEnd` does not end it; the one the child had may hold it still. |
+| `setLauncherRoute(route LauncherReach)` | — | `MxSubprocessError` | `through(route)` sends dump and end requests through the launcher before ending the transport. Throws what starting the route's command would for a missing program name or a NUL. `direct` removes the route and lets `endsTreeAtExit` govern the child's exit. The call waits for any end of the tree in progress. Does nothing after `release()`. |
+| `setRunEnd(mutates self, runEnd RunEndBinding)` | — | `MxSubprocessError` | `unbound` removes the binding. `bound(handle)` binds the run to that [`RunEnd`](#runend). Its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. Throws `ioFailed` where a task's coroutine is cancelled and a `RunEnd` is behind on its messages: the child runs on, and the `RunEnd` of `runEnd` does not end it; the one the child had may hold it still. |
 | `usage()` | `ProcessUse` | — | What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the most memory it had committed. It is known once `wait` or `pollExit` has taken the child's status; every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status nothing takes. |
 | `details()` | `ProcessDetails` | `ProcessError` | What the host says of the child now, as `ProcessHandle.details` does of any process. Throws `notFound` once the child is released, and once a `wait` or a poll has taken its status, which lets go of it (`wait`). |
 | `hasEnded()` | `bool` | `ProcessError` | Whether the child has ended, as `ProcessHandle.hasEnded` answers for any process: true once it has, whether or not it has been waited for. It reaps nothing and kills nothing. Throws `notFound` once the child is released. |
@@ -5045,7 +5072,7 @@ output.
 
 | Function | Returns | Throws | Description |
 |----------|---------|--------|-------------|
-| `runChildFedAfterLine(exe Executable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs WaitDeadlineMs, anchor String, feed String, dumpGrace WaitDeadline = WaitDeadline.none, runEnd Option with RunEnd.handle = Option.none, endsTreeAtExit bool = false, launcherRoute Option with LauncherRoute = Option.none)` | `FedChildOutcome` | `MxSubprocessError` | Runs a child, reads its lines, writes `feed` and a newline to its stdin once a line of its stdout is `anchor`, and ends the run at the child's exit, at `deadlineMs`, or where a `RunEnd` ends it (where `runEnd` holds one). All the child wrote is read once it has exited; a process other than the child that still holds a pipe of its output then fails the run as `FedChildOutcome.outputHeld`, and a deadline, a failed wait or an exit taken elsewhere ends the run without it. `dumpGrace`, `launcherRoute` and `endsTreeAtExit` are those of `Configuration`. Throws what `setRunEnd` throws, `ioFailed` where the child exited 0 and the system refused a write of its input or a read of one of its outputs, and `ioFailed` where its coroutine is cancelled while it waits; the child then runs on. |
+| `runChildFedAfterLine(exe Executable, argv StringArray, workingDirectory WorkingDirectory, environment Environment, deadlineMs WaitDeadlineMs, anchor String, feed String, dumpGrace WaitDeadline = WaitDeadline.none, runEnd RunEndBinding = RunEndBinding.unbound, endsTreeAtExit bool = false, launcherRoute LauncherReach = LauncherReach.direct)` | `FedChildOutcome` | `MxSubprocessError` | Runs a child, reads its lines, writes `feed` and a newline to its stdin once a line of its stdout is `anchor`, and ends the run at the child's exit, at `deadlineMs`, or where a `RunEnd` ends it (where `runEnd` holds one). All the child wrote is read once it has exited; a process other than the child that still holds a pipe of its output then fails the run as `FedChildOutcome.outputHeld`, and a deadline, a failed wait or an exit taken elsewhere ends the run without it. `dumpGrace`, `launcherRoute` and `endsTreeAtExit` are those of `Configuration`. Throws what `setRunEnd` throws, `ioFailed` where the child exited 0 and the system refused a write of its input or a read of one of its outputs, and `ioFailed` where its coroutine is cancelled while it waits; the child then runs on. |
 
 ### HeldStreams
 
@@ -5161,10 +5188,10 @@ either.
 
 | Function | Returns | Throws | Description |
 |----------|---------|--------|-------------|
-| `ownEntryAfterSweep(parent FilePath, prefix String, mutates problems StringArray, tail Option with String = Option.none, removal EndedRemoval = ...)` | `FilePath` | — | The path of this process's entry of `prefix` in `parent`, `-<tail>` added where `tail` holds one. It first removes, with `removal` (by default `Directory.removeTree`), every entry of `prefix` there, with or without a tail, whose process of this pid space has ended, and adds a sentence to `problems` for each it could not remove and where `parent` cannot be listed. It makes nothing and never waits on a process. |
+| `ownEntryAfterSweep(parent FilePath, prefix String, mutates problems StringArray, tail OwnEntryTail = OwnEntryTail.untailed, removal EndedRemoval = ...)` | `FilePath` | — | The path of this process's entry of `prefix` in `parent`, with `-<text>` added for `tailed(text)`. It first removes, with `removal` (by default `Directory.removeTree`), every entry of `prefix` there, with or without a tail, whose process of this pid space has ended, and adds a sentence to `problems` for each it could not remove and where `parent` cannot be listed. It makes nothing and never waits on a process. |
 | `ownEntryName(prefix String, tail String)` | `String` | — | The name of this process's entry of `prefix` ended by `-` and `tail`, `<prefix><space>-<pid>-<tail>`, for an entry that stays after its process ends and that no sweep of `prefix` removes, as a cache's segment. |
 | `entryNameOf(prefix String, pid Pid)` | `String` | — | The name of the entry of `prefix` that process `pid` of this pid space makes, `<prefix><space>-<pid>`, with no tail: what a process looks for, or plants, under the id of another one, a child or an ended one. |
-| `entryTail(name String, prefix String)` | `Option with String` | — | The tail of `name`, an entry `<prefix><space>-<pid>-<tail>` of any pid space, which its maker chose (`ownEntryName`): none for a name with no tail, and for one that is no entry of `prefix`. |
+| `entryTail(name String, prefix String)` | `String` | `EntryNameError` | The tail of `<prefix><space>-<pid>-<tail>` in any pid space. Throws `untailed` if the entry lacks a tail and `otherPrefix` if the name is no entry of `prefix`. |
 | `ownerHasEnded(name String, prefix String)` | `bool` | — | Whether the process of this pid space that made `name`, an entry of `prefix` with or without a tail, has ended: false for an entry of another space, or one named otherwise, whose end this process cannot judge. |
 | `ownerState(name String, prefix String)` | `OwnerState` | — | What this process knows of the process that made `name`, an entry of `prefix` with or without a tail: `unjudged` for an entry of another space, or one named otherwise, which `ownerHasEnded` does not tell apart from one whose process runs. |
 | `sweepEndedEntries(parent FilePath, mutates problems StringArray, removal EndedRemoval = ...)` | — | — | Removes, with `removal`, every entry of `parent`, under whatever prefix, that names a process of this pid space which has ended, and adds a sentence to `problems` for each it could not remove and where `parent` cannot be listed. It is for a parent that ended processes of its own, in a directory none of whose entries is to outlive the process it names. |
@@ -5207,6 +5234,20 @@ The names of this process's files beside one target, which `besideOf` alone make
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `path(role BesideRole)` | `FilePath` | This process's file of `role` beside the target. |
+
+### OwnEntryTail
+
+| `OwnEntryTail` case | Meaning |
+|---|---|
+| `untailed` | End the name at the process id. |
+| `tailed(text String)` | Append a hyphen and `text` after the process id. |
+
+### EntryNameError
+
+| `EntryNameError` case | Meaning |
+|---|---|
+| `otherPrefix` | The name fails to identify an entry of the given prefix. |
+| `untailed` | The entry ends at the process id. |
 
 ### OwnerState
 
@@ -5445,7 +5486,7 @@ another wait since) or `cancelled` (the waiting coroutine was cancelled).
 | `wait(budgetMs DebuggeeWaitMs, target TraceWaitTarget)` | `TraceReport` | — | Wait up to `budgetMs` for the target's next report and take it: `TraceWaitTarget.process(id)`, any thread of process `id`, or `TraceWaitTarget.thread(id)`, that thread alone. The reports come in the order the kernel gave them, and each tracer of a program gets those of its own processes. The answer is `nothing` at once where nothing of the target is traced. A cancel does not end the wait. |
 | `awaitReport(budgetMs DebuggeeWaitMs, target TraceWaitTarget)` | `bool` | — | Wait as `wait` does until a report of the target has come, and leave it for the next `wait`, so that a wait that lost an `awaitAny` has lost no report. False where none came, and at once where the coroutine is cancelled. |
 | `reportArrival(target TraceWaitTarget)` | `Promise with bool` | — | A coroutine that parks until a report of the target waits to be read, and takes none: `wait(0, ...)` takes it, and a wait made before that answers again. True once one does, false where nothing of the target is traced or the coroutine is cancelled. The trace may be used while it is parked. A wait that another member of an `awaitAny` beat stays parked: keep its promise and await it again. End it before `close()`. |
-| `executedAs(thread DebuggeeThreadId)` | `Option with DebuggeeThreadId` | — | Where the stopped `thread` stands at its process's `execve`, the id that the thread which made it had before; `none` at any other stop. The kernel ends the other threads of the process, and the one that made the call goes on under the process's id. |
+| `executedAs(thread DebuggeeThreadId)` | `DebuggeeThreadId` | `DebuggeeError.unreadable` | Where the stopped `thread` stands at its process's `execve`, the id that the thread which made it had before. Throws `unreadable` at any other stop, and where a kill has taken `thread` from there since its report. The kernel ends the other threads of the process, and the one that made the call goes on under the process's id. |
 | `resume(thread DebuggeeThreadId, signal DebuggeeSignal, stepping bool)` | `bool` | — | Continue the thread, or single-step it when `stepping`, delivering `signal`; 0 resumes it silently. True too where a kill, as that of another thread's `execve`, has taken the thread from the stop that was read last: what came of it, its end at the latest, is still to be reported. False for a thread that runs, and for one that another OS thread traces. |
 | `detach(thread DebuggeeThreadId, signal DebuggeeSignal)` | `bool` | — | Stop tracing the stopped thread, delivering `signal`. False where it stands at no stop: one that a kill has taken from its stop stays traced, and its end is still to be reported. |
 | `cloneChild(parent DebuggeeThreadId)` | `DebuggeeThreadId` | `DebuggeeError.unreadable` | The id of the thread `parent` started, read while `parent` is stopped at the `cloneEvent` that reported it; `unreadable` at any other stop, and where a kill has taken `parent` from there since. The kernel has traced that thread since its birth, and may report its first stop, or its end, before the `cloneEvent`. |
@@ -5590,7 +5631,7 @@ hold. `close()` does the same early.
 | `suspend()` | `bool` | — | Hold every thread of the task until `resume`, `close()` or the drop; a task held already stays held as it is. False where the task has ended. |
 | `resume()` | `bool` | — | Let the task go: the hold `suspend` made, or where there is none, the suspension a traced child starts in. False where the task has ended. |
 | `threads()` | `MachThreadArray` | — | The task's threads now; the kernel's list is given back. |
-| `identity(thread MachThread)` | `Option with MachThreadIdentity` | — | The thread's `threadId`, unique while the system runs, and `threadHandle`, the base of its thread-specific data (0 until libpthread has started it); none for a thread that has ended. A thread is named by its id across exceptions: its port's name may change once no right to it is held. |
+| `identity(thread MachThread)` | `MachThreadIdentity` | `DebuggeeError.unreadable` | The thread's `threadId`, unique while the system runs, and `threadHandle`, the base of its thread-specific data (0 until libpthread has started it). Throws `unreadable` for a thread that has ended. A thread is named by its id across exceptions: its port's name may change once no right to it is held. |
 | `suspendThread(thread MachThread)` | `bool` | — | Hold one thread apart from the task until `resumeThread`, `close()` or the drop; a thread held already stays held as it is. False for a thread that has ended. |
 | `resumeThread(thread MachThread)` | `bool` | — | Let a thread `suspendThread` holds go; false where it holds none. |
 | `state(thread MachThread, flavor MachStateFlavor)` | `MachRegisterWords` | `DebuggeeError.unreadable` | The thread's registers of the flavor, as words: `general` (`ARM_THREAD_STATE64`: `x0` to `x28`, `fp`, `lr`, `sp`, `pc`, then `cpsr`), `vector` (`ARM_NEON_STATE64`: `v0` to `v31`, two words each, then `fpsr` and `fpcr`) or `debug` (`ARM_DEBUG_STATE64`, `mdscr_el1` last). |
@@ -5600,7 +5641,7 @@ hold. `close()` does the same early.
 | `writeCode(address DebuggeeAddress, content ByteArray)` | — | `DebuggeeError.unwritable` | Write `content` over code or writable data. A page that takes the write as it is, as data does, is written so; a page of code becomes a private writable copy, is written, is made executable again, and the instruction caches over it are flushed; the task is held meanwhile, since the page cannot be run while it is writable, and runs on if it ran. Only code and writable data may be written. |
 | `claimExceptions()` | — | `MachError.unclaimed` | Have the task raise its bad accesses, bad instructions, arithmetic and software exceptions and breakpoints to a port this process receives on, keeping the ports it replaces. The claim holds a right of its own to the task. |
 | `exceptionPorts()` | `MachExceptionHandlerArray` | — | The task's handlers of those exceptions now, the claim's port while it holds them; none for a task that has ended. |
-| `receive(budgetMs DebuggeeWaitMs)` | `Option with MachException` | — | Wait up to `budgetMs` for an exception; 0 takes only one already raised. Its thread stays stopped until `reply`. |
+| `receive(budgetMs DebuggeeWaitMs)` | `MachException` | `MachError` | Wait up to `budgetMs` for an exception; 0 takes only one already raised. Its thread stays stopped until `reply`. Throws `unclaimed` without a claim and `budgetSpent` if no exception arrives in time. |
 | `exceptionArrival()` | `Promise with MachExceptionArrival` | — | A coroutine that parks until an exception waits to be received, and takes none: `receive(0)` takes it, and a wait made before that says `queued` again. It holds nothing of the task, which may be used, and its claim ended, while it is parked. A wait that another member of an `awaitAny` beat stays parked: keep its promise and await it again. One wait of a claim may be parked at a time. A task with no claim says `released` at once. |
 | `reply(exception MachException, handled bool)` | `bool` | — | Answer the exception: `handled` resumes its thread as the debugger left it; otherwise the exception is handed on and the program gets its signal. False when the answer could not be sent. |
 | `releaseExceptions()` | — | — | End the claim, if there is one: the exception ports it replaced are put back and every right of the claim given back, while the task stays held. An exception raised to the claim and not yet received is handed on. A wait of `exceptionArrival` parked on the claim ends with `released`, and the call waits until it has left. |
@@ -5626,13 +5667,14 @@ enum MachError implements Error
 	notAttachable
 	noScratch
 	unclaimed
+	budgetSpent
 end 'MachError'
 ```
 
-Why `MachTask.attach` or `claimExceptions()` failed: `notAttachable` (the system refused the task, as `notAttachable()` words
-it, or the process is the caller's own), `noScratch` (no
-pages for the scratch region or the table of holds could be reserved) or `unclaimed` (the task's exception ports could not be set, because the program
-has ended).
+Why `MachTask.attach`, `claimExceptions` or `receive` failed. `notAttachable` means the system refused the task or the
+caller asked for its own task. `noScratch` means the system could not reserve pages for the scratch region or the table
+of holds. `unclaimed` means the task's exception ports could not be set or `receive` had no claim to use.
+`budgetSpent` means the wait expired without an exception.
 
 ### MachStateFlavor
 
@@ -6514,8 +6556,8 @@ A dropped body takes the `Content-Type`, `Content-Encoding`, `Content-Language` 
 
 `Location` is resolved against the URL of the request that it answered, and a fragment it lacks is taken from that URL.
 A byte that its path, query or fragment cannot hold as it is, such as a space, `|` or one that is not ASCII, is
-percent-encoded. `response.url()` is the URL that answered;
-a relative `Location` keeps the user name and password of your URL in it, so print it with care where yours has them.
+percent-encoded. For a response from a server, `response.answerer()` gives `server(url)` with the final URL.
+A relative `Location` keeps the user name and password of your URL in it, so print it with care where yours has them.
 
 A redirect from `http` to `https` is followed, under `tls`. One from `https` to `http` never is: a program that wants it
 takes the redirect with `returned` and makes the request itself.
@@ -6558,9 +6600,9 @@ function fetchFrom(url String) returns String
 			bodyTooLarge gives error.name
 		end 'which'
 	end 'failed'
-	let from = match response.url() 'answered'
-		some(answering) gives answering.toString()
-		none gives url.clone()
+	let from = match response.answerer() 'answered'
+		server(answering) gives answering.toString()
+		program gives url.clone()
 	end 'answered'
 	return "{response.statusCode().number()} from {from}"
 end 'fetchFrom'
@@ -6843,7 +6885,14 @@ end 'HttpProxyError'
 | `headers()` | `HttpHeaders` | |
 | `body()` | `String` | |
 | `header(name String)` | `String` | Throws `HttpError` when absent. |
-| `url()` | `Option with URL` | The URL that answered, which after a redirect is not the one you asked for; `none` for a response that a program made. |
+| `answerer()` | `HttpAnswerer` | Who supplied this response. |
+
+### HttpAnswerer
+
+| `HttpAnswerer` case | Meaning |
+|---|---|
+| `program` | The program constructed the response. |
+| `server(url URL)` | The server at `url` answered. After a redirect this is the final URL. |
 
 ### HttpHeaders
 
@@ -7179,7 +7228,7 @@ A request's head, over its bytes: the handler reads it from `exchange.request`.
 | `expectsContinue` | `bool` | Whether the request asked to be told to send its body. |
 | `target()` | `String` | The request target, as it was sent. |
 | `fieldCount()`, `fieldName(at)`, `fieldValue(at)` | `Count`, `HttpFieldName`, `HttpFieldValue` | The field lines in the order they came, walked with `for i in 0 upto head.fieldCount()`; nothing is allocated until a name or value is asked for. |
-| `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. `Host` is the authority of an absolute-form target. |
+| `field(name HttpFieldName)` | `String` | The values of matching lines joined by `, `. Matches names without regard to case. `Host` is the authority of an absolute-form target. Throws `HttpFieldError.absent` if the field is missing. |
 | `hasField(name HttpFieldName)` | `bool` | Whether the head has a field of that name; allocates nothing. |
 
 ### BodyFraming
@@ -7192,17 +7241,6 @@ union BodyFraming
 	length(bytes Count)
 	chunked
 end 'BodyFraming'
-```
-
-### FieldLookup
-
-What looking a field up found: its value, the values of its lines joined by `, ` where it has several, or nothing.
-
-```maxon
-union FieldLookup
-	found(value String)
-	absent
-end 'FieldLookup'
 ```
 
 ### HeadParse
@@ -7364,12 +7402,13 @@ between clients.
 
 ### HttpFieldError
 
-Why a part of an answer cannot be made.
+Why a field could not be made or read.
 
 ```maxon
 enum HttpFieldError implements Error
 	invalidName
 	invalidValue
+	absent
 end 'HttpFieldError'
 ```
 
@@ -7377,6 +7416,7 @@ end 'HttpFieldError'
 |------|---------|
 | `invalidName` | A field's name holds a byte that is no token's (RFC 9110 section 5.1), or none. |
 | `invalidValue` | A field's value holds a control byte other than a tab (RFC 9110 section 5.5), or a `Host` is not a host and an optional port (section 7.2). |
+| `absent` | `RequestHead.field` found no field of that name. |
 
 ### HttpFieldName
 
@@ -8478,7 +8518,7 @@ An `ArchiveFile` is a tar archive, a `.tar.gz` file or a zip file, open: an
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last. Content of the entry before that `readContent` has not given is passed over. |
+| `next()` | `EntryOrEnd` | `ArchiveError` | The next entry, or `ended` after the last. Content of the entry before that `readContent` has not given is passed over. |
 | `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. |
 | `close()` | — | — | Close the file. |
 
@@ -8627,10 +8667,6 @@ a reader or a writer apart from the entry.
 | `permissions` | field, `FilePermissions` | Read, write and execute for the owner, the group and others, always as `bits`: those of `create` where the archive keeps none. |
 | `modifiedTime` | field, `Timestamp` | When the entry's content was last changed, as the archive says. |
 
-| Type | Definition |
-|------|------------|
-| `MaybeArchiveEntry` | `Option with ArchiveEntry`: an entry, or `none` |
-
 ```maxon
 function main() returns ExitCode
 	let entry = ArchiveEntry.create(ArchivePath from "bin/tool", kind: ArchiveEntryKind.file(5), permissions: FilePermissions.bits(0o755))
@@ -8666,6 +8702,13 @@ end 'ArchiveEntryKind'
 | `hardLink(target)` | Another name of the file at `target`, an entry of the same archive |
 | `special` | A device or a FIFO, which has no content |
 
+### EntryOrEnd
+
+| `EntryOrEnd` case | Meaning |
+|---|---|
+| `entry(entry ArchiveEntry)` | The next entry. Call `readContent` before advancing to read its bytes. |
+| `ended` | The reader reached the end of the archive. |
+
 ### ArchiveReader
 
 A reader of an archive gives its entries one after another. A reader over an open file must be ended, so no
@@ -8673,14 +8716,14 @@ interface value holds it: code that takes any reader is generic, `uses R where R
 
 ```maxon
 interface ArchiveReader
-	function next(mutates self) returns MaybeArchiveEntry throws ArchiveError
+	function next(mutates self) returns EntryOrEnd throws ArchiveError
 	function readContent(mutates self, most ReadCapacity) returns ByteArray throws ArchiveError
 end 'ArchiveReader'
 ```
 
 | Requirement | Returns | Throws | Description |
 |-------------|---------|--------|-------------|
-| `next(mutates self)` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last. Content of the entry before that `readContent` has not given is passed over. |
+| `next(mutates self)` | `EntryOrEnd` | `ArchiveError` | The next entry, or `ended` after the last. Content of the entry before that `readContent` has not given is passed over. |
 | `readContent(mutates self, most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array only once all of it has been given. An entry that is no file has no content. |
 
 ### ArchiveError
@@ -8835,7 +8878,7 @@ the older format.
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `TarReader.over(consumes source)` | `TarReader` | — | A reader of the archive that `source` gives. |
-| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over. |
+| `next()` | `EntryOrEnd` | `ArchiveError` | The next entry, or `ended` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over. |
 | `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. An entry that is no file has no content, and after a `next` that gave no entry there is none. |
 | `source` | field, `Source` | — | The source the reader reads. |
 
@@ -8863,7 +8906,7 @@ What fails:
   directory's `/` at its end included.
 - An error of the source is `unread` and loses nothing: after a `timedOut`, a later call goes on from where it
   was.
-- Behind the end mark the source is read to its end, and what it gives is dropped, before `next` gives `none`,
+- Behind the end mark the source is read to its end, and what it gives is dropped, before `next` gives `ended`,
   so that a fault that the source finds there, a wrong checksum of a gzip file among them, is thrown first.
 - One call of `next` reads at most 16 MiB, 16,777,216 bytes, of the archive beyond the content of the entry
   before, which it passes over: headers, `./` entries, volume labels, extended headers and what is behind the
@@ -8901,8 +8944,8 @@ function list(mutates reader Reader) throws ArchiveError
 	while true 'entries'
 		let given = try reader.next()
 		match consumes given 'given'
-			some(entry) then print("{entry.path.text}\n")
-			none then break 'entries'
+			entry(entry) then print("{entry.path.text}\n")
+			ended then break 'entries'
 		end 'given'
 		while true 'content'
 			let chunk = try reader.readContent(4096)
@@ -8979,8 +9022,8 @@ function show(mutates reader Unpacker) throws ArchiveError
 	while true 'entries'
 		let given = try reader.next()
 		match consumes given 'given'
-			some(entry) then print("{entry.path.text}\n")
-			none then break 'entries'
+			entry(entry) then print("{entry.path.text}\n")
+			ended then break 'entries'
 		end 'given'
 	end 'entries'
 end 'show'
@@ -9016,7 +9059,7 @@ or zeros behind them. The entries are given in the order of the archive's direct
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `ZipReader.over(consumes store)` | `ZipReader` | — | A reader of the archive that `store` holds, of which nothing is read yet. |
-| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over, unread. |
+| `next()` | `EntryOrEnd` | `ArchiveError` | The next entry, or `ended` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over, unread. |
 | `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. An entry that is no file has no content, and after a `next` that gave no entry there is none. |
 | `store` | field, `Store` | — | The store the reader reads. A reader over a linear store is ended by ending it: `reader.store.close()`. |
 
@@ -11199,14 +11242,14 @@ end 'ForeignError'
 Every call of a C function of a foreign type can fail with it, and so can the foreign value's `serve`. `crashed`: the worker died of a fault during the call, or on Linux and macOS of any signal, or answered it as no worker does and was ended for that; the code is
 the exception's on Windows and the signal's number on Linux and macOS, where such an answer gives 9.
 `exited`: the library ended the worker during the call; on Linux and macOS the code is 0 to 255. `ended`: the worker had already died, so no
-call was made, or during the call a [`ForeignEnder`](#foreignender) ended it, or a call that a function of the program's made did. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `Option`, or gave null to a function of
-the program's that it calls, or `readMemory` was given `ForeignPointer.none`. `textHoldsZero`: a text the
+call was made, or during the call a [`ForeignEnder`](#foreignender) ended it, or a call that a function of the program's made did. `nullPointer`: the function returned null, or set a foreign pointer to null, where the type is no `ForeignMaybeNull`, or gave null to a function of
+the program's that it calls, or `readMemory` or a foreign pointer's `taking` was given `ForeignPointer.none`. `textHoldsZero`: a text the
 call lends holds a zero, so C was not called. `tooLarge`: the call needs more of the shared section than it can hold, or
 than the system had the memory for; where it is the text that C returned, or what it gave a function of the program's, C has already run; `allocate` and the members that copy bytes fail with it where the number of bytes is past what a call can pass, or the worker has no memory for them; and where more than 1,023 [threads that C started](LANGUAGE_REFERENCE.md#threads-that-c-starts) call the program at once, which the text says after the function's name.
 `outOfRange`: the function gave a number outside the range of its declared type, as its result, through a parameter that it changes or sets, or
 in a field or an element of one, or as what it gave a function of the program's; or `writeBlock` or `readBlock` reaches past the end of the block. A call that fails, by any of these errors, leaves each `mutates` argument as it was and gives no `sets` argument a value. A text is never refused: a `String`
 keeps the bytes that C gave, UTF-8 or not. `pointerOfAnother`: the call was given a pointer that another foreign value's
-worker gave, so C was not called, or `release` was given what another foreign value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's, or a function of the program's gave C such a pointer. `callbackEnded`: C called a function of the
+worker gave, so C was not called, or `release` was given what another foreign value keeps, or `freeBlock`, `writeBlock`, `readBlock` or `readMemory` a block or a pointer of another's, or a function of the program's gave C such a pointer. A foreign pointer's `taking` also throws `pointerOfAnother` for a nonzero `ForeignPointer.constant`. `callbackEnded`: C called a function of the
 program's that was released, or that was given for one call that has returned, and the name is that of the function's type. `protocolBroken`: C called the program back
 while no code of C's ran on its thread, left a function of the program's by a `longjmp` or an exception, ended a thread before a function that it
 had called returned, ended a call while a function that was called later on its thread waited on another fiber, or on another thread than it was
@@ -11225,6 +11268,30 @@ service may carry it, and it is no argument or field of what C is given (`E3934`
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `end()` | — | Ends the worker, without a wait, and cannot fail. It does nothing where an ender has ended the worker already, and after the value's `close`. |
+
+### ForeignMaybeNull
+
+What C may give or take as null, a `String`, a `WideText`, a record or a foreign pointer, declared in `stdlib/foreign/maybeNull.maxon`:
+
+```text
+union ForeignMaybeNull uses T
+	null
+	value(value T)
+end 'ForeignMaybeNull'
+```
+
+Use it in a `foreign function`, a callback whose first parameter is `mutates` a foreign type, a field of a plain
+record or a local. [Null](LANGUAGE_REFERENCE.md#null) gives the rules (`E3931`). Use `match` to distinguish the cases.
+
+| Case | Meaning |
+|------|-------------|
+| `ForeignMaybeNull.null` | C's null pointer. |
+| `ForeignMaybeNull.value(value T)` | What C has there: the value. The program owns one that a C function returns, and a function that C calls is lent the one it gets. |
+
+For an output that may be null, let C write a `ForeignPointer`. If C transfers ownership of a stream, call
+`try Stream.taking(address)` once in a method inside the foreign type's declaration. The resulting `Stream` belongs
+to the worker that supplied the address. Passing it to another worker throws `pointerOfAnother` at the call.
+See [An address that C may leave null](LANGUAGE_REFERENCE.md#an-address-that-c-may-leave-null).
 
 ### ForeignPointer
 

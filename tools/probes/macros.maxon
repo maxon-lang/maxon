@@ -358,11 +358,11 @@ function isOfName(line String, name String) returns bool
 end 'isOfName'
 
 // markedFile is the file that a line marker of a preprocessor names, `# 1 "file"` or cl's `#line 1 "file"`.
-function markedFile(line String) returns Option with String
-	if not line.startsWith("# ") and not line.startsWith("#line ") then return Option.none
+function markedFile(line String) returns String throws Miss
+	if not line.startsWith("# ") and not line.startsWith("#line ") then throw Miss.notFound
 	let parts = line.split("\"")
-	let named = try parts.get(1) otherwise return Option.none
-	return Option.some(named.replace("\\\\", with: "\\"))
+	let named = try parts.get(1) otherwise throw Miss.notFound
+	return named.replace("\\\\", with: "\\")
 end 'markedFile'
 
 // addFile adds a file that is not there yet and is none that the compiler makes up, `<built-in>`.
@@ -384,10 +384,7 @@ function sectionsOf(text String, compiler CompilerKind) returns SectionList
 	var macros = StringArray.create(0)
 	for line in text.lines() 'lines'
 		if let marked = try line.cutPrefix(headerMark).clone() 'opened'
-			let number = match parsedCount(marked.trim().clone()) 'number'
-				some(n) gives n
-				none gives panic("macros: a mark with no number")
-			end 'number'
+			let number = try parsedCount(marked.trim().clone()) otherwise panic("macros: a mark with no number")
 			var left = exchange(section, value: Section.create(number))
 			left.takeMacros(macros)
 			if isMarked 'next'
@@ -417,9 +414,8 @@ function sectionsOf(text String, compiler CompilerKind) returns SectionList
 			_ = section.macros.remove(name.trim().clone())
 			continue 'lines'
 		end 'undefined'
-		match markedFile(line) 'file'
-			some(file) then addFile(section.files, file: file)
-			none then break
+		if let file = try markedFile(line) 'file'
+			addFile(section.files, file: file)
 		end 'file'
 	end 'lines'
 	section.takeMacros(macros)
@@ -461,12 +457,19 @@ end 'isOfFamily'
 let familyMark = "*"
 
 // familyOf is the first of the patterns that stands for name.
-function familyOf(name String, families StringArray) returns Option with String
+function familyOf(name String, families StringArray) returns String throws Miss
 	for pattern in families 'families'
-		if isOfFamily(name, pattern: pattern) then return Option.some(pattern.clone())
+		if isOfFamily(name, pattern: pattern) then return pattern.clone()
 	end 'families'
-	return Option.none
+	throw Miss.notFound
 end 'familyOf'
+
+function hasFamily(name String, families StringArray) returns bool
+	if let found = try familyOf(name, families: families) 'present'
+		return true
+	end 'present'
+	return false
+end 'hasFamily'
 
 // MacroFacts is what the runs say of one name.
 type MacroFacts
@@ -528,11 +531,11 @@ type MacroFacts
 	end 'usually'
 
 	// value is the number, the one name or the nothing that the name stands for wherever one of the libraries defines it.
-	function value(libraryCount Count) returns Option with String
+	function value(libraryCount Count) returns String throws Miss
 		let isEverywhere = libraries == everyOf(libraryCount)
 		let text = definition.trim().clone()
-		if not isEverywhere or not isAlike or self.kind() != LibraryKind.object or not isPlainValue(text) then return Option.none
-		return Option.some(text)
+		if not isEverywhere or not isAlike or self.kind() != LibraryKind.object or not isPlainValue(text) then throw Miss.notFound
+		return text
 	end 'value'
 end 'MacroFacts'
 
@@ -591,14 +594,21 @@ function sectionFor(sections SectionList, header Count) returns borrowed Section
 	return try sections.get(next(header)) otherwise panic("macros: a header with no section")
 end 'sectionFor'
 
-// sectionNumbered is what a run printed for a header, or none where the header has an error that the preprocessor stops at: there is
+// sectionNumbered is what a run printed for a header, throwing where the header has an error that the preprocessor stops at: there is
 // no such program.
-function sectionNumbered(sections SectionList, header Count) returns Option with Section
+function sectionNumbered(sections SectionList, header Count) returns Section throws Miss
 	for section in sections 'sections'
-		if section.number == next(header) and section.isWhole then return Option.some(section.clone())
+		if section.number == next(header) and section.isWhole then return section.clone()
 	end 'sections'
-	return Option.none
+	throw Miss.notFound
 end 'sectionNumbered'
+
+function hasSection(sections SectionList, header Count) returns bool
+	if let found = try sectionNumbered(sections, header: header) 'present'
+		return true
+	end 'present'
+	return false
+end 'hasSection'
 
 // changed are the names that a header's section defines otherwise than the compiler does itself, whose section is base.
 function changed(section Section, base Section) returns StringArray
@@ -1133,9 +1143,7 @@ type MacroReading
 		let name = nameOfDefine(define)
 		for header in 0 upto headers.count() 'headers'
 			if (asking and setOf(header)) == 0 then continue 'headers'
-			let printed = sectionNumbered(sections, header: header)
-			if not printed.isSome() then continue 'headers'
-			var section = printed.unwrap()
+			var section = try sectionNumbered(sections, header: header) otherwise continue 'headers'
 			self.addLoss(name, loss: self.lossOf(header, lost: lostFrom(sectionFor(plain, header: header), base: ownSection(plain), section: section)))
 			let others = unlike(sectionFor(plain, header: header), base: ownSection(plain), section: section)
 			if not others.isEmpty() then takings.push(Narrowing.make([define.clone()], header: header, lost: others))
@@ -1183,7 +1191,7 @@ type MacroReading
 		left.sort()
 		while left.count() > 0 'left'
 			let name = left.pop()
-			if not facts.contains(name) or (isAsked and familyOf(name, families: families).isSome()) then continue 'left'
+			if not facts.contains(name) or (isAsked and hasFamily(name, families: families)) then continue 'left'
 			let asking = try reached.get(name) otherwise panic("macros: a name that no header reaches")
 			for word in self.wordsOf(name) 'words'
 				let held = try reached.get(word) otherwise 0
@@ -1265,7 +1273,7 @@ type MacroReading
 	function changesOf(name String, plain SectionList) returns StringArray
 		let gone = "{undefDirective}{name}\n"
 		var texts = [gone.clone()]
-		let given = givingIn(plain, name: name).unwrap()
+		let given = try givingIn(plain, name: name) otherwise panic("macros.changesOf: the name has no definition that a header alone gives it")
 		if given.startsWith("(") then return texts
 		texts.push("{gone}{defineDirective}{name}\n")
 		if not valued.contains(name) then return texts
@@ -1306,26 +1314,34 @@ type MacroReading
 		end 'headers'
 		for header in 0 upto headers.count() 'asking'
 			if (asking and setOf(header)) == 0 then continue 'asking'
-			var best = Option.none as Option with Count
-			var least = 0 as Count
-			for giving in 0 upto headers.count() 'givings'
-				if giving == header or not sectionFor(plain, header: giving).isDefined(name) then continue 'givings'
-				let held = try files.get(giving) otherwise panic("macros: a header with no files")
-				var weight = sectionFor(plain, header: giving).lines.count()
-				for file in try files.get(header) otherwise panic("macros: a header with no files") 'files'
-					if held.contains(file) then weight = try weight + weightOfFile otherwise panic("macros: more files than a header has")
-				end 'files'
-				if best.isSome() and weight >= least then continue 'givings'
-				best = Option.some(giving)
-				least = weight
-			end 'givings'
-			match best 'best'
-				some(giving) then try given.set(giving, value: (try given.get(giving) otherwise 0) or setOf(header)) otherwise panic("macros: a header past the list")
-				none then break 'best'
-			end 'best'
+			let giving = try self.lightestHeader(name, header: header, plain: plain, files: files) otherwise continue 'asking'
+			let held = try given.get(giving) otherwise panic("macros: a header past the list")
+			try given.set(giving, value: held or setOf(header)) otherwise panic("macros: a header past the list")
 		end 'asking'
 		return given
 	end 'givingFor'
+
+	function lightestHeader(name String, header Count, plain SectionList, files FileLists) returns Count throws Miss
+		let wanted = try files.get(header) otherwise panic("macros: a header with no files")
+		var best as Count
+		var least as Count
+		var giving = 0 as Count
+		while true 'candidates'
+			if giving >= headers.count() then throw Miss.notFound
+			if giving != header and sectionFor(plain, header: giving).isDefined(name) then break 'candidates'
+			giving = next(giving)
+		end 'candidates'
+		best = giving
+		least = headerWeight(plain, giving: giving, files: files, wanted: wanted)
+		for other in next(giving) upto headers.count() 'givings'
+			if other == header or not sectionFor(plain, header: other).isDefined(name) then continue 'givings'
+			let weight = headerWeight(plain, giving: other, files: files, wanted: wanted)
+			if weight >= least then continue 'givings'
+			best = other
+			least = weight
+		end 'givings'
+		return best
+	end 'lightestHeader'
 
 	// askingFor is the headers whose text a change of name may change, by itself or with that of another.
 	function askingFor(name String) returns HeaderSet
@@ -1505,10 +1521,9 @@ type MacroReading
 		for name in names 'names'
 			let known = try facts.get(name) otherwise panic("macros: a name with no facts")
 			let home = try homes.get(name).clone() otherwise noHome.clone()
-			let family = familyOf(name, families: families)
-			let isShown = not family.isSome() and not unshown.contains(name)
-			if family.isSome() 'family'
-				let pattern = family.unwrap()
+			var isShown = not unshown.contains(name)
+			if let pattern = try familyOf(name, families: families) 'family'
+				isShown = false
 				var joined = try ofFamily.get(pattern).clone() otherwise MacroFacts.create(headers.count())
 				joined.join(known)
 				ofFamily.upsert(pattern.clone(), value: joined)
@@ -1517,10 +1532,8 @@ type MacroReading
 			end 'family'
 			let sure = "{setText(known.always(runs))}\t{setText(known.usually(usualRuns))}" if isShown else "{noSet}\t{noSet}"
 			let head = "{known.kind().name}\t{sure}\t{setText(known.plainly)}\t{setText(known.some)}\t{setText(known.undefinedBy)}\t{home}"
-			let shown = match known.value(libraryCount) 'value'
-				some(value) gives "{name}={value}" if isShown else name.clone()
-				none gives name.clone()
-			end 'value'
+			var shown = name.clone()
+			if isShown then shown = try "{name}={known.value(libraryCount)}" otherwise name.clone()
 			addMember(grouped, heads: heads, head: head, member: shown)
 		end 'names'
 		for pattern in families 'families'
@@ -1690,10 +1703,8 @@ type Asker
 
 	function versionOf(compiler CompilerKind) returns String throws Failure
 		let command = try compilerCommand(flags, compiler: compiler, sources: directory, outputs: directory)
-		return match versionLine(compiler, output: try ran(command.launch(versionWords(compiler), directory: directory))) 'version'
-			some(line) gives line.clone()
-			none throws fail("{compiler.rawValue} names no version")
-		end 'version'
+		let output = try ran(command.launch(versionWords(compiler), directory: directory))
+		return try versionLine(compiler, output: output) otherwise throw fail("{compiler.rawValue} names no version")
 	end 'versionOf'
 end 'Asker'
 
@@ -1733,7 +1744,7 @@ let errorMarks = [": error: ", "fatal error", ": error C"]
 function lackingOf(errors String, sections SectionList, asking HeaderSet) returns Lacking
 	var isLacking = false
 	for header in 0 upto mostHeaders 'headers'
-		isLacking = isLacking or ((asking and setOf(header)) != 0 and not sectionNumbered(sections, header: header).isSome())
+		isLacking = isLacking or ((asking and setOf(header)) != 0 and not hasSection(sections, header: header))
 	end 'headers'
 	if not isLacking then return Lacking.nothing
 	var told = 0 as Count
@@ -1771,7 +1782,7 @@ end 'switchRun'
 // addEmpty adds a text with no macro for each header of asking that has none.
 function addEmpty(mutates sections SectionList, asking HeaderSet)
 	for header in 0 upto mostHeaders 'headers'
-		if (asking and setOf(header)) == 0 or sectionNumbered(sections, header: header).isSome() then continue 'headers'
+		if (asking and setOf(header)) == 0 or hasSection(sections, header: header) then continue 'headers'
 		var empty = Section.create(next(header))
 		empty.isWhole = true
 		sections.push(empty)
@@ -1862,10 +1873,8 @@ type MacroAsking implements Probing
 	end 'make'
 
 	function required(flag String) returns FilePath throws Failure
-		return match flags.given(flag) 'flag'
-			some(file) gives (try absolute(file)).normalize()
-			none gives panic("macros: a flag that no system needs")
-		end 'flag'
+		let file = try flags.given(flag) otherwise panic("macros: a flag that no system needs")
+		return (try absolute(file)).normalize()
 	end 'required'
 
 	function probe(mutates self, mutates work Work) throws Failure
@@ -1877,15 +1886,7 @@ type MacroAsking implements Probing
 			try asker.writeSources()
 			let found = try self.read(system, asker: asker, report: work.report)
 			let table = directory.join(predefinedDirectory).join(system.tableName())
-			if write 'writes'
-				try writeText(table, text: found)
-				work.report.pass("{system.rawValue}: {table.path} is written")
-				continue 'systems'
-			end 'writes'
-			match firstDifference(try readText(table), found: found) 'difference'
-				some(difference) then work.report.fail("{system.rawValue}: {difference}")
-				none then work.report.pass("{system.rawValue}: the libraries define what {system.tableName()} says")
-			end 'difference'
+			try reportTable(table, found: found, write: write, name: system.rawValue, agreement: "the libraries define what {system.tableName()} says", report: work.report)
 		end 'systems'
 	end 'probe'
 
@@ -1975,7 +1976,7 @@ type MacroAsking implements Probing
 	function askChanges(library Library, plain SectionList, asker Asker, mutates reading MacroReading) throws Failure
 		var names = StringArray.create(0)
 		for (name, _) in reading.asked 'asked'
-			if isSwitch(name) and givingIn(plain, name: name).isSome() then names.push(name.clone())
+			if isSwitch(name) and givenIn(plain, name: name) then names.push(name.clone())
 		end 'asked'
 		names.sort()
 		var befores = SectionLists.create()
@@ -2090,10 +2091,10 @@ function changeRun(consumes launch Launch, consumes name String, asking HeaderSe
 	var reached = 0 as HeaderSet
 	for header in 0 upto mostHeaders 'headers'
 		if (asking and setOf(header)) == 0 then continue 'headers'
-		let isSame = match sectionNumbered(sections, header: header) 'section'
-			some(section) gives saysTheSame(sectionFor(same, header: header), b: section, name: name, types: types)
-			none gives false
-		end 'section'
+		var isSame = false
+		if let section = try sectionNumbered(sections, header: header) 'printed'
+			isSame = saysTheSame(sectionFor(same, header: header), b: section, name: name, types: types)
+		end 'printed'
 		if not isSame then reached = reached or setOf(header)
 	end 'headers'
 	return ChangeReport.done(name, reached: reached, isAgain: isAgain)
@@ -2111,15 +2112,22 @@ function finishChanges(mutates pending ChangeRuns, mutates reading MacroReading)
 end 'finishChanges'
 
 // givingIn is what the first of the headers that define name by themselves makes of it, but for a name of the compiler's own.
-function givingIn(plain SectionList, name String) returns Option with String
-	if ownSection(plain).isDefined(name) then return Option.none
+function givingIn(plain SectionList, name String) returns String throws Miss
+	if ownSection(plain).isDefined(name) then throw Miss.notFound
 	for section in plain 'headers'
 		if let value = try section.macros.get(name).clone() 'given'
-			return Option.some(value)
+			return value
 		end 'given'
 	end 'headers'
-	return Option.none
+	throw Miss.notFound
 end 'givingIn'
+
+function givenIn(plain SectionList, name String) returns bool
+	if let found = try givingIn(plain, name: name) 'present'
+		return true
+	end 'present'
+	return false
+end 'givenIn'
 
 // isOfMaxon is whether a taking has a name that Maxon's header defines, beside those of its defines.
 function isOfMaxon(taking Narrowing, ownPlain Section) returns bool
@@ -2148,9 +2156,8 @@ function askMaxon(own StringArray, variant Variant, asker Asker, mutates reading
 			if lacking == Lacking.failed or lacking == Lacking.unexplained then throw fail(unexplainedText(launch, printed: printed))
 			given.upsert(key.clone(), value: sections)
 		end 'unasked'
-		match sectionNumbered(try given.get(key) otherwise panic("macros: Maxon's headers were not asked"), header: taking.header) 'header'
-			some(section) then reading.addTaken(taking, own: section, ownPlain: sectionFor(plain, header: taking.header))
-			none then break
+		if let section = try sectionNumbered(try given.get(key) otherwise panic("macros: Maxon's headers were not asked"), header: taking.header) 'header'
+			reading.addTaken(taking, own: section, ownPlain: sectionFor(plain, header: taking.header))
 		end 'header'
 	end 'takings'
 end 'askMaxon'
@@ -2182,3 +2189,12 @@ function macrosCommand(words StringArray) returns ExitCode throws Failure
 	var asking = MacroAsking.make(systems, flags: flags.clone(), root: root, write: flags.has(writeFlag))
 	return try probed(asking)
 end 'macrosCommand'
+
+function headerWeight(plain SectionList, giving Count, files FileLists, wanted StringArray) returns Count
+	let held = try files.get(giving) otherwise panic("macros: a header with no files")
+	var weight = sectionFor(plain, header: giving).lines.count()
+	for file in wanted 'files'
+		if held.contains(file) then weight = try weight + weightOfFile otherwise panic("macros: more files than a header has")
+	end 'files'
+	return weight
+end 'headerWeight'

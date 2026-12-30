@@ -58,7 +58,11 @@ function measureReachWork(extraUnused Count, mode ReachWorkMode) returns WorkCou
 	if mode == ReachWorkMode.services 'services'
 		let compiled = ast.CompiledSet.from(0, count: p.moduleCount())
 		let prepared = prepareCompile(p, memory: files, compiled: compiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs, trace: Trace.off(), taker: EndTaker.verdict(false), keeping: Keeping.none())
-		counts = verdictWorkCounts(prepared.start().verdict, extraUnused: extraUnused)
+		let ended = prepared.start()
+		match consumes ended.verdict 'verdict'
+			given(found) then counts = verdictWorkCounts(found, extraUnused: extraUnused)
+			ungiven then panic("reachwork: services compile returned no verdict")
+		end 'verdict'
 	end 'services' else 'direct'
 		counts = directWorkCounts(p, files: files, first: first, options: options, label: "reachwork {mode} ({extraUnused} unused)")
 	end 'direct'
@@ -66,12 +70,7 @@ function measureReachWork(extraUnused Count, mode ReachWorkMode) returns WorkCou
 	return counts
 end 'measureReachWork'
 
-function verdictWorkCounts(verdict Option with CompileVerdict, extraUnused Count) returns WorkCounts
-	var held as CompileVerdict
-	match verdict 'v'
-		some(found) then held = found.clone()
-		none then panic("reachwork: services compile returned no verdict")
-	end 'v'
+function verdictWorkCounts(consumes held CompileVerdict, extraUnused Count) returns WorkCounts
 	requireClean(held.errors, what: "reachwork services ({extraUnused} unused)")
 	if held.timed.count() != 1 then panic("reachwork: expected 1 timing report, got {held.timed.count()}")
 	return held.timed.get(0).timings.work.clone()

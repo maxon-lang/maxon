@@ -36,14 +36,17 @@ function modulesSummary(tally FuzzTally, options FuzzOptions) returns String
 	return text
 end 'modulesSummary'
 
-// refusedFormFault is why the checker's verdicts on the two forms fail the run, or none where it accepts both.
-function refusedFormFault(split GeneratedRun, twin GeneratedRun, options FuzzOptions) returns Option with String
-	let splitFault = refusalFault(split, options: options)
-	let twinFault = refusalFault(twin, options: options)
-	if splitFault.isSome() and twinFault.isSome() then return Option.some("the {splitForm} and the {twinForm} are both refused.\nThe {splitForm}: {splitFault.clone().unwrap()}\nThe {twinForm}: {twinFault.clone().unwrap()}")
-	if splitFault.isSome() then return Option.some("the {splitForm} is refused where the {twinForm} is accepted: {splitFault.clone().unwrap()}")
-	if twinFault.isSome() then return Option.some("the {twinForm} is refused where the {splitForm} is accepted: {twinFault.clone().unwrap()}")
-	return Option.none
+// refusedFormFault throws why the checker's verdicts on the two forms fail the run, and returns where it accepts both.
+function refusedFormFault(split GeneratedRun, twin GeneratedRun, options FuzzOptions) throws RunFault
+	try refusalFault(split, options: options) otherwise (ofSplit) 'splitRefused'
+		try refusalFault(twin, options: options) otherwise (ofTwin) 'bothRefused'
+			throw RunFault.failed("the {splitForm} and the {twinForm} are both refused.\nThe {splitForm}: {ofSplit.message()}\nThe {twinForm}: {ofTwin.message()}")
+		end 'bothRefused'
+		throw RunFault.failed("the {splitForm} is refused where the {twinForm} is accepted: {ofSplit.message()}")
+	end 'splitRefused'
+	try refusalFault(twin, options: options) otherwise (ofTwin) 'twinRefused'
+		throw RunFault.failed("the {twinForm} is refused where the {splitForm} is accepted: {ofTwin.message()}")
+	end 'twinRefused'
 end 'refusedFormFault'
 
 // endingText is how a run of a form ended.
@@ -57,35 +60,36 @@ function sameEnding(one GeneratedRun, other GeneratedRun) returns bool
 	return one.exitCode == other.exitCode and one.stdout == other.stdout
 end 'sameEnding'
 
-// differingFormsFault is how the runs of the two forms differ, or none. Two forms that both run out of steps have no ending to
+// differingFormsFault throws how the runs of the two forms differ. Two forms that both run out of steps have no ending to
 // compare.
-function differingFormsFault(split GeneratedRun, twin GeneratedRun) returns Option with String
-	if split.timedOut and twin.timedOut then return Option.none
-	if split.timedOut == twin.timedOut and sameEnding(split, other: twin) then return Option.none
-	return Option.some("the {splitForm} and the {twinForm} differ: the {splitForm} {endingText(split)}\nwhere the {twinForm} {endingText(twin)}")
+function differingFormsFault(split GeneratedRun, twin GeneratedRun) throws RunFault
+	if split.timedOut and twin.timedOut then return
+	if split.timedOut == twin.timedOut and sameEnding(split, other: twin) then return
+	throw RunFault.failed("the {splitForm} and the {twinForm} differ: the {splitForm} {endingText(split)}\nwhere the {twinForm} {endingText(twin)}")
 end 'differingFormsFault'
 
 // pushFormRunFault adds why the run of one form fails the seed.
 function pushFormRunFault(run GeneratedRun, form String, mutates faults ast.StringList)
-	let fault = runFault(run, judged: run.oracleFailures)
-	if fault.isSome() then faults.push("the {form}: {fault.unwrap()}")
+	try runFault(run, judged: run.oracleFailures) otherwise (fault) 'refused'
+		faults.push("the {form}: {fault.message()}")
+	end 'refused'
 end 'pushFormRunFault'
 
-// formsFault is why the check and the interpreter's runs of the two forms fail the seed, or none.
-function formsFault(split GeneratedRun, twin GeneratedRun, options FuzzOptions) returns Option with String
-	let refused = refusedFormFault(split, twin: twin, options: options)
-	if refused.isSome() then return refused
+// formsFault throws why the check and the interpreter's runs of the two forms fail the seed.
+function formsFault(split GeneratedRun, twin GeneratedRun, options FuzzOptions) throws RunFault
+	try refusedFormFault(split, twin: twin, options: options)
 	var faults = ast.StringList.create(0)
 	pushFormRunFault(split, form: splitForm, faults: faults)
 	pushFormRunFault(twin, form: twinForm, faults: faults)
-	let differ = differingFormsFault(split, twin: twin)
-	if differ.isSome() then faults.push(differ.unwrap())
-	return joinedFaults(faults)
+	try differingFormsFault(split, twin: twin) otherwise (differ) 'refused'
+		faults.push(differ.message())
+	end 'refused'
+	try joinedFaults(faults)
 end 'formsFault'
 
 // pushExecutableFault adds how the executable of one form differs from the interpreter's run of it, and is whether it ran.
-// The executable is built into the build cache at cache where there is one.
-function pushExecutableFault(options FuzzOptions, judged JudgedProgram, form String, shared SharedRuntime, cache Option with String, mutates faults ast.StringList, mutates tally FuzzTally) returns bool throws ast.OutputRefusal
+// The executable is built into the build cache that cache names.
+function pushExecutableFault(options FuzzOptions, judged JudgedProgram, form String, shared SharedRuntime, cache NativeCache, mutates faults ast.StringList, mutates tally FuzzTally) returns bool throws ast.OutputRefusal
 	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: judged.outcome, pins: options.pins, tally: tally, cache: cache)
 	if check.mismatch != "" then faults.push("the executable of the {form} and the interpreter differ: {check.mismatch}")
 	return check.ran
@@ -98,13 +102,14 @@ type JudgedForms
 
 	static function of(options FuzzOptions, programs SeedPrograms, libraries FixLibraries) returns JudgedForms
 		let split = judgedProgram(options, program: programs.program.clone(), libraries: libraries, runs: true)
-		let twin = judgedProgram(options, program: programs.twin.clone().unwrap(), libraries: libraries, runs: true, form: SeedForm.twin)
+		let one = try programs.companions.twin() otherwise panic("fuzz: a seed of the modules lane has no one-module twin")
+		let twin = judgedProgram(options, program: one.clone(), libraries: libraries, runs: true, form: SeedForm.twin)
 		return JudgedForms{split: split, twin: twin}
 	end 'of'
 
 	// fault is formsFault of the two runs.
-	function fault(options FuzzOptions) returns Option with String
-		return formsFault(split.outcome, twin: twin.outcome, options: options)
+	function fault(options FuzzOptions) throws RunFault
+		try formsFault(split.outcome, twin: twin.outcome, options: options)
 	end 'fault'
 end 'JudgedForms'
 
@@ -131,9 +136,9 @@ type WarmDirectory
 
 	static function make(shared SharedRuntime, seed Count) returns WarmDirectory throws ast.OutputRefusal
 		let root = try emptyTemporaryDirectory(shared.scratches, use: warmDirectoryUse, of: "{seed}")
-		let writer = match shared.store.clone() 'store'
-			some(held) gives held.clone()
-			none panic("fuzz: a runtime that compiles executables has a writer of the build cache")
+		let writer = match shared.store 'store'
+			retained(held) gives held.clone()
+			unopened panic("fuzz: a runtime that compiles executables has a writer of the build cache")
 		end 'store'
 		return WarmDirectory{root: root, scratches: shared.scratches.clone(), writer: writer}
 	end 'make'
@@ -195,13 +200,13 @@ function moduleCount(files fuzz.GeneratedFileList) returns Count
 	return directories.count()
 end 'moduleCount'
 
-// cacheUseFault is why what the compiles of a warm build of edited lowered fails the seed, or none, for a program of modules
+// cacheUseFault throws why what the compiles of a warm build of edited lowered fails the seed, for a program of modules
 // modules. A module taken from the cache is not lowered, so a build whose last compile lowers as many as the program has took
 // none of them, and one that lowers none built no edited module, but where the edit gives a program that the cache has built.
 // After an edit that stays in its module the build lowers one, and after one that changes what relay copies it lowers relay
 // beside the edited one, as it does after one that changes what relay's instances are made of, and after one of code that another
 // module lays a constant out from (laidedits.maxon) it lowers that module too.
-function cacheUseFault(metrics String, modules Count, edited EditedProgram) returns Option with String
+function cacheUseFault(metrics String, modules Count, edited EditedProgram) throws RunFault
 	let lowered = loweredByCompile(try FilePath.from(metrics) otherwise panic("fuzz: the metrics {metrics} have no path"))
 	var total = 0 as Count
 	var last = 0 as Count
@@ -209,11 +214,10 @@ function cacheUseFault(metrics String, modules Count, edited EditedProgram) retu
 		total = try total + count otherwise panic("fuzz: more modules lowered than memory")
 		last = count
 	end 'compiles'
-	if total == 0 and not edited.revisits then return Option.some("the warm build of the edited program built no module again")
-	if last >= modules then return Option.some("the warm build took no module of the program from the build cache that the split program's build filled: it lowered {last} modules, and the program has {modules}")
-	if not edited.prints and edited.kind.staysInModule() and total > 1 then return Option.some("the warm build lowered {total} modules after an edit that no other module is compiled from")
-	if edited.kind.remakes(edited.prints) and not edited.revisits and total < 2 then return Option.some("the warm build lowered {total} modules after an edit that changes what another module copies, instantiates or lays out of the edited one")
-	return Option.none
+	if total == 0 and not edited.revisits then throw RunFault.failed("the warm build of the edited program built no module again")
+	if last >= modules then throw RunFault.failed("the warm build took no module of the program from the build cache that the split program's build filled: it lowered {last} modules, and the program has {modules}")
+	if not edited.prints and edited.kind.staysInModule() and total > 1 then throw RunFault.failed("the warm build lowered {total} modules after an edit that no other module is compiled from")
+	if edited.kind.remakes(edited.prints) and not edited.revisits and total < 2 then throw RunFault.failed("the warm build lowered {total} modules after an edit that changes what another module copies, instantiates or lays out of the edited one")
 end 'cacheUseFault'
 
 // builtBytes are the bytes of the executable at exe.
@@ -223,17 +227,17 @@ function builtBytes(exe String) returns ByteArray
 end 'builtBytes'
 
 // differingOffset is the offset of the first byte at which one and other differ: the length of the shorter where it is the
-// start of the longer, and none where they are equal.
-function differingOffset(one ByteArray, other ByteArray) returns Option with Count
-	if one == other then return Option.none
+// start of the longer. It throws where they are equal.
+function differingOffset(one ByteArray, other ByteArray) returns Count throws Miss
+	if one == other then throw Miss.notFound
 	var shorter = one.count()
 	if other.count() < shorter then shorter = other.count()
 	for at in 0 upto shorter 'bytes'
 		let left = one.get(at)
 		let right = other.get(at)
-		if left != right then return Option.some(at)
+		if left != right then return at
 	end 'bytes'
-	return Option.some(shorter)
+	return shorter
 end 'differingOffset'
 
 // executableEnding is how a run of the executable at exe ended.
@@ -260,41 +264,42 @@ type ProgramEnding
 end 'ProgramEnding'
 
 // endingFault adds fault to faults, of a program that then has no ending.
-function endingFault(consumes fault String, mutates faults ast.StringList) returns Option with ProgramEnding
+function endingFault(consumes fault String, mutates faults ast.StringList) returns ProgramEnding throws Miss
 	faults.push(fault)
-	return Option.none
+	throw Miss.notFound
 end 'endingFault'
 
-// editedEnding is how the run of the executable of the edited program, at exe, ended, or none where it ended with a defect, which it
-// adds to faults, or overran, which tally holds. The ending of the program before the edit is one too where the edit has it print otherwise, since a copy of what
+// editedEnding is how the run of the executable of the edited program, at exe, ended. It throws where the run ended with a defect,
+// which it adds to faults, or overran, which tally holds. The ending of the program before the edit is one too where the edit has it print otherwise, since a copy of what
 // was there before would not show with it, and any other where it has not.
-function editedEnding(exe String, named String, prints bool, before ProgramEnding, pins HashPins, mutates faults ast.StringList, mutates tally FuzzTally) returns Option with ProgramEnding
+function editedEnding(exe String, named String, prints bool, before ProgramEnding, pins HashPins, mutates faults ast.StringList, mutates tally FuzzTally) returns ProgramEnding throws Miss
 	var out as ProgramOutput
 	match consumes executedGenerated(exe, pins: pins, serial: 0, environment: StringArray.create(0), tally: tally) 'run'
 		ran(wrote) then out = wrote
-		noOutput(why, _) then return endingFault("the executable of the {named}: {why}", faults: faults)
-		overran then return Option.none
+		noOutput(why, _) then return try endingFault("the executable of the {named}: {why}", faults: faults)
+		overran then throw Miss.notFound
 	end 'run'
-	let defect = runDefect(out)
-	if defect.isSome() then return endingFault("the {named}: {defect.unwrap()}", faults: faults)
+	try runDefect(out) otherwise (defect) 'refused'
+		return try endingFault("the {named}: {defect.message()}", faults: faults)
+	end 'refused'
 	let ending = ProgramEnding.make(target.shellExitCodeOf(out.status), stdout: out.stdout)
 	let same = ending.exitCode == before.exitCode and ending.stdout == before.stdout
 	if same and prints then faults.push("the {named} prints and exits as the program before it does, so the edit changes nothing that shows")
 	if not same and not prints then faults.push("the {named} ends with {ending.text()}\nwhere the program before it, which prints the same, ends with {before.text()}")
-	return Option.some(ending)
+	return ending
 end 'editedEnding'
 
-// judgeWarmBuild adds why the split program after an edit fails the seed, and gives how its run ended, or none where it fails. The
+// judgeWarmBuild adds why the split program after an edit fails the seed, and gives how its run ended. It throws where the program fails. The
 // build of it on directory's cache, which holds what the builds of the programs before it put there, takes modules from it and
 // builds others again, and its executable and its sidecar are byte for byte those built with no cache.
-function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count, before ProgramEnding, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList, mutates tally FuzzTally) returns Option with ProgramEnding
+function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count, before ProgramEnding, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList, mutates tally FuzzTally) returns ProgramEnding throws Miss
 	let named = "{editedForm} {number} ({edited.kind.name})"
 	let mark = faults.count()
 	let warm = directory.executable(placedBuildName)
 	var cleanErrs = diag.ErrorList.create(0)
 	_ = buildGenerated(shared, program: edited.program, output: warm, options: nativeOptions(shared, lane: options.lane), errs: cleanErrs)
 	if cleanErrs.count() > 0 'refused'
-		return endingFault("the {named} is refused where the {splitForm} is accepted: {joinErrors(cleanErrs)}", faults: faults)
+		return try endingFault("the {named} is refused where the {splitForm} is accepted: {joinErrors(cleanErrs)}", faults: faults)
 	end 'refused'
 	let clean = directory.keptClean(warm)
 	var warmOptions = nativeOptions(shared, lane: options.lane)
@@ -303,27 +308,28 @@ function judgeWarmBuild(options FuzzOptions, edited EditedProgram, number Count,
 	var warmErrs = diag.ErrorList.create(0)
 	_ = buildGenerated(shared, program: edited.program, output: warm, options: warmOptions, errs: warmErrs)
 	if warmErrs.count() > 0 'warmRefused'
-		return endingFault("the {named} compiles with no cache and not warm: {joinErrors(warmErrs)}", faults: faults)
+		return try endingFault("the {named} compiles with no cache and not warm: {joinErrors(warmErrs)}", faults: faults)
 	end 'warmRefused'
-	let unused = cacheUseFault(directory.metrics(), modules: moduleCount(edited.program.files), edited: edited)
-	if unused.isSome() then faults.push(unused.unwrap())
+	try cacheUseFault(directory.metrics(), modules: moduleCount(edited.program.files), edited: edited) otherwise (unused) 'refused'
+		faults.push(unused.message())
+	end 'refused'
 	let warmBytes = builtBytes(warm)
 	let cleanBytes = builtBytes(clean)
-	let offset = differingOffset(warmBytes, other: cleanBytes)
-	if offset.isSome() 'differ'
-		faults.push("the warm and the clean build of the {named} differ, first at offset {offset.unwrap()}: the warm executable has {warmBytes.count()} bytes and the clean one {cleanBytes.count()}.\nThe warm executable {executableEnding(warm, pins: options.pins, tally: tally)}\nwhere the clean one {executableEnding(clean, pins: options.pins, tally: tally)}")
-		return Option.none
+	if let offset = try differingOffset(warmBytes, other: cleanBytes) 'differ'
+		faults.push("the warm and the clean build of the {named} differ, first at offset {offset}: the warm executable has {warmBytes.count()} bytes and the clean one {cleanBytes.count()}.\nThe warm executable {executableEnding(warm, pins: options.pins, tally: tally)}\nwhere the clean one {executableEnding(clean, pins: options.pins, tally: tally)}")
+		throw Miss.notFound
 	end 'differ'
-	let sidecarOffset = differingOffset(builtBytes(mxdbg.sidecarPathOf(warm)), other: builtBytes(mxdbg.sidecarPathOf(clean)))
-	if sidecarOffset.isSome() then faults.push("the sidecars of the warm and the clean build of the {named} differ, first at offset {sidecarOffset.unwrap()}")
+	if let sidecarOffset = try differingOffset(builtBytes(mxdbg.sidecarPathOf(warm)), other: builtBytes(mxdbg.sidecarPathOf(clean))) 'sidecarOffset'
+		faults.push("the sidecars of the warm and the clean build of the {named} differ, first at offset {sidecarOffset}")
+	end 'sidecarOffset'
 	directory.settle()
 	warmOptions.verifiesCache = true
 	var verifyErrs = diag.ErrorList.create(0)
 	_ = buildGenerated(shared, program: edited.program, output: directory.executable(verifiedBuildName), options: warmOptions, errs: verifyErrs)
 	if verifyErrs.count() > 0 then faults.push("the build of the {named} that verifies the cache is refused: {joinErrors(verifyErrs)}")
 	directory.settle()
-	let ending = editedEnding(clean, named: named, prints: edited.prints, before: before, pins: options.pins, faults: faults, tally: tally)
-	if faults.count() > mark then return Option.none
+	let ending = try editedEnding(clean, named: named, prints: edited.prints, before: before, pins: options.pins, faults: faults, tally: tally)
+	if faults.count() > mark then throw Miss.notFound
 	return ending
 end 'judgeWarmBuild'
 
@@ -331,10 +337,8 @@ end 'judgeWarmBuild'
 function judgeWarmBuilds(options FuzzOptions, edits EditedPrograms, split GeneratedRun, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList, mutates tally FuzzTally)
 	var before = ProgramEnding.make(split.exitCode, stdout: split.stdout)
 	for (at, edited) in edits.enumerated() 'edits'
-		match consumes judgeWarmBuild(options, edited: edited, number: table.successor(at as Count), before: before, directory: directory, shared: shared, faults: faults, tally: tally) 'ending'
-			some(ending) then before = ending
-			none then return
-		end 'ending'
+		let ending = try judgeWarmBuild(options, edited: edited, number: table.successor(at as Count), before: before, directory: directory, shared: shared, faults: faults, tally: tally) otherwise return
+		before = ending
 	end 'edits'
 end 'judgeWarmBuilds'
 
@@ -345,30 +349,29 @@ function refusalWithin(directory WarmDirectory, shared SharedRuntime, program fu
 	return errs
 end 'refusalWithin'
 
-// refusedEditFault is why the program after the refused edit fails the seed, or none: the warm build of it, on directory's cache, and
-// the build that compiles the runtime too, on whole, are refused alike, for the one error of the edit's code.
-function refusedEditFault(options FuzzOptions, refused RefusedProgram, directory WarmDirectory, shared SharedRuntime, whole SharedRuntime) returns Option with String
+// refusedEditFault throws why the program after the refused edit fails the seed: the warm build of it, on directory's cache, and
+// the build that compiles the runtime too, on whole, are to be refused alike, for the one error of the edit's code.
+function refusedEditFault(options FuzzOptions, refused RefusedProgram, directory WarmDirectory, shared SharedRuntime, whole SharedRuntime) throws RunFault
 	var warmOptions = nativeOptions(shared, lane: options.lane)
 	takeCache(warmOptions, dir: directory.cache(), compiler: compilerIdentity())
 	let warm = refusalWithin(directory, shared: shared, program: refused.program, options: warmOptions)
 	let cold = refusalWithin(directory, shared: whole, program: refused.program, options: nativeOptions(whole, lane: options.lane))
 	let named = "{editedForm} that the checker refuses ({refused.kind.name})"
-	if joinErrors(warm) != joinErrors(cold) then return Option.some("the warm build of the {named} reports: {joinErrors(warm)}\nwhere a build that compiles the runtime too reports: {joinErrors(cold)}")
+	if joinErrors(warm) != joinErrors(cold) then throw RunFault.failed("the warm build of the {named} reports: {joinErrors(warm)}\nwhere a build that compiles the runtime too reports: {joinErrors(cold)}")
 	let codes = refused.kind.codes()
 	var reported = ast.StringList.create(0)
 	for error in warm 'errors'
 		reported.push(error.code.clone())
 	end 'errors'
-	if reported.count() == codes.count() and not codes.containsWhere(function(code String) gives not reported.contains(code)) then return Option.none
-	return Option.some("the {named} is to be refused with {codes.joined(separator: " and ")} alone, and its builds report: {joinErrors(warm)}")
+	if reported.count() == codes.count() and not codes.containsWhere(function(code String) gives not reported.contains(code)) then return
+	throw RunFault.failed("the {named} is to be refused with {codes.joined(separator: " and ")} alone, and its builds report: {joinErrors(warm)}")
 end 'refusedEditFault'
 
 // judgeModules judges the program of a seed of the modules generator and its twin and adds what they came to to the tally.
 function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, libraries FixLibraries, shared SharedRuntime, whole SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	let forms = JudgedForms.of(options, programs: programs, libraries: libraries)
-	let fault = forms.fault(options)
-	if fault.isSome() 'failed'
-		fail(tally, options: options, seed: seed, message: fault.unwrap())
+	try forms.fault(options) otherwise (fault) 'failed'
+		fail(tally, options: options, seed: seed, message: fault.message())
 		return
 	end 'failed'
 	if forms.split.outcome.timedOut 'timedOut'
@@ -379,18 +382,21 @@ function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, li
 	if not options.native then return
 	var directory = try WarmDirectory.make(shared, seed: seed)
 	var faults = ast.StringList.create(0)
-	let splitRan = try pushExecutableFault(options, judged: forms.split, form: splitForm, shared: shared, cache: Option.some(directory.cache()), faults: faults, tally: tally)
-	let twinRan = try pushExecutableFault(options, judged: forms.twin, form: twinForm, shared: shared, cache: Option.none, faults: faults, tally: tally)
+	let splitRan = try pushExecutableFault(options, judged: forms.split, form: splitForm, shared: shared, cache: NativeCache.keptAt(directory.cache()), faults: faults, tally: tally)
+	let twinRan = try pushExecutableFault(options, judged: forms.twin, form: twinForm, shared: shared, cache: NativeCache.unkept, faults: faults, tally: tally)
 	if faults.count() == 0 'alike'
 		if splitRan and twinRan then tally.countCompared(forms.split.outcome)
 		directory.settle()
 		judgeWarmBuilds(options, edits: programs.edits, split: forms.split.outcome, directory: directory, shared: shared, faults: faults, tally: tally)
-		let refusal = refusedEditFault(options, refused: programs.refused.clone().unwrap(), directory: directory, shared: shared, whole: whole)
-		if refusal.isSome() then faults.push(refusal.unwrap())
+		let refused = try programs.companions.refused() otherwise panic("fuzz: a seed of the modules lane has no refused edit")
+		try refusedEditFault(options, refused: refused, directory: directory, shared: shared, whole: whole) otherwise (refusal) 'refused'
+			faults.push(refusal.message())
+		end 'refused'
 		judgeStoreChecks(options, seed: seed, split: programs.program, faults: faults)
 		if faults.count() == 0 then tally.countWarmBuild()
 	end 'alike'
 	directory.removed()
-	let wrong = joinedFaults(faults)
-	if wrong.isSome() then fail(tally, options: options, seed: seed, message: wrong.unwrap())
+	try joinedFaults(faults) otherwise (wrong) 'refused'
+		fail(tally, options: options, seed: seed, message: wrong.message())
+	end 'refused'
 end 'judgeModules'

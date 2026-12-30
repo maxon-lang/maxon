@@ -64,28 +64,43 @@ export union WorkGate
 	end 'suffix'
 end 'WorkGate'
 
-// WorkGates is a server's gate directory, read once for a session, or none. A gate file holds its work while it exists.
+// GateDirectory is the directory whose files gate a server's work; a server that was named none holds none of it.
+union GateDirectory
+	ungated
+	gated(path String)
+
+	function isGated() returns bool
+		return match self 'directory'
+			gated gives true
+			ungated gives false
+		end 'directory'
+	end 'isGated'
+end 'GateDirectory'
+
+// SpawnMade is whether a relay's start of the compiler made a process, and then its id.
+export union SpawnMade
+	unmade
+	made(pid Pid)
+end 'SpawnMade'
+
+// WorkGates is a server's gate directory, read once for a session. A gate file holds its work while it exists.
 export type WorkGates
-	var directory as Option with String
+	var directory as GateDirectory
 
 	export static function none() returns WorkGates
-		return WorkGates{directory: Option.none}
+		return WorkGates{directory: GateDirectory.ungated}
 	end 'none'
 
 	export static function ofEnvironment(variable String = lspGatesVariable) returns WorkGates
 		let named = try Process.environmentVariable(variable) otherwise return WorkGates.none()
 		if named.isEmpty() then return WorkGates.none()
-		return WorkGates{directory: Option.some(named)}
+		return WorkGates{directory: GateDirectory.gated(named)}
 	end 'ofEnvironment'
 
 	// holds is whether the gate of the kind gate named for the place name holds its work: the gates' directory holds its file,
 	// and every stat of a bounded run finds it there. The run blocks, and never sleeps or parks.
 	export function holds(gate WorkGate, name String) returns bool
-		var file as FilePath
-		match self.fileNamed("{name}{gate.suffix()}") 'gateFile'
-			some(path) then file = path.clone()
-			none then return false
-		end 'gateFile'
+		let file = try self.fileNamed("{name}{gate.suffix()}") otherwise return false
 		if not File.exists(file.clone()) then return false
 		for _ in 0 upto gateStatsPerStep 'stats'
 			if not File.exists(file.clone()) then return false
@@ -93,24 +108,17 @@ export type WorkGates
 		return true
 	end 'holds'
 
-	// settingNamed is the text of the gates directory's file of that name, none where there is none: how a server test sets a
-	// time that the server otherwise fixes.
-	export function settingNamed(name String) returns Option with String
-		var file as FilePath
-		match self.fileNamed(name) 'settingFile'
-			some(path) then file = path.clone()
-			none then return Option.none
-		end 'settingFile'
-		let text = try File.readText(file) otherwise return Option.none
-		return Option.some(text)
+	// settingNamed is the text of the gates directory's file of that name: how a server test sets a time that the server
+	// otherwise fixes.
+	export function settingNamed(name String) returns String throws Miss
+		let file = try self.fileNamed(name)
+		return try File.readText(file) otherwise throw Miss.notFound
 	end 'settingNamed'
 
 	// silentBound is how long a child that records what it is at may write nothing, as the gates set it for a test.
 	export function silentBound() returns WaitDeadlineMs
-		match self.settingNamed(silentSettingName) 'setting'
-			some(written) then return writtenBound(written.trim())
-			none then return table.silentChildBound
-		end 'setting'
+		let written = try self.settingNamed(silentSettingName) otherwise return table.silentChildBound
+		return writtenBound(written.trim())
 	end 'silentBound'
 
 	// refusesSpawnOf is whether a relay's start of the compiler named name is refused: its spawn gate holds it.
@@ -119,10 +127,10 @@ export type WorkGates
 	end 'refusesSpawnOf'
 
 	// tellSpawnOf tells of a relay's start of the compiler named name (told), with the id of the process where it made one.
-	export function tellSpawnOf(name String, pid Option with Pid)
-		let made = match pid 'started'
-			some(id) gives " {Process.idForName(id)}"
-			none gives ""
+	export function tellSpawnOf(name String, spawned SpawnMade)
+		let made = match spawned 'started'
+			made(id) gives " {Process.idForName(id)}"
+			unmade gives ""
 		end 'started'
 		_ = self.told(WorkGate.spawn, name: name, detail: made)
 	end 'tellSpawnOf'
@@ -173,11 +181,7 @@ export type WorkGates
 	// the test waits for the work it means to watch and never for a time to pass, and where it stands, goes on once the test has ended
 	// the connection. It is whether there are gates.
 	function told(gate WorkGate, name String, detail String = "", stands bool = false) returns bool
-		var file as FilePath
-		match self.fileNamed("{name}{gate.suffix()}{gatePortSuffix}") 'portFile'
-			some(path) then file = path.clone()
-			none then return false
-		end 'portFile'
+		let file = try self.fileNamed("{name}{gate.suffix()}{gatePortSuffix}") otherwise return false
 		let written = try File.readText(file) otherwise return true
 		let port = try (try int.fromString(written) otherwise return true) as NetworkPort otherwise return true
 		var test = try TcpClient.connect(gateLoopback, port: port, deadlineMs: gateTellMs) otherwise return true
@@ -190,19 +194,19 @@ export type WorkGates
 		return true
 	end 'told'
 
-	function fileNamed(name String) returns Option with FilePath
+	function fileNamed(name String) returns FilePath throws Miss
 		var gates as String
 		match directory 'directory'
-			some(named) then gates = named.clone()
-			none then return Option.none
+			gated(named) then gates = named.clone()
+			ungated then throw Miss.notFound
 		end 'directory'
-		let file = try FilePath.from(FilePath.joinedSpelling(gates, name: name)) otherwise return Option.none
-		return Option.some(file)
+		let file = try FilePath.from(FilePath.joinedSpelling(gates, name: name)) otherwise throw Miss.notFound
+		return file
 	end 'fileNamed'
 
 	// awaitReadOf blocks while a read gate of path, or of a directory above it, holds a read of it.
 	function awaitReadOf(path String)
-		if not directory.isSome() then return
+		if not directory.isGated() then return
 		var place = path.clone()
 		while true 'around'
 			let name = ast.lastComponent(place)

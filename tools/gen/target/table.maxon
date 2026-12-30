@@ -92,22 +92,36 @@ enum Role
 	syscall = "Syscall"
 end 'Role'
 
+// StackAlignment is the alignment of the stack of a target that a program is compiled for, which a target of the runtime
+// alone leaves out.
+union StackAlignment
+	unaligned
+	aligned(bytes Count)
+
+	function isWritten() returns bool
+		return match self 'stack'
+			unaligned gives false
+			aligned(_) gives true
+		end 'stack'
+	end 'isWritten'
+end 'StackAlignment'
+
 // Convention is how a call passes its arguments and results, and what it keeps (the header's convention row): of its
-// target, and of its system by name, none for the internal one. Its optional registers are none where the row has none.
+// target, and of its system by name, unwritten for the internal one. So is an optional register that the row does not give.
 type Convention
 	var target as String
 	var role as Role
-	var system as Option with String
+	var system as tsv.CellText
 	var prefix as String
 	var title as String
 	var doc as String
 	var args as StringArray
 	var floatArgs as StringArray
 	var result as String
-	var floatResult as Option with String
-	var secondResult as Option with String
-	var error as Option with String
-	var number as Option with String
+	var floatResult as tsv.CellText
+	var secondResult as tsv.CellText
+	var error as tsv.CellText
+	var number as tsv.CellText
 	var shadowBytes as Count
 	var variadicOnStack as bool
 	var calleeSaved as StringArray
@@ -116,14 +130,14 @@ type Convention
 	// fromRow reads a convention row, whose system is one its target runs among the systems read before it.
 	static function fromRow(row tsv.Row, systems Systems, lists NamedLists) returns Convention throws TableError
 		let target = row.column(1)
-		let system = row.optional(2)
+		let system = row.cell(2)
 		let role = try Role.fromName(row.column(3)) otherwise throw TableError.cell(row.notWord(3, words: Role.allCaseNames))
 		let rolePrefix = role.rawValue
 		var prefix = rolePrefix.clone()
 		var title = rolePrefix.toLower()
-		if role == Role.internal and system.isSome() then throw TableError.internalSystem(row.line, system: row.column(2))
+		if role == Role.internal and system.isWritten() then throw TableError.internalSystem(row.line, system: row.column(2))
 		if role != Role.internal 'system'
-			if not system.isSome() then throw TableError.systemUnnamed(row.line, role: role.name)
+			if not system.isWritten() then throw TableError.systemUnnamed(row.line, role: role.name)
 			let display = try displayOfSystem(systems, target: target, system: row.column(2), line: row.line)
 			title = "{display} {rolePrefix.toLower()}"
 			prefix = "{display}{rolePrefix}"
@@ -138,7 +152,7 @@ type Convention
 		let floatArgs = try registerList(row, at: 5, target: target, lists: lists)
 		let calleeSaved = try registerList(row, at: 13, target: target, lists: lists)
 		let callerSaved = try registerList(row, at: 14, target: target, lists: lists)
-		return Convention{target: target.clone(), role: role, system: system, prefix: "{target}{prefix}", title: title, doc: row.column(15), args: args, floatArgs: floatArgs, result: row.column(6), floatResult: row.optional(7), secondResult: row.optional(8), error: row.optional(9), number: row.optional(10), shadowBytes: shadow, variadicOnStack: variadic, calleeSaved: calleeSaved, callerSaved: callerSaved}
+		return Convention{target: target.clone(), role: role, system: system, prefix: "{target}{prefix}", title: title, doc: row.column(15), args: args, floatArgs: floatArgs, result: row.column(6), floatResult: row.cell(7), secondResult: row.cell(8), error: row.cell(9), number: row.cell(10), shadowBytes: shadow, variadicOnStack: variadic, calleeSaved: calleeSaved, callerSaved: callerSaved}
 	end 'fromRow'
 end 'Convention'
 
@@ -149,7 +163,7 @@ typealias Conventions = Array with Convention
 type System
 	var target as String
 	var os as Os
-	var threadContext as Option with String
+	var threadContext as tsv.CellText
 	var wordRegisters as StringArray
 	var wordCount as Count
 	var compiled as bool
@@ -167,7 +181,7 @@ type System
 		end 'counted' else 'named'
 			count = registers.count()
 		end 'named'
-		return System{target: row.column(1), os: os, threadContext: row.optional(3), wordRegisters: registers, wordCount: count, compiled: compiled}
+		return System{target: row.column(1), os: os, threadContext: row.cell(3), wordRegisters: registers, wordCount: count, compiled: compiled}
 	end 'fromRow'
 end 'System'
 
@@ -191,10 +205,10 @@ typealias Registers = Array with Register
 type Target
 	var name as String
 	var compiled as bool
-	var stackAlignment as Option with Count
-	var stack as Option with String
-	var frame as Option with String
-	var link as Option with String
+	var stackAlignment as StackAlignment
+	var stack as tsv.CellText
+	var frame as tsv.CellText
+	var link as tsv.CellText
 	var reserved as StringArray
 	var registers as Registers
 	var systems as Systems
@@ -203,9 +217,9 @@ type Target
 	// fromRow reads a target row, with none of its registers, systems and conventions yet.
 	static function fromRow(row tsv.Row) returns Target throws tsv.CellError
 		let compiled = try row.choice(2, first: yesWord, second: noWord)
-		var alignment = Option.none as Option with Count
-		if row.optional(3).isSome() then alignment = Option.some(try row.number(3))
-		return Target{name: row.column(1), compiled: compiled, stackAlignment: alignment, stack: row.optional(4), frame: row.optional(5), link: row.optional(6), reserved: tsv.words(row.column(7)), registers: Registers.create(0), systems: Systems.create(0), conventions: Conventions.create(0)}
+		var alignment = StackAlignment.unaligned
+		if row.writes(3) then alignment = StackAlignment.aligned(try row.number(3))
+		return Target{name: row.column(1), compiled: compiled, stackAlignment: alignment, stack: row.cell(4), frame: row.cell(5), link: row.cell(6), reserved: tsv.words(row.column(7)), registers: Registers.create(0), systems: Systems.create(0), conventions: Conventions.create(0)}
 	end 'fromRow'
 
 	// hasRegisterFile is whether the target has registers: a target of none is a machine the backend does not give a register
@@ -217,18 +231,18 @@ type Target
 	// alignment is the stack alignment of a target with a register file, which the check has made sure names it.
 	function alignment() returns Count
 		return match stackAlignment 'held'
-			some(count) gives count
-			none gives panic("target: {name} has no stack alignment")
+			aligned(bytes) gives bytes
+			unaligned gives panic("target: {name} has no stack alignment")
 		end 'held'
 	end 'alignment'
 
 	// stackRegister and frameRegister are the registers of a target with a register file that hold the stack and the frame.
 	function stackRegister() returns String
-		return tsv.held(stack, what: "stack register of {name}")
+		return stack.held("stack register of {name}")
 	end 'stackRegister'
 
 	function frameRegister() returns String
-		return tsv.held(frame, what: "frame register of {name}")
+		return frame.held("frame register of {name}")
 	end 'frameRegister'
 
 	// assembled is the target with its rows among those of every target: its registers, its systems and its conventions in
@@ -248,9 +262,9 @@ type Target
 			end 'conventions'
 			return out
 		end 'registerless'
-		out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.internal, system: Option.none, what: Role.internal.name))
+		out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.internal, system: tsv.CellText.unwritten, what: Role.internal.name))
 		for s in out.systems.clone() 'each'
-			out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.host, system: Option.some(s.os.name.clone()), what: "{s.os.display} {Role.host.name}"))
+			out.conventions.push(try conventionOf(rows.conventions, target: name, role: Role.host, system: tsv.CellText.written(s.os.name.clone()), what: "{s.os.display} {Role.host.name}"))
 			for c in rows.conventions 'syscall'
 				if c.target == name and c.role == Role.syscall and c.system.holds(s.os.name) then out.conventions.push(c.clone())
 			end 'syscall'
@@ -262,9 +276,9 @@ end 'Target'
 typealias Targets = Array with Target
 
 // conventionOf is a target's convention of a role on a system, which it must have.
-function conventionOf(conventions Conventions, target String, role Role, system Option with String, what String) returns Convention throws TableError
+function conventionOf(conventions Conventions, target String, role Role, system tsv.CellText, what String) returns Convention throws TableError
 	for c in conventions 'conventions'
-		if c.target == target and c.role == role and tsv.sameText(c.system, b: system) then return c.clone()
+		if c.target == target and c.role == role and c.system.sameAs(system) then return c.clone()
 	end 'conventions'
 	throw TableError.noConvention(target.clone(), what: what.clone())
 end 'conventionOf'

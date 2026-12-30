@@ -114,7 +114,7 @@ function runShell(script String, exePath FilePath) returns ExitCode
 	argv.push(script.clone())
 	argv.push("{exePath.path}")
 	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 2), arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
-	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
+	return try codeOfExit(result.status) as ExitCode otherwise panic("an exit past an exit code")
 end 'runShell'
 
 function endsWithin(handle ProcessHandle) returns bool
@@ -157,6 +157,14 @@ function main() returns ExitCode
 	print("armed={armed.count()} removed={removed} named={named} onlyOne={found.count() == 1} ended={ended}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -556,9 +564,17 @@ function main() returns ExitCode
 	config.arguments.push(ProbeMode)
 	config.environment = Environment.inheritUpdating(overrides)
 	let probe = try config.run() otherwise return 3
-	print("exit={probe.status.exitCode().unwrap()} {probe.stdout.trim()}\n")
+	print("exit={codeOfExit(probe.status)} {probe.stdout.trim()}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -672,9 +688,17 @@ function main() returns ExitCode
 		end 'ours'
 	end 'eachFrame'
 	let ended = endedWithin(sleeper)
-	print("exit={child.status.exitCode().unwrap()} framed={framed.count()} listed={listed} tokened={tokened} ended={ended}\n")
+	print("exit={codeOfExit(child.status)} framed={framed.count()} listed={listed} tokened={tokened} ended={ended}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -768,7 +792,7 @@ function armedRun(me Executable, mode String) returns String
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise panic("the armed {mode} child's run threw")
 	let sleeper = try ProcessIdentity.fromString(child.stdout.trim()) otherwise panic("the {mode} child printed no sleeper's identity: {child.stdout}")
-	return "{mode}: exit={child.status.exitCode().unwrap()} {framedText(child.stderr, pid: sleeper.pid)} ended={endedWithin(sleeper)}"
+	return "{mode}: exit={codeOfExit(child.status)} {framedText(child.stderr, pid: sleeper.pid)} ended={endedWithin(sleeper)}"
 end 'armedRun'
 
 function main() returns ExitCode
@@ -784,6 +808,14 @@ function main() returns ExitCode
 	print("{armedRun(me, mode: ExitingMode)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -847,9 +879,17 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(overrides)
 	let child = try config.run() otherwise return 3
 	let framed = child.stderr.contains(FramePrefix)
-	print("exit={child.status.exitCode().unwrap()} childSaid={child.stdout.trim()} framed={framed}\n")
+	print("exit={codeOfExit(child.status)} childSaid={child.stdout.trim()} framed={framed}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -960,7 +1000,7 @@ function main() returns ExitCode
 	if not sleeperListed then endLeft(sleeper)
 	let ended = endedWithin(own) and endedWithin(sleeper)
 	let grandchildInert = child.stdout.contains("sawD=true") and child.stdout.contains("grandchildFrames=0")
-	print("exit={child.status.exitCode().unwrap()} framed={framed.count()} ownListed={ownListed} grandchildSleeperListed={sleeperListed} grandchildInert={grandchildInert} ended={ended}\n")
+	print("exit={codeOfExit(child.status)} framed={framed.count()} ownListed={ownListed} grandchildSleeperListed={sleeperListed} grandchildInert={grandchildInert} ended={ended}\n")
 	return 0
 end 'main'
 
@@ -995,6 +1035,14 @@ function endLeft(identity ProcessIdentity)
 	end 'unkilled'
 	handle.close()
 end 'endLeft'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0

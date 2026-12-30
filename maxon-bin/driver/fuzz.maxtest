@@ -8,9 +8,7 @@ let waitsSampleCount = 6 as Count
 
 // checkoutLibrary is the checkout's library of the options' generator.
 function checkoutLibrary(options FuzzOptions) returns String
-	let found = laneLibrary(options.base.home, lane: options.lane)
-	if not found.isSome() then panic("fuzz: no library of the lane in the checkout")
-	return found.unwrap()
+	return try laneLibrary(options.base.home, lane: options.lane) otherwise panic("fuzz: no library of the lane in the checkout")
 end 'checkoutLibrary'
 
 // seedsFrom are the seeds from first, count of them.
@@ -25,9 +23,7 @@ end 'seedsFrom'
 
 test 'each copy of the services lane program passes the checker'
 	let home = checkoutHome()
-	let program = libraryText(home, name: servicesProgramFileName)
-	if not program.isSome() then panic("fuzz: no {servicesProgramFileName} in the checkout")
-	let text = program.unwrap()
+	let text = try libraryText(home, name: servicesProgramFileName) otherwise panic("fuzz: no {servicesProgramFileName} in the checkout")
 	for ending in DoorEndCase.allCases 'copies'
 		var errs = diag.ErrorList.create(0)
 		var p = ast.Project.new("", home: home.clone(), target: ast.Target.host())
@@ -71,14 +67,14 @@ function talliesHooks(mutates tally HookTally, first Count, asked project.CountL
 	for policy in first upto lanePolicies 'runs'
 		tally.add(policy, out: hooksRan(asked, hook: hook))
 	end 'runs'
-	let named = tally.starved()
-	if not named.isSome() or named.unwrap() != starved then panic("fuzz: with every {hook} run, the first hook never run is not {starved}")
+	let named = try tally.starved() otherwise panic("fuzz: with every {hook} run, the first hook never run is not {starved}")
+	if named != starved then panic("fuzz: with every {hook} run, the first hook never run is not {starved}")
 end 'talliesHooks'
 
 test 'the services lane names the first hook of a policy that never ran'
 	var tally = HookTally.new()
-	if not tally.starved().isSome() then panic("fuzz: a tally of no runs names no hook")
-	if tally.starved().unwrap() != "the admit of Refuse" then panic("fuzz: the first hook never run is {tally.starved().unwrap()}")
+	let unrun = try tally.starved() otherwise panic("fuzz: a tally of no runs names no hook")
+	if unrun != "the admit of Refuse" then panic("fuzz: the first hook never run is {unrun}")
 	var asked = project.CountList.create(0)
 	for policy in firstAskedPolicy upto lanePolicies 'asked'
 		asked.push(policy)
@@ -91,7 +87,9 @@ test 'the services lane names the first hook of a policy that never ran'
 		stops.hookRuns.push(1)
 	end 'stops'
 	tally.add(firstAskedPolicy, out: stops)
-	if tally.starved().isSome() then panic("fuzz: a tally of every hook run names {tally.starved().unwrap()}")
+	if let starved = try tally.starved() 'starved'
+		panic("fuzz: a tally of every hook run names {starved}")
+	end 'starved'
 end 'the services lane names the first hook of a policy that never ran'
 
 // The counts a case of the door comes to in one run whose messages add up: each kind has a message handled, one refused as
@@ -133,16 +131,14 @@ function doorTallyWith(odd String, oddCount Count, odds StringArray) returns Doo
 	var tally = DoorTally.new()
 	for ending in DoorEndCase.allCases 'copies'
 		for group in ["ordered", "racing"] 'groups'
-			_ = tally.add(ending, printed: doorLine(ending, group: group, odd: odd.clone() if odds.contains(group) else "", oddCount: oddCount))
+			try tally.add(ending, printed: doorLine(ending, group: group, odd: odd.clone() if odds.contains(group) else "", oddCount: oddCount)) otherwise ignore
 		end 'groups'
 	end 'copies'
 	return tally
 end 'doorTallyWith'
 
 function doorNeverSaw(tally DoorTally) returns String
-	let unseen = tally.starved()
-	if not unseen.isSome() then panic("fuzz: a door with a case never seen names none")
-	return unseen.unwrap()
+	return try tally.starved() otherwise panic("fuzz: a door with a case never seen names none")
 end 'doorNeverSaw'
 
 test 'the services lane names the first case of its door that was never seen'
@@ -150,7 +146,9 @@ test 'the services lane names the first case of its door that was never seen'
 	let tally = doorTallyWith("unbodied.byHandle.face.sent", oddCount: 3, odds: ["ordered", "racing"])
 	let named = doorNeverSaw(tally)
 	if named != "a queued message dropped under a stop by requestStop() through its own handle of a service sent to through an interface handle with no type parameter and no unrun body, the service declared `has stopPolicy Discard`" then panic("fuzz: the door's case never seen is {named}")
-	if doorTallyWith("", oddCount: 0, odds: ["ordered"]).starved().isSome() then panic("fuzz: a door with every case seen names one")
+	if let unseen = try doorTallyWith("", oddCount: 0, odds: ["ordered"]).starved() 'unseen'
+		panic("fuzz: a door with every case seen names one: {unseen}")
+	end 'unseen'
 end 'the services lane names the first case of its door that was never seen'
 
 test 'the services lane names a case of its door that no send racing the stop came to'
@@ -163,41 +161,54 @@ end 'the services lane names a case of its door that no send racing the stop cam
 test 'the services lane asks for each value behind a type parameter and for no case its door cannot send'
 	let unseen = doorNeverSaw(doorTallyWith("tokenList.byOwner.own.cancelled", oddCount: 0, odds: ["ordered", "racing"]))
 	if unseen != "a send refused as cancelled under a stop by its owner's stop() of a service sent to through its own handle with a Token in an Array of T, the service declared `has stopPolicy Discard`" then panic("fuzz: the door's case never seen is {unseen}")
-	let unsent = doorTallyWith("tokenRecord.byOwner.face.handled", oddCount: 0, odds: ["ordered", "racing"]).starved()
-	if unsent.isSome() then panic("fuzz: the door asks for {unsent.unwrap()}, which it never sends")
+	if let unsent = try doorTallyWith("tokenRecord.byOwner.face.handled", oddCount: 0, odds: ["ordered", "racing"]).starved() 'unsent'
+		panic("fuzz: the door asks for {unsent}, which it never sends")
+	end 'unsent'
 end 'the services lane asks for each value behind a type parameter and for no case its door cannot send'
 
-// unaddedRun is why a run of the copy for ending whose case named odd has oddCount does not add up, or none.
-function unaddedRun(ending DoorEndCase, odd String, oddCount Count) returns Option with String
+// unaddedRun throws why a run of the copy for ending whose case named odd has oddCount does not add up.
+function unaddedRun(ending DoorEndCase, odd String, oddCount Count) throws RunFault
 	var tally = DoorTally.new()
-	return tally.add(ending, printed: doorLine(ending, group: "ordered", odd: odd, oddCount: oddCount))
+	try tally.add(ending, printed: doorLine(ending, group: "ordered", odd: odd, oddCount: oddCount))
 end 'unaddedRun'
 
 test 'the services lane fails a run whose messages of the door do not add up'
 	for ending in DoorEndCase.allCases 'copies'
-		let sound = unaddedRun(ending, odd: "", oddCount: 0)
-		if sound.isSome() then panic("fuzz: a run that adds up is failed: {sound.unwrap()}")
-		if not unaddedRun(ending, odd: "bare.byHandle.own.sent", oddCount: 5).isSome() then panic("fuzz: a message with an unrun body that a stop dropped passes")
-		if not unaddedRun(ending, odd: "bare.byHandle.own.handled", oddCount: 3).isSome() then panic("fuzz: a message handled more often than sent passes")
+		try unaddedRun(ending, odd: "", oddCount: 0) otherwise (sound) 'refused'
+			panic("fuzz: a run that adds up is failed: {sound.message()}")
+		end 'refused'
+		if try unaddedRun(ending, odd: "bare.byHandle.own.sent", oddCount: 5) 'passed'
+			panic("fuzz: a message with an unrun body that a stop dropped passes")
+		end 'passed'
+		if try unaddedRun(ending, odd: "bare.byHandle.own.handled", oddCount: 3) 'passed'
+			panic("fuzz: a message handled more often than sent passes")
+		end 'passed'
 	end 'copies'
-	if not unaddedRun(DoorEndCase.drains, odd: "unbodied.byHandle.own.sent", oddCount: 4).isSome() then panic("fuzz: a message that a draining service dropped passes")
-	if unaddedRun(DoorEndCase.drains, odd: "posted.byHandle.own.sent", oddCount: 4).isSome() then panic("fuzz: a posted message that came behind the end of a draining service fails the run")
-	if not unaddedRun(DoorEndCase.drains, odd: "bare.byHandle.own.unrun", oddCount: 1).isSome() then panic("fuzz: an unrun body that a draining service ran passes")
-	if not unaddedRun(DoorEndCase.discards, odd: "unbodied.byHandle.own.unrun", oddCount: 1).isSome() then panic("fuzz: an unrun body of a message that has none passes")
-	if not unaddedRun(DoorEndCase.asks, odd: "unbodied.byHandle.own.unrun", oddCount: 1).isSome() then panic("fuzz: an unrun body of a message that has none passes under a stop policy of the program's own")
+	if try unaddedRun(DoorEndCase.drains, odd: "unbodied.byHandle.own.sent", oddCount: 4) 'passed'
+		panic("fuzz: a message that a draining service dropped passes")
+	end 'passed'
+	try unaddedRun(DoorEndCase.drains, odd: "posted.byHandle.own.sent", oddCount: 4) otherwise panic("fuzz: a posted message that came behind the end of a draining service fails the run")
+	if try unaddedRun(DoorEndCase.drains, odd: "bare.byHandle.own.unrun", oddCount: 1) 'passed'
+		panic("fuzz: an unrun body that a draining service ran passes")
+	end 'passed'
+	if try unaddedRun(DoorEndCase.discards, odd: "unbodied.byHandle.own.unrun", oddCount: 1) 'passed'
+		panic("fuzz: an unrun body of a message that has none passes")
+	end 'passed'
+	if try unaddedRun(DoorEndCase.asks, odd: "unbodied.byHandle.own.unrun", oddCount: 1) 'passed'
+		panic("fuzz: an unrun body of a message that has none passes under a stop policy of the program's own")
+	end 'passed'
 end 'the services lane fails a run whose messages of the door do not add up'
 
 test 'the services lane runs the admit of every policy it asks and the shed of every policy that sheds'
 	let home = checkoutHome()
-	let program = libraryText(home, name: servicesProgramFileName)
-	if not program.isSome() then panic("fuzz: no {servicesProgramFileName} in the checkout")
+	let program = try libraryText(home, name: servicesProgramFileName) otherwise panic("fuzz: no {servicesProgramFileName} in the checkout")
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(home.clone()))
 	options.lane = FuzzLane.services
 	options.pins = interpreterPins()
 	options.count = servicesSampleGraphs
 	options.schedules = laneScheduleSeeds
-	if servicesLane(options, program: program.unwrap()) != 0 then panic("fuzz: the services lane fails over {servicesSampleGraphs} graphs")
+	if servicesLane(options, program: program) != 0 then panic("fuzz: the services lane fails over {servicesSampleGraphs} graphs")
 	process.ended()
 end 'the services lane runs the admit of every policy it asks and the shed of every policy that sheds'
 
@@ -228,8 +239,9 @@ test 'named inputs of the services lane end the boss and its child from each pla
 	let runs = [PlacedRun.make(0, policy: 0, printed: "children ended from place 0: 3\nwalks passed on from places 0\n"), PlacedRun.make(0, policy: 1, printed: "children ended from place 1: 3\nwalks passed on from places 0\n"), PlacedRun.make(0, policy: 2, printed: "children ended from place 2: 3\nwalks passed on from places 0\n"), PlacedRun.make(0, policy: 3, printed: "children ended from place 3: 3\nwalks passed on from places 0\n"), PlacedRun.make(ownEdge, policy: 0, printed: "children ended from place 0: 3\nwalks passed on from places 15\n")]
 	for run in runs 'runs'
 		let out = interpretGenerated(p, generated: generated, stepLimit: laneStepLimit, seed: 0, stdin: run.input, pins: options.pins)
-		let report = runReport(out)
-		if report.isSome() then panic("fuzz: the input {run.input} ends wrong: {report.unwrap()}")
+		try runReport(out) otherwise (report) 'refused'
+			panic("fuzz: the input {run.input} ends wrong: {report.message()}")
+		end 'refused'
 		if out.deadlocked then panic("fuzz: the input {run.input} ends in a deadlock, printing:\n{out.stdout}{out.stderr}")
 		if not out.stdout.startsWith(run.printed) then panic("fuzz: the input {run.input} prints:\n{out.stdout}")
 	end 'runs'
@@ -264,21 +276,35 @@ test 'the modules lane fails a seed whose forms the checker or the runs tell apa
 	var process = TestProcess.start()
 	let options = modulesLaneOptions(process)
 	process.ended()
-	if formsFault(runThatEnded("a", exitCode: 0), twin: runThatEnded("a", exitCode: 0), options: options).isSome() then panic("fuzz: forms that agree fail")
-	let splitRefused = formsFault(refusedRun(), twin: runThatEnded("a", exitCode: 0), options: options)
-	if not splitRefused.isSome() or not splitRefused.unwrap().startsWith("the {splitForm} is refused where the {twinForm} is accepted: ") then panic("fuzz: a refused split program is not named")
-	let twinRefused = formsFault(runThatEnded("a", exitCode: 0), twin: refusedRun(), options: options)
-	if not twinRefused.isSome() or not twinRefused.unwrap().startsWith("the {twinForm} is refused where the {splitForm} is accepted: ") then panic("fuzz: a refused twin is not named")
-	let bothRefused = formsFault(refusedRun(), twin: refusedRun(), options: options)
-	if not bothRefused.isSome() or not bothRefused.unwrap().startsWith("the {splitForm} and the {twinForm} are both refused") then panic("fuzz: two refused forms pass")
+	try formsFault(runThatEnded("a", exitCode: 0), twin: runThatEnded("a", exitCode: 0), options: options) otherwise panic("fuzz: forms that agree fail")
+	var splitRefused = ""
+	try formsFault(refusedRun(), twin: runThatEnded("a", exitCode: 0), options: options) otherwise (fault) 'splitRefused'
+		splitRefused = fault.message()
+	end 'splitRefused'
+	if not splitRefused.startsWith("the {splitForm} is refused where the {twinForm} is accepted: ") then panic("fuzz: a refused split program is not named")
+	var twinRefused = ""
+	try formsFault(runThatEnded("a", exitCode: 0), twin: refusedRun(), options: options) otherwise (fault) 'twinRefused'
+		twinRefused = fault.message()
+	end 'twinRefused'
+	if not twinRefused.startsWith("the {twinForm} is refused where the {splitForm} is accepted: ") then panic("fuzz: a refused twin is not named")
+	var bothRefused = ""
+	try formsFault(refusedRun(), twin: refusedRun(), options: options) otherwise (fault) 'bothRefused'
+		bothRefused = fault.message()
+	end 'bothRefused'
+	if not bothRefused.startsWith("the {splitForm} and the {twinForm} are both refused") then panic("fuzz: two refused forms pass")
 	for twin in [runThatEnded("b", exitCode: 0), runThatEnded("a", exitCode: 1)] 'twins'
-		let differ = formsFault(runThatEnded("a", exitCode: 0), twin: twin.clone(), options: options)
-		if not differ.isSome() or not differ.unwrap().startsWith("the {splitForm} and the {twinForm} differ: ") then panic("fuzz: forms that differ pass")
+		var differ = ""
+		try formsFault(runThatEnded("a", exitCode: 0), twin: twin.clone(), options: options) otherwise (fault) 'differ'
+			differ = fault.message()
+		end 'differ'
+		if not differ.startsWith("the {splitForm} and the {twinForm} differ: ") then panic("fuzz: forms that differ pass")
 	end 'twins'
 	var endless = GeneratedRun.new()
 	endless.timedOut = true
-	if not formsFault(endless.clone(), twin: runThatEnded("", exitCode: 0), options: options).isSome() then panic("fuzz: a form that alone runs out of steps passes")
-	if formsFault(endless.clone(), twin: endless.clone(), options: options).isSome() then panic("fuzz: two forms that run out of steps fail")
+	if try formsFault(endless.clone(), twin: runThatEnded("", exitCode: 0), options: options) 'passed'
+		panic("fuzz: a form that alone runs out of steps passes")
+	end 'passed'
+	try formsFault(endless.clone(), twin: endless.clone(), options: options) otherwise panic("fuzz: two forms that run out of steps fail")
 end 'the modules lane fails a seed whose forms the checker or the runs tell apart, naming each form'
 
 // requireNoRuntimeErrors fails where the runtime that a lane prepared does not compile.
@@ -318,15 +344,17 @@ test 'a warm build of an edited modules program that takes nothing from the buil
 	judgeWarmBuilds(run.options, edits: programs.edits, split: split.outcome, directory: directory, shared: run.shared, faults: faults, tally: tally)
 	directory.removed()
 	run.process.ended()
-	let wrong = joinedFaults(faults)
-	if faults.count() != 1 or not wrong.isSome() or not wrong.clone().unwrap().startsWith("the warm build took no module of the program from the build cache") then panic("fuzz: a warm build on an empty cache reports {wrong}")
+	var wrong = ""
+	try joinedFaults(faults) otherwise (fault) 'joined'
+		wrong = fault.message()
+	end 'joined'
+	if faults.count() != 1 or not wrong.startsWith("the warm build took no module of the program from the build cache") then panic("fuzz: a warm build on an empty cache reports {wrong}")
 end 'a warm build of an edited modules program that takes nothing from the build cache is a fault'
 
 // keptText is the text of the file that was kept at name below dir.
 function keptText(dir String, name String) returns String
-	let found = project.readTextFile(FilePath.joinedSpelling(dir, name: name))
-	if not found.isSome() then panic("fuzz: nothing is kept at {name}")
-	return found.unwrap()
+	let found = try project.readTextFile(FilePath.joinedSpelling(dir, name: name)) otherwise panic("fuzz: nothing is kept at {name}")
+	return found
 end 'keptText'
 
 test 'a kept program of several files is a directory of those files alone, with its twin and its edited program beside it'
@@ -338,13 +366,14 @@ test 'a kept program of several files is a directory of those files alone, with 
 	for file in programs.program.files 'files'
 		if keptText(dir, name: FilePath.fromSlash("seed7/{file.path}")) != file.text then panic("fuzz: {file.path} is not kept as it was written")
 	end 'files'
-	if keptText(dir, name: "seed7-joined.maxon") != programs.twin.clone().unwrap().onlyText() then panic("fuzz: the twin is not kept")
+	let twin = try programs.companions.twin() otherwise panic("fuzz: the modules programs have no twin")
+	if keptText(dir, name: "seed7-joined.maxon") != twin.onlyText() then panic("fuzz: the twin is not kept")
 	for (at, edited) in programs.edits.enumerated() 'edits'
 		for file in edited.program.files 'edited'
 			if keptText(dir, name: FilePath.fromSlash("seed7-edited{table.successor(at as Count)}/{file.path}")) != file.text then panic("fuzz: {file.path} of an edited program is not kept as it was written")
 		end 'edited'
 	end 'edits'
-	if project.readTextFile(stale).isSome() then panic("fuzz: a file of an earlier program is left in the kept directory")
+	if project.isReadableFile(stale) then panic("fuzz: a file of an earlier program is left in the kept directory")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("fuzz: {dir} is not a path"))
 end 'a kept program of several files is a directory of those files alone, with its twin and its edited program beside it'
 
@@ -419,11 +448,19 @@ function unexplainedRefusals(refusals UnitRefusals) returns bool
 	end 'refusals'
 end 'unexplainedRefusals'
 
-// waitsFaultSays panics unless fault is some and has fragment.
-function waitsFaultSays(label String, fault Option with String, fragment String)
-	if not fault.isSome() then panic("fuzz: {label}: no fault")
-	let text = fault.clone().unwrap()
-	if not table.contains(text, fragment: fragment) then panic("fuzz: {label}: the fault does not say {fragment}: {text}")
+// falseRefusalSays panics unless the refusals of chains fail the run with a sentence that has fragment.
+function falseRefusalSays(label String, chains fuzz.WaitsChains, refused project.CountList, mutates tally UnitTally, fragment String)
+	var said = ""
+	try unitRefusalFault(chains, refused: refused, tally: tally) otherwise (fault) 'refused'
+		said = fault.message()
+	end 'refused'
+	waitsFaultSays(label, said: said, fragment: fragment)
+end 'falseRefusalSays'
+
+// waitsFaultSays panics unless said, the sentence of a fault and empty where there was none, has fragment.
+function waitsFaultSays(label String, said String, fragment String)
+	if said == "" then panic("fuzz: {label}: no fault")
+	if not table.contains(said, fragment: fragment) then panic("fuzz: {label}: the fault does not say {fragment}: {said}")
 end 'waitsFaultSays'
 
 test 'the waits lane fails a chain that waits and is accepted, with what the held wait oracle found'
@@ -436,14 +473,30 @@ test 'the waits lane fails a chain that waits and is accepted, with what the hel
 	if holes.count() != 1 or holes.get(0) != 1 then panic("fuzz: the hole is not the chain that waits")
 	var fired = interp.OracleFailures.create(0)
 	fired.push(interp.OracleFailure.make(interp.Oracle.heldWait, found: "S1 is held while it waits"))
-	waitsFaultSays("a hole the oracle names", fault: heldWaitFault(chains, holes: holes, fired: fired), fragment: "S1 is held while it waits")
-	waitsFaultSays("a hole's doors", fault: heldWaitFault(chains, holes: holes, fired: fired), fragment: "then a destructor")
-	waitsFaultSays("a hole the oracle misses", fault: heldWaitFault(chains, holes: holes, fired: interp.OracleFailures.create(0)), fragment: "named 0 of their 1 holds")
+	var named = ""
+	try heldWaitFault(chains, holes: holes, fired: fired) otherwise (fault) 'named'
+		named = fault.message()
+	end 'named'
+	waitsFaultSays("a hole the oracle names", said: named, fragment: "S1 is held while it waits")
+	waitsFaultSays("a hole's doors", said: named, fragment: "then a destructor")
+	var missed = ""
+	try heldWaitFault(chains, holes: holes, fired: interp.OracleFailures.create(0)) otherwise (fault) 'missed'
+		missed = fault.message()
+	end 'missed'
+	waitsFaultSays("a hole the oracle misses", said: missed, fragment: "named 0 of their 1 holds")
 	let second = waitsChain(3, doors: [fuzz.WaitsDoor.awaitAny], leaf: fuzz.WaitsLeaf.reply, rootLine: 48)
 	let both = [hole.clone(), second.clone()]
-	waitsFaultSays("one of two holes the oracle misses", fault: heldWaitFault(both, holes: holesOf(both, refused: project.CountList.create(0)), fired: fired), fragment: "named 1 of their 2 holds")
-	waitsFaultSays("a firing with no hole", fault: heldWaitFault(chains, holes: project.CountList.create(0), fired: fired), fragment: "no accepted chain waits")
-	if heldWaitFault(chains, holes: project.CountList.create(0), fired: interp.OracleFailures.create(0)).isSome() then panic("fuzz: a quiet run with no hole fails")
+	var oneOfTwo = ""
+	try heldWaitFault(both, holes: holesOf(both, refused: project.CountList.create(0)), fired: fired) otherwise (fault) 'oneOfTwo'
+		oneOfTwo = fault.message()
+	end 'oneOfTwo'
+	waitsFaultSays("one of two holes the oracle misses", said: oneOfTwo, fragment: "named 1 of their 2 holds")
+	var unholed = ""
+	try heldWaitFault(chains, holes: project.CountList.create(0), fired: fired) otherwise (fault) 'unholed'
+		unholed = fault.message()
+	end 'unholed'
+	waitsFaultSays("a firing with no hole", said: unholed, fragment: "no accepted chain waits")
+	try heldWaitFault(chains, holes: project.CountList.create(0), fired: interp.OracleFailures.create(0)) otherwise panic("fuzz: a quiet run with no hole fails")
 end 'the waits lane fails a chain that waits and is accepted, with what the held wait oracle found'
 
 test 'the waits lane counts a refusal through a door the check does not see through, and fails one through doors it sees'
@@ -453,11 +506,11 @@ test 'the waits lane counts a refusal through a door the check does not see thro
 	var tally = FuzzTally.new()
 	let chains = [conservative.clone(), waits.clone()]
 	let refused = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [44 as Count, 40 as Count]), chains: chains)
-	if unitRefusalFault(chains, refused: refused, tally: tally.judged).isSome() then panic("fuzz: a conservative refusal and a right one fail the run")
+	try unitRefusalFault(chains, refused: refused, tally: tally.judged) otherwise panic("fuzz: a conservative refusal and a right one fail the run")
 	if tally.judged.conservative != 1 or tally.judged.refused != 1 then panic("fuzz: the tally counts {tally.judged.conservative} conservative and {tally.judged.refused} right refusals")
 	let all = [conservative.clone(), waits.clone(), seen.clone()]
 	let every = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [40 as Count, 44 as Count, 48 as Count]), chains: all)
-	waitsFaultSays("a false refusal", fault: unitRefusalFault(all, refused: every, tally: tally.judged), fragment: "an == whose equals calls on")
+	falseRefusalSays("a false refusal", chains: all, refused: every, tally: tally.judged, fragment: "an == whose equals calls on")
 end 'the waits lane counts a refusal through a door the check does not see through, and fails one through doors it sees'
 
 test 'the waits lane ends a chain at a door that ignores the function it is given, and counts a refusal of one that calls it'
@@ -470,10 +523,10 @@ test 'the waits lane ends a chain at a door that ignores the function it is give
 	if holesOf(accepted, refused: waitsVerdictRefused(GeneratedRun.new(), chains: accepted)).count() != 0 then panic("fuzz: an accepted chain that ends before its leaf is a hole")
 	var tally = FuzzTally.new()
 	let falsely = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [40 as Count]), chains: accepted)
-	waitsFaultSays("a false refusal of a chain that ends", fault: unitRefusalFault(accepted, refused: falsely, tally: tally.judged), fragment: "that ignores it")
+	falseRefusalSays("a false refusal of a chain that ends", chains: accepted, refused: falsely, tally: tally.judged, fragment: "that ignores it")
 	let calling = [called.clone()]
 	let conservatively = waitsVerdictRefused(waitsRefusedAt(diag.errHolderMayWait, lines: [44 as Count]), chains: calling)
-	if unitRefusalFault(calling, refused: conservatively, tally: tally.judged).isSome() then panic("fuzz: a refusal through a method's call of a function value fails the run")
+	try unitRefusalFault(calling, refused: conservatively, tally: tally.judged) otherwise panic("fuzz: a refusal through a method's call of a function value fails the run")
 	if tally.judged.conservative != 1 then panic("fuzz: the tally counts {tally.judged.conservative} conservative refusals")
 end 'the waits lane ends a chain at a door that ignores the function it is given, and counts a refusal of one that calls it'
 
@@ -567,17 +620,17 @@ test 'the ownership lane fails a case that breaks the rule and is accepted, unle
 	if not holesOf(program.cases, refused: refused).contains(hole.unitNumber()) then panic("fuzz: an accepted case that breaks the rule is no hole")
 	let kinds = hole.expectedKinds()
 	let shown = kinds.get(0)
-	waitsFaultSays("a hole the interpreter shows", fault: Option.some(holeVerdictOf(violationOfKind(shown), hole: hole, seed: seed)), fragment: "the interpreter confirms it")
-	waitsFaultSays("a hole it does not show", fault: Option.some(holeVerdictOf(GeneratedRun.new(), hole: hole, seed: seed)), fragment: "hole the interpreter does not confirm (seed {seed})")
+	waitsFaultSays("a hole the interpreter shows", said: holeVerdictOf(violationOfKind(shown), hole: hole, seed: seed), fragment: "the interpreter confirms it")
+	waitsFaultSays("a hole it does not show", said: holeVerdictOf(GeneratedRun.new(), hole: hole, seed: seed), fragment: "hole the interpreter does not confirm (seed {seed})")
 	var other = 0 as Count
 	while kinds.contains(other) 'free'
 		other = other + 1
 	end 'free'
-	waitsFaultSays("a hole shown as a kind it does not expect", fault: Option.some(holeVerdictOf(violationOfKind(other), hole: hole, seed: seed)), fragment: "hole the interpreter does not confirm")
+	waitsFaultSays("a hole shown as a kind it does not expect", said: holeVerdictOf(violationOfKind(other), hole: hole, seed: seed), fragment: "hole the interpreter does not confirm")
 	var rejected = GeneratedRun.new()
 	rejected.rejected = true
 	rejected.rejectedText = "E3186 at line 3"
-	waitsFaultSays("a hole whose program the check refuses once the others are calmed", fault: Option.some(holeVerdictOf(rejected, hole: hole, seed: seed)), fragment: "moves its verdict on another")
+	waitsFaultSays("a hole whose program the check refuses once the others are calmed", said: holeVerdictOf(rejected, hole: hole, seed: seed), fragment: "moves its verdict on another")
 end 'the ownership lane fails a case that breaks the rule and is accepted, unless the interpreter confirms it'
 
 test 'a change through a let field that the checker accepts is a hole of the ownership lane that the interpreter confirms'
@@ -595,7 +648,7 @@ test 'a change through a let field that the checker accepts is a hole of the own
 			options.base.missesLetFields = true
 			let outcome = runGenerated(fuzz.GeneratedProgram.oneFile(alone.source.clone()), options: options, schedules: 1, everySchedule: false, runs: true, form: "the calmed program")
 			process.ended()
-			waitsFaultSays("a change through a let field", fault: Option.some(holeVerdictOf(outcome, hole: hole, seed: seed)), fragment: "the interpreter confirms it")
+			waitsFaultSays("a change through a let field", said: holeVerdictOf(outcome, hole: hole, seed: seed), fragment: "the interpreter confirms it")
 			return
 		end 'cases'
 	end 'seeds'
@@ -612,10 +665,18 @@ test 'the ownership lane fails a refusal of a case that breaks nothing through a
 	let judged = refusalVerdict(ownershipRefusedAt(code, line: clean.firstLine()), units: program.cases, tally: tally.judged)
 	if not judged.explained or judged.refused.count() != 1 or not judged.refused.contains(clean.unitNumber()) then panic("fuzz: the refusal of a case is not mapped to the case alone")
 	if not clean.seen() or judged.faults.count() != 1 then panic("fuzz: a refusal of a case that breaks nothing through a door the check sees is not a fault")
-	waitsFaultSays("a false refusal", fault: joinedFaults(judged.faults), fragment: "break no rule through doors it claims to judge precisely")
+	var unbroken = ""
+	try joinedFaults(judged.faults) otherwise (fault) 'unbroken'
+		unbroken = fault.message()
+	end 'unbroken'
+	waitsFaultSays("a false refusal", said: unbroken, fragment: "break no rule through doors it claims to judge precisely")
 	let wrong = refusalVerdict(ownershipRefusedAt(diag.errHolderMayWait, line: clean.firstLine()), units: program.cases, tally: tally.judged)
 	if wrong.explained then panic("fuzz: a refusal with a code the case does not expect is judged the case's")
-	waitsFaultSays("a wrong diagnostic", fault: joinedFaults(wrong.faults), fragment: "never aims at there")
+	var unaimed = ""
+	try joinedFaults(wrong.faults) otherwise (fault) 'unaimed'
+		unaimed = fault.message()
+	end 'unaimed'
+	waitsFaultSays("a wrong diagnostic", said: unaimed, fragment: "never aims at there")
 end 'the ownership lane fails a refusal of a case that breaks nothing through a door it sees, and one with another code'
 
 test 'a sample of the ownership generator programs is refused only at its cases with their codes and accepted with those calmed'
@@ -634,8 +695,9 @@ test 'a sample of the ownership generator programs is refused only at its cases 
 		if holesOf(program.cases, refused: verdict.refused).count() > 0 then panic("fuzz: the ownership generator's seed {seed} has a hole")
 		let calmed = fuzz.generateOwnership(seed, library: library, calmed: verdict.refused)
 		let again = unitsRun(options, source: calmed.source, runs: true)
-		let fault = cleanRunFault(again, judged: again.oracleFailures)
-		if fault.isSome() then panic("fuzz: the ownership generator's seed {seed} with its refused cases calmed: {fault.unwrap()}")
+		try cleanRunFault(again, judged: again.oracleFailures) otherwise (fault) 'refused'
+			panic("fuzz: the ownership generator's seed {seed} with its refused cases calmed: {fault.message()}")
+		end 'refused'
 	end 'seeds'
 	process.ended()
 end 'a sample of the ownership generator programs is refused only at its cases with their codes and accepted with those calmed'
@@ -679,7 +741,7 @@ test 'the supervisor reads back each count of a worker line, and the rejected co
 	if not supervisor.add(worker.line()) then panic("fuzz: a worker's line is not read")
 	if supervisor.line() != worker.line() then panic("fuzz: the supervisor reads {supervisor.line()} of {worker.line()}")
 	if supervisor.warmBuilds != 25 or supervisor.sharedCompared != 26 then panic("fuzz: the counts of warm builds or compared seeds of a worker's line are lost")
-	if supervisor.judged.conservative != 23 or supervisor.rejectedCounts.copied(diag.errExclusivity).unwrap() != 24 then panic("fuzz: the last count or the rejected codes of a worker's line are lost")
+	if supervisor.judged.conservative != 23 or (try supervisor.rejectedCounts.copied(diag.errExclusivity) otherwise panic("StringMap.copied found nothing")) != 24 then panic("fuzz: the last count or the rejected codes of a worker's line are lost")
 end 'the supervisor reads back each count of a worker line, and the rejected codes after them'
 
 // readRefused is whether the flags are refused as a fuzz command line, given options whose --sanitize is sanitizes.
@@ -687,38 +749,47 @@ function readRefused(flags StringArray, sanitizes bool) returns bool
 	var process = TestProcess.start()
 	var given = process.options(checkoutHome())
 	given.runtimeSwitches.sanitizes = sanitizes
-	let read = try readFuzzOptions(flags, given: given) otherwise panic("fuzz: reading the flags writes no output")
+	_ = try readFuzzOptions(flags, given: given) otherwise (refusal) 'refused'
+		process.ended()
+		match refusal 'refusal'
+			said then return true
+			output(_) then panic("fuzz: reading the flags writes no output")
+		end 'refusal'
+	end 'refused'
 	process.ended()
-	return not read.isSome()
+	return false
 end 'readRefused'
 
 // requireFlagChooses panics where flag does not choose lane.
 function requireFlagChooses(flag String, lane FuzzLane)
-	let chosen = laneOfFlag(flag)
-	if not chosen.isSome() or chosen.unwrap() != lane then panic("fuzz: {flag} does not choose its lane")
+	let chosen = try laneOfFlag(flag) otherwise panic("fuzz: {flag} does not choose its lane")
+	if chosen != lane then panic("fuzz: {flag} does not choose its lane")
 end 'requireFlagChooses'
 
 test 'every lane is chosen by its own flag, and the lane with no flag by none'
 	for lane in FuzzLane.allCases 'lanes'
-		let flag = lane.flag()
-		if not flag.isSome() 'standard'
+		if let flag = try lane.flag() 'flagged'
+			let chosen = try laneOfFlag(flag) otherwise panic("fuzz: the flag {flag} does not choose its lane")
+			if chosen != lane then panic("fuzz: the flag {flag} does not choose its lane")
+		end 'flagged' else 'standard'
 			if lane != FuzzLane.standard then panic("fuzz: a lane other than the standard one has no flag")
-		end 'standard' else 'flagged'
-			let chosen = laneOfFlag(flag.unwrap())
-			if not chosen.isSome() or chosen.unwrap() != lane then panic("fuzz: the flag {lane.flag().unwrap()} does not choose its lane")
-		end 'flagged'
+		end 'standard'
 	end 'lanes'
-	if laneOfFlag(commandline.fuzzNativeFlag).isSome() then panic("fuzz: --native chooses a lane")
+	if let chosen = try laneOfFlag(commandline.fuzzNativeFlag) 'chosen'
+		panic("fuzz: --native chooses a lane, {chosen.name}")
+	end 'chosen'
 end 'every lane is chosen by its own flag, and the lane with no flag by none'
 
 test 'two lane flags in one run are refused, the error naming both'
 	var flags = ast.StringList.create(0)
 	flags.push(commandline.fuzzProofsFlag.clone())
-	if laneRefusal(flags).isSome() then panic("fuzz: one lane flag is refused")
+	try laneRefusal(flags) otherwise panic("fuzz: one lane flag is refused")
 	flags.push(commandline.fuzzWaitsFlag.clone())
-	let refusal = laneRefusal(flags)
-	if not refusal.isSome() then panic("fuzz: two lane flags are not refused")
-	let text = refusal.unwrap()
+	var text = ""
+	try laneRefusal(flags) otherwise (refusal) 'refused'
+		text = refusal.message()
+	end 'refused'
+	if text == "" then panic("fuzz: two lane flags are not refused")
 	if not table.contains(text, fragment: commandline.fuzzProofsFlag) or not table.contains(text, fragment: commandline.fuzzWaitsFlag) then panic("fuzz: the refusal of two lanes does not name both: {text}")
 	if not readRefused(["fuzz", commandline.fuzzProofsFlag, commandline.fuzzWaitsFlag], sanitizes: false) then panic("fuzz: --proofs --waits is read as a run")
 	if not readRefused(["fuzz", commandline.fuzzConcurrentFlag, commandline.fuzzServicesFlag], sanitizes: false) then panic("fuzz: --concurrent --services is read as a run")
@@ -731,7 +802,15 @@ test 'a lane that has no executable to compare refuses --native'
 		var options = FuzzOptions.new(process.options(checkoutHome()))
 		options.lane = lane
 		options.native = true
-		if options.refusal().isSome() != lane.nativeRefusal().isSome() then panic("fuzz: --native is refused by a lane other than the one whose nativeRefusal says it")
+		var refused = false
+		try options.refusal() otherwise 'refused'
+			refused = true
+		end 'refused'
+		var refusesNative = false
+		try lane.nativeRefusal() otherwise 'native'
+			refusesNative = true
+		end 'native'
+		if refused != refusesNative then panic("fuzz: --native is refused by a lane other than the one whose nativeRefusal says it")
 	end 'lanes'
 	process.ended()
 	if not readRefused(["fuzz", commandline.fuzzWaitsFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --waits --native is read as a run")
@@ -753,12 +832,15 @@ test 'the ownership lane is chosen by its flag, runs natively and sanitized, and
 	if readRefused(["fuzz", commandline.fuzzOwnershipFlag, "{commandline.fuzzCountFlag}1"], sanitizes: false) then panic("fuzz: --ownership alone is refused")
 	if readRefused(["fuzz", commandline.fuzzOwnershipFlag, commandline.fuzzNativeFlag], sanitizes: true) then panic("fuzz: --ownership --native --sanitize is refused")
 	requireFlagChooses(commandline.fuzzOwnershipFlag, lane: FuzzLane.ownership)
-	if not FuzzLane.ownership.libraryFile().isSome() or FuzzLane.ownership.libraryFile().unwrap() != ownershipLibraryFileName then panic("fuzz: the ownership lane's library is not {ownershipLibraryFileName}")
+	let library = try FuzzLane.ownership.libraryFile() otherwise panic("fuzz: the ownership lane's library is not {ownershipLibraryFileName}")
+	if library != ownershipLibraryFileName then panic("fuzz: the ownership lane's library is not {ownershipLibraryFileName}")
 end 'the ownership lane is chosen by its flag, runs natively and sanitized, and is one lane of a run'
 
 test 'the modules lane is chosen by its flag, runs natively and sanitized, stages nothing and is one lane of a run'
 	if FuzzLane.modules.stagesInLibrary() then panic("fuzz: the modules lane stages its programs in the library")
-	if FuzzLane.modules.libraryFile().isSome() then panic("fuzz: the programs of the modules lane start with a library")
+	if let library = try FuzzLane.modules.libraryFile() 'library'
+		panic("fuzz: the programs of the modules lane start with a library, {library}")
+	end 'library'
 	if readRefused(["fuzz", commandline.fuzzModulesFlag, commandline.fuzzNativeFlag], sanitizes: true) then panic("fuzz: --modules --native --sanitize is refused")
 	if not readRefused(["fuzz", commandline.fuzzModulesFlag, commandline.fuzzOwnershipFlag], sanitizes: false) then panic("fuzz: --modules --ownership is read as a run")
 	requireFlagChooses(commandline.fuzzModulesFlag, lane: FuzzLane.modules)
@@ -769,9 +851,9 @@ test 'the scheduler lane is chosen by its flag, takes its default seeds and is o
 	if readRefused(["fuzz", commandline.fuzzSchedulerFlag, "{commandline.fuzzSeedFlag}0"], sanitizes: false) then panic("fuzz: --scheduler with a seed is refused")
 	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.fuzzOwnershipFlag], sanitizes: false) then panic("fuzz: --scheduler --ownership is read as a run")
 	var process = TestProcess.start()
-	let read = try readFuzzOptions(["fuzz", commandline.fuzzSchedulerFlag], given: process.options(checkoutHome())) otherwise panic("fuzz: reading the flags writes no output")
+	let read = try readFuzzOptions(["fuzz", commandline.fuzzSchedulerFlag], given: process.options(checkoutHome())) otherwise panic("fuzz: --scheduler alone does not take {defaultSchedulerSeeds} seeds")
 	process.ended()
-	if not read.isSome() or read.unwrap().count != defaultSchedulerSeeds then panic("fuzz: --scheduler alone does not take {defaultSchedulerSeeds} seeds")
+	if read.count != defaultSchedulerSeeds then panic("fuzz: --scheduler alone does not take {defaultSchedulerSeeds} seeds")
 	if readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.listRacesFlag], sanitizes: false) then panic("fuzz: --scheduler --list-races is refused")
 	if not readRefused(["fuzz", commandline.fuzzOwnershipFlag, commandline.listRacesFlag], sanitizes: false) then panic("fuzz: --ownership --list-races is read as a run")
 end 'the scheduler lane is chosen by its flag, takes its default seeds and is one lane of a run'
@@ -781,9 +863,8 @@ test 'the scheduler worker inherits the chosen model image'
 	if not readRefused(["fuzz", selection.clone()], sanitizes: false) then panic("fuzz: --model without --scheduler is read as a run")
 	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, "--model=arm64-linux"], sanitizes: false) then panic("fuzz: an unknown model is taken")
 	var process = TestProcess.start()
-	let read = try readFuzzOptions(["fuzz", commandline.fuzzSchedulerFlag, selection.clone()], given: process.options(checkoutHome())) otherwise panic("fuzz: reading the flags writes no output")
+	let options = try readFuzzOptions(["fuzz", commandline.fuzzSchedulerFlag, selection.clone()], given: process.options(checkoutHome())) otherwise panic("fuzz: the Windows image is lost")
 	process.ended()
-	let options = read.unwrap()
 	if options.schedulerImage() != CorpusImage.windows then panic("fuzz: the Windows image is lost")
 	if not seedArguments(options, first: 1, count: 1).contains(selection) then panic("fuzz: the worker lost its image")
 end 'the scheduler worker inherits the chosen model image'
@@ -798,25 +879,33 @@ test 'the scheduler lane refuses --native, --sanitize and --dump, each refusal n
 	process.ended()
 	options.lane = FuzzLane.scheduler
 	options.native = true
-	let native = options.refusal()
-	if not native.isSome() or not native.unwrap().contains("run it without {commandline.fuzzNativeFlag}") then panic("fuzz: the refusal of --native in the scheduler lane does not name the fix")
+	var native = ""
+	try options.refusal() otherwise (refusal) 'native'
+		native = refusal.message()
+	end 'native'
+	if not native.contains("run it without {commandline.fuzzNativeFlag}") then panic("fuzz: the refusal of --native in the scheduler lane does not name the fix")
 	options.native = false
 	options.sanitizes = true
-	let sanitized = options.refusal()
-	if not sanitized.isSome() then panic("fuzz: --sanitize is not refused in the scheduler lane")
-	let sanitizedWhy = sanitized.unwrap()
+	var sanitizedWhy = ""
+	try options.refusal() otherwise (refusal) 'sanitized'
+		sanitizedWhy = refusal.message()
+	end 'sanitized'
+	if sanitizedWhy == "" then panic("fuzz: --sanitize is not refused in the scheduler lane")
 	if not sanitizedWhy.contains("run it without {commandline.sanitizeFlag}") or sanitizedWhy.contains("give it too") then panic("fuzz: the refusal of --sanitize in the scheduler lane does not name the fix")
 	options.sanitizes = false
 	options.dump = true
-	let dumped = options.refusal()
-	if not dumped.isSome() or not dumped.unwrap().contains(commandline.fuzzSchedulerFlag) then panic("fuzz: the refusal of --dump in the scheduler lane does not name the lane")
+	var dumped = ""
+	try options.refusal() otherwise (refusal) 'dumped'
+		dumped = refusal.message()
+	end 'dumped'
+	if not dumped.contains(commandline.fuzzSchedulerFlag) then panic("fuzz: the refusal of --dump in the scheduler lane does not name the lane")
 end 'the scheduler lane refuses --native, --sanitize and --dump, each refusal naming what to leave out'
 
 test 'a failing seed of the scheduler lane says its seed, harness, end, search and the command that replays it, on one line where its end is'
 	let path = "tests/runtime/green-timers.maxon"
 	let search = model.Schedule.searched(100, processors: model.ProcessorChoices.every(), start: model.SearchStart.wholeRun).text(interp.seedOf(7))
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: ir.hashTierAesName, hostTier: ir.hashTierAesName)
-	let replay = modelReplayCommand(path, pins: pins, seed: Option.some(7 as Count), races: model.RaceMode.ends)
+	let replay = modelReplayCommand(path, pins: pins, schedule: ModelSchedule.searched(7 as Count), races: model.RaceMode.ends)
 	let line = schedulerFailureLine(7, harness: "green-timers", kind: ModelVerdictKind.failed, ended: "the hang oracle\nfailed", schedule: search, replay: replay, runtimeNote: "")
 	let wanted = "seed 7: green-timers: failure: the hang oracle\nfailed\n{search}; replay: maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=7 {path}"
 	if line != wanted then panic("fuzz: the line of a failing seed is {line}")
@@ -825,25 +914,25 @@ test 'a failing seed of the scheduler lane says its seed, harness, end, search a
 	if not gap.startsWith("seed 8: green-events: gap: ") then panic("fuzz: the line of a gap is {gap}")
 	let ending = model.ModelEnd.found(interp.OracleFailure.make(interp.Oracle.livelock, found: "more than 100 steps, the last in runtime::retake, block 5"))
 	let note = "; runtime/ differs from HEAD (runtime digest 0123456789abcdef)"
-	let livelock = schedulerFailureLine(3, harness: "green-timers", kind: ModelVerdictKind.failed, ended: ending.text(), schedule: search, replay: modelReplayCommand(path, pins: pins, seed: Option.some(3 as Count), races: model.RaceMode.ends), runtimeNote: note)
+	let livelock = schedulerFailureLine(3, harness: "green-timers", kind: ModelVerdictKind.failed, ended: ending.text(), schedule: search, replay: modelReplayCommand(path, pins: pins, schedule: ModelSchedule.searched(3 as Count), races: model.RaceMode.ends), runtimeNote: note)
 	let livelockWanted = "seed 3: green-timers: failure: the livelock oracle failed: more than 100 steps, the last in runtime::retake, block 5; {search}{note}; replay: maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=3 {path}"
 	if livelock != livelockWanted then panic("fuzz: the line of a livelock is {livelock}")
 end 'a failing seed of the scheduler lane says its seed, harness, end, search and the command that replays it, on one line where its end is'
 
-// countRun adds a run that no probe judged to a tally.
-function countRun(mutates tally HarnessTally, kind ModelVerdictKind, steps Count, nanos Count, stopped model.StopTally = model.StopTally.none(), held model.HoldTally = model.HoldTally.none(), made ast.StringList = ast.StringList.create(0), moved Count = 0, forced Count = 0, seed Count = 0)
+// tallyRun adds a run that no probe judged to a tally.
+function tallyRun(mutates tally HarnessTally, kind ModelVerdictKind, steps Count, nanos Count, stopped model.StopTally = model.StopTally.none(), held model.HoldTally = model.HoldTally.none(), made ast.StringList = ast.StringList.create(0), moved Count = 0, forced Count = 0, seed Count = 0)
 	tally.add(kind, seed: seed, steps: steps, nanos: nanos, probed: model.ProbeTally.none(), stopped: stopped, held: held, made: made, moved: moved, forced: forced)
-end 'countRun'
+end 'tallyRun'
 
 test 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps, the mean milliseconds of a run and the moves of all of them'
 	var tally = HarnessTally.new()
 	if tally.failed() then panic("fuzz: a harness with no runs failed")
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
 	if tally.failed() then panic("fuzz: a harness whose runs passed failed")
-	countRun(tally, kind: ModelVerdictKind.gapped, steps: 100, nanos: 2000000, moved: 3)
+	tallyRun(tally, kind: ModelVerdictKind.gapped, steps: 100, nanos: 2000000, moved: 3)
 	if tally.gaps != 1 or tally.failures != 0 or not tally.failed() then panic("fuzz: a gap is counted as a failure or does not fail the harness")
-	countRun(tally, kind: ModelVerdictKind.failed, steps: 100, nanos: 2000000, moved: 2, forced: 1)
+	tallyRun(tally, kind: ModelVerdictKind.failed, steps: 100, nanos: 2000000, moved: 2, forced: 1)
 	if tally.gaps != 1 or tally.failures != 1 then panic("fuzz: a failure is counted as a gap")
 	let summary = tally.summary("scheduler", directive: harnessRead("processors 1, steps 100"))
 	if summary != "scheduler: 4 runs, 1 failures, 1 gaps, mean 100 steps (largest 100 of the limit 400) and 1.5 ms per run; probes: 0 judged, 0 of them past work left to the monitor, 0 skipped; stops: 0 judged, 0 taken, 0 excused; moves: 5, 1 of them forced" then panic("fuzz: the summary of a harness is {summary}")
@@ -852,18 +941,18 @@ test 'the tally of a harness counts a gap apart from a failure, fails for either
 	held.looks = 3
 	held.judged = 9
 	var looked = HarnessTally.new()
-	countRun(looked, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
+	tallyRun(looked, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
 	let excused = "excused never in newGreen before it returns, never in a green thread's stack before its first switch, never in a finished green thread before its thread lets go of it"
 	let looks = looked.summary("held", directive: harnessRead("processors 1, steps 100, holds 5"))
 	if not looks.endsWith("moves: 0, 0 of them forced; holds: 5 drawn, 2 never made, 9 threads judged; {excused}") then panic("fuzz: the summary of a harness whose runs are held is {looks}")
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 250, nanos: 1500000)
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 7, nanos: 1500000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 250, nanos: 1500000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 7, nanos: 1500000)
 	if tally.largestSteps != 250 then panic("fuzz: the largest run of a harness is {tally.largestSteps}")
 end 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps, the mean milliseconds of a run and the moves of all of them'
 
 // passedRun adds to tally the run of seed, which passed in steps steps.
 function passedRun(mutates tally HarnessTally, seed Count, steps Count)
-	countRun(tally, kind: ModelVerdictKind.passed, steps: steps, nanos: 1, seed: seed)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: steps, nanos: 1, seed: seed)
 end 'passedRun'
 
 // tallyOfSeeds is a tally of runs of the seeds from first up to past, each of which passed in steps steps.
@@ -877,10 +966,10 @@ end 'tallyOfSeeds'
 
 // outgrownOf is what a lane of seeds seeds says of the growth of the harness `model/a` whose line is value, or "" where it says nothing.
 function outgrownOf(tally HarnessTally, value String, seeds Count = 200) returns String
-	return match tally.outgrown("model/a", directive: harnessRead(value), seeds: seeds) 'outgrown'
-		some(why) gives why.clone()
-		none gives ""
+	try tally.outgrown("model/a", directive: harnessRead(value), seeds: seeds) otherwise (why) 'outgrown'
+		return why.message()
 	end 'outgrown'
+	return ""
 end 'outgrownOf'
 
 // requireOutgrown panics where what is said of the growth of the harness whose line is value does not begin with start and end
@@ -924,13 +1013,13 @@ end 'a harness that ran every seed of its baseline is told the figure to write, 
 
 test 'a run that did not pass, a livelock among them, says nothing of the line of its harness'
 	var tally = tallyOfSeeds(1, past: 4, steps: 150)
-	countRun(tally, kind: ModelVerdictKind.failed, steps: 400, nanos: 1, seed: 4)
-	countRun(tally, kind: ModelVerdictKind.gapped, steps: 390, nanos: 1, seed: 5)
+	tallyRun(tally, kind: ModelVerdictKind.failed, steps: 400, nanos: 1, seed: 4)
+	tallyRun(tally, kind: ModelVerdictKind.gapped, steps: 390, nanos: 1, seed: 5)
 	requireNotOutgrown(tally, value: hundredSteps)
 	passedRun(tally, seed: 6, steps: 250)
 	requireOutgrown(tally, value: hundredSteps, start: "seed 6 took 250 steps", tail: "prints")
 	var baseline = tallyOfSeeds(0, past: 199, steps: 250)
-	countRun(baseline, kind: ModelVerdictKind.failed, steps: 401, nanos: 1, seed: 199)
+	tallyRun(baseline, kind: ModelVerdictKind.failed, steps: 401, nanos: 1, seed: 199)
 	requireOutgrown(baseline, value: hundredSteps, start: "seed 0 took 250 steps", tail: "; 1 of the seeds 0 to 199 did not pass, so this run gives no figure for the line: see to those seeds first, and measure again")
 end 'a run that did not pass, a livelock among them, says nothing of the line of its harness'
 
@@ -966,38 +1055,60 @@ function processorsDrawn(harness ModelHarness) returns String
 	return drawn
 end 'processorsDrawn'
 
+// checksBetweenMoves is 0 for a harness that moves no stack.
+function checksBetweenMoves(harness ModelHarness) returns Count
+	return match harness.stackMoves 'moves'
+		still gives 0
+		every(checks) gives checks as Count
+	end 'moves'
+end 'checksBetweenMoves'
+
+// holdsAsked is 0 for a harness whose runs are not held.
+function holdsAsked(harness ModelHarness) returns Count
+	return match harness.holds 'holds'
+		unheld gives 0
+		times(count) gives count as Count
+	end 'holds'
+end 'holdsAsked'
+
+// searchStart is empty for a harness whose search starts with the run.
+function searchStart(harness ModelHarness) returns String
+	return try harness.searchedFrom.name() otherwise ""
+end 'searchStart'
+
 test 'a model-harness directive names the processors of its seeds, the steps of its baseline and its share of the seeds'
 	let whole = harnessRead("processors 2 3, steps 250, share 7")
 	if whole.stepLimit() != 250 * livelockMultiple then panic("fuzz: the limit of a harness is {whole.stepLimit()}")
 	if processorsDrawn(whole) != "23" then panic("fuzz: a harness of 2 and 3 processors draws {processorsDrawn(whole)}")
-	if not whole.share.isSome() or whole.share.clone().unwrap() as Count != 7 then panic("fuzz: the share of a harness is not read")
+	let share = try whole.share.taken() otherwise panic("fuzz: the share of a harness is not read")
+	if share as Count != 7 then panic("fuzz: the share of a harness is not read")
 	let bare = harnessRead("processors 1 2 3 4")
-	if bare.stepLimit() != model.stepBound or bare.share.isSome() then panic("fuzz: a harness that says neither steps nor share has one")
+	if bare.stepLimit() != model.stepBound or bare.share.isPercent() then panic("fuzz: a harness that says neither steps nor share has one")
 	if processorsDrawn(bare) != "1234" then panic("fuzz: a harness of every processor draws {processorsDrawn(bare)}")
 	if harnessRead("processors 4, share 100").stepLimit() != model.stepBound then panic("fuzz: a share is read as steps")
 	if bare.judgesStops or not harnessRead("processors 1, steps 5, share 7, stops").judgesStops or not harnessRead("processors 1, stops").judgesStops then panic("fuzz: the word of a harness of stops is not read")
 	let moving = harnessRead("processors 1, steps 5, share 7, moves 3, stops")
-	if not moving.stackMoves.isSome() or moving.stackMoves.clone().unwrap() as Count != 3 or not moving.judgesStops or whole.stackMoves.isSome() then panic("fuzz: the checks between moves of a harness are not read")
+	if checksBetweenMoves(moving) != 3 or not moving.judgesStops or whole.stackMoves.isMoving() then panic("fuzz: the checks between moves of a harness are not read")
 	let held = harnessRead("processors 1, moves 3, holds 7, stops")
-	if not held.holds.isSome() or held.holds.clone().unwrap() as Count != 7 or not held.judgesStops or moving.holds.isSome() then panic("fuzz: the holds of a harness are not read")
-	if not harnessRead("processors 1, moves 9223372036854775807").stackMoves.isSome() then panic("fuzz: the largest count of checks between moves is refused")
+	if holdsAsked(held) != 7 or not held.judgesStops or moving.holds.isHeld() then panic("fuzz: the holds of a harness are not read")
+	if not harnessRead("processors 1, moves 9223372036854775807").stackMoves.isMoving() then panic("fuzz: the largest count of checks between moves is refused")
 	let judging = harnessRead("processors 1, holds 7, judges still park, stops")
 	if judging.checks.joined(separator: " ") != "still park" or not judging.judgesStops or not held.checks.isEmpty() then panic("fuzz: the checks that a harness tells of are not read")
 	let grouped = harnessRead("processors 1, holds 7, groups, judges still, stops")
 	if not grouped.groups or grouped.checks.isEmpty() or not grouped.judgesStops or judging.groups then panic("fuzz: the word of a harness of control groups is not read")
 	let started = harnessRead("processors 1, steps 5, share 7, moves 3, searched from Gate.open, groups, judges still, stops")
-	if not started.searchedFrom.holds("Gate.open") or not started.groups or not started.judgesStops or whole.searchedFrom.isSome() then panic("fuzz: the function that a harness's search starts at is not read")
-	if not harnessRead("processors 1, holds 2, searched from meet").searchedFrom.holds("meet") then panic("fuzz: the function after the holds is not read")
+	if searchStart(started) != "Gate.open" or not started.groups or not started.judgesStops or searchStart(whole) != "" then panic("fuzz: the function that a harness's search starts at is not read")
+	if searchStart(harnessRead("processors 1, holds 2, searched from meet")) != "meet" then panic("fuzz: the function after the holds is not read")
 	let marked = expectationOfLine("// model-harness: processors 2, steps 9")
-	if marked.refusals.count() != 0 or not marked.modelHarness.isSome() then panic("fuzz: the directive line is not read")
-	if expectationOfLine("//> one").modelHarness.isSome() then panic("fuzz: a program with no directive is a harness")
+	if marked.refusals.count() != 0 or not marked.isHarness() then panic("fuzz: the directive line is not read")
+	if expectationOfLine("//> one").isHarness() then panic("fuzz: a program with no directive is a harness")
 end 'a model-harness directive names the processors of its seeds, the steps of its baseline and its share of the seeds'
 
 test 'a malformed model-harness directive is a refusal that names its line, and never a panic'
 	for value in ["", "processors", "1 2", "processors 0", "processors 5", "processors 2 2", "processors two", "processors -1", "processors 1,", "processors 1, steps", "processors 1, steps 0", "processors 1, steps x", "processors 1, steps 18446744073709551615", "processors 1, steps 5 6", "processors 1, steps 5, steps 6", "processors 1, share 0", "processors 1, share 101", "processors 1, share 5, steps 6", "processors 1, share 5, share 6", "processors 1, seeds 5", "steps 5, processors 1", "processors 1, stops 5", "processors 1, stops, stops", "processors 1, stops, steps 5", "stops, processors 1", "processors 1, moves", "processors 1, moves 0", "processors 1, moves x", "processors 1, moves -1", "processors 1, moves 9223372036854775808", "processors 1, moves 18446744073709551615", "processors 1, moves 1 2", "processors 1, moves 1, moves 2", "processors 1, moves 1, steps 5", "processors 1, moves 1, share 5", "processors 1, stops, moves 1", "processors 1, groups 2", "processors 1, groups, groups", "processors 1, groups, steps 5", "processors 1, stops, groups", "processors 1, holds", "processors 1, holds 0", "processors 1, holds 1001", "processors 1, holds x", "processors 1, holds 1, holds 2", "processors 1, holds 1, moves 1", "processors 1, holds 1, steps 5", "processors 1, holds 1, share 5", "processors 1, stops, holds 1", "processors 1, judges", "processors 1, judges a a", "processors 1, judges a, judges b", "processors 1, judges a, holds 1", "processors 1, stops, judges a", "processors 1, searched", "processors 1, searched from", "processors 1, searched f", "processors 1, searched at f", "processors 1, searched from f g", "processors 1, searched from f, searched from g", "processors 1, searched from f, steps 5", "processors 1, searched from f, holds 1", "processors 1, groups, searched from f", "processors 1, judges a, searched from f", "processors 1, stops, searched from f"] 'values'
 		let line = "// model-harness: {value}"
 		let expect = expectationOfLine(line)
-		if expect.modelHarness.isSome() then panic("fuzz: `{line}` is read as a harness")
+		if expect.isHarness() then panic("fuzz: `{line}` is read as a harness")
 		requireRefusal(expect, fragments: fragmentsOf("p.maxon: malformed `{line}`", second: "write `// model-harness: processors"), what: line)
 	end 'values'
 	let starts = "// model-harness: processors 1, searched from first, searched from second"
@@ -1008,20 +1119,24 @@ end 'a malformed model-harness directive is a refusal that names its line, and n
 
 // requireUnjudged has a tally fail the harness that says value, for a reason with part.
 function requireUnjudged(tally HarnessTally, value String, part String)
-	let why = tally.unjudged(harnessRead(value))
-	if not why.isSome() then panic("fuzz: a harness of `{value}` passes, where it must fail for {part}")
-	if not why.clone().unwrap().contains(part) then panic("fuzz: a harness of `{value}` fails because {why.clone().unwrap()}, not for {part}")
+	var why = ""
+	try tally.unjudged(harnessRead(value)) otherwise (fault) 'refused'
+		why = fault.message()
+	end 'refused'
+	if why == "" then panic("fuzz: a harness of `{value}` passes, where it must fail for {part}")
+	if not why.contains(part) then panic("fuzz: a harness of `{value}` fails because {why}, not for {part}")
 end 'requireUnjudged'
 
 function requireJudged(tally HarnessTally, value String)
-	let why = tally.unjudged(harnessRead(value))
-	if why.isSome() then panic("fuzz: a harness of `{value}` fails because {why.clone().unwrap()}")
+	try tally.unjudged(harnessRead(value)) otherwise (why) 'refused'
+		panic("fuzz: a harness of `{value}` fails because {why.message()}")
+	end 'refused'
 end 'requireJudged'
 
 test 'a harness fails where a word of its directive asks for what none of its runs had, and only for its own words'
 	var tally = HarnessTally.new()
 	requireJudged(tally, value: "processors 1, moves 1, holds 1, stops")
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
 	requireJudged(tally, value: "processors 1, steps 100, share 5")
 	requireUnjudged(tally, value: "processors 1, stops", part: "the stop oracle")
 	requireUnjudged(tally, value: "processors 1, holds 1", part: "the oracle of what holds a run")
@@ -1029,7 +1144,7 @@ test 'a harness fails where a word of its directive asks for what none of its ru
 	// A return that is held to a stop and neither made nor left has had nothing judged of it.
 	var stopHeld = model.StopTally.none()
 	stopHeld.judged = 1
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, stopped: stopHeld)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, stopped: stopHeld)
 	requireUnjudged(tally, value: "processors 1, stops", part: "the stop oracle")
 	for excused in [false, true] 'ways'
 		var made = model.StopTally.none()
@@ -1037,17 +1152,17 @@ test 'a harness fails where a word of its directive asks for what none of its ru
 		made.taken = 0 if excused else 1
 		made.excused = 1 if excused else 0
 		var settled = HarnessTally.new()
-		countRun(settled, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, stopped: made)
+		tallyRun(settled, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, stopped: made)
 		requireJudged(settled, value: "processors 1, stops")
 		requireUnjudged(settled, value: "processors 1, holds 1", part: "the oracle of what holds a run")
 	end 'ways'
 	var held = model.HoldTally.none()
 	held.judges()
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, held: held)
 	requireJudged(tally, value: "processors 1, holds 1")
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 3)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 3)
 	requireUnjudged(tally, value: "processors 1, moves 1", part: "forced a move")
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 1, forced: 1)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, moved: 1, forced: 1)
 	requireJudged(tally, value: "processors 1, moves 1")
 end 'a harness fails where a word of its directive asks for what none of its runs had, and only for its own words'
 
@@ -1058,14 +1173,14 @@ test 'a harness fails where none of many runs made a check that it lists, and wh
 	let beside = besideChecks("judged still\nfatal error: torn\njudged park\n")
 	if beside != "fatal error: torn\n" then panic("fuzz: what a run wrote but for its checks is `{beside}`")
 	for _ in 1 upto judgesFromRuns 'runs'
-		countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, made: madeChecks("judged still\n"))
+		tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, made: madeChecks("judged still\n"))
 	end 'runs'
 	requireJudged(tally, value: "processors 1, judges still park")
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000)
 	requireUnjudged(tally, value: "processors 1, judges still park", part: "its check `park`")
 	requireJudged(tally, value: "processors 1, judges still")
 	requireUnjudged(tally, value: "processors 1, judges park", part: "does not say `judges still`")
-	countRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, made: madeChecks("judged park"))
+	tallyRun(tally, kind: ModelVerdictKind.passed, steps: 100, nanos: 1000000, made: madeChecks("judged park"))
 	requireJudged(tally, value: "processors 1, judges still park")
 	let summary = tally.summary("a", directive: harnessRead("processors 1, judges still park"))
 	if not summary.endsWith("moves: 0, 0 of them forced; runs that judged: still in {judgesFromRuns - 1}, park in 1") then panic("fuzz: the summary of a harness with checks is {summary}")
@@ -1087,16 +1202,25 @@ end 'harnessesWith'
 test 'a set of harnesses whose shares leave a seed no harness, or a harness no seed, is refused'
 	let fine = [["processors 1"], ["processors 1, share 1", "processors 1"], ["processors 1, share 60", "processors 1, share 40"]]
 	for values in fine 'fine'
-		let fault = harnessSetFault(harnessesWith(values))
-		if fault.isSome() then panic("fuzz: a whole set of harnesses is refused: {fault.unwrap()}")
+		try harnessSetFault(harnessesWith(values)) otherwise (fault) 'refused'
+			panic("fuzz: a whole set of harnesses is refused: {fault.message()}")
+		end 'refused'
 	end 'fine'
-	let past = harnessSetFault(harnessesWith(["processors 1, share 60", "processors 1, share 41", "processors 1"]))
-	if not past.isSome() then panic("fuzz: shares past 100 percent are not refused")
-	let why = past.unwrap()
+	var why = ""
+	try harnessSetFault(harnessesWith(["processors 1, share 60", "processors 1, share 41", "processors 1"])) otherwise (fault) 'past'
+		why = fault.message()
+	end 'past'
+	if why == "" then panic("fuzz: shares past 100 percent are not refused")
 	if not why.contains("101 percent") or not why.contains("h0 (share 60)") or not why.contains("h1 (share 41)") then panic("fuzz: the refusal of shares past the whole does not name them: {why}")
-	if not harnessSetFault(harnessesWith(["processors 1, share 60", "processors 1, share 40", "processors 1"])).isSome() then panic("fuzz: a harness that no seed is left to is not refused")
-	if not harnessSetFault(harnessesWith(["processors 1, share 60"])).isSome() then panic("fuzz: seeds that no harness takes are not refused")
-	if not harnessSetFault(SchedulerHarnesses.create(0)).isSome() then panic("fuzz: a set with no harness is not refused")
+	if try harnessSetFault(harnessesWith(["processors 1, share 60", "processors 1, share 40", "processors 1"])) 'passed'
+		panic("fuzz: a harness that no seed is left to is not refused")
+	end 'passed'
+	if try harnessSetFault(harnessesWith(["processors 1, share 60"])) 'passed'
+		panic("fuzz: seeds that no harness takes are not refused")
+	end 'passed'
+	if try harnessSetFault(SchedulerHarnesses.create(0)) 'passed'
+		panic("fuzz: a set with no harness is not refused")
+	end 'passed'
 end 'a set of harnesses whose shares leave a seed no harness, or a harness no seed, is refused'
 
 test 'a seed draws the same harness each time, and each harness has its share of many seeds'
@@ -1164,9 +1288,8 @@ test 'the harnesses of the lane are the programs at and below tests/runtime that
 end 'the harnesses of the lane are the programs at and below tests/runtime that carry the directive, in the order of their names'
 
 test 'the lane of the checkout runs its tests of the scheduler'
-	let tests = checkoutHome().tests.clone()
-	if not tests.isSome() then panic("fuzz: the checkout has no tests")
-	let names = " {harnessNamesBelow(tests.unwrap())} "
+	let tests = foundTier(checkoutHome().tests)
+	let names = " {harnessNamesBelow(tests)} "
 	for name in ["green-timers", "model/a-wave-that-overflows-a-run-queue-runs-each-of-its-behaviours-once", "green-events", "a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", "a-deadline-on-an-event-wait-is-never-lost", "a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop", "a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race", "the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again"] 'wanted'
 		if not names.contains(" {name} ") then panic("fuzz: the lane does not run {name}")
 	end 'wanted'
@@ -1213,8 +1336,8 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	let seed = needlessTrySeed(options, library: library)
 	let written = writtenAndRecorded(options, seed: seed, library: library, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
 	let judged = judgedProgram(options, program: written.program.clone(), libraries: libraries, runs: false)
-	let numbered = namedSeed(options.record)
-	if not numbered.isSome() or numbered.unwrap() != seed then panic("fuzz: the record does not name seed {seed}")
+	let numbered = try namedSeed(options.record) otherwise panic("fuzz: the record does not name seed {seed}")
+	if numbered != seed then panic("fuzz: the record does not name seed {seed}")
 	let alone = recordedTexts(recordedPrograms(options.record))
 	if alone.count() != 1 then panic("fuzz: the record holds {alone.count()} programs of seed {seed}")
 	let kept = alone.get(0).clone()
@@ -1238,13 +1361,13 @@ test 'what is recorded of a seed is what its lane compiled, its variants beside 
 	keepFile(other, text: "")
 	keepPrograms(dir, stem: "seed{seed}", programs: recorded)
 	if keptText(dir, name: "seed{seed}.maxon") != kept or keptText(dir, name: "seed{seed}-variant2.maxon") != exitingProgram(1) then panic("fuzz: the seed's program and its variants are not kept")
-	if project.readTextFile(FilePath.joinedSpelling(dir, name: "seed{seed}-variant3.maxon")).isSome() then panic("fuzz: a variant of an earlier run is left beside this one's")
+	if project.isReadableFile(FilePath.joinedSpelling(dir, name: "seed{seed}-variant3.maxon")) then panic("fuzz: a variant of an earlier run is left beside this one's")
 	// A record loses what it holds of a seed when the next one starts, and nothing else of its directory.
 	let foreign = FilePath.joinedSpelling(options.record, name: "notes.txt")
 	keepFile(foreign, text: "")
 	recordSeed(options.record, seed: seed + 1, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty())
 	if recordedPrograms(options.record).count() != 0 then panic("fuzz: a seed's record starts with programs of the one before")
-	if not project.readTextFile(foreign).isSome() or not project.readTextFile(other).isSome() then panic("fuzz: a file that is no program of a seed is removed")
+	if not project.isReadableFile(foreign) or not project.isReadableFile(other) then panic("fuzz: a file that is no program of a seed is removed")
 	removeKept(options.record)
 	removeKept(dir)
 	process.ended()
@@ -1305,9 +1428,8 @@ let startsName = "starts"
 function noteStart(options FuzzOptions, line String)
 	let path = FilePath.joinedSpelling(options.keep, name: startsName)
 	var before = ""
-	match consumes project.readTextFile(path) 'before'
-		some(text) then before = text
-		none then break
+	if let text = try project.readTextFile(path) 'before'
+		before = text
 	end 'before'
 	keepFile(path, text: "{before}{line}\n")
 end 'noteStart'
@@ -1361,7 +1483,7 @@ type PlantedWorkers implements ChunkWorkers
 			if seed == hangs or (seed == starves and count > 1) then return try hangingRun(options.record, count: count)
 			if seed == dies then return try dyingRun(options.record, count: count)
 			// The race of a watch and a worker that moves on, which no run of a real one can be made to meet.
-			if seed > first and seed == table.successor(overtaken) then return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(overtaken), outlived: "")
+			if seed > first and seed == table.successor(overtaken) then return WorkerRun.ofOverrun("", death: "planted", seen: NamedSeed.named(overtaken), outlived: "")
 			tally.merge(plantedCounts(seed).line())
 		end 'seeds'
 		return WorkerRun.ofExit("{tally.line()}\n", said: "")
@@ -1406,9 +1528,9 @@ test 'a seed whose worker dies or hangs is named, its program is kept, and the s
 		if keptText(options.keep, name: "seed{seed}.maxon") != program.onlyText() then panic("fuzz: the program of seed {seed} is not kept")
 	end 'planted'
 	for seed in [7, 8] 'blameless'
-		if project.readTextFile(FilePath.joinedSpelling(options.keep, name: "seed{seed}.maxon")).isSome() then panic("fuzz: seed {seed} is kept as one that failed")
+		if project.isReadableFile(FilePath.joinedSpelling(options.keep, name: "seed{seed}.maxon")) then panic("fuzz: seed {seed} is kept as one that failed")
 	end 'blameless'
-	if project.readTextFile(stale).isSome() then panic("fuzz: a program of an earlier run stands for a seed that recorded none")
+	if project.isReadableFile(stale) then panic("fuzz: a program of an earlier run stands for a seed that recorded none")
 	removeKept(options.record)
 	removeKept(options.keep)
 	process.ended()
@@ -1424,25 +1546,25 @@ typealias PlantedStops = function(Count, Count) returns bool
 
 // plantedMutantSeeds records the seeds from first, count of them, and their mutants as a worker of the mutants lane does, from
 // the part that it is given on, and stops at the first mutant of a seed that stops says, mutant 0 being the seed before any of
-// its mutants. It gives that mutant, or, where it got through, none, with tally holding its counts.
-function plantedMutantSeeds(options FuzzOptions, first Count, count Count, stops PlantedStops, mutates tally FuzzTally) returns Option with Count
+// its mutants. It gives that mutant. It throws where it got through, with tally holding its counts.
+function plantedMutantSeeds(options FuzzOptions, first Count, count Count, stops PlantedStops, mutates tally FuzzTally) returns Count throws Miss
 	let last = try first + count otherwise panic("fuzz: the seeds pass the largest number")
 	for seed in first upto last 'seeds'
 		recordSeed(options.record, seed: seed, counted: tally, handed: fuzzwalk.SeedSet.empty())
-		if stops(seed, 0) then return Option.some(0)
-		let firstPart = options.firstPart.clone() if seed == first else Option.none as Option with Count
+		if stops(seed, 0) then return 0
+		let firstPart = options.firstPart.clone() if seed == first else SeedStart.whole
 		var one = FuzzTally.new()
 		for number in 1 upto table.successor(plantedMutants) 'mutants'
 			keepProgram(options.record, stem: "{recordedStem}{variantMark}{number}", program: fuzz.GeneratedProgram.oneFile(exitingProgram(number)))
-			if firstPart.isSome() and number < firstPart.clone().unwrap() then continue 'mutants'
+			if number < firstPart.from() then continue 'mutants'
 			recordPart(options.record, seed: seed, part: fuzzwalk.Part.make(number, name: "mutant {number}"), counted: tally, countedParts: one, handed: fuzzwalk.SeedSet.empty())
-			if stops(seed, number) then return Option.some(number)
+			if stops(seed, number) then return number
 			one.judged.units = table.successor(one.judged.units)
 		end 'mutants'
-		if not firstPart.isSome() then one.accepted = 1
+		if not firstPart.isResumed() then one.accepted = 1
 		tally.merge(one.line())
 	end 'seeds'
-	return Option.none
+	throw Miss.notFound
 end 'plantedMutantSeeds'
 
 // mutantRunOptions are the options of a run of count seeds of the mutants lane over planted workers, with directories of its
@@ -1468,16 +1590,14 @@ type PlantedMutantWorkers implements ChunkWorkers
 	end 'of'
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
-		var from = 1 as Count
-		if options.firstPart.isSome() then from = options.firstPart.clone().unwrap()
+		let from = options.firstPart.from()
 		noteStart(options, line: "{first} {from} {keptVariants(options.keep)}")
 		var tally = FuzzTally.new()
 		let ending = dies.clone()
 		let hanging = hangs.clone()
 		let stops = function(seed Count, number Count) gives seed == plantedMutantSeed and (ending.contains(number) or hanging.contains(number))
-		let stopped = plantedMutantSeeds(options, first: first, count: count, stops: stops, tally: tally)
-		if not stopped.isSome() then return WorkerRun.ofExit("{tally.line()}\n", said: "")
-		if dies.contains(stopped.unwrap()) then return try dyingRun(options.record, count: count)
+		let stopped = try plantedMutantSeeds(options, first: first, count: count, stops: stops, tally: tally) otherwise return WorkerRun.ofExit("{tally.line()}\n", said: "")
+		if dies.contains(stopped) then return try dyingRun(options.record, count: count)
 		return try hangingRun(options.record, count: count)
 	end 'ranWorker'
 end 'PlantedMutantWorkers'
@@ -1485,7 +1605,7 @@ end 'PlantedMutantWorkers'
 // keptVariants is the number of the last variant of plantedMutantSeed that dir holds, 0 where it holds none.
 function keptVariants(dir String) returns Count
 	var number = 0 as Count
-	while project.readTextFile(FilePath.joinedSpelling(dir, name: "seed{plantedMutantSeed}{variantMark}{table.successor(number)}.maxon")).isSome() 'kept'
+	while project.isReadableFile(FilePath.joinedSpelling(dir, name: "seed{plantedMutantSeed}{variantMark}{table.successor(number)}.maxon")) 'kept'
 		number = table.successor(number)
 	end 'kept'
 	return number
@@ -1519,7 +1639,7 @@ type PlantedSeeds
 	end 'through'
 
 	function has(name String) returns bool
-		return project.readTextFile(FilePath.joinedSpelling(kept, name: name)).isSome()
+		return project.isReadableFile(FilePath.joinedSpelling(kept, name: name))
 	end 'has'
 
 	// requireJudged holds the run to units mutants judged by workers that started as starts says, and removes what it kept.
@@ -1569,9 +1689,7 @@ end 'a seed whose mutant hangs runs again alone whole, and its later mutants are
 
 // standardLibrary is the checkout's library of the main generator.
 function standardLibrary() returns String
-	let found = laneLibrary(checkoutHome(), lane: FuzzLane.standard)
-	if not found.isSome() then panic("fuzz: no library of the lane in the checkout")
-	return found.unwrap()
+	return try laneLibrary(checkoutHome(), lane: FuzzLane.standard) otherwise panic("fuzz: no library of the lane in the checkout")
 end 'standardLibrary'
 
 test 'a seed whose worker overran and passes alone is slow, is kept as a timeout and fails nothing'
@@ -1624,7 +1742,7 @@ type OverrunningWorkers implements ChunkWorkers
 			output = "{output}{settledSeed(options, seed: seed, one: one, tally: tally)}"
 			if seed == endsAfter and count >= leastCount 'ends'
 				if seen == noPlantedSeed then return WorkerRun.ofExit(output.clone(), said: "planted death")
-				return WorkerRun.ofOverrun(output.clone(), death: "planted limit", seen: Option.some(seen), outlived: "")
+				return WorkerRun.ofOverrun(output.clone(), death: "planted limit", seen: NamedSeed.named(seen), outlived: "")
 			end 'ends'
 		end 'seeds'
 		return WorkerRun.ofExit("{output}{tally.line()}\n", said: "")
@@ -1700,7 +1818,8 @@ test 'an executable past its deadline is noted and faulted by no lane, and any o
 		noOutput(_, _) gives false
 	end 'run'
 	if not unjudged then panic("fuzz: a run past its deadline is judged")
-	if not one.overrunReport.isSome() or one.overrunReport.clone().unwrap() != "program: timed out" then panic("fuzz: the run past its deadline is not noted")
+	let overrun = try one.overrunReport.report() otherwise panic("fuzz: the run past its deadline is not noted")
+	if overrun != "program: timed out" then panic("fuzz: the run past its deadline is not noted")
 	one.failures = 1
 	var tally = FuzzTally.new()
 	if settledSeed(options, seed: 1, one: one, tally: tally) != "" or tally.failures != 1 then panic("fuzz: a seed that failed is handed to the supervisor as an overrun")
@@ -1784,7 +1903,7 @@ test 'a worker has the limit of its setup until its record names a seed'
 	let slow = try plantedRun(record, count: 1, arguments: sleepingFor(1), limits: plantedLimits()) otherwise panic("fuzz: the sleeper cannot be run")
 	if slow.overran then panic("fuzz: a worker still setting up was ended at the limit of a seed")
 	let stuck = try plantedRun(record, count: 1, arguments: sleepingFor(hungSeconds), limits: WorkerLimits.of(plantedSeedLimitMs, seedMs: plantedSeedLimitMs)) otherwise panic("fuzz: the sleeper cannot be run")
-	if not stuck.overran or stuck.seen.isSome() or not stuck.death.contains("recorded no seed") then panic("fuzz: a worker that records no seed is not ended at the limit of its setup: {stuck.death}")
+	if not stuck.overran or stuck.seen.isNamed() or not stuck.death.contains("recorded no seed") then panic("fuzz: a worker that records no seed is not ended at the limit of its setup: {stuck.death}")
 end 'a worker has the limit of its setup until its record names a seed'
 
 #if not os(Windows)
@@ -1850,8 +1969,8 @@ test 'a record whose last line was cut as it was written holds the seed and the 
 	let path = try FilePath.from(FilePath.joinedSpelling(record, name: fuzzwalk.inHandFileName)) otherwise panic("fuzz: {record} holds no paths")
 	var writer = try FileWriter.openAppend(path) otherwise panic("fuzz: the record cannot be opened")
 	try writer.writeAllText("4{fuzzwalk.handMark}{counted.line()}") otherwise panic("fuzz: the record cannot be written")
-	let hand = recordedSeed(record)
-	if not hand.isSome() or hand.clone().unwrap().seed != 3 or hand.clone().unwrap().counted != counted.line() then panic("fuzz: a cut line is read as the seed in hand")
+	let hand = try recordedSeed(record) otherwise panic("fuzz: a cut line is read as the seed in hand")
+	if hand.seed != 3 or hand.counted != counted.line() then panic("fuzz: a cut line is read as the seed in hand")
 	removeKept(record)
 end 'a record whose last line was cut as it was written holds the seed and the counts of the line before'
 
@@ -1871,8 +1990,9 @@ test 'a program that ends in a panic or an exit stands beside the main program, 
 		for held in programs.others 'beside'
 			if held.suffix != SeedForm.parted.rawValue then continue 'beside'
 			let judged = judgedProgram(options, program: held.program.clone(), libraries: libraries, runs: true, form: SeedForm.parted)
-			let fault = cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, claims: false, program: CleanProgram.parted)
-			if fault.isSome() then panic("fuzz: seed {seed}: {fault.unwrap()}")
+			try cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, claims: false, program: CleanProgram.parted) otherwise (fault) 'refused'
+				panic("fuzz: seed {seed}: {fault.message()}")
+			end 'refused'
 			found = table.successor(found)
 		end 'beside'
 		if found != 1 then panic("fuzz: seed {seed} has {found} programs that end in a panic beside it")
@@ -1926,9 +2046,9 @@ function shownWords(shown fuzzwalk.Shown) returns String
 	var held = ""
 	for seed in shown.inHand 'held'
 		held = "{held} {seed.seed}"
-		if seed.part.isSome() 'part'
-			let part = seed.part.clone().unwrap()
-			held = "{held} at {part.number} ({part.name})"
+		match seed.part 'part'
+			wholeSeed then break
+			onePart(part) then held = "{held} at {part.number} ({part.name})"
 		end 'part'
 	end 'held'
 	return "judged {shown.judged.text()}; again {shown.overran.text()}; in hand{held}"
@@ -2002,7 +2122,7 @@ type PartedWalkWorkers implements ChunkWorkers
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
 		var tally = FuzzTally.new()
-		if options.firstPart.isSome() 'goesOn'
+		if options.firstPart.isResumed() 'goesOn'
 			noteStart(options, line: "start {first}: {walkSays(root, last: walkedSeeds)}")
 			tally.accepted = try count - 1 otherwise panic("fuzz: a worker of no seed")
 			return WorkerRun.ofExit("{tally.line()}\n", said: "")

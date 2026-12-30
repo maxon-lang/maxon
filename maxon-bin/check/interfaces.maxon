@@ -15,13 +15,13 @@ export type PendingBox
 	// the value.
 	export var code as String
 	export var refusal as String
-	// scope is set where a declaration of a conditional extension put the value there, outside its methods.
-	export var scope as Option with ExtensionScope
+	// scope guards a value that a declaration of a conditional extension put there, outside its methods.
+	export var scope as ScopeGuard
 	// brand is that of the value put there, whose arguments a bound of a conditional conformance is judged at.
 	export var brand as ast.Brand
 
 	export static function make(off diag.U32, src ast.TypeID, iface ast.TypeID, withinFn ast.FuncID, rootFn ast.FuncID, consumes code String, consumes refusal String, brand ast.Brand = ast.noBrand) returns PendingBox
-		return PendingBox{off: off, src: src, iface: iface, withinFn: withinFn, rootFn: rootFn, code: code, refusal: refusal, scope: Option.none, brand: brand}
+		return PendingBox{off: off, src: src, iface: iface, withinFn: withinFn, rootFn: rootFn, code: code, refusal: refusal, scope: ScopeGuard.unguarded, brand: brand}
 	end 'make'
 end 'PendingBox'
 
@@ -65,31 +65,29 @@ end 'verifyKeys'
 // verifyValueTypes refuses an interface written as the type of a value that cannot be one.
 function verifyValueTypes(c Checker, p ast.Project, ms ast.ModuleState, written PendingValueTypeList, mutates errs diag.ErrorList)
 	for i in 0 upto written.count() 'each'
-		let refusal = valueRefusal(p, ms: ms, iface: written.get(i).iface)
-		if refusal.isSome() 'bound'
-			let why = refusal.unwrap()
+		try valueRefusal(p, ms: ms, iface: written.get(i).iface) otherwise (refusal) 'bound'
+			let why = refusal.message()
 			let name = written.get(i).written.clone()
 			checkFail(c.modID, off: written.get(i).off, code: diag.errInterfaceAsType, msg: "'{name}' cannot be the type of a value, since {why}: it only bounds a type parameter, so declare one with 'uses T where T implements {name}' and use T as the type", errs: errs)
 		end 'bound'
 	end 'each'
 end 'verifyValueTypes'
 
-// valueRefusal says why an interface cannot be the type of a value, and is none when it can. A value of it holds a value
+// valueRefusal throws why an interface cannot be the type of a value, where it cannot. A value of it holds a value
 // of a type that the code around it does not know, so a requirement that names 'Self', which is that type, or that is
 // static, which has no value to run on, could not be called through it.
-function valueRefusal(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns Option with String
+function valueRefusal(p ast.Project, ms ast.ModuleState, iface ast.TypeID) throws Refusal
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	for i in 0 upto reqs.count() 'each'
 		let sig = reqs.get(i).sig
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
 		let name = entry.name.clone()
-		if entry.isStatic then return Option.some("its requirement '{name}' is static, and a static function has no value to run on")
+		if entry.isStatic then throw Refusal.because("its requirement '{name}' is static, and a static function has no value to run on")
 		let selfParam = ast.requirementSelfParam(ms.types, reads: p.types, req: reqs.get(i))
 		if selfParam != ast.noType and namesType(p, ms: ms, sig: sig, t: selfParam) 'self'
-			return Option.some("its requirement '{name}' names 'Self', which is another type in each value")
+			throw Refusal.because("its requirement '{name}' names 'Self', which is another type in each value")
 		end 'self'
 	end 'each'
-	return Option.none
 end 'valueRefusal'
 
 // namesType is whether the signature of a function names the type t in a parameter or in its result.
@@ -104,7 +102,7 @@ end 'namesType'
 // interface, or of a type parameter, whose bounds say which. A float is not one, as in maxon.
 function boxable(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	let k = ast.typeKind(ms.types, reads: p.types, t: t)
-	return k == ast.TypeKind.typeParam or typeIsNominal(ms.types, reads: p.types, t: t) or ast.extensionKey(p, ms: ms, t: t).isSome()
+	return k == ast.TypeKind.typeParam or typeIsNominal(ms.types, reads: p.types, t: t) or ast.hasExtensionKey(p, ms: ms, t: t)
 end 'boxable'
 
 // boxInto puts the value of node, of the type src, in a value of the interface iface, where a value of iface is expected.
@@ -153,6 +151,7 @@ function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let root = c.rootFn
 	if not holdable(c, p: p, ms: ms, at: at, src: src, iface: iface, fn: root, errs: errs) then return false
 	if not queue then return true
+	queuePlace(c, p: p, ms: ms, off: at, t: ast.contentType(ms.types, reads: p.types, t: src), place: TypePlace.boxed)
 	let brand = brandOf(c, p: p, ms: ms, e: node)
 	pushPendingBox(c, box: PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(names.first, iface: names.second), brand: brand))
 	noteBox(c, p: p, ms: ms, at: ast.through(ms.tree(), e: node), src: src, iface: iface)
@@ -161,11 +160,12 @@ end 'boxValue'
 
 // frozenHoldable is whether a frozen value of the type src may be in a value of iface that owns it (ast.frozenBoxRefusal).
 function frozenHoldable(c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let refusal = ast.frozenBoxRefusal(p, ms: ms, src: src, iface: iface)
-	if not refusal.isSome() then return true
-	let refused = refusal.unwrap()
-	checkFail(c.modID, off: at, code: refused.code.clone(), msg: refused.message.clone(), errs: errs)
-	return false
+	try ast.frozenBoxRefusal(p, ms: ms, src: src, iface: iface) otherwise (denied) 'denied'
+		let refusal = denied.refusal()
+		checkFail(c.modID, off: at, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
+		return false
+	end 'denied'
+	return true
 end 'frozenHoldable'
 
 // holdable is whether a value of the type src may be in a value of iface, which owns it, drops it, crosses between threads
@@ -178,9 +178,8 @@ function holdable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return false
 	end 'borrows'
 	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: src) 'judged'
-		let refusal = ast.unsendable(ms.types, reads: p.types, t: src)
-		if refusal.isSome() 'refused'
-			let why = refusal.unwrap()
+		try ast.unsendable(ms.types, reads: p.types, t: src) otherwise (problem) 'refused'
+			let why = problem.message()
 			checkFail(c.modID, off: at, code: ast.boxRefusalCode(why), msg: ast.boxCrossingText(p, ms: ms, src: src, iface: iface, why: why), errs: errs)
 			return false
 		end 'refused'
@@ -214,10 +213,7 @@ end 'pushPendingBox'
 // declaration that the module sees: the conformance that the box is given.
 function verifyBoxes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, boxes PendingBoxList, mutates errs diag.ErrorList)
 	for i in 0 upto boxes.count() 'each'
-		match consumes givenWhere(p, ms: ms, scope: boxes.get(i).scope, withinFn: boxes.get(i).withinFn) 'given'
-			some(within) then c.boundedFn = within
-			none then continue 'each'
-		end 'given'
+		c.boundedFn = try givenWhere(p, ms: ms, scope: boxes.get(i).scope, withinFn: boxes.get(i).withinFn) otherwise continue 'each'
 		var asked = askedHere(c, p: p, ms: ms)
 		requireBoxConforms(c, p: p, ms: ms, box: boxes.get(i), asked: asked, errs: errs)
 	end 'each'
@@ -250,9 +246,8 @@ end 'requireBoxConforms'
 // instance it is: where it is an integer type, the members of the extension of the integers that gives it the interface meet it
 // with their `Self` bound to it (instanceWitnessLack).
 function requireBoxedInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, conditions ast.ParamBoundList, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
-	let lack = instanceWitnessLack(c, p: p, ms: ms, arg: box.src, iface: box.iface)
-	if lack.isSome() 'lacks'
-		checkFail(c.modID, off: box.off, code: box.code.clone(), msg: "{box.refusal}: {lack.unwrap()}", errs: errs)
+	try instanceWitnessLack(c, p: p, ms: ms, arg: box.src, iface: box.iface) otherwise (lack) 'lacks'
+		checkFail(c.modID, off: box.off, code: box.code.clone(), msg: "{box.refusal}: {lack.message()}", errs: errs)
 		return
 	end 'lacks'
 	requireParamConditionsAsking(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: conditions, inFn: box.rootFn, asked: asked, errs: errs, instanceBrand: box.brand)
@@ -262,10 +257,11 @@ end 'requireBoxedInstance'
 // interface's associated types otherwise, and is widened to it (ast.widening), each value its methods give for a held one
 // being put in a value of the interface it is held at, which must be able to hold it.
 function requireWidened(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
-	match consumes ast.widening(p, ms: ms, from: c.modID, t: box.src, iface: box.iface, asked: asked) 'widened'
-		some(w) then requireHoldable(c, p: p, ms: ms, box: box, widening: w, asked: asked, errs: errs)
-		none then refuseWidening(c, p: p, ms: ms, box: box, asked: asked, errs: errs)
-	end 'widened'
+	if let w = try ast.widening(p, ms: ms, from: c.modID, t: box.src, iface: box.iface, asked: asked) 'widened'
+		requireHoldable(c, p: p, ms: ms, box: box, widening: w, asked: asked, errs: errs)
+	end 'widened' else 'none'
+		refuseWidening(c, p: p, ms: ms, box: box, asked: asked, errs: errs)
+	end 'none'
 end 'requireWidened'
 
 // refuseWidening refuses a value that is not widened to the interface instance it is put in: where its type's conformance
@@ -280,23 +276,28 @@ function refuseWidening(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		unrelated then checkFail(c.modID, off: box.off, code: box.code.clone(), msg: box.refusal.clone(), errs: errs)
 		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: box.off, subject: sides.first, ifaceName: sides.second, first: first, second: second, what: "the instance it is put in", fix: "put it in an instance that names one binding, '{reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
 		disagrees(name, binding, claimed) then refuseDisagreement(c, p: p, ms: ms, box: box, typeName: sides.first, declName: sides.second, name: name, binding: binding, claimed: claimed, errs: errs)
-		unconforming(name, binding, heldAt) then failHeldBinding(c, p: p, ms: ms, box: box, sides: sides, name: name, binding: binding, heldAt: heldAt, requirement: Option.none, asked: asked, errs: errs)
-		notAResult(name, binding, heldAt, requirement) then failHeldBinding(c, p: p, ms: ms, box: box, sides: sides, name: name, binding: binding, heldAt: heldAt, requirement: Option.some(requirement), asked: asked, errs: errs)
+		unconforming(name, binding, heldAt) then failHeldBinding(c, p: p, ms: ms, box: box, sides: sides, name: name, binding: binding, heldAt: heldAt, fault: HeldFault.unconforming, asked: asked, errs: errs)
+		notAResult(name, binding, heldAt, requirement) then failHeldBinding(c, p: p, ms: ms, box: box, sides: sides, name: name, binding: binding, heldAt: heldAt, fault: HeldFault.notAResult(requirement), asked: asked, errs: errs)
 	end 'why'
 end 'refuseWidening'
 
-function failHeldBinding(c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, sides ClashNames, name String, binding ast.TypeID, heldAt ast.TypeID, consumes requirement Option with String, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
+// HeldFault is why a binding cannot be held at an interface: it does not implement it, or a requirement names the associated
+// type otherwise than as its whole result.
+union HeldFault
+	unconforming
+	notAResult(requirement String)
+end 'HeldFault'
+
+function failHeldBinding(c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, sides ClashNames, name String, binding ast.TypeID, heldAt ast.TypeID, consumes fault HeldFault, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	let q = ast.Qualifiers.between(p, ms: ms, a: binding, b: heldAt)
 	let bound = nameOfType(p, ms: ms, t: binding, q: q)
 	let held = nameOfType(p, ms: ms, t: heldAt, q: q)
 	let ifaceName = nameOfType(p, ms: ms, t: box.iface, q: q)
 	let detail = "'{sides.first}' binds '{sides.second}'s associated type '{name}' to '{bound}', and the '{ifaceName}' it is put in here holds '{name}' at the interface type '{held}'"
-	if requirement.isSome() 'placement'
-		checkFail(c.modID, off: box.off, code: diag.errUnsupportedFeature, msg: "Unsupported: {detail}, which the requirement '{requirement.unwrap()}' names otherwise than as its whole result — a value of the interface passed in may hold any type that implements it, and a value inside another one or lent cannot be put in a box of its own where the table gives it. Hold '{name}' at an interface only where every requirement that names it returns it, or bind it to '{bound}'", errs: errs)
-		return
-	end 'placement'
-	let fix = unconformingFix(c, p: p, ms: ms, binding: binding, heldAt: heldAt, asked: asked)
-	checkFail(c.modID, off: box.off, code: diag.errHeldBindingNotConforming, msg: "{detail} — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and '{bound}' does not implement '{held}'. {fix}, or hold '{name}' at an interface that '{bound}' implements", errs: errs)
+	match consumes fault 'fault'
+		notAResult(requirement) then checkFail(c.modID, off: box.off, code: diag.errUnsupportedFeature, msg: "Unsupported: {detail}, which the requirement '{requirement}' names otherwise than as its whole result — a value of the interface passed in may hold any type that implements it, and a value inside another one or lent cannot be put in a box of its own where the table gives it. Hold '{name}' at an interface only where every requirement that names it returns it, or bind it to '{bound}'", errs: errs)
+		unconforming then checkFail(c.modID, off: box.off, code: diag.errHeldBindingNotConforming, msg: "{detail} — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and '{bound}' does not implement '{held}'. {unconformingFix(c, p: p, ms: ms, binding: binding, heldAt: heldAt, asked: asked)}, or hold '{name}' at an interface that '{bound}' implements", errs: errs)
+	end 'fault'
 end 'failHeldBinding'
 
 // unconformingFix is what makes binding implement heldAt: a bound where it is a type parameter of the code, or where one that it
@@ -335,7 +336,7 @@ function requireHoldable(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if from == ast.noType then continue 'each'
 		if isFrozenType(p, ms: ms, t: from) and not frozenHoldable(c, p: p, ms: ms, at: box.off, src: from, iface: heldAt, errs: errs) then return
 		if not holdable(c, p: p, ms: ms, at: box.off, src: from, iface: heldAt, fn: box.rootFn, errs: errs) then return
-		if asked.answerOf(ast.AskedFor.boxed, t: from, iface: heldAt).isSome() then continue 'each'
+		if asked.hasAnswer(ast.AskedFor.boxed, t: from, iface: heldAt) then continue 'each'
 		if ast.isApplied(ms.types, reads: p.types, t: heldAt) then asked.note(ast.AskedFor.boxed, t: from, iface: heldAt, answer: 1)
 		requireBoxConforms(c, p: p, ms: ms, box: PendingBox.make(box.off, src: from, iface: heldAt, withinFn: box.withinFn, rootFn: box.rootFn, code: box.code.clone(), refusal: box.refusal.clone()), asked: asked, errs: errs)
 	end 'each'
@@ -361,8 +362,9 @@ function witnessCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
 	let named = interfaceRequirementsTaking(p, ms: ms, iface: iface, name: name, node: call)
 	if named.count() == 0 'notRequired'
-		let added = interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: iface, have: ast.oneType(iface), name: name, errs: errs)
-		if added.isSome() then return added.unwrap()
+		if let added = try interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: iface, have: ast.oneType(iface), name: name, errs: errs) 'added'
+			return added
+		end 'added'
 		return refuseUnrequired(c, p: p, ms: ms, call: call, t: iface, name: name, code: diag.errUnknownFunction, msg: "'{ifaceName}' has no method '{name}': a value of an interface has the methods the interface requires and those that the extensions of it that are seen here add, and no others", errs: errs)
 	end 'notRequired'
 	var sig as ast.FuncID
@@ -402,11 +404,7 @@ function requirementReached(c Checker, p ast.Project, mutates ms ast.ModuleState
 		failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousBound, msg: requiredTwice(name, first: pair.first, second: pair.second, through: through), errs: errs)
 		return false
 	end 'inheritedTwice'
-	var unclaimed as String
-	match consumes unclaimedIn(ms, p: p, iface: iface, req: req) 'unclaimed'
-		some(u) then unclaimed = u
-		none then return true
-	end 'unclaimed'
+	let unclaimed = try unclaimedIn(ms, p: p, iface: iface, req: req) otherwise return true
 	let act = "send" if handle else "call"
 	failUnclaimed(c, p: p, ms: ms, node: call, cause: "'{ifaceName}.{name}' names the associated type '{unclaimed}'", iface: ifaceName, unclaimed: unclaimed, says: "the {act} takes or gives", handle: handle, errs: errs)
 	return false
@@ -428,12 +426,12 @@ function requiredTwice(name String, first String, second String, through String)
 end 'requiredTwice'
 
 // unclaimedIn is the name of an associated type of iface, a bare interface, which says none of them, that the signature of
-// req names where iface is the receiver's type, or none where it names none or iface is an instance. An agreed binding that
+// req names where iface is the receiver's type. It throws where it names none or iface is an instance. An agreed binding that
 // every conformer gives would be a search over the conformers, whose answer changes when a module is added, so the value's
 // type must say it.
-function unclaimedIn(mutates ms ast.ModuleState, p ast.Project, iface ast.TypeID, req ast.Requirement) returns Option with String
+function unclaimedIn(mutates ms ast.ModuleState, p ast.Project, iface ast.TypeID, req ast.Requirement) returns String throws ast.Miss
 	let associated = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams)
-	if ast.originOf(ms.types, reads: p.types, t: iface) != iface or associated.count() == 0 then return Option.none
+	if ast.originOf(ms.types, reads: p.types, t: iface) != iface or associated.count() == 0 then throw ast.Miss.notFound
 	let at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: iface, req: req)
 	var named = ast.oneType(at.result)
 	named.push(at.thrown)
@@ -443,12 +441,10 @@ function unclaimedIn(mutates ms ast.ModuleState, p ast.Project, iface ast.TypeID
 	for read in named 'types'
 		if read == ast.noType then continue 'types'
 		for a in associated 'associated'
-			if ast.mentionsType(ms.types, reads: p.types, t: read, target: a) 'names'
-				return Option.some(nameOfType(p, ms: ms, t: a))
-			end 'names'
+			if ast.mentionsType(ms.types, reads: p.types, t: read, target: a) then return nameOfType(p, ms: ms, t: a)
 		end 'associated'
 	end 'types'
-	return Option.none
+	throw ast.Miss.notFound
 end 'unclaimedIn'
 
 // dispatchedSpecs are the parameters of a requirement as a call through the interface binds them: its first argument may

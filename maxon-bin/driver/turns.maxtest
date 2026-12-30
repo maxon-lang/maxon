@@ -171,45 +171,48 @@ function noteSpan(mutates spans OpenSpans, span OpenSpan)
 	spans.push(span.clone())
 end 'noteSpan'
 
-// openedAtOnce names two of spans that were open at once, none where there are none.
-function openedAtOnce(spans OpenSpans) returns Option with String
+// openedAtOnce names two of spans that were open at once.
+function openedAtOnce(spans OpenSpans) returns String throws Miss
 	for at in 1 upto spans.count() 'spans'
 		let before = spans.get(at - 1)
-		if spans.get(at).opensIn(before) then return Option.some("{before.name} and {spans.get(at).name}")
+		if spans.get(at).opensIn(before) then return "{before.name} and {spans.get(at).name}"
 	end 'spans'
-	return Option.none
+	throw Miss.notFound
 end 'openedAtOnce'
+
+function wereOpenAtOnce(spans OpenSpans) returns bool
+	return try (openedAtOnce(spans) != "") otherwise false
+end 'wereOpenAtOnce'
 
 function requireBuiltAlike()
 	var program = TurnsProgram.make("built")
-	var atOnce as Option with String
-	var inTurn as Option with String
-	let whole = turnsBuild(program, inTurn: false, atOnce: atOnce)
-	let turned = turnsBuild(program, inTurn: true, atOnce: inTurn)
-	if inTurn.isSome() then panic("turns: a compile of one task at a time had two open: {inTurn.unwrap()}")
-	if Scheduler.processorCount() > 1 and not atOnce.isSome() then panic("turns: a compile on many processors never had two tasks open, so the trace tells nothing")
+	let (whole, wholeSpans) = turnsBuild(program, inTurn: false)
+	let (turned, turnedSpans) = turnsBuild(program, inTurn: true)
+	if let opened = try openedAtOnce(turnedSpans) 'opened'
+		panic("turns: a compile of one task at a time had two open: {opened}")
+	end 'opened'
+	if Scheduler.processorCount() > 1 and not wereOpenAtOnce(wholeSpans) then panic("turns: a compile on many processors never had two tasks open, so the trace tells nothing")
 	requireSameParts(whole, other: turned, what: "turns: the builds of one task at a time")
 	program.ended()
 end 'requireBuiltAlike'
 
-// turnsBuild is the executable of a build of program and its debug info, with two tasks of it that were open at once.
-function turnsBuild(program TurnsProgram, inTurn bool, sets atOnce Option with String) returns Array with ByteArray
+// turnsBuild is the executable of a build of program and its debug info, with the spans of its trace.
+function turnsBuild(program TurnsProgram, inTurn bool) returns (Array with ByteArray, OpenSpans)
 	var options = program.options(inTurn)
 	options.trace = "{program.made.path}/{inTurn}.trace"
 	// Two parses are held until both are open, which no load on the host can then keep apart. A compile of one task at a time is
 	// never held, so one that runs as it may where it was asked for that has them open too.
-	options.traceHold = Option.some(TraceHold.meet)
+	options.traceHold = TraceStop.held(TraceHold.meet)
 	// An executable may hold its own file name, so the builds that are compared share one.
 	let exe = stagedExecutable(FilePath.joinedSpelling(program.made.path, name: "{inTurn}"), name: "built", target: options.target)
 	let built = settledBuild(program.root, output: exe, options: options)
 	requireClean(built.errors, what: "turns: the program ({inTurn})")
 	let spans = openSpans(options.trace)
 	if spans.count() <= turnsModules then panic("turns: a compile of {turnsModules} modules traced {spans.count()} tasks")
-	atOnce = openedAtOnce(spans)
 	var parts = Array.create(0) as Array with ByteArray
 	parts.push(fileBytes(exe))
 	parts.push(fileBytes(mxdbg.sidecarPathOf(exe)))
-	return parts
+	return (parts, spans)
 end 'turnsBuild'
 
 test 'a compile of one task at a time on one processor makes the bytes of any other, and never has two tasks open'
@@ -268,7 +271,10 @@ function requireEndsStopped()
 		let ended = reachWorkChecked(process, inTurn: true, request: request.handle, onReachPause: noReachPause)
 		if not ended.wasStopped 'whole'
 			whole = table.successor(whole)
-			if not ended.checked.isSome() then panic("turns: a check that no stop ended has no state")
+			match ended.checked 'checked'
+				completed(_) then break
+				ungiven then panic("turns: a check that no stop ended has no state")
+			end 'checked'
 		end 'whole'
 		_ = await stopping
 		request.stop()
@@ -285,8 +291,8 @@ test 'two spans of a trace that overlap are open at once, and two that touch are
 	var spans = OpenSpans.create(0)
 	noteSpan(spans, span: OpenSpan.of(1, name: "a", from: 0, until: 10))
 	noteSpan(spans, span: OpenSpan.of(2, name: "b", from: 10, until: 20))
-	if openedAtOnce(spans).isSome() then panic("turns: a task that starts as another stops is not open with it")
+	if wereOpenAtOnce(spans) then panic("turns: a task that starts as another stops is not open with it")
 	// The scheduler took the processor from the first task and gave it back.
 	noteSpan(spans, span: OpenSpan.of(1, name: "a", from: 21, until: 30))
-	table.assertEqStr(openedAtOnce(spans).unwrap(), expected: "a and b", label: "the tasks open at once")
+	table.assertEqStr(try openedAtOnce(spans) otherwise panic("turns: a task that starts again before another stops is not open with it"), expected: "a and b", label: "the tasks open at once")
 end 'two spans of a trace that overlap are open at once, and two that touch are not'

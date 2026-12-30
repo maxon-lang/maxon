@@ -1,6 +1,37 @@
 // What the harnesses' verbs read of a command line alike: the arms' flags, the paths and the peers. A command line
 // that a harness does not take, and whatever stops it, ends it with the harnesses' exit codes (main.maxon).
 
+union PathFlag
+	omitted
+	named(value FilePath)
+
+	function path() returns FilePath throws Miss
+		return match self 'state'
+			omitted throws Miss.notFound
+			named(held) gives held.clone()
+		end 'state'
+	end 'path'
+
+	function supplied() returns bool
+		return match self 'state'
+			omitted gives false
+			named gives true
+		end 'state'
+	end 'supplied'
+end 'PathFlag'
+
+union SettingText
+	unset
+	supplied(value String)
+
+	function text() returns String throws Miss
+		return match self 'state'
+			unset throws Miss.notFound
+			supplied(held) gives held.clone()
+		end 'state'
+	end 'text'
+end 'SettingText'
+
 let armFlags = ["compiler", "label", "ref", "no-slot", "keep-refs", "runs", "warmup"]
 
 let armUsageLine = "      [--compiler=<file> [--label=<name>]]... [--ref=<commit>]... [--no-slot] [--keep-refs=8] [--runs=5] [--warmup=<n>]"
@@ -14,54 +45,49 @@ function requireHarnessLine(flags Flags, own StringArray) throws Failure
 end 'requireHarnessLine'
 
 // absoluteFlag is the path that a flag names, made absolute, where the line gives the flag.
-function absoluteFlag(flags Flags, name String) returns Option with FilePath throws Failure
-	let given = flags.given(name)
-	if not given.isSome() then return Option.none
-	let path = given.unwrap()
-	return Option.some(try absolute(path) otherwise throw refuse("--{name}={path:q} is not a path"))
+function absoluteFlag(flags Flags, name String) returns FilePath throws Failure
+	let path = try flags.given(name) otherwise panic("absoluteFlag: --{name} is missing")
+	return try absolute(path) otherwise throw refuse("--{name}={path:q} is not a path")
 end 'absoluteFlag'
 
 // pathFlag is the path that a flag of the line names, made absolute, else the fallback, which is absolute already.
 function pathFlag(flags Flags, name String, fallback FilePath) returns FilePath throws Failure
-	return match try absoluteFlag(flags, name: name) 'flag'
-		some(path) gives path.clone()
-		none gives fallback.normalize()
-	end 'flag'
+	if not flags.has(name) then return fallback.normalize()
+	return try absoluteFlag(flags, name: name)
 end 'pathFlag'
 
 // harnessPlace is where a harness's run takes place: the repository it measures from, --root or else the working
 // directory, and the directory it builds into, --out-dir or else `ownOutDir` below that repository.
 function harnessPlace(flags Flags, ownOutDir String, stop Stop) returns (harness.Checkout, FilePath) throws Failure
-	let checkout = harness.Checkout.at(try pathFlag(flags, name: "root", fallback: try absolute(".")), runEnd: Option.some(stop.runEnd()))
+	let checkout = harness.Checkout.at(try pathFlag(flags, name: "root", fallback: try absolute(".")), runEnd: RunEndBinding.bound(stop.runEnd()))
 	let outDir = try pathFlag(flags, name: "out-dir", fallback: checkout.root.join(ownOutDir))
 	return (checkout, outDir)
 end 'harnessPlace'
 
+function harnessPaths(flags Flags, ownOutDir String, pathName String, stop Stop) returns (harness.Checkout, FilePath, PathFlag) throws Failure
+	let (checkout, outDir) = try harnessPlace(flags, ownOutDir: ownOutDir, stop: stop)
+	let path = PathFlag.named(try absoluteFlag(flags, name: pathName)) if flags.has(pathName) else PathFlag.omitted
+	return (checkout, outDir, path)
+end 'harnessPaths'
+
 // armOptionsOf are the arms' flags of the line; warmup is the verb's number of warmups where the line gives none.
 function armOptionsOf(flags Flags, warmup Count) returns harness.ArmOptions throws harness.Failure
 	var options = harness.ArmOptions.create(warmup)
-	match flags.given("runs") 'runs'
-		some(text) then options.runs = try harness.countFrom(text, flag: "runs", least: 1)
-		none then break
+	if let text = try flags.given("runs") 'runs'
+		options.runs = try harness.countFrom(text, flag: "runs", least: 1)
 	end 'runs'
-	match flags.given("warmup") 'warmup'
-		some(text) then options.warmup = try harness.countFrom(text, flag: "warmup", least: 0)
-		none then break
+	if let text = try flags.given("warmup") 'warmup'
+		options.warmup = try harness.countFrom(text, flag: "warmup", least: 0)
 	end 'warmup'
-	options.keepRefs = try harness.keepRefsFrom(flags.given("keep-refs"))
+	if let text = try flags.given("keep-refs") 'keep'
+		options.keepRefs = try harness.countFrom(text, flag: "keep-refs", least: 0)
+	end 'keep'
 	options.compilers = flags.all("compiler")
 	options.labels = flags.all("label")
 	options.refs = flags.all("ref")
 	options.noSlot = flags.has("no-slot")
 	return options
 end 'armOptionsOf'
-
-// harnessGo is the go command where there is one; a MAXON_GO that names no program ends the harness as a build does.
-function harnessGo() returns Option with String throws harness.Failure
-	return try findGo() otherwise (failure) 'unrunnable'
-		throw harness.Failure.build(failure.text())
-	end 'unrunnable'
-end 'harnessGo'
 
 // leaveOutPeer says last what the run leaves out for want of a peer of its comparison, which `absent` says is not there.
 // --note refuses that run: its rows would be half a comparison.
@@ -71,11 +97,18 @@ function leaveOutPeer(absent String, leftOut String, note String, remedy String,
 end 'leaveOutPeer'
 
 // peerGo is the go command that builds a harness's Go arms. Without one the run measures what it can.
-function peerGo(note String, leftOut String, mutates skipped Skipped) returns Option with String throws harness.Failure
-	let go = try harnessGo()
-	if go.isSome() then return go.clone()
+function peerGo(note String, leftOut String) returns (harness.Toolchain, Skipped) throws harness.Failure
+	var skipped = Skipped.create()
+	if let path = try findGo() 'found'
+		return (harness.Toolchain.command(path), skipped)
+	end 'found' else (error) 'unavailable'
+		match error 'search'
+			missing then break
+			invalid(reason) then throw harness.Failure.build(reason.text())
+		end 'search'
+	end 'unavailable'
 	try leaveOutPeer(noGo(), leftOut: leftOut, note: note, remedy: "install Go or set {goPathVariable}", skipped: skipped)
-	return Option.none
+	return (harness.Toolchain.skipped, skipped)
 end 'peerGo'
 
 // neededGo is the go command of a run that is nothing without it, for the purpose given.

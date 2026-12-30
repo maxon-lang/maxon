@@ -236,7 +236,7 @@ function scenario(root FilePath, change String, name String)
 		return
 	end 'failed'
 	print(result.stdout)
-	if not result.succeeded() then print("{change}: exit {result.status.exitCode().unwrap()}\n")
+	if not result.succeeded() then print("{change}: exit {codeOfExit(result.status)}\n")
 end 'scenario'
 
 function main() returns ExitCode
@@ -252,6 +252,14 @@ function main() returns ExitCode
 	_ = Directory.removeTree(root)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0

@@ -121,10 +121,10 @@ union KeyedPlace
 	decided(root String)
 end 'KeyedPlace'
 
-function keyedPlace(place Option with String) returns KeyedPlace
+function keyedPlace(place ast.HomePath) returns KeyedPlace
 	return match place 'place'
-		some(found) gives KeyedPlace.decided(project.absolutePath(found))
-		none gives KeyedPlace.undecided
+		located(found) gives KeyedPlace.decided(project.absolutePath(found))
+		absent gives KeyedPlace.undecided
 	end 'place'
 end 'keyedPlace'
 
@@ -188,7 +188,11 @@ type BuildKeyInputs
 		end 'foreignLibraries'
 		var entry = options.entry.clone()
 		entry.program = options.program.clone()
-		return BuildKeyInputs{compile: compile, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, productVersion: version, defines: defines, foreignLibraries: foreignLibraries, entry: entry, runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: keyedPlace(options.testsRoot), stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary, home: KeyedHome.of(options.home), program: project.absolutePath(program)}
+		let testsRoot = match options.testsRoot 'root'
+			decided(dir) gives KeyedPlace.decided(project.absolutePath(dir))
+			undecided gives KeyedPlace.undecided
+		end 'root'
+		return BuildKeyInputs{compile: compile, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, productVersion: version, defines: defines, foreignLibraries: foreignLibraries, entry: entry, runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: testsRoot, stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary, home: KeyedHome.of(options.home), program: project.absolutePath(program)}
 	end 'of'
 end 'BuildKeyInputs'
 
@@ -314,12 +318,13 @@ end 'decision'
 // besideFreshOutput is stale where debug info that the build would remove lies beside the output (Delivery.staleSidecar), as a
 // build that keeps no record leaves it; only a compile's delivery removes it. Where it cannot be read, the delivery says why.
 function besideFreshOutput(delivery ast.Delivery, consumes held String) returns Freshness
-	let at = mxdbg.sidecarPathOf(delivery.executable)
-	let stale = try delivery.staleSidecar() otherwise return Freshness.stale(CompileReason.staleDebugInfo(at))
-	return match stale 'stale'
-		some gives Freshness.stale(CompileReason.staleDebugInfo(at))
-		none gives Freshness.fresh(held)
-	end 'stale'
+	let at = try delivery.staleSidecar() otherwise (miss) 'missing'
+		return match miss 'why'
+			current gives Freshness.fresh(held)
+			unreadable(_) gives Freshness.stale(CompileReason.staleDebugInfo(mxdbg.sidecarPathOf(delivery.executable)))
+		end 'why'
+	end 'missing'
+	return Freshness.stale(CompileReason.staleDebugInfo(at.path.clone()))
 end 'besideFreshOutput'
 
 // upToDate ends a delivered build whose output its record, at record and holding held, finds up to date: it says so and compiles
@@ -327,7 +332,8 @@ end 'besideFreshOutput'
 // output nobody builds and no other. The file system's time is read from a file written beside the record (fileSystemNow), since
 // a file's time is the only clock a trim holds it to.
 function upToDate(output String, options Options, record String, held String) returns ExitCode
-	markUsed(fileSystemNow(project.parentDir(record)), path: record, bytes: held)
+	let now = try CacheClock.stamped(try fileSystemNow(project.parentDir(record))) otherwise CacheClock.unknown
+	markUsed(now, path: record, bytes: held)
 	if not options.answersErrors then print("{upToDateReport}{output}\n")
 	recordAfter(options.recordedProject, code: 0)
 	return 0
@@ -425,7 +431,7 @@ end 'logCompiling'
 
 // CompileReason is why a delivered build compiles: its record (freshness), what the command line asked, or a cache that keeps
 // no record.
-union CompileReason
+union CompileReason implements Error
 	noRecord
 	recordFormat
 	recordBroken
@@ -508,7 +514,7 @@ end 'CompileReason'
 // where the build plans one and foreign, what it read for its C libraries, tells a later one what changes, then says Compiled.
 // statics are the files of the static libraries that its link read.
 // Every file is placed by then, and their digests are read back as placed.
-function deliverBuild(c Compile, delivered Option with ast.Delivery, known Known, statics SourceReads, foreign ForeignInputs, code ExitCode)
+function deliverBuild(c Compile, delivered BuildDelivery, known Known, statics SourceReads, foreign ForeignInputs, code ExitCode)
 	if code != 0 or not c.options.deliversBuild then return
 	match c.options.buildRecord 'recording'
 		kept(plan) then keepRecordOf(plan, c: c, written: placedFiles(delivered), known: known, statics: statics, foreign: foreign)
@@ -551,10 +557,10 @@ function inputsOf(plan BuildPlan, c Compile, known Known, statics SourceReads, f
 end 'inputsOf'
 
 // placedFiles are the files of the delivery of a build that succeeded, which its link placed.
-function placedFiles(delivered Option with ast.Delivery) returns ast.StringList
+function placedFiles(delivered BuildDelivery) returns ast.StringList
 	match delivered 'delivered'
-		some(delivery) then return delivery.files()
-		none then panic("driver: a delivered build succeeded without placing its files")
+		placed(delivery) then return delivery.files()
+		unplaced then panic("driver: a delivered build succeeded without placing its files")
 	end 'delivered'
 end 'placedFiles'
 
@@ -564,12 +570,11 @@ end 'placedFiles'
 function keepBuildRecord(plan BuildPlan, output String, written ast.StringList, inputs RecordedInputs)
 	var outputs = SourceReads.create(0)
 	for path in written 'written'
-		let digest = fileDigestNow(path)
-		if not digest.isSome() 'unread'
+		let digest = try fileDigestNow(path) otherwise 'unread'
 			warnOfUnkeptRecord(output, why: "{path}, which the build wrote, cannot be read back")
 			return
 		end 'unread'
-		outputs.push(SourceRead.make(path.clone(), digest: digest.unwrap().clone()))
+		outputs.push(SourceRead.make(path.clone(), digest: digest.clone()))
 	end 'written'
 	var w = table.ByteWriter.new()
 	w.text(buildRecordMagic)
@@ -663,23 +668,21 @@ function writeEntryNames(mutates w table.ByteWriter, names project.EntryNames)
 	w.text(text)
 end 'writeEntryNames'
 
-// readEntryNames are the entries a recorded listing read, none where the record names no such kind.
-function readEntryNames(mutates r table.ByteReader) returns Option with project.EntryNames
+function readEntryNames(mutates r table.ByteReader) returns project.EntryNames throws Miss
 	let tag = r.word()
 	let text = r.text()
-	if tag == everyEntryTag then return Option.some(project.EntryNames.every)
-	if tag == suffixedEntriesTag then return Option.some(project.EntryNames.endingIn(text.clone()))
-	if tag == namedEntryTag then return Option.some(project.EntryNames.named(text.clone()))
-	return Option.none
+	if tag == everyEntryTag then return project.EntryNames.every
+	if tag == suffixedEntriesTag then return project.EntryNames.endingIn(text.clone())
+	if tag == namedEntryTag then return project.EntryNames.named(text.clone())
+	throw Miss.notFound
 end 'readEntryNames'
 
-// fileDigestNow is the digest of the bytes of the file at path now, or none where it cannot be read, a special file among
-// those: a path that a record holds may be a pipe by now.
-function fileDigestNow(path String) returns Option with table.Digest
-	if project.isSpecialFile(path) then return Option.none
-	let at = try FilePath.from(path) otherwise return Option.none
-	let text = try File.readText(at) otherwise return Option.none
-	return Option.some(project.contentDigest(text))
+// A recorded path may since have become a pipe.
+function fileDigestNow(path String) returns table.Digest throws Miss
+	if project.isSpecialFile(path) then throw Miss.notFound
+	let at = try FilePath.from(path) otherwise throw Miss.notFound
+	let text = try File.readText(at) otherwise throw Miss.notFound
+	return project.contentDigest(text)
 end 'fileDigestNow'
 
 // Freshness is what a delivered build decides of its output before it compiles: up to date, with the text of the record that
@@ -693,11 +696,8 @@ end 'Freshness'
 // every input the build read holds what it read (inputChange) and every file it wrote holds the bytes it wrote, and otherwise the
 // first of those that does not.
 function freshness(path String, key table.Digest, compiler table.Digest, cacheDir String) returns Freshness
-	var r as table.ByteReader
-	match consumes readCacheFile(path, extent: CacheRead.whole) 'read'
-		some(content) then r = table.ByteReader.of(content)
-		none then return Freshness.stale(CompileReason.noRecord)
-	end 'read'
+	let content = try readCacheFile(path, extent: CacheRead.whole) otherwise return Freshness.stale(CompileReason.noRecord)
+	var r = table.ByteReader.of(content)
 	if r.text() != buildRecordMagic or r.word() != buildRecordFormat then return Freshness.stale(CompileReason.recordFormat)
 	let recordedKey = r.digest()
 	let recordedCompiler = r.digest()
@@ -708,14 +708,12 @@ function freshness(path String, key table.Digest, compiler table.Digest, cacheDi
 	let inputs = r.items()
 	if r.broken then return Freshness.stale(CompileReason.recordBroken)
 	for _ in 0 upto inputs 'inputs'
-		match consumes inputChange(r, compiler: compiler, cacheDir: cacheDir) 'input'
-			some(reason) then return Freshness.stale(reason)
-			none then continue 'inputs'
+		try inputChange(r, compiler: compiler, cacheDir: cacheDir) otherwise (reason) 'input'
+			return Freshness.stale(reason)
 		end 'input'
 	end 'inputs'
-	match consumes readsChange(r, of: RecordedFiles.written) 'written'
-		some(reason) then return Freshness.stale(reason)
-		none then break
+	try readsChange(r, of: RecordedFiles.written) otherwise (reason) 'written'
+		return Freshness.stale(reason)
 	end 'written'
 	if r.broken or not r.atEnd() then return Freshness.stale(CompileReason.recordBroken)
 	return Freshness.fresh(r.takeSource())
@@ -741,101 +739,100 @@ enum RecordedFiles
 	end 'missing'
 end 'RecordedFiles'
 
-// inputChange reads an input of the build from r, and is why the build compiles where the input no longer holds what the build
-// read, or none where it does: a file its bytes, a listing the entries it admitted, the library the words of its modules, read
-// as a compile by compiler with its cache at cacheDir reads them (reachNow), and a path asked for a C library what an agreement
-// is held to (pathChange).
-function inputChange(mutates r table.ByteReader, compiler table.Digest, cacheDir String) returns Option with CompileReason
+// inputChange reads an input of the build from r, and throws why the build compiles where the input no longer holds what the
+// build read: a file its bytes, a listing the entries it admitted, the library the words of its modules, read as a compile by
+// compiler with its cache at cacheDir reads them (reachNow), and a path asked for a C library what an agreement is held to
+// (pathChange).
+function inputChange(mutates r table.ByteReader, compiler table.Digest, cacheDir String) throws CompileReason
 	let tag = r.word()
-	if tag == fileInputTag then return fileChange(r, of: RecordedFiles.read)
-	if tag == listingInputTag then return listingChange(r)
-	if tag == libraryWordsInputTag then return libraryWordsChange(r, compiler: compiler, cacheDir: cacheDir)
-	if tag == askedInputTag then return askedChange(r)
-	return Option.some(CompileReason.recordBroken)
+	if tag == fileInputTag 'file'
+		try fileChange(r, of: RecordedFiles.read)
+		return
+	end 'file'
+	if tag == listingInputTag 'listing'
+		try listingChange(r)
+		return
+	end 'listing'
+	if tag == libraryWordsInputTag 'words'
+		try libraryWordsChange(r, compiler: compiler, cacheDir: cacheDir)
+		return
+	end 'words'
+	if tag == askedInputTag 'asked'
+		try askedChange(r)
+		return
+	end 'asked'
+	throw CompileReason.recordBroken
 end 'inputChange'
 
-function askedChange(mutates r table.ByteReader) returns Option with CompileReason
-	let asked = readAskedPath(r)
-	if r.broken or not asked.isSome() then return Option.some(CompileReason.recordBroken)
-	let change = pathChange(asked.unwrap(), headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make())
-	if not change.isSome() then return Option.none
-	return Option.some(match change.unwrap() 'change'
-		headerChanged(path) gives CompileReason.sourceChanged(path.clone())
-		headerMissing(path) gives CompileReason.sourceMissing(path.clone())
-		headerAppeared(path) gives CompileReason.headerAppeared(path.clone())
-		noAgreement or
-		agreementFormat or
-		agreementUnreadable or
-		compilerChanged or
-		entryChanged or
-		standardLibraryChanged or
-		declarationsChanged or
-		crossingChanged or
-		rebuildRequested or
-		noCache gives panic("driver: a path that changed for no reason of a path")
-	end 'change')
+function askedChange(mutates r table.ByteReader) throws CompileReason
+	let asked = try readAskedPath(r) otherwise throw CompileReason.recordBroken
+	if r.broken then throw CompileReason.recordBroken
+	try pathChange(asked, headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make()) otherwise (change) 'changed'
+		throw match change 'change'
+			headerChanged(path) gives CompileReason.sourceChanged(path.clone())
+			headerMissing(path) gives CompileReason.sourceMissing(path.clone())
+			headerAppeared(path) gives CompileReason.headerAppeared(path.clone())
+			noAgreement or
+			agreementFormat or
+			agreementUnreadable or
+			compilerChanged or
+			entryChanged or
+			standardLibraryChanged or
+			declarationsChanged or
+			crossingChanged or
+			rebuildRequested or
+			noCache gives panic("driver: a path that changed for no reason of a path")
+		end 'change'
+	end 'changed'
 end 'askedChange'
 
-function listingChange(mutates r table.ByteReader) returns Option with CompileReason
+function listingChange(mutates r table.ByteReader) throws CompileReason
 	let dir = r.text()
-	let names = readEntryNames(r)
+	let names = try readEntryNames(r) otherwise throw CompileReason.recordBroken
 	let digest = r.digest()
-	if r.broken or not names.isSome() then return Option.some(CompileReason.recordBroken)
-	let holds = match consumes project.recordedListingNow(dir, names: names.unwrap()) 'now'
-		some(listing) gives listing.digest.equals(digest)
-		none gives false
-	end 'now'
-	if holds then return Option.none
-	return Option.some(CompileReason.listingChanged(dir.clone()))
+	if r.broken then throw CompileReason.recordBroken
+	let holds = try project.recordedListingNow(dir, names: names).digest.equals(digest) otherwise false
+	if holds then return
+	throw CompileReason.listingChanged(dir.clone())
 end 'listingChange'
 
-function libraryWordsChange(mutates r table.ByteReader, compiler table.Digest, cacheDir String) returns Option with CompileReason
+function libraryWordsChange(mutates r table.ByteReader, compiler table.Digest, cacheDir String) throws CompileReason
 	var files = LibraryFiles.create(0)
 	let modules = r.items()
-	if r.broken then return Option.some(CompileReason.recordBroken)
+	if r.broken then throw CompileReason.recordBroken
 	for _ in 0 upto modules 'modules'
 		let place = r.word()
 		var paths = ast.StringList.create(0)
 		let count = r.items()
-		if r.broken then return Option.some(CompileReason.recordBroken)
+		if r.broken then throw CompileReason.recordBroken
 		for _ in 0 upto count 'files'
 			paths.push(r.text())
 		end 'files'
-		if r.broken then return Option.some(CompileReason.recordBroken)
+		if r.broken then throw CompileReason.recordBroken
 		files.push(LibraryModuleFiles.make(place, files: paths))
 	end 'modules'
 	let digest = r.digest()
-	if r.broken then return Option.some(CompileReason.recordBroken)
-	let holds = match consumes reachNow(files, compiler: compiler, cacheDir: cacheDir) 'now'
-		some(now) gives now.equals(digest)
-		none gives false
-	end 'now'
-	if holds then return Option.none
-	return Option.some(CompileReason.libraryWordsChanged)
+	if r.broken then throw CompileReason.recordBroken
+	let holds = try reachNow(files, compiler: compiler, cacheDir: cacheDir).equals(digest) otherwise false
+	if holds then return
+	throw CompileReason.libraryWordsChanged
 end 'libraryWordsChange'
 
-// readsChange reads a list of files with their digests from r, and is why the build compiles where one of them no longer holds
-// those bytes, the first that does not, or none where each does.
-function readsChange(mutates r table.ByteReader, of RecordedFiles) returns Option with CompileReason
+// readsChange reads a list of files with their digests from r, and throws why the build compiles at the first that no longer
+// holds those bytes.
+function readsChange(mutates r table.ByteReader, of RecordedFiles) throws CompileReason
 	let files = r.items()
-	if r.broken then return Option.some(CompileReason.recordBroken)
+	if r.broken then throw CompileReason.recordBroken
 	for _ in 0 upto files 'files'
-		match consumes fileChange(r, of: of) 'file'
-			some(reason) then return Option.some(reason)
-			none then continue 'files'
-		end 'file'
+		try fileChange(r, of: of)
 	end 'files'
-	return Option.none
 end 'readsChange'
 
-// fileChange reads a file with its digest from r, and is why the build compiles where it no longer holds those bytes, or none
-// where it does.
-function fileChange(mutates r table.ByteReader, of RecordedFiles) returns Option with CompileReason
+// fileChange reads a file with its digest from r, and throws why the build compiles where it no longer holds those bytes.
+function fileChange(mutates r table.ByteReader, of RecordedFiles) throws CompileReason
 	let path = r.text()
 	let digest = r.digest()
-	if r.broken then return Option.some(CompileReason.recordBroken)
-	let now = fileDigestNow(path)
-	if not now.isSome() then return Option.some(of.missing(path))
-	if not now.unwrap().equals(digest) then return Option.some(of.changed(path))
-	return Option.none
+	if r.broken then throw CompileReason.recordBroken
+	let now = try fileDigestNow(path) otherwise throw of.missing(path)
+	if not now.equals(digest) then throw of.changed(path)
 end 'fileChange'

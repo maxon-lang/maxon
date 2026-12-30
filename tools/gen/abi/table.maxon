@@ -31,16 +31,16 @@ enum RowKind
 	bitset = tsv.Shape.of(6)
 	bit = tsv.Shape.of(6)
 
-	// declaredColumn is the column of a row of the kind that holds the name its generated constant or case is made of, none for
-	// a kind whose names checkTable holds to its own rule.
-	function declaredColumn() returns Option with Count
+	// declaredColumn is the column of a row of the kind that holds the name its generated constant or case is made of,
+	// a miss for a kind whose names checkTable holds to its own rule.
+	function declaredColumn() returns Count throws Miss
 		return match self 'kind'
 			import or
 			workerImport or
-			signal gives Option.none
+			signal throws Miss.notFound
 			variableWord or
 			bitset or
-			bit gives Option.some(ownerNamedColumn)
+			bit gives ownerNamedColumn
 			const or
 			arm64 or
 			entry or
@@ -49,7 +49,7 @@ enum RowKind
 			detail or
 			variable or
 			kind or
-			waitReason gives Option.some(firstNamedColumn)
+			waitReason gives firstNamedColumn
 		end 'kind'
 	end 'declaredColumn'
 end 'RowKind'
@@ -103,17 +103,17 @@ type Dests
 		return Dests{runtime: true, ir: false, backend: false, ast: false, debugger: false, toolchild: false, target: true, model: false, sidecar: false}
 	end 'runtimeAndTarget'
 
-	// beyondRuntimeAndIr is the name of the first file the set holds other than the runtime's and the IR's, none where it holds
-	// only those.
-	function beyondRuntimeAndIr() returns Option with String
-		if backend then return Option.some("backend")
-		if ast then return Option.some("ast")
-		if debugger then return Option.some("debugger")
-		if toolchild then return Option.some("toolchild")
-		if target then return Option.some("target")
-		if model then return Option.some("model")
-		if sidecar then return Option.some("sidecar")
-		return Option.none
+	// beyondRuntimeAndIr is the name of the first file the set holds other than the runtime's and the IR's, a miss
+	// where it holds only those.
+	function beyondRuntimeAndIr() returns String throws Miss
+		if backend then return "backend"
+		if ast then return "ast"
+		if debugger then return "debugger"
+		if toolchild then return "toolchild"
+		if target then return "target"
+		if model then return "model"
+		if sidecar then return "sidecar"
+		throw Miss.notFound
 	end 'beyondRuntimeAndIr'
 
 	function has(dest Dest) returns bool
@@ -162,12 +162,12 @@ union Arm64
 		end 'arm64'
 	end 'isSame'
 
-	// differing is the arm64 kernel's own value, none where it has the same or none.
-	function differing() returns Option with Count
+	// differing is the arm64 kernel's own value, a miss where it has the same or none.
+	function differing() returns Count throws Miss
 		return match self 'arm64'
-			differs(value) gives Option.some(value)
+			differs(value) gives value
 			same or
-			lacks gives Option.none
+			lacks throws Miss.notFound
 		end 'arm64'
 	end 'differing'
 end 'Arm64'
@@ -229,39 +229,90 @@ end 'Const'
 
 typealias Consts = Array with Const
 
-// EntryRow is a word of the event entry's layout: its place in words on Windows and on the other systems, or none where the
+// AbiCount is a count that a cell of a row writes, or leaves out.
+union AbiCount
+	uncounted
+	counted(count Count)
+
+	function isWritten() returns bool
+		return match self 'count'
+			uncounted gives false
+			counted(_) gives true
+		end 'count'
+	end 'isWritten'
+
+	function holds(wanted Count) returns bool
+		return match self 'count'
+			uncounted gives false
+			counted(count) gives count == wanted
+		end 'count'
+	end 'holds'
+
+	function sameAs(other AbiCount) returns bool
+		return match self 'count'
+			uncounted gives not other.isWritten()
+			counted(count) gives other.holds(count)
+		end 'count'
+	end 'sameAs'
+
+	// held is for a caller that has found it written; what names it for the panic otherwise.
+	function held(what String) returns Count
+		return match self 'count'
+			uncounted gives panic("abi: no {what}")
+			counted(count) gives count
+		end 'count'
+	end 'held'
+end 'AbiCount'
+
+// EntryRow is a word of the event entry's layout: its place in words on Windows and on the other systems, uncounted where the
 // system's entry lacks the field.
 type EntryRow
 	var line as Count
 	var name as String
-	var windows as Option with Count
-	var elsewhere as Option with Count
+	var windows as AbiCount
+	var elsewhere as AbiCount
 	var doc as String
 
 	static function fromRow(row tsv.Row) returns EntryRow throws tsv.CellError
-		return EntryRow{line: row.line, name: row.column(1), windows: try placeOf(row, at: 2), elsewhere: try placeOf(row, at: 3), doc: row.column(4)}
+		var windows = AbiCount.uncounted
+		if row.writes(2) then windows = AbiCount.counted(try row.number(2))
+		var elsewhere = AbiCount.uncounted
+		if row.writes(3) then elsewhere = AbiCount.counted(try row.number(3))
+		return EntryRow{line: row.line, name: row.column(1), windows: windows, elsewhere: elsewhere, doc: row.column(4)}
 	end 'fromRow'
 
 	// same is whether the row has one place on every system.
 	function same() returns bool
 		return match windows 'windows'
-			some(w) gives elsewhere.isSome() and elsewhere.clone().unwrap() == w
-			none gives not elsewhere.isSome()
+			counted(w) gives elsewhere.holds(w)
+			uncounted gives not elsewhere.isWritten()
 		end 'windows'
 	end 'same'
 
-	// place is the row's place on a system, none where its entry lacks the field.
-	function place(windowsSystem bool) returns Option with Count
-		return windows.clone() if windowsSystem else elsewhere.clone()
+	// place is the row's place on a system, whose entry has the field.
+	function place(windowsSystem bool) returns Count throws Miss
+		let said = windows.clone() if windowsSystem else elsewhere.clone()
+		return match said 'said'
+			uncounted throws Miss.notFound
+			counted(place) gives place
+		end 'said'
 	end 'place'
 end 'EntryRow'
 
 typealias EntryRows = Array with EntryRow
 
-function placeOf(row tsv.Row, at Count) returns Option with Count throws tsv.CellError
-	if row.column(at) == tsv.noneCell then return Option.none
-	return Option.some(try row.number(at))
-end 'placeOf'
+// SignatureSaid is the signature that a row writes, or leaves out.
+union SignatureSaid
+	unwritten
+	written(signature Signature)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+end 'SignatureSaid'
 
 // Import is a library function of a system, by its C name, and for a variadic one the words it takes in registers.
 type Import
@@ -270,14 +321,14 @@ type Import
 	var name as String
 	var variadic as bool
 	var fixed as Count
-	var signature as Option with Signature
+	var signature as SignatureSaid
 
 	static function fromRow(row tsv.Row) returns Import throws tsv.CellError
 		let variadic = row.column(3) != tsv.noneCell
 		var fixed = 0 as Count
 		if variadic then fixed = try row.number(3)
-		var signature = Option.none as Option with Signature
-		if row.column(signatureColumn) != tsv.noneCell then signature = Option.some(try Signature.fromRow(row, at: signatureColumn, vocabulary: CoreType.allCaseNames))
+		var signature = SignatureSaid.unwritten
+		if row.column(signatureColumn) != tsv.noneCell then signature = SignatureSaid.written(try Signature.fromRow(row, at: signatureColumn, vocabulary: CoreType.allCaseNames))
 		return Import{line: row.line, system: row.column(1), name: row.column(2), variadic: variadic, fixed: fixed, signature: signature}
 	end 'fromRow'
 
@@ -372,11 +423,11 @@ type WorkerImport
 	var line as Count
 	var system as String
 	var name as String
-	var signature as Option with Signature
+	var signature as SignatureSaid
 
 	static function fromRow(row tsv.Row) returns WorkerImport throws tsv.CellError
-		var signature = Option.none as Option with Signature
-		if row.column(workerSignatureColumn) != tsv.noneCell then signature = Option.some(try Signature.fromRow(row, at: workerSignatureColumn, vocabulary: CWord.allCaseNames))
+		var signature = SignatureSaid.unwritten
+		if row.column(workerSignatureColumn) != tsv.noneCell then signature = SignatureSaid.written(try Signature.fromRow(row, at: workerSignatureColumn, vocabulary: CWord.allCaseNames))
 		return WorkerImport{line: row.line, system: row.column(1), name: row.column(2), signature: signature}
 	end 'fromRow'
 end 'WorkerImport'
@@ -410,30 +461,36 @@ let stopWord = "stop"
 
 let startignWord = "startign"
 
-// SignalRow is a signal: its number on Linux and on macOS, none where the system has no such signal, its flags (bits of
+// SignalRow is a signal: its number on Linux and on macOS, uncounted where the system has no such signal, its flags (bits of
 // signalFlagWords) and the words a throw or panic of it is written with, Go's sigtable name after the signal's own.
 type SignalRow
 	var line as Count
 	var name as String
-	var linux as Option with Count
-	var macos as Option with Count
+	var linux as AbiCount
+	var macos as AbiCount
 	var flags as Count
 	var words as String
 
 	static function fromRow(row tsv.Row) returns SignalRow throws tsv.CellError
 		var flags = 0 as Count
 		for word in tsv.words(row.column(4)) 'flags'
-			match signalFlagBit(word) 'bit'
-				some(bit) then flags = flags or bit
-				none then throw tsv.CellError.notWord(row.line, word: word.clone(), words: signalFlagWords.clone())
-			end 'bit'
+			let bit = try signalFlagBit(word) otherwise throw tsv.CellError.notWord(row.line, word: word.clone(), words: signalFlagWords.clone())
+			flags = flags or bit
 		end 'flags'
-		return SignalRow{line: row.line, name: row.column(1), linux: try placeOf(row, at: 2), macos: try placeOf(row, at: 3), flags: flags, words: row.column(5)}
+		var linux = AbiCount.uncounted
+		if row.writes(2) then linux = AbiCount.counted(try row.number(2))
+		var macos = AbiCount.uncounted
+		if row.writes(3) then macos = AbiCount.counted(try row.number(3))
+		return SignalRow{line: row.line, name: row.column(1), linux: linux, macos: macos, flags: flags, words: row.column(5)}
 	end 'fromRow'
 
-	// number is the signal's number on a system, none where the system lacks it.
-	function number(linuxSystem bool) returns Option with Count
-		return linux.clone() if linuxSystem else macos.clone()
+	// number is the signal's number on a system that has the signal.
+	function number(linuxSystem bool) returns Count throws Miss
+		let said = linux.clone() if linuxSystem else macos.clone()
+		return match said 'said'
+			uncounted throws Miss.notFound
+			counted(number) gives number
+		end 'said'
 	end 'number'
 
 	function has(word String) returns bool
@@ -448,10 +505,7 @@ end 'SignalRow'
 
 // flagBit is the bit of a word of signalFlagWords.
 function flagBit(word String) returns Count
-	return match signalFlagBit(word) 'bit'
-		some(bit) gives bit
-		none gives panic("abi: {word} is no signal flag")
-	end 'bit'
+	return try signalFlagBit(word) otherwise panic("abi: {word} is no signal flag")
 end 'flagBit'
 
 // systemPrefix starts the name of a generated constant of one system's.
@@ -466,13 +520,13 @@ end 'systemName'
 
 typealias SignalRows = Array with SignalRow
 
-// signalFlagBit is the bit of a word of signalFlagWords, none for another word.
-function signalFlagBit(word String) returns Option with Count
+// signalFlagBit is the bit of a word of signalFlagWords, a miss for another word.
+function signalFlagBit(word String) returns Count throws Miss
 	for i in 0 upto signalFlagWords.count() 'words'
 		let w = try signalFlagWords.get(i) otherwise panic("abi: a signal flag's word")
-		if w == word then return Option.some(try (1 as Count) shl i otherwise panic("abi: a signal flag past a word"))
+		if w == word then return try (1 as Count) shl i otherwise panic("abi: a signal flag past a word")
 	end 'words'
-	return Option.none
+	throw Miss.notFound
 end 'signalFlagBit'
 
 // ViolationRow is a kind of a rule of the memory model that a program broke, as the interpreter and the sanitizer report it:
@@ -480,12 +534,12 @@ end 'signalFlagBit'
 type ViolationRow
 	var name as String
 	var text as String
-	// tail is the text a report's detail ends with, none for a kind whose reports end each in its own way.
-	var tail as Option with String
+	// tail is the text a report's detail ends with, unwritten for a kind whose reports end each in its own way.
+	var tail as tsv.CellText
 	var doc as String
 
 	static function fromRow(row tsv.Row) returns ViolationRow
-		return ViolationRow{name: row.column(1), text: row.column(2), tail: row.optional(3), doc: row.column(4)}
+		return ViolationRow{name: row.column(1), text: row.column(2), tail: row.cell(3), doc: row.column(4)}
 	end 'fromRow'
 
 	// numberName is the name of the kind's number, provenAccessViolation for provenAccess.
@@ -586,17 +640,17 @@ end 'VariableWordRow'
 typealias VariableWordRows = Array with VariableWordRow
 
 // KindRow is a place among the kinds of box, which the interpreter, the native code and the sanitizer name alike: its number is
-// its place among these rows, its text a report writes (none for a place no kind holds), and the const row of the runtime that
-// holds where a box of the kind keeps its count of owners, none for a kind of no count.
+// its place among these rows, its text a report writes (unwritten for a place no kind holds), and the const row of the runtime that
+// holds where a box of the kind keeps its count of owners, unwritten for a kind of no count.
 type KindRow
 	var line as Count
 	var name as String
-	var text as Option with String
-	var count as Option with String
+	var text as tsv.CellText
+	var count as tsv.CellText
 	var doc as String
 
 	static function fromRow(row tsv.Row) returns KindRow
-		return KindRow{line: row.line, name: row.column(1), text: row.optional(2), count: row.optional(3), doc: row.column(4)}
+		return KindRow{line: row.line, name: row.column(1), text: row.cell(2), count: row.cell(3), doc: row.column(4)}
 	end 'fromRow'
 
 	// numberName is the name of the kind's number, recordBoxKind for record.
@@ -632,26 +686,22 @@ let waitReasonSuffix = "WaitReason"
 
 typealias WaitReasonRows = Array with WaitReasonRow
 
-// BitRow is a named bit of a word of the runtime's, the const row named word: the word of the set it is in (slot), none where word is
-// no set, and its place, which no other bit of that word has.
+// BitRow is a named bit of a word of the runtime's, the const row named word: the word of the set it is in (slot), uncounted where
+// word is no set, and its place, which no other bit of that word has.
 type BitRow
 	var line as Count
 	var word as String
 	var name as String
-	var slot as Option with Count
+	var slot as AbiCount
 	var place as Count
 	var doc as String
 
 	static function fromRow(row tsv.Row) returns BitRow throws tsv.CellError
-		return BitRow{line: row.line, word: row.column(1), name: row.column(ownerNamedColumn), slot: try optionalNumber(row, at: 3), place: try row.number(4), doc: row.column(5)}
+		var slot = AbiCount.uncounted
+		if row.writes(3) then slot = AbiCount.counted(try row.number(3))
+		return BitRow{line: row.line, word: row.column(1), name: row.column(ownerNamedColumn), slot: slot, place: try row.number(4), doc: row.column(5)}
 	end 'fromRow'
 end 'BitRow'
-
-// optionalNumber is the integer of a cell that is not negative, none where the cell is none.
-function optionalNumber(row tsv.Row, at Count) returns Option with Count throws tsv.CellError
-	if row.column(at) == tsv.noneCell then return Option.none
-	return Option.some(try row.number(at))
-end 'optionalNumber'
 
 typealias BitRows = Array with BitRow
 
@@ -748,8 +798,9 @@ function parseTable(src String) returns Table throws TableError
 		try row.shaped(kind.rawValue) otherwise (error) 'shape'
 			throw TableError.cell(error)
 		end 'shape'
-		let declared = kind.declaredColumn()
-		if declared.isSome() then try declare(names, name: row.column(declared.unwrap()), line: row.line)
+		if let declared = try kind.declaredColumn() 'declared'
+			try declare(names, name: row.column(declared), line: row.line)
+		end 'declared'
 		if kind == RowKind.bitset then try declare(names, name: row.column(everyNamedColumn), line: row.line)
 		try table.add(row, kind: kind) otherwise (error) 'cell'
 			throw TableError.cell(error)

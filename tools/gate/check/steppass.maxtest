@@ -1,31 +1,44 @@
 // The record of the steps that passed under a stamp, and the stamp of the step `test files`.
 
+union ReadBack
+	ignored
+	fromFile(path String)
+end 'ReadBack'
+
+union Restatement
+	unchanged
+	replace(text String)
+end 'Restatement'
+
 // FakeStep is a step whose stamp and verdict the test states, and which counts its runs.
 type FakeStep implements stamp.Stamped
-	export var stated as Option with String
+	export var stated as stamp.Reuse
 	// restates is the stamp the work states once it has run, where a run changes what it follows.
-	export var restates as Option with String
+	export var restates as Restatement
 	export var fails as bool
 	export var runs as Count
 	// record is a file that a run reads into left: what a run that is killed there leaves on record.
-	export var record as Option with String
+	export var record as ReadBack
 	export var left as String
 
 	static function under(text String) returns FakeStep
-		return FakeStep{stated: Option.some(text.clone()), restates: Option.none, fails: false, runs: 0, record: Option.none, left: ""}
+		return FakeStep{stated: stamp.Reuse.keyed(text.clone()), restates: Restatement.unchanged, fails: false, runs: 0, record: ReadBack.ignored, left: ""}
 	end 'under'
 
-	function stamp() returns Option with String throws sys.Failure
+	function stamp() returns stamp.Reuse throws sys.Failure
 		return stated.clone()
 	end 'stamp'
 
 	function run(mutates self) throws sys.Failure
 		self.runs = try self.runs + 1 otherwise panic("more runs than a count")
 		match record.clone() 'watched'
-			some(path) then self.left = try sys.readText(path)
-			none then break
+			fromFile(path) then self.left = try sys.readText(path)
+			ignored then break
 		end 'watched'
-		if restates.isSome() then self.stated = restates.clone()
+		match restates 'restated'
+			unchanged then break
+			replace(text) then self.stated = stamp.Reuse.keyed(text.clone())
+		end 'restated'
 		if fails then throw sys.fail("the step fails")
 	end 'run'
 end 'FakeStep'
@@ -77,12 +90,12 @@ test 'a pass is recorded only when the step passed and its stamp is the same aft
 	_ = ran(root, reuses: false, step: failing)
 	if stands(root, stamp: "fails") then panic("a failed run is a pass")
 	var changing = FakeStep.under("before")
-	changing.restates = Option.some("after")
+	changing.restates = Restatement.replace("after")
 	_ = ran(root, reuses: false, step: changing)
 	if stands(root, stamp: "before") then panic("the stamp before a run that changed it has a pass")
 	if stands(root, stamp: "after") then panic("the stamp after a run that changed it has a pass")
 	var unstated = FakeStep.under("none")
-	unstated.stated = Option.none
+	unstated.stated = stamp.Reuse.rerun
 	_ = ran(root, reuses: false, step: unstated)
 	Expect.equal(ran(root, reuses: true, step: unstated), expected: 2, message: "a step that states no stamp always runs")
 	var passed = FakeStep.under("then fails")
@@ -97,7 +110,7 @@ test 'a run that never ends leaves no pass of its stamp on record'
 	let root = repository()
 	var step = FakeStep.under("one")
 	_ = ran(root, reuses: false, step: step)
-	step.record = Option.some(try sys.gateRecordPath(root, file: passesFile) otherwise panic("no path of the record"))
+	step.record = ReadBack.fromFile(try sys.gateRecordPath(root, file: passesFile) otherwise panic("no path of the record"))
 	_ = ran(root, reuses: false, step: step)
 	if step.left.contains(stamp.digestOf("one")) then panic("the earlier pass stands while the step runs: {step.left}")
 	if not stands(root, stamp: "one") then panic("the run that ended and passed left no pass")
@@ -141,8 +154,8 @@ function statedBy(tests suites.NamedTests) returns String
 		panic("{error.text()}")
 	end 'unstated'
 	return match stated 'stated'
-		some(text) gives text.clone()
-		none gives ""
+		keyed(text) gives text.clone()
+		rerun gives panic("the test has no stamp")
 	end 'stated'
 end 'statedBy'
 
@@ -203,6 +216,10 @@ test 'the stamp of test files differs where the runs, a followed variable, the t
 	writeIn(root, path: compilers.compilerStampPath(), text: madeOfSources("T", commit: "two"))
 	if stampIn(root, file: compilerTest) == settled then panic("a compiler of other sources left the stamp as it was")
 	sys.remove(FilePath.joinedSpelling(root, name: compilers.compilerStampPath()))
-	Expect.equal(stampIn(root, file: compilerTest), expected: "", message: "a compiler that says nothing of what it was made of")
+	let tests = testsOf(root, file: compilerTest, env: sys.noEnvironment(), target: hosts.target())
+	match try tests.stamp() otherwise panic("cannot check a compiler without a stamp") 'unstamped'
+		rerun then break
+		keyed then panic("a compiler that says nothing of what it was made of gave a stamp")
+	end 'unstamped'
 	sys.removeTree(root)
 end 'the stamp of test files differs where the runs, a followed variable, the target or the compiler\'s sources differ, and not where only its defines do'

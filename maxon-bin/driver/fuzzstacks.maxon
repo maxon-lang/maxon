@@ -36,39 +36,37 @@ function stacksPanicLine(ending fuzz.StacksEnd) returns String
 	end 'ending'
 end 'stacksPanicLine'
 
-// stacksRunFault is why one run of the executable, whose code is code, fails the seed, or none: the run's own defect, the
+// stacksRunFault throws why one run of the executable, whose code is code, fails the seed: the run's own defect, the
 // exit code, standard output, standard error beside its traces, then the calls of the thread that failed.
-function stacksRunFault(out ProgramOutput, program fuzz.StacksProgram, code LinkedCode) returns Option with String
-	let defect = runDefect(out)
-	if defect.isSome() then return defect
+function stacksRunFault(out ProgramOutput, program fuzz.StacksProgram, code LinkedCode) throws RunFault
+	try runDefect(out)
 	let exit = target.shellExitCodeOf(out.status)
 	let wanted = stacksExitCode(program.ending)
-	if exit != wanted then return Option.some("exit code {exit} against {wanted}, standard error: {out.stderr}")
-	if out.stdout != program.stdout then return Option.some("standard output is:\n{out.stdout}\nagainst:\n{program.stdout}")
-	return match consumes splitTraces(out.stderr) 'split'
-		parted(traces, rest) gives stacksStderrFault(out, program: program, code: code, traces: traces, rest: rest)
-		malformed(reason) gives Option.some("the trace on standard error is malformed: {reason}")
+	if exit != wanted then throw RunFault.failed("exit code {exit} against {wanted}, standard error: {out.stderr}")
+	if out.stdout != program.stdout then throw RunFault.failed("standard output is:\n{out.stdout}\nagainst:\n{program.stdout}")
+	match consumes splitTraces(out.stderr) 'split'
+		parted(traces, rest) then try stacksStderrFault(out, program: program, code: code, traces: traces, rest: rest)
+		malformed(reason) throws RunFault.failed("the trace on standard error is malformed: {reason}")
 	end 'split'
 end 'stacksRunFault'
 
-function stacksStderrFault(out ProgramOutput, program fuzz.StacksProgram, code LinkedCode, traces CallTraces, rest String) returns Option with String
+function stacksStderrFault(out ProgramOutput, program fuzz.StacksProgram, code LinkedCode, traces CallTraces, rest String) throws RunFault
 	var own = ast.StringList.create(0)
 	own.push(generatedPath)
 	let said = withoutLibraryPanicLines(withoutFaultAddress(rest), own: own)
 	let panicLine = stacksPanicLine(program.ending)
-	if said != panicLine then return Option.some("standard error beside its traces is:\n{said}\nagainst:\n{panicLine}")
+	if said != panicLine then throw RunFault.failed("standard error beside its traces is:\n{said}\nagainst:\n{panicLine}")
 	if stacksExitCode(program.ending) == 0 'clean'
-		if traces.count() > 0 then return Option.some("a program that exits clean wrote a trace: {out.stderr}")
-		return Option.none
+		if traces.count() > 0 then throw RunFault.failed("a program that exits clean wrote a trace: {out.stderr}")
+		return
 	end 'clean'
-	if traces.count() != 1 then return Option.some("standard error holds {traces.count()} traces, and a program that dies writes one: {out.stderr}")
+	if traces.count() != 1 then throw RunFault.failed("standard error holds {traces.count()} traces, and a program that dies writes one: {out.stderr}")
 	let trace = traces.get(0)
-	let fault = traceFault(trace, stream: out.stderr, code: code, childrenWrite: false)
-	if fault.isSome() then return fault
+	try traceFault(trace, stream: out.stderr, code: code, childrenWrite: false)
 	let stated = statedCalls(program.calls)
 	let named = firstNamed(trace)
-	if sameCalls(stated, named: named) then return Option.none
-	return Option.some("the thread that failed names other calls than the program's\n{statedCallsHead}{callLines(stated)}\n{namedCallsHead}{callLines(named)}\n{callListsEnd}")
+	if sameCalls(stated, named: named) then return
+	throw RunFault.failed("the thread that failed names other calls than the program's\n{statedCallsHead}{callLines(stated)}\n{namedCallsHead}{callLines(named)}\n{callListsEnd}")
 end 'stacksStderrFault'
 
 // statedCalls are a program's calls as the lines of a `Stack trace:` block state them.
@@ -83,38 +81,52 @@ function statedCalls(calls fuzz.StacksCalls) returns StringArray
 	return stated
 end 'statedCalls'
 
-// stacksRunsFault is why the first of the runs of the executable that fails the seed does, or none where each agrees.
-function stacksRunsFault(exe String, program fuzz.StacksProgram, code LinkedCode, pins HashPins, moves Count, mutates tally FuzzTally) returns Option with String
+// stacksRunsFault throws why the first of the runs of the executable that fails the seed does, and returns where each agrees.
+function stacksRunsFault(exe String, program fuzz.StacksProgram, code LinkedCode, pins HashPins, moves Count, mutates tally FuzzTally) throws RunFault
 	let counts = stacksWorkerCounts()
 	for (at, workers) in counts.enumerated() 'runs'
 		var environment = movedStacksAssignments(moves)
 		environment.push("{ir.maxProcsVariable}={workers}")
-		var fault = Option.none as Option with String
-		match consumes executedGenerated(exe, pins: pins, serial: at as Count, environment: environment, tally: tally, deadlineMs: runDeadlineOf(moves)) 'run'
-			ran(out) then fault = stacksRunFault(out, program: program, code: code)
-			noOutput(why, _) then fault = Option.some(why)
-			overran then return Option.none
-		end 'run'
 		let moved = ", {ir.moveStacksVariable}={moves}" if moves > 0 else ""
-		if fault.isSome() then return Option.some("run {table.successor(at as Count)} of {counts.count()}, {ir.maxProcsVariable}={workers}{moved}: {fault.clone().unwrap()}")
+		let named = "run {table.successor(at as Count)} of {counts.count()}, {ir.maxProcsVariable}={workers}{moved}"
+		var out as ProgramOutput
+		match consumes executedGenerated(exe, pins: pins, serial: at as Count, environment: environment, tally: tally, deadlineMs: runDeadlineOf(moves)) 'run'
+			ran(wrote) then out = wrote
+			noOutput(why, _) then throw RunFault.failed("{named}: {why}")
+			overran then return
+		end 'run'
+		try stacksRunFault(out, program: program, code: code) otherwise (fault) 'refused'
+			throw RunFault.failed("{named}: {fault.message()}")
+		end 'refused'
 	end 'runs'
-	return Option.none
 end 'stacksRunsFault'
 
-function stacksFault(shared SharedRuntime, program fuzz.StacksProgram, pins HashPins, moves Count, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
+// stacksFault builds the program and throws why it, or a run of its executable, fails the seed.
+function stacksFault(shared SharedRuntime, program fuzz.StacksProgram, pins HashPins, moves Count, mutates tally FuzzTally) throws JudgeFault
 	let options = keptForMoves(nativeOptions(shared, lane: FuzzLane.stacks), moves: moves)
-	let built = try builtTemporarily(shared, program: fuzz.GeneratedProgram.oneFile(program.source.clone()), options: options)
-	let fault = Option.some("the generator wrote a program that does not compile: {built.failure.clone().unwrap()}") if built.failure.isSome() else stacksRunsFault(built.exe, program: program, code: built.generated.code, pins: pins, moves: moves, tally: tally)
+	let built = try builtTemporarily(shared, program: fuzz.GeneratedProgram.oneFile(program.source.clone()), options: options) otherwise (refusal) 'unwritten'
+		throw JudgeFault.output(refusal)
+	end 'unwritten'
+	if let errors = try built.build.errors() 'unbuilt'
+		built.remove()
+		throw JudgeFault.failed("the generator wrote a program that does not compile: {errors}")
+	end 'unbuilt'
+	try stacksRunsFault(built.exe, program: program, code: built.generated.code, pins: pins, moves: moves, tally: tally) otherwise (fault) 'failed'
+		built.remove()
+		throw JudgeFault.failed(fault.message())
+	end 'failed'
 	built.remove()
-	return fault
 end 'stacksFault'
 
 // judgeStacks judges the program of a seed of the stacks generator and adds what it came to to the tally.
 function judgeStacks(options FuzzOptions, seed Count, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	let program = fuzz.generateStacks(seed)
-	let fault = try stacksFault(shared, program: program, pins: options.pins, moves: options.movesOf(seed), tally: tally)
-	judgedSeed(options, seed: seed, fault: fault, tally: tally)
-	if not fault.isSome() and stacksExitCode(program.ending) != 0 then tally.trapped = table.successor(tally.trapped)
+	var faults = ast.StringList.create(0)
+	try stacksFault(shared, program: program, pins: options.pins, moves: options.movesOf(seed), tally: tally) otherwise (fault) 'failed'
+		try pushJudged(fault, faults: faults)
+	end 'failed'
+	judgedSeed(options, seed: seed, faults: faults, tally: tally)
+	if faults.count() == 0 and stacksExitCode(program.ending) != 0 then tally.trapped = table.successor(tally.trapped)
 end 'judgeStacks'
 
 // stacksSummary is what a run of the stacks lane came to, in place of the line that the other lanes print.

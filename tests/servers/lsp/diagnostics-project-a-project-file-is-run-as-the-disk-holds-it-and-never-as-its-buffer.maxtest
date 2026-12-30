@@ -6,8 +6,6 @@ let UnsavedEditHead = "// edited\n"
 
 let ProjectFileBufferVersion = 2
 
-typealias RepublishedItems = Option with PublishedDiagnosticArray
-
 // OpenedRun is the first publish of a document under a project file that is open with a buffer, and how often the project file had
 // run when it came.
 type OpenedRun
@@ -25,9 +23,9 @@ type BrokenBufferRun
 	export var opened as OpenedRun
 	export var runsAfterRepair as ElementIndex
 	export var rerunAfterRepair as bool
-	export var republishAfterRepair as RepublishedItems
+	export var republishAfterRepair as StashedPublish
 
-	static function make(consumes opened OpenedRun, runsAfterRepair ElementIndex, rerunAfterRepair bool, consumes republishAfterRepair RepublishedItems) returns BrokenBufferRun
+	static function make(consumes opened OpenedRun, runsAfterRepair ElementIndex, rerunAfterRepair bool, consumes republishAfterRepair StashedPublish) returns BrokenBufferRun
 		return Self{opened: opened, runsAfterRepair: runsAfterRepair, rerunAfterRepair: rerunAfterRepair, republishAfterRepair: republishAfterRepair}
 	end 'make'
 end 'BrokenBufferRun'
@@ -54,7 +52,7 @@ test 'project diagnostics: a project file whose disk text is good is run though 
 	try Expect.equal(probe.runsAfterRepair, expected: 1, message: "the buffer is repaired and nothing moved on disk, so the project file is not run again.")
 	try Expect.isFalse(probe.rerunAfterRepair, message: "repairing the buffer asks no run of the project file.")
 	match probe.republishAfterRepair 'republished'
-		some(items) then try expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(items.clone()), note: "the buffer is repaired and the document is still checked in the project the disk text describes.")
+		found(published) then try expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(published.items.clone()), note: "the buffer is repaired and the document is still checked in the project the disk text describes.")
 		none then break
 	end 'republished'
 end 'project diagnostics: a project file whose disk text is good is run though its open buffer has an error'
@@ -133,11 +131,7 @@ function bufferHeldBroken(mutates client LspClient, staged DeclaredInputsProject
 	let opened = try openedOverBuffer(client, staged: staged, buffer: "{disk}{UnsavedBrokenTail}")
 	let rerun = try bufferSent(client, staged: staged, content: disk)
 	let last = try client.takeLastStashedPublish(sourceUriOf(staged))
-	let republished = match last 'last'
-		found(published) gives RepublishedItems.some(published.items.clone())
-		none gives RepublishedItems.none
-	end 'last'
-	return BrokenBufferRun.make(opened, runsAfterRepair: runsOf(staged.project), rerunAfterRepair: rerun, republishAfterRepair: republished)
+	return BrokenBufferRun.make(opened, runsAfterRepair: runsOf(staged.project), rerunAfterRepair: rerun, republishAfterRepair: last)
 end 'bufferHeldBroken'
 
 // bufferEditedThenSaved opens the project file and a source under it, lets the first run settle, sends the project file's text

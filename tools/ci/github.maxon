@@ -103,9 +103,9 @@ end 'Exchanged'
 type RestGitHub uses S, T implements GitHub where S implements HttpSender, T implements Timekeeper
 	var sender as S
 	var time as T
-	let token as Option with String
+	let token as SuppliedText
 
-	static function make(consumes sender S, consumes time T, consumes token Option with String) returns Self
+	static function make(consumes sender S, consumes time T, consumes token SuppliedText) returns Self
 		return Self{sender: sender, time: time, token: token}
 	end 'make'
 
@@ -123,9 +123,7 @@ type RestGitHub uses S, T implements GitHub where S implements HttpSender, T imp
 			let url = urls.get(pages.count()).clone()
 			let response = try self.repeatable(HttpMethod.get, url: url, body: "")
 			pages.push(try parsedAnswer(response.body(), what: "GET {url}"))
-			let link = nextPageOf(response)
-			if not link.isSome() then break 'pages'
-			let next = link.unwrap()
+			let next = try nextPageOf(response) otherwise break 'pages'
 			// The token goes to the API's own host alone.
 			if not next.startsWith("{apiRoot}/") then throw CiFault.failed("GitHub's answer to GET {url} names a next page outside {apiRoot}: {next}")
 			urls.push(next)
@@ -199,7 +197,7 @@ typealias LiveGitHub = RestGitHub with (LiveHttp, SystemTime)
 // GitHub as a command of CI asks it, with GH_TOKEN's token. The variable is taken out of this process's environment, so that no
 // program the command starts after this has the token.
 function liveGitHub() returns LiveGitHub
-	let token = environmentSetting(tokenVariable)
+	let token = try SuppliedText.given(environmentSetting(tokenVariable)) otherwise SuppliedText.omitted
 	try Process.removeEnvironmentVariable(tokenVariable) otherwise panic("the host refused to remove {tokenVariable} from the environment")
 	return LiveGitHub.make(LiveHttp.make(), time: SystemTime.make(), token: token)
 end 'liveGitHub'
@@ -209,7 +207,7 @@ union ReadOnce
 	again(why String)
 end 'ReadOnce'
 
-function judgedAnswer(response HttpResponse, what String, token Option with String, last bool) returns ReadOnce throws CiFault
+function judgedAnswer(response HttpResponse, what String, token SuppliedText, last bool) returns ReadOnce throws CiFault
 	let status = response.statusCode().number()
 	if status >= serverErrorFirst and status <= serverErrorLast and not last then return ReadOnce.again("answered HTTP {status}")
 	_ = try successBody(response, what: what, token: token)
@@ -222,14 +220,14 @@ function judgedFailure(error HttpError, what String, last bool) returns ReadOnce
 	throw CiFault.failed("{what} {why}")
 end 'judgedFailure'
 
-function apiRequest(method HttpMethod, url String, body String, token Option with String) returns HttpRequest throws CiFault
+function apiRequest(method HttpMethod, url String, body String, token SuppliedText) returns HttpRequest throws CiFault
 	var request = try HttpRequest.create(method, url: url) otherwise throw CiFault.failed("'{url}' is no URL to ask GitHub at")
 	try request.setHeader("User-Agent", value: apiUserAgent) otherwise panic("apiRequest: the User-Agent is a field a head may carry")
 	try request.setHeader("Accept", value: apiAccept) otherwise panic("apiRequest: Accept is a field a head may carry")
 	try request.setHeader("X-GitHub-Api-Version", value: apiVersion) otherwise panic("apiRequest: the API's version is a field a head may carry")
 	match token 'token'
-		some(held) then try request.setHeader("Authorization", value: "Bearer {held}") otherwise throw CiFault.failed("{tokenVariable} holds a byte that no header may carry")
-		none then break
+		given(held) then try request.setHeader("Authorization", value: "Bearer {held}") otherwise throw CiFault.failed("{tokenVariable} holds a byte that no header may carry")
+		omitted then break
 	end 'token'
 	if not body.isEmpty() 'content'
 		request.setBody(body)
@@ -239,20 +237,18 @@ function apiRequest(method HttpMethod, url String, body String, token Option wit
 end 'apiRequest'
 
 // The body of a successful answer to the request `what`, and a fault that names the answer otherwise.
-function successBody(response HttpResponse, what String, token Option with String) returns String throws CiFault
+function successBody(response HttpResponse, what String, token SuppliedText) returns String throws CiFault
 	let status = response.statusCode().number()
 	if status >= successFirst and status <= successLast then return response.body()
-	let hint = "" if token.isSome() else " ({tokenVariable} is not set)"
+	let hint = "" if token.isGiven() else " ({tokenVariable} is not set)"
 	throw CiFault.failed("GitHub answered {what} with HTTP {status}: {refusalText(response.body())}{hint}")
 end 'successBody'
 
 // What an answer that refuses says: its `message`, or else the start of its body.
 function refusalText(body String) returns String
 	let answer = try Json.parse(body) otherwise return quotedStart(body)
-	match memberOf(answer, node: answer.root, name: "message") 'message'
-		some(node) then return answer.get(node).stringValue.clone()
-		none then return quotedStart(body)
-	end 'message'
+	let node = try memberOf(answer, node: answer.root, name: "message") otherwise return quotedStart(body)
+	return answer.get(node).stringValue.clone()
 end 'refusalText'
 
 function quotedStart(body String) returns String
@@ -277,26 +273,25 @@ function parsedAnswer(body String, what String) returns JsonDoc throws CiFault
 end 'parsedAnswer'
 
 function refuseQueryErrors(answer JsonDoc) throws CiFault
-	let errors = memberOf(answer, node: answer.root, name: "errors")
-	if not errors.isSome() then return
+	let errors = try memberOf(answer, node: answer.root, name: "errors") otherwise return
 	var messages = StringArray.create(0)
-	for error in try elementsOf(answer, node: errors.unwrap(), name: "errors") 'errors'
+	for error in try elementsOf(answer, node: errors, name: "errors") 'errors'
 		messages.push(try textOf(answer, node: error, name: "message"))
 	end 'errors'
 	throw CiFault.failed("GitHub's history query failed: {messages.joined(separator: "; ")}")
 end 'refuseQueryErrors'
 
 // The URL of the answer's next page, from its `Link` header (RFC 8288).
-function nextPageOf(response HttpResponse) returns Option with String
-	let header = try response.header("Link") otherwise return Option.none
+function nextPageOf(response HttpResponse) returns String throws Miss
+	let header = try response.header("Link") otherwise throw Miss.notFound
 	for link in header.split(",") 'links'
 		if not link.contains("rel=\"next\"") then continue 'links'
 		let opened = try link.findFirst("<") otherwise continue 'links'
 		let closed = try link.findFirst(">") otherwise continue 'links'
 		let from = try opened.bytePos() + 1 otherwise panic("nextPageOf: a place in the header")
-		return Option.some(link.sliceBytes(from, endPos: closed.bytePos()).clone())
+		return link.sliceBytes(from, endPos: closed.bytePos()).clone()
 	end 'links'
-	return Option.none
+	throw Miss.notFound
 end 'nextPageOf'
 
 function isTransient(error HttpError) returns bool
@@ -421,36 +416,41 @@ function isUnreserved(byte Byte) returns bool
 end 'isUnreserved'
 
 // The member `name` of the object at `node`, absent where there is none or it is null.
-function memberOf(answer JsonDoc, node JsonNodeId, name String) returns Option with JsonNodeId
-	if not answer.hasChild(node, key: name) then return Option.none
+function memberOf(answer JsonDoc, node JsonNodeId, name String) returns JsonNodeId throws Miss
+	if not answer.hasChild(node, key: name) then throw Miss.notFound
 	let child = try answer.getChild(node, key: name) otherwise panic("memberOf: a member the object has")
-	if answer.get(child).kind == JsonKind.jsonNull then return Option.none
-	return Option.some(child)
+	if answer.get(child).kind == JsonKind.jsonNull then throw Miss.notFound
+	return child
 end 'memberOf'
 
 // What the messages of the helpers below call the document they read, where the caller names no other.
 let githubAnswer = "GitHub's answer"
 
 function requiredMember(answer JsonDoc, node JsonNodeId, name String, source String = githubAnswer) returns JsonNodeId throws CiFault
-	match memberOf(answer, node: node, name: name) 'member'
-		some(child) then return child
-		none then throw CiFault.refused("{source} has no `{name}`")
-	end 'member'
+	return try memberOf(answer, node: node, name: name) otherwise throw CiFault.refused("{source} has no `{name}`")
 end 'requiredMember'
 
-function optionalTextOf(answer JsonDoc, node JsonNodeId, name String, source String = githubAnswer) returns Option with String throws CiFault
-	let member = memberOf(answer, node: node, name: name)
-	if not member.isSome() then return Option.none
-	let held = answer.get(member.unwrap())
+function memberText(answer JsonDoc, child JsonNodeId, name String, source String = githubAnswer) returns String throws CiFault
+	let held = answer.get(child)
 	if held.kind != JsonKind.jsonString then throw CiFault.refused("`{name}` of {source} is no text")
-	return Option.some(held.stringValue.clone())
-end 'optionalTextOf'
+	return held.stringValue.clone()
+end 'memberText'
+
+function textOrBlank(answer JsonDoc, node JsonNodeId, name String) returns String throws CiFault
+	let child = try memberOf(answer, node: node, name: name) otherwise return ""
+	return try memberText(answer, child: child, name: name)
+end 'textOrBlank'
+
+function hasMember(answer JsonDoc, node JsonNodeId, name String) returns bool
+	if let child = try memberOf(answer, node: node, name: name) 'found'
+		return true
+	end 'found'
+	return false
+end 'hasMember'
 
 function textOf(answer JsonDoc, node JsonNodeId, name String, source String = githubAnswer) returns String throws CiFault
-	match consumes try optionalTextOf(answer, node: node, name: name, source: source) 'text'
-		some(text) then return text
-		none then throw CiFault.refused("{source} has no `{name}`")
-	end 'text'
+	let child = try requiredMember(answer, node: node, name: name, source: source)
+	return try memberText(answer, child: child, name: name, source: source)
 end 'textOf'
 
 function numberOf(answer JsonDoc, node JsonNodeId, name String) returns AnswerNumber throws CiFault

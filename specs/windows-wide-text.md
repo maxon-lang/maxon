@@ -81,7 +81,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -100,6 +100,14 @@ function main() returns ExitCode
 	printLines(powershell("& '{me.path}' ([string]([char]0x65E5) + [char]0x672C)"))
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 26085,26412 6
@@ -145,7 +153,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -164,6 +172,14 @@ function main() returns ExitCode
 	printLines(powershell("$env:MAXON_WIDE_TEXT = [string]([char]0x65E5) + [char]0x672C; & '{me.path}' child"))
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 26085,26412 6
@@ -196,8 +212,16 @@ function main() returns ExitCode
 	argv.push("'日本'")
 	let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
 	printLines(result.stdout)
-	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
+	return try codeOfExit(result.status) as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 26085,26412
@@ -235,8 +259,16 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(["MAXON_WIDE_TEXT": "日本"])
 	let result = try config.run() otherwise return 2
 	printLines(result.stdout)
-	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
+	return try codeOfExit(result.status) as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 26085,26412
@@ -270,7 +302,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -293,6 +325,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 26085,26412,46,116,120,116
@@ -328,7 +368,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -365,6 +405,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 日本 6
@@ -405,7 +453,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -441,6 +489,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 26085,26412
@@ -488,7 +544,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -520,6 +576,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 executable directory 26085,26412 6
@@ -560,7 +624,7 @@ function powershell(script String, workingDirectory FilePath) returns String
 	if let result = try config.run() 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -578,6 +642,14 @@ function main() returns ExitCode
 	printLines(powershell(cleanup, workingDirectory: here))
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 26085,26412
@@ -623,7 +695,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -642,6 +714,14 @@ function main() returns ExitCode
 	printLines(powershell("& '{me.path}' ([string]([char]0xD83D) + [char]0xDE00)"))
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 128512 4
@@ -688,7 +768,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -712,6 +792,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 97,65533,98,46,116,120,116 9
@@ -748,7 +836,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -776,6 +864,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 255 code points 765 bytes
@@ -811,7 +907,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -865,6 +961,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 found
@@ -909,7 +1013,7 @@ function outcomeOf(config Configuration) returns String
 	if let result = try config.run() 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -937,6 +1041,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 26085,26412,46,116,120,116
@@ -983,7 +1095,7 @@ function outcomeOf(config Configuration) returns String
 	if let result = try config.run() 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -1013,6 +1125,14 @@ function main() returns ExitCode
 	removeTree(base)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 stdin spawn failed: os error 5
@@ -1049,7 +1169,7 @@ function powershell(script String) returns String
 	if let result = try MxSubprocess.run(Executable.name("powershell"), arguments: argv, deadline: childRunDeadlineMs) 'ran'
 		outcome = result.stdout.clone()
 		if not result.succeeded() 'failed'
-			outcome = "{outcome}powershell exit {result.status.exitCode().unwrap()}: {result.stderr}\n"
+			outcome = "{outcome}powershell exit {codeOfExit(result.status)}: {result.stderr}\n"
 		end 'failed'
 	end 'ran' else (e) 'refused'
 		outcome = "{e.displayReason()}\n"
@@ -1070,6 +1190,14 @@ function main() returns ExitCode
 	printLines(powershell("$m = [System.IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew('maxon-wide-' + [char]0x65E5 + [char]0x672C, 4096); $v = $m.CreateViewAccessor(); $v.Write(0, [long]42); & '{me.path}' child; 'published ' + $v.ReadInt64(8); $v.Dispose(); $m.Dispose()"))
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 adopted 42

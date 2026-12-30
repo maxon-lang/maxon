@@ -438,7 +438,7 @@ end 'droppedType'
 function dropSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, kind ast.TypeKind, ofRegister bool, last bool) returns Count
 	var flow = ir.Flow.new()
 	flow.buildOrder(f)
-	var found = Option.none as Option with Count
+	var sites = project.CountList.create(0)
 	for pos in 0 upto flow.graph.order.count() 'segments'
 		let seg = flow.graph.order.get(pos)
 		let first = try flow.segFirst.get(seg) otherwise panic("driver: flow segment past segFirst")
@@ -447,11 +447,11 @@ function dropSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry Stri
 			let x = f.instrAt(k)
 			let drops = x.op == ir.Opcode.opDrop or (x.op == ir.Opcode.opDropSlot and not ofRegister)
 			if not drops or ast.typeKind(ms.types, reads: p.types, t: droppedType(f, x: x)) != kind then continue 'instrs'
-			if last or not found.isSome() then found = Option.some(k)
+			sites.push(k)
 		end 'instrs'
 	end 'segments'
-	if not found.isSome() then panic("driver: {entry} has no drop of a {kind.name}:\n{irOf(p, ms: ms, f: f)}")
-	return found.unwrap()
+	let at = table.predecessor(sites.count()) if last and not sites.isEmpty() else 0
+	return try sites.get(at) otherwise panic("driver: {entry} has no drop of a {kind.name}:\n{irOf(p, ms: ms, f: f)}")
 end 'dropSite'
 
 // copySite is the first copy of a type of the kind in f.
@@ -465,12 +465,11 @@ end 'copySite'
 
 // storeSite is the last store of a field in f before the instruction at before.
 function storeSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, before Count) returns Count
-	var found = Option.none as Option with Count
+	var sites = project.CountList.create(0)
 	for k in 0 upto before 'instrs'
-		if f.instrAt(k).op == ir.Opcode.opStoreField then found = Option.some(k)
+		if f.instrAt(k).op == ir.Opcode.opStoreField then sites.push(k)
 	end 'instrs'
-	if not found.isSome() then panic("driver: {entry} stores no field before its instruction {before}:\n{irOf(p, ms: ms, f: f)}")
-	return found.unwrap()
+	return try sites.pop() otherwise panic("driver: {entry} stores no field before its instruction {before}:\n{irOf(p, ms: ms, f: f)}")
 end 'storeSite'
 
 function irOf(p ast.Project, ms ast.ModuleState, f ir.IrFunction) returns String

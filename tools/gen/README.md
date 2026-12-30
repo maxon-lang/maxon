@@ -119,8 +119,7 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
   the one over the interpreter's source `entryDeclared` (`builtin/outputs.maxon`).
 - A function of the Go that took a closure (`withRows` of its tests, the columns' `of`) is a loop at each place or a function
   of the column's name (`columnOf`); `in`, `function`, `requires`, `gives` and `throws` are words of the language, so the
-  fields and variables are `each`, `query`, `requirement`, `result` and `isThrowing`. `Option` has no getter, so a search that
-  needs the place it found loops where the Go called `paramIndex`.
+  fields and variables are `each`, `query`, `requirement`, `result` and `isThrowing`.
 
 ## Decisions
 

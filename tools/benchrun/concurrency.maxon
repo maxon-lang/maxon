@@ -2,6 +2,11 @@
 // time, CPU time and peak memory of each at matched counts of processors (bench/concurrency/README.md). --host wsl and
 // --host orb measure the Linux target of this host's architecture in a guest (concurrencyguest.maxon).
 
+union GoConcurrency
+	follow
+	fixed(value Count)
+end 'GoConcurrency'
+
 // What the verb takes beside the arms' flags, and the flags of either that take no value. --inside and --contender are what
 // the verb gives itself in a guest.
 let concurrencyFlags = ["filter", "host", wslDistributionFlag, orbMachineFlag, "out-dir", "json", "note", "root", "inside", "contender"]
@@ -43,9 +48,9 @@ type ConcurrencyWorkload
 	var program as String
 	var arguments as StringArray
 	// goHeld is the processors that the Go arm is held at whatever P is, where it is held.
-	var goHeld as Option with Count
+	var goHeld as GoConcurrency
 
-	static function make(name String, arguments StringArray, goHeld Option with Count = Option.none) returns Self
+	static function make(name String, arguments StringArray, goHeld GoConcurrency = GoConcurrency.follow) returns Self
 		return Self{name: name.clone(), program: name.clone(), arguments: arguments.clone(), goHeld: goHeld.clone()}
 	end 'make'
 
@@ -56,8 +61,8 @@ type ConcurrencyWorkload
 
 	function goProcessorsAt(processors Count) returns Count
 		return match goHeld 'held'
-			some(count) gives count
-			none gives processors
+			fixed(count) gives count
+			follow gives processors
 		end 'held'
 	end 'goProcessorsAt'
 
@@ -79,7 +84,7 @@ function allConcurrencyWorkloads() returns ConcurrencyWorkloads
 	all.push(spawnMany.clone())
 	all.push(spawnMany.against("spawn-reply"))
 	// Maxon coroutines share one strand and never run in parallel, so Go is held to one processor.
-	all.push(ConcurrencyWorkload.make("coroutine-churn", arguments: ["200000"], goHeld: Option.some(singleProcessor)))
+	all.push(ConcurrencyWorkload.make("coroutine-churn", arguments: ["200000"], goHeld: GoConcurrency.fixed(singleProcessor)))
 	all.push(ConcurrencyWorkload.make("shared-counter", arguments: ["200000"]))
 	return all
 end 'allConcurrencyWorkloads'
@@ -312,16 +317,6 @@ end 'BuiltArms'
 
 typealias ArmProgramsArray = Array with harness.ArmPrograms
 
-// GoPrograms is the Go arm of a session: the go command and the release that built it.
-type GoPrograms
-	var command as String
-	var version as String
-
-	static function make(command String, version String) returns Self
-		return Self{command: command.clone(), version: version.clone()}
-	end 'make'
-end 'GoPrograms'
-
 function jsonArms(mutates doc JsonDoc, built BuiltArms, workloads ConcurrencyWorkloads) returns JsonNodeId throws harness.Failure
 	var arms = JsonNodeIdArray.create(0)
 	for (i, arm) in built.arms.enumerated() 'arms'
@@ -345,12 +340,11 @@ function jsonArms(mutates doc JsonDoc, built BuiltArms, workloads ConcurrencyWor
 end 'jsonArms'
 
 // lastRunText is what --json writes of a session.
-function lastRunText(context harness.SessionContext, go Option with GoPrograms, runs Count, built BuiltArms, results MatrixResults, note String) returns String throws harness.Failure
+function lastRunText(context harness.SessionContext, go harness.GoRun, runs Count, built BuiltArms, results MatrixResults, note String) returns String throws harness.Failure
 	var doc = JsonDoc.create()
 	var members = sessionMembers(doc, context: context)
 	members.add("host", value: jsonString(doc, text: context.host))
-	if go.isSome() 'ran'
-		let programs = go.clone().unwrap()
+	if let programs = try go.program() 'ran'
 		members.add("go", value: jsonString(doc, text: programs.command))
 		members.add("go_version", value: jsonString(doc, text: programs.version))
 	end 'ran' else 'absent'
@@ -373,20 +367,20 @@ type ConcurrencySession
 	var options as harness.ArmOptions
 	var workloads as ConcurrencyWorkloads
 	var outDir as FilePath
-	var guest as Option with Guest
-	var go as Option with String
+	var guest as RunHost
+	var go as harness.Toolchain
 	var note as String
 	var json as bool
 
-	static function make(consumes options harness.ArmOptions, consumes workloads ConcurrencyWorkloads, outDir FilePath, consumes guest Option with Guest, consumes go Option with String, note String, json bool) returns Self
+	static function make(consumes options harness.ArmOptions, consumes workloads ConcurrencyWorkloads, outDir FilePath, consumes guest RunHost, consumes go harness.Toolchain, note String, json bool) returns Self
 		return Self{options: options, workloads: workloads, outDir: outDir.clone(), guest: guest, go: go, note: note.clone(), json: json}
 	end 'make'
 
 	// hostWord is what the log calls the host that was measured, and what its output directory is named.
 	function hostWord() returns String
 		return match guest 'guest'
-			some(it) gives it.word()
-			none gives nativeLogHost()
+			guest(it) gives it.word()
+			native gives nativeLogHost()
 		end 'guest'
 	end 'hostWord'
 
@@ -413,8 +407,7 @@ end 'nativeLogHost'
 
 function concurrencyCommand(flags Flags, stop Stop) returns ExitCode throws Failure
 	try requireHarnessLine(flags, own: concurrencyFlags)
-	let (checkout, outDir) = try harnessPlace(flags, ownOutDir: concurrencyOutDir, stop: stop)
-	let inside = try absoluteFlag(flags, name: "inside")
+	let (checkout, outDir, inside) = try harnessPaths(flags, ownOutDir: concurrencyOutDir, pathName: "inside", stop: stop)
 	let code = try benchConcurrency(flags, checkout: checkout, outDir: outDir, inside: inside) otherwise (reason) 'refused'
 		throw Failure.benched(reason)
 	end 'refused'
@@ -423,20 +416,21 @@ function concurrencyCommand(flags Flags, stop Stop) returns ExitCode throws Fail
 	return code
 end 'concurrencyCommand'
 
-function benchConcurrency(flags Flags, checkout harness.Checkout, outDir FilePath, consumes inside Option with FilePath) returns ExitCode throws harness.Failure
+function benchConcurrency(flags Flags, checkout harness.Checkout, outDir FilePath, consumes inside PathFlag) returns ExitCode throws harness.Failure
 	let options = try armOptionsOf(flags, warmup: concurrencyWarmup)
 	let workloads = try selectedConcurrencyWorkloads(flags.all("filter"))
-	if inside.isSome() 'guest'
-		try measureInGuest(checkout, hostDir: inside.unwrap(), contenders: flags.all("contender"), workloads: workloads, options: options)
+	if let path = try inside.path() 'guest'
+		try measureInGuest(checkout, hostDir: path, contenders: flags.all("contender"), workloads: workloads, options: options)
 		return exitDone
 	end 'guest'
 	let guest = try guestOf(flags)
-	if guest.isSome() then try requireOuterHost(guest.clone().unwrap(), system: hostName())
+	if let requested = try guest.system() 'requested'
+		try requireOuterHost(requested, system: hostName())
+	end 'requested'
 	let note = flags.value("note", fallback: "")
 	if note != "" then try requireConcurrencyLog(checkout)
 	try options.check()
-	var skipped = Skipped.create()
-	let go = try peerGo(note, leftOut: "the Go arm was not run, so each output was checked for its form `<workload> <digits>` and for agreement between runs, not against Go's", skipped: skipped)
+	let (go, skipped) = try peerGo(note, leftOut: "the Go arm was not run, so each output was checked for its form `<workload> <digits>` and for agreement between runs, not against Go's")
 	let session = ConcurrencySession.make(options, workloads: workloads, outDir: outDir, guest: guest, go: go, note: note, json: flags.has("json"))
 	let context = try harness.SessionContext.of(checkout, host: session.hostWord())
 	let plan = try harness.planArms(checkout, options: session.options, reserved: [goContender])
@@ -461,8 +455,8 @@ function buildConcurrencyArms(checkout harness.Checkout, session ConcurrencySess
 		programs.push(harness.ProgramSource.make(workload.name, path: checkout.root.joinPath(FilePath.init("{concurrencyDirectory}/{workload.program}.maxon"))))
 	end 'programs'
 	var build = harness.ArmBuild.create(programs, armsDir: session.hostDir().join(maxonProgramsDirectory))
-	if session.guest.isSome() 'cross'
-		build.buildArgs.push("--target={session.guest.clone().unwrap().target()}")
+	if let guest = try session.guest.system() 'cross'
+		build.buildArgs.push("--target={guest.target()}")
 		build.exeSuffix = ""
 	end 'cross'
 	var built = BuiltArms.create()
@@ -491,35 +485,33 @@ function directoriesBelow(directory FilePath) returns harness.Paths throws harne
 end 'directoriesBelow'
 
 // buildConcurrencyGo builds the Go program of each workload, for the guest's system where there is a guest.
-function buildConcurrencyGo(checkout harness.Checkout, session ConcurrencySession, go String) returns GoPrograms throws harness.Failure
+function buildConcurrencyGo(checkout harness.Checkout, session ConcurrencySession, go String) returns harness.GoBuild throws harness.Failure
 	let module = checkout.root.joinPath(FilePath.init(concurrencyDirectory))
 	var shared = try directoriesBelow(module.join(goSharedDirectory))
 	shared.push(module.clone())
-	var version = ""
+	var builds = harness.GoBuilds.create(0)
 	for workload in session.workloads 'programs'
 		var program = harness.GoSpec.create(module.join(workload.name), outDir: session.hostDir().join(goProgramsDirectory))
 		program.dependencies = shared.clone()
-		if session.guest.isSome() 'cross'
-			let guest = session.guest.clone().unwrap()
+		if let guest = try session.guest.system() 'cross'
 			program.targetEnv.upsert("GOOS", value: guestGoSystem)
 			program.targetEnv.upsert("GOARCH", value: guest.goArch())
 			program.exeSuffix = ""
 			program.targetLabel = " for {guest.target()}"
 		end 'cross'
 		program.variants.push(harness.GoVariant.make(workload.name, tags: StringArray.create(0)))
-		let built = try harness.buildGoVariants(checkout, go: go, spec: program)
-		version = built.version.clone()
+		builds.push(try harness.buildGoVariants(checkout, go: go, spec: program))
 	end 'programs'
-	return GoPrograms.make(go, version: version)
+	return harness.GoBuild.joined(builds)
 end 'buildConcurrencyGo'
 
-function sessionLines(session ConcurrencySession, context harness.SessionContext, system String, go Option with GoPrograms, built BuiltArms) returns String
+function sessionLines(session ConcurrencySession, context harness.SessionContext, system String, go harness.GoRun, built BuiltArms) returns String
 	var described = context.clone()
 	described.host = system.clone()
 	var text = harness.sessionHeader(concurrencyBenchName, context: described, details: StringArray.create(0), options: session.options)
 	match go 'go'
-		some(programs) then text = "{text}  go: {programs.command}  [{programs.version}]\n"
-		none then break
+		built(programs) then text = "{text}  go: {programs.command}  [{programs.version}]\n"
+		skipped then break
 	end 'go'
 	for arm in built.arms 'arms'
 		text = "{text}  {arm.label}: {arm.identity.description()}\n"
@@ -549,26 +541,28 @@ function runSession(checkout harness.Checkout, session ConcurrencySession, conte
 	end 'unmade'
 	var system = "{harness.hostDescription()}, {Scheduler.machineCpuCount()} cpus"
 	match session.guest 'ready'
-		some(guest) then system = "{try requireGuest(checkout, guest: guest)}, maxon built for {guest.target()}"
-		none then break
+		guest(guest) then system = "{try requireGuest(checkout, guest: guest)}, maxon built for {guest.target()}"
+		native then break
 	end 'ready'
 	let built = try buildConcurrencyArms(checkout, session: session, plan: plan)
-	var go = Option.none as Option with GoPrograms
-	if session.go.isSome() then go = Option.some(try buildConcurrencyGo(checkout, session: session, go: session.go.clone().unwrap()))
+	var go = harness.GoRun.skipped
+	if let path = try session.go.path() 'tool'
+		go = harness.GoRun.built(try buildConcurrencyGo(checkout, session: session, go: path))
+	end 'tool'
 	var names = StringArray.create(0)
-	if go.isSome() then names.push(goContender)
+	if go.isBuilt() then names.push(goContender)
 	names.append(built.labels.clone())
 	print(sessionLines(session, context: context, system: system, go: go.clone(), built: built))
 	var measurements = Measurements.create(0)
-	if session.guest.isSome() 'guested'
-		match try measureThroughGuest(checkout, session: session, guest: session.guest.clone().unwrap(), names: names) 'ended'
+	if let guest = try session.guest.system() 'guested'
+		match try measureThroughGuest(checkout, session: session, guest: guest, names: names) 'ended'
 			measured(taken) then measurements = taken.clone()
 			stopped(code) then return code
 		end 'ended'
 	end 'guested' else 'native'
 		measurements = try measureNatively(checkout, session: session, names: names)
 	end 'native'
-	let results = MatrixResults.make(session.workloads, arms: built.labels.clone(), goRan: go.isSome(), measurements: measurements)
+	let results = MatrixResults.make(session.workloads, arms: built.labels.clone(), goRan: go.isBuilt(), measurements: measurements)
 	try report(checkout, session: session, context: context, go: go.clone(), built: built, results: results)
 	return exitDone
 end 'runSession'
@@ -580,7 +574,7 @@ function shownPath(checkout harness.Checkout, path FilePath) returns String
 end 'shownPath'
 
 // report prints the tables, and writes what --note and --json ask for.
-function report(checkout harness.Checkout, session ConcurrencySession, context harness.SessionContext, go Option with GoPrograms, built BuiltArms, results MatrixResults) throws harness.Failure
+function report(checkout harness.Checkout, session ConcurrencySession, context harness.SessionContext, go harness.GoRun, built BuiltArms, results MatrixResults) throws harness.Failure
 	print("\n")
 	for metric in ConcurrencyMetric.allCases 'tables'
 		print(metricTable(results, metric: metric))

@@ -63,7 +63,13 @@ union SignalPhase
 	end 'isStarting'
 end 'SignalPhase'
 
-// SignalWatch is a watch of signals or none, since a watch is linear and has no Option.
+// EndSignal is the signal that ended a program that the command waited for; one that exited, or was lost, ended by none.
+export union EndSignal
+	unsignalled
+	signal(number SignalNumber)
+end 'EndSignal'
+
+// SignalWatch is whether signals are watched, and then holds the watch, which is linear.
 union SignalWatch
 	none
 	on(watch InterruptWatch)
@@ -160,13 +166,13 @@ export service CommandSignals implements Ends has stopPolicy Drain
 	// that failed. last is whether the command ends as this program did, after which a signal does nothing; otherwise one that the
 	// program had not is the order, and so is each from here on. The program's own end by a signal that asks to end ends the command by
 	// that signal too, before either.
-	export function programEnded(mutates self, by Option with SignalNumber, last bool) returns bool
+	export function programEnded(mutates self, by EndSignal, last bool) returns bool
 		if not self.endTold then holdProgramEnd(ProgramEndPoint.told)
 		self.endTold = true
 		self.gathersAtEnd()
 		match by 'by'
-			some(number) then endedBy(self.scratches, number: number)
-			none then break
+			signal(number) then endedBy(self.scratches, number: number)
+			unsignalled then break
 		end 'by'
 		if last 'ends'
 			self.kept = Signals.create(0)
@@ -297,10 +303,8 @@ function unignoredEnds() returns Signals
 end 'unignoredEnds'
 
 function isIgnored(signal Signal) returns bool
-	return match hostNumber(signal) 'number'
-		some(number) gives __Builtins.interruptIgnored(number as Count)
-		none gives false
-	end 'number'
+	let number = try hostNumber(signal) otherwise return false
+	return __Builtins.interruptIgnored(number as Count)
 end 'isIgnored'
 
 // endedBy ends the command by the signal that ended its program, where that is one that asks to end: another's end, a crash's among
@@ -315,7 +319,7 @@ end 'endedBy'
 // and any other always, so that a SIGTERM to the whole group comes to the program twice. One that the program cannot be given, since it
 // has ended or is another user's now, goes to kept. On Windows the console tells the program of all there are.
 function passOn(signal Signal, program ProcessHandle, mutates kept Signals)
-	if not hostNumber(signal).isSome() then return
+	if not hasNumber(signal) then return
 	if groupSignals.contains(signal) and programHad(signal) then return
 	try program.signal(signal) otherwise 'undeliverable'
 		kept.push(signal)
@@ -325,35 +329,38 @@ end 'passOn'
 // programHad is whether one of groupSignals that came to the command came to its program too, which the runtime knows: whether the program
 // was there, in the command's process group or lent the terminal. It is asked once for each signal.
 function programHad(signal Signal) returns bool
-	return match hostNumber(signal) 'number'
-		some(number) gives __Builtins.interruptShared(number as Count)
-		none gives true
-	end 'number'
+	let number = try hostNumber(signal) otherwise return true
+	return __Builtins.interruptShared(number as Count)
 end 'programHad'
 
 // endBy is the end of a process that a signal ended: by that signal, or on Windows, whose console has none, with the code that its default
 // ends a process with.
 function endBy(signal Signal) returns scratch.ProcessEnd
 	if host.system() == host.System.windows then return scratch.ProcessEnd.exited(ast.exitCodeOf(target.controlCExit))
-	return match hostNumber(signal) 'number'
-		some(number) gives scratch.ProcessEnd.signalled(number)
-		none panic("toolchild.endBy: this host has no number for {signal}")
-	end 'number'
+	let number = try hostNumber(signal) otherwise panic("toolchild.endBy: this host has no number for {signal}")
+	return scratch.ProcessEnd.signalled(number)
 end 'endBy'
 
 function hasHostNumber(signal Signal, number SignalNumber) returns bool
-	return match hostNumber(signal) 'number'
-		some(own) gives own == number
-		none gives false
-	end 'number'
+	return try (hostNumber(signal) == number) otherwise false
 end 'hasHostNumber'
 
-// hostNumber is the number that the host has for a signal, none on Windows.
-function hostNumber(signal Signal) returns Option with SignalNumber
+// hasNumber is whether the host has a number for a signal.
+function hasNumber(signal Signal) returns bool
 	return match signal.number() 'number'
-		value(number) gives Option.some(number)
+		value gives true
 		unsupported or
 		denied or
-		ended gives Option.none
+		ended gives false
+	end 'number'
+end 'hasNumber'
+
+// hostNumber is the number that the host has for a signal; Windows has none.
+function hostNumber(signal Signal) returns SignalNumber throws Miss
+	return match signal.number() 'number'
+		value(number) gives number
+		unsupported or
+		denied or
+		ended throws Miss.notFound
 	end 'number'
 end 'hostNumber'

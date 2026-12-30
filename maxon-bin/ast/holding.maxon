@@ -31,8 +31,7 @@ end 'Niche'
 // case; or, where every case carries nothing or one box's address (taggedPayload), one tagged word: the case's key,
 // its index plus 1, alone for a case that carries nothing and added to its payload's address otherwise, which the
 // address's low bits leave room for. The two word forms hold nothing to drop, the null and the String form drop as
-// their payload and the tagged form as its case's payload, so Option.none and an Option of a number, of a box or of a
-// String allocate nothing.
+// their payload and the tagged form as its case's payload.
 export enum UnionForm
 	unionBoxed
 	unionCases
@@ -281,7 +280,7 @@ end 'hasWordBelow'
 
 // unionForm is how a value of the union t is held. A case that carries more than one value, or one value in a union of
 // more cases than a tagged word has keys, makes it a box at once. A union of nicheCases cases one of which carries a value is
-// held as that value where it can be, before the tagged word, so that an Option of a box stays that box's address.
+// held as that value where it can be, before the tagged word, so that a boxed payload stays that box's address.
 // A message union is always a box, laid out as the words a message's behaviour holds after its case, so that a policy is
 // lent the queued message where it lies (docs/SUBSET.md, "Backlog policies").
 export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionForm
@@ -340,13 +339,23 @@ end 'boxWords'
 // place, which a record of any kind other than a tuple keeps that way. The field's bound type decides it, so a field
 // declared as an instance over the owner's type parameters (Pair with T) is a box in every instance, as the layout of such a
 // field cannot depend on what each instance binds.
-export function inlinedRecord(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns Option with TypeID
-	if isTupleType(tt, reads: reads, t: owner) then return Option.none
-	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
-	let field = boundType(tt, reads: reads, owner: owner, declared: declared)
-	if typeKind(tt, reads: reads, t: field) != TypeKind.record or not heldInPlace(tt, reads: reads, t: field) then return Option.none
-	return Option.some(field)
+export function inlinedRecord(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns TypeID throws Miss
+	if not isInlinedField(tt, reads: reads, owner: owner, index: index) then throw Miss.notFound
+	return fieldTypeIn(tt, reads: reads, owner: owner, index: index)
 end 'inlinedRecord'
+
+// isInlinedField is whether inlinedRecord finds a record.
+function isInlinedField(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns bool
+	if isTupleType(tt, reads: reads, t: owner) then return false
+	let field = fieldTypeIn(tt, reads: reads, owner: owner, index: index)
+	return typeKind(tt, reads: reads, t: field) == TypeKind.record and heldInPlace(tt, reads: reads, t: field)
+end 'isInlinedField'
+
+// fieldTypeIn is the type of the field at index of the record owner, bound as owner binds it.
+function fieldTypeIn(tt TypeSlot, reads TypeTable, owner TypeID, index Count) returns TypeID
+	let declared = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
+	return boundType(tt, reads: reads, owner: owner, declared: declared)
+end 'fieldTypeIn'
 
 // packedElementBytes is what an element held as one byte takes in an array's buffer (packsByte).
 export let packedElementBytes = 1 as Count
@@ -360,7 +369,7 @@ function arrayStride(tt TypeSlot, reads TypeTable, b Builtins, ty TypeID, mutate
 end 'arrayStride'
 
 // memberHeldAsString is whether a member of owner declared as declared has is held as a String's two words in the instance
-// owner: a String, or a union whose one payload is one there, as an Option with T is for a T bound to String. Every other form
+// owner: a String, or a union whose one payload is one there, as when a type parameter binds to String. Every other form
 // takes one word whatever the instance binds, so this is all that a member's room asks past boundType. A union within a union
 // is never held so (nicheOf), and needs no deeper look.
 export function memberHeldAsString(tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns bool

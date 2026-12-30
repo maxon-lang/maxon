@@ -21,10 +21,10 @@ let backslashByte = 92 as Byte
 
 // driveOf is the drive that the root of directory names, the root without the separators that end it, where the root does
 // not start with a separator: only a Windows drive's does not.
-function driveOf(directory String) returns Option with String
+function driveOf(directory String) returns String throws Miss
 	let rootLength = FilePath.rootLengthOf(directory) as Count
-	if rootLength == 0 or FilePath.isSeparator(directory.byteAt(0)) then return Option.none
-	return Option.some(withoutTrailingSeparators(directory.sliceBytes(0, endPos: rootLength).clone(), keeping: 0))
+	if rootLength == 0 or FilePath.isSeparator(directory.byteAt(0)) then throw Miss.notFound
+	return withoutTrailingSeparators(directory.sliceBytes(0, endPos: rootLength).clone(), keeping: 0)
 end 'driveOf'
 
 // withoutTrailingSeparators is a text without the separators that end it, keeping its first bytes.
@@ -43,15 +43,19 @@ end 'withoutTrailingSeparators'
 function anchored(directory String, text String) returns String
 	let rootLength = FilePath.rootLengthOf(text) as Count
 	if rootLength == 0 then return FilePath.joinedSpelling(directory, name: text)
-	let drive = driveOf(directory)
 	if not FilePath.isSeparator(text.byteAt(rootLength - 1)) 'driveAlone'
 		let named = FilePath.canonicalForCompare(text.sliceBytes(0, endPos: rootLength))
-		if drive.isSome() and FilePath.canonicalForCompare(drive.unwrap()) == named 'sameDrive'
+		let drive = try driveOf(directory) otherwise return text.clone()
+		if FilePath.canonicalForCompare(drive) == named 'sameDrive'
 			return FilePath.joinedSpelling(directory, name: text.sliceBytes(rootLength, endPos: text.byteLength()))
 		end 'sameDrive'
 		return text.clone()
 	end 'driveAlone'
-	if rootLength == 1 and drive.isSome() then return "{drive.unwrap()}{text}"
+	if rootLength == 1 'rooted'
+		if let drive = try driveOf(directory) 'drive'
+			return "{drive}{text}"
+		end 'drive'
+	end 'rooted'
 	return text.clone()
 end 'anchored'
 
@@ -73,12 +77,11 @@ end 'entryOsArgs'
 function entryOsEnvironmentVariable(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 0), what: "an environment variable's name")
 	let name = vm.h.textAt(at).clone()
-	let value = vm.environment.valueOf(name)
-	if not value.isSome() 'unset'
+	let value = try vm.environment.valueOf(name) otherwise 'unset'
 		try errorWord(vm, f: f, x: x, word: caseWord(ast.errorVariableUnset))
 		return
 	end 'unset'
-	try giveFoundText(vm, f: f, x: x, text: value.unwrap())
+	try giveFoundText(vm, f: f, x: x, text: value)
 end 'entryOsEnvironmentVariable'
 
 // The program's environment is the run's own table (Vm.environment): a change goes to it and to no process.
@@ -141,12 +144,11 @@ function putWord(mutates vm Vm, b Count, at Count, word Count) throws Halt
 end 'putWord'
 
 function entryOsCurrentPath(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let path = workingPath(vm)
-	if not path.isSome() 'gone'
-		try errorWord(vm, f: f, x: x, word: resolveCases().word(Option.some(Refusal.noEntry)))
+	let path = try workingPath(vm) otherwise 'gone'
+		try errorWord(vm, f: f, x: x, word: resolveCases().refusedWord(Refusal.noEntry))
 		return
 	end 'gone'
-	try giveFoundText(vm, f: f, x: x, text: path.unwrap())
+	try giveFoundText(vm, f: f, x: x, text: path)
 end 'entryOsCurrentPath'
 
 function entryOsProcessId(mutates vm Vm, f ir.IrFunction, x ir.Instr)
@@ -311,11 +313,10 @@ end 'entryOsPathFrom'
 // readFile reads the file at the path the call names whole and gives it as a String, or as its bytes where binary: a String is
 // its bytes, which no read checks. A read moves no time of the file, as on a system mounted noatime.
 function readFile(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, binary bool) throws Halt
-	let found = try pathNode(vm, f: f, x: x, row: row)
-	if not found.isSome() then return
-	let n = found.unwrap()
+	let reach = try pathNode(vm, f: f, x: x, row: row)
+	let n = try reach.foundNode() otherwise return
 	if vm.machine.files.isDirectory(n) 'directory'
-		try errorWord(vm, f: f, x: x, word: accessCases().word(Option.some(Refusal.isDirectory)))
+		try errorWord(vm, f: f, x: x, word: accessCases().refusedWord(Refusal.isDirectory))
 		return
 	end 'directory'
 	try contentOf(vm, row: row, n: n)
@@ -324,25 +325,22 @@ function readFile(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, binary
 	giveRef(vm, x: x, o: made)
 end 'readFile'
 
-// pathNode is the node at the path of the call's first argument, with the entry's error word set to what the path reached, an
-// access's case (reachedNode).
-function pathNode(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, last LastLink = LastLink.followed) returns Option with Count throws Halt
+// pathNode is what the path of the call's first argument reaches, with the entry's error word set to it, an access's case
+// (reachedNode).
+function pathNode(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, last LastLink = LastLink.followed) returns Reach throws Halt
 	let path = try pathArg(vm, f: f, x: x, index: 0)
 	let reach = try reached(vm, row: row, text: path, last: last)
 	return try reachedNode(vm, f: f, x: x, reach: reach, cases: accessCases())
 end 'pathNode'
 
-// reachedNode sets the error word of an entry to what a path reached, the case of its refusal or none, and gives the node.
-function reachedNode(mutates vm Vm, f ir.IrFunction, x ir.Instr, consumes reach Reach, cases FailureCases) returns Option with Count throws Halt
-	var n = 0 as Count
-	var refused = Option.none as Option with Refusal
-	match consumes reach 'reach'
-		node(at) then n = at
-		refused(refusal) then refused = Option.some(refusal)
+// reachedNode sets the error word of an entry to what a path reached, 0 or the case of its refusal, and gives it back.
+function reachedNode(mutates vm Vm, f ir.IrFunction, x ir.Instr, consumes reach Reach, cases FailureCases) returns Reach throws Halt
+	let answer = match reach 'reach'
+		node(_) gives CallAnswer.done
+		refused(refusal) gives CallAnswer.refused(refusal)
 	end 'reach'
-	try errorWord(vm, f: f, x: x, word: cases.word(refused))
-	if refused.isSome() then return Option.none
-	return Option.some(n)
+	try errorWord(vm, f: f, x: x, word: cases.word(answer))
+	return reach
 end 'reachedNode'
 
 // writeEntry writes the content to the path of the call's first argument, with the executable mode where the flag at its argument
@@ -467,9 +465,8 @@ end 'wordOf'
 // makes one.
 function entryOsFileStat(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = "rt.os.fileStat"
-	let found = try pathNode(vm, f: f, x: x, row: row)
-	if not found.isSome() then return
-	let n = found.unwrap()
+	let reach = try pathNode(vm, f: f, x: x, row: row)
+	let n = try reach.foundNode() otherwise return
 	try contentOf(vm, row: row, n: n)
 	var flags = 0 as ir.Word
 	let made = vm.machine.files.nodeAt(n).created.clone()
@@ -495,9 +492,9 @@ let fileModeFollowArg = 1 as Count
 // follow it.
 function entryOsFileMode(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let last = LastLink.followed if argNum(vm, f: f, x: x, i: fileModeFollowArg) != 0 else LastLink.kept
-	let found = try pathNode(vm, f: f, x: x, row: "rt.os.fileMode", last: last)
-	if not found.isSome() then return
-	giveNum(vm, x: x, n: vm.machine.files.modeWord(found.unwrap()))
+	let reach = try pathNode(vm, f: f, x: x, row: "rt.os.fileMode", last: last)
+	let n = try reach.foundNode() otherwise return
+	giveNum(vm, x: x, n: vm.machine.files.modeWord(n))
 end 'entryOsFileMode'
 
 // machineDevice is the device of every node: the machine's files are all on one.
@@ -505,8 +502,8 @@ let machineDevice = 1
 
 // entryOsFileDevice is the device of a node.
 function entryOsFileDevice(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let found = try pathNode(vm, f: f, x: x, row: "rt.os.fileDevice")
-	if not found.isSome() then return
+	let reach = try pathNode(vm, f: f, x: x, row: "rt.os.fileDevice")
+	if reach.isRefused() then return
 	giveNum(vm, x: x, n: machineDevice)
 end 'entryOsFileDevice'
 
@@ -576,13 +573,13 @@ end 'entryOsListKinds'
 // giveListing gives the program what a listing found, or its refusal.
 function giveListing(mutates vm Vm, f ir.IrFunction, x ir.Instr, consumes listing Listing) throws Halt
 	var entries = ast.StringList.create(0)
-	var refused = Option.none as Option with Refusal
+	var answer = CallAnswer.done
 	match consumes listing 'listing'
 		paths(found) then entries = found
-		refused(refusal) then refused = Option.some(refusal)
+		refused(refusal) then answer = CallAnswer.refused(refusal)
 	end 'listing'
-	try errorWord(vm, f: f, x: x, word: listCases().word(refused))
-	if refused.isSome() then return
+	try errorWord(vm, f: f, x: x, word: listCases().word(answer))
+	if answer.isRefused() then return
 	let made = stringArray(vm, texts: entries)
 	giveRef(vm, x: x, o: made)
 end 'giveListing'
@@ -653,7 +650,7 @@ function entryOsReadStdin(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	let most = try argNum(vm, f: f, x: x, i: 0) as Count otherwise panic("interp: a read's count past a count")
 	let left = try vm.stdin.count() - vm.stdinRead otherwise panic("interp: the standard input was read past its end")
 	if left == 0 and most > 0 and vm.stdinHeld 'held'
-		if vm.stopAt == noTimer then throw unmodelled(vm, why: HaltReason.crossProcessWait, row: "rt.os.readStdin", reached: Option.none)
+		if vm.stopAt == noTimer then throw unmodelled(vm, why: HaltReason.crossProcessWait, row: "rt.os.readStdin", reached: Reaching.rowAlone)
 		sleepTill(vm, wake: vm.stopAt)
 		return
 	end 'held'
@@ -767,7 +764,7 @@ function entrySchedCounter(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 		giveNum(vm, x: x, n: 0)
 		return
 	end 'idle'
-	throw unmodelled(vm, why: HaltReason.scheduler, row: "rt.schedCounter", reached: Option.none)
+	throw unmodelled(vm, why: HaltReason.scheduler, row: "rt.schedCounter", reached: Reaching.rowAlone)
 end 'entrySchedCounter'
 
 // The machine's priority is one raw level, as the host's runtime takes and gives it: a nice value on a POSIX machine and a

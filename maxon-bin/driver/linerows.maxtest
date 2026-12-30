@@ -58,19 +58,30 @@ let chunkedProgram = "function work(n Count)\n\tlet held = try n + 1 otherwise 0
 
 test 'a parallel loop s chunk shows a local of the function around it past a block of its body'
 	let reader = builtSidecar(chunkedProgram, of: chunkedName, coverage: false, target: ast.Target.linuxX64())
-	var found = Option.none as Option with Count
-	for f in 0 upto reader.functionCount() 'functions'
-		if reader.nameOf(reader.funcs, i: f).endsWith("work$fn0") then found = Option.some(f)
-	end 'functions'
-	let chunk = found.unwrap()
-	let body = reader.windowOf(reader.funcs, i: chunk, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
-	var after = Option.none as Option with Count
-	for r in body.first upto body.stop 'rows'
-		if isRowOf(reader, r: r, of: chunkedName, line: programLine(chunkedProgram, marker: "print(\"\{held\} \{i\}")) then after = Option.some(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count)
-	end 'rows'
-	let at = after.unwrap()
+	let chunk = workChunk(reader)
+	let at = offsetAfterBlock(reader, chunk: chunk)
 	if not isPlacedAt(reader, f: chunk, name: "held", at: at) then panic("held is in no place at the chunk's statement after its block, at {at}")
 end 'a parallel loop s chunk shows a local of the function around it past a block of its body'
+
+function workChunk(reader mxdbg.MxdbgReader) returns Count
+	var f = reader.functionCount()
+	while f > 0 'functions'
+		f = f - 1
+		if reader.nameOf(reader.funcs, i: f).endsWith("work$fn0") then return f
+	end 'functions'
+	panic("line rows: work has no chunk")
+end 'workChunk'
+
+function offsetAfterBlock(reader mxdbg.MxdbgReader, chunk Count) returns Count
+	let body = reader.windowOf(reader.funcs, i: chunk, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
+	let line = programLine(chunkedProgram, marker: "print(\"\{held\} \{i\}")
+	var r = body.stop
+	while r > body.first 'rows'
+		r = r - 1
+		if isRowOf(reader, r: r, of: chunkedName, line: line) then return reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count
+	end 'rows'
+	panic("line rows: no statement after the chunk's block")
+end 'offsetAfterBlock'
 
 // isPlacedAt is whether a record of the function f's local name, in a place or a constant, holds at the code offset at.
 function isPlacedAt(reader mxdbg.MxdbgReader, f Count, name String, at Count) returns bool

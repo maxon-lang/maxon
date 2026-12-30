@@ -2,16 +2,21 @@
 // as a message is: it may not await a reply, here through the function it calls (E3210).
 export typealias Amount = int(0 to 1000000)
 
+union Me
+	unarmed
+	armed(h Sampler.handle)
+end 'Me'
+
 function stallOn(h Sampler.handle)
 	let n = try await h.report() otherwise 0
 	print("shed: got {n}\n")
 end 'stallOn'
 
 type Stall implements SheddingPolicy with Sampler.Message
-	var me as Option with Sampler.handle
+	var me as Me
 
 	static function create() returns Self
-		return Self{me: Option.none}
+		return Self{me: Me.unarmed}
 	end 'create'
 
 	static function admit(arrival Arrival, message Sampler.Message) returns Admission
@@ -20,8 +25,8 @@ type Stall implements SheddingPolicy with Sampler.Message
 
 	function shed(mutates self, pending PendingView with Sampler.Message)
 		match self.me 'me'
-			some(h) then stallOn(h)
-			none then return
+			armed(h) then stallOn(h)
+			unarmed then return
 		end 'me'
 	end 'shed'
 end 'Stall'
@@ -35,7 +40,7 @@ service Sampler has stopPolicy Drain
 	end 'create'
 
 	export function arm(mutates self)
-		self.sampler.me = Option.some(self.handle)
+		self.sampler.me = Me.armed(self.handle)
 	end 'arm'
 
 	export function sample(mutates self, n Amount) has backlogPolicy self.sampler
@@ -59,6 +64,6 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// expect-error: E3210 at 10:6 containing 'Stall.shed' meets 'SheddingPolicy.shed', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws
+// expect-error: E3210 at 15:6 containing 'Stall.shed' meets 'SheddingPolicy.shed', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws
 
 // unsupported-targets: wasm32-wasi

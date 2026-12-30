@@ -77,16 +77,21 @@ end 'CarriedVar'
 
 typealias CarriedVars = Array with CarriedVar
 
-// DrawnPlace is where a step of a loop's body goes: on the variable numbered on, in every pass or in the one numbered pass
-// alone.
+// DrawnPasses is which passes of a loop a step runs in.
+union DrawnPasses
+	every
+	only(number Count)
+end 'DrawnPasses'
+
+// DrawnPlace is where a step of a loop's body goes: on the variable numbered on, in the passes drawn.
 type DrawnPlace
 	var on as Count
-	var pass as Option with Count
+	var passes as DrawnPasses
 
 	static function draw(mutates rng Rand) returns DrawnPlace
 		let on = rng.pick(2)
 		let pass = rng.pick(carriedPasses)
-		return DrawnPlace{on: on, pass: Option.some(pass) if rng.chance(halfTheTime) else Option.none}
+		return DrawnPlace{on: on, passes: DrawnPasses.only(pass) if rng.chance(halfTheTime) else DrawnPasses.every}
 	end 'draw'
 
 	// other is the number of the variable the step is not on.
@@ -96,19 +101,19 @@ type DrawnPlace
 
 	// runs is whether the step gives its variable what it lends in the pass numbered at.
 	function runs(at Count) returns bool
-		return match pass 'pass'
-			some(only) gives only == at
-			none gives true
-		end 'pass'
+		return match passes 'passes'
+			only(number) gives number == at
+			every gives true
+		end 'passes'
 	end 'runs'
 
 	// given is the assignment of lent to the variable name in the passes the step numbered at runs in.
 	function given(name String, lent String, at Count) returns StringList
 		let assigned = "{name} = {lent}"
-		return match pass 'pass'
-			some(only) gives labelled("{kwIf} i == {only}", label: "only{at}", body: [assigned])
-			none gives [assigned]
-		end 'pass'
+		return match passes 'passes'
+			only(number) gives labelled("{kwIf} i == {number}", label: "only{at}", body: [assigned])
+			every gives [assigned]
+		end 'passes'
 	end 'given'
 end 'DrawnPlace'
 
@@ -227,10 +232,10 @@ type CarriedCase implements CarryingCase
 	// in the passes the step runs in.
 	function started(drawn DrawnStep, name String, lent String, at Count) returns StringList
 		let taken = "{kwAwait} q{at}"
-		let ends = match drawn.place.pass 'pass'
-			some(only) gives ["{kwIf} i == {only} 'only{at}'", "\t{name} = {taken}", "{kwEnd} 'only{at}' {kwElse} 'left{at}'", "\tq{at}.cancel()", "{kwEnd} 'left{at}'"]
-			none gives ["{name} = {taken}"]
-		end 'pass'
+		let ends = match drawn.place.passes 'passes'
+			only(number) gives ["{kwIf} i == {number} 'only{at}'", "\t{name} = {taken}", "{kwEnd} 'only{at}' {kwElse} 'left{at}'", "\tq{at}.cancel()", "{kwEnd} 'left{at}'"]
+			every gives ["{name} = {taken}"]
+		end 'passes'
 		return joined(["{kwLet} q{at} = {kwAsync} {lent}", "sleep(1)", noted(name)], after: ends)
 	end 'started'
 

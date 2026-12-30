@@ -31,12 +31,26 @@ function spacedProgram() returns String
 	return "function main() returns ExitCode\n\tlet  crucial = 2\n\treturn 0\nend 'main'\n"
 end 'spacedProgram'
 
+// PlantedSpending is when a planted reducing worker spends the run's time.
+union PlantedSpending
+	never
+	// after is once that many candidates have shown the finding.
+	after(shown Count)
+
+	function isDue(kept Count) returns bool
+		return match self 'spending'
+			never gives false
+			after(shown) gives kept >= shown
+		end 'spending'
+	end 'isDue'
+end 'PlantedSpending'
+
 // PlantedReducers stand for workers of a reduction, each of which tries candidates as a real one does and is ended by the first
-// that holds crucial, or holds the other planted line. spendsAfter is how many candidates show the finding before a worker
-// writes spentMark, from when the planted clock is past every budget.
+// that holds crucial, or holds the other planted line. spends is when a worker writes spentMark, from when the planted clock
+// is past every budget.
 type PlantedReducers implements ReducerWorkers
 	var crucial as String
-	var spendsAfter as Option with Count
+	var spends as PlantedSpending
 	var spentMark as String
 	// beside are what a candidate holds too where it shows the finding of crucial.
 	var beside as ast.StringList
@@ -44,11 +58,11 @@ type PlantedReducers implements ReducerWorkers
 	var formatterDies as bool
 
 	static function of(crucial String, formatterDies bool = false, consumes beside ast.StringList = ast.StringList.create(0)) returns PlantedReducers
-		return PlantedReducers{crucial: crucial.clone(), spendsAfter: Option.none, spentMark: "", beside: beside, formatterDies: formatterDies}
+		return PlantedReducers{crucial: crucial.clone(), spends: PlantedSpending.never, spentMark: "", beside: beside, formatterDies: formatterDies}
 	end 'of'
 
 	static function spending(crucial String, after Count, spentMark String) returns PlantedReducers
-		return PlantedReducers{crucial: crucial.clone(), spendsAfter: Option.some(after), spentMark: spentMark.clone(), beside: ast.StringList.create(0), formatterDies: false}
+		return PlantedReducers{crucial: crucial.clone(), spends: PlantedSpending.after(after), spentMark: spentMark.clone(), beside: ast.StringList.create(0), formatterDies: false}
 	end 'spending'
 
 	function ranReducer(options FuzzOptions, count Count, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
@@ -59,16 +73,16 @@ type PlantedReducers implements ReducerWorkers
 			formatInWorker(options.record)
 			return WorkerRun.ofExit("", said: "")
 		end 'formats'
-		var state = ReducerState.read(options.record).unwrap()
+		var state = try ReducerState.read(options.record) otherwise panic("ReducerState.read found nothing")
 		var served = 0 as Count
 		while not state.isOver(job.reduces) 'candidates'
 			let candidate = state.candidate()
 			served = table.successor(served)
 			state.holds(options.record, served: served)
-			if spendsAfter.isSome() and state.kept >= spendsAfter.clone().unwrap() then keepFile(spentMark, text: "")
+			if spends.isDue(state.kept) then keepFile(spentMark, text: "")
 			if self.showsCrucial(candidate) then return WorkerRun.ofExit("", said: plantedDeath(1))
 			if candidate.contains(plantedOtherLine) then return WorkerRun.ofExit("", said: plantedDeath(2))
-			_ = state.answer(Option.none, identity: job.identity)
+			state.answer(false)
 		end 'candidates'
 		state.save(options.record)
 		return WorkerRun.ofExit("", said: "")
@@ -110,7 +124,7 @@ end 'a finding whose candidates end their workers is reduced to the line that sh
 test 'a reduction whose time is spent gives the smallest text so far, unfinished'
 	let mark = FilePath.joinedSpelling(recordDirectory("reduce-cap-clock"), name: "spent")
 	let looked = mark.clone()
-	let now = function() gives plantedPastBudget if project.readTextFile(looked).isSome() else plantedStart
+	let now = function() gives plantedPastBudget if project.isReadableFile(looked) else plantedStart
 	let reduced = plantedReduction(PlantedReducers.spending(plantedCrucialLine, after: 1, spentMark: mark), budgetMs: plantedBudgetMs, use: "reduce-cap", now: now)
 	if reduced.ending.isFinished() or not reduced.ending.holdsFinding() then panic("fuzz: the reduction is not said to be unfinished")
 	if not reduced.text.contains(plantedCrucialLine) or reduced.text.byteLength() >= plantedReductionProgram().byteLength() then panic("fuzz: the smallest text so far is\n{reduced.text}")
@@ -144,10 +158,10 @@ type SayingTrial implements CandidateTrial
 		return SayingTrial{crucial: crucial.clone()}
 	end 'of'
 
-	function tried(candidate String) returns Option with String
-		if candidate.contains(crucial) then return Option.some(plantedIdentity.clone())
-		if candidate.contains(plantedOtherLine) then return Option.some("a hidden refusal, E2004")
-		return Option.none
+	function tried(candidate String) returns String throws Miss
+		if candidate.contains(crucial) then return plantedIdentity.clone()
+		if candidate.contains(plantedOtherLine) then return "a hidden refusal, E2004"
+		throw Miss.notFound
 	end 'tried'
 end 'SayingTrial'
 
@@ -159,7 +173,7 @@ test 'a worker of a finding that ends no process answers its candidates itself'
 	ReducerState.start(job.program.clone()).save(record)
 	var trial = SayingTrial.of(plantedCrucialLine)
 	reducedCandidates(record, trial: trial)
-	let state = ReducerState.read(record).unwrap()
+	let state = try ReducerState.read(record) otherwise panic("ReducerState.read found nothing")
 	if not state.isOver(job.reduces) or state.reduction.text().trim() != plantedCrucialLine then panic("fuzz: the worker left\n{state.reduction.text()}")
 	let seen = recordedFindings(record)
 	if seen.count() != 1 or seen.first().identity != "a hidden refusal, E2004" then panic("fuzz: the worker says {seen.count()} other findings")
@@ -180,7 +194,7 @@ type UnsteadyReducers implements ReducerWorkers
 	function ranReducer(options FuzzOptions, count Count, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
 		if count == 0 then throw WorkerRefusal.unrunnable("no candidate in {limits.seedMs} ms")
 		let job = reductionJobOf(options.record)
-		var state = ReducerState.read(options.record).unwrap()
+		var state = try ReducerState.read(options.record) otherwise panic("ReducerState.read found nothing")
 		var served = 0 as Count
 		while not state.isOver(job.reduces) 'candidates'
 			let candidate = state.candidate()
@@ -188,11 +202,11 @@ type UnsteadyReducers implements ReducerWorkers
 			state.holds(options.record, served: served)
 			if tears and state.tries > 2 'torn'
 				keepFile(FilePath.joinedSpelling(options.record, name: stateFileName), text: "shown 3")
-				return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(served), outlived: "")
+				return WorkerRun.ofOverrun("", death: "planted", seen: NamedSeed.named(served), outlived: "")
 			end 'torn'
-			if candidate.contains(plantedCrucialLine) then return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(served), outlived: "")
-			if movesOn and served > 1 then return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(served - 1), outlived: "")
-			_ = state.answer(Option.none, identity: job.identity)
+			if candidate.contains(plantedCrucialLine) then return WorkerRun.ofOverrun("", death: "planted", seen: NamedSeed.named(served), outlived: "")
+			if movesOn and served > 1 then return WorkerRun.ofOverrun("", death: "planted", seen: NamedSeed.named(served - 1), outlived: "")
+			state.answer(false)
 		end 'candidates'
 		state.save(options.record)
 		return WorkerRun.ofExit("", said: "")
@@ -228,8 +242,8 @@ test 'a formatter that dies on a reduced text leaves it as the reducer left it, 
 	var options = mutantRunOptions(process, use: "formatter-dies", count: 2)
 	options.everyTarget = true
 	var findings = Findings.new()
-	addFinding(options.keep, finding: Finding.make(plantedIdentity.clone(), seed: 1, part: 2, name: "mutant 1, lint", message: "one", program: spacedProgram(), strayed: Option.none), findings: findings)
-	addFinding(options.keep, finding: Finding.make("panic at planted.maxon:2: planted in 0x1", seed: 2, part: 2, name: "mutant 1, lint", message: "two", program: "function main() returns ExitCode\n\tprint(\"other\")\n\treturn  0\nend 'main'\n", strayed: Option.none), findings: findings)
+	addFinding(options.keep, finding: Finding.make(plantedIdentity.clone(), seed: 1, part: 2, name: "mutant 1, lint", message: "one", program: spacedProgram(), strayed: Straying.notStrayed), findings: findings)
+	addFinding(options.keep, finding: Finding.make("panic at planted.maxon:2: planted in 0x1", seed: 2, part: 2, name: "mutant 1, lint", message: "two", program: "function main() returns ExitCode\n\tprint(\"other\")\n\treturn  0\nend 'main'\n", strayed: Straying.notStrayed), findings: findings)
 	Progress.of(options.record).notes(FuzzTally.new())
 	// What the formatter writes of the first one's reduced program shows the finding too, so a formatter that lives has it kept.
 	let workers = PlantedReducers.of("crucial = 2", formatterDies: true, beside: ["function main() returns ExitCode", "let", "end 'main'"])

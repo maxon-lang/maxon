@@ -97,6 +97,65 @@ enum MoveGapKind
 	readsGivenRoom = "reads-given-room"
 end 'MoveGapKind'
 
+// StatedModelGap is the kind of gap that a program says its run on the machine model ends in, where it says one.
+union StatedModelGap
+	unsaid
+	said(kind model.GapKind)
+
+	function isSaid() returns bool
+		return match self 'gap'
+			unsaid gives false
+			said gives true
+		end 'gap'
+	end 'isSaid'
+
+	function kind() returns model.GapKind throws Miss
+		return match self 'gap'
+			unsaid throws Miss.notFound
+			said(kind) gives kind
+		end 'gap'
+	end 'kind'
+end 'StatedModelGap'
+
+// StatedModelEnd is what the model-end directive of a program says, where it has one.
+union StatedModelEnd
+	unsaid
+	said(stated ModelEndSaid)
+
+	function isSaid() returns bool
+		return match self 'end'
+			unsaid gives false
+			said gives true
+		end 'end'
+	end 'isSaid'
+end 'StatedModelEnd'
+
+// StatedMoveGap is what the move-gap directive of a program says, where it has one.
+union StatedMoveGap
+	unsaid
+	said(why String)
+
+	function isSaid() returns bool
+		return match self 'gap'
+			unsaid gives false
+			said gives true
+		end 'gap'
+	end 'isSaid'
+
+	function why() returns String throws Miss
+		return match self 'gap'
+			unsaid throws Miss.notFound
+			said(why) gives why.clone()
+		end 'gap'
+	end 'why'
+end 'StatedMoveGap'
+
+// StatedDeadline is the deadline that a program or a run says for an executable, where it says one.
+union StatedDeadline
+	unstated
+	within(ms Count)
+end 'StatedDeadline'
+
 // ModelEndSaid is how the run on the machine model of a program with a model-end directive ends: the race oracle finds an access of the
 // function of the program's that forges, or the run is not over after costlyModelSteps.
 union ModelEndSaid
@@ -237,7 +296,7 @@ type Expectation
 	var memoryLimitMB as Count
 	// statedDeadlineMs is how long the program says its executable may run (deadlineMsPrefix), and deadlineMs how long it may: what
 	// it says, or else what its link calls for (runDeadlineMs), which checkTest decides once the program is linked.
-	var statedDeadlineMs as Option with Count
+	var statedDeadlineMs as StatedDeadline
 	var deadlineMs as Count
 	// markers are the lines of the native-only directive: why the interpreter does not run the program to its end, for each system.
 	var markers as NativeOnlyMarkers
@@ -276,16 +335,16 @@ type Expectation
 	var unsupportedTargets as String
 	// modelGap is the kind of gap that the program's run on the machine model ends in (modelGapPrefix), which the program says
 	// when that run cannot give what its other directives expect.
-	var modelGap as Option with model.GapKind
+	var modelGap as StatedModelGap
 	// modelEnd is how the run on the machine model ends where the program has a model-end directive (modelEndPrefix).
-	var modelEnd as Option with ModelEndSaid
-	// moveGap is what the program's move-gap directive says (moveGapPrefix), none where it has none.
-	var moveGap as Option with String
+	var modelEnd as StatedModelEnd
+	// moveGap is what the program's move-gap directive says (moveGapPrefix).
+	var moveGap as StatedMoveGap
 	var modelsWindows as bool
-	var windowsSteps as Option with Count
+	var windowsSteps as HarnessBaseline
 	var image as CorpusImage
-	// modelHarness is what the program's model-harness directive says (modelHarnessPrefix), none where it is no harness.
-	var modelHarness as Option with ModelHarness
+	// modelHarness is what the program's model-harness directive says (modelHarnessPrefix).
+	var modelHarness as StatedHarness
 	// hosts are the capabilities of the host that the program needs (hostPrefix), without which it is skipped for the host.
 	var hosts as HostCapabilities
 	// reachesNetwork is whether the program reaches a real external host (networkPrefix).
@@ -304,7 +363,7 @@ type Expectation
 	var texts as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, stagedModule: "", irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, modelEnd: Option.none, moveGap: Option.none, modelsWindows: false, windowsSteps: Option.none, image: CorpusImage.native, modelHarness: Option.none, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), texts: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: StatedDeadline.unstated, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, stagedModule: "", irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: StatedModelGap.unsaid, modelEnd: StatedModelEnd.unsaid, moveGap: StatedMoveGap.unsaid, modelsWindows: false, windowsSteps: HarnessBaseline.unmeasured, image: CorpusImage.native, modelHarness: StatedHarness.noHarness, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -374,6 +433,11 @@ type AloneChecks
 		end 'checks'
 	end 'append'
 
+	// compares is whether a build is held to the build alone.
+	function compares() returns bool
+		return self.countOf(AloneCheck.compared) > 0
+	end 'compares'
+
 	function countOf(check AloneCheck) returns Count
 		return table.itemAt(counts, at: check.ordinal)
 	end 'countOf'
@@ -415,18 +479,25 @@ type AloneTally
 		let unshared = checks.countOf(AloneCheck.unshared)
 		let why = " (no build of the run serves what they ask)" if unshared > 0 and plan.unmade.isEmpty() else ""
 		lines = "{lines}{counted(compared, one: "shared build", many: "shared builds")} compared with the build alone, {unshared} compiled alone only{why}{checks.uncompiled()}\n"
-		let fault = self.fault()
-		if fault.isSome() then return "{lines}{fault.unwrap()}\n"
+		try self.fault() otherwise (fault) 'refused'
+			return "{lines}{fault.message()}\n"
+		end 'refused'
 		return lines
 	end 'said'
 
-	// fault is why a run that compares proves nothing of what it was asked and fails, whatever its cases came to: a build that it planned
+	// isRefused is whether fault refuses the run.
+	function isRefused() returns bool
+		try self.fault() otherwise return true
+		return false
+	end 'isRefused'
+
+	// fault throws why a run that compares proves nothing of what it was asked and fails, whatever its cases came to: a build that it planned
 	// does not compile, or it compared none of the builds that its cases were to share.
-	function fault() returns Option with String
-		if not asked then return Option.none
-		if not plan.unmade.isEmpty() then return Option.some("{comparesNothing}: a build that its cases share does not compile")
-		if plan.cases == 0 or checks.countOf(AloneCheck.compared) > 0 or checks.countOf(AloneCheck.unshared) == 0 then return Option.none
-		return Option.some("{comparesNothing}: {counted(plan.cases, one: "build", many: "builds")} of its cases were to share one, and none was compared")
+	function fault() throws RunFault
+		if not asked then return
+		if not plan.unmade.isEmpty() then throw RunFault.failed("{comparesNothing}: a build that its cases share does not compile")
+		if plan.cases == 0 or checks.compares() or checks.countOf(AloneCheck.unshared) == 0 then return
+		throw RunFault.failed("{comparesNothing}: {counted(plan.cases, one: "build", many: "builds")} of its cases were to share one, and none was compared")
 	end 'fault'
 end 'AloneTally'
 
@@ -434,26 +505,36 @@ end 'AloneTally'
 // compared too little.
 let comparesNothing = "the comparison with the build alone fails"
 
-// AloneComparison is the check of a build of a case in a run that compares (AloneChecks), and how the build alone differs, or none.
+// AloneChange is whether the build alone of a case is the shared one, which it is too where the run compared none.
+union AloneChange
+	unchanged
+	changed(what String)
+end 'AloneChange'
+
+// AloneComparison is the check of a build of a case in a run that compares (AloneChecks), and what the build alone changes.
 type AloneComparison
 	var checks as AloneChecks
-	var change as Option with String
+	var change as AloneChange
 
-	static function make(checks AloneChecks, change Option with String) returns AloneComparison
-		return AloneComparison{checks: checks.clone(), change: change.clone()}
+	static function make(checks AloneChecks, consumes change AloneChange) returns AloneComparison
+		return AloneComparison{checks: checks.clone(), change: change}
 	end 'make'
+
+	// same throws how the build alone differs from the shared one.
+	function same() throws BuildDifference
+		match change 'change'
+			unchanged then return
+			changed(what) throws BuildDifference.differs(what.clone())
+		end 'change'
+	end 'same'
 end 'AloneComparison'
 
-// AloneBuild makes the build of a case alone and gives how it differs from the shared one, or none.
-typealias AloneBuild = function() returns Option with String
-
-// comparedAlone is the check of a build of a case in the run corpus, and its comparison: onBuild is what the compile itself says it was
-// made on (CompileStart.onBuild), and alone makes the other build where there is one to compare.
-function comparedAlone(corpus CorpusOptions, onBuild bool, alone AloneBuild) returns AloneComparison
-	if not corpus.comparesAlone then return AloneComparison.make(AloneChecks.none(), change: Option.none)
-	if not onBuild then return AloneComparison.make(AloneChecks.of(AloneCheck.unshared), change: Option.none)
-	return AloneComparison.make(AloneChecks.of(AloneCheck.compared), change: alone())
-end 'comparedAlone'
+// aloneChecksOf is the check of a build of a case in the run corpus: onBuild is what the compile itself says it was made on
+// (CompileStart.onBuild).
+function aloneChecksOf(corpus CorpusOptions, onBuild bool) returns AloneChecks
+	if not corpus.comparesAlone then return AloneChecks.none()
+	return AloneChecks.of(AloneCheck.compared if onBuild else AloneCheck.unshared)
+end 'aloneChecksOf'
 
 // TestResult is the outcome of a test with what to say of it: what failed, or why an unsupported test is.
 type TestResult
@@ -609,11 +690,11 @@ function matchesAt(text String, at Count, needle String) returns bool
 end 'matchesAt'
 
 // findText is where needle first stands in text.
-function findText(text String, needle String) returns Option with Count
+function findText(text String, needle String) returns Count throws Miss
 	for at in 0 upto text.byteLength() 'scan'
-		if matchesAt(text, at: at, needle: needle) then return Option.some(at)
+		if matchesAt(text, at: at, needle: needle) then return at
 	end 'scan'
-	return Option.none
+	throw Miss.notFound
 end 'findText'
 
 // joinedBy is two texts with a separator between them, or the one that is not empty when the other is.
@@ -623,9 +704,9 @@ function joinedBy(first String, separator String, second String) returns String
 	return "{first}{separator}{second}"
 end 'joinedBy'
 
-// parseCount is the number that text writes in decimal digits, or none.
-function parseCount(text String) returns Option with Count
-	return Option.some(try Count.fromString(text) otherwise return Option.none)
+// parseCount is the number that text writes in decimal digits.
+function parseCount(text String) returns Count throws Miss
+	return try Count.fromString(text) otherwise throw Miss.notFound
 end 'parseCount'
 
 // withoutCarriageReturns is text with each CRLF made LF, and each lone CR too when loneToo is set.
@@ -657,10 +738,7 @@ end 'linesOfText'
 
 // directiveNumber is the number a directive's text holds, for the directive that file has on one of its lines.
 function directiveNumber(text String, file String, directive String) returns Count
-	return match consumes parseCount(trimSpace(text)) 'number'
-		some(n) gives n
-		none panic("test: {file}: malformed {directive}")
-	end 'number'
+	return try parseCount(trimSpace(text)) otherwise panic("test: {file}: malformed {directive}")
 end 'directiveNumber'
 
 function afterPrefix(line String, prefix String) returns borrowed String
@@ -702,7 +780,7 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 	end 'memory' else if line.startsWith(deadlineMsPrefix) 'deadline'
 		let n = directiveNumber(afterPrefix(line, prefix: deadlineMsPrefix), file: file, directive: "deadline-ms")
 		if n < 1 then panic("test: {file}: malformed deadline-ms: write a number of milliseconds")
-		expect.statedDeadlineMs = Option.some(n)
+		expect.statedDeadlineMs = StatedDeadline.within(n)
 	end 'deadline' else if line.startsWith(schedulesPrefix) 'schedules'
 		let n = directiveNumber(afterPrefix(line, prefix: schedulesPrefix), file: file, directive: "schedules")
 		if n < 1 then panic("test: {file}: malformed schedules: write a number of schedules from 1")
@@ -717,33 +795,31 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		expect.runsLong = true
 	end 'long' else if line.startsWith(unsupportedTargetsPrefix) 'targets'
 		let value = trimSpace(afterPrefix(line, prefix: unsupportedTargetsPrefix))
-		match consumes targetListFault(value) 'fault'
-			some(reason) then expect.refusals.push("{file}: {unsupportedTargetsPrefix} {reason}")
-			none then expect.unsupportedTargets = value.clone()
+		if try targetListFault(value) 'passed'
+			expect.unsupportedTargets = value.clone()
+		end 'passed' else (reason) 'fault'
+			expect.refusals.push("{file}: {unsupportedTargetsPrefix} {reason.message()}")
 		end 'fault'
 	end 'targets' else if line.startsWith(hostPrefix) 'host'
 		let value = trimSpace(afterPrefix(line, prefix: hostPrefix))
-		match hostCapabilityNamed(value) 'capability'
-			some(capability) then expect.hosts.push(capability)
-			none then panic("test: {file}: malformed host: {value} names no capability of a host: write one of {hostCapabilityValues()}")
-		end 'capability'
+		let capability = try hostCapabilityNamed(value) otherwise panic("test: {file}: malformed host: {value} names no capability of a host: write one of {hostCapabilityValues()}")
+		expect.hosts.push(capability)
 	end 'host' else if line.startsWith(networkPrefix) 'network'
-		match consumes Directive.network.valueFault(trimSpace(afterPrefix(line, prefix: networkPrefix))) 'fault'
-			some(reason) then expect.refusals.push("{file}: {reason}")
-			none then expect.reachesNetwork = true
+		if try Directive.network.valueFault(trimSpace(afterPrefix(line, prefix: networkPrefix))) 'passed'
+			expect.reachesNetwork = true
+		end 'passed' else (reason) 'fault'
+			expect.refusals.push("{file}: {reason.message()}")
 		end 'fault'
 	end 'network' else if line.startsWith(modelTargetPrefix) 'modelTarget'
 		applyModelTarget(expect, line: line, file: file)
 	end 'modelTarget' else if line.startsWith(modelGapPrefix) 'modelGap'
 		let value = trimSpace(afterPrefix(line, prefix: modelGapPrefix))
-		match consumes model.directiveKindNamed(value) 'kind'
-			some(kind) then expect.modelGap = Option.some(kind)
-			none then panic("test: {file}: malformed model-gap: {value} names no kind of gap: write one of {model.directiveKindNames()}")
-		end 'kind'
+		let kind = try model.directiveKindNamed(value) otherwise panic("test: {file}: malformed model-gap: {value} names no kind of gap: write one of {model.directiveKindNames()}")
+		expect.modelGap = StatedModelGap.said(kind)
 	end 'modelGap' else if line.startsWith(modelEndPrefix) 'modelEnd'
-		expect.modelEnd = Option.some(modelEndSaid(trimSpace(afterPrefix(line, prefix: modelEndPrefix)), file: file))
+		expect.modelEnd = StatedModelEnd.said(modelEndSaid(trimSpace(afterPrefix(line, prefix: modelEndPrefix)), file: file))
 	end 'modelEnd' else if line.startsWith(moveGapPrefix) 'moveGap'
-		expect.moveGap = Option.some(moveGapSaid(trimSpace(afterPrefix(line, prefix: moveGapPrefix)), file: file))
+		expect.moveGap = StatedMoveGap.said(moveGapSaid(trimSpace(afterPrefix(line, prefix: moveGapPrefix)), file: file))
 	end 'moveGap' else if line.startsWith(modelHarnessPrefix) 'modelHarness'
 		applyModelHarness(expect, line: line, file: file)
 	end 'modelHarness' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
@@ -786,7 +862,7 @@ function modelEndSaid(value String, file String) returns ModelEndSaid
 	if kind == modelEndCosts then return ModelEndSaid.costs
 	if kind.startsWith(forgesRawRacePrefix) 'forges'
 		let name = afterPrefix(kind, prefix: forgesRawRacePrefix)
-		if trimSpace(name) != "" and not findText(name, needle: " ").isSome() then return ModelEndSaid.forgesRawRace(name.clone())
+		if trimSpace(name) != "" and not name.contains(" ") then return ModelEndSaid.forgesRawRace(name.clone())
 	end 'forges'
 	panic("{malformedDirective(modelEndPrefix, file: file)}: {kind} names no kind of reason: {shape}")
 end 'modelEndSaid'
@@ -803,9 +879,7 @@ end 'kindShape'
 // kindWithReason is what the value of the directive prefix has before the colon that its reason follows. The caller says whether it is a kind.
 function kindWithReason(value String, prefix String, shape String, file String) returns String
 	let malformed = malformedDirective(prefix, file: file)
-	let found = findText(value, needle: ":")
-	if not found.isSome() then panic("{malformed}: {shape}")
-	let colon = found.unwrap()
+	let colon = try findText(value, needle: ":") otherwise panic("{malformed}: {shape}")
 	let kind = value.sliceBytes(0, endPos: colon).clone()
 	if trimSpace(value.sliceBytes(offsetBy(colon, by: 1), endPos: value.byteLength()).clone()).isEmpty() then panic("{malformed}: {shape}")
 	return kind
@@ -814,7 +888,7 @@ end 'kindWithReason'
 // mentionsConcurrency is whether a line has a word that every program that runs the scheduler has, or names a support file, whose own
 // lines may have one and which this does not read.
 function mentionsConcurrency(line String) returns bool
-	return project.namesSupportFile(line) or findText(line, needle: asyncWord).isSome() or findText(line, needle: sleepWord).isSome() or findText(line, needle: schedulerWord).isSome() or findText(line, needle: parallelWord).isSome() or findText(line, needle: spawnWord).isSome() or findText(line, needle: postWord).isSome() or findText(line, needle: notifyAfterWord).isSome() or findText(line, needle: timerWord).isSome()
+	return project.namesSupportFile(line) or line.contains(asyncWord) or line.contains(sleepWord) or line.contains(schedulerWord) or line.contains(parallelWord) or line.contains(spawnWord) or line.contains(postWord) or line.contains(notifyAfterWord) or line.contains(timerWord)
 end 'mentionsConcurrency'
 
 // readExpectation reads the directives of a program, a file or a project's directory, whose files are read in order: a project's
@@ -837,13 +911,12 @@ function readExpectation(program String, mutates errs diag.ErrorList) returns Ex
 	end 'unloaded'
 	var texts = ast.StringList.create(0)
 	for file in files 'files'
-		let text = readFirstText(file, errs: errs)
-		if not text.isSome() 'unreadable'
+		let text = try readFirstText(file, errs: errs) otherwise 'unreadable'
 			var unread = Expectation.new()
 			unread.isProject = isProject
 			return unread
 		end 'unreadable'
-		texts.push(text.unwrap())
+		texts.push(text)
 	end 'files'
 	return directivesOf(files, texts: texts, isProject: isProject)
 end 'readExpectation'
@@ -860,21 +933,21 @@ function directivesOf(consumes files ast.StringList, texts ast.StringList, isPro
 		let text = try texts.get(i) otherwise panic("test: a program's file has no text")
 		applyDirectives(expect, stdout: stdout, stdin: stdin, text: text, file: files.get(i))
 	end 'files'
-	if expect.modelEnd.isSome() and (expect.modelGap.isSome() or expect.modelHarness.isSome()) 'ends'
+	if expect.modelEnd.isSaid() and (expect.modelGap.isSaid() or expect.isHarness()) 'ends'
 		let file = try files.first() otherwise panic("test: a model end in a program without a file")
-		expect.refusals.push("{file}: {modelEndPrefix} beside {modelGapPrefix if expect.modelGap.isSome() else modelHarnessPrefix}: a run on the machine model has one end: remove one")
+		expect.refusals.push("{file}: {modelEndPrefix} beside {modelGapPrefix if expect.modelGap.isSaid() else modelHarnessPrefix}: a run on the machine model has one end: remove one")
 	end 'ends'
 	if expect.modelsWindows 'target'
 		let file = try files.first() otherwise panic("test: a model target in a program without a file")
 		if not CorpusImage.windows.runs(expect) 'unsupported'
 			expect.refusals.push("{file}: {modelTargetPrefix} {commandline.windowsModelTarget} conflicts with {unsupportedTargetsPrefix}: remove the target from one of them")
-		end 'unsupported' else if expect.windowsSteps.isSome() and (not expect.modelHarness.isSome() or not CorpusImage.linux.runs(expect)) 'steps'
+		end 'unsupported' else if expect.windowsSteps.isMeasured() and (not expect.isHarness() or not CorpusImage.linux.runs(expect)) 'steps'
 			expect.refusals.push("{file}: `{harnessStepsWord}` on {modelTargetPrefix} needs a harness on both images. Give a single image its steps on {modelHarnessPrefix}")
 		end 'steps'
 	end 'target'
-	if expect.refusals.isEmpty() and (expect.modelGap.isSome() or expect.modelEnd.isSome()) and modelImagesRunning(expect).isEmpty() 'unjudged'
+	if expect.refusals.isEmpty() and (expect.modelGap.isSaid() or expect.modelEnd.isSaid()) and modelImagesRunning(expect).isEmpty() 'unjudged'
 		let file = try files.first() otherwise panic("test: a directive of a model run in a program without a file")
-		expect.refusals.push("{file}: {modelGapPrefix if expect.modelGap.isSome() else modelEndPrefix} in a program that no image of the machine model runs, so nothing judges it: remove the line")
+		expect.refusals.push("{file}: {modelGapPrefix if expect.modelGap.isSaid() else modelEndPrefix} in a program that no image of the machine model runs, so nothing judges it: remove the line")
 	end 'unjudged'
 	expect.stdout = String.from(stdout)
 	expect.stdin = String.from(stdin)
@@ -921,16 +994,13 @@ end 'CorpusTargets'
 // one of the projects of its modules, whose directives are those of every file of the project.
 function isCorpusCase(home ast.Home, path String) returns bool
 	return match home.tests 'tests'
-		some(tests) gives isCaseBelow(tests, path: path)
-		none gives false
+		located(tests) gives isCaseBelow(tests, path: path)
+		absent gives false
 	end 'tests'
 end 'isCorpusCase'
 
 function isCaseBelow(tests String, path String) returns bool
-	let rest = match consumes project.placeBelow(path, dir: tests) 'below'
-		some(found) gives found
-		none gives ""
-	end 'below'
+	let rest = try project.placeBelow(path, dir: tests) otherwise return false
 	if rest.isEmpty() then return false
 	if not project.isDirectoryPath(path) then return true
 	let names = FilePath.toSlash(rest).split("/")
@@ -1013,7 +1083,7 @@ end 'ownRole'
 // the way that cannot be listed is gone into, so that the walk of the corpus refuses it (collectCorpus).
 function directoryRole(dir String, root String) returns DirectoryRole
 	if dir == root then return DirectoryRole.programs
-	if not project.placeBelow(dir, dir: root).isSome() then panic("test: {dir} is not within the corpus {root}")
+	if not project.liesBelow(dir, dir: root) then panic("test: {dir} is not within the corpus {root}")
 	let outer = directoryRole(project.parentDir(dir), root: root)
 	if outer != DirectoryRole.programs then return outer
 	return ownRole(dir, root: root, walked: project.isWalked(dir, isGiven: false), holdsProjectFile: holdsProjectFile(dir))
@@ -1034,7 +1104,7 @@ function collectCorpus(dir String, root String, role DirectoryRole, includesBenc
 	for listed in project.listedUnder(dir, given: dir, walk: walk, errs: errs) 'listed'
 		var held = role
 		var projects = role == DirectoryRole.projects
-		if listed.above.isSome() 'below'
+		if listed.above.isUnder() 'below'
 			let at = aboveOf(listed)
 			held = try roles.get(at) otherwise panic("test: the walk listed {listed.path} below no directory it listed")
 			projects = false
@@ -1067,8 +1137,8 @@ end 'corpusProgramsOf'
 
 function aboveOf(listed project.ListedDirectory) returns Count
 	return match listed.above 'above'
-		some(at) gives at
-		none panic("test: the root of a walk has no directory above it")
+		under(at) gives at
+		root panic("test: the root of a walk has no directory above it")
 	end 'above'
 end 'aboveOf'
 
@@ -1088,6 +1158,12 @@ end 'isCorpusProgram'
 // schedule, and the gate runs the corpus under three worker counts, so a few runs each are enough there, while a soak asks for
 // hundreds.
 let behaviourRuns = 2 as Count
+
+// RunCompiler is the run's copy of the compiler (checkout.compilerOfRun), which a run that starts none has not made.
+union RunCompiler
+	uncopied
+	copied(path String)
+end 'RunCompiler'
 
 // CorpusOptions are how a run of the corpus goes. A run with behavioursOnly runs only the programs that schedule
 // behaviours, and only natively: it is the run under another worker count, which the environment of the runner sets for
@@ -1146,27 +1222,26 @@ type CorpusOptions
 	var sanitizedDirectory as String
 	// deadlineMs is the deadline of every case's executable that the run was given (commandline.deadlineMsFlag), which runDeadlineMs
 	// takes in place of the one the executable's link calls for.
-	var deadlineMs as Option with Count
+	var deadlineMs as StatedDeadline
 	// honours is what the run can honour of what its cases ask for: the cases that reach a real external
 	// host (commandline.networkFlag), which a run leaves out by default, and the capabilities of the host that the run found.
 	var honours as RunHonours
 	// base is the options of the run's compiles, with none of their own: where the compiler's runtime and library are, which
 	// every program of the run is compiled with (ast.Home), and the process's registry (Options.blank).
 	var base as Options
-	// compiler is the run's copy of the compiler (checkout.compilerOfRun), which its command cases run (runBuildCase); none in a
-	// run that has none.
-	var compiler as Option with String
+	// compiler is what the run's command cases run (runBuildCase).
+	var compiler as RunCompiler
 	// scheduled is the directory of commandline.scheduledDirFlag, and whether the run keeps executables there or runs those it holds.
 	var scheduled as ScheduledDir
 	// worker is the file of commandline.corpusWorkerFlag, which makes the run the worker of another (workers.maxon).
-	var worker as Option with String
+	var worker as WorkerName
 	// shard is the part of the cases of its paths that the run takes (commandline.shardFlag).
 	var shard as SuiteShard
-	// progressFile is where a run of the spec tests writes how far it is (takenTestProgressFile), none where none asked.
-	var progressFile as Option with String
+	// progressFile is where a run of the spec tests writes how far it is.
+	var progressFile as ProgressFile
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, progressFile: Option.none, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, unshared: false, comparesAlone: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, moveCountFile: "", pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole()}
+		return CorpusOptions{base: base, progressFile: ProgressFile.quiet, compiler: RunCompiler.uncopied, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, unshared: false, comparesAlone: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, moveCountFile: "", pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: StatedDeadline.unstated, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: WorkerName.omitted, shard: SuiteShard.whole()}
 	end 'new'
 
 	// programAssignments are the assignments (NAME=VALUE) that the run makes for each executable of one program alone. With
@@ -1178,8 +1253,9 @@ type CorpusOptions
 			if everyCheck then every = 1
 			assignments.push("{ir.moveStacksVariable}={every}")
 			if not moveCountFile.isEmpty() 'counted'
-				let counts = programPath(moveCountFile, runner: runner)
-				if counts.isSome() then assignments.push("{ir.moveCountFileVariable}={counts.unwrap()}")
+				if let counts = try programPath(moveCountFile, runner: runner) 'counts'
+					assignments.push("{ir.moveCountFileVariable}={counts}")
+				end 'counts'
 			end 'counted'
 		end 'moves'
 		return assignments
@@ -1215,7 +1291,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var corpusFlags = false
 	var resultsPathless = false
 	var executables = 0 as Count
-	var scheduledDir = Option.none as Option with String
+	var scheduledDir = ""
 	var paths = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		if rest.get(i).startsWith(commandline.executablesFlag) 'executables'
@@ -1230,7 +1306,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				printError("test: {commandline.scheduledDirFlag} takes a directory\n")
 				return refused
 			end 'unnamed'
-			scheduledDir = Option.some(dir.clone())
+			scheduledDir = dir.clone()
 			corpusFlags = true
 		end 'scheduledDir' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
 			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
@@ -1280,7 +1356,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				printError("test: {commandline.deadlineMsFlag} takes a number of milliseconds from 1\n")
 				return refused
 			end 'malformed'
-			corpus.deadlineMs = Option.some(deadlineMs)
+			corpus.deadlineMs = StatedDeadline.within(deadlineMs)
 		end 'deadline' else if rest.get(i) == commandline.networkFlag 'network'
 			corpus.honours.includesNetwork = true
 		end 'network' else if rest.get(i).startsWith(commandline.repeatFlag) 'repeat'
@@ -1322,26 +1398,20 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			let pattern = afterPrefix(rest.get(i), prefix: commandline.filterFlag)
 			options.filters.push(pattern.clone())
 		end 'filter' else if rest.get(i).startsWith(commandline.shardFlag) 'shard'
-			match consumes parseShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag)) 'part'
-				some(value) then options.shard = value
-				none then return refusedShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag), command: command)
-			end 'part'
+			options.shard = try parseShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag)) otherwise return refusedShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag), command: command)
 		end 'shard' else 'positional'
 			paths.push(rest.get(i).clone())
 		end 'positional'
 	end 'arguments'
-	if mode == TestMode.specs and paths.count() == 0 'nearest'
-		let nearest = given.home.specs.clone()
-		if not nearest.isSome() 'none'
-			printError("{commandline.specTestCommandName}: no directory of spec tests: name one, or run the compiler from a checkout that has specs\n")
-			return refused
-		end 'none'
-		paths.push(nearest.unwrap())
+	if mode == TestMode.specs and not supplyTestPaths(paths, nearest: given.home.specs) 'nearest'
+		printError("{command}: no directory of spec tests: name one, or run the compiler from a checkout that has specs\n")
+		return refused
 	end 'nearest'
 	for path in paths 'paths'
 		if mode == TestMode.specs and endsWith(path, suffix: specExtension) 'specName'
-			let fault = validateSpecName(path, display: ast.lastComponent(path))
-			if fault.isSome() then return refusedSpec(fault.unwrap())
+			try validateSpecName(path, display: ast.lastComponent(path)) otherwise (fault) 'refused'
+				return refusedSpec(fault.message())
+			end 'refused'
 		end 'specName'
 		if not project.isOnDisk(path) 'missing'
 			printError("{command}: no such file or directory: {path}\n")
@@ -1385,8 +1455,9 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'noRunner'
 		// The pins name the tier the target's programs run, which a failure's line repeats to run it again (HashPins.runningOn).
 		// A choice that is still to be made is WSL's, on the host's processor, whose tier is the host's as the pins have it.
-		let standing = choice.runner()
-		if standing.isSome() then corpus.pins = corpus.pins.runningOn(standing.unwrap())
+		if let standing = try choice.runner() 'standing'
+			corpus.pins = corpus.pins.runningOn(standing)
+		end 'standing'
 		corpus.choice = choice
 	end 'runner'
 	corpus.sanitizes = given.runtimeSwitches.sanitizes
@@ -1424,24 +1495,27 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	end 'specs'
 	corpus.verbose = options.verbose
 	corpus.shard = options.shard.clone()
-	if scheduledDir.isSome() 'scheduled'
+	if not scheduledDir.isEmpty() 'scheduled'
 		if corpus.compilesOnly 'compileOnlyScheduled'
 			printError("{command}: {commandline.scheduledDirFlag} holds the executables of programs that run, and {commandline.compileOnlyFlag} runs none: give one\n")
 			return refused
 		end 'compileOnlyScheduled'
-		let dir = scheduledDir.unwrap()
-		corpus.scheduled = ScheduledDir.runs(dir.clone(), kept: KeptCases.new()) if corpus.behavioursOnly else ScheduledDir.keeps(dir.clone())
+		corpus.scheduled = ScheduledDir.runs(scheduledDir.clone(), kept: KeptCases.new()) if corpus.behavioursOnly else ScheduledDir.keeps(scheduledDir.clone())
 	end 'scheduled'
-	if paths.count() == 0 'nearest'
-		let nearest = given.home.tests.clone()
-		if not nearest.isSome() 'none'
-			printError("{command}: no directory of tests: name one, or run the compiler from a checkout that has tests\n")
-			return refused
-		end 'none'
-		paths.push(nearest.unwrap())
-	end 'nearest'
+	if not supplyTestPaths(paths, nearest: given.home.tests) then return refusedCorpus(missingTests)
 	return try runMode(mode, paths: paths, specs: options, corpus: corpus, width: width)
 end 'testCommand'
+
+let missingTests = "no directory of tests: name one, or run the compiler from a checkout that has tests"
+
+function supplyTestPaths(mutates paths ast.StringList, nearest ast.HomePath) returns bool
+	if not paths.isEmpty() then return true
+	match nearest 'path'
+		located(dir) then paths.push(dir.clone())
+		absent then return false
+	end 'path'
+	return true
+end 'supplyTestPaths'
 
 // runMode runs what the command line asks: the spec tests at the one path, or the programs of the corpus that the paths take.
 function runMode(mode TestMode, paths ast.StringList, specs SpecOptions, corpus CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
@@ -1449,19 +1523,12 @@ function runMode(mode TestMode, paths ast.StringList, specs SpecOptions, corpus 
 	return try runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: specs, compiling: corpus, width: width)
 end 'runMode'
 
-// corpusRootOf is the directory of tests that holds the program at file, the nearest one up from it.
-function corpusRootOf(file String) returns Option with String
-	return project.corpusRootAtOrAbove(project.parentDir(file))
-end 'corpusRootOf'
-
 // corpusRootOfDirectory is the root of the corpus that a run of the directory dir is a part of: the directory of tests at or above
 // it, so that the jobs of dir are the ones the whole corpus has there (the projects of tests/modules among them), under the same
 // names and tiers. A directory under no directory of tests is a root itself, and so is one under the benchmarks or a left-out
 // directory, which the corpus leaves out, so that they can be named.
 function corpusRootOfDirectory(dir String) returns String
-	let holder = project.corpusRootAtOrAbove(dir)
-	if not holder.isSome() then return dir.clone()
-	let root = holder.unwrap()
+	let root = try project.corpusRootAtOrAbove(dir) otherwise return dir.clone()
 	match directoryRole(dir, root: root) 'role'
 		benchmarks or
 		leftOut then return dir.clone()
@@ -1472,14 +1539,14 @@ function corpusRootOfDirectory(dir String) returns String
 	end 'role'
 end 'corpusRootOfDirectory'
 
-function refusalOfRole(dir String, role DirectoryRole) returns Option with String
+function refusalOfRole(dir String, role DirectoryRole) throws RunFault
 	match role 'role'
 		programs or
 		projects or
 		benchmarks or
-		leftOut then return Option.none
-		support then return Option.some("{dir} is of the support files, which the programs of the corpus are compiled with and are no programs of it")
-		ownProject then return Option.some("{dir} is part of a project, whose files are no programs of the corpus; run its tests with `maxon {commandline.testCommandName} <the directory of its project file>`")
+		leftOut then return
+		support then throw RunFault.failed("{dir} is of the support files, which the programs of the corpus are compiled with and are no programs of it")
+		ownProject then throw RunFault.failed("{dir} is part of a project, whose files are no programs of the corpus; run its tests with `maxon {commandline.testCommandName} <the directory of its project file>`")
 	end 'role'
 end 'refusalOfRole'
 
@@ -1488,7 +1555,7 @@ end 'refusalOfRole'
 function filesWithin(files ast.StringList, dir String, mutates places project.Places) returns ast.StringList
 	var kept = ast.StringList.create(0)
 	for i in 0 upto files.count() 'each'
-		if places.placeBelow(files.get(i), dir: dir).isSome() then kept.push(files.get(i).clone())
+		if places.liesBelow(files.get(i), dir: dir) then kept.push(files.get(i).clone())
 	end 'each'
 	return kept
 end 'filesWithin'
@@ -1608,13 +1675,12 @@ function corpusEntriesOf(paths ast.StringList, shard SuiteShard) returns CorpusE
 		if isDirectory 'directory'
 			root = corpusRootOfDirectory(given)
 		end 'directory' else 'program'
-			let holder = corpusRootOf(given)
-			if not holder.isSome() then return CorpusEntriesRead.refused("{given} is under no directory called {project.testsDirName}")
-			root = holder.unwrap()
+			root = try project.corpusRootAtOrAbove(project.parentDir(given)) otherwise return CorpusEntriesRead.refused("{given} is under no directory called {project.testsDirName}")
 		end 'program'
 		let held = given.clone() if isDirectory else project.parentDir(given)
-		let refusal = refusalOfRole(given, role: collection.roleOf(held, root: root))
-		if refusal.isSome() then return CorpusEntriesRead.refused(refusal.unwrap())
+		try refusalOfRole(given, role: collection.roleOf(held, root: root)) otherwise (refusal) 'refused'
+			return CorpusEntriesRead.refused(refusal.message())
+		end 'refused'
 		if not isDirectory 'single'
 			collection.take(given, root: root, isNamed: true)
 			continue 'paths'
@@ -1635,7 +1701,7 @@ end 'corpusEntriesOf'
 // A program that is run by hand (runsManualDirective) runs when its own path is given, or with commandline.manualFlag; a run
 // leaves any other out, and the summary names it.
 function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
-	if not options.worker.isSome() and options.base.commandLine.count() > 0 then return try superviseCorpus(options)
+	if not options.worker.isNamed() and options.base.commandLine.count() > 0 then return try superviseCorpus(options)
 	var taken as CorpusEntries
 	match consumes corpusEntriesOf(paths, shard: options.shard) 'read'
 		entries(value) then taken = value
@@ -1686,32 +1752,40 @@ function corpusScratch(options CorpusOptions) returns Scratch throws ast.OutputR
 	return try Scratch.make(options.base.scratches, store: options.base.store, kind: "test", suffix: executableExtension(options.target))
 end 'corpusScratch'
 
+// readiedDirectory makes the directory that a run is to keep executables in, and throws why it cannot.
+function readiedDirectory(scheduled ScheduledDir) throws RunFault
+	match scheduled 'scheduled'
+		keeps(dir) then try emptyScheduledDirectory(dir)
+		none or
+		runs then return
+	end 'scheduled'
+end 'readiedDirectory'
+
 // superviseCorpus runs the corpus in workers (supervised), which read, compile and run it, so this run prepares nothing
 // that a compile needs.
 function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.OutputRefusal
 	// The directory is emptied before a worker writes in it.
-	var unready = Option.none as Option with String
-	match options.scheduled 'scheduled'
-		keeps(dir) then unready = emptyScheduledDirectory(dir)
-		none or
-		runs then break
-	end 'scheduled'
-	if unready.isSome() then return refusedCorpus(unready.unwrap())
+	try readiedDirectory(options.scheduled) otherwise (unready) 'unready'
+		return refusedCorpus(unready.message())
+	end 'unready'
 	let runScratch = try corpusScratch(options)
 	var settings = toolchild.ChildSettings.create(0)
 	var counted = options.clone()
 	if counted.stackMoves > 0 then counted.moveCountFile = tellMoveCountFile(runScratch, settings: settings)
 	let code = supervised(TestRun.corpus(counted, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
-	let unrecorded = writeScheduledRecord(options)
-	if unrecorded.isSome() then return refusedCorpus(unrecorded.unwrap())
+	try writeScheduledRecord(options) otherwise (unrecorded) 'refused'
+		return refusedCorpus(unrecorded.message())
+	end 'refused'
 	return code
 end 'superviseCorpus'
 
 // runSelected compiles and runs the jobs that the selection of a worker takes, of the jobs of the whole run, and reports each to
 // the run that started it.
 function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
-	if not options.worker.isSome() then panic("corpus: a run that no command line made has no worker to run its programs")
-	let selection = options.worker.clone().unwrap()
+	let selection = match options.worker 'worker'
+		named(file) gives file.clone()
+		omitted panic("corpus: a run that no command line made has no worker to run its programs")
+	end 'worker'
 	var told = WorkerSelection.new()
 	match consumes workerSelection(selection, names: jobNames(jobs), changed: corpusChanged) 'selection'
 		read(value) then told = value
@@ -1728,10 +1802,9 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	corpus.takeRunner(shared, dir: runScratch.directory)
 	corpus.moveCountFile = toldMoveCountFile(told)
 	corpus.honours = try probedHonours(corpus, jobs: selected, shared: shared)
-	let unready = takeScheduled(corpus, jobs: selected, wholeRun: wholeRun)
-	if unready.isSome() 'refused'
+	try takeScheduled(corpus, jobs: selected, wholeRun: wholeRun) otherwise (unready) 'refused'
 		_ = runScratch.finish()
-		return refusedCorpus(unready.unwrap())
+		return refusedCorpus(unready.message())
 	end 'refused'
 	// A worker runs from the run's own copy of the compiler, which nothing writes while the run goes on.
 	if holdsBuildCase(selected) 'builds'
@@ -1739,7 +1812,7 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 			_ = runScratch.finish()
 			return refusedCorpus(checkout.imageGoneText.clone())
 		end 'gone'
-		corpus.compiler = Option.some(own.path.clone())
+		corpus.compiler = RunCompiler.copied(own.path.clone())
 	end 'builds'
 	var sanitized = SharedRuntime.none(options.base.scratches)
 	if options.sanitizes or holdsFreeLog(selected) then sanitized = corpusRuntime(corpus, jobs: jobs, build: CorpusBuild.sanitized, errs: errs)
@@ -1754,27 +1827,22 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	return runJobs(runtimes, jobs: selected, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: reports, tally: Tally.reported)
 end 'runSelected'
 
-// takeScheduled readies a worker that runs the executables of a directory, or is why it cannot. wholeRun is whether the worker
+// takeScheduled readies a worker that runs the executables of a directory, or throws why it cannot. wholeRun is whether the worker
 // has the jobs of the whole run, which the directory is held to; a directory to keep executables in needs nothing of a worker.
-function takeScheduled(mutates options CorpusOptions, jobs Jobs, wholeRun bool) returns Option with String
+function takeScheduled(mutates options CorpusOptions, jobs Jobs, wholeRun bool) throws RunFault
 	match consumes options.scheduled.clone() 'scheduled'
 		none or
-		keeps then return Option.none
-		runs(dir, _) then return takeKeptCases(options, jobs: jobs, dir: dir, wholeRun: wholeRun)
+		keeps then return
+		runs(dir, _) then try takeKeptCases(options, jobs: jobs, dir: dir, wholeRun: wholeRun)
 	end 'scheduled'
 end 'takeScheduled'
 
-// takeKeptCases gives the run the programs that dir holds, or is why it cannot run them.
-function takeKeptCases(mutates options CorpusOptions, jobs Jobs, dir String, wholeRun bool) returns Option with String
+// takeKeptCases gives the run the programs that dir holds, or throws why it cannot run them.
+function takeKeptCases(mutates options CorpusOptions, jobs Jobs, dir String, wholeRun bool) throws RunFault
 	var kept = KeptCases.new()
-	let unread = readKeptCases(dir, options: options, kept: kept)
-	if unread.isSome() then return unread
-	if wholeRun 'held'
-		let differs = keptDifference(jobs, kept: kept, options: options)
-		if differs.isSome() then return differs
-	end 'held'
+	try readKeptCases(dir, options: options, kept: kept)
+	if wholeRun then try keptDifference(jobs, kept: kept, options: options)
 	options.scheduled = ScheduledDir.runs(dir.clone(), kept: kept)
-	return Option.none
 end 'takeKeptCases'
 
 function refusedCorpus(reason String) returns ExitCode
@@ -1928,35 +1996,36 @@ function corpusCases(options Options, jobs Jobs, build CorpusBuild, corpus Corpu
 			corpus(value) gives value.clone()
 			spec(_) panic("test: a spec test in a run of the corpus")
 		end 'job'
-		match corpusCompile(program, build: build, given: options, corpus: held) 'compiles'
-			some(compiled) then cases.push(compiled.clone())
-			none then break
+		if let compiled = try corpusCompile(program, build: build, given: options, corpus: held) 'compiles'
+			cases.push(compiled.clone())
 		end 'compiles'
 	end 'jobs'
 	return cases
 end 'corpusCases'
 
 // corpusCompile is the options of the compile that the run corpus makes of build of the program of job on a runtime whose options given
-// is, or none where it makes none: what plans the run's builds, the compile itself and the one it is compared with all take them from here.
+// is. It throws where it makes none for the job. What plans the run's builds, the compile itself and the one it is compared with all take them from here.
 // A program that --repeat runs again is compiled for its first copy alone.
-function corpusCompile(job CorpusJob, build CorpusBuild, given Options, corpus CorpusOptions) returns Option with Options
-	if job.leftOut or job.byHand or job.copying.copy != 1 then return Option.none
-	return match consumes stagingOf(job, options: corpus) 'staging'
-		refused(_) gives Option.none
-		unsupported(_) gives Option.none
-		skippedForRunOrHost(_) gives Option.none
+function corpusCompile(job CorpusJob, build CorpusBuild, given Options, corpus CorpusOptions) returns Options throws Miss
+	if job.leftOut or job.byHand or job.copying.copy != 1 then throw Miss.notFound
+	match consumes stagingOf(job, options: corpus) 'staging'
+		refused(_) then throw Miss.notFound
+		unsupported(_) then throw Miss.notFound
+		skippedForRunOrHost(_) then throw Miss.notFound
 		fixCase or
-		command gives Option.none
-		modelled gives Option.some(modelOptions(modelGiven(corpus), expect: job.expect, target: job.expect.image.modelTarget())) if build == CorpusBuild.judged else Option.none
-		compiles gives compiledProgramOptions(job.expect, build: build, given: given, corpus: corpus)
+		command then throw Miss.notFound
+		modelled then break
+		compiles then return try compiledProgramOptions(job.expect, build: build, given: given, corpus: corpus)
 	end 'staging'
+	if build != CorpusBuild.judged then throw Miss.notFound
+	return modelOptions(modelGiven(corpus), expect: job.expect, target: job.expect.image.modelTarget())
 end 'corpusCompile'
 
 // compiledProgramOptions is corpusCompile of a program that is compiled for the run's target, a test of the runtime too, which has the
 // judged build alone, and none of any where the run runs the executables that another kept.
-function compiledProgramOptions(expect Expectation, build CorpusBuild, given Options, corpus CorpusOptions) returns Option with Options
-	if corpus.scheduled.runsKept() or not build.makes(expect, corpus: corpus) then return Option.none
-	return Option.some(runtimeTestOptions(given, expect: expect, corpus: corpus) if expect.runtimeTier else programOptions(given, expect: expect, corpus: corpus))
+function compiledProgramOptions(expect Expectation, build CorpusBuild, given Options, corpus CorpusOptions) returns Options throws Miss
+	if corpus.scheduled.runsKept() or not build.makes(expect, corpus: corpus) then throw Miss.notFound
+	return runtimeTestOptions(given, expect: expect, corpus: corpus) if expect.runtimeTier else programOptions(given, expect: expect, corpus: corpus)
 end 'compiledProgramOptions'
 
 // CaseCompile is a compile of a case of a test runner: its program and the options it is compiled with, on shared.
@@ -1969,13 +2038,11 @@ type CaseCompile
 		return CaseCompile{shared: shared.clone(), source: source, options: options}
 	end 'make'
 
-	// ofCorpus is the compile that the run corpus makes of build of the program of job on shared, or none where it makes none.
-	static function ofCorpus(shared SharedRuntime, job CorpusJob, build CorpusBuild, corpus CorpusOptions) returns Option with CaseCompile
+	// ofCorpus is the compile that the run corpus makes of build of the program of job on shared, where it makes one.
+	static function ofCorpus(shared SharedRuntime, job CorpusJob, build CorpusBuild, corpus CorpusOptions) returns CaseCompile throws Miss
 		let source = ProgramSource.runtimeTest(job.file.clone()) if job.expect.runtimeTier else ProgramSource.stored(job.file.clone())
-		return match consumes corpusCompile(job, build: build, given: shared.blankOptions(), corpus: corpus) 'compiles'
-			some(options) gives Option.some(CaseCompile.make(shared, source: source, options: options))
-			none gives Option.none
-		end 'compiles'
+		let options = try corpusCompile(job, build: build, given: shared.blankOptions(), corpus: corpus)
+		return CaseCompile.make(shared, source: source, options: options)
 	end 'ofCorpus'
 
 	// at makes the executable at output, with its errors, sorted, in errs, so that a test that expects an error the generate stage
@@ -1986,17 +2053,22 @@ type CaseCompile
 		return compiled
 	end 'at'
 
-	// changeBeside is how the build of kind that this compile makes beside the one at exe, which says said, differs from it, or none.
-	function changeBeside(exe String, kind BuildKind, said BuildText) returns Option with String
+	// changeBeside makes the build of kind beside the one at exe, which says said, and throws how it differs from it.
+	function changeBeside(exe String, kind BuildKind, said BuildText) throws BuildDifference
 		let other = OtherBuild.beside(kind, exe: exe, scratches: shared.scratches)
 		var errs = diag.ErrorList.create(0)
 		let again = self.at(other.exe, errs: errs, alone: kind == BuildKind.alone)
-		return other.change(exe, said: said, again: BuildText.of(again, errs: errs))
+		try other.change(exe, said: said, again: BuildText.of(again, errs: errs))
 	end 'changeBeside'
 
 	// compared is the check of built, which this compile made at exe with errs, in the run corpus, and its comparison with the build alone.
 	function compared(corpus CorpusOptions, exe String, built CompiledProgram, errs diag.ErrorList) returns AloneComparison
-		return comparedAlone(corpus, onBuild: built.onBuild, alone: function() gives changeBeside(exe, kind: BuildKind.alone, said: BuildText.of(built, errs: errs)))
+		let checks = aloneChecksOf(corpus, onBuild: built.onBuild)
+		if not checks.compares() then return AloneComparison.make(checks, change: AloneChange.unchanged)
+		try self.changeBeside(exe, kind: BuildKind.alone, said: BuildText.of(built, errs: errs)) otherwise (difference) 'changed'
+			return AloneComparison.make(checks, change: AloneChange.changed(difference.message()))
+		end 'changed'
+		return AloneComparison.make(checks, change: AloneChange.unchanged)
 	end 'compared'
 end 'CaseCompile'
 
@@ -2037,12 +2109,14 @@ function stagingOf(job CorpusJob, options CorpusOptions) returns Staging
 	if job.expect.refusals.count() > 0 then return Staging.refused(job.expect.refusals.joined(separator: newlineText))
 	if job.expect.image != CorpusImage.native then return Staging.modelled
 	// Before the target's skip: a program that lacks a capability is named as skipped for the host whatever its targets are.
-	let lacked = options.honours.hostSkipOf(job.expect.hosts)
-	if lacked.isSome() then return Staging.skippedForRunOrHost(lacked.unwrap())
+	try options.honours.hostSkipOf(job.expect.hosts) otherwise (lacked) 'refused'
+		return Staging.skippedForRunOrHost(lacked.message())
+	end 'refused'
 	if not corpusRunsOn(job.expect, target: options.target) then return Staging.unsupported("unsupported on {options.target.name()}")
 	if job.expect.reachesNetwork 'reaches'
-		let offline = options.honours.networkSkip()
-		if offline.isSome() then return Staging.skippedForRunOrHost(offline.unwrap())
+		try options.honours.networkSkip() otherwise (offline) 'refused'
+			return Staging.skippedForRunOrHost(offline.message())
+		end 'refused'
 	end 'reaches'
 	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'
 		return Staging.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}")
@@ -2069,26 +2143,31 @@ function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe Stri
 		none or
 		keeps then break
 	end 'scheduled'
-	return match consumes CaseCompile.ofCorpus(runtimes.shared, job: job, build: CorpusBuild.judged, corpus: options) 'judged'
-		some(compile) gives stageCompile(compile, runtimes: runtimes, job: job, index: index, exe: exe, options: options)
-		none gives panic("test: the run compiles {job.name} and judges no build of it")
-	end 'judged'
+	let compile = try CaseCompile.ofCorpus(runtimes.shared, job: job, build: CorpusBuild.judged, corpus: options) otherwise panic("test: the run compiles {job.name} and judges no build of it")
+	return stageCompile(compile, runtimes: runtimes, job: job, index: index, exe: exe, options: options)
 end 'stageProgram'
 
 // stageCompile is stageProgram of a program that the run compiles, by compile.
 function stageCompile(compile CaseCompile, runtimes RunRuntimes, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
 	var errs = diag.ErrorList.create(0)
 	let built = compile.at(exe, errs: errs)
-	var change = Option.none as Option with String
+	var change = AloneChange.unchanged
 	if options.comparesDebugInfo and errs.count() == 0 'compared'
-		change = match consumes CaseCompile.ofCorpus(runtimes.described, job: job, build: CorpusBuild.described, corpus: options) 'described'
-			some(described) gives described.changeBeside(exe, kind: BuildKind.withDebugInfo, said: BuildText.of(built, errs: errs))
-			none gives Option.none
+		if let described = try CaseCompile.ofCorpus(runtimes.described, job: job, build: CorpusBuild.described, corpus: options) 'described'
+			try described.changeBeside(exe, kind: BuildKind.withDebugInfo, said: BuildText.of(built, errs: errs)) otherwise (difference) 'changed'
+				change = AloneChange.changed(difference.message())
+			end 'changed'
 		end 'described'
 	end 'compared'
 	let alone = compile.compared(options, exe: exe, built: built, errs: errs)
-	if not change.isSome() then change = alone.change.clone()
-	if change.isSome() then return stagedChecked(doneBuilt(TestResult.failed(change.unwrap()), exe: exe, built: errs.count() == 0, debugInfo: options.base.debugInfo), checks: alone.checks)
+	let first = match consumes change 'first'
+		changed(what) gives AloneChange.changed(what)
+		unchanged gives alone.change.clone()
+	end 'first'
+	match consumes first 'change'
+		changed(what) then return stagedChecked(doneBuilt(TestResult.failed(what), exe: exe, built: errs.count() == 0, debugInfo: options.base.debugInfo), checks: alone.checks)
+		unchanged then break
+	end 'change'
 	return stagedChecked(checkTest(job.expect, file: job.file, compiled: built, errs: errs, index: index, serial: job.serial, exe: exe, options: options), checks: alone.checks)
 end 'stageCompile'
 
@@ -2098,6 +2177,17 @@ enum BuildKind
 	withDebugInfo
 	alone
 end 'BuildKind'
+
+// BuildDifference is what two builds of one program differ in.
+union BuildDifference implements Error
+	differs(what String)
+
+	function message() returns String
+		return match self 'difference'
+			differs(what) gives what.clone()
+		end 'difference'
+	end 'message'
+end 'BuildDifference'
 
 // LoweredModule is what the interpreter runs of one module of a build: the module's path, whether it is one of the standard
 // library's rather than the program's, and the text of each of its functions, which its first line names by link name.
@@ -2113,15 +2203,14 @@ type LoweredModule
 		return LoweredModule{path: path, library: library, functions: functions, defines: ast.StringList.create(0), calls: ast.StringList.create(0)}
 	end 'make'
 
-	// differenceOfFunctions is the first function that this module and other, of another build, do not both lower with one text,
-	// or none.
-	function differenceOfFunctions(other LoweredModule) returns Option with String
+	// differenceOfFunctions throws the first function that this module and other, of another build, do not both lower with one text.
+	function differenceOfFunctions(other LoweredModule) throws BuildDifference
 		for (i, text) in functions.enumerated() 'functions'
-			let again = try other.functions.get(i as Count) otherwise return Option.some("{path} lowers '{functionLineOf(text)}' in the shared check alone")
-			if text != again then return Option.some("{path} lowers '{functionLineOf(text)}' and '{functionLineOf(again)}' differently\n--- shared\n{text}\n--- alone\n{again}")
+			let again = try other.functions.get(i as Count) otherwise throw BuildDifference.differs("{path} lowers '{functionLineOf(text)}' in the shared check alone")
+			if text != again then throw BuildDifference.differs("{path} lowers '{functionLineOf(text)}' and '{functionLineOf(again)}' differently\n--- shared\n{text}\n--- alone\n{again}")
 		end 'functions'
-		let extra = try other.functions.get(functions.count()) otherwise return Option.none
-		return Option.some("{path} lowers '{functionLineOf(extra)}' in the check alone only")
+		let extra = try other.functions.get(functions.count()) otherwise return
+		throw BuildDifference.differs("{path} lowers '{functionLineOf(extra)}' in the check alone only")
 	end 'differenceOfFunctions'
 end 'LoweredModule'
 
@@ -2131,8 +2220,8 @@ typealias LoweredModules = Array with LoweredModule
 // (interp.namedCallee) and the methods of the tables that it builds.
 function addNamed(f ir.IrFunction, p ast.Project, mutates names ast.StringList)
 	for x in f.instrs 'instrs'
-		let callee = interp.namedCallee(f, x: x)
-		if callee != ast.noFunc then names.push(ast.funcLinkName(p, fid: callee))
+		let callee = try interp.namedCallee(f, x: x) otherwise continue 'instrs'
+		names.push(ast.funcLinkName(p, fid: callee))
 	end 'instrs'
 	for i in 0 upto f.tables.count() 'tables'
 		for method in f.tables.get(i).methods 'methods'
@@ -2187,20 +2276,18 @@ type BuildText
 		return said
 	end 'of'
 
-	// differenceOfDiagnostics is how the diagnostics of the build alone, which says other, differ from those of this one, the
-	// shared, or none.
-	function differenceOfDiagnostics(other BuildText) returns Option with String
-		if diagnostics == other.diagnostics then return Option.none
-		return Option.some("the diagnostics\n--- shared\n{diagnostics}\n--- alone\n{other.diagnostics}")
+	// differenceOfDiagnostics throws how the diagnostics of the build alone, which says other, differ from those of this one, the
+	// shared.
+	function differenceOfDiagnostics(other BuildText) throws BuildDifference
+		if diagnostics == other.diagnostics then return
+		throw BuildDifference.differs("the diagnostics\n--- shared\n{diagnostics}\n--- alone\n{other.diagnostics}")
 	end 'differenceOfDiagnostics'
 
-	// difference is what the build alone, which says other, differs from this one, the shared, in, or none.
-	function difference(other BuildText) returns Option with String
-		let said = self.differenceOfDiagnostics(other)
-		if said.isSome() then return said
-		if irText != other.irText then return Option.some("the text of the IR")
-		if not self.lowersAs(other) then return Option.some("the functions that the interpreter runs")
-		return Option.none
+	// difference throws what the build alone, which says other, differs from this one, the shared, in.
+	function difference(other BuildText) throws BuildDifference
+		try self.differenceOfDiagnostics(other)
+		if irText != other.irText then throw BuildDifference.differs("the text of the IR")
+		if not self.lowersAs(other) then throw BuildDifference.differs("the functions that the interpreter runs")
 	end 'difference'
 
 	// lowersAs is whether this build and other lower the same modules into the same functions, in one order.
@@ -2208,48 +2295,49 @@ type BuildText
 		if interpreted.count() != other.interpreted.count() then return false
 		for (i, module) in interpreted.enumerated() 'modules'
 			let again = try other.interpreted.get(i as Count) otherwise panic("test: a build of fewer modules")
-			if module.path != again.path or module.differenceOfFunctions(again).isSome() then return false
+			if module.path != again.path then return false
+			try module.differenceOfFunctions(again) otherwise return false
 		end 'modules'
 		return true
 	end 'lowersAs'
 
-	// moduleAt is the module of the path that this build lowers, or none.
-	function moduleAt(path String) returns Option with LoweredModule
-		let at = try interpreted.findFirstWhere(function(module LoweredModule) gives module.path == path) otherwise return Option.none
-		return Option.some((try interpreted.get(at) otherwise panic("test: a module past a build's last")).clone())
+	function holdsModule(path String) returns bool
+		return interpreted.containsWhere(function(module LoweredModule) gives module.path == path)
+	end 'holdsModule'
+
+	// moduleAt is the module of the path that this build lowers.
+	function moduleAt(path String) returns LoweredModule throws Miss
+		let at = try interpreted.findFirstWhere(function(module LoweredModule) gives module.path == path) otherwise throw Miss.notFound
+		return (try interpreted.get(at) otherwise panic("test: a module past a build's last")).clone()
 	end 'moduleAt'
 
 	// differenceFromWhole is how whole, a check of the program that holds the whole standard library and so may lower more of
-	// it, differs from this one, made on a shared library for the interpreter, which keeps no text of its IR, or none. The two
+	// it, differs from this one, made on a shared library for the interpreter, which keeps no text of its IR. The two
 	// give the same diagnostics and start at the same function, and whole lowers every function that this one lowers, in the
 	// same module, with the same text. A function that whole alone lowers is one of a module of the library that this one lowers
 	// nothing of since the program does not reach it: no module of the program, and no module that this one lowers, may differ
 	// by a function, and no function that this one lowers may name one of those.
-	function differenceFromWhole(whole BuildText) returns Option with String
-		let said = self.differenceOfDiagnostics(whole)
-		if said.isSome() then return said
-		if entry != whole.entry then return Option.some("the interpreter starts at '{entry}' on the shared check and at '{whole.entry}' on the check alone")
+	function differenceFromWhole(whole BuildText) throws BuildDifference
+		try self.differenceOfDiagnostics(whole)
+		if entry != whole.entry then throw BuildDifference.differs("the interpreter starts at '{entry}' on the shared check and at '{whole.entry}' on the check alone")
 		for module in interpreted 'shared'
-			let change = match consumes whole.moduleAt(module.path) 'found'
-				some(again) gives module.differenceOfFunctions(again)
-				none gives module.differenceOfFunctions(LoweredModule.make(module.path.clone(), library: module.library, functions: ast.StringList.create(0)))
-			end 'found'
-			if change.isSome() then return change
+			let again = try whole.moduleAt(module.path) otherwise LoweredModule.make(module.path.clone(), library: module.library, functions: ast.StringList.create(0))
+			try module.differenceOfFunctions(again)
 		end 'shared'
 		var unreached = NameSet.new()
 		for module in whole.interpreted 'alone'
-			if self.moduleAt(module.path).isSome() then continue 'alone'
-			if not module.library then return Option.some("{module.path}, a module of the program, is lowered in the check alone only")
+			if self.holdsModule(module.path) then continue 'alone'
+			if not module.library then throw BuildDifference.differs("{module.path}, a module of the program, is lowered in the check alone only")
 			for name in module.defines 'unreachedNames'
 				unreached.insert(name.clone(), value: true)
 			end 'unreachedNames'
 		end 'alone'
-		return self.differenceOfCalls(unreached)
+		try self.differenceOfCalls(unreached)
 	end 'differenceFromWhole'
 
-	// differenceOfCalls is the first function of unreached that a function this build lowers names and this build does not
-	// lower, or none. An instance that several modules need is lowered by each, so one of unreached may be lowered here too.
-	function differenceOfCalls(unreached NameSet) returns Option with String
+	// differenceOfCalls throws the first function of unreached that a function this build lowers names and this build does not
+	// lower. An instance that several modules need is lowered by each, so one of unreached may be lowered here too.
+	function differenceOfCalls(unreached NameSet) throws BuildDifference
 		var here = NameSet.new()
 		for module in interpreted 'lowering'
 			for name in module.defines 'definedHere'
@@ -2258,10 +2346,9 @@ type BuildText
 		end 'lowering'
 		for module in interpreted 'calling'
 			for name in module.calls 'called'
-				if unreached.has(name) and not here.has(name) then return Option.some("{module.path} names '{name}', which only the check alone lowers")
+				if unreached.has(name) and not here.has(name) then throw BuildDifference.differs("{module.path} names '{name}', which only the check alone lowers")
 			end 'called'
 		end 'calling'
-		return Option.none
 	end 'differenceOfCalls'
 end 'BuildText'
 
@@ -2279,37 +2366,37 @@ type OtherBuild
 		return OtherBuild{kind: kind, directory: directory, exe: second}
 	end 'beside'
 
-	// change is how this build, which says again, differs from the first, which says said and whose executable, where it made one, is at
-	// first, or none. It removes the build's directory.
-	function change(first String, said BuildText, again BuildText) returns Option with String
-		let changed = match kind 'kind'
-			withDebugInfo gives self.changeOfDebugInfo(first, again: again)
-			alone gives self.changeOfAlone(first, said: said, again: again)
-		end 'kind'
+	// change throws how this build, which says again, differs from the first, which says said and whose executable, where it made one,
+	// is at first. It removes the build's directory.
+	function change(first String, said BuildText, again BuildText) throws BuildDifference
+		try self.held(first, said: said, again: again) otherwise (difference) 'changed'
+			_ = directory.ended()
+			throw difference
+		end 'changed'
 		_ = directory.ended()
-		return changed
 	end 'change'
 
-	function changeOfDebugInfo(first String, again BuildText) returns Option with String
-		if again.diagnostics != "" then return Option.some("built with debug info, the program is refused:\n{again.diagnostics}")
-		if executableBytes(first).equals(executableBytes(exe)) then return Option.none
-		return Option.some("debug info changes the executable: the builds with it and without it differ")
+	function held(first String, said BuildText, again BuildText) throws BuildDifference
+		match kind 'kind'
+			withDebugInfo then try self.changeOfDebugInfo(first, again: again)
+			alone then try self.changeOfAlone(first, said: said, again: again)
+		end 'kind'
+	end 'held'
+
+	function changeOfDebugInfo(first String, again BuildText) throws BuildDifference
+		if again.diagnostics != "" then throw BuildDifference.differs("built with debug info, the program is refused:\n{again.diagnostics}")
+		if executableBytes(first).equals(executableBytes(exe)) then return
+		throw BuildDifference.differs("debug info changes the executable: the builds with it and without it differ")
 	end 'changeOfDebugInfo'
 
 	// changeOfAlone holds the texts to each other before the files: of a program whose refusal differs, one build made none.
-	function changeOfAlone(first String, said BuildText, again BuildText) returns Option with String
-		var what = said.difference(again)
-		if not what.isSome() and said.diagnostics == "" 'built'
-			if not executableBytes(first).equals(executableBytes(exe)) 'executable'
-				what = Option.some("the executable")
-			end 'executable' else if not sidecarBytesAt(first).equals(sidecarBytesAt(exe)) 'debugInfo'
-				what = Option.some("the debug info")
-			end 'debugInfo'
-		end 'built'
-		return match what 'what'
-			some(differs) gives Option.some(sharedDifference(differs))
-			none gives Option.none
-		end 'what'
+	function changeOfAlone(first String, said BuildText, again BuildText) throws BuildDifference
+		try said.difference(again) otherwise (difference) 'said'
+			throw BuildDifference.differs(sharedDifference(difference.message()))
+		end 'said'
+		if said.diagnostics != "" then return
+		if not executableBytes(first).equals(executableBytes(exe)) then throw BuildDifference.differs(sharedDifference("the executable"))
+		if not sidecarBytesAt(first).equals(sidecarBytesAt(exe)) then throw BuildDifference.differs(sharedDifference("the debug info"))
 	end 'changeOfAlone'
 end 'OtherBuild'
 
@@ -2331,9 +2418,11 @@ end 'executableBytes'
 
 function stageCommandCase(shared SharedRuntime, job CorpusJob, index Count, options CorpusOptions) returns Staged
 	if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}"))
-	let compiler = options.compiler.clone()
-	if not compiler.isSome() then panic("test: a command case in a run that made no copy of the compiler")
-	let result = runBuildCase(shared.scratches, compiler: compiler.unwrap(), dir: job.file, expect: job.expect, index: index, pins: options.pins)
+	let compiler = match options.compiler 'compiler'
+		copied(path) gives path.clone()
+		uncopied gives panic("test: a command case in a run that made no copy of the compiler")
+	end 'compiler'
+	let result = runBuildCase(shared.scratches, compiler: compiler, dir: job.file, expect: job.expect, index: index, pins: options.pins)
 	return Staged.done(result.failingAs(FailedRun.buildCase).uncompiledAs(AloneCheck.commandCase))
 end 'stageCommandCase'
 
@@ -2344,8 +2433,9 @@ function stageKept(dir String, kept KeptCases, job CorpusJob, index Count, exe S
 	if not kept.find(job.file, slot: slot) then panic("test: {job.file} is staged from a directory whose check held it to have a case")
 	if not kept.valueAt(slot).scheduled then return Staged.done(TestResult.of(TestOutcome.testLeftOut))
 	let held = FilePath.joinedSpelling(dir, name: "{kept.valueAt(slot).stem}{executableExtension(options.target)}")
-	let uncopied = copyFileTo(held, destination: exe, mode: FilePermission.executable)
-	if uncopied.isSome() then return Staged.done(TestResult.failed(uncopied.unwrap()))
+	try copyFileTo(held, destination: exe, mode: FilePermission.executable) otherwise (uncopied) 'refused'
+		return Staged.done(TestResult.failed(uncopied.message()))
+	end 'refused'
 	return pendingRun(job.expect, compiled: CompiledProgram.nothing(), startsHostProcess: kept.valueAt(slot).startsHostProcess, index: index, exe: exe, runs: options.repeats, interprets: false, options: options)
 end 'stageKept'
 
@@ -2403,8 +2493,9 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	var runs = 1 as Count
 	if scheduling then runs = options.repeats
 	let startsHostProcess = compiled.generated.startsHostProcess
-	let unkept = keepCase(options, index: serial, expect: expect, file: file, scheduled: scheduling, startsHostProcess: startsHostProcess, exe: exe)
-	if unkept.isSome() then return doneBuilt(TestResult.failed(unkept.unwrap()), exe: exe, built: built, debugInfo: options.base.debugInfo)
+	try keepCase(options, index: serial, expect: expect, file: file, scheduled: scheduling, startsHostProcess: startsHostProcess, exe: exe) otherwise (unkept) 'refused'
+		return doneBuilt(TestResult.failed(unkept.message()), exe: exe, built: built, debugInfo: options.base.debugInfo)
+	end 'refused'
 	return pendingRun(expect, compiled: compiled, startsHostProcess: startsHostProcess, index: index, exe: exe, runs: runs, interprets: interpretsProgram(expect, corpus: options), options: options)
 end 'checkTest'
 
@@ -2454,17 +2545,17 @@ end 'workerCountText'
 // output. A program whose marker (`// native-only`) names its target's system is held to the marker instead: the first schedule
 // that does not pass decides, and the test passes only when the marker names how it did not.
 function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
-	let marker = expect.markers.appliedTo(interp.targetOf(compiled.p).system)
+	let system = interp.targetOf(compiled.p).system
 	var held = 1 as Count
 	var schedule = 0 as Count
 	while schedule < held 'schedules'
 		match consumes interpretedSchedule(compiled, expect: expect, pins: pins, schedule: schedule) 'ran'
-			departed(departure) then return departureResult(departure, marker: marker, home: compiled.p.home)
+			departed(departure) then return departureResult(departure, markers: expect.markers, system: system, home: compiled.p.home)
 			passed(asked) then held = asked
 		end 'ran'
 		schedule = table.successor(schedule)
 	end 'schedules'
-	return unneededMarkerResult(marker)
+	return unneededMarkerResult(expect.markers, system: system)
 end 'runInterpreted'
 
 // interpretedSchedule is the interpreter's run of the program under the schedule of seed number schedule, which departs from passing
@@ -2486,8 +2577,9 @@ function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins 
 		code = backend.leakExitCode
 	end 'violated'
 	if out.timedOut then return ScheduleRun.departed(Departure.timedOut(interpretedTimeout(atSeed)))
-	if out.unmodelled.isSome() 'unmodelled'
-		return ScheduleRun.departed(Departure.halted(out.unmodelled.unwrap(), detail: "the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}"))
+	match out.unmodelled 'unmodelled'
+		met(reason) then return ScheduleRun.departed(Departure.halted(reason, detail: "the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}"))
+		unmet then break
 	end 'unmodelled'
 	let chain = checkDeadlockChain(out.stderr, expect: expect, run: deadlockRunInterpreted)
 	if chain.outcome != TestOutcome.testPassed then return ScheduleRun.departed(Departure.differed(chain.detail.clone()))
@@ -2533,10 +2625,11 @@ let hostProcessDeadlineMs = 30000 as Count
 // one whose link reaches an entry that starts a process of the host (Generated.startsHostProcess, from the starts rows of the
 // runtime's entries), and testRunDeadlineMs for any other. The spec runner and the corpus runner, and the run of each one's
 // sanitized build, all take it from here.
-function runDeadlineMs(stated Option with Count, startsHostProcess bool) returns Count
-	if stated.isSome() then return stated.clone().unwrap()
-	if startsHostProcess then return hostProcessDeadlineMs
-	return testRunDeadlineMs
+function runDeadlineMs(stated StatedDeadline, startsHostProcess bool) returns Count
+	return match stated 'stated'
+		within(ms) gives ms
+		unstated gives hostProcessDeadlineMs if startsHostProcess else testRunDeadlineMs
+	end 'stated'
 end 'runDeadlineMs'
 
 // movedCaseDeadlineMs is the least deadline of an executable of the corpus in the move mode (moveStacksFlag).
@@ -2552,29 +2645,29 @@ let scheduleSeeds = 20 as Count
 // it the code that target.shellExitCodeOf gives a child that one ended.
 function interpretedExitCode(out interp.Outcome) returns ExitCode
 	return match out.signalled 'signalled'
-		some(signal) gives target.shellExitCodeOfSignal(signal)
-		none gives interp.exitStatus(out.exitCode)
+		signalled(signal) gives target.shellExitCodeOfSignal(signal)
+		unsignalled gives interp.exitStatus(out.exitCode)
 	end 'signalled'
 end 'interpretedExitCode'
 
 // runSource writes a program's source into the directory dir as name, compiles it on the shared runtime for target, and runs it
 // through runner, in the runner's working directory with no input, for no longer than deadlineMs, as the program the run numbers
 // serial. A program that does not compile is a fault of the runner's, which panics naming it as what.
-function runSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count, runEnd Option with RunEnd.handle) returns ExecutableRun
-	return match consumes runSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, runner: runner, deadlineMs: deadlineMs, what: what, pins: pins, serial: serial, runEnd: runEnd) 'ran'
-		some(run) gives run
-		none panic("test: {what} is refused by the target")
-	end 'ran'
+function runSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count, runEnd HeldRunEnd) returns ExecutableRun
+	return try runSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, runner: runner, deadlineMs: deadlineMs, what: what, pins: pins, serial: serial, runEnd: runEnd) otherwise panic("test: {what} is refused by the target")
 end 'runSource'
 
 // runSourceUnlessRefused is runSource for a program that the target may refuse: one whose compile ends in errors that are all
-// E3104, a call of an entry the target has no implementation of, runs nothing and gives none.
-function runSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count, runEnd Option with RunEnd.handle) returns Option with ExecutableRun
-	return match consumes compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what) 'compiled'
-		some(exe) gives Option.some(runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: runEnd))
-		none gives Option.none
-	end 'compiled'
+// E3104, a call of an entry the target has no implementation of, runs nothing and throws.
+function runSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count, runEnd HeldRunEnd) returns ExecutableRun throws RefusedByTarget
+	let exe = try compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what)
+	return runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: runEnd)
 end 'runSourceUnlessRefused'
+
+// RefusedByTarget is that the target refuses a program (refusedByTarget), so that there is no executable of it.
+enum RefusedByTarget implements Error
+	refused
+end 'RefusedByTarget'
 
 // refusedByTarget is whether a compile ended in errors that are all the target's refusal of what the program reaches (E3104).
 function refusedByTarget(errs diag.ErrorList) returns bool
@@ -2588,19 +2681,16 @@ end 'refusedByTarget'
 // compileSource writes a program's source into the directory dir as name and compiles it on the shared runtime for target, giving
 // the executable's path; a program that does not compile is a fault of the runner's, which panics naming it as what.
 function compileSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String
-	return match consumes compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what) 'compiled'
-		some(exe) gives exe
-		none panic("test: {what} is refused by the target")
-	end 'compiled'
+	return try compileSourceUnlessRefused(shared, dir: dir, name: name, source: source, target: target, what: what) otherwise panic("test: {what} is refused by the target")
 end 'compileSource'
 
-// compileSourceUnlessRefused is compileSource for a program that the target may refuse (refusedByTarget), which gives none.
-function compileSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns Option with String
+// compileSourceUnlessRefused is compileSource for a program that the target may refuse (refusedByTarget), which throws.
+function compileSourceUnlessRefused(shared SharedRuntime, dir String, name String, source String, target ast.Target, what String) returns String throws RefusedByTarget
 	var errs = diag.ErrorList.create(0)
 	let exe = compiledSource(shared, dir: dir, name: name, source: source, target: target, errs: errs)
-	if refusedByTarget(errs) then return Option.none
+	if refusedByTarget(errs) then throw RefusedByTarget.refused
 	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
-	return Option.some(exe)
+	return exe
 end 'compileSourceUnlessRefused'
 
 // compiledSource is compileSource that leaves the errors of the compile in errs.
@@ -2618,9 +2708,9 @@ end 'compiledSource'
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
 // of the directive is not enforced. The program runs in directory.
 function runNative(exe String, expect Expectation, options CorpusOptions, workers Count, serial Count, directory String) returns TestResult
-	var environment = options.programAssignments(expect.moveGap.isSome())
+	var environment = options.programAssignments(expect.moveGap.isSaid())
 	if workers > 0 then environment.push("{ir.maxProcsVariable}={workers}")
-	match consumes runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none) 'run'
+	match consumes runExecutable(exe, runner: options.runner, directory: directory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: HeldRunEnd.unheld) 'run'
 		ran(out) then return checkProgramRun(out, running: ast.StringList.create(0), exe: exe, expect: expect)
 		leftRunning(out, running) then return checkProgramRun(out, running: running, exe: exe, expect: expect)
 		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")
@@ -2648,16 +2738,16 @@ end 'heldToItsDirectory'
 // docs/CLI_REFERENCE.md gives it.
 let sanitizerReportStart = "sanitizer: "
 
-// sanitizerReportOf is the report of the sanitizer that out ended with, or none. A report exits with backend.sanitizerExitCode,
+// sanitizerReportOf is the report of the sanitizer that out ended with. A report exits with backend.sanitizerExitCode,
 // which a program may exit with by itself, and its line starts with sanitizerReportStart after whatever the program wrote to
 // its standard error before it.
-function sanitizerReportOf(out ProgramOutput) returns Option with String
-	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode then return Option.none
+function sanitizerReportOf(out ProgramOutput) returns String throws Miss
+	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode then throw Miss.notFound
 	let lines = out.stderr.split(newlineText)
 	for line in lines 'lines'
-		if line.startsWith(sanitizerReportStart) then return Option.some(line.clone())
+		if line.startsWith(sanitizerReportStart) then return line.clone()
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'sanitizerReportOf'
 
 // sanitizerSiteStart follows the kind in the first line of a report (runtime/sanitize.maxon).
@@ -2726,9 +2816,7 @@ function sanitizedRun(consumes run ExecutableRun, hold SanitizedHold) returns Te
 end 'sanitizedRun'
 
 function sanitizedOutput(out ProgramOutput, hold SanitizedHold) returns TestResult
-	let reported = sanitizerReportOf(out)
-	if reported.isSome() 'reported'
-		let report = reported.unwrap()
+	if let report = try sanitizerReportOf(out) 'reported'
 		if hold.leaks and report.startsWith("{sanitizerReportStart}{ir.violationName(ir.leakViolation)}{sanitizerSiteStart}") then return freeLogResult(out, hold: hold)
 		return TestResult.failedIn(FailedRun.sanitized, detail: "the build with {commandline.sanitizeFlag} reports {report}")
 	end 'reported'
@@ -2761,16 +2849,16 @@ function sanitizedProgramRun(compile CaseCompile, expect Expectation, exe String
 	let built = compile.at(exe, errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let alone = compile.compared(options, exe: exe, built: built, errs: errs)
-	if alone.change.isSome() 'changed'
-		_ = discarded(exe, debugInfo: options.base.debugInfo)
+	try alone.same() otherwise (difference) 'changed'
+		try discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
 		// The corpus's own command makes the comparison again, and not the program's sanitized run alone.
-		return TestResult.failed("the build with {commandline.sanitizeFlag}: {alone.change.unwrap()}").checkedAs(alone.checks)
+		return TestResult.failed("the build with {commandline.sanitizeFlag}: {difference.message()}").checkedAs(alone.checks)
 	end 'changed'
-	var environment = options.programAssignments(expect.moveGap.isSome())
+	var environment = options.programAssignments(expect.moveGap.isSaid())
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
 	let directory = RunDirectory.make(runScratch, name: "{serial}-sanitized")
-	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
-	_ = discarded(exe, debugInfo: options.base.debugInfo)
+	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: HeldRunEnd.unheld)
+	try discarded(exe, debugInfo: options.base.debugInfo) otherwise ignore
 	return heldToItsDirectory(sanitizedRun(run, hold: SanitizedHold.of(expect)), directory: directory, run: FailedRun.sanitized).checkedAs(alone.checks)
 end 'sanitizedProgramRun'
 
@@ -2819,17 +2907,16 @@ function checkNativeExit(out ProgramOutput, expect Expectation) returns TestResu
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkNativeExit'
 
-// specFixFailure is how a run of `fix --choices` over text, of the spec file display, fails to make wanted, said after differs,
-// or nothing where it makes wanted. With showOut it prints what the run said.
-function specFixFailure(display String, text String, wanted String, exe String, given Options, showOut bool, differs String) returns Option with TestResult
+// fixesSpec runs `fix --choices` over text, of the spec file display, and throws why it does not make wanted, said after differs.
+// With showOut it prints what the run said.
+function fixesSpec(display String, text String, wanted String, exe String, given Options, showOut bool, differs String) throws RunFault
 	var made as String
 	match consumes fixSpecText(display, text: text, exe: exe, given: given, choices: true) 'ran'
 		fixed(res) then made = appliedSpecFix(text, res: res, showOut: showOut)
-		refused(message) then return Option.some(TestResult.failed(message))
+		refused(message) throws RunFault.failed(message)
 	end 'ran'
-	if made == wanted then return Option.none
-	return Option.some(TestResult.failed("{differs}: {firstDifference(wanted, actual: made)}"))
-end 'specFixFailure'
+	if made != wanted then throw RunFault.failed("{differs}: {firstDifference(wanted, actual: made)}")
+end 'fixesSpec'
 
 function appliedSpecFix(text String, res FixResult, showOut bool) returns String
 	if showOut then print(res.out)
@@ -2843,72 +2930,79 @@ function fixCaseResult(file String, exe String, target ast.Target, given Options
 	if not fileIsThere(expected) then return TestResult.failed("there is no {expected}, the text the fix of the case must make")
 	if file.endsWith(specFixCaseExtension) 'spec'
 		if target.name() != hostTarget().name() then return TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {target.name()}")
-		return runSpecFixTest(file, expected: expected, exe: exe, given: given)
+		let spec = try runSpecFixTest(file, expected: expected, exe: exe, given: given) otherwise (refusal) 'unreadSpec'
+			return TestResult.failed(refusal.message())
+		end 'unreadSpec'
+		return spec
 	end 'spec'
-	return runFixTest(file, expected: expected, given: given)
+	let result = try runFixTest(file, expected: expected, given: given) otherwise (refusal) 'unread'
+		return TestResult.failed(refusal.message())
+	end 'unread'
+	return result
 end 'fixCaseResult'
 
 // runSpecFixTest is whether a run of `fix --choices` over the spec file at file makes the text of the file at expected, and a
 // second run over that changes nothing: one run reaches the fixpoint. exe is where a compile of a test may make its executable.
-function runSpecFixTest(file String, expected String, exe String, given Options) returns TestResult
-	let text = withoutCarriageReturns(readText(file), loneToo: false)
-	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
+function runSpecFixTest(file String, expected String, exe String, given Options) returns TestResult throws CommandRefusal
+	let text = withoutCarriageReturns(try readGivenText(file), loneToo: false)
+	let wanted = withoutCarriageReturns(try readGivenText(expected), loneToo: false)
 	let display = ast.lastComponent(withoutSuffix(expected, suffix: fixedExtension)).clone()
-	match consumes specFixFailure(display, text: text, wanted: wanted, exe: exe, given: given, showOut: true, differs: "fixed, it is not {expected}") 'once'
-		some(failure) then return failure
-		none then break
+	try fixesSpec(display, text: text, wanted: wanted, exe: exe, given: given, showOut: true, differs: "fixed, it is not {expected}") otherwise (failure) 'once'
+		return TestResult.failed(failure.message())
 	end 'once'
 	// The second run is over what the first made, which is wanted, and must leave it as it is.
-	var twice = specFixFailure(display, text: wanted, wanted: wanted, exe: exe, given: given, showOut: false, differs: "fixed again, it changes")
-	_ = discarded(exe)
-	return match consumes twice 'twice'
-		some(failure) gives failure
-		none gives TestResult.of(TestOutcome.testPassed)
+	try fixesSpec(display, text: wanted, wanted: wanted, exe: exe, given: given, showOut: false, differs: "fixed again, it changes") otherwise (failure) 'twice'
+		try discarded(exe) otherwise ignore
+		return TestResult.failed(failure.message())
 	end 'twice'
+	try discarded(exe) otherwise ignore
+	return TestResult.of(TestOutcome.testPassed)
 end 'runSpecFixTest'
 
 // runFixTest is whether the fix command makes of the program at file a program that checks clean, or of one file whose first
 // line is an expect-error directive a program with that error first, and is the text of the file at expected. A file of
 // `// --- file:` sections is a project, which both files hold as a spec test's block does. The fixes are those of `fix`, and
 // of `fix --choices` for the program of a spec test, as a run over spec files makes them.
-function runFixTest(file String, expected String, given Options) returns TestResult
-	let text = withoutCarriageReturns(readText(file), loneToo: false)
-	let wanted = withoutCarriageReturns(readText(expected), loneToo: false)
+function runFixTest(file String, expected String, given Options) returns TestResult throws CommandRefusal
+	let text = withoutCarriageReturns(try readGivenText(file), loneToo: false)
+	let wanted = withoutCarriageReturns(try readGivenText(expected), loneToo: false)
 	let sections = splitSections(text)
 	if sections.count() > 0 'project'
 		var root = projectRoot.clone()
 		if text.startsWith(libraryCaseLine) 'library'
 			match consumes given.home.library.clone() 'found'
-				some(dir) then root = dir
-				none then return TestResult.failed("a fix case of the library needs the library's directory beside the compiler")
+				located(dir) then root = dir
+				absent then return TestResult.failed("a fix case of the library needs the library's directory beside the compiler")
 			end 'found'
 		end 'library'
 		var prog = FixProgram.make(root.clone(), name: file.clone(), single: false, files: sectionFilesIn(root, sections: sections), candidates: ast.knownTargets(), given: given)
-		let code = caseCode(text, prefix: specCasePrefix)
-		prog.qualifies = code.isSome() and spansDirectories(prog.files)
-		let built = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.ownLane, expected: code, only: Option.none, choices: code.isSome())
+		let ofSpec = text.startsWith(specCasePrefix)
+		let left = try ExpectedCode.code(try caseCode(text, prefix: specCasePrefix)) otherwise ExpectedCode.clean
+		prog.qualifies = ofSpec and spansDirectories(prog.files)
+		let built = fixProgram(prog, libraries: noFixLibraries(), lanes: CheckLanes.ownLane, expected: left, only: FixSelection.all, choices: ofSpec)
 		print(built.said)
-		return fixedResult(built, expected: expected, leaves: code, wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built, declaration: Option.none)))
+		return fixedResult(built, expected: expected, left: left, wanted: withoutFinalNewline(wanted), actual: withoutFinalNewline(fixedBlock(text, sections: sections, outcome: built, declaration: CaseDeclaration.undeclared)))
 	end 'project'
 	let outcome = fixSource(file, text: text, given: given, lanes: CheckLanes.ownLane, choices: false)
 	print(outcome.said)
-	return fixedResult(outcome, expected: expected, leaves: caseCode(text, prefix: expectErrorPrefix), wanted: wanted, actual: outcome.fileAt(0).text)
+	let left = try ExpectedCode.code(try caseCode(text, prefix: expectErrorPrefix)) otherwise ExpectedCode.clean
+	return fixedResult(outcome, expected: expected, left: left, wanted: wanted, actual: outcome.fileAt(0).text)
 end 'runFixTest'
 
-// caseCode is the code that the first line of a fix case names after prefix, or nothing where its first line is no such line.
-function caseCode(text String, prefix String) returns Option with String
-	if not text.startsWith(prefix) then return Option.none
+// caseCode is the code that the first line of a fix case names after prefix.
+function caseCode(text String, prefix String) returns String throws Miss
+	if not text.startsWith(prefix) then throw Miss.notFound
 	for line in text.split(newlineText) 'first'
-		return Option.some(trimSpace(afterPrefix(line, prefix: prefix)).clone())
+		return trimSpace(afterPrefix(line, prefix: prefix)).clone()
 	end 'first'
-	return Option.none
+	throw Miss.notFound
 end 'caseCode'
 
-// fixedResult is whether the fixed program has the error that leaves names first, or checks clean where it names none, in at
-// most fixCaseRounds rounds, and its text is the wanted text of the file named expected.
-function fixedResult(outcome FixOutcome, expected String, leaves Option with String, wanted String, actual String) returns TestResult
-	if not outcome.leaves(leaves) 'left'
-		return TestResult.failed("fixed, it leaves {outcome.leftReport()} first, not {heldText(leaves, absent: cleanReport)}")
+// fixedResult is whether the fixed program leaves what left says, in at most fixCaseRounds rounds, and its text is the wanted text
+// of the file named expected.
+function fixedResult(outcome FixOutcome, expected String, left ExpectedCode, wanted String, actual String) returns TestResult
+	if not outcome.leaves(left) 'left'
+		return TestResult.failed("fixed, it leaves {outcome.leftReport()} first, not {left.report()}")
 	end 'left'
 	if outcome.rounds > fixCaseRounds 'slow'
 		return TestResult.failed("fixed in {outcome.rounds} rounds, more than {fixCaseRounds}")

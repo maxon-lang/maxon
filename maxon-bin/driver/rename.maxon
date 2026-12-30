@@ -84,20 +84,17 @@ type Cut
 end 'Cut'
 
 // indexOfText is where needle first stands in text from the byte from on.
-function indexOfText(text String, needle String, from Count) returns Option with Count
+function indexOfText(text String, needle String, from Count) returns Count throws Miss
 	for at in from upto text.byteLength() 'scan'
-		if matchesAt(text, at: at, needle: needle) then return Option.some(at)
+		if matchesAt(text, at: at, needle: needle) then return at
 	end 'scan'
-	return Option.none
+	throw Miss.notFound
 end 'indexOfText'
 
-// cutText is text split at the first separator in it, or nothing when it has none.
-function cutText(text String, separator String) returns Option with Cut
-	let found = indexOfText(text, needle: separator, from: 0)
-	if not found.isSome() then return Option.none
-	let at = found.unwrap()
+function cutText(text String, separator String) returns Cut throws Miss
+	let at = try indexOfText(text, needle: separator, from: 0)
 	let tailStart = try at + separator.byteLength() otherwise panic("rename: a rule longer than memory")
-	return Option.some(Cut.make(text.sliceBytes(0, endPos: at).clone(), tail: text.sliceBytes(tailStart, endPos: text.byteLength()).clone()))
+	return Cut.make(text.sliceBytes(0, endPos: at).clone(), tail: text.sliceBytes(tailStart, endPos: text.byteLength()).clone())
 end 'cutText'
 
 // RenameRule is one rule: what it renames, and what it writes instead.
@@ -114,62 +111,51 @@ type RenameRule
 	// free is whether old is a built-in free function, whose whole call the template replaces.
 	var free as bool
 
-	static function new() returns RenameRule
-		return RenameRule{owner: "", old: "", isType: false, newName: "", template: "", suffix: "", free: false}
-	end 'new'
+	static function replacingWith(text String) returns RenameRule
+		var rule = RenameRule{owner: "", old: "", isType: false, newName: text.clone(), template: "", suffix: "", free: false}
+		if let name = try cutText(text, separator: argumentsOpen) 'named'
+			rule.newName = name.head.clone()
+		end 'named' else if not text.contains("\{") 'plain'
+			return rule
+		end 'plain'
+		rule.template = text.clone()
+		return rule
+	end 'replacingWith'
 end 'RenameRule'
 
 typealias RenameRules = Array with RenameRule
 
-// parseRenameRule is the rule that text writes, or nothing when it is no rule.
-function parseRenameRule(text String) returns Option with RenameRule
-	let split = cutText(text, separator: ruleSeparator)
-	if not split.isSome() then return Option.none
-	let sides = split.unwrap()
-	if sides.head == "" or sides.tail == "" then return Option.none
-	var rule = RenameRule.new()
-	rule.newName = sides.tail.clone()
-	let args = cutText(sides.tail, separator: argumentsOpen)
-	if args.isSome() or sides.tail.contains("\{") 'templated'
-		if args.isSome() 'named'
-			let name = args.unwrap()
-			rule.newName = name.head.clone()
-		end 'named'
-		rule.template = sides.tail.clone()
-	end 'templated'
-	let free = cutText(sides.head, separator: freeCallMark)
-	if free.isSome() 'freeCandidate'
-		let call = free.unwrap()
+function parseRenameRule(text String) returns RenameRule throws Miss
+	let sides = try cutText(text, separator: ruleSeparator)
+	if sides.head == "" or sides.tail == "" then throw Miss.notFound
+	var rule = RenameRule.replacingWith(sides.tail)
+	if let call = try cutText(sides.head, separator: freeCallMark) 'freeCandidate'
 		if not call.head.contains(memberSeparator) 'freeFunction'
 			rule.free = true
 			rule.old = call.head.clone()
 			if call.tail != "" 'suffixed'
-				if not call.tail.startsWith(memberSeparator) then return Option.none
+				if not call.tail.startsWith(memberSeparator) then throw Miss.notFound
 				rule.suffix = call.tail.sliceBytes(1, endPos: call.tail.byteLength()).clone()
 			end 'suffixed'
-			if call.head != "" and rule.template != "" then return Option.some(rule)
-			return Option.none
+			if call.head != "" and rule.template != "" then return rule
+			throw Miss.notFound
 		end 'freeFunction'
 	end 'freeCandidate'
-	let member = cutText(sides.head, separator: memberSeparator)
-	if not member.isSome() 'typeRule'
+	let names = try cutText(sides.head, separator: memberSeparator) otherwise 'typeRule'
 		rule.isType = true
 		rule.old = sides.head.clone()
-		if rule.template == "" then return Option.some(rule)
-		return Option.none
+		if rule.template == "" then return rule
+		throw Miss.notFound
 	end 'typeRule'
-	let names = member.unwrap()
 	rule.owner = names.head.clone()
-	let suffixed = cutText(names.tail, separator: memberSeparator)
-	if suffixed.isSome() 'withSuffix'
-		let parts = suffixed.unwrap()
+	if let parts = try cutText(names.tail, separator: memberSeparator) 'withSuffix'
 		rule.old = parts.head.clone()
 		rule.suffix = parts.tail.clone()
 	end 'withSuffix' else 'plainMethod'
 		rule.old = names.tail.clone()
 	end 'plainMethod'
-	if rule.old != "" then return Option.some(rule)
-	return Option.none
+	if rule.old != "" then return rule
+	throw Miss.notFound
 end 'parseRenameRule'
 
 // TemplatePart is a part of what a template writes: literal text, or the text of an argument, which is itself written with the
@@ -295,10 +281,8 @@ type ModuleText
 	end 'at'
 
 	function namedAt(tree ast.Tree, id ast.NodeID) returns Located
-		return match consumes ast.useNameStart(tree, id: id) 'spelling'
-			some(offset) gives self.at(offset)
-			none gives self.at(tree.startOf(id) as Count)
-		end 'spelling'
+		let offset = try ast.useNameStart(tree, id: id) otherwise return self.at(tree.startOf(id) as Count)
+		return self.at(offset)
 	end 'namedAt'
 
 	function spanAt(at Count) returns borrowed ast.FileSpan
@@ -504,7 +488,7 @@ end 'needsParens'
 
 // templateParts is what a template writes: its text, and the text of the argument that each placeholder in it names. It gives
 // nothing when a placeholder names no argument.
-function templateParts(template String, args ArgSpans) returns Option with TemplateParts
+function templateParts(template String, args ArgSpans) returns TemplateParts throws Miss
 	var parts = TemplateParts.create(0)
 	var at = 0 as Count
 	while at < template.byteLength() 'scan'
@@ -520,15 +504,13 @@ function templateParts(template String, args ArgSpans) returns Option with Templ
 		while closing < template.byteLength() and template.byteAt(closing) != closeBraceByte 'findClose'
 			closing = closing + 1
 		end 'findClose'
-		if closing == template.byteLength() then return Option.none
+		if closing == template.byteLength() then throw Miss.notFound
 		if open > at then parts.push(TemplatePart.text(template.sliceBytes(at, endPos: open).clone()))
-		let found = args.copied(template.sliceBytes(table.successor(open), endPos: closing))
-		if not found.isSome() then return Option.none
-		let span = found.unwrap()
+		let span = try args.copied(template.sliceBytes(table.successor(open), endPos: closing)) otherwise throw Miss.notFound
 		parts.push(TemplatePart.argument(span.begin, until: span.until))
 		at = table.successor(closing)
 	end 'scan'
-	return Option.some(parts)
+	return parts
 end 'templateParts'
 
 // withParens is parts with parentheses around them.
@@ -589,22 +571,20 @@ function refusedSites(p ast.Project, s Scan, id ast.NodeID, consumes name String
 	return missAt(s, file: place.file, at: place.local, name: name)
 end 'refusedSites'
 
-// nodeName is the name a type reference, a name or a member step writes, or none.
-function nodeName(t ast.Tree, id ast.NodeID) returns Option with String
+function nodeName(t ast.Tree, id ast.NodeID) returns String throws Miss
 	let kind = t.kindOf(id)
-	if kind == ast.NodeKind.typeRef then return Option.some(ast.typeRefName(t, id: id).clone())
-	if kind == ast.NodeKind.nameExpr then return Option.some(ast.nameExprName(t, id: id).clone())
-	if kind == ast.NodeKind.memberExpr then return Option.some(ast.memberExprName(t, id: id).clone())
-	return Option.none
+	if kind == ast.NodeKind.typeRef then return ast.typeRefName(t, id: id).clone()
+	if kind == ast.NodeKind.nameExpr then return ast.nameExprName(t, id: id).clone()
+	if kind == ast.NodeKind.memberExpr then return ast.memberExprName(t, id: id).clone()
+	throw Miss.notFound
 end 'nodeName'
 
 // typeName is the sites that rename the type that a type reference or a name writes, when it is a built-in one that a rule names.
 function typeName(p ast.Project, s Scan, id ast.NodeID, name String) returns RenameSites
 	for r in 0 upto s.rules.count() 'rules'
 		if not s.rules.get(r).isType or s.rules.get(r).old != name then continue 'rules'
-		let decl = p.resolutionAt(s.module).decls.copied(id as Count)
-		if not decl.isSome() then return refusedSites(p, s: s, id: id, name: name.clone())
-		if decl.unwrap().module != diag.stdlibID then return RenameSites.create(0)
+		let decl = try p.resolutionAt(s.module).decls.copied(id as Count) otherwise return refusedSites(p, s: s, id: id, name: name.clone())
+		if decl.module != diag.stdlibID then return RenameSites.create(0)
 		let place = s.text.namedAt(p.moduleAt(s.module).tree, id: id)
 		let at = place.local
 		if not hasName(s.text.textAt(place.file), at: at, name: name) 'moved'
@@ -618,14 +598,19 @@ function typeName(p ast.Project, s Scan, id ast.NodeID, name String) returns Ren
 end 'typeName'
 
 // builtinMethod is the method name of the built-in type that a rule names, or of String, Character or a word.
-function builtinMethod(p ast.Project, owner String, name String) returns Option with ast.FuncID
-	if owner == ast.Primitive.string.word() then return p.builtins.stringMethods.copied(name)
-	if owner == ast.Primitive.character.word() then return p.builtins.characterMethods.copied(name)
-	let ty = p.builtins.stdlibTypeMap.copied(owner)
-	if not ty.isSome() then panic("rename: {owner} is no built-in type with methods")
-	let t = ty.unwrap()
-	if ast.hasPrimitiveMethods(p.builtins, t: t) then return ast.primitiveMethod(p.builtins, t: t, name: name)
-	return ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: t).findMethod(name)
+function builtinMethod(p ast.Project, owner String, name String) returns ast.FuncID throws ast.Miss
+	var t as ast.TypeID
+	if owner == ast.Primitive.string.word() 'string'
+		t = p.builtins.stringTy
+	end 'string' else if owner == ast.Primitive.character.word() 'character'
+		t = p.builtins.characterTy
+	end 'character' else 'named'
+		t = try p.builtins.stdlibTypeMap.copied(owner) otherwise panic("rename: {owner} is no built-in type with methods")
+	end 'named'
+	if let primitive = try ast.primitiveMethodsOf(p.builtins, t: t) 'primitive'
+		return try ast.primitiveMethod(p.builtins, primitive: primitive, name: name)
+	end 'primitive'
+	return try ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: t).findMethod(name) otherwise throw ast.Miss.notFound
 end 'builtinMethod'
 
 // rulesFor are the rules that rename a call of the method name, as the checker resolved the call.
@@ -638,13 +623,8 @@ function rulesFor(p ast.Project, s Scan, info ast.CallInfo, name String) returns
 			continue 'rules'
 		end 'copy'
 		if info.fn == ast.noFunc or info.intrinsic == ast.Intrinsic.intrNone then continue 'rules'
-		let method = builtinMethod(p, owner: s.rules.get(r).owner, name: name)
-		if method.isSome() 'some'
-			let f = method.unwrap()
-			if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f).intrinsic == info.intrinsic 'same'
-				found.push(r)
-			end 'same'
-		end 'some'
+		let f = try builtinMethod(p, owner: s.rules.get(r).owner, name: name) otherwise continue 'rules'
+		if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f).intrinsic == info.intrinsic then found.push(r)
 	end 'rules'
 	return found
 end 'rulesFor'
@@ -657,12 +637,12 @@ function callInfoOf(p ast.Project, module Count, id ast.NodeID) returns frozen w
 end 'callInfoOf'
 
 // argTexts are the spans of the arguments of a call whose parentheses are at open and before close, by the name of the
-// parameter of the old signature each is given to. It gives nothing when the arguments are not the ones the call writes.
-function argTexts(p ast.Project, s Scan, src String, id ast.NodeID, info ast.CallInfo, open Count, close Count) returns Option with ArgSpans
+// parameter of the old signature each is given to. It throws when the arguments are not the ones the call writes.
+function argTexts(p ast.Project, s Scan, src String, id ast.NodeID, info ast.CallInfo, open Count, close Count) returns ArgSpans throws Miss
 	let args = splitArgs(src, begin: table.successor(open), until: table.predecessor(close))
 	let argsRef = ast.callExprArgsRef(p.moduleAt(s.module).tree, id: id)
 	let written = p.moduleAt(s.module).tree.listLen(argsRef)
-	if args.count() != written then return Option.none
+	if args.count() != written then throw Miss.notFound
 	var positions = ArgPositions.new()
 	for j in 0 upto written 'written'
 		let arg = p.moduleAt(s.module).tree.listAt(argsRef, index: j) as ast.NodeID
@@ -679,7 +659,7 @@ function argTexts(p ast.Project, s Scan, src String, id ast.NodeID, info ast.Cal
 		if ast.argLabel(p.moduleAt(s.module).tree, id: p.moduleAt(s.module).tree.listAt(argsRef, index: j) as ast.NodeID) != "" then first = labelEnd(src, at: first)
 		spans.insert(info.paramSpecs.get(i).name.clone(), value: ArgSpan.make(first, until: arg.until))
 	end 'specs'
-	return Option.some(spans)
+	return spans
 end 'argTexts'
 
 // suffixText is the call that a rule's suffix names, as the source writes it.
@@ -721,9 +701,8 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 		end 'line'
 		return missAt(s, file: file, at: start, name: "list {name}: {s.text.textAt(file).sliceBytes(start, endPos: lineEnd)}")
 	end 'list'
-	let spelled = ast.useNameStart(p.moduleAt(s.module).tree, id: callee)
-	if not spelled.isSome() then return missAt(s, file: file, at: start, name: "{memberSeparator}{name}")
-	let method = s.text.at(spelled.unwrap())
+	let spelled = try ast.useNameStart(p.moduleAt(s.module).tree, id: callee) otherwise return missAt(s, file: file, at: start, name: "{memberSeparator}{name}")
+	let method = s.text.at(spelled)
 	let at = method.local
 	if method.file != file or at <= start or not hasName(s.text.textAt(file), at: at, name: name) 'misplaced'
 		return missAt(s, file: file, at: start, name: "{memberSeparator}{name}")
@@ -746,9 +725,7 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 		sites.push(RenameSite.rename(s.text.spanAt(file).path.clone(), edit: RenameEdit.replace(at, until: nameEnd, text: s.ruleAt(chosen).newName.clone())))
 		return sites
 	end 'plain'
-	let found = argTexts(p, s: s, src: s.text.textAt(file), id: id, info: info, open: nameEnd, close: close)
-	if not found.isSome() then return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
-	var spans = found.unwrap()
+	var spans = try argTexts(p, s: s, src: s.text.textAt(file), id: id, info: info, open: nameEnd, close: close) otherwise return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
 	if s.ruleAt(chosen).template.contains(callPlaceholder) or s.ruleAt(chosen).template.contains(selfPlaceholder) 'whole'
 		var spanEnd = close
 		if s.ruleAt(chosen).suffix != "" 'suffixed'
@@ -762,16 +739,13 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 			end 'missingDot'
 			spans.insert(selfPlaceholderName.clone(), value: trimSpan(s.text.textAt(file), begin: start, until: table.predecessor(step.until)))
 		end 'receiver'
-		let whole = templateParts(s.ruleAt(chosen).template, args: spans)
-		if not whole.isSome() then return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
-		var parts = whole.unwrap()
+		var parts = try templateParts(s.ruleAt(chosen).template, args: spans) otherwise return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
 		if needsParens(s.text.textAt(file), begin: start, until: spanEnd) then parts = withParens(parts)
 		sites.push(RenameSite.rename(s.text.spanAt(file).path.clone(), edit: RenameEdit.write(start, until: spanEnd, parts: parts)))
 		return sites
 	end 'whole'
-	let written = templateParts(s.ruleAt(chosen).template, args: spans)
-	if not written.isSome() then return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
-	sites.push(RenameSite.rename(s.text.spanAt(file).path.clone(), edit: RenameEdit.write(at, until: close, parts: written.unwrap())))
+	let written = try templateParts(s.ruleAt(chosen).template, args: spans) otherwise return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
+	sites.push(RenameSite.rename(s.text.spanAt(file).path.clone(), edit: RenameEdit.write(at, until: close, parts: written)))
 	return sites
 end 'callSites'
 
@@ -810,17 +784,7 @@ function freeCallSites(p ast.Project, s Scan, id ast.NodeID, info ast.CallInfo, 
 			if not hasPrefixAt(s.text.textAt(file), at: close, prefix: suffixText(rule)) then continue 'candidates'
 			spanEnd = try close + suffixText(rule).byteLength() otherwise panic("rename: a call past memory")
 		end 'suffixed'
-		let found = argTexts(p, s: s, src: s.text.textAt(file), id: id, info: info, open: nameEnd, close: close)
-		var parts = TemplateParts.create(0)
-		var placed = false
-		if found.isSome() 'args'
-			let written = templateParts(rule.template, args: found.unwrap())
-			if written.isSome() 'template'
-				parts = written.unwrap()
-				placed = true
-			end 'template'
-		end 'args'
-		if not placed then return missAt(s, file: file, at: at, name: "{name}{freeCallMark}")
+		var parts = try templateParts(rule.template, args: argTexts(p, s: s, src: s.text.textAt(file), id: id, info: info, open: nameEnd, close: close)) otherwise return missAt(s, file: file, at: at, name: "{name}{freeCallMark}")
 		if needsParens(s.text.textAt(file), begin: at, until: spanEnd) and not isPostfix(rule.template) 'parens'
 			parts = withParens(parts)
 		end 'parens'
@@ -840,10 +804,7 @@ function moduleSites(p ast.Project, s Scan) returns RenameSites
 		for n in 1 upto nodes 'names'
 			let id = ast.nodeOf(n)
 			var name = ""
-			match consumes nodeName(p.moduleAt(s.module).tree, id: id) 'named'
-				some(found) then name = found
-				none then continue 'names'
-			end 'named'
+			name = try nodeName(p.moduleAt(s.module).tree, id: id) otherwise continue 'names'
 			for r in 0 upto s.rules.count() 'rules'
 				if name == s.rules.get(r).old 'matched'
 					let place = s.text.at(p.moduleAt(s.module).tree.startOf(id) as Count)
@@ -907,9 +868,8 @@ type Renamer
 
 	// store keeps the edit of the file of slot; an edit at the offset of an earlier one replaces it.
 	function store(mutates self, slot Count, edit RenameEdit)
-		let held = (try index.get(slot) otherwise panic("index: index out of range")).copied(edit.begin)
-		if held.isSome() 'again'
-			try edits.get(slot).set(held.unwrap(), value: edit.clone()) otherwise panic("edits: index out of range")
+		if let held = try (try index.get(slot) otherwise panic("index: index out of range")).copied(edit.begin) 'again'
+			try edits.get(slot).set(held, value: edit.clone()) otherwise panic("edits: index out of range")
 		end 'again' else 'first'
 			(try index.get(slot) otherwise panic("index: index out of range")).insert(edit.begin, value: (try edits.get(slot) otherwise panic("edits: index out of range")).count())
 			(try edits.get(slot) otherwise panic("edits: index out of range")).push(edit.clone())
@@ -961,13 +921,12 @@ function reportMissed(file String, src String, at Count, name String)
 	print("unplaced {file}:{line}:{col}: '{name}'\n")
 end 'reportMissed'
 
-// segmentOf is the index of the segment that holds the edit, or nothing when none does.
-function segmentOf(segments Segments, e RenameEdit) returns Option with Count
+function segmentOf(segments Segments, e RenameEdit) returns Count throws Miss
 	for s in 0 upto segments.count() 'segments'
 		let stop = try segments.get(s).begin + segments.get(s).length otherwise panic("rename: a segment past memory")
-		if e.begin >= segments.get(s).begin and e.until <= stop then return Option.some(s)
+		if e.begin >= segments.get(s).begin and e.until <= stop then return s
 	end 'segments'
-	return Option.none
+	throw Miss.notFound
 end 'segmentOf'
 
 // shifted is the offset of the checked text at the place its segment came from.
@@ -1007,9 +966,8 @@ function notePlaces(mutates r Renamer, sites RenameSites, segments Segments, map
 		var file = sites.get(i).file.clone()
 		var edit = sites.get(i).edit.clone()
 		if mapped 'map'
-			let found = segmentOf(segments, e: edit)
-			if not found.isSome() then continue 'sites'
-			let segment = (try segments.get(found.unwrap()) otherwise panic("segments: index out of range")).clone()
+			let found = try segmentOf(segments, e: edit) otherwise continue 'sites'
+			let segment = (try segments.get(found) otherwise panic("segments: index out of range")).clone()
 			file = segment.file.clone()
 			edit = movedEdit(edit, segment: segment)
 		end 'map' else if not project.mayChangeFile(root, path: file) 'kept'
@@ -1021,12 +979,15 @@ function notePlaces(mutates r Renamer, sites RenameSites, segments Segments, map
 			r.missed = table.successor(r.missed)
 			continue 'sites'
 		end 'missed'
-		var slot = (try slots.get(place) otherwise panic("rename: a file past the last")).clone()
-		if not slot.isSome() 'first'
-			slot = Option.some(r.slotOf(file, text: (try read.get(place) otherwise panic("rename: a file past the last")).text))
-			try slots.set(place, value: slot.clone()) otherwise panic("rename: a file past the last")
+		let usage = try slots.get(place) otherwise panic("rename: a file past the last")
+		var slot as Count
+		if let taken = try usage.index() 'known'
+			slot = taken
+		end 'known' else 'first'
+			slot = r.slotOf(file, text: (try read.get(place) otherwise panic("rename: a file past the last")).text)
+			try slots.set(place, value: SlotUse.taken(slot)) otherwise panic("rename: a file past the last")
 		end 'first'
-		r.store(slot.clone().unwrap(), edit: edit)
+		r.store(slot, edit: edit)
 	end 'sites'
 end 'notePlaces'
 
@@ -1053,7 +1014,7 @@ end 'filesOfModule'
 // the file is the one of a case, is the source that stands in for it, and madeOf the files it was made of; a file of tests
 // named as path is read in the project at testsRoot. It is the code the command stops with where a source of the program
 // cannot be read, which is printed, or 0.
-function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool, madeOf project.SourceFileList, testsRoot Option with String, options Options) returns ExitCode
+function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool, madeOf project.SourceFileList, testsRoot project.TestsRoot, options Options) returns ExitCode
 	var errs = diag.ErrorList.create(0)
 	var p = projectFor(options)
 	p.entry.readsPrograms = true
@@ -1088,9 +1049,8 @@ function splitCases(text String) returns SpanList
 	var at = 0 as Count
 	while at < text.byteLength() 'lines'
 		if matchesAt(text, at: at, needle: caseMarker) then starts.push(at)
-		let next = indexOfText(text, needle: "\n", from: at)
-		if not next.isSome() then break 'lines'
-		at = table.successor(next.unwrap())
+		let next = try indexOfText(text, needle: "\n", from: at) otherwise break 'lines'
+		at = table.successor(next)
 	end 'lines'
 	var cases = SpanList.create(0)
 	if starts.count() == 0 'whole'
@@ -1109,13 +1069,17 @@ function splitCases(text String) returns SpanList
 	return cases
 end 'splitCases'
 
-// caseText is the text of the file of cases at path, which rename takes case by case, each after the preludes, or none for a
-// program that it takes whole.
-function caseText(path String, preludes StringArray) returns Option with String
-	if project.isDirectoryPath(path) then return Option.none
-	let text = project.readTextFile(path)
-	if not text.isSome() then return Option.none
-	if not text.clone().unwrap().contains(caseMarker) and preludes.count() == 0 then return Option.none
+function hasCases(path String, preludes StringArray) returns bool
+	if let _ = try caseText(path, preludes: preludes) 'held'
+		return true
+	end 'held'
+	return false
+end 'hasCases'
+
+function caseText(path String, preludes StringArray) returns String throws Miss
+	if project.isDirectoryPath(path) then throw Miss.notFound
+	let text = try project.readTextFile(path) otherwise throw Miss.notFound
+	if not text.contains(caseMarker) and preludes.count() == 0 then throw Miss.notFound
 	return text
 end 'caseText'
 
@@ -1142,7 +1106,7 @@ function renameCase(mutates r Renamer, file project.SourceFile, piece ArgSpan, p
 	segments.push(Segment.make(file.path.clone(), begin: head.byteLength(), length: try piece.until - piece.begin otherwise panic("rename: a case that ends before it starts"), origin: piece.begin))
 	var madeOf = preludes.clone()
 	madeOf.push(file.clone())
-	return checkProgram(r, path: caseFileName, virtualText: source, segments: segments, mapped: true, madeOf: madeOf, testsRoot: Option.none, options: r.options.clone())
+	return checkProgram(r, path: caseFileName, virtualText: source, segments: segments, mapped: true, madeOf: madeOf, testsRoot: project.TestsRoot.undecided, options: r.options.clone())
 end 'renameCase'
 
 // CasePiece is a case of a file of cases: the file, by its place among those the walk read, and where the case is in its text.
@@ -1155,13 +1119,18 @@ type CasePiece
 	end 'make'
 end 'CasePiece'
 
+union CasePart
+	piece(value CasePiece)
+	whole
+end 'CasePart'
+
 // RenameUnit is what rename takes at a time: the program at path, or the case of the file of cases at path that piece is.
 type RenameUnit
 	var path as String
 	var name as String
-	var piece as Option with CasePiece
+	var piece as CasePart
 
-	static function make(consumes path String, consumes name String, consumes piece Option with CasePiece) returns RenameUnit
+	static function make(consumes path String, consumes name String, consumes piece CasePart) returns RenameUnit
 		return RenameUnit{path: path, name: name, piece: piece}
 	end 'make'
 end 'RenameUnit'
@@ -1201,24 +1170,22 @@ type RenameWalk implements SequentialWalk
 		return commandline.renameCommandName.clone()
 	end 'command'
 
-	function list(mutates self) returns Option with ExitCode
+	function list(mutates self) returns ExitCode throws GoesOn
 		var errs = diag.ErrorList.create(0)
 		preludeFiles = readListed(preludes, errs: errs)
-		if errs.count() > 0 then return Option.some(report(errs))
+		if errs.count() > 0 then return report(errs)
 		for path in programs 'programs'
-			let cases = caseText(path, preludes: preludes)
-			if not cases.isSome() 'whole'
-				units.push(RenameUnit.make(path.clone(), name: path.clone(), piece: Option.none))
+			let text = try caseText(path, preludes: preludes) otherwise 'whole'
+				units.push(RenameUnit.make(path.clone(), name: path.clone(), piece: CasePart.whole))
 				continue 'programs'
 			end 'whole'
-			let text = cases.unwrap()
 			let file = caseFiles.count()
 			caseFiles.push(project.SourceFile.make(path.clone(), text: text.clone()))
 			for piece in splitCases(text) 'each'
-				units.push(RenameUnit.make(path.clone(), name: renameCaseName(path, text: text, piece: piece), piece: Option.some(CasePiece.make(file, span: piece.clone()))))
+				units.push(RenameUnit.make(path.clone(), name: renameCaseName(path, text: text, piece: piece), piece: CasePart.piece(CasePiece.make(file, span: piece.clone()))))
 			end 'each'
 		end 'programs'
-		return Option.none
+		throw GoesOn.goesOn
 	end 'list'
 
 	function unitCount() returns Count
@@ -1246,15 +1213,15 @@ type RenameWalk implements SequentialWalk
 
 	function listUnit(mutates self, mutates fields FieldReader) throws FieldFault
 		let name = try fields.text()
-		units.push(RenameUnit.make(try fields.text(), name: name, piece: Option.none))
+		units.push(RenameUnit.make(try fields.text(), name: name, piece: CasePart.whole))
 	end 'listUnit'
 
 	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
 		var one = Renamer.new(rules.clone(), options: options.clone())
 		var code = 0 as ExitCode
 		match self.unitAt(index).piece 'piece'
-			some(piece) then code = renameCase(one, file: try caseFiles.get(piece.file) otherwise panic("rename: a case of no file"), piece: piece.span, preludes: preludeFiles)
-			none then code = renameWhole(one, path: self.operand(index))
+			piece(piece) then code = renameCase(one, file: try caseFiles.get(piece.file) otherwise panic("rename: a case of no file"), piece: piece.span, preludes: preludeFiles)
+			whole then code = renameWhole(one, path: self.operand(index))
 		end 'piece'
 		if code != 0 then return UnitWalked.stops(code)
 		var fields = FieldWriter.new()
@@ -1343,12 +1310,11 @@ end 'renderEdits'
 // readRuleFile adds the rules that the file holds, one to a line, to ruleTexts.
 function readRuleFile(path String, mutates ruleTexts ast.StringList) returns bool
 	var errs = diag.ErrorList.create(0)
-	let text = readFirstText(path, errs: errs)
-	if not text.isSome() 'unreadable'
+	let text = try readFirstText(path, errs: errs) otherwise 'unreadable'
 		_ = report(errs)
 		return false
 	end 'unreadable'
-	let lines = text.unwrap().split(newlineText)
+	let lines = text.split(newlineText)
 	for i in 0 upto lines.count() 'lines'
 		let line = trimSpace(lines.get(i))
 		if line != "" then ruleTexts.push(line.clone())
@@ -1376,17 +1342,16 @@ function renameCommand(rest StringArray, options Options) returns ExitCode throw
 	end 'arguments'
 	var rules = RenameRules.create(0)
 	for i in 0 upto ruleTexts.count() 'parse'
-		let parsed = parseRenameRule(ruleTexts.get(i))
-		if not parsed.isSome() 'noRule'
+		let parsed = try parseRenameRule(ruleTexts.get(i)) otherwise 'noRule'
 			printError("rename: \"{ruleTexts.get(i)}\" is no rule\n")
 			return commandline.refusedExitCodeOf(commandline.renameCommandName)
 		end 'noRule'
-		rules.push(parsed.unwrap())
+		rules.push(parsed)
 	end 'parse'
 	if rules.count() == 0 or programs.count() == 0 'usage'
 		printError(commandline.usageBlock(commandline.renameCommandName))
 		return commandline.refusedExitCodeOf(commandline.renameCommandName)
 	end 'usage'
 	let walk = RenameWalk.make(rules, preludes: preludes, programs: programs, options: options)
-	return try walked(walk, manyUnits: programs.count() > 1 or caseText(programs.get(0), preludes: preludes).isSome(), operands: programs.clone(), options: options)
+	return try walked(walk, manyUnits: programs.count() > 1 or hasCases(programs.get(0), preludes: preludes), operands: programs.clone(), options: options)
 end 'renameCommand'

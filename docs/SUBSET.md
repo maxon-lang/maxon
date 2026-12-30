@@ -18,7 +18,9 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   every call of C waits (LANGUAGE_REFERENCE.md, "Foreign Libraries"). A C function may take a function that C calls, whose first
   parameter is the library value, for one call or kept until `release`. C may call it on a thread that it made too, which a
   `serve` answers while no call of C goes on. A `ForeignBlock` of `allocate` is memory of the worker that C may keep, ended by `freeBlock` alone. A `foreign pointer Name`, one line at the top level, is an address that C alone makes: it is moved and
-  never copied, a C function that `consumes` it or its `abandon()` ends it, and one left over is refused (`E3919`).
+  never copied, a C function that `consumes` it or its `abandon()` ends it, and one left over is refused (`E3919`). Its
+  `taking(address)`, called in the body of a foreign type alone (`E3188`), makes one of an address that C set. What C gives or takes as null
+  is the library's `ForeignMaybeNull`, which stands at that border alone (`E3931`).
   A name is declared once per type, interface or module, whatever its parameters (`E3006`), as in maxon; only requirements
   of one name in an interface and one it extends are told apart by a call's argument count.
 - Function values (see "Function values"): a function type, named by a typealias
@@ -109,8 +111,8 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
 - Built in: `print`, `printError`, `panic` (which takes a string literal or an interpolated string), `freeze`, `share`, `thaw`, `exchange`, the OS functions of maxon's stdlib (see "The OS"), the float functions (see "Floats"), the aliases `ExitCode`, `Count`,
   `ElementIndex` (an index that a `Count` goes where one is taken, and the other way only by `as`), `TableKey` (the parent of a `Table`'s keys, see "Tables"), `FullRangeInt`, `FullRangeFloat`, `Byte`, `ByteArray` (`Array with Byte`), `ByteArrays` (`Array with ByteArray`), `StringArray` (`Array with String`), the limits of the sized integers as constants (`u64.max`, `i32.min`, ...), the `String` methods `byteLength()`, `byteAt(index)`, `sliceBytes(start, endPos: end)` and `toByteArray()` and the static `String.from(bytes)`, and maxon's `isEmpty`, `equals`, `append`, `count`, `contains`, `startsWith`, `endsWith`, `findFirst`, `findLast`, `startIndex`, `endIndex`, `slice`, `sliceLength`, `replace`, `replaceFirst`, `trim`, `trimStart`, `trimEnd`, `toLower` and `toUpper` with the type `StringIndex` (`charIndex()`, `bytePos()`) and the error `StringError`, the enums `ArithmeticError`, `ArrayError`, `MapError` and `IterationError`, the interface `Error`, and the generic types `Array`, `FixedArray`, `Map`, `List`, `SlotMap`, `SlotKey` (see "Primitives"), `Table`, `KeyRange` and `SideTable` (see "Tables") with `sizeof(T)` and `countof(T)`,
   `frozen` (see "Immutable values"). Every built-in is public, so a public signature names
-  one. The rest of the stdlib is the library source of `stdlib/` (see "Modules" in COMPILER.md), and there is no `Option`: a
-  program that wants one declares a generic union (`union Option uses T`).
+  one. The rest of the stdlib is the library source of `stdlib/` (see "Modules" in COMPILER.md). A lookup that can miss
+  throws. A stored absence is a case of a union declared beside its owner.
 
 ### Integers
 
@@ -189,7 +191,7 @@ proves the first not negative where the operation runs, by the conditions that g
 `otherwise` value have one type, found from all of them at once as that of a literal's elements is (see "Array and map
 literals"), so no order of them chooses it: numbers give the nearest alias that all implement, or the range that they span;
 a class beside an interface it implements gives the interface; tuples, collections and instances join part by part, and each
-literal and `let` of bare numbers among them is built as the join; and a value with no type of its own (`Option.none`,
+literal and `let` of bare numbers among them is built as the join; and a value with no type of its own (`Reading.denied`,
 `Array.create(0)`, a closure that names no type) takes the type that the others give. A branch that is a conditional or a
 `match` itself, in parentheses or not, gives its values to the join of the expression around it, and so does one that is a
 `try`'s `otherwise` value, so `a if c else (b if d else e)`, `(a if c else b) if d else e` and a `match` of the three have
@@ -633,8 +635,8 @@ and knows:
 - the span of a field up to two deep (`c.n`, `self.total`, `p.pos.x`) that a condition narrowed;
 - that one place is at least another (`a >= b`, `a > b`), which `a - b` reads, and how far above it, as a constant says
   (`a >= b + 8`, and `a - b >= 8`, a difference of two places that cannot fail compared with a constant or a span). A
-  place that a conditional expression gives, `let w = at if at + 8 <= size else size - 8`, lies as far below `size` as each
-  arm puts it, as the branches of an `if` that assign it do, so `size - w >= 8`;
+  place that a conditional expression or a `match` gives, `let w = at if at + 8 <= size else size - 8`, lies as far below `size` as
+  each arm that gives a value puts it, as the branches of an `if` that assign it do, so `size - w >= 8`;
 - a constant's exact value.
 
 What is known where a loop is entered stays known at its top unless the loop's body may falsify it, and a place loses
@@ -1618,17 +1620,18 @@ end 'Box'
 
 typealias SquareBox = Box with Square
 
-union Option uses T
-	some(value T)
-	none
-end 'Option'
+union Packet uses T
+	data(value T)
+	acknowledged
+	rejected(reason String)
+end 'Packet'
 
 function total(a T, b T) uses T returns Count where T implements Shape
 	return try a.area() + b.area() otherwise panic("too large")
 end 'total'
 
-function wrap(consumes item T) uses T returns Option with (Box with T)
-	return Option.some(Box.make(item))
+function wrap(consumes item T) uses T returns Packet with (Box with T)
+	return Packet.data(Box.make(item))
 end 'wrap'
 ```
 
@@ -1715,9 +1718,9 @@ end 'wrap'
   interface is `E3995`. Which bounded ones may stand for a type that holds a borrow is in "Borrowing values". Where a type
   parameter of an interface lacks a capability, the refusal (`E3017`) does not ask for the bound in the interface's `where`
   if the bound would let the parameter borrow while a type argument of it in the module takes no borrow.
-- **Instances.** A type names an instance with `with`: `Box with Count`, `Map with (String, Count)`, `lib.Option
+- **Instances.** A type names an instance with `with`: `Box with Count`, `Map with (String, Count)`, `lib.Packet
   with Count`, and a `FixedArray` its count before the element, `FixedArray with 3 Int`, which only it takes (`E2056`). One argument is written bare, several in parentheses, and an argument that is an instance itself is
-  parenthesized by convention: `Option with (Box with T)`. Their number is checked (`E2056`), except that inside the
+  parenthesized by convention: `Packet with (Box with T)`. Their number is checked (`E2056`), except that inside the
   body, the `implements` clause or an extension of a generic type, another generic type written with no `with` binds
   its type parameters by name to the enclosing type's, as maxon's: `MapIterator` inside `type Map uses Key, Value` is
   `MapIterator with (Key, Value)`, and one whose parameters the enclosing type does not all declare is still `E2056`. A `typealias` names an
@@ -1761,10 +1764,10 @@ end 'wrap'
   One that checks without the `where` (a scalar typealias, `Array with T`, `Array with String`) is named through every
   instance.
 - **Calls infer.** An expression writes no type arguments. A call takes them from
-  its arguments' types (`swap(a, b: c)`, `Option.some(x)`, `Box.make(x)`), and the ones the arguments leave open from
+  its arguments' types (`swap(a, b: c)`, `Packet.data(x)`, `Box.make(x)`), and the ones the arguments leave open from
   the type the call's result must have where it is used: a return value, an argument of a function that is not
   generic, the value of an assignment or a field of a literal, and the branches of a conditional or a match that is
-  one of these (`return Option.none`, `Shelf{items: Array.create(0)}`). Otherwise a static function or a case is called
+  one of these (`return Packet.acknowledged`, `Shelf{items: Array.create(0)}`). Otherwise a static function or a case is called
   through a typealias of the instance: `Counts.create(0)`. A static with type parameters of its own, called through a typealias of an instance, takes the instance's arguments and infers its own from the signature they fill in (`Readings.from(3 to 6)` over `from(source S) uses S, I`).
 
   A type parameter takes its type in this order, which the order of the arguments never changes:
@@ -1793,11 +1796,11 @@ end 'wrap'
 
      A type that no alias names, a function type (of a declared function, a closure, or a function value of an unnamed type)
      or a float that is computed or chosen, gives way to the alias that the place of the result names for the type parameter,
-     where each of these arguments goes there as it is: `Option.some(double)` returned as an `Option with Step`, over a
+     where each of these arguments goes there as it is: `Packet.data(double)` returned as a `Packet with Step`, over a
      `typealias Step = function(Count) returns Count`, is one, as is `Array.filled(3, value: price() * 2.0)` returned as an
      `Array with Real` over all of the floats. Where one of them does not go there the arguments keep the type that they give.
      A closure is typed for its parameter's function type as soon as the place of the result says it, one that names its
-     parameters' types too: in `Option.some(function(n Count) gives 5)` as an `Option with Step`, 5 is a `Count`.
+     parameters' types too: in `Packet.data(function(n Count) gives 5)` as a `Packet with Step`, 5 is a `Count`.
 
      A call whose result is the type parameter itself keeps the type that its arguments give, and its place converts what it
      returns: `exchange(held, value: function(n Count) gives n)`, returned as an alias whose function gives more, is of the
@@ -1819,8 +1822,8 @@ end 'wrap'
      cast in the literal, joins the others as arguments do, and a part that none gives is open, and takes the type that another
      argument gives there: `later(("bare", 1), b: ("lead", n))` over an `n` of `Amount` gives `(String, Amount)`, in either
      order. So is a type argument that only open parts fixed, of a case of a generic union or a message, or of a call of a
-     generic function or static, that is written after no instance, as the argument or in a literal: `Option.some(5)` beside an
-     `Option with Amount` is one, and `(Box.Message.put(5), 1)` beside `(WordBox.Message.put(1), 2)` is a message of
+     generic function or static, that is written after no instance, as the argument or in a literal: `Packet.data(5)` beside a
+     `Packet with Amount` is one, and `(Box.Message.put(5), 1)` beside `(WordBox.Message.put(1), 2)` is a message of
      `WordBox`. A `try` with an `otherwise` value and an `await` have the type of what they give. A literal's number that the alias of another literal's part does not
      hold gives the range that both span, as in an array, and one beside the alias of an argument is refused where it is written.
   5. The bounds, where the result goes and the bounds again, for the parameters still open.
@@ -1851,8 +1854,8 @@ end 'wrap'
   conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. So does any other argument
   with no type by itself, a case with no payload, a value built of one or a closure that leaves out its parameters' types, where
   its parameter names no type parameter or where the result goes gives every one that it names: it is typed for its
-  parameter once the type arguments are fixed, as `take(Option.some(Option.none))` over a
-  `take(o Option with (Option with Stock))`, and one that has a type by itself chooses as any argument does. With nothing to
+  parameter once the type arguments are fixed, as `take(Packet.data(Packet.acknowledged))` over a
+  `take(o Packet with (Packet with Stock))`, and one that has a type by itself chooses as any argument does. With nothing to
   go by the call is `E3179` (`E3162` for a user-declared static called through a generic type's bare name), and where two
   bindings are the reason it names both.
   A static called through the bare name (`Box.probe()`) may leave
@@ -1893,7 +1896,7 @@ end 'wrap'
   does the same at every type argument: a call of no type parameter, a call at written types, a built-in that reads a count,
   lends an element or gives a view, and a generic function or method that does the same at each: one that takes by `let` what
   names a type parameter and whose body makes no value of one, compares none, calls nothing through a bound and calls only such
-  functions at one (`Set.count`, `Option.isSome`). A call through a bound, any other call at the body's type parameters and a
+  functions at one (`Set.count`). A call through a bound, any other call at the body's type parameters and a
   built-in that compares, copies or drops elements get neither code. `lint --fix` deletes a statement of a generic body only
   where nothing in it does anything with a value of a type parameter.
 - **Copyable and Droppable.** Two built-in interfaces in the stdlib, with no methods, name capabilities of a type; a
@@ -2138,8 +2141,8 @@ end 'main'
   instance, the type parameter that the refused value holds something of, and the use that binds it to what does not cross by
   writing that type, past each use that passes on a type parameter of the generic code around it (`ir.bindingText`); where the
   generic code writes what does not cross itself, the message says that no type argument helps. What is judged is the type: `Maker with T` whose
-  `iterate` gives an `Empty with T`, a type with an `Option with T` field, is in no `Bag with (Cursor with String)` where `T` is
-  a promise, whether or not that `Option` ever holds one. Bind the type parameter to a type that crosses, or call the method on
+  `iterate` gives an `Empty with T`, a type with a `Packet with T` field, is in no `Bag with (Cursor with String)` where `T` is
+  a promise, whether or not that `Packet` ever holds one. Bind the type parameter to a type that crosses, or call the method on
   the value itself, with no interface value.
 
 ### Tuples
@@ -2374,9 +2377,9 @@ that leaves on a failure, in the body of a `for` over a run of its keys (below),
 their fields, to the depth the analysis follows, hold exactly one table of a key parameter's type: the parameter is tied to it, a
 precondition `requires k < t.count()` that the function states with no clause of its own and every call proves (`E3976`).
 A key that a call's own argument gives, `t.get(try t.check(k) otherwise panic("no"))`, is known as one a `let` binds before
-the call is, and so is a conditional expression of integers written there, by what each of its arms is known to be: the
+the call is, and so is a conditional expression or a `match` of integers written there, by what each of its arms is known to be: the
 argument has a place of its own until the statement ends (`check.rangeArgument`), so what the call makes of it, a run
-`t.keys(from: a, to: b)` or an `Option.some(k)` stored in an owner, is known by it. Each part of a call, a literal or a
+`t.keys(from: a, to: b)` or a `Parent.node(k)` stored in an owner with `Parent` cases `node(key K)` and `root`, is known by it. Each part of a call, a literal or a
 conditional expression is judged against the table as the parts before it left it, in the order they are computed: in
 `Self{n: replaced(rows), k: rows.push(9), run: rows.keys(), nodes: rows}` the key and the run are those of the table that `replaced`
 put in `rows`. A later part that may change the table ends what is known of the key.
@@ -2418,33 +2421,48 @@ follow a `mutates` parameter of such a type, whose call counts as replacing. A k
 table is not known to be the table's, and is converted with `check`.
 
 The record that holds a Table field **owns** that table (`maxon-bin/check/keyowners.maxon`), at most one table of each key type (a
-second is `E3005`), and every key, `Option` of a key and run of keys of that type that the record holds anywhere, in its other
+second is `E3005`), and every key (including a union payload) and run of keys of that type that the record holds anywhere, in its other
 fields, in the elements of its tables and in what those hold to any depth, is below the count of its table: a key that an owner of
 its key inside it holds is that owner's. A record of type parameters, or an instance of one, owns nothing. The range analysis
 proves it at each store into an owner and knows it at each read out of one:
 
 - **A store proves its keys.** An assignment to a part of an owner at any depth (a field, an element lent by a get, under a `try`
   or not, or by a `for mutates` to its variable, a field of that), a built-in that changes a part (a table's `push` and `set`, an array's `push` or `set`, `exchange`) and a literal of
-  the owner prove each key, `some` of an `Option` and run of keys the stored value holds below the count of the owner's table, at
+  the owner prove each key and run of keys the stored value holds below the count of the owner's table, at
   or below it in the element a push of the table adds, so an element may name itself: a key that its push or a `check` gave or
   that the relations of the analysis bound, a run whose end is at most the count, a read out of the same owner, and literals,
   union cases and arrays of such parts; a static factory whose body is one return of a record literal (`ast.isLiteralFactory`)
   is read as that literal with the arguments written in. A `let` (never assigned after it is bound) is read as the value it was
   bound to, whose keys, runs and reads count only where each is a `let` or a parameter taken to read, as the analysis knows them at
-  the store: `let up = Option.some(k)` stores as `Option.some(k)` does while `k` is still the table's. A call of a
-  `mutates self` method that lends the part (`t.first().up = Option.some(k)`) changes the owner before the stored value is
+  the store: `let up = Parent.node(k)` stores as `Parent.node(k)` does while `k` is still the table's. A call of a
+  `mutates self` method that lends the part (`t.first().up = Parent.node(k)`) changes the owner before the stored value is
   read, so the key is proven of what the owner holds after it: where the method may replace the table, no key known before
   the call is the table's. A part that holds a key the
-  analysis cannot see into, a `var` record or `Option` or an array a function made, is refused (`E3057`, naming `try t.check(k)`). An owner's literal takes a new table, or
-  one the analysis knows is empty, and its other fields hold no key yet (`Option.none`); the keys come with the pushes after it.
+  analysis cannot see into, a `var` record or union or an array a function made, is refused (`E3057`, naming `try t.check(k)`). An owner's literal takes a new table, or
+  one the analysis knows is empty, and its other fields hold no key yet (`Parent.root`); the keys come with the pushes after it.
 - **A read knows its keys.** A key read out of an owner, through fields, a get's lent element, a method that lends a place in
-  its receiver and hides no owner of its key (below), a let bound to such a lend, `clone()` and an `Option`'s `unwrap` or a
-  `match` that binds its payload, is below the count of the nearest owner's table of its key where the analysis follows the
-  owner as a place, so a get by it has no test. A copy holds nothing of the owner, which may change while the copy lives: a key or a
+  its receiver and hides no owner of its key (below), a let bound to such a lend, `clone()` or a
+  `match` that binds a union's payload, is below the count of the nearest owner's table of its key where the analysis follows the
+  owner as a place, so a get by it has no test. What an arm binds is a part of what the `match` is on: the key itself, a run of keys,
+  or a record, an array or a union that holds keys (`tied(hop) then use(g.rows.get(hop.to))`). Each arm runs from the subject, so
+  nothing that an arm does is a change for another. A `match` or a conditional expression that gives a key or a run gives one of the
+  table's where each arm that gives a value does, so a `match` is enough to read a stored key:
+
+      let k = match g.up 'up'
+          under(row) gives row
+          top gives panic("no row above")
+      end 'up'
+      use(g.rows.get(k))
+
+  An arm that leaves, by `panic`, `throws` or an `otherwise` that returns, breaks or continues, says nothing of the key. What
+  replaces the table in an arm that gives, or after the `match`, ends what is known. A `match` of keys assigned straight to a part
+  of the owner is refused; bind it to a `let` first.
+  A copy holds nothing of the owner, which may change while the copy lives: a key or a
   run read out of one is known only where nothing computed after the copy may replace the table, as an argument of the call made on
   the copy may (`g.ks.clone().get(emptied(g))`), while an argument that only adds to the table leaves it known; a key read
   through the variable of a `for` that walks one (`for link in g.links.clone()`) is known only where the loop's body never replaces
-  the table, and one read through a `let` that is lent from a copy never is;
+  the table, and one read through a `let` that is lent from a copy, or through a record, an array or a union that an arm binds out
+  of one, never is: match on the part itself;
   a run of keys read out of one ends at most at the count, so a `for` over it gives keys of the table.
 - **A lend may hide the owner.** A call through a requirement, on a value of a type parameter or an interface, hides
   every owner. A method that lends a place, and is no built-in, hides the owners of a key `K` that its receiver's type
@@ -2459,7 +2477,7 @@ proves it at each store into an owner and knows it at each read out of one:
   replacement of a table of `K` where such an owner holds keys of it elsewhere. A key of `K` read through it is not known
   to be any table's. Store the key through the owner by name (`w.owner.kids.push(k)`), in a method of the holder whose key
   parameter is tied to the table, or through a requirement that the owner meets with `try self.t.check(k)`. A store of a
-  value that holds no key (`Option.none`, an empty array) is as it is anywhere. In generic code a store of a value of a type
+  value that holds no key (`Parent.root`, an empty array) is as it is anywhere. In generic code a store of a value of a type
   parameter (`exchange(s.slot(), value: v)`) is judged where the code runs with a type that holds a key, by the type the
   receiver has there (`ir.requireGenericStores`).
 - **A call is given a part to change only where it stores no key there.** The declare stage infers of each parameter taken
@@ -2493,11 +2511,11 @@ table's keys and reads the side table by each. `side` and `extend` are methods o
 their own, `V` and the table's element, which a call infers from its arguments (`maxon-bin/ast/builtins_functions.tsv`, `generic=` on a method
 row).
 
-An `Option with K` of a table's key is one word, as an Option of any integer whose least value has a word below it is (see
-"The IR", `ast.UnionForm`): `none` is -1, the word below the key's range, and `some(k)` is `k` itself, so the top half of the
-word's values is never a key. It allocates nothing, a record of such fields and words is held in place, and `isSome`, `unwrap`
-and a `match` read the case with one compare of the word with -1 (the fold makes the test of a test's result a test of its
-own: `(cmp.eq (cmp.eq x y) 0)` is `cmp.ne x y`). Taking it out of a field that is lent copies it with `.clone()`, a word.
+A union with cases `root` and `node(key K)` takes one word (see "The IR", `ast.UnionForm`). The key's range leaves
+-1 free for `root`, and `node(k)` is `k` itself. The same representation works for an integer payload with room below
+its range. It allocates nothing, a record of such fields and words is held in place, and a `match` tests the case by
+comparing the word with -1 (the fold turns `(cmp.eq (cmp.eq x y) 0)` into `cmp.ne x y`). Taking it out of a lent field
+copies it with `.clone()`, a word.
 
 ### Extensions
 
@@ -2727,7 +2745,7 @@ module's own of that name: an unmarked field is `E3014` by its bare name, in a c
 function, in a raw value, and as a field that a `Self{...}` literal gives (`checkedReadMember`, `nameField`); an unmarked
 static let or typealias of the type, declared in its body or in an extension in the type's directory, is `E3008`, as
 `Self.limit` is, and an exported one is read. A typealias is refused so wherever its name is written, as the head of a
-static call, of a case or of a `from` literal (`Counts.create(0)`, `Maybe.some(3)`, `Counts from [1]`) as in a type (`typeNamed`,
+static call, of a case or of a `from` literal (`Counts.create(0)`, `Packet.data(3)`, `Counts from [1]`) as in a type (`typeNamed`,
 `applyTypeArgs`). Such a member outranks a declaration of the extension's own module of its name,
 exported or not, and the refusal says which declaration it outranks: rename that one, or write it with its module's name
 (`app.limit`). A literal in such an extension may give only the fields its module may name.
@@ -2903,7 +2921,7 @@ element type is the one the context expects when it is an `Array with T` or the 
 assignment, a typealias'd `let`). Otherwise the elements give it all at once, as the arguments of a call give a type parameter
 (see "Calls infer"): `[a, b, c]` is an `Array with T` for the `T` that `f([a], b: [b], c: [c])` fixes for `f(a Array with T, b Array with T,
 c Array with T)`, and a map's keys and its values each have one type found so. No order of the elements chooses it. Each element is read by
-itself, in the order written, with the type of none of the others; one that has no type alone (`Option.none`, `Array.create(0)`, a closure
+itself, in the order written, with the type of none of the others; one that has no type alone (`Reading.denied`, `Array.create(0)`, a closure
 that names no type) waits for the others to give it, and where every one waits the first is refused as it is alone. Numbers that no alias
 names are fitted to what the others join at: a written integer or a `let` of one beside a float is read as a float, a computed integer
 is refused there (`E3005`, as `push` refuses it), and a character literal beside integers, in the literal or nested in its
@@ -2917,7 +2935,7 @@ a negative number and one above `i64.max`; two instances of a generic service's 
 which is reported instead. The others are joined before an element that waits is refused: where they do not join by their own types, that is
 what is told. An integer that an element that waits holds, and that the signed word of the others does not, joins theirs:
 `[(wide, 3), (function(a) gives a, big())]` over a `big()` of `int(0 to u64.max)` holds `big()`'s type beside `wide`'s. A call differs from an
-array there: an argument with no type by itself (`Option.none`, `Array.create(0)`, a closure that names no type) takes none from the other
+array there: an argument with no type by itself (`Reading.denied`, `Array.create(0)`, a closure that names no type) takes none from the other
 arguments and is refused (`E3179`, `E3162`, `E2015`), and so is a literal that holds one beside a literal of bare numbers, as
 `both((wide, 500), b: (function(a) gives a, 3))` is. A generic service's message that no
 instance types takes the instance that another element names, at any depth (see "The message union"). Bare numbers have
@@ -3038,7 +3056,7 @@ name for the type (an instance that no typealias names, a type it does not see).
 the type is known (`Shelf{items: Array.create(0)}`). An operation that changes the primitive takes `mutates self`, and one that adds an element takes it `consumes`.
 `dropEmpty()` takes `consumes self`, ends the collection and traps if an element is left: it is how a collection of values with destructors, which cannot be
 dropped, ends after every element was taken out. An array's is a test of its count, which is 0 once every element was
-taken out; a library slot array's (`__SlotArray`) makes no test, as the slot table that ends it tests its own count of elements. Nothing built in returns an `Option`, and there is none built in: `Option` is the library's core type (see "Where it differs from Maxon" in DIFFERENCES.md).
+taken out; a library slot array's (`__SlotArray`) makes no test, as the slot table that ends it tests its own count of elements.
 - **Operations that fail throw.** `remove`, `pop`, `removeFirst`, `removeLast`, `first`, `last`, `next` and `prev` throw
   maxon's error, so a call of one is covered by a `try` like any other that throws (`E3057`), unless the range analysis
   proves it cannot fail (an `Array`'s `remove`, `pop`, `first` and `last`, see "Proven accesses" in COMPILER.md): `try a.pop() otherwise
@@ -3612,7 +3630,7 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
 | `Process.exit(code)` | — (never returns: the process ends at once with the code, nothing dropped and nothing else finishing; the ordinary end is a return from `main`; see "Where it differs from Maxon" in DIFFERENCES.md) | — |
 | `Process.namespace()` | `String`, maxon's (over `__Builtins.processNamespace`): the name of the pid space the process belongs to, empty where the host cannot say: the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else `/proc/sys/kernel/random/boot_id`), `/` and the target of `/proc/self/ns/pid` on Linux, the platform UUID of `gethostuuid` on macOS, the `MachineGuid` of `HKLM\SOFTWARE\Microsoft\Cryptography` on Windows. The interpreter's machine is one pid space, named `maxon-interpreted` on every host | — |
 | `Process.hostname()` | `String`, this compiler's own, an addition beyond the old compiler (the library's, over `__Builtins.hostname`, `rt.os.hostname`): the machine's name as Go's `os.Hostname` gives it, as UTF-8. On Linux the nodename of `uname` (`struct new_utsname`'s layout and the call are rows of `maxon-bin/backend/abi.tsv`) when it is not empty and under 64 bytes, else the first read of `/proc/sys/kernel/hostname` with its line feed dropped; on macOS `kern.hostname` (`sysctlbyname`, sized first, as Go's `syscall.Sysctl` does); on Windows `GetComputerNameExW` for `ComputerNamePhysicalDnsHostname`, asked once more with the size the first answer reported where it was `ERROR_MORE_DATA`, as the API's sizing protocol has it. The interpreter gives one name on every host, `maxon-interpreted` (see "The interpreter" in COMPILER.md) | `HostnameError.unavailable` where the host gives no name (the library's own enum, since the old compiler's `ProcessIntrospectionError` has the three cases that a `match` is the one the old compiler needs) |
-| `Process.list()`, `Process.entry(pid)` | `ProcessEntryArray` and `ProcessEntry`, this compiler's own, additions beyond the old compiler (the library's, over `__Builtins.processList`, `rt.os.processList`, `stdlib/system/process/ProcessEntry.maxon`): the processes the host lists under a process id (the one it lists for the system itself under id 0 is left out), each with its id and its parent's, an `Option with Pid` that is `none` for a process without one, as fields, and its name (`name()`, a `borrowed String` that views the one buffer the entries share, valid while the entry lives, so keeping it past the entry is `.clone()`), its start (`startTime()`, `Reading with Timestamp`, in UTC), its processor time (`cpu()`, `Reading with CpuTime`) and its resident memory (`resident()`, `Reading with ByteCount`) as functions that read the buffer when asked, a figure the host did not give being `unsupported` or, for the times and the memory of a process kept from this user, `denied`, and never 0. One buffer, whose room the library asks the runtime for with a capacity of 0 (`ProcessListing.roomAsked`: no enumeration, and the library keeps no size of its own, since the runtime outlives a call) and lists in, so that a listing is one enumeration of the host in a buffer of about the size it fills (the room of the last listing and a quarter more: about 20 KiB at 65 processes on WSL, where the zero fill of a 512 KiB buffer alone costs 11-13 us) and, where the runtime reports it needs more, again with the size it reported and a quarter more for the processes started since, for as long as the processes outgrow the room (that is the runtime's sizing protocol, and the loop ends at the first ask that fits: only a failure of the row itself is `failed`); the time of a call is the host's enumeration, not the library's, which added under 0.15 ms at 217 and at 498 processes on x64 Windows, where `NtQuerySystemInformation(SystemProcessInformation)` alone takes 694 us for 217 processes (2607 threads) and about 1.6 ms for 498 (4007 threads, 644,816 bytes), the thread count being what drives it, and the runtime asks it once for each listing, with the room the last listing needed and a quarter more (`schedProcessKernelBytesOffset`, a megabyte before the first, grown to what it reports and a quarter more and asked again where the count has grown between two calls: 301 listings of 221, 498 and 794 processes were 301 kernel calls each); `__Builtins.processList` called with a capacity of 0 enumerates nothing and answers the room to list with, the bytes the last listing needed and a quarter more (`schedProcessListBytesOffset`) or 512 KiB before the first; the buffer and the one string of it that the names are viewed from are frozen once, and every entry holds a share of that frozen value (`share`, so an entry, and a `.clone()` of one, stays good after the list and the other entries are gone) and the offset of its record: a listing allocates one small record for each process and a few boxes besides, no name is copied and no `Reading` is built until it is asked for (`tests/run/the-library-process-list-gives-this-process-and-its-parent.maxon` holds the count to the processes and sixteen). The start is converted by host: a Windows FILETIME since 1601, macOS's microseconds since 1970, and on Linux the clock ticks of `/proc/<pid>/stat` since boot added to the boot time, which the clock minus the uptime (`CLOCK_BOOTTIME`, as the kernel counts the ticks) gives. `entry` is a listing and a search by id: no second listing path to keep right. The interpreter halts on the row (`hostProcesses`), so a program that lists is `// native-only: hostProcesses` | `ProcessError.notFound` for an id that no process has, `ProcessError.failed` where the host cannot list |
+| `Process.list()`, `Process.entry(pid)` | `ProcessEntryArray` and `ProcessEntry`, this compiler's own, additions beyond the old compiler (the library's, over `__Builtins.processList`, `rt.os.processList`, `stdlib/system/process/ProcessEntry.maxon`): the processes the host lists under a process id (the one it lists for the system itself under id 0 is left out), each with its id and its parent (`ProcessParent.child(pid)` or `ProcessParent.parentless`), as fields, and its name (`name()`, a `borrowed String` that views the one buffer the entries share, valid while the entry lives, so keeping it past the entry is `.clone()`), its start (`startTime()`, `Reading with Timestamp`, in UTC), its processor time (`cpu()`, `Reading with CpuTime`) and its resident memory (`resident()`, `Reading with ByteCount`) as functions that read the buffer when asked, a figure the host did not give being `unsupported` or, for the times and the memory of a process kept from this user, `denied`, and never 0. One buffer, whose room the library asks the runtime for with a capacity of 0 (`ProcessListing.roomAsked`: no enumeration, and the library keeps no size of its own, since the runtime outlives a call) and lists in, so that a listing is one enumeration of the host in a buffer of about the size it fills (the room of the last listing and a quarter more: about 20 KiB at 65 processes on WSL, where the zero fill of a 512 KiB buffer alone costs 11-13 us) and, where the runtime reports it needs more, again with the size it reported and a quarter more for the processes started since, for as long as the processes outgrow the room (that is the runtime's sizing protocol, and the loop ends at the first ask that fits: only a failure of the row itself is `failed`); the time of a call is the host's enumeration, not the library's, which added under 0.15 ms at 217 and at 498 processes on x64 Windows, where `NtQuerySystemInformation(SystemProcessInformation)` alone takes 694 us for 217 processes (2607 threads) and about 1.6 ms for 498 (4007 threads, 644,816 bytes), the thread count being what drives it, and the runtime asks it once for each listing, with the room the last listing needed and a quarter more (`schedProcessKernelBytesOffset`, a megabyte before the first, grown to what it reports and a quarter more and asked again where the count has grown between two calls: 301 listings of 221, 498 and 794 processes were 301 kernel calls each); `__Builtins.processList` called with a capacity of 0 enumerates nothing and answers the room to list with, the bytes the last listing needed and a quarter more (`schedProcessListBytesOffset`) or 512 KiB before the first; the buffer and the one string of it that the names are viewed from are frozen once, and every entry holds a share of that frozen value (`share`, so an entry, and a `.clone()` of one, stays good after the list and the other entries are gone) and the offset of its record: a listing allocates one small record for each process and a few boxes besides, no name is copied and no `Reading` is built until it is asked for (`tests/run/the-library-process-list-gives-this-process-and-its-parent.maxon` holds the count to the processes and sixteen). The start is converted by host: a Windows FILETIME since 1601, macOS's microseconds since 1970, and on Linux the clock ticks of `/proc/<pid>/stat` since boot added to the boot time, which the clock minus the uptime (`CLOCK_BOOTTIME`, as the kernel counts the ticks) gives. `entry` is a listing and a search by id: no second listing path to keep right. The interpreter halts on the row (`hostProcesses`), so a program that lists is `// native-only: hostProcesses` | `ProcessError.notFound` for an id that no process has, `ProcessError.failed` where the host cannot list |
 | `Process.open(pid)`, `ProcessEntry.open()`, `ProcessIdentity.open()` | `ProcessHandle`, this compiler's own, additions beyond the old compiler (the library's, over `__Builtins.processOpen`, `processDetails` and `processClose`, `rt.os.processOpen`, `stdlib/system/process/ProcessHandle.maxon`): the process of an id, opened, and linear (`close()` ends it, `E3919` where it is left open). A process that this program started is opened where it starts, so its id is certainly its own: `Configuration.runDetached()` gives the child's handle, and `StreamingSubprocess.openProcess()` opens a child by the identity its spawn kept. `identity()` of a handle, and of a `ProcessEntry`, is a `ProcessIdentity` (`stdlib/system/process/ProcessIdentity.maxon`, an addition beyond the old compiler): the id and the host's raw key of the start, its text `<pid>@<start>`, which a child prints and a parent reads (`ProcessIdentity.fromString`) to `open()` that process alone (`notFound` once it has ended), `hasEnded()` or `waitExit(deadline)` it; a bare id answers nothing exact about a process the program does not hold. `details()` is a `ProcessDetails` read fresh at each call (`startTime`, `cpu`, `resident`, `peakResident`, `virtualSize`, `peakCommit`, `owner` as `uid(id)` or `sid(text)`, `path`, each a `Reading` that keeps why a figure is absent: `ended`, `denied` or `unsupported`, never 0) and `hasEnded()` says whether the process has ended; `entry.open()` holds the open to the start the listing gave, so an id taken by another process since is `notFound`. On Windows the handle is `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` and `SYNCHRONIZE` (it pins the process object), on Linux a pidfd where the kernel has `pidfd_open` with the start time of `/proc/<pid>/stat` as the identity, on macOS the unique id of `PROC_PIDUNIQIDENTIFIERINFO` (flavor 17 of `proc_pidinfo`, which libproc's private header declares and the public SDK does not; nothing pins an id there, so a window of microseconds remains between the open's checks and a later read). The interpreter opens the program's own process alone (its id is 1000 in the root's run and a child's from 1001): `Process.open(Process.id())` opens it, with the start of the calendar's first second, and the open of another id halts at its row, as does `details()` (`hostProcesses`), so a program that opens another process is `// native-only: hostProcesses` | `ProcessError.notFound` (no process of the id, or none that started at the entry's start), `ProcessError.notPermitted` (the host does not let this user open it: another user's or a protected process on Windows; on Linux and macOS any process whose identity reads opens, and the refusal comes at the signal), `ProcessError.failed` (the open or the read failed, or a wait was cancelled), `ProcessError.unsupported` (`waitExit` and `notifyExit`: a process that still runs on a host that cannot be told of its end, or whose event queue refuses the wait its entry; `signal`: a signal the host has no number for) |
 | `ProcessHandle.waitExit(deadline)` | `ProcessWait`, this compiler's own, an addition beyond the old compiler (the library's, over `__Builtins.processWait` and `processExitStatus`, `rt.os.processWait`, `stdlib/system/process/ProcessHandle.maxon`): parks the green thread until the open process has ended (`ended(status)`, a `Reading with TerminationStatus`: Windows gives it for any process, and on Linux and macOS it is `unsupported` for every process, this program's own children included) or the deadline (`WaitDeadline`, which ends nothing) has passed (`stillRunning`); `StreamingSubprocess` has `details()`, `hasEnded()` and `waitExit(deadline)` over the open process it holds for its child, the status being had on every host. The interpreter halts on the rows (`hostProcesses`), so a program that waits for a process is `// native-only: hostProcesses` | `ProcessError.unsupported`, `ProcessError.failed` |
 | `ProcessHandle.notifyExit(message)` | `ExitWatch`, this compiler's own, an addition beyond the old compiler (the library's, over `__Builtins.processNotify` and `processNotifyCancel`, `rt.os.processNotify`, `stdlib/system/process/ProcessHandle.maxon`): arms the process with a `services.PostedMessage` that the runtime posts to its service once when the process has ended (at once where it had), as `Timer.notifyAfter` posts one when its time is up; the linear `ExitWatch`'s `cancel()` answers `true` where the message was dropped and `false` where it had started. A watch costs one parked green thread of the runtime, which a `Timer` does not (the host must be asked before every park and after every wake); `StreamingSubprocess.notifyExit(message)` is the same over the child's open process. The interpreter halts on the rows (`hostProcesses`), so a program that arms a watch is `// native-only: hostProcesses` | `ProcessError.unsupported` (a process that still runs on a host that cannot be told of its end, or whose event queue refuses the watch its entry) |
@@ -5464,7 +5482,7 @@ expansion all ask it. Nothing marks such a function: its signature is the reason
 - **Refused uses.** An expanded function is called directly and nothing else: it is no function value and is passed to no
   function-typed parameter, has no address of its code (`__Raw.codeAddress`) and is no message of a service (`E3986`); an async
   call starts one, whose copy is in the start body, where a vector crosses as its 64-bit lanes, unless it gives a vector, which no
-  promise holds (`E3986`); no requirement of an interface, nor a method that meets one, is one (`E3988`); and one that
+  promise holds (`E3986`), or is lent one to change, whose lanes the coroutine has no place to write back to (`E3965`); no requirement of an interface, nor a method that meets one, is one (`E3988`); and one that
   reaches itself through calls of expanded functions is `E3987`, found where the module that calls it finds its instances, at the call
   of the cycle that ranks first (see "Generics", Limits).
 - **A vector in a signature.** No calling convention passes a vector, so a function with one in its signature exists only
@@ -5473,8 +5491,9 @@ expansion all ask it. Nothing marks such a function: its signature is the reason
   reads and writes through its address until the optimizer makes it a register again (`opt/slotaddrs.maxon`). A constant
   that a vector intrinsic takes (a lane, a shift, a selection) is still a literal or a named constant in the body, so a
   choice among several is an `if` on a parameter that the caller passes as a constant, which the fold decides in each copy.
-  A vector is still no field, payload, element, type argument, or parameter or result of a function type or a closure
-  (`E3965`), since a function value is no copy.
+  A vector is still no field, payload, element, type argument, or parameter or result of a function type or a closure, is captured by
+  no closure and read by no parallel loop's body from the code around it, and has no extension (`E3965`), since a function value is no
+  copy and a word of a layout holds half of it.
 
 ### The log library
 

@@ -707,8 +707,8 @@ A dropped body takes the `Content-Type`, `Content-Encoding`, `Content-Language` 
 
 `Location` is resolved against the URL of the request that it answered, and a fragment it lacks is taken from that URL.
 A byte that its path, query or fragment cannot hold as it is, such as a space, `|` or one that is not ASCII, is
-percent-encoded. `response.url()` is the URL that answered;
-a relative `Location` keeps the user name and password of your URL in it, so print it with care where yours has them.
+percent-encoded. For a response from a server, `response.answerer()` gives `server(url)` with the final URL.
+A relative `Location` keeps the user name and password of your URL in it, so print it with care where yours has them.
 
 A redirect from `http` to `https` is followed, under `tls`. One from `https` to `http` never is: a program that wants it
 takes the redirect with `returned` and makes the request itself.
@@ -751,9 +751,9 @@ function fetchFrom(url String) returns String
 			bodyTooLarge gives error.name
 		end 'which'
 	end 'failed'
-	let from = match response.url() 'answered'
-		some(answering) gives answering.toString()
-		none gives url.clone()
+	let from = match response.answerer() 'answered'
+		server(answering) gives answering.toString()
+		program gives url.clone()
 	end 'answered'
 	return "{response.statusCode().number()} from {from}"
 end 'fetchFrom'
@@ -1036,7 +1036,14 @@ end 'HttpProxyError'
 | `headers()` | `HttpHeaders` | |
 | `body()` | `String` | |
 | `header(name String)` | `String` | Throws `HttpError` when absent. |
-| `url()` | `Option with URL` | The URL that answered, which after a redirect is not the one you asked for; `none` for a response that a program made. |
+| `answerer()` | `HttpAnswerer` | Who supplied this response. |
+
+### HttpAnswerer
+
+| `HttpAnswerer` case | Meaning |
+|---|---|
+| `program` | The program constructed the response. |
+| `server(url URL)` | The server at `url` answered. After a redirect this is the final URL. |
 
 ### HttpHeaders
 
@@ -1372,7 +1379,7 @@ A request's head, over its bytes: the handler reads it from `exchange.request`.
 | `expectsContinue` | `bool` | Whether the request asked to be told to send its body. |
 | `target()` | `String` | The request target, as it was sent. |
 | `fieldCount()`, `fieldName(at)`, `fieldValue(at)` | `Count`, `HttpFieldName`, `HttpFieldValue` | The field lines in the order they came, walked with `for i in 0 upto head.fieldCount()`; nothing is allocated until a name or value is asked for. |
-| `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. `Host` is the authority of an absolute-form target. |
+| `field(name HttpFieldName)` | `String` | The values of matching lines joined by `, `. Matches names without regard to case. `Host` is the authority of an absolute-form target. Throws `HttpFieldError.absent` if the field is missing. |
 | `hasField(name HttpFieldName)` | `bool` | Whether the head has a field of that name; allocates nothing. |
 
 ### BodyFraming
@@ -1385,17 +1392,6 @@ union BodyFraming
 	length(bytes Count)
 	chunked
 end 'BodyFraming'
-```
-
-### FieldLookup
-
-What looking a field up found: its value, the values of its lines joined by `, ` where it has several, or nothing.
-
-```maxon
-union FieldLookup
-	found(value String)
-	absent
-end 'FieldLookup'
 ```
 
 ### HeadParse
@@ -1520,12 +1516,13 @@ between clients.
 
 ### HttpFieldError
 
-Why a part of an answer cannot be made.
+Why a field could not be made or read.
 
 ```maxon
 enum HttpFieldError implements Error
 	invalidName
 	invalidValue
+	absent
 end 'HttpFieldError'
 ```
 
@@ -1533,6 +1530,7 @@ end 'HttpFieldError'
 |------|---------|
 | `invalidName` | A field's name holds a byte that is no token's (RFC 9110 section 5.1), or none. |
 | `invalidValue` | A field's value holds a control byte other than a tab (RFC 9110 section 5.5), or a `Host` is not a host and an optional port (section 7.2). |
+| `absent` | `RequestHead.field` found no field of that name. |
 
 ### HttpFieldName
 

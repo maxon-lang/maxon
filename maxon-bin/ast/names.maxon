@@ -236,37 +236,50 @@ end 'UnseenExtension'
 
 export typealias UnseenExtensions = Array with UnseenExtension
 
-typealias FoundUnseen = Option with UnseenExtension
+export function hasUnseenExtension(p Project, host Module, from diag.ModuleID, lacked diag.LackedMember, isStatic bool) returns bool
+	var found = UnseenExtensions.create(0)
+	collectUnseen(p, host: host, from: from, lacked: lacked, isStatic: isStatic, found: found)
+	return found.count() > 0
+end 'hasUnseenExtension'
 
-// unseenExtension is an extension of the module host that the module from does not see and that adds the member lacked to one
-// of its owners, a static one where isStatic, that another module may write; or none.
-export function unseenExtension(p Project, host Module, from diag.ModuleID, lacked diag.LackedMember, isStatic bool) returns FoundUnseen
-	if host.id == from or namesModule(p, from: from, named: host.id) then return FoundUnseen.none
-	let reached = moduleWithId(p, modID: from).tables.homeIndex(host.id).isSome()
-	for decl in host.decls 'decls'
-		let found = match decl 'd'
-			extensionDecl(xd) gives extensionAdding(p, m: host, xd: xd, lacked: lacked, isStatic: isStatic)
-			funcDecl(_) gives FoundUnseen.none
-			constDecl(_) gives FoundUnseen.none
-			typeDecl(_) gives FoundUnseen.none
-			enumDecl(_) gives FoundUnseen.none
-			unionDecl(_) gives FoundUnseen.none
-			aliasDecl(_) gives FoundUnseen.none
-			interfaceDecl(_) gives FoundUnseen.none
-		end 'd'
-		if found.isSome() and not (reached and found.clone().unwrap().atHome) then return found
-	end 'decls'
-	return FoundUnseen.none
+function unseenExtension(p Project, host Module, from diag.ModuleID, lacked diag.LackedMember, isStatic bool) returns UnseenExtension throws Miss
+	var found = UnseenExtensions.create(0)
+	collectUnseen(p, host: host, from: from, lacked: lacked, isStatic: isStatic, found: found)
+	return try found.pop() otherwise throw Miss.notFound
 end 'unseenExtension'
 
+function collectUnseen(p Project, host Module, from diag.ModuleID, lacked diag.LackedMember, isStatic bool, mutates found UnseenExtensions)
+	if host.id == from or namesModule(p, from: from, named: host.id) then return
+	let reached = moduleWithId(p, modID: from).tables.hasHome(host.id)
+	for decl in host.decls 'decls'
+		match decl 'd'
+			extensionDecl(xd) then addUnseen(p, host: host, xd: xd, lacked: lacked, isStatic: isStatic, reached: reached, found: found)
+			funcDecl or
+			constDecl or
+			typeDecl or
+			enumDecl or
+			unionDecl or
+			aliasDecl or
+			interfaceDecl then continue 'decls'
+		end 'd'
+		if found.count() > 0 then return
+	end 'decls'
+end 'collectUnseen'
+
+function addUnseen(p Project, host Module, xd ExtensionDecl, lacked diag.LackedMember, isStatic bool, reached bool, mutates found UnseenExtensions)
+	let candidate = try extensionAdding(p, m: host, xd: xd, lacked: lacked, isStatic: isStatic) otherwise return
+	if not (reached and candidate.atHome) then found.push(candidate)
+end 'addUnseen'
+
 // unseenExtensionOf is unseenExtension of the member lacked, as a value may have it and as a type may.
-export function unseenExtensionOf(p Project, host Module, from diag.ModuleID, lacked diag.LackedMember) returns FoundUnseen
+export function unseenExtensionOf(p Project, host Module, from diag.ModuleID, lacked diag.LackedMember) returns UnseenExtension throws Miss
 	if lacked.onValue 'method'
-		let method = unseenExtension(p, host: host, from: from, lacked: lacked, isStatic: false)
-		if method.isSome() then return method
+		if let method = try unseenExtension(p, host: host, from: from, lacked: lacked, isStatic: false) 'found'
+			return method
+		end 'found'
 	end 'method'
-	if lacked.onType then return unseenExtension(p, host: host, from: from, lacked: lacked, isStatic: true)
-	return FoundUnseen.none
+	if lacked.onType then return try unseenExtension(p, host: host, from: from, lacked: lacked, isStatic: true)
+	throw Miss.notFound
 end 'unseenExtensionOf'
 
 // isAddedUnnamed is whether a module of the library that the compile parsed adds the member that the module of the library
@@ -276,7 +289,9 @@ end 'unseenExtensionOf'
 export function isAddedUnnamed(p Project, from diag.ModuleID, lacked diag.LackedMember) returns bool
 	if not isLibraryModule(p, modID: from) then return false
 	for host in p.heldNames().extensionHostsOf(lacked.name) 'hosts'
-		if unseenExtensionOf(p, host: moduleWithId(p, modID: host), from: from, lacked: lacked).isSome() then return true
+		let m = moduleWithId(p, modID: host)
+		if lacked.onValue and hasUnseenExtension(p, host: m, from: from, lacked: lacked, isStatic: false) then return true
+		if lacked.onType and hasUnseenExtension(p, host: m, from: from, lacked: lacked, isStatic: true) then return true
 	end 'hosts'
 	return false
 end 'isAddedUnnamed'
@@ -290,25 +305,23 @@ function namesModule(p Project, from diag.ModuleID, named diag.ModuleID) returns
 end 'namesModule'
 
 // extensionAdding is the extension xd of the module m where it adds the member lacked to one of its owners.
-function extensionAdding(p Project, m Module, xd ExtensionDecl, lacked diag.LackedMember, isStatic bool) returns FoundUnseen
-	if not addsWritable(xd, member: lacked.name, isStatic: isStatic) then return FoundUnseen.none
-	let found = ownerExtended(m, xd: xd, owners: lacked.owners)
-	if not found.isSome() then return FoundUnseen.none
-	let owner = found.clone().unwrap()
+function extensionAdding(p Project, m Module, xd ExtensionDecl, lacked diag.LackedMember, isStatic bool) returns UnseenExtension throws Miss
+	if not addsWritable(xd, member: lacked.name, isStatic: isStatic) then throw Miss.notFound
+	let owner = try ownerExtended(m, xd: xd, owners: lacked.owners)
 	// check.extensionAtHome of the declarations alone, where the extended type is owner.
 	let atHome = owner.declaredIn == m.id or clauseNamesOwnInterface(p, module: m.id, tree: m.tree, xd: xd)
-	return FoundUnseen.some(UnseenExtension.make(m.id, owner: owner, atHome: atHome))
+	return UnseenExtension.make(m.id, owner: owner, atHome: atHome)
 end 'extensionAdding'
 
-// ownerExtended is the one of owners that the extension xd of the module m extends, or none. The name of a type that m
+// ownerExtended is the one of owners that the extension xd of the module m extends. The name of a type that m
 // declares means that type there, and no other type of the name.
-function ownerExtended(m Module, xd ExtensionDecl, owners diag.ExtendedOwners) returns Option with diag.ExtendedOwner
+function ownerExtended(m Module, xd ExtensionDecl, owners diag.ExtendedOwners) returns diag.ExtendedOwner throws Miss
 	let target = leafOf(extendedTypeName(m.tree, xd: xd))
 	let own = m.names.has(target)
 	for owner in owners 'owners'
-		if owner.name == target and (not own or owner.declaredIn == m.id) then return Option.some(owner.clone())
+		if owner.name == target and (not own or owner.declaredIn == m.id) then return owner.clone()
 	end 'owners'
-	return Option.none
+	throw Miss.notFound
 end 'ownerExtended'
 
 // clauseNamesOwnInterface is whether a clause of the 'implements' of the extension xd of the module, whose tree is tree, names
@@ -320,15 +333,15 @@ export function clauseNamesOwnInterface(p Project, module diag.ModuleID, tree Tr
 	return false
 end 'clauseNamesOwnInterface'
 
-// clauseDecl is the declaration that the resolve bound the name of the clause of the module to, or none.
-export function clauseDecl(p Project, module diag.ModuleID, clause NodeID) returns Option with DeclRef
-	return p.resolutionAt(modIndex(module)).decls.copied(clause as Count)
+export function clauseDecl(p Project, module diag.ModuleID, clause NodeID) returns DeclRef throws Miss
+	let bound = try p.resolutionAt(modIndex(module)).decls.copied(clause as Count) otherwise throw Miss.notFound
+	return bound
 end 'clauseDecl'
 
 // namesOwnInterface is whether the clause of the module names an interface the module declares.
 export function namesOwnInterface(p Project, module diag.ModuleID, clause NodeID) returns bool
-	let named = clauseDecl(p, module: module, clause: clause)
-	return named.isSome() and named.unwrap().module == module
+	let named = try clauseDecl(p, module: module, clause: clause) otherwise return false
+	return named.module == module
 end 'namesOwnInterface'
 
 function addsWritable(xd ExtensionDecl, member String, isStatic bool) returns bool
@@ -346,10 +359,7 @@ end 'addsWritable'
 // modules' order, so an item filed again is the list's last.
 function fileUnder(mutates lists table.StringMap with (Array with E), name String, consumes item E) uses E where E implements Equatable and Droppable
 	var list as Array with E
-	list = match consumes lists.remove(name) 'seen'
-		some(earlier) gives earlier
-		none gives Array.create(0)
-	end 'seen'
+	list = try lists.remove(name) otherwise Array.create(0)
 	if list.isEmpty() or list.last() != item then list.push(item)
 	lists.insert(name.clone(), value: list)
 end 'fileUnder'
@@ -438,10 +448,8 @@ end 'addForeignStatic'
 
 // declaresAlias is whether the module m declares a typealias of the name.
 function declaresAlias(m Module, name String) returns bool
-	return match m.names.copied(name) 'declared'
-		some(ordinal) gives m.declAt(ordinal as Count).kind() == DeclKind.aliasDecl
-		none gives false
-	end 'declared'
+	let ordinal = try m.names.copied(name) otherwise return false
+	return m.declAt(ordinal as Count).kind() == DeclKind.aliasDecl
 end 'declaresAlias'
 
 // extendsWithConformance is whether an extension of the module says that a type implements an interface, which a bound met by it

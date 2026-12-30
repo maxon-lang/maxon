@@ -1093,31 +1093,33 @@ export type PastAnchors
 
 	// compareBindings adds to split each binding that keptPath and otherPath leave unalike, unless keptPath leaves it with no
 	// known value, which holds for every path the kept one then runs for; and to slotted the entries that hold in its slot a
-	// binding keptPath says nothing of.
+	// binding keptPath says nothing of. A path that says nothing of a binding leaves it as they both found it: a slot holds it
+	// on either way.
 	function compareBindings(mutates self, f IrFunction, defs Defs)
 		for n in 0 upto otherPath.count() 'others'
 			let one = (try otherPath.get(n) otherwise panic("ir: a path's binding past its list")).clone()
-			let mine = heldOn(one.binding, path: keptPath, before: atBranch)
-			if alike(f, defs: defs, one: mine, other: Option.some(one.clone())) 'agree'
-				if one.held == PathHeld.inSlot and not mine.isSome() then slotted.push(one.entry)
-				continue 'others'
-			end 'agree'
-			self.splitOn(one.binding, kept: mine)
+			match standingOf(f, defs: defs, one: one, path: keptPath, before: atBranch) 'theirs'
+				slotHeld then slotted.push(one.entry)
+				unalike then self.splitOn(one.binding)
+				alike or
+				endedThere then break
+			end 'theirs'
 		end 'others'
 		for n in 0 upto keptPath.count() 'kept'
 			let one = (try keptPath.get(n) otherwise panic("ir: a path's binding past its list")).clone()
-			let theirs = heldOn(one.binding, path: otherPath, before: atBranch)
-			if not alike(f, defs: defs, one: Option.some(one.clone()), other: theirs) then self.splitOn(one.binding, kept: Option.some(one.clone()))
+			if one.held == PathHeld.ended then continue 'kept'
+			match standingOf(f, defs: defs, one: one, path: otherPath, before: atBranch) 'mine'
+				unalike or
+				endedThere then self.splitOn(one.binding)
+				alike or
+				slotHeld then break
+			end 'mine'
 		end 'kept'
 	end 'compareBindings'
 
-	// splitOn adds to split binding, which the paths leave unalike, unless the kept one leaves it with no known value.
-	function splitOn(mutates self, binding Count, kept Option with PathBinding)
-		let ended = match kept 'kept'
-			some(one) gives one.held == PathHeld.ended
-			none gives false
-		end 'kept'
-		if not ended and not split.contains(binding) then split.push(binding)
+	// splitOn adds to split binding, which the paths leave unalike.
+	function splitOn(mutates self, binding Count)
+		if not split.contains(binding) then split.push(binding)
 	end 'splitOn'
 
 	// A failing check takes none of the terminator's edges. A join takes just the edge in slot kept.
@@ -1242,32 +1244,33 @@ function applyEntry(f IrFunction, i Count, names RegList, params RegList, values
 	path.push(said)
 end 'applyEntry'
 
-// heldOn is where a path that says path of the bindings past a block which says before of them leaves binding, and none
-// where neither says anything of it.
-function heldOn(binding Count, path PathBindings, before PathBindings) returns Option with PathBinding
+// heldOn is where a path that says path of the bindings past a block which says before of them leaves binding, which one
+// of the two says.
+function heldOn(binding Count, path PathBindings, before PathBindings) returns PathBinding throws Miss
 	for one in path 'path'
-		if one.binding == binding then return Option.some(one.clone())
+		if one.binding == binding then return one.clone()
 	end 'path'
 	for one in before 'before'
-		if one.binding == binding then return Option.some(one.clone())
+		if one.binding == binding then return one.clone()
 	end 'before'
-	return Option.none
+	throw Miss.notFound
 end 'heldOn'
 
-// alike is whether two paths leave a binding the same, a path that says nothing of it leaving it as they both found it: a
-// slot holds it on either way.
-function alike(f IrFunction, defs Defs, one Option with PathBinding, other Option with PathBinding) returns bool
-	return match one 'one'
-		some(a) gives match other 'other'
-			some(b) gives a.held == b.held and (a.held != PathHeld.inRegister or sameValue(f, defs: defs, x: a.reg, y: b.reg))
-			none gives a.held == PathHeld.inSlot
-		end 'other'
-		none gives match other 'alone'
-			some(b) gives b.held == PathHeld.inSlot
-			none gives true
-		end 'alone'
-	end 'one'
-end 'alike'
+// Standing is how the binding that one path says stands against another path, which leaves a binding that it says nothing
+// of as both found it: a slot holds that on either way.
+enum Standing
+	alike
+	slotHeld
+	unalike
+	endedThere
+end 'Standing'
+
+// standingOf is how one stands against the path that says path of the bindings past a block which says before of them.
+function standingOf(f IrFunction, defs Defs, one PathBinding, path PathBindings, before PathBindings) returns Standing
+	let other = try heldOn(one.binding, path: path, before: before) otherwise return Standing.slotHeld if one.held == PathHeld.inSlot else Standing.unalike
+	if one.held == other.held and (one.held != PathHeld.inRegister or sameValue(f, defs: defs, x: one.reg, y: other.reg)) then return Standing.alike
+	return Standing.endedThere if other.held == PathHeld.ended else Standing.unalike
+end 'standingOf'
 
 // listChain gives out the entries that next chains from first on.
 function listChain(next Array with Count, first Count, mutates out Array with Count)

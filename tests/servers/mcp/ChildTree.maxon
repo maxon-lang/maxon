@@ -57,11 +57,24 @@ public function portText(meeting harness.Rendezvous) returns String
 	return "{meeting.port()}"
 end 'portText'
 
+public union LaunchAnswer
+	pending
+	received(answer JsonDoc)
+end 'LaunchAnswer'
+
+public union WriterIdentity
+	unknown
+	known(identity ProcessIdentity)
+end 'WriterIdentity'
+
 // tryToldIdentity is the identity a program tells at meeting, waited for while it can still come: where launchedBy, the answer of
 // the call that runs the program, says that the program runs no more, what it told is there already.
-public function tryToldIdentity(mutates meeting harness.Rendezvous, launchedBy Option with JsonDoc = Option.none) returns ProcessIdentity throws McpClientError
-	let refusal = launchRefusal(launchedBy)
-	let told = try meeting.heard(ToldAlreadyMs if refusal.isSome() else WrittenFileWaitMs) otherwise (e) 'untold'
+public function tryToldIdentity(mutates meeting harness.Rendezvous, launchedBy LaunchAnswer = LaunchAnswer.pending) returns ProcessIdentity throws McpClientError
+	var wait = WrittenFileWaitMs as SocketDeadlineMs
+	try requireRunning(launchedBy) otherwise 'ended'
+		wait = ToldAlreadyMs
+	end 'ended'
+	let told = try meeting.heard(wait) otherwise (e) 'untold'
 		throw McpClientError.failed("the program told no process identity: {e.explained()}; the answer of the call that runs it: {answerText(launchedBy)}")
 	end 'untold'
 	return try ProcessIdentity.fromString(told) otherwise throw McpClientError.failed("the program told no process identity, but: {told}")
@@ -70,7 +83,7 @@ end 'tryToldIdentity'
 // toldIdentity is tryToldIdentity for the program of a call that was answered launchedBy, which ends the meeting.
 public function toldIdentity(consumes meeting harness.Rendezvous, launchedBy JsonDoc) returns ProcessIdentity
 	var met = meeting
-	let identity = try tryToldIdentity(met, launchedBy: Option.some(launchedBy.clone())) otherwise (e) 'untold'
+	let identity = try tryToldIdentity(met, launchedBy: LaunchAnswer.received(launchedBy.clone())) otherwise (e) 'untold'
 		panic("{e.message()}")
 	end 'untold'
 	met.close()
@@ -78,8 +91,8 @@ public function toldIdentity(consumes meeting harness.Rendezvous, launchedBy Jso
 end 'toldIdentity'
 
 // tryRecordedIdentity is the identity a program wrote to pidFile, waited for as tryWrittenText waits.
-public function tryRecordedIdentity(pidFile FilePath, launchedBy Option with JsonDoc = Option.none) returns ProcessIdentity throws McpClientError
-	let text = try tryWrittenText(pidFile, launchedBy: launchedBy, writer: Option.none)
+public function tryRecordedIdentity(pidFile FilePath, launchedBy LaunchAnswer = LaunchAnswer.pending) returns ProcessIdentity throws McpClientError
+	let text = try tryWrittenText(pidFile, launchedBy: launchedBy, writer: WriterIdentity.unknown)
 	return try ProcessIdentity.fromString(text) otherwise throw McpClientError.failed("the program wrote no process identity to {pidFile.path}: {text}")
 end 'tryRecordedIdentity'
 
@@ -87,7 +100,7 @@ end 'tryRecordedIdentity'
 // that runs the program once it has come, and writer the program's process once its id is known: where the answer is an error or
 // says the program ended, or the process has ended, the wait ends at once, naming why with the program's exit status and its
 // output, unless the file is written by then.
-public function tryWrittenText(file FilePath, launchedBy Option with JsonDoc, writer Option with ProcessIdentity) returns String throws McpClientError
+public function tryWrittenText(file FilePath, launchedBy LaunchAnswer, writer WriterIdentity) returns String throws McpClientError
 	var watch = watchOf(writer)
 	let text = try writtenText(file, launchedBy: launchedBy, watch: watch) otherwise (e) 'unwritten'
 		watch.close()
@@ -97,30 +110,39 @@ public function tryWrittenText(file FilePath, launchedBy Option with JsonDoc, wr
 	return text
 end 'tryWrittenText'
 
-function writtenText(file FilePath, launchedBy Option with JsonDoc, mutates watch WriterWatch) returns String throws McpClientError
+function writtenText(file FilePath, launchedBy LaunchAnswer, mutates watch WriterWatch) returns String throws McpClientError
 	let started = Clock.nowMs()
 	while Clock.elapsedMs(started) < WrittenFileWaitMs 'wait'
-		var cannot = launchRefusal(launchedBy)
-		if not cannot.isSome() then cannot = watch.pause(launchedBy)
-		let text = try File.readText(file) otherwise ""
-		if not text.isEmpty() then return text
-		match cannot 'cannot'
-			some(why) then throw McpClientError.failed("the program wrote nothing to {file.path}, and it cannot: {why}")
-			none then continue 'wait'
-		end 'cannot'
+		try watch.pause(launchedBy) otherwise (failure) 'ended'
+			if let text = try writtenFile(file) 'written'
+				return text
+			end 'written'
+			throw McpClientError.failed("the program wrote nothing to {file.path}, and it cannot: {failure.message()}")
+		end 'ended'
+		if let text = try writtenFile(file) 'written'
+			return text
+		end 'written'
 	end 'wait'
 	throw McpClientError.failed("the program wrote nothing to {file.path} within {WrittenFileWaitMs} ms")
 end 'writtenText'
 
-// launchRefusal is why the answer of the call that runs a program says the program writes nothing more: an error, or the end
-// of a program under the debugger. The answer's text carries the exit event and the program's output.
-function launchRefusal(launchedBy Option with JsonDoc) returns Option with String
-	if not launchedBy.isSome() then return Option.none
-	let answer = launchedBy.clone().unwrap()
-	if toolCallIsError(answer) then return Option.some("the call that runs it failed: {toolCallText(answer)}")
-	if structuredHas(answer, key: StateKey) and debugState(answer) == EndedState then return Option.some("the program ended under the debugger: {toolCallText(answer)}")
-	return Option.none
-end 'launchRefusal'
+function writtenFile(file FilePath) returns String throws Miss
+	let text = try File.readText(file) otherwise throw Miss.notFound
+	if text.isEmpty() then throw Miss.notFound
+	return text
+end 'writtenFile'
+
+function requireRunning(launchedBy LaunchAnswer) throws McpClientError
+	match launchedBy 'launch'
+		pending then return
+		received(answer) then try checkLaunch(answer)
+	end 'launch'
+end 'requireRunning'
+
+function checkLaunch(answer JsonDoc) throws McpClientError
+	if toolCallIsError(answer) then throw McpClientError.failed("the call that runs it failed: {toolCallText(answer)}")
+	if structuredHas(answer, key: StateKey) and debugState(answer) == EndedState then throw McpClientError.failed("the program ended under the debugger: {toolCallText(answer)}")
+end 'checkLaunch'
 
 // WriterWatch is what a wait for a written file watches of the program that writes it: nothing, its process opened, or a
 // process that had ended before it could be opened.
@@ -129,16 +151,13 @@ union WriterWatch
 	opened(identity ProcessIdentity, handle ProcessHandle)
 	gone(identity ProcessIdentity)
 
-	// pause waits one poll's pause, and is why the file cannot come where the process has ended, with its exit status and the
-	// answer of the call that runs it.
-	function pause(launchedBy Option with JsonDoc) returns Option with String
-		let status = match self 'watch'
-			unwatched gives pausedUnwatched()
-			opened(identity, handle) gives exitOf(handle, identity: identity)
-			gone(identity) gives Option.some("its process {identity} had ended before the wait opened it")
+	function pause(launchedBy LaunchAnswer) throws McpClientError
+		try requireRunning(launchedBy)
+		match self 'watch'
+			unwatched then sleep(PollPauseMs)
+			opened(identity, handle) then try waitForWriter(handle, identity: identity, launchedBy: launchedBy)
+			gone(identity) then throw writerFailure("its process {identity} had ended before the wait opened it", launchedBy: launchedBy)
 		end 'watch'
-		if not status.isSome() then return Option.none
-		return Option.some("{status.unwrap()}; the answer of the call that runs it: {answerText(launchedBy)}")
 	end 'pause'
 
 	function close(consumes self)
@@ -150,16 +169,14 @@ union WriterWatch
 	end 'close'
 end 'WriterWatch'
 
-// pausedUnwatched is a poll's pause where no process is watched, which tells of no end.
-function pausedUnwatched() returns Option with String
-	sleep(PollPauseMs)
-	return Option.none
-end 'pausedUnwatched'
+function writerFailure(status String, launchedBy LaunchAnswer) returns McpClientError
+	return McpClientError.failed("{status}; the answer of the call that runs it: {answerText(launchedBy)}")
+end 'writerFailure'
 
-function watchOf(writer Option with ProcessIdentity) returns WriterWatch
+function watchOf(writer WriterIdentity) returns WriterWatch
 	return match writer 'writer'
-		some(identity) gives openedWatch(identity)
-		none gives WriterWatch.unwatched
+		known(identity) gives openedWatch(identity)
+		unknown gives WriterWatch.unwatched
 	end 'writer'
 end 'watchOf'
 
@@ -168,16 +185,15 @@ function openedWatch(identity ProcessIdentity) returns WriterWatch
 	return WriterWatch.opened(identity.clone(), handle: handle)
 end 'openedWatch'
 
-// exitOf waits one poll's pause for the end of a process, and is its exit status where it ended.
-function exitOf(handle ProcessHandle, identity ProcessIdentity) returns Option with String
+function waitForWriter(handle ProcessHandle, identity ProcessIdentity, launchedBy LaunchAnswer) throws McpClientError
 	let found = try handle.waitExit(WaitDeadline.within(PollPauseMs)) otherwise (e) 'unwaited'
-		return Option.some("its process {identity} could not be waited for: {e}")
+		throw writerFailure("its process {identity} could not be waited for: {e}", launchedBy: launchedBy)
 	end 'unwaited'
-	return match found 'found'
-		ended(status) gives Option.some("its process {identity} {endText(status)}")
-		stillRunning gives Option.none
+	match found 'found'
+		ended(status) then throw writerFailure("its process {identity} {endText(status)}", launchedBy: launchedBy)
+		stillRunning then return
 	end 'found'
-end 'exitOf'
+end 'waitForWriter'
 
 function endText(status Reading with TerminationStatus) returns String
 	return match status 'status'
@@ -188,9 +204,11 @@ function endText(status Reading with TerminationStatus) returns String
 	end 'status'
 end 'endText'
 
-function answerText(launchedBy Option with JsonDoc) returns String
-	if not launchedBy.isSome() then return "none came"
-	return toolCallText(launchedBy.clone().unwrap())
+function answerText(launchedBy LaunchAnswer) returns String
+	return match launchedBy 'answer'
+		pending gives "none came"
+		received(answer) gives toolCallText(answer)
+	end 'answer'
 end 'answerText'
 
 // startSleeperCall runs handshake, starts a sleeperSource() execute call in caseDir, and waits for its identity.

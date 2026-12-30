@@ -21,15 +21,19 @@ let runtimeTree = "runtime/"
 // directory where it lies under that, else whole.
 function spelledPath(path String, mutates walk project.Walk) returns String
 	let absolute = project.absolutePath(path)
-	let root = match consumes project.ancestorHolding(absolute, relatives: [runtimeDirectory, testsDirectory], kind: project.EntryKind.directory, walk: walk) 'tree'
-		some(dir) gives dir
-		none gives project.absolutePath(".")
-	end 'tree'
+	let root = try project.ancestorHolding(absolute, relatives: [runtimeDirectory, testsDirectory], kind: project.EntryKind.directory, walk: walk) otherwise project.absolutePath(".")
 	let whole = FilePath.toSlash(absolute)
 	let above = FilePath.toSlash(root)
 	let under = above.clone() if above.endsWith("/") else "{above}/"
 	return (try whole.cutPrefix(under) otherwise whole).clone()
 end 'spelledPath'
+
+// WaitScope is what the waits of a source are reported under: each under the function that holds its loop, or every one under
+// the spec case whose program the source is of.
+union WaitScope
+	ofLoop
+	ofSpecCase(name String)
+end 'WaitScope'
 
 // PlacedWait is a loop that waits or ends on time by its file, where it is in it, and what a report calls the code that holds
 // it.
@@ -124,7 +128,7 @@ type WaitReport
 		if endsWith(path, suffix: specExtension) 'spec'
 			self.addSpec(path, text: text)
 		end 'spec' else 'source'
-			if not isRefusedProgram(path, text: text) then self.addSource(path, text: text, source: project.builtName(path), part: text, begin: 0, specCase: Option.none)
+			if not isRefusedProgram(path, text: text) then self.addSource(path, text: text, source: project.builtName(path), part: text, begin: 0, under: WaitScope.ofLoop)
 		end 'source'
 	end 'addFile'
 
@@ -140,16 +144,15 @@ type WaitReport
 			if not isLiveCase(test, text: text) then continue 'tests'
 			let program = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 			let sections = markedSections(program)
-			if sections.count() == 0 then self.addSource(path, text: text, source: "{test.name}{sourceExtension}", part: program, begin: test.sourceStart, specCase: Option.some(test.name.clone()))
+			if sections.count() == 0 then self.addSource(path, text: text, source: "{test.name}{sourceExtension}", part: program, begin: test.sourceStart, under: WaitScope.ofSpecCase(test.name.clone()))
 			for section in sections 'sections'
-				if project.isSourceFile(section.name) then self.addSource(path, text: text, source: section.name, part: section.text, begin: offsetBy(test.sourceStart, by: section.start), specCase: Option.some(test.name.clone()))
+				if project.isSourceFile(section.name) then self.addSource(path, text: text, source: section.name, part: section.text, begin: offsetBy(test.sourceStart, by: section.start), under: WaitScope.ofSpecCase(test.name.clone()))
 			end 'sections'
 		end 'tests'
 	end 'addCases'
 
-	// addSource scans a part of the text of the file that is the source of the name, which begins at begin. A loop of a spec case is the case's,
-	// whichever of its functions holds it.
-	function addSource(mutates self, path String, text String, source String, part String, begin Count, specCase Option with String)
+	// addSource scans a part of the text of the file that is the source of the name, which begins at begin.
+	function addSource(mutates self, path String, text String, source String, part String, begin Count, under WaitScope)
 		let support = path.startsWith(runtimeSupportTree)
 		let scanned = waitscan.scan(source, text: part, naming: support or path.startsWith(runtimeTree))
 		for e in scanned.errors 'errors'
@@ -157,9 +160,9 @@ type WaitReport
 			skipped.push("{path}:{offsetBy(lineAtOffset(text, offset: begin), by: table.predecessor(within))}: {e.code}: {e.message}")
 		end 'errors'
 		for loop in scanned.loops 'loops'
-			let scope = match specCase 'scope'
-				some(name) gives name.clone()
-				none gives loop.scope.clone()
+			let scope = match under 'scope'
+				ofSpecCase(name) gives name.clone()
+				ofLoop gives loop.scope.clone()
 			end 'scope'
 			let line = lineAtOffset(text, offset: offsetBy(begin, by: loop.offset))
 			waits.push(PlacedWait.make(path, scope: scope, label: loop.label, line: line, endsOnTime: loop.endsOnTime))
@@ -274,17 +277,15 @@ end 'isRefusedProgram'
 function isLiveCase(test SpecTest, text String) returns bool
 	if not test.hasSource then return false
 	for target in ast.knownTargets() 'targets'
-		if not skipReasonFor(test, text: text, target: target, honours: caseHonours).isSome() and not resultFence(test, base: compilerErrorFence, target: target).isSome() then return true
+		if not skipsCase(test, text: text, target: target, honours: caseHonours) and not hasFence(test, base: compilerErrorFence, target: target) then return true
 	end 'targets'
 	return false
 end 'isLiveCase'
 
 // waitscanCommand is the waitscan command: rest holds the command's name, then the paths and the option in any order.
 function waitscanCommand(rest StringArray) returns ExitCode
-	return match consumes pathWords(rest, command: commandline.waitscanCommandName, known: [commandline.jsonFlag]) 'words'
-		some(words) gives waitscanPaths(words.paths, json: words.has(commandline.jsonFlag))
-		none gives commandline.refusedExitCodeOf(commandline.waitscanCommandName)
-	end 'words'
+	let words = try pathWords(rest, command: commandline.waitscanCommandName, known: [commandline.jsonFlag]) otherwise return commandline.refusedExitCodeOf(commandline.waitscanCommandName)
+	return waitscanPaths(words.paths, json: words.has(commandline.jsonFlag))
 end 'waitscanCommand'
 
 function waitscanPaths(paths ast.StringList, json bool) returns ExitCode

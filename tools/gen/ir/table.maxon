@@ -74,7 +74,7 @@ end 'Stands'
 // hold, which the function order gives the order of where a case compares them.
 union Domain
 	words
-	doubles(order Option with String)
+	doubles(order tsv.CellText)
 
 	function isDoubles() returns bool
 		return match self 'domain'
@@ -83,11 +83,18 @@ union Domain
 		end 'domain'
 	end 'isDoubles'
 
-	// orderFunction is the function that gives the order of two doubles, none for words.
-	function orderFunction() returns Option with String
+	function namesOrder() returns bool
 		return match self 'domain'
-			words gives Option.none
-			doubles(order) gives order.clone()
+			words gives false
+			doubles(order) gives order.isWritten()
+		end 'domain'
+	end 'namesOrder'
+
+	// orderFunction is the function that gives the order of two doubles, which doubles that are ordered name.
+	function orderFunction() returns String throws Miss
+		return match self 'domain'
+			words throws Miss.notFound
+			doubles(order) gives try order.text() otherwise throw Miss.notFound
 		end 'domain'
 	end 'orderFunction'
 end 'Domain'
@@ -114,7 +121,7 @@ end 'BitOp'
 // numbers, or the case of its enum operand of.
 union Eval
 	none
-	call(func String, fits Option with String)
+	call(func String, fits tsv.CellText)
 	lanes(func String)
 	byCase(of String, over Domain)
 end 'Eval'
@@ -135,7 +142,7 @@ typealias CaseFlows = Array with CaseFlow
 // Flow is what the result of an operation is to an address into the stack (the header's address cell).
 union Flow
 	drops
-	makes(orKeeps Option with String)
+	makes(orKeeps tsv.CellText)
 	keeps(operand String)
 	offsets(operand String)
 	byCase(of String, cases CaseFlows)
@@ -166,12 +173,18 @@ type AddressUse
 	end 'make'
 end 'AddressUse'
 
+// PassedArgument is the constant argument that a case passes, or unpassed.
+union PassedArgument
+	unpassed
+	passed(argument CaseArgument)
+end 'PassedArgument'
+
 // CaseCall is the function a case names, and the constant argument it passes after the operands.
 type CaseCall
 	var func as String
-	var argument as Option with CaseArgument
+	var argument as PassedArgument
 
-	static function make(consumes func String, consumes argument Option with CaseArgument) returns CaseCall
+	static function make(consumes func String, consumes argument PassedArgument) returns CaseCall
 		return CaseCall{func: func, argument: argument}
 	end 'make'
 end 'CaseCall'
@@ -216,21 +229,21 @@ let proofCell = "proof"
 export type Operand
 	export var name as String
 	export var kind as Kind
-	var field as Option with String
-	var count as Option with String
-	var enumName as Option with String
-	export var flag as Option with String
-	var text as Option with String
+	var field as tsv.CellText
+	var count as tsv.CellText
+	var enumName as tsv.CellText
+	export var flag as tsv.CellText
+	var text as tsv.CellText
 	var line as Count
 
-	static function make(consumes name String, kind Kind, consumes field Option with String, consumes count Option with String, consumes enumName Option with String, consumes flag Option with String, consumes text Option with String, line Count) returns Operand
+	static function make(consumes name String, kind Kind, consumes field tsv.CellText, consumes count tsv.CellText, consumes enumName tsv.CellText, consumes flag tsv.CellText, consumes text tsv.CellText, line Count) returns Operand
 		return Operand{name: name, kind: kind, field: field, count: count, enumName: enumName, flag: flag, text: text, line: line}
 	end 'make'
 
 	// isProof is whether the operand is a flag that records that something was proved: it is no part of what the operation
 	// computes, and its constructor parameter is false where a call leaves it out.
 	export function isProof() returns bool
-		return kind == Kind.flag and count.isSome() and required(OperandCell.count) == proofCell
+		return kind == Kind.flag and count.isWritten() and required(OperandCell.count) == proofCell
 	end 'isProof'
 
 	// required is the cell c of the operand, which the check holds it to have.
@@ -243,39 +256,78 @@ export type Operand
 			text gives text.clone()
 		end 'cell'
 		return match consumes cell 'held'
-			some(value) gives value
-			none panic("ir: {name} lacks a cell that the check holds it to have")
+			written(value) gives value
+			unwritten panic("ir: {name} lacks a cell that the check holds it to have")
 		end 'held'
 	end 'required'
 end 'Operand'
 
 export typealias Operands = Array with Operand
 
+// ResultSaid is the result that an operation row writes, or leaves out.
+export union ResultSaid
+	unwritten
+	written(result Result)
+
+	export function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+end 'ResultSaid'
+
+// UnreadSaid is what an instruction row says of an unread result, or leaves out.
+union UnreadSaid
+	unwritten
+	written(unread Unread)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+end 'UnreadSaid'
+
+// StandsSaid is why an instruction that stays when unread does, where its row writes it.
+union StandsSaid
+	unwritten
+	written(stands Stands)
+
+	function holds(wanted Stands) returns bool
+		return match self 'written'
+			unwritten gives false
+			written(stands) gives stands == wanted
+		end 'written'
+	end 'holds'
+end 'StandsSaid'
+
 // Op is an operation, an instruction or a terminator when term is set, of the table's line line.
 export type Op
 	export var name as String
 	export var term as bool
 	var doc as String
-	export var result as Option with Result
+	export var result as ResultSaid
 	export var operands as Operands
 	var effects as StringArray
-	// unread is none for a terminator, which ends its block whatever is read.
-	var unread as Option with Unread
-	var stands as Option with Stands
+	// unread is unwritten for a terminator, which ends its block whatever is read.
+	var unread as UnreadSaid
+	var stands as StandsSaid
 	var text as String
 	var eval as Eval
 	var address as AddressUse
 	var line as Count
 
-	static function make(consumes name String, term bool, consumes result Option with Result, consumes effects StringArray, consumes unread Option with Unread, consumes stands Option with Stands, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
+	static function make(consumes name String, term bool, consumes result ResultSaid, consumes effects StringArray, consumes unread UnreadSaid, consumes stands StandsSaid, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
 		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, unread: unread, stands: stands, text: text, eval: eval, address: address, line: line}
 	end 'make'
 
 	// givesValue is whether the operation always gives a register's value.
 	export function givesValue() returns bool
 		return match result 'result'
-			some(r) gives r == Result.value
-			none gives false
+			written(r) gives r == Result.value
+			unwritten gives false
 		end 'result'
 	end 'givesValue'
 end 'Op'
@@ -364,51 +416,36 @@ function readCase(mutates t Table, row tsv.Row) throws Problem
 	let enumName = row.column(1)
 	if t.enums.count() == 0 or t.enums.last().name != enumName then throw Problem.strayCase(row.line, enumName: enumName)
 	let cell = row.column(4)
-	let ev = match consumes caseEval(cell.splitOn()) 'computes'
-		some(ev) gives ev
-		none throws Problem.computes(row.line, cell: cell.clone())
-	end 'computes'
+	let ev = try caseEval(cell.splitOn()) otherwise throw Problem.computes(row.line, cell: cell.clone())
 	t.enums.get(t.enums.count() - 1).cases.push(EnumCase.make(row.column(2), text: row.column(3), eval: ev, line: row.line))
 end 'readCase'
 
 // readOp adds an instr or term row.
 function readOp(mutates t Table, row tsv.Row, term bool) throws Problem
 	let resultWord = row.column(2)
-	var result as Option with Result
-	if resultWord == tsv.noneCell 'none'
-		result = Option.none
-	end 'none' else 'some'
-		result = Option.some(try Result.fromName(resultWord) otherwise throw Problem.cell(row.notWord(2, words: Result.allCaseNames)))
-	end 'some'
-	var unread as Option with Unread
-	unread = Option.none
-	var stands as Option with Stands
-	stands = Option.none
+	var result = ResultSaid.unwritten
+	if resultWord != tsv.noneCell then result = ResultSaid.written(try Result.fromName(resultWord) otherwise throw Problem.cell(row.notWord(2, words: Result.allCaseNames)))
+	var unread = UnreadSaid.unwritten
+	var stands = StandsSaid.unwritten
 	var next = 4 as Count
 	if not term 'unread'
 		let cell = row.column(next)
 		if cell == tsv.noneCell then throw Problem.unreadUnset(row.line, op: row.column(1))
 		let words = cell.splitOn()
 		let word = try words.first() otherwise panic("ir: a cell with no word")
-		unread = Option.some(try Unread.fromName(word) otherwise throw Problem.cell(row.notWord(next, words: Unread.allCaseNames)))
+		unread = UnreadSaid.written(try Unread.fromName(word) otherwise throw Problem.cell(row.notWord(next, words: Unread.allCaseNames)))
 		if words.count() > 1 'stands'
 			if words.count() > 2 or word != Unread.stays.name then throw Problem.standing(row.line, cell: cell)
-			stands = Option.some(try Stands.fromName(words.last()) otherwise throw Problem.standing(row.line, cell: cell))
+			stands = StandsSaid.written(try Stands.fromName(words.last()) otherwise throw Problem.standing(row.line, cell: cell))
 		end 'stands'
 		next = next + 1
 	end 'unread'
 	let cell = row.column(next)
 	if cell == tsv.noneCell then throw Problem.evalUnset(row.line, op: row.column(1))
-	let ev = match consumes opEval(cell.splitOn()) 'computes'
-		some(ev) gives ev
-		none throws Problem.computes(row.line, cell: cell.clone())
-	end 'computes'
+	let ev = try opEval(cell.splitOn()) otherwise throw Problem.computes(row.line, cell: cell.clone())
 	let addressed = row.column(next + 1)
 	if addressed == tsv.noneCell then throw Problem.addressUnset(row.line, op: row.column(1))
-	let address = match consumes addressUse(addressed.splitOn()) 'address'
-		some(use) gives use
-		none throws Problem.addressing(row.line, cell: addressed.clone())
-	end 'address'
+	let address = try addressUse(addressed.splitOn()) otherwise throw Problem.addressing(row.line, cell: addressed.clone())
 	t.ops.push(Op.make(row.column(1), term: term, result: result, effects: row.text(3).splitOn(), unread: unread, stands: stands, eval: ev, address: address, text: row.text(next + 2), doc: doc(row.text(next + 3)), line: row.line))
 end 'readOp'
 
@@ -418,13 +455,12 @@ function readOperand(mutates t Table, row tsv.Row) throws Problem
 	if t.ops.count() == 0 or t.ops.last().name != opName then throw Problem.strayOperand(row.line, op: opName)
 	let kind = try Kind.fromName(row.column(3)) otherwise throw Problem.cell(row.notWord(3, words: Kind.allCaseNames))
 	let textCell = row.column(8)
-	var text as Option with String
-	text = Option.none
+	var text = tsv.CellText.unwritten
 	if textCell != tsv.noneCell 'text'
 		if textCell.byteLength() < 2 or not textCell.startsWith(quoteMark) or not textCell.endsWith(quoteMark) then throw Problem.unquoted(row.line, cell: textCell)
-		text = Option.some(textCell.sliceBytes(1, endPos: textCell.byteLength() - 1).clone())
+		text = tsv.CellText.written(textCell.sliceBytes(1, endPos: textCell.byteLength() - 1).clone())
 	end 'text'
-	let x = Operand.make(row.column(2), kind: kind, field: row.optional(4), count: row.optional(5), enumName: row.optional(6), flag: row.optional(7), text: text, line: row.line)
+	let x = Operand.make(row.column(2), kind: kind, field: row.cell(4), count: row.cell(5), enumName: row.cell(6), flag: row.cell(7), text: text, line: row.line)
 	t.ops.get(t.ops.count() - 1).operands.push(x)
 end 'readOperand'
 
@@ -433,27 +469,28 @@ function doc(text String) returns String
 	return text.replace(docBreak, with: commentBreak)
 end 'doc'
 
-// opEval is what the words of an operation's computes cell say it computes, none where they say nothing the table knows.
-function opEval(w StringArray) returns Option with Eval
+// opEval is what the words of an operation's computes cell say it computes, a miss where they say nothing the table
+// knows.
+function opEval(w StringArray) returns Eval throws Miss
 	let n = w.count()
-	if n == 0 then return Option.none
+	if n == 0 then throw Miss.notFound
 	let head = word(w, at: 0)
-	if n == 1 and head == "none" then return Option.some(Eval.none)
-	if (n == 2 or n == 3) and head == "call" then return Option.some(Eval.call(word(w, at: 1), fits: optionalWord(w, at: 2)))
-	if n == 2 and head == "lanes" then return Option.some(Eval.lanes(word(w, at: 1)))
+	if n == 1 and head == "none" then return Eval.none
+	if (n == 2 or n == 3) and head == "call" then return Eval.call(word(w, at: 1), fits: tsv.CellText.written(word(w, at: 2)) if w.count() > 2 else tsv.CellText.unwritten)
+	if n == 2 and head == "lanes" then return Eval.lanes(word(w, at: 1))
 	if (n == 3 or n == 4) and head == "cases" 'cases'
 		let over = word(w, at: 2)
 		var domain as Domain
 		if over == "words" and n == 3 'words'
 			domain = Domain.words
 		end 'words' else if over == "doubles" 'doubles'
-			domain = Domain.doubles(optionalWord(w, at: 3))
+			domain = Domain.doubles(tsv.CellText.written(word(w, at: 3)) if w.count() > 3 else tsv.CellText.unwritten)
 		end 'doubles' else 'unknown'
-			return Option.none
+			throw Miss.notFound
 		end 'unknown'
-		return Option.some(Eval.byCase(word(w, at: 1), over: domain))
+		return Eval.byCase(word(w, at: 1), over: domain)
 	end 'cases'
-	return Option.none
+	throw Miss.notFound
 end 'opEval'
 
 let leavesWord = "leaves"
@@ -463,8 +500,8 @@ let passesWord = "passes"
 // restMark ends the name of a list of which all but the first register are meant.
 let restMark = "+1"
 
-// addressUse is what the words of an operation's address cell say, none where they say nothing the table knows.
-function addressUse(w StringArray) returns Option with AddressUse
+// addressUse is what the words of an operation's address cell say, a miss where they say nothing the table knows.
+function addressUse(w StringArray) returns AddressUse throws Miss
 	var flowing = StringArray.create(0)
 	var leaves = Leavings.create(0)
 	var passes = Leavings.create(0)
@@ -486,30 +523,28 @@ function addressUse(w StringArray) returns Option with AddressUse
 			passes.push(Leaving.make(operand, rest: rest))
 		end 'passes'
 	end 'words'
-	if part != "" and leaves.isEmpty() and passes.isEmpty() then return Option.none
-	return match consumes addressFlow(flowing) 'flow'
-		some(flow) gives Option.some(AddressUse.make(flow, leaves: leaves, passes: passes))
-		none gives Option.none
-	end 'flow'
+	if part != "" and leaves.isEmpty() and passes.isEmpty() then throw Miss.notFound
+	let flow = try addressFlow(flowing) otherwise throw Miss.notFound
+	return AddressUse.make(flow, leaves: leaves, passes: passes)
 end 'addressUse'
 
-function addressFlow(w StringArray) returns Option with Flow
+function addressFlow(w StringArray) returns Flow throws Miss
 	let n = w.count()
-	if n == 0 then return Option.none
+	if n == 0 then throw Miss.notFound
 	let head = word(w, at: 0)
-	if n == 1 and head == "drops" then return Option.some(Flow.drops)
-	if n == 1 and head == "edges" then return Option.some(Flow.edges)
-	if (n == 1 or n == 2) and head == "makes" then return Option.some(Flow.makes(optionalWord(w, at: 1)))
-	if n == 2 and head == "keeps" then return Option.some(Flow.keeps(word(w, at: 1)))
-	if n == 2 and head == "offsets" then return Option.some(Flow.offsets(word(w, at: 1)))
-	if n < 4 or n mod 2 != 0 or head != "cases" then return Option.none
+	if n == 1 and head == "drops" then return Flow.drops
+	if n == 1 and head == "edges" then return Flow.edges
+	if (n == 1 or n == 2) and head == "makes" then return Flow.makes(tsv.CellText.written(word(w, at: 1)) if w.count() > 1 else tsv.CellText.unwritten)
+	if n == 2 and head == "keeps" then return Flow.keeps(word(w, at: 1))
+	if n == 2 and head == "offsets" then return Flow.offsets(word(w, at: 1))
+	if n < 4 or n mod 2 != 0 or head != "cases" then throw Miss.notFound
 	var cases = CaseFlows.create(0)
 	for at in 1 upto n / 2 'cases'
 		let how = word(w, at: at * 2 + 1)
-		if how != "offsets" and how != "differs" then return Option.none
+		if how != "offsets" and how != "differs" then throw Miss.notFound
 		cases.push(CaseFlow.make(word(w, at: at * 2), differs: how == "differs"))
 	end 'cases'
-	return Option.some(Flow.byCase(word(w, at: 1), cases: cases))
+	return Flow.byCase(word(w, at: 1), cases: cases)
 end 'addressFlow'
 
 // word is the word at i of a cell's words, which the caller has counted the cell to have.
@@ -518,58 +553,47 @@ function word(w StringArray, at Count) returns String
 	return w.get(at).clone()
 end 'word'
 
-// optionalWord is the word at i of a cell's words, none where the cell ends before it.
-function optionalWord(w StringArray, at Count) returns Option with String
-	if at >= w.count() then return Option.none
-	return Option.some(word(w, at: at))
-end 'optionalWord'
-
-// caseEval is what the words of a case's computes cell say it computes, none where they say nothing the table knows.
-function caseEval(w StringArray) returns Option with CaseEval
+// caseEval is what the words of a case's computes cell say it computes, a miss where they say nothing the table knows.
+function caseEval(w StringArray) returns CaseEval throws Miss
 	let n = w.count()
-	if n == 0 then return Option.none
+	if n == 0 then throw Miss.notFound
 	let head = word(w, at: 0)
-	if n == 1 and head == tsv.noneCell then return Option.some(CaseEval.none)
-	if n == 4 and head == "wrap" then return Option.some(CaseEval.wrap(word(w, at: 1), fitsUnsigned: word(w, at: 2), fitsSigned: word(w, at: 3)))
-	if n == 1 and (head == "quotient" or head == "remainder") then return Option.some(CaseEval.divide(head == "remainder"))
-	if n == 2 and head == "bitwise" then return Option.some(CaseEval.bitwise(try BitOp.fromName(word(w, at: 1)) otherwise return Option.none))
+	if n == 1 and head == tsv.noneCell then return CaseEval.none
+	if n == 4 and head == "wrap" then return CaseEval.wrap(word(w, at: 1), fitsUnsigned: word(w, at: 2), fitsSigned: word(w, at: 3))
+	if n == 1 and (head == "quotient" or head == "remainder") then return CaseEval.divide(head == "remainder")
+	if n == 2 and head == "bitwise" then return CaseEval.bitwise(try BitOp.fromName(word(w, at: 1)) otherwise throw Miss.notFound)
 	if n == 2 and head == "shift" 'shift'
 		let way = word(w, at: 1)
-		if way != "left" and way != "right" then return Option.none
-		return Option.some(CaseEval.shift(way == "left"))
+		if way != "left" and way != "right" then throw Miss.notFound
+		return CaseEval.shift(way == "left")
 	end 'shift'
 	if head == "holds" 'holds'
-		return match consumes orders(w, from: 1) 'orders'
-			some(holds) gives Option.some(CaseEval.order(holds))
-			none gives Option.none
-		end 'orders'
+		let holds = try orders(w, from: 1) otherwise throw Miss.notFound
+		return CaseEval.order(holds)
 	end 'holds'
 	if (n == 2 or n == 4) and (head == "double" or head == "high") 'function'
-		var argument as Option with CaseArgument
-		argument = Option.none
-		if n == 4 then argument = Option.some(CaseArgument.make(word(w, at: 2), value: word(w, at: 3)))
+		var argument = PassedArgument.unpassed
+		if n == 4 then argument = PassedArgument.passed(CaseArgument.make(word(w, at: 2), value: word(w, at: 3)))
 		let call = CaseCall.make(word(w, at: 1), argument: argument)
-		if head == "double" then return Option.some(CaseEval.double(call))
-		return Option.some(CaseEval.high(call))
+		if head == "double" then return CaseEval.double(call)
+		return CaseEval.high(call)
 	end 'function'
 	if n >= 3 and head == "range" 'range'
 		let bound = word(w, at: 1)
 		let sign = word(w, at: 2)
-		if (bound != "zero" and bound != "bound") or (sign != "signed" and sign != "unsigned") then return Option.none
-		return match consumes orders(w, from: 3) 'orders'
-			some(holds) gives Option.some(CaseEval.range(bound == "zero", unsigned: sign == "unsigned", holds: holds))
-			none gives Option.none
-		end 'orders'
+		if (bound != "zero" and bound != "bound") or (sign != "signed" and sign != "unsigned") then throw Miss.notFound
+		let holds = try orders(w, from: 3) otherwise throw Miss.notFound
+		return CaseEval.range(bound == "zero", unsigned: sign == "unsigned", holds: holds)
 	end 'range'
-	return Option.none
+	throw Miss.notFound
 end 'caseEval'
 
-// orders are the orders of a cell's words from from on, none where a word is no order.
-function orders(w StringArray, from Count) returns Option with Orders
+// orders are the orders of a cell's words from from on, a miss where a word is no order.
+function orders(w StringArray, from Count) returns Orders throws Miss
 	var holds = Orders.create(0)
 	for (i, x) in w.enumerated() 'words'
 		if i < from then continue 'words'
-		holds.push(try Order.fromName(x) otherwise return Option.none)
+		holds.push(try Order.fromName(x) otherwise throw Miss.notFound)
 	end 'words'
-	return Option.some(holds)
+	return holds
 end 'orders'

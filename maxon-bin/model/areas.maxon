@@ -10,10 +10,9 @@ extension Machine
 	// FrameHomes may make the address in the argument register at a later call, past a branch that takes no area.
 	// Only forming the address can precede the take. Reading or writing the object still requires its base.
 	function makeObjectAddress(mutates self, dst ir.Reg, disp backend.Imm32)
-		if not thread.frames.area().isSome() 'early'
-			let offset = backend.areaPlaceOf(self.runningLayout().take.objects, disp: disp as backend.FrameOffset)
-			if offset.isSome() 'relative'
-				self.setWord(dst, value: offset.unwrap())
+		if not thread.frames.hasArea() 'early'
+			if let offset = try backend.areaPlaceOf(self.runningLayout().take.objects, disp: disp as backend.FrameOffset) 'relative'
+				self.setWord(dst, value: offset)
 				thread.frames.mark(ir.regIndex(dst), value: areaMark)
 				return
 			end 'relative'
@@ -26,22 +25,17 @@ extension Machine
 	// objectAddress is where the byte is that the back end put at disp from the frame pointer of the running function: there, or, for an
 	// object of its area, in the room that it has taken of the stack's. Every access to an object of a frame asks for its place here.
 	function objectAddress(disp backend.Imm32) returns Count
-		return match consumes backend.areaPlaceOf(self.runningLayout().take.objects, disp: disp as backend.FrameOffset) 'place'
-			some(offset) gives ir.wrapAdd(self.areaBase(disp), b: offset)
-			none gives displaced(thread.frames.base(), disp: disp)
-		end 'place'
+		let offset = try backend.areaPlaceOf(self.runningLayout().take.objects, disp: disp as backend.FrameOffset) otherwise return displaced(thread.frames.base(), disp: disp)
+		return ir.wrapAdd(self.areaBase(disp), b: offset)
 	end 'objectAddress'
 
 	function liesInArea(disp backend.Imm32) returns bool
-		return backend.areaPlaceOf(self.runningLayout().take.objects, disp: disp as backend.FrameOffset).isSome()
+		return backend.hasAreaPlace(self.runningLayout().take.objects, disp: disp as backend.FrameOffset)
 	end 'liesInArea'
 
 	// areaBase is where the running function's area starts, for its object at disp.
 	function areaBase(disp backend.Imm32) returns Count
-		return match consumes thread.frames.area() 'area'
-			some(base) gives base
-			none gives panic("model: {program.symbolOf(self.runningCode())} reaches its object at {disp}, which lies in its area, where it has taken none (block {thread.frames.inBlock}, next instruction {thread.frames.atInstr}, take {self.takeDescription()})")
-		end 'area'
+		return try thread.frames.area() otherwise panic("model: {program.symbolOf(self.runningCode())} reaches its object at {disp}, which lies in its area, where it has taken none (block {thread.frames.inBlock}, next instruction {thread.frames.atInstr}, take {self.takeDescription()})")
 	end 'areaBase'
 
 	function takeDescription() returns String
@@ -93,7 +87,7 @@ extension Machine
 	// takesInArm is whether the running function takes its area in the arm of instruction at for a String that holds its bytes in its words.
 	function takesInArm(at Count) returns bool
 		return match self.runningLayout().take.place 'place'
-			inlineArm(taking) gives taking == at and not thread.frames.area().isSome()
+			inlineArm(taking) gives taking == at and not thread.frames.hasArea()
 			prologue or
 			before or
 			compared or
@@ -106,7 +100,7 @@ extension Machine
 	function takesPastTests(tests Count) returns bool
 		if self.runningLayout().areaBytes == 0 then return false
 		return match self.runningLayout().take.place 'place'
-			compared(block, taking) gives block == thread.frames.inBlock and taking == tests and not thread.frames.area().isSome()
+			compared(block, taking) gives block == thread.frames.inBlock and taking == tests and not thread.frames.hasArea()
 			prologue or
 			before or
 			inlineArm or
@@ -126,10 +120,11 @@ extension Machine
 			self.areaStarts(f, base: room)
 			return not self.halted()
 		end 'here'
-		match consumes self.crossedUp(record, bytes: bytes) 'kept'
-			some(base) then self.areaStarts(f, base: base)
-			none then self.takesSlowly(bytes)
-		end 'kept'
+		if let base = try self.crossedUp(record, bytes: bytes) 'kept'
+			self.areaStarts(f, base: base)
+		end 'kept' else 'unkept'
+			self.takesSlowly(bytes)
+		end 'unkept'
 		return thread.inFrame and not self.halted()
 	end 'takesArea'
 
@@ -176,20 +171,20 @@ extension Machine
 		end 'place'
 	end 'takesAtEntry'
 
-	// crossedUp takes bytes at the start of the block that the record keeps for the next need, and gives where, or none where it keeps none
-	// or one that is too short.
-	function crossedUp(mutates self, record Count, bytes Count) returns Option with Count
+	// crossedUp takes bytes at the start of the block that the record keeps for the next need, and gives where. It throws where the record
+	// keeps none or one that is too short.
+	function crossedUp(mutates self, record Count, bytes Count) returns Count throws Miss
 		let spare = self.loadWord(ir.wrapAdd(record, b: stackRecordAreaSpareOffset))
-		if self.halted() or spare == 0 then return Option.none
+		if self.halted() or spare == 0 then throw Miss.notFound
 		let reach = self.loadWord(headerWordAt(spare, offset: areaReachOffset))
-		if ir.wrapAdd(spare, b: bytes) > reach then return Option.none
+		if ir.wrapAdd(spare, b: bytes) > reach then throw Miss.notFound
 		let top = self.loadWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset))
 		self.storeWord(headerWordAt(spare, offset: areaBelowTopOffset), value: top)
 		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset), value: ir.wrapAdd(spare, b: bytes))
 		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaEndOffset), value: reach)
 		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaBlockOffset), value: spare)
 		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaSpareOffset), value: 0)
-		return Option.some(spare)
+		return spare
 	end 'crossedUp'
 
 	function takesSlowly(mutates self, bytes Count)
@@ -206,10 +201,8 @@ extension Machine
 	// givesArea gives back the area of the running function, and is whether it has none left. Where the runtime's slow path gives it back, the
 	// frame then goes on, without it, at the terminator that it is left at.
 	function givesArea(mutates self) returns bool
-		match consumes thread.frames.area() 'area'
-			some(room) then return self.givesRoom(room)
-			none then return true
-		end 'area'
+		let room = try thread.frames.area() otherwise return true
+		return self.givesRoom(room)
 	end 'givesArea'
 
 	function givesRoom(mutates self, room Count) returns bool
@@ -292,7 +285,7 @@ function areaOnWorker(mutates m Machine, step Count, start Count, code ir.Rt)
 		m.lowerSp(ir.wrapSub(m.thread.regs.sp(), b: backend.keptVectorsBytes(x64)))
 		if m.halted() then return
 		keepVectors(m, base: m.thread.regs.sp(), saves: true)
-		stubCall(m, symbol: ir.rtSymbol(code), first: word, second: Option.none, start: start, step: slowPathReturned)
+		stubCall(m, symbol: ir.rtSymbol(code), first: word, second: SecondArg.oneWord, start: start, step: slowPathReturned)
 		return
 	end 'start'
 	if step != slowPathReturned 'inside'

@@ -214,8 +214,8 @@ function missingOn(platform ast.Target, consumes missing MissingName) returns St
 	return (try said.cutPrefix(start) otherwise return said).clone()
 end 'missingOn'
 
-function wantedName(name String, isInner bool = false, listedIn Option with String = Option.none, wishes ast.StringList = ast.StringList.create(0)) returns MissingName
-	return MissingName.make(name.clone(), wantedBy: Option.some(ofMember("a.a")), wishes: wishes.clone(), isInner: isInner, listedIn: listedIn.clone())
+function wantedName(name String, isInner bool = false, listedIn SystemListing = SystemListing.unlisted, wishes ast.StringList = ast.StringList.create(0)) returns MissingName
+	return MissingName.make(name.clone(), wantedBy: WantedBy.member(ofMember("a.a")), wishes: wishes.clone(), isInner: isInner, listedIn: listedIn.clone())
 end 'wantedName'
 
 test 'a name that a switch or a library of a compiler for Linux makes is told of with what to leave out or to name'
@@ -224,7 +224,7 @@ test 'a name that a switch or a library of a compiler for Linux makes is told of
 			for arch in elfArches 'processors'
 				let words = LibraryWords.of(linuxTargetOf(arch))
 				Expect.equal(missingOn(linuxTargetOf(arch), missing: wantedName(name)), expected: "for '{name}', {source.advice}")
-				Expect.isTrue(sourceOf(name, words: words).holds(table.itemAt(words.sources(), at: at as Count)), message: "'{name}' is of another source than the one in its place")
+				Expect.isTrue(try (sourceOf(name, words: words) == table.itemAt(words.sources(), at: at as Count)) otherwise false, message: "'{name}' is of another source than the one in its place")
 			end 'processors'
 		end 'names'
 	end 'sources'
@@ -239,7 +239,9 @@ test 'every source of names is one of some system, and no name of C++ of the lib
 	end 'sources'
 	for name in ["_Z5totalii", "_ZN4rows5totalEii", "_ZTI4Rows", "_ZTIN4rows3RowE", "_ZTIP4Rows", "_ZTV4Rows", "total", "omplete", "end"] 'own'
 		for words in [LibraryWords.linuxX64, LibraryWords.macosArm64] 'systems'
-			Expect.isTrue(not sourceOf(name, words: words).isSome(), message: "'{name}' is the library's own for {words.target()}")
+			if let other = try sourceOf(name, words: words) 'sourced'
+				try Expect.fail("'{name}' is the library's own for {words.target()}, and has the source of {other.patterns().joined(separator: " ")}")
+			end 'sourced'
 		end 'systems'
 	end 'own'
 end 'every source of names is one of some system, and no name of C++ of the library itself has one'
@@ -254,7 +256,7 @@ test 'a name that only glibc or a library beside it has is told of with that lib
 end 'a name that only glibc or a library beside it has is told of with that library'
 
 test 'a library of the names that nobody has is said once, and a hidden name asks for a static one'
-	let listed = Option.some("libc.so.6") as Option with String
+	let listed = SystemListing.listed("libc.so.6")
 	let said = linuxRefusal(PartRefusal.missing([wantedName("error", listedIn: listed), wantedName("getwd", listedIn: listed), wantedName("own")], count: 3, unread: UnreadMembers.create(0), unreadCount: 0), arch: ast.TargetArch.x64)
 	Expect.equal(said, expected: "0 E3914: nothing defines 'error', 'getwd' and 'own', which the member 'one.o' of 'a.a' uses: name the library that has them; for 'error', name `libc.so.6` too, and the program then runs only where that library has the name")
 	Expect.equal(missingOn(ast.Target.linuxX64(), missing: wantedName("error", isInner: true, listedIn: listed)), expected: "for 'error', name the static library that has it, or declare it without hidden visibility, which keeps every dynamic library from giving it")

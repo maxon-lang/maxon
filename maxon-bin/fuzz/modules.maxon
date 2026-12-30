@@ -258,12 +258,14 @@ type ModuleWriter
 	var casts as CastSiteList
 	// upper is the side that may name the other, one for the whole program, so that left and right make no cycle.
 	var upper as Owner
+	// namesOption is whether the program names the union of a value that may be missing, which shared then declares.
+	var namesOption as bool
 
 	static function new(seed Count, form Form) returns ModuleWriter
 		var rng = Rand.new(seed)
 		var upper = Owner.left
 		if rng.chance(50) then upper = Owner.right
-		return ModuleWriter{rng: rng, form: form, lines: OwnedLineList.create(0), body: StringList.create(0), taken: StringList.create(0), indent: 0, locals: 0, holder: "", holderBox: "", casts: CastSiteList.create(0), upper: upper}
+		return ModuleWriter{rng: rng, form: form, lines: OwnedLineList.create(0), body: StringList.create(0), taken: StringList.create(0), indent: 0, locals: 0, holder: "", holderBox: "", casts: CastSiteList.create(0), upper: upper, namesOption: false}
 	end 'new'
 
 	// ---- names ----
@@ -346,7 +348,25 @@ type ModuleWriter
 		return "x{locals}"
 	end 'local'
 
+	// optionName is how the module at writes the union of a value that may be missing. It is one type for every module, so
+	// that what two modules write over it can be one instance.
+	function optionName(mutates self, at Owner) returns String
+		namesOption = true
+		return self.named(ownOptionName, owner: Owner.shared, at: at)
+	end 'optionName'
+
 	// ---- lines ----
+
+	// declareOption puts the union at the head of shared.
+	function declareOption(mutates self)
+		var declared = OwnedLineList.create(0)
+		for line in trimTrailingNewlines("{kwExport} {ownOption}").split("\n") 'lines'
+			declared.push(OwnedLine.make(Owner.shared, text: line.clone()))
+		end 'lines'
+		declared.push(OwnedLine.make(Owner.shared, text: ""))
+		declared.append(lines.clone())
+		lines = declared
+	end 'declareOption'
 
 	function put(mutates self, owner Owner, text String)
 		lines.push(OwnedLine.make(owner, text: "{tabs(indent)}{text}"))
@@ -832,7 +852,7 @@ type ModuleWriter
 		inner = self.named(inner, owner: at, at: at)
 		match wrap 'wrap'
 			bare then wrapped = element.clone()
-			optional then self.alias(at, name: wrapped, of: "Option {kwWith} {element}", exported: false)
+			optional then self.alias(at, name: wrapped, of: "{self.optionName(at)} {kwWith} {element}", exported: false)
 			listed then self.alias(at, name: wrapped, of: "Array {kwWith} {element}", exported: false)
 			frozenList then self.frozenAliases(at, inner: inner, wrapped: wrapped, element: element)
 			told then self.alias(at, name: wrapped, of: "{kwFunction}({element}) {kwReturns} Count", exported: false)
@@ -883,7 +903,7 @@ type ModuleWriter
 		let value = self.elementValue(sort, names: names, side: side, at: at)
 		match wrap 'wrap'
 			bare then self.put(at, text: "{items}.push({value})")
-			optional then self.put(at, text: "{items}.push(Option.some({value}))")
+			optional then self.put(at, text: "{items}.push({self.optionName(at)}.some({value}))")
 			listed then self.pushListed(at, items: items, built: wrapped, value: value, frozen: false)
 			frozenList then self.pushListed(at, items: items, built: inner, value: value, frozen: true)
 			told then panic("fuzz: a function of the type holds no value of it")
@@ -1373,6 +1393,7 @@ type ModuleWriter
 		self.put(Owner.main, text: last)
 		self.put(Owner.main, text: "{kwReturn} {status}")
 		self.close(Owner.main, name: "main")
+		if namesOption then self.declareOption()
 	end 'write'
 
 	// text is the lines of the module, or nothing where it has none.

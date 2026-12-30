@@ -47,12 +47,12 @@ enum KeyClass
 	types
 	numbers
 
-	// judge is the function of ast that judges the keys of a map of the class (ast.HeldPlaces), none of keys that need none.
-	function judge() returns Option with String
+	// judge is the function of ast that judges the keys of a map of the class (ast.HeldPlaces).
+	function judge() returns String throws Miss
 		return match self 'class'
-			functions gives Option.some("judgeFuncKeys")
-			types gives Option.some("judgeTypeKeys")
-			numbers gives Option.none
+			functions gives "judgeFuncKeys"
+			types gives "judgeTypeKeys"
+			numbers throws Miss.notFound
 		end 'class'
 	end 'judge'
 end 'KeyClass'
@@ -76,19 +76,25 @@ end 'PartBy'
 type PartRow
 	var field as String
 	var by as PartBy
-	var hole as Option with String
+	var hole as tsv.CellText
 	var line as Count
 
-	static function make(consumes field String, by PartBy, consumes hole Option with String, line Count) returns PartRow
+	static function make(consumes field String, by PartBy, consumes hole tsv.CellText, line Count) returns PartRow
 		return PartRow{field: field, by: by, hole: hole, line: line}
 	end 'make'
 
-	// keyField is the field of each element of an array that places it, none for an array placed by its index.
-	function keyField() returns Option with String
-		if not hole.isSome() then return Option.none
-		let text = tsv.held(hole, what: "hole of a part row")
-		if not text.startsWith(keyFieldMark) then return Option.none
-		return Option.some(tail(text, at: keyFieldMark.byteLength()))
+	// isKeyed is whether the row names the field of each element that places the array.
+	function isKeyed() returns bool
+		return match self.hole 'hole'
+			unwritten gives false
+			written(text) gives text.startsWith(keyFieldMark)
+		end 'hole'
+	end 'isKeyed'
+
+	// keyField is the field of each element of an array that places it, a miss for an array placed by its index.
+	function keyField() returns String throws Miss
+		if not isKeyed() then throw Miss.notFound
+		return tail(hole.held("hole of a part row"), at: keyFieldMark.byteLength())
 	end 'keyField'
 end 'PartRow'
 
@@ -121,32 +127,32 @@ enum OptionClass
 	end 'feeds'
 
 	// setPredicate is the predicate of the options' module that tests whether the field of any row of the class is set.
-	function setPredicate() returns Option with String
+	function setPredicate() returns String throws Miss
 		return match self 'class'
-			observe gives Option.some(observesFunction)
-			uncached gives Option.some(refusesFunction)
+			observe gives observesFunction
+			uncached gives refusesFunction
 			key or
 			link or
-			none gives Option.none
+			none throws Miss.notFound
 		end 'class'
 	end 'setPredicate'
 
-	// holdsOption is whether a row of the class may name an `Option with` field, which its predicate tests for a value: only an
-	// uncached row does, what a test gives a compile.
-	function holdsOption() returns bool
+	// admitsUnion is whether a row of the class may name a union field, which its predicate tests for a case that holds
+	// something: only an uncached row does, what a test gives a compile.
+	function admitsUnion() returns bool
 		return match self 'class'
 			uncached gives true
 			observe gives false
 			key or
 			link or
-			none gives panic("cache: whether a {self.name} row holds an Option, a class with no predicate")
+			none gives panic("cache: whether a {self.name} row holds a union, a class with no predicate")
 		end 'class'
-	end 'holdsOption'
+	end 'admitsUnion'
 
 	// settable is the types of field that a row of the class names, each with what its predicate tests.
 	function settable() returns String
 		let kinds = "bool (set), String (not empty)"
-		if self.holdsOption() then return "{kinds}, an `Array with` alias (not empty) or `Option with` (holding a value)"
+		if self.admitsUnion() then return "{kinds}, an `Array with` alias (not empty) or a union with one case that holds nothing (holding another)"
 		return "{kinds} or an `Array with` alias (not empty)"
 	end 'settable'
 end 'OptionClass'
@@ -156,6 +162,27 @@ enum KeyScope
 	runtime
 	program
 end 'KeyScope'
+
+// unionSetTest is the function that tests whether the union decl of the options field named field holds a case that
+// holds something, for a union of which exactly one case holds nothing; a union of another shape says nothing of set.
+function unionSetTest(field String, decl Decl) returns String throws Miss
+	var arms = ""
+	var empty = 0 as Count
+	for c in decl.cases 'cases'
+		var bindings = StringArray.create(0)
+		for _ in c.payload 'payload'
+			bindings.push("_")
+		end 'payload'
+		if bindings.count() == 0 'none'
+			empty = try empty + 1 otherwise panic("cache: more cases than memory")
+			arms = "{arms}\t\t{c.name} gives false\n"
+			continue 'cases'
+		end 'none'
+		arms = "{arms}\t\t{c.name}({output.joined(bindings, separator: ", ")}) gives true\n"
+	end 'cases'
+	if empty != 1 or decl.cases.count() == 1 then throw Miss.notFound
+	return "function {field}IsSet(options {optionsRecord}) returns bool\n\treturn match options.{field} '{field}'\n{arms}\tend '{field}'\nend '{field}IsSet'\n"
+end 'unionSetTest'
 
 // optionsModule and optionsRecord name the options that option rows classify; compileKeyRecord and buildKeyRecord the records
 // whose fields key and link rows feed.
@@ -171,25 +198,41 @@ let observesFunction = "observesCompile"
 
 let refusesFunction = "refusesCache"
 
-// optionType starts the type of a field that holds a value or none, which is set where it holds one.
-let optionType = "Option with "
-
 // carryRuntimeFunction is the function of the options' module that copies the field of each runtime row into the runtime's
 // options, and carryCompileFunction the one that copies the field of every key row into another compile's.
 let carryRuntimeFunction = "carryRuntimeKeys"
 
 let carryCompileFunction = "carryCompileKeys"
 
+// ScopeSaid is the scope of a key row, or unscoped for a row of another class.
+union ScopeSaid
+	unscoped
+	scoped(scope KeyScope)
+end 'ScopeSaid'
+
+// ScopesWanted is which key rows a carrying function copies.
+union ScopesWanted
+	everyScope
+	only(scope KeyScope)
+
+	function takes(held KeyScope) returns bool
+		return match self 'wanted'
+			everyScope gives true
+			only(scope) gives scope == held
+		end 'wanted'
+	end 'takes'
+end 'ScopesWanted'
+
 // OptionRow is a row of the table that classifies a field of the options, with the field of its class's record it feeds and,
 // for a key row, its scope.
 type OptionRow
 	var field as String
 	var class as OptionClass
-	var target as Option with String
-	var scope as Option with KeyScope
+	var target as tsv.CellText
+	var scope as ScopeSaid
 	var line as Count
 
-	static function make(consumes field String, class OptionClass, consumes target Option with String, consumes scope Option with KeyScope, line Count) returns OptionRow
+	static function make(consumes field String, class OptionClass, consumes target tsv.CellText, consumes scope ScopeSaid, line Count) returns OptionRow
 		return OptionRow{field: field, class: class, target: target, scope: scope, line: line}
 	end 'make'
 end 'OptionRow'
@@ -351,10 +394,9 @@ type FieldRow
 		return "{part(0)}.{part(1)}"
 	end 'record'
 
-	// mask is what an only row takes its field's bits by, none where a digest writes the field whole.
-	function mask() returns Option with String
-		return tsv.optionalCell(value)
-	end 'mask'
+	function isMasked() returns bool
+		return value != tsv.noneCell
+	end 'isMasked'
 end 'FieldRow'
 
 typealias FieldRowList = Array with FieldRow
@@ -399,17 +441,22 @@ type Table
 		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), judged: Roots.create(0), only: FieldRowList.create(0), low: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0), kept: FieldRowList.create(0), parts: PartRows.create(), places: PlaceRows.create(), within: Derived.create(), keyed: KeyedRows.create(), placeRows: FieldRowList.create(0)}
 	end 'new'
 
-	// keeperOf is the field of its record whose KeptParts place what a checked state keeps of field, none for a field held whole.
-	function keeperOf(field String) returns Option with String
+	// keeperOf is the field of its record whose KeptParts place what a checked state keeps of field, a miss for a field
+	// held whole.
+	function keeperOf(field String) returns String throws Miss
 		for row in kept 'kept'
-			if row.field == field then return Option.some(row.value.clone())
+			if row.field == field then return row.value.clone()
 		end 'kept'
-		return Option.none
+		throw Miss.notFound
 	end 'keeperOf'
+
+	function isKept(field String) returns bool
+		return kept.containsWhere(function(row FieldRow) gives row.field == field)
+	end 'isKept'
 end 'Table'
 
 // LayerFiles are the code of each layer's file, in the order of the layers, none for a layer that stores no type.
-typealias LayerFiles = Array with Option with String
+typealias LayerFiles = Array with tsv.CellText
 
 // run is the file of every layer of the repository at root that stores a type, once the file of each that stores none is deleted.
 export function run(root String) returns output.Outputs throws CacheError
@@ -434,8 +481,8 @@ export function run(root String) returns output.Outputs throws CacheError
 	for (i, m) in layers().enumerated() 'layers'
 		let code = try files.get(i) otherwise panic("cache: a layer with no file")
 		let path = outputPath(m)
-		if code.isSome() 'written'
-			outs.push(output.Output.make(path, code: tsv.held(code, what: "file of a layer")))
+		if code.isWritten() 'written'
+			outs.push(output.Output.make(path, code: code.held("file of a layer")))
 			continue 'layers'
 		end 'written'
 		try output.removed(root, path: path) otherwise (error) 'unremoved'
@@ -482,7 +529,7 @@ end 'readTable'
 function partOf(mutates named Keys, row tsv.Row) returns PartRow throws Problem
 	let field = (try fieldOf(named, row: row, kind: RowKind.part)).field.clone()
 	let by = try PartBy.fromName(row.column(2)) otherwise throw Problem.cell(row.notWord(2, words: PartBy.allCaseNames))
-	return PartRow.make(field, by: by, hole: row.optional(3), line: row.line)
+	return PartRow.make(field, by: by, hole: row.cell(3), line: row.line)
 end 'partOf'
 
 // addPlaceRow adds to table the place, the within or the keyed row row, which no row of its kind above it names.
@@ -516,32 +563,31 @@ end 'holdKeepers'
 function optionOf(mutates named Keys, row tsv.Row) returns OptionRow throws Problem
 	let field = row.column(1)
 	let class = try OptionClass.fromName(row.column(2)) otherwise throw Problem.cell(row.notWord(2, words: OptionClass.allCaseNames))
-	let target = tsv.optionalCell(row.column(3))
-	if class.feeds() != target.isSome() then throw Problem.badTarget(row.line, field: field.clone(), class: class.name)
-	let scope = try scopeOf(row, class: class)
+	let target = row.cell(3)
+	if class.feeds() != target.isWritten() then throw Problem.badTarget(row.line, field: field.clone(), class: class.name)
+	var scope = ScopeSaid.unscoped
+	if class == OptionClass.key 'key'
+		scope = ScopeSaid.scoped(try scopeOf(row))
+	end 'key' else if row.writes(4) 'scoped'
+		throw Problem.badScope(row.line, field: field, class: class.name)
+	end 'scoped'
 	let key = "{RowKind.option.name} {field}"
 	if named.contains(key) then throw Problem.namedTwice(row.line, field: field.clone(), kind: RowKind.option.name)
 	named.insert(key)
 	return OptionRow.make(field.clone(), class: class, target: target, scope: scope, line: row.line)
 end 'optionOf'
 
-// scopeOf is the scope of the option row row of class: one for a key row, none for any other.
-function scopeOf(row tsv.Row, class OptionClass) returns Option with KeyScope throws Problem
-	let field = row.column(1)
-	let cell = tsv.optionalCell(row.column(4))
-	if class != OptionClass.key 'unscoped'
-		if cell.isSome() then throw Problem.badScope(row.line, field: field, class: class.name)
-		return Option.none
-	end 'unscoped'
-	if not cell.isSome() then throw Problem.noScope(row.line, field: field)
-	return Option.some(try KeyScope.fromName(row.column(4)) otherwise throw Problem.cell(row.notWord(4, words: KeyScope.allCaseNames)))
+// scopeOf is the scope of the key row row.
+function scopeOf(row tsv.Row) returns KeyScope throws Problem
+	if not row.writes(4) then throw Problem.noScope(row.line, field: row.column(1))
+	return try KeyScope.fromName(row.column(4)) otherwise throw Problem.cell(row.notWord(4, words: KeyScope.allCaseNames))
 end 'scopeOf'
 
-// isKeyOf is whether row is a key row, of the scope wanted where one is.
-function isKeyOf(row OptionRow, scope Option with KeyScope) returns bool
+// isKeyOf is whether row is a key row of a scope that is wanted.
+function isKeyOf(row OptionRow, wanted ScopesWanted) returns bool
 	return match row.scope 'scope'
-		some(held) gives not scope.isSome() or scope.holds(held)
-		none gives false
+		scoped(held) gives wanted.takes(held)
+		unscoped gives false
 	end 'scope'
 end 'isKeyOf'
 
@@ -578,9 +624,12 @@ extension Gen
 		try classifyOptions() otherwise (problem) 'options'
 			throw CacheError.problem(problem)
 		end 'options'
-		let optionCode = try optionFunctions() otherwise (problem) 'functions'
-			throw CacheError.problem(problem)
-		end 'functions'
+		var optionCode = tsv.CellText.unwritten
+		if let found = try w.find(optionsModule, name: optionsRecord) 'declared'
+			optionCode = tsv.CellText.written(try optionFunctions(found) otherwise (problem) 'functions'
+				throw CacheError.problem(problem)
+			end 'functions')
+		end 'declared'
 		let roots = table.roots.clone()
 		let digests = table.digests.clone()
 		let bases = table.bases.clone()
@@ -629,9 +678,9 @@ extension Gen
 				names.push(name.clone())
 				places.upsert(name, value: i as Count)
 			end 'specs'
-			let observing = m == optionsModule and optionCode.isSome()
+			let observing = m == optionsModule and optionCode.isWritten()
 			if names.count() == 0 and not observing 'none'
-				files.push(Option.none)
+				files.push(tsv.CellText.unwritten)
 				continue 'layers'
 			end 'none'
 			names.sort()
@@ -642,8 +691,8 @@ extension Gen
 				outsideOf(at, code: functions)
 				b = "{b}\n{functions}"
 			end 'names'
-			if observing then b = "{b}\n{tsv.held(optionCode, what: "functions of the option rows")}"
-			files.push(Option.some(b))
+			if observing then b = "{b}\n{optionCode.held("functions of the option rows")}"
+			files.push(tsv.CellText.written(b))
 		end 'layers'
 		return files
 	end 'run'
@@ -653,9 +702,8 @@ extension Gen
 	function claimRoots(mutates self, roots Roots, module String, kind SpecKind, row RowKind) throws CacheError
 		for r in roots 'roots'
 			if r.module != module then continue 'roots'
-			let found = w.find(module, name: r.name)
-			if not found.isSome() then throw CacheError.problem(Problem.rootUndeclared(r.line, module: module.clone(), name: r.name.clone()))
-			let t = try named(found.unwrap(), args: TypeIDs.create(0), place: "{tablePath}:{r.line}: {row.name} {module}.{r.name}") otherwise (problem) 'refused'
+			let found = try w.find(module, name: r.name) otherwise throw CacheError.problem(Problem.rootUndeclared(r.line, module: module.clone(), name: r.name.clone()))
+			let t = try named(found, args: TypeIDs.create(0), place: "{tablePath}:{r.line}: {row.name} {module}.{r.name}") otherwise (problem) 'refused'
 				throw CacheError.problem(problem)
 			end 'refused'
 			_ = claim(t, from: module, kind: kind)
@@ -669,22 +717,20 @@ extension Gen
 		let onlyRows = table.only.clone()
 		for row in onlyRows 'only'
 			let t = try rowField(row)
-			let unsigned = match ty(t).scalarOf() 'scalar'
-				some(s) gives s.name.link() == Link.byValue and (s.read == ReadMode.wordRead or s.read == ReadMode.checkedRead)
-				none gives false
+			var unsigned = false
+			if let s = try ty(t).scalarOf() 'scalar'
+				unsigned = s.name.link() == Link.byValue and (s.read == ReadMode.wordRead or s.read == ReadMode.checkedRead)
 			end 'scalar'
-			if row.mask().isSome() and not unsigned then throw Problem.notWord(row.line, field: row.field.clone())
+			if row.isMasked() and not unsigned then throw Problem.notWord(row.line, field: row.field.clone())
 			only.upsert(row.record(), value: row.clone())
 		end 'only'
 		let lowRows = table.low.clone()
 		for row in lowRows 'low'
 			let t = try rowField(row)
 			let kept = try resolve(row.part(0), text: row.value, subst: Subst.create(), place: row.field)
-			let fieldScalar = ty(t).scalarOf()
-			let keptScalar = ty(kept).scalarOf()
-			if not fieldScalar.isSome() or not keptScalar.isSome() then throw Problem.notNarrow(row.line, field: row.field.clone(), ty: row.value.clone())
-			let field = fieldScalar.unwrap()
-			let width = keptScalar.unwrap().width
+			let field = try ty(t).scalarOf() otherwise throw Problem.notNarrow(row.line, field: row.field.clone(), ty: row.value.clone())
+			let keptScalar = try ty(kept).scalarOf() otherwise throw Problem.notNarrow(row.line, field: row.field.clone(), ty: row.value.clone())
+			let width = keptScalar.width
 			if field.read != ReadMode.wordRead and field.read != ReadMode.checkedRead or width >= field.width then throw Problem.notNarrow(row.line, field: row.field.clone(), ty: row.value.clone())
 			let stored = add(RType.scalar(Scalar.make(field.name.clone(), width: width, read: ReadMode.wordRead)))
 			low.upsert(row.field.clone(), value: stored)
@@ -708,10 +754,10 @@ extension Gen
 			end 'kind'
 			if not intMap then throw Problem.notMap(row.line, field: row.field.clone())
 			let k = try resolve(row.part(0), text: row.value, subst: Subst.create(), place: "{tablePath}:{row.line}: the keys of {row.field}")
-			let named = match ty(k).scalarOf() 'keyType'
-				some(s) gives mapKeysOf(s).isSome()
-				none gives false
-			end 'keyType'
+			var named = false
+			if let scalar = try ty(k).scalarOf() 'scalar'
+				named = isMapKey(scalar)
+			end 'scalar'
 			if not named then throw Problem.badKeys(row.line, field: row.field.clone(), ty: row.value.clone())
 			keyTypes.upsert(row.field.clone(), value: k)
 		end 'keys'
@@ -725,8 +771,8 @@ extension Gen
 		for row in table.options 'rows'
 			if not fields.contains(row.field) then throw Problem.notOption(row.line, field: row.field.clone())
 			classified.insert(row.field.clone())
-			if not row.target.isSome() then continue 'rows'
-			let target = row.target.clone().unwrap()
+			if not row.target.isWritten() then continue 'rows'
+			let target = row.target.held("a target")
 			let record = match row.class 'class'
 				key gives compileKeyRecord
 				link gives buildKeyRecord
@@ -743,30 +789,26 @@ extension Gen
 
 	// optionFunctions are the code of the predicate of each class that has one (OptionClass.setPredicate), which tests the field
 	// of each of its rows in the order of the table, and of the carry functions, which copy the fields of the runtime rows and of
-	// every key row in that order. They are none where the source declares no options.
-	function optionFunctions(mutates self) returns Option with String throws Problem
-		let found = w.find(optionsModule, name: optionsRecord)
-		if not found.isSome() then return Option.none
-		let decl = w.at(found.unwrap())
+	// every key row in that order. found is the declaration of the options.
+	function optionFunctions(mutates self, found Count) returns String throws Problem
+		let decl = w.at(found)
 		var code = ""
 		for class in OptionClass.allCases 'classes'
-			match class.setPredicate() 'predicate'
-				some(name) then code = "{code}{try predicateCode(class, name: name, decl: decl)}\n"
-				none then continue 'classes'
-			end 'predicate'
+			let name = try class.setPredicate() otherwise continue 'classes'
+			code = "{code}{try predicateCode(class, name: name, decl: decl)}\n"
 		end 'classes'
-		let runtime = try self.carryCode(carryRuntimeFunction, into: "runtime", scope: Option.some(KeyScope.runtime), decl: decl)
-		let compile = try self.carryCode(carryCompileFunction, into: "into", scope: Option.none, decl: decl)
-		return Option.some("{code}{runtime}\n{compile}")
+		let runtime = try self.carryCode(carryRuntimeFunction, into: "runtime", scopes: ScopesWanted.only(KeyScope.runtime), decl: decl)
+		let compile = try self.carryCode(carryCompileFunction, into: "into", scopes: ScopesWanted.everyScope, decl: decl)
+		return "{code}{runtime}\n{compile}"
 	end 'optionFunctions'
 
 	// carryCode is the code of the function name, which copies into the options parameter into the field of each key row of the
-	// options decl, those of scope alone where one is given.
-	function carryCode(mutates self, name String, into String, scope Option with KeyScope, decl Decl) returns String throws Problem
+	// options decl, those of the scopes wanted.
+	function carryCode(mutates self, name String, into String, scopes ScopesWanted, decl Decl) returns String throws Problem
 		var copies = ""
 		let rows = table.options.clone()
 		for row in rows 'rows'
-			if isKeyOf(row, scope: scope) then copies = "{copies}\t{into}.{row.field} = {try self.carriedValue(row, decl: decl)}\n"
+			if isKeyOf(row, wanted: scopes) then copies = "{copies}\t{into}.{row.field} = {try self.carriedValue(row, decl: decl)}\n"
 		end 'rows'
 		return "function {name}(mutates {into} {optionsRecord}, from {optionsRecord})\n{copies}end '{name}'\n"
 	end 'carryCode'
@@ -774,19 +816,28 @@ extension Gen
 	// predicateCode is the code of the predicate name of the options decl, which tests whether the field of any row of class is set.
 	function predicateCode(mutates self, class OptionClass, name String, decl Decl) returns String throws Problem
 		var tests = StringArray.create(0)
+		var unionTests = ""
 		let rows = table.options.clone()
 		for row in rows 'rows'
-			if row.class == class then tests.push(try setTest(row, decl: decl, predicate: name))
+			if row.class == class then tests.push(try setTest(row, decl: decl, predicate: name, unionTests: unionTests))
 		end 'rows'
 		let body = "false" if tests.count() == 0 else output.joined(tests, separator: " or ")
-		return "function {name}(options {optionsRecord}) returns bool\n\treturn {body}\nend '{name}'\n"
+		return "{unionTests}function {name}(options {optionsRecord}) returns bool\n\treturn {body}\nend '{name}'\n"
 	end 'predicateCode'
 
-	// setTest is the test of whether the field of row of the options decl is set, which the predicate predicate makes.
-	function setTest(mutates self, row OptionRow, decl Decl, predicate String) returns String throws Problem
+	// setTest is the test of whether the field of row of the options decl is set, which the predicate predicate makes; a
+	// union field's test is a function added to unionTests. A union is found by the head of the type alone: what it holds
+	// may be of a module the generator does not read.
+	function setTest(mutates self, row OptionRow, decl Decl, predicate String, mutates unionTests String) returns String throws Problem
 		let f = optionField(row, decl: decl)
-		if f.ty.startsWith(optionType) and row.class.holdsOption() then return "options.{row.field}.isSome()"
-		let t = try resolve(optionsModule, text: f.ty, subst: Subst.create(), place: fieldWhere(decl, f: f)) otherwise throw Problem.unsettable(row.line, field: row.field.clone(), ty: f.ty.clone(), class: row.class.name, predicate: predicate.clone(), kinds: row.class.settable())
+		let unsettable = Problem.unsettable(row.line, field: row.field.clone(), ty: f.ty.clone(), class: row.class.name, predicate: predicate.clone(), kinds: row.class.settable())
+		if row.class.admitsUnion() 'admitted'
+			if let written = try unionOf(f.ty) 'union'
+				unionTests = "{unionTests}{try unionSetTest(row.field, decl: written) otherwise throw unsettable}\n"
+				return "{row.field}IsSet(options)"
+			end 'union'
+		end 'admitted'
+		let t = try resolve(optionsModule, text: f.ty, subst: Subst.create(), place: fieldWhere(decl, f: f)) otherwise throw unsettable
 		return match ty(t) 'kind'
 			flag gives "options.{row.field}"
 			text gives "options.{row.field} != \"\""
@@ -798,9 +849,24 @@ extension Gen
 			union or
 			enum or
 			intMap or
-			stringMap throws Problem.unsettable(row.line, field: row.field.clone(), ty: f.ty.clone(), class: row.class.name, predicate: predicate.clone(), kinds: row.class.settable())
+			stringMap throws unsettable
 		end 'kind'
 	end 'setTest'
+
+	// unionOf is the union that a field of the options module of type text is, by the name before its arguments.
+	function unionOf(text String) returns Decl throws Miss
+		let head = (try text.split(" with ").get(0) otherwise panic("cache: a split with no part")).clone()
+		let parts = head.split(".")
+		var found as Count
+		if parts.count() == 2 'qualified'
+			found = try w.find(parts.get(0), name: parts.get(1))
+		end 'qualified' else 'local'
+			found = try w.find(optionsModule, name: head)
+		end 'local'
+		let decl = w.at(found)
+		if decl.kind != DeclKind.unionDecl then throw Miss.notFound
+		return decl
+	end 'unionOf'
 
 	// carriedValue is the copy of the field of the key row row of the options decl that a carry function makes.
 	function carriedValue(mutates self, row OptionRow, decl Decl) returns String throws Problem
@@ -832,9 +898,8 @@ extension Gen
 	// recordFieldNames are the names of the fields of the record name of the options' module, none where it declares no such record.
 	function recordFieldNames(name String) returns StringArray
 		var names = StringArray.create(0)
-		let found = w.find(optionsModule, name: name)
-		if not found.isSome() then return names
-		let decl = w.at(found.unwrap())
+		let found = try w.find(optionsModule, name: name) otherwise return names
+		let decl = w.at(found)
 		if decl.kind != DeclKind.recordDecl then return names
 		for f in decl.fields 'fields'
 			names.push(f.name.clone())
@@ -846,9 +911,8 @@ extension Gen
 	function rowField(mutates self, row FieldRow) returns Count throws Problem
 		let module = row.part(0)
 		if not isLayer(module) then throw Problem.noLayer(row.line, module: module)
-		let found = w.find(module, name: row.part(1))
-		if not found.isSome() then throw Problem.noField(row.line, field: row.field.clone())
-		let decl = w.at(found.unwrap())
+		let found = try w.find(module, name: row.part(1)) otherwise throw Problem.noField(row.line, field: row.field.clone())
+		let decl = w.at(found)
 		if decl.kind != DeclKind.recordDecl then throw Problem.noField(row.line, field: row.field.clone())
 		for f in decl.fields 'fields'
 			if f.name == row.part(2) then return try resolve(module, text: f.ty, subst: Subst.create(), place: fieldWhere(decl, f: f))

@@ -1,0 +1,36 @@
+let UnreadableFixCaseDirName = "cli-corpus-a-fix-case-whose-expected-text-cannot-be-read"
+
+let FixCasePath = "tests/fix/a.fix"
+
+let FixedCasePath = "tests/fix/a.fixed"
+
+#if os(Windows)
+	let EveryoneSid = "*S-1-1-0"
+#else
+	let UnreadableMode = "000"
+
+	let RestoredMode = "644"
+#endif
+
+// setReadable takes from everyone the right to read the file at path, or gives it back.
+function setReadable(path FilePath, readable bool)
+	#if os(Windows)
+		let arguments = [path.path.clone(), "/remove:d", EveryoneSid] if readable else [path.path.clone(), "/deny", "{EveryoneSid}:(RD)"]
+		_ = harness.runSystemTool("icacls", arguments: arguments, what: "`icacls` of {path.path}")
+	#else
+		let mode = RestoredMode if readable else UnreadableMode
+		_ = harness.runSystemTool("chmod", arguments: [mode.clone(), path.path.clone()], what: "`chmod {mode}` of {path.path}")
+	#endif
+end 'setReadable'
+
+test 'a fix case whose expected text the system will not let the corpus read fails naming that file'
+	let files = [harness.TreeFile.make(FixCasePath, content: harness.helloProgram()), harness.TreeFile.make(FixedCasePath, content: harness.helloProgram())]
+	let staged = harness.CommandCase.stagedIn(UnreadableFixCaseDirName, files: files)
+	let fixed = staged.tree.join(FilePath.fromSlash(FixedCasePath))
+	setReadable(fixed, readable: false)
+	let ran = staged.runBoundByPermissions(["corpus", "tests"])
+	setReadable(fixed, readable: true)
+	try Expect.isTrue(ran.stdout.contains("cannot read ") and ran.stdout.contains("a.fixed: permission denied"), message: "the corpus did not fail the case naming the file it could not read: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(not ran.stdout.contains("compiler died") and not ran.stderr.contains("panic"), message: "the corpus run died: {ran.stdout}{ran.stderr}")
+	staged.discard()
+end 'a fix case whose expected text the system will not let the corpus read fails naming that file'

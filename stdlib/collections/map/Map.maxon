@@ -456,12 +456,12 @@ end 'MapTable'
 // MovingTable is what a drain fills: the fresh table of a rebuild, or the two of a split, each entry going to the one its
 // hash's bit names. A fresh table has no tombstone and room for every entry the drain can move into it, so an entry takes
 // the first free slot of its probe with no test of the slot and no count, as Go's uncheckedPutSlot does; nothing else can
-// change it, and finished counts what each table holds once.
+// change it, so what each holds is counted once, when the drain is over.
 type MovingTable uses Key, Value where Key implements core.Hashable and core.Equatable
 	typealias Table = MapTable with Key, Value
 	var left as Table
 	// right takes a split's entries whose hash has the split bit. A rebuild, whose split is 0, sends it none, so it is one
-	// group that finished drops: a payload of an Option is a let, which putFresh cannot be given to fill.
+	// group that rebuiltTable drops: a union's payload is a let, which putFresh cannot be given to fill.
 	var right as Table
 	var split as MapHash
 
@@ -487,12 +487,16 @@ type MovingTable uses Key, Value where Key implements core.Hashable and core.Equ
 		into.groups.put(slotAt(group, index: at), first: key, second: value)
 	end 'putFresh'
 
-	// finished is the drain's tables, left then right, each with the count of what it holds; a rebuild's has no right.
-	function finished(consumes self) returns (Table, core.Option with Table) where Key implements Droppable, Value implements Droppable
-		let first = counted(left)
-		if split == 0 then return (first, core.Option.none)
-		return (first, core.Option.some(counted(right)))
-	end 'finished'
+	// rebuiltTable is a rebuild's one table, with the count of what it holds.
+	function rebuiltTable(consumes self) returns Table where Key implements Droppable, Value implements Droppable
+		return counted(left)
+	end 'rebuiltTable'
+
+	// splitTables is a split's two tables, left then right, each with the count of what it holds.
+	function splitTables(consumes self) returns (Table, Table) where Key implements Droppable, Value implements Droppable
+		if split == 0 then panic("Map: a rebuild has no right table")
+		return (counted(left), counted(right))
+	end 'splitTables'
 
 	static function counted(consumes table Table) returns Table
 		var done = table
@@ -662,7 +666,7 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 		let source = try tables.get(t) otherwise panic("tables: index out of range")
 		var moving = Moving.create(capacity, localDepth: source.localDepth, firstEntry: source.firstEntry, split: 0, moving: source.used)
 		(try tables.get(t) otherwise panic("tables: index out of range")).drain(moving, seed: seed)
-		(let table, _) = moving.finished()
+		let table = moving.rebuiltTable()
 		_ = exchange(try tables.get(t) otherwise panic("tables: index out of range"), value: table)
 	end 'rebuild'
 
@@ -673,8 +677,7 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 		let depth = try ((try tables.get(t) otherwise panic("tables: index out of range")).localDepth + 1) as Depth otherwise panic("Map: a table split past the hash's bits")
 		var halves = Moving.create(maxTableCapacity, localDepth: depth, firstEntry: 0, split: bit, moving: (try tables.get(t) otherwise panic("tables: index out of range")).used)
 		(try tables.get(t) otherwise panic("tables: index out of range")).drain(halves, seed: seed)
-		(var left, let second) = halves.finished()
-		var right = second.unwrap()
+		(var left, var right) = halves.splitTables()
 		if (try tables.get(t) otherwise panic("tables: index out of range")).localDepth == globalDepth 'deeper'
 			var doubled = TableDirectory.create(0)
 			for i in 0 upto tableDirectory.count() 'entries'

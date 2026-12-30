@@ -26,20 +26,30 @@ let looksPerBound = 8
 
 let childStreams = 2 as Count
 
+// SilenceBound is how long a child may write nothing before it is taken for silent; one that may for ever is unwatched.
+export union SilenceBound
+	unwatched
+	within(ms WaitDeadlineMs)
+end 'SilenceBound'
+
 export type ChildReading
 	var arrivals as ChildArrivals
 	// open is how many of the child's outputs have not ended.
 	var open as Count
 	export var marks as table.OpenWork
 	var heardAt as InstantMs
-	// boundMs is how long the child may write nothing, none for a child that may for ever and one that was said to be silent.
-	var boundMs as Option with WaitDeadlineMs
+	// boundMs is how long the child may write nothing, unwatched for a child that may for ever and one that was said to be
+	// silent.
+	var boundMs as SilenceBound
 
-	export static function of(consumes output ChildOutputReader, consumes errors ChildOutputReader, boundMs Option with WaitDeadlineMs) returns ChildReading
+	export static function of(consumes output ChildOutputReader, consumes errors ChildOutputReader, boundMs SilenceBound) returns ChildReading
 		var arrivals = ChildArrivals.create(0)
 		arrivals.push(async reportedLine(output))
 		arrivals.push(async complainedLine(errors))
-		if boundMs.isSome() then arrivals.push(async lookedAtAfter(lookMs(boundMs.clone().unwrap())))
+		match boundMs 'watched'
+			within(ms) then arrivals.push(async lookedAtAfter(lookMs(ms)))
+			unwatched then break
+		end 'watched'
 		return ChildReading{arrivals: arrivals, open: childStreams, marks: table.OpenWork.new(), heardAt: Clock.nowMs(), boundMs: boundMs.clone()}
 	end 'of'
 
@@ -48,50 +58,61 @@ export type ChildReading
 		while open > 0 'reading'
 			let at = arrivals.awaitAny() as Count
 			let arrived = try arrivals.remove(at) otherwise panic("toolchild: a read of a child past the child's")
-			let said = self.took(await arrived)
-			if said.isSome() then return said.clone().unwrap()
+			let said = try self.took(await arrived) otherwise continue 'reading'
+			return said
 		end 'reading'
 		return ChildSaid.ended
 	end 'next'
 
-	// took takes in what arrived, and is what the child gave by it, if it gave anything.
-	function took(mutates self, consumes arrival ChildArrival) returns Option with ChildSaid
-		return match consumes arrival 'arrival'
-			reported(reader, text) gives self.tookReport(reader, text: text)
-			complained(reader, text) gives self.tookComplaint(reader, text: text)
-			reportsEnded gives self.tookEnd(Option.none)
-			complaintsEnded gives self.tookEnd(marks.leftOver())
-			looked gives self.tookLook()
+	// took takes in what arrived, and is what the child gave by it; a miss where it gave nothing.
+	function took(mutates self, consumes arrival ChildArrival) returns ChildSaid throws Miss
+		match consumes arrival 'arrival'
+			reported(reader, text) then return self.tookReport(reader, text: text)
+			complained(reader, text) then return try self.tookComplaint(reader, text: text)
+			reportsEnded then self.tookEnd()
+			complaintsEnded then return try self.tookLeftOver()
+			looked then return try self.tookLook()
 		end 'arrival'
+		throw Miss.notFound
 	end 'took'
 
-	function tookReport(mutates self, consumes reader ChildOutputReader, text String) returns Option with ChildSaid
+	function tookReport(mutates self, consumes reader ChildOutputReader, text String) returns ChildSaid
 		arrivals.push(async reportedLine(reader))
 		heardAt = Clock.nowMs()
-		return Option.some(ChildSaid.reported(text.clone()))
+		return ChildSaid.reported(text.clone())
 	end 'tookReport'
 
-	function tookComplaint(mutates self, consumes reader ChildOutputReader, text String) returns Option with ChildSaid
+	function tookComplaint(mutates self, consumes reader ChildOutputReader, text String) returns ChildSaid throws Miss
 		arrivals.push(async complainedLine(reader))
 		heardAt = Clock.nowMs()
-		return complaintOf(marks.take(text))
+		let left = try marks.take(text) otherwise throw Miss.notFound
+		return ChildSaid.complained(left)
 	end 'tookComplaint'
 
-	// tookEnd takes in the end of one of the outputs, which left what was still to be given back of it.
-	function tookEnd(mutates self, consumes left Option with String) returns Option with ChildSaid
+	// tookEnd takes in the end of one of the outputs.
+	function tookEnd(mutates self)
 		open = table.predecessor(open)
-		return complaintOf(left)
 	end 'tookEnd'
 
-	function tookLook(mutates self) returns Option with ChildSaid
-		if not boundMs.isSome() then return Option.none
-		let bound = boundMs.clone().unwrap()
+	// tookLeftOver takes in the end of the error output, which left what was still to be given back of it.
+	function tookLeftOver(mutates self) returns ChildSaid throws Miss
+		self.tookEnd()
+		let left = try marks.leftOver() otherwise throw Miss.notFound
+		return ChildSaid.complained(left)
+	end 'tookLeftOver'
+
+	function tookLook(mutates self) returns ChildSaid throws Miss
+		var bound as WaitDeadlineMs
+		match boundMs 'watched'
+			within(ms) then bound = ms
+			unwatched then throw Miss.notFound
+		end 'watched'
 		if not self.isSilentPast(bound) 'heard'
 			arrivals.push(async lookedAtAfter(lookMs(bound)))
-			return Option.none
+			throw Miss.notFound
 		end 'heard'
-		boundMs = Option.none
-		return Option.some(ChildSaid.silent)
+		boundMs = SilenceBound.unwatched
+		return ChildSaid.silent
 	end 'tookLook'
 
 	// isSilentPast is whether a child whose silence is counted (table.OpenWork.isBound) has written nothing for bound. A child
@@ -102,13 +123,6 @@ export type ChildReading
 		return silentMs >= bound as InstantMs
 	end 'isSilentPast'
 end 'ChildReading'
-
-function complaintOf(consumes left Option with String) returns Option with ChildSaid
-	return match consumes left 'left'
-		some(text) gives Option.some(ChildSaid.complained(text))
-		none gives Option.none
-	end 'left'
-end 'complaintOf'
 
 function lookMs(bound WaitDeadlineMs) returns Count
 	let every = bound / looksPerBound

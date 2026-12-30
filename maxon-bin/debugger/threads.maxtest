@@ -21,11 +21,11 @@ function sidecarWithThreadKey(mutates w mxdbg.MxdbgWriter, keyAt mxdbg.MxdbgInde
 end 'sidecarWithThreadKey'
 
 function contractLayout() returns GreenLayout
-	return GreenLayout.read(contractSidecar("")).unwrap()
+	return try GreenLayout.read(contractSidecar("")) otherwise panic("GreenLayout.read found nothing")
 end 'contractLayout'
 
 function contractRecord() returns SystemRecord
-	return SystemRecord.read(contractSidecar("")).unwrap()
+	return try SystemRecord.read(contractSidecar("")) otherwise panic("SystemRecord.read found nothing")
 end 'contractRecord'
 
 // greenBytes is a green thread's record at the layout's figures: its id, status, hold and stack, and its switch record's
@@ -44,10 +44,15 @@ function greenBytes(layout GreenLayout, id Count, status Count, sp Count) return
 	return bytes
 end 'greenBytes'
 
+function hasGreenLayout(reader mxdbg.MxdbgReader) returns bool
+	let layout = try GreenLayout.read(reader) otherwise return false
+	return layout.recordBytes > 0
+end 'hasGreenLayout'
+
 test 'a sidecar that lacks the first or the last figure a green layout reads has none, and one with every figure has one'
-	if not GreenLayout.read(contractSidecar("")).isSome() then panic("a sidecar with every figure of the contract has no green layout")
+	if not hasGreenLayout(contractSidecar("")) then panic("a sidecar with every figure of the contract has no green layout")
 	for name in [mxdbg.ContextSchedulerOffsetFigureName, mxdbg.NoGreenIdFigureName] 'lacking'
-		if GreenLayout.read(contractSidecar(name)).isSome() then panic("a sidecar that lacks the figure {name} has a green layout")
+		if hasGreenLayout(contractSidecar(name)) then panic("a sidecar that lacks the figure {name} has a green layout")
 	end 'lacking'
 end 'a sidecar that lacks the first or the last figure a green layout reads has none, and one with every figure has one'
 
@@ -88,15 +93,21 @@ test 'a green thread is found by its id and its record, and run by the OS thread
 	os.push(OsGreen.make(7, named: 0x100, runs: 0x100, onto: 0))
 	os.push(OsGreen.make(8, named: 0, runs: 0, onto: 0))
 	let threads = ProgramThreads.make(layout.clone(), scheduler: 0x900, os: os, greens: greens)
-	let runner = threads.runner(0x100)
-	if not runner.isSome() or runner.unwrap() != 7 then panic("the running green thread has no runner 7")
-	if threads.runner(0x200).isSome() then panic("a waiting green thread has a runner")
-	let found = threads.recordWithId(2)
-	if not found.isSome() or found.unwrap().address != 0x200 then panic("the green thread 2 is not found at its record")
-	if threads.recordWithId(3).isSome() then panic("an id no green thread has is found")
-	let id = threads.idOfRecord(0x200)
-	if not id.isSome() or id.unwrap() != 2 then panic("the record of green thread 2 has no id 2")
-	if threads.idOfRecord(0x300).isSome() then panic("an address no green thread's record is at has an id")
+	let runner = try threads.runner(0x100) otherwise panic("the running green thread has no runner 7")
+	if runner != 7 then panic("the running green thread has no runner 7")
+	if let runs = try threads.runner(0x200) 'runner'
+		panic("a waiting green thread has the runner {runs}")
+	end 'runner'
+	let found = try threads.recordWithId(2) otherwise panic("the green thread 2 is not found at its record")
+	if found.address != 0x200 then panic("the green thread 2 is not found at its record")
+	if let record = try threads.recordWithId(3) 'record'
+		panic("an id no green thread has is found at {record.address}")
+	end 'record'
+	let id = try threads.idOfRecord(0x200) otherwise panic("the record of green thread 2 has no id 2")
+	if id != 2 then panic("the record of green thread 2 has no id 2")
+	if let other = try threads.idOfRecord(0x300) 'id'
+		panic("an address no green thread's record is at has the id {other}")
+	end 'id'
 end 'a green thread is found by its id and its record, and run by the OS thread that runs it'
 
 // The image of the places' tests: main, the program's, and monitorMain, the runtime's, over the offsets 0 to 16 and 16 to 32, and
@@ -225,8 +236,7 @@ end 'systemStands'
 // standText is a stand as the case names it: its place's function, with runtime where it is the runtime's, and system.
 function standText(stand ThreadStand) returns String
 	var text = "none"
-	if stand.place.isSome() 'placed'
-		let p = stand.place.clone().unwrap()
+	if let p = try stand.place.spot() 'placed'
 		text = p.functionName.clone()
 		if p.runtime then text = "{text} runtime"
 	end 'placed'
@@ -257,8 +267,10 @@ end 'a thread outside the image stands in the system, at the program frame its s
 // pc is the system record's validity flag, set last and cleared first: a record whose sp is set and whose pc is 0 is no record.
 test 'a system record whose pc is 0 is no record, whatever its sp holds'
 	let engine = systemEngine()
-	if engine.frameWalk.systemEntry(engine.host, base: Option.some(tebOf(5)), sp: 0).isSome() then panic("a system record whose pc is 0 names the frame the thread entered the system from")
-	if not engine.frameWalk.systemEntry(engine.host, base: Option.some(tebOf(1)), sp: 0).isSome() then panic("a system record whose pc is not 0 names no frame")
+	if let _ = try engine.frameWalk.systemEntry(engine.host, base: ThreadBase.known(tebOf(5)), sp: 0) 'entry'
+		panic("a system record whose pc is 0 names the frame the thread entered the system from")
+	end 'entry'
+	_ = try engine.frameWalk.systemEntry(engine.host, base: ThreadBase.known(tebOf(1)), sp: 0) otherwise panic("a system record whose pc is not 0 names no frame")
 end 'a system record whose pc is 0 is no record, whatever its sp holds'
 
 // The image of the door's case: rt.hostCall after systemWriter's functions.
@@ -274,8 +286,8 @@ function doorNames(at Count, returned Count, fp Count) returns String
 	let sp = belowSp if returned == mainReturn else runtimeSp
 	let engine = DebugEngine.make(CodeHost.stepping(ScriptedEvents.create(0), shown: ShownThreads.create(0), stack: words, codeEnd: doorEnd), reader: sidecarWithThreadKey(w, keyAt: systemKeyAddress as mxdbg.MxdbgIndex), textRva: 0, budgetMs: 1000)
 	var names = StringArray.create(0)
-	for frame in engine.frameWalk.frames(engine.host, code: engine, seed: PhysicalFrame.make(monitorEnd, sp: sp, fp: fp, link: Option.none, top: true), base: Option.some(tebOf(at))).frames 'frames'
-		names.push(engine.reader.nameOf(engine.reader.funcs, i: engine.reader.functionAt(lookupOffset(frame, textBase: 0)).unwrap()))
+	for frame in engine.frameWalk.frames(engine.host, code: engine, seed: PhysicalFrame.make(monitorEnd, sp: sp, fp: fp, link: FrameLink.unlinked, top: true), base: ThreadBase.known(tebOf(at))).frames 'frames'
+		names.push(engine.reader.nameOf(engine.reader.funcs, i: try engine.reader.functionAt(lookupOffset(frame, textBase: 0)) otherwise panic("MxdbgReader.functionAt found nothing")))
 	end 'frames'
 	return names.joined(separator: " ")
 end 'doorNames'
@@ -328,7 +340,7 @@ function parkedNames(switched Count, recorded Count) returns String
 	let threads = ProgramThreads.make(layout.clone(), scheduler: 0x900, os: OsGreens.create(0), greens: GreenRecords.create(0))
 	var names = StringArray.create(0)
 	for frame in engine.frameWalk.framesOn(engine.host, code: engine, trail: greenTrail(engine, threads: threads, record: record)).frames 'frames'
-		names.push(engine.reader.nameOf(engine.reader.funcs, i: engine.reader.functionAt(lookupOffset(frame, textBase: 0)).unwrap()))
+		names.push(engine.reader.nameOf(engine.reader.funcs, i: try engine.reader.functionAt(lookupOffset(frame, textBase: 0)) otherwise panic("MxdbgReader.functionAt found nothing")))
 	end 'frames'
 	return names.joined(separator: " ")
 end 'parkedNames'
@@ -486,30 +498,40 @@ end 'sceneEngine'
 // thread each shown OS thread is said to run, and the green thread's frames.
 function sceneText(words project.CountList, shown ShownThreads) returns String
 	let engine = sceneEngine(words, shown: shown)
-	let threads = programThreads(engine).unwrap()
+	let threads = try programThreads(engine) otherwise panic("programThreads found nothing")
 	let view = threadsView(engine, threads: threads)
 	let green = (try view.green.get(0) otherwise panic("`threads` lists no green thread")).clone()
-	var text = "{green.status} on {optionalThreadText(green.os)}; runs"
+	var text = "{green.status} on {osText(green.os)}; runs"
 	for thread in [aThread, bThread] 'threads'
-		var said = Option.none as Option with Count
+		var said = GreenMount.noGreen
 		for row in view.os 'rows'
 			if row.id == thread then said = row.green.clone()
 		end 'rows'
-		let stopped = greenOfThread(engine, thread: thread)
-		if optionalThreadText(stopped) != optionalThreadText(said) then panic("`threads` and a stop report differ on the green thread of thread {thread}")
-		text = "{text} {optionalThreadText(said)}"
+		var stopped = GreenMount.noGreen
+		if let id = try greenOfThread(engine, thread: thread) 'running'
+			stopped = GreenMount.running(id)
+		end 'running'
+		if mountText(stopped) != mountText(said) then panic("`threads` and a stop report differ on the green thread of thread {thread}")
+		text = "{text} {mountText(said)}"
 	end 'threads'
 	var names = StringArray.create(0)
-	for frame in engine.frameWalk.framesOn(engine.host, code: engine, trail: greenTrail(engine, threads: threads, record: threads.recordWithId(1).unwrap())).frames 'frames'
-		names.push(engine.reader.nameOf(engine.reader.funcs, i: engine.reader.functionAt(lookupOffset(frame, textBase: 0)).unwrap()))
+	for frame in engine.frameWalk.framesOn(engine.host, code: engine, trail: greenTrail(engine, threads: threads, record: try threads.recordWithId(1) otherwise panic("ProgramThreads.recordWithId found nothing"))).frames 'frames'
+		names.push(engine.reader.nameOf(engine.reader.funcs, i: try engine.reader.functionAt(lookupOffset(frame, textBase: 0)) otherwise panic("MxdbgReader.functionAt found nothing")))
 	end 'frames'
 	return "{text}; {names.joined(separator: " ")}"
 end 'sceneText'
 
-function optionalThreadText(id Option with Count) returns String
-	if not id.isSome() then return "-"
-	return "{id.clone().unwrap()}"
-end 'optionalThreadText'
+function mountText(mount GreenMount) returns String
+	let id = try mount.id() otherwise return "-"
+	return "{id}"
+end 'mountText'
+
+function osText(mount OsMount) returns String
+	return match mount 'mount'
+		mounted(os) gives "{os}"
+		unmounted gives "-"
+	end 'mount'
+end 'osText'
 
 function expectScene(what String, words project.CountList, shown ShownThreads, wanted String)
 	let said = sceneText(words, shown: shown)

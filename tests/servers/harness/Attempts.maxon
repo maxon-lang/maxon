@@ -34,11 +34,11 @@ public union Came
 	notInTime(reason String)
 
 	// told is what was said to the test, in time or late.
-	public function told() returns Option with String
+	public function told() returns String throws Miss
 		return match self 'came'
-			inTime(said) gives Option.some(said.clone())
-			late(said, _) gives Option.some(said.clone())
-			notInTime gives Option.none
+			inTime(said) gives said.clone()
+			late(said, _) gives said.clone()
+			notInTime throws Miss.notFound
 		end 'came'
 	end 'told'
 
@@ -156,32 +156,20 @@ public type Attempts
 	end 'judges'
 end 'Attempts'
 
-// Judged is the loop of the attempts of a test whose attempt gives a Result where it can be judged.
-public type Judged uses Result
-	public typealias Attempted = function(mutates Attempts) returns Option with Result
-
-	// until makes attempts, the first with firstDeadlineMs, until one gives its result. The attempt stages its run, begins it with
-	// Attempts.next, and gives nothing where Attempts.judges says that it cannot be judged.
-	public static function until(firstDeadlineMs WaitDeadlineMs, attempt Attempted) returns Result
-		var attempts = Attempts.from(firstDeadlineMs)
-		while true 'attempts'
-			match consumes attempt(attempts) 'made'
-				some(result) then return result
-				none then continue 'attempts'
-			end 'made'
-		end 'attempts'
-	end 'until'
-end 'Judged'
+public union AnswerNotice
+	silent
+	at(port NetworkPort)
+end 'AnswerNotice'
 
 // answeredAt is the answer of an attempt's run and how long after the attempt began it came, at which the wait at the rendezvous
 // on port ends.
-public function answeredAt(consumes running Promise with Answer, attempt Attempt, port Option with NetworkPort = Option.none) uses Answer returns (Answer, DurationMs) where Answer implements Droppable
+public function answeredAt(consumes running Promise with Answer, attempt Attempt, port AnswerNotice = AnswerNotice.silent) uses Answer returns (Answer, DurationMs) where Answer implements Droppable
 	let guard = async endsAtTheBound(attempt.clone())
 	let answer = await running
 	let answeredMs = attempt.elapsedMs()
 	match port 'waiting'
-		some(at) then _ = saidAt(at, said: AnsweredLine)
-		none then break
+		at(number) then _ = saidAt(number, said: AnsweredLine)
+		silent then break
 	end 'waiting'
 	guard.cancel()
 	return (answer, answeredMs)
@@ -190,7 +178,7 @@ end 'answeredAt'
 // comeAndAnswered waits, beside an attempt's run, for the program that step names to come to meeting, and is the run's answer,
 // how long after the attempt began it came, and what came. The program stays held until the meeting lets it go.
 public function comeAndAnswered(consumes running Promise with Answer, attempt Attempt, mutates meeting Rendezvous, step String) uses Answer returns (Answer, DurationMs, Came) where Answer implements Droppable
-	let answering = async answeredAt(running, attempt: attempt.clone(), port: Option.some(meeting.port()))
+	let answering = async answeredAt(running, attempt: attempt.clone(), port: AnswerNotice.at(meeting.port()))
 	let came = attempt.came(meeting, step: step)
 	let (answer, answeredMs) = await answering
 	return (answer, answeredMs, came)

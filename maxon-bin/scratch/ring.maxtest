@@ -37,9 +37,15 @@ enum PlantedPublisher
 	otherStarted
 end 'PlantedPublisher'
 
+// PlantedSegment is the segment of a planted ring, which stands published for as long as the ring is held.
+union PlantedSegment
+	published(segment SharedSegment)
+	unpublished
+end 'PlantedSegment'
+
 // PlantedRing is a ring as a command leaves it: its mark, the file of its doorbell and, but for a doorbell alone, its segment.
 type PlantedRing
-	var segment as Option with SharedSegment
+	var segment as PlantedSegment
 	var name as String
 	var mark as FilePath
 
@@ -53,22 +59,21 @@ type PlantedRing
 			otherStarted then try segment.writeWord(ringPublisherOffset, value: otherStart) otherwise panic("ring test: {name} takes no publisher")
 		end 'publisher'
 		plantDoor(name)
-		return PlantedRing{segment: Option.some(segment), name: name.clone(), mark: mark}
+		return PlantedRing{segment: PlantedSegment.published(segment), name: name.clone(), mark: mark}
 	end 'planted'
 
 	// doorAlone is the mark of content and the file of the doorbell of name, with no segment.
 	static function doorAlone(name String, content String) returns PlantedRing
 		let mark = clearedMark(name, content: content)
 		plantDoor(name)
-		return PlantedRing{segment: Option.none, name: name.clone(), mark: mark}
+		return PlantedRing{segment: PlantedSegment.unpublished, name: name.clone(), mark: mark}
 	end 'doorAlone'
 
 	// left is what there is of the ring.
 	function left() returns RingLeft
 		var door = false
-		match consumes ringDoorFile(name) 'door'
-			some(fifo) then door = File.exists(fifo)
-			none then break
+		if let fifo = try ringDoorFile(name) 'door'
+			door = File.exists(fifo)
 		end 'door'
 		return RingLeft.of(File.exists(mark), segment: isPublished(name), door: door)
 	end 'left'
@@ -110,10 +115,8 @@ end 'clearedMark'
 
 // plantDoor puts a file where the FIFO of the doorbell of name goes, on a system that has one.
 function plantDoor(name String)
-	match consumes ringDoorFile(name) 'door'
-		some(fifo) then try File.writeText(fifo, content: "") otherwise panic("ring test: cannot write {fifo.path}")
-		none then return
-	end 'door'
+	let fifo = try ringDoorFile(name) otherwise return
+	try File.writeText(fifo, content: "") otherwise panic("ring test: cannot write {fifo.path}")
 end 'plantDoor'
 
 function plantArea() returns FilePath
@@ -149,10 +152,8 @@ function endedMark(name String, pid Pid) returns String
 end 'endedMark'
 
 function ownMaker() returns String
-	match consumes ownIdentity() 'identity'
-		some(own) then return "{own}"
-		none then panic("ring test: this process has no identity")
-	end 'identity'
+	let own = try ownIdentity() otherwise panic("ring test: this process has no identity")
+	return "{own}"
 end 'ownMaker'
 
 // endedChild is the id of a child that this process started and saw end, so that no other run plants its names.
@@ -229,9 +230,9 @@ test 'a mark that is empty or cut short is judged by the id in its name'
 	let kept = PlantedRing.planted(running, content: "", publisher: PlantedPublisher.thisProcess)
 	let ended = endedName(child, serial: unwrittenSerial)
 	let emptied = PlantedRing.planted(ended, content: "", publisher: PlantedPublisher.untold)
-	let cutName = endedName(child, serial: serialAfter(unwrittenSerial, attempt: 1).unwrap())
+	let cutName = endedName(child, serial: try serialAfter(unwrittenSerial, attempt: 1) otherwise panic("no serial is left past the unwritten one"))
 	let cut = PlantedRing.planted(cutName, content: "{cutName}\n{child}@", publisher: PlantedPublisher.untold)
-	let toldName = endedName(child, serial: serialAfter(unwrittenSerial, attempt: 2).unwrap())
+	let toldName = endedName(child, serial: try serialAfter(unwrittenSerial, attempt: 2) otherwise panic("no second serial is left past the unwritten one"))
 	let told = PlantedRing.planted(toldName, content: "", publisher: PlantedPublisher.otherStarted)
 	sweepEndedRings(plantArea())
 	let keptLeft = kept.left()
@@ -266,7 +267,7 @@ test 'a name that a mark holds is not taken again'
 	second.release()
 	registry.stop()
 	if firstName != segmentName(takenSerial) then panic("the first claim of serial {takenSerial} got {firstName}")
-	if secondName != segmentName(serialAfter(takenSerial, attempt: 1).unwrap()) then panic("a claim of a held name got {secondName}")
+	if secondName != segmentName(try serialAfter(takenSerial, attempt: 1) otherwise panic("no serial is left past the taken one")) then panic("a claim of a held name got {secondName}")
 end 'a name that a mark holds is not taken again'
 
 test 'a claim whose names from its serial to the last one are all held is refused'

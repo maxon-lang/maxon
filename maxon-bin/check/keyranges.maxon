@@ -2,16 +2,36 @@
 // fields of the place that holds it: keys() relates its end to the table's count, so a for over the run gives keys below
 // the count, and a run stored in a place keeps that relation while the table only grows (docs/SUBSET.md, "Tables").
 
-// KeyRun is what is known of the run an expression gives: its start and its end, each a place moved by a constant where the
-// analysis follows one, or none.
+// FollowedOffset is a bound that the analysis may know as a place moved by a constant.
+union FollowedOffset
+	unfollowed
+	followed(offset Offset)
+
+	function isFollowed() returns bool
+		return match self 'bound'
+			followed(_) gives true
+			unfollowed gives false
+		end 'bound'
+	end 'isFollowed'
+
+	// offset is the bound that the analysis knows.
+	function offset() returns Offset throws ast.Miss
+		return match self 'bound'
+			followed(held) gives held.clone()
+			unfollowed throws ast.Miss.notFound
+		end 'bound'
+	end 'offset'
+end 'FollowedOffset'
+
+// KeyRun is what is known of the run an expression gives: its start and its end.
 type KeyRun
-	export var start as Option with Offset
-	export var endExclusive as Option with Offset
+	export var start as FollowedOffset
+	export var endExclusive as FollowedOffset
 	// startsAtZero is whether the run starts at the table's first key, as keys() does.
 	export var startsAtZero as bool
 
 	static function unknown() returns KeyRun
-		return KeyRun{start: Option.none, endExclusive: Option.none, startsAtZero: false}
+		return KeyRun{start: FollowedOffset.unfollowed, endExclusive: FollowedOffset.unfollowed, startsAtZero: false}
 	end 'unknown'
 end 'KeyRun'
 
@@ -21,8 +41,8 @@ function isKeyRun(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 end 'isKeyRun'
 
 // keyRunOf is what is known of the run the expression e gives: a call of a table's keys() on a table the analysis follows,
-// whose end is the table's count or the argument it names, or a place that holds a run, whose fields are its start and its
-// end. An end whose place changed since the call read it is not known: a later part of the call may change what an earlier read.
+// whose end is the table's count or the argument it names, a copy of a run, or a place that holds one, whose fields are its start
+// and its end. An end whose place changed since the call read it is not known: a later part of the call may change what an earlier read.
 // since is how many places had been written when e was evaluated.
 function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns KeyRun
 	var run = KeyRun.unknown()
@@ -31,47 +51,42 @@ function keyRunOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.Nod
 		var slot as Count
 		if not r.typing.calls.find(call as Count, slot: slot) then return run
 		let info = share(r.typing.calls.valueAt(slot))
+		if info.kind == ast.CallKind.callCopy then return keyRunOf(r, p: p, ms: ms, e: ast.callReceiver(ms.tree(), e: call, kind: info.kind), since: since)
 		let op = info.intrinsic
 		if op != ast.Intrinsic.intrTableKeys and op != ast.Intrinsic.intrTableKeysFrom and op != ast.Intrinsic.intrTableKeysBetween then return run
-		let callee = ast.memberCallee(ms.tree(), call: call)
-		if not callee.isSome() then return run
+		let callee = try ast.memberCallee(ms.tree(), call: call) otherwise return run
 		if op == ast.Intrinsic.intrTableKeys 'whole'
 			run.startsAtZero = true
 		end 'whole' else 'from'
-			run.start = runEndGiven(r, p: p, ms: ms, e: orderedAt(info.ordered, i: 0))
+			run.start = try FollowedOffset.followed(try runEndGiven(r, p: p, ms: ms, e: orderedAt(info.ordered, i: 0))) otherwise FollowedOffset.unfollowed
 		end 'from'
 		if op == ast.Intrinsic.intrTableKeysBetween 'between'
-			run.endExclusive = runEndGiven(r, p: p, ms: ms, e: orderedAt(info.ordered, i: 1))
+			run.endExclusive = try FollowedOffset.followed(try runEndGiven(r, p: p, ms: ms, e: orderedAt(info.ordered, i: 1))) otherwise FollowedOffset.unfollowed
 			return run
 		end 'between'
-		match consumes rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap())) 'table'
-			some(table) then run.endExclusive = Option.some(Offset.make(placeCount(table), node: e, by: ast.I128.zero(), exact: true))
-			none then break
+		if let table = try rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee)) 'table'
+			run.endExclusive = FollowedOffset.followed(Offset.make(placeCount(table), node: e, by: ast.I128.zero(), exact: true))
 		end 'table'
 		return run
 	end 'call'
-	let stored = storedRunEnd(r, p: p, ms: ms, e: e, since: since)
-	let place = rangePlaceOf(r, p: p, ms: ms, e: e)
-	if place.isSome() 'place'
-		let at = place.unwrap()
-		run.start = runField(at, field: ast.keyRangeStartField, node: e)
-		run.endExclusive = runField(at, field: ast.keyRangeEndExclusiveField, node: e)
+	let stored = try FollowedOffset.followed(try storedRunEnd(r, p: p, ms: ms, e: e, since: since)) otherwise FollowedOffset.unfollowed
+	if let place = try rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
+		run.start = try FollowedOffset.followed(try runField(place, field: ast.keyRangeStartField, node: e)) otherwise FollowedOffset.unfollowed
+		run.endExclusive = try FollowedOffset.followed(try runField(place, field: ast.keyRangeEndExclusiveField, node: e)) otherwise FollowedOffset.unfollowed
 	end 'place'
-	if stored.isSome() then run.endExclusive = stored
+	if stored.isFollowed() then run.endExclusive = stored
 	return run
 end 'keyRunOf'
 
 // runEndGiven is the offset of the start or the end e that a call of keys names, as it was where the call read it.
-function runEndGiven(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Offset
-	return rangeOffsetSince(r, p: p, ms: ms, e: e, since: valueSince(r, e: e))
+function runEndGiven(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Offset throws ast.Miss
+	return try rangeOffsetSince(r, p: p, ms: ms, e: e, since: valueSince(r, e: e))
 end 'runEndGiven'
 
-// runField is the field of a run held at the place at, as an offset by nothing, where the place is not too deep to follow.
-function runField(at Place, field Count, node ast.NodeID) returns Option with Offset
-	return match consumes placeField(at, field: field) 'field'
-		some(f) gives Option.some(Offset.make(f, node: node, by: ast.I128.zero(), exact: true))
-		none gives Option.none
-	end 'field'
+// runField is the field of a run held at the place at, as an offset by nothing. A place too deep to follow has none.
+function runField(at Place, field Count, node ast.NodeID) returns Offset throws ast.Miss
+	let f = try placeField(at, field: field)
+	return Offset.make(f, node: node, by: ast.I128.zero(), exact: true)
 end 'runField'
 
 // rangeKeyLoop walks a for over a run of keys, which counts from the run's start up to its end, both read once where the
@@ -93,14 +108,12 @@ end 'rangeKeyLoop'
 // rangeKeyLoopBody is the state in the body of a for over a run of keys, whose variable is a key from the run's start up to
 // one below its end.
 function rangeKeyLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, run KeyRun) returns Count
-	let counter = loopCounter(r, s: s, top: top)
-	if not counter.isSome() then return top
-	let local = counter.unwrap()
+	let local = try loopCounter(r, s: s, top: top) otherwise return top
 	let ty = r.typing.localType(local)
 	var v = heldSpan(ms.types, reads: p.types, t: ty)
 	match run.endExclusive 'endSpan'
-		some(o) then v = Span.make(v.lo.clone(), hi: ast.minI128(v.hi, b: rangeSpanAt(r, p: p, ms: ms, s: top, place: o.at, t: ty).hi.add(o.by).sub(ast.I128.one())))
-		none then break
+		followed(o) then v = Span.make(v.lo.clone(), hi: ast.minI128(v.hi, b: rangeSpanAt(r, p: p, ms: ms, s: top, place: o.at, t: ty).hi.add(o.by).sub(ast.I128.one())))
+		unfollowed then break
 	end 'endSpan'
 	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, bound: run.endExclusive, start: run.start)
 end 'rangeKeyLoopBody'
@@ -111,15 +124,20 @@ function rangeAssignKeyRun(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 	let run = keyRunOf(r, p: p, ms: ms, e: value, since: r.written.count())
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) then return
-	let start = placeField(place, field: ast.keyRangeStartField)
-	if start.isSome() 'start'
-		let at = start.unwrap()
+	if let at = try placeField(place, field: ast.keyRangeStartField) 'start'
 		let st = r.st
 		if run.startsAtZero then r.states.refine(st, p: at, v: Span.exactly(ast.I128.zero()))
-		if run.start.isSome() then relateStart(r, at: at, o: run.start.clone().unwrap(), place: place)
+		match run.start 'given'
+			followed(o) then relateStart(r, at: at, o: o, place: place)
+			unfollowed then break
+		end 'given'
 	end 'start'
-	let past = placeField(place, field: ast.keyRangeEndExclusiveField)
-	if past.isSome() and run.endExclusive.isSome() then relateEnd(r, at: past.unwrap(), o: run.endExclusive.clone().unwrap(), place: place)
+	if let past = try placeField(place, field: ast.keyRangeEndExclusiveField) 'past'
+		match run.endExclusive 'endGiven'
+			followed(o) then relateEnd(r, at: past, o: o, place: place)
+			unfollowed then break
+		end 'endGiven'
+	end 'past'
 end 'rangeAssignKeyRun'
 
 // relateEnd records that the end of a run just stored at place lies at most where the offset o is, which it was given: o's place
@@ -159,16 +177,19 @@ end 'isSideTable'
 function rangeAssignSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) then return
-	let table = tableCalled(r, p: p, ms: ms, e: value, made: ast.Intrinsic.intrTableSide)
-	if table.isSome() then relateCounts(r, side: place, table: table.unwrap())
+	if let table = try tableCalled(r, p: p, ms: ms, e: value, made: ast.Intrinsic.intrTableSide) 'table'
+		relateCounts(r, side: place, table: table)
+	end 'table'
 end 'rangeAssignSide'
 
 // rangeExtended records that the side table that a call of extend(to: table) changed has at least the table's count.
 function rangeExtended(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.NodeID, table ast.NodeID)
 	if isDead(r, s: r.st) then return
-	let at = rangePlaceOf(r, p: p, ms: ms, e: side)
-	let of = rangePlaceOf(r, p: p, ms: ms, e: table)
-	if at.isSome() and of.isSome() then relateCounts(r, side: at.unwrap(), table: of.unwrap())
+	if let at = try rangePlaceOf(r, p: p, ms: ms, e: side) 'side'
+		if let of = try rangePlaceOf(r, p: p, ms: ms, e: table) 'table'
+			relateCounts(r, side: at, table: of)
+		end 'table'
+	end 'side'
 end 'rangeExtended'
 
 // relateCounts records that the side table at side has at least the count of the table at table, where neither holds the other.

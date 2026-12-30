@@ -145,6 +145,48 @@ end 'Unit'
 
 typealias Units = Array with Unit
 
+// GrowsSaid is what an entry grows that its row writes, or leaves out.
+union GrowsSaid
+	unwritten
+	written(cell GrowsCell)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+
+	// held is for a caller that has found it written; what names it for the panic otherwise.
+	function held(what String) returns GrowsCell
+		return match self 'written'
+			unwritten gives panic("builtin: no {what}")
+			written(cell) gives cell.clone()
+		end 'written'
+	end 'held'
+end 'GrowsSaid'
+
+// ProvenSaid is what a proven call of an entry has proved that its row writes, or leaves out.
+union ProvenSaid
+	unwritten
+	written(cell ProvenCell)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+
+	// held is for a caller that has found it written; what names it for the panic otherwise.
+	function held(what String) returns ProvenCell
+		return match self 'written'
+			unwritten gives panic("builtin: no {what}")
+			written(cell) gives cell.clone()
+		end 'written'
+	end 'held'
+end 'ProvenSaid'
+
 // Entry is a symbol the runtime defines: its name, its symbol, its unit's key, its role, what it does to the arrays it is
 // given, the argument it may grow, what it takes and gives to own, what a proven call of it has proved, and the systems whose runtime has no
 // implementation of it.
@@ -154,20 +196,22 @@ type Entry
 	export var unit as String
 	export var role as String
 	export var arrays as String
-	export var grows as Option with GrowsCell
+	export var grows as GrowsSaid
 	export var effects as String
 	export var result as String
 	export var owns as OwnsCell
-	export var proven as Option with ProvenCell
+	export var proven as ProvenSaid
 	export var missing as StringArray
 	export var doc as String
 
 	static function fromRow(row tsv.Row) returns Entry throws EntriesError
 		let name = row.column(1)
 		let owns = try ownsCellOf(name, cell: row.column(9))
-		let proven = try provenCellOf(name, cell: row.column(10), line: row.line)
+		var proven = ProvenSaid.unwritten
+		if row.writes(10) then proven = ProvenSaid.written(try provenCellOf(name, cell: row.column(10), line: row.line))
 		let missing = try missingSystemsOf(name, cell: row.column(11))
-		let grows = try growsCellOf(name, cell: row.column(6), line: row.line)
+		var grows = GrowsSaid.unwritten
+		if row.writes(6) then grows = GrowsSaid.written(try growsCellOf(name, cell: row.column(6), line: row.line))
 		return Entry{name: name, symbol: row.column(2), unit: row.column(3), role: row.column(4), arrays: row.column(5), grows: grows, effects: row.column(7), result: row.column(8), owns: owns, proven: proven, missing: missing, doc: row.column(12)}
 	end 'fromRow'
 end 'Entry'
@@ -248,31 +292,52 @@ type ProvenCell
 	end 'queryText'
 end 'ProvenCell'
 
-// ProvenFacts are the facts of a proven cell read, each none until the cell says it.
+// Argument is the place of an argument that a cell writes, or leaves out.
+union Argument
+	unwritten
+	written(at Count)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+
+	// held is for a caller that has found it written; what names it for the panic otherwise.
+	function held(what String) returns Count
+		return match self 'written'
+			unwritten gives panic("builtin: no {what}")
+			written(at) gives at
+		end 'written'
+	end 'held'
+end 'Argument'
+
+// ProvenFacts are the facts of a proven cell read, each unwritten until the cell says it.
 type ProvenFacts
-	var collection as Option with Count
-	var index as Option with Count
-	var width as Option with Count
-	var required as Option with String
-	var access as Option with String
+	var collection as Argument
+	var index as Argument
+	var width as Argument
+	var required as tsv.CellText
+	var access as tsv.CellText
 
 	// said is the facts that the cell of the entry name says.
 	static function said(name String, cell String, line Count) returns ProvenFacts throws EntriesError
-		var facts = ProvenFacts{collection: Option.none, index: Option.none, width: Option.none, required: Option.none, access: Option.none}
+		var facts = ProvenFacts{collection: Argument.unwritten, index: Argument.unwritten, width: Argument.unwritten, required: tsv.CellText.unwritten, access: tsv.CellText.unwritten}
 		for w in tsv.words(cell) 'words'
 			let fact = Cut.of(w, separator: factSeparator)
 			let key = fact.before.clone()
 			if not filled(fact.after) or not provenFacts.contains(key) or facts.has(key) then throw EntriesError.provenFact(name.clone(), word: w.clone())
 			let value = fact.rest()
-			if key == requiresFact then facts.required = Option.some(value.clone())
-			if key == accessFact then facts.access = Option.some(value.clone())
+			if key == requiresFact then facts.required = tsv.CellText.written(value.clone())
+			if key == accessFact then facts.access = tsv.CellText.written(value.clone())
 			if key == collectionFact or key == indexFact or key == widthFact 'argument'
 				let at = try tsv.unsigned(value, line: line) otherwise (error) 'number'
 					throw EntriesError.cell(error)
 				end 'number'
-				if key == collectionFact then facts.collection = Option.some(at)
-				if key == indexFact then facts.index = Option.some(at)
-				if key == widthFact then facts.width = Option.some(at)
+				if key == collectionFact then facts.collection = Argument.written(at)
+				if key == indexFact then facts.index = Argument.written(at)
+				if key == widthFact then facts.width = Argument.written(at)
 			end 'argument'
 		end 'words'
 		return facts
@@ -280,37 +345,36 @@ type ProvenFacts
 
 	// has is whether the facts hold the one of key.
 	function has(key String) returns bool
-		if key == collectionFact then return collection.isSome()
-		if key == indexFact then return index.isSome()
-		if key == widthFact then return width.isSome()
-		if key == requiresFact then return required.isSome()
-		if key == accessFact then return access.isSome()
+		if key == collectionFact then return collection.isWritten()
+		if key == indexFact then return index.isWritten()
+		if key == widthFact then return width.isWritten()
+		if key == requiresFact then return required.isWritten()
+		if key == accessFact then return access.isWritten()
 		panic("builtin: {key} is no fact of a proven cell")
 	end 'has'
 end 'ProvenFacts'
 
-// provenCellOf reads the proven column of the entry name, none where it says no proven call names the entry: it says the
+// provenCellOf reads the proven column of the entry name, unwritten where it says no proven call names the entry: it says the
 // collection, the requirement and the access, and the index and the width that its requirement reads and no other.
-function provenCellOf(name String, cell String, line Count) returns Option with ProvenCell throws EntriesError
-	if cell == tsv.noneCell then return Option.none
+function provenCellOf(name String, cell String, line Count) returns ProvenCell throws EntriesError
 	let facts = try ProvenFacts.said(name, cell: cell, line: line)
-	if not facts.collection.isSome() then throw EntriesError.provenMissing(name.clone(), fact: collectionFact)
-	if not facts.required.isSome() then throw EntriesError.provenMissing(name.clone(), fact: requiresFact)
-	if not facts.access.isSome() then throw EntriesError.provenMissing(name.clone(), fact: accessFact)
-	let word = facts.required.clone().unwrap()
+	if not facts.collection.isWritten() then throw EntriesError.provenMissing(name.clone(), fact: collectionFact)
+	if not facts.required.isWritten() then throw EntriesError.provenMissing(name.clone(), fact: requiresFact)
+	if not facts.access.isWritten() then throw EntriesError.provenMissing(name.clone(), fact: accessFact)
+	let word = facts.required.held("a required")
 	if not provenRequirements.contains(word) then throw EntriesError.provenRequirement(name.clone(), requirement: word.clone())
 	let reads = word != requiresNonEmpty
-	if facts.index.isSome() != reads then throw EntriesError.provenIndex(name.clone(), requirement: word.clone())
-	if facts.width.isSome() != (word == requiresRoom) then throw EntriesError.provenWidth(name.clone(), requirement: word.clone())
+	if facts.index.isWritten() != reads then throw EntriesError.provenIndex(name.clone(), requirement: word.clone())
+	if facts.width.isWritten() != (word == requiresRoom) then throw EntriesError.provenWidth(name.clone(), requirement: word.clone())
 	let requirement = provenRequirementOf(word, facts: facts)
-	return Option.some(ProvenCell.make(facts.collection.clone().unwrap(), requirement: requirement, access: facts.access.clone().unwrap()))
+	return ProvenCell.make(facts.collection.held("a collection"), requirement: requirement, access: facts.access.held("an access"))
 end 'provenCellOf'
 
 // provenRequirementOf is the requirement word, one of provenRequirements, with the arguments the facts give it.
 function provenRequirementOf(word String, facts ProvenFacts) returns ProvenRequirement
-	if word == requiresIndexBelow then return ProvenRequirement.indexBelow(facts.index.clone().unwrap())
+	if word == requiresIndexBelow then return ProvenRequirement.indexBelow(facts.index.held("an index"))
 	if word == requiresNonEmpty then return ProvenRequirement.nonEmpty
-	if word == requiresRoom then return ProvenRequirement.room(facts.index.clone().unwrap(), width: facts.width.clone().unwrap())
+	if word == requiresRoom then return ProvenRequirement.room(facts.index.held("an index"), width: facts.width.held("a width"))
 	panic("builtin: {word} is no requirement of a proven call")
 end 'provenRequirementOf'
 
@@ -318,14 +382,15 @@ end 'provenRequirementOf'
 function provenAccessText(runtime RuntimeTable) returns String
 	var sb = "\n// ProvenRequirement is what a proven call of an entry (callRuntimeProven) has proved of the collection it is given, with its\n// arguments by place (the requires= of the proven column of the table): the index below the count, the count not 0, or the\n// index plus the width at most the count.\nunion ProvenRequirement\n\tindexBelow(index Count)\n\tnonEmpty\n\troom(index Count, width Count)\nend 'ProvenRequirement'\n"
 	sb = "{sb}\n// ProvenAccess is what a proven call of an entry has proved: of the collection at the argument collection, the requirement,\n// and the access a report of a wrong proof names.\ntype ProvenAccess\n\tvar collection as Count\n\tvar requirement as ProvenRequirement\n\tvar access as AccessKind\n\n\tstatic function make(collection Count, consumes requirement ProvenRequirement, access AccessKind) returns ProvenAccess\n\t\treturn ProvenAccess\{collection: collection, requirement: requirement, access: access\}\n\tend 'make'\nend 'ProvenAccess'\n"
-	sb = "{sb}\n// provenAccess is what a proven call of the entry symbol has proved, none for an entry that no proven call names.\nfunction provenAccess(symbol Rt) returns Option with ProvenAccess\n"
+	sb = "{sb}\n// provenAccess is what a proven call of the entry symbol has proved, where a proven call names the entry.\nfunction provenAccess(symbol Rt) returns ProvenAccess throws Miss\n"
+	var proven = StringArray.create(0)
 	for e in runtime.entries 'entries'
-		match e.proven 'proven'
-			some(cell) then sb = "{sb}\tif symbol == Rt.rt{e.name} then return Option.some({cell.queryText()})\n"
-			none then continue 'entries'
-		end 'proven'
+		if not e.proven.isWritten() then continue 'entries'
+		sb = "{sb}\tif symbol == Rt.rt{e.name} then return {e.proven.held("a proof").queryText()}\n"
+		proven.push(entryTerm(e.name))
 	end 'entries'
-	return "{sb}\treturn Option.none\nend 'provenAccess'\n"
+	let asked = entryPredicateText("hasProvenAccess", what: "a proven call may name the entry symbol, which provenAccess then has the proof of", terms: proven)
+	return "{sb}\tthrow Miss.notFound\nend 'provenAccess'\n{asked}"
 end 'provenAccessText'
 
 typealias Entries = Array with Entry
@@ -365,16 +430,16 @@ end 'HaltReasonRow'
 typealias HaltReasonRows = Array with HaltReasonRow
 
 // FamilyRun is what a family row of the table says besides its name: the handler, the function of the interpreter that every
-// entry of the family is one call of, none for a family whose entries do nothing, what those entries give, and the reason that
-// every entry of a family that only halts halts for, none for any other.
+// entry of the family is one call of, unwritten for a family whose entries do nothing, what those entries give, and the reason
+// that every entry of a family that only halts halts for, unwritten for any other.
 type FamilyRun
-	export var handler as Option with String
+	export var handler as tsv.CellText
 	export var result as FamilyResult
-	export var reason as Option with String
+	export var reason as tsv.CellText
 
 	static function fromRow(row tsv.Row) returns FamilyRun throws EntriesError
 		let result = try FamilyResult.fromRawValue(row.column(3)) otherwise throw EntriesError.cell(row.notWord(3, words: resultWords()))
-		return FamilyRun{handler: row.optional(2), result: result, reason: row.optional(4)}
+		return FamilyRun{handler: row.cell(2), result: result, reason: row.cell(4)}
 	end 'fromRow'
 end 'FamilyRun'
 
@@ -384,26 +449,26 @@ typealias FamilyRuns = Array with FamilyRun
 // its parameters, or as the entry same names runs.
 type InterpRow
 	export var entry as String
-	export var run as Option with String
-	export var same as Option with String
+	export var run as tsv.CellText
+	export var same as tsv.CellText
 	export var facts as StringArray
 
 	static function fromRow(row tsv.Row) returns InterpRow throws EntriesError
-		var r = InterpRow{entry: row.column(1), run: Option.none, same: Option.none, facts: StringArray.create(0)}
+		var r = InterpRow{entry: row.column(1), run: tsv.CellText.unwritten, same: tsv.CellText.unwritten, facts: StringArray.create(0)}
 		for w in tsv.words(row.column(2)) 'facts'
 			let fact = Cut.of(w, separator: factSeparator)
 			if not filled(fact.after) then throw EntriesError.interpFact(r.entry.clone(), word: w.clone())
 			if fact.before == runFact 'run'
-				r.run = Option.some(fact.rest())
+				r.run = tsv.CellText.written(fact.rest())
 				continue 'facts'
 			end 'run'
 			if fact.before == sameFact 'same'
-				r.same = Option.some(fact.rest())
+				r.same = tsv.CellText.written(fact.rest())
 				continue 'facts'
 			end 'same'
 			r.facts.push(w.clone())
 		end 'facts'
-		if r.run.isSome() == r.same.isSome() then throw EntriesError.interpRun(r.entry.clone())
+		if r.run.isWritten() == r.same.isWritten() then throw EntriesError.interpRun(r.entry.clone())
 		return r
 	end 'fromRow'
 end 'InterpRow'
@@ -424,10 +489,10 @@ end 'KeyRow'
 typealias KeyRows = Array with KeyRow
 
 // RunBy is how the interpreter runs an entry that no function of its own runs: by the handler of a family, given the
-// expressions of the family's parameters, or none for a family whose entries do nothing, or by the halt of the family's reason;
-// or as another entry runs.
+// expressions of the family's parameters (its handler unwritten for a family whose entries do nothing), or by the halt of the
+// family's reason; or as another entry runs.
 union RunBy
-	family(name String, handler Option with String, reason Option with String, args FamilyArgs)
+	family(name String, handler tsv.CellText, reason tsv.CellText, args FamilyArgs)
 	same(entry String)
 end 'RunBy'
 
@@ -666,23 +731,22 @@ end 'addRunFamilyRow'
 function interpRuns(t RuntimeTable, funcs RtFuncs) returns InterpRuns throws EntriesError
 	var out = InterpRuns.create(0)
 	for row in t.interps 'rows'
-		let named = entryFound(t, name: row.entry)
-		if not isCallEntryFound(named) then throw EntriesError.interpEntry(row.entry.clone())
-		let entry = named.unwrap()
+		let entry = try entryFound(t, name: row.entry) otherwise throw EntriesError.interpEntry(row.entry.clone())
+		if entry.role != callRole then throw EntriesError.interpEntry(row.entry.clone())
 		if out.containsWhere(function(r InterpRun) gives r.entry == row.entry) then throw EntriesError.interpTwice(row.entry.clone())
 		let args = try familyArgs(t.families, key: "entry {row.entry}", naming: runFact, named: row.run, facts: row.facts) otherwise (error) 'family'
 			throw EntriesError.family(error)
 		end 'family'
-		if row.same.isSome() 'alias'
-			let same = row.same.clone().unwrap()
-			let target = entryFound(t, name: same)
+		if row.same.isWritten() 'alias'
+			let same = row.same.held("a same")
+			let target = try entryFound(t, name: same) otherwise throw EntriesError.sameEntry(row.entry.clone(), same: same.clone())
 			let sameName = same.clone()
-			if not isCallEntryFound(target) or t.interps.containsWhere(function(r InterpRow) gives r.entry == sameName) then throw EntriesError.sameEntry(row.entry.clone(), same: same.clone())
-			if not tsv.sameText(resultOf(funcs, entry: entry.name), b: resultOf(funcs, entry: same)) then throw EntriesError.sameResult(row.entry.clone(), same: same.clone())
+			if target.role != callRole or t.interps.containsWhere(function(r InterpRow) gives r.entry == sameName) then throw EntriesError.sameEntry(row.entry.clone(), same: same.clone())
+			if not sameResults(funcs, one: entry.name, other: same) then throw EntriesError.sameResult(row.entry.clone(), same: same.clone())
 			out.push(InterpRun.make(entry, by: RunBy.same(same)))
 			continue 'rows'
 		end 'alias'
-		let family = row.run.clone().unwrap()
+		let family = row.run.held("a run")
 		let run = t.familyRun(family)
 		try checkResult(funcs, entry: entry.name, family: family, wanted: run.result)
 		out.push(InterpRun.make(entry, by: RunBy.family(family, handler: run.handler.clone(), reason: run.reason.clone(), args: args)))
@@ -705,47 +769,48 @@ function checkReasons(t RuntimeTable) throws EntriesError
 	end 'reasons'
 	for (i, family) in t.families.enumerated() 'families'
 		let run = try t.runs.get(i as Count) otherwise panic("builtin: a family has no handler row")
-		if not run.reason.isSome() 'unsaid'
-			if not run.handler.isSome() and run.result == FamilyResult.any then throw EntriesError.haltReasonless(family.name.clone())
+		if not run.reason.isWritten() 'unsaid'
+			if not run.handler.isWritten() and run.result == FamilyResult.any then throw EntriesError.haltReasonless(family.name.clone())
 			continue 'families'
 		end 'unsaid'
-		let reason = run.reason.clone().unwrap()
+		let reason = run.reason.held("a reason")
 		let wanted = reason.clone()
 		if not t.reasons.containsWhere(function(r HaltReasonRow) gives r.name == wanted) then throw EntriesError.reasonUnknown(family.name.clone(), reason: reason.clone())
-		if run.handler.isSome() or run.result != FamilyResult.any or family.params.count() != 0 then throw EntriesError.reasonShape(family.name.clone())
+		if run.handler.isWritten() or run.result != FamilyResult.any or family.params.count() != 0 then throw EntriesError.reasonShape(family.name.clone())
 	end 'families'
 end 'checkReasons'
 
-// entryFound is the entry of the name, none where the table has no such entry.
-function entryFound(t RuntimeTable, name String) returns Option with Entry
+// entryFound is the entry of the name, a miss where the table has no such entry.
+function entryFound(t RuntimeTable, name String) returns Entry throws Miss
 	for e in t.entries 'entries'
-		if e.name == name then return Option.some(e.clone())
+		if e.name == name then return e.clone()
 	end 'entries'
-	return Option.none
+	throw Miss.notFound
 end 'entryFound'
 
-// isCallEntryFound is whether an entry was found that the IR calls.
-function isCallEntryFound(found Option with Entry) returns bool
-	return match found 'found'
-		some(e) gives e.role == callRole
-		none gives false
-	end 'found'
-end 'isCallEntryFound'
-
-// resultOf is the result of the runtime function of the entry, none for an entry that no runtime function defines.
-function resultOf(funcs RtFuncs, entry String) returns Option with String
+// resultOf is the result of the runtime function of the entry, a miss for an entry that no runtime function defines.
+function resultOf(funcs RtFuncs, entry String) returns String throws Miss
 	for f in funcs 'funcs'
-		if f.entry.name == entry then return Option.some(f.result.name.clone())
+		if f.entry.name == entry then return f.result.name.clone()
 	end 'funcs'
-	return Option.none
+	throw Miss.notFound
 end 'resultOf'
+
+// hasResult is whether a runtime function defines the entry.
+function hasResult(funcs RtFuncs, entry String) returns bool
+	return funcs.containsWhere(function(f RtFunc) gives f.entry.name == entry)
+end 'hasResult'
+
+// sameResults is whether the runtime functions of two entries give one type, or neither entry has a function.
+function sameResults(funcs RtFuncs, one String, other String) returns bool
+	if not hasResult(funcs, entry: one) then return not hasResult(funcs, entry: other)
+	return try (resultOf(funcs, entry: other) == resultOf(funcs, entry: one)) otherwise false
+end 'sameResults'
 
 // checkResult holds the result of the entry's runtime function to what its family gives.
 function checkResult(funcs RtFuncs, entry String, family String, wanted FamilyResult) throws EntriesError
 	if wanted == FamilyResult.any then return
-	let found = resultOf(funcs, entry: entry)
-	if not found.isSome() then throw EntriesError.interpNoFunction(entry.clone(), family: family.clone())
-	let result = found.unwrap()
+	let result = try resultOf(funcs, entry: entry) otherwise throw EntriesError.interpNoFunction(entry.clone(), family: family.clone())
 	let fits = match wanted 'wanted'
 		flag gives result == boolType
 		value gives result != boolType and result != voidType
@@ -766,8 +831,8 @@ function checkEntries(types Types, t RuntimeTable) returns RtFuncs throws Entrie
 		if not arrayEffects.contains(e.arrays) then throw EntriesError.arrays(e.name.clone(), arrays: e.arrays.clone())
 		if not callEffects.contains(e.effects) then throw EntriesError.effects(e.name.clone(), effects: e.effects.clone())
 		if not callResults.contains(e.result) then throw EntriesError.result(e.name.clone(), result: e.result.clone())
-		if e.proven.isSome() and e.role != callRole then throw EntriesError.provenRole(e.name.clone())
-		if e.grows.isSome() and (e.role != callRole or e.arrays != changeArrays) then throw EntriesError.growsRole(e.name.clone())
+		if e.proven.isWritten() and e.role != callRole then throw EntriesError.provenRole(e.name.clone())
+		if e.grows.isWritten() and (e.role != callRole or e.arrays != changeArrays) then throw EntriesError.growsRole(e.name.clone())
 		if e.role != callRole and (e.owns.places.count() > 0 or e.owns.result != ResultOwnership.unowned) then throw EntriesError.ownsRole(e.name.clone())
 		if e.result == freshResult and e.owns.result != ResultOwnership.unowned then throw EntriesError.ownsFresh(e.name.clone())
 	end 'entries'
@@ -777,11 +842,11 @@ function checkEntries(types Types, t RuntimeTable) returns RtFuncs throws Entrie
 			if at >= f.params.count() then throw EntriesError.ownsPlace(f.entry.name.clone(), at: at, params: f.params.count())
 		end 'taken'
 		match f.entry.grows 'grows'
-			some(cell) then try holdGrown(f, cell: cell)
-			none then break
+			written(cell) then try holdGrown(f, cell: cell)
+			unwritten then break
 		end 'grows'
-		if not f.entry.proven.isSome() then continue 'places'
-		for at in f.entry.proven.clone().unwrap().arguments() 'arguments'
+		if not f.entry.proven.isWritten() then continue 'places'
+		for at in f.entry.proven.held("a proven").arguments() 'arguments'
 			if at >= f.params.count() then throw EntriesError.provenArgument(f.entry.name.clone(), at: at, params: f.params.count())
 		end 'arguments'
 	end 'places'
@@ -810,21 +875,19 @@ function checkKeyRows(t RuntimeTable, funcs RtFuncs) throws EntriesError
 	var named = NameSet.create()
 	for r in t.keyRows 'rows'
 		let kind = r.kind.name
-		let found = entryFound(t, name: r.entry)
-		if not found.isSome() then throw EntriesError.keyNoEntry(kind, entry: r.entry.clone())
-		if not resultOf(funcs, entry: r.entry).isSome() then throw EntriesError.keyNoFunction(kind, entry: r.entry.clone())
+		let found = try entryFound(t, name: r.entry) otherwise throw EntriesError.keyNoEntry(kind, entry: r.entry.clone())
+		if not hasResult(funcs, entry: r.entry) then throw EntriesError.keyNoFunction(kind, entry: r.entry.clone())
 		if named.contains(r.entry) then throw EntriesError.keyTwice(r.entry.clone())
 		named.insert(r.entry.clone())
 		if r.says == "" or r.says == tsv.noneCell then throw EntriesError.keySaysNothing(kind, entry: r.entry.clone())
-		if r.kind == EntryRowKind.wipes then try checkWipeMissing(t, entry: found.unwrap())
+		if r.kind == EntryRowKind.wipes then try checkWipeMissing(t, entry: found)
 	end 'rows'
 end 'checkKeyRows'
 
 // checkWipeMissing holds a wipes entry to being missing wherever StackWipe is.
 function checkWipeMissing(t RuntimeTable, entry Entry) throws EntriesError
-	let found = entryFound(t, name: stackWipeEntry)
-	if not found.isSome() then throw EntriesError.wipeNoStackWipe(entry.name.clone())
-	for system in found.unwrap().missing 'systems'
+	let found = try entryFound(t, name: stackWipeEntry) otherwise throw EntriesError.wipeNoStackWipe(entry.name.clone())
+	for system in found.missing 'systems'
 		if not entry.missing.contains(system) then throw EntriesError.wipeNotMissing(entry.name.clone(), system: system.clone())
 	end 'systems'
 end 'checkWipeMissing'
@@ -853,16 +916,6 @@ function runtimeFunctions(types Types, t RuntimeTable) returns RtFuncs throws En
 	return out
 end 'runtimeFunctions'
 
-// lastClose is where the last signatureClose of text is, none where it has none.
-function lastClose(text String) returns Option with Count
-	var at = text.byteLength()
-	while at > 0 'back'
-		at = at - 1
-		if text.byteAt(at) == closeParenByte then return Option.some(at)
-	end 'back'
-	return Option.none
-end 'lastClose'
-
 // placeConventions are those of a parameter that is a place. The word of one could come back in a register (ir.WordPlan), and a
 // call that names an entry's symbol alone takes none back.
 let placeConventions = [mutatesConvention, setsConvention]
@@ -870,19 +923,18 @@ let placeConventions = [mutatesConvention, setsConvention]
 // parseRuntimeFunction reads a signature, `name(param Type, ...) Result`, which takes and gives only words and no place.
 function parseRuntimeFunction(types Types, entry Entry, signature String) returns RtFunc throws EntriesError
 	let open = Cut.of(signature, separator: signatureOpen)
-	let found = lastClose(signature)
 	let openAt = open.before.byteLength()
-	if not open.after.isSome() or openAt == 0 or not found.isSome() then throw EntriesError.notSignature(signature.clone())
-	let close = found.clone().unwrap()
+	if not open.after.isWritten() or openAt == 0 then throw EntriesError.notSignature(signature.clone())
+	let close = (try signature.findLast(")") otherwise throw EntriesError.notSignature(signature.clone())).bytePos()
 	if close < openAt then throw EntriesError.notSignature(signature.clone())
 	var params = Params.create(0)
 	let inner = signature.sliceBytes(openAt + 1, endPos: close).trim()
 	if inner != "" 'params'
 		for p in inner.split(argumentSeparator) 'each'
 			let said = Cut.of(p.trim(), separator: wordSeparator)
-			if placeConventions.contains(said.before) and said.after.isSome() 'place'
+			if placeConventions.contains(said.before) and said.after.isWritten() 'place'
 				let named = Cut.of(said.rest(), separator: wordSeparator)
-				if named.after.isSome() then throw EntriesError.place(signature.clone(), param: named.before.clone(), convention: said.before.clone())
+				if named.after.isWritten() then throw EntriesError.place(signature.clone(), param: named.before.clone(), convention: said.before.clone())
 			end 'place'
 			let param = try parseParam(p.trim(), aliases: types.aliases) otherwise (error) 'cell'
 				throw EntriesError.typeCell(error)

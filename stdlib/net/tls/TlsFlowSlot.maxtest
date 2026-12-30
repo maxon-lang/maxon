@@ -1,0 +1,29 @@
+// A handshake keeps a TLS 1.2 flow only where the peer's hello settles on TLS 1.2: the slot of any other stays empty, and no
+// message is given to a TLS 1.2 flow.
+
+function slotState(slot Tls12Slot with Flow) uses Flow returns String
+	return match slot 'slot'
+		notBegun gives "notBegun"
+		running gives "running"
+	end 'slot'
+end 'slotState'
+
+// slotsAfter runs a handshake of a client that offers `version` alone, and gives the client's slot and the server's.
+function slotsAfter(version TlsProtocol) returns String
+	let identity = testIdentity()
+	var clientConfig = TlsClientConfig.defaults(x509.X509VerifyHost.named("localhost"))
+	clientConfig.protocols = TlsProtocolArray from [version]
+	let serverConfig = TlsServerConfig.defaults(identity.chain, key: identity.key)
+	var client = try TlsClientHandshake.create(clientConfig, entropy: TlsClientEntropy.fresh(clientConfig), peer: TlsUnauthenticatedPeer.create(), helloSource: TlsBuiltClientHello.create()) otherwise panic("a client")
+	var server = try TlsServerHandshake.create(serverConfig, entropy: TlsServerEntropy.fresh(serverConfig), peer: TlsUnauthenticatedPeer.create()) otherwise panic("a server")
+	let trace = try TlsLoopback.run(client, server: server, clientWrites: ByteArrays.create(0), serverWrites: ByteArrays.create(0), closeNotify: false) otherwise panic("a handshake")
+	if not trace.client.connected or not trace.server.connected then panic("the handshake did not end")
+	return "{slotState(client.tls12)} {slotState(server.tls12)}"
+end 'slotsAfter'
+
+test 'Only a handshake that settles on TLS 1.2 has a TLS 1.2 flow'
+	let older = slotsAfter(TlsProtocol.tls12)
+	if older != "running running" then panic("TLS 1.2: {older}")
+	let newer = slotsAfter(TlsProtocol.tls13)
+	if newer != "notBegun notBegun" then panic("TLS 1.3: {newer}")
+end 'Only a handshake that settles on TLS 1.2 has a TLS 1.2 flow'

@@ -6,15 +6,16 @@ let StopDuringId = 4
 
 test 'debug_stop during a long continue answers the continue as ended by it, then itself as ended'
 	var session = McpSession.start()
-	let hold = try holdSession(session, caseDirName: StopDuringCaseDirName, continueId: LongContinueId)
-	if not hold.isSome() then return
-	let held = hold.unwrap()
-	session.send(toolCallRequest(StopDuringId, tool: DebugStopTool, argumentsJson: sessionArguments(held.handle)))
-	let first = session.response()
-	let second = session.response()
-	let gone = harness.endOf(held.identity)
-	let code = session.close()
-	harness.discardStagedDir(held.caseDir)
+	match consumes try holdSession(session, caseDirName: StopDuringCaseDirName, continueId: LongContinueId) 'launch'
+		started(held) then try expectStoppedDuringContinue(session, held: held)
+		endedAtStart then return
+	end 'launch'
+end 'debug_stop during a long continue answers the continue as ended by it, then itself as ended'
+
+function expectStoppedDuringContinue(mutates session McpSession, held HeldSession) throws TestFailure
+	let (ending, gone, code) = stopHeld(session, held: held, id: StopDuringId)
+	let first = try ending.get(0) otherwise panic("missing the first answer")
+	let second = try ending.get(1) otherwise panic("missing the second answer")
 	try Expect.equal(responseId(first), expected: LongContinueId, message: "the call in flight is answered first, as the stop ends it")
 	try Expect.isTrue(toolCallIsError(first), message: "the `{DebugContinueTool}` the stop ended is an error: {toolCallText(first)}")
 	try Expect.contains(toolRefusal(first), needle: DebugStopTool, message: "the error must name the call that ended the session")
@@ -24,4 +25,4 @@ test 'debug_stop during a long continue answers the continue as ended by it, the
 	try Expect.equal(debugState(second), expected: EndedState, message: "`{DebugStopTool}` answers the ended session")
 	try Expect.isTrue(gone.isEnded(), message: "the program {held.identity} is still alive after `{DebugStopTool}`: {gone}")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
-end 'debug_stop during a long continue answers the continue as ended by it, then itself as ended'
+end 'expectStoppedDuringContinue'

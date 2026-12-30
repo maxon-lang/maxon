@@ -15,6 +15,19 @@ union UnitWalked
 	stops(code ExitCode)
 end 'UnitWalked'
 
+// WalkSoFar is whether the units that a worker has walked leave it to walk on, or one of them ended the walk with a code.
+union WalkSoFar
+	walkingOn
+	ended(code ExitCode)
+
+	function isEnded() returns bool
+		return match self 'walk'
+			ended(_) gives true
+			walkingOn gives false
+		end 'walk'
+	end 'isEnded'
+end 'WalkSoFar'
+
 // listedUnit is the unit at index of those that a walk lists.
 function listedUnit(units ast.StringList, index Count) returns String
 	return (try units.get(index) otherwise panic("walk: a unit past the run's")).clone()
@@ -39,9 +52,9 @@ end 'ProgramWalk'
 
 // SequentialWalk is a walk that works on one unit after another.
 interface SequentialWalk extends ProgramWalk
-	// list reads the units of the walk, and is the code of a walk that ends there, or none. A run that supervises workers lists
-	// nothing itself (listUnit).
-	function list(mutates self) returns Option with ExitCode
+	// list reads the units of the walk, and is the code of a walk that ends there. It throws where the walk goes on to its units. A
+	// run that supervises workers lists nothing itself (listUnit).
+	function list(mutates self) returns ExitCode throws GoesOn
 	// unitFields are what listUnit takes of the unit at index.
 	function unitFields(index Count) returns StringArray
 	// walkUnit works on the unit at index, one of the walking units that this process takes. What they share is prepared here,
@@ -214,15 +227,15 @@ end 'WalkRun'
 // supervisesWalk is whether a run that takes many programs where manyUnits says so takes them in workers. A run that no command
 // line made has none to give a worker.
 function supervisesWalk(options Options, manyUnits bool) returns bool
-	return manyUnits and options.commandLine.count() > 0 and not options.worker.isSome()
+	return manyUnits and options.commandLine.count() > 0 and not options.worker.isNamed()
 end 'supervisesWalk'
 
 // walked runs walk: as the worker that the process is, in workers where it takes many programs, which operands of the command line
 // name, and in this process otherwise.
 function walked(consumes walk W, manyUnits bool, consumes operands ast.StringList, options Options) uses W returns ExitCode throws ast.OutputRefusal where W implements SequentialWalk
 	match options.worker 'worker'
-		some(selection) then return try workWalk(walk, selection: selection)
-		none then break
+		named(selection) then return try workWalk(walk, selection: selection)
+		omitted then break
 	end 'worker'
 	if not supervisesWalk(options, manyUnits: manyUnits) then return try walkHere(walk)
 	let scratch = try Scratch.make(options.scratches, store: options.store, kind: walk.command(), suffix: executableExtension(hostTarget()))
@@ -238,8 +251,9 @@ end 'superviseWalk'
 
 function walkHere(consumes walk W) uses W returns ExitCode throws ast.OutputRefusal where W implements SequentialWalk
 	var held = walk
-	let stopped = held.list()
-	if stopped.isSome() then return stopped.unwrap()
+	if let stopped = try held.list() 'stopped'
+		return stopped
+	end 'stopped'
 	for index in 0 upto held.unitCount() 'units'
 		match consumes try held.walkUnit(index, walking: held.unitCount()) 'walked'
 			done(fields) then try takeWalked(held, index: index, fields: fields)
@@ -258,8 +272,9 @@ end 'takeWalked'
 // and reports what came of each.
 function workWalk(consumes walk W, selection String) uses W returns ExitCode throws ast.OutputRefusal where W implements SequentialWalk
 	var held = walk
-	let stopped = held.list()
-	if stopped.isSome() then return stopped.unwrap()
+	if let stopped = try held.list() 'stopped'
+		return stopped
+	end 'stopped'
 	var names = ast.StringList.create(0)
 	for index in 0 upto held.unitCount() 'units'
 		names.push(held.unitName(index))
@@ -281,19 +296,21 @@ function workWalk(consumes walk W, selection String) uses W returns ExitCode thr
 		taken.push(held.unitName(serial))
 	end 'selected'
 	var reports = CaseReports.ofWorker(taken, serials: told.serials.clone())
-	var stoppedCode = Option.none as Option with ExitCode
+	var soFar = WalkSoFar.walkingOn
 	for i in 0 upto told.serials.count() 'walk'
 		reports.began(i)
 		match consumes try held.walkUnit(told.serials.get(i), walking: told.serials.count()) 'walked'
 			done(fields) then reports.holdEnded(i, fields: fields)
-			stops(code) then stoppedCode = Option.some(code)
+			stops(code) then soFar = WalkSoFar.ended(code)
 		end 'walked'
-		if stoppedCode.isSome() then break 'walk'
+		if soFar.isEnded() then break 'walk'
 		reports.flush()
 	end 'walk'
 	reports.writeHeld()
-	if stoppedCode.isSome() then return stoppedCode.unwrap()
-	return 0
+	match soFar 'last'
+		ended(code) then return code
+		walkingOn then return 0
+	end 'last'
 end 'workWalk'
 
 // refusedWorker is the code of a worker that refuses the run, having said why.

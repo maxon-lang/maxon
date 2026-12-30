@@ -282,26 +282,26 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		let typingStandIn = match consumes exchange(c.spareTyping, value: Option.none as Option with ast.Typing) 'typing'
-			some(spare) gives spare
-			none gives ast.Typing.new(c.modID)
+		let typingStandIn = match consumes exchange(c.spareTyping, value: SpareTyping.unmade) 'typing'
+			spare(made) gives made
+			unmade gives ast.Typing.new(c.modID)
 		end 'typing'
-		let readsStandIn = match consumes exchange(c.spareReads, value: Option.none as Option with ast.TargetReads) 'reads'
-			some(spare) gives spare
-			none gives ast.TargetReads.none()
+		let readsStandIn = match consumes exchange(c.spareReads, value: SpareReads.unmade) 'reads'
+			spare(made) gives made
+			unmade gives ast.TargetReads.none()
 		end 'reads'
-		let membersStandIn = match consumes exchange(c.spareDeclMembers, value: Option.none as Option with ast.DeclMembersByDecl) 'members'
-			some(spare) gives spare
-			none gives ast.DeclMembersByDecl.new()
+		let membersStandIn = match consumes exchange(c.spareDeclMembers, value: SpareDeclMembers.unmade) 'members'
+			spare(made) gives made
+			unmade gives ast.DeclMembersByDecl.new()
 		end 'members'
 		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), copyReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
 	function handBack(consumes self, mutates c Checker) returns Findings
-		c.spareTyping = Option.some(exchange(c.typing, value: self.typing))
-		c.spareReads = Option.some(exchange(c.reads, value: self.reads))
-		c.spareDeclMembers = Option.some(exchange(c.declMembers, value: self.declMembers))
+		c.spareTyping = SpareTyping.spare(exchange(c.typing, value: self.typing))
+		c.spareReads = SpareReads.spare(exchange(c.reads, value: self.reads))
+		c.spareDeclMembers = SpareDeclMembers.spare(exchange(c.declMembers, value: self.declMembers))
 		c.typing.rangeSteps = try c.typing.rangeSteps + self.steps + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
 		self.settled.record(c.typing)
 		return self.settled
@@ -532,7 +532,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	end 'test'
 	rangeProveUncalledRequires(r, p: p, ms: ms, fid: fid)
 	rangeAssumeRequires(r, p: p, ms: ms, fid: fid)
-	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).foreignMember().isSome() then rangeBlock(r, p: p, ms: ms, body: ast.ownBody(p, ms: ms, f: fid).statements)
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isForeign() then rangeBlock(r, p: p, ms: ms, body: ast.ownBody(p, ms: ms, f: fid).statements)
 	r.states.release(m)
 	r.fn = outerFn
 	r.declared = outerDeclared
@@ -790,50 +790,66 @@ end 'rangeChanged'
 
 // rangePlaceOf is the place an expression names, if it names one the analysis follows: a local, a field of the receiver,
 // or a field of a place that is not too deep already.
-function rangePlaceOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Place
-	if r.fn == ast.noFunc then return Option.none
+function rangePlaceOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Place throws ast.Miss
+	if r.fn == ast.noFunc then throw ast.Miss.notFound
 	let bare = unwrapNeedless(r, ms: ms, e: e)
 	let k = ms.tree().kindOf(bare)
 	if ast.isNameRead(ms.tree(), typing: r.typing, e: bare) 'name'
 		let name = nameInfoOf(r.typing, node: bare)
-		if name.kind == ast.NameKind.nameLocal then return Option.some(Place.local(slotOf(r, local: name.local)))
+		if name.kind == ast.NameKind.nameLocal then return Place.local(slotOf(r, local: name.local))
 		if name.kind == ast.NameKind.nameSelfField 'selfField'
 			let holder = selfPlace(r, p: p, ms: ms) if name.local == ast.noLocal else Place.local(slotOf(r, local: name.local))
-			return placeField(holder, field: name.fieldIndex)
+			return try placeField(holder, field: name.fieldIndex)
 		end 'selfField'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'name'
-	if k == ast.NodeKind.selfExpr then return Option.some(selfPlace(r, p: p, ms: ms))
+	if k == ast.NodeKind.selfExpr then return selfPlace(r, p: p, ms: ms)
 	if k == ast.NodeKind.memberExpr 'member'
 		let info = memberInfoOf(r, e: bare)
 		if info.kind == ast.MemberKind.memberField 'field'
-			return match consumes rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: bare)) 'obj'
-				some(obj) gives placeField(obj, field: info.fieldIndex)
-				none gives Option.none
-			end 'obj'
+			let obj = try rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: bare))
+			return try placeField(obj, field: info.fieldIndex)
 		end 'field'
 	end 'member'
 	if k == ast.NodeKind.callExpr 'call'
-		match consumes rangeMeasuredPlace(r, p: p, ms: ms, e: bare, measure: ast.MeasureKind.measureCount) 'count'
-			some(q) then return Option.some(q)
-			none then break
+		if let q = try rangeMeasuredPlace(r, p: p, ms: ms, e: bare, measure: ast.MeasureKind.measureCount) 'count'
+			return q
 		end 'count'
-		return rangeElementPlace(r, p: p, ms: ms, e: bare)
+		return try rangeElementPlace(r, p: p, ms: ms, e: bare)
 	end 'call'
-	return Option.none
+	throw ast.Miss.notFound
 end 'rangePlaceOf'
+
+// FollowedPlace is the place of an expression where the analysis follows one (rangePlaceOf).
+union FollowedPlace
+	unfollowed
+	followed(place Place)
+
+	function isFollowed() returns bool
+		return match self 'at'
+			followed(_) gives true
+			unfollowed gives false
+		end 'at'
+	end 'isFollowed'
+
+	// place is the followed place.
+	function place() returns Place throws ast.Miss
+		return match self 'at'
+			followed(held) gives held.clone()
+			unfollowed throws ast.Miss.notFound
+		end 'at'
+	end 'place'
+end 'FollowedPlace'
 
 // rangeElementPlace is the element that the call e lends, if it is a get of a collection the analysis follows at an index
 // held in a local: the place a guard on 'xs.get(i).count()' narrows is the one a later 'xs.get(i).get(j)' reads, for as
 // long as neither the collection nor the local changes. A get evaluated before its local moved lends no place the code names.
-function rangeElementPlace(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Place
+function rangeElementPlace(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Place throws ast.Miss
 	var slot as Count
-	if not elementIndex(r, ms: ms, e: e, slot: slot) or elementMoved(r, e: e, slot: slot) then return Option.none
+	if not elementIndex(r, ms: ms, e: e, slot: slot) or elementMoved(r, e: e, slot: slot) then throw ast.Miss.notFound
 	let receiver = ast.callReceiver(ms.tree(), e: e, kind: r.typing.calls.expect(e as Count, what: "get").kind)
-	return match consumes rangePlaceOf(r, p: p, ms: ms, e: receiver) 'collection'
-		some(q) gives placeElement(q, slot: slot)
-		none gives Option.none
-	end 'collection'
+	let q = try rangePlaceOf(r, p: p, ms: ms, e: receiver)
+	return try placeElement(q, slot: slot)
 end 'rangeElementPlace'
 
 // elementIndex is whether the call e is a get of a collection at an index that a local holds, whose slot it sets.
@@ -884,15 +900,13 @@ end 'intrinsicOperands'
 
 // rangeMeasuredPlace is the count of the collection whose count the call e reads as measure says, if the call is one and
 // the collection is a place whose count the analysis follows.
-function rangeMeasuredPlace(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, measure ast.MeasureKind) returns Option with Place
+function rangeMeasuredPlace(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, measure ast.MeasureKind) returns Place throws ast.Miss
 	let call = r.typing.calls.expect(e as Count, what: "call")
-	if ast.intrinsicMeasure(call.intrinsic) != measure then return Option.none
+	if ast.intrinsicMeasure(call.intrinsic) != measure then throw ast.Miss.notFound
 	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
-	if receiver == 0 or not isMeasuredType(p, ms: ms, t: typeOf(r, e: receiver)) then return Option.none
-	return match consumes rangePlaceOf(r, p: p, ms: ms, e: receiver) 'collection'
-		some(q) gives Option.some(placeCount(q))
-		none gives Option.none
-	end 'collection'
+	if receiver == 0 or not isMeasuredType(p, ms: ms, t: typeOf(r, e: receiver)) then throw ast.Miss.notFound
+	let q = try rangePlaceOf(r, p: p, ms: ms, e: receiver)
+	return placeCount(q)
 end 'rangeMeasuredPlace'
 
 function selfPlace(r Ranges, p ast.Project, ms ast.ModuleState) returns Place
@@ -903,18 +917,16 @@ function memberInfoOf(r Ranges, e ast.NodeID) returns borrowed ast.MemberInfo
 	return r.typing.members.expect(e as Count, what: "member")
 end 'memberInfoOf'
 
-function nodeLocalOf(r Ranges, node ast.NodeID) returns Option with ast.LocalID
-	return r.typing.nodeLocals.copied(node as Count)
+function nodeLocalOf(r Ranges, node ast.NodeID) returns ast.LocalID throws ast.Miss
+	return try r.typing.nodeLocals.copied(node as Count) otherwise throw ast.Miss.notFound
 end 'nodeLocalOf'
 
 // rangeSpanAt is what is known of an integer place in the state s: a count nothing else bounds lies below maxElementCount.
 function rangeSpanAt(r Ranges, p ast.Project, ms ast.ModuleState, s Count, place Place, t ast.TypeID) returns Span
 	let typed = heldSpan(ms.types, reads: p.types, t: t)
 	if isDead(r, s: s) then return typed
-	return match consumes r.states.knownAt(s, place: place) 'known'
-		some(v) gives typed if v.same(anySpan()) else v
-		none gives typed.clamp(Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))) if place.counted else typed
-	end 'known'
+	let v = try r.states.knownAt(s, place: place) otherwise return typed.clamp(Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))) if place.counted else typed
+	return typed if v.same(anySpan()) else v
 end 'rangeSpanAt'
 
 // rangeStmt walks the statement s, whose end is the end of the places of its arguments: what a call makes of an argument, as a
@@ -968,7 +980,7 @@ function rangeStmtOfKind(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 	end 'for'
 	if k == ast.NodeKind.matchStmt 'match'
 		var unfit = ast.U32List.create(0)
-		_ = rangeMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), converts: ast.noType, unfit: unfit)
+		_ = rangeMatch(r, p: p, ms: ms, core: ast.matchStmtMatch(ms.tree(), id: s), target: ValueTarget.unassigned, t: ast.noType, converts: ast.noType, unfit: unfit)
 		return
 	end 'match'
 	if k == ast.NodeKind.tryStmt 'try'
@@ -996,10 +1008,7 @@ function rangeStmtOfKind(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 end 'rangeStmtOfKind'
 
 function rangeLetStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
-	let local = match consumes nodeLocalOf(r, node: s) 'local'
-		some(id) gives id
-		none panic("ranges: the let at node {s} declares no local")
-	end 'local'
+	let local = try nodeLocalOf(r, node: s) otherwise panic("ranges: the let at node {s} declares no local")
 	let ty = r.typing.localAt(local as Count).ty
 	let init = ast.letStmtInit(ms.tree(), id: s)
 	let place = Place.local(slotOf(r, local: local))
@@ -1012,10 +1021,11 @@ end 'rangeLetStmt'
 
 function rangeAssignStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
 	var since = r.written.count()
-	match consumes rangeAccumulation(r, p: p, ms: ms, s: s) 'accumulation'
-		some(a) then rangeAccumulate(r, p: p, ms: ms, s: s, a: a)
-		none then since = rangeAssign(r, p: p, ms: ms, s: s)
-	end 'accumulation'
+	if let a = try rangeAccumulation(r, p: p, ms: ms, s: s) 'accumulation'
+		rangeAccumulate(r, p: p, ms: ms, s: s, a: a)
+	end 'accumulation' else 'none'
+		since = rangeAssign(r, p: p, ms: ms, s: s)
+	end 'none'
 	let target = ast.assignStmtTarget(ms.tree(), id: s)
 	rangeCheckStore(r, p: p, ms: ms, s: s, target: target, value: ast.assignStmtValue(ms.tree(), id: s), since: since)
 	rangeForgetAssigned(r, p: p, ms: ms, target: target)
@@ -1027,10 +1037,11 @@ function rangeAssign(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.
 	let target = ast.assignStmtTarget(ms.tree(), id: s)
 	let value = ast.assignStmtValue(ms.tree(), id: s)
 	var since = r.written.count()
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: target) 'place'
-		some(place) then rangeAssignPlace(r, p: p, ms: ms, place: place, target: target, value: value)
-		none then since = rangeAssignOther(r, p: p, ms: ms, target: target, value: value)
-	end 'place'
+	if let place = try rangePlaceOf(r, p: p, ms: ms, e: target) 'place'
+		rangeAssignPlace(r, p: p, ms: ms, place: place, target: target, value: value)
+	end 'place' else 'none'
+		since = rangeAssignOther(r, p: p, ms: ms, target: target, value: value)
+	end 'none'
 	return since
 end 'rangeAssign'
 
@@ -1041,14 +1052,14 @@ function rangeAssignPlace(mutates r Ranges, p ast.Project, ms ast.ModuleState, p
 	_ = rangeAssignValue(r, p: p, ms: ms, place: place, value: value, t: typeOf(r, e: target))
 end 'rangeAssignPlace'
 
-// rangeAssignValue walks the expression value and gives it to a place of the type t. A conditional expression of integers is
-// given to the place by each of its arms, as the branches of an 'if' that assign it are: 'let window = at if at + 8 <= size
-// else size - 8' leaves the window as far below the size as each arm does. It gives the value's span.
+// rangeAssignValue walks the expression value and gives it to a place of the type t. A conditional expression or a match is given
+// to the place by each of its arms (givenByArms), as the branches of an 'if' that assign it are: 'let window = at if at + 8 <=
+// size else size - 8' leaves the window as far below the size as each arm does. It gives the value's span.
 function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, t ast.TypeID) returns Span
 	let bare = unwrapNeedless(r, ms: ms, e: value)
 	if givenByArms(p, ms: ms, bare: bare, t: t) 'arms'
 		let tries = rangeEnterNeedless(r, p: p, ms: ms, e: value)
-		let given = rangeCondValue(r, p: p, ms: ms, e: bare, target: Option.some(place.clone()), t: t)
+		let given = rangeBranches(r, p: p, ms: ms, e: bare, target: ValueTarget.assigned(place.clone()), t: t)
 		return rangeEndNeedless(r, p: p, ms: ms, tries: tries, v: given)
 	end 'arms'
 	let v = rangeEval(r, p: p, ms: ms, e: value)
@@ -1056,10 +1067,18 @@ function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, p
 	return v
 end 'rangeAssignValue'
 
-// givenByArms is whether the expression bare, a value of the type t, is given to a place by each of its arms.
+// givenByArms is whether the expression bare, a value of the type t, is given to a place by each of its arms: an integer or a run
+// of keys, which the analysis compares with other places.
 function givenByArms(p ast.Project, ms ast.ModuleState, bare ast.NodeID, t ast.TypeID) returns bool
-	return ms.tree().kindOf(bare) == ast.NodeKind.condExpr and ast.isIntType(ms.types, reads: p.types, t: t) and not ast.isBitPattern(ms.types, reads: p.types, t: t)
+	if not isBranching(ms, e: bare) then return false
+	return isKeyRun(p, ms: ms, t: t) or (ast.isIntType(ms.types, reads: p.types, t: t) and not ast.isBitPattern(ms.types, reads: p.types, t: t))
 end 'givenByArms'
+
+// isBranching is whether the expression e has arms that give its value, which rangeBranches walks.
+function isBranching(ms ast.ModuleState, e ast.NodeID) returns bool
+	let k = ms.tree().kindOf(e)
+	return k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr
+end 'isBranching'
 
 // rangeAssignTo gives a place of the type t the value of the expression value, which has the span v. Where the value is a
 // place moved by a constant and the sum is exact, the place is that much above it afterwards: 'n = xs.count()' leaves n equal
@@ -1083,25 +1102,22 @@ function rangeAssignTo(mutates r Ranges, p ast.Project, ms ast.ModuleState, plac
 		return
 	end 'other'
 	if rangeAssignKey(r, p: p, ms: ms, place: place, value: value, v: v, t: t) then return
-	match consumes rangeOffsetOf(r, p: p, ms: ms, e: value) 'offset'
-		some(o) then rangeAssignOffset(r, p: p, ms: ms, place: place, o: o, v: v, t: t)
-		none then rangeAssignComputed(r, p: p, ms: ms, place: place, value: value, v: v, t: t)
-	end 'offset'
+	if let o = try rangeOffsetOf(r, p: p, ms: ms, e: value) 'offset'
+		rangeAssignOffset(r, p: p, ms: ms, place: place, o: o, v: v, t: t)
+	end 'offset' else 'none'
+		rangeAssignComputed(r, p: p, ms: ms, place: place, value: value, v: v, t: t)
+	end 'none'
 end 'rangeAssignTo'
 
 // rangeAssignKey gives a place the key that value gives, where it is a push of a table the analysis follows, which gives the
 // count the table had before it, one below the count after it, or a key below the count of a table: one a check of the table
 // gave, or one read out of the table's owner. It says whether it did.
 function rangeAssignKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID) returns bool
-	let pushed = tableCalled(r, p: p, ms: ms, e: value, made: ast.Intrinsic.intrTablePush)
-	if pushed.isSome() 'pushed'
-		rangeAssignOffset(r, p: p, ms: ms, place: place, o: Offset.make(placeCount(pushed.unwrap()), node: value, by: ast.I128.one().neg(), exact: true), v: v, t: t)
+	if let pushed = try tableCalled(r, p: p, ms: ms, e: value, made: ast.Intrinsic.intrTablePush) 'pushed'
+		rangeAssignOffset(r, p: p, ms: ms, place: place, o: Offset.make(placeCount(pushed), node: value, by: ast.I128.one().neg(), exact: true), v: v, t: t)
 		return true
 	end 'pushed'
-	var below = tableCalled(r, p: p, ms: ms, e: ast.through(ms.tree(), e: value), made: ast.Intrinsic.intrTableCheck)
-	if not below.isSome() then below = storedKeyTable(r, p: p, ms: ms, e: value, since: r.written.count())
-	if not below.isSome() then return false
-	let table = below.unwrap()
+	let table = try tableCalled(r, p: p, ms: ms, e: ast.through(ms.tree(), e: value), made: ast.Intrinsic.intrTableCheck) otherwise try storedKeyTable(r, p: p, ms: ms, e: value, since: r.written.count()) otherwise return false
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) or place.changes(table) then return true
 	let st = r.st
@@ -1111,11 +1127,10 @@ end 'rangeAssignKey'
 
 // tableCalled is the table that the call e of the intrinsic made is on, where e is such a call and the analysis follows the
 // table.
-function tableCalled(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, made ast.Intrinsic) returns Option with Place
-	if e == 0 or not isCallOf(r, ms: ms, e: e, op: made) then return Option.none
-	let callee = ast.memberCallee(ms.tree(), call: madeOr(r, ms: ms, e: e))
-	if not callee.isSome() then return Option.none
-	return rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()))
+function tableCalled(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, made ast.Intrinsic) returns Place throws ast.Miss
+	if e == 0 or not isCallOf(r, ms: ms, e: e, op: made) then throw ast.Miss.notFound
+	let callee = try ast.memberCallee(ms.tree(), call: madeOr(r, ms: ms, e: e))
+	return try rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee))
 end 'tableCalled'
 
 // isCallOf is whether the expression e is a written call of the intrinsic op, or makes one (ast.madeCall).
@@ -1128,12 +1143,12 @@ end 'isCallOf'
 
 // rangeAssignComputed gives a place a value computed some other way, which a proven midpoint relates to its two sides.
 function rangeAssignComputed(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)
-	let midpoint = rangeMidpointOf(r, p: p, ms: ms, e: value, since: r.written.count())
+	let midpoint = try MidpointProof.proven(try rangeMidpointOf(r, p: p, ms: ms, e: value, since: r.written.count())) otherwise MidpointProof.unproven
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 	if isDead(r, s: r.st) then return
-	match consumes midpoint 'midpoint'
-		some(m) then rangeRelateMidpoint(r, place: place, m: m)
-		none then break
+	match midpoint 'midpoint'
+		proven(m) then rangeRelateMidpoint(r, place: place, m: m)
+		unproven then break
 	end 'midpoint'
 end 'rangeAssignComputed'
 
@@ -1206,10 +1221,7 @@ function rangeIfTryStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	let h = rangeLeaveTry(r)
 	_ = rangeKeep(r)
 	if ast.ifTryStmtBinds(ms.tree(), id: s) 'bind'
-		let local = match consumes nodeLocalOf(r, node: s) 'bound'
-			some(id) gives id
-			none panic("ranges: the conditional try at node {s} declares no local")
-		end 'bound'
+		let local = try nodeLocalOf(r, node: s) otherwise panic("ranges: the conditional try at node {s} declares no local")
 		let ty = r.typing.localAt(local as Count).ty
 		rangeWrite(r, p: p, ms: ms, place: Place.local(slotOf(r, local: local)), s: v, t: ty)
 	end 'bind'
@@ -1282,7 +1294,7 @@ function rangeForStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 	let sinceFrom = r.written.count()
 	let upper = rangeEval(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s))
 	// Asked before the top of the loop, which writes places of its own.
-	let startKept = rangeOffsetSince(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), since: sinceFrom).isSome()
+	let startKept = holdsOffsetSince(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s), since: sinceFrom)
 	let ends = LoopEnds.make(from, upper: upper, startKept: startKept)
 	let trips = tripBound(ends.from, upper: ends.upper, inclusive: ast.forStmtInclusive(ms.tree(), id: s))
 	let times = rangeScaleTimes(r, trips: trips)
@@ -1388,41 +1400,40 @@ end 'LoopEnds'
 // rangeLoopBody is the state in the body of a for loop, whose variable lies between the bounds: the state at the top of
 // the loop when the variable has no span to know.
 function rangeLoopBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, ends LoopEnds) returns Count
-	let counter = loopCounter(r, s: s, top: top)
-	if not counter.isSome() then return top
-	let local = counter.unwrap()
+	let local = try loopCounter(r, s: s, top: top) otherwise return top
 	let ty = r.typing.localType(local)
 	if not ast.isIntType(ms.types, reads: p.types, t: ty) then return top
 	var hi = ends.upper.hi.clone()
 	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
 	let v = Span.make(ends.from.lo.clone(), hi: hi).clamp(heldSpan(ms.types, reads: p.types, t: ty))
-	let bound = rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s))
-	var start as Option with Offset
-	start = Option.none
-	if ends.startKept then start = rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
+	let bound = try FollowedOffset.followed(try rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s))) otherwise FollowedOffset.unfollowed
+	var start = FollowedOffset.unfollowed
+	if ends.startKept 'kept'
+		start = try FollowedOffset.followed(try rangeOffsetOf(r, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))) otherwise FollowedOffset.unfollowed
+	end 'kept'
 	return rangeCountedBody(r, p: p, ms: ms, s: s, top: top, local: local, v: v, bound: bound, start: start)
 end 'rangeLoopBody'
 
 // loopCounter is the variable of the for loop s, where it has one and the state top at the loop's top is reached.
-function loopCounter(r Ranges, s ast.NodeID, top Count) returns Option with ast.LocalID
-	if isDead(r, s: top) then return Option.none
-	return nodeLocalOf(r, node: s)
+function loopCounter(r Ranges, s ast.NodeID, top Count) returns ast.LocalID throws ast.Miss
+	if isDead(r, s: top) then throw ast.Miss.notFound
+	return try nodeLocalOf(r, node: s)
 end 'loopCounter'
 
 // rangeCountedBody is the state in the body of the for loop s, from the state top at its top, whose variable local takes the
 // values v and lies below bound and at or above start, where the loop leaves each of those places so.
-function rangeCountedBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, local ast.LocalID, v Span, bound Option with Offset, start Option with Offset) returns Count
+function rangeCountedBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, local ast.LocalID, v Span, bound FollowedOffset, start FollowedOffset) returns Count
 	let body = r.states.copyOf(top)
 	let counter = Place.local(slotOf(r, local: local))
 	r.states.narrow(body, p: counter, v: v)
 	if isDead(r, s: body) then return body
 	match bound 'bound'
-		some(o) then rangeRelateBound(r, p: p, ms: ms, s: s, body: body, bound: o, counter: counter)
-		none then break
+		followed(o) then rangeRelateBound(r, p: p, ms: ms, s: s, body: body, bound: o, counter: counter)
+		unfollowed then break
 	end 'bound'
 	match start 'start'
-		some(o) then rangeRelateStart(r, p: p, ms: ms, s: s, body: body, start: o, counter: counter)
-		none then break
+		followed(o) then rangeRelateStart(r, p: p, ms: ms, s: s, body: body, start: o, counter: counter)
+		unfollowed then break
 	end 'start'
 	return body
 end 'rangeCountedBody'
@@ -1432,9 +1443,8 @@ end 'rangeCountedBody'
 // loop evaluated the bound once, and the counter stays below that value, which the place never falls under.
 function rangeRelateBound(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, body Count, bound Offset, counter Place)
 	if not risesOnly(rangeLoopMoves(r, p: p, ms: ms, s: s, q: bound.at)) then return
-	match consumes boundGap(bound.by, exact: bound.exact, inclusive: ast.forStmtInclusive(ms.tree(), id: s)) 'gap'
-		some(gap) then r.states.listAt(body).relate(bound.at, lo: counter, gap: gap)
-		none then break
+	if let gap = try boundGap(bound.by, exact: bound.exact, inclusive: ast.forStmtInclusive(ms.tree(), id: s)) 'gap'
+		r.states.listAt(body).relate(bound.at, lo: counter, gap: gap)
 	end 'gap'
 end 'rangeRelateBound'
 
@@ -1442,9 +1452,8 @@ end 'rangeRelateBound'
 // where the body only lowers the place or leaves it: the counter only rises from the value the loop evaluated once.
 function rangeRelateStart(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, body Count, start Offset, counter Place)
 	if not fallsOnly(rangeLoopMoves(r, p: p, ms: ms, s: s, q: start.at)) then return
-	match consumes startGap(start.by, exact: start.exact) 'gap'
-		some(gap) then r.states.listAt(body).relate(counter, lo: start.at, gap: gap)
-		none then break
+	if let gap = try startGap(start.by, exact: start.exact) 'gap'
+		r.states.listAt(body).relate(counter, lo: start.at, gap: gap)
 	end 'gap'
 end 'rangeRelateStart'
 
@@ -1454,10 +1463,7 @@ end 'rangeRelateStart'
 // the error of the first failure it catches, so it catches one error type as a named handler does; only a try block's
 // handler that names none catches every error.
 function rangeEnterTry(mutates r Ranges, p ast.Project, ms ast.ModuleState, site ast.NodeID, handles bool, binder ast.NodeID) returns RangeTry
-	let takes = match consumes nodeLocalOf(r, node: binder) 'local'
-		some(id) gives r.typing.localType(id)
-		none gives ast.noType
-	end 'local'
+	let takes = try r.typing.localType(nodeLocalOf(r, node: binder)) otherwise ast.noType
 	let adopts = handles and takes == ast.noType and ms.tree().kindOf(site) != ast.NodeKind.tryStmt
 	var added = false
 	if handles or r.handlers.count() == 0 'own'
@@ -1552,7 +1558,7 @@ function rangeLeaveTry(mutates r Ranges) returns RangeHandler
 		h.entry = deadState
 		return h
 	end 'probed'
-	_ = r.needlessTries.remove(h.site as Count)
+	try r.needlessTries.remove(h.site as Count) otherwise ignore
 	r.countedTries.insert(h.site as Count, value: true)
 	r.judgements = table.successor(r.judgements)
 	return h
@@ -1564,10 +1570,10 @@ function fnErrorType(r Ranges, p ast.Project, ms ast.ModuleState) returns ast.Ty
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).errTy
 end 'fnErrorType'
 
-// walkedUnrun is the message whose unrun body the function being walked is, or none.
-function walkedUnrun(r Ranges, p ast.Project, ms ast.ModuleState) returns Option with String
-	if r.fn == ast.noFunc then return Option.none
-	return ast.unrunMessageName(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).name)
+// walkedUnrun is the message whose unrun body the function being walked is.
+function walkedUnrun(r Ranges, p ast.Project, ms ast.ModuleState) returns String throws ast.Miss
+	if r.fn == ast.noFunc then throw ast.Miss.notFound
+	return try ast.unrunMessageName(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).name)
 end 'walkedUnrun'
 
 // rangeRequirePropagates refuses a try with no handler where there is no caller that takes its failure.
@@ -1586,9 +1592,8 @@ function rangeRequirePropagates(mutates r Ranges, p ast.Project, ms ast.ModuleSt
 		rangeStop(r, p: p, ms: ms, node: site, code: diag.errUnexpectedToken, msg: "try without otherwise requires the enclosing function to have 'throws'")
 		return
 	end 'closure'
-	let unrun = walkedUnrun(r, p: p, ms: ms)
-	if unrun.isSome() 'unrun'
-		rangeRaise(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, and the unrun body of '{unrun.clone().unwrap()}' has none to take it: give 'otherwise' what to do")
+	if let unrun = try walkedUnrun(r, p: p, ms: ms) 'unrun'
+		rangeRaise(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, and the unrun body of '{unrun}' has none to take it: give 'otherwise' what to do")
 		return
 	end 'unrun'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).errTy == ast.noType 'noThrows'
@@ -1621,9 +1626,8 @@ function rangeThrowStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	if r.handlers.count() == 0 'toCaller'
 		let thrown = fnErrorType(r, p: p, ms: ms)
 		if not r.probing 'reported'
-			let unrun = walkedUnrun(r, p: p, ms: ms)
-			if unrun.isSome() 'unrun'
-				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "a throw passes its error to the caller, and the unrun body of '{unrun.clone().unwrap()}' has none to take it: handle the failure in the body")
+			if let unrun = try walkedUnrun(r, p: p, ms: ms) 'unrun'
+				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "a throw passes its error to the caller, and the unrun body of '{unrun}' has none to take it: handle the failure in the body")
 			end 'unrun' else if r.behaviour 'behaviour'
 				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "a throw passes its error to the caller, and nothing waits for a behaviour: handle the failure in the behaviour")
 			end 'behaviour' else if thrown == ast.noType 'noThrows'
@@ -1675,7 +1679,7 @@ function rangeReturned(mutates r Ranges, p ast.Project, ms ast.ModuleState, valu
 		var unfit = ast.U32List.create(0)
 		var v as Span
 		if ms.tree().kindOf(value) == ast.NodeKind.matchExpr and ast.isIntType(ms.types, reads: p.types, t: ret) and not r.stopped 'arms'
-			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), converts: ret, unfit: unfit)
+			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: ValueTarget.unassigned, t: ret, converts: ret, unfit: unfit)
 		end 'arms' else 'one'
 			v = rangeEval(r, p: p, ms: ms, e: value)
 		end 'one'
@@ -1735,9 +1739,8 @@ end 'rangeContinueStmt'
 
 // narrowsByPatterns is whether the patterns of a match on a value of type t state its range: an integer's do.
 function narrowsByPatterns(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	let domain = ast.matchDomainOf(ms.types, reads: p.types, t: t)
-	if not domain.isSome() then return false
-	return match domain.unwrap() 'domain'
+	let domain = try ast.matchDomainOf(ms.types, reads: p.types, t: t) otherwise return false
+	return match domain 'domain'
 		integer gives true
 		float or
 		character or
@@ -1748,24 +1751,27 @@ function narrowsByPatterns(p ast.Project, ms ast.ModuleState, t ast.TypeID) retu
 end 'narrowsByPatterns'
 
 // rangeMatch walks each arm from the state after the subject, narrowed by the arm's patterns when the subject is an
-// integer place, and gives the span of the values the arms give. Where the match's value is converted to the integer type
+// integer place, and gives the span of the values the arms give. Where the match's value, of the type t, goes to a place, each arm
+// that gives one assigns it (rangeArm). Where it is converted to the integer type
 // converts, as a return converts it, the values of the arms that may not fit it are added to unfit, the arms of a match
 // that an arm gives among them: a fix converts each of them, since a match spans lines that a cast around it cannot.
-function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, converts ast.TypeID, mutates unfit ast.U32List) returns Span
+function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core ast.NodeID, target ValueTarget, t ast.TypeID, converts ast.TypeID, mutates unfit ast.U32List) returns Span
+	let since = r.written.count()
+	let reads = r.readOrder.count()
 	let subject = ast.matchCoreSubject(ms.tree(), id: core)
 	_ = rangeEval(r, p: p, ms: ms, e: subject)
+	let evaluated = r.written.count()
 	let start = rangeKeep(r)
 	let subjectTy = bareTypeOf(r, ms: ms, e: subject)
-	var subjectPlace as Option with Place
+	var subjectPlace = FollowedPlace.unfollowed
 	if narrowsByPatterns(p, ms: ms, t: subjectTy) 'int'
-		subjectPlace = rangePlaceOf(r, p: p, ms: ms, e: subject)
-	end 'int' else 'other'
-		subjectPlace = Option.none
-	end 'other'
+		subjectPlace = try FollowedPlace.followed(try rangePlaceOf(r, p: p, ms: ms, e: subject)) otherwise FollowedPlace.unfollowed
+	end 'int'
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	var keys = ArmKeyList.create(0)
-	if not subjectPlace.isSome() and rangeMentionsKey(r, p: p, ms: ms, t: subjectTy) then keys = matchedKeys(r, p: p, ms: ms, subject: subject, armsRef: armsRef)
+	if not subjectPlace.isFollowed() and rangeMentionsKey(r, p: p, ms: ms, t: subjectTy) then keys = matchedKeys(r, p: p, ms: ms, subject: subject, armsRef: armsRef)
 	var nextKey = 0 as Count
+	let elements = subjectElements(r, reads: reads)
 	r.frames.push(RangeFrame.make(core))
 	var ended = deadState
 	var given = anySpan()
@@ -1774,10 +1780,11 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 	for i in 0 upto ms.tree().listLen(armsRef) 'arms'
 		let arm = ms.tree().listAt(armsRef, index: i) as ast.NodeID
 		var from = start
+		noteReadAgain(r, elements: elements, at: r.written.count())
 		if not ast.matchArmIsDefault(ms.tree(), id: arm) 'patterns'
 			match subjectPlace 'place'
-				some(place) then from = rangeArmState(r, p: p, ms: ms, start: start, subject: place, t: subjectTy, arm: arm)
-				none then break
+				followed(place) then from = rangeArmState(r, p: p, ms: ms, start: start, subject: place, t: subjectTy, arm: arm)
+				unfollowed then break
 			end 'place'
 			from = rangeArmKeys(r, from: from, keys: keys, next: nextKey, arm: arm)
 		end 'patterns'
@@ -1790,9 +1797,9 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 		end 'then' else if form == ast.ArmKind.armGives 'gives'
 			var v as Span
 			if converts != ast.noType and ms.tree().kindOf(value) == ast.NodeKind.matchExpr 'nested'
-				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), converts: converts, unfit: unfit)
+				v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), target: target, t: t, converts: converts, unfit: unfit)
 			end 'nested' else 'value'
-				v = rangeEval(r, p: p, ms: ms, e: value)
+				v = rangeArm(r, p: p, ms: ms, arm: value, target: target, t: t, since: since)
 				if converts != ast.noType and not isDead(r, s: r.st) and ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: value)) and conversionFails(p, ms: ms, v: v, src: typeOf(r, e: value), ty: converts, targetReads: r.reads).here != ast.failNone 'unfit'
 					unfit.push(value as diag.U32)
 				end 'unfit'
@@ -1816,11 +1823,31 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 			ended = r.states.joined(ended, b: kept)
 		end 'leaves'
 	end 'arms'
+	noteReadAgain(r, elements: elements, at: evaluated)
 	ended = r.states.joined(ended, b: fell)
 	let breaks = rangePopFrame(r)
 	r.st = r.states.joined(ended, b: breaks)
 	return given
 end 'rangeMatch'
+
+// subjectElements are the gets among the subject of a match, which the walk has just evaluated and before which it had read reads,
+// that name the elements they did. No arm runs after another, so what one writes moves the element of none for the next: each arm
+// begins as the first does (noteReadAgain).
+function subjectElements(r Ranges, reads Count) returns ast.NodeIDList
+	var elements = ast.NodeIDList.create(0)
+	for i in reads upto r.readOrder.count() 'reads'
+		let e = r.readOrder.get(i)
+		if r.elementReads.expect(e as Count, what: "evaluated get") == r.written.count() then elements.push(e)
+	end 'reads'
+	return elements
+end 'subjectElements'
+
+// noteReadAgain says of the gets elements that they were evaluated when at places had been written.
+function noteReadAgain(mutates r Ranges, elements ast.NodeIDList, at Count)
+	for e in elements 'elements'
+		r.elementReads.insert(e as Count, value: at)
+	end 'elements'
+end 'noteReadAgain'
 
 // rangeArmState is the state in an arm of a match on an integer place: the place holds one of the values the patterns
 // name.

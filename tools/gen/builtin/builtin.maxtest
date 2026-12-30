@@ -7,28 +7,36 @@ let smallTable = "prim\tByte\tb.byteTy\nbuiltin\tArray\tArray\tElement\t-\tmanag
 
 // tableProblem is the refusal of a table's text, read and checked, which a test expects refused.
 function tableProblem(src String) returns String
-	return match checkedTable(src) 'checked'
-		some(refused) gives refused.clone()
-		none panic("the table was accepted, where a test expects a refusal")
-	end 'checked'
+	try checkTable(src) otherwise (error) 'refused'
+		return match error 'error'
+			refused(reason) gives reason.clone()
+		end 'error'
+	end 'refused'
+	panic("the table was accepted, where a test expects a refusal")
 end 'tableProblem'
 
 // requireAccepted panics unless the table's text is read and checked.
 function requireAccepted(src String, what String)
-	let refused = checkedTable(src)
-	if refused.isSome() then panic("{what}: {refused.unwrap()}")
+	try checkTable(src) otherwise (error) 'refused'
+		match error 'error'
+			refused(reason) then panic("{what}: {reason}")
+		end 'error'
+	end 'refused'
 end 'requireAccepted'
 
-// checkedTable is the refusal of a table's text, read and checked, or none where it is accepted.
-function checkedTable(src String) returns Option with String
+// TableRefusal is the refusal of a table's text, by the reading or by a check.
+union TableRefusal implements Error
+	refused(reason String)
+end 'TableRefusal'
+
+function checkTable(src String) throws TableRefusal
 	let t = try parseTypes(src) otherwise (error) 'table'
-		return Option.some(error.text())
+		throw TableRefusal.refused(error.text())
 	end 'table'
 	try checkTypes(repositoryRoot, t: t) otherwise (error) 'check'
-		return Option.some(error.text())
+		throw TableRefusal.refused(error.text())
 	end 'check'
-	return Option.none
-end 'checkedTable'
+end 'checkTable'
 
 function smallWith(old String, new String) returns String
 	if not smallTable.contains(old) then panic("the small table has no {output.quoted(old)}")
@@ -45,7 +53,7 @@ function written(t TypeExpr) returns String
 		end 'each'
 		text = "{text} with ({output.joined(args, separator: ", ")})"
 	end 'args'
-	if t.brand.isSome() then text = "{text}/{t.brand.clone().unwrap()}"
+	if t.brand.isWritten() then text = "{text}/{t.brand.held("a brand")}"
 	return text
 end 'written'
 
@@ -54,8 +62,8 @@ test 'a small table is read with its nested rows'
 		panic("{error.text()}")
 	end 'refused'
 	requireAccepted(smallTable, what: "the small table")
-	if t.builtins.count() != 2 or not t.builtins.first().managed or t.builtins.first().named.isSome() then panic("the builtin rows")
-	if not t.builtins.last().named.isSome() or t.builtins.last().named.clone().unwrap().instead != "use 'Array'" or t.builtins.last().methods.isSome() then panic("a raw builtin row")
+	if t.builtins.count() != 2 or not t.builtins.first().managed or t.builtins.first().named.isWritten() then panic("the builtin rows")
+	if not t.builtins.last().named.isWritten() or t.builtins.last().named.held("a named").instead != "use 'Array'" or t.builtins.last().methods.isWritten() then panic("a raw builtin row")
 	if t.records.last().fields.count() != 1 or t.records.last().params.count() != 1 then panic("a record's field")
 	if t.unions.last().cases.count() != 2 or t.unions.last().cases.last().payload.count() != 1 then panic("a union's cases and payload")
 	if t.enums.last().cases.count() != 1 or not t.enums.last().cases.last().constant.holds("ErrorCastOtherType") then panic("an enum's case")
@@ -136,10 +144,15 @@ test 'a view that reads a promise handle gives a prim'
 end 'a view that reads a promise handle gives a prim'
 
 test 'a library file declares the functions and types its rows name'
-	if declaredFunctions("type T\n\tpublic static function make(x Count) returns T\n\tfunction count() returns Count\nfunction top()\n\texport function  spaced (\n") != ["make", "count"] then panic("the declared functions")
+	if declaredFunctions("type T\n\tpublic static function make(x Count) returns T\n\tfunction count() returns Count\nfunction top()\n\texport function  spaced (\n", name: "T") != ["make", "count"] then panic("the declared functions")
 	if not declaresType("// a T\npublic type Tie\n  export type T\n", name: "T") then panic("an indented exported type")
 	if declaresType("type Tie\ntype T2\n", name: "T") then panic("a longer name")
 end 'a library file declares the functions and types its rows name'
+
+test 'the method of a union in a library file is no member of the type of its row'
+	let file = "union U\n\ta\n\n\tfunction isA() returns bool\n\t\treturn true\n\tend 'isA'\nend 'U'\n\n#if os(Linux)\n\tpublic type T\n\t\tpublic function count() returns Count\n\t\t\treturn 1\n\t\tend 'count'\n\tend 'T'\n\n\tfunction top()\n#endif\n\nextension U\n\tfunction isB() returns bool\nend 'U'\n\nextension T\n\tfunction more() returns Count\nend 'T'\n"
+	Expect.equal(declaredFunctions(file, name: "T").joined(separator: " "), expected: "count more")
+end 'the method of a union in a library file is no member of the type of its row'
 
 test 'a type cell is read as Maxon writes an instance'
 	let aliases = (try parseTypes(smallTable) otherwise panic("the small table")).aliases.clone()
@@ -359,8 +372,8 @@ test 'the systems an entry is missing on are read, held to the target table, and
 			let ast = missingEntriesText(tables.runtime, built: built)
 			Expect.contains(ast, needle: "\tif name == \"OsProcessId\" then return system == TargetSystem.wasi\n", message: "an entry the wasi runtime lacks")
 			Expect.contains(ast, needle: "\tif name == \"OsProcessId\" then return \"rt.os.processId\"\n", message: "its symbol")
-			Expect.contains(ast, needle: "\tif op == Intrinsic.intrProcessId then return Option.some(\"OsProcessId\")\n", message: "the built-in that calls it")
-			Expect.contains(ast, needle: "\tif op == Intrinsic.intrFileInfo then return Option.some(\"OsFileStat\")\n", message: "the built-in whose handler calls it, which its row says it reaches")
+			Expect.contains(ast, needle: "\tif op == Intrinsic.intrProcessId then return \"OsProcessId\"\n", message: "the built-in that calls it")
+			Expect.contains(ast, needle: "\tif op == Intrinsic.intrFileInfo then return \"OsFileStat\"\n", message: "the built-in whose handler calls it, which its row says it reaches")
 			Expect.equal(ast.contains("\"Alloc\""), expected: false, message: "an entry every system has")
 			return
 		end 'global'
@@ -371,10 +384,10 @@ end 'the systems an entry is missing on are read, held to the target table, and 
 
 test 'a proven column is the query of what a proven call of its entry has proved'
 	let below = provenQuery("collection=0 index=1 requires=indexBelow access=byteRead")
-	Expect.contains(below, needle: "\tif symbol == Rt.rtWrite then return Option.some(ProvenAccess.make(0, requirement: ProvenRequirement.indexBelow(1), access: AccessKind.byteRead))\n\treturn Option.none\n", message: "an index below the count")
+	Expect.contains(below, needle: "\tif symbol == Rt.rtWrite then return ProvenAccess.make(0, requirement: ProvenRequirement.indexBelow(1), access: AccessKind.byteRead)\n\tthrow Miss.notFound\n", message: "an index below the count")
 	if below.contains("rtAlloc") or below.contains("rtTable") then panic("an entry with no proven column is in the query:\n{below}")
-	Expect.contains(provenQuery("access=pop requires=nonEmpty collection=1"), needle: "Option.some(ProvenAccess.make(1, requirement: ProvenRequirement.nonEmpty, access: AccessKind.pop))", message: "a count not 0, its facts in any order")
-	Expect.contains(provenQuery("collection=0 index=1 width=0 requires=room access=wordWrite"), needle: "Option.some(ProvenAccess.make(0, requirement: ProvenRequirement.room(1, width: 0), access: AccessKind.wordWrite))", message: "the room of a width")
+	Expect.contains(provenQuery("access=pop requires=nonEmpty collection=1"), needle: "return ProvenAccess.make(1, requirement: ProvenRequirement.nonEmpty, access: AccessKind.pop)\n", message: "a count not 0, its facts in any order")
+	Expect.contains(provenQuery("collection=0 index=1 width=0 requires=room access=wordWrite"), needle: "return ProvenAccess.make(0, requirement: ProvenRequirement.room(1, width: 0), access: AccessKind.wordWrite)\n", message: "the room of a width")
 end 'a proven column is the query of what a proven call of its entry has proved'
 
 test 'a proven column says the collection, the requirement with the arguments it reads, and the access'
@@ -418,7 +431,7 @@ function grownQuery(cell String) returns String
 end 'grownQuery'
 
 test 'a grows column is the query of the array a call of its entry may grow'
-	Expect.contains(grownQuery("1"), needle: "\tif symbol == Rt.rtWrite then return Option.some(EntryGrowth.make(1, array: GrownArray.wide))\n\treturn Option.none\n", message: "an array of words, of Write alone")
+	Expect.contains(grownQuery("1"), needle: "\tif symbol == Rt.rtWrite then return EntryGrowth.make(1, array: GrownArray.wide)\n\tthrow Miss.notFound\n", message: "an array of words, of Write alone")
 	Expect.contains(grownQuery("0 bytes"), needle: "EntryGrowth.make(0, array: GrownArray.packed)", message: "a byte array")
 	Expect.contains(grownQuery("0 size=1"), needle: "EntryGrowth.make(0, array: GrownArray.sized(1))", message: "either")
 end 'a grows column is the query of the array a call of its entry may grow'
@@ -516,7 +529,7 @@ end 'expectInterpRefused'
 
 test 'the interpreter runs an entry of an interp row by its family handler or as its other entry, and every other by its own function'
 	let arm = "\tend 'rt"
-	let want = "{header(entriesPath)}{interpReasons}\n// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n\tif symbol == ir.Rt.rtWrite 'rtWrite'\n\t\treturn\n{arm}Write'\n\tif symbol == ir.Rt.rtFlagged 'rtFlagged'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n{arm}Flagged'\n\tif symbol == ir.Rt.rtCounted 'rtCounted'\n\t\tgiveNum(vm, x: x, n: 1)\n\t\treturn\n{arm}Counted'\n\tif symbol == ir.Rt.rtHalted 'rtHalted'\n\t\tthrow haltRow(vm, row: \"rt.halted\")\n{arm}Halted'\n\tif symbol == ir.Rt.rtStopped 'rtStopped'\n\t\tthrow unmodelled(vm, why: HaltReason.debugger, row: \"rt.stopped\", reached: Option.none)\n{arm}Stopped'\n\tif symbol == ir.Rt.rtCopied 'rtCopied'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Copied'\n\tif symbol == ir.Rt.rtOwn 'rtOwn'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Own'\n\tif symbol == ir.Rt.rtTable 'internal0'\n\t\tpanic(\"interp: \{ir.rtText(symbol)\} is no entry the IR calls\")\n\tend 'internal0'\n\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
+	let want = "{header(entriesPath)}{interpReasons}\n// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n\tif symbol == ir.Rt.rtWrite 'rtWrite'\n\t\treturn\n{arm}Write'\n\tif symbol == ir.Rt.rtFlagged 'rtFlagged'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n{arm}Flagged'\n\tif symbol == ir.Rt.rtCounted 'rtCounted'\n\t\tgiveNum(vm, x: x, n: 1)\n\t\treturn\n{arm}Counted'\n\tif symbol == ir.Rt.rtHalted 'rtHalted'\n\t\tthrow haltRow(vm, row: \"rt.halted\")\n{arm}Halted'\n\tif symbol == ir.Rt.rtStopped 'rtStopped'\n\t\tthrow unmodelled(vm, why: HaltReason.debugger, row: \"rt.stopped\", reached: Reaching.rowAlone)\n{arm}Stopped'\n\tif symbol == ir.Rt.rtCopied 'rtCopied'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Copied'\n\tif symbol == ir.Rt.rtOwn 'rtOwn'\n\t\ttry entryOwn(vm, f: f, x: x)\n\t\treturn\n{arm}Own'\n\tif symbol == ir.Rt.rtTable 'internal0'\n\t\tpanic(\"interp: \{ir.rtText(symbol)\} is no entry the IR calls\")\n\tend 'internal0'\n\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
 	Expect.equal(interpDispatch(interpEntries, headers: interpHandlers()), expected: want, message: "the dispatch")
 	let tables = Tables.read()
 	let b = tables.loaded()
@@ -524,7 +537,7 @@ test 'the interpreter runs an entry of an interp row by its family handler or as
 	let dispatch = try interpText(tables.runtime, runs: b.interpRuns, headers: headers) otherwise (error) 'emit'
 		panic("{error.text()}")
 	end 'emit'
-	for each in ["\tif symbol == ir.Rt.rtCpuHasAes 'rtCpuHasAes'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n", "\t\tthrow unmodelled(vm, why: HaltReason.debugger, row: \"rt.debug.launch\", reached: Option.none)\n", "\t\ttry removeCell(vm, f: f, x: x, removal: Removal.foundEmpty)\n\t\treturn\n", "\tif symbol == ir.Rt.rtStrsElem 'rtStrsElem'\n\t\ttry entryArrayElem(vm, f: f, x: x)\n\t\treturn\n", "\tif symbol == ir.Rt.rtDebugStreamPhase 'rtDebugStreamPhase'\n\t\treturn\n", "\t\tdropRoutineCall(\"rt.reply.drop\")\n\t\treturn\n"] 'arms'
+	for each in ["\tif symbol == ir.Rt.rtCpuHasAes 'rtCpuHasAes'\n\t\tgiveFlag(vm, x: x, b: false)\n\t\treturn\n", "\t\tthrow unmodelled(vm, why: HaltReason.debugger, row: \"rt.debug.launch\", reached: Reaching.rowAlone)\n", "\t\ttry removeCell(vm, f: f, x: x, removal: Removal.foundEmpty)\n\t\treturn\n", "\tif symbol == ir.Rt.rtStrsElem 'rtStrsElem'\n\t\ttry entryArrayElem(vm, f: f, x: x)\n\t\treturn\n", "\tif symbol == ir.Rt.rtDebugStreamPhase 'rtDebugStreamPhase'\n\t\treturn\n", "\t\tdropRoutineCall(\"rt.reply.drop\")\n\t\treturn\n"] 'arms'
 		if not dispatch.contains(each) then panic("the dispatch of the tables has no {output.quoted(each)}")
 	end 'arms'
 end 'the interpreter runs an entry of an interp row by its family handler or as its other entry, and every other by its own function'
@@ -638,7 +651,7 @@ type Tables
 	// at is the place of the row of the owner and the name that has the field, tsv.noneCell for none, an owner of "" for a free function.
 	function at(owner String, name String, field String) returns Count
 		for (i, f) in rows.enumerated() 'rows'
-			if f.key() == "{owner}.{name}" and tsv.sameText(f.field, b: tsv.optionalCell(field)) then return i as Count
+			if f.key() == "{owner}.{name}" and (f.field.holds(field) if field != tsv.noneCell else not f.field.isWritten()) then return i as Count
 		end 'rows'
 		panic("no row {owner}.{name} of the field {output.quoted(field)}")
 	end 'at'
@@ -698,7 +711,7 @@ end 'a word read needs the bytes it reads in the count, and every other access o
 test 'a width is a room row of a width, and its twin of the same'
 	var t = Tables.read()
 	for mutates f in t.rows 'twin'
-		if f.intrinsic == "StringReadWord64Proven" then f.width = Option.some(4)
+		if f.intrinsic == "StringReadWord64Proven" then f.width = Width.written(4)
 	end 'twin'
 	t.expectRefused("its twin StringReadWord64Proven needs")
 	changed("Array", name: "get", column: "width", value: "2").expectRefused("no other row has one")
@@ -709,24 +722,24 @@ end 'a width is a room row of a width, and its twin of the same'
 test 'a twin stands in for its row'
 	var t = Tables.read()
 	for mutates f in t.rows 'throws'
-		if f.intrinsic == "ArrayGetProven" then f.thrown = Option.some("ArrayError")
+		if f.intrinsic == "ArrayGetProven" then f.thrown = tsv.CellText.written("ArrayError")
 	end 'throws'
 	t.expectRefused("twin ArrayGetProven throws")
 	changed("Array", name: "get", column: "result", value: "Bool", field: "ArrayGetProven").expectRefused("differs in its owner")
 	changed("Array", name: "get", column: "proven", value: "NoSuchTwin").expectRefused("which no row has")
 	var w = Tables.read()
 	for mutates f in w.rows 'nothing'
-		if f.intrinsic == "ArrayGet" or f.intrinsic == "ArrayGetProven" then f.requirement = Option.none
+		if f.intrinsic == "ArrayGet" or f.intrinsic == "ArrayGetProven" then f.requirement = tsv.CellText.unwritten
 	end 'nothing'
 	w.expectRefused("Requires nothing")
 	var x = Tables.read()
 	for mutates f in x.rows 'fact'
-		if f.intrinsic == "ArraySetProven" then f.requirement = Option.some("nonEmpty")
+		if f.intrinsic == "ArraySetProven" then f.requirement = tsv.CellText.written("nonEmpty")
 	end 'fact'
 	x.expectRefused("its twin ArraySetProven needs")
 	var y = Tables.read()
 	for mutates f in y.rows 'count'
-		if f.intrinsic == "ArraySetProven" then f.count = Option.some("change")
+		if f.intrinsic == "ArraySetProven" then f.count = tsv.CellText.written("change")
 	end 'count'
 	y.expectRefused("its twin ArraySetProven needs")
 end 'a twin stands in for its row'
@@ -738,41 +751,37 @@ function changed(owner String, name String, column String, value String, field S
 	var t = edited.clone()
 	let i = t.at(owner, name: name, field: field)
 	var f = t.row(i)
+	var cell = tsv.CellText.unwritten
+	if value != tsv.noneCell then cell = tsv.CellText.written(value.clone())
 	match column 'column'
-		"first" then f.first = tsv.optionalCell(value)
-		"requires" then f.requirement = tsv.optionalCell(value)
-		"count" then f.count = tsv.optionalCell(value)
-		"measure" then f.measure = tsv.optionalCell(value)
-		"spans" then f.spans = tsv.optionalCell(value)
-		"entry" then f.entry = tsv.optionalCell(value)
-		"reaches" then f.reaches = tsv.optionalCell(value)
-		"resultOf" then f.resultOf = tsv.optionalCell(value)
-		"resultParts" then f.resultParts = tsv.optionalCell(value)
-		"receiver" then f.receiver = tsv.optionalCell(value)
+		"first" then f.first = cell.clone()
+		"requires" then f.requirement = cell.clone()
+		"count" then f.count = cell.clone()
+		"measure" then f.measure = cell.clone()
+		"spans" then f.spans = cell.clone()
+		"entry" then f.entry = cell.clone()
+		"reaches" then f.reaches = cell.clone()
+		"resultOf" then f.resultOf = cell.clone()
+		"resultParts" then f.resultParts = cell.clone()
+		"receiver" then f.receiver = cell.clone()
 		"static" then f.isStatic = value == "static"
 		"bound" then f.bounds = [value.clone()]
 		"params" then f.params = [value.clone()]
-		"lower" then f.lower = tsv.optionalCell(value)
+		"lower" then f.lower = cell.clone()
 		"family" then f.familyFacts = tsv.words(value)
-		"width" then f.width = widthOf(value)
-		"waits" then f.waits = tsv.optionalCell(value)
-		"thrown" then f.thrown = tsv.optionalCell(value)
-		"result" then f.result = tsv.optionalCell(value)
-		"proven" then f.proven = tsv.optionalCell(value)
-		"on" then f.on = onOf(value)
-		"arch" then f.arch = onOf(value)
+		"width" then f.width = Width.unwritten if value == tsv.noneCell else Width.written(try tsv.integer(value, line: 0) otherwise panic("{value} is no width"))
+		"waits" then f.waits = cell.clone()
+		"thrown" then f.thrown = cell.clone()
+		"result" then f.result = cell.clone()
+		"proven" then f.proven = cell.clone()
+		"on" then f.on = TargetList.unwritten if value == tsv.noneCell else TargetList.written(tsv.words(value.replace(",", with: " ")))
+		"arch" then f.arch = TargetList.unwritten if value == tsv.noneCell else TargetList.written(tsv.words(value.replace(",", with: " ")))
 		"whole" then f.whole.push(try tsv.integer(value, line: 0) otherwise panic("{value} is no argument"))
 		default panic("changed has no column {column}")
 	end 'column'
 	t.put(i, f: f)
 	return t
 end 'changed'
-
-// widthOf is the width a test writes, none for tsv.noneCell.
-function widthOf(value String) returns Option with FullRangeInt
-	if value == tsv.noneCell then return Option.none
-	return Option.some(try tsv.integer(value, line: 0) otherwise panic("{value} is no width"))
-end 'widthOf'
 
 test 'a refusal of a free function names it as one'
 	changed("", name: "freeze", column: "static", value: "static").expectRefused(".freeze: only a method takes its receiver \"static\", and only a method of a type is static")
@@ -829,9 +838,8 @@ function declaring(entry String, result String) returns Tables
 	var found = false
 	for mutates f in t.runtime.functions 'functions'
 		if f.entry != entry then continue 'functions'
-		let close = lastClose(f.signature)
-		if not close.isSome() then panic("the signature of {entry} has no parameters")
-		f.signature = "{f.signature.sliceBytes(0, endPos: close.unwrap())}) {result}"
+		let close = (try f.signature.findLast(")") otherwise panic("the signature of {entry} has no parameters")).bytePos()
+		f.signature = "{f.signature.sliceBytes(0, endPos: close)}) {result}"
 		found = true
 	end 'functions'
 	if not found then panic("no function of the runtime defines {entry}")
@@ -881,8 +889,8 @@ function partOf(types Types, name String, args TypeExprs) returns String
 		panic("{error.text()}")
 	end 'unread'
 	return match found 'found'
-		some(part) gives part.clone()
-		none gives ""
+		narrow(part) gives part.clone()
+		whole gives ""
 	end 'found'
 end 'partOf'
 
@@ -961,8 +969,8 @@ test 'a row whose let arrays take a view names a span entry that takes them'
 		for f in b.fns 'fns'
 			if f.row.key() != key then continue 'fns'
 			found = true
-			if not f.row.spans.isSome() then panic("{key} has no span entry, want {wantSpan}")
-			let spans = f.row.spans.clone().unwrap()
+			if not f.row.spans.isWritten() then panic("{key} has no span entry, want {wantSpan}")
+			let spans = f.row.spans.held("a spans")
 			let views = "{viewIndices(f).count()}"
 			if spans != wantSpan or views != wantCount then panic("{key} has the span entry {spans} over {views} parameters, want {wantSpan} over {wantCount}")
 			break 'fns'
@@ -981,8 +989,8 @@ test 'a function row is read with its facts and its raw row'
 		panic("{error.text()}")
 	end 'refused'
 	let f = table.rows.first()
-	if f.params != ["index ElementIndex", "to: Table with (K, T)"] or not f.lends or not f.requirement.holds("indexBelow") or f.bounds != ["T Copyable"] or not f.width.isSome() or f.width.clone().unwrap() != 8 or f.whole.count() != 2 then panic("the function row")
-	if not f.raw or not f.rawHidden or not f.rawSurface.isSome() or f.rawSurface.clone().unwrap().instead != "use get" then panic("the raw row")
+	if f.params != ["index ElementIndex", "to: Table with (K, T)"] or not f.lends or not f.requirement.holds("indexBelow") or f.bounds != ["T Copyable"] or not f.width.isWritten() or f.width.held("a width") != 8 or f.whole.count() != 2 then panic("the function row")
+	if not f.raw or not f.rawHidden or not f.rawSurface.isWritten() or f.rawSurface.held("a raw surface").instead != "use get" then panic("the raw row")
 	let refusals = [["raw\tx\ty\t-\n", "t.tsv:1: a raw row with no function row above it"], ["function\tA\tb\tstatics\t-\t-\t-\tX\t-\t-\n", "t.tsv:1: \"statics\" is none of its column's words: write static, mutates, consumes or -"], ["function\tA\tb\t-\t-\t-\t-\tX\tshiny\t-\n", "t.tsv:1: \"shiny\" is no fact of a function row"], ["function\tA\tb\t-\t-\t-\t-\tX\twidth=eight\t-\n", "t.tsv:1: \"eight\" is no number"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nraw\tx\ty\tshown\n", "t.tsv:2: \"shown\" is none of its column's words: write hidden or -"], ["function\tA\n", "t.tsv:1: a function row has 10 tab-separated columns, found 2"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nfunctions\tA\n", "t.tsv:2: \"functions\" is none of its column's words: write function, raw, unprovided, family or parameter"]]
 	expectParseRefused(refusals)
 	expectParseRefused([["function\tA\tb\t-\t-\t-\t-\tX\tfield\t-\n", "t.tsv:1: \"field\" is no fact of a function row"]])
@@ -996,9 +1004,9 @@ end 'a row that says a fact twice is refused, but for a fact said once for each 
 test 'a constant operand of a row is a Count parameter of it, and the checker dispatches the call to the bounds'
 	let b = Tables.read().loaded()
 	let clmul = intrinsicNamed(b, name: "RawVectorClmul")
-	if not clmul.constant.isSome() or clmul.constant.clone().unwrap().index != 2 or clmul.constant.clone().unwrap().bounds != "ast.ConstantBounds.among(ast.OperandValues from [0, 1, 16, 17])" then panic("the selection of a carry-less product")
+	if not clmul.constant.isWritten() or clmul.constant.held("a constant").index != 2 or clmul.constant.held("a constant").bounds != "ast.ConstantBounds.among(ast.OperandValues from [0, 1, 16, 17])" then panic("the selection of a carry-less product")
 	let frame = intrinsicNamed(b, name: "RawFrameBuffer")
-	if not frame.constant.isSome() or frame.constant.clone().unwrap().index != 0 or frame.constant.clone().unwrap().bounds != "ast.ConstantBounds.range(1, last: 4096)" then panic("the size of a frame buffer")
+	if not frame.constant.isWritten() or frame.constant.held("a constant").index != 0 or frame.constant.held("a constant").bounds != "ast.ConstantBounds.range(1, last: 4096)" then panic("the size of a frame buffer")
 	let dispatch = checkText(b)
 	if not dispatch.contains("\t\tcheckConstantOperand(c, p: p, ms: ms, call: call, target: target, ordered: ordered, index: 0, bounds: ast.ConstantBounds.range(1, last: 4096), errs: errs)\n") then panic("the check of a frame buffer's size")
 	changed("Raw", name: "frameBuffer", column: "params", value: "bytes String").expectRefused("the constant operand is argument 0, which is no Count parameter of the row")
@@ -1027,7 +1035,7 @@ test 'a member that maxon provides and this compiler does not is a row of its ow
 	let declared = try declareText(tables.types, built: b, runtime: tables.runtime) otherwise (error) 'declare'
 		panic("{error.text()}")
 	end 'declare'
-	if not declared.contains("function unprovidedMember(b Builtins, owner TypeID, name String) returns Option with Unprovided") then panic("the table of the members that are not provided")
+	if not declared.contains("function unprovidedMember(b Builtins, owner TypeID, name String) returns Unprovided throws Miss") then panic("the table of the members that are not provided")
 	tables.unprovided.push(unprovidedRowOf("Nothing", name: "x"))
 	tables.expectRefused("unprovided row 1: x is a member of Nothing, which the table does not declare")
 	var twice = Tables.read()
@@ -1049,9 +1057,9 @@ test 'the systems and the architectures a row lowers on are read, held to the ta
 		let name = try want.get(0) otherwise panic("a want")
 		let systems = try want.get(1) otherwise panic("a want")
 		let said = intrinsicNamed(b, name: name).on.clone()
-		if not said.isSome() or output.joined(said.unwrap(), separator: ",") != systems then panic("{name} is lowered on other systems than {systems}")
+		if not said.isWritten() or output.joined(said.held("a said"), separator: ",") != systems then panic("{name} is lowered on other systems than {systems}")
 	end 'wants'
-	if intrinsicNamed(b, name: "RawStdoutAddress").on.isSome() then panic("an intrinsic every system lowers names no system")
+	if intrinsicNamed(b, name: "RawStdoutAddress").on.isWritten() then panic("an intrinsic every system lowers names no system")
 	let declared = declaredHolding(tables, built: b, wanted: ["function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos or system == TargetSystem.wasi\n\tend 'intrRawCallImport'\n"])
 	if declared.contains("\tif op == Intrinsic.intrRawStdoutAddress 'intrRawStdoutAddress'\n\t\treturn system") then panic("the predicate holds an intrinsic that names no system")
 	let dispatch = checkText(b)
@@ -1070,7 +1078,7 @@ test 'the systems and the architectures a row lowers on are read, held to the ta
 	changed("Raw", name: "callHost1", column: "arch", value: "x64").expectRefused("the rows of intrinsic RawCallHost disagree")
 end 'the systems and the architectures a row lowers on are read, held to the target table, and become predicates of the ast and the reach call of the checker'
 
-typealias NamedOfRow = function(FunctionRow) returns Option with StringArray
+typealias NamedOfRow = function(FunctionRow) returns TargetList
 
 // expectRawRowNames panics unless a row of __Raw that says the facts beside runtimeOnly is read with the names wanted where said
 // looks and with no fact of a family, and each table of refused is refused in its words.
@@ -1080,7 +1088,7 @@ function expectRawRowNames(facts String, said NamedOfRow, wanted StringArray, re
 	end 'refused'
 	let row = (try table.rows.first() otherwise panic("the row was not read")).clone()
 	let names = said(row)
-	if not names.isSome() or names.unwrap() != wanted or row.familyFacts.count() != 0 then panic("a row that says {facts} is read otherwise")
+	if not names.isWritten() or names.held("a names") != wanted or row.familyFacts.count() != 0 then panic("a row that says {facts} is read otherwise")
 	expectParseRefused(refused)
 end 'expectRawRowNames'
 
@@ -1094,12 +1102,6 @@ function declaredHolding(tables Tables, built Built, wanted StringArray) returns
 	end 'predicate'
 	return declared
 end 'declaredHolding'
-
-// onOf is the on or the arch fact a column value says, none for tsv.noneCell.
-function onOf(value String) returns Option with StringArray
-	if value == tsv.noneCell then return Option.none
-	return Option.some(tsv.words(value.replace(",", with: " ")))
-end 'onOf'
 
 test 'the copies of the text operations end in the one host template, and no other copy does'
 	let helpers = try output.Helpers.read(repositoryRoot, generator: generatorName) otherwise panic("the table of helpers is read")

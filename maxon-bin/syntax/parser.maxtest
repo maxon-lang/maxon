@@ -118,11 +118,8 @@ function parsedClean(text String, target ast.Target = ast.Target.windowsX64()) r
 	end 'parsed'
 end 'parsedClean'
 
-function extentText(tree ast.Tree, found Option with ast.Extent) returns String
-	return match found 'found'
-		some(x) gives tree.text.sliceBytes(x.begin as Count, endPos: x.until as Count).clone()
-		none gives panic("an expression whose end the extents do not know")
-	end 'found'
+function extentText(tree ast.Tree, x ast.Extent) returns String
+	return tree.text.sliceBytes(x.begin as Count, endPos: x.until as Count).clone()
 end 'extentText'
 
 // writtenValues are the extents of the values of the constants of m, as written and inside their own parentheses, and those of
@@ -145,7 +142,9 @@ function writtenValues(m ast.ParsedModule) returns String
 end 'writtenValues'
 
 function valueTexts(tree ast.Tree, value ast.NodeID) returns String
-	var texts = "[{extentText(tree, found: ast.exprExtent(tree, e: value))}|{extentText(tree, found: ast.innerExtent(tree, e: value))}]"
+	let outer = try ast.exprExtent(tree, e: value) otherwise panic("an expression whose end the extents do not know")
+	let inner = try ast.innerExtent(tree, e: value) otherwise panic("an expression whose inner extent is unknown")
+	var texts = "[{extentText(tree, x: outer)}|{extentText(tree, x: inner)}]"
 	if tree.kindOf(value) == ast.NodeKind.binaryExpr then texts = "{texts}{valueTexts(tree, value: ast.binaryExprL(tree, id: value))}"
 	return texts
 end 'valueTexts'
@@ -527,6 +526,10 @@ test 'the clauses of has fill the tree'
 	table.assertEqStr(clauseFields(parsedClean("service E uses T where T implements isolated has stopPolicy Drain\nend 'E'\n")), expected: "E: stopPolicy Drain; ", label: "a clause after a capability word")
 	table.assertEqStr(clauseFields(parsedClean("function f() has policy T\nend 'f'\n")), expected: "f: policy T; ", label: "another word after has")
 end 'the clauses of has fill the tree'
+
+test 'a keyword can name a case before a throws arm'
+	expectParses("keyword case", input: "function read(kind Kind) returns Count throws Miss\n\treturn match kind 'kind'\n\t\tfield gives 1\n\t\textension throws Miss.notFound\n\tend 'kind'\nend 'read'\n")
+end 'a keyword can name a case before a throws arm'
 
 test 'the words of the clauses of has are names everywhere else'
 	// The first line of each body is one tab below its header, where a clause would continue it.

@@ -72,7 +72,7 @@ function preflightSiteDrift(said String) returns Row
 end 'preflightSiteDrift'
 
 function preflightExtensionRow(root String, mutates processes P) uses P returns Row where P implements ProcessDoor
-	let newestTag = Option.none as Option with String
+	let newestTag = SuppliedText.omitted
 	let gate = try extensionGate(root, revision: headRevision, previous: newestTag, processes: processes) otherwise (error) 'undecided'
 		return preflightExtensionRefused(error.message())
 	end 'undecided'
@@ -115,10 +115,10 @@ end 'preflightShellcheckRefused'
 // Not every commit has a verdict: ci.yml publishes one as each run on main and release/* ends, and its path filter runs none for
 // some commits. No verdict is unknown, so it is no failure.
 function preflightCiRow(root String, host ReleaseHost, tokenSet bool, commit String, mutates processes P) uses P returns Row where P implements ProcessDoor
-	match ghReason(processes) 'gh'
-		some(reason) then return Row.skip(preflightCiName, reason: reason)
-		none then return preflightVerdictRow(root, host: host, tokenSet: tokenSet, commit: commit, processes: processes)
-	end 'gh'
+	try checkGh(processes) otherwise (fault) 'unavailable'
+		return Row.skip(preflightCiName, reason: fault.message())
+	end 'unavailable'
+	return preflightVerdictRow(root, host: host, tokenSet: tokenSet, commit: commit, processes: processes)
 end 'preflightCiRow'
 
 // tools/ci is what reads ci.yml's verdict, built by the gate.
@@ -222,7 +222,7 @@ end 'preflightSilentCompiler'
 function preflightVersionAnswer(result ProcessResult, program String, version ReleaseVersion) returns Row
 	if not result.succeeded() then return preflightSilentCompiler(program, said: result.stderr)
 	let reported = result.stdout.trimEnd().clone()
-	if versionInAnswer(reported).holds(version.number) then return Row.pass(preflightCompilerName, reason: reported)
+	if (try (versionInAnswer(reported) == version.number) otherwise false) then return Row.pass(preflightCompilerName, reason: reported)
 	var row = Row.fail(preflightCompilerName, reason: "the compiler reports '{reported}'")
 	row.note("The number comes from the ref AT BUILD TIME: a vX.Y.Z tag or a release/X.Y.Z branch")
 	row.note("gives it and anything else gives 'dev', so a branch cut after the last build still")
@@ -235,7 +235,7 @@ function preflightUsage() returns StringArray
 end 'preflightUsage'
 
 function runPreflight(args StringArray, root String, host ReleaseHost, tokenSet bool, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
-	let noFlag = Option.none as Option with String
+	let noFlag = SuppliedText.omitted
 	match versionLine(args, flag: noFlag, missing: "release: pass the version about to be tagged, e.g. release preflight 0.2.2") 'request'
 		help then return saidUsage(preflightUsage(), terminal: terminal)
 		refused(message) then return refusedArguments(message, terminal: terminal)
@@ -266,6 +266,6 @@ function preflight(root String, host ReleaseHost, tokenSet bool, version Release
 end 'preflight'
 
 function preflightVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
-	let tokenSet = environmentOption(preflightTokenVariable).isSome()
+	let tokenSet = hasEnvironmentText(preflightTokenVariable)
 	return runPreflight(args, root: runRoot, host: liveHost(), tokenSet: tokenSet, processes: doors.processes, terminal: doors.terminal)
 end 'preflightVerb'

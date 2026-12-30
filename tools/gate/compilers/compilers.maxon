@@ -228,38 +228,43 @@ function placeSeed(partial String, to String, record String) throws sys.Failure
 	let place = try sys.directoryOf(to)
 	let aside = try setAside(place)
 	let seed = match aside 'aside'
-		some(held) gives held.clone() if (try installedWhole(FilePath.joinedSpelling(held, name: try sys.baseName(to)), record: record)) else partial.clone()
-		none gives partial.clone()
+		moved(held) gives held.clone() if (try installedWhole(FilePath.joinedSpelling(held, name: try sys.baseName(to)), record: record)) else partial.clone()
+		vacant gives partial.clone()
 	end 'aside'
 	try renamed(seed, to: place) otherwise (error) 'refused'
 		if not (try installedWhole(to, record: record)) 'unplaced'
 			match aside 'back'
-				some(held) then try renamed(held, to: place) otherwise ignore
-				none then break
+				moved(held) then try renamed(held, to: place) otherwise ignore
+				vacant then break
 			end 'back'
 			throw error
 		end 'unplaced'
 	end 'refused'
 	match aside 'left'
-		some(held) then _ = try removedSeed(held)
-		none then break
+		moved(held) then _ = try removedSeed(held)
+		vacant then break
 	end 'left'
 end 'placeSeed'
 
+union Placement
+	vacant
+	moved(path String)
+end 'Placement'
+
 // setAside renames what has the name of a seed's directory, a link as itself, to a new name beside it that the sweep takes, and
-// gives that name, none where nothing has the name. It throws where Windows refuses the rename, as for a directory that a
+// gives that name, vacant where nothing has the name. It throws where Windows refuses the rename, as for a directory that a
 // program stands in.
-function setAside(path String) returns Option with String throws sys.Failure
+function setAside(path String) returns Placement throws sys.Failure
 	let from = try sys.pathOf(path)
 	// A name that nothing has: a rename onto a directory that is there is refused by Windows.
 	let aside = try sys.temporaryDirectoryIn(try sys.directoryOf(path), prefix: "{try sys.baseName(path)}{replacedMarker}")
 	sys.removeTree(aside)
 	let into = try sys.pathOf(aside)
 	try File.rename(from, to: into) otherwise (e) 'kept'
-		if e == FileRenameError.notFound then return Option.none
+		if e == FileRenameError.notFound then return Placement.vacant
 		throw sys.fail("cannot rename {path} aside ({e.name}): a program may stand in it or hold a file of it open")
 	end 'kept'
-	return Option.some(aside)
+	return Placement.moved(aside)
 end 'setAside'
 
 // renamed renames the directory of a seed to the name, which the system refuses where a seed has it.
@@ -301,10 +306,13 @@ type SeedStaging
 
 	// state is what stands in the place, for a message.
 	function state() returns String throws sys.Failure
-		return match try missingPart(compiler) 'missing'
-			some(part) gives part.clone()
-			none gives "{compiler} is {try recordText(compiler)}"
+		try requireParts(compiler) otherwise (error) 'missing'
+			match consumes error 'part'
+				missing(message) then return message
+				failed(cause) then throw cause
+			end 'part'
 		end 'missing'
+		return "{compiler} is {try recordText(compiler)}"
 	end 'state'
 end 'SeedStaging'
 
@@ -364,21 +372,37 @@ end 'readPin'
 // installedWhole is whether the seed whose compiler is at path is installed whole: the compiler and the runtime/ and stdlib/ beside it
 // are there, and its record is the line "<release tag> <target>" that is given, as fetch-seed.sh writes it.
 function installedWhole(path String, record String) returns bool throws sys.Failure
-	if (try missingPart(path)).isSome() then return false
+	try requireParts(path) otherwise (error) 'missing'
+		match consumes error 'part'
+			missing then return false
+			failed(cause) then throw cause
+		end 'part'
+	end 'missing'
 	// A fetch may rename the seed away at any time.
 	let text = try sys.readText("{path}{hosts.seedRecordSuffix}") otherwise return false
 	return text == record or text == "{record}\n" or text == "{record}\r\n"
 end 'installedWhole'
 
-// missingPart is what of the seed at the compiler's path is not there, none where the compiler and its library all are.
-function missingPart(path String) returns Option with String throws sys.Failure
-	if not File.exists(try sys.pathOf(path)) then return Option.some("{path} is missing")
-	let directory = try sys.directoryOf(path)
+union Incomplete implements Error
+	missing(message String)
+	failed(cause sys.Failure)
+end 'Incomplete'
+
+function requireParts(path String) throws Incomplete
+	let at = try sys.pathOf(path) otherwise (cause) 'failed'
+		throw Incomplete.failed(cause)
+	end 'failed'
+	if not File.exists(at) then throw Incomplete.missing("{path} is missing")
+	let directory = try sys.directoryOf(path) otherwise (cause) 'failed'
+		throw Incomplete.failed(cause)
+	end 'failed'
 	for library in libraryTrees() 'libraries'
-		if not Directory.isDirectory(try sys.pathOf(FilePath.joinedSpelling(directory, name: library))) then return Option.some("{path} has no {library}/ beside it")
+		let part = try sys.pathOf(FilePath.joinedSpelling(directory, name: library)) otherwise (cause) 'failed'
+			throw Incomplete.failed(cause)
+		end 'failed'
+		if not Directory.isDirectory(part) then throw Incomplete.missing("{path} has no {library}/ beside it")
 	end 'libraries'
-	return Option.none
-end 'missingPart'
+end 'requireParts'
 
 // recordText is what the record of the seed at seedPath says, for a message.
 function recordText(seedPath String) returns String throws sys.Failure
@@ -437,25 +461,25 @@ export function libraryTrees() returns StringArray
 end 'libraryTrees'
 
 // madeOf is what the compiler at the path, which is absolute, was made of, where it is the tree's own of the repository at root and
-// stamped: its stamp but for the line of the version's defines, which name HEAD's commit and date. None for another compiler or one
+// stamped: its stamp but for the line of the version's defines, which name HEAD's commit and date. Rerun for another compiler or one
 // with no stamp.
-export function madeOf(root String, compiler String) returns Option with String throws sys.Failure
-	if compiler != try sys.absolute(root, path: compilerPath()) then return Option.none
+export function madeOf(root String, compiler String) returns stamp.Reuse throws sys.Failure
+	if compiler != try sys.absolute(root, path: compilerPath()) then return stamp.Reuse.rerun
 	let stampPath = sys.inRoot(root, path: compilerStampPath())
-	if not File.exists(try sys.pathOf(stampPath)) then return Option.none
+	if not File.exists(try sys.pathOf(stampPath)) then return stamp.Reuse.rerun
 	var kept = StringArray.create(0)
 	for line in (try sys.readText(stampPath)).split("\n") 'lines'
 		if not line.startsWith(definesStampPrefix) then kept.push(line.clone())
 	end 'lines'
-	return Option.some(kept.joined(separator: "\n"))
+	return stamp.Reuse.keyed(kept.joined(separator: "\n"))
 end 'madeOf'
 
-// stampedLibrary is the digest of the library that the stamp's compiler was built against, or none in a stamp that names none.
-function stampedLibrary(stamp String) returns Option with String
+// stampedLibrary is the digest of the library that the stamp's compiler was built against.
+function stampedLibrary(stamp String) returns String throws Miss
 	for line in stamp.split("\n") 'lines'
-		if line.startsWith(libraryStampPrefix) then return Option.some(line.sliceBytes(libraryStampPrefix.byteLength(), endPos: line.byteLength()).trim().clone())
+		if line.startsWith(libraryStampPrefix) then return line.sliceBytes(libraryStampPrefix.byteLength(), endPos: line.byteLength()).trim().clone()
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'stampedLibrary'
 
 // sourceTrees are the trees of the repository's Maxon source: the compiler's, the tools' and the applications'.
@@ -514,12 +538,17 @@ type Figure
 	end 'keep'
 end 'Figure'
 
+union Measurement
+	untimed
+	timed(figure Figure)
+end 'Measurement'
+
 // stampBuilt ends a build that made the compiler of the repository at root. The figure of a build that took one is recorded before
 // the stamp is written: one that cannot be written then leaves no stamp, so the next command builds again and fails again.
-function stampBuilt(root String, stamp String, consumes figure Option with Figure) throws sys.Failure
+function stampBuilt(root String, stamp String, consumes figure Measurement) throws sys.Failure
 	match consumes figure 'figure'
-		some(taken) then try taken.keep(root)
-		none then break
+		timed(taken) then try taken.keep(root)
+		untimed then break
 	end 'figure'
 	try sys.writeText(sys.inRoot(root, path: compilerStampPath()), text: stamp)
 end 'stampBuilt'
@@ -559,10 +588,9 @@ export type Builder
 	function canBuildLocally() returns bool throws sys.Failure
 		let stampPath = sys.inRoot(root, path: compilerStampPath())
 		if not (try self.hasCompiler()) or not File.exists(try sys.pathOf(stampPath)) then return false
-		return match stampedLibrary(try sys.readText(stampPath)) 'library'
-			some(digest) gives digest == try self.libraryDigest()
-			none gives false
-		end 'library'
+		let text = try sys.readText(stampPath)
+		let digest = try stampedLibrary(text) otherwise return false
+		return digest == try self.libraryDigest()
 	end 'canBuildLocally'
 
 	// buildLocal has the compiler that is there build the next one in its place, and is whether it did. A build it refuses leaves it
@@ -602,10 +630,10 @@ export type Builder
 		try self.buildBySeed(try seedFor(root, tree: repositoryTree, table: table), path: c1)
 		// Only C1's build writes the compiler, so sources that the seed refuses leave the one that is there with its stamp.
 		sys.remove(sys.inRoot(root, path: compilerStampPath()))
-		var figure = Option.none as Option with Figure
+		var figure = Measurement.untimed
 		match consumes recording 'recording'
-			some(taking) then figure = Option.some(try self.timedForRecord(c1Program, path: compiler, recording: taking))
-			none then printError(try succeededBuild(root, env: sys.noEnvironment(), compiler: c1Program, args: try self.selfBuildArgs(c1Program, path: compiler, extra: StringArray.create(0)), what: "gate: C1's build of {compiler}"))
+			started(taking) then figure = Measurement.timed(try self.timedForRecord(c1Program, path: compiler, recording: taking))
+			skipped then printError(try succeededBuild(root, env: sys.noEnvironment(), compiler: c1Program, args: try self.selfBuildArgs(c1Program, path: compiler, extra: StringArray.create(0)), what: "gate: C1's build of {compiler}"))
 		end 'recording'
 		sys.remove(c1Program)
 		// The sources are read again: a change while the build ran leaves the compiler with no stamp, so it is built again.
@@ -752,9 +780,8 @@ let releaseBranchPrefix = "release/"
 // a tree with no repository, a value keeps the source's default.
 function versionDefines(root String) returns StringArray
 	var defines = StringArray.create(0)
-	match releaseVersion(root) 'version'
-		some(v) then defines.push("--define={versionDefineName}={v}")
-		none then break
+	if let v = try releaseVersion(root) 'version'
+		defines.push("--define={versionDefineName}={v}")
 	end 'version'
 	try defines.push("--define={commitDefineName}={try sys.gitOutput(root, args: ["rev-parse", "--short", "HEAD"])}") otherwise ignore
 	try defines.push("--define={commitDateDefineName}={try sys.gitOutput(root, args: ["log", "-1", "--format=%cd", "--date=short"])}") otherwise ignore
@@ -766,27 +793,18 @@ export function pinnedSeedRelease(root String) returns String throws sys.Failure
 	return (try sys.readText(sys.inRoot(root, path: seedPinFile))).trim().clone()
 end 'pinnedSeedRelease'
 
-// releaseVersion is the version that HEAD is a release of, or none: its tag `v<version>`, asked first because CI builds a tag on a
+// releaseVersion is the version that HEAD is a release of: its tag `v<version>`, asked first because CI builds a tag on a
 // detached HEAD, or its branch `release/<version>`.
-function releaseVersion(root String) returns Option with String
-	let tag = try Option.some(try sys.gitOutput(root, args: ["describe", "--exact-match", "--tags"])) otherwise Option.none
-	let tagged = match tag 'tag'
-		some(t) gives cutPrefixOption(t, prefix: releaseTagPrefix)
-		none gives Option.none as Option with String
+function releaseVersion(root String) returns String throws Miss
+	if let version = try versionFrom(root, args: ["describe", "--exact-match", "--tags"], prefix: releaseTagPrefix) 'tag'
+		return version
 	end 'tag'
-	match consumes tagged 'version'
-		some(v) then return Option.some(v)
-		none then break
-	end 'version'
-	let branch = try Option.some(try sys.gitOutput(root, args: ["rev-parse", "--abbrev-ref", "HEAD"])) otherwise Option.none
-	return match branch 'branch'
-		some(b) gives cutPrefixOption(b, prefix: releaseBranchPrefix)
-		none gives Option.none
-	end 'branch'
+	return try versionFrom(root, args: ["rev-parse", "--abbrev-ref", "HEAD"], prefix: releaseBranchPrefix)
 end 'releaseVersion'
 
-function cutPrefixOption(text String, prefix String) returns Option with String
-	let stripped = try text.cutPrefix(prefix) otherwise return Option.none
-	if stripped == "" then return Option.none
-	return Option.some(stripped.clone())
-end 'cutPrefixOption'
+function versionFrom(root String, args StringArray, prefix String) returns String throws Miss
+	let text = try sys.gitOutput(root, args: args) otherwise throw Miss.notFound
+	let stripped = try text.cutPrefix(prefix) otherwise throw Miss.notFound
+	if stripped == "" then throw Miss.notFound
+	return stripped.clone()
+end 'versionFrom'

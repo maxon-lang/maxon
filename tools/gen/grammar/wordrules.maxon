@@ -42,11 +42,7 @@ function takeWordRules(mutates g Grammar) returns WordRules throws Problem
 	end 'splices'
 	for r in 0 upto g.rules.count() 'references'
 		for id in elemsUnder(g, alts: g.rule(r).alts) 'elems'
-			var referenced as Count
-			match wordRuleAt(g, elem: id, rules: found) 'referenced'
-				some(at) then referenced = at
-				none then continue 'elems'
-			end 'referenced'
+			let referenced = try wordRuleAt(g, elem: id, rules: found) otherwise continue 'elems'
 			let alts = wordAlts(g, rules: found, at: referenced)
 			readAsGroup(g, elem: id, alts: alts)
 		end 'elems'
@@ -66,14 +62,10 @@ function referredNames(g Grammar) returns Names
 end 'referredNames'
 
 function isWordRule(g Grammar, rule Count) returns bool
-	if g.rule(rule).alts.count() < 2 or g.rule(rule).returned.isSome() or g.rule(rule).builds.isSome() then return false
+	if g.rule(rule).alts.count() < 2 or g.rule(rule).returned.isWritten() or g.rule(rule).builds.isWritten() then return false
 	for a in g.rule(rule).alts 'alts'
-		if g.alt(a).label.isSome() then return false
-		var sole as Count
-		match g.soleElem(a) 'sole'
-			some(e) then sole = e
-			none then return false
-		end 'sole'
+		if g.alt(a).label.isWritten() then return false
+		let sole = try g.soleElem(a) otherwise return false
 		if not g.elem(sole).isBare() then return false
 		if g.elem(sole).kind() != ElemKind.literal and g.elem(sole).kind() != ElemKind.token then return false
 	end 'alts'
@@ -81,13 +73,13 @@ function isWordRule(g Grammar, rule Count) returns bool
 end 'isWordRule'
 
 // wordRuleAt is the index of the word rule that the element refers to, where it refers to one.
-function wordRuleAt(g Grammar, elem Count, rules WordRules) returns Option with Count
-	if g.elem(elem).kind() != ElemKind.rule then return Option.none
+function wordRuleAt(g Grammar, elem Count, rules WordRules) returns Count throws Miss
+	if g.elem(elem).kind() != ElemKind.rule then throw Miss.notFound
 	let name = g.elem(elem).text()
 	for (i, rule) in rules.enumerated() 'rules'
-		if rule.name == name then return Option.some(i as Count)
+		if rule.name == name then return i as Count
 	end 'rules'
-	return Option.none
+	throw Miss.notFound
 end 'wordRuleAt'
 
 function readAsGroup(mutates g Grammar, elem Count, consumes alts Ids)
@@ -111,21 +103,18 @@ end 'wordAlts'
 function spliceWords(mutates g Grammar, group Count, rules WordRules)
 	var alts = Ids.create(0)
 	for a in g.elem(group).alts() 'alts'
-		match splicedRule(g, alt: a, rules: rules) 'word'
-			some(at) then alts.append(wordAlts(g, rules: rules, at: at))
-			none then alts.push(a)
-		end 'word'
+		if let at = try splicedRule(g, alt: a, rules: rules) 'word'
+			alts.append(wordAlts(g, rules: rules, at: at))
+		end 'word' else 'none'
+			alts.push(a)
+		end 'none'
 	end 'alts'
 	readAsGroup(g, elem: group, alts: alts)
 end 'spliceWords'
 
 // splicedRule is the word rule that the alternative is a bare reference to, where it is one.
-function splicedRule(g Grammar, alt Count, rules WordRules) returns Option with Count
-	var sole as Count
-	match g.soleElem(alt) 'sole'
-		some(e) then sole = e
-		none then return Option.none
-	end 'sole'
-	if not g.elem(sole).isBare() then return Option.none
-	return wordRuleAt(g, elem: sole, rules: rules)
+function splicedRule(g Grammar, alt Count, rules WordRules) returns Count throws Miss
+	let sole = try g.soleElem(alt) otherwise throw Miss.notFound
+	if not g.elem(sole).isBare() then throw Miss.notFound
+	return try wordRuleAt(g, elem: sole, rules: rules)
 end 'splicedRule'

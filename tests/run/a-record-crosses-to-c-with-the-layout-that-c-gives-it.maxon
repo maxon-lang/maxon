@@ -1,6 +1,6 @@
 // A record with records and fixed arrays inside it crosses field by field at the offsets that a C compiler gives it, read as bytes by the
 // memory functions of C: a narrow field between two wide ones, bools of one byte, floats of four, and zeros in the padding. The same bytes
-// give the record back. A text of a record is the address of the text ending with a zero byte, and the none of an Option is null, which
+// give the record back. A text of a record is the address of the text ending with a zero byte, and the null of a ForeignMaybeNull is null, which
 // printf reads on Windows; elsewhere writev reads the texts, and memcpy the words that hold their addresses.
 // with: foreigners
 // with: c_rows
@@ -19,16 +19,26 @@ typealias Letters = Array with CUint8
 
 let rowBytes = 56
 
+// Companion is the second text of a record, where it has one.
+union Companion
+	alone
+	named(text String)
+end 'Companion'
+
 // Printed is what printf reads for the format of the case: on Win64 its list of arguments is an array of words. Elsewhere it is a record
 // of two texts between two numbers.
 type Printed
 	export var number as CInt64
 	export var name as String
-	export var other as Option with String
+	export var other as ForeignMaybeNull with String
 	export var amount as CDouble
 
-	static function of(name String, other Option with String) returns Self
-		return Self{number: 7, name: name.clone(), other: other.clone(), amount: 2.5}
+	static function of(name String, other Companion) returns Self
+		let second = match other 'other'
+			named(text) gives ForeignMaybeNull.value(text.clone())
+			alone gives ForeignMaybeNull.null
+		end 'other'
+		return Self{number: 7, name: name.clone(), other: second, amount: 2.5}
 	end 'of'
 end 'Printed'
 
@@ -53,7 +63,7 @@ end 'Writes'
 		foreign function _vsnprintf(mutates to Letters, size CSize, format String, arguments Printed) returns CInt
 	end 'Prints'
 
-	function printed(mutates c Prints, name String, other Option with String) returns String throws ForeignError
+	function printed(mutates c Prints, name String, other Companion) returns String throws ForeignError
 		var buffer = Letters.create(64)
 		let length = try c._vsnprintf(buffer, size: 64, format: "%I64d <%s> <%s> %.2f", arguments: Printed.of(name, other: other))
 		var bytes = ByteArray.create(0)
@@ -73,17 +83,21 @@ end 'Writes'
 	type Texts
 		export var name as String
 		export var nameBytes as CSize
-		export var other as Option with String
+		export var other as ForeignMaybeNull with String
 		export var otherBytes as CSize
 
-		static function of(name String, other Option with String) returns Self
+		static function of(name String, other Companion) returns Self
 			// Each text is written with the zero byte that ends it.
 			let otherBytes = match other 'other'
-				some(text) gives text.byteLength() + 1
-				none gives 0
+				named(text) gives text.byteLength() + 1
+				alone gives 0
 			end 'other'
 			let nameBytes = name.byteLength() + 1
-			return Self{name: name.clone(), nameBytes: nameBytes as CSize, other: other.clone(), otherBytes: otherBytes as CSize}
+			let second = match other 'other'
+				named(text) gives ForeignMaybeNull.value(text.clone())
+				alone gives ForeignMaybeNull.null
+			end 'other'
+			return Self{name: name.clone(), nameBytes: nameBytes as CSize, other: second, otherBytes: otherBytes as CSize}
 		end 'of'
 	end 'Texts'
 
@@ -109,7 +123,7 @@ end 'Writes'
 
 	// printed is the bytes that writev reads at the addresses of the texts, each zero byte shown as a point, and whether the word of
 	// the second text of Printed is null.
-	function printed(mutates c Prints, name String, other Option with String) returns String throws ForeignError
+	function printed(mutates c Prints, name String, other Companion) returns String throws ForeignError
 		var ends as Ends
 		if (try c.pipe(ends)) != 0 then panic("C made no pipe")
 		let written = try c.writev(ends.writing, texts: Texts.of(name, other: other), count: 2)
@@ -154,11 +168,11 @@ function writes(mutates c Writes, mutates bytes Letters) throws ForeignError
 end 'writes'
 
 function prints(mutates c Prints) throws ForeignError
-	let one = try printed(c, name: "Ada", other: Option.none)
+	let one = try printed(c, name: "Ada", other: Companion.alone)
 	print("with a text and none: {asExpected(one, expected: textAndNone, word: "as C reads it")}\n")
-	let two = try printed(c, name: "Ada", other: Option.some("Lovelace"))
+	let two = try printed(c, name: "Ada", other: Companion.named("Lovelace"))
 	print("with two texts: {asExpected(two, expected: twoTexts, word: "as C reads it")}\n")
-	let empty = try printed(c, name: "", other: Option.none)
+	let empty = try printed(c, name: "", other: Companion.alone)
 	print("the text of an empty one: {asExpected(empty, expected: emptyText, word: "as C reads it")}\n")
 end 'prints'
 

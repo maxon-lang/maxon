@@ -35,14 +35,14 @@ end 'a stop shows the line it stopped on for each kind of root a program is buil
 
 let LibraryStopCaseDirName = "cli-debug-a-stop-in-a-file-of-the-library-shows-its-source"
 
-let LibraryStopProgramSource = "function main() returns ExitCode\n\tlet held = Option.some(CommandLine.args().count())\n\tif held.isSome() then print(\"held\\n\")\n\treturn 0\nend 'main'\n"
+let LibraryStopProgramSource = "function main() returns ExitCode\n\tlet held = CommandLine.args().joined(separator: \" \")\n\tif held.compare(held.clone()) == Ordering.equalTo then print(\"held\\n\")\n\treturn 0\nend 'main'\n"
 
-let LibraryStopFile = "stdlib/core/Option.maxon"
+let LibraryStopFile = "stdlib/core/String.maxon"
 
-let LibraryStopDeclaration = "public function isSome() returns bool"
+let LibraryStopDeclaration = "public function compare(other String) returns Ordering"
 
 // The sidecar names a file of the library from the library's directory, and the debugger reads it from the library of the
-// compiler that runs it: a stop in the library's isSome shows the first line of its body.
+// compiler that runs it: a stop in the library's compare shows the first line of its body.
 test 'a stop in a file of the library shows the line it stopped on'
 	if not (try harness.sessionsRun()) then return
 	let library = try File.readText(harness.checkoutFile(LibraryStopFile)) otherwise panic("the gate could not run — could not read {LibraryStopFile}")
@@ -54,10 +54,10 @@ test 'a stop in a file of the library shows the line it stopped on'
 	if declared >= rows.count() then panic("the gate could not run — {LibraryStopFile} declares no `{LibraryStopDeclaration}`")
 	let line = declared + 2
 	let executable = harness.debuggeeIn(LibraryStopCaseDirName, source: LibraryStopProgramSource)
-	let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break Option.maxon:{line};run;quit", executable.path.clone()].clone(), staged: harness.testScratchDir())
+	let shown = "\{\"line\":{line},\"text\":{harness.quotedText(rows.get(line - 1))},\"current\":true\}"
+	let ran = sourceStop(executable, arguments: StringArray.create(0), commands: "--commands=break String.maxon:{line};run;quit")
 	harness.discardStagedDir(harness.testScratchDir().join(LibraryStopCaseDirName))
 	try Expect.isTrue(ran.succeeded(), message: "the session {ran.status.description()}: {ran.stdout}{ran.stderr}")
-	let shown = "\{\"line\":{line},\"text\":{harness.quotedText(rows.get(line - 1))},\"current\":true\}"
 	try Expect.isTrue(ran.stdout.contains(shown), message: "the stop in {LibraryStopFile} shows its line, {shown}: {ran.stdout}")
 end 'a stop in a file of the library shows the line it stopped on'
 
@@ -69,15 +69,17 @@ function builtFrom(caseDir FilePath, staged FilePath, root String, name String) 
 	return executable
 end 'builtFrom'
 
-// requireStopShowsSource fails unless a session that breaks on the line of counted that reads the arguments stops there once and
-// shows that line as its current one.
-function requireStopShowsSource(form String, executable FilePath, arguments StringArray) throws TestFailure
-	var words = [harness.DebugCommandName, "--batch", RootFormsCommands, executable.path.clone()].clone()
+function sourceStop(executable FilePath, arguments StringArray, commands String) returns MxCollectedOutput
+	var words = [harness.DebugCommandName, "--batch", commands.clone(), executable.path.clone()].clone()
 	if arguments.count() > 0 'arguments'
 		words.push("--")
 		words.append(arguments.clone())
 	end 'arguments'
-	let ran = harness.spawnCompiler(words, staged: harness.testScratchDir())
+	return harness.spawnCompiler(words, staged: harness.testScratchDir())
+end 'sourceStop'
+
+function requireStopShowsSource(form String, executable FilePath, arguments StringArray) throws TestFailure
+	let ran = sourceStop(executable, arguments: arguments, commands: RootFormsCommands)
 	try Expect.isTrue(ran.succeeded(), message: "the session of {form} {ran.status.description()}: {ran.stdout}{ran.stderr}")
 	try Expect.equal(ran.stdout.split("\"reason\":\"breakpoint\"").count(), expected: 2, message: "the program built from {form} stopped at the breakpoint once: {ran.stdout}")
 	try Expect.isTrue(ran.stdout.contains(RootFormsStopLine), message: "the stop of the program built from {form} shows its line: {ran.stdout}")

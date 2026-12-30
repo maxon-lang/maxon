@@ -59,12 +59,12 @@ end 'isInTests'
 
 // firstBuiltFile is the place of the first file of the module, in the order the files lie, that has text and that every
 // compile of the module reads: one that is no file of tests. A module whose text is all of tests has none.
-export function firstBuiltFile(m Module) returns Option with Count
+export function firstBuiltFile(m Module) returns Count throws Miss
 	for i in 0 upto m.files.count() 'files'
 		let file = m.fileAt(i)
-		if file.endOff > file.start and not endsWithMaxtest(file.path) then return Option.some(i)
+		if file.endOff > file.start and not endsWithMaxtest(file.path) then return i
 	end 'files'
-	return Option.none
+	throw Miss.notFound
 end 'firstBuiltFile'
 
 // editAtEndOfFile is the edit that writes text after the last line of the file at the place file of the module, which has
@@ -465,8 +465,8 @@ end 'headOf'
 // libraryClashes is whether more than one module of the library ends its path with the name leaf.
 function libraryClashes(p Project, leaf String) returns bool
 	return match p.library 'root'
-		some(root) gives p.moduleAt(modIndex(root)).leaves.clashes(leaf)
-		none gives false
+		loaded(root) gives p.moduleAt(modIndex(root)).leaves.clashes(leaf)
+		absent gives false
 	end 'root'
 end 'libraryClashes'
 
@@ -566,10 +566,8 @@ function qualifyHint(p Project, e diag.CompileError) returns String
 			if isVisibleFrom(p, v: levelOf(candidate, name: e.unqualified), owner: candidate.id, from: e.site.module) 'reached'
 				spellings.push("'{qualifierOf(p, m: candidate)}.{e.unqualified}'")
 			end 'reached' else 'kept'
-				match consumes notVisible(p, name: e.unqualified, v: levelOf(candidate, name: e.unqualified), owner: candidate.id, from: e.site.module) 'told'
-					some(why) then hidden.push(why)
-					none then continue 'each'
-				end 'told'
+				let why = try notVisible(p, name: e.unqualified, v: levelOf(candidate, name: e.unqualified), owner: candidate.id, from: e.site.module) otherwise continue 'each'
+				hidden.push(why)
 			end 'kept'
 		end 'declared'
 	end 'each'
@@ -585,33 +583,45 @@ function qualifyHint(p Project, e diag.CompileError) returns String
 	return hint
 end 'qualifyHint'
 
-// hiddenElsewhere is why a bare name that an error did not find cannot name what the other modules of the program declare
-// under it, when each such declaration is one that its visibility keeps from the module of the error, or none when another
-// module declares none or one that the module could name qualified. That module names it from where the name is written,
-// as maxon refuses a declaration that its visibility does not reach (E3008).
-export function hiddenElsewhere(p Project, e diag.CompileError) returns Option with String
+// E3008 can name the declaration only if exactly one module hides it and no other module makes it accessible.
+function hiddenElsewhere(p Project, e diag.CompileError) returns String throws Miss
+	var owner as diag.ModuleID
+	var visibility as Visibility
+	if not findHider(p, e: e, owner: owner, visibility: visibility) then throw Miss.notFound
+	return try notVisible(p, name: e.unqualified, v: visibility, owner: owner, from: e.site.module) otherwise panic("ast: the hidden name is concealed")
+end 'hiddenElsewhere'
+
+export function isHiddenElsewhere(p Project, e diag.CompileError) returns bool
+	var owner as diag.ModuleID
+	var visibility as Visibility
+	return findHider(p, e: e, owner: owner, visibility: visibility)
+end 'isHiddenElsewhere'
+
+function findHider(p Project, e diag.CompileError, sets owner diag.ModuleID, sets visibility Visibility) returns bool
+	owner = e.site.module
+	visibility = Visibility.unexported
 	let m = e.site.module
 	if e.unqualified == "" or m == diag.stdlibID or modIndex(m) >= p.moduleCount() or p.moduleAt(modIndex(m)).tier.isLibrary 'notProgram'
-		return Option.none
+		return false
 	end 'notProgram'
 	let from = modIndex(m)
-	var why = ""
-	var hiders = 0 as Count
+	var found = false
 	for i in 0 upto p.moduleCount() 'each'
 		if i == from or p.moduleAt(i).tier.isLibrary then continue 'each'
 		if not p.moduleAt(i).names.has(e.unqualified) then continue 'each'
 		let level = levelOf(p.moduleAt(i), name: e.unqualified)
 		if isConcealed(p, v: level, owner: p.moduleAt(i).id, from: m) then continue 'each'
 		if declaresConstant(p.moduleAt(i), name: e.unqualified) or isVisible(level, owner: p.moduleAt(i).id, ownerPath: p.moduleAt(i).path, from: m, fromPath: p.moduleAt(from).path) 'reached'
-			return Option.none
+			return false
 		end 'reached'
-		hiders = hiders + 1
-		if hiders == 1 then why = notVisible(p, name: e.unqualified, v: level, owner: p.moduleAt(i).id, from: m).unwrap()
+		// A name that two modules keep to themselves is no one declaration's.
+		if found then return false
+		found = true
+		owner = p.moduleAt(i).id
+		visibility = level
 	end 'each'
-	// A name that two modules each keep to themselves is no one declaration's, so it stays unknown, as maxon finds no callee.
-	if hiders != 1 then return Option.none
-	return Option.some(why)
-end 'hiddenElsewhere'
+	return found
+end 'findHider'
 
 // declaresConstant is whether what the module declares under the name is a module-level 'let' or 'var', which maxon does not
 // find from where its visibility does not reach, so its bare name stays unknown there.
@@ -629,10 +639,9 @@ end 'levelOf'
 
 function locateError(p Project, mutates e diag.CompileError)
 	if e.located then return
-	let hidden = hiddenElsewhere(p, e: e)
-	if hidden.isSome() 'hidden'
+	if let hidden = try hiddenElsewhere(p, e: e) 'hidden'
 		e.code = diag.errNotExported
-		e.message = hidden.unwrap()
+		e.message = hidden
 		e.site.offset = e.unqualifiedAt
 		e.unqualified = ""
 	end 'hidden'

@@ -7,13 +7,13 @@ type WordMemory implements ProgramMemory
 		return WordMemory{base: base, bytes: wordBytesOf(words, width: wordBytes)}
 	end 'of'
 
-	function readSystem(address Count, count Count) returns Option with ByteArray
-		if address < base or plus(minus(address, by: base), by: count) > bytes.count() then return Option.none
+	function readSystem(address Count, count Count) returns ByteArray throws Miss
+		if address < base or plus(minus(address, by: base), by: count) > bytes.count() then throw Miss.notFound
 		var read = ByteArray.create(0)
 		for i in 0 upto count 'bytes'
 			read.push(try bytes.get(plus(minus(address, by: base), by: i)) otherwise panic("WordMemory: a byte past its words"))
 		end 'bytes'
-		return Option.some(read)
+		return read
 	end 'readSystem'
 end 'WordMemory'
 
@@ -45,9 +45,8 @@ function registersOf(arch ast.TargetArch, pc Count, sp Count, fp Count, lr Count
 	end 'general'
 	setRegister(general, number: target.stackPointerNumber(arch), value: sp)
 	setRegister(general, number: target.framePointerNumber(arch), value: fp)
-	match consumes target.linkRegisterNumber(arch) 'link'
-		some(number) then setRegister(general, number: number, value: lr)
-		none then break
+	if let number = try target.linkRegisterNumber(arch) 'link'
+		setRegister(general, number: number, value: lr)
 	end 'link'
 	var vectors = project.CountList.create(0)
 	while plus(general.count(), by: vectors.count()) < target.registerFileSize(arch) 'vectors'
@@ -60,9 +59,7 @@ function setRegister(mutates general project.CountList, number Count, value Coun
 	try general.set(number, value: value) otherwise panic("register {number} past the general registers")
 end 'setRegister'
 
-function expectReturn(got Option with Return, address Count, sp Count, fp Count, what String)
-	if not got.isSome() then panic("{what}: no return")
-	let r = got.clone().unwrap()
+function expectReturn(r Return, address Count, sp Count, fp Count, what String)
 	if r.address != address or r.sp != sp or r.fp != fp then panic("{what}: the return is {hexWord(r.address)} sp {hexWord(r.sp)} fp {hexWord(r.fp)}, not {hexWord(address)} sp {hexWord(sp)} fp {hexWord(fp)}")
 end 'expectReturn'
 
@@ -126,8 +123,9 @@ test 'vzeroupper, which has no operand, ends where the instruction after it star
 	let leaf = try Hex.decode("c5f8775bc3") otherwise panic("the leaf's code is no hexadecimal")
 	for (at, length) in [3, 1, 1].enumerated() 'instructions'
 		let starts = [0, 3, 4] as project.CountList
-		let found = x64Length(leaf, at: starts.get(at))
-		if not found.isSome() or found.unwrap() != length then panic("the instruction {at} of the leaf is not {length} bytes")
+		let start = try starts.get(at) otherwise panic("the leaf has no start {at}")
+		let found = try x64Length(leaf, at: start) otherwise panic("the leaf has no instruction {at}")
+		if found != length then panic("the instruction {at} of the leaf is not {length} bytes")
 	end 'instructions'
 end 'vzeroupper, which has no operand, ends where the instruction after it starts'
 
@@ -154,49 +152,57 @@ function onNoStack(sp Count) returns StackPlace
 end 'onNoStack'
 
 // arm64Call is what callReturn makes of the instruction call at callPc, after which the link register holds link.
-function arm64Call(call Count, link Count, changed Option with ChangedReturn) returns Option with Return
+function arm64Call(call Count, link Count, changed ReturnChange) returns Return throws Miss
 	let before = Stepped.make(callPc, place: onNoStack(callerSp))
 	let after = registersOf(arm64Arch, pc: 0x3000, sp: callerSp, fp: callerFp, lr: link)
-	return callReturn(arm64Arch, before: before, after: after, place: onNoStack(callerSp), call: arm64Code([call]), memory: noMemory(), changed: changed)
+	return try callReturn(arm64Arch, before: before, after: after, place: onNoStack(callerSp), call: arm64Code([call]), memory: noMemory(), changed: changed)
 end 'arm64Call'
 
 // x64Call is what callReturn makes of an x64 instruction at callPc that left the stack pointer at sp, over a stack whose word
 // below callerSp is pushed.
-function x64Call(pushed Count, sp Count, changed Option with ChangedReturn) returns Option with Return
+function x64Call(pushed Count, sp Count, changed ReturnChange) returns Return throws Miss
 	let arch = ast.TargetArch.x64
 	let before = Stepped.make(callPc, place: onNoStack(callerSp))
 	let after = registersOf(arch, pc: 0x3000, sp: sp, fp: 0, lr: 0)
-	return callReturn(arch, before: before, after: after, place: onNoStack(sp), call: ByteArray.create(0), memory: WordMemory.of(callerSp - wordBytes, words: [pushed]), changed: changed)
+	return try callReturn(arch, before: before, after: after, place: onNoStack(sp), call: ByteArray.create(0), memory: WordMemory.of(callerSp - wordBytes, words: [pushed]), changed: changed)
 end 'x64Call'
 
 test 'a bl and a blr are calls that return past them in the link register, and nothing else is'
-	let unchanged = Option.none as Option with ChangedReturn
-	expectReturn(arm64Call(bl, link: callPc + 4, changed: unchanged), address: callPc + 4, sp: callerSp, fp: callerFp, what: "bl")
-	expectReturn(arm64Call(blrX8, link: callPc + 4, changed: unchanged), address: callPc + 4, sp: callerSp, fp: callerFp, what: "blr x8")
-	if arm64Call(addX0One, link: callPc + 4, changed: unchanged).isSome() then panic("an add is a call")
-	if arm64Call(bl, link: 0x5000, changed: unchanged).isSome() then panic("a bl that left another return is a call")
+	let unchanged = ReturnChange.unchanged
+	expectReturn(try arm64Call(bl, link: callPc + 4, changed: unchanged) otherwise panic("bl is no call"), address: callPc + 4, sp: callerSp, fp: callerFp, what: "bl")
+	expectReturn(try arm64Call(blrX8, link: callPc + 4, changed: unchanged) otherwise panic("blr x8 is no call"), address: callPc + 4, sp: callerSp, fp: callerFp, what: "blr x8")
+	if let back = try arm64Call(addX0One, link: callPc + 4, changed: ReturnChange.unchanged) 'accepted'
+		panic("an add is a call: {back.address}")
+	end 'accepted'
+	if let back = try arm64Call(bl, link: 0x5000, changed: ReturnChange.unchanged) 'accepted'
+		panic("a bl that left another return is a call: {back.address}")
+	end 'accepted'
 end 'a bl and a blr are calls that return past them in the link register, and nothing else is'
 
 test 'an x64 call pushes the return just past it'
-	let unchanged = Option.none as Option with ChangedReturn
-	expectReturn(x64Call(callPc + 5, sp: callerSp - wordBytes, changed: unchanged), address: callPc + 5, sp: callerSp, fp: 0, what: "call")
-	if x64Call(callPc + 5, sp: callerSp, changed: unchanged).isSome() then panic("an instruction that pushed nothing is a call")
+	let unchanged = ReturnChange.unchanged
+	expectReturn(try x64Call(callPc + 5, sp: callerSp - wordBytes, changed: unchanged) otherwise panic("call is no call"), address: callPc + 5, sp: callerSp, fp: 0, what: "call")
+	if let back = try x64Call(callPc + 5, sp: callerSp, changed: unchanged) 'accepted'
+		panic("an instruction that pushed nothing is a call: {back.address}")
+	end 'accepted'
 end 'an x64 call pushes the return just past it'
 
 test 'a stepped call whose return was changed before it is read returns where the call would have'
-	let changed = Option.some(ChangedReturn.make(returnStub, original: Option.some(callPc + 4)))
-	expectReturn(arm64Call(bl, link: returnStub, changed: changed), address: callPc + 4, sp: callerSp, fp: callerFp, what: "bl with a changed x30")
-	expectReturn(x64Call(returnStub, sp: callerSp - wordBytes, changed: changed), address: callPc + 4, sp: callerSp, fp: 0, what: "a call with a changed return")
-	let lost = Option.some(ChangedReturn.make(returnStub, original: Option.none))
-	if x64Call(returnStub, sp: callerSp - wordBytes, changed: lost).isSome() then panic("a changed return that nothing keeps is a call")
+	let changed = ReturnChange.kept(returnStub, original: callPc + 4)
+	expectReturn(try arm64Call(bl, link: returnStub, changed: changed) otherwise panic("a bl with a changed x30 is no call"), address: callPc + 4, sp: callerSp, fp: callerFp, what: "bl with a changed x30")
+	expectReturn(try x64Call(returnStub, sp: callerSp - wordBytes, changed: changed) otherwise panic("a call with a changed return is no call"), address: callPc + 4, sp: callerSp, fp: 0, what: "a call with a changed return")
+	let lost = ReturnChange.unread(returnStub)
+	if let back = try x64Call(returnStub, sp: callerSp - wordBytes, changed: lost) 'accepted'
+		panic("a changed return that nothing keeps is a call: {back.address}")
+	end 'accepted'
 end 'a stepped call whose return was changed before it is read returns where the call would have'
 
 // Where the cases of a changed return have rt.returnPreempt.
 let returnStub = 0x5000 as Count
 
 test 'an arm64 thread has returned from a frame only at its return address'
-	let back = Option.some(ReturnPoint.make(callPc + 4, place: onNoStack(callerSp)))
-	let at = Option.some(onNoStack(callerSp))
+	let back = ReturnPoint.make(callPc + 4, place: onNoStack(callerSp))
+	let at = onNoStack(callerSp)
 	if not hasReturned(arm64Arch, back: back, offset: callPc + 4, place: at.clone()) then panic("the return address is not the return")
 	if hasReturned(arm64Arch, back: back, offset: 0x3008, place: at.clone()) then panic("a frameless leaf returned before its return")
 	if not hasReturned(ast.TargetArch.x64, back: back, offset: 0x3008, place: at) then panic("x64's frame did not return when its stack pointer passed it")
@@ -205,11 +211,11 @@ end 'an arm64 thread has returned from a frame only at its return address'
 test 'a thread has returned from a frame only on that frame\'s stack, at or above its return'
 	let arch = ast.TargetArch.x64
 	let green = StackEnds.make(StackName.green(1), low: callerSp - 0x100, high: callerSp + 0x100)
-	let back = Option.some(ReturnPoint.make(callPc + 4, place: StackPlace.of(green, sp: callerSp)))
-	if not hasReturned(arch, back: back, offset: callPc + 4, place: Option.some(StackPlace.of(green, sp: callerSp + wordBytes))) then panic("a thread above the return has not returned")
-	if hasReturned(arch, back: back, offset: callPc + 4, place: Option.some(StackPlace.of(green, sp: callerSp - wordBytes))) then panic("a thread below the return has returned")
+	let back = ReturnPoint.make(callPc + 4, place: StackPlace.of(green, sp: callerSp))
+	if not hasReturned(arch, back: back, offset: callPc + 4, place: StackPlace.of(green, sp: callerSp + wordBytes)) then panic("a thread above the return has not returned")
+	if hasReturned(arch, back: back, offset: callPc + 4, place: StackPlace.of(green, sp: callerSp - wordBytes)) then panic("a thread below the return has returned")
 	let other = StackEnds.make(StackName.own(1), low: callerSp - 0x100, high: callerSp + 0x100)
-	if hasReturned(arch, back: back, offset: callPc + 4, place: Option.some(StackPlace.of(other, sp: callerSp + wordBytes))) then panic("a thread on another stack has returned")
+	if hasReturned(arch, back: back, offset: callPc + 4, place: StackPlace.of(other, sp: callerSp + wordBytes)) then panic("a thread on another stack has returned")
 end 'a thread has returned from a frame only on that frame\'s stack, at or above its return'
 
 // Arm64Function is a function's code as the cases write it, with the sidecar's offset of its body, its frame's size, and how far
@@ -261,31 +267,37 @@ function expectStands(f Arm64Function, stands Array with Stand)
 		let fp = f.record() if s.framed else callerFp
 		let link = returnPast if s.linked else otherLink
 		let address = returnPast if s.linked else linkAddress
-		let frame = PhysicalFrame.make(plus(0x3000, by: s.at), sp: minus(callerSp, by: s.fallen), fp: fp, link: Option.some(link), top: true)
-		expectReturn(topReturn(arm64Arch, memory: memory, frame: frame, code: f.code, at: s.at, prologue: f.prologue, frameSize: f.frameSize), address: address, sp: callerSp, fp: callerFp, what: s.what)
+		let frame = PhysicalFrame.make(plus(0x3000, by: s.at), sp: minus(callerSp, by: s.fallen), fp: fp, link: FrameLink.linked(link), top: true)
+		expectReturn(try topReturn(arm64Arch, memory: memory, frame: frame, code: f.code, at: s.at, prologue: f.prologue, frameSize: f.frameSize) otherwise panic("{s.what}: no return"), address: address, sp: callerSp, fp: callerFp, what: s.what)
 	end 'stands'
 end 'expectStands'
 
 // otherLink is what a frame's link register holds once its function called on: no return of the frame.
 let otherLink = 0x9999 as Count
 
+// KeptAt is where the frame of preempted code keeps a register, unkept for one that it does not.
+union KeptAt
+	unkept
+	above(bytes Count)
+end 'KeptAt'
+
 // expectPreempted holds where the register of a number of preempted code is to wanted bytes above the bottom of the stub's frame, none for one that
 // the frame does not keep.
-function expectPreempted(arch ast.TargetArch, bytes Count, number Count, wanted Option with Count)
+function expectPreempted(arch ast.TargetArch, bytes Count, number Count, wanted KeptAt)
 	let bottom = 0x4000 as Count
-	let got = match consumes preemptedPlace(arch, sp: plus(bottom, by: bytes), number: number) 'place'
-		some(at) gives "{minus(at, by: bottom)}"
-		none gives "nowhere"
-	end 'place'
-	let want = "{wanted.clone().unwrap()}" if wanted.isSome() else "nowhere"
+	let got = try "{minus(preemptedPlace(arch, sp: plus(bottom, by: bytes), number: number), by: bottom)}" otherwise "nowhere"
+	let want = match wanted 'wanted'
+		above(offset) gives "{offset}"
+		unkept gives "nowhere"
+	end 'wanted'
 	if got != want then panic("register {number} of preempted {ast.archName(arch)} code is at {got}, want {want}")
 end 'expectPreempted'
 
 test 'the registers of preempted code are in the frame of rt.asyncPreempt'
-	for (number, wanted) in [(3, Option.some(24 as Count)), (4, Option.none), (12, Option.some(80 as Count)), (22, Option.some(208 as Count))] 'x64'
+	for (number, wanted) in [(3, KeptAt.above(24)), (4, KeptAt.unkept), (12, KeptAt.above(80)), (22, KeptAt.above(208))] 'x64'
 		expectPreempted(ast.TargetArch.x64, bytes: target.asyncPreemptX64FrameBytes, number: number as Count, wanted: wanted)
 	end 'x64'
-	for (number, wanted) in [(19, Option.some(152 as Count)), (28, Option.none), (40, Option.none)] 'arm64'
+	for (number, wanted) in [(19, KeptAt.above(152)), (28, KeptAt.unkept), (40, KeptAt.unkept)] 'arm64'
 		expectPreempted(ast.TargetArch.arm64, bytes: target.asyncPreemptArm64FrameBytes, number: number as Count, wanted: wanted)
 	end 'arm64'
 end 'the registers of preempted code are in the frame of rt.asyncPreempt'
@@ -295,7 +307,10 @@ end 'the registers of preempted code are in the frame of rt.asyncPreempt'
 function expectSaves(saves RegisterSaves, wanted String, what String)
 	var got = StringArray.create(0)
 	for save in saves 'saves'
-		let place = signedText(save.place.clone().unwrap()) if save.place.isSome() else "nowhere"
+		let place = match save.place 'place'
+			untold gives "nowhere"
+			told(bytes) gives signedText(bytes)
+		end 'place'
 		got.push("{save.number}@{save.past}:{place}")
 	end 'saves'
 	if got.joined(separator: " ") != wanted then panic("{what} saves {got.joined(separator: " ")}, want {wanted}")
@@ -341,7 +356,7 @@ end 'an arm64 register is in the frame from its save to its load, and what the c
 
 // arm64KeptAt is where a function's code has a register of its caller's, whose frame record is at 0x1000: an address, or r for the register.
 function arm64KeptAt(code ByteArray, saves RegisterSaves, at Count, top bool, number Count) returns String
-	let frame = PhysicalFrame.make(0, sp: 0x1000, fp: 0x1000, link: Option.none, top: top)
+	let frame = PhysicalFrame.make(0, sp: 0x1000, fp: 0x1000, link: FrameLink.unlinked, top: top)
 	return match savedRegister(arm64Arch, frame: frame, saves: saves, code: code, at: at, callerSp: 0x1040, record: 0x1000, number: number) 'saved'
 		kept(address) gives hexWord(address)
 		inRegister gives "r"
@@ -384,7 +399,7 @@ test 'an x64 vector register is in its register until its save, and in the frame
 	let code = hexCode("554889e54883ec200f1175e090")
 	let saves = x64RegisterSaves(code, prologue: 12)
 	for (at, wanted) in [(8, "in the register"), (12, "0xfd0")] 'stands'
-		let frame = PhysicalFrame.make(0, sp: 0xfd0, fp: 0xff0, link: Option.none, top: true)
+		let frame = PhysicalFrame.make(0, sp: 0xfd0, fp: 0xff0, link: FrameLink.unlinked, top: true)
 		expectKept(savedRegister(ast.TargetArch.x64, frame: frame, saves: saves, code: code, at: at as Count, callerSp: 0x1000, record: 0xff0, number: 22), wanted: wanted, what: "xmm6 at {at}")
 	end 'stands'
 end 'an x64 vector register is in its register until its save, and in the frame from there on'
@@ -400,13 +415,13 @@ end 'the code of a switch of stacks says where its record has each register that
 
 test 'the function that a call names lies as far from where it returns as the call says'
 	// call -16 behind a nop, and call through rax; bl #-8 behind a nop, and blr x9
-	for (arch, code, at, wanted) in [(ast.TargetArch.x64, "90e8f0ffffff", 6, Option.some(-16)), (ast.TargetArch.x64, "90909090ffd0", 6, Option.none), (arm64Arch, "1f2003d5feffff97", 8, Option.some(-12)), (arm64Arch, "1f2003d520013fd6", 8, Option.none)] 'calls'
-		let got = match consumes calledBefore(arch, code: hexCode(code), at: at as Count) 'called'
-			some(distance) gives signedText(distance)
-			none gives "none"
+	for (arch, code, at, wanted) in [(ast.TargetArch.x64, "90e8f0ffffff", 6, "-16"), (ast.TargetArch.x64, "90909090ffd0", 6, "none"), (arm64Arch, "1f2003d5feffff97", 8, "-12"), (arm64Arch, "1f2003d520013fd6", 8, "none")] 'calls'
+		let offset = try at as Count otherwise panic("a call at no offset")
+		var got = "none"
+		if let distance = try calledBefore(arch, code: hexCode(code), at: offset) 'called'
+			got = signedText(distance)
 		end 'called'
-		let want = "{wanted.clone().unwrap()}" if wanted.isSome() else "none"
-		if got != want then panic("the call of {code} is {got}, want {want}")
+		if got != wanted then panic("the call of {code} is {got}, want {wanted}")
 	end 'calls'
 end 'the function that a call names lies as far from where it returns as the call says'
 
@@ -416,13 +431,10 @@ end 'an arm64 frameless leaf returns to its link register'
 
 test 'a walk goes on from an arm64 frame at its first instruction to the caller its link register names'
 	let entry = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, ldpFrame32, arm64Ret], prologue: 8, frameSize: 32, recordAbove: 0)
-	let top = PhysicalFrame.make(0x3000, sp: callerSp, fp: callerFp, link: Option.some(linkAddress), top: true)
-	let back = match consumes topReturn(arm64Arch, memory: entry.memory(), frame: top, code: entry.code, at: 0, prologue: entry.prologue, frameSize: entry.frameSize) 'back'
-		some(r) gives r
-		none gives panic("a frame at its first instruction has no return")
-	end 'back'
+	let top = PhysicalFrame.make(0x3000, sp: callerSp, fp: callerFp, link: FrameLink.linked(linkAddress), top: true)
+	let back = try topReturn(arm64Arch, memory: entry.memory(), frame: top, code: entry.code, at: 0, prologue: entry.prologue, frameSize: entry.frameSize) otherwise panic("a frame at its first instruction has no return")
 	if not walksOn(arm64Arch, frame: top, back: back) then panic("the walk stopped at a frame whose return is its link register")
-	let caller = PhysicalFrame.make(linkAddress, sp: callerSp, fp: callerFp, link: Option.none, top: false)
+	let caller = PhysicalFrame.make(linkAddress, sp: callerSp, fp: callerFp, link: FrameLink.unlinked, top: false)
 	if walksOn(arm64Arch, frame: caller, back: Return.make(linkAddress, sp: callerSp, fp: callerFp)) then panic("the walk went on below the top to a return that does not pass the frame")
 	if walksOn(arm64Arch, frame: top, back: Return.make(0x3000, sp: callerSp, fp: callerFp)) then panic("the walk went on to the frame's own instruction")
 	if walksOn(ast.TargetArch.x64, frame: top, back: back) then panic("x64 went on to a return that does not pass the frame")
@@ -439,8 +451,8 @@ test 'an arm64 frame returns to its link register until its frame record is set 
 	expectStands(room, stands: [Stand.make(4, fallen: 48, framed: false, linked: true, what: "after the sub"), Stand.make(16, fallen: 48, framed: true, linked: false, what: "in the body past outgoing arguments"), Stand.make(24, fallen: 48, framed: false, linked: true, what: "after the ldp")])
 	let taking = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, arm64Nop, ldpFrame32, arm64Ret], prologue: 16, frameSize: 32, recordAbove: 0)
 	expectStands(taking, stands: [Stand.make(4, fallen: 32, framed: false, linked: true, what: "before the frame pointer is set"), Stand.make(12, fallen: 32, framed: true, linked: false, what: "in a prologue behind a call")])
-	let caller = PhysicalFrame.make(0x3014, sp: room.bottom(), fp: room.record(), link: Option.none, top: false)
-	expectReturn(callerFrameReturn(arm64Arch, memory: room.memory(), frame: caller, frameSize: Option.some(48 as Count)), address: linkAddress, sp: callerSp, fp: callerFp, what: "a caller's frame")
+	let caller = PhysicalFrame.make(0x3014, sp: room.bottom(), fp: room.record(), link: FrameLink.unlinked, top: false)
+	expectReturn(try callerFrameReturn(arm64Arch, memory: room.memory(), frame: caller, frameSize: FrameSize.sized(48)) otherwise panic("a caller's frame: no return"), address: linkAddress, sp: callerSp, fp: callerFp, what: "a caller's frame")
 end 'an arm64 frame returns to its link register until its frame record is set and from its epilogue, and through the record between'
 
 test 'an arm64 routine whose frame lies below its record returns through the record at the load of it, past the give back of the frame'
@@ -454,8 +466,9 @@ test 'an x64 routine that has given its frame back and goes on to another in its
 	for jump in ["10000000", "f2ffffff"] 'jumps'
 		let code = hexCode("554889e5904889ec5de9{jump}")
 		for (at, fallen, fp) in [(8, 2, callerSp - 2 * wordBytes), (9, 1, callerFp)] 'stands'
-			let frame = PhysicalFrame.make(plus(0x3000, by: at as Count), sp: minus(callerSp, by: target.product(fallen as Count, b: wordBytes)), fp: fp, link: Option.none, top: true)
-			expectReturn(topReturn(ast.TargetArch.x64, memory: memory, frame: frame, code: code, at: at as Count, prologue: 4, frameSize: 8), address: linkAddress, sp: callerSp, fp: callerFp, what: "x64 at {at}, jumping by {jump}")
+			let offset = at as Count
+			let frame = PhysicalFrame.make(plus(0x3000, by: offset), sp: minus(callerSp, by: target.product(fallen as Count, b: wordBytes)), fp: fp, link: FrameLink.unlinked, top: true)
+			expectReturn(try topReturn(ast.TargetArch.x64, memory: memory, frame: frame, code: code, at: offset, prologue: 4, frameSize: 8) otherwise panic("x64 at {at}, jumping by {jump}: no return"), address: linkAddress, sp: callerSp, fp: callerFp, what: "x64 at {at}, jumping by {jump}")
 		end 'stands'
 	end 'jumps'
 end 'an x64 routine that has given its frame back and goes on to another in its place returns to its caller'
@@ -465,8 +478,8 @@ end 'an x64 routine that has given its frame back and goes on to another in its 
 function expectCheckReturns(arch ast.TargetArch, code String, instructions project.CountList, fallen Count, prologue Count)
 	let memory = WordMemory.of(callerSp - wordBytes, words: [linkAddress])
 	for at in instructions 'instructions'
-		let frame = PhysicalFrame.make(plus(0x3000, by: at), sp: minus(callerSp, by: fallen), fp: callerFp, link: Option.some(linkAddress), top: true)
-		expectReturn(topReturn(arch, memory: memory, frame: frame, code: hexCode(code), at: at, prologue: prologue, frameSize: 32), address: linkAddress, sp: callerSp, fp: callerFp, what: "{arch.name} at {at}")
+		let frame = PhysicalFrame.make(plus(0x3000, by: at), sp: minus(callerSp, by: fallen), fp: callerFp, link: FrameLink.linked(linkAddress), top: true)
+		expectReturn(try topReturn(arch, memory: memory, frame: frame, code: hexCode(code), at: at, prologue: prologue, frameSize: 32) otherwise panic("{arch.name} at {at}: no return"), address: linkAddress, sp: callerSp, fp: callerFp, what: "{arch.name} at {at}")
 	end 'instructions'
 end 'expectCheckReturns'
 

@@ -182,29 +182,28 @@ type ReadSpans
 			lists.push(SpanLayers.create(0))
 		end 'first'
 		let at = listOf.get(o)
-		var room = Option.none as Option with Count
-		for i in 0 upto self.layersAt(at).count() 'layers'
+		// The span goes into the first layer with room for it, else into a new one past the last.
+		let layers = self.layersAt(at).count()
+		var room = layers
+		for i in 0 upto layers 'layers'
 			let free = self.layerAt(at, i: i).makeRoom(start, stop: stop, t: t, clocks: clocks)
-			if free and not room.isSome() then room = Option.some(i)
+			if free and room == layers then room = i
 		end 'layers'
-		if not room.isSome() 'made'
-			room = Option.some(self.layersAt(at).count())
-			self.layersAt(at).push(SpanLayer.new())
-		end 'made'
-		self.layerAt(at, i: room.unwrap()).put(start, stop: stop, racer: t, clock: clocks.now(t))
+		if room == layers then self.layersAt(at).push(SpanLayer.new())
+		self.layerAt(at, i: room).put(start, stop: stop, racer: t, clock: clocks.now(t))
 	end 'add'
 
 	// unorderedReader is a racer of t's family whose read of the element at index of the object o nothing orders before what t
 	// does now.
-	function unorderedReader(mutates self, o Count, index Count, t Count, clocks Clocks) returns Option with Count
-		if not self.holds(o) then return Option.none
+	function unorderedReader(mutates self, o Count, index Count, t Count, clocks Clocks) returns Count throws Miss
+		if not self.holds(o) then throw Miss.notFound
 		let at = self.listAt(o)
 		for i in 0 upto self.layersAt(at).count() 'layers'
 			let (span, probed) = self.layerAt(at, i: i).firstPast(index)
 			looked = try looked + probed otherwise panic("interp: a count past a word")
 			if span >= self.layerAt(at, i: i).starts.count() or self.layerAt(at, i: i).startAt(span) > index then continue 'layers'
-			if not self.layerAt(at, i: i).yields(span, t: t, clocks: clocks) then return Option.some(self.layerAt(at, i: i).racerAt(span))
+			if not self.layerAt(at, i: i).yields(span, t: t, clocks: clocks) then return self.layerAt(at, i: i).racerAt(span)
 		end 'layers'
-		return Option.none
+		throw Miss.notFound
 	end 'unorderedReader'
 end 'ReadSpans'

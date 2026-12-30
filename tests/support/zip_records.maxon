@@ -3,8 +3,11 @@
 
 export typealias ZipNumber = int(0 to u64.max) implements Count
 
-// A field of the end records: none where the archive's own is stated.
-export typealias ZipStated = Option with ZipNumber
+// A field of the end records: the one that the archive itself gives, or another that a test states in its place.
+export union ZipStated
+	unchanged
+	changed(value ZipNumber)
+end 'ZipStated'
 
 export typealias ZipRecordList = Array with ZipRecords
 
@@ -62,7 +65,7 @@ export type ZipRecords
 	/// for the method 0, the bytes of `content`.
 	export static function of(consumes name ByteArray, content ByteArray, method ZipNumber, consumes data ByteArray) returns Self
 		let fields = ZipFields.of(name, method: method, crc: zipSum(content), compressedSize: data.count() as ZipNumber, size: content.count() as ZipNumber)
-		return Self{local: fields.clone(), listed: fields, data: data, descriptor: ByteArray.create(0), madeBy: 0x0314, externalAttributes: 0x81A40000, comment: ByteArray.create(0), disk: 0, headerOffset: ZipStated.none}
+		return Self{local: fields.clone(), listed: fields, data: data, descriptor: ByteArray.create(0), madeBy: 0x0314, externalAttributes: 0x81A40000, comment: ByteArray.create(0), disk: 0, headerOffset: ZipStated.unchanged}
 	end 'of'
 
 	/// Both headers state the flags, `bits` among them.
@@ -173,7 +176,7 @@ export type ZipAssembly
 	export var backwards as bool
 
 	export static function of(consumes entries ZipRecordList) returns Self
-		return Self{entries: entries, prefix: ByteArray.create(0), comment: ByteArray.create(0), trailing: ByteArray.create(0), diskCount: ZipStated.none, count: ZipStated.none, directorySize: ZipStated.none, directoryOffset: ZipStated.none, disk: 0, zip64: false, backwards: false}
+		return Self{entries: entries, prefix: ByteArray.create(0), comment: ByteArray.create(0), trailing: ByteArray.create(0), diskCount: ZipStated.unchanged, count: ZipStated.unchanged, directorySize: ZipStated.unchanged, directoryOffset: ZipStated.unchanged, disk: 0, zip64: false, backwards: false}
 	end 'of'
 
 	export function bytes() returns ByteArray
@@ -264,8 +267,8 @@ export function zipOfEmptyFiles(count ZipNumber) returns ByteArray
 	// The end record holds no more than 16 bits of a count.
 	if count >= 65535 'wide'
 		assembly.zip64 = true
-		assembly.count = ZipStated.some(65535)
-		assembly.diskCount = ZipStated.some(65535)
+		assembly.count = ZipStated.changed(65535)
+		assembly.diskCount = ZipStated.changed(65535)
 	end 'wide'
 	return assembly.ended(body)
 end 'zipOfEmptyFiles'
@@ -296,8 +299,8 @@ end 'appendZip64End'
 
 function stated(value ZipStated, own ZipNumber) returns ZipNumber
 	match value 'value'
-		some(given) then return given
-		none then return own
+		changed(given) then return given
+		unchanged then return own
 	end 'value'
 end 'stated'
 

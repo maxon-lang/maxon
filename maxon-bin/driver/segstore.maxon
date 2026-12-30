@@ -43,11 +43,11 @@ function kindWord(kind SealedKind) returns Count
 	end 'kind'
 end 'kindWord'
 
-function kindOfWord(word Count) returns Option with SealedKind
+function kindOfWord(word Count) returns SealedKind throws Miss
 	for kind in SealedKind.allCases 'kinds'
-		if kindWord(kind) == word then return Option.some(kind)
+		if kindWord(kind) == word then return kind
 	end 'kinds'
-	return Option.none
+	throw Miss.notFound
 end 'kindOfWord'
 
 // indexFields are an index record's fields before its check: its kind, key, offset and length.
@@ -86,14 +86,19 @@ end 'StoreRecord'
 
 typealias StoreRecords = Array with StoreRecord
 
+union IndexLimit
+	records(count Count)
+	toEnd
+end 'IndexLimit'
+
 // readIndexRecords appends to records those of r's fixed-size index records that check, each in segment, until fewer bytes than
 // one record are left.
-function readIndexRecords(mutates r table.ByteReader, count Option with Count, segment String, mutates records StoreRecords)
+function readIndexRecords(mutates r table.ByteReader, count IndexLimit, segment String, mutates records StoreRecords)
 	var read = 0 as Count
 	while true 'records'
 		let done = match count 'bound'
-			some(n) gives read == n
-			none gives r.atEnd()
+			records(n) gives read == n
+			toEnd gives r.atEnd()
 		end 'bound'
 		if done then return
 		let kind = r.word()
@@ -106,10 +111,8 @@ function readIndexRecords(mutates r table.ByteReader, count Option with Count, s
 		var h = table.Hasher.new()
 		h.addBytes(indexFields(kind, key: key, offset: offset, length: length).bytes)
 		if not h.digest().equals(check) then continue 'records'
-		match kindOfWord(kind) 'kind'
-			some(k) then records.push(StoreRecord.make(k, key: key, at: StoreLocator.make(segment.clone(), offset: offset, length: length)))
-			none then continue 'records'
-		end 'kind'
+		let k = try kindOfWord(kind) otherwise continue 'records'
+		records.push(StoreRecord.make(k, key: key, at: StoreLocator.make(segment.clone(), offset: offset, length: length)))
 	end 'records'
 end 'readIndexRecords'
 
@@ -149,23 +152,19 @@ function readMergedIndex(dir String, text String, mutates records StoreRecords)
 		let name = r.text()
 		let count = r.items()
 		if r.broken then return
-		readIndexRecords(r, count: Option.some(count), segment: FilePath.joinedSpelling(dir, name: name), records: records)
+		readIndexRecords(r, count: IndexLimit.records(count), segment: FilePath.joinedSpelling(dir, name: name), records: records)
 	end 'segments'
 end 'readMergedIndex'
 
 // readIndexFile appends the records of the index at path, merged or a writer's own, to records, and is whether it read it.
-function readIndexFile(dir String, path String, mutates records StoreRecords, refusal CacheRefusal = neverRefused) returns bool
-	var text = ""
-	match consumes readCacheFile(path, extent: CacheRead.whole, refusal: refusal) 'read'
-		some(t) then text = t
-		none then return false
-	end 'read'
+function readIndexFile(dir String, path String, mutates records StoreRecords, refusal CacheRefusal = CacheAccess.allowed) returns bool
+	let text = try readCacheFile(path, extent: CacheRead.whole, refusal: refusal) otherwise return false
 	if isMergedIndex(path) 'merged'
 		readMergedIndex(dir, text: text, records: records)
 		return true
 	end 'merged'
 	var r = table.ByteReader.of(text)
-	readIndexRecords(r, count: Option.none, segment: segmentOfIndex(path), records: records)
+	readIndexRecords(r, count: IndexLimit.toEnd, segment: segmentOfIndex(path), records: records)
 	return true
 end 'readIndexFile'
 
@@ -188,10 +187,7 @@ end 'recordName'
 
 // pushRecordPlace adds place to the end of the places that byName holds at name, which start empty.
 function pushRecordPlace(mutates byName RecordPlaces, consumes name String, place Count)
-	var places = match consumes byName.remove(name) 'places'
-		some(held) gives held
-		none gives table.Places.create(0)
-	end 'places'
+	var places = try byName.remove(name) otherwise table.Places.create(0)
 	places.push(place)
 	byName.insert(name, value: places)
 end 'pushRecordPlace'
@@ -212,7 +208,7 @@ type StoredFile
 
 	// look asks again what the system refuses for a moment, busy or denied, as readCacheFile does: a segment taken for gone is
 	// ordered as the oldest.
-	static function look(path String, refusal CacheRefusal = neverRefused) returns StoredLook
+	static function look(path String, refusal CacheRefusal = CacheAccess.allowed) returns StoredLook
 		let at = try FilePath.from(path) otherwise return StoredLook.gone
 		var wait = BusyWait.momentary()
 		while true 'attempts'
@@ -229,7 +225,7 @@ type StoredFile
 end 'StoredFile'
 
 function fileInfoOf(at FilePath, refusal CacheRefusal) returns FileInfo throws FileAccessError
-	try tryAt(at, refusal: refusal)
+	try refusal.tryAt(at.path)
 	return try File.info(at)
 end 'fileInfoOf'
 
@@ -283,7 +279,7 @@ type SegmentWritten
 	var time as SegmentTime
 	var bytes as Count
 
-	static function of(consumes segment String, refusal CacheRefusal = neverRefused) returns SegmentWritten
+	static function of(consumes segment String, refusal CacheRefusal = CacheAccess.allowed) returns SegmentWritten
 		return match consumes StoredFile.look(segment, refusal: refusal) 'look'
 			found(file) gives SegmentWritten{segment: segment, time: SegmentTime.at(file.written.clone()), bytes: file.bytes}
 			gone gives SegmentWritten.gone(segment)
@@ -317,24 +313,25 @@ type WriterFile
 	end 'make'
 end 'WriterFile'
 
-// writerFileOf is the writer and number of the file at path, which ends with extension, or none for a name that no writer of
+// writerFileOf is the writer and number of the file at path, which ends with extension, throwing Miss for a name that no writer of
 // this pid space or another makes.
-function writerFileOf(path String, extension String) returns Option with WriterFile
+function writerFileOf(path String, extension String) returns WriterFile throws Miss
 	let name = FilePath.init(path).filename()
-	let stem = try name.cutSuffix(extension) otherwise return Option.none
-	var tail = ""
-	match consumes entryTail(stem, prefix: storePrefix) 'tail'
-		some(found) then tail = found
-		none then return Option.none
-	end 'tail'
+	let stem = try name.cutSuffix(extension) otherwise throw Miss.notFound
+	#if bootstrap(true)
+		var tail = ""
+		match consumes entryTail(stem, prefix: storePrefix) 'tail'
+			some(found) then tail = found
+			none then throw Miss.notFound
+		end 'tail'
+	#else
+		let tail = try entryTail(stem, prefix: storePrefix) otherwise throw Miss.notFound
+	#endif
 	var seq = 0 as Count
-	match consumes parseCount(tail) 'count'
-		some(n) then seq = n
-		none then return Option.none
-	end 'count'
+	seq = try parseCount(tail)
 	let ending = "{seqSeparator}{tail}{extension}"
 	let writer = try path.byteLength() - ending.byteLength() otherwise panic("driver: {path} is no file of a writer of the cache")
-	return Option.some(WriterFile.make(path.sliceBytes(0, endPos: writer).clone(), seq: seq))
+	return WriterFile.make(path.sliceBytes(0, endPos: writer).clone(), seq: seq)
 end 'writerFileOf'
 
 // WrittenKey is what a segment is ordered by: its time, then its writer and number there. A segment with no writer's name is
@@ -345,10 +342,8 @@ type WrittenKey
 	var seq as Count
 
 	static function of(segment SegmentWritten) returns WrittenKey
-		return match consumes writerFileOf(segment.segment, extension: segmentExtension) 'file'
-			some(file) gives WrittenKey{time: segment.time.clone(), writer: file.writer.clone(), seq: file.seq}
-			none gives WrittenKey{time: segment.time.clone(), writer: segment.segment.clone(), seq: 0}
-		end 'file'
+		let file = try writerFileOf(segment.segment, extension: segmentExtension) otherwise return WrittenKey{time: segment.time.clone(), writer: segment.segment.clone(), seq: 0}
+		return WrittenKey{time: segment.time.clone(), writer: file.writer.clone(), seq: file.seq}
 	end 'of'
 end 'WrittenKey'
 
@@ -515,46 +510,43 @@ type StoreIndex
 	end 'locatorsOf'
 end 'StoreIndex'
 
-// readRecordText is the bytes of the record at, or none where its segment is gone or shorter than the index says.
-// A read refused for a moment is made again (readCacheFile): taken as none, it would give a lookup an older record of the key.
-function readRecordText(at StoreLocator, refusal CacheRefusal = neverRefused) returns Option with String
-	return match consumes readCacheFile(at.segment, extent: CacheRead.range(at.offset, length: at.length), refusal: refusal) 'read'
-		some(text) gives Option.some(text) if text.byteLength() == at.length else Option.none
-		none gives Option.none
-	end 'read'
+// readRecordText is the bytes of the record at, throwing Miss where its segment is gone or shorter than the index says.
+// A read refused for a moment is made again (readCacheFile): taken as a miss, it would give a lookup an older record of the key.
+function readRecordText(at StoreLocator, refusal CacheRefusal = CacheAccess.allowed) returns String throws Miss
+	let text = try readCacheFile(at.segment, extent: CacheRead.range(at.offset, length: at.length), refusal: refusal)
+	if text.byteLength() != at.length then throw Miss.notFound
+	return text
 end 'readRecordText'
 
 // openRecord is the record of kind under key in text where it is whole and its digest holds.
-function openRecord(consumes text String, segment String, kind SealedKind, key table.Digest, check ContentsCheck) returns Option with SealedFile
+function openRecord(consumes text String, segment String, kind SealedKind, key table.Digest, check ContentsCheck) returns SealedFile throws Miss
 	var r = table.ByteReader.of(text)
-	if not readsHead(r, magic: kind.magic(), format: kind.format(), key: key) then return Option.none
+	if not readsHead(r, magic: kind.magic(), format: kind.format(), key: key) then throw Miss.notFound
 	var unchecked = project.CountList.create(0)
 	for _ in 0 upto kind.uncheckedCounts() 'unchecked'
 		unchecked.push(r.word())
 	end 'unchecked'
 	let digest = r.digest()
 	let start = r.runStart()
-	if r.broken or not r.atEnd() then return Option.none
+	if r.broken or not r.atEnd() then throw Miss.notFound
 	let file = SealedFile.make(segment.clone(), text: r.takeSource(), unchecked: unchecked, digest: digest, start: start)
-	if check == ContentsCheck.onRead and not file.holds() then return Option.none
-	return Option.some(file)
+	if check == ContentsCheck.onRead and not file.holds() then throw Miss.notFound
+	return file
 end 'openRecord'
 
 // segmentFresh is whether the segment at path was written within usedRefreshSeconds of now.
 function segmentFresh(path String, now Count) returns bool
-	return match fileTime(path) 'time'
-		some(written) gives not needsRefresh(written, now: now)
-		none gives false
-	end 'time'
+	let written = try fileTime(path) otherwise return false
+	return not needsRefresh(written, now: now)
 end 'segmentFresh'
 
 // staleCopies is whether now is known and no segment among locators was written within usedRefreshSeconds of it: a get that
 // knows no time copies nothing.
-function staleCopies(locators StoreLocators, now Option with Count) returns bool
+function staleCopies(locators StoreLocators, now CacheClock) returns bool
 	var n = 0 as Count
 	match now 'now'
-		some(t) then n = t
-		none then return false
+		stamped(t) then n = t
+		unknown then return false
 	end 'now'
 	for at in locators 'places'
 		if segmentFresh(at.segment, now: n) then return false
@@ -562,34 +554,24 @@ function staleCopies(locators StoreLocators, now Option with Count) returns bool
 	return true
 end 'staleCopies'
 
-// wholeRecord is the first record at locators that is of kind under key and whole, its digest held as check says, or none.
-function wholeRecord(locators StoreLocators, kind SealedKind, key table.Digest, check ContentsCheck) returns Option with SealedFile
+// wholeRecord is the first record at locators that is of kind under key and whole, its digest held as check says.
+function wholeRecord(locators StoreLocators, kind SealedKind, key table.Digest, check ContentsCheck) returns SealedFile throws Miss
 	for at in locators 'places'
-		var text = ""
-		match consumes readRecordText(at) 'read'
-			some(t) then text = t
-			none then continue 'places'
-		end 'read'
-		match consumes openRecord(text, segment: at.segment, kind: kind, key: key, check: check) 'open'
-			some(file) then return Option.some(file)
-			none then continue 'places'
-		end 'open'
+		let text = try readRecordText(at) otherwise continue 'places'
+		let file = try openRecord(text, segment: at.segment, kind: kind, key: key, check: check) otherwise continue 'places'
+		return file
 	end 'places'
-	return Option.none
+	throw Miss.notFound
 end 'wholeRecord'
 
-// storeGet is the record of kind under key that index names and that is whole, or none. Where store is the process's writer,
+// storeGet is the record of kind under key that index names and that is whole. Where store is the process's writer,
 // now is known and no segment that holds a copy was written within usedRefreshSeconds of it, the record is copied into the
 // writer's segment, so that a trim of whole segments keeps what is used, at most once an hour.
-function storeGet(index StoreIndex, store Option with SegmentStore.handle, kind SealedKind, key table.Digest, now Option with Count, check ContentsCheck) returns Option with SealedFile
+function storeGet(index StoreIndex, store HeldStore, kind SealedKind, key table.Digest, now CacheClock, check ContentsCheck) returns SealedFile throws Miss
 	let locators = index.locatorsOf(kind, key: key)
-	var file as SealedFile
-	match consumes wholeRecord(locators, kind: kind, key: key, check: check) 'whole'
-		some(found) then file = found
-		none then return Option.none
-	end 'whole'
-	if store.isSome() and staleCopies(locators, now: now) then storeAppend(store, dir: index.dir, kind: kind, key: key, record: file.text.toByteArray())
-	return Option.some(file)
+	let file = try wholeRecord(locators, kind: kind, key: key, check: check)
+	if store.isOpen() and staleCopies(locators, now: now) then storeAppend(store, dir: index.dir, kind: kind, key: key, record: file.text.toByteArray())
+	return file
 end 'storeGet'
 
 // recordHeld is whether the newest copy that index names under key, of kind, is in a segment written within usedRefreshSeconds
@@ -597,37 +579,34 @@ end 'storeGet'
 // latest unit of each module that it settles (writeLatest), adds nothing, so that a rerun neither grows the store nor makes the
 // next compile read more. Where now is unknown a copy of any age is held. An older copy does not count: the latest unit of a
 // module may change and change back under its key, and a lookup takes the newest.
-function recordHeld(index StoreIndex, kind SealedKind, key table.Digest, record ByteArray, now Option with Count) returns bool
+function recordHeld(index StoreIndex, kind SealedKind, key table.Digest, record ByteArray, now CacheClock) returns bool
 	let locators = index.locatorsOf(kind, key: key)
 	if locators.isEmpty() then return false
 	return copyHolds(locators.get(0), wanted: String.from(record), now: now)
 end 'recordHeld'
 
 // copyHolds is whether the segment of at is fresh at now, where now is known, and the record at at is wanted's bytes.
-function copyHolds(at StoreLocator, wanted String, now Option with Count) returns bool
+function copyHolds(at StoreLocator, wanted String, now CacheClock) returns bool
 	let fresh = match now 'now'
-		some(t) gives segmentFresh(at.segment, now: t)
-		none gives true
+		stamped(t) gives segmentFresh(at.segment, now: t)
+		unknown gives true
 	end 'now'
 	if not fresh then return false
-	return match consumes readRecordText(at) 'read'
-		some(text) gives text == wanted
-		none gives false
-	end 'read'
+	return try (readRecordText(at) == wanted) otherwise false
 end 'copyHolds'
 
 // storePut sends the record of kind under key, whose head holds unchecked and whose contents are contents, to store, the
 // process's writer of the store at dir, unless index holds it already (recordHeld).
-function storePut(index StoreIndex, store Option with SegmentStore.handle, kind SealedKind, key table.Digest, unchecked project.CountList, contents ByteArray, now Option with Count)
+function storePut(index StoreIndex, store HeldStore, kind SealedKind, key table.Digest, unchecked project.CountList, contents ByteArray, now CacheClock)
 	let record = sealedRecord(kind, key: key, unchecked: unchecked, contents: contents)
 	if recordHeld(index, kind: kind, key: key, record: record, now: now) then return
 	storeAppend(store, dir: index.dir, kind: kind, key: key, record: record)
 end 'storePut'
 
-function storeAppend(store Option with SegmentStore.handle, dir String, kind SealedKind, key table.Digest, record ByteArray)
+function storeAppend(store HeldStore, dir String, kind SealedKind, key table.Digest, record ByteArray)
 	match store 'store'
-		some(writer) then try writer.append(dir.clone(), kind: kindWord(kind), key: key.clone(), record: record.clone()) otherwise panic("driver: the writer of the build cache ended before its process")
-		none panic("driver: a compile writes the build cache at {dir} with no writer of it (Options.store)")
+		retained(writer) then try writer.append(dir.clone(), kind: kindWord(kind), key: key.clone(), record: record.clone()) otherwise panic("driver: the writer of the build cache ended before its process")
+		unopened panic("driver: a compile writes the build cache at {dir} with no writer of it (Options.store)")
 	end 'store'
 end 'storeAppend'
 
@@ -641,9 +620,10 @@ let storeHeldLine = "store: held before indexing "
 
 let storeSettledLine = "store: settled holding "
 
-function storeHoldAsked() returns Option with Count
-	return countVariable(storeHoldVariable, unit: "records")
-end 'storeHoldAsked'
+union StoreHold
+	after(records Count)
+	free
+end 'StoreHold'
 
 // storeDelayVariable delays every append of the store, a testing aid: set to n, the store waits n milliseconds before it writes
 // each, so that what a process does meanwhile, as the removal of a run's scratch that holds its cache, comes first.
@@ -652,10 +632,6 @@ let storeDelayVariable = "MAXON_STORE_DELAY"
 // storeRefuseVariable has the system refuse every append of the store, a testing aid for the warning of a cache that cannot be
 // written, as on a full disk: set to any count.
 let storeRefuseVariable = "MAXON_STORE_REFUSE"
-
-function alwaysRefused(_ String) returns Option with FileAccessError
-	return Option.some(FileAccessError.failed)
-end 'alwaysRefused'
 
 // refusalReason is what the system says of a write that failed as failure.
 function refusalReason(failure FileFailure) returns String
@@ -669,29 +645,19 @@ function refusalReason(failure FileFailure) returns String
 end 'refusalReason'
 
 // reportRefused tells store, where the process has one, that the cache's file at file could not be written (SegmentStore.refused).
-function reportRefused(store Option with SegmentStore.handle, file String, reason String)
+function reportRefused(store HeldStore, file String, reason String)
 	match store 'store'
-		some(writer) then try writer.refused(file.clone(), reason: reason.clone()) otherwise panic("driver: the writer of the build cache ended before its process")
-		none then return
+		retained(writer) then try writer.refused(file.clone(), reason: reason.clone()) otherwise panic("driver: the writer of the build cache ended before its process")
+		unopened then return
 	end 'store'
 end 'reportRefused'
 
-// appendRefusal appends record with writer and is why it wrote none, where it did not.
-function appendRefusal(mutates writer SegmentWriter, kind SealedKind, key table.Digest, record ByteArray, refusal CacheRefusal) returns Option with StoreRefusal
-	_ = try writer.append(kind, key: key, record: record, refusal: refusal) otherwise (e) 'unwritten'
-		return Option.some(e)
-	end 'unwritten'
-	return Option.none
-end 'appendRefusal'
-
-// countVariable is the count that the environment variable name holds, none where it is unset; a value that is no count is an
+// countVariable is the count that the environment variable name holds, throwing Miss where it is unset; a value that is no count is an
 // internal error naming its unit.
-function countVariable(name String, unit String) returns Option with Count
-	let text = try Process.environmentVariable(name) otherwise return Option.none
-	return match consumes parseCount(trimSpace(text)) 'count'
-		some(n) gives Option.some(n)
-		none gives panic("driver: {name} is '{text}', which is no count of {unit}")
-	end 'count'
+function countVariable(name String, unit String) returns Count throws Miss
+	let text = try Process.environmentVariable(name) otherwise throw Miss.notFound
+	let n = try parseCount(trimSpace(text)) otherwise panic("driver: {name} is '{text}', which is no count of {unit}")
+	return n
 end 'countVariable'
 
 typealias SegmentWriters = Array with SegmentWriter
@@ -716,22 +682,27 @@ type StoreBound
 	end 'standard'
 end 'StoreBound'
 
+union IndexBytes
+	written(bytes Count)
+	missing
+end 'IndexBytes'
+
 // StoreUnit is a segment of the store and the index beside it, which a bound deletes together. The segment is named, and is
 // gone, where it is not there: an index that no segment is beside is a unit of its own. own is whether the process that checks the
 // bound wrote it.
 type StoreUnit
 	var segment as SegmentWritten
-	var index as Option with Count
+	var index as IndexBytes
 	var own as bool
 
-	static function make(consumes segment SegmentWritten, consumes index Option with Count, own bool) returns StoreUnit
+	static function make(consumes segment SegmentWritten, consumes index IndexBytes, own bool) returns StoreUnit
 		return StoreUnit{segment: segment, index: index, own: own}
 	end 'make'
 
 	function bytes() returns Count
 		let indexed = match index 'index'
-			some(held) gives held
-			none gives 0
+			written(held) gives held
+			missing gives 0
 		end 'index'
 		return try segment.bytes + indexed otherwise panic("driver: a segment of the cache's store past memory")
 	end 'bytes'
@@ -754,7 +725,7 @@ type StoreScan
 	var merged as Count
 
 	// of is the store of the cache root root: every compiler's directory. A file is read once, for its time and its size together.
-	static function of(root String, owned StringArray, refusal CacheRefusal = neverRefused) returns StoreScan
+	static function of(root String, owned StringArray, refusal CacheRefusal = CacheAccess.allowed) returns StoreScan
 		var scan = StoreScan{units: StoreUnits.create(0), merged: 0}
 		for folder in identitiesFolderRow().folders(root) 'folders'
 			scan.read(folder, owned: owned, refusal: refusal)
@@ -776,7 +747,7 @@ type StoreScan
 				continue 'segments'
 			end 'unknown'
 			places.insert(entry.path.clone(), value: units.count())
-			units.push(StoreUnit.make(segment, index: Option.none, own: ownsSegment(owned, path: entry.path)))
+			units.push(StoreUnit.make(segment, index: IndexBytes.missing, own: ownsSegment(owned, path: entry.path)))
 		end 'segments'
 		for entry in listed 'indexes'
 			if not entry.path.endsWith(segmentIndexExtension) then continue 'indexes'
@@ -794,10 +765,10 @@ type StoreScan
 			if refused.contains(segment) then continue 'indexes'
 			var slot as Count
 			if places.find(segment, slot: slot) 'beside'
-				(try units.get(places.valueAt(slot)) otherwise panic("driver: a segment of the cache's store outside its scan")).index = Option.some(bytes)
+				(try units.get(places.valueAt(slot)) otherwise panic("driver: a segment of the cache's store outside its scan")).index = IndexBytes.written(bytes)
 				continue 'indexes'
 			end 'beside'
-			units.push(StoreUnit.make(SegmentWritten.gone(segment), index: Option.some(bytes), own: ownsSegment(owned, path: entry.path)))
+			units.push(StoreUnit.make(SegmentWritten.gone(segment), index: IndexBytes.written(bytes), own: ownsSegment(owned, path: entry.path)))
 		end 'indexes'
 	end 'read'
 
@@ -827,8 +798,8 @@ function freedBy(unit StoreUnit, remove StoreRemoval, mutates done Deletion) ret
 	var freed = 0 as Count
 	if not unit.segment.ranks(SegmentTime.gone) and not removedFile(unit.segment.segment, bytes: unit.segment.bytes, remove: remove, done: done, freed: freed) then return freed
 	match unit.index 'index'
-		some(held) then _ = removedFile(indexOfSegment(unit.segment.segment), bytes: held, remove: remove, done: done, freed: freed)
-		none then break
+		written(held) then _ = removedFile(indexOfSegment(unit.segment.segment), bytes: held, remove: remove, done: done, freed: freed)
+		missing then break
 	end 'index'
 	return freed
 end 'freedBy'
@@ -837,7 +808,7 @@ end 'freedBy'
 // whole segments go, with their indexes, the one written longest ago first (writtenOrder), until they hold no more than the target.
 // A segment whose name begins with a prefix of owned is the process's own and never goes; a merged index is left to the age trim
 // and to the next fold. It is what it deleted and what the system refused.
-function boundedStore(root String, bound StoreBound, owned StringArray, remove StoreRemoval, refusal CacheRefusal = neverRefused) returns Deletion
+function boundedStore(root String, bound StoreBound, owned StringArray, remove StoreRemoval, refusal CacheRefusal = CacheAccess.allowed) returns Deletion
 	let scan = StoreScan.of(root, owned: owned, refusal: refusal)
 	var bytes = scan.bytes()
 	var done = Deletion.empty()
@@ -856,20 +827,40 @@ function boundedStore(root String, bound StoreBound, owned StringArray, remove S
 	return done
 end 'boundedStore'
 
+union HeldStore
+	retained(writer SegmentStore.handle)
+	unopened
+
+	function isOpen() returns bool
+		return match self 'state'
+			retained(_) gives true
+			unopened gives false
+		end 'state'
+	end 'isOpen'
+end 'HeldStore'
+
+export union StoreDelay
+	afterMs(ms Count)
+	immediate
+end 'StoreDelay'
+
 // SegmentStore is the process's one writer of the build cache: every append of the process's tasks is a message to it, so that
 // the appends to one segment never interleave, and every exit of the process waits for those it was sent (scratch.Settler).
 export service SegmentStore implements scratch.Settler has stopPolicy Drain
 	var writers as SegmentWriters
 	var wrote as bool
-	var delayMs as Option with Count
+	var delayMs as StoreDelay
 	// refuses is storeRefuseVariable's ask.
 	var refuses as bool
 	// warns is whether the command says what its cache was refused (warnOfRefusals), and warned whether it has.
 	var warns as bool
 	var warned as bool
 
-	export static function create(delayMs Option with Count = countVariable(storeDelayVariable, unit: "milliseconds")) returns Self
-		let refuses = countVariable(storeRefuseVariable, unit: "refusals").isSome()
+	export static function create(delayMs StoreDelay = try StoreDelay.afterMs(try countVariable(storeDelayVariable, unit: "milliseconds")) otherwise StoreDelay.immediate) returns Self
+		var refuses = false
+		if let _ = try countVariable(storeRefuseVariable, unit: "refusals") 'asked'
+			refuses = true
+		end 'asked'
 		return Self{writers: SegmentWriters.create(0), wrote: false, delayMs: delayMs.clone(), refuses: refuses, warns: false, warned: false}
 	end 'create'
 
@@ -906,29 +897,18 @@ export service SegmentStore implements scratch.Settler has stopPolicy Drain
 
 	// append takes kind as its word (kindWord), since a message names only what its module exports.
 	export function append(mutates self, consumes dir String, kind Count, consumes key table.Digest, consumes record ByteArray)
-		let sealed = match kindOfWord(kind) 'kind'
-			some(k) gives k
-			none panic("driver: the store's writer is sent the kind {kind}, which is none")
-		end 'kind'
+		let sealed = try kindOfWord(kind) otherwise panic("driver: the store's writer is sent the kind {kind}, which is none")
 		match self.delayMs 'delay'
-			some(ms) then sleep(ms as Milliseconds)
-			none then break
+			afterMs(ms) then sleep(ms as Milliseconds)
+			immediate then break
 		end 'delay'
 		self.wrote = true
 		let at = writerAt(self.writers, dir: dir)
 		var writer = (try self.writers.get(at) otherwise panic("driver: the store's writer {at} is gone")).clone()
-		// Each refusal is named where it is passed: a message calls no function value that the check of its waits cannot see.
-		var unwritten = Option.none as Option with StoreRefusal
-		if self.refuses 'asked'
-			unwritten = appendRefusal(writer, kind: sealed, key: key, record: record, refusal: alwaysRefused)
-		end 'asked' else 'plain'
-			unwritten = appendRefusal(writer, kind: sealed, key: key, record: record, refusal: neverRefused)
-		end 'plain'
-		// A record the file system refused is a miss for a later compile, which puts it again.
-		match consumes unwritten 'appended'
-			some(why) then self.unwrittenFor(why)
-			none then break
-		end 'appended'
+		let refusal = CacheAccess.denied if self.refuses else CacheAccess.allowed
+		try writer.append(sealed, key: key, record: record, refusal: refusal) otherwise (why) 'refused'
+			self.unwrittenFor(why)
+		end 'refused'
 		try self.writers.set(at, value: writer) otherwise panic("driver: the store's writer {at} is gone")
 	end 'append'
 
@@ -949,10 +929,10 @@ function awaitAppends(writer SegmentStore.handle)
 end 'awaitAppends'
 
 // awaitKept is awaitAppends for the writer of a process that may have none.
-function awaitKept(store Option with SegmentStore.handle)
+function awaitKept(store HeldStore)
 	match store 'store'
-		some(writer) then awaitAppends(writer)
-		none then return
+		retained(writer) then awaitAppends(writer)
+		unopened then return
 	end 'store'
 end 'awaitKept'
 
@@ -1008,7 +988,7 @@ end 'accessErrorOf'
 function openedToAppend(at FilePath, refusal CacheRefusal) returns FileWriter throws FileAccessError
 	var wait = BusyWait.momentary()
 	while true 'attempts'
-		try tryAt(at, refusal: refusal) otherwise (e) 'refused'
+		try refusal.tryAt(at.path) otherwise (e) 'refused'
 			if e != FileAccessError.busy or not wait.paused() then throw e
 			continue 'attempts'
 		end 'refused'
@@ -1022,7 +1002,7 @@ function openedToAppend(at FilePath, refusal CacheRefusal) returns FileWriter th
 end 'openedToAppend'
 
 // appendTo appends bytes to the file at path (openedToAppend).
-function appendTo(path String, bytes ByteArray, refusal CacheRefusal = neverRefused) throws FileAccessError
+function appendTo(path String, bytes ByteArray, refusal CacheRefusal = CacheAccess.allowed) throws FileAccessError
 	let at = try FilePath.from(path) otherwise throw FileAccessError.failed
 	var w = try openedToAppend(at, refusal: refusal)
 	try w.write(bytes) otherwise (e) 'unwritten'
@@ -1073,7 +1053,7 @@ type SegmentWriter
 	var length as Count
 	var started as bool
 	var indexed as Count
-	var holdAt as Option with Count
+	var holdAt as StoreHold
 	var held as Count
 
 	// own is this process's writer: its stem is this process's entry of the pidspace door, by which a later writer judges it ended.
@@ -1085,7 +1065,7 @@ type SegmentWriter
 	end 'own'
 
 	static function named(consumes dir String, consumes stem String, seq Count) returns SegmentWriter
-		return SegmentWriter{dir: dir, stem: stem, seq: seq, length: 0, started: false, indexed: 0, holdAt: storeHoldAsked(), held: 0}
+		return SegmentWriter{dir: dir, stem: stem, seq: seq, length: 0, started: false, indexed: 0, holdAt: try StoreHold.after(try countVariable(storeHoldVariable, unit: "records")) otherwise StoreHold.free, held: 0}
 	end 'named'
 
 	function fileOf(extension String) returns String
@@ -1108,10 +1088,8 @@ type SegmentWriter
 		let writer = FilePath.joinedSpelling(dir, name: stem)
 		for entry in listed 'files'
 			for ending in [segmentExtension, segmentIndexExtension] 'kinds'
-				match consumes writerFileOf(entry.path, extension: ending) 'file'
-					some(file) then self.passes(file, writer: writer)
-					none then continue 'kinds'
-				end 'file'
+				let file = try writerFileOf(entry.path, extension: ending) otherwise continue 'kinds'
+				self.passes(file, writer: writer)
 			end 'kinds'
 		end 'files'
 	end 'startPast'
@@ -1124,11 +1102,11 @@ type SegmentWriter
 	end 'passes'
 
 	// append writes record to the segment and then its index record, in a second segment where the first is refused.
-	function append(mutates self, kind SealedKind, key table.Digest, record ByteArray, refusal CacheRefusal = neverRefused) returns StoreLocator throws StoreRefusal
+	function append(mutates self, kind SealedKind, key table.Digest, record ByteArray, refusal CacheRefusal = CacheAccess.allowed) returns StoreLocator throws StoreRefusal
 		if not started 'start'
 			self.startPast()
 			// Where the seed builds, no name is read (writerFileOf).
-			while fileTime(self.segmentPath()).isSome() or fileTime(self.fileOf(segmentIndexExtension)).isSome() 'taken'
+			while hasFileTime(self.segmentPath()) or hasFileTime(self.fileOf(segmentIndexExtension)) 'taken'
 				self.nextSegment()
 			end 'taken'
 			started = true
@@ -1199,8 +1177,8 @@ type SegmentWriter
 	// writer has indexed as many records as it has.
 	function holdsForTest() returns bool
 		return match holdAt 'hold'
-			some(at) gives indexed >= at
-			none gives false
+			after(at) gives indexed >= at
+			free gives false
 		end 'hold'
 	end 'holdsForTest'
 
@@ -1215,7 +1193,7 @@ function mergedIndexPath(dir String) returns String
 	var n = 0 as Count
 	while true 'names'
 		let path = FilePath.joinedSpelling(dir, name: ownEntryName(storePrefix, tail: "{mergedTail}{n}{segmentIndexExtension}"))
-		if not fileTime(path).isSome() then return path
+		if not hasFileTime(path) then return path
 		n = try n + 1 otherwise panic("driver: the names of merged indexes ran out")
 	end 'names'
 	panic("driver: the names of merged indexes ran out")
@@ -1293,7 +1271,7 @@ end 'mergedIndexBytes'
 // foldEnded folds the indexes of ended writers in dir into one merged index, where there are more than mostEndedIndexes, and
 // deletes those it read: no segment is touched. The merged index names each record of a segment that is on disk once, so that its size is
 // that of the live store however many folds, or copies of one fold that raced, it was made from. It is whether it folded.
-function foldEnded(dir String, refusal CacheRefusal = neverRefused) returns bool
+function foldEnded(dir String, refusal CacheRefusal = CacheAccess.allowed) returns bool
 	let ended = endedIndexes(dir)
 	if ended.count() <= mostEndedIndexes then return false
 	var records = StoreRecords.create(0)
@@ -1303,7 +1281,7 @@ function foldEnded(dir String, refusal CacheRefusal = neverRefused) returns bool
 	end 'read'
 	let merged = mergedIndexPath(dir)
 	replaceFile(merged, bytes: mergedIndexBytes(records))
-	if not fileTime(merged).isSome() then return false
+	if not hasFileTime(merged) then return false
 	for path in covered 'covered'
 		_ = project.deleteFile(path)
 	end 'covered'
@@ -1317,21 +1295,15 @@ function recordLines(dir String, prefix String) returns StringArray
 	var lines = StringArray.create(0)
 	let index = StoreIndex.load(dir)
 	for record in index.records 'records'
-		match consumes wholeRecordAt(record) 'whole'
-			some(file) then lines.push(storeRecordLine(record, file: file, prefix: prefix))
-			none then continue
-		end 'whole'
+		let file = try wholeRecordAt(record) otherwise continue
+		lines.push(storeRecordLine(record, file: file, prefix: prefix))
 	end 'records'
 	return lines
 end 'recordLines'
 
-function wholeRecordAt(record StoreRecord) returns Option with SealedFile
-	var text = ""
-	match consumes readRecordText(record.at) 'read'
-		some(t) then text = t
-		none then return Option.none
-	end 'read'
-	return openRecord(text, segment: record.at.segment, kind: record.kind, key: record.key, check: ContentsCheck.onRead)
+function wholeRecordAt(record StoreRecord) returns SealedFile throws Miss
+	let text = try readRecordText(record.at)
+	return try openRecord(text, segment: record.at.segment, kind: record.kind, key: record.key, check: ContentsCheck.onRead)
 end 'wholeRecordAt'
 
 function storeRecordLine(record StoreRecord, file SealedFile, prefix String) returns String

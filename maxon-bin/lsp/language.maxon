@@ -118,11 +118,11 @@ type Asked
 
 	// uriOf is the uri that names the file holding the source at path, spelled as the check read it, to the document that
 	// asked: its own uri for its own source, and the file under the asker's spelling of the project's root otherwise.
-	function uriOf(path String) returns Option with String
+	function uriOf(path String) returns String throws Miss
 		var places = project.Places.new()
-		if places.sameEntry(path, b: checkedPath) then return Option.some(document.uri.clone())
-		let spelled = try FilePath.from(spelling.spelled(project.holdingFile(path))) otherwise return Option.none
-		return Option.some(fileUriOf(spelled))
+		if places.sameEntry(path, b: checkedPath) then return document.uri.clone()
+		let spelled = try FilePath.from(spelling.spelled(project.holdingFile(path))) otherwise throw Miss.notFound
+		return fileUriOf(spelled)
 	end 'uriOf'
 end 'Asked'
 
@@ -137,11 +137,7 @@ end 'Asking'
 extension Session
 	// asked is the open document the request names, checked as it stands, where the project of the answer's reach is settled.
 	function asked(mutates self, call jsonrpc.Call, reach AnswerReach = AnswerReach.document) returns Asking
-		var at = 0 as Count
-		match requestedDocument(call.doc, params: call.params) 'open'
-			some(found) then at = found
-			none then return Asking.unopened
-		end 'open'
+		let at = try requestedDocument(call.doc, params: call.params) otherwise return Asking.unopened
 		return match self.readinessAt(call, at: at, reach: reach) 'readiness'
 			settled(held) gives Asking.ready(self.askedAt(at, held: held))
 			parked gives Asking.parked
@@ -163,8 +159,8 @@ extension Session
 	function settledSnapshotAt(held Count) returns frozen with Snapshot
 		if held >= projects.count() then panic("Session.settledSnapshotAt: no project is at the place")
 		return match projects.get(held).snapshot 'snapshot'
-			some(found) gives share(found)
-			none panic("Session.settledSnapshotAt: a settled project has a snapshot")
+			checked(found) gives share(found)
+			unchecked panic("Session.settledSnapshotAt: a settled project has a snapshot")
 		end 'snapshot'
 	end 'settledSnapshotAt'
 
@@ -173,11 +169,11 @@ extension Session
 		let held = asked.held
 		if held >= projects.count() then panic("Session.indexFor: the settled project is absent")
 		match projects.get(held).useIndex 'uses'
-			some(index) then return share(index)
-			none then break
+			indexed(index) then return share(index)
+			unbuilt then break
 		end 'uses'
 		let index = freeze(useIndexOf(asked.snapshot))
-		projects.get(held).useIndex = Option.some(share(index))
+		projects.get(held).useIndex = StoredUses.indexed(share(index))
 		return index
 	end 'indexFor'
 
@@ -186,20 +182,18 @@ extension Session
 		let held = asked.held
 		if held >= projects.count() then panic("Session.callsFor: the settled project is absent")
 		match projects.get(held).callIndex 'calls'
-			some(index) then return share(index)
-			none then break
+			indexed(index) then return share(index)
+			unbuilt then break
 		end 'calls'
 		let index = freeze(callIndexOf(asked.snapshot))
-		projects.get(held).callIndex = Option.some(share(index))
+		projects.get(held).callIndex = StoredCalls.indexed(share(index))
 		return index
 	end 'callsFor'
 
 	// opened is the open document the request names, as it stands, for a request its text answers without a check.
-	function opened(call jsonrpc.Call) returns Option with Document
-		return match requestedDocument(call.doc, params: call.params) 'open'
-			some(at) gives Option.some(openedAt(at))
-			none gives Option.none
-		end 'open'
+	function opened(call jsonrpc.Call) returns Document throws Miss
+		let at = try requestedDocument(call.doc, params: call.params)
+		return openedAt(at)
 	end 'opened'
 
 	function blocksAt(mutates self, at Count) returns Blocks
@@ -228,9 +222,8 @@ end 'DocumentList'
 function answerDocumentList(mutates session Session, call jsonrpc.Call, list DocumentList) returns jsonrpc.Reply
 	var doc = JsonDoc.create()
 	var items = JsonNodeIdArray.create(0)
-	match session.requestedDocument(call.doc, params: call.params) 'open'
-		some(at) then pushDocumentList(session, at: at, list: list, into: items, doc: doc)
-		none then break 'open'
+	if let at = try session.requestedDocument(call.doc, params: call.params) 'open'
+		pushDocumentList(session, at: at, list: list, into: items, doc: doc)
 	end 'open'
 	return listReply(doc, items: items)
 end 'answerDocumentList'
@@ -247,8 +240,8 @@ function pushSymbols(document Document, blocks Blocks, mutates into JsonNodeIdAr
 	for block in blocks 'blocks'
 		if not block.topLevel or block.kind == BlockKind.labelled then continue 'blocks'
 		match block.until 'ends'
-			some(until) then into.push(symbolNode(block, until: until, lines: lines, doc: doc))
-			none then continue 'blocks'
+			closed(until) then into.push(symbolNode(block, until: until, lines: lines, doc: doc))
+			open then continue 'blocks'
 		end 'ends'
 	end 'blocks'
 end 'pushSymbols'
@@ -287,8 +280,8 @@ function pushFoldingRanges(document Document, blocks Blocks, mutates into JsonNo
 	for block in blocks 'blocks'
 		let startLine = lines.lineOf(block.opener)
 		let endLine = match block.until 'ends'
-			some(until) gives lines.lineOf(until)
-			none gives startLine
+			closed(until) gives lines.lineOf(until)
+			open gives startLine
 		end 'ends'
 		if endLine <= startLine then continue 'blocks'
 		var range = jsonrpc.ObjectBuilder.create()
@@ -301,10 +294,8 @@ end 'pushFoldingRanges'
 // The name that opens a block and the name inside its end label are edited together.
 function answerLinkedEditingRange(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	let position = try positionOf(call) otherwise return jsonrpc.Reply.invalidParams(call)
-	match session.requestedDocument(call.doc, params: call.params) 'open'
-		some(at) then return linkedRangesAt(session.openedAt(at), blocks: session.blocksAt(at), position: position)
-		none then return jsonrpc.Reply.nothing()
-	end 'open'
+	let at = try session.requestedDocument(call.doc, params: call.params) otherwise return jsonrpc.Reply.nothing()
+	return linkedRangesAt(session.openedAt(at), blocks: session.blocksAt(at), position: position)
 end 'answerLinkedEditingRange'
 
 function linkedRangesAt(document Document, blocks Blocks, position TextPosition) returns jsonrpc.Reply

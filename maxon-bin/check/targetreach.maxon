@@ -82,9 +82,8 @@ end 'noteEntry'
 
 // noteIntrinsicEntry notes a call of the built-in op at the node at, where it is the call of an entry the compiled target lacks.
 function noteIntrinsicEntry(mutates c Checker, p ast.Project, ms ast.ModuleState, op ast.Intrinsic, at ast.NodeID)
-	let named = ast.intrinsicEntryName(op)
-	if not named.isSome() then return
-	noteEntry(c, p: p, name: named.unwrap(), at: at, construct: Construct.call)
+	let named = try ast.intrinsicEntryName(op) otherwise return
+	noteEntry(c, p: p, name: named, at: at, construct: Construct.call)
 end 'noteIntrinsicEntry'
 
 // noteConstruct notes the construct at the node at, where the entry its lowering calls is one the compiled target lacks.
@@ -95,24 +94,24 @@ end 'noteConstruct'
 // reachEntry is what the walk of the goal firstEntry takes of the seed edge of the entry with the symbol: the first it meets is
 // what the walk found. Any other goal takes it as a call that waits for nothing and sends nothing.
 function reachEntry(symbol String, mutates walk WaitWalk) returns ast.Waiting
-	if walk.goal == WalkGoal.firstEntry then walk.meets(Option.some(symbol.clone()))
+	if walk.goal == WalkGoal.firstEntry then walk.meets(EntryMet.met(symbol.clone()))
 	return ast.Waiting.waitsNever
 end 'reachEntry'
 
-// entryIn is the symbol that entries holds at key, none where it holds none.
-function entryIn(entries ast.EntryMap, key Count) returns Option with String
+// entryIn is the symbol that entries holds at key.
+function entryIn(entries ast.EntryMap, key Count) returns String throws ast.Miss
 	var slot as Count
-	if not entries.find(key, slot: slot) then return Option.none
-	return Option.some(entries.valueAt(slot).clone())
+	if not entries.find(key, slot: slot) then throw ast.Miss.notFound
+	return entries.valueAt(slot).clone()
 end 'entryIn'
 
-// publishedEntry is the first entry that f reaches, as the module that declares it published, none where it reaches none or its
-// module published nothing, as the standard library, whose functions with a body are the built-ins'. One of the module being checked is
+// publishedEntry is the first entry that f reaches, as the module that declares it published; it is a miss where it reaches none
+// or its module published nothing, as the standard library, whose functions with a body are the built-ins'. One of the module being checked is
 // asked for in its publication alone: any other call of it is refused where it crosses into the library.
-function publishedEntry(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, walk WaitWalk) returns Option with String
+function publishedEntry(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, walk WaitWalk) returns String throws ast.Miss
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
-	if module == diag.stdlibID or (module == c.modID and not walk.publishes) then return Option.none
-	return entryIn(publishedFacts(c, p: p, module: module).missingEntry, key: f as Count)
+	if module == diag.stdlibID or (module == c.modID and not walk.publishes) then throw ast.Miss.notFound
+	return try entryIn(publishedFacts(c, p: p, module: module).missingEntry, key: f as Count)
 end 'publishedEntry'
 
 // reachBox follows, for the walk's goal, the witness of a value of the type src put in a value of the interface iface, at the node
@@ -155,10 +154,8 @@ function witnessBoxes(c Checker, p ast.Project, mutates ms ast.ModuleState, held
 		let box = table.itemAt(boxes, at: next).clone()
 		next = table.successor(next)
 		if not holdsAtInterface(p, ms: ms, iface: box.iface) then continue 'boxes'
-		match consumes ast.widening(p, ms: ms, from: c.modID, t: ast.contentType(ms.types, reads: p.types, t: box.held), iface: box.iface, asked: asked) 'widened'
-			some(w) then addWitnessBoxes(w, boxes: boxes)
-			none then continue 'boxes'
-		end 'widened'
+		let w = try ast.widening(p, ms: ms, from: c.modID, t: ast.contentType(ms.types, reads: p.types, t: box.held), iface: box.iface, asked: asked) otherwise continue 'boxes'
+		addWitnessBoxes(w, boxes: boxes)
 	end 'boxes'
 	return boxes
 end 'witnessBoxes'
@@ -292,8 +289,14 @@ end 'refuseStored'
 
 // refuseMet refuses the call at the node at for the entry the walk met, where it met one, past the calls it left too (pastEntry).
 function refuseMet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, construct Construct, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
-	let met = walk.metEntry.clone() if walk.metEntry.isSome() else pastEntry(c, p: p, ms: ms, graph: past, walk: walk)
-	if met.isSome() then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: met.unwrap(), refused: refused, errs: errs)
+	var entry = walk.metEntry.clone()
+	if not entry.isMet() 'past'
+		entry = try EntryMet.met(try pastEntry(c, p: p, ms: ms, graph: past, walk: walk)) otherwise EntryMet.unmet
+	end 'past'
+	match entry 'entry'
+		met(symbol) then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: symbol, refused: refused, errs: errs)
+		unmet then break
+	end 'entry'
 end 'refuseMet'
 
 // crossesIntoLibrary is whether a call of callee goes from a module outside the library into a function of the library.

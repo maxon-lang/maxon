@@ -224,8 +224,8 @@ end 'ByteNeedles'
 // AlikeNeedles is the two places of the rarest bytes of needles that differ in no more than one bit of each of their first bytes, up to 8 of
 // those that all of them have, as the spellings of a word in upper and lower case do.
 type AlikeNeedles
-	var first = core.Option.none as core.Option with AlikePlace
-	var second = core.Option.none as core.Option with AlikePlace
+	var first = PlaceSlot.vacant
+	var second = PlaceSlot.vacant
 	// variants is how many byte strings the bits in which the needles differ give.
 	var variants = 1 as Count
 
@@ -243,21 +243,49 @@ type AlikeNeedles
 	end 'of'
 
 	function take(mutates self, consumes place AlikePlace)
-		if not first.isSome() or place.rank < first.clone().unwrap().rank 'rarest'
-			second = exchange(first, value: core.Option.some(place))
+		if first.yieldsTo(place.rank) 'rarest'
+			second = exchange(first, value: PlaceSlot.taken(place))
 			return
 		end 'rarest'
-		if not second.isSome() or place.rank < second.clone().unwrap().rank then second = core.Option.some(place)
+		if second.yieldsTo(place.rank) then second = PlaceSlot.taken(place)
 	end 'take'
 
 	function isPair() returns bool
-		return second.isSome()
+		return second.isTaken()
 	end 'isPair'
 
 	function rarest() returns Count
-		return (first.clone().unwrap().at as Count) or ((second.clone().unwrap().at as Count) shl 32)
+		return (first.placedAt() as Count) or ((second.placedAt() as Count) shl 32)
 	end 'rarest'
 end 'AlikeNeedles'
+
+// One of the two places that AlikeNeedles keeps.
+union PlaceSlot
+	vacant
+	taken(place AlikePlace)
+
+	function isTaken() returns bool
+		return match self 'slot'
+			taken gives true
+			vacant gives false
+		end 'slot'
+	end 'isTaken'
+
+	// Whether a place of the rank `rank` takes this slot.
+	function yieldsTo(rank Count) returns bool
+		return match self 'slot'
+			taken(place) gives rank < place.rank
+			vacant gives true
+		end 'slot'
+	end 'yieldsTo'
+
+	function placedAt() returns PairPlace
+		return match self 'slot'
+			taken(place) gives place.at
+			vacant gives panic("AlikeNeedles: a pair has two places")
+		end 'slot'
+	end 'placedAt'
+end 'PlaceSlot'
 
 // PairPlace is a distance as __Builtins.bytesFindAlike takes two of them in a word.
 typealias PairPlace = int(0 to u32.max)

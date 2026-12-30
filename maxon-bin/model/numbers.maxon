@@ -34,15 +34,19 @@ type NumberHistory
 	end 'new'
 end 'NumberHistory'
 
-// BadCall is what the oracle found: the number, the call that stands against second, none where no call of the run closed the number, and
-// second itself; and whether second is of a number that is closed.
+// A close can race with a read of the number. A number already closed at the start has no prior call.
+union FirstAccess
+	noPriorCall
+	priorCall(access StampedAccess)
+end 'FirstAccess'
+
 type BadCall
 	var number as Count
-	var first as Option with StampedAccess
+	var first as FirstAccess
 	var second as StampedAccess
 	var closed as bool
 
-	static function make(number Count, consumes first Option with StampedAccess, consumes second StampedAccess, closed bool) returns BadCall
+	static function make(number Count, consumes first FirstAccess, consumes second StampedAccess, closed bool) returns BadCall
 		return BadCall{number: number, first: first, second: second, closed: closed}
 	end 'make'
 end 'BadCall'
@@ -54,10 +58,7 @@ end 'numberKey'
 
 extension Races
 	function numberTaken(mutates self, process ProcessIndex, number Count) returns NumberHistory
-		return match consumes numbers.remove(numberKey(process, number: number)) 'history'
-			some(held) gives held
-			none gives NumberHistory.new()
-		end 'history'
+		return try numbers.remove(numberKey(process, number: number)) otherwise NumberHistory.new()
 	end 'numberTaken'
 
 	function putNumber(mutates self, process ProcessIndex, number Count, consumes history NumberHistory)
@@ -71,7 +72,7 @@ extension Races
 
 	// foundBad keeps the first thing that the oracle found.
 	function foundBad(mutates self, consumes bad BadCall)
-		if not badCall.isSome() then badCall = Option.some(bad)
+		if not badCall.isSeen() then badCall = BadCallSeen.seen(bad)
 	end 'foundBad'
 
 	// numberOpened is the open that gives a number.
@@ -96,18 +97,19 @@ extension Races
 			history.word.add(mine.stamp, site: mine.site)
 		end 'closed'
 		self.putNumber(process, number: number, history: history)
-		if not against.isEmpty() then self.foundBad(BadCall.make(number, first: Option.some(table.itemAt(against, at: 0).clone()), second: mine, closed: false))
+		if not against.isEmpty() then self.foundBad(BadCall.make(number, first: FirstAccess.priorCall(table.itemAt(against, at: 0).clone()), second: mine, closed: false))
 	end 'numberUsed'
 
 	// numberAsked is a call that asks whether a number that is open is.
 	function numberAsked(mutates self, process ProcessIndex, number Count)
 		if not asked then return
 		let history = self.numberTaken(process, number: number)
-		let opened = self.lastWrite(history)
+		let opened = try self.lastWrite(history) otherwise 'unwritten'
+			self.putNumber(process, number: number, history: history)
+			return
+		end 'unwritten'
 		self.putNumber(process, number: number, history: history)
-		if not opened.isSome() then return
-		let open = opened.unwrap()
-		if not self.before(open.stamp) then self.foundBad(BadCall.make(number, first: Option.some(open), second: self.numberCall(false), closed: false))
+		if not self.before(opened.stamp) then self.foundBad(BadCall.make(number, first: FirstAccess.priorCall(opened), second: self.numberCall(false), closed: false))
 	end 'numberAsked'
 
 	// numberMissed is a call on a number that is closed: one that asks is told so, and one that does not is found, but for a call that comes
@@ -120,32 +122,36 @@ extension Races
 			if self.before(past) then wasTold = true
 		end 'told'
 		if asks and not wasTold then history.told.push(stamp or wordMask)
-		let closed = self.lastWrite(history)
+		var closed = FirstAccess.noPriorCall
+		if let write = try self.lastWrite(history) 'written'
+			closed = FirstAccess.priorCall(write)
+		end 'written'
 		self.putNumber(process, number: number, history: history)
 		if repeated or (not asks and not wasTold) then self.foundBad(BadCall.make(number, first: closed, second: self.numberCall(false), closed: true))
 	end 'numberMissed'
 
-	// lastWrite is the open or the close of a number that came last, none where the run made neither.
-	function lastWrite(history NumberHistory) returns Option with StampedAccess
-		var last = Option.none as Option with StampedAccess
-		for (at, site) in history.word.sites.enumerated() 'accesses'
-			if siteWrites(site) then last = Option.some(StampedAccess.make(table.itemAt(history.word.stamps, at: at as Count), site: site))
+	// lastWrite is the open or the close of a number that came last, and throws where the run made neither.
+	function lastWrite(history NumberHistory) returns StampedAccess throws Miss
+		var at = history.word.sites.count()
+		while at > 0 'accesses'
+			at = table.predecessor(at)
+			let site = table.itemAt(history.word.sites, at: at)
+			if siteWrites(site) then return StampedAccess.make(table.itemAt(history.word.stamps, at: at), site: site)
 		end 'accesses'
-		return last
+		throw Miss.notFound
 	end 'lastWrite'
 end 'Races'
 
 // badCallMet ends the run for what the oracle found.
 function badCallMet(mutates m Machine, lowered opt.LoweredLists)
-	let bad = m.memory.races.badCall.clone().unwrap()
+	let bad = try m.memory.races.badCall.call() otherwise panic("model: the end of a run for a call that the oracle has not found")
 	let second = numberCallText(m, lowered: lowered, access: bad.second)
-	let first = match consumes bad.first 'first'
-		some(access) gives Option.some(numberCallText(m, lowered: lowered, access: access))
-		none gives Option.none as Option with String
+	let before = match consumes bad.first 'first'
+		priorCall(access) gives numberCallText(m, lowered: lowered, access: access)
+		noPriorCall gives "nothing that the run did"
 	end 'first'
-	m.memory.races.badCall = Option.none
-	m.ending = Ending.none
-	let before = "nothing that the run did" if not first.isSome() else first.unwrap()
+	m.memory.races.badCall = BadCallSeen.clean
+	m.ending = Ending.unended
 	m.found(interp.Oracle.badDescriptor, what: "the fd {bad.number} is closed, by {before}, as {second} names it" if bad.closed else "nothing orders two calls on the fd {bad.number}: {before}, and then {second}")
 end 'badCallMet'
 

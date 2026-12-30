@@ -27,7 +27,7 @@ type CBytes
 	var isArray as bool
 	var name as String
 	var path as String
-	var place as Option with cheader.Place
+	var place as cheader.CPartPlace
 
 	static function of(part cheader.CPart) returns CBytes
 		return match part.form 'form'
@@ -38,7 +38,7 @@ type CBytes
 
 	// alone is count numbers of the type behind an address.
 	static function alone(cType ast.CType, typeId cheader.CTypeId, count Count) returns CBytes
-		return CBytes{form: CBytesForm.scalar(cType, typeId: typeId), offset: 0, unit: cType.size() as Count, count: count, isArray: true, name: "", path: "", place: Option.none}
+		return CBytes{form: CBytesForm.scalar(cType, typeId: typeId), offset: 0, unit: cType.size() as Count, count: count, isArray: true, name: "", path: "", place: cheader.CPartPlace.whole}
 	end 'alone'
 
 	function end() returns Count
@@ -74,25 +74,22 @@ type CValueBytes
 		return CValueBytes{parts: parts, size: size}
 	end 'make'
 
-	// of are those of a value of the type id that here is held to by the rule, or none where C's has more parts than are told apart. The
+	// of are those of a value of the type id that here is held to by the rule, and fails where C's has more parts than are told apart. The
 	// type has a size.
-	static function of(types cheader.CTypes, id cheader.CTypeId, here CrossingValue, rule BytesRule) returns Option with CValueBytes
-		let size = types.sizeOf(id).unwrap()
-		let scalar = types.scalarOf(id)
-		if scalar.isSome() 'number'
-			let cType = scalar.unwrap()
+	static function of(types cheader.CTypes, id cheader.CTypeId, here CrossingValue, rule BytesRule) returns CValueBytes throws Miss
+		let size = try types.sizeOf(id) otherwise panic("CTypes.sizeOf found nothing")
+		if let cType = try types.scalarOf(id) 'number'
 			let isRun = rule == BytesRule.several and here.isRecord and cType != ast.CType.pointer and here.size >= size
 			var count = 1 as Count
 			if isRun then count = try here.size / size otherwise panic("driver: a number of C with no size")
-			return Option.some(CValueBytes.make([CBytes.alone(cType, typeId: id, count: count)], size: target.product(size, b: count)))
+			return CValueBytes.make([CBytes.alone(cType, typeId: id, count: count)], size: target.product(size, b: count))
 		end 'number'
-		let parts = types.partsOf(id)
-		if not parts.isSome() then return Option.none
+		let parts = try types.partsOf(id) otherwise throw Miss.notFound
 		var list = CBytesList.create(0)
-		for part in parts.unwrap() 'parts'
+		for part in parts 'parts'
 			list.push(CBytes.of(part))
 		end 'parts'
-		return Option.some(CValueBytes.make(list, size: size))
+		return CValueBytes.make(list, size: size)
 	end 'of'
 end 'CValueBytes'
 
@@ -110,13 +107,11 @@ end 'PartFit'
 // numberFits is whether a number of the program is C's: as wide and with its sign. An enum whose values fit both signs is either, and
 // where the sign is open a plain `char` and a `wchar_t` are too.
 function numberFits(types cheader.CTypes, id cheader.CTypeId, cType ast.CType, signIsOpen bool) returns bool
-	let held = types.scalarOf(id)
-	if not held.isSome() then return false
-	let there = held.unwrap()
+	let there = try types.scalarOf(id) otherwise return false
 	if there == cType then return true
 	if not cType.isInteger() or not there.isInteger() or cType.size() != there.size() then return false
 	return match types.formOf(id) 'form'
-		integer(integer) gives signIsOpen and (integer == cheader.CInteger.plainChar or types.wideCharacterOf(id).holds(cheader.CWideCharacter.wcharT))
+		integer(integer) gives signIsOpen and (integer == cheader.CInteger.plainChar or (try (types.wideCharacterOf(id) == cheader.CWideCharacter.wcharT) otherwise false))
 		enumeration(enumeration) gives types.enumAt(enumeration).fitsBothSigns
 		void or
 		float32 or
@@ -132,10 +127,8 @@ end 'numberFits'
 
 // isWord is whether the type of C is an integer as wide as an address.
 function isWord(types cheader.CTypes, id cheader.CTypeId) returns bool
-	return match types.scalarOf(id) 'scalar'
-		some(cType) gives isWordInteger(cType)
-		none gives false
-	end 'scalar'
+	let cType = try types.scalarOf(id) otherwise return false
+	return isWordInteger(cType)
 end 'isWord'
 
 function isWordInteger(cType ast.CType) returns bool
@@ -152,8 +145,9 @@ function partFit(types cheader.CTypes, run HeaderRun, here CrossingPart, id chea
 end 'partFit'
 
 function addressFit(types cheader.CTypes, id cheader.CTypeId) returns PartFit
-	let pointee = types.pointedAt(id)
-	if pointee.isSome() then return PartFit.asks([HeaderCondition.functionType]) if types.isFunction(pointee.unwrap()) else PartFit.fits
+	if let pointee = try types.pointedAt(id) 'pointee'
+		return PartFit.asks([HeaderCondition.functionType]) if types.isFunction(pointee) else PartFit.fits
+	end 'pointee'
 	return PartFit.asks([HeaderCondition.isAddress]) if isWord(types, id: id) else PartFit.differs("")
 end 'addressFit'
 
@@ -293,25 +287,24 @@ end 'BytesWalk'
 // compareBytes adds to r what keeps the value here from having the bytes of one of C's type id at place by the rule. The type is
 // decided and has a size.
 function compareBytes(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, place ReadingPlace, rule BytesRule)
-	let record = d.types.recordOf(id)
-	if here.isRecord and record.isSome() 'told'
-		let user = run.differenceAt(here.identity, record: record.unwrap(), byValue: rule == BytesRule.passed)
-		if user.isSome() 'before'
-			r.say("{place.around}{place.words}: '{here.name}' is not {cValueName(d.types, id: id)}, as at '{user.unwrap()}'", parameter: place.parameter)
-			return
-		end 'before'
+	if here.isRecord 'told'
+		if let record = try d.types.recordOf(id) 'record'
+			if let user = try run.differenceAt(here.identity, record: record, byValue: rule == BytesRule.passed) 'before'
+				r.say("{place.around}{place.words}: '{here.name}' is not {cValueName(d.types, id: id)}, as at '{user}'", parameter: place.parameter)
+				return
+			end 'before'
+		end 'record'
 	end 'told'
-	let bytes = CValueBytes.of(d.types, id: id, here: here, rule: rule)
-	if not bytes.isSome() 'many'
+	let bytes = try CValueBytes.of(d.types, id: id, here: here, rule: rule) otherwise 'many'
 		r.undecideHere("{place.onlyHere()}, and {cValueName(d.types, id: id)} has more parts than are compared", parameter: place.parameter)
 		return
 	end 'many'
-	var walk = BytesWalk.start(place, here: here, there: bytes.unwrap(), rule: rule, typeId: id)
+	var walk = BytesWalk.start(place, here: here, there: bytes, rule: rule, typeId: id)
 	while walk.h < here.parts.count() or walk.t < walk.there.parts.count() 'parts'
 		if not comparePart(r, run: run, d: d, walk: walk) then return
 	end 'parts'
 	if here.size != walk.there.size 'size'
-		differInRecord(r, d: d, walk: walk, reason: "it has {here.size} bytes here and {walk.there.size} there", field: "", at: Option.none)
+		differInRecord(r, d: d, walk: walk, reason: "it has {here.size} bytes here and {walk.there.size} there", field: "", at: cheader.CPartPlace.whole)
 		return
 	end 'size'
 	if misplaced(r, d: d, here: here, id: id, place: place, rule: rule) then return
@@ -321,7 +314,7 @@ end 'compareBytes'
 
 // misplaced adds the difference of a value that C wants at an address, or by a rule of its calls, that the program's does not have.
 function misplaced(mutates r FunctionReading, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, place ReadingPlace, rule BytesRule) returns bool
-	let alignment = d.types.alignmentOf(id).unwrap()
+	let alignment = try d.types.alignmentOf(id) otherwise panic("driver: a type that is compared has no alignment")
 	if rule == BytesRule.passed 'passed'
 		if alignment == here.alignment then return false
 		learnDifference(r, d: d, here: here, id: id, rule: rule)
@@ -335,12 +328,12 @@ function misplaced(mutates r FunctionReading, d cheader.HeaderDeclarations, here
 end 'misplaced'
 
 function learnDifference(mutates r FunctionReading, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, rule BytesRule)
-	let record = d.types.recordOf(id)
-	if here.isRecord and record.isSome() then r.differences.push(RecordDifference.make(here.identity, record: record.unwrap(), byValue: rule == BytesRule.passed, user: r.declared.name.clone()))
+	let record = try d.types.recordOf(id) otherwise return
+	if here.isRecord then r.differences.push(RecordDifference.make(here.identity, record: record, byValue: rule == BytesRule.passed, user: r.declared.name.clone()))
 end 'learnDifference'
 
 // differInRecord adds the first difference of a record, in reason, and of any other value that the types differ.
-function differInRecord(mutates r FunctionReading, d cheader.HeaderDeclarations, walk BytesWalk, reason String, field String, at Option with cheader.Place)
+function differInRecord(mutates r FunctionReading, d cheader.HeaderDeclarations, walk BytesWalk, reason String, field String, at cheader.CPartPlace)
 	learnDifference(r, d: d, here: walk.here, id: walk.typeId, rule: walk.rule)
 	if not walk.isOfFields() 'nameless'
 		r.differ(walk.place, reason: "")
@@ -350,18 +343,18 @@ function differInRecord(mutates r FunctionReading, d cheader.HeaderDeclarations,
 	r.ofField(field, at: positionAt(r, d: d, place: at))
 end 'differInRecord'
 
-function positionAt(r FunctionReading, d cheader.HeaderDeclarations, place Option with cheader.Place) returns cheader.HeaderPosition
+function positionAt(r FunctionReading, d cheader.HeaderDeclarations, place cheader.CPartPlace) returns cheader.HeaderPosition
 	return match place 'place'
-		some(held) gives d.positionOf(held)
-		none gives r.position.clone()
+		field(held) gives d.positionOf(held)
+		whole gives r.position.clone()
 	end 'place'
 end 'positionAt'
 
 // atPlace is ` (HEADER:LINE)` for a field of the header, and empty for what is no field.
-function atPlace(d cheader.HeaderDeclarations, place Option with cheader.Place) returns String
+function atPlace(d cheader.HeaderDeclarations, place cheader.CPartPlace) returns String
 	return match place 'place'
-		some(held) gives " ({d.positionOf(held).text()})"
-		none gives ""
+		field(held) gives " ({d.positionOf(held).text()})"
+		whole gives ""
 	end 'place'
 end 'atPlace'
 
@@ -455,7 +448,7 @@ function differExtra(mutates r FunctionReading, d cheader.HeaderDeclarations, wa
 	let bytes = "byte {offset}" if offset == last else "bytes {offset} to {last}"
 	var why = "is not there" if offset >= walk.there.size else "lies where C has no field ({bytes})"
 	if walk.hUsed > 0 then why = "has {counted(walk.hUsed, one: "element", many: "elements")} there"
-	differInRecord(r, d: d, walk: walk, reason: "{hereField(walk)} {why}", field: table.itemAt(walk.here.parts, at: walk.h).path, at: Option.none)
+	differInRecord(r, d: d, walk: walk, reason: "{hereField(walk)} {why}", field: table.itemAt(walk.here.parts, at: walk.h).path, at: cheader.CPartPlace.whole)
 end 'differExtra'
 
 // differMissing adds that the program has no field for the next part of C's.
@@ -487,8 +480,10 @@ end 'compareUnion'
 function undecideUnion(mutates r FunctionReading, d cheader.HeaderDeclarations, walk BytesWalk, there CBytes)
 	let name = "" if there.path.isEmpty() else ", '{there.path}'"
 	let whole = cValueName(d.types, id: walk.typeId)
-	let isWhole = there.place.isSome()
-	let what = "bytes {there.offset} to {table.predecessor(there.end())} of {whole} are a union{name}" if isWhole else "{whole} is a union"
+	let what = match there.place 'what'
+		field(_) gives "bytes {there.offset} to {table.predecessor(there.end())} of {whole} are a union{name}"
+		whole gives "{whole} is a union"
+	end 'what'
 	let fix = "" if walk.rule == BytesRule.passed else ": write a FixedArray with {there.unit} CUint8 there"
 	r.undecide("{walk.place.onlyHere()}, and {what}{fix}", parameter: walk.place.parameter, at: positionAt(r, d: d, place: there.place))
 end 'undecideUnion'
@@ -542,11 +537,8 @@ end 'askOfValue'
 
 // askForTail adds the condition on which a record agrees whose type of C goes on past its end.
 function askForTail(mutates r FunctionReading, d cheader.HeaderDeclarations, here CrossingValue, id cheader.CTypeId, place ReadingPlace)
-	let record = d.types.recordOf(id)
-	if not record.isSome() then return
-	let tail = d.types.recordAt(record.unwrap()).tail.clone()
-	if not tail.isSome() then return
-	let field = tail.unwrap()
+	let record = try d.types.recordOf(id) otherwise return
+	let field = try d.types.recordAt(record).tail.field() otherwise return
 	let position = d.positionOf(field.place)
 	r.depend(HeaderCondition.flexibleTail, asks: "C reaches no element of '{field.name}[]', which '{here.name}' does not have", place: place, at: position)
 	r.ofField(cheader.shownName(field.name), at: position)
@@ -585,7 +577,7 @@ type PartNames
 	function add(mutates self, name String, at Count)
 		if name.isEmpty() or several.has(name) then return
 		if places.has(name) 'second'
-			_ = places.remove(name)
+			try places.remove(name) otherwise ignore
 			several.insert(name.clone(), value: true)
 			return
 		end 'second'
@@ -608,8 +600,9 @@ function nameReading(walk BytesWalk, names PartNames, pair PartPair) returns Nam
 	for name in [barePath(part.path), bareName(part.name)] 'names'
 		if name.isEmpty() then continue 'names'
 		if name == barePath(there.path) or name == bareName(there.name) then return NameReading.own
-		let other = names.places.copied(name)
-		if other.isSome() then return NameReading.other(other.unwrap())
+		if let other = try names.places.copied(name) 'other'
+			return NameReading.other(other)
+		end 'other'
 	end 'names'
 	return NameReading.unknown
 end 'nameReading'
@@ -617,7 +610,7 @@ end 'nameReading'
 // compareNames adds the difference of a record whose field has the name of another field of C's that it could be, or notes the names
 // that hide no swap only by being others.
 function compareNames(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, walk BytesWalk)
-	if not walk.isOfFields() or not d.types.recordOf(walk.typeId).isSome() then return
+	if not walk.isOfFields() or not d.types.isRecord(walk.typeId) then return
 	let names = PartNames.of(walk.there.parts)
 	var renamed = PartPairs.create(0)
 	for pair in walk.pairs 'pairs'
@@ -676,9 +669,13 @@ function noteNames(mutates r FunctionReading, d cheader.HeaderDeclarations, walk
 		if alike.getOr(there.kindText(), fallback: 0) > 1 then pairs.push("'{table.itemAt(walk.here.parts, at: pair.here).path}' is '{there.path}'")
 	end 'fields'
 	if pairs.isEmpty() then return
-	let record = d.types.recordAt(d.types.recordOf(walk.typeId).unwrap())
+	let record = d.types.recordAt(try d.types.recordOf(walk.typeId) otherwise panic("CTypes.recordOf found nothing"))
 	let position = d.positionOf(record.place)
-	r.note(walk.here.declared.clone().unwrap(), text: "reads {cValueName(d.types, id: walk.typeId)} by position ({position.text()}): {pairs.joined(separator: ", ")}", at: position)
+	let declared = match walk.here.declared 'declaration'
+		named(held) gives held.clone()
+		unnamed gives panic("driver: a record without a declaration")
+	end 'declaration'
+	r.note(declared, text: "reads {cValueName(d.types, id: walk.typeId)} by position ({position.text()}): {pairs.joined(separator: ", ")}", at: position)
 end 'noteNames'
 
 // unindexed is a path without the numbers of the elements in it, one for all elements of an array.

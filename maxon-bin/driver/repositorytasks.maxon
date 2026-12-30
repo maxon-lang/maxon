@@ -9,25 +9,21 @@ let fetchScriptPosix = "tools/scripts/fetch-seed.sh"
 let envPath = "/usr/bin/env"
 
 // runByPinnedRelease is the end of the command where the working directory is a checkout that pins a release other than the running
-// compiler: that release's, run with the command's own words and streams. It is none where the running compiler runs the task itself.
-function runByPinnedRelease(options Options) returns Option with ExitCode
-	return match consumes checkout.runnerOfTasks(table.workingDirectory(), version: commandline.compilerVersion) 'release'
-		some(release) gives Option.some(handedTo(release, command: commandline.runCommandName, options: options))
-		none gives Option.none
-	end 'release'
+// compiler: that release's, run with the command's own words and streams. It throws where the running compiler runs the task itself.
+function runByPinnedRelease(options Options) returns ExitCode throws Miss
+	let release = try checkout.runnerOfTasks(table.workingDirectory(), version: commandline.compilerVersion) otherwise throw Miss.notFound
+	return handedTo(release, command: commandline.runCommandName, options: options)
 end 'runByPinnedRelease'
 
 // judgedByPinnedRelease is the end of the command, which judges the programs at paths, where the one path is a checkout's own file of
-// tasks and another release judges that: the release's end. It is none where the running compiler judges them itself, and refuses the
+// tasks and another release judges that: the release's end. It throws where the running compiler judges them itself, and refuses the
 // file among other paths, which are its own to judge.
-function judgedByPinnedRelease(command String, paths ast.StringList, options Options) returns Option with ExitCode
+function judgedByPinnedRelease(command String, paths ast.StringList, options Options) returns ExitCode throws Miss
 	for path in paths 'paths'
-		match consumes checkout.releaseOfTasks(path, version: commandline.compilerVersion) 'release'
-			some(release) then return Option.some(judgedAlone(release, command: command, path: path, alone: paths.count() == 1, options: options))
-			none then continue 'paths'
-		end 'release'
+		let release = try checkout.releaseOfTasks(path, version: commandline.compilerVersion) otherwise continue 'paths'
+		return judgedAlone(release, command: command, path: path, alone: paths.count() == 1, options: options)
 	end 'paths'
-	return Option.none
+	throw Miss.notFound
 end 'judgedByPinnedRelease'
 
 function judgedAlone(release checkout.PinnedRelease, command String, path String, alone bool, options Options) returns ExitCode
@@ -58,12 +54,10 @@ end 'handedTo'
 // fetchRelease installs the release with the checkout's own script, which checks it against its published checksums.
 function fetchRelease(release checkout.PinnedRelease, speaker String, options Options) returns ExitCode
 	if not hostIsWindows() then return forwardedForTasks(envPath, arguments: ["bash", fetchScriptPosix, release.tag.clone(), "--output={release.output}"], overrides: EnvMap.create(), directory: WorkingDirectory.at(release.root.clone()), input: options.programInput(projectfile.ProgramPlace.followed), speaker: speaker)
-	let found = windowsPowerShell()
-	if not found.isSome() 'noPowerShell'
+	let shell = try windowsPowerShell() otherwise 'noPowerShell'
 		printError("{speaker}: Windows PowerShell, which fetches {release.tag}, is looked for under the absolute directory {systemRootVariable} names, and it names none here\n")
 		return projectfile.refusedExitCode
 	end 'noPowerShell'
-	let shell = found.unwrap()
 	var overrides = EnvMap.create()
 	overrides.upsert(powerShellModulePathVariable.clone(), value: shell.modules.clone())
 	return forwardedForTasks(shell.program, arguments: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fetchScriptWindows, release.tag.clone(), "-Output", release.output.clone()], overrides: overrides, directory: WorkingDirectory.at(release.root.clone()), input: options.programInput(projectfile.ProgramPlace.followed), speaker: speaker)

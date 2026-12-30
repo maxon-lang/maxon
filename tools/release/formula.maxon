@@ -120,10 +120,8 @@ function formulaVersionsOf(root String, target FormulaTarget) returns StringArra
 	let names = try archivesIn(dist, targets: [target.release.clone()]) otherwise throw Refusal.because(unsearched)
 	var versions = StringArray.create(0)
 	for name in names 'names'
-		match target.release.versionOfArchive(name) 'version'
-			some(version) then versions.push(version.clone())
-			none then continue 'names'
-		end 'version'
+		let version = try target.release.versionOfArchive(name) otherwise continue 'names'
+		versions.push(version)
 	end 'names'
 	return versions
 end 'formulaVersionsOf'
@@ -153,11 +151,11 @@ end 'noArchiveInDist'
 
 // The version the formula is made of: the one asked for, or else the only one that dist/ holds. Every target has to have its
 // archive of it.
-function formulaVersion(targets FormulaTargets, held FormulaVersions, asked Option with String) returns String throws Refusal
+function formulaVersion(targets FormulaTargets, held FormulaVersions, asked SuppliedText) returns String throws Refusal
 	var version as String
 	match asked 'asked'
-		some(named) then version = named.clone()
-		none then version = try formulaOnlyVersion(targets, held: held)
+		given(named) then version = named.clone()
+		omitted then version = try formulaOnlyVersion(targets, held: held)
 	end 'asked'
 	for (i, target) in targets.enumerated() 'listed'
 		let versions = try held.get(i) otherwise panic("formulaVersion: the versions of each target")
@@ -226,7 +224,7 @@ function formulaReport(targets FormulaTargets, version String) returns String
 	return lines.joined(separator: "\n")
 end 'formulaReport'
 
-function writeFormula(root String, asked Option with String) returns String throws Refusal
+function writeFormula(root String, asked SuppliedText) returns String throws Refusal
 	let targets = try formulaReleaseTargets(root)
 	var held = FormulaVersions.create(0)
 	for target in targets 'targets'
@@ -244,7 +242,7 @@ function formulaUsage() returns StringArray
 end 'formulaUsage'
 
 function runFormula(args StringArray, root String, mutates terminal T) uses T returns ExitCode where T implements Terminal
-	let unasked = Option.none as Option with String
+	let unasked = SuppliedText.omitted
 	match oneWord(args) 'asked'
 		help then return saidUsage(formulaUsage(), terminal: terminal)
 		refused(message) then return refusedArguments(message, terminal: terminal)
@@ -254,13 +252,11 @@ function runFormula(args StringArray, root String, mutates terminal T) uses T re
 end 'runFormula'
 
 function formulaOfWord(root String, word String, mutates terminal T) uses T returns ExitCode where T implements Terminal
-	match consumes ReleaseVersion.parse(word) 'parsed'
-		some(version) then return sayFormula(root, asked: Option.some(version.number.clone()), terminal: terminal)
-		none then return refusedArguments(notAVersionMessage(word), terminal: terminal)
-	end 'parsed'
+	let version = try ReleaseVersion.parse(word) otherwise return refusedArguments(notAVersionMessage(word), terminal: terminal)
+	return sayFormula(root, asked: SuppliedText.given(version.number.clone()), terminal: terminal)
 end 'formulaOfWord'
 
-function sayFormula(root String, asked Option with String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+function sayFormula(root String, asked SuppliedText, mutates terminal T) uses T returns ExitCode where T implements Terminal
 	let said = try writeFormula(root, asked: asked) otherwise (error) 'unmade'
 		terminal.complain(error.message())
 		return exitFailed

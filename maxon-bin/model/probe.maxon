@@ -191,35 +191,77 @@ type Waiters
 end 'Waiters'
 
 // Loss is what an instant owes that no thread will give: the oracle that finds it, and the state that was seen.
-type Loss
-	var oracle as interp.Oracle
-	var seen as String
+union Loss implements Error
+	lost(oracle interp.Oracle, seen String)
 
-	static function make(oracle interp.Oracle, consumes seen String) returns Loss
-		return Loss{oracle: oracle, seen: seen}
-	end 'make'
+	function oracle() returns interp.Oracle
+		return match self 'loss'
+			lost(oracle, _) gives oracle
+		end 'loss'
+	end 'oracle'
+
+	function seen() returns String
+		return match self 'loss'
+			lost(_, seen) gives seen.clone()
+		end 'loss'
+	end 'seen'
 end 'Loss'
 
-// lossOf is the loss of an instant judged to owe owed, none where a thread that the waiters tell of covers it.
-function lossOf(owed Owed, waiters Waiters) returns Option with Loss
+// isCovered is whether a thread that the waiters tell of covers what an instant is judged to owe.
+function isCovered(owed Owed, waiters Waiters) returns bool
 	return match owed 'owed'
-		nothing gives Option.none
-		timerIfWaiting gives Option.none if waiters.inEventQueueUntil else Option.some(Loss.make(interp.Oracle.timerOwed, seen: "an idle processor's timer is armed and the event queue's claim says that its holder waits no later than it, but no thread waits in the event queue until a deadline"))
-		eventIfWaiting gives Option.none if waiters.inEventQueue else Option.some(Loss.make(interp.Oracle.timerOwed, seen: "something waits for an event and the event queue's claim is held, but no thread waits in the event queue"))
-		nothingIfWaiting gives Option.none if waiters.until else Option.some(Loss.make(interp.Oracle.hang, seen: "main has not returned, every processor is idle and nothing is queued, armed or in a call; the scheduler counts a thread that runs, but no thread other than the monitor waits until a deadline"))
-		nothingIfSpinning gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "the scheduler counts a thread that spins, so no wake starts one, but no thread other than the monitor sleeps as a spinning one does"))
-		nothingIfAlone gives Option.none if waiters.until or waiters.signalled else Option.some(Loss.make(interp.Oracle.hang, seen: "main has not returned, nothing is queued, armed or waited for as an event, and no thread other than the monitor waits until a deadline or for a signal that may come: only the monitor goes on"))
-		globalQueue gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread waits on the global run queue with a processor idle and no thread spinning"))
-		runNext gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread is the next to run of a processor in a blocking call, with another processor idle and no thread spinning"))
-		idleRing gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread waits on the run queue of an idle processor"))
-		lostProcessor gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a processor is held by no thread and is not among the idle ones: the thread it was given to was never woken"))
-		lostSpinner gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "the scheduler's count of spinning threads is not that of the threads that say they spin, so a wake may start no thread"))
-		timerUnclaimed gives Option.some(Loss.make(interp.Oracle.timerOwed, seen: "every processor is idle, a timer of one is armed and no thread holds the event queue's claim"))
-		eventUnclaimed gives Option.some(Loss.make(interp.Oracle.timerOwed, seen: "every processor is idle, something waits for an event and no thread holds the event queue's claim"))
-		timerLate gives Option.some(Loss.make(interp.Oracle.timerOwed, seen: "the holder of the event queue's claim waits past the timer of an idle processor"))
-		nothingCanRun gives Option.some(Loss.make(interp.Oracle.hang, seen: "main has not returned, every processor is idle, nothing is queued, armed or in a call and no thread runs: nothing runs again"))
+		nothing gives true
+		timerIfWaiting gives waiters.inEventQueueUntil
+		eventIfWaiting gives waiters.inEventQueue
+		nothingIfWaiting gives waiters.until
+		nothingIfAlone gives waiters.until or waiters.signalled
+		nothingIfSpinning or
+		globalQueue or
+		runNext or
+		idleRing or
+		lostProcessor or
+		lostSpinner or
+		timerUnclaimed or
+		eventUnclaimed or
+		timerLate or
+		nothingCanRun gives false
 	end 'owed'
-end 'lossOf'
+end 'isCovered'
+
+// requireCovered throws the loss of an instant judged to owe owed, where no thread that the waiters tell of covers it.
+function requireCovered(owed Owed, waiters Waiters) throws Loss
+	if isCovered(owed, waiters: waiters) then return
+	throw match owed 'owed'
+		nothing gives panic("model: an instant that owes nothing has a loss")
+		timerIfWaiting gives Loss.lost(interp.Oracle.timerOwed, seen: "an idle processor's timer is armed and the event queue's claim says that its holder waits no later than it, but no thread waits in the event queue until a deadline")
+		eventIfWaiting gives Loss.lost(interp.Oracle.timerOwed, seen: "something waits for an event and the event queue's claim is held, but no thread waits in the event queue")
+		nothingIfWaiting gives Loss.lost(interp.Oracle.hang, seen: "main has not returned, every processor is idle and nothing is queued, armed or in a call; the scheduler counts a thread that runs, but no thread other than the monitor waits until a deadline")
+		nothingIfSpinning gives Loss.lost(interp.Oracle.readyOwed, seen: "the scheduler counts a thread that spins, so no wake starts one, but no thread other than the monitor sleeps as a spinning one does")
+		nothingIfAlone gives Loss.lost(interp.Oracle.hang, seen: "main has not returned, nothing is queued, armed or waited for as an event, and no thread other than the monitor waits until a deadline or for a signal that may come: only the monitor goes on")
+		globalQueue gives Loss.lost(interp.Oracle.readyOwed, seen: "a green thread waits on the global run queue with a processor idle and no thread spinning")
+		runNext gives Loss.lost(interp.Oracle.readyOwed, seen: "a green thread is the next to run of a processor in a blocking call, with another processor idle and no thread spinning")
+		idleRing gives Loss.lost(interp.Oracle.readyOwed, seen: "a green thread waits on the run queue of an idle processor")
+		lostProcessor gives Loss.lost(interp.Oracle.readyOwed, seen: "a processor is held by no thread and is not among the idle ones: the thread it was given to was never woken")
+		lostSpinner gives Loss.lost(interp.Oracle.readyOwed, seen: "the scheduler's count of spinning threads is not that of the threads that say they spin, so a wake may start no thread")
+		timerUnclaimed gives Loss.lost(interp.Oracle.timerOwed, seen: "every processor is idle, a timer of one is armed and no thread holds the event queue's claim")
+		eventUnclaimed gives Loss.lost(interp.Oracle.timerOwed, seen: "every processor is idle, something waits for an event and no thread holds the event queue's claim")
+		timerLate gives Loss.lost(interp.Oracle.timerOwed, seen: "the holder of the event queue's claim waits past the timer of an idle processor")
+		nothingCanRun gives Loss.lost(interp.Oracle.hang, seen: "main has not returned, every processor is idle, nothing is queued, armed or in a call and no thread runs: nothing runs again")
+	end 'owed'
+end 'requireCovered'
+
+// RuntimeContext is the context of a thread of the runtime's, where it has one that is known.
+union RuntimeContext
+	unknownContext
+	context(address Count)
+
+	function isAt(place Count) returns bool
+		return match self 'thread'
+			context(address) gives address == place
+			unknownContext gives false
+		end 'thread'
+	end 'isAt'
+end 'RuntimeContext'
 
 type ProcessClaim
 	var owner as ProcessIndex
@@ -238,8 +280,7 @@ typealias ProcessClaims = Array with ProcessClaim
 function probeOwed(mutates m Machine, lowered opt.LoweredLists)
 	if not m.memory.stores.held.isEmpty() then panic("model: a store is held where every thread waits, and a wait empties its thread's buffer")
 	if not m.probes then return
-	let entry = m.linked.resolve(owedSymbol())
-	if not entry.isSome() then return
+	let entry = try m.linked.resolve(owedSymbol()) otherwise return
 	// The model's reads from here on are none of the process's.
 	let watched = m.memory.races.pause()
 	let original = m.processAt
@@ -249,7 +290,7 @@ function probeOwed(mutates m Machine, lowered opt.LoweredLists)
 	for at in 0 upto m.system.children.count() 'processes'
 		if not m.enterRunningProcess(processIndexOf(at)) then continue 'processes'
 		if not m.process.hasOwnRuntime then continue 'processes'
-		owedJudged(m, entry: entry.clone().unwrap(), lowered: lowered, claims: claims, progress: progress)
+		owedJudged(m, entry: entry, lowered: lowered, claims: claims, progress: progress)
 		if m.ended() then break 'processes'
 	end 'processes'
 	for claim in claims 'checked'
@@ -373,9 +414,8 @@ extension Machine
 	end 'otherMayWake'
 
 	function judge(mutates self, owed Owed, waiters Waiters, progress ProcessIndexes = ProcessIndexes.create(0))
-		match consumes lossOf(owed, waiters: waiters) 'loss'
-			some(loss) then self.judgeLoss(owed, waiters: waiters, loss: loss, progress: progress)
-			none then break
+		try requireCovered(owed, waiters: waiters) otherwise (loss) 'loss'
+			self.judgeLoss(owed, waiters: waiters, loss: loss, progress: progress)
 		end 'loss'
 		// The claim proves a thread is in the queue. A relay can still be waiting on a
 		// process whose only wake depends on that same queue.
@@ -386,7 +426,7 @@ extension Machine
 	function judgeLoss(mutates self, owed Owed, waiters Waiters, loss Loss, progress ProcessIndexes)
 		let mayWait = owed == Owed.nothingIfWaiting or owed == Owed.nothingIfAlone
 		if mayWait and waiters.canWakeFromOutside and self.otherMayWake(progress) then return
-		self.found(loss.oracle, what: loss.seen)
+		self.found(loss.oracle(), what: loss.seen())
 	end 'judgeLoss'
 
 	// probeStepped is a step of a probe (stepped).
@@ -425,16 +465,16 @@ extension Machine
 
 	// waiters are the Waiters of an instant when every thread is blocked.
 	function waiters(mutates self) returns Waiters
-		let monitor = self.monitorContext()
+		let monitor = try RuntimeContext.context(try self.monitorContext()) otherwise RuntimeContext.unknownContext
 		var found = Waiters.none()
-		found.canWakeFromOutside = self.parentOfLeaderless().isSome()
+		found.canWakeFromOutside = self.leaderlessHasParent()
 		found.signalled = process.timers.anyArmed()
-		found.until = system.files.nextArrival().isSome()
+		found.until = system.files.nextArrival().hasEnd()
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
 			let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
 			if candidate.process != processAt or not candidate.live() then continue 'threads'
-			let timed = self.dueAt(index).isSome()
+			let timed = self.dueAt(index).hasEnd()
 			if candidate.waitsInEventQueue() 'inQueue'
 				found.inEventQueue = true
 				if timed then found.inEventQueueUntil = true
@@ -453,54 +493,51 @@ extension Machine
 	// mayBeAsked is whether the monitor may signal the thread at a place to stop, which holds a processor and lets the signal through.
 	function mayBeAsked(mutates self, index ThreadIndex) returns bool
 		if (threadAt(thread, slots: system.threads, current: current, index: index).sigmask and pendingBit(target.linuxSignalNumber(preemptSignalName))) != 0 then return false
-		let context = self.contextOf(index)
-		return context.isSome() and self.addressIn(context.unwrap(), offset: contextProcOffset).isSome()
+		let context = try self.contextOf(index) otherwise return false
+		return self.isSetAt(context, offset: contextProcOffset)
 	end 'mayBeAsked'
 
 	function dueAt(index ThreadIndex) returns Deadline
 		let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
 		let due = candidate.dueBy(system.files)
 		if not linked.windows() then return due
-		let watched = candidate.windowsRequest()
-		if not watched.isSome() then return due
-		return earlier(due, b: self.windowsWaitDue(watched.unwrap()))
+		let watched = try candidate.windowsRequest() otherwise return due
+		return earlier(due, b: self.windowsWaitDue(watched))
 	end 'dueAt'
 
-	// monitorContext is the context of the runtime's monitor, none before the scheduler has started it.
-	function monitorContext(mutates self) returns Option with Count
-		let record = self.schedulerRecord()
-		if not record.isSome() then return Option.none
-		return self.addressIn(record.unwrap(), offset: schedMonitorOffset)
+	// monitorContext is the context of the runtime's monitor, unknown before the scheduler has started it.
+	function monitorContext(mutates self) returns Count throws Miss
+		let record = try self.schedulerRecord()
+		return try self.addressIn(record, offset: schedMonitorOffset)
 	end 'monitorContext'
 
-	// schedulerRecord is the scheduler's record, none before the program has made it.
-	function schedulerRecord(mutates self) returns Option with Count
-		if not process.hasOwnRuntime then return Option.none
-		let main = linked.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
-		if not main.isSome() then return Option.none
-		return self.addressIn(main.unwrap(), offset: contextSchedulerOffset)
+	// schedulerRecord is the scheduler's record, and throws before the program has made it.
+	function schedulerRecord(mutates self) returns Count throws Miss
+		if not process.hasOwnRuntime then throw Miss.notFound
+		let main = try linked.resolve(ir.rtSymbol(ir.Rt.rtMainContext)) otherwise throw Miss.notFound
+		return try self.addressIn(main, offset: contextSchedulerOffset)
 	end 'schedulerRecord'
 
 	// contextOf is the context of the thread at a place, taken from its thread-local slot.
-	function contextOf(mutates self, index ThreadIndex) returns Option with Count
+	function contextOf(mutates self, index ThreadIndex) returns Count throws Miss
 		let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
-		if candidate.process != processAt or not candidate.live() or candidate.borrowsContext or not process.hasOwnRuntime then return Option.none
+		if candidate.process != processAt or not candidate.live() or candidate.borrowsContext or not process.hasOwnRuntime then throw Miss.notFound
 		let slot = candidate.locals.context
-		return self.addressIn(slot, offset: 0)
+		return try self.addressIn(slot, offset: 0)
 	end 'contextOf'
 
 	// runsWith is whether the thread at a place has the context given.
-	function runsWith(mutates self, index ThreadIndex, context Option with Count) returns bool
-		let own = self.contextOf(index)
-		return own.isSome() and context.holds(own.unwrap())
+	function runsWith(mutates self, index ThreadIndex, context RuntimeContext) returns bool
+		let own = try self.contextOf(index) otherwise return false
+		return context.isAt(own)
 	end 'runsWith'
 
-	// addressIn is the address that the word at a record's offset holds, none for no record and for a word that holds none.
-	function addressIn(mutates self, record Count, offset Count) returns Option with Count
-		if record == 0 then return Option.none
-		let word = try memory.peekWord(ir.wrapAdd(record, b: offset), width: ir.RawWidth.width64) otherwise return Option.none
-		if word == 0 then return Option.none
-		return Option.some(word)
+	// addressIn is the address that the word at a record's offset holds, and throws for no record and for a word that holds none.
+	function addressIn(mutates self, record Count, offset Count) returns Count throws Miss
+		if record == 0 then throw Miss.notFound
+		let word = try memory.peekWord(ir.wrapAdd(record, b: offset), width: ir.RawWidth.width64) otherwise throw Miss.notFound
+		if word == 0 then throw Miss.notFound
+		return word
 	end 'addressIn'
 end 'Machine'
 

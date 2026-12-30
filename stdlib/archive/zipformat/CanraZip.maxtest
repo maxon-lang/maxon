@@ -155,13 +155,13 @@
 	function entryValue(entry ZipEntry, content ByteArray) returns specs.SpecValue
 		var unicodePath = specs.SpecValue.absent
 		match entry.unicodePath 'path'
-			some(name) then unicodePath = specs.SpecValue.bytes(name.clone())
-			none then break
+			stated(name) then unicodePath = specs.SpecValue.bytes(name.clone())
+			unstated then break
 		end 'path'
 		var modified = specs.SpecValue.absent
 		match entry.modified 'time'
-			some(seconds) then modified = specs.SpecValue.number("{seconds}")
-			none then break
+			stated(seconds) then modified = specs.SpecValue.number("{seconds}")
+			unstated then break
 		end 'time'
 		var extra = specs.SpecValues.create(0)
 		for span in ZipExtraLayout.of(entry.extra).spans 'fields'
@@ -177,8 +177,8 @@
 		for stated in entries 'entries'
 			var written = false
 			match consumes try statedEntry(stated) 'stated'
-				some(made) then written = writeStated(encoder, made: made, archive: archive)
-				none then break
+				entry(made) then written = writeStated(encoder, made: made, archive: archive)
+				unrepresentable then break
 			end 'stated'
 			if not written then return specs.SpecAnswer.refuses("InvalidEntry")
 		end 'entries'
@@ -222,29 +222,33 @@
 		end 'make'
 	end 'StatedEntry'
 
-	typealias MaybeStated = core.Option with StatedEntry
+	// What a vector states.
+	union VectorEntry
+		// A number of it does not fit the type of its field.
+		unrepresentable
+		entry(made StatedEntry)
+	end 'VectorEntry'
 
-	// The entry that a vector states, or none where a number of it does not fit the type of its field.
-	function statedEntry(stated specs.SpecValue) returns MaybeStated throws specs.SpecProblem
+	function statedEntry(stated specs.SpecValue) returns VectorEntry throws specs.SpecProblem
 		var entry = ZipNewEntry.create(try stated.bytesAt("name"))
 		entry.utf8 = try stated.flagAt("utf8")
 		let method = try stated.integerAt("method")
-		entry.method = try method as ZipShort otherwise return MaybeStated.none
+		entry.method = try method as ZipShort otherwise return VectorEntry.unrepresentable
 		let dosDate = try stated.integerAt("dos_date")
-		entry.dosDate = try dosDate as ZipShort otherwise return MaybeStated.none
+		entry.dosDate = try dosDate as ZipShort otherwise return VectorEntry.unrepresentable
 		let dosTime = try stated.integerAt("dos_time")
-		entry.dosTime = try dosTime as ZipShort otherwise return MaybeStated.none
+		entry.dosTime = try dosTime as ZipShort otherwise return VectorEntry.unrepresentable
 		let madeBy = try stated.integerAt("made_by")
-		entry.madeBy = try madeBy as ZipShort otherwise return MaybeStated.none
+		entry.madeBy = try madeBy as ZipShort otherwise return VectorEntry.unrepresentable
 		let externalAttributes = try stated.integerAt("external_attributes")
-		entry.externalAttributes = try externalAttributes as ZipWord otherwise return MaybeStated.none
+		entry.externalAttributes = try externalAttributes as ZipWord otherwise return VectorEntry.unrepresentable
 		for field in try stated.itemsAt("extra") 'extra'
 			let number = try field.integerAt("id")
-			let id = try number as ZipShort otherwise return MaybeStated.none
+			let id = try number as ZipShort otherwise return VectorEntry.unrepresentable
 			entry.extra.push(ZipExtraField.create(id, data: try field.bytesAt("data")))
 		end 'extra'
 		entry.comment = try stated.bytesAt("comment")
-		return MaybeStated.some(StatedEntry.make(entry, content: try stated.bytesAt("content")))
+		return VectorEntry.entry(StatedEntry.make(entry, content: try stated.bytesAt("content")))
 	end 'statedEntry'
 
 	test 'canra/zip'

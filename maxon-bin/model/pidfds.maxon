@@ -32,14 +32,18 @@ type PidFd implements FileObject
 		return readyEvents
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+	function watched() returns bool
+		return true
+	end 'watched'
+
+	function watchPoints(at ObjectIndex, events Count) returns Points
 		var points = Points.create(0)
 		if events != 0 then points.push(Point.of(PointKind.childExit, id: child as Count))
-		return Option.some(points)
+		return points
 	end 'watchPoints'
 
-	function status(at ObjectIndex) returns Option with FileStatus
-		return Option.none
+	function status(at ObjectIndex) returns FileStatus throws Miss
+		throw Miss.notFound
 	end 'status'
 
 	function kind() returns ObjectKind
@@ -74,20 +78,16 @@ extension Machine
 		let threadFlag = 0 if system.legacyWait else linuxOpenExclusive
 		if (flags and not (linuxOpenNonblock or threadFlag)) != 0 then return failure(linuxEinval)
 		if (flags and threadFlag) != 0 then return gapOf(GapKind.processes, what: "pidfd_open with PIDFD_THREAD")
-		let named = self.childById(pid)
-		if not named.isSome() 'absent'
-			if liveThreadOf(thread, slots: system.threads, current: current, tid: pid).isSome() then return failure(linuxEinval)
+		let index = try self.childById(pid) otherwise 'absent'
+			if isLiveThread(thread, slots: system.threads, current: current, tid: pid) then return failure(linuxEinval)
 			return failure(linuxEsrch)
 		end 'absent'
-		let index = named.unwrap()
 		let state = table.itemAt(system.children, at: index as Count).state
 		let events = pidfdEvents(state, legacy: system.legacyWait)
-		let opened = self.openedNew(PidFd.make(index, events: events), access: linuxOpenReadWrite, flags: flags or linuxOpenCloseOnExec)
-		if not opened.isSome() then return failure(linuxEmfile)
-		let made = opened.unwrap()
+		let made = try self.openedNew(PidFd.make(index, events: events), access: linuxOpenReadWrite, flags: flags or linuxOpenCloseOnExec) otherwise return failure(linuxEmfile)
 		(try system.children.get(index as ElementIndex) otherwise panic("model: pidfd of an unknown process")).pidfds.push(made.object)
 		if self.openingObserver(index) 'observer'
-			(try system.children.get(index as ElementIndex) otherwise panic("model: observer of an unknown process")).resources.observer = Option.some(made.clone())
+			(try system.children.get(index as ElementIndex) otherwise panic("model: observer of an unknown process")).resources.observer = Observer.observedBy(made.clone())
 		end 'observer'
 		return SyscallOutcome.returned(made.number)
 	end 'pidfdOpenCall'

@@ -6,8 +6,8 @@ function listed(cTarget CTarget, directories ast.StringList, headers ast.StringL
 	settings.directories = directories.clone()
 	let listing = readWithMacros(settings, headers: headers, files: MemoryFiles.of(files))
 	match listing.declarations.refusal 'refusal'
-		some(refusal) then panic("{cTarget.rawValue}: {refusal.describe()}")
-		none then return listing
+		refused(refusal) then panic("{cTarget.rawValue}: {refusal.describe()}")
+		whole then return listing
 	end 'refusal'
 end 'listed'
 
@@ -34,10 +34,10 @@ function valueText(d HeaderDeclarations, held COwnMacro) returns String
 	end 'value'
 end 'valueText'
 
-function typedefText(d HeaderDeclarations, typedef Option with CTypedefId) returns String
+function typedefText(d HeaderDeclarations, typedef CMacroTypedef) returns String
 	return match typedef 'typedef'
-		some(id) gives " : {d.types.typedefAt(id).name}"
-		none gives ""
+		typedef(id) gives " : {d.types.typedefAt(id).name}"
+		unaliased gives ""
 	end 'typedef'
 end 'typedefText'
 
@@ -122,10 +122,9 @@ end 'a given header is its own wherever it stands'
 function cLibraryHeadersOf(d HeaderDeclarations, names ast.StringList) returns String
 	var lines = StringArray.create(0)
 	for name in names 'names'
-		let id = d.functionNamed(name)
-		if not id.isSome() then panic("no function {name} is declared")
-		let header = d.cLibraryHeaderOf(d.functionAt(id.unwrap()).place)
-		lines.push("{name}: {header.clone().unwrap() if header.isSome() else "-"}")
+		let id = try d.functionNamed(name) otherwise panic("no function {name} is declared")
+		let header = try d.cLibraryHeaderOf(d.functionAt(id).place) otherwise "-"
+		lines.push("{name}: {header}")
 	end 'names'
 	return lines.joined(separator: ", ")
 end 'cLibraryHeadersOf'
@@ -246,14 +245,14 @@ function shapesText(cTarget CTarget, text String) returns String
 	var lines = StringArray.create(0)
 	for id in listing.declarations.ownRecords() 'records'
 		let held = listing.declarations.types.recordAt(id)
-		let shape = match listing.declarations.types.shapeOf(id).unwrap() 'shape'
+		let shape = match (try listing.declarations.types.shapeOf(id) otherwise panic("CTypes.shapeOf found nothing")) 'shape'
 			natural gives "natural"
 			packed gives "packed"
 			alignedPastFields gives "aligned past its fields"
 		end 'shape'
 		let tail = match held.tail 'tail'
-			some(field) gives " tail {field.name}"
-			none gives ""
+			flexible(field) gives " tail {field.name}"
+			sized gives ""
 		end 'tail'
 		lines.push("{recordName(listing.declarations, id: id)} {shape}{tail}")
 	end 'records'
@@ -267,3 +266,22 @@ test 'a record has the shape of its layout'
 		Expect.equal(shapesText(cTarget, text: text), expected: "natural natural\ntight packed\neven packed\nwide natural\nraised aligned past its fields\nover aligned past its fields\neither natural\nnested natural\ntailed natural tail data")
 	end 'targets'
 end 'a record has the shape of its layout'
+
+test 'a macro that asks where it is used is no constant, before a `#line` too'
+	let macros = "#define LINE __LINE__\n#define NEXT (__LINE__ + 1)\n#define CHAINED LINE\n#define COUNT __COUNTER__\n#define NAMED __FILE__\n#define DAY __DATE__\n#define CLOCK __TIME__\n#define STAMP __TIMESTAMP__"
+	let told = "LINE ! depends on where it is used\nNEXT ! depends on where it is used\nCHAINED ! depends on where it is used\nCOUNT ! depends on where it is used\nNAMED ! depends on where it is used\nDAY ! is no constant: '__DATE__' depends on the day of the compile\nCLOCK ! is no constant: '__TIME__' depends on the day of the compile\nSTAMP ! is no constant: '__TIMESTAMP__' depends on the day of the compile"
+	expectMacrosEverywhere("{macros}\n#line 5\nint total(int a);", gives: told)
+	// Here the `#line` is of the file that includes the macros' own, which stand below its number.
+	for cTarget in CTarget.allCases 'targets'
+		let listing = listed(cTarget, directories: ast.StringList.create(0), headers: ast.StringList from ["main.c"], files: ["main.c", "#include \"a.h\"\n#line 1\nint total(int a);", "a.h", "\n\n\n{macros}"])
+		Expect.equal(macrosText(listing), expected: told)
+	end 'targets'
+end 'a macro that asks where it is used is no constant, before a `#line` too'
+
+test 'a macro that asks what only gcc and clang answer is no constant, before a `#line` too'
+	let text = "#define DEPTH __INCLUDE_LEVEL__\n#define BASE __BASE_FILE__\n#define OWN __FILE_NAME__\n#line 5\nint total(int a);"
+	for cTarget in CTarget.allCases 'targets'
+		if cTarget.isCl() then continue
+		expectMacros(cTarget, text: text, gives: "DEPTH ! depends on where it is used\nBASE ! is no constant: '__BASE_FILE__', which depends on how the compiler is called\nOWN ! is no constant: '__FILE_NAME__', which depends on how the compiler is called")
+	end 'targets'
+end 'a macro that asks what only gcc and clang answer is no constant, before a `#line` too'

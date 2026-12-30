@@ -49,8 +49,9 @@ type OmittedValue
 end 'OmittedValue'
 
 function omittedValue(o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns OmittedValue
-	let literal = o.c.typing.structLits.copied(site as Count)
-	if literal.isSome() then return omittedField(o, p: p, ms: ms, lit: literal.unwrap(), place: place)
+	if let literal = try o.c.typing.structLits.copied(site as Count) 'literal'
+		return omittedField(o, p: p, ms: ms, lit: literal, place: place)
+	end 'literal'
 	let info = sharedCall(o, node: site)
 	let spec = info.paramSpecAt(place)
 	// A call through an interface names no function: its requirement declares no default that a check judged, as one is refused (E2015).
@@ -74,8 +75,9 @@ function defaultLends(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let omitted = omittedValue(o, p: p, ms: ms, site: site, place: place)
 	if omitted.expr == 0 or omitted.unsound then return ast.DefaultLends.lasting()
 	if omitted.home == o.c.modID then return judgedDefault(o, p: p, ms: ms, e: omitted.expr)
-	let published = p.typingAt(ast.modIndex(omitted.home)).facts.defaultLends.copied(omitted.expr as Count)
-	if published.isSome() then return published.unwrap()
+	if let published = try p.typingAt(ast.modIndex(omitted.home)).facts.defaultLends.copied(omitted.expr as Count) 'published'
+		return published
+	end 'published'
 	// The check of a declaring module that an error stopped may have judged none, and its errors are the compile's.
 	if p.typingAt(ast.modIndex(omitted.home)).facts.judgedDefaults then panic("check: module {omitted.home} published nothing of what {defaultName(o, p: p, ms: ms, site: site, place: place)} lends")
 	return ast.DefaultLends.lasting()
@@ -83,9 +85,8 @@ end 'defaultLends'
 
 // defaultName names the default of the value that the site leaves out at place, for a panic.
 function defaultName(o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns String
-	let literal = o.c.typing.structLits.copied(site as Count)
-	if literal.isSome() 'field'
-		let origin = ast.originOf(ms.types, reads: p.types, t: literal.unwrap().ty)
+	if let literal = try o.c.typing.structLits.copied(site as Count) 'field'
+		let origin = ast.originOf(ms.types, reads: p.types, t: literal.ty)
 		return "the default of the field '{ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(place).name}' of '{ast.typeEntry(ms.types, reads: p.types, t: origin).name}'"
 	end 'field'
 	let info = sharedCall(o, node: site)
@@ -96,9 +97,17 @@ end 'defaultName'
 // can keep it.
 function defaultKeeps(o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns ast.DefaultKeeps
 	let omitted = omittedValue(o, p: p, ms: ms, site: site, place: place)
-	let published = o.c.typing.facts.defaultKeeps.copied(omitted.expr as Count) if omitted.home == o.c.modID else p.typingAt(ast.modIndex(omitted.home)).facts.defaultKeeps.copied(omitted.expr as Count)
-	if not published.isSome() then panic("check: module {omitted.home} published nothing that a binding keeps of {defaultName(o, p: p, ms: ms, site: site, place: place)}")
-	return published.unwrap()
+	var published as ast.DefaultKeeps
+	try 'published'
+		if omitted.home == o.c.modID 'own'
+			published = try o.c.typing.facts.defaultKeeps.copied(omitted.expr as Count)
+		end 'own' else 'other'
+			published = try p.typingAt(ast.modIndex(omitted.home)).facts.defaultKeeps.copied(omitted.expr as Count)
+		end 'other'
+	end 'published' otherwise 'nothing'
+		panic("check: module {omitted.home} published nothing that a binding keeps of {defaultName(o, p: p, ms: ms, site: site, place: place)}")
+	end 'nothing'
+	return published
 end 'defaultKeeps'
 
 // judgedDefault is what e, the default of a parameter or a field that this module declares, lends (ast.DefaultLends), judged
@@ -109,7 +118,7 @@ function judgedDefault(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	// A default that is asked for while it is judged is one that leaves itself out, and is taken to lend nothing that lasts.
 	o.c.typing.facts.defaultLends.insert(e as Count, value: ast.DefaultLends.ending())
 	let keeping = o.keeping.clone()
-	o.keeping = Option.none
+	o.keeping = ValueKeeper.statement
 	let judging = exchange(o.judging, value: true)
 	let judged = exchange(o.judged, value: ast.KeptValues.none())
 	var made = ast.DefaultLends.lasting()
@@ -136,12 +145,12 @@ end 'judgedDefault'
 // keeps of what making e makes: what that same walk keeps of a value written there.
 function lentLife(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, borrows bool, mutates keeps ast.KeptValues) returns ast.LentLife
 	if not endsInStatement(o, p: p, ms: ms, e: e, borrows: borrows, fallback: false) then return ast.LentLife.lasts
-	o.keeping = Option.some(OwnBinding.make(ast.noLocal, at: e))
+	o.keeping = ValueKeeper.binding(OwnBinding.make(ast.noLocal, at: e))
 	let built = not endsInStatement(o, p: p, ms: ms, e: e, borrows: borrows, fallback: false)
 	let builtKeeps = exchange(o.judged, value: ast.KeptValues.none())
 	let kept = not endsInStatement(o, p: p, ms: ms, e: e, borrows: borrows, fallback: true)
 	let keptKeeps = exchange(o.judged, value: ast.KeptValues.none())
-	o.keeping = Option.none
+	o.keeping = ValueKeeper.statement
 	if built 'built'
 		keeps = builtKeeps
 		return ast.LentLife.built
@@ -153,7 +162,7 @@ end 'lentLife'
 
 function endsInStatement(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, borrows bool, fallback bool) returns bool
 	if borrows then return valueBorrows(o, p: p, ms: ms, e: e, fallback: fallback).untracked
-	return temporaryIn(o, p: p, ms: ms, e: e, fallback: fallback).isSome()
+	return liesInTemporary(o, p: p, ms: ms, e: e, fallback: fallback)
 end 'endsInStatement'
 
 // defaultEnds is whether the statement ends the default of the value that the site leaves out at place, or what it borrows
@@ -186,7 +195,7 @@ end 'keptThroughFallback'
 // local of its own, named as the program writes the default, stands for what is kept. A default being judged notes one as kept
 // with it.
 function keepsDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, one ast.KeptDefault) returns bool
-	if not o.keeping.isSome() then return alreadyKept(o, p: p, ms: ms, one: one)
+	if not o.keeping.isBinding() then return alreadyKept(o, p: p, ms: ms, one: one)
 	if o.judging 'judged'
 		ast.addKept(o.judged.defaults, one: one)
 		return true
@@ -203,7 +212,7 @@ end 'keepsDefault'
 
 // alreadyKept is whether a binding keeps every value that keeping the default one would keep.
 function alreadyKept(o Ownership, p ast.Project, mutates ms ast.ModuleState, one ast.KeptDefault) returns bool
-	if not ast.placedLocal(o.keptDefaults, site: one.site, place: one.place).isSome() then return false
+	if not ast.hasPlacedLocal(o.keptDefaults, site: one.site, place: one.place) then return false
 	var slot as Count
 	if not o.c.typing.keptInDefaults.find(one.site as Count, slot: slot) then panic("ownership: a default at the node {one.site} is kept and records nothing kept")
 	return keepsAllOf(o, p: p, ms: ms, kept: o.c.typing.keptInDefaults.valueAt(slot), one: one)
@@ -232,11 +241,15 @@ end 'holdsValues'
 // standInLocal is the local that stands for what stand says of the default that the site leaves out at place, made, named as
 // the program writes the default, where there is none yet.
 function standInLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, stand DefaultStand) returns ast.LocalID
-	let known = match stand 'listed'
-		held gives ast.placedLocal(o.heldDefaults, site: site, place: place)
-		kept gives ast.placedLocal(o.keptDefaults, site: site, place: place)
-	end 'listed'
-	if known.isSome() then return known.unwrap()
+	if stand == DefaultStand.held 'held'
+		if let known = try ast.placedLocal(o.heldDefaults, site: site, place: place) 'found'
+			return known
+		end 'found'
+	end 'held' else 'kept'
+		if let known = try ast.placedLocal(o.keptDefaults, site: site, place: place) 'found'
+			return known
+		end 'found'
+	end 'kept'
 	let omitted = omittedValue(o, p: p, ms: ms, site: site, place: place)
 	let text = writtenText(ms.tree(), e: omitted.expr) if omitted.home == o.c.modID else writtenText(p.moduleAt(ast.modIndex(omitted.home)).tree, e: omitted.expr)
 	let local = o.c.typing.allocLocal(ast.LocalEntry.make(text, ty: omitted.ty, isVar: false, isParam: false, conv: ast.Convention.convLet, definedAt: site))
@@ -248,19 +261,17 @@ function standInLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 end 'standInLocal'
 
 // heldDefault is the local that stands for the hold of a lent try that the default of the value that the site leaves out at place may
-// lie in, and none where it lies in no hold.
-function heldDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns Option with ast.LocalID
-	if not defaultLends(o, p: p, ms: ms, site: site, place: place).held then return Option.none
-	return Option.some(standInLocal(o, p: p, ms: ms, site: site, place: place, stand: DefaultStand.held))
+// lie in. It misses where it lies in no hold.
+function heldDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns ast.LocalID throws ast.Miss
+	if not defaultLends(o, p: p, ms: ms, site: site, place: place).held then throw ast.Miss.notFound
+	return standInLocal(o, p: p, ms: ms, site: site, place: place, stand: DefaultStand.held)
 end 'heldDefault'
 
 // declareDefault declares, where the site makes the default at place, the local that stands for its hold: the block around the
 // site ends it, as it ends the hold of a try written there.
 function declareDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count)
-	match heldDefault(o, p: p, ms: ms, site: site, place: place) 'held'
-		some(local) then declareIn(o, local: local)
-		none then return
-	end 'held'
+	let local = try heldDefault(o, p: p, ms: ms, site: site, place: place) otherwise return
+	declareIn(o, local: local)
 end 'declareDefault'
 
 // givesDefault is whether the default of the let parameter at place, of a managed type, which the call at site leaves out, can be given
@@ -291,13 +302,11 @@ end 'requireGivenDefault'
 // defaultLocals are the locals that stand for what the site holds or keeps of the default at place.
 function defaultLocals(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns ast.LocalIDList
 	var out = ast.LocalIDList.create(0)
-	match heldDefault(o, p: p, ms: ms, site: site, place: place) 'held'
-		some(local) then out.push(local)
-		none then break
+	if let local = try heldDefault(o, p: p, ms: ms, site: site, place: place) 'held'
+		out.push(local)
 	end 'held'
-	match ast.placedLocal(o.keptDefaults, site: site, place: place) 'kept'
-		some(local) then out.push(local)
-		none then break
+	if let local = try ast.placedLocal(o.keptDefaults, site: site, place: place) 'kept'
+		out.push(local)
 	end 'kept'
 	return out
 end 'defaultLocals'
@@ -312,9 +321,9 @@ end 'addDefaultPaths'
 
 // temporaryDefault is temporaryLender of the default of the value that the site leaves out at place, which view says stands for what
 // it borrows.
-function temporaryDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, view bool, fallback bool) returns Option with Lender
-	if defaultEnds(o, p: p, ms: ms, site: site, place: place, view: view, fallback: fallback) then return Option.some(Lender.omitted(site, place: place))
-	return Option.none
+function temporaryDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, view bool, fallback bool) returns Lender throws ast.Miss
+	if defaultEnds(o, p: p, ms: ms, site: site, place: place, view: view, fallback: fallback) then return Lender.omitted(site, place: place)
+	throw ast.Miss.notFound
 end 'temporaryDefault'
 
 // paramNameAt is the name of the value that the site leaves out at place.

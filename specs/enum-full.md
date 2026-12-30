@@ -4074,8 +4074,8 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function maybe() returns Option with Wide
-	return Option.some(Wide.big)
+function maybe() returns Slot with Wide
+	return Slot.some(Wide.big)
 end 'maybe'
 
 function main() returns ExitCode
@@ -4085,6 +4085,11 @@ function main() returns ExitCode
 	end 'm'
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```maxoncstderr
 error E3057: specs/enum-full/error.optional-read.maxon:49:34: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
@@ -4134,8 +4139,8 @@ function wideOf(n Word) returns Wide
 	return Wide.big if n > 0 else Wide.zero
 end 'wideOf'
 
-function maybe() returns Option with Wide
-	return Option.some(Wide.big)
+function maybe() returns Slot with Wide
+	return Slot.some(Wide.big)
 end 'maybe'
 
 function f() returns Index
@@ -4146,6 +4151,18 @@ function main() returns ExitCode
 	print("{f()}\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+
+	function unwrap(consumes self) returns T
+		match consumes self 'slot'
+			some(v) then return v
+			none then panic("empty slot")
+		end 'slot'
+	end 'unwrap'
+end 'Slot'
 ```
 ```maxoncstderr
 error E3057: specs/enum-full/error.optional-unwrap.maxon:48:26: the result of '+' may be above the maximum of Index, 3; handle the failure with 'try', or check the operands first with an 'if' that rules it out

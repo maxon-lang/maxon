@@ -74,10 +74,7 @@ function measurementHeader(rounds Count) returns StringArray
 		let system = try outputOf("uname", args: ["-a"]) otherwise hostName()
 	#endif
 	lines.push("meta\tuname\t{oneField(system)}")
-	let processor = match harness.cpuName() 'named'
-		some(name) gives name.clone()
-		none gives missing.clone()
-	end 'named'
+	let processor = try harness.cpuName() otherwise missing.clone()
 	lines.push("meta\tcpu\t{oneField(processor)}")
 	lines.push("meta\tcores\t{Scheduler.machineCpuCount()}")
 	lines.push("meta\trounds\t{rounds}")
@@ -88,13 +85,9 @@ end 'measurementHeader'
 
 let phaseSeparator = " ns "
 
-// phaseNanos is the time of a phase line's value: a number that the report reads, and no negative one.
-function phaseNanos(text String) returns Option with FullRangeInt
-	return match parseValue(text) 'number'
-		some(nanos) gives Option.some(nanos) if nanos >= 0 else Option.none
-		none gives Option.none
-	end 'number'
-end 'phaseNanos'
+function isPhaseTime(text String) returns bool
+	return try FullRangeInt.fromString(text) >= 0 otherwise false
+end 'isPhaseTime'
 
 // recordMeasurement adds the lines of one run: its figures, its answer on the first round, and why it gives no times.
 function recordMeasurement(mutates lines StringArray, p Benchmark, impl String, round Count, run ChildRun) throws Failure
@@ -113,22 +106,19 @@ function recordFigures(mutates lines StringArray, p Benchmark, impl String, roun
 	let row = "{impl}\t{p.name}\t{round}"
 	lines.push("exit\t{row}\t{child.code()}")
 	lines.push("wall\t{row}\t{child.wall}")
-	let rss = match child.rss 'usage'
-		some(kb) gives "{kb}"
-		none gives missing.clone()
-	end 'usage'
+	let rss = try "{residentKiB(child.rss)}" otherwise missing.clone()
 	lines.push("rss\t{row}\t{rss}")
 	var result = StringArray.create(0)
 	var work = 0 as Count
-	var tabbed = Option.none as Option with String
+	var tabbed = TabCheck.clean
 	for line in child.stdout.lines() 'output'
 		if line.isEmpty() then continue 'output'
 		if line.contains("\t") 'tab'
-			tabbed = Option.some(line.clone())
+			tabbed = TabCheck.printed(line.clone())
 			continue 'output'
 		end 'tab'
 		let split = line.split(phaseSeparator)
-		if split.count() == 2 and not split.get(0).isEmpty() and phaseNanos(split.get(1)).isSome() 'time'
+		if split.count() == 2 and not split.get(0).isEmpty() and isPhaseTime(split.get(1)) 'time'
 			let phase = split.get(0)
 			if phase == workPhase then work = try work + 1 otherwise throw fail("{p.name} printed too many `{workPhase}` times")
 			lines.push("phase\t{row}\t{phase}\t{split.get(1)}")
@@ -138,24 +128,32 @@ function recordFigures(mutates lines StringArray, p Benchmark, impl String, roun
 		end 'answer'
 	end 'output'
 	// Only the first round's answer is carried, so every round is judged here.
-	match runFault(child, result: result, expected: p.expected, work: work, tabbed: tabbed) 'judged'
-		some(fault) then lines.push(failureLine(row, fault: fault))
-		none then return
+	try verifyRun(child, result: result, expected: p.expected, work: work, tabbed: tabbed) otherwise (failure) 'judged'
+		match failure 'fault'
+			rejected(fault) then lines.push(failureLine(row, fault: fault))
+		end 'fault'
 	end 'judged'
 end 'recordFigures'
 
-// runFault is what is wrong with a run that finished. Only the first cause is told, since the rest follows from it.
-function runFault(child ChildMeasurement, result StringArray, expected StringArray, work Count, tabbed Option with String) returns Option with Fault
-	if not child.status.isSuccess() then return Option.some(endingFault(child.status))
+union TabCheck
+	clean
+	printed(value String)
+end 'TabCheck'
+
+union RunError implements Error
+	rejected(fault Fault)
+end 'RunError'
+
+function verifyRun(child ChildMeasurement, result StringArray, expected StringArray, work Count, tabbed TabCheck) throws RunError
+	if not child.status.isSuccess() then throw RunError.rejected(endingFault(child.status))
 	match tabbed 'tab'
-		some(line) then return Option.some(Fault.of(printedTabLabel, detail: "printed a tab in {Strconv.quote(shortened(line))}"))
-		none then break
+		printed(line) then throw RunError.rejected(Fault.of(printedTabLabel, detail: "printed a tab in {Strconv.quote(shortened(line))}"))
+		clean then break
 	end 'tab'
-	if not result.equals(expected) then return Option.some(outputFault(result, expected: expected))
-	if work == 0 then return Option.some(noWorkTimeFault())
-	if work > 1 then return Option.some(Fault.of(repeatedWorkTimeLabel, detail: "printed more than one `{workPhase}` time"))
-	return Option.none
-end 'runFault'
+	if not result.equals(expected) then throw RunError.rejected(outputFault(result, expected: expected))
+	if work == 0 then throw RunError.rejected(noWorkTimeFault())
+	if work > 1 then throw RunError.rejected(Fault.of(repeatedWorkTimeLabel, detail: "printed more than one `{workPhase}` time"))
+end 'verifyRun'
 
 function batchExecutable(dir String, impl String, name String) returns String
 	return FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: impl), name: "{name}{executableSuffix()}")
@@ -230,10 +228,10 @@ let roundsVariable = "BENCH_ROUNDS"
 let resultsVariable = "BENCH_RESULTS"
 
 // environmentSetting is a variable of the environment, where it is set to something.
-function environmentSetting(name String) returns Option with String
-	let value = try Process.environmentVariable(name) otherwise return Option.none
-	if value == "" then return Option.none
-	return Option.some(value)
+function environmentSetting(name String) returns String throws Miss
+	let value = try Process.environmentVariable(name) otherwise throw Miss.notFound
+	if value == "" then throw Miss.notFound
+	return value
 end 'environmentSetting'
 
 // roundsIn is the number of rounds of a text; a refusal names where the text was given.
@@ -244,14 +242,14 @@ function roundsIn(text String, source String) returns Count throws Failure
 end 'roundsIn'
 
 // roundsGiven is the number of rounds of the flag, else of the variable's value, else the default.
-function roundsGiven(flag Option with String, variable Option with String) returns Count throws Failure
+function roundsGiven(flag SettingText, variable SettingText) returns Count throws Failure
 	match flag 'flagged'
-		some(value) then return try roundsIn(value, source: "--rounds")
-		none then break
+		supplied(value) then return try roundsIn(value, source: "--rounds")
+		unset then break
 	end 'flagged'
 	return match variable 'environment'
-		some(value) gives try roundsIn(value, source: roundsVariable)
-		none gives defaultRounds
+		supplied(value) gives try roundsIn(value, source: roundsVariable)
+		unset gives defaultRounds
 	end 'environment'
 end 'roundsGiven'
 
@@ -273,12 +271,11 @@ end 'measureUsage'
 
 function measureCommand(flags Flags, stop Stop) returns ExitCode throws Failure
 	try requireLine(flags, own: ["dir", "rounds", "results"])
-	let rounds = try roundsGiven(flags.given("rounds"), variable: environmentSetting(roundsVariable))
+	let rounds = try roundsGiven(try SettingText.supplied(flags.given("rounds")) otherwise SettingText.unset, variable: try SettingText.supplied(environmentSetting(roundsVariable)) otherwise SettingText.unset)
 	let dir = (try absolute(flags.value("dir", fallback: "."))).path.clone()
 	var fallback = ""
-	match environmentSetting(resultsVariable) 'environment'
-		some(value) then fallback = value.clone()
-		none then break
+	if let value = try environmentSetting(resultsVariable) 'environment'
+		fallback = value.clone()
 	end 'environment'
 	let file = flags.value("results", fallback: fallback)
 	var results = ""

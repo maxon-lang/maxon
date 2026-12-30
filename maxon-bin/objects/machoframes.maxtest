@@ -31,14 +31,31 @@ function framedBytes(consumes content ByteArray) returns ByteArray
 	return joinedBytes(machoWords([body.count()]), second: body)
 end 'framedBytes'
 
+// EntryTable is how far from its pointer the table of an FDE is, where the FDE has a pointer to one.
+union EntryTable
+	noTable
+	tableAway(by FullRangeInt)
+
+	// pointerWidth is how many bytes the pointer takes, of one that takes `width`.
+	function pointerWidth(width Count) returns Count
+		return match self 'table'
+			noTable gives 0
+			tableAway gives width
+		end 'table'
+	end 'pointerWidth'
+end 'EntryTable'
+
 // machoFrameEntry is an FDE that stands at a place of its section, of the CIE at another, of code that is some bytes from the
 // address of the pointer to it.
-function machoFrameEntry(at Count, shared Count, codeAway FullRangeInt, length Count, width Count = 8, handlers Option with FullRangeInt = Option.none) returns ByteArray
+function machoFrameEntry(at Count, shared Count, codeAway FullRangeInt, length Count, width Count = 8, handlers EntryTable = EntryTable.noTable) returns ByteArray
 	var body = machoWords([distance(target.sum(at, b: frameKindAt), from: shared)])
 	pushWordOf(body, bits: ast.signedToU64Bits(codeAway), width: width)
 	pushWordOf(body, bits: length, width: width)
-	target.pushU8(body, v: width if handlers.isSome() else 0)
-	if handlers.isSome() then pushWordOf(body, bits: ast.signedToU64Bits(handlers.clone().unwrap()), width: width)
+	target.pushU8(body, v: handlers.pointerWidth(width))
+	match handlers 'handlers'
+		tableAway(by) then pushWordOf(body, bits: ast.signedToU64Bits(by), width: width)
+		noTable then break
+	end 'handlers'
 	return framedBytes(body)
 end 'machoFrameEntry'
 
@@ -179,7 +196,7 @@ test 'an entry and a row of no length are of no code, and are left out whatever 
 	Expect.equal(onlyFrames(frameOfCode(0x1000, length: 0)), expected: shared)
 	Expect.equal(onlyFrames(frameOfCode(0, length: 0), relocations: distanceRecords(32, from: symbolFrames, to: symbolPersonality)), expected: shared)
 	let handled = machoRecord(routineAt, symbol: symbolPersonality, number: 7, fromPlace: true)
-	Expect.equal(onlyFrames(patched(routineFrames(Option.some(5)), at: 48, width: 8, value: 0), relocations: handled).contains("frameEntry"), expected: false)
+	Expect.equal(onlyFrames(patched(routineFrames(EntryTable.tableAway(5)), at: 48, width: 8, value: 0), relocations: handled).contains("frameEntry"), expected: false)
 	// Of a relocation that is of none of its pointers no length says anything.
 	try expectDamage(onlyFrames(frameOfCode(0, length: 0), relocations: distanceRecords(40, from: symbolFrames, to: symbolFirst)), reason: "a relocation of no address of an entry of __TEXT,__eh_frame")
 	var named = joinedBytes(wordRecord(0, symbol: symbolData), second: wordRecord(16, symbol: symbolData))
@@ -293,7 +310,7 @@ test 'a relocation of call frames is of one of their pointers, written as the po
 end 'a relocation of call frames is of one of their pointers, written as the pointer is'
 
 // routineFrames is a CIE with a personality routine and tables, and an FDE with its table, as `ld -r` and compilers write them.
-function routineFrames(handlers Option with FullRangeInt, encoding Count = framePointerByWord4) returns ByteArray
+function routineFrames(handlers EntryTable, encoding Count = framePointerByWord4) returns ByteArray
 	let shared = machoSharedFrame("zPLR", data: [encoding, 0, 0, 0, 0, wideCode, wideCode])
 	return joinedBytes(shared.clone(), second: machoFrameEntry(shared.count(), shared: 0, codeAway: awayFrom(0, field: target.sum(shared.count(), b: 8)), length: 16, handlers: handlers))
 end 'routineFrames'
@@ -306,11 +323,11 @@ let handlersAt = 57 as Count
 test 'a personality routine is by a word of the image, and a table by where it is, or by nothing where the pointer is 0'
 	let routine = machoRecord(routineAt, symbol: symbolPersonality, number: 7, fromPlace: true)
 	// The constants come after 32 bytes of code and 72 of frames.
-	let table = Option.some(awayFrom(108, field: handlersAt))
+	let table = EntryTable.tableAway(awayFrom(108, field: handlersAt))
 	let tabled = onlyFrames(routineFrames(table), relocations: routine.clone())
 	Expect.equal(tabled.contains("19 pcRelative32/0 routine@undefined 4 word"), expected: true)
 	Expect.equal(tabled.contains("25 distance64 __TEXT,__const@s5+0 4 itself"), expected: true)
-	let without = onlyFrames(routineFrames(Option.some(0)), relocations: routine.clone())
+	let without = onlyFrames(routineFrames(EntryTable.tableAway(0)), relocations: routine.clone())
 	Expect.equal(without.contains("19 pcRelative32/0 routine@undefined 4 word") and not without.contains("25 distance64"), expected: true)
 	// A word has no place that a plain distance could say.
 	try expectDamage(onlyFrames(routineFrames(table)), reason: "a pointer of an entry of __TEXT,__eh_frame to no section")
@@ -436,8 +453,8 @@ function rowsByName(name String) returns ast.StringList
 			if section.kind != SectionKind.compactRow then continue 'sections'
 			var said = ast.StringList.create(0)
 			match section.contents 'contents'
-				some(span) then said.push("{target.readLittle(bytes, at: target.sum(span.start, b: 8), width: 4)} {target.readLittle(bytes, at: target.sum(span.start, b: 12), width: 4)}")
-				none then said.push("made")
+				held(span) then said.push("{target.readLittle(bytes, at: target.sum(span.start, b: 8), width: 4)} {target.readLittle(bytes, at: target.sum(span.start, b: 12), width: 4)}")
+				takesNone then said.push("made")
 			end 'contents'
 			for relocation in section.relocations 'relocations'
 				let field = relocation.at as Count
@@ -464,9 +481,8 @@ end 'namesAt'
 
 // bindingPlaceText is where a symbol of a section and an addend are together, "" for a symbol of no section.
 function bindingPlaceText(binding SymbolBinding, addend FullRangeInt) returns String
-	let place = definedPlaceOf(binding)
-	if not place.isSome() then return ""
-	return match place.unwrap() 'place'
+	let place = try definedPlaceOf(binding) otherwise return ""
+	return match place 'place'
 		inSection(index, at) gives "{index} {try signedPlace(at as Count) + addend otherwise panic("macho test: a place past all")}"
 		absolute gives ""
 	end 'place'

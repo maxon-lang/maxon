@@ -106,7 +106,7 @@ test 'a workload that no Maxon arm printed is refused'
 	try requireDisagreement(runnablesOf(["slot", "go"]), digests: ["7"], arms: ["go"], part: "slot printed no row line")
 end 'a workload that no Maxon arm printed is refused'
 
-function timed(nanos Count, resolution Option with Count) returns Collected
+function timed(nanos Count, resolution Resolution) returns Collected
 	var collected = Collected.create()
 	collected.take(rowOf("7", nanos: nanos), arm: "arm")
 	collected.arms.push("arm")
@@ -115,13 +115,13 @@ function timed(nanos Count, resolution Option with Count) returns Collected
 end 'timed'
 
 test 'a row at its clock s floor passes, and an arm with no clock line is not gated'
-	try requireResolved(timed(resolvableTicks * clockNanos, resolution: Option.some(clockNanos)), raiseIn: "in the programs")
-	try requireResolved(timed(1, resolution: Option.none), raiseIn: "in the programs")
+	try requireResolved(timed(resolvableTicks * clockNanos, resolution: Resolution.timed(clockNanos)), raiseIn: "in the programs")
+	try requireResolved(timed(1, resolution: Resolution.ungated), raiseIn: "in the programs")
 end 'a row at its clock s floor passes, and an arm with no clock line is not gated'
 
 test 'a row under its clock s floor is refused, naming where to raise it'
 	let under = resolvableTicks * clockNanos - 1
-	try requireResolved(timed(under, resolution: Option.some(clockNanos)), raiseIn: "in the programs") otherwise (failure) 'refused'
+	try requireResolved(timed(under, resolution: Resolution.timed(clockNanos)), raiseIn: "in the programs") otherwise (failure) 'refused'
 		requireRefusal(failure, kind: exitVerification, part: "arm timed row at {under} ns")
 		try Expect.contains(failure.report(), needle: "Raise row's base iterations in the programs")
 		return
@@ -143,8 +143,8 @@ test 'each cell is its arm s best time and each resolution its largest'
 	outputs.push(outputOf(750000, digest: "7", clocks: [25]))
 	outputs.push(outputOf(800000, digest: "7", clocks: [40]))
 	let collected = try judged(runnablesOf(["a", "go"]), ran: [0, 1, 1, 0], runs: outputs, raiseIn: "in the programs")
-	let a = collected.cell("row", arm: "a").unwrap()
-	let go = collected.cell("row", arm: "go").unwrap()
+	let a = try collected.cell("row", arm: "a") otherwise panic("arm a has no cell for the row it ran")
+	let go = try collected.cell("row", arm: "go") otherwise panic("arm go has no cell for the row it ran")
 	if a.nanos != 800000 or go.nanos != 700000 then panic("the best times are {a.nanos} and {go.nanos}")
 	if describeResolutions(collected) != "a 40 ns, go 25 ns" then panic("the resolutions are {describeResolutions(collected)}")
 	if collected.order.joined(separator: " ") != "row" then panic("the order is {collected.order.joined(separator: " ")}")

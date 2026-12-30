@@ -32,24 +32,45 @@ union HttpProxyChoice
 	untrustedInCgi
 end 'HttpProxyChoice'
 
+// How a host is written: as a name, or as an address literal, whose bytes are held with an IPv4-mapped one as IPv4.
+union HttpAskedAddress
+	named
+	literal(bytes ByteArray)
+
+	function isLiteral() returns bool
+		return match self 'how'
+			named gives false
+			literal gives true
+		end 'how'
+	end 'isLiteral'
+
+	// Whether it is the literal of these bytes.
+	function isAt(address ByteArray) returns bool
+		return match self 'how'
+			literal(bytes) gives bytes == address
+			named gives false
+		end 'how'
+	end 'isAt'
+end 'HttpAskedAddress'
+
 // The host and port that a connection would dial, as the rules compare them.
 type HttpAskedHost
 	let name as String // in lower case, without a dot at its end
-	let address as core.Option with ByteArray // of a literal, an IPv4-mapped one as IPv4
+	let address as HttpAskedAddress
 	let port as NetworkPort
 
 	static function of(host String, port NetworkPort) returns HttpAskedHost
-		var address = core.Option.none as core.Option with ByteArray
+		var address = HttpAskedAddress.named
 		if let literal = try net.addressLiteral(host.addressableBytes()) 'literal'
-			address = core.Option.some(net.unmapped(literal))
+			address = HttpAskedAddress.literal(net.unmapped(literal))
 		end 'literal'
 		return HttpAskedHost{name: withoutEndingDot(host.toLower()), address: address, port: port}
 	end 'of'
 
 	function isLoopback() returns bool
 		return match address 'address'
-			some(bytes) gives net.isLoopback(bytes)
-			none gives name == LoopbackName
+			literal(bytes) gives net.isLoopback(bytes)
+			named gives name == LoopbackName
 		end 'address'
 	end 'isLoopback'
 end 'HttpAskedHost'
@@ -125,12 +146,12 @@ end 'noProxyPortHolds'
 
 function noProxyAddressHolds(text String, asked HttpAskedHost) returns bool
 	let address = try net.addressLiteral(text.addressableBytes()) otherwise return false
-	return asked.address.holds(net.unmapped(address))
+	return asked.address.isAt(net.unmapped(address))
 end 'noProxyAddressHolds'
 
 // Names are matched by their text alone, so none of them holds an address. `.a.com` and `*.a.com` are the names under a.com.
 function noProxyNameHolds(entry String, asked HttpAskedHost) returns bool
-	if asked.address.isSome() then return false
+	if asked.address.isLiteral() then return false
 	let below = try entry.cutPrefix("*") otherwise entry
 	if below.startsWith(".") then return isUnder(asked.name, suffix: below)
 	return asked.name == entry or isUnder(asked.name, suffix: ".{entry}")
@@ -157,7 +178,7 @@ function noProxyBlockHolds(entry String, asked HttpAskedHost) returns bool
 		bits = (bits - MappedPrefixBits) as HttpPrefixBits
 	end 'mapped'
 	return match asked.address 'address'
-		some(address) gives address.count() == network.count() and net.addressHasPrefix(address, prefix: network, bits: bits as Count)
-		none gives false
+		literal(address) gives address.count() == network.count() and net.addressHasPrefix(address, prefix: network, bits: bits as Count)
+		named gives false
 	end 'address'
 end 'noProxyBlockHolds'

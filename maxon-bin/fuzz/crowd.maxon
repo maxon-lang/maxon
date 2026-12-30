@@ -34,14 +34,33 @@ let crowdRounds = 3 as Count
 // crowdChoiceChance is how often a held value is read on one arm of a choice.
 let crowdChoiceChance = 15 as Count
 
-// Crowd is the crowded code of a program: its declarations, `crowd` among them, and the family of register pressure it is
-// where it is a shape of one.
+// CrowdShape is what the crowded code is: the loop that calls a leaf, or a shape of a family of register pressure.
+union CrowdShape
+	calling
+	pressure(family PressureFamily)
+
+	function isPressure() returns bool
+		return match self 'shape'
+			calling gives false
+			pressure(_) gives true
+		end 'shape'
+	end 'isPressure'
+
+	function isOf(wanted PressureFamily) returns bool
+		return match self 'shape'
+			calling gives false
+			pressure(family) gives family == wanted
+		end 'shape'
+	end 'isOf'
+end 'CrowdShape'
+
+// Crowd is the crowded code of a program: its declarations, `crowd` among them, and its shape.
 type Crowd
 	var lines as StringList
-	var family as Option with PressureFamily
+	var shape as CrowdShape
 
-	static function make(consumes lines StringList, consumes family Option with PressureFamily) returns Crowd
-		return Crowd{lines: lines, family: family}
+	static function make(consumes lines StringList, consumes shape CrowdShape) returns Crowd
+		return Crowd{lines: lines, shape: shape}
 	end 'make'
 end 'Crowd'
 
@@ -49,9 +68,9 @@ function drawCrowd(seed Count) returns Crowd
 	var rng = Rand.new((seed mod maxWord) + crowdSeedOffset)
 	// The loop is drawn on every seed, ahead of the choice, so that a seed that keeps it keeps its text.
 	let plain = plainCrowd(rng)
-	if rng.pick(pressureSeedsIn) != 0 then return Crowd.make(plain, family: Option.none)
+	if rng.pick(pressureSeedsIn) != 0 then return Crowd.make(plain, shape: CrowdShape.calling)
 	let family = drawFamily(rng, seed: seed)
-	return Crowd.make(pressureCrowd(rng, family: family), family: Option.some(family))
+	return Crowd.make(pressureCrowd(rng, family: family), shape: CrowdShape.pressure(family))
 end 'drawCrowd'
 
 // drawFamily draws the families of loops in functions from a stream of its own, so that how often it does changes the text of
@@ -66,20 +85,19 @@ function drawFamily(mutates rng Rand, seed Count) returns PressureFamily
 end 'drawFamily'
 
 // pressureProgram is the crowded code of a seed alone, as a program, where it is a shape of register pressure.
-export function pressureProgram(seed Count) returns Option with GeneratedProgram
+export function pressureProgram(seed Count) returns GeneratedProgram throws Miss
 	let crowd = drawCrowd(seed)
-	if not crowd.family.isSome() then return Option.none
+	if not crowd.shape.isPressure() then throw Miss.notFound
 	let main = "{kwFunction} main() {kwReturns} ExitCode\n{tabs(1)}crowd()\n{tabs(1)}{kwReturn} 0\n{kwEnd} 'main'"
-	return Option.some(GeneratedProgram.oneFile("{crowd.lines.joined(separator: "\n")}\n{main}\n"))
+	return GeneratedProgram.oneFile("{crowd.lines.joined(separator: "\n")}\n{main}\n")
 end 'pressureProgram'
 
 // pressureSeed is the first seed below `within` whose crowded code is a shape of the family.
-export function pressureSeed(family PressureFamily, within Count) returns Option with Count
+export function pressureSeed(family PressureFamily, within Count) returns Count throws Miss
 	for seed in 0 upto within 'seeds'
-		let drawn = drawCrowd(seed).family.clone()
-		if drawn.isSome() and drawn.unwrap() == family then return Option.some(seed)
+		if drawCrowd(seed).shape.isOf(family) then return seed
 	end 'seeds'
-	return Option.none
+	throw Miss.notFound
 end 'pressureSeed'
 
 // leafLines are the declarations of `crowdLeaf`.

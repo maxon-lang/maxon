@@ -50,34 +50,46 @@ export function unrunName(message String) returns String
 	return "{message}{unrunSuffix}"
 end 'unrunName'
 
-// unrunMessageName is the name of the message whose unrun body is named so, or none for any other name.
-export function unrunMessageName(name String) returns Option with String
-	if not name.endsWith(unrunSuffix) then return Option.none
+export function unrunMessageName(name String) returns String throws Miss
+	if not isUnrunName(name) then throw Miss.notFound
 	let length = try name.byteLength() - unrunSuffix.byteLength() otherwise panic("ast: a name that ends with a suffix is shorter than it")
-	return Option.some(name.sliceBytes(0 as Count, endPos: length).clone())
+	return name.sliceBytes(0 as Count, endPos: length).clone()
 end 'unrunMessageName'
 
-// unrunOf is the unrun body of the message kind, a method of its service's type, or none.
-export function unrunOf(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, kind FuncID) returns Option with FuncID
+export function isUnrunName(name String) returns bool
+	return name.endsWith(unrunSuffix)
+end 'isUnrunName'
+
+export function hasUnrun(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, kind FuncID) returns bool
+	var unrun as FuncID
+	return findUnrun(tt, reads: reads, ft: ft, funcReads: funcReads, kind: kind, unrun: unrun)
+end 'hasUnrun'
+
+export function unrunOf(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, kind FuncID) returns FuncID throws Miss
+	var unrun as FuncID
+	if not findUnrun(tt, reads: reads, ft: ft, funcReads: funcReads, kind: kind, unrun: unrun) then throw Miss.notFound
+	return unrun
+end 'unrunOf'
+
+function findUnrun(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, kind FuncID, sets unrun FuncID) returns bool
 	let entry = listedFuncEntry(ft, funcReads: funcReads, f: kind)
 	let owner = typeEntry(tt, reads: reads, t: entry.ownerTy).effectiveOrigin()
-	return typeEntry(tt, reads: reads, t: owner).findMethod(unrunName(entry.name))
-end 'unrunOf'
+	unrun = noFunc
+	unrun = try typeEntry(tt, reads: reads, t: owner).findMethod(unrunName(entry.name)) otherwise return false
+	return true
+end 'findUnrun'
 
 // messageOfUnrun is the message whose unrun body the function f is, or f itself for any other function.
 export function messageOfUnrun(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID) returns FuncID
 	let entry = listedFuncEntry(ft, funcReads: funcReads, f: f)
-	let named = unrunMessageName(entry.name)
-	if not named.isSome() then return f
+	let named = try unrunMessageName(entry.name) otherwise return f
 	let owner = typeEntry(tt, reads: reads, t: entry.ownerTy).effectiveOrigin()
-	let message = typeEntry(tt, reads: reads, t: owner).findMethod(named.unwrap())
-	if not message.isSome() then panic("ast: an unrun body with no message of its name")
-	return message.unwrap()
+	return try typeEntry(tt, reads: reads, t: owner).findMethod(named) otherwise panic("ast: an unrun body with no message of its name")
 end 'messageOfUnrun'
 
 // isServiceUnrun is whether the function f is the unrun body of a service's message.
 function isServiceUnrun(tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
-	if f.ownerTy == noType or not unrunMessageName(f.name).isSome() then return false
+	if f.ownerTy == noType or not isUnrunName(f.name) then return false
 	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: f.ownerTy).effectiveOrigin()).isService
 end 'isServiceUnrun'
 
@@ -151,8 +163,8 @@ end 'interfaceMessage'
 // messageUnionOf is the message union of the type nt, `nt.Message`, or noType where it has none (declaresMessageUnion): a
 // typealias `Message` of the body's own is no union.
 export function messageUnionOf(p Project, ms ModuleState, nt TypeID) returns TypeID
-	let found = bodyAlias(p, ms: ms, t: nt, member: messageUnionMember)
-	if not found.isSome() or not isMessageUnionDecl(p, decl: found.unwrap()) then return noType
+	let found = try bodyAlias(p, ms: ms, t: nt, member: messageUnionMember) otherwise return noType
+	if not isMessageUnionDecl(p, decl: found) then return noType
 	return nestedTypeOf(p, ms: ms, nt: nt, member: messageUnionMember)
 end 'messageUnionOf'
 
@@ -160,25 +172,14 @@ end 'messageUnionOf'
 // whose payload is the message's parameters in order; noFunc for a case of any other union. A request union is declared by
 // its service, never by a union of its own, and no send or post takes one of its values.
 export function messageOfCase(p Project, ms ModuleState, u TypeID, caseIndex Count) returns FuncID
-	let declared = originDecl(p, ms: ms, t: u)
-	if not declared.isSome() then return noFunc
-	let decl = declared.unwrap()
+	let decl = try originDecl(p, ms: ms, t: u) otherwise return noFunc
 	if not isMessageUnionDecl(p, decl: decl) then return noFunc
-	let ownerName = nestedAliasOwner(declName(p, ref: decl)).unwrap()
-	let ord = match consumes declaredIn(p, module: decl.module, name: ownerName) 'declared'
-		some(o) gives o
-		none panic("ast: the type '{ownerName}' of a message union is not declared in its module")
-	end 'declared'
-	let owner = match consumes declType(p, ms: ms, ref: DeclRef.make(decl.module, ordinal: ord)) 'owner'
-		some(t) gives t
-		none gives noType
-	end 'owner'
+	let ownerName = try nestedAliasOwner(declName(p, ref: decl)) otherwise panic("ast: the message union '{declName(p, ref: decl)}' names no owner")
+	let ord = try declaredIn(p, module: decl.module, name: ownerName) otherwise panic("ast: the type '{ownerName}' of a message union is not declared in its module")
+	let owner = try declType(p, ms: ms, ref: DeclRef.make(decl.module, ordinal: ord)) otherwise noType
 	if owner == noType then return noFunc
 	let kind = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: u)).caseAt(caseIndex).name.clone()
-	let message = match consumes typeEntry(ms.types, reads: p.types, t: owner).findMethod(kind) 'method'
-		some(f) gives f
-		none gives noFunc
-	end 'method'
+	let message = try typeEntry(ms.types, reads: p.types, t: owner).findMethod(kind) otherwise noFunc
 	// A method under the name of a member the compiler builds in is refused and never declared, while the parser gave the
 	// union its case.
 	if message == noFunc then return noFunc
@@ -232,20 +233,13 @@ end 'writtenCase'
 // nestedTypeOf is the type that the parser declares for the type nt under the member name, its message union or its
 // companion, or noType where it declares none.
 export function nestedTypeOf(p Project, ms ModuleState, nt TypeID, member String) returns TypeID
-	return match consumes bodyAlias(p, ms: ms, t: nt, member: member) 'union'
-		some(ref) gives match consumes declType(p, ms: ms, ref: ref) 'declared'
-			some(t) gives t
-			none gives noType
-		end 'declared'
-		none gives noType
-	end 'union'
+	let ref = try bodyAlias(p, ms: ms, t: nt, member: member) otherwise return noType
+	return try declType(p, ms: ms, ref: ref) otherwise noType
 end 'nestedTypeOf'
 
 // messageCase is the case of the message union u, or of an instance of it, that the message kind named so is.
 export function messageCase(tt TypeSlot, reads TypeTable, u TypeID, kind String) returns Count
-	let found = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: u)).findCase(kind)
-	if not found.isSome() then panic("ast: '{kind}' is no case of the message union {typeEntry(tt, reads: reads, t: u).name}")
-	return found.unwrap()
+	return try typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: u)).findCase(kind) otherwise panic("ast: '{kind}' is no case of the message union {typeEntry(tt, reads: reads, t: u).name}")
 end 'messageCase'
 
 // isLibraryServiceType is whether t is the declaration of the library's service module of the name.
@@ -256,10 +250,8 @@ end 'isLibraryServiceType'
 
 // inLibraryServices is whether the library's service module declares the type origin.
 function inLibraryServices(p Project, tt TypeSlot, reads TypeTable, origin TypeID) returns bool
-	return match consumes libraryModuleNamed(p, name: libraryServiceModule) 'library'
-		some(holder) gives typeEntry(tt, reads: reads, t: origin).hasDecl and typeEntry(tt, reads: reads, t: origin).decl.module == holder
-		none gives false
-	end 'library'
+	let holder = try libraryModuleNamed(p, name: libraryServiceModule) otherwise return false
+	return typeEntry(tt, reads: reads, t: origin).hasDecl and typeEntry(tt, reads: reads, t: origin).decl.module == holder
 end 'inLibraryServices'
 
 // A LibraryInterface is what reachesLibraryInterface looks for among the interfaces of the library's service module: the one
@@ -295,25 +287,26 @@ end 'reachesLibraryWithin'
 
 // libraryRequirementNamed is the declaration of the interface that declares the requirement of the name a method of the type t
 // meets, where an interface that has the requirement reaches one of the library's service module (reachesLibraryInterface) and
-// is t or one its declaration implements, or none. It is the declaration, never an instance, so that a refusal names it alike
+// is t or one its declaration implements. It is the declaration, never an instance, so that a refusal names it alike
 // however t reaches it.
 // The compiler runs such a method for a service or a policy whatever the code that uses t says, so it reads it from t's
 // declaration alone.
-export function libraryRequirementNamed(p Project, tt TypeSlot, reads TypeTable, t TypeID, name String) returns Option with TypeID
+export function libraryRequirementNamed(p Project, tt TypeSlot, reads TypeTable, t TypeID, name String) returns TypeID throws Miss
 	let orig = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
-	if typeKind(tt, reads: reads, t: orig) == TypeKind.interfaceTy then return libraryRequirementIn(p, tt: tt, reads: reads, iface: orig, name: name)
+	if typeKind(tt, reads: reads, t: orig) == TypeKind.interfaceTy then return try libraryRequirementIn(p, tt: tt, reads: reads, iface: orig, name: name)
 	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'conforms'
-		let found = libraryRequirementIn(p, tt: tt, reads: reads, iface: typeEntry(tt, reads: reads, t: orig).conformAt(i), name: name)
-		if found.isSome() then return found
+		if let found = try libraryRequirementIn(p, tt: tt, reads: reads, iface: typeEntry(tt, reads: reads, t: orig).conformAt(i), name: name) 'found'
+			return found
+		end 'found'
 	end 'conforms'
-	return Option.none
+	throw Miss.notFound
 end 'libraryRequirementNamed'
 
-function libraryRequirementIn(p Project, tt TypeSlot, reads TypeTable, iface TypeID, name String) returns Option with TypeID
-	if not reachesLibraryInterface(p, tt: tt, reads: reads, have: iface, want: LibraryInterface.anyInterface) then return Option.none
+function libraryRequirementIn(p Project, tt TypeSlot, reads TypeTable, iface TypeID, name String) returns TypeID throws Miss
+	if not reachesLibraryInterface(p, tt: tt, reads: reads, have: iface, want: LibraryInterface.anyInterface) then throw Miss.notFound
 	let named = requirementsNamed(tt, reads: reads, iface: iface, name: name)
-	if named.count() == 0 then return Option.none
-	return Option.some(typeEntry(tt, reads: reads, t: named.get(0).iface).effectiveOrigin())
+	if named.count() == 0 then throw Miss.notFound
+	return typeEntry(tt, reads: reads, t: named.get(0).iface).effectiveOrigin()
 end 'libraryRequirementIn'
 
 // answersBusy is whether a send of the message f may fail with busy: it has a reply and a policy other than Keep.
@@ -455,19 +448,16 @@ export function sendPolicyHooks(tt TypeSlot, reads TypeTable, ft FuncSlot, funcR
 		if m.func == handler then hooks.push(PolicyHook.make(m.func, policy: kind.policy, home: kind.module, name: admitName))
 		if kind.shedPolicy != noShedPolicy then hooks.push(PolicyHook.make(m.func, policy: kind.policy, home: kind.module, name: shedName))
 	end 'methods'
-	match consumes stopPolicyHook(tt, reads: reads, nt: decl) 'stop'
-		some(hook) then hooks.push(hook)
-		none then return hooks
-	end 'stop'
+	let hook = try stopPolicyHook(tt, reads: reads, nt: decl) otherwise return hooks
+	hooks.push(hook)
 	return hooks
 end 'sendPolicyHooks'
 
-// stopPolicyHook is the atStop that the start of a message of the service type nt asks, or none where its stop policy is the
-// library's, which the compiler never calls.
-export function stopPolicyHook(tt TypeSlot, reads TypeTable, nt TypeID) returns Option with PolicyHook
-	if declaredStop(tt, reads: reads, nt: nt) != StopEnd.asks or stopUnsettled(tt, reads: reads, nt: nt) then return Option.none
+// The compiler never calls the library's stop policy.
+export function stopPolicyHook(tt TypeSlot, reads TypeTable, nt TypeID) returns PolicyHook throws Miss
+	if declaredStop(tt, reads: reads, nt: nt) != StopEnd.asks or stopUnsettled(tt, reads: reads, nt: nt) then throw Miss.notFound
 	let decl = typeEntry(tt, reads: reads, t: nt).effectiveOrigin()
-	return Option.some(PolicyHook.make(noFunc, policy: typeEntry(tt, reads: reads, t: decl).stopPolicy, home: declaringModuleIn(tt, reads: reads, t: decl), name: atStopName))
+	return PolicyHook.make(noFunc, policy: typeEntry(tt, reads: reads, t: decl).stopPolicy, home: declaringModuleIn(tt, reads: reads, t: decl), name: atStopName)
 end 'stopPolicyHook'
 
 // hasGenericPolicy is whether a message of the type nt runs a hook of an instance of a generic policy, as the library's are:
@@ -477,10 +467,8 @@ export function hasGenericPolicy(tt TypeSlot, reads TypeTable, ft FuncSlot, func
 		let policy = listedFuncEntry(ft, funcReads: funcReads, f: m.func).policy
 		if policy != noType and typeEntry(tt, reads: reads, t: policy).typeArgs.count() > 0 then return true
 	end 'methods'
-	return match consumes stopPolicyHook(tt, reads: reads, nt: nt) 'stop'
-		some(hook) gives typeEntry(tt, reads: reads, t: hook.policy).typeArgs.count() > 0
-		none gives false
-	end 'stop'
+	let hook = try stopPolicyHook(tt, reads: reads, nt: nt) otherwise return false
+	return typeEntry(tt, reads: reads, t: hook.policy).typeArgs.count() > 0
 end 'hasGenericPolicy'
 
 // Stops (docs/SUBSET.md, "Stops"): a stop of a service type whose stop policy is Discard drops its queued messages, which
@@ -536,10 +524,8 @@ end 'stopPolicyNames'
 export function headerPolicySpelling(p Project, tt TypeSlot, reads TypeTable, t TypeID, policy String) returns String
 	let entry = typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).effectiveOrigin())
 	if not entry.hasDecl or entry.decl.module == diag.stdlibID then return policy.clone()
-	return match consumes moduleDecl(p, ref: entry.decl).record() 'declared'
-		some(td) gives p.resolutionAt(modIndex(entry.decl.module)).policySpelling(td.id, policy: policy)
-		none gives policy.clone()
-	end 'declared'
+	let td = try moduleDecl(p, ref: entry.decl).record() otherwise return policy.clone()
+	return p.resolutionAt(modIndex(entry.decl.module)).policySpelling(td.id, policy: policy)
 end 'headerPolicySpelling'
 
 // declaredStopOperand is the stop policy of the service type t as its header writes it.
@@ -554,10 +540,8 @@ end 'declaredStopOperand'
 // writtenStopOperand is the operand of the stop policy clause of the declaration of the service type t.
 function writtenStopOperand(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
 	let decl = typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).effectiveOrigin()).decl.clone()
-	return match consumes moduleDecl(p, ref: decl).record() 'declared'
-		some(td) gives "self.{td.policyField}" if td.policyOfSelf else typeRefSpelled(p.moduleAt(modIndex(decl.module)).tree, tr: td.policy)
-		none panic("ast: a service with no declaration of a type")
-	end 'declared'
+	let td = try moduleDecl(p, ref: decl).record() otherwise panic("ast: a service with no declaration of a type")
+	return "self.{td.policyField}" if td.policyOfSelf else typeRefSpelled(p.moduleAt(modIndex(decl.module)).tree, tr: td.policy)
 end 'writtenStopOperand'
 
 // declaredServiceHeader is serviceHeaderText of the type t, named name, with the stop policy that it declares.
@@ -715,7 +699,5 @@ end 'awaitWidens'
 
 // awaitFailureCase is the case of the error of the await of the message f's reply named so, which the compiler's error holds.
 export function awaitFailureCase(tt TypeSlot, reads TypeTable, f FuncEntry, name String) returns Count
-	let found = typeEntry(tt, reads: reads, t: f.awaitErrTy).findCase(name)
-	if not found.isSome() then panic("ast: the error of the await of '{f.name}' has no case '{name}'")
-	return found.unwrap()
+	return try typeEntry(tt, reads: reads, t: f.awaitErrTy).findCase(name) otherwise panic("ast: the error of the await of '{f.name}' has no case '{name}'")
 end 'awaitFailureCase'

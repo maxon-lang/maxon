@@ -32,10 +32,8 @@ function initializeDocOf(params String) returns JsonDoc
 end 'initializeDocOf'
 
 function expectSource(params String, expected String, what String)
-	match childSourceOf(initializeDocOf(params), image: Option.some(runningImage())) 'source'
-		some(source) then expectText(sourceText(source), expected: expected, what: what)
-		none panic("{what}: no source, though the image has a path")
-	end 'source'
+	let source = try childSourceOf(initializeDocOf(params), image: RunningImage.located(runningImage())) otherwise panic("{what}: no source, though the image has a path")
+	expectText(sourceText(source), expected: expected, what: what)
 end 'expectSource'
 
 function folderParams(uri String) returns String
@@ -161,10 +159,10 @@ test 'the relay answers for a child it replaced'
 end 'the relay answers for a child it replaced'
 
 test 'a replayed document is opened with its last text and version'
-	var document = RelayDocument.make("file:///a.maxon", languageId: "maxon", text: "one", version: DocumentVersion.some(1))
-	document.changedTo("two", stated: DocumentVersion.some(5))
+	var document = RelayDocument.make("file:///a.maxon", languageId: "maxon", text: "one", version: DocumentVersion.stated(1))
+	document.changedTo("two", stated: DocumentVersion.stated(5))
 	expectText(document.openedText(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":\{\"textDocument\":\{\"uri\":\"file:///a.maxon\",\"languageId\":\"maxon\",\"version\":5,\"text\":\"two\"\}\}\}", what: "a changed document")
-	document.changedTo("three", stated: DocumentVersion.none)
+	document.changedTo("three", stated: DocumentVersion.unstated)
 	expectText(document.openedText(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":\{\"textDocument\":\{\"uri\":\"file:///a.maxon\",\"languageId\":\"maxon\",\"version\":5,\"text\":\"three\"\}\}\}", what: "a change with no version")
 end 'a replayed document is opened with its last text and version'
 
@@ -231,11 +229,14 @@ test 'the pause before a replay begins again at the first once a compiler has se
 		for _ in 0 upto 3 'grown'
 			_ = pause.take()
 		end 'grown'
-		relay.retry = RetryWait.some(pause)
+		relay.retry = RetryWait.paused(pause)
 		var compiler = compilerOf(1, stage: ChildEnding.over(ended.clone()))
-		compiler.heardAt = Option.some((0 as InstantMs) if isLong else Clock.nowMs())
+		compiler.heardAt = RelayTime.at((0 as InstantMs) if isLong else Clock.nowMs())
 		relay.judgeDeath(compiler, ending: ended)
-		var next = relay.retry.clone().unwrap()
+		var next = match relay.retry 'retry'
+			paused(held) gives held.clone()
+			fresh panic("the replay scheduled no pause")
+		end 'retry'
 		expectTrue((next.take() == secondMs) == isLong, what: "that the pause begins again, after a long service ({isLong}) alone")
 		relay.releaseCompilers()
 	end 'served'
@@ -278,9 +279,15 @@ test 'an answer is taken for the question or the request that was asked under it
 	var compiler = compilerOf(1, stage: ChildEnding.none)
 	compiler.questions.push(OpenQuestion.of(idKey(first), question: RelayQuestion.edits(3)))
 	expectTrue(compiler.isAskedOfEdits(), what: "that the question is open")
-	expectTrue(not compiler.takeQuestion(idKey(second)).isSome(), what: "that an answer to another id is not to it")
-	expectTrue(compiler.takeQuestion(idKey(first)).isSome(), what: "that its answer is to it")
-	expectTrue(not compiler.takeQuestion(idKey(first)).isSome() and not compiler.isAskedOfEdits(), what: "that a second answer is to nothing")
+	if let wrong = try compiler.takeQuestion(idKey(second)) 'wrong'
+		panic("an answer to another id took a question (edits: {wrong.isOfEdits()})")
+	end 'wrong'
+	let taken = try compiler.takeQuestion(idKey(first)) otherwise panic("the answer missed the open question")
+	expectTrue(taken.isOfEdits(), what: "that its answer is to it")
+	if let again = try compiler.takeQuestion(idKey(first)) 'again'
+		panic("a second answer took a question (edits: {again.isOfEdits()})")
+	end 'again'
+	expectTrue(not compiler.isAskedOfEdits(), what: "that a second answer is to nothing")
 	var requests = InFlightRequests.create(0)
 	requests.push(InFlightRequest.of(second, id: jsonrpc.RequestId.text("1"), method: "a/b"))
 	expectText(cancelTexts(requests, doc: initializeDocOf("\{\"id\":\"1\"\}"), params: idParamsOf("\{\"id\":\"1\"\}")).joined(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":\{\"id\":{second.written()}\}\}", what: "the cancel under the relay's id")
@@ -297,8 +304,8 @@ end 'idParamsOf'
 test 'findings under another spelling of a uri take the place of those under the first'
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	var relay = relayAt(input.handle, slot: scratchRoot("relay-spelled"))
-	relay.nowShows("file:///w/a.maxon", generation: Option.some(1), shows: true)
-	relay.nowShows("file:///w/%61.maxon", generation: Option.some(2), shows: true)
+	relay.nowShows("file:///w/a.maxon", generation: HeldGeneration.attached(1), shows: true)
+	relay.nowShows("file:///w/%61.maxon", generation: HeldGeneration.attached(2), shows: true)
 	expectTrue(relay.shown.count() == 1, what: "that one document is shown")
 	relay.clearStale(2)
 	expectTrue(relay.shown.count() == 1, what: "that the findings of the compiler that serves stay")
@@ -306,7 +313,7 @@ test 'findings under another spelling of a uri take the place of those under the
 	compiler.wasGiven(["file:///w/a.maxon", "file:///w/b.maxon"])
 	var open = RelayDocuments.create(0)
 	for uri in ["file:///w/a.maxon", "file:///w/b.maxon"] 'open'
-		open.push(RelayDocument.make(uri.clone(), languageId: "maxon", text: "", version: DocumentVersion.none))
+		open.push(RelayDocument.make(uri.clone(), languageId: "maxon", text: "", version: DocumentVersion.unstated))
 	end 'open'
 	compiler.publishedOn(NamedPlace.of("file:///w/%61.maxon"))
 	expectTrue(compiler.awaitsAPublish(open), what: "that a document is still to be published on")
@@ -326,22 +333,29 @@ end 'the end of a compiler from outside is told apart where the system tells it'
 
 // spentEpisode has made each start it has: its own and the one beside it, and holds nothing.
 function spentEpisode() returns Episode
-	var episode = Episode.begun(Option.some(DeathNote.of(DeathManner.of("exited with 101", isFromOutside: false), work: Option.none)), cacheless: false, holds: 0)
+	var episode = Episode.begun(DeathRecord.noted(DeathNote.of(DeathManner.of("exited with 101", isFromOutside: false), work: NamedWork.unknown)), cacheless: false, holds: 0)
 	episode.started()
 	episode.started()
 	return episode
 end 'spentEpisode'
 
+function startFailure(alive Count, ending Count, episode HeldEpisode) returns String
+	try requireStartWithin(alive, ending: ending, episode: episode) otherwise (bound) 'failure'
+		return bound.message()
+	end 'failure'
+	panic("a start beyond the bound was allowed")
+end 'startFailure'
+
 test 'a bound on the compilers that one start more would pass is named'
-	let none = HeldEpisode.none
-	expectTrue(not boundPassed(2, ending: 1, episode: none).isSome(), what: "one serving, one trying and one ending")
-	expectText(boundPassed(3, ending: 0, episode: none).unwrap(), expected: "3 compilers are running already", what: "the bound of those alive")
-	expectText(boundPassed(2, ending: 2, episode: none).unwrap(), expected: "2 compilers are still ending", what: "the bound of those ending")
-	expectText(boundPassed(0, ending: 0, episode: Option.some(spentEpisode())).unwrap(), expected: "2 compilers were started for one death, and it allows no more", what: "the bound of an episode")
-	var fresh = Episode.begun(Option.none, cacheless: false, holds: 1)
+	let none = HeldEpisode.settled
+	try requireStartWithin(2, ending: 1, episode: none) otherwise panic("one serving, one trying and one ending")
+	expectText(startFailure(3, ending: 0, episode: none), expected: "3 compilers are running already", what: "the bound of those alive")
+	expectText(startFailure(2, ending: 2, episode: none), expected: "2 compilers are still ending", what: "the bound of those ending")
+	expectText(startFailure(0, ending: 0, episode: HeldEpisode.ongoing(spentEpisode())), expected: "2 compilers were started for one death, and it allows no more", what: "the bound of an episode")
+	var fresh = Episode.begun(DeathRecord.unrecorded, cacheless: false, holds: 1)
 	fresh.started()
 	fresh.started()
-	expectTrue(not boundPassed(0, ending: 0, episode: Option.some(fresh)).isSome(), what: "an episode that holds a piece of work has a start more")
+	try requireStartWithin(0, ending: 0, episode: HeldEpisode.ongoing(fresh)) otherwise panic("an episode that holds a piece of work has a start more")
 end 'a bound on the compilers that one start more would pass is named'
 
 test 'a start past the bound of an episode is not made: everything is held, and a change begins one new episode'
@@ -350,17 +364,17 @@ test 'a start past the bound of an episode is not made: everything is held, and 
 	writtenFile(image, text: "no program")
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	var relay = relayAt(input.handle, slot: image)
-	relay.episode = Option.some(spentEpisode())
+	relay.episode = HeldEpisode.ongoing(spentEpisode())
 	let stamp = try FileStamp.of(image) otherwise panic("the file just written has no stamp")
 	relay.attached = stamp.clone()
 	_ = relay.attach(stamp, initial: false)
 	expectTrue(relay.compilers.isEmpty(), what: "no compiler was started")
-	expectTrue(relay.heldAll.isSome(), what: "everything is held")
-	expectTrue(not relay.episode.isSome(), what: "the episode is over")
+	expectTrue(relay.heldAll.isHeld(), what: "everything is held")
+	expectTrue(not relay.episode.isOngoing(), what: "the episode is over")
 	remembered(relay, method: MethodDidOpen, params: "\{\"textDocument\":\{\"uri\":\"file:///a.maxon\",\"languageId\":\"maxon\",\"version\":1,\"text\":\"one\"\}\}")
 	_ = relay.nextChange()
 	relay.tryAll(false)
-	expectTrue(relay.episode.isSome(), what: "a change begins one new episode")
+	expectTrue(relay.episode.isOngoing(), what: "a change begins one new episode")
 	relay.releaseCompilers()
 	input.stop()
 	_ = Directory.removeTree(root)
@@ -369,7 +383,7 @@ end 'a start past the bound of an episode is not made: everything is held, and a
 // recordingAt is the record of a compiler that is no process, which said that it records and then that it lowers f, saidAt.
 function recordingAt(saidAt InstantMs) returns RelayCompiler
 	var compiler = compilerOf(1, stage: ChildEnding.none)
-	for mark in [table.Mark.asked, table.Mark.stageBegan(1, doing: "lowering", module: "a", subject: ""), table.Mark.functionBegan("a", name: Option.some("f"), place: Option.none, elsewhere: false)] 'marks'
+	for mark in [table.Mark.asked, table.Mark.stageBegan(1, doing: "lowering", module: "a", subject: ""), table.Mark.functionBegan("a", name: table.DeclaredName.named("f"), place: table.DeclaredPlace.unplaced, elsewhere: false)] 'marks'
 		_ = compiler.child.errorsRead(toolchild.ErrorPiece.line(mark.line()))
 	end 'marks'
 	compiler.child.saidAt = saidAt
@@ -384,15 +398,22 @@ test 'the marks of a compiler are kept apart from what it writes to its error ou
 	_ = compiler.child.errorsRead(toolchild.ErrorPiece.line(mark.clone()))
 	let kept = compiler.child.stderr.take()
 	expectText(kept, expected: "panic at a.maxon:1: x\na long line, ", what: "that what is no mark is kept, the start of a long line among it")
-	expectText(compiler.place().unwrap(), expected: "it was at no stage", what: "what the compiler is at after the mark at the end of the long line")
+	expectText(try compiler.place() otherwise panic("a compiler that records is at no place after a mark at the end of a long line"), expected: "it was at no stage", what: "what the compiler is at after the mark at the end of the long line")
 	compiler = recordingAt(0)
 	let manner = compiler.mannerOf(toolchild.ChildEnd.lost("no status"))
-	expectText(manner.place.clone().unwrap(), expected: "lowering `f` for the module `a`", what: "what it died at")
+	let place = match manner.place 'place'
+		marked(text) gives text.clone()
+		unmarked panic("the death had no marked place")
+	end 'place'
+	expectText(place, expected: "lowering `f` for the module `a`", what: "what it died at")
 	expectTrue(not compiler.diedTogether(), what: "that it died in the first pass")
 	_ = compiler.child.errorsRead(toolchild.ErrorPiece.line(table.Mark.passBegan.line()))
 	expectTrue(compiler.diedTogether(), what: "that it died in the second")
 	compiler.stage = CompilerStage.settled
-	expectTrue(not compiler.place().isSome() and not compiler.diedTogether(), what: "that a compiler which has settled is at nothing that a replay is")
+	expectTrue(not compiler.reportsPlace() and not compiler.diedTogether(), what: "that a compiler which has settled is at nothing that a replay is")
+	if let place = try compiler.place() 'stale'
+		panic("a settled compiler reports {place}")
+	end 'stale'
 end 'the marks of a compiler are kept apart from what it writes to its error output'
 
 test 'a line of a panic that a mark cuts is kept whole, and the last one of the output is not lost'
@@ -403,7 +424,7 @@ test 'a line of a panic that a mark cuts is kept whole, and the last one of the 
 	end 'lines'
 	_ = compiler.child.errorsRead(toolchild.ErrorPiece.ended)
 	expectText(compiler.child.stderr.take(), expected: "panic at a.maxon:1: x\nstack trace, build 0123456789abcdef\ncut \n", what: "what is kept")
-	expectText(compiler.place().unwrap(), expected: "lowering `a`", what: "what the marks say")
+	expectText(try compiler.place() otherwise panic("a compiler that is lowering has no place once a mark has cut a line"), expected: "lowering `a`", what: "what the marks say")
 end 'a line of a panic that a mark cuts is kept whole, and the last one of the output is not lost'
 
 // lookedAt has a relay whose one compiler is compiler look at its silence, and is what came of that: it was `ended`, is looked at `again`, or is
@@ -444,22 +465,29 @@ test 'a compiler that replays is ended once it is silent for the bound, and not 
 	expectText(lookedAt(settled), expected: "left", what: "one which has settled")
 end 'a compiler that replays is ended once it is silent for the bound, and not before'
 
+function expectNoRecording(relay Relay, isNew bool, what String)
+	expectTrue(not relay.recordsNext(isNew), what: what)
+	if let marks = try relay.marksAsked(isNew) 'asked'
+		panic("expected {what}, got {marks.name}")
+	end 'asked'
+end 'expectNoRecording'
+
 test 'a compiler is asked to record after a death alone, and for one task at a time once one died only as it ran as usual'
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	var relay = relayAt(input.handle, slot: scratchRoot("relay-marks"))
-	expectTrue(not relay.marksAsked(false).isSome(), what: "that a start which no death brought is asked nothing")
-	relay.episode = Option.some(spentEpisode())
-	expectTrue(relay.marksAsked(false).holds(RelayMarks.both), what: "that a replay is asked for both passes")
-	let outside = DeathNote.of(DeathManner.of("was killed", isFromOutside: true), work: Option.none)
-	var ended = Episode.begun(Option.some(outside), cacheless: false, holds: 0)
-	relay.episode = Option.some(ended.clone())
-	expectTrue(not relay.marksAsked(false).isSome(), what: "that the first replay after an end from outside is asked nothing")
+	expectNoRecording(relay, isNew: false, what: "that a start which no death brought is asked nothing")
+	relay.episode = HeldEpisode.ongoing(spentEpisode())
+	expectTrue(try (relay.marksAsked(false) == RelayMarks.both) otherwise false, what: "that a replay is asked for both passes")
+	let outside = DeathNote.of(DeathManner.of("was killed", isFromOutside: true), work: NamedWork.unknown)
+	var ended = Episode.begun(DeathRecord.noted(outside), cacheless: false, holds: 0)
+	relay.episode = HeldEpisode.ongoing(ended.clone())
+	expectNoRecording(relay, isNew: false, what: "that the first replay after an end from outside is asked nothing")
 	ended.replayDied = true
-	relay.episode = Option.some(ended)
-	expectTrue(relay.marksAsked(false).holds(RelayMarks.both), what: "that the one after it is asked for both passes where that died too")
+	relay.episode = HeldEpisode.ongoing(ended)
+	expectTrue(try (relay.marksAsked(false) == RelayMarks.both) otherwise false, what: "that the one after it is asked for both passes where that died too")
 	relay.oneTaskAtATime = true
-	expectTrue(relay.marksAsked(false).holds(RelayMarks.alone), what: "that a later one is asked for one task at a time")
-	expectTrue(not relay.marksAsked(true).isSome(), what: "that a new version of the binary is asked nothing")
+	expectTrue(try (relay.marksAsked(false) == RelayMarks.alone) otherwise false, what: "that a later one is asked for one task at a time")
+	expectNoRecording(relay, isNew: true, what: "that a new version of the binary is asked nothing")
 	relay.forgetDeaths()
 	expectTrue(not relay.oneTaskAtATime, what: "that a new version runs as usual")
 	input.stop()

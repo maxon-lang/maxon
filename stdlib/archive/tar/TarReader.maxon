@@ -8,8 +8,18 @@ let DroppedChunkBytes = 65536 as stream.ReadCapacity
 // the archive and its source hold. Far above the filling of the largest records that tar programs are asked for.
 let NextReachBytes = 16777216
 
-// Where the reach of a call of `next` is counted from, or `none` where no call is under way.
-typealias ReachStart = core.Option with tarformat.TarOffset
+// Where the reach of a call of `next` is counted from.
+union ReachStart
+	betweenCalls
+	from(offset tarformat.TarOffset)
+
+	function isBetweenCalls() returns bool
+		return match self 'reach'
+			betweenCalls gives true
+			from gives false
+		end 'reach'
+	end 'isBetweenCalls'
+end 'ReachStart'
 
 /// The entries of a tar archive read from `source`, one after another, each with its content. The ustar and pax formats of
 /// POSIX are read, GNU tar's long names and large numbers, and the older format; a `GzipReader` over a compressed source
@@ -34,7 +44,7 @@ typealias ReachStart = core.Option with tarformat.TarOffset
 /// the content of an entry whose stated size it has not reached. A call that follows one that threw `unread` counts on
 /// from it.
 ///
-/// Behind the end mark the source is read to its end, and what it gives dropped, before `next` gives `none`: a fault that
+/// Behind the end mark the source is read to its end, and what it gives dropped, before `next` gives `ended`: a fault that
 /// the source finds there, a wrong checksum of a gzip file among them, is thrown first.
 ///
 /// A reader over a linear source is ended by ending the field, `reader.source.close()`.
@@ -54,16 +64,16 @@ public type TarReader uses Source implements archiveentry.ArchiveReader where So
 
 	/// A reader of the archive that `source` gives.
 	public static function over(consumes source Source) returns Self
-		return Self{source: source, decoder: tarformat.TarDecoder.create(), holdsEntry: false, drained: false, failure: archiveentry.KeptFailure.none(), judge: EntryJudge.create(), reachStart: ReachStart.none, dropped: 0}
+		return Self{source: source, decoder: tarformat.TarDecoder.create(), holdsEntry: false, drained: false, failure: archiveentry.KeptFailure.none(), judge: EntryJudge.create(), reachStart: ReachStart.betweenCalls, dropped: 0}
 	end 'over'
 
-	/// The next entry, or `none` after the last and by every later call. Content of the entry before that `readContent` has
-	/// not given is passed over.
-	public function next(mutates self) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
+	/// The next entry, or `ended` after the last and by every later call. Content of the entry before that `readContent`
+	/// has not given is passed over.
+	public function next(mutates self) returns archiveentry.EntryOrEnd throws archiveentry.ArchiveError
 		try self.failure.requireSound()
 		self.holdsEntry = false
-		if not self.reachStart.isSome() 'fresh'
-			self.reachStart = ReachStart.some(self.decoder.takenBesidesPassed())
+		if self.reachStart.isBetweenCalls() 'fresh'
+			self.reachStart = ReachStart.from(self.decoder.takenBesidesPassed())
 			self.dropped = 0
 		end 'fresh'
 		while true 'stepping'
@@ -73,13 +83,16 @@ public type TarReader uses Source implements archiveentry.ArchiveReader where So
 				throw self.failure.keep(archiveFaultOf(e))
 			end 'faulted'
 			try self.requireWithinReach(0)
-			var given = archiveentry.MaybeArchiveEntry.none
+			var taken = TarEntryStep.passedOver
 			match consumes step 'step'
 				needsInput then try self.feed()
 				ended(how) then return try self.endAt(how)
-				entry then given = try self.takeEntry()
+				entry then taken = try self.takeEntry()
 			end 'step'
-			if given.isSome() then return given
+			match consumes taken 'taken'
+				given(entry) then return archiveentry.EntryOrEnd.entry(entry)
+				passedOver then continue
+			end 'taken'
 		end 'stepping'
 		panic("TarReader.next: the loop returns")
 	end 'next'
@@ -102,22 +115,22 @@ public type TarReader uses Source implements archiveentry.ArchiveReader where So
 		panic("TarReader.readContent: the loop returns")
 	end 'readContent'
 
-	// The entry that the decoder has just given, or `none` for one that is passed over. A refusal of one entry's name or
-	// target is not kept, so that the next call goes on.
-	function takeEntry(mutates self) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
+	// The entry that the decoder has just given. A refusal of one entry's name or target is not kept, so that the next
+	// call goes on.
+	function takeEntry(mutates self) returns TarEntryStep throws archiveentry.ArchiveError
 		let nameRecord = self.decoder.globalName()
 		let targetRecord = self.decoder.globalLinkTarget()
-		let given = try self.judge.publicEntryOf(self.decoder.entry(), nameRecord: nameRecord, targetRecord: targetRecord) otherwise (e) 'refused'
+		let taken = try self.judge.publicEntryOf(self.decoder.entry(), nameRecord: nameRecord, targetRecord: targetRecord) otherwise (e) 'refused'
 			// A refusal of one entry ends the call as an entry does, and no other refusal is followed by one.
-			self.reachStart = ReachStart.none
+			self.reachStart = ReachStart.betweenCalls
 			match e 'refusal'
 				unsafe(cause) then throw cause.clone()
 				unreadable(cause) then throw self.failure.keep(cause.clone())
 			end 'refusal'
 		end 'refused'
-		self.holdsEntry = given.isSome()
-		if self.holdsEntry then self.reachStart = ReachStart.none
-		return given
+		self.holdsEntry = taken.isGiven()
+		if self.holdsEntry then self.reachStart = ReachStart.betweenCalls
+		return taken
 	end 'takeEntry'
 
 	function feed(mutates self) throws archiveentry.ArchiveError
@@ -128,14 +141,14 @@ public type TarReader uses Source implements archiveentry.ArchiveReader where So
 
 	// What `next` gives at an end of the kind `how`. An end of two zero blocks may have more of the source behind it; any
 	// other is where the source ended.
-	function endAt(mutates self, how tarformat.TarEnd) returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError
+	function endAt(mutates self, how tarformat.TarEnd) returns archiveentry.EntryOrEnd throws archiveentry.ArchiveError
 		match how 'end'
 			twoZeroBlocks then try self.drain()
 			oneZeroBlock then break
 			noZeroBlock then throw self.failure.keep(archiveentry.ArchiveError.endMissing)
 		end 'end'
-		self.reachStart = ReachStart.none
-		return archiveentry.MaybeArchiveEntry.none
+		self.reachStart = ReachStart.betweenCalls
+		return archiveentry.EntryOrEnd.ended
 	end 'endAt'
 
 	// A source that has ended is not asked again, since a read of a live one may wait for what never comes.
@@ -155,8 +168,8 @@ public type TarReader uses Source implements archiveentry.ArchiveReader where So
 	// over, what has been dropped, and `behind`.
 	function requireWithinReach(mutates self, behind Count) throws archiveentry.ArchiveError
 		let start = match self.reachStart 'start'
-			some(at) gives at
-			none panic("TarReader.requireWithinReach: no call is under way")
+			from(at) gives at
+			betweenCalls panic("TarReader.requireWithinReach: no call is under way")
 		end 'start'
 		let taken = try (self.decoder.takenBesidesPassed() - start) as Count otherwise panic("TarReader.requireWithinReach: the reach is counted from before")
 		let reached = try taken + self.dropped + behind otherwise panic("TarReader.requireWithinReach: bytes that have been read")

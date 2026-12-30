@@ -2367,7 +2367,7 @@ function main() returns ExitCode
 	let atEnd = shown(try out.readLine() otherwise return 9)
 	let status = try child.wait() otherwise return 10
 	child.release()
-	print("line={line} tailLen={tail.count()} atEnd={atEnd} code={status.exitCode().unwrap()}\n")
+	print("line={line} tailLen={tail.count()} atEnd={atEnd} code={codeOfExit(status)}\n")
 	print("errLine: {readLineAfterRelease(err)}\n")
 	print("take: {takeAfterRelease(child)}\n")
 	print("write: {writeAfterRelease(child)}\n")
@@ -2376,6 +2376,14 @@ function main() returns ExitCode
 	print("closeStdin: returned\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 line=abc tailLen=2 atEnd=ended code=0
@@ -2646,9 +2654,17 @@ function main() returns ExitCode
 	config.arguments = ["-c", "printf ok"]
 	config.workingDirectory = WorkingDirectory.inherit
 	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
-	print("exit={r.status.exitCode().unwrap()} out={r.stdout}\n")
+	print("exit={codeOfExit(r.status)} out={r.stdout}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 exit=0 out=ok
@@ -2671,9 +2687,17 @@ function main() returns ExitCode
 	config.arguments = ["/c", "echo ok"]
 	config.workingDirectory = WorkingDirectory.inherit
 	let r = try MxSubprocess.runConfiguration(config) otherwise return 2
-	print("exit={r.status.exitCode().unwrap()} out={r.stdout.trim()}\n")
+	print("exit={codeOfExit(r.status)} out={r.stdout.trim()}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 exit=0 out=ok

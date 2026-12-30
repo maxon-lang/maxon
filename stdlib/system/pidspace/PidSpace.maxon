@@ -42,27 +42,61 @@ public enum OwnerState
 	unjudged
 end 'OwnerState'
 
+/// What an entry name ends with after its process id (`ownEntryName`): `untailed`, nothing, or `tailed`, the text its maker chose.
+/// @category System
+public union OwnEntryTail
+	untailed
+	tailed(text String)
+end 'OwnEntryTail'
+
+/// Why a name gives no tail (`entryTail`): `otherPrefix`, it is no entry of the prefix, and `untailed`, it is one with no tail.
+/// @category System
+public enum EntryNameError implements Error
+	otherPrefix
+	untailed
+end 'EntryNameError'
+
+// What a name is as an entry of a prefix.
+union EntryReading
+	read(entry EntryName)
+	otherName
+end 'EntryReading'
+
 // EntryName is a name `<prefix><space>-<pid>`, or `<prefix><space>-<pid>-<tail>`, in its parts, of whatever space.
 type EntryName
 	var space as String
 	var owner as Pid
-	var tail as core.Option with String
+	var tail as OwnEntryTail
 
-	// read is none where name is no entry of prefix, or its owner no id as Process.idForName writes one.
-	static function read(name String, prefix String) returns core.Option with EntryName
-		let rest = try name.cutPrefix(prefix) otherwise return core.Option.none
+	// reading is otherName where name is no entry of prefix, or its owner no id as Process.idForName writes one.
+	static function reading(name String, prefix String) returns EntryReading
+		let rest = try name.cutPrefix(prefix) otherwise return EntryReading.otherName
 		let spaceEnd = separatorFrom(rest, at: 0)
-		if spaceEnd != tagDigits or spaceEnd == rest.byteLength() then return core.Option.none
+		if spaceEnd != tagDigits or spaceEnd == rest.byteLength() then return EntryReading.otherName
 		let ownerStart = spaceEnd + 1
 		let ownerEnd = separatorFrom(rest, at: ownerStart)
-		let owner = try Process.idFromName(rest.sliceBytes(ownerStart, endPos: ownerEnd)) otherwise return core.Option.none
-		var tail = core.Option.none as core.Option with String
+		let owner = try Process.idFromName(rest.sliceBytes(ownerStart, endPos: ownerEnd)) otherwise return EntryReading.otherName
+		var tail = OwnEntryTail.untailed
 		if ownerEnd < rest.byteLength() 'tailed'
 			let tailStart = ownerEnd + 1
-			tail = core.Option.some(rest.sliceBytes(tailStart, endPos: rest.byteLength()).clone())
+			tail = OwnEntryTail.tailed(rest.sliceBytes(tailStart, endPos: rest.byteLength()).clone())
 		end 'tailed'
-		return core.Option.some(EntryName{space: rest.sliceBytes(0, endPos: spaceEnd).clone(), owner: owner, tail: tail})
+		return EntryReading.read(EntryName{space: rest.sliceBytes(0, endPos: spaceEnd).clone(), owner: owner, tail: tail})
+	end 'reading'
+
+	static function read(name String, prefix String) returns EntryName throws EntryNameError
+		match consumes EntryName.reading(name, prefix: prefix) 'reading'
+			read(entry) then return entry
+			otherName then throw EntryNameError.otherPrefix
+		end 'reading'
 	end 'read'
+
+	static function isEntry(name String, prefix String) returns bool
+		return match EntryName.reading(name, prefix: prefix) 'reading'
+			read gives true
+			otherName gives false
+		end 'reading'
+	end 'isEntry'
 end 'EntryName'
 
 // separatorFrom is where the first ownerSeparator at or after at lies in text, or its end.
@@ -94,11 +128,6 @@ type PidSpace
 		return PidSpace{tag: tagOf("{system}{spaceNameSeparator}{namespace}"), judges: not namespace.isEmpty()}
 	end 'of'
 
-	// tagged is the space of tag, which reads the owners of its names and judges none of them.
-	static function tagged(consumes tag String) returns PidSpace
-		return PidSpace{tag: tag, judges: false}
-	end 'tagged'
-
 	// entryName is the name of this process's entry of prefix.
 	function entryName(prefix String) returns String
 		return self.entryNameOf(prefix, pid: Process.id())
@@ -118,11 +147,7 @@ type PidSpace
 	// host refuses, fails to read or finds running holds is running, a process that reused the id until that one ends.
 	function ownerState(name String, prefix String) returns OwnerState
 		if not judges then return OwnerState.unjudged
-		var owner as Pid
-		match self.ownerOf(name, prefix: prefix) 'owner'
-			some(pid) then owner = pid
-			none then return OwnerState.unjudged
-		end 'owner'
+		let owner = try self.ownerOf(name, prefix: prefix) otherwise return OwnerState.unjudged
 		var handle = try Process.open(owner) otherwise (e) 'unopened'
 			return OwnerState.ended if e == process.ProcessError.notFound else OwnerState.running
 		end 'unopened'
@@ -136,13 +161,12 @@ type PidSpace
 		return self.ownerState(name, prefix: prefix) == OwnerState.ended
 	end 'ownerEnded'
 
-	// ownerOf is the process of this space that name, an entry of prefix with or without a tail, names: none where the name is of
-	// another space, or where its owner is no id as Process.idForName writes one.
-	function ownerOf(name String, prefix String) returns core.Option with Pid
-		return match consumes EntryName.read(name, prefix: prefix) 'entry'
-			some(entry) gives core.Option.some(entry.owner) if entry.space == tag else core.Option.none
-			none gives core.Option.none
-		end 'entry'
+	// ownerOf is the process of this space that name, an entry of prefix with or without a tail, names: `otherPrefix` where the name
+	// is of another space, or where its owner is no id as Process.idForName writes one.
+	function ownerOf(name String, prefix String) returns Pid throws EntryNameError
+		let entry = try EntryName.read(name, prefix: prefix)
+		if entry.space != tag then throw EntryNameError.otherPrefix
+		return entry.owner
 	end 'ownerOf'
 end 'PidSpace'
 
@@ -160,12 +184,12 @@ end 'removedAtOnce'
 /// `prefix` in `parent`, with or without a tail, whose process of this pid space has ended, adding a sentence to `problems` for
 /// each it could not remove and where `parent` cannot be listed. It makes nothing: the caller makes, registers and removes its
 /// entry. The sweep never waits on a process.
-public function ownEntryAfterSweep(parent filepath.FilePath, prefix String, mutates problems StringArray, tail core.Option with String = core.Option.none, removal EndedRemoval = removedAtOnce) returns filepath.FilePath
+public function ownEntryAfterSweep(parent filepath.FilePath, prefix String, mutates problems StringArray, tail OwnEntryTail = OwnEntryTail.untailed, removal EndedRemoval = removedAtOnce) returns filepath.FilePath
 	sweptEnded(parent, prefix: prefix, removal: removal, problems: problems)
 	let own = PidSpace.own().entryName(prefix)
 	return match tail 'tail'
-		some(text) gives parent.join(ownEntryName(prefix, tail: text))
-		none gives parent.join(own)
+		tailed(text) gives parent.join(ownEntryName(prefix, tail: text))
+		untailed gives parent.join(own)
 	end 'tail'
 end 'ownEntryAfterSweep'
 
@@ -181,13 +205,14 @@ public function entryNameOf(prefix String, pid Pid) returns String
 	return PidSpace.own().entryNameOf(prefix, pid: pid)
 end 'entryNameOf'
 
-/// The tail of `name`, an entry `<prefix><space>-<pid>-<tail>` of any pid space, which its maker chose (`ownEntryName`): none
-/// for a name with no tail, and for one that is no entry of `prefix`.
-public function entryTail(name String, prefix String) returns core.Option with String
-	return match consumes EntryName.read(name, prefix: prefix) 'entry'
-		some(entry) gives entry.tail.clone()
-		none gives core.Option.none
-	end 'entry'
+/// The tail of `name`, an entry `<prefix><space>-<pid>-<tail>` of any pid space, which its maker chose (`ownEntryName`). Throws
+/// `untailed` for an entry with no tail, and `otherPrefix` for a name that is no entry of `prefix`.
+public function entryTail(name String, prefix String) returns String throws EntryNameError
+	let entry = try EntryName.read(name, prefix: prefix)
+	match entry.tail 'tail'
+		tailed(text) then return text.clone()
+		untailed then throw EntryNameError.untailed
+	end 'tail'
 end 'entryTail'
 
 /// Whether the process of this pid space that made `name`, an entry of `prefix` with or without a tail, has ended: false for an
@@ -336,17 +361,13 @@ function besideNamed(target filepath.FilePath, space PidSpace, pid Pid, consumes
 	return Beside.make("{directory}{space.entryNameOf("{besideStem}{besideMark}", pid: pid)}", stamp: stamp, target: tagOfTarget(name))
 end 'besideNamed'
 
-// The directory that holds file, the working directory for a bare name, none where that cannot be told.
-function directoryHolding(file filepath.FilePath) returns core.Option with filepath.FilePath
-	return core.Option.some(try file.parent() otherwise (try Directory.currentPath() otherwise return core.Option.none))
+// The directory that holds file, the working directory for a bare name.
+function directoryHolding(file filepath.FilePath) returns filepath.FilePath throws filepath.PathResolveError
+	return try file.parent() otherwise (try Directory.currentPath())
 end 'directoryHolding'
 
 function sweepBeside(target filepath.FilePath)
-	var directory as filepath.FilePath
-	match consumes directoryHolding(target) 'holding'
-		some(found) then directory = found
-		none then return
-	end 'holding'
+	let directory = try directoryHolding(target) otherwise return
 	let space = PidSpace.own()
 	let tag = tagOfTarget(target.filename())
 	var unremoved = StringArray.create(0)
@@ -356,20 +377,24 @@ function sweepBeside(target filepath.FilePath)
 	end 'entries'
 end 'sweepBeside'
 
+// Why a name is not read as that of a file beside a target.
+enum BesideNameError implements Error
+	unmarked
+	untagged
+end 'BesideNameError'
+
 // The fields of name after its last mark's prefix, none where it holds no mark.
 function besideFields(name String) returns StringArray
-	return match consumes besidePrefixOf(name) 'prefix'
-		some(found) gives (try name.cutPrefix(found) otherwise panic("pidspace: {name} does not start with its own prefix {found}")).split(ownerSeparator)
-		none gives StringArray.create(0)
-	end 'prefix'
+	let found = try besidePrefixOf(name) otherwise return StringArray.create(0)
+	return (try name.cutPrefix(found) otherwise panic("pidspace: {name} does not start with its own prefix {found}")).split(ownerSeparator)
 end 'besideFields'
 
-// The tag of the target that the name of a file beside one carries, none for a name that carries none.
-function targetTagOf(name String) returns core.Option with String
+// The tag of the target that the name of a file beside one carries, `untagged` for a name that carries none.
+function targetTagOf(name String) returns String throws BesideNameError
 	let fields = besideFields(name)
-	if fields.count() <= targetField then return core.Option.none
+	if fields.count() <= targetField then throw BesideNameError.untagged
 	let tag = fields.get(targetField)
-	return core.Option.some((try tag.cutSuffix(modeProbeSuffix) otherwise tag.clone()).clone())
+	return (try tag.cutSuffix(modeProbeSuffix) otherwise tag.clone()).clone()
 end 'targetTagOf'
 
 function removedUnlessOnlyCopy(left filepath.FilePath) returns filepath.FilePathArray
@@ -379,10 +404,7 @@ end 'removedUnlessOnlyCopy'
 
 // Whether name, a file beside a target, is one of the target whose tag is given.
 function carriesTag(name String, tag String) returns bool
-	return match consumes targetTagOf(name) 'tagged'
-		some(found) gives found == tag
-		none gives false
-	end 'tagged'
+	return try (targetTagOf(name) == tag) otherwise false
 end 'carriesTag'
 
 // Whether `left`, a file beside a target, may hold the only copy of what was there: an `aside` while no file is at the target,
@@ -394,16 +416,8 @@ function mayBeOnlyCopy(left filepath.FilePath) returns bool
 	let fields = besideFields(name)
 	if fields.count() <= roleField then return false
 	if fields.get(roleField) != roleWord(BesideRole.aside) then return false
-	var tag as String
-	match consumes targetTagOf(name) 'tagged'
-		some(found) then tag = found
-		none then return true
-	end 'tagged'
-	var directory as filepath.FilePath
-	match consumes directoryHolding(left) 'holding'
-		some(found) then directory = found
-		none then return true
-	end 'holding'
+	let tag = try targetTagOf(name) otherwise return true
+	let directory = try directoryHolding(left) otherwise return true
 	let entries = try Directory.list(directory) otherwise return true
 	for entry in entries 'entries'
 		if tagOfTarget(entry.filename()) == tag and holdsFile(entry.clone()) then return false
@@ -426,35 +440,26 @@ public function endedBesideFiles(paths StringArray) returns StringArray
 end 'endedBesideFiles'
 
 function besideOwnerEnded(space PidSpace, name String) returns bool
-	return match besidePrefixOf(name) 'prefix'
-		some(prefix) gives space.ownerEnded(name, prefix: prefix)
-		none gives false
-	end 'prefix'
+	let prefix = try besidePrefixOf(name) otherwise return false
+	return space.ownerEnded(name, prefix: prefix)
 end 'besideOwnerEnded'
 
 /// Whether `path` names a file beside a target (`besideOf`) of a process of any pid space.
 public function namesBesideFile(path String) returns bool
 	let name = filepath.FilePath.init(path).filename()
-	var prefix as String
-	match consumes besidePrefixOf(name) 'prefix'
-		some(found) then prefix = found
-		none then return false
-	end 'prefix'
-	let tagged = try name.cutPrefix(prefix) otherwise panic("pidspace: {name} does not start with its own prefix {prefix}")
-	if tagged.byteLength() < tagDigits then return false
-	let named = PidSpace.tagged(tagged.sliceBytes(0, endPos: tagDigits).clone())
-	return named.ownerOf(name, prefix: prefix).isSome()
+	let prefix = try besidePrefixOf(name) otherwise return false
+	return EntryName.isEntry(name, prefix: prefix)
 end 'namesBesideFile'
 
-// besidePrefixOf is name up to the end of the last besideMark in it, where it holds one.
-function besidePrefixOf(name String) returns core.Option with String
+// besidePrefixOf is name up to the end of the last besideMark in it, `unmarked` where it holds none.
+function besidePrefixOf(name String) returns String throws BesideNameError
 	let markBytes = besideMark.byteLength()
-	if name.byteLength() < markBytes then return core.Option.none
+	if name.byteLength() < markBytes then throw BesideNameError.unmarked
 	var at = name.byteLength() - markBytes
 	while true 'marks'
 		let markEnd = try at + markBytes otherwise panic("pidspace: a mark ends past the name {name} it lies in")
-		if name.sliceBytes(at, endPos: markEnd) == besideMark then return core.Option.some(name.sliceBytes(0, endPos: markEnd).clone())
-		if at == 0 then return core.Option.none
+		if name.sliceBytes(at, endPos: markEnd) == besideMark then return name.sliceBytes(0, endPos: markEnd).clone()
+		if at == 0 then throw BesideNameError.unmarked
 		at = at - 1
 	end 'marks'
 	panic("pidspace: the search for the last {besideMark} in {name} left its loop")

@@ -1,6 +1,18 @@
 // The DEFLATE and gzip part of `archives`: streams of the library's writers and of the probe's own encoder are read back
 // through sources of random pieces, then read damaged.
 
+union StreamEnd
+	exhausted
+	failed(value String)
+
+	function hasFault() returns bool
+		return match self 'state'
+			exhausted gives false
+			failed gives true
+		end 'state'
+	end 'hasFault'
+end 'StreamEnd'
+
 typealias DeflateBytes = DeflateWriter with BytesSink
 
 typealias DeflateFailing = DeflateWriter with FailingSink
@@ -36,13 +48,13 @@ function readingOfStream(mutates reader R, inputBytes Count, mutates style Conte
 				secure or
 				outputHeld then faults.push("a source of memory failed: {e.displayReason()}")
 			end 'fault'
-			requireStreamStays(reader, fault: Option.some(e.displayReason()), faults: faults)
+			requireStreamStays(reader, fault: StreamEnd.failed(e.displayReason()), faults: faults)
 			break 'reading'
 		end 'faulted'
 		holdAllocation(before, given: inputBytes, faults: faults)
 		if bytes.count() > asked as Count then faults.push("readSome({asked}) gave {bytes.count()} bytes")
 		if bytes.isEmpty() 'ended'
-			requireStreamStays(reader, fault: Option.none, faults: faults)
+			requireStreamStays(reader, fault: StreamEnd.exhausted, faults: faults)
 			break 'reading'
 		end 'ended'
 		content.append(bytes)
@@ -57,20 +69,20 @@ function readingOfStream(mutates reader R, inputBytes Count, mutates style Conte
 end 'readingOfStream'
 
 // Every later read throws the fault again, and after the end every later read gives nothing.
-function requireStreamStays(mutates reader R, fault Option with String, mutates faults StringArray) uses R where R implements ByteSource
+function requireStreamStays(mutates reader R, fault StreamEnd, mutates faults StringArray) uses R where R implements ByteSource
 	while true 'again'
 		let bytes = try reader.readSome(16) otherwise (e) 'faulted'
 			if isTimeout(e) then continue 'again'
 			match fault 'first'
-				some(reason) then holdSameFault(reason, again: e.displayReason(), faults: faults)
-				none then faults.push("after the end the reader threw \"{e.displayReason()}\"")
+				failed(reason) then holdSameFault(reason, again: e.displayReason(), faults: faults)
+				exhausted then faults.push("after the end the reader threw \"{e.displayReason()}\"")
 			end 'first'
 			return
 		end 'faulted'
-		if bytes.isEmpty() and not fault.isSome() then return
+		if bytes.isEmpty() and not fault.hasFault() then return
 		let after = match fault 'ending'
-			some(reason) gives "\"{reason}\""
-			none gives "the end"
+			failed(reason) gives "\"{reason}\""
+			exhausted gives "the end"
 		end 'ending'
 		faults.push("after {after} the reader gave {bytes.count()} bytes")
 		return

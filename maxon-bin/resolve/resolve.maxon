@@ -30,24 +30,57 @@ end 'OpenLabel'
 
 typealias OpenLabels = Array with OpenLabel
 
+// Hider is whether a name is one whose only declarations the module cannot see, and then the one of them that is refused,
+// which a method of the enclosing type outranks (resolveNameExpr).
+union Hider
+	unhidden
+	hiddenBy(decl ast.DeclRef)
+
+	// hiddenDecl is the declaration of the name that is refused, where the name is a hidden one.
+	function hiddenDecl() returns ast.DeclRef throws Miss
+		return match self 'hider'
+			hiddenBy(decl) gives decl.clone()
+			unhidden throws Miss.notFound
+		end 'hider'
+	end 'hiddenDecl'
+
+	function isHidden() returns bool
+		return match self 'hider'
+			hiddenBy gives true
+			unhidden gives false
+		end 'hider'
+	end 'isHidden'
+end 'Hider'
+
+// NameReach is the module that a refused name reaches into, where it reaches one.
+union NameReach
+	noModule
+	into(module diag.ModuleID)
+
+	function reached() returns diag.ModuleID throws Miss
+		return match self 'reach'
+			into(module) gives module
+			noModule throws Miss.notFound
+		end 'reach'
+	end 'reached'
+end 'NameReach'
+
 type LookupResult
 	export var found as bool
 	export var decl as ast.DeclRef
-	// hider is, where the only declarations of the name are ones the module cannot see, the one of them that errMsg refuses,
-	// which a method of the enclosing type outranks (resolveNameExpr).
-	export var hider as Option with ast.DeclRef
+	export var hider as Hider
 	export var errMsg as String
 
 	static function hit(consumes d ast.DeclRef) returns LookupResult
-		return LookupResult{found: true, decl: d, hider: Option.none, errMsg: ""}
+		return LookupResult{found: true, decl: d, hider: Hider.unhidden, errMsg: ""}
 	end 'hit'
 
 	static function miss() returns LookupResult
-		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hider: Option.none, errMsg: ""}
+		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hider: Hider.unhidden, errMsg: ""}
 	end 'miss'
 
 	static function hidden(consumes hider ast.DeclRef, consumes msg String) returns LookupResult
-		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hider: Option.some(hider), errMsg: msg}
+		return LookupResult{found: false, decl: ast.DeclRef.make(0 as diag.ModuleID, ordinal: 0 as ast.DeclOrdinal), hider: Hider.hiddenBy(hider), errMsg: msg}
 	end 'hidden'
 end 'LookupResult'
 
@@ -140,7 +173,7 @@ type Resolver
 end 'Resolver'
 
 function isPrimTypeName(name String) returns bool
-	return name == "Self" or ast.primitiveNamed(name).isSome()
+	return name == "Self" or ast.isPrimitiveName(name)
 end 'isPrimTypeName'
 
 // isTablesTypeName is whether a type written with no qualifier is one of the built-in types of tables, which a program that
@@ -213,16 +246,14 @@ end 'isRefVisible'
 // hiddenMessage is the message for naming, from the resolver's module, a declaration that isDeclVisible refused and that
 // exists for the module (ast.isConcealed), which the caller has asked.
 function hiddenMessage(r Resolver, p ast.Project, ref ast.DeclRef) returns String
-	return ast.notVisible(p, name: ast.declName(p, ref: ref), v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID).unwrap()
+	return try ast.notVisible(p, name: ast.declName(p, ref: ref), v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID) otherwise panic("resolve: hiddenMessage of a declaration that is concealed from the module")
 end 'hiddenMessage'
 
 // hiddenLookup is the lookup of a name that found only ref, which the module cannot see: the refusal that calls it name, or a
 // miss where the declaration does not exist for the module, which leaves the name unknown.
 function hiddenLookup(r Resolver, p ast.Project, consumes ref ast.DeclRef, name String) returns LookupResult
-	return match consumes ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID) 'told'
-		some(why) gives LookupResult.hidden(ref, msg: why)
-		none gives LookupResult.miss()
-	end 'told'
+	let why = try ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID) otherwise return LookupResult.miss()
+	return LookupResult.hidden(ref, msg: why)
 end 'hiddenLookup'
 
 function modDisplayFor(p ast.Project, modID diag.ModuleID) returns String
@@ -230,14 +261,14 @@ function modDisplayFor(p ast.Project, modID diag.ModuleID) returns String
 	return p.moduleAt(ast.modIndex(modID)).display()
 end 'modDisplayFor'
 
-function takeLookup(mutates r Resolver, p ast.Project, node ast.NodeID, consumes lr LookupResult, off diag.U32, mutates errs diag.ErrorList) returns Option with ast.DeclRef
-	if lr.hider.isSome() 'hidden'
-		refuseName(r, node: node, error: refusal(r, off: off, code: diag.errNotExported, msg: lr.errMsg), reaches: Option.some(lr.hider.unwrap().module), errs: errs)
-		return Option.none
+function takeLookup(mutates r Resolver, p ast.Project, node ast.NodeID, consumes lr LookupResult, off diag.U32, mutates errs diag.ErrorList) returns ast.DeclRef throws Miss
+	if let hidden = try lr.hider.hiddenDecl() 'hidden'
+		refuseName(r, node: node, error: refusal(r, off: off, code: diag.errNotExported, msg: lr.errMsg), reaches: NameReach.into(hidden.module), errs: errs)
+		throw Miss.notFound
 	end 'hidden'
-	if not lr.found then return Option.none
+	if not lr.found then throw Miss.notFound
 	noteDependency(r, p: p, ref: lr.decl, off: off)
-	return Option.some(lr.decl)
+	return lr.decl
 end 'takeLookup'
 
 // noteDependency records that the module depends on the module that declares ref, which it names at off, unless that is
@@ -266,15 +297,13 @@ function bareLookup(mutates r Resolver, p ast.Project, name String) returns Look
 	if let ofFile = try (r.fileAliases.get(name)).clone() 'file'
 		return LookupResult.hit(ofFile)
 	end 'file'
-	match consumes ast.declaredBare(p, module: r.modID, name: name) 'own'
-		some(ref) then return LookupResult.hit(ref)
-		none then break
+	if let ref = try ast.declaredBare(p, module: r.modID, name: name) 'own'
+		return LookupResult.hit(ref)
 	end 'own'
 	let ownIdx = ast.modIndex(r.modID)
 	if p.moduleAt(ownIdx).tier.testsRuntime 'tested'
-		match consumes ast.declaredBare(p, module: ast.runtimeSourceModule(p), name: name) 'runtime'
-			some(ref) then return LookupResult.hit(ref)
-			none then break
+		if let ref = try ast.declaredBare(p, module: ast.runtimeSourceModule(p), name: name) 'runtime'
+			return LookupResult.hit(ref)
 		end 'runtime'
 	end 'tested'
 	if let ofLibrary = try p.stdlib.names.get(name) 'std'
@@ -285,9 +314,8 @@ function bareLookup(mutates r Resolver, p ast.Project, name String) returns Look
 	end 'std'
 	if r.extended != "" 'extension'
 		let memberName = ast.nestedAliasName(r.extended, name: name)
-		match consumes hiddenInProgram(r, p: p, name: memberName) 'hidden'
-			some(ref) then return hiddenLookup(r, p: p, ref: ref.clone(), name: name)
-			none then break
+		if let ref = try hiddenInProgram(r, p: p, name: memberName) 'hidden'
+			return hiddenLookup(r, p: p, ref: ref.clone(), name: name)
 		end 'hidden'
 		let packagedMember = scriptlibLookup(r, p: p, name: memberName)
 		let member = packagedMember if packagedMember.found else libraryLookup(r, p: p, name: memberName)
@@ -312,8 +340,9 @@ function compilerLookup(r Resolver, p ast.Project, name String) returns LookupRe
 	var slot as Count
 	if p.stdlib.names.find(name, slot: slot) then return LookupResult.hit(ast.DeclRef.make(diag.stdlibID, ordinal: p.stdlib.names.valueAt(slot)))
 	for module in p.names().libraryDeclarers(name) 'declarers'
-		let declared = ast.declarationNamed(p, module: module, name: name)
-		if declared.isSome() and isDeclVisible(r, p: p, ref: declared.clone().unwrap()) then return LookupResult.hit(declared.unwrap())
+		if let declared = try ast.declarationNamed(p, module: module, name: name) 'declared'
+			if isDeclVisible(r, p: p, ref: declared) then return LookupResult.hit(declared)
+		end 'declared'
 	end 'declarers'
 	return LookupResult.miss()
 end 'compilerLookup'
@@ -382,10 +411,8 @@ end 'extendsTypeOfItsFile'
 // declaresBeside is whether the file of the resolver's module that holds the offset at declares an unexported type, enum or union of
 // the name.
 function declaresBeside(r Resolver, p ast.Project, name String, at diag.U32) returns bool
-	return match consumes ast.declarationNamed(p, module: r.modID, name: name) 'declared'
-		some(ref) gives holdsValues(ast.declKindOf(p, ref: ref)) and ast.declLevel(p, ref: ref) == ast.Visibility.unexported and isInFileOf(p.moduleAt(ast.modIndex(r.modID)), offset: ast.moduleDecl(p, ref: ref).offset(r.tree), other: at)
-		none gives false
-	end 'declared'
+	let ref = try ast.declarationNamed(p, module: r.modID, name: name) otherwise return false
+	return holdsValues(ast.declKindOf(p, ref: ref)) and ast.declLevel(p, ref: ref) == ast.Visibility.unexported and isInFileOf(p.moduleAt(ast.modIndex(r.modID)), offset: ast.moduleDecl(p, ref: ref).offset(r.tree), other: at)
 end 'declaresBeside'
 
 // isInFileOf is whether one file of the module holds both offsets.
@@ -410,11 +437,7 @@ end 'holdsValues'
 
 // A nested alias may hide the library's of that spelling from an extension of the other type (hiddenInProgram).
 function noteNestedCollision(mutates r Resolver, p ast.Project, name String, at ast.DeclOrdinal)
-	var owner as String
-	match consumes ast.nestedAliasOwner(name) 'owner'
-		some(found) then owner = found
-		none then return
-	end 'owner'
+	let owner = try ast.nestedAliasOwner(name) otherwise return
 	for declarers in [p.names().programDeclarers(owner).clone(), p.names().scriptlibDeclarers(owner).clone(), p.names().libraryDeclarers(owner).clone()] 'layers'
 		for other in declarers 'declarers'
 			if other == r.modID or not ast.programAvailable(p, owner: other, from: r.modID) then continue 'declarers'
@@ -444,26 +467,32 @@ end 'scriptlibLookup'
 // layerLookup is the first declaration of name that the module sees among those of declarers, modules of a layer below the
 // program's: a miss where another module of the program declares the name where the module sees it, whose declaration it then is.
 function layerLookup(r Resolver, p ast.Project, declarers ast.ModuleIDList, name String) returns LookupResult
-	let shown = shownAmong(p, declarers: declarers, name: name, from: r.modID)
-	if not shown.isSome() or programDeclares(r, p: p, name: name) then return LookupResult.miss()
-	return LookupResult.hit(shown.unwrap())
+	let shown = try shownAmong(p, declarers: declarers, name: name, from: r.modID) otherwise return LookupResult.miss()
+	if programDeclares(r, p: p, name: name) then return LookupResult.miss()
+	return LookupResult.hit(shown)
 end 'layerLookup'
 
 // shownAmong is the first declaration of name among those of declarers that the module from sees.
-function shownAmong(p ast.Project, declarers ast.ModuleIDList, name String, from diag.ModuleID) returns Option with ast.DeclRef
+function shownAmong(p ast.Project, declarers ast.ModuleIDList, name String, from diag.ModuleID) returns ast.DeclRef throws Miss
 	for module in declarers 'declarers'
-		let declared = ast.declarationNamed(p, module: module, name: name)
-		if declared.isSome() and isRefVisible(p, ref: declared.clone().unwrap(), from: from) then return declared
+		let declared = try ast.declarationNamed(p, module: module, name: name) otherwise continue 'declarers'
+		if isRefVisible(p, ref: declared, from: from) then return declared
 	end 'declarers'
-	return Option.none
+	throw Miss.notFound
 end 'shownAmong'
+
+// showsAmong is whether the module from sees a declaration of name among those of declarers.
+function showsAmong(p ast.Project, declarers ast.ModuleIDList, name String, from diag.ModuleID) returns bool
+	_ = try shownAmong(p, declarers: declarers, name: name, from: from) otherwise return false
+	return true
+end 'showsAmong'
 
 // isSeenBare is whether the module from, one of a program, sees something by the bare name that no module of the program declares: a
 // built-in, or what a package or the standard library shows (bareLookup). A declaration of the module's own would take its place.
 export function isSeenBare(p ast.Project, name String, from diag.ModuleID) returns bool
 	if isPrimTypeName(name) or isTablesTypeName(name) or p.stdlib.names.has(name) then return true
-	if shownAmong(p, declarers: p.names().scriptlibDeclarers(name), name: name, from: from).isSome() then return true
-	return shownAmong(p, declarers: p.names().libraryDeclarers(name), name: name, from: from).isSome()
+	if showsAmong(p, declarers: p.names().scriptlibDeclarers(name), name: name, from: from) then return true
+	return showsAmong(p, declarers: p.names().libraryDeclarers(name), name: name, from: from)
 end 'isSeenBare'
 
 // libraryLookup is the public declaration named name of a module of the standard library, for a module of the program: the
@@ -477,10 +506,8 @@ function libraryLookup(r Resolver, p ast.Project, name String) returns LookupRes
 	if p.moduleAt(ast.modIndex(r.modID)).tier.isLibrary or not findsLibrary(r, p: p) then return LookupResult.miss()
 	let seen = layerLookup(r, p: p, declarers: p.names().libraryDeclarers(name), name: name)
 	if seen.found then return seen
-	match consumes ast.libraryHider(p, name: name, from: r.modID) 'hidden'
-		some(ref) then return hiddenLibraryDecl(r, p: p, ref: ref)
-		none then return LookupResult.miss()
-	end 'hidden'
+	let ref = try ast.libraryHider(p, name: name, from: r.modID) otherwise return LookupResult.miss()
+	return hiddenLibraryDecl(r, p: p, ref: ref)
 end 'libraryLookup'
 
 // findsLibrary is whether the resolver's module may find a declaration of the standard library, for a name it writes or one
@@ -497,9 +524,8 @@ end 'findsLibrary'
 function hiddenLibraryDecl(r Resolver, p ast.Project, ref ast.DeclRef) returns LookupResult
 	let name = ast.declName(p, ref: ref)
 	if programDeclares(r, p: p, name: name) then return LookupResult.miss()
-	match consumes hiddenInProgram(r, p: p, name: name) 'program'
-		some(own) then return hiddenLookup(r, p: p, ref: own.clone(), name: name)
-		none then break
+	if let own = try hiddenInProgram(r, p: p, name: name) 'program'
+		return hiddenLookup(r, p: p, ref: own.clone(), name: name)
 	end 'program'
 	return hiddenLookup(r, p: p, ref: ref.clone(), name: name)
 end 'hiddenLibraryDecl'
@@ -510,8 +536,9 @@ function programDeclares(r Resolver, p ast.Project, name String) returns bool
 	if not inProgramLayer(r, p: p) then return false
 	for module in p.names().programDeclarers(name) 'declarers'
 		if module == r.modID then continue 'declarers'
-		let declared = ast.declarationNamed(p, module: module, name: name)
-		if declared.isSome() and isDeclVisible(r, p: p, ref: declared.unwrap()) then return true
+		if let declared = try ast.declarationNamed(p, module: module, name: name) 'declared'
+			if isDeclVisible(r, p: p, ref: declared) then return true
+		end 'declared'
 	end 'declarers'
 	return false
 end 'programDeclares'
@@ -519,15 +546,15 @@ end 'programDeclares'
 // hiddenInProgram is the declaration of name that a module of the program other than the resolver's makes where the resolver's
 // module does not see it, when none makes one that it sees: a typealias that an extension of another directory declares
 // without exporting it hides the library's of that name, as maxon refuses it (E3008) rather than reading the library's. The
-// runtime's module, which the program's names are filed with, gives none: what it declares does not exist for a program.
-function hiddenInProgram(r Resolver, p ast.Project, name String) returns Option with ast.DeclRef
-	if not inProgramLayer(r, p: p) or programDeclares(r, p: p, name: name) then return Option.none
+// runtime's module, which the program's names are filed with, hides none: what it declares does not exist for a program.
+function hiddenInProgram(r Resolver, p ast.Project, name String) returns ast.DeclRef throws Miss
+	if not inProgramLayer(r, p: p) or programDeclares(r, p: p, name: name) then throw Miss.notFound
 	for module in p.names().programDeclarers(name) 'declarers'
 		if module == r.modID then continue 'declarers'
-		let declared = ast.declarationNamed(p, module: module, name: name)
-		if declared.isSome() and not ast.declConcealed(p, ref: declared.clone().unwrap(), from: r.modID) then return declared
+		let declared = try ast.declarationNamed(p, module: module, name: name) otherwise continue 'declarers'
+		if not ast.declConcealed(p, ref: declared, from: r.modID) then return declared
 	end 'declarers'
-	return Option.none
+	throw Miss.notFound
 end 'hiddenInProgram'
 
 // libraryModuleLookup is the declaration of name in the one library module module, when the module sees it.
@@ -547,16 +574,14 @@ end 'visibleHit'
 // bareLookupAt is bareLookup that records a name it does not find, written at off, as unbound.
 function bareLookupAt(mutates r Resolver, p ast.Project, name String, off diag.U32) returns LookupResult
 	let found = bareLookup(r, p: p, name: name)
-	if not found.found and not found.hider.isSome() then recordUnbound(r, name: name, off: off)
+	if not found.found and not found.hider.isHidden() then recordUnbound(r, name: name, off: off)
 	return found
 end 'bareLookupAt'
 
 // recordUnbound notes a bare name that nothing declares, unless it names a primitive type, which declares nothing.
 function recordUnbound(mutates r Resolver, name String, off diag.U32)
 	if isPrimTypeName(name) then return
-	var enclosing as Option with ast.DeclOrdinal
-	enclosing = Option.none
-	if r.inTypeBody then enclosing = Option.some(r.declOrdinal)
+	let enclosing = ast.EnclosingBody.inside(r.declOrdinal) if r.inTypeBody else ast.EnclosingBody.outside
 	r.res.unbound.push(ast.UnboundName.make(name.clone(), offset: off, enclosing: enclosing))
 end 'recordUnbound'
 
@@ -565,7 +590,7 @@ end 'recordUnbound'
 // last name of a module's path (ast.startsQualifiedName).
 function isModuleRoot(p ast.Project, module diag.ModuleID, name String) returns bool
 	if name == ast.rootQualifier or name == ast.stdlibQualifier then return true
-	if name == ast.scriptlibQualifier and ast.scriptlibRootFor(p, module: module).isSome() then return true
+	if name == ast.scriptlibQualifier and ast.hasScriptlibRootFor(p, module: module) then return true
 	return ast.startsQualifiedName(p, module: module, name: name)
 end 'isModuleRoot'
 
@@ -594,7 +619,7 @@ end 'qualifiedLookup'
 // whole path of the one meant is written instead of.
 function refuseAmbiguousLeaf(mutates r Resolver, p ast.Project, node ast.NodeID, leaf String, off diag.U32, mutates errs diag.ErrorList) returns Count
 	let spelled = ast.libraryPathsEnding(p, leaf: leaf).joined(separator: ", ")
-	refuseName(r, node: node, error: refusal(r, off: off, code: diag.errAmbiguousLibraryModule, msg: "'{leaf}' names more than one module of the standard library, {spelled}: write the whole path of the one meant"), reaches: Option.none, errs: errs)
+	refuseName(r, node: node, error: refusal(r, off: off, code: diag.errAmbiguousLibraryModule, msg: "'{leaf}' names more than one module of the standard library, {spelled}: write the whole path of the one meant"), reaches: NameReach.noModule, errs: errs)
 	return 0 as Count
 end 'refuseAmbiguousLeaf'
 
@@ -621,9 +646,12 @@ end 'written'
 // value is meant.
 function refuseModuleAsValue(mutates r Resolver, p ast.Project, node ast.NodeID, first diag.ModuleID, head String, headOff diag.U32, rest ast.StringList, mutates errs diag.ErrorList) returns Count
 	var error = refusal(r, off: headOff, code: diag.errExpressionError, msg: "'{written(head, rest: rest)}' is a module, not a value")
-	let lost = ast.lostNamesOn(p, from: r.modID, first: first, rest: rest, passed: rest.count())
-	error.consequence = lost.isSome()
-	refuseName(r, node: node, error: error, reaches: lost, errs: errs)
+	var reaches = NameReach.noModule
+	if let lost = try ast.lostNamesOn(p, from: r.modID, first: first, rest: rest, passed: rest.count()) 'consequence'
+		error.consequence = true
+		reaches = NameReach.into(lost)
+	end 'consequence'
+	refuseName(r, node: node, error: error, reaches: reaches, errs: errs)
 	return 0 as Count
 end 'refuseModuleAsValue'
 
@@ -636,12 +664,11 @@ end 'refusal'
 // check, where it would report the name missing, files a consequence instead (ast.nameRefused); and records the dependency
 // on the module the name reaches into, where there is one, so that a change there checks this module again and what reaches
 // that module's syntax error is known to reach it.
-function refuseName(mutates r Resolver, node ast.NodeID, consumes error diag.CompileError, reaches Option with diag.ModuleID, mutates errs diag.ErrorList)
+function refuseName(mutates r Resolver, node ast.NodeID, consumes error diag.CompileError, reaches NameReach, mutates errs diag.ErrorList)
 	let off = error.site.offset
 	errs.push(error)
 	r.res.refusedNames.insert(node as Count, value: true)
-	if not reaches.isSome() then return
-	let module = reaches.clone().unwrap()
+	let module = try reaches.reached() otherwise return
 	if not r.res.namesWhole(module, built: not r.inTests) then r.res.addDep(module, offset: off, built: not r.inTests)
 end 'refuseName'
 
@@ -650,11 +677,10 @@ end 'refuseName'
 // on the way, the miss follows from that error.
 function refuseUndeclared(mutates r Resolver, p ast.Project, node ast.NodeID, first diag.ModuleID, rest ast.StringList, passed Count, module diag.ModuleID, name String, off diag.U32, mutates errs diag.ErrorList) returns Count
 	var error = refusal(r, off: off, code: "E2073", msg: "module {modDisplayFor(p, modID: module)} declares no '{name}'")
-	var reaches = Option.some(module)
-	let lost = ast.lostNamesOn(p, from: r.modID, first: first, rest: rest, passed: passed)
-	if lost.isSome() 'consequence'
+	var reaches = NameReach.into(module)
+	if let lost = try ast.lostNamesOn(p, from: r.modID, first: first, rest: rest, passed: passed) 'consequence'
 		error.consequence = true
-		reaches = lost.clone()
+		reaches = NameReach.into(lost)
 	end 'consequence' else if module == diag.stdlibID and p.moduleAt(ast.modIndex(r.modID)).tier.stagedInLibrary 'library'
 		// The library's modules that the program does not reach are not parsed: the diagnostics look the name up among what
 		// they hide from a module staged in the library tier (driver, hiddenInLibrary), which needs the name. For any other
@@ -673,7 +699,7 @@ function finishQualified(mutates r Resolver, p ast.Project, node ast.NodeID, fir
 	if ast.declConcealed(p, ref: ref, from: r.modID) then return refuseUndeclared(r, p: p, node: node, first: first, rest: rest, passed: passed, module: within, name: ast.declName(p, ref: ref), off: nameOffset(offs, place: passed, headOff: headOff), errs: errs)
 	let off = declaredOffset(p, ref: ref, offs: offs, place: passed, headOff: headOff)
 	if not isDeclVisible(r, p: p, ref: ref) 'hid'
-		refuseName(r, node: node, error: refusal(r, off: off, code: diag.errNotExported, msg: hiddenMessage(r, p: p, ref: ref)), reaches: Option.some(ref.module), errs: errs)
+		refuseName(r, node: node, error: refusal(r, off: off, code: diag.errNotExported, msg: hiddenMessage(r, p: p, ref: ref)), reaches: NameReach.into(ref.module), errs: errs)
 		return 0 as Count
 	end 'hid'
 	if ref.module == r.modID then meetTestName(r, name: ast.declName(p, ref: ref))
@@ -723,7 +749,7 @@ function enterConstraints(mutates r Resolver, p ast.Project, owner String, s ast
 		let bCount = r.tree.listLen(c.bounds)
 		for bi in 0 upto bCount 'bnd'
 			let bNode = r.tree.listAt(c.bounds, index: bi) as ast.NodeID
-			if not ast.regionWordOf(r.tree, tr: bNode).isSome() then signatureType(r, p: p, s: s, position: "in its where clause", tr: bNode, errs: errs)
+			if not ast.isRegionWord(r.tree, tr: bNode) then signatureType(r, p: p, s: s, position: "in its where clause", tr: bNode, errs: errs)
 		end 'bnd'
 	end 'cons'
 end 'enterConstraints'
@@ -731,10 +757,10 @@ end 'enterConstraints'
 function reportUnknownTP(mutates r Resolver, c ast.Constraint, owner String, ofExtension bool, mutates errs diag.ErrorList)
 	let off = r.tree.startOf(c.id)
 	if ofExtension 'extension'
-		refuseName(r, node: c.id, error: refusal(r, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: a `where` clause constrains '{c.param}', which is not a type parameter of this type — a constraint must name one of its `uses` parameters"), reaches: Option.none, errs: errs)
+		refuseName(r, node: c.id, error: refusal(r, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: a `where` clause constrains '{c.param}', which is not a type parameter of this type — a constraint must name one of its `uses` parameters"), reaches: NameReach.noModule, errs: errs)
 		return
 	end 'extension'
-	refuseName(r, node: c.id, error: refusal(r, off: off, code: diag.errUnknownTypeParam, msg: "'{c.param}' is not a type parameter of '{owner}': declare it with 'uses {c.param}', or constrain one that '{owner}' declares"), reaches: Option.none, errs: errs)
+	refuseName(r, node: c.id, error: refusal(r, off: off, code: diag.errUnknownTypeParam, msg: "'{c.param}' is not a type parameter of '{owner}': declare it with 'uses {c.param}', or constrain one that '{owner}' declares"), reaches: NameReach.noModule, errs: errs)
 end 'reportUnknownTP'
 
 function resolveTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeID, mutates errs diag.ErrorList)
@@ -788,9 +814,8 @@ function resolveQualifiedTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeI
 	offs.push(off)
 	let used = qualifiedLookup(r, p: p, node: tr, head: firstQual, headOff: off, rest: path, offs: offs, errs: errs)
 	if used == 0 then return
-	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: firstQual, rest: path) 'hit'
-		some(decl) then checkAndBindTypeDecl(r, p: p, tr: tr, decl: decl, used: used, path: path, tName: tName, off: off, errs: errs)
-		none then break
+	if let decl = try ast.qualifiedDeclRef(p, module: r.modID, head: firstQual, rest: path) 'hit'
+		checkAndBindTypeDecl(r, p: p, tr: tr, decl: decl, used: used, path: path, tName: tName, off: off, errs: errs)
 	end 'hit'
 end 'resolveQualifiedTypeRef'
 
@@ -807,7 +832,7 @@ function resolveOwnTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, 
 			error.unqualified = owner.clone()
 			error.unqualifiedAt = off
 		end 'missing'
-		refuseName(r, node: tr, error: error, reaches: Option.none, errs: errs)
+		refuseName(r, node: tr, error: error, reaches: NameReach.noModule, errs: errs)
 		return
 	end 'noOwner'
 	noteDependency(r, p: p, ref: lr.decl, off: off)
@@ -842,7 +867,7 @@ function isShadowedType(mutates r Resolver, p ast.Project, name String) returns 
 	let found = bareLookup(r, p: p, name: name)
 	if found.found then return not ast.isLibraryModule(p, modID: found.decl.module)
 	// A miss that nothing of the program's explains is of a module of the library that the project has not loaded yet.
-	return found.hider.isSome() or programDeclares(r, p: p, name: name)
+	return found.hider.isHidden() or programDeclares(r, p: p, name: name)
 end 'isShadowedType'
 
 // noteHiddenPolicyNames records the policy names that do not mean the library's at the header of td, where the scope is that
@@ -883,9 +908,8 @@ end 'headNamesBare'
 
 // noteAliasedSendError notes where a send error is all that the typealias target tr names.
 function noteAliasedSendError(mutates r Resolver, tr ast.NodeID)
-	let slot = r.res.memberSlotOf(tr)
-	if not slot.isSome() then return
-	let sendError = match r.res.memberRefAt(slot.unwrap()).named 'named'
+	let slot = try r.res.memberSlotOf(tr) otherwise return
+	let sendError = match r.res.memberRefAt(slot).named 'named'
 		alias(_) gives false
 		service(member, _) gives member == ast.ServiceMember.sendError
 	end 'named'
@@ -912,15 +936,13 @@ end 'namesMemberCases'
 // check finds once it knows which extensions the module sees. A message has no member but those the compiler makes. ofCases is
 // a `unionCases` written after the member, noted with it.
 function classifyTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes owner ast.DeclRef, consumes message String, ofMessage bool, consumes word String, ofCases bool, off diag.U32, mutates errs diag.ErrorList)
-	let named = ast.serviceMemberNamed(p, owner: owner, word: word, ofMessage: ofMessage)
-	if named.isSome() 'service'
-		let member = named.unwrap()
+	if let member = try ast.serviceMemberNamed(p, owner: owner, word: word, ofMessage: ofMessage) 'service'
 		r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.service(member, message: message), ofCases: ofCases))
 		if member == ast.ServiceMember.sendError then noteTypeSendError(r, p: p, node: tr)
 		return
 	end 'service'
 	if ofMessage 'message'
-		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "Unknown type '{ast.typeRefWritten(r.tree, tr: tr)}': the types named after a message of '{ast.declName(p, ref: owner)}' are its {ast.messageMemberWords()} alone"), reaches: Option.none, errs: errs)
+		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "Unknown type '{ast.typeRefWritten(r.tree, tr: tr)}': the types named after a message of '{ast.declName(p, ref: owner)}' are its {ast.messageMemberWords()} alone"), reaches: NameReach.noModule, errs: errs)
 		return
 	end 'message'
 	r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.alias(word), ofCases: ofCases))
@@ -929,15 +951,14 @@ end 'classifyTypeMember'
 function resolveUnqualDeclType(mutates r Resolver, p ast.Project, tr ast.NodeID, tName String, off diag.U32, mutates errs diag.ErrorList)
 	if isPrimTypeName(tName) then return
 	let lr = bareLookupAt(r, p: p, name: tName, off: off)
-	match consumes takeLookup(r, p: p, node: tr, lr: lr, off: off, errs: errs) 'hit'
-		some(ref) then checkTypeKindAndBind(r, p: p, tr: tr, ref: ref, tName: tName, off: off, errs: errs)
-		none then break
+	if let ref = try takeLookup(r, p: p, node: tr, lr: lr, off: off, errs: errs) 'hit'
+		checkTypeKindAndBind(r, p: p, tr: tr, ref: ref, tName: tName, off: off, errs: errs)
 	end 'hit'
 end 'resolveUnqualDeclType'
 
 function checkTypeKindAndBind(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes ref ast.DeclRef, tName String, off diag.U32, mutates errs diag.ErrorList)
 	if not isRefType(p, ref: ref) 'notTy'
-		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "'{tName}' is not a type{hiddenTypeAdvice(r, p: p, ref: ref, name: tName)}"), reaches: Option.none, errs: errs)
+		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "'{tName}' is not a type{hiddenTypeAdvice(r, p: p, ref: ref, name: tName)}"), reaches: NameReach.noModule, errs: errs)
 		return
 	end 'notTy'
 	r.res.bindDecl(tr, d: ref)
@@ -960,7 +981,7 @@ function checkAndBindTypeDecl(mutates r Resolver, p ast.Project, tr ast.NodeID, 
 		return
 	end 'member'
 	if used != pathLen or not isRefType(p, ref: decl) 'notTy'
-		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "'{ast.typeRefWritten(r.tree, tr: tr)}' is not a type"), reaches: Option.none, errs: errs)
+		refuseName(r, node: tr, error: refusal(r, off: off, code: diag.errUnknownType, msg: "'{ast.typeRefWritten(r.tree, tr: tr)}' is not a type"), reaches: NameReach.noModule, errs: errs)
 		return
 	end 'notTy'
 	r.res.bindDecl(tr, d: decl)
@@ -1047,23 +1068,19 @@ function concealsStatic(p ast.Project, ref ast.DeclRef, memberName String, from 
 end 'concealsStatic'
 
 function stdlibHasMethod(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
-	match stdlibEntry(p, ms: ms, ref: ref) 'dt'
-		some(tid) then return ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(memberName).isSome()
-		none then return false
-	end 'dt'
+	let tid = try stdlibEntry(p, ms: ms, ref: ref) otherwise return false
+	return ast.typeEntry(ms.types, reads: p.types, t: tid).hasMethod(memberName)
 end 'stdlibHasMethod'
 
 function stdlibHasCase(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, memberName String) returns bool
-	match stdlibEntry(p, ms: ms, ref: ref) 'dt'
-		some(tid) then return ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(memberName).isSome()
-		none then return false
-	end 'dt'
+	let tid = try stdlibEntry(p, ms: ms, ref: ref) otherwise return false
+	return ast.typeEntry(ms.types, reads: p.types, t: tid).hasCase(memberName)
 end 'stdlibHasCase'
 
 // stdlibEntry is the type of ref where the standard library declares it, whose entry is complete before any resolve.
-function stdlibEntry(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Option with ast.TypeID
-	if ref.module != diag.stdlibID then return Option.none
-	return ast.declType(p, ms: ms, ref: ref)
+function stdlibEntry(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID throws Miss
+	if ref.module != diag.stdlibID then throw Miss.notFound
+	return try ast.declType(p, ms: ms, ref: ref) otherwise throw Miss.notFound
 end 'stdlibEntry'
 
 function resolveBlock(mutates r Resolver, p ast.Project, ms ast.ModuleState, listRef diag.U32, mutates errs diag.ErrorList)
@@ -1257,28 +1274,26 @@ end 'resolveMatchCore'
 // with the same name does not shadow it, since the program wrote no name. what is the expression, for the messages.
 function resolveLibraryType(mutates r Resolver, p ast.Project, id ast.NodeID, need ast.UnwrittenNeed, name String, what String, mutates errs diag.ErrorList)
 	let off = r.tree.startOf(id)
-	if not p.library.isSome() or not findsLibrary(r, p: p) 'none'
-		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', and this compile has no library: build the value with code"), reaches: Option.none, errs: errs)
+	if not p.library.isLoaded() or not findsLibrary(r, p: p) 'none'
+		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', and this compile has no library: build the value with code"), reaches: NameReach.noModule, errs: errs)
 		return
 	end 'none'
 	let module = ast.neededLibraryName(need)
-	let holder = ast.neededModule(p, from: r.modID, need: need)
-	if not holder.isSome() 'absent'
-		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', which its module '{module}' declares, and this library has no such module"), reaches: Option.none, errs: errs)
+	let holderModule = try ast.neededModule(p, from: r.modID, need: need) otherwise 'absent'
+		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', which its module '{module}' declares, and this library has no such module"), reaches: NameReach.noModule, errs: errs)
 		return
 	end 'absent'
-	let holderModule = holder.unwrap()
-	match consumes takeLookup(r, p: p, node: id, lr: libraryModuleLookup(r, p: p, module: holderModule, name: name), off: off, errs: errs) 'hit'
-		some(ref) then r.res.bindDecl(id, d: ref)
-		none then refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', which its module '{module}' does not declare publicly"), reaches: Option.some(holderModule), errs: errs)
-	end 'hit'
+	if let ref = try takeLookup(r, p: p, node: id, lr: libraryModuleLookup(r, p: p, module: holderModule, name: name), off: off, errs: errs) 'hit'
+		r.res.bindDecl(id, d: ref)
+	end 'hit' else 'none'
+		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', which its module '{module}' does not declare publicly"), reaches: NameReach.into(holderModule), errs: errs)
+	end 'none'
 end 'resolveLibraryType'
 
 // bindLookup binds the name written at node to the declaration that its lookup lr found, or refuses it.
 function bindLookup(mutates r Resolver, p ast.Project, node ast.NodeID, consumes lr LookupResult, mutates errs diag.ErrorList)
-	match consumes takeLookup(r, p: p, node: node, lr: lr, off: r.tree.startOf(node), errs: errs) 'hit'
-		some(ref) then r.res.bindDecl(node, d: ref)
-		none then break
+	if let ref = try takeLookup(r, p: p, node: node, lr: lr, off: r.tree.startOf(node), errs: errs) 'hit'
+		r.res.bindDecl(node, d: ref)
 	end 'hit'
 end 'bindLookup'
 
@@ -1286,7 +1301,7 @@ function resolveNameExpr(mutates r Resolver, p ast.Project, id ast.NodeID, mutat
 	let n = ast.nameExprName(r.tree, id: id).clone()
 	if n == "Self" then return
 	if n == ast.rootQualifier 'root'
-		refuseName(r, node: id, error: refusal(r, off: r.tree.startOf(id), code: diag.errExpressionError, msg: "'export' is the root module, not a value: name one of its declarations, as in 'export.limit'"), reaches: Option.none, errs: errs)
+		refuseName(r, node: id, error: refusal(r, off: r.tree.startOf(id), code: diag.errExpressionError, msg: "'export' is the root module, not a value: name one of its declarations, as in 'export.limit'"), reaches: NameReach.noModule, errs: errs)
 		return
 	end 'root'
 	if not isNameBound(r, name: n) 'free'
@@ -1297,12 +1312,14 @@ function resolveNameExpr(mutates r Resolver, p ast.Project, id ast.NodeID, mutat
 		end 'parameter'
 		let off = r.tree.startOf(id)
 		let lr = bareLookupAt(r, p: p, name: n, off: off)
-		if lr.hider.isSome() and r.inTypeBody 'method'
-			// A method of the enclosing type outranks a hidden declaration, and only the check knows the type's methods: the name
-			// is left unbound, and the check refuses it as hidden (E3008) where nothing answers it.
-			recordUnbound(r, name: n, off: off)
-			r.res.hiders.insert(id as Count, value: lr.hider.unwrap())
-			return
+		if r.inTypeBody 'method'
+			if let hidden = try lr.hider.hiddenDecl() 'outranked'
+				// A method of the enclosing type outranks a hidden declaration, and only the check knows the type's methods: the
+				// name is left unbound, and the check refuses it as hidden (E3008) where nothing answers it.
+				recordUnbound(r, name: n, off: off)
+				r.res.hiders.insert(id as Count, value: hidden.clone())
+				return
+			end 'outranked'
 		end 'method'
 		bindLookup(r, p: p, node: id, lr: lr, errs: errs)
 		return
@@ -1348,19 +1365,18 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 	end 'bound'
 	if shadowed and not callsRunner then r.res.shadowingLocals.insert((try segs.get(0) otherwise panic("segs: index out of range")).node as Count, value: headName.clone())
 	let bare = bareLookup(r, p: p, name: headName)
-	if bare.hider.isSome() and not shadowed and r.extended == "" and not isModuleRoot(p, module: r.modID, name: headName) 'refused'
+	if bare.hider.isHidden() and not shadowed and r.extended == "" and not isModuleRoot(p, module: r.modID, name: headName) 'refused'
 		// The head names a hidden declaration that the module is told of, a type among them: the refusal is the one a value of
 		// that name gets (bareLookup, E3008). In an extension the refusal of a typealias of the program another file
 		// declares is the signature's alone, as maxon reports it once.
-		_ = takeLookup(r, p: p, node: cur, lr: bare, off: r.tree.startOf(cur), errs: errs)
+		try takeLookup(r, p: p, node: cur, lr: bare, off: r.tree.startOf(cur), errs: errs) otherwise ignore
 		return
 	end 'refused'
 	if bare.found and not shadowed 'hasBare'
 		if isRefType(p, ref: bare.decl) 'typeHead'
 			var rewritten = false
-			match consumes ast.declaredStatic(r.declMembers, p: p, from: r.modID, ref: bare.decl, member: (try segs.get(0) otherwise panic("segs: index out of range")).name) 'static'
-				some(target) then rewritten = rewriteStatic(r, targetNode: (try segs.get(0) otherwise panic("segs: index out of range")).node, headNode: cur, target: target)
-				none then break
+			if let target = try ast.declaredStatic(r.declMembers, p: p, from: r.modID, ref: bare.decl, member: (try segs.get(0) otherwise panic("segs: index out of range")).name) 'static'
+				rewritten = rewriteStatic(r, targetNode: (try segs.get(0) otherwise panic("segs: index out of range")).node, headNode: cur, target: target)
 			end 'static'
 			if rewritten 'done'
 				noteDependency(r, p: p, ref: bare.decl, off: r.tree.startOf(cur))
@@ -1376,12 +1392,12 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 		// A head that only another module's declaration short of the module's reach names is refused here, as the same name
 		// in a type is (E3008), so that the refusals of a module go together whatever else of it is refused.
 		if not p.moduleAt(ast.modIndex(r.modID)).tier.isLibrary 'program'
-			let hidden = hiddenInProgram(r, p: p, name: headName)
-			if hidden.isSome() and isRefType(p, ref: hidden.clone().unwrap()) 'type'
-				let ref = hidden.unwrap()
-				refuseName(r, node: cur, error: refusal(r, off: r.tree.startOf(cur), code: diag.errNotExported, msg: hiddenMessage(r, p: p, ref: ref)), reaches: Option.some(ref.module), errs: errs)
-				return
-			end 'type'
+			if let ref = try hiddenInProgram(r, p: p, name: headName) 'hidden'
+				if isRefType(p, ref: ref) 'type'
+					refuseName(r, node: cur, error: refusal(r, off: r.tree.startOf(cur), code: diag.errNotExported, msg: hiddenMessage(r, p: p, ref: ref)), reaches: NameReach.into(ref.module), errs: errs)
+					return
+				end 'type'
+			end 'hidden'
 		end 'program'
 		recordUnbound(r, name: headName, off: r.tree.startOf(cur))
 		return
@@ -1395,9 +1411,8 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 	let headOff = r.tree.startOf(cur)
 	let used = qualifiedLookup(r, p: p, node: cur, head: headName, headOff: headOff, rest: names, offs: offs, errs: errs)
 	if used == 0 then return
-	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: headName, rest: names) 'hit'
-		some(target) then rewriteMemberToName(r, targetNode: (try segs.get(used - 1) otherwise panic("segs: index out of range")).node, headNode: cur, targetDecl: target)
-		none then break
+	if let target = try ast.qualifiedDeclRef(p, module: r.modID, head: headName, rest: names) 'hit'
+		rewriteMemberToName(r, targetNode: (try segs.get(used - 1) otherwise panic("segs: index out of range")).node, headNode: cur, targetDecl: target)
 	end 'hit'
 end 'resolveMemberExpr'
 
@@ -1408,10 +1423,8 @@ function namesModuleTypeMember(mutates r Resolver, p ast.Project, head String, s
 	if segs.count() < 2 or not isModuleRoot(p, module: r.modID, name: head) then return false
 	var rest = ast.StringList.create(0)
 	rest.push(segs.get(0).name.clone())
-	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) 'decl'
-		some(ref) then return isRefType(p, ref: ref)
-		none then return false
-	end 'decl'
+	let ref = try ast.qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) otherwise return false
+	return isRefType(p, ref: ref)
 end 'namesModuleTypeMember'
 
 function rewriteStatic(mutates r Resolver, targetNode ast.NodeID, headNode ast.NodeID, consumes target ast.DeclRef) returns bool
@@ -1482,8 +1495,8 @@ function resolveExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 	end 'slit' else if k == ast.NodeKind.collectionLitExpr 'coll'
 		resolveExprList(r, p: p, ms: ms, list: ast.collectionLitExprElemsRef(r.tree, id: id), errs: errs)
 		resolveExprList(r, p: p, ms: ms, list: ast.collectionLitExprValuesRef(r.tree, id: id), errs: errs)
-		if ast.nodeNeed(r.tree, id: id).isSome() 'map'
-			resolveLibraryType(r, p: p, id: id, need: ast.UnwrittenNeed.map, name: ast.libraryMapName, what: "a map literal", errs: errs)
+		if let need = try ast.nodeNeed(r.tree, id: id) 'map'
+			resolveLibraryType(r, p: p, id: id, need: need, name: ast.libraryMapName, what: "a map literal", errs: errs)
 		end 'map'
 	end 'coll' else if k == ast.NodeKind.tupleExpr 'tup'
 		resolveExprList(r, p: p, ms: ms, list: ast.tupleExprElemsRef(r.tree, id: id), errs: errs)
@@ -1576,9 +1589,8 @@ function resolveCallExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	let argsRef = ast.callExprArgsRef(r.tree, id: id)
 	let n = r.tree.listLen(argsRef)
 	if n == 1 then recordDebugStreamName(r, callee: callee, arg: ast.argValue(r.tree, id: r.tree.listAt(argsRef, index: 0) as ast.NodeID))
-	match ast.nodeNeed(r.tree, id: id) 'need'
-		some(need) then noteNeed(r, p: p, need: need, offset: r.tree.startOf(callee), built: not r.inTests)
-		none then break
+	if let need = try ast.nodeNeed(r.tree, id: id) 'need'
+		noteNeed(r, p: p, need: need, offset: r.tree.startOf(callee), built: not r.inTests)
 	end 'need'
 	for i in 0 upto n 'each'
 		let aNode = r.tree.listAt(argsRef, index: i) as ast.NodeID
@@ -1812,7 +1824,7 @@ function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	// A bare name in the body may mean a typealias that an extension of the module declares for the type, as in maxon, but for
 	// one that takes the type's own name, which does not shadow it (resolveNestedAliases).
 	ast.nestedMembers(p, declaring: r.modID, from: r.modID, owner: td.name, out: r.members)
-	_ = r.members.remove(td.name)
+	try r.members.remove(td.name) otherwise ignore
 	resolveNestedAliases(r, p: p, ms: ms, owner: td.name, aliases: td.aliases, statics: td.statics, s: s, errs: errs)
 	resolveConforms(r, p: p, s: s, conforms: td.conforms, errs: errs)
 	// A target that refuses the type does not resolve its libraries, so no second error stands beside E3104.
@@ -1916,9 +1928,7 @@ end 'resolveFieldlessBody'
 // depend on the core, as a written name would. An enum writes none of those names, so it is a key only where its module has
 // the core unasked (ast.UnwrittenNeed.core), and where that core declares them all.
 function resolveEnumKeys(mutates r Resolver, p ast.Project, ed ast.EnumDecl)
-	let core = ast.neededModule(p, from: r.modID, need: ast.UnwrittenNeed.core)
-	if not core.isSome() then return
-	let coreModule = core.unwrap()
+	let coreModule = try ast.neededModule(p, from: r.modID, need: ast.UnwrittenNeed.core) otherwise return
 	let hashable = libraryModuleLookup(r, p: p, module: coreModule, name: hashableName)
 	let equatable = libraryModuleLookup(r, p: p, module: coreModule, name: equatableName)
 	let hashValue = libraryModuleLookup(r, p: p, module: coreModule, name: hashValueName)
@@ -1955,18 +1965,16 @@ function resolveUnionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 end 'resolveUnionDecl'
 
 // extendedDecl is the declaration an extension extends, when its target names one.
-function extendedDecl(r Resolver, xd ast.ExtensionDecl) returns Option with ast.DeclRef
-	if xd.isInt then return Option.none
-	return r.res.decls.copied(xd.target as Count)
+function extendedDecl(r Resolver, xd ast.ExtensionDecl) returns ast.DeclRef throws Miss
+	if xd.isInt then throw Miss.notFound
+	return try r.res.decls.copied(xd.target as Count) otherwise throw Miss.notFound
 end 'extendedDecl'
 
 // extendedTier is the visibility of the type that the extension xd extends: a primitive's, which every module may name, is the
 // widest.
 function extendedTier(r Resolver, p ast.Project, xd ast.ExtensionDecl) returns ast.Visibility
-	return match consumes extendedDecl(r, xd: xd) 'extended'
-		some(ref) gives ast.declLevel(p, ref: ref)
-		none gives ast.Visibility.everyone
-	end 'extended'
+	let ref = try extendedDecl(r, xd: xd) otherwise return ast.Visibility.everyone
+	return ast.declLevel(p, ref: ref)
 end 'extendedTier'
 
 // extensionFieldNames are the fields of the type ref that an extension of the module from extends, which a method of the
@@ -2002,9 +2010,8 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 	if not xd.isInt then resolveTypeRef(r, p: p, tr: xd.target, errs: errs)
 	let outer = cloneTypeParamMap(r.typeParams)
 	var fieldNames = BoolStrMap.new()
-	match consumes extendedDecl(r, xd: xd) 'extended'
-		some(ref) then fieldNames = enterExtendedMembers(r, p: p, xd: xd, ref: ref)
-		none then break
+	if let ref = try extendedDecl(r, xd: xd) 'extended'
+		fieldNames = enterExtendedMembers(r, p: p, xd: xd, ref: ref)
 	end 'extended'
 	enterExtensionMembers(r, p: p, xd: xd)
 	r.extended = ast.extensionOwnerName(r.tree, xd: xd)
@@ -2019,7 +2026,7 @@ function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleSt
 		for ci in 0 upto xd.whereList.count() 'cons'
 			for bi in 0 upto r.tree.listLen(xd.whereList.get(ci).bounds) 'bounds'
 				let bNode = r.tree.listAt(xd.whereList.get(ci).bounds, index: bi) as ast.NodeID
-				if not ast.regionWordOf(r.tree, tr: bNode).isSome() then holdToSurface(r, p: p, s: surface, position: "in its where clause", tr: bNode, errs: errs)
+				if not ast.isRegionWord(r.tree, tr: bNode) then holdToSurface(r, p: p, s: surface, position: "in its where clause", tr: bNode, errs: errs)
 			end 'bounds'
 		end 'cons'
 		resolveFuncDecl(r, p: p, ms: ms, f: xd.methods.get(i).clone(), s: surface, fieldNames: fieldNames, isMethod: true, errs: errs)
@@ -2036,9 +2043,8 @@ end 'resolveExtensionDecl'
 // extensions of this module declare for it, which outrank them. Every one that exists for the module (ast.isConcealed) is bound, whether or not
 // the module may name it.
 function enterExtensionMembers(mutates r Resolver, p ast.Project, xd ast.ExtensionDecl)
-	match consumes extendedDecl(r, xd: xd) 'extended'
-		some(ref) then enterTypeMembers(r, p: p, declaring: ref.module, owner: ast.declName(p, ref: ref))
-		none then break
+	if let ref = try extendedDecl(r, xd: xd) 'extended'
+		enterTypeMembers(r, p: p, declaring: ref.module, owner: ast.declName(p, ref: ref))
 	end 'extended'
 	enterTypeMembers(r, p: p, declaring: r.modID, owner: ast.extensionOwnerName(r.tree, xd: xd))
 end 'enterExtensionMembers'
@@ -2130,8 +2136,8 @@ function refuseIfSibling(mutates r Resolver, p ast.Project, tr ast.NodeID, ref a
 		let sibling = ast.nestedAliasName(owner, name: aliases.get(j).name)
 		if ref.module == r.modID and ast.declName(p, ref: ref) == sibling 'refused'
 			// The name is refused, so nothing reads the target through it.
-			_ = r.res.decls.remove(tr as Count)
-			refuseName(r, node: tr, error: refusal(r, off: r.tree.startOf(tr), code: diag.errUnknownType, msg: diag.unknownType(sibling)), reaches: Option.none, errs: errs)
+			try r.res.decls.remove(tr as Count) otherwise ignore
+			refuseName(r, node: tr, error: refusal(r, off: r.tree.startOf(tr), code: diag.errUnknownType, msg: diag.unknownType(sibling)), reaches: NameReach.noModule, errs: errs)
 		end 'refused'
 	end 'siblings'
 end 'refuseIfSibling'
@@ -2186,7 +2192,7 @@ end 'refuseCollision'
 // that a method name any type has does not make the library's modules a cycle.
 function noteLibraryMember(mutates r Resolver, p ast.Project, ms ast.ModuleState, name String, receiver ast.NodeID)
 	let own = ast.modIndex(r.modID)
-	if not p.library.isSome() or p.moduleAt(own).tier.isRuntimeSource() then return
+	if not p.library.isLoaded() or p.moduleAt(own).tier.isRuntimeSource() then return
 	let ofLibrary = p.moduleAt(own).tier.isLibrary
 	if ofLibrary 'library'
 		if r.tree.kindOf(receiver) != ast.NodeKind.nameExpr then return
@@ -2281,10 +2287,8 @@ function chainReceiver(r Resolver, p ast.Project, ms ast.ModuleState, receiver a
 	if not isModuleRoot(p, module: r.modID, name: head) then return Receiver.unknown
 	var rest = ast.StringList.create(0)
 	pushChainNames(r.tree, at: receiver, names: rest)
-	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) 'declared'
-		some(ref) then return declReceiver(r, p: p, ms: ms, ref: ref, written: ast.memberExprName(r.tree, id: receiver))
-		none then return Receiver.unknown
-	end 'declared'
+	let ref = try ast.qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) otherwise return Receiver.unknown
+	return declReceiver(r, p: p, ms: ms, ref: ref, written: ast.memberExprName(r.tree, id: receiver))
 end 'chainReceiver'
 
 // pushChainNames adds to names the names that the chain ending at the member expression at writes after its head, in order.
@@ -2379,13 +2383,8 @@ end 'aliasTargetStep'
 // the declaration of the type it stands for, or of the origin of that instance, and the end at a type that is the typealias's
 // own or that no declaration names, as a range is.
 function builtinAliasStep(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns AliasStep
-	let t = match consumes stdlibEntry(p, ms: ms, ref: ref) 'entry'
-		some(tid) gives tid
-		none panic("the built-in typealias '{ast.declName(p, ref: ref)}' has no type")
-	end 'entry'
-	let origin = ast.originDecl(p, ms: ms, t: t)
-	if not origin.isSome() then return AliasStep.ends
-	let decl = origin.unwrap()
+	let t = try stdlibEntry(p, ms: ms, ref: ref) otherwise panic("the built-in typealias '{ast.declName(p, ref: ref)}' has no type")
+	let decl = try ast.originDecl(p, ms: ms, t: t) otherwise return AliasStep.ends
 	if decl.module == ref.module and decl.ordinal == ref.ordinal then return AliasStep.ends
 	return AliasStep.names(ast.declName(p, ref: decl), ref: decl)
 end 'builtinAliasStep'
@@ -2396,9 +2395,8 @@ function writtenAliasStep(r Resolver, p ast.Project, tree ast.Tree, ref ast.Decl
 	let spelling = ast.typeRefName(tree, id: ad.instance).clone()
 	let qualRef = ast.typeRefQualifierRef(tree, id: ad.instance)
 	if tree.listLen(qualRef) > 0 then return qualifiedAliasStep(p, tree: tree, module: ref.module, qualRef: qualRef, spelling: spelling)
-	match consumes ast.nestedAliasOwner(ad.name) 'nested'
-		some(owner) then return nestedAliasStep(r, p: p, module: ref.module, owner: owner, spelling: spelling)
-		none then break
+	if let owner = try ast.nestedAliasOwner(ad.name) 'nested'
+		return nestedAliasStep(r, p: p, module: ref.module, owner: owner, spelling: spelling)
 	end 'nested'
 	return scopeAliasStep(r, p: p, module: ref.module, spelling: spelling)
 end 'writtenAliasStep'
@@ -2410,18 +2408,19 @@ function qualifiedAliasStep(p ast.Project, tree ast.Tree, module diag.ModuleID, 
 		rest.push(tree.nameAt(tree.listAt(qualRef, index: i)).clone())
 	end 'qualifiers'
 	rest.push(spelling.clone())
-	return stepTo(spelling, found: ast.qualifiedDeclRef(p, module: module, head: tree.nameAt(tree.listAt(qualRef, index: 0)), rest: rest))
+	let ref = try ast.qualifiedDeclRef(p, module: module, head: tree.nameAt(tree.listAt(qualRef, index: 0)), rest: rest) otherwise return AliasStep.unknown
+	return AliasStep.names(spelling, ref: ref)
 end 'qualifiedAliasStep'
 
 // nestedAliasStep is the step of a typealias that the body of the type owner, or an extension of it, declares in module: its
 // target may name the owner's type parameters and the owner's other typealiases, which only the owner's declaration tells, so
 // the target of one of an extension of another module's type is not told.
 function nestedAliasStep(r Resolver, p ast.Project, module diag.ModuleID, owner String, consumes spelling String) returns AliasStep
-	let ownerOrdinal = ast.declaredIn(p, module: module, name: owner)
-	if not ownerOrdinal.isSome() then return AliasStep.unknown
-	if declaresTypeParam(ast.moduleDecl(p, ref: ast.DeclRef.make(module, ordinal: ownerOrdinal.unwrap())), name: spelling) then return AliasStep.unknown
-	let sibling = ast.declarationNamed(p, module: module, name: ast.nestedAliasName(owner, name: spelling))
-	if sibling.isSome() then return stepTo(spelling, found: sibling)
+	let ownerOrdinal = try ast.declaredIn(p, module: module, name: owner) otherwise return AliasStep.unknown
+	if declaresTypeParam(ast.moduleDecl(p, ref: ast.DeclRef.make(module, ordinal: ownerOrdinal)), name: spelling) then return AliasStep.unknown
+	if let sibling = try ast.declarationNamed(p, module: module, name: ast.nestedAliasName(owner, name: spelling)) 'sibling'
+		return AliasStep.names(spelling, ref: sibling)
+	end 'sibling'
 	return scopeAliasStep(r, p: p, module: module, spelling: spelling)
 end 'nestedAliasStep'
 
@@ -2448,23 +2447,18 @@ end 'namesTypeParam'
 // scopeAliasStep is the step of a target that module writes as the bare name spelling: a declaration of the module, a built-in,
 // or, from a module of the program, a declaration of the library.
 function scopeAliasStep(r Resolver, p ast.Project, module diag.ModuleID, consumes spelling String) returns AliasStep
-	var found = ast.declaredBare(p, module: module, name: spelling)
-	if not found.isSome() then found = ast.declarationNamed(p, module: diag.stdlibID, name: spelling)
-	if not found.isSome() and not p.moduleAt(ast.modIndex(module)).tier.isLibrary 'library'
-		var hit = scriptlibLookup(r, p: p, name: spelling)
-		if not hit.found then hit = libraryLookup(r, p: p, name: spelling)
-		if hit.found then found = Option.some(hit.decl.clone())
-	end 'library'
-	return stepTo(spelling, found: found)
+	if let own = try ast.declaredBare(p, module: module, name: spelling) 'own'
+		return AliasStep.names(spelling, ref: own)
+	end 'own'
+	if let builtin = try ast.declarationNamed(p, module: diag.stdlibID, name: spelling) 'builtin'
+		return AliasStep.names(spelling, ref: builtin)
+	end 'builtin'
+	if p.moduleAt(ast.modIndex(module)).tier.isLibrary then return AliasStep.unknown
+	var hit = scriptlibLookup(r, p: p, name: spelling)
+	if not hit.found then hit = libraryLookup(r, p: p, name: spelling)
+	if not hit.found then return AliasStep.unknown
+	return AliasStep.names(spelling, ref: hit.decl.clone())
 end 'scopeAliasStep'
-
-// stepTo is the step to the declaration that a target written spelling names, where the declarations found one.
-function stepTo(consumes spelling String, consumes found Option with ast.DeclRef) returns AliasStep
-	return match consumes found 'found'
-		some(ref) gives AliasStep.names(spelling, ref: ref)
-		none gives AliasStep.unknown
-	end 'found'
-end 'stepTo'
 
 function addModuleDeps(mutates r Resolver, p ast.Project, modules ast.ModuleIndexes)
 	let reachesPackages = inProgramLayer(r, p: p)
@@ -2489,10 +2483,8 @@ end 'noteDeclaredNeeds'
 
 // noteNeed makes the module depend on the module that need is of, at offset. built is ast.Resolution.addDep's.
 function noteNeed(mutates r Resolver, p ast.Project, need ast.UnwrittenNeed, offset diag.U32, built bool)
-	match ast.neededModule(p, from: r.modID, need: need) 'needed'
-		some(module) then r.res.addDep(module, offset: offset, built: built)
-		none then return
-	end 'needed'
+	let module = try ast.neededModule(p, from: r.modID, need: need) otherwise return
+	r.res.addDep(module, offset: offset, built: built)
 end 'noteNeed'
 
 // noteReadByOthers records what a module that names this one by its typealiases of instances alone reads of it through the
@@ -2560,10 +2552,8 @@ end 'reachOfDecl'
 
 // extendsOwnType is whether the extension extends a type or an interface that the module declares.
 function extendsOwnType(r Resolver, p ast.Project, xd ast.ExtensionDecl) returns bool
-	return match consumes extendedDecl(r, xd: xd) 'extended'
-		some(ref) gives ref.module == r.modID and ast.declIsType(p, ref: ref) and not ast.declIsAlias(p, ref: ref)
-		none gives false
-	end 'extended'
+	let ref = try extendedDecl(r, xd: xd) otherwise return false
+	return ref.module == r.modID and ast.declIsType(p, ref: ref) and not ast.declIsAlias(p, ref: ref)
 end 'extendsOwnType'
 
 // enterFile goes on to a declaration of a file of tests, where inTests, or of a file that a build reads. The members noted

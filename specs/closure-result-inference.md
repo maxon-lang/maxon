@@ -1034,10 +1034,10 @@ end 'saved'
 typealias Action = function(bool)
 
 function main() returns ExitCode
-	let c = function(ok bool) gives try saved(ok) otherwise return Option.none
+	let c = function(ok bool) gives try saved(ok) otherwise return Saving.failed
 	let d = function(ok bool) gives try saved(ok) otherwise return Array.create(0)
 	let e = (function(ok bool) gives 3 if ok else 4) as Action
-	let f = (function(ok bool) gives Option.none) as Action
+	let f = (function(ok bool) gives Saving.failed) as Action
 	let g = function(ok bool) gives try saved(ok) otherwise return absent
 	c(true)
 	d(true)
@@ -1046,6 +1046,11 @@ function main() returns ExitCode
 	g(true)
 	return 0
 end 'main'
+
+union Saving uses T
+	saved(value T)
+	failed
+end 'Saving'
 ```
 ```maxoncstderr
 error E3005: specs/closure-result-inference/error.a-closure-that-gives-nothing-returns-a-value-of-no-type-of-its-own.maxon:14:72: type mismatch: the closure gives nothing, so it cannot return a value: call something that returns nothing, leave with a 'return' that has no value, or give the closure a result

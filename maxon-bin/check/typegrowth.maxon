@@ -78,6 +78,19 @@ end 'ArgStep'
 
 typealias ArgSteps = Array with ArgStep
 
+// EarliestStep is the step that is made first in the order the module declares its types, among those met.
+union EarliestStep
+	unmet
+	met(step ArgStep)
+
+	function yieldsTo(other ArgStep) returns bool
+		return match self 'first'
+			met(step) gives other.precedes(step)
+			unmet gives true
+		end 'first'
+	end 'yieldsTo'
+end 'EarliestStep'
+
 typealias GrowthTypeMap = table.IntMap with Count
 
 // GrowthGraph is the generic types that those of the module reach, and the steps between their type parameters.
@@ -101,17 +114,15 @@ type GrowthGraph
 	end 'openParam'
 
 	// growing is the first step, in the order the module declares its types, that a loop of steps grows by which no promise makes.
-	function growing() returns Option with ArgStep
-		var first as Option with ArgStep
-		first = Option.none
+	function growing() returns ArgStep throws ast.Miss
+		var first = EarliestStep.unmet
 		for step in growingSteps(false) 'steps'
-			let precedes = match first 'first'
-				some(found) gives step.precedes(found)
-				none gives true
-			end 'first'
-			if precedes then first = Option.some(step.clone())
+			if first.yieldsTo(step) then first = EarliestStep.met(step.clone())
 		end 'steps'
-		return first
+		match first 'found'
+			met(found) then return found.clone()
+			unmet then throw ast.Miss.notFound
+		end 'found'
 	end 'growing'
 
 	// growingSteps are the steps that a loop of steps grows by, those that only a promise makes among them where promises.
@@ -157,12 +168,11 @@ function refuseGrowingTypes(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	var refused = false
 	while true 'loops'
 		let graph = growthGraph(c, p: p, ms: ms)
-		let growing = graph.growing()
-		if not growing.isSome() 'bounded'
+		let growing = try graph.growing() otherwise 'bounded'
 			markNestingTypes(p, ms: ms, graph: graph)
 			break 'loops'
 		end 'bounded'
-		let at = growing.unwrap().at.clone()
+		let at = growing.at.clone()
 		refuseGrowingPart(c, p: p, ms: ms, holder: table.itemAt(graph.types, at: at.holder), part: at.part, errs: errs)
 		refused = true
 	end 'loops'
@@ -218,10 +228,8 @@ function growthGraph(c Checker, p ast.Project, ms ast.ModuleState) returns Growt
 		_ = addGrowthType(p, ms: ms, graph: graph, origin: pending.ty, owner: GrowthOwner.sendError(pending.nt, message: pending.message.clone()))
 	end 'pending'
 	while true 'walk'
-		match consumes graph.work.next() 'next'
-			some(visit) then followGrowth(p, ms: ms, graph: graph, visit: visit)
-			none then break 'walk'
-		end 'next'
+		let visit = try graph.work.next() otherwise break 'walk'
+		followGrowth(p, ms: ms, graph: graph, visit: visit)
 	end 'walk'
 	return graph
 end 'growthGraph'
@@ -300,10 +308,8 @@ function followGrowth(p ast.Project, ms ast.ModuleState, mutates graph GrowthGra
 end 'followGrowth'
 
 function holdParam(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, visit GrowthVisit)
-	match consumes paramNumber(p, ms: ms, graph: graph, holder: visit.holder, param: visit.ty) 'own'
-		some(number) then graph.openParam(number, promised: visit.promised)
-		none then return
-	end 'own'
+	let number = try paramNumber(p, ms: ms, graph: graph, holder: visit.holder, param: visit.ty) otherwise return
+	graph.openParam(number, promised: visit.promised)
 end 'holdParam'
 
 function followArgs(p ast.Project, ms ast.ModuleState, mutates graph GrowthGraph, visit GrowthVisit, promised bool)
@@ -324,10 +330,8 @@ function followInstance(p ast.Project, ms ast.ModuleState, mutates graph GrowthG
 		if not visit.promised then graph.work.addBehind(heldKey(toParam), work: visit.within(arg, inPromise: false))
 		graph.work.addBehind(givenKey(toParam), work: visit.within(arg, inPromise: true))
 		for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: arg) 'params'
-			match consumes paramNumber(p, ms: ms, graph: graph, holder: visit.holder, param: param) 'own'
-				some(from) then graph.steps.push(ArgStep.make(from, to: toParam, grows: arg != param, byPromise: byPromise, at: visit))
-				none then continue 'params'
-			end 'own'
+			let from = try paramNumber(p, ms: ms, graph: graph, holder: visit.holder, param: param) otherwise continue 'params'
+			graph.steps.push(ArgStep.make(from, to: toParam, grows: arg != param, byPromise: byPromise, at: visit))
 		end 'params'
 	end 'args'
 end 'followInstance'
@@ -344,12 +348,12 @@ function nestsAsMember(p ast.Project, ms ast.ModuleState, graph GrowthGraph, vis
 	return false
 end 'nestsAsMember'
 
-// paramNumber is the number in the graph of the type parameter param of the type at holder, or none where param is not one of it.
-function paramNumber(p ast.Project, ms ast.ModuleState, graph GrowthGraph, holder Count, param ast.TypeID) returns Option with Count
+// paramNumber is the number in the graph of the type parameter param of the type at holder. It throws where param is not one of it.
+function paramNumber(p ast.Project, ms ast.ModuleState, graph GrowthGraph, holder Count, param ast.TypeID) returns Count throws ast.Miss
 	for (i, own) in ast.typeEntry(ms.types, reads: p.types, t: table.itemAt(graph.types, at: holder).origin).typeParams.enumerated() 'params'
-		if own == param then return Option.some(try table.itemAt(graph.types, at: holder).first + (i as Count) otherwise panic("check: too many type parameters"))
+		if own == param then return try table.itemAt(graph.types, at: holder).first + (i as Count) otherwise panic("check: too many type parameters")
 	end 'params'
-	return Option.none
+	throw ast.Miss.notFound
 end 'paramNumber'
 
 // GrowingMember is what an author wrote a growing part as: a field, a payload or a parameter called name, declared at the node
@@ -453,12 +457,10 @@ function dropParam(c Checker, p ast.Project, mutates ms ast.ModuleState, service
 	ms.funcs.openEntry(fid).refused = true
 	let requests = ast.typeEntry(ms.types, reads: p.types, t: service).requestTy
 	if requests != ast.noType 'requests'
-		let caseAt = ast.typeEntry(ms.types, reads: p.types, t: requests).findCase(message).unwrap()
+		let caseAt = try ast.typeEntry(ms.types, reads: p.types, t: requests).findCase(message) otherwise panic("check: a request union has no case for a message of its service")
 		ms.types.openEntry(requests).caseAt(caseAt).payloadAt(at).ty = ast.noType
 		ms.types.openEntry(requests).refused = true
 	end 'requests'
-	match consumes pendingAt(c, nt: service, message: message, member: ast.ServiceMember.sendError) 'named'
-		some(pending) then ms.types.openEntry((try c.pendingMembers.get(pending) otherwise panic("check: no pending member {pending}")).ty).refused = true
-		none then return
-	end 'named'
+	let pending = try pendingAt(c, nt: service, message: message, member: ast.ServiceMember.sendError) otherwise return
+	ms.types.openEntry((try c.pendingMembers.get(pending) otherwise panic("check: no pending member {pending}")).ty).refused = true
 end 'dropParam'

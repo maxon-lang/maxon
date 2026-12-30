@@ -8,6 +8,7 @@
 // with: bounds
 // with: rendezvous
 // with: runs
+// with: process_facts
 // native-only: crossProcessWait
 //> plain: exited 3 succeeded=false exitCode=3 stdout=[out:one two] stderr=[err:one two] pid=true timed=true
 //> run: exited 3 stdout=[out:one two] stderr=[err:one two]
@@ -101,8 +102,8 @@ function abnormal() returns bool
 	#endif
 	let out = try MxSubprocess.run(shell, arguments: arguments, deadline: childRunDeadlineMs) otherwise return false
 	return match out.status 'status'
-		exited(code) gives code == 9 and out.status.exitCode().holds(9)
-		signalled(signal) gives signal == 9 and not out.status.exitCode().isSome()
+		exited(code) gives code == 9 and out.status.exitedWith(9)
+		signalled(signal) gives signal == 9 and not out.status.exitedWith(9)
 	end 'status'
 end 'abnormal'
 
@@ -112,7 +113,7 @@ function main() returns ExitCode
 	let own = try Process.executablePath() otherwise return 1
 	let executable = Executable.path(own)
 	let plain = try MxSubprocess.run(executable.clone(), arguments: childArguments("plain"), deadline: childRunDeadlineMs) otherwise return 2
-	print("plain: {statusText(plain.status)} succeeded={plain.succeeded()} exitCode={plain.status.exitCode().unwrap()} stdout=[{plain.stdout}] stderr=[{plain.stderr}] pid={plain.pid > 0} timed={plain.durationMs < 60000}\n")
+	print("plain: {statusText(plain.status)} succeeded={plain.succeeded()} exitCode={codeOfExit(plain.status)} stdout=[{plain.stdout}] stderr=[{plain.stderr}] pid={plain.pid > 0} timed={plain.durationMs < 60000}\n")
 	describe("run", configuration: configurationOf(executable.clone(), mode: "plain"), capped: false)
 	var none = configurationOf(executable.clone(), mode: "echo")
 	none.standardInput = InputSource.none
@@ -140,7 +141,7 @@ function main() returns ExitCode
 	// The child is held until the run has returned, so that nothing but the end ends the run.
 	held.deadline = HangBoundMs
 	let runEnd = spawn RunEnd.create()
-	held.runEnd = Option.some(runEnd.handle)
+	held.runEnd = RunEndBinding.bound(runEnd.handle)
 	let running = async endedRun(held)
 	let child = rendezvous.met("the held child after its output")
 	_ = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")

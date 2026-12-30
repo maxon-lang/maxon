@@ -84,10 +84,21 @@ function edgeOffset(g Graph, fromMod diag.ModuleID, target diag.ModuleID) return
 	panic("graph: missing dependency edge")
 end 'edgeOffset'
 
-export function checkAcyclic(g Graph, p ast.Project) returns Option with diag.CompileError
+// DependencyCycle is modules that depend on each other in a cycle.
+export union DependencyCycle implements Error
+	found(error diag.CompileError)
+
+	export function compileError() returns diag.CompileError
+		return match self 'cycle'
+			found(error) gives error.clone()
+		end 'cycle'
+	end 'compileError'
+end 'DependencyCycle'
+
+export function checkAcyclic(g Graph, p ast.Project) throws DependencyCycle
 	let n = g.deps.count()
 	let order = topoOrder(g)
-	if order.count() == n then return Option.none
+	if order.count() == n then return
 	var done = BoolList.create(0)
 	for _ in 0 upto n 'initDone'
 		done.push(false)
@@ -128,10 +139,9 @@ export function checkAcyclic(g Graph, p ast.Project) returns Option with diag.Co
 				let namerAt = path.count() - 1
 				let namer = path.get(namerAt)
 				let off = edgeOffset(g, fromMod: namer, target: nextMod)
-				return Option.some(diag.CompileError.atSite(diag.errDependsOnItself, message: String.from(msgBuf), site: diag.Site.make(namer, offset: off)))
+				throw DependencyCycle.found(diag.CompileError.atSite(diag.errDependsOnItself, message: String.from(msgBuf), site: diag.Site.make(namer, offset: off)))
 			end 'cycleFound'
 		end 'checkLoop'
 		path.push(nextMod)
 	end 'walk'
-	return Option.none
 end 'checkAcyclic'

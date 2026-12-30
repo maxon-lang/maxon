@@ -255,6 +255,53 @@ release's version as its heading when the release is cut.
   `let pair = (5, "a" if limit > 5 else panic("x"))` builds the pair at each read of `first`'s number.
   Fix: write the number the program means, or a condition that holds.
 
+#### `Option`, and lookups that can miss
+
+- `Option` is gone from the library: the type, its cases `some` and `none`, and `isSome()`, `holds` and `unwrap()`. A
+  program that names it does not compile, unless it declares a union of that name itself.
+  Fix: where a function returned `Option with T`, declare an error, such as `enum Miss implements Error` with the case
+  `notFound`, and write `returns T throws Miss`, `throw Miss.notFound` for `return Option.none` and `return v` for
+  `return Option.some(v)`. A caller writes `try find() otherwise ...` where it asked `isSome()` and then `unwrap()`,
+  `try find() otherwise panic("why it cannot miss")` for a bare `unwrap()`, and `if let v = try find() 'found'`, with an
+  `else` block for what `none` did, for a `match`. Where a field, an element or a parameter was `Option with T`, declare
+  a union beside its owner whose cases name its states, such as `union Limit` with `unlimited` and `atMost(n Total)`,
+  and `match` it where its value is read.
+- `RequestHead.field(name)` returns the `String` and throws `HttpFieldError.absent` for a head with no such field.
+  `FieldLookup` is gone, and `HttpFieldError` has the case `absent`.
+  Fix: `try head.field(name) otherwise ...`, or ask `head.hasField(name)` where only the field's presence is wanted; add
+  `absent` to a `match` that names every case of an `HttpFieldError` (`E2026`).
+- `Markdown.commentAt`, `Markdown.commentValue` and `MarkdownComment.caseName()` throw `MarkdownError`, `noComment` for
+  a line that holds no comment and `noValue` for a body with no `:`, where they returned an `Option`.
+  `FencedBlock.inner` is an `InnerFence`, `closedCleanly` or `opensAt(line)`, and `MarkdownDocument.tests` a
+  `TestsHeading`, `missing` or `at(line)`.
+  Fix: `try` each of the three calls with what to do on a miss, and `match` the two fields.
+- `MachTask.identity(thread)` throws `DebuggeeError.unreadable` for a thread that has ended, and `receive(budgetMs)`
+  throws `MachError` where it gave `none`: `budgetSpent` where no exception came within the budget, and `unclaimed` for
+  a task with no claim. `MachError` has the case `budgetSpent`.
+  Fix: `try task.identity(thread) otherwise ...`; `try task.receive(budgetMs) otherwise (e) 'silent'`, where
+  `e == MachError.budgetSpent` is the wait that ended with nothing; add `budgetSpent` to a `match` that names every case
+  of a `MachError` (`E2026`).
+- The `tail` of `ownEntryAfterSweep` is an `OwnEntryTail`, `untailed` or `tailed(text)`.
+  Fix: pass `OwnEntryTail.tailed(text)` for `Option.some(text)`, and `OwnEntryTail.untailed`, or nothing, for
+  `Option.none`.
+- `Configuration.launcherRoute`, `setLauncherRoute` and the `launcherRoute:` of `runChildFedAfterLine` take a
+  `LauncherReach`, `direct` or `through(route)`; `Configuration.runEnd`, `setRunEnd` and the `runEnd:` of
+  `runChildFedAfterLine` take a `RunEndBinding`, `unbound` or `bound(handle)`. `setLauncherRoute(LauncherReach.direct)`
+  takes away a route that the child has, where 0.7.0's `setLauncherRoute(Option.none)` left it in place.
+  Fix: write `LauncherReach.through(route)` and `RunEndBinding.bound(handle)` for `Option.some`, and
+  `LauncherReach.direct` and `RunEndBinding.unbound` for `Option.none`. Leave out the call of `setLauncherRoute` where
+  the child is to keep its route.
+- `Wsl.readiness()` and `Wsl.readinessOf(exitCode)` are `Wsl.requireReady()` and `Wsl.requireReadyOf(status)`, which
+  return where WSL runs a Linux program and throw `WslUnready`, `unstarted(error)` or `noDistribution(status)`, where it
+  does not. `WslReadiness` and its `problem()` are gone.
+  Fix: `try Wsl.requireReady() otherwise (e) 'unready'`, where `e.message()` says why, and what makes WSL run a program;
+  pass `requireReadyOf` `TerminationStatus.exited(code)` where the program passed a code, and write the payload of
+  `noDistribution`, a `TerminationStatus` where it was an exit code, with its `description()`.
+- `WslLeftRunning.startFailure` is `start`, a `WslStart`, `started` or `refused(failure)`, which `WslLeftRunning.create`
+  takes too.
+  Fix: `match` `start` for `refused(failure)`; pass `create` `WslStart.refused(failure)` for `Option.some(failure)` and
+  `WslStart.started` for `Option.none`.
+
 #### Closures
 
 - A `return` inside a closure that writes no `returns` (in a `try`'s `otherwise`, or in its handler block) gives a value of
@@ -476,7 +523,7 @@ release's version as its heading when the release is cut.
   Fix: compute the part that changes the table or the variable into a variable before the literal or the loop.
 - A key read out of the variable of a `for` that walks a copy of an owner's part (`for link in g.links.clone()`, `enumerated()` of
   it too) is a key of the owner's table only where the loop's body never replaces that table: with `g = Graph.make()`, or a call
-  that may replace `g` or its table, anywhere in the body, `g.rows.get(link.up.clone().unwrap())` and a store of the key into `g`
+  that may replace `g` or its table, anywhere in the body, a `g.rows.get` by the key that `link.up` holds and a store of it into `g`
   are `E3057`, and a call that ties the key to `g.rows` is `E3976`. 0.7.0 compiled these, and read past the end of the new table.
   Fix: convert the key with `try g.rows.check(key) otherwise ...`, or replace the owner after the loop.
 - A key or a run of keys read out of a copy of an owner's part is a key of the owner's table only where nothing computed after the
@@ -1187,12 +1234,13 @@ release's version as its heading when the release is cut.
   `Process.open(0)`. A cast of a wider number to a `Pid` can fail (`E3057`), a `try` that only the old range could fail is
   `E3944`, and `Pid.fromString` and `Pid.fromDigits` throw `outOfRange` for such a number. `Process.open` answers `notFound`
   on Linux and macOS for an id past 2147483647.
-  Fix: hold no process as an `Option with Pid`; narrow a number from outside where it arrives, with
-  `try n as Pid otherwise ...`; where a `Pid` is converted to a narrower type of the program's, widen that type to
-  4294967295 or handle the failure with `try`; remove a needless `try` and its handler, or run `maxon fix`.
-- `ProcessEntry.parent` is an `Option with Pid`, `none` for a process that has no parent, where it was a `Pid` that was 0
-  for one.
-  Fix: `match` it, or compare it with `entry.parent.holds(id)`.
+  Fix: where a program kept no process as 0, declare a union whose cases name the states, such as `unheld` and
+  `held(pid Pid)`; narrow a number from outside where it arrives, with `try n as Pid otherwise ...`; where a `Pid` is
+  converted to a narrower type of the program's, widen that type to 4294967295 or handle the failure with `try`; remove
+  a needless `try` and its handler, or run `maxon fix`.
+- `ProcessEntry.parent` is a `ProcessParent`, `parentless` or `child(of)`, where it was a `Pid` that was 0 for a process
+  with no parent.
+  Fix: `match` it, or ask `entry.parent.isChildOf(id)` where the program compared it with an id.
 - `Process.list()` leaves out the entry the host lists for the system itself under id 0, the kernel's on macOS and the
   System Idle Process on Windows, which no program can open, wait for or stop.
   Fix: drop the code that looks for that entry, or that skips it.
@@ -1204,21 +1252,21 @@ release's version as its heading when the release is cut.
   Linux and macOS a child that a signal ended was the exit code 128 plus the signal through the built-in `Subprocess` and
   through a `StreamingSubprocess`, and is `signalled(signal)`. A Windows child always `exited`, a killed one with 1.
   `StreamingSubprocess.wait()` returns the status where it returned an `ExitInt`, and a status written into a string is
-  the name of its case. `TerminationStatus.code()` is gone, and the number of `signalled` is a `SignalNumber`.
-  Fix: `match` the status, or ask `isSuccess()`, or `exitCode()`, an `Option with ExitInt` that is `none` for a signal;
-  where a number past 128 meant a signal, match `signalled` and name it with `Signal.fromNumber(signal)`; where the text
-  is for a person, write `status.description()`.
+  the name of its case. `TerminationStatus.code()` is gone, and the number of `signalled` is a `SignalNumber`. The type
+  has `exitedWith` and `description`, so a program's extension of it cannot declare either (`E3006`).
+  Fix: `match` the status, or ask `isSuccess()`, or `exitedWith(code)`, which is false for a signal; where a number past
+  128 meant a signal, match `signalled` and name it with `Signal.fromNumber(signal)`; where the text is for a person,
+  write `status.description()`. Delete a member of your extension that has one of the two names, or give it another.
 - `ExitPoll.exited(code)` is `ExitPoll.ended(status)`, and `StreamingSubprocess.pollTermination()` and `TerminationPoll`
   are gone. `ChildEnd.exited(code)` is `ChildEnd.ended(status)`.
   Fix: match `pollExit()` for `ended(status)`; name the `ChildEnd` arm `ended(status)`.
 - `ProcessWait.ended` holds a `Reading with TerminationStatus`, where it held a `Reading` of the exit code, and
   `ProcessExitCode` is gone.
-  Fix: match the status, or ask its `exitCode()`; write `ExitInt` for `ProcessExitCode`.
-- `Wsl.readinessOf` takes a `TerminationStatus`, and `WslReadiness.noDistribution` holds one.
-  Fix: pass `TerminationStatus.exited(code)`; write the payload with its `description()`.
+  Fix: match the status, or ask `isSuccess()` or `exitedWith(code)`; write `ExitInt` for `ProcessExitCode`.
 - `Subprocess.run` and `Subprocess.runInDirectory` return an `MxCollectedOutput`, and the built-in `CollectedOutput` is
   gone. `MxCollectedOutput.exitCode()` is gone too.
-  Fix: write `MxCollectedOutput` for `CollectedOutput`; ask `succeeded()`, or read `status.exitCode()`, an `Option`.
+  Fix: write `MxCollectedOutput` for `CollectedOutput`; ask `succeeded()` or `status.exitedWith(code)`, or `match` its
+  `status`.
 - `Subprocess.run` and `runInDirectory` start a child as `MxSubprocess.run` does. A start that fails before the program is
   launched, as where no pipe can be made, throws `spawnFailed`, where it threw `ioFailed`.
   Fix: handle such a start as `spawnFailed`.
@@ -1391,12 +1439,14 @@ release's version as its heading when the release is cut.
 ### Added
 
 - **C libraries (`foreign type` and `foreign pointer`)**: call dynamic or statically linked (`.lib`/`.a`) C libraries on
-  x64 Windows, x64 and arm64 Linux, and arm64 macOS without a C compiler or system linker. C code runs in an isolated worker
-  process so a crash or exit in C becomes a typed Maxon error. Supports C scalars, structs by value, arrays, strings,
-  `mutates`/`sets`/`consumes` parameters, nullable `Option` pointers, `uses` with per-instance lifecycle, worker memory
-  (`allocate`, `ForeignBlock`, `readMemory`), pointer constants (`ForeignPointer.constant`), one-shot and retained Maxon
-  callbacks (including C background threads answered during calls or via `serve`), per-call deadlines (`setDeadline`), and
-  cross-thread cancellation (`ender()` / `ForeignEnder`).
+  x64 Windows, x64 and arm64 Linux, and arm64 macOS without a C compiler or system linker. C code runs in an isolated
+  worker process so a crash or exit in C becomes a typed Maxon error. Supports C scalars, structs by value, arrays,
+  strings, `mutates`/`sets`/`consumes` parameters, what C gives or takes as null (`returns ForeignMaybeNull with File`,
+  while a null where the declaration has a plain type, as `returns String`, throws `nullPointer`), `taking` for an
+  address that C set, `uses` with per-instance lifecycle, worker memory (`allocate`, `ForeignBlock`, `readMemory`),
+  pointer constants (`ForeignPointer.constant`), one-shot and retained Maxon callbacks (including C background threads
+  answered during calls or via `serve`), per-call deadlines (`setDeadline`), and cross-thread cancellation (`ender()` /
+  `ForeignEnder`).
 - **`maxon safeffi check` and `maxon safeffi generate`**: check `foreign` declarations against C headers and libraries, or
   generate declarations (and starter tests with `--tests`) from C headers. `maxon build`, `run`, and `test` keep C library
   declarations declared in a project file up to date, while `check`, `lint`, `safeffi check`, and the language server report
@@ -1404,7 +1454,8 @@ release's version as its heading when the release is cut.
 - **Byte streams, compression, and checksums**: added `ByteSink`, `ByteStore`, `BytesSource`, `BytesSink`, `FileSink`,
   hardware-accelerated `Crc32`, `DeflateReader`/`DeflateWriter`, and `GzipReader`/`GzipWriter`/`Gzip`.
 - **HTTP redirects, proxies, and streaming**: `HttpClient.send` follows redirects (up to 10 by default, stripping
-  cross-origin credentials, with `HttpResponse.url()` and 303/307/308 status codes) and supports HTTP/HTTPS proxies via
+  cross-origin credentials, with `HttpResponse.answerer()`, which says whether the program or a server at a URL made the
+  response, and 303/307/308 status codes) and supports HTTP/HTTPS proxies via
   `HttpProxy` (`fromEnvironment`, `through`, `direct`) and `HttpProxyServer`. `HttpResponder.openStream` (`HttpStream`)
   streams responses and reports client disconnects.
 - **In-process CPU profiling (`MAXON_CPU_PROFILE`)**: any ordinary build can profile itself from startup on Windows, Linux,
@@ -1637,14 +1688,14 @@ release's version as its heading when the release is cut.
   parameter takes which: over a `peek(a T, b T)` with `let f = freeze(Held.make(4))`, `peek(f, b: held)` was `E3005`
   where `peek(held, b: f)` compiled, and `peek(frozenNumbers, b: [2])` was `E3005` in either order.
 - So does a generic call, a case of a generic union or a message given as the argument, where only literals fixed its type:
-  `later(Option.some(5), b: opt())` over an `opt()` that returns an `Option with Amount`,
-  `later(Box.create(5), b: wordBox())` and `take(same(Option.some(5)))` were `E3005` in either order.
+  `later(Slot.full(5), b: slot())` over a `union Slot uses T` and a `slot()` that returns a `Slot with Amount`,
+  `later(Box.create(5), b: wordBox())` and `take(same(Slot.full(5)))` were `E3005` in either order.
 - `maxon lint --fix` and `maxon fix` deleted statements that do something: a discarded call in a generic function whose
   method has an effect only at a type that another module gives, an unread value whose `try` leaves the function or the loop
   (`let a = try n / z otherwise return 5`), and one that reads a `lazy` parameter. They keep them now.
-- An integer written as a payload of a generic case that is a float there held another number: `Option.some(1)` as an
-  `Option with Price`, and `Two.both(1, b: price())`, a message of a generic service and a thrown case alike, read as
-  `5e-324` where it is `1.0`. A named instance, `Prices.some(1)`, was right. A program needs no change.
+- An integer written as a payload of a generic case that is a float there held another number: `Slot.full(1)` as a
+  `Slot with Price`, and `Two.both(1, b: price())`, a message of a generic service and a thrown case alike, read as
+  `5e-324` where it is `1.0`. A named instance, `Prices.full(1)`, was right. A program needs no change.
 - `_ = "{x}"` and `_ = a == b` were `E3067`, which says that they do nothing, though they run a method of the program.
 - `Array.sortUnstable` and `Array.sortUnstableBy` left an array of more than 32 elements out of order where values repeat.
   `sort` and `sortBy` were right.
@@ -1835,7 +1886,7 @@ it, so its first build with this release reports none of the changes below. `max
 - A type that no value can exist of is `E4014` also where 0.6.0 accepted it: a generic record that holds itself at another
   argument (`next as Node with Small` in `type Node uses T`), through `frozen`, `FixedArray with N T` or `SideTable`, or a
   service message that takes the error of its own send.
-  Fix: break the cycle with `Option with Node` or an `Array`.
+  Fix: break the cycle with an `Array`, or with a union that has a case with no `Node`.
 
 #### Arithmetic and types
 
@@ -2017,8 +2068,8 @@ it, so its first build with this release reports none of the changes below. `max
   (`exchange(s.slot(), value: v)`) is refused where it runs with a type that holds a key.
   Fix: store through the owner by name (`w.owner.kids.push(k)`), or call a method or requirement that takes the key
   (`addKid(k)`, met with `try self.nodes.check(k)`); index with a key from such a read after `try t.check(k)`.
-- Every key that the owner of a table stores is proven one of its keys: a number written there (`t.kids.push(0)`,
-  `t.root = Option.some(9)`), a key stored through a `try`, a loop's variable or a generic type's method, and
+- Every key that the owner of a table stores is proven one of its keys: a number written there
+  (`t.kids.push(0)`), a key stored through a `try`, a loop's variable or a generic type's method, and
   `resize(n)` on an array of keys, which fills it with zeros, are `E3057` otherwise. So is giving the table that a method
   of the owner lends to `exchange` or to a function that may replace it, while the owner holds keys of it.
   Fix: store the key that `push` gave or `try t.check(n)` returns; shorten with `truncate(n)`; replace the owner whole.
@@ -2251,8 +2302,8 @@ it, so its first build with this release reports none of the changes below. `max
 #### Standard library
 
 - A program's `extension` cannot add a member under a name the library now has: `String.cutPrefix`, `cutSuffix` and `lines`;
-  `Array.findFirstWhere`, `binarySearch` and `binarySearchBy`; `int.fromDigits` (each `E3942` where the name is used); and
-  `Option.holds` (`E3006` at the declaration). Every other new library member of an existing type can collide the same way.
+  `Array.findFirstWhere`, `binarySearch` and `binarySearchBy`; `int.fromDigits` (each `E3942` where the name is used).
+  Every other new library member of an existing type can collide the same way.
   Fix: delete your member and call the library's where it does the same work, or give yours another name.
 - Library declarations that were public only for the library's own use are hidden from programs (`E3011` for a type, `E3004`
   for a function, `E2004` for a constant, `E3018` for a field, `E4006` for a method): the inner typealiases of the
@@ -2622,7 +2673,7 @@ it, so its first build with this release reports none of the changes below. `max
 - **Region bounds.** `where T implements sendable` or `isolated` on a generic type admits only type arguments that may cross
   between threads (`E3215`).
 - **Types that contain themselves.** A record or union may hold its own type, directly or through other types, whenever a value
-  of it can exist: a list or a tree needs no container between (`var next as Option with Node`), and a list of any length is
+  of it can exist: a list or a tree needs no container between, and a list of any length is
   freed and cloned in constant stack. A tree takes a stack frame for each level along its other children. A WebAssembly program
   that drops or clones such a type needs an engine with tail calls.
 - **A `for` over a lent cursor.** A type whose `createIterator()` `returns borrowed` a cursor that it holds in a `var` field
@@ -2652,8 +2703,8 @@ it, so its first build with this release reports none of the changes below. `max
 - **HTTP admission and TLS security.** `HttpHandler.admit` refuses a request from its head, before the body is read, with
   `HttpAdmission.refused(answer)`, and `HttpExchange.security()` tells a handler whether the request came over TLS, and
   with what protocol, cipher suite, ALPN protocol and client chain.
-- **More `String`, `Array` and `Option` operations.** `String.cutPrefix`, `cutSuffix` and `lines`; `binarySearch`,
-  `binarySearchBy` and `findFirstWhere` on `Array` and `ArrayView`, and `ArrayView.containsWhere`; `Option.holds`; and
+- **More `String` and `Array` operations.** `String.cutPrefix`, `cutSuffix` and `lines`; `binarySearch`,
+  `binarySearchBy` and `findFirstWhere` on `Array` and `ArrayView`, and `ArrayView.containsWhere`; and
   `Slots.dropEmpty`.
 - **Integers in any base.** An integer type's `fromString` takes `base:` from 2 to 36 (the type `Radix`), and `fromDigits`
   reads digits with no sign.
@@ -2700,7 +2751,7 @@ it, so its first build with this release reports none of the changes below. `max
 - **The build cache** is bounded at 10 GiB, `maxon cache` reports each compiler's share and `cache records` lists what it
   holds. Where the first cache root the environment names cannot be made, the compiler warns and works without a cache.
 - **Speed**: fewer allocations. A case that carries nothing allocates nothing, a union of at most seven cases that each carry
-  nothing or one heap value is one word with no box of its own, and an `Option with String` is the `String`'s own two words. 0.6.0
+  nothing or one heap value is one word with no box of its own. 0.6.0
   allocated a box for each.
 - **Speed**: faster emitted code and runtime. A `Map` or `Set` that grows moves each entry once, a copy of an array or a `String`
   no longer zeroes its storage before writing it, a `String` that owns no memory is dropped and copied without a call, and a counted
@@ -3008,7 +3059,7 @@ commands of the previous compiler are not in this release and return in a later 
 
 #### Standard library
 
-- `Slot` is `Cell`, and `Option with T` (`some`, `none`, `isSome()`, `unwrap()`) is in the library.
+- `Slot` is `Cell`.
   Fix: rename `Slot`.
 - Strings are built by interpolation: there is no `StringBuilder` and no `String.append`. `s = "{s}{x}"` appends in place. A slice of a
   String (`slice`, `trim`, `sliceBytes`) is a view, and keeping one takes a copy.

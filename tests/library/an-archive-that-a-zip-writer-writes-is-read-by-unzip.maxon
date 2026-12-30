@@ -60,11 +60,15 @@ function write(file FilePath, entries WrittenEntries)
 	try sink.finish().close() otherwise panic("cannot close {file.path}")
 end 'write'
 
-// What `unzip` says of the archive in `place` when asked with `arguments`, or none where the host has no such program.
-function unzip(arguments StringArray, place FilePath) returns Option with String
+enum ToolMiss implements Error
+	notFound
+end 'ToolMiss'
+
+// What `unzip` says of the archive in `place` when asked with `arguments`. It throws where the host has no such program.
+function unzip(arguments StringArray, place FilePath) returns String throws ToolMiss
 	let result = try MxSubprocess.run(Executable.name("unzip"), arguments: arguments, deadline: toolDeadlineMs, workingDirectory: WorkingDirectory.at(place.clone())) otherwise (e) 'unrun'
 		match e 'why'
-			executableNotFound then return Option.none
+			executableNotFound then throw ToolMiss.notFound
 			foundRelativeToWorkingDirectory or
 			spawnFailed or
 			busy or
@@ -78,7 +82,7 @@ function unzip(arguments StringArray, place FilePath) returns Option with String
 		end 'why'
 	end 'unrun'
 	if not result.succeeded() then panic("unzip {arguments.joined(" ")}: {result.stdout}{result.stderr}")
-	return Option.some(result.stdout.clone())
+	return result.stdout.clone()
 end 'unzip'
 
 // The lines of a listing that are entries: those that begin with a mode.
@@ -101,20 +105,16 @@ function requireRead(listing String, entries WrittenEntries, place FilePath)
 		let line = try lines.get(at) otherwise panic("a line for each entry")
 		if not (line.startsWith("{item.mode} ") and line.endsWith(" {item.name}")) then panic("unzip: '{line}' is not {item.mode} {item.name}")
 		if item.mode.startsWith("d") then continue
-		match consumes unzip(["-p", "a.zip", item.name.clone()], place: place) 'given'
-			some(content) then requireGiven(content, item: item)
-			none then panic("unzip was found and then was not")
-		end 'given'
+		let content = try unzip(["-p", "a.zip", item.name.clone()], place: place) otherwise panic("unzip was found and then was not")
+		requireGiven(content, item: item)
 	end 'entries'
 end 'requireRead'
 
 // Whether the host has `unzip`, which then reads the archive of `place` as `entries` were written.
 function readByUnzip(entries WrittenEntries, place FilePath) returns bool
-	if not unzip(["-tqq", "a.zip"], place: place).isSome() then return false
-	match consumes unzip(["-Z", "a.zip"], place: place) 'listed'
-		some(listing) then requireRead(listing, entries: entries, place: place)
-		none then panic("unzip was found and then was not")
-	end 'listed'
+	_ = try unzip(["-tqq", "a.zip"], place: place) otherwise return false
+	let listing = try unzip(["-Z", "a.zip"], place: place) otherwise panic("unzip was found and then was not")
+	requireRead(listing, entries: entries, place: place)
 	return true
 end 'readByUnzip'
 
@@ -160,7 +160,8 @@ end 'readByUnzip'
 		try pack(place.join("tree.zip"), tree: tree) otherwise (e) 'unpacked'
 			panic("{e.displayReason()}")
 		end 'unpacked'
-		if unzip(["-q", "tree.zip", "-d", "out"], place: place).isSome() then requireExtracted(place.join("out"))
+		_ = try unzip(["-q", "tree.zip", "-d", "out"], place: place) otherwise return
+		requireExtracted(place.join("out"))
 	end 'requireTreeExtracted'
 #endif
 

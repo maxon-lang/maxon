@@ -127,10 +127,17 @@ let fatSizeAt64 = 16 as Count
 // version where the count is, which is above this.
 let universalMostSlices = 42 as Count
 
-// machoSlicesOf are the parts of a universal file, none where it says more of them than one can have.
-function machoSlicesOf(file ByteArray, wide bool) returns Option with MachoSlices throws target.FieldError
+// UniversalSlices is what a file that starts as a universal one does holds: its parts, or what a Java class file holds there.
+union UniversalSlices
+	universal(slices MachoSlices)
+	classFile
+end 'UniversalSlices'
+
+// machoSlicesOf are the parts of a universal file. One that says more of them than a universal file can have is a class file
+// of Java, which starts with the same word.
+function machoSlicesOf(file ByteArray, wide bool) returns UniversalSlices throws target.FieldError
 	let count = try target.readNumber(file, at: fatCountAt, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the slice count of the universal file")
-	if count > universalMostSlices then return Option.none
+	if count > universalMostSlices then return UniversalSlices.classFile
 	let entryBytes = fatEntryBytes64 if wide else fatEntryBytes
 	let offsetWidth = target.u64FieldBytes if wide else target.u32FieldBytes
 	let whole = target.wholeFile(file)
@@ -144,31 +151,34 @@ function machoSlicesOf(file ByteArray, wide bool) returns Option with MachoSlice
 		let size = try target.readWithin(file, span: entry, at: fatSizeAt64 if wide else fatSizeAt, width: offsetWidth, order: target.ByteOrder.big, what: "a slice's size")
 		slices.push(MachoSlice.make(cpuType, cpuSubtype: cpuSubtype, span: try target.spanWithin(whole, at: offset, length: size, what: "a slice")))
 	end 'slices'
-	return Option.some(slices)
+	return UniversalSlices.universal(slices)
 end 'machoSlicesOf'
 
-// linkedSliceOf is the part of a universal file that a link for a processor takes, none where every part is for another. No kind
-// of the processor whose code is the target's may have two.
-function linkedSliceOf(slices MachoSlices, arch ast.TargetArch) returns Option with MachoSlice throws target.FieldError
+// plainSlicesOf are the parts of a universal file that a link for a processor may take. No kind of the processor whose code is
+// the target's may have two.
+function plainSlicesOf(slices MachoSlices, arch ast.TargetArch) returns MachoSlices throws target.FieldError
 	let kinds = plainKindsOf(arch)
 	var plain = MachoSlices.create(0)
 	for slice in slices 'slices'
-		let own = match target.machoArchOf(slice.cpuType) 'arch'
-			some(found) gives found == arch
-			none gives false
-		end 'arch'
+		let own = try (target.machoArchOf(slice.cpuType) == arch) otherwise false
 		if not own or not kinds.contains(slice.kind()) then continue 'slices'
 		for earlier in plain 'earlier'
 			if earlier.kind() == slice.kind() then throw target.FieldError.impossible("a second part for {ast.archName(arch)} of a universal file", at: slice.span.start)
 		end 'earlier'
 		plain.push(slice.clone())
 	end 'slices'
-	for kind in kinds 'kinds'
+	return plain
+end 'plainSlicesOf'
+
+// linkedSliceOf is the one of the parts that a link for a processor may take which it does take, and throws where every part of
+// the file is for another.
+function linkedSliceOf(plain MachoSlices, arch ast.TargetArch) returns MachoSlice throws Miss
+	for kind in plainKindsOf(arch) 'kinds'
 		for slice in plain 'plain'
-			if slice.kind() == kind then return Option.some(slice.clone())
+			if slice.kind() == kind then return slice.clone()
 		end 'plain'
 	end 'kinds'
-	return Option.none
+	throw Miss.notFound
 end 'linkedSliceOf'
 
 // Where a segment's command keeps its name, address, size, initial protection and count of sections, whose headers follow it.

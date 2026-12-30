@@ -167,6 +167,12 @@ type Verified
 		return Verified{a: a, b: b, unitA: unitA, unitB: unitB, matches: matches}
 	end 'make'
 
+	// aligned is the copy of a and b with the tokens that an alignment of them matches.
+	static function aligned(c Corpus, consumes a Region, consumes b Region, unitA Count, unitB Count, threshold Count, mutates scratch Scratch) returns Verified
+		let matches = align(c, a: a, b: b, threshold: threshold, scratch: scratch).matches.clone()
+		return Self.make(a, b: b, unitA: unitA, unitB: unitB, matches: matches)
+	end 'aligned'
+
 	function endOf(first bool) returns Region
 		return a.clone() if first else b.clone()
 	end 'endOf'
@@ -234,10 +240,10 @@ type PairIndex
 		return slot
 	end 'slotOf'
 
-	function find(a Region, b Region) returns Option with Count
+	function find(a Region, b Region) returns Count throws Miss
 		let slot = self.slotOf(a, b: b, hash: pairHash(seed, a: a, b: b))
-		if not index.isFilled(slot) then return Option.none
-		return Option.some(index.numberAt(slot))
+		if not index.isFilled(slot) then throw Miss.notFound
+		return index.numberAt(slot)
 	end 'find'
 
 	// add numbers the pair, which the index does not hold yet.
@@ -263,11 +269,9 @@ type Verdicts
 		return Verdicts{numbers: PairIndex.new(seed), outcomes: Flags.create(0)}
 	end 'new'
 
-	function known(a Region, b Region) returns Option with bool
-		return match numbers.find(a, b: b) 'found'
-			some(number) gives Option.some(table.itemAt(outcomes, at: number))
-			none gives Option.none
-		end 'found'
+	function known(a Region, b Region) returns bool throws Miss
+		let number = try numbers.find(a, b: b) otherwise throw Miss.notFound
+		return table.itemAt(outcomes, at: number)
 	end 'known'
 
 	function record(mutates self, a Region, b Region, verified bool)
@@ -427,12 +431,11 @@ end 'verifyCandidate'
 // the runs its alignment matches, and each of those is aligned again and kept when as alike and as large as options ask.
 function verifyPair(c Corpus, pair RegionPair, periodic Periodic, options Options, mutates v Verifying) returns bool
 	if not pair.reaches(c, least: options.minTokens) then return false
-	let known = v.pairs.known(pair.a, b: pair.b)
-	let verified = match known 'known'
-		some(was) gives was
-		none gives pairVerifies(c, pair: pair, periodic: periodic, options: options, v: v)
+	if let known = try v.pairs.known(pair.a, b: pair.b) 'known'
+		return known
 	end 'known'
-	if not known.isSome() then v.pairs.record(pair.a, b: pair.b, verified: verified)
+	let verified = pairVerifies(c, pair: pair, periodic: periodic, options: options, v: v)
+	v.pairs.record(pair.a, b: pair.b, verified: verified)
 	return verified
 end 'verifyPair'
 
@@ -711,34 +714,37 @@ function verifyCut(c Corpus, cut Cut, periodic Periodic, options Options, mutate
 	let sa = c.significant(a)
 	let sb = c.significant(b)
 	if sa < options.minTokens or sb < options.minTokens then return false
-	let known = v.cuts.known(a, b: b)
-	if known.isSome() then return known.unwrap()
+	if let known = try v.cuts.known(a, b: b) 'known'
+		return known
+	end 'known'
 	let shownA = shownRegion(c, run: a, callable: callableA)
 	let shownB = shownRegion(c, run: b, callable: callableB)
-	let matches = cutMatches(c, cut: cut, a: a, b: b, shownA: shownA, shownB: shownB, periodic: periodic, options: options, scratch: v.scratch)
-	let verified = matches.isSome()
+	let matches = try cutMatches(c, cut: cut, a: a, b: b, shownA: shownA, shownB: shownB, periodic: periodic, options: options, scratch: v.scratch) otherwise 'unalike'
+		v.cuts.record(a, b: b, verified: false)
+		return false
+	end 'unalike'
 	// The runs are kept only when the verdict is first recorded: a cut that several pairs reach is kept once.
-	v.cuts.record(a, b: b, verified: verified)
-	if verified then v.keep(c, copy: Verified.make(shownA, b: shownB, unitA: callableA, unitB: callableB, matches: matches.unwrap()))
-	return verified
+	v.cuts.record(a, b: b, verified: true)
+	v.keep(c, copy: Verified.make(shownA, b: shownB, unitA: callableA, unitB: callableB, matches: matches))
+	return true
 end 'verifyCut'
 
 // cutMatches is the matches of the cut's runs a and b, each large enough, when they are as alike as options ask and as
 // large once a stretch that repeats counts one period. A run shown as its callable's whole declaration is aligned as that
 // too, and must be as alike so: the copy's correspondence covers what it reports.
-function cutMatches(c Corpus, cut Cut, a Region, b Region, shownA Region, shownB Region, periodic Periodic, options Options, mutates scratch Scratch) returns Option with Matches
+function cutMatches(c Corpus, cut Cut, a Region, b Region, shownA Region, shownB Region, periodic Periodic, options Options, mutates scratch Scratch) returns Matches throws Miss
 	let callableA = c.callableHolding(a.start)
 	let callableB = c.callableHolding(b.start)
-	if callableA == callableB and not areTiles(c, stretches: stretchesOf(c, periodic: periodic, callable: callableA), cut: cut, a: a, b: b) then return Option.none
-	if not mayReach(c, a: a, b: b, threshold: options.similarity, scratch: scratch) then return Option.none
+	if callableA == callableB and not areTiles(c, stretches: stretchesOf(c, periodic: periodic, callable: callableA), cut: cut, a: a, b: b) then throw Miss.notFound
+	if not mayReach(c, a: a, b: b, threshold: options.similarity, scratch: scratch) then throw Miss.notFound
 	var alignment = align(c, a: a, b: b, threshold: options.similarity, scratch: scratch)
-	if alignment.similarity() < options.similarity then return Option.none
-	if sizeOf(c, periodic: periodic, region: a, matches: alignment.matches, second: false) < options.minTokens then return Option.none
-	if sizeOf(c, periodic: periodic, region: b, matches: alignment.matches, second: true) < options.minTokens then return Option.none
-	if regionOrder(shownA, y: a) == Ordering.equalTo and regionOrder(shownB, y: b) == Ordering.equalTo then return Option.some(exchange(alignment.matches, value: Matches.create(0)))
+	if alignment.similarity() < options.similarity then throw Miss.notFound
+	if sizeOf(c, periodic: periodic, region: a, matches: alignment.matches, second: false) < options.minTokens then throw Miss.notFound
+	if sizeOf(c, periodic: periodic, region: b, matches: alignment.matches, second: true) < options.minTokens then throw Miss.notFound
+	if regionOrder(shownA, y: a) == Ordering.equalTo and regionOrder(shownB, y: b) == Ordering.equalTo then return exchange(alignment.matches, value: Matches.create(0))
 	var shown = align(c, a: shownA, b: shownB, threshold: options.similarity, scratch: scratch)
-	if shown.similarity() < options.similarity then return Option.none
-	return Option.some(exchange(shown.matches, value: Matches.create(0)))
+	if shown.similarity() < options.similarity then throw Miss.notFound
+	return exchange(shown.matches, value: Matches.create(0))
 end 'cutMatches'
 
 // shownRegion is the run's tokens, or its callable's whole declaration when the run is the whole body.
@@ -1116,14 +1122,14 @@ end 'Measured'
 // the copy's pairs that lie inside p, on the copy's first end when onA and else its second, and inside q on the other
 // end, each taken to whole lines. A pair is two matched tokens that are not layout, or in a sequence their two whole
 // callables.
-function narrowedBy(c Corpus, copies Verifieds, copy Count, onA bool, p Region, q Region) returns Option with RegionPair
+function narrowedBy(c Corpus, copies Verifieds, copy Count, onA bool, p Region, q Region) returns RegionPair throws Miss
 	if copy >= copies.count() then panic("dupescan: a copy past the copies")
 	let unitP = copies.get(copy).unitA if onA else copies.get(copy).unitB
 	let unitQ = copies.get(copy).unitB if onA else copies.get(copy).unitA
-	return narrowedByMatches(c, matches: copies.get(copy).matches, onA: onA, p: p, unitP: unitP, q: q, unitQ: unitQ)
+	return try narrowedByMatches(c, matches: copies.get(copy).matches, onA: onA, p: p, unitP: unitP, q: q, unitQ: unitQ)
 end 'narrowedBy'
 
-function narrowedByMatches(c Corpus, matches Matches, onA bool, p Region, unitP Count, q Region, unitQ Count) returns Option with RegionPair
+function narrowedByMatches(c Corpus, matches Matches, onA bool, p Region, unitP Count, q Region, unitQ Count) returns RegionPair throws Miss
 	var any = false
 	var hullP = Region.make(0, limit: 0)
 	var hullQ = Region.make(0, limit: 0)
@@ -1144,8 +1150,8 @@ function narrowedByMatches(c Corpus, matches Matches, onA bool, p Region, unitP 
 		if pieceQ.start < hullQ.start then hullQ.start = pieceQ.start
 		if pieceQ.limit > hullQ.limit then hullQ.limit = pieceQ.limit
 	end 'matches'
-	if not any then return Option.none
-	return Option.some(RegionPair.make(wholeLines(c, hull: hullP, within: p), b: wholeLines(c, hull: hullQ, within: q)))
+	if not any then throw Miss.notFound
+	return RegionPair.make(wholeLines(c, hull: hullP, within: p), b: wholeLines(c, hull: hullQ, within: q))
 end 'narrowedByMatches'
 
 // wholeLines is the hull grown over the rest of the lines of its first and last tokens that the region holds: a token a
@@ -1254,9 +1260,7 @@ type SiteLinks
 				for j in sites.holding.firstOf(b) upto sites.holding.limitOf(b) 'second'
 					let t = sites.holding.headAt(j)
 					if s == t then panic("dupescan: a site holding both ends of a copy")
-					let narrowed = narrowedBy(c, copies: copies, copy: k, onA: true, p: sites.commonOf(s), q: sites.commonOf(t))
-					if not narrowed.isSome() then continue 'second'
-					let pair = narrowed.unwrap()
+					let pair = try narrowedBy(c, copies: copies, copy: k, onA: true, p: sites.commonOf(s), q: sites.commonOf(t)) otherwise continue 'second'
 					if not holdsSize(c, region: pair.a, unit: copies.get(k).unitA, least: least) or not holdsSize(c, region: pair.b, unit: copies.get(k).unitB, least: least) then continue 'second'
 					links.push(SiteLink.make(s, other: t, copy: k, onA: true))
 					links.push(SiteLink.make(t, other: s, copy: k, onA: false))
@@ -1376,9 +1380,8 @@ function joinedCopies(c Corpus, consumes copies Verifieds, similarity Count, mut
 		joined = false
 		var next = Verifieds.create(0)
 		for set in overlappingSets(c, copies: current) 'sets'
-			let one = joinedSet(c, copies: current, set: set, similarity: similarity, scratch: scratch)
-			if one.isSome() 'join'
-				next.push(one.unwrap())
+			if let one = try joinedSet(c, copies: current, set: set, similarity: similarity, scratch: scratch) 'join'
+				next.push(one)
 				if set.count() > 1 then joined = true
 				continue 'sets'
 			end 'join'
@@ -1417,8 +1420,8 @@ function overlappingSets(c Corpus, copies Verifieds) returns Vertices
 	return found
 end 'overlappingSets'
 
-// joinedSet is the one copy of the set (joinedCopies), none when its ends would share a token.
-function joinedSet(c Corpus, copies Verifieds, set Links, similarity Count, mutates scratch Scratch) returns Option with Verified
+// joinedSet is the one copy of the set (joinedCopies); a set whose ends would share a token has none.
+function joinedSet(c Corpus, copies Verifieds, set Links, similarity Count, mutates scratch Scratch) returns Verified throws Miss
 	let first = table.itemAt(copies, at: table.itemAt(set, at: 0))
 	var a = first.a.clone()
 	var b = first.b.clone()
@@ -1426,13 +1429,12 @@ function joinedSet(c Corpus, copies Verifieds, set Links, similarity Count, muta
 		a = a.hull(table.itemAt(copies, at: k).a)
 		b = b.hull(table.itemAt(copies, at: k).b)
 	end 'span'
-	if a.overlap(b) > 0 then return Option.none
+	if a.overlap(b) > 0 then throw Miss.notFound
 	for k in set 'whole'
 		let v = table.itemAt(copies, at: k)
-		if regionOrder(v.a, y: a) == Ordering.equalTo and regionOrder(v.b, y: b) == Ordering.equalTo then return Option.some(v.clone())
+		if regionOrder(v.a, y: a) == Ordering.equalTo and regionOrder(v.b, y: b) == Ordering.equalTo then return v.clone()
 	end 'whole'
-	let matches = align(c, a: a, b: b, threshold: similarity, scratch: scratch).matches.clone()
-	return Option.some(Verified.make(a, b: b, unitA: first.unitA, unitB: first.unitB, matches: matches))
+	return Verified.aligned(c, a: a, b: b, unitA: first.unitA, unitB: first.unitB, threshold: similarity, scratch: scratch)
 end 'joinedSet'
 
 function copyHolds(c Corpus, copies Verifieds, holder Count, copy Count) returns bool
@@ -1804,10 +1806,11 @@ function substitutionsOf(c Corpus, first Region, alignments Alignments) returns 
 		texts.push(c.textAt(at))
 		var everywhere = true
 		for k in 0 upto alignments.count() 'places'
-			match pairedWith(alignments.get(k).matches, cursors: cursors, index: k, at: at) 'paired'
-				some(other) then texts.push(c.textAt(other))
-				none then everywhere = false
-			end 'paired'
+			if let other = try pairedWith(alignments.get(k).matches, cursors: cursors, index: k, at: at) 'paired'
+				texts.push(c.textAt(other))
+			end 'paired' else 'none'
+				everywhere = false
+			end 'none'
 		end 'places'
 		if not everywhere or allAlike(texts) then continue 'tokens'
 		let key = joinedKey(texts)
@@ -1820,14 +1823,14 @@ end 'substitutionsOf'
 
 // pairedWith is the token the matches pair with at, which the cursor of index moves past: the tokens of the first place are
 // asked in order.
-function pairedWith(matches Matches, mutates cursors Links, index Count, at Count) returns Option with Count
+function pairedWith(matches Matches, mutates cursors Links, index Count, at Count) returns Count throws Miss
 	var cursor = try cursors.get(index) otherwise panic("dupescan: a cursor past the places")
 	while cursor < matches.count() and matches.get(cursor).a < at 'skip'
 		cursor = cursor + 1
 	end 'skip'
 	try cursors.set(index, value: cursor) otherwise panic("dupescan: a cursor past the places")
-	if cursor < matches.count() and matches.get(cursor).a == at then return Option.some(matches.get(cursor).b)
-	return Option.none
+	if cursor < matches.count() and matches.get(cursor).a == at then return matches.get(cursor).b
+	throw Miss.notFound
 end 'pairedWith'
 
 function allAlike(texts StringArray) returns bool

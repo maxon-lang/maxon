@@ -50,25 +50,31 @@ function isMdx(path String) returns bool
 	return path.endsWith(mdxExtension)
 end 'isMdx'
 
-// whyUnchecked is why the file at path, the repository's from its root with slashes, is no document that the step checks, or none
-// when it is one.
-export function whyUnchecked(root String, path String) returns Option with String throws sys.Failure
-	if not path.endsWith(markdownExtension) and not isMdx(path) then return Option.some("it is no {markdownExtension} or {mdxExtension} file")
+export union DocumentScope
+	checked
+	excluded(reason String)
+end 'DocumentScope'
+
+export function documentScope(root String, path String) returns DocumentScope throws sys.Failure
+	if not path.endsWith(markdownExtension) and not isMdx(path) then return DocumentScope.excluded("it is no {markdownExtension} or {mdxExtension} file")
 	for each in exclusions() 'exclusions'
-		if path.startsWith(each.below) then return Option.some("it is below {each.below}: {each.reason}")
+		if path.startsWith(each.below) then return DocumentScope.excluded("it is below {each.below}: {each.reason}")
 	end 'exclusions'
 	let at = sys.inRoot(root, path: path)
-	if not File.exists(try sys.pathOf(at)) then return Option.some("there is no such file")
-	if path.startsWith(siteDocuments) and isGeneratedPage(try sys.readText(at)) then return Option.some("it is generated, and its source is checked")
-	return Option.none
-end 'whyUnchecked'
+	if not File.exists(try sys.pathOf(at)) then return DocumentScope.excluded("there is no such file")
+	if path.startsWith(siteDocuments) and isGeneratedPage(try sys.readText(at)) then return DocumentScope.excluded("it is generated, and its source is checked")
+	return DocumentScope.checked
+end 'documentScope'
 
 // isCheckedDocument is whether the file at path is a document that the step checks.
 export function isCheckedDocument(root String, path String) returns bool
-	let why = try whyUnchecked(root, path: path) otherwise (error) 'unread'
+	let scope = try documentScope(root, path: path) otherwise (error) 'unread'
 		panic("gate: {path}: {error.text()}")
 	end 'unread'
-	return not why.isSome()
+	return match scope 'document'
+		checked gives true
+		excluded(_) gives false
+	end 'document'
 end 'isCheckedDocument'
 
 // trackedDocuments are the checked documents that git tracks, in the order of their names.

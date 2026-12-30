@@ -1025,16 +1025,22 @@ end 'bmiFunction'
 
 // unitOf is the unit that f is selected and encoded to.
 function unitOf(mutates p ast.Project, consumes f ir.IrFunction) returns CodeUnit
-	var ms = ast.lendProject(p)
-	var forms = AsWritten.new()
-	var clock = EmitClock.off()
 	var errs = diag.ErrorList.create(0)
-	var shares = table.Shares.make(Option.none)
-	let unit = emitModule(p, ms: ms, fns: ir.oneFunction(f), forms: forms, verifies: true, shares: shares, clock: clock, errs: errs)
-	ast.giveBack(p, ms: ms)
+	let unit = emittedUnit(p, f: f, errs: errs)
 	if errs.count() > 0 then panic("backend: a function of a test is refused: {errs.get(0).message}")
 	return unit
 end 'unitOf'
+
+// emittedUnit is f selected and encoded, with what refuses it in errs.
+function emittedUnit(mutates p ast.Project, consumes f ir.IrFunction, mutates errs diag.ErrorList) returns CodeUnit
+	var ms = ast.lendProject(p)
+	var forms = AsWritten.new()
+	var clock = EmitClock.off()
+	var shares = table.Shares.make(table.ForcedSharing.asWorthwhile)
+	let unit = emitModule(p, ms: ms, fns: ir.oneFunction(f), forms: forms, verifies: true, shares: shares, clock: clock, errs: errs)
+	ast.giveBack(p, ms: ms)
+	return unit
+end 'emittedUnit'
 
 // chunked is a function that traps, with the chunk of a loop of it, which returns a number.
 function chunked(decl ast.FuncID) returns ir.IrFunction
@@ -1440,12 +1446,12 @@ function requireTypedAlloc(machine ast.Target, name String, sanitizes bool)
 	let label = "{machine.name()} {name} sanitizes {sanitizes}"
 	if not callsSymbol(u, symbol: ir.rtSymbol(wanted)) then panic("{label}: the allocation does not call {ir.rtSymbol(wanted)}")
 	if callsSymbol(u, symbol: ir.rtSymbol(other)) then panic("{label}: the allocation calls {ir.rtSymbol(other)}")
-	let at = dataSymbolAt(u, symbol: symbol)
+	let named = hasDataSymbol(u, symbol: symbol)
 	if not sanitizes 'plain'
-		if at.isSome() then panic("{label}: a plain build's allocation defines the name datum {symbol}")
+		if named then panic("{label}: a plain build's allocation defines the name datum {symbol}")
 		return
 	end 'plain'
-	if not at.isSome() then panic("{label}: a sanitized build's allocation defines no name datum {symbol}")
+	if not named then panic("{label}: a sanitized build's allocation defines no name datum {symbol}")
 	if not holdsName(u, text: shown) then panic("{label}: the name datum {symbol} does not hold the text {shown}")
 end 'requireTypedAlloc'
 
@@ -1475,7 +1481,7 @@ function requireTypedCopy(machine ast.Target, sanitizes bool)
 	ast.giveBack(p, ms: ms)
 	if callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtAllocTyped)) != sanitizes then panic("{label}: the copy of a record does not allocate as the build's switch says")
 	if callsSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtAlloc)) == sanitizes then panic("{label}: the copy of a record calls rt.alloc against the build's switch")
-	if dataSymbolAt(u, symbol: symbol).isSome() != sanitizes then panic("{label}: the copy of a record defines the name datum {symbol} against the build's switch")
+	if hasDataSymbol(u, symbol: symbol) != sanitizes then panic("{label}: the copy of a record defines the name datum {symbol} against the build's switch")
 	let text = routineOf(p, kind: RoutineKind.copyRoutine, ty: p.builtins.stringTy)
 	if callsSymbol(text, symbol: ir.rtSymbol(ir.Rt.rtAllocTyped)) != sanitizes then panic("{label}: the copy of a String does not allocate as the build's switch says")
 	if callsSymbol(text, symbol: ir.rtSymbol(ir.Rt.rtAllocUnzeroed)) == sanitizes then panic("{label}: the copy of a String calls rt.allocUnzeroed against the build's switch")

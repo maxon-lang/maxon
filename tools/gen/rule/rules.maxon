@@ -55,33 +55,39 @@ end 'Term'
 
 typealias Terms = Array with Term
 
+// ResolvedOp is the operation of the IR that an op was found to be: unresolved before the check, and for a form and a helper.
+union ResolvedOp
+	unresolved
+	op(found IrOp)
+end 'ResolvedOp'
+
 // OpTerm is an operation of a pattern or a result: its name, the variable that the register it defines is bound to,
 // written name:(op ...) (bind), its enum case and flags (.add, .unsigned, .!checked), its operands, and, once the check
 // has found it an operation of the IR, that operation (ir). A form of an instruction set and a helper are no operation of
 // the IR.
 type OpTerm
 	var name as String
-	var bind as Option with String
+	var bind as tsv.CellText
 	var suffixes as StringArray
 	var args as Terms
-	var ir as Option with IrOp
+	var ir as ResolvedOp
 
 	// make is an op of a name, bound to bind, with its suffixes and no operands yet.
-	static function make(consumes name String, consumes bind Option with String, consumes suffixes StringArray) returns OpTerm
-		return OpTerm{name: name, bind: bind, suffixes: suffixes, args: Terms.create(0), ir: Option.none}
+	static function make(consumes name String, consumes bind tsv.CellText, consumes suffixes StringArray) returns OpTerm
+		return OpTerm{name: name, bind: bind, suffixes: suffixes, args: Terms.create(0), ir: ResolvedOp.unresolved}
 	end 'make'
 
 	// irOp is the operation of the IR that the check resolved the op to.
 	function irOp() returns IrOp
 		return match ir 'ir'
-			some(o) gives o.clone()
-			none panic("rule: {name} is no operation of the IR that the check resolved")
+			op(o) gives o.clone()
+			unresolved panic("rule: {name} is no operation of the IR that the check resolved")
 		end 'ir'
 	end 'irOp'
 
 	function written() returns String
 		var b = ""
-		if bind.isSome() then b = "{tsv.held(bind, what: "binding")}:"
+		if bind.isWritten() then b = "{bind.held("binding")}:"
 		b = "{b}({name}"
 		for s in suffixes 'suffixes'
 			b = "{b}.{s}"
@@ -95,17 +101,45 @@ end 'OpTerm'
 
 typealias OpTerms = Array with OpTerm
 
+// CaseNamed is the case of its enum operand that an op names, or uncased.
+union CaseNamed
+	uncased
+	named(name String)
+
+	function isNamed() returns bool
+		return match self 'case'
+			uncased gives false
+			named(_) gives true
+		end 'case'
+	end 'isNamed'
+
+	function holds(wanted String) returns bool
+		return match self 'case'
+			uncased gives false
+			named(name) gives name == wanted
+		end 'case'
+	end 'holds'
+
+	// held is for a caller that has found a case named.
+	function held() returns String
+		return match self 'case'
+			uncased gives panic("rule: an op names no case")
+			named(name) gives name.clone()
+		end 'case'
+	end 'held'
+end 'CaseNamed'
+
 // IrOp is an operation of the IR that an op names: its index among the table's operations, the case of its enum operand by
 // its name in the table (cas), and the flags it names by the table's name, each with whether it is set.
 type IrOp
 	var index as Count
-	var cas as Option with String
+	var cas as CaseNamed
 	var flagNames as StringArray
 	var flagSets as Bools
 
 	// of is the operation at index, with no case and no flags named.
 	static function of(index Count) returns IrOp
-		return IrOp{index: index, cas: Option.none, flagNames: StringArray.create(0), flagSets: Bools.create(0)}
+		return IrOp{index: index, cas: CaseNamed.uncased, flagNames: StringArray.create(0), flagSets: Bools.create(0)}
 	end 'of'
 
 	// hasFlag is whether the op names a flag, and flag whether it names it set.
@@ -152,14 +186,14 @@ end 'RuleLine'
 
 // Rule is one rewrite rule: where it is written, a pattern over an operation and the instructions that define its
 // registers, a condition, and what the operation is rewritten to. cond is a Maxon expression over the rule's variables, or
-// none.
+// unwritten.
 type Rule
 	var at as RuleLine
 	var pattern as OpTerm
-	var cond as Option with String
+	var cond as tsv.CellText
 	var results as Terms
 
-	static function make(consumes at RuleLine, consumes pattern OpTerm, consumes cond Option with String, consumes results Terms) returns Rule
+	static function make(consumes at RuleLine, consumes pattern OpTerm, consumes cond tsv.CellText, consumes results Terms) returns Rule
 		return Rule{at: at, pattern: pattern, cond: cond, results: results}
 	end 'make'
 end 'Rule'
@@ -202,10 +236,10 @@ function isLetter(c Byte) returns bool
 	return ascii.isLower(c) or ascii.isUpper(c)
 end 'isLetter'
 
-// indexOf is where the first sep is in text, none where text holds none.
-function indexOf(text String, sep String) returns Option with Count
-	let at = try text.findFirst(sep) otherwise return Option.none
-	return Option.some(at.bytePos())
+// indexOf is where the first sep is in text, a miss where text holds none.
+function indexOf(text String, sep String) returns Count throws Miss
+	let at = try text.findFirst(sep) otherwise throw Miss.notFound
+	return at.bytePos()
 end 'indexOf'
 
 // isNumber is whether text is a decimal integer: an optional minus and digits.
@@ -224,48 +258,39 @@ end 'isNumber'
 // to, and a line that starts with && or => goes on with the rule before it. // starts a comment.
 function parseRules(file String, src String) returns Rules throws Problem
 	var rules = Rules.create(0)
-	var text as Option with String
-	text = Option.none
+	var text = tsv.CellText.unwritten
 	var line = 0 as Count
 	for (i, raw) in src.lines().enumerated() 'lines'
 		var l = raw.clone()
-		match indexOf(l, sep: commentMark) 'comment'
-			some(c) then l = l.sliceBytes(0, endPos: c).clone()
-			none then break
+		if let c = try indexOf(l, sep: commentMark) 'comment'
+			l = l.sliceBytes(0, endPos: c).clone()
 		end 'comment'
 		l = l.trim().clone()
 		if l == "" then continue 'lines'
 		if l.startsWith(andMark) or l.startsWith(arrow) 'goesOn'
-			if not text.isSome() then throw Problem.at(file.clone(), line: plusOne(i as Count), rule: l.clone(), what: "a line that starts with {l.sliceBytes(0, endPos: 2)} goes on with a rule, and there is none before it")
-			text = Option.some("{tsv.held(text, what: "rule")} {l}")
+			if not text.isWritten() then throw Problem.at(file.clone(), line: plusOne(i as Count), rule: l.clone(), what: "a line that starts with {l.sliceBytes(0, endPos: 2)} goes on with a rule, and there is none before it")
+			text = tsv.CellText.written("{text.held("rule")} {l}")
 			continue 'lines'
 		end 'goesOn'
-		if text.isSome() then rules.push(try parseRule(file, line: line, text: tsv.held(text, what: "rule")))
-		text = Option.some(l.clone())
+		if text.isWritten() then rules.push(try parseRule(file, line: line, text: text.held("rule")))
+		text = tsv.CellText.written(l.clone())
 		line = plusOne(i as Count)
 	end 'lines'
-	if text.isSome() then rules.push(try parseRule(file, line: line, text: tsv.held(text, what: "rule")))
+	if text.isWritten() then rules.push(try parseRule(file, line: line, text: text.held("rule")))
 	return rules
 end 'parseRules'
 
 function parseRule(file String, line Count, text String) returns Rule throws Problem
 	let src = RuleLine.make(file.clone(), line: line, text: text.clone())
-	let found = indexOf(text, sep: arrow)
-	if not found.isSome() then throw src.fail("a rule is a pattern, {arrow} and what it is rewritten to")
-	let at = found.unwrap()
+	let at = try indexOf(text, sep: arrow) otherwise throw src.fail("a rule is a pattern, {arrow} and what it is rewritten to")
 	let lhs = text.sliceBytes(0, endPos: at).clone()
 	let rhs = text.sliceBytes(try at + arrow.byteLength() otherwise panic("rule: a place past a Count"), endPos: text.byteLength()).clone()
-	let andAt = indexOf(lhs, sep: andMark)
-	var cond as Option with String
-	cond = Option.none
-	match andAt 'cond'
-		some(c) then cond = Option.some(try conditionOf(src, lhs: lhs, andAt: c))
-		none then break
+	var cond = tsv.CellText.unwritten
+	var pattern = lhs.clone()
+	if let andAt = try indexOf(lhs, sep: andMark) 'cond'
+		cond = tsv.CellText.written(try conditionOf(src, lhs: lhs, andAt: andAt))
+		pattern = lhs.sliceBytes(0, endPos: andAt).clone()
 	end 'cond'
-	let pattern = match andAt 'pattern'
-		some(c) gives lhs.sliceBytes(0, endPos: c).clone()
-		none gives lhs.clone()
-	end 'pattern'
 	var matches = try parseTerms(src, s: pattern)
 	if matches.count() != 1 then throw src.fail("a rule matches one operation, and this pattern is {matches.count()} terms")
 	let first = matches.pop()
@@ -324,11 +349,7 @@ function tokenize(r RuleLine, s String) returns Tokens throws Problem
 			out.push(Token.make(kind, text: s.sliceBytes(i, endPos: i + 1).clone()))
 			i = i + 1
 		end 'punct' else if c == openBracket 'bracket'
-			var closedAt as Count
-			match source.closingAt(s, from: i, open: openBracket, close: closeBracket) 'closes'
-				some(j) then closedAt = j
-				none then throw r.fail("a [ is not closed")
-			end 'closes'
+			let closedAt = try source.closingAt(s, from: i, open: openBracket, close: closeBracket) otherwise throw r.fail("a [ is not closed")
 			out.push(Token.make(TokenKind.bracket, text: s.sliceBytes(i + 1, endPos: closedAt).trim().clone()))
 			i = try closedAt + 1 otherwise panic("rule: a bracket that closes past the end of its text")
 		end 'bracket' else if isWordByte(c) 'word'
@@ -377,7 +398,7 @@ end 'nextToken'
 
 function parseTerm(r RuleLine, mutates p TermParser) returns Term throws Problem
 	let t = try nextToken(r, p: p)
-	if t.kind == TokenKind.open then return try parseOp(r, p: p, bind: Option.none)
+	if t.kind == TokenKind.open then return try parseOp(r, p: p, bind: tsv.CellText.unwritten)
 	if t.kind == TokenKind.bracket then return Term.aux(t.text.clone())
 	if t.kind == TokenKind.word 'word'
 		if t.text == "_" then return Term.wild
@@ -385,7 +406,7 @@ function parseTerm(r RuleLine, mutates p TermParser) returns Term throws Problem
 		if p.peek(TokenKind.colon) 'binds'
 			p.at = plusOne(p.at)
 			if (try nextToken(r, p: p)).kind != TokenKind.open then throw r.fail("{t.text}: binds an operation, and an operation is in parentheses")
-			return try parseOp(r, p: p, bind: Option.some(t.text.clone()))
+			return try parseOp(r, p: p, bind: tsv.CellText.written(t.text.clone()))
 		end 'binds'
 		return Term.variable(t.text.clone())
 	end 'word'
@@ -402,7 +423,7 @@ function checkVariable(r RuleLine, name String) throws Problem
 	if bad then throw r.fail("{name} is no variable: a variable is a lowercase letter and then letters and digits")
 end 'checkVariable'
 
-function parseOp(r RuleLine, mutates p TermParser, bind Option with String) returns Term throws Problem
+function parseOp(r RuleLine, mutates p TermParser, bind tsv.CellText) returns Term throws Problem
 	let head = try nextToken(r, p: p)
 	if head.kind != TokenKind.word then throw r.fail("an operation starts with its name")
 	var parts = head.text.split(".")

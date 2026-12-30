@@ -56,6 +56,14 @@ function backticksAt(text String, at Count, until Count) returns Count
 	return try stop - at otherwise panic("markdown: a run of backticks ends before it starts")
 end 'backticksAt'
 
+/// What reading a comment line throws where the line lacks what was asked for.
+public enum MarkdownError implements Error
+	/// The line holds no comment.
+	noComment
+	/// The comment's body has no `:`.
+	noValue
+end 'MarkdownError'
+
 /// A line that opens with `<!--`. `body` is the text after it, up to the `-->` that ends the line where `closed`, with the
 /// white space at both ends left out, so that `<!--  test: x -->` and `<!-- test: x<TAB>-->` read as `<!-- test: x -->`.
 public type MarkdownComment
@@ -71,17 +79,18 @@ public type MarkdownComment
 		return Markdown.commentKey(body) == caseMarkerKey
 	end 'opensCase'
 
-	/// The name a spec case's marker gives it: the text after its `test:`, or nothing where the marker has no `:`.
-	public function caseName() returns core.Option with String
-		return Markdown.commentValue(body)
+	/// The name a spec case's marker gives it: the text after its `test:`. It is `noValue` where the marker has no `:`.
+	public function caseName() returns String throws MarkdownError
+		return try Markdown.commentValue(body)
 	end 'caseName'
 end 'MarkdownComment'
 
 public type Markdown
-	/// The comment that the line of `text` from `at` until `until` holds, or nothing when the line does not start with `<!--`.
-	public static function commentAt(text String, at Count, until Count) returns core.Option with MarkdownComment
+	/// The comment that the line of `text` from `at` until `until` holds. It is `noComment` when the line does not start with
+	/// `<!--`.
+	public static function commentAt(text String, at Count, until Count) returns MarkdownComment throws MarkdownError
 		let stop = Markdown.trimEnd(text, begin: at, until: until)
-		if not Markdown.startsWithAt(text, at: at, until: stop, prefix: commentOpenerText) then return core.Option.none
+		if not Markdown.startsWithAt(text, at: at, until: stop, prefix: commentOpenerText) then throw MarkdownError.noComment
 		let open = try at + commentOpenerText.byteLength() otherwise panic("a comment opens past its line")
 		var finish = stop
 		var closed = false
@@ -92,7 +101,7 @@ public type Markdown
 		end 'closable'
 		let first = Markdown.trimStart(text, begin: open, until: finish)
 		let body = text.sliceBytes(first, endPos: Markdown.trimEnd(text, begin: first, until: finish)).clone()
-		return core.Option.some(MarkdownComment.make(body, closed: closed))
+		return MarkdownComment.make(body, closed: closed)
 	end 'commentAt'
 
 	/// The word a comment's body starts with, before its first `:`, or the whole body when it has none, with the white space at
@@ -102,14 +111,14 @@ public type Markdown
 		return body.sliceBytes(0, endPos: Markdown.trimEnd(body, begin: 0, until: split)).clone()
 	end 'commentKey'
 
-	/// The text after a comment body's first `:`, with the white space at both ends left out, or nothing where the body has no `:`.
-	/// A body that ends at its `:` holds the empty text.
-	public static function commentValue(body String) returns core.Option with String
+	/// The text after a comment body's first `:`, with the white space at both ends left out. It is `noValue` where the body has
+	/// no `:`. A body that ends at its `:` holds the empty text.
+	public static function commentValue(body String) returns String throws MarkdownError
 		let split = Markdown.indexOfByte(body, c: colonByte, at: 0, until: body.byteLength())
-		if split == body.byteLength() then return core.Option.none
+		if split == body.byteLength() then throw MarkdownError.noValue
 		let after = try split + 1 otherwise panic("a colon ends past its body")
 		let first = Markdown.trimStart(body, begin: after, until: body.byteLength())
-		return core.Option.some(body.sliceBytes(first, endPos: body.byteLength()).clone())
+		return body.sliceBytes(first, endPos: body.byteLength()).clone()
 	end 'commentValue'
 
 	/// The comment line that holds `body`: `<!-- body -->`.
@@ -234,6 +243,15 @@ type LineShape
 	end 'afterTicks'
 end 'LineShape'
 
+/// The first fence inside a fenced block that has a tag and as many backticks as would close it: one its author meant to
+/// open a block of its own, with this one left open.
+public union InnerFence
+	/// The block holds no such fence.
+	closedCleanly
+	/// The fence is on `line`.
+	opensAt(line Count)
+end 'InnerFence'
+
 /// A fenced block of a Markdown document. A fence of three or more backticks after the line's indent, then the block's tag,
 /// which holds no backtick, opens it, and a line of at least as many backticks and nothing else closes it; a block that no
 /// line closes runs to the end of the document. Offsets are bytes of the document's text, and lines are counted from 1.
@@ -258,9 +276,8 @@ public type FencedBlock
 	public let closed as bool
 	/// Whether the block belongs to a spec case.
 	public let inCase as bool
-	/// The line of the first fence inside the block that has a tag and as many backticks as would close it: one its author
-	/// meant to open a block of its own, with this one left open. Nothing when the block holds none.
-	public let inner as core.Option with Count
+	/// The first fence inside the block that would open a block of its own.
+	public let inner as InnerFence
 
 	// read is the block that the fence of shape opens, on the line that starts at open, with its lines read up to the one
 	// that closes it.
@@ -270,7 +287,7 @@ public type FencedBlock
 		var until = length
 		var after = length
 		var closed = false
-		var inner = core.Option.none as core.Option with Count
+		var inner = InnerFence.closedCleanly
 		var lineNumber = successor(line)
 		var at = shape.next
 		while at < length 'body'
@@ -281,7 +298,12 @@ public type FencedBlock
 				closed = true
 				break 'body'
 			end 'close'
-			if body.ticks >= shape.ticks and body.opensFence and not inner.isSome() then inner = core.Option.some(lineNumber)
+			if body.ticks >= shape.ticks and body.opensFence 'fence'
+				match inner 'first'
+					closedCleanly then inner = InnerFence.opensAt(lineNumber)
+					opensAt then break
+				end 'first'
+			end 'fence'
 			at = body.next
 			lineNumber = successor(lineNumber)
 		end 'body'
@@ -325,6 +347,21 @@ public type SpecCase
 	end 'make'
 end 'SpecCase'
 
+/// The first `## Tests` heading of a Markdown document.
+public union TestsHeading
+	/// The document has none.
+	missing
+	/// The heading is on `line`.
+	at(line Count)
+
+	function isMissing() returns bool
+		return match self 'heading'
+			missing gives true
+			at gives false
+		end 'heading'
+	end 'isMissing'
+end 'TestsHeading'
+
 /// The structure of a Markdown document. A heading or a comment line counts only outside a fenced block and at the start of
 /// its line; a heading ends the case before it, and only what follows the `## Tests` heading holds cases.
 public type MarkdownDocument
@@ -332,8 +369,8 @@ public type MarkdownDocument
 	public let blocks as Array with FencedBlock
 	/// The spec cases of the `## Tests` section, in text order.
 	public let cases as Array with SpecCase
-	/// The line of the document's first `## Tests` heading, counted from 1, or nothing where it has none.
-	public let tests as core.Option with Count
+	/// The document's first `## Tests` heading, its line counted from 1.
+	public let tests as TestsHeading
 	/// The comment lines that no case holds: in the Tests section every one, and above it the markers of a case.
 	public let loose as Array with PlacedComment
 
@@ -353,21 +390,12 @@ public type MarkdownDocument
 				continue 'lines'
 			end 'fence'
 			let contentEnd = shape.contentEnd
-			let read = Markdown.commentAt(text, at: at, until: contentEnd)
 			if Markdown.startsWithAt(text, at: at, until: contentEnd, prefix: headingPrefix) 'heading'
-				if text.sliceBytes(at, endPos: contentEnd) == testsHeadingText and not scan.tests.isSome() then scan.tests = core.Option.some(lineNumber)
+				if text.sliceBytes(at, endPos: contentEnd) == testsHeadingText then scan.noteTests(lineNumber)
 				scan.endCase()
-			end 'heading' else if read.isSome() 'comment'
-				let comment = read.unwrap()
-				let marker = comment.opensCase()
-				if marker and scan.tests.isSome() 'opens'
-					scan.openCase(PlacedComment.make(comment.clone(), line: lineNumber), next: shape.next)
-				end 'opens' else if scan.inCase() 'held'
-					scan.caseComments.push(PlacedComment.make(comment.clone(), line: lineNumber))
-				end 'held' else if marker or scan.tests.isSome() 'loose'
-					scan.loose.push(PlacedComment.make(comment.clone(), line: lineNumber))
-				end 'loose'
-			end 'comment'
+			end 'heading' else 'other'
+				scan.readCommentLine(text, at: at, until: contentEnd, line: lineNumber, next: shape.next)
+			end 'other'
 			at = shape.next
 			lineNumber = successor(lineNumber)
 		end 'lines'
@@ -379,38 +407,64 @@ public type MarkdownDocument
 	end 'scan'
 end 'MarkdownDocument'
 
+// The case that a scan is in.
+union CurrentCase
+	outside
+	marked(marker PlacedComment)
+end 'CurrentCase'
+
 // DocumentScan is what MarkdownDocument.scan has found up to the line it is at, and the case it is in while inCase.
 type DocumentScan
 	var blocks as FencedBlocks
 	var cases as SpecCases
-	var tests as core.Option with Count
+	var tests as TestsHeading
 	var loose as PlacedComments
-	var caseMarker as core.Option with PlacedComment
+	var current as CurrentCase
 	var caseNext as Count
 	var caseComments as PlacedComments
 	var caseFirstBlock as Count
 
 	static function new() returns DocumentScan
-		return DocumentScan{blocks: FencedBlocks.create(0), cases: SpecCases.create(0), tests: core.Option.none, loose: PlacedComments.create(0), caseMarker: core.Option.none, caseNext: 0, caseComments: PlacedComments.create(0), caseFirstBlock: 0}
+		return DocumentScan{blocks: FencedBlocks.create(0), cases: SpecCases.create(0), tests: TestsHeading.missing, loose: PlacedComments.create(0), current: CurrentCase.outside, caseNext: 0, caseComments: PlacedComments.create(0), caseFirstBlock: 0}
 	end 'new'
 
 	// openCase ends the case the scan is in and opens the one of the marker, its blocks those added from now on.
 	function openCase(mutates self, consumes marker PlacedComment, next Count)
 		self.endCase()
-		caseMarker = core.Option.some(marker)
+		current = CurrentCase.marked(marker)
 		caseNext = next
 		caseFirstBlock = blocks.count()
 	end 'openCase'
 
 	function inCase() returns bool
-		return caseMarker.isSome()
+		return match current 'case'
+			marked gives true
+			outside gives false
+		end 'case'
 	end 'inCase'
 
 	// endCase adds the case the scan is in, whose blocks are those added since it opened.
 	function endCase(mutates self)
-		match consumes exchange(caseMarker, value: core.Option.none as core.Option with PlacedComment) 'marker'
-			some(marker) then cases.push(SpecCase.make(marker, next: caseNext, comments: exchange(caseComments, value: PlacedComments.create(0)), firstBlock: caseFirstBlock, untilBlock: blocks.count()))
-			none then return
-		end 'marker'
+		match consumes exchange(current, value: CurrentCase.outside) 'current'
+			marked(marker) then cases.push(SpecCase.make(marker, next: caseNext, comments: exchange(caseComments, value: PlacedComments.create(0)), firstBlock: caseFirstBlock, untilBlock: blocks.count()))
+			outside then return
+		end 'current'
 	end 'endCase'
+
+	function noteTests(mutates self, line Count)
+		if tests.isMissing() then tests = TestsHeading.at(line)
+	end 'noteTests'
+
+	// readCommentLine places the comment of a line that is no heading, where it holds one.
+	function readCommentLine(mutates self, text String, at Count, until Count, line Count, next Count)
+		let comment = try Markdown.commentAt(text, at: at, until: until) otherwise return
+		let marker = comment.opensCase()
+		if marker and not tests.isMissing() 'opens'
+			self.openCase(PlacedComment.make(comment.clone(), line: line), next: next)
+		end 'opens' else if self.inCase() 'held'
+			caseComments.push(PlacedComment.make(comment.clone(), line: line))
+		end 'held' else if marker or not tests.isMissing() 'loose'
+			loose.push(PlacedComment.make(comment.clone(), line: line))
+		end 'loose'
+	end 'readCommentLine'
 end 'DocumentScan'

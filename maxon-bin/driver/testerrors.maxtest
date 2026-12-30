@@ -17,9 +17,8 @@ test 'a test owns the error that its body fails with, and drops it'
 	var errs = diag.ErrorList.create(0)
 	var p = projectFor(options)
 	var walk = project.Walk.new()
-	let memory = project.discoverProjectInto(p, rootPath: tests, testsRoot: Option.some(made.path.clone()), files: project.SourceFiles.disk(), walk: walk, errs: errs)
-	if not memory.isSome() then panic("testerrors: {tests} was not found")
-	var run = stagesOfEvery(p, from: Stage.parse, memory: memory.unwrap(), goal: Goal.lowered, makesProgram: true, own: options, errs: errs)
+	let memory = try project.discoverProjectInto(p, rootPath: tests, testsRoot: project.TestsRoot.decided(made.path.clone()), files: project.SourceFiles.disk(), walk: walk, errs: errs) otherwise panic("testerrors: {tests} was not found")
+	var run = stagesOfEvery(p, from: Stage.parse, memory: memory, goal: Goal.lowered, makesProgram: true, own: options, errs: errs)
 	made.ended()
 	if errs.count() > 0 then panic("testerrors: the tests do not compile: {joinErrors(errs)}")
 	let generated = run.generated()
@@ -29,9 +28,8 @@ test 'a test owns the error that its body fails with, and drops it'
 		for f in generated.modules.get(i) 'functions'
 			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).isTest and f.blocks.count() > 0 then found = table.successor(found)
 		end 'functions'
-		match consumes opt.loweredFault(generated.modules.get(i), tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs) 'fault'
-			some(text) then panic("testerrors: {text}")
-			none then break
+		try opt.loweredFault(generated.modules.get(i), tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs) otherwise (fault) 'fault'
+			panic("testerrors: {fault.message()}")
 		end 'fault'
 	end 'modules'
 	if found != failingTestsCount then panic("testerrors: {found} tests were lowered, and the source has {failingTestsCount}")

@@ -65,38 +65,51 @@ end 'LibraryHead'
 
 typealias LibraryHeadList = Array with LibraryHead
 
-// NeededPlaces are places among a library's heads by need (ast.UnwrittenNeed.ordinal), none for one that no module of it is of.
-typealias NeededPlaces = Array with Option with Count
+// NeededPlace is where among a library's heads the module of one need is, unlisted where no module of it is of that need.
+union NeededPlace
+	unlisted
+	listed(place Count)
+end 'NeededPlace'
+
+// NeededPlaces are places among a library's heads by need (ast.UnwrittenNeed.ordinal).
+typealias NeededPlaces = Array with NeededPlace
 
 // neededAmong are the places among modules, places of p's modules, of the library's modules that a module needs though it writes
 // no name of them. The module that a program is staged in is no need of a module of the library.
 function neededAmong(modules CountList, p ast.Project) returns NeededPlaces
 	var needed = NeededPlaces.create(0)
 	for need in ast.UnwrittenNeed.allCases 'needs'
-		var module = Option.none as Option with diag.ModuleID
-		if need != ast.UnwrittenNeed.holder then module = ast.libraryModuleNamed(p, name: ast.neededLibraryName(need))
-		match module 'module'
-			some(id) then needed.push(placeAmong(modules, module: ast.modIndex(id)))
-			none then needed.push(Option.none)
-		end 'module'
+		var place = NeededPlace.unlisted
+		if let module = try neededModule(p, need: need) 'named'
+			if let found = try placeAmong(modules, module: module) 'held'
+				place = NeededPlace.listed(found)
+			end 'held'
+		end 'named'
+		needed.push(place)
 	end 'needs'
 	return needed
 end 'neededAmong'
 
-function placeAmong(modules CountList, module Count) returns Option with Count
+// neededModule is the place among p's modules of the library's module that need is of.
+function neededModule(p ast.Project, need ast.UnwrittenNeed) returns Count throws Miss
+	if need == ast.UnwrittenNeed.holder then throw Miss.notFound
+	let id = try ast.libraryModuleNamed(p, name: ast.neededLibraryName(need)) otherwise throw Miss.notFound
+	return ast.modIndex(id)
+end 'neededModule'
+
+function placeAmong(modules CountList, module Count) returns Count throws Miss
 	for (place, held) in modules.enumerated() 'modules'
-		if held == module then return Option.some(place as Count)
+		if held == module then return place as Count
 	end 'modules'
-	return Option.none
+	throw Miss.notFound
 end 'placeAmong'
 
 typealias HeadIndex = table.StringMap with CountList
 
 function addHeadIndex(mutates index HeadIndex, name String, ordinal Count)
 	var list = CountList.create(0)
-	match consumes index.remove(name) 'seen'
-		some(earlier) then list = earlier
-		none then break
+	if let earlier = try index.remove(name) 'seen'
+		list = earlier
 	end 'seen'
 	list.push(ordinal)
 	index.insert(name.clone(), value: list)
@@ -112,7 +125,7 @@ export type LibraryHeads
 	// heads that can match the identifier before a dot instead of scanning every library module.
 	var byFirst as HeadIndex
 	// needed are the places among the heads of the modules that a module needs though it writes no name of them
-	// (ast.UnwrittenNeed), by need, none where the library has no such module. coreAlways is whether a program of the compile
+	// (ast.UnwrittenNeed), by need, unlisted where the library has no such module. coreAlways is whether a program of the compile
 	// reaches the core whatever it writes (reachedAlways): no scan reads it, since the cache's index holds what the scans found
 	// for every compile.
 	var needed as NeededPlaces
@@ -150,9 +163,13 @@ export type LibraryHeads
 		return LibraryHeads.make(modules, heads: heads, needed: needed, coreAlways: coreAlways)
 	end 'of'
 
-	// neededAt is the place among the heads of the library's module that need is of, or none where the library has no such module.
-	function neededAt(need ast.UnwrittenNeed) returns Option with Count
-		return (try needed.get(need.ordinal) otherwise return Option.none).clone()
+	// neededAt is the place among the heads of the library's module that need is of.
+	function neededAt(need ast.UnwrittenNeed) returns Count throws Miss
+		let found = try needed.get(need.ordinal) otherwise throw Miss.notFound
+		return match found 'found'
+			listed(place) gives place
+			unlisted throws Miss.notFound
+		end 'found'
 	end 'neededAt'
 
 	// modulesAt are the places among the project's modules of the library modules whose paths below the library's root are
@@ -169,14 +186,18 @@ export type LibraryHeads
 
 	// reachedAlways is the place among the project's modules of the library's module that a program reaches whatever it writes:
 	// the core, but none for a test of the runtime, which reaches the library, the core included, only through the names it writes.
-	export function reachedAlways() returns Option with Count
-		if not coreAlways then return Option.none
-		return match neededAt(ast.UnwrittenNeed.core) 'core'
-			some(k) gives Option.some(try modules.get(k) otherwise panic("project: the core is no module of the library"))
-			none gives Option.none
-		end 'core'
+	export function reachedAlways() returns Count throws Miss
+		if not coreAlways then throw Miss.notFound
+		let core = try neededAt(ast.UnwrittenNeed.core)
+		return try modules.get(core) otherwise panic("project: the core is no module of the library")
 	end 'reachedAlways'
 end 'LibraryHeads'
+
+// FirstType is the first type that a library module declares for the others and that a bare name stands for.
+union FirstType
+	undeclared
+	declared(name String)
+end 'FirstType'
 
 // LibraryScan is what the scan of the files of one library module found, or that a file could not be read.
 export type LibraryScan
@@ -194,7 +215,7 @@ export type LibraryScan
 	// aliasMembers is whether each is a typealias, and namedType is the first type that the module declares for the others and that a
 	// bare name stands for, as ast.namedTypeOf finds it: a diagnostic alone reads both (addsMember).
 	var aliasMembers as BoolList
-	export var namedType as Option with String
+	var namedType as FirstType
 	// conformedInterfaces are the interfaces named after `implements` in the module's extension headers: a program naming one
 	// reaches a module whose only link to the program is a retroactive conformance `extension T implements I`.
 	var conformedInterfaces as ast.StringList
@@ -218,7 +239,7 @@ export type LibraryScan
 		for _ in heads.heads 'modules'
 			named.push(false)
 		end 'modules'
-		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), aliasMembers: BoolList.create(0), namedType: Option.none, conformedInterfaces: ast.StringList.create(0), owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFileList.create(0)}
+		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), aliasMembers: BoolList.create(0), namedType: FirstType.undeclared, conformedInterfaces: ast.StringList.create(0), owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFileList.create(0)}
 		scan.markNeeded(ast.UnwrittenNeed.core, heads: heads)
 		return scan
 	end 'of'
@@ -312,11 +333,24 @@ export type LibraryScan
 
 	// markNeeded marks the module that need is of named, as a module that has the need depends on it.
 	function markNeeded(mutates self, need ast.UnwrittenNeed, heads LibraryHeads)
-		match heads.neededAt(need) 'needed'
-			some(k) then self.markNamed(k)
-			none then return
-		end 'needed'
+		let k = try heads.neededAt(need) otherwise return
+		self.markNamed(k)
 	end 'markNeeded'
+
+	// typeName is the name of the type that the module's scan found first (FirstType).
+	export function typeName() returns String throws Miss
+		return match namedType 'type'
+			declared(name) gives name.clone()
+			undeclared throws Miss.notFound
+		end 'type'
+	end 'typeName'
+
+	function namesType() returns bool
+		return match namedType 'type'
+			declared gives true
+			undeclared gives false
+		end 'type'
+	end 'namesType'
 
 	// addText adds what the file at path, whose text is given, declares and names, and keeps its text.
 	function addText(mutates self, path String, consumes text String, heads LibraryHeads)
@@ -377,8 +411,8 @@ export type LibraryScan
 		if nameEnd > nameAt and declaresName(text, at: line.keywordAt, endAt: line.keywordEnd) 'declares'
 			names.push(text.sliceBytes(nameAt, endPos: nameEnd).clone())
 			if line.visible then reachingNames.push(wordOf(text.sliceBytes(nameAt, endPos: nameEnd).clone(), exported: line.exported))
-			if line.visible and not namedType.isSome() and declaresWholeType(text, line: line, nameEnd: nameEnd, stop: stop) 'type'
-				namedType = Option.some(text.sliceBytes(nameAt, endPos: nameEnd).clone())
+			if line.visible and not self.namesType() and declaresWholeType(text, line: line, nameEnd: nameEnd, stop: stop) 'type'
+				namedType = FirstType.declared(text.sliceBytes(nameAt, endPos: nameEnd).clone())
 			end 'type'
 		end 'declares'
 		return false
@@ -465,10 +499,11 @@ export function scanModule(paths ast.StringList, heads LibraryHeads, memory Sour
 	var scan = LibraryScan.of(heads)
 	var walk = Walk.new()
 	for path in paths 'files'
-		match consumes memory.readText(path, walk: walk) 'read'
-			some(content) then scan.addText(path, text: content, heads: heads)
-			none then scan.readable = false
-		end 'read'
+		if let content = try memory.readText(path, walk: walk) 'read'
+			scan.addText(path, text: content, heads: heads)
+		end 'read' else 'unread'
+			scan.readable = false
+		end 'unread'
 	end 'files'
 	return scan
 end 'scanModule'

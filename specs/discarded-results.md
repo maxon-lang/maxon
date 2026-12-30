@@ -3793,22 +3793,22 @@ error E3065: <fragment>:41:2: result of 'fillsLent' is not used (use '_ = expr' 
 
 <!-- test: error.a-generic-function-that-only-reads-through-another-is-e3064-in-a-generic-body -->
 A generic function or method does the same at every type argument where it takes by `let` what names a type parameter,
-runs nothing of one and calls only such functions at one: a set's `count`, which asks its map's, an option's `isSome`,
+runs nothing of one and calls only such functions at one: a set's `count`, which asks its map's, a slot's `isSome`,
 which reads the case, an array's `slice`, which makes a view, and a function of the program that calls them.
 ```maxon
 typealias Small = int(0 to 1000)
 
 typealias Names = Set with String
 
-typealias MaybeName = Option with String
+typealias MaybeName = Slot with String
 
 typealias Texts = Array with String
 
-function isHeld(o Option with T) uses T returns bool
+function isHeld(o Slot with T) uses T returns bool
 	return o.isSome()
 end 'isHeld'
 
-function relay(s Set with E, o Option with T, ts Array with T) uses E, T where E implements Hashable and Equatable
+function relay(s Set with E, o Slot with T, ts Array with T) uses E, T where E implements Hashable and Equatable
 	_ = s.count()
 	_ = o.isSome()
 	_ = isHeld(o)
@@ -3819,10 +3819,22 @@ function main() returns ExitCode
 	relay(Names.create(), o: MaybeName.none, ts: Texts.create(0))
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'slot'
+			some(_) gives true
+			none gives false
+		end 'slot'
+	end 'isSome'
+end 'Slot'
 ```
 ```maxoncstderr
 error E3064: <fragment>:15:2: result of pure function 'Set.count' must be used
-error E3064: <fragment>:16:2: result of pure function 'Option.isSome' must be used
+error E3064: <fragment>:16:2: result of pure function 'Slot.isSome' must be used
 error E3064: <fragment>:17:2: result of pure function 'isHeld' must be used
 error E3064: <fragment>:18:2: result of pure function 'Array.slice' must be used
 ```

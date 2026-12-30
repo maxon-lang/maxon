@@ -24,7 +24,7 @@ extension Machine
 		if name.byteLength() > mostMemoryName then return failure(linuxEinval)
 		var seals = 0 if (flags and linuxMfdAllowSealing) != 0 else linuxSealSeal
 		if unexecuted then seals = linuxSealExec
-		let contents = memory.contentsMade(Option.some(seals))
+		let contents = memory.contentsMade(Seals.inMemory(seals))
 		let node = system.tree.made(FileSystem.memory, body: NodeBody.regular(contents), permissions: everyReadWriteMode if unexecuted else everyonesMode, owner: modelUserId, now: self.nowOfFiles())
 		let entry = system.tree.entryMade(Entry.make(rootEntry, name: "memfd:{name}", node: node, isNamed: false))
 		return self.treeOpened(RegularFile.of(contents), entry: entry, flags: linuxOpenReadWrite or (linuxOpenCloseOnExec if (flags and linuxMfdCloexec) != 0 else 0))
@@ -39,8 +39,8 @@ extension Machine
 	end 'memoryFileNamed'
 
 	function isMemoryFile(at OpenFileIndex) returns bool
-		let node = self.nodeOf(at)
-		return node.isSome() and system.tree.node(node.unwrap()).system == FileSystem.memory
+		let node = try self.nodeOf(at) otherwise return false
+		return system.tree.node(node).system == FileSystem.memory
 	end 'isMemoryFile'
 
 	// fallocateCall is fallocate(fd, mode, offset, length) that gives a range its storage, and the file the length of it.
@@ -64,7 +64,7 @@ extension Machine
 		if grows and self.passesFileLimit(past) then return self.tooLong()
 		if grows and memory.contentsAt(at).isSealed(linuxSealGrow) then return failure(linuxEperm)
 		// A signal that waits breaks the call off, which takes back what it gave.
-		if thread.signalPending(process.sharedPending) and system.scheduler.cutAt(1).isSome() then return failure(linuxEintr)
+		if thread.signalPending(process.sharedPending) and system.scheduler.cutAt(1).isCut() then return failure(linuxEintr)
 		if grows then memory.contentsSized(at, length: past)
 		memory.givesStorage(at, from: pageOf(offset), past: pagesOf(past))
 		self.regularChanged(file)
@@ -75,9 +75,7 @@ extension Machine
 	function sealed(mutates self, file OpenFileIndex, command Count, argument Count) returns SyscallOutcome
 		if system.files.object(system.files.objectOf(file)).kind() != ObjectKind.regularFile then return failure(linuxEinval)
 		let at = self.contentsOf(file)
-		let seals = memory.contentsAt(at).seals.clone()
-		if not seals.isSome() then return failure(linuxEinval)
-		let had = seals.unwrap()
+		let had = try memory.contentsAt(at).seals.held() otherwise return failure(linuxEinval)
 		if command == linuxFcntlGetSeals then return SyscallOutcome.returned(had)
 		if (argument and not knownSeals) != 0 then return gapOf(GapKind.unmodelled, what: "fcntl of the seals {argument:x}")
 		if (had and linuxSealSeal) != 0 then return failure(linuxEperm)

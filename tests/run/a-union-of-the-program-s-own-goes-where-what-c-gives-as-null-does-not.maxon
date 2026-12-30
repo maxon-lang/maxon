@@ -1,0 +1,113 @@
+// A method of the foreign type matches what C gave and returns a union of the program's own, which an `async` call gives, `exchange`
+// swaps and a function throws. What C gave itself is read by a closure and by the iterations of a parallel loop.
+// with: foreigners
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> async: set to one, unset
+//> exchange: set to one, then unset
+//> thrown: unset
+//> a closure: one
+//> a parallel loop: 3 3 3
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	#if os(macOS)
+		let library = "/usr/lib/libSystem.B.dylib"
+	#else
+		let library = "libc.so.6"
+	#endif
+#endif
+
+typealias Lengths = Array with Count
+
+union Setting implements Error
+	set(text String)
+	unset
+
+	function shown() returns String
+		return match self 'setting'
+			set(text) gives "set to {text}"
+			unset gives "unset"
+		end 'setting'
+	end 'shown'
+end 'Setting'
+
+foreign type Crt has library library
+	foreign function getenv(name String) returns ForeignMaybeNull with String
+
+	export function setting(mutates self, name String) returns Setting throws ForeignError
+		return match consumes try self.getenv(name) 'given'
+			value(text) gives Setting.set(text)
+			null gives Setting.unset
+		end 'given'
+	end 'setting'
+end 'Crt'
+
+let probe = "MX_FOREIGN_UNION_PROBE"
+
+let missingProbe = "MX_FOREIGN_UNION_MISSING_PROBE"
+
+function started(mutates crt Crt) throws ForeignError
+	let set = try await async crt.setting(probe)
+	let unset = try await async crt.setting(missingProbe)
+	print("async: {set.shown()}, {unset.shown()}\n")
+end 'started'
+
+function exchanged(mutates crt Crt) throws ForeignError
+	var setting = try crt.setting(probe)
+	let had = exchange(setting, value: Setting.unset)
+	print("exchange: {had.shown()}, then {setting.shown()}\n")
+end 'exchanged'
+
+function required(mutates crt Crt, name String) returns String throws Setting
+	let setting = try crt.setting(name) otherwise Setting.unset
+	match setting 'setting'
+		set(text) then return text.clone()
+		unset then throw Setting.unset
+	end 'setting'
+end 'required'
+
+function thrown(mutates crt Crt) returns String
+	return try required(crt, name: missingProbe) otherwise (setting) 'setting'
+		return setting.shown()
+	end 'setting'
+end 'thrown'
+
+function read(mutates crt Crt) throws ForeignError
+	let given = try crt.getenv(probe)
+	var lengths = Lengths from [0, 0, 0]
+	parallel length in lengths 'lengths'
+		match given 'given'
+			value(text) then length = text.byteLength()
+			null then length = 0
+		end 'given'
+	end 'lengths'
+	let text = function() gives match given 'given'
+		value(text) gives text.clone()
+		null gives "null"
+	end 'given'
+	print("a closure: {text()}\na parallel loop:")
+	for length in lengths 'shown'
+		print(" {length}")
+	end 'shown'
+	print("\n")
+end 'read'
+
+// all reads the texts that the environment has under two names, one set and one not.
+function all(mutates crt Crt) throws ForeignError
+	try started(crt)
+	try exchanged(crt)
+	print("thrown: {thrown(crt)}\n")
+	try read(crt)
+end 'all'
+
+function main() returns ExitCode
+	try Process.setEnvironmentVariable(probe, value: "one") otherwise panic("a variable was not set")
+	var crt = try Crt.open() otherwise panic("a worker did not start")
+	try all(crt) otherwise (e) 'failed'
+		print("{callText(e)}\n")
+	end 'failed'
+	crt.close()
+	return 0
+end 'main'

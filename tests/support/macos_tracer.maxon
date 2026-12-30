@@ -246,7 +246,10 @@
 	function stoppedByAttach(mutates tracer Tracer, pid Pid)
 		let answer = try tracer.ptrace(attachRequest, process: numberOf(pid), address: 0, data: 0) otherwise -1
 		if answer != 0 then panic("ptrace refused the attach")
-		if not stoppedBy(tracer, pid: pid).isSome() then panic("the process {pid} ended before the attach stopped it")
+		match stoppedBy(tracer, pid: pid) 'seen'
+			ended then panic("the process {pid} ended before the attach stopped it")
+			stoppedAt(_) then break
+		end 'seen'
 		taken(tracer, pid: pid)
 	end 'stoppedByAttach'
 
@@ -259,10 +262,13 @@
 	// endKept has a process end under its tracer, which passes its signals on until it has and leaves its end in the system.
 	export function endKept(mutates tracer Tracer, pid Pid)
 		while true 'signals'
-			let signal = stoppedBy(tracer, pid: pid)
-			if not signal.isSome() then return
+			var signal as CInt
+			match stoppedBy(tracer, pid: pid) 'seen'
+				ended then return
+				stoppedAt(at) then signal = at
+			end 'seen'
 			taken(tracer, pid: pid)
-			asked(tracer, request: continueRequest, pid: pid, signal: signal.unwrap())
+			asked(tracer, request: continueRequest, pid: pid, signal: signal)
 		end 'signals'
 	end 'endKept'
 
@@ -284,14 +290,20 @@
 		if (try tracer.kill(numberOf(pid), signal: signal) otherwise -1) != 0 then panic("the process was not sent the signal {signal}")
 	end 'sent'
 
-	// stoppedBy is the signal at whose stop the child stands, or none once it has ended, which stays in the system.
-	function stoppedBy(mutates tracer Tracer, pid Pid) returns Option with CInt
+	// ChildSeen is what the system says of a child of the tracer's: the signal at whose stop it stands, or that it has ended, which stays
+	// in the system.
+	union ChildSeen
+		ended
+		stoppedAt(signal CInt)
+	end 'ChildSeen'
+
+	function stoppedBy(mutates tracer Tracer, pid Pid) returns ChildSeen
 		var info as ChildInfo
 		let answer = try tracer.waitid(onePid, id: pid as CUint32, info: info, options: endsAndStopsLeft) otherwise (e) 'failed'
 			panic("the tracer's wait for the child failed: {callText(e)}")
 		end 'failed'
 		if answer != 0 then panic("the tracer's wait for the child failed")
-		if info.code == codeExited or info.code == codeKilled or info.code == codeDumped then return Option.none
-		return Option.some(info.status)
+		if info.code == codeExited or info.code == codeKilled or info.code == codeDumped then return ChildSeen.ended
+		return ChildSeen.stoppedAt(info.status)
 	end 'stoppedBy'
 #endif

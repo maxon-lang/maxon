@@ -3,21 +3,17 @@
 // function the thread starts in (ir.waitName) with the instance of its service. The walk goes by what each thread's park
 // recorded, its reason and its subject, as the runtime's does, never by scanning the promises for waiters.
 
-// utf8ContinuationFirst and utf8ContinuationEnd bound the bytes that continue a character of UTF-8, which a cut name never
-// begins with.
-let utf8ContinuationFirst = 128 as Byte
-
-let utf8ContinuationEnd = 192 as Byte
-
 // cutName is name as the report gives it: whole, or its first waitNameBytes bytes, ended at a character, and the cut mark.
 function cutName(name String) returns String
 	if name.byteLength() <= ir.waitNameBytes then return name.clone()
-	var kept = ir.waitNameBytes
-	while kept > 0 and name.byteAt(kept) >= utf8ContinuationFirst and name.byteAt(kept) < utf8ContinuationEnd 'character'
-		kept = kept - 1
-	end 'character'
-	return "{name.sliceBytes(0 as Count, endPos: kept)}{ir.waitCutMark}"
+	return "{table.utf8Prefix(name, most: ir.waitNameBytes)}{ir.waitCutMark}"
 end 'cutName'
+
+// Where a promise leads the walk of a wait chain on to.
+union Leads
+	nowhere
+	toThread(t Count)
+end 'Leads'
 
 // WaitChain is the wait-for chain as a walk names it: the clause of each parked thread it reached, in the order it reached
 // them, the threads it has seen, those on the path from the thread it started at, a return to which is a cycle, and the
@@ -81,8 +77,11 @@ type WaitChain
 		var text = ""
 		for i in 0 upto rows.count() 'rows'
 			let row = rows.get(i)
-			let reach = self.reachOf(vm, row: row)
-			pushReach(reach, next: next)
+			var reach = Leads.nowhere
+			if let held = try self.reachOf(vm, row: row) 'led'
+				reach = Leads.toThread(held)
+				next.push(held)
+			end 'led'
 			if i >= ir.waitMostTargets then continue 'rows'
 			let target = self.targetText(vm, row: row, reach: reach)
 			text = target if text == "" else "{text}{ir.waitTargetSeparator}{target}"
@@ -94,19 +93,19 @@ type WaitChain
 		return text
 	end 'targetsText'
 
-	// reachOf is the thread the promise at row leads the walk on to: the coroutine that finishes it, or the thread that holds
-	// the service whose message or end finishes it, or none where nothing holds that service.
-	function reachOf(vm Vm, row Count) returns Option with Count
+	// reachOf is the thread that the promise at row leads the walk on to: the coroutine that finishes it, or the thread that
+	// holds the service whose message or end finishes it. It throws where nothing holds that service.
+	function reachOf(vm Vm, row Count) returns Count throws Miss
 		let t = vm.promises.threadAt(row)
-		if t != 0 then return Option.some(t)
+		if t != 0 then return t
 		let running = vm.h.sharedAt(vm.h.oDataAt(awaitedService(vm, row: row))).running
-		if running == 0 then return Option.none
-		return Option.some(behaviourThread(vm, b: running))
+		if running == 0 then throw Miss.notFound
+		return behaviourThread(vm, b: running)
 	end 'reachOf'
 
 	// targetText names the promise at row, a parked thread waits for: the coroutine that finishes it, the stop of a service, or
 	// the reply of a message, with what holds the service.
-	function targetText(mutates self, vm Vm, row Count, reach Option with Count) returns String
+	function targetText(mutates self, vm Vm, row Count, reach Leads) returns String
 		let t = vm.promises.threadAt(row)
 		if t != 0 'coroutine'
 			let name = self.threadName(vm, t: t)
@@ -125,7 +124,7 @@ type WaitChain
 
 	// holderSuffix is what holds service svc, which the thread waits for the message of, or the stop of where sameBody is not
 	// the message's own: the behaviour that runs, or the one kept muted, or nothing, which ends the chain there.
-	function holderSuffix(mutates self, vm Vm, svc Count, reach Option with Count, sameBody bool) returns String
+	function holderSuffix(mutates self, vm Vm, svc Count, reach Leads, sameBody bool) returns String
 		let at = vm.h.oDataAt(svc)
 		let running = vm.h.sharedAt(at).running
 		if running == 0 'free'
@@ -138,10 +137,10 @@ type WaitChain
 	end 'holderSuffix'
 
 	// cycleMark says where the walk returns to a thread on its path.
-	function cycleMark(reach Option with Count) returns String
+	function cycleMark(reach Leads) returns String
 		return match reach 'reach'
-			some(held) gives ir.waitCycleMark if path.contains(held) else ""
-			none gives ""
+			toThread(held) gives ir.waitCycleMark if path.contains(held) else ""
+			nowhere gives ""
 		end 'reach'
 	end 'cycleMark'
 
@@ -198,14 +197,6 @@ function typeNameOf(vm Vm, svc Count) returns String
 	if text == 0 or vm.h.oKindAt(text) != kindString then panic("interp: the datum of a service's type holds no name")
 	return vm.h.textAt(vm.h.oDataAt(text)).clone()
 end 'typeNameOf'
-
-// pushReach puts the thread a target leads on to, if there is one, in next.
-function pushReach(reach Option with Count, mutates next project.CountList)
-	match reach 'reach'
-		some(held) then next.push(held)
-		none then return
-	end 'reach'
-end 'pushReach'
 
 // promiseRows are the promises parked thread t waits on, which its park's subject names: the awaited promise of an await and a
 // drop, the promises of an awaitAny's array in its order, and the workers of a loop that have not finished.

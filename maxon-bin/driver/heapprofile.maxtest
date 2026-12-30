@@ -57,10 +57,7 @@ function heapProfileOf(exe String, reader mxdbg.MxdbgReader) returns mxdbg.Mxhea
 	let path = try FilePath.from(file) otherwise panic("heap profile: {file} is not a path")
 	if not File.exists(path.clone()) then panic("heap profile: the run wrote no {file}")
 	let image = try File.readBinary(path) otherwise panic("heap profile: cannot read {file}")
-	let layout = match consumes mxdbg.MxheapLayout.read(reader) 'layout'
-		some(l) gives l
-		none gives panic("heap profile: the sidecar holds no .mxheap layout")
-	end 'layout'
+	let layout = try mxdbg.MxheapLayout.read(reader) otherwise panic("heap profile: the sidecar holds no .mxheap layout")
 	return try mxdbg.MxheapData.parse(image, layout: layout) otherwise (e) 'refused'
 		panic("heap profile: {file} is refused: {e.text()}")
 	end 'refused'
@@ -191,9 +188,9 @@ test 'a build given --heap-profile compiles and links for every other target, it
 		var made = TestDirectory.make("heap-profile", of: "targets")
 		let built = heapProfiledBuild(made, source: "{cellsSource}{scheduledMain}", profiles: true, target: target)
 		made.ended()
-		match consumes mxdbg.MxheapLayout.read(built.reader) 'layout'
-			some(_) then continue 'targets'
-			none then panic("heap profile: the sidecar of a build for {target.name()} holds no .mxheap layout")
-		end 'layout'
+		let layout = try mxdbg.MxheapLayout.read(built.reader) otherwise panic("heap profile: the sidecar of a build for {target.name()} holds no .mxheap layout")
+		if let data = try mxdbg.MxheapData.parse(ByteArray.create(0), layout: layout) 'empty'
+			panic("heap profile: an empty file for {target.name()} gives a profile at rate {data.rate}")
+		end 'empty'
 	end 'targets'
 end 'a build given --heap-profile compiles and links for every other target, its sidecar holding the .mxheap layout'

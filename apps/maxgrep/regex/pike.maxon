@@ -27,6 +27,18 @@ typealias Steps = Array with Step
 // unset is the value of a slot whose group took no part in the match.
 export let unset = u64.max as Count
 
+union Candidate
+	searching
+	matched(slots Counts)
+
+	function hasMatch() returns bool
+		return match self 'state'
+			searching gives false
+			matched gives true
+		end 'state'
+	end 'hasMatch'
+end 'Candidate'
+
 type Pike
 	var program as frozen with Program
 	var slotCount as Count
@@ -69,22 +81,21 @@ type Pike
 		end 'state'
 	end 'entered'
 
-	// find is the slots of the match that the pattern prefers, which starts at from, or at or after it where anywhere, and ends by to:
-	// none where there is none. The first two slots are the match's own.
-	function find(mutates self, bytes ByteArray, from Count, to Count, anywhere bool) returns Option with Counts
+	// find is the slots of the match that the pattern prefers, which starts at from, or at or after it where anywhere, and ends by to.
+	// The first two slots are the match's own.
+	function find(mutates self, bytes ByteArray, from Count, to Count, anywhere bool) returns Counts throws Miss
 		var now = Threads.empty()
 		var next = Threads.empty()
-		var best as Option with Counts
-		best = Option.none
+		var best = Candidate.searching
 		var at = from
 		while true 'places'
-			if not best.isSome() and (anywhere or at == from) 'start'
+			if not best.hasMatch() and (anywhere or at == from) 'start'
 				if now.states.isEmpty() then closure = try closure + 1 otherwise panic("Pike.find: a count of closures")
 				var fresh = Counts.filled(slotCount, value: unset)
 				try fresh.set(0, value: at) otherwise panic("Pike.find: the match's own slots")
 				self.follow(now, state: program.start, slots: fresh, bytes: bytes, at: at)
 			end 'start'
-			if now.states.isEmpty() and (best.isSome() or not anywhere) then break 'places'
+			if now.states.isEmpty() and (best.hasMatch() or not anywhere) then break 'places'
 			closure = try closure + 1 otherwise panic("Pike.find: a count of closures")
 			next.clear()
 			let byte = try bytes.get(at) otherwise 0
@@ -93,7 +104,7 @@ type Pike
 				var slots = (try now.slots.slice(first, endIndex: try first + slotCount otherwise first) otherwise panic("Pike.find: a thread's slots")).toArray()
 				if program.isFound(state) 'found'
 					try slots.set(1, value: at) otherwise panic("Pike.find: the match's own slots")
-					best = Option.some(slots)
+					best = Candidate.matched(slots)
 					break 'threads'
 				end 'found'
 				if at >= to then continue 'threads'
@@ -105,7 +116,10 @@ type Pike
 			(now, next) = (next, now)
 			at = past(at, by: 1)
 		end 'places'
-		return best
+		return match consumes best 'result'
+			matched(places) gives places
+			searching throws Miss.notFound
+		end 'result'
 	end 'find'
 end 'Pike'
 

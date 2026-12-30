@@ -15,11 +15,22 @@ typealias RelayArrivals = Array with Promise with RelayArrival
 
 typealias RelayChildren = Array with RelayChild
 
-typealias HeldTool = Option with toolchild.ToolChild
+union HeldTool
+	away
+	ready(tool toolchild.ToolChild)
+end 'HeldTool'
 
-typealias NamedProcess = Option with ProcessIdentity
+union NamedProcess
+	unwatched
+	watching(process ProcessIdentity)
 
-typealias Position = Option with ElementIndex
+	function isWatching() returns bool
+		return match self 'state'
+			unwatched gives false
+			watching gives true
+		end 'state'
+	end 'isWatching'
+end 'NamedProcess'
 
 union ChildRead
 	framed(body String)
@@ -109,12 +120,11 @@ function arrivalAfter(pauseMs DurationMs, consumes arrival RelayArrival) returns
 	return arrival
 end 'arrivalAfter'
 
-// processOf names the child's process, none where the system does not open it.
-function processOf(tool toolchild.ToolChild) returns NamedProcess
-	let opened = try tool.process.openProcess() otherwise return NamedProcess.none
+function processOf(tool toolchild.ToolChild) returns ProcessIdentity throws Miss
+	let opened = try tool.process.openProcess() otherwise throw Miss.notFound
 	let identity = opened.identity()
 	opened.close()
-	return NamedProcess.some(identity)
+	return identity
 end 'processOf'
 
 function killProcess(identity ProcessIdentity)
@@ -150,32 +160,29 @@ type RelayChild
 		arrivals.push(async readChildErrors(stderr, generation: generation))
 		var child = RelayChild.of(generation)
 		child.watch(owned, arrivals: arrivals)
-		child.idle = HeldTool.some(owned)
+		child.idle = HeldTool.ready(owned)
 		return child
 	end 'started'
 
 	// of is the record of a child whose tool is not taken in yet.
 	static function of(generation Generation) returns RelayChild
-		return Self{generation: generation, idle: HeldTool.none, identity: NamedProcess.none, isKilled: false, stdoutOpen: true, stderrOpen: true, stderr: CappedRetention.create(StderrRetentionBytes), marks: table.OpenWork.new(), saidAt: Clock.nowMs(), outbox: StringArray.create(0), stage: ChildEnding.none}
+		return Self{generation: generation, idle: HeldTool.away, identity: NamedProcess.unwatched, isKilled: false, stdoutOpen: true, stderrOpen: true, stderr: CappedRetention.create(StderrRetentionBytes), marks: table.OpenWork.new(), saidAt: Clock.nowMs(), outbox: StringArray.create(0), stage: ChildEnding.none}
 	end 'of'
 
 	// watch names the process of tool, which kills it where it is stuck, and awaits its exit. The system may refuse to open a process,
 	// so each write tries again until it does; the end of its output tells of its end until then.
 	function watch(mutates self, tool toolchild.ToolChild, mutates arrivals RelayArrivals)
-		if self.identity.isSome() then return
-		let named = processOf(tool)
-		match named 'watched'
-			some(watched) then arrivals.push(async childExitArrival(watched.clone(), generation: self.generation))
-			none then return
-		end 'watched'
-		self.identity = named
+		if self.identity.isWatching() then return
+		let named = try processOf(tool) otherwise return
+		arrivals.push(async childExitArrival(named.clone(), generation: self.generation))
+		self.identity = NamedProcess.watching(named)
 	end 'watch'
 
 	// errorsRead keeps what a read of its error output gave.
 	function errorsRead(mutates self, consumes read toolchild.ErrorPiece) returns ErrorsAfter
 		self.said()
 		match consumes read 'read'
-			line(text) then self.keeps(self.marks.take(text))
+			line(text) then self.tookErrorLine(text)
 			part(bytes) then toolchild.keepPart(self.stderr, part: self.marks.takePart(bytes))
 			ended then return self.errorsOver(ErrorsAfter.ended)
 			unreadable(reason) then return self.errorsOver(ErrorsAfter.unreadable(reason))
@@ -183,12 +190,11 @@ type RelayChild
 		return ErrorsAfter.goesOn
 	end 'errorsRead'
 
-	function keeps(mutates self, left Option with String)
-		match left 'left'
-			some(text) then self.stderr.keep(text)
-			none then return
-		end 'left'
-	end 'keeps'
+	// tookErrorLine keeps what the marks leave of a line.
+	function tookErrorLine(mutates self, text String)
+		let left = try self.marks.take(text) otherwise return
+		self.stderr.keep(left)
+	end 'tookErrorLine'
 
 	// said takes in that the child wrote something.
 	function said(mutates self)
@@ -197,7 +203,9 @@ type RelayChild
 
 	function errorsOver(mutates self, consumes how ErrorsAfter) returns ErrorsAfter
 		self.stderrOpen = false
-		self.keeps(self.marks.leftOver())
+		if let left = try self.marks.leftOver() 'over'
+			self.stderr.keep(left)
+		end 'over'
 		return how
 	end 'errorsOver'
 
@@ -210,9 +218,9 @@ type RelayChild
 
 	function writeOutbox(mutates self, mutates arrivals RelayArrivals)
 		if self.outbox.isEmpty() then return
-		match consumes exchange(self.idle, value: HeldTool.none) 'tool'
-			some(tool) then self.writeBy(tool, arrivals: arrivals)
-			none then return
+		match consumes exchange(self.idle, value: HeldTool.away) 'tool'
+			ready(tool) then self.writeBy(tool, arrivals: arrivals)
+			away then return
 		end 'tool'
 	end 'writeOutbox'
 
@@ -232,7 +240,7 @@ type RelayChild
 	end 'wrote'
 
 	function takeBack(mutates self, consumes tool toolchild.ToolChild, mutates arrivals RelayArrivals)
-		self.idle = HeldTool.some(tool)
+		self.idle = HeldTool.ready(tool)
 		self.writeOutbox(arrivals)
 	end 'takeBack'
 
@@ -245,9 +253,9 @@ type RelayChild
 	function end(mutates self, mutates arrivals RelayArrivals)
 		if self.ends() then return
 		self.outbox = StringArray.create(0)
-		match consumes exchange(self.idle, value: HeldTool.none) 'tool'
-			some(tool) then self.beginEnd(tool, arrivals: arrivals)
-			none then self.endAfterTheWrite(arrivals)
+		match consumes exchange(self.idle, value: HeldTool.away) 'tool'
+			ready(tool) then self.beginEnd(tool, arrivals: arrivals)
+			away then self.endAfterTheWrite(arrivals)
 		end 'tool'
 	end 'end'
 
@@ -269,8 +277,8 @@ type RelayChild
 
 	function kill(mutates self)
 		match self.identity 'process'
-			some(process) then killProcess(process)
-			none then return
+			watching(process) then killProcess(process)
+			unwatched then return
 		end 'process'
 		self.isKilled = true
 	end 'kill'
@@ -282,7 +290,7 @@ type RelayChild
 	end 'endHung'
 
 	function ended(mutates self, consumes tool toolchild.ToolChild, consumes ending toolchild.ChildEnd)
-		self.idle = HeldTool.some(tool)
+		self.idle = HeldTool.ready(tool)
 		self.stage = ChildEnding.over(ending)
 	end 'ended'
 
@@ -305,21 +313,25 @@ type RelayChild
 		end 'ending'
 	end 'isOver'
 
+	function isDrained() returns bool
+		return not self.stdoutOpen and not self.stderrOpen and self.isOver()
+	end 'isDrained'
+
 	// over is how the child ended, once it has and all it wrote was read.
-	function over() returns Option with toolchild.ChildEnd
-		if self.stdoutOpen or self.stderrOpen then return Option.none
+	function over() returns toolchild.ChildEnd throws Miss
+		if not self.isDrained() then throw Miss.notFound
 		return match self.stage 'ending'
-			over(ending) gives Option.some(ending.clone())
+			over(ending) gives ending.clone()
 			none or
 			followsTheWrite or
-			underWay gives Option.none
+			underWay panic("RelayChild.over: a drained child has no exit status")
 		end 'ending'
 	end 'over'
 
 	function release(mutates self)
-		match consumes exchange(self.idle, value: HeldTool.none) 'tool'
-			some(tool) then releaseTool(tool)
-			none then return
+		match consumes exchange(self.idle, value: HeldTool.away) 'tool'
+			ready(tool) then releaseTool(tool)
+			away then return
 		end 'tool'
 	end 'release'
 end 'RelayChild'

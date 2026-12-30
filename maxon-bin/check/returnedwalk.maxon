@@ -179,7 +179,7 @@ function followValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		followLocal(o, p: p, ms: ms, e: e, path: path, asked: Asked.place, site: site, walk: walk)
 		return
 	end 'named'
-	let lasts = outlivesStatement(o, p: p, ms: ms, e: e) if walk.law.borrowedAt.isSome() else isStaticString(ms, e: e)
+	let lasts = outlivesStatement(o, p: p, ms: ms, e: e) if walk.law.borrowedAt.isBorrows() else isStaticString(ms, e: e)
 	if not lasts 'made'
 		meetMadeValue(o, p: p, site: site, fallback: fallback, walk: walk)
 	end 'made' else if not walk.judges 'noted'
@@ -207,9 +207,8 @@ function followItself(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let root = o.c.typing.localAt(path.root as Count).clone()
 	let outside = root.isParam or root.isSelf or root.isCapture
 	if walk.judges and asked == Asked.borrows and not outside 'held'
-		let held = heldBy(o, local: path.root, kind: HeldKind.ofType)
-		if held.isSome() 'holder'
-			followFound(o, p: p, ms: ms, e: e, found: held.unwrap(), site: site, walk: walk)
+		if let held = try heldBy(o, local: path.root, kind: HeldKind.ofType) 'holder'
+			followFound(o, p: p, ms: ms, e: e, found: held, site: site, walk: walk)
 			return
 		end 'holder'
 	end 'held'
@@ -412,11 +411,12 @@ function followAwaited(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		followMadeByCall(o, p: p, ms: ms, e: call, site: site, walk: walk)
 		return
 	end 'started'
-	let outcome = promisedOutcome(o, ms: ms, promise: promise)
-	if walk.judges and outcome.isSome() 'bound'
-		followFound(o, p: p, ms: ms, e: e, found: outcome.unwrap(), site: site, walk: walk)
-		return
-	end 'bound'
+	if walk.judges 'judged'
+		if let outcome = try promisedOutcome(o, ms: ms, promise: promise) 'bound'
+			followFound(o, p: p, ms: ms, e: e, found: outcome, site: site, walk: walk)
+			return
+		end 'bound'
+	end 'judged'
 	walk.found.apart = true
 	meetMadeValue(o, p: p, site: site, fallback: false, walk: walk)
 end 'followAwaited'
@@ -462,13 +462,13 @@ end 'meetMade'
 // meetMadeValue is meetMade of the value that the walk has come to: the one returned, or past a local, what the local stands
 // for or what the try of that falls back to.
 function meetMadeValue(mutates o Ownership, p ast.Project, site diag.U32, fallback bool, mutates walk ReturnedWalk)
-	if walk.law.via.isSome() and fallback and not walk.law.borrowedAt.isSome() 'fallsBack'
+	if walk.law.via.isThrough() and fallback and not walk.law.borrowedAt.isBorrows() 'fallsBack'
 		meetMade(o, p: p, site: site, what: "what its 'try' falls back to", advice: "leave on a failure, as 'otherwise panic(..)' does, or fall back to a parameter, or a field or an element of one", walk: walk)
 		return
 	end 'fallsBack'
 	let what = match walk.law.via 'via'
-		some(met) gives met.first.value()
-		none gives "this"
+		through(met) gives met.first.value()
+		direct gives "this"
 	end 'via'
 	meetMade(o, p: p, site: site, what: what, advice: walk.law.placeToReturn(), walk: walk)
 end 'meetMadeValue'

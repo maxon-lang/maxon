@@ -544,12 +544,12 @@ function gitRun(dir String, args StringArray)
 end 'gitRun'
 
 // figureOfHead is the figure of a build of the checkout at dir, to be recorded of its HEAD.
-function figureOfHead(dir String) returns Option with Figure
+function figureOfHead(dir String) returns Figure
 	let subject = selfcompile.Subject.headInputs([seedPinFile.clone()])
 	let recording = try selfcompile.Recording.begin(dir, subject: subject) otherwise panic("the recording does not begin")
 	match consumes recording 'recording'
-		some(taking) then return Option.some(Figure.make(taking, sample: selfcompile.Sample.make(6000)))
-		none then panic("the checkout holds its HEAD and nothing is to be recorded")
+		started(taking) then return Figure.make(taking, sample: selfcompile.Sample.make(6000))
+		skipped then panic("the checkout holds its HEAD and nothing is to be recorded")
 	end 'recording'
 end 'figureOfHead'
 
@@ -560,12 +560,12 @@ test 'a figure that cannot be written fails the build and leaves the compiler wi
 	try sys.writeText(table, text: "no row\n") otherwise panic("the table was not written")
 	let stampPath = try sys.pathOf(FilePath.joinedSpelling(dir, name: compilerStampPath())) otherwise panic("no path of the stamp")
 	var refusal = ""
-	try stampBuilt(dir, stamp: "a stamp", figure: figureOfHead(dir)) otherwise (error) 'refused'
+	try stampBuilt(dir, stamp: "a stamp", figure: Measurement.timed(figureOfHead(dir))) otherwise (error) 'refused'
 		refusal = error.text()
 	end 'refused'
 	let stamped = File.exists(stampPath)
 	sys.remove(table)
-	try stampBuilt(dir, stamp: "a stamp", figure: figureOfHead(dir)) otherwise (error) 'failed'
+	try stampBuilt(dir, stamp: "a stamp", figure: Measurement.timed(figureOfHead(dir))) otherwise (error) 'failed'
 		panic("the build that can record its figure failed: {error.text()}")
 	end 'failed'
 	let stampedAfter = File.exists(stampPath)
@@ -624,21 +624,26 @@ function checkoutWithLongPaths(setting String) returns String
 	return root
 end 'checkoutWithLongPaths'
 
-// wholeRefusal is what requireWholeCheckout says of the checkout, none where it takes it.
-function wholeRefusal(root String) returns Option with String
+function checkoutRefusal(root String) returns String
 	try requireWholeCheckout(root) otherwise (error) 'refused'
-		return Option.some(error.text())
+		return error.text()
 	end 'refused'
-	return Option.none
-end 'wholeRefusal'
+	panic("the checkout was taken")
+end 'checkoutRefusal'
+
+function expectWhole(root String, what String)
+	try requireWholeCheckout(root) otherwise (error) 'refused'
+		sys.removeTree(root)
+		panic("{what}: {error.text()}")
+	end 'refused'
+	sys.removeTree(root)
+end 'expectWhole'
 
 test 'a checkout from which git left files out without core.longpaths is refused, naming the setting and the file'
 	let root = checkoutWithLongPaths("false")
 	sys.remove(FilePath.joinedSpelling(root, name: leftOutFile))
-	let refusal = wholeRefusal(root)
+	let told = checkoutRefusal(root)
 	sys.removeTree(root)
-	if not refusal.isSome() then panic("the checkout was taken")
-	let told = refusal.unwrap()
 	for part in ["core.longpaths", leftOutFile, "1 tracked file", "git config core.longpaths true", "git checkout --pathspec-from-file=-"] 'parts'
 		if not told.contains(part) then panic("the refusal does not say {part}: \"{told}\"")
 	end 'parts'
@@ -647,13 +652,9 @@ end 'a checkout from which git left files out without core.longpaths is refused,
 test 'a checkout is taken where git lists no file as deleted, whatever core.longpaths says, and where the setting is true'
 	for setting in ["", "false", "true"] 'whole'
 		let root = checkoutWithLongPaths(setting)
-		let refusal = wholeRefusal(root)
-		sys.removeTree(root)
-		if refusal.isSome() then panic("a whole checkout with core.longpaths \"{setting}\" was refused: {refusal.unwrap()}")
+		expectWhole(root, what: "a whole checkout with core.longpaths \"{setting}\" was refused")
 	end 'whole'
 	let root = checkoutWithLongPaths("true")
 	sys.remove(FilePath.joinedSpelling(root, name: leftOutFile))
-	let refusal = wholeRefusal(root)
-	sys.removeTree(root)
-	if refusal.isSome() then panic("a checkout whose setting is true was refused for a file deleted by hand: {refusal.unwrap()}")
+	expectWhole(root, what: "a checkout whose setting is true was refused for a file deleted by hand")
 end 'a checkout is taken where git lists no file as deleted, whatever core.longpaths says, and where the setting is true'

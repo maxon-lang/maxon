@@ -23,11 +23,11 @@ function comparisonSpelling(comparison Comparison) returns String
 	end 'comparison'
 end 'comparisonSpelling'
 
-function comparisonNamed(word String) returns Option with Comparison
+function comparisonNamed(word String) returns Comparison throws Miss
 	for comparison in Comparison.allCases 'comparisons'
-		if comparisonSpelling(comparison) == word then return Option.some(comparison)
+		if comparisonSpelling(comparison) == word then return comparison
 	end 'comparisons'
-	return Option.none
+	throw Miss.notFound
 end 'comparisonNamed'
 
 // Order is where a value stands against a literal.
@@ -89,42 +89,52 @@ end 'BreakCondition'
 // ifWord parts a break target from its condition.
 let ifWord = " if "
 
-// splitCondition is a break argument's target and the text of its condition, the argument itself and none where it has no
-// `if`. The split is at the last `if`, as a condition never holds one and a target's path may. A trailing `if` with nothing
+// splitCondition is a break argument's target and the text of its condition, the argument itself and unwritten where it
+// has no `if`. The split is at the last `if`, as a condition never holds one and a target's path may. A trailing `if` with nothing
 // after it is a condition that writes nothing, which parseCondition refuses.
 function splitCondition(argument String) returns BreakArgument
 	let padded = "{argument} "
-	let at = try padded.findLast(ifWord) otherwise return BreakArgument.make(argument.clone(), condition: Option.none)
+	let at = try padded.findLast(ifWord) otherwise return BreakArgument.make(argument.clone(), condition: ConditionText.unwritten)
 	let start = at.bytePos() as Count
 	let target = table.blankTrimmed(padded.sliceBytes(0, endPos: start), fromStart: true, fromEnd: true).clone()
 	let condition = table.blankTrimmed(padded.sliceBytes(try start + ifWord.byteLength() otherwise panic("debugger: an `if` past the end of its argument"), endPos: padded.byteLength()), fromStart: true, fromEnd: true).clone()
-	return BreakArgument.make(target, condition: Option.some(condition))
+	return BreakArgument.make(target, condition: ConditionText.written(condition))
 end 'splitCondition'
+
+// ConditionText is what a break argument writes after `if`.
+union ConditionText
+	unwritten
+	written(text String)
+
+	function isWritten() returns bool
+		return match self 'condition'
+			unwritten gives false
+			written(_) gives true
+		end 'condition'
+	end 'isWritten'
+end 'ConditionText'
 
 // BreakArgument is what `break` writes after its word: a target, and the text of a condition after `if`.
 type BreakArgument
 	var target as String
-	var condition as Option with String
+	var condition as ConditionText
 
-	static function make(consumes target String, consumes condition Option with String) returns BreakArgument
+	static function make(consumes target String, consumes condition ConditionText) returns BreakArgument
 		return BreakArgument{target: target, condition: condition}
 	end 'make'
 end 'BreakArgument'
 
-// parseCondition is the condition a text writes, `<path> <op> <literal>` separated by blanks, or none where it writes none.
-export function parseCondition(text String) returns Option with BreakCondition
+// parseCondition is the condition a text writes, `<path> <op> <literal>` separated by blanks.
+export function parseCondition(text String) returns BreakCondition throws Miss
 	let trimmed = table.blankTrimmed(text, fromStart: true, fromEnd: true)
 	let pathEnd = lengthBefore(trimmed, byte: spaceByte)
 	let rest = table.blankTrimmed(trimmed.sliceBytes(pathEnd, endPos: trimmed.byteLength()), fromStart: true, fromEnd: true)
 	let opEnd = lengthBefore(rest, byte: spaceByte)
 	let spelled = table.blankTrimmed(rest.sliceBytes(opEnd, endPos: rest.byteLength()), fromStart: true, fromEnd: true)
-	if pathEnd == 0 or spelled == "" then return Option.none
-	let comparison = comparisonNamed(rest.sliceBytes(0, endPos: opEnd))
-	if not comparison.isSome() then return Option.none
-	return match consumes parseLiteral(spelled) 'literal'
-		some(literal) gives Option.some(BreakCondition.make(trimmed.sliceBytes(0, endPos: pathEnd).clone(), comparison: comparison.unwrap(), literal: literal, spelled: spelled.clone()))
-		none gives Option.none
-	end 'literal'
+	if pathEnd == 0 or spelled == "" then throw Miss.notFound
+	let comparison = try comparisonNamed(rest.sliceBytes(0, endPos: opEnd))
+	let literal = try parseLiteral(spelled)
+	return BreakCondition.make(trimmed.sliceBytes(0, endPos: pathEnd).clone(), comparison: comparison, literal: literal, spelled: spelled.clone())
 end 'parseCondition'
 
 // conditionShapeText says what a condition is written as, for the refusal of one that is not.
@@ -142,49 +152,46 @@ let apostropheByte = 39 as Byte
 
 let binaryRadix = 2 as Count
 
-// parseLiteral is the literal a spelling writes, or none.
-function parseLiteral(spelled String) returns Option with Literal
-	if spelled == "true" or spelled == "false" then return Option.some(Literal.truth(spelled == "true"))
-	if spelled.byteAt(0) == apostropheByte then return characterLiteral(spelled)
+// parseLiteral is the literal a spelling writes.
+function parseLiteral(spelled String) returns Literal throws Miss
+	if spelled == "true" or spelled == "false" then return Literal.truth(spelled == "true")
+	if spelled.byteAt(0) == apostropheByte then return try characterLiteral(spelled)
 	let negative = spelled.byteAt(0) == minusByte
 	let digits = spelled.sliceBytes(1 if negative else 0, endPos: spelled.byteLength())
-	let magnitude = parseInteger(digits)
-	if not magnitude.isSome() then return Option.none
-	return Option.some(Literal.integer(negative, magnitude: magnitude.unwrap()))
+	return Literal.integer(negative, magnitude: try parseInteger(digits))
 end 'parseLiteral'
 
-// parseInteger is a decimal, 0x-prefixed hexadecimal or 0b-prefixed binary number up to u64.max, or none.
-function parseInteger(spelled String) returns Option with Count
-	if spelled.startsWith("0b") then return digitsValue(spelled, from: 2, radix: binaryRadix)
-	return parseNumber(spelled)
+// parseInteger is a decimal, 0x-prefixed hexadecimal or 0b-prefixed binary number up to u64.max.
+function parseInteger(spelled String) returns Count throws Miss
+	if spelled.startsWith("0b") then return try digitsValue(spelled, from: 2, radix: binaryRadix)
+	return try parseNumber(spelled)
 end 'parseInteger'
 
 // characterLiteral is the character between the quotes of a spelling: one code point, or a backslash and the letter of an
 // escape (escapedByte).
-function characterLiteral(spelled String) returns Option with Literal
+function characterLiteral(spelled String) returns Literal throws Miss
 	let n = spelled.byteLength()
-	if n < 3 or spelled.byteAt(n - 1) != apostropheByte then return Option.none
+	if n < 3 or spelled.byteAt(n - 1) != apostropheByte then throw Miss.notFound
 	let inner = spelled.sliceBytes(1, endPos: n - 1)
 	if inner.byteAt(0) == backslashByte 'escape'
-		let escaped = escapedByte(inner.byteAt(1))
-		if inner.byteLength() != 2 or not escaped.isSome() then return Option.none
+		if inner.byteLength() != 2 then throw Miss.notFound
 		var bytes = ByteArray.create(0)
-		bytes.push(escaped.unwrap())
-		return Option.some(Literal.character(String.from(bytes)))
+		bytes.push(try escapedByte(inner.byteAt(1)))
+		return Literal.character(String.from(bytes))
 	end 'escape'
-	if utf8SequenceWidth(inner, pos: 0) as Count != inner.byteLength() then return Option.none
-	return Option.some(Literal.character(inner.clone()))
+	if utf8SequenceWidth(inner, pos: 0) as Count != inner.byteLength() then throw Miss.notFound
+	return Literal.character(inner.clone())
 end 'characterLiteral'
 
 // escapedByte is the byte an escape of a character literal stands for, by the letter after its backslash: a line feed, a
 // carriage return, a tab, a zero byte, a backslash or a quote.
-function escapedByte(letter Byte) returns Option with Byte
-	if letter == newlineLetter then return Option.some(newlineByte)
-	if letter == carriageReturnLetter then return Option.some(carriageReturnByte)
-	if letter == tabLetter then return Option.some(tabByte)
-	if letter == digitZero then return Option.some(zeroByte)
-	if letter == backslashByte or letter == apostropheByte then return Option.some(letter)
-	return Option.none
+function escapedByte(letter Byte) returns Byte throws Miss
+	if letter == newlineLetter then return newlineByte
+	if letter == carriageReturnLetter then return carriageReturnByte
+	if letter == tabLetter then return tabByte
+	if letter == digitZero then return zeroByte
+	if letter == backslashByte or letter == apostropheByte then return letter
+	throw Miss.notFound
 end 'escapedByte'
 
 // The letters of a character literal's escapes `\n`, `\r` and `\t`, and the bytes of a tab and of a zero.
@@ -209,19 +216,19 @@ end 'Leaf'
 
 let byteSize = 1 as Count
 
-// leafOf is how a condition compares a value of a type, or none for a type a condition does not compare.
-function leafOf(reader mxdbg.MxdbgReader, typeId Count) returns Option with Leaf
+// leafOf is how a condition compares a value of a type, which misses for a type that a condition does not compare.
+function leafOf(reader mxdbg.MxdbgReader, typeId Count) returns Leaf throws Miss
 	let kind = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	let name = reader.nameOf(reader.types, i: typeId)
 	if kind == mxdbg.MxdbgTypeKindIntRanged 'integer'
-		if name == byteTypeName then return Option.some(Leaf.byte)
+		if name == byteTypeName then return Leaf.byte
 		let size = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count
-		if size != 1 and size != 2 and size != 4 and size != wordBytes then return Option.none
-		return Option.some(Leaf.integer(size, signed: (reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeFlags) and mxdbg.MxdbgTypeFlagSigned) != 0))
+		if size != 1 and size != 2 and size != 4 and size != wordBytes then throw Miss.notFound
+		return Leaf.integer(size, signed: (reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeFlags) and mxdbg.MxdbgTypeFlagSigned) != 0)
 	end 'integer'
-	if isBoolType(reader, typeId: typeId) then return Option.some(Leaf.truth)
-	if kind == mxdbg.MxdbgTypeKindString and name == ast.Primitive.character.word() then return Option.some(Leaf.character)
-	return Option.none
+	if isBoolType(reader, typeId: typeId) then return Leaf.truth
+	if kind == mxdbg.MxdbgTypeKindString and name == ast.Primitive.character.word() then return Leaf.character
+	throw Miss.notFound
 end 'leafOf'
 
 // Operand is the literal as a value of the leaf: an integer's word of its size and signedness, a bool, or a Character's bytes.
@@ -384,7 +391,7 @@ end 'ConditionArming'
 // armCondition is the condition of a breakpoint at an offset of the function f, from the sidecar's types and no frame: its path
 // must name a local that the body a stop there shows (its hold hides the inlined frames that begin there) declares and fields from it, end at a value a condition compares, and its literal must fit that value.
 function armCondition(reader mxdbg.MxdbgReader, f Count, offset Count, condition BreakCondition, view StopView) returns ConditionArming
-	let scope = LocalScope.make(f, offset: offset, site: presentedBy(reader, offset: offset, view: view).site.clone(), place: view.place.clone())
+	let scope = LocalScope.make(f, offset: offset, site: presentedBy(reader, offset: offset, view: view).site.clone(), view: view.clone())
 	var path as ResolvedPath
 	match consumes resolvePath(reader, scope: scope, path: condition.path) 'path'
 		resolved(found) then path = found
@@ -397,9 +404,8 @@ function armCondition(reader mxdbg.MxdbgReader, f Count, offset Count, condition
 			element then return ConditionArming.refused(unsupportedAction.clone(), reason: elementStepReason.clone())
 		end 'kind'
 	end 'steps'
-	let leaf = leafOf(reader, typeId: path.leaf)
-	if not leaf.isSome() then return ConditionArming.refused(unsupportedAction.clone(), reason: notComparableReason.clone())
-	return match consumes operandOf(leaf.unwrap(), literal: condition.literal, comparison: condition.comparison) 'fit'
+	let leaf = try leafOf(reader, typeId: path.leaf) otherwise return ConditionArming.refused(unsupportedAction.clone(), reason: notComparableReason.clone())
+	return match consumes operandOf(leaf, literal: condition.literal, comparison: condition.comparison) 'fit'
 		fits(operand) gives ConditionArming.armed(ArmedCondition.make(condition.text(), scope: scope, path: path, comparison: condition.comparison, operand: operand))
 		invalid(reason) gives ConditionArming.refused(invalidAction.clone(), reason: reason)
 	end 'fit'
@@ -421,46 +427,45 @@ function conditionVerdict(host M, reader mxdbg.MxdbgReader, reading Reading, arm
 		unread or
 		nowhere then return ConditionVerdict.unreadable
 	end 'place'
-	let order = valueOrder(host, reader: reader, held: reading.held, place: place, operand: armed.operand)
-	if not order.isSome() then return ConditionVerdict.unreadable
-	return ConditionVerdict.holds if comparisonHolds(armed.comparison, order: order.unwrap()) else ConditionVerdict.fails
+	let order = try valueOrder(host, reader: reader, held: reading.held, place: place, operand: armed.operand) otherwise return ConditionVerdict.unreadable
+	return ConditionVerdict.holds if comparisonHolds(armed.comparison, order: order) else ConditionVerdict.fails
 end 'conditionVerdict'
 
-// valueOrder is where the value at a place stands against an operand, none where it cannot be read. A leaf a condition
+// valueOrder is where the value at a place stands against an operand, which misses where it cannot be read. A leaf a condition
 // compares is held in a word or a String's words, never a box.
-function valueOrder(host M, reader mxdbg.MxdbgReader, held HeldElements, place Place, operand Operand) uses M returns Option with Order where M implements ProgramMemory
+function valueOrder(host M, reader mxdbg.MxdbgReader, held HeldElements, place Place, operand Operand) uses M returns Order throws Miss where M implements ProgramMemory
 	return match place 'place'
-		value(source) gives sourceOrder(host, reader: reader, held: held, source: source, operand: operand)
+		value(source) gives try sourceOrder(host, reader: reader, held: held, source: source, operand: operand)
 		box(_) gives panic("debugger: a condition's value is in a box")
 	end 'place'
 end 'valueOrder'
 
-function sourceOrder(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source, operand Operand) uses M returns Option with Order where M implements ProgramMemory
+function sourceOrder(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source, operand Operand) uses M returns Order throws Miss where M implements ProgramMemory
 	return match operand 'operand'
-		integer(word, bytes, signed) gives wordOrder(firstWord(host, reader: reader, held: held, source: source), literal: word, bytes: bytes, signed: signed)
-		truth(value) gives truthOrder(firstWord(host, reader: reader, held: held, source: source), literal: value)
-		text(bytes) gives characterOrder(stringText(host, reader: reader, held: held, source: source, most: bytes.count()), literal: bytes)
+		integer(word, bytes, signed) gives try wordOrder(firstWord(host, reader: reader, held: held, source: source), literal: word, bytes: bytes, signed: signed)
+		truth(value) gives try truthOrder(firstWord(host, reader: reader, held: held, source: source), literal: value)
+		text(bytes) gives try characterOrder(stringText(host, reader: reader, held: held, source: source, most: bytes.count()), literal: bytes)
 	end 'operand'
 end 'sourceOrder'
 
-function wordOrder(consumes raw ProgramWord, literal Count, bytes Count, signed bool) returns Option with Order
+function wordOrder(consumes raw ProgramWord, literal Count, bytes Count, signed bool) returns Order throws Miss
 	return match raw 'read'
-		known(w) gives Option.some(orderOf(narrowed(w, bytes: bytes, signed: signed), literal: literal, signed: signed))
-		unread(_) gives Option.none
+		known(w) gives orderOf(narrowed(w, bytes: bytes, signed: signed), literal: literal, signed: signed)
+		unread(_) throws Miss.notFound
 	end 'read'
 end 'wordOrder'
 
 // truthOrder is a bool against a literal, as `print` reads one, from its low byte: the same, or not.
-function truthOrder(consumes raw ProgramWord, literal bool) returns Option with Order
+function truthOrder(consumes raw ProgramWord, literal bool) returns Order throws Miss
 	return match raw 'read'
-		known(w) gives Option.some(Order.same if ((w and byteMask) != 0) == literal else Order.above)
-		unread(_) gives Option.none
+		known(w) gives Order.same if ((w and byteMask) != 0) == literal else Order.above
+		unread(_) throws Miss.notFound
 	end 'read'
 end 'truthOrder'
 
-function characterOrder(consumes read TextRead, literal ByteArray) returns Option with Order
+function characterOrder(consumes read TextRead, literal ByteArray) returns Order throws Miss
 	return match consumes read 'read'
-		text(text) gives Option.some(textOrder(text.bytes, length: text.length, literal: literal))
-		unread(_) gives Option.none
+		text(text) gives textOrder(text.bytes, length: text.length, literal: literal)
+		unread(_) throws Miss.notFound
 	end 'read'
 end 'characterOrder'

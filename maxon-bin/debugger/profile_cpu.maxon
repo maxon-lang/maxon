@@ -12,25 +12,24 @@ export union CpuProfileError implements Error
 end 'CpuProfileError'
 
 // textOffsetOf converts a raw PC into a .text offset without underflow; return addresses step back by one byte to the call.
-function textOffsetOf(pc Count, textBase Count, top bool) returns Option with Count
-	if pc < textBase then return Option.none
+function textOffsetOf(pc Count, textBase Count, top bool) returns Count throws Miss
+	if pc < textBase then throw Miss.notFound
 	let raw = pc - textBase
-	if top then return Option.some(raw)
-	if raw == 0 then return Option.none
-	return Option.some(table.predecessor(raw))
+	if top then return raw
+	if raw == 0 then throw Miss.notFound
+	return table.predecessor(raw)
 end 'textOffsetOf'
 
-function textFunctionAt(reader mxdbg.MxdbgReader, pc Count, textBase Count, top bool) returns Option with Count
-	return match consumes textOffsetOf(pc, textBase: textBase, top: top) 'offset'
-		some(at) gives reader.functionAt(at)
-		none gives Option.none
-	end 'offset'
-end 'textFunctionAt'
+// isInText is whether a raw PC is in the code of a function of the debug info.
+function isInText(reader mxdbg.MxdbgReader, pc Count, textBase Count, top bool) returns bool
+	let at = try textOffsetOf(pc, textBase: textBase, top: top) otherwise return false
+	return reader.holdsCodeAt(at)
+end 'isInText'
 
 function resolvePhysicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames) returns ProfileFrames
 	var allInText = true
 	for frame in physical 'check'
-		if not textFunctionAt(reader, pc: frame.pc, textBase: textBase, top: frame.top).isSome() 'outside'
+		if not isInText(reader, pc: frame.pc, textBase: textBase, top: frame.top) 'outside'
 			allInText = false
 			break 'check'
 		end 'outside'
@@ -41,7 +40,7 @@ function resolvePhysicalFrames(reader mxdbg.MxdbgReader, textBase Count, physica
 	while at > 0 'outermostFirst'
 		at = table.predecessor(at)
 		let frame = table.itemAt(physical, at: at)
-		if textFunctionAt(reader, pc: frame.pc, textBase: textBase, top: frame.top).isSome() 'inText'
+		if isInText(reader, pc: frame.pc, textBase: textBase, top: frame.top) 'inText'
 			var single = PhysicalFrames.create(0)
 			single.push(frame.clone())
 			for logical in namedLogicalFrames(reader, textBase: textBase, physical: single) 'logical'
@@ -71,9 +70,9 @@ function cpuSampleFrames(reader mxdbg.MxdbgReader, sample mxdbg.MxcpuSample, tex
 		return frames
 	end 'external'
 	var physical = PhysicalFrames.create(0)
-	physical.push(PhysicalFrame.make(leafPc, sp: 0, fp: 0, link: Option.none, top: true))
+	physical.push(PhysicalFrame.make(leafPc, sp: 0, fp: 0, link: FrameLink.unlinked, top: true))
 	for at in 1 upto sample.frames.count() 'rest'
-		physical.push(PhysicalFrame.make(table.itemAt(sample.frames, at: at), sp: 0, fp: 0, link: Option.none, top: false))
+		physical.push(PhysicalFrame.make(table.itemAt(sample.frames, at: at), sp: 0, fp: 0, link: FrameLink.unlinked, top: false))
 	end 'rest'
 	for frame in resolvePhysicalFrames(reader, textBase: textBase, physical: physical) 'resolved'
 		frames.push(frame.clone())
@@ -81,14 +80,9 @@ function cpuSampleFrames(reader mxdbg.MxdbgReader, sample mxdbg.MxcpuSample, tex
 	return frames
 end 'cpuSampleFrames'
 
-function cpuDurationOf(data mxdbg.MxcpuData) returns Option with Count
-	if not data.ended.isSome() then return Option.none
-	return Option.some(data.ended.clone().unwrap().durationNanos)
-end 'cpuDurationOf'
-
 // cpuReportOf is the report of the data of a .mxcpu file against the sidecar of the build that wrote it, and refuses that of another build. run is
-// the run that wrote it, none where this command ran none.
-export function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, executable String, minPercent ProfileShare, run Option with ProfiledRun) returns ProfileReport throws CpuProfileError
+// the run that wrote it.
+export function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, executable String, minPercent ProfileShare, run RunSeen) returns ProfileReport throws CpuProfileError
 	if not data.isOf(reader) then throw CpuProfileError.wrongBuild(executable.clone())
 	var stacks = MergedStacks.new()
 	for sample in data.samples 'samples'
@@ -99,9 +93,13 @@ export function cpuReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, exec
 	if data.lostSamples > 0 then accumulator.add(ChargedStack.lost([data.lostSamples] as ProfileCounts))
 	let foreignLibraries = reader.namesFunction(ir.rtSymbol(ir.Rt.rtForeignOpen))
 	let bill = match run 'watched'
-		some(seen) gives CpuBill.of(seen.billedNanos, withChildren: billsChildren(reader.target()))
-		none gives CpuBill.unasked
+		watched(seen) gives CpuBill.of(seen.bill, withChildren: billsChildren(reader.target()))
+		noRun gives CpuBill.unasked
 	end 'watched'
-	let kind = ProfileRunKind.cpu(data.rate, durationNanos: cpuDurationOf(data), lostSamples: data.lostSamples, foreignLibraries: foreignLibraries, bill: bill)
+	let duration = match data.ended 'ending'
+		recorded(last) gives CpuDuration.lasted(last.durationNanos)
+		unwritten gives CpuDuration.cutShort
+	end 'ending'
+	let kind = ProfileRunKind.cpu(data.rate, duration: duration, lostSamples: data.lostSamples, foreignLibraries: foreignLibraries, bill: bill)
 	return accumulator.finish(ProfileRun.make(executable.clone(), ending: endingOf(data.ended, run: run), kind: kind, minPercent: minPercent))
 end 'cpuReportOf'

@@ -69,7 +69,7 @@ it, so its first build with this release reports none of the changes below. `max
 - A type that no value can exist of is `E4014` also where 0.6.0 accepted it: a generic record that holds itself at another
   argument (`next as Node with Small` in `type Node uses T`), through `frozen`, `FixedArray with N T` or `SideTable`, or a
   service message that takes the error of its own send.
-  Fix: break the cycle with `Option with Node` or an `Array`.
+  Fix: break the cycle with an `Array`, or with a union that has a case with no `Node`.
 
 #### Arithmetic and types
 
@@ -251,8 +251,8 @@ it, so its first build with this release reports none of the changes below. `max
   (`exchange(s.slot(), value: v)`) is refused where it runs with a type that holds a key.
   Fix: store through the owner by name (`w.owner.kids.push(k)`), or call a method or requirement that takes the key
   (`addKid(k)`, met with `try self.nodes.check(k)`); index with a key from such a read after `try t.check(k)`.
-- Every key that the owner of a table stores is proven one of its keys: a number written there (`t.kids.push(0)`,
-  `t.root = Option.some(9)`), a key stored through a `try`, a loop's variable or a generic type's method, and
+- Every key that the owner of a table stores is proven one of its keys: a number written there
+  (`t.kids.push(0)`), a key stored through a `try`, a loop's variable or a generic type's method, and
   `resize(n)` on an array of keys, which fills it with zeros, are `E3057` otherwise. So is giving the table that a method
   of the owner lends to `exchange` or to a function that may replace it, while the owner holds keys of it.
   Fix: store the key that `push` gave or `try t.check(n)` returns; shorten with `truncate(n)`; replace the owner whole.
@@ -485,8 +485,8 @@ it, so its first build with this release reports none of the changes below. `max
 #### Standard library
 
 - A program's `extension` cannot add a member under a name the library now has: `String.cutPrefix`, `cutSuffix` and `lines`;
-  `Array.findFirstWhere`, `binarySearch` and `binarySearchBy`; `int.fromDigits` (each `E3942` where the name is used); and
-  `Option.holds` (`E3006` at the declaration). Every other new library member of an existing type can collide the same way.
+  `Array.findFirstWhere`, `binarySearch` and `binarySearchBy`; `int.fromDigits` (each `E3942` where the name is used).
+  Every other new library member of an existing type can collide the same way.
   Fix: delete your member and call the library's where it does the same work, or give yours another name.
 - Library declarations that were public only for the library's own use are hidden from programs (`E3011` for a type, `E3004`
   for a function, `E2004` for a constant, `E3018` for a field, `E4006` for a method): the inner typealiases of the
@@ -856,7 +856,7 @@ it, so its first build with this release reports none of the changes below. `max
 - **Region bounds.** `where T implements sendable` or `isolated` on a generic type admits only type arguments that may cross
   between threads (`E3215`).
 - **Types that contain themselves.** A record or union may hold its own type, directly or through other types, whenever a value
-  of it can exist: a list or a tree needs no container between (`var next as Option with Node`), and a list of any length is
+  of it can exist: a list or a tree needs no container between, and a list of any length is
   freed and cloned in constant stack. A tree takes a stack frame for each level along its other children. A WebAssembly program
   that drops or clones such a type needs an engine with tail calls.
 - **A `for` over a lent cursor.** A type whose `createIterator()` `returns borrowed` a cursor that it holds in a `var` field
@@ -884,8 +884,8 @@ it, so its first build with this release reports none of the changes below. `max
 - **HTTP admission and TLS security.** `HttpHandler.admit` refuses a request from its head, before the body is read, with
   `HttpAdmission.refused(answer)`, and `HttpExchange.security()` tells a handler whether the request came over TLS, and
   with what protocol, cipher suite, ALPN protocol and client chain.
-- **More `String`, `Array` and `Option` operations.** `String.cutPrefix`, `cutSuffix` and `lines`; `binarySearch`,
-  `binarySearchBy` and `findFirstWhere` on `Array` and `ArrayView`, and `ArrayView.containsWhere`; `Option.holds`; and
+- **More `String` and `Array` operations.** `String.cutPrefix`, `cutSuffix` and `lines`; `binarySearch`,
+  `binarySearchBy` and `findFirstWhere` on `Array` and `ArrayView`, and `ArrayView.containsWhere`; and
   `Slots.dropEmpty`.
 - **Integers in any base.** An integer type's `fromString` takes `base:` from 2 to 36 (the type `Radix`), and `fromDigits`
   reads digits with no sign.
@@ -932,7 +932,7 @@ it, so its first build with this release reports none of the changes below. `max
 - **The build cache** is bounded at 10 GiB, `maxon cache` reports each compiler's share and `cache records` lists what it
   holds. Where the first cache root the environment names cannot be made, the compiler warns and works without a cache.
 - **Speed**: fewer allocations. A case that carries nothing allocates nothing, a union of at most seven cases that each carry
-  nothing or one heap value is one word with no box of its own, and an `Option with String` is the `String`'s own two words. 0.6.0
+  nothing or one heap value is one word with no box of its own. 0.6.0
   allocated a box for each.
 - **Speed**: faster emitted code and runtime. A `Map` or `Set` that grows moves each entry once, a copy of an array or a `String`
   no longer zeroes its storage before writing it, a `String` that owns no memory is dropped and copied without a call, and a counted
@@ -1240,7 +1240,7 @@ commands of the previous compiler are not in this release and return in a later 
 
 #### Standard library
 
-- `Slot` is `Cell`, and `Option with T` (`some`, `none`, `isSome()`, `unwrap()`) is in the library.
+- `Slot` is `Cell`.
   Fix: rename `Slot`.
 - Strings are built by interpolation: there is no `StringBuilder` and no `String.append`. `s = "{s}{x}"` appends in place. A slice of a
   String (`slice`, `trim`, `sliceBytes`) is a view, and keeping one takes a copy.

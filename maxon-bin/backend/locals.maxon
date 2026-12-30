@@ -17,6 +17,18 @@
 // A held binding (ir.DebugKind.debugHeld) is placed as a local is, each with a name of its own, and its records are the
 // sidecar's held elements (heldwords.maxon).
 
+union IncomingCopy
+	inPlace
+	copied(at Count)
+
+	function isCopied() returns bool
+		return match self 'state'
+			inPlace gives false
+			copied(_) gives true
+		end 'state'
+	end 'isCopied'
+end 'IncomingCopy'
+
 // DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and its type's place among the unit's
 // debug types (CodeUnit.debugTypeOf), where it is (a location kind of the sidecar and its figure: a register's number, a
 // displacement from the frame pointer, a constant, or an offset into CodeUnit.debugData, which inData says), whether it is
@@ -250,13 +262,12 @@ function nameHomes(mutates named MNamedList, homes FrameHomes, fn MirFunction)
 		let word = named.get(i).clone()
 		if word.reg == noMReg and word.disp == nowherePlace then continue 'named'
 		if word.reg == noMReg 'framed'
-			let moved = areaPlaceOf(fn.areaObjects, disp: try word.disp as FrameOffset otherwise panic("backend: a local past the frame"))
-			if moved.isSome() then named.get(i).disp = placeAs(mxdbg.MxdbgLocKind.areaSlot, disp: try moved.unwrap() as FullRangeInt otherwise panic("backend: an area past memory"))
+			if let moved = try areaPlaceOf(fn.areaObjects, disp: try word.disp as FrameOffset otherwise panic("backend: a local past the frame")) 'moved'
+				named.get(i).disp = placeAs(mxdbg.MxdbgLocKind.areaSlot, disp: try moved as FullRangeInt otherwise panic("backend: an area past memory"))
+			end 'moved'
 			continue 'named'
 		end 'framed'
-		let address = homes.addressIn(word.reg)
-		if not address.isSome() then continue 'named'
-		let place = address.unwrap()
+		let place = try homes.addressIn(word.reg) otherwise continue 'named'
 		let disp = placeAs(mxdbg.MxdbgLocKind.areaAddress, disp: homes.areaOffset(place)) if homes.facts.inArea(place.object) else placeAs(mxdbg.MxdbgLocKind.frameAddress, disp: place.disp as FullRangeInt)
 		named.set(i, value: MNamed.inFrame(word.binding, disp: disp, word: word.word, value: word.value))
 	end 'named'
@@ -514,9 +525,8 @@ type LocalHarvest
 			return
 		end 'framed'
 		if incoming != noValue 'incoming'
-			let copy = copyOut(s, r: reg)
-			self.addIncoming(fn, s: s, c: c, place: incoming, binding: binding, value: value, copy: copy, rank: rank)
-			if not copy.isSome() then return
+			let copied = self.addIncoming(fn, s: s, c: c, place: incoming, binding: binding, value: value, reg: reg, rank: rank)
+			if not copied then return
 		end 'incoming'
 		let root = places.describedAs(s, r: reg)
 		if root != noValue then self.addOver(root, fn: fn, c: c, binding: binding, value: value, disp: 0, everywhere: everywhere, rank: table.successor(rank))
@@ -646,7 +656,7 @@ type LocalHarvest
 			if reg == noMReg then everywhere = withRow(pool, set: everywhere, firsts: reach.pairFirst, row: v)
 			if reg == noMReg or incoming == noValue then continue 'words'
 			let from = words.pieceBlock.count()
-			self.addIncoming(fn, s: s, c: c, place: incoming, binding: 0, value: 0, copy: copyOut(s, r: reg), rank: 0)
+			_ = self.addIncoming(fn, s: s, c: c, place: incoming, binding: 0, value: 0, reg: reg, rank: 0)
 			for p in from upto words.pieceBlock.count() 'pieces'
 				places.locate(c, b: table.itemAt(words.pieceBlock, at: p), lo: table.itemAt(words.pieceLo, at: p), v: v)
 			end 'pieces'
@@ -750,7 +760,11 @@ type LocalHarvest
 	// the one before enters, up to the first instruction whose code writes the register, as far into that code as the moves of it
 	// leave the register alone (RecordMoves), or past the copy or the load out of that place, after which the register it went
 	// to holds the word.
-	function addIncoming(mutates self, fn MirFunction, s Spiller, c Colourer, place Count, binding Count, value Count, copy Option with Count, rank Count)
+	function addIncoming(mutates self, fn MirFunction, s Spiller, c Colourer, place Count, binding Count, value Count, reg MReg, rank Count) returns bool
+		var copy = IncomingCopy.inPlace
+		if let at = try copyOut(s, r: reg) 'copied'
+			copy = IncomingCopy.copied(at)
+		end 'copied'
 		let stacked = isStackPlace(fn.arch, place: place)
 		let fixed = noValue if stacked else place
 		let disp = incomingStackDisp(fn, place: place) if stacked else 0 as FullRangeInt
@@ -760,16 +774,24 @@ type LocalHarvest
 		for _ in 0 upto c.origBlocks.count() 'blocks'
 			let stop = c.origBlockAt(b).endAt
 			for k in lo upto stop 'instrs'
-				var held = incomingWrittenAt(fn, s: s, c: c, k: k, place: place)
-				if not held.isSome() and copy.holds(k) then held = Option.some(table.successor(k))
-				if not held.isSome() then continue 'instrs'
-				words.addPiece(b, lo: lo, hi: held.unwrap(), member: noValue, key: entryKey, binding: binding, disp: disp, fixed: fixed, value: value, rank: rank)
-				return
+				var held as Count
+				if let at = try incomingWrittenAt(fn, s: s, c: c, k: k, place: place) 'written'
+					held = at
+				end 'written' else 'unwritten'
+					let moved = match copy 'copy'
+						inPlace gives false
+						copied(at) gives at == k
+					end 'copy'
+					if not moved then continue 'instrs'
+					held = table.successor(k)
+				end 'unwritten'
+				words.addPiece(b, lo: lo, hi: held, member: noValue, key: entryKey, binding: binding, disp: disp, fixed: fixed, value: value, rank: rank)
+				return copy.isCopied()
 			end 'instrs'
 			words.addPiece(b, lo: lo, hi: stop, member: noValue, key: entryKey, binding: binding, disp: disp, fixed: fixed, value: value, rank: rank)
-			if stop == c.origBlockAt(b).first or not isEdgeJump(c.origInstrAt(table.predecessor(stop))) then return
+			if stop == c.origBlockAt(b).first or not isEdgeJump(c.origInstrAt(table.predecessor(stop))) then return copy.isCopied()
 			let next = c.origEdgeAt(refIndex(c.origInstrAt(table.predecessor(stop)))).target as Count
-			if table.itemAt(places.edgesInto, at: next) != 1 then return
+			if table.itemAt(places.edgesInto, at: next) != 1 then return copy.isCopied()
 			b = next
 			lo = c.origBlockAt(b).first
 		end 'blocks'
@@ -847,12 +869,11 @@ type LocalHarvest
 			let b = table.itemAt(fn.anchorBlock, at: i)
 			if f.debugAt(i).kind != ir.DebugKind.debugLent or b == ir.noAnchor or lay.codeEndAt(b) == notPlaced then continue 'lent'
 			let at = try fn.blockFirst(b) + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
-			let call = callBefore(fn, b: b, at: at)
 			let byAddress = f.debugAt(i).byRef
-			if not call.isSome() and not byAddress then panic("backend: a word taken back in '{fn.symbol}' behind no call")
-			// A call by address that was copied is none any more.
-			if not call.isSome() then continue 'lent'
-			let k = call.unwrap()
+			let k = try callBefore(fn, b: b, at: at) otherwise 'missing'
+				if byAddress then continue 'lent'
+				panic("backend: a word taken back in '{fn.symbol}' behind no call")
+			end 'missing'
 			if f.debugAt(i).released 'returned'
 				self.returnWord(u, f: f, fn: fn, lay: lay, convs: convs, system: system, entry: f.debugAt(i).clone(), b: b, call: k, stored: at, firstRecord: firstRecord)
 				continue 'lent'
@@ -943,7 +964,7 @@ type LocalHarvest
 			for p in 0 upto pendingStart.count() 'pending'
 				let def = table.itemAt(pendingDef, at: p)
 				var label = "all"
-				if def != noValue then label = "{def}c" if constants.foldAt(u, f: f, v: def, word: firstWord).isSome() else "{def}"
+				if def != noValue then label = "{def}c" if constants.hasFold(u, f: f, v: def, word: firstWord) else "{def}"
 				pushReach(u, f: f, binding: i, def: label, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p))
 			end 'pending'
 			self.clearPending()
@@ -998,7 +1019,7 @@ type LocalHarvest
 		let pending = pendingStart.count()
 		for e in reach.placedStops.rowStart(binding) upto reach.placedStops.rowEnd(binding) 'reach'
 			let def = table.itemAt(reach.placedDef, at: e)
-			if not constants.foldAt(u, f: f, v: def, word: word).isSome() then continue 'reach'
+			if not constants.hasFold(u, f: f, v: def, word: word) then continue 'reach'
 			self.pendWithinBody(binding, def: def, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: f.debugAt(binding).body, start: table.itemAt(reach.placedStart, at: e), stop: reach.placedStops.entryAt(e))
 		end 'reach'
 		self.notePending(u, f: f, placed: placed, binding: binding, pending: pending)
@@ -1110,8 +1131,9 @@ type LocalHarvest
 			let stop = table.itemAt(pendingStop, at: p)
 			let binding = table.itemAt(pendingBinding, at: p)
 			var held = LocalFold.make(try pendingKind.get(p) otherwise panic("pendingKind: index out of range"), value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), inData: false)
-			let fold = constants.foldAt(u, f: f, v: table.itemAt(pendingDef, at: p), word: word)
-			if fold.isSome() then held = fold.unwrap()
+			if let fold = try constants.foldAt(u, f: f, v: table.itemAt(pendingDef, at: p), word: word) 'folded'
+				held = fold
+			end 'folded'
 			if f.debugAt(binding).kind == ir.DebugKind.debugHeld 'word'
 				heldHarvest.add(binding, held: held, start: start, stop: stop)
 				continue 'pending'
@@ -1172,14 +1194,13 @@ type LocalHarvest
 	end 'countLocals'
 end 'LocalHarvest'
 
-// callBefore is the call of block b of fn that comes last before the instruction at, or none.
-function callBefore(fn MirFunction, b Count, at Count) returns Option with Count
+function callBefore(fn MirFunction, b Count, at Count) returns Count throws Miss
 	var k = at
 	while k > fn.blockFirst(b) 'back'
 		k = table.predecessor(k)
-		if isCallInstr(fn.instrAt(k)) then return Option.some(k)
+		if isCallInstr(fn.instrAt(k)) then return k
 	end 'back'
-	return Option.none
+	throw Miss.notFound
 end 'callBefore'
 
 // isRecordOf is whether the record r of u is of f's binding, or of another of its name in its body.
@@ -1232,15 +1253,14 @@ end 'countPlacedBy'
 
 // incomingWrittenAt is, where the code that instruction k of the function before colouring became writes the argument
 // register of place, the instruction past k, up to which its records go on as far as the moves of that code let them
-// (RecordMoves). It is nothing where that code leaves the register alone, and for a place on the stack: no code of a
-// function writes the arguments its caller passed there.
-function incomingWrittenAt(fn MirFunction, s Spiller, c Colourer, k Count, place Count) returns Option with Count
-	if isStackPlace(fn.arch, place: place) then return Option.none
+// (RecordMoves). No code of a function writes the arguments its caller passed on the stack.
+function incomingWrittenAt(fn MirFunction, s Spiller, c Colourer, k Count, place Count) returns Count throws Miss
+	if isStackPlace(fn.arch, place: place) then throw Miss.notFound
 	let number = try place as target.RegNum otherwise panic("backend: an argument register past the register file")
 	for n in c.outStartAt(k) upto c.outEndAt(k) 'out'
-		if writesRegister(fn.instrAt(n), fn: fn, convs: s.convs, number: number) then return Option.some(table.successor(k))
+		if writesRegister(fn.instrAt(n), fn: fn, convs: s.convs, number: number) then return table.successor(k)
 	end 'out'
-	return Option.none
+	throw Miss.notFound
 end 'incomingWrittenAt'
 
 // incomingStackDisp is where an argument its caller passed on the stack is above the frame pointer, by its place.
@@ -1455,7 +1475,19 @@ export type LocalFold
 	end 'equals'
 end 'LocalFold'
 
-typealias LocalFolds = Array with Option with LocalFold
+union LocalFoldState
+	variable
+	folded(value LocalFold)
+
+	function isFolded() returns bool
+		return match self 'state'
+			variable gives false
+			folded(_) gives true
+		end 'state'
+	end 'isFolded'
+end 'LocalFoldState'
+
+typealias LocalFolds = Array with LocalFoldState
 
 // LocalConstants is, by IR register of f, the instruction that makes it from constants (ir.constantDefinitions), and what
 // each word of such a register holds (foldOf), found the first time a local's definition asks for it, which lays what the
@@ -1477,24 +1509,39 @@ type LocalConstants
 		ir.constantDefinitions(f, defAt: defAt)
 		folds.reserve(n)
 		while folds.count() < n 'room'
-			folds.push(Option.none)
+			folds.push(LocalFoldState.variable)
 		end 'room'
 		ir.resetFlags(found, n: n)
 	end 'reset'
 
-	// foldAt is what the word of value v holds where v is a register made from constants, and none for every other value and
-	// for a word it has none of.
-	function foldAt(mutates self, mutates u CodeUnit, f ir.IrFunction, v Count, word Count) returns Option with LocalFold
-		if v >= defAt.count() then return Option.none
+	function hasFold(mutates self, mutates u CodeUnit, f ir.IrFunction, v Count, word Count) returns bool
+		let at = try self.cacheFold(u, f: f, v: v, word: word) otherwise return false
+		return (try folds.get(at) otherwise panic("folds: index out of range")).isFolded()
+	end 'hasFold'
+
+	function foldAt(mutates self, mutates u CodeUnit, f ir.IrFunction, v Count, word Count) returns LocalFold throws Miss
+		let at = try self.cacheFold(u, f: f, v: v, word: word)
+		return match (try folds.get(at) otherwise panic("folds: index out of range")) 'cached'
+			variable throws Miss.notFound
+			folded(value) gives value.clone()
+		end 'cached'
+	end 'foldAt'
+
+	function cacheFold(mutates self, mutates u CodeUnit, f ir.IrFunction, v Count, word Count) returns Count throws Miss
+		if v >= defAt.count() then throw Miss.notFound
 		let k = table.itemAt(defAt, at: v)
-		if k == ir.notConstant then return Option.none
+		if k == ir.notConstant then throw Miss.notFound
 		let at = try v * recordWords + word otherwise panic("backend: more registers than a count holds")
 		if not table.itemAt(found, at: at) 'first'
+			var state = LocalFoldState.variable
+			if let value = try foldOf(u, f: f, defAt: defAt, x: f.constantAt(k), word: word) 'folded'
+				state = LocalFoldState.folded(value)
+			end 'folded'
+			try folds.set(at, value: state) otherwise panic("folds: index out of range")
 			table.setItemAt(found, at: at, value: true)
-			try folds.set(at, value: foldOf(u, f: f, defAt: defAt, x: f.constantAt(k), word: word)) otherwise panic("folds: index out of range")
 		end 'first'
-		return (try folds.get(at) otherwise panic("folds: index out of range")).clone()
-	end 'foldAt'
+		return at
+	end 'cacheFold'
 end 'LocalConstants'
 
 // soleRegisters is, by entry of f's debug list, the register of a local whose every definition gives the same one, and
@@ -1526,37 +1573,36 @@ end 'soleRegisters'
 function pushConstant(mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, binding Count, ty Count, r ir.Reg, start Count, stop Count) returns bool
 	var held = false
 	for word in 0 upto recordWords 'words'
-		let fold = constants.foldAt(u, f: f, v: ir.regIndex(r), word: word)
-		if not fold.isSome() then continue 'words'
-		pushLocal(u, f: f, binding: binding, ty: ty, held: fold.unwrap(), start: start, stop: stop, second: word == secondWord)
+		let fold = try constants.foldAt(u, f: f, v: ir.regIndex(r), word: word) otherwise continue 'words'
+		pushLocal(u, f: f, binding: binding, ty: ty, held: fold, start: start, stop: stop, second: word == secondWord)
 		held = true
 	end 'words'
 	return held
 end 'pushConstant'
 
-// foldOf is the word of the value that the instruction x of ir.constantDefinitions makes, or none where the value has no
-// second word. A number is one word (constantFold), and a tagged word over no datum is its key. A String is two, the first
+// A number is one word (constantFold), and a tagged word over no datum is its key. A String is two, the first
 // of which is the address of its bytes unless it holds them or is empty (shownTextBits). A datum, tagged or not, is the
 // address of its box. What an address names goes into u's debugData (addressFold). defAt finds a tagged word's payload.
-function foldOf(mutates u CodeUnit, f ir.IrFunction, defAt project.CountList, x ir.Instr, word Count) returns Option with LocalFold
-	if x.op == ir.Opcode.opStrNiche then return Option.some(constantFold(u, bits: table.itemAt(stringNicheBits(), at: word)))
+function foldOf(mutates u CodeUnit, f ir.IrFunction, defAt project.CountList, x ir.Instr, word Count) returns LocalFold throws Miss
+	if x.op == ir.Opcode.opStrNiche then return constantFold(u, bits: table.itemAt(stringNicheBits(), at: word))
 	if x.op == ir.Opcode.opStr 'literal'
 		let text = ir.strText(f, x: x)
-		let both = shownTextBits(text)
-		if both.isSome() then return Option.some(constantFold(u, bits: table.itemAt(both.unwrap(), at: word)))
-		if word == secondWord then return Option.some(constantFold(u, bits: ir.bitsOfWord(literalWord(text) as ir.Word)))
-		return Option.some(addressFold(u.debugData.textOffset(text)))
+		if let both = try shownTextBits(text) 'both'
+			return constantFold(u, bits: table.itemAt(both, at: word))
+		end 'both'
+		if word == secondWord then return constantFold(u, bits: ir.bitsOfWord(literalWord(text) as ir.Word))
+		return addressFold(u.debugData.textOffset(text))
 	end 'literal'
-	if word != firstWord then return Option.none
-	if x.op == ir.Opcode.opConst then return Option.some(constantFold(u, bits: ir.bitsOfWord(ir.constValue(x))))
+	if word != firstWord then throw Miss.notFound
+	if x.op == ir.Opcode.opConst then return constantFold(u, bits: ir.bitsOfWord(ir.constValue(x)))
 	if x.op == ir.Opcode.opTagWord 'tagged'
 		let key = ir.tagWordKey(x)
 		let payload = f.constantAt(table.itemAt(defAt, at: ir.regIndex(ir.tagWordPayload(x))))
-		if payload.op != ir.Opcode.opDatum then return Option.some(constantFold(u, bits: key))
+		if payload.op != ir.Opcode.opDatum then return constantFold(u, bits: key)
 		let box = u.debugDatumOffset(f.datumAt(ir.datumItem(payload)))
-		return Option.some(addressFold(try box + key otherwise panic("backend: a constant past memory")))
+		return addressFold(try box + key otherwise panic("backend: a constant past memory"))
 	end 'tagged'
-	return Option.some(addressFold(u.debugDatumOffset(f.datumAt(ir.datumItem(x)))))
+	return addressFold(u.debugDatumOffset(f.datumAt(ir.datumItem(x))))
 end 'foldOf'
 
 // constantFold is a Constant of the word bits: in the record's figure where its signed value fits it, else in a word of u's
@@ -1586,32 +1632,30 @@ function foldConstantTypes(p ast.Project, ms ast.ModuleState, mutates u CodeUnit
 	for s in 1 upto addCounts(u.sections.count(), b: 1) 'sections'
 		let finish = u.sections.get(s).code if s < u.sections.count() else u.asm.code.count()
 		var stop = first
-		var folds = false
 		while stop < count and table.itemAt(u.debugLocals, at: stop).start < finish 'records'
 			if table.itemAt(u.debugLocals, at: stop).start >= table.itemAt(u.debugLocals, at: stop).stop then panic("backend: an empty record of a local")
-			folds = folds or typeValueOf(p, ms: ms, u: u, k: stop).isSome()
 			stop = table.successor(stop)
 		end 'records'
-		if folds then foldRecords(p, ms: ms, u: u, first: first, stop: stop)
+		foldRecords(p, ms: ms, u: u, first: first, stop: stop)
 		first = stop
 	end 'sections'
 	if first < count then panic("backend: a record of a local past the code of its unit")
 end 'foldConstantTypes'
 
 // typeValueOf is the word that the record k of u holds by its type alone, where it is optimized out and whole.
-function typeValueOf(p ast.Project, ms ast.ModuleState, u CodeUnit, k Count) returns Option with Count
-	if table.itemAt(u.debugLocals, at: k).kind != mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(u.debugLocals, at: k).piece != ir.noPiece then return Option.none
-	return constantBitsOfType(p, ms: ms, t: try u.debugTypeRoots.get(table.itemAt(u.debugLocals, at: k).ty) otherwise panic("backend: a local of a type the unit does not name"))
+function typeValueOf(p ast.Project, ms ast.ModuleState, u CodeUnit, k Count) returns Count throws Miss
+	if table.itemAt(u.debugLocals, at: k).kind != mxdbg.MxdbgLocKind.optimizedOut or table.itemAt(u.debugLocals, at: k).piece != ir.noPiece then throw Miss.notFound
+	return try constantBitsOfType(p, ms: ms, t: try u.debugTypeRoots.get(table.itemAt(u.debugLocals, at: k).ty) otherwise panic("backend: a local of a type the unit does not name"))
 end 'typeValueOf'
 
 // foldRecords is foldConstantTypes of the records from first up to stop, a function's.
 function foldRecords(p ast.Project, ms ast.ModuleState, mutates u CodeUnit, first Count, stop Count)
-	let overlapped = overlappedRecords(u.debugLocals, first: first, stop: stop)
+	var overlapped = BoolList.create(0)
 	for k in first upto stop 'records'
+		let bits = try typeValueOf(p, ms: ms, u: u, k: k) otherwise continue 'records'
+		if overlapped.isEmpty() then overlapped = overlappedRecords(u.debugLocals, first: first, stop: stop)
 		if table.itemAt(overlapped, at: after(first, at: k)) then continue 'records'
-		let bits = typeValueOf(p, ms: ms, u: u, k: k)
-		if not bits.isSome() then continue 'records'
-		let fold = constantFold(u, bits: bits.unwrap())
+		let fold = constantFold(u, bits: bits)
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).kind = fold.kind
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).value = fold.value
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).inData = fold.inData
@@ -1670,11 +1714,10 @@ function recordOrder(list DebugLocalList, a Count, b Count) returns Ordering
 	return table.countOrder(table.itemAt(list, at: a).start, b: table.itemAt(list, at: b).start)
 end 'recordOrder'
 
-// constantBitsOfType is the word a value of the type t is wherever it is held, for a constant type, and none for any other.
-function constantBitsOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with Count
+function constantBitsOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Count throws Miss
 	return match ast.typeKind(ms.types, reads: p.types, t: t) 'kind'
 		constInt or
-		constFloat gives Option.some(ast.typeEntry(ms.types, reads: p.types, t: t).minVal.lo)
+		constFloat gives ast.typeEntry(ms.types, reads: p.types, t: t).minVal.lo
 		primBool or
 		primString or
 		primCharacter or
@@ -1702,7 +1745,7 @@ function constantBitsOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 		builtinOwner or
 		typeParam or
 		interfaceTy or
-		funcTy gives Option.none
+		funcTy throws Miss.notFound
 	end 'kind'
 end 'constantBitsOfType'
 

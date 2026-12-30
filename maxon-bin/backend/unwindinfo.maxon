@@ -3,10 +3,34 @@
 // second-level page starts, the index of the LSDAs, sorted, with a slice of it for each page, and the pages. The pages are of
 // the regular form, which has each row's encoding beside it, so there are no common encodings.
 
+union UnwindPersonality
+	plain
+	routine(place Count)
+
+	function hasRoutine() returns bool
+		return match self 'state'
+			plain gives false
+			routine(_) gives true
+		end 'state'
+	end 'hasRoutine'
+end 'UnwindPersonality'
+
+union UnwindHandlers
+	unhandled
+	tableAt(offset Count)
+
+	function hasTable() returns bool
+		return match self 'state'
+			unhandled gives false
+			tableAt(_) gives true
+		end 'state'
+	end 'hasTable'
+end 'UnwindHandlers'
+
 // UnwindRule is how the code of a row is unwound.
 union UnwindRule
 	// By an encoding of compact unwinding, with the personality, by its place among the image's, and the LSDA that it may name.
-	compact(encoding Count, personality Option with Count, lsda Option with Count)
+	compact(encoding Count, personality UnwindPersonality, lsda UnwindHandlers)
 	// By the FDE at this offset of __eh_frame, which with its CIE names the personality and the LSDA.
 	dwarf(fdeOffset Count)
 end 'UnwindRule'
@@ -21,42 +45,50 @@ type UnwindRow
 		return UnwindRow{start: start, length: length, rule: rule}
 	end 'make'
 
-	// refusal is that the format has no room for what the row says, none where it has.
-	function refusal() returns Option with UnwindInfo
-		return match self.rule 'rule'
-			compact(_, _, lsda) gives lsdaRefusal(lsda)
-			dwarf(fdeOffset) gives fdeRefusal(self.start, fdeOffset: fdeOffset)
+	function refusal() throws UnwindFault
+		match self.rule 'rule'
+			compact(_, _, lsda) then try lsdaRefusal(lsda)
+			dwarf(fdeOffset) then try fdeRefusal(self.start, fdeOffset: fdeOffset)
 		end 'rule'
 	end 'refusal'
 
 	// encodingAmong is the row's encoding in an image of so many personalities.
 	function encodingAmong(personalities Count) returns Count
 		return match self.rule 'rule'
-			compact(encoding, personality, lsda) gives compactEncoding(self.start, encoding: encoding, personality: personality, hasLsda: lsda.isSome(), personalities: personalities)
+			compact(encoding, personality, lsda) gives compactEncoding(self.start, encoding: encoding, personality: personality, hasLsda: lsda.hasTable(), personalities: personalities)
 			dwarf(fdeOffset) gives unwindArm64ModeDwarf or fdeOffset
 		end 'rule'
 	end 'encodingAmong'
 
 	// lsdaOffset is where the LSDA is that the table names for the row. That of a row of DWARF is its FDE's to name.
-	function lsdaOffset() returns Option with Count
-		return match self.rule 'rule'
-			compact(_, _, lsda) gives lsda.clone()
-			dwarf(_) gives Option.none
+	function lsdaOffset() returns Count throws Miss
+		match self.rule 'rule'
+			compact(_, _, lsda) then return match lsda 'table'
+				unhandled throws Miss.notFound
+				tableAt(offset) gives offset
+			end 'table'
+			dwarf(_) then throw Miss.notFound
 		end 'rule'
 	end 'lsdaOffset'
 end 'UnwindRow'
 
 typealias UnwindRows = Array with UnwindRow
 
-// UnwindInfo is the section, or what the format has no room for.
-union UnwindInfo
-	written(bytes ByteArray)
+union UnwindFault implements Error
 	personalitiesPastThree(count Count)
 	// The row at start has an FDE that lies past what 24 bits tell of __eh_frame.
 	fdePastReach(start Count, fdeOffset Count)
 	// An offset in the image past what the format's field of it holds.
 	offsetPastReach(offset Count)
-end 'UnwindInfo'
+
+	export function message() returns String
+		return match self 'fault'
+			personalitiesPastThree(count) gives "{count} words of personality routines"
+			fdePastReach(start, fdeOffset) gives "the code at {start} has its entry of call frames at {fdeOffset}, past what a row reaches"
+			offsetPastReach(offset) gives "the offset {offset} is past the reach of the unwind table"
+		end 'fault'
+	end 'message'
+end 'UnwindFault'
 
 // FunctionWord is an entry of a second-level page, a function's offset and its encoding, or of the index of the LSDAs, the offset
 // and where its LSDA is.
@@ -116,15 +148,13 @@ let unwindPersonalityOffsetLimit = 0x80000000 as Count
 // unwindInfoOf is the section for rows of the code, sorted by their offsets and apart. personalities are the offsets in the
 // image of the words that hold the routines, which the rows name by their places. Code that no row covers gets a row of no
 // encoding.
-function unwindInfoOf(rows UnwindRows, code CodeSpan, personalities project.CountList) returns UnwindInfo
-	if personalities.count() > target.foreignPersonalities then return UnwindInfo.personalitiesPastThree(personalities.count())
+function unwindInfoOf(rows UnwindRows, code CodeSpan, personalities project.CountList) returns ByteArray throws UnwindFault
+	if personalities.count() > target.foreignPersonalities then throw UnwindFault.personalitiesPastThree(personalities.count())
 	for i in 0 upto personalities.count() 'personalities'
-		var refusal = offsetRefusal(personalities.get(i), limit: unwindPersonalityOffsetLimit)
-		if refusal.isSome() then return refusal.unwrap()
+		try offsetRefusal(personalities.get(i), limit: unwindPersonalityOffsetLimit)
 	end 'personalities'
 	let codeEnd = target.sum(code.start, b: code.bytes)
-	var pastCode = offsetRefusal(codeEnd, limit: unwindOffsetLimit)
-	if pastCode.isSome() then return pastCode.unwrap()
+	try offsetRefusal(codeEnd, limit: unwindOffsetLimit)
 	var entries = FunctionWords.create(0)
 	var lsdas = FunctionWords.create(0)
 	var at = code.start
@@ -133,42 +163,42 @@ function unwindInfoOf(rows UnwindRows, code CodeSpan, personalities project.Coun
 		if row.start < at then panic("backend: the unwind row at {row.start} starts before the code, or before the end of the row before it")
 		let finish = target.sum(row.start, b: row.length)
 		if finish > codeEnd then panic("backend: the unwind row at {row.start} runs past the code")
-		var rowRefusal = row.refusal()
-		if rowRefusal.isSome() then return rowRefusal.unwrap()
+		try row.refusal()
 		if row.start > at then entries.push(FunctionWord.make(at, word: unwindNoEncoding))
 		entries.push(FunctionWord.make(row.start, word: row.encodingAmong(personalities.count())))
-		var lsda = row.lsdaOffset()
-		if lsda.isSome() then lsdas.push(FunctionWord.make(row.start, word: lsda.unwrap()))
+		if let offset = try row.lsdaOffset() 'lsda'
+			lsdas.push(FunctionWord.make(row.start, word: offset))
+		end 'lsda'
 		at = finish
 	end 'rows'
 	if at < codeEnd then entries.push(FunctionWord.make(at, word: unwindNoEncoding))
-	return UnwindInfo.written(unwindSection(entries, lsdas: lsdas, codeEnd: codeEnd, personalities: personalities))
+	return unwindSection(entries, lsdas: lsdas, codeEnd: codeEnd, personalities: personalities)
 end 'unwindInfoOf'
 
-function lsdaRefusal(lsda Option with Count) returns Option with UnwindInfo
-	return match lsda 'lsda'
-		some(offset) gives offsetRefusal(offset, limit: unwindOffsetLimit)
-		none gives Option.none
+function lsdaRefusal(lsda UnwindHandlers) throws UnwindFault
+	match lsda 'lsda'
+		tableAt(offset) then try offsetRefusal(offset, limit: unwindOffsetLimit)
+		unhandled then return
 	end 'lsda'
 end 'lsdaRefusal'
 
-function offsetRefusal(offset Count, limit Count) returns Option with UnwindInfo
-	if offset < limit then return Option.none
-	return Option.some(UnwindInfo.offsetPastReach(offset))
+function offsetRefusal(offset Count, limit Count) throws UnwindFault
+	if offset < limit then return
+	throw UnwindFault.offsetPastReach(offset)
 end 'offsetRefusal'
 
-function fdeRefusal(start Count, fdeOffset Count) returns Option with UnwindInfo
-	if fdeOffset < unwindFdeOffsetLimit then return Option.none
-	return Option.some(UnwindInfo.fdePastReach(start, fdeOffset: fdeOffset))
+function fdeRefusal(start Count, fdeOffset Count) throws UnwindFault
+	if fdeOffset < unwindFdeOffsetLimit then return
+	throw UnwindFault.fdePastReach(start, fdeOffset: fdeOffset)
 end 'fdeRefusal'
 
 // compactEncoding is a compact row's encoding as the table states it, with the bits of the LSDA and of the personality by what
 // the row names and not by what its encoding brings.
-function compactEncoding(start Count, encoding Count, personality Option with Count, hasLsda bool, personalities Count) returns Count
+function compactEncoding(start Count, encoding Count, personality UnwindPersonality, hasLsda bool, personalities Count) returns Count
 	if (encoding and unwindArm64ModeMask) == unwindArm64ModeDwarf then panic("backend: the compact unwind row at {start} has the mode of DWARF")
 	let named = match personality 'personality'
-		some(place) gives personalityBits(start, place: place, personalities: personalities)
-		none gives 0 as Count
+		routine(place) gives personalityBits(start, place: place, personalities: personalities)
+		plain gives 0 as Count
 	end 'personality'
 	return (encoding and unwindFunctionBits) or named or (unwindHasLsda if hasLsda else 0 as Count)
 end 'compactEncoding'

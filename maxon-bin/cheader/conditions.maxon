@@ -12,16 +12,21 @@ extension Reader implements ConstantNames
 		return effort
 	end 'spent'
 
-	function castAt(mutates self, at Count, readsPointers bool) returns Option with CastType throws Stop
-		return Option.none
+	function startsCast(at Count) returns bool
+		return false
+	end 'startsCast'
+
+	function castAt(mutates self, at Count, readsPointers bool) returns CastType throws Stop
+		panic("cheader: a cast in a condition, which has none")
 	end 'castAt'
 
-	function valueAt(mutates self, at Count, isAsked bool) returns Option with NamedValue throws Stop
+	function valueAt(mutates self, at Count, isAsked bool) returns NamedValue throws Stop
 		if isAsked and unknowns.has(at) 'unknown'
-			unanswered = Option.some((try unknowns.get(at) otherwise panic("cheader: a reason that is not held")).clone())
-			throw Stop.at(self.tokenAt(at).place, why: unanswered.clone().unwrap().why.clone())
+			let reason = (try unknowns.get(at) otherwise panic("cheader: a reason that is not held")).clone()
+			unanswered = ConditionEnd.unanswered(reason.clone())
+			throw Stop.at(self.tokenAt(at).place, why: reason.why.clone())
 		end 'unknown'
-		return Option.some(NamedValue.make(CNumber.of(0, integer: CInteger.signedLongLong), next: table.successor(at)))
+		return NamedValue.make(CNumber.of(0, integer: CInteger.signedLongLong), next: table.successor(at))
 	end 'valueAt'
 end 'Reader'
 
@@ -38,8 +43,9 @@ function readCondition(mutates r Reader, place Place) returns bool throws Stop
 		if token.kind == CTokenKind.name and token.text == KnownWord.defined.id() 'defined'
 			let operand = try readDefined(r, name: token)
 			match definedAnswer(r, name: operand.text) 'answer'
-				some(isDefined) then r.condition.push(numberToken(r, value: isDefined, place: token.place))
-				none then pushUnknown(r, token: operand, unanswered: unansweredOf(r, name: operand.text))
+				defined then r.condition.push(numberToken(r, value: true, place: token.place))
+				undefined then r.condition.push(numberToken(r, value: false, place: token.place))
+				unknown then pushUnknown(r, token: operand, unanswered: unansweredOf(r, name: operand.text))
 			end 'answer'
 			continue 'tokens'
 		end 'defined'
@@ -50,13 +56,14 @@ function readCondition(mutates r Reader, place Place) returns bool throws Stop
 		end 'include'
 		if builtIn != BuiltIn.none 'question'
 			let asked = try readQuestion(r, name: token)
-			match questionAnswer(r, builtIn: builtIn, asked: asked) 'answer'
-				some(answer) then r.condition.push(CToken.make(CTokenKind.number, spaceBefore: true, text: r.spellings.internText("{answer}"), place: token.place, use: 0))
-				none then pushUnknown(r, token: token, unanswered: Unanswered.of("'{r.spellings.textOf(token.text)}({shortened(asked)})', whose answer the reader does not know"))
-			end 'answer'
+			if let answer = try questionAnswer(r, builtIn: builtIn, asked: asked) 'answer'
+				r.condition.push(CToken.make(CTokenKind.number, spaceBefore: true, text: r.spellings.internText("{answer}"), place: token.place, use: 0))
+			end 'answer' else 'none'
+				pushUnknown(r, token: token, unanswered: Unanswered.of("'{r.spellings.textOf(token.text)}({shortened(asked)})', whose answer the reader does not know"))
+			end 'none'
 			continue 'tokens'
 		end 'question'
-		if token.kind == CTokenKind.name and r.macros.named(token.text) == 0 and (r.unsettled.has(token.text as Count) or not definedAnswer(r, name: token.text).holds(false)) 'library'
+		if token.kind == CTokenKind.name and r.macros.named(token.text) == 0 and (r.unsettled.has(token.text as Count) or definedAnswer(r, name: token.text) != Definedness.undefined) 'library'
 			pushUnknown(r, token: token, unanswered: unansweredOf(r, name: token.text))
 			continue 'tokens'
 		end 'library'
@@ -140,8 +147,8 @@ end 'readHasInclude'
 
 function pushAbsence(mutates r Reader, asker CToken, header String)
 	match absenceUnknown(r, name: header) 'unknown'
-		some(why) then pushUnknown(r, token: asker, unanswered: Unanswered.of("the header asks {why}"))
-		none then r.condition.push(numberToken(r, value: false, place: asker.place))
+		unknown(why) then pushUnknown(r, token: asker, unanswered: Unanswered.of("the header asks {why}"))
+		known then r.condition.push(numberToken(r, value: false, place: asker.place))
 	end 'unknown'
 end 'pushAbsence'
 
@@ -155,10 +162,10 @@ function readQuestion(mutates r Reader, name CToken) returns String throws Stop
 	return asked.joined(separator: "")
 end 'readQuestion'
 
-// questionAnswer is what the compiler answers, or none where that was not asked.
-function questionAnswer(mutates r Reader, builtIn BuiltIn, asked String) returns Option with Count
+// questionAnswer is what the compiler answers. A question that it is not asked is a miss.
+function questionAnswer(mutates r Reader, builtIn BuiltIn, asked String) returns Count throws Miss
 	// To cl `__has_attribute` and `__has_builtin` are names like any other, whose call is 0 in a condition, and no name has a scope.
-	if r.cTarget.isCl() and asked.contains(":") then return Option.none
-	if r.cTarget.isCl() and builtIn != BuiltIn.hasCAttribute then return Option.some(0)
-	return r.answers.answer(builtIn, asked: asked, cTarget: r.cTarget)
+	if r.cTarget.isCl() and asked.contains(":") then throw Miss.notFound
+	if r.cTarget.isCl() and builtIn != BuiltIn.hasCAttribute then return 0
+	return try r.answers.answer(builtIn, asked: asked, cTarget: r.cTarget)
 end 'questionAnswer'

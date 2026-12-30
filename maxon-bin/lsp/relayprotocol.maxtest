@@ -13,53 +13,49 @@ end 'messageOf'
 function readBack(notice WorkNotice) returns String
 	let (doc, message) = messageOf(notice.text())
 	return match message 'message'
-		notification(method, params) gives "{method} {noticeText(WorkNotice.read(doc, params: params))}"
+		notification(method, params) gives "{method} {noticeText(doc, params: params)}"
 		request or
 		result or
 		failure panic("a notice of work is a notification")
 	end 'message'
 end 'readBack'
 
-function noticeText(read Option with WorkNotice) returns String
-	return match read 'read'
-		some(notice) gives match notice 'notice'
-			begins(number, work) gives "begins {number} {workText(work)}"
-			ends(number) gives "ends {number}"
-		end 'notice'
-		none gives "none"
-	end 'read'
+function noticeText(doc JsonDoc, params JsonNodeId) returns String
+	let notice = try noticeIn(doc, params: params) otherwise return "none"
+	return match notice 'notice'
+		begins(number, work) gives "begins {number} {workText(work)}"
+		ends(number) gives "ends {number}"
+	end 'notice'
 end 'noticeText'
 
 function workText(work RelayedWork) returns String
-	return "{work.kind.name} root={shownText(work.root)} documents={work.documents.count()} {work.documents.joined(",")} method={shownText(work.method)}"
+	let root = match work.root 'root'
+		project(path) gives path.clone()
+		unplaced gives "none"
+	end 'root'
+	let method = match work.method 'method'
+		request(name) gives name.clone()
+		background gives "none"
+	end 'method'
+	return "{work.kind.name} root={root} documents={work.documents.count()} {work.documents.joined(",")} method={method}"
 end 'workText'
-
-function shownText(text Option with String) returns String
-	return match text 'text'
-		some(held) gives held.clone()
-		none gives "none"
-	end 'text'
-end 'shownText'
 
 function askText(params String) returns String
 	let doc = initializeDocOf(params)
 	let held = try doc.getChild(doc.root, key: "params") otherwise panic("the initialize request has params")
-	return match relayAskIn(doc, params: held) 'ask'
-		some(ask) gives ask.name
-		none gives "none"
-	end 'ask'
+	return try relayAskIn(doc, params: held).name otherwise "none"
 end 'askText'
 
 test 'a notice of work is read back as it was written, of every kind'
 	for kind in WorkKind.allCases 'kinds'
-		let work = RelayedWork.of(kind, root: Option.some(CheckedRoot), documents: [CheckedUri, "file:///b.maxon"], method: Option.some("textDocument/hover"))
+		let work = RelayedWork.of(kind, root: NamedRoot.project(CheckedRoot), documents: [CheckedUri, "file:///b.maxon"], method: WorkMethod.request("textDocument/hover"))
 		expectText(readBack(WorkNotice.begins(7, work: work.clone())), expected: "{MethodRelayWork} begins 7 {kind.name} root={CheckedRoot} documents=2 {CheckedUri},file:///b.maxon method=textDocument/hover", what: "a notice of {kind.name}")
 	end 'kinds'
 	expectText(readBack(WorkNotice.ends(7)), expected: "{MethodRelayWork} ends 7", what: "a notice of an end")
 end 'a notice of work is read back as it was written, of every kind'
 
 test 'a notice of work says that no project and no document is known of it'
-	let work = RelayedWork.of(WorkKind.place, root: Option.none, documents: StringArray.create(0))
+	let work = RelayedWork.of(WorkKind.place, root: NamedRoot.unplaced, documents: StringArray.create(0))
 	expectText(WorkNotice.begins(1, work: work.clone()).text(), expected: "\{\"jsonrpc\":\"2.0\",\"method\":\"{MethodRelayWork}\",\"params\":\{\"begins\":1,\"kind\":\"place\",\"root\":null,\"documents\":[]\}\}", what: "the text of a notice")
 	expectText(readBack(WorkNotice.begins(1, work: work.clone())), expected: "{MethodRelayWork} begins 1 place root=none documents=0  method=none", what: "the notice")
 end 'a notice of work says that no project and no document is known of it'
@@ -67,7 +63,7 @@ end 'a notice of work says that no project and no document is known of it'
 test 'params that hold no notice of work are read as none'
 	for params in ["\{\}", "\{\"begins\":0,\"kind\":\"check\",\"root\":null,\"documents\":[]\}", "\{\"begins\":1,\"kind\":\"nap\",\"root\":null,\"documents\":[]\}", "\{\"begins\":1,\"kind\":\"check\",\"documents\":[]\}", "\{\"begins\":1,\"kind\":\"check\",\"root\":null,\"documents\":[3]\}", "\{\"ends\":\"1\"\}"] 'params'
 		let doc = try Json.parse(params) otherwise panic("the params are JSON")
-		expectText(noticeText(WorkNotice.read(doc, params: doc.root)), expected: "none", what: "the notice in {params}")
+		expectText(noticeText(doc, params: doc.root), expected: "none", what: "the notice in {params}")
 	end 'params'
 end 'params that hold no notice of work are read as none'
 
@@ -84,15 +80,18 @@ function recordText(params String) returns String
 	let doc = initializeDocOf(params)
 	let record = relayRecordIn(doc, params: try doc.getChild(doc.root, key: "params") otherwise panic("the initialize request has params"))
 	let marks = match record.marks 'marks'
-		some(asked) gives asked.name
-		none gives "none"
+		recording(asked) gives asked.name
+		off gives "none"
 	end 'marks'
-	return "{marks} {shownText(record.plant)}"
+	return match record.plant 'plant'
+		planted(entry) gives "{marks} {entry}"
+		unplanted gives "{marks} none"
+	end 'plant'
 end 'recordText'
 
 test 'what the relay asks of the record is read as it was written, and a word that is not known asks for nothing'
 	for marks in RelayMarks.allCases 'marks'
-		let asking = askingText("\{\}", ask: RelayAsk.replay, record: RelayRecord.of(Option.some(marks), plant: Option.some("@parse=panic")))
+		let asking = askingText("\{\}", ask: RelayAsk.replay, record: RelayRecord.of(Recording.recording(marks), plant: RelayPlant.planted("@parse=panic")))
 		expectText(asking, expected: initializeWith("\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":1,\"replay\":true,\"marks\":\"{marks.name}\",\"plant\":\"@parse=panic\"\}\}\}"), what: "the ask for {marks.name}")
 		expectText(recordText("\{\"initializationOptions\":\{\"maxonRelay\":\{\"protocol\":1,\"replay\":true,\"marks\":\"{marks.name}\",\"plant\":\"@parse=panic\"\}\}\}"), expected: "{marks.name} @parse=panic", what: "the record asked for by {marks.name}")
 	end 'marks'
@@ -102,7 +101,7 @@ test 'what the relay asks of the record is read as it was written, and a word th
 end 'what the relay asks of the record is read as it was written, and a word that is not known asks for nothing'
 
 // askingText is the text of the initialize of params once it asks for ask and record.
-function askingText(params String, ask RelayAsk, consumes record RelayRecord = RelayRecord.of(Option.none, plant: Option.none)) returns String
+function askingText(params String, ask RelayAsk, consumes record RelayRecord = RelayRecord.of(Recording.off, plant: RelayPlant.unplanted)) returns String
 	let (doc, message) = messageOf(initializeWith(params))
 	return match message 'message'
 		request(id, _, held) gives askingInitializeText(id, doc: doc, params: held, ask: ask, record: record)

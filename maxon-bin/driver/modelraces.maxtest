@@ -1,28 +1,34 @@
+// CaseOrder is whether an edge orders the accesses of a case. unorderedFirst is what the first thread of an ordered case does so that
+// nothing orders them.
+union CaseOrder
+	racing
+	ordered(unorderedFirst String)
+end 'CaseOrder'
+
 // AccessCase is what two threads of one program do to a record of their own, at the address at: the first does what comes before the edge
 // that the case is of and the second what comes after it. writes and reads are how a race names the two accesses that the case is about,
-// and the race oracle is to find those unordered where the case has no unorderedFirst. A case that has one is ordered, so no race of its
-// threads is to be found, which would also be so where an access of it were compiled away: it is run again with unorderedFirst as its
-// first part, which has the same write where no edge orders it, or on the byte that is read, and must then race.
+// and the race oracle is to find those unordered where the case is racing. No race of an ordered case's threads is to be found, which
+// would also be so where an access of it were compiled away: it is run again with unorderedFirst as its first part, which has the same write where no edge orders it, or on the byte that is read, and must then race.
 type AccessCase
 	var name as String
 	var first as String
 	var second as String
 	var writes as String
 	var reads as String
-	var unorderedFirst as Option with String
+	var order as CaseOrder
 
 	// ordered is a case whose first thread does before, then access, then edge, which gives what it did to the second.
 	static function ordered(consumes name String, before String, access String, edge String, consumes second String, consumes writes String, consumes reads String) returns AccessCase
-		return AccessCase{name: name, first: "{before}{access}\n\t{edge}", second: second, writes: writes, reads: reads, unorderedFirst: Option.some("{before}{edge}\n\t{access}")}
+		return AccessCase{name: name, first: "{before}{access}\n\t{edge}", second: second, writes: writes, reads: reads, order: CaseOrder.ordered("{before}{edge}\n\t{access}")}
 	end 'ordered'
 
 	// apart is an ordered case that no edge orders: its two accesses are of different bytes.
 	static function apart(consumes name String, consumes first String, consumes overlapping String, consumes second String, consumes writes String, consumes reads String) returns AccessCase
-		return AccessCase{name: name, first: first, second: second, writes: writes, reads: reads, unorderedFirst: Option.some(overlapping)}
+		return AccessCase{name: name, first: first, second: second, writes: writes, reads: reads, order: CaseOrder.ordered(overlapping)}
 	end 'apart'
 
 	static function racing(consumes name String, consumes first String, consumes second String, consumes writes String, consumes reads String) returns AccessCase
-		return AccessCase{name: name, first: first, second: second, writes: writes, reads: reads, unorderedFirst: Option.none}
+		return AccessCase{name: name, first: first, second: second, writes: writes, reads: reads, order: CaseOrder.racing}
 	end 'racing'
 end 'AccessCase'
 
@@ -109,7 +115,7 @@ end 'threadsSource'
 // listedRun is the run of source, a test of the runtime called name, on the machine model, which lists its races and must exit.
 function listedRun(name String, source String) returns SourceRun throws TestFailure
 	let run = outcomeOfSource(name, source: source, steps: model.stepBound, races: model.RaceMode.lists)
-	try Expect.isTrue(run.outcome.ending.exitCode().isSome(), message: run.outcome.text())
+	try Expect.isTrue(run.outcome.ending.isExit(), message: run.outcome.text())
 	return run
 end 'listedRun'
 
@@ -131,19 +137,24 @@ function racesBetween(run SourceRun, writes String, reads String) returns bool
 	return false
 end 'racesBetween'
 
+// unorderedCase holds the race oracle to find no race of the ordered case c in run, the run of the program called name, and gives the case
+// that must race in its place.
+function unorderedCase(run SourceRun, c AccessCase, name String, unorderedFirst String) returns AccessCase throws TestFailure
+	let found = racesNaming(run, text: "{c.name} (")
+	try Expect.isTrue(found == "", message: "the case {c.name} of {name} is ordered, and the oracle found{found}")
+	return AccessCase.racing(c.name.clone(), first: unorderedFirst.clone(), second: c.second.clone(), writes: c.writes.clone(), reads: c.reads.clone())
+end 'unorderedCase'
+
 // expectCases runs the program of cases, called name, and holds the race oracle to find unordered the accesses that a racing case is
 // about, and no accesses of an ordered case's threads. The ordered cases are then run again planted unordered, where each must race.
 function expectCases(name String, cases AccessCases) returns SourceRun throws TestFailure
 	let run = try listedRun(name, source: threadsSource(cases))
 	var planted = AccessCases.create(0)
 	for c in cases 'cases'
-		if c.unorderedFirst.isSome() 'ordered'
-			let found = racesNaming(run, text: "{c.name} (")
-			try Expect.isTrue(found == "", message: "the case {c.name} of {name} is ordered, and the oracle found{found}")
-			planted.push(AccessCase.racing(c.name.clone(), first: c.unorderedFirst.clone().unwrap(), second: c.second.clone(), writes: c.writes.clone(), reads: c.reads.clone()))
-		end 'ordered' else 'racing'
-			try Expect.isTrue(racesBetween(run, writes: c.writes, reads: c.reads), message: "the case {c.name} of {name} has no race of `{c.writes}` with `{c.reads}`: the oracle found{racesNaming(run, text: "(")}")
-		end 'racing'
+		match c.order 'order'
+			ordered(unorderedFirst) then planted.push(try unorderedCase(run, c: c, name: name, unorderedFirst: unorderedFirst))
+			racing then try Expect.isTrue(racesBetween(run, writes: c.writes, reads: c.reads), message: "the case {c.name} of {name} has no race of `{c.writes}` with `{c.reads}`: the oracle found{racesNaming(run, text: "(")}")
+		end 'order'
 	end 'cases'
 	if not planted.isEmpty() then _ = try expectCases("{name}-unordered", cases: planted)
 	return run

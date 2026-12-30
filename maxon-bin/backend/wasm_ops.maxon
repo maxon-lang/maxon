@@ -109,14 +109,6 @@ function wasmTakeWord(mutates e WasmFn, dst ir.Reg)
 	e.setOrDrop(dst)
 end 'wasmTakeWord'
 
-// wasmErrorOf is the register that receives the error of an instruction that throws, noReg for one that has none.
-function wasmErrorOf(err Option with ir.Reg) returns ir.Reg
-	return match err 'err'
-		some(r) gives r
-		none gives ir.noReg
-	end 'err'
-end 'wasmErrorOf'
-
 // wasmLiteral pushes the two words of the String that is the literal text: its address and its word, or the two words that hold its
 // bytes.
 function wasmLiteral(mutates e WasmFn, mutates u CodeUnit, text String)
@@ -491,7 +483,7 @@ function wasmShift(mutates e WasmFn, x ir.Instr)
 		e.get(l)
 		e.body.i64Ne()
 		if not proven then e.body.endOp()
-		wasmFailWhen(e, block: ir.binFail(x).unwrap())
+		wasmFailWhen(e, block: try ir.binFail(x) otherwise panic("backend: a checked operation has no failure block"))
 	end 'checked'
 end 'wasmShift'
 
@@ -593,7 +585,7 @@ function wasmAddOrSubtract(mutates e WasmFn, x ir.Instr, subtracts bool)
 		e.word(0)
 		e.body.i64LtS()
 	end 'signed'
-	wasmFailWhen(e, block: ir.binFail(x).unwrap())
+	wasmFailWhen(e, block: try ir.binFail(x) otherwise panic("backend: a checked operation has no failure block"))
 end 'wasmAddOrSubtract'
 
 function wasmAdd(mutates e WasmFn, x ir.Instr)
@@ -620,7 +612,7 @@ function wasmMultiply(mutates e WasmFn, x ir.Instr)
 		e.body.i64ShrS()
 	end 'signed'
 	e.body.i64Ne()
-	wasmFailWhen(e, block: ir.binFail(x).unwrap())
+	wasmFailWhen(e, block: try ir.binFail(x) otherwise panic("backend: a checked operation has no failure block"))
 end 'wasmMultiply'
 
 // wasmDivide writes a quotient; a checked signed one fails for the word's least divided by -1.
@@ -633,7 +625,7 @@ function wasmDivide(mutates e WasmFn, x ir.Instr)
 		e.word(-1)
 		e.body.i64Eq()
 		e.body.i32And()
-		wasmFailWhen(e, block: ir.binFail(x).unwrap())
+		wasmFailWhen(e, block: try ir.binFail(x) otherwise panic("backend: a checked operation has no failure block"))
 	end 'overflow'
 	e.get(ir.binLeft(x))
 	e.get(ir.binRight(x))
@@ -776,10 +768,7 @@ end 'wasmGlobalAddr'
 // wasmImportCall calls a function of the WASI interfaces with the words of the pool, each narrowed to the i32 its signature
 // takes, and gives what it returns, widened to a word, into dst.
 function wasmImportCall(mutates e WasmFn, f ir.IrFunction, host ast.HostImport, start Count, count Count, dst ir.Reg)
-	let signature = match consumes ast.hostImportSignature(host) 'row'
-		some(found) gives found
-		none gives panic("backend: {ast.hostImportName(host)} has no core signature")
-	end 'row'
+	let signature = try ast.hostImportSignature(host) otherwise panic("backend: {ast.hostImportName(host)} has no core signature")
 	if signature.params.count() != count then panic("backend: {ast.hostImportName(host)} takes {signature.params.count()} words, and the runtime passes {count}")
 	for i in 0 upto count 'arguments'
 		e.get(f.argAt(target.sum(start, b: i)))
@@ -797,10 +786,11 @@ end 'wasmImportCall'
 // wasmCallImport traps where the runtime calls a function that Wasi has no import row for (check.trapsWhereUnlowered).
 function wasmCallImport(mutates e WasmFn, p ast.Project, f ir.IrFunction, x ir.Instr)
 	let name = ir.callImportName(f, x: x)
-	match ast.hostImportNamed(ast.TargetSystem.wasi, name: name) 'host'
-		some(host) then wasmImportCall(e, f: f, host: host, start: ir.callImportArgsStart(x), count: ir.callImportArgsCount(x), dst: x.dst)
-		none then wasmNoForm(e, p: p, x: x)
-	end 'host'
+	if let host = try ast.hostImportNamed(ast.TargetSystem.wasi, name: name) 'host'
+		wasmImportCall(e, f: f, host: host, start: ir.callImportArgsStart(x), count: ir.callImportArgsCount(x), dst: x.dst)
+	end 'host' else 'none'
+		wasmNoForm(e, p: p, x: x)
+	end 'none'
 end 'wasmCallImport'
 
 // wasmExit ends the process with the code, by the WASI exit, which does not come back.
@@ -972,7 +962,7 @@ function wasmFloatToInt(mutates e WasmFn, x ir.Instr)
 		e.body.f64Lt()
 		e.body.i32And()
 		e.body.i32Eqz()
-		wasmFailWhen(e, block: ir.instrFail(x).unwrap())
+		wasmFailWhen(e, block: try ir.instrFail(x) otherwise panic("backend: a checked operation has no failure block"))
 		e.body.localGet(e.tempFloat)
 	end 'checked'
 	e.body.i64TruncF64S()
@@ -985,7 +975,7 @@ function wasmNeg(mutates e WasmFn, x ir.Instr)
 		e.get(ir.negSrc(x))
 		e.word(wasmWordMin)
 		e.body.i64Eq()
-		wasmFailWhen(e, block: ir.instrFail(x).unwrap())
+		wasmFailWhen(e, block: try ir.instrFail(x) otherwise panic("backend: a checked operation has no failure block"))
 	end 'checked'
 	e.word(0)
 	e.get(ir.negSrc(x))
@@ -1482,7 +1472,7 @@ function wasmCall(mutates e WasmFn, p ast.Project, ms ast.ModuleState, f ir.IrFu
 		taken = taken - 1
 		e.set(f.instrAt(target.sum(k, b: taken + 1)).dst)
 	end 'words'
-	wasmTakeResults(e, f: f, dst: x.dst, throwing: ir.callHasErrReg(x), err: wasmErrorOf(ir.callErrReg(x)))
+	wasmTakeResults(e, f: f, dst: x.dst, throwing: ir.callHasErrReg(x), err: try ir.callErrReg(x) otherwise ir.noReg)
 end 'wasmCall'
 
 // wasmCallValue calls the code that the closure, the first of the arguments, holds, with all of them, the closure first, as the body
@@ -1519,7 +1509,7 @@ function wasmCallWitness(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	words = target.sum(words, b: 2)
 	wasmEntryIndex(e, iface: iface, entry: target.sum(tableFirstMethod, b: ir.callWitnessSlot(x)))
 	e.callIndirect(WasmSignature.make(words, throwing: ir.callWitnessHasErrReg(x)))
-	wasmTakeResults(e, f: f, dst: x.dst, throwing: ir.callWitnessHasErrReg(x), err: wasmErrorOf(ir.callWitnessErrReg(x)))
+	wasmTakeResults(e, f: f, dst: x.dst, throwing: ir.callWitnessHasErrReg(x), err: try ir.callWitnessErrReg(x) otherwise ir.noReg)
 	if ir.callWitnessRecv(x) == ir.ReceiverConv.receiverMoved 'frees'
 		e.get(iface)
 		e.callSymbol(ir.rtSymbol(ir.Rt.rtFree))
@@ -1617,10 +1607,8 @@ function wasmFrameClosure(mutates e WasmFn, f ir.IrFunction, x ir.Instr, symbol 
 end 'wasmFrameClosure'
 
 function wasmEndClosure(mutates e WasmFn, f ir.IrFunction, x ir.Instr, symbol String)
-	match consumes endClosureRoutine(f, x: x, symbol: symbol) 'routine'
-		some(routine) then wasmCallWithClosure(e, symbol: routine, closure: ir.endClosureSrc(x))
-		none then return
-	end 'routine'
+	let routine = try endClosureRoutine(f, x: x, symbol: symbol) otherwise return
+	wasmCallWithClosure(e, symbol: routine, closure: ir.endClosureSrc(x))
 end 'wasmEndClosure'
 
 function wasmCallWithClosure(mutates e WasmFn, symbol String, closure ir.Reg)
@@ -1904,7 +1892,7 @@ end 'wasmStringRead'
 
 // wasmInPlace writes an entry in place: its place where it is there, and where it is not the panic of the call's failure, or the
 // entry.
-function wasmInPlace(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, entry InPlaceEntry, keeps bool, size Count, owned Option with Count)
+function wasmInPlace(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, entry InPlaceEntry, keeps bool, size Count, owned OwnedArray)
 	let start = ir.callRuntimeArgsStart(x)
 	wasmInPlaceCondition(e, f: f, entry: entry, box: f.argAt(start), index: f.argAt(table.successor(start)), size: size)
 	e.body.beginIf()
@@ -1914,7 +1902,12 @@ function wasmInPlace(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir
 	if failure != ir.noFailure 'failure'
 		wasmPanicAt(e, u: u, f: f, failure: failure)
 	end 'failure' else 'entry'
-		if growsInPlace(entry) and owned.isSome() then wasmOwnEmpty(e, f: f, x: f.instrAt(owned.clone().unwrap()))
+		if growsInPlace(entry) 'grows'
+			match owned 'array'
+				owned(index) then wasmOwnEmpty(e, f: f, x: f.instrAt(index))
+				shared then break 'array'
+			end 'array'
+		end 'grows'
 		wasmEntryCall(e, f: f, x: x)
 	end 'entry'
 	e.body.endOp()
@@ -1953,14 +1946,18 @@ function wasmStoreOwnedAt(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	end 'plain'
 	let at = e.pushAddressOf(e.tempC, disp: fullOf(ir.ownAtOffset(x)))
 	e.get(x.dst)
-	e.body.i64Const(fullOf(ir.ownAtKey(x).unwrap()))
+	e.body.i64Const(fullOf(try ir.ownAtKey(x) otherwise panic("backend: an OwnAt that has a key names none")))
 	e.body.i64Or()
 	e.body.memory(WasmMemOp.i64Store, offset: at)
 end 'wasmStoreOwnedAt'
 
 // wasmCallRuntime calls a runtime entry as native code does (runtimeShape): the shapes that read a String's word or a box's word
 // are the read, the entries written in place are their place and then the panic or the entry, and every other call is the entry.
-function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, defs DefAtList, owned Option with Count)
+function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, defs DefAtList, first Count, at Count)
+	var owned = OwnedArray.shared
+	if let index = try ownedBefore(f, defs: defs, first: first, at: at) 'owned'
+		owned = OwnedArray.owned(index)
+	end 'owned'
 	let start = ir.callRuntimeArgsStart(x)
 	let constants = runtimeConstantsOf(f, defs: defs, start: start, count: ir.callRuntimeArgsCount(x))
 	match consumes runtimeShape(f, ins: x, constants: constants) 'shape'
@@ -2113,7 +2110,7 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opWordTag then wasmWordTag(e, x: x)
 		opAlloc then wasmAlloc(e, u: u, p: p, f: f, x: x)
 		opCall then wasmCall(e, p: p, ms: ms, f: f, k: k)
-		opCallRuntime then wasmCallRuntime(e, u: u, f: f, x: x, defs: defs, owned: ownedBefore(f, defs: defs, first: f.blockAt(b).first, at: k))
+		opCallRuntime then wasmCallRuntime(e, u: u, f: f, x: x, defs: defs, first: f.blockAt(b).first, at: k)
 		opClosure then wasmClosure(e, u: u, p: p, f: f, x: x, symbol: symbol)
 		opFuncValue then wasmFuncValue(e, u: u, p: p, ms: ms, f: f, x: x)
 		opBodyValue then wasmStaticBox(e, u: u, x: x, code: bodySymbol(symbol, f: f, index: ir.bodyValueBody(f, x: x)))

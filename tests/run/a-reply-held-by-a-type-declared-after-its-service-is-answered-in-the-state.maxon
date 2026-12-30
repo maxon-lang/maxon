@@ -1,7 +1,10 @@
 // No function returns the Box that holds the Reply (E3222): the message that answers it takes it out of the service's state.
 // schedules: 4
 //> answered later
-typealias Parked = Option with (Reply with String)
+union Parked
+	empty
+	waiting(reply Reply with String)
+end 'Parked'
 
 service Desk has stopPolicy Drain
 	var held as Box
@@ -12,14 +15,14 @@ service Desk has stopPolicy Drain
 
 	export function ask(mutates self) returns String throws ReplyStopped
 		let pending = reply.later()
-		self.held.pending = Parked.some(pending)
+		self.held.pending = Parked.waiting(pending)
 		return
 	end 'ask'
 
 	export function release(mutates self, consumes text String) returns String
-		match consumes exchange(self.held.pending, value: Parked.none) 'held'
-			some(pending) then return answered(pending, text: text)
-			none then return "none"
+		match consumes exchange(self.held.pending, value: Parked.empty) 'held'
+			waiting(pending) then return answered(pending, text: text)
+			empty then return "none"
 		end 'held'
 	end 'release'
 end 'Desk'
@@ -28,7 +31,7 @@ type Box
 	var pending as Parked
 
 	static function empty() returns Self
-		return Self{pending: Parked.none}
+		return Self{pending: Parked.empty}
 	end 'empty'
 end 'Box'
 

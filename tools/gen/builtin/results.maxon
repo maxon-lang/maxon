@@ -9,16 +9,17 @@ let countCastClose = " as Count)"
 
 let negatedSuffix = ".neg()"
 
-// aliasBound is the end of a range that a ranged row writes, none for one that is no one number: a system's or a float's.
-function aliasBound(text String) returns Option with source.Bound
-	if text == "I128.zero()" then return Option.some(source.Bound.exact(false, magnitude: 0))
-	if text == "I128.one()" then return Option.some(source.Bound.exact(false, magnitude: 1))
-	if text == "I128.i64Min()" then return Option.some(source.Bound.exact(true, magnitude: ascii.signBit))
-	if text == "I128.i64Max()" then return Option.some(source.Bound.exact(false, magnitude: ascii.maxSigned))
-	if text == "I128.u64Max()" then return Option.some(source.Bound.exact(false, magnitude: ascii.maxWord))
-	let inner = Cut.of(try text.cutPrefix(countCastOpen) otherwise return Option.none, separator: countCastClose)
-	let magnitude = try tsv.unsigned(inner.before, line: 0) otherwise return Option.none
-	return Option.some(source.Bound.exact(inner.after.holds(negatedSuffix), magnitude: magnitude))
+// aliasBound is the end of a range that a ranged row writes, a miss for one that is no one number: a system's or a
+// float's.
+function aliasBound(text String) returns source.Bound throws Miss
+	if text == "I128.zero()" then return source.Bound.exact(false, magnitude: 0)
+	if text == "I128.one()" then return source.Bound.exact(false, magnitude: 1)
+	if text == "I128.i64Min()" then return source.Bound.exact(true, magnitude: ascii.signBit)
+	if text == "I128.i64Max()" then return source.Bound.exact(false, magnitude: ascii.maxSigned)
+	if text == "I128.u64Max()" then return source.Bound.exact(false, magnitude: ascii.maxWord)
+	let inner = Cut.of(try text.cutPrefix(countCastOpen) otherwise throw Miss.notFound, separator: countCastClose)
+	let magnitude = try tsv.unsigned(inner.before, line: 0) otherwise throw Miss.notFound
+	return source.Bound.exact(inner.after.holds(negatedSuffix), magnitude: magnitude)
 end 'aliasBound'
 
 // WordValues are the words that are values of a type: every one, those that read as the numbers from one bound to another, or
@@ -55,11 +56,8 @@ let wordBits = 64 as Count
 
 // numbersBetween are the words of a range by the bounds its row writes.
 function numbersBetween(lo String, hi String) returns WordValues
-	let least = aliasBound(lo)
-	let most = aliasBound(hi)
-	if not least.isSome() or not most.isSome() then return WordValues.own
-	let from = least.unwrap()
-	let to = most.unwrap()
+	let from = try aliasBound(lo) otherwise return WordValues.own
+	let to = try aliasBound(hi) otherwise return WordValues.own
 	let unsignedWord = from.isExactly(false, value: 0) and to.isExactly(false, value: ascii.maxWord)
 	let signedWord = from.isExactly(true, value: ascii.signBit) and to.isExactly(false, value: ascii.maxSigned)
 	if unsignedWord or signedWord then return WordValues.all
@@ -89,13 +87,45 @@ function holdsAll(t Types, outer String, inner String) returns bool
 	end 'outer'
 end 'holdsAll'
 
+// NarrowPart is what of a value of a type some word is no value of: nothing that anyone looks at, or a part of it, by the
+// fields to it.
+union NarrowPart
+	whole
+	narrow(path String)
+
+	function isWhole() returns bool
+		return match self 'part'
+			whole gives true
+			narrow(_) gives false
+		end 'part'
+	end 'isWhole'
+
+	// path is for a caller that has found the part narrow.
+	function path() returns String
+		return match self 'part'
+			whole gives panic("builtin: a whole value has no part to name")
+			narrow(path) gives path.clone()
+		end 'part'
+	end 'path'
+end 'NarrowPart'
+
+// ResultFault is what is wrong with the result of a row.
+union ResultFault implements Error
+	refused(reason String)
+
+	function message() returns String
+		return match self 'fault'
+			refused(reason) gives reason.clone()
+		end 'fault'
+	end 'message'
+end 'ResultFault'
+
 // narrowPart is the first part of a value of the record or union name, in the order of the fields and through the records and
-// unions they hold, that some word is no value of, as the fields to it; none where every part takes every word, and for any
-// other type, whose parts no one looks at. Which case a union holds is such a part. args stand for the record's parameters,
+// unions they hold, that some word is no value of; whole where every part takes every word, and for any other type. Which case a union holds is such a part. args stand for the record's parameters,
 // each in its place.
-function narrowPart(t Types, name String, args TypeExprs) returns Option with String throws FnError
+function narrowPart(t Types, name String, args TypeExprs) returns NarrowPart throws FnError
 	for u in t.unions 'unions'
-		if u.key == name then return Option.some("case")
+		if u.key == name then return NarrowPart.narrow("case")
 	end 'unions'
 	for r in t.records 'records'
 		if r.key != name then continue 'records'
@@ -107,12 +137,14 @@ function narrowPart(t Types, name String, args TypeExprs) returns Option with St
 			for (i, param) in r.params.enumerated() 'params'
 				if param == field.ty.name then ty = try args.get(i as Count).clone() otherwise panic("builtin: an instance of a record gives no argument for a parameter")
 			end 'params'
-			if isNarrow(t, name: ty.name) then return Option.some(field.name.clone())
-			let inner = try narrowPart(t, name: ty.name, args: ty.args)
-			if inner.isSome() then return Option.some("{field.name}.{inner.unwrap()}")
+			if isNarrow(t, name: ty.name) then return NarrowPart.narrow(field.name.clone())
+			match try narrowPart(t, name: ty.name, args: ty.args) 'inner'
+				narrow(path) then return NarrowPart.narrow("{field.name}.{path}")
+				whole then continue 'fields'
+			end 'inner'
 		end 'fields'
 	end 'records'
-	return Option.none
+	return NarrowPart.whole
 end 'narrowPart'
 
 // checkResults refuses each row whose result some word is no value of, unless the runtime's function of its entry= or resultOf=
@@ -121,43 +153,39 @@ end 'narrowPart'
 function checkResults(t Types, built Built) throws FnError
 	var refused = StringArray.create(0)
 	for f in built.fns 'fns'
-		let problem = try resultProblem(t, built: built, f: f)
-		if problem.isSome() then refused.push(problem.unwrap())
+		var result = f.result.name.clone()
+		if result == selfName then result = f.row.methodOwner()
+		let part = try narrowPart(t, name: result, args: f.result.args)
+		try requireBoundedResult(t, built: built, f: f, result: result, part: part) otherwise (fault) 'refused'
+			refused.push(fault.message())
+		end 'refused'
 	end 'fns'
 	if refused.count() > 0 then throw FnError.results(refused)
 end 'checkResults'
 
-// resultProblem is what is wrong with the result of a row, none where nothing is.
-function resultProblem(t Types, built Built, f Fn) returns Option with String throws FnError
+// requireBoundedResult refuses the result of a row whose type is result, the narrow part of which is part.
+function requireBoundedResult(t Types, built Built, f Fn, result String, part NarrowPart) throws ResultFault
 	let key = f.row.key()
-	var result = f.result.name.clone()
-	if result == selfName 'self'
-		result = match f.row.owner 'owner'
-			some(owner) gives owner.clone()
-			none gives panic("builtin: a row of no owner names Self")
-		end 'owner'
-	end 'self'
-	let part = try narrowPart(t, name: result, args: f.result.args)
-	if f.row.resultParts.isSome() 'resultParts'
-		if not f.row.resultParts.holds(resultPartsBounded) then return Option.some("{key}: ResultParts is {resultPartsBounded} and no other word")
-		if not part.isSome() then return Option.some("{key}: ResultParts says that the parts of the result are bounded, and {result} has no part that some word is no value of")
-	end 'resultParts' else if part.isSome() 'unsaid'
-		return Option.some("{key} gives {result}, whose {part.unwrap()} not every word is, and the row does not say what bounds it: write resultParts={resultPartsBounded} once each such part is bounded where it is built or stored")
+	if f.row.resultParts.isWritten() 'resultParts'
+		if not f.row.resultParts.holds(resultPartsBounded) then throw ResultFault.refused("{key}: ResultParts is {resultPartsBounded} and no other word")
+		if part.isWhole() then throw ResultFault.refused("{key}: ResultParts says that the parts of the result are bounded, and {result} has no part that some word is no value of")
+	end 'resultParts' else if not part.isWhole() 'unsaid'
+		throw ResultFault.refused("{key} gives {result}, whose {part.path()} not every word is, and the row does not say what bounds it: write resultParts={resultPartsBounded} once each such part is bounded where it is built or stored")
 	end 'unsaid'
 	let narrow = isNarrow(t, name: result)
-	if f.row.resultOf.isSome() 'resultOf'
-		if not narrow then return Option.some("{key}: ResultOf says what bounds the result, and every word is a {result}")
-		if f.row.entry.isSome() then return Option.some("{key}: ResultOf names what the handler of the row gives, and Entry the entry that is the row's whole lowering; a row has one")
-		if f.row.resultOf.holds(resultOfInline) then return Option.none
+	if f.row.resultOf.isWritten() 'resultOf'
+		if not narrow then throw ResultFault.refused("{key}: ResultOf says what bounds the result, and every word is a {result}")
+		if f.row.entry.isWritten() then throw ResultFault.refused("{key}: ResultOf names what the handler of the row gives, and Entry the entry that is the row's whole lowering; a row has one")
+		if f.row.resultOf.holds(resultOfInline) then return
 	end 'resultOf'
-	if not narrow then return Option.none
-	let named = f.row.entry.clone() if f.row.entry.isSome() else f.row.resultOf.clone()
-	if not named.isSome() then return Option.some("{key} gives {result}, which not every word is, and its handler's lowering says nothing of it: write resultOf= with the entry whose word it gives, or resultOf=inline where the lowering bounds the word itself")
-	let entry = named.unwrap()
+	if not narrow then return
+	let named = f.row.entry.clone() if f.row.entry.isWritten() else f.row.resultOf.clone()
+	if not named.isWritten() then throw ResultFault.refused("{key} gives {result}, which not every word is, and its handler's lowering says nothing of it: write resultOf= with the entry whose word it gives, or resultOf=inline where the lowering bounds the word itself")
+	let entry = named.held("an entry")
 	for r in built.rtFuncs 'functions'
 		if r.entry.name != entry then continue 'functions'
-		if holdsAll(t, outer: result, inner: r.result.name) then return Option.none
-		return Option.some("{key} gives {result}, narrower than the {r.result.name} that {r.name}, the runtime's function of its entry {entry}, declares: nothing holds the function to {result}, whose range the checker trusts; declare {result} as its result in {entriesPath} and in runtime/")
+		if holdsAll(t, outer: result, inner: r.result.name) then return
+		throw ResultFault.refused("{key} gives {result}, narrower than the {r.result.name} that {r.name}, the runtime's function of its entry {entry}, declares: nothing holds the function to {result}, whose range the checker trusts; declare {result} as its result in {entriesPath} and in runtime/")
 	end 'functions'
-	return Option.some("{key} gives {result}, which not every word is, and no function of the runtime defines the entry {entry} that gives it")
-end 'resultProblem'
+	throw ResultFault.refused("{key} gives {result}, which not every word is, and no function of the runtime defines the entry {entry} that gives it")
+end 'requireBoundedResult'

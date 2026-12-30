@@ -2322,7 +2322,7 @@ the sender: ended token 2
 ```
 
 <!-- test: a-tagged-word-in-a-tuple-an-option-a-recursive-union-and-a-cancelled-call -->
-A union that holds an array of itself is an element of a tuple, the payload of an `Option`, the result of an `async` call that fails, is cancelled or is dropped, and a variable that a loop assigns and leaves early.
+A union that holds an array of itself is an element of a tuple, the payload of a `Tree`, the result of an `async` call that fails, is cancelled or is dropped, and a variable that a loop assigns and leaves early.
 ```maxon
 typealias Mass = int(0 to 1000)
 
@@ -2343,7 +2343,10 @@ union Node
 	kids(n Nodes)
 end 'Node'
 
-typealias MaybeNode = Option with Node
+union Tree
+	root(node Node)
+	empty
+end 'Tree'
 
 typealias NodeRow = FixedArray with Node
 
@@ -2383,10 +2386,10 @@ function pair(i Mass) returns NodePair
 	return (make(i), make(try i + 1 otherwise 0))
 end 'pair'
 
-function maybe(i Mass) returns MaybeNode
-	if i == 0 then return MaybeNode.none
-	return MaybeNode.some(make(i))
-end 'maybe'
+function tree(i Mass) returns Tree
+	if i == 0 then return Tree.empty
+	return Tree.root(make(i))
+end 'tree'
 
 function slow(i Mass) returns Node throws Trouble
 	if i == 3 then throw Trouble.quiet
@@ -2416,18 +2419,18 @@ function main() returns ExitCode
 		print("{depth(a)}{depth(b)}{depth(again.0)}{depth(whole.1)};")
 	end 'pairs'
 	print("\n")
-	for i in 0 upto 4 'maybes'
-		let m = maybe(i as Mass)
+	for i in 0 upto 4 'trees'
+		let m = tree(i as Mass)
 		let c = m.clone()
 		match consumes m 'm'
-			some(n) then print("{depth(n)}")
-			none then print("none")
+			root(n) then print("{depth(n)}")
+			empty then print("none")
 		end 'm'
 		match c 'c'
-			some(n) then print("/{depth(n)};")
-			none then print("/none;")
+			root(n) then print("/{depth(n)};")
+			empty then print("/none;")
 		end 'c'
-	end 'maybes'
+	end 'trees'
 	print("\n")
 	for i in 0 upto 7 'slow'
 		let p = async slow(i as Mass)

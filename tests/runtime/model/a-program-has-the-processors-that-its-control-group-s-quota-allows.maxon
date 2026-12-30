@@ -32,25 +32,29 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Linux)
-	function testText(path String) returns Option with String
+	enum TestMiss implements Error
+		notFound
+	end 'TestMiss'
+
+	// TestSecond is where the list of groups names the one of the second version, where it names one.
+	union TestSecond
+		unnamed
+		at(path String)
+	end 'TestSecond'
+
+	function testText(path String) returns String throws FileAccessError
 		let named = try FilePath.from(path) otherwise panic("{path} is no path")
-		let text = try File.readText(named) otherwise return Option.none
-		return Option.some(text)
+		return try File.readText(named)
 	end 'testText'
 
 	// testLimit is how many processors the group's quota comes to, testMostLimit for no quota.
 	function testLimit() returns Count
-		let group = testGroup()
-		if not group.isSome() then return testUnlimited("free")
-		let found = group.unwrap()
-		let directory = testDirectory(found)
-		if not directory.isSome() then return testUnlimited("free")
-		let holder = directory.unwrap()
+		let found = try testGroup() otherwise return testUnlimited("free")
+		let holder = try testDirectory(found) otherwise return testUnlimited("free")
 		var words = StringArray.create(0)
 		for name in ["cpu.max"] as StringArray if found.version == 2 else ["cpu.cfs_quota_us", "cpu.cfs_period_us"] as StringArray 'files'
-			let text = testText("{holder}/{name}")
-			if not text.isSome() then return testUnlimited("unlimited")
-			for word in text.unwrap().trim().split(" ") 'words'
+			let text = try testText("{holder}/{name}") otherwise return testUnlimited("unlimited")
+			for word in text.trim().split(" ") 'words'
 				words.push(word.clone())
 			end 'words'
 		end 'files'
@@ -78,24 +82,25 @@ end 'main'
 	end 'testJudged'
 
 	// testGroup is the group of the processors' controller: that of a hierarchy which names it, or that of the second version.
-	function testGroup() returns Option with TestGroup
-		var group = Option.none as Option with TestGroup
-		let list = testText("/proc/self/cgroup")
-		if not list.isSome() then return group
-		for line in list.unwrap().split("\n") 'lines'
+	function testGroup() returns TestGroup throws TestMiss
+		var second = TestSecond.unnamed
+		let list = try testText("/proc/self/cgroup") otherwise throw TestMiss.notFound
+		for line in list.split("\n") 'lines'
 			if line == "" then continue 'lines'
 			let fields = line.split(":")
-			if testWord(fields, at: 1).split(",").contains("cpu") then return Option.some(TestGroup.make(1, path: testWord(fields, at: 2)))
-			if testWord(fields, at: 0) == "0" then group = Option.some(TestGroup.make(2, path: testWord(fields, at: 2)))
+			if testWord(fields, at: 1).split(",").contains("cpu") then return TestGroup.make(1, path: testWord(fields, at: 2))
+			if testWord(fields, at: 0) == "0" then second = TestSecond.at(testWord(fields, at: 2))
 		end 'lines'
-		return group
+		match consumes second 'second'
+			at(path) then return TestGroup.make(2, path: path)
+			unnamed then throw TestMiss.notFound
+		end 'second'
 	end 'testGroup'
 
-	// testDirectory is where the mounts have the group's directory, none where they have it nowhere.
-	function testDirectory(group TestGroup) returns Option with String
-		let list = testText("/proc/self/mountinfo")
-		if not list.isSome() then return Option.none
-		for line in list.unwrap().split("\n") 'lines'
+	// testDirectory is where the mounts have the group's directory, and throws where they have it nowhere.
+	function testDirectory(group TestGroup) returns String throws TestMiss
+		let list = try testText("/proc/self/mountinfo") otherwise throw TestMiss.notFound
+		for line in list.split("\n") 'lines'
 			if line == "" then continue 'lines'
 			let halves = line.split(" - ")
 			let mount = testWord(halves, at: 0).split(" ")
@@ -108,9 +113,9 @@ end 'main'
 			let below = group.path.sliceBytes(top.byteLength(), endPos: group.path.byteLength())
 			if below == "/.." or below.startsWith("/../") then continue 'lines'
 			let point = testWord(mount, at: 4).split(testEscapedSpace).joined(separator: " ")
-			return Option.some("{point}{below}")
+			return "{point}{below}"
 		end 'lines'
-		return Option.none
+		throw TestMiss.notFound
 	end 'testDirectory'
 
 	function testWord(words StringArray, at Count) returns String

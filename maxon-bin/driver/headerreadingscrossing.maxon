@@ -1,6 +1,23 @@
 // What crosses to C for a foreign function as the comparison with a header reads it: the decisions of ast.foreignParameter and its
 // sisters, with the names that a line about them gives.
 
+union CrossingResult
+	returned(value Crossing)
+	voidResult
+end 'CrossingResult'
+
+union CrossingDeclaration
+	named(value PlacedName)
+	unnamed
+
+	function isNamed() returns bool
+		return match self 'declaration'
+			named gives true
+			unnamed gives false
+		end 'declaration'
+	end 'isNamed'
+end 'CrossingDeclaration'
+
 // CrossingPartForm is what lies in a part of a value that the program lays out.
 union CrossingPartForm
 	number(cType ast.CType)
@@ -67,14 +84,14 @@ type CrossingValue
 	// identity tells the type from every other of the program that crosses (CrossingSource.identityOf).
 	var identity as Count
 	var name as String
-	// declared is a record's declaration, and none for a value that is no record of the program's.
-	var declared as Option with PlacedName
+	// declared is a record's declaration, and unnamed for a value that is no record of the program's.
+	var declared as CrossingDeclaration
 	var isRecord as bool
 	var size as Count
 	var alignment as Count
 	var parts as CrossingParts
 
-	static function make(identity Count, consumes name String, consumes declared Option with PlacedName, value ast.CValue, consumes parts CrossingParts) returns CrossingValue
+	static function make(identity Count, consumes name String, consumes declared CrossingDeclaration, value ast.CValue, consumes parts CrossingParts) returns CrossingValue
 		return CrossingValue{identity: identity, name: name, declared: declared, isRecord: value.isRecord, size: value.size, alignment: value.alignment, parts: parts}
 	end 'make'
 
@@ -158,9 +175,9 @@ type CrossingFunction
 	// library is the type of that parameter.
 	var library as String
 	var parameters as Crossings
-	var result as Option with Crossing
+	var result as CrossingResult
 
-	static function make(consumes name String, consumes library String, consumes parameters Crossings, consumes result Option with Crossing) returns CrossingFunction
+	static function make(consumes name String, consumes library String, consumes parameters Crossings, consumes result CrossingResult) returns CrossingFunction
 		return CrossingFunction{name: name, library: library, parameters: parameters, result: result}
 	end 'make'
 end 'CrossingFunction'
@@ -210,15 +227,12 @@ type CrossingSource
 		return made
 	end 'parameter'
 
-	// result is what the foreign function f gives, or none.
-	function result(mutates self, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Option with Crossing
+	function result(mutates self, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Crossing throws Miss
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 		let ty = entry.retTy
 		let brand = entry.retBrand
-		return match ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: ty) 'crossing'
-			some(crossing) gives Option.some(Crossing.make("", text: crossingTypeText(p, ms: ms, t: ty, brand: brand), form: self.form(p, ms: ms, crossing: crossing, t: ty, conv: ast.Convention.convConsumes)))
-			none gives Option.none
-		end 'crossing'
+		let crossing = try ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: ty) otherwise throw Miss.notFound
+		return Crossing.make("", text: crossingTypeText(p, ms: ms, t: ty, brand: brand), form: self.form(p, ms: ms, crossing: crossing, t: ty, conv: ast.Convention.convConsumes))
 	end 'result'
 
 	// form is the crossing of a value of the type t under the convention conv, which for a result is consumes.
@@ -250,7 +264,7 @@ type CrossingSource
 		let held = ast.valueInC(p, ms: ms, from: from, t: t)
 		var parts = CrossingParts.create(0)
 		addCrossingParts(parts, p: p, ms: ms, from: from, t: t, at: CrossingPart.whole(crossingTypeText(p, ms: ms, t: t, brand: ast.noBrand)))
-		return CrossingValue.make(self.identityOf(t), name: ast.typeName(ms.types, reads: p.types, t: t), declared: placedType(p, ms: ms, t: t), value: held, parts: parts)
+		return CrossingValue.make(self.identityOf(t), name: ast.typeName(ms.types, reads: p.types, t: t), declared: try CrossingDeclaration.named(placedType(p, ms: ms, t: t)) otherwise CrossingDeclaration.unnamed, value: held, parts: parts)
 	end 'value'
 
 	function callback(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns CrossingFunction
@@ -260,10 +274,10 @@ type CrossingSource
 			parameters.push(Crossing.make("", text: crossingTypeText(p, ms: ms, t: argument.ty, brand: ast.noBrand), form: self.form(p, ms: ms, crossing: argument.crossing, t: argument.ty, conv: argument.conv)))
 		end 'arguments'
 		let resultText = crossingTypeText(p, ms: ms, t: layout.resultTy, brand: ast.noBrand)
-		var result as Option with Crossing
+		var result as CrossingResult
 		result = match layout.result 'result'
-			some(crossing) gives Option.some(Crossing.make("", text: resultText, form: self.form(p, ms: ms, crossing: crossing, t: layout.resultTy, conv: ast.Convention.convConsumes)))
-			none gives Option.none
+			value(crossing) gives CrossingResult.returned(Crossing.make("", text: resultText, form: self.form(p, ms: ms, crossing: crossing, t: layout.resultTy, conv: ast.Convention.convConsumes)))
+			voidResult gives CrossingResult.voidResult
 		end 'result'
 		return CrossingFunction.make(ast.typeName(ms.types, reads: p.types, t: t), library: ast.typeName(ms.types, reads: p.types, t: library), parameters: parameters, result: result)
 	end 'callback'
@@ -305,9 +319,7 @@ end 'conventionText'
 // (CInt)`, `Ints (Array with CInt)`.
 function crossingTypeText(p ast.Project, ms ast.ModuleState, t ast.TypeID, brand ast.Brand) returns String
 	let name = ast.typeName(ms.types, reads: p.types, t: t)
-	let scalar = ast.foreignScalarName(p, ms: ms, t: t)
-	if scalar.isSome() 'number'
-		let cName = scalar.unwrap()
+	if let cName = try ast.foreignScalarName(p, ms: ms, t: t) 'number'
 		return name if name == cName else "{name} ({cName})"
 	end 'number'
 	if brand == ast.noBrand or ast.isPartsBrand(brand) or ast.isOwnerBrand(brand) or ast.isMemberBrand(brand) then return name
@@ -315,16 +327,11 @@ function crossingTypeText(p ast.Project, ms ast.ModuleState, t ast.TypeID, brand
 	return name if alias == name else "{alias} ({name})"
 end 'crossingTypeText'
 
-// placedType is the type t and where it is declared, or none where no source declares it.
-function placedType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with PlacedName
-	let decl = ast.originDecl(p, ms: ms, t: t)
-	if not decl.isSome() then return Option.none
-	let ref = decl.unwrap()
-	if ref.module == diag.stdlibID then return Option.none
-	let record = ast.moduleDecl(p, ref: ref).record()
-	if not record.isSome() then return Option.none
-	let held = record.unwrap()
-	return Option.some(PlacedName.make(held.name.clone(), at: declaredAt(p, m: ast.modIndex(ref.module), node: held.id)))
+function placedType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns PlacedName throws Miss
+	let ref = try ast.originDecl(p, ms: ms, t: t) otherwise throw Miss.notFound
+	if ref.module == diag.stdlibID then throw Miss.notFound
+	let held = try ast.moduleDecl(p, ref: ref).record() otherwise throw Miss.notFound
+	return PlacedName.make(held.name.clone(), at: declaredAt(p, m: ast.modIndex(ref.module), node: held.id))
 end 'placedType'
 
 // addCrossingParts adds the parts of a value of the type t, whose place, names and text at has.

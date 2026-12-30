@@ -135,7 +135,7 @@ test 'a reserve with no access is mapped read-write in place and its guard fault
 	let fixed = linuxMapAnonPrivate or linuxMapFixed
 	Expect.equal(callOn(m, number: linuxSysMmap, args: [reserve + linuxPageBytes, 2 * linuxPageBytes, linuxProtReadWrite, fixed, noFile, 0] as Words), expected: reserve + linuxPageBytes)
 	store64(m.memory, address: reserve + linuxPageBytes, value: 5)
-	expectWriteFault(m.memory, address: reserve, width: ir.RawWidth.width64, what: "a store to the guard page")
+	expectWriteFault(m.memory, address: reserve, width: ir.RawWidth.width64, faulting: reserve, what: "a store to the guard page")
 end 'a reserve with no access is mapped read-write in place and its guard faults'
 
 test 'an anonymous mapping of no address is zero, a file mapping is a gap, and a length of none is refused'
@@ -171,7 +171,7 @@ test 'mprotect of a range with a hole is refused and of a mapped range is taken'
 	let taken = callOn(m, number: linuxSysMprotect, args: [scratch, linuxPageBytes, linuxProtRead] as Words)
 	Expect.equal(taken, expected: 0)
 	Expect.equal(failedWith(m, number: linuxSysMprotect, args: [scratch, 8 * linuxPageBytes, linuxProtRead] as Words), expected: linuxEnomem)
-	expectWriteFault(m.memory, address: scratch, width: ir.RawWidth.width8, what: "a store to a read-only page")
+	expectWriteFault(m.memory, address: scratch, width: ir.RawWidth.width8, faulting: scratch, what: "a store to a read-only page")
 end 'mprotect of a range with a hole is refused and of a mapped range is taken'
 
 test 'fstat of a standard stream is a FIFO and of a closed fd is refused, and fstat and fcntl of an fd the table has not made are gaps'
@@ -364,7 +364,7 @@ end 'shortArgs'
 
 test 'a transfer of each call whose row says that it may be short is cut now and then'
 	for call in SystemCall.allCases 'calls'
-		if not shortOf(call).isSome() then continue 'calls'
+		let direction = try shortOf(call) otherwise continue 'calls'
 		let args = shortArgs(call)
 		let asked = argumentAt(args, at: 1 if call == SystemCall.getrandom else 2)
 		var cuts = 0 as Count
@@ -372,7 +372,7 @@ test 'a transfer of each call whose row says that it may be short is cut now and
 			var m = breakingRig("ab", seed: seed)
 			if callOn(m, number: call.rawValue, args: args) < asked then cuts = cuts + 1
 		end 'seeds'
-		Expect.isTrue(cuts > 0 and cuts < 32, message: "{cuts} of 32 transfers of {call.name} were cut")
+		Expect.isTrue(cuts > 0 and cuts < 32, message: "{cuts} of 32 transfers of {call.name}, which is short as it {direction.name}, were cut")
 	end 'calls'
 end 'a transfer of each call whose row says that it may be short is cut now and then'
 
@@ -420,7 +420,8 @@ test 'a sleep waits until the clock reaches its end, and the CPU clock of a thre
 	m.system.clock.tick()
 	let wait = sleepBegun(m, seconds: 2, nanos: 500, left: 0)
 	let sleepEnd = stepNanos + 2000000500
-	Expect.isTrue(wait.deadline.holds(sleepEnd), message: "the sleep ends {wait.deadline.clone().unwrap()}, not {sleepEnd}")
+	let ends = try wait.deadline.time() otherwise panic("the sleep has no end")
+	Expect.isTrue(ends == sleepEnd, message: "the sleep ends {ends}, not {sleepEnd}")
 	Expect.isTrue(wait.restart == RestartRule.restartBlock, message: "a sleep a signal breaks does not fail with EINTR after a handler and wait on to its end after none")
 	_ = m.thread.timeUp(sleepEnd - 1)
 	Expect.isFalse(m.thread.runnable(), message: "the sleep goes on before its end")
@@ -467,7 +468,8 @@ test 'a futex wait whose word holds another value is EAGAIN, and one that holds 
 		gap then panic("the futex wait did not wait: it {outcomeText(made)}")
 	end 'waits'
 	let timeoutAt = stepNanos + nanosPerSecond + 5
-	Expect.isTrue(m.thread.deadline().holds(timeoutAt), message: "the wait ends at its timeout from the call")
+	let atTimeout = try (m.thread.deadline().time() == timeoutAt) otherwise false
+	Expect.isTrue(atTimeout, message: "the wait ends at its timeout from the call")
 	Expect.isTrue(m.thread.waitsOnFutex(scratch), message: "the thread waits on the word")
 	_ = m.thread.timeUp(timeoutAt)
 	Expect.equal(m.thread.regs.word(syscallResult()), expected: ir.wrapSub(0, b: linuxEtimedout))
@@ -561,7 +563,7 @@ function returnedFrom(mutates m Machine, asked AltStack, mine AltStack) returns 
 	let place = framePlace(scratch + 2 * linuxPageBytes, onstack: false, alt: AltStack.none())
 	var stopped = Registers.new()
 	stopped.setSp(stoppedSp)
-	let contents = FrameContents.make(stopped.clone(), pc: oneFunctionStart, mask: 0, alt: asked.clone(), restorer: 0x401000, signal: 10, cause: SignalInfo.none)
+	let contents = FrameContents.make(stopped.clone(), pc: oneFunctionStart, mask: 0, alt: asked.clone(), restorer: 0x401000, signal: 10, cause: SignalInfo.withoutInfo)
 	try storeSigframe(m.memory, place: place, contents: contents) otherwise panic("the frame faulted")
 	m.thread.altstack = mine.clone()
 	m.thread.regs.setSp(place.ucontext())

@@ -158,13 +158,12 @@ enum Watched
 	end 'spreadOf'
 end 'Watched'
 
-// figureNamed is the figure whose cellName is the name.
-function figureNamed(name String) returns Option with Watched
+function hasFigure(name String) returns bool
 	for figure in Watched.allCases 'figures'
-		if figure.cellName() == name then return Option.some(figure)
+		if figure.cellName() == name then return true
 	end 'figures'
-	return Option.none
-end 'figureNamed'
+	return false
+end 'hasFigure'
 
 // figureNames lists the figures as a refusal names them.
 function figureNames() returns String
@@ -212,13 +211,17 @@ type Sample
 	end 'make'
 end 'Sample'
 
-// sampleOf is none for a row without the figure, or without the Library lines, whose figures are per line of maxon-bin/ alone.
-function sampleOf(figure Watched, row Row) returns Option with Sample
+// A row without the library line count measures the compiler alone.
+function hasSample(value FullRangeFloat, row Row) returns bool
+	return value != 0.0 and row.library != 0
+end 'hasSample'
+
+function sampleOf(figure Watched, row Row) returns Sample throws Miss
 	let value = figure.ofRow(row)
-	if value == 0.0 or row.library == 0 then return Option.none
+	if not hasSample(value, row: row) then throw Miss.notFound
 	// Dividing the instruction index by the row's line count again would hide a rise as the source grows.
 	let normalized = value if figure == Watched.instructions else perThousandLines(value, lines: compiledLines(row.lines, library: row.library))
-	return Option.some(Sample.make(normalized, runs: figure.spreadOf(row.spreads)))
+	return Sample.make(normalized, runs: figure.spreadOf(row.spreads))
 end 'sampleOf'
 
 // Outcome is what a figure came to against its line.
@@ -306,6 +309,25 @@ end 'Rise'
 
 typealias Rises = Array with Rise
 
+union RiseHistory
+	fresh
+	further(previous Rise)
+	continuing(commit String)
+
+	function startsRise() returns bool
+		return match self 'history'
+			fresh or
+			further gives true
+			continuing gives false
+		end 'history'
+	end 'startsRise'
+end 'RiseHistory'
+
+union Agreement
+	outside
+	within(generation Count)
+end 'Agreement'
+
 // Judgement is what the replay says of one row's figure.
 type Judgement
 	var commit as String
@@ -319,17 +341,13 @@ type Judgement
 	var runsLine as FullRangeFloat
 	// start is where that base begins.
 	var start as Start
-	// since is the commit of the row that began the rise that the row's continues, none for a new rise.
-	var since as Option with String
-	// over is the standing rise that a new rise is a further step over.
-	var over as Option with Rise
-	// base is the base that the row is in or was judged within, none for a row in no agreement with one.
-	var base as Option with Count
+	var history as RiseHistory
+	var base as Agreement
 	// fallen is how many quiet rows in turn are under the line of that base, this one the last of them.
 	var fallen as Count
 
 	static function unjudged(commit String, normalized FullRangeFloat, start Start) returns Judgement
-		return Judgement{commit: commit.clone(), outcome: Outcome.unjudged, normalized: normalized, rise: 0.0, level: 0.0, rows: 0, rowsLine: 0.0, runsLine: 0.0, start: start.clone(), since: Option.none, over: Option.none, base: Option.none, fallen: 0}
+		return Judgement{commit: commit.clone(), outcome: Outcome.unjudged, normalized: normalized, rise: 0.0, level: 0.0, rows: 0, rowsLine: 0.0, runsLine: 0.0, start: start.clone(), history: RiseHistory.fresh, base: Agreement.outside, fallen: 0}
 	end 'unjudged'
 
 	// line is the line that the row was judged by.
@@ -422,22 +440,20 @@ type Base
 		if judged.outcome != Outcome.rose or standing.count() == 0 then return judged
 		let rise = standing.last().clone()
 		if rise.against(sample.normalized, line: judged.line()) == Outcome.rose 'step'
-			judged.over = Option.some(rise)
+			judged.history = RiseHistory.further(rise)
 		end 'step' else 'same'
-			judged.since = Option.some(rise.since.clone())
+			judged.history = RiseHistory.continuing(rise.since.clone())
 		end 'same'
 		return judged
 	end 'judge'
 
 	// take judges the row's figure, and then moves the base: to the row where its rise is accepted, and else takes the row in where
 	// there is room and it is not past the line. Of the perturbed rows only an unsettled one is judged, and moves nothing.
-	function take(mutates self, row Row, accepted bool) returns Option with Judgement
+	function take(mutates self, row Row, accepted bool) returns Judgement throws Miss
 		if accepted then accepting = true
-		if row.state == RowState.throttled or row.state == RowState.busy then return Option.none
-		match consumes sampleOf(figure, row: row) 'sample'
-			some(sample) then return Option.some(self.place(sample, row: row))
-			none then return Option.none
-		end 'sample'
+		if row.state == RowState.throttled or row.state == RowState.busy then throw Miss.notFound
+		let sample = try sampleOf(figure, row: row)
+		return self.place(sample, row: row)
 	end 'take'
 
 	function place(mutates self, sample Sample, row Row) returns Judgement
@@ -453,7 +469,7 @@ type Base
 		end 'run'
 		if accepting and row.fullWidth 'accept'
 			self.restart(sample, at: Start.make(row.commit, origin: Origin.accepted, after: ""))
-			judged.base = Option.some(generation)
+			judged.base = Agreement.within(generation)
 			return judged
 		end 'accept'
 		let unrisen = judged.outcome == Outcome.unjudged or judged.outcome == Outcome.within
@@ -463,7 +479,7 @@ type Base
 			window.push(sample.normalized)
 			windowRuns = larger(windowRuns, b: sample.runs)
 		end 'join'
-		if joins or judged.outcome == Outcome.within then judged.base = Option.some(generation)
+		if joins or judged.outcome == Outcome.within then judged.base = Agreement.within(generation)
 		return judged
 	end 'place'
 
@@ -476,13 +492,13 @@ type Base
 	// stand takes a risen row in: a new rise stands over the others, and a row of the standing one moves its level or joins it. A row
 	// that brings the level down to that of an earlier rise is that rise's.
 	function stand(mutates self, mutates judged Judgement)
-		if not judged.since.isSome() 'new'
+		if judged.history.startsRise() 'new'
 			let noise = standing.last().noise if standing.count() > 0 else 0.0
 			standing.push(Rise.make(judged.commit, level: judged.normalized, noise: noise))
 			lower = sys.Figures.create(0)
 			return
 		end 'new'
-		judged.since = Option.some(self.follow(judged.normalized, line: judged.line()))
+		judged.history = RiseHistory.continuing(self.follow(judged.normalized, line: judged.line()))
 	end 'stand'
 
 	// follow moves the last rise by a row that goes on with it, and gives the commit of the rise that the row is then of.
@@ -520,12 +536,11 @@ type Base
 
 	// takeControl judges a control's figure against that of the row of its commit, and begins the base at the control where they
 	// differ by more than the line: the machine moved.
-	function takeControl(mutates self, control Row, measured Row) returns Option with ControlJudgement
-		if control.state != RowState.quietHost or measured.state != RowState.quietHost or window.count() == 0 then return Option.none
-		let again = sampleOf(figure, row: control)
-		let original = sampleOf(figure, row: measured)
-		if not again.isSome() or not original.isSome() then return Option.none
-		return Option.some(self.weigh(again.unwrap(), original: original.unwrap(), control: control))
+	function takeControl(mutates self, control Row, measured Row) returns ControlJudgement throws Miss
+		if control.state != RowState.quietHost or measured.state != RowState.quietHost or window.count() == 0 then throw Miss.notFound
+		let again = try sampleOf(figure, row: control)
+		let original = try sampleOf(figure, row: measured)
+		return self.weigh(again, original: original, control: control)
 	end 'takeControl'
 
 	function weigh(mutates self, again Sample, original Sample, control Row) returns ControlJudgement
@@ -549,26 +564,27 @@ type Replay
 		return Replay{figure: figure, judgements: judgements, controls: controls, generation: generation}
 	end 'make'
 
-	function judgementOf(commit String) returns Option with Judgement
+	function judgementOf(commit String) returns Judgement throws Miss
 		for judged in judgements 'judgements'
-			if sameCommit(judged.commit, b: commit) then return Option.some(judged.clone())
+			if sameCommit(judged.commit, b: commit) then return judged.clone()
 		end 'judgements'
-		return Option.none
+		throw Miss.notFound
 	end 'judgementOf'
 
 	// agrees is whether the commit's row is in the base after the last row, or was judged within it.
 	function agrees(commit String) returns bool
-		match consumes self.judgementOf(commit) 'judged'
-			some(judged) then return judged.base.isSome() and judged.base.unwrap() == generation
-			none then return false
-		end 'judged'
+		let judged = try self.judgementOf(commit) otherwise return false
+		return match judged.base 'agreement'
+			within(number) gives number == generation
+			outside gives false
+		end 'agreement'
 	end 'agrees'
 
-	function controlOf(commit String, after String) returns Option with ControlJudgement
+	function controlOf(commit String, after String) returns ControlJudgement throws Miss
 		for judged in controls 'controls'
-			if sameCommit(judged.commit, b: commit) and judged.after == after then return Option.some(judged.clone())
+			if sameCommit(judged.commit, b: commit) and judged.after == after then return judged.clone()
 		end 'controls'
-		return Option.none
+		throw Miss.notFound
 	end 'controlOf'
 end 'Replay'
 
@@ -593,10 +609,8 @@ type JudgedRows
 		for (i, row) in rows.enumerated() 'rows'
 			if following 'after'
 				let accepted = history.accepts(row, figure: base.figure)
-				match consumes base.take(row, accepted: accepted) 'judged'
-					some(judgement) then try judgements.set(i, value: judgement) otherwise panic("selftime: a row past the judged")
-					none then panic("selftime: a judged row has no figure")
-				end 'judged'
+				let judgement = try base.take(row, accepted: accepted) otherwise panic("selftime: a judged row has no figure")
+				try judgements.set(i, value: judgement) otherwise panic("selftime: a row past the judged")
 			end 'after'
 			if sameCommit(row.commit, b: commit) then following = true
 		end 'rows'
@@ -614,18 +628,15 @@ function replay(history History, host String, figure Watched) returns Replay
 		if row.host != host then continue 'rows'
 		if row.fullWidth then begun = true
 		if not begun then continue 'rows'
-		match consumes base.take(row, accepted: history.accepts(row, figure: figure)) 'judged'
-			some(judgement) then judged.add(row, judgement: judgement)
-			none then break
+		if let judgement = try base.take(row, accepted: history.accepts(row, figure: figure)) 'judged'
+			judged.add(row, judgement: judgement)
 		end 'judged'
 		for control in history.controls 'controls'
 			if control.host != host or not sameCommit(control.after, b: row.commit) then continue 'controls'
-			let measured = history.rowOf(control.commit, host: host)
-			if not measured.isSome() then panic("selftime: a control of a commit with no row")
+			let measured = try history.rowOf(control.commit, host: host) otherwise panic("selftime: a control of a commit with no row")
 			let before = base.generation
-			match consumes base.takeControl(control, measured: measured.unwrap()) 'control'
-				some(verdict) then controls.push(verdict)
-				none then break
+			if let verdict = try base.takeControl(control, measured: measured) 'control'
+				controls.push(verdict)
 			end 'control'
 			if base.generation != before then judged.again(base, history: history, commit: control.commit)
 		end 'controls'
@@ -682,22 +693,24 @@ type Findings
 
 	function addRise(mutates self, figure Watched, judged Judgement)
 		let rise = "{figure.cellName()} +{judged.rise:.2}%" if figure == Watched.instructions else "{figure.cellName()} +{judged.rise:.1}%"
-		if not judged.since.isSome() 'new'
-			cells.push(rise.clone())
-			var clause = "{comparison(figure, judged: judged, change: judged.rise, side: "over")}, since {judged.commit}"
-			match judged.over.clone() 'over'
-				some(earlier) then clause = "{clause}, a further rise over the one since {earlier.since}, {sys.percentOver(judged.normalized, base: earlier.level):.1}% over its level {earlier.level:.2}"
-				none then break
-			end 'over'
-			rises.push(clause)
-			risen.push(figure.cellName())
-			return
-		end 'new'
-		let since = judged.since.clone().unwrap()
+		match judged.history 'history'
+			fresh then self.newRise(figure, rise: rise, judged: judged, suffix: "")
+			further(earlier) then self.newRise(figure, rise: rise, judged: judged, suffix: ", a further rise over the one since {earlier.since}, {sys.percentOver(judged.normalized, base: earlier.level):.1}% over its level {earlier.level:.2}")
+			continuing(commit) then self.continuedRise(figure, rise: rise, judged: judged, since: commit)
+		end 'history'
+	end 'addRise'
+
+	function continuedRise(mutates self, figure Watched, rise String, judged Judgement, since String)
 		cells.push("{rise} since {since}")
 		standing.push("{rise} since {since}, over the base {judged.level:.2} {figure.unit()} that {judged.start.words()}")
 		self.offer(since, figure: figure.cellName())
-	end 'addRise'
+	end 'continuedRise'
+
+	function newRise(mutates self, figure Watched, rise String, judged Judgement, suffix String)
+		cells.push(rise.clone())
+		rises.push("{comparison(figure, judged: judged, change: judged.rise, side: "over")}, since {judged.commit}{suffix}")
+		risen.push(figure.cellName())
+	end 'newRise'
 
 	function addGain(mutates self, figure Watched, judged Judgement)
 		gains.push(comparison(figure, judged: judged, change: 0.0 - judged.rise, side: "under"))
@@ -760,8 +773,9 @@ end 'comparison'
 function confirmedGains(history History, host String, commit String) returns StringArray
 	var names = StringArray.create(0)
 	for figure in Watched.allCases 'figures'
-		let judged = replay(history, host: host, figure: figure).judgementOf(commit)
-		if judged.isSome() and judged.unwrap().fallen >= gainRows then names.push(figure.cellName())
+		if let judged = try replay(history, host: host, figure: figure).judgementOf(commit) 'judged'
+			if judged.fallen >= gainRows then names.push(figure.cellName())
+		end 'judged'
 	end 'figures'
 	return names
 end 'confirmedGains'
@@ -784,9 +798,8 @@ function watchRecord(text String, record Record) returns Watch throws sys.Failur
 	let history = try History.read(try withLine(text, kind: Kind.builds, line: probe.row()))
 	var found = Findings.none()
 	for figure in Watched.allCases 'figures'
-		match consumes replay(history, host: record.host, figure: figure).judgementOf(record.commit) 'judged'
-			some(judged) then found.add(figure, judged: judged)
-			none then break
+		if let judged = try replay(history, host: record.host, figure: figure).judgementOf(record.commit) 'judged'
+			found.add(figure, judged: judged)
 		end 'judged'
 	end 'figures'
 	return found.watch(record)

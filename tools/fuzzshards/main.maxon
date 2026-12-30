@@ -143,9 +143,9 @@ type Settings
 	var summary as String
 	var commit as String
 	var tier as String
-	var budget as Option with Budget
+	var budget as TimeLimit
 
-	static function make(consumes compiler String, consumes flags StringArray, first Count, count Count, shards Count, consumes out String, consumes summary String, consumes commit String, consumes tier String, consumes budget Option with Budget) returns Self
+	static function make(consumes compiler String, consumes flags StringArray, first Count, count Count, shards Count, consumes out String, consumes summary String, consumes commit String, consumes tier String, consumes budget TimeLimit) returns Self
 		return Self{compiler: compiler, flags: flags, first: first, count: count, shards: shards, out: out, summary: summary, commit: commit, tier: tier, budget: budget}
 	end 'make'
 
@@ -210,12 +210,7 @@ function main() returns ExitCode
 		return exitUsage
 	end 'noShards'
 	if shards > count then shards = count
-	var budget = Option.none as Option with Budget
-	match consumes budgetNamed(try Process.environmentVariable(budgetVariable) otherwise "", started: Clock.nowMs()) 'budget'
-		unset then break
-		given(named) then budget = Option.some(named)
-		malformed then return refuseBudget()
-	end 'budget'
+	let budget = try budgetNamed(try Process.environmentVariable(budgetVariable) otherwise "", started: Clock.nowMs()) otherwise return refuseBudget()
 	var report = Report.make()
 	let code = try runWith(compiler, flags: flags, first: first, count: count, shards: shards, budget: budget, report: report) otherwise (error) 'failed'
 		printError("fuzzshards: {error.text()}\n")
@@ -230,7 +225,7 @@ function refuseBudget() returns ExitCode
 end 'refuseBudget'
 
 // runWith runs the range with what the environment says of the run.
-function runWith(compiler String, flags StringArray, first Count, count Count, shards Count, consumes budget Option with Budget, mutates report Report) returns ExitCode throws Failure
+function runWith(compiler String, flags StringArray, first Count, count Count, shards Count, consumes budget TimeLimit, mutates report Report) returns ExitCode throws Failure
 	let out = try outDirectory()
 	let summary = try Process.environmentVariable(summaryVariable) otherwise ""
 	let commit = try Process.environmentVariable(commitVariable) otherwise ""
@@ -574,7 +569,7 @@ function annotate(summary String, title String, message String, mutates report R
 end 'annotate'
 
 function reportCut(settings Settings, judgement Judgement, mutates report Report) throws Failure
-	let budget = settings.budget.clone().unwrap().seconds
+	let budget = settings.budget.secondsAtCut()
 	let what = judgement.words(settings.count, verdict: "none failed, ")
 	annotate(settings.summary, title: walk.cutTitle, message: "{settings.lane()}: {what}", report: report)
 	report.say("fuzzshards: CUT at its budget of {budget} s: {what}")
@@ -599,7 +594,7 @@ function reportVerdictFailed(settings Settings, failed Accounts, judgement Judge
 	annotate(settings.summary, title: walk.failedTitle, message: "{settings.lane()}: {message}", report: report)
 	try reportFailures(settings, failed: failed, report: report)
 	if not judgement.cut then return
-	let budget = settings.budget.clone().unwrap().seconds
+	let budget = settings.budget.secondsAtCut()
 	let what = judgement.words(settings.count, verdict: "")
 	report.say("fuzzshards: the run was also cut: {what}")
 	var text = "\nThe run was also **cut** at its budget of {budget} s: {what}.\n{summaryShares(judgement)}"
@@ -697,17 +692,17 @@ function fuzzArguments(flags StringArray, first Count, count Count, keep String)
 	return arguments
 end 'fuzzArguments'
 
-// acceptedIn is how many programs a log's line of counts says were accepted and clean, or none in a log that has no such line.
-function acceptedIn(log String) returns Option with Count
+// acceptedIn is how many programs a log's line of counts says were accepted and clean.
+function acceptedIn(log String) returns Count throws Miss
 	for line in log.lines() 'lines'
 		let halves = line.split(walk.countedMark)
 		if halves.count() != 2 then continue 'lines'
 		let figures = halves.get(1).split(walk.acceptedMark)
 		if figures.count() != 2 then continue 'lines'
 		let accepted = try Count.fromDigits(figures.get(0)) otherwise continue 'lines'
-		return Option.some(accepted)
+		return accepted
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'acceptedIn'
 
 // acceptsTooFew is whether an unsharded run of the range accepts too few of its programs, by the logs of the shards, every one of
@@ -719,9 +714,8 @@ function acceptsTooFew(flags StringArray, count Count, logs StringArray) returns
 	end 'uncounted'
 	var reached = 0 as Count
 	for (k, log) in logs.enumerated() 'logs'
-		let accepted = acceptedIn(log)
-		if not accepted.isSome() then throw fail("shard {k} passed with no line of its counts")
-		reached = try reached + accepted.unwrap() otherwise throw fail("more programs than a count holds")
+		let accepted = try acceptedIn(log) otherwise throw fail("shard {k} passed with no line of its counts")
+		reached = try reached + accepted otherwise throw fail("more programs than a count holds")
 	end 'logs'
 	let wanted = try reached * minAcceptedDivisor otherwise throw fail("more programs than a count holds")
 	return wanted < count
@@ -735,7 +729,7 @@ function failedByShareAlone(log String) returns bool
 	for line in log.lines() 'lines'
 		// The line of the seeds that a fuzz left says of no fault.
 		if line.startsWith(walk.seedsLeftStart) then continue 'lines'
-		if line.startsWith(workerFaultMark) or seedOfLine(line).isSome() then return false
+		if line.startsWith(workerFaultMark) or namesFailure(line) then return false
 		if line.contains(walk.countedMark) and line.endsWith("{noneFailedCount}{walk.failedMark}") then noneFailed = true
 		if saysBrokenShare(line) then share = true
 	end 'lines'
@@ -769,7 +763,7 @@ end 'reportReplay'
 function noticeLines(errors String, seed Count) returns StringArray
 	var lines = StringArray.create(0)
 	for line in errors.lines() 'lines'
-		if seedOfNotice(line).holds(seed) then lines.push(line.clone())
+		if (try (seedOfNotice(line) == seed) otherwise false) then lines.push(line.clone())
 	end 'lines'
 	return lines
 end 'noticeLines'
@@ -794,27 +788,28 @@ end 'collectKept'
 
 // keptOf reads the name fuzz keeps a program under: how its seed ended, the seed, and the form the program is kept in.
 function keptOf(name String) returns Kept
-	let failed = seedNamed(name, prefix: "seed")
-	if failed.isSome() then return Kept.failed(failed.unwrap())
-	if seedNamed(name, prefix: "timeout").isSome() then return Kept.timedOut
+	if let failed = try seedNamed(name, prefix: "seed") 'failed'
+		return Kept.failed(failed)
+	end 'failed'
+	if isTimeoutName(name) then return Kept.timedOut
 	return Kept.unknown
 end 'keptOf'
 
 // seedNamed is the seed of the name of a kept program: the prefix, the seed's number and, for a program kept beside the
 // generated one, `-` and the word of its form. Which words there are is fuzz's own, so any word is one. A program of one file
 // is kept as a `.maxon` file and one of several as a directory, whatever its form.
-function seedNamed(name String, prefix String) returns Option with Count
-	let afterPrefix = try name.cutPrefix(prefix) otherwise return Option.none
+function seedNamed(name String, prefix String) returns Count throws Miss
+	let afterPrefix = try name.cutPrefix(prefix) otherwise throw Miss.notFound
 	let stem = try afterPrefix.cutSuffix(".maxon") otherwise afterPrefix.clone()
 	let parts = stem.split("-")
-	if parts.count() > 2 then return Option.none
+	if parts.count() > 2 then throw Miss.notFound
 	if parts.count() == 2 'formed'
 		let form = parts.get(1)
-		if form == "" or form.contains(".") then return Option.none
+		if form == "" or form.contains(".") then throw Miss.notFound
 	end 'formed'
 	let digits = try parts.get(0) otherwise panic("fuzzshards: a name split into no part")
-	let seed = try Count.fromDigits(digits) otherwise return Option.none
-	return Option.some(seed)
+	let seed = try Count.fromDigits(digits) otherwise throw Miss.notFound
+	return seed
 end 'seedNamed'
 
 // SeedLine is what a line of a shard's log `seed <N>: ...` says of its seed: that it failed, or that it was slow (the fuzz
@@ -828,36 +823,49 @@ type SeedLine
 	end 'make'
 end 'SeedLine'
 
+function namesFailure(line String) returns bool
+	if let found = try seedOfLine(line) 'present'
+		return true
+	end 'present'
+	return false
+end 'namesFailure'
+
+function isTimeoutName(name String) returns bool
+	if let found = try seedNamed(name, prefix: "timeout") 'present'
+		return true
+	end 'present'
+	return false
+end 'isTimeoutName'
+
 // seedOfLine is the seed of a line of a shard's log that names a failing one.
-function seedOfLine(line String) returns Option with Count
-	let named = seedLine(line)
-	if not named.isSome() then return Option.none
-	let found = named.clone().unwrap()
-	if found.slow then return Option.none
-	return Option.some(found.seed)
+function seedOfLine(line String) returns Count throws Miss
+	let found = try seedLine(line)
+	if found.slow then throw Miss.notFound
+	return found.seed
 end 'seedOfLine'
 
-// seedLine reads a line of a shard's log that begins `seed <N>: `, or none for any other.
-function seedLine(line String) returns Option with SeedLine
+// seedLine reads a line of a shard's log that begins `seed <N>: `.
+function seedLine(line String) returns SeedLine throws Miss
 	let prefix = "seed "
-	if not line.startsWith(prefix) then return Option.none
+	if not line.startsWith(prefix) then throw Miss.notFound
 	var stop = prefix.byteLength()
 	while stop < line.byteLength() and isDigit(line.byteAt(stop)) 'digits'
 		stop = stop + 1
 	end 'digits'
-	if stop == prefix.byteLength() or stop + 1 >= line.byteLength() then return Option.none
-	if line.sliceBytes(stop, endPos: stop + 2) != ": " then return Option.none
-	let seed = try Count.fromDigits(line.sliceBytes(prefix.byteLength(), endPos: stop)) otherwise return Option.none
+	if stop == prefix.byteLength() or stop + 1 >= line.byteLength() then throw Miss.notFound
+	if line.sliceBytes(stop, endPos: stop + 2) != ": " then throw Miss.notFound
+	let seed = try Count.fromDigits(line.sliceBytes(prefix.byteLength(), endPos: stop)) otherwise throw Miss.notFound
 	let said = line.sliceBytes(stop + 2, endPos: line.byteLength())
-	return Option.some(SeedLine.make(seed, slow: said.startsWith(walk.slowMark)))
+	return SeedLine.make(seed, slow: said.startsWith(walk.slowMark))
 end 'seedLine'
 
 // slowLines are the lines of a log that name a slow seed.
 function slowLines(log String) returns StringArray
 	var slow = StringArray.create(0)
 	for line in log.lines() 'lines'
-		let named = seedLine(line)
-		if named.isSome() and named.clone().unwrap().slow then slow.push(line.clone())
+		if let named = try seedLine(line) 'named'
+			if named.slow then slow.push(line.clone())
+		end 'named'
 	end 'lines'
 	return slow
 end 'slowLines'
@@ -899,7 +907,7 @@ function seedReport(log String, seed Count) returns StringArray
 	var report = StringArray.create(0)
 	var replayed = false
 	for line in log.lines() 'lines'
-		if report.count() == 0 and not seedOfLine(line).holds(seed) then continue 'lines'
+		if report.count() == 0 and not (try (seedOfLine(line) == seed) otherwise false) then continue 'lines'
 		if replayed and not line.startsWith(replay.manualPrefix) then break 'lines'
 		report.push(line.clone())
 		if line.contains(replayMark) then replayed = true

@@ -111,10 +111,10 @@ export type DirectoryDeclarations implements Cloneable
 		return tops.has(name)
 	end 'declares'
 
-	// kindOf is what the directory declares name as, or none.
-	function kindOf(name String) returns Option with Declared
-		if not tops.has(name) then return Option.none
-		return Option.some(tops.getOr(name, fallback: Declared.other))
+	// kindOf is what the directory declares name as.
+	function kindOf(name String) returns Declared throws Miss
+		if not tops.has(name) then throw Miss.notFound
+		return tops.getOr(name, fallback: Declared.other)
 	end 'kindOf'
 
 	// declaresElsewhere is whether name is declared only under a condition that does not hold for the target, and
@@ -133,9 +133,9 @@ export type DirectoryDeclarations implements Cloneable
 		return (try conditioned.get(key) otherwise panic("safeffigen: {key} is declared under no condition")).clone()
 	end 'whereElsewhere'
 
-	function signatureOf(symbol String) returns Option with StringArray
-		if not signatures.has(symbol) then return Option.none
-		return Option.some(signatures.getOr(symbol, fallback: StringArray.create(0)).clone())
+	function signatureOf(symbol String) returns StringArray throws Miss
+		if not signatures.has(symbol) then throw Miss.notFound
+		return signatures.getOr(symbol, fallback: StringArray.create(0)).clone()
 	end 'signatureOf'
 
 	function writesType(name String) returns bool
@@ -158,9 +158,9 @@ export type DirectoryDeclarations implements Cloneable
 		return tests.has(symbol)
 	end 'hasTest'
 
-	function fieldsOf(name String) returns Option with StringArray
-		if not fields.has(name) then return Option.none
-		return Option.some(fields.getOr(name, fallback: StringArray.create(0)).clone())
+	function fieldsOf(name String) returns StringArray throws Miss
+		if not fields.has(name) then throw Miss.notFound
+		return fields.getOr(name, fallback: StringArray.create(0)).clone()
 	end 'fieldsOf'
 
 	// names are those that the top of the directory declares.
@@ -375,20 +375,30 @@ export type DirectoryText implements Cloneable
 		let start = lineStartOf(text, at: closer)
 		let isInLine = not text.sliceBytes(start, endPos: closer).trim().isEmpty()
 		atEnd = MemberPlace.make(closer if isInLine else start, indent: "{indentationAt(text, at: closer)}\t", isInLine: isInLine)
-		var last = Option.none as Option with Count
-		for method in foreignType.methods 'methods'
-			let at = tree.reportStartOf(method.id) if isForeignFunction(method) else tree.startOf(method.closer)
-			if not last.isSome() or (at as Count) > last.clone().unwrap() then last = Option.some(at as Count)
-		end 'methods'
-		if not last.isSome() 'none'
+		let at = try lastMethodStart(tree, foreignType: foreignType) otherwise 'none'
 			afterFunctions = atEnd.clone()
 			return
 		end 'none'
-		let at = last.unwrap()
 		let after = endOfDeclarationLine(tokensOf(declarations), from: at)
 		afterFunctions = MemberPlace.make(after, indent: indentationAt(text, at: at), isInLine: false)
 	end 'placeEnd'
 end 'DirectoryText'
+
+// lastMethodStart is where the last method of a type starts.
+function lastMethodStart(tree ast.Tree, foreignType ast.TypeDecl) returns Count throws Miss
+	let first = try foreignType.methods.get(0) otherwise throw Miss.notFound
+	var last = methodStart(tree, method: first)
+	for method in foreignType.methods 'methods'
+		last = max(last, methodStart(tree, method: method))
+	end 'methods'
+	return last
+end 'lastMethodStart'
+
+// methodStart is where a method of a foreign type starts: at what is reported of a foreign function, and at the end of any other.
+function methodStart(tree ast.Tree, method ast.FuncDecl) returns Count
+	let at = tree.reportStartOf(method.id) if isForeignFunction(method) else tree.startOf(method.closer)
+	return at as Count
+end 'methodStart'
 
 export type PresentDeclarations implements Cloneable
 	export var declared as DirectoryDeclarations
@@ -492,14 +502,14 @@ let commentStart = "//"
 function keepConditions(mutates held ConditionsByName, starts NodesByName, tree ast.Tree, lines SourceLines, file String)
 	for at in starts.inKeyOrder() 'names'
 		if held.has(starts.keyAt(at)) then continue
-		let conditions = conditionsOver(lines.lines, at: lines.lineOf(tree.reportStartOf(starts.valueAt(at)) as Count))
-		if conditions.isSome() then held.insert(starts.keyAt(at).clone(), value: "in {file} under {conditions.unwrap()}")
+		if let conditions = try conditionsOver(lines.lines, at: lines.lineOf(tree.reportStartOf(starts.valueAt(at)) as Count)) 'conditions'
+			held.insert(starts.keyAt(at).clone(), value: "in {file} under {conditions}")
+		end 'conditions'
 	end 'names'
 end 'keepConditions'
 
-// conditionsOver are the conditions that the line at of lines stands under, as a message names them, the innermost first, or
-// none.
-function conditionsOver(lines StringArray, at Count) returns Option with String
+// conditionsOver are the conditions that the line at of lines stands under, as a message names them, the innermost first.
+function conditionsOver(lines StringArray, at Count) returns String throws Miss
 	// openings are the `#if` of each open block, and branches the one of its lines that the walk stands after.
 	var openings = StringArray.create(0)
 	var branches = StringArray.create(0)
@@ -522,12 +532,12 @@ function conditionsOver(lines StringArray, at Count) returns Option with String
 		if not code.startsWith(conditionElseIf) then branch = "the `{conditionElse}` of {table.itemAt(openings, at: last)}"
 		table.setItemAt(branches, at: last, value: branch)
 	end 'lines'
-	if branches.isEmpty() then return Option.none
+	if branches.isEmpty() then throw Miss.notFound
 	var inward = StringArray.create(0)
 	for back in 1 to branches.count() 'blocks'
 		inward.push(table.itemAt(branches, at: branches.count() - back).clone())
 	end 'blocks'
-	return Option.some(inward.joined(separator: " in "))
+	return inward.joined(separator: " in ")
 end 'conditionsOver'
 
 typealias ParsedModules = Array with ast.ParsedModule
@@ -536,7 +546,7 @@ typealias ParsedModules = Array with ast.ParsedModule
 function withoutType(declarations DirectorySource, typeName String) returns ReadPresent
 	if not declarations.text.contains(conditionStart) then return ReadPresent.noType
 	return match consumes everyBranchOf(declarations) 'every'
-		parsed(m) gives ReadPresent.typeElsewhere if foreignTypeOf(m, typeName: typeName).isSome() else ReadPresent.noType
+		parsed(m) gives ReadPresent.typeElsewhere if declaresForeignType(m, typeName: typeName) else ReadPresent.noType
 		refused(errors) gives ReadPresent.unparsed(declarations.path.clone(), errors: errors)
 	end 'every'
 end 'withoutType'
@@ -597,9 +607,8 @@ export function presentDeclarations(declarations DirectorySource, others Directo
 		if not isTests then present.written.sources.push(source.text.clone())
 	end 'sources'
 	let own = try modules.get(0) otherwise panic("safeffigen: the declarations are not parsed")
-	let foreignType = foreignTypeOf(own, typeName: typeName)
-	if not foreignType.isSome() then return withoutType(declarations, typeName: typeName)
-	present.written.placeEnd(declarations, tree: own.tree, foreignType: foreignType.unwrap())
+	let foreignType = try foreignTypeOf(own, typeName: typeName) otherwise return withoutType(declarations, typeName: typeName)
+	present.written.placeEnd(declarations, tree: own.tree, foreignType: foreignType)
 	// After every file is taken: a name that one of them declares is no mark in another.
 	for (at, m) in modules.enumerated() 'marks'
 		let found = present.declared.marksOf(m, source: try sources.get(at as ElementIndex) otherwise panic("safeffigen: a module with no source"))
@@ -622,31 +631,29 @@ export function marksOfDeclarations(source DirectorySource, present DirectoryDec
 	end 'source'
 end 'marksOfDeclarations'
 
-// foreignTypeOf is the library's foreign type called typeName in m, or none.
-function foreignTypeOf(m ast.ParsedModule, typeName String) returns Option with ast.TypeDecl
+// foreignTypeOf is the library's foreign type called typeName in m.
+function foreignTypeOf(m ast.ParsedModule, typeName String) returns ast.TypeDecl throws Miss
 	for d in m.decls 'decls'
-		let held = d.record()
-		if not held.isSome() then continue 'decls'
-		let td = held.unwrap()
-		if td.name == typeName and ast.declaredForeignKind(td) == ast.ForeignKind.library then return Option.some(td.clone())
+		let td = try d.record() otherwise continue 'decls'
+		if td.name == typeName and ast.declaredForeignKind(td) == ast.ForeignKind.library then return td.clone()
 	end 'decls'
-	return Option.none
+	throw Miss.notFound
 end 'foreignTypeOf'
 
-// foreignTypePlace is where source declares the library's foreign type called typeName for target, or none.
-export function foreignTypePlace(source DirectorySource, typeName String, target ast.Target) returns Option with ast.ErrorLocation
-	return match consumes parsedSource(source, target: target) 'source'
-		parsed(m) gives placeOfType(m, foreignType: foreignTypeOf(m, typeName: typeName))
-		refused gives Option.none
-	end 'source'
-end 'foreignTypePlace'
+// declaresForeignType is whether foreignTypeOf finds one.
+function declaresForeignType(m ast.ParsedModule, typeName String) returns bool
+	return try (foreignTypeOf(m, typeName: typeName).name == typeName) otherwise false
+end 'declaresForeignType'
 
-function placeOfType(m ast.ParsedModule, foreignType Option with ast.TypeDecl) returns Option with ast.ErrorLocation
-	return match foreignType 'type'
-		some(td) gives Option.some(ast.locateTextOffset(m.tree.lineTable, files: m.files, offset: m.tree.startOf(td.id)))
-		none gives Option.none
-	end 'type'
-end 'placeOfType'
+// foreignTypePlace is where source declares the library's foreign type called typeName for target.
+export function foreignTypePlace(source DirectorySource, typeName String, target ast.Target) returns ast.ErrorLocation throws Miss
+	let m = match consumes parsedSource(source, target: target) 'source'
+		parsed(read) gives read
+		refused throws Miss.notFound
+	end 'source'
+	let td = try foreignTypeOf(m, typeName: typeName)
+	return ast.locateTextOffset(m.tree.lineTable, files: m.files, offset: m.tree.startOf(td.id))
+end 'foreignTypePlace'
 
 function typeKind(td ast.TypeDecl) returns Declared
 	return match ast.declaredForeignKind(td) 'kind'
@@ -654,7 +661,8 @@ function typeKind(td ast.TypeDecl) returns Declared
 		pointer gives Declared.foreignPointer
 		library or
 		kept or
-		block gives Declared.otherType
+		block or
+		maybeNull gives Declared.otherType
 	end 'kind'
 end 'typeKind'
 
@@ -663,7 +671,7 @@ function aliasKind(a ast.AliasDecl) returns Declared
 	return Declared.otherType if a.number.isEmpty() else Declared.numberType
 end 'aliasKind'
 
-// baseTypeName is the type that a parameter or a result of a foreign function is of, through the `Option` and the arrays that
+// baseTypeName is the type that a parameter or a result of a foreign function is of, through the `ForeignMaybeNull` and the arrays that
 // hold it.
 function baseTypeName(tree ast.Tree, typeRef ast.NodeID) returns String
 	let arguments = ast.typeRefTypeArgsRef(tree, id: typeRef)

@@ -1,0 +1,205 @@
+// What a certificate that lacks an extension or a field is checked for, and what it is not.
+
+// A self-signed certificate of `localhost`; each test gives it its own extensions.
+let certificateHex = "3082019330820139a0030201020214517e728d32f745266d3a51bf62aec64fcb4bc44d300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236313132393233343430305a170d3336313132363233343430305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004d9072efb2b99ad5b9416dc16aaa6e70914b61fc1a767ae97f26b1bab4cb4aef98ac400702ac8c576cbd205dea2d988edfe55f49f12426dd4f002b119cff035c4a3693067301d0603551d0e0416041462a4bea2d48f5c24d94c76918ab12890f311c8c1301f0603551d2304183016801462a4bea2d48f5c24d94c76918ab12890f311c8c1300f0603551d130101ff040530030101ff30140603551d11040d300b82096c6f63616c686f7374300a06082a8648ce3d0403020348003045022068b01d456dbff7c29562da672f824667e73a32a0be14e3f100c2188adcf3744d022100c6db58ec76511a74590952edf4f2c2d265ae3fcef8faf4e5bd821a1b8646243a"
+
+// Inside the certificate's validity: 2027-01-01T00:00:00Z.
+let verifiedAt = 1798761600
+
+// Extension values: basicConstraints of a CA, with no pathLenConstraint and with 0; keyUsage digitalSignature alone;
+// extKeyUsage clientAuth alone; nameConstraints that exclude the DNS name `localhost`; key identifiers of one octet.
+let CaConstraints = ByteArray from [0x30, 0x03, 0x01, 0x01, 0xFF]
+
+let CaOfNoIntermediates = ByteArray from [0x30, 0x06, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x00]
+
+let SignsDataOnly = ByteArray from [0x03, 0x02, 0x07, 0x80]
+
+let ClientsOnly = ByteArray from [0x30, 0x0A, 0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02]
+
+let NotLocalhost = ByteArray from [0x30, 0x0F, 0xA1, 0x0D, 0x30, 0x0B, 0x82, 0x09, 0x6C, 0x6F, 0x63, 0x61, 0x6C, 0x68, 0x6F, 0x73, 0x74]
+
+let AuthorityOne = ByteArray from [0x30, 0x03, 0x80, 0x01, 0x01]
+
+let SubjectOne = ByteArray from [0x04, 0x01, 0x01]
+
+let SubjectTwo = ByteArray from [0x04, 0x01, 0x02]
+
+// authorityKeyIdentifiers with no keyIdentifier, one of nothing and one of an authorityCertSerialNumber alone, and one
+// with a field of a tag it has none of.
+let AuthorityOfNothing = ByteArray from [0x30, 0x00]
+
+let AuthoritySerialAlone = ByteArray from [0x30, 0x03, 0x82, 0x01, 0x01]
+
+let AuthorityUnknownField = ByteArray from [0x30, 0x03, 0x83, 0x01, 0x01]
+
+// The fields of RSASSA-PSS-params over SHA-256, each in its explicit tag: hashAlgorithm, maskGenAlgorithm, saltLength of
+// 32 and trailerField; then a hashAlgorithm that is an INTEGER, and a saltLength that is an OCTET STRING.
+let PssHash = ByteArray from [0xA0, 0x0F, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00]
+
+let PssMask = ByteArray from [0xA1, 0x1C, 0x30, 0x1A, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x08, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00]
+
+let PssSalt = ByteArray from [0xA2, 0x03, 0x02, 0x01, 0x20]
+
+let PssTrailer = ByteArray from [0xA3, 0x03, 0x02, 0x01, 0x02]
+
+let PssHashNoAlgorithm = ByteArray from [0xA0, 0x03, 0x02, 0x01, 0x20]
+
+let PssSaltNoInteger = ByteArray from [0xA2, 0x03, 0x04, 0x01, 0x20]
+
+// The certificate with no extension at all.
+function bare() returns Certificate
+	let der = try hex.Hex.decode(certificateHex) otherwise panic("a certificate is written in hexadecimal")
+	var certificate = try X509.parse(der) otherwise panic("the test's certificate parses")
+	certificate.extensions = X509Extensions.create()
+	return certificate
+end 'bare'
+
+function carry(mutates certificate Certificate, oid ByteArray, value ByteArray)
+	_ = try certificate.extensions.decode(oid, value: value, critical: false) otherwise panic("an extension value decodes")
+end 'carry'
+
+function certificationAuthority() returns Certificate
+	var certificate = bare()
+	carry(certificate, oid: x509OidBasicConstraints, value: CaConstraints)
+	return certificate
+end 'certificationAuthority'
+
+function localhost() returns X509Host
+	return x509Host("localhost")
+end 'localhost'
+
+// How `issuer` fares as the issuer of the bare certificate, `below` intermediates down.
+function issuing(issuer Certificate, below Count = 0, host X509Host = X509Host.absent, purpose X509Purpose = X509Purpose.serverAuth) returns String
+	try x509CheckIssuer(issuer, below: below, leaf: bare(), host: host, purpose: purpose, now: verifiedAt) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "signs"
+end 'issuing'
+
+function expect(got String, want String, label String)
+	if got != want then panic("{label}: {got}, not {want}")
+end 'expect'
+
+test 'A certificate with no extension serves every purpose, names no host, and each extension of it is absent'
+	let certificate = bare()
+	if not certificate.allows(X509Purpose.serverAuth) or not certificate.allows(X509Purpose.clientAuth) then panic("a certificate with no extKeyUsage serves every purpose")
+	if x509HostMatches(certificate, host: localhost()) then panic("a certificate with no subjectAltName names no host")
+	if let constraints = try certificate.basicConstraints() 'constraints'
+		panic("a basicConstraints: cA {constraints.isCertificateAuthority}")
+	end 'constraints'
+	if let usages = try certificate.keyUsage() 'usage'
+		panic("a keyUsage of {usages.count()} bits")
+	end 'usage'
+	if let purposes = try certificate.extendedKeyUsage() 'purposes'
+		panic("an extKeyUsage of {purposes.count()} purposes")
+	end 'purposes'
+	if let names = try certificate.subjectAltName() 'names'
+		panic("a subjectAltName of {names.dnsNames().count()} DNS names")
+	end 'names'
+	if let authority = try certificate.authorityKeyId() 'authority'
+		panic("an authority key identifier of {authority.count()} bytes")
+	end 'authority'
+	if let subject = try certificate.subjectKeyId() 'subject'
+		panic("a subject key identifier of {subject.count()} bytes")
+	end 'subject'
+	if let constraints = try certificate.nameConstraints() 'constrained'
+		panic("a nameConstraints over DNS names: {constraints.permittedDnsNames().count()} permitted")
+	end 'constrained'
+end 'A certificate with no extension serves every purpose, names no host, and each extension of it is absent'
+
+test 'Only a certificate with basicConstraints signs, and what it lacks beside them limits nothing'
+	expect(issuing(bare()), want: "notAuthorizedToSign", label: "no basicConstraints")
+	// No keyUsage, extKeyUsage, nameConstraints or pathLenConstraint.
+	expect(issuing(certificationAuthority(), below: 9, host: localhost()), want: "signs", label: "a CA with basicConstraints alone")
+	var usage = certificationAuthority()
+	carry(usage, oid: x509OidKeyUsage, value: SignsDataOnly)
+	expect(issuing(usage), want: "notAuthorizedToSign", label: "a keyUsage without keyCertSign")
+	var purposes = certificationAuthority()
+	carry(purposes, oid: x509OidExtendedKeyUsage, value: ClientsOnly)
+	expect(issuing(purposes), want: "incompatibleKeyUsage", label: "an extKeyUsage without the purpose")
+	var limited = bare()
+	carry(limited, oid: x509OidBasicConstraints, value: CaOfNoIntermediates)
+	expect(issuing(limited, below: 1), want: "pathLengthExceeded", label: "a pathLenConstraint of 0")
+	let constraints = try certificationAuthority().basicConstraints() otherwise panic("the CA has basicConstraints")
+	if let limit = try constraints.pathLength() 'stated'
+		panic("a basicConstraints with no pathLenConstraint states {limit}")
+	end 'stated'
+end 'Only a certificate with basicConstraints signs, and what it lacks beside them limits nothing'
+
+test 'Name constraints hold the host of a leaf that has no subjectAltName'
+	var constrained = certificationAuthority()
+	carry(constrained, oid: x509OidNameConstraints, value: NotLocalhost)
+	expect(issuing(constrained, host: localhost()), want: "nameConstraintViolation", label: "a leaf with no names, at an excluded host")
+	expect(issuing(constrained, purpose: X509Purpose.clientAuth), want: "signs", label: "a leaf with no names, at no host")
+end 'Name constraints hold the host of a leaf that has no subjectAltName'
+
+test 'Key identifiers are compared only where both certificates have one'
+	var child = bare()
+	var issuer = bare()
+	if not x509IssuedBy(child, issuer: issuer) then panic("names alone")
+	carry(child, oid: x509OidAuthorityKeyId, value: AuthorityOne)
+	if not x509IssuedBy(child, issuer: issuer) then panic("the issuer has no key identifier")
+	carry(issuer, oid: x509OidSubjectKeyId, value: SubjectTwo)
+	if x509IssuedBy(child, issuer: issuer) then panic("key identifiers that differ")
+	carry(issuer, oid: x509OidSubjectKeyId, value: SubjectOne)
+	if not x509IssuedBy(child, issuer: issuer) then panic("key identifiers that match")
+	if not x509IssuedBy(bare(), issuer: issuer) then panic("the certificate names no issuer's key")
+end 'Key identifiers are compared only where both certificates have one'
+
+// An authorityKeyIdentifier of `value`, in a certificate with no other extension, states no key identifier, and its issuer
+// is found by name although the issuer has one.
+function expectNoKeyIdentifier(value ByteArray, label String)
+	var child = bare()
+	let known = try child.extensions.decode(x509OidAuthorityKeyId, value: value, critical: true) otherwise panic("{label}: the value decodes")
+	if not known then panic("{label}: an authorityKeyIdentifier is a known extension")
+	if let identifier = try child.authorityKeyId() 'identified'
+		panic("{label}: a key identifier of {identifier.count()} bytes")
+	end 'identified'
+	var issuer = bare()
+	carry(issuer, oid: x509OidSubjectKeyId, value: SubjectTwo)
+	if not x509IssuedBy(child, issuer: issuer) then panic("{label}: names alone")
+end 'expectNoKeyIdentifier'
+
+test 'An authorityKeyIdentifier with no keyIdentifier states no key identifier, and a malformed one is refused'
+	expectNoKeyIdentifier(AuthorityOfNothing, label: "an empty one")
+	expectNoKeyIdentifier(AuthoritySerialAlone, label: "a serial number alone")
+	var certificate = bare()
+	_ = try certificate.extensions.decode(x509OidAuthorityKeyId, value: AuthorityUnknownField, critical: false) otherwise (e) 'refused'
+		expect(e.name, want: "invalidEncoding", label: "a field of an unknown tag")
+		return
+	end 'refused'
+	panic("a field of an unknown tag decoded")
+end 'An authorityKeyIdentifier with no keyIdentifier states no key identifier, and a malformed one is refused'
+
+// How the RSASSA-PSS-params that hold `fields` are read.
+function pssReading(fields ByteArrays) returns String
+	var content = ByteArray.create(0)
+	for field in fields 'eachField'
+		content.append(field.clone())
+	end 'eachField'
+	var parameters = ByteArray from [0x30, try content.count() as Byte otherwise panic("parameters of fewer than 128 bytes")]
+	parameters.append(content.clone())
+	let algorithm = try x509PssAlgorithm(parameters) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return algorithm.name
+end 'pssReading'
+
+test 'PSS parameters that lack the hash, the mask or the salt length are unsupported, and a malformed field is invalid'
+	expect(pssReading([PssHash, PssMask, PssSalt]), want: "rsassaPssSha256", label: "all three")
+	expect(pssReading([PssMask, PssSalt]), want: "unsupportedAlgorithm", label: "no hash")
+	expect(pssReading([PssHash, PssSalt]), want: "unsupportedAlgorithm", label: "no mask")
+	expect(pssReading([PssHash, PssMask]), want: "unsupportedAlgorithm", label: "no salt length")
+	expect(pssReading([PssHash, PssMask, PssSalt, PssTrailer]), want: "unsupportedAlgorithm", label: "a trailer field")
+	expect(pssReading([PssHashNoAlgorithm, PssMask, PssSalt]), want: "invalidEncoding", label: "a hash that is no algorithm")
+	expect(pssReading([PssHash, PssMask, PssSaltNoInteger]), want: "invalidEncoding", label: "a salt length that is no integer")
+end 'PSS parameters that lack the hash, the mask or the salt length are unsupported, and a malformed field is invalid'
+
+test 'An attribute type has its short name, and one that has none is absent'
+	let commonName = try X509Attribute.create(x509OidCommonName, value: "a").shortName() otherwise panic("commonName has a short name")
+	expect(commonName, want: "CN", label: "commonName")
+	let serialNumber = X509Attribute.create(ByteArray from [0x55, 0x04, 0x05], value: "7")
+	if let name = try serialNumber.shortName() 'named'
+		panic("serialNumber has the short name {name}")
+	end 'named'
+end 'An attribute type has its short name, and one that has none is absent'

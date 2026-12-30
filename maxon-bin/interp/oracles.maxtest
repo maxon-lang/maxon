@@ -162,21 +162,21 @@ test 'the queue bound follows the shape of the senders'
 	_ = d.pairOf(taskSender(1), to: 7)
 	_ = d.pairOf(serviceSender(7), to: 8)
 	_ = d.pairOf(taskSender(2), to: 9)
-	let relay = queueBound(d, svc: 7, turn: turn)
-	let consumer = queueBound(d, svc: 8, turn: turn)
-	let leaf = queueBound(d, svc: 9, turn: turn)
-	if not relay.isSome() or relay.unwrap() != turn + 2 or not consumer.isSome() or consumer.unwrap() != 2 * turn + 4 or not leaf.isSome() or leaf.unwrap() != turn + 1 'wrong'
+	let relay = statedBound(d, svc: 7, turn: turn)
+	let consumer = statedBound(d, svc: 8, turn: turn)
+	let leaf = statedBound(d, svc: 9, turn: turn)
+	if relay != turn + 2 or consumer != 2 * turn + 4 or leaf != turn + 1 'wrong'
 		panic("the bounds of a relay, its consumer and a leaf of one task are wrong")
 	end 'wrong'
 	// Each task but the one whose sends fill the turn can hold two: one let go as the leaf's queue emptied, and the next.
 	_ = d.pairOf(taskSender(1), to: 9)
-	let two = queueBound(d, svc: 9, turn: turn)
-	let short = queueBound(d, svc: 9, turn: 1)
-	if not two.isSome() or two.unwrap() != turn + 3 or not short.isSome() or short.unwrap() != 4 'tasks'
+	let two = statedBound(d, svc: 9, turn: turn)
+	let short = statedBound(d, svc: 9, turn: 1)
+	if two != turn + 3 or short != 4 'tasks'
 		panic("the bounds of a leaf of two tasks with a turn of 3 and of 1 are not 6 and 4")
 	end 'tasks'
 	_ = d.pairOf(taskSender(2), to: 8)
-	if queueBound(d, svc: 8, turn: turn).isSome() 'stated'
+	if statedBound(d, svc: 8, turn: turn) != 0 'stated'
 		panic("a consumer that a task sends to beside the relay has a bound")
 	end 'stated'
 end 'the queue bound follows the shape of the senders'
@@ -191,17 +191,17 @@ test 'a relay whose handler sends many leaves its consumer without a bound'
 	let relayed = d.pairOf(serviceSender(7), to: 8)
 	_ = d.send(relayed, from: 4)
 	_ = d.send(relayed, from: 6)
-	let single = queueBound(d, svc: 8, turn: turn)
-	if not single.isSome() or single.unwrap() != 2 * turn + 4 'single'
+	let single = statedBound(d, svc: 8, turn: turn)
+	if single != 2 * turn + 4 'single'
 		panic("the consumer of a relay that sends one message per handler has no bound of two turns and 4")
 	end 'single'
 	for i in 0 upto 3 'many'
 		_ = d.send(relayed, from: 5)
 	end 'many'
-	if d.sendsPerHandler(serviceSender(7), to: 8) != 3 or queueBound(d, svc: 8, turn: turn).isSome() 'stated'
+	if d.sendsPerHandler(serviceSender(7), to: 8) != 3 or statedBound(d, svc: 8, turn: turn) != 0 'stated'
 		panic("the consumer of a relay whose handler sends three messages has a bound")
 	end 'stated'
-	if not queueBound(d, svc: 7, turn: turn).isSome() then panic("the relay lost its own bound")
+	if statedBound(d, svc: 7, turn: turn) == 0 then panic("the relay lost its own bound")
 end 'a relay whose handler sends many leaves its consumer without a bound'
 
 // Each receiver of a relay holds what a lone one does, whatever the relay sends the others, but where the relay sends to itself.
@@ -229,8 +229,7 @@ end 'the seeds from 0 draw each turn limit once'
 
 // statedBound is the bound queueBound states, or 0 where it states none.
 function statedBound(d Deliveries, svc Count, turn Count) returns Count
-	let stated = queueBound(d, svc: svc, turn: turn)
-	return stated.unwrap() if stated.isSome() else 0
+	return try queueBound(d, svc: svc, turn: turn) otherwise 0
 end 'statedBound'
 
 // A closed relay is slowed by nothing and passes on what it holds, so its consumer holds one message more, its finish's, and

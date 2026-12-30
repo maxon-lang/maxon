@@ -697,7 +697,7 @@ An `ArchiveFile` is a tar archive, a `.tar.gz` file or a zip file, open: an
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last. Content of the entry before that `readContent` has not given is passed over. |
+| `next()` | `EntryOrEnd` | `ArchiveError` | The next entry, or `ended` after the last. Content of the entry before that `readContent` has not given is passed over. |
 | `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. |
 | `close()` | — | — | Close the file. |
 
@@ -846,10 +846,6 @@ a reader or a writer apart from the entry.
 | `permissions` | field, `FilePermissions` | Read, write and execute for the owner, the group and others, always as `bits`: those of `create` where the archive keeps none. |
 | `modifiedTime` | field, `Timestamp` | When the entry's content was last changed, as the archive says. |
 
-| Type | Definition |
-|------|------------|
-| `MaybeArchiveEntry` | `Option with ArchiveEntry`: an entry, or `none` |
-
 ```maxon
 function main() returns ExitCode
 	let entry = ArchiveEntry.create(ArchivePath from "bin/tool", kind: ArchiveEntryKind.file(5), permissions: FilePermissions.bits(0o755))
@@ -885,6 +881,13 @@ end 'ArchiveEntryKind'
 | `hardLink(target)` | Another name of the file at `target`, an entry of the same archive |
 | `special` | A device or a FIFO, which has no content |
 
+### EntryOrEnd
+
+| `EntryOrEnd` case | Meaning |
+|---|---|
+| `entry(entry ArchiveEntry)` | The next entry. Call `readContent` before advancing to read its bytes. |
+| `ended` | The reader reached the end of the archive. |
+
 ### ArchiveReader
 
 A reader of an archive gives its entries one after another. A reader over an open file must be ended, so no
@@ -892,14 +895,14 @@ interface value holds it: code that takes any reader is generic, `uses R where R
 
 ```maxon
 interface ArchiveReader
-	function next(mutates self) returns MaybeArchiveEntry throws ArchiveError
+	function next(mutates self) returns EntryOrEnd throws ArchiveError
 	function readContent(mutates self, most ReadCapacity) returns ByteArray throws ArchiveError
 end 'ArchiveReader'
 ```
 
 | Requirement | Returns | Throws | Description |
 |-------------|---------|--------|-------------|
-| `next(mutates self)` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last. Content of the entry before that `readContent` has not given is passed over. |
+| `next(mutates self)` | `EntryOrEnd` | `ArchiveError` | The next entry, or `ended` after the last. Content of the entry before that `readContent` has not given is passed over. |
 | `readContent(mutates self, most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array only once all of it has been given. An entry that is no file has no content. |
 
 ### ArchiveError
@@ -1054,7 +1057,7 @@ the older format.
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `TarReader.over(consumes source)` | `TarReader` | — | A reader of the archive that `source` gives. |
-| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over. |
+| `next()` | `EntryOrEnd` | `ArchiveError` | The next entry, or `ended` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over. |
 | `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. An entry that is no file has no content, and after a `next` that gave no entry there is none. |
 | `source` | field, `Source` | — | The source the reader reads. |
 
@@ -1082,7 +1085,7 @@ What fails:
   directory's `/` at its end included.
 - An error of the source is `unread` and loses nothing: after a `timedOut`, a later call goes on from where it
   was.
-- Behind the end mark the source is read to its end, and what it gives is dropped, before `next` gives `none`,
+- Behind the end mark the source is read to its end, and what it gives is dropped, before `next` gives `ended`,
   so that a fault that the source finds there, a wrong checksum of a gzip file among them, is thrown first.
 - One call of `next` reads at most 16 MiB, 16,777,216 bytes, of the archive beyond the content of the entry
   before, which it passes over: headers, `./` entries, volume labels, extended headers and what is behind the
@@ -1120,8 +1123,8 @@ function list(mutates reader Reader) throws ArchiveError
 	while true 'entries'
 		let given = try reader.next()
 		match consumes given 'given'
-			some(entry) then print("{entry.path.text}\n")
-			none then break 'entries'
+			entry(entry) then print("{entry.path.text}\n")
+			ended then break 'entries'
 		end 'given'
 		while true 'content'
 			let chunk = try reader.readContent(4096)
@@ -1198,8 +1201,8 @@ function show(mutates reader Unpacker) throws ArchiveError
 	while true 'entries'
 		let given = try reader.next()
 		match consumes given 'given'
-			some(entry) then print("{entry.path.text}\n")
-			none then break 'entries'
+			entry(entry) then print("{entry.path.text}\n")
+			ended then break 'entries'
 		end 'given'
 	end 'entries'
 end 'show'
@@ -1235,7 +1238,7 @@ or zeros behind them. The entries are given in the order of the archive's direct
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `ZipReader.over(consumes store)` | `ZipReader` | — | A reader of the archive that `store` holds, of which nothing is read yet. |
-| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over, unread. |
+| `next()` | `EntryOrEnd` | `ArchiveError` | The next entry, or `ended` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over, unread. |
 | `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. An entry that is no file has no content, and after a `next` that gave no entry there is none. |
 | `store` | field, `Store` | — | The store the reader reads. A reader over a linear store is ended by ending it: `reader.store.close()`. |
 

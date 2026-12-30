@@ -63,6 +63,27 @@ end 'SliceLack'
 
 export typealias SliceLacks = Array with SliceLack
 
+// OwnName is the name that a library gives itself, which not each file says.
+export union OwnName
+	unnamed
+	named(name String)
+
+	export function isNamed() returns bool
+		return match self 'own'
+			unnamed gives false
+			named gives true
+		end 'own'
+	end 'isNamed'
+
+	// textOr is the name that the library gives itself, else fallback.
+	export function textOr(fallback String) returns String
+		return match self 'own'
+			unnamed gives fallback.clone()
+			named(name) gives name.clone()
+		end 'own'
+	end 'textOr'
+end 'OwnName'
+
 // LibraryImage is what a file says of one library for one processor and system: the name the library gives itself, each name
 // it exports once, in order, and the libraries that it re-exports or needs and the file does not hold, whose names a lookup in
 // this one's handle gives too. A file of more than one library, as a universal file or an import library of two DLLs, has an
@@ -71,7 +92,7 @@ export typealias SliceLacks = Array with SliceLack
 export type LibraryImage
 	export var processor as LibraryProcessor
 	export var system as LibrarySystem
-	export var ownName as Option with String
+	export var ownName as OwnName
 	export var names as ast.StringList
 	export var reexports as ast.StringList
 	export var needs as ast.StringList
@@ -79,7 +100,7 @@ export type LibraryImage
 	// lacks are the names that only some slices for the image's target have, which are not among names.
 	export var lacks as SliceLacks
 
-	export static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName Option with String, consumes names ast.StringList, consumes reexports ast.StringList, consumes needs ast.StringList, consumes loads ImageLoads) returns LibraryImage
+	export static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName OwnName, consumes names ast.StringList, consumes reexports ast.StringList, consumes needs ast.StringList, consumes loads ImageLoads) returns LibraryImage
 		return LibraryImage{processor: processor, system: system, ownName: ownName, names: names, reexports: reexports, needs: needs, loads: loads, lacks: SliceLacks.create(0)}
 	end 'make'
 
@@ -269,11 +290,11 @@ end 'NameList'
 type ImageDraft
 	var processor as LibraryProcessor
 	var system as LibrarySystem
-	var ownName as Option with String
+	var ownName as OwnName
 	var names as NameList
 	var reexports as NameList
 
-	static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName Option with String) returns ImageDraft
+	static function make(consumes processor LibraryProcessor, consumes system LibrarySystem, consumes ownName OwnName) returns ImageDraft
 		return ImageDraft{processor: processor, system: system, ownName: ownName, names: NameList.new(), reexports: NameList.new()}
 	end 'make'
 end 'ImageDraft'
@@ -308,12 +329,12 @@ type ImageSet
 	end 'holdsCodeFor'
 
 	// draftAt is the place of the image of a processor, a system and an own name, which its first use makes.
-	function draftAt(mutates self, processor LibraryProcessor, system LibrarySystem, ownName Option with String) returns Count
+	function draftAt(mutates self, processor LibraryProcessor, system LibrarySystem, ownName OwnName) returns Count
 		self.holdsCodeFor(processor)
 		var key = "{processor.name()}/{system.name()}"
 		match ownName 'own'
-			some(name) then key = "{key}/{name}"
-			none then break
+			named(name) then key = "{key}/{name}"
+			unnamed then break
 		end 'own'
 		if places.has(key) then return try places.get(key) otherwise panic("objects: an image of the set that the map does not give")
 		let place = drafts.count()

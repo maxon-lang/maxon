@@ -9,12 +9,17 @@ union ErrorsEnd
 	broken(reason String)
 end 'ErrorsEnd'
 
+union ErrorStream
+	reading(work BoundedWork with ErrorsEnd)
+	taken
+end 'ErrorStream'
+
 // ErrorRead is the standard error of a compiler that a case waits for within a bound, read from the start, since a dump may be more
 // than the pipe holds. A wait of that compiler whose deadline comes asks it first for the dump of its runtime's state, which says
 // where each of its threads and green threads stood.
 public type ErrorRead
 	var what as String
-	var pending as Option with BoundedWork with ErrorsEnd
+	var pending as ErrorStream
 
 	// beside takes the standard error of compiler.
 	public static function beside(mutates compiler StreamingSubprocess, what String) returns Self
@@ -24,7 +29,7 @@ public type ErrorRead
 	// over reads on from reader, the standard error of compiler, which the case has taken and may have read some of.
 	public static function over(consumes reader ChildOutputReader, mutates compiler StreamingSubprocess, what String) returns Self
 		compiler.setDumpGrace(WaitDeadline.within(DumpGraceMs))
-		return Self{what: what.clone(), pending: Option.some(BoundedWork.of(async Self.read(reader)))}
+		return Self{what: what.clone(), pending: ErrorStream.reading(BoundedWork.of(async Self.read(reader)))}
 	end 'over'
 
 	// A case that asks for no text may release the compiler or drop its ErrorRead under this read, which breaks it off, so a broken
@@ -39,9 +44,9 @@ public type ErrorRead
 
 	// text is what a compiler that has exited wrote to its standard error, given once. The case asks before it releases the compiler.
 	public function text(mutates self) returns String
-		match consumes exchange(self.pending, value: Option.none as Option with BoundedWork with ErrorsEnd) 'pending'
-			some(work) then return ErrorRead.textOf(work, what: self.what)
-			none panic("the standard error of {self.what} was given already")
+		match consumes exchange(self.pending, value: ErrorStream.taken) 'pending'
+			reading(work) then return ErrorRead.textOf(work, what: self.what)
+			taken panic("the standard error of {self.what} was given already")
 		end 'pending'
 	end 'text'
 

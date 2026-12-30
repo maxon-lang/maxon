@@ -8,8 +8,10 @@ let sharesPerProcessor = 2 as Count
 // sharesForced is how many shares ForcedSharing.always asks for.
 let sharesForced = 7 as Count
 
-// ForcedSharing is how a compile that a test makes splits its runs of work, whatever their weights and the processors are.
+// ForcedSharing is how a compile splits its runs of work: as their weights and the processors make worthwhile, or, as a test
+// asks, whatever those are.
 export enum ForcedSharing
+	asWorthwhile
 	always
 	never
 end 'ForcedSharing'
@@ -28,16 +30,16 @@ end 'SharedWork'
 
 // Shares decides how each run of work of a compile is split, the one place that does, and counts those it split.
 export type Shares
-	var forced as Option with ForcedSharing
+	var forced as ForcedSharing
 	// splits is by kind of work (SharedWork.ordinal).
 	var splits as Array with Count
 
-	export static function make(forced Option with ForcedSharing) returns Shares
+	export static function make(forced ForcedSharing) returns Shares
 		var splits = Array.create(0) as Array with Count
 		for _ in SharedWork.allCases 'kinds'
 			splits.push(0)
 		end 'kinds'
-		return Shares{forced: forced.clone(), splits: splits}
+		return Shares{forced: forced, splits: splits}
 	end 'make'
 
 	// splitsOf is how many runs of work of the kind were split.
@@ -75,22 +77,14 @@ export type Shares
 
 	// apart is whether count items, each a share of its own to a parallel loop, are run by one.
 	export function apart(mutates self, work SharedWork, count Count) returns bool
-		var apart = count > 1
-		match forced 'forced'
-			some(how) then apart = apart and how == ForcedSharing.always
-			none then break
-		end 'forced'
+		let apart = count > 1 and forced != ForcedSharing.never
 		if apart then self.note(work)
 		return apart
 	end 'apart'
 
 	// runSize is how many of count items a run holds at most, where usual is the size of a run that no test forces.
 	export function runSize(mutates self, work SharedWork, count Count, usual Count) returns Count
-		var size = usual
-		match forced 'forced'
-			some then size = self.forcedRunSize(count)
-			none then break
-		end 'forced'
+		let size = usual if forced == ForcedSharing.asWorthwhile else self.forcedRunSize(count)
 		if count > size then self.note(work)
 		return size
 	end 'runSize'
@@ -107,11 +101,9 @@ export type Shares
 
 	function wanted(weight Count, leastShare Count) returns Count
 		return match forced 'forced'
-			some(how) gives match how 'how'
-				always gives max(1, min(sharesForced, weight))
-				never gives 1
-			end 'how'
-			none gives worthwhileShares(weight, leastShare: leastShare)
+			asWorthwhile gives worthwhileShares(weight, leastShare: leastShare)
+			always gives max(1, min(sharesForced, weight))
+			never gives 1
 		end 'forced'
 	end 'wanted'
 end 'Shares'

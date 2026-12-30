@@ -30,7 +30,7 @@ function inPart(suite Suite, part String) returns StringArray
 	let lanes = reached(suite)
 	var names = StringArray.create(0)
 	for s in suite.steps() 'steps'
-		if s.lane != preludeLane and not s.focusedOnly() and partRuns(Option.some(part.clone()), lane: s.lane, host: suite.host) and lanes.contains(s.lane) then names.push(s.name.clone())
+		if s.lane != preludeLane and not s.focusedOnly() and partRuns(Part.selected(part.clone()), lane: s.lane, host: suite.host) and lanes.contains(s.lane) then names.push(s.name.clone())
 	end 'steps'
 	return names
 end 'inPart'
@@ -42,8 +42,8 @@ typealias Hosts = Array with Host
 function hostsOf(table hosts.Targets) returns Hosts
 	var out = Hosts.create(0)
 	for t in table.all 'targets'
-		if t != windowsTarget then out.push(Host.of(t, table: table, hostOnly: false, part: Option.none))
-		if table.hasSeed(t) then out.push(Host.of(t, table: table, hostOnly: true, part: Option.none))
+		if t != windowsTarget then out.push(Host.of(t, table: table, hostOnly: false, part: Part.every))
+		if table.hasSeed(t) then out.push(Host.of(t, table: table, hostOnly: true, part: Part.every))
 	end 'targets'
 	return out
 end 'hostsOf'
@@ -51,7 +51,7 @@ end 'hostsOf'
 // The lint rules are no part of `check` or `build`, so every tree that a step compiles is linted by a step of its own: a row of the
 // table of trees makes both, and each unit that is compiled for every target is a row.
 test 'every tree that a step compiles has a lint step'
-	let suite = Suite.make(repositoryRoot, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Option.none), compiler: "maxon")
+	let suite = Suite.make(repositoryRoot, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Part.every), compiler: "maxon")
 	var placed = StringArray.create(0)
 	for s in suite.steps() 'steps'
 		placed.push("{s.name} in {s.lane}")
@@ -81,7 +81,7 @@ test 'no lane of a host with the gate role runs a cross-built target'
 		for h in hostsOf(table) 'hosts'
 			if h.crossBuilt() then continue 'hosts'
 			let why = try runsTarget(h, t: c) otherwise panic("{h.target} cannot say whether it runs {c}")
-			if not why.isSome() then panic("{h.target} (host-only {h.hostOnly}) runs {c}'s executables")
+			if why.canRun() then panic("{h.target} (host-only {h.hostOnly}) runs {c}'s executables")
 			let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
 			match try faultRunner(suite, t: c, exe: "overflow") otherwise panic("{h.target} has no fault runner") 'fault'
 				run(_, _) then panic("{h.target} (host-only {h.hostOnly}) runs the fault line of {c}'s program")
@@ -109,7 +109,7 @@ test 'every host answers whether it runs each target'
 		for t in table.all 'targets'
 			if t == h.target then continue 'targets'
 			let why = try runsTarget(h, t: t) otherwise panic("{h.target} cannot say whether it runs {t}")
-			if t == macOSTarget and not why.isSome() then panic("{h.target} runs {macOSTarget}'s executables")
+			if t == macOSTarget and why.canRun() then panic("{h.target} runs {macOSTarget}'s executables")
 		end 'targets'
 	end 'hosts'
 end 'every host answers whether it runs each target'
@@ -120,7 +120,7 @@ end 'every host answers whether it runs each target'
 test 'a cross-built host reaches what only it runs'
 	let table = hosts.fixtureTargets()
 	for c in table.crossBuilt 'crossBuilt'
-		let h = Host.of(c, table: table, hostOnly: false, part: Option.none)
+		let h = Host.of(c, table: table, hostOnly: false, part: Part.every)
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
 		let lanes = reached(suite)
 		for name in ["selftest", "debug info", "specs", specsUnsharedStep, "corpus", "behaviours", serverTestsStep] 'names'
@@ -143,7 +143,7 @@ test 'the parts of the gate are the whole of it'
 		for lane in reached(suite) 'lanes'
 			var runBy = 0 as Count
 			for part in allParts() 'parts'
-				if partRuns(Option.some(part.clone()), lane: lane, host: h) then runBy = runBy + 1
+				if partRuns(Part.selected(part.clone()), lane: lane, host: h) then runBy = runBy + 1
 			end 'parts'
 			let wantBy = corpusParts().count() if lane == nativeLane else 1
 			if runBy != wantBy then panic("{h.target}: the lane {lane} is run by {runBy} parts, want {wantBy}")
@@ -240,19 +240,32 @@ end 'a lane is in the part the table names'
 
 // A run of the gate that has each part of the corpus, in whatever order its part joins them, runs the corpus whole, and any other
 // has one shard of it.
+function runsShard(part Part, expected String) returns bool
+	return match corpusShard(part) 'run'
+		whole gives false
+		shard(filter) gives filter == expected
+	end 'run'
+end 'runsShard'
+
 test 'the parts of the corpus run each of its shards once, and a run of them all the whole'
-	if corpusShard(Option.none).isSome() then panic("a run of every part has a shard")
-	for whole in ["run1+run2", "run2+run1", "main+run2+fuzz+run1"] 'whole'
-		if corpusShard(Option.some(whole.clone())).isSome() then panic("a run of {whole} has a shard")
+	for whole in ["", "run1+run2", "run2+run1", "main+run2+fuzz+run1"] 'whole'
+		match corpusShard(try checkedPart(whole) otherwise panic("refused {whole}")) 'run'
+			whole then break
+			shard(filter) then panic("a run of {whole} has a shard {filter}")
+		end 'run'
 	end 'whole'
-	if not corpusShard(Option.some("run1")).holds("1/2") then panic("run1 does not run the first shard")
-	if not corpusShard(Option.some("servers+run2")).holds("2/2") then panic("servers+run2 does not run the second shard")
+	if not runsShard(Part.selected("run1"), expected: "1/2") then panic("run1 does not run the first shard")
+	if not runsShard(Part.selected("servers+run2"), expected: "2/2") then panic("servers+run2 does not run the second shard")
 end 'the parts of the corpus run each of its shards once, and a run of them all the whole'
 
 test 'a part that is no part fails'
-	if not (try checkedPart("main+fuzz") otherwise Option.none).holds("main+fuzz") then panic("main+fuzz is refused")
-	if not (try checkedPart("fuzz+specs") otherwise Option.none).holds("fuzz+specs") or not (try checkedPart("run1+run2") otherwise Option.none).holds("run1+run2") then panic("a part is refused")
-	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
+	for name in ["main+fuzz", "fuzz+specs", "run1+run2", ""] 'accepted'
+		let accepted = match try checkedPart(name) otherwise panic("{name} is refused") 'part'
+			every gives name == ""
+			selected(names) gives name != "" and names == name
+		end 'part'
+		if not accepted then panic("wrong selection for {name}")
+	end 'accepted'
 	for refused in ["main+fast", "fuzz,specs", "run", "cross"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
 			if not error.text().contains("the parts are main, selftest, servers, behaviours, fuzz, cross1, cross2, specs, run1, run2, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
@@ -287,7 +300,12 @@ test 'the command line of the suites takes a cap as its own and no argument of t
 	var args = words("maxon")
 	args.push("{capFlag}40")
 	let o = try Options.parse(args) otherwise panic("a cap of 40 is refused")
-	if o.testArgs.count() != 0 or not o.cap.holds(40) then panic("the cap is an argument of the steps, or is not read")
+	if o.testArgs.count() != 0 then panic("the cap is an argument of the steps")
+	let minutesRead = match o.cap 'cap'
+		unlimited gives panic("the cap is not read")
+		minutes(limit) gives limit
+	end 'cap'
+	if minutesRead != 40 then panic("the cap is {minutesRead}")
 end 'the command line of the suites takes a cap as its own and no argument of the steps'
 
 // A part is held to a budget of 30 minutes, whatever the cap of its job: a run under it says its wall against the cap and the
@@ -302,24 +320,24 @@ function budgetTimes() returns Times
 end 'budgetTimes'
 
 test 'a part under its budget says its wall against the cap and its budget and warns of nothing'
-	let text = budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1500))
+	let text = budgetTimes().budgetText(Budget.of(Part.selected("run"), cap: 40), total: seconds(1500))
 	requireLines(text, wanted: ["budget: the part run took 25.0 min of its job's cap of 40 min, and its budget is 30.0 min"])
 	if text.contains("::warning") then panic("a part under its budget is warned of:\n{text}")
 end 'a part under its budget says its wall against the cap and its budget and warns of nothing'
 
 test 'a part over its budget is warned of with its lanes by wall and the fix'
-	let text = budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1860))
+	let text = budgetTimes().budgetText(Budget.of(Part.selected("run"), cap: 40), total: seconds(1860))
 	requireLines(text, wanted: ["budget: the part run took 31.0 min of its job's cap of 40 min, and its budget is 30.0 min", "::warning title=gate budget::the part run took 31.0 min of its 40 min cap, over its budget of 30.0 min; its lanes by wall: specs 15.0 min, native 5.0 min, native-behaviours 2.0 min; give the longest lane a part of its own: name it in laneParts (or, for the corpus, add a part to corpusParts, which cuts it into one more shard), add the part to allParts and to the gate-main or gate-parts cells of tools/scripts/targets/targets.tsv"])
 	var lines = 0 as Count
 	for line in text.split("\n") 'lines'
 		if line.startsWith("::warning") then lines = lines + 1
 	end 'lines'
 	if lines != 1 then panic("{lines} warnings:\n{text}")
-	if budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1800)).contains("::warning") then panic("a part at its budget is warned of")
+	if budgetTimes().budgetText(Budget.of(Part.selected("run"), cap: 40), total: seconds(1800)).contains("::warning") then panic("a part at its budget is warned of")
 end 'a part over its budget is warned of with its lanes by wall and the fix'
 
 test 'a longer cap leaves the budget where it is'
-	let text = budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 60), total: seconds(1860))
+	let text = budgetTimes().budgetText(Budget.of(Part.selected("run"), cap: 60), total: seconds(1860))
 	requireLines(text, wanted: ["budget: the part run took 31.0 min of its job's cap of 60 min, and its budget is 30.0 min", "::warning title=gate budget::the part run took 31.0 min of its 60 min cap, over its budget of 30.0 min;"])
 end 'a longer cap leaves the budget where it is'
 
@@ -340,14 +358,14 @@ test 'a report of tests gives the slowest first and the tests that did not pass'
 end 'a report of tests gives the slowest first and the tests that did not pass'
 
 test 'a run of every part is named all in its budget line'
-	let text = budgetTimes().budgetText(Budget.of(Option.none, cap: 40), total: seconds(60))
+	let text = budgetTimes().budgetText(Budget.of(Part.every, cap: 40), total: seconds(60))
 	requireLines(text, wanted: ["budget: the part all took 1.0 min of its job's cap of 40 min"])
 end 'a run of every part is named all in its budget line'
 
 test 'a table prints no budget line without a cap, and one after the lanes with it'
 	let times = budgetTimes()
-	if times.tableText(seconds(1500), processors: 4, budget: Option.none).contains("budget:") then panic("a run with no cap prints a budget")
-	let table = times.tableText(seconds(1500), processors: 4, budget: Option.some(Budget.of(Option.some("run"), cap: 40)))
+	if times.tableText(seconds(1500), processors: 4, budget: TimeLimit.unlimited).contains("budget:") then panic("a run with no cap prints a budget")
+	let table = times.tableText(seconds(1500), processors: 4, budget: TimeLimit.capped(Budget.of(Part.selected("run"), cap: 40)))
 	let around = table.split("budget: the part run")
 	if around.count() != 2 then panic("the table has {around.count() - 1} budget lines:\n{table}")
 	let before = around.get(0)
@@ -361,10 +379,61 @@ test 'the matchers read the lines of a dump'
 	if not Expect.block("Point  Struct  size=16 align=8  fields=2", following: lines(["        +0x0000  x : Count"])).holds(dump) then panic("a block is not found")
 	if Expect.block("Point  Struct  size=16 align=8  fields=2", following: lines(["        +0x0008  y : Count"])).holds(dump) then panic("a block of other lines is found")
 	if not wholeLine(["\{\"a\":", "\"b\"\}"]).matchesLine("\{\"a\":1,\"b\"\}") or wholeLine(["\{\"a\":", "\"b\"\}"]).matchesLine("\{\"a\":1,\"b\"\},") then panic("a whole line is misread")
-	let addresses = faultAddresses("panic: stack overflow at rip=0x00007ff6a0 diag_base=0x00007ff000\n").unwrap()
-	if addresses.rip != "0x00007ff6a0" or addresses.base != "0x00007ff000" or faultAddresses("none").isSome() or faultAddresses("at rip=0x7ff6a0\n").isSome() then panic("the fault addresses are misread")
-	if textRva("ImageTextRva = 4096\n").unwrap() != 4096 or hexText(4112) != "0x1010" then panic("the offsets are misread")
+	let addresses = try faultAddresses("panic: stack overflow at rip=0x00007ff6a0 diag_base=0x00007ff000\n") otherwise panic("a whole fault line gives no addresses")
+	if addresses.rip != "0x00007ff6a0" or addresses.base != "0x00007ff000" then panic("the fault addresses are misread")
+	for malformed in ["none", "at rip=0x7ff6a0\n"] 'incomplete'
+		let unexpected = try faultAddresses(malformed) otherwise continue 'incomplete'
+		panic("incomplete fault line gives {unexpected.rip} and {unexpected.base}")
+	end 'incomplete'
+	if (try textRva("ImageTextRva = 4096\n") otherwise panic("a layout with an ImageTextRva line gives no offset")) != 4096 or hexText(4112) != "0x1010" then panic("the offsets are misread")
 end 'the matchers read the lines of a dump'
+
+test 'an overflowing text address or image offset cannot stand for zero'
+	if let address = try textRva("ImageTextRva = 18446744073709551616\n") 'overflow'
+		panic("an address past u64.max became {address}")
+	end 'overflow'
+	let last = try textRva("ImageTextRva = {u64.max}\n") otherwise panic("the last address was refused")
+	if last != u64.max then panic("the last address became {last}")
+	let offset = try imageOffset(last, code: 1, what: "sample") otherwise (error) 'past'
+		if error.text() != "debug info: the code of sample is past the image" then panic("{error.text()}")
+		return
+	end 'past'
+	panic("an offset past the image became {offset}")
+end 'an overflowing text address or image offset cannot stand for zero'
+
+// symbolizeRefusal is why the image= check fails for an image whose layout gives the text address, under a stand-in for the
+// compiler's `debug`: a script of the host's shell that prints that figure and takes every address.
+function symbolizeRefusal(textAddress String) returns String
+	let dir = try sys.temporaryDirectory("image-overflow-") otherwise panic("no directory")
+	#if os(Windows)
+		let shell = try hosts.bashProgram(dir) otherwise panic("no bash")
+	#else
+		let shell = "/bin/sh"
+	#endif
+	try sys.writeText(FilePath.joinedSpelling(dir, name: "debug"), text: "if [ \"$1\" = --dump-info ]; then echo 'ImageTextRva = {textAddress}'; fi\n") otherwise panic("no stand-in")
+	let suite = Suite.make(dir, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Part.every), compiler: shell)
+	try imageOffsetsSymbolize(suite, exe: "sample") otherwise (error) 'refused'
+		sys.removeTree(dir)
+		return error.text()
+	end 'refused'
+	panic("an image at {textAddress} symbolized")
+end 'symbolizeRefusal'
+
+test 'the image= check of symbolize fails on an image that overflows its addresses'
+	let sum = symbolizeRefusal("{u64.max}")
+	if sum != "debug info: the code of sample is past the image" then panic("the sum past memory: {sum}")
+	let address = symbolizeRefusal("18446744073709551616")
+	if not address.startsWith("debug info: the layout of sample gives no ImageTextRva") then panic("the address past memory: {address}")
+end 'the image= check of symbolize fails on an image that overflows its addresses'
+
+test 'the arm64 branch check reads no word of an image whose address and code overflow'
+	let code = "\0\0\0\0".toByteArray()
+	try arm64EntryOnly(code, rva: u64.max, range: CodeRange.make(0, lo: 4, hi: 8), breakpoint: 4, what: "sample") otherwise (error) 'refused'
+		if error.text() != "debug info: the code of sample is past the image" then panic("{error.text()}")
+		return
+	end 'refused'
+	panic("a word was read past the image")
+end 'the arm64 branch check reads no word of an image whose address and code overflow'
 
 // fuzzRunNamed is the fuzz step of that name of the table of fuzz lanes.
 function fuzzRunNamed(step String) returns FuzzRun
@@ -431,22 +500,24 @@ function seconds(n sys.Nanos) returns sys.Nanos
 	return try n * wholeSecond otherwise panic("{n} seconds are past i64.max nanoseconds")
 end 'seconds'
 
-function busyOf(n sys.Nanos) returns quiet.CpuReading
-	return quiet.CpuReading.some(seconds(n))
+function busyOf(n sys.Nanos) returns CpuTimeReading
+	return CpuTimeReading.measured(seconds(n))
 end 'busyOf'
 
 test 'a step uses its busy time over its wall time in processors, and n/a where the host does not say'
 	if useText(busyOf(6), wall: seconds(2)) != "3.0" then panic("6 s busy in 2 s is {useText(busyOf(6), wall: seconds(2))}")
 	if useText(busyOf(0), wall: seconds(2)) != "0.0" then panic("no busy time is {useText(busyOf(0), wall: seconds(2))}, which is a reading")
-	if useText(quiet.CpuReading.none, wall: seconds(2)) != "n/a" then panic("an unsupported reading is {useText(quiet.CpuReading.none, wall: seconds(2))}")
+	if useText(CpuTimeReading.unavailable, wall: seconds(2)) != "n/a" then panic("an unsupported reading is {useText(CpuTimeReading.unavailable, wall: seconds(2))}")
 	if useText(busyOf(6), wall: 0) != "n/a" then panic("a step of no time uses {useText(busyOf(6), wall: 0)}")
 end 'a step uses its busy time over its wall time in processors, and n/a where the host does not say'
 
 test 'a phase takes at least its longest lane and at least its busy time over the processors'
-	if phaseBound(seconds(10), busy: busyOf(40), processors: 8).unwrap() != seconds(10) then panic("the longest lane does not bound a phase of little busy time")
-	if phaseBound(seconds(10), busy: busyOf(160), processors: 8).unwrap() != seconds(20) then panic("the busy time over the processors does not bound a busy phase")
-	if phaseBound(seconds(10), busy: busyOf(80), processors: 8).unwrap() != seconds(10) then panic("the two arms differ at their meeting")
-	if phaseBound(seconds(10), busy: quiet.CpuReading.none, processors: 8).isSome() then panic("a phase of an unknown busy time has a bound")
+	if (try phaseBound(seconds(10), busy: busyOf(40), processors: 8) otherwise panic("missing phase bound")) != seconds(10) then panic("the longest lane does not bound a phase of little busy time")
+	if (try phaseBound(seconds(10), busy: busyOf(160), processors: 8) otherwise panic("missing phase bound")) != seconds(20) then panic("the busy time over the processors does not bound a busy phase")
+	if (try phaseBound(seconds(10), busy: busyOf(80), processors: 8) otherwise panic("missing phase bound")) != seconds(10) then panic("the two arms differ at their meeting")
+	if let bound = try phaseBound(seconds(10), busy: CpuTimeReading.unavailable, processors: 8) 'unexpected'
+		panic("a phase of an unknown busy time has a bound of {bound}")
+	end 'unexpected'
 end 'a phase takes at least its longest lane and at least its busy time over the processors'
 
 function requireLines(table String, wanted Array with String)
@@ -457,7 +528,7 @@ end 'requireLines'
 
 // plainTable is the table of the times on a machine of 4 processors, in a run that has no cap.
 function plainTable(times Times, total sys.Nanos) returns String
-	return times.tableText(total, processors: 4, budget: Option.none)
+	return times.tableText(total, processors: 4, budget: TimeLimit.unlimited)
 end 'plainTable'
 
 test 'the table gives each lane its wall and busy time and each phase its bound'
@@ -500,7 +571,7 @@ end 'a step that ran beside others adds to the total of a landing only the time 
 
 test 'a table of a host without the machine processor time says n/a and sums no bound'
 	var times = Times.create()
-	times.add("one", lane: "a", phase: "phase 1", elapsed: seconds(10), busy: quiet.CpuReading.none)
+	times.add("one", lane: "a", phase: "phase 1", elapsed: seconds(10), busy: CpuTimeReading.unavailable)
 	times.add("two", lane: "a", phase: "phase 1", elapsed: seconds(5), busy: busyOf(10))
 	let table = plainTable(times, total: seconds(20))
 	let wanted = ["   10.0 s   n/a cpu  one", "    a  wall    15.0 s  busy       n/a", "  phase 1: bound       n/a (longest lane 15.0 s, busy time over the processors n/a)", "  the phases' bounds summed:       n/a"]
@@ -544,7 +615,7 @@ test 'a corpus step of one shard runs its cases alone and keeps no directory'
 	let root = plainTree(["tests/run/a-sleeper.maxon", "tests/run/b.maxon"], texts: [scheduledProgram("slept"), scheduledProgram("slept")])
 	for part in corpusParts() 'parts'
 		var suite = suiteAt(root, hostOnly: true)
-		suite.host = Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Option.some("servers+{part}"))
+		suite.host = Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Part.selected("servers+{part}"))
 		suite.testArgs.push("{root}/tests")
 		if not verdictOfStep(suite, name: "corpus").isPassed() then panic("the corpus step of {part} failed")
 		if suite.scheduled.count() != 0 then panic("the corpus step of {part} kept a directory")
@@ -568,12 +639,12 @@ end 'the corpus step verifies source positions on a cross-built host alone'
 test 'a whole gate by hand makes the runs on the machine model on every host, and a run as CI gate runs it on x64-linux alone'
 	let table = hosts.fixtureTargets()
 	for t in table.all 'targets'
-		let byHand = Host.of(t, table: table, hostOnly: false, part: Option.none)
+		let byHand = Host.of(t, table: table, hostOnly: false, part: Part.every)
 		if corpusStepArgs(byHand).contains(compilers.noModelFlag) then panic("{t}: a whole gate by hand makes no run on the model")
-		let part = Host.of(t, table: table, hostOnly: false, part: Option.some(partRunFirst))
-		let hostOnly = Host.of(t, table: table, hostOnly: true, part: Option.none)
+		let part = Host.of(t, table: table, hostOnly: false, part: Part.selected(partRunFirst))
+		let hostOnly = Host.of(t, table: table, hostOnly: true, part: Part.every)
 		for h in [part, hostOnly] 'asCI'
-			if corpusStepArgs(h).contains(compilers.noModelFlag) == (t == x64LinuxTarget) then panic("{t}: part {h.part.isSome()}, host-only {h.hostOnly}: the corpus step runs \"{corpusStepArgs(h).joined(separator: " ")}\"")
+			if corpusStepArgs(h).contains(compilers.noModelFlag) == (t == x64LinuxTarget) then panic("{t}: part {h.part.isSelected()}, host-only {h.hostOnly}: the corpus step runs \"{corpusStepArgs(h).joined(separator: " ")}\"")
 		end 'asCI'
 	end 'targets'
 end 'a whole gate by hand makes the runs on the machine model on every host, and a run as CI gate runs it on x64-linux alone'
@@ -600,7 +671,7 @@ end 'setPins'
 // suiteUnder is a suite of the host made by a caller whose hash seed and tier are those given.
 function suiteUnder(seed String, tier String) returns Suite
 	setPins(seed, tier: tier)
-	return Suite.make(repositoryRoot, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Option.none), compiler: "maxon")
+	return Suite.make(repositoryRoot, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Part.every), compiler: "maxon")
 end 'suiteUnder'
 
 // `maxon test` sets the pair for its own tests, so the test takes it away to be a caller that sets none.

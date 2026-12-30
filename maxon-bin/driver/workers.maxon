@@ -123,10 +123,34 @@ union RunNext
 	refused(code ExitCode)
 end 'RunNext'
 
+// ListedCases is how many cases the first worker of a run listed, once it has.
+union ListedCases
+	notYetListed
+	listed(count Count)
+end 'ListedCases'
+
+// WorkerVerdict is the code that a worker has reported that it ends with.
+union WorkerVerdict
+	unreported
+	reported(code ExitCode)
+
+	function isReportOf(code Count) returns bool
+		return match self 'verdict'
+			reported(given) gives (given as Count) == code
+			unreported gives false
+		end 'verdict'
+	end 'isReportOf'
+end 'WorkerVerdict'
+
+// WorkerEnding is how the process of a worker ended: as it reported, or in its death.
+union WorkerEnding
+	asReported
+	inDeath(how String)
+end 'WorkerEnding'
+
 type Supervisor uses R where R implements SupervisedRun
 	var run as R
-	// cases is how many cases the first worker listed, or none until it has.
-	var cases as Option with Count
+	var cases as ListedCases
 	// said are the cases that were started (startCase), which a case that runs again is not again.
 	var said as SaidCases
 	var command as WorkerCommand
@@ -134,54 +158,57 @@ type Supervisor uses R where R implements SupervisedRun
 	var selection as FilePath
 	var scratches as scratch.Registry.handle
 	// plant is where a test has each worker die at a door (toolchild.plantedDeaths), which every worker is told of.
-	var plant as Option with toolchild.WorkPlant
+	var plant as toolchild.StagePlant
 	// silentBoundMs is how long a worker that records what it is at may write nothing with a stage open.
 	var silentBoundMs as WaitDeadlineMs
 	// workerCode is the code of a worker that ended with every case reported and failed all the same, or 0.
 	var workerCode as ExitCode
 
 	static function make(consumes run R, consumes command WorkerCommand, directory FilePath, scratches scratch.Registry.handle) returns Self
-		return Self{run: run, cases: Option.none, said: SaidCases.create(0), command: command, selection: directory.join(selectionFileName), scratches: scratches.clone(), plant: toolchild.plantedDeaths().atStage.clone(), silentBoundMs: project.WorkGates.ofEnvironment(project.mcpGatesVariable).silentBound(), workerCode: 0}
+		return Self{run: run, cases: ListedCases.notYetListed, said: SaidCases.create(0), command: command, selection: directory.join(selectionFileName), scratches: scratches.clone(), plant: toolchild.plantedDeaths().atStage.clone(), silentBoundMs: project.WorkGates.ofEnvironment(project.mcpGatesVariable).silentBound(), workerCode: 0}
 	end 'make'
 
 	// runAll gives every case a result, over as many workers as deaths call for, ends the run and gives its code.
 	function runAll(mutates self) returns ExitCode
-		let abandoned = self.runWorkers()
-		if abandoned.isSome() 'abandoned'
+		if let abandoned = try self.runWorkers() 'abandoned'
 			run.abandon()
-			return abandoned.unwrap()
+			return abandoned
 		end 'abandoned'
 		let code = run.finish()
 		if code == 0 then return workerCode
 		return code
 	end 'runAll'
 
-	// runWorkers runs the cases in workers, and is the code of a run that ends here, with no summary, or none where its summary
-	// is due.
-	function runWorkers(mutates self) returns Option with ExitCode
+	// runWorkers runs the cases in workers. It gives the code of a run that ends here, with no summary, and throws GoesOn.goesOn
+	// where the summary of the run is due.
+	function runWorkers(mutates self) returns ExitCode throws GoesOn
 		var ended = self.workerEnd(self.start(everySelectionText(self.settingsFor(toolchild.WorkPass.none))), pass: toolchild.WorkPass.none)
-		if not cases.isSome() then return Option.some(self.unlisted(ended))
+		var total as Count
+		match cases 'first'
+			listed(count) then total = count
+			notYetListed then return self.unlisted(ended)
+		end 'first'
 		var left = project.CountList.create(0)
-		for serial in 0 upto cases.clone().unwrap() 'cases'
+		for serial in 0 upto total 'cases'
 			left.push(serial)
 		end 'cases'
 		while true 'workers'
 			var next = RunNext.goesOn
 			match consumes ended 'batch'
 				judged(code) then next = self.afterVerdict(code, left: left)
-				refused(reason) then return Option.some(self.refusedRun(reason))
+				refused(reason) then return self.refusedRun(reason)
 				died(death) then next = self.afterDeath(death, left: left)
 			end 'batch'
 			match consumes next 'next'
 				goesOn then left = self.unreportedOf(left)
 				stops then break 'workers'
-				refused(code) then return Option.some(code)
+				refused(code) then return code
 			end 'next'
 			if left.count() == 0 then break 'workers'
 			self.say("going on with the {run.countedCases(left.count())} left")
 			ended = self.workerEnd(self.startOver(left, pass: toolchild.WorkPass.none), pass: toolchild.WorkPass.none)
 		end 'workers'
-		return Option.none
+		throw GoesOn.goesOn
 	end 'runWorkers'
 
 	function refusedRun(reason String) returns ExitCode
@@ -314,13 +341,21 @@ type Supervisor uses R where R implements SupervisedRun
 		return told
 	end 'settingsFor'
 
+	// listedTotal is the count of the cases of the run, once the first worker has listed them.
+	function listedTotal() returns Count
+		match cases 'first'
+			listed(count) then return count
+			notYetListed then panic("{run.command()}: no worker has listed the cases")
+		end 'first'
+	end 'listedTotal'
+
 	// startOver starts a worker over the cases of serials, in pass.
 	function startOver(serials project.CountList, pass toolchild.WorkPass) returns WorkerStarted
 		var names = ast.StringList.create(0)
 		for serial in serials 'cases'
 			names.push(run.caseName(serial))
 		end 'cases'
-		return self.start(selectionText(self.settingsFor(pass), total: cases.clone().unwrap(), serials: serials, names: names))
+		return self.start(selectionText(self.settingsFor(pass), total: self.listedTotal(), serials: serials, names: names))
 	end 'startOver'
 
 	function start(text String) returns WorkerStarted
@@ -348,11 +383,11 @@ type Supervisor uses R where R implements SupervisedRun
 		var child = started
 		let output = try child.process.takeStdout() otherwise panic("{run.command()}: the output of a worker just started is not taken yet")
 		let errors = try child.process.takeStderr() otherwise panic("{run.command()}: the error output of a worker just started is not taken yet")
-		let bound = Option.none as Option with WaitDeadlineMs if pass == toolchild.WorkPass.none else Option.some(silentBoundMs)
+		let bound = toolchild.SilenceBound.unwatched if pass == toolchild.WorkPass.none else toolchild.SilenceBound.within(silentBoundMs)
 		var reading = toolchild.ChildReading.of(output, errors: errors, boundMs: bound)
 		let takes = pass != toolchild.WorkPass.together
 		var open = project.CountList.create(0)
-		var verdict = Option.none as Option with ExitCode
+		var verdict = WorkerVerdict.unreported
 		var held = ""
 		var silent = false
 		while true 'reading'
@@ -363,27 +398,28 @@ type Supervisor uses R where R implements SupervisedRun
 				ended then break 'reading'
 			end 'said'
 		end 'reading'
-		var ending = Option.none as Option with String
+		var ending = WorkerEnding.asReported
 		match consumes child.end() 'end'
-			ended(status) then ending = endedWith(status, verdict: verdict)
-			lost(reason) then ending = Option.some(reason.clone())
-			notEnded(reason) then ending = Option.some(reason.clone())
+			ended(status) then noteExit(ending, status: status, verdict: verdict)
+			lost(reason) then ending = WorkerEnding.inDeath(reason.clone())
+			notEnded(reason) then ending = WorkerEnding.inDeath(reason.clone())
 		end 'end'
-		if silent then ending = Option.some(table.silentWords())
+		if silent then ending = WorkerEnding.inDeath(table.silentWords())
 		// An order ends the workers too: nothing is made of how one ended then.
 		scratch.runsOn(scratches)
-		if ending.isSome() then scratch.removeEndedScratches()
-		if ending.isSome() 'died'
-			let how = ending.clone().unwrap()
-			let ended = how if silent else "died ({how})"
-			return WorkerEnd.died(WorkerDeath.make(ended.clone(), text: trimSpace(held).clone(), record: replayRecordOf(reading.marks, pass: pass, silent: silent), open: open))
-		end 'died'
+		match consumes ending 'ending'
+			inDeath(how) then return deadWorkerEnd(how, held: held, record: replayRecordOf(reading.marks, pass: pass, silent: silent), silent: silent, open: open)
+			asReported then break
+		end 'ending'
 		if held != "" and takes then printError(held)
-		return WorkerEnd.judged(verdict.unwrap())
+		match verdict 'judged'
+			reported(code) then return WorkerEnd.judged(code)
+			unreported then panic("{run.command()}: a worker ended as it reported and reported no verdict")
+		end 'judged'
 	end 'reportsOf'
 
 	// takeReported takes in a line of a worker's standard output where takes says to, and else its verdict alone.
-	function takeReported(mutates self, line String, takes bool, mutates open project.CountList, mutates verdict Option with ExitCode)
+	function takeReported(mutates self, line String, takes bool, mutates open project.CountList, mutates verdict WorkerVerdict)
 		if takes 'taken'
 			self.takeLine(line, open: open, verdict: verdict)
 			return
@@ -392,20 +428,21 @@ type Supervisor uses R where R implements SupervisedRun
 	end 'takeReported'
 
 	// takeLine takes in a line of a worker's standard output, and passes on one that is no report.
-	function takeLine(mutates self, line String, mutates open project.CountList, mutates verdict Option with ExitCode)
-		let parsed = parsedWorkerLine(line)
-		var taken = parsed.isSome()
-		if taken 'report'
-			match consumes parsed.unwrap() 'message'
+	function takeLine(mutates self, line String, mutates open project.CountList, mutates verdict WorkerVerdict)
+		var taken = true
+		if let parsed = try parsedWorkerLine(line) 'report'
+			match consumes parsed 'message'
 				listed(total) then self.takeListed(total)
 				said(serial) then self.takeSaid(serial)
 				began(serial) then markOpen(open, serial: serial)
 				waiting(serial) then closeCase(open, serial: serial)
 				ended(serial, fields) then taken = self.takeEnded(serial, fields: fields, open: open)
-				verdict(code) then verdict = Option.some(code)
+				verdict(code) then verdict = WorkerVerdict.reported(code)
 				told(word, fields) then taken = self.takeTold(word, fields: fields)
 			end 'message'
-		end 'report'
+		end 'report' else 'unreported'
+			taken = false
+		end 'unreported'
 		if not taken then print("{line}{newlineText}")
 	end 'takeLine'
 
@@ -423,7 +460,7 @@ type Supervisor uses R where R implements SupervisedRun
 
 	function takeListed(mutates self, total Count)
 		run.listed(total)
-		cases = Option.some(total)
+		cases = ListedCases.listed(total)
 		for _ in 0 upto total 'cases'
 			said.push(false)
 		end 'cases'
@@ -466,15 +503,21 @@ function codeOfUnreported(code ExitCode, unreported Count, command String) retur
 	return code
 end 'codeOfUnreported'
 
-// endedWith is how a worker that exited with code died, or none where its verdict says that code.
-function endedWith(status TerminationStatus, verdict Option with ExitCode) returns Option with String
+// noteExit makes ending the death of a worker whose process ended as status, unless it exited with the code of its verdict.
+function noteExit(mutates ending WorkerEnding, status TerminationStatus, verdict WorkerVerdict)
 	let asReported = match status 'status'
-		exited(code) gives verdict.isSome() and (verdict.clone().unwrap() as Count) == code as Count
+		exited(code) gives verdict.isReportOf(code as Count)
 		signalled gives false
 	end 'status'
-	if asReported then return Option.none
-	return Option.some(target.endWords(status))
-end 'endedWith'
+	if not asReported then ending = WorkerEnding.inDeath(target.endWords(status))
+end 'noteExit'
+
+// deadWorkerEnd ends the reading of a worker that died as how says; held is what it wrote on its standard error.
+function deadWorkerEnd(how String, held String, record String, silent bool, consumes open project.CountList) returns WorkerEnd
+	scratch.removeEndedScratches()
+	let ended = how.clone() if silent else "died ({how})"
+	return WorkerEnd.died(WorkerDeath.make(ended.clone(), text: trimSpace(held).clone(), record: record.clone(), open: open))
+end 'deadWorkerEnd'
 
 function markOpen(mutates open project.CountList, serial Count)
 	closeCase(open, serial: serial)
@@ -501,11 +544,10 @@ function replayRecordOf(marks table.OpenWork, pass toolchild.WorkPass, silent bo
 end 'replayRecordOf'
 
 // takeVerdict keeps the verdict that line reports, where it reports one.
-function takeVerdict(line String, mutates verdict Option with ExitCode)
-	let parsed = parsedWorkerLine(line)
-	if not parsed.isSome() then return
-	match consumes parsed.unwrap() 'message'
-		verdict(code) then verdict = Option.some(code)
+function takeVerdict(line String, mutates verdict WorkerVerdict)
+	let parsed = try parsedWorkerLine(line) otherwise return
+	match consumes parsed 'message'
+		verdict(code) then verdict = WorkerVerdict.reported(code)
 		said or
 		began or
 		waiting or

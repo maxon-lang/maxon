@@ -69,17 +69,22 @@ let entrySp = 100000 as Count
 // In the entry's body the stack pointer is one that the test does not follow, so a frame that is told from it there is wrong.
 let unfollowedSp = 0 as Count
 
+union UnwoundRegister
+	inRegister
+	saved(place Count)
+end 'UnwoundRegister'
+
 // FrameRow is the frame that a table has for an instruction: the register that it is told from and how far above it the frame starts, and where
 // the caller's frame pointer, the return address and each other register, by its number, lie below that start, where they are not in their registers.
 type FrameRow
 	var register as Count
 	var offset as Count
-	var pointerBelow as Option with Count
-	var returnBelow as Option with Count
+	var pointerBelow as UnwoundRegister
+	var returnBelow as UnwoundRegister
 	var othersBelow as table.IntMap with Count
 
 	static function none() returns FrameRow
-		return FrameRow{register: 0, offset: 0, pointerBelow: Option.none, returnBelow: Option.none, othersBelow: table.IntMap.new()}
+		return FrameRow{register: 0, offset: 0, pointerBelow: UnwoundRegister.inRegister, returnBelow: UnwoundRegister.inRegister, othersBelow: table.IntMap.new()}
 	end 'none'
 
 	// takes runs the instructions of a range of the table up to the one at place, of code whose frame pointer and return address are of these numbers.
@@ -91,16 +96,16 @@ type FrameRow
 			at = target.sum(at, b: 1)
 			if op == 0 then continue 'instructions'
 			if op >= 0xC0 'restores'
-				if op - 0xC0 == pointerNumber then self.pointerBelow = Option.none
-				if op - 0xC0 == returnNumber then self.returnBelow = Option.none
-				_ = self.othersBelow.remove(op - 0xC0)
+				if op - 0xC0 == pointerNumber then self.pointerBelow = UnwoundRegister.inRegister
+				if op - 0xC0 == returnNumber then self.returnBelow = UnwoundRegister.inRegister
+				try self.othersBelow.remove(op - 0xC0) otherwise ignore
 				continue 'instructions'
 			end 'restores'
 			if op >= 0x80 'saves'
 				let below = target.product(target.readLittle(eh, at: at, width: 1), b: wordBytes)
 				at = target.sum(at, b: 1)
-				if op - 0x80 == pointerNumber then self.pointerBelow = Option.some(below)
-				if op - 0x80 == returnNumber then self.returnBelow = Option.some(below)
+				if op - 0x80 == pointerNumber then self.pointerBelow = UnwoundRegister.saved(below)
+				if op - 0x80 == returnNumber then self.returnBelow = UnwoundRegister.saved(below)
 				self.othersBelow.insert(op - 0x80, value: below)
 				continue 'instructions'
 			end 'saves'
@@ -113,7 +118,7 @@ type FrameRow
 				continue 'instructions'
 			end 'savesAfter'
 			if op == 0x06 'restoresAfter'
-				_ = self.othersBelow.remove(target.readLittle(eh, at: at, width: 1))
+				try self.othersBelow.remove(target.readLittle(eh, at: at, width: 1)) otherwise ignore
 				at = target.sum(at, b: 1)
 				continue 'instructions'
 			end 'restoresAfter'
@@ -201,15 +206,15 @@ typealias ByRegister = table.IntMap with Count
 type Machine
 	var sp as Count
 	var pointer as Count
-	var pointerAt as Option with Count
-	var returnAt as Option with Count
+	var pointerAt as UnwoundRegister
+	var returnAt as UnwoundRegister
 	var returnHeld as bool
 	var stackWordHeld as bool
 	var keptAt as ByRegister
 	var called as bool
 
 	static function atEntry() returns Machine
-		return Machine{sp: entrySp, pointer: callersPointer, pointerAt: Option.none, returnAt: Option.none, returnHeld: true, stackWordHeld: true, keptAt: ByRegister.new(), called: false}
+		return Machine{sp: entrySp, pointer: callersPointer, pointerAt: UnwoundRegister.inRegister, returnAt: UnwoundRegister.inRegister, returnHeld: true, stackWordHeld: true, keptAt: ByRegister.new(), called: false}
 	end 'atEntry'
 
 	// stored takes in a store of a pair of registers at the frame pointer (stp), whose numbers a table of frames counts from first on.
@@ -266,17 +271,17 @@ function expectRowKept(row FrameRow, machine Machine, start Count, place Count)
 end 'expectRowKept'
 
 // expectRegister holds that what C had in a register of a number is where the row says: stored so far below the frame's start, or still there.
-function expectRegister(below Option with Count, stored Option with Count, held bool, start Count, what String, place Count)
+function expectRegister(below UnwoundRegister, stored UnwoundRegister, held bool, start Count, what String, place Count)
 	match below 'rule'
-		some(distance) then expectStored(stored, told: try start - distance otherwise panic("a place below memory"), what: what, place: place)
-		none then expectRowHeld(held, what: what, place: place)
+		saved(distance) then expectStored(stored, told: try start - distance otherwise panic("a place below memory"), what: what, place: place)
+		inRegister then expectRowHeld(held, what: what, place: place)
 	end 'rule'
 end 'expectRegister'
 
-function expectStored(stored Option with Count, told Count, what String, place Count)
+function expectStored(stored UnwoundRegister, told Count, what String, place Count)
 	match stored 'stored'
-		some(at) then expectAtPlace(at, told: told, what: what, place: place)
-		none then panic("the frame at {place} says that {what} is stored, and it is not")
+		saved(at) then expectAtPlace(at, told: told, what: what, place: place)
+		inRegister then panic("the frame at {place} says that {what} is stored, and it is not")
 	end 'stored'
 end 'expectStored'
 
@@ -290,12 +295,12 @@ end 'expectAtPlace'
 
 // expectX64 reads the frame at a place of x64's slots, where the stack pointer, the frame pointer and where C's was pushed are as given. C's return
 // address lies just below C's stack pointer, where its call left it.
-function expectX64(eh ByteArray, place Count, sp Count, pointer Count, pointerAt Option with Count, callersSp Count)
+function expectX64(eh ByteArray, place Count, sp Count, pointer Count, pointerAt UnwoundRegister, callersSp Count)
 	var machine = Machine.atEntry()
 	machine.sp = sp
 	machine.pointer = pointer
 	machine.pointerAt = pointerAt.clone()
-	machine.returnAt = Option.some(try callersSp - 8 otherwise panic("a stack below memory"))
+	machine.returnAt = UnwoundRegister.saved(try callersSp - 8 otherwise panic("a stack below memory"))
 	expectFrame(eh, arch: ast.TargetArch.x64, place: place, machine: machine, callersSp: callersSp)
 end 'expectX64'
 
@@ -318,23 +323,23 @@ test 'the frame of x64 finds the caller of the slots from each instruction of th
 	let found = Entry.of(ast.Target.linuxX64())
 	let at = foreignSlotEntryOffset
 	for stub in [0 as Count, foreignSlotStubBytes, at - foreignSlotStubBytes] 'stubs'
-		expectX64(found.eh, place: stub, sp: entrySp, pointer: callersPointer, pointerAt: Option.none, callersSp: target.sum(entrySp, b: 8))
+		expectX64(found.eh, place: stub, sp: entrySp, pointer: callersPointer, pointerAt: UnwoundRegister.inRegister, callersSp: target.sum(entrySp, b: 8))
 	end 'stubs'
 	// The stub's call has pushed its own return address over C's, which lies a word above.
 	let callersSp = target.sum(entrySp, b: 16)
 	let pushed = entrySp - 8
 	// push rbp; mov rbp, rsp
 	expectCodeAt(found.code, at: at, hex: "554889e5")
-	expectX64(found.eh, place: at, sp: entrySp, pointer: callersPointer, pointerAt: Option.none, callersSp: callersSp)
-	expectX64(found.eh, place: at + 1, sp: pushed, pointer: callersPointer, pointerAt: Option.some(pushed), callersSp: callersSp)
+	expectX64(found.eh, place: at, sp: entrySp, pointer: callersPointer, pointerAt: UnwoundRegister.inRegister, callersSp: callersSp)
+	expectX64(found.eh, place: at + 1, sp: pushed, pointer: callersPointer, pointerAt: UnwoundRegister.saved(pushed), callersSp: callersSp)
 	// mov rsp, rbp; pop rbp; pop rcx; ret, and the traps after them
 	let leaves = placeOf(found.code, from: at, hex: "4889ec5d59c3cc")
 	for place in at + 4 upto leaves + 1 'body'
-		expectX64(found.eh, place: place, sp: unfollowedSp, pointer: pushed, pointerAt: Option.some(pushed), callersSp: callersSp)
+		expectX64(found.eh, place: place, sp: unfollowedSp, pointer: pushed, pointerAt: UnwoundRegister.saved(pushed), callersSp: callersSp)
 	end 'body'
-	expectX64(found.eh, place: leaves + 3, sp: pushed, pointer: pushed, pointerAt: Option.some(pushed), callersSp: callersSp)
-	expectX64(found.eh, place: leaves + 4, sp: entrySp, pointer: callersPointer, pointerAt: Option.none, callersSp: callersSp)
-	expectX64(found.eh, place: leaves + 5, sp: target.sum(entrySp, b: 8), pointer: callersPointer, pointerAt: Option.none, callersSp: callersSp)
+	expectX64(found.eh, place: leaves + 3, sp: pushed, pointer: pushed, pointerAt: UnwoundRegister.saved(pushed), callersSp: callersSp)
+	expectX64(found.eh, place: leaves + 4, sp: entrySp, pointer: callersPointer, pointerAt: UnwoundRegister.inRegister, callersSp: callersSp)
+	expectX64(found.eh, place: leaves + 5, sp: target.sum(entrySp, b: 8), pointer: callersPointer, pointerAt: UnwoundRegister.inRegister, callersSp: callersSp)
 	// mov [rbp-40], rbx; mov [rbp-48], r12; mov [rbp-56], r13; mov [rbp-64], r14; mov [rbp-72], r15: stored from the end of each up to where the frame goes
 	for (index, store) in ["48895dd8", "4c8965d0", "4c896dc8", "4c8975c0", "4c897db8"].enumerated() 'stores'
 		let number = 3 if index == 0 else target.sum(index as Count, b: 11)
@@ -381,8 +386,8 @@ test 'the frame of arm64 finds the caller of the slots from each instruction of 
 			end 'setsStackWord' else if word == 0xA9BF7BFD 'push'
 				// stp x29, x30, [sp, #-16]!
 				machine.sp = entrySp - 16
-				machine.pointerAt = Option.some(entrySp - 16)
-				machine.returnAt = Option.some(entrySp - 8)
+				machine.pointerAt = UnwoundRegister.saved(entrySp - 16)
+				machine.returnAt = UnwoundRegister.saved(entrySp - 8)
 			end 'push' else if word == 0x910003FD 'point'
 				// mov x29, sp
 				machine.pointer = machine.sp
@@ -398,8 +403,8 @@ test 'the frame of arm64 finds the caller of the slots from each instruction of 
 				// ldp x29, x30, [sp], #16
 				machine.sp = target.sum(machine.sp, b: 16)
 				machine.pointer = callersPointer
-				machine.pointerAt = Option.none
-				machine.returnAt = Option.none
+				machine.pointerAt = UnwoundRegister.inRegister
+				machine.returnAt = UnwoundRegister.inRegister
 				machine.returnHeld = true
 			end 'pop' else if word shr 26 == 0x25 'calls'
 				// bl, which leaves the runtime's own return address in x30

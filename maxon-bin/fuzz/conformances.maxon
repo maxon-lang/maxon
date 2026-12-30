@@ -13,10 +13,23 @@ function conformanceDraws(seed Count) returns Rand
 	return Rand.new(try seed + conformanceStream otherwise panic("fuzz: a seed past the largest number"))
 end 'conformanceDraws'
 
+// ExpectedCodes is what the generator knows of the codes of every form's verdict.
+export union ExpectedCodes
+	unknown
+	exactly(codes StringList)
+
+	export function isKnown() returns bool
+		return match self 'codes'
+			unknown gives false
+			exactly(_) gives true
+		end 'codes'
+	end 'isKnown'
+end 'ExpectedCodes'
+
 // SplitExpects is what the forms of a program must come to beside agreeing.
 export type SplitExpects
-	// codes are the codes of every form's verdict, sorted, or none where the generator does not know them.
-	export var codes as Option with StringList
+	// codes, where they are known, are sorted and are all that every form's verdict holds.
+	export var codes as ExpectedCodes
 	// includes are codes that every form's verdict holds, whatever else it does.
 	export var includes as StringList
 	// runs is how many of its forms run too, the first of them, where the program is accepted: each to one output.
@@ -27,21 +40,21 @@ export type SplitExpects
 	// runtime lacks entries that the module reaches, and with no other library.
 	export var layer as String
 
-	static function make(consumes codes Option with StringList, runs Count, consumes layer String) returns Self
+	static function make(consumes codes ExpectedCodes, runs Count, consumes layer String) returns Self
 		return Self{codes: codes, includes: StringList.create(0), runs: runs, makers: SendMakers.new(), layer: layer}
 	end 'make'
 
 	export static function nothing() returns Self
-		return Self.make(Option.none, runs: 0, layer: "")
+		return Self.make(ExpectedCodes.unknown, runs: 0, layer: "")
 	end 'nothing'
 
 	// refusal is that every form is refused with codes, which are sorted, and no other.
 	static function refusal(consumes codes StringList) returns Self
-		return Self.make(Option.some(codes), runs: 0, layer: "")
+		return Self.make(ExpectedCodes.exactly(codes), runs: 0, layer: "")
 	end 'refusal'
 
 	static function acceptance() returns Self
-		return Self.make(Option.some(StringList.create(0)), runs: splitPlacements + 2, layer: "")
+		return Self.make(ExpectedCodes.exactly(StringList.create(0)), runs: splitPlacements + 2, layer: "")
 	end 'acceptance'
 end 'SplitExpects'
 

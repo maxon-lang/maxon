@@ -8,7 +8,11 @@ let writerSliceBytes = 65536
 // What has been compressed goes to the sink once it is this much.
 let writerChunkBytes = 65536
 
-typealias SinkFailure = core.Option with stream.StreamError
+// What the sink of a writer has come to.
+union SinkState
+	sound
+	failed(cause stream.StreamError)
+end 'SinkState'
 
 /// Writes the content written to it as a raw DEFLATE stream (RFC 1951) to its sink. The writer is linear: `finish` ends
 /// the stream and gives the sink back, and `abandon` abandons the sink. The writer keeps the first failure of its sink,
@@ -18,7 +22,7 @@ public type DeflateWriter uses Sink implements stream.ByteSink where Sink implem
 	var deflater as Deflater
 	// Compressed bytes that the sink has not been given.
 	var ready as ByteArray
-	var failure as SinkFailure
+	var state as SinkState
 
 	/// A writer to `sink`.
 	public static function over(consumes sink Sink, effort DeflateEffort) returns Self
@@ -28,7 +32,7 @@ public type DeflateWriter uses Sink implements stream.ByteSink where Sink implem
 	/// A writer whose stream follows `header`, which the sink is given with the first output, for a format that holds a
 	/// DEFLATE stream.
 	export static function framed(consumes sink Sink, effort DeflateEffort, consumes header ByteArray) returns Self
-		return Self{sink: sink, deflater: Deflater.create(effort), ready: header, failure: SinkFailure.none}
+		return Self{sink: sink, deflater: Deflater.create(effort), ready: header, state: SinkState.sound}
 	end 'framed'
 
 	/// Compress `content`, writing to the sink what of the stream is ready.
@@ -72,15 +76,15 @@ public type DeflateWriter uses Sink implements stream.ByteSink where Sink implem
 
 	// Throw the failure that the sink has given before, where it has.
 	function requireSound() throws stream.StreamError
-		match self.failure 'earlier'
-			some(first) then throw first.clone()
-			none then return
+		match self.state 'earlier'
+			failed(first) then throw first.clone()
+			sound then return
 		end 'earlier'
 	end 'requireSound'
 
 	function deliver(mutates self) throws stream.StreamError
 		try self.sink.writeBytes(self.ready) otherwise (e) 'unwritten'
-			self.failure = SinkFailure.some(e)
+			self.state = SinkState.failed(e)
 		end 'unwritten'
 		try self.requireSound()
 		self.ready.clear()

@@ -116,12 +116,62 @@ type NamedPlace
 	end 'isSame'
 end 'NamedPlace'
 
+union HeldGeneration
+	detached
+	attached(generation Generation)
+
+	function isAttached() returns bool
+		return match self 'state'
+			detached gives false
+			attached gives true
+		end 'state'
+	end 'isAttached'
+
+	function holds(wanted Generation) returns bool
+		return match self 'state'
+			detached gives false
+			attached(held) gives held == wanted
+		end 'state'
+	end 'holds'
+end 'HeldGeneration'
+
+union BrokenOutput
+	intact
+	broken(detail String)
+
+	function isBroken() returns bool
+		return match self 'state'
+			intact gives false
+			broken gives true
+		end 'state'
+	end 'isBroken'
+
+	function holds(wanted String) returns bool
+		return match self 'state'
+			intact gives false
+			broken(held) gives held == wanted
+		end 'state'
+	end 'holds'
+end 'BrokenOutput'
+
+union RelayTime
+	unset
+	at(instant InstantMs)
+
+	function isSet() returns bool
+		return match self 'state'
+			unset gives false
+			at gives true
+		end 'state'
+	end 'isSet'
+end 'RelayTime'
+
 // ShownDocument is a document on which the client shows findings, and the generation that published them, none where the relay did.
 type ShownDocument
 	var place as NamedPlace
-	var generation as Option with Generation
+	var generation as HeldGeneration
 
-	static function of(consumes place NamedPlace, consumes generation Option with Generation) returns ShownDocument
+	static function of(consumes place NamedPlace, consumes generation HeldGeneration) returns ShownDocument
 		return ShownDocument{place: place, generation: generation}
 	end 'of'
 end 'ShownDocument'
@@ -192,7 +242,7 @@ type RelayCompiler
 	// Whether it is a later version of the binary than the last that served.
 	var replaces as bool
 	// When its first message came, from which on it counts as started: the system can kill a start it refuses after the spawn.
-	var heardAt as Option with InstantMs
+	var heardAt as RelayTime
 	var given as StringArray
 	// The last change before it was given its documents.
 	var givenAt as ChangeNumber
@@ -204,10 +254,10 @@ type RelayCompiler
 	var loading as StringArray
 	var registered as RegisteredCapabilities
 	var asked as InFlightRequests
-	var brokenBy as Option with String
+	var brokenBy as BrokenOutput
 
 	static function started(consumes child RelayChild, role CompilerRole, cached bool, replaces bool, givenAt ChangeNumber) returns RelayCompiler
-		return Self{child: child, role: role, stage: CompilerStage.replays, cached: cached, replaces: replaces, heardAt: Option.none, given: StringArray.create(0), givenAt: givenAt, record: WorkRecord.of(givenAt), awaited: AwaitedDocuments.create(0), questions: OpenQuestions.create(0), loading: StringArray.create(0), registered: RegisteredCapabilities.create(0), asked: InFlightRequests.create(0), brokenBy: Option.none}
+		return Self{child: child, role: role, stage: CompilerStage.replays, cached: cached, replaces: replaces, heardAt: RelayTime.unset, given: StringArray.create(0), givenAt: givenAt, record: WorkRecord.of(givenAt), awaited: AwaitedDocuments.create(0), questions: OpenQuestions.create(0), loading: StringArray.create(0), registered: RegisteredCapabilities.create(0), asked: InFlightRequests.create(0), brokenBy: BrokenOutput.intact}
 	end 'started'
 
 	// wasGiven takes in the documents that it was given.
@@ -218,11 +268,11 @@ type RelayCompiler
 		end 'uris'
 	end 'wasGiven'
 
-	// takeQuestion takes the question that an answer under key is to, none where the relay has none open that was asked under it.
-	function takeQuestion(mutates self, key String) returns Option with RelayQuestion
-		let at = try self.questions.findFirstWhere(function(open OpenQuestion) gives open.key == key) otherwise return Option.none
+	// takeQuestion takes the question that an answer under key is to, and throws if there is no such question.
+	function takeQuestion(mutates self, key String) returns RelayQuestion throws Miss
+		let at = try self.questions.findFirstWhere(function(open OpenQuestion) gives open.key == key) otherwise throw Miss.notFound
 		let open = try self.questions.remove(at) otherwise panic("RelayCompiler.takeQuestion: the question was just found")
-		return Option.some(open.question.clone())
+		return open.question.clone()
 	end 'takeQuestion'
 
 	function isAskedOfEdits() returns bool
@@ -256,17 +306,18 @@ type RelayCompiler
 	end 'unregisters'
 
 	// takeAsked takes the request that the client answers as key off those the compiler asked, and is the id it asked under.
-	function takeAsked(mutates self, key String) returns Option with jsonrpc.RequestId
-		return match consumes takeAnswered(self.asked, key: key) 'asked'
-			some(request) gives Option.some(request.id.clone())
-			none gives Option.none
-		end 'asked'
+	function takeAsked(mutates self, key String) returns jsonrpc.RequestId throws Miss
+		let request = try takeAnswered(self.asked, key: key)
+		return request.id.clone()
 	end 'takeAsked'
 
-	// place is what it was at in what it compiles, where it was asked to record that (RelayMarks), none once it settled.
-	function place() returns Option with String
-		if self.stage == CompilerStage.settled or not self.child.marks.asked() then return Option.none
-		return Option.some(self.child.marks.phrase())
+	function reportsPlace() returns bool
+		return self.stage != CompilerStage.settled and self.child.marks.asked()
+	end 'reportsPlace'
+
+	function place() returns String throws Miss
+		if not self.reportsPlace() then throw Miss.notFound
+		return self.child.marks.phrase()
 	end 'place'
 
 	// diedTogether is whether it died in the second pass of a replay, which it runs as the compiler usually does.
@@ -287,15 +338,15 @@ type RelayCompiler
 	// mannerOf is how the compiler ended, and what it was at.
 	function mannerOf(ending toolchild.ChildEnd) returns DeathManner
 		var manner = self.endedAs(ending)
-		manner.place = self.place()
+		manner.place = try DeathPlace.marked(self.place()) otherwise DeathPlace.unmarked
 		return manner
 	end 'mannerOf'
 
 	// endedAs is how the compiler ended. One that the relay killed, as it did not read, was ended by no other.
 	function endedAs(ending toolchild.ChildEnd) returns DeathManner
 		match self.brokenBy 'broken'
-			some(detail) then return DeathManner.of(detail.clone(), isFromOutside: false)
-			none then break
+			broken(detail) then return DeathManner.of(detail.clone(), isFromOutside: false)
+			intact then break
 		end 'broken'
 		return match ending 'ending'
 			ended(status) gives DeathManner.of(target.endWords(status), isFromOutside: not self.child.isKilled and target.endedBy(status) == target.EndedBy.outside)
@@ -305,13 +356,22 @@ type RelayCompiler
 	end 'endedAs'
 end 'RelayCompiler'
 
-// startRefusedBy is a child's status where something else ended it before its first message, which is a start that was refused.
-function startRefusedBy(compiler RelayCompiler, ending toolchild.ChildEnd) returns Option with TerminationStatus
-	if compiler.heardAt.isSome() or compiler.brokenBy.isSome() then return Option.none
+// A process ended from outside before it could speak counts as a refused start.
+function isStartRefused(compiler RelayCompiler, ending toolchild.ChildEnd) returns bool
+	if compiler.heardAt.isSet() or compiler.brokenBy.isBroken() then return false
 	return match ending 'ending'
-		ended(status) gives Option.some(status.clone()) if target.endedBy(status) == target.EndedBy.outside else Option.none
+		ended(status) gives target.endedBy(status) == target.EndedBy.outside
 		lost or
-		notEnded gives Option.none
+		notEnded gives false
+	end 'ending'
+end 'isStartRefused'
+
+function startRefusedBy(compiler RelayCompiler, ending toolchild.ChildEnd) returns TerminationStatus throws Miss
+	if not isStartRefused(compiler, ending: ending) then throw Miss.notFound
+	return match ending 'ending'
+		ended(status) gives status.clone()
+		lost or
+		notEnded panic("a refused start has no exit status")
 	end 'ending'
 end 'startRefusedBy'
 
@@ -383,11 +443,11 @@ union ChildAnswer
 end 'ChildAnswer'
 
 extension Relay
-	function compilerAt(generation Generation) returns Position
+	function compilerAt(generation Generation) returns ElementIndex throws Miss
 		for (at, compiler) in self.compilers.enumerated() 'compilers'
-			if compiler.child.generation == generation then return Position.some(at)
+			if compiler.child.generation == generation then return at
 		end 'compilers'
-		return Position.none
+		throw Miss.notFound
 	end 'compilerAt'
 
 	// generations are those of the compilers that the relay holds.
@@ -401,10 +461,7 @@ extension Relay
 
 	// placeOf is the place of a compiler that the relay holds, which it does until all the compiler wrote is read and it has ended.
 	function placeOf(generation Generation) returns ElementIndex
-		return match self.compilerAt(generation) 'held'
-			some(at) gives at
-			none panic("Relay.placeOf: the relay holds every compiler until it is over")
-		end 'held'
+		return try self.compilerAt(generation) otherwise panic("Relay.placeOf: the relay holds every compiler until it is over")
 	end 'placeOf'
 
 	function sendTo(mutates self, generation Generation, body String)
@@ -436,8 +493,8 @@ extension Relay
 	function childRead(mutates self, generation Generation, consumes reader ChildOutputReader, consumes read ChildRead)
 		match consumes read 'read'
 			framed(body) then self.childFramed(generation, reader: reader, body: body)
-			outputEnded then self.outputOver(generation, broken: Option.none)
-			outputBroken(detail) then self.outputOver(generation, broken: Option.some(detail))
+			outputEnded then self.outputOver(generation, broken: BrokenOutput.intact)
+			outputBroken(detail) then self.outputOver(generation, broken: BrokenOutput.broken(detail))
 			errors(piece) then self.childErrors(generation, reader: reader, read: piece)
 		end 'read'
 	end 'childRead'
@@ -460,8 +517,8 @@ extension Relay
 	// heardFrom takes a compiler's first message as its start.
 	function heardFrom(mutates self, at ElementIndex)
 		if at >= self.compilers.count() then panic("Relay.heardFrom: no compiler is at the place")
-		if self.compilers.get(at).heardAt.isSome() then return
-		self.compilers.get(at).heardAt = Option.some(Clock.nowMs())
+		if self.compilers.get(at).heardAt.isSet() then return
+		self.compilers.get(at).heardAt = RelayTime.at(Clock.nowMs())
 		if self.compilers.get(at).role != CompilerRole.serves then return
 		self.served = self.attached.clone()
 		if self.compilers.get(at).replaces then self.report("now served by the compiler at {self.slot.path}")
@@ -487,19 +544,18 @@ extension Relay
 		let key = idKey(id)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.childAnswered: the compiler was just found")
-		match self.compilers.get(at).takeQuestion(key) 'question'
-			some(question) then self.questionAnswered(generation, question: question, refused: answer.isRefusal())
-			none then self.clientAnswered(at, key: key, answer: answer)
-		end 'question'
+		if let question = try self.compilers.get(at).takeQuestion(key) 'question'
+			self.questionAnswered(generation, question: question, refused: answer.isRefusal())
+		end 'question' else 'none'
+			self.clientAnswered(at, key: key, answer: answer)
+		end 'none'
 	end 'childAnswered'
 
 	function clientAnswered(mutates self, at ElementIndex, key String, consumes answer ChildAnswer)
 		if at >= self.compilers.count() then panic("Relay.clientAnswered: no compiler is at the place")
 		if self.compilers.get(at).role != CompilerRole.serves then return
-		match consumes takeAnswered(self.inFlight, key: key) 'asked'
-			some(request) then self.answerClient(request, answer: answer)
-			none then return
-		end 'asked'
+		let request = try takeAnswered(self.inFlight, key: key) otherwise return
+		self.answerClient(request, answer: answer)
 	end 'clientAnswered'
 
 	function answerClient(mutates self, request InFlightRequest, consumes answer ChildAnswer)
@@ -512,10 +568,8 @@ extension Relay
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.childTold: the compiler was just found")
 		if method == MethodRelayWork 'work'
-			match consumes WorkNotice.read(doc, params: params) 'notice'
-				some(notice) then self.compilers.get(at).record.read(notice)
-				none then return
-			end 'notice'
+			let notice = try noticeIn(doc, params: params) otherwise return
+			self.compilers.get(at).record.read(notice)
 			return
 		end 'work'
 		if method == MethodPublishDiagnostics 'findings'
@@ -535,14 +589,14 @@ extension Relay
 		let generation = self.compilers.get(at).child.generation
 		self.compilers.get(at).publishedOn(NamedPlace.of(uri))
 		if self.compilers.get(at).role == CompilerRole.serves and not self.keptBack(uri, body: body, shows: shows, generation: generation) 'shown'
-			self.nowShows(uri, generation: Option.some(generation), shows: shows)
+			self.nowShows(uri, generation: HeldGeneration.attached(generation), shows: shows)
 			self.send(body)
 		end 'shown'
 		self.settleIfSilent(generation)
 	end 'childPublished'
 
 	// nowShows takes in that the client is shown findings on the document of uri (shows), or none any more.
-	function nowShows(mutates self, uri String, generation Option with Generation, shows bool)
+	function nowShows(mutates self, uri String, generation HeldGeneration, shows bool)
 		self.shown = withoutPlace(exchange(self.shown, value: ShownDocuments.create(0)), place: NamedPlace.of(uri))
 		if shows then self.shown.push(ShownDocument.of(NamedPlace.of(uri), generation: generation.clone()))
 	end 'nowShows'
@@ -599,16 +653,14 @@ extension Relay
 	end 'unregisters'
 
 	// askerOf takes the request that the client answers as key off the compiler that asked it, and is that compiler's generation and the
-	// id it asked under, none where the one that asked no longer serves.
-	function askerOf(mutates self, key String) returns Option with Asker
+	// id it asked under, and throws where the one that asked no longer serves.
+	function askerOf(mutates self, key String) returns Asker throws Miss
 		for mutates compiler in self.compilers 'compilers'
 			if compiler.role != CompilerRole.serves or compiler.child.ends() then continue 'compilers'
-			match compiler.takeAsked(key) 'asked'
-				some(id) then return Option.some(Asker.of(compiler.child.generation, id: id))
-				none then continue 'compilers'
-			end 'asked'
+			let id = try compiler.takeAsked(key) otherwise continue 'compilers'
+			return Asker.of(compiler.child.generation, id: id)
 		end 'compilers'
-		return Option.none
+		throw Miss.notFound
 	end 'askerOf'
 
 	// takeBackFrom takes back, from the client, what the compiler of generation left with it and will never finish: the loads it
@@ -666,17 +718,13 @@ extension Relay
 	// childExited ends a compiler whose process is gone, which ends its output where a program it left running holds it open. What it
 	// wrote is still read to its end.
 	function childExited(mutates self, generation Generation)
-		match self.compilerAt(generation) 'held'
-			some(at) then self.endAt(at)
-			none then return
-		end 'held'
+		let at = try self.compilerAt(generation) otherwise return
+		self.endAt(at)
 	end 'childExited'
 
 	function childStuck(mutates self, generation Generation)
-		match self.compilerAt(generation) 'held'
-			some(at) then self.unstickAt(at)
-			none then return
-		end 'held'
+		let at = try self.compilerAt(generation) otherwise return
+		self.unstickAt(at)
 	end 'childStuck'
 
 	function unstickAt(mutates self, at ElementIndex)
@@ -687,18 +735,14 @@ extension Relay
 	// silenceIsDue ends the compiler of generation where it has not settled and was silent in a stage for the whole of the bound, and looks
 	// again else once it could have been. One that never said that it records may be at one long piece of work and is left.
 	function silenceIsDue(mutates self, generation Generation)
-		var at = 0 as ElementIndex
-		match self.compilerAt(generation) 'held'
-			some(held) then at = held
-			none then return
-		end 'held'
+		let at = try self.compilerAt(generation) otherwise return
 		if at >= self.compilers.count() then panic("Relay.silenceIsDue: the compiler was just found")
 		if self.compilers.get(at).stage == CompilerStage.settled or self.compilers.get(at).child.ends() then return
 		if not self.compilers.get(at).isSilentFor(self.silenceMs) 'heard'
 			self.watchSilence(generation, since: self.compilers.get(at).child.saidAt)
 			return
 		end 'heard'
-		self.compilers.get(at).brokenBy = Option.some(table.silentWords())
+		self.compilers.get(at).brokenBy = BrokenOutput.broken(table.silentWords())
 		self.compilers.get(at).child.endHung(self.arrivals)
 	end 'silenceIsDue'
 
@@ -734,10 +778,8 @@ extension Relay
 	function releaseIfOver(mutates self, generation Generation)
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.releaseIfOver: the compiler was just found")
-		match consumes self.compilers.get(at).child.over() 'over'
-			some(ending) then self.compilerOver(self.compilers.remove(at), ending: ending)
-			none then return
-		end 'over'
+		let ending = try self.compilers.get(at).child.over() otherwise return
+		self.compilerOver(self.compilers.remove(at), ending: ending)
 	end 'releaseIfOver'
 
 	function compilerOver(mutates self, consumes compiler RelayCompiler, ending toolchild.ChildEnd)

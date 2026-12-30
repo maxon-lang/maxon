@@ -203,31 +203,31 @@ end 'markRecord'
 // isMarkedRecord is whether a supervisor made record. A worker removes what its record holds of a seed, so it must record in
 // no directory of a user's.
 function isMarkedRecord(record String) returns bool
-	return project.readTextFile(FilePath.joinedSpelling(record, name: recordMarkName)).isSome()
+	return project.isReadableFile(FilePath.joinedSpelling(record, name: recordMarkName))
 end 'isMarkedRecord'
 
 // recordSeed starts a worker's record anew for the seed, the seeds before which came to counted, but those of handed, which it
 // handed over as overran.
 function recordSeed(record String, seed Count, counted FuzzTally, handed fuzzwalk.SeedSet)
 	forgetPrograms(record, stem: recordedStem)
-	recordInHand(record, hand: fuzzwalk.InHand.make(seed, counted: counted.line(), countedParts: FuzzTally.new().line(), handed: handed.clone(), part: Option.none))
+	recordInHand(record, hand: fuzzwalk.InHand.make(seed, counted: counted.line(), countedParts: FuzzTally.new().line(), handed: handed.clone(), part: fuzzwalk.SeedPart.wholeSeed))
 end 'recordSeed'
 
 // recordPart records that part of the seed in hand is about to be judged, the parts before it having come to countedParts.
 function recordPart(record String, seed Count, consumes part fuzzwalk.Part, counted FuzzTally, countedParts FuzzTally, handed fuzzwalk.SeedSet)
-	recordInHand(record, hand: fuzzwalk.InHand.make(seed, counted: counted.line(), countedParts: countedParts.line(), handed: handed.clone(), part: Option.some(part)))
+	recordInHand(record, hand: fuzzwalk.InHand.make(seed, counted: counted.line(), countedParts: countedParts.line(), handed: handed.clone(), part: fuzzwalk.SeedPart.onePart(part)))
 end 'recordPart'
 
 function recordInHand(record String, hand fuzzwalk.InHand)
 	if not fuzzwalk.writeInHand(record, inHand: hand) then panic("fuzz: cannot record the seed in hand in {record}")
 end 'recordInHand'
 
-// recordedSeed is what the record was last told of the seed in hand, or none where no worker started one.
-function recordedSeed(record String) returns Option with fuzzwalk.InHand
+// recordedSeed is what the record was last told of the seed in hand. It throws where no worker started one.
+function recordedSeed(record String) returns fuzzwalk.InHand throws Miss
 	return match consumes fuzzwalk.readInHand(record) 'record'
-		nothing gives Option.none
+		nothing throws Miss.notFound
 		malformed(reason) gives panic("fuzz: the record {record} {reason}")
-		held(inHand) gives Option.some(inHand)
+		held(inHand) gives inHand
 	end 'record'
 end 'recordedSeed'
 
@@ -235,10 +235,12 @@ end 'recordedSeed'
 // seed: the seed's own where it is that text, and else that of the next variant.
 function recordStem(record String, source String) returns String
 	if record == "" then return "{recordedStem}"
-	let written = keptProgram(record, stem: recordedStem)
-	if written.isSome() and written.clone().unwrap().onlyText() == source then return "{recordedStem}"
+	if let written = try keptProgram(record, stem: recordedStem) 'written'
+		if written.clone().onlyText() == source then return "{recordedStem}"
+	end 'written'
 	var number = 1 as Count
-	while keptProgram(record, stem: "{recordedStem}{variantMark}{number}").isSome() 'taken'
+	while true 'taken'
+		_ = try keptProgram(record, stem: "{recordedStem}{variantMark}{number}") otherwise break 'taken'
 		number = table.successor(number)
 	end 'taken'
 	return "{recordedStem}{variantMark}{number}"
@@ -249,14 +251,14 @@ end 'recordStem'
 function recordedPrograms(record String) returns FormPrograms
 	var programs = FormPrograms.create(0)
 	for form in SeedForm.allCases 'forms'
-		let program = keptProgram(record, stem: "{recordedStem}{form.rawValue}")
-		if program.isSome() then programs.push(FormProgram.make(form, program: program.clone().unwrap()))
+		if let program = try keptProgram(record, stem: "{recordedStem}{form.rawValue}") 'program'
+			programs.push(FormProgram.make(form, program: program.clone()))
+		end 'program'
 	end 'forms'
 	var number = 1 as Count
 	while true 'variants'
-		let program = keptProgram(record, stem: "{recordedStem}{variantMark}{number}")
-		if not program.isSome() then break 'variants'
-		programs.push(FormProgram.variant(number, program: program.clone().unwrap()))
+		let program = try keptProgram(record, stem: "{recordedStem}{variantMark}{number}") otherwise break 'variants'
+		programs.push(FormProgram.variant(number, program: program.clone()))
 		number = table.successor(number)
 	end 'variants'
 	return programs
@@ -273,12 +275,13 @@ function listedPrograms(programs FormPrograms) returns FormPrograms
 	return listed
 end 'listedPrograms'
 
-// keptProgram reads back the program that keepProgram saved as stem in dir, its main file first, or none where it saved none.
-function keptProgram(dir String, stem String) returns Option with fuzz.GeneratedProgram
-	let alone = project.readTextFile(FilePath.joinedSpelling(dir, name: "{stem}.maxon"))
-	if alone.isSome() then return Option.some(fuzz.GeneratedProgram.oneFile(alone.unwrap()))
+// keptProgram reads back the program that keepProgram saved as stem in dir, its main file first. It throws where it saved none.
+function keptProgram(dir String, stem String) returns fuzz.GeneratedProgram throws Miss
+	if let alone = try project.readTextFile(FilePath.joinedSpelling(dir, name: "{stem}.maxon")) 'alone'
+		return fuzz.GeneratedProgram.oneFile(alone)
+	end 'alone'
 	let root = try FilePath.from(FilePath.joinedSpelling(dir, name: stem)) otherwise panic("fuzz: {dir} holds no paths")
-	if not Directory.isDirectory(root) then return Option.none
+	if not Directory.isDirectory(root) then throw Miss.notFound
 	var paths = StringArray.create(0)
 	pushKeptPaths(root.path, under: "", paths: paths)
 	paths.sort()
@@ -286,12 +289,11 @@ function keptProgram(dir String, stem String) returns Option with fuzz.Generated
 	for main in [true, false] 'mainFirst'
 		for path in paths 'files'
 			if (path == mainFileName) != main then continue 'files'
-			let text = project.readTextFile(FilePath.joinedSpelling(root.path, name: FilePath.fromSlash(path)))
-			if not text.isSome() then panic("fuzz: the kept file {path} of {root.path} cannot be read")
-			files.push(fuzz.GeneratedFile.make(path.clone(), text: text.unwrap()))
+			let text = try project.readTextFile(FilePath.joinedSpelling(root.path, name: FilePath.fromSlash(path))) otherwise panic("fuzz: the kept file {path} of {root.path} cannot be read")
+			files.push(fuzz.GeneratedFile.make(path.clone(), text: text))
 		end 'files'
 	end 'mainFirst'
-	return Option.some(fuzz.GeneratedProgram.make(files))
+	return fuzz.GeneratedProgram.make(files)
 end 'keptProgram'
 
 // pushKeptPaths adds the files below directory, each by its path below the directory first asked, separated by slashes.

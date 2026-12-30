@@ -96,22 +96,21 @@ function samples(table hosts.Targets) returns Samples
 	return all
 end 'samples'
 
-// specProgram is the program of the test in the text of a spec file, the first Maxon block after its marker, or none where the
-// file holds no such test.
-function specProgram(text String, test String) returns Option with String
+// specProgram is the program of the test in the text of a spec file, the first Maxon block after its marker.
+function specProgram(text String, test String) returns String throws Miss
 	var marked = false
 	var inBlock = false
 	var program = ""
 	for line in text.split("\n") 'lines'
 		if inBlock 'block'
-			if line == fence then return Option.some(program.clone())
+			if line == fence then return program.clone()
 			program = "{program}{line}\n"
 			continue 'lines'
 		end 'block'
 		if line.startsWith(testMarkerStart) then marked = line == "{testMarkerStart}{test}{testMarkerEnd}"
 		if marked and line == maxonFence then inBlock = true
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'specProgram'
 
 // specSource writes the program of the spec test of the key into dir, a path from the repository's root, and gives its path.
@@ -121,11 +120,7 @@ function specSource(root String, key String, dir String) returns String throws s
 	let test = try parts.get(1) otherwise panic("gate: a key of a spec test names no test")
 	let spec = "{specsDirectory}/{file}"
 	let text = try sys.readText(sys.inRoot(root, path: spec))
-	var program = ""
-	match specProgram(text, test: test) 'found'
-		some(found) then program = found.clone()
-		none then throw sys.fail("digests: {spec} has no test {test} with a Maxon block; name another in tools/gate/digests")
-	end 'found'
+	let program = try specProgram(text, test: test) otherwise throw sys.fail("digests: {spec} has no test {test} with a Maxon block; name another in tools/gate/digests")
 	let source = "{dir}/{programName}.maxon"
 	try sys.writeText(sys.inRoot(root, path: source), text: program)
 	return source

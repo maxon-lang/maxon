@@ -376,17 +376,17 @@ function opensBody(tokens StringList) returns bool
 end 'opensBody'
 
 // valueStart is where the value of a binding or a return that one line holds starts.
-function valueStart(tokens StringList) returns Option with Count
-	if wordAt(tokens, at: table.predecessor(tokens.count())) == "'" then return Option.none
+function valueStart(tokens StringList) returns Count throws Miss
+	if wordAt(tokens, at: table.predecessor(tokens.count())) == "'" then throw Miss.notFound
 	let head = wordAt(tokens, at: 0)
 	var at = 1 as Count
 	if head != kwReturn 'binding'
-		if head != kwLet and head != kwVar or not isName(wordAt(tokens, at: 1)) then return Option.none
-		let equals = try placesOfWord(tokens, word: "=").get(0) otherwise return Option.none
+		if head != kwLet and head != kwVar or not isName(wordAt(tokens, at: 1)) then throw Miss.notFound
+		let equals = try placesOfWord(tokens, word: "=").get(0) otherwise throw Miss.notFound
 		at = table.successor(equals)
 	end 'binding'
-	if at >= tokens.count() then return Option.none
-	return Option.some(at)
+	if at >= tokens.count() then throw Miss.notFound
+	return at
 end 'valueStart'
 
 // addName adds the word to the declared names of a kind, where it is a name that a program chose.
@@ -522,10 +522,17 @@ type Mutator
 	var rng as Rand
 	var lines as ProgramLines
 	var changed as StringList
+	// above is the text that stands before the lines, which no edit draws from or changes.
+	var above as String
 
 	static function new(consumes rng Rand, consumes lines ProgramLines) returns Mutator
-		return Mutator{terminated: true, rng: rng, lines: lines, changed: StringList.create(0)}
+		return Mutator{terminated: true, rng: rng, lines: lines, changed: StringList.create(0), above: ""}
 	end 'new'
+
+	// lineNumber is the number that the line at at has in the text.
+	function lineNumber(at Count) returns Count
+		return wrapAdd(lineBreaks(above), b: table.successor(at))
+	end 'lineNumber'
 
 	function lineAt(at Count) returns borrowed ProgramLine
 		return try lines.get(at) otherwise panic("fuzz: past the lines of a mutant")
@@ -535,19 +542,19 @@ type Mutator
 		return tokensOf(self.lineAt(at).text)
 	end 'tokensAt'
 
-	// drawn is one of the lines that are wanted, or none where no line is.
-	function drawn(mutates self, wanted LineTest) returns Option with Count
+	// drawn is one of the lines that are wanted.
+	function drawn(mutates self, wanted LineTest) returns Count throws Miss
 		var places = project.CountList.create(0)
 		for (i, line) in lines.enumerated() 'lines'
 			if wanted(line) then places.push(i as Count)
 		end 'lines'
-		if places.isEmpty() then return Option.none
-		return Option.some(chosen(rng, from: places))
+		if places.isEmpty() then throw Miss.notFound
+		return chosen(rng, from: places)
 	end 'drawn'
 
-	// filled is a line that holds code, or none where the edits have left no such line.
-	function filled(mutates self) returns Option with Count
-		return self.drawn(function(line ProgramLine) gives line.holdsCode())
+	// filled is a line that holds code. The edits may leave no such line.
+	function filled(mutates self) returns Count throws Miss
+		return try self.drawn(function(line ProgramLine) gives line.holdsCode())
 	end 'filled'
 
 	// runEnd is past a run of lines from at.
@@ -579,30 +586,28 @@ type Mutator
 	// edit makes one edit of the kind, and says whether the program is another for it.
 	function edit(mutates self, kind MutantEdit) returns bool
 		let before = self.text()
-		let made = self.made(kind)
-		if not made.isSome() or self.text() == before then return false
-		changed.push("{kind.name} at line {table.successor(made.unwrap())}")
+		let made = try self.made(kind) otherwise return false
+		if self.text() == before then return false
+		changed.push("{kind.name} at line {self.lineNumber(made)}")
 		return true
 	end 'edit'
 
-	// made makes one edit of the kind and says at which line, or none where the program holds nothing that the edit works on.
-	function made(mutates self, kind MutantEdit) returns Option with Count
-		let drawnLine = self.filled()
-		if not drawnLine.isSome() then return Option.none
-		let at = drawnLine.unwrap()
+	// made makes one edit of the kind and says at which line. It misses where the program holds nothing that the edit works on.
+	function made(mutates self, kind MutantEdit) returns Count throws Miss
+		let at = try self.filled()
 		match kind 'kind'
 			dropTokens then self.dropTokens(at)
 			copyTokens then self.copyTokens(at)
-			dropPostfix then return self.dropFrom(true)
-			dropArguments then return self.dropFrom(false)
+			dropPostfix then return try self.dropFrom(true)
+			dropArguments then return try self.dropFrom(false)
 			renameWord then self.renameWord(at)
-			renameOther then return self.renameOther()
-			liftClosure then return self.liftClosure()
-			wrapIf then return self.wrap(Wrapping.branch)
-			wrapFor then return self.wrap(Wrapping.loop)
-			swapArguments then return self.swapArguments()
-			retypeAlias then return self.retypeAlias()
-			retypeDeclaration then return self.retypeDeclaration()
+			renameOther then return try self.renameOther()
+			liftClosure then return try self.liftClosure()
+			wrapIf then return try self.wrap(Wrapping.branch)
+			wrapFor then return try self.wrap(Wrapping.loop)
+			swapArguments then return try self.swapArguments()
+			retypeAlias then return try self.retypeAlias()
+			retypeDeclaration then return try self.retypeDeclaration()
 			swapLines then self.swapLines(at)
 			doubleLine then self.insert(at, depth: self.lineAt(at).depth, text: self.lineAt(at).text.clone())
 			dropLine then _ = try lines.remove(at) otherwise panic("fuzz: past the lines of a mutant")
@@ -611,7 +616,7 @@ type Mutator
 			strayDirective then self.insert(at, depth: self.lineAt(at).depth, text: self.directive())
 			cut then lines.truncate(table.successor(at))
 		end 'kind'
-		return Option.some(at)
+		return at
 	end 'made'
 
 	// runOf draws a run of count tokens: where it starts, and where the tokens after it do.
@@ -627,7 +632,7 @@ type Mutator
 	end 'dropTokens'
 
 	function copyTokens(mutates self, at Count)
-		let source = self.tokensAt(self.filled().unwrap())
+		let source = self.tokensAt(try self.filled() otherwise panic("fuzz: no line holds code, where the line at {at} does"))
 		let (first, past) = self.runOf(source.count())
 		var tokens = self.tokensAt(at)
 		var place = rng.pick(tokens.count())
@@ -640,25 +645,25 @@ type Mutator
 	end 'copyTokens'
 
 	// dropFrom takes out what stands between a pair of parentheses of a line or, with chain, a member or a call with every one after it.
-	function dropFrom(mutates self, chain bool) returns Option with Count
+	function dropFrom(mutates self, chain bool) returns Count throws Miss
 		var holding = project.CountList.create(0)
 		for i in 0 upto lines.count() 'lines'
 			if not dropPlaces(self.tokensAt(i), chain: chain).isEmpty() then holding.push(i)
 		end 'lines'
-		if holding.isEmpty() then return Option.none
+		if holding.isEmpty() then throw Miss.notFound
 		let at = chosen(rng, from: holding)
 		let tokens = self.tokensAt(at)
 		let first = chosen(rng, from: dropPlaces(tokens, chain: chain))
 		if not chain 'group'
 			self.rewrite(at, tokens: withoutRun(tokens, first: table.successor(first), past: table.predecessor(pastGroup(tokens, at: first))))
-			return Option.some(at)
+			return at
 		end 'group'
 		var past = first
 		while wordAt(tokens, at: past) == "." or wordAt(tokens, at: past) == "(" 'links'
 			past = wrapAdd(past, b: 2) if wordAt(tokens, at: past) == "." else pastGroup(tokens, at: past)
 		end 'links'
 		self.rewrite(at, tokens: withoutRun(tokens, first: first, past: past))
-		return Option.some(at)
+		return at
 	end 'dropFrom'
 
 	function renameWord(mutates self, at Count)
@@ -674,7 +679,7 @@ type Mutator
 	// word is a word of the program, or a name that nothing declares.
 	function word(mutates self) returns String
 		if rng.chance(30) then return unknownName.clone()
-		let words = self.tokensAt(self.filled().unwrap()).filter(function(token String) gives isName(token))
+		let words = self.tokensAt(try self.filled() otherwise panic("fuzz: a word is drawn for a program of no line that holds code")).filter(function(token String) gives isName(token))
 		if words.isEmpty() then return unknownName.clone()
 		return wordOf(chosen(rng, from: words))
 	end 'word'
@@ -710,19 +715,19 @@ type Mutator
 		return [functions, values, types]
 	end 'declaredNames'
 
-	function renameOther(mutates self) returns Option with Count
+	function renameOther(mutates self) returns Count throws Miss
 		var groups = NameGroups.create(0)
 		for group in self.declaredNames() 'kinds'
 			if group.count() > 1 then groups.push(group.clone())
 		end 'kinds'
-		if groups.isEmpty() then return Option.none
+		if groups.isEmpty() then throw Miss.notFound
 		let group = try groups.get(rng.pick(groups.count())) otherwise panic("fuzz: a draw past its choices")
 		let renamed = rng.pick(group.count())
 		var other = rng.pick(table.predecessor(group.count()))
 		if other >= renamed then other = table.successor(other)
 		let name = (try group.get(renamed) otherwise panic("fuzz: past the names of a kind")).clone()
 		let replacement = (try group.get(other) otherwise panic("fuzz: past the names of a kind")).clone()
-		var first = Option.none as Option with Count
+		var respelled = project.CountList.create(0)
 		for at in 0 upto lines.count() 'lines'
 			var tokens = self.tokensAt(at)
 			let places = placesOfWord(tokens, word: name)
@@ -731,9 +736,9 @@ type Mutator
 				respell(tokens, at: place, word: replacement)
 			end 'occurrences'
 			self.rewrite(at, tokens: tokens)
-			if not first.isSome() then first = Option.some(at)
+			respelled.push(at)
 		end 'lines'
-		return first
+		return try respelled.get(0) otherwise throw Miss.notFound
 	end 'renameOther'
 
 	// statementsUnder are the statements that stand a tab under the line at header.
@@ -823,18 +828,23 @@ type Mutator
 	// the optimizer cannot take for a constant.
 	function wrappingHead(mutates self, wrapping Wrapping, at Count) returns String
 		let numbers = self.numbersAt(at)
-		var number = Option.none as Option with String
-		if not numbers.isEmpty() then number = Option.some(chosen(rng, from: numbers))
+		if numbers.isEmpty() 'constant'
+			return match wrapping 'constants'
+				branch gives "{kwIf} {kwTrue}"
+				loop gives "{kwFor} {discardName} {kwIn} 0 {kwUpto} 1"
+			end 'constants'
+		end 'constant'
+		let number = chosen(rng, from: numbers)
 		return match wrapping 'wrapping'
-			branch gives "{kwIf} {number.unwrap()} > {rng.pick(boundPast)}" if number.isSome() else "{kwIf} {kwTrue}"
-			loop gives "{kwFor} {discardName} {kwIn} 0 {kwUpto} {number.unwrap()}" if number.isSome() else "{kwFor} {discardName} {kwIn} 0 {kwUpto} 1"
+			branch gives "{kwIf} {number} > {rng.pick(boundPast)}"
+			loop gives "{kwFor} {discardName} {kwIn} 0 {kwUpto} {number}"
 		end 'wrapping'
 	end 'wrappingHead'
 
 	// wrap puts statements that follow one another in a block into a block of their own.
-	function wrap(mutates self, wrapping Wrapping) returns Option with Count
+	function wrap(mutates self, wrapping Wrapping) returns Count throws Miss
 		let bodies = self.bodies()
-		if bodies.isEmpty() then return Option.none
+		if bodies.isEmpty() then throw Miss.notFound
 		let body = try bodies.get(rng.pick(bodies.count())) otherwise panic("fuzz: a draw past its choices")
 		let from = rng.pick(body.count())
 		let wanted = rng.atLeast(1, extra: wrappedMost)
@@ -852,30 +862,35 @@ type Mutator
 		self.indent(first, past: past)
 		self.insert(past, depth: depth, text: "{kwEnd} '{label}'")
 		self.insert(first, depth: depth, text: "{head} '{label}'")
-		return Option.some(first)
+		return first
 	end 'wrap'
 
-	function liftClosure(mutates self) returns Option with Count
+	function liftClosure(mutates self) returns Count throws Miss
 		var liftable = project.CountList.create(0)
+		var valuesOf = project.CountList.create(0)
 		for body in self.bodies() 'blocks'
 			for statement in body 'statements'
-				if statement.past == table.successor(statement.first) and valueStart(self.tokensAt(statement.first)).isSome() then liftable.push(statement.first)
+				if statement.past != table.successor(statement.first) then continue 'statements'
+				let value = try valueStart(self.tokensAt(statement.first)) otherwise continue 'statements'
+				liftable.push(statement.first)
+				valuesOf.push(value)
 			end 'statements'
 		end 'blocks'
-		if liftable.isEmpty() then return Option.none
-		let at = chosen(rng, from: liftable)
+		if liftable.isEmpty() then throw Miss.notFound
+		let pick = rng.pick(liftable.count())
+		let at = try liftable.get(pick) otherwise panic("fuzz: past the statements of a mutant")
+		let value = try valuesOf.get(pick) otherwise panic("fuzz: a statement with no value to lift")
 		let tokens = self.tokensAt(at)
-		let value = valueStart(tokens).unwrap()
 		let name = "lifted{changed.count()}"
 		let depth = self.lineAt(at).depth
 		self.put(at, depth: depth, text: "{joinedRun(tokens, first: 0, past: value)} {name}()")
 		self.insert(at, depth: depth, text: "{kwLet} {name} = {kwFunction}() {kwGives} {wordOf(joinedRun(tokens, first: value, past: tokens.count()))}")
-		return Option.some(at)
+		return at
 	end 'liftClosure'
 
 	// swapArguments exchanges two arguments that differ, neither within the other, of the calls that one function makes. The function is
 	// drawn before the two, so that the pairs of one with many arguments do not crowd out those of the rest.
-	function swapArguments(mutates self) returns Option with Count
+	function swapArguments(mutates self) returns Count throws Miss
 		var spans = ArgumentSpans.create(0)
 		var owner = 0 as Count
 		var inFunction = false
@@ -905,7 +920,7 @@ type Mutator
 				others.push(j)
 			end 'others'
 		end 'ones'
-		if starts.isEmpty() then return Option.none
+		if starts.isEmpty() then throw Miss.notFound
 		let drawn = rng.pick(starts.count())
 		let start = try starts.get(drawn) otherwise panic("fuzz: past the functions of a mutant")
 		let past = try starts.get(table.successor(drawn)) otherwise ones.count()
@@ -919,7 +934,7 @@ type Mutator
 		// The later one is written first, so that the places of the earlier one stand where both are of one line.
 		self.rewrite(late.line, tokens: splicedRun(self.tokensAt(late.line), first: late.first, past: late.past, word: early.text))
 		self.rewrite(early.line, tokens: splicedRun(self.tokensAt(early.line), first: early.first, past: early.past, word: late.text))
-		return Option.some(early.line)
+		return early.line
 	end 'swapArguments'
 
 	// declaredTypes are the types that the lines declare with one of the introducers.
@@ -935,53 +950,50 @@ type Mutator
 		return found
 	end 'declaredTypes'
 
-	function chosenType(mutates self, types DeclaredTypes) returns Option with String
-		if types.isEmpty() then return Option.none
-		return Option.some((try types.get(rng.pick(types.count())) otherwise panic("fuzz: a draw past its choices")).written())
+	function chosenType(mutates self, types DeclaredTypes) returns String throws Miss
+		if types.isEmpty() then throw Miss.notFound
+		return (try types.get(rng.pick(types.count())) otherwise panic("fuzz: a draw past its choices")).written()
 	end 'chosenType'
 
-	// drawnType is a type of a layout that is drawn, with scalars the types of one word that can be written where it goes. None where
-	// the program declares no type of that layout.
-	function drawnType(mutates self, scalars StringList) returns Option with String
+	// drawnType is a type of a layout that is drawn, with scalars the types of one word that can be written where it goes. It
+	// misses where the program declares no type of that layout.
+	function drawnType(mutates self, scalars StringList) returns String throws Miss
 		let choices = self.declaredTypes([kwEnum, kwUnion])
 		var plain = DeclaredTypes.create(0)
 		for one in choices 'choices'
 			if not one.generic then plain.push(DeclaredType.make(one.name.clone(), generic: false))
 		end 'choices'
 		return match chosen(rng, from: RetypeLayout.allCases) 'layout'
-			scalar gives Option.some(chosen(rng, from: scalars))
-			text gives Option.some(stringType.clone())
-			tupled gives Option.some(tupleType.clone())
-			choice gives self.chosenType(choices)
-			optional gives self.optionalOf(plain)
-			tupledArray gives Option.some("Array {kwWith} {tupleType}")
-			declared gives self.chosenType(self.declaredTypes([kwType, kwTypealias]))
+			scalar gives chosen(rng, from: scalars)
+			text gives stringType.clone()
+			tupled gives tupleType.clone()
+			choice gives try self.chosenType(choices)
+			optional gives try self.optionalOf(plain)
+			tupledArray gives "Array {kwWith} {tupleType}"
+			declared gives try self.chosenType(self.declaredTypes([kwType, kwTypealias]))
 		end 'layout'
 	end 'drawnType'
 
-	function optionalOf(mutates self, types DeclaredTypes) returns Option with String
-		let held = self.chosenType(types)
-		if not held.isSome() then return Option.none
-		return Option.some("Option {kwWith} {held.unwrap()}")
+	function optionalOf(mutates self, types DeclaredTypes) returns String throws Miss
+		let held = try self.chosenType(types)
+		return "Option {kwWith} {held}"
 	end 'optionalOf'
 
-	function retypeAlias(mutates self) returns Option with Count
+	function retypeAlias(mutates self) returns Count throws Miss
 		let aliases = self.aliasLines()
-		if aliases.isEmpty() then return Option.none
+		if aliases.isEmpty() then throw Miss.notFound
 		let at = chosen(rng, from: aliases)
 		let tokens = self.tokensAt(at)
 		let head = headAt(tokens)
 		let name = wordAt(tokens, at: table.successor(head))
-		let drawn = self.drawnType(["{rangeType}(0 {kwTo} 7)", "{rangeType}(0 {kwTo} 1000)", "{rangeType}(i64.min {kwTo} i64.max)", boolType])
-		if not drawn.isSome() then return Option.none
-		let type_ = drawn.unwrap()
+		let type_ = try self.drawnType(["{rangeType}(0 {kwTo} 7)", "{rangeType}(0 {kwTo} 1000)", "{rangeType}(i64.min {kwTo} i64.max)", boolType])
 		// An alias of itself is refused for that alone.
-		if not placesOfWord(tokensOf(type_), word: name).isEmpty() then return Option.none
+		if not placesOfWord(tokensOf(type_), word: name).isEmpty() then throw Miss.notFound
 		self.put(at, depth: self.lineAt(at).depth, text: "{joinedRun(tokens, first: 0, past: wrapAdd(head, b: 3))} {type_}")
-		return Option.some(at)
+		return at
 	end 'retypeAlias'
 
-	function retypeDeclaration(mutates self) returns Option with Count
+	function retypeDeclaration(mutates self) returns Count throws Miss
 		var known = [stringType, boolType, countType] as StringList
 		for one in self.declaredTypes([kwType, kwEnum, kwUnion, kwTypealias]) 'declared'
 			known.push(one.name.clone())
@@ -1003,15 +1015,14 @@ type Mutator
 				places.push(i)
 			end 'tokens'
 		end 'lines'
-		if places.isEmpty() then return Option.none
+		if places.isEmpty() then throw Miss.notFound
 		let pick = rng.pick(places.count())
 		let at = try linesOf.get(pick) otherwise panic("fuzz: past the declarations of a mutant")
-		let drawn = self.drawnType([countType, boolType])
-		if not drawn.isSome() then return Option.none
+		let drawn = try self.drawnType([countType, boolType])
 		var tokens = self.tokensAt(at)
-		respell(tokens, at: try places.get(pick) otherwise panic("fuzz: past the declarations of a mutant"), word: drawn.unwrap())
+		respell(tokens, at: try places.get(pick) otherwise panic("fuzz: past the declarations of a mutant"), word: drawn)
 		self.rewrite(at, tokens: tokens)
-		return Option.some(at)
+		return at
 	end 'retypeDeclaration'
 
 	function swapLines(mutates self, at Count)
@@ -1079,7 +1090,7 @@ type Mutator
 			out.push(line.written())
 		end 'lines'
 		let text = out.joined(separator: "\n")
-		return "{text}\n" if terminated else trimTrailingNewlines(text).clone()
+		return "{above}{text}\n" if terminated else "{above}{trimTrailingNewlines(text)}"
 	end 'text'
 
 	function drawEdit(mutates self) returns bool
@@ -1118,32 +1129,38 @@ function pastGroup(tokens StringList, at Count) returns Count
 end 'pastGroup'
 
 // strayed is a mutant of the lines with a stray token at the end of one of them that holds no directive.
-function strayed(consumes rng Rand, consumes lines ProgramLines) returns Mutant
+function strayed(consumes rng Rand, consumes lines ProgramLines, above String) returns Mutant
 	var m = Mutator.new(rng, lines: lines)
-	let drawnLine = m.drawn(function(line ProgramLine) gives line.holdsCode() and not line.text.startsWith(directiveMark))
-	if not drawnLine.isSome() then panic("fuzz: a program of directives and blank lines")
-	let at = drawnLine.unwrap()
+	m.above = above.clone()
+	let at = try m.drawn(function(line ProgramLine) gives line.holdsCode() and not line.text.startsWith(directiveMark)) otherwise panic("fuzz: a program of directives and blank lines")
 	m.rewrite(at, tokens: ["{m.lineAt(at).text} {strayToken}"])
-	return Mutant.make(m.text(), changed: "a stray token at the end of line {table.successor(at)}", strays: true)
+	return Mutant.make(m.text(), changed: "a stray token at the end of line {m.lineNumber(at)}", strays: true)
 end 'strayed'
 
-function mutated(consumes rng Rand, consumes lines ProgramLines) returns Mutant
+function mutated(consumes rng Rand, consumes lines ProgramLines, above String) returns Mutant
 	var m = Mutator.new(rng, lines: lines)
+	m.above = above.clone()
 	for _ in 0 upto m.rng.atLeast(1, extra: mutantExtraEdits) 'edits'
 		_ = m.drawEdit()
 	end 'edits'
 	return Mutant.make(m.text(), changed: m.changed.joined(separator: ", "), strays: false)
 end 'mutated'
 
-// MutantLibrary is mutants.txt taken apart: what every program starts with, and the parts that a program takes some of.
+// MutantLibrary is mutants.txt taken apart: the declaration of Option, where it has one, what else every program starts with,
+// and the parts that a program takes some of.
 type MutantLibrary
+	var declared as String
 	var head as String
 	var sound as StringList
 	var unsound as StringList
 
 	static function read(library String) returns MutantLibrary
 		let parts = library.split(partMarker)
-		var read = MutantLibrary{head: (try parts.get(0) otherwise panic("fuzz: a library of mutants of no text")).clone(), sound: StringList.create(0), unsound: StringList.create(0)}
+		let opening = try parts.get(0) otherwise panic("fuzz: a library of mutants of no text")
+		// The declaration is set apart so that no edit is drawn from its lines. The libraries of the tests have none.
+		let declaration = "{ownOption}\n"
+		let declared = declaration.clone() if opening.contains(declaration) else ""
+		var read = MutantLibrary{declared: declared, head: opening.replace(declaration, with: ""), sound: StringList.create(0), unsound: StringList.create(0)}
 		for i in 1 upto parts.count() 'parts'
 			let part = parts.get(i)
 			let mark = (try part.split("\n").get(0) otherwise panic("fuzz: a part of no line")).clone()
@@ -1157,9 +1174,13 @@ type MutantLibrary
 		return read
 	end 'read'
 
-	// program is the head, the parts and a `main`.
-	function program(parts StringList) returns String
+	// edited is what the edits of a program of the parts are made of: the head, the parts and a `main`.
+	function edited(parts StringList) returns String
 		return "{head}{parts.joined(separator: "")}\n{kwFunction} {mainName}() {kwReturns} ExitCode\n\t{kwReturn} 0\n{kwEnd} '{mainName}'\n"
+	end 'edited'
+
+	function program(parts StringList) returns String
+		return "{declared}{self.edited(parts)}"
 	end 'program'
 end 'MutantLibrary'
 
@@ -1184,13 +1205,12 @@ export function generateMutants(seed Count, library String) returns MutantProgra
 		let part = (try parts.unsound.get(rng.pick(parts.unsound.count())) otherwise panic("fuzz: past the parts of the library")).clone()
 		try taken.set(rng.pick(taken.count()), value: part) otherwise panic("fuzz: past the parts of a program")
 	end 'unsound'
-	let whole = parts.program(taken)
-	let lines = programLinesOf(trimTrailingNewlines(whole))
+	let lines = programLinesOf(trimTrailingNewlines(parts.edited(taken)))
 	var mutants = Mutants.create(0)
 	for _ in 0 upto mutantsOfSeed 'mutants'
 		let drawn = Rand.new(rng.int31())
 		let strays = sound and rng.chance(strayPercent)
-		mutants.push(strayed(drawn, lines: lines.clone()) if strays else mutated(drawn, lines: lines.clone()))
+		mutants.push(strayed(drawn, lines: lines.clone(), above: parts.declared) if strays else mutated(drawn, lines: lines.clone(), above: parts.declared))
 	end 'mutants'
-	return MutantProgram.make(whole, sound: sound, mutants: mutants)
+	return MutantProgram.make(parts.program(taken), sound: sound, mutants: mutants)
 end 'generateMutants'

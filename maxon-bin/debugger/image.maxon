@@ -30,35 +30,35 @@ export type ImagePlaces
 		return ImagePlaces{arch: arch, entry: entry, codeEnd: codeEnd, spans: spans}
 	end 'make'
 
-	// fileOffsetOf is the file offset of the count bytes at an address, or none where no span of the file holds them all.
-	export function fileOffsetOf(address Count, count Count) returns Option with Count
+	// fileOffsetOf is the file offset of the count bytes at an address, which misses where no span of the file holds them all.
+	export function fileOffsetOf(address Count, count Count) returns Count throws Miss
 		for span in spans 'spans'
 			if address < span.address then continue 'spans'
 			let into = address - span.address
 			if into > span.bytes then continue 'spans'
 			if count > span.bytes - into then continue 'spans'
 			let at = try span.fileOffset + into otherwise continue 'spans'
-			return Option.some(at)
+			return at
 		end 'spans'
-		return Option.none
+		throw Miss.notFound
 	end 'fileOffsetOf'
 end 'ImagePlaces'
 
-// imagePlacesOf is where the parts of an executable's file are, by the headers of its format, or none for a file that is no
+// imagePlacesOf is where the parts of an executable's file are, by the headers of its format. It misses for a file that is no
 // PE, ELF or Mach-O executable of a processor the compiler targets, or whose headers are cut short.
-export function imagePlacesOf(image ByteArray) returns Option with ImagePlaces
-	let places = try placesOf(image) otherwise return Option.none
-	return Option.some(places)
+export function imagePlacesOf(image ByteArray) returns ImagePlaces throws Miss
+	let places = try placesOf(image) otherwise throw Miss.notFound
+	return places
 end 'imagePlacesOf'
 
-// codeEntryOf is the entry of the executable at a path as an offset of its code, which starts textRva past its image's base, or
-// none for a file that cannot be read or whose headers place no entry in its code.
-function codeEntryOf(executable String, textRva Count) returns Option with Count
-	let path = try FilePath.from(executable) otherwise return Option.none
-	let image = try File.readBinary(path) otherwise return Option.none
-	let places = try placesOf(image) otherwise return Option.none
-	let offset = try places.entry - textRva otherwise return Option.none
-	return Option.some(offset)
+// codeEntryOf is the entry of the executable at a path as an offset of its code, which starts textRva past its image's base. It
+// misses for a file that cannot be read or whose headers place no entry in its code.
+function codeEntryOf(executable String, textRva Count) returns Count throws Miss
+	let path = try FilePath.from(executable) otherwise throw Miss.notFound
+	let image = try File.readBinary(path) otherwise throw Miss.notFound
+	let places = try placesOf(image) otherwise throw Miss.notFound
+	let offset = try places.entry - textRva otherwise throw Miss.notFound
+	return offset
 end 'codeEntryOf'
 
 function placesOf(image ByteArray) returns ImagePlaces throws target.FieldError
@@ -79,13 +79,10 @@ function offsetPast(at Count, bytes Count) returns Count throws target.FieldErro
 	return try target.pastOffset(at, bytes: bytes, what: "a place a header names")
 end 'offsetPast'
 
-// archOf is the processor a header names, which must be one the compiler targets.
-function archOf(named Option with ast.TargetArch, at Count) returns ast.TargetArch throws target.FieldError
-	match named 'named'
-		some(arch) then return arch
-		none then throw target.FieldError.impossible("the processor of an executable", at: at)
-	end 'named'
-end 'archOf'
+// unnamedProcessor is the refusal of a header whose word names no processor that the compiler targets.
+function unnamedProcessor(at Count) returns target.FieldError
+	return target.FieldError.impossible("the processor of an executable", at: at)
+end 'unnamedProcessor'
 
 // The PE fields of the places: the offset of the PE header; in the COFF header after its signature, the machine, the section
 // count and the optional header's size; the entry's address in the optional header; in a section's header, its bytes in
@@ -112,7 +109,8 @@ function pePlaces(image ByteArray) returns ImagePlaces throws target.FieldError
 	let pe = try field(image, at: peSignatureOffsetAt, width: target.u32FieldBytes)
 	let coff = try offsetPast(pe, bytes: target.peSignatureSize)
 	let machineAt = try offsetPast(coff, bytes: coffMachineAt)
-	let arch = try archOf(target.peArchOf(try field(image, at: machineAt, width: target.u16FieldBytes)), at: machineAt)
+	let machine = try field(image, at: machineAt, width: target.u16FieldBytes)
+	let arch = try target.peArchOf(machine) otherwise throw unnamedProcessor(machineAt)
 	let sections = try field(image, at: try offsetPast(coff, bytes: coffSectionCountAt), width: target.u16FieldBytes)
 	let optional = try field(image, at: try offsetPast(coff, bytes: coffOptionalSizeAt), width: target.u16FieldBytes)
 	let optionalAt = try offsetPast(pe, bytes: target.peOptionalHeaderAt)
@@ -131,7 +129,8 @@ function pePlaces(image ByteArray) returns ImagePlaces throws target.FieldError
 end 'pePlaces'
 
 function elfPlaces(image ByteArray) returns ImagePlaces throws target.FieldError
-	let arch = try archOf(target.elfArchOf(try field(image, at: target.elfMachineAt, width: target.u16FieldBytes)), at: target.elfMachineAt)
+	let machine = try field(image, at: target.elfMachineAt, width: target.u16FieldBytes)
+	let arch = try target.elfArchOf(machine) otherwise throw unnamedProcessor(target.elfMachineAt)
 	let entry = try field(image, at: target.elfEntryAt, width: target.u64FieldBytes)
 	var loads = ImageSpans.create(0)
 	for load in try target.elfLoads(image) 'loads'
@@ -160,7 +159,8 @@ let machoSegmentAddressAt = 24 as Count
 let machoEntryFileOffsetAt = 8 as Count
 
 function machoPlaces(image ByteArray) returns ImagePlaces throws target.FieldError
-	let arch = try archOf(target.machoArchOf(try field(image, at: machoCpuTypeAt, width: target.u32FieldBytes)), at: machoCpuTypeAt)
+	let cpuType = try field(image, at: machoCpuTypeAt, width: target.u32FieldBytes)
+	let arch = try target.machoArchOf(cpuType) otherwise throw unnamedProcessor(machoCpuTypeAt)
 	var loads = ImageSpans.create(0)
 	var entryOffsets = project.CountList.create(0)
 	var codeEnds = project.CountList.create(0)

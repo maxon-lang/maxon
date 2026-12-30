@@ -57,21 +57,21 @@ type ReplacedWalk
 	// find notes that the value of the parameter at the place `at` may be replaced, through the functions of through. The first
 	// finding of a parameter stands, which is one of the fewest functions, since the walk goes back from what replaces.
 	function find(mutates self, at Count, consumes through ast.StringList)
-		if table.itemAt(params, at: at).fate.through().isSome() then return
+		if table.itemAt(params, at: at).fate.passesThrough() then return
 		(try params.get(at) otherwise panic("check: a lent parameter past those met")).fate = ast.LentFate.replaced(through)
 		found.push(at)
 	end 'find'
 
 	// placeOf is the place of the parameter that f is lent at position, where the walk judges it.
-	function placeOf(f ast.FuncID, position Count) returns Option with Count
+	function placeOf(f ast.FuncID, position Count) returns Count throws ast.Miss
 		var slot as Count
-		if not byFunction.find(f as Count, slot: slot) then return Option.none
+		if not byFunction.find(f as Count, slot: slot) then throw ast.Miss.notFound
 		for at in byFunction.valueAt(slot) upto params.count() 'params'
 			let judged = table.itemAt(params, at: at)
-			if judged.fn != f then return Option.none
-			if judged.position == position then return Option.some(at)
+			if judged.fn != f then throw ast.Miss.notFound
+			if judged.position == position then return at
 		end 'params'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'placeOf'
 
 	// receiverAt is what a 'self' written at `at` names, and noLocal in a method whose receiver the walk does not judge.
@@ -159,43 +159,45 @@ function noteLentParams(c Checker, p ast.Project, ms ast.ModuleState, f ast.Func
 	return walk.params.count() > before
 end 'noteLentParams'
 
-// LentAt is what the function lends at one position to change: a value of the type ty, at the parameter name, or none for
-// the receiver.
+// LentAt is what the function lends at one position to change, at a parameter or on the receiver.
 type LentAt
 	let ty as ast.TypeID
-	let name as Option with String
+	let name as ast.ReplacementSite
 
-	static function make(ty ast.TypeID, consumes name Option with String) returns LentAt
+	static function make(ty ast.TypeID, consumes name ast.ReplacementSite) returns LentAt
 		return LentAt{ty: ty, name: name}
 	end 'make'
 
 	// said is how a message names the position.
 	function said() returns String
 		return match name 'name'
-			some(param) gives "its parameter '{param}'"
-			none gives "the value that it is called on"
+			parameter(param) gives "its parameter '{param}'"
+			receiver gives "the value that it is called on"
 		end 'name'
 	end 'said'
 end 'LentAt'
 
-// lentAt is what f is lent at position to change, or none where it only reads it or takes it over, or has no receiver.
-function lentAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns Option with LentAt
+// lendsAt is whether f is lent something at position to change: not where it only reads it or takes it over, or has no
+// receiver.
+function lendsAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
-	if position == 0 'receiver'
-		if not entry.hasReceiver or entry.selfConv != ast.Convention.convMutates then return Option.none
-		return Option.some(LentAt.make(entry.ownerTy, name: Option.none))
-	end 'receiver'
+	if position == 0 then return entry.hasReceiver and entry.selfConv == ast.Convention.convMutates
+	return entry.paramAt(table.predecessor(position)).conv == ast.Convention.convMutates
+end 'lendsAt'
+
+// lentAt is what f is lent at position to change. It misses where lendsAt says it is lent nothing.
+function lentAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns LentAt throws ast.Miss
+	if not lendsAt(p, ms: ms, f: f, position: position) then throw ast.Miss.notFound
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	if position == 0 then return LentAt.make(entry.ownerTy, name: ast.ReplacementSite.receiver)
 	let spec = entry.paramAt(table.predecessor(position))
-	if spec.conv != ast.Convention.convMutates then return Option.none
-	return Option.some(LentAt.make(spec.ty, name: Option.some(spec.name.clone())))
+	return LentAt.make(spec.ty, name: ast.ReplacementSite.parameter(spec.name.clone()))
 end 'lentAt'
 
 // isJudgedAt is whether the walk judges what f is lent at position.
 function isJudgedAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns bool
-	return match lentAt(p, ms: ms, f: f, position: position) 'lent'
-		some(at) gives isLentAsParam(p, ms: ms, conv: ast.Convention.convMutates, t: at.ty)
-		none gives false
-	end 'lent'
+	let at = try lentAt(p, ms: ms, f: f, position: position) otherwise return false
+	return isLentAsParam(p, ms: ms, conv: ast.Convention.convMutates, t: at.ty)
 end 'isJudgedAt'
 
 // isLentAsParam is whether a parameter lends a value to be changed whose type is a type parameter, which may be a library's.
@@ -232,9 +234,8 @@ end 'noteGiven'
 function followInto(o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, position Count, from Count, mutates walk ReplacedWalk)
 	if call.kind.runsItsFunction() 'own'
 		// What the module's own functions do is what the walk is finding, so their facts are not read.
-		let to = walk.placeOf(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: call.signature()), position: position)
-		if to.isSome() 'judged'
-			(try walk.params.get(to.unwrap()) otherwise panic("check: a lent parameter past those met")).passedBy.push(from)
+		if let to = try walk.placeOf(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: call.signature()), position: position) 'judged'
+			(try walk.params.get(to) otherwise panic("check: a lent parameter past those met")).passedBy.push(from)
 			return
 		end 'judged'
 	end 'own'
@@ -275,7 +276,7 @@ end 'replacedBy'
 function replacedIn(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns ast.LentFate
 	let origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin)
-	if entry.intrinsic == ast.Intrinsic.intrNone and libraryLentAt(p, ms: ms, f: origin, position: position).isSome() then return ast.LentFate.kept
+	if entry.intrinsic == ast.Intrinsic.intrNone and lendsLibraryAt(p, ms: ms, f: origin, position: position) then return ast.LentFate.kept
 	if entry.module == c.modID then return replacedAt(c.typing.facts, f: origin, position: position)
 	// A built-in's module is none (below 0), and it has no body.
 	if entry.module < 0 or ast.modIndex(entry.module) >= p.moduleCount() then return ast.LentFate.replaced(ast.StringList.create(0))
@@ -380,8 +381,7 @@ end 'requireWholeStays'
 
 // requireLibraryStays is requireWholeStays for arg, which may be the whole of root, a library's value that is lent.
 function requireLibraryStays(mutates o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, position Count, arg ast.NodeID, root ast.LocalEntry)
-	let through = replacedBy(o.c, p: p, ms: ms, call: call, position: position).through()
-	if not through.isSome() then return
+	let through = try replacedBy(o.c, p: p, ms: ms, call: call, position: position).through() otherwise return
 	let library = nameOfType(p, ms: ms, t: root.ty)
 	let owner = "'self' is the '{library}' that this method is called on" if root.isSelf else "'{root.name}' is a '{library}' that is lent here"
 	var callee = "'{funcTitle(p, ms: ms, f: call.signature())}'"
@@ -390,32 +390,43 @@ function requireLibraryStays(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 		callee = "a method that meets the requirement {callee}"
 		advice = "{advice}; no method replaces what a requirement takes as 'mutates {library}'"
 	end 'requirement'
-	var param = Option.none as Option with String
-	if position > 0 then param = Option.some(passedAs(call, position: position))
-	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: arg), code: diag.errAssignToImmutable, msg: "{owner}, and {callee} {ast.replacedText(param, through: through.unwrap())}; {advice}")
+	var param = ast.ReplacementSite.receiver
+	if position > 0 then param = ast.ReplacementSite.parameter(passedAs(call, position: position))
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: arg), code: diag.errAssignToImmutable, msg: "{owner}, and {callee} {ast.replacedText(param, through: through)}; {advice}")
 end 'requireLibraryStays'
 
 // libraryLentAt is what f is lent at position to change where it is a library's value.
-function libraryLentAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns Option with LentAt
-	return match consumes lentAt(p, ms: ms, f: f, position: position) 'lent'
-		some(at) gives Option.some(at) if ast.isForeignLibrary(p, ms: ms, t: at.ty) else Option.none
-		none gives Option.none
-	end 'lent'
+function libraryLentAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns LentAt throws ast.Miss
+	let at = try lentAt(p, ms: ms, f: f, position: position)
+	if not ast.isForeignLibrary(p, ms: ms, t: at.ty) then throw ast.Miss.notFound
+	return at
 end 'libraryLentAt'
+
+// lendsLibraryAt is whether libraryLentAt finds something.
+function lendsLibraryAt(p ast.Project, ms ast.ModuleState, f ast.FuncID, position Count) returns bool
+	let at = try lentAt(p, ms: ms, f: f, position: position) otherwise return false
+	return ast.isForeignLibrary(p, ms: ms, t: at.ty)
+end 'lendsLibraryAt'
 
 // libraryLentBy is what a call of the requirement sig lends at position to change to the method by which the type own meets
 // it, where it is a library's value: the receiver of a requirement is of the type own.
-function libraryLentBy(p ast.Project, ms ast.ModuleState, sig ast.FuncID, own ast.TypeID, position Count) returns Option with LentAt
-	if position > 0 then return libraryLentAt(p, ms: ms, f: sig, position: position)
-	if not lentAt(p, ms: ms, f: sig, position: position).isSome() or not ast.isForeignLibrary(p, ms: ms, t: own) then return Option.none
-	return Option.some(LentAt.make(own, name: Option.none))
+function libraryLentBy(p ast.Project, ms ast.ModuleState, sig ast.FuncID, own ast.TypeID, position Count) returns LentAt throws ast.Miss
+	if position > 0 then return try libraryLentAt(p, ms: ms, f: sig, position: position)
+	if not lendsLibraryBy(p, ms: ms, sig: sig, own: own, position: position) then throw ast.Miss.notFound
+	return LentAt.make(own, name: ast.ReplacementSite.receiver)
 end 'libraryLentBy'
+
+// lendsLibraryBy is whether libraryLentBy finds something.
+function lendsLibraryBy(p ast.Project, ms ast.ModuleState, sig ast.FuncID, own ast.TypeID, position Count) returns bool
+	if position > 0 then return lendsLibraryAt(p, ms: ms, f: sig, position: position)
+	return lendsAt(p, ms: ms, f: sig, position: position) and ast.isForeignLibrary(p, ms: ms, t: own)
+end 'lendsLibraryBy'
 
 // takesLentLibrary is whether a call of the requirement sig lends the method by which own meets it a library's value to
 // change.
 function takesLentLibrary(p ast.Project, ms ast.ModuleState, sig ast.FuncID, own ast.TypeID) returns bool
 	for position in 0 to ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.count() 'positions'
-		if libraryLentBy(p, ms: ms, sig: sig, own: own, position: position).isSome() then return true
+		if lendsLibraryBy(p, ms: ms, sig: sig, own: own, position: position) then return true
 	end 'positions'
 	return false
 end 'takesLentLibrary'
@@ -426,13 +437,10 @@ end 'takesLentLibrary'
 function refuseReplacingWitnesses(mutates o Ownership, p ast.Project, ms ast.ModuleState)
 	for met in o.c.pendingRequirements.clone() 'met'
 		for position in 0 to ast.funcEntry(ms.funcs, funcReads: p.funcs, f: met.sig).params.count() 'positions'
-			let lending = libraryLentBy(p, ms: ms, sig: met.sig, own: met.own, position: position)
-			if not lending.isSome() then continue 'positions'
-			let through = replacedIn(o.c, p: p, ms: ms, f: met.method, position: position).through()
-			if not through.isSome() then continue 'positions'
-			let lent = lending.unwrap()
-			let by = lentAt(p, ms: ms, f: met.method, position: position).unwrap()
-			failAfterBodies(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: met.site), code: diag.errAssignToImmutable, msg: "'{funcTitle(p, ms: ms, f: met.method)}' meets '{funcTitle(p, ms: ms, f: met.sig)}', which only lends {lent.said()}, and {ast.replacedText(by.name, through: through.unwrap())}; {ast.lentLibraryText(nameOfType(p, ms: ms, t: lent.ty))}")
+			let lent = try libraryLentBy(p, ms: ms, sig: met.sig, own: met.own, position: position) otherwise continue 'positions'
+			let through = try replacedIn(o.c, p: p, ms: ms, f: met.method, position: position).through() otherwise continue 'positions'
+			let by = try lentAt(p, ms: ms, f: met.method, position: position) otherwise panic("check: a method that replaces what it is lent is lent nothing to change there")
+			failAfterBodies(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: met.site), code: diag.errAssignToImmutable, msg: "'{funcTitle(p, ms: ms, f: met.method)}' meets '{funcTitle(p, ms: ms, f: met.sig)}', which only lends {lent.said()}, and {ast.replacedText(by.name, through: through)}; {ast.lentLibraryText(nameOfType(p, ms: ms, t: lent.ty))}")
 		end 'positions'
 	end 'met'
 end 'refuseReplacingWitnesses'

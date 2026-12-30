@@ -27,9 +27,9 @@ end 'stopEntry'
 // handleTable is the table that the handle concrete, of the service's own type, is boxed with to be the interface handle
 // wanted, with the stubs of the conformance the module sees, which the verify stage held to the requirements, of the types as
 // the module writes them, written and writtenIface: a condition on a type parameter is met by what the parameter is bounded by.
-// It is none after it refused a conformance that the module does not see, or sees twice, or a message whose arguments a send
-// through the handle would drop.
-function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, written ast.TypeID, concrete ast.TypeID, writtenIface ast.TypeID, wanted ast.TypeID, mutates errs diag.ErrorList) returns Option with WitnessTable
+// It refuses a conformance that the module does not see, or sees twice, and a message whose arguments a send through the
+// handle would drop.
+function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, written ast.TypeID, concrete ast.TypeID, writtenIface ast.TypeID, wanted ast.TypeID, mutates errs diag.ErrorList) returns WitnessTable throws Refused
 	let state = ast.serviceState(ms.types, reads: p.types, t: concrete)
 	let iface = ast.serviceState(ms.types, reads: p.types, t: wanted)
 	let mark = errs.count()
@@ -44,7 +44,7 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 		ambiguous(first, second) then pushInstanceError(p, module: module, site: site, code: diag.errAmbiguousConformance, message: ast.ambiguousConformanceText(p, ms: ms, from: module, subject: stateName, ifaceName: ifaceName, first: first, second: second, what: "the handle", fix: "write the handle at one binding of the interface"), errs: errs)
 		absent then pushInstanceError(p, module: module, site: site, code: diag.errTypeMismatch, message: diag.notConforming(stateName, iface: ifaceName), errs: errs)
 	end 'source'
-	if errs.count() > mark then return Option.none
+	if errs.count() > mark then throw Refused.reported
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
 	let declaring = ast.declaringModuleIn(ms.types, reads: p.types, t: state)
 	let ifaceLink = ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: iface)
@@ -53,10 +53,7 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 	var discarding = ast.FuncIDList.create(0)
 	for i in 0 upto reqs.count() 'methods'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(i).sig).name.clone()
-		let handler = match consumes ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name) 'own'
-			some(m) gives m
-			none gives panic("ir: '{stateName}' has no message '{name}' after the verify stage held it to '{ifaceName}'")
-		end 'own'
+		let handler = try ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(name) otherwise panic("ir: '{stateName}' has no message '{name}' after the verify stage held it to '{ifaceName}'")
 		let reply = stubReply(p, ms: ms, iface: iface, req: reqs.get(i))
 		let sendError = stubSendError(p, ms: ms, module: module, site: site, handler: handler, concrete: concrete, req: reqs.get(i), stateName: stateName, errs: errs)
 		let kept = ast.sendStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: reply, sendError: sendError, name: "{name} as {ifaceLink}")
@@ -68,16 +65,13 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			discarding.push(ast.sendStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: p.builtins.voidTy, sendError: sendError, name: "{name} as {ifaceLink} discarded"))
 		end 'replies'
 	end 'methods'
-	if errs.count() > mark then return Option.none
-	let stopMethod = match consumes ast.typeEntry(ms.types, reads: p.types, t: p.builtins.serviceOrigin).findMethod(requestStopName) 'handleMethod'
-		some(m) gives m
-		none gives panic("ir: a handle has no {requestStopName}")
-	end 'handleMethod'
+	if errs.count() > mark then throw Refused.reported
+	let stopMethod = try ast.typeEntry(ms.types, reads: p.types, t: p.builtins.serviceOrigin).findMethod(requestStopName) otherwise panic("ir: a handle has no {requestStopName}")
 	// A stop's stub is keyed by the type's own handle, the one it stops, since a built-in method is every handle's.
 	methods.push(ast.sendStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: declaring, handler: stopMethod, sendTy: concrete, ifaceHandle: concrete, reply: p.builtins.voidTy, sendError: ast.noType, name: requestStopName))
 	methods.append(discarding)
 	let symbol = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: concrete)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}"
-	return Option.some(WitnessTable.make(symbol, concrete: concrete, iface: wanted, methods: methods))
+	return WitnessTable.make(symbol, concrete: concrete, iface: wanted, methods: methods)
 end 'handleTable'
 
 // stubSendError is what the stub of handler, the message of the service of the handle concrete that meets the requirement req,
@@ -98,10 +92,9 @@ function stubSendError(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	if not ownGives then return required
 	var search = ast.CapSearch.new()
 	let question = ast.LinearQuestion.certainAt(args.clone())
-	let linear = ast.firstLost(p, ms: ms, search: search, kind: handler, question: question)
-	if linear.isSome() 'linear'
+	if let linear = try ast.firstLost(p, ms: ms, search: search, kind: handler, question: question) 'linear'
 		let state = ast.serviceState(ms.types, reads: p.types, t: concrete)
-		pushInstanceError(p, module: module, site: site, code: diag.errHandleImplementerDisagrees, message: ast.handleLosesArgumentsText(p, ms: ms, state: state, req: req, method: handler, linear: linear.unwrap()), errs: errs)
+		pushInstanceError(p, module: module, site: site, code: diag.errHandleImplementerDisagrees, message: ast.handleLosesArgumentsText(p, ms: ms, state: state, req: req, method: handler, linear: linear), errs: errs)
 	end 'linear'
 	return required
 end 'stubSendError'
@@ -169,9 +162,8 @@ end 'lowerInterfaceSend'
 // for an interface handle, which ends the state of a service that can hold a Reply or whose type implements Ends as the stop
 // through its own handle does. A stub's own stop has no receiver written and stops a handle of the service's own type.
 function lowerStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg) returns Reg
-	let received = receivedInterface(l, p: p, ms: ms, c: c)
-	if not received.isSome() then return stopHandle(l, p: p, ms: ms, c: c, handle: recv)
-	let slot = stopSlot(p, ms: ms, handleTy: received.unwrap())
+	let received = try receivedInterface(l, p: p, ms: ms, c: c) otherwise return stopHandle(l, p: p, ms: ms, c: c, handle: recv)
+	let slot = stopSlot(p, ms: ms, handleTy: received)
 	let owns = ownershipOf(ast.Convention.convLet, places: 1, wide: l.b.f.wideArgs)
 	let call = l.b.callWitness(noReg, conv: ReceiverConv.receiverLent, slot: slot, recv: recv, args: RegList.create(0), err: noReg, sig: FloatSignature.make(table.noArgs, result: false), owns: owns, lends: false)
 	emit(l, i: call)
@@ -181,17 +173,17 @@ end 'lowerStop'
 // handleOf is the handle of the service's own type that recv, the receiver of a method of every handle, is or holds: an
 // interface handle's box holds it as its value.
 function handleOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg) returns Reg
-	if not receivedInterface(l, p: p, ms: ms, c: c).isSome() then return recv
+	_ = try receivedInterface(l, p: p, ms: ms, c: c) otherwise return recv
 	return readField(l, obj: recv, offset: ifaceValueOffset, kind: IrKind.kindScalar)
 end 'handleOf'
 
-// receivedInterface is the interface handle that the receiver of c, a method of every handle, is, or none where it is the
-// handle of a service's own type: a receiver written in the source, or the one of a stub, which has none written.
-function receivedInterface(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Option with ast.TypeID
-	if c.receiver == 0 then return Option.none
+// receivedInterface is the interface handle that the receiver of c, a method of every handle, is. A handle of a service's own
+// type is no interface handle: a receiver written in the source, or the one of a stub, which has none written.
+function receivedInterface(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns ast.TypeID throws Miss
+	if c.receiver == 0 then throw Miss.notFound
 	let handleTy = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
-	if not ast.isInterfaceHandle(ms.types, reads: p.types, t: handleTy) then return Option.none
-	return Option.some(handleTy)
+	if not ast.isInterfaceHandle(ms.types, reads: p.types, t: handleTy) then throw Miss.notFound
+	return handleTy
 end 'receivedInterface'
 
 // lowerSendStub is the IR of a send stub: it takes the service's handle, lent, and the message's arguments, which it owns,
@@ -247,7 +239,7 @@ end 'stubBody'
 // startStub is the lowerer of the stub fn, which is no part of any function: it has no type arguments bound, takes the
 // instances of the program so far, and hands any failure of a call to the caller of the stub.
 function startStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances LoweringSet) returns Lowerer
-	var l = Lowerer.new(exchange(instances, value: LoweringSet.none), bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0))
+	var l = Lowerer.new(exchange(instances, value: LoweringSet.away), bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0))
 	begin(l, p: p, ms: ms, fn: fn, name: "")
 	_ = enterPropagating(l)
 	return l
@@ -265,6 +257,6 @@ function finishLeft(consumes l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	var f = stub.b.finish()
 	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)
 	f.takeSignature(sig)
-	instances = exchange(stub.instances, value: LoweringSet.none)
+	instances = exchange(stub.instances, value: LoweringSet.away)
 	return f
 end 'finishLeft'

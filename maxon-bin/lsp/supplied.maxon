@@ -7,39 +7,35 @@ union SuppliedOwner
 	sized(word String)
 end 'SuppliedOwner'
 
-// suppliedBy is the member whose call the compiler made the function entry for, or none.
-function suppliedBy(entry ast.FuncEntry) returns Option with ast.SuppliedMember
-	if entry.module == diag.stdlibID then return Option.none
-	return ast.suppliedRunning(entry.intrinsic)
+// suppliedBy is the member whose call the compiler made the function entry for.
+function suppliedBy(entry ast.FuncEntry) returns ast.SuppliedMember throws Miss
+	if entry.module == diag.stdlibID then throw Miss.notFound
+	return try ast.suppliedRunning(entry.intrinsic) otherwise throw Miss.notFound
 end 'suppliedBy'
 
-// suppliedReferent is the member of the compiler's that the member read id reads, which the check recorded as info, or none.
-function suppliedReferent(tree ast.Tree, typing ast.Typing, id ast.NodeID, info ast.MemberInfo) returns Option with Referent
-	var member as ast.SuppliedMember
-	match consumes ast.suppliedRead(info.kind, name: ast.memberExprName(tree, id: id)) 'read'
-		some(found) then member = found
-		none then return Option.none
-	end 'read'
+// suppliedReferent is the member of the compiler's that the member read id reads, which the check recorded as info.
+function suppliedReferent(tree ast.Tree, typing ast.Typing, id ast.NodeID, info ast.MemberInfo) returns Referent throws Miss
+	let member = try ast.suppliedRead(info.kind, name: ast.memberExprName(tree, id: id)) otherwise throw Miss.notFound
 	let read = typing.types.at(id as Count)
-	if read == ast.noType then return Option.none
+	if read == ast.noType then throw Miss.notFound
 	let owner = SuppliedOwner.sized(ast.nameExprName(tree, id: ast.memberExprObj(tree, id: id)).clone()) if info.kind == ast.MemberKind.memberLimit else SuppliedOwner.type(info.ownerTy)
-	return Option.some(Referent.supplied(member, owner: owner, read: read))
+	return Referent.supplied(member, owner: owner, read: read)
 end 'suppliedReferent'
 
 // NamedType is a type that an expression names: the declaration its name is bound to, or made, a type that the compiler makes
 // after such a name, and generic a name of a generic declaration, no instance of it.
 type NamedType
 	var ty as ast.TypeID
-	var written as Option with ast.DeclRef
+	var written as check.BoundHead
 	var made as bool
 	var generic as bool
 
-	static function of(ty ast.TypeID, consumes written Option with ast.DeclRef, made bool, generic bool) returns Self
+	static function of(ty ast.TypeID, consumes written check.BoundHead, made bool, generic bool) returns Self
 		return Self{ty: ty, written: written, made: made, generic: generic}
 	end 'of'
 
 	// declared is the type that a name bound to the declaration written stands for.
-	static function declared(p ast.Project, ty ast.TypeID, consumes written Option with ast.DeclRef) returns Self
+	static function declared(p ast.Project, ty ast.TypeID, consumes written check.BoundHead) returns Self
 		let ms = ast.ModuleState.ofFinished()
 		return Self.of(ty, written: written, made: false, generic: ty != ast.noType and check.needsInstance(p, ms: ms, nt: ty))
 	end 'declared'
@@ -47,41 +43,29 @@ end 'NamedType'
 
 // writtenType is the type that the declaration head is bound to stands for: what resolve bound it to, or, for `Self`, which
 // resolve binds to nothing, the type of the function that holds it.
-function writtenType(p ast.Project, module Count, functions ModuleFunctions, head ast.NodeID) returns Option with NamedType
+function writtenType(p ast.Project, module Count, functions ModuleFunctions, head ast.NodeID) returns NamedType throws Miss
 	let m = p.moduleAt(module)
 	if m.tree.kindOf(head) == ast.NodeKind.nameExpr and m.tree.nameAt(ast.nameExprNameRef(m.tree, id: head)) == SelfTypeWord 'own'
-		var owner as ast.TypeID
-		match consumes typeHolding(p, m: m, functions: functions, node: head) 'holder'
-			some(found) then owner = found
-			none then return Option.none
-		end 'holder'
+		let owner = try typeHolding(p, m: m, functions: functions, node: head)
 		let entry = typeEntryOf(p, t: owner)
-		return Option.some(NamedType.declared(p, ty: owner, written: Option.some(entry.decl.clone()) if entry.hasDecl else Option.none))
+		return NamedType.declared(p, ty: owner, written: check.BoundHead.declaration(entry.decl.clone()) if entry.hasDecl else check.BoundHead.compilerMade)
 	end 'own'
-	var ref as ast.DeclRef
-	match consumes p.resolutionAt(module).decls.copied(head as Count) 'bound'
-		some(found) then ref = found
-		none then return Option.none
-	end 'bound'
-	return match consumes moduleOf(p, id: ref.module).tables.declType(ref.ordinal) 'declared'
-		some(ty) gives Option.some(NamedType.declared(p, ty: ty, written: Option.some(ref)))
-		none gives Option.none
-	end 'declared'
+	let ref = try p.resolutionAt(module).decls.copied(head as Count) otherwise throw Miss.notFound
+	let ty = try moduleOf(p, id: ref.module).tables.declType(ref.ordinal) otherwise throw Miss.notFound
+	return NamedType.declared(p, ty: ty, written: check.BoundHead.declaration(ref))
 end 'writtenType'
 
 // namedType is the type that the expression e names: one a name is bound to (writtenType), or one that the compiler makes
-// after such a name, `Calc.request` or `Sink.take.sendError`; none for any other expression.
-function namedType(p ast.Project, module Count, functions ModuleFunctions, e ast.NodeID) returns Option with NamedType
-	let written = writtenType(p, module: module, functions: functions, head: e)
-	if written.isSome() or p.moduleAt(module).tree.kindOf(e) != ast.NodeKind.memberExpr then return written
-	var made as check.MadeType
-	match consumes madeNameAt(p, module: module, functions: functions, id: e) 'made'
-		some(found) then made = found.made.clone()
-		none then return Option.none
-	end 'made'
-	return match consumes made.ty 'typed'
-		some(ty) gives Option.some(NamedType.of(ty, written: Option.none, made: true, generic: made.generic))
-		none gives Option.none
+// after such a name, `Calc.request` or `Sink.take.sendError`.
+function namedType(p ast.Project, module Count, functions ModuleFunctions, e ast.NodeID) returns NamedType throws Miss
+	if let written = try writtenType(p, module: module, functions: functions, head: e) 'written'
+		return written
+	end 'written'
+	if p.moduleAt(module).tree.kindOf(e) != ast.NodeKind.memberExpr then throw Miss.notFound
+	let found = try madeNameAt(p, module: module, functions: functions, id: e)
+	return match found.made.ty 'typed'
+		declared(ty) gives NamedType.of(ty, written: check.BoundHead.compilerMade, made: true, generic: found.made.generic)
+		undeclared throws Miss.notFound
 	end 'typed'
 end 'namedType'
 
@@ -90,67 +74,57 @@ end 'namedType'
 type MadeName
 	var owner as ast.TypeID
 	var ofMade as bool
-	var message as Option with String
+	var message as check.MadeAfter
 	var word as String
 	var made as check.MadeType
 
-	static function of(owner NamedType, consumes message Option with String, consumes word String, consumes made check.MadeType) returns Self
+	static function of(owner NamedType, consumes message check.MadeAfter, consumes word String, consumes made check.MadeType) returns Self
 		return Self{owner: owner.ty, ofMade: owner.made, message: message, word: word, made: made}
 	end 'of'
 end 'MadeName'
 
-// madeNameAt is the type that the compiler makes and the member read id names after a type or after a message of one, or
-// none where the check takes the member read for no such type.
-function madeNameAt(p ast.Project, module Count, functions ModuleFunctions, id ast.NodeID) returns Option with MadeName
+// madeNameAt is the type that the compiler makes and the member read id names after a type or after a message of one.
+function madeNameAt(p ast.Project, module Count, functions ModuleFunctions, id ast.NodeID) returns MadeName throws Miss
 	let tree = share(p.moduleAt(module).tree)
 	let word = ast.memberExprName(tree, id: id)
 	let obj = ast.memberExprObj(tree, id: id)
-	if tree.kindOf(obj) == ast.NodeKind.memberExpr and ast.serviceMemberWord(word, ofMessage: true).isSome() 'ofMessage'
-		match consumes namedType(p, module: module, functions: functions, e: ast.memberExprObj(tree, id: obj)) 'sender'
-			some(owner) then return madeNameAfter(p, owner: owner, message: Option.some(ast.memberExprName(tree, id: obj).clone()), word: word)
-			none then break
+	if tree.kindOf(obj) == ast.NodeKind.memberExpr and ast.isServiceMemberWord(word, ofMessage: true) 'ofMessage'
+		if let sender = try namedType(p, module: module, functions: functions, e: ast.memberExprObj(tree, id: obj)) 'sender'
+			return try madeNameAfter(p, owner: sender, message: check.MadeAfter.ofMessage(ast.memberExprName(tree, id: obj).clone()), word: word)
 		end 'sender'
 	end 'ofMessage'
-	return match consumes namedType(p, module: module, functions: functions, e: obj) 'owner'
-		some(owner) gives madeNameAfter(p, owner: owner, message: Option.none, word: word)
-		none gives Option.none
-	end 'owner'
+	let owner = try namedType(p, module: module, functions: functions, e: obj)
+	return try madeNameAfter(p, owner: owner, message: check.MadeAfter.ofType, word: word)
 end 'madeNameAt'
 
-function madeNameAfter(p ast.Project, consumes owner NamedType, consumes message Option with String, word String) returns Option with MadeName
-	return match consumes check.madeTypeNamed(p, written: owner.written.clone(), owner: owner.ty, message: message.clone(), word: word) 'made'
-		some(made) gives Option.some(MadeName.of(owner, message: message, word: word.clone(), made: made))
-		none gives Option.none
-	end 'made'
+function madeNameAfter(p ast.Project, owner NamedType, consumes message check.MadeAfter, word String) returns MadeName throws Miss
+	let made = try check.madeTypeNamed(p, written: owner.written, owner: owner.ty, message: message.clone(), word: word) otherwise throw Miss.notFound
+	return MadeName.of(owner, message: message, word: word.clone(), made: made)
 end 'madeNameAfter'
 
-// madeMemberReferent is the type that the compiler makes and the member read id names (madeNameAt), or none.
-function madeMemberReferent(p ast.Project, module Count, functions ModuleFunctions, id ast.NodeID) returns Option with Referent
-	var named as MadeName
-	match consumes madeNameAt(p, module: module, functions: functions, id: id) 'named'
-		some(found) then named = found
-		none then return Option.none
-	end 'named'
+// madeMemberReferent is the type that the compiler makes and the member read id names (madeNameAt).
+function madeMemberReferent(p ast.Project, module Count, functions ModuleFunctions, id ast.NodeID) returns Referent throws Miss
+	let named = try madeNameAt(p, module: module, functions: functions, id: id)
 	// Only `unionCases` is named after a type that the compiler makes, whose own name says how the whole is written.
-	if named.ofMade and not named.message.isSome() 'companion'
-		return match consumes madeMemberReferent(p, module: module, functions: functions, id: ast.memberExprObj(p.moduleAt(module).tree, id: id)) 'companionOwner'
-			some(owner) gives Option.some(companionOf(owner))
-			none gives Option.none
-		end 'companionOwner'
+	if named.ofMade and not named.message.isMessage() 'companion'
+		let owner = try madeMemberReferent(p, module: module, functions: functions, id: ast.memberExprObj(p.moduleAt(module).tree, id: id))
+		return companionOf(owner)
 	end 'companion'
-	return madeTypeOf(p, owner: named.owner, word: named.word, help: named.made.help.clone(), message: named.message.clone())
+	return try madeTypeOf(p, owner: named.owner, word: named.word, help: named.made.help.clone(), message: named.message.clone())
 end 'madeMemberReferent'
 
-// madeTypeOf is the type written word after the type owner, after its message where it is named after one, or none where
-// no source declares owner.
-function madeTypeOf(p ast.Project, owner ast.TypeID, word String, consumes help String, consumes message Option with String) returns Option with Referent
+// madeTypeOf is the type written word after the type owner, after its message where it is named after one.
+function madeTypeOf(p ast.Project, owner ast.TypeID, word String, consumes help String, consumes message check.MadeAfter) returns Referent throws Miss
 	let slot = ast.TypeSlot.none()
 	let origin = ast.originOf(slot, reads: p.types, t: owner)
 	let entry = declaredType(p, slot: slot, t: origin)
-	if not entry.hasDecl then return Option.none
+	if not entry.hasDecl then throw Miss.notFound
 	var holder = typeNameOf(p, t: origin)
-	if message.isSome() then holder = "{holder}.{message.clone().unwrap()}"
-	return Option.some(Referent.madeType("{holder}.{word}", help: help, owner: entry.decl.clone(), message: message))
+	match message 'source'
+		ofType then break
+		ofMessage(name) then holder = "{holder}.{name}"
+	end 'source'
+	return Referent.madeType("{holder}.{word}", help: help, owner: entry.decl.clone(), message: message)
 end 'madeTypeOf'
 
 // companionOf is the `unionCases` of the union that made names, a type that the compiler makes.
@@ -173,22 +147,19 @@ end 'companionOf'
 
 // madeTypePlace is where a type that the compiler makes of owner is declared: its owner's name, or the method, or the
 // requirement, of the message it is named after.
-function madeTypePlace(p ast.Project, owner ast.DeclRef, message Option with String) returns Option with Place
-	var declared as Option with Referent
-	if message.isSome() 'ofMessage'
-		var others = ProjectReading.new()
-		match moduleOf(p, id: owner.module).tables.declType(owner.ordinal) 'sender'
-			some(ownerTy) then declared = messageReferent(p, owner: ownerTy, message: message.clone().unwrap(), others: others)
-			none then return Option.none
-		end 'sender'
-	end 'ofMessage' else 'ofOwner'
-		declared = declRefReferent(p, ref: owner)
-	end 'ofOwner'
-	return match consumes declared 'declared'
-		some(referent) gives placeOf(p, referent: referent)
-		none gives Option.none
-	end 'declared'
+function madeTypePlace(p ast.Project, owner ast.DeclRef, message check.MadeAfter) returns Place throws Miss
+	let declared = match message 'source'
+		ofType gives try declRefReferent(p, ref: owner)
+		ofMessage(name) gives try serviceMessageReferent(p, owner: owner, name: name)
+	end 'source'
+	return try placeOf(p, referent: declared)
 end 'madeTypePlace'
+
+function serviceMessageReferent(p ast.Project, owner ast.DeclRef, name String) returns Referent throws Miss
+	var others = ProjectReading.new()
+	let ownerTy = try moduleOf(p, id: owner.module).tables.declType(owner.ordinal) otherwise throw Miss.notFound
+	return try messageReferent(p, owner: ownerTy, message: name, others: others)
+end 'serviceMessageReferent'
 
 // readTypeName names the type that the check typed a supplied member with, a constant's by what it is a constant of.
 function readTypeName(p ast.Project, t ast.TypeID) returns String

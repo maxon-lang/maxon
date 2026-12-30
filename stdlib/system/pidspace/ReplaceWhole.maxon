@@ -112,6 +112,12 @@ public union Displaced
 	movedAside(path filepath.FilePath)
 end 'Displaced'
 
+// Whether the system refused the rename of the new file over the target, and with what.
+union OverRefusal
+	notRefused
+	refused(refusal FileRenameError)
+end 'OverRefusal'
+
 // The rename of `renameInto`: of the new file over the target, and of the target aside. The tests script one that another
 // writer's step comes before.
 interface TargetRename
@@ -145,15 +151,18 @@ public function renameInto(from filepath.FilePath, to filepath.FilePath, aside f
 end 'renameInto'
 
 function renameIntoWith(mutates renaming T, from filepath.FilePath, to filepath.FilePath, aside filepath.FilePath, keepsEarlier bool, pausing directory.BusyPauser) uses T returns Displaced throws ReplaceError where T implements TargetRename
-	var overRefused = core.Option.none as core.Option with FileRenameError
+	var overRefused = OverRefusal.notRefused
 	if keepsEarlier 'keeps'
 		if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere, pausing: pausing)
 	end 'keeps' else 'replaces'
 		try renaming.rename(from, to: to, pausing: pausing) otherwise (e) 'refused'
 			if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere, pausing: pausing)
-			overRefused = core.Option.some(e)
+			overRefused = OverRefusal.refused(e)
 		end 'refused'
-		if not overRefused.isSome() then return Displaced.renamedOver
+		match overRefused 'over'
+			notRefused then return Displaced.renamedOver
+			refused then break
+		end 'over'
 	end 'replaces'
 	try moveAside(renaming, path: to, aside: aside, pausing: pausing) otherwise (e) 'unmoved'
 		if not holdsFile(to) then return try renamedAfter(from, to: to, displaced: Displaced.nothingThere, pausing: pausing)
@@ -164,11 +173,11 @@ end 'renameIntoWith'
 
 // The error of the move aside that the system refused with `e`. After a refused rename over the file, that first refusal is the
 // one to report, but for a taken name, which other names may serve.
-function unmovedError(e FileRenameError, overRefused core.Option with FileRenameError) returns ReplaceError
+function unmovedError(e FileRenameError, overRefused OverRefusal) returns ReplaceError
 	if e == FileRenameError.alreadyExists then return ReplaceError.unmovedAside(e)
 	return match overRefused 'over'
-		some(refusal) gives ReplaceError.unrenamed(refusal)
-		none gives ReplaceError.unmovedAside(e)
+		refused(refusal) gives ReplaceError.unrenamed(refusal)
+		notRefused gives ReplaceError.unmovedAside(e)
 	end 'over'
 end 'unmovedError'
 

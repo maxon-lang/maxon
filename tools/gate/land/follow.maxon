@@ -95,6 +95,16 @@ type Judged
 	end 'make'
 end 'Judged'
 
+union Measurement
+	timed(result Judged)
+	untimed
+end 'Measurement'
+
+union Schedule
+	caughtUp
+	pending(turn Turn)
+end 'Schedule'
+
 // Follower is the follow of one checkout.
 type Follower
 	var repo as Repo
@@ -120,8 +130,8 @@ type Follower
 		let left = try self.ownRebaseLeft()
 		var recovered = true
 		match left 'left'
-			some(stopped) then recovered = self.abortedLeft(stopped, pause: timer)
-			none then break
+			stopped(stopped) then recovered = self.abortedLeft(stopped, pause: timer)
+			idle then break
 		end 'left'
 		if not recovered then return Step.gitFailed
 		try selftime.checkTableText(try repo.textOnMain(selftime.tablePath), table: "{mainName}:{selftime.tablePath}")
@@ -141,8 +151,8 @@ type Follower
 			return Step.gateMoved
 		end 'gate'
 		match try self.nextTurn(try timer.host()) 'turn'
-			some(turn) then return try self.take(turn, timer: timer)
-			none then return Step.caughtUp
+			pending(turn) then return try self.take(turn, timer: timer)
+			caughtUp then return Step.caughtUp
 		end 'turn'
 	end 'step'
 
@@ -156,22 +166,22 @@ type Follower
 		end 'unchecked'
 		let judged = try self.measuredUntilConfirmed(timer, name: name)
 		match judged 'judged'
-			some(j) then try self.keep(j, pause: timer)
-			none then untimed.push(turn.commit.clone())
+			timed(j) then try self.keep(j, pause: timer)
+			untimed then untimed.push(turn.commit.clone())
 		end 'judged'
 		return Step.timed
 	end 'take'
 
 	// measuredUntilConfirmed measures the commit that is checked out and judges it against the rows, and does so again while the last
 	// measurement has a new rise of a figure that no earlier one had risen, at most mostMeasurements times in all. The last alone is
-	// kept. A rise that already stands is not measured again. It is none for a commit whose measurement failed.
-	function measuredUntilConfirmed(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
+	// kept. A rise that already stands is not measured again. It is untimed for a commit whose measurement failed.
+	function measuredUntilConfirmed(mutates self, mutates timer T, name String) uses T returns Measurement throws sys.Failure where T implements CommitTimer
 		var before = StringArray.create(0)
 		for measurement in 1 to mostMeasurements 'measurements'
 			var judged as Judged
 			match consumes try self.attempt(timer, name: name) 'measured'
-				some(j) then judged = j
-				none then return Option.none
+				timed(j) then judged = j
+				untimed then return Measurement.untimed
 			end 'measured'
 			let alone = risenAlone(judged.watch, before: before)
 			if alone.count() > 0 and measurement < mostMeasurements 'again'
@@ -181,23 +191,23 @@ type Follower
 			end 'again'
 			if measurement > 1 then sayConfirmation(timer, watch: judged.watch, alone: alone, name: name)
 			sayStanding(timer, watch: judged.watch, name: name)
-			return Option.some(judged)
+			return Measurement.timed(judged)
 		end 'measurements'
 		panic("land: the last measurement of a commit is kept")
 	end 'measuredUntilConfirmed'
 
 	// attempt is one measurement, under a hold of the lock of its own, judged: a measurement that fails is the commit's, and a table
 	// that cannot be read ends the follow.
-	function attempt(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
+	function attempt(mutates self, mutates timer T, name String) uses T returns Measurement throws sys.Failure where T implements CommitTimer
 		var held = try timer.hold()
 		var record = try timer.measure(treePath(), held: held) otherwise (error) 'unmeasured'
 			timer.release(held)
 			print("NOT TIMED {name}: {sys.firstLine(error.text())}\n")
-			return Option.none
+			return Measurement.untimed
 		end 'unmeasured'
 		timer.release(held)
 		let watch = try selftime.judgeRecord(repo.dir, table: selftime.tablePath, record: record)
-		return Option.some(Judged.make(record, watch: watch))
+		return Measurement.timed(Judged.make(record, watch: watch))
 	end 'attempt'
 
 	// keep writes the measurement's rows and the acceptance of the gains they confirm, commits them and pushes them.
@@ -213,7 +223,7 @@ type Follower
 	// nextTurn is the newest commit of main after the last that the follow took, which is one with a row of the host or one whose
 	// measurement failed: a commit older than that is never taken. A commit that changes the table alone wants no row and is not
 	// counted as skipped, and none is where main has no commit that was taken.
-	function nextTurn(host String) returns Option with Turn throws sys.Failure
+	function nextTurn(host String) returns Schedule throws sys.Failure
 		let rowed = try selftime.rowedCommits(try sys.readText(sys.inRoot(repo.dir, path: selftime.tablePath)), host: host)
 		let changing = try repo.commitsBeyond(fetchedMain, path: selftime.tablePath)
 		var newer = StringArray.create(0)
@@ -225,9 +235,9 @@ type Follower
 			end 'taken'
 			if changing.contains(commit) then newer.push(commit.clone())
 		end 'history'
-		if newer.count() == 0 then return Option.none
+		if newer.count() == 0 then return Schedule.caughtUp
 		let skipped = newer.count() - 1 if tookBefore else 0
-		return Option.some(Turn.make(newer.first(), skipped: skipped))
+		return Schedule.pending(Turn.make(newer.first(), skipped: skipped))
 	end 'nextTurn'
 
 	// pendingRows is how many commits of the checkout main lacks, all of which must be rows.
@@ -257,11 +267,11 @@ type Follower
 
 	// ownRebaseLeft is the rebase of the follow's own that was left unfinished, where one is under way. It fails for any other,
 	// which it leaves as it is.
-	function ownRebaseLeft() returns Option with StoppedRebase throws sys.Failure
+	function ownRebaseLeft() returns RebaseState throws sys.Failure
 		let found = try repo.stoppedRebase()
 		match found 'found'
-			some(stopped) then try self.requireOwn(stopped)
-			none then break
+			stopped(stopped) then try self.requireOwn(stopped)
+			idle then break
 		end 'found'
 		return found
 	end 'ownRebaseLeft'

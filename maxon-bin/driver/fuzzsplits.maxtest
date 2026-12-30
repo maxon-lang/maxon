@@ -61,10 +61,12 @@ function requireSplitFault(consumes first FormVerdict, consumes second FormVerdi
 	var verdicts = FormVerdicts.create(0)
 	verdicts.push(first)
 	verdicts.push(second)
-	let fault = splitFault(verdicts)
-	if not fault.isSome() then panic("fuzz: no fault where '{needle}' is wanted")
-	let why = fault.unwrap()
-	if not why.message.contains(needle) then panic("fuzz: the fault does not say '{needle}': {why.message}")
+	var why = ""
+	try splitFault(verdicts) otherwise (fault) 'refused'
+		why = fault.message()
+	end 'refused'
+	if why == "" then panic("fuzz: no fault where '{needle}' is wanted")
+	if not why.contains(needle) then panic("fuzz: the fault does not say '{needle}': {why}")
 end 'requireSplitFault'
 
 test 'the splits lane fails forms that differ, a rule it never aims at and a depth refused under another code'
@@ -75,7 +77,7 @@ test 'the splits lane fails forms that differ, a rule it never aims at and a dep
 	var alike = FormVerdicts.create(0)
 	alike.push(refusedForm("one module", code: wait))
 	alike.push(refusedForm("placement 1", code: wait))
-	if splitFault(alike).isSome() then panic("fuzz: two forms of one verdict fail the run")
+	try splitFault(alike) otherwise panic("fuzz: two forms of one verdict fail the run")
 end 'the splits lane fails forms that differ, a rule it never aims at and a depth refused under another code'
 
 // requireSender panics where senderFault of the message does not say needle, or says anything where that is empty.
@@ -99,9 +101,14 @@ end 'an error at a send of another function must name one that comes to a send o
 
 // requireExpectedFault panics where the verdict does not come to needle against codes, or comes to a fault where that is empty.
 function requireExpectedFault(verdict FormVerdict, consumes codes fuzz.StringList, needle String)
-	let fault = expectedFault(verdict, codes: codes)
-	if fault.isSome() != (needle != "") then panic("fuzz: a verdict of {verdict.written()} fails a program written to be [{codes.joined(separator: " ")}]: {fault.isSome()}")
-	if fault.isSome() and not fault.unwrap().message.contains(needle) then panic("fuzz: the fault does not say '{needle}'")
+	var why = ""
+	var faulted = false
+	try expectedFault(verdict, codes: codes) otherwise (fault) 'refused'
+		faulted = true
+		why = fault.message()
+	end 'refused'
+	if faulted != (needle != "") then panic("fuzz: a verdict of {verdict.written()} fails a program written to be [{codes.joined(separator: " ")}]: {faulted}")
+	if faulted and not why.contains(needle) then panic("fuzz: the fault does not say '{needle}'")
 end 'requireExpectedFault'
 
 test 'a verdict that every form gives fails the run where the program is written to come to another'
@@ -127,14 +134,17 @@ test 'the forms of an accepted program run to one output, and one that prints an
 	let library = checkoutLibrary(options)
 	let written = fuzz.generateSplits(splitsRunSeed, library: library)
 	var forms = [written.get(0).clone(), written.get(splitsKeptForm).clone()] as fuzz.SplitFormList
-	let alike = ranFormsFault(options, forms: forms)
+	try ranFormsFault(options, forms: forms) otherwise (alike) 'alike'
+		panic("fuzz: the forms of seed {splitsRunSeed} fail: {alike.message()}")
+	end 'alike'
 	forms.get(1).program = fuzz.generateSplits(splitsOtherSeed, library: library).get(0).program.clone()
-	let differs = ranFormsFault(options, forms: forms)
+	var differs = false
+	try ranFormsFault(options, forms: forms) otherwise (why) 'differs'
+		differs = true
+		if why.at() != 1 or not why.message().contains("run differently") then panic("fuzz: the fault is of form {why.at()}: {why.message()}")
+	end 'differs'
 	process.ended()
-	if alike.isSome() then panic("fuzz: the forms of seed {splitsRunSeed} fail: {alike.unwrap().message}")
-	if not differs.isSome() then panic("fuzz: a form that prints another output passes")
-	let why = differs.unwrap()
-	if why.at != 1 or not why.message.contains("run differently") then panic("fuzz: the fault is of form {why.at}: {why.message}")
+	if not differs then panic("fuzz: a form that prints another output passes")
 end 'the forms of an accepted program run to one output, and one that prints another fails the run'
 
 test 'the splits lane is chosen by its flag, has no executable and is one lane of a run'
@@ -176,10 +186,13 @@ test 'a split program is recorded in every form before it is judged, and a fault
 	let dir = recordDirectory("splits-kept")
 	keepPrograms(dir, stem: "seed{splitsKeptSeed}", programs: recordedPrograms(options.record))
 	for (i, held) in recorded.enumerated() 'kept'
-		let kept = keptProgram(dir, stem: "seed{splitsKeptSeed}{held.suffix}")
 		let wanted = i == 0 or i as Count == splitsKeptForm
-		if kept.isSome() != wanted then panic("fuzz: seed{splitsKeptSeed}{held.suffix} is kept where it should not be, or not kept")
-		if wanted and formText(kept.clone().unwrap()) != formText(held.program) then panic("fuzz: seed{splitsKeptSeed}{held.suffix} holds another program")
+		if let kept = try keptProgram(dir, stem: "seed{splitsKeptSeed}{held.suffix}") 'found'
+			if not wanted then panic("fuzz: seed{splitsKeptSeed}{held.suffix} is kept where it should not be, or not kept")
+			if formText(kept) != formText(held.program) then panic("fuzz: seed{splitsKeptSeed}{held.suffix} holds another program")
+		end 'found' else 'unkept'
+			if wanted then panic("fuzz: seed{splitsKeptSeed}{held.suffix} is kept where it should not be, or not kept")
+		end 'unkept'
 	end 'kept'
 	removeKept(options.record)
 	removeKept(dir)

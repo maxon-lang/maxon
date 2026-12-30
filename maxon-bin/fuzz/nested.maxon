@@ -88,10 +88,10 @@ enum NestedKind
 	end 'value'
 
 	// lentParts is a value of the kind that a call lends of what its arguments hold, for a kind of parts.
-	function lentParts(n Count) returns Option with String
-		if self == NestedKind.dotAndWorth then return Option.some("beside(Dot.make({n}), w: Token.make({n}))")
-		if self == NestedKind.worthInside then return Option.some("inside(Dot.make({n}), l: Line.make({n}), t: tagsOf({n}))")
-		return Option.none
+	function lentParts(n Count) returns String throws Miss
+		if self == NestedKind.dotAndWorth then return "beside(Dot.make({n}), w: Token.make({n}))"
+		if self == NestedKind.worthInside then return "inside(Dot.make({n}), l: Line.make({n}), t: tagsOf({n}))"
+		throw Miss.notFound
 	end 'lentParts'
 
 	// worth is the expression that gives n where e is the value made of n, whole, and another number where it is not.
@@ -120,11 +120,16 @@ enum NestedKind
 		end 'kind'
 	end 'worth'
 
+	// hasRows is whether a lent try binds a value of the kind, whose rows gives an array of them.
+	function hasRows() returns bool
+		return self == NestedKind.text or self == NestedKind.texts
+	end 'hasRows'
+
 	// rows is an array of the kind whose element past its end a binding asks for, for a kind that a lent try binds.
-	function rows() returns Option with String
-		if self == NestedKind.text then return Option.some("textsOf(pick)")
-		if self == NestedKind.texts then return Option.some("[textsOf(pick)] {kwAs} WordRows")
-		return Option.none
+	function rows() returns String throws Miss
+		if self == NestedKind.text then return "textsOf(pick)"
+		if self == NestedKind.texts then return "[textsOf(pick)] {kwAs} WordRows"
+		throw Miss.notFound
 	end 'rows'
 
 	// views is whether a value of the kind reads what another holds, which nobody takes over.
@@ -531,12 +536,13 @@ function nestedDefaultCase(d CaseDraw, helper String) returns CaseText
 	let either = "{helper}Either"
 	var chooses = false
 	var lends = false
-	let parts = kind.lentParts(n)
-	if parts.isSome() and rng.chance(halfTheTime) 'parts'
-		called = parts.unwrap()
-		lends = true
-		facts = "{facts} of lent parts"
-	end 'parts'
+	if let parts = try kind.lentParts(n) 'offered'
+		if rng.chance(halfTheTime) 'parts'
+			called = parts
+			lends = true
+			facts = "{facts} of lent parts"
+		end 'parts'
+	end 'offered'
 	// Of a stream of its own, since the draws of rng are those of a case with no such part.
 	var apart = Rand.new(wrapAdd(d.parts, b: lentPartOffset))
 	if not lends and not kind.views() and apart.chance(lentPartPercent) 'part'
@@ -568,9 +574,9 @@ function nestedDefaultCase(d CaseDraw, helper String) returns CaseText
 	end 'depths'
 	if chooses then helpers.push(eitherFunction(either, kind: kind, n: n))
 	var body = StringList.create(0)
-	let rows = kind.rows()
-	if rows.isSome() and d.same 'kept'
-		body = ["{kwLet} rows = {rows.unwrap()}", "{kwLet} r = {tried("rows.get(9)", fallback: called)}", "overwrite()", mustBeWorth(kind.worth("r", n: n), n: n)]
+	if kind.hasRows() and d.same 'kept'
+		let rows = try kind.rows() otherwise panic("fuzz: a kind that a lent try binds has no rows")
+		body = ["{kwLet} rows = {rows}", "{kwLet} r = {tried("rows.get(9)", fallback: called)}", "overwrite()", mustBeWorth(kind.worth("r", n: n), n: n)]
 		facts = "{facts}, kept by a binding"
 	end 'kept' else 'reached'
 		let reach = chosen(rng, from: reachesOf(kind, lends: lends))

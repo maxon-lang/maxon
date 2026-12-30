@@ -42,17 +42,40 @@ union CodeKind
 	unloweredCode(symbol String)
 	dataBytes
 
-	// irFunction is the function of the index whose IR the part is, none for a part of another kind.
-	function irFunction() returns Option with Count
+	// irFunction is the function of the index whose IR the part is, and throws for a part of another kind.
+	function irFunction() returns Count throws Miss
 		return match self 'kind'
-			irCode(at, _) gives Option.some(at)
+			irCode(at, _) gives at
 			routineCode or
 			intrinsicCode or
 			unloweredCode or
-			dataBytes gives Option.none
+			dataBytes throws Miss.notFound
 		end 'kind'
 	end 'irFunction'
+
+	function isIrFunction() returns bool
+		return match self 'kind'
+			irCode gives true
+			routineCode or
+			intrinsicCode or
+			unloweredCode or
+			dataBytes gives false
+		end 'kind'
+	end 'isIrFunction'
 end 'CodeKind'
+
+// LinkedAddress is where the link put a symbol, or that it keeps no definition of it.
+union LinkedAddress
+	unlinked
+	at(address Count)
+
+	function isAt(place Count) returns bool
+		return match self 'symbol'
+			at(address) gives address == place
+			unlinked gives false
+		end 'symbol'
+	end 'isAt'
+end 'LinkedAddress'
 
 // NativeFrame is what the native code of a function of the IR takes of its stack and of the stack's area (backend.LinkedSection): stackBytes
 // from its return address down, of which pushedBytes are for the arguments of a call alone, and areaBytes of the area, where take says and
@@ -61,14 +84,14 @@ type NativeFrame
 	var stackBytes as Count
 	var pushedBytes as Count
 	var areaBytes as Count
-	var take as Option with backend.AreaTake
+	var take as backend.AreaUse
 	var asksForCallees as bool
 
 	static function of(section backend.LinkedSection) returns NativeFrame
 		return NativeFrame.make(section.stackBytes, pushedBytes: section.pushedBytes, areaBytes: section.areaBytes, take: section.area.clone(), asksForCallees: section.asksDepth)
 	end 'of'
 
-	static function make(stackBytes Count, pushedBytes Count, areaBytes Count, consumes take Option with backend.AreaTake, asksForCallees bool) returns NativeFrame
+	static function make(stackBytes Count, pushedBytes Count, areaBytes Count, consumes take backend.AreaUse, asksForCallees bool) returns NativeFrame
 		return NativeFrame{stackBytes: stackBytes, pushedBytes: pushedBytes, areaBytes: areaBytes, take: take, asksForCallees: asksForCallees}
 	end 'make'
 end 'NativeFrame'
@@ -104,15 +127,15 @@ function isProgramCode(walk backend.CodeWalk) returns bool
 	end 'walk'
 end 'isProgramCode'
 
-// leafPushes is the registers that code of walk which keeps no frame record pushes, none for code of another walk.
-function leafPushes(walk backend.CodeWalk) returns Option with Count
+// leafPushes is the registers that code of walk which keeps no frame record pushes, and throws for code of another walk.
+function leafPushes(walk backend.CodeWalk) returns Count throws Miss
 	return match walk 'walk'
-		leaf(pushes, _) gives Option.some(pushes)
-		programLeaf(pushes, _) gives Option.some(pushes)
+		leaf(pushes, _) gives pushes
+		programLeaf(pushes, _) gives pushes
 		program or
 		framed or
 		framedLeaf or
-		opaque gives Option.none
+		opaque throws Miss.notFound
 	end 'walk'
 end 'leafPushes'
 
@@ -143,21 +166,19 @@ type Routine
 		var stepStarts = Words.create(0)
 		for (at, step) in steps.enumerated() 'steps'
 			stepStarts.push(step.at)
-			match step.op.boundLabel() 'bind'
-				some(label) then labels.insert(label as Count, value: at as Count)
-				none then continue 'steps'
-			end 'bind'
+			let label = try step.op.boundLabel() otherwise continue 'steps'
+			labels.insert(label as Count, value: at as Count)
 		end 'steps'
 		return Routine{symbol: symbol, steps: steps, labels: labels, stepStarts: stepStarts}
 	end 'of'
 
-	// stepAt is the step that starts at an address, none where none does.
-	function stepAt(address Count) returns Option with Count
+	// stepAt is the step that starts at an address, and throws where none does.
+	function stepAt(address Count) returns Count throws Miss
 		let (after, _) = stepStarts.binarySearch(table.successor(address))
-		if after == 0 then return Option.none
+		if after == 0 then throw Miss.notFound
 		let at = table.predecessor(after as Count)
-		if table.itemAt(stepStarts, at: at) != address then return Option.none
-		return Option.some(at)
+		if table.itemAt(stepStarts, at: at) != address then throw Miss.notFound
+		return at
 	end 'stepAt'
 
 	function labelStep(label backend.LabelID) returns Count
@@ -206,10 +227,8 @@ export type ProgramIndex
 				let f = functions.get(i)
 				let symbol = ast.funcLinkName(p, fid: f.decl)
 				index.addTree(p, ms: ms, f: f, path: [m as Count, i as Count] as FunctionPath, symbol: symbol, closure: false)
-				match ast.writtenName(p, ms: ms, f: f.decl) 'written'
-					some(name) then index.written.push(WrittenFunction.make(name.clone(), at: index.numberOf(symbol)))
-					none then continue 'functions'
-				end 'written'
+				let name = try ast.writtenName(p, ms: ms, f: f.decl) otherwise continue 'functions'
+				index.written.push(WrittenFunction.make(name, at: index.numberOf(symbol)))
 			end 'functions'
 		end 'modules'
 		for section in linked.sections() 'sections'
@@ -302,22 +321,23 @@ export type ProgramIndex
 		return CodeKind.routineCode(at)
 	end 'routineKindOf'
 
-	function partAt(address Count) returns Option with Count
-		if starts.isEmpty() or address < table.itemAt(starts, at: 0) then return Option.none
+	function partAt(address Count) returns Count throws Miss
+		if starts.isEmpty() or address < table.itemAt(starts, at: 0) then throw Miss.notFound
 		let (after, _) = starts.binarySearch(table.successor(address))
 		let at = table.predecessor(after as Count)
-		if address >= self.part(at).finish then return Option.none
-		return Option.some(at)
+		if address >= self.part(at).finish then throw Miss.notFound
+		return at
 	end 'partAt'
 
-	// irCodeWithin is the symbol of the first function of the IR whose code ends within bytes of its start, none where every
-	// function's code is longer.
-	function irCodeWithin(bytes Count) returns Option with String
+	// irCodeWithin is the symbol of the first function of the IR whose code ends within bytes of its start, and throws where
+	// every function's code is longer.
+	function irCodeWithin(bytes Count) returns String throws Miss
 		for part in parts 'parts'
-			let code = part.kind.irFunction()
-			if code.isSome() and ir.wrapSub(part.finish, b: part.body) <= bytes then return Option.some(self.symbolOf(code.unwrap()).clone())
+			if let code = try part.kind.irFunction() 'code'
+				if ir.wrapSub(part.finish, b: part.body) <= bytes then return self.symbolOf(code).clone()
+			end 'code'
 		end 'parts'
-		return Option.none
+		throw Miss.notFound
 	end 'irCodeWithin'
 
 	function part(at Count) returns borrowed CodePart

@@ -84,10 +84,10 @@ end 'givesArm'
 type EnumCaseText
 	var name as String
 	var doc as String
-	var value as Option with Count
+	var value as AbiCount
 	var text as String
 
-	static function make(consumes name String, consumes doc String, consumes value Option with Count, consumes text String) returns EnumCaseText
+	static function make(consumes name String, consumes doc String, consumes value AbiCount, consumes text String) returns EnumCaseText
 		return EnumCaseText{name: name, doc: doc, value: value, text: text}
 	end 'make'
 end 'EnumCaseText'
@@ -101,7 +101,7 @@ function enumWithText(cases EnumCaseTexts, enumName String, enumDoc String, text
 	var arms = ""
 	for c in cases 'cases'
 		var assigned = ""
-		if c.value.isSome() then assigned = " = {c.value.clone().unwrap()}"
+		if c.value.isWritten() then assigned = " = {c.value.held("a value")}"
 		declared = "{declared}\t// {c.name} is {c.doc}\n\t{c.name}{assigned}\n"
 		arms = "{arms}{givesArm(c.name, text: c.text)}"
 	end 'cases'
@@ -178,8 +178,8 @@ function violationTails(table Table) returns String
 	var b = ""
 	for v in table.violations 'kinds'
 		match v.tail 'tail'
-			some(tail) then b = "{b}\n// {v.tailName()} ends the detail of a report of {v.doc}\nlet {v.tailName()} = {output.quoted(tail)}\n"
-			none then continue 'kinds'
+			written(tail) then b = "{b}\n// {v.tailName()} ends the detail of a report of {v.doc}\nlet {v.tailName()} = {output.quoted(tail)}\n"
+			unwritten then continue 'kinds'
 		end 'tail'
 	end 'kinds'
 	return b
@@ -189,7 +189,7 @@ end 'violationTails'
 function accessKinds(table Table) returns String
 	var cases = EnumCaseTexts.create(0)
 	for a in table.accesses 'accesses'
-		cases.push(EnumCaseText.make(a.name.clone(), doc: a.doc.clone(), value: Option.none, text: a.text.clone()))
+		cases.push(EnumCaseText.make(a.name.clone(), doc: a.doc.clone(), value: AbiCount.uncounted, text: a.text.clone()))
 	end 'accesses'
 	return enumWithText(cases, enumName: "AccessKind", enumDoc: "AccessKind is an access that a report of a violation names.", textName: "accessName", textDoc: "accessName is the access's name, as a report gives it.")
 end 'accessKinds'
@@ -236,12 +236,12 @@ function kindTexts(table Table, dest Dest, helpers output.Helpers) returns Strin
 	var offsets = ""
 	for i in 0 upto table.kinds.count() 'kinds'
 		let k = table.kinds.get(i)
-		if not k.text.isSome() then continue 'kinds'
+		if not k.text.isWritten() then continue 'kinds'
 		if dest == Dest.runtime or helpers.asks(irOutput, name: k.numberName()) then b = "{b}\n// {k.numberName()} is {k.doc}\nlet {k.numberName()} = {i} as Count\n"
-		names = "{names}{givesArm("{i}", text: k.text.clone().unwrap())}"
-		if k.count.isSome() 'counted'
+		names = "{names}{givesArm("{i}", text: k.text.held("a text"))}"
+		if k.count.isWritten() 'counted'
 			counted = "{counted}\t\t{i} gives true\n"
-			offsets = "{offsets}\t\t{i} gives {k.count.clone().unwrap()}\n"
+			offsets = "{offsets}\t\t{i} gives {k.count.held("a count")}\n"
 		end 'counted' else 'uncounted'
 			uncounted = "{uncounted}\t\t{i} gives false\n"
 		end 'uncounted'
@@ -269,7 +269,7 @@ end 'waitReasonTexts'
 function parkText(table Table) returns String
 	var cases = EnumCaseTexts.create(0)
 	for r in table.waitReasons 'reasons'
-		cases.push(EnumCaseText.make(r.name.clone(), doc: "the park reason of a thread that {r.doc}", value: Option.some(r.word), text: r.text.clone()))
+		cases.push(EnumCaseText.make(r.name.clone(), doc: "the park reason of a thread that {r.doc}", value: AbiCount.counted(r.word), text: r.text.clone()))
 	end 'reasons'
 	let kind = enumWithText(cases, enumName: "ParkKind", enumDoc: "ParkKind is what a parked thread waits for, one of the table's park reasons.", textName: "parkKindText", textDoc: "parkKindText is the text of a park reason that follows the thread's name in a line of the report of a deadlock.")
 	return "{headerLine()}{kind}"
@@ -311,10 +311,9 @@ end 'askedBitTexts'
 function bitText(table Table, r BitRow) returns String
 	let place = try (1 as Count) shl r.place otherwise panic("abi: the bit {r.name} past a word")
 	var value = place
-	if r.slot.isSome() 'slotted'
-		let set = bitsetOf(table, word: r.word)
-		if not set.isSome() then panic("abi: the slotted bit {r.name} of {r.word}, which no bitset row names")
-		let tagged = try (wordBits - set.unwrap()) + r.slot.clone().unwrap() otherwise panic("abi: the slot of {r.name} past a word")
+	if r.slot.isWritten() 'slotted'
+		let set = try bitsetOf(table, word: r.word) otherwise panic("abi: the slotted bit {r.name} of {r.word}, which no bitset row names")
+		let tagged = try (wordBits - set) + r.slot.held("a slot") otherwise panic("abi: the slot of {r.name} past a word")
 		value = place or (try (1 as Count) shl tagged otherwise panic("abi: the tag of {r.name} past a word"))
 	end 'slotted'
 	return "\n// {r.name} is a bit of {r.word}: {r.doc}\nlet {r.name} = {value} as Count\n"
@@ -331,10 +330,8 @@ function runtimeText(table Table, rows Consts) returns String
 			continue 'rows'
 		end 'shared'
 		differing.push(c.clone())
-		match c.arm64.differing() 'arm64'
-			some(value) then arm64.push(Const.renamed(c, name: c.name.clone(), value: value, plain: c.plain, doc: c.doc.clone()))
-			none then continue 'rows'
-		end 'arm64'
+		let value = try c.arm64.differing() otherwise continue 'rows'
+		arm64.push(Const.renamed(c, name: c.name.clone(), value: value, plain: c.plain, doc: c.doc.clone()))
 	end 'rows'
 	for c in table.arm64Only 'extra'
 		if c.to.runtime then arm64.push(c.clone())
@@ -355,10 +352,8 @@ function backendText(table Table, rows Consts) returns String
 	var arm64 = Consts.create(0)
 	for c in rows 'rows'
 		let doc = (try c.doc.cutSuffix(".") otherwise c.doc)
-		match c.arm64.differing() 'arm64'
-			some(value) then arm64.push(Const.renamed(c, name: arm64Name(c.name), value: value, plain: true, doc: "{doc}{arm64DocEnd}"))
-			none then continue 'rows'
-		end 'arm64'
+		let value = try c.arm64.differing() otherwise continue 'rows'
+		arm64.push(Const.renamed(c, name: arm64Name(c.name), value: value, plain: true, doc: "{doc}{arm64DocEnd}"))
 	end 'rows'
 	for c in table.arm64Only 'extra'
 		if c.to.backend then arm64.push(Const.renamed(c, name: arm64Name(c.name), value: c.value, plain: c.plain, doc: c.doc.clone()))
@@ -367,23 +362,31 @@ function backendText(table Table, rows Consts) returns String
 	return "{layoutFile(rows, wordBytes: w, count: false)}{withoutHeader(layoutFile(arm64, wordBytes: w, count: false))}{workerImportsText(table.workerImports)}"
 end 'backendText'
 
+// missedArm is the arm of a generated match for a value that has nothing to give.
+let missedArm = "throws Miss.notFound"
+
 // workerImportsText is the backend's WorkerImport, a case for each workerImport row, with its C name and the signature of the
 // stub that calls it; nothing for a table of no such row.
 function workerImportsText(imports WorkerImports) returns String
 	if imports.count() == 0 then return ""
 	var cases = EnumCaseTexts.create(0)
 	var arms = ""
+	var stubbed = StringArray.create(0)
+	var unstubbed = StringArray.create(0)
 	for w in imports 'imports'
 		let caseName = importCaseName(w.name)
-		cases.push(EnumCaseText.make(caseName.clone(), doc: "the function {w.name}", value: Option.none, text: w.name.clone()))
-		let signature = match w.signature 'signature'
-			some(signature) gives "Option.some({foreignSignatureText(signature)})"
-			none gives "Option.none"
+		cases.push(EnumCaseText.make(caseName.clone(), doc: "the function {w.name}", value: AbiCount.uncounted, text: w.name.clone()))
+		match w.signature 'signature'
+			written(signature) then arms = "{arms}\t\t{caseName} gives {foreignSignatureText(signature)}\n"
+			unwritten then arms = "{arms}\t\t{caseName} {missedArm}\n"
 		end 'signature'
-		arms = "{arms}\t\t{caseName} gives {signature}\n"
+		match w.signature 'stub'
+			written(_) then stubbed.push(caseName.clone())
+			unwritten then unstubbed.push(caseName.clone())
+		end 'stub'
 	end 'imports'
 	let named = enumWithText(cases, enumName: "WorkerImport", enumDoc: "WorkerImport is a function of the system's libraries that the worker of a foreign type calls, a case for each workerImport row of the ABI table in its order.", textName: "workerImportName", textDoc: "workerImportName is the function's C name.")
-	return "{named}\n// workerImportSignature is the signature of the stub that calls the function, none for a function that no stub calls.\nfunction workerImportSignature(kind WorkerImport) returns Option with ast.ForeignSignature\n\treturn match kind 'kind'\n{arms}\tend 'kind'\nend 'workerImportSignature'\n"
+	return "{named}\n// workerImportSignature is the signature of the stub that calls the function, a miss for a function that no stub calls.\nfunction workerImportSignature(kind WorkerImport) returns ast.ForeignSignature throws Miss\n\treturn match kind 'kind'\n{arms}\tend 'kind'\nend 'workerImportSignature'\n\n// hasWorkerImportSignature is whether a stub calls the function.\nfunction hasWorkerImportSignature(kind WorkerImport) returns bool\n\treturn match kind 'kind'\n{casesArm(unstubbed, arm: "gives false")}{casesArm(stubbed, arm: "gives true")}\tend 'kind'\nend 'hasWorkerImportSignature'\n"
 end 'workerImportsText'
 
 // workerImportPlaces is the runtime's place of each workerImport row, the raw value of its case of the backend's WorkerImport.
@@ -402,9 +405,9 @@ function foreignSignatureText(signature Signature) returns String
 	for word in signature.params 'params'
 		args.push(scalarText(word))
 	end 'params'
-	var result = "Option.none"
+	var result = "ast.CResult.voidResult"
 	for word in signature.results 'results'
-		result = "Option.some({scalarText(word)})"
+		result = "ast.CResult.value({scalarText(word)})"
 	end 'results'
 	return "ast.ForeignSignature.make({arrayText("ast.CValues", elements: args)}, result: {result})"
 end 'foreignSignatureText'
@@ -442,10 +445,10 @@ function wordNames(table Table) returns String
 		for c in table.consts 'rows'
 			if not isWordOf(prefixes, c: c) then continue 'rows'
 			let names = namesAt(table, prefixes: prefixes, word: c.value)
-			if names.startsWith(c.name) then arms = "{arms}\t\t{c.value} gives Option.some({output.quoted(names)})\n"
+			if names.startsWith(c.name) then arms = "{arms}\t\t{c.value} gives {output.quoted(names)}\n"
 		end 'rows'
-		b = "{b}\n// {name} is what the ABI table names the word at a place in a record of the {record} rows, none where no row starts at the word.\n"
-		b = "{b}function {name}(word Count) returns Option with String\n\treturn match word 'word'\n{arms}\t\tdefault gives Option.none\n\tend 'word'\nend '{name}'\n"
+		b = "{b}\n// {name} is what the ABI table names the word at a place in a record of the {record} rows, a miss where no row starts at the word.\n"
+		b = "{b}function {name}(word Count) returns String throws Miss\n\treturn match word 'word'\n{arms}\t\tdefault {missedArm}\n\tend 'word'\nend '{name}'\n"
 	end 'records'
 	return b
 end 'wordNames'
@@ -473,9 +476,9 @@ function modelText(table Table, rows Consts) returns String
 		if not c.name.startsWith(systemCallPrefix) then continue 'rows'
 		let parts = c.doc.split(systemCallNameEnd)
 		let name = try parts.get(0) otherwise panic("abi: the doc of {c.name} has no name")
-		arms = "{arms}\t\t{c.value} gives Option.some({output.quoted(name)})\n"
+		arms = "{arms}\t\t{c.value} gives {output.quoted(name)}\n"
 	end 'rows'
-	return "{layoutFile(rows, wordBytes: table.wordBytes, count: true)}\n// linuxSyscallName is the name of the system call that a number is, none for a number that no row names.\nfunction linuxSyscallName(number Count) returns Option with String\n\treturn match number 'number'\n{arms}\t\tdefault gives Option.none\n\tend 'number'\nend 'linuxSyscallName'\n{wordNames(table)}"
+	return "{layoutFile(rows, wordBytes: table.wordBytes, count: true)}\n// linuxSyscallName is the name of the system call that a number is, which a row of the table names.\nfunction linuxSyscallName(number Count) returns String throws Miss\n\treturn match number 'number'\n{arms}\t\tdefault {missedArm}\n\tend 'number'\nend 'linuxSyscallName'\n{wordNames(table)}"
 end 'modelText'
 
 // arm64Name is the backend's name of a row's value on the arm64 kernel.
@@ -489,10 +492,8 @@ function entryConsts(table Table, windows bool, same bool) returns Consts
 	var out = Consts.create(0)
 	for r in table.entry 'rows'
 		if r.same() != same then continue 'rows'
-		match r.place(windows) 'place'
-			some(words) then out.push(Const.made(r.name.clone(), words: words, doc: r.doc.clone()))
-			none then continue 'rows'
-		end 'place'
+		let words = try r.place(windows) otherwise continue 'rows'
+		out.push(Const.made(r.name.clone(), words: words, doc: r.doc.clone()))
 	end 'rows'
 	return out
 end 'entryConsts'
@@ -533,8 +534,8 @@ function importsText(imports Imports, systems target.OsReaches) returns String
 	b = "{b}\n// hostImportSystem is the system whose libraries hold the function.\n"
 	b = "{b}function hostImportSystem(host HostImport) returns TargetSystem\n\treturn match host 'host'\n"
 	for s in systems 'systems'
-		let giving = "TargetSystem.{s.name}"
-		b = "{b}{importCasesGiving(imports, system: s.name, gives: giving)}"
+		let giving = "gives TargetSystem.{s.name}"
+		b = "{b}{importCasesArm(imports, system: s.name, arm: giving)}"
 	end 'systems'
 	b = "{b}\tend 'host'\nend 'hostImportSystem'\n"
 	b = "{b}\n// hostImportName is the C name of the function of a library, or the name of the interface and the function of a component, apart\n"
@@ -555,29 +556,35 @@ function importsText(imports Imports, systems target.OsReaches) returns String
 	b = "{b}type ImportSignature\n\tvar params as ImportCoreTypes\n\tvar results as ImportCoreTypes\n\n"
 	b = "{b}\tstatic function make(consumes params ImportCoreTypes, consumes results ImportCoreTypes) returns ImportSignature\n"
 	b = "{b}\t\treturn ImportSignature\{params: params, results: results\}\n\tend 'make'\nend 'ImportSignature'\n"
-	b = "{b}\n// hostImportSignature is the core WebAssembly signature of a function of a component, none for a function of a library.\n"
-	b = "{b}function hostImportSignature(host HostImport) returns Option with ImportSignature\n\treturn match host 'host'\n"
+	b = "{b}\n// hostImportSignature is the core WebAssembly signature of a function of a component, a miss for a function of a library.\n"
+	b = "{b}function hostImportSignature(host HostImport) returns ImportSignature throws Miss\n\treturn match host 'host'\n"
 	for s in systems 'libraries'
-		if s.reach != target.SystemReach.components then b = "{b}{importCasesGiving(imports, system: s.name, gives: "Option.none")}"
+		if s.reach != target.SystemReach.components then b = "{b}{importCasesArm(imports, system: s.name, arm: missedArm)}"
 	end 'libraries'
 	for f in imports 'signatures'
 		b = "{b}{signatureArm(f)}"
 	end 'signatures'
 	b = "{b}\tend 'host'\nend 'hostImportSignature'\n"
-	b = "{b}\n// hostImportFixed is the words of a variadic function that go in registers, none for a function that is not variadic.\n"
-	b = "{b}function hostImportFixed(host HostImport) returns Option with Count\n"
+	b = "{b}\n// hostImportFixed is the words of a variadic function that go in registers, a miss for a function that is not variadic.\n"
+	b = "{b}function hostImportFixed(host HostImport) returns Count throws Miss\n"
 	for f in imports 'fixed'
-		if f.variadic then b = "{b}\tif host == HostImport.{f.caseName()} 'fixed{f.caseName()}'\n\t\treturn Option.some({f.fixed} as Count)\n\tend 'fixed{f.caseName()}'\n"
+		if f.variadic then b = "{b}\tif host == HostImport.{f.caseName()} 'fixed{f.caseName()}'\n\t\treturn {f.fixed} as Count\n\tend 'fixed{f.caseName()}'\n"
 	end 'fixed'
-	b = "{b}\treturn Option.none\nend 'hostImportFixed'\n"
-	b = "{b}\n// hostImportNamed is the function of a system's libraries that a C name names, none where the system has no row for it.\n"
-	b = "{b}function hostImportNamed(system TargetSystem, name String) returns Option with HostImport\n\treturn match system 'system'\n"
+	b = "{b}\tthrow Miss.notFound\nend 'hostImportFixed'\n"
+	b = "{b}\n// hostImportIsVariadic is whether the function is variadic.\n"
+	b = "{b}function hostImportIsVariadic(host HostImport) returns bool\n"
+	for f in imports 'variadic'
+		if f.variadic then b = "{b}\tif host == HostImport.{f.caseName()} then return true\n"
+	end 'variadic'
+	b = "{b}\treturn false\nend 'hostImportIsVariadic'\n"
+	b = "{b}\n// hostImportNamed is the function of a system's libraries that a C name names, where the system has a row for it.\n"
+	b = "{b}function hostImportNamed(system TargetSystem, name String) returns HostImport throws Miss\n\treturn match system 'system'\n"
 	for s in systems 'lookups'
 		let rows = importsOf(imports, system: s.name)
 		if rows.count() == 0 'none'
-			b = "{b}\t\t{s.name} gives Option.none\n"
+			b = "{b}\t\t{s.name} {missedArm}\n"
 		end 'none' else 'some'
-			b = "{b}\t\t{s.name} gives {s.name}ImportNamed(name)\n"
+			b = "{b}\t\t{s.name} gives try {s.name}ImportNamed(name)\n"
 		end 'some'
 	end 'lookups'
 	b = "{b}\tend 'system'\nend 'hostImportNamed'\n"
@@ -585,20 +592,20 @@ function importsText(imports Imports, systems target.OsReaches) returns String
 		let rows = importsOf(imports, system: s.name)
 		if rows.count() == 0 then continue 'named'
 		b = "{b}\n// {s.name}ImportNamed is the function of the libraries of the system {s.name} that a C name names.\n"
-		b = "{b}function {s.name}ImportNamed(name String) returns Option with HostImport\n"
+		b = "{b}function {s.name}ImportNamed(name String) returns HostImport throws Miss\n"
 		for f in rows 'rows'
-			b = "{b}\tif name == {output.quoted(f.name)} '{f.caseName()}'\n\t\treturn Option.some(HostImport.{f.caseName()})\n\tend '{f.caseName()}'\n"
+			b = "{b}\tif name == {output.quoted(f.name)} '{f.caseName()}'\n\t\treturn HostImport.{f.caseName()}\n\tend '{f.caseName()}'\n"
 		end 'rows'
-		b = "{b}\treturn Option.none\nend '{s.name}ImportNamed'\n"
+		b = "{b}\tthrow Miss.notFound\nend '{s.name}ImportNamed'\n"
 	end 'named'
 	return b
 end 'importsText'
 
-// signatureArm is the arm of hostImportSignature for a row that has a signature, none for a row that has not.
+// signatureArm is the arm of hostImportSignature for a row that has a signature, empty for a row that has not.
 function signatureArm(f Import) returns String
 	return match f.signature 'signature'
-		some(signature) gives "\t\t{f.caseName()} gives Option.some(ImportSignature.make({coreTypesText(signature.params)}, results: {coreTypesText(signature.results)}))\n"
-		none gives ""
+		written(signature) gives "\t\t{f.caseName()} gives ImportSignature.make({coreTypesText(signature.params)}, results: {coreTypesText(signature.results)})\n"
+		unwritten gives ""
 	end 'signature'
 end 'signatureArm'
 
@@ -626,16 +633,20 @@ function importsOf(imports Imports, system String) returns Imports
 	return rows
 end 'importsOf'
 
-// importCasesGiving is the arm of a match over HostImport that gives a value for each case of the system's rows, their cases
-// joined by `or`; none where the system has no row.
-function importCasesGiving(imports Imports, system String, gives String) returns String
+// importCasesArm is an arm of a match over HostImport for the cases of the system's rows.
+function importCasesArm(imports Imports, system String, arm String) returns String
 	var cases = StringArray.create(0)
 	for f in importsOf(imports, system: system) 'rows'
 		cases.push(f.caseName())
 	end 'rows'
+	return casesArm(cases, arm: arm)
+end 'importCasesArm'
+
+// casesArm is one arm of a match for the cases, joined by `or`, and empty where there is no case.
+function casesArm(cases StringArray, arm String) returns String
 	if cases.count() == 0 then return ""
-	return "\t\t{output.joined(cases, separator: " or\n\t\t")} gives {gives}\n"
-end 'importCasesGiving'
+	return "\t\t{output.joined(cases, separator: " or\n\t\t")} {arm}\n"
+end 'casesArm'
 
 // signalsText is the target's signals: the bit of each flag a signal row has that the table of helpers asks for, and
 // signalTable, every row.
@@ -660,10 +671,10 @@ function flagName(word String) returns String
 	return "signal{output.upperFirst(word)}Flag"
 end 'flagName'
 
-function numberText(number Option with Count) returns String
+function numberText(number AbiCount) returns String
 	return match number 'number'
-		some(n) gives "Option.some({n} as Count)"
-		none gives "Option.none"
+		counted(n) gives "SystemNumber.numbered({n} as Count)"
+		uncounted gives "SystemNumber.lacking"
 	end 'number'
 end 'numberText'
 
@@ -696,10 +707,8 @@ function startIgnoredSignals(table Table, linuxSystem bool) returns Const
 	var set = 0 as Count
 	for s in table.signals 'rows'
 		if not s.has(startignWord) then continue 'rows'
-		match s.number(linuxSystem) 'number'
-			some(n) then set = set or (try (1 as Count) shl n otherwise panic("abi: a signal of {startignWord} past a word"))
-			none then continue 'rows'
-		end 'number'
+		let n = try s.number(linuxSystem) otherwise continue 'rows'
+		set = set or (try (1 as Count) shl n otherwise panic("abi: a signal of {startignWord} past a word"))
 	end 'rows'
 	let doc = "the signals of {systemName(linuxSystem)} that the runtime ignores from its start, a bit each by its number."
 	return Const.derived("{systemPrefix(linuxSystem)}StartIgnoredSignals", value: set, to: Dests.runtimeOnly(), doc: doc)
@@ -709,10 +718,8 @@ end 'startIgnoredSignals'
 function lastSignal(table Table, linuxSystem bool) returns Const
 	var last = 0 as Count
 	for s in table.signals 'rows'
-		match s.number(linuxSystem) 'number'
-			some(n) then last = last if last > n else n
-			none then continue 'rows'
-		end 'number'
+		let n = try s.number(linuxSystem) otherwise continue 'rows'
+		last = last if last > n else n
 	end 'rows'
 	return Const.derived("{systemPrefix(linuxSystem)}LastSignal", value: last, to: Dests.runtimeOnly(), doc: "the highest number of a signal of {systemName(linuxSystem)}: the signals are 1 to it.")
 end 'lastSignal'
@@ -723,10 +730,8 @@ function signalNumbers(table Table) returns Consts
 	var out = Consts.create(0)
 	for s in table.signals 'rows'
 		for linuxSystem in [true, false] 'systems'
-			match s.number(linuxSystem) 'number'
-				some(n) then out.push(Const.derived(s.numberName(linuxSystem), value: n, to: Dests.runtimeAndTarget(), doc: "{s.name}'s number on {systemName(linuxSystem)}: {s.words}."))
-				none then continue 'systems'
-			end 'number'
+			let n = try s.number(linuxSystem) otherwise continue 'systems'
+			out.push(Const.derived(s.numberName(linuxSystem), value: n, to: Dests.runtimeAndTarget(), doc: "{s.name}'s number on {systemName(linuxSystem)}: {s.words}."))
 		end 'systems'
 	end 'rows'
 	return out
@@ -745,7 +750,8 @@ let wordBits = 64 as Count
 
 function watchable(table Table, number Count, linuxSystem bool) returns bool
 	for s in table.signals 'rows'
-		if not s.number(linuxSystem).holds(number) then continue 'rows'
+		let has = try s.number(linuxSystem) otherwise continue 'rows'
+		if has != number then continue 'rows'
 		return s.has("notify") and not s.has("own")
 	end 'rows'
 	return false

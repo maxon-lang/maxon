@@ -151,15 +151,15 @@ union MostWords
 	oneSourceRoot
 	unlimited
 
-	// firstPast is the first of the words past the most, or none where they reach no further.
-	function firstPast(words Array with String) returns Option with String
+	// firstPast is the first of the words past the most, and throws Miss where they reach no further.
+	function firstPast(words Array with String) returns String throws Miss
 		let most = match self 'most'
 			atMost(count) gives count
 			oneSourceRoot gives oneSourceRootWords
 			unlimited gives words.count()
 		end 'most'
-		if words.count() <= most then return Option.none
-		return Option.some(words.get(most).clone())
+		if words.count() <= most then throw Miss.notFound
+		return words.get(most).clone()
 	end 'firstPast'
 
 	// reasonOf is what a refusal of a word past the most says of the command after naming the word, with its line end.
@@ -609,15 +609,15 @@ function takersOf(arg String) returns Array with String
 end 'takersOf'
 
 // sidecarFlagIn is the first of the options that need the debug-info sidecar (OptionEntry.needingSidecar), in the order the command
-// line gave them, and none where it gave none.
-export function sidecarFlagIn(seen Array with String) returns Option with String
+// line gave them, and throws Miss where it gave none.
+export function sidecarFlagIn(seen Array with String) returns String throws Miss
 	let entries = optionEntries()
 	for arg in seen 'options'
 		for entry in entries 'entries'
-			if entry.needsSidecar and entry.admits(arg) then return Option.some(arg.clone())
+			if entry.needsSidecar and entry.admits(arg) then return arg.clone()
 		end 'entries'
 	end 'options'
-	return Option.none
+	throw Miss.notFound
 end 'sidecarFlagIn'
 
 // hasEmptyValue is whether the option takes a value and is given one that names nothing where the command line refuses that
@@ -662,58 +662,67 @@ function refusesTakenElsewhere(option String, takers Array with String, command 
 	return true
 end 'refusesTakenElsewhere'
 
-// refusalOfCommandLine says, in maxon's words, why the command line of the command is refused before the command runs, and is the
-// exit code it is refused with, or none: an option that only other commands take, or programArgumentsMark given to a command
-// that runs no program, then the first option that no command takes or that is given an empty value, then an empty word, then
-// fewer or more words than the command reads. options are the options of the line in their order and words the words after the
-// command's.
-export function refusalOfCommandLine(command String, options Array with String, words Array with String) returns Option with ExitCode
-	let refused = Option.some(refusedExitCodeOf(command))
+// CommandLineRefused is a command line that its command does not run, with the exit code it is refused with.
+export union CommandLineRefused implements Error
+	exiting(code ExitCode)
+
+	export function exitCode() returns ExitCode
+		return match self 'refused'
+			exiting(code) gives code
+		end 'refused'
+	end 'exitCode'
+end 'CommandLineRefused'
+
+// refuseCommandLine says, in maxon's words, why the command line of the command is refused before the command runs, throws the
+// exit code it is refused with, and returns where it is not: an option that only other commands take, or programArgumentsMark
+// given to a command that runs no program, then the first option that no command takes or that is given an empty value, then an
+// empty word, then fewer or more words than the command reads. options are the options of the line in their order and words the
+// words after the command's.
+export function refuseCommandLine(command String, options Array with String, words Array with String) throws CommandLineRefused
+	let refused = CommandLineRefused.exiting(refusedExitCodeOf(command))
 	if command != "" 'command'
 		for option in options 'takenElsewhere'
-			if refusesTakenElsewhere(option, takers: takersOf(option), command: command) then return refused
+			if refusesTakenElsewhere(option, takers: takersOf(option), command: command) then throw refused
 		end 'takenElsewhere'
-		if words.contains(programArgumentsMark) and refusesTakenElsewhere(programArgumentsMark, takers: programRunners(), command: command) then return refused
+		if words.contains(programArgumentsMark) and refusesTakenElsewhere(programArgumentsMark, takers: programRunners(), command: command) then throw refused
 	end 'command'
 	for option in options 'unknown'
 		if takersOf(option).count() == 0 'unknownOption'
 			printError("error: unknown option: {option}\n")
 			printCommandList()
-			return refused
+			throw refused
 		end 'unknownOption'
 		if hasEmptyValue(option, command: command) 'empty'
 			printError("error: invalid option value: {option}\n")
-			return refused
+			throw refused
 		end 'empty'
 	end 'unknown'
 	let read = words.count() if readsEveryWord(command) else (1 if words.count() > 0 else 0)
 	for i in 0 upto read 'words'
 		if (try words.get(i) otherwise panic("words: index out of range")) == "" 'empty'
 			printError("error: invalid argument: an empty word names nothing\n")
-			return refused
+			throw refused
 		end 'empty'
 	end 'words'
-	if command == "" then return Option.none
+	if command == "" then return
 	let entry = entryOf(command)
 	var most = entry.most.clone()
 	if namesNoVerb(command, options: options) 'stoodFor'
 		most = MostWords.atMost(0)
 	end 'stoodFor' else 'worded'
-		let verbRefusal = refusalOfVerb(command, words: words)
-		if verbRefusal.isSome() 'verb'
-			printError(verbRefusal.unwrap())
-			return refused
+		try refuseVerb(command, words: words) otherwise (verb) 'verb'
+			printError(verb.message())
+			throw refused
 		end 'verb'
 		if words.count() < entry.least 'tooFew'
 			printError(usageBlock(command))
-			return refused
+			throw refused
 		end 'tooFew'
 	end 'worded'
-	let past = most.firstPast(words)
-	if not past.isSome() then return Option.none
-	printError("error: unexpected extra argument: {past.unwrap()}\n{most.reasonOf(command)}{usageBlock(command)}")
-	return refused
-end 'refusalOfCommandLine'
+	let past = try most.firstPast(words) otherwise return
+	printError("error: unexpected extra argument: {past}\n{most.reasonOf(command)}{usageBlock(command)}")
+	throw refused
+end 'refuseCommandLine'
 
 // namesNoVerb is whether an option of the line stands for the command's verb (OptionEntry.standingForVerb).
 function namesNoVerb(command String, options Array with String) returns bool
@@ -726,20 +735,30 @@ function namesNoVerb(command String, options Array with String) returns bool
 	return false
 end 'namesNoVerb'
 
-// refusalOfVerb is what a refusal of the first word of the command says, with its line end and the usage block: a command that
-// takes verbs and is given a first word that is none of them, or none where it must be named. It is none where the line has a
-// verb, or the command takes none or reads without.
-function refusalOfVerb(command String, words Array with String) returns Option with String
+// VerbRefused is a first word that a command does not take, with what is said of it: its line end and the usage block too.
+union VerbRefused implements Error
+	saying(text String)
+
+	export function message() returns String
+		return match self 'refused'
+			saying(text) gives text.clone()
+		end 'refused'
+	end 'message'
+end 'VerbRefused'
+
+// refuseVerb refuses a command that takes verbs and is given a first word that is none of them, or no word where one must be
+// named. It returns where the line has a verb, or the command takes none or reads without.
+function refuseVerb(command String, words Array with String) throws VerbRefused
 	let verbs = entryOf(command).verbs.clone()
 	let offered = verbs.offered()
-	if offered.count() == 0 then return Option.none
+	if offered.count() == 0 then return
 	if words.count() == 0 'unnamed'
-		if not verbs.mustBeNamed() then return Option.none
-		return Option.some("error: no verb given\n{usageBlock(command)}")
+		if not verbs.mustBeNamed() then return
+		throw VerbRefused.saying("error: no verb given\n{usageBlock(command)}")
 	end 'unnamed'
-	if offered.contains(words.get(0)) then return Option.none
-	return Option.some("error: unknown verb: {words.get(0)}\n{usageBlock(command)}")
-end 'refusalOfVerb'
+	if offered.contains(words.get(0)) then return
+	throw VerbRefused.saying("error: unknown verb: {words.get(0)}\n{usageBlock(command)}")
+end 'refuseVerb'
 
 // refuseUnknownCommand refuses a word that names no command where the command stands.
 export function refuseUnknownCommand(word String) returns ExitCode

@@ -13,7 +13,7 @@ export enum SupportTier
 end 'SupportTier'
 
 // FileTier is the tier of a path (tierOf). A tier of the home's own source says whether the path is the tier's directory, the
-// root of the project a load of it makes; a path of the scriptlib names its package, none for the scriptlib itself. A test of
+// root of the project a load of it makes; a path of the scriptlib names its part, a package or the scriptlib itself. A test of
 // the runtime is a module of its own in the runtime's tier, and a test of the library a file of the library, in the module its
 // tier line names. A support file is a module of its own where a command is given it, in the tier of the tests that name it.
 export union FileTier
@@ -23,7 +23,7 @@ export union FileTier
 	libraryTest
 	support(of SupportTier)
 	compiler(atRoot bool)
-	scriptlib(package Option with String)
+	scriptlib(part ScriptlibPart)
 	ordinary
 
 	// isRootOf is whether the path is the directory of the home's tier.
@@ -32,7 +32,7 @@ export union FileTier
 			runtime(atRoot) gives atRoot and tier == HomeTier.runtime
 			library(atRoot) gives atRoot and tier == HomeTier.library
 			compiler(atRoot) gives atRoot and tier == HomeTier.compiler
-			scriptlib(package) gives not package.isSome() and tier == HomeTier.scriptlib
+			scriptlib(part) gives part.isItself() and tier == HomeTier.scriptlib
 			support(_) gives false
 			runtimeTest or
 			libraryTest or
@@ -142,6 +142,19 @@ export union FileTier
 	end 'seesScriptlib'
 end 'FileTier'
 
+// ScriptlibPart is what of the scriptlib a path lies in: its own directory, or one of its packages.
+export union ScriptlibPart
+	itself
+	named(name String)
+
+	export function isItself() returns bool
+		return match self 'part'
+			itself gives true
+			named gives false
+		end 'part'
+	end 'isItself'
+end 'ScriptlibPart'
+
 // tierOf is the one decision of the tier of path: by the physical place of path under home alone, never by its spelling or by the
 // names of the directories it lies in. The physical place of path, every link along it and the file itself followed, is compared
 // with the physical place of each tier's directory (Places.identityOf), so a link into the home's tier is a file of it and a link
@@ -152,25 +165,23 @@ export function tierOf(home ast.Home, path String, mutates places Places) return
 	let full = absolutePath(path)
 	let physical = places.identityOf(full)
 	for tier in [HomeTier.library, HomeTier.compiler, HomeTier.runtime, HomeTier.scriptlib] 'tiers'
-		match consumes restBelow(places, found: tier.foundIn(home), physical: physical) 'below'
-			some(rest) then return fileInHomeTier(tier, rest: rest)
-			none then continue 'tiers'
-		end 'below'
+		let dir = try tier.foundIn(home) otherwise continue 'tiers'
+		let rest = try ast.belowAbsolute(physical, base: places.identityOf(absolutePath(dir))) otherwise continue 'tiers'
+		return fileInHomeTier(tier, rest: rest)
 	end 'tiers'
 	if not endsWithMaxon(full) then return FileTier.ordinary
 	return match home.tests 'tests'
-		some(dir) gives corpusTierOf(places, tests: dir, physical: physical)
-		none gives FileTier.ordinary
+		located(dir) gives corpusTierOf(places, tests: dir, physical: physical)
+		absent gives FileTier.ordinary
 	end 'tests'
 end 'tierOf'
 
-// restBelow is what of the physical place physical lies below the physical place of the directory found, where one was.
-function restBelow(mutates places Places, found Option with String, physical String) returns Option with String
+function isBelowHome(mutates places Places, found ast.HomePath, physical String) returns bool
 	return match found 'found'
-		some(dir) gives ast.belowAbsolute(physical, base: places.identityOf(absolutePath(dir)))
-		none gives Option.none
+		located(dir) gives ast.isBelowAbsolute(physical, base: places.identityOf(absolutePath(dir)))
+		absent gives false
 	end 'found'
-end 'restBelow'
+end 'isBelowHome'
 
 // fileInHomeTier is the tier of a path whose rest, apart by the native separator, lies below the directory of the home's tier.
 function fileInHomeTier(tier HomeTier, rest String) returns FileTier
@@ -178,27 +189,33 @@ function fileInHomeTier(tier HomeTier, rest String) returns FileTier
 		runtime gives FileTier.runtime(rest.isEmpty())
 		library gives FileTier.library(rest.isEmpty())
 		compiler gives FileTier.compiler(rest.isEmpty())
-		scriptlib gives FileTier.scriptlib(packageOf(rest))
+		scriptlib gives scriptlibFile(rest)
 	end 'tier'
 end 'fileInHomeTier'
 
-// packageOf is the scriptlib package that a rest below the scriptlib lies in, none for the scriptlib itself.
-function packageOf(rest String) returns Option with String
-	if rest.isEmpty() then return Option.none
+// scriptlibFile is the tier of a path whose rest lies below the scriptlib.
+function scriptlibFile(rest String) returns FileTier
+	let package = try packageOf(rest) otherwise return FileTier.scriptlib(ScriptlibPart.itself)
+	return FileTier.scriptlib(ScriptlibPart.named(package.clone()))
+end 'scriptlibFile'
+
+// packageOf is the scriptlib package that a rest below the scriptlib lies in; the scriptlib itself is in none.
+function packageOf(rest String) returns String throws Miss
+	if rest.isEmpty() then throw Miss.notFound
 	let names = FilePath.toSlash(rest).split("/")
-	return Option.some((try names.first() otherwise panic("project: a path below the scriptlib names no package")).clone())
+	return (try names.first() otherwise panic("project: a path below the scriptlib names no package")).clone()
 end 'packageOf'
 
 // corpusTierOf is the tier of the source file at the physical place physical by the home's corpus at tests. A directory of the
 // corpus that is itself a link is where it leads, as the corpus's own directory is.
 function corpusTierOf(mutates places Places, tests String, physical String) returns FileTier
 	let corpus = places.identityOf(absolutePath(tests))
-	if ast.belowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: runtimeDirName)).isSome() then return FileTier.runtimeTest
-	if ast.belowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: libraryTestsDirName)).isSome() then return FileTier.libraryTest
+	if ast.isBelowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: runtimeDirName)) then return FileTier.runtimeTest
+	if ast.isBelowAbsolute(physical, base: FilePath.joinedSpelling(corpus, name: libraryTestsDirName)) then return FileTier.libraryTest
 	let support = FilePath.joinedSpelling(corpus, name: supportDirName)
-	if ast.belowAbsolute(physical, base: FilePath.joinedSpelling(support, name: runtimeDirName)).isSome() then return FileTier.support(SupportTier.runtime)
-	if ast.belowAbsolute(physical, base: FilePath.joinedSpelling(support, name: libraryTestsDirName)).isSome() then return FileTier.support(SupportTier.library)
-	if ast.belowAbsolute(physical, base: support).isSome() then return FileTier.support(SupportTier.program)
+	if ast.isBelowAbsolute(physical, base: FilePath.joinedSpelling(support, name: runtimeDirName)) then return FileTier.support(SupportTier.runtime)
+	if ast.isBelowAbsolute(physical, base: FilePath.joinedSpelling(support, name: libraryTestsDirName)) then return FileTier.support(SupportTier.library)
+	if ast.isBelowAbsolute(physical, base: support) then return FileTier.support(SupportTier.program)
 	return FileTier.ordinary
 end 'corpusTierOf'
 
@@ -245,7 +262,7 @@ end 'tierPlaceOf'
 export function grantsStaging(home ast.Home, path String) returns bool
 	var places = Places.new()
 	let physical = places.identityOf(absolutePath(path))
-	return restBelow(places, found: home.specs, physical: physical).isSome()
+	return isBelowHome(places, found: home.specs, physical: physical)
 end 'grantsStaging'
 
 // compilesAsRuntime is whether the source at path is compiled as the runtime (FileTier.compilesAsRuntime).
@@ -256,15 +273,15 @@ end 'compilesAsRuntime'
 
 // corpusRootAtOrAbove is the directory of tests that is start or the nearest one up from it, by its name: it lays out a corpus,
 // its roles and the names of its cases, and decides no tier, which a scratch directory called tests would then grant (tierOf).
-export function corpusRootAtOrAbove(start String) returns Option with String
+export function corpusRootAtOrAbove(start String) returns String throws Miss
 	var dir = start.clone()
 	while true 'up'
-		if ast.lastComponent(dir) == testsDirName then return Option.some(dir)
+		if ast.lastComponent(dir) == testsDirName then return dir
 		let parent = parentDir(dir)
-		if parent == dir or parent == "." then return Option.none
+		if parent == dir or parent == "." then throw Miss.notFound
 		dir = parent
 	end 'up'
-	return Option.none
+	throw Miss.notFound
 end 'corpusRootAtOrAbove'
 
 // DirectiveLine is a directive of a program of the corpus: its line, from 1, and its value.
@@ -290,10 +307,14 @@ function directivesCalled(key String, text String) returns DirectiveLines
 		if not body.startsWith(directiveLinePrefix) then continue 'lines'
 		let comment = body.sliceBytes(directiveLinePrefix.byteLength(), endPos: body.byteLength())
 		if Markdown.commentKey(comment) != key then continue 'lines'
-		let value = match consumes Markdown.commentValue(comment) 'written'
-			some(written) gives written
-			none gives ""
-		end 'written'
+		#if bootstrap(true)
+			let value = match consumes Markdown.commentValue(comment) 'written'
+				some(written) gives written
+				none gives ""
+			end 'written'
+		#else
+			let value = try Markdown.commentValue(comment) otherwise ""
+		#endif
 		found.push(DirectiveLine.make(line, value: value))
 	end 'lines'
 	return found
@@ -307,7 +328,7 @@ end 'namesSupportFile'
 // inCorpus is whether the program at path lies in the home's own corpus, where the directives of a program bind.
 function inCorpus(home ast.Home, path String, mutates places Places) returns bool
 	let physical = places.identityOf(absolutePath(path))
-	return restBelow(places, found: home.tests, physical: physical).isSome()
+	return isBelowHome(places, found: home.tests, physical: physical)
 end 'inCorpus'
 
 // supportFilesOf are the support files that the program at path, whose text is text, is compiled with, as further files of its own
@@ -318,31 +339,30 @@ export function supportFilesOf(home ast.Home, path String, text String, memory S
 	var files = ast.StringList.create(0)
 	if not inCorpus(home, path: path, places: walk.places) then return files
 	let tests = match home.tests 'tests'
-		some(dir) gives dir.clone()
-		none panic("project: a program lies in the corpus of a home that has none")
+		located(dir) gives dir.clone()
+		absent panic("project: a program lies in the corpus of a home that has none")
 	end 'tests'
 	for directive in directivesCalled(supportDirective, text: text) 'directives'
-		match consumes supportFileNamed(FilePath.joinedSpelling(tests, name: supportDirName), name: directive.value, memory: memory, walk: walk, errs: errs) 'named'
-			some(file) then addSupportFile(files, file: file, path: path, walk: walk)
-			none then diag.pushLocatedError(errs, code: diag.errNoSupportFile, message: diag.noSupportFile(directive.value), file: path.clone(), line: directive.line, col: 1 as Count)
-		end 'named'
+		if let file = try supportFileNamed(FilePath.joinedSpelling(tests, name: supportDirName), name: directive.value, memory: memory, walk: walk, errs: errs) 'named'
+			addSupportFile(files, file: file, path: path, walk: walk)
+		end 'named' else 'none'
+			diag.pushLocatedError(errs, code: diag.errNoSupportFile, message: diag.noSupportFile(directive.value), file: path.clone(), line: directive.line, col: 1 as Count)
+		end 'none'
 	end 'directives'
 	return files
 end 'supportFilesOf'
 
-// supportPathOf is the path of the support file at path spelled as supportFilesOf spells it, or none where path is no support file of
-// home, or is one spelled through a link from outside their directory (Places.placeBelow).
-export function supportPathOf(home ast.Home, path String, mutates places Places) returns Option with String
-	if not tierOf(home, path: path, places: places).isSupportFile() then return Option.none
+// supportPathOf is the path of the support file at path spelled as supportFilesOf spells it. A path that is no support file of
+// home, or is one spelled through a link from outside their directory (Places.placeBelow), has none.
+export function supportPathOf(home ast.Home, path String, mutates places Places) returns String throws Miss
+	if not tierOf(home, path: path, places: places).isSupportFile() then throw Miss.notFound
 	let tests = match home.tests 'tests'
-		some(dir) gives dir.clone()
-		none panic("project: a support file lies in the corpus of a home that has none")
+		located(dir) gives dir.clone()
+		absent panic("project: a support file lies in the corpus of a home that has none")
 	end 'tests'
 	let dir = FilePath.joinedSpelling(tests, name: supportDirName)
-	return match consumes places.placeBelow(path, dir: dir) 'below'
-		some(rest) gives Option.some(FilePath.joinedSpelling(dir, name: rest))
-		none gives Option.none
-	end 'below'
+	let rest = try places.placeBelow(path, dir: dir)
+	return FilePath.joinedSpelling(dir, name: rest)
 end 'supportPathOf'
 
 // addSupportFile adds to files the support file at file of the program at path, where it is neither there already nor the program.
@@ -350,39 +370,49 @@ function addSupportFile(mutates files ast.StringList, consumes file String, path
 	if not files.contains(file) and not walk.places.samePlace(file, b: path) then files.push(file)
 end 'addSupportFile'
 
-// supportFileNamed is the support file that name names below the directory dir of them, or none. Each part of the name is read from
+// supportFileNamed is the support file that name names below the directory dir of them. Each part of the name is read from
 // the listing of its directory, so that its spelling is the file's on every system, and a file made or removed later is seen.
-function supportFileNamed(dir String, name String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Option with String
+function supportFileNamed(dir String, name String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns String throws Miss
 	var at = dir.clone()
 	let parts = name.split(supportNameSeparator)
 	for (i, part) in parts.enumerated() 'parts'
-		var listing as DirectoryListing
-		match consumes listingOrRefused(listOverDisk(at, memory: memory, walk: walk), reached: DirectoryReached.listed, errs: errs) 'listed'
-			some(found) then listing = found
-			none then return Option.none
-		end 'listed'
+		let listing = try listingOrRefused(listOverDisk(at, memory: memory, walk: walk), reached: DirectoryReached.listed, errs: errs)
 		if table.successor(i as Count) == parts.count() 'file'
 			let file = FilePath.joinedSpelling(at, name: "{part}{sourceExtension}")
-			return Option.some(file) if listing.files.contains(file) else Option.none
+			if listing.files.contains(file) then return file
+			throw Miss.notFound
 		end 'file'
-		if not listing.dirs.contains(part) then return Option.none
+		if not listing.dirs.contains(part) then throw Miss.notFound
 		at = FilePath.joinedSpelling(at, name: part)
 	end 'parts'
 	panic("project: a name splits into no part")
 end 'supportFileNamed'
 
-// LibraryStaging is where a test of the library is staged: the library module's path, "" for the library's root, and the tier
-// line that names no tier where it has one, which is refused (errLibraryTierLine) while the test is staged in the root.
+// TierLine is whether the tier line of a test of the library names a tier: one that names none is refused.
+export union TierLine
+	accepted
+	refused(line DirectiveLine)
+
+	export function isRefused() returns bool
+		return match self 'line'
+			refused gives true
+			accepted gives false
+		end 'line'
+	end 'isRefused'
+end 'TierLine'
+
+// LibraryStaging is where a test of the library is staged: the library module's path, "" for the library's root, and whether its
+// tier line is refused (errLibraryTierLine), which stages the test in the root.
 export type LibraryStaging
 	export var module as String
-	export var refused as Option with DirectiveLine
+	export var tierLine as TierLine
 
 	static function inModule(consumes module String) returns LibraryStaging
-		return LibraryStaging{module: module, refused: Option.none}
+		return LibraryStaging{module: module, tierLine: TierLine.accepted}
 	end 'inModule'
 
 	static function refusing(consumes line DirectiveLine) returns LibraryStaging
-		return LibraryStaging{module: "", refused: Option.some(line)}
+		return LibraryStaging{module: "", tierLine: TierLine.refused(line)}
 	end 'refusing'
 end 'LibraryStaging'
 
@@ -405,10 +435,10 @@ end 'libraryStagingOf'
 // line says (libraryStagingOf), and reports a tier line that names no tier, staging the file in the library's root.
 function stageLibraryTest(mutates p ast.Project, first Count, path String, text String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList)
 	let staging = libraryStagingOf(text)
-	match staging.refused 'refused'
-		some(tier) then diag.pushLocatedError(errs, code: diag.errLibraryTierLine, message: diag.libraryTierLine(tier.value), file: path.clone(), line: tier.line, col: 1 as Count)
-		none then break
-	end 'refused'
+	match staging.tierLine 'line'
+		refused(tier) then diag.pushLocatedError(errs, code: diag.errLibraryTierLine, message: diag.libraryTierLine(tier.value), file: path.clone(), line: tier.line, col: 1 as Count)
+		accepted then break
+	end 'line'
 	stageInLibrary(p, first: first, module: staging.module, memory: memory, walk: walk, errs: errs)
 end 'stageLibraryTest'
 

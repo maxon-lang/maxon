@@ -174,7 +174,7 @@ function readPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	let fact = s.factOf(path.root)
 	for i in 0 upto fact.moves.count() 'each'
 		if fact.moves.get(i).overlapsPath(path) 'gone'
-			o.refusedValue = Option.some(e)
+			o.refusedValue = RefusedValue.refused(e)
 			let refusal = movedPartRefusal(o, p: p, ms: ms, m: fact.moves.get(i), path: path, inside: false, remedy: "before using it")
 			keepRefusal(o, p: p, ms: ms, node: e, l: path.root, refusal: refusal.clone(), site: fact.moves.get(i).site, s: s)
 			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errUseAfterMove, msg: refusal)
@@ -186,10 +186,10 @@ end 'readPart'
 
 // assignPart is an assignment to a field path of a local that has lost some of its fields. Assigning a gone field gives
 // it a value again, and the local is whole once it has them all. The old value of a field that is partly gone is
-// dropped in its remaining parts. It is none when the local has lost nothing that the assignment touches.
-function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, path AccessPath, s OwnState) returns Option with OwnState
-	if o.partials == 0 or s.dead or path.crossesElement() then return Option.none
-	if not s.hasPartial(path.root) then return Option.none
+// dropped in its remaining parts. It misses when the local has lost nothing that the assignment touches.
+function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, path AccessPath, s OwnState) returns OwnState throws ast.Miss
+	if o.partials == 0 or s.dead or path.crossesElement() then throw ast.Miss.notFound
+	if not s.hasPartial(path.root) then throw ast.Miss.notFound
 	let fact = s.factOf(path.root)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
 	var kept = OwnMoves.create(0)
@@ -205,15 +205,15 @@ function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			partlyGone = true
 		end 'inside' else 'around'
 			fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: movedPartRefusal(o, p: p, ms: ms, m: fact.moves.get(i), path: path, inside: true, remedy: "first"))
-			return Option.some(s.clone())
+			return s.clone()
 		end 'around'
 	end 'each'
 	if not reinitialised 'kept'
 		requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
-		if not partlyGone then return Option.some(s.clone())
+		if not partlyGone then return s.clone()
 	end 'kept'
-	if kept.count() == 0 then return Option.some(whole(s.clone(), l: path.root))
-	return Option.some(withFact(s.clone(), fact: OwnFact.partly(path.root, site: fact.site, moves: kept)))
+	if kept.count() == 0 then return whole(s.clone(), l: path.root)
+	return withFact(s.clone(), fact: OwnFact.partly(path.root, site: fact.site, moves: kept))
 end 'assignPart'
 
 // requireRemainder is the drop of what a value of type ty keeps when the moves have taken their fields out of it: each

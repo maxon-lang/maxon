@@ -80,7 +80,8 @@ end 'callText'
 function answerOfCall(tool String, arguments String) returns String
 	var session = unitSession()
 	var answer = ""
-	match consumes receive(session, methods: McpMethods.make(), client: specClient, text: callText(tool, arguments: arguments)) 'handled'
+	let (_, handled) = receive(session, methods: McpMethods.make(), client: specClient, text: callText(tool, arguments: arguments))
+	match consumes handled 'handled'
 		reply(answered) then answer = answered
 		deferred or
 		silent or
@@ -138,11 +139,11 @@ test 'spec_add answers its report as data, its headings and lists bounded'
 end 'spec_add answers its report as data, its headings and lists bounded'
 
 test 'spec_outdated answers rows to act on without isError, and a stopped listing with it'
-	let row = specregistry.SpecRow.make("own/x", version: Option.some("1"), status: specregistry.SpecStatus.outdated("2", behind: ["2"]))
-	var rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: Option.none)
+	let row = specregistry.SpecRow.make("own/x", version: specregistry.StatedVersion.stated("1"), status: specregistry.SpecStatus.outdated("2", behind: ["2"]))
+	var rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: specregistry.RowsEnd.complete)
 	let listed = "\{\"tool\":\"spec_outdated\",\"root\":\"/p\",\"specs\":[\{\"spec\":\"own/x\",\"version\":\"1\",\"status\":\"outdated\",\"latest\":\"2\",\"behind\":[\"2\"],\"fix\":\"maxon spec update own/x\"\}]"
 	try Expect.equal(structuredText(rowsReply("spec_outdated", rows: rows)), expected: "error false: {listed}\}")
-	rows.stopped = Option.some(specregistry.SpecFault.unreachable("no connection could be made"))
+	rows.stopped = specregistry.RowsEnd.stopped(specregistry.SpecFault.unreachable("no connection could be made"))
 	try Expect.equal(structuredText(rowsReply("spec_outdated", rows: rows)), expected: "error true: {listed},\"stopped\":\"canra.dev cannot be reached: no connection could be made\"\}")
 end 'spec_outdated answers rows to act on without isError, and a stopped listing with it'
 
@@ -156,7 +157,7 @@ test 'a refused spec call answers the fault\'s message as its error'
 	let registry = specRegistry(listener)
 	try listener.close() otherwise panic("spec test: the listener does not close")
 	let outcome = specOutcome(registry, ask: SpecAsk.search("words", page: 1))
-	let answered = structuredText(specReply("spec_search", outcome: outcome, stoppedAt: Option.none))
+	let answered = structuredText(specReply("spec_search", outcome: outcome, stoppedAt: SpecStop.unstopped))
 	try Expect.equal(answered, expected: "error true: \{\"tool\":\"spec_search\",\"error\":\"canra.dev cannot be reached: no connection could be made\"\}")
 end 'a refused spec call answers the fault\'s message as its error'
 
@@ -164,8 +165,8 @@ test 'the error of a spec tool, a row\'s reason and what stopped a listing are c
 	let long = "r".repeated(MostSpecMessageBytes * 2)
 	let cut = "{"r".repeated(MostSpecMessageBytes)}..."
 	try Expect.equal(structuredText(specFailure("spec_add", problem: long)), expected: "error true: \{\"tool\":\"spec_add\",\"error\":\"{cut}\"\}")
-	let row = specregistry.SpecRow.make("own/x", version: Option.none, status: specregistry.SpecStatus.unreadable(long.clone(), replacement: Option.none))
-	let rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: Option.some(specregistry.SpecFault.localFailure(long.clone())))
+	let row = specregistry.SpecRow.make("own/x", version: specregistry.StatedVersion.unstated, status: specregistry.SpecStatus.unreadable(long.clone(), replacement: specregistry.StatedVersion.unstated))
+	let rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: specregistry.RowsEnd.stopped(specregistry.SpecFault.localFailure(long.clone())))
 	let answered = structuredText(rowsReply("spec_update", rows: rows))
 	try Expect.contains(answered, needle: "\"reason\":\"{cut}\"")
 	try Expect.contains(answered, needle: "\"stopped\":\"{cut}\"")
@@ -179,16 +180,16 @@ end 'the error of a spec tool, a row\'s reason and what stopped a listing are cu
 test 'a flow that gave its report past the deadline answers it, rows that are not whole saying so'
 	let late = "the call ran past its deadline of 5 ms, and its requests to canra.dev were stopped"
 	let report = specregistry.AddReport.make(specregistry.AddOutcome.saved, spec: "own/x", version: "1", path: "/p/x.spec.md", contentHash: "ab", vectors: 1, functions: ["f"], headings: specregistry.AddHeadings.create(0), page: "u")
-	let added = structuredText(specReply("spec_add", outcome: SpecOutcome.added(report), stoppedAt: Option.some(5)))
+	let added = structuredText(specReply("spec_add", outcome: SpecOutcome.added(report), stoppedAt: SpecStop.stopped(5)))
 	try Expect.isTrue(added.startsWith("error false: \{\"tool\":\"spec_add\",\"outcome\":\"saved\","), message: added)
-	let row = specregistry.SpecRow.make("own/x", version: Option.some("1"), status: specregistry.SpecStatus.current)
-	let whole = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row.clone()], stopped: Option.none)
-	let finished = structuredText(specReply("spec_update", outcome: SpecOutcome.listed(whole), stoppedAt: Option.some(5)))
+	let row = specregistry.SpecRow.make("own/x", version: specregistry.StatedVersion.stated("1"), status: specregistry.SpecStatus.current)
+	let whole = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row.clone()], stopped: specregistry.RowsEnd.complete)
+	let finished = structuredText(specReply("spec_update", outcome: SpecOutcome.listed(whole), stoppedAt: SpecStop.stopped(5)))
 	try Expect.equal(finished, expected: "error false: \{\"tool\":\"spec_update\",\"root\":\"/p\",\"specs\":[\{\"spec\":\"own/x\",\"version\":\"1\",\"status\":\"current\"\}]\}")
-	let rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: Option.some(specregistry.SpecFault.localFailure("cancelled")))
-	let listed = structuredText(specReply("spec_update", outcome: SpecOutcome.listed(rows), stoppedAt: Option.some(5)))
+	let rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: specregistry.RowsEnd.stopped(specregistry.SpecFault.localFailure("cancelled")))
+	let listed = structuredText(specReply("spec_update", outcome: SpecOutcome.listed(rows), stoppedAt: SpecStop.stopped(5)))
 	try Expect.equal(listed, expected: "error true: \{\"tool\":\"spec_update\",\"root\":\"/p\",\"specs\":[\{\"spec\":\"own/x\",\"version\":\"1\",\"status\":\"current\"\}],\"stopped\":\"{late}\"\}")
-	let none = structuredText(specReply("spec_update", outcome: SpecOutcome.refused("canra.dev cannot be reached"), stoppedAt: Option.some(5)))
+	let none = structuredText(specReply("spec_update", outcome: SpecOutcome.refused("canra.dev cannot be reached"), stoppedAt: SpecStop.stopped(5)))
 	try Expect.equal(none, expected: "error true: \{\"tool\":\"spec_update\",\"error\":\"{late}\"\}")
 end 'a flow that gave its report past the deadline answers it, rows that are not whole saying so'
 
@@ -258,11 +259,16 @@ test 'a spec child reads only a request that a server writes, and refuses the ar
 	try Expect.contains(answer, needle: "\"error\":\"'depth' is not an argument of spec_outdated\"")
 end 'a spec child reads only a request that a server writes, and refuses the arguments its tool does not take'
 
+function relaysResult(written String) returns bool
+	let doc = try relayedResult(written) otherwise return false
+	return doc.rootKind() == JsonKind.jsonObject
+end 'relaysResult'
+
 test 'a spec child\'s result is relayed only where it is whole'
 	let whole = childAnswerOf("spec_search", arguments: "\{\"query\":\" \"\}")
-	try Expect.isTrue(relayedResult("{whole}\n").isSome(), message: whole)
+	try Expect.isTrue(relaysResult("{whole}\n"), message: whole)
 	for cut in ["", whole.sliceBytes(0, endPos: whole.byteLength() - 1).clone(), "\{\"root\":\"/p\",\"specs\":[]\}", "\{\"content\":[],\"structuredContent\":[],\"isError\":false\}"] 'cut'
-		try Expect.isFalse(relayedResult(cut).isSome(), message: cut)
+		try Expect.isFalse(relaysResult(cut), message: cut)
 	end 'cut'
 end 'a spec child\'s result is relayed only where it is whole'
 
@@ -304,7 +310,7 @@ test 'an update that its deadline stops answers the rows of what it replaced'
 	var listener = specregistry.scriptedListener()
 	var gate = specListener()
 	let registry = specregistry.Registry.at(specregistry.scriptedBase(listener), agent: "maxon/test")
-	let running = async specAnswerWithin(registry, tool: "spec_update", ask: SpecAsk.update(project.clone(), only: Option.none), deadlineMs: 1, late: async lateOnRelease(gate.port()))
+	let running = async specAnswerWithin(registry, tool: "spec_update", ask: SpecAsk.update(project.clone(), only: specregistry.UpdatedSpecs.every), deadlineMs: 1, late: async lateOnRelease(gate.port()))
 	var requests = specregistry.answerScript(listener, answers: answersUpToTheFirstReplaced(specTextOfVector("new")))
 	// The second spec is asked of once the first is replaced, and the call is late from then on.
 	var asked = specregistry.takeRequest(listener, into: requests)

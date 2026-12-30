@@ -56,22 +56,19 @@ end 'CallPlan'
 
 // argumentsProblem is what refuses a call's arguments, by name: each argument the tool does not declare, or whose value is
 // not of its kind, or a required one that is absent.
-function argumentsProblem(tool Tool, doc JsonDoc, arguments JsonNodeId) returns Option with String
-	if doc.get(arguments).kind != JsonKind.jsonObject then return Option.some("the arguments are not an object")
+function argumentsProblem(tool Tool, doc JsonDoc, arguments JsonNodeId) throws McpFault
+	if doc.get(arguments).kind != JsonKind.jsonObject then throw McpFault.refused("the arguments are not an object")
 	for name in doc.get(arguments).keys 'names'
-		let declared = declaredArgument(tool, name: name)
-		if not declared.isSome() then return Option.some("'{name}' is not an argument of {tool.name}")
-		let argument = try tool.arguments.get(declared.unwrap()) otherwise panic("argumentsProblem: the argument was just found")
-		let problem = valueProblem(argument, doc: doc, given: arguments)
-		if problem.isSome() then return problem
+		let declared = try declaredArgument(tool, name: name) otherwise throw McpFault.refused("'{name}' is not an argument of {tool.name}")
+		let argument = try tool.arguments.get(declared) otherwise panic("argumentsProblem: the argument was just found")
+		try valueProblem(argument, doc: doc, given: arguments)
 	end 'names'
 	for argument in tool.arguments 'required'
-		if argument.required and not doc.hasChild(arguments, key: argument.name) then return Option.some("{tool.name} needs the argument '{argument.name}'")
+		if argument.required and not doc.hasChild(arguments, key: argument.name) then throw McpFault.refused("{tool.name} needs the argument '{argument.name}'")
 	end 'required'
-	return Option.none
 end 'argumentsProblem'
 
-// callPlanOf is how a call of tool, whose arguments argumentsProblem found none in, runs, or the problem that refuses it.
+// callPlanOf is how a call of tool, whose arguments argumentsProblem accepted, runs, or the problem that refuses it.
 function callPlanOf(tool Tool, doc JsonDoc, arguments JsonNodeId) returns CallPlan
 	return match tool.kind 'kind'
 		child(command) gives planOf(tool, command: command, doc: doc, arguments: arguments)
@@ -183,14 +180,14 @@ function traitsOf(command ChildCommand) returns CommandTraits
 	end 'command'
 end 'traitsOf'
 
-function declaredArgument(tool Tool, name String) returns Option with Count
+function declaredArgument(tool Tool, name String) returns Count throws Miss
 	for at in 0 upto tool.arguments.count() 'arguments'
-		if tool.arguments.get(at).name == name then return Option.some(at)
+		if tool.arguments.get(at).name == name then return at
 	end 'arguments'
-	return Option.none
+	throw Miss.notFound
 end 'declaredArgument'
 
-function valueProblem(argument Argument, doc JsonDoc, given JsonNodeId) returns Option with String
+function valueProblem(argument Argument, doc JsonDoc, given JsonNodeId) throws McpFault
 	let value = try doc.getChild(given, key: argument.name) otherwise panic("valueProblem: a key of the object names no member")
 	let kind = doc.get(value).kind
 	let fits = match argument.kind 'kind'
@@ -198,7 +195,7 @@ function valueProblem(argument Argument, doc JsonDoc, given JsonNodeId) returns 
 		flag gives kind == JsonKind.jsonBool
 		textList gives kind == JsonKind.jsonArray and isTextList(doc, list: value)
 		seconds gives isWholeWithin(doc, given: given, name: argument.name, least: FewestTimeoutSeconds, most: MostTimeoutSeconds)
-		fractionalSeconds gives kind == JsonKind.jsonNumber and debugger.stopTimeoutMsOfSeconds(doc.get(value).numberValue).isSome()
+		fractionalSeconds gives kind == JsonKind.jsonNumber and debugger.isStopTimeoutSeconds(doc.get(value).numberValue)
 		lineCount gives isWholeWithin(doc, given: given, name: argument.name, least: 1, most: debugger.traceLinesKept as JsonInt)
 		threadId gives isWholeWithin(doc, given: given, name: argument.name, least: 1, most: MostWholeArgument)
 		frameNumber gives isWholeWithin(doc, given: given, name: argument.name, least: 0, most: MostWholeArgument)
@@ -208,18 +205,17 @@ function valueProblem(argument Argument, doc JsonDoc, given JsonNodeId) returns 
 		searchPage gives isWholeWithin(doc, given: given, name: argument.name, least: specregistry.firstSearchPage as JsonInt, most: specregistry.lastSearchPage as JsonInt)
 		symbolQuery gives kind == JsonKind.jsonString and not doc.get(value).stringValue.isEmpty()
 	end 'kind'
-	if fits and argument.kind == ArgumentKind.environment then return environmentProblem(argument, doc: doc, object: value)
-	if fits then return Option.none
-	return Option.some("'{argument.name}' is not {kindPhrase(argument.kind)}")
+	if not fits then throw McpFault.refused("'{argument.name}' is not {kindPhrase(argument.kind)}")
+	if argument.kind == ArgumentKind.environment then try environmentProblem(argument, doc: doc, object: value)
 end 'valueProblem'
 
 // environmentProblem is why the variables an object names cannot be set for the program, by the first name the debugger refuses.
-function environmentProblem(argument Argument, doc JsonDoc, object JsonNodeId) returns Option with String
+function environmentProblem(argument Argument, doc JsonDoc, object JsonNodeId) throws McpFault
 	for name in doc.get(object).keys 'names'
-		let refusal = debugger.additionRefusal(name, value: textOf(doc, given: object, name: name))
-		if refusal.isSome() then return Option.some("'{argument.name}': {refusal.unwrap()}")
+		try debugger.additionRefusal(name, value: textOf(doc, given: object, name: name)) otherwise (refusal) 'refused'
+			throw McpFault.refused("'{argument.name}': {refusal.message()}")
+		end 'refused'
 	end 'names'
-	return Option.none
 end 'environmentProblem'
 
 function kindPhrase(kind ArgumentKind) returns String
@@ -259,10 +255,8 @@ end 'isTextList'
 
 // isWholeWithin is whether the argument is a whole number from least to most.
 function isWholeWithin(doc JsonDoc, given JsonNodeId, name String, least JsonInt, most JsonInt) returns bool
-	return match consumes jsonrpc.wholeMember(doc, object: given, key: name) 'member'
-		some(whole) gives whole >= least and whole <= most
-		none gives false
-	end 'member'
+	let whole = try jsonrpc.wholeMember(doc, object: given, key: name) otherwise return false
+	return whole >= least and whole <= most
 end 'isWholeWithin'
 
 // wholeOf is the number of an argument that argumentsProblem held to be whole.
@@ -327,7 +321,7 @@ end 'optionsOf'
 // childArguments is the command line of the child `maxon <command>` that runs plan: subjectWord is the path it works on, where
 // the command is given one, scratchDir the call's scratch directory where it has one, and results the file `spec-test` writes
 // its results to. A debuggee's build is debugger.debuggeeBuild's alone.
-function childArguments(plan ChildPlan, subjectWord Option with String, scratchDir Option with FilePath, results Option with String) returns StringArray
+function childArguments(plan ChildPlan, subjectWord OmissibleText, scratchDir CallDir, results OmissibleText) returns StringArray
 	match plan.output 'debuggee'
 		debuggee(traced) then return debuggeeArguments(subjectWord, scratchDir: scratchDir, traced: traced)
 		chosen or
@@ -337,8 +331,8 @@ function childArguments(plan ChildPlan, subjectWord Option with String, scratchD
 	words.push(commandOf(plan.command))
 	if traitsOf(plan.command).printsReport then words.push(commandline.jsonFlag)
 	match subjectWord 'subject'
-		some(word) then words.push(word.clone())
-		none then break
+		given(word) then words.push(word.clone())
+		omitted then break
 	end 'subject'
 	match plan.output 'output'
 		scratch then words.push("{commandline.outputFlag}{dirOf(scratchDir).join(BuildOutputStem).path}")
@@ -346,8 +340,8 @@ function childArguments(plan ChildPlan, subjectWord Option with String, scratchD
 		debuggee then break
 	end 'output'
 	match results 'results'
-		some(path) then words.push("{commandline.saveResultsFlag}{path}")
-		none then break
+		given(path) then words.push("{commandline.saveResultsFlag}{path}")
+		omitted then break
 	end 'results'
 	match plan.output 'sidecar'
 		scratch then words.push(commandline.noDebugInfoFlag)
@@ -362,11 +356,8 @@ end 'childArguments'
 
 // debuggeeArguments is the command line of a build of the program a debug session runs, which the debugger words alone: the
 // executable lands in the call's scratch directory.
-function debuggeeArguments(subjectWord Option with String, scratchDir Option with FilePath, traced bool) returns StringArray
-	let subject = match subjectWord 'subject'
-		some(word) gives word.clone()
-		none gives panic("debuggeeArguments: a build of a program to debug names its subject")
-	end 'subject'
+function debuggeeArguments(subjectWord OmissibleText, scratchDir CallDir, traced bool) returns StringArray
+	let subject = try subjectWord.text() otherwise panic("debuggeeArguments: a build of a program to debug names its subject")
 	return debugger.debuggeeBuild(subject, outputDir: "{dirOf(scratchDir).path}", traced: traced).arguments.clone()
 end 'debuggeeArguments'
 

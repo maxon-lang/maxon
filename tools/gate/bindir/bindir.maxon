@@ -172,14 +172,14 @@ function wellFormed(pattern String) returns bool
 	return true
 end 'wellFormed'
 
-// ownerOf is the owner of an entry of bin/ by its name, none when no tool owns it.
-function ownerOf(name String) returns Option with Owner
+// ownerOf is the owner of an entry of bin/ by its name.
+function ownerOf(name String) returns Owner throws Miss
 	for o in owners() 'owners'
 		for pattern in o.names 'names'
-			if matches(pattern, name: name) then return Option.some(o.clone())
+			if matches(pattern, name: name) then return o.clone()
 		end 'names'
 	end 'owners'
-	return Option.none
+	throw Miss.notFound
 end 'ownerOf'
 
 // Verdict is what the clean of bin/ does with an entry that no step is told to use.
@@ -190,27 +190,25 @@ end 'Verdict'
 
 // verdictOf is what the clean does with an entry of bin/ by its name.
 function verdictOf(name String) returns Verdict
-	return match ownerOf(name) 'owner'
-		some(o) gives match o.life 'life'
-			keptByOwner gives Verdict.kept
-			perStep gives Verdict.removed("left over from an earlier run ({o.writer})")
-		end 'life'
-		none gives Verdict.removed("no tool of the repository writes a file of that name, so it is scratch (tools/gate/bindir lists the names that are owned)")
-	end 'owner'
+	let o = try ownerOf(name) otherwise return Verdict.removed("no tool of the repository writes a file of that name, so it is scratch (tools/gate/bindir lists the names that are owned)")
+	return match o.life 'life'
+		keptByOwner gives Verdict.kept
+		perStep gives Verdict.removed("left over from an earlier run ({o.writer})")
+	end 'life'
 end 'verdictOf'
 
-// entryOf is the name of the entry of dir that the path is or is inside, none when it is outside dir or dir itself. A path is absolute or
+// entryOf is the name of the entry of dir that the path is or is inside. A path is absolute or
 // from the repository's root.
-function entryOf(root String, dir String, path String) returns Option with String
-	let base = try sys.absolutePath(root, path: dir) otherwise return Option.none
-	let target = try sys.absolutePath(root, path: path) otherwise return Option.none
-	var entry = try target.relativeTo(base) otherwise return Option.none
+function entryOf(root String, dir String, path String) returns String throws Miss
+	let base = try sys.absolutePath(root, path: dir) otherwise throw Miss.notFound
+	let target = try sys.absolutePath(root, path: path) otherwise throw Miss.notFound
+	var entry = try target.relativeTo(base) otherwise throw Miss.notFound
 	while true 'ascend'
 		entry = try entry.parent() otherwise break 'ascend'
 	end 'ascend'
 	let first = entry.filename()
-	if first == "" or first == ".." then return Option.none
-	return Option.some(first)
+	if first == "" or first == ".." then throw Miss.notFound
+	return first
 end 'entryOf'
 
 // cleanBin removes from dir, absolute or from the repository's root, what no running step needs: the entries that no tool owns and the outputs of steps that did not end,
@@ -227,10 +225,8 @@ export function cleanBin(root String, dir String, keep StringArray)
 	end 'unlisted'
 	var kept = StringArray.create(0)
 	for p in keep 'keep'
-		match entryOf(root, dir: dir, path: p) 'entry'
-			some(name) then kept.push(name.clone())
-			none then continue 'keep'
-		end 'entry'
+		let name = try entryOf(root, dir: dir, path: p) otherwise continue 'keep'
+		kept.push(name)
 	end 'keep'
 	var names = StringArray.create(0)
 	for entry in listed 'entries'
@@ -266,9 +262,8 @@ let converterCompilerVariable = "MAXON_COMPILER"
 export function keeps(command String, args StringArray) returns StringArray
 	var all = StringArray.create(0)
 	if command == "suites" 'suites'
-		match suitesCompiler(args) 'compiler'
-			some(compiler) then all.push(compiler.clone())
-			none then break
+		if let compiler = try suitesCompiler(args) 'compiler'
+			all.push(compiler)
 		end 'compiler'
 	end 'suites'
 	for name in [converterCompilerVariable, selftouch.cacheVariable] 'variables'
@@ -278,10 +273,10 @@ export function keeps(command String, args StringArray) returns StringArray
 	return all
 end 'keeps'
 
-// suitesCompiler is the compiler that the arguments of gate suites name, its first argument that is no flag, or none.
-function suitesCompiler(args StringArray) returns Option with String
+// suitesCompiler is the compiler that the arguments of gate suites name, its first argument that is no flag.
+function suitesCompiler(args StringArray) returns String throws Miss
 	for a in args 'args'
-		if not a.startsWith("--") then return Option.some(a.clone())
+		if not a.startsWith("--") then return a.clone()
 	end 'args'
-	return Option.none
+	throw Miss.notFound
 end 'suitesCompiler'

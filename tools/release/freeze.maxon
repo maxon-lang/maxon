@@ -25,7 +25,7 @@ let nanosPerUnixSecond = 1000000000
 union FreezeRequest
 	help
 	refused(message String)
-	freeze(date Option with String)
+	freeze(date SuppliedText)
 end 'FreezeRequest'
 
 function freezeSeedUsage() returns StringArray
@@ -43,12 +43,12 @@ function isSeedDate(text String) returns bool
 end 'isSeedDate'
 
 function freezeRequest(args StringArray) returns FreezeRequest
-	var date = Option.none as Option with String
+	var date = SuppliedText.omitted
 	for arg in args 'arguments'
 		if isHelpFlag(arg) then return FreezeRequest.help
 		let given = try arg.cutPrefix(seedDateFlag) otherwise return FreezeRequest.refused(unknownWordMessage(arg))
 		if not isSeedDate(given) then return FreezeRequest.refused(unknownWordMessage(arg))
-		date = Option.some(given.clone())
+		date = SuppliedText.given(given.clone())
 	end 'arguments'
 	return FreezeRequest.freeze(date)
 end 'freezeRequest'
@@ -69,10 +69,10 @@ function runFreezeSeed(args StringArray, root String, host ReleaseHost, mutates 
 	end 'request'
 end 'runFreezeSeed'
 
-function seedDate(given Option with String, now UnixSeconds) returns String
+function seedDate(given SuppliedText, now UnixSeconds) returns String
 	match given 'date'
-		some(named) then return named.clone()
-		none then return utcDay(now)
+		given(named) then return named.clone()
+		omitted then return utcDay(now)
 	end 'date'
 end 'seedDate'
 
@@ -98,16 +98,15 @@ function freezeSeed(root String, date String, host ReleaseHost, mutates processe
 	try removeDirectory(try atRoot(root, name: seedDistDirectory))
 	try makeDirectory(try atRoot(root, name: seedDistDirectory))
 	var archives = StringArray.create(0)
-	var hostAnswer = Option.none as Option with String
+	var hostAnswer = SuppliedText.omitted
 	for target in targets 'targets'
-		let answer = try freezeTarget(root, target: target, tag: tag, asksVersion: target.name == hostTarget.name, host: host, processes: processes, terminal: terminal)
-		if answer.isSome() then hostAnswer = answer.clone()
+		try freezeTarget(root, target: target, tag: tag, asksVersion: target.name == hostTarget.name, host: host, processes: processes, terminal: terminal, hostAnswer: hostAnswer)
 		archives.push(target.archiveName(tag))
 	end 'targets'
 	var version as String
 	match hostAnswer 'answered'
-		some(said) then version = said.clone()
-		none then panic("freezeSeed: the host is one of the targets")
+		given(said) then version = said.clone()
+		omitted then panic("freezeSeed: the host is one of the targets")
 	end 'answered'
 	let checksums = try writeChecksums(try atRoot(root, name: seedDistDirectory), names: archives)
 	try writeFile(try atRoot(root, name: seedNotesFile), text: seedNotes(commit, version: version))
@@ -118,22 +117,21 @@ function freezeSeed(root String, date String, host ReleaseHost, mutates processe
 	end 'checksums'
 end 'freezeSeed'
 
-// freezeTarget builds and packs the seed of one target, and gives what its compiler answers to `version` where it is asked.
-function freezeTarget(root String, target ReleaseTarget, tag String, asksVersion bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns Option with String throws Refusal where P implements ProcessDoor, T implements Terminal
+// freezeTarget builds and packs the seed of one target, and sets `hostAnswer` to what its compiler answers to `version` where
+// it is asked.
+function freezeTarget(root String, target ReleaseTarget, tag String, asksVersion bool, host ReleaseHost, mutates processes P, mutates terminal T, mutates hostAnswer SuppliedText) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	let output = try CrossOutput.fresh(root, beside: seedDistDirectory, target: target)
 	let log = "{seedWorkDirectory}/build-{target.name}.log"
 	terminal.say("release: building {target.name} (log: {log})")
 	let arguments = try selfArguments(root, output: output.compiler, target: target, host: host, processes: processes, terminal: terminal)
 	try crossBuild(root, arguments: arguments, output: output.compiler, report: BuildReport.logged(log), target: target, host: host, processes: processes, terminal: terminal)
 	try stageArchive(root, directory: seedDistDirectory, kind: ArchiveKind.seed, target: target, version: tag, compiler: output.compiler, host: host, processes: processes, terminal: terminal)
-	var answer = Option.none as Option with String
 	if asksVersion 'native'
 		let program = try atRoot(root, name: output.compiler)
 		let said = try requiredRun(ProcessRequest.of(program.path, arguments: ["version"], directory: root), processes: processes, terminal: terminal)
-		answer = Option.some(said.stdout.trim().clone())
+		hostAnswer = SuppliedText.given(said.stdout.trim().clone())
 	end 'native'
 	try removeDirectory(try atRoot(root, name: output.directory))
-	return answer
 end 'freezeTarget'
 
 function compilerSources() returns StringArray
@@ -155,10 +153,7 @@ function requireCompilerNewerThanSources(root String, host ReleaseHost) throws R
 	let compiler = host.compilerProgram()
 	let built = try modifiedNanos(try atRoot(root, name: compiler))
 	for directory in compilerSources() 'directories'
-		match consumes try sourceNewerThan(try atRoot(root, name: directory), since: built) 'found'
-			some(source) then throw Refusal.because("release: {source.path} is newer than {compiler} — remove the compiler and run gate build")
-			none then break
-		end 'found'
+		try requireOlderSources(try atRoot(root, name: directory), since: built, compiler: compiler)
 	end 'directories'
 end 'requireCompilerNewerThanSources'
 
@@ -167,22 +162,18 @@ function modifiedNanos(path FilePath) returns UnixNanos throws Refusal
 	return try info.modifiedTime.unixNanos() otherwise panic("modifiedNanos: the time of {path.path} is past the clock")
 end 'modifiedNanos'
 
-// The first source below the directory that was written after `since`, none where there is none.
-function sourceNewerThan(directory FilePath, since UnixNanos) returns Option with FilePath throws Refusal
+function requireOlderSources(directory FilePath, since UnixNanos, compiler String) throws Refusal
 	for entry in try entriesOf(directory) 'entries'
 		let mode = try File.linkMode(entry) otherwise throw Refusal.because(cannotReadMessage(entry.path))
 		if mode.kind == FileKind.directory 'below'
 			if entry.filename() == buildCacheDirectory then continue 'entries'
-			match consumes try sourceNewerThan(entry, since: since) 'found'
-				some(source) then return Option.some(source)
-				none then continue 'entries'
-			end 'found'
+			try requireOlderSources(entry, since: since, compiler: compiler)
+			continue 'entries'
 		end 'below'
 		if mode.kind != FileKind.regular or entry.filename().endsWith(proseSuffix) then continue 'entries'
-		if (try modifiedNanos(entry)) > since then return Option.some(entry.clone())
+		if (try modifiedNanos(entry)) > since then throw Refusal.because("release: {entry.path} is newer than {compiler} — remove the compiler and run gate build")
 	end 'entries'
-	return Option.none
-end 'sourceNewerThan'
+end 'requireOlderSources'
 
 function seedNotes(commit String, version String) returns String
 	var lines = ["Frozen bootstrap seed, not a release. Built from commit {commit} by `release freeze-seed`.", ""]

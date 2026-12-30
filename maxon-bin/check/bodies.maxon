@@ -105,10 +105,11 @@ function checkMethodBodies(mutates c Checker, p ast.Project, mutates ms ast.Modu
 end 'checkMethodBodies'
 
 function checkIfDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, isDeclared BoolIntMap, mutates errs diag.ErrorList)
-	match consumes ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
-		some(fid) then checkWhenDeclared(c, p: p, ms: ms, f: f, fid: fid, isDeclared: isDeclared, errs: errs)
-		none then refusedBefore(c, what: "the function '{f.name}' of module {c.modID} has no entry")
-	end 'entry'
+	if let fid = try ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
+		checkWhenDeclared(c, p: p, ms: ms, f: f, fid: fid, isDeclared: isDeclared, errs: errs)
+	end 'entry' else 'none'
+		refusedBefore(c, what: "the function '{f.name}' of module {c.modID} has no entry")
+	end 'none'
 end 'checkIfDeclared'
 
 // bodyUnread is whether a syntax error refused the body of the function f, or of the generic function that it is an instance
@@ -253,7 +254,7 @@ function checkParamDefaults(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		if defaultExpr == 0 then continue 'each'
 		let paramTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(i)
 		enterContext(c, p: p, ms: ms, code: CheckedCode.value("{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fid)}.{f.params.get(i).name}"), owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: true)
-		holdBounds(c, p: p, ms: ms, f: fid, scope: Option.none)
+		holdBounds(c, p: p, ms: ms, f: fid, scope: ScopeGuard.unguarded)
 		let location = ast.callerLocationOf(ms.tree(), e: defaultExpr)
 		if location != ast.CallerLocation.none 'callerLocation'
 			checkCallerLocationDefault(c, p: p, ms: ms, e: defaultExpr, location: location, paramTy: paramTy, errs: errs)
@@ -344,9 +345,8 @@ function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if failed or c.typing.unsoundBodies.has(fid as Count) 'unproven'
 		assumeLender(c, p: p, ms: ms, fid: fid)
 	end 'unproven' else 'proven'
-		match consumes lendsInSelf(c, p: p, ms: ms, f: f, fid: fid) 'lender'
-			some(values) then c.pendingLenders.push(PendingLender.make(fid, values: values))
-			none then break
+		if let values = try lendsInSelf(c, p: p, ms: ms, f: f, fid: fid) 'lender'
+			c.pendingLenders.push(PendingLender.make(fid, values: values))
 		end 'lender'
 	end 'proven'
 	if c.halted 'halted'
@@ -434,8 +434,8 @@ function assumeLender(mutates c Checker, p ast.Project, ms ast.ModuleState, fid 
 end 'assumeLender'
 
 // lendsInSelf is, for f, a method that may lend by address (mayLendInSelf) and at every return gives a place that lies in
-// self and may be written as the declared result (writableAs), the methods that each of those places is lent through, and none
-// for any other function. Such a place is a field of self at any depth, or what a call gives of such a place where the call
+// self and may be written as the declared result (writableAs), the methods that each of those places is lent through. It
+// misses for any other function. Such a place is a field of self at any depth, or what a call gives of such a place where the call
 // lends by address (ast.lendsByAddress), and a cast that re-brands one is the place (ast.rebrandsPlace). So f lends by address
 // where every one of the methods does (decideLenders), and then lends with the access its caller has to the receiver, at the
 // place's address. An element of a collection (a byte of a byte array
@@ -443,24 +443,24 @@ end 'assumeLender'
 // the result, whose address a reader would read and a writer write as that result, keep lending the value, which a return
 // converts. A conformance changes nothing, wherever it is declared: the method's module cannot see every one, and a table
 // gives the requirement's form itself (ir.witnessTable).
-function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns Option with LentThrough
-	if not mayLendInSelf(p, ms: ms, fid: fid) then return Option.none
+function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns LentThrough throws ast.Miss
+	if not mayLendInSelf(p, ms: ms, fid: fid) then throw ast.Miss.notFound
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy
 	var values = LentThrough.create(0)
 	for n in (f.id as Count) upto (f.closer as Count) 'nodes'
 		let id = n as ast.NodeID
 		if ms.tree().kindOf(id) != ast.NodeKind.returnStmt then continue 'nodes'
 		let value = ast.returnStmtValue(ms.tree(), id: id)
-		if value == 0 then return Option.none
+		if value == 0 then throw ast.Miss.notFound
 		for given in ast.returnedValues(ms.tree(), typing: c.typing, e: value) 'values'
 			var calls = ast.FuncIDList.create(0)
-			if not placeInSelf(c, p: p, ms: ms, e: given.value, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: calls) then return Option.none
-			if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: given.typed), want: declared, targetReads: c.reads) then return Option.none
+			if not placeInSelf(c, p: p, ms: ms, e: given.value, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: calls) then throw ast.Miss.notFound
+			if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: given.typed), want: declared, targetReads: c.reads) then throw ast.Miss.notFound
 			values.push(calls)
 		end 'values'
 	end 'nodes'
-	if values.isEmpty() then return Option.none
-	return Option.some(values)
+	if values.isEmpty() then throw ast.Miss.notFound
+	return values
 end 'lendsInSelf'
 
 // decideLenders records the methods of the module that lend by address (CallFacts.lendsPlace): the most of the pending
@@ -479,7 +479,7 @@ function decideLenders(mutates c Checker, p ast.Project, ms ast.ModuleState)
 		before = lending.count()
 		for lender in pending 'lenders'
 			for calls in lender.values 'values'
-				if not everyOneLends(c, p: p, ms: ms, methods: calls, lending: lending) then _ = lending.remove(lender.fn as Count)
+				if not everyOneLends(c, p: p, ms: ms, methods: calls, lending: lending) then try lending.remove(lender.fn as Count) otherwise ignore
 			end 'values'
 		end 'lenders'
 		lending = placedLenders(c, p: p, ms: ms, pending: pending, lending: lending)
@@ -554,7 +554,7 @@ function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 		if k == ast.NodeKind.nameExpr 'name'
 			if not c.typing.names.has(at as Count) or nameInfoOf(c.typing, node: at).kind != ast.NameKind.nameSelfField then return false
 			fields.push(PathStep.fieldOf(owner, field: nameInfoOf(c.typing, node: at).fieldIndex))
-			return not firstLetField(p, ms: ms, steps: fields).isSome()
+			return not crossesLetField(p, ms: ms, steps: fields)
 		end 'name'
 		if k == ast.NodeKind.memberExpr 'member'
 			if not c.typing.members.has(at as Count) then return false
@@ -564,7 +564,7 @@ function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID,
 			at = ast.throughPlace(ms.tree(), typing: c.typing, e: ast.memberExprObj(ms.tree(), id: at))
 			steps = try steps + 1 otherwise steps
 		end 'member' else if k == ast.NodeKind.selfExpr 'self'
-			return steps > 0 and not firstLetField(p, ms: ms, steps: fields).isSome()
+			return steps > 0 and not crossesLetField(p, ms: ms, steps: fields)
 		end 'self' else if k == ast.NodeKind.callExpr and c.typing.calls.has(at as Count) 'call'
 			let info = (try c.typing.calls.get(at as Count) otherwise panic("table: no value was recorded for the key"))
 			if info.kind == ast.CallKind.callBound then return false

@@ -125,7 +125,7 @@
 		var child as ProgramChild
 		// copy is the attachable copy the program runs from, deleted at the session's end and when the program is let go; scratches,
 		// the process's registry, holds it until then.
-		var copy as Option with FilePath
+		var copy as HeldCopy
 		var scratches as scratch.Registry.handle
 		var guards as StackGuards
 		var unheld as StopSites
@@ -136,7 +136,7 @@
 		// launch starts the launch's executable as an attached child (attachedChild) and claims its exceptions, before it has run an
 		// instruction. The guards are what it tells a stack overflow by and finds a thread's
 		// context by.
-		static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes guards StackGuards, hold StopHoldAsk, scratches scratch.Registry.handle) returns MacosLaunch
+		static function launch(program ProgramLaunch, output ProgramOutput, consumes ring SessionRing, consumes guards StackGuards, hold StopHoldAsk, scratches scratch.Registry.handle) returns MacosLaunch
 			var attached as AttachedChild
 			match consumes attachedChild(program, output: output, ring: ring, scratches: scratches) 'start'
 				started(taken) then attached = taken
@@ -145,7 +145,7 @@
 			try attached.task.claimExceptions() otherwise (e) 'claim'
 				return MacosLaunch.refused(attached.refusedLaunch(taskRefusal(e), scratches: scratches))
 			end 'claim'
-			var host = MacosHost{task: attached.task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), unanswered: ReportedExceptions.create(0), queued: MachExceptions.create(0), suspended: true, closed: false, sawLoader: false, pausing: false, child: attached.child, copy: Option.some(attached.copy), scratches: scratches.clone(), guards: guards, unheld: stopSitesOf(hold), signalOwed: hold == StopHoldAsk.signal}
+			var host = MacosHost{task: attached.task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), unanswered: ReportedExceptions.create(0), queued: MachExceptions.create(0), suspended: true, closed: false, sawLoader: false, pausing: false, child: attached.child, copy: HeldCopy.held(attached.copy), scratches: scratches.clone(), guards: guards, unheld: stopSitesOf(hold), signalOwed: hold == StopHoldAsk.signal}
 			host.learnThreads()
 			if not host.readEntry() 'unread'
 				return abandonedLaunch(host, reason: "the program's image cannot be read at its entry")
@@ -157,13 +157,10 @@
 		// and the word at its stack pointer is the image's mach_header, which no other place gives before the loader has run.
 		function readEntry(mutates self) returns bool
 			if threads.count() != 1 then return false
-			let registers = self.registers(threads.get(0).id)
-			if not registers.isSome() then return false
-			let header = self.readWord(registers.clone().unwrap().stackPointer())
-			if not header.isSome() then return false
-			loadedAt = header.unwrap()
+			let registers = try self.registers(threads.get(0).id) otherwise return false
+			loadedAt = try self.readWord(registers.clone().stackPointer()) otherwise return false
 			entryThread = threads.get(0).id
-			entry = registers.unwrap().pc
+			entry = registers.pc
 			return true
 		end 'readEntry'
 
@@ -174,15 +171,14 @@
 			var found = MacThreads.create(0)
 			while listed.count() > 0 'listed'
 				let thread = listed.remove(0)
-				match consumes task.identity(thread) 'identity'
-					some(i) then found.push(MacThread.make(i.threadId as Count, thread: thread))
-					none then continue 'listed'
-				end 'identity'
+				let identity = try self.identityOf(thread) otherwise continue 'listed'
+				found.push(MacThread.make(identity.threadId as Count, thread: thread))
 			end 'listed'
 			var known = MacThreads.create(0)
 			for t in threads 'known'
-				let at = indexOfThread(found, id: t.id)
-				if at.isSome() then known.push(try found.remove(at.unwrap()) otherwise panic("debugger: a thread past the list"))
+				if let at = try indexOfThread(found, id: t.id) 'at'
+					known.push(try found.remove(at) otherwise panic("debugger: a thread past the list"))
+				end 'at'
 			end 'known'
 			while found.count() > 0 'new'
 				known.push(found.remove(0))
@@ -205,24 +201,24 @@
 			return child.ended
 		end 'ended'
 
-		function unended() returns Option with String
+		function unended() returns toolchild.EndedTree
 			return child.unended.clone()
 		end 'unended'
 
-		function programEnd() returns Option with ProgramEnd
-			return child.programEnd.clone()
+		function programEnd() returns ProgramEnd throws Miss
+			return try child.treeAtExit.programEnd()
 		end 'programEnd'
 
 		function takeOutput(mutates self) returns StringArray
 			return child.takeOutput()
 		end 'takeOutput'
 
-		function outputFailure() returns Option with String
-			return child.outputFailure()
-		end 'outputFailure'
+		function requireOutput() throws DebugFault
+			try child.requireOutput()
+		end 'requireOutput'
 
-		function traceAnswer(mutates self, count Count) returns Option with DebugReply
-			return child.traceAnswer(count)
+		function traceAnswer(mutates self, count Count) returns DebugReply throws Miss
+			return try child.traceAnswer(count)
 		end 'traceAnswer'
 
 		function threadList() returns project.CountList
@@ -233,28 +229,49 @@
 			return ids
 		end 'threadList'
 
-		function threadBase(id Count) returns Option with Count
+		function threadBase(id Count) returns Count throws Miss
 			for t in threads 'threads'
 				if t.id == id 'found'
-					let identity = task.identity(t.thread)
-					if not identity.isSome() or identity.clone().unwrap().threadHandle == 0 then return Option.none
-					return Option.some(identity.unwrap().threadHandle as Count)
+					let identity = try self.identityOf(t.thread)
+					if identity.threadHandle == 0 then throw Miss.notFound
+					return identity.threadHandle as Count
 				end 'found'
 			end 'threads'
-			return Option.none
+			throw Miss.notFound
 		end 'threadBase'
+
+		// identityOf is what the kernel says of the thread, not found where it has ended.
+		function identityOf(thread MachThread) returns MachThreadIdentity throws Miss
+			#if bootstrap(true)
+				let identity = task.identity(thread)
+				if not identity.isSome() then throw Miss.notFound
+				return identity.unwrap()
+			#else
+				return try task.identity(thread) otherwise throw Miss.notFound
+			#endif
+		end 'identityOf'
+
+		// received is an exception that comes within budgetMs.
+		function received(budgetMs DebuggeeWaitMs) returns MachException throws Miss
+			#if bootstrap(true)
+				let raised = task.receive(budgetMs)
+				if not raised.isSome() then throw Miss.notFound
+				return raised.unwrap()
+			#else
+				return try task.receive(budgetMs) otherwise throw Miss.notFound
+			#endif
+		end 'received'
 
 		// inSystemCall is false: a macOS program calls the system through libSystem, whose code is outside the image.
 		function inSystemCall(thread Count) returns bool
 			return false
 		end 'inSystemCall'
 
-		function readSystem(address Count, count Count) returns Option with ByteArray
+		function readSystem(address Count, count Count) returns ByteArray throws Miss
 			let from = address as DebuggeeAddress
-			let length = try count as DebuggeeByteCount otherwise return Option.none
-			let program = try self.held() otherwise return Option.none
-			let bytes = try program.readMemory(from, count: length) otherwise return Option.none
-			return Option.some(bytes)
+			let length = try count as DebuggeeByteCount otherwise throw Miss.notFound
+			let program = try self.held() otherwise throw Miss.notFound
+			return try program.readMemory(from, count: length) otherwise throw Miss.notFound
 		end 'readSystem'
 
 		// writeMemory writes over the program's code, a trap or its put-back bytes, or its data, a green thread's hold.
@@ -266,18 +283,15 @@
 		end 'writeMemory'
 
 		// registers are the registers of a thread, or none.
-		function registers(thread Count) returns Option with RegisterFile
-			let general = self.stateOf(thread, flavor: MachStateFlavor.general)
-			let vector = self.stateOf(thread, flavor: MachStateFlavor.vector)
-			if not general.isSome() or not vector.isSome() then return Option.none
-			return Option.some(registersOfState(general.unwrap(), vector: vector.unwrap()))
+		function registers(thread Count) returns RegisterFile throws Miss
+			let general = try self.stateOf(thread, flavor: MachStateFlavor.general)
+			let vector = try self.stateOf(thread, flavor: MachStateFlavor.vector)
+			return registersOfState(general, vector: vector)
 		end 'registers'
 
 		// setProgramCounter puts a thread's pc at an address.
 		function setProgramCounter(thread Count, address Count) returns bool
-			let read = self.stateOf(thread, flavor: MachStateFlavor.general)
-			if not read.isSome() then return false
-			var general = read.unwrap()
+			var general = try self.stateOf(thread, flavor: MachStateFlavor.general) otherwise return false
 			try general.set(statePc, value: registerWordOf(address)) otherwise panic("debugger: a thread state without its pc")
 			for t in threads 'threads'
 				if t.id == thread 'found'
@@ -289,11 +303,11 @@
 		end 'setProgramCounter'
 
 		// stateOf is a thread's registers of a flavor, none for a thread the host does not know or that has ended.
-		function stateOf(thread Count, flavor MachStateFlavor) returns Option with MachRegisterWords
+		function stateOf(thread Count, flavor MachStateFlavor) returns MachRegisterWords throws Miss
 			for t in threads 'threads'
-				if t.id == thread then return Option.some(try task.state(t.thread, flavor: flavor) otherwise return Option.none)
+				if t.id == thread then return try task.state(t.thread, flavor: flavor) otherwise throw Miss.notFound
 			end 'threads'
-			return Option.none
+			throw Miss.notFound
 		end 'stateOf'
 
 		// setTrapFlag arms or disarms a thread's single step (mdscr_el1.SS), which stays armed until disarmed: the host disarms it
@@ -311,13 +325,9 @@
 		// holdThreads suspends every thread but the one it spares, as a step of that one or a detach of the program needs, apart
 		// from the task's hold; letHeldGo resumes them. The task's table of held threads is the one record of which are held: it
 		// lets each go at most once, and lets go at its close or drop any that ended or were left held.
-		function holdThreads(mutates self, spared Option with Count)
+		function holdThreads(mutates self, hold ThreadHold)
 			for t in threads 'threads'
-				let kept = match spared 'spared'
-					some(s) gives t.id == s
-					none gives false
-				end 'spared'
-				if not kept then _ = task.suspendThread(t.thread)
+				if not hold.spares(t.id) then _ = task.suspendThread(t.thread)
 			end 'threads'
 		end 'holdThreads'
 
@@ -365,8 +375,9 @@
 				end 'stands'
 			end 'paused'
 			while queued.count() > 0 'kept'
-				let kept = self.reported(queued.remove(0))
-				if kept.isSome() then return kept.unwrap()
+				if let told = try self.reported(queued.remove(0)) 'told'
+					return told
+				end 'told'
 			end 'kept'
 			self.runOn()
 			let event = self.looked() if ask.isLook() else self.awaited(line, ask: ask)
@@ -387,8 +398,9 @@
 		function looked(mutates self) returns HostEvent
 			if not closed 'open'
 				child.waits.giveUp(WakeSource.event)
-				let stop = self.raisedNow()
-				if stop.isSome() then return stop.unwrap()
+				if let stop = try self.raisedNow() 'stopped'
+					return stop
+				end 'stopped'
 			end 'open'
 			return child.exitedBy()
 		end 'looked'
@@ -402,28 +414,36 @@
 				child.parkExit()
 				let came = child.next(line, ask: ask, started: started, capped: true)
 				if came.contains(WakeSource.event) 'raised'
-					let stop = self.raisedNow()
-					if stop.isSome() then return stop.unwrap()
+					if let stop = try self.raisedNow() 'stopped'
+						return stop
+					end 'stopped'
 				end 'raised'
-				let settled = child.settled(came, line: line, ask: ask)
-				if settled.isSome() then return settled.unwrap()
+				if let settled = try child.settled(came, line: line, ask: ask) 'settled'
+					return settled
+				end 'settled'
 			end 'sources'
 			return HostEvent.woken
 		end 'awaited'
 
 		// raisedNow is the stop at an exception that has come, none where none has, or where the threads that raised those that have are
 		// gone, when the program runs on.
-		function raisedNow(mutates self) returns Option with HostEvent
-			let raised = task.receive(0)
-			child.waits.took(raised.isSome())
-			if not raised.isSome() then return Option.none
+		function raisedNow(mutates self) returns HostEvent throws Miss
+			let raised = try self.received(0) otherwise 'none'
+				child.waits.took(false)
+				throw Miss.notFound
+			end 'none'
+			child.waits.took(true)
 			self.suspendedWithRaised()
-			var stop = self.reported(raised.unwrap())
-			while not stop.isSome() and queued.count() > 0 'behind'
-				stop = self.reported(queued.remove(0))
+			if let stop = try self.reported(raised) 'first'
+				return stop
+			end 'first'
+			while queued.count() > 0 'behind'
+				if let stop = try self.reported(queued.remove(0)) 'next'
+					return stop
+				end 'next'
 			end 'behind'
-			if not stop.isSome() then self.runOn()
-			return stop
+			self.runOn()
+			throw Miss.notFound
 		end 'raisedNow'
 
 		// rest hears the program's end alone: a suspended task raises nothing.
@@ -457,37 +477,35 @@
 			_ = task.suspend()
 			suspended = true
 			while true 'drain'
-				let behind = task.receive(0)
-				if not behind.isSome() then break 'drain'
-				queued.push(behind.unwrap())
+				let behind = try self.received(0) otherwise break 'drain'
+				queued.push(behind)
 			end 'drain'
 			self.learnThreads()
 		end 'suspendedWithRaised'
 
 		// reported is what an exception is to the engine, which stays unanswered until the program next runs. It is none, and answered as
 		// handled, where its thread is gone, which the end of the program takes from under an exception.
-		function reported(mutates self, consumes raised MachException) returns Option with HostEvent
-			let identity = task.identity(raised.thread)
-			let read = self.registers(identity.clone().unwrap().threadId as Count) if identity.isSome() else Option.none as Option with RegisterFile
-			if not read.isSome() 'gone'
-				_ = task.reply(raised, handled: true)
-				return Option.none
-			end 'gone'
-			let id = identity.unwrap().threadId as Count
-			let registers = read.unwrap()
-			let kind = raised.kind
-			let code = countOf(raised.code)
-			let subcode = countOf(raised.subcode)
-			let pc = registers.pc
-			return Option.some(match kind 'kind'
-				breakpoint gives self.reportedBreakpoint(raised, id: id, subcode: subcode, pc: pc)
-				badAccess gives self.reportedFault(raised, id: id, kind: self.badAccessOf(id, address: subcode, stackPointer: registers.stackPointer()), pc: pc)
-				// arm64 has no integer divide fault: the kernel gives an arithmetic exception's SIGFPE a floating-point si_code, which
-				// the program's own handler reads as a division by zero, as it reads every SIGFPE but FPE_INTOVF.
-				arithmetic gives self.reportedFault(raised, id: id, kind: FaultClass.named(target.Fault.divideByZero), pc: pc)
-				badInstruction gives self.reportedFault(raised, id: id, kind: thrownClassOf(kind, signal: Option.some(target.macosSigill)), pc: pc)
-				software gives self.reportedFault(raised, id: id, kind: thrownClassOf(kind, signal: softwareSignalOf(code, subcode: subcode)), pc: pc)
-			end 'kind')
+		function reported(mutates self, consumes raised MachException) returns HostEvent throws Miss
+			if let identity = try self.identityOf(raised.thread) 'known'
+				let id = identity.threadId as Count
+				if let registers = try self.registers(id) 'stands'
+					let kind = raised.kind
+					let code = countOf(raised.code)
+					let subcode = countOf(raised.subcode)
+					let pc = registers.pc
+					return match kind 'kind'
+						breakpoint gives self.reportedBreakpoint(raised, id: id, subcode: subcode, pc: pc)
+						badAccess gives self.reportedFault(raised, id: id, kind: self.badAccessOf(id, address: subcode, stackPointer: registers.stackPointer()), pc: pc)
+						// arm64 has no integer divide fault: the kernel gives an arithmetic exception's SIGFPE a floating-point si_code, which
+						// the program's own handler reads as a division by zero, as it reads every SIGFPE but FPE_INTOVF.
+						arithmetic gives self.reportedFault(raised, id: id, kind: FaultClass.named(target.Fault.divideByZero), pc: pc)
+						badInstruction gives self.reportedFault(raised, id: id, kind: thrownClassOf(kind, signal: target.macosSigill), pc: pc)
+						software gives self.reportedFault(raised, id: id, kind: softwareClassOf(kind, code: code, subcode: subcode), pc: pc)
+					end 'kind'
+				end 'stands'
+			end 'known'
+			_ = task.reply(raised, handled: true)
+			throw Miss.notFound
 		end 'reported'
 
 		function reportedBreakpoint(mutates self, consumes raised MachException, id Count, subcode Count, pc Count) returns HostEvent
@@ -509,12 +527,9 @@
 		// has taken, or a program that takes no signal: the next wait hears of its end.
 		function heldAtStop(mutates self, id Count, stepped bool)
 			let site = self.siteOf(stepped)
-			let at = indexOfSite(unheld, site: site)
-			if not at.isSome() then return
-			_ = try unheld.remove(at.unwrap()) otherwise panic("debugger: a site the hold has yet to hold past its list")
-			let read = self.stateOf(id, flavor: MachStateFlavor.general)
-			if not read.isSome() then return
-			let before = read.unwrap()
+			let at = try indexOfSite(unheld, site: site) otherwise return
+			_ = try unheld.remove(at) otherwise panic("debugger: a site the hold has yet to hold past its list")
+			let before = try self.stateOf(id, flavor: MachStateFlavor.general) otherwise return
 			if signalOwed and site == StopSite.breakpoint 'signal'
 				signalOwed = false
 				if not child.signalled(Signal.user1) then return
@@ -525,9 +540,8 @@
 			let started = Clock.nowMs()
 			var ran = false
 			while not ran and Clock.remainingMs(started, deadlineMs: stopHoldBoundMs as DurationMs) > 0 'bound'
-				match consumes task.receive(stopHoldPollMs as DebuggeeWaitMs) 'raised'
-					some(behind) then queued.push(behind)
-					none then break
+				if let behind = try self.received(stopHoldPollMs as DebuggeeWaitMs) 'raised'
+					queued.push(behind)
 				end 'raised'
 				ran = self.queuedOf(id) or not self.keptState(id, before: before)
 			end 'bound'
@@ -538,23 +552,22 @@
 		// siteOf is the site of a report: a step's, the entry's while the entry has yet to be held, else a breakpoint's.
 		function siteOf(stepped bool) returns StopSite
 			if stepped then return StopSite.step
-			return StopSite.entry if indexOfSite(unheld, site: StopSite.entry).isSome() else StopSite.breakpoint
+			return StopSite.entry if unheld.contains(StopSite.entry) else StopSite.breakpoint
 		end 'siteOf'
 
 		// queuedOf is whether an exception of the thread waits in queued.
 		function queuedOf(id Count) returns bool
 			for behind in queued 'queued'
-				let identity = task.identity(behind.thread)
-				if identity.isSome() and identity.unwrap().threadId as Count == id then return true
+				if let identity = try self.identityOf(behind.thread) 'known'
+					if identity.threadId as Count == id then return true
+				end 'known'
 			end 'queued'
 			return false
 		end 'queuedOf'
 
 		// keptState is whether the thread's general registers still hold the words they held before.
 		function keptState(id Count, before MachRegisterWords) returns bool
-			let read = self.stateOf(id, flavor: MachStateFlavor.general)
-			if not read.isSome() then return false
-			let now = read.unwrap()
+			let now = try self.stateOf(id, flavor: MachStateFlavor.general) otherwise return false
 			if now.count() != before.count() then return false
 			for i in 0 upto now.count() 'words'
 				if now.get(i) != before.get(i) then return false
@@ -606,8 +619,8 @@
 			return true
 		end 'detach'
 
-		function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
-			return child.awaitOwnEnd(boundMs)
+		function awaitOwnEnd(mutates self, boundMs Count) returns ProgramExit throws Miss
+			return try child.awaitOwnEnd(boundMs)
 		end 'awaitOwnEnd'
 
 		// terminate ends the program's tree, whose end the next wait reports.
@@ -647,9 +660,8 @@
 				_ = task.reply(queued.remove(0), handled: true)
 			end 'queued'
 			while true 'drain'
-				let behind = task.receive(0)
-				if not behind.isSome() then break 'drain'
-				_ = task.reply(behind.unwrap(), handled: true)
+				let behind = try self.received(0) otherwise break 'drain'
+				_ = task.reply(behind, handled: true)
 			end 'drain'
 			pausing = false
 		end 'answerEvery'
@@ -685,19 +697,19 @@
 		return [StopSite.entry, StopSite.breakpoint, StopSite.step]
 	end 'stopSitesOf'
 
-	function indexOfSite(sites StopSites, site StopSite) returns Option with Count
+	function indexOfSite(sites StopSites, site StopSite) returns Count throws Miss
 		for i in 0 upto sites.count() 'sites'
-			if sites.get(i) == site then return Option.some(i)
+			if sites.get(i) == site then return i
 		end 'sites'
-		return Option.none
+		throw Miss.notFound
 	end 'indexOfSite'
 
 	// indexOfThread is the index of the thread of an id in a list, none where it is not listed.
-	function indexOfThread(threads MacThreads, id Count) returns Option with Count
+	function indexOfThread(threads MacThreads, id Count) returns Count throws Miss
 		for i in 0 upto threads.count() 'threads'
-			if threads.get(i).id == id then return Option.some(i)
+			if threads.get(i).id == id then return i
 		end 'threads'
-		return Option.none
+		throw Miss.notFound
 	end 'indexOfThread'
 
 	// registersOfState are the registers two flavors of a thread's state hold, each register of the arm64 register file read from
@@ -776,23 +788,30 @@
 
 	// thrownClassOf is an exception as the program's handler names the signal the kernel makes of it (xnu's ux_exception), or by the
 	// exception's own number where the kernel makes no signal of it or the handler does not throw that signal.
-	function thrownClassOf(kind MachExceptionKind, consumes signal Option with Count) returns FaultClass
-		if signal.isSome() 'signal'
-			match consumes target.thrownFault(signal.unwrap(), linuxSystem: false) 'thrown'
-				some(fault) then return FaultClass.named(fault)
-				none then break
-			end 'thrown'
-		end 'signal'
-		return FaultClass.unnamed(countOf(kind.number()), host: HostKind.machTask)
+	function thrownClassOf(kind MachExceptionKind, signal Count) returns FaultClass
+		if let fault = try target.thrownFault(signal, linuxSystem: false) 'thrown'
+			return FaultClass.named(fault)
+		end 'thrown'
+		return unnamedClassOf(kind)
 	end 'thrownClassOf'
 
-	// softwareSignalOf is the signal ux_exception makes of a software exception's code, none for a code it makes none of.
-	function softwareSignalOf(code Count, subcode Count) returns Option with Count
-		if code == excUnixBadSyscall then return Option.some(target.macosSigsys)
-		if code == excUnixBadPipe then return Option.some(target.macosSigpipe)
-		if code == excUnixAbort then return Option.some(target.macosSigabrt)
-		if code == excSoftSignal then return Option.some(subcode)
-		return Option.none
+	function unnamedClassOf(kind MachExceptionKind) returns FaultClass
+		return FaultClass.unnamed(countOf(kind.number()), host: HostKind.machTask)
+	end 'unnamedClassOf'
+
+	// softwareClassOf is a software exception as thrownClassOf names its signal, where ux_exception makes one of its code.
+	function softwareClassOf(kind MachExceptionKind, code Count, subcode Count) returns FaultClass
+		let signal = try softwareSignalOf(code, subcode: subcode) otherwise return unnamedClassOf(kind)
+		return thrownClassOf(kind, signal: signal)
+	end 'softwareClassOf'
+
+	// softwareSignalOf is the signal ux_exception makes of a software exception's code.
+	function softwareSignalOf(code Count, subcode Count) returns Count throws Miss
+		if code == excUnixBadSyscall then return target.macosSigsys
+		if code == excUnixBadPipe then return target.macosSigpipe
+		if code == excUnixAbort then return target.macosSigabrt
+		if code == excSoftSignal then return subcode
+		throw Miss.notFound
 	end 'softwareSignalOf'
 
 	// taskRefusal is why a launch could not take the program's task or claim its exceptions.
@@ -801,6 +820,9 @@
 			notAttachable gives notAttachable()
 			noScratch gives taskUnheld
 			unclaimed gives exceptionsUnclaimed
+			#if not bootstrap(true)
+				budgetSpent panic("taskRefusal: neither the attach nor the claim waits for an exception")
+			#endif
 		end 'why'
 	end 'taskRefusal'
 
@@ -835,11 +857,17 @@
 		return AttachableCopy.made(copy)
 	end 'attachableCopyOf'
 
+	// HeldCopy is the attachable copy a host keeps, until it is deleted.
+	union HeldCopy
+		deleted
+		held(path FilePath)
+	end 'HeldCopy'
+
 	// deleteHeldCopy deletes the attachable copy that a holder keeps, once: it holds none afterwards.
-	function deleteHeldCopy(mutates held Option with FilePath, scratches scratch.Registry.handle)
-		match consumes exchange(held, value: Option.none as Option with FilePath) 'copy'
-			some(path) then deleteCopy(path, scratches: scratches)
-			none then break
+	function deleteHeldCopy(mutates copy HeldCopy, scratches scratch.Registry.handle)
+		match consumes exchange(copy, value: HeldCopy.deleted) 'copy'
+			held(path) then deleteCopy(path, scratches: scratches)
+			deleted then break
 		end 'copy'
 	end 'deleteHeldCopy'
 
@@ -878,7 +906,7 @@
 	// environment and working directory, with the debug stream on where a ring is given, and takes its task: the one start that a
 	// debug session and a profile share, which differ in what they take of the task next. The copy is the caller's to delete once
 	// the program has ended; where the start is refused none is left.
-	function attachedChild(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, scratches scratch.Registry.handle) returns AttachedStart
+	function attachedChild(program ProgramLaunch, output ProgramOutput, consumes ring SessionRing, scratches scratch.Registry.handle) returns AttachedStart
 		let original = try FilePath.from(program.executable) otherwise return AttachedStart.refused(LaunchRefusal.unstarted(notAPath(program.executable)))
 		var path as FilePath
 		match consumes attachableCopyOf(original, scratches: scratches) 'copy'

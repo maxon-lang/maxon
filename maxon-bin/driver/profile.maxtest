@@ -1,18 +1,30 @@
 #if not os(Wasi)
+	function isRate(text String) returns bool
+		return try ("{rateOf(text)}" != "") otherwise false
+	end 'isRate'
+
+	function isCaptureGoal(text String) returns bool
+		return try ("{captureGoalOf(text)}" != "") otherwise false
+	end 'isCaptureGoal'
+
+	function isMinPercent(text String) returns bool
+		return try ("{minPercentOf(text)}" != "") otherwise false
+	end 'isMinPercent'
+
 	test 'the rates the roster states are the rates the profile takes, and no others'
-		if not rateOf("{commandline.fewestProfileRateHz}").isSome() then panic("profile: the fewest rate the roster states is refused")
-		if not rateOf("{commandline.mostProfileRateHz}").isSome() then panic("profile: the most rate the roster states is refused")
-		if not rateOf("{commandline.defaultProfileRateHz}").isSome() then panic("profile: the default rate the roster states is refused")
+		if not isRate("{commandline.fewestProfileRateHz}") then panic("profile: the fewest rate the roster states is refused")
+		if not isRate("{commandline.mostProfileRateHz}") then panic("profile: the most rate the roster states is refused")
+		if not isRate("{commandline.defaultProfileRateHz}") then panic("profile: the default rate the roster states is refused")
 		if commandline.defaultProfileRateHz != ir.mxcpuDefaultRate then panic("profile: the default rate is {commandline.defaultProfileRateHz}, and that of a program's own profile {ir.mxcpuDefaultRate}")
-		if rateOf("{table.predecessor(commandline.fewestProfileRateHz)}").isSome() then panic("profile: a rate below the roster's fewest is taken")
-		if rateOf("{sumCounts(commandline.mostProfileRateHz, b: 1)}").isSome() then panic("profile: a rate above the roster's most is taken")
-		if rateOf("1.5").isSome() or rateOf("").isSome() or rateOf("fast").isSome() then panic("profile: a rate that is no whole number is taken")
+		if isRate("{table.predecessor(commandline.fewestProfileRateHz)}") then panic("profile: a rate below the roster's fewest is taken")
+		if isRate("{sumCounts(commandline.mostProfileRateHz, b: 1)}") then panic("profile: a rate above the roster's most is taken")
+		if isRate("1.5") or isRate("") or isRate("fast") then panic("profile: a rate that is no whole number is taken")
 	end 'the rates the roster states are the rates the profile takes, and no others'
 
 	// takesRate is whether a file of a profile may name the rate, the bounds of which are the runtime's.
 	function takesRate(rate Count) returns bool
 		let layout = mxdbg.MxcpuLayout.own()
-		let data = mxdbg.MxcpuData.make(ByteArray.create(8), rate: rate, textBase: 0, ended: Option.none, lostSamples: 0, samples: mxdbg.MxcpuSamples.create(0))
+		let data = mxdbg.MxcpuData.make(ByteArray.create(8), rate: rate, textBase: 0, ended: mxdbg.MxcpuEnding.unwritten, lostSamples: 0, samples: mxdbg.MxcpuSamples.create(0))
 		let read = try mxdbg.MxcpuData.parse(data.image(layout), layout: layout) otherwise return false
 		return read.rate == rate
 	end 'takesRate'
@@ -23,17 +35,17 @@
 	end 'the runtime takes the rates that the profile asks it for, and no others'
 
 	test 'a capture goal is taken from the fewest captures the roster states, and no value below them'
-		if not captureGoalOf("{commandline.fewestProfileCaptures}").isSome() then panic("profile: the fewest captures the roster states are refused")
-		if not captureGoalOf("5000").isSome() then panic("profile: a goal above the fewest captures is refused")
-		if captureGoalOf("{table.predecessor(commandline.fewestProfileCaptures)}").isSome() then panic("profile: a goal below the roster's fewest is taken")
-		if captureGoalOf("0").isSome() or captureGoalOf("").isSome() or captureGoalOf("many").isSome() or captureGoalOf("100.5").isSome() then panic("profile: a goal that is no whole number of samples is taken")
+		if not isCaptureGoal("{commandline.fewestProfileCaptures}") then panic("profile: the fewest captures the roster states are refused")
+		if not isCaptureGoal("5000") then panic("profile: a goal above the fewest captures is refused")
+		if isCaptureGoal("{table.predecessor(commandline.fewestProfileCaptures)}") then panic("profile: a goal below the roster's fewest is taken")
+		if isCaptureGoal("0") or isCaptureGoal("") or isCaptureGoal("many") or isCaptureGoal("100.5") then panic("profile: a goal that is no whole number of samples is taken")
 	end 'a capture goal is taken from the fewest captures the roster states, and no value below them'
 
 	test 'a share is taken from 0 up to but not 100, and the default is one'
-		if not minPercentOf(commandline.defaultProfileMinPercent).isSome() then panic("profile: the default share is refused")
-		if not minPercentOf("0").isSome() or not minPercentOf("99.5").isSome() or not minPercentOf("0.25").isSome() then panic("profile: a share inside the range is refused")
-		if minPercentOf("100").isSome() or minPercentOf("-1").isSome() or minPercentOf("101").isSome() then panic("profile: a share outside the range is taken")
-		if minPercentOf("").isSome() or minPercentOf("many").isSome() or minPercentOf("nan").isSome() or minPercentOf("inf").isSome() then panic("profile: a share that is no finite number is taken")
+		if not isMinPercent(commandline.defaultProfileMinPercent) then panic("profile: the default share is refused")
+		if not isMinPercent("0") or not isMinPercent("99.5") or not isMinPercent("0.25") then panic("profile: a share inside the range is refused")
+		if isMinPercent("100") or isMinPercent("-1") or isMinPercent("101") then panic("profile: a share outside the range is taken")
+		if isMinPercent("") or isMinPercent("many") or isMinPercent("nan") or isMinPercent("inf") then panic("profile: a share that is no finite number is taken")
 	end 'a share is taken from 0 up to but not 100, and the default is one'
 
 	function profileLine(words Array with String) returns ProfileParse
@@ -64,7 +76,7 @@
 		let report = profileLineRead(["report", "--data=p.mxcpu", "--json", "--min-percent=5", "app.exe"])
 		if report.data != "p.mxcpu" or report.exe != "app.exe" or not report.json or report.minPercent != 5.0 then panic("profile: a report line is not read as its words say")
 		let run = profileLineRead(["run", "app.exe"])
-		if (run.runRate() as Count) != commandline.defaultProfileRateHz or run.runDeadlineMs() != commandline.defaultProfileTimeoutMs then panic("profile: a run that states no rate or deadline is not given the default")
+		if (run.rateHz as Count) != commandline.defaultProfileRateHz or run.timeoutMs != commandline.defaultProfileTimeoutMs then panic("profile: a run that states no rate or deadline is not given the default")
 		for option in ["--rate=100", "--timeout=900", "--env=A=1", "--cwd=.", "--captures=100"] 'launches'
 			requireProfileRefused(["report", "--data=p.mxcpu", option.clone(), "app.exe"])
 		end 'launches'

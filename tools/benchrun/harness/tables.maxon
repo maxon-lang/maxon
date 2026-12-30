@@ -1,5 +1,17 @@
 // The tables of a run: each arm's time of each workload, and the ratios between them.
 
+export union Comparison
+	standalone
+	against(value Summary)
+
+	export function times() returns Summary throws Miss
+		return match self 'state'
+			standalone throws Miss.notFound
+			against(held) gives held.clone()
+		end 'state'
+	end 'times'
+end 'Comparison'
+
 let bytesPerMegabytePerNano = 1000.0
 
 export let noCell = "-"
@@ -29,9 +41,7 @@ end 'PerOpUnit'
 
 // throughputCell is an arm's time of a workload as MB/s, or as the time of one operation where it hashes no bytes.
 export function throughputCell(collected Collected, workload String, arm String, unit PerOpUnit) returns String
-	let held = collected.cell(workload, arm: arm)
-	if not held.isSome() then return noCell
-	let cell = held.unwrap()
+	let cell = try collected.cell(workload, arm: arm) otherwise return noCell
 	if cell.nanos == 0 or cell.iterations == 0 then return noCell
 	let perOp = (cell.nanos as FullRangeFloat) / (cell.iterations as FullRangeFloat)
 	if cell.bytesPerOp == 0 then return "{perOp / unit.nanos:.2} {unit.label}"
@@ -39,11 +49,8 @@ export function throughputCell(collected Collected, workload String, arm String,
 end 'throughputCell'
 
 export function ratioCell(collected Collected, workload String, numerator String, denominator String) returns String
-	let held = collected.cell(workload, arm: numerator)
-	let against = collected.cell(workload, arm: denominator)
-	if not held.isSome() or not against.isSome() then return noCell
-	let over = held.unwrap().nanos
-	let under = against.unwrap().nanos
+	let over = try collected.cell(workload, arm: numerator).nanos otherwise return noCell
+	let under = try collected.cell(workload, arm: denominator).nanos otherwise return noCell
 	if under == 0 then return noCell
 	return "{(over as FullRangeFloat) / (under as FullRangeFloat):.2}"
 end 'ratioCell'
@@ -165,9 +172,9 @@ export type TimingRow
 	// times are the arm's timed runs, in milliseconds.
 	export var times as Summary
 	// control is what the arm's ratios are against, where it has one.
-	export var control as Option with Summary
+	export var control as Comparison
 
-	export static function make(name String, times Summary, consumes control Option with Summary) returns Self
+	export static function make(name String, times Summary, consumes control Comparison) returns Self
 		return Self{name: name.clone(), times: times.clone(), control: control}
 	end 'make'
 end 'TimingRow'
@@ -191,8 +198,7 @@ export function timingTable(rows TimingRows) returns String
 	for row in rows 'rows'
 		var median = noCell
 		var lowest = noCell
-		if row.control.isSome() 'compared'
-			let control = row.control.clone().unwrap()
+		if let control = try row.control.times() 'compared'
 			median = ratioText(row.times.median, under: control.median)
 			lowest = ratioText(row.times.lowest, under: control.lowest)
 		end 'compared'

@@ -69,6 +69,11 @@ end 'HttpHeaderPair'
 
 public typealias HttpHeaderPairs = Array with HttpHeaderPair
 
+public union RequestContentType
+	omitted
+	specified(mediaType String)
+end 'RequestContentType'
+
 public type HttpWireAnswer
 	public var statusCode as Count
 	public var headers as HttpHeaderPairs
@@ -78,12 +83,20 @@ public type HttpWireAnswer
 		return Self{statusCode: statusCode, headers: headers, body: body}
 	end 'make'
 
-	public function header(name String) returns Option with String
+	public function hasHeader(name String) returns bool
 		let wanted = name.toLower()
 		for pair in self.headers 'headers'
-			if pair.name.toLower() == wanted then return Option.some(pair.value.clone())
+			if pair.name.toLower() == wanted then return true
 		end 'headers'
-		return Option.none
+		return false
+	end 'hasHeader'
+
+	public function header(name String) returns String throws Miss
+		let wanted = name.toLower()
+		for pair in self.headers 'headers'
+			if pair.name.toLower() == wanted then return pair.value.clone()
+		end 'headers'
+		throw Miss.notFound
 	end 'header'
 
 	public function bodyDoc() returns JsonDoc throws McpClientError
@@ -164,7 +177,7 @@ public type HttpMcpAddress
 	end 'sendRaw'
 
 	function sendPost(body String) returns TcpClient throws McpClientError
-		let raw = self.rawRequestText("POST", target: McpRoutePath, host: self.authority(), origin: "", contentType: Option.some("application/json"), extraHeaders: modernHeaders(body), body: body)
+		let raw = self.rawRequestText("POST", target: McpRoutePath, host: self.authority(), origin: "", contentType: RequestContentType.specified("application/json"), extraHeaders: modernHeaders(body), body: body)
 		return try self.sendRaw(raw)
 	end 'sendPost'
 
@@ -188,13 +201,13 @@ public type HttpMcpAddress
 		return try rawOutcomeOf(try parseRawHttpAnswer(String.from(raw)))
 	end 'readRaw'
 
-	function rawRequestText(method String, target String, host String, origin String, contentType Option with String, extraHeaders HttpHeaderPairs, body String) returns String
+	function rawRequestText(method String, target String, host String, origin String, contentType RequestContentType, extraHeaders HttpHeaderPairs, body String) returns String
 		var raw = "{method} {target} HTTP/1.1{HttpLineBreak}"
 		if not host.isEmpty() then raw = "{raw}Host: {host}{HttpLineBreak}"
 		if not origin.isEmpty() then raw = "{raw}Origin: {origin}{HttpLineBreak}"
 		match contentType 'ct'
-			some(value) then raw = "{raw}Content-Type: {value}{HttpLineBreak}"
-			none then break
+			specified(value) then raw = "{raw}Content-Type: {value}{HttpLineBreak}"
+			omitted then break
 		end 'ct'
 		for extra in extraHeaders 'extras'
 			raw = "{raw}{extra.name}: {extra.value}{HttpLineBreak}"
@@ -204,11 +217,11 @@ public type HttpMcpAddress
 		return "{raw}{HttpLineBreak}{body}"
 	end 'rawRequestText'
 
-	public function requestOutcome(method String, target String, host String, origin String = "", contentType Option with String = Option.some("application/json"), extraHeaders HttpHeaderPairs = HttpHeaderPairs.create(0), body String = "", readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpRawOutcome throws McpClientError
+	public function requestOutcome(method String, target String, host String, origin String = "", contentType RequestContentType = RequestContentType.specified("application/json"), extraHeaders HttpHeaderPairs = HttpHeaderPairs.create(0), body String = "", readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpRawOutcome throws McpClientError
 		return try self.trySendRaw(self.rawRequestText(method, target: target, host: host, origin: origin, contentType: contentType, extraHeaders: extraHeaders, body: body), readDeadlineMs: readDeadlineMs)
 	end 'requestOutcome'
 
-	public function request(method String, target String, host String, origin String = "", contentType Option with String = Option.some("application/json"), extraHeaders HttpHeaderPairs = HttpHeaderPairs.create(0), body String = "") returns HttpWireAnswer throws McpClientError
+	public function request(method String, target String, host String, origin String = "", contentType RequestContentType = RequestContentType.specified("application/json"), extraHeaders HttpHeaderPairs = HttpHeaderPairs.create(0), body String = "") returns HttpWireAnswer throws McpClientError
 		return match consumes try self.requestOutcome(method, target: target, host: host, origin: origin, contentType: contentType, extraHeaders: extraHeaders, body: body) 'outcome'
 			answered(answer) gives answer
 			closedWithoutResponse throws McpClientError.failed("HttpMcpAddress: server closed connection with no answer for {method} {target}")
@@ -222,9 +235,7 @@ public type HttpMcpAddress
 end 'HttpMcpAddress'
 
 function parseRawHttpAnswer(text String) returns HttpWireAnswer throws McpClientError
-	let splitAt = findSubstring(text, needle: HttpHeadTerminator)
-	if not splitAt.isSome() then throw McpClientError.failed("HttpWireAnswer: missing header terminator in response: {text}")
-	let headEnd = splitAt.unwrap()
+	let headEnd = try findSubstring(text, needle: HttpHeadTerminator) otherwise throw McpClientError.failed("HttpWireAnswer: missing header terminator in response: {text}")
 	let head = text.sliceBytes(0, endPos: headEnd)
 	let bodyStart = try headEnd + HttpHeadTerminator.byteLength() otherwise throw McpClientError.failed("HttpWireAnswer: response head offset overflow")
 	let body = text.sliceBytes(bodyStart, endPos: text.byteLength()).clone()
@@ -238,9 +249,7 @@ function parseRawHttpAnswer(text String) returns HttpWireAnswer throws McpClient
 	var headers = HttpHeaderPairs.create(0)
 	for i in 1 upto lines.count() 'headers'
 		let line = lines.get(i)
-		let colon = findSubstring(line, needle: ":")
-		if not colon.isSome() then continue 'headers'
-		let at = colon.unwrap()
+		let at = try findSubstring(line, needle: ":") otherwise continue 'headers'
 		let name = line.sliceBytes(0, endPos: at).trim().clone()
 		let valueStart = try at + 1 otherwise throw McpClientError.failed("HttpWireAnswer: header offset overflow")
 		let value = line.sliceBytes(valueStart, endPos: line.byteLength()).trim().clone()
@@ -250,17 +259,16 @@ function parseRawHttpAnswer(text String) returns HttpWireAnswer throws McpClient
 end 'parseRawHttpAnswer'
 
 public function isEventStream(answer HttpWireAnswer) returns bool
-	return answer.header(ContentTypeHeader).holds(EventStreamMediaType)
+	return try (answer.header(ContentTypeHeader) == EventStreamMediaType) otherwise false
 end 'isEventStream'
 
 // rawOutcomeOf is the answer of a whole exchange. An answer that came as an event stream has the response of its call as
-// its body, whenever it was due, and is none where the stream ended without one.
+// its body, whenever it was due, and reports a close without a response where the stream ended without one.
 function rawOutcomeOf(consumes answer HttpWireAnswer) returns HttpRawOutcome throws McpClientError
 	var read = answer
 	if not isEventStream(read) then return HttpRawOutcome.answered(read)
-	let response = responseEventOf(try decodedChunks(read.body))
-	if not response.isSome() then return HttpRawOutcome.closedWithoutResponse
-	read.body = response.unwrap()
+	let chunks = try decodedChunks(read.body)
+	read.body = try responseEventOf(chunks) otherwise return HttpRawOutcome.closedWithoutResponse
 	return HttpRawOutcome.answered(read)
 end 'rawOutcomeOf'
 
@@ -280,9 +288,7 @@ function decodedChunks(wire String) returns ChunkedBody throws McpClientError
 	let length = wire.byteLength()
 	while at < length 'chunks'
 		let rest = wire.sliceBytes(at, endPos: length)
-		let sizeEnd = findSubstring(rest, needle: HttpLineBreak)
-		if not sizeEnd.isSome() then break 'chunks'
-		let lineEnd = sizeEnd.unwrap()
+		let lineEnd = try findSubstring(rest, needle: HttpLineBreak) otherwise break 'chunks'
 		let size = try chunkSize(rest.sliceBytes(0, endPos: lineEnd))
 		if size == 0 then return ChunkedBody.of(data, whole: true)
 		let start = try at + lineEnd + HttpLineBreak.byteLength() otherwise throw McpClientError.failed("a chunk's offset overflows")
@@ -299,9 +305,8 @@ function chunkSize(written String) returns Count throws McpClientError
 	if written.isEmpty() then throw McpClientError.failed("a chunk with no size")
 	var size = 0 as Count
 	for i in 0 upto written.byteLength() 'digits'
-		let digit = findSubstring(HexDigits, needle: written.sliceBytes(i, endPos: i + 1))
-		if not digit.isSome() then throw McpClientError.failed("not a chunk's size: {written}")
-		size = try size * HexDigits.byteLength() + digit.unwrap() otherwise throw McpClientError.failed("a chunk's size overflows: {written}")
+		let digit = try findSubstring(HexDigits, needle: written.sliceBytes(i, endPos: i + 1)) otherwise throw McpClientError.failed("not a chunk's size: {written}")
+		size = try size * HexDigits.byteLength() + digit otherwise throw McpClientError.failed("a chunk's size overflows: {written}")
 	end 'digits'
 	return size
 end 'chunkSize'
@@ -315,14 +320,14 @@ function eventsOf(data String) returns StringArray
 end 'eventsOf'
 
 // responseEventOf is the message of body that answers a call: the one that is not a notification, which names no method.
-function responseEventOf(body ChunkedBody) returns Option with String
+function responseEventOf(body ChunkedBody) returns String throws Miss
 	for event in eventsOf(body.data) 'events'
 		if not event.startsWith(DataEventPrefix) then continue 'events'
 		let text = event.sliceBytes(DataEventPrefix.byteLength(), endPos: event.byteLength())
 		let doc = try Json.parse(text) otherwise continue 'events'
-		if not doc.hasChild(doc.root, key: "method") then return Option.some(text.clone())
+		if not doc.hasChild(doc.root, key: "method") then return text.clone()
 	end 'events'
-	return Option.none
+	throw Miss.notFound
 end 'responseEventOf'
 
 // HttpStreamEvent is what comes next of an answer that is an event stream: a message, a comment, or the stream's end,
@@ -347,9 +352,8 @@ public type HttpStreamReader
 		var raw = ByteArray.create(0)
 		while true 'head'
 			let text = String.from(raw)
-			let headEnd = findSubstring(text, needle: HttpHeadTerminator)
-			if headEnd.isSome() 'whole'
-				let bodyAt = try headEnd.unwrap() + HttpHeadTerminator.byteLength() otherwise panic("HttpStreamReader: the head ends within what has come")
+			if let headEnd = try findSubstring(text, needle: HttpHeadTerminator) 'whole'
+				let bodyAt = try headEnd + HttpHeadTerminator.byteLength() otherwise panic("HttpStreamReader: the head ends within what has come")
 				let head = try parseRawHttpAnswer(text.sliceBytes(0, endPos: bodyAt)) otherwise (e) 'unreadable'
 					try client.close() otherwise ignore
 					throw e
@@ -391,16 +395,14 @@ public type HttpStreamReader
 
 	// readThrough reads until what has come holds needle, and no further, so what the server sends after it waits unread.
 	public function readThrough(mutates self, needle String) throws McpClientError
-		while not findSubstring(String.from(self.raw), needle: needle).isSome() 'reading'
+		while needle.isEmpty() or not String.from(self.raw).contains(needle) 'reading'
 			if not try self.readMore() then throw McpClientError.failed("HttpStreamReader: the connection closed before `{needle}` came")
 		end 'reading'
 	end 'readThrough'
 
 	// readStatedBody reads the body of an answer that states its length, and is it.
 	public function readStatedBody(mutates self) returns String throws McpClientError
-		let header = self.head.header(ContentLengthHeader)
-		if not header.isSome() then throw McpClientError.failed("HttpStreamReader: the answer states no length")
-		let stated = header.unwrap()
+		let stated = try self.head.header(ContentLengthHeader) otherwise throw McpClientError.failed("HttpStreamReader: the answer states no length")
 		let number = try int.fromString(stated) otherwise throw McpClientError.failed("HttpStreamReader: the length is no number: {stated}")
 		let length = try number as Count otherwise throw McpClientError.failed("HttpStreamReader: a length of {number}")
 		let bodyEnd = try self.bodyAt + length otherwise throw McpClientError.failed("HttpStreamReader: a length of {length}")
@@ -449,25 +451,23 @@ function streamEventOf(event String) returns HttpStreamEvent throws McpClientErr
 	throw McpClientError.failed("not an event of the stream: {event}")
 end 'streamEventOf'
 
-function findSubstring(haystack String, needle String) returns Option with Count
+function findSubstring(haystack String, needle String) returns Count throws Miss
 	let nLen = needle.byteLength()
 	let hLen = haystack.byteLength()
-	if nLen == 0 or nLen > hLen then return Option.none
+	if nLen == 0 or nLen > hLen then throw Miss.notFound
 	let limit = (hLen - nLen) + 1
 	for i in 0 upto limit 'scan'
-		if haystack.sliceBytes(i, endPos: i + nLen) == needle then return Option.some(i)
+		if haystack.sliceBytes(i, endPos: i + nLen) == needle then return i
 	end 'scan'
-	return Option.none
+	throw Miss.notFound
 end 'findSubstring'
 
 function parseEndpointAddress(endpoint String) returns HttpMcpAddress throws McpClientError
 	if not endpoint.startsWith(EndpointSchemePrefix) then throw McpClientError.failed("HttpMcpServer: endpoint does not start with {EndpointSchemePrefix}: {endpoint}")
 	let rest = endpoint.sliceBytes(EndpointSchemePrefix.byteLength(), endPos: endpoint.byteLength())
-	let slash = findSubstring(rest, needle: "/")
-	let authority = rest.sliceBytes(0, endPos: slash.unwrap()).clone() if slash.isSome() else rest.clone()
-	let colon = findSubstring(authority, needle: ":")
-	if not colon.isSome() then throw McpClientError.failed("HttpMcpServer: endpoint carries no port: {endpoint}")
-	let at = colon.unwrap()
+	let slash = try findSubstring(rest, needle: "/") otherwise rest.byteLength()
+	let authority = rest.sliceBytes(0, endPos: slash)
+	let at = try findSubstring(authority, needle: ":") otherwise throw McpClientError.failed("HttpMcpServer: endpoint carries no port: {endpoint}")
 	let host = authority.sliceBytes(0, endPos: at).clone()
 	let portStart = try at + 1 otherwise throw McpClientError.failed("HttpMcpServer: endpoint port offset overflow: {endpoint}")
 	let portText = authority.sliceBytes(portStart, endPos: authority.byteLength())

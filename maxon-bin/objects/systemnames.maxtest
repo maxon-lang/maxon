@@ -169,8 +169,8 @@ function writtenParts(parts SystemNameParts) returns String
 		var files = ast.StringList.create(0)
 		for source in part.sources 'sources'
 			let version = match source.version 'versioned'
-				some(stated) gives stated.clone()
-				none gives "none"
+				versioned(stated) gives stated.clone()
+				unversioned gives "none"
 			end 'versioned'
 			files.push("{version} {source.hash}")
 		end 'sources'
@@ -195,19 +195,26 @@ end 'the list reads back, and a line that is none of its forms is refused'
 
 // namedLibrary is the library that the index gives for a name that binds nothing, as text.
 function namedLibrary(index SystemNameIndex, name String) returns String
-	let found = index.glibcLibraryOf(name)
-	if not found.isSome() then return "none"
-	return found.unwrap()
+	return try index.glibcLibraryOf(name) otherwise return "none"
 end 'namedLibrary'
 
 test 'a name that binds nothing is answered for by the library of glibc to name, and by nothing else'
 	let text = "[libc.so.6 2 sha256 0f]\nbound\n{systemGlibcOnlyLine}\n[libm.so.6 2 sha256 1e]\nonly\n"
 	let index = SystemNameIndex.of(try readSystemNames(text) otherwise panic("objects test: a list that is not read"))
 	try Expect.equal(index.has("only"), expected: false)
-	try Expect.equal(index.placeOf("only").isSome(), expected: false)
+	if let place = try index.placeOf("only") 'placed'
+		try Expect.fail("'only' binds nothing, and is answered for by the library at {place.library}")
+	end 'placed'
 	try Expect.equal(namedLibrary(index, name: "only"), expected: "libm.so.6")
 	try Expect.equal(namedLibrary(index, name: "bound"), expected: "none")
 end 'a name that binds nothing is answered for by the library of glibc to name, and by nothing else'
+
+function isVersioned(version FileVersion) returns bool
+	return match version 'versioned'
+		unversioned gives false
+		versioned gives true
+	end 'versioned'
+end 'isVersioned'
 
 function systemFile(version String, name String) returns SystemFile
 	return SystemFile.make(version.clone(), file: fixture(name))
@@ -283,7 +290,7 @@ end 'a Linux list is made of shared objects of its own processor alone'
 function wrongInParts(parts SystemNameParts, supplied table.StringMap with bool, mutates seen table.StringMap with bool, mutates wrong ast.StringList)
 	for part in parts 'parts'
 		for source in part.sources 'sources'
-			if not source.version.isSome() or source.hash.byteLength() != 64 then wrong.push("{part.library}: its heading")
+			if not isVersioned(source.version) or source.hash.byteLength() != 64 then wrong.push("{part.library}: its heading")
 		end 'sources'
 		var previous = ""
 		for name in part.names 'names'
@@ -328,7 +335,7 @@ end 'expectListed'
 test 'the checked-in Windows list has its DLLs in order, each sorted, no name twice and none of the support archive'
 	var supplied = ast.StringList.create(0)
 	for symbol in try archiveExternals(supportArchive()) otherwise panic("objects test: the support archive is not read") 'supplied'
-		if symbol.definition.isSome() then supplied.push(symbol.name.clone())
+		if symbol.definition.isDefinition() then supplied.push(symbol.name.clone())
 	end 'supplied'
 	let seen = try expectListed(checkedInList(systemListPath), bound: systemDllNames.joined(separator: " "), others: "", supplied: supplied)
 	// A name of each DLL, the second of them a forwarder of its file.
@@ -339,13 +346,10 @@ end 'the checked-in Windows list has its DLLs in order, each sorted, no name twi
 
 // listedPlace is where a list binds a name, or the library that it gives for one that binds nothing.
 function listedPlace(index SystemNameIndex, name String) returns String
-	let found = index.placeOf(name)
-	if not found.isSome() 'unbound'
-		let other = index.glibcLibraryOf(name)
-		if not other.isSome() then return "absent"
-		return "glibc only {other.unwrap()}"
+	let place = try index.placeOf(name) otherwise 'unbound'
+		let other = try index.glibcLibraryOf(name) otherwise return "absent"
+		return "glibc only {other}"
 	end 'unbound'
-	let place = found.unwrap()
 	let library = table.itemAt(index.libraries, at: place.library).clone()
 	return "{library} data" if place.data else library.clone()
 end 'listedPlace'

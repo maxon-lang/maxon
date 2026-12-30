@@ -153,15 +153,15 @@ end 'askSpecOutdated'
 
 // The registry's fault, where standard error ends in one. A line that says of a pause begins with the registry's name too,
 // and stands before the line that ends the run.
-function registryFault(stderr String) returns Option with String
+function registryFault(stderr String) returns String throws Miss
 	var last = ""
 	for line in stderr.lines() 'lines'
 		let said = line.trim().clone()
 		if not said.isEmpty() then last = said
 	end 'lines'
-	let fault = try last.cutPrefix(outdatedLinePrefix) otherwise return Option.none
-	if not fault.startsWith(registryName) then return Option.none
-	return Option.some(fault.clone())
+	let fault = try last.cutPrefix(outdatedLinePrefix) otherwise throw Miss.notFound
+	if not fault.startsWith(registryName) then throw Miss.notFound
+	return fault.clone()
 end 'registryFault'
 
 function readSpecAnswer(answer SpecAnswer) returns SpecReading throws CiFault
@@ -171,10 +171,8 @@ function readSpecAnswer(answer SpecAnswer) returns SpecReading throws CiFault
 		signalled(signal) then throw CiFault.failed("`spec outdated` was ended by signal {signal}")
 	end 'ended'
 	if code == noAnswerExit 'unanswered'
-		match registryFault(answer.stderr) 'fault'
-			some(fault) then return SpecReading.outage(fault.clone())
-			none then throw CiFault.failed("`spec outdated` exited {code}, and not because the registry gave no answer")
-		end 'fault'
+		let fault = try registryFault(answer.stderr) otherwise throw CiFault.failed("`spec outdated` exited {code}, and not because the registry gave no answer")
+		return SpecReading.outage(fault)
 	end 'unanswered'
 	if code != allCurrentExit and code != actionExit then throw CiFault.failed("`spec outdated` exited {code}, which it has no meaning for")
 	if answer.stdout.trim().isEmpty() then throw CiFault.failed("`spec outdated` exited {code} and wrote no document")
@@ -192,29 +190,28 @@ function specFindings(document String) returns SpecFindings throws CiFault
 		let spec = try textOf(doc, node: row, name: "spec", source: rowName)
 		let word = try textOf(doc, node: row, name: "status", source: rowName)
 		let status = try SpecStatus.fromRawValue(word) otherwise throw CiFault.failed("`spec outdated` gives {spec} the status '{word}', which this does not know")
+		if status == SpecStatus.current then continue 'rows'
 		let words = try statusWords(status, doc: doc, row: row)
-		if not words.isSome() then continue 'rows'
 		let saved = try optionalSpan(doc, row: row, name: "version", before: ", saved ")
 		let fix = try optionalSpan(doc, row: row, name: "fix", before: " Fix: ")
-		findings.push(SpecFinding.make(sectionOf(status), line: "- {codeSpan(spec)}{saved}: {words.unwrap()}.{fix}"))
+		findings.push(SpecFinding.make(sectionOf(status), line: "- {codeSpan(spec)}{saved}: {words}.{fix}"))
 	end 'rows'
 	return findings
 end 'specFindings'
 
-// What the issue says of a spec of the status; none for one that needs nothing.
-function statusWords(status SpecStatus, doc JsonDoc, row JsonNodeId) returns Option with String throws CiFault
+function statusWords(status SpecStatus, doc JsonDoc, row JsonNodeId) returns String throws CiFault
 	return match status 'status'
-		current gives Option.none
-		outdated gives Option.some("the registry's latest is {try requiredSpan(doc, row: row, name: "latest")}")
-		quarantined gives Option.some("the registry has quarantined it")
-		moved gives Option.some("it has moved to {try requiredSpan(doc, row: row, name: "movedTo")}")
-		hashDiffers gives Option.some("the registry states the hash {try requiredSpan(doc, row: row, name: "registryHash")}, and the saved copy has {try requiredSpan(doc, row: row, name: "contentHash")}")
-		unknownSpec gives Option.some("the registry has no spec of this name")
-		unknownVersion gives Option.some("the registry does not list the saved version{try optionalSpan(doc, row: row, name: "latest", before: ", and its latest is ")}")
-		edited gives Option.some("the saved file is not the one that was saved")
-		foreign gives Option.some("another tool saved its folder")
-		unreadable gives Option.some("the saved copy cannot be read: {try requiredSpan(doc, row: row, name: "reason")}")
-		unfinished gives Option.some("saving it did not finish")
+		current panic("a current spec has no finding")
+		outdated gives "the registry's latest is {try requiredSpan(doc, row: row, name: "latest")}"
+		quarantined gives "the registry has quarantined it"
+		moved gives "it has moved to {try requiredSpan(doc, row: row, name: "movedTo")}"
+		hashDiffers gives "the registry states the hash {try requiredSpan(doc, row: row, name: "registryHash")}, and the saved copy has {try requiredSpan(doc, row: row, name: "contentHash")}"
+		unknownSpec gives "the registry has no spec of this name"
+		unknownVersion gives "the registry does not list the saved version{try optionalSpan(doc, row: row, name: "latest", before: ", and its latest is ")}"
+		edited gives "the saved file is not the one that was saved"
+		foreign gives "another tool saved its folder"
+		unreadable gives "the saved copy cannot be read: {try requiredSpan(doc, row: row, name: "reason")}"
+		unfinished gives "saving it did not finish"
 	end 'status'
 end 'statusWords'
 
@@ -241,10 +238,9 @@ end 'requiredSpan'
 
 // The same after `before`, and nothing where the row has no such text.
 function optionalSpan(doc JsonDoc, row JsonNodeId, name String, before String) returns String throws CiFault
-	match consumes try optionalTextOf(doc, node: row, name: name, source: rowName) 'text'
-		some(text) then return "{before}{codeSpan(text)}"
-		none then return ""
-	end 'text'
+	let child = try memberOf(doc, node: row, name: name) otherwise return ""
+	let text = try memberText(doc, child: child, name: name, source: rowName)
+	return "{before}{codeSpan(text)}"
 end 'optionalSpan'
 
 // `text` as a code span of one line, in which nothing is a mention, a link or HTML. The span's fence is one backtick longer

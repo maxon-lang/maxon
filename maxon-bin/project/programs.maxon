@@ -29,11 +29,7 @@ export function programRefusal(root String, program ast.ProgramChoice, mutates w
 end 'programRefusal'
 
 export function programHolding(root String, path String, mutates walk Walk) returns ast.ProgramChoice
-	var relative as String
-	match consumes walk.places.placeBelow(path, dir: root) 'below'
-		some(rest) then relative = rest
-		none then return ast.ProgramChoice.ordinary
-	end 'below'
+	let relative = try walk.places.placeBelow(path, dir: root) otherwise return ast.ProgramChoice.ordinary
 	var endAt = 0 as Count
 	while endAt < relative.byteLength() and not FilePath.isSeparator(relative.byteAt(endAt)) 'component'
 		endAt = endAt + 1
@@ -92,11 +88,10 @@ function declaresProgramMain(reach Reach, files SourceFiles, conditions syntax.B
 	for node in nodes 'modules'
 		for path in node.filePaths 'sources'
 			if not endsWithMaxon(path) then continue 'sources'
-			var source = ""
-			match consumes files.readText(path, walk: walk) 'read'
-				some(text) then source = text
-				none then pushUnreadableSource(errs, path: path)
-			end 'read'
+			let source = try files.readText(path, walk: walk) otherwise 'unread'
+				pushUnreadableSource(errs, path: path)
+				continue 'sources'
+			end 'unread'
 			if writesMain(source, path: path, conditions: conditions, everyBranch: everyBranch) then return true
 		end 'sources'
 	end 'modules'
@@ -106,18 +101,14 @@ end 'declaresProgramMain'
 function scanProgram(reach Reach, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList, mutates misnamed diag.ErrorList) returns DiscDirList
 	var nodes = DiscDirList.create(0)
 	var marked = Reaches.create(0)
-	_ = scanDirectory(nodes, reach: reach, modPath: ast.lastComponent(reach.dir).clone(), isRoot: true, memory: files, walk: walk, marked: marked, errs: errs, misnamed: misnamed)
+	try scanDirectory(nodes, reach: reach, modPath: ast.lastComponent(reach.dir).clone(), isRoot: true, memory: files, walk: walk, marked: marked, errs: errs, misnamed: misnamed) otherwise ignore
 	return nodes
 end 'scanProgram'
 
 function programReaches(root String, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Reaches
 	var children = Reaches.create(0)
 	let reach = Reach.rootOf(root, walk: walk)
-	var listing as DirectoryListing
-	match consumes listingOrRefused(listDirectory(root, memory: files, walk: walk), reached: DirectoryReached.given, errs: errs) 'root'
-		none then return children
-		some(here) then listing = here
-	end 'root'
+	let listing = try listingOrRefused(listDirectory(root, memory: files, walk: walk), reached: DirectoryReached.given, errs: errs) otherwise return children
 	for name in listing.dirs 'dirs'
 		if not isProgramName(name) then continue 'dirs'
 		let child = reach.below(name, listing: listing)

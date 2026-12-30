@@ -1,0 +1,78 @@
+// A closure and the body of a parallel loop hold what they read of the code around them in words, which hold neither of the runtime's
+// vectors: a local, a parameter and what the closure around a closure captured are refused, by a closure that mutates its captures too.
+// expect-error: E3965 at 36:52 containing a __Vector128 cannot be what a closure captures
+// expect-error: E3965 at 40:52 containing a __Vector128 cannot be what a closure captures
+// expect-error: E3965 at 44:44 containing a __Vector256 cannot be what a closure captures
+// expect-error: E3965 at 49:49 containing a __Vector128 cannot be what a closure captures
+// expect-error: E3965 at 54:47 containing a __Vector256 cannot be what a closure captures
+// expect-error: E3965 at 59:78 containing a __Vector128 cannot be what a closure captures
+// expect-error: E3965 at 65:24 containing a __Vector128 cannot be what the body of a parallel loop reads of the code around it
+// expect-error: E3965 at 72:16 containing a __Vector256 cannot be what the body of a parallel loop reads of the code around it
+typealias TestGives = function() returns Count
+
+typealias TestChanges = function() returns Count mutates captures
+
+typealias TestCounts = Array with Count
+
+function testChange(mutates v __Vector128) returns Count
+	v = __Raw.vectorOfWords(1, high: 2)
+	return __Raw.vectorWord(v, lane: 1)
+end 'testChange'
+
+function testWide(v __Vector256) returns Count
+	return 1
+end 'testWide'
+
+function testRead(read TestGives) returns Count
+	return read()
+end 'testRead'
+
+function testChanged(mutates change TestChanges) returns Count
+	return change()
+end 'testChanged'
+
+function testLocal() returns Count
+	let v = __Raw.vectorOfWords(7, high: 9)
+	return testRead(function() gives __Raw.vectorWord(v, lane: 1))
+end 'testLocal'
+
+function testParameter(v __Vector128) returns Count
+	return testRead(function() gives __Raw.vectorWord(v, lane: 1))
+end 'testParameter'
+
+function testWideParameter(consumes v __Vector256) returns Count
+	return testRead(function() gives testWide(v))
+end 'testWideParameter'
+
+function testChanging() returns Count
+	var v = __Raw.vectorOfWords(7, high: 9)
+	return testChanged(function() gives testChange(v))
+end 'testChanging'
+
+function testWideChanging(consumes given __Vector256) returns Count
+	var v = given
+	return testChanged(function() gives testWide(v))
+end 'testWideChanging'
+
+function testNested() returns Count
+	let v = __Raw.vectorOfWords(7, high: 9)
+	return testRead(function() gives testRead(function() gives __Raw.vectorWord(v, lane: 1)))
+end 'testNested'
+
+function testLoop(mutates counts TestCounts)
+	let v = __Raw.vectorOfWords(7, high: 9)
+	parallel n in counts 'each'
+		n = __Raw.vectorWord(v, lane: 1)
+		n = __Raw.vectorWord(v, lane: 0)
+	end 'each'
+end 'testLoop'
+
+function testWideLoop(mutates counts TestCounts, v __Vector256)
+	parallel n in counts 'each'
+		n = testWide(v)
+	end 'each'
+end 'testWideLoop'
+
+function main() returns ExitCode
+	return 0
+end 'main'

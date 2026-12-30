@@ -189,20 +189,25 @@ function parseCanraMetadata(root String, owner String, name String, metaRel Stri
 	return CanraMetadata.make(version, contentHash: contentHash)
 end 'parseCanraMetadata'
 
-function parseTomlStringValue(raw String) returns Option with String
+function parseTomlStringValue(raw String) returns String throws Miss
 	let trimmed = raw.trim()
-	if not trimmed.startsWith("\"") or not trimmed.endsWith("\"") then return Option.none
+	if not trimmed.startsWith("\"") or not trimmed.endsWith("\"") then throw Miss.notFound
 	let bytes = trimmed.toByteArray()
-	if bytes.count() < 2 then return Option.none
+	if bytes.count() < 2 then throw Miss.notFound
 	let stop = (bytes.count() - 1) as ElementIndex
-	let inner = try bytes.slice(1, endIndex: stop).toArray() otherwise return Option.none
-	return Option.some(String.from(inner))
+	let inner = try bytes.slice(1, endIndex: stop).toArray() otherwise throw Miss.notFound
+	return String.from(inner)
 end 'parseTomlStringValue'
 
-function requireFrontMatterField(found Option with String, field String, expected String, specRel String) throws sys.Failure
+union FrontField
+	missing
+	quoted(value String)
+end 'FrontField'
+
+function requireFrontMatterField(found FrontField, field String, expected String, specRel String) throws sys.Failure
 	let actual = match found 'value'
-		some(text) gives text.clone()
-		none throws sys.fail("{canraSpecsStep}: {specRel} front matter is missing string `{field}`")
+		quoted(text) gives text.clone()
+		missing throws sys.fail("{canraSpecsStep}: {specRel} front matter is missing string `{field}`")
 	end 'value'
 	if actual != expected then throw sys.fail("{canraSpecsStep}: {specRel} front matter has {field} `{actual}`, expected `{expected}` (from {canraMetadataFile})")
 end 'requireFrontMatterField'
@@ -211,8 +216,8 @@ function checkCanraFrontMatter(text String, specRel String, expectedName String,
 	var started = false
 	var closed = false
 	var inTopLevel = true
-	var frontName = Option.none as Option with String
-	var frontVersion = Option.none as Option with String
+	var frontName = FrontField.missing
+	var frontVersion = FrontField.missing
 	for line in text.lines() 'lines'
 		let trimmed = line.trim()
 		if not started 'open'
@@ -229,12 +234,19 @@ function checkCanraFrontMatter(text String, specRel String, expectedName String,
 			continue 'lines'
 		end 'section'
 		if not inTopLevel then continue 'lines'
-		if trimmed.startsWith("name") and trimmed.contains("=") 'nameLine'
-			let parts = trimmed.split("=")
-			if parts.count() == 2 and parts.get(0).trim() == "name" then frontName = parseTomlStringValue(parts.get(1))
-		end 'nameLine' else if trimmed.startsWith("version") and trimmed.contains("=") 'versionLine'
-			let parts = trimmed.split("=")
-			if parts.count() == 2 and parts.get(0).trim() == "version" then frontVersion = parseTomlStringValue(parts.get(1))
+		if not trimmed.contains("=") then continue 'lines'
+		let parts = trimmed.split("=")
+		if parts.count() != 2 then continue 'lines'
+		let field = parts.get(0).trim()
+		if field != "name" and field != "version" then continue 'lines'
+		var found = FrontField.missing
+		if let value = try parseTomlStringValue(parts.get(1)) 'quoted'
+			found = FrontField.quoted(value)
+		end 'quoted'
+		if field == "name" 'nameLine'
+			frontName = found
+		end 'nameLine' else 'versionLine'
+			frontVersion = found
 		end 'versionLine'
 	end 'lines'
 	if not closed then throw sys.fail("{canraSpecsStep}: {specRel} has unclosed `{canraFrontMatterFence}` front matter")

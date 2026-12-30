@@ -8,6 +8,15 @@ union HeaderOption
 	other
 end 'HeaderOption'
 
+union HeaderCompanion
+	given(word String)
+	omitted
+end 'HeaderCompanion'
+
+union HeaderFault implements Error
+	stray(option String)
+end 'HeaderFault'
+
 // HeaderRequest is what an asker asks of the headers, each in its order.
 type HeaderRequest
 	var headers as StringArray
@@ -16,11 +25,11 @@ type HeaderRequest
 	var defines as StringArray
 	var defineLines as String
 	// besides is the first of the words of `--include=` and `--safeffi-define=`, which only the headers of `--header=` take.
-	var besides as Option with String
+	var besides as HeaderCompanion
 	var asker as cheader.Asker
 
 	static function new(asker cheader.Asker) returns HeaderRequest
-		return HeaderRequest{headers: StringArray.create(0), directories: ast.StringList.create(0), defines: StringArray.create(0), defineLines: "", besides: Option.none, asker: asker}
+		return HeaderRequest{headers: StringArray.create(0), directories: ast.StringList.create(0), defines: StringArray.create(0), defineLines: "", besides: HeaderCompanion.omitted, asker: asker}
 	end 'new'
 
 	function take(mutates self, word String) returns HeaderOption
@@ -59,13 +68,19 @@ type HeaderRequest
 	end 'define'
 
 	function keepBesides(mutates self, word String)
-		if not besides.isSome() then besides = Option.some(word.clone())
+		match besides 'besides'
+			given then return
+			omitted then besides = HeaderCompanion.given(word.clone())
+		end 'besides'
 	end 'keepBesides'
 
 	// stray is the first option of the headers where no header is given.
-	function stray() returns Option with String
-		if headers.isEmpty() then return besides.clone()
-		return Option.none
+	function stray() throws HeaderFault
+		if not headers.isEmpty() then return
+		match besides 'besides'
+			given(word) then throw HeaderFault.stray(word.clone())
+			omitted then return
+		end 'besides'
 	end 'stray'
 end 'HeaderRequest'
 
@@ -80,6 +95,11 @@ function headerDirectory(written String) returns String
 	end 'separators'
 	return directory
 end 'headerDirectory'
+
+union HeaderLibrary
+	chosen(library cheader.GivenLibrary)
+	unspecified
+end 'HeaderLibrary'
 
 // HeaderReading is what became of the reading of the headers.
 union HeaderReading
@@ -98,12 +118,12 @@ type HeaderReport
 	var defines as StringArray
 	// files are the headers as the reader was given them: as written, or as found in a directory of `--include=`.
 	var files as StringArray
-	// library is whose headers of the C library were read, or none where none were.
-	var library as Option with cheader.GivenLibrary
+	// library is whose headers of the C library were read, or unspecified where no library was chosen.
+	var library as HeaderLibrary
 	var reading as HeaderReading
 
 	static function make(consumes target ast.Target, consumes defines StringArray, consumes files StringArray, consumes reading HeaderReading) returns HeaderReport
-		return HeaderReport{target: target, defines: defines, files: files, library: Option.none, reading: reading}
+		return HeaderReport{target: target, defines: defines, files: files, library: HeaderLibrary.unspecified, reading: reading}
 	end 'make'
 
 	// notAsked is that of a command line with no `--header=`, which adds nothing to the report.
@@ -188,13 +208,13 @@ type HeaderReport
 	end 'addFunction'
 
 	// cLibraryHeaderAt is the header of the C library by which a function is declared, the function placed as by addFunction, or
-	// none where it is not the C library's or nothing was compared.
-	function cLibraryHeaderAt(typeAt Count, functionAt Count) returns Option with String
+	// fails where it is not the C library's or nothing was compared.
+	function cLibraryHeaderAt(typeAt Count, functionAt Count) returns String throws Miss
 		return match self.reading 'reading'
-			compared(answers) gives cLibraryHeaderIn(answers, typeAt: typeAt, functionAt: functionAt)
+			compared(answers) gives try cLibraryHeaderIn(answers, typeAt: typeAt, functionAt: functionAt)
 			notAsked or
 			unread or
-			unfound gives Option.none
+			unfound throws Miss.notFound
 		end 'reading'
 	end 'cLibraryHeaderAt'
 
@@ -224,8 +244,8 @@ type HeaderReport
 
 	function libraryText() returns String
 		return match library 'library'
-			some(given) gives "{given.text()}, measured on {given.measured}" if given.directories.isEmpty() else "{given.text()} in {given.directories.joined(separator: ", ")}"
-			none gives "none chosen"
+			chosen(given) gives "{given.text()}, measured on {given.measured}" if given.directories.isEmpty() else "{given.text()} in {given.directories.joined(separator: ", ")}"
+			unspecified gives "none chosen"
 		end 'library'
 	end 'libraryText'
 end 'HeaderReport'
@@ -260,21 +280,24 @@ end 'headerReport'
 
 // comparedHeaders is headerReport of a listing that is read, whose headers are files and whose macros defines, as written.
 function comparedHeaders(p ast.Project, types ast.TypeIDList, consumes listing cheader.HeaderWithMacros, consumes files StringArray, consumes defines StringArray, target ast.Target, options Options, path String, kept KeptBare) returns HeaderReport
-	let library = listing.declarations.library()
+	let library = try HeaderLibrary.chosen(listing.declarations.library()) otherwise HeaderLibrary.unspecified
 	var reading as HeaderReading
 	match listing.declarations.refusal 'refusal'
-		some(refusal) then reading = HeaderReading.unread(refusal.clone())
-		none then reading = HeaderReading.compared(headerAnswers(p, types: types, listing: listing, headers: files, bare: keptOrRead(kept, options: options, path: path, under: Option.none).program))
+		refused(refusal) then reading = HeaderReading.unread(refusal.clone())
+		whole then reading = HeaderReading.compared(headerAnswers(p, types: types, listing: listing, headers: files, bare: keptOrRead(kept, options: options, path: path, under: BareKey.unkeyed).program))
 	end 'refusal'
 	var report = HeaderReport.make(target.clone(), defines: defines, files: files, reading: reading)
 	report.library = library
 	return report
 end 'comparedHeaders'
 
-function cLibraryHeaderIn(answers HeaderAnswers, typeAt Count, functionAt Count) returns Option with String
+function cLibraryHeaderIn(answers HeaderAnswers, typeAt Count, functionAt Count) returns String throws Miss
 	let held = try answers.types.get(typeAt) otherwise panic("driver: a foreign type with no answer of the headers")
-	if not held.isCompared then return Option.none
-	return (try held.functions.get(functionAt) otherwise panic("driver: a foreign function with no answer of the headers")).cLibraryHeader.clone()
+	if not held.isCompared then throw Miss.notFound
+	return match (try held.functions.get(functionAt) otherwise panic("driver: a foreign function with no answer of the headers")).cLibraryHeader 'source'
+		standard(name) gives name.clone()
+		other throws Miss.notFound
+	end 'source'
 end 'cLibraryHeaderIn'
 
 function addComparedFunction(mutates fields JsonFields, mutates doc JsonDoc, answers HeaderAnswers, typeAt Count, functionAt Count)
@@ -297,7 +320,7 @@ function answerLines(answers HeaderAnswers) returns String
 		if not held.isCompared then lines.push("{placePrefix(held.declared.at)}not compared: no given header declares any function of {held.declared.name}\n")
 		for answer in held.functions 'functions'
 			for finding in answer.findings 'findings'
-				if not finding.saidUnder.isSome() then lines.push(findingLine(finding, function_: answer.declared))
+				if not finding.saidUnder.isNamed() then lines.push(findingLine(finding, function_: answer.declared))
 			end 'findings'
 		end 'functions'
 	end 'types'
@@ -358,8 +381,8 @@ end 'addConstantCounts'
 function addHeaderAnswer(mutates fields JsonFields, mutates doc JsonDoc, answer HeaderAnswer)
 	fields.text(doc, key: "headerStatus", value: answer.status.name)
 	match answer.header 'header'
-		some(at) then addHeaderPlace(fields, doc: doc, at: at, lineKey: "headerLine")
-		none then break
+		located(at) then addHeaderPlace(fields, doc: doc, at: at, lineKey: "headerLine")
+		unplaced then break
 	end 'header'
 	for (kind, key) in [(HeaderFindingKind.difference, "differences"), (HeaderFindingKind.undecided, "undecided"), (HeaderFindingKind.condition, "conditions"), (HeaderFindingKind.note, "notes"), (HeaderFindingKind.absent, "absent")] 'kinds'
 		var items = JsonNodeIdArray.create(0)
@@ -386,29 +409,29 @@ end 'addHeaderPlace'
 function findingJson(finding HeaderFinding, mutates doc JsonDoc) returns JsonNodeId
 	var fields = JsonFields.new()
 	match finding.condition 'condition'
-		some(condition) then fields.text(doc, key: "kind", value: condition.name)
-		none then break
+		required(condition) then fields.text(doc, key: "kind", value: condition.name)
+		unconditional then break
 	end 'condition'
 	match finding.subject 'subject'
-		some(subject) then fields.node("subject", value: placedNameJson(subject, doc: doc))
-		none then break
+		named(subject) then fields.node("subject", value: placedNameJson(subject, doc: doc))
+		unnamed then break
 	end 'subject'
 	match finding.parameter 'parameter'
-		some(parameter) then fields.text(doc, key: "parameter", value: parameter)
-		none then break
+		named(parameter) then fields.text(doc, key: "parameter", value: parameter)
+		unnamed then break
 	end 'parameter'
 	match finding.field 'field'
-		some(field) then fields.text(doc, key: "field", value: field)
-		none then break
+		named(field) then fields.text(doc, key: "field", value: field)
+		unnamed then break
 	end 'field'
 	fields.text(doc, key: "text", value: finding.text)
 	match finding.place 'place'
-		some(at) then addHeaderPlace(fields, doc: doc, at: at, lineKey: "line")
-		none then break
+		located(at) then addHeaderPlace(fields, doc: doc, at: at, lineKey: "line")
+		unplaced then break
 	end 'place'
 	match finding.saidUnder 'said'
-		some(first) then fields.node("saidUnder", value: placedNameJson(first, doc: doc))
-		none then break
+		named(first) then fields.node("saidUnder", value: placedNameJson(first, doc: doc))
+		unnamed then break
 	end 'said'
 	return fields.object(doc)
 end 'findingJson'
@@ -426,8 +449,8 @@ function headersJson(report HeaderReport, mutates doc JsonDoc) returns JsonNodeI
 	fields.text(doc, key: "compiler", value: report.compiler())
 	addTexts(fields, doc: doc, key: "macros", texts: report.defines)
 	match report.library 'library'
-		some(library) then fields.node("cLibrary", value: cLibraryJson(library, doc: doc))
-		none then break
+		chosen(library) then fields.node("cLibrary", value: cLibraryJson(library, doc: doc))
+		unspecified then break
 	end 'library'
 	addTexts(fields, doc: doc, key: "files", texts: report.files)
 	match report.reading 'reading'

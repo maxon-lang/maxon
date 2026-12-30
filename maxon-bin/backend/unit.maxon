@@ -3,6 +3,23 @@
 // this is what every one leaves to the backend: labels, the fixups that the linker patches, each of a kind, and the
 // symbols a unit defines.
 
+export union UnitSystem
+	unspecified
+	targeted(system ast.TargetSystem)
+end 'UnitSystem'
+
+union LinkSections
+	unprepared
+	ready(sections frozen with UnitSections)
+
+	function isReady() returns bool
+		return match self 'state'
+			unprepared gives false
+			ready(_) gives true
+		end 'state'
+	end 'isReady'
+end 'LinkSections'
+
 // imm32Of is a size or an offset that an instruction holds in 32 bits.
 function imm32Of(value Count) returns Imm32
 	return try value as Imm32 otherwise panic("backend: an offset past 2 GiB")
@@ -734,7 +751,7 @@ export type CodeUnit
 	export var sections as CodeSectionList
 	// linkSections is the unit's sections and pieces ready for the link, frozen once on a ready unit so every link that
 	// shares it takes them without copying.
-	var linkSections as Option with frozen with UnitSections
+	var linkSections as LinkSections
 	// areas are, of the compiled sections that take an area, where and what for, in the order of the sections.
 	export var areas as SectionAreas
 	// steps are the ops that rOp wrote in the sections of routines, in the order of their code.
@@ -747,8 +764,8 @@ export type CodeUnit
 	// (CodeWalk.program): in none until the unit's maker says that what it writes next is the program's own code.
 	export var preemptible as bool
 	// system is the system that the unit's code is for, whose threads keep the word for the running stack that the entry check of a routine
-	// reads: none in a unit that writes no such routine.
-	export var system as Option with ast.TargetSystem
+	// reads: unspecified in a unit that writes no such routine.
+	export var system as UnitSystem
 	// lines are where the code of each statement starts, of the functions whose IR kept spans (docs/COMPILER.md, "Debug info"): a row
 	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose origin among lineOrigins names a site
 	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own, and in lineArrivals what it is
@@ -807,7 +824,7 @@ export type CodeUnit
 	var typeSymbols as TypeSymbols
 
 	export static function new() returns CodeUnit
-		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), foreignFunctions: ForeignFunctionList.create(0), sections: CodeSectionList.create(0), linkSections: Option.none, areas: SectionAreas.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, system: Option.none, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineArrivals: RowArrivalList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), siteResumed: Array.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugPlaces: DebugPlaceList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, lead: ir.noSpan, leadFrom: 0, tableEnd: 0, tableEnds: false, definedOnce: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
+		return CodeUnit{origin: "", asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), foreignFunctions: ForeignFunctionList.create(0), sections: CodeSectionList.create(0), linkSections: LinkSections.unprepared, areas: SectionAreas.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, system: UnitSystem.unspecified, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineArrivals: RowArrivalList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), siteResumed: Array.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugHeld: DebugHeldList.create(0), debugPlaces: DebugPlaceList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, lead: ir.noSpan, leadFrom: 0, tableEnd: 0, tableEnds: false, definedOnce: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
 	end 'new'
 
 	// joined is whole with next, the unit of the functions after whole's, past it (UnitJoin.append): moves is where next's code goes and
@@ -858,7 +875,7 @@ export type CodeUnit
 		addSymbols(n.typeSymbols, into: w.typeSymbols)
 		// The fields from originBase on are of a function being written, of which a joined unit has none: startRows and addSites set
 		// them for the next.
-		return CodeUnit{origin: w.origin.clone(), asm: exchange(w.asm, value: Asm.new()), data: exchange(w.data, value: DataSection.new()), codeSymbols: exchange(w.codeSymbols, value: SymbolDefList.create(0)), dataSymbols: exchange(w.dataSymbols, value: SymbolDefList.create(0)), waitNames: exchange(w.waitNames, value: WaitNameList.create(0)), foreignFunctions: exchange(w.foreignFunctions, value: ForeignFunctionList.create(0)), sections: exchange(w.sections, value: CodeSectionList.create(0)), linkSections: Option.none, areas: exchange(w.areas, value: SectionAreas.create(0)), steps: exchange(w.steps, value: RoutineSteps.create(0)), wasmFunctions: WasmFunctionList.create(0), needed: exchange(w.needed, value: RoutineSet.new()), preemptible: n.preemptible, system: n.system, lineOffsets: exchange(w.lineOffsets, value: project.CountList.create(0)), lineSpans: exchange(w.lineSpans, value: ir.SpanList.create(0)), lineArrivals: exchange(w.lineArrivals, value: RowArrivalList.create(0)), lineOrigins: exchange(w.lineOrigins, value: ir.SpanOrigins.create(0)), siteCallees: exchange(w.siteCallees, value: ast.StringList.create(0)), siteCalls: exchange(w.siteCalls, value: ir.SpanList.create(0)), siteResumed: exchange(w.siteResumed, value: BoolList.create(0)), debugFrames: exchange(w.debugFrames, value: DebugFrameList.create(0)), debugLocals: exchange(w.debugLocals, value: DebugLocalList.create(0)), debugHeld: exchange(w.debugHeld, value: DebugHeldList.create(0)), debugPlaces: exchange(w.debugPlaces, value: DebugPlaceList.create(0)), debugTypeRoots: exchange(w.debugTypeRoots, value: ast.TypeIDList.create(0)), debugRootAt: exchange(w.debugRootAt, value: table.IntMap.new()), debugTypes: UnitDebugTypes.new(), debugData: exchange(w.debugData, value: DataSection.new()), debugDatumAt: exchange(w.debugDatumAt, value: StringOffsets.new()), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, lead: ir.noSpan, leadFrom: 0, tableEnd: 0, tableEnds: false, definedOnce: exchange(w.definedOnce, value: table.StringMap.new()), typeSymbols: exchange(w.typeSymbols, value: TypeSymbols.new())}
+		return CodeUnit{origin: w.origin.clone(), asm: exchange(w.asm, value: Asm.new()), data: exchange(w.data, value: DataSection.new()), codeSymbols: exchange(w.codeSymbols, value: SymbolDefList.create(0)), dataSymbols: exchange(w.dataSymbols, value: SymbolDefList.create(0)), waitNames: exchange(w.waitNames, value: WaitNameList.create(0)), foreignFunctions: exchange(w.foreignFunctions, value: ForeignFunctionList.create(0)), sections: exchange(w.sections, value: CodeSectionList.create(0)), linkSections: LinkSections.unprepared, areas: exchange(w.areas, value: SectionAreas.create(0)), steps: exchange(w.steps, value: RoutineSteps.create(0)), wasmFunctions: WasmFunctionList.create(0), needed: exchange(w.needed, value: RoutineSet.new()), preemptible: n.preemptible, system: n.system, lineOffsets: exchange(w.lineOffsets, value: project.CountList.create(0)), lineSpans: exchange(w.lineSpans, value: ir.SpanList.create(0)), lineArrivals: exchange(w.lineArrivals, value: RowArrivalList.create(0)), lineOrigins: exchange(w.lineOrigins, value: ir.SpanOrigins.create(0)), siteCallees: exchange(w.siteCallees, value: ast.StringList.create(0)), siteCalls: exchange(w.siteCalls, value: ir.SpanList.create(0)), siteResumed: exchange(w.siteResumed, value: BoolList.create(0)), debugFrames: exchange(w.debugFrames, value: DebugFrameList.create(0)), debugLocals: exchange(w.debugLocals, value: DebugLocalList.create(0)), debugHeld: exchange(w.debugHeld, value: DebugHeldList.create(0)), debugPlaces: exchange(w.debugPlaces, value: DebugPlaceList.create(0)), debugTypeRoots: exchange(w.debugTypeRoots, value: ast.TypeIDList.create(0)), debugRootAt: exchange(w.debugRootAt, value: table.IntMap.new()), debugTypes: UnitDebugTypes.new(), debugData: exchange(w.debugData, value: DataSection.new()), debugDatumAt: exchange(w.debugDatumAt, value: StringOffsets.new()), shellAnchors: ast.U32List.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, lead: ir.noSpan, leadFrom: 0, tableEnd: 0, tableEnds: false, definedOnce: exchange(w.definedOnce, value: table.StringMap.new()), typeSymbols: exchange(w.typeSymbols, value: TypeSymbols.new())}
 	end 'joined'
 
 	// debugDatumOffset is where the value of the datum d is in debugData, where it is laid out once however many functions of
@@ -1200,14 +1217,13 @@ export type CodeUnit
 	// wasmPlaceholder is what RoutineOp.emit writes of an op on WebAssembly: one byte, so that the op has a place in the section's
 	// code, which the link replaces with the wasm of the op, and a reference to the symbol the op names, which keeps its code or data. A routine that begins no function of its own is a function of the
 	// routines' convention.
-	function wasmPlaceholder(mutates self, symbol Option with String)
+	function wasmPlaceholder(mutates self, op RoutineOp)
 		if sections.count() == 0 then panic("backend: a routine's op written outside a section")
 		let last = self.lastSection()
 		let sectionStart = (try sections.get(last) otherwise panic("sections: index out of range")).code
 		if wasmFunctions.count() == 0 or wasmFunctions.get(wasmFunctions.count() - 1).at < sectionStart then self.beginWasmFunction(routineSignature())
-		match symbol 'named'
-			some(name) then asm.addSymbolFixup(FixupKind.wasmIndex, at: asm.pos(), symbol: name, addend: 0)
-			none then break 'named'
+		if let name = try routineSymbolOf(op) 'named'
+			asm.addSymbolFixup(FixupKind.wasmIndex, at: asm.pos(), symbol: name, addend: 0)
 		end 'named'
 		asm.code.push(wasmNop as Byte)
 	end 'wasmPlaceholder'
@@ -1390,9 +1406,8 @@ export type CodeUnit
 	// whose value nothing reads, or in a build given --sanitize the type's display text as a String's two words, which every unit of
 	// that build writes alike.
 	export function typeNameOf(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
-		match consumes typeSymbols.copied(t as Count) 'named'
-			some(symbol) then return symbol
-			none then break 'named'
+		if let symbol = try typeSymbols.copied(t as Count) 'named'
+			return symbol
 		end 'named'
 		let symbol = typeNameSymbol(p, ms: ms, t: t)
 		typeSymbols.insert(t as Count, value: symbol.clone())

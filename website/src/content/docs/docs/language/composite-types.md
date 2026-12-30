@@ -220,11 +220,16 @@ union Tree
 	node(left Tree, value Amount, right Tree)
 end 'Tree'
 
+union NextTask
+	finished
+	queued(task Task)
+end 'NextTask'
+
 type Task
 	export var name as String
-	export var next as Option with Task
+	export var next as NextTask
 
-	static function create(consumes name String, consumes next Option with Task) returns Self
+	static function create(consumes name String, consumes next NextTask) returns Self
 		return Self{name: name, next: next}
 	end 'create'
 end 'Task'
@@ -238,7 +243,7 @@ end 'sum'
 
 function main() returns ExitCode
 	let tree = Tree.node(Tree.node(Tree.leaf, value: 1, right: Tree.leaf), value: 2, right: Tree.leaf)
-	let todo = Task.create("write", next: Option.some(Task.create("ship", next: Option.none)))
+	let todo = Task.create("write", next: NextTask.queued(Task.create("ship", next: NextTask.finished)))
 	print("{sum(tree)} {todo.name}\n") // 3 write
 	return 0
 end 'main'
@@ -252,7 +257,7 @@ A value is made of values that already exist, so which types have one follows fr
 | an `Array`, `Map`, `Set`, `List`, a view, a `FixedArray` sized at run time | always: it may be empty |
 | an interface value, a function value, a service handle, a promise, a type parameter | always |
 | a record, a tuple | every field's type has a value; a default does not help |
-| a union, `Option` included | some case has a value for each of its payloads |
+| a union | some case has a value for each of its payloads |
 | `frozen with T`, `FixedArray with N T` (N of 1 or more), `SideTable with (K, T)` | `T` has a value |
 | a typealias | the type it names has a value |
 
@@ -265,7 +270,7 @@ type Node // E4014: no value of 'Node' can exist: making one needs another first
 end 'Node'
 ```
 
-Hold it in a union that has a case without it, as `Option with Node` does, or in an `Array`. A type that only needs a
+Hold it in a union that has a case without it, as `NextTask` does for `Task`, or in an `Array`. A type that only needs a
 refused type, or a union with no case, is on no cycle and is not refused. A generic type is judged once, at its
 declaration, and one that holds itself over a larger type argument each time is **E3184**.
 
@@ -767,6 +772,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
+In the examples below, the library union `Reading with T` carries a measurement in `value(figure T)` or a reason
+such as `denied` in a case without a payload.
+
 A call infers `T` from its arguments, whichever is written first:
 
 - Arguments of one alias give that alias. An argument with no alias (a literal, arithmetic over literals)
@@ -779,7 +787,7 @@ A call infers `T` from its arguments, whichever is written first:
   integers is its code point, as in an array.
 - A type that no alias names also takes the alias that the result needs where it goes, where that holds the value: a declared
   function, a closure, and a float that is computed or chosen by a conditional or a `match`. So
-  `return Option.some(double)` gives an `Option with Step`, where `Step` is a function alias of the shape of `double`, and
+  `return Reading.value(double)` gives a `Reading with Step`, where `Step` is a function alias of the shape of `double`, and
   `return Array.filled(3, value: 3.5 if on else 0.5)` gives an `Array with Price`, where `Price` holds both numbers. A value
   of another alias keeps it, and the result is refused there (**E3005**). A call that returns `T` itself keeps the type of an
   argument that is no closure and no written number, and what it returns is converted where it goes:
@@ -793,11 +801,11 @@ A call infers `T` from its arguments, whichever is written first:
 - A tuple, array or map literal adopts what the other arguments declare part by part, as a number does:
   `exchange(best, value: ("a", 1))` over a `best` of `(String, Score)` puts a `(String, Score)` there. Where no argument
   declares a type, the literals take the one that the result needs where it goes, and else what they have by themselves.
-  A call that only literals fixed adopts it too: `Option.some(5)` beside an `Option with Score` is an `Option with Score`.
-- An argument that has no type by itself, a case with no payload (`Option.none`), a value built of one, or a closure that
+  A call that only literals fixed adopts it too: `Reading.value(5)` beside a `Reading with Score` is a `Reading with Score`.
+- An argument that has no type by itself, a case with no payload (`Reading.denied`), a value built of one, or a closure that
   leaves out its parameters' types, takes the type of its parameter: the type the parameter is declared with where that
-  names no type parameter, and otherwise the one that where the result goes gives it. So where an
-  `Option with (Option with Score)` is taken, returned or assigned, `Option.some(Option.none)` is one. Such an argument
+  names no type parameter, and otherwise the one that where the result goes gives it. So where a
+  `Reading with (Reading with Score)` is taken, returned or assigned, `Reading.value(Reading.denied)` is one. Such an argument
   chooses no type argument: one that has a type by itself chooses as above, and the others are held to what it chose. This
   holds for every call that infers type arguments, a generic function, a static of a generic type and a case of a generic
   union.

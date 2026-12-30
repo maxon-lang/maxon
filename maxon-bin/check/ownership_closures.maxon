@@ -147,7 +147,7 @@ function closureBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, 
 		let moved = capture.conv == ast.Convention.convConsumes
 		if not moved 'borrowed'
 			for place in capturedPlaces(o, p: p, ms: ms, closure: closure, capture: capture) 'places'
-				let changes = place.changedAt.isSome()
+				let changes = place.changedAt.isChange()
 				if not changes and out.name == "" then out.closure = closure
 				out.add(capture.name, path: place.path.clone(), changes: changes)
 			end 'places'
@@ -164,10 +164,10 @@ function capturedPlaces(o Ownership, p ast.Project, mutates ms ast.ModuleState, 
 	if not capturesToChange(capture) then return out
 	let changes = changesOf(o, closure: closure, local: capture.outerLocal)
 	for mutates place in out 'places'
-		if changes.isEmpty() then place.changedAt = Option.some(offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place.node)))
+		if changes.isEmpty() then place.changedAt = CapturedUse.changes(offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place.node)))
 		for change in changes 'changes'
-			if place.changedAt.isSome() or not change.path.overlaps(place.path) then continue 'changes'
-			place.changedAt = Option.some(change.site)
+			if place.changedAt.isChange() or not change.path.overlaps(place.path) then continue 'changes'
+			place.changedAt = CapturedUse.changes(change.site)
 		end 'changes'
 	end 'places'
 	return out
@@ -425,10 +425,9 @@ end 'usedPlace'
 // localBorrows adds what the function values in a local borrow: what was bound to it, or, for a borrowed parameter or
 // capture that carries one, the local itself.
 function localBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, mutates out OwnBorrows)
-	let held = heldBy(o, local: local, kind: HeldKind.ofFunctions)
 	let entry = o.c.typing.localAt(local as Count).clone()
-	if held.isSome() 'holder'
-		out.addAll(held.unwrap())
+	if let held = try heldBy(o, local: local, kind: HeldKind.ofFunctions) 'holder'
+		out.addAll(held)
 		if not entry.isCapture then return
 	end 'holder'
 	if not ast.carriesFunction(ms.types, reads: p.types, t: entry.ty) or not entry.isParam or ast.ownsValue(entry.conv) 'owned'
@@ -443,21 +442,20 @@ function localBorrows(o Ownership, p ast.Project, mutates ms ast.ModuleState, lo
 	end 'parameter'
 end 'localBorrows'
 
-// heldBy is what the value bound to a local borrows of kind, from its innermost binding: none for a local bound to no
+// heldBy is what the value bound to a local borrows of kind, from its innermost binding. It misses for a local bound to no
 // value that holds such borrows.
-function heldBy(o Ownership, local ast.LocalID, kind HeldKind) returns Option with OwnBorrows
+function heldBy(o Ownership, local ast.LocalID, kind HeldKind) returns OwnBorrows throws ast.Miss
 	var i = o.holders.count()
 	while i > 0 'each'
 		i = i - 1
-		if o.holderAt(i).local == local and o.holderAt(i).kind == kind then return Option.some(o.holderAt(i).borrows.clone())
+		if o.holderAt(i).local == local and o.holderAt(i).kind == kind then return o.holderAt(i).borrows.clone()
 	end 'each'
-	return Option.none
+	throw ast.Miss.notFound
 end 'heldBy'
 
 function addHeld(o Ownership, local ast.LocalID, kind HeldKind, mutates out OwnBorrows)
-	match consumes heldBy(o, local: local, kind: kind) 'holder'
-		some(held) then out.addAll(held)
-		none then break
+	if let held = try heldBy(o, local: local, kind: kind) 'holder'
+		out.addAll(held)
 	end 'holder'
 end 'addHeld'
 
@@ -476,33 +474,28 @@ end 'requireNoBorrows'
 // coroutine runs it. A parameter that owns it is judged as any other place that takes it (consume).
 function requireNotKept(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID)
 	if ast.ownsValue(call.paramSpecAt(i).conv) then return
-	match consumes mayKeep(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg) 'keeps'
-		some(what) then requireNoBorrows(o, p: p, ms: ms, e: arg, what: what, instead: "pass it to a named function that declares its parameter with a function type")
-		none then return
+	try mayKeep(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg) otherwise (what) 'keeps'
+		requireNoBorrows(o, p: p, ms: ms, e: arg, what: what.message(), instead: "pass it to a named function that declares its parameter with a function type")
 	end 'keeps'
 end 'requireNotKept'
 
-// mayKeep is how the function that the call e runs, whose signature call is, may keep a function value of arg, lent to its parameter
-// at index i, as a refusal says it, or none where the call only uses it. Code over a type parameter, which is checked once, may
+// mayKeep refuses, saying how, where the function that the call e runs, whose signature call is, may keep a function value of
+// arg, lent to its parameter at index i. It returns where the call only uses it. Code over a type parameter, which is checked once, may
 // store, clone or return what stands for one, whatever the convention. Nothing says which code a function value runs, a closure's
 // over a type parameter among it, so each parameter of its call may be one, and what its type says is where that code can leave what
 // it is given (ast.wayOut). One whose type says nowhere is held to that where its closure is made (ir.requireLentEnds).
-function mayKeep(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID) returns Option with String
-	if not holdsFunction(o, p: p, ms: ms, e: arg) then return Option.none
+function mayKeep(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID) throws Refusal
+	if not holdsFunction(o, p: p, ms: ms, e: arg) then return
 	if call.kind == ast.CallKind.callValue 'value'
 		let callee = ast.callExprCallee(ms.tree(), id: e)
 		let written = makesClosure(o, p: p, ms: ms, e: callee)
 		let called = functionText(ms.tree(), e: callee, written: written, closure: "this closure")
-		return match consumes ast.wayOut(ms.types, reads: p.types, t: ownType(o, node: callee)) 'way'
-			some(way) gives Option.some("passed to a call of {called}, a function value whose code may be written over a type parameter, and {way}")
-			none gives Option.none
-		end 'way'
+		let way = try ast.wayOut(ms.types, reads: p.types, t: ownType(o, node: callee)) otherwise return
+		throw Refusal.because("passed to a call of {called}, a function value whose code may be written over a type parameter, and {way}")
 	end 'value'
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.signature()).paramAt(i).ty
-	return match ast.standsForFunction(ms.types, reads: p.types, declared: declared, given: ownType(o, node: arg)) 'stands'
-		some(param) gives Option.some("passed where the type parameter '{nameOfType(p, ms: ms, t: param)}' stands, whose code may store, clone or return it")
-		none gives Option.none
-	end 'stands'
+	let param = try ast.standsForFunction(ms.types, reads: p.types, declared: declared, given: ownType(o, node: arg)) otherwise return
+	throw Refusal.because("passed where the type parameter '{nameOfType(p, ms: ms, t: param)}' stands, whose code may store, clone or return it")
 end 'mayKeep'
 
 // failBorrows refuses the value of e, whose function values hold the borrows b, where it escapes, which what says.

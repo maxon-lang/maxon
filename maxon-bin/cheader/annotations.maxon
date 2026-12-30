@@ -67,22 +67,42 @@ export enum CAnnotationWord
 	end 'isSal'
 end 'CAnnotationWord'
 
+// CArgument is what a word is called with.
+export union CArgument implements Cloneable
+	// bare is a word that takes no arguments.
+	bare
+	// written is the arguments as the header writes them.
+	written(text String)
+
+	function isSame(other CArgument) returns bool
+		return match self 'argument'
+			bare gives match other 'bare'
+				bare gives true
+				written gives false
+			end 'bare'
+			written(text) gives match other 'written'
+				bare gives false
+				written(otherText) gives text == otherText
+			end 'written'
+		end 'argument'
+	end 'isSame'
+end 'CArgument'
+
 // CAnnotation is a word, and the text of its arguments where it is a macro that was called with them.
 export type CAnnotation implements Cloneable
 	export let word as CAnnotationWord
-	export let argument as Option with String
+	export let argument as CArgument
 
 	static function of(word CAnnotationWord) returns CAnnotation
-		return CAnnotation{word: word, argument: Option.none}
+		return CAnnotation{word: word, argument: CArgument.bare}
 	end 'of'
 
-	static function make(word CAnnotationWord, consumes argument Option with String) returns CAnnotation
+	static function make(word CAnnotationWord, consumes argument CArgument) returns CAnnotation
 		return CAnnotation{word: word, argument: argument}
 	end 'make'
 
 	function isSame(other CAnnotation) returns bool
-		if word != other.word or argument.isSome() != other.argument.isSome() then return false
-		return not argument.isSome() or argument.clone().unwrap() == other.argument.clone().unwrap()
+		return word == other.word and argument.isSame(other.argument)
 	end 'isSame'
 end 'CAnnotation'
 
@@ -153,12 +173,16 @@ typealias CTokenSpans = Array with CTokenSpan
 function noteSal(mutates r Reader, name CToken, firstArgument Count)
 	if r.isInDirective or r.effort.nesting > 0 then return
 	let word = try r.salWords.get(name.text as Count) otherwise return
-	r.salMarks.push(CSalMark.make(r.output.count(), said: CAnnotation.make(word, argument: argumentText(r, first: firstArgument))))
+	var argument = CArgument.bare
+	if let text = try argumentText(r, first: firstArgument) 'written'
+		argument = CArgument.written(text)
+	end 'written'
+	r.salMarks.push(CSalMark.make(r.output.count(), said: CAnnotation.make(word, argument: argument)))
 end 'noteSal'
 
-// argumentText is the arguments of a call as the header writes them, or none where the macro takes none.
-function argumentText(r Reader, first Count) returns Option with String
-	if first == r.arguments.count() then return Option.none
+// argumentText is the arguments of a call as the header writes them. A macro that takes none is a miss.
+function argumentText(r Reader, first Count) returns String throws Miss
+	if first == r.arguments.count() then throw Miss.notFound
 	var arguments = StringArray.create(0)
 	for at in first upto r.arguments.count() 'arguments'
 		let argument = table.itemAt(r.arguments, at: at).clone()
@@ -170,21 +194,28 @@ function argumentText(r Reader, first Count) returns Option with String
 		end 'tokens'
 		arguments.push(String.from(text))
 	end 'arguments'
-	return Option.some(arguments.joined(separator: ", "))
+	return arguments.joined(separator: ", ")
 end 'argumentText'
 
 extension CParser
 	// nullabilityAt is the word of nullability at a token, which clang alone has.
-	function nullabilityAt(at Count) returns Option with CAnnotationWord
-		if not isClangAlone(unit.cTarget) or self.wordAt(at) != CWord.ignoredWord then return Option.none
-		let word = try CAnnotationWord.fromRawValue(self.textAt(at)) otherwise return Option.none
-		return Option.some(word) if word == CAnnotationWord.nullable or word == CAnnotationWord.nonnullPointer or word == CAnnotationWord.nullUnspecified else Option.none
+	function nullabilityAt(at Count) returns CAnnotationWord throws Miss
+		if not isClangAlone(unit.cTarget) or self.wordAt(at) != CWord.ignoredWord then throw Miss.notFound
+		let word = try CAnnotationWord.fromRawValue(self.textAt(at)) otherwise throw Miss.notFound
+		if isNullabilityWord(word) then return word
+		throw Miss.notFound
 	end 'nullabilityAt'
+
+	// saysNullability is whether a word of nullability stands at a token.
+	function saysNullability(at Count) returns bool
+		return try (isNullabilityWord(self.nullabilityAt(at))) otherwise false
+	end 'saysNullability'
 
 	// noteNullability keeps the word of nullability that stands next.
 	function noteNullability(mutates said CAnnotations)
-		let word = self.nullabilityAt(cursor)
-		if word.isSome() then keepAnnotation(said, one: CAnnotation.of(word.unwrap()))
+		if let word = try self.nullabilityAt(cursor) 'word'
+			keepAnnotation(said, one: CAnnotation.of(word))
+		end 'word'
 	end 'noteNullability'
 
 	// salSaid are the macros of SAL from the token from to the token until, but for those of a place inside, which claimed since
@@ -227,3 +258,7 @@ function saidAt(declarator CDeclarator, at Count, specified CAnnotations) return
 		function gives CAnnotations.create(0)
 	end 'step'
 end 'saidAt'
+
+function isNullabilityWord(word CAnnotationWord) returns bool
+	return word == CAnnotationWord.nullable or word == CAnnotationWord.nonnullPointer or word == CAnnotationWord.nullUnspecified
+end 'isNullabilityWord'

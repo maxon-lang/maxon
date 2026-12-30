@@ -55,30 +55,26 @@ type MachineEnvironment
 		return name.clone()
 	end 'keyOf'
 
-	function indexOf(name String) returns Option with Count
+	function indexOf(name String) returns Count throws Miss
 		let key = self.keyOf(name)
 		for i in 0 upto names.count() 'names'
-			if self.keyOf(names.get(i)) == key then return Option.some(i)
+			if self.keyOf(names.get(i)) == key then return i
 		end 'names'
-		return Option.none
+		throw Miss.notFound
 	end 'indexOf'
 
 	// A POSIX machine reads neither the empty name nor one that holds '=' as a variable's (the runtime's namesNoVariable), although a
 	// child given a block with entries that begin with '=' holds them under the empty name.
-	function valueOf(name String) returns Option with String
-		if not windows and (name.byteLength() == 0 or name.contains(entrySeparator)) then return Option.none
-		let found = self.indexOf(name)
-		if not found.isSome() then return Option.none
-		let at = found.unwrap()
-		return Option.some((try values.get(at) otherwise panic("interp: no variable {at}")).clone())
+	function valueOf(name String) returns String throws Miss
+		if not windows and (name.byteLength() == 0 or name.contains(entrySeparator)) then throw Miss.notFound
+		let at = try self.indexOf(name)
+		return (try values.get(at) otherwise panic("interp: no variable {at}")).clone()
 	end 'valueOf'
 
 	// set sets a variable and says whether the system took the change, as the runtime's osSetEnvironmentVariable does.
 	function set(mutates self, name String, value String) returns bool
 		if windows and stringUtf16Count(value) > windowsValueUnits then return false
-		let found = self.indexOf(name)
-		if found.isSome() 'replace'
-			let at = found.unwrap()
+		if let at = try self.indexOf(name) 'replace'
 			try values.set(at, value: value.clone()) otherwise panic("interp: no variable {at}")
 			return true
 		end 'replace'
@@ -88,9 +84,7 @@ type MachineEnvironment
 	end 'set'
 
 	function remove(mutates self, name String)
-		let found = self.indexOf(name)
-		if not found.isSome() then return
-		let at = found.unwrap()
+		let at = try self.indexOf(name) otherwise return
 		_ = try names.remove(at) otherwise panic("interp: no variable {at}")
 		_ = try values.remove(at) otherwise panic("interp: no variable {at}")
 	end 'remove'
@@ -106,9 +100,14 @@ type MachineEnvironment
 	end 'entries'
 
 	// setValue is the value of a variable that is set and not empty.
-	function setValue(name String) returns Option with String
-		let value = self.valueOf(name)
-		if value.isSome() and value.clone().unwrap() != "" then return value
-		return Option.none
+	function setValue(name String) returns String throws Miss
+		let value = try self.valueOf(name)
+		if value == "" then throw Miss.notFound
+		return value
 	end 'setValue'
+
+	// holds is whether a variable of the name is set.
+	function holds(name String) returns bool
+		return try (self.indexOf(name) < names.count()) otherwise false
+	end 'holds'
 end 'MachineEnvironment'

@@ -18,20 +18,22 @@ function entryOsReadLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let path = try pathArg(vm, f: f, x: x, index: 0)
 	match consumes try spelledLook(vm, row: linkTextRow, text: path) 'look'
 		node(n) then try giveTextOfLink(vm, f: f, x: x, path: path, n: n)
-		refused(refusal) then try errorWord(vm, f: f, x: x, word: linkWord(Option.some(refusal)))
+		refused(refusal) then try errorWord(vm, f: f, x: x, word: linkCases().refusedWord(refusal))
 	end 'look'
 end 'entryOsReadLink'
 
 function giveTextOfLink(mutates vm Vm, f ir.IrFunction, x ir.Instr, path String, n Count) throws Halt
-	let refused = noLinkRefusal(vm, path: path, n: n)
-	try errorWord(vm, f: f, x: x, word: linkWord(refused))
-	if not refused.isSome() then giveText(vm, x: x, text: vm.machine.files.linkTarget(n))
+	var answer = CallAnswer.done
+	try noLinkRefusal(vm, path: path, n: n) otherwise (refusal) 'noLink'
+		answer = CallAnswer.refused(refusal)
+	end 'noLink'
+	try errorWord(vm, f: f, x: x, word: linkWord(answer))
+	if not answer.isRefused() then giveText(vm, x: x, text: vm.machine.files.linkTarget(n))
 end 'giveTextOfLink'
 
-// noLinkRefusal is the refusal of the node that a look at a path found, or none where the path names a link.
-function noLinkRefusal(vm Vm, path String, n Count) returns Option with Refusal
-	if endsWithSeparator(path) or not vm.machine.files.isLink(n) then return Option.some(Refusal.isNoLink)
-	return Option.none
+// noLinkRefusal throws the refusal of the node that a look at a path found, where the path names no link.
+function noLinkRefusal(vm Vm, path String, n Count) throws Refusal
+	if endsWithSeparator(path) or not vm.machine.files.isLink(n) then throw Refusal.isNoLink
 end 'noLinkRefusal'
 
 function entryOsLinkExists(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -49,18 +51,20 @@ function entryOsDeleteLink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 end 'entryOsDeleteLink'
 
 // deletedLink deletes the link at a path, or gives the refusal: what is there and is no link is isNoLink.
-function deletedLink(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
+function deletedLink(mutates vm Vm, row String, text String) returns CallAnswer throws Halt
 	var n = 0 as Count
 	match consumes try spelledLook(vm, row: row, text: text) 'look'
 		node(at) then n = at
-		refused(refusal) then return Option.some(refusal)
+		refused(refusal) then return CallAnswer.refused(refusal)
 	end 'look'
-	if not endsWithSeparator(text) and deleteOpenRefusal(vm, n: n).holds(Refusal.denied) then return Option.some(Refusal.denied)
-	let other = noLinkRefusal(vm, path: text, n: n)
-	if other.isSome() then return other
-	let refused = try changeRefusal(vm, row: row, n: n, fileOnly: false)
-	if refused.isSome() then return refused
-	return deletedNode(vm, n: n)
+	if not endsWithSeparator(text) and deletionDenied(vm, n: n) then return CallAnswer.refused(Refusal.denied)
+	try noLinkRefusal(vm, path: text, n: n) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
+	let unchangeable = try changeRefusal(vm, row: row, n: n, fileOnly: false)
+	if unchangeable.isRefused() then return unchangeable
+	deletedNode(vm, n: n)
+	return CallAnswer.done
 end 'deletedLink'
 
 function entryOsCreateJunction(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -70,35 +74,44 @@ function entryOsCreateJunction(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	end 'none'
 	let path = try pathArg(vm, f: f, x: x, index: junctionPathArg)
 	let target = try pathArg(vm, f: f, x: x, index: junctionTargetArg)
-	let held = try heldByJunction(vm, target: target)
-	if not held.isSome() 'unheld'
-		try refusedHeld(vm, f: f, x: x, refusal: Refusal.wrongKind)
-		return
-	end 'unheld'
-	match consumes try linkName(vm, row: junctionRow, path: path) 'into'
-		at(directory, name) then try linkPut(vm, f: f, x: x, directory: directory, name: name, kind: NodeKind.junction, text: held.unwrap(), leads: LinkLead.directory)
-		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
-	end 'into'
+	match consumes try heldByJunction(vm, target: target) 'junction'
+		held(text) then try junctionAt(vm, f: f, x: x, path: path, text: text)
+		unheld then try refusedHeld(vm, f: f, x: x, refusal: Refusal.wrongKind)
+	end 'junction'
 end 'entryOsCreateJunction'
 
+// junctionAt ends rt.os.createJunction with a junction at a path that holds a text.
+function junctionAt(mutates vm Vm, f ir.IrFunction, x ir.Instr, path String, text String) throws Halt
+	match consumes try linkName(vm, row: junctionRow, path: path) 'into'
+		at(directory, name) then try linkPut(vm, f: f, x: x, directory: directory, name: name, kind: NodeKind.junction, text: text, leads: LinkLead.directory)
+		refused(refusal) then try refusedHeld(vm, f: f, x: x, refusal: refusal)
+	end 'into'
+end 'junctionAt'
+
+// A JunctionText is what a junction of the machine holds for a target: a text, or none that any junction holds.
+union JunctionText
+	held(text String)
+	unheld
+end 'JunctionText'
+
 // heldByJunction is the text that a junction of the machine holds for a target, a full path of its drive with `.` and `..` folded
-// as the runtime has them (junctionName, runtime/windows_held.maxon), or none for a target that no junction holds, an entry that
+// as the runtime has them (junctionName, runtime/windows_held.maxon), or unheld for a target that no junction holds, an entry that
 // is there and is no directory among them.
-function heldByJunction(mutates vm Vm, target String) returns Option with String throws Halt
+function heldByJunction(mutates vm Vm, target String) returns JunctionText throws Halt
 	match consumes junctionTarget(target) 'target'
-		refused then return Option.none
-		unmodelled then throw unmodelled(vm, why: HaltReason.outsideMachine, row: junctionRow, reached: Option.some("a junction of a Windows machine to {target}"))
+		refused then return JunctionText.unheld
+		unmodelled then throw unmodelled(vm, why: HaltReason.outsideMachine, row: junctionRow, reached: Reaching.naming("a junction of a Windows machine to {target}"))
 		drive(path) then return try drivePathHeld(vm, path: path)
 	end 'target'
 end 'heldByJunction'
 
-function drivePathHeld(mutates vm Vm, path String) returns Option with String throws Halt
+function drivePathHeld(mutates vm Vm, path String) returns JunctionText throws Halt
 	let rootEnd = table.successor(drivePrefixBytes)
 	let names = namesOf(path, from: rootEnd, folded: true)
 	let text = "{path.sliceBytes(0, endPos: rootEnd)}{names.joined(windowsSeparator)}"
 	match consumes try reached(vm, row: junctionRow, text: text) 'look'
-		node(n) then return Option.some(text) if vm.machine.files.isDirectory(n) else Option.none
-		refused(_) then return Option.some(text)
+		node(n) then return JunctionText.held(text) if vm.machine.files.isDirectory(n) else JunctionText.unheld
+		refused(_) then return JunctionText.held(text)
 	end 'look'
 end 'drivePathHeld'
 

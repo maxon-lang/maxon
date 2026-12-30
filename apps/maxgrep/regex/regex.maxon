@@ -9,16 +9,27 @@ export enum Whole
 	line
 end 'Whole'
 
+export union Terminator
+	multiline
+	line(byte Byte)
+
+	function byteOf() returns Byte throws Miss
+		return match self 'bound'
+			multiline throws Miss.notFound
+			line(b) gives b
+		end 'bound'
+	end 'byteOf'
+end 'Terminator'
+
 // Options are how a pattern is read.
 export type Options
 	export var dialect = Dialect.standard
 	export var flags = Flags.standard()
 	export var isLiteral = false
 	export var whole = Whole.any
-	// terminator is the byte that ends the lines that a match is held within, none where a match may span lines.
-	export var terminator as Option with Byte
+	export var terminator as Terminator
 
-	export static function make(consumes terminator Option with Byte) returns Options
+	export static function make(consumes terminator Terminator) returns Options
 		return Options{terminator: terminator}
 	end 'make'
 end 'Options'
@@ -39,15 +50,51 @@ export type Match
 	end 'found'
 end 'Match'
 
+union ReverseSearch
+	unbuilt
+	ready(dfa Dfa)
+
+	function isReady() returns bool
+		return match self 'state'
+			unbuilt gives false
+			ready gives true
+		end 'state'
+	end 'isReady'
+end 'ReverseSearch'
+
+union Simulation
+	unbuilt
+	ready(machine Pike)
+
+	function isReady() returns bool
+		return match self 'state'
+			unbuilt gives false
+			ready gives true
+		end 'state'
+	end 'isReady'
+end 'Simulation'
+
+union Tracking
+	regular
+	backtracking(machine Backtracker)
+
+	function isTracked() returns bool
+		return match self 'state'
+			regular gives false
+			backtracking gives true
+		end 'state'
+	end 'isTracked'
+end 'Tracking'
+
 // Regex searches bytes for a pattern. A search changes the tables that it keeps, so each thread has a clone.
 export type Regex
 	var ends as Dfa
 	// tree is what starts and pike are made of when a search first needs them, as one that only selects lines never does.
 	let tree as frozen with Tree
-	var starts as Option with Dfa
-	var pike as Option with Pike
+	var starts as ReverseSearch
+	var pike as Simulation
 	// tracker is the search of a pattern that the others only have a looser form of.
-	var tracker as Option with Backtracker
+	var tracker as Tracking
 	let isPcre as bool
 	// needles is strings one of which is in each match, empty where the pattern gives none.
 	export var needles as ByteNeedleList
@@ -68,6 +115,7 @@ export type Regex
 			tree = try parsedInto(tree, pattern: pattern, options: options)
 			branches.push(tree.root)
 		end 'patterns'
+		try tree.requireReferred()
 		if branches.count() == 1 'one'
 			tree.root = branches.get(0)
 		end 'one' else 'either'
@@ -77,17 +125,19 @@ export type Regex
 		let isWord = options.whole == Whole.word and not hasLook(tree)
 		let whole = held(tree, whole: options.whole)
 		tree.root = whole
-		if options.terminator.isSome() then try heldToLines(tree, byte: options.terminator.clone().unwrap(), options: options)
+		if let byte = try options.terminator.byteOf() 'line'
+			try heldToLines(tree, byte: byte, options: options)
+		end 'line'
 		let isPcre = options.dialect == Dialect.pcre
 		let isTracked = isSpecial(tree)
-		let tracker = Option.some(Backtracker.make(try compiled(tree, backwards: false, saves: true, marks: true), unicode: options.flags.unicode)) if isTracked else Option.none
+		let tracker = Tracking.backtracking(Backtracker.make(try compiled(tree, backwards: false, saves: true, marks: true), unicode: options.flags.unicode)) if isTracked else Tracking.regular
 		if isTracked then tree = try loosenedWithin(tree, options: options)
 		let needed = neededBy(tree, node: tree.root)
 		let hasLooks = hasLook(tree)
 		let forwards = try compiled(tree, backwards: false, saves: false)
 		let needles = needed.needles()
 		let isWordNeedle = isWord and needed.isExact and not isTracked and needles.count() == 1
-		return Regex{isWordNeedle: isWordNeedle, ends: Dfa.make(freeze(forwards), backwards: false, keepsAll: false), tree: freeze(tree.clone()), starts: Option.none, pike: Option.none, needles: ByteNeedleList.create(0) if worth(needles) == 0 else needles, isNeedle: needed.isExact and not hasLooks and not isTracked, startsAtNeedle: needed.leads and not isTracked, tracker: tracker, isPcre: isPcre, groups: tree.groups, names: tree.names.clone()}
+		return Regex{isWordNeedle: isWordNeedle, ends: Dfa.make(freeze(forwards), backwards: false, keepsAll: false), tree: freeze(tree.clone()), starts: ReverseSearch.unbuilt, pike: Simulation.unbuilt, needles: ByteNeedleList.create(0) if worth(needles) == 0 else needles, isNeedle: needed.isExact and not hasLooks and not isTracked, startsAtNeedle: needed.leads and not isTracked, tracker: tracker, isPcre: isPcre, groups: tree.groups, names: tree.names.clone()}
 	end 'compile'
 
 	// prepare makes what a search for the places of matches needs, and for those of groups where withGroups, so that the clones share it.
@@ -97,31 +147,31 @@ export type Regex
 	end 'prepare'
 
 	function makeStarts(mutates self)
-		if starts.isSome() then return
+		if starts.isReady() then return
 		let program = try compiled(tree, backwards: true, saves: false, isLimited: false) otherwise panic("Regex.makeStarts: a program with no limit")
-		starts = Option.some(Dfa.make(freeze(program), backwards: true, keepsAll: true))
+		starts = ReverseSearch.ready(Dfa.make(freeze(program), backwards: true, keepsAll: true))
 	end 'makeStarts'
 
 	function makePike(mutates self)
-		if pike.isSome() then return
+		if pike.isReady() then return
 		let program = try compiled(tree, backwards: false, saves: true, isLimited: false) otherwise panic("Regex.makePike: a program with no limit")
-		pike = Option.some(Pike.make(freeze(program)))
+		pike = Simulation.ready(Pike.make(freeze(program)))
 	end 'makePike'
 
 	// placesOf is the places of the groups of the first match, one that starts at from where not anywhere.
-	function placesOf(mutates self, bytes ByteArray, from Count, to Count, anywhere bool) returns Option with Counts
+	function placesOf(mutates self, bytes ByteArray, from Count, to Count, anywhere bool) returns Counts throws Miss
 		self.makePike()
 		return match pike 'pike'
-			some(mutates p) gives p.find(bytes, from: from, to: to, anywhere: anywhere)
-			none gives panic("Regex.placesOf: the search that was made")
+			ready(mutates p) gives try p.find(bytes, from: from, to: to, anywhere: anywhere)
+			unbuilt gives panic("Regex.placesOf: the search that was made")
 		end 'pike'
 	end 'placesOf'
 
 	function backward(mutates self, bytes ByteArray, from Count, to Count) returns End
 		self.makeStarts()
 		return match starts 'starts'
-			some(mutates s) gives s.backward(bytes, from: from, to: to)
-			none gives panic("Regex.backward: the automaton that was made")
+			ready(mutates s) gives s.backward(bytes, from: from, to: to)
+			unbuilt gives panic("Regex.backward: the automaton that was made")
 		end 'starts'
 	end 'backward'
 
@@ -133,7 +183,7 @@ export type Regex
 	// earliestEnd is the first place at or after from where a match ends.
 	export function earliestEnd(mutates self, bytes ByteArray, from Count, to Count) returns End
 		let reached = ends.forward(bytes, from: from, to: to, anywhere: true, until: Until.earliest)
-		if not tracker.isSome() then return reached
+		if not tracker.isTracked() then return reached
 		return match reached 'reached'
 			matched(at) gives End.unsure(at)
 			none gives End.none
@@ -162,59 +212,61 @@ export type Regex
 	end 'readTo'
 
 	// find is the first match that starts at or after from and ends by to, the one the pattern prefers of those with its start.
-	export function find(mutates self, bytes ByteArray, from Count, to Count) returns Option with Match
-		if tracker.isSome() then return self.tracked(bytes, from: from, to: to)
+	export function find(mutates self, bytes ByteArray, from Count, to Count) returns Match throws Miss
+		if tracker.isTracked() then return try self.tracked(bytes, from: from, to: to)
 		match ends.forward(bytes, from: from, to: to, anywhere: true, until: Until.preferred) 'end'
-			matched(stop) then return self.startOf(bytes, from: from, stop: stop, to: to)
-			none then return Option.none
-			unsure(_) then return self.slowly(bytes, from: from, to: to)
+			matched(stop) then return try self.startOf(bytes, from: from, stop: stop, to: to)
+			none then throw Miss.notFound
+			unsure(_) then return try self.slowly(bytes, from: from, to: to)
 		end 'end'
-		return Option.none
+		throw Miss.notFound
 	end 'find'
 
-	function tracked(mutates self, bytes ByteArray, from Count, to Count) returns Option with Match
+	function tracked(mutates self, bytes ByteArray, from Count, to Count) returns Match throws Miss
 		let isPossible = match self.earliestEnd(bytes, from: from, to: to) 'end'
 			none gives false
-			matched(_) gives true
-			unsure(_) gives true
+			matched or
+			unsure gives true
 		end 'end'
-		if not isPossible then return Option.none
+		if not isPossible then throw Miss.notFound
 		return match tracker 'tracker'
-			some(mutates t) gives t.find(bytes, from: from, to: to)
-			none gives Option.none
+			backtracking(mutates t) gives try t.find(bytes, from: from, to: to)
+			regular panic("Regex.tracked: a pattern with a backtracker")
 		end 'tracker'
 	end 'tracked'
+
+	export function matches(mutates self, bytes ByteArray, from Count, to Count) returns bool
+		_ = try self.find(bytes, from: from, to: to) otherwise return false
+		return true
+	end 'matches'
 
 	// takeGaveUp is whether a search since the last call ended at the limit of its steps, and not with an answer.
 	export function takeGaveUp(mutates self) returns bool
 		return match tracker 'tracker'
-			some(mutates t) gives exchange(t.gaveUp, value: false)
-			none gives false
+			backtracking(mutates t) gives exchange(t.gaveUp, value: false)
+			regular gives false
 		end 'tracker'
 	end 'takeGaveUp'
 
-	function startOf(mutates self, bytes ByteArray, from Count, stop Count, to Count) returns Option with Match
+	function startOf(mutates self, bytes ByteArray, from Count, stop Count, to Count) returns Match throws Miss
 		match self.backward(bytes, from: from, to: stop) 'start'
-			matched(start) then return Option.some(Match.make(start, stop: stop))
+			matched(start) then return Match.make(start, stop: stop)
 			none then panic("Regex.startOf: a match has a start")
-			unsure(_) then return self.slowly(bytes, from: from, to: to)
+			unsure(_) then return try self.slowly(bytes, from: from, to: to)
 		end 'start'
-		return Option.none
+		throw Miss.notFound
 	end 'startOf'
 
-	function slowly(mutates self, bytes ByteArray, from Count, to Count) returns Option with Match
-		match self.placesOf(bytes, from: from, to: to, anywhere: true) 'slots'
-			some(slots) then return Option.some(Match.make(try slots.get(0) otherwise 0, stop: try slots.get(1) otherwise 0))
-			none then return Option.none
-		end 'slots'
-		return Option.none
+	function slowly(mutates self, bytes ByteArray, from Count, to Count) returns Match throws Miss
+		let slots = try self.placesOf(bytes, from: from, to: to, anywhere: true)
+		return Match.make(try slots.get(0) otherwise 0, stop: try slots.get(1) otherwise 0)
 	end 'slowly'
 
 	// captures is the places of the groups of a match that was found, two to a group, unset for one that took no part.
-	export function captures(mutates self, bytes ByteArray, hit Match, to Count) returns Option with Counts
+	export function captures(mutates self, bytes ByteArray, hit Match, to Count) returns Counts throws Miss
 		return match tracker 'tracker'
-			some(mutates t) gives t.captures(bytes, hit: hit, to: to)
-			none gives self.placesOf(bytes, from: hit.start, to: to, anywhere: false)
+			backtracking(mutates t) gives try t.captures(bytes, hit: hit, to: to)
+			regular gives try self.placesOf(bytes, from: hit.start, to: to, anywhere: false)
 		end 'tracker'
 	end 'captures'
 end 'Regex'
@@ -283,7 +335,9 @@ end 'heldToLines'
 // loosenedWithin is the looser tree for the automata, held to lines as the tree is.
 function loosenedWithin(tree Tree, options Options) returns Tree throws RegexError
 	var loose = looserTree(tree)
-	if options.terminator.isSome() then try withoutByte(loose, byte: options.terminator.clone().unwrap(), isRefused: false)
+	if let byte = try options.terminator.byteOf() 'line'
+		try withoutByte(loose, byte: byte, isRefused: false)
+	end 'line'
 	return loose
 end 'loosenedWithin'
 
@@ -321,7 +375,7 @@ end 'withoutByte'
 
 function cutTo(mutates set ScalarSet, rest ScalarSet, scalar Codepoint, isRefused bool) throws RegexError
 	if not set.holds(scalar) then return
-	if isRefused and set.single().isSome() then throw RegexError.newline("\\n" if scalar == 0x0A else "\\0")
+	if isRefused and set.isSingle() then throw RegexError.newline("\\n" if scalar == 0x0A else "\\0")
 	set = set.intersected(rest)
 end 'cutTo'
 

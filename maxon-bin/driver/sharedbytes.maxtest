@@ -30,35 +30,50 @@ function sharedBytesRuntime(made TestDirectory) returns SharedRuntime
 	given.debugInfo = true
 	let options = cachedRuntimeOptions(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: true, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
 	let shared = compiledRuntime(options)
-	if not shared.library.isSome() then panic("sharedbytes: the library does not compile")
+	if not shared.library.isReady() then panic("sharedbytes: the library does not compile")
 	return shared
 end 'sharedBytesRuntime'
 
 // sharedBuild is the plain build of the library that shared holds.
 function sharedBuild(shared SharedRuntime) returns LibraryBuild
 	return match consumes shared.library.clone() 'library'
-		some(build) gives build
-		none panic("sharedbytes: the runtime shares no library")
+		ready(build) gives build
+		unprepared panic("sharedbytes: the runtime shares no library")
 	end 'library'
 end 'sharedBuild'
 
-// SharedProgram is a program of these tests: its one source, or the files of its project, and the library module that it is
-// staged in, if any.
+// ProgramModule is the module that a program of these tests is compiled as.
+union ProgramModule
+	itsOwn
+	inLibrary(module String)
+
+	function isInLibrary() returns bool
+		return match self 'module'
+			itsOwn gives false
+			inLibrary gives true
+		end 'module'
+	end 'isInLibrary'
+end 'ProgramModule'
+
+// SharedProgram is a program of these tests: its one source, or the files of its project, and the module that it is staged in.
 type SharedProgram
 	var source as String
 	var files as project.SourceFileList
-	var stagedIn as Option with String
+	var stagedIn as ProgramModule
 
 	static function of(source String) returns SharedProgram
-		return SharedProgram{source: source.clone(), files: project.SourceFileList.create(0), stagedIn: Option.none}
+		return SharedProgram{source: source.clone(), files: project.SourceFileList.create(0), stagedIn: ProgramModule.itsOwn}
 	end 'of'
 
 	// builtTo is the bytes of the executable at exe and of its sidecar, compiled on shared's library or alone.
 	function builtTo(exe String, shared SharedRuntime, onLibrary bool) returns (ByteArray, ByteArray)
 		var options = testOptions(shared.blankOptions())
 		options.debugInfo = true
-		options.stagesInLibrary = stagedIn.isSome()
-		if stagedIn.isSome() then options.stagedModule = stagedIn.clone().unwrap()
+		options.stagesInLibrary = stagedIn.isInLibrary()
+		match stagedIn 'staged'
+			inLibrary(module) then options.stagedModule = module.clone()
+			itsOwn then break
+		end 'staged'
 		var errs = diag.ErrorList.create(0)
 		let program = ProgramSource.held("program.maxon", text: source.clone()) if files.isEmpty() else ProgramSource.filed("program", files: files.clone())
 		let compiled = compileOn(shared, source: program, output: exe, options: options, errs: errs, alone: not onLibrary)
@@ -78,10 +93,12 @@ function requireSharedAlike(of String, programs SharedPrograms)
 	for (at, program) in programs.enumerated() 'programs'
 		let (alone, aloneInfo) = program.builtTo(exe, shared: shared, onLibrary: false)
 		let (onLibrary, onLibraryInfo) = program.builtTo(exe, shared: shared, onLibrary: true)
-		let executables = differingOffset(alone, other: onLibrary)
-		if executables.isSome() then panic("sharedbytes: the executables of program {at}, of {alone.count()} bytes alone and {onLibrary.count()} shared, differ at {executables.unwrap()}")
-		let sidecars = differingOffset(aloneInfo, other: onLibraryInfo)
-		if sidecars.isSome() then panic("sharedbytes: the sidecars of program {at}, of {aloneInfo.count()} bytes alone and {onLibraryInfo.count()} shared, differ at {sidecars.unwrap()}")
+		if let executables = try differingOffset(alone, other: onLibrary) 'executables'
+			panic("sharedbytes: the executables of program {at}, of {alone.count()} bytes alone and {onLibrary.count()} shared, differ at {executables}")
+		end 'executables'
+		if let sidecars = try differingOffset(aloneInfo, other: onLibraryInfo) 'sidecars'
+			panic("sharedbytes: the sidecars of program {at}, of {aloneInfo.count()} bytes alone and {onLibraryInfo.count()} shared, differ at {sidecars}")
+		end 'sidecars'
 	end 'programs'
 	made.ended()
 end 'requireSharedAlike'
@@ -90,7 +107,7 @@ let loopedProgramSource = "function main() returns ExitCode\n\tif looped(9) != 5
 
 // moduleNamed is the index of the library's module name in build.
 function moduleNamed(build LibraryBuild, name String) returns Count
-	return ast.modIndex(ast.libraryModuleNamed(build.p, name: name).unwrap())
+	return ast.modIndex(try ast.libraryModuleNamed(build.p, name: name) otherwise panic("the library has no unique module named {name}"))
 end 'moduleNamed'
 
 // This test comes first, since its second run runs those before it again.
@@ -107,7 +124,7 @@ test 'a program that names a module of the shared library that its reach leaves 
 		product.named = project.CountList.create(0)
 		try ready.products.set(looping, value: freeze(product)) otherwise panic("sharedbytes: a module past the products")
 		build.ready = freeze(ready)
-		shared.library = Option.some(build)
+		shared.library = PreparedLibrary.ready(build)
 		_ = SharedProgram.of(loopedProgramSource).builtTo(stagedExecutable(made.path, name: "unreached", target: hostTarget()), shared: shared, onLibrary: true)
 		made.ended()
 		return
@@ -127,7 +144,7 @@ end 'a program that makes an instance that the library makes too is the same on 
 
 test 'a program staged in a module of the library is the same on a shared library and alone'
 	var program = SharedProgram.of("function main() returns ExitCode\n\tif internal(9) != 5 or looped(9) != 5 then return 1\n\treturn 0\nend 'main'\n")
-	program.stagedIn = Option.some("stdlib.measuring")
+	program.stagedIn = ProgramModule.inLibrary("stdlib.measuring")
 	requireSharedAlike("staged", programs: [program])
 end 'a program staged in a module of the library is the same on a shared library and alone'
 
@@ -148,7 +165,7 @@ function laidOutOtherwise(shared SharedRuntime) returns SharedRuntime
 	units.swap(moduleNamed(build, name: "looping"), j: moduleNamed(build, name: "aside"))
 	ready.units = backend.freezeUnits(units)
 	build.ready = freeze(ready)
-	planted.library = Option.some(build)
+	planted.library = PreparedLibrary.ready(build)
 	return planted
 end 'laidOutOtherwise'
 
@@ -216,11 +233,14 @@ test 'a run that compares says what became of each case, and fails where it plan
 	tally.plan = SharingPlan.make(3, unmade: ast.StringList.create(0))
 	table.assertEqStr(tally.said(), expected: "{none}the comparison with the build alone fails: 3 builds of its cases were to share one, and none was compared\n", label: "the lines of a run that planned a build and compared none")
 	tally.checks.note(AloneCheck.compared)
-	if tally.fault().isSome() then panic("a run that compared a build fails: {tally.said()}")
+	try tally.fault() otherwise panic("a run that compared a build fails: {tally.said()}")
 	table.assertEqStr(tally.said(), expected: "{comparedSummaryLine}\n", label: "the lines of a run that compared a build")
 	tally.plan = SharingPlan.make(0, unmade: ["the shared library does not compile"])
-	if not tally.fault().isSome() or not tally.said().contains("\nthe comparison with the build alone fails: a build that its cases share does not compile\n") then panic("a run that compares passes where a build it planned does not compile: {tally.said()}")
+	if try tally.fault() 'passes'
+		panic("a run that compares passes where a build it planned does not compile: {tally.said()}")
+	end 'passes'
+	if not tally.said().contains("\nthe comparison with the build alone fails: a build that its cases share does not compile\n") then panic("a run that compares passes where a build it planned does not compile: {tally.said()}")
 	tally.asked = false
 	table.assertEqStr(tally.said(), expected: "the shared library does not compile\n", label: "the lines of a run that was not asked to compare")
-	if tally.fault().isSome() then panic("a run that compares nothing fails for a build it does without")
+	try tally.fault() otherwise panic("a run that compares nothing fails for a build it does without")
 end 'a run that compares says what became of each case, and fails where it planned a build and compared none'

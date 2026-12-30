@@ -1,7 +1,5 @@
 typealias SleepingRun = (MxCollectedOutput, harness.StagedSpecs, WaitDeadlineMs)
 
-typealias SleepingRuns = harness.Judged with SleepingRun
-
 let FeedCaseDirName = "cli-spec-test-stdin-after-feeds-and-ends-a-run"
 
 let FeedSpecName = "fed"
@@ -103,39 +101,42 @@ test 'a fed case that leaves a process that writes without pause ends the run at
 	try feedSurvivorEndsWithCase(staged, ran: ran, testName: "fed.survivor-writes-without-pause")
 end 'a fed case that leaves a process that writes without pause ends the run at its exit, naming nothing, and the process ends with the case'
 
-// sleepingAttempt is one attempt: the run, what it staged and its deadline, where it can be judged.
-function sleepingAttempt(mutates attempts harness.Attempts) returns Option with SleepingRun
-	var statements = harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper")
-	var meeting = harness.Rendezvous.open()
-	statements.push("_ = cameTo(\"{meeting.port()}\", said: \"recorded\", held: false)")
-	statements.push("print(\"{FeedAnchor}\\n\")")
-	statements.push("sleep({FeedSleepMs})")
-	statements.push("return 0")
-	let sleeping = harness.specCase("fed.sleeps", directives: [FeedAnchorDirective], source: treeMemberSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock(FeedAnchor)])
-	let staged = harness.StagedSpecs.stage(FeedCaseDirName, files: feedCases([sleeping]))
-	let attempt = attempts.next()
-	let running = async ranSleeping(staged.clone(), deadlineMs: attempt.deadlineMs)
-	let (ran, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the case's record of the process that holds its pipes")
-	meeting.close()
-	let deadlineText = feedDeadlineText(attempt.deadlineMs)
-	if not ran.stdout.contains(deadlineText) then panic("the run failed with no case at its deadline: {ran.stdout}{ran.stderr}")
-	attempt.requireNotEarly(answeredMs)
-	if not attempts.judges(came) 'unjudged'
-		staged.discard()
-		return Option.none
-	end 'unjudged'
-	return Option.some((ran, staged.clone(), attempt.deadlineMs))
-end 'sleepingAttempt'
+function judgedSleeping() returns SleepingRun
+	var attempts = harness.Attempts.from(FirstFeedSleepDeadlineMs)
+	while true 'retry'
+		var statements = harness.heldIdentityRecordedStatements(FeedSurvivorPidFile, handle: "sleeper")
+		var meeting = harness.Rendezvous.open()
+		statements.push("_ = cameTo(\"{meeting.port()}\", said: \"recorded\", held: false)")
+		statements.push("print(\"{FeedAnchor}\\n\")")
+		statements.push("sleep({FeedSleepMs})")
+		statements.push("return 0")
+		let sleeping = harness.specCase("fed.sleeps", directives: [FeedAnchorDirective], source: treeMemberSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock(FeedAnchor)])
+		let staged = harness.StagedSpecs.stage(FeedCaseDirName, files: feedCases([sleeping]))
+		let attempt = attempts.next()
+		let running = async ranSleeping(staged.clone(), deadlineMs: attempt.deadlineMs)
+		let (ran, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the case's record of the process that holds its pipes")
+		meeting.close()
+		let deadlineText = feedDeadlineText(attempt.deadlineMs)
+		if not ran.stdout.contains(deadlineText) then panic("the run failed with no case at its deadline: {ran.stdout}{ran.stderr}")
+		attempt.requireNotEarly(answeredMs)
+		if not attempts.judges(came) 'unjudged'
+			staged.discard()
+			continue 'retry'
+		end 'unjudged'
+		return (ran, staged.clone(), attempt.deadlineMs)
+	end 'retry'
+	panic("the attempt returns once judged")
+end 'judgedSleeping'
 
 function ranSleeping(consumes staged harness.StagedSpecs, deadlineMs WaitDeadlineMs) returns MxCollectedOutput
 	return harness.ranSpecTest(staged, arguments: ["{harness.DeadlineMsFlag}{deadlineMs}"], deadline: harness.attemptBoundMs(deadlineMs))
 end 'ranSleeping'
 
 test 'a fed case that sleeps past its deadline without reading its feed is ended with its process tree, and the run says so'
-	let (ran, staged, deadlineMs) = SleepingRuns.until(FirstFeedSleepDeadlineMs, attempt: function(attempts) gives sleepingAttempt(attempts))
+	let (ran, staged, deadlineMs) = judgedSleeping()
 	let survivor = harness.recordedIdentity(staged, fileName: FeedSurvivorPidFile, ran: ran)
 	staged.discard()
-	try Expect.isTrue(ran.status.exitCode().holds(1), message: "the run exits 1 for the case that ran past its deadline: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.status.exitedWith(1), message: "the run exits 1 for the case that ran past its deadline: {ran.stdout}{ran.stderr}")
 	try Expect.contains(ran.stdout, needle: "FAIL {FeedSpecName}.md: fed.sleeps: {feedDeadlineText(deadlineMs)}; ", message: "the failure says the program ran past its deadline and its whole tree was ended: {ran.stdout}")
 	harness.requireEnded(survivor, what: "the run whose case outlived its deadline", ran: ran)
 end 'a fed case that sleeps past its deadline without reading its feed is ended with its process tree, and the run says so'

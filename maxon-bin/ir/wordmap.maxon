@@ -208,9 +208,8 @@ export type WordMap
 
 	// member adds a field or a payload to which the layout of its box, at word at, gives the words from start up to next.
 	function member(mutates self, mutates tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, name String, ty ast.TypeID, held Holding, at Count, start Count, next Count)
-		match consumes memberFault(start, words: holdingWords(held), next: next) 'fault'
-			some(what) then self.faults.push("{name}, {ast.typeName(tt, reads: reads, t: ty)}, {what}")
-			none then break
+		try memberFault(start, words: holdingWords(held), next: next) otherwise (what) 'fault'
+			self.faults.push("{name}, {ast.typeName(tt, reads: reads, t: ty)}, {what.message()}")
 		end 'fault'
 		self.hold(tt, reads: reads, b: b, t: ty, held: held, at: wordsPast(at, words: start))
 	end 'member'
@@ -288,11 +287,11 @@ export function managedContent(mutates tt ast.TypeSlot, reads ast.TypeTable, t a
 	return ast.atInstance(tt, reads: reads, instance: t, t: declared)
 end 'managedContent'
 
-// arrayElement is the type of the elements of the array that a managed word of the type t is, none where it is no array.
-export function arrayElement(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Option with ast.TypeID
+// arrayElement is the type of the elements of the array that a managed word of the type t is.
+export function arrayElement(mutates tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns ast.TypeID throws Miss
 	let content = managedContent(tt, reads: reads, t: t)
-	if ast.typeKind(tt, reads: reads, t: content) != ast.TypeKind.builtinArray then return Option.none
-	return Option.some(ast.typeArgAt(tt, reads: reads, t: content, index: 0))
+	if ast.typeKind(tt, reads: reads, t: content) != ast.TypeKind.builtinArray then throw Miss.notFound
+	return ast.typeArgAt(tt, reads: reads, t: content, index: 0)
 end 'arrayElement'
 
 // hasBoxMap is whether boxMap has the words of a box of the type t: a value of any other type that owns heap (a String, a closure, an
@@ -407,11 +406,10 @@ function wordsPast(at Count, words Count) returns Count
 	return try at + words otherwise panic("ir: a word past memory")
 end 'wordsPast'
 
-// memberFault is what is wrong with a member of a box to which the layout gives the words from start up to next and whose value
-// takes words, none where it fills them exactly.
-function memberFault(start Count, words Count, next Count) returns Option with String
+// memberFault throws what is wrong with a member of a box to which the layout gives the words from start up to next and whose
+// value takes words, where it does not fill them exactly.
+function memberFault(start Count, words Count, next Count) throws MemberMisfit
 	let stop = wordsPast(start, words: words)
-	if stop > next then return Option.some("takes {words} words from word {start} on, and what follows it starts at word {next}")
-	if stop < next then return Option.some("takes {words} words from word {start} on, and what follows it starts only at word {next}")
-	return Option.none
+	if stop > next then throw MemberMisfit.misfit("takes {words} words from word {start} on, and what follows it starts at word {next}")
+	if stop < next then throw MemberMisfit.misfit("takes {words} words from word {start} on, and what follows it starts only at word {next}")
 end 'memberFault'

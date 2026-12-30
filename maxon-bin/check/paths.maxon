@@ -131,6 +131,12 @@ end 'AccessPath'
 
 typealias AccessPaths = Array with AccessPath
 
+// LazyRead is the lazy parameter whose value a lent place lies in, where that ends with its read (readBorrowed).
+union LazyRead
+	eager
+	parameter(local ast.LocalID)
+end 'LazyRead'
+
 // LentPlaces are the places that a value holds (lentPaths), each marked in reads where the value reaches it through a
 // borrow it holds (addBorrowedPaths): it only reads such a place, since what a call changes or moves is the place it names
 // or the place a call lends it, never what a view or a value holding a borrow borrows. lost is whether they may not be all
@@ -139,11 +145,10 @@ type LentPlaces
 	var paths as AccessPaths
 	var reads as Marks
 	var lost as bool
-	// lazyRead is the lazy parameter whose value one of them lies in, where that ends with its read (readBorrowed).
-	var lazyRead as Option with ast.LocalID
+	var lazyRead as LazyRead
 
 	static function new() returns Self
-		return Self{paths: AccessPaths.create(0), reads: Marks.create(0), lost: false, lazyRead: Option.none}
+		return Self{paths: AccessPaths.create(0), reads: Marks.create(0), lost: false, lazyRead: LazyRead.eager}
 	end 'new'
 
 	function add(mutates self, consumes path AccessPath, read bool)
@@ -157,18 +162,28 @@ function fieldName(p ast.Project, ms ast.ModuleState, step PathStep) returns Str
 	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: step.owner)).fieldAt(step.field).name.clone()
 end 'fieldName'
 
-// firstLetField is the index of the first of steps that selects a let field: a place reached through one is read-only,
-// however it is reached.
-function firstLetField(p ast.Project, ms ast.ModuleState, steps PathSteps) returns Option with Count
-	if p.missesLetFields then return Option.none
+// isLetStep is whether step selects a let field: a place reached through one is read-only, however it is reached.
+function isLetStep(p ast.Project, ms ast.ModuleState, step PathStep) returns bool
+	if p.missesLetFields or step.kind != StepKind.stepField then return false
+	let owner = ast.originOf(ms.types, reads: p.types, t: step.owner)
+	return not ast.typeEntry(ms.types, reads: p.types, t: owner).fieldAt(step.field).isVar
+end 'isLetStep'
+
+// firstLetField is the index of the first of steps that selects a let field.
+function firstLetField(p ast.Project, ms ast.ModuleState, steps PathSteps) returns Count throws ast.Miss
 	for i in 0 upto steps.count() 'steps'
-		let step = steps.get(i)
-		if step.kind != StepKind.stepField then continue 'steps'
-		let owner = ast.originOf(ms.types, reads: p.types, t: step.owner)
-		if not ast.typeEntry(ms.types, reads: p.types, t: owner).fieldAt(step.field).isVar then return Option.some(i)
+		if isLetStep(p, ms: ms, step: steps.get(i)) then return i
 	end 'steps'
-	return Option.none
+	throw ast.Miss.notFound
 end 'firstLetField'
+
+// crossesLetField is whether one of steps selects a let field.
+function crossesLetField(p ast.Project, ms ast.ModuleState, steps PathSteps) returns bool
+	for step in steps 'steps'
+		if isLetStep(p, ms: ms, step: step) then return true
+	end 'steps'
+	return false
+end 'crossesLetField'
 
 function pathText(o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath) returns String
 	var b = ByteArray.create(0)
@@ -473,10 +488,11 @@ function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.Nod
 		never gives false
 	end 'source'
 	if answered then return
-	match ast.keptValue(o.c.typing, e: n) 'kept'
-		some(local) then out.push(PlaceBase.held(e, local: local))
-		none then out.push(PlaceBase.own(e, taker: e if taker == 0 else taker, fallback: fallback))
-	end 'kept'
+	if let local = try ast.keptValue(o.c.typing, e: n) 'kept'
+		out.push(PlaceBase.held(e, local: local))
+	end 'kept' else 'none'
+		out.push(PlaceBase.own(e, taker: e if taker == 0 else taker, fallback: fallback))
+	end 'none'
 end 'addPlaceBases'
 
 // addOperandBases adds the bases of the operands of e (functionOperands), and is whether it has any.
@@ -497,11 +513,12 @@ function addLentTryBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.N
 			addPlaceBases(o, p: p, ms: ms, e: tried, taker: taker, fallback: fallback, byAddress: byAddress, out: out)
 			continue 'tried'
 		end 'success'
-		match ast.fallbackHold(o.c.typing, e: e) 'hold'
+		if let local = try ast.fallbackHold(o.c.typing, e: e) 'hold'
 			// A fallback that leaves with a coroutine is a temporary of the argument, which the block holds nothing of.
-			some(local) then out.push(PlaceBase.own(tried, taker: tried, fallback: false) if ast.fallbackLeaves(o.c.typing, e: e) else PlaceBase.held(tried, local: local))
-			none then addPlaceBases(o, p: p, ms: ms, e: tried, taker: taker, fallback: true, byAddress: byAddress, out: out)
-		end 'hold'
+			out.push(PlaceBase.own(tried, taker: tried, fallback: false) if ast.fallbackLeaves(o.c.typing, e: e) else PlaceBase.held(tried, local: local))
+		end 'hold' else 'place'
+			addPlaceBases(o, p: p, ms: ms, e: tried, taker: taker, fallback: true, byAddress: byAddress, out: out)
+		end 'place'
 	end 'tried'
 	return true
 end 'addLentTryBases'
@@ -704,8 +721,9 @@ function addBorrowedPaths(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		out.add(AccessPath.at(local), read: true)
 	end 'inherits'
 	if b.unfollowed == Unfollowed.anything then out.lost = true
-	let read = readBorrowed(o, b: b)
-	if read.isSome() then out.lazyRead = read
+	if let lazy = try readBorrowed(o, b: b) 'read'
+		out.lazyRead = LazyRead.parameter(lazy)
+	end 'read'
 end 'addBorrowedPaths'
 
 // lends is whether a parameter of a convention borrows its argument for the call, so that a place the callee returns may
@@ -810,7 +828,7 @@ end 'addWrittenPaths'
 function addValuePaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates out LentPlaces)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if path.isPlace() 'named'
-		if endsWithRead(o, local: path.root) then out.lazyRead = Option.some(path.root)
+		if endsWithRead(o, local: path.root) then out.lazyRead = LazyRead.parameter(path.root)
 		out.add(path, read: false)
 		return
 	end 'named'

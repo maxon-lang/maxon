@@ -19,6 +19,16 @@
 // declaration. What the member's signature, value or body says is read of none that is refused. The hidden names of a module
 // itself are met by the resolve alone, which every compile runs.
 
+union SurfaceOwner
+	ofType(name String)
+	topLevel
+end 'SurfaceOwner'
+
+union HiddenMember
+	shown(text String)
+	topLevel
+end 'HiddenMember'
+
 // Hideable is an unexported constant or function that a module's public text holds only where another module can read it: its
 // name, its text, the names it writes where its text is read, and what shows of it, where it is a member of a type, though its
 // text does not.
@@ -26,9 +36,13 @@ type Hideable
 	var name as String
 	var extent as Extent
 	var names as StringList
-	var member as Option with String
+	var member as HiddenMember
 
-	static function make(name String, extent Extent, consumes member Option with String) returns Hideable
+	static function make(name String, extent Extent, keyword String, owner SurfaceOwner) returns Hideable
+		let member = match owner 'owner'
+			ofType(of) gives HiddenMember.shown("{keyword} {nestedAliasName(of, name: name)}")
+			topLevel gives HiddenMember.topLevel
+		end 'owner'
 		return Hideable{name: name.clone(), extent: extent.clone(), names: StringList.create(0), member: member}
 	end 'make'
 end 'Hideable'
@@ -65,7 +79,7 @@ export type SurfaceDraft
 		for decl in m.decls 'decls'
 			draft.placeRaws(m.tree, decl: decl)
 			match decl 'decl'
-				funcDecl(f) then draft.addFunction(m.tree, f: f, generic: false, owner: Option.none)
+				funcDecl(f) then draft.addFunction(m.tree, f: f, generic: false, owner: SurfaceOwner.topLevel)
 				constDecl(cd) then draft.addTopLevelConstant(m.tree, cd: cd)
 				typeDecl(td) then draft.addRecord(m.tree, td: td)
 				enumDecl(ed) then draft.addMembers(m.tree, owner: ed.name, statics: ed.statics, methods: ed.methods, generic: false)
@@ -127,7 +141,7 @@ export type SurfaceDraft
 
 	// givesCode is whether another module's code is made of the text at offset.
 	function givesCode(offset Count) returns bool
-		return holding(placed, at: offset).isSome() or holding(generics, at: offset).isSome()
+		return includesOffset(placed, at: offset) or includesOffset(generics, at: offset)
 	end 'givesCode'
 
 	function addRecord(mutates self, t Tree, td TypeDecl)
@@ -139,10 +153,10 @@ export type SurfaceDraft
 
 	function addMembers(mutates self, t Tree, owner String, statics ConstDeclList, methods FuncDeclList, generic bool)
 		for member in statics 'statics'
-			self.addConstant(t, cd: member, owner: Option.some(owner.clone()))
+			self.addConstant(t, cd: member, owner: SurfaceOwner.ofType(owner.clone()))
 		end 'statics'
 		for method in methods 'methods'
-			self.addFunction(t, f: method, generic: generic, owner: Option.some(owner.clone()))
+			self.addFunction(t, f: method, generic: generic, owner: SurfaceOwner.ofType(owner.clone()))
 		end 'methods'
 	end 'addMembers'
 
@@ -163,11 +177,15 @@ export type SurfaceDraft
 	end 'addRequirements'
 
 	// addFunction adds the function f, a member of the type owner or of none, whose methods are generic as generic says.
-	function addFunction(mutates self, t Tree, f FuncDecl, generic bool, consumes owner Option with String)
+	function addFunction(mutates self, t Tree, f FuncDecl, generic bool, owner SurfaceOwner)
 		self.addFunctionText(t, f: f, generic: generic)
 		// A test and a message's policy are read by what they are, not by a name.
-		if f.testName != "" or f.clauseWord != "" or f.closer == 0 or owner.isSome() and not f.isStatic then return
-		if visibilityOf(f.visibility) == Visibility.unexported then self.hideables.push(Hideable.make(f.name, extent: functionExtent(t, f: f), member: shownMember("function", owner: owner, name: f.name)))
+		let isMember = match owner 'owner'
+			ofType(_) gives true
+			topLevel gives false
+		end 'owner'
+		if f.testName != "" or f.clauseWord != "" or f.closer == 0 or isMember and not f.isStatic then return
+		if visibilityOf(f.visibility) == Visibility.unexported then self.hideables.push(Hideable.make(f.name, extent: functionExtent(t, f: f), keyword: "function", owner: owner))
 	end 'addFunction'
 
 	function addFunctionText(mutates self, t Tree, f FuncDecl, generic bool)
@@ -189,16 +207,17 @@ export type SurfaceDraft
 
 	// addTopLevelConstant adds the constant cd unless it is a type's static let, which the type adds.
 	function addTopLevelConstant(mutates self, t Tree, cd ConstDecl)
-		if not nestedOwnerLength(cd.name).isSome() then self.addConstant(t, cd: cd, owner: Option.none)
+		if not isNestedAlias(cd.name) then self.addConstant(t, cd: cd, owner: SurfaceOwner.topLevel)
 	end 'addTopLevelConstant'
 
 	// addConstant adds a constant, a member of the type owner or of none; one whose value ends where the text does not say
 	// (exprEnd) always shows.
-	function addConstant(mutates self, t Tree, cd ConstDecl, consumes owner Option with String)
+	function addConstant(mutates self, t Tree, cd ConstDecl, owner SurfaceOwner)
 		self.placeStored(t, value: cd.value)
 		if cd.value == 0 or visibilityOf(cd.visibility) != Visibility.unexported then return
-		let ends = exprEnd(t, e: cd.value)
-		if ends.isSome() then self.hideables.push(Hideable.make(cd.name, extent: Extent.make(t.startOf(cd.id), until: textOffset(ends.unwrap())), member: shownMember("let", owner: owner, name: cd.name)))
+		if let ends = try exprEnd(t, e: cd.value) 'ends'
+			self.hideables.push(Hideable.make(cd.name, extent: Extent.make(t.startOf(cd.id), until: textOffset(ends)), keyword: "let", owner: owner))
+		end 'ends'
 	end 'addConstant'
 
 	// placeRaws places the raw values that the cases of decl write, stored code where one is a function or a record (StoredCode).
@@ -237,8 +256,8 @@ export type SurfaceDraft
 	function placeStored(mutates self, t Tree, value NodeID)
 		if value == 0 or not namesPlace(t, id: value) then return
 		let begin = exprStart(t, e: value)
-		let ends = exprEnd(t, e: value)
-		self.placed.push(Extent.make(textOffset(begin), until: textOffset(ends.unwrap() if ends.isSome() else pastLastNode(t, root: value))))
+		let ends = try exprEnd(t, e: value) otherwise pastLastNode(t, root: value)
+		self.placed.push(Extent.make(textOffset(begin), until: textOffset(ends)))
 	end 'placeStored'
 
 	// nameUses files each name that the module's code writes where another module may read it, and that a hideable has, under
@@ -251,13 +270,14 @@ export type SurfaceDraft
 			extents.push(hideable.extent.clone())
 		end 'hideables'
 		for use in t.nameUses 'uses'
-			if holding(self.omitted, at: use.start as Count).isSome() then continue 'uses'
+			if includesOffset(self.omitted, at: use.start as Count) then continue 'uses'
 			let name = t.text.sliceBytes(use.start as Count, endPos: use.endOffset())
 			if not hidden.has(name) then continue 'uses'
-			match holding(extents, at: use.start as Count) 'holder'
-				some(i) then (try self.hideables.get(i) otherwise panic("hideables: index out of range")).names.push(name.clone())
-				none then self.named.insert(name.clone(), value: true)
-			end 'holder'
+			if let i = try holding(extents, at: use.start as Count) 'holder'
+				(try self.hideables.get(i) otherwise panic("hideables: index out of range")).names.push(name.clone())
+			end 'holder' else 'none'
+				self.named.insert(name.clone(), value: true)
+			end 'none'
 		end 'uses'
 	end 'nameUses'
 
@@ -280,7 +300,11 @@ export type SurfaceDraft
 	export function closed(names ProjectNames, language StringList, t Tree) returns Surface
 		var written = self.named.clone()
 		for hideable in hideables 'members'
-			if hideable.member.isSome() and (names.metsMember(hideable.name) or language.contains(hideable.name)) then written.insert(hideable.name.clone(), value: true)
+			match hideable.member 'member'
+				shown(_) then break
+				topLevel then continue 'members'
+			end 'member'
+			if names.metsMember(hideable.name) or language.contains(hideable.name) then written.insert(hideable.name.clone(), value: true)
 		end 'members'
 		var shown = KeptFlags.create(0)
 		shown.resize(hideables.count())
@@ -301,7 +325,10 @@ export type SurfaceDraft
 		for (i, hideable) in hideables.enumerated() 'hidden'
 			if flagAt(shown, at: i as Count) then continue 'hidden'
 			hidden.push(hideable.extent.clone())
-			if hideable.member.isSome() then members.push(hideable.member.clone().unwrap())
+			match hideable.member 'member'
+				shown(text) then members.push(text.clone())
+				topLevel then break
+			end 'member'
 		end 'hidden'
 		members.sort()
 		return Surface.make(omitted, hidden: hidden, placed: placed, generics: generics.clone(), bodies: bodies.clone(), shown: self.shownLines(names, language: language, t: t), members: members)
@@ -357,20 +384,11 @@ function anyWithin(offsets U32List, begin Count, until Count) returns bool
 	return at < offsets.count() and (offsets.get(at) as Count) < until
 end 'anyWithin'
 
-// shownMember is what a module shows of its hidden member name of the type owner, whose declaration starts with keyword, or none
-// for a declaration of no type.
-function shownMember(keyword String, owner Option with String, name String) returns Option with String
-	return match owner 'owner'
-		some(of) gives Option.some("{keyword} {nestedAliasName(of, name: name)}")
-		none gives Option.none
-	end 'owner'
-end 'shownMember'
-
 // Surface is what a module shows the others: omitted is the text its public text leaves out, hidden the declarations among it
 // that no other module can name, placed the text that another module's code is made of, generics the generic functions, whose
 // bodies it leaves out too and each of which has a digest of its own (addBody), shown the lines of both whose places that code
 // shows when it runs, left all that the public text leaves out, and members what shows of each hidden member of a type
-// (shownMember), in the order of their text, so that moving one shows nothing. made is whether the compile made the surface of
+// (HiddenMember), in the order of their text, so that moving one shows nothing. made is whether the compile made the surface of
 // the module: one that hides and places nothing is not one that it made none of.
 export type Surface
 	var made as bool
@@ -396,17 +414,20 @@ export type Surface
 
 	// hides is whether what stands at offset of the module's text belongs to a declaration that no other module can name.
 	export function hides(offset diag.U32) returns bool
-		return holding(hidden, at: offset as Count).isSome()
+		return includesOffset(hidden, at: offset as Count)
 	end 'hides'
 
 	// leavesOut is whether no key of another module holds what stands at offset of the module's text, a body or a line not compiled.
 	function leavesOut(offset diag.U32) returns bool
-		return holding(omitted, at: offset as Count).isSome()
+		return includesOffset(omitted, at: offset as Count)
 	end 'leavesOut'
 
-	// genericAt is the place among the module's generic functions of the one whose text holds offset, or none.
-	function genericAt(offset diag.U32) returns Option with Count
-		return holding(generics, at: offset as Count)
+	function hasGenericAt(offset diag.U32) returns bool
+		return includesOffset(generics, at: offset as Count)
+	end 'hasGenericAt'
+
+	function genericAt(offset diag.U32) returns Count throws Miss
+		return try holding(generics, at: offset as Count)
 	end 'genericAt'
 
 	// genericCount is how many generic functions have a digest of their own.
@@ -421,10 +442,8 @@ export type Surface
 		let until = logicalLineEnd(t, at: offset as Count)
 		if not shown.holds(begin, until: until) then return false
 		if meets(placed, index: firstAfter(placed, from: 0, at: begin), until: until) then return true
-		return match self.genericAt(offset) 'generic'
-			some(at) gives entered.placeOf(EnteredBody.make(t.module, at: at)).isSome()
-			none gives false
-		end 'generic'
+		let at = try self.genericAt(offset) otherwise return false
+		return entered.contains(EnteredBody.make(t.module, at: at))
 	end 'keysPlace'
 
 	// addText adds to h the public text of the module whose tree is t and whose files are files, with what shows of its hidden
@@ -571,9 +590,7 @@ end 'hidesNode'
 function holdToShown(views TaskViews, entry FuncEntry)
 	if not readsShownOnly(views) then return
 	let view = viewOfTask(views)
-	let hider = hidingModule(view, entry: entry)
-	if not hider.isSome() then return
-	let module = hider.unwrap()
+	let module = try hidingModule(view, entry: entry) otherwise return
 	if not keyedOnSource(view, module: module) then stopAtHidden(view, name: entry.name, module: module)
 end 'holdToShown'
 
@@ -595,10 +612,8 @@ export function requireShownFunction(p Project, ms ModuleState, f FuncID)
 	if not readsShownOnly(p.views) then return
 	let view = viewOfTask(p.views)
 	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
-	match hidingModule(view, entry: entry) 'hider'
-		some(module) then stopAtHidden(view, name: entry.name, module: module)
-		none then return
-	end 'hider'
+	let module = try hidingModule(view, entry: entry) otherwise return
+	stopAtHidden(view, name: entry.name, module: module)
 end 'requireShownFunction'
 
 // requireFoundByText stops the compile where a check held to the surfaces finds a static member of a type of another module by a
@@ -622,20 +637,30 @@ end 'requireMethodFoundByText'
 
 // hidesAcross is whether the surface of another module hides the function f from the task that reads p.
 export function hidesAcross(p Project, ms ModuleState, f FuncID) returns bool
-	return hidingModule(viewOfTask(p.views), entry: listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)).isSome()
+	var module as diag.ModuleID
+	return hiddenFrom(viewOfTask(p.views), entry: listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f), module: module)
 end 'hidesAcross'
 
 // hidingModule is the other module whose surface hides from the task of view the function of entry, or the generic that entry is
 // an instance of, where it hides it.
-function hidingModule(view TaskView, entry FuncEntry) returns Option with diag.ModuleID
+function hidingModule(view TaskView, entry FuncEntry) returns diag.ModuleID throws Miss
+	var module as diag.ModuleID
+	if not hiddenFrom(view, entry: entry, module: module) then throw Miss.notFound
+	return module
+end 'hidingModule'
+
+function hiddenFrom(view TaskView, entry FuncEntry, sets module diag.ModuleID) returns bool
 	if entry.genericOrigin == noFunc 'declared'
-		if entry.declNode() != 0 and hidesNodeFrom(view, module: entry.module, node: entry.declNode()) then return Option.some(entry.module)
-		return Option.none
+		module = entry.module
+		return entry.declNode() != 0 and hidesNodeFrom(view, module: entry.module, node: entry.declNode())
 	end 'declared'
 	let h = entry.genericOrigin as Count
-	if handleSlot(h) == view.held then return Option.none
-	return hidingModule(view, entry: view.funcSlotAt(handleSlot(h)).entryIn(handleList(h), index: handleIndex(h)))
-end 'hidingModule'
+	if handleSlot(h) == view.held 'held'
+		module = entry.module
+		return false
+	end 'held'
+	return hiddenFrom(view, entry: view.funcSlotAt(handleSlot(h)).entryIn(handleList(h), index: handleIndex(h)), module: module)
+end 'hiddenFrom'
 
 function hidesNodeFrom(view TaskView, module diag.ModuleID, node NodeID) returns bool
 	if not compilesBeside(view, module: module) then return false
@@ -659,9 +684,7 @@ export let hiddenReadFix = "The surface is to show what the name that found it f
 // An interface extension is generic over the conformer, and an unbound target may be a primitive family.
 function copiesExtension(p Project, resolved Resolution, xd ExtensionDecl) returns bool
 	if xd.isInt then return true
-	let owner = resolved.decls.copied(xd.target as Count)
-	if not owner.isSome() then return true
-	let ref = owner.unwrap()
+	let ref = try resolved.decls.copied(xd.target as Count) otherwise return true
 	let kind = declKindOf(p, ref: ref)
 	if kind != DeclKind.typeDecl and kind != DeclKind.enumDecl and kind != DeclKind.unionDecl then return true
 	return not moduleDecl(p, ref: ref).declaredTypeParams().isEmpty()
@@ -677,7 +700,8 @@ function showsBody(t Tree, f FuncDecl) returns bool
 		written(found) then text = found
 		foreign(_) then return false
 	end 'body'
-	if literalReturned(t, statements: text.statements, clauses: text.requiresList).isSome() then return true
+	var literal as NodeID
+	if returnsLiteral(t, statements: text.statements, clauses: text.requiresList, value: literal) then return true
 	for param in f.params 'params'
 		if param.lazy != "" then return true
 	end 'params'
@@ -844,13 +868,24 @@ function merged(extents Extents) returns Extents
 end 'merged'
 
 // holding is the place of the one of extents, in the order of the text and apart from one another, that holds at.
-function holding(extents Extents, at Count) returns Option with Count
-	let (after, _) = extents.binarySearchBy(function(e Extent) gives Ordering.lessThan if (e.begin as Count) <= at else Ordering.greaterThan)
-	if after == 0 then return Option.none
-	let last = table.predecessor(after as Count)
-	if ((try extents.get(last) otherwise panic("extents: index out of range")).until as Count) <= at then return Option.none
-	return Option.some(last)
+function holding(extents Extents, at Count) returns Count throws Miss
+	var index as Count
+	if not holdsOffset(extents, at: at, index: index) then throw Miss.notFound
+	return index
 end 'holding'
+
+function includesOffset(extents Extents, at Count) returns bool
+	var index as Count
+	return holdsOffset(extents, at: at, index: index)
+end 'includesOffset'
+
+function holdsOffset(extents Extents, at Count, sets index Count) returns bool
+	let (after, _) = extents.binarySearchBy(function(e Extent) gives Ordering.lessThan if (e.begin as Count) <= at else Ordering.greaterThan)
+	index = after as Count
+	if after == 0 then return false
+	index = table.predecessor(after as Count)
+	return ((try extents.get(index) otherwise panic("extents: index out of range")).until as Count) > at
+end 'holdsOffset'
 
 // firstAfter is the place of the first of extents, from the place from on, that ends after at.
 function firstAfter(extents Extents, from Count, at Count) returns Count

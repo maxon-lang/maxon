@@ -77,9 +77,8 @@ function answerOf(sidecar ByteArray, profile ByteArray) returns String
 end 'answerOf'
 
 function profileAnswer(reader MxdbgReader, profile ByteArray) returns String
-	let layout = MxheapLayout.read(reader)
-	if not layout.isSome() then return "the sidecar lacks a figure of the profile's layout"
-	let data = try MxheapData.parse(profile, layout: layout.unwrap()) otherwise (e) 'refused'
+	let layout = try MxheapLayout.read(reader) otherwise return "the sidecar lacks a figure of the profile's layout"
+	let data = try MxheapData.parse(profile, layout: layout) otherwise (e) 'refused'
 		return e.text()
 	end 'refused'
 	return "read {data.buckets.count()} buckets"
@@ -110,16 +109,15 @@ end
 
 test 'a heap profile is joined only to the sidecar of the build that wrote it'
 	let r = contractReaderOf(buildIdOf(3))
-	let layout = match consumes MxheapLayout.read(r) 'layout'
-		some(l) gives l
-		none gives panic("a sidecar with the contract has no .mxheap layout")
-	end 'layout'
+	let layout = try MxheapLayout.read(r) otherwise panic("a sidecar with the contract has no .mxheap layout")
 	let read = try MxheapData.parse(heapProfileOf(buildIdOf(3)).image(layout), layout: layout) otherwise (e) 'refused'
 		panic("the .mxheap file was refused by its sidecar's layout: {e.text()}")
 	end 'refused'
 	if not read.isOf(r) then panic("the profile is not joined to its own build")
 	if heapProfileOf(buildIdOf(4)).isOf(r) then panic("a profile of another build is joined")
-	if MxheapLayout.read(bareReaderOf(buildIdOf(3))).isSome() then panic("a sidecar without the contract gave a layout")
+	if let layout = try MxheapLayout.read(bareReaderOf(buildIdOf(3))) 'held'
+		panic("a sidecar without the contract gave a layout of {layout.headerBytes} header bytes")
+	end 'held'
 end
 
 test 'a damaged heap profile is refused whole'

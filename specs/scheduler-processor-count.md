@@ -34,14 +34,44 @@ It is a scheduler query, and `wasm32-wasi` has no green-thread scheduler, so the
 With no `MAXON_MAX_PROCS` in the environment the scheduler builds one processor for each that the process may
 use, and a program that spawns nothing is told that. A CPU quota, which a program cannot read, may make them fewer
 than the machine's, so the case holds the bound; `tests/runtime` holds the exact count
-(`the-default-count-of-processors-is-what-the-process-may-use`).
+(`the-default-count-of-processors-is-what-the-process-may-use`). The program takes the variable out of its own
+environment and re-executes itself, so the run that asks has none whatever the runner's environment holds.
 ```maxon
-function main() returns ExitCode
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function child() returns ExitCode
 	if Scheduler.processorCount() <= Scheduler.machineCpuCount() 'withinMachine'
 		return 3
 	end 'withinMachine'
 	return 1
+end 'child'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'iAmTheChild'
+		return child()
+	end 'iAmTheChild'
+	try Process.removeEnvironmentVariable("MAXON_MAX_PROCS") otherwise return 2
+	return try codeOfExit(childRun(Environment.inherit).status) as ExitCode otherwise panic("not an exit code")
 end 'main'
+
+// childRun is a run of this program again, as the child, in the environment.
+function childRun(environment Environment) returns MxCollectedOutput
+	let me = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	config.arguments = argv
+	config.environment = environment.clone()
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the program could not run itself")
+end 'childRun'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 3
@@ -80,9 +110,10 @@ procs=64
 `18446744073709551621` is `2^64 + 5`: a decimal walk that wraps in 64 bits reads it as 5, and a count is only
 a count when it fits a positive 32-bit signed integer, so the value is ignored and the default applies. The
 `procs:` marker takes only a count the harness can read as one, so the program re-executes itself with that
-text as `MAXON_MAX_PROCS` in the child's environment. The default is what the program itself has, which
-runs without the variable, so the answer is the same on every host, one with a CPU quota included. Not on
-`wasm32-wasi`, where the subprocess band is refused at compile time (`subprocess-unsupported.md`).
+text as `MAXON_MAX_PROCS` in the child's environment. The default is what a run of it without the variable
+prints, so the answer is the same on every host, one with a CPU quota included, and whether or not the runner's
+environment holds a count. Not on `wasm32-wasi`, where the subprocess band is refused at compile time
+(`subprocess-unsupported.md`).
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
@@ -95,17 +126,32 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-	let me = try Process.executablePath() otherwise return 2
+	try Process.removeEnvironmentVariable("MAXON_MAX_PROCS") otherwise return 2
+	let unset = childRun(Environment.inherit)
+	let given = childRun(Environment.inheritUpdating(["MAXON_MAX_PROCS": "18446744073709551621"]))
+	print("ignored={given.stdout == unset.stdout}\n")
+	print("child exit={codeOfExit(given.status)}\n")
+	return 0
+end 'main'
+
+// childRun is a run of this program again, as the child, in the environment.
+function childRun(environment Environment) returns MxCollectedOutput
+	let me = try Process.executablePath() otherwise panic("this program's own path is unknown")
 	var argv = StringArray.create(0)
 	argv.push("child")
 	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
-	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "18446744073709551621"])
-	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	print("ignored={run.stdout == "procs={Scheduler.processorCount()}\n"}\n")
-	print("child exit={run.status.exitCode().unwrap()}\n")
-	return 0
-end 'main'
+	config.environment = environment.clone()
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the program could not run itself")
+end 'childRun'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 ignored=true
@@ -131,17 +177,32 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
 		return child()
 	end 'iAmTheChild'
-	let me = try Process.executablePath() otherwise return 2
+	try Process.removeEnvironmentVariable("MAXON_MAX_PROCS") otherwise return 2
+	let unset = childRun(Environment.inherit)
+	let given = childRun(Environment.inheritUpdating(["MAXON_MAX_PROCS": "12abc"]))
+	print("ignored={given.stdout == unset.stdout}\n")
+	print("child exit={codeOfExit(given.status)}\n")
+	return 0
+end 'main'
+
+// childRun is a run of this program again, as the child, in the environment.
+function childRun(environment Environment) returns MxCollectedOutput
+	let me = try Process.executablePath() otherwise panic("this program's own path is unknown")
 	var argv = StringArray.create(0)
 	argv.push("child")
 	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
-	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "12abc"])
-	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	print("ignored={run.stdout == "procs={Scheduler.processorCount()}\n"}\n")
-	print("child exit={run.status.exitCode().unwrap()}\n")
-	return 0
-end 'main'
+	config.environment = environment.clone()
+	return try MxSubprocess.runConfiguration(config) otherwise panic("the program could not run itself")
+end 'childRun'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 ignored=true
@@ -174,9 +235,17 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "+4"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
-	print("child exit={run.status.exitCode().unwrap()}\n")
+	print("child exit={codeOfExit(run.status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 child procs=4
@@ -210,9 +279,17 @@ function main() returns ExitCode
 	config.environment = Environment.inheritUpdating(["MAXON_MAX_PROCS": "00000000000000000000000000000000000000004"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child {run.stdout}")
-	print("child exit={run.status.exitCode().unwrap()}\n")
+	print("child exit={codeOfExit(run.status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 child procs=4

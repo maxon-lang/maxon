@@ -121,16 +121,15 @@ end 'targetNodes'
 // the one that Owner is. A member that an extension of an interface declares, named through a type that implements the
 // interface, is that type's: it is judged where the type is seen, and says nothing of what a method's receiver binds.
 function noteNamedAliases(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node Count, mutates aliases DeclRefList)
-	match consumes ast.resolutionIn(p, ms: ms, module: module).decls.copied(node) 'bound'
-		some(ref) then noteAlias(p, ref: ref, aliases: aliases)
-		none then break
+	if let ref = try ast.resolutionIn(p, ms: ms, module: module).decls.copied(node) 'bound'
+		noteAlias(p, ref: ref, aliases: aliases)
 	end 'bound'
-	match consumes ast.tablesOf(p, ms: ms, module: module).memberDecl(node) 'member'
-		some(ref) then noteMemberAlias(p, ms: ms, ref: ref, aliases: aliases)
-		none then break
+	if let ref = try ast.tablesOf(p, ms: ms, module: module).memberDecl(node) 'member'
+		noteMemberAlias(p, ms: ms, ref: ref, aliases: aliases)
 	end 'member'
-	let slot = ast.resolutionIn(p, ms: ms, module: module).memberSlotOf(try node as ast.NodeID otherwise panic("check: a node past the tree's"))
-	if slot.isSome() then noteAlias(p, ref: ast.resolutionIn(p, ms: ms, module: module).memberRefAt(slot.unwrap()).owner.clone(), aliases: aliases)
+	if let slot = try ast.resolutionIn(p, ms: ms, module: module).memberSlotOf(try node as ast.NodeID otherwise panic("check: a node past the tree's")) 'slot'
+		noteAlias(p, ref: ast.resolutionIn(p, ms: ms, module: module).memberRefAt(slot).owner.clone(), aliases: aliases)
+	end 'slot'
 end 'noteNamedAliases'
 
 // noteMemberAlias is noteAlias of a member found for Owner.member, which is none of an extension of an interface's.
@@ -180,7 +179,7 @@ function publishCalledBounds(p ast.Project, mutates ms ast.ModuleState, call Pen
 	for held in memberBoundsOf(p, ms: ms, method: call.methodFn) 'held'
 		let arg = memberArgAt(p, ms: ms, held: held, args: call.memberArgs)
 		if unchanged and arg != held.arg then continue 'held'
-		if not associatedOwner(p, ms: ms, t: arg).isSome() or holdsMemberBound(p, ms: ms, method: call.inFn, arg: arg, held: held) then continue 'held'
+		if not mentionsAssociatedType(p, ms: ms, t: arg) or holdsMemberBound(p, ms: ms, method: call.inFn, arg: arg, held: held) then continue 'held'
 		ms.tables.pushMemberBound(ast.MemberRegionBound.make(call.inFn, arg: arg, written: held.written.clone(), module: held.module))
 		grew = true
 	end 'held'
@@ -256,14 +255,16 @@ end 'holdsMemberBound'
 function conformerReports(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.MemberRegionBound, receiver ast.TypeID, arg ast.TypeID) returns bool
 	let kind = ast.typeKind(ms.types, reads: p.types, t: receiver)
 	if kind == ast.TypeKind.typeParam or kind == ast.TypeKind.interfaceTy then return false
-	if not regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: arg).isSome() then return false
+	if try regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: arg) 'passed'
+		return false
+	end 'passed'
 	let conformer = ast.originOf(ms.types, reads: p.types, t: receiver)
 	let atHome = boundAtHome(p, ms: ms, iface: held.written.iface, writer: held.module)
 	for judge in conformerJudges(c, p: p, ms: ms, writer: held.module, atHome: atHome, conformer: conformer) 'judges'
 		for open in conformerArgs(p, ms: ms, from: judge, conformer: conformer, instance: held.written) 'bindings'
 			let bound = ast.atInstance(ms.types, reads: p.types, instance: receiver, t: open)
 			if not ast.sameType(ms.types, reads: p.types, a: bound, b: arg) then continue 'bindings'
-			if regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: open).isSome() then return true
+			try regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: open) otherwise return true
 		end 'bindings'
 	end 'judges'
 	return false

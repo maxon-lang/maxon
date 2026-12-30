@@ -407,14 +407,20 @@ type Reads
 	end 'make'
 end 'Reads'
 
+// Leaving is whether a stretch may leave a loop early, and which.
+union Leaving
+	stays
+	mayLeave(label String)
+end 'Leaving'
+
 // Window is the names a stretch may use, the counter of its loop, and the loop it may leave early.
 type Window
 	var ints as StringList
 	var floats as StringList
-	var leaves as Option with String
+	var leaves as Leaving
 	var counter as String
 
-	static function make(consumes ints StringList, consumes floats StringList, consumes leaves Option with String, consumes counter String) returns Window
+	static function make(consumes ints StringList, consumes floats StringList, consumes leaves Leaving, consumes counter String) returns Window
 		return Window{ints: ints, floats: floats, leaves: leaves, counter: counter}
 	end 'make'
 
@@ -489,7 +495,7 @@ type Pressure
 		return self.some(table.placesUpTo(count), k: max(size, readsAllUpTo / 2))
 	end 'readSet'
 
-	function window(mutates self, read Reads, leaves Option with String, counter String) returns Window
+	function window(mutates self, read Reads, leaves Leaving, counter String) returns Window
 		let extra = mixedNamesExtra if family == PressureFamily.mixed else stretchNamesExtra
 		let intCount = self.rng.atLeast(stretchNamesLeast, extra: extra)
 		let drawnInts = self.some(read.ints, k: intCount)
@@ -652,12 +658,19 @@ type Pressure
 				self.spread(w, isFloat: isFloat)
 			end 'spread'
 		end 'under'
-		if w.leaves.isSome() and self.rng.chance(leaveChance) 'leave'
-			let how = kwBreak if self.rng.chance(breakChance) else kwContinue
-			self.line("{how} '{w.leaves.clone().unwrap()}'")
-		end 'leave'
+		match w.leaves 'leaving'
+			mayLeave(loop) then self.leave(loop)
+			stays then break
+		end 'leaving'
 		self.close(label)
 	end 'guarded'
+
+	// leave writes, now and then, a way out of the loop or to its next trip.
+	function leave(mutates self, loop String)
+		if not self.rng.chance(leaveChance) then return
+		let how = kwBreak if self.rng.chance(breakChance) else kwContinue
+		self.line("{how} '{loop}'")
+	end 'leave'
 
 	function matched(mutates self, w Window, isFloat bool)
 		let over = w.counter.clone() if isFloat else self.operand(w, isFloat: false)
@@ -745,7 +758,7 @@ type Pressure
 	end 'coupled'
 
 	// stretch is a few statements over a few names, and the call that ends it.
-	function stretch(mutates self, read Reads, leaves Option with String, counter String)
+	function stretch(mutates self, read Reads, leaves Leaving, counter String)
 		let w = self.window(read, leaves: leaves, counter: counter)
 		for _ in 0 upto self.rng.atLeast(stretchStatementsLeast, extra: stretchStatementsExtra) 'statements'
 			self.statement(w)
@@ -789,7 +802,7 @@ type Pressure
 		var at = 0 as Count
 		while at < longest 'chunks'
 			let chunk = Reads.make(ringSlice(all.ints, from: at, count: stretchNamesLeast), floats: ringSlice(all.floats, from: at, count: stretchNamesLeast))
-			self.stretch(chunk, leaves: Option.none, counter: counter)
+			self.stretch(chunk, leaves: Leaving.stays, counter: counter)
 			at = try at + stretchNamesLeast otherwise panic("fuzz: a read set past memory")
 		end 'chunks'
 	end 'swept'
@@ -802,15 +815,15 @@ type Pressure
 		// Only the innermost loop of a nest is left early. A `continue` of a loop that holds another carries every variable of
 		// the nest to the next trip on a path with no call, which E5001 holds to the registers.
 		if level == depth 'innermost'
-			self.stretch(read, leaves: Option.some(label.clone()), counter: counter)
+			self.stretch(read, leaves: Leaving.mayLeave(label.clone()), counter: counter)
 		end 'innermost' else 'outer'
-			self.stretch(read, leaves: Option.none, counter: counter)
+			self.stretch(read, leaves: Leaving.stays, counter: counter)
 			let inner = self.narrow(read)
 			self.loop(table.successor(level), depth: depth, read: inner)
 			if level == 1 and self.rng.chance(sweptChance) 'swept'
 				self.swept(counter)
 			end 'swept' else 'one'
-				self.stretch(read, leaves: Option.none, counter: counter)
+				self.stretch(read, leaves: Leaving.stays, counter: counter)
 			end 'one'
 		end 'outer'
 		self.close(label)
@@ -819,7 +832,7 @@ type Pressure
 	// parted is a call of a leaf by itself: with the leaf still a call, what a turnover names before it and a stretch after it
 	// are never wanted in registers at once.
 	function parted(mutates self, read Reads, counter String)
-		let w = self.window(read, leaves: Option.none, counter: counter)
+		let w = self.window(read, leaves: Leaving.stays, counter: counter)
 		self.leafCall(w, isFloat: false)
 	end 'parted'
 
@@ -834,7 +847,7 @@ type Pressure
 			self.divided(table.predecessor(depth))
 			self.parted(all, counter: counter)
 		end 'nested'
-		self.stretch(all, leaves: Option.none, counter: counter)
+		self.stretch(all, leaves: Leaving.stays, counter: counter)
 		self.turnover(all, counter: counter)
 		self.close(label)
 	end 'divided'
@@ -854,7 +867,7 @@ type Pressure
 		for name in live 'made'
 			self.line("{ints.assigned(name)} = {self.any(live)} {kwXor} {self.any(ended)}")
 		end 'made'
-		let w = Window.make(live.clone(), floats: StringList.create(0), leaves: Option.none, counter: counter.clone())
+		let w = Window.make(live.clone(), floats: StringList.create(0), leaves: Leaving.stays, counter: counter.clone())
 		self.guarded(w, isFloat: false)
 		let quotient = self.any(ended)
 		self.line("{ints.assigned(quotient)} = {ended.joined(separator: " {kwXor} ")}")

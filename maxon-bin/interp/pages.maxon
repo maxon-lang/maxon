@@ -42,13 +42,13 @@ type PageRegions
 		return base
 	end 'reserve'
 
-	// regionOf is the region whose words hold the address, or none: one given back among them.
-	function regionOf(address ir.Word) returns Option with Count
+	// regionOf is the region whose words hold the address. It throws for an address in no region, one given back among them.
+	function regionOf(address ir.Word) returns Count throws Miss
 		for i in 0 upto bases.count() 'each'
 			let past = try bases.get(i) + (try bytes.get(i) otherwise panic("bytes: index out of range")) otherwise panic("interp: a region past a word")
-			if address >= bases.get(i) and address < past then return Option.some(i)
+			if address >= bases.get(i) and address < past then return i
 		end 'each'
-		return Option.none
+		throw Miss.notFound
 	end 'regionOf'
 
 	// release gives back the region of a base, which is held: a release of a base that names no held region is refused by
@@ -89,15 +89,13 @@ end 'PageRegions'
 function wordPlace(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns PlacedWord throws Halt
 	let row = ir.rtText(ir.callRuntimeSymbol(x))
 	let address = try argNum(vm, f: f, x: x, i: 0) + argNum(vm, f: f, x: x, i: 1) otherwise panic("interp: an address past a word")
-	let found = vm.pages.regionOf(address)
-	if not found.isSome() 'nowhere'
+	let i = try vm.pages.regionOf(address) otherwise 'nowhere'
 		if address >= 0 and address < firstRegionAddress then throw faultExit(vm, fault: target.Fault.accessViolation)
-		throw unmodelled(vm, why: HaltReason.rawMemory, row: row, reached: Option.some("the address {address}"))
+		throw unmodelled(vm, why: HaltReason.rawMemory, row: row, reached: Reaching.naming("the address {address}"))
 	end 'nowhere'
-	let i = found.unwrap()
 	if not vm.pages.heldAt(i) then throw faultExit(vm, fault: target.Fault.accessViolation)
 	let into = try address - vm.pages.baseAt(i) otherwise panic("interp: an address below its region")
-	if into mod regionWordBytes != 0 then throw unmodelled(vm, why: HaltReason.rawMemory, row: row, reached: Option.some("the address {address}"))
+	if into mod regionWordBytes != 0 then throw unmodelled(vm, why: HaltReason.rawMemory, row: row, reached: Reaching.naming("the address {address}"))
 	return PlacedWord.at(i, index: try (into / regionWordBytes) as Count otherwise panic("interp: a word past a count"))
 end 'wordPlace'
 
@@ -129,7 +127,7 @@ end 'entryPagesRelease'
 // at every row that would hold a thread or a task in it, so it holds none, and it stops at the open of a table that would
 // take over a machine pin, which only a tracer on Linux hands it.
 function entryProfileHeldOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	if argNum(vm, f: f, x: x, i: 1) != 0 then throw unmodelled(vm, why: HaltReason.debugger, row: "rt.profile.heldOpen", reached: Option.none)
+	if argNum(vm, f: f, x: x, i: 1) != 0 then throw unmodelled(vm, why: HaltReason.debugger, row: "rt.profile.heldOpen", reached: Reaching.rowAlone)
 	let base = vm.pages.reserve(0)
 	giveNum(vm, x: x, n: base)
 end 'entryProfileHeldOpen'

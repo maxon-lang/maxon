@@ -707,20 +707,49 @@ public function compilerAnsweredAt(mutates client LspClient, root FilePath, trus
 	return try client.compiler()
 end 'compilerAnsweredAt'
 
+function expectRelaySlot(caseDir FilePath, session String, installed bool) throws TestFailure
+	var client = LspClient.start(routing: SessionRouting.routedOnInitialize)
+	if let answer = try relaySlotAnswer(client, caseDir: caseDir, installed: installed) 'asked'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try requireCompilerAnswer(answer, executable: relaySlotPath(caseDir), checkout: ExpectedCheckout.inside(relayCheckout(caseDir)), session: session)
+	end 'asked' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: IncompleteSessionDoing)
+	end 'failed'
+end 'expectRelaySlot'
+
+function relaySlotAnswer(mutates client LspClient, caseDir FilePath, installed bool) returns CompilerAnswer throws LspClientError
+	if not installed then return try compilerAnsweredAt(client, root: relayCheckout(caseDir), trusted: true)
+	_ = try openedOnTheFirstSlot(client, caseDir: caseDir, document: harness.OneFileName, text: "alpha")
+	return try client.compiler()
+end 'relaySlotAnswer'
+
+public union ExpectedCheckout
+	outside
+	inside(root FilePath)
+end 'ExpectedCheckout'
+
 // requireCompilerAnswer holds what `maxon/compiler` answered session to the executable that answers it and the checkout it is
 // routed for, or none.
-public function requireCompilerAnswer(answer CompilerAnswer, executable FilePath, checkout Option with FilePath, session String) throws TestFailure
+public function requireCompilerAnswer(answer CompilerAnswer, executable FilePath, checkout ExpectedCheckout, session String) throws TestFailure
 	try Expect.isTrue(namesTheSameFile(answer.path, expected: executable), message: "{session} named {answer.path} as the executable that answers it, not {executable.path}.")
 	match checkout 'expected'
-		some(root) then try Expect.isTrue(namesTheCheckout(answer, root: root), message: "{session} did not name the checkout {root.path} it is routed for.")
-		none then try Expect.isTrue(not answer.checkout.isSome(), message: "{session} named a checkout, though it is routed for none.")
+		inside(root) then try Expect.isTrue(namesTheCheckout(answer, root: root), message: "{session} did not name the checkout {root.path} it is routed for.")
+		outside then try Expect.isTrue(outsideCheckout(answer), message: "{session} named a checkout, though it is routed for none.")
 	end 'expected'
 end 'requireCompilerAnswer'
 
+function outsideCheckout(answer CompilerAnswer) returns bool
+	return match answer.checkout 'checkout'
+		inside gives false
+		outside gives true
+	end 'checkout'
+end 'outsideCheckout'
+
 function namesTheCheckout(answer CompilerAnswer, root FilePath) returns bool
 	return match answer.checkout 'checkout'
-		some(named) gives namesTheSameFile(named, expected: root)
-		none gives false
+		inside(named) gives namesTheSameFile(named, expected: root)
+		outside gives false
 	end 'checkout'
 end 'namesTheCheckout'
 

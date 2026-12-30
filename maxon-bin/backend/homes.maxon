@@ -20,6 +20,10 @@ export type AreaObject
 	export static function make(object FrameObject, offset Count) returns AreaObject
 		return AreaObject{object: object.clone(), offset: offset, borders: false}
 	end 'make'
+
+	function covers(disp FrameOffset) returns bool
+		return disp >= object.disp and (disp as FullRangeInt) < endOf(object.disp, bytes: object.bytes)
+	end 'covers'
 end 'AreaObject'
 
 export typealias AreaObjects = Array with AreaObject
@@ -64,6 +68,10 @@ type MadeAddress
 		return MadeAddress{place: place.clone(), r: r}
 	end 'make'
 end 'MadeAddress'
+
+union HomeDifference implements Error
+	disagreement(fact String)
+end 'HomeDifference'
 
 // FrameHomes settles the homes of each function; its lists are reused from one function to the next.
 type FrameHomes implements InstrRewriter
@@ -237,11 +245,11 @@ type FrameHomes implements InstrRewriter
 		if not word and not table.itemAt(isHanded, at: v) then return
 		came = true
 		if not table.itemAt(isHanded, at: v) 'plain'
-			facts.give(param, address: Option.none)
+			facts.give(param, address: AddressValue.plain)
 			return
 		end 'plain'
-		var address = Option.some(self.handedTo(v))
-		if word then address = joined(facts, a: Option.none, b: address)
+		var address = AddressValue.stack(self.handedTo(v))
+		if word then address = AddressValue.stack(mixedOf(facts, a: address, b: AddressValue.plain))
 		facts.give(param, address: address)
 		// The edges that passed the word saw no address.
 		if word then turned = clock
@@ -252,17 +260,19 @@ type FrameHomes implements InstrRewriter
 	end 'handedTo'
 
 	// hand notes what an edge passes to a parameter of a block that the walk has not come by.
-	function hand(mutates self, param MReg, address Option with StackAddress)
+	function hand(mutates self, param MReg, address AddressValue)
 		let v = vregIndex(param)
-		if not address.isSome() 'word'
+		if not address.isStack() 'word'
 			table.setItemAt(handedWord, at: v, value: true)
 			return
 		end 'word'
-		var now = address.clone()
-		if table.itemAt(isHanded, at: v) then now = joined(facts, a: Option.some(self.handedTo(v)), b: address)
+		var now = address.address()
+		if table.itemAt(isHanded, at: v) 'joined'
+			now = try joined(facts, a: AddressValue.stack(self.handedTo(v)), b: address) otherwise panic("backend: two addresses joined to a plain word")
+		end 'joined'
 		table.setItemAt(isHanded, at: v, value: true)
 		table.setItemAt(handedAt, at: v, value: handed.count())
-		handed.push(now.unwrap())
+		handed.push(now)
 	end 'hand'
 
 	// note lists the edge that x of block b takes, or the return that it is, and begins another stretch after a call.
@@ -311,15 +321,15 @@ type FrameHomes implements InstrRewriter
 			self.comeBy(x.a)
 		end 'first'
 		if not facts.mentions(x) 'plain'
-			if defines(x) then facts.give(x.a, address: Option.none)
+			if defines(x) then facts.give(x.a, address: AddressValue.plain)
 			return false
 		end 'plain'
 		let wasPlain = defines(x) and isVirtual(x.a) and facts.isPlain(x.a)
-		var before = Option.none as Option with StackAddress
-		if defines(x) and facts.isKnown(x.a) then before = facts.held(x.a, named: false, k: k)
+		var before = AddressValue.plain
+		if defines(x) and isVirtual(x.a) then before = try AddressValue.stack(facts.held(x.a, named: false, k: k)) otherwise AddressValue.plain
 		match x.kind 'kind'
 			target then self.stepTarget(fn, x: x, k: k)
-			copy then facts.give(x.a, address: facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k))
+			copy then facts.give(x.a, address: try AddressValue.stack(facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k)) otherwise AddressValue.plain)
 			frameSetup or
 			frameTeardown or
 			counter then return true
@@ -335,22 +345,25 @@ type FrameHomes implements InstrRewriter
 		if wasPlain and facts.isKnown(x.a) 'turns'
 			turned = clock
 			grew = true
-		end 'turns' else if before.isSome() and not self.agree(before, b: facts.held(x.a, named: false, k: k)) 'moves'
+		end 'turns' else if before.isStack() and not self.agree(before, b: try AddressValue.stack(facts.held(x.a, named: false, k: k)) otherwise AddressValue.plain) 'moves'
 			grew = true
 		end 'moves'
 		return true
 	end 'stepOperands'
 
-	// agree is whether two registers hold the same address or none each. Which of the objects that have one home an address names says
-	// nothing more.
-	function agree(a Option with StackAddress, b Option with StackAddress) returns bool
-		if not a.isSome() or not b.isSome() then return a.isSome() == b.isSome()
-		return self.homed(a.clone().unwrap()).same(self.homed(b.clone().unwrap()))
+	// agree is whether two registers hold the same address, or are both plain. Which of the objects that have one home an address
+	// names says nothing more.
+	function agree(a AddressValue, b AddressValue) returns bool
+		if not a.isStack() or not b.isStack() then return a.isStack() == b.isStack()
+		return self.homed(a.address()).same(self.homed(b.address()))
 	end 'agree'
 
 	function homed(address StackAddress) returns StackAddress
 		var out = address.clone()
-		if address.object.isSome() then out.object = Option.some(try facts.homeOf(address.object.clone().unwrap() as Count) as ObjectID otherwise panic("backend: more objects than a number names"))
+		out.object = match address.object 'object'
+			named(id) gives ObjectOrigin.named(try facts.homeOf(id as Count) as ObjectID otherwise panic("backend: more objects than a number names"))
+			unidentified gives ObjectOrigin.unidentified
+		end 'object'
 		return out
 	end 'homed'
 
@@ -375,8 +388,9 @@ type FrameHomes implements InstrRewriter
 		for refusal in facts.refused.clone() 'refused'
 			if refusal.rule == AddressRule.otherHome then continue 'refused'
 			if refusal.rule == AddressRule.returned then panic("backend: '{fn.symbol}': instruction {k} returns the stack address that instruction {refusal.address.madeAt} makes")
-			let object = objectOf(facts, address: refusal.address)
-			if object.isSome() then facts.leave(facts.homeOf(object.unwrap() as Count))
+			if let object = try objectOf(facts, address: refusal.address) 'known'
+				facts.leave(facts.homeOf(object as Count))
+			end 'known'
 		end 'refused'
 	end 'judgeRefused'
 
@@ -395,8 +409,8 @@ type FrameHomes implements InstrRewriter
 				continue 'args'
 			end 'unknown'
 			if facts.isPlain(arg) and facts.isPlain(param) and isVirtual(arg) then continue 'args'
-			let given = facts.held(arg, named: false, k: 0)
-			if given.isSome() then passed = true
+			let given = try AddressValue.stack(facts.held(arg, named: false, k: 0)) otherwise AddressValue.plain
+			if given.isStack() then passed = true
 			if ahead 'ahead'
 				self.hand(param, address: given)
 				continue 'args'
@@ -405,14 +419,14 @@ type FrameHomes implements InstrRewriter
 			if facts.awaits(param) 'first'
 				facts.give(param, address: given)
 				came = true
-				if given.isSome() then grew = true
+				if given.isStack() then grew = true
 				continue 'args'
 			end 'first'
-			let old = facts.held(param, named: false, k: 0)
-			let now = joined(facts, a: old, b: given)
+			let old = try AddressValue.stack(facts.held(param, named: false, k: 0)) otherwise AddressValue.plain
+			let now = try AddressValue.stack(joined(facts, a: old, b: given)) otherwise AddressValue.plain
 			if self.agree(old, b: now) then continue 'args'
 			facts.give(param, address: now)
-			if not old.isSome() then turned = clock
+			if not old.isStack() then turned = clock
 			grew = true
 		end 'args'
 		return passed
@@ -454,7 +468,13 @@ type FrameHomes implements InstrRewriter
 	function lookAtOperands(mutates self, fn MirFunction, x MInstr, b Count, k Count, whole bool)
 		// The rounds have settled the virtual registers, so only what physical ones hold is followed again.
 		if whole or self.namesFixed(x) then _ = self.stepOperands(fn, x: x, k: k)
-		let madeAnew = self.definesObject(x)
+		var madeAnew = false
+		if defines(x) 'defined'
+			if let place = try facts.placeIn(x.a) 'known'
+				madeAnew = true
+				if isPhysical(x.a) then self.noteFixed(fn, place: place, k: k)
+			end 'known'
+		end 'defined'
 		var first = 0 as Count
 		if defines(x) then first = 1
 		for i in first upto operandCount(x) 'operands'
@@ -465,7 +485,6 @@ type FrameHomes implements InstrRewriter
 				far = true
 			end 'far'
 		end 'operands'
-		if defines(x) and isPhysical(x.a) then self.noteFixed(fn, r: x.a, k: k)
 	end 'lookAtOperands'
 
 	// namesFixed is whether a physical register holds an address, or may once the walk has stepped over x.
@@ -473,16 +492,7 @@ type FrameHomes implements InstrRewriter
 		return facts.physical.list.count() > 0 or isPhysical(x.a) or isPhysical(x.c) or (x.kind == MKind.target and fixedDefs(x.form) != 0)
 	end 'namesFixed'
 
-	// definesObject is whether x, once the walk has stepped over it, sets a register to an address of the frame that is known, which needs
-	// none of what x reads.
-	function definesObject(x MInstr) returns bool
-		return defines(x) and facts.placeIn(x.a).isSome()
-	end 'definesObject'
-
-	function noteFixed(mutates self, fn MirFunction, r MReg, k Count)
-		let there = facts.placeIn(r)
-		if not there.isSome() then return
-		let place = there.unwrap()
+	function noteFixed(mutates self, fn MirFunction, consumes place ObjectPlace, k Count)
 		fixed.push(FixedAddress.make(k, place: place))
 		let string = addCounts(k, b: 2)
 		if string >= fn.instrs.count() or not isX64Form(fn.instrAt(string), form: X64Form.repStosq) then return
@@ -491,10 +501,10 @@ type FrameHomes implements InstrRewriter
 	end 'noteFixed'
 
 	function lookAtUse(mutates self, fn MirFunction, r MReg, b Count, k Count)
-		if not facts.isKnown(r) then return
-		let address = facts.held(r, named: false, k: k)
-		if not address.isSome() then return
-		if facts.placeIn(r).isSome() 'exact'
+		if not isVirtual(r) then return
+		let address = try facts.held(r, named: false, k: k) otherwise return
+		let object = (try objectOf(facts, address: address) otherwise return) as Count
+		if facts.withinReach(address, named: object) 'exact'
 			try used.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
 			if self.isMadeHere(r) 'near'
 				try near.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
@@ -503,10 +513,8 @@ type FrameHomes implements InstrRewriter
 			end 'far'
 			return
 		end 'exact'
-		let object = objectOf(facts, address: address.unwrap())
-		if not object.isSome() then return
-		if facts.inArea(object.clone().unwrap() as Count) or not self.crossesCall(fn, r: r, b: b) then return
-		facts.leave(facts.homeOf(object.unwrap() as Count))
+		if facts.inArea(object) or not self.crossesCall(fn, r: r, b: b) then return
+		facts.leave(facts.homeOf(object))
 	end 'lookAtUse'
 
 	// crossesCall is whether a call lies on some way from the definition of r to its use in the stretch of block b where the pass stands.
@@ -608,12 +616,13 @@ type FrameHomes implements InstrRewriter
 			self.address(fn, dst: x.a, place: place)
 			return
 		end 'fixed'
-		if self.definesObject(x) 'made'
-			let place = facts.placeIn(x.a).unwrap()
-			if not self.isWanted(x.a, inArea: facts.inArea(place.object)) then return
-			self.address(fn, dst: x.a, place: place)
-			return
-		end 'made'
+		if defines(x) 'defined'
+			if let place = try facts.placeIn(x.a) 'made'
+				if not self.isWanted(x.a, inArea: facts.inArea(place.object)) then return
+				self.address(fn, dst: x.a, place: place)
+				return
+			end 'made'
+		end 'defined'
 		var y = x.clone()
 		var first = 0 as Count
 		if defines(x) then first = 1
@@ -623,7 +632,7 @@ type FrameHomes implements InstrRewriter
 				setOperand(y, index: i, r: self.reached(fn, r: r))
 			end 'virtual' else if x.kind == MKind.target and r == facts.stack.fp and x.ref == MRef.none and inMask(addressOperands(x.form), i: i) and self.isAreaAt(x.aux as FrameOffset) 'object'
 				setOperand(y, index: i, r: self.areaBase(fn))
-				y.aux = areaDisp(self.areaOffset(facts.placeAt(x.aux as FrameOffset).unwrap()))
+				y.aux = areaDisp(self.areaOffset(try facts.placeAt(x.aux as FrameOffset) otherwise panic("backend: '{fn.symbol}': the address {x.aux} is of no object of the area")))
 			end 'object'
 		end 'operands'
 		if x.ref == MRef.edge 'edge'
@@ -670,7 +679,7 @@ type FrameHomes implements InstrRewriter
 				let disp = try ((object.disp as FullRangeInt) + (w * wordBytes as FullRangeInt)) as FrameOffset otherwise panic("backend: a word past the frame")
 				let lies = self.isAreaAt(disp)
 				let from = self.areaBase(fn) if lies else facts.stack.fp
-				let at = areaDisp(self.areaOffset(facts.placeAt(disp).unwrap())) if lies else (try disp as Imm32 otherwise panic("backend: a frame past 2 GiB"))
+				let at = areaDisp(self.areaOffset(try facts.placeAt(disp) otherwise panic("backend: '{fn.symbol}': the word emptied at {disp} is of no object of the area"))) if lies else (try disp as Imm32 otherwise panic("backend: a frame past 2 GiB"))
 				fn.emit(newX64Target(X64Form.storeBaseDispReg, a: from, b: x64PhysReg(rax), c: noMReg, aux: at, imm: 0))
 			end 'words'
 		end 'objects'
@@ -687,8 +696,8 @@ type FrameHomes implements InstrRewriter
 
 	// isAreaAt is whether the byte of the frame at disp is one of an object that lies in the area.
 	function isAreaAt(disp FrameOffset) returns bool
-		let object = facts.indexAt(disp)
-		return object.isSome() and facts.inArea(object.unwrap())
+		let object = try facts.indexAt(disp) otherwise return false
+		return facts.inArea(object)
 	end 'isAreaAt'
 
 	// areaOffset is how far from the area's base a place lies: before it for an address that the source counted back from its object.
@@ -700,9 +709,9 @@ type FrameHomes implements InstrRewriter
 	// reached is the register that the stretch being written reads for r: another one where r holds an address of the frame that
 	// was made in another stretch.
 	function reached(mutates self, mutates fn MirFunction, r MReg) returns MReg
-		let known = facts.placeIn(r)
-		if not known.isSome() or self.isMadeHere(r) then return r
-		let place = known.unwrap()
+		let known = try facts.placeIn(r) otherwise return r
+		if self.isMadeHere(r) then return r
+		let place = known
 		if facts.inArea(place.object) then return r
 		let object = place.object
 		let disp = place.disp
@@ -732,10 +741,9 @@ type FrameHomes implements InstrRewriter
 	// staysAt is whether the bytes from disp on are those of one object that stays, or of what the frame pointer points at: the frame record
 	// and, on x64, the arguments on the stack above it.
 	function staysAt(arch ast.TargetArch, disp FrameOffset, bytes ObjectBytes) returns bool
-		let there = facts.indexAt(disp)
-		if not there.isSome() then return disp >= 0 and (arch == ast.TargetArch.x64 or disp < arm64FrameRecordBytes as FrameOffset)
-		let object = (try facts.objects.get(there.clone().unwrap()) otherwise panic("backend: an object past the frame's")).clone()
-		return not facts.inArea(there.unwrap()) and endOf(disp, bytes: bytes) <= endOf(object.disp, bytes: object.bytes)
+		let there = try facts.indexAt(disp) otherwise return disp >= 0 and (arch == ast.TargetArch.x64 or disp < arm64FrameRecordBytes as FrameOffset)
+		let object = (try facts.objects.get(there) otherwise panic("backend: an object past the frame's")).clone()
+		return not facts.inArea(there) and endOf(disp, bytes: bytes) <= endOf(object.disp, bytes: object.bytes)
 	end 'staysAt'
 
 	// areaBase is a register that holds the area's address in the stretch being written.
@@ -770,23 +778,22 @@ type FrameHomes implements InstrRewriter
 	end 'address'
 
 	// differsIn is what other, which chose the homes of the same fn, answers in another way.
-	function differsIn(other FrameHomes, fn MirFunction) returns Option with String
+	function differsIn(other FrameHomes, fn MirFunction) throws HomeDifference
 		for i in 0 upto facts.objects.count() 'objects'
-			if facts.homeOf(i) != other.facts.homeOf(i) or facts.inArea(i) != other.facts.inArea(i) then return Option.some("the home of object {i}")
+			if facts.homeOf(i) != other.facts.homeOf(i) or facts.inArea(i) != other.facts.inArea(i) then throw HomeDifference.disagreement("the home of object {i}")
 		end 'objects'
 		for b in 0 upto fn.blocks.count() 'blocks'
-			if self.isBusy(b) != other.isBusy(b) then return Option.some("whether block {b} names an address")
-			if table.itemAt(firstStretch, at: b) != table.itemAt(other.firstStretch, at: b) or table.itemAt(lastStretch, at: b) != table.itemAt(other.lastStretch, at: b) then return Option.some("the stretches of block {b}")
+			if self.isBusy(b) != other.isBusy(b) then throw HomeDifference.disagreement("whether block {b} names an address")
+			if table.itemAt(firstStretch, at: b) != table.itemAt(other.firstStretch, at: b) or table.itemAt(lastStretch, at: b) != table.itemAt(other.lastStretch, at: b) then throw HomeDifference.disagreement("the stretches of block {b}")
 		end 'blocks'
 		for v in 0 upto fn.vregCount() 'registers'
 			let r = vregAt(v)
-			if table.itemAt(madeIn, at: v) != table.itemAt(other.madeIn, at: v) then return Option.some("the stretch that defines register {r}")
-			if facts.isPlain(r) != other.facts.isPlain(r) or not self.agree(facts.held(r, named: false, k: 0), b: other.facts.held(r, named: false, k: 0)) then return Option.some("the address in register {r}")
-			if table.itemAt(used, at: v) != table.itemAt(other.used, at: v) or table.itemAt(near, at: v) != table.itemAt(other.near, at: v) then return Option.some("the reads of register {r}")
+			if table.itemAt(madeIn, at: v) != table.itemAt(other.madeIn, at: v) then throw HomeDifference.disagreement("the stretch that defines register {r}")
+			if facts.isPlain(r) != other.facts.isPlain(r) or not self.agree(try AddressValue.stack(facts.held(r, named: false, k: 0)) otherwise AddressValue.plain, b: try AddressValue.stack(other.facts.held(r, named: false, k: 0)) otherwise AddressValue.plain) then throw HomeDifference.disagreement("the address in register {r}")
+			if table.itemAt(used, at: v) != table.itemAt(other.used, at: v) or table.itemAt(near, at: v) != table.itemAt(other.near, at: v) then throw HomeDifference.disagreement("the reads of register {r}")
 		end 'registers'
-		if far != other.far then return Option.some("whether an address is read past its stretch")
-		if self.fixedText() != other.fixedText() then return Option.some("what physical registers are set to")
-		return Option.none
+		if far != other.far then throw HomeDifference.disagreement("whether an address is read past its stretch")
+		if self.fixedText() != other.fixedText() then throw HomeDifference.disagreement("what physical registers are set to")
 	end 'differsIn'
 
 	// fixedText lists the addresses that physical registers are set to, and the words that string instructions empty from one.
@@ -802,15 +809,15 @@ type FrameHomes implements InstrRewriter
 	end 'fixedText'
 
 	// addressIn is the place whose address r holds, where it always holds the same one.
-	function addressIn(r MReg) returns Option with ObjectPlace
-		if not facts.isKnown(r) then return Option.none
-		return facts.placeIn(r)
+	function addressIn(r MReg) returns ObjectPlace throws Miss
+		if not isVirtual(r) then throw Miss.notFound
+		return try facts.placeIn(r)
 	end 'addressIn'
 
 	// noteBorder says of the object of the area whose place in the frame is the end of another one that the code has that address.
 	function noteBorder(mutates fn MirFunction, place ObjectPlace)
-		let there = facts.indexAt(place.disp)
-		if not there.isSome() or there.clone().unwrap() == place.object or not facts.inArea(there.clone().unwrap()) then return
+		let there = try facts.indexAt(place.disp) otherwise return
+		if there == place.object or not facts.inArea(there) then return
 		for i in 0 upto fn.areaObjects.count() 'objects'
 			if fn.areaObjects.get(i).object.disp == place.disp then fn.areaObjects.get(i).borders = true
 		end 'objects'
@@ -830,8 +837,11 @@ end 'settleHomes'
 function requireWhole(homes FrameHomes, fn MirFunction)
 	var all = FrameHomes.new()
 	all.choose(fn, objects: homes.facts.objects.clone(), whole: true)
-	let differs = homes.differsIn(all, fn: fn)
-	if differs.isSome() then panic("backend: '{fn.symbol}': its homes and those of a walk of every block differ in {differs.unwrap()}")
+	try homes.differsIn(all, fn: fn) otherwise (difference) 'different'
+		match difference 'fact'
+			disagreement(what) then panic("backend: '{fn.symbol}': its homes and those of a walk of every block differ in {what}")
+		end 'fact'
+	end 'different'
 end 'requireWhole'
 
 // writeHomes writes fn over to the homes that homes chose.
@@ -852,14 +862,21 @@ function areaDisp(offset FullRangeInt) returns Imm32
 	return try offset as Imm32 otherwise panic("backend: an area past 2 GiB")
 end 'areaDisp'
 
+export function hasAreaPlace(objects AreaObjects, disp FrameOffset) returns bool
+	for moved in objects 'objects'
+		if moved.covers(disp) then return true
+	end 'objects'
+	return false
+end 'hasAreaPlace'
+
 // areaPlaceOf is where from the area's base the byte lies that selection put at disp from the frame pointer, where its object is one of
 // objects, those that lie in the area.
-export function areaPlaceOf(objects AreaObjects, disp FrameOffset) returns Option with Count
+export function areaPlaceOf(objects AreaObjects, disp FrameOffset) returns Count throws Miss
 	for moved in objects 'objects'
-		if disp < moved.object.disp or (disp as FullRangeInt) >= endOf(moved.object.disp, bytes: moved.object.bytes) then continue 'objects'
-		return Option.some(addCounts(moved.offset, b: (disp - moved.object.disp) as Count))
+		if not moved.covers(disp) then continue 'objects'
+		return addCounts(moved.offset, b: try (disp - moved.object.disp) as Count otherwise panic("backend: a byte before the object that covers it"))
 	end 'objects'
-	return Option.none
+	throw Miss.notFound
 end 'areaPlaceOf'
 
 // framedAreas are the objects of the area that selection gave a place among the words that the frame still keeps for it, where no

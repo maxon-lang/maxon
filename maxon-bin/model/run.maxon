@@ -5,8 +5,9 @@
 // many instants as holding says, for its reader (holds.maxon), and the process is in group. It ends as the process does, or where the program meets what the model does
 // not run: one with a function whose code is too short to hold where a thread stopped in it ends before its first step.
 export function run(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, seed ir.Word, schedule Schedule, steps Count, races RaceMode, consumes holding Holding = Holding.nothing, group ControlGroup = ControlGroup.none()) returns ModelOutcome
-	let short = program.irCodeWithin(interruptOffset)
-	if short.isSome() then return startGap("{short.unwrap()}, whose code holds no address of a thread stopped in it")
+	if let short = try program.irCodeWithin(interruptOffset) 'short'
+		return startGap("{short}, whose code holds no address of a thread stopped in it")
+	end 'short'
 	var memory = Memory.new()
 	var system = System.new(input, seed: seed, scheduler: schedule.scheduler(seed))
 	let (sp, entry) = loadProcess(memory, linked: linked, args: args, env: env, random: system.auxRandom)
@@ -17,7 +18,9 @@ export function run(consumes program frozen with ProgramIndex, consumes linked b
 	m.system.tree.programSized(imageBytes)
 	m.system.tree.grouped(group)
 	m.memory.races.ask(races)
-	m.awaits(schedule.mark())
+	if let mark = try schedule.mark() 'calibrating'
+		m.awaited = mark.functions.clone()
+	end 'calibrating'
 	m.holding = schedule.holds(holding, seed: seed)
 	m.memory.stores = schedule.stores(seed, processors: m.system.scheduler.processors())
 	m.system.files.net = schedule.network(seed)
@@ -33,7 +36,7 @@ function execute(mutates m Machine, lowered opt.LoweredLists)
 	while not m.ended() 'run'
 		executeOn(m, lowered: lowered)
 		if m.memory.races.untold() then raceMet(m, lowered: lowered)
-		if m.memory.races.badCall.isSome() then badCallMet(m, lowered: lowered)
+		if m.memory.races.badCall.isSeen() then badCallMet(m, lowered: lowered)
 	end 'run'
 end 'execute'
 
@@ -53,12 +56,12 @@ function executeOn(mutates m Machine, lowered opt.LoweredLists)
 		m.leaveStep()
 		return
 	end 'leaving'
-	if m.process.execPending.isSome() 'exec'
+	if m.process.execPending.isPending() 'exec'
 		m.execStep()
 		return
 	end 'exec'
-	if m.process.windows.detaching.isSome() 'detach'
-		m.exited(m.process.windows.detaching.clone().unwrap())
+	if let code = try m.process.windows.detaching.code() 'detach'
+		m.exited(code)
 		return
 	end 'detach'
 	if m.thread.suspendCount != 0 and m.suspensionTaken() then return
@@ -66,28 +69,29 @@ function executeOn(mutates m Machine, lowered opt.LoweredLists)
 		m.looksAgain()
 		return
 	end 'woken'
-	if m.thread.raised.isSome() 'raised'
+	if m.thread.raised.isRaised() 'raised'
 		m.deliverRaised()
 		return
 	end 'raised'
 	if m.retired >= m.holding.due and holdDue(m) then return
-	if m.process.trace.isSome() 'trace'
+	if m.process.trace.isTracing() 'trace'
 		m.traceStep()
 		return
 	end 'trace'
 	runCode(m, lowered: lowered)
-	if m.process.windows.yieldedTo.isSome() 'yield'
-		let next = exchange(m.process.windows.yieldedTo, value: Option.none as Option with ThreadIndex).unwrap()
-		m.switchTo(next)
+	match exchange(m.process.windows.yieldedTo, value: YieldTarget.noYield) 'yield'
+		yieldedTo(next) then m.switchTo(next)
+		noYield then return
 	end 'yield'
 end 'executeOn'
 
 // runCode runs the code that the running thread stands at, up to where the thread stops or goes to other code.
 function runCode(mutates m Machine, lowered opt.LoweredLists)
-	match consumes m.program.partAt(m.thread.pc) 'part'
-		some(at) then runPart(m, lowered: lowered, at: at)
-		none then outsideCode(m)
-	end 'part'
+	if let at = try m.program.partAt(m.thread.pc) 'part'
+		runPart(m, lowered: lowered, at: at)
+	end 'part' else 'outside'
+		outsideCode(m)
+	end 'outside'
 end 'runCode'
 
 function runPart(mutates m Machine, lowered opt.LoweredLists, at Count)
@@ -96,7 +100,7 @@ function runPart(mutates m Machine, lowered opt.LoweredLists, at Count)
 	// Before the check of an entry, which is code of the function's.
 	if m.thread.codeGiven and m.signalOnGivenCode(m.program.part(at).kind.clone(), entry: entry) then return
 	let checks = m.program.part(at).checkedBytes > 0 or m.program.part(at).askedDepth > 0
-	let isFunction = m.program.part(at).kind.irFunction().isSome()
+	let isFunction = m.program.part(at).kind.isIrFunction()
 	if checks and isFunction and m.thread.pc == entry 'check'
 		if not passesCheck(m, entry: entry, bytes: m.program.part(at).checkedBytes, askedDepth: m.program.part(at).askedDepth) then return
 	end 'check'
@@ -115,11 +119,12 @@ end 'runPart'
 
 // outsideCode runs the code of C, which lies in no part of the image and which only a process with a C library has.
 function outsideCode(mutates m Machine)
-	let step = cStepAt(m.thread.pc)
-	if step.isSome() and m.process.libc.isSome() 'c'
-		runC(m, step: step.unwrap())
-		return
-	end 'c'
+	if let step = try cStepAt(m.thread.pc) 'step'
+		if m.process.libc.isLoaded() 'c'
+			runC(m, step: step)
+			return
+		end 'c'
+	end 'step'
 	unheldCode(m)
 end 'outsideCode'
 
@@ -174,7 +179,7 @@ function stepInstr(mutates m Machine, f ir.IrFunction)
 	if m.retired >= m.holding.due and holdDue(m) then return
 	m.memory.races.steps(instrStep(m.thread.frames.atInstr))
 	if m.thread.frames.atInstr == m.thread.frames.areaDue and not m.takesDueArea(f) then return
-	if m.thread.resume != Resume.answered and (m.thread.broken.isSome() or m.signalDue()) 'signal'
+	if m.thread.resume != Resume.answered and (m.thread.broken.isBroken() or m.signalDue()) 'signal'
 		if m.switchesAt(SwitchPoint.signalEntry) then return
 		m.signalBoundary(f)
 		return
@@ -202,14 +207,14 @@ function stepInstr(mutates m Machine, f ir.IrFunction)
 			m.process.windows.threadReady = false
 			if not m.halted() and m.gaveWayAt(SwitchPoint.threadStart, resume: Resume.ask) then return
 		end 'ready'
-		if m.thread.raised.isSome() and m.thread.inFrame then m.restoreFrame(block, at: at)
+		if m.thread.raised.isRaised() and m.thread.inFrame then m.restoreFrame(block, at: at)
 		return
 	end 'instr'
 	m.stepped()
 	m.memory.races.steps(termStep(block))
 	if m.thread.frames.tagsAt != tagsNone and m.addressReturned(f, t: f.blockAt(block).term) then return
 	ir.visitTerm(m, f: f, t: f.blockAt(block).term)
-	if m.thread.raised.isSome() and m.thread.inFrame then m.restoreFrame(block, at: at)
+	if m.thread.raised.isRaised() and m.thread.inFrame then m.restoreFrame(block, at: at)
 end 'stepInstr'
 
 // firstBodyDepth is where the bodies start in a function's path, after its module and its place.
@@ -223,11 +228,11 @@ function bodyAlong(f ir.IrFunction, path FunctionPath, depth Count) returns borr
 end 'bodyAlong'
 
 function runRoutine(mutates m Machine, routine Count)
-	let step = m.program.routineAt(routine).stepAt(m.thread.pc)
-	match consumes step 'step'
-		some(at) then runStep(m, routine: routine, at: at)
-		none then insideStep(m, routine: routine)
-	end 'step'
+	if let at = try m.program.routineAt(routine).stepAt(m.thread.pc) 'step'
+		runStep(m, routine: routine, at: at)
+	end 'step' else 'inside'
+		insideStep(m, routine: routine)
+	end 'inside'
 end 'runRoutine'
 
 function insideStep(mutates m Machine, routine Count)

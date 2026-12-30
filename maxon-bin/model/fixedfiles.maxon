@@ -24,7 +24,7 @@ type FixedFile implements FileObject
 		return 0
 	end 'ready'
 
-	function status(at ObjectIndex) returns Option with FileStatus
+	function status(at ObjectIndex) returns FileStatus throws Miss
 		panic("model: a file of /proc is asked for its status past the tree")
 	end 'status'
 end 'FixedFile'
@@ -66,7 +66,7 @@ type MemoryDevice implements FileObject
 		return linuxEpollIn or linuxEpollOut
 	end 'ready'
 
-	function status(at ObjectIndex) returns Option with FileStatus
+	function status(at ObjectIndex) returns FileStatus throws Miss
 		panic("model: a device of memory is asked for its status past the tree")
 	end 'status'
 
@@ -79,12 +79,25 @@ type MemoryDevice implements FileObject
 	end 'refusesTerminalRequests'
 end 'MemoryDevice'
 
-// DirectoryFile is an open directory, which no open is to write, with the name that its last listing had no room for, if there was one.
+// UnlistedName is the name that the last listing of a directory had no room for, where it left one over.
+union UnlistedName
+	nothingLeft
+	leftOver(name String)
+
+	function name() returns String throws Miss
+		return match self 'listing'
+			leftOver(name) gives name.clone()
+			nothingLeft throws Miss.notFound
+		end 'listing'
+	end 'name'
+end 'UnlistedName'
+
+// DirectoryFile is an open directory, which no open is to write.
 type DirectoryFile implements FileObject
-	var next as Option with String
+	var next as UnlistedName
 
 	static function new() returns DirectoryFile
-		return DirectoryFile{next: Option.none}
+		return DirectoryFile{next: UnlistedName.nothingLeft}
 	end 'new'
 
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
@@ -99,7 +112,7 @@ type DirectoryFile implements FileObject
 		return linuxEpollIn or linuxEpollOut
 	end 'ready'
 
-	function status(at ObjectIndex) returns Option with FileStatus
+	function status(at ObjectIndex) returns FileStatus throws Miss
 		panic("model: a directory is asked for its status past the tree")
 	end 'status'
 

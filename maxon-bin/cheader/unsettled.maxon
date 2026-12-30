@@ -17,7 +17,40 @@ type Unanswered implements Cloneable
 	end 'through'
 end 'Unanswered'
 
-typealias MaybeUnanswered = Option with Unanswered
+// ConditionEnd is how the last condition that was read ended.
+union ConditionEnd implements Cloneable
+	answered
+	// unanswered is a question with no answer, which ended it.
+	unanswered(reason Unanswered)
+end 'ConditionEnd'
+
+// Definedness is whether a name is a macro, as far as the reader knows.
+enum Definedness
+	defined
+	undefined
+	unknown
+end 'Definedness'
+
+// CLiveness is what a directive that asks says of the text after it.
+enum CLiveness
+	live
+	dead
+	// readToEnd is a conditional with no answer, which has been read to its #endif.
+	readToEnd
+end 'CLiveness'
+
+// AskedUndefined is the name that the condition of a conditional asks to be no macro, where it asks that.
+union AskedUndefined
+	nothing
+	named(spelling SpellingId)
+
+	function isName(other SpellingId) returns bool
+		return match self 'asked'
+			nothing gives false
+			named(spelling) gives spelling == other
+		end 'asked'
+	end 'isName'
+end 'AskedUndefined'
 
 // UnsettledBy is what leaves a name in doubt: a conditional with no answer, or one of Maxon's headers in the place of one of the C
 // library's that may define the name anew.
@@ -49,11 +82,19 @@ end 'unsettledAt'
 
 // unansweredOf is why it is not known what a name stands for.
 function unansweredOf(r Reader, name SpellingId) returns Unanswered
-	let held = (try r.unsettled.get(name as Count) otherwise return Unanswered.of(libraryWhy(r, name: name))).clone()
+	let held = (try r.unsettled.get(name as Count) otherwise return Unanswered.of(unheldWhy(r, name: name))).clone()
 	if held.cause == UnsettledBy.header then return held.unanswered.clone()
 	let text = r.spellings.textOf(name)
 	return held.unanswered.through("the header asks for '{text}', which the conditional at {r.sources.position(held.place).text()} may define")
 end 'unansweredOf'
+
+// unheldWhy is why a name that nothing holds in doubt has no answer: it is the compiler's own, which no text gives a value, or
+// the C library's.
+function unheldWhy(r Reader, name SpellingId) returns String
+	let text = r.spellings.textOf(name)
+	if builtinName(text, target: r.cTarget) then return "the header asks for '{text}', which the compiler defines itself and the reader has no value for"
+	return libraryWhy(r, name: name)
+end 'unheldWhy'
 
 // isCallBefore is whether what a name stands for before a conditional, where it stands for anything, has parameters.
 function isCallBefore(r Reader, name SpellingId) returns bool
@@ -63,31 +104,37 @@ function isCallBefore(r Reader, name SpellingId) returns bool
 	return libraryAnswer(r, name: name) == LibraryAnswer.no or r.macrosOfLibrary.rowHolding(name, spellings: r.spellings).kind == LibraryKind.function
 end 'isCallBefore'
 
-// liveOf is the answer of a directive that asks, or none for one with no answer whose conditional is read to its #endif.
-function liveOf(mutates r Reader, directive DirectiveName, place Place) returns Option with bool throws Stop
-	r.unanswered = Option.none
+// liveOf is the answer of a directive that asks. A conditional with no answer is read to its #endif.
+function liveOf(mutates r Reader, directive DirectiveName, place Place) returns CLiveness throws Stop
+	r.unanswered = ConditionEnd.answered
 	let answer = try answerOf(r, directive: directive, place: place) otherwise (stop) 'stopped'
-		if not r.unanswered.isSome() then throw stop.clone()
-		try unsettle(r, undefined: undefinedAsked(r, directive: directive), place: place, stop: stop)
-		return Option.none
+		let why = match r.unanswered 'condition'
+			answered throws stop.clone()
+			unanswered(reason) gives reason.clone()
+		end 'condition'
+		var asked = AskedUndefined.nothing
+		if let name = try undefinedAsked(r, directive: directive) 'named'
+			asked = AskedUndefined.named(name)
+		end 'named'
+		try unsettle(r, why: why, asked: asked, place: place, stop: stop)
+		return CLiveness.readToEnd
 	end 'stopped'
-	return Option.some(answer)
+	return CLiveness.live if answer else CLiveness.dead
 end 'liveOf'
 
 // undefinedAsked is the X of `#ifndef X`, `#if !defined(X)` and `#if !defined X`, which the reader's line holds.
-function undefinedAsked(r Reader, directive DirectiveName) returns Option with SpellingId
-	if directive == DirectiveName.ifUndefined or directive == DirectiveName.elseIfUndefined then return Option.some(tokenAt(r.line, at: 0, past: noPlace).text)
-	if directive != DirectiveName.ifTrue and directive != DirectiveName.elseIf then return Option.none
-	if tokenAt(r.line, at: 0, past: noPlace).kind != CTokenKind.bang or tokenAt(r.line, at: 1, past: noPlace).text != KnownWord.defined.id() then return Option.none
-	if r.line.count() == 3 then return Option.some(tokenAt(r.line, at: 2, past: noPlace).text)
-	if r.line.count() == 5 and tokenAt(r.line, at: 2, past: noPlace).kind == CTokenKind.leftParen then return Option.some(tokenAt(r.line, at: 3, past: noPlace).text)
-	return Option.none
+function undefinedAsked(r Reader, directive DirectiveName) returns SpellingId throws Miss
+	if directive == DirectiveName.ifUndefined or directive == DirectiveName.elseIfUndefined then return tokenAt(r.line, at: 0, past: noPlace).text
+	if directive != DirectiveName.ifTrue and directive != DirectiveName.elseIf then throw Miss.notFound
+	if tokenAt(r.line, at: 0, past: noPlace).kind != CTokenKind.bang or tokenAt(r.line, at: 1, past: noPlace).text != KnownWord.defined.id() then throw Miss.notFound
+	if r.line.count() == 3 then return tokenAt(r.line, at: 2, past: noPlace).text
+	if r.line.count() == 5 and tokenAt(r.line, at: 2, past: noPlace).kind == CTokenKind.leftParen then return tokenAt(r.line, at: 3, past: noPlace).text
+	throw Miss.notFound
 end 'undefinedAsked'
 
 // unsettle reads a conditional from past a condition with no answer to its #endif, and makes each name that any part of it defines
 // or undefines unsettled. It throws stop where the conditional holds anything else.
-function unsettle(mutates r Reader, undefined Option with SpellingId, place Place, stop Stop) throws Stop
-	let why = r.unanswered.clone().unwrap()
+function unsettle(mutates r Reader, why Unanswered, asked AskedUndefined, place Place, stop Stop) throws Stop
 	var names = CTokens.create(0)
 	var objects = Words32.create(0)
 	var isDefined = false
@@ -98,8 +145,8 @@ function unsettle(mutates r Reader, undefined Option with SpellingId, place Plac
 		try advance(r, withinLine: false)
 		if not r.file.lexed.lineStart or r.file.lexed.kind != CTokenKind.hashMark then throw stop.clone()
 		let read = try directiveOf(r)
-		if not read.isSome() then continue 'lines'
-		let directive = try DirectiveName.fromRawValue(r.spellings.textOf(read.clone().unwrap().text)) otherwise throw stop.clone()
+		if read.kind == CTokenKind.end then continue 'lines'
+		let directive = try DirectiveName.fromRawValue(r.spellings.textOf(read.text)) otherwise throw stop.clone()
 		try readRest(r)
 		if directive == DirectiveName.define or directive == DirectiveName.undefine 'name'
 			let name = tokenAt(r.line, at: 0, past: place)
@@ -110,8 +157,8 @@ function unsettle(mutates r Reader, undefined Option with SpellingId, place Plac
 			let isCall = tokenAt(r.line, at: 1, past: place).kind == CTokenKind.leftParen and not tokenAt(r.line, at: 1, past: place).spaceBefore
 			if directive == DirectiveName.define and not isCall then objects.push(name.text as Word32)
 			if directive == DirectiveName.undefine and r.removalOf(name.text) == Removal.never then r.removals.insert(name.text as Count, value: Removal.perhaps)
-			if directive == DirectiveName.undefine then isLost = isLost or undefined.holds(name.text)
-			if directive == DirectiveName.define and isFirstPart and depth == 0 then isDefined = isDefined or undefined.holds(name.text)
+			if directive == DirectiveName.undefine then isLost = isLost or asked.isName(name.text)
+			if directive == DirectiveName.define and isFirstPart and depth == 0 then isDefined = isDefined or asked.isName(name.text)
 			continue 'lines'
 		end 'name'
 		if directive == DirectiveName.ifTrue or directive == DirectiveName.ifDefined or directive == DirectiveName.ifUndefined 'opened'
@@ -127,7 +174,7 @@ function unsettle(mutates r Reader, undefined Option with SpellingId, place Plac
 		if not isCallBefore(r, name: name.text) then objects.push(name.text as Word32)
 	end 'before'
 	for name in names 'names'
-		let isMacro = isDefined and not isLost and undefined.holds(name.text)
+		let isMacro = isDefined and not isLost and asked.isName(name.text)
 		r.macros.setNamed(name.text, handle: 0)
 		r.unsettled.insert(name.text as Count, value: Unsettled.make(why.clone(), place: place, cause: UnsettledBy.conditional, isDefined: isMacro, isCall: not objects.contains(name.text as Word32)))
 		noteAltered(r, name: name.text)

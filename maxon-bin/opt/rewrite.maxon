@@ -30,11 +30,9 @@ end 'Rewrite'
 // comparison that has an exact one (invertsExactly), and a test that c holds is c. The opposite is made where c has another
 // use too, as one comparison costs less than its negation.
 function rewriteCompareTest(fn ir.IrFunction, at Count, defs ir.Defs, mutates out Rewrite) returns bool
-	var negated as bool
-	let tested = truthTest(fn, defs: defs, x: fn.instrAt(at), negated: negated)
-	if not tested.isSome() then return false
-	let truth = tested.unwrap()
-	if not negated 'same'
+	let tested = try truthTest(fn, defs: defs, x: fn.instrAt(at)) otherwise return false
+	let truth = tested.truth
+	if not tested.negated 'same'
 		out.reg = truth
 		out.kind = RewriteKind.rewriteToReg
 		return true
@@ -46,11 +44,19 @@ function rewriteCompareTest(fn ir.IrFunction, at Count, defs ir.Defs, mutates ou
 	return true
 end 'rewriteCompareTest'
 
+type TruthTest
+	var truth as ir.Reg
+	var negated as bool
+
+	static function of(truth ir.Reg, negated bool) returns TruthTest
+		return TruthTest{truth: truth, negated: negated}
+	end 'of'
+end 'TruthTest'
+
 // truthTest is the truth c, a register that holds 0 or 1, that x tests, with negated set where x is its negation: `not c`
 // is, and `c xor k`, `c == k` and `c != k` of a constant k of 0 or 1 are c or its negation where c is a truth (isTruth).
-function truthTest(fn ir.IrFunction, defs ir.Defs, x ir.Instr, sets negated bool) returns Option with ir.Reg
-	negated = true
-	if x.op == ir.Opcode.opNot then return Option.some(ir.notSrc(x))
+function truthTest(fn ir.IrFunction, defs ir.Defs, x ir.Instr) returns TruthTest throws Miss
+	if x.op == ir.Opcode.opNot then return TruthTest.of(ir.notSrc(x), negated: true)
 	var truth as ir.Reg
 	var constant as ir.Reg
 	if x.op == ir.Opcode.opBin and ir.binOp(x) == ir.BinOp.binXor 'xor'
@@ -60,28 +66,26 @@ function truthTest(fn ir.IrFunction, defs ir.Defs, x ir.Instr, sets negated bool
 		truth = ir.cmpLeft(x)
 		constant = ir.cmpRight(x)
 	end 'equality' else 'other'
-		return Option.none
+		throw Miss.notFound
 	end 'other'
 	if not isTruth(fn, defs: defs, r: truth) 'swapped'
 		let other = truth
 		truth = constant
 		constant = other
 	end 'swapped'
-	if not isTruth(fn, defs: defs, r: truth) or not definedBy(fn, defs: defs, r: constant, op: ir.Opcode.opConst) then return Option.none
+	if not isTruth(fn, defs: defs, r: truth) or not definedBy(fn, defs: defs, r: constant, op: ir.Opcode.opConst) then throw Miss.notFound
 	let value = ir.constValue(fn.instrAt(defOf(defs, r: constant)))
-	if value != 0 and value != 1 then return Option.none
+	if value != 0 and value != 1 then throw Miss.notFound
 	let isEq = x.op == ir.Opcode.opCmp and ir.cmpOp(x) == ir.CmpOp.cmpEq
-	negated = (value == 1) != isEq
-	return Option.some(truth)
+	return TruthTest.of(truth, negated: (value == 1) != isEq)
 end 'truthTest'
 
 // negationOf is c where r is the negation of a truth c: the one test of a negation that every fold makes.
-function negationOf(fn ir.IrFunction, defs ir.Defs, r ir.Reg) returns Option with ir.Reg
-	if not hasDef(defs, r: r) then return Option.none
-	var negated as bool
-	let tested = truthTest(fn, defs: defs, x: fn.instrAt(defOf(defs, r: r)), negated: negated)
-	if not negated then return Option.none
-	return tested
+function negationOf(fn ir.IrFunction, defs ir.Defs, r ir.Reg) returns ir.Reg throws Miss
+	if not hasDef(defs, r: r) then throw Miss.notFound
+	let tested = try truthTest(fn, defs: defs, x: fn.instrAt(defOf(defs, r: r)))
+	if not tested.negated then throw Miss.notFound
+	return tested.truth
 end 'negationOf'
 
 // isTruth is whether r holds 0 or 1 by the operation that defines it: a comparison or a negation.

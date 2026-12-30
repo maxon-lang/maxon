@@ -1,11 +1,23 @@
 // The compiler arms of a run: the compilers it compares, each under a label that names its output directory and its column, what
 // identifies each one, and the sources each one compiles.
 
+export union CompilerSource
+	standalone
+	checkout(value TreeIdentity)
+
+	export function identity() returns TreeIdentity throws Miss
+		return match self 'state'
+			standalone throws Miss.notFound
+			checkout(held) gives held.clone()
+		end 'state'
+	end 'identity'
+end 'CompilerSource'
+
 let slotLabel = "slot"
 
 let defaultRuns = 5 as Count
 
-let defaultKeepRefs = 8 as Count
+export let defaultKeepRefs = 8 as Count
 
 // spreadRuns is the fewest runs that say how far apart an arm's times are.
 let spreadRuns = 3 as Count
@@ -39,13 +51,6 @@ export function countFrom(text String, flag String, least Count) returns Count t
 	return count
 end 'countFrom'
 
-export function keepRefsFrom(text Option with String) returns Count throws Failure
-	return match text 'flag'
-		some(value) gives try countFrom(value, flag: "keep-refs", least: 0)
-		none gives defaultKeepRefs
-	end 'flag'
-end 'keepRefsFrom'
-
 // ArmOrigin is where an arm's compiler comes from.
 export union ArmOrigin
 	// ref is a commit, by its short hash, whose compiler the harness builds.
@@ -64,13 +69,6 @@ export type PlannedArm
 	export static function ofRef(sha String) returns Self
 		return Self{label: refLabel(sha), origin: ArmOrigin.ref(sha.clone())}
 	end 'ofRef'
-
-	export function refSha() returns Option with String
-		return match origin 'from'
-			ref(sha) gives Option.some(sha.clone())
-			compiler gives Option.none
-		end 'from'
-	end 'refSha'
 end 'PlannedArm'
 
 export typealias Plan = Array with PlannedArm
@@ -79,9 +77,9 @@ export typealias Plan = Array with PlannedArm
 function refShas(plan Plan) returns StringArray
 	var shas = StringArray.create(0)
 	for arm in plan 'arms'
-		match arm.refSha() 'ref'
-			some(sha) then shas.push(sha.clone())
-			none then continue 'arms'
+		match arm.origin 'ref'
+			ref(sha) then shas.push(sha.clone())
+			compiler then continue 'arms'
 		end 'ref'
 	end 'arms'
 	return shas
@@ -155,22 +153,18 @@ function presentCompiler(label String, path String) returns String throws Failur
 end 'presentCompiler'
 
 // relativeToRoot is the path below the checkout's root, with `/` separators, where the file it names is inside it.
-function relativeToRoot(checkout Checkout, path FilePath) returns Option with String
-	let below = try physicalPath(path).relativeTo(checkout.root) otherwise return Option.none
-	return Option.some(FilePath.toSlash(below.path))
+function relativeToRoot(checkout Checkout, path FilePath) returns String throws Miss
+	let below = try physicalPath(path).relativeTo(checkout.root) otherwise throw Miss.notFound
+	return FilePath.toSlash(below.path)
 end 'relativeToRoot'
 
 // armSource is the file that the arm compiles for a source of the checkout: a ref arm compiles what its commit holds, never
 // this tree's, and a source outside the checkout is every arm's.
 function armSource(checkout Checkout, planned PlannedArm, outDir FilePath, source FilePath) returns FilePath throws Failure
-	let relative = match relativeToRoot(checkout, path: source) 'inside'
-		some(path) gives path.clone()
-		none gives ""
-	end 'inside'
-	if relative == "" then return source.clone()
-	match planned.refSha() 'ref'
-		some(sha) then return try writeRefSource(checkout, sha: sha, outDir: outDir, relative: relative)
-		none then break
+	let relative = try relativeToRoot(checkout, path: source) otherwise return source.clone()
+	match planned.origin 'ref'
+		ref(sha) then return try writeRefSource(checkout, sha: sha, outDir: outDir, relative: relative)
+		compiler then break
 	end 'ref'
 	let path = checkout.root.joinPath(FilePath.init(relative))
 	if not File.exists(path) then throw Failure.build("arm {planned.label} has no {relative} in its checkout {checkout.root.path}")
@@ -191,10 +185,13 @@ end 'armCompanions'
 
 // commitLacks is whether the arm is a ref's whose commit has no such file of the checkout.
 function commitLacks(checkout Checkout, planned PlannedArm, file FilePath) returns bool throws Failure
-	let sha = planned.refSha()
-	let relative = relativeToRoot(checkout, path: file)
-	if not sha.isSome() or not relative.isSome() then return false
-	return not try checkout.holds(sha.unwrap(), path: relative.unwrap())
+	var sha as String
+	match planned.origin 'arm'
+		ref(commit) then sha = commit.clone()
+		compiler then return false
+	end 'arm'
+	let relative = try relativeToRoot(checkout, path: file) otherwise return false
+	return not try checkout.holds(sha, path: relative)
 end 'commitLacks'
 
 export typealias Paths = Array with FilePath
@@ -205,38 +202,38 @@ export type ArmIdentity
 	export var bytes as Count
 	export var modified as String
 	// tree is the checkout the compiler is in, where it is in one.
-	export var tree as Option with TreeIdentity
+	export var tree as CompilerSource
 
-	static function make(compiler String, bytes Count, modified String, consumes tree Option with TreeIdentity) returns Self
+	static function make(compiler String, bytes Count, modified String, consumes tree CompilerSource) returns Self
 		return Self{compiler: compiler.clone(), bytes: bytes, modified: modified.clone(), tree: tree}
 	end 'make'
 
 	export function description() returns String
 		let held = match tree 'checkout'
-			some(identity) gives identity.marked()
-			none gives "no checkout"
+			checkout(identity) gives identity.marked()
+			standalone gives "no checkout"
 		end 'checkout'
 		return "{compiler}  [{held}, {grouped(bytes)} B, {modified}]"
 	end 'description'
+
+	function locateCheckout(mutates self, checkout Checkout, at FilePath) throws Failure
+		if let above = try checkoutAbove(physicalPath(at)) 'found'
+			tree = CompilerSource.checkout(try TreeIdentity.of(checkout, directory: above))
+		end 'found'
+	end 'locateCheckout'
 end 'ArmIdentity'
 
 function armIdentity(checkout Checkout, planned PlannedArm, compiler String) returns ArmIdentity throws Failure
 	let at = try absolute(compiler)
 	let info = try File.info(at) otherwise throw Failure.build("cannot read {at.path}")
-	let tree = try compilerTree(checkout, planned: planned, compiler: at)
-	return ArmIdentity.make(at.path, bytes: info.size as Count, modified: utcSecond(info.modifiedTime), tree: tree)
+	var identity = ArmIdentity.make(at.path, bytes: info.size as Count, modified: utcSecond(info.modifiedTime), tree: CompilerSource.standalone)
+	// A ref's compiler is built at its exact commit. The checkout above the output directory may belong to another commit.
+	match planned.origin 'arm'
+		ref(sha) then identity.tree = CompilerSource.checkout(TreeIdentity.make(sha, dirty: false))
+		compiler then try identity.locateCheckout(checkout, at: at)
+	end 'arm'
+	return identity
 end 'armIdentity'
-
-// compilerTree is the checkout that the arm's compiler is in, where it is in one.
-function compilerTree(checkout Checkout, planned PlannedArm, compiler FilePath) returns Option with TreeIdentity throws Failure
-	// A ref's compiler was built in a worktree of exactly its commit, so it is clean. The checkout above it is not asked: the
-	// output directory may be inside another one, whose commit it would report.
-	let sha = planned.refSha()
-	if sha.isSome() then return Option.some(TreeIdentity.make(sha.unwrap(), dirty: false))
-	let above = checkoutAbove(physicalPath(compiler))
-	if not above.isSome() then return Option.none
-	return Option.some(try TreeIdentity.of(checkout, directory: above.unwrap()))
-end 'compilerTree'
 
 // SourceDigests are the programs that one arm compiles, each by name with the digest of its text.
 export type SourceDigests

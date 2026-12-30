@@ -2,7 +2,7 @@ test 'a spec project keeps its case and exactly one terminal newline in each fil
 	let text = "## Tests\n<!-- test: nested -->\n```maxon\n// --- file: main.maxon\nlet x = 1\n\n// --- file: lib/Thing.maxon\nlet y = 2\n```\n```maxoncstderr\nerror E1000\n```\n"
 	let doc = MarkdownDocument.scan(text)
 	if doc.cases.count() != 1 then panic("one spec case expected")
-	let p = spec("sample.md", text: text, doc: doc, item: doc.cases.get(0)).unwrap()
+	let p = try spec("sample.md", text: text, doc: doc, item: doc.cases.get(0)) otherwise panic("no spec project")
 	if p.run or p.name != "sample.md:nested" or p.files.count() != 2 then panic("wrong diagnostic project")
 	if p.files.get(0).text != "let x = 1\n" or p.files.get(1).text != "let y = 2\n" then panic("incorrect terminal newline")
 	if p.files.get(1).name != "lib/Thing.maxon" then panic("project lost case")
@@ -12,9 +12,13 @@ test 'a plain build takes no foreign fixture, colliding or unsafe path'
 	for name in ["../x.maxon", "a/b/../../c.maxon", "a//b.maxon", "/x.maxon", "c:/x.maxon", "a\\x.maxon", "b/Nul.maxon", "lpt1/a.maxon", "x.maxtest"] 'paths'
 		if splitter.safeName(name) then panic("took {name}")
 	end 'paths'
-	if splitter.project("// --- file: A.maxon\n// --- file: a.maxon\n").isSome() then panic("took colliding names")
-	if splitter.project("// --- runtime-file: foo.maxon\n").isSome() then panic("accepted a runtime fixture")
-	if splitter.project("let a = 1").unwrap().count() != 1 then panic("lost single source")
+	if let files = try splitter.project("// --- file: A.maxon\n// --- file: a.maxon\n") 'accepted'
+		panic("took colliding names: read {files.count()} files")
+	end 'accepted'
+	if let files = try splitter.project("// --- runtime-file: foo.maxon\n") 'accepted'
+		panic("accepted a runtime fixture: read {files.count()} files")
+	end 'accepted'
+	if (try splitter.project("let a = 1") otherwise panic("a source with no file directive is no project")).count() != 1 then panic("lost single source")
 	if not needsFixture("env: A=B") or not needsFixture("network: true") then panic("lost a fixture directive")
 	if not usesHost("// sample\nlet x = File.readText(path)", benchmark: false) then panic("took a file reader")
 end 'a plain build takes no foreign fixture, colliding or unsafe path'
@@ -38,11 +42,13 @@ test 'topic sampling is stable across enumeration order and includes the other p
 	for i in 0 upto first.count() 'same'
 		if first.get(i).name != second.get(i).name then panic("sample depends on enumeration order")
 	end 'same'
-	if not topic(first.get(0).name).isSome() or not topic(first.get(1).name).isSome() then panic("no topic sample")
+	let leading = try topic(first.get(0).name) otherwise panic("no first topic sample")
+	let following = try topic(first.get(1).name) otherwise panic("no second topic sample")
+	if leading == following then panic("the first round repeated a topic")
 end 'topic sampling is stable across enumeration order and includes the other programs'
 
-function candidateNamed(name String) returns Option with Program
-	return Option.some(Program.make(name.clone(), files: splitter.single("// {name}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"), run: true, args: StringArray.create(0)))
+function candidateNamed(name String) returns Program
+	return Program.make(name.clone(), files: splitter.single("// {name}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"), run: true, args: StringArray.create(0))
 end 'candidateNamed'
 
 // documentNames are the names that the comparison gives the programs of a document of the text.

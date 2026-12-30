@@ -11,8 +11,10 @@
 function readsBodyAcross(f FuncEntry, tree Tree, tt TypeSlot, reads TypeTable) returns bool
 	if f.generics.count() > 0 then return true
 	if expandedBy(f, tt: tt, reads: reads) != Expansion.notExpanded then return true
-	if f.foreignMember().isSome() then return false
-	return returnedLiteral(tree, body: f.declBody()).isSome()
+	if f.isForeign() then return false
+	let body = f.declBody()
+	var literal as NodeID
+	return returnsLiteral(tree, statements: body.statements, clauses: body.clauses, value: literal)
 end 'readsBodyAcross'
 
 // bodyReadable is whether a stage of the module of ms may read the body of f, or of the generic f is an instance of: one of its
@@ -43,9 +45,8 @@ end 'FuncBody'
 // or restored, so that a reader the predicate misses fails every build at once. A generic body of another module is recorded in ms.
 export function enterBody(p Project, mutates ms ModuleState, f FuncID) returns FuncBody
 	let body = enterUnrecorded(p, ms: ms, f: f)
-	match enteredBody(p, ms: ms, f: f) 'body'
-		some(entered) then ms.entered.add(entered)
-		none then break
+	if let entered = try enteredBody(p, ms: ms, f: f) 'body'
+		ms.entered.add(entered)
 	end 'body'
 	return body
 end 'enterBody'
@@ -54,16 +55,17 @@ end 'enterBody'
 // text of f's module leaves the body out (showsBody), since then no key of the reader would change with it.
 export function enterShown(p Project, ms ModuleState, f FuncID) returns FuncBody
 	let body = enterUnrecorded(p, ms: ms, f: f)
-	if enteredBody(p, ms: ms, f: f).isSome() then panic("ast: module {ms.module} reads the body of '{funcEntry(ms.funcs, funcReads: p.funcs, f: f).name}' as a literal factory's, which the public text of its module leaves out (showsBody), so an edit of it would leave what the reader made in the cache as it was")
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
+	if needsRecord(p, ms: ms, entry: entry) then panic("ast: module {ms.module} reads the body of '{funcEntry(ms.funcs, funcReads: p.funcs, f: f).name}' as a literal factory's, which the public text of its module leaves out (showsBody), so an edit of it would leave what the reader made in the cache as it was")
 	return body
 end 'enterShown'
 
 // enterUnrecorded is enterBody for a read by a compile past a failure, which keeps nothing, so that no key needs a record of it.
 export function enterUnrecorded(p Project, ms ModuleState, f FuncID) returns FuncBody
-	match bodyRefusal(p, ms: ms, f: f) 'refusal'
-		some(text) panic("{text}")
-		none then return funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f)).declBody()
+	try bodyRefusal(p, ms: ms, f: f) otherwise (text) 'refusal'
+		panic("{text.message()}")
 	end 'refusal'
+	return funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f)).declBody()
 end 'enterUnrecorded'
 
 // ownBody is the door to the body of a function of the module of ms: it stops the compile where f is another module's.
@@ -80,9 +82,8 @@ export function enterNested(p Project, ms ModuleState, f FuncID) returns FuncBod
 	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 	if not entry.isClosure then panic("ast: '{entry.name}' is read as a closure's body, which it is not")
 	if entry.module == ms.module or entry.module == diag.stdlibID then return entry.declBody()
-	let generic = enteredBody(p, ms: ms, f: f)
-	if generic.isSome() 'generic'
-		if not ms.entered.placeOf(generic.clone().unwrap()).isSome() then panic("ast: module {ms.module} reads '{entry.name}', a closure of a generic body of module {entry.module} that it has not entered (enterBody)")
+	if let generic = try enteredBody(p, ms: ms, f: f) 'generic'
+		if not ms.entered.contains(generic) then panic("ast: module {ms.module} reads '{entry.name}', a closure of a generic body of module {entry.module} that it has not entered (enterBody)")
 	end 'generic' else 'shown'
 		let owner = p.moduleAt(modIndex(entry.module))
 		if owner.surface.leavesOut(owner.tree.startOf(entry.declNode())) then panic("ast: module {ms.module} reads '{entry.name}', a closure that the public text of module {entry.module} leaves out")
@@ -90,25 +91,30 @@ export function enterNested(p Project, ms ModuleState, f FuncID) returns FuncBod
 	return entry.declBody()
 end 'enterNested'
 
-// shownFactory is enterShown where the body of f has the shape of a literal factory's (returnedLiteral), and none where it has not
-// or no other module reads it, and for a member of a foreign type, which has no body.
-function shownFactory(p Project, ms ModuleState, f FuncID) returns Option with FuncBody
-	if funcEntry(ms.funcs, funcReads: p.funcs, f: f).foreignMember().isSome() or not bodyReadable(p, ms: ms, f: f) then return Option.none
+function shownFactory(p Project, ms ModuleState, f FuncID) returns (diag.ModuleID, NodeID) throws Miss
+	if funcEntry(ms.funcs, funcReads: p.funcs, f: f).isForeign() or not bodyReadable(p, ms: ms, f: f) then throw Miss.notFound
 	let body = funcEntry(ms.funcs, funcReads: p.funcs, f: f).declBody()
-	if not returnedLiteral(treeOf(p, ms: ms, module: body.module), body: body).isSome() then return Option.none
-	return Option.some(enterShown(p, ms: ms, f: f))
+	let literal = try returnedLiteral(treeOf(p, ms: ms, module: body.module), body: body)
+	return (enterShown(p, ms: ms, f: f).module, literal)
 end 'shownFactory'
 
-// enteredBody is the body that f, read by a stage of the module of ms, is or is an instance of, or none where it is of the module
-// itself or in the public text of its own.
-export function enteredBody(p Project, ms ModuleState, f FuncID) returns Option with EnteredBody
-	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
-	if entry.module == ms.module or entry.module == diag.stdlibID or entry.declNode() == 0 then return Option.none
+function canRecord(entry FuncEntry, reader diag.ModuleID) returns bool
+	return entry.module != reader and entry.module != diag.stdlibID and entry.declNode() != 0
+end 'canRecord'
+
+function needsRecord(p Project, ms ModuleState, entry FuncEntry) returns bool
+	if not canRecord(entry, reader: ms.module) then return false
 	let owner = p.moduleAt(modIndex(entry.module))
-	return match owner.surface.genericAt(owner.tree.startOf(entry.declNode())) 'generic'
-		some(at) gives Option.some(EnteredBody.make(entry.module, at: at))
-		none gives Option.none
-	end 'generic'
+	return owner.surface.hasGenericAt(owner.tree.startOf(entry.declNode()))
+end 'needsRecord'
+
+// Only a body omitted from another module's public text needs its own record.
+export function enteredBody(p Project, ms ModuleState, f FuncID) returns EnteredBody throws Miss
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
+	if not canRecord(entry, reader: ms.module) then throw Miss.notFound
+	let owner = p.moduleAt(modIndex(entry.module))
+	let at = try owner.surface.genericAt(owner.tree.startOf(entry.declNode()))
+	return EnteredBody.make(entry.module, at: at)
 end 'enteredBody'
 
 // EnteredBody is a generic function of module by its place among those that the module's surface has a digest of its own for.
@@ -137,7 +143,7 @@ export type EnteredBodies
 	end 'none'
 
 	function add(mutates self, body EnteredBody)
-		if places.has(body.key()) then return
+		if self.contains(body) then return
 		places.insert(body.key(), value: list.count())
 		list.push(body.clone())
 	end 'add'
@@ -149,17 +155,30 @@ export type EnteredBodies
 		end 'later'
 	end 'addAll'
 
-	// placeOf is the place of body in the list, or none where no stage entered it.
-	export function placeOf(body EnteredBody) returns Option with Count
-		return places.copied(body.key())
+	export function contains(body EnteredBody) returns bool
+		return places.has(body.key())
+	end 'contains'
+
+	export function placeOf(body EnteredBody) returns Count throws Miss
+		return try places.copied(body.key()) otherwise throw Miss.notFound
 	end 'placeOf'
 end 'EnteredBodies'
 
+export union BodyRefusal implements Error
+	unreadable(reason String)
+
+	export function message() returns String
+		return match self 'refusal'
+			unreadable(reason) gives reason.clone()
+		end 'refusal'
+	end 'message'
+end 'BodyRefusal'
+
 // bodyRefusal is what enterBody stops the compile with where a stage of the module of ms reads the body of f.
-export function bodyRefusal(p Project, ms ModuleState, f FuncID) returns Option with String
-	if bodyReadable(p, ms: ms, f: f) then return Option.none
+export function bodyRefusal(p Project, ms ModuleState, f FuncID) throws BodyRefusal
+	if bodyReadable(p, ms: ms, f: f) then return
 	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
-	return Option.some("ast: module {ms.module} reads the body of '{entry.name}' of module {entry.module}, which no other module's stages read (readsBodyAcross), so its checked state leaves it out")
+	throw BodyRefusal.unreadable("ast: module {ms.module} reads the body of '{entry.name}' of module {entry.module}, which no other module's stages read (readsBodyAcross), so its checked state leaves it out")
 end 'bodyRefusal'
 
 // enterExpr is the door through which a stage reads an expression of module that lies outside every body (a constant's value,

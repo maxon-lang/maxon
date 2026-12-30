@@ -33,8 +33,8 @@ let findingsExitCode = 1 as ExitInt
 // outcomeOf reads a run's exit: a run that had no time for all of its seeds, and found nothing, ends as one that was cut.
 function outcomeOf(status TerminationStatus) returns ShardOutcome
 	if status.isSuccess() then return ShardOutcome.passed
-	if status.exitCode().holds(walk.cutExitCode as ExitInt) then return ShardOutcome.cut
-	return ShardOutcome.failed if status.exitCode().holds(findingsExitCode) else ShardOutcome.stopped
+	if status.exitedWith(walk.cutExitCode as ExitInt) then return ShardOutcome.cut
+	return ShardOutcome.failed if status.exitedWith(findingsExitCode) else ShardOutcome.stopped
 end 'outcomeOf'
 
 // ShardJob is one process of fuzz to run: what runs, with what, where its two outputs go, and by when it is ended.
@@ -107,18 +107,27 @@ type Budget
 	end 'remainingMs'
 end 'Budget'
 
-// BudgetText is what the variable of the budget says: nothing, a budget, or what is none.
-union BudgetText
-	unset
-	given(budget Budget)
-	malformed
-end 'BudgetText'
+union TimeLimit
+	unlimited
+	bounded(budget Budget)
 
-function budgetNamed(text String, started InstantMs) returns BudgetText
-	if text == "" then return BudgetText.unset
-	let seconds = try Count.fromDigits(text) otherwise return BudgetText.malformed
-	if seconds > maxBudgetSeconds then return BudgetText.malformed
-	return BudgetText.given(Budget.make(seconds, started: started))
+	function secondsAtCut() returns Count
+		return match self 'limit'
+			unlimited gives panic("fuzzshards: a run cut with no budget")
+			bounded(limit) gives limit.seconds
+		end 'limit'
+	end 'secondsAtCut'
+end 'TimeLimit'
+
+enum BudgetError implements Error
+	malformed
+end 'BudgetError'
+
+function budgetNamed(text String, started InstantMs) returns TimeLimit throws BudgetError
+	if text == "" then return TimeLimit.unlimited
+	let seconds = try Count.fromDigits(text) otherwise throw BudgetError.malformed
+	if seconds > maxBudgetSeconds then throw BudgetError.malformed
+	return TimeLimit.bounded(Budget.make(seconds, started: started))
 end 'budgetNamed'
 
 // endOfFailure is how a run that gave no status ended: cut where the deadline that ended it was the budget's.
@@ -143,17 +152,19 @@ end 'endOfFailure'
 let maxBudgetSeconds = 18446744073709551 as Count
 
 // runShard runs the job, ended by the budget where it ends before the job's own deadline.
-function runShard(runner R, consumes job ShardJob, consumes budget Option with Budget) uses R returns ShardEnd where R implements ShardRunner and Copyable
+function runShard(runner R, consumes job ShardJob, consumes budget TimeLimit) uses R returns ShardEnd where R implements ShardRunner and Copyable
 	var bounded = job
-	if budget.isSome() 'bounded'
-		let rest = budget.unwrap().remainingMs(runner.nowMs())
-		if rest == 0 then return ShardEnd.cut
-		bounded.environment.upsert(walk.shardSecondsVariable.clone(), value: "{rest / 1000}")
-		let left = rest as WaitDeadlineMs
-		if left <= bounded.deadlineMs 'first'
-			bounded.deadlineMs = left
-			bounded.endsAtBudget = true
-		end 'first'
-	end 'bounded'
+	var rest as DurationMs
+	match budget 'limit'
+		unlimited then return runner.run(bounded)
+		bounded(limit) then rest = limit.remainingMs(runner.nowMs())
+	end 'limit'
+	if rest == 0 then return ShardEnd.cut
+	bounded.environment.upsert(walk.shardSecondsVariable.clone(), value: "{rest / 1000}")
+	let left = rest as WaitDeadlineMs
+	if left <= bounded.deadlineMs 'first'
+		bounded.deadlineMs = left
+		bounded.endsAtBudget = true
+	end 'first'
 	return runner.run(bounded)
 end 'runShard'

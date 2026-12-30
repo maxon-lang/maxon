@@ -41,8 +41,8 @@ function nameBytesOf(library LibraryFile) returns Count
 	var total = 0 as Count
 	for image in library.images 'images'
 		match image.ownName 'own'
-			some(name) then total = target.sum(total, b: name.byteLength())
-			none then break
+			named(name) then total = target.sum(total, b: name.byteLength())
+			unnamed then break
 		end 'own'
 		for name in image.names 'names'
 			total = target.sum(total, b: name.byteLength())
@@ -139,8 +139,8 @@ function outgrows(model ObjectFile, fileBytes Count) returns bool
 	var names = 0 as Count
 	for section in model.sections 'sections'
 		match section.contents 'contents'
-			some(span) then contents = target.sum(contents, b: span.length)
-			none then break
+			held(span) then contents = target.sum(contents, b: span.length)
+			takesNone then break
 		end 'contents'
 		relocations = target.sum(relocations, b: section.relocations.count())
 		names = target.sum(names, b: section.name.byteLength())
@@ -375,13 +375,26 @@ function damagedMember(member ByteArray, fields MemberFields, mutates random tab
 	return copy
 end 'damagedMember'
 
-// pushMembers adds the members of an archive of the fixtures, each as a file of its own, or the one that is named.
-function pushMembers(mutates members DamagedFiles, archive String, only Option with String = Option.none)
+// MembersTaken is which members of an archive of the fixtures are taken.
+union MembersTaken
+	everyMember
+	memberNamed(name String)
+
+	function takes(member String) returns bool
+		return match self 'taken'
+			everyMember gives true
+			memberNamed(name) gives member == name
+		end 'taken'
+	end 'takes'
+end 'MembersTaken'
+
+// pushMembers adds the members of an archive of the fixtures that are taken, each as a file of its own.
+function pushMembers(mutates members DamagedFiles, archive String, only MembersTaken = MembersTaken.everyMember)
 	let file = staticFixture(archive)
 	var budget = NameBudget.forFile(file.count())
 	var pushed = false
 	for member in try archiveMembersOf(file, image: target.wholeFile(file), budget: budget) otherwise panic("damage test: {archive} is not read") 'members'
-		if only.isSome() and member.name != only.clone().unwrap() then continue 'members'
+		if not only.takes(member.name) then continue 'members'
 		pushed = true
 		var bytes = ByteArray.create(0)
 		for at in member.span.start upto member.span.finish() 'bytes'
@@ -536,7 +549,7 @@ function elfDamageOf(arch ast.TargetArch, severalCopies Count, seed Count) retur
 	end 'archives'
 	var swept = DamagedFiles.create(0)
 	for (name, member) in sweptElfMembers 'chosen'
-		pushMembers(swept, archive: "{elfFixture(arch, name: name)}.a", only: Option.some(member.clone()))
+		pushMembers(swept, archive: "{elfFixture(arch, name: name)}.a", only: MembersTaken.memberNamed(member.clone()))
 	end 'chosen'
 	// A member of link-time code of LLVM's is bitcode, which has no fields of ELF.
 	var objects = DamagedFiles.create(0)
@@ -581,7 +594,7 @@ test 'every damaged copy of an archive of Mach-O objects reads into models or is
 	end 'refused'
 	var swept = DamagedFiles.create(0)
 	for (name, member) in sweptMachoMembers 'chosen'
-		pushMembers(swept, archive: "macho/{name}.a", only: Option.some(member.clone()))
+		pushMembers(swept, archive: "macho/{name}.a", only: MembersTaken.memberNamed(member.clone()))
 	end 'chosen'
 	try expectDamageHeld(ObjectDamage.make(macosPlatform, archives: archives, members: members, swept: swept, severalCopies: damagedMachoSeveralCopies, reasons: reachedMachoDamage.clone(), seed: machoDamageSeed))
 end 'every damaged copy of an archive of Mach-O objects reads into models or is refused, within what its bytes allow'

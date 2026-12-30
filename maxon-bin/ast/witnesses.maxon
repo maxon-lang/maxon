@@ -132,13 +132,13 @@ export type FirstReaching
 		end 'origins'
 	end 'file'
 
-	export function find(param TypeID, origin TypeID) returns Option with Count
+	export function find(param TypeID, origin TypeID) returns Count throws Miss
 		var slot as Count
-		if not params.find(param as Count, slot: slot) then return Option.none
+		if not params.find(param as Count, slot: slot) then throw Miss.notFound
 		let of = params.valueAt(slot)
 		var held as Count
-		if not table.itemAt(declarations, at: of).find(origin as Count, slot: held) then return Option.none
-		return Option.some(table.itemAt(declarations, at: of).valueAt(held))
+		if not table.itemAt(declarations, at: of).find(origin as Count, slot: held) then throw Miss.notFound
+		return table.itemAt(declarations, at: of).valueAt(held)
 	end 'find'
 end 'FirstReaching'
 
@@ -157,10 +157,9 @@ export type PassedBounds
 		return Self{made: FirstReachingList.create(0), asked: false, compared: 0}
 	end 'new'
 
-	// find is the place in enclosing of the conformance that meets the first bound of param that is iface or extends it, none
-	// where no bound does.
-	export function find(mutates self, tt TypeSlot, reads TypeTable, enclosing WitnessList, param TypeID, iface TypeID) returns Option with Count
-		if enclosing.count() == 0 then return Option.none
+	// find is the place in enclosing of the conformance that meets the first bound of param that is iface or extends it.
+	export function find(mutates self, tt TypeSlot, reads TypeTable, enclosing WitnessList, param TypeID, iface TypeID) returns Count throws Miss
+		if enclosing.count() == 0 then throw Miss.notFound
 		let want = originOf(tt, reads: reads, t: iface)
 		let last = lastWitness(enclosing)
 		// The first question is answered by the list itself: an index costs more than one look through it.
@@ -168,16 +167,16 @@ export type PassedBounds
 			asked = true
 			for given in witnessAt(enclosing, at: last).carries 'each'
 				compared = table.successor(compared)
-				if given.paramTy == param and reachesInterface(tt, reads: reads, have: given.ifaceTy, want: want) then return Option.some(given.at)
+				if given.paramTy == param and reachesInterface(tt, reads: reads, have: given.ifaceTy, want: want) then return given.at
 			end 'each'
-			return Option.none
+			throw Miss.notFound
 		end 'few'
 		if made.count() == 0 'unindexed'
 			compared = try compared + witnessAt(enclosing, at: last).carries.count() otherwise panic("ast: more bounds looked at than a count")
 			made.push(FirstReaching.ofMet(tt, reads: reads, carried: witnessAt(enclosing, at: last).carries))
 		end 'unindexed'
 		compared = table.successor(compared)
-		return table.itemAt(made, at: 0).find(param, origin: want)
+		return try table.itemAt(made, at: 0).find(param, origin: want)
 	end 'find'
 end 'PassedBounds'
 
@@ -193,7 +192,7 @@ type WitnessIndex
 		return Self{latest: PlaceMap.new(), earlier: table.Places.create(0), compared: 0}
 	end 'empty'
 
-	function find(mutates self, list WitnessList, w Witness) returns Option with Count
+	function find(mutates self, list WitnessList, w Witness) returns Count throws Miss
 		for at in earlier.count() upto list.count() 'index'
 			let key = witnessHash(witnessAt(list, at: at))
 			earlier.push(latest.getOr(key, fallback: 0))
@@ -204,10 +203,10 @@ type WitnessIndex
 		while past > 0 'hash'
 			let at = table.predecessor(past)
 			compared = table.successor(compared)
-			if witnessAt(list, at: at).isSame(w) then return Option.some(at)
+			if witnessAt(list, at: at).isSame(w) then return at
 			past = table.itemAt(earlier, at: at)
 		end 'hash'
-		return Option.none
+		throw Miss.notFound
 	end 'find'
 end 'WitnessIndex'
 
@@ -233,23 +232,24 @@ export type WitnessBuild
 
 	// add is the place in the list of the conformance w, one that the list holds already where it is the same.
 	export function add(mutates self, consumes w Witness) returns Count
-		let found = self.place(w)
-		if found.isSome() then return found.unwrap()
+		if let found = try self.place(w) 'found'
+			return found
+		end 'found'
 		let at = list.count()
 		list.push(w)
 		return at
 	end 'add'
 
-	function place(mutates self, w Witness) returns Option with Count
+	function place(mutates self, w Witness) returns Count throws Miss
 		if list.count() <= fewWitnesses 'few'
 			for (at, held) in list.enumerated() 'held'
 				scanned = table.successor(scanned)
-				if held.isSame(w) then return Option.some(at as Count)
+				if held.isSame(w) then return at as Count
 			end 'held'
-			return Option.none
+			throw Miss.notFound
 		end 'few'
 		if hashed.count() == 0 then hashed.push(WitnessIndex.empty())
-		return hashed.get(0).find(list, w: w)
+		return try hashed.get(0).find(list, w: w)
 	end 'place'
 
 	// compared is how many conformances add compared with the one it was given.
@@ -346,16 +346,31 @@ export type BoundsAsked
 
 	// argument and bound are the brands of the type and of the interface that a bound holds it at, noBrand for a question
 	// that reads none.
-	export function answerOf(what AskedFor, t TypeID, iface TypeID, by TypeID = noType, argument Brand = noBrand, bound Brand = noBrand) returns Option with Count
-		if latest.count() == 0 then return Option.none
+	export function answerOf(what AskedFor, t TypeID, iface TypeID, by TypeID = noType, argument Brand = noBrand, bound Brand = noBrand) returns Count throws Miss
+		var answer as Count
+		if not findAnswer(what, t: t, iface: iface, by: by, argument: argument, bound: bound, answer: answer) then throw Miss.notFound
+		return answer
+	end 'answerOf'
+
+	export function hasAnswer(what AskedFor, t TypeID, iface TypeID, by TypeID = noType, argument Brand = noBrand, bound Brand = noBrand) returns bool
+		var answer as Count
+		return findAnswer(what, t: t, iface: iface, by: by, argument: argument, bound: bound, answer: answer)
+	end 'hasAnswer'
+
+	function findAnswer(what AskedFor, t TypeID, iface TypeID, by TypeID, argument Brand, bound Brand, sets answer Count) returns bool
+		answer = 0
+		if latest.count() == 0 then return false
 		var past = table.itemAt(latest, at: 0).getOr(t as Count, fallback: 0)
 		while past > 0 'rows'
 			let row = table.itemAt(rows, at: past - 1)
-			if row.what == what and row.iface == iface and row.by == by and row.argument == argument and row.bound == bound then return Option.some(row.answer)
+			if row.what == what and row.iface == iface and row.by == by and row.argument == argument and row.bound == bound 'found'
+				answer = row.answer
+				return true
+			end 'found'
 			past = row.before
 		end 'rows'
-		return Option.none
-	end 'answerOf'
+		return false
+	end 'findAnswer'
 
 	export function note(mutates self, what AskedFor, t TypeID, iface TypeID, by TypeID = noType, answer Count, argument Brand = noBrand, bound Brand = noBrand)
 		if latest.count() == 0 then latest.push(table.IntMap.new())

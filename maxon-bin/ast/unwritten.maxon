@@ -40,24 +40,27 @@ export function neededLibraryName(need UnwrittenNeed) returns String
 	end 'need'
 end 'neededLibraryName'
 
-// neededModule is the module that the module from depends on by need, or none where the project's library has no such module or
-// it has no library, and for the core where from has it only by the names it writes: the helpers, which the core depends on, and
-// the runtime's tier.
-export function neededModule(p Project, from diag.ModuleID, need UnwrittenNeed) returns Option with diag.ModuleID
+// The helpers and the runtime tier depend on the core only by names they write. The core itself depends on the helpers.
+export function neededModule(p Project, from diag.ModuleID, need UnwrittenNeed) returns diag.ModuleID throws Miss
 	return match need 'need'
-		core gives Option.none if isRuntimeModule(p, modID: from) or libraryModuleNamed(p, name: libraryHelpersModule).holds(from) else libraryModuleNamed(p, name: libraryCoreModule)
+		core gives try neededCore(p, from: from)
 		holder gives holderOf(p, tier: p.moduleAt(modIndex(from)).tier)
 		testing or
 		foreign or
 		map or
 		range or
-		services gives libraryModuleNamed(p, name: neededLibraryName(need))
+		services gives try libraryModuleNamed(p, name: neededLibraryName(need))
 	end 'need'
 end 'neededModule'
 
-function holderOf(p Project, tier ModuleTier) returns Option with diag.ModuleID
-	if tier.testsRuntime then return Option.some(runtimeSourceModule(p))
-	return Option.some(libraryModuleAt(p, path: tier.stagedModule))
+function neededCore(p Project, from diag.ModuleID) returns diag.ModuleID throws Miss
+	if isRuntimeModule(p, modID: from) or (try (libraryModuleNamed(p, name: libraryHelpersModule) == from) otherwise false) then throw Miss.notFound
+	return try libraryModuleNamed(p, name: libraryCoreModule)
+end 'neededCore'
+
+function holderOf(p Project, tier ModuleTier) returns diag.ModuleID
+	if tier.testsRuntime then return runtimeSourceModule(p)
+	return libraryModuleAt(p, path: tier.stagedModule)
 end 'holderOf'
 
 // libraryModuleAt is the module of the library at the path, which a program is staged in: its discovery refused a path of none.
@@ -85,14 +88,14 @@ function declaresTest(decls DeclList) returns bool
 end 'declaresTest'
 
 // nodeNeed is the need of the node id's own, none of what it holds, if it has one.
-export function nodeNeed(t Tree, id NodeID) returns Option with UnwrittenNeed
+export function nodeNeed(t Tree, id NodeID) returns UnwrittenNeed throws Miss
 	let kind = t.kindOf(id)
-	if kind == NodeKind.collectionLitExpr and t.listLen(collectionLitExprValuesRef(t, id: id)) > 0 then return Option.some(UnwrittenNeed.map)
-	if kind == NodeKind.rangeExpr then return Option.some(UnwrittenNeed.range)
-	if kind != NodeKind.callExpr then return Option.none
+	if kind == NodeKind.collectionLitExpr and t.listLen(collectionLitExprValuesRef(t, id: id)) > 0 then return UnwrittenNeed.map
+	if kind == NodeKind.rangeExpr then return UnwrittenNeed.range
+	if kind != NodeKind.callExpr then throw Miss.notFound
 	let callee = callExprCallee(t, id: id)
-	if t.kindOf(callee) != NodeKind.memberExpr or memberExprName(t, id: callee) != postMethodName then return Option.none
-	return Option.some(UnwrittenNeed.services)
+	if t.kindOf(callee) != NodeKind.memberExpr or memberExprName(t, id: callee) != postMethodName then throw Miss.notFound
+	return UnwrittenNeed.services
 end 'nodeNeed'
 
 // unwrittenNeeds are the needs, each once, of a module of the tier whose parse made tree and decls. leftOut adds those that the
@@ -100,10 +103,8 @@ end 'nodeNeed'
 export function unwrittenNeeds(tier ModuleTier, tree Tree, decls DeclList, leftOut bool) returns UnwrittenNeeds
 	var needs = declaredNeeds(tier, decls: decls)
 	for n in 1 upto tree.records.count() 'nodes'
-		match nodeNeed(tree, id: nodeOf(n)) 'need'
-			some(need) then addNeed(needs, need: need)
-			none then continue 'nodes'
-		end 'need'
+		let need = try nodeNeed(tree, id: nodeOf(n)) otherwise continue 'nodes'
+		addNeed(needs, need: need)
 	end 'nodes'
 	if leftOut then addLeftOutNeeds(needs, tree: tree)
 	return needs

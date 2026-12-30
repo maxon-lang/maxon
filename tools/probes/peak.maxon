@@ -1,5 +1,15 @@
 // `peak`: the most memory a command held, as the system measured it when the command was reaped.
 
+union CommitPeak
+	unsupported
+	measured(value ByteCount)
+end 'CommitPeak'
+
+union PeakSample
+	unrun
+	recorded(value Peak)
+end 'PeakSample'
+
 // peakDeadlineMs ends a command that is still running after an hour: a backstop against a hang.
 let peakDeadlineMs = 3600000 as WaitDeadlineMs
 
@@ -48,9 +58,9 @@ end 'peakRequest'
 // Peak is the largest figures of the runs so far. The committed peak is one that Windows alone keeps of an ended process.
 type Peak
 	var resident as ByteCount
-	var commit as Option with ByteCount
+	var commit as CommitPeak
 
-	static function make(resident ByteCount, consumes commit Option with ByteCount) returns Self
+	static function make(resident ByteCount, consumes commit CommitPeak) returns Self
 		return Self{resident: resident, commit: commit}
 	end 'make'
 
@@ -58,25 +68,24 @@ type Peak
 	function larger(mutates self, other Peak)
 		if other.resident > resident then resident = other.resident
 		match other.commit 'commit'
-			some(bytes) then self.commitAtLeast(bytes)
-			none then break
+			measured(bytes) then self.commitAtLeast(bytes)
+			unsupported then break
 		end 'commit'
 	end 'larger'
 
 	function commitAtLeast(mutates self, bytes ByteCount)
-		let held = commit.clone()
-		if held.isSome() 'seen'
-			if bytes <= held.unwrap() then return
+		commit = match commit 'seen'
+			measured(previous) gives CommitPeak.measured(max(previous, bytes))
+			unsupported gives CommitPeak.measured(bytes)
 		end 'seen'
-		commit = Option.some(bytes)
 	end 'commitAtLeast'
 
 	// lines are the figures as `name_bytes=` and `name_mb=`, the second in MiB cut to two places.
 	function lines() returns StringArray
 		var lines = StringArray.create(0)
 		match commit 'commit'
-			some(bytes) then figureLines(commitFigureName, bytes: bytes, lines: lines)
-			none then break
+			measured(bytes) then figureLines(commitFigureName, bytes: bytes, lines: lines)
+			unsupported then break
 		end 'commit'
 		figureLines(residentFigureName, bytes: resident, lines: lines)
 		return lines
@@ -124,9 +133,9 @@ end 'ownPeakResident'
 function peakOf(usage ProcessUse) returns Peak throws Failure
 	let resident = try figureOf(usage.peakResident, name: residentFigureName)
 	#if os(Windows)
-		return Peak.make(resident, commit: Option.some(try figureOf(usage.peakCommit, name: commitFigureName)))
+		return Peak.make(resident, commit: CommitPeak.measured(try figureOf(usage.peakCommit, name: commitFigureName)))
 	#else
-		return Peak.make(resident, commit: Option.none)
+		return Peak.make(resident, commit: CommitPeak.unsupported)
 	#endif
 end 'peakOf'
 
@@ -150,20 +159,20 @@ end 'printLines'
 
 // PeakRuns is what the runs so far used, and the status of the first that did not end with 0.
 type PeakRuns
-	var largest as Option with Peak
+	var largest as PeakSample
 	var status as ExitInt
 
 	static function make() returns Self
-		return Self{largest: Option.none, status: 0}
+		return Self{largest: PeakSample.unrun, status: 0}
 	end 'make'
 
 	function take(mutates self, output MxCollectedOutput, command String) throws Failure
 		var peak = try peakOf(output.usage)
 		match largest 'largest'
-			some(held) then peak.larger(held)
-			none then break
+			recorded(held) then peak.larger(held)
+			unrun then break
 		end 'largest'
-		largest = Option.some(peak)
+		largest = PeakSample.recorded(peak)
 		match output.status 'status'
 			exited then break
 			signalled(signal) then printError("probes: {command} was ended by signal {signal}\n")
@@ -186,8 +195,8 @@ function peakCommand(words StringArray) returns ExitCode throws Failure
 		end 'ended'
 	end 'runs'
 	match runs.largest 'figures'
-		some(peak) then printLines(peak.lines())
-		none then panic("peakCommand: a command is run once at least")
+		recorded(peak) then printLines(peak.lines())
+		unrun then panic("peakCommand: a command is run once at least")
 	end 'figures'
 	let status = runs.status
 	print("exit={status}\n")

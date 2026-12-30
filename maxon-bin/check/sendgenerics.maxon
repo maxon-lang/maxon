@@ -8,17 +8,23 @@
 // the typealias, the union or the message through others. Each is a NamingSource, whose types are followed once, and what names another waits until that one is
 // found to name a type parameter, so that the order they are written in and met in decides nothing.
 
+// SourceMessage is the message that a NamingSource is, where it is one.
+union SourceMessage
+	notMessage
+	message(name String)
+end 'SourceMessage'
+
 // NamingSource is a message of a generic type of the module, whose types are its parameters', a typealias that the type's
 // messages reach, whose types are its target's, or the type's message union, which waits on each of its messages.
 type NamingSource
 	var owner as ast.DeclRef
-	// message is the message's name, or none for a typealias and for a message union.
-	var message as Option with String
+	// message is notMessage for a typealias and for a message union.
+	var message as SourceMessage
 	// inside is whether the types are written where 'Self' is the service, in its body or an extension of it: a generic type
 	// written there with no 'with' takes its type arguments from the service's by name (boundByName).
 	var inside as bool
 
-	static function make(owner ast.DeclRef, consumes message Option with String, inside bool) returns Self
+	static function make(owner ast.DeclRef, consumes message SourceMessage, inside bool) returns Self
 		return Self{owner: owner.clone(), message: message, inside: inside}
 	end 'make'
 end 'NamingSource'
@@ -90,10 +96,8 @@ function declareGenericSends(p ast.Project, mutates ms ast.ModuleState)
 		end 'declared'
 	end 'decls'
 	while true 'search'
-		match consumes search.work.next() 'next'
-			some(visit) then followNaming(p, ms: ms, search: search, visit: visit)
-			none then break 'search'
-		end 'next'
+		let visit = try search.work.next() otherwise break 'search'
+		followNaming(p, ms: ms, search: search, visit: visit)
 	end 'search'
 	shareMessageUnions(p, ms: ms, search: search)
 end 'declareGenericSends'
@@ -123,12 +127,12 @@ function addMessages(p ast.Project, ms ast.ModuleState, mutates search NamingSea
 	let hasUnion = messageUnionOfDecl(p, ms: ms, owner: ref) != ast.noType
 	if not td.isService and not hasUnion then return
 	if hasUnion 'union'
-		let messages = search.addSource(NamingSource.make(ref, message: Option.none, inside: true))
+		let messages = search.addSource(NamingSource.make(ref, message: SourceMessage.notMessage, inside: true))
 		search.unions.insert(ref.ordinal as Count, value: messages)
 	end 'union'
 	for m in td.methods 'methods'
 		if not ast.isMessageKind(m) then continue 'methods'
-		let by = search.addSource(NamingSource.make(ref, message: Option.some(m.name.clone()), inside: true))
+		let by = search.addSource(NamingSource.make(ref, message: SourceMessage.message(m.name.clone()), inside: true))
 		search.messages.insert(messageKey(ref, message: m.name), value: by)
 		if hasUnion then search.work.addBehind(by, work: NamingVisit.make(search.unions.expect(ref.ordinal as Count, what: "message union"), step: NamingStep.found))
 		for param in m.params 'params'
@@ -156,8 +160,8 @@ function nameParam(mutates ms ast.ModuleState, mutates search NamingSearch, by C
 	search.work.open(by)
 	let source = table.itemAt(search.sources, at: by).clone()
 	match source.message 'message'
-		some(name) then ms.tables.noteGenericSend(source.owner.ordinal, message: name)
-		none then return
+		message(name) then ms.tables.noteGenericSend(source.owner.ordinal, message: name)
+		notMessage then return
 	end 'message'
 end 'nameParam'
 
@@ -180,10 +184,11 @@ function followWritten(p ast.Project, mutates ms ast.ModuleState, mutates search
 		followMemberAlias(p, ms: ms, search: search, by: by, tr: tr)
 		return
 	end 'typealiasMember'
-	match consumes serviceMemberSiteAt(p, ms: ms, tr: tr) 'member'
-		some(site) then followMember(p, ms: ms, search: search, by: by, tr: tr, site: site)
-		none then followDecl(p, ms: ms, search: search, by: by, tr: tr)
-	end 'member'
+	if let site = try serviceMemberSiteAt(p, ms: ms, tr: tr) 'member'
+		followMember(p, ms: ms, search: search, by: by, tr: tr, site: site)
+	end 'member' else 'none'
+		followDecl(p, ms: ms, search: search, by: by, tr: tr)
+	end 'none'
 end 'followWritten'
 
 // followMessageUnion follows tr, a type written Owner.member, where it names a message union, and is whether it does: it is over
@@ -191,13 +196,17 @@ end 'followWritten'
 // names a type parameter.
 function followMessageUnion(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID, written ast.DeclRef) returns bool
 	if ast.typeRefName(ms.tree(), id: tr) != ast.messageUnionMember then return false
-	let instance = instanceOwner(p, ms: ms, alias: written)
-	let owner = instance.clone().unwrap() if instance.isSome() else written.clone()
+	var owner = written.clone()
+	var throughAlias = false
+	if let generic = try instanceOwner(p, ms: ms, alias: written) 'instance'
+		owner = generic
+		throughAlias = true
+	end 'instance'
 	let messages = messageUnionOfDecl(p, ms: ms, owner: owner)
 	if messages == ast.noType then return false
 	// A typealias of another module names no parameter of this one.
-	if instance.isSome() and written.module != ms.module then return true
-	let step = NamingStep.aliased(written.clone()) if instance.isSome() else NamingStep.arguments(tr, target: declTypeOf(p, ms: ms, ref: owner))
+	if throughAlias and written.module != ms.module then return true
+	let step = NamingStep.aliased(written.clone()) if throughAlias else NamingStep.arguments(tr, target: declTypeOf(p, ms: ms, ref: owner))
 	let visit = NamingVisit.make(by, step: step)
 	if owner.module == ms.module 'own'
 		search.work.addBehind(search.unions.expect(owner.ordinal as Count, what: "message union"), work: visit)
@@ -211,12 +220,11 @@ end 'followMessageUnion'
 // typealias of an instance, of this module, whose type arguments name one, and the member's type names a parameter of the type
 // that declares it, which the instance gives an argument.
 function followMemberAlias(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID)
-	let written = memberOwnerRef(p, ms: ms, tr: tr).unwrap()
+	let written = try memberOwnerRef(p, ms: ms, tr: tr) otherwise panic("followMemberAlias: a member typealias whose owner the resolve did not bind")
 	if followMessageUnion(p, ms: ms, search: search, by: by, tr: tr, written: written) or written.module != ms.module then return
-	let generic = instanceOwner(p, ms: ms, alias: written)
-	if not generic.isSome() then return
+	let generic = try instanceOwner(p, ms: ms, alias: written) otherwise return
 	let arguments = NamingVisit.make(by, step: NamingStep.aliased(written))
-	for member in memberTypealiases(p, ms: ms, owner: generic.unwrap(), member: ast.typeRefName(ms.tree(), id: tr)) 'declared'
+	for member in memberTypealiases(p, ms: ms, owner: generic, member: ast.typeRefName(ms.tree(), id: tr)) 'declared'
 		if member.module == ms.module 'own'
 			let source = aliasSource(p, ms: ms, search: search, by: by, ref: member.clone())
 			search.work.addBehind(source, work: arguments.clone())
@@ -234,10 +242,8 @@ function memberTypealiases(p ast.Project, ms ast.ModuleState, owner ast.DeclRef,
 	var owners = ast.StringList.create(0)
 	owners.push(ast.declName(p, ref: owner).clone())
 	for site in conformanceSites(p, ms: ms, owner: owner) 'sites'
-		match consumes siteInterface(p, ms: ms, site: site) 'named'
-			some(iface) then owners.push(ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone())
-			none then continue 'sites'
-		end 'named'
+		let iface = try siteInterface(p, ms: ms, site: site) otherwise continue 'sites'
+		owners.push(ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone())
 	end 'sites'
 	let sources = ast.extensionSources(p, ms: ms, from: ms.module)
 	var out = ast.DeclRefList.create(0)
@@ -246,8 +252,9 @@ function memberTypealiases(p ast.Project, ms ast.ModuleState, owner ast.DeclRef,
 		appendAlias(p, ms: ms, module: owner.module, name: name, out: out)
 		appendAlias(p, ms: ms, module: ms.module, name: name, out: out)
 		for source in sources 'sources'
-			let found = ast.declarationNamed(p, module: source.module, name: name)
-			if found.isSome() and source.sees(ast.isHomeExtensionAlias(ast.tablesOf(p, ms: ms, module: source.module), ordinal: found.clone().unwrap().ordinal)) then appendIfAlias(p, ms: ms, ref: found.clone().unwrap(), out: out)
+			if let found = try ast.declarationNamed(p, module: source.module, name: name) 'found'
+				if source.sees(ast.isHomeExtensionAlias(ast.tablesOf(p, ms: ms, module: source.module), ordinal: found.clone().ordinal)) then appendIfAlias(p, ms: ms, ref: found.clone(), out: out)
+			end 'found'
 		end 'sources'
 	end 'owners'
 	return out
@@ -256,8 +263,9 @@ end 'memberTypealiases'
 // appendAlias appends to out the typealias that module declares under name, where it declares one that exists for the module
 // of ms.
 function appendAlias(p ast.Project, ms ast.ModuleState, module diag.ModuleID, name String, mutates out ast.DeclRefList)
-	let found = ast.declarationNamed(p, module: module, name: name)
-	if found.isSome() then appendIfAlias(p, ms: ms, ref: found.clone().unwrap(), out: out)
+	if let found = try ast.declarationNamed(p, module: module, name: name) 'found'
+		appendIfAlias(p, ms: ms, ref: found.clone(), out: out)
+	end 'found'
 end 'appendAlias'
 
 // appendIfAlias appends ref to out where it is a typealias that exists for the module of ms.
@@ -287,8 +295,7 @@ end 'followArguments'
 // never generic, and a send error, which is where its message's is.
 function followMember(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID, site ServiceMemberSite)
 	if site.member == ast.ServiceMember.awaitError then return
-	let instance = ast.aliasInstanceNode(p, ref: site.owner)
-	if not instance.isSome() 'declaration'
+	let instance = try ast.aliasInstanceNode(p, ref: site.owner) otherwise 'declaration'
 		let owner = declTypeOrNone(p, ms: ms, ref: site.owner)
 		if owner == ast.noType then return
 		let arguments = NamingVisit.make(by, step: NamingStep.arguments(tr, target: owner))
@@ -300,10 +307,8 @@ function followMember(p ast.Project, mutates ms ast.ModuleState, mutates search 
 		return
 	end 'declaration'
 	if site.owner.module != ms.module or site.member != ast.ServiceMember.sendError then return
-	match consumes ast.nodeDecl(p, ms: ms, node: instance.unwrap() as Count) 'service'
-		some(named) then addBehindSend(p, ms: ms, search: search, service: named, message: site.message, visit: NamingVisit.make(by, step: NamingStep.aliased(site.owner.clone())))
-		none then return
-	end 'service'
+	let named = try ast.nodeDecl(p, ms: ms, node: instance as Count) otherwise return
+	addBehindSend(p, ms: ms, search: search, service: named, message: site.message, visit: NamingVisit.make(by, step: NamingStep.aliased(site.owner.clone())))
 end 'followMember'
 
 // addBehindSend has visit followed where the error of the send of the message of the service is generic.
@@ -319,9 +324,7 @@ end 'addBehindSend'
 // followDecl follows tr where it names a declaration: a typealias is of what its target writes, since the typealiases stage has
 // not given it a type yet, and any other generic type is over its arguments.
 function followDecl(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID)
-	let named = ast.nodeDecl(p, ms: ms, node: tr as Count)
-	if not named.isSome() then return
-	let ref = named.unwrap()
+	let ref = try ast.nodeDecl(p, ms: ms, node: tr as Count) otherwise return
 	if ast.declIsAlias(p, ref: ref) 'typealias'
 		followAliased(p, ms: ms, search: search, by: by, ref: ref)
 		return
@@ -345,7 +348,7 @@ function aliasSource(p ast.Project, ms ast.ModuleState, mutates search NamingSea
 	var slot as Count
 	if search.aliases.find(key, slot: slot) then return search.aliases.valueAt(slot)
 	// A name with no qualifier reaches a typealias of a type's body only from the type, so one met here is the service's.
-	let made = search.addSource(NamingSource.make(owner, message: Option.none, inside: ast.isNestedAlias(ast.declName(p, ref: ref))))
+	let made = search.addSource(NamingSource.make(owner, message: SourceMessage.notMessage, inside: ast.isNestedAlias(ast.declName(p, ref: ref))))
 	search.aliases.insert(key, value: made)
 	match ast.aliasTargetOf(p, ref: ref) 'target'
 		instance(node) then search.work.add(NamingVisit.make(made, step: NamingStep.written(node)))

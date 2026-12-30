@@ -122,8 +122,7 @@ function benchHash(flags Flags, checkout harness.Checkout, outDir FilePath) retu
 	try options.check()
 	let tiers = try parseTiers(flags.value("tiers", fallback: "aes,software"))
 	let note = flags.value("note", fallback: "")
-	var skipped = Skipped.create()
-	let go = try peerGo(note, leftOut: "the Go arms of the tables were not run", skipped: skipped)
+	let (go, skipped) = try peerGo(note, leftOut: "the Go arms of the tables were not run")
 	let plan = try harness.planArms(checkout, options: options, reserved: [HashTier.aes.goArm(), HashTier.software.goArm()])
 	var held = try harness.openOutputRoot(checkout, outDir: outDir, keepRefs: options.keepRefs, plan: plan)
 	try measureHash(checkout, options: options, tiers: tiers, plan: plan, outDir: outDir, go: go, note: note) otherwise (reason) 'unmeasured'
@@ -135,7 +134,7 @@ function benchHash(flags Flags, checkout harness.Checkout, outDir FilePath) retu
 	return exitDone
 end 'benchHash'
 
-function measureHash(checkout harness.Checkout, options harness.ArmOptions, tiers HashTiers, plan harness.Plan, outDir FilePath, go Option with String, note String) throws harness.Failure
+function measureHash(checkout harness.Checkout, options harness.ArmOptions, tiers HashTiers, plan harness.Plan, outDir FilePath, go harness.Toolchain, note String) throws harness.Failure
 	let spec = hashSpec()
 	var build = harness.BenchBuild.create(plan.clone(), outDir: outDir, go: go.clone())
 	build.variants.push(harness.GoVariant.make(goHashVariant, tags: StringArray.create(0)))
@@ -164,8 +163,7 @@ function measureHash(checkout harness.Checkout, options harness.ArmOptions, tier
 		end 'tiers'
 	end 'compilers'
 	var pairs = harness.ArmPairs.create(0)
-	if built.go.isSome() 'peer'
-		let program = built.go.clone().unwrap()
+	if let program = try built.go.program() 'peer'
 		for tier in tiers 'arms'
 			var command = checkout.command(program.executable(goHashVariant), arguments: hashArguments)
 			command.directory = program.directory.path.clone()
@@ -190,7 +188,7 @@ function hashRows(context harness.SessionContext, runs Count, unit harness.PerOp
 	for arm in arms 'arms'
 		let peer = arm.tier.goArm()
 		for workload in collected.order 'workloads'
-			if not collected.cell(workload, arm: arm.name).isSome() then continue 'workloads'
+			if not collected.hasCell(workload, arm: arm.name) then continue 'workloads'
 			var row = harness.rowPrefix(context, runs: runs)
 			row.append([arm.compiler.clone(), arm.tier.rawValue.clone(), workload.clone(), harness.throughputCell(collected, workload: workload, arm: arm.name, unit: unit), peer.clone(), harness.throughputCell(collected, workload: workload, arm: peer, unit: unit), harness.ratioCell(collected, workload: workload, numerator: arm.name, denominator: peer), harness.noteCell(note)])
 			rows.push(row)

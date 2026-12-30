@@ -3,12 +3,14 @@
 union GitError implements Error
 	absent
 	failed(command String, said String)
+	missingFile(revision String, path String)
 
 	// What the failure says: git's own words where it said any.
 	function message() returns String
 		return match self 'error'
 			absent gives "release: git is not on PATH"
 			failed(command, said) gives "release: {command} failed" if said.trimEnd().isEmpty() else said.trimEnd().clone()
+			missingFile(revision, path) gives "release: {path} at {revision} does not exist"
 		end 'error'
 	end 'message'
 end 'GitError'
@@ -28,23 +30,18 @@ function gitAnswer(result ProcessResult, command String) returns String throws G
 	return result.stdout.clone()
 end 'gitAnswer'
 
-// newestReleaseTag is the release tag of the highest version, none where there is no release tag. With `notContaining`, a tag
-// whose commit is that revision or descends from it does not count.
-function newestReleaseTag(root String, notContaining Option with String, mutates processes P) uses P returns Option with String throws GitError where P implements ProcessDoor
+function releaseTags(root String, notContaining SuppliedText, mutates processes P) uses P returns StringArray throws GitError where P implements ProcessDoor
 	var arguments = ["tag", "--list", releaseTagPattern.clone()]
 	match notContaining 'excluded'
-		some(revision) then arguments.append(["--no-contains", revision.clone()])
-		none then break
+		given(revision) then arguments.append(["--no-contains", revision.clone()])
+		omitted then break
 	end 'excluded'
 	arguments.push("--sort=-v:refname")
-	let tags = (try gitOutput(root, arguments: arguments, processes: processes)).lines()
-	let newest = try tags.first() otherwise return Option.none
-	return Option.some(newest.clone())
-end 'newestReleaseTag'
+	return (try gitOutput(root, arguments: arguments, processes: processes)).lines()
+end 'releaseTags'
 
-// gitFileAt is the file at `path` as committed at the revision, none where the revision has no such file.
-function gitFileAt(root String, revision String, path String, mutates processes P) uses P returns Option with String throws GitError where P implements ProcessDoor
+function gitFileAt(root String, revision String, path String, mutates processes P) uses P returns String throws GitError where P implements ProcessDoor
 	let listed = try gitOutput(root, arguments: ["ls-tree", "--name-only", revision.clone(), "--", path.clone()], processes: processes)
-	if listed.isEmpty() then return Option.none
-	return Option.some(try gitOutput(root, arguments: ["show", "{revision}:{path}"], processes: processes))
+	if listed.isEmpty() then throw GitError.missingFile(revision.clone(), path: path.clone())
+	return try gitOutput(root, arguments: ["show", "{revision}:{path}"], processes: processes)
 end 'gitFileAt'

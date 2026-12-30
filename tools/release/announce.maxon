@@ -88,29 +88,27 @@ function announcementOf(root String, version ReleaseVersion, date String) return
 	return Announcement.make(announcePost(version, date: date, body: body), page: announcePage(notes))
 end 'announcementOf'
 
-// The line with its declared version set to this one, none where it declares none.
-function announceDeclared(line String, version String) returns Option with String
-	let found = try line.findFirst(announceDeclaration) otherwise return Option.none
+function announceDeclared(line String, version String) returns String throws Miss
+	let found = try line.findFirst(announceDeclaration) otherwise throw Miss.notFound
 	let start = try found.bytePos() + announceDeclaration.byteLength() otherwise panic("announceDeclared: a mark lies inside its line")
 	let rest = line.sliceBytes(start, endPos: line.byteLength())
-	let closing = try rest.findFirst(announceDeclarationEnd) otherwise return Option.none
-	return Option.some("{line.sliceBytes(0, endPos: start)}{version}{rest.sliceBytes(closing.bytePos(), endPos: rest.byteLength())}")
+	let closing = try rest.findFirst(announceDeclarationEnd) otherwise throw Miss.notFound
+	return "{line.sliceBytes(0, endPos: start)}{version}{rest.sliceBytes(closing.bytePos(), endPos: rest.byteLength())}"
 end 'announceDeclared'
 
-// The version module declaring this version, none where no line of it declares one.
-function announceModuleWith(text String, version String) returns Option with String
+function announceModuleWith(text String, version String) returns String throws Miss
 	var lines = StringArray.create(0)
 	var declares = false
 	for line in text.split("\n") 'lines'
-		let declared = announceDeclared(line, version: version)
-		if declared.isSome() then declares = true
-		match declared 'line'
-			some(changed) then lines.push(changed.clone())
-			none then lines.push(line.clone())
-		end 'line'
+		if let changed = try announceDeclared(line, version: version) 'declared'
+			declares = true
+			lines.push(changed)
+		end 'declared' else 'unchanged'
+			lines.push(line.clone())
+		end 'unchanged'
 	end 'lines'
-	if not declares then return Option.none
-	return Option.some(lines.joined(separator: "\n"))
+	if not declares then throw Miss.notFound
+	return lines.joined(separator: "\n")
 end 'announceModuleWith'
 
 function announceWrite(root String, name String, text String) throws Refusal
@@ -131,11 +129,7 @@ function announceWriteAll(root String, version ReleaseVersion, files Announcemen
 	let modulePath = try atRoot(root, name: announceVersionModule)
 	if not File.exists(modulePath) then throw announceMissing(announceVersionModule)
 	let declared = try File.readText(modulePath) otherwise throw Refusal.because(cannotReadMessage(announceVersionModule))
-	var module as String
-	match announceModuleWith(declared, version: version.number) 'module'
-		some(changed) then module = changed.clone()
-		none then throw Refusal.because("release: '{announceVersionModule}' does not declare RELEASE_VERSION in the expected shape")
-	end 'module'
+	let module = try announceModuleWith(declared, version: version.number) otherwise throw Refusal.because("release: '{announceVersionModule}' does not declare RELEASE_VERSION in the expected shape")
 	let post = "{announceBlogDirectory}/{version.postSlug()}.md"
 	if File.exists(try atRoot(root, name: post)) then throw Refusal.because("release: {post} already exists; not overwriting")
 	try announceWrite(root, name: announceNotesPage, text: files.page)
@@ -149,7 +143,7 @@ function announceUsage() returns StringArray
 end 'announceUsage'
 
 function runAnnounce(args StringArray, root String, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
-	match versionLine(args, flag: Option.some(dryRunFlag.clone()), missing: "release: pass the released version, e.g. release announce 0.1.1") 'request'
+	match versionLine(args, flag: SuppliedText.given(dryRunFlag.clone()), missing: "release: pass the released version, e.g. release announce 0.1.1") 'request'
 		help then return saidUsage(announceUsage(), terminal: terminal)
 		refused(message) then return refusedArguments(message, terminal: terminal)
 		about(version, flagged) then return announceRelease(root, version: version, dryRun: flagged, processes: processes, terminal: terminal)

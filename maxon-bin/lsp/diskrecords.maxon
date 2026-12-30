@@ -11,25 +11,25 @@ export service DiskRecords has stopPolicy Drain
 	var home as ast.Home
 	var eventNumber as Count
 	var eventWalk as HeldWalk
-	var moment as Option with Timestamp
+	var moment as DiskTime
 	// started are the runs in progress whose first program is past its start, or that ended with none (runStarts).
 	var started as StartedRuns
 
 	export static function create(consumes gates project.WorkGates, consumes home ast.Home) returns Self
-		return Self{record: freeze(project.DiskRecord.new()), gates: gates, home: home, eventNumber: 0, eventWalk: HeldWalk.none, moment: Option.none, started: StartedRuns.create(0)}
+		return Self{record: freeze(project.DiskRecord.new()), gates: gates, home: home, eventNumber: 0, eventWalk: HeldWalk.fresh, moment: DiskTime.clock, started: StartedRuns.create(0)}
 	end 'create'
 
 	// at is a record whose every view reads at moment, not at the clock: a test that sets it ahead of the clock settles what it
 	// stages (project.DiskView.at).
 	export static function at(consumes gates project.WorkGates, consumes home ast.Home, consumes moment Timestamp) returns Self
-		return Self{record: freeze(project.DiskRecord.new()), gates: gates, home: home, eventNumber: 0, eventWalk: HeldWalk.none, moment: Option.some(moment), started: StartedRuns.create(0)}
+		return Self{record: freeze(project.DiskRecord.new()), gates: gates, home: home, eventNumber: 0, eventWalk: HeldWalk.fresh, moment: DiskTime.fixed(moment), started: StartedRuns.create(0)}
 	end 'at'
 
 	// view is a view of the record as it is now, for one lap of a check's load.
 	export function view(mutates self) returns project.DiskView
 		return match moment 'moment'
-			some(fixed) gives project.DiskView.gatedAt(share(record), moment: fixed.clone(), gates: gates.clone())
-			none gives project.DiskView.over(share(record), gates: gates.clone())
+			fixed(time) gives project.DiskView.gatedAt(share(record), moment: time.clone(), gates: gates.clone())
+			clock gives project.DiskView.over(share(record), gates: gates.clone())
 		end 'moment'
 	end 'view'
 
@@ -143,26 +143,32 @@ export service DiskRecords has stopPolicy Drain
 		return found
 	end 'holdsTests'
 
-	// roster is the roster of the project file at path under conditions (projectfile.rosterOf), of the text held where one is.
-	export function roster(mutates self, consumes path String, consumes held Option with String, consumes conditions syntax.BuildConditions, event Count) returns projectfile.Roster
+	// roster is the roster of the project file at path under conditions (projectfile.rosterOf), of the text source says.
+	export function roster(mutates self, consumes path String, consumes source projectfile.ProjectText, consumes conditions syntax.BuildConditions, event Count) returns projectfile.Roster
 		var walk = self.walkOf(event)
-		let roster = projectfile.rosterOf(path, held: held, walk: walk, conditions: conditions)
+		let roster = projectfile.rosterOf(path, source: source, walk: walk, conditions: conditions)
 		self.keep(walk)
 		return roster
 	end 'roster'
 
 	// text is the text of the file at path, where it can be read.
-	export function text(mutates self, consumes path String, event Count) returns Option with String
+	export function text(mutates self, consumes path String, event Count) returns String throws Miss
 		var walk = self.walkOf(event)
-		let text = walk.text(path)
+		let text = try walk.text(path) otherwise 'unreadable'
+			self.keep(walk)
+			throw Miss.notFound
+		end 'unreadable'
 		self.keep(walk)
 		return text
 	end 'text'
 
 	// digest is the digest of the file at path (project.contentDigest), where it can be read.
-	export function digest(mutates self, consumes path String, event Count) returns Option with table.Digest
+	export function digest(mutates self, consumes path String, event Count) returns table.Digest throws Miss
 		var walk = self.walkOf(event)
-		let digest = walk.digest(path)
+		let digest = try walk.digest(path) otherwise 'unreadable'
+			self.keep(walk)
+			throw Miss.notFound
+		end 'unreadable'
 		self.keep(walk)
 		return digest
 	end 'digest'
@@ -170,14 +176,13 @@ export service DiskRecords has stopPolicy Drain
 	// keptRecord is the text of the record at path of the project in projectDir, where it has one that can be read, and the places that
 	// rests on, read first: a change between the two shows as a move of the reading, never as a reading that vouches for text it was
 	// not taken of. The record is named by the place projectDir leads to, so that is one of them.
-	export function keptRecord(mutates self, consumes path Option with String, consumes projectDir String, event Count) returns KeptRecord
+	export function keptRecord(mutates self, consumes path RecordPath, consumes projectDir String, event Count) returns KeptRecord
 		var walk = self.walkOf(event)
 		var kept = project.RestedPlaces.new()
 		kept.keepSearched(projectDir, walk: walk)
-		var text = Option.none as Option with String
-		match path 'path'
-			some(named) then text = keptTextOf(named, kept: kept, walk: walk)
-			none then break
+		let text = match path 'path'
+			named(file) gives try RecordText.read(try keptTextOf(file, kept: kept, walk: walk)) otherwise RecordText.unread
+			unnamed gives RecordText.unread
 		end 'path'
 		self.keep(walk)
 		return KeptRecord.make(text, kept: freeze(kept))
@@ -186,11 +191,11 @@ export service DiskRecords has stopPolicy Drain
 	// walkOf is the walk of the event: the one its first question made, or a new walk over a view of the record. A second question
 	// of the same event reuses what the first read, and a later event reads again.
 	function walkOf(mutates self, event Count) returns project.Walk
-		let held = exchange(eventWalk, value: HeldWalk.none)
+		let held = exchange(eventWalk, value: HeldWalk.fresh)
 		if event == eventNumber 'same'
 			match consumes held 'held'
-				some(walk) then return walk
-				none then break
+				reused(walk) then return walk
+				fresh then break
 			end 'held'
 		end 'same'
 		eventNumber = event
@@ -201,12 +206,20 @@ export service DiskRecords has stopPolicy Drain
 	function keep(mutates self, consumes walk project.Walk)
 		var held = walk
 		let learned = held.view.learning()
-		eventWalk = Option.some(held)
+		eventWalk = HeldWalk.reused(held)
 		self.learn(learned)
 	end 'keep'
 end 'DiskRecords'
 
-typealias HeldWalk = Option with project.Walk
+union HeldWalk
+	fresh
+	reused(walk project.Walk)
+end 'HeldWalk'
+
+union DiskTime
+	clock
+	fixed(time Timestamp)
+end 'DiskTime'
 
 // StartedRun is the run ident, with the project files whose places moved before it started a program.
 type StartedRun
@@ -221,18 +234,28 @@ end 'StartedRun'
 typealias StartedRuns = Array with StartedRun
 
 // keptTextOf is the text of the file at path, whose reading it keeps first.
-function keptTextOf(path String, mutates kept project.RestedPlaces, mutates walk project.Walk) returns Option with String
+function keptTextOf(path String, mutates kept project.RestedPlaces, mutates walk project.Walk) returns String throws Miss
 	kept.keepFile(path, walk: walk)
-	return walk.text(path)
+	return try walk.text(path) otherwise throw Miss.notFound
 end 'keptTextOf'
+
+export union RecordPath
+	unnamed
+	named(path String)
+end 'RecordPath'
+
+export union RecordText
+	unread
+	read(text String)
+end 'RecordText'
 
 // KeptRecord is the text of a project's record, where there is one that can be read, and the places that rests on
 // (DiskRecords.keptRecord).
 export type KeptRecord
-	export var text as Option with String
+	export var text as RecordText
 	export var kept as frozen with project.RestedPlaces
 
-	static function make(consumes text Option with String, consumes kept frozen with project.RestedPlaces) returns KeptRecord
+	static function make(consumes text RecordText, consumes kept frozen with project.RestedPlaces) returns KeptRecord
 		return KeptRecord{text: text, kept: kept}
 	end 'make'
 end 'KeptRecord'

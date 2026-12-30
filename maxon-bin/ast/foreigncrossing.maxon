@@ -162,7 +162,7 @@ function readBeforeCall(crossing ForeignCrossing, conv Convention) returns bool
 end 'readBeforeCall'
 
 // ForeignFaultKind is why a value does not cross.
-export enum ForeignFaultKind
+export enum ForeignFaultKind implements Error
 	// refusedType is a type that an error refused already.
 	refusedType
 	otherKind
@@ -186,8 +186,9 @@ export enum ForeignFaultKind
 	fixedArrayUncounted
 	pointerChanged
 	pointerHeld
+	// nullableOutput is a foreign pointer that may be null, where C writes it.
+	nullableOutput
 	nullableElsewhere
-	nullablePointer
 	genericRecord
 	endedRecord
 	emptyRecord
@@ -218,18 +219,33 @@ export let argumentAlignment = foreignBlockAlignment
 // worker, whose stack and offsets are bounded.
 export let maxBytesByValue = 65536 as Count
 
+export union FaultField
+	identified(field RecordField)
+	undisclosed
+end 'FaultField'
+
+union FieldFailure implements Error
+	refused(fault ForeignFault)
+
+	export function message() returns String
+		return match self 'failure'
+			refused(fault) gives "ast: the parts of a value that does not cross: {fault.kind.name}"
+		end 'failure'
+	end 'message'
+end 'FieldFailure'
+
 // ForeignFault is a value that does not cross: why, its type, and its place in words, "the field 'x' of the parameter 'at'".
 export type ForeignFault
 	export var kind as ForeignFaultKind
 	export var ty as TypeID
 	export var place as String
-	// hidden is the field of a hiddenField, or none where it does not exist for the module of the C function (isConcealed).
-	export var hidden as Option with RecordField
+	// hidden is the field of a hiddenField, undisclosed where it does not exist for the module of the C function (isConcealed).
+	export var hidden as FaultField
 	// library is the foreign type of a callbackReceiver, and noType for any other fault.
 	export var library as TypeID
 
 	static function make(kind ForeignFaultKind, ty TypeID, consumes place String) returns ForeignFault
-		return ForeignFault{kind: kind, ty: ty, place: place, hidden: Option.none, library: noType}
+		return ForeignFault{kind: kind, ty: ty, place: place, hidden: FaultField.undisclosed, library: noType}
 	end 'make'
 end 'ForeignFault'
 
@@ -262,16 +278,6 @@ export union ForeignShape
 	repeated(element TypeID, count Count, step Count)
 end 'ForeignShape'
 
-// ForeignText is a String or a WideText, or an Option with one.
-type ForeignText
-	var wide as bool
-	var nullable as bool
-
-	static function make(wide bool, nullable bool) returns ForeignText
-		return ForeignText{wide: wide, nullable: nullable}
-	end 'make'
-end 'ForeignText'
-
 // CrossingWalk is what a walk over the parts of one value knows of all of them: the scope of the C function, whether a record may hold
 // a text, and the records around the part.
 type CrossingWalk
@@ -292,42 +298,37 @@ enum FieldTexts
 	given
 	inElement
 
-	// refusal is why a text in such a record does not cross, or none where it does.
-	function refusal() returns Option with ForeignFaultKind
-		return match self 'texts'
-			cross gives Option.none
-			written gives Option.some(ForeignFaultKind.textWritten)
-			given gives Option.some(ForeignFaultKind.textGiven)
-			inElement gives Option.some(ForeignFaultKind.textElement)
+	function refusal() throws ForeignFaultKind
+		match self 'texts'
+			cross then return
+			written throws ForeignFaultKind.textWritten
+			given throws ForeignFaultKind.textGiven
+			inElement throws ForeignFaultKind.textElement
 		end 'texts'
 	end 'refusal'
 end 'FieldTexts'
 
 // scalarCType is the C type of t where t is a scalar alias of 'foreign' or a subtype of one, by its declaration and never by
 // its range.
-function scalarCType(p Project, ms ModuleState, from ForeignScope, t TypeID) returns Option with CType
-	if t == p.builtins.boolTy then return Option.some(CType.byteBool)
-	if isForeignPointerAddress(p, ms: ms, t: t) then return Option.some(CType.pointer)
-	return match foreignScalarOf(p, ms: ms, t: t) 'scalar'
-		some(scalar) gives Option.some(scalar.cType(from))
-		none gives Option.none
-	end 'scalar'
+function scalarCType(p Project, ms ModuleState, from ForeignScope, t TypeID) returns CType throws Miss
+	if t == p.builtins.boolTy then return CType.byteBool
+	if isForeignPointerAddress(p, ms: ms, t: t) then return CType.pointer
+	let scalar = try foreignScalarOf(p, ms: ms, t: t)
+	return scalar.cType(from)
 end 'scalarCType'
 
-function foreignScalarOf(p Project, ms ModuleState, t TypeID) returns Option with ForeignScalar
+function foreignScalarOf(p Project, ms ModuleState, t TypeID) returns ForeignScalar throws Miss
 	for scalar in ForeignScalar.allCases 'scalars'
 		let alias = foreignScalarType(p, ms: ms, scalar: scalar)
-		if alias != noType and (t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias)) then return Option.some(scalar)
+		if alias != noType and (t == alias or isSubtypeOf(ms.types, reads: p.types, sub: t, sup: alias)) then return scalar
 	end 'scalars'
-	return Option.none
+	throw Miss.notFound
 end 'foreignScalarOf'
 
-// foreignScalarName is the alias of 'foreign' that the number type t is, or is a subtype of, or none.
-export function foreignScalarName(p Project, ms ModuleState, t TypeID) returns Option with String
-	return match foreignScalarOf(p, ms: ms, t: t) 'scalar'
-		some(scalar) gives Option.some(scalar.name.clone())
-		none gives Option.none
-	end 'scalar'
+// foreignScalarName is the alias of 'foreign' that the number type t is, or is a subtype of.
+export function foreignScalarName(p Project, ms ModuleState, t TypeID) returns String throws Miss
+	let scalar = try foreignScalarOf(p, ms: ms, t: t)
+	return scalar.name.clone()
 end 'foreignScalarName'
 
 function foreignScalarType(p Project, ms ModuleState, scalar ForeignScalar) returns TypeID
@@ -357,30 +358,37 @@ function holdsNumbersOf(p Project, ms ModuleState, wide TypeID, t TypeID) return
 	return not entry.minVal.lt(holder.minVal) and not entry.maxVal.gt(holder.maxVal)
 end 'holdsNumbersOf'
 
-// NullableType is the T of an `Option with T`, whose none is C's null, or a type that is no Option.
+// NullableType is the T of a `ForeignMaybeNull with T`, or a type that C never has null for.
 type NullableType
 	var held as TypeID
 	var nullable as bool
 
 	static function of(p Project, ms ModuleState, t TypeID) returns NullableType
-		let option = libraryTypeNamed(p, ms: ms, module: libraryCoreModule, name: libraryOptionName)
-		if option == noType or originOf(ms.types, reads: p.types, t: t) != option or typeArgCount(ms.types, reads: p.types, t: t) != 1 then return NullableType{held: t, nullable: false}
+		if not isMaybeNull(p, ms: ms, t: t) or typeArgCount(ms.types, reads: p.types, t: t) != 1 then return NullableType{held: t, nullable: false}
 		return NullableType{held: typeArgAt(ms.types, reads: p.types, t: t, index: 0), nullable: true}
 	end 'of'
+
+	static function concrete(p Project, ms ModuleState, t TypeID) returns NullableType throws Miss
+		if mentionsTypeParam(ms.types, reads: p.types, t: t) then throw Miss.notFound
+		return NullableType.of(p, ms: ms, t: t)
+	end 'concrete'
+
+	function isText(p Project, ms ModuleState, sets wide bool) returns bool
+		wide = held != p.builtins.stringTy
+		return not wide or held == libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: wideTextName)
+	end 'isText'
 end 'NullableType'
 
 // consumesPointer is whether the parameter param of a C function ends a value of the foreign pointer pointer, by itself or in
-// an Option.
+// a ForeignMaybeNull.
 export function consumesPointer(p Project, ms ModuleState, param ParamSpec, pointer TypeID) returns bool
 	return param.conv == Convention.convConsumes and NullableType.of(p, ms: ms, t: param.ty).held == pointer
 end 'consumesPointer'
 
-function textOf(p Project, ms ModuleState, t TypeID) returns Option with ForeignText
-	let text = NullableType.of(p, ms: ms, t: t)
-	if text.held == p.builtins.stringTy then return Option.some(ForeignText.make(false, nullable: text.nullable))
-	if text.held == libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: wideTextName) then return Option.some(ForeignText.make(true, nullable: text.nullable))
-	return Option.none
-end 'textOf'
+function isForeignText(p Project, ms ModuleState, t TypeID) returns bool
+	var wide as bool
+	return NullableType.of(p, ms: ms, t: t).isText(p, ms: ms, wide: wide)
+end 'isForeignText'
 
 // foreignParameter is how the parameter param of a C function of the foreign type library, which the scope from declares, crosses.
 export function foreignParameter(p Project, ms ModuleState, from ForeignScope, library TypeID, param ParamSpec) returns ForeignCrossing
@@ -391,7 +399,7 @@ export function foreignParameter(p Project, ms ModuleState, from ForeignScope, l
 	return valueParameter(p, ms: ms, from: from, param: param, place: place)
 end 'foreignParameter'
 
-function isFunction(p Project, ms ModuleState, t TypeID) returns bool
+export function isFunction(p Project, ms ModuleState, t TypeID) returns bool
 	return hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.funcTy)
 end 'isFunction'
 
@@ -432,9 +440,7 @@ function callbackOf(p Project, ms ModuleState, from ForeignScope, library TypeID
 		let crossing = refusedAt(at, kind: ForeignFaultKind.callbackWritten, t: given) if conv == Convention.convConsumes and not owns else givenToCallback(p, ms: ms, from: from, t: given, conv: conv, place: at)
 		if crossing.isRefused() then return crossing
 	end 'params'
-	let given = callbackResult(p, ms: ms, from: from, t: funcResult(ms.types, reads: p.types, t: t), place: "the result of {ofType}")
-	if not given.isSome() then return ForeignCrossing.callback
-	let result = given.unwrap()
+	let result = try callbackResult(p, ms: ms, from: from, t: funcResult(ms.types, reads: p.types, t: t), place: "the result of {ofType}") otherwise return ForeignCrossing.callback
 	return result if result.isRefused() else ForeignCrossing.callback
 end 'callbackOf'
 
@@ -458,30 +464,30 @@ function isArray(p Project, ms ModuleState, t TypeID) returns bool
 	return origin == p.builtins.arrayOrigin or origin == p.builtins.fixedArrayOrigin
 end 'isArray'
 
-// callbackResult is how the result at place of a callback, of the type t, crosses, or none where it gives nothing.
-function callbackResult(p Project, ms ModuleState, from ForeignScope, t TypeID, place String) returns Option with ForeignCrossing
-	if isArray(p, ms: ms, t: t) or textOf(p, ms: ms, t: t).isSome() then return Option.some(refusedAt(place, kind: ForeignFaultKind.callbackResult, t: t))
-	return resultAt(place, p: p, ms: ms, from: from, t: t, texts: FieldTexts.given, past: ForeignFaultKind.callbackLargeResult)
+// callbackResult is how the result at place of a callback, of the type t, crosses, throwing for void.
+function callbackResult(p Project, ms ModuleState, from ForeignScope, t TypeID, place String) returns ForeignCrossing throws Miss
+	if isArray(p, ms: ms, t: t) or isForeignText(p, ms: ms, t: t) then return refusedAt(place, kind: ForeignFaultKind.callbackResult, t: t)
+	return try resultAt(place, p: p, ms: ms, from: from, t: t, texts: FieldTexts.given, past: ForeignFaultKind.callbackLargeResult)
 end 'callbackResult'
 
 // valueParameter is how param, a value that is no function, crosses at place.
 function valueParameter(p Project, ms ModuleState, from ForeignScope, param ParamSpec, place String) returns ForeignCrossing
 	let t = param.ty
-	if mentionsTypeParam(ms.types, reads: p.types, t: t) then return refusedAt(place, kind: ForeignFaultKind.typeParameter, t: t)
-	let given = NullableType.of(p, ms: ms, t: t)
+	let given = try NullableType.concrete(p, ms: ms, t: t) otherwise return refusedAt(place, kind: ForeignFaultKind.typeParameter, t: t)
 	if isForeignPointer(p, ms: ms, t: given.held) 'pointer'
+		if given.nullable and isByAddress(param.conv) then return refusedAt(place, kind: ForeignFaultKind.nullableOutput, t: t)
 		if param.conv == Convention.convMutates then return refusedAt(place, kind: ForeignFaultKind.pointerChanged, t: t)
 		return ForeignCrossing.pointer(given.nullable)
 	end 'pointer'
-	match textOf(p, ms: ms, t: t) 'text'
-		some(text) then return ForeignCrossing.text(text.wide, nullable: text.nullable) if param.conv == Convention.convLet else refusedAt(place, kind: ForeignFaultKind.textChanged, t: t)
-		none then break
+	var wide as bool
+	if given.isText(p, ms: ms, wide: wide) 'text'
+		return ForeignCrossing.text(wide, nullable: given.nullable) if param.conv == Convention.convLet else refusedAt(place, kind: ForeignFaultKind.textChanged, t: t)
 	end 'text'
 	let origin = originOf(ms.types, reads: p.types, t: t)
 	if origin == p.builtins.arrayOrigin then return foreignArray(p, ms: ms, from: from, param: param, place: place)
 	if origin == p.builtins.fixedArrayOrigin then return refusedAt(place, kind: ForeignFaultKind.fixedArrayAlone, t: t)
 	let lentRecord = param.conv == Convention.convLet and isPlainRecord(p, ms: ms, t: given.held) and not isForeignPointerAddress(p, ms: ms, t: given.held)
-	if given.nullable and not lentRecord then return refusedAt(place, kind: misplacedOption(p, ms: ms, held: given.held), t: t)
+	if given.nullable and not lentRecord then return refusedAt(place, kind: ForeignFaultKind.nullableElsewhere, t: t)
 	let texts = FieldTexts.cross if param.conv == Convention.convLet or param.conv == Convention.convConsumes else FieldTexts.written
 	var walk = CrossingWalk.of(from, texts: texts)
 	return match consumes laidOut(p, ms: ms, t: given.held, place: place, walk: walk) 'value'
@@ -511,10 +517,15 @@ function recordByValue(value CValue, place String, t TypeID, past ForeignFaultKi
 	return refusedAt(place, kind: past, t: t) if value.size > maxBytesByValue else ForeignCrossing.byValue(value.clone())
 end 'recordByValue'
 
+// layoutFrom is how C lays out a value of the type t at place, which goes to C for a call, for the scope from.
+function layoutFrom(p Project, ms ModuleState, from ForeignScope, t TypeID, place String) returns LaidOut
+	var walk = CrossingWalk.of(from, texts: FieldTexts.cross)
+	return laidOut(p, ms: ms, t: t, place: place, walk: walk)
+end 'layoutFrom'
+
 // valueInC is a value of the type t, which crosses, as C lays it out for the scope from.
 export function valueInC(p Project, ms ModuleState, from ForeignScope, t TypeID) returns CValue
-	var walk = CrossingWalk.of(from, texts: FieldTexts.cross)
-	return match consumes laidOut(p, ms: ms, t: t, place: "", walk: walk) 'value'
+	return match consumes layoutFrom(p, ms: ms, from: from, t: t, place: "") 'value'
 		laid(value) gives value
 		fault(fault) gives panic("ast: the layout of a value that does not cross: {fault.kind.name}")
 	end 'value'
@@ -522,27 +533,24 @@ end 'valueInC'
 
 // foreignShape is what a value of the type t, which crosses, is made of, laid out for the scope from.
 export function foreignShape(p Project, ms ModuleState, from ForeignScope, t TypeID) returns ForeignShape
-	match scalarCType(p, ms: ms, from: from, t: t) 'scalar'
-		some(cType) then return ForeignShape.address if cType == CType.pointer else ForeignShape.scalar(cType)
-		none then break
+	if let cType = try scalarCType(p, ms: ms, from: from, t: t) 'scalar'
+		return ForeignShape.address if cType == CType.pointer else ForeignShape.scalar(cType)
 	end 'scalar'
-	match textOf(p, ms: ms, t: t) 'text'
-		some(text) then return ForeignShape.text(text.wide, nullable: text.nullable)
-		none then break
-	end 'text'
+	let given = NullableType.of(p, ms: ms, t: t)
+	var wide as bool
+	if given.isText(p, ms: ms, wide: wide) then return ForeignShape.text(wide, nullable: given.nullable)
 	if originOf(ms.types, reads: p.types, t: t) == p.builtins.fixedArrayOrigin 'repeated'
 		let element = typeArgAt(ms.types, reads: p.types, t: t, index: 0)
 		return ForeignShape.repeated(element, count: statedCount(ms.types, reads: p.types, t: t), step: valueInC(p, ms: ms, from: from, t: element).size)
 	end 'repeated'
 	var walk = CrossingWalk.of(from, texts: FieldTexts.cross)
-	var record = CRecord.new()
-	match consumes placeFields(p, ms: ms, t: t, place: "", walk: walk, record: record) 'fault'
-		some(fault) then panic("ast: the parts of a value that does not cross: {fault.kind.name}")
-		none then return ForeignShape.record(record.offsets.clone())
-	end 'fault'
+	let record = try placeFields(p, ms: ms, t: t, place: "", walk: walk) otherwise (failure) 'failed'
+		panic("{failure.message()}")
+	end 'failed'
+	return ForeignShape.record(record.offsets.clone())
 end 'foreignShape'
 
-// heldCrossing is the T of an `Option with T`, and any other type itself.
+// heldCrossing is the T of a `ForeignMaybeNull with T`, and any other type itself.
 export function heldCrossing(p Project, ms ModuleState, t TypeID) returns TypeID
 	return NullableType.of(p, ms: ms, t: t).held
 end 'heldCrossing'
@@ -567,30 +575,29 @@ function foreignArray(p Project, ms ModuleState, from ForeignScope, param ParamS
 	end 'element'
 end 'foreignArray'
 
-// foreignResult is how the result of the C function name of the scope from, of the type t, crosses, or none where it gives nothing.
-export function foreignResult(p Project, ms ModuleState, from ForeignScope, name String, t TypeID) returns Option with ForeignCrossing
-	return resultAt("the result of '{name}'", p: p, ms: ms, from: from, t: t, texts: FieldTexts.written, past: ForeignFaultKind.largeResult)
+// foreignResult is how the result of the C function name of the scope from, of the type t, crosses, throwing for void.
+export function foreignResult(p Project, ms ModuleState, from ForeignScope, name String, t TypeID) returns ForeignCrossing throws Miss
+	return try resultAt("the result of '{name}'", p: p, ms: ms, from: from, t: t, texts: FieldTexts.written, past: ForeignFaultKind.largeResult)
 end 'foreignResult'
 
-// resultAt is how the result at place, of the type t, crosses, or none for no result: a text in it as texts says, and a record larger
+// resultAt is how the result at place, of the type t, crosses, throwing for void: a text in it as texts says, and a record larger
 // than one is returned by value refused as past.
-function resultAt(place String, p Project, ms ModuleState, from ForeignScope, t TypeID, texts FieldTexts, past ForeignFaultKind) returns Option with ForeignCrossing
-	if t == p.builtins.voidTy then return Option.none
-	if t == noType then return Option.some(refusedAt(place, kind: ForeignFaultKind.refusedType, t: t))
-	if mentionsTypeParam(ms.types, reads: p.types, t: t) then return Option.some(refusedAt(place, kind: ForeignFaultKind.typeParameter, t: t))
-	let given = NullableType.of(p, ms: ms, t: t)
-	if isForeignPointer(p, ms: ms, t: given.held) then return Option.some(ForeignCrossing.pointer(given.nullable))
-	match textOf(p, ms: ms, t: t) 'text'
-		some(text) then return Option.some(refusedAt(place, kind: ForeignFaultKind.wideResult, t: t) if text.wide else ForeignCrossing.text(false, nullable: text.nullable))
-		none then break
+function resultAt(place String, p Project, ms ModuleState, from ForeignScope, t TypeID, texts FieldTexts, past ForeignFaultKind) returns ForeignCrossing throws Miss
+	if t == p.builtins.voidTy then throw Miss.notFound
+	if t == noType then return refusedAt(place, kind: ForeignFaultKind.refusedType, t: t)
+	let given = try NullableType.concrete(p, ms: ms, t: t) otherwise return refusedAt(place, kind: ForeignFaultKind.typeParameter, t: t)
+	if isForeignPointer(p, ms: ms, t: given.held) then return ForeignCrossing.pointer(given.nullable)
+	var wide as bool
+	if given.isText(p, ms: ms, wide: wide) 'text'
+		return refusedAt(place, kind: ForeignFaultKind.wideResult, t: t) if wide else ForeignCrossing.text(false, nullable: given.nullable)
 	end 'text'
 	let origin = originOf(ms.types, reads: p.types, t: t)
-	if origin == p.builtins.arrayOrigin then return Option.some(refusedAt(place, kind: ForeignFaultKind.arrayResult, t: t))
-	if origin == p.builtins.fixedArrayOrigin then return Option.some(refusedAt(place, kind: ForeignFaultKind.fixedArrayAlone, t: t))
+	if origin == p.builtins.arrayOrigin then return refusedAt(place, kind: ForeignFaultKind.arrayResult, t: t)
+	if origin == p.builtins.fixedArrayOrigin then return refusedAt(place, kind: ForeignFaultKind.fixedArrayAlone, t: t)
 	var walk = CrossingWalk.of(from, texts: texts)
 	return match consumes laidOut(p, ms: ms, t: t, place: place, walk: walk) 'value'
-		fault(fault) gives Option.some(ForeignCrossing.refused(fault))
-		laid(value) gives Option.some(recordByValue(value, place: place, t: t, past: past))
+		fault(fault) gives ForeignCrossing.refused(fault)
+		laid(value) gives recordByValue(value, place: place, t: t, past: past)
 	end 'value'
 end 'resultAt'
 
@@ -602,13 +609,29 @@ function elementOf(place String) returns String
 	return "an element of {place}"
 end 'elementOf'
 
-function misplacedOption(p Project, ms ModuleState, held TypeID) returns ForeignFaultKind
-	if isFunction(p, ms: ms, t: held) then return ForeignFaultKind.functionHeld
-	return ForeignFaultKind.nullablePointer if isForeignPointerAddress(p, ms: ms, t: held) else ForeignFaultKind.nullableElsewhere
-end 'misplacedOption'
+// mayBeNull is whether C has a null for a value of the type t, which it then has by its address: a text, a record or a foreign
+// pointer. A ForeignPointer has its own null.
+export function mayBeNull(p Project, ms ModuleState, t TypeID) returns bool
+	if t == p.builtins.stringTy or isForeignPointer(p, ms: ms, t: t) then return true
+	return isPlainRecord(p, ms: ms, t: t) and not isForeignPointerAddress(p, ms: ms, t: t)
+end 'mayBeNull'
+
+// MissingFault is what recordFault throws for a record that C lays out.
+export enum MissingFault implements Error
+	crosses
+end 'MissingFault'
+
+// recordFault is why C does not lay out t, a type that a module declares, for the scope from, as a record at place that goes to C for
+// a call.
+export function recordFault(p Project, ms ModuleState, from ForeignScope, t TypeID, place String) returns ForeignFault throws MissingFault
+	return match consumes layoutFrom(p, ms: ms, from: from, t: t, place: place) 'record'
+		fault(fault) gives fault
+		laid(_) throws MissingFault.crosses
+	end 'record'
+end 'recordFault'
 
 // isPlainRecord is whether t was declared with `type` and nothing before it.
-function isPlainRecord(p Project, ms ModuleState, t TypeID) returns bool
+export function isPlainRecord(p Project, ms ModuleState, t TypeID) returns bool
 	let origin = originOf(ms.types, reads: p.types, t: t)
 	let entry = typeEntry(ms.types, reads: p.types, t: origin)
 	return entry.kind == TypeKind.record and not entry.isTuple and not entry.isService and entry.foreignKind == ForeignKind.ordinary
@@ -617,9 +640,8 @@ end 'isPlainRecord'
 // laidOut is a value of the type t at place as C lays it out.
 function laidOut(p Project, ms ModuleState, t TypeID, place String, mutates walk CrossingWalk) returns LaidOut
 	if t == noType then return faultAt(place, kind: ForeignFaultKind.refusedType, t: t)
-	match scalarCType(p, ms: ms, from: walk.from, t: t) 'scalar'
-		some(cType) then return LaidOut.laid(CValue.scalar(cType))
-		none then break
+	if let cType = try scalarCType(p, ms: ms, from: walk.from, t: t) 'scalar'
+		return LaidOut.laid(CValue.scalar(cType))
 	end 'scalar'
 	let kind = typeKind(ms.types, reads: p.types, t: t)
 	if kind == TypeKind.intRange or kind == TypeKind.floatRange then return faultAt(place, kind: ForeignFaultKind.unnamedNumber, t: t)
@@ -627,6 +649,7 @@ function laidOut(p Project, ms ModuleState, t TypeID, place String, mutates walk
 	match foreignKindOf(p, ms: ms, t: t) 'held'
 		kept then return faultAt(place, kind: ForeignFaultKind.keptItself, t: t)
 		block then return faultAt(place, kind: ForeignFaultKind.blockItself, t: t)
+		maybeNull or
 		ordinary or
 		library or
 		pointer then break
@@ -634,10 +657,11 @@ function laidOut(p Project, ms ModuleState, t TypeID, place String, mutates walk
 	if t == libraryTypeNamed(p, ms: ms, module: libraryForeignModule, name: foreignEnderName) 'ender'
 		return faultAt(place, kind: ForeignFaultKind.enderItself, t: t)
 	end 'ender'
-	if textOf(p, ms: ms, t: t).isSome() then return faultAt(place, kind: ForeignFaultKind.textElement, t: t)
 	let given = NullableType.of(p, ms: ms, t: t)
+	var wide as bool
+	if given.isText(p, ms: ms, wide: wide) then return faultAt(place, kind: ForeignFaultKind.textElement, t: t)
 	if isForeignPointer(p, ms: ms, t: given.held) then return faultAt(place, kind: ForeignFaultKind.pointerHeld, t: t)
-	if given.nullable then return faultAt(place, kind: misplacedOption(p, ms: ms, held: given.held), t: t)
+	if given.nullable then return faultAt(place, kind: ForeignFaultKind.nullableElsewhere, t: t)
 	let origin = originOf(ms.types, reads: p.types, t: t)
 	if origin == p.builtins.arrayOrigin then return faultAt(place, kind: ForeignFaultKind.arrayField, t: t)
 	if origin == p.builtins.fixedArrayOrigin then return laidOutArray(p, ms: ms, t: t, place: place, walk: walk)
@@ -652,73 +676,63 @@ end 'faultAt'
 function laidOutArray(p Project, ms ModuleState, t TypeID, place String, mutates walk CrossingWalk) returns LaidOut
 	if not statesCount(ms.types, reads: p.types, t: t) then return faultAt(place, kind: ForeignFaultKind.fixedArrayUncounted, t: t)
 	let element = typeArgAt(ms.types, reads: p.types, t: t, index: 0)
-	var repeated as Option with CValue
+	var repeated as CValue
 	match consumes laidOut(p, ms: ms, t: element, place: elementOf(place), walk: walk) 'element'
 		fault(fault) then return LaidOut.fault(fault)
-		laid(value) then repeated = value.repeated(statedCount(ms.types, reads: p.types, t: t))
+		laid(value) then repeated = try value.repeated(statedCount(ms.types, reads: p.types, t: t)) otherwise return faultAt(place, kind: ForeignFaultKind.largeRecord, t: t)
 	end 'element'
-	return match consumes repeated 'repeated'
-		some(whole) gives LaidOut.laid(whole)
-		none gives faultAt(place, kind: ForeignFaultKind.largeRecord, t: t)
-	end 'repeated'
+	return LaidOut.laid(repeated)
 end 'laidOutArray'
 
 function laidOutRecord(p Project, ms ModuleState, t TypeID, place String, mutates walk CrossingWalk) returns LaidOut
-	var record = CRecord.new()
-	return match consumes placeFields(p, ms: ms, t: t, place: place, walk: walk, record: record) 'fault'
-		some(fault) gives LaidOut.fault(fault)
-		none gives LaidOut.laid(record.whole())
-	end 'fault'
+	let record = try placeFields(p, ms: ms, t: t, place: place, walk: walk) otherwise (failure) 'failed'
+		match consumes failure 'fault'
+			refused(fault) then return LaidOut.fault(fault)
+		end 'fault'
+	end 'failed'
+	return LaidOut.laid(record.whole())
 end 'laidOutRecord'
 
-// placeFields gives record each field of a value of the record type t at place, or is why one does not cross.
-function placeFields(p Project, ms ModuleState, t TypeID, place String, mutates walk CrossingWalk, mutates record CRecord) returns Option with ForeignFault
+function placeFields(p Project, ms ModuleState, t TypeID, place String, mutates walk CrossingWalk) returns CRecord throws FieldFailure
 	// A record that holds itself has no value, which the check refuses where it is declared.
-	if walk.within.contains(t) then return faultOf(place, kind: ForeignFaultKind.refusedType, t: t)
+	if walk.within.contains(t) then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.refusedType, ty: t, place: place.clone()))
 	let entry = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t))
-	if entry.typeParams.count() > 0 then return faultOf(place, kind: ForeignFaultKind.genericRecord, t: t)
-	if entry.dropFunc != noFunc then return faultOf(place, kind: ForeignFaultKind.endedRecord, t: t)
-	if entry.fields.isEmpty() then return faultOf(place, kind: ForeignFaultKind.refusedType if entry.refused else ForeignFaultKind.emptyRecord, t: t)
+	if entry.typeParams.count() > 0 then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.genericRecord, ty: t, place: place.clone()))
+	if entry.dropFunc != noFunc then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.endedRecord, ty: t, place: place.clone()))
+	if entry.fields.isEmpty() then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.refusedType if entry.refused else ForeignFaultKind.emptyRecord, ty: t, place: place.clone()))
 	walk.within.push(t)
+	var record = CRecord.new()
 	for i in 0 upto entry.fields.count() 'fields'
 		let field = "the field '{entry.fieldAt(i).name}' of {place}"
 		let ty = entry.fieldAt(i).ty
-		match consumes hiddenField(p, record: t, entry: entry, index: i, from: walk.from.module, field: field, place: place) 'hidden'
-			some(fault) then return Option.some(fault)
-			none then break
-		end 'hidden'
-		if ty != noType and textOf(p, ms: ms, t: ty).isSome() 'text'
-			match walk.texts.refusal() 'refusal'
-				some(kind) then return faultOf(field, kind: kind, t: ty)
-				none then break
+		try hiddenField(p, record: t, entry: entry, index: i, from: walk.from.module, field: field, place: place)
+		if ty != noType and isForeignText(p, ms: ms, t: ty) 'text'
+			try walk.texts.refusal() otherwise (kind) 'refusal'
+				throw FieldFailure.refused(ForeignFault.make(kind, ty: ty, place: field.clone()))
 			end 'refusal'
 			record.place(CValue.scalar(CType.pointer))
 			continue 'fields'
 		end 'text'
 		match consumes laidOut(p, ms: ms, t: ty, place: field, walk: walk) 'field'
-			fault(fault) then return Option.some(fault)
+			fault(fault) then throw FieldFailure.refused(fault)
 			laid(value) then record.place(value)
 		end 'field'
-		if record.isPastLimit() then return faultOf(place, kind: ForeignFaultKind.largeRecord, t: t)
+		if record.isPastLimit() then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.largeRecord, ty: t, place: place.clone()))
 	end 'fields'
 	_ = try walk.within.pop() otherwise panic("placeFields: the record just pushed")
-	return Option.none
+	return record
 end 'placeFields'
-
-function faultOf(place String, kind ForeignFaultKind, t TypeID) returns Option with ForeignFault
-	return Option.some(ForeignFault.make(kind, ty: t, place: place.clone()))
-end 'faultOf'
 
 // hiddenField is the fault of the field at index of the record at place, of the type record whose entry is given, where the module
 // from cannot name it, whose place is field: C would read, make and change what only the record's own module may. It tells of the
 // record alone where the field does not exist for the module.
-function hiddenField(p Project, record TypeID, entry TypeEntry, index Count, from diag.ModuleID, field String, place String) returns Option with ForeignFault
+function hiddenField(p Project, record TypeID, entry TypeEntry, index Count, from diag.ModuleID, field String, place String) throws FieldFailure
 	let level = entry.fieldAt(index).level
-	if not entry.hasDecl or isVisibleFrom(p, v: level, owner: entry.decl.module, from: from) then return Option.none
-	if isConcealed(p, v: level, owner: entry.decl.module, from: from) then return Option.some(ForeignFault.make(ForeignFaultKind.hiddenField, ty: record, place: place.clone()))
+	if not entry.hasDecl or isVisibleFrom(p, v: level, owner: entry.decl.module, from: from) then return
+	if isConcealed(p, v: level, owner: entry.decl.module, from: from) then throw FieldFailure.refused(ForeignFault.make(ForeignFaultKind.hiddenField, ty: record, place: place.clone()))
 	var fault = ForeignFault.make(ForeignFaultKind.hiddenField, ty: entry.fieldAt(index).ty, place: field.clone())
-	fault.hidden = Option.some(RecordField.make(record, index: index))
-	return Option.some(fault)
+	fault.hidden = FaultField.identified(RecordField.make(record, index: index))
+	throw FieldFailure.refused(fault)
 end 'hiddenField'
 
 // foreignSignature is what crosses for the parameters and for the result of f, a C function of a foreign type that checked
@@ -730,8 +744,6 @@ export function foreignSignature(p Project, ms ModuleState, f FuncID, mutates re
 	for param in entry.params 'params'
 		args.push(foreignParameter(p, ms: ms, from: from, library: entry.ownerTy, param: param).passed())
 	end 'params'
-	return match foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy) 'result'
-		some(crossing) gives ForeignSignature.make(args, result: Option.some(crossing.passed()))
-		none gives ForeignSignature.make(args, result: Option.none)
-	end 'result'
+	let crossing = try foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy) otherwise return ForeignSignature.make(args, result: CResult.voidResult)
+	return ForeignSignature.make(args, result: CResult.value(crossing.passed()))
 end 'foreignSignature'

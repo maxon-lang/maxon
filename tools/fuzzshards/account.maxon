@@ -131,9 +131,8 @@ function accountOf(consumes shard Shard, consumes ending ShardEnd, out String) r
 	let errors = readOrEmpty(errorPath(out, shard: shard.number))
 	for text in [log.clone(), errors.clone()] 'outputs'
 		for line in text.split("\n") 'lines'
-			var seed = seedOfLine(line)
-			if not seed.isSome() then seed = seedOfNotice(line)
-			if seed.isSome() then addSeed(seed.unwrap(), shard: shard, found: found)
+			let seed = try seedOfLine(line) otherwise (try seedOfNotice(line) otherwise continue 'lines')
+			addSeed(seed, shard: shard, found: found)
 		end 'lines'
 	end 'outputs'
 	var account = Account.make(shard, ending: ending, log: log, errors: errors, found: found, judged: walk.SeedSet.empty(), said: said, record: record)
@@ -161,14 +160,14 @@ function addSeed(seed Count, shard Shard, mutates found walk.SeedSet)
 	if shard.includes(seed) then found.add(seed, last: seed)
 end 'addSeed'
 
-// seedOfNotice is the seed that a notice of the scheduler lane names, none for another line.
-function seedOfNotice(line String) returns Option with Count
-	if not line.contains(noticeMark) then return Option.none
-	let rest = try line.cutPrefix(noticeStart) otherwise return Option.none
+// seedOfNotice is the seed that a notice of the scheduler lane names.
+function seedOfNotice(line String) returns Count throws Miss
+	if not line.contains(noticeMark) then throw Miss.notFound
+	let rest = try line.cutPrefix(noticeStart) otherwise throw Miss.notFound
 	let words = rest.split(" ")
-	let digits = try words.get(0) otherwise return Option.none
-	let seed = try Count.fromDigits(digits) otherwise return Option.none
-	return Option.some(seed)
+	let digits = try words.get(0) otherwise throw Miss.notFound
+	let seed = try Count.fromDigits(digits) otherwise throw Miss.notFound
+	return seed
 end 'seedOfNotice'
 
 // reportRecord says what a cut shard judged, by what it recorded.
@@ -200,13 +199,16 @@ end 'reportCounts'
 function countedSoFar(shown walk.Shown) returns walk.TallyLine
 	var counted = walk.TallyLine.empty()
 	addCounts(shown.tally, sum: counted)
-	if shown.workerTally.isSome() then addCounts(shown.workerTally.clone().unwrap(), sum: counted)
+	match shown.workerTally 'worker'
+		unheard then break
+		counted(line) then addCounts(line, sum: counted)
+	end 'worker'
 	return counted
 end 'countedSoFar'
 
 function addCounts(text String, mutates sum walk.TallyLine)
-	let line = walk.TallyLine.parsed(text)
-	if line.isSome() then sum.add(line.unwrap())
+	let line = try walk.TallyLine.parsed(text) otherwise return
+	sum.add(line)
 end 'addCounts'
 
 // Left is the seeds with no verdict of the cut shards of a run, which they left, or of those whose fuzz could not go on: the
@@ -241,9 +243,7 @@ end 'Left'
 
 // partsBefore says what the parts of a seed judged before the one in hand came to, which holds no verdict of the seed.
 function partsBefore(countedParts String) returns String
-	let line = walk.TallyLine.parsed(countedParts)
-	if not line.isSome() then return ""
-	let parts = line.unwrap()
+	let parts = try walk.TallyLine.parsed(countedParts) otherwise return ""
 	return ", {parts.number(walk.TallyField.units)} of its parts judged before, {parts.number(walk.TallyField.refused)} of them refused"
 end 'partsBefore'
 
@@ -252,9 +252,9 @@ function addMarks(shown walk.Shown, rest walk.SeedSet, mutates marks StringArray
 	for held in shown.inHand 'held'
 		if not rest.contains(held.seed) then continue 'held'
 		var mark = "{held.seed} in hand"
-		if held.part.isSome() 'part'
-			let part = held.part.clone().unwrap()
-			mark = "{mark} at part {part.number} ({part.name}){partsBefore(held.countedParts)}"
+		match held.part 'part'
+			wholeSeed then break
+			onePart(part) then mark = "{mark} at part {part.number} ({part.name}){partsBefore(held.countedParts)}"
 		end 'part'
 		marks.push(mark)
 	end 'held'

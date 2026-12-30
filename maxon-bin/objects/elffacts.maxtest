@@ -239,10 +239,7 @@ end 'isCutEntry'
 
 function contentsOf(model ObjectFile, at Count) returns target.FileSpan
 	let section = try model.sections.get(at) otherwise panic("elf facts: no section {at}")
-	return match section.contents 'contents'
-		some(span) gives span.clone()
-		none gives panic("elf facts: a section of call frames without bytes")
-	end 'contents'
+	return try section.contents.span() otherwise panic("elf facts: a section of call frames without bytes")
 end 'contentsOf'
 
 // cutEntriesOf are the entries of the model in the order of the sections that they were cut from and of their places there.
@@ -252,7 +249,7 @@ function cutEntriesOf(model ObjectFile) returns CutEntries
 	for i in 0 upto model.sections.count() 'sections'
 		let section = model.sections.get(i)
 		if isCutEntry(section.kind) then cuts.push(i)
-		if section.name == elfCallFrames and section.kind == SectionKind.discarded and section.contents.isSome() then holders.push(i)
+		if section.name == elfCallFrames and section.kind == SectionKind.discarded and section.contents.holdsBytes() then holders.push(i)
 	end 'sections'
 	var entries = CutEntries.create(0)
 	for cut in cuts 'cuts'
@@ -293,14 +290,14 @@ function augmentationOf(file ByteArray, span target.FileSpan) returns String
 end 'augmentationOf'
 
 // sharedPlaceOf is where in its section the CIE stands that an FDE points back at, by a local symbol at the CIE's start.
-function sharedPlaceOf(model ObjectFile, behind Relocation, entries CutEntries) returns Option with Count
-	let symbol = try model.symbols.get(behind.symbol as Count) otherwise return Option.none
+function sharedPlaceOf(model ObjectFile, behind Relocation, entries CutEntries) returns Count throws Miss
+	let symbol = try model.symbols.get(behind.symbol as Count) otherwise throw Miss.notFound
 	let said = bindingText(model, binding: symbol.binding)
 	for entry in entries 'entries'
-		let section = try model.sections.get(entry.section) otherwise return Option.none
-		if section.kind == SectionKind.frameShared and said == "local s{table.successor(entry.section)}+0" then return Option.some(entry.at)
+		let section = try model.sections.get(entry.section) otherwise throw Miss.notFound
+		if section.kind == SectionKind.frameShared and said == "local s{table.successor(entry.section)}+0" then return entry.at
 	end 'entries'
-	return Option.none
+	throw Miss.notFound
 end 'sharedPlaceOf'
 
 // pushCutLines puts the entries that were cut from a section back into it: their relocations by their places there, and
@@ -319,9 +316,11 @@ function pushCutLines(mutates lines ast.StringList, file ByteArray, model Object
 			own = try own - 1 otherwise panic("elf facts: an FDE without a relocation")
 			let behind = try section.relocations.get(own) otherwise panic("elf facts: an FDE without its last relocation")
 			try Expect.equal("{behind.at} {relocationKindText(behind.kind)} {behind.addend}{routeText(behind.route)}", expected: "{frameKindAt} behind32 0 itself")
-			let found = sharedPlaceOf(model, behind: behind, entries: entries)
-			try Expect.equal(found.isSome(), expected: true)
-			cie = found.unwrap()
+			if let found = try sharedPlaceOf(model, behind: behind, entries: entries) 'found'
+				cie = found
+			end 'found' else 'unfound'
+				try Expect.fail("an FDE that points back at no CIE")
+			end 'unfound'
 		end 'behind'
 		for i in 0 upto own 'relocations'
 			let relocation = try section.relocations.get(i) otherwise panic("elf facts: no such relocation")

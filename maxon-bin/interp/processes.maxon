@@ -46,7 +46,7 @@ function haltAtOtherProcessWait(mutates vm Vm) returns bool
 	var t = vm.live.nextAt(0)
 	while t != 0 'threads'
 		if vm.threadAt(t).parked and waitOutside(vm, t: t) 'outside'
-			_ = unmodelled(vm, why: HaltReason.crossProcessWait, row: ir.rtText(vm.threadAt(t).parkRow), reached: Option.none)
+			_ = unmodelled(vm, why: HaltReason.crossProcessWait, row: ir.rtText(vm.threadAt(t).parkRow), reached: Reaching.rowAlone)
 			return true
 		end 'outside'
 		t = vm.live.nextAt(t)
@@ -68,7 +68,7 @@ function entryOsProcessOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	let pid = argNum(vm, f: f, x: x, i: 0)
 	let start = argNum(vm, f: f, x: x, i: 1)
 	let check = argNum(vm, f: f, x: x, i: 2)
-	if pid != vm.pid then throw unmodelled(vm, why: HaltReason.hostProcesses, row: "rt.os.processOpen", reached: Option.some("the process {pid}"))
+	if pid != vm.pid then throw unmodelled(vm, why: HaltReason.hostProcesses, row: "rt.os.processOpen", reached: Reaching.naming("the process {pid}"))
 	if check != 0 and start != processStart(vm) 'other'
 		giveNum(vm, x: x, n: processNotFoundWord)
 		return
@@ -80,29 +80,32 @@ end 'entryOsProcessOpen'
 // entryOsProcessClose retires an open process's descriptor; a word that names none is left as it is.
 function entryOsProcessClose(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let word = countArg(vm, f: f, x: x, i: 0)
-	if vm.descriptors.find(word, kind: DescriptorKind.process).isSome() then vm.descriptors.retire(word)
+	if vm.descriptors.names(word, kind: DescriptorKind.process) then vm.descriptors.retire(word)
 end 'entryOsProcessClose'
 
-// openProcess is the row of the process that argument 0 of the call names, or none, in which case the call is answered with
-// absent, the word its row gives for a process that is not open.
-function openProcess(mutates vm Vm, f ir.IrFunction, x ir.Instr, absent ir.Word) returns Option with Count
-	let found = vm.descriptors.find(countArg(vm, f: f, x: x, i: 0), kind: DescriptorKind.process)
-	if not found.isSome() then giveNum(vm, x: x, n: absent)
-	return found
+// openProcess is the row of the process that argument 0 of the call names. A call that names none is answered with absent, the
+// word its row gives for a process that is not open.
+function openProcess(mutates vm Vm, f ir.IrFunction, x ir.Instr, absent ir.Word) returns Count throws Miss
+	let row = try vm.descriptors.find(countArg(vm, f: f, x: x, i: 0), kind: DescriptorKind.process) otherwise 'absent'
+		giveNum(vm, x: x, n: absent)
+		throw Miss.notFound
+	end 'absent'
+	return row
 end 'openProcess'
 
 function entryOsProcessIdentityPid(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = openProcess(vm, f: f, x: x, absent: processNotFoundWord)
-	if found.isSome() then giveCount(vm, x: x, n: found.unwrap())
+	let row = try openProcess(vm, f: f, x: x, absent: processNotFoundWord) otherwise return
+	giveCount(vm, x: x, n: row)
 end 'entryOsProcessIdentityPid'
 
 function entryOsProcessIdentityStart(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	if openProcess(vm, f: f, x: x, absent: processNotFoundWord).isSome() then giveNum(vm, x: x, n: processStart(vm))
+	_ = try openProcess(vm, f: f, x: x, absent: processNotFoundWord) otherwise return
+	giveNum(vm, x: x, n: processStart(vm))
 end 'entryOsProcessIdentityStart'
 
 // entryOsProcessSignalOpen sends the machine's process a signal by its host number, which is the program interrupting itself.
 function entryOsProcessSignalOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	if not openProcess(vm, f: f, x: x, absent: signalNotFound).isSome() then return
+	_ = try openProcess(vm, f: f, x: x, absent: signalNotFound) otherwise return
 	let number = countArg(vm, f: f, x: x, i: 1)
 	var answer = signalDelivered
 	if vm.machine.files.windowsMachine() 'windows'
@@ -125,9 +128,7 @@ end 'killedSelf'
 // handler's word is taken by the hub's thread), and any other has its default action.
 function signalledSelf(mutates vm Vm, number Count) returns ir.Word throws Halt
 	if number == 0 then return signalDelivered
-	let found = target.signalNumbered(number, linuxSystem: vm.machine.files.linuxMachine())
-	if not found.isSome() then return signalFailed
-	let signal = found.unwrap()
+	let signal = try target.signalNumbered(number, linuxSystem: vm.machine.files.linuxMachine()) otherwise return signalFailed
 	if vm.watches.watching(number) 'watched'
 		vm.watches.send(number)
 		return signalDelivered
@@ -136,7 +137,7 @@ function signalledSelf(mutates vm Vm, number Count) returns ir.Word throws Halt
 		ignored then return signalDelivered
 		ends then throw endedBySignal(vm, signal: number)
 		stops or
-		runtimes then throw unmodelled(vm, why: HaltReason.signal, row: "rt.os.processSignalOpen", reached: Option.some(signal.name.clone()))
+		runtimes then throw unmodelled(vm, why: HaltReason.signal, row: "rt.os.processSignalOpen", reached: Reaching.naming(signal.name.clone()))
 	end 'action'
 	panic("interp: a default action of a signal that no arm handles")
 end 'signalledSelf'

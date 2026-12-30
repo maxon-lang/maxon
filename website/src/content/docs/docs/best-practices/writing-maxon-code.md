@@ -49,7 +49,7 @@ a >> 4                         a shr 4
 if (x > 0) { ... }             if x > 0 'label' ... end 'label'
 } else {                       end 'label' else 'label2'
 "hello " + name                "hello {name}"
-null / nil / None              (does not exist: use try...otherwise, or `Option with T`)
+null / nil / None              `try … otherwise` for a miss, a named union for stored absence
 a / b   (b may be zero)        try a / b otherwise ...   (`/` and `mod` throw ArithmeticError.divisionByZero)
 xs[i]                          xs.get(i)   (there is no subscript: `a[i]` is a syntax error)
 ;                              (no semicolons: newline-delimited; a line break inside brackets is whitespace)
@@ -1245,8 +1245,15 @@ end 'main'
 ```
 
 `Set with T` has `create()`, `insert`, `contains`, `remove` and `count()`. A `SlotMap` hands out a key for each value it
-stores; a `Cell with T` holds one value that is filled and taken. `Option with T` (`some`, `none`, `isSome()`,
-`holds()`, `unwrap()`) is in the library, for a value that may be missing.
+stores. A `Cell with T` holds one value that is filled and taken.
+
+### Missing values
+
+A lookup that can miss throws a named error. Use `try scores.get(name) otherwise 0` for a default score,
+or `scores.contains(name)` if you only need to know whether the name is present.
+
+When a field can be empty, declare a union beside its owner and name the states. A ticket's `assignment`
+can hold an `Assignment` with cases `unassigned` and `assigned(owner String)`.
 
 ### Prefer iterators over indexed access
 

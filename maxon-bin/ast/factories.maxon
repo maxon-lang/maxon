@@ -6,8 +6,8 @@ export let cloneMethod = "clone"
 
 // isCopyCall is whether a call is `x.clone()`, which copies a value and runs no code of the program.
 export function isCopyCall(tree Tree, call NodeID) returns bool
-	let callee = memberCallee(tree, call: call)
-	return callee.isSome() and memberExprName(tree, id: callee.unwrap()) == cloneMethod and tree.listLen(callExprArgsRef(tree, id: call)) == 0
+	let callee = try memberCallee(tree, call: call) otherwise return false
+	return memberExprName(tree, id: callee) == cloneMethod and tree.listLen(callExprArgsRef(tree, id: call)) == 0
 end 'isCopyCall'
 
 // writesCode is whether the text of the expression e holds what runs code as e is evaluated: a call but a copy's, a start or a
@@ -23,22 +23,21 @@ export function writesCode(tree Tree, e NodeID) returns bool
 	return false
 end 'writesCode'
 
-// returnedLiteral is the record literal that body, a function's, is one `return` of, or none: the shape of a literal
-// factory's, by which every reader of one finds it. A body left out reads as none, which has no statement. A function
-// with `requires` clauses is none: its calls prove them, which a value built in place of a call would not.
-export function returnedLiteral(tree Tree, body FuncBody) returns Option with NodeID
-	return literalReturned(tree, statements: body.statements, clauses: body.clauses)
+// A call proves the function's requires clauses. A literal built in its place would not.
+export function returnedLiteral(tree Tree, body FuncBody) returns NodeID throws Miss
+	var literal as NodeID
+	if not returnsLiteral(tree, statements: body.statements, clauses: body.clauses, value: literal) then throw Miss.notFound
+	return literal
 end 'returnedLiteral'
 
-// literalReturned is returnedLiteral of the lists of a declaration as its parse gives them.
-function literalReturned(tree Tree, statements diag.U32, clauses diag.U32) returns Option with NodeID
-	if clauses != 0 or statements == 0 or tree.listLen(statements) != 1 then return Option.none
+function returnsLiteral(tree Tree, statements diag.U32, clauses diag.U32, sets value NodeID) returns bool
+	value = 0 as NodeID
+	if clauses != 0 or statements == 0 or tree.listLen(statements) != 1 then return false
 	let s = tree.listAt(statements, index: 0) as NodeID
-	if tree.kindOf(s) != NodeKind.returnStmt then return Option.none
-	let value = returnStmtValue(tree, id: s)
-	if value == 0 or tree.kindOf(value) != NodeKind.structLitExpr then return Option.none
-	return Option.some(value)
-end 'literalReturned'
+	if tree.kindOf(s) != NodeKind.returnStmt then return false
+	value = returnStmtValue(tree, id: s)
+	return value != 0 and tree.kindOf(value) == NodeKind.structLitExpr
+end 'returnsLiteral'
 
 // hasFactorySignature is whether a function has the signature of a literal factory: a static function that the program declares, of
 // a type that is not generic, that is not generic and throws nothing.
@@ -51,18 +50,14 @@ end 'hasFactorySignature'
 // isFactoryBody is whether body, a function's, in tree, is a literal factory's: one `return` of a record literal whose fields run
 // no code, so they are its parameters and constants.
 export function isFactoryBody(tree Tree, body FuncBody) returns bool
-	return match returnedLiteral(tree, body: body) 'literal'
-		some(literal) gives not writesCode(tree, e: literal)
-		none gives false
-	end 'literal'
+	let literal = try returnedLiteral(tree, body: body) otherwise return false
+	return not writesCode(tree, e: literal)
 end 'isFactoryBody'
 
 // isLiteralFactory is whether a function is a literal factory, by its signature (hasFactorySignature) and its body
 // (isFactoryBody), as a stage that is lent its module's tree asks.
 export function isLiteralFactory(p Project, ms ModuleState, fn FuncID) returns bool
 	if not hasFactorySignature(p, ms: ms, fn: fn) then return false
-	return match shownFactory(p, ms: ms, f: fn) 'shape'
-		some(body) gives isFactoryBody(treeOf(p, ms: ms, module: body.module), body: body)
-		none gives false
-	end 'shape'
+	let (module, literal) = try shownFactory(p, ms: ms, f: fn) otherwise return false
+	return not writesCode(treeOf(p, ms: ms, module: module), e: literal)
 end 'isLiteralFactory'

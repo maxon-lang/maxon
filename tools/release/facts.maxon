@@ -92,29 +92,33 @@ let versionSuffixBytes = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr
 type ReleaseVersion
 	var number as String
 
-	// parse reads a version with or without the mark that its tag has; none for a word that is none.
-	static function parse(word String) returns Option with ReleaseVersion
+	static function parse(word String) returns ReleaseVersion throws Miss
 		let number = try word.cutPrefix(tagMark) otherwise word
 		let pieces = number.split(versionSuffixMark)
-		if pieces.count() > 2 then return Option.none
+		if pieces.count() > 2 then throw Miss.notFound
 		if pieces.count() == 2 'suffixed'
 			let suffix = pieces.get(1)
-			if not isMadeOf(suffix, bytes: versionSuffixBytes) then return Option.none
+			if not isMadeOf(suffix, bytes: versionSuffixBytes) then throw Miss.notFound
 		end 'suffixed'
 		let core = try pieces.get(0) otherwise panic("ReleaseVersion.parse: a split gives a piece")
 		let parts = core.split(".")
-		if parts.count() != versionPartCount then return Option.none
+		if parts.count() != versionPartCount then throw Miss.notFound
 		for part in parts 'parts'
-			if not isMadeOf(part, bytes: decimalDigits) then return Option.none
+			if not isMadeOf(part, bytes: decimalDigits) then throw Miss.notFound
 		end 'parts'
-		return Option.some(Self{number: number.clone()})
+		return Self{number: number.clone()}
 	end 'parse'
 
-	// ofTag reads a release's tag, which has the mark; none for a word that is none.
-	static function ofTag(word String) returns Option with ReleaseVersion
-		if not word.startsWith(tagMark) then return Option.none
-		return ReleaseVersion.parse(word)
-	end 'ofTag'
+	static function isTag(word String) returns bool
+		return word.startsWith(tagMark) and ReleaseVersion.isVersion(word)
+	end 'isTag'
+
+	static function isVersion(word String) returns bool
+		if let version = try ReleaseVersion.parse(word) 'parsed'
+			return true
+		end 'parsed'
+		return false
+	end 'isVersion'
 
 	function tag() returns String
 		return "{tagMark}{self.number}"

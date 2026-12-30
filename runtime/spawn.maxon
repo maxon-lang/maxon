@@ -791,7 +791,10 @@
 	// prepareRun fills what a start leaves in the run's wait that awaitChild serves: the caps of the two streams, the input's bytes and
 	// whether the tree is ended at the child's exit. The wait is new: its run is a zeroed box.
 	function prepareRun(wait Count, request Count)
-		if (wordAt(request, offset: requestFlagsOffset) and spawnFlagEndsTreeAtExit) != 0 then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftArmed)
+		if (wordAt(request, offset: requestFlagsOffset) and spawnFlagEndsTreeAtExit) != 0 'atExit'
+			__Raw.storeWord(wait, offset: waitExitAskedOffset, value: leftArmed)
+			__Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftArmed)
+		end 'atExit'
 		__Raw.storeWord(fieldAt(wait, offset: waitOutputOffset), offset: streamLimitOffset, value: wordAt(request, offset: requestOutputLimitOffset))
 		__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: streamLimitOffset, value: wordAt(request, offset: requestErrorLimitOffset))
 		__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: inputTextOffset, value: wordAt(request, offset: requestInputOffset))
@@ -1184,7 +1187,8 @@
 		__Raw.storeWord(route, offset: routeProgramLengthOffset, value: programLength)
 		copyBytes(__Raw.stringBytes(program), target: fieldAt(route, offset: routeBytesOffset), count: programLength)
 		copyBytes(collectionData(argv), target: fieldAt(route, offset: __Raw.wrappingAdd(routeBytesOffset, right: programLength)), count: length)
-		// As in Go's Process.pidSignal, hold the resource through its use. RunEnd can still be using the old route.
+		// The old route is freed under the end's claim, which an end that runs it holds. Go holds a process's handle through a use of it
+		// by a count, whose closer never waits (Process.handleTransientAcquire); this one waits for the end.
 		let state = endClaim(wait)
 		if state == endClosed 'closed'
 			freeUncounted(route)
@@ -1196,6 +1200,26 @@
 		end 'replace'
 		childDrop(child)
 	end 'subprocessLauncherRoute'
+
+	// subprocessDirectRoute takes a child's launcher route away, so that the child is reached by its own process alone, and the end at
+	// the child's exit is asked again as the run's start asked it (transportUnawaited). The route is freed under the end's claim, as
+	// subprocessLauncherRoute frees one that it replaces. What an end through the route came to goes with it, so that a later end is
+	// judged by the child's own tree; an incomplete end keeps it, by which a wait words its answer (endLeft). A word that names no
+	// live child is skipped.
+	function subprocessDirectRoute(handle Count)
+		let child = childHold(handle)
+		if child == 0 then return
+		let wait = waitOf(wordAt(child, offset: childRunOffset))
+		let state = endClaim(wait)
+		if state != endClosed 'open'
+			freeRoute(wait)
+			__Raw.storeWord(wait, offset: waitRouteOffset, value: noRoute)
+			if state != endIncomplete then __Raw.storeWord(wait, offset: waitRouteEndOffset, value: routeDone)
+			transportUnawaited(wait)
+			endGiven(wait, state: state)
+		end 'open'
+		childDrop(child)
+	end 'subprocessDirectRoute'
 
 	// The words that an end of a tree answers where it was not complete (treeNotEnded): -3 where a process was seen to run on, -4
 	// where the system refused a signal of the end, and -1 where nothing says whether a process of the tree still runs.

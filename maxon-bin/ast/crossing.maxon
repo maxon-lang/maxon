@@ -97,7 +97,7 @@ function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borr
 		sawCycle = true
 		return false
 	end 'cycle'
-	let made = substitutedParts(tt, reads: reads, t: t)
+	let made = try PartSource.substituted(substitutedParts(tt, reads: reads, t: t)) otherwise PartSource.declared
 	var group = 0 as Count
 	var index = 0 as Count
 	var part as TypeID
@@ -107,11 +107,9 @@ function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borr
 	return false
 end 'nominalHoldsBorrow'
 
-// substitutedParts are the types that nextPart walks of an instance with arguments of its own, at those arguments, and none
-// for any other type, whose parts a walk reads in place. An instance's are all made before its walk starts, since types are
-// numbered in the order they are made.
-function substitutedParts(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with TypeIDList
-	if partsAsDeclared(tt, reads: reads, t: t) then return Option.none
+// Make every substituted part before the walk starts. Types are numbered in the order they are made.
+function substitutedParts(mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeIDList throws Miss
+	if partsAsDeclared(tt, reads: reads, t: t) then throw Miss.notFound
 	var out = TypeIDList.create(0)
 	let orig = originOf(tt, reads: reads, t: t)
 	for fi in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
@@ -122,17 +120,22 @@ function substitutedParts(mutates tt TypeSlot, reads TypeTable, t TypeID) return
 			out.push(payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi))
 		end 'payload'
 	end 'cases'
-	return Option.some(out)
+	return out
 end 'substitutedParts'
+
+union PartSource
+	substituted(parts TypeIDList)
+	declared
+end 'PartSource'
 
 // nextPart gives in part the next type that a walk of the parts of the record or the union t goes over, and is whether there
 // was one: the types of the fields, a tuple's elements among them, and then of each case's payloads. made holds them where
 // they had to be made (substitutedParts, followedParts), and index counts through it. Else they are the ones the declaration
 // writes, which group and index count through: group 0 the fields and group c + 1 the payload of case c.
-function nextPart(tt TypeSlot, reads TypeTable, t TypeID, made Option with TypeIDList, mutates group Count, mutates index Count, sets part TypeID) returns bool
+function nextPart(tt TypeSlot, reads TypeTable, t TypeID, made PartSource, mutates group Count, mutates index Count, sets part TypeID) returns bool
 	return match made 'parts'
-		some(list) gives nextListed(list, index: index, part: part)
-		none gives nextDeclared(tt, reads: reads, orig: originOf(tt, reads: reads, t: t), group: group, index: index, part: part)
+		substituted(list) gives nextListed(list, index: index, part: part)
+		declared gives nextDeclared(tt, reads: reads, orig: originOf(tt, reads: reads, t: t), group: group, index: index, part: part)
 	end 'parts'
 end 'nextPart'
 
@@ -171,14 +174,14 @@ end 'declaredInGroup'
 // (TypeEntry.nestsByPromise) that is so of the first instance alone. Any other adds only what its type arguments do, where the
 // type holds or gives a value of them, since all else its parts reach is what those of the first do: so the walk ends, with the
 // answer it would have.
-function followedParts(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with TypeIDList
+function followedParts(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns TypeIDList throws Miss
 	let origin = originOf(tt, reads: reads, t: t)
-	if not typeEntry(tt, reads: reads, t: origin).nestsByPromise or visiting.follows(origin) then return substitutedParts(tt, reads: reads, t: t)
+	if not typeEntry(tt, reads: reads, t: origin).nestsByPromise or visiting.follows(origin) then return try substitutedParts(tt, reads: reads, t: t)
 	var given = TypeIDList.create(0)
 	for (i, param) in typeEntry(tt, reads: reads, t: origin).typeParams.enumerated() 'params'
 		if typeEntry(tt, reads: reads, t: origin).nestingGives.contains(param) then given.push(typeArgAt(tt, reads: reads, t: t, index: i as Count))
 	end 'params'
-	return Option.some(given)
+	return given
 end 'followedParts'
 
 // ownsLendable is whether a value of the type t owns storage that a borrow of it could point into, beside what it borrows.
@@ -223,7 +226,7 @@ function holdsOrigin(mutates tt TypeSlot, reads TypeTable, t TypeID, origin Type
 	if originOf(tt, reads: reads, t: t) == origin then return true
 	let k = typeKind(tt, reads: reads, t: t)
 	if k != TypeKind.record and k != TypeKind.unionTy then return false
-	let made = substitutedParts(tt, reads: reads, t: t)
+	let made = try PartSource.substituted(substitutedParts(tt, reads: reads, t: t)) otherwise PartSource.declared
 	var group = 0 as Count
 	var index = 0 as Count
 	var part as TypeID
@@ -252,7 +255,7 @@ type LendingWalk
 	function meetsLending(mutates self, mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 		let at = met.count()
 		met.push(t)
-		let made = substitutedParts(tt, reads: reads, t: t)
+		let made = try PartSource.substituted(substitutedParts(tt, reads: reads, t: t)) otherwise PartSource.declared
 		var group = 0 as Count
 		var index = 0 as Count
 		var part as TypeID
@@ -357,45 +360,61 @@ function mayHoldFunction(mutates tt TypeSlot, reads TypeTable, t TypeID) returns
 	return holdsKind(tt, reads: reads, t: t, held: Held.function)
 end 'mayHoldFunction'
 
+enum EscapeRoute
+	result
+	argument
+	capture
+	contained
+end 'EscapeRoute'
+
+function escapeRoute(mutates tt TypeSlot, reads TypeTable, t TypeID) returns EscapeRoute
+	if mayHoldFunction(tt, reads: reads, t: funcResult(tt, reads: reads, t: t)) then return EscapeRoute.result
+	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+		if isByAddress(funcParamConv(tt, reads: reads, t: t, index: i)) and mayHoldFunction(tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i)) then return EscapeRoute.argument
+	end 'params'
+	if funcMutatesCaptures(tt, reads: reads, t: t) then return EscapeRoute.capture
+	return EscapeRoute.contained
+end 'escapeRoute'
+
+export function hasWayOut(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return escapeRoute(tt, reads: reads, t: t) != EscapeRoute.contained
+end 'hasWayOut'
+
 // wayOut is where the code of a value of the function type t may leave what it is lent so that it outlives the call, as a refusal says
-// it, or none where nothing that the type names can hold a function value (mayHoldFunction). A function type has no error. Code over a
+// it. A function type has no error. Code over a
 // type parameter can keep it out of the type's sight, as in an interface value that it sends to a service, so a closure of such code
 // is judged where its instance is made (ir.requireLentEnds).
-export function wayOut(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
-	if mayHoldFunction(tt, reads: reads, t: funcResult(tt, reads: reads, t: t)) then return Option.some("whose result can hold it")
-	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
-		if isByAddress(funcParamConv(tt, reads: reads, t: t, index: i)) and mayHoldFunction(tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i)) then return Option.some("which may leave it in an argument that it changes")
-	end 'params'
-	return Option.some("which may keep it in what it captured") if funcMutatesCaptures(tt, reads: reads, t: t) else Option.none
+export function wayOut(mutates tt TypeSlot, reads TypeTable, t TypeID) returns String throws Miss
+	return match escapeRoute(tt, reads: reads, t: t) 'route'
+		result gives "whose result can hold it"
+		argument gives "which may leave it in an argument that it changes"
+		capture gives "which may keep it in what it captured"
+		contained throws Miss.notFound
+	end 'route'
 end 'wayOut'
 
-// heldServiceState is the state of a service that a value of the type t is or holds, by the parts holdsReply looks through, or
-// none where it holds none.
-function heldServiceState(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with TypeID
-	let way = wayToHeld(tt, reads: reads, t: t, held: Held.state)
-	if not way.isSome() then return Option.none
-	let parts = way.unwrap()
-	return Option.some(t if parts.isEmpty() else parts.get(0))
+function heldServiceState(mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeID throws Miss
+	let parts = try wayToHeld(tt, reads: reads, t: t, held: Held.state)
+	return t if parts.isEmpty() else parts.get(0)
 end 'heldServiceState'
 
 // wayToHeld is the types of the parts that lead from a value of the type t, which has parts, to what held looks for, the last part
-// first and none where t is what it looks for, or no way where the value holds none.
-function wayToHeld(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held) returns Option with TypeIDList
-	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return Option.none
+// first. The path is empty when t itself matches. A miss means no part matches.
+function wayToHeld(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held) returns TypeIDList throws Miss
+	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then throw Miss.notFound
 	var visiting = TypesWalked.new()
 	var way = TypeIDList.create(0)
-	if not holdsKindWithin(tt, reads: reads, t: t, held: held, visiting: visiting, way: way) then return Option.none
-	return Option.some(way)
+	if not holdsKindWithin(tt, reads: reads, t: t, held: held, visiting: visiting, way: way) then throw Miss.notFound
+	return way
 end 'wayToHeld'
 
-// heldStateRefusal is the refusal of the field index of the state of a service, at state's type arguments, or none: a service
+// heldStateRefusal is the refusal of the field index of the state of a service, at state's type arguments: a service
 // runs on the one state that its factory returned, so no state holds one, its own service's among them.
-export function heldStateRefusal(mutates tt TypeSlot, reads TypeTable, state TypeID, index Count) returns Option with CrossingRefusal
+export function heldStateRefusal(mutates tt TypeSlot, reads TypeTable, state TypeID, index Count) throws CrossingDenied
 	let fieldTy = fieldType(tt, reads: reads, owner: state, index: index)
-	let held = heldServiceState(tt, reads: reads, t: fieldTy)
-	if not held.isSome() then return Option.none
+	let held = try heldServiceState(tt, reads: reads, t: fieldTy) otherwise return
 	let field = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: state)).fieldAt(index).name.clone()
-	return Option.some(CrossingRefusal.make(diag.errServiceFactoryCalled, message: "the state of '{typeName(tt, reads: reads, t: state)}' holds a state of the service '{typeName(tt, reads: reads, t: held.unwrap())}' in '{field}': a service runs on the one state that its factory returned, which holds no other; keep what the field needs in a 'type', or the service's handle"))
+	throw CrossingDenied.refused(CrossingRefusal.make(diag.errServiceFactoryCalled, message: "the state of '{typeName(tt, reads: reads, t: state)}' holds a state of the service '{typeName(tt, reads: reads, t: held)}' in '{field}': a service runs on the one state that its factory returned, which holds no other; keep what the field needs in a 'type', or the service's handle"))
 end 'heldStateRefusal'
 
 // Held is what holdsKindWithin looks for: a Reply, the owner of a service, the state of one, a view, a promise, what
@@ -493,7 +512,7 @@ function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held,
 end 'argsHoldKind'
 
 function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked, mutates way TypeIDList) returns bool
-	let made = followedParts(tt, reads: reads, t: t, visiting: visiting)
+	let made = try PartSource.substituted(followedParts(tt, reads: reads, t: t, visiting: visiting)) otherwise PartSource.declared
 	var group = 0 as Count
 	var index = 0 as Count
 	var part as TypeID
@@ -506,103 +525,107 @@ function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held
 	return false
 end 'partsHoldKind'
 
-// threadBound is why a value of the type t is bound to the green thread that made it, or none when it is not: it is or holds a
+export union CrossingProblem implements Error
+	refused(reason String)
+
+	export function message() returns String
+		return match self 'problem'
+			refused(reason) gives reason.clone()
+		end 'problem'
+	end 'message'
+end 'CrossingProblem'
+
+// threadBound is why a value of the type t is bound to the green thread that made it: it is or holds a
 // record the library marks (TypeEntry.threadBound, libraryThreadBound), through the parts holdsReply looks through, or borrows one,
 // as a cursor and a view do. Such a value
 // is refused wherever it would reach another green thread, where any other OS handle is refused only at a send: an argument of
 // an async call, whose coroutine is a green thread of its own, and a capture of a closure, which a coroutine or the iterations
 // of a parallel loop may call. A record whose fields differ by target is bound only on the targets where it holds one.
-function threadBound(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
-	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return Option.none
+function threadBound(mutates tt TypeSlot, reads TypeTable, t TypeID) throws CrossingProblem
+	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return
 	var visiting = TypesWalked.new()
-	return threadBoundWithin(tt, reads: reads, t: t, visiting: visiting)
+	try threadBoundWithin(tt, reads: reads, t: t, visiting: visiting)
 end 'threadBound'
 
-function threadBoundWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
-	if t == noType or not visiting.enters(t) then return Option.none
-	return match typeKind(tt, reads: reads, t: t) 'k'
-		record gives recordThreadBound(tt, reads: reads, t: t, visiting: visiting)
-		unionTy gives partsThreadBound(tt, reads: reads, t: t, visiting: visiting)
-		builtinArray gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
-		builtinGroups gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
-		builtinFrozen gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
-		builtinPromise gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+function threadBoundWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) throws CrossingProblem
+	if t == noType or not visiting.enters(t) then return
+	match typeKind(tt, reads: reads, t: t) 'k'
+		record then try recordThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		unionTy then try partsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		builtinArray then try argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		builtinGroups then try argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		builtinFrozen then try argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		builtinPromise then try argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
 		// What a borrow reaches is read where the borrow goes.
-		builtinCursor gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
-		builtinView gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
-		builtinReply gives Option.none
-		builtinOwner gives Option.none
-		builtinService gives Option.none
-		builtinSlotKey gives Option.none
-		builtinLogSink gives Option.none
-		builtinVector128 gives Option.none
-		builtinVector256 gives Option.none
-		typeParam gives Option.none
-		invalid gives Option.none
-		primBool gives Option.none
-		primString gives Option.none
-		primCharacter gives Option.none
-		primCString gives Option.none
-		primVoid gives Option.none
-		primNever gives Option.none
-		intRange gives Option.none
-		constInt gives Option.none
-		floatRange gives Option.none
-		constFloat gives Option.none
-		enumTy gives Option.none
-		interfaceTy gives Option.none
-		funcTy gives Option.none
+		builtinCursor then try argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		builtinView then try argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		builtinReply then return
+		builtinOwner then return
+		builtinService then return
+		builtinSlotKey then return
+		builtinLogSink then return
+		builtinVector128 then return
+		builtinVector256 then return
+		typeParam then return
+		invalid then return
+		primBool then return
+		primString then return
+		primCharacter then return
+		primCString then return
+		primVoid then return
+		primNever then return
+		intRange then return
+		constInt then return
+		floatRange then return
+		constFloat then return
+		enumTy then return
+		interfaceTy then return
+		funcTy then return
 	end 'k'
 end 'threadBoundWithin'
 
 // recordThreadBound is why a record is bound: it is a marked one, whose tie is the library's words, or else one of its parts is.
-function recordThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
+function recordThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) throws CrossingProblem
 	let origin = originOf(tt, reads: reads, t: t)
 	if typeEntry(tt, reads: reads, t: origin).threadBound 'bound'
-		match consumes libraryThreadBound(typeEntry(tt, reads: reads, t: origin).name.clone()) 'tie'
-			some(tie) then return Option.some("its graph reaches '{typeName(tt, reads: reads, t: t)}', {tie}")
-			none then panic("ast: a record marked bound to its green thread has no tie in the table")
-		end 'tie'
+		let tie = try libraryThreadBound(typeEntry(tt, reads: reads, t: origin).name.clone()) otherwise panic("ast: a record marked bound to its green thread has no tie in the table")
+		throw CrossingProblem.refused("its graph reaches '{typeName(tt, reads: reads, t: t)}', {tie}")
 	end 'bound'
-	return partsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+	try partsThreadBound(tt, reads: reads, t: t, visiting: visiting)
 end 'recordThreadBound'
 
-function partsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
-	let made = followedParts(tt, reads: reads, t: t, visiting: visiting)
+function partsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) throws CrossingProblem
+	let made = try PartSource.substituted(followedParts(tt, reads: reads, t: t, visiting: visiting)) otherwise PartSource.declared
 	var group = 0 as Count
 	var index = 0 as Count
 	var part as TypeID
 	while nextPart(tt, reads: reads, t: t, made: made, group: group, index: index, part: part) 'parts'
-		let why = threadBoundWithin(tt, reads: reads, t: part, visiting: visiting)
-		if why.isSome() then return why
+		try threadBoundWithin(tt, reads: reads, t: part, visiting: visiting)
 	end 'parts'
-	return Option.none
 end 'partsThreadBound'
 
-function argsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
+function argsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) throws CrossingProblem
 	for i in 0 upto typeArgCount(tt, reads: reads, t: t) 'each'
-		let why = threadBoundWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), visiting: visiting)
-		if why.isSome() then return why
+		try threadBoundWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), visiting: visiting)
 	end 'each'
-	return Option.none
 end 'argsThreadBound'
 
-// unsendable is why a value of type t cannot cross to another green thread, or none when it can. A scalar, a String, an enum,
+// unsendable is why a value of type t cannot cross to another green thread. A scalar, a String, an enum,
 // a value that owns its parts and holds only parts that cross, a frozen value of one, a handle and a function value cross.
 // A function value crosses as a frozen value does: its closure owns what it captured and only reads it, or has one
 // owner where it changes it, its count is stepped atomically, and a closure that borrows never escapes (E3925) nor owns what
 // holds a promise (E3141). A borrow ends with a frame of the sender; a promise belongs to the strand that started its coroutine.
 // A value at an interface type crosses, since what goes into its box is judged where it is put there (boxCrossingText), by
 // this same rule. A value at a type parameter is judged at each instance of the code that sends it: t mentions none there.
-export function unsendable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
-	return unsendableFrom(tt, reads: reads, t: t, functions: true, borrows: false)
+export function unsendable(mutates tt TypeSlot, reads TypeTable, t TypeID) throws CrossingProblem
+	try unsendableFrom(tt, reads: reads, t: t, functions: true, borrows: false)
 end 'unsendable'
 
 // unsharable is why a value of type t cannot be read from several threads at once, as the iterations of a parallel loop
-// read what is around it, or none when it can: what crosses (unsendable), and borrows too, since the loop ends before what
+// read what is around it: what crosses (unsendable), and borrows too, since the loop ends before what
 // they borrow from does, and the owner of a service, which the loop only sends through, as through a handle.
-function unsharable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
-	return unsendableFrom(tt, reads: reads, t: t, functions: true, borrows: true)
+function unsharable(mutates tt TypeSlot, reads TypeTable, t TypeID) throws CrossingProblem
+	try unsendableFrom(tt, reads: reads, t: t, functions: true, borrows: true)
 end 'unsharable'
 
 // LoopFailure is what becomes of the failure of a parallel loop, which decides what a failure in its body leaves for it
@@ -646,38 +669,42 @@ end 'ParallelCrossing'
 
 export typealias ParallelCrossingList = Array with ParallelCrossing
 
-// parallelRefusal is the refusal of a value of the type t, which crosses at a parallel loop as part, or none when it can. An
+// parallelRefusal is the refusal of a value of the type t, which crosses at a parallel loop as part. An
 // iteration only borrows what it reads and the element it is lent (unsharable), and gives its error away (unthrowable).
-export function parallelRefusal(mutates tt TypeSlot, reads TypeTable, part ParallelPart, t TypeID) returns Option with String
-	match part 'part'
-		read(name) then return parallelRefused(unsharable(tt, reads: reads, t: t), lead: "the body of a parallel loop reads '{name}' on several threads at once, and", advice: "read what it needs into a value that crosses before the loop")
-		element then return parallelRefused(unsharable(tt, reads: reads, t: t), lead: "a parallel loop lends each element of the array it walks to an iteration on another thread, and an element, a {typeName(tt, reads: reads, t: t)}, cannot be read there:", advice: "walk an Array of what crosses, or use a plain 'for'")
-		error then return parallelRefused(unthrowable(tt, reads: reads, t: t), lead: "the loop fails with the error of this failure, of an iteration that runs on another thread, and the error, a {typeName(tt, reads: reads, t: t)}, cannot leave it:", advice: "handle the failure in the loop's body, throw an error of what crosses, or, where the error can be dropped, put the loop in a 'try' block whose handler names no error")
-	end 'part'
+export function parallelRefusal(mutates tt TypeSlot, reads TypeTable, part ParallelPart, t TypeID) throws CrossingProblem
+	try parallelCrossing(tt, reads: reads, part: part, t: t) otherwise (why) 'refused'
+		match part 'part'
+			read(name) throws CrossingProblem.refused("the body of a parallel loop reads '{name}' on several threads at once, and {why.message()}; read what it needs into a value that crosses before the loop")
+			element throws CrossingProblem.refused("a parallel loop lends each element of the array it walks to an iteration on another thread, and an element, a {typeName(tt, reads: reads, t: t)}, cannot be read there: {why.message()}; walk an Array of what crosses, or use a plain 'for'")
+			error throws CrossingProblem.refused("the loop fails with the error of this failure, of an iteration that runs on another thread, and the error, a {typeName(tt, reads: reads, t: t)}, cannot leave it: {why.message()}; handle the failure in the loop's body, throw an error of what crosses, or, where the error can be dropped, put the loop in a 'try' block whose handler names no error")
+		end 'part'
+	end 'refused'
 end 'parallelRefusal'
 
-// unthrowable is why the error of an iteration, of the type t, cannot leave it, or none when it can: what crosses (unsendable), and
+function parallelCrossing(mutates tt TypeSlot, reads TypeTable, part ParallelPart, t TypeID) throws CrossingProblem
+	match part 'part'
+		read or
+		element then try unsharable(tt, reads: reads, t: t)
+		error then try unthrowable(tt, reads: reads, t: t)
+	end 'part'
+end 'parallelCrossing'
+
+// unthrowable is why the error of an iteration, of the type t, cannot leave it: what crosses (unsendable), and
 // borrows too, since how long one lasts is E3927's to judge, and the loop ends before what is around it does. The owner of a
 // service stays with the scope that holds it, and the state of one, which a factory may make in the iteration, with its service.
-function unthrowable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
-	if holdsOwner(tt, reads: reads, t: t) then return Option.some("'{typeName(tt, reads: reads, t: t)}' is or holds the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead")
-	let held = heldServiceState(tt, reads: reads, t: t)
-	if held.isSome() then return Option.some("'{typeName(tt, reads: reads, t: held.unwrap())}' {serviceStateReach}, which stays with its service: throw the fields it needs in a 'type'")
-	return unsharable(tt, reads: reads, t: t)
+function unthrowable(mutates tt TypeSlot, reads TypeTable, t TypeID) throws CrossingProblem
+	if holdsOwner(tt, reads: reads, t: t) then throw CrossingProblem.refused("'{typeName(tt, reads: reads, t: t)}' is or holds the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead")
+	if let held = try heldServiceState(tt, reads: reads, t: t) 'held'
+		throw CrossingProblem.refused("'{typeName(tt, reads: reads, t: held)}' {serviceStateReach}, which stays with its service: throw the fields it needs in a 'type'")
+	end 'held'
+	try unsharable(tt, reads: reads, t: t)
 end 'unthrowable'
 
-function parallelRefused(consumes why Option with String, lead String, advice String) returns Option with String
-	match consumes why 'why'
-		some(reason) then return Option.some("{lead} {reason}; {advice}")
-		none then return Option.none
-	end 'why'
-end 'parallelRefused'
-
-// unsendableToService is why a value of type t cannot cross into or out of a service, or none when it can: what crosses
+// unsendableToService is why a value of type t cannot cross into or out of a service: what crosses
 // (unsendable), but for a function value, which maxon refuses there (E3217), and which a message could not call anyway,
 // since a call whose target the check cannot see may wait on another party (E3221).
-export function unsendableToService(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
-	return unsendableFrom(tt, reads: reads, t: t, functions: false, borrows: false)
+export function unsendableToService(mutates tt TypeSlot, reads TypeTable, t TypeID) throws CrossingProblem
+	try unsendableFrom(tt, reads: reads, t: t, functions: false, borrows: false)
 end 'unsendableToService'
 
 // RegionWord is a region bound of a generic type's 'where' (`where T implements sendable`). The words stand where a type
@@ -689,15 +716,26 @@ end 'RegionWord'
 
 export typealias RegionWordList = Array with RegionWord
 
-// regionWordOf is the region word that the bound tr of a 'where' writes: a bare name of a case of RegionWord, with no
-// qualifier and no type arguments. The resolver and the checker both read a bound through it.
-export function regionWordOf(t Tree, tr NodeID) returns Option with RegionWord
-	if typeRefIsTuple(t, id: tr) or t.listLen(typeRefTypeArgsRef(t, id: tr)) > 0 or t.listLen(typeRefQualifierRef(t, id: tr)) > 0 then return Option.none
+function bareRegionName(t Tree, tr NodeID) returns bool
+	return not typeRefIsTuple(t, id: tr) and t.listLen(typeRefTypeArgsRef(t, id: tr)) == 0 and t.listLen(typeRefQualifierRef(t, id: tr)) == 0
+end 'bareRegionName'
+
+export function isRegionWord(t Tree, tr NodeID) returns bool
+	if not bareRegionName(t, tr: tr) then return false
 	let name = typeRefName(t, id: tr)
 	for word in RegionWord.allCases 'words'
-		if word.name == name then return Option.some(word)
+		if word.name == name then return true
 	end 'words'
-	return Option.none
+	return false
+end 'isRegionWord'
+
+export function regionWordOf(t Tree, tr NodeID) returns RegionWord throws Miss
+	if not bareRegionName(t, tr: tr) then throw Miss.notFound
+	let name = typeRefName(t, id: tr)
+	for word in RegionWord.allCases 'words'
+		if word.name == name then return word
+	end 'words'
+	throw Miss.notFound
 end 'regionWordOf'
 
 // isRegionValue is whether a value of the type t is its own copy, so that both region words take it bare: a scalar, a
@@ -763,49 +801,53 @@ end 'unprovenParamRemedy'
 
 // unsendableFrom asks holdsBorrow of t alone: holdsBorrow looks through every part unsendableWithin walks, so no part of a type
 // that holds no borrow holds one.
-function unsendableFrom(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool) returns Option with String
+function unsendableFrom(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool) throws CrossingProblem
 	if not borrows and holdsBorrow(tt, reads: reads, t: t) 'borrow'
-		return Option.some("'{typeName(tt, reads: reads, t: t)}' holds a borrow, which ends before the other thread runs")
+		throw CrossingProblem.refused("'{typeName(tt, reads: reads, t: t)}' holds a borrow, which ends before the other thread runs")
 	end 'borrow'
 	let kind = typeKind(tt, reads: reads, t: t)
 	// Of the types with no parts, only these three may be refused; any other crosses, with no walk made for it.
-	if not kind.hasParts() and kind != TypeKind.typeParam and kind != TypeKind.funcTy and kind != TypeKind.builtinOwner then return Option.none
+	if not kind.hasParts() and kind != TypeKind.typeParam and kind != TypeKind.funcTy and kind != TypeKind.builtinOwner then return
 	var visiting = TypesWalked.new()
-	return unsendableWithin(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
+	try unsendableWithin(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
 end 'unsendableFrom'
 
-function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
-	return match typeKind(tt, reads: reads, t: t) 'k'
-		invalid gives Option.none
-		primBool gives Option.none
-		primString gives Option.none
-		primCharacter gives Option.none
-		primCString gives Option.none
-		primVoid gives Option.none
-		primNever gives Option.none
-		intRange gives Option.none
-		constInt gives Option.none
-		floatRange gives Option.none
-		constFloat gives Option.none
-		enumTy gives Option.none
-		builtinSlotKey gives Option.none
-		builtinLogSink gives Option.none
-		builtinVector128 gives Option.none
-		builtinVector256 gives Option.none
-		builtinService gives Option.none
-		builtinOwner gives Option.none if borrows else Option.some("'{typeName(tt, reads: reads, t: t)}' is the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead")
-		builtinReply gives Option.none
-		builtinCursor gives Option.none if borrows else Option.some("'{typeName(tt, reads: reads, t: t)}' borrows the buffer it walks")
-		builtinView gives Option.none if borrows else Option.some("'{typeName(tt, reads: reads, t: t)}' borrows the array it views")
-		builtinPromise gives Option.some("'{typeName(tt, reads: reads, t: t)}' is a promise, whose coroutine belongs to the strand that started it")
-		typeParam gives Option.none if isSendableBoundParam(tt, reads: reads, t: t) else Option.some("{unprovenParamNoun(tt, reads: reads, t: t)} is a type parameter that is not bounded `{RegionWord.sendable.name}`: {unprovenParamRemedy(tt, reads: reads, t: t, word: RegionWord.sendable)}")
-		interfaceTy gives Option.none
-		funcTy gives Option.none if functions else Option.some("'{typeName(tt, reads: reads, t: t)}' is a function value, a closure that a message could call only by waiting on what it cannot see")
-		record gives recordUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
-		unionTy gives partsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
-		builtinArray gives argsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
-		builtinGroups gives argsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
-		builtinFrozen gives argsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
+function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) throws CrossingProblem
+	let kind = typeKind(tt, reads: reads, t: t)
+	if borrows and (kind == TypeKind.builtinOwner or kind == TypeKind.builtinCursor or kind == TypeKind.builtinView) then return
+	if kind == TypeKind.typeParam and isSendableBoundParam(tt, reads: reads, t: t) then return
+	if kind == TypeKind.funcTy and functions then return
+	match kind 'k'
+		invalid then return
+		primBool then return
+		primString then return
+		primCharacter then return
+		primCString then return
+		primVoid then return
+		primNever then return
+		intRange then return
+		constInt then return
+		floatRange then return
+		constFloat then return
+		enumTy then return
+		builtinSlotKey then return
+		builtinLogSink then return
+		builtinVector128 then return
+		builtinVector256 then return
+		builtinService then return
+		builtinOwner throws CrossingProblem.refused("'{typeName(tt, reads: reads, t: t)}' is the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead")
+		builtinReply then return
+		builtinCursor throws CrossingProblem.refused("'{typeName(tt, reads: reads, t: t)}' borrows the buffer it walks")
+		builtinView throws CrossingProblem.refused("'{typeName(tt, reads: reads, t: t)}' borrows the array it views")
+		builtinPromise throws CrossingProblem.refused("'{typeName(tt, reads: reads, t: t)}' is a promise, whose coroutine belongs to the strand that started it")
+		typeParam throws CrossingProblem.refused("{unprovenParamNoun(tt, reads: reads, t: t)} is a type parameter that is not bounded `{RegionWord.sendable.name}`: {unprovenParamRemedy(tt, reads: reads, t: t, word: RegionWord.sendable)}")
+		interfaceTy then return
+		funcTy throws CrossingProblem.refused("'{typeName(tt, reads: reads, t: t)}' is a function value, a closure that a message could call only by waiting on what it cannot see")
+		record then try recordUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
+		unionTy then try partsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
+		builtinArray then try argsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
+		builtinGroups then try argsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
+		builtinFrozen then try argsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
 	end 'k'
 end 'unsendableWithin'
 
@@ -814,13 +856,13 @@ end 'unsendableWithin'
 // handles, a socket alone excepted), or else one of its fields cannot. This is the one place the refusal of a state and of a
 // handle is decided, for every send, share and box that asks what crosses. The iterations of a parallel loop of a message,
 // which only borrow (borrows), read its state as the message does.
-function recordUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
-	if not borrows and isServiceType(tt, reads: reads, t: t) then return Option.some("'{typeName(tt, reads: reads, t: t)}' {serviceStateReach}, {serviceStateAdvice}")
+function recordUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) throws CrossingProblem
+	if not borrows and isServiceType(tt, reads: reads, t: t) then throw CrossingProblem.refused("'{typeName(tt, reads: reads, t: t)}' {serviceStateReach}, {serviceStateAdvice}")
 	let origin = originOf(tt, reads: reads, t: t)
 	if typeEntry(tt, reads: reads, t: origin).hasDecl and libraryOsHandle(typeEntry(tt, reads: reads, t: origin).name.clone()) 'handle'
-		return Option.some("{osHandleReach} '{typeName(tt, reads: reads, t: t)}', which cannot cross to another green thread")
+		throw CrossingProblem.refused("{osHandleReach} '{typeName(tt, reads: reads, t: t)}', which cannot cross to another green thread")
 	end 'handle'
-	return partsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
+	try partsUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
 end 'recordUnsendable'
 
 let osHandleReach = "its graph reaches the OS handle"
@@ -836,17 +878,16 @@ function reachesServiceState(why String) returns bool
 end 'reachesServiceState'
 
 // promiseCaptureRefusal is the refusal of a capture that moves name, a value of the type t, into a closure where the value may own
-// a promise or the state of a service, and none where it owns neither (dropSettles, heldServiceState): a closure's type says
+// a promise or the state of a service (dropSettles, heldServiceState): a closure's type says
 // nothing of what it owns, so nothing would stop either at another green thread. A view or a cursor of such values owns none, and
 // its borrow is refused as any is.
-export function promiseCaptureRefusal(mutates tt TypeSlot, reads TypeTable, name String, t TypeID) returns Option with String
-	let state = heldServiceState(tt, reads: reads, t: t)
-	if state.isSome() then return Option.some("the closure captures '{name}', which is or holds the state of the service '{typeName(tt, reads: reads, t: state.unwrap())}', which stays with its service: capture the fields the closure reads, or the service's handle")
-	let found = wayToHeld(tt, reads: reads, t: t, held: Held.settles)
-	if not found.isSome() then return Option.none
-	var way = found.unwrap()
+export function promiseCaptureRefusal(mutates tt TypeSlot, reads TypeTable, name String, t TypeID) throws CrossingProblem
+	if let state = try heldServiceState(tt, reads: reads, t: t) 'state'
+		throw CrossingProblem.refused("the closure captures '{name}', which is or holds the state of the service '{typeName(tt, reads: reads, t: state)}', which stays with its service: capture the fields the closure reads, or the service's handle")
+	end 'state'
+	var way = try wayToHeld(tt, reads: reads, t: t, held: Held.settles) otherwise return
 	if way.isEmpty() 'promise'
-		return Option.some("the closure captures the promise '{name}', and its body may run any number of times, so no run of it may give the promise away: await it in the function that started it, or hand the closure what it needs as a parameter")
+		throw CrossingProblem.refused("the closure captures the promise '{name}', and its body may run any number of times, so no run of it may give the promise away: await it in the function that started it, or hand the closure what it needs as a parameter")
 	end 'promise'
 	var steps = StringList.create(0)
 	var holder = t
@@ -855,7 +896,7 @@ export function promiseCaptureRefusal(mutates tt TypeSlot, reads TypeTable, name
 		steps.push("'{typeName(tt, reads: reads, t: holder)}' holds '{typeName(tt, reads: reads, t: part)}' {heldPlace(tt, reads: reads, holder: holder, part: part)}")
 		holder = part
 	end 'way'
-	return Option.some("the closure would own '{name}', and {steps.joined(separator: ", and ")}: a promise's coroutine belongs to the green thread that started it, and a closure may be stored or sent anywhere while its type says nothing of what it owns. Await or cancel the promise before the closure, capture only the fields the closure reads, or pass the value to the closure's call as an argument")
+	throw CrossingProblem.refused("the closure would own '{name}', and {steps.joined(separator: ", and ")}: a promise's coroutine belongs to the green thread that started it, and a closure may be stored or sent anywhere while its type says nothing of what it owns. Await or cancel the promise before the closure, capture only the fields the closure reads, or pass the value to the closure's call as an argument")
 end 'promiseCaptureRefusal'
 
 // heldPlace is where a value of the type holder has the part that a walk followed to the type part: the first of its parts of
@@ -877,35 +918,30 @@ export function boxRefusalCode(why String) returns String
 	return diag.errNotSendable if why.startsWith(osHandleReach) or reachesServiceState(why) else diag.errNotDroppable
 end 'boxRefusalCode'
 
-// partsUnsendable is why a record or a union cannot cross: the first of its fields or payloads that cannot, or none.
-function partsUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
-	if not visiting.enters(t) then return Option.none
+// partsUnsendable is why a record or a union cannot cross: the first of its fields or payloads that cannot.
+function partsUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) throws CrossingProblem
+	if not visiting.enters(t) then return
 	let orig = originOf(tt, reads: reads, t: t)
 	if typeKind(tt, reads: reads, t: t) == TypeKind.record 'record'
 		for i in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
 			let field = fieldType(tt, reads: reads, owner: t, index: i)
-			let why = unsendableWithin(tt, reads: reads, t: field, functions: functions, borrows: borrows, visiting: visiting)
-			if why.isSome() then return why
+			try unsendableWithin(tt, reads: reads, t: field, functions: functions, borrows: borrows, visiting: visiting)
 		end 'fields'
 	end 'record' else 'union'
 		for ci in 0 upto typeEntry(tt, reads: reads, t: orig).cases.count() 'cases'
 			for pi in 0 upto typeEntry(tt, reads: reads, t: orig).caseAt(ci).payload.count() 'payload'
 				let part = payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi)
-				let why = unsendableWithin(tt, reads: reads, t: part, functions: functions, borrows: borrows, visiting: visiting)
-				if why.isSome() then return why
+				try unsendableWithin(tt, reads: reads, t: part, functions: functions, borrows: borrows, visiting: visiting)
 			end 'payload'
 		end 'cases'
 	end 'union'
-	return Option.none
 end 'partsUnsendable'
 
 // argsUnsendable is why a built-in container or a frozen value cannot cross: the first of what it holds that cannot.
-function argsUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
+function argsUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) throws CrossingProblem
 	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'args'
-		let why = unsendableWithin(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i), functions: functions, borrows: borrows, visiting: visiting)
-		if why.isSome() then return why
+		try unsendableWithin(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i), functions: functions, borrows: borrows, visiting: visiting)
 	end 'args'
-	return Option.none
 end 'argsUnsendable'
 
 // sharedCrossingText is the refusal of a value given to freeze whose type name cannot cross between threads, why being the
@@ -934,11 +970,11 @@ export function replyWideningText(what String, iface String) returns String
 	return "{what}: a value that can hold a Reply cannot stand at an interface type: {leavesHoldingCode}, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to '{iface}'"
 end 'replyWideningText'
 
-// boxStays is why a value of the type t is not put in an interface value, or none where it is: it can hold a Reply, or cannot cross
+// boxStays is why a value of the type t is not put in an interface value: it can hold a Reply, or cannot cross
 // between threads (unsendable).
-export function boxStays(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
-	if holdsReply(tt, reads: reads, t: t) then return Option.some(leavesHoldingCode.clone())
-	return unsendable(tt, reads: reads, t: t)
+export function boxStays(mutates tt TypeSlot, reads TypeTable, t TypeID) throws CrossingProblem
+	if holdsReply(tt, reads: reads, t: t) then throw CrossingProblem.refused(leavesHoldingCode.clone())
+	try unsendable(tt, reads: reads, t: t)
 end 'boxStays'
 
 // frozenBoxWritesText is the refusal of a frozen value of the type name put in a value of iface that owns it, where the
@@ -964,62 +1000,59 @@ export function logWriterText(name String) returns String
 end 'logWriterText'
 
 // frozenBoxRefusal is the refusal of the frozen value of the type src put in a value of iface that
-// owns it, or none where the box may hold it: the box holds the frozen value, one owner of it, and its table reads the contents
+// owns it: the box holds the frozen value, one owner of it, and its table reads the contents
 // for each requirement (ir.witnessTable), so every requirement must read its receiver (E3197), and a frozen String is not held,
 // since its table would read two words. Where the type is known the check refuses it, and where a type parameter stands for it
 // the instance does, each reporting the answer its own way.
-export function frozenBoxRefusal(p Project, ms ModuleState, src TypeID, iface TypeID) returns Option with CrossingRefusal
+export function frozenBoxRefusal(p Project, ms ModuleState, src TypeID, iface TypeID) throws CrossingDenied
 	if typeKind(ms.types, reads: p.types, t: contentType(ms.types, reads: p.types, t: src)) == TypeKind.primString 'string'
-		return Option.some(CrossingRefusal.make(diag.errUnsupportedFeature, message: frozenStringBoxText(typeName(ms.types, reads: p.types, t: iface))))
+		throw CrossingDenied.refused(CrossingRefusal.make(diag.errUnsupportedFeature, message: frozenStringBoxText(typeName(ms.types, reads: p.types, t: iface))))
 	end 'string'
 	let writer = writingRequirement(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface)
-	if writer == noFunc then return Option.none
+	if writer == noFunc then return
 	let q = Qualifiers.between(p, ms: ms, a: src, b: iface)
 	let srcName = typeName(ms.types, reads: p.types, t: src, q: q)
 	let ifaceName = typeName(ms.types, reads: p.types, t: iface, q: q)
 	let method = funcEntry(ms.funcs, funcReads: p.funcs, f: writer).name.clone()
 	let conv = funcEntry(ms.funcs, funcReads: p.funcs, f: writer).selfConv.keyword()
-	return Option.some(CrossingRefusal.make(diag.errFrozenChange, message: frozenBoxWritesText(srcName, iface: ifaceName, method: method, conv: conv)))
+	throw CrossingDenied.refused(CrossingRefusal.make(diag.errFrozenChange, message: frozenBoxWritesText(srcName, iface: ifaceName, method: method, conv: conv)))
 end 'frozenBoxRefusal'
 
 // frozenSelfRefusal says why the function f cannot run for a frozen value through a bound, where selfParam is the type
-// parameter that stands for 'Self' in it, and is none when it can; member is what the refusal calls f. It runs on the
+// parameter that stands for 'Self' in it. member is what the refusal calls f. It runs on the
 // contents, which are immutable and shared, so it reads its receiver, and 'Self', the frozen value's type where it is
 // called, is only a let parameter's type, whose contents it is lent: a result of it would be the contents' type. A
 // requirement is judged at the bound (frozenRefusal), and a method of an interface's extension, which no bound
 // names, at each instance that calls it (ir.lendImplementer).
-export function frozenSelfRefusal(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID, selfParam TypeID, member String) returns Option with String
+export function frozenSelfRefusal(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID, selfParam TypeID, member String) throws CrossingProblem
 	let entry = funcEntry(ft, funcReads: funcReads, f: f)
 	let name = entry.name.clone()
 	let conv = entry.selfConv
-	if not entry.isStatic and conv != Convention.convLet then return Option.some("its {member} '{name}' takes its receiver as {conv.keyword()}")
-	if selfParam == noType then return Option.none
+	if not entry.isStatic and conv != Convention.convLet then throw CrossingProblem.refused("its {member} '{name}' takes its receiver as {conv.keyword()}")
+	if selfParam == noType then return
 	let ret = entry.retTy
 	if ret != noType and mentionsType(tt, reads: reads, t: ret, target: selfParam) 'result'
-		return Option.some("its {member} '{name}' gives a 'Self'")
+		throw CrossingProblem.refused("its {member} '{name}' gives a 'Self'")
 	end 'result'
 	for param in entry.params 'params'
 		let lent = param.ty == selfParam and param.conv == Convention.convLet
 		if not lent and mentionsType(tt, reads: reads, t: param.ty, target: selfParam) 'named'
-			return Option.some("its {member} '{name}' takes 'Self' otherwise than as a let parameter, in '{param.name}'")
+			throw CrossingProblem.refused("its {member} '{name}' takes 'Self' otherwise than as a let parameter, in '{param.name}'")
 		end 'named'
 	end 'params'
-	return Option.none
 end 'frozenSelfRefusal'
 
-// frozenRefusal says why a frozen value cannot meet a bound of an interface that the type it holds implements, and is none
-// when it can. A call through the bound runs the method of the type it holds on its contents, so every requirement must
+// frozenRefusal says why a frozen value cannot meet a bound of an interface that the type it holds implements.
+// A call through the bound runs the method of the type it holds on its contents, so every requirement must
 // have contents to run on, which a static one has not, and leave them as they are (frozenSelfRefusal).
-export function frozenRefusal(p Project, ms ModuleState, iface TypeID) returns Option with String
+export function frozenRefusal(p Project, ms ModuleState, iface TypeID) throws CrossingProblem
 	let reqs = requirementsOf(ms.types, reads: p.types, iface: iface)
 	for i in 0 upto reqs.count() 'each'
 		let sig = reqs.get(i).sig
 		let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
-		if entry.isStatic then return Option.some("its requirement '{entry.name}' is static")
-		let refusal = frozenSelfRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: sig, selfParam: requirementSelfParam(ms.types, reads: p.types, req: reqs.get(i)), member: "requirement")
-		if refusal.isSome() then return refusal
+		if entry.isStatic then throw CrossingProblem.refused("its requirement '{entry.name}' is static")
+		try frozenSelfRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: sig, selfParam: requirementSelfParam(ms.types, reads: p.types, req: reqs.get(i)), member: "requirement")
 	end 'each'
-	return Option.none
 end 'frozenRefusal'
 
 // isServiceMessage is whether the function f is a message: an export or public instance method of a service that declares no
@@ -1042,9 +1075,14 @@ end 'isServiceType'
 // returns the type, which a spawn alone calls (E3972). One of a generic service may return another instance than the one it is
 // called through: it makes no state of either (check.refusesStateLiteral).
 export function isServiceFactory(tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
-	if not f.isStatic or f.retTy == noType or not isServiceType(tt, reads: reads, t: f.ownerTy) then return false
-	return typeEntry(tt, reads: reads, t: f.retTy).effectiveOrigin() == typeEntry(tt, reads: reads, t: f.ownerTy).effectiveOrigin()
+	return f.isStatic and makesService(tt, reads: reads, owner: f.ownerTy, ret: f.retTy)
 end 'isServiceFactory'
+
+// makesService is whether a static function of owner that returns ret gives a value of the service that owner is.
+export function makesService(tt TypeSlot, reads TypeTable, owner TypeID, ret TypeID) returns bool
+	if ret == noType or not isServiceType(tt, reads: reads, t: owner) then return false
+	return typeEntry(tt, reads: reads, t: ret).effectiveOrigin() == typeEntry(tt, reads: reads, t: owner).effectiveOrigin()
+end 'makesService'
 
 // CrossingRefusal is a refusal of what a service holds, of what an instance of a generic one carries, or of what an interface
 // value owns: its code and its message.
@@ -1056,6 +1094,16 @@ export type CrossingRefusal
 		return CrossingRefusal{code: code, message: message}
 	end 'make'
 end 'CrossingRefusal'
+
+export union CrossingDenied implements Error
+	refused(refusal CrossingRefusal)
+
+	export function refusal() returns CrossingRefusal
+		return match self 'denied'
+			refused(held) gives held.clone()
+		end 'denied'
+	end 'refusal'
+end 'CrossingDenied'
 
 export typealias CrossingRefusals = Array with CrossingRefusal
 
@@ -1087,40 +1135,38 @@ export let leavesHoldingCode = "a Reply never leaves the service code that holds
 
 // StaysWhy is why a value stays on the green thread that has it: it can hold a Reply, or it is bound to that green thread, as why
 // says (threadBound).
-union StaysWhy
+union StaysWhy implements Error
 	holdsReply
 	bound(why String)
 end 'StaysWhy'
 
-function staysWhy(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with StaysWhy
-	if holdsReply(tt, reads: reads, t: t) then return Option.some(StaysWhy.holdsReply)
-	match consumes threadBound(tt, reads: reads, t: t) 'bound'
-		some(why) then return Option.some(StaysWhy.bound(why))
-		none then return Option.none
+function staysWhy(mutates tt TypeSlot, reads TypeTable, t TypeID) throws StaysWhy
+	if holdsReply(tt, reads: reads, t: t) then throw StaysWhy.holdsReply
+	try threadBound(tt, reads: reads, t: t) otherwise (why) 'bound'
+		throw StaysWhy.bound(why.message())
 	end 'bound'
 end 'staysWhy'
 
-// staysText is why no coroutine and no closure may have a value of the type t, or none where they may.
-export function staysText(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
-	let stays = staysWhy(tt, reads: reads, t: t)
-	if not stays.isSome() then return Option.none
-	return match stays.unwrap() 'why'
-		holdsReply gives Option.some(leavesHoldingCode.clone())
-		bound(why) gives Option.some(why.clone())
-	end 'why'
+export function staysText(mutates tt TypeSlot, reads TypeTable, t TypeID) throws CrossingProblem
+	try staysWhy(tt, reads: reads, t: t) otherwise (stays) 'stays'
+		match consumes stays 'why'
+			holdsReply throws CrossingProblem.refused(leavesHoldingCode.clone())
+			bound(why) throws CrossingProblem.refused(why)
+		end 'why'
+	end 'stays'
 end 'staysText'
 
-// startRefusal is the refusal of a value of the type t that the async call of callee gives its coroutine as part, or none where the
-// coroutine may have it: a value bound to its green thread stays there, since a coroutine is a green thread of its own, and one that
-// can hold a Reply stays in the code that holds it. The check asks it of each type that no type parameter is left in, and the search
+// startRefusal is the refusal of a value of the type t that the async call of callee gives its coroutine as part: a value
+// bound to its green thread stays there, since a coroutine is a green thread of its own, and one that can hold a Reply stays
+// in the code that holds it. The check asks it of each type that no type parameter is left in, and the search
 // for instances of every other, at the types of the instance (ir.requireStartCrossings).
-export function startRefusal(mutates tt TypeSlot, reads TypeTable, callee String, part StartPart, t TypeID) returns Option with CrossingRefusal
-	let stays = staysWhy(tt, reads: reads, t: t)
-	if not stays.isSome() then return Option.none
-	return match stays.unwrap() 'why'
-		holdsReply gives Option.some(CrossingRefusal.make(diag.errReplyDeferralRefused.clone(), message: startReplyText(tt, reads: reads, callee: callee, part: part, t: t)))
-		bound(why) gives Option.some(CrossingRefusal.make(diag.errNotSendable.clone(), message: startBoundText(tt, reads: reads, callee: callee, part: part, t: t, why: why)))
-	end 'why'
+export function startRefusal(mutates tt TypeSlot, reads TypeTable, callee String, part StartPart, t TypeID) throws CrossingDenied
+	try staysWhy(tt, reads: reads, t: t) otherwise (stays) 'stays'
+		match consumes stays 'why'
+			holdsReply throws CrossingDenied.refused(CrossingRefusal.make(diag.errReplyDeferralRefused.clone(), message: startReplyText(tt, reads: reads, callee: callee, part: part, t: t)))
+			bound(why) throws CrossingDenied.refused(CrossingRefusal.make(diag.errNotSendable.clone(), message: startBoundText(tt, reads: reads, callee: callee, part: part, t: t, why: why)))
+		end 'why'
+	end 'stays'
 end 'startRefusal'
 
 function startReplyText(tt TypeSlot, reads TypeTable, callee String, part StartPart, t TypeID) returns String
@@ -1155,16 +1201,16 @@ function movedInText(tt TypeSlot, reads TypeTable, t TypeID, why String) returns
 	return "an argument of this `async` call is made from a '{typeName(tt, reads: reads, t: t)}' that ends with the statement, so that value would move into the coroutine, and {why}; bind it to a variable first, and make the argument from that variable"
 end 'movedInText'
 
-// captureStays is the refusal of the capture name of the type t by a closure, or none where the closure may have it: a closure may be called
+// captureStays is the refusal of the capture name of the type t by a closure: a closure may be called
 // by a coroutine or by the iterations of a parallel loop, each on a green thread or a processor of its own, and travels to whatever
 // code receives it, and its type says nothing of what it captured.
-export function captureStays(mutates tt TypeSlot, reads TypeTable, name String, t TypeID) returns Option with CrossingRefusal
-	let stays = staysWhy(tt, reads: reads, t: t)
-	if not stays.isSome() then return Option.none
-	return match stays.unwrap() 'why'
-		holdsReply gives Option.some(CrossingRefusal.make(diag.errReplyDeferralRefused.clone(), message: "this closure captures '{name}', which can hold a Reply: a closure travels to whatever code receives it, and {leavesHoldingCode}. Answer the Reply in the message that holds it, or pass what the answer needs as a message argument"))
-		bound(why) gives Option.some(CrossingRefusal.make(diag.errNotSendable.clone(), message: "the closure captures '{name}', a '{unbrandedName(tt, reads: reads, t: t)}', which is bound to the green thread that made it: {why}; a closure may run on another green thread, so keep the value out of it and capture what it needs from it"))
-	end 'why'
+export function captureStays(mutates tt TypeSlot, reads TypeTable, name String, t TypeID) throws CrossingDenied
+	try staysWhy(tt, reads: reads, t: t) otherwise (stays) 'stays'
+		match consumes stays 'why'
+			holdsReply throws CrossingDenied.refused(CrossingRefusal.make(diag.errReplyDeferralRefused.clone(), message: "this closure captures '{name}', which can hold a Reply: a closure travels to whatever code receives it, and {leavesHoldingCode}. Answer the Reply in the message that holds it, or pass what the answer needs as a message argument"))
+			bound(why) throws CrossingDenied.refused(CrossingRefusal.make(diag.errNotSendable.clone(), message: "the closure captures '{name}', a '{unbrandedName(tt, reads: reads, t: t)}', which is bound to the green thread that made it: {why}; a closure may run on another green thread, so keep the value out of it and capture what it needs from it"))
+		end 'why'
+	end 'stays'
 end 'captureStays'
 
 // instanceCrossings are the refusals of what the messages of state, an instance of a generic service, carry at its type
@@ -1193,9 +1239,8 @@ export function instanceCrossings(mutates tt TypeSlot, reads TypeTable, ft FuncS
 				refused = true
 			end 'opaque' else if mentionsTypeParam(tt, reads: reads, t: spec.ty) 'built'
 				let at = substituteType(tt, reads: reads, t: spec.ty, params: params, args: args)
-				let refusal = unsendableToService(tt, reads: reads, t: at)
-				if refusal.isSome() 'unsendable'
-					out.push(CrossingRefusal.make(diag.errNotSendable, message: paramCrossingText(spec.name, what: "the message '{entry.name}'", typeName: typeName(tt, reads: reads, t: at), why: refusal.unwrap())))
+				try unsendableToService(tt, reads: reads, t: at) otherwise (refusal) 'unsendable'
+					out.push(CrossingRefusal.make(diag.errNotSendable, message: paramCrossingText(spec.name, what: "the message '{entry.name}'", typeName: typeName(tt, reads: reads, t: at), why: refusal.message())))
 					refused = true
 				end 'unsendable'
 			end 'built'
@@ -1208,35 +1253,33 @@ export function instanceCrossings(mutates tt TypeSlot, reads TypeTable, ft FuncS
 	return out
 end 'instanceCrossings'
 
-// heldPromiseRefusal is E3216 for the state of a service that holds a promise, or none.
-export function heldPromiseRefusal(p Project, mutates ms ModuleState, state TypeID) returns Option with CrossingRefusal
-	if not holdsPromise(ms.types, reads: p.types, t: state) then return Option.none
+// heldPromiseRefusal is E3216 for the state of a service that holds a promise.
+export function heldPromiseRefusal(p Project, mutates ms ModuleState, state TypeID) throws CrossingDenied
+	if not holdsPromise(ms.types, reads: p.types, t: state) then return
 	let name = unbrandedName(ms.types, reads: p.types, t: state)
-	return Option.some(CrossingRefusal.make(diag.errServiceStatePromise, message: "the state of the service '{name}' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result"))
+	throw CrossingDenied.refused(CrossingRefusal.make(diag.errServiceStatePromise, message: "the state of the service '{name}' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result"))
 end 'heldPromiseRefusal'
 
-// instanceStateRefusal is why state, an instance of a generic service, may not be held by its service, or none: it holds the
+// instanceStateRefusal is why state, an instance of a generic service, may not be held by its service: it holds the
 // state of a service in a field that its declaration, which refuses its own, does not (E3972), or holds a promise (E3216), or
 // cannot be dropped and its type does not implement Ends (E3956). Its declaration left them to the instance. The check judges
 // them at a spawn, in the code of the function boundedFn, and finding the instances at a spawn in generic code, where the
 // instance's arguments fix the state (ir.requireSpawnCrossing).
-export function instanceStateRefusal(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, state TypeID) returns Option with CrossingRefusal
-	if typeEntry(ms.types, reads: p.types, t: state).typeArgs.count() == 0 then return Option.none
+export function instanceStateRefusal(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, state TypeID) throws CrossingDenied
+	if typeEntry(ms.types, reads: p.types, t: state).typeArgs.count() == 0 then return
 	let orig = originOf(ms.types, reads: p.types, t: state)
 	for i in 0 upto typeEntry(ms.types, reads: p.types, t: orig).fields.count() 'fields'
-		if heldStateRefusal(ms.types, reads: p.types, state: orig, index: i).isSome() then continue 'fields'
-		let holding = heldStateRefusal(ms.types, reads: p.types, state: state, index: i)
-		if holding.isSome() then return holding
+		try heldStateRefusal(ms.types, reads: p.types, state: orig, index: i) otherwise continue 'fields'
+		try heldStateRefusal(ms.types, reads: p.types, state: state, index: i)
 	end 'fields'
-	let held = heldPromiseRefusal(p, ms: ms, state: state)
-	if held.isSome() then return held
-	if ends(p, tt: ms.types, reads: p.types, nt: state) then return Option.none
+	try heldPromiseRefusal(p, ms: ms, state: state)
+	if ends(p, tt: ms.types, reads: p.types, nt: state) then return
 	let lacking = lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: CapNeed.droppable, t: state)
-	if not lacking.missing then return Option.none
+	if not lacking.missing then return
 	let why = lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
 	let name = unbrandedName(ms.types, reads: p.types, t: orig)
 	let stateName = unbrandedName(ms.types, reads: p.types, t: state)
-	return Option.some(CrossingRefusal.make(diag.errServiceStateNotEnded, message: "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{declaredServiceHeader(p, tt: ms.types, reads: p.types, t: orig, name: name, conformances: " implements Ends")}' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"))
+	throw CrossingDenied.refused(CrossingRefusal.make(diag.errServiceStateNotEnded, message: "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{declaredServiceHeader(p, tt: ms.types, reads: p.types, t: orig, name: name, conformances: " implements Ends")}' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"))
 end 'instanceStateRefusal'
 
 // The refusals of a way to lose a value that cannot be dropped (docs/SUBSET.md, "Services"), each told at a declaration and,
@@ -1302,10 +1345,7 @@ export function handleLosesArgumentsText(p Project, mutates ms ModuleState, stat
 	let stateName = typeName(ms.types, reads: p.types, t: state, q: q)
 	let ifaceName = typeName(ms.types, reads: p.types, t: iface, q: q)
 	let name = funcEntry(ms.funcs, funcReads: p.funcs, f: method).name.clone()
-	let bound = match consumes boundParamOf(p, ms: ms, iface: req.iface, sig: req.sig) 'bound'
-		some(b) gives b
-		none gives panic("ast: a requirement met by a message whose send gives its arguments back made no error of its own, yet takes no type a conformance binds")
-	end 'bound'
+	let bound = try boundParamOf(p, ms: ms, iface: req.iface, sig: req.sig) otherwise panic("ast: a requirement met by a message whose send gives its arguments back made no error of its own, yet takes no type a conformance binds")
 	let through = boundTypeText(p, ms: ms, iface: req.iface, bound: bound.bound)
 	var atBound = (try funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.get(bound.at) otherwise panic("ast: a message has fewer parameters than the requirement it meets, after the conformance held them equal")).clone()
 	let args = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: state).typeArgs)
@@ -1333,18 +1373,31 @@ end 'boundTypeText'
 
 // boundParamOf is the first parameter of the requirement sig of the interface iface whose type names 'Self' or an associated
 // type of iface, which a conformance binds.
-export function boundParamOf(p Project, ms ModuleState, iface TypeID, sig FuncID) returns Option with BoundParam
-	return paramNaming(p, ms: ms, params: funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params, types: requirementParams(ms.types, reads: p.types, iface: iface))
+export function boundParamOf(p Project, ms ModuleState, iface TypeID, sig FuncID) returns BoundParam throws Miss
+	return try paramNaming(p, ms: ms, params: funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params, types: requirementParams(ms.types, reads: p.types, iface: iface))
 end 'boundParamOf'
 
-// paramNaming is the first of params whose type names one of types, with its place and the type it names, or none.
-export function paramNaming(p Project, ms ModuleState, params ParamSpecList, types TypeIDList) returns Option with BoundParam
-	for (at, param) in params.enumerated() 'params'
+export function hasBoundParam(p Project, ms ModuleState, iface TypeID, sig FuncID) returns bool
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
+	return hasParamNaming(p, ms: ms, params: entry.params, types: requirementParams(ms.types, reads: p.types, iface: iface))
+end 'hasBoundParam'
+
+export function hasParamNaming(p Project, ms ModuleState, params ParamSpecList, types TypeIDList) returns bool
+	for param in params 'params'
 		for t in types 'types'
-			if mentionsType(ms.types, reads: p.types, t: param.ty, target: t) then return Option.some(BoundParam.make(param.clone(), at: at as Count, bound: t))
+			if mentionsType(ms.types, reads: p.types, t: param.ty, target: t) then return true
 		end 'types'
 	end 'params'
-	return Option.none
+	return false
+end 'hasParamNaming'
+
+function paramNaming(p Project, ms ModuleState, params ParamSpecList, types TypeIDList) returns BoundParam throws Miss
+	for (at, param) in params.enumerated() 'params'
+		for t in types 'types'
+			if mentionsType(ms.types, reads: p.types, t: param.ty, target: t) then return BoundParam.make(param.clone(), at: at as Count, bound: t)
+		end 'types'
+	end 'params'
+	throw Miss.notFound
 end 'paramNaming'
 
 // BoundParam is the parameter at the place at of a function, whose type names bound.
@@ -1439,7 +1492,7 @@ export function instanceKindRefusals(p Project, mutates ms ModuleState, mutates 
 		let policy = atInstance(ms.types, reads: p.types, instance: state, t: entry.policy)
 		out.push(CrossingRefusal.make(diag.errLinearKindPolicy, message: droppingPolicyText(unbrandedName(ms.types, reads: p.types, t: policy), kind: entry.name, serviceName: stateName, linear: linear, other: remedy)))
 	end 'policed'
-	if stopMayDrop(ms.types, reads: p.types, nt: state) and not unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: spawned.kind).isSome() 'unended'
+	if stopMayDrop(ms.types, reads: p.types, nt: state) and not hasUnrun(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: spawned.kind) 'unended'
 		out.push(CrossingRefusal.make(diag.errMissingUnrun, message: missingUnrunText(p, tt: ms.types, reads: p.types, state: state, serviceName: stateName, kind: entry.name, linear: linear, other: "{unnamedRemedy(lost)}{remedy}")))
 	end 'unended'
 	return out
@@ -1530,8 +1583,9 @@ function instanceResultCrossing(mutates tt TypeSlot, reads TypeTable, t TypeID, 
 	if t == noType or not mentionsTypeParam(tt, reads: reads, t: t) then return
 	if not judgesBounded and isSendableBoundParam(tt, reads: reads, t: t) then return
 	let at = substituteType(tt, reads: reads, t: t, params: params, args: args)
-	let refusal = unsendableToService(tt, reads: reads, t: at)
-	if refusal.isSome() then out.push(CrossingRefusal.make(code.clone(), message: resultCrossingText(what, verb: verb, typeName: typeName(tt, reads: reads, t: at), why: refusal.unwrap(), advice: advice)))
+	try unsendableToService(tt, reads: reads, t: at) otherwise (refusal) 'unsendable'
+		out.push(CrossingRefusal.make(code.clone(), message: resultCrossingText(what, verb: verb, typeName: typeName(tt, reads: reads, t: at), why: refusal.message(), advice: advice)))
+	end 'unsendable'
 end 'instanceResultCrossing'
 
 // resultCrossingText is the refusal of what a service gives back, which what names and verb says how it gives it, a value of

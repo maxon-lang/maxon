@@ -8,13 +8,26 @@
 	// Stands in an answer where the library refuses what a vector gives no flag for.
 	let UnflaggedRefusal = "refused for a reason that has no flag"
 
-	typealias MaybePath = core.Option with archiveentry.ArchivePath
+	union NamedPath
+		noPath
+		path(path archiveentry.ArchivePath)
 
-	typealias MaybeEntryKind = core.Option with archiveentry.ArchiveEntryKind
+		function isPath() returns bool
+			return match self 'named'
+				path gives true
+				noPath gives false
+			end 'named'
+		end 'isPath'
+	end 'NamedPath'
+
+	union NamedKind
+		noKind
+		kind(kind archiveentry.ArchiveEntryKind)
+	end 'NamedKind'
 
 	// What a reader of one format makes of the bytes of an entry's name: its path, or none with the flags of its refusal.
 	// None with no flag is the directory that is extracted into, which the reader passes over.
-	typealias NameJudge = function(ByteArray, bool, StringArray, mutates StringArray) returns MaybePath
+	typealias NameJudge = function(ByteArray, bool, StringArray, mutates StringArray) returns NamedPath
 
 	type NameAnswers implements specs.SpecAnswers
 		let into as filepath.FilePath
@@ -60,8 +73,8 @@
 				let path = judge(try item.bytesAt("name"), try item.textAt("kind") == "Directory", ofVector, judged)
 				let kind = try givenKind(item, path: path, stated: ofVector, judged: judged)
 				match path 'named'
-					some(held) then extracted(unpacker, reader: reader, steps: steps, stage: stage, path: held, kind: kind, judged: judged)
-					none then break
+					path(held) then extracted(unpacker, reader: reader, steps: steps, stage: stage, path: held, kind: kind, judged: judged)
+					noPath then break
 				end 'named'
 				lists.push(self.flagList(judged))
 			end 'entries'
@@ -134,13 +147,13 @@
 
 	// The `ArchivePath` of a name or of a hard link's target, or none with the flag of its refusal. Windows is asked of it
 	// too.
-	function judgedPath(text String, ofTarget bool, stated StringArray, mutates judged StringArray) returns MaybePath
+	function judgedPath(text String, ofTarget bool, stated StringArray, mutates judged StringArray) returns NamedPath
 		let path = try archiveentry.ArchivePath.from(text) otherwise (refusal) 'refused'
 			judged.push(refusalFlag(refusal, ofTarget: ofTarget))
-			return MaybePath.none
+			return NamedPath.noPath
 		end 'refused'
 		if not archiveentry.windowsKeepsNames(path.text.split("/")) then refusedByWindows(stated, judged: judged)
-		return MaybePath.some(path)
+		return NamedPath.path(path)
 	end 'judgedPath'
 
 	// A hard link's target is a name of the archive, and one that is absolute or climbs leads outside it.
@@ -167,14 +180,14 @@
 	end 'refusedByWindows'
 
 	// What a reader gives an extraction as the kind of the entry, or none where it refuses the target of its link.
-	function givenKind(item specs.SpecValue, path MaybePath, stated StringArray, mutates judged StringArray) returns MaybeEntryKind throws specs.SpecProblem
+	function givenKind(item specs.SpecValue, path NamedPath, stated StringArray, mutates judged StringArray) returns NamedKind throws specs.SpecProblem
 		let kind = try item.textAt("kind")
 		match kind 'kind'
-			"File" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.file(0))
-			"Directory" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.directory)
+			"File" then return NamedKind.kind(archiveentry.ArchiveEntryKind.file(0))
+			"Directory" then return NamedKind.kind(archiveentry.ArchiveEntryKind.directory)
 			"CharDevice" or
 			"BlockDevice" or
-			"Fifo" then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.special)
+			"Fifo" then return NamedKind.kind(archiveentry.ArchiveEntryKind.special)
 			"Symlink" then return judgedSymbolicLink(try targetOf(item), path: path, stated: stated, judged: judged)
 			"HardLink" then return judgedHardLink(try targetOf(item), stated: stated, judged: judged)
 			default throws specs.SpecProblem.argument("entries", problem: "holds an entry of the kind {kind:q}")
@@ -197,16 +210,16 @@
 
 	// A symbolic link's target is judged by where it leads by POSIX's rules, and then by what Windows refuses of it. How
 	// deep a link lies is known only of a name that is taken.
-	function judgedSymbolicLink(target String, path MaybePath, stated StringArray, mutates judged StringArray) returns MaybeEntryKind
+	function judgedSymbolicLink(target String, path NamedPath, stated StringArray, mutates judged StringArray) returns NamedKind
 		if not archiveentry.isLinkText(target) 'noText'
 			judged.push("Empty" if target.isEmpty() else "Nul")
-			return MaybeEntryKind.none
+			return NamedKind.noKind
 		end 'noText'
 		match path 'named'
-			some(held) then judgeLead(target, path: held, stated: stated, judged: judged)
-			none then break
+			path(held) then judgeLead(target, path: held, stated: stated, judged: judged)
+			noPath then break
 		end 'named'
-		return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.symbolicLink(target.clone()))
+		return NamedKind.kind(archiveentry.ArchiveEntryKind.symbolicLink(target.clone()))
 	end 'judgedSymbolicLink'
 
 	function judgeLead(target String, path archiveentry.ArchivePath, stated StringArray, mutates judged StringArray)
@@ -218,20 +231,20 @@
 		if not linkStays(target, depth: depth, rules: filepath.PathRules.windows) then refusedByWindows(stated, judged: judged)
 	end 'judgeLead'
 
-	function judgedHardLink(target String, stated StringArray, mutates judged StringArray) returns MaybeEntryKind
+	function judgedHardLink(target String, stated StringArray, mutates judged StringArray) returns NamedKind
 		match consumes judgedPath(target, ofTarget: true, stated: stated, judged: judged) 'target'
-			some(path) then return MaybeEntryKind.some(archiveentry.ArchiveEntryKind.hardLink(path))
-			none then return MaybeEntryKind.none
+			path(path) then return NamedKind.kind(archiveentry.ArchiveEntryKind.hardLink(path))
+			noPath then return NamedKind.noKind
 		end 'target'
 	end 'judgedHardLink'
 
 	// Give the entry to the extraction, of whose refusals those for a link of an earlier entry and for a taken name are
 	// flags.
-	function extracted(mutates unpacker Unpacker, mutates reader ListedArchive, mutates steps NativeExtractionSteps, mutates stage Stage, path archiveentry.ArchivePath, kind MaybeEntryKind, mutates judged StringArray)
+	function extracted(mutates unpacker Unpacker, mutates reader ListedArchive, mutates steps NativeExtractionSteps, mutates stage Stage, path archiveentry.ArchivePath, kind NamedKind, mutates judged StringArray)
 		var held = archiveentry.ArchiveEntryKind.directory
 		match kind 'kind'
-			some(given) then held = given.clone()
-			none then return
+			kind(given) then held = given.clone()
+			noKind then return
 		end 'kind'
 		try unpacker.unpackEntry(reader, steps: steps, stage: stage, entry: archiveentry.ArchiveEntry.create(path.clone(), kind: held)) otherwise (refusal) 'refused'
 			match refusal 'why'

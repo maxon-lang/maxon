@@ -47,13 +47,13 @@ typealias ProjectRootsList = Array with ProjectRoots
 // directory, with the options of the command that asks, whose home and build cache its runners take (describedThroughSteps).
 type RootDecisions
 	var options as Options
-	// builtPath is the file or directory that `build` or `execute` asks about (programSettings), none for any other command.
-	var builtPath as Option with String
+	// ask is what `build` or `execute` asks about (programSettings), and nothing for any other command.
+	var ask as projectfile.BuildAsk
 	var decided as ProjectRootsList
 	var byDir as table.StringMap with Count
 
 	static function make(options Options) returns RootDecisions
-		return RootDecisions{options: options.clone(), builtPath: Option.none, decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
+		return RootDecisions{options: options.clone(), ask: projectfile.BuildAsk.otherCommand, decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
 	end 'make'
 
 	// projectOf is the one decision of the project a path is part of (statementOf). In a tier of the home it is the tier's root.
@@ -70,9 +70,8 @@ type RootDecisions
 	end 'projectOf'
 
 	function placedBelow(mutates self, path String, dir String) returns PathProject
-		let index = self.decisionFor(path, dir: dir)
-		if not index.isSome() then return PathProject.rooted(project.directoryAt(project.absolutePath(path)), settings: projectfile.Settings.undescribed())
-		return rootOfPath(path, roots: self.atIndex(index.unwrap()), requested: options.program)
+		let index = try self.decisionFor(path, dir: dir) otherwise return PathProject.rooted(project.directoryAt(project.absolutePath(path)), settings: projectfile.Settings.undescribed())
+		return rootOfPath(path, roots: self.atIndex(index), requested: options.program)
 	end 'placedBelow'
 
 	function atIndex(index Count) returns borrowed ProjectRoots
@@ -81,9 +80,10 @@ type RootDecisions
 
 	// Projects do not nest. If the outermost file vanished, the next outermost governs. Retry only below
 	// the directory just tried so a file repeatedly replaced by an editor cannot keep the search going.
-	function decisionFor(mutates self, path String, dir String) returns Option with Count
-		let first = self.decisionIn(dir)
-		if first.isSome() then return first
+	function decisionFor(mutates self, path String, dir String) returns Count throws Miss
+		if let first = try self.decisionIn(dir) 'first'
+			return first
+		end 'first'
 		var dirs = project.searchedAround(project.directoryAt(project.absolutePath(path)))
 		var reached = false
 		while not dirs.isEmpty() 'below'
@@ -92,21 +92,21 @@ type RootDecisions
 				reached = project.sameSpelling(at, b: dir)
 				continue
 			end 'above'
-			let decision = self.decisionIn(at)
-			if decision.isSome() then return decision
+			if let decision = try self.decisionIn(at) 'decision'
+				return decision
+			end 'decision'
 		end 'below'
-		return Option.none
+		throw Miss.notFound
 	end 'decisionFor'
 
-	function decisionIn(mutates self, dir String) returns Option with Count
+	function decisionIn(mutates self, dir String) returns Count throws Miss
 		var at as Count
-		if byDir.find(dir, slot: at) then return Option.some(byDir.valueAt(at))
-		let roots = projectRootsIn(dir, builtPath: builtPath, options: options)
-		if not roots.isSome() then return Option.none
+		if byDir.find(dir, slot: at) then return byDir.valueAt(at)
+		let roots = try projectRootsIn(dir, ask: ask, options: options)
 		let index = decided.count()
-		decided.push(roots.unwrap())
+		decided.push(roots)
 		byDir.insert(dir.clone(), value: index)
-		return Option.some(index)
+		return index
 	end 'decisionIn'
 end 'RootDecisions'
 
@@ -117,27 +117,25 @@ union Statement
 	projectFile(file String)
 	unstated
 
-	// place is the directory that states the project: the tier's root or the project file's directory.
-	function place() returns Option with String
-		return match self 'stated'
-			tier(root) gives Option.some(root.clone())
-			projectFile(file) gives Option.some(project.parentDir(file))
-			unstated gives Option.none
+	function isStatedBelow(named String) returns bool
+		var dir as String
+		match self 'stated'
+			tier(root) then dir = root.clone()
+			projectFile(file) then dir = project.parentDir(file)
+			unstated then return false
 		end 'stated'
-	end 'place'
+		return not project.samePlace(dir, b: named) and project.liesBelow(dir, dir: named)
+	end 'isStatedBelow'
 end 'Statement'
 
 // statementOf is what states the project of the absolute path full.
 function statementOf(home ast.Home, full String) returns Statement
-	match consumes project.tierHolding(home, path: full) 'tier'
-		some(held) then return Statement.tier(held.root)
-		none then break
+	if let held = try project.tierHolding(home, path: full) 'tier'
+		return Statement.tier(held.root.clone())
 	end 'tier'
 	var walk = project.Walk.new()
-	return match consumes project.governingProjectFile(project.directoryAt(full), ceiling: Option.none, walk: walk) 'governing'
-		some(file) gives Statement.projectFile(file)
-		none gives Statement.unstated
-	end 'governing'
+	let file = try project.governingProjectFile(project.directoryAt(full), ceiling: project.SearchCeiling.unbounded, walk: walk) otherwise return Statement.unstated
+	return Statement.projectFile(file)
 end 'statementOf'
 
 // projectOfPath is the project of one path (RootDecisions.projectOf).
@@ -153,24 +151,23 @@ function projectOfPath(path String, options Options) returns PathProject
 end 'projectOfPath'
 
 // projectRootsIn is what the project file of dir decides: it runs the sources step of each target, in their order.
-function projectRootsIn(dir String, builtPath Option with String, options Options) returns Option with ProjectRoots
+function projectRootsIn(dir String, ask projectfile.BuildAsk, options Options) returns ProjectRoots throws Miss
 	return match consumes projectfile.rosterIn(dir, extension: project.projectFileExtension, conditions: projectfile.runnerConditions(), climbing: true) 'roster'
-		declared(projectFile, targets) gives Option.some(describedRoots(projectFile, targets: targets, builtPath: builtPath, options: options))
-		refused(refusal) gives Option.some(ProjectRoots.refused(refusal, dir: dir.clone()))
-		noProjectFile gives Option.none
+		declared(projectFile, targets) gives describedRoots(projectFile, targets: targets, ask: ask, options: options)
+		refused(refusal) gives ProjectRoots.refused(refusal, dir: dir.clone())
+		noProjectFile throws Miss.notFound
 	end 'roster'
 end 'projectRootsIn'
 
-function describedRoots(projectFile String, targets projectfile.DeclaredTargets, builtPath Option with String, options Options) returns ProjectRoots
+function describedRoots(projectFile String, targets projectfile.DeclaredTargets, ask projectfile.BuildAsk, options Options) returns ProjectRoots
 	let dir = project.parentDir(projectFile)
-	match consumes projectfile.answerInside(projectFile, targets: targets, builtPath: builtPath) 'inside'
-		some(answer) then return rootsInside(answer, dir: dir)
-		none then break
+	if let answer = try projectfile.answerInside(projectFile, targets: targets, ask: ask) 'inside'
+		return rootsInside(answer, dir: dir)
 	end 'inside'
 	var roots = projectfile.DescribedRoots.new()
 	var places = project.Places.new()
 	for target in targets 'targets'
-		match consumes describedThroughSteps(projectfile.sourcesStep(projectFile, target: target.name, dir: dir), options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
+		match consumes describedThroughSteps(projectfile.sourcesStep(projectFile, target: target.name, dir: dir), options: options, streams: options.forwardedStreams(), hold: BuildControl.free) 'step'
 			resolved(described, read) then roots.add(project.absolutePath(projectfile.sourceOf(described)), read: read, places: places)
 			rooted(directory, _) then roots.add(project.absolutePath(directory), read: projectfile.Settings.undescribed(), places: places)
 			refused(refusal, _) then return ProjectRoots.refused(refusal, dir: dir.clone())
@@ -212,7 +209,7 @@ end 'sourcesOf'
 
 // describedSources is the sources that the step's target describes, the runs of its project file having been run.
 function describedSources(consumes step projectfile.Step, options Options) returns TargetSources
-	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
+	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: BuildControl.free) 'step'
 		resolved(described, settings) gives match consumes projectfile.selectedSettings(projectfile.sourceOf(described), settings: settings, requested: options.program) 'selected'
 			read(chosen) gives TargetSources.described(described, settings: chosen)
 			refused(refusal) gives TargetSources.refused(refusal)
@@ -239,11 +236,8 @@ function rootAmong(path String, projectFile String, roots projectfile.DescribedR
 	// A targetless project groups its tests under its directory but declares no source root for program selection.
 	if roots.roots.isEmpty() then return PathProject.rooted(dir.clone(), settings: projectfile.Settings.undescribed())
 	var places = project.Places.new()
-	var holder as projectfile.DescribedRoot
-	match consumes roots.holderOf(path, places: places) 'holder'
-		some(at) then holder = roots.rootAt(at)
-		none then return PathProject.refused(projectfile.outsideRoots(path, projectFile: projectFile, roots: roots.roots), dir: dir.clone())
-	end 'holder'
+	let at = try roots.holderOf(path, places: places) otherwise return PathProject.refused(projectfile.outsideRoots(path, projectFile: projectFile, roots: roots.roots), dir: dir.clone())
+	let holder = roots.rootAt(at)
 	var walk = project.Walk.new()
 	let inferred = project.programHolding(holder.path, path: path, walk: walk)
 	let settings = roots.settingsOfRoot(holder.path, program: inferred, places: places, requested: requested)
@@ -262,10 +256,9 @@ function programSettings(path String, compiles bool, options Options) returns Pl
 		unstated then return selectedPath(path, settings: plain, options: options)
 	end 'stated'
 	var decisions = RootDecisions.make(options)
-	if compiles then decisions.builtPath = Option.some(full.clone())
-	let index = decisions.decisionFor(full, dir: project.parentDir(file))
-	if not index.isSome() then return selectedPath(path, settings: plain, options: options)
-	match decisions.atIndex(index.unwrap()) 'roots'
+	if compiles then decisions.ask = projectfile.BuildAsk.ofPath(full.clone())
+	let index = try decisions.decisionFor(full, dir: project.parentDir(file)) otherwise return selectedPath(path, settings: plain, options: options)
+	match decisions.atIndex(index) 'roots'
 		described(_, roots) then return describedPath(path, full: full, roots: roots, compiles: compiles, options: options)
 		refused(refusal, _) then return PlacedPath.refused(refusal.clone())
 		asItIs(line) then printError(line)
@@ -276,9 +269,8 @@ end 'programSettings'
 function describedPath(path String, full String, roots projectfile.DescribedRoots, compiles bool, options Options) returns PlacedPath
 	var places = project.Places.new()
 	if not compiles 'reader'
-		let at = roots.holderOf(full, places: places)
-		if not at.isSome() then return selectedPath(path, settings: projectfile.Settings.undescribed(), options: options)
-		let root = roots.rootAt(at.unwrap()).path.clone()
+		let at = try roots.holderOf(full, places: places) otherwise return selectedPath(path, settings: projectfile.Settings.undescribed(), options: options)
+		let root = roots.rootAt(at).path.clone()
 		var walk = project.Walk.new()
 		let program = project.programHolding(root, path: full, walk: walk)
 		if program.isMarked() and (walk.isFile(full) or walk.isDirectory(full)) 'marked'
@@ -325,7 +317,7 @@ function testsOfNamed(files ast.StringList, named String, home ast.Home, mutates
 		if belowOfDir.find(dir, slot: slot) 'known'
 			below = belowOfDir.valueAt(slot)
 		end 'known' else 'decided'
-			below = isStatedBelow(statementOf(home, full: dir).place(), named: named)
+			below = statementOf(home, full: dir).isStatedBelow(named)
 			belowOfDir.insert(dir.clone(), value: below)
 		end 'decided'
 		if below 'stated'
@@ -336,14 +328,6 @@ function testsOfNamed(files ast.StringList, named String, home ast.Home, mutates
 	end 'files'
 	return own
 end 'testsOfNamed'
-
-// isStatedBelow is whether place, the directory that states a project, lies below the directory named and is not it.
-function isStatedBelow(place Option with String, named String) returns bool
-	return match place 'place'
-		some(dir) gives not project.samePlace(dir, b: named) and project.placeBelow(dir, dir: named).isSome()
-		none gives false
-	end 'place'
-end 'isStatedBelow'
 
 // testsByProject are the files of tests grouped by the project each is part of (RootDecisions.projectOf of its directory), in
 // the order the files first meet each project, and each project's files in their order.
@@ -406,20 +390,16 @@ function programPathOf(path String, home ast.Home) returns ProgramPath
 	if ast.endsWithMaxtest(path) then return ProgramPath.tests
 	let named = try FilePath.from(path) otherwise return ProgramPath.unnameable
 	if not File.exists(named) then return ProgramPath.program
-	return match consumes project.tierHolding(home, path: project.absolutePath(path)) 'tier'
-		some(held) gives ProgramPath.program if held.tier.isProgram() else ProgramPath.inTier(held)
-		none gives ProgramPath.program
-	end 'tier'
+	let held = try project.tierHolding(home, path: project.absolutePath(path)) otherwise return ProgramPath.program
+	return ProgramPath.program if held.tier.isProgram() else ProgramPath.inTier(held)
 end 'programPathOf'
 
-// programPathRefusal is why a command that builds or runs the program at path refuses it, or none: a file of tests, which `test`
-// builds and runs, and a place in a tier of the home that is no program (programPathOf), which `check` checks with its tier.
-function programPathRefusal(command String, path String, home ast.Home) returns Option with String
-	return match consumes programPathOf(path, home: home) 'path'
-		program gives Option.none
-		tests gives Option.some("{command}: '{path}' is a file of tests, not a program: `{commandline.programName} {commandline.testCommandName} {path}` builds and runs its tests")
-		inTier(held) gives Option.some(tierRefusal(command, path: path, held: held))
-		unnameable gives Option.some("{command}: cannot read {path}: {ast.notAPathReason}")
+function programPathRefusal(command String, path String, home ast.Home) throws CommandRefusal
+	match consumes programPathOf(path, home: home) 'path'
+		program then return
+		tests throws CommandRefusal.refused("{command}: '{path}' is a file of tests, not a program: `{commandline.programName} {commandline.testCommandName} {path}` builds and runs its tests")
+		inTier(held) throws CommandRefusal.refused(tierRefusal(command, path: path, held: held))
+		unnameable throws CommandRefusal.refused("{command}: cannot read {path}: {ast.notAPathReason}")
 	end 'path'
 end 'programPathRefusal'
 
@@ -433,11 +413,11 @@ end 'tierRefusal'
 // path, and the settings of the root it is compiled from.
 type ProgramPlace
 	var path as String
-	var testsRoot as Option with String
+	var testsRoot as project.TestsRoot
 	var settings as projectfile.Settings
 	var scope as EditScope
 
-	static function make(consumes path String, consumes testsRoot Option with String, consumes settings projectfile.Settings, consumes scope EditScope = EditScope.all) returns ProgramPlace
+	static function make(consumes path String, consumes testsRoot project.TestsRoot, consumes settings projectfile.Settings, consumes scope EditScope = EditScope.all) returns ProgramPlace
 		return ProgramPlace{path: path, testsRoot: testsRoot, settings: settings, scope: scope}
 	end 'make'
 
@@ -459,20 +439,20 @@ function placedPathOf(path String, options Options) returns PlacedPath
 		program or
 		unnameable gives programSettings(path, compiles: false, options: options)
 		tests gives testsPlaced(path, options: options)
-		inTier(held) gives PlacedPath.found(ProgramPlace.make(held.dir, testsRoot: Option.none, settings: projectfile.Settings.undescribed()))
+		inTier(held) gives PlacedPath.found(ProgramPlace.make(held.dir, testsRoot: project.TestsRoot.undecided, settings: projectfile.Settings.undescribed()))
 	end 'path'
 end 'placedPathOf'
 
 function selectedPath(path String, settings projectfile.Settings, options Options, consumes scope EditScope = EditScope.all) returns PlacedPath
 	return match consumes projectfile.selectedSettings(path, settings: settings, requested: options.program) 'settings'
-		read(chosen) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.none, settings: chosen, scope: scope))
+		read(chosen) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: project.TestsRoot.undecided, settings: chosen, scope: scope))
 		refused(refusal) gives PlacedPath.refused(refusal)
 	end 'settings'
 end 'selectedPath'
 
 function testsPlaced(path String, options Options) returns PlacedPath
 	return match consumes projectOfPath(path, options: options) 'project'
-		rooted(root, settings) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.some(root), settings: settings))
+		rooted(root, settings) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: project.TestsRoot.decided(root), settings: settings))
 		refused(refusal, _) gives PlacedPath.refused(refusal)
 	end 'project'
 end 'testsPlaced'
@@ -481,7 +461,7 @@ end 'testsPlaced'
 // one its command decided (decided, from placedPathOf), and where none did, as for the language server's file of tests that
 // it placed in no project, its own directory (project.directoryAt), as projectOf roots a path nothing states. It is none for
 // any other path. A command that reads a program from a path it was given decides the root with placedPathOf, never here.
-function testsRootOf(path String, decided Option with String) returns Option with String
-	if decided.isSome() or not ast.endsWithMaxtest(path) then return decided.clone()
-	return Option.some(project.directoryAt(project.absolutePath(path)))
+function testsRootOf(path String, decided project.TestsRoot) returns project.TestsRoot
+	if decided.isDecided() or not ast.endsWithMaxtest(path) then return decided.clone()
+	return project.TestsRoot.decided(project.directoryAt(project.absolutePath(path)))
 end 'testsRootOf'

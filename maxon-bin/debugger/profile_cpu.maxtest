@@ -40,12 +40,12 @@ function standardCpuSamples() returns mxdbg.MxcpuSamples
 end 'standardCpuSamples'
 
 function cpuDataOf(consumes samples mxdbg.MxcpuSamples, rate Count = 100, textBase Count = cpuTextBase, status mxdbg.MxcpuStatus = mxdbg.MxcpuStatus.completed, durationNanos Count = 250000000, cut bool = false, lostSamples Count = 0) returns mxdbg.MxcpuData
-	let ended = Option.none if cut else Option.some(mxdbg.MxcpuEnd.make(status, durationNanos: durationNanos))
+	let ended = mxdbg.MxcpuEnding.unwritten if cut else mxdbg.MxcpuEnding.recorded(mxdbg.MxcpuEnd.make(status, durationNanos: durationNanos))
 	return mxdbg.MxcpuData.make([0, 0, 0, 0, 0, 0, 0, 0] as ByteArray, rate: rate, textBase: textBase, ended: ended, lostSamples: lostSamples, samples: samples)
 end 'cpuDataOf'
 
 function mustCpuReport(reader mxdbg.MxdbgReader, data mxdbg.MxcpuData, minPercent ProfileShare = 0.0) returns ProfileReport
-	return try cpuReportOf(reader, data: data, executable: "app.exe", minPercent: minPercent, run: Option.none) otherwise (e) 'err'
+	return try cpuReportOf(reader, data: data, executable: "app.exe", minPercent: minPercent, run: RunSeen.noRun) otherwise (e) 'err'
 		panic("cpuReportOf failed unexpectedly: {e.text()}")
 	end 'err'
 end 'mustCpuReport'
@@ -86,7 +86,10 @@ function expectCutReport(image ByteArray)
 	let parsed = try mxdbg.MxcpuData.parse(image, layout: mxdbg.MxcpuLayout.own()) otherwise (e) 'err'
 		panic("cut parse failed: {e.text()}")
 	end 'err'
-	if parsed.ended.isSome() then panic("a cut file has an end")
+	match parsed.ended 'ending'
+		unwritten then break
+		recorded then panic("a cut file has an end")
+	end 'ending'
 	let report = mustCpuReport(cpuTestSidecar(), data: parsed)
 	expectIn("PARTIAL banner", text: report.text(), part: "PARTIAL: the profile file was cut off before its end record")
 	expectIn("both samples, and no duration", text: report.text(), part: "samples: 2 at 100 Hz\n")
@@ -124,7 +127,7 @@ test 'every byte flipped in a cpu profile file never panics through parse and re
 		let parsed = try mxdbg.MxcpuData.parse(mutated, layout: layout) otherwise 'refused'
 			continue 'flips'
 		end 'refused'
-		let report = try cpuReportOf(reader, data: parsed, executable: "app.exe", minPercent: 0.0, run: Option.none) otherwise 'wrongBuild'
+		let report = try cpuReportOf(reader, data: parsed, executable: "app.exe", minPercent: 0.0, run: RunSeen.noRun) otherwise 'wrongBuild'
 			continue 'flips'
 		end 'wrongBuild'
 		let t = report.text()
@@ -176,8 +179,8 @@ end 'overflow stress test with two u64.max lost records, u64.max duration and pc
 
 test 'cpu profile from another build is refused naming the executable'
 	let reader = cpuTestSidecar()
-	let other = mxdbg.MxcpuData.make("other-id".toByteArray(), rate: 100, textBase: cpuTextBase, ended: Option.some(mxdbg.MxcpuEnd.make(mxdbg.MxcpuStatus.completed, durationNanos: 1000000)), lostSamples: 0, samples: mxdbg.MxcpuSamples.create(0))
-	let report = try cpuReportOf(reader, data: other, executable: "myprog.exe", minPercent: 0.0, run: Option.none) otherwise (e) 'refused'
+	let other = mxdbg.MxcpuData.make("other-id".toByteArray(), rate: 100, textBase: cpuTextBase, ended: mxdbg.MxcpuEnding.recorded(mxdbg.MxcpuEnd.make(mxdbg.MxcpuStatus.completed, durationNanos: 1000000)), lostSamples: 0, samples: mxdbg.MxcpuSamples.create(0))
+	let report = try cpuReportOf(reader, data: other, executable: "myprog.exe", minPercent: 0.0, run: RunSeen.noRun) otherwise (e) 'refused'
 		table.assertEqStr(e.text(), expected: "the CPU profile was not written by myprog.exe", label: "wrong build error")
 		return
 	end 'refused'

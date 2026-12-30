@@ -1,4 +1,4 @@
-// Wsl.readinessOf judges a probe's exit code alone, so the decision is held on every host: a probe that exits 0 is ready, and any
+// Wsl.requireReadyOf judges a probe's exit code alone, so the decision is held on every host: a probe that exits 0 is ready, and any
 // other code, as wsl.exe's with no distribution installed, is a distribution that runs no program, named with the fix. A probe that its
 // deadline ended is slow or hangs, and is not told to install what it has.
 //> exit 0: ready
@@ -7,16 +7,21 @@
 //> deadline: wsl.exe did not run a program (timed out after 7ms, and the kill was sent to the child's whole process tree): it is slow or hangs
 
 function show(exitCode ExitInt)
-	let problem = Wsl.readinessOf(TerminationStatus.exited(exitCode)).problem()
-	let verdict = problem.unwrap() if problem.isSome() else "ready"
-	print("exit {exitCode}: {verdict}\n")
+	print("exit {exitCode}: {verdictOf(TerminationStatus.exited(exitCode))}\n")
 end 'show'
+
+function verdictOf(status TerminationStatus) returns String
+	try Wsl.requireReadyOf(status) otherwise (e) 'unready'
+		return e.message()
+	end 'unready'
+	return "ready"
+end 'verdictOf'
 
 function main() returns ExitCode
 	show(0)
 	show(4294967295)
 	show(1)
-	let slow = WslReadiness.unstarted(MxSubprocessError.timeout(7, stdout: "", stderr: "")).problem()
-	print("deadline: {slow.unwrap()}\n")
+	let slow = WslUnready.unstarted(MxSubprocessError.timeout(7, stdout: "", stderr: ""))
+	print("deadline: {slow.message()}\n")
 	return 0
 end 'main'

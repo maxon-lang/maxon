@@ -2000,9 +2000,9 @@ function pair() returns (Small, Small)
 	return (1, 2)
 end 'pair'
 
-function maybe() returns Option with Small
-	return Option.some(3)
-end 'maybe'
+function sample() returns Sample
+	return Sample.read(3)
+end 'sample'
 
 function main() returns ExitCode
 	for i in 0 to 3 'each'
@@ -2010,9 +2010,9 @@ function main() returns ExitCode
 	end 'each'
 	let (a, b) = pair()
 	setTo99(a)
-	match maybe() 'm'
-		some(v) then setTo99(v)
-		none then print("none\n")
+	match sample() 'm'
+		read(v) then setTo99(v)
+		idle then print("none\n")
 	end 'm'
 	let arr = [1 as Small, 2 as Small]
 	for e in arr 'walk'
@@ -2021,6 +2021,11 @@ function main() returns ExitCode
 	print("{b}\n")
 	return 0
 end 'main'
+
+union Sample
+	read(value Small)
+	idle
+end 'Sample'
 ```
 ```maxoncstderr
 error E3005: specs/pass-by-reference/error.r09-letlocal.maxon:20:3: argument type mismatch for 'x': expected 'Word', got 'int(0 to 3)': the parameter writes the place it is given, which a cast does not make; declare the variable or field it names as Word, or pass a Word variable and copy it back
@@ -2045,9 +2050,9 @@ function pair() returns (Small, Small)
 	return (1, 2)
 end 'pair'
 
-function maybe() returns Option with Small
-	return Option.some(3)
-end 'maybe'
+function sample() returns Sample
+	return Sample.read(3)
+end 'sample'
 
 typealias Maker = function() returns Word
 
@@ -2064,12 +2069,17 @@ function main() returns ExitCode
 		let g = function() gives setIt(e)
 		print("{g()} {e}\n")
 	end 'walk'
-	match maybe() 'm'
-		some(v) then print("{run(function() gives setIt(v))} {v}\n")
-		none then print("none\n")
+	match sample() 'm'
+		read(v) then print("{run(function() gives setIt(v))} {v}\n")
+		idle then print("none\n")
 	end 'm'
 	return 0
 end 'main'
+
+union Sample
+	read(value Small)
+	idle
+end 'Sample'
 ```
 ```maxoncstderr
 error E2013: specs/pass-by-reference/error.r10-letlocal-same.maxon:27:27: cannot pass 'a' to a function that writes parameter 'x' in a closure: the closure holds its own copy of 'a', so a write through 'x' cannot reach the original; pass a clone()

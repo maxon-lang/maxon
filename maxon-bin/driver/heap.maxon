@@ -7,8 +7,8 @@
 	let heapFailureExit = 1 as ExitCode
 
 	// HeapRequest is what a `heap` command line asked for: the verb, the program (its executable, arguments, variables and
-	// directory), the report's format and floor, the view, the sampling rate where stated, where the profile is read (--data=, or
-	// none for the executable's own) and the run's deadline.
+	// directory), the report's format and floor, the view, the sampling rate in mean bytes between samples, where the profile is read
+	// (--data=, or empty for the executable's own) and the run's deadline. statesRun is whether the line states the rate or the deadline.
 	type HeapRequest
 		var verb as String
 		var program as debugger.ProgramLaunch
@@ -16,13 +16,13 @@
 		var folded as bool
 		var minPercent as debugger.ProfileShare
 		var view as debugger.HeapView
-		var rate as Option with Count
+		var rate as Count
 		var data as String
 		var deadlineMs as Count
-		var deadlineStated as bool
+		var statesRun as bool
 
 		static function make(consumes verb String) returns HeapRequest
-			return HeapRequest{verb: verb, program: debugger.ProgramLaunch.make("", arguments: StringArray.create(0)), json: false, folded: false, minPercent: minPercentOf(commandline.defaultProfileMinPercent).unwrap(), view: debugger.HeapView.peak, rate: Option.none, data: "", deadlineMs: commandline.defaultProfileTimeoutMs, deadlineStated: false}
+			return HeapRequest{verb: verb, program: debugger.ProgramLaunch.make("", arguments: StringArray.create(0)), json: false, folded: false, minPercent: defaultMinPercent(), view: debugger.HeapView.peak, rate: commandline.defaultHeapProfileRate, data: "", deadlineMs: commandline.defaultProfileTimeoutMs, statesRun: false}
 		end 'make'
 
 		function exe() returns String
@@ -34,14 +34,8 @@
 			return data.clone()
 		end 'dataPath'
 
-		// runRate is the mean bytes between samples that a run asks its program for.
-		function runRate() returns Count
-			if not rate.isSome() then return commandline.defaultHeapProfileRate
-			return rate.clone().unwrap()
-		end 'runRate'
-
 		function launchesAnything() returns bool
-			return rate.isSome() or deadlineStated or program.additions.count() > 0 or program.workingDirectory.isSome()
+			return statesRun or program.additions.count() > 0 or program.workingDirectory.isStated()
 		end 'launchesAnything'
 	end 'HeapRequest'
 
@@ -78,23 +72,20 @@
 				let ms = positiveFlagValue(afterPrefix(word, prefix: commandline.testTimeoutFlagPrefix))
 				if ms == 0 then return refusedHeapLine("{word}: the deadline is a whole number of milliseconds from 1")
 				request.deadlineMs = ms
-				request.deadlineStated = true
+				request.statesRun = true
 			end 'timeout' else if hasPrefix(word, prefix: commandline.rateFlagPrefix) 'rate'
-				request.rate = heapRateOf(afterPrefix(word, prefix: commandline.rateFlagPrefix))
-				if not request.rate.isSome() then return refusedHeapLine("{word}: the rate is a whole number of bytes from {commandline.fewestHeapProfileRate} to {commandline.mostHeapProfileRate}")
+				request.rate = try heapRateOf(afterPrefix(word, prefix: commandline.rateFlagPrefix)) otherwise return refusedHeapLine("{word}: the rate is a whole number of bytes from {commandline.fewestHeapProfileRate} to {commandline.mostHeapProfileRate}")
+				request.statesRun = true
 			end 'rate' else if hasPrefix(word, prefix: commandline.heapViewFlagPrefix) 'view'
-				let named = heapViewOf(afterPrefix(word, prefix: commandline.heapViewFlagPrefix))
-				if not named.isSome() then return refusedHeapLine("{word}: the view is one of {debugger.HeapView.allCaseNames.joined(separator: ", ")}")
-				request.view = named.unwrap()
+				request.view = try heapViewOf(afterPrefix(word, prefix: commandline.heapViewFlagPrefix)) otherwise return refusedHeapLine("{word}: the view is one of {debugger.HeapView.allCaseNames.joined(separator: ", ")}")
 			end 'view' else if hasPrefix(word, prefix: commandline.dataFlagPrefix) 'data'
 				request.data = afterPrefix(word, prefix: commandline.dataFlagPrefix).clone()
 			end 'data' else if hasPrefix(word, prefix: commandline.minPercentFlagPrefix) 'minPercent'
-				let share = minPercentOf(afterPrefix(word, prefix: commandline.minPercentFlagPrefix))
-				if not share.isSome() then return refusedHeapLine(shareRefusal(word))
-				request.minPercent = share.unwrap()
+				request.minPercent = try minPercentOf(afterPrefix(word, prefix: commandline.minPercentFlagPrefix)) otherwise return refusedHeapLine(shareRefusal(word))
 			end 'minPercent' else if isLaunchOption(word) 'launch'
-				let refusal = applyLaunchOption(request.program, option: word)
-				if refusal.isSome() then return refusedHeapLine("{word}: {refusal.unwrap()}")
+				try applyLaunchOption(request.program, option: word) otherwise (refusal) 'refused'
+					return refusedHeapLine("{word}: {refusal.message()}")
+				end 'refused'
 			end 'launch' else if commandline.isOption(word) 'unknown'
 				return refusedHeapLine("unknown option '{word}'")
 			end 'unknown' else if request.program.executable == "" 'exe'
@@ -109,8 +100,9 @@
 	// heapLineHeldToItsVerb is the request, or the refusal of what its verb does not take.
 	function heapLineHeldToItsVerb(consumes request HeapRequest) returns HeapParse
 		let runOptions = "{commandline.rateFlagPrefix}, {commandline.testTimeoutFlagPrefix}, {commandline.envPrefix} and {commandline.cwdPrefix}"
-		let refusal = verbRefusal(request.verb, exe: request.program.executable, bothFormats: request.json and request.folded, arguments: request.program.arguments, runOptions: runOptions, describesRun: request.launchesAnything(), data: request.data)
-		if refusal.isSome() then return refusedHeapLine(refusal.unwrap())
+		try verbRefusal(request.verb, exe: request.program.executable, bothFormats: request.json and request.folded, arguments: request.program.arguments, runOptions: runOptions, describesRun: request.launchesAnything(), data: request.data) otherwise (refusal) 'refused'
+			return refusedHeapLine(refusal.message())
+		end 'refused'
 		return HeapParse.read(request)
 	end 'heapLineHeldToItsVerb'
 
@@ -118,19 +110,17 @@
 		return HeapParse.refused(refusedCommandLine(commandline.heapCommandName, problem: problem))
 	end 'refusedHeapLine'
 
-	// heapRateOf is the rate a --rate= value spells, none for a value that is no whole number inside the range the runtime samples at.
-	function heapRateOf(text String) returns Option with Count
-		let stated = parseCount(text)
-		if not stated.isSome() then return Option.none
-		let rate = stated.unwrap()
-		if rate < commandline.fewestHeapProfileRate or rate > commandline.mostHeapProfileRate then return Option.none
-		return Option.some(rate)
+	// heapRateOf is the rate a --rate= value spells: a whole number inside the range the runtime samples at.
+	function heapRateOf(text String) returns Count throws Miss
+		let rate = try parseCount(text)
+		if rate < commandline.fewestHeapProfileRate or rate > commandline.mostHeapProfileRate then throw Miss.notFound
+		return rate
 	end 'heapRateOf'
 
-	// heapViewOf is the view a --view= value names, none for a value that names none.
-	function heapViewOf(name String) returns Option with debugger.HeapView
-		let view = try debugger.HeapView.fromName(name) otherwise return Option.none
-		return Option.some(view)
+	// heapViewOf is the view a --view= value names.
+	function heapViewOf(name String) returns debugger.HeapView throws Miss
+		let view = try debugger.HeapView.fromName(name) otherwise throw Miss.notFound
+		return view
 	end 'heapViewOf'
 
 	function refuseHeap(reason String) returns ExitCode
@@ -151,7 +141,7 @@
 	function heapOfProfiled(request HeapRequest, reader mxdbg.MxdbgReader) returns ExitCode
 		// Only a build with --heap-profile links the runtime's function that takes a sampled box's stack.
 		if not reader.namesFunction(ir.ToolFunction.heapSampler.rawValue) then return refuseHeap("{request.exe()} was not built with {commandline.heapProfileFlag} — rebuild it with `{commandline.programName} {commandline.buildCommandName} {commandline.heapProfileFlag}`")
-		if request.verb == commandline.reportVerb then return printHeapReport(request, reader: reader, target: Option.none)
+		if request.verb == commandline.reportVerb then return printHeapReport(request, reader: reader, target: ReportedEnd.unwatched)
 		if request.verb == commandline.runVerb then return runAndReportHeap(request, reader: reader)
 		panic("heap: {request.verb} is no verb of the roster")
 	end 'heapOfProfiled'
@@ -160,9 +150,12 @@
 	// reports on what it wrote.
 	function runAndReportHeap(request HeapRequest, reader mxdbg.MxdbgReader) returns ExitCode
 		var directory = inheritedDirectory
-		if request.program.workingDirectory.isSome() then directory = request.program.workingDirectory.clone().unwrap()
+		match request.program.workingDirectory 'named'
+			at(path) then directory = path.clone()
+			inherited then break
+		end 'named'
 		return match consumes runForReport(request.exe(), dataPath: request.dataPath(), directory: directory, environment: heapRunEnvironment(request), arguments: request.program.arguments, deadlineMs: request.deadlineMs, wrote: "profile") 'run'
-			ran(code) gives printHeapReport(request, reader: reader, target: Option.some(code as Count))
+			ran(code) gives printHeapReport(request, reader: reader, target: ReportedEnd.ended(code))
 			refused(reason) gives refuseHeap(reason)
 		end 'run'
 	end 'runAndReportHeap'
@@ -173,17 +166,14 @@
 		for addition in request.program.additions 'additions'
 			assignments.push("{addition.name}{assignedValueSeparator}{addition.value}")
 		end 'additions'
-		assignments.push("{ir.heapProfileRateVariable}{assignedValueSeparator}{request.runRate()}")
+		assignments.push("{ir.heapProfileRateVariable}{assignedValueSeparator}{request.rate}")
 		return assignments
 	end 'heapRunEnvironment'
 
 	// printHeapReport holds the profile at the request's path to the sidecar in the order maxon refuses them, and prints the report.
-	// target is the program's exit code where this command ran it.
-	function printHeapReport(request HeapRequest, reader mxdbg.MxdbgReader, target Option with Count) returns ExitCode
+	function printHeapReport(request HeapRequest, reader mxdbg.MxdbgReader, target ReportedEnd) returns ExitCode
 		let dataPath = request.dataPath()
-		let held = mxdbg.MxheapLayout.read(reader)
-		if not held.isSome() then return refuseHeap("{request.exe()}: the debug info holds no layout of the {commandline.heapProfileFlag} profile: it describes a build by a compiler that cannot write one")
-		let layout = held.unwrap()
+		let layout = try mxdbg.MxheapLayout.read(reader) otherwise return refuseHeap("{request.exe()}: the debug info holds no layout of the {commandline.heapProfileFlag} profile: it describes a build by a compiler that cannot write one")
 		var image as ByteArray
 		match consumes writtenData(dataPath, absent: "no heap profile at {dataPath} — the program wrote none, so the run did not complete") 'written'
 			read(bytes) then image = bytes
@@ -193,9 +183,14 @@
 			return refuseHeap("{dataPath}: {e.text()}")
 		end 'unread'
 		if not data.isOf(reader) then return refuseHeap("{dataPath}: the heap profile was written by a different build of this binary — re-run it")
-		let fault = debugger.heapDataFault(reader, data: data)
-		if fault.isSome() then return refuseHeap("{dataPath}: {fault.unwrap()}")
-		let report = debugger.heapReportOf(reader, data: data, view: request.view, executable: request.exe(), exitCode: target, minPercent: request.minPercent)
+		try debugger.requireHeapData(reader, data: data) otherwise (unreportable) 'unreportable'
+			return refuseHeap("{dataPath}: {unreportable.message()}")
+		end 'unreportable'
+		let exitCode = match target 'target'
+			ended(code) gives debugger.SeenExit.exitCode(code as Count)
+			unwatched gives debugger.SeenExit.unwatched
+		end 'target'
+		let report = debugger.heapReportOf(reader, data: data, view: request.view, executable: request.exe(), exitCode: exitCode, minPercent: request.minPercent)
 		return debugger.writtenReport(report, format: reportFormatOf(request.json, folded: request.folded))
 	end 'printHeapReport'
 #endif

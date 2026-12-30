@@ -18,17 +18,17 @@ function heapSet() returns ProfileAccumulator
 	return acc
 end 'heapSet'
 
-function heapRun(view HeapView, rate Count, selfCheck Option with Count, completed bool) returns ProfileRun
-	let code = Option.some(0 as Count)
+function heapRun(view HeapView, rate Count, selfCheck HeapSelfCheck, completed bool) returns ProfileRun
+	let code = SeenExit.exitCode(0)
 	let ending = ProfileEnding.exited(code.clone()) if completed else ProfileEnding.aborted(code.clone())
 	return ProfileRun.make("app.exe", ending: ending, kind: heapRunKind(view, rate: rate, selfCheck: selfCheck.clone()), minPercent: 0.0)
 end 'heapRun'
 
 function exactRun(view HeapView) returns ProfileRun
-	return heapRun(view, rate: 1, selfCheck: Option.none, completed: true)
+	return heapRun(view, rate: 1, selfCheck: HeapSelfCheck.uncompared, completed: true)
 end 'exactRun'
 
-function heapReport(view HeapView, rate Count, selfCheck Option with Count) returns ProfileReport
+function heapReport(view HeapView, rate Count, selfCheck HeapSelfCheck) returns ProfileReport
 	return heapSet().finish(heapRun(view, rate: rate, selfCheck: selfCheck, completed: true))
 end 'heapReport'
 
@@ -52,7 +52,7 @@ test 'a heap report weighs its rows by bytes and carries the objects beside them
 end 'a heap report weighs its rows by bytes and carries the objects beside them'
 
 test 'the json document of a heap report has a key for the bytes and one for the objects of every row'
-	let json = heapReport(HeapView.allocated, rate: 1, selfCheck: Option.none).json()
+	let json = heapReport(HeapView.allocated, rate: 1, selfCheck: HeapSelfCheck.uncompared).json()
 	let header = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"view\":\"allocated\",\"rate\":1,\"estimated\":false,\"bytes\":5888,\"objects\":15,\"captures\":4,\"bytesUnsymbolized\":0,\"bytesInRuntime\":256,\"stacksTruncated\":0,\"columns\":[\{\"name\":\"bytes\",\"unit\":\"bytes\"\},\{\"name\":\"objects\",\"unit\":\"count\"\}],\"functions\":["
 	if not json.startsWith(header) then panic("profile report: the heap json does not start with its header:\n{json}")
 	expectIn("a function", text: json, part: "\{\"name\":\"alloc\",\"selfBytes\":4096,\"totalBytes\":4096,\"selfObjects\":4,\"totalObjects\":4\}")
@@ -62,43 +62,43 @@ test 'the json document of a heap report has a key for the bytes and one for the
 end 'the json document of a heap report has a key for the bytes and one for the objects of every row'
 
 test 'a heap report names its view'
-	expectIn("peak", text: heapReport(HeapView.peak, rate: 1, selfCheck: Option.none).text(), part: "view: peak (the boxes live when the sampled heap held the most bytes)\n")
-	expectIn("allocated", text: heapReport(HeapView.allocated, rate: 1, selfCheck: Option.none).text(), part: "view: allocated (every box allocated, whether freed or not)\n")
-	expectIn("exit", text: heapReport(HeapView.exit, rate: 1, selfCheck: Option.none).text(), part: "view: exit (the boxes still live at the exit door)\n")
-	expectIn("exit in the json", text: heapReport(HeapView.exit, rate: 1, selfCheck: Option.none).json(), part: "\"view\":\"exit\",")
+	expectIn("peak", text: heapReport(HeapView.peak, rate: 1, selfCheck: HeapSelfCheck.uncompared).text(), part: "view: peak (the boxes live when the sampled heap held the most bytes)\n")
+	expectIn("allocated", text: heapReport(HeapView.allocated, rate: 1, selfCheck: HeapSelfCheck.uncompared).text(), part: "view: allocated (every box allocated, whether freed or not)\n")
+	expectIn("exit", text: heapReport(HeapView.exit, rate: 1, selfCheck: HeapSelfCheck.uncompared).text(), part: "view: exit (the boxes still live at the exit door)\n")
+	expectIn("exit in the json", text: heapReport(HeapView.exit, rate: 1, selfCheck: HeapSelfCheck.uncompared).json(), part: "\"view\":\"exit\",")
 end 'a heap report names its view'
 
 test 'a heap report is marked estimated above rate 1 and exact at it'
-	let exact = heapReport(HeapView.peak, rate: 1, selfCheck: Option.none)
+	let exact = heapReport(HeapView.peak, rate: 1, selfCheck: HeapSelfCheck.uncompared)
 	expectNotIn("rate 1 is exact", text: exact.text(), part: "ESTIMATED")
 	expectIn("rate 1 in the json", text: exact.json(), part: "\"rate\":1,\"estimated\":false,")
-	let sampled = heapReport(HeapView.peak, rate: 524288, selfCheck: Option.none)
+	let sampled = heapReport(HeapView.peak, rate: 524288, selfCheck: HeapSelfCheck.uncompared)
 	expectIn("a rate above 1 is estimated", text: sampled.text(), part: "rate: 524288 bytes between samples on average (ESTIMATED: each sampled stack is scaled to the allocations it stands for)\n")
 	expectIn("a rate above 1 in the json", text: sampled.json(), part: "\"rate\":524288,\"estimated\":true,")
-	expectIn("rate 2 is the least that is estimated", text: heapReport(HeapView.peak, rate: 2, selfCheck: Option.none).json(), part: "\"rate\":2,\"estimated\":true,")
+	expectIn("rate 2 is the least that is estimated", text: heapReport(HeapView.peak, rate: 2, selfCheck: HeapSelfCheck.uncompared).json(), part: "\"rate\":2,\"estimated\":true,")
 end 'a heap report is marked estimated above rate 1 and exact at it'
 
 test 'the allocated view ends with a self-check against the heap that reads equal at rate 1'
-	let equal = heapReport(HeapView.allocated, rate: 1, selfCheck: Option.some(5888 as Count))
+	let equal = heapReport(HeapView.allocated, rate: 1, selfCheck: HeapSelfCheck.against(5888))
 	expectIn("equal", text: equal.text(), part: "total: 5888 bytes, 15 objects from 4 sampled stacks\nself-check: equal, the heap counted 5888 bytes allocated\n")
 	expectIn("equal in the json", text: equal.json(), part: "\"selfCheck\":\{\"profiled\":5888,\"counted\":5888,\"equal\":true\},")
-	let differs = heapReport(HeapView.allocated, rate: 1, selfCheck: Option.some(6000 as Count))
+	let differs = heapReport(HeapView.allocated, rate: 1, selfCheck: HeapSelfCheck.against(6000))
 	expectIn("differs", text: differs.text(), part: "self-check: DIFFERS, the profile holds 5888 bytes allocated and the heap counted 6000\n")
 	expectIn("differs in the json", text: differs.json(), part: "\"equal\":false")
-	let estimated = heapReport(HeapView.allocated, rate: 4096, selfCheck: Option.some(5888 as Count))
+	let estimated = heapReport(HeapView.allocated, rate: 4096, selfCheck: HeapSelfCheck.against(5888))
 	expectIn("an estimate", text: estimated.text(), part: "self-check: the profile estimates 5888 bytes allocated, the heap counted 5888\n")
-	expectNotIn("a view with nothing to compare", text: heapReport(HeapView.peak, rate: 1, selfCheck: Option.none).text(), part: "self-check")
+	expectNotIn("a view with nothing to compare", text: heapReport(HeapView.peak, rate: 1, selfCheck: HeapSelfCheck.uncompared).text(), part: "self-check")
 end 'the allocated view ends with a self-check against the heap that reads equal at rate 1'
 
 test 'a heap report of a program that ended by a panic is partial, and a few stacks are no cause for a warning'
-	let report = heapSet().finish(heapRun(HeapView.peak, rate: 1, selfCheck: Option.none, completed: false))
+	let report = heapSet().finish(heapRun(HeapView.peak, rate: 1, selfCheck: HeapSelfCheck.uncompared, completed: false))
 	expectIn("a cut off run", text: report.text(), part: "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the heap up to there\n")
 	expectNotIn("a heap report is not a sampled one", text: report.text(), part: "TOO FEW SAMPLES")
 	expectIn("a cut off run in the json", text: report.json(), part: "\"runCompleted\":false")
 end 'a heap report of a program that ended by a panic is partial, and a few stacks are no cause for a warning'
 
 test 'a heap stack kept whole is listed in the tables though every frame is the runtime'
-	expectIn("a heap stack of the runtime", text: heapReport(HeapView.peak, rate: 1, selfCheck: Option.none).json(), part: "\"name\":\"rt.alloc\",\"selfBytes\":256")
+	expectIn("a heap stack of the runtime", text: heapReport(HeapView.peak, rate: 1, selfCheck: HeapSelfCheck.uncompared).json(), part: "\"name\":\"rt.alloc\",\"selfBytes\":256")
 end 'a heap stack kept whole is listed in the tables though every frame is the runtime'
 
 test 'a heap stack of bytes and no objects is a capture of its own'

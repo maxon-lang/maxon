@@ -137,10 +137,11 @@ public type StreamReader uses Source implements ByteSource where Source implemen
 		let overlap = try width - 1 otherwise panic("streamFind: the delimiter is empty")
 		var scanned = 0 as BytePos
 		while true 'seeking'
-			match self.backlog.find(delimiter, from: scanned) 'found'
-				at(length) then return streamTextBefore(length, cap: cap)
-				absent then scanned = try self.unreadBytes() - overlap otherwise 0
-			end 'found'
+			if let length = try self.backlog.find(delimiter, from: scanned) 'found'
+				return streamTextBefore(length, cap: cap)
+			end 'found' else 'absent'
+				scanned = try self.unreadBytes() - overlap otherwise 0
+			end 'absent'
 			if scanned > cap then return UntilRead.pastTheCap
 			try self.fill()
 			if self.atEnd then return UntilRead.ended
@@ -184,10 +185,10 @@ function streamTextBefore(length BytePos, cap LineCap) returns UntilRead
 	return UntilRead.text(length)
 end 'streamTextBefore'
 
-export union StreamFound
-	at(offset BytePos)
+// Why a search for a delimiter gives no position: `absent`, the bytes hold none at or past where it starts.
+export enum DelimiterSearchError implements Error
 	absent
-end 'StreamFound'
+end 'DelimiterSearchError'
 
 // ByteBacklog is the bytes a reader read and has not handed out: those before consumed are handed out already.
 export type ByteBacklog
@@ -207,12 +208,10 @@ export type ByteBacklog
 		return try self.bytes.get(at) otherwise panic("ByteBacklog.byteAt: {offset} is inside the {self.unread()} unread bytes")
 	end 'byteAt'
 
-	export function find(needle String, from BytePos) returns StreamFound
+	export function find(needle String, from BytePos) returns BytePos throws DelimiterSearchError
 		let start = try self.consumed + from otherwise panic("ByteBacklog.find: {from} is past a position")
-		return match streamFind(self.bytes, needle: needle, from: start) 'found'
-			at(position) gives StreamFound.at(try position - self.consumed otherwise panic("ByteBacklog.find: a match before the unread bytes"))
-			absent gives StreamFound.absent
-		end 'found'
+		let position = try streamFind(self.bytes, needle: needle, from: start)
+		return try position - self.consumed otherwise panic("ByteBacklog.find: a match before the unread bytes")
 	end 'find'
 
 	export function append(mutates self, arrived ByteArray)
@@ -240,21 +239,19 @@ export type ByteBacklog
 	end 'take'
 end 'ByteBacklog'
 
-function streamFind(bytes ByteArray, needle String, from BytePos) returns StreamFound
+function streamFind(bytes ByteArray, needle String, from BytePos) returns BytePos throws DelimiterSearchError
 	let width = needle.byteLength()
 	if width == 0 then panic("streamFind: the delimiter is empty")
 	let total = bytes.count()
-	let past = try from + width otherwise return StreamFound.absent
-	if total < past then return StreamFound.absent
+	let past = try from + width otherwise throw DelimiterSearchError.absent
+	if total < past then throw DelimiterSearchError.absent
 	let first = needle.byteAt(0)
 	let lastStart = try total - width otherwise panic("streamFind: the needle is longer than the bytes searched")
 	for position in from to lastStart 'eachStart'
 		let candidate = try bytes.get(position) otherwise panic("streamFind: {position} is inside the {total} bytes searched")
-		if candidate == first and streamMatchesAt(bytes, position: position, needle: needle) 'found'
-			return StreamFound.at(position)
-		end 'found'
+		if candidate == first and streamMatchesAt(bytes, position: position, needle: needle) then return position
 	end 'eachStart'
-	return StreamFound.absent
+	throw DelimiterSearchError.absent
 end 'streamFind'
 
 function streamMatchesAt(bytes ByteArray, position BytePos, needle String) returns bool

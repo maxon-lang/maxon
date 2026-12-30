@@ -39,16 +39,23 @@ let panicOpening = "panic: "
 
 export let fatalOpening = "fatal error: "
 
-// SystemSignal is a row of signalTable: a signal, its number on Linux and on macOS (none where the system lacks it), its flags (the
-// bits signalNotifyFlag and the rest, Go's sigtable flags) and the words a throw or a panic of it is written with.
+// SystemNumber is what one system numbers a signal.
+export union SystemNumber
+	// lacking is a signal that the system has not.
+	lacking
+	numbered(number Count)
+end 'SystemNumber'
+
+// SystemSignal is a row of signalTable: a signal, its number on Linux and on macOS, its flags (the bits signalNotifyFlag and the
+// rest, Go's sigtable flags) and the words a throw or a panic of it is written with.
 export type SystemSignal
 	export var name as String
-	export var linux as Option with Count
-	export var macos as Option with Count
+	export var linux as SystemNumber
+	export var macos as SystemNumber
 	export var flags as Count
 	export var words as String
 
-	static function make(consumes name String, consumes linux Option with Count, consumes macos Option with Count, flags Count, consumes words String) returns SystemSignal
+	static function make(consumes name String, consumes linux SystemNumber, consumes macos SystemNumber, flags Count, consumes words String) returns SystemSignal
 		return SystemSignal{name: name, linux: linux, macos: macos, flags: flags, words: words}
 	end 'make'
 
@@ -61,10 +68,30 @@ export type SystemSignal
 		return not has(signalUncatchableFlag)
 	end 'catchable'
 
-	// number is the signal's number on Linux or on macOS, none where that system lacks it.
-	export function number(linuxSystem bool) returns Option with Count
-		return linux.clone() if linuxSystem else macos.clone()
+	// number is the signal's number on Linux or on macOS, and throws Miss where that system lacks it.
+	export function number(linuxSystem bool) returns Count throws Miss
+		return match self.numberingOf(linuxSystem) 'system'
+			numbered(n) gives n
+			lacking throws Miss.notFound
+		end 'system'
 	end 'number'
+
+	// isOn is whether Linux, or macOS, has the signal.
+	export function isOn(linuxSystem bool) returns bool
+		return match self.numberingOf(linuxSystem) 'system'
+			numbered gives true
+			lacking gives false
+		end 'system'
+	end 'isOn'
+
+	// isNumbered is whether that system names the signal by the number.
+	function isNumbered(number Count, linuxSystem bool) returns bool
+		return try (self.number(linuxSystem) == number) otherwise false
+	end 'isNumbered'
+
+	function numberingOf(linuxSystem bool) returns SystemNumber
+		return linux.clone() if linuxSystem else macos.clone()
+	end 'numberingOf'
 
 	// caught is whether the fault handler is the signal's action from the start, as Go's initsig makes sighandler the action
 	// of a signal that throws or panics.
@@ -124,7 +151,7 @@ export typealias SystemSignals = Array with SystemSignal
 export function caughtSignals(linuxSystem bool) returns SystemSignals
 	var out = SystemSignals.create(0)
 	for s in signalTable() 'rows'
-		if s.caught() and s.number(linuxSystem).isSome() then out.push(s.clone())
+		if s.caught() and s.isOn(linuxSystem) then out.push(s.clone())
 	end 'rows'
 	return out
 end 'caughtSignals'
@@ -133,33 +160,41 @@ end 'caughtSignals'
 export function uncatchableSignals(linuxSystem bool) returns SystemSignals
 	var out = SystemSignals.create(0)
 	for s in signalTable() 'rows'
-		if not s.catchable() and s.number(linuxSystem).isSome() then out.push(s.clone())
+		if not s.catchable() and s.isOn(linuxSystem) then out.push(s.clone())
 	end 'rows'
 	return out
 end 'uncatchableSignals'
 
-// signalNumbered is the signal of signalTable that a system names by a number, none for a number that is none's.
-export function signalNumbered(number Count, linuxSystem bool) returns Option with SystemSignal
+// signalNumbered is the signal of signalTable that a system names by a number, and throws Miss for a number that is none's.
+export function signalNumbered(number Count, linuxSystem bool) returns SystemSignal throws Miss
 	for s in signalTable() 'rows'
-		if s.number(linuxSystem).holds(number) then return Option.some(s.clone())
+		if s.isNumbered(number, linuxSystem: linuxSystem) then return s.clone()
 	end 'rows'
-	return Option.none
+	throw Miss.notFound
 end 'signalNumbered'
+
+// isSignalNumber is whether a system names a signal of signalTable by the number.
+export function isSignalNumber(number Count, linuxSystem bool) returns bool
+	for s in signalTable() 'rows'
+		if s.isNumbered(number, linuxSystem: linuxSystem) then return true
+	end 'rows'
+	return false
+end 'isSignalNumber'
 
 // linuxSignalNumber is the number that Linux gives the signal called name, a row of signalTable.
 export function linuxSignalNumber(name String) returns Count
 	for s in signalTable() 'rows'
-		if s.name == name then return s.number(true).unwrap()
+		if s.name == name then return try s.number(true) otherwise panic("target: Linux lacks the signal {name}")
 	end 'rows'
 	panic("target: signalTable has no signal {name}")
 end 'linuxSignalNumber'
 
-// thrownFault is the fault a signal of a system is when the handler throws it, none for a signal it does not throw.
-export function thrownFault(number Count, linuxSystem bool) returns Option with Fault
+// thrownFault is the fault a signal of a system is when the handler throws it, and throws Miss for a signal it does not throw.
+export function thrownFault(number Count, linuxSystem bool) returns Fault throws Miss
 	for s in caughtSignals(linuxSystem) 'rows'
-		if s.thrown() and s.number(linuxSystem).holds(number) then return Option.some(Fault.thrown(s.words.clone()))
+		if s.thrown() and s.isNumbered(number, linuxSystem: linuxSystem) then return Fault.thrown(s.words.clone())
 	end 'rows'
-	return Option.none
+	throw Miss.notFound
 end 'thrownFault'
 
 // WindowsFault is a Windows exception code that the handler converts, and the fault it is. anywhere is whether the handler
@@ -215,12 +250,12 @@ export function trapFault(arch ast.TargetArch) returns Fault
 	end 'arch'
 end 'trapFault'
 
-// windowsFaultOf is the fault a Windows exception code is, none for a code the handler leaves to the system.
-export function windowsFaultOf(code Count) returns Option with Fault
+// windowsFaultOf is the fault a Windows exception code is, and throws Miss for a code the handler leaves to the system.
+export function windowsFaultOf(code Count) returns Fault throws Miss
 	for f in windowsFaults() 'faults'
-		if f.code == code then return Option.some(f.fault.clone())
+		if f.code == code then return f.fault.clone()
 	end 'faults'
-	return Option.none
+	throw Miss.notFound
 end 'windowsFaultOf'
 
 // withinStackFaultReach is whether a lies within stackFaultReach of b, as the handlers' reach tests judge it: a - b +

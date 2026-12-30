@@ -28,6 +28,8 @@ let exportWord = "export"
 
 let typeWord = "type "
 
+let extensionWord = "extension "
+
 // typePrefixes are what may come before `type` in a line that declares a type of the library.
 let typePrefixes = ["public ", output.exportWord]
 
@@ -75,7 +77,7 @@ function checkTypes(root String, t Types) throws CheckError
 		let ty = try parseType(a.ty, aliases: t.aliases) otherwise (error) 'cell'
 			throw CheckError.typeCell(error)
 		end 'cell'
-		try checkTypeExpr(t, ty: ty, owner: Option.none, fnGeneric: Option.none) otherwise (problem) 'type'
+		try checkTypeExpr(t, ty: ty, owner: tsv.CellText.unwritten, fnGeneric: OwnGeneric.unwritten) otherwise (problem) 'type'
 			throw CheckError.type(a.name.clone(), problem: problem)
 		end 'type'
 	end 'aliases'
@@ -83,7 +85,7 @@ function checkTypes(root String, t Types) throws CheckError
 		if not isViewOf(t, view: v) then throw CheckError.view(v.owner.clone(), name: v.name.clone())
 	end 'views'
 	for r in t.libraries 'libraries'
-		let declared = declaredFunctions(try libraryText(root, file: r.file, name: r.name))
+		let declared = declaredFunctions(try libraryText(root, file: r.file, name: r.name), name: r.name)
 		if declared != r.members then throw CheckError.members(r.file.clone(), declared: declared, members: r.members.clone())
 	end 'libraries'
 	for r in t.threadBounds 'threadBounds'
@@ -102,7 +104,7 @@ function checkTypes(root String, t Types) throws CheckError
 		for e in t.enums 'enums'
 			if e.key != key then continue 'enums'
 			for c in e.cases 'cases'
-				if not c.constant.isSome() then throw CheckError.hostFailureUnnamedCase(key.clone(), caseName: c.name.clone())
+				if not c.constant.isWritten() then throw CheckError.hostFailureUnnamedCase(key.clone(), caseName: c.name.clone())
 			end 'cases'
 		end 'enums'
 		named.insert(key.clone())
@@ -135,10 +137,11 @@ end 'TypeProblem'
 
 // checkTypeExpr refuses a type that names Self where owner is no type of the table, names a type that is neither the table's
 // nor a parameter of owner nor fnGeneric, or writes a generic type of the table with other than its count of arguments. A
-// typealias and a free function see no owner, and a typealias and a row of no type parameter of its own no fnGeneric: both are none.
-function checkTypeExpr(t Types, ty TypeExpr, owner Option with String, fnGeneric Option with OwnParam) throws TypeProblem
+// typealias and a free function see no owner, and a typealias and a row of no type parameter of its own no
+// fnGeneric: both are unwritten.
+function checkTypeExpr(t Types, ty TypeExpr, owner tsv.CellText, fnGeneric OwnGeneric) throws TypeProblem
 	if ty.name == selfName 'self'
-		if not owner.isSome() or isPrimOwner(owner) then throw TypeProblem.selfWithoutOwner
+		if not owner.isWritten() or isPrimOwner(owner) then throw TypeProblem.selfWithoutOwner
 	end 'self' else if not namesOwn(fnGeneric, name: ty.name) and not isOwnerParam(t, owner: owner, name: ty.name) and not isPrim(t, name: ty.name) 'named'
 		if not isOwner(t, name: ty.name) then throw TypeProblem.unknownType(ty.name.clone())
 		let takes = ownerParams(t, name: ty.name).count()
@@ -240,53 +243,62 @@ function wordThenSpaces(line String, at Count, word String) returns Count
 	return spacesAfter(line, at: stop)
 end 'wordThenSpaces'
 
-// declaredFunctions are the names of the functions that the indented lines of a library file declare, in their order.
-function declaredFunctions(text String) returns StringArray
+// declaredFunctions are the names of the functions that a library file declares in the blocks of a type, `type name` and
+// `extension name`, in their order.
+function declaredFunctions(text String, name String) returns StringArray
 	var out = StringArray.create(0)
+	var ofType = false
+	let closing = "end '{name}'"
 	for line in text.split("\n") 'lines'
-		match consumes declaredFunction(line) 'name'
-			some(name) then out.push(name)
-			none then continue 'lines'
-		end 'name'
+		if declares(line, word: typeWord, name: name) or declares(line, word: extensionWord, name: name) then ofType = true
+		if line.trim() == closing then ofType = false
+		if not ofType then continue 'lines'
+		let declared = try declaredFunction(line) otherwise continue 'lines'
+		out.push(declared)
 	end 'lines'
 	return out
 end 'declaredFunctions'
 
 // declaredFunction is the name of the function that an indented line declares, `[public|export] [static] function name(`.
-function declaredFunction(line String) returns Option with String
+function declaredFunction(line String) returns String throws Miss
 	var at = spacesAfter(line, at: 0)
-	if at == 0 then return Option.none
+	if at == 0 then throw Miss.notFound
 	let afterPublic = wordThenSpaces(line, at: at, word: publicWord)
 	at = afterPublic if afterPublic != at else wordThenSpaces(line, at: at, word: exportWord)
 	at = wordThenSpaces(line, at: at, word: staticWord)
 	let afterFunction = wordThenSpaces(line, at: at, word: functionWord)
-	if afterFunction == at then return Option.none
-	return nameBeforeParen(line, from: afterFunction)
+	if afterFunction == at then throw Miss.notFound
+	return try nameBeforeParen(line, from: afterFunction)
 end 'declaredFunction'
 
 // nameBeforeParen is the word of a line that starts at from and that `(` follows.
-function nameBeforeParen(line String, from Count) returns Option with String
+function nameBeforeParen(line String, from Count) returns String throws Miss
 	var stop = from
 	while stop < line.byteLength() and isWordByte(line.byteAt(stop)) 'name'
 		stop = stop + 1
 	end 'name'
-	if stop == from or stop >= line.byteLength() or line.byteAt(stop) != openParenByte then return Option.none
-	return Option.some(line.sliceBytes(from, endPos: stop).clone())
+	if stop == from or stop >= line.byteLength() or line.byteAt(stop) != openParenByte then throw Miss.notFound
+	return line.sliceBytes(from, endPos: stop).clone()
 end 'nameBeforeParen'
 
 // declaresType is whether a line of a library file declares the type name, `[public |export ]type name`.
 function declaresType(text String, name String) returns bool
-	let want = "{typeWord}{name}"
 	for line in text.split("\n") 'lines'
-		var rest = line.sliceBytes(spacesAfter(line, at: 0), endPos: line.byteLength()).clone()
-		for prefix in typePrefixes 'prefixes'
-			if rest.startsWith(prefix) 'prefixed'
-				rest = (try rest.cutPrefix(prefix) otherwise rest).clone()
-				break 'prefixes'
-			end 'prefixed'
-		end 'prefixes'
-		if not rest.startsWith(want) then continue 'lines'
-		if rest.byteLength() == want.byteLength() or not isWordByte(rest.byteAt(want.byteLength())) then return true
+		if declares(line, word: typeWord, name: name) then return true
 	end 'lines'
 	return false
 end 'declaresType'
+
+// declares is whether a line declares a block of the name, `[public |export ]word name`, the word ending in its space.
+function declares(line String, word String, name String) returns bool
+	let want = "{word}{name}"
+	var rest = line.sliceBytes(spacesAfter(line, at: 0), endPos: line.byteLength()).clone()
+	for prefix in typePrefixes 'prefixes'
+		if rest.startsWith(prefix) 'prefixed'
+			rest = (try rest.cutPrefix(prefix) otherwise rest).clone()
+			break 'prefixes'
+		end 'prefixed'
+	end 'prefixes'
+	if not rest.startsWith(want) then return false
+	return rest.byteLength() == want.byteLength() or not isWordByte(rest.byteAt(want.byteLength()))
+end 'declares'

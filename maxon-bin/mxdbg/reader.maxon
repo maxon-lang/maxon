@@ -75,10 +75,10 @@ export type MxdbgReader
 			return MxdbgParse.refused("a table reaches past the end of the file")
 		end 'past'
 		r.image = image
-		return match consumes mxdbgDamage(r, targets: targets) 'damage'
-			some(reason) gives MxdbgParse.refused(reason)
-			none gives MxdbgParse.read(r)
+		try mxdbgDamage(r, targets: targets) otherwise (reason) 'damage'
+			return MxdbgParse.refused(reason.message())
 		end 'damage'
+		return MxdbgParse.read(r)
 	end 'parse'
 
 	// windowOf is the records that belong to record i of owner in the table that its words at firstField and countField
@@ -162,10 +162,7 @@ export type MxdbgReader
 	// coveragePoint is point i of a coverage build, whose counter is the i-th of its .mxcov file.
 	export function coveragePoint(i Count) returns MxdbgCoveragePoint
 		let flags = self.word(coverage, i: i, field: MxdbgCovFlags)
-		let kind = match consumes mxdbgCovKindOf(flags) 'kind'
-			some(k) gives k
-			none gives panic("MxdbgReader.coveragePoint: point {i} has flags {flags}, which parse refuses")
-		end 'kind'
+		let kind = try mxdbgCovKindOf(flags) otherwise panic("MxdbgReader.coveragePoint: point {i} has flags {flags}, which parse refuses")
 		let file = self.word(coverage, i: i, field: MxdbgCovFileId)
 		return MxdbgCoveragePoint.make(kind, eliminated: (flags and MxdbgCovFlagEliminated) != 0, file: self.nameOf(files, i: file as Count), line: self.word(coverage, i: i, field: MxdbgCovLine), column: self.word(coverage, i: i, field: MxdbgCovCol), branchLine: self.word(coverage, i: i, field: MxdbgCovBranchLine), branchColumn: self.word(coverage, i: i, field: MxdbgCovBranchCol), owner: self.text(self.word(coverage, i: i, field: MxdbgCovOwnerNameOff), len: self.word(coverage, i: i, field: MxdbgCovOwnerNameLen)), codeOffset: self.word(coverage, i: i, field: MxdbgCovCodeOffset))
 	end 'coveragePoint'
@@ -196,43 +193,34 @@ export type MxdbgReader
 
 	// localKind is the location kind of local i, which parse holds to one it knows.
 	export function localKind(i Count) returns MxdbgLocKind
-		return match consumes mxdbgLocKindOf(self.word(locals, i: i, field: MxdbgLocalLocKind)) 'kind'
-			some(kind) gives kind
-			none gives panic("MxdbgReader.localKind: local {i} names a kind that parse refuses")
-		end 'kind'
+		return try mxdbgLocKindOf(self.word(locals, i: i, field: MxdbgLocalLocKind)) otherwise panic("MxdbgReader.localKind: local {i} names a kind that parse refuses")
 	end 'localKind'
 
 	// constantValue is the word a Constant local i is.
-	export function constantValue(i Count) returns Option with Count
-		return self.constantOf(self.word(locals, i: i, field: MxdbgLocalLocValue), flags: self.word(locals, i: i, field: MxdbgLocalFlags))
+	export function constantValue(i Count) returns Count throws Miss
+		return try self.constantOf(self.word(locals, i: i, field: MxdbgLocalLocValue), flags: self.word(locals, i: i, field: MxdbgLocalFlags))
 	end 'constantValue'
 
 	// heldConstant is the word the Constant value of held element i is.
-	export function heldConstant(i Count) returns Option with Count
-		return self.constantOf(self.word(held, i: i, field: MxdbgHeldElementValue), flags: self.word(held, i: i, field: MxdbgHeldElementFlags))
+	export function heldConstant(i Count) returns Count throws Miss
+		return try self.constantOf(self.word(held, i: i, field: MxdbgHeldElementValue), flags: self.word(held, i: i, field: MxdbgHeldElementFlags))
 	end 'heldConstant'
 
 	// constantOf is the word a Constant of the figure and the flags is: its figure, sign-extended, or the constant words at it.
-	function constantOf(raw MxdbgIndex, flags MxdbgIndex) returns Option with Count
-		if (flags and MxdbgLocalFlagConstantWords) != 0 then return self.constantWord(raw as Count)
+	function constantOf(raw MxdbgIndex, flags MxdbgIndex) returns Count throws Miss
+		if (flags and MxdbgLocalFlagConstantWords) != 0 then return try self.constantWord(raw as Count)
 		let figure = raw as Count
-		if figure >= figureSignBit then return Option.some(figure or figureHighBits)
-		return Option.some(figure)
+		if figure >= figureSignBit then return figure or figureHighBits
+		return figure
 	end 'constantOf'
 
 	// heldBaseKind and heldElementKind are the location kinds of held element i, which parse holds to those it knows.
 	export function heldBaseKind(i Count) returns MxdbgLocKind
-		return match consumes mxdbgHeldBaseKindOf(self.word(held, i: i, field: MxdbgHeldBaseKind)) 'kind'
-			some(kind) gives kind
-			none gives panic("MxdbgReader.heldBaseKind: held element {i} names a kind that parse refuses")
-		end 'kind'
+		return try mxdbgHeldBaseKindOf(self.word(held, i: i, field: MxdbgHeldBaseKind)) otherwise panic("MxdbgReader.heldBaseKind: held element {i} names a kind that parse refuses")
 	end 'heldBaseKind'
 
 	export function heldElementKind(i Count) returns MxdbgLocKind
-		return match consumes mxdbgHeldElementKindOf(self.word(held, i: i, field: MxdbgHeldElementKind)) 'kind'
-			some(kind) gives kind
-			none gives panic("MxdbgReader.heldElementKind: held element {i} names a kind that parse refuses")
-		end 'kind'
+		return try mxdbgHeldElementKindOf(self.word(held, i: i, field: MxdbgHeldElementKind)) otherwise panic("MxdbgReader.heldElementKind: held element {i} names a kind that parse refuses")
 	end 'heldElementKind'
 
 	// heldAt are the held elements over the code offset in function f, in their order.
@@ -252,21 +240,19 @@ export type MxdbgReader
 		return MxdbgConstantBase + (self.word(locals, i: i, field: MxdbgLocalLocValue) as Count)
 	end 'constantAddress'
 
-	// constantBytes is count bytes of the constant data from offset, or none where they reach past it.
-	export function constantBytes(offset Count, count Count) returns Option with ByteArray
-		let finish = try offset + count otherwise return Option.none
-		if finish > try consts.count * consts.stride otherwise panic("mxdbg: a table past memory") then return Option.none
+	// constantBytes is count bytes of the constant data from offset.
+	export function constantBytes(offset Count, count Count) returns ByteArray throws Miss
+		let finish = try offset + count otherwise throw Miss.notFound
+		if finish > try consts.count * consts.stride otherwise panic("mxdbg: a table past memory") then throw Miss.notFound
 		let start = try consts.offset + offset otherwise panic("mxdbg: a table past memory")
 		let stop = try consts.offset + finish otherwise panic("mxdbg: a table past memory")
-		return Option.some((try image.slice(start, endIndex: stop) otherwise panic("mxdbg: a table past the file")).toArray())
+		return (try image.slice(start, endIndex: stop) otherwise panic("mxdbg: a table past the file")).toArray()
 	end 'constantBytes'
 
-	// constantWord is the word of 8 bytes at offset of the constant data, or none where it reaches past it.
-	export function constantWord(offset Count) returns Option with Count
-		return match consumes self.constantBytes(offset, count: machineWordBytes) 'read'
-			some(bytes) gives Option.some(readQword(bytes, offset: 0))
-			none gives Option.none
-		end 'read'
+	// constantWord is the word of 8 bytes at offset of the constant data.
+	export function constantWord(offset Count) returns Count throws Miss
+		let bytes = try self.constantBytes(offset, count: machineWordBytes)
+		return readQword(bytes, offset: 0)
 	end 'constantWord'
 
 	// constantWindow is the constant words that hold the word of local i, which mxdbgHoldsConstantWords says they do.
@@ -283,13 +269,10 @@ export type MxdbgReader
 		return globals.count
 	end 'globalCount'
 
-	// globalNamed is the global of the name, where it is from the image's base and its bytes, or none where the image holds
-	// no such global.
-	export function globalNamed(name String) returns Option with MxdbgGlobal
-		return match consumes self.recordNamed(globals, name: name) 'global'
-			some(i) gives Option.some(MxdbgGlobal.make(self.word(globals, i: i, field: MxdbgGlobalImageOffset) as Count, bytes: self.word(globals, i: i, field: MxdbgGlobalSlotBytes) as Count))
-			none gives Option.none
-		end 'global'
+	// globalNamed is the global of the name, where it is from the image's base and its bytes.
+	export function globalNamed(name String) returns MxdbgGlobal throws Miss
+		let i = try self.recordNamed(globals, name: name)
+		return MxdbgGlobal.make(self.word(globals, i: i, field: MxdbgGlobalImageOffset) as Count, bytes: self.word(globals, i: i, field: MxdbgGlobalSlotBytes) as Count)
 	end 'globalNamed'
 
 	export function placeCount() returns Count
@@ -298,10 +281,7 @@ export type MxdbgReader
 
 	// placeWhen is when a stop at statement place i is at the statement, which parse holds to what it knows.
 	export function placeWhen(i Count) returns MxdbgPlaceWhen
-		return match consumes mxdbgPlaceWhenOf(self.word(places, i: i, field: MxdbgPlaceFlags)) 'when'
-			some(when) gives when
-			none gives panic("MxdbgReader.placeWhen: statement place {i} has flags that parse refuses")
-		end 'when'
+		return try mxdbgPlaceWhenOf(self.word(places, i: i, field: MxdbgPlaceFlags)) otherwise panic("MxdbgReader.placeWhen: statement place {i} has flags that parse refuses")
 	end 'placeWhen'
 
 	// leavesUnsettled is whether statement place i has the local of name that site declares among its unsettled ones.
@@ -334,34 +314,33 @@ export type MxdbgReader
 		return figures.count
 	end 'figureCount'
 
-	// recordNamed is the record of the table t whose name is name, or none.
-	function recordNamed(t MxdbgTable, name String) returns Option with Count
+	// recordNamed is the record of the table t whose name is name.
+	function recordNamed(t MxdbgTable, name String) returns Count throws Miss
 		for i in 0 upto t.count 'records'
-			if self.nameOf(t, i: i) == name then return Option.some(i)
+			if self.nameOf(t, i: i) == name then return i
 		end 'records'
-		return Option.none
+		throw Miss.notFound
 	end 'recordNamed'
 
 	// namesFunction is whether the program's code holds a function of the link name.
 	export function namesFunction(name String) returns bool
-		return self.recordNamed(funcs, name: name).isSome()
+		for i in 0 upto funcs.count 'functions'
+			if self.nameOf(funcs, i: i) == name then return true
+		end 'functions'
+		return false
 	end 'namesFunction'
 
-	// figureNamed is the layout figure of the name, or none.
-	export function figureNamed(name String) returns Option with MxdbgRecordFigure
-		return match consumes self.recordNamed(figures, name: name) 'figure'
-			some(i) gives Option.some(self.figureAt(figures, i: i, field: MxdbgLayoutFigure))
-			none gives Option.none
-		end 'figure'
+	// figureNamed is the layout figure of the name.
+	export function figureNamed(name String) returns MxdbgRecordFigure throws Miss
+		let i = try self.recordNamed(figures, name: name)
+		return self.figureAt(figures, i: i, field: MxdbgLayoutFigure)
 	end 'figureNamed'
 
 	// figureCountNamed is the layout figure of the name when there is one and it counts something, which is not below 0.
-	export function figureCountNamed(name String) returns Option with Count
-		let figure = self.figureNamed(name)
-		if not figure.isSome() then return Option.none
-		let value = figure.unwrap()
-		if value < 0 then return Option.none
-		return Option.some(value as Count)
+	export function figureCountNamed(name String) returns Count throws Miss
+		let value = try self.figureNamed(name)
+		if value < 0 then throw Miss.notFound
+		return value as Count
 	end 'figureCountNamed'
 
 	// firstAbove is the first record of the table t from lo up to hi whose word at field is above the offset, or hi when none
@@ -385,27 +364,43 @@ export type MxdbgReader
 		return table.predecessor(self.firstAbove(funcs, field: MxdbgFuncLocalFirst, offset: k, lo: 0, hi: funcs.count))
 	end 'functionOfLocal'
 
-	// functionAt is the function whose code holds the code offset, or none.
-	export function functionAt(offset Count) returns Option with Count
-		let past = self.firstAbove(funcs, field: MxdbgFuncCodeEnd, offset: offset, lo: 0, hi: funcs.count)
-		if past < funcs.count and self.word(funcs, i: past, field: MxdbgFuncCodeStart) as Count <= offset then return Option.some(past)
-		return Option.none
+	// rangeHolding is the record of the table t whose code, from the word at startField up to the word at endField, holds the
+	// offset.
+	function rangeHolding(t MxdbgTable, startField Count, endField Count, offset Count) returns Count throws Miss
+		let past = self.firstAbove(t, field: endField, offset: offset, lo: 0, hi: t.count)
+		if past >= t.count or self.word(t, i: past, field: startField) as Count > offset then throw Miss.notFound
+		return past
+	end 'rangeHolding'
+
+	// holdsCodeAt is whether a function's code holds the code offset.
+	export function holdsCodeAt(offset Count) returns bool
+		return try (self.functionAt(offset) >= 0) otherwise false
+	end 'holdsCodeAt'
+
+	// functionAt is the function whose code holds the code offset.
+	export function functionAt(offset Count) returns Count throws Miss
+		return try self.rangeHolding(funcs, startField: MxdbgFuncCodeStart, endField: MxdbgFuncCodeEnd, offset: offset)
 	end 'functionAt'
 
-	// rowAt is the line row of function f that holds the code offset: the last at or before it, or none before its first.
-	export function rowAt(f Count, offset Count) returns Option with Count
+	// rowAt is the line row of function f that holds the code offset: the last at or before it.
+	export function rowAt(f Count, offset Count) returns Count throws Miss
 		let rows = self.windowOf(funcs, i: f, firstField: MxdbgFuncLineFirst, countField: MxdbgFuncLineCount)
 		let past = self.firstAbove(lines, field: MxdbgLineCodeOffset, offset: offset, lo: rows.first, hi: rows.stop)
-		if past == rows.first then return Option.none
-		return Option.some(table.predecessor(past))
+		if past == rows.first then throw Miss.notFound
+		return table.predecessor(past)
 	end 'rowAt'
 
-	// siteAt is the innermost inline site whose code holds the code offset, or none.
-	export function siteAt(offset Count) returns Option with Count
-		let past = self.firstAbove(ranges, field: MxdbgInlineRangeCodeEnd, offset: offset, lo: 0, hi: ranges.count)
-		if past < ranges.count and self.word(ranges, i: past, field: MxdbgInlineRangeCodeStart) as Count <= offset then return Option.some(self.word(ranges, i: past, field: MxdbgInlineRangeSite) as Count)
-		return Option.none
+	// siteAt is the innermost inline site whose code holds the code offset.
+	export function siteAt(offset Count) returns Count throws Miss
+		let range = try self.rangeHolding(ranges, startField: MxdbgInlineRangeCodeStart, endField: MxdbgInlineRangeCodeEnd, offset: offset)
+		return self.word(ranges, i: range, field: MxdbgInlineRangeSite) as Count
 	end 'siteAt'
+
+	export function parentSite(site Count) returns Count throws Miss
+		let parent = self.word(sites, i: site, field: MxdbgInlineSiteParent)
+		if parent == MxdbgNoInlineSite then throw Miss.notFound
+		return parent as Count
+	end 'parentSite'
 
 	// place is file:line:column of a row, or of an inline site's call, by its file, line and column words.
 	export function place(file MxdbgIndex, line MxdbgIndex, column MxdbgIndex) returns String

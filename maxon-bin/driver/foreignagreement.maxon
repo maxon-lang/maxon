@@ -24,7 +24,7 @@ let constantNoticeTag = 1 as Count
 let uncoveredNoticeTag = 2 as Count
 
 // AgreementReason is why the header is read, though a file of declarations is there.
-union AgreementReason
+union AgreementReason implements Error
 	noAgreement
 	agreementFormat
 	// agreementUnreadable is a file that is damaged, cut short or not to be read.
@@ -63,11 +63,11 @@ union AgreementReason
 	end 'name'
 
 	// path is the file that the reason is of, where it is of one.
-	function path() returns Option with String
+	function path() returns String throws Miss
 		return match self 'reason'
-			headerChanged(path) gives Option.some(path.clone())
-			headerMissing(path) gives Option.some(path.clone())
-			headerAppeared(path) gives Option.some(path.clone())
+			headerChanged(path) gives path.clone()
+			headerMissing(path) gives path.clone()
+			headerAppeared(path) gives path.clone()
 			noAgreement or
 			agreementFormat or
 			agreementUnreadable or
@@ -77,7 +77,7 @@ union AgreementReason
 			declarationsChanged or
 			crossingChanged or
 			rebuildRequested or
-			noCache gives Option.none
+			noCache throws Miss.notFound
 		end 'reason'
 	end 'path'
 end 'AgreementReason'
@@ -137,26 +137,26 @@ function compilerKey(options Options) returns table.Digest
 	return h.digest()
 end 'compilerKey'
 
-// entryKey is of the entry of line by its paths as anchored in the directory from, or none where from does not decide one. The
+// entryKey is of the entry of line by its paths as anchored in the directory from, and fails where from does not decide one. The
 // commands that build one project spell its paths apart, by the directory that each read the project file from.
-function entryKey(line GenerationLine, target ast.Target, from FilePath) returns Option with table.Digest
+function entryKey(line GenerationLine, target ast.Target, from FilePath) returns table.Digest throws Miss
 	var anchored = line.clone()
-	anchored.header = try anchoredPath(line.header, from: from) otherwise return Option.none
-	anchored.library = try anchoredPath(line.library, from: from) otherwise return Option.none
-	anchored.output = try anchoredPath(line.output, from: from) otherwise return Option.none
+	anchored.header = try anchoredPath(line.header, from: from) otherwise throw Miss.notFound
+	anchored.library = try anchoredPath(line.library, from: from) otherwise throw Miss.notFound
+	anchored.output = try anchoredPath(line.output, from: from) otherwise throw Miss.notFound
 	var headers = StringArray.create(0)
 	for header in line.headers.headers 'headers'
-		headers.push(try anchoredPath(header, from: from) otherwise return Option.none)
+		headers.push(try anchoredPath(header, from: from) otherwise throw Miss.notFound)
 	end 'headers'
 	anchored.headers.headers = headers
 	var directories = ast.StringList.create(0)
 	for directory in line.headers.directories 'directories'
-		directories.push(try anchoredPath(directory, from: from) otherwise return Option.none)
+		directories.push(try anchoredPath(directory, from: from) otherwise throw Miss.notFound)
 	end 'directories'
 	anchored.headers.directories = directories
 	var h = table.Hasher.new()
 	digestAgreementEntry(h, v: AgreementEntry.make(anchored, target: target))
-	return Option.some(h.digest())
+	return h.digest()
 end 'entryKey'
 
 // UnanchoredPath is a path that names a file which the directory it is read from does not decide, as one of another drive's
@@ -178,14 +178,14 @@ function anchoredPath(spelled String, from FilePath) returns String throws Unanc
 	return anchored.path.clone()
 end 'anchoredPath'
 
-// libraryKey is of the library that the declarations at output are named beside, or none where the times of its files do not tell
+// libraryKey is of the library that the declarations at output are named beside, and fails where the times of its files do not tell
 // that none of them was written since stamp, before which nothing of them is read.
-function libraryKey(output String, options Options, folder String, stamp Count) returns Option with table.Digest
+function libraryKey(output String, options Options, folder String, stamp Count) returns table.Digest throws Miss
 	let setup = indexSetupOver(bareLibraryAt(options, path: output), compiler: options.compiler, dir: folder, stamp: stamp)
-	if not setup.enabled() or not indexSettled(setup.newest, stamp: stamp) then return Option.none
+	if not setup.enabled() or not indexSettled(setup.newest, stamp: stamp) then throw Miss.notFound
 	var h = table.Hasher.new()
 	digestAgreementLibrary(h, v: AgreementLibrary.make(setup.key, options: options))
-	return Option.some(h.digest())
+	return h.digest()
 end 'libraryKey'
 
 // NoticePlace is what of a program a notice is of, by its place among what was gathered of the program: of two programs with one
@@ -196,31 +196,30 @@ union NoticePlace
 	// ofUncovered is a foreign type that no entry covers.
 	ofUncovered(at Count)
 
-	// declaredIn is where the declaration stands in program, or none where it has none at this place.
-	function declaredIn(program ComparedProgram) returns Option with ast.ErrorLocation
+	function declaredIn(program ComparedProgram) returns ast.ErrorLocation throws Miss
 		return match self 'place'
-			ofFunction(typeAt, functionAt) gives functionPlace(program, typeAt: typeAt, functionAt: functionAt)
-			ofConstant(at) gives constantPlace(program, at: at)
-			ofUncovered(at) gives uncoveredPlace(program, at: at)
+			ofFunction(typeAt, functionAt) gives try functionPlace(program, typeAt: typeAt, functionAt: functionAt)
+			ofConstant(at) gives try constantPlace(program, at: at)
+			ofUncovered(at) gives try uncoveredPlace(program, at: at)
 		end 'place'
 	end 'declaredIn'
 end 'NoticePlace'
 
-function functionPlace(program ComparedProgram, typeAt Count, functionAt Count) returns Option with ast.ErrorLocation
-	if typeAt >= program.types.count() then return Option.none
+function functionPlace(program ComparedProgram, typeAt Count, functionAt Count) returns ast.ErrorLocation throws Miss
+	if typeAt >= program.types.count() then throw Miss.notFound
 	let functions = table.itemAt(program.types, at: typeAt).functions.clone()
-	if functionAt >= functions.count() then return Option.none
-	return Option.some(table.itemAt(functions, at: functionAt).declared.at.clone())
+	if functionAt >= functions.count() then throw Miss.notFound
+	return table.itemAt(functions, at: functionAt).declared.at.clone()
 end 'functionPlace'
 
-function constantPlace(program ComparedProgram, at Count) returns Option with ast.ErrorLocation
-	if at >= program.constants.count() then return Option.none
-	return Option.some(table.itemAt(program.constants, at: at).declared.at.clone())
+function constantPlace(program ComparedProgram, at Count) returns ast.ErrorLocation throws Miss
+	if at >= program.constants.count() then throw Miss.notFound
+	return table.itemAt(program.constants, at: at).declared.at.clone()
 end 'constantPlace'
 
-function uncoveredPlace(program ComparedProgram, at Count) returns Option with ast.ErrorLocation
-	if at >= program.uncovered.count() then return Option.none
-	return Option.some(table.itemAt(program.uncovered, at: at).declared.at.clone())
+function uncoveredPlace(program ComparedProgram, at Count) returns ast.ErrorLocation throws Miss
+	if at >= program.uncovered.count() then throw Miss.notFound
+	return table.itemAt(program.uncovered, at: at).declared.at.clone()
 end 'uncoveredPlace'
 
 // NoticeKind decides which commands say a notice.
@@ -337,7 +336,7 @@ function addOfAnswer(mutates notices ForeignNotices, place NoticePlace, answer H
 end 'addOfAnswer'
 
 function addCondition(mutates notices ForeignNotices, place NoticePlace, finding HeaderFinding, declared PlacedName)
-	if not finding.saidUnder.isSome() then notices.push(ForeignNotice.make(place.clone(), kind: NoticeKind.condition, text: finding.sentence(declared)))
+	if not finding.saidUnder.isNamed() then notices.push(ForeignNotice.make(place.clone(), kind: NoticeKind.condition, text: finding.sentence(declared)))
 end 'addCondition'
 
 // addUncoveredNotices adds each foreign type of program that no entry covers and that library, the file of an entry, answers
@@ -360,16 +359,14 @@ function constantAt(program ComparedProgram, answer ConstantAnswer) returns Coun
 	panic("driver: the headers answer of '{answer.answer.declared.name}', which the program does not declare")
 end 'constantAt'
 
-// noticeLines are the notices as lines at the places of program, or none where one is of what the program does not declare.
-function noticeLines(notices ForeignNotices, program ComparedProgram) returns Option with NoticeLines
+// noticeLines are the notices as lines at the places of program, and throws where one is of what the program does not declare.
+function noticeLines(notices ForeignNotices, program ComparedProgram) returns NoticeLines throws Miss
 	var lines = NoticeLines.create(0)
 	for notice in notices 'notices'
-		match notice.place.declaredIn(program) 'place'
-			some(at) then lines.push(NoticeLine.make(notice.kind, at: at.clone(), text: notice.text.clone()))
-			none then return Option.none
-		end 'place'
+		let at = try notice.place.declaredIn(program)
+		lines.push(NoticeLine.make(notice.kind, at: at.clone(), text: notice.text.clone()))
 	end 'notices'
-	return Option.some(lines)
+	return lines
 end 'noticeLines'
 
 // ForeignAgreement is what a file of an agreement holds.
@@ -388,14 +385,19 @@ type DeclaredAsKept
 	end 'matches'
 end 'DeclaredAsKept'
 
+union NoticeRoot
+	relative(directory String)
+	absolute
+end 'NoticeRoot'
+
 type ForeignAgreement
 	var keys as AgreementKeys
 	// declared is the digest of what the directory of the declarations declares, and crossing that of what was compared of the
 	// program.
 	var declared as table.Digest
 	var crossing as table.Digest
-	// noticesFrom is the directory that the notices spell their paths from, none where a process in any directory finds them.
-	var noticesFrom as Option with String
+	// noticesFrom is the directory that the notices spell their paths from, absolute where a process in any directory finds them.
+	var noticesFrom as NoticeRoot
 	// asked are the paths that the comparison rested on, absolute, with what each held, in the order of asking.
 	var asked as cheader.AskedPaths
 	var notices as ForeignNotices
@@ -403,7 +405,7 @@ type ForeignAgreement
 	// agreement says without the header.
 	var taken as String
 
-	static function make(consumes keys AgreementKeys, consumes declared table.Digest, consumes crossing table.Digest, consumes noticesFrom Option with String, consumes asked cheader.AskedPaths, consumes notices ForeignNotices, consumes taken String) returns Self
+	static function make(consumes keys AgreementKeys, consumes declared table.Digest, consumes crossing table.Digest, consumes noticesFrom NoticeRoot, consumes asked cheader.AskedPaths, consumes notices ForeignNotices, consumes taken String) returns Self
 		return Self{keys: keys, declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices, taken: taken}
 	end 'make'
 
@@ -419,7 +421,10 @@ type ForeignAgreement
 		w.digest(keys.library)
 		w.digest(declared)
 		w.digest(crossing)
-		w.text(noticesFrom.clone().unwrap() if noticesFrom.isSome() else "")
+		match noticesFrom 'root'
+			relative(directory) then w.text(directory)
+			absolute then w.text("")
+		end 'root'
 		w.count(asked.count())
 		for each in asked 'asked'
 			writeAskedPath(w, asked: each)
@@ -437,18 +442,16 @@ type ForeignAgreement
 	// saysFrom is whether the notices name their files to a compile in the directory from.
 	function saysFrom(from FilePath) returns bool
 		return match noticesFrom 'spelled'
-			some(directory) gives FilePath.canonicalForCompare(directory) == from.comparisonSpelling()
-			none gives true
+			relative(directory) gives FilePath.canonicalForCompare(directory) == from.comparisonSpelling()
+			absolute gives true
 		end 'spelled'
 	end 'saysFrom'
 
-	// changed is the first path that does not hold now what it held, as the reason that it is, or none.
-	function changed(headers cheader.HeaderFiles, libraries LibraryFileSystem) returns Option with AgreementReason
+	// The first changed path determines the reason reported.
+	function changed(headers cheader.HeaderFiles, libraries LibraryFileSystem) throws AgreementReason
 		for each in asked 'asked'
-			let found = pathChange(each, headers: headers, libraries: libraries)
-			if found.isSome() then return found
+			try pathChange(each, headers: headers, libraries: libraries)
 		end 'asked'
-		return Option.none
 	end 'changed'
 
 	// restedOn is whether the agreement rested on each of paths holding what it holds there.
@@ -467,16 +470,18 @@ function holdsPath(asked cheader.AskedPaths, path cheader.AskedPath) returns boo
 	return false
 end 'holdsPath'
 
-// pathChange is why asked does not hold what it did, or none where the reader of headers or that of libraries, whichever asked,
-// finds the same. A library's path is never the same to the reader of headers, which leaves OwnLink unasked.
-function pathChange(asked cheader.AskedPath, headers cheader.HeaderFiles, libraries LibraryFileSystem) returns Option with AgreementReason
+// A library path carries its OwnLink, which the header reader leaves unasked.
+function pathChange(asked cheader.AskedPath, headers cheader.HeaderFiles, libraries LibraryFileSystem) throws AgreementReason
 	let path = asked.path.clone()
-	if asked.held.isSame(cheader.PathHeld.absent) then return Option.none if libraries.isNothingToReadAt(path) else Option.some(AgreementReason.headerAppeared(path))
+	if asked.held.isSame(cheader.PathHeld.absent) 'absent'
+		if libraries.isNothingToReadAt(path) then return
+		throw AgreementReason.headerAppeared(path)
+	end 'absent'
 	let asHeader = cheader.heldAt(headers, path: path)
-	if asHeader.isSame(asked.held) then return Option.none
+	if asHeader.isSame(asked.held) then return
 	let asLibrary = libraryHeldIn(libraries, path: path, found: libraries.bytesAt(path))
-	if asLibrary.isSame(asked.held) then return Option.none
-	return Option.some(AgreementReason.headerChanged(path) if asHeader.isRead() or asLibrary.isRead() else AgreementReason.headerMissing(path))
+	if asLibrary.isSame(asked.held) then return
+	throw AgreementReason.headerChanged(path) if asHeader.isRead() or asLibrary.isRead() else AgreementReason.headerMissing(path)
 end 'pathChange'
 
 function writeAskedPath(mutates w table.ByteWriter, asked cheader.AskedPath)
@@ -500,19 +505,19 @@ function writeUnreadPath(mutates w table.ByteWriter, path String, why String)
 	w.text(why)
 end 'writeUnreadPath'
 
-// readAskedPath reads what writeAskedPath wrote, or none where it is no such thing. A read past the end makes r broken.
-function readAskedPath(mutates r table.ByteReader) returns Option with cheader.AskedPath
+// readAskedPath reads what writeAskedPath wrote, and throws where it is no such thing. A read past the end makes r broken.
+function readAskedPath(mutates r table.ByteReader) returns cheader.AskedPath throws Miss
 	let tag = r.word()
 	let path = r.text()
 	if tag == fileInputTag 'read'
 		let digest = r.digest()
 		let identity = r.text()
-		let ownLink = try cheader.OwnLink.fromName(r.text()) otherwise return Option.none
-		return Option.some(cheader.AskedPath.make(path, held: cheader.PathHeld.read(digest, identity: identity, ownLink: ownLink)))
+		let ownLink = try cheader.OwnLink.fromName(r.text()) otherwise throw Miss.notFound
+		return cheader.AskedPath.make(path, held: cheader.PathHeld.read(digest, identity: identity, ownLink: ownLink))
 	end 'read'
-	if tag == absentInputTag then return Option.some(cheader.AskedPath.make(path, held: cheader.PathHeld.absent))
-	if tag == unreadPathTag then return Option.some(cheader.AskedPath.make(path, held: cheader.PathHeld.unread(r.text())))
-	return Option.none
+	if tag == absentInputTag then return cheader.AskedPath.make(path, held: cheader.PathHeld.absent)
+	if tag == unreadPathTag then return cheader.AskedPath.make(path, held: cheader.PathHeld.unread(r.text()))
+	throw Miss.notFound
 end 'readAskedPath'
 
 function writeNotice(mutates w table.ByteWriter, notice ForeignNotice)
@@ -529,7 +534,7 @@ function writeNotice(mutates w table.ByteWriter, notice ForeignNotice)
 end 'writeNotice'
 
 // readNotice reads what writeNotice wrote, as readAskedPath reads a path.
-function readNotice(mutates r table.ByteReader) returns Option with ForeignNotice
+function readNotice(mutates r table.ByteReader) returns ForeignNotice throws Miss
 	let tag = r.word()
 	var place = NoticePlace.ofConstant(0)
 	if tag == functionNoticeTag 'function'
@@ -540,10 +545,10 @@ function readNotice(mutates r table.ByteReader) returns Option with ForeignNotic
 	end 'constant' else if tag == uncoveredNoticeTag 'uncovered'
 		place = NoticePlace.ofUncovered(r.word())
 	end 'uncovered' else 'other'
-		return Option.none
+		throw Miss.notFound
 	end 'other'
-	let kind = try NoticeKind.fromName(r.text()) otherwise return Option.none
-	return Option.some(ForeignNotice.make(place, kind: kind, text: r.text()))
+	let kind = try NoticeKind.fromName(r.text()) otherwise throw Miss.notFound
+	return ForeignNotice.make(place, kind: kind, text: r.text())
 end 'readNotice'
 
 // ReadAgreement is a file of an agreement, read: only a whole one of this format is one.
@@ -561,14 +566,11 @@ function agreementIn(consumes content String) returns ReadAgreement
 	if magic != agreementMagic or format != agreementFormat then return ReadAgreement.unread(AgreementReason.agreementFormat)
 	let contents = r.run()
 	if r.broken or not r.atEnd() or not table.digestOfBytes(contents).equals(digest) then return ReadAgreement.unread(AgreementReason.agreementUnreadable)
-	return match consumes agreementOf(table.ByteReader.of(String.from(contents))) 'contents'
-		some(agreement) gives ReadAgreement.read(agreement)
-		none gives ReadAgreement.unread(AgreementReason.agreementUnreadable)
-	end 'contents'
+	let agreement = try agreementOf(table.ByteReader.of(String.from(contents))) otherwise return ReadAgreement.unread(AgreementReason.agreementUnreadable)
+	return ReadAgreement.read(agreement)
 end 'agreementIn'
 
-// agreementOf reads the contents of a file that content wrote, or gives none where they are no such thing.
-function agreementOf(consumes contents table.ByteReader) returns Option with ForeignAgreement
+function agreementOf(consumes contents table.ByteReader) returns ForeignAgreement throws Miss
 	var r = contents
 	let compiler = r.digest()
 	let entry = r.digest()
@@ -576,27 +578,23 @@ function agreementOf(consumes contents table.ByteReader) returns Option with For
 	let declared = r.digest()
 	let crossing = r.digest()
 	let spelledFrom = r.text()
-	var noticesFrom = Option.none as Option with String
-	if not spelledFrom.isEmpty() then noticesFrom = Option.some(spelledFrom.clone())
+	var noticesFrom = NoticeRoot.absolute
+	if not spelledFrom.isEmpty() then noticesFrom = NoticeRoot.relative(spelledFrom.clone())
 	var asked = cheader.AskedPaths.create(0)
 	let paths = r.items()
 	for _ in 0 upto paths 'paths'
-		match consumes readAskedPath(r) 'path'
-			some(path) then asked.push(path)
-			none then return Option.none
-		end 'path'
+		let path = try readAskedPath(r)
+		asked.push(path)
 	end 'paths'
 	var notices = ForeignNotices.create(0)
 	let said = r.items()
 	for _ in 0 upto said 'notices'
-		match consumes readNotice(r) 'notice'
-			some(notice) then notices.push(notice)
-			none then return Option.none
-		end 'notice'
+		let notice = try readNotice(r)
+		notices.push(notice)
 	end 'notices'
 	let taken = r.text()
-	if r.broken or not r.atEnd() then return Option.none
-	return Option.some(ForeignAgreement.make(AgreementKeys.make(compiler, entry: entry, library: library), declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices, taken: taken))
+	if r.broken or not r.atEnd() then throw Miss.notFound
+	return ForeignAgreement.make(AgreementKeys.make(compiler, entry: entry, library: library), declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices, taken: taken)
 end 'agreementOf'
 
 // AgreementStanding is what is known of an agreement before the compile.
@@ -615,15 +613,20 @@ union AgreementAtComparison
 	reads(reason AgreementReason)
 end 'AgreementAtComparison'
 
+union ReadingPaths
+	recorded(paths cheader.AskedPaths)
+	untracked
+end 'ReadingPaths'
+
 // ComparedAnew is a comparison that was made, with the lines that it says and that refute nothing.
 type ComparedAnew
 	var checked as CheckedDirectory
 	var notices as NoticeLines
-	// asked are the paths that it rests on, absolute, those of an agreement that held before the compile first, or none where a
+	// asked are the paths that it rests on, absolute, those of an agreement that held before the compile first, or untracked where a
 	// later look could not tell that one of them holds the same.
-	var asked as Option with cheader.AskedPaths
+	var asked as ReadingPaths
 
-	static function make(consumes checked CheckedDirectory, consumes notices NoticeLines, consumes asked Option with cheader.AskedPaths) returns Self
+	static function make(consumes checked CheckedDirectory, consumes notices NoticeLines, consumes asked ReadingPaths) returns Self
 		return Self{checked: checked, notices: notices, asked: asked}
 	end 'make'
 end 'ComparedAnew'
@@ -653,12 +656,12 @@ type AskedAgreement
 	var line as GenerationLine
 	// from is the directory that relative paths are read from.
 	var from as FilePath
-	// place is none where no agreement is read or kept, however the comparison ends.
-	var place as Option with AgreementPlace
+	// place is untold where no agreement is read or kept, however the comparison ends.
+	var place as FoundPlace
 	var use as AgreementUse
 	var standing as AgreementStanding
 
-	static function make(line GenerationLine, from FilePath, consumes place Option with AgreementPlace, use AgreementUse, consumes standing AgreementStanding) returns Self
+	static function make(line GenerationLine, from FilePath, consumes place FoundPlace, use AgreementUse, consumes standing AgreementStanding) returns Self
 		return Self{line: line.clone(), from: from.clone(), place: place, use: use, standing: standing}
 	end 'make'
 
@@ -670,12 +673,11 @@ type AskedAgreement
 		end 'standing'
 	end 'taken'
 
-	// libraryKeptBy is the key of the library by which an agreement of the entry would be kept, none where none is.
-	function libraryKeptBy() returns Option with table.Digest
-		if use == AgreementUse.read then return Option.none
+	function libraryKeptBy() returns table.Digest throws Miss
+		if use == AgreementUse.read then throw Miss.notFound
 		return match place 'place'
-			some(found) gives Option.some(found.keys.library.clone())
-			none gives Option.none
+			at(found) gives found.keys.library.clone()
+			untold throws Miss.notFound
 		end 'place'
 	end 'libraryKeptBy'
 
@@ -689,10 +691,13 @@ type AskedAgreement
 
 	// readsWhatHeld is whether paths, read after the agreement was found to hold but for the program, held then what they hold
 	// there: files that change as a compile runs are read again by the next one.
-	function readsWhatHeld(paths Option with cheader.AskedPaths) returns bool
+	function readsWhatHeld(paths ReadingPaths) returns bool
 		return match standing 'standing'
 			reads gives true
-			holds(agreement, _) gives paths.isSome() and agreement.restedOn(paths.clone().unwrap())
+			holds(agreement, _) gives match paths 'paths'
+				recorded(held) gives agreement.restedOn(held)
+				untracked gives false
+			end 'paths'
 		end 'standing'
 	end 'readsWhatHeld'
 end 'AskedAgreement'
@@ -708,20 +713,20 @@ type AskedPlan
 	var asked as AskedAgreement
 	var plan as DeclarationsPlan
 
-	static function of(asked AskedAgreement, sharers GenerationLines, options Options, kept KeptBare = Option.none, over project.SourceFiles = project.SourceFiles.disk()) returns AskedPlanned throws ast.OutputRefusal
-		return AskedPlan.ofPlanned(asked, planned: try plannedDeclarations(asked.line, sharers: sharers, options: options, over: over, kept: kept, under: asked.libraryKeptBy()))
+	static function of(asked AskedAgreement, sharers GenerationLines, options Options, kept KeptBare = KeptBare.unheld, over project.SourceFiles = project.SourceFiles.disk()) returns AskedPlanned throws ast.OutputRefusal
+		return AskedPlan.ofPlanned(asked, planned: try plannedDeclarations(asked.line, sharers: sharers, options: options, over: over, kept: kept, under: try BareKey.keyed(asked.libraryKeptBy()) otherwise BareKey.unkeyed))
 	end 'of'
 
 	// ofReading is the plan of a session that keeps reading in memory: of the declarations as over or the disk has them, with no
 	// agreement to ask or to keep.
 	static function ofReading(line GenerationLine, sharers GenerationLines, reading ForeignReading, options Options, over project.SourceFiles, kept KeptBare) returns AskedPlanned throws ast.OutputRefusal
-		let asked = AskedAgreement.make(line, from: table.workingDirectory(), place: Option.none, use: AgreementUse.read, standing: AgreementStanding.reads(AgreementReason.noCache))
+		let asked = AskedAgreement.make(line, from: table.workingDirectory(), place: FoundPlace.untold(AgreementReason.noCache), use: AgreementUse.read, standing: AgreementStanding.reads(AgreementReason.noCache))
 		return AskedPlan.ofPlanned(asked, planned: try plannedFrom(line, sharers: sharers, reading: reading.clone(), options: options, over: over, kept: kept))
 	end 'ofReading'
 
 	// again is the plan of the declarations as over or the disk has them now, with the header and the library as they were read.
 	function again(options Options, over project.SourceFiles) returns AskedPlanned throws ast.OutputRefusal
-		return AskedPlan.ofPlanned(asked, planned: try plannedFrom(plan.line, sharers: plan.sharers.clone(), reading: plan.reading.clone(), options: options, over: over, kept: Option.some(share(plan.bare)), under: asked.libraryKeptBy()))
+		return AskedPlan.ofPlanned(asked, planned: try plannedFrom(plan.line, sharers: plan.sharers.clone(), reading: plan.reading.clone(), options: options, over: over, kept: KeptBare.retained(share(plan.bare)), under: try BareKey.keyed(asked.libraryKeptBy()) otherwise BareKey.unkeyed))
 	end 'again'
 
 	static function ofPlanned(asked AskedAgreement, consumes planned PlannedDeclarations) returns AskedPlanned
@@ -737,11 +742,13 @@ type AskedPlan
 		let checked = comparedEntry(program, plan: plan, options: options)
 		var notices = foreignNotices(checked, program: program)
 		addUncoveredNotices(notices, program: program, library: plan.reading.library, search: entrySearch(plan.line, library: plan.reading.library, options: options))
-		let lines = noticeLines(notices, program: program)
-		let read = keptPaths(self.comparisonPaths(checked), from: asked.from)
-		let made = self.agreementFrom(checked, program: program, read: read, notices: notices, options: options)
-		if made.isSome() then keepAgreement(made.unwrap(), path: asked.place.clone().unwrap().path)
-		return ComparedAnew.make(checked, notices: lines.unwrap(), asked: self.restsOn(read))
+		let lines = try noticeLines(notices, program: program) otherwise panic("driver: a new notice refers to no declaration")
+		let read = try keptPaths(self.comparisonPaths(checked), from: asked.from) otherwise return ComparedAnew.make(checked, notices: lines, asked: ReadingPaths.untracked)
+		if let made = try self.agreementFrom(checked, program: program, read: read, notices: notices, options: options) 'made'
+			let (agreement, path) = made
+			keepAgreement(agreement, path: path)
+		end 'made'
+		return ComparedAnew.make(checked, notices: lines, asked: ReadingPaths.recorded(self.restsOn(read)))
 	end 'comparedAnew'
 
 	function comparisonPaths(checked CheckedDirectory) returns cheader.AskedPaths
@@ -753,54 +760,56 @@ type AskedPlan
 	end 'comparisonPaths'
 
 	// restsOn is read after the paths of an agreement that held before the compile.
-	function restsOn(read Option with cheader.AskedPaths) returns Option with cheader.AskedPaths
-		if not read.isSome() then return Option.none
+	function restsOn(read cheader.AskedPaths) returns cheader.AskedPaths
 		var all = cheader.AskedRecord.new()
 		match asked.standing 'standing'
 			holds(agreement, _) then all.append(agreement.asked)
 			reads then break
 		end 'standing'
-		all.append(read.clone().unwrap())
-		return Option.some(all.paths.clone())
+		all.append(read)
+		return all.paths.clone()
 	end 'restsOn'
 
-	// agreementFrom is the agreement that checked, a comparison of program with what was read, makes, or none where it makes none.
-	function agreementFrom(checked CheckedDirectory, program ComparedProgram, read Option with cheader.AskedPaths, notices ForeignNotices, options Options) returns Option with ForeignAgreement
-		let declared = plan.declaredWhole()
-		if asked.use == AgreementUse.read or not asked.place.isSome() or not declared.isSome() or not checked.acceptsEntry() then return Option.none
-		let held = asked.place.clone().unwrap()
+	function agreementFrom(checked CheckedDirectory, program ComparedProgram, read cheader.AskedPaths, notices ForeignNotices, options Options) returns (ForeignAgreement, String) throws Miss
+		var held as AgreementPlace
+		match asked.place 'place'
+			at(found) then held = found.clone()
+			untold then throw Miss.notFound
+		end 'place'
+		if asked.use == AgreementUse.read or not checked.acceptsEntry() then throw Miss.notFound
+		let declared = try plan.declaredWhole()
 		// Taken again, so that what changed since the first is in no agreement, nor what other options read.
-		let keys = keysAt(plan.line, options: options, folder: project.parentDir(held.path), stamp: held.stamp, from: asked.from)
-		if not keys.isSome() or not keys.clone().unwrap().areSame(held.keys) then return Option.none
-		if not read.isSome() or not asked.readsWhatHeld(keptPaths(plan.reading.askedPaths(), from: asked.from)) then return Option.none
-		return Option.some(ForeignAgreement.make(held.keys.clone(), declared: declared.unwrap(), crossing: program.digest(), noticesFrom: directoryOfNotices(plan.line, notices: notices, from: asked.from), asked: read.clone().unwrap(), notices: notices.clone(), taken: plan.taken()))
+		let entry = try entryKey(plan.line, target: options.target, from: asked.from)
+		let keys = try keysAt(plan.line, options: options, folder: project.parentDir(held.path), stamp: held.stamp, entry: entry)
+		if not keys.clone().areSame(held.keys) then throw Miss.notFound
+		let paths = try ReadingPaths.recorded(keptPaths(plan.reading.askedPaths(), from: asked.from)) otherwise ReadingPaths.untracked
+		if not asked.readsWhatHeld(paths) then throw Miss.notFound
+		return (ForeignAgreement.make(held.keys.clone(), declared: declared, crossing: program.digest(), noticesFrom: try NoticeRoot.relative(directoryOfNotices(plan.line, notices: notices, from: asked.from)) otherwise NoticeRoot.absolute, asked: read.clone(), notices: notices.clone(), taken: plan.taken()), held.path.clone())
 	end 'agreementFrom'
 end 'AskedPlan'
 
 function heldAgainst(agreement ForeignAgreement, program ComparedProgram) returns AgreementAtComparison
 	if not program.digest().equals(agreement.crossing) then return AgreementAtComparison.reads(AgreementReason.crossingChanged)
-	return match consumes noticeLines(agreement.notices, program: program) 'lines'
-		some(lines) gives AgreementAtComparison.agrees(agreement.asked.clone(), notices: lines)
-		none gives AgreementAtComparison.reads(AgreementReason.agreementUnreadable)
-	end 'lines'
+	let lines = try noticeLines(agreement.notices, program: program) otherwise return AgreementAtComparison.reads(AgreementReason.agreementUnreadable)
+	return AgreementAtComparison.agrees(agreement.asked.clone(), notices: lines)
 end 'heldAgainst'
 
-// keptPaths are asked as an agreement keeps them, read from the directory from, or none where a later look could not tell that one
+// keptPaths are asked as an agreement keeps them, read from the directory from, and fail where a later look could not tell that one
 // of them holds the same.
-function keptPaths(asked cheader.AskedPaths, from FilePath) returns Option with cheader.AskedPaths
+function keptPaths(asked cheader.AskedPaths, from FilePath) returns cheader.AskedPaths throws Miss
 	var kept = cheader.AskedPaths.create(0)
 	for each in asked 'asked'
-		if not each.held.isSame(each.held) then return Option.none
-		let path = try FilePath.from(each.path) otherwise return Option.none
+		if not each.held.isSame(each.held) then throw Miss.notFound
+		let path = try FilePath.from(each.path) otherwise throw Miss.notFound
 		kept.push(cheader.AskedPath.make(path.anchoredAt(from).path.clone(), held: each.held.clone()))
 	end 'asked'
-	return Option.some(kept)
+	return kept
 end 'keptPaths'
 
 // directoryOfNotices is the directory from where notices, said of the entry of line by a compile there, name files by what line
-// writes from it: none where they are none, or line writes every path whole.
-function directoryOfNotices(line GenerationLine, notices ForeignNotices, from FilePath) returns Option with String
-	if notices.isEmpty() then return Option.none
+// writes from it. Absolute paths need no directory.
+function directoryOfNotices(line GenerationLine, notices ForeignNotices, from FilePath) returns String throws Miss
+	if notices.isEmpty() then throw Miss.notFound
 	var written = line.headers.headers.clone()
 	written.push(line.library.clone())
 	for directory in line.headers.directories 'directories'
@@ -808,9 +817,9 @@ function directoryOfNotices(line GenerationLine, notices ForeignNotices, from Fi
 	end 'directories'
 	for spelled in written 'written'
 		let path = try FilePath.from(spelled) otherwise panic("driver: an entry with an agreement writes {spelled}, which is no path")
-		if not path.isAbsolute() then return Option.some(from.path.clone())
+		if not path.isAbsolute() then return from.path.clone()
 	end 'written'
-	return Option.none
+	throw Miss.notFound
 end 'directoryOfNotices'
 
 // keepAgreement writes agreement as the file at path, whole, over whatever is there: with two writers the last one's stays, and
@@ -828,7 +837,7 @@ function agreementBefore(line GenerationLine, options Options, use AgreementUse 
 	return askedAgreement(agreementsOf(options, use: use), line: line, options: keyed, from: table.workingDirectory(), use: use)
 end 'agreementBefore'
 
-// agreementsOf is the folder of the agreements that a command of use takes: none where it takes no build cache.
+// agreementsOf is the folder of the agreements that a command of use takes: off where it takes no build cache.
 function agreementsOf(options Options, use AgreementUse) returns CacheFolder
 	return match use 'use'
 		kept gives cacheFolder(agreementsFolder, mode: CacheRootMode.make) if usesBuildCache(options) else CacheFolder.off
@@ -840,8 +849,8 @@ end 'agreementsOf'
 function askedAgreement(consumes folder CacheFolder, line GenerationLine, options Options, from FilePath, use AgreementUse = AgreementUse.kept) returns AskedAgreement
 	let place = agreementPlace(folder, line: line, options: options, from: from, use: use)
 	return match place 'place'
-		at(found) gives AskedAgreement.make(line, from: from, place: Option.some(found.clone()), use: use, standing: standingAt(found, line: line, options: options, from: from))
-		untold(reason) gives AskedAgreement.make(line, from: from, place: Option.none, use: use, standing: AgreementStanding.reads(reason.clone()))
+		at(found) gives AskedAgreement.make(line, from: from, place: place.clone(), use: use, standing: standingAt(found, line: line, options: options, from: from))
+		untold(reason) gives AskedAgreement.make(line, from: from, place: place.clone(), use: use, standing: AgreementStanding.reads(reason.clone()))
 	end 'place'
 end 'askedAgreement'
 
@@ -864,42 +873,33 @@ function agreementPlace(consumes folder CacheFolder, line GenerationLine, option
 	// Before anything of the library is looked at, so that what is written later is at a later time. A reader takes the time at
 	// which the agreement was written, at which its library was settled, and writes no file to learn one: markUsed then leaves
 	// the agreement as it is.
-	let now = match use 'use'
-		kept gives fileSystemNow(dir)
-		read gives fileTime(path)
+	let stamp = match use 'use'
+		kept gives try fileSystemNow(dir) otherwise return FoundPlace.untold(AgreementReason.noCache)
+		read gives try fileTime(path) otherwise return FoundPlace.untold(AgreementReason.noAgreement)
 	end 'use'
-	if use == AgreementUse.read and not now.isSome() then return FoundPlace.untold(AgreementReason.noAgreement)
-	let entry = entryKey(line, target: options.target, from: from)
-	if not now.isSome() or not entry.isSome() then return FoundPlace.untold(AgreementReason.noCache)
-	let stamp = now.unwrap()
-	let keys = keysAt(line, options: options, folder: dir, stamp: stamp, from: from)
-	if not keys.isSome() then return FoundPlace.untold(AgreementReason.rebuildRequested if options.rebuilds else AgreementReason.standardLibraryChanged)
-	return FoundPlace.at(AgreementPlace.make(path, keys: keys.unwrap(), stamp: stamp))
+	let entry = try entryKey(line, target: options.target, from: from) otherwise return FoundPlace.untold(AgreementReason.noCache)
+	let keys = try keysAt(line, options: options, folder: dir, stamp: stamp, entry: entry) otherwise return FoundPlace.untold(AgreementReason.rebuildRequested if options.rebuilds else AgreementReason.standardLibraryChanged)
+	return FoundPlace.at(AgreementPlace.make(path, keys: keys, stamp: stamp))
 end 'agreementPlace'
 
-// keysAt are the keys of the entry of line now, or none where one of them cannot be told.
-function keysAt(line GenerationLine, options Options, folder String, stamp Count, from FilePath) returns Option with AgreementKeys
-	let entry = entryKey(line, target: options.target, from: from)
-	let library = libraryKey(line.output, options: options, folder: folder, stamp: stamp)
-	if not entry.isSome() or not library.isSome() then return Option.none
-	return Option.some(AgreementKeys.make(compilerKey(options), entry: entry.unwrap(), library: library.unwrap()))
+function keysAt(line GenerationLine, options Options, folder String, stamp Count, consumes entry table.Digest) returns AgreementKeys throws Miss
+	let library = try libraryKey(line.output, options: options, folder: folder, stamp: stamp)
+	return AgreementKeys.make(compilerKey(options), entry: entry, library: library)
 end 'keysAt'
 
 // standingAt reads the agreement at place and holds it to all that is known before the compile.
 function standingAt(place AgreementPlace, line GenerationLine, options Options, from FilePath) returns AgreementStanding
 	if options.rebuilds then return AgreementStanding.reads(AgreementReason.rebuildRequested)
 	var content as String
-	match consumes readCacheFile(place.path, extent: CacheRead.whole) 'read'
-		some(found) then content = found
-		none then return AgreementStanding.reads(AgreementReason.agreementUnreadable if fileTime(place.path).isSome() else AgreementReason.noAgreement)
-	end 'read'
+	content = try readCacheFile(place.path, extent: CacheRead.whole) otherwise return AgreementStanding.reads(AgreementReason.agreementUnreadable if hasFileTime(place.path) else AgreementReason.noAgreement)
 	var agreement as ForeignAgreement
 	match consumes agreementIn(content.clone()) 'agreement'
 		read(found) then agreement = found
 		unread(reason) then return AgreementStanding.reads(reason)
 	end 'agreement'
-	let reason = firstChange(agreement, place: place, from: from)
-	if reason.isSome() then return AgreementStanding.reads(reason.unwrap())
+	try firstChange(agreement, place: place, from: from) otherwise (reason) 'change'
+		return AgreementStanding.reads(reason)
+	end 'change'
 	var present as PresentText
 	match consumes presentOf(line, target: options.target) 'present'
 		read(found) then present = found
@@ -907,14 +907,13 @@ function standingAt(place AgreementPlace, line GenerationLine, options Options, 
 		refused then return AgreementStanding.reads(AgreementReason.declarationsChanged)
 	end 'present'
 	if not agreement.declaredAsKept().matches(present.directory.declared) then return AgreementStanding.reads(AgreementReason.declarationsChanged)
-	markUsed(Option.some(place.stamp), path: place.path, bytes: content)
+	markUsed(CacheClock.stamped(place.stamp), path: place.path, bytes: content)
 	return AgreementStanding.holds(agreement, seen: present.seen.clone())
 end 'standingAt'
 
-// firstChange is what of agreement but its two facts does not hold now, or none.
-function firstChange(agreement ForeignAgreement, place AgreementPlace, from FilePath) returns Option with AgreementReason
-	if not agreement.keys.compiler.equals(place.keys.compiler) then return Option.some(AgreementReason.compilerChanged)
-	if not agreement.keys.entry.equals(place.keys.entry) or not agreement.saysFrom(from) then return Option.some(AgreementReason.entryChanged)
-	if not agreement.keys.library.equals(place.keys.library) then return Option.some(AgreementReason.standardLibraryChanged)
-	return agreement.changed(DiskHeaders.make(), libraries: HostLibraryFileSystem.make())
+function firstChange(agreement ForeignAgreement, place AgreementPlace, from FilePath) throws AgreementReason
+	if not agreement.keys.compiler.equals(place.keys.compiler) then throw AgreementReason.compilerChanged
+	if not agreement.keys.entry.equals(place.keys.entry) or not agreement.saysFrom(from) then throw AgreementReason.entryChanged
+	if not agreement.keys.library.equals(place.keys.library) then throw AgreementReason.standardLibraryChanged
+	try agreement.changed(DiskHeaders.make(), libraries: HostLibraryFileSystem.make())
 end 'firstChange'

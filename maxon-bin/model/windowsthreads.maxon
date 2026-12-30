@@ -40,9 +40,7 @@ extension Machine
 		let padding = windowsAllocationGranularity - 1
 		let padded = try bytes + padding otherwise return self.winFailure(winNotEnoughMemory)
 		let reserve = stackReserveBytes if bytes == 0 else padded and not padding
-		let place = memory.findAlignedFree(reserve, alignment: windowsAllocationGranularity)
-		if not place.isSome() then return self.winFailure(winNotEnoughMemory)
-		let low = place.unwrap()
+		let low = try memory.findAlignedFree(reserve, alignment: windowsAllocationGranularity) otherwise return self.winFailure(winNotEnoughMemory)
 		let high = ir.wrapAdd(low, b: reserve)
 		let index = placeOf(system.threads.count())
 		let tid = idOfThread(index, windows: true)
@@ -62,9 +60,7 @@ extension Machine
 	end 'winCreateThread'
 
 	function winResumeThread(mutates self, args Words) returns Count
-		let found = self.windowsThread(argumentAt(args, at: 0))
-		if not found.isSome() then return self.winFailure(windowsInvalidHandle, result: cIntMask)
-		let index = found.unwrap()
+		let index = try self.windowsThread(argumentAt(args, at: 0)) otherwise return self.winFailure(windowsInvalidHandle, result: cIntMask)
 		var resumed = self.takeThread(index)
 		let before = resumed.suspendCount if resumed.live() else 0
 		if before != 0 'resume'
@@ -80,13 +76,11 @@ extension Machine
 	end 'winResumeThread'
 
 	function winSetThreadPriority(mutates self, args Words) returns Count
-		let found = self.windowsThread(argumentAt(args, at: 0))
-		if not found.isSome() then return self.winFailure(windowsInvalidHandle)
+		let index = try self.windowsThread(argumentAt(args, at: 0)) otherwise return self.winFailure(windowsInvalidHandle)
 		let priority = argumentAt(args, at: 1) and cIntMask
 		if priority != 0 and priority != winPriorityHighest 'level'
 			return self.importGap("SetThreadPriority with priority {priority:x}", kind: GapKind.unmodelled)
 		end 'level'
-		let index = found.unwrap()
 		var selected = self.takeThread(index)
 		selected.raisedPriority = priority == winPriorityHighest
 		self.putThread(index, given: selected)
@@ -94,9 +88,8 @@ extension Machine
 	end 'winSetThreadPriority'
 
 	function winGetExitCodeThread(mutates self, args Words) returns Count
-		let found = self.windowsThread(argumentAt(args, at: 0))
-		if not found.isSome() then return self.winFailure(windowsInvalidHandle)
-		let live = threadAt(thread, slots: system.threads, current: current, index: found.unwrap()).live()
+		let found = try self.windowsThread(argumentAt(args, at: 0)) otherwise return self.winFailure(windowsInvalidHandle)
+		let live = threadAt(thread, slots: system.threads, current: current, index: found).live()
 		let code = winStillActive if live else backend.threadExitCode as Count
 		self.store(argumentAt(args, at: 1), value: code, width: ir.RawWidth.width32)
 		return 1
@@ -113,7 +106,7 @@ function windowsThreadStart(mutates m Machine, step Count, start Count)
 		windowsStackGuarantee(m)
 		if m.halted() then return
 		noteOwnStack(m)
-		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtWorkerMain), first: context, second: Option.none, start: start, step: threadWorkerReturned)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtWorkerMain), first: context, second: SecondArg.oneWord, start: start, step: threadWorkerReturned)
 		return
 	end 'start'
 	if step == threadWorkerReturned 'returned'

@@ -110,9 +110,12 @@ type BoxSlots
 				end 'promoted'
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr 'address'
 				if self.addressPromoted(x.dst) then ir.putInstr(f, k: k, x: ir.newConst(x.dst, value: 0))
-			end 'address' else if ir.movedOutOf(x) != ir.noReg 'moved'
-				if self.addressPromoted(ir.movedOutOf(x)) then ir.putInstr(f, k: k, x: ir.newMoveSlot(x.dst, slot: table.itemAt(partSlot, at: self.partMovedOutOf(ir.movedOutOf(x)).unwrap()), vacant: false))
-			end 'moved'
+			end 'address' else 'other'
+				let moved = try ir.movedOutOf(x) otherwise continue 'rewrite'
+				if not self.addressPromoted(moved) then continue 'rewrite'
+				let part = try self.partMovedOutOf(moved) otherwise panic("opt: {ir.panicName(f)} moves out of a box made slots, at an offset where no field of it is recorded")
+				ir.putInstr(f, k: k, x: ir.newMoveSlot(x.dst, slot: table.itemAt(partSlot, at: part), vacant: false))
+			end 'other'
 		end 'rewrite'
 		editor.finish(f)
 		if f.keepsSpans 'debug'
@@ -181,13 +184,17 @@ type BoxSlots
 				self.useDrop(ir.dropSrc(x), ty: ir.dropTy(f, x: x), tt: tt, reads: reads, b: b)
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr and (try addrBox.get(ir.regIndex(x.dst)) otherwise panic("addrBox: index out of range")) != noBox 'address'
 				continue 'instrs'
-			end 'address' else if ir.movedOutOf(x) != ir.noReg and (try addrBox.get(ir.regIndex(ir.movedOutOf(x))) otherwise panic("addrBox: index out of range")) != noBox 'moved'
-				let addr = ir.regIndex(ir.movedOutOf(x))
-				let box = table.predecessor(try addrBox.get(addr) otherwise panic("addrBox: index out of range"))
-				let offset = try addrOffset.get(addr) otherwise panic("addrOffset: index out of range")
-				self.usePartOf(box, offset: offset, kind: f.regAt(ir.regIndex(x.dst)))
-				if x.op == ir.Opcode.opTakeAt then self.keepRead(ir.takeAtSrc(x))
-			end 'moved' else if x.op != ir.Opcode.opAlloc 'other'
+			end 'address' else if x.op != ir.Opcode.opAlloc 'other'
+				if let moved = try ir.movedOutOf(x) 'moved'
+					let addr = ir.regIndex(moved)
+					let found = try addrBox.get(addr) otherwise panic("addrBox: index out of range")
+					if found != noBox 'field'
+						let offset = try addrOffset.get(addr) otherwise panic("addrOffset: index out of range")
+						self.usePartOf(table.predecessor(found), offset: offset, kind: f.regAt(ir.regIndex(x.dst)))
+						if x.op == ir.Opcode.opTakeAt then self.keepRead(ir.takeAtSrc(x))
+						continue 'instrs'
+					end 'field'
+				end 'moved'
 				self.scratch.clear()
 				ir.instrReads(f, x: x, out: self.scratch)
 				self.keepScratch()
@@ -313,16 +320,14 @@ type BoxSlots
 		if not field and not self.promoted(r) then return ir.notInSlot
 		let at = ir.regIndex(r)
 		let box = table.predecessor(table.itemAt(addrBox, at: at) if field else table.itemAt(boxOfReg, at: at))
-		return match self.recordedPart(box, offset: sum(offset, b: table.itemAt(addrOffset, at: at) if field else 0)) 'part'
-			some(i) gives table.itemAt(partSlot, at: i)
-			none gives ir.noBinding
-		end 'part'
+		let i = try self.recordedPart(box, offset: sum(offset, b: table.itemAt(addrOffset, at: at) if field else 0)) otherwise return ir.noBinding
+		return table.itemAt(partSlot, at: i)
 	end 'debugSlot'
 
 	// partMovedOutOf is the field, of those recorded, that addr is the address of.
-	function partMovedOutOf(addr ir.Reg) returns Option with Count
+	function partMovedOutOf(addr ir.Reg) returns Count throws Miss
 		let r = ir.regIndex(addr)
-		return self.recordedPart(table.predecessor(table.itemAt(addrBox, at: r)), offset: table.itemAt(addrOffset, at: r))
+		return try self.recordedPart(table.predecessor(table.itemAt(addrBox, at: r)), offset: table.itemAt(addrOffset, at: r))
 	end 'partMovedOutOf'
 
 	// partAt is the field of the box obj at offset bytes into it.
@@ -336,8 +341,8 @@ type BoxSlots
 		return partByPlace.expect(table.pairKey(x, value: offset), what: "field of a box")
 	end 'partOf'
 
-	function recordedPart(x Count, offset Count) returns Option with Count
-		return partByPlace.copied(table.pairKey(x, value: offset))
+	function recordedPart(x Count, offset Count) returns Count throws Miss
+		return try partByPlace.copied(table.pairKey(x, value: offset)) otherwise throw Miss.notFound
 	end 'recordedPart'
 
 	// dropFields puts in place of the drop k of the box obj, of the type ty, the drop of each of its fields that holds

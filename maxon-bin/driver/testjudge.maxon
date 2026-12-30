@@ -137,15 +137,15 @@ function withProcessEnd(reruns AloneRuns, group TestGroup, consumes results Unit
 		if not walk.lastUnended() then return settled
 		return withWordsOf(settled, index: walk.lastIndex(), words: lostStatusReport())
 	end 'lostUnderWay'
-	let death = launch.deathReport(walk)
-	if death.isSome() 'died'
+	if let death = try launch.deathReport(walk) 'died'
 		if walk.observed.count() == 0 then return settled
 		let last = walk.lastIndex()
 		if walk.lastUnended() and hasOutput(settled, index: last) then return settled
-		return withDeathOf(settled, index: last, report: death.unwrap())
+		return withDeathOf(settled, index: last, report: death)
 	end 'died'
-	let leak = launch.leakFault(walk)
-	if leak.isSome() then settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: leak.unwrap())
+	try launch.leakFault(walk) otherwise (leak) 'refused'
+		settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: leak)
+	end 'refused'
 	if launch.leftovers.count() > 0 and reachedAll and everyResultPassed(settled) 'leftEntries'
 		settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: ProcessFault.leftEntries(launch.leftovers.clone()))
 	end 'leftEntries'
@@ -203,7 +203,7 @@ function observedResult(group TestGroup, observation Observed, outcome UnitOutco
 	// A test writes at most one of the two records that end it: the test boundary's of a TestFailure, or the threw record of
 	// any other error.
 	if observation.threwType != "" 'threw'
-		result.failedAt = Option.some(FailureSite.make(observation.threwFile, line: observation.threwLine))
+		result.failedAt = BodyFailure.at(FailureSite.make(observation.threwFile, line: observation.threwLine))
 	end 'threw' else 'failure'
 		result.failedAt = observation.failedAt.clone()
 	end 'failure'
@@ -250,7 +250,7 @@ end 'everyResultPassed'
 
 // ProcessFault is what a process showed at its end that names no test, maxon's: a memory leak, with what the process wrote outside
 // any test, which says why it leaked, or processes it left running once its last test had ended.
-union ProcessFault
+union ProcessFault implements Error
 	leaked(report String)
 	leftEntries(leftovers ast.StringList)
 	leftProcesses(running ast.StringList)
@@ -282,7 +282,7 @@ function withProcessFaultAttribution(reruns AloneRuns, group TestGroup, results 
 			updated.push(result.clone())
 			continue 'results'
 		end 'passedAlone'
-		alone.note = Option.some(runAloneNote(fault))
+		alone.note = VerdictNote.noted(runAloneNote(fault))
 		updated.push(alone)
 	end 'results'
 	if results.count() <= 1 or not everyResultPassed(updated) then return updated

@@ -71,13 +71,13 @@ end 'EntryForm'
 // ReferenceEntry is a name that the reference documents: the type that owns it, or none for a top-level entry; the line that
 // documents it; the `##` section it is in; and what documents it.
 type ReferenceEntry
-	var owner as Option with String
+	var owner as ast.ReservationOwner
 	var name as String
 	var line as Count
 	var section as String
 	var form as EntryForm
 
-	static function make(consumes owner Option with String, consumes name String, line Count, consumes section String, form EntryForm) returns ReferenceEntry
+	static function make(consumes owner ast.ReservationOwner, consumes name String, line Count, consumes section String, form EntryForm) returns ReferenceEntry
 		return ReferenceEntry{owner: owner, name: name, line: line, section: section, form: form}
 	end 'make'
 
@@ -132,12 +132,11 @@ type StdlibReference
 				fenceLines = StringArray.create(0)
 				continue 'lines'
 			end 'opened'
-			let heading = headingOf(line, names: names)
-			if heading.isSome() 'heading'
-				let entered = heading.unwrap()
+			if let heading = try headingOf(line, names: names) 'heading'
+				let entered = heading
 				if entered.level == sectionLevel then section = entered.text.clone()
 				if entered.namesOwner then reference.ownerHeadings.insert(entered.text.clone(), value: true)
-				if ast.isReservedName(entered.text) then reference.entries.push(ReferenceEntry.make(Option.none, name: entered.text.clone(), line: lineNumber, section: section.clone(), form: EntryForm.heading))
+				if ast.isReservedName(entered.text) then reference.entries.push(ReferenceEntry.make(ast.ReservationOwner.topLevel, name: entered.text.clone(), line: lineNumber, section: section.clone(), form: EntryForm.heading))
 				enterHeading(headings, heading: entered)
 				continue 'lines'
 			end 'heading'
@@ -150,27 +149,33 @@ type StdlibReference
 			end 'header'
 			match rows 'rows'
 				prose then continue 'lines'
-				entries then reference.addEntries(cell, header: Option.none, line: lineNumber, section: section, headings: headings, names: names)
-				ownedBy(owner) then reference.addEntries(cell, header: Option.some(owner.clone()), line: lineNumber, section: section, headings: headings, names: names)
+				entries then reference.addEntries(cell, header: ast.ReservationOwner.topLevel, line: lineNumber, section: section, headings: headings, names: names)
+				ownedBy(owner) then reference.addEntries(cell, header: ast.ReservationOwner.memberOf(owner.clone()), line: lineNumber, section: section, headings: headings, names: names)
 			end 'rows'
 		end 'lines'
 		return reference
 	end 'read'
 
 	// addEntries adds the entries of the backticked spans of a row's first cell.
-	function addEntries(mutates self, cell String, header Option with String, line Count, section String, headings Headings, names DeclaredNames)
+	function addEntries(mutates self, cell String, header ast.ReservationOwner, line Count, section String, headings Headings, names DeclaredNames)
 		for span in backtickedSpans(cell) 'spans'
 			let path = identifierPath(span)
 			if path.count() == 0 then continue 'spans'
 			let name = path.last().clone()
-			var owner = header.clone()
-			if path.count() > 1 then owner = Option.some(path.get(path.count() - 2).clone())
-			if not owner.isSome() then owner = nearestOwnerOf(headings, name: name, names: names)
+			var owner as ast.ReservationOwner
+			if path.count() > 1 'qualified'
+				owner = ast.ReservationOwner.memberOf(path.get(path.count() - 2).clone())
+			end 'qualified' else 'inferred'
+				owner = match header 'header'
+					memberOf(_) gives header.clone()
+					topLevel gives try ast.ReservationOwner.memberOf(nearestOwnerOf(headings, name: name, names: names)) otherwise ast.ReservationOwner.topLevel
+				end 'header'
+			end 'inferred'
 			match owner 'owner'
-				some(held) then memberEntries.insert(memberSpelling(Option.some(held.clone()), name: name), value: true)
-				none then topLevelEntries.insert(name.clone(), value: true)
+				memberOf(_) then memberEntries.insert(memberSpelling(owner, name: name), value: true)
+				topLevel then topLevelEntries.insert(name.clone(), value: true)
 			end 'owner'
-			entries.push(ReferenceEntry.make(owner.clone(), name: name.clone(), line: line, section: section.clone(), form: EntryForm.row))
+			entries.push(ReferenceEntry.make(owner, name: name.clone(), line: line, section: section.clone(), form: EntryForm.row))
 		end 'spans'
 	end 'addEntries'
 
@@ -181,9 +186,9 @@ type StdlibReference
 		for decl in blockDecls(linesOf(blockLines)) 'decls'
 			if not owners.contains(decl.name()) then continue 'decls'
 			for c in casesDeclared(decl) 'cases'
-				let spelling = memberSpelling(Option.some(decl.name()), name: c)
+				let spelling = memberSpelling(ast.ReservationOwner.memberOf(decl.name()), name: c)
 				blockCases.insert(spelling, value: true)
-				entries.push(ReferenceEntry.make(Option.some(decl.name()), name: c.clone(), line: caseLine(blockLines, name: c, fenceLine: fenceLine), section: section.clone(), form: EntryForm.blockCase))
+				entries.push(ReferenceEntry.make(ast.ReservationOwner.memberOf(decl.name()), name: c.clone(), line: caseLine(blockLines, name: c, fenceLine: fenceLine), section: section.clone(), form: EntryForm.blockCase))
 			end 'cases'
 		end 'decls'
 	end 'addBlockCases'
@@ -192,8 +197,8 @@ type StdlibReference
 	// a member only by an entry its type owns, and a case also by its type's Maxon block.
 	function documents(feature ApiFeature) returns bool
 		return match feature.owner 'owner'
-			some(_) gives memberEntries.has(feature.spelling()) or (isCase(feature.kind) and blockCases.has(feature.spelling()))
-			none gives topLevelEntries.has(feature.name) or ownerHeadings.has(feature.name)
+			memberOf(_) gives memberEntries.has(feature.spelling()) or (isCase(feature.kind) and blockCases.has(feature.spelling()))
+			topLevel gives topLevelEntries.has(feature.name) or ownerHeadings.has(feature.name)
 		end 'owner'
 	end 'documents'
 end 'StdlibReference'
@@ -258,16 +263,15 @@ function fenceInfoWord(line String) returns String
 	return words.first().clone()
 end 'fenceInfoWord'
 
-// headingOf is the heading that the line is, or none: one or more `#` and a space.
-function headingOf(line String, names DeclaredNames) returns Option with Heading
+function headingOf(line String, names DeclaredNames) returns Heading throws Miss
 	var level = 0 as Count
 	while level < line.byteLength() and line.byteAt(level) == hashByte 'hashes'
 		level = level + 1
 	end 'hashes'
-	if level == 0 or level >= line.byteLength() or line.byteAt(level) != spaceByte then return Option.none
+	if level == 0 or level >= line.byteLength() or line.byteAt(level) != spaceByte then throw Miss.notFound
 	let text = line.sliceBytes(level, endPos: line.byteLength()).trim().clone()
 	let namesOwner = level >= shallowestOwnerLevel and level <= deepestOwnerLevel and isIdentifier(text) and (names.isType(text) or ast.isReservedName(text))
-	return Option.some(Heading.make(level, text: text, namesOwner: namesOwner))
+	return Heading.make(level, text: text, namesOwner: namesOwner)
 end 'headingOf'
 
 // isIdentifier is whether the text is one identifier, and nothing else.
@@ -296,14 +300,14 @@ function openOwners(headings Headings) returns StringArray
 	return owners
 end 'openOwners'
 
-// nearestOwnerOf is the type of the innermost open owner heading that has a member of the name, or none: a subsection whose
+// nearestOwnerOf is the type of the innermost open owner heading that has a member of the name: a subsection whose
 // heading happens to name another type (`### Reading` under `## Array`) does not hide its section's type. A name that is the
 // library's own has no declared members to be found by, and is its innermost heading's.
-function nearestOwnerOf(headings Headings, name String, names DeclaredNames) returns Option with String
+function nearestOwnerOf(headings Headings, name String, names DeclaredNames) returns String throws ast.Miss
 	for owner in openOwners(headings) 'owners'
-		if names.hasMember(owner, name: name) or ast.namesReserved(Option.some(owner.clone()), name: name) then return Option.some(owner.clone())
+		if names.hasMember(owner, name: name) or ast.namesReserved(ast.ReservationOwner.memberOf(owner.clone()), name: name) then return owner.clone()
 	end 'owners'
-	return Option.none
+	throw ast.Miss.notFound
 end 'nearestOwnerOf'
 
 // rowsOfHeader is what the rows of a table are whose first header cell is cell.
@@ -404,7 +408,7 @@ type ReferenceAudit
 		end 'surface'
 		var stale = ReferenceEntries.create(0)
 		for entry in reference.entries 'entries'
-			if ast.namesReserved(entry.owner.clone(), name: entry.name) or not declares(names, entry: entry) then stale.push(entry.clone())
+			if ast.namesReserved(entry.owner, name: entry.name) or not declares(names, entry: entry) then stale.push(entry.clone())
 		end 'entries'
 		return ReferenceAudit{missing: missing, stale: stale}
 	end 'of'
@@ -416,11 +420,16 @@ type ReferenceAudit
 	// report is every finding, each naming its place and its fix: the missing ones by their owner, the stale ones by the `##`
 	// section they are in.
 	function report() returns String
+		let declared = DeclaredNames.of(missing)
 		var topLevel = 0 as Count
 		var keyed = StringArray.create(0)
 		for feature in missing 'missing'
-			if not feature.owner.isSome() then topLevel = table.successor(topLevel)
-			keyed.push("{heldText(feature.owner, absent: "")}\t{missingFinding(feature)}")
+			var key = ""
+			match feature.owner 'owner'
+				topLevel then topLevel = table.successor(topLevel)
+				memberOf(held) then key = held.clone()
+			end 'owner'
+			keyed.push("{key}\t{missingFinding(feature, declared: declared)}")
 		end 'missing'
 		keyed.sort()
 		var out = StringArray.create(0)
@@ -449,7 +458,7 @@ end 'ReferenceAudit'
 
 // staleReason is why the entry may not stand in the reference, and what to do about it.
 function staleReason(entry ReferenceEntry) returns String
-	if ast.namesReserved(entry.owner.clone(), name: entry.name) 'own'
+	if ast.namesReserved(entry.owner, name: entry.name) 'own'
 		let what = match entry.form 'form'
 			row gives "the row"
 			blockCase gives "the case from the block"
@@ -468,16 +477,16 @@ end 'staleReason'
 // declares is whether what the entry names is declared: a member of its owner, or a top-level name.
 function declares(names DeclaredNames, entry ReferenceEntry) returns bool
 	return match entry.owner 'owner'
-		some(held) gives names.hasMember(held, name: entry.name)
-		none gives names.declaresTopLevel(entry.name)
+		memberOf(held) gives names.hasMember(held, name: entry.name)
+		topLevel gives names.declaresTopLevel(entry.name)
 	end 'owner'
 end 'declares'
 
 // missingFinding is the finding of a feature that the reference does not document, which names where to add it.
-function missingFinding(feature ApiFeature) returns String
+function missingFinding(feature ApiFeature, declared DeclaredNames) returns String
 	let fix = match feature.owner 'owner'
-		some(held) gives "add a row under ## {held}"
-		none gives "add a ## {feature.name} section or a row naming it in an entry table" if declaresType(feature.kind) else "add a row naming it in an entry table"
+		memberOf(held) gives "add a row under ## {held}"
+		topLevel gives "add a ## {feature.name} section or a row naming it in an entry table" if declared.isType(feature.name) else "add a row naming it in an entry table"
 	end 'owner'
 	return "{feature.spelling()} ({feature.file}:{feature.line}) has no entry in {referencePath}: {fix}"
 end 'missingFinding'
@@ -487,10 +496,7 @@ test 'the library reference documents every public declaration of the library, a
 	let surface = stdlibSurface(process.options(checkoutHome()))
 	process.ended()
 	if surface.count() == 0 then panic("the library has no public declaration: a reference held to it is held to nothing")
-	let text = match consumes project.readTextFile(referenceFromHere) 'read'
-		some(held) gives held
-		none gives panic("{referenceFromHere} cannot be read")
-	end 'read'
+	let text = try project.readTextFile(referenceFromHere) otherwise panic("{referenceFromHere} cannot be read")
 	let audit = ReferenceAudit.of(surface, builtins: builtinNames(), text: text)
 	try Expect.isTrue(audit.isClean(), message: audit.report())
 end 'the library reference documents every public declaration of the library, and only what is declared'
@@ -503,7 +509,7 @@ function stagedLibraryHome(mutates made TestDirectory, source String) returns as
 	makeTestDirectory(module)
 	writeSource(FilePath.joinedSpelling(module, name: "Gate.maxon"), text: source)
 	var home = checkoutHome()
-	home.library = Option.some(library)
+	home.library = ast.HomePath.located(library)
 	return home
 end 'stagedLibraryHome'
 
@@ -599,47 +605,41 @@ test 'a case that the Maxon block declares and the type does not is stale, at it
 end 'a case that the Maxon block declares and the type does not is stale, at its line'
 
 // reservedTypeIn is the first type name starting with `__` that t, or any type argument, tuple element, or function
-// parameter or return type of t, resolves to (following typealiases through the type table), or none where t names only
+// parameter or return type of t, resolves to (following typealiases through the type table), throwing where t names only
 // public types. Service handles and owners (`T.handle`, `T.owner`) are checked through their service type `T`.
-function reservedTypeIn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with String
-	if t == ast.noType then return Option.none
+function reservedTypeIn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String throws Miss
+	if t == ast.noType then throw Miss.notFound
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
 	let isServiceView = entry.kind == ast.TypeKind.builtinService or entry.kind == ast.TypeKind.builtinOwner
 	if not isServiceView and not entry.isTuple and entry.kind != ast.TypeKind.funcTy 'named'
-		if ast.isReservedName(entry.name) then return Option.some(entry.name.clone())
+		if ast.isReservedName(entry.name) then return entry.name.clone()
 		if entry.origin != ast.noType and entry.origin != t 'origin'
 			let originName = ast.typeEntry(ms.types, reads: p.types, t: entry.origin).name.clone()
-			if ast.isReservedName(originName) then return Option.some(originName)
+			if ast.isReservedName(originName) then return originName
 		end 'origin'
 	end 'named'
 	if entry.kind == ast.TypeKind.funcTy 'func'
 		if ast.funcIsBrand(ms.types, reads: p.types, t: t) 'brand'
 			let brandName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
-			if ast.isReservedName(brandName) then return Option.some(brandName)
+			if ast.isReservedName(brandName) then return brandName
 		end 'brand'
 		for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: t) 'params'
-			match consumes reservedTypeIn(p, ms: ms, t: ast.funcParamType(ms.types, reads: p.types, t: t, index: i)) 'found'
-				some(name) then return Option.some(name)
-				none then continue 'params'
-			end 'found'
+			let name = try reservedTypeIn(p, ms: ms, t: ast.funcParamType(ms.types, reads: p.types, t: t, index: i)) otherwise continue 'params'
+			return name
 		end 'params'
-		return reservedTypeIn(p, ms: ms, t: ast.funcResult(ms.types, reads: p.types, t: t))
+		return try reservedTypeIn(p, ms: ms, t: ast.funcResult(ms.types, reads: p.types, t: t))
 	end 'func'
 	for arg in entry.typeArgs 'args'
-		match consumes reservedTypeIn(p, ms: ms, t: arg) 'found'
-			some(name) then return Option.some(name)
-			none then continue 'args'
-		end 'found'
+		let name = try reservedTypeIn(p, ms: ms, t: arg) otherwise continue 'args'
+		return name
 	end 'args'
 	if entry.isTuple 'tuple'
 		for field in entry.fields 'fields'
-			match consumes reservedTypeIn(p, ms: ms, t: field.ty) 'found'
-				some(name) then return Option.some(name)
-				none then continue 'fields'
-			end 'found'
+			let name = try reservedTypeIn(p, ms: ms, t: field.ty) otherwise continue 'fields'
+			return name
 		end 'fields'
 	end 'tuple'
-	return Option.none
+	throw Miss.notFound
 end 'reservedTypeIn'
 
 // ReservedLeakWalk collects every public declaration of the library whose own name and owner do not start with `__`, yet
@@ -654,22 +654,18 @@ type ReservedLeakWalk
 		return ReservedLeakWalk{findings: StringArray.create(0), seen: NameSet.new(), root: root}
 	end 'new'
 
-	function checkType(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner Option with String, name String, place String, node ast.NodeID, t ast.TypeID)
-		let found = reservedTypeIn(p, ms: ms, t: t)
-		if not found.isSome() then return
-		let reserved = found.unwrap()
+	function checkType(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner ast.ReservationOwner, name String, place String, node ast.NodeID, t ast.TypeID)
+		let reserved = try reservedTypeIn(p, ms: ms, t: t) otherwise return
 		let spelling = memberSpelling(owner, name: name)
 		// Array.appendMemory stays public because library-tier code outside its declaring directory calls it,
 		// while making it `export` violates E3092 when the library compiles standalone.
 		if spelling == "Array.appendMemory" then return
 		let key = "{spelling}:{place}:{reserved}"
-		match consumes firstLibraryNodeLocation(seen, key: key, module: module, node: node, root: root) 'loc'
-			some(pair) then findings.push("{spelling} ({pair.0}:{pair.1}) exposes reserved type `{reserved}` in {place}")
-			none then return
-		end 'loc'
+		let pair = try firstLibraryNodeLocation(seen, key: key, module: module, node: node, root: root) otherwise return
+		findings.push("{spelling} ({pair.0}:{pair.1}) exposes reserved type `{reserved}` in {place}")
 	end 'checkType'
 
-	function checkFunc(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner Option with String, name String, node ast.NodeID, fid ast.FuncID)
+	function checkFunc(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner ast.ReservationOwner, name String, node ast.NodeID, fid ast.FuncID)
 		let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 		for param in f.params 'params'
 			self.checkType(p, ms: ms, module: module, owner: owner, name: name, place: "parameter `{param.name}`", node: node, t: param.ty)
@@ -682,10 +678,8 @@ type ReservedLeakWalk
 		let tables = ast.tablesOf(p, ms: ms, module: module.id)
 		for method in methods 'methods'
 			if not isPublic(method.visibility) or ast.isReservedName(method.name) then continue 'methods'
-			match tables.nodeFunc(method.id) 'fn'
-				some(fid) then self.checkFunc(p, ms: ms, module: module, owner: Option.some(owner.clone()), name: method.name, node: method.id, fid: fid)
-				none then continue 'methods'
-			end 'fn'
+			let fid = try tables.nodeFunc(method.id) otherwise continue 'methods'
+			self.checkFunc(p, ms: ms, module: module, owner: ast.ReservationOwner.memberOf(owner.clone()), name: method.name, node: method.id, fid: fid)
 		end 'methods'
 	end 'checkMethods'
 
@@ -708,17 +702,14 @@ type ReservedLeakWalk
 
 	function checkFuncDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, fd ast.FuncDecl, ref ast.DeclRef)
 		if not isPublic(fd.visibility) or ast.isReservedName(fd.name) then return
-		match ast.declFunc(p, ms: ms, ref: ref) 'fn'
-			some(fid) then self.checkFunc(p, ms: ms, module: module, owner: Option.none, name: fd.name, node: fd.id, fid: fid)
-			none then return
-		end 'fn'
+		let fid = try ast.declFunc(p, ms: ms, ref: ref) otherwise return
+		self.checkFunc(p, ms: ms, module: module, owner: ast.ReservationOwner.topLevel, name: fd.name, node: fd.id, fid: fid)
 	end 'checkFuncDecl'
 
 	function checkNominalDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, name String, visibility String, node ast.NodeID, methods ast.FuncDeclList, ref ast.DeclRef, checkPayloads bool)
 		if not isPublic(visibility) or ast.isReservedName(name) then return
-		match ast.declType(p, ms: ms, ref: ref) 'typed'
-			some(tid) then self.checkTypeMembers(p, ms: ms, module: module, owner: name, node: node, tid: tid, checkPayloads: checkPayloads)
-			none then break
+		if let tid = try ast.declType(p, ms: ms, ref: ref) 'typed'
+			self.checkTypeMembers(p, ms: ms, module: module, owner: name, node: node, tid: tid, checkPayloads: checkPayloads)
 		end 'typed'
 		self.checkMethods(p, ms: ms, module: module, owner: name, methods: methods)
 	end 'checkNominalDecl'
@@ -729,37 +720,33 @@ type ReservedLeakWalk
 			for c in entry.cases 'cases'
 				if ast.isReservedName(c.name) then continue 'cases'
 				for pf in c.payload 'payload'
-					self.checkType(p, ms: ms, module: module, owner: Option.some(owner.clone()), name: c.name, place: "case payload `{pf.name}`", node: node, t: pf.ty)
+					self.checkType(p, ms: ms, module: module, owner: ast.ReservationOwner.memberOf(owner.clone()), name: c.name, place: "case payload `{pf.name}`", node: node, t: pf.ty)
 				end 'payload'
 			end 'cases'
 		end 'payloads' else 'fields'
 			for field in entry.fields 'eachField'
 				if field.level != ast.Visibility.everyone or ast.isReservedName(field.name) then continue 'eachField'
-				self.checkType(p, ms: ms, module: module, owner: Option.some(owner.clone()), name: field.name, place: "field type", node: node, t: field.ty)
+				self.checkType(p, ms: ms, module: module, owner: ast.ReservationOwner.memberOf(owner.clone()), name: field.name, place: "field type", node: node, t: field.ty)
 			end 'eachField'
 		end 'fields'
 	end 'checkTypeMembers'
 
 	function checkInterfaceDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, ifd ast.InterfaceDecl, ref ast.DeclRef)
 		if not isPublic(ifd.visibility) or ast.isReservedName(ifd.name) then return
-		match ast.declType(p, ms: ms, ref: ref) 'typed'
-			some(tid) then self.checkSigs(p, ms: ms, module: module, owner: ifd.name, node: ifd.id, tid: tid)
-			none then return
-		end 'typed'
+		let tid = try ast.declType(p, ms: ms, ref: ref) otherwise return
+		self.checkSigs(p, ms: ms, module: module, owner: ifd.name, node: ifd.id, tid: tid)
 	end 'checkInterfaceDecl'
 
 	function checkSigs(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner String, node ast.NodeID, tid ast.TypeID)
 		for sig in ast.typeEntry(ms.types, reads: p.types, t: tid).sigs 'eachSig'
 			if ast.isReservedName(sig.name) then continue 'eachSig'
-			self.checkFunc(p, ms: ms, module: module, owner: Option.some(owner.clone()), name: sig.name, node: node, fid: sig.func)
+			self.checkFunc(p, ms: ms, module: module, owner: ast.ReservationOwner.memberOf(owner.clone()), name: sig.name, node: node, fid: sig.func)
 		end 'eachSig'
 	end 'checkSigs'
 
 	function checkExtensionDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, xd ast.ExtensionDecl)
-		match consumes extendedOwner(p, module: module, xd: xd) 'owner'
-			some(owner) then self.checkExtensionOwner(p, ms: ms, module: module, owner: owner, methods: xd.methods)
-			none then return
-		end 'owner'
+		let owner = try extendedOwner(p, module: module, xd: xd) otherwise return
+		self.checkExtensionOwner(p, ms: ms, module: module, owner: owner, methods: xd.methods)
 	end 'checkExtensionDecl'
 
 	function checkExtensionOwner(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, owner String, methods ast.FuncDeclList)
@@ -768,17 +755,15 @@ type ReservedLeakWalk
 
 	function checkAliasDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, ad ast.AliasDecl, ref ast.DeclRef)
 		if ast.isNestedAlias(ad.name) or not isPublic(ad.visibility) or ast.isReservedName(ad.name) then return
-		match ast.declType(p, ms: ms, ref: ref) 'typed'
-			some(tid) then self.checkType(p, ms: ms, module: module, owner: Option.none, name: ad.name, place: "typealias target", node: ad.id, t: tid)
-			none then return
-		end 'typed'
+		let tid = try ast.declType(p, ms: ms, ref: ref) otherwise return
+		self.checkType(p, ms: ms, module: module, owner: ast.ReservationOwner.topLevel, name: ad.name, place: "typealias target", node: ad.id, t: tid)
 	end 'checkAliasDecl'
 
 	function checkConstDecl(mutates self, p ast.Project, ms ast.ModuleState, module ast.Module, cd ast.ConstDecl, ref ast.DeclRef)
 		if not isPublic(cd.visibility) then return
-		let owner = ast.nestedAliasOwner(cd.name)
+		let owner = try ast.ReservationOwner.memberOf(ast.nestedAliasOwner(cd.name)) otherwise ast.ReservationOwner.topLevel
 		let name = ast.nestedAliasMember(cd.name)
-		if ast.namesReserved(owner.clone(), name: name) then return
+		if ast.namesReserved(owner, name: name) then return
 		let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return
 		self.checkType(p, ms: ms, module: module, owner: owner, name: name, place: "constant type", node: cd.id, t: value.ty)
 	end 'checkConstDecl'
@@ -786,8 +771,8 @@ end 'ReservedLeakWalk'
 
 function reservedSignatureLeaks(options Options) returns StringArray
 	let library = match options.home.library 'library'
-		some(dir) gives dir.clone()
-		none gives panic("driver: the public surface of the library is asked of a compiler that has no library")
+		located(dir) gives dir.clone()
+		absent gives panic("driver: the public surface of the library is asked of a compiler that has no library")
 	end 'library'
 	var walk = ReservedLeakWalk.new(project.parentDir(library))
 	for target in ast.knownTargets() 'targets'

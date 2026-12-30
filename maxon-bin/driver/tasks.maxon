@@ -57,11 +57,11 @@ type Keeping
 	var first as KeptByLater
 
 	static function of(consumes checks KeptChecks) returns Keeping
-		return Keeping{checks: checks, first: Option.none}
+		return Keeping{checks: checks, first: KeptByLater.unheld}
 	end 'of'
 
 	static function after(consumes first frozen with CheckedState) returns Keeping
-		return Keeping{checks: KeptChecks.none(), first: Option.some(first)}
+		return Keeping{checks: KeptChecks.none(), first: KeptByLater.retained(first)}
 	end 'after'
 
 	static function none() returns Keeping
@@ -85,8 +85,10 @@ type KeptParse
 	end 'of'
 end 'KeptParse'
 
-// HeldParse is the parse of one module, or none where no compile kept one.
-typealias HeldParse = Option with frozen with KeptParse
+union HeldParse
+	parsed(parse frozen with KeptParse)
+	unparsed
+end 'HeldParse'
 
 // Compile is what every task of one compile reads and none writes: how far it goes and how, the modules it compiles
 // (compiled), and what it reads of the work that ran before it (base, ready). As a fence it passes the modules of the program whose
@@ -234,7 +236,7 @@ type ModuleWork
 	// order found under it, which its emit links in place of the unit it would make.
 	var digests as ModuleDigests
 	var entryName as CacheName
-	var found as Option with CachedEntry
+	var found as FoundEntry
 	// functions is the module's function table, which its inline makes or the entry holds; firstName and looked are the first key
 	// of its unit and what it looked at of other modules, which its emit keeps under that key (writeLooked), entered the generic bodies
 	// among it, which its stages up to its lower read; and pins are what the
@@ -310,7 +312,7 @@ type ModuleWork
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
 		let display = home.display()
-		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(Option.none as TakenFacts), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.none, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.none, checkedName: CacheName.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.none, inactive: freeze(check.TopRefList.create(0)), settling: Option.none, remade: false, remadeReason: "", cutsShort: false}
+		return ModuleWork{home: home, display: display, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkStarted: false, checkEnded: false, lowered: ir.IrFunctionList.create(0), interpreted: freeze(ir.IrFunctionList.create(0)), copies: ir.IrFunctionList.create(0), inlineSource: freeze(ir.IrFunctionList.create(0)), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), runtimeFacts: freeze(TakenFacts.untaken), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), entryName: CacheName.none(), found: FoundEntry.miss, functions: freeze(FunctionTable.none()), firstName: CacheName.none(), looked: LookedFunctions.none(), entered: ast.EnteredBodies.none(), pins: Pins.none(), speculated: false, predicted: table.Digest.none(), unconfirmed: false, declaresSound: false, entryFailed: false, checkedParts: TakenParts.untaken, checkedName: CacheName.none(), checkedFound: FoundChecked.miss, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), draft: ast.SurfaceDraft.none(), lines: 0, parse: HeldParse.unparsed, inactive: freeze(check.TopRefList.create(0)), settling: HeldSettling.undecided, remade: false, remadeReason: "", cutsShort: false}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -323,8 +325,8 @@ type ModuleWork
 		checkState.checker.errorSites = exchange(earlySites, value: ast.U32List.create(0))
 		reach = held.inputs.reach
 		entryName = held.entryName
-		found = exchange(held.found, value: FoundEntry.none)
-		if found.isSome() 'found'
+		found = exchange(held.found, value: FoundEntry.miss)
+		if found.isHit() 'found'
 			digests.summary = foundSummary(found)
 			digests.unit = entryName.key.clone()
 			functions = freeze(exchange(held.functions, value: FunctionTable.none()))
@@ -335,10 +337,10 @@ type ModuleWork
 		predicted = held.facts.clone()
 		if speculated then digests.summary = held.summary.clone()
 		checkedName = held.checkedName
-		checkedFound = exchange(held.checked, value: FoundChecked.none)
+		checkedFound = exchange(held.checked, value: FoundChecked.miss)
 		order = exchange(held.inputs.order, value: OrderInputs.none())
 		checkState.checker.tables = held.inputs.tables
-		settling = exchange(held.settling, value: HeldSettling.none)
+		settling = exchange(held.settling, value: HeldSettling.undecided)
 	end 'startCheck'
 
 	// endCheck ends the module's check, whose last stage ran with p, and gives its typing; a compile of tests keeps the
@@ -434,7 +436,7 @@ type CheckStart
 	var reads as ast.SlotList
 	var inputs as CheckInputs
 	var entryName as CacheName
-	var found as Option with CachedEntry
+	var found as FoundEntry
 	var speculated as bool
 	var summary as table.Digest
 	var facts as table.Digest
@@ -442,11 +444,11 @@ type CheckStart
 	var pins as Pins
 	var checkedName as CacheName
 	var checked as FoundChecked
-	// settling is what the order of a later target's check decided of the module besides (settleLater), and none in any other compile.
+	// settling is what the order of a later target's check decided of the module besides (settleLater), `undecided` in any other compile.
 	var settling as HeldSettling
 
 	static function make(consumes reads ast.SlotList, consumes inputs CheckInputs) returns CheckStart
-		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.none, speculated: false, summary: table.Digest.none(), facts: table.Digest.none(), functions: FunctionTable.none(), pins: Pins.none(), checkedName: CacheName.none(), checked: FoundChecked.none, settling: Option.none}
+		return CheckStart{reads: reads, inputs: inputs, entryName: CacheName.none(), found: FoundEntry.miss, speculated: false, summary: table.Digest.none(), facts: table.Digest.none(), functions: FunctionTable.none(), pins: Pins.none(), checkedName: CacheName.none(), checked: FoundChecked.miss, settling: HeldSettling.undecided}
 	end 'make'
 
 	// none is the start of no check, which a start taken out of a list leaves in its place.
@@ -459,30 +461,30 @@ end 'CheckStart'
 function plannedStart(consumes reads ast.SlotList, consumes inputs CheckInputs, mutates plan CachePlan) returns CheckStart
 	var start = CheckStart.make(reads, inputs: inputs)
 	start.entryName = plan.entryName.clone()
-	start.found = exchange(plan.found, value: FoundEntry.none)
+	start.found = exchange(plan.found, value: FoundEntry.miss)
 	start.speculated = plan.speculated
 	start.summary = plan.summary.clone()
 	start.facts = plan.facts.clone()
 	start.functions = exchange(plan.functions, value: FunctionTable.none())
 	start.pins = exchange(plan.pins, value: Pins.none())
 	start.checkedName = plan.checkedName.clone()
-	start.checked = exchange(plan.checked, value: FoundChecked.none)
+	start.checked = exchange(plan.checked, value: FoundChecked.miss)
 	return start
 end 'plannedStart'
 
 // foundSummary is the summary that the entry the order found holds.
-function foundSummary(found Option with CachedEntry) returns table.Digest
+function foundSummary(found FoundEntry) returns table.Digest
 	return match found 'f'
-		some(entry) gives entry.summary.clone()
-		none panic("driver: the summary of an entry that was not found")
+		hit(entry) gives entry.summary.clone()
+		miss panic("driver: the summary of an entry that was not found")
 	end 'f'
 end 'foundSummary'
 
 // foundFunctions is the function table that it holds.
-function foundFunctions(found Option with CachedEntry) returns FunctionTable
+function foundFunctions(found FoundEntry) returns FunctionTable
 	return match found 'f'
-		some(entry) gives FunctionTable.of(entry.textOf(entry.functions))
-		none panic("driver: the function table of an entry that was not found")
+		hit(entry) gives FunctionTable.of(entry.textOf(entry.functions))
+		miss panic("driver: the function table of an entry that was not found")
 	end 'f'
 end 'foundFunctions'
 
@@ -804,6 +806,11 @@ type Outcome
 	end 'refusedEarlier'
 end 'Outcome'
 
+union StagePlant
+	planted(asked toolchild.WorkPlant)
+	clean
+end 'StagePlant'
+
 // TaskTiming is what a task times: its wall time and the allocations made while it ran, where the compile reads the clock around each
 // task (walled), when it started and how long it ran, and what --timings reports besides: the phases of a lower and of an emit, the calls an inline replaced,
 // the range analysis of a verify, and whether a keep task wrote its module's checked state. Where --trace is on (traced), the
@@ -833,13 +840,13 @@ type TaskTiming
 	var shares as table.Shares
 	// marks is whether the task's stage is recorded (table.Mark), and plant where a test has the compiler die.
 	var marks as bool
-	var plant as Option with toolchild.WorkPlant
+	var plant as StagePlant
 
 	static function of(options Options) returns TaskTiming
 		let walled = options.timesTasks()
 		let traced = options.trace != ""
 		let marks = options.records()
-		let plant = plantOf(options)
+		let plant = try StagePlant.planted(try plantOf(options)) otherwise StagePlant.clean
 		if options.measuresCompile() 'on'
 			return TaskTiming{walled: walled, traced: traced, started: 0, nanos: 0, allocatedAt: 0, allocations: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0, kept: false, parsed: false, declarationsEntered: 0, bodiesChecked: 0, shares: table.Shares.make(options.sharing()), marks: marks, plant: plant}
 		end 'on'
@@ -849,14 +856,21 @@ type TaskTiming
 	// names is whether the door of a stage says what the task is of, for its mark or for a planted death: where neither asks,
 	// a caller makes no name.
 	function names() returns bool
-		return marks or plant.isSome()
+		if marks then return true
+		return match plant 'plant'
+			planted(_) gives true
+			clean gives false
+		end 'plant'
 	end 'names'
 
 	// begins is the door of a stage, which the task of number task runs of module, or of what subject names. The mark is
 	// written before the clock is read, where the task's wall time is timed.
 	function begins(mutates self, task Count, stage Stage, module String, subject String)
 		if marks then table.Mark.stageBegan(task, doing: doingOf(stage), module: module.clone(), subject: subject.clone()).write()
-		if plant.isSome() then diesAtStage(plant.clone().unwrap(), stage: stage, module: module, subject: subject)
+		match plant 'plant'
+			planted(asked) then diesAtStage(asked, stage: stage, module: module, subject: subject)
+			clean then break
+		end 'plant'
 		if walled 'timed'
 			started = Clock.nowNanos() as Count
 			allocatedAt = HeapStats.allocationsMade() as Count
@@ -883,7 +897,7 @@ function initialStationed(c Compile, from Stage) returns Placed
 	for m in 0 upto c.compiled.moduleCount() 'modules'
 		if not c.compiled.compiles(m) 'uncompiled'
 			stationed.push(false)
-		end 'uncompiled' else if deferred and c.laterOf(m) and not c.heads.reachedAlways().holds(m) 'deferred'
+		end 'uncompiled' else if deferred and c.laterOf(m) and not (try (c.heads.reachedAlways() == m) otherwise false) 'deferred'
 			stationed.push(false)
 		end 'deferred' else 'active'
 			stationed.push(true)
@@ -901,13 +915,13 @@ function unstationedProduct(mutates p ast.Project, id diag.ModuleID, segments Co
 end 'unstationedProduct'
 
 // startedKnown is what each module of works holds when the compile begins, which a task that waits on nothing knows.
-function startedKnown(c Compile, mutates p ast.Project, works Array with Option with ModuleWork) returns Known
+function startedKnown(c Compile, mutates p ast.Project, works Array with WorkSlot) returns Known
 	var products = KnownProducts.create(0)
 	products.reserve(works.count())
 	for slot in 0 upto works.count() 'modules'
 		match works.get(slot) 'held'
-			some(w) then products.push(w.product(c.begun))
-			none then products.push(unstationedProduct(p, id: c.compiled.idAt(slot), segments: c.begun))
+			stationed(w) then products.push(w.product(c.begun))
+			unstationed then products.push(unstationedProduct(p, id: c.compiled.idAt(slot), segments: c.begun))
 		end 'held'
 	end 'modules'
 	var stamps = KnownStamps.start()
@@ -922,8 +936,9 @@ end 'startedKnown'
 // Its reads are held to the rule of stage, whose task it is (readRule).
 function taskView(c Compile, known Known, reader String, held Count, stage Stage) returns ast.Project
 	var view = ast.viewFrom(c.baseFor(stage), models: known.trie(), held: held, reader: reader.clone(), rule: readRule(c.options, stage: stage), names: share(known.names))
-	let planted = stageWork(c.options, stage: stage)
-	if planted.isSome() then view.work = planted.clone().unwrap()
+	if let planted = try stageWork(c.options, stage: stage) 'planted'
+		view.work = planted.clone()
+	end 'planted'
 	return view
 end 'taskView'
 
@@ -978,9 +993,9 @@ function testsOf(known Known) returns ast.FuncIDList
 end 'testsOf'
 
 // moduleTask runs the task of stage of module m on the module's work, which knows known of the other modules, and gives the
-// product of the module's stages up to it, which the tasks that wait on it read, or none where the task left the product known
+// product of the module's stages up to it, which the tasks that wait on it read, or throws Miss when the task left the product known
 // holds of the module. memory holds the files that the parse reads from memory rather than disk.
-function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, known Known, failedBefore bool, memory project.SourceFiles, mutates timing TaskTiming, mutates errs diag.ErrorList) returns Option with frozen with Product
+function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, known Known, failedBefore bool, memory project.SourceFiles, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product throws Miss
 	// The basis is taken before the bodies replace the resolve's tree, which it holds.
 	if stage == Stage.bodies and (work.reach == Reach.restored or keepsChecked(c, work: work)) 'basis'
 		var held = ast.HeldPlaces.of(work.home)
@@ -992,53 +1007,66 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 	if stage == Stage.bodies and (work.reach == Reach.loaded or work.reach == Reach.restored) then takeRuntimeFacts(work)
 	if not runs(work.reach, stage: stage) 'beyond'
 		if work.reach == Reach.taken then appendErrors(errs, found: foundBefore(c, m: m, stage: stage))
-		if work.reach == Reach.loaded and stage == Stage.bodies then return Option.some(endLoadedCheck(c, work: work, known: known))
-		if work.reach == Reach.restored then return Option.some(restoredTask(c, work: work, stage: stage))
-		return Option.none
+		if work.reach == Reach.loaded and stage == Stage.bodies then return endLoadedCheck(c, work: work, known: known)
+		if work.reach == Reach.restored then return restoredTask(c, work: work, stage: stage)
+		throw Miss.notFound
 	end 'beyond'
 	let reader = "the {stage} of module {m} ({work.display})"
 	let mark = errs.count()
-	let product = match stage 's'
+	let product = try runModuleStage(c, work: work, stage: stage, m: m, known: known, failedBefore: failedBefore, memory: memory, timing: timing, errs: errs, reader: reader) otherwise 'unchanged'
+		verifyEntryErrors(work, errs: errs, mark: mark)
+		throw Miss.notFound
+	end 'unchanged'
+	verifyEntryErrors(work, errs: errs, mark: mark)
+	if stage == Stage.lower and c.keeping.first.isRetained() then return settledLower(c, work: work, m: m, known: known, lowered: product)
+	if stage == Stage.lower and c.taker.rechecks() then adoptShapes(c, work: work, known: known, reader: reader)
+	return product
+end 'moduleTask'
+
+function verifyEntryErrors(work ModuleWork, errs diag.ErrorList, mark Count)
+	try holdErrorsToEntry(work, errs: errs, mark: mark) otherwise (fault) 'erred'
+		panic("driver: {fault.text()}")
+	end 'erred'
+end 'verifyEntryErrors'
+
+function runModuleStage(c Compile, mutates work ModuleWork, stage Stage, m Count, known Known, failedBefore bool, memory project.SourceFiles, mutates timing TaskTiming, mutates errs diag.ErrorList, reader String) returns frozen with Product throws Miss
+	match stage 's'
 		scan panic("driver: scan is a stage of the project")
-		parse gives Option.some(parseTask(c, work: work, known: known, reader: reader, memory: memory, timing: timing, errs: errs))
+		parse then return parseTask(c, work: work, known: known, reader: reader, memory: memory, timing: timing, errs: errs)
 		reach panic("driver: reach is a stage of the project")
 		parsed panic("driver: parsed is a stage of the project")
-		resolve gives Option.some(resolveTask(c, work: work, known: known, reader: reader, errs: errs))
+		resolve then return resolveTask(c, work: work, known: known, reader: reader, errs: errs)
 		resolveSet panic("driver: resolveSet is a stage of the project")
 		order panic("driver: order is a stage of the project")
-		settle gives settleTask(c, work: work, m: m, known: known, reader: reader)
+		settle then return try settleTask(c, work: work, m: m, known: known, reader: reader)
 		aliases or
 		declare or
 		constantOrder or
 		constants or
 		bodies or
-		verify gives Option.some(checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, reader: reader, timing: timing, errs: errs))
+		verify then return checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, reader: reader, timing: timing, errs: errs)
 		entry panic("driver: entry is a stage of the project")
 		endCheck panic("driver: endCheck is a stage of the project")
-		lower gives Option.some(lowerModule(c, work: work, known: known, reader: reader, failedBefore: failedBefore, timing: timing, errs: errs))
-		inline gives Option.some(inlineTask(c, work: work, m: m, known: known, reader: reader, timing: timing))
+		lower then return lowerModule(c, work: work, known: known, reader: reader, failedBefore: failedBefore, timing: timing, errs: errs)
+		inline then return inlineTask(c, work: work, m: m, known: known, reader: reader, timing: timing)
 		program panic("driver: program is a stage of the project")
-		emit gives emitModule(c, work: work, known: known, reader: reader, timing: timing, errs: errs)
+		emit then return try emitModule(c, work: work, known: known, reader: reader, timing: timing, errs: errs)
 		link panic("driver: link is a stage of the project")
-		keep gives keepTask(c, work: work, known: known, timing: timing)
+		keep then keepTask(c, work: work, known: known, timing: timing)
 		kept panic("driver: kept is a stage of the project")
 	end 's'
-	try holdErrorsToEntry(work, errs: errs, mark: mark) otherwise (fault) 'erred'
-		panic("driver: {fault.text()}")
-	end 'erred'
-	if stage == Stage.lower and c.keeping.first.isSome() then return Option.some(settledLower(c, work: work, m: m, known: known, lowered: product.unwrap()))
-	if stage == Stage.lower and c.taker.rechecks() then adoptShapes(c, work: work, known: known, reader: reader)
-	return product
-end 'moduleTask'
+	throw Miss.notFound
+end 'runModuleStage'
 
 // takeRuntimeFacts gives the module of work the facts that the entry found for it holds, or marks the entry failed where its
 // contents are not those it was written with.
 function takeRuntimeFacts(mutates work ModuleWork)
 	verifyFound(work)
-	match consumes loadedRuntimeFacts(work) 'loaded'
-		some(facts) then work.runtimeFacts = freeze(Option.some(facts))
-		none then work.entryFailed = true
-	end 'loaded'
+	if let facts = try loadedRuntimeFacts(work) 'loaded'
+		work.runtimeFacts = freeze(TakenFacts.taken(facts))
+	end 'loaded' else 'none'
+		work.entryFailed = true
+	end 'none'
 end 'takeRuntimeFacts'
 
 // adoptShapes has the module's home hold every type that it and its facts name (ast.ModuleHome.adoptShapes), once the last stage of a
@@ -1062,24 +1090,25 @@ end 'noteEarlySites'
 
 // takenParse is the parse that the first target's check made of module m, where it read nothing of the target that this compile's
 // answers otherwise.
-function takenParse(c Compile, m Count) returns HeldParse
+function takenParse(c Compile, m Count) returns frozen with KeptParse throws Miss
 	let parse = match c.keeping.first 'first'
-		some(first) gives heldParseOf(first, m: m)
-		none gives HeldParse.none
+		retained(first) gives try first.productOf(m).parse.clone()
+		unheld throws Miss.notFound
 	end 'first'
-	return match parse 'parse'
-		some(kept) gives Option.none if kept.home.readsOfTarget().answeredOtherwiseBy(c.options.target) else Option.some(share(kept))
-		none gives Option.none
+	let kept = match consumes parse 'parse'
+		parsed(value) gives value
+		unparsed throws Miss.notFound
 	end 'parse'
+	if kept.home.readsOfTarget().answeredOtherwiseBy(c.options.target) then throw Miss.notFound
+	return kept
 end 'takenParse'
 
 // parseTask parses the module into the module the task is lent, which it gives the module's home when it ends, or takes the parse of
 // an earlier compile (takenParse). Every library module that has a parse task was already selected by reach.
 function parseTask(c Compile, mutates work ModuleWork, known Known, reader String, memory project.SourceFiles, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
 	let m = ast.modIndex(work.home.module)
-	match takenParse(c, m: m) 'taken'
-		some(kept) then return takeTimedParse(c, work: work, kept: kept, timing: timing, errs: errs)
-		none then break
+	if let kept = try takenParse(c, m: m) 'taken'
+		return takeTimedParse(c, work: work, kept: kept, timing: timing, errs: errs)
 	end 'taken'
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.parse, lent: ast.Lent.source, known: known, reader: reader, view: view)
@@ -1133,7 +1162,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	ast.returnHome(work.home, ms: ms)
 	work.home.setParsedFor(c.options.target)
 	if not c.taker.compares() then return work.product(segmentsUpTo(Stage.parse))
-	work.parse = Option.some(freeze(KeptParse.of(work, errs: errs)))
+	work.parse = HeldParse.parsed(freeze(KeptParse.of(work, errs: errs)))
 	return work.product(segmentsUpTo(Stage.parse))
 end 'parseTask'
 
@@ -1154,7 +1183,7 @@ function takeParse(c Compile, mutates work ModuleWork, kept frozen with KeptPars
 	work.draft = kept.draft.clone()
 	work.claims = kept.claims.clone()
 	work.lines = kept.lines
-	work.parse = Option.some(share(kept))
+	work.parse = HeldParse.parsed(share(kept))
 	appendErrors(errs, found: kept.errors)
 	noteEarlySites(work, errs: errs)
 	return work.product(segmentsUpTo(Stage.parse))
@@ -1177,11 +1206,7 @@ type ColdScanItem
 end 'ColdScanItem'
 
 function scanColdItem(mutates item ColdScanItem, heads project.LibraryHeads, memory project.SourceFiles)
-	var scanned as LibraryModuleScan
-	match consumes scanLibraryModule(item.module, heads: heads, memory: memory) 'scan'
-		some(read) then scanned = read
-		none then return
-	end 'scan'
+	var scanned = try scanLibraryModule(item.module, heads: heads, memory: memory) otherwise return
 	item.texts = exchange(scanned.scan.texts, value: project.SourceFileList.create(0))
 	item.named = scanned.scan.namedModules(heads)
 	item.qualifiers = scanned.scan.qualifierNames()
@@ -1221,7 +1246,7 @@ function scanProjectTask(c Compile, memory frozen with project.SourceFiles, muta
 				item.wordsHash = wordsDigest(item.words)
 				item.namesRead = true
 			end 'found'
-			known.put(slot, given: Option.some(scannedProduct(known.at(slot), scan: item)), stamps: stamps)
+			known.put(slot, product: scannedProduct(known.at(slot), scan: item), stamps: stamps)
 		end 'modules'
 		return
 	end 'indexed'
@@ -1248,7 +1273,7 @@ function commitColdScans(c Compile, mutates items Array with ColdScanItem, mutat
 		var scan = item
 		let slot = c.compiled.slotOf(scan.module.place)
 		try scannedTexts.set(slot, value: exchange(scan.texts, value: project.SourceFileList.create(0))) otherwise panic("scannedTexts: index out of range")
-		known.put(slot, given: Option.some(scannedProduct(known.at(slot), scan: scan)), stamps: stamps)
+		known.put(slot, product: scannedProduct(known.at(slot), scan: scan), stamps: stamps)
 	end 'commit'
 end 'commitColdScans'
 
@@ -1256,9 +1281,8 @@ end 'commitColdScans'
 // which already parsed alongside the program), including kept library modules whose parse errors replay.
 function newlyReachedLibraryOrder(c Compile, known Known) returns check.ModuleOrder
 	var reached = reachedLibrary(c, known: known)
-	match c.heads.reachedAlways() 'core'
-		some(core) then try reached.set(core, value: false) otherwise panic("driver: the core is no module of the compile")
-		none then break
+	if let core = try c.heads.reachedAlways() 'core'
+		try reached.set(core, value: false) otherwise panic("driver: the core is no module of the compile")
 	end 'core'
 	return laterOrder(c, among: reached)
 end 'newlyReachedLibraryOrder'
@@ -1321,9 +1345,8 @@ function reachedLibrary(c Compile, known Known) returns Placed
 	if c.options.holdsWholeLibrary then return Placed.filled(c.compiled.moduleCount(), value: true)
 	let written = scannedWords(c, known: known, ofLibrary: false)
 	var reached = Placed.filled(c.compiled.moduleCount(), value: false)
-	match c.heads.reachedAlways() 'core'
-		some(core) then try reached.set(core, value: true) otherwise panic("driver: the core is no module of the compile")
-		none then break
+	if let core = try c.heads.reachedAlways() 'core'
+		try reached.set(core, value: true) otherwise panic("driver: the core is no module of the compile")
 	end 'core'
 	_ = reachNew(reached, modules: c.heads.modulesAt(c.options.reachesAlso))
 	_ = reachNew(reached, modules: readByKeptCheck(c))
@@ -1369,8 +1392,11 @@ end 'reachedOfReady'
 // it: left unread, a module would stand with no text against the text it had (renamedIn).
 function readByKeptCheck(c Compile) returns project.CountList
 	var read = project.CountList.create(0)
-	if not c.keeping.checks.from.isSome() then return read
-	let before = c.keeping.checks.from.clone().unwrap()
+	var before as frozen with ast.Project
+	match c.keeping.checks.from 'project'
+		loaded(previous) then before = share(previous)
+		unloaded then return read
+	end 'project'
 	for slot in 0 upto c.compiled.count() 'compiled'
 		let m = c.compiled.moduleAt(slot)
 		if c.laterOf(m) and before.moduleAt(m).tree.text.byteLength() > 0 then read.push(m)
@@ -1424,9 +1450,8 @@ function addWordSlots(mutates byWord WordSlots, statics ast.StringList, m Count)
 	for word in statics 'words'
 		let name = project.nameOfWord(word)
 		var modules = project.CountList.create(0)
-		match consumes byWord.remove(name) 'seen'
-			some(earlier) then modules = earlier
-			none then break
+		if let earlier = try byWord.remove(name) 'seen'
+			modules = earlier
 		end 'seen'
 		modules.push(m)
 		byWord.insert(name, value: modules)
@@ -1529,15 +1554,17 @@ function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns
 	lendCheck(c, work: work, stage: Stage.bodies, lent: ast.Lent.tables, known: known, reader: "the end of the check of module {module}", view: view)
 	_ = work.endCheck(view, keepsTests: c.options.runsTests)
 	verifyFound(work)
-	match consumes loadedReads(work) 'reads'
-		some(reads) then work.home.noteTargetReads(reads)
-		none then work.entryFailed = true
-	end 'reads'
+	if let reads = try loadedReads(work) 'reads'
+		work.home.noteTargetReads(reads)
+	end 'reads' else 'none'
+		work.entryFailed = true
+	end 'none'
 	if c.options.checksTier(diag.CodeTier.lint) 'facts'
-		match consumes loadedFacts(work) 'loaded'
-			some(facts) then work.holdFacts(facts)
-			none then work.entryFailed = true
-		end 'loaded'
+		if let facts = try loadedFacts(work) 'loaded'
+			work.holdFacts(facts)
+		end 'loaded' else 'none'
+			work.entryFailed = true
+		end 'none'
 	end 'facts'
 	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
 	return giveTask(work, ms: ended, stage: Stage.bodies)
@@ -1671,8 +1698,10 @@ end 'resolvedLibrarySet'
 // reachResolved is reachLater of each module that the resolve of module m found it to name: that of c, in p, or, of a module that a check
 // of the store keeps, which a resolve sees nothing of past its parse (baseCuts), that of the check that kept it.
 function reachResolved(c Compile, p ast.Project, m Count, mutates reached Placed, mutates pending TaskIDs)
-	let from = c.keeping.checks.from.clone()
-	let named = share(from.unwrap()).resolutionAt(m).deps.clone() if from.isSome() and not c.compiled.compiles(m) else p.resolutionAt(m).deps.clone()
+	let named = match c.keeping.checks.from 'project'
+		loaded(previous) gives previous.resolutionAt(m).deps.clone() if not c.compiled.compiles(m) else p.resolutionAt(m).deps.clone()
+		unloaded gives p.resolutionAt(m).deps.clone()
+	end 'project'
 	for dep in named 'deps'
 		reachLater(c, d: ast.modIndex(dep.module), reached: reached, pending: pending)
 	end 'deps'
@@ -1700,7 +1729,7 @@ function giveTask(mutates work ModuleWork, consumes ms ast.ModuleState, stage St
 		work.entered.addAll(ms.entered)
 	end 'keyed' else 'after'
 		for body in ms.entered.list 'entered'
-			if not work.entered.placeOf(body).isSome() then panic("driver: the {stage} of module {work.home.display()} enters a generic body of module {body.module} that no stage up to its lower entered, so the module's key leaves it out")
+			if not work.entered.contains(body) then panic("driver: the {stage} of module {work.home.display()} enters a generic body of module {body.module} that no stage up to its lower entered, so the module's key leaves it out")
 		end 'entered'
 	end 'after'
 	ast.returnHome(work.home, ms: ms)
@@ -1883,7 +1912,10 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 		// After the expansion, which copies a callee's closures into an instance: each body in one needs its digest.
 		if makesCode(c.goal) then ir.noteLowered(view, ms: ms, fns: lowered)
 		// Before the interpreter's copy is kept and the optimizer runs, so that both meet the plant.
-		if c.options.plant.isSome() then plantIn(view, ms: ms, fns: lowered, entry: c.options.entry.name, plant: c.options.plant.clone().unwrap())
+		match c.options.plant 'plant'
+			planted(plant) then plantIn(view, ms: ms, fns: lowered, entry: c.options.entry.name, plant: plant.clone())
+			clean then break
+		end 'plant'
 	end 'expanded'
 	work.copies = copies
 	if keepsInterpreted(c) 'interpreted'
@@ -1915,13 +1947,13 @@ end 'keepsInterpreted'
 function timedOptimizer(c Compile, mutates timing TaskTiming) returns opt.Optimizer
 	var optimizer = opt.Optimizer.new(c.options.verifyIr, arch: c.options.target.arch)
 	optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
-	optimizer.shares = exchange(timing.shares, value: table.Shares.make(Option.none))
+	optimizer.shares = exchange(timing.shares, value: table.Shares.make(table.ForcedSharing.asWorthwhile))
 	return optimizer
 end 'timedOptimizer'
 
 function giveTiming(mutates optimizer opt.Optimizer, mutates timing TaskTiming)
 	timing.lower = exchange(optimizer.clock, value: table.PhaseClock.off())
-	timing.shares = exchange(optimizer.shares, value: table.Shares.make(Option.none))
+	timing.shares = exchange(optimizer.shares, value: table.Shares.make(table.ForcedSharing.asWorthwhile))
 end 'giveTiming'
 
 // dropUsesOnly leaves out of functions, of the module that ms holds, those declared where the module is read only for its uses
@@ -1958,10 +1990,10 @@ function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, re
 	end 'sanitized' else 'plain'
 		work.code = share(work.inlineSource)
 	end 'plain'
-	if view.moduleAt(m).tier.isRuntimeSource() then work.runtimeFacts = freeze(Option.some(runtimeModuleFacts(view, ms: ms, m: m, code: share(work.code), system: c.options.target.system)))
+	if view.moduleAt(m).tier.isRuntimeSource() then work.runtimeFacts = freeze(TakenFacts.taken(runtimeModuleFacts(view, ms: ms, m: m, code: share(work.code), system: c.options.target.system)))
 	giveTiming(optimizer, timing: timing)
 	let product = giveTask(work, ms: ms, stage: Stage.inline)
-	if keepsChecked(c, work: work) then work.checkedParts = TakenParts.some(CheckedParts.of(work, reads: view.types))
+	if keepsChecked(c, work: work) then work.checkedParts = TakenParts.taken(CheckedParts.of(work, reads: view.types))
 	return product
 end 'inlineTask'
 
@@ -1974,14 +2006,15 @@ function keyModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.Mod
 	let looked = ModuleLooks.of(c, p: p, ms: ms, m: m, known: known, entered: work.entered, looks: looks, functions: fns.count())
 	let summary = summaryOf(c, p: p, m: m, own: work.digests, digests: known)
 	var name = CacheName.none()
-	match consumes unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order) 'first'
-		some(first) then work.firstName = first
-		none then work.firstName = CacheName.none()
-	end 'first'
+	if let first = try unitNameOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: work.digests, digests: known, order: work.order) 'first'
+		work.firstName = first
+	end 'first' else 'none'
+		work.firstName = CacheName.none()
+	end 'none'
 	let confirmed = looked.isWhole and (not work.speculated or (summary.equals(work.digests.summary) and work.pins.holds(functions.made)))
 	if work.speculated or not confirmed then work.unconfirmed = not confirmed
 	if looked.isWhole and not work.firstName.isNone() then name = finalNameOf(work.firstName, looked: looked.foreign)
-	if work.found.isSome() 'found'
+	if work.found.isHit() 'found'
 		if not summary.equals(work.digests.summary) or functions.made.rows != work.functions.rows or not name.key.equals(work.entryName.key) 'differs'
 			if not c.cache.speculates then panic("driver: module {m} ({work.home.display()}) makes another summary, function table or key than the build cache's entry under its key was made with, so its key leaves out something they read")
 			work.unconfirmed = true
@@ -2036,7 +2069,7 @@ function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.
 	var pending = ast.ModuleIndexes.create(0)
 	pending.push(m)
 	ast.closeNamed(p, fence: c, pending: pending, places: places, reached: reached)
-	_ = places.remove(m)
+	try places.remove(m) otherwise ignore
 	var lowered as opt.LoweredLists
 	lowered = Array.create(0)
 	var theirLeaves as opt.LeavesList
@@ -2076,20 +2109,20 @@ end 'preemptibleFunctions'
 // now that every module it names has its summary. A unit made without an error is kept under its key; one made where the
 // compile verifies the cache is held to the entry found. An entry whose contents fail their digest has the compile be done
 // again (entryFailed): the product known holds of the module is given again with that mark, which the link reads (doneAgain).
-function emitModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns Option with frozen with Product
+function emitModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product throws Miss
 	let m = ast.modIndex(work.home.module)
-	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
+	if c.cache.enabled() and work.found.isHit() and not c.cache.verifies 'kept'
 		takeFoundUnit(c, work: work, p: taskView(c, known: known, reader: reader, held: ast.moduleSlot(work.home.module), stage: Stage.emit))
-		if not work.entryFailed then return Option.none
-		return Option.some(work.product(known.at(c.compiled.slotOf(m)).segments()))
+		if not work.entryFailed then throw Miss.notFound
+		return work.product(known.at(c.compiled.slotOf(m)).segments())
 	end 'kept'
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader, view: view)
-	if c.cache.enabled() and not work.found.isSome() 'probe'
+	if c.cache.enabled() and not work.found.isHit() 'probe'
 		if not work.entryName.isNone() then probeEntry(c, work: work, p: view, m: m, known: known)
-		if work.found.isSome() and not c.cache.verifies 'hit'
+		if work.found.isHit() and not c.cache.verifies 'hit'
 			takeFoundUnit(c, work: work, p: view)
-			return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
+			return giveTask(work, ms: ms, stage: Stage.emit)
 		end 'hit'
 	end 'probe'
 	var forms = Relowering.new(work.copies.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module), unchecked: share(work.inlineSource), sanitized: ast.sanitizesModule(view, m: work.home.module))
@@ -2098,7 +2131,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 	backend.closeUnitTypes(view, ms: ms, u: work.unit)
 	if isRuntimeSource(view, m: m) then work.unit.shellAnchors = view.moduleAt(m).anchors.starts.clone()
 	if c.cache.writes and errs.count() == 0 and not work.entryName.isNone() 'keep'
-		if work.found.isSome() 'verify'
+		if work.found.isHit() 'verify'
 			holdToEntry(work.found, unit: work.unit, runtime: runtimeFactsBytes(work.runtimeFacts.clone()), setup: c.cache, p: view, own: work.home.module)
 		end 'verify' else 'write'
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
@@ -2106,17 +2139,18 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 			writeLooked(c.cache, first: work.firstName, looked: work.looked)
 		end 'write'
 	end 'keep'
-	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
+	return giveTask(work, ms: ms, stage: Stage.emit)
 end 'emitModule'
 
 // takeFoundUnit sets the unit of the module of work, of p, to the one the entry found holds, or marks the entry failed where its
 // contents are not those it was written with (unitOf).
 function takeFoundUnit(c Compile, mutates work ModuleWork, p ast.Project)
 	verifyFound(work)
-	match consumes unitOf(work.found, setup: c.cache, p: p, own: work.home.module) 'unit'
-		some(unit) then work.unit = unit
-		none then work.entryFailed = true
-	end 'unit'
+	if let unit = try unitOf(work.found, setup: c.cache, p: p, own: work.home.module) 'unit'
+		work.unit = unit
+	end 'unit' else 'none'
+		work.entryFailed = true
+	end 'none'
 end 'takeFoundUnit'
 
 // probeEntry gives the module of work, m of p, whose inline made its unit's name, the name of its checked state, and the entry the
@@ -2125,8 +2159,8 @@ end 'takeFoundUnit'
 function probeEntry(c Compile, mutates work ModuleWork, p ast.Project, m Count, known Known)
 	let name = work.entryName.clone()
 	work.checkedName = checkedNameOf(c, base: checkedKeyBase(c, p: p, digests: known), p: p, m: m, unit: name)
-	work.found = readEntry(c.cache, name: name, check: ContentsCheck.onRead)
-	if work.found.isSome() then writeLooked(c.cache, first: work.firstName, looked: work.looked)
+	work.found = try FoundEntry.hit(try readEntry(c.cache, name: name, check: ContentsCheck.onRead)) otherwise FoundEntry.miss
+	if work.found.isHit() then writeLooked(c.cache, first: work.firstName, looked: work.looked)
 end 'probeEntry'
 
 // keepTask keeps the checked state whose parts the module's inline took (keepChecked), once its emit linked its unit or made one
@@ -2134,13 +2168,12 @@ end 'probeEntry'
 // the key of a module whose entry the order found was made from the summaries it took; the compile done again keeps them. A
 // keep that runs before the emit that finds an entry failed keeps its state under a key that summary may have changed, which
 // no later compile makes, since the compile done again puts that entry anew and a lookup takes a key's newest record.
-function keepTask(c Compile, mutates work ModuleWork, known Known, mutates timing TaskTiming) returns Option with frozen with Product
-	if doneAgain(known) then return Option.none
-	match consumes exchange(work.checkedParts, value: TakenParts.none) 'parts'
-		some(parts) then timing.kept = not work.checkedName.isNone() and keepChecked(c, name: work.checkedName, parts: parts)
-		none then break
+function keepTask(c Compile, mutates work ModuleWork, known Known, mutates timing TaskTiming)
+	if doneAgain(known) then return
+	match consumes exchange(work.checkedParts, value: TakenParts.untaken) 'parts'
+		taken(parts) then timing.kept = not work.checkedName.isNone() and keepChecked(c, name: work.checkedName, parts: parts)
+		untaken then break
 	end 'parts'
-	return Option.none
 end 'keepTask'
 
 // Relowering is the source of the source forms of a module's functions that the lower of this compile optimized: each
@@ -2157,11 +2190,11 @@ type Relowering implements backend.SourceForms
 		return Relowering{copies: copies, inRuntime: inRuntime, unchecked: unchecked, sanitized: sanitized}
 	end 'new'
 
-	function uncheckedOf(at Count) returns Option with ir.IrFunction
-		if not sanitized then return Option.none
+	function uncheckedOf(at Count) returns ir.IrFunction throws backend.Miss
+		if not sanitized then throw backend.Miss.notFound
 		var bare = (try unchecked.get(at) otherwise panic("unchecked: index out of range")).clone()
 		opt.removeShiftTests(bare)
-		return Option.some(bare)
+		return bare
 	end 'uncheckedOf'
 
 	function stops() returns bool
@@ -2169,10 +2202,8 @@ type Relowering implements backend.SourceForms
 	end 'stops'
 
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns backend.SourceForm
-		match consumes opt.sourceOf(p, ms: ms, fns: fns, at: at, copies: copies, inRuntime: inRuntime) 'source'
-			some(f) then return backend.SourceForm.lowered(f)
-			none then return backend.SourceForm.straight
-		end 'source'
+		let f = try opt.sourceOf(p, ms: ms, fns: fns, at: at, copies: copies, inRuntime: inRuntime) otherwise return backend.SourceForm.straight
+		return backend.SourceForm.lowered(f)
 	end 'sourceOf'
 end 'Relowering'
 
@@ -2291,23 +2322,22 @@ typealias OrderParts = Array with table.Digest
 // module is known to have been checked against the same declarations.
 //
 // found are the errors of the tasks before it, by task of tasks, and earlier those found before the compile began.
-function orderTask(c Compile, known Known, tasks TaskGraph, found ErrorLists, earlier diag.ErrorList, mutates errs diag.ErrorList) returns Option with Ordered
+function orderTask(c Compile, known Known, tasks TaskGraph, found ErrorLists, earlier diag.ErrorList, mutates errs diag.ErrorList) returns Ordered throws Miss
 	let view = taskView(c, known: known, reader: "the order", held: ast.noneSlot, stage: Stage.order)
 	let moved = movedOutlines(c, p: view, known: known)
-	if not moved.isEmpty() then return Option.some(Ordered.ended(moved, modules: view.moduleCount()))
+	if not moved.isEmpty() then return Ordered.ended(moved, modules: view.moduleCount())
 	if c.onLibrary() then holdToReach(c, p: view, known: known, found: found)
 	let graph = project.newGraph(view)
-	let cycle = project.checkAcyclic(graph, p: view)
-	if cycle.isSome() 'cyclic'
-		errs.push(cycle.unwrap().clone())
-		return Option.none
+	try project.checkAcyclic(graph, p: view) otherwise (cycle) 'cyclic'
+		errs.push(cycle.compileError())
+		throw Miss.notFound
 	end 'cyclic'
 	let names = debugStreamNamesOf(view).count()
 	if names >= ast.debugStreamNameFieldMax 'uncounted'
 		diag.pushUnplacedError(errs, code: diag.errUnsupported, message: "Unsupported: {names} names of the debug stream: a program writes at most {ast.debugStreamNameFieldMax - 1}")
-		return Option.none
+		throw Miss.notFound
 	end 'uncounted'
-	return Option.some(orderedOf(c, view: view, graph: graph, known: known, broken: brokenModules(tasks, found: found, earlier: earlier)))
+	return orderedOf(c, view: view, graph: graph, known: known, broken: brokenModules(tasks, found: found, earlier: earlier))
 end 'orderTask'
 
 // orderedOf is what the order decides of the modules of view, whose graph has no cycle, over every module the compile has
@@ -2354,11 +2384,15 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 	if not stale.isEmpty() then return Ordered.ended(stale, modules: view.moduleCount())
 	var ordered = Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(c, known: known), plan: plan, starts: starts, orderParts: parts, stale: stale, reached: reached, refused: refused)
 	match c.keeping.first 'first'
-		some(first) then settleLater(ordered, c: c, first: first, view: view, known: known)
-		none then break
+		retained(first) then settleLater(ordered, c: c, first: first, view: view, known: known)
+		unheld then break
 	end 'first'
 	return ordered
 end 'orderedOf'
+
+union ReachFault implements Error
+	omitted(detail String)
+end 'ReachFault'
 
 // holdToReach stops the compiler where the program of the compile c names a module of the library compiled before it, directly or
 // through others (reachedModules), that its reach leaves out (reachMiss). A compile that compiles its library has no task of such a module,
@@ -2366,26 +2400,26 @@ end 'orderedOf'
 // this says that the program compiled alone would not have the module. The order asks it first, of a program with errors too, whose
 // diagnostics the same miss would change. found are the errors of its parses and resolves.
 function holdToReach(c Compile, p ast.Project, known Known, found ErrorLists)
-	match consumes reachMiss(c, p: p, known: known, reached: reachedModules(c, p: p), found: found) 'miss'
-		some(said) then panic("driver: {said}")
-		none then return
+	try reachMiss(c, p: p, known: known, reached: reachedModules(c, p: p), found: found) otherwise (fault) 'miss'
+		match consumes fault 'fault'
+			omitted(said) then panic("driver: {said}")
+		end 'fault'
 	end 'miss'
 end 'holdToReach'
 
-// reachMiss names the first module of the library compiled before the program that a module of the program, or one of the library that
-// the program names (reached), names, and that the program's reach (reachedLibrary) leaves out, or is none. A module that is named by a
+// reachMiss throws ReachFault naming the first module of the library compiled before the program that a module of the program, or one of the library that
+// the program names (reached), names, and that the program's reach (reachedLibrary) leaves out. A module that is named by a
 // refused name alone, which it hides from a program staged in the library, is no miss: the program compiled alone is compiled again
 // with it (hiddenModules).
-function reachMiss(c Compile, p ast.Project, known Known, reached Placed, found ErrorLists) returns Option with String
+function reachMiss(c Compile, p ast.Project, known Known, reached Placed, found ErrorLists) throws ReachFault
 	for m in 0 upto c.compiled.moduleCount() 'modules'
 		if not known.names.inReach(m) or not (try reached.get(m) otherwise panic("reached: index out of range")) then continue 'modules'
 		for dep in p.resolutionAt(m).deps 'deps'
 			let d = ast.modIndex(dep.module)
 			if known.names.inReach(d) or (isStagedModule(p, module: p.moduleAt(m).id) and refusesHidden(found, module: p.moduleAt(m).id, offset: dep.offset as Count)) then continue 'deps'
-			return Option.some("the module {p.moduleAt(m).display()} names the library module {ast.libraryPathOf(p.moduleAt(d))}, which the reach of the program's words leaves out (reachedLibrary)")
+			throw ReachFault.omitted("the module {p.moduleAt(m).display()} names the library module {ast.libraryPathOf(p.moduleAt(d))}, which the reach of the program's words leaves out (reachedLibrary)")
 		end 'deps'
 	end 'modules'
-	return Option.none
 end 'reachMiss'
 
 // refusesHidden is whether an error of found refuses, at offset in module, a name that its declaring module hides.
@@ -2546,7 +2580,7 @@ end 'moduleStageReads'
 // that ordered.reached marks (never for unreached library modules).
 function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
 	graph.refused = ordered.refused.clone()
-	if c.keeping.first.isSome() 'later'
+	if c.keeping.first.isRetained() 'later'
 		if not endsAtProgram(c.goal) then panic("driver: a later target's check goes on past the program")
 		graph.addSettledTasks(ordered.order, deps: ordered.deps, tasked: c.tasked)
 		graph.addProjectTask(Stage.program, also: TaskIDs.create(0))
@@ -2683,12 +2717,10 @@ function holdRuntimeTier(c Compile, p ast.Project, known Known, lowered opt.Lowe
 	var runtime = RuntimeFacts.none()
 	for m in 0 upto p.moduleCount() 'modules'
 		if not p.moduleAt(m).tier.isRuntimeSource() or not (c.compiled.compiles(m) or testsRuntime(p)) then continue 'modules'
-		let taken = thaw(productOf(c, known: known, m: m).runtimeFacts)
-		if not taken.isSome() 'untaken'
+		runtime = try thaw(productOf(c, known: known, m: m).runtimeFacts).facts() otherwise 'untaken'
 			if doneAgain(known) then return
 			panic("driver: the runtime's module has no facts of its functions for the check of its tests")
 		end 'untaken'
-		runtime = taken.unwrap()
 	end 'modules'
 	checkRuntimeCode(p, compiled: c.compiled, lowered: lowered, runtime: runtime, system: c.options.target.system, errs: errs)
 end 'holdRuntimeTier'
@@ -2701,7 +2733,7 @@ end 'testsRuntime'
 // remadeModules are the modules of the compile whose check ran in it: every one that it compiles but those that a later target's check
 // keeps of the first one's.
 function remadeModules(c Compile, known Known) returns ast.CompiledSet
-	if not c.keeping.first.isSome() then return c.compiled.clone()
+	if not c.keeping.first.isRetained() then return c.compiled.clone()
 	return ast.CompiledSet.of(remadeMarks(c.compiled, products: known.products()))
 end 'remadeModules'
 
@@ -2775,8 +2807,8 @@ end 'debugStreamNamesOf'
 // name, and a source the debug info finds no longer as it was read, are errors of errs. It reads the project whole, which
 // holds the modules' homes. A compile that is done again (doneAgain) links nothing, and only the compile that is not writes
 // the executable, so one that then fails leaves the last one where it was.
-function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates statics StaticLibraries, sets delivered Option with ast.Delivery, mutates errs diag.ErrorList) returns backend.LinkFacts
-	delivered = Option.none
+function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates statics StaticLibraries, sets delivered BuildDelivery, mutates errs diag.ErrorList) returns backend.LinkFacts
+	delivered = BuildDelivery.unplaced
 	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
 	if doneAgain(known) then return backend.LinkFacts.none()
 	_ = try ast.outputPathOf(c.output) otherwise (refusal) 'unnamed'
@@ -2786,8 +2818,8 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 	let delivery = c.options.deliveryTo(c.output)
 	let options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
 	let facts = backend.compileProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion, foreignParts: takenParts(c, statics: statics))
-	pushRefusedPart(errs, p: p, statics: statics, refused: facts.refusedPart, platform: c.options.target)
-	delivered = Option.some(delivery)
+	_ = pushRefusedPart(errs, p: p, statics: statics, refused: facts.refusedPart, platform: c.options.target)
+	delivered = BuildDelivery.placed(delivery)
 	pushLinkRefusals(errs, refused: facts.refused)
 	for path in facts.changedSources 'changed'
 		project.pushChangedSource(errs, path: path)
@@ -2798,8 +2830,8 @@ end 'linkUnits'
 // takenParts are the parts that the program's static libraries make, which the link takes for its own, or a test's of the image.
 function takenParts(c Compile, mutates statics StaticLibraries) returns backend.ForeignParts
 	return match c.options.foreignParts 'given'
-		some(parts) gives parts.clone()
-		none gives exchange(statics.parts, value: backend.ForeignParts.create(0))
+		given(parts) gives parts.clone()
+		automatic gives exchange(statics.parts, value: backend.ForeignParts.create(0))
 	end 'given'
 end 'takenParts'
 
@@ -2815,7 +2847,10 @@ function linkOptionsOf(c Compile, p ast.Project, units backend.UnitList, known K
 	// --sanitize reports a box still live at the end of the program as a leak, which only the entry's check at exit finds.
 	var options = backend.RuntimeOptions.make(c.options.checksLiveness())
 	options.countsInstanceCopies = c.options.timings
-	options.forcedSharing = c.options.forcedSharing.clone()
+	match c.options.forcedSharing 'sharing'
+		forced(how) then options.forcedSharing = how
+		automatic then break
+	end 'sharing'
 	options.countsBoundsTests = c.options.countsBoundsTests
 	options.honoursHashEnvironment = c.options.honoursHashEnvironment
 	options.attachable = c.options.attachable
@@ -2867,18 +2902,16 @@ function testOpensForeign(p ast.Project, units backend.UnitList) returns bool
 	return false
 end 'testOpensForeign'
 
-// linkImage links the modules' units with the ready ones in memory, as the machine model runs the program, beside the code that
-// each module's unit was made of (productOf), in module order, or none, with the errors in errs, of a program that the link refuses. A module that the build
-// cache restored has none, so the compile uses no cache.
-function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates statics StaticLibraries, mutates errs diag.ErrorList) returns Option with ModelImage
+// A restored module has no code for the model to inspect, so the image compile uses no cache.
+function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates statics StaticLibraries, mutates errs diag.ErrorList) returns ModelImage throws Miss
 	if c.goal != Goal.image then panic("driver: a compile whose goal is {c.goal} links no image for the model")
 	if c.cache.enabled() then panic("driver: an image for the model is linked by a compile that uses the build cache, whose restored modules hold no code")
 	var options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
 	options.forModel = true
 	let linked = backend.linkProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, mapsSymbols: false, describes: true, foreignParts: takenParts(c, statics: statics))
-	pushRefusedPart(errs, p: p, statics: statics, refused: linked.refusedPart, platform: c.options.target)
+	let partRefused = pushRefusedPart(errs, p: p, statics: statics, refused: linked.refusedPart, platform: c.options.target)
 	pushLinkRefusals(errs, refused: linked.refused)
-	if linked.refused.count() > 0 or linked.refusedPart.isSome() then return Option.none
+	if linked.refused.count() > 0 or partRefused then throw Miss.notFound
 	var lowered as opt.LoweredLists
 	lowered = Array.create(0)
 	for m in 0 upto p.moduleCount() 'modules'
@@ -2886,18 +2919,14 @@ function linkImage(c Compile, mutates p ast.Project, consumes units backend.Unit
 		if product.restored then panic("driver: an image for the model of a program whose module {p.moduleAt(m).display()} was compiled before it and kept no code")
 		lowered.push(share(product.code))
 	end 'modules'
-	return Option.some(ModelImage.make(linked, lowered: lowered))
+	return ModelImage.make(linked, lowered: lowered)
 end 'linkImage'
 
 // placeLinked places the files that linkUnits made, which the compile's caller does once the compile's measurements have ended
 // (timingReportOf): the measurements are a function of the program, and not of whether an output is there to be moved aside.
 // A refused place is an error of errs.
-function placeLinked(c Compile, mutates pending Option with backend.PendingDelivery, mutates errs diag.ErrorList)
-	var files as backend.PendingDelivery
-	match consumes backend.takePending(pending) 'pending'
-		some(taken) then files = taken
-		none then return
-	end 'pending'
+function placeLinked(c Compile, mutates pending backend.DeliveryState, mutates errs diag.ErrorList)
+	let files = try backend.takePending(pending) otherwise return
 	scratch.placingBegun(c.options.scratches)
 	try backend.placeDelivery(files, log: c.options.log.logger(LogCategory.build)) otherwise (refusal) 'refused'
 		errs.push(refusal.diagnostic())

@@ -64,10 +64,10 @@ end 'DamagedDraw'
 
 type DamagedOutcome
 	var text as String
-	var fault as Option with StageFault
+	var verdict as StageVerdict
 
-	static function make(consumes text String, consumes fault Option with StageFault) returns DamagedOutcome
-		return DamagedOutcome{text: text, fault: fault}
+	static function make(consumes text String, consumes verdict StageVerdict) returns DamagedOutcome
+		return DamagedOutcome{text: text, verdict: verdict}
 	end 'make'
 end 'DamagedOutcome'
 
@@ -112,65 +112,69 @@ function recordDamagedText(record String, stem String, text String)
 end 'recordDamagedText'
 
 function damagedStageFault(kind DamagedKind, problem String, message String) returns StageFault
-	return StageFault.make(FindingEvidence.damagedFile(kind.label(), problem: problem.clone()), message: message.clone())
+	return StageFault.found(FindingEvidence.damagedFile(kind.label(), problem: problem.clone()), message: message.clone())
 end 'damagedStageFault'
 
-function damagedFault(kind DamagedKind, problem String, message String) returns Option with StageFault
-	return Option.some(damagedStageFault(kind, problem: problem, message: message))
-end 'damagedFault'
-
-function checkDriverRefusal(kind DamagedKind, path String, refusal projectfile.Refusal) returns Option with StageFault
-	let hidden = errorFault(refusal.diagnostics, strays: false, unplacedFaults: false)
-	if hidden.isSome() then return hidden
+function checkDriverRefusal(kind DamagedKind, path String, refusal projectfile.Refusal) throws StageFault
+	try errorFault(refusal.diagnostics, strays: false, unplacedFaults: false)
 	let rendered = refusalText(refusal)
-	if not rendered.contains(path) then return damagedFault(kind, problem: "error does not name the file", message: "refusal for {path} does not name it:\n{rendered}")
-	return Option.none
+	if not rendered.contains(path) then throw damagedStageFault(kind, problem: "error does not name the file", message: "refusal for {path} does not name it:\n{rendered}")
 end 'checkDriverRefusal'
 
-function checkDeclaredDriverFile(kind DamagedKind, path String, damaged String, conditions syntax.BuildConditions) returns Option with StageFault
-	return match consumes syntax.parseModuleFiles(0 as diag.ModuleID, path: path.clone(), filePaths: [path.clone()], fileTexts: [damaged.clone()], conditions: conditions, order: ast.SourceOrder.forward, libraryTier: false, recovers: true, minted: ast.StringList.create(0)) 'parsed'
-		ok gives Option.none
-		err(_, errs) gives checkParsedFileErrors(kind, path: path, errs: errs)
-		recovered(_, errs) gives checkParsedFileErrors(kind, path: path, errs: errs)
+function checkDeclaredDriverFile(kind DamagedKind, path String, damaged String, conditions syntax.BuildConditions) throws StageFault
+	match consumes syntax.parseModuleFiles(0 as diag.ModuleID, path: path.clone(), filePaths: [path.clone()], fileTexts: [damaged.clone()], conditions: conditions, order: ast.SourceOrder.forward, libraryTier: false, recovers: true, minted: ast.StringList.create(0)) 'parsed'
+		ok then return
+		err(_, errs) then try checkParsedFileErrors(kind, path: path, errs: errs)
+		recovered(_, errs) then try checkParsedFileErrors(kind, path: path, errs: errs)
 	end 'parsed'
 end 'checkDeclaredDriverFile'
+
+// driverFileCheck throws what the reading of the damaged driver file at path does wrong.
+function driverFileCheck(kind DamagedKind, path String, damaged String) throws StageFault
+	var walk = project.Walk.new()
+	let conditions = projectfile.runnerConditions()
+	match consumes projectfile.rosterOf(path, source: projectfile.ProjectText.held(damaged.clone()), walk: walk, conditions: conditions) 'roster'
+		noProjectFile throws damagedStageFault(kind, problem: "missing project file for held text", message: "rosterOf returned noProjectFile for {path}")
+		refused(refusal) then try checkDriverRefusal(kind, path: path, refusal: refusal)
+		declared(_, _) then try checkDeclaredDriverFile(kind, path: path, damaged: damaged, conditions: conditions)
+	end 'roster'
+end 'driverFileCheck'
 
 function judgeDriverFile(options FuzzOptions, seed Count, draw DamagedDraw, fileName String, baseline String, recordStem String) returns DamagedOutcome
 	let damaged = fuzz.damageText(draw.ordinal, text: baseline, mode: damageModeFor(draw.ordinal))
 	recordDamagedText(options.record, stem: recordStem, text: damaged)
 	let dir = damagedTrialDirectory(seed, tag: fileName)
 	let path = dir.join(fileName).path.clone()
-	var walk = project.Walk.new()
-	let conditions = projectfile.runnerConditions()
-	let fault = match consumes projectfile.rosterOf(path, held: Option.some(damaged.clone()), walk: walk, conditions: conditions) 'roster'
-		noProjectFile gives damagedFault(draw.kind, problem: "missing project file for held text", message: "rosterOf returned noProjectFile for {path}")
-		refused(refusal) gives checkDriverRefusal(draw.kind, path: path, refusal: refusal)
-		declared(_, _) gives checkDeclaredDriverFile(draw.kind, path: path, damaged: damaged, conditions: conditions)
-	end 'roster'
+	var verdict = StageVerdict.passed
+	try driverFileCheck(draw.kind, path: path, damaged: damaged) otherwise (found) 'faulted'
+		verdict = StageVerdict.faulted(found)
+	end 'faulted'
 	_ = Directory.removeTree(dir)
-	return DamagedOutcome.make(damaged, fault: fault)
+	return DamagedOutcome.make(damaged, verdict: verdict)
 end 'judgeDriverFile'
 
-function checkParsedFileErrors(kind DamagedKind, path String, errs diag.ErrorList) returns Option with StageFault
-	let hidden = errorFault(errs, strays: false, unplacedFaults: false)
-	if hidden.isSome() then return hidden
+function checkParsedFileErrors(kind DamagedKind, path String, errs diag.ErrorList) throws StageFault
+	try errorFault(errs, strays: false, unplacedFaults: false)
 	var list = errs.clone()
 	let rendered = diagnosticsText(list, sections: SourceSections.create(0))
-	if not rendered.contains(path) then return damagedFault(kind, problem: "error does not name the file", message: "parse diagnostics for {path} do not name it:\n{rendered}")
-	return Option.none
+	if not rendered.contains(path) then throw damagedStageFault(kind, problem: "error does not name the file", message: "parse diagnostics for {path} do not name it:\n{rendered}")
 end 'checkParsedFileErrors'
 
 function judgeMxpv(options FuzzOptions, draw DamagedDraw, recordStem String) returns DamagedOutcome
 	let damaged = fuzz.damageText(draw.ordinal, text: mxpvBaseline, mode: damageModeFor(draw.ordinal))
 	recordDamagedText(options.record, stem: recordStem, text: damaged)
 	let path = "fuzz.mxpv"
-	var fault = Option.none as Option with StageFault
-	_ = try recordedReleaseIn(path, content: Option.some(damaged.clone())) otherwise (e) 'refused'
+	var verdict = StageVerdict.passed
+	let parsed = try recordedReleaseIn(path, content: damaged.clone()) otherwise (e) 'refused'
 		let rendered = e.text()
-		if not rendered.contains(path) then fault = damagedFault(draw.kind, problem: "error does not name the file", message: "recordedReleaseIn error for {path} does not name it:\n{rendered}")
-		return DamagedOutcome.make(damaged, fault: fault)
+		if not rendered.contains(path) then verdict = StageVerdict.faulted(damagedStageFault(draw.kind, problem: "error does not name the file", message: "recordedReleaseIn error for {path} does not name it:\n{rendered}"))
+		return DamagedOutcome.make(damaged, verdict: verdict)
 	end 'refused'
-	return DamagedOutcome.make(damaged, fault: fault)
+	match parsed 'record'
+		recorded(_, _) then break
+		absent then panic("driver: a successful read of {path} has no release")
+	end 'record'
+	return DamagedOutcome.make(damaged, verdict: verdict)
 end 'judgeMxpv'
 
 function judgeMxcov(options FuzzOptions, draw DamagedDraw, recordStem String) returns DamagedOutcome
@@ -178,14 +182,14 @@ function judgeMxcov(options FuzzOptions, draw DamagedDraw, recordStem String) re
 	let text = "// {draw.label()}\n{fuzz.hexBytes(damaged)}"
 	recordDamagedText(options.record, stem: recordStem, text: text)
 	let path = "fuzz.exe.mxcov"
-	var fault = Option.none as Option with StageFault
+	var verdict = StageVerdict.passed
 	let parsed = try mxdbg.MxcovData.parse(damaged) otherwise (e) 'refused'
 		let rendered = mxcovRefusal(path, error: e)
-		if not rendered.contains(path) then fault = damagedFault(draw.kind, problem: "error does not name the file", message: "the refusal of {path} does not name it:\n{rendered}")
-		return DamagedOutcome.make(text, fault: fault)
+		if not rendered.contains(path) then verdict = StageVerdict.faulted(damagedStageFault(draw.kind, problem: "error does not name the file", message: "the refusal of {path} does not name it:\n{rendered}"))
+		return DamagedOutcome.make(text, verdict: verdict)
 	end 'refused'
-	if parsed.counters.count() > damaged.count() then fault = damagedFault(draw.kind, problem: "parsed counter count exceeds file size", message: "MxcovData.parse returned {parsed.counters.count()} counters from {damaged.count()} bytes")
-	return DamagedOutcome.make(text, fault: fault)
+	if parsed.counters.count() > damaged.count() then verdict = StageVerdict.faulted(damagedStageFault(draw.kind, problem: "parsed counter count exceeds file size", message: "MxcovData.parse returned {parsed.counters.count()} counters from {damaged.count()} bytes"))
+	return DamagedOutcome.make(text, verdict: verdict)
 end 'judgeMxcov'
 
 // DamagedBuildTrial is the directory of a trial that damages what a build keeps: its program, the output, and the build cache and
@@ -225,7 +229,7 @@ type DamagedBuildTrial
 		built.debugInfo = false
 		built.deliversBuild = true
 		built.answersErrors = true
-		built.cacheTemporary = Option.some(self.dir.path.clone())
+		built.cacheTemporary = CacheTemporary.chosen(self.dir.path.clone())
 		takeCache(built, dir: self.cache.path, compiler: compilerIdentity())
 		return built
 	end 'options'
@@ -233,7 +237,7 @@ type DamagedBuildTrial
 	function build(options Options) returns ExitCode
 		let store = spawn SegmentStore.create()
 		var stored = options.clone()
-		stored.store = Option.some(store.handle)
+		stored.store = HeldStore.retained(store.handle)
 		let code = recordedBuild(self.main.path, output: self.output.path, options: stored, compiler: stored.compiler, cacheDir: stored.cacheDir, records: CacheFolder.at(self.records.path.clone()))
 		_ = try await store.handle.settled() otherwise false
 		store.stop()
@@ -411,10 +415,10 @@ end 'runDamagedBuildTrial'
 
 function judgeDamagedBuild(options FuzzOptions, seed Count, draw DamagedDraw, recordStem String) returns DamagedOutcome
 	let trial = DamagedBuildTrial.at(damagedTrialDirectory(seed, tag: "build"), target: options.base.target)
-	var outcome = DamagedOutcome.make("// {draw.label()}\n", fault: Option.none)
+	var outcome = DamagedOutcome.make("// {draw.label()}\n", verdict: StageVerdict.passed)
 	try runDamagedBuildTrial(options, trial: trial, draw: draw, recordStem: recordStem, outcome: outcome) otherwise (e) 'failed'
 		match e 'failure'
-			found(fault) then outcome.fault = Option.some(fault.clone())
+			found(fault) then outcome.verdict = StageVerdict.faulted(fault.clone())
 		end 'failure'
 	end 'failed'
 	_ = Directory.removeTree(trial.dir.clone())

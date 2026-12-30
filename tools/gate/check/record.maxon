@@ -141,20 +141,24 @@ export function recordedPasses(dir String, landed StringArray) returns GateKeys 
 	return keys
 end 'recordedPasses'
 
-// cleanKey is the key of HEAD when the working tree holds HEAD's tree and nothing else, and none when it differs: a gate of
-// uncommitted changes, or of files that git does not track, checked no commit's tree.
-export function cleanKey(dir String, since String, landed StringArray) returns Option with GateKey throws sys.Failure
-	if not try sys.unchangedFromHead(dir, paths: StringArray.create(0)) then return Option.none
-	return Option.some(try GateKey.ofHead(dir, since: since, landed: landed))
+export union Snapshot
+	dirty
+	clean(key GateKey)
+end 'Snapshot'
+
+// A gate of uncommitted changes, or of files that git does not track, checked no commit's tree.
+export function cleanKey(dir String, since String, landed StringArray) returns Snapshot throws sys.Failure
+	if not try sys.unchangedFromHead(dir, paths: StringArray.create(0)) then return Snapshot.dirty
+	return Snapshot.clean(try GateKey.ofHead(dir, since: since, landed: landed))
 end 'cleanKey'
 
 // recordVerdict records how a focused gate ended that began on the clean key before, its paths changed since the revision. The last
 // gate of a key is the one that counts: a pass is recorded when the gate left the working tree as it found it, but for the files that
 // its own steps write (Written), for the tree that holds those, and any other ending takes the record of the key away.
-export function recordVerdict(dir String, before Option with GateKey, since String, passed bool) throws sys.Failure
+export function recordVerdict(dir String, before Snapshot, since String, passed bool) throws sys.Failure
 	match before 'before'
-		none then print("No passing focused gate is recorded: the working tree differed from HEAD's commit when the gate began\n")
-		some(key) then try recordKeyVerdict(dir, key: key, since: since, passed: passed)
+		dirty then print("No passing focused gate is recorded: the working tree differed from HEAD's commit when the gate began\n")
+		clean(key) then try recordKeyVerdict(dir, key: key, since: since, passed: passed)
 	end 'before'
 end 'recordVerdict'
 
@@ -162,11 +166,11 @@ end 'recordVerdict'
 // record it added: a record that cannot be written or taken away fails the gate, since a landing would read it. A run that skipped a
 // step (Focused.skip) or ran only one step (Focused.only) proved the tree short of the rest, so it ends as a failed one does, taking
 // the record of its key away.
-export function failureRecorded(dir String, before Option with GateKey, since String, skipped Option with String, consumes verdict sys.StepVerdict, only Option with String = Option.none) returns sys.StepVerdict
-	let proved = verdict.isPassed() and not skipped.isSome() and not only.isSome()
-	if verdict.isPassed() and skipped.isSome() 'skipping'
+export function failureRecorded(dir String, before Snapshot, since String, skipped StepChoice, consumes verdict sys.StepVerdict, only StepChoice = StepChoice.unset) returns sys.StepVerdict
+	let proved = verdict.isPassed() and not skipped.isNamed() and not only.isNamed()
+	if verdict.isPassed() and skipped.isNamed() 'skipping'
 		print("No passing focused gate is recorded: the run skipped a step, so no landing may stand on it: run the focused gate whole on a host that runs every step\n")
-	end 'skipping' else if verdict.isPassed() and only.isSome() 'only'
+	end 'skipping' else if verdict.isPassed() and only.isNamed() 'only'
 		print("No passing focused gate is recorded: the run ran only one step, so no landing may stand on it: run the focused gate whole\n")
 	end 'only'
 	try recordVerdict(dir, before: before, since: since, passed: proved) otherwise (error) 'unrecorded'
@@ -184,12 +188,13 @@ function recordKeyVerdict(dir String, key GateKey, since String, passed bool) th
 	// Before anything else that may fail, which would leave the record of an earlier pass.
 	try sys.writeNewestLines(path, lines: kept, kept: keptRecords)
 	let written = try Written.of(dir, by: Writer.gate)
-	let left = try endedKey(dir, key: key, since: since, written: written)
-	if not left.isSome() 'changed'
-		if passed then print("No passing focused gate is recorded: the gate left the working tree differing from the commit it began on in more than the files its steps write: commit what belongs to the change and run it again, or land without --gated\n")
-		return
+	match try endedKey(dir, key: key, since: since, written: written) 'changed'
+		clean(ended) then try writeVerdict(dir, path: path, kept: kept, key: key, ended: ended, passed: passed, written: written)
+		dirty then unrecordable(passed)
 	end 'changed'
-	let ended = left.unwrap()
+end 'recordKeyVerdict'
+
+function writeVerdict(dir String, path String, mutates kept StringArray, key GateKey, ended GateKey, passed bool, written Written) throws sys.Failure
 	kept = without(kept, key: ended)
 	if passed 'passed'
 		try carryFigure(dir, from: key, to: ended)
@@ -197,7 +202,11 @@ function recordKeyVerdict(dir String, key GateKey, since String, passed bool) th
 		print("A passing focused gate is recorded for {ended.text()}, which `gate land --gated` takes{amendWords(written)}\n")
 	end 'passed'
 	try sys.writeNewestLines(path, lines: kept, kept: keptRecords)
-end 'recordKeyVerdict'
+end 'writeVerdict'
+
+function unrecordable(passed bool)
+	if passed then print("No passing focused gate is recorded: the gate left the working tree differing from the commit it began on in more than the files its steps write: commit what belongs to the change and run it again, or land without --gated\n")
+end 'unrecordable'
 
 function without(lines StringArray, key GateKey) returns StringArray
 	var kept = StringArray.create(0)
@@ -207,14 +216,14 @@ function without(lines StringArray, key GateKey) returns StringArray
 	return kept
 end 'without'
 
-// endedKey is the key of what a gate that began on the key left: of the tree with the files that its steps wrote put in, and none
+// endedKey is the key of what a gate that began on the key left: of the tree with the files that its steps wrote put in, and dirty
 // where anything else differs, an untracked file among it, or HEAD holds another tree.
-function endedKey(dir String, key GateKey, since String, written Written) returns Option with GateKey throws sys.Failure
-	if written.others.count() > 0 or (try sys.standardOutputOf(dir, env: sys.noEnvironment(), name: "git", args: suites.words(sys.untrackedListing))) != "" then return Option.none
+function endedKey(dir String, key GateKey, since String, written Written) returns Snapshot throws sys.Failure
+	if written.others.count() > 0 or (try sys.standardOutputOf(dir, env: sys.noEnvironment(), name: "git", args: suites.words(sys.untrackedListing))) != "" then return Snapshot.dirty
 	let now = try GateKey.ofHead(dir, since: since, landed: key.landed)
-	if not now.same(key) then return Option.none
-	if written.files.count() == 0 then return Option.some(now)
-	return Option.some(now.holding(try written.tree(dir)))
+	if not now.same(key) then return Snapshot.dirty
+	if written.files.count() == 0 then return Snapshot.clean(now)
+	return Snapshot.clean(now.holding(try written.tree(dir)))
 end 'endedKey'
 
 // carryFigure keeps the self compile time of the tree that the gate began on under the tree it left too, whose compiler is the same: a

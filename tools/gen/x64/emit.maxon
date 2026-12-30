@@ -49,8 +49,8 @@ end 'emitConstants'
 function operandText(o Operand) returns String
 	if o.kind == Kind.mem then return "[base + disp]"
 	if o.kind == Kind.memIndex then return match o.scale 'scale'
-		some(s) gives "[base + index*{s} + disp]"
-		none gives panic("x64: an indexed operand with no scale")
+		scaled(s) gives "[base + index*{s} + disp]"
+		unscaled gives panic("x64: an indexed operand with no scale")
 	end 'scale'
 	if o.kind == Kind.rip then return "[rip + disp]"
 	if o.kind == Kind.absolute then return "[disp]"
@@ -59,14 +59,14 @@ end 'operandText'
 
 function modrmText(f Form) returns String
 	return match f.modrm 'modrm'
-		some(m) gives m.written()
-		none gives ""
+		written(m) gives m.written()
+		unwritten gives ""
 	end 'modrm'
 end 'modrmText'
 
 // encodingText is the bytes of a form as the manuals write them: prefix, REX.W, opcode and ModRM.
 function encodingText(f Form) returns String
-	if f.vex.isSome() then return vexEncodingText(f)
+	if f.vex.isWritten() then return vexEncodingText(f)
 	var parts = StringArray.create(0)
 	for p in f.prefix 'prefix'
 		parts.push("{p:02X}")
@@ -134,7 +134,7 @@ function emitForm(consumes b String, f Form) returns String throws insn.Problem
 	for p in f.prefix 'prefix'
 		w = "{w}\tcode.push(0x{p:02X})\n"
 	end 'prefix'
-	if f.vex.isSome() 'vex'
+	if f.vex.isWritten() 'vex'
 		w = emitVexCall(w, f: f)
 	end 'vex' else 'rex'
 		w = emitRexCall(w, f: f)
@@ -228,17 +228,15 @@ function opcodeCarry(f Form, i ElementIndex) returns OpcodeCarry
 	let last = try f.opcode.count() - 1 otherwise panic("x64: a form with no opcode")
 	if i < last then return OpcodeCarry.plain
 	if hasField(f, field: Field.opcode) then return OpcodeCarry.register(inField(f, field: Field.opcode).name.clone())
-	return match withKind(f, kind: Kind.cond) 'cond'
-		some(o) gives OpcodeCarry.condition(o.name.clone())
-		none gives OpcodeCarry.plain
-	end 'cond'
+	let o = try withKind(f, kind: Kind.cond) otherwise return OpcodeCarry.plain
+	return OpcodeCarry.condition(o.name.clone())
 end 'opcodeCarry'
 
 function emitModRm(consumes b String, f Form) returns String throws insn.Problem
 	var regBits as String
 	match f.modrm 'modrm'
-		some(m) then regBits = regBitsOf(f, m: m)
-		none then return b
+		written(m) then regBits = regBitsOf(f, m: m)
+		unwritten then return b
 	end 'modrm'
 	if not hasField(f, field: Field.rm) then panic("x64: form {f.core.name} has a ModRM byte and no r/m operand")
 	let rm = inField(f, field: Field.rm)
@@ -261,8 +259,8 @@ end 'regBitsOf'
 // guard is the test that the immediate holds the range of an alternative.
 function guard(imm Immediate) returns String
 	return match imm.bounds 'bounds'
-		some(b) gives "imm >= {b.lo} and imm <= {b.hi}"
-		none gives panic("x64: a guard of an immediate as wide as the machine IR's, which checkChoice allows only last")
+		written(b) gives "imm >= {b.lo} and imm <= {b.hi}"
+		unwritten gives panic("x64: a guard of an immediate as wide as the machine IR's, which checkChoice allows only last")
 	end 'bounds'
 end 'guard'
 

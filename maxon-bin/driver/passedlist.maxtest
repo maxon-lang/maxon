@@ -20,9 +20,7 @@ function requireText(got String, want String, what String)
 end 'requireText'
 
 function requireMentions(reason String, needle String)
-	if not findText(reason, needle: needle).isSome() 'missing'
-		panic("passedlist: the refusal \"{reason}\" does not say \"{needle}\"")
-	end 'missing'
+	if not reason.contains(needle) then panic("passedlist: the refusal \"{reason}\" does not say \"{needle}\"")
 end 'requireMentions'
 
 function requireRefused(text String, mentions String)
@@ -46,7 +44,7 @@ function listRun(host String, list String, record bool) returns SpecRun
 end 'listRun'
 
 function jobOf(key String, test SpecTest) returns SpecJob
-	return SpecJob.make(0, key: key.clone(), test: test.clone(), listed: false, byHand: false, replayed: Option.none)
+	return SpecJob.make(0, key: key.clone(), test: test.clone(), listed: false, byHand: false, replayed: JobReplay.notReplayed)
 end 'jobOf'
 
 function passes(mutates tally SpecRun, key String, test SpecTest)
@@ -81,12 +79,12 @@ end 'elsewhereRun'
 
 // leavesTestOut is whether the run leaves out the test with this key.
 function leavesTestOut(run SpecRun, key String, test SpecTest) returns bool
-	return run.leaveOutCause(key, test: test).isSome()
+	return run.excludes(key, test: test)
 end 'leavesTestOut'
 
 // tested is the run's taking of the test with this key: left out when the run leaves it out, and else with the result.
 function tested(mutates tally SpecRun, key String, test SpecTest, result TestResult)
-	let job = SpecJob.make(0, key: key.clone(), test: test.clone(), listed: leavesTestOut(tally, key: key, test: test), byHand: false, replayed: Option.none)
+	let job = SpecJob.make(0, key: key.clone(), test: test.clone(), listed: leavesTestOut(tally, key: key, test: test), byHand: false, replayed: JobReplay.notReplayed)
 	tally.take(job, result: result)
 end 'tested'
 
@@ -198,7 +196,7 @@ test 'arm64-linux records nothing and is held to the unscoped rows only'
 	let hosts = recordingHosts()
 	for host in hosts 'hosts'
 		if not recordsList(host) then panic("passedlist: {host} is listed and does not record")
-		if not ast.targetNamed(host).isSome() then panic("passedlist: {host} is no target of the compiler")
+		if not ast.hasTargetNamed(host) then panic("passedlist: {host} is no target of the compiler")
 	end 'hosts'
 	if holdsRow(hosts.joined(separator: scopeSeparator), target: "arm64-linux") 'scoped'
 		panic("passedlist: arm64-linux is held to a scoped row")
@@ -273,7 +271,7 @@ end 'shardStem'
 
 test 'a record of one shard writes the rows of the spec files of the other shards back as they were'
 	var options = SpecOptions.new()
-	options.shard = parseShard("1/2").unwrap()
+	options.shard = try parseShard("1/2") otherwise panic("passedlist: 1/2 names no shard")
 	let inside = shardStem(options, held: true)
 	let outside = shardStem(options, held: false)
 	var rows = ast.StringList.create(0)

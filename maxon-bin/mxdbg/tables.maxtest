@@ -28,12 +28,20 @@ test 'a global and the constant words round-trip from the writer to the reader'
 		refused(reason) gives panic("the sidecar was refused: {reason}")
 	end 'parsed'
 	if r.globalCount() != 1 or r.nameOf(r.globals, i: 0) != "g.mainContext" then panic("the global's name")
+	if not r.namesFunction("main") or r.namesFunction("g.mainContext") then panic("the function's link name")
 	if r.word(r.globals, i: 0, field: MxdbgGlobalImageOffset) != 8192 or r.word(r.globals, i: 0, field: MxdbgGlobalSlotBytes) != 64 then panic("the global's offset and bytes")
 	if r.constantWordCount() != 2 or r.figureAt(r.consts, i: 0, field: MxdbgConstWord) != 7 or r.figureAt(r.consts, i: 1, field: MxdbgConstWord) != -1 then panic("the constant words")
 	if r.localKind(0) != MxdbgLocKind.constantAddress or r.constantAddress(0) != MxdbgConstantBase then panic("the constant address local")
-	if r.constantWord(0).unwrap() != 0xFFFFFFFF00000007 then panic("the word of the constant words")
-	if r.constantWord(4).isSome() or r.constantWord(8).isSome() then panic("a word past the constant words")
-	if mxdbgConstantOffset(r.constantAddress(0)).unwrap() != 0 or mxdbgConstantOffset(MxdbgConstantBase - 1).isSome() then panic("the constant range")
+	if (try r.constantWord(0) otherwise panic("MxdbgReader.constantWord found nothing")) != 0xFFFFFFFF00000007 then panic("the word of the constant words")
+	for past in [4, 8] 'past'
+		if let word = try r.constantWord(past as Count) 'held'
+			panic("a word past the constant words: {word} at {past}")
+		end 'held'
+	end 'past'
+	if (try mxdbgConstantOffset(r.constantAddress(0)) otherwise panic("mxdbgConstantOffset found nothing")) != 0 or mxdbgIsConstantAddress(MxdbgConstantBase - 1) then panic("the constant range")
+	if let offset = try mxdbgConstantOffset(MxdbgConstantBase - 1) 'below'
+		panic("an address below the constant range has offset {offset}")
+	end 'below'
 end 'a global and the constant words round-trip from the writer to the reader'
 
 test 'a global and the figures of the contract are read by name'
@@ -48,15 +56,19 @@ test 'a global and the figures of the contract are read by name'
 		read(reader) gives reader
 		refused(reason) gives panic("the sidecar was refused: {reason}")
 	end 'parsed'
-	let global = r.globalNamed("g.mainContext").unwrap()
+	let global = try r.globalNamed("g.mainContext") otherwise panic("MxdbgReader.globalNamed found nothing")
 	if global.imageOffset != 8192 or global.bytes != 192 then panic("the global named g.mainContext")
-	if r.globalNamed("g.exitCode").isSome() then panic("a global the image does not hold")
+	if let absent = try r.globalNamed("g.exitCode") 'held'
+		panic("a global the image does not hold, of {absent.bytes} bytes")
+	end 'held'
 	if r.figureCount() != contract.count() then panic("the contract's figures")
 	for f in contract 'read'
-		if r.figureNamed(f.name).unwrap() != f.figure then panic("the figure {f.name}")
+		if (try r.figureNamed(f.name) otherwise panic("MxdbgReader.figureNamed found nothing")) != f.figure then panic("the figure {f.name}")
 	end 'read'
-	if not r.figureCountNamed(GreenBytesFigureName).isSome() then panic("the size of a green thread's record, a count")
-	if r.figureNamed("noSuchFigure").isSome() then panic("a figure the sidecar does not hold")
+	if (try r.figureCountNamed(GreenBytesFigureName) otherwise panic("the size of a green thread's record, a count")) == 0 then panic("a green thread's record of no bytes")
+	if let figure = try r.figureNamed("noSuchFigure") 'held'
+		panic("a figure the sidecar does not hold: {figure}")
+	end 'held'
 end 'a global and the figures of the contract are read by name'
 
 test 'a local whose constant words are past the table is refused'
@@ -127,7 +139,7 @@ test 'split piece local records round-trip from the writer to the reader'
 	if r.word(r.locals, i: 1, field: MxdbgLocalPieceOffset) != 0 then panic("piece 0 offset")
 	if r.word(r.locals, i: 2, field: MxdbgLocalPieceOffset) != 8 then panic("piece 8 offset")
 	if r.word(r.locals, i: 3, field: MxdbgLocalPieceOffset) != 16 then panic("piece 16 offset")
-	if r.constantValue(3).unwrap() != 0x123456789ABCDEF0 then panic("wide constant piece value")
+	if (try r.constantValue(3) otherwise panic("MxdbgReader.constantValue found nothing")) != 0x123456789ABCDEF0 then panic("wide constant piece value")
 end 'split piece local records round-trip from the writer to the reader'
 
 function requirePieceRefused(field Count, value MxdbgIndex, want String)
@@ -139,7 +151,11 @@ end 'requirePieceRefused'
 
 // expectPiece holds the validator to refusing, or not (refused), a split piece of the piece offset, the kind and the flags.
 function expectPiece(pieceOffset MxdbgIndex, kind MxdbgLocKind, flags MxdbgIndex, refused bool)
-	if mxdbgPieceLocalRefusal(0, pieceOffset: pieceOffset, kindWord: mxdbgLocKindWord(kind), flags: flags).isSome() != refused then panic("a {mxdbgLocKindName(kind)} piece at {pieceOffset} with flags {flags} is refused: {not refused}, not {refused}")
+	var isRefused = false
+	try mxdbgPieceLocalRefusal(0, pieceOffset: pieceOffset, kindWord: mxdbgLocKindWord(kind), flags: flags) otherwise 'flawed'
+		isRefused = true
+	end 'flawed'
+	if isRefused != refused then panic("a {mxdbgLocKindName(kind)} piece at {pieceOffset} with flags {flags} is refused: {not refused}, not {refused}")
 end 'expectPiece'
 
 test 'invalid split piece local records are refused by the reader and validator'
@@ -153,19 +169,24 @@ test 'invalid split piece local records are refused by the reader and validator'
 end 'invalid split piece local records are refused by the reader and validator'
 
 test 'a sidecar path names the executable beside it, and an executable path names none'
-	requireExecutableOfSidecar("build/app.exe.mxdbg", expected: Option.some("build/app.exe"))
-	requireExecutableOfSidecar("app.mxdbg", expected: Option.some("app"))
-	requireExecutableOfSidecar("build/app.exe", expected: Option.none)
-	requireExecutableOfSidecar(".mxdbg", expected: Option.none)
-	requireExecutableOfSidecar("", expected: Option.none)
+	requireExecutableOfSidecar("build/app.exe.mxdbg", expected: "build/app.exe")
+	requireExecutableOfSidecar("app.mxdbg", expected: "app")
+	requireNoExecutable("build/app.exe")
+	requireNoExecutable(".mxdbg")
+	requireNoExecutable("")
 	table.assertEqStr(sidecarPathOf("build/app.exe"), expected: "build/app.exe.mxdbg", label: "the sidecar of an executable")
 end 'a sidecar path names the executable beside it, and an executable path names none'
 
-function requireExecutableOfSidecar(path String, expected Option with String)
-	let found = executableOfSidecar(path)
-	if found.isSome() != expected.clone().isSome() then panic("{path}: the executable it names is not the one expected")
-	if found.isSome() then table.assertEqStr(found.unwrap(), expected: expected.clone().unwrap(), label: "the executable of {path}")
+function requireExecutableOfSidecar(path String, expected String)
+	let found = try executableOfSidecar(path) otherwise panic("{path}: it names no executable")
+	table.assertEqStr(found, expected: expected, label: "the executable of {path}")
 end 'requireExecutableOfSidecar'
+
+function requireNoExecutable(path String)
+	if let found = try executableOfSidecar(path) 'named'
+		panic("{path}: it names the executable {found}")
+	end 'named'
+end 'requireNoExecutable'
 
 test 'a union held as a tagged word has the kind 13 and is a union to a dump'
 	if MxdbgTypeKindUnionTagged != 13 then panic("the kind of a union held as a tagged word is {MxdbgTypeKindUnionTagged}")
@@ -191,7 +212,7 @@ test 'held elements round-trip from the writer to the reader, found by the code 
 	if r.heldBaseKind(0) != MxdbgLocKind.register or r.figureAt(r.held, i: 0, field: MxdbgHeldBaseValue) != 3 or r.word(r.held, i: 0, field: MxdbgHeldOffset) != 8 then panic("the first record's buffer and offset")
 	if r.heldElementKind(0) != MxdbgLocKind.stackSlot or r.figureAt(r.held, i: 0, field: MxdbgHeldElementValue) != -16 then panic("the first record's value")
 	if r.heldBaseKind(1) != MxdbgLocKind.stackSlot or r.figureAt(r.held, i: 1, field: MxdbgHeldBaseValue) != -24 then panic("the second record's buffer")
-	if r.heldElementKind(1) != MxdbgLocKind.constant or r.heldConstant(1).unwrap() != 0x123456789 then panic("the second record's constant")
+	if r.heldElementKind(1) != MxdbgLocKind.constant or (try r.heldConstant(1) otherwise panic("MxdbgReader.heldConstant found nothing")) != 0x123456789 then panic("the second record's constant")
 	for (offset, want) in [(0, "0"), (3, "0"), (4, "0 1"), (7, "0 1"), (8, "1"), (15, "1"), (16, "")] 'stops'
 		var found = ""
 		for i in r.heldAt(0, offset: offset as Count) 'records'

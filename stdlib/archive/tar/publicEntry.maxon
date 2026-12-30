@@ -17,45 +17,68 @@ type GlobalJudgement
 	static function create(record Count, consumes judged archiveentry.JudgedText) returns Self
 		return Self{record: record, judged: judged}
 	end 'create'
+
+	function judgedOf(asked Count) returns archiveentry.JudgedText throws KeptJudgementError
+		if self.record != asked then throw KeptJudgementError.notKept
+		return self.judged.clone()
+	end 'judgedOf'
 end 'GlobalJudgement'
 
-typealias MaybeJudgement = core.Option with GlobalJudgement
+// The judgement that a slot holds.
+union KeptJudgement
+	empty
+	kept(judgement GlobalJudgement)
+end 'KeptJudgement'
 
-typealias MaybeJudged = core.Option with archiveentry.JudgedText
+enum KeptJudgementError implements Error
+	notKept
+end 'KeptJudgementError'
+
+// What a decoded entry is to the public reader.
+union TarEntryStep
+	// The directory `./`.
+	passedOver
+	given(entry archiveentry.ArchiveEntry)
+
+	function isGiven() returns bool
+		return match self 'step'
+			given gives true
+			passedOver gives false
+		end 'step'
+	end 'isGiven'
+end 'TarEntryStep'
 
 // What makes public entries of decoded ones, with the last judgement of a global value of each kind.
 type EntryJudge
-	var name as MaybeJudgement
-	var symbolicTarget as MaybeJudgement
-	var hardTarget as MaybeJudgement
+	var name as KeptJudgement
+	var symbolicTarget as KeptJudgement
+	var hardTarget as KeptJudgement
 
 	static function create() returns Self
-		return Self{name: MaybeJudgement.none, symbolicTarget: MaybeJudgement.none, hardTarget: MaybeJudgement.none}
+		return Self{name: KeptJudgement.empty, symbolicTarget: KeptJudgement.empty, hardTarget: KeptJudgement.empty}
 	end 'create'
 
-	// The entry of the public types that `entry` is, or `none` for the directory `./`. `nameRecord` and `targetRecord` say
-	// which global record gave the name and the link's target.
-	function publicEntryOf(mutates self, entry tarformat.TarEntry, nameRecord tarformat.TarGlobalRecord, targetRecord tarformat.TarGlobalRecord) returns archiveentry.MaybeArchiveEntry throws TarRefusal
+	// The entry of the public types that `entry` is. `nameRecord` and `targetRecord` say which global record gave the name
+	// and the link's target.
+	function publicEntryOf(mutates self, entry tarformat.TarEntry, nameRecord tarformat.TarRecordSource, targetRecord tarformat.TarRecordSource) returns TarEntryStep throws TarRefusal
 		// Before either is copied or judged, so that a refusal costs nothing of the text's length.
 		try requireReadableLengths(entry)
 		var judged = try self.judged(entry.name, kind: archiveentry.EntryText.name, record: nameRecord)
-		var named = try archiveentry.judgedPath(judged, isDirectory: isDirectory(entry.kind)) otherwise (e) 'refused'
+		if archiveentry.namesExtractionRoot(judged, isDirectory: isDirectory(entry.kind)) then return TarEntryStep.passedOver
+		let path = try archiveentry.judgedPath(judged) otherwise (e) 'refused'
 			throw TarRefusal.unsafe(e)
 		end 'refused'
-		match consumes named 'name'
-			some(path) then return try self.entryNamed(path, entry: entry, targetRecord: targetRecord)
-			none then return archiveentry.MaybeArchiveEntry.none
-		end 'name'
+		return TarEntryStep.given(try self.entryNamed(path, entry: entry, targetRecord: targetRecord))
 	end 'publicEntryOf'
 
-	function entryNamed(mutates self, consumes path archiveentry.ArchivePath, entry tarformat.TarEntry, targetRecord tarformat.TarGlobalRecord) returns archiveentry.MaybeArchiveEntry throws TarRefusal
+	function entryNamed(mutates self, consumes path archiveentry.ArchivePath, entry tarformat.TarEntry, targetRecord tarformat.TarRecordSource) returns archiveentry.ArchiveEntry throws TarRefusal
 		let kind = try self.publicKindOf(entry.kind, record: targetRecord)
 		let permissions = file.FilePermissions.bits(entry.mode as file.PermissionBits)
 		let modified = Timestamp.create(entry.modified.seconds as UnixSeconds, nanos: entry.modified.nanoseconds() as NanosOfSecond)
-		return archiveentry.MaybeArchiveEntry.some(archiveentry.ArchiveEntry.create(path, kind: kind, permissions: permissions, modifiedTime: modified))
+		return archiveentry.ArchiveEntry.create(path, kind: kind, permissions: permissions, modifiedTime: modified)
 	end 'entryNamed'
 
-	function publicKindOf(mutates self, kind tarformat.TarKind, record tarformat.TarGlobalRecord) returns archiveentry.ArchiveEntryKind throws TarRefusal
+	function publicKindOf(mutates self, kind tarformat.TarKind, record tarformat.TarRecordSource) returns archiveentry.ArchiveEntryKind throws TarRefusal
 		match kind 'kind'
 			file(size) then return archiveentry.ArchiveEntryKind.file(size as FileSize)
 			directory then return archiveentry.ArchiveEntryKind.directory
@@ -67,7 +90,7 @@ type EntryJudge
 		end 'kind'
 	end 'publicKindOf'
 
-	function linkKindOf(mutates self, target ByteArray, kind archiveentry.EntryText, record tarformat.TarGlobalRecord) returns archiveentry.ArchiveEntryKind throws TarRefusal
+	function linkKindOf(mutates self, target ByteArray, kind archiveentry.EntryText, record tarformat.TarRecordSource) returns archiveentry.ArchiveEntryKind throws TarRefusal
 		var judged = try self.judged(target, kind: kind, record: record)
 		return try archiveentry.judgedLink(judged) otherwise (e) 'refused'
 			throw TarRefusal.unsafe(e)
@@ -75,10 +98,10 @@ type EntryJudge
 	end 'linkKindOf'
 
 	// What `bytes` come to: what has been kept where `record` is the one that it was judged of.
-	function judged(mutates self, bytes ByteArray, kind archiveentry.EntryText, record tarformat.TarGlobalRecord) returns archiveentry.JudgedText throws TarRefusal
+	function judged(mutates self, bytes ByteArray, kind archiveentry.EntryText, record tarformat.TarRecordSource) returns archiveentry.JudgedText throws TarRefusal
 		match record 'record'
-			some(number) then return try self.judgedOnce(bytes, kind: kind, record: number)
-			none then return try judgedText(bytes, kind: kind)
+			global(number) then return try self.judgedOnce(bytes, kind: kind, record: number)
+			entryOwn then return try judgedText(bytes, kind: kind)
 		end 'record'
 	end 'judged'
 
@@ -92,22 +115,20 @@ type EntryJudge
 	end 'judgedOnce'
 end 'EntryJudge'
 
-function keptOrJudged(mutates kept MaybeJudgement, record Count, bytes ByteArray, kind archiveentry.EntryText) returns archiveentry.JudgedText throws TarRefusal
-	var known = keptFor(kept, record: record)
-	match consumes known 'known'
-		some(held) then return held
-		none then break
-	end 'known'
-	let judged = try judgedText(bytes, kind: kind)
-	kept = MaybeJudgement.some(GlobalJudgement.create(record, judged: judged.clone()))
-	return judged
+function keptOrJudged(mutates kept KeptJudgement, record Count, bytes ByteArray, kind archiveentry.EntryText) returns archiveentry.JudgedText throws TarRefusal
+	let known = try keptFor(kept, record: record) otherwise 'unknown'
+		let judged = try judgedText(bytes, kind: kind)
+		kept = KeptJudgement.kept(GlobalJudgement.create(record, judged: judged.clone()))
+		return judged
+	end 'unknown'
+	return known
 end 'keptOrJudged'
 
 // The kept judgement, where it is of the global record `record`.
-function keptFor(kept MaybeJudgement, record Count) returns MaybeJudged
+function keptFor(kept KeptJudgement, record Count) returns archiveentry.JudgedText throws KeptJudgementError
 	match kept 'kept'
-		some(judgement) then return MaybeJudged.some(judgement.judged.clone()) if judgement.record == record else MaybeJudged.none
-		none then return MaybeJudged.none
+		kept(judgement) then return try judgement.judgedOf(record)
+		empty then throw KeptJudgementError.notKept
 	end 'kept'
 end 'keptFor'
 

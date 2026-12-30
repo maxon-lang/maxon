@@ -104,6 +104,27 @@ let sgrGreen = "32m"
 
 let sgrYellow = "33m"
 
+// AskedVector is the vectors that a run of tests is to check, of the saved specs its tests check.
+union AskedVector
+	everyVector
+	only(id String)
+
+	function isOne() returns bool
+		return match self 'asked'
+			only(_) gives true
+			everyVector gives false
+		end 'asked'
+	end 'isOne'
+
+	// variableValue is what the processes of the tests are told of the vector.
+	function variableValue() returns String
+		return match consumes self.clone() 'asked'
+			only(id) gives id
+			everyVector gives ""
+		end 'asked'
+	end 'variableValue'
+end 'AskedVector'
+
 // TestFlags are the options of `test`, the old compiler's MaxonArgs fields for it, and this compiler's --compile-only and --manual.
 type TestFlags
 	var filters as ast.StringList
@@ -122,28 +143,27 @@ type TestFlags
 	// recordedProject is the project directory whose record of the compiler release the run reports from and keeps
 	// (releases.maxon): that of a project file whose target describes the tests, as of a build of it, and none for any other run.
 	var recordedProject as ProjectRecord
-	// vector is the one vector that the run is to check, of the saved specs its tests check.
-	var vector as Option with String
+	var vector as AskedVector
 	// unplaced is whether no word names what to test: no target, directory or file.
 	var unplaced as bool
 	// command is the command the run serves, test or selftest, whose word and refused exit code its refusals take.
 	var command as String
-	// progressFile is where the run writes how many of its tests are done (takenTestProgressFile), none where none asked.
-	var progressFile as Option with String
+	// progressFile is where the run writes how many of its tests are done.
+	var progressFile as ProgressFile
 
 	static function new(consumes command String) returns TestFlags
-		return TestFlags{progressFile: Option.none, filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: TestColor.auto, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, vector: Option.none, unplaced: false, command: command}
+		return TestFlags{progressFile: ProgressFile.quiet, filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: TestColor.auto, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, vector: AskedVector.everyVector, unplaced: false, command: command}
 	end 'new'
 
 	// runsWholeProject is whether nothing narrows the run to a part of the project's tests or of their vectors.
 	function runsWholeProject() returns bool
-		return unplaced and filters.count() == 0 and not vector.isSome()
+		return unplaced and filters.count() == 0 and not vector.isOne()
 	end 'runsWholeProject'
 end 'TestFlags'
 
 // projectTestCommand is `test [target] [dir|file.maxtest] [options]`: its options are read here, and a bad value of one is
 // refused as maxon refuses it.
-function projectTestCommand(rest StringArray, given Options, consumes progressFile Option with String) returns ExitCode
+function projectTestCommand(rest StringArray, given Options, consumes progressFile ProgressFile) returns ExitCode
 	var flags = TestFlags.new(commandline.testCommandName)
 	flags.progressFile = progressFile
 	var words = ast.StringList.create(0)
@@ -156,7 +176,7 @@ function projectTestCommand(rest StringArray, given Options, consumes progressFi
 		end 'list' else if arg == commandline.testBuildFlag 'build'
 			flags.build = true
 		end 'build' else if arg.startsWith(commandline.testVectorFlagPrefix) 'vector'
-			flags.vector = Option.some(afterPrefix(arg, prefix: commandline.testVectorFlagPrefix).clone())
+			flags.vector = AskedVector.only(afterPrefix(arg, prefix: commandline.testVectorFlagPrefix).clone())
 		end 'vector' else if arg == commandline.jsonFlag 'json'
 			flags.json = true
 		end 'json' else if arg == commandline.testNoTimingFlag 'noTiming'
@@ -200,10 +220,7 @@ end 'refusedTestOptionValue'
 // positiveFlagValue is the whole number from 1 that a value of --bail=, --timeout= or an option of the corpus spells, or 0 for any other
 // value, which is refused (maxon's parsePositiveFlagValue): there is no upper bound.
 function positiveFlagValue(text String) returns Count
-	return match consumes parseCount(text) 'n'
-		some(n) gives n
-		none gives 0
-	end 'n'
+	return try parseCount(text) otherwise 0
 end 'positiveFlagValue'
 
 typealias Selection = Array with bool
@@ -526,9 +543,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	end 'notices'
 	if reportRecordedProject(flags.recordedProject) == RecordVerdict.refused then return commandline.refusedExitCode
 	let compileStarted = Clock.nowMs()
-	let prepared = preparedRun(subject, scratches: options.scratches, command: flags.command)
-	if not prepared.isSome() then return commandline.refusedExitCodeOf(flags.command)
-	let scratch = prepared.unwrap()
+	let scratch = try preparedRun(subject, scratches: options.scratches, command: flags.command) otherwise return commandline.refusedExitCodeOf(flags.command)
 	let exe = scratch.runBinary(options.target)
 	if not buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: exe) 'unbuilt'
 		scratch.end()
@@ -551,9 +566,7 @@ end 'runSubject'
 function unparsedRun(subject TestSubject, discovery Discovery, options Options, flags TestFlags) returns ExitCode
 	if flags.listOnly and not flags.build then return unparsedExit(discovery.unparsed.clone(), command: flags.command)
 	if not flags.listOnly and reportRecordedProject(flags.recordedProject) == RecordVerdict.refused then return commandline.refusedExitCode
-	let prepared = preparedRun(subject, scratches: options.scratches, command: flags.command)
-	if not prepared.isSome() then return commandline.refusedExitCodeOf(flags.command)
-	let scratch = prepared.unwrap()
+	let scratch = try preparedRun(subject, scratches: options.scratches, command: flags.command) otherwise return commandline.refusedExitCodeOf(flags.command)
 	let built = buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: scratch.runBinary(options.target))
 	scratch.end()
 	// The compile refuses every file that discovery could not parse, so one that built took none of them.
@@ -658,15 +671,28 @@ end 'testCountLine'
 
 let leftOutMark = "left out by #if"
 
-// ListedTest is a test that --list names: its index in the run, or none where `#if` leaves it out of the target's build.
+// ListedPlace is whether a test that --list names is in the target's build, and its index in the run where it is.
+union ListedPlace
+	leftOutByIf
+	inRun(index Count)
+
+	function isBuilt() returns bool
+		return match self 'place'
+			inRun(_) gives true
+			leftOutByIf gives false
+		end 'place'
+	end 'isBuilt'
+end 'ListedPlace'
+
+// ListedTest is a test that --list names.
 type ListedTest
 	var name as String
 	var symbol as String
 	var line as Count
-	var index as Option with Count
+	var place as ListedPlace
 
-	static function make(name String, line Count, consumes index Option with Count) returns ListedTest
-		return ListedTest{name: name.clone(), symbol: ast.testSymbol(name), line: line, index: index}
+	static function make(name String, line Count, consumes place ListedPlace) returns ListedTest
+		return ListedTest{name: name.clone(), symbol: ast.testSymbol(name), line: line, place: place}
 	end 'make'
 end 'ListedTest'
 
@@ -693,13 +719,13 @@ function listedFiles(discovery Discovery, selected Selection, leftSelected Selec
 		for group in discovery.groups 'groups'
 			if group.display != display then continue 'groups'
 			for test in group.tests 'tests'
-				if isSelected(selected, index: test.index) then built.push(ListedTest.make(test.name, line: test.line, index: Option.some(test.index)))
+				if isSelected(selected, index: test.index) then built.push(ListedTest.make(test.name, line: test.line, place: ListedPlace.inRun(test.index)))
 			end 'tests'
 		end 'groups'
 		var left = ListedTests.create(0)
 		var k = 0 as Count
 		for test in discovery.leftOut 'leftOut'
-			if test.display == display and isSelected(leftSelected, index: k) then left.push(ListedTest.make(test.name, line: test.line, index: Option.none))
+			if test.display == display and isSelected(leftSelected, index: k) then left.push(ListedTest.make(test.name, line: test.line, place: ListedPlace.leftOutByIf))
 			k = table.successor(k)
 		end 'leftOut'
 		var file = ListedFile.make(display)
@@ -752,9 +778,7 @@ end 'mergedByLine'
 function listTests(subject TestSubject, discovery Discovery, chosen Chosen, others ProjectTestsList, lowered ast.StringList, options Options, flags TestFlags, color bool) returns ExitCode
 	var binary = ""
 	if flags.build and chosenCount(chosen.selected) > 0 'build'
-		let prepared = preparedRun(subject, scratches: options.scratches, command: flags.command)
-		if not prepared.isSome() then return commandline.refusedExitCodeOf(flags.command)
-		let scratch = prepared.unwrap()
+		let scratch = try preparedRun(subject, scratches: options.scratches, command: flags.command) otherwise return commandline.refusedExitCodeOf(flags.command)
 		// The binary is what --build delivers, so it outlives the run's scratch, in the build directory.
 		binary = FilePath.joinedSpelling(scratch.root, name: "{testExecutableStem}{executableExtension(options.target)}")
 		let built = buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: binary)
@@ -869,10 +893,10 @@ function listedJson(mutates doc JsonDoc, files ListedFiles) returns JsonNodeIdAr
 			fields.text(doc, key: "name", value: test.name)
 			fields.text(doc, key: "symbol", value: test.symbol)
 			fields.number(doc, key: "line", value: test.line)
-			match test.index 'index'
-				some(index) then fields.text(doc, key: "select", value: "{testSelectBracket}{index}{testSelectBracket}")
-				none then fields.flag(doc, key: "leftOut", value: true)
-			end 'index'
+			match test.place 'place'
+				inRun(index) then fields.text(doc, key: "select", value: "{testSelectBracket}{index}{testSelectBracket}")
+				leftOutByIf then fields.flag(doc, key: "leftOut", value: true)
+			end 'place'
 			listed.push(fields.object(doc))
 		end 'tests'
 	end 'files'
@@ -894,10 +918,10 @@ function listingText(files ListedFiles, color bool) returns String
 	for file in files 'files'
 		listing = "{listing}{painted(file.display, code: sgrBold, color: color)}:\n"
 		for test in file.tests 'tests'
-			let mark = "" if test.index.isSome() else " {painted("({leftOutMark})", code: sgrDim, color: color)}"
+			let mark = "" if test.place.isBuilt() else " {painted("({leftOutMark})", code: sgrDim, color: color)}"
 			listing = "{listing}{reportIndent}{test.name}{mark}\n"
-			if test.index.isSome() then chosen = table.successor(chosen)
-			if not test.index.isSome() then leftOut = table.successor(leftOut)
+			if test.place.isBuilt() then chosen = table.successor(chosen)
+			if not test.place.isBuilt() then leftOut = table.successor(leftOut)
 		end 'tests'
 		if listsBuiltTest(file) then counted = table.successor(counted)
 	end 'files'
@@ -906,7 +930,7 @@ end 'listingText'
 
 function listsBuiltTest(file ListedFile) returns bool
 	for test in file.tests 'tests'
-		if test.index.isSome() then return true
+		if test.place.isBuilt() then return true
 	end 'tests'
 	return false
 end 'listsBuiltTest'
@@ -928,14 +952,6 @@ type JsonFields
 	function text(mutates self, mutates doc JsonDoc, key String, value String)
 		self.node(key, value: doc.add(jsonrpc.textNode(value)))
 	end 'text'
-
-	// textIfAny adds the key only where there is a value for it.
-	function textIfAny(mutates self, mutates doc JsonDoc, key String, value Option with String)
-		match value 'held'
-			some(text) then self.text(doc, key: key, value: text)
-			none then break
-		end 'held'
-	end 'textIfAny'
 
 	function number(mutates self, mutates doc JsonDoc, key String, value Count)
 		self.node(key, value: doc.add(JsonNode.numberNode(value as JsonFloat)))
@@ -972,7 +988,7 @@ function reportNothingToRun(reason String, root String, flags TestFlags, color b
 	end 'json' else 'text'
 		print("{painted(reason, code: sgrYellow, color: color)}\n{notes.text(color)}")
 	end 'text'
-	return 1 if notes.vectorNotRun.isSome() else exit
+	return 1 if notes.vectorNotRun.isNotRun() else exit
 end 'reportNothingToRun'
 
 // subjectBase is the directory of the subject: its own, or the one that holds its file of tests.
@@ -981,29 +997,29 @@ function subjectBase(subject TestSubject) returns String
 end 'subjectBase'
 
 // preparedRun makes the subject's test build directory, under the marker that keeps it out of the user's builds, and the run's
-// scratch directories in it and in the system's temporary area (RunScratch), in which the run stages and builds; none when one
-// could not be made, which it has said why.
-function preparedRun(subject TestSubject, scratches scratch.Registry.handle, command String) returns Option with RunScratch
+// scratch directories in it and in the system's temporary area (RunScratch), in which the run stages and builds. It throws when
+// one could not be made, having said why.
+function preparedRun(subject TestSubject, scratches scratch.Registry.handle, command String) returns RunScratch throws RefusalSaid
 	let base = subjectBase(subject)
 	let marked = FilePath.joinedSpelling(FilePath.joinedSpelling(base, name: productsDirName), name: testBuildDirName)
 	var buildRoot = marked.clone()
 	if subject.isFile() then buildRoot = FilePath.joinedSpelling(marked, name: ast.lastComponent(subject.file))
 	if not makeStagedDirectory(buildRoot) 'noRoot'
 		_ = refuseTestRun("could not create the test build directory {reportPathDisplay(buildRoot)}", command: command)
-		return Option.none
+		throw RefusalSaid.said
 	end 'noRoot'
 	let marker = FilePath.joinedSpelling(marked, name: project.ignoreMarkerName)
 	let markerText = "Generated by `maxon test`. Everything under here is a COPY of the sources under test, a project or one test file, with a test dispatcher appended, plus the binary built from it. Nothing here is yours to edit, and this marker is what keeps it out of your own builds.\n"
 	if not writeStagedFile(marker, text: markerText) 'noMarker'
 		_ = refuseTestRun("could not write {reportPathDisplay(marker)}, which is what keeps this run's generated source out of your own build", command: command)
-		return Option.none
+		throw RefusalSaid.said
 	end 'noMarker'
 	let scratch = RunScratch.prepare(scratches, buildDirectory: buildRoot)
 	if scratch.problem != "" 'noScratch'
 		_ = refuseTestRun(scratch.problem, command: command)
-		return Option.none
+		throw RefusalSaid.said
 	end 'noScratch'
-	return Option.some(scratch)
+	return scratch
 end 'preparedRun'
 
 // buildTestBinary stages the subject in the run's scratch and compiles the staged tree into the executable of its tests at exe,
@@ -1018,15 +1034,16 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	end 'unfollowed'
 	let staged = scratch.stagedTree()
 	var walkErrs = diag.ErrorList.create(0)
-	let problem = stageTests(subject, groups: groups, staged: staged, inLibrary: project.isLibraryDirectory(options.home, path: subject.root), errs: walkErrs)
+	try stageTests(subject, groups: groups, staged: staged, inLibrary: project.isLibraryDirectory(options.home, path: subject.root), errs: walkErrs) otherwise (problem) 'refused'
+		if walkErrs.count() == 0 'walked'
+			_ = refuseTestRun(problem.message(), command: flags.command)
+			return false
+		end 'walked'
+	end 'refused'
 	if walkErrs.count() > 0 'unlisted'
 		_ = report(walkErrs)
 		return false
 	end 'unlisted'
-	if problem.isSome() 'refused'
-		_ = refuseTestRun(problem.unwrap(), command: flags.command)
-		return false
-	end 'refused'
 	if options.program.isMarked() 'marked'
 		let child = FilePath.joinedSpelling(staged, name: projectfile.markedName(options.program))
 		let marker = FilePath.joinedSpelling(child, name: project.ignoreMarkerName)
@@ -1050,7 +1067,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	tests.buildsToRun(RunImage.runner)
 	tests.countAllocations = true
 	tests.runtimeSwitches.recordsTestEnd = true
-	if buildPath(staged, output: exe, options: tests, hold: Option.none).unstopped().code != 0 then return saidUncompiled()
+	if buildPath(staged, output: exe, options: tests, hold: BuildControl.free).unstopped().code != 0 then return saidUncompiled()
 	return true
 end 'buildTestBinary'
 
@@ -1075,9 +1092,8 @@ end 'mintedNames'
 // reads them: below root as a place, since a test's path may reach a tier's root through a link; a path that is not below root
 // is itself.
 function relativeUnder(path String, root String) returns String
-	let below = project.placeBelow(path, dir: root)
-	if not below.isSome() then return path.clone()
-	return FilePath.toSlash(below.unwrap())
+	let below = try project.placeBelow(path, dir: root) otherwise return path.clone()
+	return FilePath.toSlash(below)
 end 'relativeUnder'
 
 function makeStagedDirectory(path String) returns bool
@@ -1095,17 +1111,18 @@ end 'writeStagedFile'
 
 // stageTests writes the staged tree at staged, emptied first: a copy of every source file of the subject's project, at its
 // path from the project's root, the subject's files of tests each with its group's dispatcher appended, and the entry.
-// It is the problem that stopped it, or none, errs naming a directory of the subject's project that cannot be listed.
-function stageTests(subject TestSubject, groups TestGroups, staged String, inLibrary bool, mutates errs diag.ErrorList) returns Option with String
-	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
-	try Directory.createAll(stagedPath) otherwise return Option.some("could not create the staging directory {staged}")
+// It throws the problem that stopped it. errs names a directory of the subject's project that cannot be listed, and nothing is
+// staged past one.
+function stageTests(subject TestSubject, groups TestGroups, staged String, inLibrary bool, mutates errs diag.ErrorList) throws RunFault
+	let stagedPath = try FilePath.from(staged) otherwise throw RunFault.failed("could not create the staging directory {staged}")
+	try Directory.createAll(stagedPath) otherwise throw RunFault.failed("could not create the staging directory {staged}")
 	let stuck = Directory.removeContents(stagedPath, waitForBusy: Directory.afterRunWait)
 	if stuck.count() > 0 'stuck'
 		var names = ast.StringList.create(0)
 		for entry in stuck 'each'
 			names.push(entry.path.clone())
 		end 'each'
-		return Option.some("could not empty the staging directory {staged}: still held: {names.joined(separator: ", ")}")
+		throw RunFault.failed("could not empty the staging directory {staged}: still held: {names.joined(separator: ", ")}")
 	end 'stuck'
 	let base = subjectBase(subject)
 	let root = subject.root.clone()
@@ -1113,25 +1130,22 @@ function stageTests(subject TestSubject, groups TestGroups, staged String, inLib
 	var walk = project.Walk.new()
 	let sources = project.sourceFilesUnder(root, given: given, walk: walk, errs: errs)
 	let testFiles = subject.testFiles(true, errs: errs)
-	if errs.count() > 0 then return Option.none
+	if errs.count() > 0 then return
 	for source in sources 'sources'
-		let problem = stageFile(project.absolutePath(source), root: root, staged: staged, appended: "")
-		if problem.isSome() then return problem
+		try stageFile(project.absolutePath(source), root: root, staged: staged, appended: "")
 	end 'sources'
 	for file in testFiles 'tests'
 		var appended = ""
 		for group in groups 'groups'
 			if group.file == file then appended = fileDispatcherSource(group)
 		end 'groups'
-		let problem = stageFile(project.absolutePath(file), root: root, staged: staged, appended: appended)
-		if problem.isSome() then return problem
+		try stageFile(project.absolutePath(file), root: root, staged: staged, appended: appended)
 	end 'tests'
 	let entryRelative = libraryTestEntryModule(staged, sources: sources, testFiles: testFiles) if inLibrary else relativeUnder(project.absolutePath(base), root: root)
 	let entryDir = ast.pathUnder(staged, rest: entryRelative)
 	let entryModule = modulePathOf(entryRelative)
 	let entry = FilePath.joinedSpelling(entryDir, name: maxonTestEntryFileName)
-	if not writeStagedFile(entry, text: entrySource(groups, root: root, entryModule: entryModule)) then return Option.some("could not write {entry}")
-	return Option.none
+	if not writeStagedFile(entry, text: entrySource(groups, root: root, entryModule: entryModule)) then throw RunFault.failed("could not write {entry}")
 end 'stageTests'
 
 function libraryTestEntryModule(staged String, sources ast.StringList, testFiles ast.StringList) returns String
@@ -1154,12 +1168,11 @@ function addTestModuleNames(mutates names NameSet, files ast.StringList)
 	end 'files'
 end 'addTestModuleNames'
 
-function stageFile(source String, root String, staged String, appended String) returns Option with String
-	let at = try FilePath.from(source) otherwise return Option.some("could not read {source}")
-	let text = try File.readText(at) otherwise return Option.some("could not read {source}")
+function stageFile(source String, root String, staged String, appended String) throws RunFault
+	let at = try FilePath.from(source) otherwise throw RunFault.failed("could not read {source}")
+	let text = try File.readText(at) otherwise throw RunFault.failed("could not read {source}")
 	let target = ast.pathUnder(staged, rest: relativeUnder(source, root: root))
-	if not writeStagedFile(target, text: "{text}{appended}") then return Option.some("could not write {target}")
-	return Option.none
+	if not writeStagedFile(target, text: "{text}{appended}") then throw RunFault.failed("could not write {target}")
 end 'stageFile'
 
 // modulePathOf is the qualified name of the module at the directory relative to the project's root, its names apart by dots.
@@ -1263,11 +1276,22 @@ function outcomeState(o UnitOutcome) returns String
 	end 'o'
 end 'outcomeState'
 
+// VerdictNote is where a test's verdict is from: the process that the test first ran in, or elsewhere, as line says.
+union VerdictNote
+	ofFirstProcess
+	noted(line String)
+end 'VerdictNote'
+
+// BodyFailure is the operation of a test's body that failed, where a record names one.
+union BodyFailure
+	unsited
+	at(site FailureSite)
+end 'BodyFailure'
+
 // UnitResult is one test's verdict, maxon's UnitTestResult: threwType is empty when no error was reported thrown.
 type UnitResult
 	var index as Count
-	// note is the line that says where the verdict is from, where it is not that of the process the test first ran in.
-	var note as Option with String
+	var note as VerdictNote
 	var name as String
 	var symbol as String
 	var line as Count
@@ -1277,18 +1301,18 @@ type UnitResult
 	var threwCase as String
 	var threwFile as String
 	var threwLine as Count
-	// failedAt is the operation of the test's body whose failure ended the test, as the record that ended it names it; a test
-	// that panicked, crashed or ran out of time before its body failed has none.
-	var failedAt as Option with FailureSite
+	// failedAt is the operation of the test's body whose failure ended the test, as the record that ended it names it. A test
+	// that panicked, crashed or ran out of time before its body failed is unsited.
+	var failedAt as BodyFailure
 	var output as String
 	// said is what of output the runner itself says, apart from what the test or its process wrote.
 	var said as String
 	var specs as SpecLog
 	// vectorUnderWay is the vector that a test that crashed or ran out of time was running.
-	var vectorUnderWay as Option with VectorRun
+	var vectorUnderWay as RunningVector
 
 	static function make(index Count, test DiscoveredTest, outcome UnitOutcome, nanos Count, consumes output String) returns UnitResult
-		return UnitResult{index: index, note: Option.none, name: test.name.clone(), symbol: test.symbol.clone(), line: test.line, outcome: outcome, nanos: nanos, threwType: "", threwCase: "", threwFile: "", threwLine: 0, failedAt: Option.none, output: output, said: "", specs: SpecLog.new(), vectorUnderWay: Option.none}
+		return UnitResult{index: index, note: VerdictNote.ofFirstProcess, name: test.name.clone(), symbol: test.symbol.clone(), line: test.line, outcome: outcome, nanos: nanos, threwType: "", threwCase: "", threwFile: "", threwLine: 0, failedAt: BodyFailure.unsited, output: output, said: "", specs: SpecLog.new(), vectorUnderWay: RunningVector.noVector}
 	end 'make'
 
 	function isFailure() returns bool
@@ -1342,7 +1366,7 @@ type Observed
 	var threwFile as String
 	var threwLine as Count
 	// failedAt is the site that the test boundary's record of a TestFailure names.
-	var failedAt as Option with FailureSite
+	var failedAt as BodyFailure
 	var lines as ast.StringList
 	// left are the processes the test left running, as its frames name them, and countedLeft how many the executable counted.
 	var left as ast.StringList
@@ -1350,7 +1374,7 @@ type Observed
 	var specs as SpecLog
 
 	static function fresh(index Count) returns Observed
-		return Observed{index: index, ended: false, passed: false, nanos: 0, threwType: "", threwCase: "", threwFile: "", threwLine: 0, failedAt: Option.none, lines: ast.StringList.create(0), left: ast.StringList.create(0), countedLeft: 0, specs: SpecLog.new()}
+		return Observed{index: index, ended: false, passed: false, nanos: 0, threwType: "", threwCase: "", threwFile: "", threwLine: 0, failedAt: BodyFailure.unsited, lines: ast.StringList.create(0), left: ast.StringList.create(0), countedLeft: 0, specs: SpecLog.new()}
 	end 'fresh'
 end 'Observed'
 
@@ -1369,11 +1393,11 @@ end 'LaunchEnd'
 
 // launchEndOf is the end of a launch whose output was cut. Its standard output holds no record, so a cut of that alone cuts nothing.
 function launchEndOf(cut OutputCut) returns LaunchEnd
-	if cut.streams.contains(StdioStream.stderr) then return LaunchEnd.cut(OutputCut.make([StdioStream.stderr], status: cut.status.clone()))
-	return match cut.status 'status'
-		some(status) gives LaunchEnd.ran(status.clone())
-		none gives LaunchEnd.lost
-	end 'status'
+	if cut.streams.contains(StdioStream.stderr) then return LaunchEnd.cut(OutputCut.make([StdioStream.stderr], ending: cut.ending.clone()))
+	return match cut.ending 'ending'
+		ended(status) gives LaunchEnd.ran(status.clone())
+		lost gives LaunchEnd.lost
+	end 'ending'
 end 'launchEndOf'
 
 // Launch is what one start of the executable of tests gave: how it ended and its standard error. token is the one its command
@@ -1405,16 +1429,16 @@ type Launch
 		end 'ending'
 	end 'hitDeadline'
 
-	// untoldBy is why the records of the process are not all there, none where they are: it hit its deadline of timeoutMs, or it wrote
+	// untoldBy throws why the records of the process are not all there: it hit its deadline of timeoutMs, or it wrote
 	// more than the run keeps.
-	function untoldBy(timeoutMs Count) returns Option with String
-		if self.hitDeadline() then return Option.some("hit its deadline of {timeoutMs} ms{self.survivors()}")
-		return match ending 'ending'
-			cut(cut) gives Option.some(cut.deed())
+	function untoldBy(timeoutMs Count) throws RunFault
+		if self.hitDeadline() then throw RunFault.failed("hit its deadline of {timeoutMs} ms{self.survivors()}")
+		match ending 'ending'
+			cut(cut) throws RunFault.failed(cut.deed())
 			ran or
 			outlived or
 			unstarted or
-			lost gives Option.none
+			lost then return
 		end 'ending'
 	end 'untoldBy'
 
@@ -1435,7 +1459,7 @@ type Launch
 			ran or
 			outlived or
 			unstarted gives false
-			cut(cut) gives not cut.status.isSome()
+			cut(cut) gives cut.isLost()
 		end 'ending'
 	end 'lostExit'
 
@@ -1471,22 +1495,25 @@ type Launch
 		end 'ending'
 	end 'leaked'
 
-	// leakFault is the fault of a process that leaked, with what it wrote outside any test, where it says why, or none.
-	function leakFault(walk StreamWalk) returns Option with ProcessFault
-		if not self.leaked(walk) then return Option.none
-		return Option.some(ProcessFault.leaked(self.outsideTests(walk)))
+	// leakFault throws the fault of a process that leaked, with what it wrote outside any test, where it says why.
+	function leakFault(walk StreamWalk) throws ProcessFault
+		if not self.leaked(walk) then return
+		throw ProcessFault.leaked(self.outsideTests(walk))
 	end 'leakFault'
 
-	// deathReport is the report of a process that died, with how the system says it ended and what it wrote of its end, or none
+	// deathReport is the report of a process that died, with how the system says it ended and what it wrote of its end. It throws
 	// for one that came to its end, outlived its deadline, never ran or whose exit code was lost, of which nothing says how it ended.
-	function deathReport(walk StreamWalk) returns Option with String
-		return match ending 'ending'
-			ran(status) gives Option.some(deathText(target.endWords(status), walk: walk)) if not endedItself(status, walk: walk) else Option.none
+	function deathReport(walk StreamWalk) returns String throws Miss
+		var ended as TerminationStatus
+		match ending 'ending'
+			ran(status) then ended = status.clone()
 			outlived or
 			unstarted or
 			lost or
-			cut gives Option.none
+			cut then throw Miss.notFound
 		end 'ending'
+		if endedItself(ended, walk: walk) then throw Miss.notFound
+		return deathText(target.endWords(ended), walk: walk)
 	end 'deathReport'
 end 'Launch'
 
@@ -1528,11 +1555,10 @@ type RunScratch
 		let area = try Directory.temporary() otherwise 'refused'
 			return RunScratch{outside: "", inside: "", problem: ast.noTemporaryDirectoryProblem(), root: inProject.path, scratches: scratches.clone()}
 		end 'refused'
-		var outside as String
-		var inside as String
-		let problem = freshPair(scratches, outsidePlace: PairPlace.swept(area, prefix: outsideScratchDirPrefix), insidePlace: PairPlace.swept(inProject.clone(), prefix: projectScratchDirPrefix), outside: outside, inside: inside)
-		if problem.isSome() then return RunScratch{outside: "", inside: "", problem: problem.unwrap(), root: inProject.path, scratches: scratches.clone()}
-		return RunScratch{outside: outside, inside: inside, problem: "", root: inProject.path, scratches: scratches.clone()}
+		let pair = try freshPair(scratches, outsidePlace: PairPlace.swept(area, prefix: outsideScratchDirPrefix), insidePlace: PairPlace.swept(inProject.clone(), prefix: projectScratchDirPrefix)) otherwise (unmade) 'unmade'
+			return RunScratch{outside: "", inside: "", problem: unmade.message(), root: inProject.path, scratches: scratches.clone()}
+		end 'unmade'
+		return RunScratch{outside: pair.outside.clone(), inside: pair.inside.clone(), problem: "", root: inProject.path, scratches: scratches.clone()}
 	end 'prepare'
 
 	// stagedTree is where the run stages the sources of its tests: its own, so that a run of the same directory at once never
@@ -1541,24 +1567,21 @@ type RunScratch
 		return FilePath.joinedSpelling(inside, name: stagedTreeDirName)
 	end 'stagedTree'
 
-	// copyCompiler sets compiler to the run's copy of the compiler, with the directory of its build cache beside it, or is why
-	// there is none.
-	function copyCompiler(sets compiler String) returns Option with String
-		compiler = ""
+	// copyCompiler makes the run's copy of the compiler, with the directory of its build cache beside it, and is its path.
+	function copyCompiler() returns String throws RunFault
 		let copy = try checkout.compilerOfRun(FilePath.init(outside)) otherwise (e) 'uncopied'
-			return Option.some("could not copy the compiler into the run's scratch directory {outside}: {ast.replaceRefusal(e)}")
+			throw RunFault.failed("could not copy the compiler into the run's scratch directory {outside}: {ast.replaceRefusal(e)}")
 		end 'uncopied'
 		let cache = testCacheDirectory(copy)
 		try Directory.createAll(cache) otherwise (e) 'unmade'
-			return Option.some("could not create the test build cache {cache.path}: {ast.createRefusal(e)}")
+			throw RunFault.failed("could not create the test build cache {cache.path}: {ast.createRefusal(e)}")
 		end 'unmade'
-		compiler = copy.path.clone()
-		return Option.none
+		return copy.path.clone()
 	end 'copyCompiler'
 
 	// launchPair makes the two scratch directories of the launch numbered serial, empty, below the run's own (freshPair).
-	function launchPair(serial Count, sets outsideMade String, sets insideMade String) returns Option with String
-		return freshPair(scratches, outsidePlace: PairPlace.below(FilePath.init(outside).join("{serial}")), insidePlace: PairPlace.below(FilePath.init(inside).join("{serial}")), outside: outsideMade, inside: insideMade)
+	function launchPair(serial Count) returns ScratchPair throws RunFault
+		return try freshPair(scratches, outsidePlace: PairPlace.below(FilePath.init(outside).join("{serial}")), insidePlace: PairPlace.below(FilePath.init(inside).join("{serial}")))
 	end 'launchPair'
 
 	// runBinary is where the run builds the executable of its tests for target, beside its staged tree.
@@ -1574,36 +1597,57 @@ type RunScratch
 	end 'end'
 end 'RunScratch'
 
+// ScratchPair is the physical paths of a pair of scratch directories: the one outside the project and the one in it.
+type ScratchPair
+	var outside as String
+	var inside as String
+
+	static function make(consumes outside String, consumes inside String) returns ScratchPair
+		return ScratchPair{outside: outside, inside: inside}
+	end 'make'
+end 'ScratchPair'
+
 // PairPlace is where freshPair makes one of its directories: the run's own of prefix in area, made once the directories of prefix
 // that runs which have ended left there are removed (madeAfterSweep), or a launch's, below the run's own.
 union PairPlace
 	swept(area FilePath, prefix String)
 	below(directory FilePath)
 
-	// madeEmpty makes the place's directory empty, which scratches holds, setting made to its physical path, or is the problem.
-	function madeEmpty(scratches scratch.Registry.handle, sets made String) returns Option with String
-		return match self 'place'
-			swept(area, prefix) gives madeAfterSweep(scratches, area: area, prefix: prefix, command: commandline.testCommandName, made: made)
-			below(directory) gives scratch.freshRegistered(scratches, directory: directory, made: made)
+	// madeEmpty makes the place's directory empty, which scratches holds, and is its physical path.
+	function madeEmpty(scratches scratch.Registry.handle) returns String throws RunFault
+		match self 'place'
+			swept(area, prefix) then return try sweptDirectory(scratches, area: area, prefix: prefix, command: commandline.testCommandName)
+			below(directory) then return try registeredDirectory(scratches, directory: directory)
 		end 'place'
 	end 'madeEmpty'
 end 'PairPlace'
 
-// freshPair makes a pair of scratch directories empty, which scratches holds, the one outside the project and the one in it,
-// setting each made, and is none, or the problem that left the pair unmade: the outside one is removed again where the inside
-// one cannot be made.
-function freshPair(scratches scratch.Registry.handle, outsidePlace PairPlace, insidePlace PairPlace, sets outside String, sets inside String) returns Option with String
-	let outsideProblem = outsidePlace.madeEmpty(scratches, made: outside)
-	if outsideProblem.isSome() 'noOutsideScratch'
-		inside = ""
-		return outsideProblem
-	end 'noOutsideScratch'
-	let insideProblem = insidePlace.madeEmpty(scratches, made: inside)
-	if insideProblem.isSome() 'noProjectScratch'
+// sweptDirectory is the physical path of the run's own directory of prefix in area, made empty, which scratches holds, once
+// the directories of prefix that runs which have ended left there are removed (madeAfterSweep).
+function sweptDirectory(scratches scratch.Registry.handle, area FilePath, prefix String, command String) returns String throws RunFault
+	return try madeAfterSweep(scratches, area: area, prefix: prefix, command: command) otherwise (unmade) 'unmade'
+		throw RunFault.failed(unmade.message())
+	end 'unmade'
+end 'sweptDirectory'
+
+// registeredDirectory is the physical path of directory, made empty, which scratches holds.
+function registeredDirectory(scratches scratch.Registry.handle, directory FilePath) returns String throws RunFault
+	let made = try scratch.freshRegistered(scratches, directory: directory) otherwise (unmade) 'unmade'
+		throw RunFault.failed(unmade.message())
+	end 'unmade'
+	return made.clone()
+end 'registeredDirectory'
+
+// freshPair makes a pair of scratch directories empty, which scratches holds, the one outside the project and the one in it.
+// The outside one is removed again where the inside one cannot be made.
+function freshPair(scratches scratch.Registry.handle, outsidePlace PairPlace, insidePlace PairPlace) returns ScratchPair throws RunFault
+	let outside = try outsidePlace.madeEmpty(scratches)
+	let inside = try insidePlace.madeEmpty(scratches) otherwise (unmade) 'noProjectScratch'
 		var ignored = ast.StringList.create(0)
 		_ = discardScratchDirectory(scratches, directory: FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: ignored)
+		throw unmade
 	end 'noProjectScratch'
-	return insideProblem
+	return ScratchPair.make(outside.clone(), inside: inside.clone())
 end 'freshPair'
 
 // discardPair adds what is left in a pair that freshPair made to left and removes it.
@@ -1623,12 +1667,11 @@ function launchTests(plan LaunchPlan, group TestGroup, indices Indices) returns 
 	end 'each'
 	let serial = await (try plan.board.clone().launchSerial() otherwise panic("test: the board ended before the run"))
 	let token = trackingToken(serial)
-	var outside as String
-	var inside as String
-	let problem = plan.scratch.launchPair(serial, outsideMade: outside, insideMade: inside)
-	if problem.isSome() then return Launch.unstarted(problem.unwrap())
-	var launch = runLaunch(plan, directory: group.directory, select: select, token: token, outside: outside, inside: inside)
-	discardPair(plan.scratch.scratches, outside: outside, inside: inside, left: launch.leftovers)
+	let pair = try plan.scratch.launchPair(serial) otherwise (unmade) 'unmade'
+		return Launch.unstarted(unmade.message())
+	end 'unmade'
+	var launch = runLaunch(plan, directory: group.directory, select: select, token: token, outside: pair.outside, inside: pair.inside)
+	discardPair(plan.scratch.scratches, outside: pair.outside, inside: pair.inside, left: launch.leftovers)
 	if launch.lostExit() 'lost'
 		printError("{commandline.testCommandName}: {group.display}: {lostStatusReport()}\n")
 		try plan.board.clone().exitLost() otherwise panic("test: the board ended before the run")
@@ -1667,7 +1710,7 @@ end 'assignSpecVariables'
 function runLaunch(plan LaunchPlan, directory String, select String, token String, outside String, inside String) returns Launch
 	let arguments = testProcessArguments(select, token: token)
 	let assignments = testProcessVariables(outside, inside: inside, compiler: plan.compiler, vector: plan.vector)
-	let started = startedRun(plan.exe, runner: TargetRunner.native, directory: directory, assignments: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: plan.timeoutMs, pins: plan.pins, token: token, runEnd: Option.none)
+	let started = startedRun(plan.exe, runner: TargetRunner.native, directory: directory, assignments: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: plan.timeoutMs, pins: plan.pins, token: token, runEnd: HeldRunEnd.unheld)
 	return match consumes started 'started'
 		exited(status, _, stderr, left) gives Launch.make(LaunchEnd.ran(status), stderr: stderr, token: token.clone(), exitLeft: left)
 		unstarted(reason) gives Launch.unstarted(reason)
@@ -1677,13 +1720,13 @@ function runLaunch(plan LaunchPlan, directory String, select String, token Strin
 	end 'started'
 end 'runLaunch'
 
-function protocolNumber(text String) returns Option with Count
-	if text == "" then return Option.none
+function protocolNumber(text String) returns Count throws Miss
+	if text == "" then throw Miss.notFound
 	for i in 0 upto text.byteLength() 'digits'
 		let b = text.byteAt(i)
-		if b < 48 as Byte or b > 57 as Byte then return Option.none
+		if b < 48 as Byte or b > 57 as Byte then throw Miss.notFound
 	end 'digits'
-	return parseCount(text)
+	return try parseCount(text)
 end 'protocolNumber'
 
 // ProtocolRecord is a record of the protocol, which the executable of tests writes at the end of a line: a test began or ended,
@@ -1697,35 +1740,31 @@ union ProtocolRecord
 	completed
 end 'ProtocolRecord'
 
-// protocolRecord is the record that the fields are, or none for fields that are no record of the launch of the token.
-function protocolRecord(fields StringArray, token String) returns Option with ProtocolRecord
+// protocolRecord is the record that the fields are, and throws for fields that are no record of the launch of the token.
+function protocolRecord(fields StringArray, token String) returns ProtocolRecord throws Miss
 	let tag = try fields.get(0).clone() otherwise panic("test: a split of a record gives no first field")
-	if fields.count() == 1 and tag == "{ir.testProtocolCompletedTag}{token}" then return Option.some(ProtocolRecord.completed)
+	if fields.count() == 1 and tag == "{ir.testProtocolCompletedTag}{token}" then return ProtocolRecord.completed
 	let ownToken = fields.count() > 1 and fields.get(1) == token
 	if tag == protocolBeganTag 'began'
-		if fields.count() != 3 or not ownToken then return Option.none
-		return match consumes protocolNumber(fields.get(2)) 'index'
-			some(index) gives Option.some(ProtocolRecord.began(index))
-			none gives Option.none
-		end 'index'
+		if fields.count() != 3 or not ownToken then throw Miss.notFound
+		let index = try protocolNumber(fields.get(2))
+		return ProtocolRecord.began(index)
 	end 'began'
 	if tag == protocolEndedTag 'ended'
-		if fields.count() != 6 or not ownToken or (fields.get(3) != protocolPass and fields.get(3) != protocolFail) then return Option.none
-		let index = protocolNumber(fields.get(2))
-		let nanos = protocolNumber(fields.get(4))
-		let left = protocolNumber(fields.get(5))
-		if not index.isSome() or not nanos.isSome() or not left.isSome() then return Option.none
-		return Option.some(ProtocolRecord.ended(index.unwrap(), passed: fields.get(3) == protocolPass, nanos: nanos.unwrap(), left: left.unwrap()))
+		if fields.count() != 6 or not ownToken or (fields.get(3) != protocolPass and fields.get(3) != protocolFail) then throw Miss.notFound
+		let index = try protocolNumber(fields.get(2))
+		let nanos = try protocolNumber(fields.get(4))
+		let left = try protocolNumber(fields.get(5))
+		return ProtocolRecord.ended(index, passed: fields.get(3) == protocolPass, nanos: nanos, left: left)
 	end 'ended'
-	let saved = savedRecordOf(fields, token: token)
-	if saved.isSome() then return Option.some(ProtocolRecord.ofSpec(saved.unwrap()))
+	if let saved = try savedRecordOf(fields, token: token) 'saved'
+		return ProtocolRecord.ofSpec(saved)
+	end 'saved'
 	let ofFailure = tag == ir.testProtocolFailedAtTag
-	if fields.count() != (3 if ofFailure else 4) then return Option.none
-	if not ofFailure and not spellsThrownError(tag, errorCase: fields.get(1)) then return Option.none
-	return match consumes protocolNumber(fields.get(fields.count() - 1)) 'line'
-		some(line) gives Option.some(ProtocolRecord.failedAt(fields.get(1).clone(), line: line) if ofFailure else ProtocolRecord.threw(tag.clone(), errorCase: fields.get(1).clone(), file: fields.get(2).clone(), line: line))
-		none gives Option.none
-	end 'line'
+	if fields.count() != (3 if ofFailure else 4) then throw Miss.notFound
+	if not ofFailure and not spellsThrownError(tag, errorCase: fields.get(1)) then throw Miss.notFound
+	let line = try protocolNumber(fields.get(fields.count() - 1))
+	return ProtocolRecord.failedAt(fields.get(1).clone(), line: line) if ofFailure else ProtocolRecord.threw(tag.clone(), errorCase: fields.get(1).clone(), file: fields.get(2).clone(), line: line)
 end 'protocolRecord'
 
 // spellsThrownError is whether the first two fields are an error's type and case as the compiler's record of a thrown error
@@ -1748,17 +1787,16 @@ type WrappedRecord
 	end 'make'
 end 'WrappedRecord'
 
-// wrappedRecordOf is the record of the launch of token that the line text ends with, or none where it ends with none.
-function wrappedRecordOf(text String, token String) returns Option with WrappedRecord
+// wrappedRecordOf is the record of the launch of token that the line text ends with, and throws where it ends with none.
+function wrappedRecordOf(text String, token String) returns WrappedRecord throws Miss
 	let parts = text.split(ir.testProtocolWrapper)
 	let count = parts.count()
-	if count < 3 or parts.get(count - 1) != "" then return Option.none
+	if count < 3 or parts.get(count - 1) != "" then throw Miss.notFound
 	let body = parts.get(count - 2)
-	let record = protocolRecord(body.split(ir.testProtocolSeparator), token: token)
-	if not record.isSome() then return Option.none
+	let record = try protocolRecord(body.split(ir.testProtocolSeparator), token: token)
 	let written = "{ir.testProtocolWrapper}{body}{ir.testProtocolWrapper}"
 	let before = try text.byteLength() - written.byteLength() otherwise panic("test: a record is longer than its line")
-	return Option.some(WrappedRecord.make(record.unwrap(), before: text.sliceBytes(0, endPos: before).clone()))
+	return WrappedRecord.make(record, before: text.sliceBytes(0, endPos: before).clone())
 end 'wrappedRecordOf'
 
 // withoutReturn is a line without the CR before its line break, where it has one.
@@ -1793,20 +1831,27 @@ type StreamWalk
 		inFlight = false
 	end 'close'
 
-	// line takes in a line and is what of it is output, none where all of it is the runner's. A record ends the line it is on,
+	// line takes in a line and is what of it is output, and throws where all of it is the runner's. A record ends the line it is on,
 	// after what the program wrote there with no line break of its own.
-	function line(mutates self, raw String) returns Option with String
+	function line(mutates self, raw String) returns String throws Miss
 		let text = withoutReturn(raw)
-		let found = wrappedRecordOf(text, token: token)
-		if found.isSome() and not self.misplaces(found.clone().unwrap().record) 'record'
-			let wrapped = found.unwrap()
-			var kept as Option with String
-			kept = Option.none
-			if wrapped.before != "" then kept = self.output(wrapped.before.clone())
-			self.take(wrapped.record.clone())
-			return kept
-		end 'record'
-		return self.output(text)
+		if let found = try wrappedRecordOf(text, token: token) 'found'
+			if not self.misplaces(found.clone().record) 'record'
+				let wrapped = found
+				if wrapped.before == "" 'alone'
+					self.take(wrapped.record.clone())
+					throw Miss.notFound
+				end 'alone'
+				// What the program wrote is taken in ahead of the record that ends its line, also where it is no output.
+				let kept = try self.output(wrapped.before.clone()) otherwise (frames) 'framesAlone'
+					self.take(wrapped.record.clone())
+					throw frames
+				end 'framesAlone'
+				self.take(wrapped.record.clone())
+				return kept.clone()
+			end 'record'
+		end 'found'
+		return try self.output(text)
 	end 'line'
 
 	function take(mutates self, consumes record ProtocolRecord)
@@ -1854,7 +1899,7 @@ type StreamWalk
 			stray.push("a test failure reported at {site.file}:{site.line} outside any test")
 			return
 		end 'stray'
-		current.failedAt = Option.some(site)
+		current.failedAt = BodyFailure.at(site)
 	end 'failure'
 
 	function thrown(mutates self, consumes errorType String, consumes errorCase String, consumes file String, line Count)
@@ -1869,7 +1914,7 @@ type StreamWalk
 	end 'thrown'
 
 	// output takes in what is no record, the frames of what was left running and the text beside them, and is that text.
-	function output(mutates self, text String) returns Option with String
+	function output(mutates self, text String) returns String throws Miss
 		var frames = ast.StringList.create(0)
 		let kept = withoutOwnFrames(text, frames: frames)
 		for entry in frames 'frames'
@@ -1879,7 +1924,7 @@ type StreamWalk
 				leftAtExit.push(entry.clone())
 			end 'theProcessLeftIt'
 		end 'frames'
-		if frames.count() > 0 and kept == "" then return Option.none
+		if frames.count() > 0 and kept == "" then throw Miss.notFound
 		if startsDeathText(kept) then dying.clear()
 		if startsDeathText(kept) or dying.count() > 0 then dying.push(kept.clone())
 		if inFlight 'ofTheTest'
@@ -1887,7 +1932,7 @@ type StreamWalk
 		end 'ofTheTest' else 'stray'
 			stray.push(kept.clone())
 		end 'stray'
-		return Option.some(kept)
+		return kept
 	end 'output'
 
 	// lastUnended is whether the last test that began never ended. It reads the walk once it is closed.
@@ -1939,7 +1984,7 @@ function walkStream(launch Launch) returns StreamWalk
 	let pieces = launch.stderr.split("\n")
 	for i in 0 upto pieces.count() 'lines'
 		if i == pieces.count() - 1 and pieces.get(i) == "" then break 'lines'
-		_ = walk.line(pieces.get(i))
+		try walk.line(pieces.get(i)) otherwise ignore
 	end 'lines'
 	walk.processEnded(launch.exitLeft)
 	return walk
@@ -1953,9 +1998,8 @@ function executeShard(plan LaunchPlan, group TestGroup, indices Indices) returns
 	let reruns = AloneRuns.planned(plan.clone())
 	while remaining.count() > 0 'untilAnswered'
 		let launch = launchTests(plan, group: group, indices: remaining)
-		let untold = launch.untoldBy(plan.timeoutMs)
-		if untold.isSome() 'untold'
-			results.append(resultsOfUntold(plan, group: group, remaining: remaining, launch: launch, why: untold.unwrap()))
+		try launch.untoldBy(plan.timeoutMs) otherwise (untold) 'untold'
+			results.append(resultsOfUntold(plan, group: group, remaining: remaining, launch: launch, why: untold.message()))
 			break 'untilAnswered'
 		end 'untold'
 		let judged = judgedLaunch(reruns, group: group, expected: remaining, launch: launch, walk: walkStream(launch))
@@ -2002,9 +2046,7 @@ end 'resultRunAlone'
 function timedOutResult(group TestGroup, index Count, launch Launch) returns UnitResult
 	var written = launch.clone()
 	var killed = "{killedByDeadlineText}{launch.survivors()}"
-	let dump = dumpStart(launch.stderr)
-	if dump.isSome() 'dumped'
-		let at = dump.unwrap()
+	if let at = try dumpStart(launch.stderr) 'dumped'
 		written.stderr = launch.stderr.sliceBytes(0, endPos: at).clone()
 		killed = "{killed}\n{trimSpace(launch.stderr.sliceBytes(at, endPos: launch.stderr.byteLength()))}"
 	end 'dumped'
@@ -2220,16 +2262,14 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 		end 'together'
 		g = table.successor(g)
 	end 'files'
-	var compiler as String
-	let uncopied = scratch.copyCompiler(compiler)
-	if uncopied.isSome() 'uncopied'
+	let compiler = try scratch.copyCompiler() otherwise (uncopied) 'uncopied'
 		scratch.end()
-		return refuseTestRun(uncopied.unwrap(), command: flags.command)
+		return refuseTestRun(uncopied.message(), command: flags.command)
 	end 'uncopied'
 	let progress = startedTestProgress(flags.progressFile)
 	testsBegan(progressHandleOf(progress), selected: chosenCount(selected) as toolchild.TestCount)
 	let board = spawn TestBoard.create(reportOrder(groups), shardGroup: shardGroup, flags: flags.clone(), color: color, progress: progressHandleOf(progress))
-	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), compiler: compiler, timeoutMs: flags.timeoutMs, pins: pins.clone(), vector: flags.vector.clone().unwrap() if flags.vector.isSome() else "", board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
+	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), compiler: compiler, timeoutMs: flags.timeoutMs, pins: pins.clone(), vector: flags.vector.variableValue(), board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
 	parallel k in 0 upto together.count() 'together'
 		runShard(run, shard: together.get(k))
 	end 'together'
@@ -2250,7 +2290,7 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 		print(notes.text(color))
 	end 'text'
 	// A process that lost its exit code lost its leak verdict with it, so no run that had one passes.
-	if notes.vectorNotRun.isSome() or report.lostExit then return 1
+	if notes.vectorNotRun.isNotRun() or report.lostExit then return 1
 	for file in report.files 'files'
 		for result in file.results 'results'
 			if result.isFailure() then return 1
@@ -2350,8 +2390,14 @@ end 'failureDetail'
 // failureText is how a report says that a test failed: its heading, why, and shown, what the report gives of its output.
 function failureText(display String, result UnitResult, shown String, color bool) returns String
 	var detail = "{painted(outcomeLabel(result.outcome), code: sgrRed, color: color)}  {display} > {result.name}\n"
-	if result.note.isSome() then detail = "{detail}{reportIndent}{result.note.clone().unwrap()}\n"
-	if result.vectorUnderWay.isSome() then detail = "{detail}{reportIndent}{result.vectorUnderWay.clone().unwrap().failureLine()}\n"
+	match result.note 'note'
+		noted(line) then detail = "{detail}{reportIndent}{line}\n"
+		ofFirstProcess then break
+	end 'note'
+	match result.vectorUnderWay.clone() 'underWay'
+		running(run) then detail = "{detail}{reportIndent}{run.failureLine()}\n"
+		noVector then break
+	end 'underWay'
 	if result.threwType != "" then detail = "{detail}{reportIndent}threw {result.threwType}.{result.threwCase}\n{reportIndent}at {result.threwFile}:{result.threwLine}\n"
 	if shown != "" 'wrote'
 		for line in shown.split("\n") 'lines'
@@ -2363,6 +2409,13 @@ function failureText(display String, result UnitResult, shown String, color bool
 	end 'silent'
 	return detail
 end 'failureText'
+
+function siteJson(mutates doc JsonDoc, site FailureSite) returns JsonNodeId
+	var fields = JsonFields.new()
+	fields.text(doc, key: "file", value: site.file)
+	fields.number(doc, key: "line", value: site.line)
+	return fields.object(doc)
+end 'siteJson'
 
 // runJson is the report of a run as one JSON document, maxon's testRunJson; reason is why nothing ran, or empty, leftOut the
 // selected tests that `#if` left out of the build, counted where there are any, and notes what the run says of its specs.
@@ -2393,7 +2446,10 @@ function runJson(files UnitResultFiles, root String, flags TestFlags, reason Str
 			row.number(doc, key: "line", value: result.line)
 			row.text(doc, key: "state", value: outcomeState(result.outcome))
 			if flags.showTiming and measuredItsOwnDuration(result.outcome) then row.number(doc, key: "nanos", value: result.nanos)
-			if result.note.isSome() then row.text(doc, key: "note", value: result.note.clone().unwrap())
+			match result.note 'note'
+				noted(line) then row.text(doc, key: "note", value: line)
+				ofFirstProcess then break
+			end 'note'
 			if result.threwType != "" 'threw'
 				var threw = JsonFields.new()
 				threw.text(doc, key: "errorType", value: result.threwType)
@@ -2402,16 +2458,13 @@ function runJson(files UnitResultFiles, root String, flags TestFlags, reason Str
 				threw.number(doc, key: "line", value: result.threwLine)
 				row.node("threw", value: threw.object(doc))
 			end 'threw'
-			if result.failedAt.isSome() 'failedAt'
-				let site = result.failedAt.clone().unwrap()
-				var failedAt = JsonFields.new()
-				failedAt.text(doc, key: "file", value: site.file)
-				failedAt.number(doc, key: "line", value: site.line)
-				row.node("failedAt", value: failedAt.object(doc))
+			match result.failedAt.clone() 'failedAt'
+				at(site) then row.node("failedAt", value: siteJson(doc, site: site))
+				unsited then break
 			end 'failedAt'
-			if result.vectorUnderWay.isSome() 'underWay'
-				let running = result.vectorUnderWay.clone().unwrap()
-				row.node("vectorUnderWay", value: running.json(doc))
+			match result.vectorUnderWay.clone() 'underWay'
+				running(run) then row.node("vectorUnderWay", value: run.json(doc))
+				noVector then break
 			end 'underWay'
 			if result.output != "" then row.text(doc, key: "output", value: result.output)
 			if result.specs.checks.count() > 0 'checkedSpecs'

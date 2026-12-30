@@ -640,10 +640,7 @@ export type Licm
 				let word = ir.untagWordWord(x)
 				if not self.loadsPlace(f, r: word, l: l, place: place, analysis: analysis, facts: facts) then continue 'instrs'
 				let key = ir.untagWordKey(x)
-				let slot = match self.carriedSlot(key, from: first) 'slot'
-					some(made) gives made
-					none gives self.carry(f, l: l, key: key)
-				end 'slot'
+				let slot = try self.carriedSlot(key, from: first) otherwise self.carry(f, l: l, key: key)
 				ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: slot))
 				self.unread(word)
 			end 'instrs'
@@ -656,14 +653,10 @@ export type Licm
 				if x.op == ir.Opcode.opLoadAt and self.loadsPlace(f, r: x.dst, l: l, place: place, analysis: analysis, facts: facts) 'word'
 					if table.itemAt(readCount, at: ir.regIndex(x.dst)) == 0 then carryDead.push(k)
 				end 'word' else if x.op == ir.Opcode.opOwnAt 'own'
-					let key = match ir.ownAtKey(x) 'key'
-						some(of) gives of
-						none gives panic("opt: an OwnAt with no key in a loop that writes a tagged word")
-					end 'key'
-					let slot = self.carriedSlot(key, from: first)
-					if slot.isSome() 'set'
+					let key = try ir.ownAtKey(x) otherwise panic("opt: an OwnAt with no key in a loop that writes a tagged word")
+					if let slot = try self.carriedSlot(key, from: first) 'set'
 						carryOwn.push(k)
-						carryOwnSlot.push(slot.unwrap())
+						carryOwnSlot.push(slot)
 					end 'set'
 				end 'own'
 			end 'instrs'
@@ -686,11 +679,11 @@ export type Licm
 	end 'carry'
 
 	// carriedSlot is the slot of the array of the case of key among those carried from from on.
-	function carriedSlot(key Count, from Count) returns Option with Count
+	function carriedSlot(key Count, from Count) returns Count throws Miss
 		for i in from upto carryKey.count() 'carried'
-			if table.itemAt(carryKey, at: i) == key then return Option.some(table.itemAt(carrySlot, at: i))
+			if table.itemAt(carryKey, at: i) == key then return table.itemAt(carrySlot, at: i)
 		end 'carried'
-		return Option.none
+		throw Miss.notFound
 	end 'carriedSlot'
 
 	// isInCarried is whether a loop around loop l carries its place already, which is that of l then.
@@ -857,9 +850,7 @@ export type Licm
 	function preheaderOf(mutates self, mutates f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns Count
 		let head = facts.loops.headerAt(l)
 		let hb = analysis.flow.segBlockAt(head)
-		let existing = facts.existingPreheader(f, l: l, flow: analysis.flow)
-		if existing.isSome() 'found'
-			let ph = existing.unwrap()
+		if let ph = try facts.existingPreheader(f, l: l, flow: analysis.flow) 'found'
 			enterFrom(f, preheader: ph, header: hb)
 			return ph
 		end 'found'

@@ -124,8 +124,8 @@
 		for stated in entries 'entries'
 			var written = false
 			match consumes try statedEntry(stated) 'stated'
-				some(made) then written = writeStated(encoder, made: made, archive: archive)
-				none then break
+				entry(made) then written = writeStated(encoder, made: made, archive: archive)
+				unrepresentable then break
 			end 'stated'
 			if not written then return specs.SpecAnswer.refuses("InvalidEntry")
 		end 'entries'
@@ -153,12 +153,28 @@
 		end 'make'
 	end 'StatedEntry'
 
-	typealias MaybeStated = core.Option with StatedEntry
+	// What a vector states.
+	union VectorEntry
+		// The types hold no such value.
+		unrepresentable
+		entry(made StatedEntry)
+	end 'VectorEntry'
 
-	typealias StatedBytes = core.Option with ByteArray
+	// A field of a vector that may be null.
+	union StatedBytes
+		absent
+		given(bytes ByteArray)
 
-	// The `TarEntry` that a vector states, or none where the type holds no such value.
-	function statedEntry(stated specs.SpecValue) returns MaybeStated throws specs.SpecProblem
+		function isGiven() returns bool
+			return match self 'field'
+				given gives true
+				absent gives false
+			end 'field'
+		end 'isGiven'
+	end 'StatedBytes'
+
+	// The `TarEntry` that a vector states.
+	function statedEntry(stated specs.SpecValue) returns VectorEntry throws specs.SpecProblem
 		let kindName = try stated.textAt("kind")
 		let target = try optionalBytes(stated, name: "link_target")
 		let content = try optionalBytes(stated, name: "content")
@@ -167,20 +183,20 @@
 		let holdsTarget = kindName == "HardLink" or kindName == "Symlink"
 		let holdsDevice = kindName == "CharDevice" or kindName == "BlockDevice"
 		// A case of `TarKind` holds a target or device numbers, or neither, and only a file's header is followed by content.
-		if target.isSome() != holdsTarget or content.isSome() != (kindName == "File") then return MaybeStated.none
-		if major.isSome() != holdsDevice or minor.isSome() != holdsDevice then return MaybeStated.none
-		let held = bytesOrNone(content)
+		if target.isGiven() != holdsTarget or content.isGiven() != (kindName == "File") then return VectorEntry.unrepresentable
+		if major.isGiven() != holdsDevice or minor.isGiven() != holdsDevice then return VectorEntry.unrepresentable
+		let held = bytesOrEmpty(content)
 		var device = TarDevice.create(0, minor: 0)
 		if holdsDevice 'numbers'
-			let majorNumber = try parseDecimal(bytesOrNone(major)) otherwise return MaybeStated.none
-			let minorNumber = try parseDecimal(bytesOrNone(minor)) otherwise return MaybeStated.none
+			let majorNumber = try parseDecimal(bytesOrEmpty(major)) otherwise return VectorEntry.unrepresentable
+			let minorNumber = try parseDecimal(bytesOrEmpty(minor)) otherwise return VectorEntry.unrepresentable
 			device = TarDevice.create(majorNumber, minor: minorNumber)
 		end 'numbers'
 		var kind = TarKind.directory
 		match kindName 'kind'
 			"File" then kind = TarKind.file(held.count() as TarSize)
-			"HardLink" then kind = TarKind.hardLink(bytesOrNone(target))
-			"Symlink" then kind = TarKind.symlink(bytesOrNone(target))
+			"HardLink" then kind = TarKind.hardLink(bytesOrEmpty(target))
+			"Symlink" then kind = TarKind.symlink(bytesOrEmpty(target))
 			"CharDevice" then kind = TarKind.charDevice(device)
 			"BlockDevice" then kind = TarKind.blockDevice(device)
 			"Directory" then kind = TarKind.directory
@@ -188,38 +204,38 @@
 			default throws specs.SpecProblem.argument("entries", problem: "holds an entry of the kind {kindName:q}")
 		end 'kind'
 		let modeNumber = try stated.integerAt("mode")
-		let mode = try modeNumber as TarMode otherwise return MaybeStated.none
+		let mode = try modeNumber as TarMode otherwise return VectorEntry.unrepresentable
 		let time = try stated.textAt("mtime")
-		let modified = try TarTime.fromDecimal(time.toByteArray()) otherwise return MaybeStated.none
+		let modified = try TarTime.fromDecimal(time.toByteArray()) otherwise return VectorEntry.unrepresentable
 		var entry = TarEntry.create(try stated.bytesAt("name"), kind: kind, mode: mode, modified: modified)
 		// An owner's number may lie past what the type holds, so it is read from its text.
 		let userText = try numberText(stated, name: "uid")
 		let groupText = try numberText(stated, name: "gid")
-		entry.userId = try parseDecimal(userText) otherwise return MaybeStated.none
-		entry.groupId = try parseDecimal(groupText) otherwise return MaybeStated.none
+		entry.userId = try parseDecimal(userText) otherwise return VectorEntry.unrepresentable
+		entry.groupId = try parseDecimal(groupText) otherwise return VectorEntry.unrepresentable
 		entry.userName = try stated.bytesAt("uname")
 		entry.groupName = try stated.bytesAt("gname")
-		return MaybeStated.some(StatedEntry.make(entry, content: held))
+		return VectorEntry.entry(StatedEntry.make(entry, content: held))
 	end 'statedEntry'
 
-	// The bytes of the field `<name>_hex`, none where it is null.
+	// The bytes of the field `<name>_hex`.
 	function optionalBytes(stated specs.SpecValue, name String) returns StatedBytes throws specs.SpecProblem
 		match try stated.at("{name}_hex") 'value'
-			absent then return StatedBytes.none
+			absent then return StatedBytes.absent
 			flag or
 			number or
 			text or
 			bytes or
 			list or
-			record then return StatedBytes.some(try stated.bytesAt(name))
+			record then return StatedBytes.given(try stated.bytesAt(name))
 		end 'value'
 	end 'optionalBytes'
 
-	// The text of the number that the field holds, none where it is null.
+	// The text of the number that the field holds.
 	function optionalNumber(stated specs.SpecValue, name String) returns StatedBytes throws specs.SpecProblem
 		match try stated.at(name) 'value'
-			absent then return StatedBytes.none
-			number(text) then return StatedBytes.some(text.toByteArray())
+			absent then return StatedBytes.absent
+			number(text) then return StatedBytes.given(text.toByteArray())
 			flag or
 			text or
 			bytes or
@@ -228,19 +244,19 @@
 		end 'value'
 	end 'optionalNumber'
 
-	// The bytes that `value` holds, empty where it holds none.
-	function bytesOrNone(value StatedBytes) returns ByteArray
+	// The bytes that `value` holds, empty where it is null.
+	function bytesOrEmpty(value StatedBytes) returns ByteArray
 		match value 'value'
-			some(bytes) then return bytes.clone()
-			none then return ByteArray.create(0)
+			given(bytes) then return bytes.clone()
+			absent then return ByteArray.create(0)
 		end 'value'
-	end 'bytesOrNone'
+	end 'bytesOrEmpty'
 
 	// The text of a field that holds a number.
 	function numberText(stated specs.SpecValue, name String) returns ByteArray throws specs.SpecProblem
 		let text = try optionalNumber(stated, name: name)
-		if not text.isSome() then throw specs.SpecProblem.argument(name.clone(), problem: "is null")
-		return bytesOrNone(text)
+		if not text.isGiven() then throw specs.SpecProblem.argument(name.clone(), problem: "is null")
+		return bytesOrEmpty(text)
 	end 'numberText'
 
 	test 'canra/tar'

@@ -49,9 +49,8 @@ type ReadGuards
 		end 'segs'
 	end 'learn'
 
-	// passed is what is wrong with f, which the pass changed since learn and of which flow is built, or none: a read or a
-	// division that something it learned to guard it no longer does.
-	function passed(mutates self, f ir.IrFunction, flow ir.Flow) returns Option with String
+	// Only guards that protected a read or division before the pass constrain its motion.
+	function passed(mutates self, f ir.IrFunction, flow ir.Flow) throws VerificationFault
 		var start = 0 as Count
 		for i in 0 upto reads.count() 'reads'
 			let from = start
@@ -62,10 +61,9 @@ type ReadGuards
 			self.guardsOf(f, flow: flow, s: flow.defs.segAt(ir.regIndex(r)))
 			for at in from upto start 'guards'
 				let key = table.itemAt(keys, at: at)
-				if not now.contains(key) then return Option.some("%{r} runs before the {guardText(key)} that guards it")
+				if not now.contains(key) then throw VerificationFault.broken("%{r} runs before the {guardText(key)} that guards it")
 			end 'guards'
 		end 'reads'
-		return Option.none
 	end 'passed'
 
 	// guardsOf puts in now the key of each guard that segment s runs only past.
@@ -73,34 +71,32 @@ type ReadGuards
 		var at = s
 		while flow.graph.idomAt(at) != at 'up'
 			let above = flow.graph.idomAt(at)
-			match self.guardOn(f, flow: flow, from: above, to: at) 'guard'
-				some(key) then now.push(key)
-				none then break
+			if let key = try self.guardOn(f, flow: flow, from: above, to: at) 'guard'
+				now.push(key)
 			end 'guard'
 			at = above
 		end 'up'
 	end 'guardsOf'
 
-	// guardOn is the key of the guard at the end of segment from whose one outcome leads to segment to, or none.
-	function guardOn(f ir.IrFunction, flow ir.Flow, from Count, to Count) returns Option with Count
-		if flow.graph.pred.rowEnd(to) != table.successor(flow.graph.pred.rowStart(to)) then return Option.none
+	// guardOn is the key of the guard at the end of segment from whose one outcome leads to segment to.
+	function guardOn(f ir.IrFunction, flow ir.Flow, from Count, to Count) returns Count throws Miss
+		if flow.graph.pred.rowEnd(to) != table.successor(flow.graph.pred.rowStart(to)) then throw Miss.notFound
 		if flow.endsInFailure(from) 'check'
-			if to != table.successor(from) then return Option.none
+			if to != table.successor(from) then throw Miss.notFound
 			let x = f.instrAt(table.predecessor(flow.segEndAt(from)))
-			if x.op == ir.Opcode.opBounds then return self.keyOf(ir.boundsIndex(x), kind: indexChecked)
-			return self.keyOf(x.dst, kind: resultChecked)
+			if x.op == ir.Opcode.opBounds then return try self.keyOf(ir.boundsIndex(x), kind: indexChecked)
+			return try self.keyOf(x.dst, kind: resultChecked)
 		end 'check'
 		let t = f.blockAt(flow.segBlockAt(from)).term.clone()
-		if t.kind != ir.TermKind.termBranch then return Option.none
+		if t.kind != ir.TermKind.termBranch then throw Miss.notFound
 		let onTrue = flow.segBaseAt(ir.blockIndex(ir.branchIfTrue(t))) == to
-		return self.keyOf(ir.branchCond(t), kind: branchedTrue if onTrue else branchedFalse)
+		return try self.keyOf(ir.branchCond(t), kind: branchedTrue if onTrue else branchedFalse)
 	end 'guardOn'
 
-	// keyOf is the key of a guard that decides on r, or none for a constant and for a register that the pass made since learn,
-	// which guarded nothing then.
-	function keyOf(r ir.Reg, kind Count) returns Option with Count
-		if r == ir.noReg or ir.regIndex(r) >= constants.count() or table.itemAt(constants, at: ir.regIndex(r)) != ir.notConstant then return Option.none
-		return Option.some(try ir.regIndex(r) * guardKinds + kind otherwise panic("opt: a register past memory"))
+	// Constants and registers made since learn guarded nothing before the pass.
+	function keyOf(r ir.Reg, kind Count) returns Count throws Miss
+		if r == ir.noReg or ir.regIndex(r) >= constants.count() or table.itemAt(constants, at: ir.regIndex(r)) != ir.notConstant then throw Miss.notFound
+		return try ir.regIndex(r) * guardKinds + kind otherwise panic("opt: a register past memory")
 	end 'keyOf'
 end 'ReadGuards'
 

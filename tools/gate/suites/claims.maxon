@@ -40,12 +40,31 @@ enum Reading
 	byteString
 end 'Reading'
 
+union LineComment
+	absent
+	written(text String)
+
+	function claim() returns Claim
+		return match self 'comment'
+			written(text) gives claimOf(text)
+			absent gives Claim.nothing
+		end 'comment'
+	end 'claim'
+
+	function statesRefusal() returns bool
+		return match self 'comment'
+			written(text) gives commentStatesRefusal(text)
+			absent gives false
+		end 'comment'
+	end 'statesRefusal'
+end 'LineComment'
+
 // LineParts is a line of a block as the lexer reads it: what comes before its line comment, and the comment's text.
 type LineParts
 	var code as String
-	var comment as Option with String
+	var comment as LineComment
 
-	static function make(consumes code String, consumes comment Option with String) returns LineParts
+	static function make(consumes code String, consumes comment LineComment) returns LineParts
 		return LineParts{code: code, comment: comment}
 	end 'make'
 end 'LineParts'
@@ -57,7 +76,7 @@ function partsOf(line String, mutates state Reading) returns LineParts
 	while at < length 'bytes'
 		if state == Reading.code and Markdown.startsWithAt(line, at: at, until: length, prefix: commentStart) 'found'
 			let text = line.sliceBytes(offsetBy(at, count: commentStart.byteLength()), endPos: length).trim().clone()
-			return LineParts.make(line.sliceBytes(0, endPos: at).clone(), comment: Option.some(text))
+			return LineParts.make(line.sliceBytes(0, endPos: at).clone(), comment: LineComment.written(text))
 		end 'found'
 		at = match state 'state'
 			code gives pastCode(line, from: at, state: state)
@@ -65,7 +84,7 @@ function partsOf(line String, mutates state Reading) returns LineParts
 			byteString gives pastByteString(line, from: at, state: state)
 		end 'state'
 	end 'bytes'
-	return LineParts.make(line.clone(), comment: Option.none)
+	return LineParts.make(line.clone(), comment: LineComment.absent)
 end 'partsOf'
 
 // pastCode is where the reading goes on after what starts at from, in code and no line comment.
@@ -260,11 +279,7 @@ type Claims
 		var state = Reading.code
 		let inner = partsOf(comment, state: state)
 		if inner.code.trim() == "" then return
-		let claim = match inner.comment 'inner'
-			some(text) gives claimOf(text)
-			none gives Claim.nothing
-		end 'inner'
-		match claim 'claim'
+		match inner.comment.claim() 'claim'
 			nothing then return
 			malformed(code) then self.malformed(s, line: line, code: code)
 			refusal(code, words) then self.hide(s, line: line, uncommented: uncommentedLine(written, indent: indent), refusal: Stated.make(line, code: code, words: words))
@@ -322,9 +337,10 @@ function claimsOf(s Sample) returns Claims
 			end 'waiting'
 			waiting = AllWaiting.create(0)
 		end 'code'
-		let comment = match parts.comment 'comment'
-			some(text) gives text.clone()
-			none gives ""
+		var comment as String
+		match parts.comment 'comment'
+			written(text) then comment = text.clone()
+			absent then continue 'lines'
 		end 'comment'
 		if not alone 'live'
 			claims.live(s, line: number, claim: claimOf(comment))
@@ -350,13 +366,12 @@ function isClaim(claim Claim) returns bool
 	end 'claim'
 end 'isClaim'
 
-// statesRefusal is whether the comment states a refusal, or holds a line and a comment that does.
-function statesRefusal(comment String) returns bool
+function commentStatesRefusal(comment String) returns bool
 	if isClaim(claimOf(comment)) then return true
 	var state = Reading.code
 	let inner = partsOf(comment, state: state)
-	return inner.comment.isSome() and isClaim(claimOf(inner.comment.clone().unwrap()))
-end 'statesRefusal'
+	return isClaim(inner.comment.claim())
+end 'commentStatesRefusal'
 
 // judgedSurroundings refuses what surroundings may not hold: a comment that states a refusal, and a block comment, a byte string
 // or a `#if` left open at the block's place, on gapLine. It is whether that place is code.
@@ -383,6 +398,6 @@ function judgeSide(document String, lines DocumentLines, mutates state Reading, 
 		let code = parts.code.trim()
 		if inCode and code.startsWith(openDirective) then directives = offsetBy(directives, count: 1)
 		if inCode and code.startsWith(closeDirective) then directives = try directives - 1 otherwise 0
-		if parts.comment.isSome() and statesRefusal(parts.comment.clone().unwrap()) then found.refuse(document, line: l.line, why: "the surroundings are not shown, so they state no refusal: state it in the block")
+		if parts.comment.statesRefusal() then found.refuse(document, line: l.line, why: "the surroundings are not shown, so they state no refusal: state it in the block")
 	end 'lines'
 end 'judgeSide'

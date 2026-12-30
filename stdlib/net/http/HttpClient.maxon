@@ -295,27 +295,33 @@ public function reasonPhraseOf(code StatusCode) returns String
 	end 'which'
 end 'reasonPhraseOf'
 
+/// Who made a response: the program, or the server at a URL, which is that of the request `HttpClient` sent last and, after
+/// a redirect, not the one the program asked for.
+public union HttpAnswerer
+	program
+	server(url url.URL)
+end 'HttpAnswerer'
+
 /// An HTTP response with status code, headers, and body.
 public type HttpResponse
 	export var code as StatusCode
 	export var reasonPhrase as String
 	export var responseHeaders as HttpHeaders
 	export var responseBody as String
-	var answeredBy as core.Option with url.URL
+	var answeredBy as HttpAnswerer
 
 	public static function create(code StatusCode, reasonPhrase String, responseHeaders HttpHeaders, responseBody String) returns HttpResponse
-		return HttpResponse{code: code.clone(), reasonPhrase: reasonPhrase.clone(), responseHeaders: responseHeaders.clone(), responseBody: responseBody.clone(), answeredBy: core.Option.none}
+		return HttpResponse{code: code.clone(), reasonPhrase: reasonPhrase.clone(), responseHeaders: responseHeaders.clone(), responseBody: responseBody.clone(), answeredBy: HttpAnswerer.program}
 	end 'create'
 
 	public function statusCode() returns StatusCode
 		return code.clone()
 	end 'statusCode'
 
-	/// The URL that answered: that of the request `HttpClient` sent last, which after a redirect is not the one the program
-	/// asked for. None for a response that a program made.
-	public function url() returns core.Option with url.URL
+	/// Who made the response: the server that answered it, or the program.
+	public function answerer() returns HttpAnswerer
 		return answeredBy.clone()
-	end 'url'
+	end 'answerer'
 
 	public function reason() returns String
 		return reasonPhrase.clone()
@@ -510,8 +516,7 @@ end 'httpDial'
 function httpHop(chain HttpRedirectChain, proxying HttpProxying, start InstantMs, limits HttpClientLimits) returns HttpHop throws HttpError
 	let target = try httpConnectTargetOf(chain.request.requestUrl)
 	let route = try proxying.routeFor(target)
-	let forProxy = route.headReader()
-	let rawRequest = httpBuildRequest(chain.request, target: target, forProxy: forProxy)
+	let rawRequest = httpBuildRequest(chain.request, target: target, route: route)
 	let client = try route.connect(target, start: start, timeoutMs: limits.timeoutMs)
 	var transport = try transportOver(client, target: target, tls: chain.tls, start: start, timeoutMs: limits.timeoutMs)
 	try boundByTheDeadline(transport, start: start, timeoutMs: limits.timeoutMs) otherwise (cause) 'spent'
@@ -519,7 +524,7 @@ function httpHop(chain HttpRedirectChain, proxying HttpProxying, start InstantMs
 		throw cause
 	end 'spent'
 	var inbound = stream.StreamReader.over(transport)
-	let hop = try exchangeOver(inbound, rawRequest: rawRequest, chain: chain, limits: limits, askedProxy: forProxy.isSome()) otherwise (cause) 'failed'
+	let hop = try exchangeOver(inbound, rawRequest: rawRequest, chain: chain, limits: limits, askedProxy: route.isForwarded()) otherwise (cause) 'failed'
 		inbound.source.close()
 		throw cause
 	end 'failed'
@@ -622,7 +627,7 @@ function withFramedBody(mutates inbound HttpTransportReader, consumes response H
 		chunked gives try readChunkedBody(inbound, cap: cap)
 		closeDelimited gives try readUntilClosed(inbound, cap: cap)
 	end 'framing'
-	whole.answeredBy = core.Option.some(from.clone())
+	whole.answeredBy = HttpAnswerer.server(from.clone())
 	return whole
 end 'withFramedBody'
 

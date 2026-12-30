@@ -159,10 +159,11 @@ type UnitJoin
 		if not routines.find(next.codeSymbolAt(first).symbol, slot: slot) then return false
 		let section = routines.valueAt(slot)
 		for d in first upto past 'definitions'
-			if not next.codeSymbolAt(d).instance or not routines.copied(next.codeSymbolAt(d).symbol).holds(section) then return false
+			if not next.codeSymbolAt(d).instance or not (try (routines.copied(next.codeSymbolAt(d).symbol) == section) otherwise false) then return false
 		end 'definitions'
 		let (ownBegin, ownFinish) = w.sectionBounds(section)
-		return not codeDifference(w, begin: ownBegin, finish: ownFinish, ou: next, otherBegin: begin, otherFinish: finish).isSome()
+		try codeDifference(w, begin: ownBegin, finish: ownFinish, ou: next, otherBegin: begin, otherFinish: finish) otherwise return false
+		return true
 	end 'holdsRoutine'
 
 	// heldPieces are the pieces of next's data that w holds already, each a constant under a symbol, with where w holds each.
@@ -173,7 +174,8 @@ type UnitJoin
 			if not def.instance then continue 'symbols'
 			if not shared.find(def.symbol, slot: slot) then continue 'symbols'
 			let own = try w.dataSymbols.get(shared.valueAt(slot)) otherwise panic("dataSymbols: index out of range")
-			if own.identity != def.identity or dataDifference(w.data, at: own.offset, od: next.data, otherAt: def.offset).isSome() then continue 'symbols'
+			if own.identity != def.identity then continue 'symbols'
+			try dataDifference(w.data, at: own.offset, od: next.data, otherAt: def.offset) otherwise continue 'symbols'
 			let (piece, start, _) = next.data.pieceHolding(def.offset)
 			held.insert(piece, value: after(after(start, at: def.offset), at: own.offset))
 		end 'symbols'
@@ -308,8 +310,11 @@ function appendSections(mutates w CodeUnit, mutates next CodeUnit, mutates code 
 		let following = table.successor(s)
 		let finish = next.sections.get(following).clone() if following < next.sections.count() else past.clone()
 		var section = next.sections.get(s).clone()
-		let take = takeOfSection(next.areas, section: s, next: nextArea)
-		if code.leaves(section.code) 'left'
+		let leftOut = code.leaves(section.code)
+		if let take = try takeOfSection(next.areas, section: s, next: nextArea) 'area'
+			if not leftOut then w.areas.push(SectionArea.make(w.sections.count(), take: take))
+		end 'area'
+		if leftOut 'left'
 			symbols = target.sum(symbols, b: after(section.symbolFixups, at: finish.symbolFixups))
 			data = target.sum(data, b: after(section.dataFixups, at: finish.dataFixups))
 			imports = target.sum(imports, b: after(section.importFixups, at: finish.importFixups))
@@ -321,7 +326,6 @@ function appendSections(mutates w CodeUnit, mutates next CodeUnit, mutates code 
 		section.dataFixups = target.sum(w.asm.dataFixups.count(), b: after(data, at: section.dataFixups))
 		section.importFixups = target.sum(w.asm.importFixups.count(), b: after(imports, at: section.importFixups))
 		section.steps = target.sum(w.steps.count(), b: after(steps, at: section.steps))
-		if take.isSome() then w.areas.push(SectionArea.make(w.sections.count(), take: take.unwrap()))
 		w.sections.push(section)
 	end 'sections'
 end 'appendSections'

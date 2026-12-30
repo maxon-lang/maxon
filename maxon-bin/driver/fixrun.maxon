@@ -75,19 +75,24 @@ type FixIntake
 	end 'make'
 
 	// take takes in a result, and writes the spec file closes, whose last test the result is of.
-	function take(mutates self, result FixResult, closes Option with FixFile) throws ast.OutputRefusal
+	function take(mutates self, result FixResult, closes FixClose) throws ast.OutputRefusal
 		if result.edits.count() == 0 'unedited'
 			try takeFixResult(tally, result: result)
 		end 'unedited' else 'edited'
 			try takeFixResult(edited, result: result)
 		end 'edited'
-		if result.edits.count() > 0 then textsEdited.push(result.editsOf.clone().unwrap())
+		if result.edits.count() > 0 'edited'
+			match result.editsOf 'source'
+				placed(text) then textsEdited.push(text.clone())
+				unplaced then panic("fix: edits have no source")
+			end 'source'
+		end 'edited'
 		for i in 0 upto result.edits.count() 'edits'
 			edits.push(result.edits.get(i).clone())
 		end 'edits'
 		match closes 'closes'
-			some(file) then try self.writeSpec(file)
-			none then return
+			last(file) then try self.writeSpec(file)
+			open then return
 		end 'closes'
 	end 'take'
 
@@ -153,12 +158,12 @@ type FixSpecsWalk implements ProgramWalk
 	function listUnit(mutates self, mutates fields FieldReader) throws FieldFault
 		names.push(try fields.text())
 		operands.push(try fields.text())
-		var file = FixClose.none
+		var file = FixClose.open
 		let last = try fields.flag()
 		if last 'last'
 			let path = try fields.text()
 			let display = try fields.text()
-			file = FixClose.some(FixFile.make(path, display: display, text: try fields.text()))
+			file = FixClose.last(FixFile.make(path, display: display, text: try fields.text()))
 		end 'last'
 		closes.push(file)
 	end 'listUnit'
@@ -180,7 +185,10 @@ type FixSpecsWalk implements ProgramWalk
 	end 'finish'
 end 'FixSpecsWalk'
 
-typealias FixClose = Option with FixFile
+union FixClose
+	last(value FixFile)
+	open
+end 'FixClose'
 
 typealias FixCloses = Array with FixClose
 
@@ -222,6 +230,11 @@ function fixJobName(job FixJob, files FixFiles) returns String
 	end 'job'
 end 'fixJobName'
 
+function writeEditSource(mutates fields FieldWriter, text String)
+	fields.flag(true)
+	fields.text(text)
+end 'writeEditSource'
+
 // fixResultFields are the fields that hold a result, which parsedFixResult takes back. The executable that the system kept a
 // worker from deleting is in the worker's scratch, which the worker's end names.
 function fixResultFields(result FixResult) returns StringArray
@@ -235,8 +248,10 @@ function fixResultFields(result FixResult) returns StringArray
 		fields.text(write.said)
 	end 'writes'
 	fields.edits(result.edits)
-	fields.flag(result.editsOf.isSome())
-	if result.editsOf.isSome() then fields.text(result.editsOf.clone().unwrap())
+	match result.editsOf 'source'
+		placed(text) then writeEditSource(fields, text: text)
+		unplaced then fields.flag(false)
+	end 'source'
 	writeTally(fields, tally: result.tally)
 	return fields.fields.clone()
 end 'fixResultFields'
@@ -253,7 +268,7 @@ function parsedFixResult(mutates fields FieldReader) returns FixResult throws Fi
 	end 'writes'
 	result.edits = try fields.edits()
 	let placed = try fields.flag()
-	if placed then result.editsOf = Option.some(try fields.text())
+	if placed then result.editsOf = EditSource.placed(try fields.text())
 	result.tally = try parsedTally(fields)
 	return result
 end 'parsedFixResult'
@@ -284,7 +299,10 @@ type FixBench
 	end 'make'
 end 'FixBench'
 
-typealias FixSlot = Option with FixResult
+union FixSlot
+	finished(value FixResult)
+	pending
+end 'FixSlot'
 
 typealias FixSlots = Array with FixSlot
 
@@ -317,7 +335,7 @@ service FixBoard has stopPolicy Drain
 	static function create(jobs Count, consumes intake FixIntake, consumes reports CaseReports) returns Self
 		var results = FixSlots.create(0)
 		for _ in 0 upto jobs 'slots'
-			results.push(Option.none)
+			results.push(FixSlot.pending)
 		end 'slots'
 		return Self{results: results, next: 0, underWay: 0, starts: StartQueue.new(), resting: Resting.new(), taken: 0, ended: false, intake: intake, reports: reports, writeRefused: false, code: 0}
 	end 'create'
@@ -355,7 +373,7 @@ service FixBoard has stopPolicy Drain
 			reports.flush()
 			taken = offsetBy(taken, by: 1)
 		end 'reports' else 'holds'
-			try results.set(index, value: Option.some(result)) otherwise panic("results: index out of range")
+			try results.set(index, value: FixSlot.finished(result)) otherwise panic("results: index out of range")
 		end 'holds'
 		underWay = table.predecessor(underWay)
 		fill(bench)
@@ -381,11 +399,15 @@ service FixBoard has stopPolicy Drain
 	// the last. A file it cannot write is printed as the run's error when it is met, since the board is a service, which must
 	// not end the process, and fails the run.
 	function takeReady(mutates self, bench frozen with FixBench)
-		while taken < results.count() and results.get(taken).isSome() 'ready'
+		while taken < results.count() 'ready'
 			let index = taken
-			let result = exchange(results.get(index), value: FixSlot.none).unwrap()
+			var result as FixResult
+			match consumes exchange(results.get(index), value: FixSlot.pending) 'slot'
+				finished(done) then result = done
+				pending then break 'ready'
+			end 'slot'
 			taken = offsetBy(taken, by: 1)
-			try intake.take(result, closes: closedBy(bench, index: index)) otherwise (refusal) 'refused'
+			try intake.take(result, closes: try FixClose.last(closedBy(bench, index: index)) otherwise FixClose.open) otherwise (refusal) 'refused'
 				_ = refusedOutput(refusal)
 				writeRefused = true
 			end 'refused'
@@ -404,12 +426,27 @@ service FixBoard has stopPolicy Drain
 end 'FixBoard'
 
 // closedBy is the spec file whose last test the job at index is.
-function closedBy(bench frozen with FixBench, index Count) returns FixClose
-	return match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
-		spec(value) gives FixClose.some(fixFileAt(bench.files, index: value.file)) if value.last else FixClose.none
-		program(_) gives FixClose.none
+function closedBy(bench frozen with FixBench, index Count) returns FixFile throws Miss
+	var spec as FixSpecJob
+	match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
+		spec(value) then spec = value.clone()
+		program(_) then throw Miss.notFound
 	end 'job'
+	if not spec.last then throw Miss.notFound
+	return fixFileAt(bench.files, index: spec.file)
 end 'closedBy'
+
+union FixScratch
+	local(scratch Scratch)
+	supervised
+
+	function finish() returns Count
+		return match self 'scratch'
+			local(own) gives own.finish()
+			supervised gives 0
+		end 'scratch'
+	end 'finish'
+end 'FixScratch'
 
 // runFixes fixes the programs and the tests of the spec files at paths, in their order, on the lanes of a parallel loop, and
 // gives the code the process exits with, which the last result the board took in left, once every lane and the board have
@@ -432,8 +469,8 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	for i in 0 upto paths.count() 'paths'
 		if not isSpecPath(paths.get(i)) 'program'
 			match consumes (try shares.get(i) otherwise panic("fix: a path with no share")).clone() 'share'
-				some(share) then jobs.push(FixJob.program(share))
-				none then continue 'paths'
+				job(share) then jobs.push(FixJob.program(share))
+				jobless then continue 'paths'
 			end 'share'
 			continue 'paths'
 		end 'program'
@@ -455,19 +492,19 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	end 'paths'
 	var reports = CaseReports.none()
 	// A worker makes its executables in the directory of the run that supervises it, and a run of its own in one of its own.
-	var own = Option.none as Option with Scratch
+	var own = FixScratch.supervised
 	var executables = ""
 	var serials = project.CountList.create(0)
 	for serial in 0 upto jobs.count() 'jobs'
 		serials.push(serial)
 	end 'jobs'
-	if options.worker.isSome() 'worker'
+	if options.worker.isNamed() 'worker'
 		var names = ast.StringList.create(0)
 		for job in jobs 'names'
 			names.push(fixJobName(job, files: files))
 		end 'names'
 		var told = WorkerSelection.new()
-		match consumes workerSelection(options.worker.clone().unwrap(), names: names, changed: walkChanged) 'selection'
+		match consumes workerSelection(options.worker.path(), names: names, changed: walkChanged) 'selection'
 			read(value) then told = value
 			refused(reason) then return refusedWorker(commandline.fixCommandName, reason: reason)
 		end 'selection'
@@ -481,11 +518,11 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 		jobs = taken
 		serials = told.serials.clone()
 		reports = CaseReports.ofWorker(takenNames, serials: told.serials.clone())
-		executables = told.setting(executablesSetting).unwrap()
+		executables = try told.setting(executablesSetting) otherwise panic("{commandline.fixCommandName}: a worker is told no setting `{executablesSetting}`, the directory its programs are built in")
 	end 'worker' else 'alone'
 		let scratch = try fixScratch(options)
 		executables = scratch.directory.clone()
-		own = Option.some(scratch)
+		own = FixScratch.local(scratch)
 	end 'alone'
 	var needed = noTargetFlags()
 	var checked = noTargetFlags()
@@ -502,7 +539,7 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	var errs = diag.ErrorList.create(0)
 	let shared = prepareSharedRuntimes(needed, given: options, errs: errs)
 	if errs.count() > 0 'unprepared'
-		if own.isSome() then _ = own.unwrap().finish()
+		_ = own.finish()
 		return report(errs)
 	end 'unprepared'
 	let board = spawn FixBoard.create(jobs.count(), intake: FixIntake.make(checkOnly, unit: unit), reports: reports)
@@ -513,7 +550,7 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	end 'lanes'
 	let code = await (try board.exitCode() otherwise panic("fix: the board ended before the run"))
 	board.stop()
-	if own.isSome() and own.unwrap().finish() > 0 then return diagnosticsExitCode
+	if own.finish() > 0 then return diagnosticsExitCode
 	return code
 end 'runFixes'
 
@@ -569,7 +606,7 @@ end 'fixJob'
 function fixSpecJob(bench frozen with FixBench, job FixSpecJob, serial Count) returns FixResult
 	let file = fixFileAt(bench.files, index: job.file)
 	var result = fixSpecTestAt(bench.shared, libraries: bench.libraries, lanes: CheckLanes.ownLane, given: bench.options, exe: numberedExecutable(bench.executables, n: serial, suffix: executableExtension(hostTarget())), display: file.display, text: file.text, test: job.test, checkOnly: bench.checkOnly, choices: bench.choices)
-	result.editsOf = Option.some(editedTextOf(file.text))
+	result.editsOf = EditSource.placed(editedTextOf(file.text))
 	return result
 end 'fixSpecJob'
 
@@ -627,9 +664,9 @@ function fixSpecText(display String, text String, exe String, given Options, cho
 		for edit in result.edits 'edits'
 			all.edits.push(edit.clone())
 		end 'edits'
-		match consumes exchange(result.left, value: LeftExecutable.none) 'left'
-			some(path) then all.left = Option.some(path)
-			none then continue 'tests'
+		match consumes exchange(result.left, value: CleanupState.removed) 'left'
+			left(path) then all.left = CleanupState.left(path)
+			removed then continue 'tests'
 		end 'left'
 	end 'tests'
 	return SpecFix.fixed(all)

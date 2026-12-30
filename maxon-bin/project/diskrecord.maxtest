@@ -39,10 +39,7 @@ function listedThrough(dir FilePath, mutates walk Walk) returns DirectoryListing
 end 'listedThrough'
 
 function digestThrough(file FilePath, mutates walk Walk) returns table.Digest
-	return match consumes walk.digest(file.path) 'digest'
-		some(found) gives found
-		none panic("the file {file.path} cannot be read")
-	end 'digest'
+	return try walk.digest(file.path) otherwise panic("the file {file.path} cannot be read")
 end 'digestThrough'
 
 function requireReads(reads DiskReads, listings Count, contents Count, what String)
@@ -157,7 +154,7 @@ test 'a link retargeted inside a directory whose stamp agrees is seen'
 	var walk = walkOver(record, moment: settledMoment())
 	let listing = listedThrough(dir, walk: walk)
 	let reads = walk.view.reads.clone()
-	let named = listing.linkIdentity("linked")
+	let named = try listing.linkIdentity("linked") otherwise "no link"
 	let twoIdentity = walk.places.identityOf(absolutePath(two.path))
 	let moved = placesMovedNow(kept)
 	table.removedLink(link)
@@ -165,11 +162,7 @@ test 'a link retargeted inside a directory whose stamp agrees is seen'
 	if record.count() != 1 then panic("a settled view learned {record.count()} readings of one directory")
 	requireReads(reads, listings: 0, contents: 0, what: "a view of a directory whose stamp agrees")
 	if reads.links != 1 then panic("the view followed {reads.links} links of a directory that holds one")
-	let retargeted = match named 'named'
-		some(identity) gives sameSpelling(identity, b: twoIdentity)
-		none gives false
-	end 'named'
-	if not retargeted then panic("the link does not name its new target {twoIdentity}")
+	if not sameSpelling(named, b: twoIdentity) then panic("the link does not name its new target {twoIdentity}")
 	if not moved then panic("a directory whose link was retargeted did not move")
 end 'a link retargeted inside a directory whose stamp agrees is seen'
 
@@ -200,7 +193,7 @@ test 'a directory read for some names has not moved when an entry of another nam
 	timesSet(base, time: fixedTime(1_600_000_000))
 	var first = walkOver(DiskRecord.new(), moment: settledMoment())
 	let key = first.keyOf(base.path)
-	_ = first.view.entries(base.path, identity: Option.some(key), names: EntryNames.endingIn(".maxproj"))
+	_ = first.view.entries(base.path, identity: PlaceIdentity.keyed(key), names: EntryNames.endingIn(".maxproj"))
 	let record = first.view.learning()
 	let kept = RestedPlaces.readBy(first.view)
 	writtenFile(base.join("B.maxon"), text: "let b = 1\n")
@@ -273,7 +266,7 @@ test 'the readings of the runtime move with a file of it, and with one that come
 	table.madeDirectory(runtime)
 	writtenFile(runtime.join("a.maxon"), text: "let a = 1\n")
 	var walk = walkOver(DiskRecord.new(), moment: settledMoment())
-	let kept = runtimeReadings(homeFrom(base.path, executable: Option.none), walk: walk)
+	let kept = runtimeReadings(homeFrom(base.path, executable: CompilerImage.unlocated), walk: walk)
 	writtenFile(runtime.join("notes.txt"), text: "n\n")
 	let beside = placesMovedNow(kept)
 	writtenFile(runtime.join("b.maxon"), text: "let b = 1\n")
@@ -349,10 +342,7 @@ test 'an entry removed after its directory was listed is left out, and a link th
 end 'an entry removed after its directory was listed is left out, and a link that names nothing still refuses its listing'
 
 function namedListingDigest(dir FilePath, name String) returns table.Digest
-	return match consumes recordedListingNow(dir.path, names: EntryNames.named(name.clone())) 'now'
-		some(listing) gives listing.digest.clone()
-		none panic("the directory {dir.path} cannot be listed")
-	end 'now'
+	return try recordedListingNow(dir.path, names: EntryNames.named(name.clone())).digest.clone() otherwise panic("the directory {dir.path} cannot be listed")
 end 'namedListingDigest'
 
 test 'a listing of one name reads that entry alone, and no entry beside it changes what it holds'
@@ -392,7 +382,10 @@ end 'a listing of some names covers those of another that it holds every entry o
 function refusalsOf(dir FilePath, reached DirectoryReached) returns String
 	var walk = Walk.new()
 	var errs = diag.ErrorList.create(0)
-	let listed = listingOrRefused(DirectoryListing.of(dir.path, walk: walk), reached: reached, errs: errs).isSome()
+	var listed = true
+	try listingOrRefused(DirectoryListing.of(dir.path, walk: walk), reached: reached, errs: errs) otherwise 'refused'
+		listed = false
+	end 'refused'
 	return "listed {listed}, {errs.count()} refused"
 end 'refusalsOf'
 
@@ -416,12 +409,8 @@ end 'a directory removed after the listing above it is left out with no refusal,
 function climbAllocations(dir FilePath, found FilePath) returns HeapCount
 	var walk = Walk.new()
 	let before = HeapStats.allocationsMade()
-	let governing = governingProjectFile(dir.path, ceiling: Option.none, walk: walk)
+	let named = try governingProjectFile(dir.path, ceiling: SearchCeiling.unbounded, walk: walk) otherwise "no project file"
 	let made = try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
-	let named = match governing 'governing'
-		some(file) gives file.clone()
-		none gives "no project file"
-	end 'governing'
 	if named != found.path then panic("the search above {dir.path} found {named}, not {found.path}")
 	return made
 end 'climbAllocations'

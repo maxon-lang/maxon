@@ -46,12 +46,12 @@ type Decl
 	var params as StringArray
 	var fields as Fields
 	var cases as Cases
-	var target as Option with String
+	var target as tsv.CellText
 	var file as String
 	var line as Count
 
 	static function make(consumes module String, consumes name String, kind DeclKind, consumes file String, line Count) returns Decl
-		return Decl{module: module, name: name, kind: kind, params: StringArray.create(0), fields: Fields.create(0), cases: Cases.create(0), target: Option.none, file: file, line: line}
+		return Decl{module: module, name: name, kind: kind, params: StringArray.create(0), fields: Fields.create(0), cases: Cases.create(0), target: tsv.CellText.unwritten, file: file, line: line}
 	end 'make'
 end 'Decl'
 
@@ -59,37 +59,19 @@ typealias Decls = Array with Decl
 
 typealias DeclIndex = Map with String, Count
 
-// libraryModule is the module of the library's core, whose names every module writes bare, and optionName its union of what may be
-// missing.
-let libraryModule = "core"
-
-let optionName = "Option"
-
-// optionDecl is the library's `Option`, whose source the generator does not read.
-function optionDecl() returns Decl
-	var option = Decl.make(libraryModule, name: optionName, kind: DeclKind.unionDecl, file: "stdlib/core/Option.maxon", line: 1)
-	option.params.push("T")
-	option.cases.push(Case.make("some", payload: [Field.make("value", ty: "T", line: 1)], writesRaw: false))
-	option.cases.push(Case.make("none", payload: Fields.create(0), writesRaw: false))
-	return option
-end 'optionDecl'
-
-// World holds the declarations of every module the generator reads, by module and name, and `Option`.
 type World
 	var decls as Decls
 	var index as DeclIndex
 
 	static function new() returns World
-		var index = DeclIndex.create()
-		index.upsert("{libraryModule}.{optionName}", value: 0)
-		return World{decls: [optionDecl()], index: index}
+		return World{decls: Decls.create(0), index: DeclIndex.create()}
 	end 'new'
 
-	// find is the place of the declaration of module named name, none where module declares no such name.
-	function find(module String, name String) returns Option with Count
+	// find is the place of the declaration of module named name, a miss where module declares no such name.
+	function find(module String, name String) returns Count throws Miss
 		let key = "{module}.{name}"
-		if not index.contains(key) then return Option.none
-		return Option.some(try index.get(key) otherwise panic("cache: a declaration the index holds has no place"))
+		if not index.contains(key) then throw Miss.notFound
+		return try index.get(key) otherwise panic("cache: a declaration the index holds has no place")
 	end 'find'
 
 	function at(d Count) returns Decl
@@ -98,9 +80,8 @@ type World
 
 	// add adds a declaration, which its module must not declare already.
 	function add(mutates self, consumes d Decl) throws Problem
-		match find(d.module, name: d.name) 'twice'
-			some(prev) then throw Problem.declaredTwice(d.file.clone(), line: d.line, module: d.module.clone(), name: d.name.clone(), prevFile: at(prev).file.clone(), prevLine: at(prev).line)
-			none then break
+		if let prev = try find(d.module, name: d.name) 'twice'
+			throw Problem.declaredTwice(d.file.clone(), line: d.line, module: d.module.clone(), name: d.name.clone(), prevFile: at(prev).file.clone(), prevLine: at(prev).line)
 		end 'twice'
 		index.upsert("{d.module}.{d.name}", value: decls.count())
 		decls.push(d)
@@ -145,16 +126,13 @@ function readFile(mutates w World, module String, file String, lines StringArray
 	var i = 0 as Count
 	while i < n 'lines'
 		let line = lines.get(i)
-		let alias = aliasHeader(line)
-		let found = alias if alias.isSome() else typeHeader(line)
-		if not found.isSome() 'other'
+		let header = try declHeader(line) otherwise 'other'
 			i = i + 1
 			continue 'lines'
 		end 'other'
-		let header = found.clone().unwrap()
 		var d = Decl.make(module.clone(), name: header.name.clone(), kind: header.kind, file: file.clone(), line: i + 1)
 		if header.kind == DeclKind.aliasDecl 'alias'
-			d.target = Option.some(header.rest.clone())
+			d.target = tsv.CellText.written(header.rest.clone())
 			try w.add(d)
 			i = i + 1
 			continue 'lines'
@@ -170,15 +148,15 @@ function readFile(mutates w World, module String, file String, lines StringArray
 			let member = lines.get(i)
 			if member == closing then break 'members'
 			if d.kind == DeclKind.recordDecl 'record'
-				let field = fieldLine(member)
-				if field.isSome() 'field'
-					let f = field.clone().unwrap()
+				if let f = try fieldLine(member) 'field'
 					d.fields.push(Field.make(f.name.clone(), ty: f.rest.clone(), line: i + 1))
 				end 'field'
 			end 'record' else if d.kind == DeclKind.unionDecl or d.kind == DeclKind.enumDecl 'cases'
-				let caseOf = caseLine(member)
-				if caseOf.isSome() and not isNotCase(caseOf.clone().unwrap().name) 'case'
-					let c = caseOf.clone().unwrap()
+				if let c = try caseLine(member) 'case'
+					if isNotCase(c.name) 'word'
+						i = i + 1
+						continue 'members'
+					end 'word'
 					var payload = Fields.create(0)
 					if c.rest != "" 'payload'
 						for part in splitTop(c.rest) 'parts'
@@ -217,8 +195,8 @@ type Header
 	var rest as String
 	var raw as bool
 
-	static function found(kind DeclKind, consumes name String, consumes rest String, raw bool) returns Option with Header
-		return Option.some(Header{kind: kind, name: name, rest: rest, raw: raw})
+	static function found(kind DeclKind, consumes name String, consumes rest String, raw bool) returns Self
+		return Header{kind: kind, name: name, rest: rest, raw: raw}
 	end 'found'
 end 'Header'
 
@@ -253,20 +231,28 @@ function afterExport(line String, from Count) returns Count
 	return from
 end 'afterExport'
 
+// declHeader is what a line declares: an alias, or a type, a union or an enum.
+function declHeader(line String) returns Header throws Miss
+	if let alias = try aliasHeader(line) 'alias'
+		return alias
+	end 'alias'
+	return try typeHeader(line)
+end 'declHeader'
+
 // aliasHeader is `^(?:export )?typealias (\w+) = (.+)$`: the alias's name and target.
-function aliasHeader(line String) returns Option with Header
+function aliasHeader(line String) returns Header throws Miss
 	let keyword = "typealias "
 	let start = afterExport(line, from: 0)
-	if not startsAt(line, s: keyword, at: start) then return Option.none
-	return namedTail(line, nameAt: plus(start, b: keyword.byteLength()), separator: " = ", kind: DeclKind.aliasDecl)
+	if not startsAt(line, s: keyword, at: start) then throw Miss.notFound
+	return try namedTail(line, nameAt: plus(start, b: keyword.byteLength()), separator: " = ", kind: DeclKind.aliasDecl)
 end 'aliasHeader'
 
 // namedTail is a declaration of kind whose name starts at nameAt and is followed by separator and a rest that is not empty.
-function namedTail(line String, nameAt Count, separator String, kind DeclKind) returns Option with Header
+function namedTail(line String, nameAt Count, separator String, kind DeclKind) returns Header throws Miss
 	let nameEnd = wordEnd(line, at: nameAt)
-	if nameEnd == nameAt or not startsAt(line, s: separator, at: nameEnd) then return Option.none
+	if nameEnd == nameAt or not startsAt(line, s: separator, at: nameEnd) then throw Miss.notFound
 	let rest = tail(line, at: plus(nameEnd, b: separator.byteLength()))
-	if rest == "" then return Option.none
+	if rest == "" then throw Miss.notFound
 	return Header.found(kind, name: line.sliceBytes(nameAt, endPos: nameEnd).clone(), rest: rest, raw: false)
 end 'namedTail'
 
@@ -276,7 +262,7 @@ let usesWord = " uses "
 
 // typeHeader is `^(?:export )?(type|union|enum) (\w+)(?: uses ([\w, ]+?))?(?: implements .*)?$`: the declaration's kind,
 // name and type parameters, the shortest run of word bytes, commas and spaces after which the line ends or implements.
-function typeHeader(line String) returns Option with Header
+function typeHeader(line String) returns Header throws Miss
 	let start = afterExport(line, from: 0)
 	var kind = DeclKind.recordDecl
 	var nameAt = start
@@ -289,20 +275,20 @@ function typeHeader(line String) returns Option with Header
 		kind = DeclKind.enumDecl
 		nameAt = plus(start, b: 5)
 	end 'enum' else 'none'
-		return Option.none
+		throw Miss.notFound
 	end 'none'
 	let nameEnd = wordEnd(line, at: nameAt)
-	if nameEnd == nameAt then return Option.none
+	if nameEnd == nameAt then throw Miss.notFound
 	let name = line.sliceBytes(nameAt, endPos: nameEnd).clone()
 	if headerEnds(line, at: nameEnd) then return Header.found(kind, name: name, rest: "", raw: false)
-	if not startsAt(line, s: usesWord, at: nameEnd) then return Option.none
+	if not startsAt(line, s: usesWord, at: nameEnd) then throw Miss.notFound
 	let paramsAt = plus(nameEnd, b: usesWord.byteLength())
 	var k = paramsAt
 	while k < line.byteLength() and isParamByte(line.byteAt(k)) 'params'
 		k = k + 1
 		if headerEnds(line, at: k) then return Header.found(kind, name: name, rest: line.sliceBytes(paramsAt, endPos: k).clone(), raw: false)
 	end 'params'
-	return Option.none
+	throw Miss.notFound
 end 'typeHeader'
 
 // headerEnds is whether a declaration's line ends at at, or says what it implements from there.
@@ -315,24 +301,24 @@ function isParamByte(c Byte) returns bool
 end 'isParamByte'
 
 // fieldLine is `^\t(?:export )?(?:var|let) (\w+) as (.+)$`: a field's name and type.
-function fieldLine(line String) returns Option with Header
-	if not line.startsWith("\t") then return Option.none
+function fieldLine(line String) returns Header throws Miss
+	if not line.startsWith("\t") then throw Miss.notFound
 	let start = afterExport(line, from: 1)
-	if not startsAt(line, s: "var ", at: start) and not startsAt(line, s: "let ", at: start) then return Option.none
-	return namedTail(line, nameAt: plus(start, b: 4), separator: " as ", kind: DeclKind.recordDecl)
+	if not startsAt(line, s: "var ", at: start) and not startsAt(line, s: "let ", at: start) then throw Miss.notFound
+	return try namedTail(line, nameAt: plus(start, b: 4), separator: " as ", kind: DeclKind.recordDecl)
 end 'fieldLine'
 
 // caseLine is `^\t(\w+)(?:\((.*)\))?( = .*)?$`: a case's name, its payload (between the parenthesis after the name and the
 // last one that the line's end or a raw value follows), and whether it writes a raw value.
-function caseLine(line String) returns Option with Header
-	if not line.startsWith("\t") then return Option.none
+function caseLine(line String) returns Header throws Miss
+	if not line.startsWith("\t") then throw Miss.notFound
 	let nameEnd = wordEnd(line, at: 1)
-	if nameEnd == 1 then return Option.none
+	if nameEnd == 1 then throw Miss.notFound
 	let name = line.sliceBytes(1, endPos: nameEnd).clone()
 	let n = line.byteLength()
 	if nameEnd == n then return Header.found(DeclKind.unionDecl, name: name, rest: "", raw: false)
 	if startsAt(line, s: " = ", at: nameEnd) then return Header.found(DeclKind.unionDecl, name: name, rest: "", raw: true)
-	if line.byteAt(nameEnd) != openByte then return Option.none
+	if line.byteAt(nameEnd) != openByte then throw Miss.notFound
 	var j = n
 	while j > plus(nameEnd, b: 1) 'closes'
 		j = j - 1
@@ -340,7 +326,7 @@ function caseLine(line String) returns Option with Header
 			return Header.found(DeclKind.unionDecl, name: name, rest: line.sliceBytes(plus(nameEnd, b: 1), endPos: j).clone(), raw: j + 1 < n)
 		end 'found'
 	end 'closes'
-	return Option.none
+	throw Miss.notFound
 end 'caseLine'
 
 // splitTop splits s at the commas outside parentheses.

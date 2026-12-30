@@ -64,8 +64,9 @@ function requireSampleChecks(lane FuzzLane, generator String, seeds project.Coun
 	for seed in seeds 'seeds'
 		for program in seedPrograms(options, seed: seed, library: library).forms() 'forms'
 			let judged = judgedProgram(options, program: program.clone(), libraries: libraries, runs: false)
-			let fault = refusalFault(judged.outcome, options: options)
-			if fault.isSome() then panic("fuzz: the {generator}'s seed {seed}: {fault.unwrap()}")
+			try refusalFault(judged.outcome, options: options) otherwise (fault) 'refused'
+				panic("fuzz: the {generator}'s seed {seed}: {fault.message()}")
+			end 'refused'
 		end 'forms'
 	end 'seeds'
 	process.ended()
@@ -108,11 +109,11 @@ test 'programs of switches that give constants pass the checker and end with no 
 	var options = FuzzOptions.new(process.options(checkoutHome()))
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: switchSampleSeeds.count(), given: options.base)
 	for seed in switchSampleSeeds 'seeds'
-		let program = fuzz.generateSwitches(seed)
-		if not program.isSome() then panic("fuzz: seed {seed} draws no program of switches: choose one that does")
-		let judged = judgedProgram(options, program: program.clone().unwrap(), libraries: libraries, runs: true, form: SeedForm.switched)
-		let fault = cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, claims: false, program: CleanProgram.switched)
-		if fault.isSome() then panic("fuzz: seed {seed}: {fault.unwrap()}")
+		let program = try fuzz.generateSwitches(seed) otherwise panic("fuzz: seed {seed} draws no program of switches: choose one that does")
+		let judged = judgedProgram(options, program: program.clone(), libraries: libraries, runs: true, form: SeedForm.switched)
+		try cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, claims: false, program: CleanProgram.switched) otherwise (fault) 'faulted'
+			panic("fuzz: seed {seed}: {fault.message()}")
+		end 'faulted'
 	end 'seeds'
 	process.ended()
 end 'programs of switches that give constants pass the checker and end with no fault in the interpreter'
@@ -129,11 +130,9 @@ test 'a shape of each family of register pressure passes the checker and ends in
 	var process = TestProcess.start()
 	let options = FuzzOptions.new(process.options(checkoutHome()))
 	for family in fuzz.PressureFamily.allCases 'families'
-		let drawn = fuzz.pressureSeed(family, within: pressureSeedsWithin)
-		if not drawn.isSome() then panic("fuzz: no seed draws a family of register pressure")
-		let seed = drawn.unwrap()
-		let program = fuzz.pressureProgram(seed)
-		let out = runGenerated(program.clone().unwrap(), options: options, schedules: 1, everySchedule: false, runs: true, form: "the written program")
+		let seed = try fuzz.pressureSeed(family, within: pressureSeedsWithin) otherwise panic("fuzz: no seed draws a family of register pressure")
+		let program = try fuzz.pressureProgram(seed) otherwise panic("fuzz: seed {seed} draws no register pressure")
+		let out = runGenerated(program, options: options, schedules: 1, everySchedule: false, runs: true, form: "the written program")
 		if out.rejected then panic("fuzz: the shape of seed {seed} is refused: {out.rejectedText}")
 		if out.timedOut or out.exitCode != 0 or out.violations.count() > 0 or out.oracleFailures.count() > 0 'broken'
 			panic("fuzz: the shape of seed {seed} ends with exit code {out.exitCode}, a broken rule or out of steps")
@@ -152,9 +151,8 @@ test 'the widest loops of register pressure fit the registers of each architectu
 		options.target = targetOrPanic(target)
 		for i in 0 upto pressureWidestSeeds.count() 'seeds'
 			let seed = pressureWidestSeeds.get(i)
-			let program = fuzz.pressureProgram(seed)
-			if not program.isSome() then panic("fuzz: seed {seed} draws no register pressure")
-			let text = program.clone().unwrap().onlyText()
+			let program = try fuzz.pressureProgram(seed) otherwise panic("fuzz: seed {seed} draws no register pressure")
+			let text = program.onlyText()
 			if not text.contains(pressureWidestShapes.get(i)) then panic("fuzz: seed {seed} draws no {pressureWidestShapes.get(i)}: choose one that does")
 			var errs = diag.ErrorList.create(0)
 			_ = compiledFixture(fixtureProgramFiles(text), options: options, addsFixtureLibrary: false, errs: errs)

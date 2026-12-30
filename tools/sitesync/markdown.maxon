@@ -130,9 +130,9 @@ function past(at Count, count Count) returns Count
 end 'past'
 
 // pastFirst is where the first needle at or after at ends.
-function pastFirst(text String, needle String, at Count) returns Option with Count
-	let found = try text.sliceBytes(at, endPos: text.byteLength()).findFirst(needle) otherwise return Option.none
-	return Option.some(past(past(at, count: found.bytePos()), count: needle.byteLength()))
+function pastFirst(text String, needle String, at Count) returns Count throws Miss
+	let found = try text.sliceBytes(at, endPos: text.byteLength()).findFirst(needle) otherwise throw Miss.notFound
+	return past(past(at, count: found.bytePos()), count: needle.byteLength())
 end 'pastFirst'
 
 // runEnd is where the run of the byte at at ends.
@@ -163,9 +163,9 @@ type CodeSpan
 	end 'content'
 end 'CodeSpan'
 
-// codeSpanAt is the code span that opens at at, or nothing where no backtick is there or no later run of as many closes it.
-function codeSpanAt(text String, at Count) returns Option with CodeSpan
-	if text.byteAt(at) != backtickByte then return Option.none
+// codeSpanAt is the code span that opens at at. None opens where no backtick is there or no later run of as many closes it.
+function codeSpanAt(text String, at Count) returns CodeSpan throws Miss
+	if text.byteAt(at) != backtickByte then throw Miss.notFound
 	var search = runEnd(text, at: at)
 	let ticks = try search - at otherwise panic("sitesync: a run ends before it starts")
 	while search < text.byteLength() 'search'
@@ -174,10 +174,10 @@ function codeSpanAt(text String, at Count) returns Option with CodeSpan
 			continue 'search'
 		end 'other'
 		let close = runEnd(text, at: search)
-		if close == past(search, count: ticks) then return Option.some(CodeSpan.make(at, until: close, ticks: ticks))
+		if close == past(search, count: ticks) then return CodeSpan.make(at, until: close, ticks: ticks)
 		search = close
 	end 'search'
-	return Option.none
+	throw Miss.notFound
 end 'codeSpanAt'
 
 // pastLiteral is where a left-to-right read of inline text goes on from at, where no code span opens: past a whole run of
@@ -194,9 +194,7 @@ function codeSpans(text String) returns CodeSpans
 	var spans = CodeSpans.create(0)
 	var at = 0 as Count
 	while at < text.byteLength() 'text'
-		let span = codeSpanAt(text, at: at)
-		if span.isSome() 'span'
-			let found = span.unwrap()
+		if let found = try codeSpanAt(text, at: at) 'span'
 			at = found.until
 			spans.push(found)
 		end 'span' else 'literal'

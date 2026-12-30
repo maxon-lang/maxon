@@ -43,52 +43,45 @@ type DapLaunch
 
 	// of reads a launch request's arguments, or why they cannot be launched, naming the argument.
 	static function of(request DapRequest) returns DapLaunchRead
-		let hasProgram = request.has(DapLaunchArgument.program.name)
-		let hasTest = request.has(DapLaunchArgument.test.name)
-		if hasProgram and hasTest then return DapLaunchRead.refused("`launch` takes `{DapLaunchArgument.program.name}` or `{DapLaunchArgument.test.name}`, not both")
-		if not hasProgram and not hasTest then return DapLaunchRead.refused("`launch` needs the argument `{DapLaunchArgument.program.name}` or `{DapLaunchArgument.test.name}`")
 		var target as LaunchTarget
-		if hasTest 'test'
-			match consumes readTestTarget(request) 'read'
+		if let test = try request.node(DapLaunchArgument.test.name) 'test'
+			if request.has(DapLaunchArgument.program.name) then return DapLaunchRead.refused("`launch` takes `{DapLaunchArgument.program.name}` or `{DapLaunchArgument.test.name}`, not both")
+			match consumes readTestTarget(request, obj: test) 'read'
 				read(t) then target = t
 				refused(reason) then return DapLaunchRead.refused(reason)
 			end 'read'
 		end 'test' else 'program'
-			let spelled = request.text(DapLaunchArgument.program.name)
-			if not spelled.isSome() then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.program.name))
-			target = LaunchTarget.program(spelled.unwrap())
+			let node = try request.node(DapLaunchArgument.program.name) otherwise return DapLaunchRead.refused("`launch` needs the argument `{DapLaunchArgument.program.name}` or `{DapLaunchArgument.test.name}`")
+			let spelled = request.doc.get(node)
+			if spelled.kind != JsonKind.jsonString then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.program.name))
+			target = LaunchTarget.program(spelled.stringValue.clone())
 		end 'program'
 		var launch = debugger.ProgramLaunch.make("", arguments: StringArray.create(0))
-		let arguments = request.texts(DapLaunchArgument.args.name)
-		if not arguments.isSome() then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.args.name))
-		launch.arguments = arguments.unwrap()
-		let assignments = request.assignments(DapLaunchArgument.env.name)
-		if not assignments.isSome() then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.env.name))
-		for spelling in assignments.unwrap() 'env'
-			let refusal = launch.assign(spelling)
-			if refusal.isSome() then return DapLaunchRead.refused("`{DapLaunchArgument.env.name}`: {refusal.unwrap()}")
-		end 'env'
-		if request.has(DapLaunchArgument.maxProcs.name) 'workers'
-			let count = request.number(DapLaunchArgument.maxProcs.name)
-			if not count.isSome() or not debugger.isRequestedWorkers(count.clone().unwrap()) 'refused'
-				return DapLaunchRead.refused("`{DapLaunchArgument.maxProcs.name}` is a count of workers from {debugger.fewestWorkers} to {debugger.mostWorkers}")
+		launch.arguments = try request.texts(DapLaunchArgument.args.name) otherwise return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.args.name))
+		let assignments = try request.assignments(DapLaunchArgument.env.name) otherwise return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.env.name))
+		for spelling in assignments 'env'
+			try launch.assign(spelling) otherwise (refusal) 'refused'
+				return DapLaunchRead.refused("`{DapLaunchArgument.env.name}`: {refusal.message()}")
 			end 'refused'
-			_ = launch.assign(debugger.maxProcsAddition(count.clone().unwrap()))
+		end 'env'
+		match request.number(DapLaunchArgument.maxProcs.name) 'workers'
+			omitted then break
+			mistyped then return workersRefused()
+			count(asked) then try assignWorkers(launch, asked: asked) otherwise return workersRefused()
 		end 'workers'
-		if request.has(DapLaunchArgument.cwd.name) 'cwd'
-			let directory = request.text(DapLaunchArgument.cwd.name)
-			if not directory.isSome() then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.cwd.name))
-			let absolute = absolutePath(directory.unwrap())
-			if not absolute.isSome() or not isDirectory(absolute.clone().unwrap()) then return DapLaunchRead.refused("`{DapLaunchArgument.cwd.name}` is not a directory")
-			launch.workingDirectory = absolute
+		if let node = try request.node(DapLaunchArgument.cwd.name) 'cwd'
+			let directory = request.doc.get(node)
+			if directory.kind != JsonKind.jsonString then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.cwd.name))
+			let refusal = DapLaunchRead.refused("`{DapLaunchArgument.cwd.name}` is not a directory")
+			let absolute = try absolutePath(directory.stringValue) otherwise return refusal
+			if not isDirectory(absolute) then return refusal
+			launch.workingDirectory = debugger.LaunchDirectory.at(absolute)
 		end 'cwd'
 		var budgetMs = debugger.defaultStopTimeoutMs
-		if request.has(DapLaunchArgument.stopTimeoutSeconds.name) 'timeout'
-			let seconds = request.doc.get(request.node(DapLaunchArgument.stopTimeoutSeconds.name).unwrap())
+		if let node = try request.node(DapLaunchArgument.stopTimeoutSeconds.name) 'timeout'
+			let seconds = request.doc.get(node)
 			if seconds.kind != JsonKind.jsonNumber then return DapLaunchRead.refused(request.wrongType(DapLaunchArgument.stopTimeoutSeconds.name))
-			let ms = debugger.stopTimeoutMsOfSeconds(seconds.numberValue)
-			if not ms.isSome() then return DapLaunchRead.refused("`{DapLaunchArgument.stopTimeoutSeconds.name}` is not a number of seconds from {debugger.fewestStopTimeoutSeconds} to {debugger.mostStopTimeoutSeconds}")
-			budgetMs = ms.unwrap()
+			budgetMs = try debugger.stopTimeoutMsOfSeconds(seconds.numberValue) otherwise return DapLaunchRead.refused("`{DapLaunchArgument.stopTimeoutSeconds.name}` is not a number of seconds from {debugger.fewestStopTimeoutSeconds} to {debugger.mostStopTimeoutSeconds}")
 		end 'timeout'
 		let stopOnEntry = request.flag(DapLaunchArgument.stopOnEntry.name, absent: false)
 		let traced = request.flag(DapLaunchArgument.trace.name, absent: false)
@@ -96,15 +89,24 @@ type DapLaunch
 	end 'of'
 end 'DapLaunch'
 
+// assignWorkers has the program of launch run on the asked count of workers, or throws where no program runs on that many.
+function assignWorkers(mutates launch debugger.ProgramLaunch, asked Count) throws Miss
+	if not debugger.isRequestedWorkers(asked) then throw Miss.notFound
+	try launch.assign(debugger.maxProcsAddition(asked)) otherwise (refusal) 'assignment'
+		panic("dap: the validated worker count was refused: {refusal.message()}")
+	end 'assignment'
+end 'assignWorkers'
+
+function workersRefused() returns DapLaunchRead
+	return DapLaunchRead.refused("`{DapLaunchArgument.maxProcs.name}` is a count of workers from {debugger.fewestWorkers} to {debugger.mostWorkers}")
+end 'workersRefused'
+
 union TestTargetRead
 	read(target LaunchTarget)
 	refused(reason String)
 end 'TestTargetRead'
 
-function readTestTarget(request DapRequest) returns TestTargetRead
-	let at = request.node(DapLaunchArgument.test.name)
-	if not at.isSome() then return TestTargetRead.refused(request.wrongType(DapLaunchArgument.test.name))
-	let obj = at.unwrap()
+function readTestTarget(request DapRequest, obj JsonNodeId) returns TestTargetRead
 	if request.doc.get(obj).kind != JsonKind.jsonObject then return TestTargetRead.refused(request.wrongType(DapLaunchArgument.test.name))
 	let path = try request.doc.getString(obj, key: testPathField) otherwise return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testPathField}` must be a string")
 	if path == "" then return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testPathField}` must not be empty")
@@ -163,8 +165,10 @@ type LaunchedTest
 	end 'judgement'
 end 'LaunchedTest'
 
-// LaunchedAsTest is the test of a launch of a test, none for a launch of a program.
-typealias LaunchedAsTest = Option with LaunchedTest
+union LaunchedAsTest
+	test(value LaunchedTest)
+	program
+end 'LaunchedAsTest'
 
 // StartedLaunch is a launch ready for the session, or why it cannot start: the adapter answers that and stays up.
 union StartedLaunch
@@ -193,11 +197,10 @@ function startedLaunch(launch DapLaunch, scratch DapScratch) returns StartedLaun
 end 'startedLaunch'
 
 function startProgramLaunch(spelled String, launch DapLaunch, host debugger.HostKind, scratch DapScratch) returns StartedLaunch
-	let refusal = programPathRefusal(commandline.dapCommandName, path: spelled, home: project.findHome())
-	if refusal.isSome() then return StartedLaunch.refused(refusal.unwrap())
-	let absolute = absolutePath(spelled)
-	if not absolute.isSome() then return StartedLaunch.refused("`{DapLaunchArgument.program.name}` '{spelled}' is not a path")
-	var executable = absolute.unwrap()
+	try programPathRefusal(commandline.dapCommandName, path: spelled, home: project.findHome()) otherwise (refusal) 'refused'
+		return StartedLaunch.refused(refusal.message())
+	end 'refused'
+	var executable = try absolutePath(spelled) otherwise return StartedLaunch.refused("`{DapLaunchArgument.program.name}` '{spelled}' is not a path")
 	if executable.endsWith(sourceSuffix) or isDirectory(executable) 'source'
 		match consumes builtDebuggee(executable, scratch: scratch, traced: launch.traced) 'built'
 			built(output) then executable = output
@@ -207,23 +210,22 @@ function startProgramLaunch(spelled String, launch DapLaunch, host debugger.Host
 	var program = launch.program.clone()
 	program.executable = executable.clone()
 	return match consumes loadSidecar(executable) 'loaded'
-		loaded(reader, _) gives StartedLaunch.ready(program, host: host, reader: reader, test: LaunchedAsTest.none)
+		loaded(reader, _) gives StartedLaunch.ready(program, host: host, reader: reader, test: LaunchedAsTest.program)
 		refused(reason) gives StartedLaunch.refused("{executable}: {reason}")
 	end 'loaded'
 end 'startProgramLaunch'
 
 function startTestLaunch(spelled String, select String, launch DapLaunch, host debugger.HostKind, scratch DapScratch) returns StartedLaunch
-	let absolute = absolutePath(spelled)
-	if not absolute.isSome() then return StartedLaunch.refused("`{DapLaunchArgument.test.name}.{testPathField}` '{spelled}' is not a path")
+	let absolute = try absolutePath(spelled) otherwise return StartedLaunch.refused("`{DapLaunchArgument.test.name}.{testPathField}` '{spelled}' is not a path")
 	var debuggee as TestDebuggee
-	match consumes builtTestDebuggee(absolute.unwrap(), select: select, scratch: scratch, traced: launch.traced) 'built'
+	match consumes builtTestDebuggee(absolute, select: select, scratch: scratch, traced: launch.traced) 'built'
 		built(made) then debuggee = made
 		failed(problem) then return StartedLaunch.refused("`{DapLaunchArgument.test.name}` '{spelled}' did not build: {problem}")
 	end 'built'
 	let executable = debuggee.executable.clone()
 	var program = launch.program.clone()
 	program.executable = executable.clone()
-	if not program.workingDirectory.isSome() then program.workingDirectory = Option.some(debuggee.tested.directory.clone())
+	if not program.workingDirectory.isStated() then program.workingDirectory = debugger.LaunchDirectory.at(debuggee.tested.directory.clone())
 	return match consumes loadSidecar(executable) 'loaded'
 		loaded(reader, _) gives testLaunchReady(program, select: select, debuggee: debuggee, host: host, reader: reader, scratches: scratch.registry)
 		refused(reason) gives StartedLaunch.refused("{executable}: {reason}")
@@ -237,34 +239,30 @@ end 'startTestLaunch'
 function testLaunchReady(consumes program debugger.ProgramLaunch, select String, debuggee TestDebuggee, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, scratches scratch.Registry.handle) returns StartedLaunch
 	let run = RunScratch.prepare(scratches, buildDirectory: debuggee.buildDirectory)
 	if run.problem != "" then return StartedLaunch.refused(run.problem.clone())
-	var compiler as String
-	let uncopied = run.copyCompiler(compiler)
-	if uncopied.isSome() 'uncopied'
+	let compiler = try run.copyCompiler() otherwise (uncopied) 'uncopied'
 		run.end()
-		return StartedLaunch.refused(uncopied.unwrap())
+		return StartedLaunch.refused(uncopied.message())
 	end 'uncopied'
-	var outside as String
-	var inside as String
-	let unmade = run.launchPair(dapTestSerial, outsideMade: outside, insideMade: inside)
-	if unmade.isSome() 'unmade'
+	let pair = try run.launchPair(dapTestSerial) otherwise (unmade) 'unmade'
 		run.end()
-		return StartedLaunch.refused(unmade.unwrap())
+		return StartedLaunch.refused(unmade.message())
 	end 'unmade'
 	var tested = program
 	tested.endsTreeAtExit = endsTreeAtExit(TargetRunner.native)
 	let token = trackingToken(dapTestSerial)
-	var variables = testProcessVariables(outside, inside: inside, compiler: compiler, vector: "")
+	var variables = testProcessVariables(pair.outside, inside: pair.inside, compiler: compiler, vector: "")
 	if childGateArmed(TargetRunner.native) then variables.push("{ir.trackDescendantsVariable}={exitGateArm(token)}")
 	for variable in variables 'variables'
-		let refusal = tested.assignDefault(variable)
-		if refusal.isSome() then panic("dap: {refusal.unwrap()}")
+		try tested.assignDefault(variable) otherwise (refusal) 'refused'
+			panic("dap: {refusal.message()}")
+		end 'refused'
 	end 'variables'
 	var arguments = testProcessArguments(select, token: token)
 	for a in tested.arguments 'rest'
 		arguments.push(a.clone())
 	end 'rest'
 	tested.arguments = arguments
-	return StartedLaunch.ready(tested, host: host, reader: reader, test: Option.some(LaunchedTest.make(debuggee.tested.clone(), run: run, outside: outside, inside: inside, token: token)))
+	return StartedLaunch.ready(tested, host: host, reader: reader, test: LaunchedAsTest.test(LaunchedTest.make(debuggee.tested.clone(), run: run, outside: pair.outside.clone(), inside: pair.inside.clone(), token: token)))
 end 'testLaunchReady'
 
 // debuggeeBuildDeadlineMs bounds a build of a debuggee by a child of this compiler, which compiles the debuggee's whole program.
@@ -297,7 +295,9 @@ end 'TestDebuggeeBuilt'
 // its sidecar into the adapter's scratch directory so the debug session owns them and cleans them up at its end. The selected
 // test starts in the directory of its file of tests, as `maxon test` starts it.
 function builtTestDebuggee(subject String, select String, scratch DapScratch, traced bool) returns TestDebuggeeBuilt
-	if not scratch.made.isSome() then return TestDebuggeeBuilt.failed("the adapter has no scratch directory: {scratch.problem}")
+	let directory = try scratch.directory() otherwise (problem) 'unmade'
+		return TestDebuggeeBuilt.failed("the adapter has no scratch directory: {problem.message()}")
+	end 'unmade'
 	var arguments = StringArray.create(0)
 	arguments.push(commandline.testCommandName)
 	arguments.push(subject.clone())
@@ -314,57 +314,58 @@ function builtTestDebuggee(subject String, select String, scratch DapScratch, tr
 		return TestDebuggeeBuilt.failed(detail)
 	end 'failed'
 	let doc = try Json.parse(result.stdout) otherwise return TestDebuggeeBuilt.failed("`maxon test --list --build --json` wrote malformed JSON")
-	let listed = listedTest(doc, select: select)
-	if not listed.isSome() then return TestDebuggeeBuilt.failed("`maxon test --list --build --json` listed no test that `--{testSelectOption}={select}` selects")
+	let listed = try listedTest(doc, select: select) otherwise return TestDebuggeeBuilt.failed("`maxon test --list --build --json` listed no test that `--{testSelectOption}={select}` selects")
 	let binary = try doc.getString(doc.root, key: "binary") otherwise ""
 	if binary == "" then return TestDebuggeeBuilt.failed("`maxon test --list --build --json` built no test binary")
 	// `--build` leaves its binary in the build directory of the tests (listTests).
 	let built = try FilePath.from(binary) otherwise return TestDebuggeeBuilt.failed("'{binary}' is not a path")
 	let buildDirectory = try built.parent() otherwise return TestDebuggeeBuilt.failed("'{binary}' is in no directory")
-	let staged = FilePath.joinedSpelling(scratch.made.clone().unwrap(), name: "{testExecutableStem}{executableExtension(ast.Target.host())}")
-	let copyBinary = copyFileTo(binary, destination: staged, mode: FilePermission.executable)
-	if copyBinary.isSome() then return TestDebuggeeBuilt.failed(copyBinary.unwrap())
-	let copySidecar = copyFileTo(mxdbg.sidecarPathOf(binary), destination: mxdbg.sidecarPathOf(staged), mode: FilePermission.normal)
-	if copySidecar.isSome() then return TestDebuggeeBuilt.failed(copySidecar.unwrap())
-	return TestDebuggeeBuilt.built(TestDebuggee.make(staged, tested: listed.unwrap(), buildDirectory: buildDirectory.path))
+	let staged = FilePath.joinedSpelling(directory, name: "{testExecutableStem}{executableExtension(ast.Target.host())}")
+	try copyFileTo(binary, destination: staged, mode: FilePermission.executable) otherwise (copyBinary) 'refused'
+		return TestDebuggeeBuilt.failed(copyBinary.message())
+	end 'refused'
+	try copyFileTo(mxdbg.sidecarPathOf(binary), destination: mxdbg.sidecarPathOf(staged), mode: FilePermission.normal) otherwise (copySidecar) 'refused'
+		return TestDebuggeeBuilt.failed(copySidecar.message())
+	end 'refused'
+	return TestDebuggeeBuilt.built(TestDebuggee.make(staged, tested: listed, buildDirectory: buildDirectory.path))
 end 'builtTestDebuggee'
 
 // listedTest is the listed test that select selects, alone in the group of its file, which is named as the listing names it:
 // relative to the working directory this adapter and its child share, or absolute.
-function listedTest(doc JsonDoc, select String) returns Option with TestGroup
-	let tests = try doc.getChild(doc.root, key: "tests") otherwise return Option.none
-	let count = try doc.arrayLength(tests) otherwise return Option.none
+function listedTest(doc JsonDoc, select String) returns TestGroup throws Miss
+	let tests = try doc.getChild(doc.root, key: "tests") otherwise throw Miss.notFound
+	let count = try doc.arrayLength(tests) otherwise throw Miss.notFound
 	for i in 0 upto count 'tests'
-		let test = try doc.arrayAt(tests, index: i) otherwise return Option.none
+		let test = try doc.arrayAt(tests, index: i) otherwise throw Miss.notFound
 		let token = try doc.getString(test, key: testSelectField) otherwise continue 'tests'
 		if token != select then continue 'tests'
-		let file = try FilePath.from(try doc.getString(test, key: "file") otherwise return Option.none) otherwise return Option.none
-		let name = try doc.getString(test, key: "name") otherwise return Option.none
-		let line = try (try doc.getInt(test, key: "line") otherwise return Option.none) as Count otherwise return Option.none
-		let index = match consumes protocolNumber(token.replace(testSelectBracket, with: "")) 'index'
-			some(number) gives number
-			none gives panic("dap: the listing selects a test by {token}, which numbers none")
-		end 'index'
+		let path = try doc.getString(test, key: "file") otherwise throw Miss.notFound
+		let file = try FilePath.from(path) otherwise throw Miss.notFound
+		let name = try doc.getString(test, key: "name") otherwise throw Miss.notFound
+		let start = try doc.getInt(test, key: "line") otherwise throw Miss.notFound
+		let line = try start as Count otherwise throw Miss.notFound
+		let index = try protocolNumber(token.replace(testSelectBracket, with: "")) otherwise panic("dap: the listing selects a test by {token}, which numbers none")
 		var group = TestGroup.make(file.resolve(table.workingDirectory()).path.clone(), runner: "")
 		group.tests.push(DiscoveredTest.make(name.clone(), line: line, index: index))
-		return Option.some(group)
+		return group
 	end 'tests'
-	return Option.none
+	throw Miss.notFound
 end 'listedTest'
 
-function copyFileTo(source String, destination String, mode FilePermission) returns Option with String
-	let from = try FilePath.from(source) otherwise return Option.some("'{source}' is not a path")
-	let to = try FilePath.from(destination) otherwise return Option.some("'{destination}' is not a path")
+function copyFileTo(source String, destination String, mode FilePermission) throws CommandRefusal
+	let from = try FilePath.from(source) otherwise throw CommandRefusal.refused("'{source}' is not a path")
+	let to = try FilePath.from(destination) otherwise throw CommandRefusal.refused("'{destination}' is not a path")
 	try copyWhole(from, to: to, mode: mode, sweep: BesideSweep.byWriter) otherwise (e) 'uncopied'
-		return Option.some(ast.copyRefusal(e, source: source, destination: destination))
+		throw CommandRefusal.refused(ast.copyRefusal(e, source: source, destination: destination))
 	end 'uncopied'
-	return Option.none
 end 'copyFileTo'
 
 // builtDebuggee builds a source with debuggeeBuild's one build, by a child of this compiler, into the scratch directory.
 function builtDebuggee(subject String, scratch DapScratch, traced bool) returns DebuggeeBuilt
-	if not scratch.made.isSome() then return DebuggeeBuilt.failed("the adapter has no scratch directory: {scratch.problem}")
-	let build = debugger.debuggeeBuild(subject, outputDir: scratch.made.clone().unwrap(), traced: traced)
+	let directory = try scratch.directory() otherwise (problem) 'unmade'
+		return DebuggeeBuilt.failed("the adapter has no scratch directory: {problem.message()}")
+	end 'unmade'
+	let build = debugger.debuggeeBuild(subject, outputDir: directory, traced: traced)
 	let result = try runBuild(build.arguments) otherwise (failure) 'unstarted'
 		return DebuggeeBuilt.failed(unbuiltReason("the build", failure: failure))
 	end 'unstarted'
@@ -390,34 +391,41 @@ function unbuiltReason(subject String, failure MxSubprocessError) returns String
 	end 'cause'
 end 'unbuiltReason'
 
+union AdapterDirectory
+	ready(path String)
+	unmade(problem String)
+end 'AdapterDirectory'
+
 // DapScratch is the adapter's scratch directory, made at its start after the ones of adapters that have ended are removed, and
 // removed at its end; or the problem that left it none. The process's registry holds it while it is there.
 type DapScratch
-	var made as Option with String
-	var problem as String
+	var made as AdapterDirectory
 	var registry as scratch.Registry.handle
 
 	static function make(registry scratch.Registry.handle) returns DapScratch
 		let area = try Directory.temporary() otherwise 'refused'
-			return DapScratch{made: Option.none, problem: ast.noTemporaryDirectoryProblem(), registry: registry.clone()}
+			return DapScratch{made: AdapterDirectory.unmade(ast.noTemporaryDirectoryProblem()), registry: registry.clone()}
 		end 'refused'
-		var swept as StringArray
-		var made as String
-		let madeProblem = scratch.ownAfterSweep(registry, area: area, prefix: dapScratchPrefix, swept: swept, made: made)
-		for problem in swept 'problems'
-			printError("{commandline.dapCommandName}: {problem}\n")
-		end 'problems'
-		if madeProblem.isSome() then return DapScratch{made: Option.none, problem: madeProblem.unwrap(), registry: registry.clone()}
-		return DapScratch{made: Option.some(made), problem: "", registry: registry.clone()}
+		let made = try madeAfterSweep(registry, area: area, prefix: dapScratchPrefix, command: commandline.dapCommandName) otherwise (unmade) 'unmade'
+			return DapScratch{made: AdapterDirectory.unmade(unmade.message()), registry: registry.clone()}
+		end 'unmade'
+		return DapScratch{made: AdapterDirectory.ready(made), registry: registry.clone()}
 	end 'make'
+
+	function directory() returns String throws CommandRefusal
+		return match made 'made'
+			ready(path) gives path.clone()
+			unmade(problem) throws CommandRefusal.refused(problem.clone())
+		end 'made'
+	end 'directory'
 
 	// remove removes the scratch directory at the adapter's end, saying what it could not remove.
 	function remove()
-		if not made.isSome() then return
-		let path = try FilePath.from(made.clone().unwrap()) otherwise panic("dap: the scratch directory is not a path")
+		let directory = try self.directory() otherwise return
+		let path = try FilePath.from(directory) otherwise panic("dap: the scratch directory is not a path")
 		for stuck in project.removeAfterRun(path) 'stuck'
 			printError("{commandline.dapCommandName}: could not remove {stuck.path}, in the adapter's scratch directory\n")
 		end 'stuck'
-		scratch.withdrawn(registry, path: made.clone().unwrap())
+		scratch.withdrawn(registry, path: directory)
 	end 'remove'
 end 'DapScratch'

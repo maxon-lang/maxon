@@ -95,7 +95,7 @@ end 'a view ends with the last page of it that is mapped'
 
 // openOf is the open file of an fd.
 function openOf(m Machine, fd Count) returns OpenFileIndex
-	return m.process.fds.at(fd).unwrap().file
+	return (try m.process.fds.at(fd) otherwise panic("the fd {fd} is not open")).file
 end 'openOf'
 
 test 'the bytes of a file of memory go with the last of its mappings and its fds'
@@ -157,7 +157,7 @@ test 'two address spaces have a file in the same frames, whose races and orders 
 		try expectRaces(second, count: 0 if handed else 1, what: "a store of one space and a load of the other, handed over: {handed}")
 		second.contentsSized(viewedContents, length: 0)
 		first.takesOver(second)
-		Expect.isTrue(loadFault(first, address: firstView).isSome(), message: "the first space has a page that the file has lost")
+		expectReadFault(first, address: firstView, what: "the first space has a page that the file has lost")
 	end 'orders'
 end 'two address spaces have a file in the same frames, whose races and orders are between the threads of both'
 
@@ -183,16 +183,24 @@ test 'an access past the end of a file is refused as one that its protection wou
 	memory.contentsSized(viewedContents, length: 1)
 	Expect.equal(load64(memory, address: firstView), expected: 0)
 	let past = secondView + linuxPageBytes
-	let found = loadFault(memory, address: past)
+	let found = faultedLoad(memory, address: past)
 	expectFault(found, access: Access.read, address: past, what: "a load past the end")
-	expectFault(storeFault(memory, address: past, width: ir.RawWidth.width64), access: Access.write, address: past, what: "a store past the end")
-	Expect.isTrue(memory.faultsPast(found.unwrap()))
+	expectWriteFault(memory, address: past, width: ir.RawWidth.width64, faulting: past, what: "a store past the end")
+	Expect.isTrue(memory.faultsPast(found))
 	memory.protect(secondView, length: viewPages * linuxPageBytes, protection: linuxProtNone)
-	let closed = loadFault(memory, address: past).unwrap()
+	let closed = faultedLoad(memory, address: past)
 	Expect.isFalse(memory.faultsPast(closed), message: "of a page that lets nothing read it")
-	let unmapped = loadFault(memory, address: base + linuxPageBytes).unwrap()
+	let unmapped = faultedLoad(memory, address: base + linuxPageBytes)
 	Expect.isFalse(memory.faultsPast(unmapped), message: "of an address that nothing maps")
 end 'an access past the end of a file is refused as one that its protection would allow'
+
+// faultedLoad is the fault of a load that has to fault.
+function faultedLoad(mutates memory Memory, address Count) returns Fault
+	_ = try memory.loadWord(address, width: ir.RawWidth.width8) otherwise (fault) 'refused'
+		return fault
+	end 'refused'
+	panic("the load at {address:x} does not fault")
+end 'faultedLoad'
 
 // newMemoryFile is a file of memory of the rig that can be sealed.
 function newMemoryFile(mutates m Machine) returns Count

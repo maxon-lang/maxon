@@ -164,10 +164,16 @@ function writeForeignRow(mutates w table.ByteWriter, row ir.ForeignFunctionRow)
 	for arg in row.signature.args 'args'
 		writeCValue(w, value: arg)
 	end 'args'
-	let result = row.signature.result.clone()
-	w.flag(result.isSome())
-	if result.isSome() then writeCValue(w, value: result.unwrap())
+	match row.signature.result 'result'
+		value(c) then writeCResult(w, value: c)
+		voidResult then w.flag(false)
+	end 'result'
 end 'writeForeignRow'
+
+function writeCResult(mutates w table.ByteWriter, value ast.CValue)
+	w.flag(true)
+	writeCValue(w, value: value)
+end 'writeCResult'
 
 function writeCValue(mutates w table.ByteWriter, value ast.CValue)
 	w.flag(value.isRecord)
@@ -189,8 +195,7 @@ function readForeignRow(mutates r table.ByteReader) returns ir.ForeignFunctionRo
 	for _ in 0 upto r.items() 'args'
 		args.push(readCValue(r))
 	end 'args'
-	var result = Option.none as Option with ast.CValue
-	if r.flag() then result = Option.some(readCValue(r))
+	let result = ast.CResult.value(readCValue(r)) if r.flag() else ast.CResult.voidResult
 	return ir.ForeignFunctionRow.make(owner, lister: lister, index: index, name: name, signature: ast.ForeignSignature.make(args, result: result))
 end 'readForeignRow'
 
@@ -592,10 +597,7 @@ function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitM
 end 'readLines'
 
 function readLocKind(mutates r table.ByteReader) returns mxdbg.MxdbgLocKind
-	return match consumes mxdbg.mxdbgLocKindOf(mxdbg.mxdbgWord(r.word())) 'kind'
-		some(known) gives known
-		none gives panic("backend: a kept record of a location kind the sidecar has not")
-	end 'kind'
+	return try mxdbg.mxdbgLocKindOf(mxdbg.mxdbgWord(r.word())) otherwise panic("backend: a kept record of a location kind the sidecar has not")
 end 'readLocKind'
 
 function readFold(mutates r table.ByteReader) returns LocalFold

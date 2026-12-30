@@ -64,23 +64,23 @@ function checkForm(f Form) throws insn.Problem
 		end 'cond' else if isImmediate(o.kind) or o.kind == Kind.rel32 'immediate'
 			immediates = try immediates + 1 otherwise panic("x64: a count past a word")
 		end 'immediate'
-		if o.kind == Kind.reg and not o.field.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} is in no field")
-		if o.kind != Kind.reg and o.field.isSome() and o.kind != Kind.mem and o.kind != Kind.memIndex and o.kind != Kind.rip and o.kind != Kind.absolute then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: operand {o.name} is not a register and is in a field")
+		if o.kind == Kind.reg and not o.field.isWritten() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} is in no field")
+		if o.kind != Kind.reg and o.field.isWritten() and o.kind != Kind.mem and o.kind != Kind.memIndex and o.kind != Kind.rip and o.kind != Kind.absolute then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: operand {o.name} is not a register and is in a field")
 		// With no segment's base to add to, 32 bits reach no address of a program that the system loads past the first 2 GiB.
 		if o.kind == Kind.absolute and f.prefix.count() == 0 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} addresses memory by a displacement alone, and its prefix names no segment")
 		if o.kind == Kind.memIndex 'index'
 			try checkScale(o.scale, line: line)
-		end 'index' else if o.scale.isSome() 'scale'
+		end 'index' else if o.scale.isScaled() 'scale'
 			throw insn.Problem.at(arch, line: line, what: "{f.core.name}: operand {o.name} has a scale and no index")
 		end 'scale'
 		if o.vector and (o.kind != Kind.reg or o.byteReg or o.field.holds(Field.opcode)) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: an xmm register is a register in the reg or r/m field, and never a byte register")
 	end 'ops'
 	if inReg > 1 or inRM > 1 or inOpcode > 1 or inVvvv > 1 or conds > 1 or immediates > 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has two operands in one place")
 	try checkVex(f, inVvvv: inVvvv > 0, inOpcode: inOpcode > 0)
-	if not f.modrm.isSome() and inReg + inRM > 0 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has no ModRM byte for its operands")
+	if not f.modrm.isWritten() and inReg + inRM > 0 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has no ModRM byte for its operands")
 	match f.modrm 'modrm'
-		some(m) then try checkModRm(f, m: m, inReg: inReg, inRM: inRM)
-		none then break
+		written(m) then try checkModRm(f, m: m, inReg: inReg, inRM: inRM)
+		unwritten then break
 	end 'modrm'
 	if inOpcode + conds > 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name} adds two operands to its opcode")
 end 'checkForm'
@@ -105,7 +105,7 @@ end 'checkDigit'
 // checkVex refuses a VEX form that the prefix cannot say.
 function checkVex(f Form, inVvvv bool, inOpcode bool) throws insn.Problem
 	let line = f.core.line
-	if not f.vex.isSome() 'legacy'
+	if not f.vex.isWritten() 'legacy'
 		if inVvvv then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has an operand in the vvvv field and no VEX prefix")
 		return
 	end 'legacy'
@@ -120,10 +120,10 @@ function checkAlloc(t Table, f Form) throws insn.Problem
 	let line = f.core.line
 	if f.commutes and (not f.core.reuses() or f.core.machineOperands() != insn.maxMachineOperands) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} commutes but is no two-address form with two uses")
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and not o.access.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} says nothing of whether it is read or written")
-		if o.kind != Kind.reg and o.access.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} is no register and has an access")
+		if o.kind == Kind.reg and not o.access.isWritten() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} says nothing of whether it is read or written")
+		if o.kind != Kind.reg and o.access.isWritten() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} is no register and has an access")
 	end 'ops'
-	try f.core.checkAlloc(arch, file: t.file, remedy: Option.none)
+	try f.core.checkAlloc(arch, file: t.file, remedy: insn.Remedy.unadvised)
 	if hasPatchField(f) 'patched'
 		for o in f.operands 'ops'
 			if isImmediate(o.kind) then throw insn.Problem.at(arch, line: line, what: "{f.core.name} has an immediate after the field a reference patches")
@@ -196,7 +196,7 @@ function checkChoice(t Table, c Choice) throws insn.Problem
 		let k = try immediateKindOf(f, line: line)
 		let isLast = i == c.alternatives.count() - 1
 		if isLast and k != want then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: its last alternative {name} does not hold every value of the choice")
-		if not isLast and not Immediate.of(k).bounds.isSome() then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: {name} holds every value, and only its last alternative may")
+		if not isLast and not Immediate.of(k).bounds.isWritten() then throw insn.Problem.at(arch, line: line, what: "choice {c.name}: {name} holds every value, and only its last alternative may")
 	end 'alternatives'
 end 'checkChoice'
 
@@ -228,9 +228,8 @@ end 'checkSequence'
 // checkTwins refuses a twin that does not stand where its legacy form does.
 function checkTwins(t Table) throws insn.Problem
 	for f in t.forms 'forms'
-		let twin = try vexTwinName(f)
-		if not twin.isSome() then continue 'forms'
-		let name = twin.unwrap()
+		if not hasTwin(f) then continue 'forms'
+		let name = try vexTwinName(f)
 		let tw = try formByName(t.forms, name: name, line: f.core.line)
 		if f.core.machineOperands() != tw.core.machineOperands() or f.core.operandMask(insn.isVectorRegister) != tw.core.operandMask(insn.isVectorRegister) then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} and its twin {name} have other register operands")
 		if not f.core.effects.same(tw.core.effects) or f.core.fixedUses != tw.core.fixedUses or f.core.fixedDefs != tw.core.fixedDefs or f.core.clobbers != tw.core.clobbers then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} and its twin {name} have other effects")

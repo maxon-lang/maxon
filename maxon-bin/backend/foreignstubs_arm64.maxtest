@@ -79,7 +79,7 @@ end 'instructions'
 
 // expectAapcs64Result holds the stub of a function with no argument and a result to the code that keeps the result registers after the
 // call and the code that gives the result once errno is written.
-function expectAapcs64Result(consumes result Option with ast.CValue, keep String, give String)
+function expectAapcs64Result(consumes result ast.CResult, keep String, give String)
 	expectArm64Stub(bothSystems(), signature: ast.ForeignSignature.make(ast.CValues.create(0), result: result), frame: "ff c3 00 d1", call: instructions("40 01 3f d6 {keep}"), after: instructions(give)) // blr x10
 end 'expectAapcs64Result'
 
@@ -102,9 +102,9 @@ function aapcs64Widening(cType ast.CType) returns String
 end 'aapcs64Widening'
 
 test 'an AAPCS64 stub of no arguments widens every result type after errno'
-	expectAapcs64Result(Option.none, keep: "", give: "00 00 80 d2") // mov x0, #0
+	expectAapcs64Result(ast.CResult.voidResult, keep: "", give: "00 00 80 d2") // mov x0, #0
 	for cType in ast.CType.allCases 'results'
-		expectAapcs64Result(Option.some(ast.CValue.scalar(cType)), keep: aapcs64Keep(cType), give: "a0 83 5d f8 {aapcs64Widening(cType)}") // ldur x0, [x29, #-40]
+		expectAapcs64Result(ast.CResult.value(ast.CValue.scalar(cType)), keep: aapcs64Keep(cType), give: "a0 83 5d f8 {aapcs64Widening(cType)}") // ldur x0, [x29, #-40]
 	end 'results'
 end 'an AAPCS64 stub of no arguments widens every result type after errno'
 
@@ -122,7 +122,7 @@ test 'an AAPCS64 stub counts words and floats apart, and passes those past the e
 		types.append([ast.CType.int64, ast.CType.float64])
 	end 'pairs'
 	types.push(ast.CType.float32)
-	let signature = stubSignature(types, result: Option.some(ast.CType.float64))
+	let signature = stubSignature(types, result: StubReturn.scalar(ast.CType.float64))
 	var call = ByteArray.create(0)
 	// The ninth word, the ninth float and a 32-bit float.
 	emitHex(call, hex: "2b 51 40 f9") // ldr x11, [x9, #160]
@@ -160,7 +160,7 @@ end 'an AAPCS64 stub counts words and floats apart, and passes those past the ei
 function narrowSignature() returns ast.ForeignSignature
 	var types = [ast.CType.int8, ast.CType.int16, ast.CType.uint8, ast.CType.uint16, ast.CType.byteBool, ast.CType.int32, ast.CType.uint32, ast.CType.int64] as CTypes
 	types.append([ast.CType.int8, ast.CType.uint16, ast.CType.int32, ast.CType.float32])
-	return stubSignature(types, result: Option.none)
+	return stubSignature(types, result: StubReturn.void)
 end 'narrowSignature'
 
 test 'an AAPCS64 stub widens an argument of less than 32 bits by its sign, in a register and on the stack'
@@ -273,7 +273,7 @@ test 'an AAPCS64 stub passes any other record of up to 16 bytes in word register
 	let f = ast.CType.float32
 	let d = ast.CType.float64
 	let args = [naturalRecord([i64, i64]), naturalRecord([i64, d]), naturalRecord([f, ast.CType.int32]), naturalRecord([d, f]), naturalRecord([u8, u8, u8]), ast.CValue.scalar(d)]
-	let signature = ast.ForeignSignature.make(args, result: Option.some(naturalRecord([i64, d])))
+	let signature = ast.ForeignSignature.make(args, result: ast.CResult.value(naturalRecord([i64, d])))
 	var call = ByteArray.create(0)
 	// A record of 3 bytes, which no one load moves, is copied first.
 	emitHex(call, hex: "2c 21 40 f9") // ldr x12, [x9, #64]
@@ -408,7 +408,7 @@ test 'an AAPCS64 stub passes a record of more than 16 bytes by the address of a 
 	var args = [large.clone(), ast.CValue.scalar(ast.CType.int32), naturalRecord(repeated(i64, count: 9))] as ast.CValues
 	args.append(scalars(5, floats: 0))
 	args.push(large.clone())
-	let signature = ast.ForeignSignature.make(args, result: Option.some(large))
+	let signature = ast.ForeignSignature.make(args, result: ast.CResult.value(large))
 	var call = ByteArray.create(0)
 	emitHex(call, hex: "2c 11 40 f9") // ldr x12, [x9, #32]
 	emitHex(call, hex: "ed 43 00 91") // add x13, sp, #16
@@ -484,7 +484,7 @@ end 'an AAPCS64 stub touches each page of a frame of more than one, and copies a
 // expectAapcs64Record holds the stub that gives a record of fields to the code that keeps its registers and the copy of its bytes.
 function expectAapcs64Record(fields CTypes, keep String, copies String)
 	// ldur x13, [x29, #-8]; ldr x13, [x13, #32]; sub x12, x29, #40; the copy; mov x0, #0
-	expectAapcs64Result(Option.some(naturalRecord(fields)), keep: keep, give: "ad 83 5f f8 ad 11 40 f9 ac a3 00 d1 {copies} 00 00 80 d2")
+	expectAapcs64Result(ast.CResult.value(naturalRecord(fields)), keep: keep, give: "ad 83 5f f8 ad 11 40 f9 ac a3 00 d1 {copies} 00 00 80 d2")
 end 'expectAapcs64Record'
 
 test 'an AAPCS64 stub keeps a record from the result registers of its floats or its words, and writes its bytes and no more'
@@ -831,6 +831,6 @@ test 'a stub of macOS reaches a byte on the stack past the field of its store'
 	emitHex(stores, hex: "31 0a 00 91") // add x17, x17, #2
 	emitHex(stores, hex: "2b 02 00 79") // strh w11, [x17]
 	var u = CodeUnit.new()
-	emitForeignStub(u, signature: stubSignature(types, result: Option.none), platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))
+	emitForeignStub(u, signature: stubSignature(types, result: StubReturn.void), platform: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))
 	if not Hex.encode(u.asm.code).contains(Hex.encode(stores)) then panic("the stub does not store by {Hex.encode(stores)}: {Hex.encode(u.asm.code)}")
 end 'a stub of macOS reaches a byte on the stack past the field of its store'

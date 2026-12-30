@@ -47,7 +47,7 @@ end 'picksOf'
 
 function pickAt(mutates s Search, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
 	s.beforeSwitchPoint(syncPoint(), running: running)
-	_ = s.clockJump(Option.none, now: 0, retired: 0)
+	_ = s.clockJump(Deadline.endless, now: 0, retired: 0)
 	_ = s.spurious(SystemCall.futex)
 	_ = s.spurious(SystemCall.epollWait)
 	_ = s.signalDelay()
@@ -182,7 +182,7 @@ test 'a thread made mid-run takes its first priority at a drawn rank, and runs f
 		end 'early'
 		s.created(2)
 		all.push(2)
-		let rank = s.rankOf(2).unwrap()
+		let rank = try s.rankOf(2) otherwise panic("the thread just made has no rank")
 		table.setItemAt(ranks, at: rank, value: true)
 		running = pickAt(s, runnable: all, running: running)
 		Expect.equal(running, expected: rankedAt(s, at: 0))
@@ -517,11 +517,11 @@ test 'the clock jumps only at a step that orders memory, by at least a microseco
 	var jumps = 0 as Count
 	for at in 0 upto 20000 'points'
 		s.beforeSwitchPoint(SwitchPoint.syscall(0), running: mainThread)
-		Expect.equal(s.clockJump(Option.none, now: 0, retired: at), expected: 0)
+		Expect.equal(s.clockJump(Deadline.endless, now: 0, retired: at), expected: 0)
 		s.beforeSwitchPoint(SwitchPoint.windowsCall, running: mainThread)
-		Expect.equal(s.clockJump(Option.none, now: 0, retired: at), expected: 0)
+		Expect.equal(s.clockJump(Deadline.endless, now: 0, retired: at), expected: 0)
 		s.beforeSwitchPoint(syncPoint(), running: mainThread)
-		let jump = s.clockJump(Option.none, now: 0, retired: at)
+		let jump = s.clockJump(Deadline.endless, now: 0, retired: at)
 		if jump != 0 'jumped'
 			Expect.isTrue(jump >= 1000 and jump <= 20000000)
 			jumps = jumps + 1
@@ -531,11 +531,14 @@ test 'the clock jumps only at a step that orders memory, by at least a microseco
 	var off = Search.make(interp.seedOf(2), strategy: Strategy.random(rarestOneIn), knobs: noKnobs())
 	for at in 0 upto 20000 'off'
 		off.beforeSwitchPoint(syncPoint(), running: mainThread)
-		Expect.equal(off.clockJump(Option.none, now: 0, retired: at), expected: 0)
+		Expect.equal(off.clockJump(Deadline.endless, now: 0, retired: at), expected: 0)
 		Expect.isFalse(off.spurious(SystemCall.futex))
 		Expect.equal(off.signalDelay(), expected: 0)
-		Expect.isFalse(off.selfEndAfter(SystemCall.epollWait).isSome())
-		Expect.isFalse(off.cutAt(fakePlaces).isSome())
+		match off.selfEndAfter(SystemCall.epollWait) 'after'
+			endsAfter(points) then panic("with every knob off a wait ends by itself after {points} switch points")
+			keepsWaiting then break
+		end 'after'
+		Expect.isFalse(off.cutAt(fakePlaces).isCut())
 	end 'off'
 end 'the clock jumps only at a step that orders memory, by at least a microsecond and at most 20 ms'
 
@@ -546,8 +549,8 @@ test 'a jump of the clock that reaches a deadline comes no sooner than a base sl
 	var between = 0 as Count
 	for at in 0 upto points 'points'
 		s.beforeSwitchPoint(syncPoint(), running: mainThread)
-		if s.clockJump(Option.some(1), now: 0, retired: at) != 0 then reached.push(at)
-		if s.clockJump(Option.none, now: 0, retired: at) != 0 and not reached.isEmpty() then between = between + 1
+		if s.clockJump(Deadline.at(1), now: 0, retired: at) != 0 then reached.push(at)
+		if s.clockJump(Deadline.endless, now: 0, retired: at) != 0 and not reached.isEmpty() then between = between + 1
 	end 'points'
 	Expect.isTrue(reached.count() > 1)
 	for at in 1 upto reached.count() 'apart'
@@ -560,19 +563,22 @@ test 'a wait that ends by itself does so after 1 to 1024 switch points, and a tr
 	var s = Search.make(interp.seedOf(3), strategy: Strategy.random(rarestOneIn), knobs: allKnobs())
 	s.selfEndRate = likeliestOneIn
 	s.cutRate = likeliestOneIn
-	var ends = 0 as Count
+	var ended = Counts.create(0)
 	var cut = Flags.filled(9, value: false)
 	for at in 0 upto 2000 'draws'
-		let after = s.selfEndAfter(SystemCall.epollWait)
-		if after.isSome() 'ends'
-			let points = after.unwrap()
-			Expect.isTrue(points >= 1 and points <= 1024)
-			ends = ends + 1
-		end 'ends'
-		let place = s.cutAt(fakePlaces)
-		if place.isSome() then table.setItemAt(cut, at: table.predecessor(place.unwrap()), value: true)
+		match s.selfEndAfter(SystemCall.epollWait) 'after'
+			endsAfter(points) then ended.push(points)
+			keepsWaiting then break
+		end 'after'
+		match s.cutAt(fakePlaces) 'transfer'
+			cutAt(place) then table.setItemAt(cut, at: table.predecessor(place), value: true)
+			whole then break
+		end 'transfer'
 	end 'draws'
-	Expect.isTrue(ends > 800 and ends < 1200)
+	for points in ended 'ends'
+		Expect.isTrue(points >= 1 and points <= 1024)
+	end 'ends'
+	Expect.isTrue(ended.count() > 800 and ended.count() < 1200)
 	Expect.isFalse(cut.contains(false))
 end 'a wait that ends by itself does so after 1 to 1024 switch points, and a transfer is cut at each of its places'
 

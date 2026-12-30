@@ -66,27 +66,25 @@ end 'outputsOf'
 function strideOf(lanes Lanes) returns Count throws FuzzLanesError
 	var stride = 0 as Count
 	for lane in lanes 'lanes'
-		match nightCount(lane) 'seeded'
-			some(count) then stride = count if count > stride else stride
-			none then break
+		if let count = try nightCount(lane) 'seeded'
+			stride = count if count > stride else stride
 		end 'seeded'
 	end 'lanes'
 	if stride == 0 then throw FuzzLanesError.noNightSeeds
 	return stride
 end 'strideOf'
 
-// nightCount is the lane's count of seeds of a night, none for a lane with no night or one that takes no seed.
-function nightCount(lane Lane) returns Option with Count
-	if not lane.night.isSome() then return Option.none
-	return lane.night.clone().unwrap().count()
+// nightCount is the lane's count of seeds of a night, a miss for a lane with no night or one that takes no seed.
+function nightCount(lane Lane) returns Count throws Miss
+	if not lane.night.isNightly() then throw Miss.notFound
+	return try lane.night.held().count()
 end 'nightCount'
 
-// fewerThan is the lane's count of a night where it is less than the stride, none for every other lane.
-function fewerThan(lane Lane, stride Count) returns Option with Count
-	return match nightCount(lane) 'seeded'
-		some(count) gives Option.some(count) if count < stride else Option.none
-		none gives Option.none
-	end 'seeded'
+// fewerThan is the lane's count of a night where it is less than the stride.
+function fewerThan(lane Lane, stride Count) returns Count throws Miss
+	let count = try nightCount(lane)
+	if count >= stride then throw Miss.notFound
+	return count
 end 'fewerThan'
 
 // GateForm is the processes of a lane's run in the gate: a shard for each processor, or one process, over the gate's range or,
@@ -118,7 +116,7 @@ end 'Forms'
 
 // formsOf is the one decision of how a lane is run, which the gate's steps, the night's jobs and the document follow.
 function formsOf(lane Lane) returns Forms
-	if not lane.first.isSome() then return Forms.make(GateForm.seedless, night: NightForm.seedless)
+	if not lane.first.isSeeded() then return Forms.make(GateForm.seedless, night: NightForm.seedless)
 	// A lane that spreads a run over the processors itself would oversubscribe them in a shard for each.
 	if lane.ownProcessors then return Forms.make(GateForm.alone, night: NightForm.oneShard if lane.hasOneShard() else NightForm.pinnedShards)
 	return Forms.make(GateForm.shards, night: NightForm.shards)
@@ -153,9 +151,7 @@ function workflow(lanes Lanes, template String) returns String throws FuzzLanesE
 	var jobs = StringArray.create(0)
 	var needs = StringArray.create(0)
 	for lane in lanes 'lanes'
-		let fewer = fewerThan(lane, stride: stride)
-		if fewer.isSome() 'fewer'
-			let count = fewer.unwrap()
+		if let count = try fewerThan(lane, stride: stride) 'fewer'
 			let perNight = "{lane.name.toUpper()}_SEEDS_PER_NIGHT"
 			let variable = "{lane.name}_count"
 			let name = "{lane.name}-count"
@@ -168,8 +164,8 @@ function workflow(lanes Lanes, template String) returns String throws FuzzLanesE
 			summaryCounts = "{summaryCounts}, ${variable} of \\`{choice}\\`"
 			defaults.push("{count} of {choice}")
 		end 'fewer'
-		if lane.night.isSome() 'night'
-			jobs.append(try job(parsed, lane: lane, night: lane.night.clone().unwrap(), stride: stride))
+		if lane.night.isNightly() 'night'
+			jobs.append(try job(parsed, lane: lane, night: lane.night.held(), stride: stride))
 			jobs.push("")
 			needs.push(lane.job())
 		end 'night'
@@ -191,7 +187,7 @@ end 'workflow'
 
 // shardsEnvOf are the lines of a job's env that give its shards the night's first seed, the lane's count and their budget.
 function shardsEnvOf(lane Lane, night Night, stride Count) returns StringArray
-	let from = "count" if night.count().unwrap() == stride else "{lane.name}-count"
+	let from = "count" if (try night.count() otherwise panic("fuzzlanes: a sharded night takes no seed")) == stride else "{lane.name}-count"
 	return ["{envIndent}START: $\{\{ needs.prepare.outputs.start \}\}", "{envIndent}COUNT: $\{\{ needs.prepare.outputs.{from} \}\}", "{envIndent}{budgetVariable}: {budgetValue(secondsOf(stepMinutes(night)))}"]
 end 'shardsEnvOf'
 
@@ -273,8 +269,8 @@ function gateRuns(lanes Lanes) returns String
 	for lane in lanes 'lanes'
 		let words = lane.runFlags(lane.gateFlags)
 		let form = match formsOf(lane).gate 'form'
-			shards gives "shards(\"{lane.first.clone().unwrap()}\")"
-			alone gives "alone(\"{lane.first.clone().unwrap()}\")"
+			shards gives "shards(\"{lane.first.seed()}\")"
+			alone gives "alone(\"{lane.first.seed()}\")"
 			seedless gives "seedless"
 		end 'form'
 		rows = "{rows}\truns.push(FuzzRun.make({output.quoted(lane.step())}, flags: {list(words)}, form: FuzzForm.{form}, count: \"{lane.gateCount}\", hosts: FuzzHosts.{lane.gateHosts.name}))\n"
@@ -304,12 +300,12 @@ function lanesTest(lanes Lanes) returns String
 	var rows = ""
 	for lane in lanes 'lanes'
 		let gate = lane.gateWords()
-		var nightly = "Option.none"
-		if lane.night.isSome() 'night'
-			let night = lane.night.clone().unwrap()
+		var nightly = "RowNight.unscheduled"
+		if lane.night.isNightly() 'night'
+			let night = lane.night.held()
 			var words = lane.runFlags(night.flags)
-			if night.count().isSome() then words.append([nightSeed.clone(), "--count={night.count().unwrap()}"])
-			nightly = "Option.some({list(words)})"
+			if night.isSeeded() then words.append([nightSeed.clone(), "--count={try night.count() otherwise panic("fuzzlanes: a seeded night has no count")}"])
+			nightly = "RowNight.scheduled({list(words)})"
 		end 'night'
 		rows = "{rows}\trows.push(FuzzLaneRow.make(FuzzLane.{lane.laneName()}, counts: {lane.counts}, gate: {list(gate)}, nightly: {nightly}))\n"
 	end 'lanes'
@@ -354,8 +350,8 @@ function document(lanes Lanes) returns String
 		end 'hosts'
 		gate = "{gate}| {lane.name} | {code(lane.step())} | {command(words)} | {processes} | {hosts} |\n"
 		match lane.night 'night'
-			some(night) then nightly = "{nightly}{nightRow(lane, night: night)}"
-			none then unrun.push(code(lane.name))
+			nightly(night) then nightly = "{nightly}{nightRow(lane, night: night)}"
+			never then unrun.push(code(lane.name))
 		end 'night'
 	end 'lanes'
 	var b = "<!-- {generatedNote} -->\n\n"
@@ -379,7 +375,7 @@ end 'document'
 function nightRow(lane Lane, night Night) returns String
 	let words = lane.runFlags(night.flags)
 	var seeds = "none"
-	if night.count().isSome() then seeds = "{night.count().unwrap()}"
+	if night.isSeeded() then seeds = "{try night.count() otherwise panic("fuzzlanes: a seeded night has no count")}"
 	let processes = match formsOf(lane).night 'processes'
 		shards gives eachProcessor
 		pinnedShards gives "{eachProcessor}, `MAXON_MAX_PROCS=1`"

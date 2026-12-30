@@ -599,9 +599,16 @@ function main() returns ExitCode
 	pump.drainAndRelease(child, into: capture)
 	_ = try handle.waitExit(WaitDeadline.within(ChildEndsWithinMs)) otherwise panic("the wait for the end of the child {pid} failed")
 	handle.close()
-	print("held {capture.heldStreams.isSome()} {capture.stdout}")
+	print("held {holdsStreams(capture.heldStreams)} {capture.stdout}")
 	return 0
 end 'main'
+
+function holdsStreams(held RunHeldStreams) returns bool
+	return match held 'streams'
+		held gives true
+		unheld gives false
+	end 'streams'
+end 'holdsStreams'
 ```
 ```stdout
 held false late

@@ -16,13 +16,13 @@ enum InputKind
 	file
 	hold
 
-	static function ofWord(word Count) returns Option with InputKind
-		if word == 0 then return Option.some(InputKind.none)
-		if word == 1 then return Option.some(InputKind.inherit)
-		if word == 2 then return Option.some(InputKind.bytes)
-		if word == 3 then return Option.some(InputKind.file)
-		if word == 4 then return Option.some(InputKind.hold)
-		return Option.none
+	static function ofWord(word Count) returns InputKind throws Miss
+		if word == 0 then return InputKind.none
+		if word == 1 then return InputKind.inherit
+		if word == 2 then return InputKind.bytes
+		if word == 3 then return InputKind.file
+		if word == 4 then return InputKind.hold
+		throw Miss.notFound
 	end 'ofWord'
 end 'InputKind'
 
@@ -33,13 +33,13 @@ enum StreamKind
 	file
 	ontoOutput
 
-	static function ofWord(word Count) returns Option with StreamKind
-		if word == 0 then return Option.some(StreamKind.discard)
-		if word == 1 then return Option.some(StreamKind.inherit)
-		if word == 2 then return Option.some(StreamKind.collect)
-		if word == 3 then return Option.some(StreamKind.file)
-		if word == 4 then return Option.some(StreamKind.ontoOutput)
-		return Option.none
+	static function ofWord(word Count) returns StreamKind throws Miss
+		if word == 0 then return StreamKind.discard
+		if word == 1 then return StreamKind.inherit
+		if word == 2 then return StreamKind.collect
+		if word == 3 then return StreamKind.file
+		if word == 4 then return StreamKind.ontoOutput
+		throw Miss.notFound
 	end 'ofWord'
 end 'StreamKind'
 
@@ -221,13 +221,18 @@ type Children
 		return try self.slotAt(at).generation * slotGenerationUnit + at otherwise panic("interp: a handle word past memory")
 	end 'wordOf'
 
-	// find is the row of the child that a live word of a kind names, or none for any other word.
-	function find(word Count, kind SlotKind) returns Option with Count
+	// names is whether a word is a live word of a kind.
+	function names(word Count, kind SlotKind) returns bool
 		let at = word mod slotGenerationUnit
-		if at >= slots.count() then return Option.none
+		if at >= slots.count() then return false
 		let slot = self.slotAt(at)
-		if slot.generation != word / slotGenerationUnit or slot.generation mod 2 == 0 or slot.kind != kind then return Option.none
-		return Option.some(slot.row)
+		return slot.generation == word / slotGenerationUnit and slot.generation mod 2 != 0 and slot.kind == kind
+	end 'names'
+
+	// find is the row of the child that a live word of a kind names.
+	function find(word Count, kind SlotKind) returns Count throws Miss
+		if not self.names(word, kind: kind) then throw Miss.notFound
+		return self.slotAt(word mod slotGenerationUnit).row
 	end 'find'
 
 	// close frees the slot of a live word.
@@ -236,12 +241,12 @@ type Children
 		self.slotAt(at).generation = table.successor(self.slotAt(at).generation)
 	end 'close'
 
-	// unrun is whether a child that no collect has run is left.
-	function unrun() returns Option with Count
+	// unrun is the row of the first child that no collect has run.
+	function unrun() returns Count throws Miss
 		for row in 1 upto rows.count() 'rows'
-			if self.childAt(row).phase == ChildPhase.spawned then return Option.some(row)
+			if self.childAt(row).phase == ChildPhase.spawned then return row
 		end 'rows'
-		return Option.none
+		throw Miss.notFound
 	end 'unrun'
 end 'Children'
 
@@ -477,7 +482,7 @@ end 'directoryFailure'
 // that no link is on, so the run halts at a start through one.
 function entered(mutates vm Vm, row String, text String) returns Entered throws Halt
 	if vm.machine.files.windowsMachine() and (try goesThroughLink(vm, row: row, text: text)) 'spelled'
-		throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some("a working directory of a Windows machine through a link, {shownPath(vm, text: text)}"))
+		throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Reaching.naming("a working directory of a Windows machine through a link, {shownPath(vm, text: text)}"))
 	end 'spelled'
 	match consumes try reached(vm, row: row, text: text) 'reach'
 		node(n) then return enteredNode(vm.machine.files, n: n, text: text)
@@ -509,8 +514,8 @@ end 'readInput'
 // What the machine's files refuse is the start's failure, and what the interpreter cannot run ends the run at the row.
 function startChild(mutates vm Vm, spawn Spawn) returns Started throws Halt
 	let row = spawn.row.clone()
-	if vm.depth >= childDepthLimit then throw unmodelled(vm, why: HaltReason.depth, row: row, reached: Option.none)
-	if (spawn.flags and spawnFlagsManaged) != 0 then throw unmodelled(vm, why: HaltReason.manages, row: row, reached: Option.none)
+	if vm.depth >= childDepthLimit then throw unmodelled(vm, why: HaltReason.depth, row: row, reached: Reaching.rowAlone)
+	if (spawn.flags and spawnFlagsManaged) != 0 then throw unmodelled(vm, why: HaltReason.manages, row: row, reached: Reaching.rowAlone)
 	let resolved = try programNamed(vm, row: row, name: spawn.program, directory: spawn.directory)
 	match resolved 'program'
 		foundRelative(_) then return Started.failed(SpawnFailure.make(SpawnStep.foundRelative, refusal: Refusal.noEntry))
@@ -553,10 +558,8 @@ function environmentOfBlock(entries ast.StringList, windows bool) returns Machin
 	var made = MachineEnvironment.empty(windows)
 	let nameStart = 1 as Count if windows else 0 as Count
 	for entry in entries 'entries'
-		let parts = table.cutAtByte(entry, byte: equalsByte, from: nameStart)
-		if not parts.isSome() then continue 'entries'
-		let variable = parts.unwrap()
-		if made.indexOf(variable.before).isSome() then continue 'entries'
+		let variable = try table.cutAtByte(entry, byte: equalsByte, from: nameStart) otherwise continue 'entries'
+		if made.holds(variable.before) then continue 'entries'
 		_ = made.set(variable.before.clone(), value: variable.after.clone())
 	end 'entries'
 	return made

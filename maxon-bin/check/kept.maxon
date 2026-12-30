@@ -26,14 +26,14 @@ type KeepCall
 end 'KeepCall'
 
 // keepCallOf is the call node of f as a KeepCall where f is the `keep` of a foreign type, of the instance whose arguments are given.
-function keepCallOf(p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, f ast.FuncID, given ast.TypeIDList) returns Option with KeepCall
-	let member = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).foreignMember()
-	if not member.isSome() or member.unwrap() != ast.ForeignMember.keep then return Option.none
+function keepCallOf(p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, f ast.FuncID, given ast.TypeIDList) returns KeepCall throws ast.Miss
+	let member = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).foreignMember() otherwise throw ast.Miss.notFound
+	if member != ast.ForeignMember.keep then throw ast.Miss.notFound
 	let origin = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).ownerTy)
 	let own = ast.selfType(ms.types, reads: p.types, declTy: origin)
 	let params = genericsOfOwner(p, ms: ms, f: f)
 	let library = ast.substituteType(ms.types, reads: p.types, t: own, params: params, args: given)
-	return Option.some(KeepCall.make(node, library: library))
+	return KeepCall.make(node, library: library)
 end 'keepCallOf'
 
 // typedParam is how the parameter name, at index of the closure e that no function type is expected of, is written with a type: the
@@ -42,8 +42,8 @@ function typedParam(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, 
 	let general = "function({name} Count) gives ..."
 	if index > 0 then return general
 	return match c.keeping 'keeping'
-		none gives general
-		some(kept) gives "function(mutates {name} {nameOfType(p, ms: ms, t: kept.library)}, ...) gives ..." if isArgument(ms.tree(), call: kept.node, e: e) else general
+		plain gives general
+		ofKeep(kept) gives "function(mutates {name} {nameOfType(p, ms: ms, t: kept.library)}, ...) gives ..." if isArgument(ms.tree(), call: kept.node, e: e) else general
 	end 'keeping'
 end 'typedParam'
 
@@ -60,10 +60,8 @@ end 'isArgument'
 // a function, and is whether it did. What a `keep` is given is held to a message's rules once the bodies are checked (verifyKept).
 function refusesKept(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, mutates errs diag.ErrorList) returns bool
 	if info.fn == ast.noFunc then return false
-	return match ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).foreignMember() 'member'
-		some(member) gives refusesKeeper(c, p: p, ms: ms, info: info, member: member, errs: errs)
-		none gives false
-	end 'member'
+	let member = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).foreignMember() otherwise return false
+	return refusesKeeper(c, p: p, ms: ms, info: info, member: member, errs: errs)
 end 'refusesKept'
 
 function refusesKeeper(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, member ast.ForeignMember, mutates errs diag.ErrorList) returns bool

@@ -51,24 +51,32 @@ function hostSystemWord() returns String
 	return systemWord(ast.Target.host().system)
 end 'hostSystemWord'
 
+function holdsFor(markers NativeOnlyMarkers, system ast.TargetSystem) returns bool
+	return try (markers.appliedTo(system).line() != "") otherwise false
+end 'holdsFor'
+
+// markerFor is the line that holds for the system, which one must.
+function markerFor(markers NativeOnlyMarkers, system ast.TargetSystem) returns NativeOnlyMarker
+	return try markers.appliedTo(system) otherwise panic("nativeonly: no line holds for {systemWord(system)}")
+end 'markerFor'
+
 test 'a native-only line says a word, and the systems it holds for after on'
 	let alone = expectationOfLine("// native-only: debugger")
 	if alone.refusals.count() != 0 or not alone.markers.isMarked() then panic("nativeonly: a line with a halt reason is refused: {alone.refusals.joined(separator: "; ")}")
 	for system in ast.TargetSystem.allCases 'systems'
-		let held = alone.markers.appliedTo(system)
-		if not held.isSome() or held.unwrap().line() != "// native-only: debugger" then panic("nativeonly: the line that stands alone does not hold for {systemWord(system)}")
+		if not (try (alone.markers.appliedTo(system).line() == "// native-only: debugger") otherwise false) then panic("nativeonly: the line that stands alone does not hold for {systemWord(system)}")
 	end 'systems'
 	let words = expectationOfLine("// native-only: steps")
-	if not words.markers.appliedTo(ast.TargetSystem.linux).unwrap().word.isRunner(RunnerWord.steps) then panic("nativeonly: a runner word is not read")
+	if not markerFor(words.markers, system: ast.TargetSystem.linux).word.isRunner(RunnerWord.steps) then panic("nativeonly: a runner word is not read")
 	let named = expectationOfLine("// native-only: sharedMemory on windows, macos")
 	if named.refusals.count() != 0 then panic("nativeonly: a line on two systems is refused: {named.refusals.joined(separator: "; ")}")
-	if named.markers.appliedTo(ast.TargetSystem.linux).isSome() then panic("nativeonly: a line on windows and macos holds for linux")
-	if not named.markers.appliedTo(ast.TargetSystem.windows).isSome() or not named.markers.appliedTo(ast.TargetSystem.macos).isSome() then panic("nativeonly: a line on windows and macos does not hold for them")
-	table.assertEqStr(named.markers.appliedTo(ast.TargetSystem.macos).unwrap().line(), expected: "// native-only: sharedMemory on windows, macos", label: "the line of a marker on two systems")
+	if holdsFor(named.markers, system: ast.TargetSystem.linux) then panic("nativeonly: a line on windows and macos holds for linux")
+	if not holdsFor(named.markers, system: ast.TargetSystem.windows) or not holdsFor(named.markers, system: ast.TargetSystem.macos) then panic("nativeonly: a line on windows and macos does not hold for them")
+	table.assertEqStr(markerFor(named.markers, system: ast.TargetSystem.macos).line(), expected: "// native-only: sharedMemory on windows, macos", label: "the line of a marker on two systems")
 	let apart = twoLines("// native-only: hostProcesses on windows", second: "// native-only: depth on linux, macos")
 	if apart.refusals.count() != 0 then panic("nativeonly: lines for different systems are refused: {apart.refusals.joined(separator: "; ")}")
-	if not apart.markers.appliedTo(ast.TargetSystem.windows).unwrap().word.isHalt(interp.HaltReason.hostProcesses) then panic("nativeonly: windows is not held to hostProcesses")
-	if not apart.markers.appliedTo(ast.TargetSystem.macos).unwrap().word.isHalt(interp.HaltReason.depth) then panic("nativeonly: macos is not held to depth")
+	if not markerFor(apart.markers, system: ast.TargetSystem.windows).word.isHalt(interp.HaltReason.hostProcesses) then panic("nativeonly: windows is not held to hostProcesses")
+	if not markerFor(apart.markers, system: ast.TargetSystem.macos).word.isHalt(interp.HaltReason.depth) then panic("nativeonly: macos is not held to depth")
 end 'a native-only line says a word, and the systems it holds for after on'
 
 test 'a bare native-only line is refused, naming the words that may be written'
@@ -118,12 +126,10 @@ test 'the words of the runner and the halt reasons of the interpreter are disjoi
 		panic("nativeonly: the runner's word {word.rawValue} is a halt reason of the interpreter")
 	end 'runner'
 	for why in interp.HaltReason.allCases 'reasons'
-		let named = markerWordNamed(why.rawValue)
-		if not named.isSome() or not named.unwrap().isHalt(why) then panic("nativeonly: {why.rawValue} does not read as its reason")
+		if not (try markerWordNamed(why.rawValue).isHalt(why) otherwise false) then panic("nativeonly: {why.rawValue} does not read as its reason")
 	end 'reasons'
 	for word in RunnerWord.allCases 'runner'
-		let named = markerWordNamed(word.rawValue)
-		if not named.isSome() or not named.unwrap().isRunner(word) then panic("nativeonly: {word.rawValue} does not read as the runner's word")
+		if not (try markerWordNamed(word.rawValue).isRunner(word) otherwise false) then panic("nativeonly: {word.rawValue} does not read as the runner's word")
 	end 'runner'
 end 'the words of the runner and the halt reasons of the interpreter are disjoint'
 
@@ -222,7 +228,7 @@ test 'a program that runs past the step limit holds steps, and fails any other w
 end 'a program that runs past the step limit holds steps, and fails any other word'
 
 test 'a violation of the memory model is held by no word'
-	let marker = expectationOfLine("// native-only: steps").markers.appliedTo(ast.TargetSystem.linux).unwrap()
+	let marked = expectationOfLine("// native-only: steps")
 	let violated = Departure.violated("the interpreter found a violation of the memory model")
 	for word in RunnerWord.allCases 'runner'
 		if MarkerWord.runner(word).holdsAfter(violated) then panic("nativeonly: the runner's word {word.rawValue} holds a violation")
@@ -230,6 +236,6 @@ test 'a violation of the memory model is held by no word'
 	for why in interp.HaltReason.allCases 'reasons'
 		if MarkerWord.halts(why).holdsAfter(violated) then panic("nativeonly: the reason {why.rawValue} holds a violation")
 	end 'reasons'
-	let result = departureResult(violated, marker: Option.some(marker), home: ast.Home.none())
+	let result = departureResult(violated, markers: marked.markers, system: ast.TargetSystem.linux, home: ast.Home.none())
 	requireFails(result, fragments: fragmentsOf("a violation of the memory model", second: "fix the program or the interpreter"), what: "a violation of a marked program")
 end 'a violation of the memory model is held by no word'

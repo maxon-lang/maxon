@@ -110,36 +110,44 @@ export function lendsAnyPayload(t Tree, core NodeID) returns bool
 	return false
 end 'lendsAnyPayload'
 
-// memberCallee is the callee of the call, where it is a member expression, `owner.name(...)`; none for any other node.
-export function memberCallee(t Tree, call NodeID) returns Option with NodeID
-	if t.kindOf(call) != NodeKind.callExpr then return Option.none
-	let callee = callExprCallee(t, id: call)
-	if t.kindOf(callee) != NodeKind.memberExpr then return Option.none
-	return Option.some(callee)
+export function memberCallee(t Tree, call NodeID) returns NodeID throws Miss
+	var callee as NodeID
+	if not findMemberCallee(t, call: call, callee: callee) then throw Miss.notFound
+	return callee
 end 'memberCallee'
+
+export function hasMemberCallee(t Tree, call NodeID) returns bool
+	var callee as NodeID
+	return findMemberCallee(t, call: call, callee: callee)
+end 'hasMemberCallee'
+
+function findMemberCallee(t Tree, call NodeID, sets callee NodeID) returns bool
+	callee = call
+	if t.kindOf(call) != NodeKind.callExpr then return false
+	callee = callExprCallee(t, id: call)
+	return t.kindOf(callee) == NodeKind.memberExpr
+end 'findMemberCallee'
 
 // isLentCursorCall is whether call is the one that the checker made of createIterator() for a for whose collection lends its
 // cursor (check.walkLentCursor), whose callee writes no name. Its failure ends the for before the first pass, so no try
 // covers it.
 export function isLentCursorCall(t Tree, call NodeID) returns bool
-	return match consumes memberCallee(t, call: call) 'callee'
-		some(callee) gives memberExprNameRef(t, id: callee) == 0
-		none gives false
-	end 'callee'
+	let callee = try memberCallee(t, call: call) otherwise return false
+	return memberExprNameRef(t, id: callee) == 0
 end 'isLentCursorCall'
 
 // namedObject is the object of the member expression, where it is a bare name, `Name.member`.
-export function namedObject(t Tree, member NodeID) returns Option with NodeID
+export function namedObject(t Tree, member NodeID) returns NodeID throws Miss
 	let owner = memberExprObj(t, id: member)
-	if t.kindOf(owner) != NodeKind.nameExpr then return Option.none
-	return Option.some(owner)
+	if t.kindOf(owner) != NodeKind.nameExpr then throw Miss.notFound
+	return owner
 end 'namedObject'
 
 // firstArgument is the value of the first argument of the call, where it has one.
-export function firstArgument(t Tree, call NodeID) returns Option with NodeID
+export function firstArgument(t Tree, call NodeID) returns NodeID throws Miss
 	let args = callExprArgsRef(t, id: call)
-	if t.listLen(args) == 0 then return Option.none
-	return Option.some(argValue(t, id: t.listAt(args, index: 0) as NodeID))
+	if t.listLen(args) == 0 then throw Miss.notFound
+	return argValue(t, id: t.listAt(args, index: 0) as NodeID)
 end 'firstArgument'
 
 // bodyDiverges is whether a call of the function f never comes back by what is written in it: it may (mayDiverge), and its
@@ -550,11 +558,14 @@ export function tryFallback(t Tree, e NodeID) returns NodeID
 	return tryExprValue(t, id: e)
 end 'tryFallback'
 
-// tryBinding is the name a block handler gives the error, or none where it names none.
-export function tryBinding(t Tree, e NodeID) returns Option with String
-	if tryExprHandler(t, id: e) == 0 or tryExprValue(t, id: e) == 0 then return Option.none
-	return Option.some(nameExprName(t, id: tryExprValue(t, id: e)).clone())
+export function tryBinding(t Tree, e NodeID) returns String throws Miss
+	if not hasTryBinding(t, e: e) then throw Miss.notFound
+	return nameExprName(t, id: tryExprValue(t, id: e)).clone()
 end 'tryBinding'
+
+export function hasTryBinding(t Tree, e NodeID) returns bool
+	return tryExprHandler(t, id: e) != 0 and tryExprValue(t, id: e) != 0
+end 'hasTryBinding'
 
 // handlerRunsOff is whether a try's block handler can run off its end, so that the try gives no value.
 export function handlerRunsOff(t Tree, block NodeID) returns bool

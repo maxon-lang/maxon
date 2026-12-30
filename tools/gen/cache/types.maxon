@@ -14,8 +14,47 @@ end 'ReadMode'
 // Count is a type of the generator's arena.
 typealias TypeIDs = Array with Count
 
-// FieldTypes are the types of a record's fields, none for a field a derived row leaves out.
-typealias FieldTypes = Array with (Option with Count)
+// StoredSaid is the type a field is stored as, or unstored for a field a derived row leaves out.
+union StoredSaid
+	unstored
+	stored(ty Count)
+end 'StoredSaid'
+
+// PlaceSaid is what of a module the integers of a type name, or unplaced for those that name none.
+union PlaceSaid
+	unplaced
+	placed(kind PlaceKind)
+
+	function isPlaced() returns bool
+		return match self 'said'
+			unplaced gives false
+			placed(_) gives true
+		end 'said'
+	end 'isPlaced'
+
+	function kind() returns PlaceKind throws Miss
+		return match self 'said'
+			unplaced throws Miss.notFound
+			placed(found) gives found
+		end 'said'
+	end 'kind'
+end 'PlaceSaid'
+
+// KeysSaid is the type of the keys of a map that a digest orders it by, or unkeyed for a map no row says it of.
+union KeysSaid
+	unkeyed
+	keyed(key Count)
+
+	function isKeyed() returns bool
+		return match self 'said'
+			unkeyed gives false
+			keyed(_) gives true
+		end 'said'
+	end 'isKeyed'
+end 'KeysSaid'
+
+// FieldTypes are the types of a record's fields.
+typealias FieldTypes = Array with StoredSaid
 
 // ScalarName is how the source names a scalar: a built-in, an alias a module declares, or a range no typealias names, by its
 // text.
@@ -43,14 +82,23 @@ union ScalarName
 		end 'name'
 	end 'mangled'
 
-	// module is the module that declares the scalar's alias, none for a built-in or a range, which every module names.
-	function module() returns Option with String
+	// module is the module that declares the scalar's alias, a miss for a built-in or a range, which every module
+	// names.
+	function module() returns String throws Miss
 		return match self 'name'
-			alias(module, _) gives Option.some(module.clone())
+			alias(module, _) gives module.clone()
 			builtin or
-			range gives Option.none
+			range throws Miss.notFound
 		end 'name'
 	end 'module'
+
+	function isAlias() returns bool
+		return match self 'name'
+			alias(_, _) gives true
+			builtin or
+			range gives false
+		end 'name'
+	end 'isAlias'
 
 	function isBuiltin(label String) returns bool
 		return match self 'name'
@@ -60,12 +108,12 @@ union ScalarName
 		end 'name'
 	end 'isBuiltin'
 
-	// rangeText is the text of a range no typealias names, none for a scalar that has a name.
-	function rangeText() returns Option with String
+	// rangeText is the text of a range no typealias names, a miss for a scalar that has a name.
+	function rangeText() returns String throws Miss
 		return match self 'name'
-			range(text) gives Option.some(text.clone())
+			range(text) gives text.clone()
 			builtin or
-			alias gives Option.none
+			alias throws Miss.notFound
 		end 'name'
 	end 'rangeText'
 
@@ -158,17 +206,17 @@ enum PlaceClass
 	count
 end 'PlaceClass'
 
-// placeKindOf is what of a module the integers of the alias name of module name, none for any other alias.
-function placeKindOf(module String, name String) returns Option with PlaceKind
-	if module == "diag" and name == "U32" then return Option.some(PlaceKind.word)
-	if module != linkModule then return Option.none
-	if name == "FuncID" then return Option.some(PlaceKind.functionHandle)
-	if name == "TypeID" then return Option.some(PlaceKind.typeHandle)
-	if name == storedCodeKey then return Option.some(PlaceKind.node)
-	if name == "LocalID" then return Option.some(PlaceKind.local)
-	if name == "Brand" then return Option.some(PlaceKind.brand)
-	if name == "TextOffset" then return Option.some(PlaceKind.offset)
-	return Option.none
+// placeKindOf is what of a module the integers of the alias name of module name, a miss for any other alias.
+function placeKindOf(module String, name String) returns PlaceKind throws Miss
+	if module == "diag" and name == "U32" then return PlaceKind.word
+	if module != linkModule then throw Miss.notFound
+	if name == "FuncID" then return PlaceKind.functionHandle
+	if name == "TypeID" then return PlaceKind.typeHandle
+	if name == storedCodeKey then return PlaceKind.node
+	if name == "LocalID" then return PlaceKind.local
+	if name == "Brand" then return PlaceKind.brand
+	if name == "TextOffset" then return PlaceKind.offset
+	throw Miss.notFound
 end 'placeKindOf'
 
 // Scalar is a stored integer: how the source names its type, the bytes it takes, how it is read back, and what of a module it
@@ -177,16 +225,21 @@ type Scalar
 	var name as ScalarName
 	var width as Width
 	var read as ReadMode
-	var place as Option with PlaceKind
+	var place as PlaceSaid
 
 	static function make(consumes name ScalarName, width Width, read ReadMode) returns Scalar
-		return Scalar{name: name, width: width, read: read, place: Option.none}
+		return Scalar{name: name, width: width, read: read, place: PlaceSaid.unplaced}
 	end 'make'
 
 	// renamed is the scalar named by the alias label of module.
 	function renamed(module String, label String) returns Scalar
 		var renamed = Scalar.make(ScalarName.alias(module.clone(), name: label.clone()), width: width, read: read)
-		renamed.place = place.clone() if place.isSome() else placeKindOf(module, name: label)
+		renamed.place = place.clone()
+		if not place.isPlaced() 'unplaced'
+			if let kind = try placeKindOf(module, name: label) 'named'
+				renamed.place = PlaceSaid.placed(kind)
+			end 'named'
+		end 'unplaced'
 		return renamed
 	end 'renamed'
 end 'Scalar'
@@ -216,13 +269,13 @@ union RType
 	record(n Named)
 	union(n Named)
 	enum(n Named, width Width)
-	intMap(elem Count, keys Option with Count)
+	intMap(elem Count, keys KeysSaid)
 	stringMap(elem Count)
 
-	// scalarOf is the scalar the type is, none for a type of another kind.
-	function scalarOf() returns Option with Scalar
+	// scalarOf is the scalar the type is, a miss for a type of another kind.
+	function scalarOf() returns Scalar throws Miss
 		return match self 'kind'
-			scalar(s) gives Option.some(s.clone())
+			scalar(s) gives s.clone()
 			flag or
 			text or
 			bytes or
@@ -232,31 +285,48 @@ union RType
 			union or
 			enum or
 			intMap or
-			stringMap gives Option.none
+			stringMap throws Miss.notFound
 		end 'kind'
 	end 'scalarOf'
 
-	// elementOf is the type of the elements of an array, a frozen value or a map, none for a type of another kind.
-	function elementOf() returns Option with Count
+	// hasElements is whether the type is an array, a frozen value or a map.
+	function hasElements() returns bool
 		return match self 'kind'
-			array(elem) gives Option.some(elem)
-			frozen(elem) gives Option.some(elem)
-			intMap(elem, _) gives Option.some(elem)
-			stringMap(elem) gives Option.some(elem)
+			array or
+			frozen or
+			intMap or
+			stringMap gives true
 			scalar or
 			flag or
 			text or
 			bytes or
 			record or
 			union or
-			enum gives Option.none
+			enum gives false
+		end 'kind'
+	end 'hasElements'
+
+	// elementOf is the type of the elements of an array, a frozen value or a map, a miss for a type of another kind.
+	function elementOf() returns Count throws Miss
+		return match self 'kind'
+			array(elem) gives elem
+			frozen(elem) gives elem
+			intMap(elem, _) gives elem
+			stringMap(elem) gives elem
+			scalar or
+			flag or
+			bytes or
+			record or
+			union or
+			enum or
+			text throws Miss.notFound
 		end 'kind'
 	end 'elementOf'
 
 	// keyedBy is the map with its keys of type key, which a keys row names only of an IntMap.
 	function keyedBy(key Count) returns RType
 		return match self 'kind'
-			intMap(elem, _) gives RType.intMap(elem, keys: Option.some(key))
+			intMap(elem, _) gives RType.intMap(elem, keys: KeysSaid.keyed(key))
 			scalar or
 			flag or
 			text or
@@ -290,14 +360,25 @@ enum MapKeys
 	storedCode
 end 'MapKeys'
 
-// mapKeysOf is what the scalar s is as the keys of a map, none where a keys row may not name it.
-function mapKeysOf(s Scalar) returns Option with MapKeys
-	if s.name.link() == Link.byFunctionName then return Option.some(MapKeys.functions)
-	return match s.name 'name'
-		alias(module, name) gives Option.some(MapKeys.storedCode) if module == linkModule and name == storedCodeKey else Option.none
+// isStoredCode is whether name is the alias of the expressions of a module's stored code.
+function isStoredCode(name ScalarName) returns bool
+	return match name 'name'
+		alias(module, label) gives module == linkModule and label == storedCodeKey
 		builtin or
-		range gives Option.none
+		range gives false
 	end 'name'
+end 'isStoredCode'
+
+// isMapKey is whether a keys row may name the scalar s as the keys of a map.
+function isMapKey(s Scalar) returns bool
+	return s.name.link() == Link.byFunctionName or isStoredCode(s.name)
+end 'isMapKey'
+
+// mapKeysOf is what the scalar s is as the keys of a map, a miss where a keys row may not name it.
+function mapKeysOf(s Scalar) returns MapKeys throws Miss
+	if s.name.link() == Link.byFunctionName then return MapKeys.functions
+	if isStoredCode(s.name) then return MapKeys.storedCode
+	throw Miss.notFound
 end 'mapKeysOf'
 
 let storedCodeKey = "NodeID"
@@ -344,9 +425,9 @@ function widthOf(lo source.Bound, hi source.Bound) returns Width
 	return 8
 end 'widthOf'
 
-// scanDecimal is what Go's fmt.Sscanf reads of text with %d: spaces, a sign and decimal digits, the rest left; none where
-// there are no digits or a signed word does not hold them.
-function scanDecimal(text String) returns Option with FullRangeInt
+// scanDecimal is what Go's fmt.Sscanf reads of text with %d: spaces, a sign and decimal digits, the rest left; a miss
+// where there are no digits or a signed word does not hold them.
+function scanDecimal(text String) returns FullRangeInt throws Miss
 	let n = text.byteLength()
 	var at = 0 as Count
 	while at < n and (text.byteAt(at) == spaceByte or text.byteAt(at) == tabByte) 'spaces'
@@ -361,18 +442,15 @@ function scanDecimal(text String) returns Option with FullRangeInt
 	while at < n and ascii.isDigit(text.byteAt(at)) 'digits'
 		at = at + 1
 	end 'digits'
-	let magnitude = try Count.fromDigits(text.sliceBytes(start, endPos: at), base: ascii.decimalBase) otherwise return Option.none
-	return ascii.signedOf(negative, magnitude: magnitude)
+	let magnitude = try Count.fromDigits(text.sliceBytes(start, endPos: at), base: ascii.decimalBase) otherwise throw Miss.notFound
+	return try ascii.signedOf(negative, magnitude: magnitude) otherwise throw Miss.notFound
 end 'scanDecimal'
 
 // rangeType is the scalar of an `int(lo to hi)` or a `bits(n)`, which the source names name.
 function rangeType(text String, place String, consumes name ScalarName) returns Scalar throws Problem
 	if text.startsWith("bits(") 'bits'
 		let digits = tail(text, at: 5)
-		let scanned = match consumes scanDecimal(try digits.cutSuffix(")") otherwise digits) 'scanned'
-			some(v) gives v
-			none throws Problem.badPattern(place.clone(), ty: text.clone())
-		end 'scanned'
+		let scanned = try scanDecimal(try digits.cutSuffix(")") otherwise digits) otherwise throw Problem.badPattern(place.clone(), ty: text.clone())
 		let bits = try scanned as Count otherwise panic("cache: a pattern of {text} bits")
 		var width = 8 as Width
 		if bits <= 8 'byte'

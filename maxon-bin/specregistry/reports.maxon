@@ -95,8 +95,8 @@ export union SpecStatus
 	// `folder` holds what Canra's own tool wrote.
 	foreign(folder String)
 	// The saved files cannot be read as a spec, and `reason` says why. `replacement` is the version that `add` replaces
-	// them with, where the text alone is refused.
-	unreadable(reason String, replacement Option with String)
+	// them with, stated where the text alone is refused.
+	unreadable(reason String, replacement StatedVersion)
 	// The registry states another hash for the saved version than the saved copy has.
 	hashDiffers(registryHash String, contentHash String)
 	// The registry publishes `latest` with a text that cannot be saved.
@@ -166,46 +166,84 @@ export union SpecStatus
 	end 'isSettled'
 end 'SpecStatus'
 
+// A version that a saved spec's files, or the registry, may leave unstated.
+export union StatedVersion
+	unstated
+	stated(version String)
+
+	export function isStated() returns bool
+		return match self 'stated'
+			unstated gives false
+			stated gives true
+		end 'stated'
+	end 'isStated'
+
+	// Whether the version stated is `other`.
+	function states(other String) returns bool
+		return match self 'stated'
+			unstated gives false
+			stated(version) gives version == other
+		end 'stated'
+	end 'states'
+
+	export function number() returns String throws Miss
+		return match self 'stated'
+			stated(version) gives version.clone()
+			unstated throws Miss.notFound
+		end 'stated'
+	end 'number'
+end 'StatedVersion'
+
 export type SpecRow
 	export var spec as String
-	// The saved version, where the saved files state one that can be read.
-	export var version as Option with String
+	// The saved version: unstated where the saved files state none that can be read.
+	export var version as StatedVersion
 	export var status as SpecStatus
 
-	export static function make(consumes spec String, consumes version Option with String, consumes status SpecStatus) returns Self
+	export static function make(consumes spec String, consumes version StatedVersion, consumes status SpecStatus) returns Self
 		return Self{spec: spec, version: version, status: status}
 	end 'make'
 
 	// The command that acts on the row, where one does.
-	export function fix() returns Option with String
+	export function fix() returns String throws Miss
 		return match status 'status'
 			outdated or
-			changedMeanwhile gives Option.some(specLine(commandline.specUpdateVerb, operand: spec))
-			moved(newSpec) gives Option.some(specLine(commandline.specAddVerb, operand: newSpec))
-			edited gives addingLine(spec, version: version)
+			changedMeanwhile gives specLine(commandline.specUpdateVerb, operand: spec)
+			moved(newSpec) gives specLine(commandline.specAddVerb, operand: newSpec)
+			edited gives try addingLine(spec, version: version)
 			foreign or
-			unfinished gives Option.some(specLine(commandline.specAddVerb, operand: spec))
-			unreadable(_, replacement) gives addingLine(spec, version: replacement)
+			unfinished gives specLine(commandline.specAddVerb, operand: spec)
+			unreadable(_, replacement) gives try addingLine(spec, version: replacement)
 			current or
 			replaced or
 			quarantined or
 			unknownSpec or
 			unknownVersion or
 			hashDiffers or
-			unpublishable gives Option.none
+			unpublishable throws Miss.notFound
 		end 'status'
 	end 'fix'
 end 'SpecRow'
 
-// The `add` of one version of the spec, where a version is named.
-function addingLine(spec String, version Option with String) returns Option with String
-	return match version 'named'
-		some(named) gives Option.some(specLine(commandline.specAddVerb, operand: versioned(spec, version: named)))
-		none gives Option.none
-	end 'named'
+// The `add` of one version of the spec.
+function addingLine(spec String, version StatedVersion) returns String throws Miss
+	return specLine(commandline.specAddVerb, operand: versioned(spec, version: try version.number()))
 end 'addingLine'
 
 export typealias SpecRowList = Array with SpecRow
+
+// How an `outdated` or an `update` ended: with a row for every spec, or stopped by a fault once an `update` had replaced one.
+export union RowsEnd
+	complete
+	stopped(fault SpecFault)
+
+	export function isStopped() returns bool
+		return match self 'end'
+			complete gives false
+			stopped gives true
+		end 'end'
+	end 'isStopped'
+end 'RowsEnd'
 
 // The answer of `outdated` or of `update`: a row for each saved spec it was asked of, sorted.
 export type SpecRows
@@ -213,17 +251,16 @@ export type SpecRows
 	export var root as String
 	export var savedFolder as String
 	export var specs as SpecRowList
-	// Why an `update` ended before every spec had its row, once it had replaced one.
-	export var stopped as Option with SpecFault
+	export var stopped as RowsEnd
 
-	export static function make(consumes root String, consumes savedFolder String, consumes specs SpecRowList, consumes stopped Option with SpecFault) returns Self
+	export static function make(consumes root String, consumes savedFolder String, consumes specs SpecRowList, consumes stopped RowsEnd) returns Self
 		return Self{root: root, savedFolder: savedFolder, specs: specs, stopped: stopped}
 	end 'make'
 
 	export function exitCode() returns ExitCode
 		match stopped 'early'
-			some(fault) then return fault.exitCode()
-			none then break
+			stopped(fault) then return fault.exitCode()
+			complete then break
 		end 'early'
 		for row in specs 'eachRow'
 			if not row.status.isSettled() then return actionExitCode

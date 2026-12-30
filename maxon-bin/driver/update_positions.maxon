@@ -32,9 +32,8 @@ type MovedDirectives
 	function move(mutates self, program String, old String, replacement String)
 		for i in 0 upto files.count() 'files'
 			var file = files.get(i).clone()
-			let found = findDirectiveLine(file.text, line: old)
-			if found.isSome() 'found'
-				let at = found.unwrap()
+			if let found = try findDirectiveLine(file.text, line: old) 'found'
+				let at = found
 				let stop = try at + old.byteLength() otherwise panic("test: {file.path} is too long")
 				file.text = "{file.text.sliceBytes(0, endPos: at)}{replacement}{file.text.sliceBytes(stop, endPos: file.text.byteLength())}"
 				file.said = "{file.said}moved  {file.path}: {old} -> {replacement}\n"
@@ -55,7 +54,7 @@ type MovedDirectives
 end 'MovedDirectives'
 
 // Match the whole directive. A shorter one may be the prefix of a message pin.
-function findDirectiveLine(text String, line String) returns Option with Count
+function findDirectiveLine(text String, line String) returns Count throws Miss
 	var start = byteOrderMarkBytes if hasByteOrderMark(text) else 0 as Count
 	while start < text.byteLength() 'scan'
 		var stop = start
@@ -65,9 +64,9 @@ function findDirectiveLine(text String, line String) returns Option with Count
 		let trimmed = trimLeft(text.sliceBytes(start, endPos: stop))
 		if trimmed.startsWith(expectErrorPrefix) 'directive'
 			let body = trimLeft(afterPrefix(trimmed, prefix: expectErrorPrefix))
-			if trimSpace(body) == line then return Option.some(try stop - body.byteLength() otherwise panic("test: directive past its line"))
+			if trimSpace(body) == line then return try stop - body.byteLength() otherwise panic("test: directive past its line")
 		end 'directive'
 		start = table.successor(stop)
 	end 'scan'
-	return Option.none
+	throw Miss.notFound
 end 'findDirectiveLine'

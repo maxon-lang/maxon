@@ -42,26 +42,35 @@ export enum GroupPlace
 	end 'belowMount'
 end 'GroupPlace'
 
-// GroupQuota is a limit of processor time as a group keeps it: how many microseconds of each period its threads may run, none for no limit.
+// Quota is how many microseconds of each period the threads of a group may run.
+export union Quota
+	unlimited
+	limited(micros Count)
+end 'Quota'
+
+// GroupQuota is a limit of processor time as a group keeps it: its quota of each period.
 type GroupQuota
-	var micros as Option with Count
+	var micros as Quota
 	var period as Count
 
-	static function of(micros Option with Count, period Count) returns GroupQuota
+	static function of(micros Quota, period Count) returns GroupQuota
 		return GroupQuota{micros: micros.clone(), period: period}
 	end 'of'
 
 	static function make(micros Count, period Count) returns GroupQuota
-		return GroupQuota.of(Option.some(micros), period: period)
+		return GroupQuota.of(Quota.limited(micros), period: period)
 	end 'make'
 
 	static function none() returns GroupQuota
-		return GroupQuota.of(Option.none, period: usualGroupPeriod)
+		return GroupQuota.of(Quota.unlimited, period: usualGroupPeriod)
 	end 'none'
 
 	// text is the limit, with the word that stands for none.
 	function text(unlimited String) returns String
-		return "{micros.clone().unwrap()}" if micros.isSome() else unlimited.clone()
+		return match micros 'quota'
+			limited(limit) gives "{limit}"
+			unlimited gives unlimited.clone()
+		end 'quota'
 	end 'text'
 end 'GroupQuota'
 
@@ -86,8 +95,8 @@ export type ControlGroup
 		return ControlGroup{versions: GroupVersions.none, place: GroupPlace.atRoot, quota: GroupQuota.none()}
 	end 'none'
 
-	// make is a group with a limit of so many microseconds of each period, none for no limit. A root has none.
-	export static function make(versions GroupVersions, place GroupPlace, micros Option with Count, period Count) returns ControlGroup
+	// make is a group with a quota of each period. A root has no limit.
+	export static function make(versions GroupVersions, place GroupPlace, micros Quota, period Count) returns ControlGroup
 		return ControlGroup{versions: versions, place: place, quota: GroupQuota.of(micros, period: period)}
 	end 'make'
 

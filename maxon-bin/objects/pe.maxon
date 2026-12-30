@@ -55,13 +55,19 @@ type PeImage
 	end 'make'
 end 'PeImage'
 
-// peImageOf reads the headers of a file that starts as a DOS program does, none where no PE header follows.
-function peImageOf(file ByteArray) returns Option with PeImage throws target.FieldError
+// PeRead is what follows the start of a file that starts as a DOS program does.
+union PeRead
+	windows(image PeImage)
+	dosProgram
+end 'PeRead'
+
+// peImageOf reads the headers of a file that starts as a DOS program does.
+function peImageOf(file ByteArray) returns PeRead throws target.FieldError
 	let whole = target.wholeFile(file)
 	let what = "the PE header"
 	let at = try littleWithin(file, span: whole, at: peHeaderOffsetAt, width: target.u32FieldBytes, what: "the offset of the PE header")
 	let signature = try target.spanWithin(whole, at: at, length: target.peSignatureSize, what: what)
-	if (try littleWithin(file, span: signature, at: 0, width: target.u32FieldBytes, what: what)) != peSignature then return Option.none
+	if (try littleWithin(file, span: signature, at: 0, width: target.u32FieldBytes, what: what)) != peSignature then return PeRead.dosProgram
 	let coffStart = signature.finish()
 	let coff = try spanFrom(whole, at: coffStart, what: "the COFF header")
 	let header = try coffHeaderOf(file, at: coff)
@@ -80,7 +86,7 @@ function peImageOf(file ByteArray) returns Option with PeImage throws target.Fie
 		sections.push(section.clone())
 	end 'sections'
 	try holdPeSectionOrder(sections)
-	return Option.some(PeImage.make(header, directories: directories, sections: sections))
+	return PeRead.windows(PeImage.make(header, directories: directories, sections: sections))
 end 'peImageOf'
 
 // peDirectoryOf is a directory of the image, empty where the header has too few for it.

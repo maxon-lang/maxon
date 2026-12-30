@@ -52,6 +52,26 @@ type RunLength
 	end 'make'
 end 'RunLength'
 
+// LongestPassed is the longest run of a harness that passed, where one has.
+union LongestPassed
+	nonePassed
+	passed(run RunLength)
+
+	function run() returns RunLength throws Miss
+		return match self 'longest'
+			nonePassed throws Miss.notFound
+			passed(run) gives run.clone()
+		end 'longest'
+	end 'run'
+
+	function isShorterThan(steps Count) returns bool
+		return match self 'longest'
+			nonePassed gives true
+			passed(run) gives steps > run.steps
+		end 'longest'
+	end 'isShorterThan'
+end 'LongestPassed'
+
 // HarnessTally is what the runs of one harness came to.
 type HarnessTally
 	var runs as Count
@@ -61,7 +81,7 @@ type HarnessTally
 	var largestSteps as Count
 	// longestPassed is the longest of the runs that passed, baselineRan and baselinePassed how many seeds of the baseline
 	// (baselineSeeds) ran and passed, and baselineSteps the most steps one that passed took.
-	var longestPassed as Option with RunLength
+	var longestPassed as LongestPassed
 	var baselineRan as Count
 	var baselinePassed as Count
 	var baselineSteps as Count
@@ -74,7 +94,7 @@ type HarnessTally
 	var forcedMoves as Count
 
 	static function new() returns HarnessTally
-		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, longestPassed: Option.none, baselineRan: 0, baselinePassed: 0, baselineSteps: 0, totalNanos: 0, probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), checks: JudgedTally.none(), moves: 0, forcedMoves: 0}
+		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, longestPassed: LongestPassed.nonePassed, baselineRan: 0, baselinePassed: 0, baselineSteps: 0, totalNanos: 0, probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), checks: JudgedTally.none(), moves: 0, forcedMoves: 0}
 	end 'new'
 
 	// add counts the run of seed, which took steps steps and nanos nanoseconds, whose probes came to probed, whose stop oracle
@@ -104,56 +124,55 @@ type HarnessTally
 			baselinePassed = table.successor(baselinePassed)
 			if steps > baselineSteps then baselineSteps = steps
 		end 'baseline'
-		if not longestPassed.isSome() or steps > longestPassed.clone().unwrap().steps then longestPassed = Option.some(RunLength.make(seed, steps: steps))
+		if longestPassed.isShorterThan(steps) then longestPassed = LongestPassed.passed(RunLength.make(seed, steps: steps))
 	end 'measure'
 
-	// outgrown is why the harness name, of a lane of seeds seeds, fails because a run that passed took more than half of the steps
+	// outgrown throws why the harness name, of a lane of seeds seeds, fails because a run that passed took more than half of the steps
 	// that a run of it may take: the steps of its line are stale, or its runs have grown toward a false livelock. It names the
 	// figure to write where every seed of the baseline passed here, and the command that measures it where not every one ran. A
 	// run that did not pass keeps its own verdict and says nothing of the line, and a lane of one seed replays a run and judges no
 	// line.
-	function outgrown(name String, directive ModelHarness, seeds Count, image CorpusImage = CorpusImage.linux) returns Option with String
-		if seeds == 1 or not longestPassed.isSome() then return Option.none
-		let longest = longestPassed.clone().unwrap()
-		if longest.steps <= directive.halfLimit() then return Option.none
+	function outgrown(name String, directive ModelHarness, seeds Count, image CorpusImage = CorpusImage.linux) throws RunFault
+		if seeds == 1 then return
+		let longest = try longestPassed.run() otherwise return
+		if longest.steps <= directive.halfLimit() then return
 		let source = "the `{modelTargetPrefix} {commandline.windowsModelTarget}` line" if directive.stepsOnTarget else "its line"
 		let stated = match directive.largestSteps 'line'
-			some(steps) gives "{source} says `steps {steps}`"
-			none gives "{source} says no `steps`"
+			steps(most) gives "{source} says `steps {most}`"
+			unmeasured gives "{source} says no `steps`"
 		end 'line'
 		let grown = "seed {longest.seed} took {longest.steps} steps, past half of the {directive.stepLimit()} that a run may take ({stated})"
 		let lastOfBaseline = baselineSeeds - 1
 		let selection = " {commandline.modelFlagPrefix}{image.modelTarget()}" if image != CorpusImage.linux else ""
-		if baselineRan < baselineSeeds then return Option.some("{grown}; write in {source} the most steps of a run over the seeds 0 to {lastOfBaseline}, the `largest` that `maxon {commandline.fuzzCommandName} {commandline.fuzzSchedulerFlag}{selection} {commandline.fuzzHarnessFlag}{name} {commandline.fuzzSeedFlag}0 {commandline.fuzzCountFlag}{baselineSeeds}` prints")
-		if baselinePassed < baselineRan then return Option.some("{grown}; {baselineRan - baselinePassed} of the seeds 0 to {lastOfBaseline} did not pass, so this run gives no figure for the line: see to those seeds first, and measure again")
+		if baselineRan < baselineSeeds then throw RunFault.failed("{grown}; write in {source} the most steps of a run over the seeds 0 to {lastOfBaseline}, the `largest` that `maxon {commandline.fuzzCommandName} {commandline.fuzzSchedulerFlag}{selection} {commandline.fuzzHarnessFlag}{name} {commandline.fuzzSeedFlag}0 {commandline.fuzzCountFlag}{baselineSeeds}` prints")
+		if baselinePassed < baselineRan then throw RunFault.failed("{grown}; {baselineRan - baselinePassed} of the seeds 0 to {lastOfBaseline} did not pass, so this run gives no figure for the line: see to those seeds first, and measure again")
 		var written = directive.clone()
-		written.largestSteps = Option.some(baselineSteps)
-		if longest.steps > written.halfLimit() then return Option.some("{grown}; the most over the seeds 0 to {lastOfBaseline} is {baselineSteps}, and a line that says so does not hold this run: make the harness's runs vary less")
+		written.largestSteps = HarnessBaseline.steps(baselineSteps)
+		if longest.steps > written.halfLimit() then throw RunFault.failed("{grown}; the most over the seeds 0 to {lastOfBaseline} is {baselineSteps}, and a line that says so does not hold this run: make the harness's runs vary less")
 		let whereWritten = " on {source}" if directive.stepsOnTarget else ""
-		return Option.some("{grown}; write `steps {baselineSteps}`{whereWritten}, the most over the seeds 0 to {lastOfBaseline}")
+		throw RunFault.failed("{grown}; write `steps {baselineSteps}`{whereWritten}, the most over the seeds 0 to {lastOfBaseline}")
 	end 'outgrown'
 
 	function failed() returns bool
 		return failures > 0 or gaps > 0
 	end 'failed'
 
-	// unjudged is why a harness whose directive is read fails though no run of it did: a word of the directive asks for something that
+	// unjudged throws why a harness whose directive is read fails though no run of it did: a word of the directive asks for something that
 	// none of its runs had, so nothing of it was held to be true. A stop is judged where a return that is held to one is made or left, not
 	// where it is held, and one check of a harness says nothing of another.
-	function unjudged(directive ModelHarness) returns Option with String
-		if runs == 0 then return Option.none
-		if directive.judgesStops and stops.taken == 0 and stops.excused == 0 then return Option.some(judgedNothing("the stop oracle"))
-		if directive.holds.isSome() and holds.judged == 0 then return Option.some(judgedNothing("the oracle of what holds a run"))
-		if directive.stackMoves.isSome() and forcedMoves == 0 then return Option.some("the harness says `{harnessMovesWord}`, and no run of it forced a move of a stack")
+	function unjudged(directive ModelHarness) throws RunFault
+		if runs == 0 then return
+		if directive.judgesStops and stops.taken == 0 and stops.excused == 0 then throw RunFault.failed(judgedNothing("the stop oracle"))
+		if directive.holds.isHeld() and holds.judged == 0 then throw RunFault.failed(judgedNothing("the oracle of what holds a run"))
+		if directive.stackMoves.isMoving() and forcedMoves == 0 then throw RunFault.failed("the harness says `{harnessMovesWord}`, and no run of it forced a move of a stack")
 		for told in checks.runs.inKeyOrder() 'told'
 			let check = checks.runs.keyAt(told)
-			if check != owedCheck and not directive.checks.contains(check) then return Option.some("a run says `{judgedPrefix}{check}`, and the harness does not say `{harnessJudgesWord} {check}`")
+			if check != owedCheck and not directive.checks.contains(check) then throw RunFault.failed("a run says `{judgedPrefix}{check}`, and the harness does not say `{harnessJudgesWord} {check}`")
 		end 'told'
-		if runs < judgesFromRuns then return Option.none
+		if runs < judgesFromRuns then return
 		for check in directive.checks 'checks'
-			if checks.of(check) == 0 then return Option.some(judgedNothing("its check `{check}`"))
+			if checks.of(check) == 0 then throw RunFault.failed(judgedNothing("its check `{check}`"))
 		end 'checks'
-		return Option.none
 	end 'unjudged'
 
 	// summary is the line of the harness name's counts: its runs, failures and gaps, the mean steps of a run and the most that
@@ -219,10 +238,10 @@ end 'SeedRun'
 typealias SeedRuns = Array with SeedRun
 
 // unrunnable says why the harness at file cannot be run on the machine model, records it beside the walk in walkDirectory,
-// and is no harness.
-function unrunnable(file String, why String, walkDirectory String) returns Option with BuiltHarness
+// and throws, there being no harness.
+function unrunnable(file String, why String, walkDirectory String) returns BuiltHarness throws RefusalSaid
 	failsRun(walkDirectory, why: "fuzz: {file} cannot be run on the machine model: {why}")
-	return Option.none
+	throw RefusalSaid.said
 end 'unrunnable'
 
 // BuiltHarness is a harness built for the machine model once, with what every run of it shares.
@@ -232,24 +251,24 @@ type BuiltHarness
 	var plan as ModelPlan
 	var races as model.RaceMode
 
-	// of is the harness at file built for the machine model and its calibration run, or none where it cannot be run at all,
-	// which it has said.
-	static function of(file String, options FuzzOptions) returns Option with BuiltHarness
+	// of is the harness at file built for the machine model and its calibration run. It throws where the harness cannot be run
+	// at all, which it says.
+	static function of(file String, options FuzzOptions) returns BuiltHarness throws RefusalSaid
 		var errs = diag.ErrorList.create(0)
 		var test as ModelTest
 		let image = options.schedulerImage()
 		match consumes ModelTest.load(file, given: nativeBase(options), errs: errs, target: image.modelTarget()) 'loaded'
 			loaded(read) then test = read
-			broken then return unrunnable(file, why: joinErrors(errs), walkDirectory: options.record)
-			refused(reason) then return unrunnable(file, why: reason, walkDirectory: options.record)
+			broken then return try unrunnable(file, why: joinErrors(errs), walkDirectory: options.record)
+			refused(reason) then return try unrunnable(file, why: reason, walkDirectory: options.record)
 		end 'loaded'
 		// The calibration run is one for every seed of the harness, so the pins are those of the run and not of each seed.
 		let plan = try test.planned(options.pins, runSeed: options.first, searched: true) otherwise (fault) 'unsearchable'
 			return match fault 'fault'
-				unsearchable(reason) gives unrunnable(file, why: reason, walkDirectory: options.record)
+				unsearchable(reason) gives try unrunnable(file, why: reason, walkDirectory: options.record)
 			end 'fault'
 		end 'unsearchable'
-		return Option.some(BuiltHarness{test: test, image: image, plan: plan, races: raceModeOf(options.listsRaces)})
+		return BuiltHarness{test: test, image: image, plan: plan, races: raceModeOf(options.listsRaces)}
 	end 'of'
 
 	function run(seed Count) returns SeedRun
@@ -258,54 +277,84 @@ type BuiltHarness
 		let nanos = try (Clock.nowNanos() as Count) - started otherwise panic("fuzz: the clock went backwards")
 		let verdict = judgedModelRun(outcome, expect: test.expect, file: test.file, excuse: GapExcuse.never)
 		var ended = outcome.ending.text()
-		if verdict.kind == ModelVerdictKind.failed and modelStatusOf(outcome.ending).isSome() then ended = "{ended}, which the directives do not say ({try verdict.detail.split("\n").get(0) otherwise panic("fuzz: a split of a text has a first part")})"
+		if verdict.kind == ModelVerdictKind.failed and outcome.ending.isOfProcess() then ended = "{ended}, which the directives do not say ({try verdict.detail.split("\n").get(0) otherwise panic("fuzz: a split of a text has a first part")})"
 		return SeedRun.make(verdict.kind, nanos: nanos, ended: ended, outcome: outcome)
 	end 'run'
 
 	// replay is the command that runs a seed of the harness again.
 	function replay(seed Count) returns String
-		return modelReplayCommand(test.file, pins: plan.pins, seed: Option.some(seed), races: races, target: image.modelTarget())
+		return modelReplayCommand(test.file, pins: plan.pins, schedule: ModelSchedule.searched(seed), races: races, target: image.modelTarget())
 	end 'replay'
 end 'BuiltHarness'
 
+// HarnessBuild is what has become of the build of a harness: it is built once a seed has drawn it, or no seed of it is run,
+// which fails it, since its build ended a worker before this one (blamedBuild).
+union HarnessBuild
+	unbuilt
+	built(harness BuiltHarness)
+	unsearched(why String)
+
+	function whyUnsearched() returns String throws Miss
+		return match self 'build'
+			unsearched(why) gives why.clone()
+			unbuilt throws Miss.notFound
+			built(_) throws Miss.notFound
+		end 'build'
+	end 'whyUnsearched'
+
+	function isUnsearched() returns bool
+		return match self 'build'
+			unsearched(_) gives true
+			unbuilt gives false
+			built(_) gives false
+		end 'build'
+	end 'isUnsearched'
+end 'HarnessBuild'
+
 // SchedulerHarness is a test of the runtime that the lane runs, named by its place below tests/runtime without its extension,
-// with what its directive says; built once a seed has drawn it, or why it is not searched; and the counts of its runs.
+// with what its directive says, what has become of its build and the counts of its runs.
 type SchedulerHarness
 	var name as String
 	var file as String
 	var directive as ModelHarness
-	var built as Option with BuiltHarness
-	// unsearched is why no seed of the harness is run, which fails it: its build ended a worker before this one (blamedBuild).
-	var unsearched as Option with String
+	var build as HarnessBuild
 	var tally as HarnessTally
 
 	static function make(consumes name String, consumes file String, consumes directive ModelHarness) returns SchedulerHarness
-		return SchedulerHarness{name: name, file: file, directive: directive, built: Option.none, unsearched: Option.none, tally: HarnessTally.new()}
+		return SchedulerHarness{name: name, file: file, directive: directive, build: HarnessBuild.unbuilt, tally: HarnessTally.new()}
 	end 'make'
 
 	// readied builds the harness where seed, the first of a batch to draw it, finds it neither built nor passed over, and is false where it
 	// cannot be built, which it has said. record says meanwhile that it is being built, or, from a worker before this one, that it is not to be.
 	function readied(mutates self, seed Count, options FuzzOptions, record LaneRecord) returns bool
-		if built.isSome() or unsearched.isSome() then return true
+		match build 'build'
+			unbuilt then break
+			built(_) then return true
+			unsearched(_) then return true
+		end 'build'
 		// The build makes the calibration run of the seed's plan too, so the seed's command replays an end of either.
-		let replay = modelReplayCommand(file, pins: options.pins.modelled(options.first), seed: Option.some(seed), races: raceModeOf(options.listsRaces), target: options.schedulerImage().modelTarget())
-		let why = record.unsearched(seed)
-		if why.isSome() 'lost'
-			unsearched = Option.some("the harness was not searched: {why.unwrap()}\nreplay: {replay}")
+		let replay = modelReplayCommand(file, pins: options.pins.modelled(options.first), schedule: ModelSchedule.searched(seed), races: raceModeOf(options.listsRaces), target: options.schedulerImage().modelTarget())
+		if let why = try record.unsearched(seed) 'lost'
+			build = HarnessBuild.unsearched("the harness was not searched: {why}\nreplay: {replay}")
 			return true
 		end 'lost'
 		record.builds(seed, notice: "fuzz: {name} is not searched: the lane's process ended as it was built; replay: {replay}\n")
-		built = BuiltHarness.of(file, options: options)
+		let ready = try BuiltHarness.of(file, options: options) otherwise 'unrunnable'
+			record.built(seed)
+			return false
+		end 'unrunnable'
+		build = HarnessBuild.built(ready)
 		record.built(seed)
-		return built.isSome()
+		return true
 	end 'readied'
 
 	// recordedRun is what the run of the harness under the search of seed came to: what record holds of it, or the run made now, which
 	// record has in hand meanwhile. A notice on standard error names a seed that has not passed as soon as its run has ended, so that
 	// a lane which is cut within a batch has still told of it.
 	function recordedRun(seed Count, record LaneRecord) returns SeedRun
-		let made = record.ended(seed)
-		if made.isSome() then return made.unwrap()
+		if let made = try record.ended(seed) 'made'
+			return made
+		end 'made'
 		let notice = self.notice(seed)
 		record.begins(seed, notice: notice)
 		let run = self.run(seed)
@@ -317,34 +366,38 @@ type SchedulerHarness
 
 	// run is the run of the harness under the search of seed, judged: a gap fails it, whatever its directives say.
 	function run(seed Count) returns SeedRun
-		return match built 'built'
-			some(ready) gives ready.run(seed)
-			none gives panic("fuzz: {name} runs a seed before it is built")
-		end 'built'
+		return match build 'build'
+			built(ready) gives ready.run(seed)
+			unbuilt gives panic("fuzz: {name} runs a seed before it is built")
+			unsearched(_) gives panic("fuzz: {name} runs a seed, though no seed of it is run: its build ended a worker")
+		end 'build'
 	end 'run'
 
 	// failureLine is the line of the seed whose run was run, with the replay command at its end.
 	function failureLine(seed Count, run SeedRun, runtimeNote String) returns String
-		return match built 'built'
-			some(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: ready.replay(seed), runtimeNote: runtimeNote)
-			none gives panic("fuzz: {name} failed a seed before it was built")
-		end 'built'
+		return match build 'build'
+			built(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: ready.replay(seed), runtimeNote: runtimeNote)
+			unbuilt gives panic("fuzz: {name} failed a seed before it was built")
+			unsearched(_) gives panic("fuzz: {name} failed a seed, though no seed of it is run: its build ended a worker")
+		end 'build'
 	end 'failureLine'
 
 	// notice says that seed has not passed, before its report comes.
 	function notice(seed Count) returns String
-		return match built 'built'
-			some(ready) gives "fuzz: seed {seed} of {name} has not passed; replay: {ready.replay(seed)}\n"
-			none gives panic("fuzz: {name} failed a seed before it was built")
-		end 'built'
+		return match build 'build'
+			built(ready) gives "fuzz: seed {seed} of {name} has not passed; replay: {ready.replay(seed)}\n"
+			unbuilt gives panic("fuzz: {name} failed a seed before it was built")
+			unsearched(_) gives panic("fuzz: {name} failed a seed, though no seed of it is run: its build ended a worker")
+		end 'build'
 	end 'notice'
 
 	// lists puts the races that the run of a seed met in listed.
 	function lists(seed Count, run SeedRun, mutates listed RaceList)
-		match built 'built'
-			some(ready) then listed.add(run.races, run: seed, harness: name, replay: ready.replay(seed))
-			none then panic("fuzz: {name} listed the races of a seed before it was built")
-		end 'built'
+		match build 'build'
+			built(ready) then listed.add(run.races, run: seed, harness: name, replay: ready.replay(seed))
+			unbuilt then panic("fuzz: {name} listed the races of a seed before it was built")
+			unsearched(_) then panic("fuzz: {name} listed the races of a seed, though no seed of it is run: its build ended a worker")
+		end 'build'
 	end 'lists'
 end 'SchedulerHarness'
 
@@ -353,15 +406,14 @@ typealias SchedulerHarnesses = Array with SchedulerHarness
 // wholePercent is the share that the harnesses of the lane have between them.
 let wholePercent = 100 as Count
 
-// harnessSetFault is why the shares of harnesses leave a seed no harness or a harness no seed, or none.
-function harnessSetFault(harnesses SchedulerHarnesses) returns Option with String
-	if harnesses.isEmpty() then return Option.some("no program below {project.testsDirName}/{project.runtimeDirName} carries a `{modelHarnessPrefix}` line, so the lane has nothing to run: mark a test of the runtime")
+// harnessSetFault throws why the shares of harnesses leave a seed no harness or a harness no seed.
+function harnessSetFault(harnesses SchedulerHarnesses) throws RunFault
+	if harnesses.isEmpty() then throw RunFault.failed("no program below {project.testsDirName}/{project.runtimeDirName} carries a `{modelHarnessPrefix}` line, so the lane has nothing to run: mark a test of the runtime")
 	var shared = 0 as Count
 	var sharing = ast.StringList.create(0)
 	var unshared = ast.StringList.create(0)
 	for harness in harnesses 'harnesses'
-		if harness.directive.share.isSome() 'taken'
-			let share = harness.directive.share.clone().unwrap()
+		if let share = try harness.directive.share.taken() 'taken'
 			shared = try shared + share as Count otherwise panic("fuzz: the shares pass a word")
 			sharing.push("{harness.name} (share {share})")
 		end 'taken' else 'rest'
@@ -369,10 +421,9 @@ function harnessSetFault(harnesses SchedulerHarnesses) returns Option with Strin
 		end 'rest'
 	end 'harnesses'
 	let listed = sharing.joined(separator: ", ")
-	if shared > wholePercent then return Option.some("the shares of the harnesses sum to {shared} percent, past {wholePercent}: lower one of {listed}")
-	if unshared.isEmpty() and shared < wholePercent then return Option.some("every harness has a share and they sum to {shared} percent, short of {wholePercent}: raise one of {listed}, or take the share off one")
-	if not unshared.isEmpty() and shared == wholePercent then return Option.some("the shares sum to {wholePercent} percent, which leaves no seed for {unshared.joined(separator: ", ")}: lower one of {listed}")
-	return Option.none
+	if shared > wholePercent then throw RunFault.failed("the shares of the harnesses sum to {shared} percent, past {wholePercent}: lower one of {listed}")
+	if unshared.isEmpty() and shared < wholePercent then throw RunFault.failed("every harness has a share and they sum to {shared} percent, short of {wholePercent}: raise one of {listed}, or take the share off one")
+	if not unshared.isEmpty() and shared == wholePercent then throw RunFault.failed("the shares sum to {wholePercent} percent, which leaves no seed for {unshared.joined(separator: ", ")}: lower one of {listed}")
 end 'harnessSetFault'
 
 // drawnHarness is the place in harnesses, which have no harnessSetFault, of the one that seed runs: a harness with a share has
@@ -383,10 +434,10 @@ function drawnHarness(harnesses SchedulerHarnesses, seed Count) returns Count
 	var unshared = project.CountList.create(0)
 	var place = 0 as Count
 	for harness in harnesses 'harnesses'
-		if harness.directive.share.isSome() 'taken'
-			let share = harness.directive.share.clone().unwrap() as Count
-			if at < share then return place
-			at = at - share
+		if let share = try harness.directive.share.taken() 'taken'
+			let part = share as Count
+			if at < part then return place
+			at = at - part
 		end 'taken' else 'rest'
 			unshared.push(place)
 		end 'rest'
@@ -418,16 +469,14 @@ function foundHarnesses(tests String, image CorpusImage = CorpusImage.linux) ret
 		let expect = readExpectation(file, errs: errs)
 		if errs.count() > 0 then return FoundHarnesses.refused(joinErrors(errs))
 		refusals.append(expect.refusals.clone())
-		if not expect.modelHarness.isSome() or not image.runs(expect) then continue 'files'
-		let below = match consumes project.placeBelow(file, dir: runtimeDir) 'below'
-			some(rest) gives rest
-			none gives panic("fuzz: the walk of {runtimeDir} gave {file}, which is not below it")
-		end 'below'
+		if not expect.isHarness() or not image.runs(expect) then continue 'files'
+		let below = try project.placeBelow(file, dir: runtimeDir) otherwise panic("fuzz: the walk of {runtimeDir} gave {file}, which is not below it")
 		harnesses.push(SchedulerHarness.make(withoutSuffix(FilePath.toSlash(below), suffix: sourceExtension).clone(), file: file.clone(), directive: expect.harnessFor(image == CorpusImage.windows)))
 	end 'files'
 	if not refusals.isEmpty() then return FoundHarnesses.refused(refusals.joined(separator: newlineText))
-	let fault = harnessSetFault(harnesses)
-	if fault.isSome() then return FoundHarnesses.refused(fault.unwrap())
+	try harnessSetFault(harnesses) otherwise (fault) 'refused'
+		return FoundHarnesses.refused(fault.message())
+	end 'refused'
 	harnesses.sortBy(function(a SchedulerHarness, b SchedulerHarness) gives a.name.compare(b.name))
 	return FoundHarnesses.found(harnesses)
 end 'foundHarnesses'
@@ -445,10 +494,7 @@ let seedsPerBatch = 2048 as Count
 // false where a harness cannot be built, which it has said.
 function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, record LaneRecord, runtimeNote String, mutates listed RaceList) returns bool
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
-	let unreported = match record.reported() 'reported'
-		some(seed) gives seed
-		none gives options.first
-	end 'reported'
+	let unreported = try record.reported() otherwise options.first
 	var first = options.first
 	while first < last 'batches'
 		var size = seedsPerBatch
@@ -469,13 +515,13 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 		parallel (i, out) in runs.enumerated() 'seeds'
 			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
 			let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
-			if not harness.unsearched.isSome() then out = harness.recordedRun(seed, record: record)
+			if not harness.build.isUnsearched() then out = harness.recordedRun(seed, record: record)
 		end 'seeds'
 		let listedBefore = not listed.races.isEmpty()
 		for (i, run) in runs.enumerated() 'runs'
 			let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
 			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
-			if harness.unsearched.isSome() then continue 'runs'
+			if harness.build.isUnsearched() then continue 'runs'
 			if options.listsRaces then harness.lists(seed, run: run, listed: listed)
 			if run.kind != ModelVerdictKind.passed and seed >= unreported then print("{harness.failureLine(seed, run: run, runtimeNote: runtimeNote)}\n")
 		end 'runs'
@@ -488,7 +534,7 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 		for mutates harness in harnesses 'tallies'
 			for (i, run) in runs.enumerated() 'own'
 				let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
-				if table.itemAt(drawn, at: i as Count) == tallied and not harness.unsearched.isSome() then harness.tally.add(run.kind, seed: seed, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops, held: run.holds, made: run.checks, moved: run.moves, forced: run.forcedMoves)
+				if table.itemAt(drawn, at: i as Count) == tallied and not harness.build.isUnsearched() then harness.tally.add(run.kind, seed: seed, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops, held: run.holds, made: run.checks, moved: run.moves, forced: run.forcedMoves)
 			end 'own'
 			tallied = table.successor(tallied)
 		end 'tallies'
@@ -504,7 +550,7 @@ function judgedNothing(judge String) returns String
 end 'judgedNothing'
 
 // unjudgedMark stands between the name of a harness that fails though no run of it did and why (HarnessTally.unjudged,
-// SchedulerHarness.unsearched).
+// HarnessBuild.unsearched).
 let unjudgedMark = ": failure: "
 
 // outgrownMark stands between the name of a harness whose runs have outgrown the steps of its line and why
@@ -519,19 +565,23 @@ function printedHarnessFailure(name String, mark String, why String, walkDirecto
 	return true
 end 'printedHarnessFailure'
 
-// laneHarnesses are the harnesses of the checkout that the compiler is of, or none, said, where the lane cannot take them.
-function laneHarnesses(options FuzzOptions) returns Option with SchedulerHarnesses
-	let tests = options.base.home.tests.clone()
-	if not tests.isSome() 'untested'
-		failsRun(options.record, why: "fuzz: {commandline.fuzzSchedulerFlag} runs the tests of the runtime of a checkout: run the compiler from a checkout that has tests")
-		return Option.none
-	end 'untested'
-	match consumes foundHarnesses(tests.unwrap(), image: options.schedulerImage()) 'found'
-		found(read) then return askedHarnesses(read, options: options)
+// laneHarnesses are the harnesses of the checkout that the compiler is of. It throws where the lane cannot take them, which it
+// says.
+function laneHarnesses(options FuzzOptions) returns SchedulerHarnesses throws RefusalSaid
+	match options.base.home.tests 'tests'
+		located(dir) then return try harnessesAt(dir, options: options)
+		absent then failsRun(options.record, why: "fuzz: {commandline.fuzzSchedulerFlag} runs the tests of the runtime of a checkout: run the compiler from a checkout that has tests")
+	end 'tests'
+	throw RefusalSaid.said
+end 'laneHarnesses'
+
+function harnessesAt(dir String, options FuzzOptions) returns SchedulerHarnesses throws RefusalSaid
+	match consumes foundHarnesses(dir, image: options.schedulerImage()) 'found'
+		found(read) then return try askedHarnesses(read, options: options)
 		refused(reason) then refusedLane(reason, walkDirectory: options.record)
 	end 'found'
-	return Option.none
-end 'laneHarnesses'
+	throw RefusalSaid.said
+end 'harnessesAt'
 
 // refusedLane says why the lane cannot take the harnesses, and records it beside the walk in walkDirectory.
 function refusedLane(reason String, walkDirectory String)
@@ -540,26 +590,26 @@ function refusedLane(reason String, walkDirectory String)
 end 'refusedLane'
 
 // askedHarnesses are the harnesses that a lane runs: all of them, or, where one is asked for by its name, that one alone, so that
-// every seed runs it, whatever its share of a whole set is. None, said, where no harness has the name.
-function askedHarnesses(consumes harnesses SchedulerHarnesses, options FuzzOptions) returns Option with SchedulerHarnesses
-	if not options.harness.isSome() then return Option.some(harnesses)
-	let name = options.harness.clone().unwrap()
+// every seed runs it, whatever its share of a whole set is. It throws where no harness has the name, which it says.
+function askedHarnesses(consumes harnesses SchedulerHarnesses, options FuzzOptions) returns SchedulerHarnesses throws RefusalSaid
+	let name = try options.harness.name() otherwise return harnesses
 	for harness in harnesses 'harnesses'
 		if harness.name != name then continue 'harnesses'
 		var alone = harness.clone()
-		alone.directive.share = Option.none
-		return Option.some([alone] as SchedulerHarnesses)
+		alone.directive.share = HarnessShare.equalPart
+		return [alone] as SchedulerHarnesses
 	end 'harnesses'
 	refusedLane("fuzz: no harness is named `{name}`: name one by its place below {project.testsDirName}/{project.runtimeDirName} without {sourceExtension}", walkDirectory: options.record)
-	return Option.none
+	throw RefusalSaid.said
 end 'askedHarnesses'
 
 // schedulerLane is a worker of the lane (supervisedLane), which records in options.record: it runs the one seed that the record names, or
 // every seed.
 function schedulerLane(options FuzzOptions) returns ExitCode
 	let record = LaneRecord.at(options.record)
-	let alone = record.alone()
-	if alone.isSome() then return ranAlone(options, record: record, seed: alone.unwrap())
+	if let alone = try record.alone() 'alone'
+		return ranAlone(options, record: record, seed: alone)
+	end 'alone'
 	let code = searchedLane(options, record: record)
 	record.finishes(code)
 	return code
@@ -567,17 +617,15 @@ end 'schedulerLane'
 
 // ranAlone runs seed and no other, on the harness it draws, or only builds that harness where record says that it is being built.
 function ranAlone(options FuzzOptions, record LaneRecord, seed Count) returns ExitCode
-	let found = laneHarnesses(options)
-	if not found.isSome() then return fuzzFailedExitCode
-	var harnesses = found.unwrap()
+	var harnesses = try laneHarnesses(options) otherwise return fuzzFailedExitCode
 	let drawn = drawnHarness(harnesses, seed: seed)
 	var harness = (try harnesses.get(drawn) otherwise panic("fuzz: a seed drew a harness past the set")).clone()
-	harness.built = BuiltHarness.of(harness.file, options: options)
-	if not harness.built.isSome() then return fuzzFailedExitCode
-	if record.building().isSome() 'build'
+	let ready = try BuiltHarness.of(harness.file, options: options) otherwise return fuzzFailedExitCode
+	harness.build = HarnessBuild.built(ready)
+	if record.isBuilding() 'building'
 		record.built(seed)
 		return 0
-	end 'build'
+	end 'building'
 	_ = harness.recordedRun(seed, record: record)
 	return 0
 end 'ranAlone'
@@ -585,9 +633,7 @@ end 'ranAlone'
 // searchedLane runs each seed on the harness it draws, under the search of the seed, and prints each harness's counts. It fails
 // when any run is a failure or a gap, or lists a race, or a harness is not searched or fails as a whole, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
 function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
-	let found = laneHarnesses(options)
-	if not found.isSome() then return fuzzFailedExitCode
-	var harnesses = found.unwrap()
+	var harnesses = try laneHarnesses(options) otherwise return fuzzFailedExitCode
 	let runtimeNote = runtimeNoteSuffix(options.base.home)
 	var listed = RaceList.new()
 	if not searchedSeeds(harnesses, options: options, record: record, runtimeNote: runtimeNote, listed: listed) then return fuzzFailedExitCode
@@ -599,8 +645,8 @@ function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 	var moves = 0 as Count
 	var forcedMoves = 0 as Count
 	for harness in harnesses 'harnesses'
-		if harness.unsearched.isSome() 'unsearched'
-			failed = printedHarnessFailure(harness.name, mark: unjudgedMark, why: harness.unsearched.clone().unwrap(), walkDirectory: options.record)
+		if let why = try harness.build.whyUnsearched() 'unsearched'
+			failed = printedHarnessFailure(harness.name, mark: unjudgedMark, why: why, walkDirectory: options.record)
 			continue 'harnesses'
 		end 'unsearched'
 		probes.add(harness.tally.probes)
@@ -610,13 +656,11 @@ function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 		forcedMoves = target.sum(forcedMoves, b: harness.tally.forcedMoves)
 		print("{harness.tally.summary(harness.name, directive: harness.directive)}\n")
 		if harness.tally.failed() then failed = true
-		match harness.tally.unjudged(harness.directive) 'unjudged'
-			some(why) then failed = printedHarnessFailure(harness.name, mark: unjudgedMark, why: why, walkDirectory: options.record)
-			none then break
+		try harness.tally.unjudged(harness.directive) otherwise (why) 'unjudged'
+			failed = printedHarnessFailure(harness.name, mark: unjudgedMark, why: why.message(), walkDirectory: options.record)
 		end 'unjudged'
-		match harness.tally.outgrown(harness.name, directive: harness.directive, seeds: options.count, image: options.schedulerImage()) 'outgrown'
-			some(why) then failed = printedHarnessFailure(harness.name, mark: outgrownMark, why: why, walkDirectory: options.record)
-			none then break
+		try harness.tally.outgrown(harness.name, directive: harness.directive, seeds: options.count, image: options.schedulerImage()) otherwise (why) 'outgrown'
+			failed = printedHarnessFailure(harness.name, mark: outgrownMark, why: why.message(), walkDirectory: options.record)
 		end 'outgrown'
 	end 'harnesses'
 	print("every harness: {probes.text()}; {stops.text()}; {model.movesText(moves, forced: forcedMoves)}{holds.text()}\n")

@@ -9,14 +9,14 @@ function genericMap() returns String
 	return mapLines(["/// A map.", "", "// MapError - errors", "public enum MapError implements Error", "\tkeyNotFound", "end 'MapError'", "", "// Occupied entries.", "public typealias EntryCount = int(0 to 9) implements Count", "", "export type MapTable uses Key, Value where Key implements Hashable", "\ttypealias Moving = MovingTable with Key, Value", "\tvar used as EntryCount", "end 'MapTable'", "", "public type Map uses Key, Value implements Iterable with (Entry, MapIterator) where Key implements Hashable", "\texport typealias IterTable = MapTable with Key, Value", "\ttypealias Table = MapTable with Key, Value", "\ttypealias Tables = Array with Table", "", "\t/// Create an empty map", "\tfunction find(key Key, table Table with Key, Value) returns Value throws MapError", "\t\treturn Moving with Key, Value.put(table, key) otherwise Map.create() // a Key", "end 'Map'"])
 end 'genericMap'
 
-function specialised(text String, program MapProgram, members Option with String) returns String
+function specialised(text String, program MapProgram, members MapMembers) returns String
 	let copy = try specialisedMap(text, program: program, members: members) otherwise (reason) 'refused'
 		panic("{reason.report()}")
 	end 'refused'
 	return copy
 end 'specialised'
 
-function requireNoCopy(text String, members Option with String, part String)
+function requireNoCopy(text String, members MapMembers, part String)
 	let copy = try specialisedMap(text, program: MapProgram.counts, members: members) otherwise (reason) 'refused'
 		requireRefusal(reason, exit: harness.exitBuild, part: part)
 		return
@@ -26,16 +26,14 @@ end 'requireNoCopy'
 
 test 'a copy of Map has its key and value written out, its names renamed and the extended members before create'
 	let expected = mapLines(["/// A map.", "", "export type StringCountsTable", "\tvar used as map.EntryCount", "end 'StringCountsTable'", "", "public type StringCounts implements Iterable with (Entry, StringCountsIterator)", "\ttypealias Tables = Array with StringCountsTable", "", "\t/// Create an empty map", "\tfunction find(key String, table StringCountsTable) returns Count throws map.MapError", "\t\treturn MovingTable.put(table, key) otherwise StringCounts.create() // a String", "end 'StringCounts'"])
-	let copy = specialised(genericMap(), program: MapProgram.strings, members: Option.none)
+	let copy = specialised(genericMap(), program: MapProgram.strings, members: MapMembers.standard)
 	if copy != expected then panic("the copy is {copy:q}")
-	let extended = specialised(genericMap(), program: MapProgram.counts, members: Option.some("\tfunction sumOf(keys Array with __KEY__) returns __TABLE__\n"))
+	let extended = specialised(genericMap(), program: MapProgram.counts, members: MapMembers.extended("\tfunction sumOf(keys Array with __KEY__) returns __TABLE__\n"))
 	if not extended.contains("\tfunction sumOf(keys Array with Count) returns CountCountsTable\n\n\t/// Create an empty map\n") then panic("the extended copy is {extended:q}")
 end 'a copy of Map has its key and value written out, its names renamed and the extended members before create'
 
 function requireLeftover(code String, name String)
-	let found = leftoverName(code)
-	if not found.isSome() then panic("no name is left of {code:q}")
-	let left = found.unwrap()
+	let left = try leftoverName(code) otherwise panic("no name is left of {code:q}")
 	if left != name then panic("{left:q} is left of {code:q}, not {name:q}")
 end 'requireLeftover'
 
@@ -44,12 +42,14 @@ test 'the generic names left in a copy s code are found, the first first, and th
 	requireLeftover("x uses Key, Value", name: "uses Key")
 	requireLeftover("x where Key\n", name: "where Key")
 	requireLeftover("\t// Key\nlet Value = MapIterator", name: "Value")
-	if leftoverName("// Key\n\t/// MapTable\nlet Keys = xValue + Key_ + MapIterator2").isSome() then panic("a name was found where there is none")
+	if let unexpected = try leftoverName("// Key\n\t/// MapTable\nlet Keys = xValue + Key_ + MapIterator2") 'unexpected'
+		panic("a name was found where there is none")
+	end 'unexpected'
 end 'the generic names left in a copy s code are found, the first first, and those of its comments are not'
 
 test 'a copy that lacks the one anchor of the extended members, is refused'
-	requireNoCopy(genericMap().replace("\t/// Create an empty map\n", with: ""), members: Option.some("x\n"), part: "no longer has one '/// Create an empty map'")
-	let plain = specialised(genericMap().replace("\t/// Create an empty map\n", with: ""), program: MapProgram.counts, members: Option.none)
+	requireNoCopy(genericMap().replace("\t/// Create an empty map\n", with: ""), members: MapMembers.extended("x\n"), part: "no longer has one '/// Create an empty map'")
+	let plain = specialised(genericMap().replace("\t/// Create an empty map\n", with: ""), program: MapProgram.counts, members: MapMembers.standard)
 	if plain.contains("Create an empty map") then panic("the copy that takes no members is {plain:q}")
 end 'a copy that lacks the one anchor of the extended members, is refused'
 
@@ -208,7 +208,7 @@ test 'a maparms session keeps each row s best time, and an arm need not print a 
 	let expected = mapLines(["  row                             strings-G2   counts-G2          go", "  string-lookup-1k                      1.00           -        3.00", "  string-insert-1k                      4.00           -        4.00", "  string-clone-1k                       2.00           -           -", "  count-lookup-1k                          -        1.50        1.50", "  string-insert-presized-1k                -           -        2.50", "  string-lookup-copies-1k                  -           -        5.00"])
 	if table != expected then panic("the table is {table:q}")
 	let session = sessionOf(["--rounds=2"])
-	let written = mapJson(session, figures: figures, cpu: "a cpu", go: Option.none)
+	let written = mapJson(session, figures: figures, cpu: "a cpu", go: harness.GoRun.skipped)
 	for part in ["\"cpu\": \"a cpu\"", "\"go\": null", "\"tier\": \"aes\"", "\"rounds\": 2", "\"repeats\": 5", "\"nanos_per_op\": \{", "\"string-lookup-copies-1k\": 5\n"] 'parts'
 		if not written.contains(part) then panic("{part:q} is not in {written:q}")
 	end 'parts'
@@ -218,7 +218,7 @@ function sessionOf(words StringArray) returns MapSession
 	let flags = try parseFlags(words) otherwise (error) 'unread'
 		panic("{error.text()}")
 	end 'unread'
-	let session = try MapSession.of(flags, outDir: FilePath.init("out"), json: Option.none) otherwise (reason) 'refused'
+	let session = try MapSession.of(flags, outDir: FilePath.init("out"), json: PathFlag.omitted) otherwise (reason) 'refused'
 		panic("{reason.report()}")
 	end 'refused'
 	return session

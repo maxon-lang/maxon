@@ -163,10 +163,7 @@ function assignedValue(assignment String) returns String
 end 'assignedValue'
 
 function assignmentSplit(assignment String) returns Count
-	return match consumes findText(assignment, needle: assignedValueSeparator) 'split'
-		some(at) gives at
-		none gives panic("test: the assignment {assignment} of a program's environment names no variable")
-	end 'split'
+	return try findText(assignment, needle: assignedValueSeparator) otherwise panic("test: the assignment {assignment} of a program's environment names no variable")
 end 'assignmentSplit'
 
 // trackingTokenOwner starts every tracking token of this run's programs: a frame whose token starts with it is this run's.
@@ -270,12 +267,10 @@ function withoutOwnFrames(text String, mutates frames ast.StringList) returns St
 			first = false
 			continue 'pieces'
 		end 'beforeTheFirstFrame'
-		let at = findText(piece, needle: descendantsFrameTokenSeparator)
-		if not at.isSome() 'noToken'
+		let cut = try findText(piece, needle: descendantsFrameTokenSeparator) otherwise 'noToken'
 			kept = "{kept}{descendantsFramePrefix}{piece}"
 			continue 'pieces'
 		end 'noToken'
-		let cut = at.unwrap()
 		let token = piece.sliceBytes(table.successor(cut), endPos: piece.byteLength()).trim()
 		if not token.startsWith(trackingTokenOwner()) 'someoneElses'
 			kept = "{kept}{descendantsFramePrefix}{piece}"
@@ -362,7 +357,7 @@ end 'lostStatusReport'
 // runExecutable runs the executable at exe as startedRun does, under the token of serial, with the assignments (NAME=VALUE) of
 // environment. runEnd, which only a test of the runner passes, ends the run as the deadline does, once the test has seen the
 // program reach a point.
-function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count, runEnd Option with RunEnd.handle) returns ExecutableRun
+function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count, runEnd HeldRunEnd) returns ExecutableRun
 	let started = startedRun(exe, runner: runner, directory: directory, assignments: environment, arguments: arguments, input: input, deadlineMs: deadlineMs, pins: pins, token: trackingToken(serial), runEnd: runEnd)
 	return executableRunOf(started, deadlineMs: deadlineMs, environment: environment)
 end 'runExecutable'
@@ -404,7 +399,7 @@ function runForReport(exe String, dataPath String, directory String, environment
 	end 'stale'
 	let launched = exe.clone() if project.isAbsolutePath(exe) else FilePath.joinedSpelling(table.workingDirectory().path, name: exe)
 	var unshown = ""
-	let started = startedRun(launched, runner: TargetRunner.native, directory: directory, assignments: environment, arguments: arguments, input: StandardInput.text(""), deadlineMs: deadlineMs, pins: HashPins.forRun(), token: trackingToken(0), runEnd: Option.none)
+	let started = startedRun(launched, runner: TargetRunner.native, directory: directory, assignments: environment, arguments: arguments, input: StandardInput.text(""), deadlineMs: deadlineMs, pins: HashPins.forRun(), token: trackingToken(0), runEnd: HeldRunEnd.unheld)
 	return match consumes executableRunOf(asShown(started, unshown: unshown), deadlineMs: deadlineMs, environment: environment) 'run'
 		ran(out) gives forwardedRun(out, unshown: unshown)
 		leftRunning(_, running) gives ReportedRun.refused("{exe}: {leftRunningReport(programReportSubject, entries: running)}")
@@ -429,10 +424,10 @@ end 'asShown'
 
 function keptShown(cut OutputCut, consumes stdout String, consumes stderr String, consumes left ast.StringList, mutates unshown String) returns StartedRun
 	unshown = "\nthe program's process {cut.deed()}, so the rest is not shown\n"
-	return match cut.status 'status'
-		some(status) gives StartedRun.exited(status.clone(), stdout: stdout, stderr: stderr, left: left)
-		none gives StartedRun.lost(stdout, stderr: stderr)
-	end 'status'
+	return match cut.ending 'ending'
+		ended(status) gives StartedRun.exited(status.clone(), stdout: stdout, stderr: stderr, left: left)
+		lost gives StartedRun.lost(stdout, stderr: stderr)
+	end 'ending'
 end 'keptShown'
 
 // WrittenData is the bytes of a file that a report is made from, or why the report is refused.
@@ -468,14 +463,27 @@ end 'StartedRun'
 
 typealias StdioStreams = Array with StdioStream
 
-// OutputCut is which streams of a program a run keeps only the beginning of, and how the program ended, none where its exit code was lost.
+// CutEnding is how a program whose output was cut ended: with a status, or with its exit code lost.
+union CutEnding
+	ended(status TerminationStatus)
+	lost
+end 'CutEnding'
+
+// OutputCut is which streams of a program a run keeps only the beginning of, and how the program ended.
 type OutputCut
 	var streams as StdioStreams
-	var status as Option with TerminationStatus
+	var ending as CutEnding
 
-	static function make(consumes streams StdioStreams, consumes status Option with TerminationStatus) returns OutputCut
-		return OutputCut{streams: streams, status: status}
+	static function make(consumes streams StdioStreams, consumes ending CutEnding) returns OutputCut
+		return OutputCut{streams: streams, ending: ending}
 	end 'make'
+
+	function isLost() returns bool
+		return match ending 'ending'
+			lost gives true
+			ended gives false
+		end 'ending'
+	end 'isLost'
 
 	function streamNames() returns String
 		var names = ast.StringList.create(0)
@@ -491,10 +499,10 @@ type OutputCut
 
 	// report is why the subject, a test or a program, fails.
 	function report(subject String) returns String
-		let ended = match status 'status'
-			some(known) gives "the process {target.endWords(known)}"
-			none gives lostStatusReport()
-		end 'status'
+		let ended = match ending 'ending'
+			ended(status) gives "the process {target.endWords(status)}"
+			lost gives lostStatusReport()
+		end 'ending'
 		return "the {subject}'s process {self.deed()}, so the {subject}'s result is not known ({ended}); write less to {self.streamNames()} in the {subject}"
 	end 'report'
 end 'OutputCut'
@@ -506,8 +514,8 @@ function toldCut(consumes run StartedRun, collectedOut String, collectedErr Stri
 	if fillsKept(collectedErr) then streams.push(StdioStream.stderr)
 	if streams.isEmpty() then return run
 	return match consumes run 'run'
-		exited(status, stdout, stderr, left) gives StartedRun.cut(OutputCut.make(streams, status: Option.some(status)), stdout: stdout, stderr: stderr, left: left)
-		lost(stdout, stderr) gives StartedRun.cut(OutputCut.make(streams, status: Option.none), stdout: stdout, stderr: stderr, left: ast.StringList.create(0))
+		exited(status, stdout, stderr, left) gives StartedRun.cut(OutputCut.make(streams, ending: CutEnding.ended(status)), stdout: stdout, stderr: stderr, left: left)
+		lost(stdout, stderr) gives StartedRun.cut(OutputCut.make(streams, ending: CutEnding.lost), stdout: stdout, stderr: stderr, left: ast.StringList.create(0))
 		unstarted(reason) gives StartedRun.unstarted(reason)
 		outlived(survivors, stdout, stderr) gives StartedRun.outlived(survivors, stdout: stdout, stderr: stderr)
 		cut(cut, stdout, stderr, left) gives StartedRun.cut(cut, stdout: stdout, stderr: stderr, left: left)
@@ -522,7 +530,7 @@ end 'toldCut'
 // each process it ended in a frame with the WSL run's token (Wsl.maxonRun). Through WSL the launcher holds the deadline too, and
 // frames it with that token; the run's route carries the end of a RunEnd, and of the transport's backstop, to the Linux program
 // and its tree, which the Windows run's own process, wsl.exe, reaches neither of.
-function startedRun(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, token String, runEnd Option with RunEnd.handle) returns StartedRun
+function startedRun(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, token String, runEnd HeldRunEnd) returns StartedRun
 	let exePath = try FilePath.from(exe) otherwise return StartedRun.unstarted("{exe} is not a path")
 	let arms = childGateArmed(runner)
 	let given = programAssignments(pins, token: token, assignments: assignments, runner: runner, arms: arms)
@@ -551,6 +559,12 @@ function requireUnasked(runner TargetRunner)
 	if endsTreeAtExit(runner) then panic("test: a run that ends its tree at its program's exit says no such end was made")
 end 'requireUnasked'
 
+// HeldRunEnd is whether a run is held by a RunEnd, which ends it before its deadline.
+union HeldRunEnd
+	unheld
+	held(by RunEnd.handle)
+end 'HeldRunEnd'
+
 // RunStart is what startedRun starts, whatever the program's standard input.
 type RunStart
 	var executable as Executable
@@ -562,10 +576,10 @@ type RunStart
 	var environment as Environment
 	var deadlineMs as Count
 	var runner as TargetRunner
-	var runEnd as Option with RunEnd.handle
+	var runEnd as HeldRunEnd
 
 	// make starts the executable at exe, which module spells, through runner: the executable itself, or the runner that runs it.
-	static function make(exe FilePath, module String, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, runEnd Option with RunEnd.handle) returns RunStart
+	static function make(exe FilePath, module String, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, runEnd HeldRunEnd) returns RunStart
 		let executable = match runner 'runner'
 			native gives Executable.path(exe.clone())
 			wsl gives Wsl.executable()
@@ -588,17 +602,47 @@ function fillsKept(stream String) returns bool
 	return stream.byteLength() >= keptStreamBytes as Count
 end 'fillsKept'
 
+#if bootstrap(true)
+	function libraryRoute(reach RunnerReach) returns Option with LauncherRoute
+		return match reach 'reach'
+			host gives Option.none
+			throughWsl(route, _) gives Option.some(route.clone())
+		end 'reach'
+	end 'libraryRoute'
+
+	function libraryRunEnd(runEnd HeldRunEnd) returns Option with RunEnd.handle
+		return match runEnd 'runEnd'
+			unheld gives Option.none
+			held(by) gives Option.some(by.clone())
+		end 'runEnd'
+	end 'libraryRunEnd'
+#else
+	function libraryRoute(reach RunnerReach) returns LauncherReach
+		return match reach 'reach'
+			host gives LauncherReach.direct
+			throughWsl(route, _) gives LauncherReach.through(route.clone())
+		end 'reach'
+	end 'libraryRoute'
+
+	function libraryRunEnd(runEnd HeldRunEnd) returns RunEndBinding
+		return match runEnd 'runEnd'
+			unheld gives RunEndBinding.unbound
+			held(by) gives RunEndBinding.bound(by.clone())
+		end 'runEnd'
+	end 'libraryRunEnd'
+#endif
+
 // collectedRun runs start, given text as its standard input, and collects its output.
 function collectedRun(start RunStart, text String) returns StartedRun
 	var config = Configuration.create(start.executable.clone(), deadline: deadlineOf(start), workingDirectory: start.directory.clone())
 	config.arguments = start.launch.arguments.clone()
-	config.launcherRoute = start.launch.route.clone()
+	config.launcherRoute = libraryRoute(start.launch.reach)
 	config.environment = start.environment.clone()
 	config.standardInput = InputSource.none if text == "" else InputSource.bytes(text.clone())
 	config.standardOutput = OutputDestination.collect(keptStreamBytes)
 	config.standardError = OutputDestination.collect(keptStreamBytes)
 	config.dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	config.runEnd = start.runEnd.clone()
+	config.runEnd = libraryRunEnd(start.runEnd)
 	config.endsTreeAtExit = endsTreeAtExit(start.runner)
 	let out = try config.run() otherwise (e) 'failed'
 		return unranOf(start, e: e)
@@ -610,7 +654,7 @@ end 'collectedRun'
 // library's runChildFedAfterLine, as maxon's harness runs such a case): the end of its tree at its exit ends what held its output.
 function fedRun(start RunStart, anchor String, fedLine String) returns StartedRun
 	let dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: deadlineOf(start), anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: start.runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: start.launch.route.clone()) otherwise (e) 'unstarted'
+	let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: deadlineOf(start), anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: libraryRunEnd(start.runEnd), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: libraryRoute(start.launch.reach)) otherwise (e) 'unstarted'
 		return unranOf(start, e: e)
 	end 'unstarted'
 	return match consumes outcome 'outcome'
@@ -659,10 +703,11 @@ end 'endedRun'
 
 // runEndAsked is whether the RunEnd of a run, where it has one, was asked for the end, which then is the end that ended the run: a
 // RunEnd that has ended was ended by its owner's shutdown, which is its end too.
-function runEndAsked(runEnd Option with RunEnd.handle) returns bool
-	if not runEnd.isSome() then return false
-	let ending = runEnd.clone().unwrap()
-	return try await ending.endAsked() otherwise true
+function runEndAsked(runEnd HeldRunEnd) returns bool
+	return match runEnd 'runEnd'
+		unheld gives false
+		held(by) gives try await by.endAsked() otherwise true
+	end 'runEnd'
 end 'runEndAsked'
 
 // exitedRun is the run of start whose program ended by itself: treeEnd is what the end of its tree at its exit did, and held what
@@ -674,18 +719,24 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 	var left = ast.StringList.create(0)
 	var kept = stderr.clone()
 	var ended = status.clone()
-	if start.launch.wslToken.isSome() 'launched'
-		let launched = Wsl.leftRunning(stderr, token: start.launch.wslToken.clone().unwrap())
-		match wslRefusedStart(launched, status: status) 'refused'
-			some(reason) then return StartedRun.unstarted(reason.clone())
-			none then break
+	if let token = try start.launch.reach.token() 'launched'
+		let launched = Wsl.leftRunning(stderr, token: token)
+		try wslRefusedStart(launched, status: status) otherwise (refusal) 'refused'
+			return StartedRun.unstarted(refusal.message())
 		end 'refused'
 		if launched.timedOut then return StartedRun.outlived("", stdout: stdout.clone(), stderr: launched.stderr.clone())
 		// wsl.exe can give a signal and an ordinary exit the same code. Only the launcher saw the wait status.
-		match launched.signal 'cause'
-			some(number) then ended = target.signalledBy(number)
-			none then break
-		end 'cause'
+		#if bootstrap(true)
+			match launched.signal 'cause'
+				some(number) then ended = target.signalledBy(number)
+				none then break
+			end 'cause'
+		#else
+			match launched.signal 'cause'
+				reported(number) then ended = target.signalledBy(number)
+				unreported then break
+			end 'cause'
+		#endif
 		pushProcesses(left, processes: launched.left)
 		kept = launched.stderr.clone()
 	end 'launched'
@@ -701,27 +752,34 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 	return StartedRun.exited(ended, stdout: stdout.clone(), stderr: kept, left: left)
 end 'exitedRun'
 
-// wslRefusedStart is why the run of wsl.exe that left launched ended with status started no program, or none where its program ran.
+// wslRefusedStart throws why the run of wsl.exe that left launched ended with status started no program.
 // The shell's and the launcher's refusals are framed with the run's token (Wsl.maxonRun), so a program that itself exits 126 or 127 is
 // a program that ran. wsl.exe's own failures (no distribution, a Windows-side error) have no frame, and say so by a code past the
 // 8 bits of a Linux exit status, which it passes on for a program it ran.
-function wslRefusedStart(launched WslLeftRunning, status TerminationStatus) returns Option with String
-	match launched.startFailure 'framed'
-		some(failure) then return Option.some(startFailureReason(failure, shellMessage: launched.stderr))
-		none then break
-	end 'framed'
-	return match status 'status'
-		exited(code) gives wslOwnFailure(code)
-		signalled gives Option.none
+function wslRefusedStart(launched WslLeftRunning, status TerminationStatus) throws RunFault
+	#if bootstrap(true)
+		match launched.startFailure 'framed'
+			some(failure) throws RunFault.failed(startFailureReason(failure, shellMessage: launched.stderr))
+			none then break
+		end 'framed'
+	#else
+		match launched.start 'framed'
+			refused(failure) throws RunFault.failed(startFailureReason(failure, shellMessage: launched.stderr))
+			started then break
+		end 'framed'
+	#endif
+	match status 'status'
+		exited(code) then try wslOwnFailure(code)
+		signalled then return
 	end 'status'
 end 'wslRefusedStart'
 
-// wslOwnFailure is why wsl.exe's own failure, which exited with code past what any Linux program's status is, started no program,
-// or none for a code that a Linux program's status can be. Its message is on its standard output, in UTF-16, and says what it
+// wslOwnFailure throws why wsl.exe's own failure, which exited with code past what any Linux program's status is, started no
+// program. Its message is on its standard output, in UTF-16, and says what it
 // refused.
-function wslOwnFailure(code ExitInt) returns Option with String
-	if code <= linuxExitStatusMax then return Option.none
-	return Option.some(spawnFailedReason("wsl.exe failed with exit {code}, which is past any exit status of a Linux program: run wsl.exe for its message"))
+function wslOwnFailure(code ExitInt) throws RunFault
+	if code <= linuxExitStatusMax then return
+	throw RunFault.failed(spawnFailedReason("wsl.exe failed with exit {code}, which is past any exit status of a Linux program: run wsl.exe for its message"))
 end 'wslOwnFailure'
 
 // startFailureReason is the reason that a start which WSL's shell or launcher refused is reported with. The launcher's refusal is
@@ -814,10 +872,10 @@ end 'heldStreamsName'
 
 // treeEndNote is what an end of a program's tree adds to the report of the program it ended.
 function treeEndNote(tree TreeEnd) returns String
-	return match consumes toolchild.unendedReason(tree) 'unended'
-		some(reason) gives survivorsNote(reason)
-		none gives ""
+	try toolchild.requireTreeEnded(tree) otherwise (unended) 'unended'
+		return survivorsNote(unended.message())
 	end 'unended'
+	return ""
 end 'treeEndNote'
 
 // survivorsNote is what a tree that its end did not wholly end adds to a report, after the words that say it was ended.
@@ -900,21 +958,18 @@ let dumpFirstLine = "maxon: SIGQUIT: runtime state\n"
 // runtime's state shows the dump whole, from its first line, after what the program wrote before it, cut so: the dump is what the
 // deadline asked for, and its head says what the rest describes.
 function shownStream(text String) returns String
-	let dump = dumpStart(text)
-	let dumped = dump.isSome()
-	let stop = dump.unwrap() if dumped else text.byteLength()
+	let stop = try dumpStart(text) otherwise text.byteLength()
 	let before = withoutMiddle(trimSpace(text.sliceBytes(0, endPos: stop)), partLines: streamPartLines, partBytes: streamPartBytes, mark: "\n...\n")
-	if not dumped then return before
+	if stop == text.byteLength() then return before
 	let whole = trimSpace(text.sliceBytes(stop, endPos: text.byteLength()))
 	return whole.clone() if before.byteLength() == 0 else "{before}\n{whole}"
 end 'shownStream'
 
 // dumpStart is where a stream's dump of the runtime's state starts: its first line, at the start of a line.
-function dumpStart(text String) returns Option with Count
-	if text.startsWith(dumpFirstLine) then return Option.some(0)
-	let found = findText(text, needle: "\n{dumpFirstLine}")
-	if not found.isSome() then return Option.none
-	return Option.some(try found.unwrap() + 1 otherwise panic("test: a dump past the end of its output"))
+function dumpStart(text String) returns Count throws Miss
+	if text.startsWith(dumpFirstLine) then return 0
+	let found = try findText(text, needle: "\n{dumpFirstLine}")
+	return try found + 1 otherwise panic("test: a dump past the end of its output")
 end 'dumpStart'
 
 // withoutMiddle is the one cut of what a program wrote for a verdict: text whole where its beginning and its end, each of at most

@@ -25,13 +25,13 @@ function arrivalOf(consumes read jsonrpc.ClientRead) returns Arrival
 end 'arrivalOf'
 
 function stdioWaitEvent(consumes inbox jsonrpc.ClientInbox.handle, eofOnly bool) returns SessionEvent
-	let asked = try inbox.next() otherwise return SessionEvent.stdinEnded(Option.none) if eofOnly else SessionEvent.arrival(Arrival.ended)
-	let read = try await asked otherwise return SessionEvent.stdinEnded(Option.none) if eofOnly else SessionEvent.arrival(Arrival.ended)
+	let asked = try inbox.next() otherwise return SessionEvent.stdinEnded(StdinEnd.ended) if eofOnly else SessionEvent.arrival(Arrival.ended)
+	let read = try await asked otherwise return SessionEvent.stdinEnded(StdinEnd.ended) if eofOnly else SessionEvent.arrival(Arrival.ended)
 	if not eofOnly then return SessionEvent.arrival(arrivalOf(read))
 	return match consumes read 'read'
-		broken(detail) gives SessionEvent.stdinEnded(Option.some(detail))
+		broken(detail) gives SessionEvent.stdinEnded(StdinEnd.broken(detail))
 		message or
-		ended gives SessionEvent.stdinEnded(Option.none)
+		ended gives SessionEvent.stdinEnded(StdinEnd.ended)
 	end 'read'
 end 'stdioWaitEvent'
 
@@ -67,10 +67,10 @@ type StdioTransport
 
 	// notify writes the notification of a call whose progress is due, where its request asked for one.
 	function notify(notice ProgressNotice)
-		match notice.line 'line'
-			some(text) then self.deliver(notice.client, text: text)
-			none then return
-		end 'line'
+		match notice.body 'body'
+			notification(line) then self.deliver(notice.client, text: line)
+			signOfLife then return
+		end 'body'
 	end 'notify'
 
 	// closeForShutdown asks the inbox to stop, so that a read still waiting fails with serviceStopped at once.
@@ -100,38 +100,33 @@ union HeldBy
 	end 'names'
 end 'HeldBy'
 
-function takeHeld(mutates held HeldRequests, by HeldBy) returns Option with HeldRequest
-	var matchAt = Option.none as Option with Count
-	for at in 0 upto held.count() 'held'
-		if by.names(held.get(at)) 'found'
-			matchAt = Option.some(at)
-			break 'held'
-		end 'found'
-	end 'held'
-	return match matchAt 'pos'
-		some(at) gives Option.some(try held.remove(at) otherwise panic("takeHeld: index past held requests"))
-		none gives Option.none
-	end 'pos'
+function takeHeld(mutates held HeldRequests, by HeldBy) returns HeldRequest throws Miss
+	let at = try heldPlace(held, by: by)
+	return try held.remove(at) otherwise panic("takeHeld: index past held requests")
 end 'takeHeld'
 
-function deliverHeld(mutates held HeldRequests, client ClientId, id Option with jsonrpc.RequestId, text String)
-	let requestId = match id 'id'
-		some(given) gives given.clone()
-		none panic("Transport.deliver: HTTP replies always carry a request id")
+function heldPlace(held HeldRequests, by HeldBy) returns Count throws Miss
+	for at in 0 upto held.count() 'held'
+		if by.names(held.get(at)) then return at
+	end 'held'
+	throw Miss.notFound
+end 'heldPlace'
+
+function deliverHeld(mutates held HeldRequests, client ClientId, id jsonrpc.RequestId, text String)
+	match id 'id'
+		unaddressed then panic("Transport.deliver: an HTTP reply carries the id of its request, and this one for client {client} has none")
+		number or
+		text then break
 	end 'id'
-	let owner = CallOwner.of(client, id: requestId)
-	match consumes takeHeld(held, by: HeldBy.owner(owner)) 'found'
-		some(entry) then entry.answer(text)
-		none then panic("Transport.deliver: no held POST for client {client}")
-	end 'found'
+	let owner = CallOwner.of(client, id: id.clone())
+	let entry = try takeHeld(held, by: HeldBy.owner(owner)) otherwise panic("Transport.deliver: no held POST for client {client}")
+	entry.answer(text)
 end 'deliverHeld'
 
 // showProgress sends the notice of a call to its POST, where its client is still there to be told.
 function showProgress(mutates held HeldRequests, notice ProgressNotice)
-	match consumes takeHeld(held, by: HeldBy.client(notice.client)) 'found'
-		some(entry) then held.push(entry.progressed(notice.line.clone()))
-		none then return
-	end 'found'
+	let entry = try takeHeld(held, by: HeldBy.client(notice.client)) otherwise return
+	held.push(entry.progressed(notice.body.clone()))
 end 'showProgress'
 
 typealias CallOwners = Array with CallOwner
@@ -211,13 +206,11 @@ type Transport
 		self.held.push(HeldRequest.make(owner, post: post, held: PostAnswer.over(responder)))
 	end 'holdPost'
 
-	// abandonPost closes the held POST named post, whose client went, and is the call it was for: none where that POST has
-	// its answer.
-	function abandonPost(mutates self, post String) returns Option with CallOwner
-		return match consumes takeHeld(self.held, by: HeldBy.post(post.clone())) 'found'
-			some(entry) gives Option.some(entry.abandoned())
-			none gives Option.none
-		end 'found'
+	// abandonPost closes the held POST named post, whose client went, and is the call it was for. A POST that has its answer
+	// is held no longer.
+	function abandonPost(mutates self, post String) returns CallOwner throws Miss
+		let entry = try takeHeld(self.held, by: HeldBy.post(post.clone()))
+		return entry.abandoned()
 	end 'abandonPost'
 
 	// expectUnwanted has the answer still due to owner thrown away.
@@ -236,7 +229,7 @@ type Transport
 		return false
 	end 'throwsAway'
 
-	function deliver(mutates self, client ClientId, id Option with jsonrpc.RequestId, text String)
+	function deliver(mutates self, client ClientId, id jsonrpc.RequestId, text String)
 		match self.mode 'mode'
 			stdio(transport) then transport.deliver(client, text: text)
 			http(_) then deliverHeld(self.held, client: client, id: id, text: text)

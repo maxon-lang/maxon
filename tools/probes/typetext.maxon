@@ -31,10 +31,9 @@ typealias Statements = Array with Statement
 // typeStatements are the statements of a text without directives that may make a type, lay one out or are not known to do neither: all but
 // the functions that it declares or defines. A text whose braces do not match is one statement.
 function typeStatements(text String) returns Statements
-	let cut = statementsOf(text)
-	if not cut.isSome() then return [Statement.make(text.clone(), isBound: true)]
+	let cut = try statementsOf(text) otherwise return [Statement.make(text.clone(), isBound: true)]
 	var statements = Statements.create(0)
-	for statement in cut.unwrap() 'statements'
+	for statement in cut 'statements'
 		if mayMakeType(statement) then statements.push(Statement.make(statement.clone(), isBound: isCall(statement) or wordsIn(statement).contains(packWord)))
 	end 'statements'
 	return statements
@@ -86,9 +85,9 @@ function typeNames(text String) returns NameSet
 	return names
 end 'typeNames'
 
-// statementsOf cuts a text at each `;` that no brace or parenthesis holds, and after the body of each function: none where one of these
+// statementsOf cuts a text at each `;` that no brace or parenthesis holds, and after the body of each function. It throws where one of these
 // is not matched.
-function statementsOf(text String) returns Option with StringArray
+function statementsOf(text String) returns StringArray throws Miss
 	var statements = StringArray.create(0)
 	var start = 0 as Count
 	var depth = 0 as Count
@@ -108,16 +107,16 @@ function statementsOf(text String) returns Option with StringArray
 		end 'opens'
 		if b == '{' or b == '(' then depth = next(depth)
 		if b != '}' and b != ')' and b != ';' then continue 'bytes'
-		if b != ';' then depth = try depth - 1 otherwise return Option.none
+		if b != ';' then depth = try depth - 1 otherwise throw Miss.notFound
 		if depth > 0 or b == ')' then continue 'bytes'
 		let statement = text.sliceBytes(start, endPos: next(at)).clone()
 		if b == '}' and startsType(statement) then continue 'bytes'
 		statements.push(statement)
 		start = next(at)
 	end 'bytes'
-	if depth > 0 or isQuoted then return Option.none
+	if depth > 0 or isQuoted then throw Miss.notFound
 	statements.push(text.sliceBytes(start, endPos: text.byteLength()).clone())
-	return Option.some(statements)
+	return statements
 end 'statementsOf'
 
 // linkageOfCPlusPlus is in what no C program can have, whatever the conditional around it asks for.
@@ -255,9 +254,8 @@ function usedIn(text String) returns Used
 end 'usedIn'
 
 function cutOrNone(text String) returns StringArray
-	let cut = statementsOf(text)
-	if not cut.isSome() then return StringArray.create(0)
-	return cut.unwrap()
+	let cut = try statementsOf(text) otherwise return StringArray.create(0)
+	return cut
 end 'cutOrNone'
 
 function sortedNames(names NameSet) returns StringArray

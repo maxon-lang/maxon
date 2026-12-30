@@ -414,10 +414,7 @@ end 'requireWhole'
 
 function readLooked(setup CacheSetup, first CacheName) returns LookedLists
 	var r as table.ByteReader
-	match consumes setup.contentsOf(SealedKind.looked, key: first.key) 'read'
-		some(contents) then r = contents
-		none then return LookedLists.create(0)
-	end 'read'
+	r = try setup.contentsOf(SealedKind.looked, key: first.key) otherwise return LookedLists.create(0)
 	var lists = LookedLists.create(0)
 	let n = r.items()
 	for _ in 0 upto n 'lists'
@@ -538,10 +535,7 @@ end 'writeLatest'
 // readLatest is the name kept under key, or none.
 function readLatest(setup CacheSetup, key table.Digest) returns CacheName
 	var r as table.ByteReader
-	match consumes setup.contentsOf(SealedKind.latest, key: key) 'read'
-		some(contents) then r = contents
-		none then return CacheName.none()
-	end 'read'
+	r = try setup.contentsOf(SealedKind.latest, key: key) otherwise return CacheName.none()
 	let unit = r.digest()
 	requireWhole(r, kind: SealedKind.latest, key: key)
 	return CacheName.make(unit)
@@ -577,14 +571,11 @@ end 'OwnLook'
 // holds a copy of a function of another module whose digest is not known or is not what it saw, is an instance of a generic
 // body of another that is not what it was, or holds a copy of an item that changed, has changed, and is unknown where another
 // module may copy it. A function that was neither is taken to be neither again, whatever its text.
-function readPrediction(setup CacheSetup, key table.Digest, m ast.Module, keepsSpans bool, planned PlannedFunctions) returns Option with Prediction
+function readPrediction(setup CacheSetup, key table.Digest, m ast.Module, keepsSpans bool, planned PlannedFunctions) returns Prediction throws Miss
 	let unit = readLatest(setup, key: key)
-	if unit.isNone() then return Option.none
+	if unit.isNone() then throw Miss.notFound
 	var r as table.ByteReader
-	match consumes setup.contentsOf(SealedKind.summary, key: unit.key) 'read'
-		some(contents) then r = contents
-		none then return Option.none
-	end 'read'
+	r = try setup.contentsOf(SealedKind.summary, key: unit.key)
 	let surface = r.digest()
 	let facts = r.digest()
 	let functions = FunctionTable.of(r.text())
@@ -630,7 +621,7 @@ function readPrediction(setup CacheSetup, key table.Digest, m ast.Module, keepsS
 		try unknown.set(table.predecessor(row), value: true) otherwise panic("driver: a row past the prediction's table")
 		any = true
 	end 'unknown'
-	return Option.some(Prediction.make(surface, facts: facts, functions: functions.without(unknown) if any else functions))
+	return Prediction.make(surface, facts: facts, functions: functions.without(unknown) if any else functions)
 end 'readPrediction'
 
 // CopiedText is the text of the declaration that a function is in, as a prediction holds it: the key of its anchor, whether the
@@ -661,20 +652,26 @@ type CopiedText
 
 	// isAsWritten is whether m has the declaration that r is at with the text it had.
 	static function isAsWritten(mutates r table.ByteReader, m ast.Module, keepsSpans bool) returns bool
-		let found = m.anchors.findKey(r)
+		// Each key is followed by its flag and digest even when its declaration is gone.
+		let found = try m.anchors.findKey(r) otherwise 'missing'
+			_ = r.flag()
+			_ = r.digest()
+			return false
+		end 'missing'
 		let shows = r.flag()
 		let text = r.digest()
-		return found.isSome() and ast.copiedText(m, at: found.unwrap(), keepsSpans: keepsSpans, showsPlace: shows).equals(text)
+		return ast.copiedText(m, at: found, keepsSpans: keepsSpans, showsPlace: shows).equals(text)
 	end 'isAsWritten'
 end 'CopiedText'
 
 // addPlaceOf adds to foreign the place among entered of body, which the function f that the module lowered is an instance of. A
 // stub that the compiler writes for such an instance, as that of its send, is made from no body, so no stage entered one for it.
 function addPlaceOf(mutates foreign project.CountList, entered ast.EnteredBodies, body ast.EnteredBody, f ast.FuncEntry)
-	match entered.placeOf(body) 'place'
-		some(at) then foreign.push(at)
-		none then requireStub(f, body: body)
-	end 'place'
+	if let at = try entered.placeOf(body) 'place'
+		foreign.push(at)
+	end 'place' else 'none'
+		requireStub(f, body: body)
+	end 'none'
 end 'addPlaceOf'
 
 function requireStub(f ast.FuncEntry, body ast.EnteredBody)
@@ -707,9 +704,8 @@ function writePrediction(setup CacheSetup, unit CacheName, own ModuleDigests, su
 		texts.write(laid, p: p, ms: ms, f: try fns.get(place) otherwise panic("driver: a leaf past the module's functions"))
 		var foreign = project.CountList.create(0)
 		var own = project.CountList.create(0)
-		match ast.enteredBody(p, ms: ms, f: fid) 'body'
-			some(body) then addPlaceOf(foreign, entered: entered, body: body, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid))
-			none then break
+		if let body = try ast.enteredBody(p, ms: ms, f: fid) 'body'
+			addPlaceOf(foreign, entered: entered, body: body, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid))
 		end 'body'
 		var look = try looks.headOf.get(place) otherwise panic("driver: a leaf past the module's functions")
 		while look != 0 'looks'

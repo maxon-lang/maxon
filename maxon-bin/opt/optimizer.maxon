@@ -140,7 +140,7 @@ export type Optimizer
 
 	// new is the passes of a build for arch, which verifies what they leave where it says so.
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(Option.none)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(table.ForcedSharing.asWorthwhile)}
 	end 'new'
 
 	// looks are what the inline of the module asked of the functions it calls.
@@ -156,9 +156,8 @@ export type Optimizer
 	// checkedSharing stops the compile where a box of f, before the phase boxes makes slots of it, is held where another box that
 	// is to share the slots is made or another value of its class dropped: past the phase, that drop is the box's own.
 	function checkedSharing(mutates self, f ir.IrFunction)
-		match consumes ownership.wronglyShared(f, sharers: boxes.sharers()) 'fault'
-			some(text) then panic("opt: {text}")
-			none then break
+		try ownership.wronglyShared(f, sharers: boxes.sharers()) otherwise (text) 'fault'
+			panic("opt: {text.message()}")
 		end 'fault'
 	end 'checkedSharing'
 
@@ -168,9 +167,8 @@ export type Optimizer
 	function checked(mutates self, f ir.IrFunction, phase OptPhase)
 		self.lap(phase)
 		if not verifies then return
-		match consumes ownership.broken(f, phase: phase) 'fault'
-			some(text) then panic("opt: {text}")
-			none then break
+		try ownership.broken(f, phase: phase) otherwise (text) 'fault'
+			panic("opt: {text.message()}")
 		end 'fault'
 		let parted = ir.partedWords(f)
 		if parted.count() > 0 then panic("opt: '{ownership.nameOf(f)}' after the phase {phase.name}:\n  {parted.joined(separator: "\n  ")}")
@@ -331,19 +329,19 @@ end 'mergeCommon'
 // the optimizer then changed: the function lowered again from its declaration and taken through the passes before the
 // source form, which give the same IR each time, so no function keeps a copy that its emit may never ask for; its calls of
 // expanded functions are expanded with copies, the copies its module's lower expanded, and its word writes, which the
-// selector writes no call of in place, are split into the stores that the build makes (buffers.maxon). A function that may
-// hold no loop has none, and has no hot loop to refuse.
-export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, copies ir.IrFunctionList, inRuntime bool) returns Option with ir.IrFunction
-	var instances = Option.some(ir.instancesOf(p, ms: ms, fns: fns))
+// selector writes no call of in place, are split into the stores that the build makes (buffers.maxon). A function that
+// cannot loop has no hot loop to refuse, so sourceOf throws Miss.notFound.
+export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, copies ir.IrFunctionList, inRuntime bool) returns ir.IrFunction throws Miss
+	var instances = ir.LoweringSet.held(ir.instancesOf(p, ms: ms, fns: fns))
 	var f = ir.lowerFunction(p, ms: ms, fn: (try fns.get(at) otherwise panic("fns: index out of range")).decl, instances: instances, inRuntime: inRuntime)
 	expandFunctionWith(f, copies: copies, p: p, ms: ms)
 	// The IR it gives is the one that the lower's own passes gave, which verified it.
 	var unrecorded = ast.TargetReads.none()
 	var o = Optimizer.new(false, arch: p.targetReadBy(unrecorded).arch)
 	optimizeFunction(o, f: f)
-	if not mayLoop(f) then return Option.none
+	if not mayLoop(f) then throw Miss.notFound
 	splitWordWrites(o, f: f)
-	return Option.some(f)
+	return f
 end 'sourceOf'
 
 // splitWordWrites splits the word writes of f, a source form, and of the bodies of its closures and behaviours.
@@ -354,13 +352,10 @@ function splitWordWrites(mutates o Optimizer, mutates f ir.IrFunction)
 	end 'bodies'
 end 'splitWordWrites'
 
-// expectHeld stops the compile where a phase broke a rule that it alone is held to, which fault says.
-function expectHeld(o Optimizer, f ir.IrFunction, phase OptPhase, consumes fault Option with String)
-	match consumes fault 'fault'
-		some(text) then panic("opt: '{o.ownership.nameOf(f)}' after the phase {phase.name}: {text}")
-		none then break
-	end 'fault'
-end 'expectHeld'
+// brokenRuleText says that a phase broke a rule that it alone is held to, which fault says.
+function brokenRuleText(o Optimizer, f ir.IrFunction, phase OptPhase, fault VerificationFault) returns String
+	return "opt: '{o.ownership.nameOf(f)}' after the phase {phase.name}: {fault.message()}"
+end 'brokenRuleText'
 
 // refine runs the passes that come after leaf inlining on f and the bodies of its closures and behaviours. A function
 // with a refusal is never compiled, so it is left as it is.
@@ -374,8 +369,9 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 	if o.converter.convert(f) 'converted'
 		o.checked(f, phase: OptPhase.conversion)
 		if o.verifies 'failures'
-			let fault = o.keptFailures.passed(f)
-			expectHeld(o, f: f, phase: OptPhase.conversion, fault: fault)
+			try o.keptFailures.passed(f) otherwise (fault) 'broken'
+				panic("{brokenRuleText(o, f: f, phase: OptPhase.conversion, fault: fault)}")
+			end 'broken'
 		end 'failures'
 	end 'converted'
 	o.lap(OptPhase.conversion)
@@ -404,8 +400,9 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 			o.checked(f, phase: OptPhase.licm)
 			if o.verifies 'guards'
 				o.debugFlow.build(f)
-				let fault = o.readGuards.passed(f, flow: o.debugFlow)
-				expectHeld(o, f: f, phase: OptPhase.licm, fault: fault)
+				try o.readGuards.passed(f, flow: o.debugFlow) otherwise (fault) 'broken'
+					panic("{brokenRuleText(o, f: f, phase: OptPhase.licm, fault: fault)}")
+				end 'broken'
 			end 'guards'
 			if o.licm.carried then construct(o, f: f)
 			reanalyze(o, f: f)

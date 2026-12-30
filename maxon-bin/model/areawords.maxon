@@ -100,25 +100,26 @@ extension Memory
 		var from = address
 		var past = limit
 		var owner = areaOwner(word)
-		let before = self.neighbourAt(ir.wrapSub(address, b: 1), word: word, view: view)
-		if before.isSome() 'before'
-			from = mapped.lowerAt(before.clone().unwrap())
-			owner = larger(owner, b: areaOwner(mapped.valueAt(before.unwrap())))
+		if let before = try self.neighbourAt(ir.wrapSub(address, b: 1), word: word, view: view) 'before'
+			from = mapped.lowerAt(before)
+			owner = larger(owner, b: areaOwner(mapped.valueAt(before)))
 		end 'before'
-		let after = self.neighbourAt(limit, word: word, view: view)
-		let next = areaOwner(mapped.valueAt(after.clone().unwrap())) if after.isSome() else noOwner
-		if after.isSome() and (owner == noOwner or next == noOwner or owner == next) 'after'
-			past = mapped.upperAt(after.unwrap())
-			owner = larger(owner, b: next)
+		if let after = try self.neighbourAt(limit, word: word, view: view) 'after'
+			let next = areaOwner(mapped.valueAt(after))
+			if owner == noOwner or next == noOwner or owner == next 'joins'
+				past = mapped.upperAt(after)
+				owner = larger(owner, b: next)
+			end 'joins'
 		end 'after'
-		self.place(from, length: ir.wrapSub(past, b: from), word: Option.some(ownedArea(word, owner: owner)), view: view)
+		self.place(from, length: ir.wrapSub(past, b: from), word: SpanValue.holds(ownedArea(word, owner: owner)), view: view)
 	end 'settles'
 
 	// neighbourAt is the range at an address where one of a word and a view beside it may become one with it.
-	function neighbourAt(address Count, word Count, view Count) returns Option with Count
-		let at = mapped.find(address)
-		if not at.isSome() or not self.isAlike(at.clone().unwrap(), word: word, view: view) then return Option.none
-		return at if ownersMeet(areaOwner(word), neighbour: areaOwner(mapped.valueAt(at.clone().unwrap()))) else Option.none
+	function neighbourAt(address Count, word Count, view Count) returns Count throws Miss
+		let at = try mapped.find(address)
+		if not self.isAlike(at, word: word, view: view) then throw Miss.notFound
+		if not ownersMeet(areaOwner(word), neighbour: areaOwner(mapped.valueAt(at))) then throw Miss.notFound
+		return at
 	end 'neighbourAt'
 
 	// changes gives a part of a range the word that a call leaves it, where that is another.
@@ -128,7 +129,7 @@ extension Memory
 
 	// wipesOnFork is whether the range that holds an address, which is mapped, is one that a copy of the process finds zero.
 	function wipesOnFork(address Count) returns bool
-		return (mapped.valueAt(mapped.find(address).unwrap()) and areaWipedOnFork) != 0
+		return (mapped.valueAt(try mapped.find(address) otherwise panic("model: a copy asks of {address:x}, which no range holds")) and areaWipedOnFork) != 0
 	end 'wipesOnFork'
 
 	// forgetsWipedOwners has each range that a copy finds zero be without an owner, as the copy has it (dup_mmap).
@@ -141,7 +142,7 @@ extension Memory
 
 	// advise leaves what an advice does on a span of one range (advisedArea).
 	function advise(mutates self, address Count, length Count, advice Count)
-		let range = mapped.find(address).unwrap()
+		let range = try mapped.find(address) otherwise panic("model: an advice of {address:x}, which no range holds")
 		let word = advisedArea(mapped.valueAt(range), advice: advice, isShared: self.isSharedArea(mapped.extraAt(range)))
 		self.changes(range, address: address, limit: ir.wrapAdd(address, b: length), word: word)
 	end 'advise'

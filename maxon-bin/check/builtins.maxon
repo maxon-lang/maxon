@@ -108,8 +108,7 @@ function refusesUnlistedImport(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	if not targetLowers(c, p: p, op: ast.Intrinsic.intrRawCallImport) then return
 	if p.targetAnswerBy(c.reads, test: function(each ast.Target) gives importTakes(each.system, name: sought, words: words)) then return
 	let system = p.targetReadBy(c.reads).system
-	let row = ast.hostImportNamed(system, name: text)
-	if not row.isSome() 'unlisted'
+	let row = try ast.hostImportNamed(system, name: text) otherwise 'unlisted'
 		if trapsWhereUnlowered(c, p: p) then return
 		var advice = "use a function supported by this target or report the missing import"
 		if p.home.inCheckout() 'checkout'
@@ -122,41 +121,37 @@ function refusesUnlistedImport(mutates c Checker, p ast.Project, ms ast.ModuleSt
 		failAt(c, p: p, ms: ms, node: name, code: diag.errHostImport, msg: "'{text}' has no import row for {ast.systemName(system)}: {advice}", errs: errs)
 		return
 	end 'unlisted'
-	let refusal = importWordsRefusal(row.unwrap(), text: text, system: system, words: words)
-	if refusal.isSome() then failAt(c, p: p, ms: ms, node: call, code: diag.errHostImport, msg: refusal.unwrap(), errs: errs)
+	try importWordsRefusal(row, text: text, system: system, words: words) otherwise (refusal) 'refused'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errHostImport, msg: refusal.message(), errs: errs)
+	end 'refused'
 end 'refusesUnlistedImport'
 
-// importWordsRefusal is the message that refuses a call of the function of a row that gives it the wrong number of words: fewer
-// than a variadic function's fixed ones, or other than the words a function of a component's core signature takes.
-function importWordsRefusal(host ast.HostImport, text String, system ast.TargetSystem, words Count) returns Option with String
-	let fixed = ast.hostImportFixed(host)
-	if fixed.isSome() and words < fixed.clone().unwrap() 'short'
-		let least = fixed.unwrap()
-		return Option.some("'{text}' is variadic with {least} fixed words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{least}' or more")
-	end 'short'
-	let taken = componentWords(host)
-	if taken.isSome() and words != taken.clone().unwrap() 'arity'
-		let exact = taken.unwrap()
-		return Option.some("'{text}' takes {exact} words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{exact}'")
-	end 'arity'
-	return Option.none
+// importWordsRefusal throws the message that refuses a call of the function of a row that gives it the wrong number of words:
+// fewer than a variadic function's fixed ones, or other than the words a function of a component's core signature takes.
+function importWordsRefusal(host ast.HostImport, text String, system ast.TargetSystem, words Count) throws Refusal
+	if let least = try ast.hostImportFixed(host) 'variadic'
+		if words < least then throw Refusal.because("'{text}' is variadic with {least} fixed words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{least}' or more")
+	end 'variadic'
+	if let exact = try componentWords(host) 'taken'
+		if words != exact 'arity'
+			throw Refusal.because("'{text}' takes {exact} words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{exact}'")
+		end 'arity'
+	end 'taken'
 end 'importWordsRefusal'
 
-// componentWords is the words a function of a component takes, which its core signature fixes, none for a function of a library.
-function componentWords(host ast.HostImport) returns Option with Count
-	return match consumes ast.hostImportSignature(host) 'signature'
-		some(core) gives Option.some(core.params.count())
-		none gives Option.none
-	end 'signature'
+// componentWords is the words a function of a component takes, which its core signature fixes. It throws for a function of a
+// library.
+function componentWords(host ast.HostImport) returns Count throws ast.Miss
+	let core = try ast.hostImportSignature(host) otherwise throw ast.Miss.notFound
+	return core.params.count()
 end 'componentWords'
 
 // importTakes is whether a call of the library function name with words after it is imported on system: the system has a row
 // for it and the call gives the row's function the words it takes.
 function importTakes(system ast.TargetSystem, name String, words Count) returns bool
-	return match ast.hostImportNamed(system, name: name) 'row'
-		some(row) gives not importWordsRefusal(row, text: name, system: system, words: words).isSome()
-		none gives false
-	end 'row'
+	let row = try ast.hostImportNamed(system, name: name) otherwise return false
+	try importWordsRefusal(row, text: name, system: system, words: words) otherwise return false
+	return true
 end 'importTakes'
 
 // checkRawCodeAddressArgs refuses a function named by anything but a string literal, or by a name that finds no function
@@ -202,10 +197,8 @@ function writtenOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	var folded = diag.ErrorList.create(0)
 	let span = rangeConstant(c, p: p, ms: ms, value: operand, errs: folded)
 	if folded.count() > 0 then return WrittenOperand.unfolded
-	return match constantNumber(c, p: p, ms: ms, e: operand, t: ast.nodeType(c.typing, node: operand), s: span).span() 'number'
-		some(held) gives WrittenOperand.value(held.low.clone()) if held.low.eq(held.high) else WrittenOperand.computed
-		none gives WrittenOperand.computed
-	end 'number'
+	let held = try constantNumber(c, p: p, ms: ms, e: operand, t: ast.nodeType(c.typing, node: operand), s: span).span() otherwise return WrittenOperand.computed
+	return WrittenOperand.value(held.low.clone()) if held.low.eq(held.high) else WrittenOperand.computed
 end 'writtenOperand'
 
 // writtenAdvice is how a refusal of an operand says to write it.
@@ -216,10 +209,8 @@ let writtenAdvice = "write a literal, the name of a constant or of an enum's cas
 function takesWrittenNumber(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec, mutates errs diag.ErrorList) returns bool
 	let t = ast.nodeType(c.typing, node: value)
 	if t == ast.noType then return false
-	let written = ast.writtenNumberBounds(p)
 	// A library without the range is refused where it declares the type (requireTakenForeignPointer).
-	if not written.isSome() then return true
-	let range = written.unwrap()
+	let range = try ast.writtenNumberBounds(p) otherwise return true
 	// What is no number, an enum's case apart, is refused as for any parameter of a number.
 	if not ast.isIntType(ms.types, reads: p.types, t: t) 'other'
 		if not coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: call), src: t, target: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), errs: errs) then return false
@@ -292,7 +283,7 @@ function checkManagedByteAtArgs(mutates c Checker, p ast.Project, ms ast.ModuleS
 		failAt(c, p: p, ms: ms, node: call, code: diag.errBufferByteAccessManagedElement, msg: diag.bufferByteAccessManagedElement("byteAt", elementType: nameOfType(p, ms: ms, t: elem)), errs: errs)
 		return
 	end 'managed'
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errUnsupportedFeature, msg: unprovidedWords(p, ms: ms, modIdx: c.modIdx, surface: Surface.buffer, member: "byteAt", isStatic: false).unwrap(), errs: errs)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errUnsupportedFeature, msg: try unprovidedWords(p, ms: ms, modIdx: c.modIdx, surface: Surface.buffer, member: "byteAt", isStatic: false) otherwise panic("check: the buffer surface has no row for the 'byteAt' it does not provide"), errs: errs)
 end 'checkManagedByteAtArgs'
 
 // isByteElement is whether the element type t is a byte: an integer from 0 to 255, the element a ByteArray has.
@@ -525,9 +516,12 @@ end 'firstWordOf'
 // argument, and judges the call as a `sizeof` of that parameter (noteLayoutAsked). It is false after it refused code that has no
 // one parameter to ask about.
 function asksElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates info ast.CallInfo, mutates errs diag.ErrorList) returns bool
-	let asked = hashedElement(c, p: p, ms: ms, call: call, errs: errs) if info.intrinsic == ast.Intrinsic.intrElementsHashAsStorage else heldElement(c, p: p, ms: ms, call: call, errs: errs)
-	if not asked.isSome() then return false
-	let element = asked.unwrap()
+	var element as ast.TypeID
+	if info.intrinsic == ast.Intrinsic.intrElementsHashAsStorage 'hashed'
+		element = try hashedElement(c, p: p, ms: ms, call: call, errs: errs) otherwise return false
+	end 'hashed' else 'held'
+		element = try heldElement(c, p: p, ms: ms, call: call, errs: errs) otherwise return false
+	end 'held'
 	info.typeArgs = ast.TypeIDList.create(0)
 	info.typeArgs.push(element)
 	noteLayoutAsked(c, p: p, ms: ms, node: call, t: element)
@@ -543,33 +537,33 @@ function noteLayoutAsked(mutates c Checker, p ast.Project, ms ast.ModuleState, n
 end 'noteLayoutAsked'
 
 // hashedElement is what __Builtins.elementsHashAsStorage() asks about: the one type parameter of the enclosing type or extension
-// that a bound holds to Hashable or an interface that extends it (ast.hashableParams). It is none after it refused a function
+// that a bound holds to Hashable or an interface that extends it (ast.hashableParams). It throws after it refused a function
 // that has none or several, in maxon's words.
-function hashedElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+function hashedElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws Reported
 	var bounded = c.boundedFn
 	if bounded == ast.noFunc then bounded = c.fn
 	let params = ast.hashableParams(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, owner: c.owner, f: bounded)
-	if params.count() == 1 then return Option.some(params.get(0))
+	if params.count() == 1 then return params.get(0)
 	if params.count() == 0 'none'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsHashAsStorage' reads the witness table of the enclosing type's `where … is Hashable` constraint, and the function calling it carries none — call it from an instance method of a type or extension constrained to a Hashable element", errs: errs)
 	end 'none' else 'several'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsHashAsStorage' takes no type parameter, so it reads the one `where … is Hashable` constraint the enclosing type or extension carries, and the function calling it carries several — call it from a type or extension constrained to exactly one Hashable type parameter", errs: errs)
 	end 'several'
-	return Option.none
+	throw Reported.refused
 end 'hashedElement'
 
 // heldElement is what __Builtins.elementsAreBoxed() asks about: the one type parameter of the enclosing type or of the type that the
-// enclosing extension extends, which needs no bound, as its type alone says how an array holds an element. It is none after it
+// enclosing extension extends, which needs no bound, as its type alone says how an array holds an element. It throws after it
 // refused code in a type of none or several, in an extension of an interface, or in no type.
-function heldElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+function heldElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID throws Reported
 	var params = ast.TypeIDList.create(0)
 	if c.owner != ast.noType then params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: c.owner)).typeParams)
-	if params.count() == 1 then return Option.some(params.get(0))
+	if params.count() == 1 then return params.get(0)
 	var has = "has none" if params.count() == 0 else "has several"
 	// The code of an interface's extension is written over the type that implements it, a parameter of no type parameters.
 	if c.rootFn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn).extendedIface != ast.noType then has = "is in an extension of an interface, whose `uses` names associated types and no type parameter"
 	failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: "Unsupported: '__Builtins.elementsAreBoxed' takes no type parameter, so it reads the one type parameter of the enclosing type or of the type an extension extends, and the code calling it {has} — call it from a method of a type or extension of exactly one type parameter", errs: errs)
-	return Option.none
+	throw Reported.refused
 end 'heldElement'
 
 // checkHashArrayStorageArgs refuses an operand of __Builtins.hashArrayStorage that is not an array, in maxon's words: the

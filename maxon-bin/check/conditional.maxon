@@ -6,9 +6,9 @@
 // extensionConditions adds to conditions the bounds that the 'where' of the extension xd gives, keeps them for what its
 // declarations write (declareExtensionGuard), and is false where it refused the 'where'.
 function extensionConditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, mutates conditions ast.ParamBoundList, mutates errs diag.ErrorList) returns bool
-	c.extensionScope = clauseScope(xd)
+	c.extensionScope = try ScopeGuard.guarded(try clauseScope(xd)) otherwise ScopeGuard.unguarded
 	let conditioned = whereBounds(c, p: p, ms: ms, constraints: xd.whereList, site: WhereSite.extension, bounds: conditions, errs: errs)
-	c.extensionScope = Option.none
+	c.extensionScope = ScopeGuard.unguarded
 	if conditioned and xd.whereList.count() > 0 then declareExtensionGuard(c, p: p, ms: ms, xd: xd, conditions: conditions)
 	return conditioned
 end 'extensionConditions'
@@ -23,49 +23,36 @@ function declareExtensionGuard(mutates c Checker, p ast.Project, mutates ms ast.
 	ms.tables.pushExtGuard(ast.ExtGuard.make(xd.id, fn: ast.allocFunc(ms.funcs, module: c.modID, f: guard)))
 end 'declareExtensionGuard'
 
-// clauseScope is the scope that the 'implements' and 'where' clauses of the extension xd are checked in, none where it has no
-// 'where'.
-function clauseScope(xd ast.ExtensionDecl) returns Option with ExtensionScope
-	if xd.whereList.count() == 0 then return Option.none
-	return Option.some(ExtensionScope.make(xd.id, member: Option.none))
+// clauseScope is the scope that the 'implements' and 'where' clauses of the extension xd are checked in. It misses where xd
+// has no 'where'.
+function clauseScope(xd ast.ExtensionDecl) returns ExtensionScope throws ast.Miss
+	if xd.whereList.count() == 0 then throw ast.Miss.notFound
+	return ExtensionScope.make(xd.id, member: ScopeWriter.clauses)
 end 'clauseScope'
 
-// memberScope is the scope that the declaration of the typealias or the static let at ref is checked in, none where no
+// memberScope is the scope that the declaration of the typealias or the static let at ref is checked in. It misses where no
 // conditional extension declares it.
-function memberScope(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Option with ExtensionScope
-	return match consumes ast.conditionalMember(p, ms: ms, ref: ref) 'conditional'
-		some(member) gives Option.some(ExtensionScope.make(member.site, member: Option.some(ref.ordinal)))
-		none gives Option.none
-	end 'conditional'
+function memberScope(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ExtensionScope throws ast.Miss
+	let member = try ast.conditionalMember(p, ms: ms, ref: ref) otherwise throw ast.Miss.notFound
+	return ExtensionScope.make(member.site, member: ScopeWriter.member(ref.ordinal))
 end 'memberScope'
 
 // givenWhere is the function whose bounds a check left for the verify is given: the guard of the extension of its scope, or
-// withinFn where it has none. It is none where the extension's 'where' was refused, which leaves nothing to ask.
-function givenWhere(p ast.Project, ms ast.ModuleState, scope Option with ExtensionScope, withinFn ast.FuncID) returns Option with ast.FuncID
-	return match consumes scope.clone() 'scoped'
-		some(s) gives ast.extensionGuard(p, ms: ms, module: ms.module, site: s.site)
-		none gives Option.some(withinFn)
-	end 'scoped'
+// withinFn where it has none. It misses where the extension's 'where' was refused, which leaves nothing to ask.
+function givenWhere(p ast.Project, ms ast.ModuleState, scope ScopeGuard, withinFn ast.FuncID) returns ast.FuncID throws ast.Miss
+	match scope 'scope'
+		unguarded then return withinFn
+		guarded(within) then return try ast.extensionGuard(p, ms: ms, module: ms.module, site: within.site) otherwise throw ast.Miss.notFound
+	end 'scope'
 end 'givenWhere'
 
 // noteMemberUse leaves for the verify the use at off of the typealias or the static let member, where a conditional extension
 // declares it. instance is the instance of the extended type that the use names the member of, noType where it names none,
 // whose parameters are then the type's own, and receiver the type it is named as a member of, noType for the extended type.
 function noteMemberUse(mutates c Checker, p ast.Project, ms ast.ModuleState, member ast.DeclRef, instance ast.TypeID, receiver ast.TypeID, off diag.U32)
-	match consumes ast.conditionalMember(p, ms: ms, ref: member) 'conditional'
-		some(declared) then pushMemberUse(c, p: p, ms: ms, member: member, extended: declared.extended, instance: instance, receiver: receiver, off: off)
-		none then return
-	end 'conditional'
+	let declared = try ast.conditionalMember(p, ms: ms, ref: member) otherwise return
+	pushMemberUse(c, p: p, ms: ms, member: member, extended: declared.extended, instance: instance, receiver: receiver, off: off)
 end 'noteMemberUse'
-
-// noteNameUse is noteMemberUse of the name written at node, where it is bound to a declaration: a member named bare or through
-// the name of its type, which names no instance.
-function noteNameUse(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID)
-	match consumes ast.nodeDecl(p, ms: ms, node: node as Count) 'bound'
-		some(member) then noteMemberUse(c, p: p, ms: ms, member: member, instance: ast.noType, receiver: ast.noType, off: offsetOf(c, p: p, ms: ms, node: node))
-		none then return
-	end 'bound'
-end 'noteNameUse'
 
 function pushMemberUse(mutates c Checker, p ast.Project, ms ast.ModuleState, member ast.DeclRef, extended ast.TypeID, instance ast.TypeID, receiver ast.TypeID, off diag.U32)
 	// An extension that was refused files its members under no type.
@@ -84,16 +71,11 @@ end 'pushMemberUse'
 // bounds given here (c.boundedFn) are part of, where the member does not check without the 'where'. It is worded as the call
 // of a method of the extension is, and stops at the first condition the arguments fail.
 function requireMemberUse(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, use MemberUse, inFn ast.FuncID, mutates errs diag.ErrorList)
-	let member = match consumes ast.conditionalMember(p, ms: ms, ref: use.member) 'conditional'
-		some(declared) gives declared
-		none panic("check: a use of a member of no conditional extension was noted")
-	end 'conditional'
+	let member = try ast.conditionalMember(p, ms: ms, ref: use.member) otherwise panic("check: a use of a member of no conditional extension was noted")
 	if not ast.memberNeedsWhere(p, ms: ms, ref: use.member) then return
-	match consumes ast.extensionGuard(p, ms: ms, module: use.member.module, site: member.site) 'guarded'
-		some(guard) then requireConditions(c, p: p, ms: ms, off: off, use: use, member: member, guard: guard, inFn: inFn, errs: errs)
-		// A 'where' that was refused is reported where it is written.
-		none then return
-	end 'guarded'
+	// A 'where' that was refused is reported where it is written.
+	let guard = try ast.extensionGuard(p, ms: ms, module: use.member.module, site: member.site) otherwise return
+	requireConditions(c, p: p, ms: ms, off: off, use: use, member: member, guard: guard, inFn: inFn, errs: errs)
 end 'requireMemberUse'
 
 function requireConditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, use MemberUse, member ast.ExtAlias, guard ast.FuncID, inFn ast.FuncID, mutates errs diag.ErrorList)
@@ -123,18 +105,16 @@ function noteMembersNeedingWhere(mutates c Checker, p ast.Project, mutates ms as
 	while found 'settle'
 		found = false
 		for bound in bounds 'bounds'
-			let member = unsettledMember(ms, scope: bound.scope)
-			if not member.isSome() then continue 'bounds'
+			let member = try unsettledMember(ms, scope: bound.scope) otherwise continue 'bounds'
 			if failsWithoutWhere(c, p: p, ms: ms, bound: bound) 'needs'
-				ms.tables.pushMemberNeedingWhere(member.clone().unwrap())
+				ms.tables.pushMemberNeedingWhere(member)
 				found = true
 			end 'needs'
 		end 'bounds'
 		for box in boxes 'boxes'
-			let member = unsettledMember(ms, scope: box.scope)
-			if not member.isSome() then continue 'boxes'
+			let member = try unsettledMember(ms, scope: box.scope) otherwise continue 'boxes'
 			if boxFailsWithoutWhere(c, p: p, ms: ms, box: box) 'needs'
-				ms.tables.pushMemberNeedingWhere(member.clone().unwrap())
+				ms.tables.pushMemberNeedingWhere(member)
 				found = true
 			end 'needs'
 		end 'boxes'
@@ -173,13 +153,13 @@ end 'noteUncopyable'
 // noteMembersNeedingWhere repeats asks it, and the ownership pass, which does, runs after other modules judge their uses.
 function noteDroppedTemporary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID)
 	if c.constName == "" or t == ast.noType then return
-	let member = unsettledMember(ms, scope: c.extensionScope)
-	if not member.isSome() or not ast.mentionsTypeParam(ms.types, reads: p.types, t: t) or not makesValue(c, ms: ms, e: e) then return
+	let member = try unsettledMember(ms, scope: c.extensionScope) otherwise return
+	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: t) or not makesValue(c, ms: ms, e: e) then return
 	let given = c.boundedFn
 	c.boundedFn = ast.noFunc
 	let bare = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: t)
 	c.boundedFn = given
-	if bare.missing and not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: t).missing then ms.tables.pushMemberNeedingWhere(member.clone().unwrap())
+	if bare.missing and not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: t).missing then ms.tables.pushMemberNeedingWhere(member)
 end 'noteDroppedTemporary'
 
 // makesValue is whether the expression e gives a value of its own, rather than one that a place holds: a call, a literal, or
@@ -192,11 +172,18 @@ function makesValue(c Checker, ms ast.ModuleState, e ast.NodeID) returns bool
 	return c.typing.names.valueAt(slot).kind == ast.NameKind.nameConst
 end 'makesValue'
 
-// unsettledMember is the member of the scope that is not yet known to need its 'where', or none.
-function unsettledMember(ms ast.ModuleState, scope Option with ExtensionScope) returns Option with ast.DeclOrdinal
-	if not scope.isSome() then return Option.none
-	let member = scope.clone().unwrap().member.clone()
-	if member.isSome() and ms.tables.memberNeedsWhere(member.clone().unwrap()) then return Option.none
+// unsettledMember is the member of the scope that is not yet known to need its 'where'. It misses where the scope writes none
+// such.
+function unsettledMember(ms ast.ModuleState, scope ScopeGuard) returns ast.DeclOrdinal throws ast.Miss
+	let writer = match scope 'scope'
+		guarded(within) gives within.member.clone()
+		unguarded throws ast.Miss.notFound
+	end 'scope'
+	let member = match writer 'writer'
+		member(ordinal) gives ordinal
+		clauses throws ast.Miss.notFound
+	end 'writer'
+	if ms.tables.memberNeedsWhere(member) then throw ast.Miss.notFound
 	return member
 end 'unsettledMember'
 
@@ -204,12 +191,12 @@ end 'unsettledMember'
 // 'where' around it, whose errors are dropped.
 function failsWithoutWhere(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound) returns bool
 	// A region word is of the generic's own 'where', which no extension's gives.
-	if bound.regionWord.isSome() or bound.memberArgs.count() > 0 then return false
+	if bound.regionWord.isRegion() or bound.memberArgs.count() > 0 then return false
 	c.boundedFn = ast.noFunc
 	var refused = diag.ErrorList.create(0)
 	match consumes bound.used.clone() 'use'
-		some(use) then requireMemberUse(c, p: p, ms: ms, off: bound.off, use: use, inFn: ast.noFunc, errs: refused)
-		none then judgeWithoutWhere(c, p: p, ms: ms, bound: bound, errs: refused)
+		member(use) then requireMemberUse(c, p: p, ms: ms, off: bound.off, use: use, inFn: ast.noFunc, errs: refused)
+		argument then judgeWithoutWhere(c, p: p, ms: ms, bound: bound, errs: refused)
 	end 'use'
 	return refused.count() > 0
 end 'failsWithoutWhere'

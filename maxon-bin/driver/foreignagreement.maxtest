@@ -104,8 +104,8 @@ function askedPlan(asked AskedAgreement, options Options) returns AskedPlan
 end 'askedPlan'
 
 function saidOf(reason AgreementReason) returns String
-	let path = reason.path()
-	return "{reason.name()} {ast.lastComponent(path.clone().unwrap())}" if path.isSome() else reason.name()
+	let path = try reason.path() otherwise return reason.name()
+	return "{reason.name()} {ast.lastComponent(path)}"
 end 'saidOf'
 
 function standingSaid(asked AskedAgreement) returns String
@@ -175,7 +175,7 @@ function everyKind() returns ForeignAgreement
 	asked.push(cheader.AskedPath.make(root.join("c.h").path.clone(), held: cheader.PathHeld.unread("it is empty")))
 	let notices = ForeignNotices from [ForeignNotice.make(NoticePlace.ofFunction(1, functionAt: 2), kind: NoticeKind.notDecided, text: "'f' is not decided"), ForeignNotice.make(NoticePlace.ofConstant(3), kind: NoticeKind.condition, text: "'C' agrees if it is not written to"), ForeignNotice.make(NoticePlace.ofUncovered(0), kind: NoticeKind.uncovered, text: "`Second` is not compared")]
 	let keys = AgreementKeys.make(textDigest("compiler"), entry: textDigest("entry"), library: textDigest("library"))
-	return ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: Option.some(root.path.clone()), asked: asked, notices: notices, taken: "not added:\n- a reason\n")
+	return ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: NoticeRoot.relative(root.path.clone()), asked: asked, notices: notices, taken: "not added:\n- a reason\n")
 end 'everyKind'
 
 test 'notices that name paths from a directory are read back to be said to a compile there alone'
@@ -187,7 +187,7 @@ test 'notices that name paths from a directory are read back to be said to a com
 	end 'read'
 	if not agreement.saysFrom(here) then panic("the notices are not said where they were")
 	if agreement.saysFrom(here.join("below")) then panic("the notices are said in another directory")
-	agreement.noticesFrom = Option.none
+	agreement.noticesFrom = NoticeRoot.absolute
 	if not agreement.saysFrom(here.join("below")) then panic("notices that name no path from a directory are not said everywhere")
 end 'notices that name paths from a directory are read back to be said to a compile there alone'
 
@@ -368,10 +368,7 @@ test 'an entry whose paths are written another way names the same files'
 end 'an entry whose paths are written another way names the same files'
 
 function entryKeyOf(line GenerationLine, given Options, from FilePath) returns table.Digest
-	return match consumes entryKey(line, target: given.target, from: from) 'key'
-		some(key) gives key
-		none panic("the entry has no key")
-	end 'key'
+	return try entryKey(line, target: given.target, from: from) otherwise panic("the entry has no key")
 end 'entryKeyOf'
 
 test 'the working directory is part of an entry with a relative path, and of no other'
@@ -414,10 +411,10 @@ test 'a header or a library that is changed, gone or found elsewhere has the hea
 end 'a header or a library that is changed, gone or found elsewhere has the header read anew, naming it'
 
 function changeSaid(path FilePath, held cheader.PathHeld) returns String
-	return match pathChange(cheader.AskedPath.make(path.path.clone(), held: held.clone()), headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make()) 'change'
-		some(reason) gives saidOf(reason)
-		none gives "same"
+	try pathChange(cheader.AskedPath.make(path.path.clone(), held: held.clone()), headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make()) otherwise (reason) 'change'
+		return saidOf(reason)
 	end 'change'
+	return "same"
 end 'changeSaid'
 
 test 'a path is the same only as the same file, or unread for the same reason'
@@ -466,10 +463,8 @@ type StagedDisk implements LibraryFileSystem, cheader.HeaderFiles
 	end 'placeLink'
 
 	function bytesAt(path String) returns LibraryBytes
-		return match consumes self.physicalNameOf(path) 'named'
-			some(physical) gives LibraryBytes.read(self.bytesNamed(physical))
-			none gives LibraryBytes.unread("nothing is there")
-		end 'named'
+		let physical = try self.physicalNameOf(path) otherwise return LibraryBytes.unread("nothing is there")
+		return LibraryBytes.read(self.bytesNamed(physical))
 	end 'bytesAt'
 
 	function isFileAt(path String) returns bool
@@ -484,10 +479,10 @@ type StagedDisk implements LibraryFileSystem, cheader.HeaderFiles
 		return not named.has(path)
 	end 'isNothingToReadAt'
 
-	function physicalNameOf(path String) returns Option with String
+	function physicalNameOf(path String) returns String throws Miss
 		var slot as Count
-		if not named.find(path, slot: slot) then return Option.none
-		return Option.some(named.valueAt(slot).clone())
+		if not named.find(path, slot: slot) then throw Miss.notFound
+		return named.valueAt(slot).clone()
 	end 'physicalNameOf'
 
 	function isLinkAt(path String) returns bool
@@ -495,10 +490,8 @@ type StagedDisk implements LibraryFileSystem, cheader.HeaderFiles
 	end 'isLinkAt'
 
 	function read(path String, most Count) returns cheader.FileAnswer
-		return match consumes self.physicalNameOf(path) 'named'
-			some(physical) gives stagedAnswer(self.bytesNamed(physical), identity: physical, most: most)
-			none gives cheader.FileAnswer.missing
-		end 'named'
+		let physical = try self.physicalNameOf(path) otherwise return cheader.FileAnswer.missing
+		return stagedAnswer(self.bytesNamed(physical), identity: physical, most: most)
 	end 'read'
 
 	function bytesNamed(physical String) returns ByteArray
@@ -543,7 +536,7 @@ function askedOfForward(path String, consumes disk LibraryDisk) returns cheader.
 	var asking = disk
 	let named = NamedLibraries from [NamedLibrary.make(path.clone(), content: asking.content(path))]
 	let none = StringArray.create(0)
-	let search = LibrarySearch.make(macosOn(ast.TargetArch.arm64), host: ast.Target.linuxX64(), places: none, overrides: none, moving: none, cache: Option.none, named: named, asker: cheader.Asker.commandLine)
+	let search = LibrarySearch.make(macosOn(ast.TargetArch.arm64), host: ast.Target.linuxX64(), places: none, overrides: none, moving: none, cache: LoaderCache.unavailable, named: named, asker: cheader.Asker.commandLine)
 	let types = declaring([machoForwardLibrary], functions: ["total_again"], file: "{project.parentDir(path)}/window.maxon")
 	let findings = lookedUp(types, search: search, disk: asking)
 	return findings.asked.clone()
@@ -566,7 +559,7 @@ end 'pathsAsked'
 // writtenAndRead is an agreement that rests on asked, as a later compile reads it from its file.
 function writtenAndRead(asked cheader.AskedPaths) returns ForeignAgreement
 	let keys = AgreementKeys.make(textDigest("compiler"), entry: textDigest("entry"), library: textDigest("library"))
-	let written = ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: Option.none, asked: asked.clone(), notices: ForeignNotices.create(0), taken: "")
+	let written = ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: NoticeRoot.absolute, asked: asked.clone(), notices: ForeignNotices.create(0), taken: "")
 	match consumes agreementIn(String.from(written.content())) 'read'
 		read(agreement) then return agreement
 		unread(reason) then panic("the agreement is not read back: {reason.name()}")
@@ -574,10 +567,10 @@ function writtenAndRead(asked cheader.AskedPaths) returns ForeignAgreement
 end 'writtenAndRead'
 
 function changeOn(agreement ForeignAgreement, headers cheader.HeaderFiles, libraries LibraryFileSystem) returns String
-	return match agreement.changed(headers, libraries: libraries) 'change'
-		some(reason) gives saidOf(reason)
-		none gives "holds"
+	try agreement.changed(headers, libraries: libraries) otherwise (reason) 'change'
+		return saidOf(reason)
 	end 'change'
+	return "holds"
 end 'changeOn'
 
 test 'a library that becomes a link itself, with its bytes and its physical name, has the header read anew'
@@ -688,19 +681,19 @@ function lookedThenChanged(mutates case AgreementCase, mutates staged TestDirect
 	var errs = diag.ErrorList.create(0)
 	addReadLook(looks, entry: entryOfLine(case.line, target: case.options.target), asked: case.asked(), reason: AgreementReason.noAgreement, options: case.options, errs: errs)
 	if not errs.isEmpty() then panic("the first entry is not read: {joinErrors(errs)}")
-	if (try looks.get(0) otherwise panic("the first entry is not looked at")).lacking().isSome() then panic("the first entry lacks something by a library with no ConstantAddress")
+	if (try looks.get(0) otherwise panic("the first entry is not looked at")).isLacking() then panic("the first entry lacks something by a library with no ConstantAddress")
 	try File.writeText(pointers.clone(), content: stagedForeignText) otherwise panic("the library's foreign pointers cannot be written")
 	makeOld(pointers.path, dir: case.folder, age: 50)
 	return looks
 end 'lookedThenChanged'
 
 function entryOfLine(line GenerationLine, target ast.Target) returns projectfile.ForeignEntry
-	return projectfile.ForeignEntry.make(line.typeName.clone(), header: line.header.clone(), library: line.library.clone(), output: line.output.clone(), only: ast.StringList.create(0), includes: ast.StringList.create(0), macros: ast.StringList.create(0), target: Option.some(target.clone()), projectFile: "app.maxproj")
+	return projectfile.ForeignEntry.make(line.typeName.clone(), header: line.header.clone(), library: line.library.clone(), output: line.output.clone(), only: ast.StringList.create(0), includes: ast.StringList.create(0), macros: ast.StringList.create(0), target: projectfile.EntryTargets.only(target.clone()), projectFile: "app.maxproj")
 end 'entryOfLine'
 
 function expectAddsKept(plan DeclarationsPlan)
-	let written = plan.written()
-	if not written.isSome() or not written.unwrap().contains("TOTAL_KEPT") then panic("the plan is of the library as it was: it adds no TOTAL_KEPT")
+	let written = try plan.written() otherwise panic("the plan adds nothing")
+	if not written.contains("TOTAL_KEPT") then panic("the plan is of the library as it was: it adds no TOTAL_KEPT")
 end 'expectAddsKept'
 
 // keptPointerCase is linux over KeptPointerHeader.
@@ -766,7 +759,7 @@ test 'an entry planned at its comparison is planned by the library as it was ask
 	var said = NoticeLines.create(0)
 	var refutations = EntryRefutationList.create(0)
 	var errs = diag.ErrorList.create(0)
-	_ = comparedByAgreement(between.asked(), entry: between.entry(), program: between.program, options: between.case.options, bare: bare, said: said, refutations: refutations, errs: errs)
+	_ = try comparedByAgreement(between.asked(), entry: between.entry(), program: between.program, options: between.case.options, bare: bare, said: said, refutations: refutations, errs: errs) otherwise panic("the second entry has no recorded paths")
 	if not errs.isEmpty() then panic("the second entry is refuted: {joinErrors(errs)}")
 	expectAddsKept((try refutations.get(0) otherwise panic("the second entry is not compared")).plan)
 	between.expectKeepsNone()
@@ -964,8 +957,8 @@ test 'the use of an agreement that is found to hold is written down, so that no 
 	case.agreed()
 	let path = case.file()
 	makeOld(path, dir: case.folder, age: copiedAge)
-	let old = fileTime(path).unwrap()
+	let old = try fileTime(path) otherwise panic("foreign agreement: {path} has no time of a file")
 	mustSay(case.asked(), wanted: "holds")
-	if fileTime(path).unwrap() <= old then panic("the use of the agreement is not written down")
+	if (try fileTime(path) otherwise panic("foreign agreement: {path} has no time of a file")) <= old then panic("the use of the agreement is not written down")
 	case.ended()
 end 'the use of an agreement that is found to hold is written down, so that no trim takes it'

@@ -5,7 +5,7 @@ let CountedDirectory = "file:///w"
 // compiler `dies` by itself, and is `killed` from outside.
 type CountedSession
 	var counts as DeathCounts
-	var episode as Option with Episode
+	var episode as HeldEpisode
 	var change as ChangeNumber
 	var given as ChangeNumber
 	var starts as String
@@ -14,7 +14,7 @@ type CountedSession
 	var passedABound as bool
 
 	static function create() returns CountedSession
-		return Self{counts: DeathCounts.create(), episode: Option.none, change: 0, given: 0, starts: "", held: StringArray.create(0), passedABound: false}
+		return Self{counts: DeathCounts.create(), episode: HeldEpisode.settled, change: 0, given: 0, starts: "", held: StringArray.create(0), passedABound: false}
 	end 'create'
 
 	function runs(mutates self, steps String) returns String
@@ -33,20 +33,20 @@ type CountedSession
 		end 'died' else if what == "killed" 'killed'
 			self.dies(of, manner: DeathManner.of("was killed", isFromOutside: true))
 		end 'killed' else if what == "diesTogether" 'together'
-			self.episode = self.counts.togetherDied(self.episode.clone().unwrap()).episode.clone()
+			self.episode = self.counts.togetherDied(try self.episode.clone().take() otherwise panic("a replay runs together outside an episode")).episode.clone()
 			self.start()
 		end 'together' else if what == "settles" 'settled'
 			self.counts.replaySettled()
-			self.episode = Option.none
+			self.episode = HeldEpisode.settled
 		end 'settled' else if what == "edits" 'edited'
 			self.changes(of, opened: false)
-			if not self.episode.isSome() then self.counts.edited(countedUri(of), change: self.change)
+			if not self.episode.isOngoing() then self.counts.edited(countedUri(of), change: self.change)
 		end 'edited' else if what == "checks" 'checked'
 			self.counts.editsSettled(self.change, given: self.given)
 		end 'checked' else if what == "opens" 'opened'
 			self.changes(of, opened: true)
 		end 'opened' else if what == "answers" 'answered'
-			self.counts.answered(HoverOf, document: Option.some(countedUri(of)))
+			self.counts.answered(HoverOf, document: RequestUri.named(countedUri(of)))
 		end 'answered' else if what == "passes" 'passed'
 			self.counts.trialPassed(countedRoot(of))
 			self.held = exchange(self.held, value: StringArray.create(0)).filter(function(name String) gives name != of)
@@ -59,8 +59,8 @@ type CountedSession
 		self.change = try self.change + 1 otherwise panic("a test has few changes")
 		self.counts.moved(countedUri(name), opened: opened)
 		match self.episode 'episode'
-			some(mutates begun) then begun.moved.push(countedUri(name))
-			none then return
+			ongoing(mutates begun) then begun.moved.push(countedUri(name))
+			settled then return
 		end 'episode'
 	end 'changes'
 
@@ -71,7 +71,7 @@ type CountedSession
 				pieces.push(countedPiece(name))
 			end 'pieces'
 		end 'named'
-		let death = DeathNote.of(manner.clone(), work: Option.none)
+		let death = DeathNote.of(manner.clone(), work: NamedWork.unknown)
 		let verdict = self.judged(death, pieces: pieces)
 		for piece in verdict.held 'held'
 			self.held.push(namedBy(piece))
@@ -81,19 +81,21 @@ type CountedSession
 	end 'dies'
 
 	function judged(mutates self, death DeathNote, pieces DeathPieces) returns DeathVerdict
-		return match consumes exchange(self.episode, value: Option.none as Option with Episode) 'episode'
-			some(begun) gives self.counts.replayDied(begun, death: death, pieces: pieces)
-			none gives self.counts.servingDied(death, pieces: pieces, cacheless: false)
+		return match consumes exchange(self.episode, value: HeldEpisode.settled) 'episode'
+			ongoing(begun) gives self.counts.replayDied(begun, death: death, pieces: pieces)
+			settled gives self.counts.servingDied(death, pieces: pieces, cacheless: false)
 		end 'episode'
 	end 'judged'
 
 	// start makes the start that follows a death: with the disk cache (c), without it (u), or none (-).
 	function start(mutates self)
 		self.given = self.change
-		if spentBoundOf(self.episode).isSome() then self.passedABound = true
+		try self.episode.requireStart() otherwise 'past'
+			self.passedABound = true
+		end 'past'
 		match self.episode 'episode'
-			some(mutates begun) then self.starts = "{self.starts}{startedAs(begun)}"
-			none then self.starts = "{self.starts}-"
+			ongoing(mutates begun) then self.starts = "{self.starts}{startedAs(begun)}"
+			settled then self.starts = "{self.starts}-"
 		end 'episode'
 	end 'start'
 
@@ -113,13 +115,6 @@ let HoverOf = "textDocument/hover"
 
 let HoverLead = "hover@"
 
-function spentBoundOf(episode Option with Episode) returns Option with String
-	return match episode 'episode'
-		some(begun) gives spentBound(begun)
-		none gives Option.none
-	end 'episode'
-end 'spentBoundOf'
-
 function startedAs(mutates episode Episode) returns String
 	episode.judgeAnew(false)
 	episode.started()
@@ -137,10 +132,10 @@ end 'countedRoot'
 function countedPiece(name String) returns DeathPiece
 	if name.startsWith(HoverLead) 'request'
 		let uri = countedUri(name.replace(HoverLead, with: ""))
-		let hover = RelayedWork.of(WorkKind.request, root: Option.none, documents: [uri.clone()], method: Option.some(HoverOf))
-		return DeathPiece.of(CountedWork.request(HoverOf, document: Option.some(uri)), begun: BegunWork.of(1, work: hover, taken: 0), isHoldable: false)
+		let hover = RelayedWork.of(WorkKind.request, root: NamedRoot.unplaced, documents: [uri.clone()], method: WorkMethod.request(HoverOf))
+		return DeathPiece.of(CountedWork.request(HoverOf, document: RequestUri.named(uri)), begun: BegunWork.of(1, work: hover, taken: 0), isHoldable: false)
 	end 'request'
-	let check = RelayedWork.of(WorkKind.check, root: Option.some(countedRoot(name)), documents: [countedUri(name)])
+	let check = RelayedWork.of(WorkKind.check, root: NamedRoot.project(countedRoot(name)), documents: [countedUri(name)])
 	return DeathPiece.of(CountedWork.project(countedRoot(name)), begun: BegunWork.of(1, work: check, taken: 0), isHoldable: true)
 end 'countedPiece'
 
@@ -151,10 +146,10 @@ function namedBy(piece DeathPiece) returns String
 	end 'counted'
 end 'namedBy'
 
-function nameIn(document Option with String) returns String
+function nameIn(document RequestUri) returns String
 	return match document 'document'
-		some(uri) gives try uri.replace("{CountedDirectory}/", with: "").split("/").get(0).clone() otherwise panic("a uri has a name")
-		none gives "-"
+		named(uri) gives try uri.replace("{CountedDirectory}/", with: "").split("/").get(0).clone() otherwise panic("a uri has a name")
+		unspecified gives "-"
 	end 'document'
 end 'nameIn'
 
@@ -263,7 +258,7 @@ test 'no start that a death allows is past the bound of its episode'
 			var session = CountedSession.create()
 			session.take("dies", of: "a")
 			for turn in 0 upto 12 'turns'
-				if not session.episode.isSome() then break 'turns'
+				if not session.episode.isOngoing() then break 'turns'
 				let words = first.split(":")
 				if turn == together 'usual'
 					session.take("diesTogether", of: "-")
@@ -272,7 +267,7 @@ test 'no start that a death allows is past the bound of its episode'
 				end 'replayed'
 			end 'turns'
 			expectTrue(not session.passedABound, what: "that each start after {first}, with one as usual after {together}, is allowed")
-			expectTrue(not session.held.isEmpty() or not session.episode.isSome(), what: "that the deaths of {first} come to an end")
+			expectTrue(not session.held.isEmpty() or not session.episode.isOngoing(), what: "that the deaths of {first} come to an end")
 		end 'together'
 	end 'first'
 end 'no start that a death allows is past the bound of its episode'
@@ -280,19 +275,19 @@ end 'no start that a death allows is past the bound of its episode'
 test 'the message of a death tells what is asked no more'
 	var session = CountedSession.create()
 	_ = session.runs("dies:hover@a settles edits:a dies:hover@a settles edits:a dies:hover@a")
-	let episode = session.episode.clone().unwrap()
+	let episode = try session.episode.clone().take() otherwise panic("the third death began no episode")
 	let uri = countedUri("a")
 	let ceased = "the compiler ended three times while answering textDocument/hover on {uri}; it is not asked again until the document is opened again"
 	expectText(episode.ceased.joined(separator: "|"), expected: ceased, what: "what the third death ceased")
-	expectText(ceasedRequestText("workspace/symbol", document: Option.none), expected: "the compiler ended three times while answering workspace/symbol; it is not asked again until a document is opened", what: "a request on no document")
+	expectText(ceasedRequestText("workspace/symbol", document: RequestUri.unspecified), expected: "the compiler ended three times while answering workspace/symbol; it is not asked again until a document is opened", what: "a request on no document")
 	expectText(refusalIn(session, name: "a"), expected: "the compiler ended three times while answering textDocument/hover on this document; it is not asked again until the document is opened again", what: "the refusal")
 	session.take("opens", of: "a")
 	expectText(refusalIn(session, name: "a"), expected: "none", what: "the refusal once the document is opened again")
 end 'the message of a death tells what is asked no more'
 
 function refusalIn(session CountedSession, name String) returns String
-	return match session.counts.refusalText(HoverOf, document: Option.some(countedUri(name))) 'refusal'
-		some(text) gives text.clone()
-		none gives "none"
+	try session.counts.requireAllowed(HoverOf, document: RequestUri.named(countedUri(name))) otherwise (denied) 'refusal'
+		return denied.message()
 	end 'refusal'
+	return "none"
 end 'refusalIn'

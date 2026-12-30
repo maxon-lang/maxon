@@ -124,23 +124,21 @@
 		return read
 	end 'saveExceptionPorts'
 
-	// dropClaim gives back what a claim's record holds, in this order: the send rights of the ports it replaced, its port's
-	// event entry, which ends every wait on it, then its port's send and receive rights, and its right to the task; then it
-	// frees the record. A field still 0 holds nothing.
-	function dropClaim(record Count)
-		releaseSavedPorts(record)
-		let entry = entryOfWord(record, offset: claimEntryOffset)
-		if entry != noEntry then eventForget(entry)
+	// claimFreed gives back a claim's port's send and receive rights and its right to the task, then frees the record, once
+	// nothing else is held in it. A field still 0 holds nothing.
+	function claimFreed(record Count)
 		let port = __Raw.loadWord(record, offset: claimPortOffset)
 		if port != 0 then closeExceptionPort(port)
 		let task = __Raw.loadWord(record, offset: claimTaskOffset)
 		if task != 0 then _ = __Raw.callImport2("mach_port_deallocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: task)
 		freeUncounted(record)
-	end 'dropClaim'
+	end 'claimFreed'
 
-	// abandonedClaim gives back what a claim that failed part of the way holds, and gives 0, the claim of nothing.
+	// abandonedClaim gives back what a claim that failed part of the way holds, which has no event entry yet, and gives 0, the
+	// claim of nothing.
 	function abandonedClaim(record Count) returns Count
-		dropClaim(record)
+		releaseSavedPorts(record)
+		claimFreed(record)
 		return 0
 	end 'abandonedClaim'
 
@@ -153,7 +151,6 @@
 		let own = machResult(__Raw.callImport0("mach_task_self"))
 		let record = allocUncounted(claimRecordBytes)
 		__Raw.storeWord(record, offset: claimPortOffset, value: 0)
-		storeEntryKey(record, offset: claimEntryOffset, entry: noEntry)
 		__Raw.storeWord(record, offset: claimTaskOffset, value: 0)
 		__Raw.storeWord(record, offset: claimCountOffset, value: 0)
 		if machResult(__Raw.callImport4("mach_port_mod_refs", arg1: own, arg2: task, arg3: macosMachPortRightSend, arg4: 1)) != machSuccessCode then return abandonedClaim(record)
@@ -218,9 +215,10 @@
 		return __Raw.loadWord32(status, offset: macosMachPortStatusMsgcountOffset) != 0
 	end 'portHolds'
 
-	// releaseExceptions ends a claim: it puts back the exception ports the claim replaced, then gives back what the record
-	// holds and frees it (dropClaim). It gives KERN_SUCCESS or the first failure to put a port back, which a task that has
-	// ended gives; everything is given back either way.
+	// releaseExceptions ends a claim: it puts back the exception ports the claim replaced, then gives back the rights to them,
+	// its port's event entry, which ends every wait on it and which the port's right must outlive, and the rest the record holds
+	// (claimFreed). It gives KERN_SUCCESS or the first failure to put a port back, which a task that has ended gives; everything
+	// is given back either way.
 	function releaseExceptions(record Count) returns Count
 		let task = __Raw.loadWord(record, offset: claimTaskOffset)
 		var result = machSuccessCode
@@ -235,7 +233,9 @@
 			let put = machResult(__Raw.callImport5("task_set_exception_ports", arg1: task, arg2: mask, arg3: previous, arg4: behavior, arg5: flavor))
 			if result == machSuccessCode then result = put
 		end 'restore'
-		dropClaim(record)
+		releaseSavedPorts(record)
+		eventForget(entryOfWord(record, offset: claimEntryOffset))
+		claimFreed(record)
 		return result
 	end 'releaseExceptions'
 

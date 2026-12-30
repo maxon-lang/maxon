@@ -51,7 +51,9 @@ end 'givenBy'
 // resultOwner is who owns the value that the instruction x of f gives in its result register, where calls answers for a
 // call. Its error register is not asked here: what a call throws, its caller owns.
 function resultOwner(f ir.IrFunction, x ir.Instr, calls ir.CallUses) returns ResultOwner
-	if x.dst == ir.noReg or not ir.instrDef(x).isSome() or not ir.owning(f.kindAt(x.dst)) then return ResultOwner.none
+	if x.dst == ir.noReg then return ResultOwner.none
+	let defined = try ir.instrDef(x) otherwise return ResultOwner.none
+	if not ir.owning(f.kindAt(defined)) then return ResultOwner.none
 	return match x.op 'op'
 		opConst or
 		opStr or
@@ -405,17 +407,18 @@ type FactSet
 	end 'from'
 
 	// number is the number that leaf is, where the facts say.
-	function number(leaf Count) returns Option with ir.Word
+	function number(leaf Count) returns ir.Word throws Miss
 		let key = factKey(leaf, equal: true)
 		let at = self.from(key)
-		if at < keys.count() and table.itemAt(keys, at: at) == key then return Option.some(table.itemAt(values, at: at))
-		return Option.none
+		if at < keys.count() and table.itemAt(keys, at: at) == key then return table.itemAt(values, at: at)
+		throw Miss.notFound
 	end 'number'
 
 	// decide is what the facts say of whether leaf is value.
 	function decide(leaf Count, value ir.Word) returns Decided
-		let known = self.number(leaf)
-		if known.isSome() then return decidedBy(known.unwrap() == value)
+		if let known = try self.number(leaf) 'known'
+			return decidedBy(known == value)
+		end 'known'
 		let otherKey = factKey(leaf, equal: false)
 		var at = self.from(otherKey)
 		while at < keys.count() and table.itemAt(keys, at: at) == otherKey 'others'
@@ -483,9 +486,8 @@ function reduced(f ir.IrFunction, defs ir.Defs, r ir.Reg, value ir.Word, equal b
 		if x.op == ir.Opcode.opWordTag then return reducedTag(f, defs: defs, word: ir.wordTagWord(x), value: wanted, equal: same)
 		if x.op == ir.Opcode.opBin 'computed'
 			if ir.binOp(x) == ir.BinOp.binOr and wanted == 0 'or'
-				match consumes blankTested(f, defs: defs, x: x) 'text'
-					some(text) then return reducedString(f, defs: defs, text: text, aspect: Aspect.blank, equal: same)
-					none then break
+				if let text = try blankTested(f, defs: defs, x: x) 'text'
+					return reducedString(f, defs: defs, text: text, aspect: Aspect.blank, equal: same)
 				end 'text'
 			end 'or'
 			var number as ir.Word
@@ -503,18 +505,19 @@ end 'reduced'
 
 // reducedTag is reduced of the key of the tagged word.
 function reducedTag(f ir.IrFunction, defs ir.Defs, word ir.Reg, value ir.Word, equal bool) returns Reduced
-	let key = keyOf(f, defs: defs, word: word)
-	if key.isSome() then return Reduced.settled((key.unwrap() == value) == equal)
+	if let key = try keyOf(f, defs: defs, word: word) 'key'
+		return Reduced.settled((key == value) == equal)
+	end 'key'
 	return Reduced.open(leafOf(word, aspect: Aspect.tag), value: value, equal: equal)
 end 'reducedTag'
 
 // keyOf is the key of the tagged word, where the instruction that makes it says.
-function keyOf(f ir.IrFunction, defs ir.Defs, word ir.Reg) returns Option with ir.Word
-	if not hasDef(defs, r: word) then return Option.none
+function keyOf(f ir.IrFunction, defs ir.Defs, word ir.Reg) returns ir.Word throws Miss
+	if not hasDef(defs, r: word) then throw Miss.notFound
 	let x = f.instrAt(defOf(defs, r: word))
-	if x.op == ir.Opcode.opTagWord then return Option.some(ir.wordOfBits(ir.tagWordKey(x)))
-	if x.op == ir.Opcode.opConst then return Option.some(ir.wordOfBits(ir.bitsOfWord(ir.constValue(x)) and tagBits))
-	return Option.none
+	if x.op == ir.Opcode.opTagWord then return ir.wordOfBits(ir.tagWordKey(x))
+	if x.op == ir.Opcode.opConst then return ir.wordOfBits(ir.bitsOfWord(ir.constValue(x)) and tagBits)
+	throw Miss.notFound
 end 'keyOf'
 
 // reducedString is reduced of whether the String text has aspect, niche or blank, which no String that owns its bytes has.
@@ -529,23 +532,23 @@ function reducedString(f ir.IrFunction, defs ir.Defs, text ir.Reg, aspect Aspect
 end 'reducedString'
 
 // blankTested is the String whose two words x, an or, joins (ir.emptySlotWord).
-function blankTested(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns Option with ir.Reg
+function blankTested(f ir.IrFunction, defs ir.Defs, x ir.Instr) returns ir.Reg throws Miss
 	let left = ir.binLeft(x)
 	let right = ir.binRight(x)
 	let swapped = definedBy(f, defs: defs, r: left, op: ir.Opcode.opStrWord)
 	let first = right if swapped else left
 	let second = left if swapped else right
-	if not definedBy(f, defs: defs, r: first, op: ir.Opcode.opStrPtr) or not definedBy(f, defs: defs, r: second, op: ir.Opcode.opStrWord) then return Option.none
+	if not definedBy(f, defs: defs, r: first, op: ir.Opcode.opStrPtr) or not definedBy(f, defs: defs, r: second, op: ir.Opcode.opStrWord) then throw Miss.notFound
 	let text = ir.strPtrSrc(f.instrAt(defOf(defs, r: first)))
-	if text != ir.strWordSrc(f.instrAt(defOf(defs, r: second))) then return Option.none
-	return Option.some(text)
+	if text != ir.strWordSrc(f.instrAt(defOf(defs, r: second))) then throw Miss.notFound
+	return text
 end 'blankTested'
 
 // testedReg is the register that a test of r learns of, if a constant does not answer it.
-function testedReg(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns Option with Count
+function testedReg(f ir.IrFunction, defs ir.Defs, r ir.Reg) returns Count throws Miss
 	return match reduced(f, defs: defs, r: r, value: 0, equal: true) 'reduced'
-		settled(_) gives Option.none
-		open(leaf, _, _) gives Option.some(regOfLeaf(leaf))
+		settled(_) throws Miss.notFound
+		open(leaf, _, _) gives regOfLeaf(leaf)
 	end 'reduced'
 end 'testedReg'
 
@@ -606,6 +609,26 @@ enum Status
 	borrowed
 end 'Status'
 
+// ErrorResult is the error of an instruction: infallible where it cannot fail, unread where it can and no register holds it.
+union ErrorResult
+	infallible
+	unread
+	register(r ir.Reg)
+
+	function known() returns bool
+		return match self 'result'
+			infallible gives true
+			unread gives false
+			register(_) gives true
+		end 'result'
+	end 'known'
+end 'ErrorResult'
+
+union IncomingEdge
+	failure
+	successor(index Count)
+end 'IncomingEdge'
+
 // Origin is a value that is followed: the node that is given it, and the event past that, in the block, from which the
 // walk goes on.
 type Origin
@@ -617,9 +640,9 @@ type Origin
 	var status as Status
 	var stated as bool
 	// err is the error register of the call that gives it, which holds an error exactly where the value is one.
-	var err as Option with ir.Reg
+	var err as ErrorResult
 
-	static function make(node Count, block Count, consumes made Made, next Count, status Status, stated bool, consumes err Option with ir.Reg) returns Origin
+	static function make(node Count, block Count, consumes made Made, next Count, status Status, stated bool, consumes err ErrorResult) returns Origin
 		return Origin{node: node, block: block, made: made, next: next, status: status, stated: stated, err: err}
 	end 'make'
 end 'Origin'
@@ -713,13 +736,10 @@ type OwnershipVerifier
 	var factPool as FactSet
 	var brokenAt as Array with Count
 	var unjudgedAt as Array with bool
-	// The block that the scan or the walk is in, the state at the point the walk is at, the facts on the edge it takes from
-	// there, and what a block is entered with.
+	// The block that the scan or the walk is in, the error of the instruction that is scanned, the state at the point the walk is
+	// at, the facts on the edge it takes from there, and what a block is entered with.
 	var here as Count
-	// callError is the register that holds the error of the instruction that is scanned, and isErrorRead whether there is one
-	// where it can fail.
-	var callError as Option with ir.Reg
-	var isErrorRead as bool
+	var callError as ErrorResult
 	var status as Status
 	var owningSlot as Count
 	var names as Array with Count
@@ -729,7 +749,7 @@ type OwnershipVerifier
 	var nextFacts as FactSet
 
 	static function new() returns OwnershipVerifier
-		return OwnershipVerifier{calls: ir.CallUses.new(), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), writes: ir.RegList.create(0), addresses: SlotAddresses.new(), lends: Array.create(0), eventKinds: EventKinds.create(0), eventInstr: Array.create(0), eventAt: Array.create(0), eventTo: Array.create(0), blockEvents: Array.create(0), failBefore: Array.create(0), failTo: Array.create(0), blockFails: Array.create(0), origins: Array.create(0), sharers: Array.create(0), loadsOf: Array.create(0), linkFrom: Array.create(0), linkTo: Array.create(0), links: table.Csr.new(), classOf: Array.create(0), followed: Array.create(0), classEvents: table.Csr.new(), handedOver: Array.create(0), reached: Array.create(0), matters: Array.create(0), placesOf: Array.create(0), slotEvents: table.Csr.new(), wanted: Array.create(0), tests: Array.create(0), passed: table.Csr.new(), liveIn: table.Csr.new(), readIn: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), untold: FindingList.create(0), current: 0, givenUp: false, states: Array.create(0), factCounts: Array.create(0), queued: Array.create(0), heads: Array.create(0), stateCounts: Array.create(0), touched: Array.create(0), namePool: Array.create(0), factPool: FactSet.new(), brokenAt: Array.create(0), unjudgedAt: Array.create(0), here: 0, callError: Option.none, isErrorRead: true, status: Status.inFlight, owningSlot: 0, names: Array.create(0), facts: FactSet.new(), edgeFacts: FactSet.new(), nextNames: Array.create(0), nextFacts: FactSet.new()}
+		return OwnershipVerifier{calls: ir.CallUses.new(), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), writes: ir.RegList.create(0), addresses: SlotAddresses.new(), lends: Array.create(0), eventKinds: EventKinds.create(0), eventInstr: Array.create(0), eventAt: Array.create(0), eventTo: Array.create(0), blockEvents: Array.create(0), failBefore: Array.create(0), failTo: Array.create(0), blockFails: Array.create(0), origins: Array.create(0), sharers: Array.create(0), loadsOf: Array.create(0), linkFrom: Array.create(0), linkTo: Array.create(0), links: table.Csr.new(), classOf: Array.create(0), followed: Array.create(0), classEvents: table.Csr.new(), handedOver: Array.create(0), reached: Array.create(0), matters: Array.create(0), placesOf: Array.create(0), slotEvents: table.Csr.new(), wanted: Array.create(0), tests: Array.create(0), passed: table.Csr.new(), liveIn: table.Csr.new(), readIn: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), untold: FindingList.create(0), current: 0, givenUp: false, states: Array.create(0), factCounts: Array.create(0), queued: Array.create(0), heads: Array.create(0), stateCounts: Array.create(0), touched: Array.create(0), namePool: Array.create(0), factPool: FactSet.new(), brokenAt: Array.create(0), unjudgedAt: Array.create(0), here: 0, callError: ErrorResult.infallible, status: Status.inFlight, owningSlot: 0, names: Array.create(0), facts: FactSet.new(), edgeFacts: FactSet.new(), nextNames: Array.create(0), nextFacts: FactSet.new()}
 	end 'new'
 
 	// verify appends to findings each origin of f, and of the bodies in it, whose ownership breaks, once for each place it
@@ -830,7 +850,7 @@ type OwnershipVerifier
 		table.resetCounts(loadsOf, n: f.paramCount)
 		if f.ownedParams == table.noArgs then return
 		for word in 0 upto f.paramCount 'params'
-			if ownsParam(f, word: word) then origins.push(Origin.make(paramNode(f, word: word), block: 0, made: Made.param(word), next: 0, status: Status.inFlight, stated: true, err: Option.none))
+			if ownsParam(f, word: word) then origins.push(Origin.make(paramNode(f, word: word), block: 0, made: Made.param(word), next: 0, status: Status.inFlight, stated: true, err: ErrorResult.infallible))
 		end 'params'
 		for k in 0 upto f.instrs.count() 'loads'
 			if f.instrAt(k).op == ir.Opcode.opLoadParam then table.countUp(loadsOf, at: ir.loadParamParam(f.instrAt(k)))
@@ -855,14 +875,13 @@ type OwnershipVerifier
 	function scanInstr(mutates self, f ir.IrFunction, k Count)
 		let x = f.instrAt(k)
 		if x.op == ir.Opcode.opSlotAddr then return
-		let slot = self.slotNamed(f, x: x)
-		if slot.isSome() 'slot'
-			self.scanSlot(f, k: k, slot: slot.unwrap())
+		if let slot = try self.slotNamed(f, x: x) 'slot'
+			self.scanSlot(f, k: k, slot: slot)
 			return
 		end 'slot'
 		writes.clear()
 		ir.instrWrites(x, out: writes)
-		self.findError(f, k: k)
+		let indirectError = self.findError(f, k: k)
 		scratch.clear()
 		ir.instrReads(f, x: x, out: scratch)
 		for i in 0 upto scratch.count() 'reads'
@@ -873,7 +892,7 @@ type OwnershipVerifier
 				if use == ir.OperandUse.takes and not isStoredAway then self.event(EventKind.taken, k: k, at: r, to: r)
 				if use == ir.OperandUse.unstated or isStoredAway then self.event(EventKind.unjudged, k: k, at: r, to: r)
 			end 'value' else if addresses.isAddress(ir.regOf(r)) 'address'
-				self.scanAddress(f, k: k, address: ir.regOf(r), use: ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls))
+				self.scanAddress(f, k: k, address: ir.regOf(r), indirectError: indirectError, use: ir.operandUse(f, x: x, operand: ir.Operand.read(i), calls: calls))
 			end 'address'
 		end 'reads'
 		self.scanWrites(f, k: k)
@@ -894,14 +913,15 @@ type OwnershipVerifier
 	// scanAddress is what the instruction k, no access of a whole slot, does with an address that it is given, unless it only
 	// reads there or keeps the address: a call is lent the slot that it is the address of, and any other access of that, and
 	// any of one that it may be the address of, is one after which nothing can be said of a value that the slot owned.
-	function scanAddress(mutates self, f ir.IrFunction, k Count, address ir.Reg, use ir.OperandUse)
+	function scanAddress(mutates self, f ir.IrFunction, k Count, address ir.Reg, indirectError bool, use ir.OperandUse)
 		if not mayReplace(use) then return
-		let slot = self.owningAt(f, address: address)
 		let isCall = (ir.opEffects(f.instrAt(k).op) and ir.effectCalls) != 0
-		if slot.isSome() and isCall and use != ir.OperandUse.writes 'lent'
-			self.scanLent(f, k: k, slot: slot.unwrap(), use: use)
-			return
-		end 'lent'
+		if isCall and use != ir.OperandUse.writes 'call'
+			if let slot = try self.owningAt(f, address: address) 'lent'
+				self.scanLent(f, k: k, slot: slot, use: use, fills: indirectError)
+				return
+			end 'lent'
+		end 'call'
 		for s in 0 upto f.slots.count() 'slots'
 			if not ir.owning(f.slotAt(s)) or not addresses.mayBe(address, slot: s) then continue 'slots'
 			let node = slotNode(f, slot: s)
@@ -910,66 +930,55 @@ type OwnershipVerifier
 	end 'scanAddress'
 
 	// slotNamed is the owning slot whose whole value x reads or writes, by its name or through its address.
-	function slotNamed(f ir.IrFunction, x ir.Instr) returns Option with Count
+	function slotNamed(f ir.IrFunction, x ir.Instr) returns Count throws Miss
 		if ir.instrNamesSlot(x) 'named'
 			let slot = ir.instrSlot(x)
-			if ir.owning(f.slotAt(slot)) then return Option.some(slot)
-			return Option.none
+			if ir.owning(f.slotAt(slot)) then return slot
+			throw Miss.notFound
 		end 'named'
-		let address = accessAddress(x)
-		if address == ir.noReg then return Option.none
-		return self.owningAt(f, address: address)
+		let address = try accessAddress(x)
+		return try self.owningAt(f, address: address)
 	end 'slotNamed'
 
 	// owningAt is the slot whose address the register address is, where that may own a value.
-	function owningAt(f ir.IrFunction, address ir.Reg) returns Option with Count
-		return match consumes addresses.slotAt(address) 'slot'
-			some(slot) gives Option.some(slot) if ir.owning(f.slotAt(slot)) else Option.none
-			none gives Option.none
-		end 'slot'
+	function owningAt(f ir.IrFunction, address ir.Reg) returns Count throws Miss
+		let slot = try addresses.slotAt(address)
+		if not ir.owning(f.slotAt(slot)) then throw Miss.notFound
+		return slot
 	end 'owningAt'
 
 	// findError finds the error of the instruction k: a register it writes besides its result, or the one that its block loads
-	// the word to that a runtime entry leaves its error in.
-	function findError(mutates self, f ir.IrFunction, k Count)
+	// the word to that a runtime entry leaves its error in. It reports whether the entry leaves its error in memory.
+	function findError(mutates self, f ir.IrFunction, k Count) returns bool
 		let x = f.instrAt(k)
-		callError = Option.none
-		isErrorRead = true
+		callError = ErrorResult.infallible
 		for i in 0 upto writes.count() 'written'
-			if writes.get(i) != x.dst then callError = Option.some(writes.get(i))
+			if writes.get(i) != x.dst then callError = ErrorResult.register(writes.get(i))
 		end 'written'
-		match consumes ir.errorAddress(f, x: x) 'address'
-			some(address) then self.findLoaded(f, k: k, address: address)
-			none then break
-		end 'address'
+		let address = try ir.errorAddress(f, x: x) otherwise return false
+		callError = try ErrorResult.register(self.errorLoaded(f, k: k, address: address)) otherwise ErrorResult.unread
+		return true
 	end 'findError'
-
-	function findLoaded(mutates self, f ir.IrFunction, k Count, address ir.Reg)
-		callError = self.errorLoaded(f, k: k, address: address)
-		isErrorRead = callError.isSome()
-	end 'findLoaded'
 
 	// errorLoaded is the register that the block of the instruction k loads the word at address to, past k and before
 	// anything else may write it.
-	function errorLoaded(mutates self, f ir.IrFunction, k Count, address ir.Reg) returns Option with ir.Reg
-		let slot = addresses.slotAt(address)
-		if not slot.isSome() then return Option.none
-		let held = slot.unwrap()
+	function errorLoaded(mutates self, f ir.IrFunction, k Count, address ir.Reg) returns ir.Reg throws Miss
+		let held = try addresses.slotAt(address)
 		for at in table.successor(k) upto f.blockAt(here).endAt 'past'
 			let x = f.instrAt(at)
 			let isNamed = ir.instrNamesSlot(x) and ir.instrSlot(x) == held
-			if isNamed and x.op == ir.Opcode.opLoadSlot then return Option.some(x.dst)
-			if isNamed and x.op != ir.Opcode.opSlotAddr then return Option.none
+			if isNamed and x.op == ir.Opcode.opLoadSlot then return x.dst
+			if isNamed and x.op != ir.Opcode.opSlotAddr then throw Miss.notFound
 			scratch.clear()
 			ir.instrReads(f, x: x, out: scratch)
 			for i in 0 upto scratch.count() 'reads'
 				let r = table.itemAt(scratch, at: i)
 				if not addresses.mayBe(r, slot: held) then continue 'reads'
-				if x.op == ir.Opcode.opLoadAt and addresses.slotAt(r).isSome() then return Option.some(x.dst)
-				return Option.none
+				if x.op == ir.Opcode.opLoadAt and addresses.hasExactSlot(r) then return x.dst
+				throw Miss.notFound
 			end 'reads'
 		end 'past'
-		return Option.none
+		throw Miss.notFound
 	end 'errorLoaded'
 
 	// scanSlot is scanInstr of an instruction that reads or writes the whole of an owning slot.
@@ -978,7 +987,7 @@ type OwnershipVerifier
 		let node = slotNode(f, slot: slot)
 		if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opLoadAt or x.op == ir.Opcode.opLoadField or ir.ownsInPlace(x) 'load'
 			self.linked(EventKind.loaded, k: k, at: node, to: ir.regIndex(x.dst))
-		end 'load' else if x.op == ir.Opcode.opMoveSlot or ir.movedOutOf(x) != ir.noReg 'move'
+		end 'load' else if x.op == ir.Opcode.opMoveSlot or ir.movesFromPlace(x) 'move'
 			self.linked(EventKind.moved, k: k, at: node, to: ir.regIndex(x.dst))
 		end 'move' else if x.op == ir.Opcode.opDropSlot or x.op == ir.Opcode.opDropAt 'drop'
 			self.event(EventKind.dropped, k: k, at: node, to: node)
@@ -1000,20 +1009,15 @@ type OwnershipVerifier
 	// origin. A function owns what it is lent to change up to where it returns or throws, so the slot owns that on both paths
 	// out of the call. A runtime entry that can fail stores in the slot where it does not, and its failure leaves the slot
 	// (ir.leavesError).
-	function scanLent(mutates self, f ir.IrFunction, k Count, slot Count, use ir.OperandUse)
+	function scanLent(mutates self, f ir.IrFunction, k Count, slot Count, use ir.OperandUse, fills bool)
 		let node = slotNode(f, slot: slot)
-		let fills = ir.errorAddress(f, x: f.instrAt(k)).isSome()
 		self.event(EventKind.filled if fills else EventKind.changed, k: k, at: node, to: node)
-		let stated = isErrorRead and use != ir.OperandUse.unstated
-		if fills 'fills'
-			self.addOrigin(node, made: Made.inSlot(k, slot: slot), starts: Status.inFlight, stated: stated, err: callError.clone())
-		end 'fills' else 'changes'
-			self.addOrigin(node, made: Made.inSlot(k, slot: slot), starts: Status.inFlight, stated: stated, err: Option.none)
-		end 'changes'
+		let stated = callError.known() and use != ir.OperandUse.unstated
+		let err = callError.clone() if fills else ErrorResult.infallible
+		self.addOrigin(node, made: Made.inSlot(k, slot: slot), starts: Status.inFlight, stated: stated, err: err)
 	end 'scanLent'
 
-	// addOrigin makes the value that the last event gives node an origin, which is one where err holds none.
-	function addOrigin(mutates self, node Count, consumes made Made, starts Status, stated bool, consumes err Option with ir.Reg)
+	function addOrigin(mutates self, node Count, consumes made Made, starts Status, stated bool, consumes err ErrorResult)
 		origins.push(Origin.make(node, block: here, made: made, next: eventKinds.count(), status: starts, stated: stated, err: err))
 	end 'addOrigin'
 
@@ -1028,28 +1032,29 @@ type OwnershipVerifier
 			carries(from) then self.scanCarried(k, x: x, from: from)
 		end 'owner'
 		match callError.clone() 'thrown'
-			some(r) then self.scanThrown(f, r: r, k: k)
-			none then break
+			register(r) then self.scanThrown(f, r: r, k: k)
+			infallible or
+			unread then break
 		end 'thrown'
 	end 'scanWrites'
 
 	function scanMade(mutates self, r ir.Reg, k Count, consumes made Made, starts Status)
 		let node = ir.regIndex(r)
 		self.event(EventKind.made, k: k, at: node, to: node)
-		self.addOrigin(node, made: made, starts: starts, stated: isErrorRead, err: callError.clone())
+		self.addOrigin(node, made: made, starts: starts, stated: callError.known(), err: callError.clone())
 	end 'scanMade'
 
 	// scanAwaited is the value that the instruction k, rt.async.take, gives of the promise, which is one where the error that
 	// its block took of the promise before it is none.
 	function scanAwaited(mutates self, f ir.IrFunction, k Count, promise ir.Reg)
 		var at = k
-		isErrorRead = false
-		while at > f.blockAt(here).first and not isErrorRead 'back'
+		callError = ErrorResult.unread
+		while at > f.blockAt(here).first 'back'
 			at = table.predecessor(at)
 			let x = f.instrAt(at)
 			if x.op != ir.Opcode.opCallRuntime or ir.callRuntimeSymbol(x) != ir.Rt.rtAsyncError or ir.callRuntimeArg(f, x: x, i: 0) != promise then continue 'back'
-			callError = Option.some(x.dst)
-			isErrorRead = true
+			callError = ErrorResult.register(x.dst)
+			break 'back'
 		end 'back'
 		self.scanMade(f.instrAt(k).dst, k: k, made: Made.result(k), starts: Status.inFlight)
 	end 'scanAwaited'
@@ -1090,9 +1095,8 @@ type OwnershipVerifier
 				end 'value'
 			end 'args'
 		end 'edges'
-		match consumes handedOn(f, b: b) 'handed'
-			some(r) then handedOver.push(r)
-			none then break
+		if let r = try handedOn(f, b: b) 'handed'
+			handedOver.push(r)
 		end 'handed'
 	end 'scanEdges'
 
@@ -1168,13 +1172,15 @@ type OwnershipVerifier
 		pairTo.clear()
 		for i in 0 upto origins.count() 'errors'
 			match table.itemAt(origins, at: i).err 'err'
-				some(r) then table.countUp(tests, at: ir.regIndex(r))
-				none then break
+				register(r) then table.countUp(tests, at: ir.regIndex(r))
+				infallible or
+				unread then break
 			end 'err'
 		end 'errors'
 		for bl in 0 upto f.blocks.count() 'blocks'
-			let tested = testOf(f, defs: flow.defs, b: bl)
-			if tested.isSome() then table.countUp(tests, at: tested.unwrap())
+			if let tested = try testOf(f, defs: flow.defs, b: bl) 'tested'
+				table.countUp(tests, at: tested)
+			end 'tested'
 			ir.visitBlock(edges, f: f, b: bl)
 			for e in 0 upto edges.out.count() 'edges'
 				for j in 0 upto edges.argsCountAt(e) 'args'
@@ -1192,9 +1198,8 @@ type OwnershipVerifier
 		while work.count() > 0 'arguments'
 			let param = work.pop()
 			for i in passed.rowStart(param) upto passed.rowEnd(param) 'passed'
-				match consumes testedReg(f, defs: flow.defs, r: ir.regOf(passed.entryAt(i))) 'tested'
-					some(r) then _ = table.markOnce(wanted, listed: work, at: r)
-					none then break
+				if let r = try testedReg(f, defs: flow.defs, r: ir.regOf(passed.entryAt(i))) 'tested'
+					_ = table.markOnce(wanted, listed: work, at: r)
 				end 'tested'
 			end 'passed'
 		end 'arguments'
@@ -1245,15 +1250,15 @@ type OwnershipVerifier
 				let r = ir.regIndex(table.itemAt(scratch, at: i))
 				self.usedIn(r, b: bl, isKept: table.itemAt(matters, at: r))
 			end 'reads'
-			let tested = testOf(f, defs: flow.defs, b: bl)
-			if tested.isSome() then self.wantedIn(tested.unwrap(), b: bl)
+			if let tested = try testOf(f, defs: flow.defs, b: bl) 'tested'
+				self.wantedIn(tested, b: bl)
+			end 'tested'
 			ir.visitBlock(edges, f: f, b: bl)
 			for e in 0 upto edges.out.count() 'edges'
 				for j in 0 upto edges.argsCountAt(e) 'args'
 					if not table.itemAt(wanted, at: ir.regIndex(f.blockParam(ir.blockIndex(edges.outAt(e)), i: j))) then continue 'args'
-					match consumes testedReg(f, defs: flow.defs, r: edges.argAt(f, e: e, j: j)) 'passed'
-						some(r) then self.wantedIn(r, b: bl)
-						none then break
+					if let r = try testedReg(f, defs: flow.defs, r: edges.argAt(f, e: e, j: j)) 'passed'
+						self.wantedIn(r, b: bl)
 					end 'passed'
 				end 'args'
 			end 'edges'
@@ -1488,8 +1493,9 @@ type OwnershipVerifier
 			inSlot(at, slot) then self.beginsIn(f, k: at, slot: slot)
 		end 'made'
 		match table.itemAt(origins, at: current).err.clone() 'err'
-			some(r) then self.learnError(f, r: r, threw: threw)
-			none then break
+			register(r) then self.learnError(f, r: r, threw: threw)
+			infallible or
+			unread then break
 		end 'err'
 		return true
 	end 'begins'
@@ -1515,10 +1521,11 @@ type OwnershipVerifier
 		var bound = table.predecessor(table.itemAt(origins, at: current).next)
 		work.clear()
 		while true 'back'
-			let put = self.lastPut(node, s: s, bound: bound)
-			let isDecided = put.isSome()
-			if isDecided and put.unwrap() != EventKind.lent then return false
-			if not isDecided and not self.goesBack(s, mark: mark) then return false
+			if let put = try self.lastPut(node, s: s, bound: bound) 'decided'
+				if put != EventKind.lent then return false
+			end 'decided' else 'before'
+				if not self.goesBack(s, mark: mark) then return false
+			end 'before'
 			if work.count() == 0 then return true
 			s = work.pop()
 			bound = table.itemAt(blockEvents, at: table.successor(flow.segBlockAt(s)))
@@ -1539,19 +1546,20 @@ type OwnershipVerifier
 	end 'goesBack'
 
 	// lastPut is the last event before bound, of the segment s, that puts a value in the slot node or takes the one there.
-	function lastPut(node Count, s Count, bound Count) returns Option with EventKind
+	function lastPut(node Count, s Count, bound Count) returns EventKind throws Miss
 		let class = table.itemAt(classOf, at: node)
-		var found = Option.none as Option with EventKind
-		var at = firstInRow(classEvents, row: class, key: table.itemAt(blockEvents, at: flow.segBlockAt(s)))
-		while at < classEvents.rowEnd(class) 'events'
+		let start = table.itemAt(blockEvents, at: flow.segBlockAt(s))
+		var at = firstInRow(classEvents, row: class, key: bound)
+		while at > classEvents.rowStart(class) 'events'
+			at = table.predecessor(at)
 			let e = classEvents.entryAt(at)
 			let k = table.itemAt(eventInstr, at: e)
-			if e >= bound or k >= flow.segEndAt(s) then break 'events'
+			if e < start or k < flow.segFirstAt(s) then break 'events'
+			if k >= flow.segEndAt(s) or table.itemAt(eventAt, at: e) != node then continue 'events'
 			let kind = table.itemAt(eventKinds, at: e)
-			if k >= flow.segFirstAt(s) and table.itemAt(eventAt, at: e) == node and fills(kind) then found = Option.some(kind)
-			at = table.successor(at)
+			if fills(kind) then return kind
 		end 'events'
-		return found
+		throw Miss.notFound
 	end 'lastPut'
 
 	function settleIn(mutates self, at Count)
@@ -1596,8 +1604,8 @@ type OwnershipVerifier
 
 	// learnEdge notes what the edge from block b to target says of a register that is live where the origin is.
 	function learnEdge(mutates self, f ir.IrFunction, b Count, target Count)
-		let tested = testOf(f, defs: flow.defs, b: b)
-		if not tested.isSome() or not self.isLive(tested.unwrap(), b: here) then return
+		let tested = try testOf(f, defs: flow.defs, b: b) otherwise return
+		if not self.isLive(tested, b: here) then return
 		ir.visitBlock(edges, f: f, b: b)
 		for e in 0 upto edges.out.count() 'edges'
 			if ir.blockIndex(edges.outAt(e)) != target then continue 'edges'
@@ -1636,7 +1644,7 @@ type OwnershipVerifier
 			let next = classEvents.entryAt(at) if at < classEvents.rowEnd(class) else stop
 			while fail < failEnd and table.itemAt(failBefore, at: fail) <= next 'fails'
 				edgeFacts.copy(facts)
-				self.enter(f, target: table.itemAt(failTo, at: fail), edge: Option.none, findings: findings)
+				self.enter(f, target: table.itemAt(failTo, at: fail), edge: IncomingEdge.failure, findings: findings)
 				fail = table.successor(fail)
 			end 'fails'
 			if next >= stop then break 'events'
@@ -1803,14 +1811,15 @@ type OwnershipVerifier
 		ir.visitBlock(edges, f: f, b: b)
 		for e in 0 upto edges.out.count() 'edges'
 			edgeFacts.copy(facts)
-			if self.isTaken(f, t: f.blockAt(b).term, e: e) then self.enter(f, target: ir.blockIndex(edges.outAt(e)), edge: Option.some(e), findings: findings)
+			if self.isTaken(f, t: f.blockAt(b).term, e: e) then self.enter(f, target: ir.blockIndex(edges.outAt(e)), edge: IncomingEdge.successor(e), findings: findings)
 		end 'edges'
 	end 'takeEdges'
 
 	function exits(mutates self, f ir.IrFunction, b Count, mutates findings FindingList)
 		let place = Place.exit(f.blockAt(b).term.kind)
-		let handed = handedOn(f, b: b)
-		if handed.isSome() and self.isNamed(handed.unwrap()) and not self.take(f, place: place, findings: findings) then return
+		if let handed = try handedOn(f, b: b) 'handed'
+			if self.isNamed(handed) and not self.take(f, place: place, findings: findings) then return
+		end 'handed'
 		if status == Status.inFlight then _ = self.broken(f, place: place, fault: Fault.lost, findings: findings)
 		if status == Status.inSlot then _ = self.broken(f, place: place, fault: Fault.lostInSlot(owningSlot), findings: findings)
 	end 'exits'
@@ -1848,7 +1857,7 @@ type OwnershipVerifier
 	// enter brings the state over an edge into target: the names and the facts of what is live there, with those of the
 	// parameters that edge, an edge of edges, passes. A failure edge passes none. A value that is gone or borrowed and that
 	// nothing can name again is followed no further.
-	function enter(mutates self, f ir.IrFunction, target Count, edge Option with Count, mutates findings FindingList)
+	function enter(mutates self, f ir.IrFunction, target Count, edge IncomingEdge, mutates findings FindingList)
 		if givenUp then return
 		nextNames.clear()
 		for i in 0 upto names.count() 'names'
@@ -1859,8 +1868,8 @@ type OwnershipVerifier
 			if self.isLive(regOfLeaf(edgeFacts.leafAt(i)), b: target) then nextFacts.push(edgeFacts, at: i)
 		end 'facts'
 		match edge 'edge'
-			some(e) then self.passArgs(f, target: target, e: e)
-			none then break
+			successor(e) then self.passArgs(f, target: target, e: e)
+			failure then break
 		end 'edge'
 		if nextNames.count() == 0 and (status == Status.gone or status == Status.borrowed) then return
 		self.join(f, target: target)
@@ -1892,9 +1901,8 @@ type OwnershipVerifier
 	// not.
 	function passFacts(mutates self, f ir.IrFunction, arg ir.Reg, param ir.Reg, aspect Aspect)
 		let to = leafOf(param, aspect: aspect)
-		let number = self.numberOf(f, r: arg, aspect: aspect)
-		if number.isSome() 'known'
-			nextFacts.learn(to, value: number.unwrap(), equal: true)
+		if let number = try self.numberOf(f, r: arg, aspect: aspect) 'known'
+			nextFacts.learn(to, value: number, equal: true)
 			return
 		end 'known'
 		let key = factKey(leafOf(arg, aspect: aspect), equal: false)
@@ -1906,28 +1914,29 @@ type OwnershipVerifier
 	end 'passFacts'
 
 	// numberOf is the number that aspect of r is known to be on the edge.
-	function numberOf(f ir.IrFunction, r ir.Reg, aspect Aspect) returns Option with ir.Word
+	function numberOf(f ir.IrFunction, r ir.Reg, aspect Aspect) returns ir.Word throws Miss
 		return match aspect 'aspect'
-			word gives self.wordOf(f, r: r)
-			tag gives self.tagOf(f, r: r)
+			word gives try self.wordOf(f, r: r)
+			tag gives try self.tagOf(f, r: r)
 			niche or
-			blank gives truthOf(self.decided(reducedString(f, defs: flow.defs, text: r, aspect: aspect, equal: true)))
+			blank gives try truthOf(self.decided(reducedString(f, defs: flow.defs, text: r, aspect: aspect, equal: true)))
 		end 'aspect'
 	end 'numberOf'
 
-	function wordOf(f ir.IrFunction, r ir.Reg) returns Option with ir.Word
+	function wordOf(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
 		var value as ir.Word
-		if constantOf(f, defOf: flow.defs.instr, r: r, value: value) then return Option.some(value)
+		if constantOf(f, defOf: flow.defs.instr, r: r, value: value) then return value
 		if definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opCmp) or definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opNot) or definedBy(f, defs: flow.defs, r: r, op: ir.Opcode.opIsStrNiche) 'truth'
-			return truthOf(self.decided(reduced(f, defs: flow.defs, r: r, value: 1, equal: true)))
+			return try truthOf(self.decided(reduced(f, defs: flow.defs, r: r, value: 1, equal: true)))
 		end 'truth'
-		return edgeFacts.number(leafOf(r, aspect: Aspect.word))
+		return try edgeFacts.number(leafOf(r, aspect: Aspect.word))
 	end 'wordOf'
 
-	function tagOf(f ir.IrFunction, r ir.Reg) returns Option with ir.Word
-		let key = keyOf(f, defs: flow.defs, word: r)
-		if key.isSome() then return key
-		return edgeFacts.number(leafOf(r, aspect: Aspect.tag))
+	function tagOf(f ir.IrFunction, r ir.Reg) returns ir.Word throws Miss
+		if let key = try keyOf(f, defs: flow.defs, word: r) 'known'
+			return key
+		end 'known'
+		return try edgeFacts.number(leafOf(r, aspect: Aspect.tag))
 	end 'tagOf'
 
 	// decided is what the facts on the edge say of a reduced question.
@@ -2040,15 +2049,15 @@ function slotNode(f ir.IrFunction, slot Count) returns Count
 	return try f.regs.count() + slot otherwise panic("opt: a slot past memory")
 end 'slotNode'
 
-// accessAddress is the address that x reads or writes a whole value at, or ir.noReg for any other instruction.
-function accessAddress(x ir.Instr) returns ir.Reg
+// accessAddress is the address that x reads or writes a whole value at.noReg for any other instruction.
+function accessAddress(x ir.Instr) returns ir.Reg throws Miss
 	if x.op == ir.Opcode.opLoadAt then return ir.loadAtAddr(x)
 	if x.op == ir.Opcode.opStoreAt then return ir.storeAtAddr(x)
 	if x.op == ir.Opcode.opDropAt then return ir.dropAtAddr(x)
 	if x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) == 0 then return ir.loadFieldObj(x)
 	if x.op == ir.Opcode.opStoreField and ir.storeFieldOffset(x) == 0 then return ir.storeFieldObj(x)
 	if x.op == ir.Opcode.opOwnAt and ir.ownAtOffset(x) == 0 then return ir.ownAtBase(x)
-	return ir.movedOutOf(x)
+	return try ir.movedOutOf(x) otherwise throw Miss.notFound
 end 'accessAddress'
 
 // mayReplace is whether what a use of an address does may put another value where it points, or end the one there.
@@ -2087,8 +2096,8 @@ end 'receives'
 
 // errorReg is the register that x gives its error in, or ir.noReg.
 function errorReg(x ir.Instr) returns ir.Reg
-	if x.op == ir.Opcode.opCall and ir.callHasErrReg(x) then return ir.callErrReg(x).unwrap()
-	if x.op == ir.Opcode.opCallWitness and ir.callWitnessHasErrReg(x) then return ir.callWitnessErrReg(x).unwrap()
+	if x.op == ir.Opcode.opCall and ir.callHasErrReg(x) then return try ir.callErrReg(x) otherwise panic("opt: a call that has an error register names none")
+	if x.op == ir.Opcode.opCallWitness and ir.callWitnessHasErrReg(x) then return try ir.callWitnessErrReg(x) otherwise panic("opt: a witness call that has an error register names none")
 	return ir.noReg
 end 'errorReg'
 
@@ -2098,21 +2107,21 @@ end 'atInstr'
 
 // handedOn is the register that block b hands the caller of f with the value it owns: what it returns, where f does not
 // lend it, or the error it throws.
-function handedOn(f ir.IrFunction, b Count) returns Option with Count
+function handedOn(f ir.IrFunction, b Count) returns Count throws Miss
 	let block = f.blockAt(b)
 	var r = ir.noReg
 	if block.term.kind == ir.TermKind.termRet and not f.lendsResult then r = ir.retValue(block.term)
 	if block.term.kind == ir.TermKind.termThrow then r = ir.throwErr(block.term)
-	if r == ir.noReg or not ir.owning(f.kindAt(r)) then return Option.none
-	return Option.some(ir.regIndex(r))
+	if r == ir.noReg or not ir.owning(f.kindAt(r)) then throw Miss.notFound
+	return ir.regIndex(r)
 end 'handedOn'
 
 // testOf is the register that the branch or the switch that ends block b learns of (testedReg).
-function testOf(f ir.IrFunction, defs ir.Defs, b Count) returns Option with Count
+function testOf(f ir.IrFunction, defs ir.Defs, b Count) returns Count throws Miss
 	let block = f.blockAt(b)
-	if block.term.kind == ir.TermKind.termBranch then return testedReg(f, defs: defs, r: ir.branchCond(block.term))
-	if block.term.kind == ir.TermKind.termSwitch then return testedReg(f, defs: defs, r: ir.switchValue(block.term))
-	return Option.none
+	if block.term.kind == ir.TermKind.termBranch then return try testedReg(f, defs: defs, r: ir.branchCond(block.term))
+	if block.term.kind == ir.TermKind.termSwitch then return try testedReg(f, defs: defs, r: ir.switchValue(block.term))
+	throw Miss.notFound
 end 'testOf'
 
 // fills is whether an event of the kind, of a slot, decides whether the slot owns what it holds after it.
@@ -2156,10 +2165,10 @@ function opposite(known Decided) returns Decided
 end 'opposite'
 
 // truthOf is the number of a bool known so.
-function truthOf(known Decided) returns Option with ir.Word
+function truthOf(known Decided) returns ir.Word throws Miss
 	return match known 'known'
-		unknown gives Option.none
-		holds gives Option.some(1)
-		fails gives Option.some(0)
+		unknown throws Miss.notFound
+		holds gives 1
+		fails gives 0
 	end 'known'
 end 'truthOf'

@@ -52,18 +52,27 @@ let namedUsers = 3
 // kernel_task, which holds the idle threads), whose time is never another program's work.
 let idleProcess = 0 as Count
 
+union Parent
+	parentless
+	child(pid Count)
+end 'Parent'
+
+union ProcessorTime
+	unknown
+	measured(nanos sys.Nanos)
+end 'ProcessorTime'
+
 // Seen is a process of a listing of the machine's: its id, its parent's, the name of its executable, its start (the text of the
-// moment, "" where the system gives none) and the processor time it had used, cpuKnown false where the system keeps that from us.
+// moment, "" where the system gives none) and the processor time it had used, unknown where the system keeps that from us.
 type Seen
 	export var pid as Count
-	export var parent as Option with Count
+	export var parent as Parent
 	export var name as String
 	export var start as String
-	export var cpu as sys.Nanos
-	export var cpuKnown as bool
+	export var cpu as ProcessorTime
 
-	export static function make(pid Count, consumes parent Option with Count, name String, start String, cpu sys.Nanos, cpuKnown bool) returns Seen
-		return Seen{pid: pid, parent: parent, name: name.clone(), start: start.clone(), cpu: cpu, cpuKnown: cpuKnown}
+	static function make(pid Count, consumes parent Parent, name String, start String, consumes cpu ProcessorTime) returns Seen
+		return Seen{pid: pid, parent: parent, name: name.clone(), start: start.clone(), cpu: cpu}
 	end 'make'
 
 	// baseName is the name of the executable's file.
@@ -84,9 +93,6 @@ typealias Snapshot = Array with Seen
 
 typealias Parents = Map with Count, Count
 
-// CpuReading is a processor time, none where the system does not give it.
-export typealias CpuReading = Option with sys.Nanos
-
 // Use is the processor time that one process used between two listings.
 type Use
 	export var name as String
@@ -106,18 +112,28 @@ function foreignUse(before Snapshot, after Snapshot, own Count) returns Uses
 	var parents = Parents.create()
 	for p in after 'parents'
 		match p.parent 'of'
-			some(parent) then parents.upsert(p.pid, value: parent)
-			none then continue 'parents'
+			child(parent) then parents.upsert(p.pid, value: parent)
+			parentless then continue 'parents'
 		end 'of'
 	end 'parents'
 	var found = Uses.create(0)
 	for p in after 'procs'
-		if p.pid == own or p.pid == idleProcess or not p.cpuKnown or descendsFrom(p.pid, ancestor: own, parents: parents) then continue 'procs'
+		var used as sys.Nanos
+		match p.cpu 'later'
+			measured(nanos) then used = nanos
+			unknown then continue 'procs'
+		end 'later'
+		if p.pid == own or p.pid == idleProcess or descendsFrom(p.pid, ancestor: own, parents: parents) then continue 'procs'
 		var base = 0 as sys.Nanos
 		for b in before 'before'
-			if b.sameProcess(p) and b.cpuKnown then base = b.cpu
+			if b.sameProcess(p) 'same'
+				match b.cpu 'earlier'
+					measured(nanos) then base = nanos
+					unknown then break
+				end 'earlier'
+			end 'same'
 		end 'before'
-		if p.cpu > base then found.push(Use.make(p.baseName(), nanos: p.cpu - base))
+		if used > base then found.push(Use.make(p.baseName(), nanos: used - base))
 	end 'procs'
 	return found
 end 'foreignUse'
@@ -222,12 +238,10 @@ export function takeBaseline(log Log) returns Baseline throws sys.Failure
 	return baseline
 end 'takeBaseline'
 
-// busyVerdict is none when the other use over the wall time is no more than the baseline's busy line, and otherwise says how much the
-// other processes used, against which line, and names those that used the most, the processes of one name together.
-function busyVerdict(other sys.Nanos, wall sys.Nanos, processors Count, baseline Baseline, uses Uses) returns Option with String
+function busyVerdict(other sys.Nanos, wall sys.Nanos, processors Count, baseline Baseline, uses Uses) throws sys.Failure
 	let cores = useOf(other, span: wall)
-	if wall == 0 or cores <= baseline.busyLine() then return Option.none
-	return Option.some("other processes used {other / sys.millisecond} ms of processor time in the {wall / sys.millisecond} ms of the build, {cores:.1} of {processors} processors, over the line {baseline.busyLine():.2}{busiest(uses)}")
+	if wall == 0 or cores <= baseline.busyLine() then return
+	throw sys.fail("other processes used {other / sys.millisecond} ms of processor time in the {wall / sys.millisecond} ms of the build, {cores:.1} of {processors} processors, over the line {baseline.busyLine():.2}{busiest(uses)}")
 end 'busyVerdict'
 
 // busiest names the processes that used the most, " (the most: ...)", or is "" when the listings saw none.
@@ -358,15 +372,10 @@ type Sample
 
 	static function take() returns Sample throws sys.Failure
 		let listing = try snapshot()
-		let machine = machineBusy()
-		if not machine.isSome() then throw sys.fail("selftime: the machine's processor time is not known on this host, and a timing needs it to see that nothing else ran beside it")
+		let machine = try machineBusy() otherwise throw sys.fail("selftime: the machine's processor time is not known on this host, and a timing needs it to see that nothing else ran beside it")
 		let pid = Process.id() as Count
-		var own = CpuReading.none
-		for p in listing 'own'
-			if p.pid == pid and p.cpuKnown then own = CpuReading.some(p.cpu)
-		end 'own'
-		if not own.isSome() then throw sys.fail("selftime: the listing of the machine's processes does not give selftime's own processor time")
-		return Sample{at: sys.now(), machine: machine.unwrap(), own: own.unwrap(), listing: listing}
+		let own = try ownTime(listing, pid: pid) otherwise throw sys.fail("selftime: the listing of the machine's processes does not give selftime's own processor time")
+		return Sample{at: sys.now(), machine: machine, own: own, listing: listing}
 	end 'take'
 
 	function since(earlier Sample) returns sys.Nanos
@@ -382,30 +391,41 @@ type Sample
 	end 'otherSince'
 end 'Sample'
 
-export function machineBusy() returns CpuReading
+function ownTime(listing Snapshot, pid Count) returns sys.Nanos throws Miss
+	var at = listing.count()
+	while at > 0 'procs'
+		at = at - 1
+		let p = try listing.get(at) otherwise panic("selftime: a process past the listing")
+		if p.pid != pid then continue 'procs'
+		match p.cpu 'time'
+			measured(nanos) then return nanos
+			unknown then continue 'procs'
+		end 'time'
+	end 'procs'
+	throw Miss.notFound
+end 'ownTime'
+
+export function machineBusy() returns sys.Nanos throws Miss
 	return match Process.machineCpu() 'machine'
-		value(times) gives CpuReading.some(try times.busy as sys.Nanos otherwise panic("selftime: the machine's processor time past i64.max"))
+		value(times) gives try times.busy as sys.Nanos otherwise panic("selftime: the machine's processor time past i64.max")
 		unsupported or
 		denied or
-		ended gives CpuReading.none
+		ended throws Miss.notFound
 	end 'machine'
 end 'machineBusy'
 
-// cpuNanos is the processor time of a reading, none where the system does not give it.
-function cpuNanos(reading Reading with CpuTime) returns CpuReading
+function cpuNanos(reading Reading with CpuTime) returns sys.Nanos throws Miss
 	return match reading 'cpu'
-		value(time) gives CpuReading.some(try time.total() as sys.Nanos otherwise panic("selftime: a process's processor time past i64.max"))
+		value(time) gives try time.total() as sys.Nanos otherwise panic("selftime: a process's processor time past i64.max")
 		unsupported or
 		denied or
-		ended gives CpuReading.none
+		ended throws Miss.notFound
 	end 'cpu'
 end 'cpuNanos'
 
 // childCpu is the processor time that a build's compiler used, which the system gives of every child that ended.
 export function childCpu(usage ProcessUse) returns sys.Nanos throws sys.Failure
-	let cpu = cpuNanos(usage.cpu)
-	if not cpu.isSome() then throw sys.fail("selftime: the system does not give the processor time of the build's compiler")
-	return cpu.unwrap()
+	return try cpuNanos(usage.cpu) otherwise throw sys.fail("selftime: the system does not give the processor time of the build's compiler")
 end 'childCpu'
 
 // Bracket is the sample taken just before a timed build, which tells after the build whether the machine was quiet through it.
@@ -424,22 +444,29 @@ export type Bracket
 		let other = before.otherSince(after, children: children)
 		let wall = after.since(before)
 		let processors = Scheduler.machineCpuCount()
-		match consumes busyVerdict(other, wall: wall, processors: processors, baseline: baseline, uses: named) 'busy'
-			some(words) then return words
-			none then break
+		try busyVerdict(other, wall: wall, processors: processors, baseline: baseline, uses: named) otherwise (error) 'busy'
+			return error.text()
 		end 'busy'
 		if wall > 0 then say(log, line: "other processes used {useOf(other, span: wall):.2} of {processors} processors during {what}, under the line {baseline.busyLine():.2}")
 		return ""
 	end 'verdict'
 end 'Bracket'
 
-// parentOf is the parent of a listed process.
-function parentOf(entry ProcessEntry) returns Option with Count
-	return match entry.parent 'parent'
-		some(id) gives Option.some(id as Count)
-		none gives Option.none
-	end 'parent'
-end 'parentOf'
+#if bootstrap(true)
+	function parentOf(entry ProcessEntry) returns Count throws Miss
+		return match entry.parent 'parent'
+			some(id) gives id as Count
+			none throws Miss.notFound
+		end 'parent'
+	end 'parentOf'
+#else
+	function parentOf(entry ProcessEntry) returns Count throws Miss
+		return match entry.parent 'parent'
+			child(of) gives of as Count
+			parentless throws Miss.notFound
+		end 'parent'
+	end 'parentOf'
+#endif
 
 // snapshot lists the machine's processes with the processor time each has used.
 function snapshot() returns Snapshot throws sys.Failure
@@ -454,9 +481,9 @@ function snapshot() returns Snapshot throws sys.Failure
 			denied gives ""
 			ended gives ""
 		end 'start'
-		let cpu = cpuNanos(entry.cpu())
-		let known = cpu.isSome()
-		procs.push(Seen.make(entry.pid as Count, parent: parentOf(entry), name: entry.name(), start: start, cpu: cpu.unwrap() if known else 0, cpuKnown: known))
+		let cpu = try ProcessorTime.measured(cpuNanos(entry.cpu())) otherwise ProcessorTime.unknown
+		let parent = try Parent.child(parentOf(entry)) otherwise Parent.parentless
+		procs.push(Seen.make(entry.pid as Count, parent: parent, name: entry.name(), start: start, cpu: cpu))
 	end 'entries'
 	return procs
 end 'snapshot'

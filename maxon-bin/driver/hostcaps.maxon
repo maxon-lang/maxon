@@ -218,11 +218,7 @@ function probesPresent(capability HostCapability, shared SharedRuntime, runner T
 	let what = "{capability.rawValue}"
 	let root = try emptyTemporaryDirectory(shared.scratches, use: "maxon-host-probe", of: what)
 	// Windows searches the running executable's directory before PATH, so a probe named openssl would start itself.
-	let ran = runSourceUnlessRefused(shared, dir: root.path, name: "host-probe-{what}", source: capability.probeSource(), target: target, runner: runner, deadlineMs: capability.probeDeadlineMs(), what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial, runEnd: Option.none)
-	let verdict = match consumes ran 'probed'
-		some(run) gives probeVerdictOf(capability, runner: runner, ran: run)
-		none gives ProbeVerdict.absent
-	end 'probed'
+	let verdict = try probeVerdictOf(capability, runner: runner, ran: runSourceUnlessRefused(shared, dir: root.path, name: "host-probe-{what}", source: capability.probeSource(), target: target, runner: runner, deadlineMs: capability.probeDeadlineMs(), what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial, runEnd: HeldRunEnd.unheld)) otherwise ProbeVerdict.absent
 	_ = removeNamingStuck(shared.scratches, directory: root, command: commandline.testCommandName, where: "left by the probe of {hostDirective}: {what}")
 	return match consumes verdict 'verdict'
 		present gives true
@@ -231,18 +227,13 @@ function probesPresent(capability HostCapability, shared SharedRuntime, runner T
 	end 'verdict'
 end 'probesPresent'
 
-// hostCapabilityNamed is the capability whose directive value is value, or nothing when no capability has it.
-function hostCapabilityNamed(value String) returns Option with HostCapability
-	let capability = try HostCapability.fromRawValue(value) otherwise return Option.none
-	return Option.some(capability)
+function hostCapabilityNamed(value String) returns HostCapability throws Miss
+	return try HostCapability.fromRawValue(value) otherwise throw Miss.notFound
 end 'hostCapabilityNamed'
 
 // hostCapabilityOf is the capability of a host line that the strict read of a spec accepted, which names one.
 function hostCapabilityOf(value String) returns HostCapability
-	return match hostCapabilityNamed(value) 'capability'
-		some(capability) gives capability
-		none gives panic("spec: the host line {value} names no capability, which the strict read refuses")
-	end 'capability'
+	return try hostCapabilityNamed(value) otherwise panic("spec: the host line {value} names no capability, which the strict read refuses")
 end 'hostCapabilityOf'
 
 // hostCapabilityValues are the directive values of every capability, for a message that names what may be written.
@@ -274,25 +265,21 @@ type RunHonours
 		if not present.contains(capability) then present.push(capability)
 	end 'found'
 
-	// networkSkip is why a case that reaches a real external host does not run, or nothing when the run includes those.
-	function networkSkip() returns Option with String
-		if includesNetwork then return Option.none
-		return Option.some("reaches a real external host ({networkDirective}: {networkLiveValue}), which a run includes only with {commandline.networkFlag}")
+	function networkSkip() throws NotRun
+		if includesNetwork then return
+		throw NotRun.skipped("reaches a real external host ({networkDirective}: {networkLiveValue}), which a run includes only with {commandline.networkFlag}")
 	end 'networkSkip'
 
-	// hostSkip is why a case that needs the capability does not run, or nothing when the run holds it present.
-	function hostSkip(capability HostCapability) returns Option with String
-		if present.contains(capability) then return Option.none
-		return Option.some(capability.lackedReason())
+	function hostSkip(capability HostCapability) throws NotRun
+		if present.contains(capability) then return
+		throw NotRun.skipped(capability.lackedReason())
 	end 'hostSkip'
 
 	// hostSkipOf is why a case that needs every one of the capabilities does not run: the first that the run lacks.
-	function hostSkipOf(needs HostCapabilities) returns Option with String
+	function hostSkipOf(needs HostCapabilities) throws NotRun
 		for capability in needs 'needs'
-			let reason = self.hostSkip(capability)
-			if reason.isSome() then return reason
+			try self.hostSkip(capability)
 		end 'needs'
-		return Option.none
 	end 'hostSkipOf'
 end 'RunHonours'
 

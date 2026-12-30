@@ -151,9 +151,7 @@ function wrapFix(t ast.Tree, kind diag.FixKind, e ast.NodeID, before String, aft
 end 'wrapFix'
 
 function wrapEdits(t ast.Tree, e ast.NodeID, before String, after String) returns diag.FixEdits
-	let found = ast.exprExtent(t, e: e)
-	if not found.isSome() then return diag.FixEdits.create(0)
-	let extent = found.unwrap()
+	let extent = try ast.exprExtent(t, e: e) otherwise return diag.FixEdits.create(0)
 	var open = before.clone()
 	var close = after.clone()
 	if ast.isOperand(t, e: e) 'grouped'
@@ -173,7 +171,7 @@ end 'panicClause'
 // isCompound is whether the expression e, as it is written, needs parentheses where a cast is written after it: a node that
 // stands for a written await or cancel (Tree.writtenOver) is taken for one, whatever it was made.
 function isCompound(t ast.Tree, e ast.NodeID) returns bool
-	if t.writtenOverOf(e).isSome() then return true
+	if t.hasWrittenOver(e) then return true
 	let k = t.kindOf(e)
 	return k == ast.NodeKind.binaryExpr or k == ast.NodeKind.unaryExpr or k == ast.NodeKind.condExpr or k == ast.NodeKind.rangeExpr or k == ast.NodeKind.tryExpr or k == ast.NodeKind.castExpr or k == ast.NodeKind.asyncExpr or k == ast.NodeKind.awaitExpr or k == ast.NodeKind.spawnExpr
 end 'isCompound'
@@ -213,9 +211,7 @@ end 'caughtWith'
 // noFunc for a value, which takes no binding before it.
 function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, kind diag.FixKind, e ast.NodeID, before String, after String, castsAfter bool, throwing ast.NodeList) returns diag.Fix
 	let t = ms.tree()
-	let found = ast.exprExtent(t, e: e)
-	if not found.isSome() then return diag.Fix.none()
-	let extent = found.unwrap()
+	let extent = try ast.exprExtent(t, e: e) otherwise return diag.Fix.none()
 	if coversThrowingCall(t, extent: extent, throwing: throwing) then return diag.Fix.none()
 	let passing = passingTriesIn(t, extent: extent)
 	let compound = castsAfter and isCompound(t, e: e)
@@ -235,8 +231,8 @@ function coverFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, kind diag.Fi
 	var taken = ast.StringList.create(0)
 	var wholeHoisted = false
 	for node in passing 'each'
-		let tried = ast.innerExtent(t, e: node).unwrap()
-		let span = ast.exprExtent(t, e: node).unwrap()
+		let tried = try ast.innerExtent(t, e: node) otherwise panic("fix: a try with an extent has no inner one")
+		let span = extentOfTry(t, node: node)
 		wholeHoisted = span.begin == extent.begin and span.until == extent.until
 		if hoistWords(t, from: start, until: span.begin as Count, before: true) != HoistWord.neutral or hoistWords(t, from: span.until as Count, until: lineEnd, before: false) == HoistWord.misplaced 'unbound'
 			return diag.Fix.none()
@@ -264,9 +260,7 @@ end 'coverFix'
 function coversThrowingCall(t ast.Tree, extent ast.Extent, throwing ast.NodeList) returns bool
 	let tries = triesIn(t, extent: extent)
 	for call in throwing 'calls'
-		let found = ast.exprExtent(t, e: call)
-		if not found.isSome() then continue 'calls'
-		let span = found.unwrap()
+		let span = try ast.exprExtent(t, e: call) otherwise continue 'calls'
 		if spanHolds(extent, inner: span) and not insideAnother(t, node: call, span: span, among: tries) then return true
 	end 'calls'
 	return false
@@ -309,8 +303,9 @@ function triesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
 	for i in 1 upto t.records.count() 'nodes'
 		let node = ast.nodeOf(i)
 		if t.kindOf(node) != ast.NodeKind.tryExpr then continue 'nodes'
-		let found = ast.exprExtent(t, e: node)
-		if found.isSome() and spanHolds(extent, inner: found.unwrap()) then tries.push(node)
+		if let found = try ast.exprExtent(t, e: node) 'found'
+			if spanHolds(extent, inner: found) then tries.push(node)
+		end 'found'
 	end 'nodes'
 	return tries
 end 'triesIn'
@@ -335,7 +330,7 @@ function passingTriesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
 		var best = 0 as ast.NodeID
 		var bestBegin = 0 as Count
 		for node in passing 'candidates'
-			let span = ast.exprExtent(t, e: node).unwrap()
+			let span = extentOfTry(t, node: node)
 			let begin = span.begin as Count
 			if begin < after or insideAnother(t, node: node, span: span, among: passing) or insideAnother(t, node: node, span: span, among: handled) 'skipped'
 				continue 'candidates'
@@ -347,17 +342,22 @@ function passingTriesIn(t ast.Tree, extent ast.Extent) returns ast.NodeList
 		end 'candidates'
 		if best != 0 'found'
 			ordered.push(best)
-			after = ast.exprExtent(t, e: best).unwrap().until as Count
+			after = extentOfTry(t, node: best).until as Count
 			more = true
 		end 'found'
 	end 'pick'
 	return ordered
 end 'passingTriesIn'
 
+// extentOfTry is the extent of node, a try that was collected by its extent.
+function extentOfTry(t ast.Tree, node ast.NodeID) returns ast.Extent
+	return try ast.exprExtent(t, e: node) otherwise panic("fix: a try collected by its extent has none")
+end 'extentOfTry'
+
 // insideAnother is whether span, the extent of node, lies inside the extent of another node of among.
 function insideAnother(t ast.Tree, node ast.NodeID, span ast.Extent, among ast.NodeList) returns bool
 	for other in among 'others'
-		if other != node and spanHolds(ast.exprExtent(t, e: other).unwrap(), inner: span) then return true
+		if other != node and spanHolds(extentOfTry(t, node: other), inner: span) then return true
 	end 'others'
 	return false
 end 'insideAnother'
@@ -417,9 +417,7 @@ function countedTries(ms ast.ModuleState, p ast.Project, fn ast.FuncID) returns 
 	for i in (body.node as Count) upto (body.closer as Count) 'nodes'
 		let node = ast.nodeOf(i)
 		if t.kindOf(node) != ast.NodeKind.tryExpr or ast.tryFailure(t, e: node).handles() then continue 'nodes'
-		let found = ast.exprExtent(t, e: node)
-		if not found.isSome() then continue 'nodes'
-		let extent = found.unwrap()
+		let extent = try ast.exprExtent(t, e: node) otherwise continue 'nodes'
 		if isWholeStatement(t, tried: extent) and not isTriedBinding(t, tried: extent) then continue 'nodes'
 		counted.push(node)
 	end 'nodes'
@@ -458,10 +456,10 @@ end 'isTriedBinding'
 
 // rankOf is the number, from 1, of node among counted.
 function rankOf(t ast.Tree, node ast.NodeID, counted ast.NodeList) returns Count
-	let at = ast.exprExtent(t, e: node).unwrap().begin
+	let at = extentOfTry(t, node: node).begin
 	var rank = 1 as Count
 	for other in counted 'each'
-		if other != node and ast.exprExtent(t, e: other).unwrap().begin < at then rank = table.successor(rank)
+		if other != node and extentOfTry(t, node: other).begin < at then rank = table.successor(rank)
 	end 'each'
 	return rank
 end 'rankOf'
@@ -516,11 +514,10 @@ end 'dropsWithout'
 // analysis cannot prove, or does not follow, names: what needed it is then refused where it is not known. A header that the
 // clause stood below takes back the blank lines that set the clause apart.
 function unrequireFix(t ast.Tree, s ast.NodeID) returns diag.Fix
-	let cond = ast.exprExtent(t, e: ast.whileStmtCond(t, id: s))
-	let invariant = ast.exprExtent(t, e: ast.whileStmtInvariant(t, id: s))
-	if not cond.isSome() or not invariant.isSome() then return diag.Fix.none()
-	let condEnd = cond.unwrap().until
-	let clauseEnd = invariant.unwrap().until
+	let cond = try ast.exprExtent(t, e: ast.whileStmtCond(t, id: s)) otherwise return diag.Fix.none()
+	let invariant = try ast.exprExtent(t, e: ast.whileStmtInvariant(t, id: s)) otherwise return diag.Fix.none()
+	let condEnd = cond.until
+	let clauseEnd = invariant.until
 	var fix = replaceFix(t, kind: diag.FixKind.unrequire, begin: condEnd, until: clauseEnd, text: "")
 	if ast.logicalLineEnd(t, at: clauseEnd as Count) == ast.logicalLineEnd(t, at: condEnd as Count) then return fix
 	let below = ast.logicalLineAfter(t, at: clauseEnd as Count)
@@ -539,20 +536,16 @@ end 'unrequireFix'
 function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
 	let covered = ast.tryExprE(t, id: site)
 	let needsGrouping = t.groupingOf(covered) == 0 and isCompound(t, e: covered)
-	let found = ast.exprExtent(t, e: covered)
-	if not found.isSome() 'unended'
+	let kept = try ast.exprExtent(t, e: covered) otherwise 'unended'
 		if ast.tryFailure(t, e: site).handles() or t.groupingOf(site) != 0 or needsGrouping then return diag.Fix.none()
 		var edits = diag.FixEdits.create(0)
 		edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(ast.exprStart(t, e: site)), until: ast.textOffset(ast.exprStart(t, e: covered)), text: ""))
 		return diag.Fix.make(diag.FixKind.untry, edits: edits)
 	end 'unended'
-	let kept = found.unwrap()
 	var finish = kept.until as Count
 	let failure = ast.tryFailure(t, e: site)
 	if failure.handles() 'handled'
-		let handled = tryEnd(t, failure: failure, afterOtherwise: ast.wordEnd(t.text, at: ast.skipSpace(t, at: finish)))
-		if not handled.isSome() then return diag.Fix.none()
-		finish = handled.unwrap()
+		finish = try tryEnd(t, failure: failure, afterOtherwise: ast.wordEnd(t.text, at: ast.skipSpace(t, at: finish))) otherwise return diag.Fix.none()
 	end 'handled'
 	let begin = ast.textOffset(ast.exprStart(t, e: site))
 	let until = ast.textOffset(ast.groupedEnd(t, e: site, inner: finish))
@@ -577,11 +570,7 @@ function untryBlockFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site as
 	let t = ms.tree()
 	let closer = ast.tryStmtCloser(t, id: site)
 	var finish = ast.blockStop(t, closer: closer, endLabel: ast.tryStmtEnd(t, id: site))
-	if ast.tryStmtHasOtherwise(t, id: site) 'handled'
-		let handlerFinish = handlerEnd(t, site: site)
-		if not handlerFinish.isSome() then return diag.Fix.none()
-		finish = handlerFinish.unwrap()
-	end 'handled'
+	if ast.tryStmtHasOtherwise(t, id: site) then finish = try handlerEnd(t, site: site) otherwise return diag.Fix.none()
 	let opened = ast.labelEnd(t.text, at: t.labelStart(ast.tryStmtLabelRef(t, id: site)) as Count)
 	let headerBegin = t.lineTable.startOf(t.startOf(site) as Count)
 	let tailAt = t.startOf(closer) as Count
@@ -636,10 +625,10 @@ end 'scopeNameSpelled'
 
 // handlerEnd is past the handler of the try block site, which has an 'otherwise': the 'end' of the block it is, or the one
 // statement it is, which ends as the handler of a try expression of the same form does.
-function handlerEnd(t ast.Tree, site ast.NodeID) returns Option with Count
-	if ast.tryStmtHandlerLabelRef(t, id: site) != 0 then return Option.some(ast.blockStop(t, closer: ast.tryStmtHandlerCloser(t, id: site), endLabel: ast.tryStmtHandlerEnd(t, id: site)))
+function handlerEnd(t ast.Tree, site ast.NodeID) returns Count throws ast.Miss
+	if ast.tryStmtHandlerLabelRef(t, id: site) != 0 then return ast.blockStop(t, closer: ast.tryStmtHandlerCloser(t, id: site), endLabel: ast.tryStmtHandlerEnd(t, id: site))
 	let stmt = t.listAt(ast.tryStmtHandlerRef(t, id: site), index: 0) as ast.NodeID
-	return tryEnd(t, failure: lineHandlerFailure(t, stmt: stmt), afterOtherwise: t.startOf(stmt) as Count)
+	return try tryEnd(t, failure: lineHandlerFailure(t, stmt: stmt), afterOtherwise: t.startOf(stmt) as Count)
 end 'handlerEnd'
 
 // lineHandlerFailure is the failure that the one statement stmt of a try block's handler writes, which the grammar limits to
@@ -654,17 +643,17 @@ end 'lineHandlerFailure'
 // tryEnd is where a try ends whose failure is failure and whose handler is written from afterOtherwise, past its 'otherwise'
 // and the name it binds: after its fallback, the value of its return or throw, the statement or the block its handler is, or
 // the word ignore.
-function tryEnd(t ast.Tree, failure ast.TryFailure, afterOtherwise Count) returns Option with Count
+function tryEnd(t ast.Tree, failure ast.TryFailure, afterOtherwise Count) returns Count throws ast.Miss
 	return match failure 'failure'
-		ignores gives Option.some(ast.wordEnd(t.text, at: ast.skipSpace(t, at: afterOtherwise)))
-		handler(block) gives Option.some(ast.blockStop(t, closer: ast.handlerBlockCloser(t, id: block), endLabel: ast.handlerBlockEnd(t, id: block)))
+		ignores gives ast.wordEnd(t.text, at: ast.skipSpace(t, at: afterOtherwise))
+		handler(block) gives ast.blockStop(t, closer: ast.handlerBlockCloser(t, id: block), endLabel: ast.handlerBlockEnd(t, id: block))
 		passes or
 		returns or
 		throws or
 		breaks or
 		continues or
 		value or
-		panics gives ast.failureEnd(t, failure: failure)
+		panics gives try ast.failureEnd(t, failure: failure) otherwise throw ast.Miss.notFound
 	end 'failure'
 end 'tryEnd'
 
@@ -679,9 +668,8 @@ end 'returnFix'
 function castFix(t ast.Tree, e ast.NodeID, target String, keepsValue bool) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
 	if t.kindOf(e) == ast.NodeKind.castExpr 'recast'
-		let found = ast.innerEnd(t, e: e)
-		if not found.isSome() then return diag.Fix.none()
-		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(ast.castExprTarget(t, id: e)), until: ast.textOffset(found.unwrap()), text: target.clone()))
+		let found = try ast.innerEnd(t, e: e) otherwise return diag.Fix.none()
+		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(ast.castExprTarget(t, id: e)), until: ast.textOffset(found), text: target.clone()))
 	end 'recast' else if isCompound(t, e: e) 'compound'
 		edits = wrapEdits(t, e: e, before: "(", after: ") as {target}")
 	end 'compound' else 'plain'
@@ -741,11 +729,9 @@ end 'methodEdits'
 
 // groupedEdits writes text, a call of a method, after the expression e in parentheses, which it adds where e stands in none.
 function groupedEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdits
-	if t.parenthesesOf(e).isSome() then return appendEdits(t, e: e, text: text)
+	if t.groupingOf(e) > 0 then return appendEdits(t, e: e, text: text)
 	var edits = diag.FixEdits.create(0)
-	let found = ast.exprExtent(t, e: e)
-	if found.isSome() 'known'
-		let extent = found.unwrap()
+	if let extent = try ast.exprExtent(t, e: e) 'known'
 		edits.push(diag.FixEdit.insert(t.module, at: extent.begin, text: "("))
 		edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: "){text}"))
 	end 'known'
@@ -753,30 +739,29 @@ function groupedEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdi
 end 'groupedEdits'
 
 // editedText is the expression e as the program writes it with edits made, which stand in order inside it, on one line for
-// a message to quote, or nothing where no text holds e or there is no edit. A try that handles its failure with a block is
+// a message to quote. It throws where no text holds e or there is no edit. A try that handles its failure with a block is
 // quoted without its handler: what it covers is where the edits stand.
-function editedText(t ast.Tree, e ast.NodeID, edits diag.FixEdits) returns Option with String
-	if edits.count() == 0 then return Option.none
-	let found = ast.exprExtent(t, e: e)
-	if not found.isSome() 'unknown'
-		if t.kindOf(e) == ast.NodeKind.tryExpr then return editedText(t, e: ast.tryExprE(t, id: e), edits: edits)
-		return Option.none
+function editedText(t ast.Tree, e ast.NodeID, edits diag.FixEdits) returns String throws ast.Miss
+	if edits.count() == 0 then throw ast.Miss.notFound
+	let extent = try ast.exprExtent(t, e: e) otherwise 'unknown'
+		if t.kindOf(e) == ast.NodeKind.tryExpr then return try editedText(t, e: ast.tryExprE(t, id: e), edits: edits)
+		throw ast.Miss.notFound
 	end 'unknown'
-	let extent = found.unwrap()
 	var out = ""
 	var at = extent.begin as Count
 	for edit in edits 'edits'
 		out = "{out}{ast.oneLineText(t, begin: at, until: edit.begin as Count)}{edit.text}"
 		at = edit.until as Count
 	end 'edits'
-	return Option.some("{out}{ast.oneLineText(t, begin: at, until: extent.until as Count)}")
+	return "{out}{ast.oneLineText(t, begin: at, until: extent.until as Count)}"
 end 'editedText'
 
 // appendEdits writes text after the expression e.
 function appendEdits(t ast.Tree, e ast.NodeID, text String) returns diag.FixEdits
 	var edits = diag.FixEdits.create(0)
-	let found = ast.exprEnd(t, e: e)
-	if found.isSome() then edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(found.unwrap()), text: text.clone()))
+	if let found = try ast.exprEnd(t, e: e) 'found'
+		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(found), text: text.clone()))
+	end 'found'
 	return edits
 end 'appendEdits'
 
@@ -830,14 +815,13 @@ end 'conventionEdits'
 // matchConsumesFix makes a match consume its subject, so that each arm owns the payloads it binds, and first takes the
 // parameter param with consumes, when there is one, for the match to have it to give.
 function matchConsumesFix(t ast.Tree, subject ast.NodeID, param ast.NodeID) returns diag.Fix
-	let found = ast.exprExtent(t, e: subject)
-	if not found.isSome() then return diag.Fix.none()
+	let found = try ast.exprExtent(t, e: subject) otherwise return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
 	if param != 0 'param'
 		if t.kindOf(param) != ast.NodeKind.param then return diag.Fix.none()
 		edits.push(diag.FixEdit.insert(t.module, at: t.startOf(param), text: "{consumesKeyword} "))
 	end 'param'
-	edits.push(diag.FixEdit.insert(t.module, at: found.unwrap().begin, text: "{consumesKeyword} "))
+	edits.push(diag.FixEdit.insert(t.module, at: found.begin, text: "{consumesKeyword} "))
 	return diag.Fix.make(diag.FixKind.matchConsumes, edits: edits)
 end 'matchConsumesFix'
 
@@ -894,9 +878,8 @@ end 'bindFix'
 // ownerCloneFix writes `o.handle` for `o.clone()` of the owner of a service, which is never copied: a handle sends to the
 // service as the owner does.
 function ownerCloneFix(t ast.Tree, call ast.NodeID) returns diag.Fix
-	let whole = ast.exprExtent(t, e: call)
-	if not whole.isSome() then return diag.Fix.none()
-	let until = whole.unwrap().until as Count
+	let whole = try ast.exprExtent(t, e: call) otherwise return diag.Fix.none()
+	let until = whole.until as Count
 	let written = ".{ast.cloneMethod}()"
 	if until < written.byteLength() then return diag.Fix.none()
 	return replaceWrittenFix(t, kind: diag.FixKind.ownerHandle, begin: until - written.byteLength(), written: written, text: ".{ast.serviceHandleMember}")
@@ -923,9 +906,7 @@ end 'bindsMade'
 // the local's name followed by use where e was.
 function bindAs(ms ast.ModuleState, p ast.Project, fn ast.FuncID, e ast.NodeID, base String, factory bool, skip Count, keyword String, use String) returns diag.Fix
 	let t = ms.tree()
-	let found = ast.exprExtent(t, e: e)
-	if not found.isSome() then return diag.Fix.none()
-	let extent = found.unwrap()
+	let extent = try ast.exprExtent(t, e: e) otherwise return diag.Fix.none()
 	let begin = extent.begin as Count
 	let line = LineHead.of(t, at: begin)
 	let start = line.start
@@ -1098,10 +1079,7 @@ function letFieldFix(p ast.Project, ms ast.ModuleState, owner ast.TypeID, field 
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner))
 	if not entry.hasDecl or entry.decl.module != ms.module then return diag.Fix.none()
 	var at as Count
-	match consumes entry.findField(field) 'field'
-		some(i) then at = i
-		none then return diag.Fix.none()
-	end 'field'
+	at = try entry.findField(field) otherwise return diag.Fix.none()
 	let t = ms.tree()
 	match p.moduleAt(ast.modIndex(ms.module)).declAt(entry.decl.ordinal as Count) 'declared'
 		typeDecl(td) then return letFieldDeclFix(t, fields: td.fields, at: at)
@@ -1178,11 +1156,8 @@ function stringAppendFix(t ast.Tree, call ast.NodeID) returns diag.Fix
 	let argsRef = ast.callExprArgsRef(t, id: call)
 	if t.kindOf(callee) != ast.NodeKind.memberExpr or t.listLen(argsRef) != 1 then return diag.Fix.none()
 	let arg = ast.argValue(t, id: t.listAt(argsRef, index: 0 as Count) as ast.NodeID)
-	let value = ast.exprExtent(t, e: arg)
-	let whole = ast.exprExtent(t, e: call)
-	if not value.isSome() or not whole.isSome() then return diag.Fix.none()
-	let valueExtent = value.unwrap()
-	let extent = whole.unwrap()
+	let valueExtent = try ast.exprExtent(t, e: arg) otherwise return diag.Fix.none()
+	let extent = try ast.exprExtent(t, e: call) otherwise return diag.Fix.none()
 	if not aloneOnItsLine(t, begin: extent.begin as Count, until: extent.until as Count) and not afterThen(t, begin: extent.begin as Count, until: extent.until as Count) 'notStatement'
 		return diag.Fix.none()
 	end 'notStatement'
@@ -1200,14 +1175,13 @@ end 'stringAppendFix'
 // appendStringFix is the repair for `bytes.append(text.toByteArray())`, call, whose argument copied is: `bytes.appendString(text)`.
 // It is none where the call of toByteArray() holds more than its own words, as a comment.
 function appendStringFix(t ast.Tree, call ast.NodeID, copied ast.NodeID) returns diag.Fix
-	let appended = ast.memberCallee(t, call: call)
-	let made = ast.memberCallee(t, call: copied)
-	if not appended.isSome() or not made.isSome() then return diag.Fix.none()
+	let appended = try ast.memberCallee(t, call: call) otherwise return diag.Fix.none()
+	let made = try ast.memberCallee(t, call: copied) otherwise return diag.Fix.none()
 	let maker = ".{toByteArrayMethod}()"
-	let dot = try (t.memberNameStart(made.unwrap()) as Count) - 1 otherwise panic("fixes: a member with nothing before it")
+	let dot = try (t.memberNameStart(made) as Count) - 1 otherwise panic("fixes: a member with nothing before it")
 	let until = dot + maker.byteLength()
 	if until > t.text.byteLength() or t.text.sliceBytes(dot, endPos: until) != maker then return diag.Fix.none()
-	let begin = t.memberNameStart(appended.unwrap())
+	let begin = t.memberNameStart(appended)
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: begin, until: ast.textOffset(ast.wordEnd(t.text, at: begin as Count)), text: appendStringMethod.clone()))
 	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(dot), until: ast.textOffset(until), text: ""))
@@ -1222,12 +1196,10 @@ let toByteArrayMethod = "toByteArray"
 // "{x}" is the one way to make the text of a value. A call that is itself the whole of an interpolated part with no format,
 // "{x.toString()}", becomes the part "{x}".
 function toStringFix(t ast.Tree, call ast.NodeID) returns diag.Fix
-	if not ast.memberCallee(t, call: call).isSome() or t.listLen(ast.callExprArgsRef(t, id: call)) != 0 'shape'
+	if not ast.hasMemberCallee(t, call: call) or t.listLen(ast.callExprArgsRef(t, id: call)) != 0 'shape'
 		return diag.Fix.none()
 	end 'shape'
-	let whole = ast.exprExtent(t, e: call)
-	if not whole.isSome() then return diag.Fix.none()
-	let extent = whole.unwrap()
+	let extent = try ast.exprExtent(t, e: call) otherwise return diag.Fix.none()
 	// The receiver is the call's text before the dot of `.toString()`: a bare name's extent runs on through the dotted words
 	// after it, so the receiver's own extent does not end it.
 	let callText = t.text.sliceBytes(extent.begin as Count, endPos: extent.until as Count)
@@ -1262,9 +1234,7 @@ function endingEdits(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U
 	let indent = line.indent(t)
 	let lineAfter = ast.logicalLineAfter(t, at: start)
 	var edits = diag.FixEdits.create(0)
-	let lineIf = thenOfLineIf(t, indentEnd: indentEnd, start: start)
-	if lineIf.isSome() 'lineIf'
-		let thenAt = lineIf.unwrap()
+	if let thenAt = try thenOfLineIf(t, indentEnd: indentEnd, start: start) 'lineIf'
 		let read = mentionsWord(t.text, from: start, until: lineAfter, word: name)
 		return lineIfExitEdits(t, at: at, thenAt: thenAt, indent: indent, call: call, label: unusedLabel(t, base: label, at: start), value: value if read else 0 as ast.NodeID, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0) if read else "")
 	end 'lineIf'
@@ -1281,10 +1251,10 @@ end 'endingEdits'
 
 // thenOfLineIf is where the `then` of a single-line if starts, on the line whose words start at indentEnd, when the statement
 // of that if starts at start.
-function thenOfLineIf(t ast.Tree, indentEnd Count, start Count) returns Option with Count
+function thenOfLineIf(t ast.Tree, indentEnd Count, start Count) returns Count throws ast.Miss
 	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
-	if not before.startsWith("{ifKeyword} ") or not before.endsWith(" {thenKeyword}") then return Option.none
-	return Option.some(try indentEnd + before.byteLength() - thenKeyword.byteLength() otherwise panic("fixes: a then before its line"))
+	if not before.startsWith("{ifKeyword} ") or not before.endsWith(" {thenKeyword}") then throw ast.Miss.notFound
+	return try indentEnd + before.byteLength() - thenKeyword.byteLength() otherwise panic("fixes: a then before its line")
 end 'thenOfLineIf'
 
 // lineIfExitEdits ends a value before the exit at at that is the statement of a single-line if, whose `then` starts at thenAt:
@@ -1300,9 +1270,7 @@ function lineIfExitEdits(t ast.Tree, at diag.U32, thenAt Count, indent String, c
 		return edits
 	end 'plain'
 	if not t.text.sliceBytes(at as Count, endPos: ast.logicalLineAfter(t, at: at as Count)).startsWith("{returnKeyword} ") then return diag.FixEdits.create(0)
-	let found = valueEndingLine(t, value: value, at: at)
-	if not found.isSome() then return diag.FixEdits.create(0)
-	let extent = found.unwrap()
+	let extent = try valueEndingLine(t, value: value, at: at) otherwise return diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(thenAt), until: extent.begin, text: "'{label}'\n{indent}\t{letKeyword} {result} = "))
 	edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: "\n{indent}\t{call}\n{indent}\t{returnKeyword} {result}\n{indent}end '{label}'"))
 	return edits
@@ -1352,21 +1320,17 @@ function handlerExitEdits(t ast.Tree, at diag.U32, indentEnd Count, indent Strin
 end 'handlerExitEdits'
 
 // valueEndingLine is the extent of the value of the return at at, when it is there and nothing but blanks follows it on the line.
-function valueEndingLine(t ast.Tree, value ast.NodeID, at diag.U32) returns Option with ast.Extent
-	if value == 0 then return Option.none
-	let found = ast.exprExtent(t, e: value)
-	if not found.isSome() then return Option.none
-	let extent = found.unwrap()
-	if isBlank(t.text.sliceBytes(extent.until as Count, endPos: ast.logicalLineAfter(t, at: at as Count))) then return Option.some(extent)
-	return Option.none
+function valueEndingLine(t ast.Tree, value ast.NodeID, at diag.U32) returns ast.Extent throws ast.Miss
+	if value == 0 then throw ast.Miss.notFound
+	let extent = try ast.exprExtent(t, e: value) otherwise throw ast.Miss.notFound
+	if isBlank(t.text.sliceBytes(extent.until as Count, endPos: ast.logicalLineAfter(t, at: at as Count))) then return extent
+	throw ast.Miss.notFound
 end 'valueEndingLine'
 
 // returnedAfterEdits ends a value that the value of the return at at reads: the value is bound to the local result, which the
 // call that ends the value follows and a return then gives, where the line of the return holds nothing but that return.
 function returnedAfterEdits(t ast.Tree, at diag.U32, value ast.NodeID, indent String, call String, result String) returns diag.FixEdits
-	let found = valueEndingLine(t, value: value, at: at)
-	if not found.isSome() then return diag.FixEdits.create(0)
-	let extent = found.unwrap()
+	let extent = try valueEndingLine(t, value: value, at: at) otherwise return diag.FixEdits.create(0)
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.make(t.module, begin: at, until: extent.begin, text: "let {result} = "))
 	edits.push(diag.FixEdit.insert(t.module, at: extent.until, text: "\n{indent}{call}\n{indent}return {result}"))
@@ -1393,11 +1357,10 @@ end 'mentionsWord'
 // statement of its block, which may not be empty, or that shares its line otherwise, has none.
 function discardFix(t ast.Tree, s ast.NodeID, inArm bool, sole bool) returns diag.Fix
 	let value = ast.discardStmtValue(t, id: s)
-	let found = ast.exprExtent(t, e: value)
-	if not found.isSome() then return diag.Fix.none()
+	let found = try ast.exprExtent(t, e: value) otherwise return diag.Fix.none()
 	if inArm 'arm'
 		var edits = diag.FixEdits.create(0)
-		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(s), until: found.unwrap().until, text: "break"))
+		edits.push(diag.FixEdit.make(t.module, begin: t.startOf(s), until: found.until, text: "break"))
 		return diag.Fix.make(diag.FixKind.discard, edits: edits)
 	end 'arm'
 	let lines = StatementLines.of(t, statement: s, value: value)
@@ -1488,9 +1451,12 @@ type StatementLines
 
 	static function of(t ast.Tree, statement ast.NodeID, value ast.NodeID) returns StatementLines
 		let begin = t.startOf(statement) as Count
-		let found = ast.exprExtent(t, e: value)
-		let until = found.clone().unwrap().until as Count if found.isSome() else begin
-		let alone = found.isSome() and aloneOnItsLine(t, begin: begin, until: until)
+		var until = begin
+		var alone = false
+		if let found = try ast.exprExtent(t, e: value) 'found'
+			until = found.until as Count
+			alone = aloneOnItsLine(t, begin: begin, until: until)
+		end 'found'
 		return StatementLines{begin: ast.textOffset(begin), linesBegin: ast.textOffset(ast.logicalLineBegin(t, at: begin)), linesUntil: ast.textOffset(ast.logicalLineAfter(t, at: until)), alone: alone}
 	end 'of'
 end 'StatementLines'
@@ -1582,10 +1548,8 @@ function serviceHeaderFix(p ast.Project, ref ast.DeclRef) returns diag.Fix
 	for modulePlace in 0 upto p.moduleCount() 'modules'
 		let declaring = p.moduleAt(modulePlace)
 		if declaring.id == ref.module 'declares'
-			match consumes declaring.declAt(ref.ordinal as Count).record() 'declared'
-				some(td) then return serviceHeaderEdit(declaring.tree, nameAt: declaring.tree.reportStartOf(td.id) as Count, clause: ast.stopPolicyClause(p.resolutionAt(modulePlace).policySpelling(td.id, policy: ast.drainStopPolicy)))
-				none then return diag.Fix.none()
-			end 'declared'
+			let td = try declaring.declAt(ref.ordinal as Count).record() otherwise return diag.Fix.none()
+			return serviceHeaderEdit(declaring.tree, nameAt: declaring.tree.reportStartOf(td.id) as Count, clause: ast.stopPolicyClause(p.resolutionAt(modulePlace).policySpelling(td.id, policy: ast.drainStopPolicy)))
 		end 'declares'
 	end 'modules'
 	return diag.Fix.none()

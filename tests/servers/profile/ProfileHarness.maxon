@@ -183,12 +183,17 @@ function profileArguments(executable FilePath, options StringArray, programArgum
 	return arguments
 end 'profileArguments'
 
+union ProfileImage
+	built
+	given(path FilePath)
+end 'ProfileImage'
+
 // runProfile is `profile run <options> <exe> <program arguments>` on the executable given, or else the program built in staged:
 // the options come first, since every word after the executable is the program's.
-function runProfile(staged FilePath, options StringArray, programArguments StringArray, environment Environment = Environment.inherit, executable Option with FilePath = Option.none) returns MxCollectedOutput
+function runProfile(staged FilePath, options StringArray, programArguments StringArray, environment Environment = Environment.inherit, executable ProfileImage = ProfileImage.built) returns MxCollectedOutput
 	let profiled = match executable 'executable'
-		some(given) gives given.clone()
-		none gives harness.builtExecutable(staged)
+		given(path) gives path.clone()
+		built gives harness.builtExecutable(staged)
 	end 'executable'
 	return harness.spawnCompiler(profileArguments(profiled, options: options, programArguments: programArguments), staged: staged, what: "`{ProfileRunLabel}`", environment: environment, deadline: ProfileRunDeadlineMs)
 end 'runProfile'
@@ -205,7 +210,7 @@ end 'goalOptions'
 
 // runProfiler is runProfile told to summarize nothing: which rows are worth asserting about is the case's decision, taken against
 // the samples the run collected.
-function runProfiler(staged FilePath, options StringArray, programArguments StringArray = StringArray.create(0), environment Environment = Environment.inherit, executable Option with FilePath = Option.none) returns MxCollectedOutput
+function runProfiler(staged FilePath, options StringArray, programArguments StringArray = StringArray.create(0), environment Environment = Environment.inherit, executable ProfileImage = ProfileImage.built) returns MxCollectedOutput
 	var floored = ["{MinPercentFlagPrefix}{NoFloorShare}"]
 	for option in options 'eachOption'
 		floored.push(option.clone())
@@ -221,7 +226,7 @@ end 'expectCompleted'
 
 // expectRefused holds the run to the exit code of a refusal, which prints no report.
 function expectRefused(run MxCollectedOutput, subject String) throws TestFailure
-	try Expect.isTrue(run.status.exitCode().holds(RefusedExitCode), message: "`{ProfileRunLabel}` did not refuse {subject}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
+	try Expect.isTrue(run.status.exitedWith(RefusedExitCode), message: "`{ProfileRunLabel}` did not refuse {subject}. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
 end 'expectRefused'
 
 // completedRun is runProfiler held to a measurement that completed.

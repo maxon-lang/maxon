@@ -9,51 +9,136 @@ let failedEndMs = 1000 as DurationMs
 
 export typealias ProfileRateHz = int(1 to 1000)
 
+// CaptureGoal is the samples that a request states a run is to take before the profile ends it, where it states them.
+export union CaptureGoal
+	unstated
+	stated(samples ProfileCaptureGoal)
+
+	function isStated() returns bool
+		return match self 'goal'
+			unstated gives false
+			stated gives true
+		end 'goal'
+	end 'isStated'
+
+	function samples() returns ProfileCaptureGoal throws Miss
+		return match self 'goal'
+			unstated throws Miss.notFound
+			stated(samples) gives samples
+		end 'goal'
+	end 'samples'
+end 'CaptureGoal'
+
+// RunExit is the program's end as a run saw it, notSeen where the timeout came first.
+union RunExit
+	notSeen
+	seen(how ProgramExit)
+
+	function isSeen() returns bool
+		return match self 'exit'
+			notSeen gives false
+			seen gives true
+		end 'exit'
+	end 'isSeen'
+
+	function how() returns ProgramExit throws Miss
+		return match self 'exit'
+			notSeen throws Miss.notFound
+			seen(how) gives how.clone()
+		end 'exit'
+	end 'how'
+end 'RunExit'
+
+// GoalKill is whether the system took the profile's kill of the program, and the goal it was sent at.
+union GoalKill
+	unkilled
+	killedAt(samples ProfileCaptureGoal)
+
+	function isKilled() returns bool
+		return match self 'kill'
+			unkilled gives false
+			killedAt gives true
+		end 'kill'
+	end 'isKilled'
+
+	function samples() returns ProfileCaptureGoal throws Miss
+		return match self 'kill'
+			unkilled throws Miss.notFound
+			killedAt(samples) gives samples
+		end 'kill'
+	end 'samples'
+end 'GoalKill'
+
+// FailedWrite is since when a look has found that a write of the program's profile failed.
+union FailedWrite
+	unseen
+	sinceMs(at InstantMs)
+
+	function at() returns InstantMs throws Miss
+		return match self 'write'
+			unseen throws Miss.notFound
+			sinceMs(at) gives at
+		end 'write'
+	end 'at'
+end 'FailedWrite'
+
+// RunSeen is the run that a report is made after, noRun where the command that prints it ran none.
+export union RunSeen
+	noRun
+	watched(run ProfiledRun)
+
+	export function watchedRun() returns ProfiledRun throws Miss
+		return match self 'seen'
+			noRun throws Miss.notFound
+			watched(run) gives run.clone()
+		end 'seen'
+	end 'watchedRun'
+end 'RunSeen'
+
 // ProfileRequest is a run a front end asks for: the program, how long it may run before the profile ends it, the samples it is to take
-// before the profile ends it, where a goal is stated, the samples a second of CPU time, and the file the program writes its profile to.
+// before the profile ends it, where it states them, the samples a second of CPU time, and the file the program writes its profile to.
 export type ProfileRequest
 	export var program as ProgramLaunch
 	var timeoutMs as DurationMs
-	var captureGoal as Option with ProfileCaptureGoal
+	var captureGoal as CaptureGoal
 	var rateHz as ProfileRateHz
 	export var file as FilePath
 
-	export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, consumes captureGoal Option with ProfileCaptureGoal, rateHz ProfileRateHz, consumes file FilePath) returns ProfileRequest
+	export static function make(consumes program ProgramLaunch, timeoutMs DurationMs, consumes captureGoal CaptureGoal, rateHz ProfileRateHz, consumes file FilePath) returns ProfileRequest
 		return ProfileRequest{program: program, timeoutMs: timeoutMs, captureGoal: captureGoal, rateHz: rateHz, file: file}
 	end 'make'
 
 	// launch is the program with the variable last, whose value a later variable of its name would take.
 	function launch() returns ProgramLaunch
 		var launch = program.clone()
-		let refusal = launch.assign("{ir.cpuProfileVariable}={rateHz}:{file.path}")
-		if refusal.isSome() then panic("profile: the profile's own variable is refused: {refusal.unwrap()}")
+		try launch.assign("{ir.cpuProfileVariable}={rateHz}:{file.path}") otherwise (refusal) 'refused'
+			panic("profile: the profile's own variable is refused: {refusal.message()}")
+		end 'refused'
 		return launch
 	end 'launch'
 end 'ProfileRequest'
 
 // ProfiledRun is a run that is over, as the profile saw it.
 export type ProfiledRun
-	// exit is the program's end, none where the timeout came first.
-	var exit as Option with ProgramExit
-	// endedAt is the goal at which the system took the profile's kill.
-	var endedAt as Option with ProfileCaptureGoal
-	var billedNanos as Option with Count
-	// unended is why the end of the program's tree left part of it running.
-	export var unended as Option with String
+	var exit as RunExit
+	var endedAt as GoalKill
+	var bill as ReapBill
+	// unended is what the end of the program's tree left of it.
+	export var unended as toolchild.EndedTree
 
-	static function make(consumes exit Option with ProgramExit, consumes endedAt Option with ProfileCaptureGoal, consumes billedNanos Option with Count, consumes unended Option with String) returns ProfiledRun
-		return ProfiledRun{exit: exit, endedAt: endedAt, billedNanos: billedNanos, unended: unended}
+	static function make(consumes exit RunExit, consumes endedAt GoalKill, consumes bill ReapBill, consumes unended toolchild.EndedTree) returns ProfiledRun
+		return ProfiledRun{exit: exit, endedAt: endedAt, bill: bill, unended: unended}
 	end 'make'
 
 	// wroteNone is why there is no report of a run that left no file, or as begun says one with no header, which only a program that obeys the
 	// variable makes.
 	export function wroteNone(executable String, begun bool) returns String
 		let how = match exit 'exit'
-			some(known) gives match known 'known'
+			seen(known) gives match known 'known'
 				exited(code) gives "it ended with exit code {code}"
 				lost(_) gives "it ended, its exit code lost,"
 			end 'known'
-			none gives "the profile ended it at its timeout"
+			notSeen gives "the profile ended it at its timeout"
 		end 'exit'
 		let why = ", or that write failed, as on a full disk" if begun else ", or it runs with privileges that its starter has not (set-user-id) and so obeys no {ir.cpuProfileVariable}"
 		return "{executable} wrote no profile: {how} before the first write to the profile's file{why}"
@@ -69,10 +154,11 @@ end 'ProfileOutcome'
 // runProfile runs the request's program, whose sidecar is reader's and lays its profile out as layout says, forwards its output to standard
 // error and leaves it ended.
 export function runProfile(request ProfileRequest, reader mxdbg.MxdbgReader, layout mxdbg.MxcpuLayout) returns ProfileOutcome
-	let foreign = targetRefusal(request.program.executable, builtFor: reader.target())
-	if foreign.isSome() then return ProfileOutcome.refused(refusedProfile(LaunchRefusal.unstarted(foreign.unwrap())))
+	try requireHostTarget(request.program.executable, builtFor: reader.target()) otherwise (foreign) 'refused'
+		return ProfileOutcome.refused(refusedProfile(LaunchRefusal.unstarted(foreign.message())))
+	end 'refused'
 	var child as ProgramChild
-	match consumes ProgramChild.startProgram(request.launch(), output: ProgramOutput.events, ring: Option.none, traced: false) 'start'
+	match consumes ProgramChild.startProgram(request.launch(), output: ProgramOutput.events, ring: SessionRing.unrequested, traced: false) 'start'
 		started(c) then child = c
 		refused(why) then return ProfileOutcome.refused(refusedProfile(why))
 	end 'start'
@@ -82,7 +168,7 @@ end 'runProfile'
 
 function refusedProfile(why LaunchRefusal) returns ExitCode
 	printError("{commandline.profileCommandName}: {why.words()}\n")
-	return toolchild.endedCode(why.unended, code: profileIncomplete)
+	return toolchild.endedCode(why.unended.clone(), code: profileIncomplete)
 end 'refusedProfile'
 
 // awaitedRun waits for the program's end, for the loss of its exit code or for the timeout, which counts from here, and kills the program once
@@ -90,45 +176,50 @@ end 'refusedProfile'
 // the file failed: that one may run on for good, and never comes to its goal.
 function awaitedRun(request ProfileRequest, mutates child ProgramChild, mutates growth mxdbg.MxcpuGrowth) returns ProfiledRun
 	let launched = Clock.nowMs()
-	var exit = Option.none as Option with ProgramExit
-	var endedAt = Option.none as Option with ProfileCaptureGoal
-	var failedAt = Option.none as Option with InstantMs
+	var exit = RunExit.notSeen
+	var endedAt = GoalKill.unkilled
+	var failedAt = FailedWrite.unseen
 	var unasked = ClientLine.unasked()
-	while not exit.isSome() 'running'
+	while not exit.isSeen() 'running'
 		forwardOutput(child.takeOutput())
 		var leftMs = Clock.remainingMs(launched, deadlineMs: request.timeoutMs) as Count
 		if leftMs == 0 'past'
-			exit = child.exitPolled()
+			if let polled = try child.exitPolled() 'polled'
+				exit = RunExit.seen(polled)
+			end 'polled'
 			break 'running'
 		end 'past'
-		if request.captureGoal.isSome() and not endedAt.isSome() then leftMs = min(leftMs, goalLookMs)
+		let watchingGoal = request.captureGoal.isStated() and not endedAt.isKilled()
+		if watchingGoal then leftMs = min(leftMs, goalLookMs)
 		child.parkExit()
 		let came = child.next(unasked, ask: HostWait.within(leftMs), started: Clock.nowMs(), capped: false)
 		if came.contains(WakeSource.exit) 'ended'
-			exit = Option.some(child.exitTaken())
+			exit = RunExit.seen(child.exitTaken())
 		end 'ended' else if came.contains(WakeSource.lost) 'lost'
-			exit = Option.some(child.lossTaken())
-		end 'lost' else if came.contains(WakeSource.deadline) and request.captureGoal.isSome() and not endedAt.isSome() 'look'
+			exit = RunExit.seen(child.lossTaken())
+		end 'lost' else if came.contains(WakeSource.deadline) and watchingGoal 'look'
 			// No report comes of a file that is damaged, so its program has no more to do.
 			if not grown(growth, file: request.file) then break 'running'
-			if growth.ended.isSome() 'over'
-				if growth.ended.clone().unwrap() == mxdbg.MxcpuStatus.completed then continue 'running'
-				if not failedAt.isSome() then failedAt = Option.some(Clock.nowMs())
-				if Clock.remainingMs(failedAt.clone().unwrap(), deadlineMs: failedEndMs) == 0 then break 'running'
+			if not growth.ended.isCutOff() 'over'
+				if growth.ended.endedWith(mxdbg.MxcpuStatus.completed) then continue 'running'
+				let since = try failedAt.at() otherwise Clock.nowMs()
+				failedAt = FailedWrite.sinceMs(since)
+				if Clock.remainingMs(since, deadlineMs: failedEndMs) == 0 then break 'running'
 				continue 'running'
 			end 'over'
 			// A kill the system refuses leaves the program to a later look.
-			if growth.samples >= (request.captureGoal.clone().unwrap() as Count) and child.signalled(Signal.kill) then endedAt = request.captureGoal.clone()
+			let goal = try request.captureGoal.samples() otherwise panic("profile: a look at the file of a run that states no goal")
+			if growth.samples >= (goal as Count) and child.signalled(Signal.kill) then endedAt = GoalKill.killedAt(goal)
 		end 'look'
 	end 'running'
 	return closedRun(child, exit: exit, endedAt: endedAt)
 end 'awaitedRun'
 
 // closedRun ends what is left of the program, whose exit was lost or did not come, and is its run.
-function closedRun(mutates child ProgramChild, consumes exit Option with ProgramExit, consumes endedAt Option with ProfileCaptureGoal) returns ProfiledRun
+function closedRun(mutates child ProgramChild, consumes exit RunExit, consumes endedAt GoalKill) returns ProfiledRun
 	if not child.ended then child.finish()
 	forwardOutput(child.takeOutput())
-	return ProfiledRun.make(exit, endedAt: endedAt, billedNanos: child.billed.clone(), unended: child.unended.clone())
+	return ProfiledRun.make(exit, endedAt: endedAt, bill: child.bill.clone(), unended: child.unended.clone())
 end 'closedRun'
 
 // grown counts what the file has gained since the last look, and is false of a file that no program of the layout writes. A file that is
@@ -147,25 +238,30 @@ function forwardOutput(lines StringArray)
 	printError("{lines.joined(separator: "\n")}\n")
 end 'forwardOutput'
 
-// endingOf joins the two halves of how a run ended: the end that the program wrote to its file, none where the file was cut off, and what the run
-// saw, none for a file that this command only reads. The file has no exit code, and a run cannot tell a whole file from a cut one.
-function endingOf(file Option with mxdbg.MxcpuEnd, run Option with ProfiledRun) returns ProfileEnding
-	var code = Option.none as Option with Count
-	if run.isSome() 'watched'
-		let seen = run.clone().unwrap()
-		if seen.endedAt.isSome() and not file.isSome() then return ProfileEnding.atCaptures(seen.endedAt.clone().unwrap())
-		if seen.exit.isSome() 'ended'
-			match seen.exit.clone().unwrap() 'exit'
-				exited(known) then code = Option.some(known)
+// endingOf joins the two halves of how a run ended: the end that the program wrote to its file, unwritten where the file was cut off, and what
+// the run saw. The file has no exit code, and a run cannot tell a whole file from a cut one.
+function endingOf(file mxdbg.MxcpuEnding, run RunSeen) returns ProfileEnding
+	var code = SeenExit.unwatched
+	if let seen = try run.watchedRun() 'watched'
+		let cut = file.isCutOff()
+		if cut 'short'
+			if let goal = try seen.endedAt.samples() 'killed'
+				return ProfileEnding.atCaptures(goal)
+			end 'killed'
+		end 'short'
+		if let how = try seen.exit.how() 'ended'
+			match how 'exit'
+				exited(known) then code = SeenExit.exitCode(known)
 				lost(reason) then return ProfileEnding.lost(reason.clone())
 			end 'exit'
-		end 'ended' else if not file.isSome() 'runs'
-			return ProfileEnding.stillRunning
-		end 'runs'
+		end 'ended'
+		if cut and not seen.exit.isSeen() then return ProfileEnding.stillRunning
 	end 'watched'
-	if not file.isSome() then return ProfileEnding.cutOff(code)
-	return match file.clone().unwrap().status 'status'
-		completed gives ProfileEnding.exited(code)
-		aborted gives ProfileEnding.aborted(code)
-	end 'status'
+	return match file 'end'
+		unwritten gives ProfileEnding.cutOff(code)
+		recorded(last) gives match last.status 'status'
+			completed gives ProfileEnding.exited(code)
+			aborted gives ProfileEnding.aborted(code)
+		end 'status'
+	end 'end'
 end 'endingOf'

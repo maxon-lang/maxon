@@ -374,17 +374,17 @@ export function writtenPlace(x Instr) returns Reg
 	if x.op == Opcode.opStoreByteAt then return storeByteAtAddr(x)
 	if x.op == Opcode.opVecStore then return vecStoreAddr(x)
 	if x.op == Opcode.opDropAt then return dropAtAddr(x)
-	let moved = movedOutOf(x)
-	if moved != noReg then return moved
-	panic("ir: {opcodeName(x.op)} writes no place")
+	return try movedOutOf(x) otherwise panic("ir: {opcodeName(x.op)} writes no place")
 end 'writtenPlace'
 
-// movedOutOf is the address of the place that x, a MoveAt or a TakeAt, moves its value out of, or noReg for any other
-// instruction.
-export function movedOutOf(x Instr) returns Reg
-	if x.op == Opcode.opMoveAt then return moveAtAddr(x)
-	if x.op == Opcode.opTakeAt then return takeAtAddr(x)
-	return noReg
+export function movesFromPlace(x Instr) returns bool
+	return x.op == Opcode.opMoveAt or x.op == Opcode.opTakeAt
+end 'movesFromPlace'
+
+// movedOutOf is the address of the place that x moves its value out of.
+export function movedOutOf(x Instr) returns Reg throws Miss
+	if not movesFromPlace(x) then throw Miss.notFound
+	return moveAtAddr(x) if x.op == Opcode.opMoveAt else takeAtAddr(x)
 end 'movedOutOf'
 
 // makesOwned is whether x gives an array that is not rt.array.empty, the array it reads or a new one (Own, OwnSlot, OwnAt).
@@ -434,8 +434,8 @@ export function makesOwn(x Instr) returns bool
 end 'makesOwn'
 
 // derivedFrom is the register whose box or address x, an instruction that gives an address or a value held in memory, reads its
-// value from, or noReg for any other instruction: a write through what it gives writes what that register reaches.
-function derivedFrom(x Instr) returns Reg
+// value from. A write through what it gives writes what that register reaches.
+function derivedFrom(x Instr) returns Reg throws Miss
 	if x.op == Opcode.opFieldAddr then return fieldAddrObj(x)
 	if x.op == Opcode.opLoadField then return loadFieldObj(x)
 	if x.op == Opcode.opLoadAt then return loadAtAddr(x)
@@ -444,13 +444,13 @@ function derivedFrom(x Instr) returns Reg
 	if x.op == Opcode.opElemAddrAt then return elemAddrAtData(x)
 	if x.op == Opcode.opBuffer then return bufferSrc(x)
 	if makesOwned(x) then return ownedArray(x)
-	return movedOutOf(x)
+	return try movedOutOf(x)
 end 'derivedFrom'
 
 // loadsThrough is whether x gives what is held in the memory that its operands address, or an address in a buffer that
 // they hold, rather than a value computed from them or an address into the same record.
 export function loadsThrough(x Instr) returns bool
-	return x.op == Opcode.opLoadField or x.op == Opcode.opLoadAt or x.op == Opcode.opLoadByteAt or x.op == Opcode.opLoadByte or x.op == Opcode.opLoadWord or x.op == Opcode.opVecLoad or x.op == Opcode.opElemLoad or x.op == Opcode.opElemAt or x.op == Opcode.opElemAddr or x.op == Opcode.opByteAt or x.op == Opcode.opWordAt or x.op == Opcode.opBuffer or movedOutOf(x) != noReg
+	return x.op == Opcode.opLoadField or x.op == Opcode.opLoadAt or x.op == Opcode.opLoadByteAt or x.op == Opcode.opLoadByte or x.op == Opcode.opLoadWord or x.op == Opcode.opVecLoad or x.op == Opcode.opElemLoad or x.op == Opcode.opElemAt or x.op == Opcode.opElemAddr or x.op == Opcode.opByteAt or x.op == Opcode.opWordAt or x.op == Opcode.opBuffer or movesFromPlace(x)
 end 'loadsThrough'
 
 // LoweredOps is what the lowering of one call of a built-in, or of one statement that takes none of a call's result
@@ -584,9 +584,8 @@ export type CallRecord
 	export function numbersOf(f IrFunction) returns RegList
 		var found = RegList.create(0)
 		var seen = false
-		let places = numbered.copied(f.decl as Count)
-		if not places.isSome() then return found
-		for at in places.unwrap() 'entries'
+		let places = try numbered.copied(f.decl as Count) otherwise return found
+		for at in places 'entries'
 			let entry = try numbers.get(at) otherwise panic("ir: a number's entry past the entries")
 			if entry.name != f.name then continue 'entries'
 			if seen 'again'
@@ -632,8 +631,8 @@ end 'noteNumber'
 function recordNumbers(mutates instances LoweringSet, consumes numbers RegList, f IrFunction)
 	if not heldSet(instances).recordsCalls then return
 	match instances 'held'
-		some(mutates set) then set.calls.addNumbers(NumberRegs.make(f.decl, name: f.name.clone(), regs: numbers))
-		none then panic("ir: the module's instances are read where another lowerer has them")
+		held(mutates set) then set.calls.addNumbers(NumberRegs.make(f.decl, name: f.name.clone(), regs: numbers))
+		away then panic("ir: the module's instances are read where another lowerer has them")
 	end 'held'
 end 'recordNumbers'
 
@@ -826,23 +825,22 @@ type Owned
 		end 'operands'
 		if x.op == Opcode.opStoreSlot and storeSlotSlot(x) >= slots and not self.has(storeSlotSrc(x)) then self.taintSlot(storeSlotSlot(x))
 		if x.dst == noReg then return
-		match consumes self.rootGiven(x, reads: reads) 'given'
-			some(root) then self.add(x, root: root)
-			none then return
-		end 'given'
+		let root = try self.rootGiven(x, reads: reads) otherwise return
+		self.add(x, root: root)
 	end 'note'
 
-	// rootGiven is the root of what x, which reads reads, gives where the lowering owns it (Owned), or none.
-	function rootGiven(x Instr, reads RegList) returns Option with Reg
-		if makesOwn(x) or x.op == Opcode.opConst then return Option.some(x.dst)
-		let from = derivedFrom(x)
-		if from != noReg and self.has(from) 'derived'
-			let root = self.rootOf(from)
-			if loadsThrough(x) and foreign.contains(root) then return Option.none
-			return Option.some(root)
+	// rootGiven is the root of what x, which reads reads, gives where the lowering owns it (Owned).
+	function rootGiven(x Instr, reads RegList) returns Reg throws Miss
+		if makesOwn(x) or x.op == Opcode.opConst then return x.dst
+		if let from = try derivedFrom(x) 'derived'
+			if self.has(from) 'owned'
+				let root = self.rootOf(from)
+				if loadsThrough(x) and foreign.contains(root) then throw Miss.notFound
+				return root
+			end 'owned'
 		end 'derived'
-		if opEffectOf(x) != OpEffect.none or reads.isEmpty() or not self.hasAll(reads, except: noReg) then return Option.none
-		return Option.some(self.rootOf(reads.get(0)))
+		if opEffectOf(x) != OpEffect.none or reads.isEmpty() or not self.hasAll(reads, except: noReg) then throw Miss.notFound
+		return self.rootOf(reads.get(0))
 	end 'rootGiven'
 
 	function add(mutates self, x Instr, root Reg)

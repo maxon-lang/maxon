@@ -20,7 +20,7 @@ type RenewalWords
 	var freeze as StringArray
 	var publish as StringArray
 
-	static function parse(args StringArray) returns Option with RenewalWords
+	static function parse(args StringArray) returns RenewalWords throws Miss
 		var freeze = [freezeSeedVerb.clone()]
 		var publish = [publishSeedVerb.clone()]
 		for arg in args 'arguments'
@@ -29,12 +29,17 @@ type RenewalWords
 			end 'date' else if arg == publishDryRunFlag 'dry'
 				publish.push(arg.clone())
 			end 'dry' else 'unknown'
-				return Option.none
+				throw Miss.notFound
 			end 'unknown'
 		end 'arguments'
-		return Option.some(RenewalWords{freeze: freeze, publish: publish})
+		return RenewalWords{freeze: freeze, publish: publish}
 	end 'parse'
 end 'RenewalWords'
+
+union ReleaseProgram
+	unbuilt
+	built(path String)
+end 'ReleaseProgram'
 
 // The steps of a renewal, which a test scripts.
 interface RenewalSteps
@@ -50,10 +55,10 @@ type LiveRenewal implements RenewalSteps
 	var root as String
 	var table as hosts.Targets
 	var held as sys.MachineHold
-	var releaseProgram as Option with String
+	var releaseProgram as ReleaseProgram
 
 	static function make(root String, consumes table hosts.Targets, consumes held sys.MachineHold) returns Self
-		return Self{root: root.clone(), table: table, held: held, releaseProgram: Option.none}
+		return Self{root: root.clone(), table: table, held: held, releaseProgram: ReleaseProgram.unbuilt}
 	end 'make'
 
 	function chain(mutates self) throws sys.Failure
@@ -65,14 +70,14 @@ type LiveRenewal implements RenewalSteps
 	function build(mutates self) throws sys.Failure
 		sys.remove(sys.inRoot(self.root, path: compilers.compilerPath()))
 		try compilers.Builder.make(self.root).build(self.table)
-		self.releaseProgram = Option.some(try programs.seedBuilt(self.root, source: programs.releaseSource, table: self.table))
+		self.releaseProgram = ReleaseProgram.built(try programs.seedBuilt(self.root, source: programs.releaseSource, table: self.table))
 	end 'build'
 
 	function release(mutates self, words StringArray) returns ExitCode throws sys.Failure
 		var program = ""
 		match self.releaseProgram 'built'
-			some(path) then program = path.clone()
-			none then panic("gate seed: the release program is run before it is built")
+			built(path) then program = path.clone()
+			unbuilt then panic("gate seed: the release program is run before it is built")
 		end 'built'
 		let status = try sys.ranInheriting(self.root, env: sys.noEnvironment(), name: program, args: words, deadline: sys.stepDeadlineMs)
 		return sys.shellExitCodeOf(status)
@@ -90,8 +95,7 @@ type LiveRenewal implements RenewalSteps
 end 'LiveRenewal'
 
 export function runRenewal(root String, args StringArray, table hosts.Targets) returns ExitCode
-	let parsed = RenewalWords.parse(args)
-	if not parsed.isSome() 'refused'
+	let parsed = try RenewalWords.parse(args) otherwise 'refused'
 		printError("usage: gate {renewCommand} {renewFlags}\n")
 		return 2
 	end 'refused'
@@ -101,7 +105,7 @@ export function runRenewal(root String, args StringArray, table hosts.Targets) r
 	end 'unlocked'
 	bindir.cleanBin(root, dir: compilers.binDirectory, keep: bindir.keeps(renewCommand, args: args))
 	var steps = LiveRenewal.make(root, table: table.clone(), held: held)
-	let code = renewed(steps, words: parsed.clone().unwrap())
+	let code = renewed(steps, words: parsed)
 	steps.close()
 	return code
 end 'runRenewal'

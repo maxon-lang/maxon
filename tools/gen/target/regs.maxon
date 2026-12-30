@@ -70,7 +70,7 @@ function emitFloats(consumes b String, target Target, c Convention, asked Asked)
 		out = "{out}\t\tdefault panic(\"backend: a float argument past the registers of the {c.title} convention\")\n\tend 'index'\nend '{p}FloatArg'\n\n"
 	end 'arg'
 	if not asked.has("{p}FloatResult") then return out
-	let n = try registerNumber(target, name: tsv.held(c.floatResult, what: "float result register"))
+	let n = try registerNumber(target, name: c.floatResult.held("float result register"))
 	return "{out}// {p}FloatResult is the number in the register file of the register of a call's float result.\nlet {p}FloatResult = {n} as target.RegNum\n\n"
 end 'emitFloats'
 
@@ -89,17 +89,17 @@ function emitConvention(consumes b String, target Target, c Convention, asked As
 	out = "{out}\t\tdefault panic(\"backend: an argument past the registers of the {c.title} convention\")\n\tend 'index'\nend '{p}Arg'\n\n"
 	let result = try generalRegister(target, name: c.result)
 	out = "{out}// {p}Result is the register of a call's result.\nlet {p}Result = {result}\n\n"
-	if c.secondResult.isSome() 'second'
-		let s = try generalRegister(target, name: tsv.held(c.secondResult, what: "second result register"))
+	if c.secondResult.isWritten() 'second'
+		let s = try generalRegister(target, name: c.secondResult.held("second result register"))
 		out = "{out}// {p}SecondResult is the register of the second word of a String result.\nlet {p}SecondResult = {s}\n\n"
 	end 'second'
-	if c.number.isSome() 'number'
-		let n = try generalRegister(target, name: tsv.held(c.number, what: "number register"))
+	if c.number.isWritten() 'number'
+		let n = try generalRegister(target, name: c.number.held("number register"))
 		out = "{out}// {p}Number is the register of a system call's number.\nlet {p}Number = {n}\n\n"
 	end 'number'
 	if c.floatArgs.count() > 0 then out = try emitFloats(out, target: target, c: c, asked: asked)
-	if c.error.isSome() 'error'
-		let e = try generalRegister(target, name: tsv.held(c.error, what: "error flag register"))
+	if c.error.isWritten() 'error'
+		let e = try generalRegister(target, name: c.error.held("error flag register"))
 		out = "{out}// {p}Error is the register of the error flag of a function that throws: 0 when it returned, and the\n// error's case plus 1 when it failed.\nlet {p}Error = {e}\n\n"
 	end 'error'
 	if asked.has("{p}ShadowBytes") then out = "{out}// {p}ShadowBytes is the stack a caller keeps below the stack arguments for the callee to write.\nlet {p}ShadowBytes = {c.shadowBytes}\n\n"
@@ -125,13 +125,18 @@ end 'RoleQuantity'
 
 typealias RoleQuantities = Array with RoleQuantity
 
-// systemOf is the system of a target named name, none where the target does not run it.
-function systemOf(t Target, name String) returns Option with System
+// systemOf is the system of a target named name, a miss where the target does not run it.
+function systemOf(t Target, name String) returns System throws Miss
 	for s in t.systems 'systems'
-		if s.os.name == name then return Option.some(s.clone())
+		if s.os.name == name then return s.clone()
 	end 'systems'
-	return Option.none
+	throw Miss.notFound
 end 'systemOf'
+
+// runsOn is whether the target runs the system named name.
+function runsOn(t Target, name String) returns bool
+	return t.systems.containsWhere(function(s System) gives s.os.name == name)
+end 'runsOn'
 
 // emitRole is b with what the backend asks of a role's convention on the system it compiles for. A system the target does
 // not run, or one with no system calls for the system call convention, is a panic: the backend never compiles for the
@@ -151,7 +156,7 @@ function emitRole(consumes b String, target Target, oses Oses, role Role, prefix
 		out = "{out}// {name} is the {q.name} of {title} on a system.\n"
 		out = "{out}function {name}({params}) returns {q.returned}\n\treturn match system 'system'\n"
 		for o in oses 'oses'
-			if not systemOf(target, name: o.name).isSome() 'notRun'
+			if not runsOn(target, name: o.name) 'notRun'
 				out = "{out}\t\t{o.name} gives panic(\"backend: {target.name} runs no {o.display}\")\n"
 				continue 'oses'
 			end 'notRun'
@@ -187,8 +192,8 @@ function emitBySystem(consumes b String, target Target, oses Oses, asked Asked) 
 	out = emitRole(out, target: target, oses: oses, role: Role.syscall, prefix: "Syscall", title: "the convention of a system call", quantities: syscall, asked: asked)
 	var contexts = StringArray.create(0)
 	for s in target.systems 'contexts'
-		if not s.threadContext.isSome() then throw CheckError.noThreadContext(target.name.clone(), system: s.os.display.clone())
-		let context = tsv.held(s.threadContext, what: "thread context")
+		if not s.threadContext.isWritten() then throw CheckError.noThreadContext(target.name.clone(), system: s.os.display.clone())
+		let context = s.threadContext.held("thread context")
 		if not contexts.contains(context) then contexts.push(context)
 	end 'contexts'
 	let enumName = "{output.upperFirst(target.name)}ThreadContext"
@@ -200,10 +205,11 @@ function emitBySystem(consumes b String, target Target, oses Oses, asked Asked) 
 	let name = "{target.name}ThreadContext"
 	out = "{out}// {name} is how a thread reads its context on a system.\nfunction {name}(system ast.TargetSystem) returns {enumName}\n\treturn match system 'system'\n"
 	for o in oses 'oses'
-		match systemOf(target, name: o.name) 'run'
-			some(s) then out = "{out}\t\t{o.name} gives {enumName}.{tsv.held(s.threadContext, what: "thread context")}\n"
-			none then out = "{out}\t\t{o.name} gives panic(\"backend: {target.name} runs no {o.display}\")\n"
-		end 'run'
+		if let s = try systemOf(target, name: o.name) 'run'
+			out = "{out}\t\t{o.name} gives {enumName}.{s.threadContext.held("thread context")}\n"
+		end 'run' else 'none'
+			out = "{out}\t\t{o.name} gives panic(\"backend: {target.name} runs no {o.display}\")\n"
+		end 'none'
 	end 'oses'
 	out = "{out}\tend 'system'\nend '{name}'\n\n"
 	return try emitWordResults(out, target: target, oses: oses)
@@ -216,9 +222,8 @@ function emitWordResults(consumes b String, target Target, oses Oses) returns St
 	var arms = ""
 	for o in oses 'oses'
 		var registers = StringArray.create(0)
-		match systemOf(target, name: o.name) 'run'
-			some(s) then registers = s.wordRegisters.clone()
-			none then break
+		if let s = try systemOf(target, name: o.name) 'run'
+			registers = s.wordRegisters.clone()
 		end 'run'
 		if registers.count() == 0 'none'
 			arms = "{arms}\t\t{o.name} gives panic(\"backend: a function gives no word back in a register of {target.name} on {o.display}\")\n"

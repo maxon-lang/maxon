@@ -1405,7 +1405,7 @@ line, in any of its files, is refused, naming its file (`maxon-bin/driver/buildc
 directory of its own (a directory below one that holds no source, so that the project around it is the case alone, whatever the
 temporary directory holds), runs the run's copy of its compiler (`checkout.compilerOfRun`) with `build`, `run`, `test` or `execute` with the words there, for the host only, and holds the
 exit code to `// expect-exit:`, standard output to the `//>` lines (in which `<exe>` makes the rest of the line a path from the case's directory, written with `/` and no extension, that stands for the executable there as the host spells it) or, where it has any, to hold the text of each
-`// expect-stdout:` line (where `<case-json>` stands for the directory the case runs in as a JSON string spells it, quotes included), standard error to hold the text of each `// expect-stderr:` line, and each `// expect-file: <path>` to name an executable the build wrote (the host's extension added). The runner (`maxon-bin/driver/test.maxon`) compiles every program to an executable, a program that
+`// expect-stdout:` line (where `<case-json>` stands for the directory the case runs in as a JSON string spells it, quotes included), standard error to hold the text of each `// expect-stderr:` line, and each `// expect-file: <path>` to name an executable the build wrote (the host's extension added). An `expect-stdout`, `expect-stderr` or `expect-file` line with nothing after its colon is refused, which fails the case. The runner (`maxon-bin/driver/test.maxon`) compiles every program to an executable, a program that
 must fail included, because some errors come after type checking (lowering refuses what has no native code yet), in
 the same process; the runtime is loaded, checked and compiled once per run and frozen, and each test is added to a copy of
 that project and linked with its code, which every compile only reads (`SharedRuntime` in `maxon-bin/driver/compile.maxon`, which a run of many tests extends with the standard library, and beside which a corpus run has one for the machine model, see "A program on a shared library"; the
@@ -1653,7 +1653,7 @@ Directives in comments say what the program must do:
 | `// with: name` | the program is compiled with the support file `tests/support/<name>.maxon` as a further file of its module, one line for each (above) |
 | `//> text` | one expected line of stdout, in order (none means stdout must be empty) |
 | `// expect-exit: N` | expected exit code (default 0; a panic exits 2) |
-| `// expect-stderr: text` | the native run's standard error must hold the text (a part of it, as a command case's); the interpreter's run is not held to it |
+| `// expect-stderr: text` | the native run's standard error must hold the text (a part of it, as a command case's); the interpreter's run is not held to it. A line with no text after its colon is refused, which fails the program |
 | `// expect-deadlock: line` | one line of the wait-for chain that a deadlock writes: the program must end in the deadlock of the scheduler (exit 2) in its native run and in the interpreter's, each writing `fatal error: all green threads are asleep - deadlock!`, a blank line and then the case's `expect-deadlock` lines as consecutive lines, in the order the directives stand (what follows them is not held). A run that lacks one fails naming the run and the line. The line is compared whole, with the spaces around it left out |
 | `// expect-left-running: N` | the native run leaves N processes running at its exit, which the end of its tree at its exit ends and names (`MAXON_TRACK_DESCENDANTS`'s gate on macOS, the runner's end elsewhere): a run that names another count fails naming them, as a run of a case without the directive fails naming any, and a run that names N is held to the other directives. For a program whose point needs a process it started to outlive main, as an event that comes after main's end does; the default is 0. A command case is held to it alike |
 | `// expect-error: E3102` | Compilation must fail with this code. `E3102 at 7:5` also pins the line and column. Append `containing use of moved value` to either form to require that exact, case-sensitive text anywhere in the message. Write one directive per reported error, even when a code repeats. Each directive must match a distinct error on every part it pins. A missing or unclaimed error fails the case. For each unclaimed error the runner suggests a directive with its code and position. |
@@ -2025,7 +2025,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   payload-free enum is a key by, the `map` the type that a map literal makes and the `range` those that a range value makes.
   The library is converted from the old compiler's `stdlib/` by the converter but for the files that have graduated (below) and the files that are this compiler's own, which
   `stdlib/files.txt` has no line for and no conversion touches: `collections/` `List.maxon`, `Map.maxon`, `Set.maxon`, `SlotMap.maxon` and `Slots.maxon`; the core's
-  `Character.maxon`, `InitableFromArrayLiteral.maxon`, `Option.maxon`, `Reading.maxon` and `Timestamp.maxon`; `crypto/curves/P256.maxon`, P-256's own arithmetic of 64-bit words, where
+  `Character.maxon`, `InitableFromArrayLiteral.maxon`, `Reading.maxon` and `Timestamp.maxon`; `crypto/curves/P256.maxon`, P-256's own arithmetic of 64-bit words, where
   maxon's `NistCurves.maxon` has the generic field alone (see "Where it differs from Maxon" in DIFFERENCES.md), and `SlotField.maxon`, with `crypto/sha2/Sha1.maxon` and
   `crypto/x509error/X509VerifyError.maxon`; `random/`'s `RandomSource.maxon` and `SeededRandom.maxon`; every file of `compress/`, of `services/` and of `net/tlserror`; in `net`, `net/http`'s `acceptor`, `answer`, `chunked`, `conn`,
   `exchange`, `HttpServer`, `httpTransport` and `requestHead`, `net/net`'s `managedSocket`, `resolver` and `tcpStreamReader`, `net/tls`'s `RootCertificates`, `TlsConnection`, `TlsPlatformTrust`,
@@ -2376,7 +2376,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | Module | Holds | Imports |
 |---|---|---|
 | `host` | the system and the architecture the compiler was built for (`host.maxon`: `System`, `Arch`, `system()`, `arch()`), the one module of `maxon-bin/` that tells them apart with `#if os(...)` and `#if arch(...)`, so that a check for another target remakes it alone; every other site asks it as an ordinary `if` (`ast.Target.host()` for the target the compiler runs on, `table.onWindows()` in a test) | — |
-| `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`, placed by the process-seeded hash of `seeded.maxon`) (the compiler's `Option` is the library's core one); `WordHash` and `WideHash` (`seeded.maxon`), the one door that every index of the compiler that lives in one process hashes through; `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; `KeptPlaces` (`kept.maxon`), which elements of a list a pass keeps and where each is once the others are gone; `Known` (`known.maxon`), what one party of a race detector knows of the steps of each, which the race oracles of the interpreter and of the machine model keep; the checked item reads and writes, `reverse` and the steps of a count, `successor` and `predecessor` (`items.maxon`), which every module's flat lists go through; `Shares` (`shares.maxon`), the one place that decides how a run of work is split for a parallel loop (the optimizer's passes, the emit, and the sidecar's functions and places into contiguous shares only where at least half of the processors are idle, the link's units one to a share, the sidecar's tables in runs of a fixed size) and counts the runs it split (`SharedWork`, the `split/` rows of `--metrics=`); the strongly connected components of a graph and a shortest cycle through a node (`components.maxon`); `Digest`, `Hasher` and `digestOfBytes` (the first 16 bytes of a SHA-256), `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with; `workingDirectory` (`workingdirectory.maxon`), the one door every command asks for the directory it runs in, which ends the compiler where that directory cannot be read; `deleteFileOrLink` (`removal.maxon`), the one delete of what a command clears for its own use, where a link may be; `escapedField` and `unescapedField` (`text.maxon`), text as a field of a line of tab-separated fields; `Mark` and `OpenWork` (`openwork.maxon`), the lines in which a compile says what it is at, their reader and its sentences ("The modules phase") | `host` |
+| `table` | `StringMap` and `IntMap` (open addressing, their values in a `__SlotArray`, placed by the process-seeded hash of `seeded.maxon`); `WordHash` and `WideHash` (`seeded.maxon`), the one door that every index of the compiler that lives in one process hashes through; `arrange` (`arrange.maxon`), which puts a list in a new order by swaps; `KeptPlaces` (`kept.maxon`), which elements of a list a pass keeps and where each is once the others are gone; `Known` (`known.maxon`), what one party of a race detector knows of the steps of each, which the race oracles of the interpreter and of the machine model keep; the checked item reads and writes, `reverse` and the steps of a count, `successor` and `predecessor` (`items.maxon`), which every module's flat lists go through; `Shares` (`shares.maxon`), the one place that decides how a run of work is split for a parallel loop (the optimizer's passes, the emit, and the sidecar's functions and places into contiguous shares only where at least half of the processors are idle, the link's units one to a share, the sidecar's tables in runs of a fixed size) and counts the runs it split (`SharedWork`, the `split/` rows of `--metrics=`); the strongly connected components of a graph and a shortest cycle through a node (`components.maxon`); `Digest`, `Hasher` and `digestOfBytes` (the first 16 bytes of a SHA-256), `ByteWriter` and `ByteReader` (`digest.maxon`), which the build cache names its entries by and stores them with, and `CacheWriter` and `CacheReader` (`cache.maxon`), which the generated functions store a module's checked state with; `workingDirectory` (`workingdirectory.maxon`), the one door every command asks for the directory it runs in, which ends the compiler where that directory cannot be read; `deleteFileOrLink` (`removal.maxon`), the one delete of what a command clears for its own use, where a link may be; `escapedField` and `unescapedField` (`text.maxon`), text as a field of a line of tab-separated fields; `Mark` and `OpenWork` (`openwork.maxon`), the lines in which a compile says what it is at, their reader and its sentences ("The modules phase") | `host` |
 | `diag` | `CompileError` (a code, a message and a place: a `Site`, a module handle and an offset, until the error is located, then file, line and column), `ErrorList`, `sortErrors`, the error codes (generated from `codes.tsv`) and the message functions (from `messages.tsv`) | `table` |
 | `mxdbg` | the `.mxdbg` sidecar's format, maxon's (`format.maxon`, its figures in `format_gen.maxon`, generated from `maxon-bin/backend/abi.tsv`), its writer (`MxdbgWriter`; `addFunctionsOf` joins functions that a writer of their own was given, and `build` writes the tables at once), its reader (`MxdbgReader`), the one pair that names a file of the program or of a tier of the library and reads it back, over the one directory a root's names are from (`names.maxon`: `MxdbgSourcePlaces`, `rootDirectory`), the `.mxcov` counts of a coverage build (`mxcov.maxon`) and the `.mxheap` file of a heap profile, read by the layout its build's sidecar carries (`mxheap.maxon`), and the figures of the runtime's records that a debugger reads (`contract_gen.maxon`, generated from `maxon-bin/backend/abi.tsv`), which the backend writes and the `debug` command reads (see "Debug info") | `table` |
 | `ast` | the program model: `Tree`, a module's nodes as flat `Record`s, the generated node kinds, accessors and declaration structs, `Module` and `Project`, the project's `TypeTable` and `FuncTable` of per-module slots and the accessors every read of an entry goes through (`typeEntry`, `funcEntry`), the `ModuleState` a module's task writes, which holds its module's slots (`state.maxon`), the built-in types and functions (generated), `Resolution` and `Typing`, the per-module tables the phases fill in (see "The AST"), link names, locating an error, `I128`, the forms of values that the layout table builds on and the argument words of an async call (`holding.maxon`, see "The layout table"), which owners of tables and which keys a type holds, and what a lend may hide of them (`keyholding.maxon`), whether a value of a type can exist (`Existence`, `existence.maxon`, which the check asks for `E4014` and `E2015`), what a type's kind and declaration say of `Copyable` and `Droppable`, which the checker and the lowering both read (`capabilities.maxon`), the ABI table's rows those need (`layout_gen.maxon`), and the door that places a build's executable and the files beside it (`delivery.maxon`, `Delivery`, `deliver`) with the whole-file writes it shares (`outputs.maxon`) | `diag`, `host`, `mxdbg`, `table` |
@@ -3580,10 +3580,10 @@ the measurements):
 - A value is read in place where it can be: `ast.declName` and `ast.declLevel` read one field of a declaration where it is,
   and a map lends its value, since every record is a box of its own: `get(key)` lends it and throws `MapMiss.keyNotFound` for
   a key it holds none of, `getOr(key, fallback:)` lends it or the fallback, which the caller lent, and `find` and `valueAt`
-  name its slot; `copied(key)` is the one copy, as an `Option`, for a caller that keeps it as one. The accessors of a list
+  name its slot. A caller that keeps the value takes a copy. The accessors of a list
   of records lend the record where it lies too (`IrFunction.instrAt`, `blockAt`, `caseAt`, `MirFunction.instrAt`), and a
   caller that keeps one writes `.clone()`.
-  A map's slots hold no `Option`: the slots without an entry are empty, in a `__SlotArray`. A pass that writes a list of
+  A map keeps its entries in a `__SlotArray`, leaving unused slots empty. A pass that writes a list of
   instructions in another order moves them in place with `table.arrange`, and one that rewrites them in order drains them
   (`for x in old.drain()`), rather than copying each. Hot paths take `mutates`
   parameters and borrow.
@@ -3779,8 +3779,8 @@ a field with none. A `key` row also says its scope, which compiles are made with
 and every program's, or `program`, the program's alone (`--coverage`, which counts only the program's modules, and the lint tier,
 a check of the program's source); every other row says `-` there, and the generator fails, naming the row, on a key row with no
 scope, a scope on a row of another class, or any other word. From the `observe` rows it generates `observesCompile`, and from the
-`uncached` rows `refusesCache`, each of which tests a `bool` field set, a `String` field or an `Array with` alias not empty or an
-`Option with` field holding a value, and fails on a field of any other type; a compile that `refusesCache` finds set panics where
+`uncached` rows `refusesCache`. Each tests whether a flag is set, a string or array is nonempty or a union carries a value.
+The generator rejects fields it cannot test. A compile that `refusesCache` finds set panics where
 it would name or take the build cache (`usesBuildCache`); from the `runtime`
 rows, `carryRuntimeKeys`, which copies each of their fields into the options of the runtime's compile (`runtimeOptionsOf`). A build whose record still holds, every file and listing by
 content and never by time, prints `Up to date -> <path>` and compiles nothing; any other prints `Compiled -> <path>` once it has
@@ -3847,7 +3847,7 @@ circle. Locks 1 and 2 are taken by one function (`heldBuildLock`).
 **A `run` that starts a second build in the same project cannot wait for itself.** `run <task>` first has the project's program
 describe the task (`describedAfterRunner`), when it holds nothing. It takes lock 2 only to write, and lets it go before the
 compile, so before the task's program starts. A `maxon build` that the task's program starts finds both locks free. The same
-target or task nested in itself is refused already (`refusedAgain`). A build repeated with the program it wrote
+target or task nested in itself is refused already (`requireNotRunning`). A build repeated with the program it wrote
 (`builtAndRepeated`) starts after lock 1 is released.
 
 **A file the compiler delivers or keeps is replaced whole.** The converter publishes its layout cache with
@@ -5033,7 +5033,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its entry says (`byRef`). An entry behind the store of the word (`DebugEntry.returned`) has the register that the word came back in named from the
   return on, up to that store, where a step out of the function stops; a variable that is only set has no value there where the call may have failed. Where a call by address runs a stub (`ast.addressStub`), the stub names the words itself (`ir.nameStubWords`), and holds the
   word of each place that it was passed the address of, whatever the place is. A place that a call changes through a copy in a slot
-  (`ir.WriteBack`: a `bool` field, an element of a packed array, the payload of an `Option` of a number) is a held word from before the call
+  (`ir.WriteBack`: a `bool` field, an element of a packed array, a union's numeric payload) is a held word from before the call
   until the copy is stored back (`ir.holdCopied`): what the function called has where the slot's word comes back in a register, and
   otherwise optimized out, as the number of its `lent` record says (`mxdbgCopiedWord`). Selection makes the registers the virtual registers (a String's two, a parameter's the copy
   its prologue takes or its place on the stack), and the dead code removal follows the copies it propagates.
@@ -5749,7 +5749,7 @@ option of that kind is one row of the roster.
   of a stack is the code that allocated, and keeps a stack of nothing but runtime frames whole. Stacks that trim to the same
   frames are one stack of the report, their figures summed. A return address that is no address inside a function of the sidecar
   is refused, not named.
-- **One check holds a file to what a run can write** (`heapDataFault`), before the report is made: its rate is one `--rate=`
+- **One check holds a file to what a run can write** (`requireHeapData`), before the report is made: its rate is one `--rate=`
   takes, every frame is a return address as above, and each view's figures, scaled, add up within a word, column by column.
   Every sum the report makes is a part of one of those, so a damaged file is refused and never stops the report halfway.
 - **The figures of a sampled stack are scaled as Go's heap profile scales them** (`scaleHeapSample`, a pure function over a
@@ -6646,28 +6646,28 @@ none no two of its places meet. The instances that this makes go in a type slot 
 interpreter checks the boxes of a run against it (see "The interpreter").
 
 A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, a word like an enum's;
-where one case carries one integer, enum or bool that has a niche and the only other case carries nothing (`Option with
-Count`, an Option of a slot key, `Option with bool`), as that payload, with the niche standing for the other case (a `Count`'s
+where one case carries one integer, enum or bool that has a niche and the only other case carries nothing,
+as that payload, with the niche standing for the other case (a `Count`'s
 -1, an enum's case count, a bool's 2; an integer's niche is the word below its least value where an immediate reaches it, so
 the test of the case is one compare); where that one payload is a managed word whose 0 no value of it is (`ast.nicheOf`: a
 record, an array, an interface value, a closure, a frozen value, a cursor, a map's groups, a promise or a deferred reply,
 whose sender's dropped reply is a word that is no cell and not 0; not a union, whose own form may give its 0 a meaning, nor
-an unbound type parameter), as in `Option with Place`, an Option of an array, `union Slot` of `held(thing Thing)` and
+an unbound type parameter), as in `union Slot` of `held(thing Thing)` and
 `lent`, or a union of `plain` and `secure(link Channel)`, as the payload's address, with 0 for the other case (the null
 form, `ast.UnionForm.unionNull`): it is a managed word that
-drops as its payload, whose drop skips 0, and copies as it (`copyNullUnion`, which keeps 0), so `Option.some` of a box is
-the box and `Option.none` is 0, and taking such a union out of a field and putting it back allocates nothing; the interpreter
+drops as its payload, whose drop skips 0, and copies as it (`copyNullUnion`, which keeps 0). Taking such a union
+out of a field and putting it back allocates nothing. The interpreter
 holds that 0 as one object of its own (`kindNone`, which a comparison sees as 0), since a managed register that holds 0 holds
 no value there, and a constant of the data holds it as the datum part `nullNiche`, never as a number. Where that one payload
-is held as a String's two words (a String, a Character or a cstring, whose words are those of the String it was made of), as
-in `Option with String`, the union is those two words, with the String niche for the
+is held as a String's two words (a String, a Character or a cstring, whose words are those of the String it was made of),
+the union is those two words, with the String niche for the
 other case (`ast.UnionForm.unionString`, `ast.Niche.nicheString`): a first word of 0 and a second of
 `ast.stringNiche`, the bit at `stringInlineShift`, a count of 0 and the lowest bit of the bytes after the eighth, which
 no String's word is (the one row `stringNiche` of `abi.tsv`, its invariant stated in `runtime/inline.maxon`: a String of
 no bytes holds none in its words, and the scratch word a join builds a short String in has no byte set). Its owned and view
 bits are clear, so the union drops and copies as its payload, with the String's own routines and no routine of its own
 (`RoutineSet.symbol`), is passed, held, stored and counted exactly as a String is (`ast.valueForm` gives it `formString`),
-and `Option.some` of a String is the String and `Option.none` allocates nothing; an array's or a map's empty place stays 0
+and allocates nothing for the empty case. An array's or a map's empty place stays 0
 and 0, which is no value of it. The IR makes the niche with `strniche` and tests it with `isstrniche`, one compare of the
 second word, as the interpreter, whose String is an object and no pair of words, cannot see it through a String's words: it
 holds the niche as the object of `kindNone`, and a constant of the data holds it as the datum part `stringNiche`. A branch
@@ -6693,9 +6693,9 @@ word, so `AesBacking` has no box of its own. The union's one routine (`backend.R
 and drops or copies the payload at the word less the key. It is a managed value, so it is moved, stored and passed as one
 word and thrown as that word, with no bias; the handler that names it owns it. Otherwise a union is held as a box: a
 message union, one with a payload case among more than seven, one with a case of two payloads, and one with a payload that
-no form above takes (a union or an unbound type parameter has no niche, so an `Option with Option with String` is a box).
-A union held as its case index or a niche holds nothing to drop, so it is a
-scalar of the IR: `Option.none` and an Option of a number allocate nothing, an array of them is an array of words, and a
+no form above takes (a union or an unbound type parameter has no niche, so a union carrying another union is boxed).
+A union held as its case index or in a numeric niche holds nothing to drop, so it is a
+scalar of the IR. No case needs an allocation. An array of these unions is an array of words, and a
 match reads the case from the word. A thrown error of such a union is its word plus a bias that makes it nonzero, as an
 enum's case plus 1 is (`ir.errorBias`), and the debug info gives it the kind `unionWord`, each case without a payload at
 the word that stands for it.
@@ -7315,6 +7315,22 @@ field, an element and a result alike. The check refuses by it (`E3934`), and `fo
 the stub of a call passes and gives back, a record as the offsets and the C types of the numbers in it (`ast.CValue`). A record
 crosses only where every field of it, at any depth, is visible at the declaration of the C function, since C reads and writes them all.
 
+Where a type may stand is one table, `TypePlace` (`maxon-bin/check/typeplaces.maxon`): each place that holds or passes a value says
+whether it takes the runtime's vectors (`E3965`) and what it takes of a `ForeignMaybeNull` and of a record that holds one (`E3931`).
+Each type that a program writes, but an error's (`errorOf`), is read by `resolveTypeRef`, which has no default for its place, so a new
+kind of declaration says which it is; a parameter and a result are judged when the whole signature is read (`queueSignature`), and the
+arguments of an instance by what they stand for (`queueArguments`), written or inferred. The compiler infers a type besides for an element
+of a tuple literal, the result of a closure, a constant and the default of a field, and gives a value a holder with no type written where
+a closure captures (`captureLocal`), a parallel loop's body reads (`requireParallelRead`), a value is put in one of an interface
+(`boxValue`), a `throw` gives an error (`checkThrow`) and an async call lends a place (`requireStartable`): each asks the table itself.
+Where a holder does not ask, the lowering still panics on a vector that it would read from a word of a layout (`readField`). Whether a
+record holds a `ForeignMaybeNull` is known only once the fields of every record are declared, so a type that a place may refuse waits in `Checker.pendingPlaces` for the module's verify stage (`verifyPlaces`), and any other costs
+the test of its kind. A field takes one where C lays out the record (`ast.recordFault`, the walk by which a value crosses).
+
+`taking` of a foreign pointer is made for the module that declares it (`supplyForeignTaking`) and called only where the function being checked is
+one that a foreign type's own body declares (`refusesTaking`). It asks no worker: `lowerForeignTaking` copies the worker and the
+address of the `ForeignPointer` into a new box, after the two tests for null and for a constant, whose worker is 0.
+
 A function type that a C function takes is `ForeignCrossing.callback`, and `ast.foreignCallback` judges its parts, for the
 declaration of the C function and for `keep` alike, by what the module that declares the foreign type sees. The layout of what C gives
 (`ast.CallbackLayout`) is made by the same walk, which takes a parameter that `consumes` for the runtime's own tests alone.
@@ -7339,7 +7355,7 @@ foreign types, `__ForeignWorker`: a missing type is `E3011`, a missing function 
 and `Kept` and `ForeignBlock`, each of the two fields that the code writes and reads by their places (`E3011`, `E3018`, `E3005`).
 A library with no module `foreign`, or more than one, is `E3011` at each foreign type of the program. A
 library that does not fit is not lowered. A C
-function is `begin`, its arguments, `called` or, where the result is a text, `text` or `optionalText`, and then the checks and the
+function is `begin`, its arguments, `called` or, where the result is a text, `text` or `maybeNullText`, and then the checks and the
 values of what came back (`lowerForeignCall`). What C is lent is copied into the request before C is asked and not read again,
 since the check lets it be a part of the receiver (`ast.isReadBeforeCall`; a test of the driver,
 `driver/foreignlentparts.maxtest`, holds the lowered code to it). Each argument has a word in the request, at the offset that the call of `begin` made
@@ -7356,7 +7372,9 @@ that only C writes, is cleared first, so that C and the program find the same by
 What a call consumes gets its owner at the start of the function, so that it ends on every way out. A pointer of C's has the number of its
 worker, which the code compares with that of the called value where it writes the address, by itself, in a record or in an array: a call with
 another's pointer ends there with `pointerOfAnother`, before the worker is asked. C's null `ForeignPointer` and one that
-`ForeignPointer.constant` makes have the number 0, which fits every worker.
+`ForeignPointer.constant` makes have the number 0, which fits every worker. When a foreign pointer type takes ownership of a
+`ForeignPointer`, `taking` rejects null with `nullPointer` and a nonzero constant with `pointerOfAnother`. It copies the worker
+number into the new pointer. The call that uses the pointer checks that number against its worker's.
 
 A call that fails changes nothing. The blocks that C may write come first and lie together, with that of a result that is a record, and
 one copy takes them out of the shared memory once C has returned (`rt.foreign.taken`), since the worker can change that memory at any time. Every
@@ -7649,7 +7667,8 @@ its length and its bytes.
   the stack never reaches the program, and Apple's arm64 has the next argument there. A pointer that points at nothing faults in the
   worker, which ends it with `crashed` as C's own faults do.
 - **The thunk** copies the area out of the shared memory once and then checks all of it before it makes a value: a number by the range of its
-  declared type, a null where the type has no `Option`, and each text to lie whole in the copy. It converts a `CFloat`, makes the
+  declared type, a null against the parameter's nullability, and each text to lie whole in the copy. A `ForeignMaybeNull`
+  parameter receives its `null` case for a null address. The thunk converts a `CFloat`, makes the
   values, calls the function with the library value it may change, and writes the result to the start of the area. It gives `foreignOk`, or
   why the function did not run (`foreignCallbackOutside`, `foreignCallbackNull`, `foreignCallbackOther` for a pointer of another worker that the function
   gave, and `foreignCrashed` for an area that is malformed, which ends the call as a malformed reply does). What it made for the function it drops on every way.
@@ -9354,9 +9373,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **`fuzz --joins`** holds the places where values meet to one rule in every order (`maxon-bin/fuzz/joins.maxon`, over the library
   `maxon-bin/fuzz/joins.txt`, judged by `maxon-bin/fuzz/joinsjudge.maxon` and run by `maxon-bin/driver/fuzzjoins.maxon`). A seed draws a
   multiset of two to four values of one family, the families in turn: numbers (literals, u64.max, floats, related and unrelated
-  aliases, computed ranges, `let`s, conditionals of literals), open values (options, cases of a generic union, arrays), messages of a
+  aliases, computed ranges, `let`s, conditionals of literals), open values (empty and payload cases of generic unions, arrays), messages of a
   generic service, function values, classes beside interfaces and fixed arrays, and enums. The values are wrapped alike, up to twice,
-  in a tuple, an array, `Option.some` or a generic call, some bound to a `let`. Its program places them, in every order, in an array
+  in a tuple, an array, a union case or a generic call, some bound to a `let`. Its program places them, in every order, in an array
   literal, a map's values and keys, what each of `Array`, `List`, `Set`, `FixedArray` and a user's `InitableFromArrayLiteral` type
   builds `from` them, a tuple in an array, a conditional, conditionals in one another, chained and grouped, a `match` and the
   arguments of a generic call, one function for each placement. Each accepted one prints what it holds, the values in the order they
@@ -9386,7 +9405,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   another of its kind wherever that one stands, what a binding or a return takes is put into a closure that is then called, one to
   three statements are put into an `if` or a `for` over a number of the program where one is at hand, two arguments of the calls of
   one function are exchanged, a typealias or a declaration is given a type that is laid out another way (a number or a `bool`, a
-  `String`, a tuple with a `String`, an enum or a union of the program, an `Option` of one, an array of a tuple, another type of the
+  `String`, a tuple with a `String`, an enum or a union of the program, a union carrying one, an array of a tuple, another type of the
   program), lines are exchanged with the lines most like them, doubled or dropped, a run of lines is moved a tab in or out or put into
   a branch of an `#if`, with its layout or without, a line of an `#if` is written alone, or the program ends early. An edit that
   would leave the program as it was is drawn again. About one synthetic seed in five takes, among its parts, one that the checker refuses,
@@ -9527,7 +9546,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   generic one whose messages take linear tokens and have unrun bodies, a plain and a generic one of droppable values that
   have none, so a stop that drops them does, and two instances of one generic service, the
   Keeper, at a linear token and at a droppable record, whose values hold theirs behind the type parameter: in a record of
-  `T`, a record of a record of `T`, an `Option`, an `Array` and a tuple of `T` (a message that takes `T` itself is refused
+  `T`, a record of a record of `T`, a union carrying `T`, an `Array` and a tuple of `T` (a message that takes `T` itself is refused
   for a linear one, `E3217`). Each value goes through the service's own handle and, where legal, an interface handle (a
   Keeper of tokens has none, `E3177`), from main, a coroutine and a dropped coroutine, and, where its message has no
   reply, from another service's message, which may not wait for one. The Keeper replies with a value or hands it on to a
@@ -10679,8 +10698,8 @@ interpreter, which marks what lies in a frame freed as the frame returns, is wha
   tested: a closure, a frozen value and a service's hold go through the count doors, which report a freed box, and the routine that drops what
   a closure owns runs only once the release door has said that the box is the last owner's. So a second drop is a `use after free` at
   `drop <type>` of a record that holds something to drop (a tuple, a `Map` and a `Set` among them), of a record with a native drop, of every
-  array and of an interface value. It is the free door's `double free` of a `String` or a value held as one (a `Character`, an `Option with
-  String`), of a union held in a box (whose drop finds no case in the fill), and of a record that holds nothing to drop, a cursor or a view,
+  array and of an interface value. It is the free door's `double free` of a `String` or a value held as one (a `Character`, a union
+  in the String form), of a union held in a box (whose drop finds no case in the fill), and of a record that holds nothing to drop, a cursor or a view,
   whose drop goes to `rt.free` with nothing read. A union held as a tagged word or in the null form reads no box of its own, and reports as
   its payload does. A promise and a reply are no box of the heap, so the sanitizer sees no second drop of one. The routines through which an
   interface value's methods are called and the thunks of coroutines and behaviours are not tested. A routine of a plain build is written
@@ -11222,7 +11241,7 @@ declaration, at its entry's making, and the one pass it adds (`vexify`) is not e
 
 *The 256-bit vector.* `__Vector256` is the type of a ymm register (`Vector256` of `maxon-bin/ast/builtins_types.tsv`, `ast.TypeKind.builtinVector256`, `ir.IrKind.kindVector256`: a kind of its own,
 not a width on the 128-bit one, so that the verifier can hold the operands of a vector operation to one width), nameable by the runtime alone and only in a local or in the signature of a function copied into each of its calls (`E3965`,
-as a 128-bit vector, in a field, a payload, an element, a type argument, or a parameter or result of a function type or a closure). **A function that uses a 256-bit operation must carry the marker** `__Raw.avx2Level()`: a call of a `__Raw.vector256...`
+as a 128-bit vector, in every place of `TypePlace.refusesVector`: a field, a payload, an element, a type argument, a parameter or result of a function type or a closure, and what a closure captures among them). **A function that uses a 256-bit operation must carry the marker** `__Raw.avx2Level()`: a call of a `__Raw.vector256...`
 built-in in a function that does not (a closure among them, whose body is a function of its own at the baseline) is `E3982`, whose message names the fix. The level is the call's, never the
 value's: `NeedsAvx2` of the built-in's row (`intrinsicNeedsAvx2`, which `callFunction` asks through `refusesVectorWithoutLevel`), so a value that a function only holds, which it can have got
 from nowhere else, implies nothing. The operations that the 128-bit vectors have (`VecBin`, `VecShift`, `VecShuffleDwords`, `VecAlignBytes`, `VecLoad`, `VecStore`) take their width from the kinds of

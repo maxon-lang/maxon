@@ -2,7 +2,7 @@
 
 // compiledFrom is the regex that the settings ask for.
 function compiledFrom(settings settings.Settings) returns regex.Regex throws regex.RegexError
-	var options = regex.Options.make(Option.none if settings.multiline else Option.some(settings.terminator()))
+	var options = regex.Options.make(regex.Terminator.multiline if settings.multiline else regex.Terminator.line(settings.terminator()))
 	options.flags.multiLine = true
 	options.flags.dotAll = settings.multiline and settings.dotAll
 	options.flags.unicode = settings.unicode
@@ -38,7 +38,7 @@ end 'askedOf'
 
 // asksPlaces is whether what is written tells where in a line the matches are.
 function asksPlaces(asked settings.Settings) returns bool
-	return asked.colored or asked.onlyMatching or asked.replacement.isSome() or asked.columns or asked.isJson or asked.stats or asked.multiline or asked.report == settings.Report.countMatches
+	return asked.colored or asked.onlyMatching or asked.replacement.isSet() or asked.columns or asked.isJson or asked.stats or asked.multiline or asked.report == settings.Report.countMatches
 end 'asksPlaces'
 
 // hasUpperCase is whether a pattern has a letter in upper case that stands for itself.
@@ -110,13 +110,13 @@ export function runWith(chosen settings.Settings) returns ExitCode
 		return 2
 	end 'refused'
 	let asked = freeze(askedOf(chosen, pattern: pattern))
-	if asksPlaces(asked) then pattern.prepare(chosen.replacement.isSome())
-	let index = indexFor(chosen, pattern: pattern)
+	if asksPlaces(asked) then pattern.prepare(chosen.replacement.isSet())
+	let index = try cache.IndexUse.indexed(indexFor(chosen, pattern: pattern)) otherwise cache.IndexUse.unindexed
 	var searcher = search.Searcher.make(asked, pattern: pattern)
 	let startedAt = Clock.nowNanos()
 	var all = search.Tally.empty()
 	if chosen.workers > 1 and not isOneFile(chosen) 'parallel'
-		var crew = Crew.make(asked, searcher: Option.some(searcher), surveyor: surveyor, index: index)
+		var crew = Crew.make(asked, searcher: Work.searchFiles(searcher), surveyor: surveyor, index: index)
 		walkWith(crew, surveyor: surveyor, chosen: chosen, problems: problems)
 		let (found, fresh) = crew.finish(problems)
 		saveIndex(index, fresh: fresh, problems: problems)
@@ -125,12 +125,10 @@ export function runWith(chosen settings.Settings) returns ExitCode
 	end 'parallel'
 	var keeper = cache.Keeper.make(index)
 	var walker = walk.Walker.make(surveyor)
-	searcher.writer = Option.some(search.Writer.gathering(asked))
+	searcher.writer = search.Output.streaming(search.Writer.gathering(asked))
 	while true 'files'
-		let next = walker.next()
-		tellAll(walker.surveyor, problems: problems)
-		if not next.isSome() then break 'files'
-		let found = searchWhole(searcher, file: next.unwrap(), chosen: chosen, problems: problems, keeper: keeper)
+		let next = try nextFile(walker, problems: problems) otherwise break 'files'
+		let found = searchWhole(searcher, file: next, chosen: chosen, problems: problems, keeper: keeper)
 		all.add(found)
 		if isEnough(all, chosen: chosen) then return 0
 	end 'files'
@@ -161,30 +159,31 @@ function walkWith(mutates crew Crew, mutates surveyor walk.Surveyor, chosen sett
 	end 'path'
 	var walker = walk.Walker.over(surveyor.clone(), roots: steps)
 	while true 'files'
-		let next = walker.next()
-		tellAll(walker.surveyor, problems: problems)
-		if not next.isSome() then break 'files'
-		pieces.push(Piece.file(next.unwrap()))
+		let next = try nextFile(walker, problems: problems) otherwise break 'files'
+		pieces.push(Piece.file(next))
 	end 'files'
 	crew.march(pieces, problems: problems)
 end 'walkWith'
 
-// indexFor is the index that the run may pass over files by: none where it was not asked for, or where a file that does not match has
-// something to tell too.
-function indexFor(chosen settings.Settings, pattern regex.Regex) returns Option with frozen with cache.Index
-	if chosen.tellsOfMisses() or chosen.invert or chosen.decompress then return Option.none
-	if chosen.encoding != settings.Encoding.auto and chosen.encoding != settings.Encoding.none then return Option.none
-	if chosen.paths.count() != 1 or isOneFile(chosen) then return Option.none
-	if not chosen.cacheFolder.isSome() then return Option.none
-	return match consumes cache.Index.open(chosen.cacheFolder.clone().unwrap(), root: chosen.paths.get(0), needles: pattern.needles) 'index'
-		some(index) gives Option.some(freeze(index))
-		none gives Option.none
-	end 'index'
+function indexFor(chosen settings.Settings, pattern regex.Regex) returns frozen with cache.Index throws Miss
+	if chosen.tellsOfMisses() or chosen.invert or chosen.decompress then throw Miss.notFound
+	if chosen.encoding != settings.Encoding.auto and chosen.encoding != settings.Encoding.none then throw Miss.notFound
+	if chosen.paths.count() != 1 or isOneFile(chosen) then throw Miss.notFound
+	let folder = match chosen.cacheFolder 'directory'
+		disabled throws Miss.notFound
+		directory(path) gives path.clone()
+	end 'directory'
+	let index = try cache.Index.open(folder, root: chosen.paths.get(0), needles: pattern.needles) otherwise throw Miss.notFound
+	return freeze(index)
 end 'indexFor'
 
-function saveIndex(index Option with frozen with cache.Index, fresh cache.Records, mutates problems Problems)
-	if not index.isSome() then return
-	try index.clone().unwrap().save(fresh) otherwise (error) 'unsaved'
+function saveIndex(index cache.IndexUse, fresh cache.Records, mutates problems Problems)
+	var held as frozen with cache.Index
+	match index 'cache'
+		unindexed then return
+		indexed(known) then held = known.clone()
+	end 'cache'
+	try held.save(fresh) otherwise (error) 'unsaved'
 		problems.note(error.displayReason())
 	end 'unsaved'
 end 'saveIndex'
@@ -215,6 +214,15 @@ function askTypes(mutates types walk.Types, chosen settings.Settings) throws wal
 	end 'asked'
 end 'askTypes'
 
+function nextFile(mutates walker walk.Walker, mutates problems Problems) returns walk.Found throws walk.Miss
+	let file = try walker.next() otherwise 'end'
+		tellAll(walker.surveyor, problems: problems)
+		throw walk.Miss.notFound
+	end 'end'
+	tellAll(walker.surveyor, problems: problems)
+	return file
+end 'nextFile'
+
 function tellAll(mutates surveyor walk.Surveyor, mutates problems Problems)
 	for note in surveyor.notes 'notes'
 		problems.note(note)
@@ -237,7 +245,7 @@ let listedRoom = 32768 as Count
 
 function listFiles(mutates surveyor walk.Surveyor, chosen frozen with settings.Settings, mutates problems Problems) returns ExitCode
 	if chosen.workers > 1 and not chosen.isQuiet 'parallel'
-		var crew = Crew.make(chosen, searcher: Option.none, surveyor: surveyor, index: Option.none)
+		var crew = Crew.make(chosen, searcher: Work.listFiles, surveyor: surveyor, index: cache.IndexUse.unindexed)
 		walkWith(crew, surveyor: surveyor, chosen: chosen, problems: problems)
 		let (found, _) = crew.finish(problems)
 		return 2 if problems.any else 0 if found.files > 0 else 1
@@ -247,12 +255,10 @@ function listFiles(mutates surveyor walk.Surveyor, chosen frozen with settings.S
 	var listed = ByteArray.create(listedRoom, zeroed: false)
 	var links = search.Links.make(chosen)
 	while true 'files'
-		let next = walker.next()
-		tellAll(walker.surveyor, problems: problems)
-		if not next.isSome() then break 'files'
+		let next = try nextFile(walker, problems: problems) otherwise break 'files'
 		isAny = true
 		if chosen.isQuiet then return 0
-		listed.appendString(listedName(next.unwrap().shown, chosen: chosen, links: links))
+		listed.appendString(listedName(next.shown, chosen: chosen, links: links))
 		if listed.count() < listedRoom then continue 'files'
 		print(String.from(listed))
 		listed.clear()
@@ -297,9 +303,9 @@ end 'searchFile'
 
 // tellTrouble tells what went wrong in the search of a file.
 function tellTrouble(mutates searcher search.Searcher, directory String, name String, found search.Tally, mutates problems Problems)
-	if searcher.trouble.isSome() 'trouble'
-		problems.tell("{directory}{name}: {searcher.trouble.clone().unwrap()}")
-		searcher.trouble = Option.none
+	if let reason = try searcher.trouble.problem() 'trouble'
+		problems.tell("{directory}{name}: {reason}")
+		searcher.trouble = search.ReadStatus.complete
 	end 'trouble'
 	if found.gaveUp > 0 then problems.tell("{directory}{name}: the pattern exceeded the limit of its steps")
 end 'tellTrouble'

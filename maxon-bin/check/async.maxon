@@ -64,6 +64,7 @@ function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	c.typing.startCrossings.insert(e as Count, value: ast.StartCrossingList.create(0))
 	for spec in info.paramSpecs 'eager'
 		if spec.has(ast.ParamFlag.lazy) then continue 'eager'
+		if ast.isByAddress(spec.conv) and refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: spec.ty, place: TypePlace.startedChange, errs: errs) then return false
 		if not requireStartCrossing(c, p: p, ms: ms, e: e, crossing: ast.StartCrossing.make(name.clone(), part: ast.StartPart.param(spec.name.clone()), at: e, ty: spec.ty), errs: errs) then return false
 	end 'eager'
 	let subject = ast.callSubject(ms.tree(), e: call, kind: info.kind)
@@ -72,18 +73,21 @@ function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return true
 end 'requireStartable'
 
+function failCrossingAt(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, denied ast.CrossingDenied, mutates errs diag.ErrorList)
+	let refusal = denied.refusal()
+	failAt(c, p: p, ms: ms, node: node, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
+end 'failCrossingAt'
+
 // requireStartCrossing refuses crossing, a value that the async call e gives its coroutine, where its type may not leave this green
 // thread (ast.startRefusal), and records one that the type arguments of an instance say more of, which each instance is judged for
 // (ir.requireStartCrossings). It is false when it refused it.
 function requireStartCrossing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes crossing ast.StartCrossing, mutates errs diag.ErrorList) returns bool
-	let refused = ast.startRefusal(ms.types, reads: p.types, callee: crossing.callee, part: crossing.part, t: crossing.ty)
-	if not refused.isSome() 'crosses'
-		noteStartCrossing(c, p: p, ms: ms, e: e, crossing: crossing)
-		return true
-	end 'crosses'
-	let refusal = refused.unwrap()
-	failAt(c, p: p, ms: ms, node: crossing.at, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
-	return false
+	try ast.startRefusal(ms.types, reads: p.types, callee: crossing.callee, part: crossing.part, t: crossing.ty) otherwise (denied) 'denied'
+		failCrossingAt(c, p: p, ms: ms, node: crossing.at, denied: denied, errs: errs)
+		return false
+	end 'denied'
+	noteStartCrossing(c, p: p, ms: ms, e: e, crossing: crossing)
+	return true
 end 'requireStartCrossing'
 
 // noteStartCrossing records crossing, of the async call e, where its type mentions a type parameter. The body of a loop is walked again
@@ -208,10 +212,7 @@ function distributes(mutates ms ast.ModuleState, e ast.NodeID, over ast.NodeID, 
 	if kind != ast.NodeKind.condExpr and kind != ast.NodeKind.matchExpr then return false
 	if not ast.comes(ms.tree(), e: over) then return false
 	ms.ownsTree()
-	let extent = match consumes ast.innerExtent(ms.tree(), e: e) 'written'
-		some(found) gives found
-		none gives panic("check: an await or a cancel of a conditional or a match whose end no text holds")
-	end 'written'
+	let extent = try ast.innerExtent(ms.tree(), e: e) otherwise panic("check: an await or a cancel of a conditional or a match whose end no text holds")
 	// What e was made of is written where the await or the cancel that was first distributed is.
 	let written = ast.WrittenOver.make(e, root: ms.tree().writtenRootOf(e), begin: extent.begin as ast.TextOffset, until: extent.until as ast.TextOffset)
 	let start = ms.tree().startOf(over)
@@ -287,9 +288,7 @@ end 'distributesWritten'
 // distributesCancel is distributes of the call e where it is a written cancel of a conditional or a match each of whose
 // values is written 'async ...', which alone says before the typing that the cancel is a promise's.
 function distributesCancel(mutates ms ast.ModuleState, e ast.NodeID) returns bool
-	let found = ast.memberCallee(ms.tree(), call: e)
-	if not found.isSome() then return false
-	let callee = found.unwrap()
+	let callee = try ast.memberCallee(ms.tree(), call: e) otherwise return false
 	if ast.memberExprName(ms.tree(), id: callee) != cancelDoor or ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: e)) != 0 then return false
 	let over = ast.memberExprObj(ms.tree(), id: callee)
 	return startsOnly(ms.tree(), e: over) and distributes(ms, e: e, over: over, spread: Spread.cancels(callee))
@@ -310,7 +309,7 @@ end 'startsOnly'
 // made a conditional or a match of, the first await or cancel that it gives.
 function leadingWritten(t ast.Tree, e ast.NodeID) returns ast.NodeID
 	var at = e
-	while t.writtenOverOf(at).isSome() and (t.kindOf(at) == ast.NodeKind.condExpr or t.kindOf(at) == ast.NodeKind.matchExpr) 'down'
+	while t.hasWrittenOver(at) and (t.kindOf(at) == ast.NodeKind.condExpr or t.kindOf(at) == ast.NodeKind.matchExpr) 'down'
 		for value in ast.branchValues(t, e: at) 'values'
 			if not ast.comes(t, e: value) then continue 'values'
 			at = value

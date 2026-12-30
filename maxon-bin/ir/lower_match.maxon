@@ -15,13 +15,12 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let overSelf = ast.isIntegerSelf(ms.types, reads: p.types, t: exprType(p, module: l.module, node: subjectNode))
 	let mark = l.pending.count()
 	// A match with an arm that lends a payload finds where the subject lies, once, and reads it from there.
-	var lent as Option with SubjectPlace
-	lent = Option.none
+	var lent = LentSubject.unfound
 	var subject = noReg
 	if not ast.matchCoreConsumes(p.moduleAt(l.mi).tree, id: core) and ast.lendsAnyPayload(p.moduleAt(l.mi).tree, core: core) 'lends'
 		let found = subjectPlace(l, p: p, ms: ms, subject: subjectNode, st: st)
 		subject = subjectValue(l, p: p, ms: ms, subject: found)
-		lent = Option.some(found.clone())
+		lent = LentSubject.lies(found.clone())
 	end 'lends' else 'reads'
 		subject = lowerRead(l, p: p, ms: ms, e: subjectNode)
 	end 'reads'
@@ -126,7 +125,7 @@ end 'lowerMatch'
 // closedSubject is whether a match on a value of type st that has no default arm names every value st can hold, which the
 // checker holds an enum, a union and a bool to: its last arm then takes what no arm before it took, untested.
 function closedSubject(p ast.Project, ms ast.ModuleState, st ast.TypeID) returns bool
-	return match ast.matchDomainOf(ms.types, reads: p.types, t: st).unwrap() 'domain'
+	return match (try ast.matchDomainOf(ms.types, reads: p.types, t: st) otherwise panic("ir: a match over a subject that takes no patterns is lowered")) 'domain'
 		cases or
 		bool gives true
 		integer or
@@ -142,6 +141,12 @@ function payloadAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: index)
 end 'payloadAt'
 
+// LentSubject is where the subject of a match lies, found where an arm lends a payload of it.
+union LentSubject
+	unfound
+	lies(place SubjectPlace)
+end 'LentSubject'
+
 // declarePayload declares local, which a pattern binds a payload to, in the arm's scope, and is the kind of its value.
 function declarePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalEntry) returns IrKind
 	declareLocal(l, slot: slotOf(l, e: local), in: DeclaredIn.own)
@@ -150,7 +155,7 @@ end 'declarePayload'
 
 // borrowPayloads binds the payload an arm names to a borrow of the subject's box, and lends a binding written 'mutates' the
 // payload where it lies (lent, the subject's place).
-function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, subject Reg, st ast.TypeID, lent Option with SubjectPlace)
+function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, subject Reg, st ast.TypeID, lent LentSubject)
 	let patternsRef = ast.matchArmPatternsRef(p.moduleAt(l.mi).tree, id: arm)
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(patternsRef) 'patterns'
 		let pat = p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID
@@ -161,8 +166,8 @@ function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 				let kind = declarePayload(l, p: p, ms: ms, local: local)
 				if ast.isMutatesBinding(p.moduleAt(l.mi).tree, v: local) 'mutates'
 					match lent 'place'
-						some(place) then lendPayload(l, p: p, ms: ms, local: info.bindings.get(j), subject: place, caseIndex: info.caseIdx, index: j)
-						none then panic("lower: a payload lent from a subject that has no place")
+						lies(place) then lendPayload(l, p: p, ms: ms, local: info.bindings.get(j), subject: place, caseIndex: info.caseIdx, index: j)
+						unfound then panic("lower: a payload lent from a subject that has no place")
 					end 'place'
 					continue 'bindings'
 				end 'mutates'
@@ -209,7 +214,7 @@ end 'takeApart'
 function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, st ast.TypeID, overSelf bool, subject Reg, body BlockID)
 	let fail = l.b.newBlock()
 	let form = ast.patternForm(p.moduleAt(l.mi).tree, id: pat)
-	let domain = ast.matchDomainOf(ms.types, reads: p.types, t: st).unwrap()
+	let domain = try ast.matchDomainOf(ms.types, reads: p.types, t: st) otherwise panic("ir: a match over a subject that takes no patterns is lowered")
 	if form == ast.PatternKind.patCase 'case'
 		let scrutinee = caseIndexOf(l, p: p, ms: ms, t: st, v: subject)
 		let cmp = compareWith(l, op: CmpOp.cmpEq, a: scrutinee, value: try patternInfoAt(p, module: l.module, node: pat).caseIdx as Word otherwise panic("ir: a case index is out of range"), unsigned: false)

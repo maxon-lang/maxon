@@ -1,5 +1,33 @@
 // What the oracle stopOwed keeps of the returns it holds to a stop.
 
+test 'a stop in a leaf probes the frame record before finding the changed return at the stack pointer'
+	var m = newRig()
+	var program = thaw(m.program)
+	(try program.parts.get(0) otherwise panic("the rig has no code")).walk = backend.CodeWalk.leaf(0, prologue: 0)
+	m.program = freeze(program)
+	let changed = oneFunctionStart + linuxPageBytes
+	backend.placeSymbol(m.linked, symbol: ir.rtSymbol(ir.Rt.rtReturnPreempt), start: changed)
+	m.thread.regs.setFp(scratch + linuxPageBytes)
+	m.thread.regs.setSp(scratch)
+	store64(m.memory, address: scratch, value: changed)
+	let before = m.memory.resident
+	let slot = try m.returnIntoProgram(0) otherwise panic("the walk missed the changed return")
+	Expect.equal(slot, expected: scratch)
+	Expect.equal(m.memory.resident, expected: table.successor(before))
+	Expect.equal(m.memory.cachedPage, expected: pageOf(scratch))
+end 'a stop in a leaf probes the frame record before finding the changed return at the stack pointer'
+
+test 'a stop probes the stack base even where the low word of the stack is zero'
+	var m = newRig()
+	let low = scratch + linuxPageBytes
+	let green = low - (greenSwitchOffset + switchStackLowOffset)
+	store64(m.memory, address: green + greenStackOffset, value: scratch)
+	let before = m.memory.resident
+	Expect.isFalse(m.hasStopRoom(green, returned: low))
+	Expect.equal(m.memory.resident, expected: table.successor(before))
+	Expect.equal(m.memory.cachedPage, expected: pageOf(green + greenSwitchOffset + switchStackBaseOffset))
+end 'a stop probes the stack base even where the low word of the stack is zero'
+
 test 'a return held to a stop is judged once however many asks land below it, and is held until it is made'
 	var stops = StopsOwed.none()
 	var counted = StopTally.none()
@@ -7,12 +35,12 @@ test 'a return held to a stop is judged once however many asks land below it, an
 	stops.hold(0x9000, owed: StopOwed.make(0x100, landed: "one"), tally: counted)
 	stops.hold(0x9000, owed: StopOwed.make(0x100, landed: "two"), tally: counted)
 	Expect.equal(counted.judged, expected: 1)
-	match consumes stops.made(0x9000) 'held'
-		some(owed) then table.assertEqStr(owed.landed, expected: "two", label: "where the last ask landed")
-		none then panic("a held return is not held")
-	end 'held'
+	let owed = try stops.made(0x9000) otherwise panic("a held return is not held")
+	table.assertEqStr(owed.landed, expected: "two", label: "where the last ask landed")
 	Expect.isTrue(stops.isEmpty())
-	Expect.isFalse(stops.made(0x9000).isSome(), message: "a return that was made is held still")
+	if let still = try stops.made(0x9000) 'held'
+		panic("a return that was made is held still, which landed in {still.landed}")
+	end 'held'
 end 'a return held to a stop is judged once however many asks land below it, and is held until it is made'
 
 test 'the returns held on a stack are those whose word lies in it'
@@ -32,10 +60,14 @@ test 'a move of a stack takes its green thread\'s held returns along, and ends a
 	var counted = StopTally.none()
 	let move = StackMove.make(0x800, high: 0x2000, distance: 0x4000)
 	stops.hold(0x1000, owed: StopOwed.make(0x100, landed: "f"), tally: counted)
-	Expect.isFalse(stops.moveWith(0x100, move: move).isSome(), message: "a return of the green thread that moves ended its move")
-	Expect.isTrue(stops.made(move.moved(0x1000)).isSome(), message: "the return did not go with the stack")
+	try stops.moveWith(0x100, move: move) otherwise panic("a return of the green thread that moves ended its move")
+	_ = try stops.made(move.moved(0x1000)) otherwise panic("the return did not go with the stack")
 	stops.hold(0x1000, owed: StopOwed.make(0x100, landed: "f"), tally: counted)
-	Expect.equal(stops.moveWith(0x200, move: move).unwrap(), expected: 0x100)
+	try stops.moveWith(0x200, move: move) otherwise (foreign) 'ended'
+		Expect.equal(foreign.green(), expected: 0x100)
+		return
+	end 'ended'
+	panic("a move took a return of another green thread along")
 end 'a move of a stack takes its green thread\'s held returns along, and ends at one of another green thread, which it gives'
 
 test 'a held return that is judged no more is taken where the ask was and excused where it stands, and the tallies add'
@@ -62,12 +94,12 @@ test 'a stack move and an image release leave the return at the same address in 
 	Expect.isTrue(m.process.stops.isEmpty())
 	m.process.stops.hold(slot, owed: StopOwed.make(0x200, landed: "child"), tally: m.stops)
 	m.switchTo(mainThread)
-	Expect.isFalse(m.process.stops.moveWith(0x100, move: move).isSome())
+	try m.process.stops.moveWith(0x100, move: move) otherwise panic("a return of another process ended the move")
 	m.switchTo(worker)
 	Expect.equal(m.process.stops.within(slot, high: move.high).count(), expected: 1)
 	m.releaseAddressSpace()
 	Expect.isTrue(m.process.stops.isEmpty())
 	m.switchTo(mainThread)
-	Expect.equal(m.process.stops.made(move.moved(slot)).unwrap().green, expected: 0x100)
+	Expect.equal((try m.process.stops.made(move.moved(slot)) otherwise panic("the return that the parent holds is gone")).green, expected: 0x100)
 	Expect.equal(m.stops.judged, expected: 2)
 end 'a stack move and an image release leave the return at the same address in another process intact'

@@ -23,8 +23,8 @@ type RegularFile implements FileObject
 	// mapped it takes what lies before it.
 	function read(mutates self, mutates file OpenFile, mutates memory Memory, request Request) returns Transfer
 		let from = match request.place 'place'
-			some(place) gives place
-			none gives file.position
+			at(place) gives place
+			atPosition gives file.position
 		end 'place'
 		let asked = smaller(request.bytes, b: bytesPast(from, length: memory.contentsAt(contents).length))
 		var moved = 0 as Count
@@ -38,7 +38,7 @@ type RegularFile implements FileObject
 			end 'fault'
 			moved = ir.wrapAdd(moved, b: part)
 		end 'pages'
-		if not request.place.isSome() then file.position = ir.wrapAdd(from, b: moved)
+		if request.place.isAtPosition() then file.position = ir.wrapAdd(from, b: moved)
 		return Transfer.done(moved, events: 0)
 	end 'read'
 
@@ -63,7 +63,7 @@ type RegularFile implements FileObject
 		return linuxEpollIn or linuxEpollOut
 	end 'ready'
 
-	function status(at ObjectIndex) returns Option with FileStatus
+	function status(at ObjectIndex) returns FileStatus throws Miss
 		panic("model: a regular file is asked for its status past the tree")
 	end 'status'
 
@@ -90,8 +90,13 @@ end 'Room'
 extension Machine
 	// contentsOf is what an open regular file has.
 	function contentsOf(file OpenFileIndex) returns ContentsIndex
-		return system.tree.contentsOf(self.nodeOf(file).unwrap()).unwrap()
+		return try system.tree.contentsOf(self.regularNode(file)) otherwise panic("model: an open regular file with no contents in the tree")
 	end 'contentsOf'
+
+	// regularNode is the file of the tree that an open regular file is, which every one is.
+	function regularNode(file OpenFileIndex) returns NodeIndex
+		return try self.nodeOf(file) otherwise panic("model: an open regular file that is no file of the tree")
+	end 'regularNode'
 
 	// regularWritten is a write of an open regular file. One of any bytes counts as a change of it, though its address gives none.
 	function regularWritten(mutates self, call SystemCall, fd Count, file OpenFileIndex, address Count, asked Count) returns SyscallOutcome
@@ -106,7 +111,7 @@ extension Machine
 
 	// regularChanged gives an open regular file the time of a change of its bytes, which takes its privileges off (file_modified).
 	function regularChanged(mutates self, file OpenFileIndex)
-		system.tree.losesPrivileges(self.nodeOf(file).unwrap())
+		system.tree.losesPrivileges(self.regularNode(file))
 		self.nodeWritten(file)
 	end 'regularChanged'
 
@@ -129,7 +134,7 @@ extension Machine
 
 	// passesDisks is whether a length is past what the model knows that the file system of an open file takes.
 	function passesDisks(file OpenFileIndex, length Count) returns bool
-		return length > mostDiskBytes and not system.tree.node(self.nodeOf(file).unwrap()).system.isInMemory()
+		return length > mostDiskBytes and not system.tree.node(self.regularNode(file)).system.isInMemory()
 	end 'passesDisks'
 
 	// showsStores is whether a longer file might have what a mapping stored past the end that it had. In a file system in memory it has it
@@ -183,8 +188,9 @@ extension Machine
 
 	function positionMoved(mutates self, file OpenFileIndex, by Count, whence Count) returns SyscallOutcome
 		if whence > linuxSeekHole then return failure(linuxEinval)
-		let refusal = self.positionless(file, call: SystemCall.lseek)
-		if refusal.isSome() then return refusal.unwrap()
+		try self.requirePositioned(file, call: SystemCall.lseek) otherwise (refusal) 'refused'
+			return refusal
+		end 'refused'
 		if whence > linuxSeekEnd then return gapOf(GapKind.files, what: "lseek by the whence {whence}")
 		let base = system.files.file(file).position if whence == linuxSeekCur else memory.contentsAt(self.contentsOf(file)).length if whence == linuxSeekEnd else 0
 		let to = ir.wrapAdd(base, b: by)
@@ -194,20 +200,20 @@ extension Machine
 		return SyscallOutcome.returned(to)
 	end 'positionMoved'
 
-	// positionless is what a call of a place in a file answers of one that is no regular file, none of one that is.
-	function positionless(file OpenFileIndex, call SystemCall) returns Option with SyscallOutcome
-		return match system.files.object(system.files.objectOf(file)).kind() 'kind'
-			regularFile gives Option.none
+	// requirePositioned throws what a call of a place in a file answers of one that is no regular file.
+	function requirePositioned(file OpenFileIndex, call SystemCall) throws SyscallOutcome
+		match system.files.object(system.files.objectOf(file)).kind() 'kind'
+			regularFile then return
 			pipe or
 			socket or
-			connection gives Option.some(failure(linuxEspipe))
+			connection throws failure(linuxEspipe)
 			pidfd or
 			signals or
 			ownText or
 			zeros or
-			other gives Option.some(gapOf(GapKind.files, what: "{callName(call.rawValue)} of a file that is no regular one"))
+			other throws gapOf(GapKind.files, what: "{callName(call.rawValue)} of a file that is no regular one")
 		end 'kind'
-	end 'positionless'
+	end 'requirePositioned'
 
 	// pread64Call is pread64(fd, buffer, count, offset), which leaves the position where it is.
 	function pread64Call(mutates self, args Words) returns SyscallOutcome
@@ -221,10 +227,12 @@ extension Machine
 	end 'pread64Call'
 
 	function readAt(mutates self, place Count, fd Count, file OpenFileIndex, args Words) returns SyscallOutcome
-		let refusal = self.positionless(file, call: SystemCall.pread64)
-		if refusal.isSome() then return refusal.unwrap()
-		let refusalOfRoom = self.refusedRoom(file, direction: Direction.reads, place: place, args: args)
-		if refusalOfRoom.isSome() then return refusalOfRoom.unwrap()
+		try self.requirePositioned(file, call: SystemCall.pread64) otherwise (refusal) 'refused'
+			return refusal
+		end 'refused'
+		try self.requireRoom(file, direction: Direction.reads, place: place, args: args) otherwise (refusalOfRoom) 'refused'
+			return refusalOfRoom
+		end 'refused'
 		let asked = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
 		return self.transfers(SystemCall.pread64, direction: Direction.reads, fd: fd, file: file, whole: Request.placed(argumentAt(args, at: 1), bytes: asked, place: place))
 	end 'readAt'

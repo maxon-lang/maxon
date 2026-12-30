@@ -24,36 +24,46 @@ end 'EnvironmentAddition'
 
 export typealias EnvironmentAdditions = Array with EnvironmentAddition
 
+// LaunchDirectory is where a program starts: the debugger's own directory, or the one a launch names.
+export union LaunchDirectory
+	inherited
+	at(path String)
+
+	export function isStated() returns bool
+		return match self 'directory'
+			inherited gives false
+			at(_) gives true
+		end 'directory'
+	end 'isStated'
+end 'LaunchDirectory'
+
 export type ProgramLaunch
 	export var executable as String
 	export var arguments as StringArray
 	export var additions as EnvironmentAdditions
-	// workingDirectory is where the program starts, the debugger's own where none.
-	export var workingDirectory as Option with String
+	export var workingDirectory as LaunchDirectory
 	// endsTreeAtExit asks for the end of the program's tree at its exit, and for what that end ended (ProgramEnd).
 	export var endsTreeAtExit as bool
 
 	export static function make(consumes executable String, consumes arguments StringArray) returns ProgramLaunch
-		return ProgramLaunch{executable: executable, arguments: arguments, additions: EnvironmentAdditions.create(0), workingDirectory: Option.none, endsTreeAtExit: false}
+		return ProgramLaunch{executable: executable, arguments: arguments, additions: EnvironmentAdditions.create(0), workingDirectory: LaunchDirectory.inherited, endsTreeAtExit: false}
 	end 'make'
 
-	// assign adds the variable that the spelling NAME=VALUE sets, the value being everything after the first `=`, and gives
-	// why it cannot where it names none.
-	export function assign(mutates self, spelling String) returns Option with String
+	// assign adds the variable that the spelling NAME=VALUE sets, the value being everything after the first `=`, and refuses a
+	// spelling that names none.
+	export function assign(mutates self, spelling String) throws DebugFault
 		let split = lengthBefore(spelling, byte: nameSeparator)
-		if split == spelling.byteLength() then return Option.some("it has no '=': spell a variable NAME=VALUE")
+		if split == spelling.byteLength() then throw DebugFault.refused("it has no '=': spell a variable NAME=VALUE")
 		let name = spelling.sliceBytes(0, endPos: split).clone()
 		let value = spelling.sliceBytes(table.successor(split), endPos: spelling.byteLength()).clone()
-		let refusal = additionRefusal(name, value: value)
-		if refusal.isSome() then return refusal
+		try additionRefusal(name, value: value)
 		additions.push(EnvironmentAddition.make(name, value: value))
-		return Option.none
 	end 'assign'
 
 	// assignDefault is assign, but leaves the launch as it is where an assignment already names the variable (sets).
-	export function assignDefault(mutates self, spelling String) returns Option with String
-		if self.sets(spelling.sliceBytes(0, endPos: lengthBefore(spelling, byte: nameSeparator)).clone()) then return Option.none
-		return self.assign(spelling)
+	export function assignDefault(mutates self, spelling String) throws DebugFault
+		if self.sets(spelling.sliceBytes(0, endPos: lengthBefore(spelling, byte: nameSeparator)).clone()) then return
+		try self.assign(spelling)
 	end 'assignDefault'
 
 	// sets is whether an assignment names the variable, in any spelling that the system reads as its name.
@@ -63,14 +73,13 @@ export type ProgramLaunch
 	end 'sets'
 end 'ProgramLaunch'
 
-// additionRefusal is why a variable cannot be set for the program, or none where it can: the name is what the system keys the
-// environment by, and the debug stream's is the debugger's own.
-export function additionRefusal(name String, value String) returns Option with String
-	if name == "" then return Option.some("an environment variable's name is empty")
-	if lengthBefore(name, byte: nameSeparator) != name.byteLength() then return Option.some("the environment variable name '{name}' has a '=' in it")
-	if lengthBefore(name, byte: nulByte) != name.byteLength() or lengthBefore(value, byte: nulByte) != value.byteLength() then return Option.some("the environment variable '{name}' has a NUL byte in its name or value")
-	if name.toLower() == debugStreamVariable.toLower() then return Option.some("the environment variable '{name}' is set by the debugger itself, for a session that traces")
-	return Option.none
+// additionRefusal refuses a variable that cannot be set for the program: the name is what the system keys the environment by,
+// and the debug stream's is the debugger's own.
+export function additionRefusal(name String, value String) throws DebugFault
+	if name == "" then throw DebugFault.refused("an environment variable's name is empty")
+	if lengthBefore(name, byte: nameSeparator) != name.byteLength() then throw DebugFault.refused("the environment variable name '{name}' has a '=' in it")
+	if lengthBefore(name, byte: nulByte) != name.byteLength() or lengthBefore(value, byte: nulByte) != value.byteLength() then throw DebugFault.refused("the environment variable '{name}' has a NUL byte in its name or value")
+	if name.toLower() == debugStreamVariable.toLower() then throw DebugFault.refused("the environment variable '{name}' is set by the debugger itself, for a session that traces")
 end 'additionRefusal'
 
 export function isRequestedWorkers(count Count) returns bool
@@ -115,15 +124,31 @@ export function debuggeeBuild(subject String, outputDir String, traced bool) ret
 	return DebuggeeBuild.make(words, output: output)
 end 'debuggeeBuild'
 
+// TraceSegment is the segment a program is to write its debug stream to.
+union TraceSegment
+	untraced
+	at(name String)
+
+	function isTraced() returns bool
+		return match self 'segment'
+			untraced gives false
+			at(_) gives true
+		end 'segment'
+	end 'isTraced'
+end 'TraceSegment'
+
 // environmentOf is the environment the program starts with: the debugger's own, the launch's additions, and, where the
 // session traces, the segment the program writes its debug stream to. It is the one place the additions meet the debug
 // stream's variable, which an addition may not name.
-function environmentOf(launch ProgramLaunch, traceSegment Option with String) returns Environment
-	if launch.additions.count() == 0 and not traceSegment.isSome() then return Environment.inherit
+function environmentOf(launch ProgramLaunch, traceSegment TraceSegment) returns Environment
+	if launch.additions.count() == 0 and not traceSegment.isTraced() then return Environment.inherit
 	var variables = EnvMap.create()
 	for addition in launch.additions 'additions'
 		variables.upsert(addition.name.clone(), value: addition.value.clone())
 	end 'additions'
-	if traceSegment.isSome() then variables.upsert(debugStreamVariable, value: traceSegment.clone().unwrap())
+	match traceSegment 'segment'
+		at(name) then variables.upsert(debugStreamVariable, value: name.clone())
+		untraced then break
+	end 'segment'
 	return Environment.inheritUpdating(variables)
 end 'environmentOf'

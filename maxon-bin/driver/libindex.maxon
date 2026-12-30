@@ -112,8 +112,8 @@ end 'libraryFilesOf'
 
 function libraryPlaceKept(p ast.Project, keeping CacheKeeping) returns bool
 	return match p.home.library 'library'
-		some(dir) gives cachePlaceOf(p, dir: dir, keeping: keeping).isKept()
-		none gives true
+		located(dir) gives cachePlaceOf(p, dir: dir, keeping: keeping).isKept()
+		absent gives true
 	end 'library'
 end 'libraryPlaceKept'
 
@@ -125,27 +125,23 @@ function indexSetupOf(p ast.Project, files LibraryFiles, options Options, cache 
 	if not usesBuildCache(options) or files.isEmpty() then return IndexSetup.off()
 	var stamp = 0 as Count
 	match cache.now 'now'
-		some(t) then stamp = t
-		none then return IndexSetup.off()
+		stamped(t) then stamp = t
+		unknown then return IndexSetup.off()
 	end 'now'
 	if not libraryPlaceKept(p, keeping: cache.keeping) then return IndexSetup.off()
 	return indexSetupOver(files, compiler: options.compiler, dir: options.cacheDir, stamp: stamp)
 end 'indexSetupOf'
 
 // readIndexReadOnly reads the library's names index for a compile that does not write to the build cache (such as `check`),
-// through the same key and freshness door as `build` (indexSetupOver, readIndex with store: Option.none), without creating or
+// through the same key and freshness door as `build` (indexSetupOver, readIndex with store: HeldStore.unopened), without creating or
 // modifying any file in the cache.
 function readIndexReadOnly(p ast.Project, files LibraryFiles, options Options) returns LibraryIndex
 	if files.isEmpty() then return LibraryIndex.absent()
-	var found as ReadOnlyCache
-	match consumes readOnlyCacheOf(options) 'cache'
-		some(c) then found = c
-		none then return LibraryIndex.absent()
-	end 'cache'
-	let keeping = CacheKeeping.of(found.dir, temporary: temporaryDirectory(options.cacheTemporary))
+	let found = try readOnlyCacheOf(options) otherwise return LibraryIndex.absent()
+	let keeping = CacheKeeping.of(found.dir, temporary: options.cacheTemporary)
 	if not libraryPlaceKept(p, keeping: keeping) then return LibraryIndex.absent()
 	let setup = indexSetupOver(files, compiler: found.compiler, dir: found.dir, stamp: 0)
-	return readIndex(setup, index: StoreIndex.load(found.dir), store: Option.none)
+	return readIndex(setup, index: StoreIndex.load(found.dir), store: HeldStore.unopened)
 end 'readIndexReadOnly'
 
 // leastParallelStatModules is the smallest number of library modules for which indexSetupOver stats files in parallel.
@@ -250,13 +246,13 @@ type LibraryModuleScan
 	end 'of'
 end 'LibraryModuleScan'
 
-// scanLibraryModule is the scan of the files of module, or none where one cannot be read. A compile's scan and that of a build that
+// scanLibraryModule is the scan of the files of module, throwing Miss where one cannot be read. A compile's scan and that of a build that
 // judges its record (reachNow) both take a module's words here, from the files of the compile's list (Compile.libraryFiles) and
 // never from the project, which holds no files of a module whose home a task has out (ast.takeHome).
-function scanLibraryModule(module LibraryModuleFiles, heads project.LibraryHeads, memory project.SourceFiles) returns Option with LibraryModuleScan
+function scanLibraryModule(module LibraryModuleFiles, heads project.LibraryHeads, memory project.SourceFiles) returns LibraryModuleScan throws Miss
 	let scan = project.scanModule(module.files, heads: heads, memory: memory)
-	if not scan.readable then return Option.none
-	return Option.some(LibraryModuleScan.of(scan))
+	if not scan.readable then throw Miss.notFound
+	return LibraryModuleScan.of(scan)
 end 'scanLibraryModule'
 
 // reachDigest is the digest of the words of each module of the library, by the digest of each (wordsDigest), in the index's
@@ -282,21 +278,18 @@ end 'compiledReach'
 
 // reachNow is reachDigest of the library whose modules are files, by their words as a compile by compiler with its cache's
 // directory at cacheDir reads them: from the index kept under the files, and where it keeps none, from a scan of the files, which
-// writes no index (only a compile has what the index holds besides the words); none where a file cannot be read.
-function reachNow(files LibraryFiles, compiler table.Digest, cacheDir String) returns Option with table.Digest
-	let now = fileSystemNow(cacheDir)
-	if now.isSome() 'indexed'
-		let index = readIndex(indexSetupOver(files, compiler: compiler, dir: cacheDir, stamp: now.unwrap()), index: StoreIndex.load(cacheDir), store: Option.none)
-		if index.present then return Option.some(indexedReach(index))
+// writes no index (only a compile has what the index holds besides the words). It throws Miss where a file cannot be read.
+function reachNow(files LibraryFiles, compiler table.Digest, cacheDir String) returns table.Digest throws Miss
+	if let now = try fileSystemNow(cacheDir) 'indexed'
+		let index = readIndex(indexSetupOver(files, compiler: compiler, dir: cacheDir, stamp: now), index: StoreIndex.load(cacheDir), store: HeldStore.unopened)
+		if index.present then return indexedReach(index)
 	end 'indexed'
 	var modules = ast.Digests.create(0)
 	for module in files 'modules'
-		match consumes scanLibraryModule(module, heads: project.LibraryHeads.none(), memory: project.SourceFiles.disk()) 'scan'
-			some(scanned) then modules.push(scanned.digest.clone())
-			none then return Option.none
-		end 'scan'
+		let scanned = try scanLibraryModule(module, heads: project.LibraryHeads.none(), memory: project.SourceFiles.disk())
+		modules.push(scanned.digest.clone())
 	end 'modules'
-	return Option.some(reachDigest(modules))
+	return reachDigest(modules)
 end 'reachNow'
 
 function indexedReach(index LibraryIndex) returns table.Digest
@@ -317,13 +310,9 @@ end 'indexSettled'
 // readIndex is the index that index, the store's, holds under the setup's key, or an absent one, which the compile scans the
 // library for and writes again, where it holds none whole or one begun too soon after a file of the library was written
 // (indexSettled). A hit is copied forward through store, the process's writer, where there is one (storeGet).
-function readIndex(setup IndexSetup, index StoreIndex, store Option with SegmentStore.handle) returns LibraryIndex
+function readIndex(setup IndexSetup, index StoreIndex, store HeldStore) returns LibraryIndex
 	if not setup.enabled() then return LibraryIndex.absent()
-	var file as SealedFile
-	match consumes storeGet(index, store: store, kind: SealedKind.index, key: setup.key, now: Option.some(setup.stamp), check: ContentsCheck.onRead) 'read'
-		some(read) then file = read
-		none then return LibraryIndex.absent()
-	end 'read'
+	var file = try storeGet(index, store: store, kind: SealedKind.index, key: setup.key, now: CacheClock.stamped(setup.stamp), check: ContentsCheck.onRead) otherwise return LibraryIndex.absent()
 	if not indexSettled(setup.newest, stamp: file.uncheckedAt(indexStampPlace)) then return LibraryIndex.absent()
 	var r = file.contents()
 	var modules = IndexedModules.create(0)
@@ -348,7 +337,7 @@ function readIndex(setup IndexSetup, index StoreIndex, store Option with Segment
 end 'readIndex'
 
 // writeIndex keeps the index of the library modules in the cache under the setup's key.
-function writeIndex(setup IndexSetup, index StoreIndex, store Option with SegmentStore.handle, modules IndexedModules)
+function writeIndex(setup IndexSetup, index StoreIndex, store HeldStore, modules IndexedModules)
 	var w = table.ByteWriter.new()
 	w.count(modules.count())
 	for module in modules 'modules'
@@ -361,7 +350,7 @@ function writeIndex(setup IndexSetup, index StoreIndex, store Option with Segmen
 			w.count(ordinal)
 		end 'named'
 	end 'modules'
-	storePut(index, store: store, kind: SealedKind.index, key: setup.key, unchecked: project.CountList from [setup.stamp], contents: w.bytes, now: Option.some(setup.stamp))
+	storePut(index, store: store, kind: SealedKind.index, key: setup.key, unchecked: project.CountList from [setup.stamp], contents: w.bytes, now: CacheClock.stamped(setup.stamp))
 end 'writeIndex'
 
 // writeIndexWhenMissing writes the library's names index once a compile that has none scanned every module of the library:
@@ -409,10 +398,8 @@ end 'readsLeftOut'
 function unwrittenModules(c Compile, p ast.Project, module diag.ModuleID, parsed ast.ParsedModule) returns project.CountList
 	var modules = project.CountList.create(0)
 	for need in ast.unwrittenNeeds(p.moduleAt(ast.modIndex(module)).tier, tree: parsed.tree, decls: parsed.decls, leftOut: readsLeftOut(parsed.tree, everyTarget: c.options.everyTarget)) 'needs'
-		match ast.neededModule(p, from: module, need: need) 'needed'
-			some(id) then addLaterModule(c, modules: modules, m: ast.modIndex(id))
-			none then continue 'needs'
-		end 'needed'
+		let id = try ast.neededModule(p, from: module, need: need) otherwise continue 'needs'
+		addLaterModule(c, modules: modules, m: ast.modIndex(id))
 	end 'needs'
 	return modules
 end 'unwrittenModules'

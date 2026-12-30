@@ -1,38 +1,39 @@
 let onlyKeptKey = "a.md: test"
 
 // replayedOutcome is the outcome that a kept run whose one result, of the test onlyKeptKey, is kept replays for the first test of
-// the run, or nothing.
-function replayedOutcome(kept TestResult, key String, reruns bool) returns Option with TestOutcome
+// the run. It throws where it replays none.
+function replayedOutcome(kept TestResult, key String, reruns bool) returns TestOutcome throws Miss
 	var keys = ast.StringList.create(0)
 	keys.push(onlyKeptKey)
 	var results = ResultList.create(0)
 	results.push(kept.clone())
-	return match replayedResult(ReplayedResults.make(keys, results: results), at: 0, key: key, reruns: reruns) 'replayed'
-		some(result) gives Option.some(result.outcome)
-		none gives Option.none
-	end 'replayed'
+	let result = try replayedResult(ReplayedResults.make(keys, results: results), at: 0, key: key, reruns: reruns)
+	return result.outcome
 end 'replayedOutcome'
 
-function requireNotReplayed(got Option with TestOutcome, what String)
-	if got.isSome() then panic("specresults: {what} is replayed")
+function requireNotReplayed(kept TestResult, key String, reruns bool, what String)
+	if let outcome = try replayedOutcome(kept, key: key, reruns: reruns) 'replayed'
+		panic("specresults: {what} is replayed as {outcome}")
+	end 'replayed'
 end 'requireNotReplayed'
 
-function requireOutcome(got Option with TestOutcome, want TestOutcome, what String)
-	if not got.holds(want) then panic("specresults: {what} does not replay the outcome it should")
+function requireOutcome(kept TestResult, key String, reruns bool, want TestOutcome, what String)
+	let outcome = try replayedOutcome(kept, key: key, reruns: reruns) otherwise panic("specresults: {what} is not replayed")
+	if outcome != want then panic("specresults: {what} does not replay the outcome it should")
 end 'requireOutcome'
 
 test 'a test that passed is replayed, and one on the list that did not pass is run again'
 	let passed = TestResult.of(TestOutcome.testPassed)
-	requireOutcome(replayedOutcome(passed, key: onlyKeptKey, reruns: true), want: TestOutcome.testPassed, what: "a pass of a listed test")
-	requireOutcome(replayedOutcome(passed, key: onlyKeptKey, reruns: false), want: TestOutcome.testPassed, what: "a pass of an unlisted test")
-	requireNotReplayed(replayedOutcome(TestResult.failed("chance"), key: onlyKeptKey, reruns: true), what: "a failure of a listed test")
-	requireNotReplayed(replayedOutcome(TestResult.unsupported("not supported"), key: onlyKeptKey, reruns: true), what: "a skip of a listed test")
+	requireOutcome(passed, key: onlyKeptKey, reruns: true, want: TestOutcome.testPassed, what: "a pass of a listed test")
+	requireOutcome(passed, key: onlyKeptKey, reruns: false, want: TestOutcome.testPassed, what: "a pass of an unlisted test")
+	requireNotReplayed(TestResult.failed("chance"), key: onlyKeptKey, reruns: true, what: "a failure of a listed test")
+	requireNotReplayed(TestResult.unsupported("not supported"), key: onlyKeptKey, reruns: true, what: "a skip of a listed test")
 end 'a test that passed is replayed, and one on the list that did not pass is run again'
 
 test 'a failure of a test that no list holds to pass is replayed as the kept run saw it, and a test that is not the kept one is run'
 	let failed = TestResult.failed("not supported yet")
-	requireOutcome(replayedOutcome(failed, key: onlyKeptKey, reruns: false), want: TestOutcome.testFailed, what: "a failure of an unlisted test")
-	requireNotReplayed(replayedOutcome(failed, key: "a.md: another", reruns: false), what: "the result of another test")
+	requireOutcome(failed, key: onlyKeptKey, reruns: false, want: TestOutcome.testFailed, what: "a failure of an unlisted test")
+	requireNotReplayed(failed, key: "a.md: another", reruns: false, what: "the result of another test")
 end 'a failure of a test that no list holds to pass is replayed as the kept run saw it, and a test that is not the kept one is run'
 
 function runFilteredSpec(specs String, flag1 String, flag2 String) returns ExitCode
@@ -47,9 +48,8 @@ test 'filtered --save-results writes only the selected tests, replay under the s
 	if runFilteredSpec(specs, flag1: "{commandline.filterFlag}alpha/one", flag2: "{commandline.saveResultsFlag}{saved}") != 0 'saveFailed'
 		panic("specresults: filtered --save-results failed")
 	end 'saveFailed'
-	let text = project.readTextFile(saved)
-	if not text.isSome() then panic("specresults: filtered --save-results wrote no file")
-	let rows = match consumes specresults.parse(text.unwrap(), source: saved) 'parsed'
+	let text = try project.readTextFile(saved) otherwise panic("specresults: filtered --save-results wrote no file")
+	let rows = match consumes specresults.parse(text, source: saved) 'parsed'
 		ok(rows) gives rows
 		invalid(reason) panic("specresults: filtered saved file is invalid: {reason}")
 	end 'parsed'
@@ -70,7 +70,7 @@ end 'filtered --save-results writes only the selected tests, replay under the sa
 
 function requireSpecRefusal(reason String, pathNeedle String, reasonNeedle String)
 	if reason.startsWith("test: ") or reason.endsWith("\n") then panic("specresults: bare refusal carried wrapper: {reason}")
-	if not findText(reason, needle: pathNeedle).isSome() or not findText(reason, needle: reasonNeedle).isSome() 'wrong'
+	if not reason.contains(pathNeedle) or not reason.contains(reasonNeedle) 'wrong'
 		panic("specresults: unexpected refusal: {reason}")
 	end 'wrong'
 end 'requireSpecRefusal'
@@ -132,11 +132,11 @@ test 'leftOutReason keeps summary priority: passed before, then expects no compi
 	bothErrorAndElsewhere.onlyErrors = true
 	bothErrorAndElsewhere.onlyScopedElsewhere = true
 	let runA = unwrittenRun(bothErrorAndElsewhere, before: PassedRows.create(0), host: "arm64-macos")
-	let noErrorJob = SpecJob.make(0, key: "a.md: plain", test: SpecTest.make("plain"), listed: true, byHand: false, replayed: Option.none)
+	let noErrorJob = SpecJob.make(0, key: "a.md: plain", test: SpecTest.make("plain"), listed: true, byHand: false, replayed: JobReplay.notReplayed)
 	if runA.leftOutReason(noErrorJob) != expectsNoErrorReason then panic("specresults: --only-errors --only-scoped-elsewhere gave \"{runA.leftOutReason(noErrorJob)}\", want \"{expectsNoErrorReason}\"")
 	var errorTest = SpecTest.make("err")
 	errorTest.fences.push(SpecFence.make(compilerErrorFence, line: 0, open: 0, start: 0, finish: 0, after: 0))
-	let errorJob = SpecJob.make(0, key: "a.md: err", test: errorTest, listed: true, byHand: false, replayed: Option.none)
+	let errorJob = SpecJob.make(0, key: "a.md: err", test: errorTest, listed: true, byHand: false, replayed: JobReplay.notReplayed)
 	if runA.leftOutReason(errorJob) != notScopedElsewhereReason then panic("specresults: error test not scoped elsewhere gave \"{runA.leftOutReason(errorJob)}\", want \"{notScopedElsewhereReason}\"")
 	var bothSkipAndError = SpecOptions.new()
 	bothSkipAndError.skipPassed = true

@@ -1,5 +1,6 @@
 // A pointer that C gives, as a result, through a parameter that it sets and in a record or an array, crosses back to the worker that gave it.
-// A null one is `ForeignPointer.none`, or the none of an Option of a declared pointer, and fails the call with nullPointer without the Option. A call of
+// A null one is `ForeignPointer.none`, or the null of a ForeignMaybeNull with a declared pointer, and fails the call with nullPointer without it. One
+// that C sets where it may be null is a ForeignPointer, which `taking` makes the declared pointer where it is not null. A call of
 // another value with it fails with pointerOfAnother before C runs, by itself, in a record and as the second element of an array: an
 // address of another worker would crash this one, whose next call works. That holds for a value opened after the pointer's own was closed.
 // with: foreigners
@@ -37,7 +38,7 @@
 
 foreign pointer Stream
 
-typealias MaybeStream = Option with Stream
+typealias MaybeStream = ForeignMaybeNull with Stream
 
 typealias Pointers = Array with ForeignPointer
 
@@ -61,16 +62,24 @@ foreign type Crt has library library
 	foreign function memmove(mutates to Pointers, from Pointers, bytes CSize)
 	foreign function abs(n CInt) returns CInt
 	foreign function fopen(name String, mode String) returns Stream
-	foreign function _fsopen(name String, mode String, sharing CInt) returns Option with Stream
+	foreign function _fsopen(name String, mode String, sharing CInt) returns MaybeStream
 	foreign function fopen_s(sets stream Stream, name String, mode String) returns CInt
 	foreign function fputs(text String, stream Stream) returns CInt
 	foreign function fgets(mutates line Letters, size CInt, stream Stream) returns ForeignPointer
-	foreign function fflush(stream Option with Stream) returns CInt
+	foreign function fflush(stream MaybeStream) returns CInt
 	foreign function fclose(consumes stream Stream) returns CInt
 end 'Crt'
 
 foreign type OptionalCrt has library library
-	foreign function fopen_s(sets stream Option with Stream, name String, mode String) returns CInt
+	foreign function fopen_s(sets stream ForeignPointer, name String, mode String) returns CInt
+
+	// opened tells what fopen_s returns, and whether it set a file.
+	export function opened(mutates self, name String) returns String throws ForeignError
+		var address as ForeignPointer
+		let failed = try self.fopen_s(address, name: name, mode: "r")
+		let stream = try Stream.taking(address) otherwise return "{failed} with none"
+		return abandoned(stream)
+	end 'opened'
 end 'OptionalCrt'
 
 let letterB = 0x62
@@ -99,13 +108,13 @@ function letterIn(mutates c Crt, letter CInt) returns String
 	return "null" if there == ForeignPointer.none else "found"
 end 'letterIn'
 
-// closed ends a file that need not be there, and tells how.
-function closed(mutates c Crt, consumes stream MaybeStream) returns String
-	return match consumes stream 'stream'
-		some(open) gives "{try c.fclose(open) otherwise -1}"
-		none gives "none"
+// openedAndClosed ends a file that need not be there, and tells how.
+function openedAndClosed(mutates c Crt, name String) returns String throws ForeignError
+	return match consumes try c._fsopen(name, mode: "r", sharing: shareNothing) 'stream'
+		value(open) gives "{try c.fclose(open) otherwise -1}"
+		null gives "none"
 	end 'stream'
-end 'closed'
+end 'openedAndClosed'
 
 function openedPlainly(mutates c Crt, name String) returns String
 	let stream = try c.fopen(name, mode: "r") otherwise (e) 'failed'
@@ -128,8 +137,7 @@ function files(mutates c Crt, name String, missing String) throws ForeignError
 	let stream = try c.fopen(name, mode: "w")
 	let written = try c.fputs("a line", stream: stream) otherwise -1
 	print("a file: written {writtenText(written)}, closed {try c.fclose(stream)}\n")
-	let none = try c._fsopen(missing, mode: "r", sharing: shareNothing)
-	print("a file that is not there: {openedPlainly(c, name: missing)}, and where null is none: {closed(c, stream: none)}\n")
+	print("a file that is not there: {openedPlainly(c, name: missing)}, and where null is none: {try openedAndClosed(c, name: missing)}\n")
 end 'files'
 
 function readBack(mutates c Crt, name String) returns String
@@ -145,16 +153,12 @@ end 'readBack'
 
 function setOrNone(name String) returns String
 	var c = try OptionalCrt.open() otherwise panic("a worker did not start")
-	var stream as MaybeStream
-	let failed = try c.fopen_s(stream, name: name, mode: "r") otherwise (e) 'failed'
+	let told = try c.opened(name) otherwise (e) 'failed'
 		c.close()
 		return callText(e)
 	end 'failed'
 	c.close()
-	return match consumes stream 'stream'
-		some(open) gives abandoned(open)
-		none gives "{failed} with none"
-	end 'stream'
+	return told
 end 'setOrNone'
 
 function abandoned(consumes stream Stream) returns String
@@ -207,8 +211,13 @@ function elsewhere(mutates other Crt, text ForeignPointer) throws ForeignError
 	print("what those were to change: {held.length} {held.text == ForeignPointer.none}, {first == ForeignPointer.none} {second == ForeignPointer.none}\n")
 	print("C's null pointer with another value: {try other.strnlen(ForeignPointer.none, most: 0)}\n")
 	print("the call after them: {try other.abs(-3)}\n")
-	let every = MaybeStream.none
-	print("none as a file that C takes: {try other.fflush(every) otherwise -1}, {closed(other, stream: every)}\n")
+	let every = MaybeStream.null
+	let lent = try other.fflush(every) otherwise -1
+	let after = match consumes every 'every'
+		value(open) gives "{try other.fclose(open) otherwise -1}"
+		null gives "none"
+	end 'every'
+	print("none as a file that C takes: {lent}, {after}\n")
 end 'elsewhere'
 
 function closedElsewhere(mutates c Crt, mutates other Crt, name String) returns String

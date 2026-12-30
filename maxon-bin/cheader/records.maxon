@@ -5,10 +5,10 @@ type CMember
 	var typeId as CTypeId
 	var place as Place
 	var isPacked as bool
-	var alignment as MaybeCount
+	var alignment as CAlignment
 
 	static function make(consumes name String, typeId CTypeId, place Place) returns CMember
-		return CMember{name: name, typeId: typeId, place: place, isPacked: false, alignment: Option.none}
+		return CMember{name: name, typeId: typeId, place: place, isPacked: false, alignment: CAlignment.natural}
 	end 'make'
 end 'CMember'
 
@@ -30,22 +30,22 @@ type CTagHead
 	var kind as CWord
 	var keyword as String
 	var effects as CPlacedAttributes
-	var tagAt as MaybeCount
+	var tagAt as CNameAt
 	var place as Place
 
 	static function start(kind CWord, consumes keyword String, place Place) returns CTagHead
-		return CTagHead{kind: kind, keyword: keyword, effects: CPlacedAttributes.none(), tagAt: Option.none, place: place}
+		return CTagHead{kind: kind, keyword: keyword, effects: CPlacedAttributes.none(), tagAt: CNameAt.unnamed, place: place}
 	end 'start'
 end 'CTagHead'
 
 // CBody is what stands between the braces of a record: its members, and why it is not decided where something says so.
 type CBody
 	var members as CMembers
-	var fault as MaybeFault
+	var fault as CBlame
 	var packing as CPacking
 
 	static function start(consumes packing CPacking) returns CBody
-		return CBody{members: CMembers.create(0), fault: Option.none, packing: packing}
+		return CBody{members: CMembers.create(0), fault: CBlame.clean, packing: packing}
 	end 'start'
 end 'CBody'
 
@@ -85,7 +85,7 @@ extension CParser
 		self.step()
 		head.effects = try self.readAttributes(CAttributePlace.afterKeyword)
 		if self.kind() == CTokenKind.name and self.word() == CWord.other 'tag'
-			head.tagAt = Option.some(cursor)
+			head.tagAt = CNameAt.named(cursor)
 			head.place = self.place()
 			self.step()
 		end 'tag'
@@ -96,8 +96,8 @@ extension CParser
 	function numberOf(mutates self, head CTagHead, isDefined bool) returns Count throws Stop
 		let isMade = isDefined or self.kind() == CTokenKind.semicolon
 		return match head.tagAt 'tag'
-			some(at) gives (try self.readTag(at, kind: head.kind, keyword: head.keyword, isMade: isMade)).number
-			none gives self.newTagged(head.kind, tag: "", place: head.place)
+			named(at) gives (try self.readTag(at, kind: head.kind, keyword: head.keyword, isMade: isMade)).number
+			unnamed gives self.newTagged(head.kind, tag: "", place: head.place)
 		end 'tag'
 	end 'numberOf'
 
@@ -119,32 +119,33 @@ extension CParser
 		read.effects.join(head.effects.declared)
 		var effects = head.effects.tagged.clone()
 		let isDefined = self.kind() == CTokenKind.leftBrace
-		if not head.tagAt.isSome() and not isDefined then try self.refuse("a {head.keyword} has its tag or its members")
+		if not head.tagAt.isNamed() and not isDefined then try self.refuse("a {head.keyword} has its tag or its members")
 		let number = try self.numberOf(head, isDefined: isDefined)
 		let id = try number as CRecordId otherwise panic("cheader: more records than tokens")
 		if isDefined 'members'
 			if types.recordAt(id).isDefined then throw Stop.at(head.place, why: "{types.recordText(id)} is defined twice")
-			read.madeRecord = Option.some(id)
-			read.effects.fault = eitherOf(read.effects.fault, other: read.beforeBraces)
+			read.made = CBraced.record(id)
+			keepBlame(read.effects.fault, other: read.beforeBraces)
 			let body = try self.readMembers(id)
-			if read.effects.ofBody.isSome() then effects.raise(read.effects.ofBody.clone().unwrap())
+			raiseAlignment(effects.alignment, by: read.effects.ofBody)
 			let after = try self.readAttributes(CAttributePlace.afterBraces)
 			takeBeside(read, after: after)
 			effects.join(after.tagged)
 			try self.layOut(id, body: body, effects: effects, place: head.place)
 		end 'members' else 'named'
 			read.isNamedTag = true
-			let fault = effects.misplaced()
-			if fault.isSome() then self.blameRecord(id, fault: fault.clone().unwrap())
+			try effects.requirePlaced() otherwise (fault) 'misplaced'
+				self.blameRecord(id, fault: fault.clone())
+			end 'misplaced'
 		end 'named'
 		return try self.addType(CTypeForm.record(id), qualifiers: CQualifiers.none(), depth: 0)
 	end 'readRecord'
 
 	// blameRecord makes a record undecided, unless it is.
 	function blameRecord(mutates self, id CRecordId, fault CFault)
-		if types.recordAt(id).undecided.isSome() then return
+		if types.recordAt(id).undecided.isUndecided() then return
 		var held = types.recordAt(id).clone()
-		held.undecided = Option.some(self.note(CUndecidedKind.contents, subject: types.recordText(id), why: fault.why, place: fault.place))
+		held.undecided = CDecision.undecided(self.note(CUndecidedKind.contents, subject: types.recordText(id), why: fault.why(), place: fault.place()))
 		table.setItemAt(types.records, at: id as Count, value: held)
 	end 'blameRecord'
 
@@ -202,7 +203,7 @@ extension CParser
 		var declarator = try self.readDeclarator(CNaming.named)
 		var effects = read.effects.clone()
 		effects.join(declarator.effects)
-		let name = self.textAt(declarator.nameAt.clone().unwrap())
+		let name = self.textAt(declarator.nameAt.token())
 		try self.checkScope(cursor)
 		if self.kind() == CTokenKind.colon 'bits'
 			blame(body.fault, why: "has a bit field, '{name}'", place: declarator.place)
@@ -213,22 +214,28 @@ extension CParser
 		let typeId = try self.moded(try self.applied(declarator, base: read.typeId, effects: effects), effects: effects, name: name, place: declarator.place)
 		if types.isFunction(typeId) or types.isVoid(typeId) then throw Stop.at(declarator.place, why: "a member of type {types.textOf(typeId)}")
 		var member = CMember.make(name.clone(), typeId: typeId, place: declarator.place)
-		member.isPacked = effects.packed.isSome()
+		member.isPacked = effects.packed.isWritten()
 		member.alignment = effects.alignment.clone()
-		var fault = self.faultOf(effects, declarator: declarator)
-		fault = eitherOf(fault, other: ignoredFault("transparent_union", at: effects.transparent))
-		fault = eitherOf(fault, other: self.clAlignmentFault(typeId, asked: effects.alignment, place: declarator.place))
-		if fault.isSome() then blame(body.fault, why: "has a member '{name}' that {fault.clone().unwrap().why}", place: fault.clone().unwrap().place)
+		try self.requireDecidedMember(typeId, effects: effects, declarator: declarator) otherwise (fault) 'undecided'
+			blame(body.fault, why: "has a member '{name}' that {fault.why()}", place: fault.place())
+		end 'undecided'
 		body.members.push(member)
 	end 'readNamedMember'
 
-	// clAlignmentFault is why what has an alignment by an attribute is not decided in cl: it passes over one on an enum, but not in
-	// each place that it may stand in.
-	function clAlignmentFault(id CTypeId, asked MaybeCount, place Place) returns MaybeFault
-		if not unit.cTarget.isCl() or not asked.isSome() then return Option.none
+	// requireDecidedMember throws why a member of a type is not decided for its attributes.
+	function requireDecidedMember(typeId CTypeId, effects CAttributes, declarator CDeclarator) throws CFault
+		try self.requireSharedAttributes(effects, declarator: declarator)
+		try requireUnwritten("transparent_union", at: effects.transparent, why: passedOverText)
+		try self.requireClAlignment(typeId, asked: effects.alignment, place: declarator.place)
+	end 'requireDecidedMember'
+
+	// requireClAlignment throws why what has an alignment by an attribute is not decided in cl: it passes over one on an enum, but
+	// not in each place that it may stand in.
+	function requireClAlignment(id CTypeId, asked CAlignment, place Place) throws CFault
+		if not unit.cTarget.isCl() or not asked.isAsked() then return
 		let inner = types.innermost(id)
-		return match types.formOf(inner) 'form'
-			enumeration gives faultAt("has an alignment that cl passes over, as {types.textOf(inner)} is an enum", place: place)
+		match types.formOf(inner) 'form'
+			enumeration then throw CFault.because("has an alignment that cl passes over, as {types.textOf(inner)} is an enum", at: place)
 			void or
 			integer or
 			float32 or
@@ -238,28 +245,31 @@ extension CParser
 			function or
 			record or
 			typedef or
-			undecided gives Option.none
+			undecided then return
 		end 'form'
-	end 'clAlignmentFault'
+	end 'requireClAlignment'
 
-	// faultOf is what the attributes of a declaration say that the reader does not follow: a convention on what is no function too.
-	function faultOf(effects CAttributes, declarator CDeclarator) returns MaybeFault
+	// requireSharedAttributes throws what the attributes of a declaration say that the reader does not follow: a convention on what
+	// is no function too.
+	function requireSharedAttributes(effects CAttributes, declarator CDeclarator) throws CFault
+		try effects.fault.check()
 		for modifier in declarator.modifiers 'modifiers'
 			let isFunction = match modifier 'modifier'
 				function gives true
 				pointer or
 				array gives false
 			end 'modifier'
-			if isFunction then return effects.fault.clone()
+			if isFunction then return
 		end 'modifiers'
-		return eitherOf(effects.fault, other: effects.otherCall)
-	end 'faultOf'
+		try effects.otherCall.check()
+	end 'requireSharedAttributes'
 
 	// moded is the type that a `mode` makes of an integer's.
 	function moded(mutates self, id CTypeId, effects CAttributes, name String, place Place) returns CTypeId throws Stop
-		if not effects.mode.isSome() or not effects.width.isSome() then return id
+		if not effects.mode.isWritten() then return id
+		let width = try effects.width.value() otherwise return id
 		return match types.formOf(id) 'form'
-			integer(integer) gives try self.modedInteger(id, integer: integer, width: effects.width.clone().unwrap(), name: name, place: place)
+			integer(integer) gives try self.modedInteger(id, integer: integer, width: width, name: name, place: place)
 			void or
 			float32 or
 			float64 or
@@ -275,14 +285,14 @@ extension CParser
 
 	function modedInteger(mutates self, id CTypeId, integer CInteger, width CModeWidth, name String, place Place) returns CTypeId throws Stop
 		let why = "has a mode of what is no integer" if integer == CInteger.boolean else "has a 'mode' on a type with an alignment of its own"
-		if integer == CInteger.boolean or types.alignmentOf(id).unwrap() != types.sizeOf(id).unwrap() then return try self.undecidedType(CUndecidedKind.contents, subject: name, why: why, place: place)
+		if integer == CInteger.boolean or (try types.alignmentOf(id) otherwise panic("cheader: an integer with no alignment")) != (try types.sizeOf(id) otherwise panic("cheader: CTypes.sizeOf found nothing")) then return try self.undecidedType(CUndecidedKind.contents, subject: name, why: why, place: place)
 		return try self.addType(CTypeForm.integer(ofWidth(width, isSigned: integer.isSigned(unit.cTarget))), qualifiers: types.node(id).qualifiers.clone(), depth: 0)
 	end 'modedInteger'
 
 	// modedTypedef is what a typedef with a `mode` names. clang takes the `const` from it, and gcc does not.
 	function modedTypedef(mutates self, id CTypeId, effects CAttributes, name String, place Place) returns CTypeId throws Stop
 		let made = try self.moded(id, effects: effects, name: name, place: place)
-		if made == id or types.undecidedOf(made).isSome() or not types.isConst(id) then return made
+		if made == id or types.isUndecided(made) or not types.isConst(id) then return made
 		if hasGcc(unit.cTarget) then return try self.undecidedType(CUndecidedKind.contents, subject: name, why: "has a 'mode' and a 'const', which gcc keeps and clang drops", place: place)
 		return try self.addType(types.node(made).form.clone(), qualifiers: CQualifiers.none(), depth: 0)
 	end 'modedTypedef'
@@ -303,18 +313,23 @@ extension CParser
 			undecided gives false
 		end 'form'
 		if not isRecord 'other'
-			if read.madeEnum.isSome() or read.isNamedTag then return
+			if read.made.isEnumeration() or read.isNamedTag then return
 			throw Stop.at(read.place, why: "a declaration of {types.textOf(read.typeId)} with no name")
 		end 'other'
-		let isTagged = not (read.madeRecord.isSome() and types.recordAt(read.madeRecord.clone().unwrap()).tag.isEmpty())
-		if isTagged and not unit.cTarget.isCl() 'tagged'
+		let isUntagged = match read.made 'braces'
+			record(id) gives types.recordAt(id).tag.isEmpty()
+			unbraced or
+			enumeration gives false
+		end 'braces'
+		if not isUntagged and not unit.cTarget.isCl() 'tagged'
 			blame(body.fault, why: "has {types.textOf(read.typeId)} with no name for it, which is no member for gcc and clang", place: read.place)
 			return
 		end 'tagged'
 		var member = CMember.make("", typeId: read.typeId, place: read.place)
-		member.isPacked = read.effects.packed.isSome()
+		member.isPacked = read.effects.packed.isWritten()
 		member.alignment = read.effects.alignment.clone()
-		body.fault = eitherOf(eitherOf(body.fault, other: read.effects.fault), other: read.alone)
+		keepBlame(body.fault, other: read.effects.fault)
+		keepBlame(body.fault, other: read.alone)
 		body.members.push(member)
 	end 'readBareMember'
 
@@ -329,51 +344,50 @@ extension CParser
 		end 'depths'
 		if depth >= mostNesting then throw Stop.ending(place, why: "a record more than {mostNesting} types deep")
 		table.setItemAt(recordDepths, at: id as Count, value: wordOf(table.successor(depth)))
-		var fault = body.fault.clone()
-		fault = eitherOf(fault, other: effects.fault)
-		fault = eitherOf(fault, other: effects.otherCall)
-		fault = eitherOf(fault, other: ignoredFault("mode", at: effects.mode))
-		fault = eitherOf(fault, other: effects.transparentFault())
-		if body.members.isEmpty() then fault = eitherOf(fault, other: faultAt("has no member", place: place))
-		var layout = CLayout.start(held.isUnion, cTarget: unit.cTarget, packing: body.packing, isPacked: effects.packed.isSome())
-		for (at, member) in body.members.enumerated() 'members'
-			if fault.isSome() then break 'members'
-			let isLast = target.sum(at as Count, b: 1) == body.members.count()
-			fault = self.addMember(layout, member: member, isLast: isLast, isFirst: at == 0)
-		end 'members'
-		table.setItemAt(types.records, at: id as Count, value: held.clone())
-		if not fault.isSome() then fault = layout.finish(effects.alignment, place: place)
-		if fault.isSome() 'undecided'
-			self.blameRecord(id, fault: fault.clone().unwrap())
+		var layout = CLayout.start(held.isUnion, cTarget: unit.cTarget, packing: body.packing, isPacked: effects.packed.isWritten())
+		try self.placeMembers(layout, body: body, effects: effects, place: place) otherwise (fault) 'undecided'
+			table.setItemAt(types.records, at: id as Count, value: held.clone())
+			self.blameRecord(id, fault: fault.clone())
 			return
 		end 'undecided'
 		held.size = layout.size
 		held.alignment = layout.alignment
 		held.fields = layout.fields.clone()
 		held.tail = layout.tail.clone()
-		if layout.byValue.isSome() 'byValue'
-			let why = layout.byValue.clone().unwrap()
-			held.byValue = Option.some(self.note(CUndecidedKind.contents, subject: types.recordText(id), why: why.why, place: why.place))
+		try layout.byValue.check() otherwise (fault) 'byValue'
+			held.byValue = CDecision.undecided(self.note(CUndecidedKind.contents, subject: types.recordText(id), why: fault.why(), place: fault.place()))
 		end 'byValue'
 		table.setItemAt(required, at: id as Count, value: wordOf(layout.required))
 		table.setItemAt(types.records, at: id as Count, value: held)
 	end 'layOut'
+
+	// placeMembers lays out a record, or throws why its layout is not known.
+	function placeMembers(mutates self, mutates layout CLayout, body CBody, effects CAttributes, place Place) throws CFault
+		try body.fault.check()
+		try effects.fault.check()
+		try effects.otherCall.check()
+		try requireUnwritten("mode", at: effects.mode, why: passedOverText)
+		try effects.requireNoTransparent()
+		if body.members.isEmpty() then throw CFault.because("has no member", at: place)
+		for (at, member) in body.members.enumerated() 'members'
+			let isLast = target.sum(at as Count, b: 1) == body.members.count()
+			try self.addMember(layout, member: member, isLast: isLast, isFirst: at == 0)
+		end 'members'
+		try layout.finish(effects.alignment, place: place)
+	end 'placeMembers'
 
 	// requiredOf is the alignment that a type has by an attribute, which cl keeps under a `#pragma pack`: 1 where it has none.
 	function requiredOf(id CTypeId) returns Count
 		var most = 1 as Count
 		var inner = id
 		while true 'types'
-			let typedef = types.typedefOf(inner)
-			if typedef.isSome() 'typedef'
-				let held = types.typedefAt(typedef.clone().unwrap())
-				if held.alignment.isSome() then most = max(most, held.alignment.clone().unwrap())
+			if let typedef = try types.typedefOf(inner) 'typedef'
+				let held = types.typedefAt(typedef.clone())
+				most = held.alignment.atLeast(most)
 				inner = held.typeId
 				continue 'types'
 			end 'typedef'
-			let element = types.elementOf(inner)
-			if not element.isSome() then break 'types'
-			inner = element.clone().unwrap()
+			inner = try types.elementOf(inner) otherwise break 'types'
 		end 'types'
 		return match types.node(inner).form 'form'
 			record(record) gives max(most, table.itemAt(required, at: record as Count) as Count)
@@ -390,34 +404,36 @@ extension CParser
 		end 'form'
 	end 'requiredOf'
 
-	// addMember gives a member its place in the record, or is why the reader does not know it.
-	function addMember(mutates self, mutates layout CLayout, member CMember, isLast bool, isFirst bool) returns MaybeFault
+	// addMember gives a member its place in the record, or throws why the reader does not know it.
+	function addMember(mutates self, mutates layout CLayout, member CMember, isLast bool, isFirst bool) throws CFault
 		let shown = "'{member.name}'" if not member.name.isEmpty() else "a member with no name"
-		let undecided = types.undecidedOf(member.typeId)
-		if undecided.isSome() then return Option.some(self.spread(types.undecidedAt(undecided.clone().unwrap()), shown: shown, place: member.place))
-		let alignment = types.alignmentOf(member.typeId)
-		if not alignment.isSome() then return faultAt("has {shown}, of type {types.textOf(member.typeId)}, which is not defined", place: member.place)
-		if self.hasUnsureElements(member.typeId) then return faultAt("has {shown}, which {unsureElements}", place: member.place)
-		let isOpen = types.elementOf(member.typeId).isSome() and not types.lengthOf(member.typeId).isSome()
-		let size = 0 as Count if isOpen else types.sizeOf(member.typeId).unwrap()
-		let isTail = isOpen or types.lengthOf(member.typeId).holds(0)
-		if isTail and (layout.isUnion or isFirst or (isOpen and not isLast) or (not isLast and unit.cTarget.isCl())) then return faultAt("has {shown}, an array of no elements where C has none", place: member.place)
-		let inner = types.recordWithin(member.typeId)
-		if inner.isSome() and types.recordAt(inner.clone().unwrap()).tail.isSome() then return faultAt("has {shown}, a record that ends in an array of no written length", place: member.place)
-		let innerByValue = types.undecidedByValue(member.typeId)
-		if innerByValue.isSome() then blame(layout.byValue, why: "has {shown}, and {self.reasonText(innerByValue.clone().unwrap())}", place: member.place)
+		if let why = try types.undecidedOf(member.typeId) 'undecided'
+			throw self.spread(types.undecidedAt(why), shown: shown, place: member.place)
+		end 'undecided'
+		let alignment = try types.alignmentOf(member.typeId) otherwise throw CFault.because("has {shown}, of type {types.textOf(member.typeId)}, which is not defined", at: member.place)
+		if self.hasUnsureElements(member.typeId) then throw CFault.because("has {shown}, which {unsureElements}", at: member.place)
+		let isOpen = types.isArray(member.typeId) and not types.hasLength(member.typeId)
+		let size = 0 as Count if isOpen else (try types.sizeOf(member.typeId) otherwise panic("cheader: CTypes.sizeOf found nothing"))
+		let isTail = isOpen or (try (types.lengthOf(member.typeId) == 0) otherwise false)
+		if isTail and (layout.isUnion or isFirst or (isOpen and not isLast) or (not isLast and unit.cTarget.isCl())) then throw CFault.because("has {shown}, an array of no elements where C has none", at: member.place)
+		if let inner = try types.recordWithin(member.typeId) 'inner'
+			if types.recordAt(inner).tail.isFlexible() then throw CFault.because("has {shown}, a record that ends in an array of no written length", at: member.place)
+		end 'inner'
+		if let why = try types.undecidedByValue(member.typeId) 'byValue'
+			blame(layout.byValue, why: "has {shown}, and {self.reasonText(why)}", place: member.place)
+		end 'byValue'
 		if isTail then blame(layout.byValue, why: "has an array of no elements, {shown}", place: member.place)
 		let kept = self.requiredOf(member.typeId)
-		if (layout.isPacked or member.isPacked) and kept > 1 then return faultAt("is packed and has {shown}, whose type has an alignment of its own", place: member.place)
+		if (layout.isPacked or member.isPacked) and kept > 1 then throw CFault.because("is packed and has {shown}, whose type has an alignment of its own", at: member.place)
 		// cl and clang for its target do not lay out one place for such a tail.
-		if isTail and unit.cTarget.isCl() and layout.packing.isSome() then return faultAt("has an array of no elements, {shown}, under a #pragma pack", place: member.place)
-		return layout.add(member, bytes: size, natural: alignment.clone().unwrap(), kept: kept, isTail: isTail and isLast)
+		if isTail and unit.cTarget.isCl() and layout.packing.isPacked() then throw CFault.because("has an array of no elements, {shown}, under a #pragma pack", at: member.place)
+		try layout.add(member, bytes: size, natural: alignment, kept: kept, isTail: isTail and isLast)
 	end 'addMember'
 
 	// hasUnsureElements is whether gcc and clang differ in the alignment of an array of the type. A typedef may give elements one, or
 	// an array: gcc drops it where a qualifier stands behind a typedef on the way or on what lies below, and clang keeps it.
 	function hasUnsureElements(id CTypeId) returns bool
-		if not hasGcc(unit.cTarget) or not types.elementOf(id).isSome() then return false
+		if not hasGcc(unit.cTarget) or not types.isArray(id) then return false
 		var next = id
 		var isElement = false
 		var isAligned = false
@@ -427,9 +443,7 @@ extension CParser
 			if isQualified and isAligned then return true
 			if level.isAligned and isElement and level.isQualified then return true
 			isAligned = isAligned or (level.isAligned and (isElement or isQualified))
-			let element = types.elementOf(level.typeId)
-			if not element.isSome() then return false
-			next = element.clone().unwrap()
+			next = try types.elementOf(level.typeId) otherwise return false
 			isElement = true
 		end 'levels'
 		panic("cheader: an array with no end")
@@ -439,11 +453,10 @@ extension CParser
 	function levelOf(id CTypeId) returns CTypeLevel
 		var level = CTypeLevel.start(id)
 		while true 'typedefs'
-			let typedef = types.typedefOf(level.typeId)
-			if not typedef.isSome() then return level
-			let held = types.typedefAt(typedef.clone().unwrap())
+			let typedef = try types.typedefOf(level.typeId) otherwise return level
+			let held = types.typedefAt(typedef.clone())
 			level.typeId = held.typeId
-			level.isAligned = level.isAligned or held.alignment.isSome()
+			level.isAligned = level.isAligned or held.alignment.isAsked()
 			level.isQualified = level.isQualified or types.node(held.typeId).qualifiers.isAny()
 		end 'typedefs'
 		panic("cheader: a typedef with no type")
@@ -452,17 +465,18 @@ extension CParser
 	// isAligned is whether a typedef gives a type an alignment, or the elements of an array.
 	function isAligned(id CTypeId) returns bool
 		let level = self.levelOf(id)
-		let element = types.elementOf(level.typeId)
-		return level.isAligned or (element.isSome() and self.isAligned(element.clone().unwrap()))
+		if level.isAligned then return true
+		let element = try types.elementOf(level.typeId) otherwise return false
+		return self.isAligned(element)
 	end 'isAligned'
 
 	// spread is why a record is not decided that has something undecided in it.
 	function spread(why CUndecided, shown String, place Place) returns CFault
 		return match why.kind 'kind'
-			noMaxonType gives CFault.make("has a {why.subject}, {shown}", place: place)
+			noMaxonType gives CFault.because("has a {why.subject}, {shown}", at: place)
 			contents or
 			declaration or
-			constant gives CFault.make("has {shown}, and {undecidedText(why)}", place: place)
+			constant gives CFault.because("has {shown}, and {undecidedText(why)}", at: place)
 		end 'kind'
 	end 'spread'
 

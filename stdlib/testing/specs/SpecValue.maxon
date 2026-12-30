@@ -104,20 +104,22 @@ function hasField(fields SpecFields, name String) returns bool
 	return fields.containsWhere(function(field SpecField) gives field.name == name)
 end 'hasField'
 
+// What a lookup throws where there is nothing to give.
+enum SpecLookupError implements Error
+	notFound
+end 'SpecLookupError'
+
 // The field of exactly the name.
-function fieldNamed(fields SpecFields, name String) returns core.Option with SpecValue
+function fieldNamed(fields SpecFields, name String) returns SpecValue throws SpecLookupError
 	for field in fields 'each'
-		if field.name == name then return core.Option.some(field.value.clone())
+		if field.name == name then return field.value.clone()
 	end 'each'
-	return core.Option.none
+	throw SpecLookupError.notFound
 end 'fieldNamed'
 
 // The field of exactly the name, as `at` gives it.
 function givenField(fields SpecFields, name String) returns SpecValue throws SpecProblem
-	match consumes fieldNamed(fields, name: name) 'field'
-		some(value) then return value
-		none then throw absentArgument(name, fields: fields)
-	end 'field'
+	return try fieldNamed(fields, name: name) otherwise throw absentArgument(name, fields: fields)
 end 'givenField'
 
 function absentArgument(name String, fields SpecFields) returns SpecProblem
@@ -140,11 +142,7 @@ end 'integerFault'
 
 function bytesNamed(fields SpecFields, name String) returns ByteArray throws SpecProblem
 	let spelledName = "{name}{hexSuffix}"
-	var spelled = SpecValue.absent
-	match consumes fieldNamed(fields, name: spelledName) 'field'
-		some(value) then spelled = value
-		none then throw SpecProblem.argument(name.clone(), problem: "is not given by the vector, which has no field '{spelledName}'")
-	end 'field'
+	let spelled = try fieldNamed(fields, name: spelledName) otherwise throw SpecProblem.argument(name.clone(), problem: "is not given by the vector, which has no field '{spelledName}'")
 	match spelled 'kind'
 		text(digits) then return try decodedHex(digits, name: name)
 		default throws SpecProblem.argument(name.clone(), problem: "is given as '{spelledName}', which is {kindName(spelled)}, not hexadecimal text")
@@ -168,11 +166,11 @@ function placesOfNames(fields SpecFields) returns SpecNames
 	return places
 end 'placesOfNames'
 
-// The name without the hexadecimal suffix, where it ends in it.
-function nameSpelledAsHex(name String) returns core.Option with String
-	if not name.endsWith(hexSuffix) then return core.Option.none
+// The name without the hexadecimal suffix. It is `notFound` where the name does not end in it.
+function nameSpelledAsHex(name String) returns String throws SpecLookupError
+	if not name.endsWith(hexSuffix) then throw SpecLookupError.notFound
 	let stem = try name.byteLength() - hexSuffix.byteLength() otherwise panic("specs: a name ends in the suffix")
-	return core.Option.some(name.sliceBytes(0, endPos: stem).clone())
+	return name.sliceBytes(0, endPos: stem).clone()
 end 'nameSpelledAsHex'
 
 function kindName(value SpecValue) returns String

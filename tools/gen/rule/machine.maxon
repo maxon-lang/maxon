@@ -95,7 +95,7 @@ end 'emitMachineRule'
 // findFinal finds the definition that is the operation's result: the last of the variable the pattern binds the result to,
 // or if it binds none, the last of the results.
 function findFinal(mutates e Emitter, set isa.InstructionSet, v OpTerm, tables Tables) throws Problem
-	if not opAt(tables, i: v.irOp().index).result.isSome() then return
+	if not opAt(tables, i: v.irOp().index).result.isWritten() then return
 	for (k, given) in e.r.results.enumerated() 'results'
 		let res = formOf(given)
 		let sh = try shapeOf(set, r: e.r, res: res)
@@ -103,10 +103,10 @@ function findFinal(mutates e Emitter, set isa.InstructionSet, v OpTerm, tables T
 			let p = paramAt(sh, i: i as Count)
 			if p.role != isa.Role.def and p.role != isa.Role.reuse then continue 'args'
 			let name = a.variableName()
-			if not set.registers.contains(name) and (not v.bind.isSome() or v.bind.holds(name)) then e.final = Option.some(FinalDef.make(k as Count, name: name))
+			if not set.registers.contains(name) and (not v.bind.isWritten() or v.bind.holds(name)) then e.final = FinalResult.found(FinalDef.make(k as Count, name: name))
 		end 'args'
 	end 'results'
-	if not e.final.isSome() then panic("rule: a checked rule defines no result: {e.r.at.text}")
+	if not e.final.isFound() then panic("rule: a checked rule defines no result: {e.r.at.text}")
 end 'findFinal'
 
 // reg is the machine register a variable names at this point.
@@ -146,10 +146,10 @@ function define(mutates b String, mutates e Emitter, k Count, name String, vecto
 end 'define'
 
 // value is the Maxon of an expression of the rule, converted to ty when it is given.
-function value(e Emitter, text String, ty Option with String, tables Tables) returns String throws Problem
+function value(e Emitter, text String, ty isa.ParamType, tables Tables) returns String throws Problem
 	let expr = try rewriteExpr(e.r, expr: text, vars: e.vars, locals: true, open: true)
-	if not ty.isSome() or isNumber(expr) then return expr
-	let to = tsv.held(ty, what: "type")
+	if not ty.isTyped() or isNumber(expr) then return expr
+	let to = ty.held()
 	if fitsType(text, ty: to, vars: e.vars, s: tables.support) then return "({expr}) as {to}"
 	return "try ({expr}) as {to} otherwise panic(\"backend: a value of {e.r.at.file}:{e.r.at.line} does not fit {to}\")"
 end 'value'
@@ -162,10 +162,8 @@ function emitForm(mutates b String, mutates e Emitter, set isa.InstructionSet, k
 	var lc = "noMReg"
 	var aux = "0"
 	var imm = "0"
-	var cond as Option with String
-	cond = Option.none
-	var ref as Option with String
-	ref = Option.none
+	var cond = tsv.CellText.unwritten
+	var ref = tsv.CellText.unwritten
 	var form = "{set.typeName("Form")}.{sh.form}"
 	var defs = StringArray.create(0)
 	var vector = Bools.create(0)
@@ -208,16 +206,16 @@ function emitForm(mutates b String, mutates e Emitter, set isa.InstructionSet, k
 			if not p.ty.holds(fullRange) then imm = "{x} as {fullRange}"
 			if sh.choice then form = "choose{sh.form}({x})"
 		end 'imm' else if p.role == isa.Role.cond 'cond'
-			cond = Option.some(try value(e, text: a.auxText(), ty: Option.none, tables: tables))
+			cond = tsv.CellText.written(try value(e, text: a.auxText(), ty: isa.ParamType.untyped, tables: tables))
 		end 'cond' else if p.role == isa.Role.rel 'rel'
 			let text = a.auxText()
 			if isEdgeVar(e.vars, name: text) 'edge'
-				ref = Option.some(edge(b, e: e, name: text, tables: tables))
+				ref = tsv.CellText.written(edge(b, e: e, name: text, tables: tables))
 			end 'edge' else 'referent'
-				ref = Option.some(try referent(b, e: e, text: text, tables: tables))
+				ref = tsv.CellText.written(try referent(b, e: e, text: text, tables: tables))
 			end 'referent'
 		end 'rel' else 'rip'
-			ref = Option.some(try referent(b, e: e, text: a.auxText(), tables: tables))
+			ref = tsv.CellText.written(try referent(b, e: e, text: a.auxText(), tables: tables))
 		end 'rip'
 	end 'args'
 	// The registers a form reads are named before the ones it defines, so a two-address form reads the register its variable
@@ -231,9 +229,9 @@ function emitForm(mutates b String, mutates e Emitter, set isa.InstructionSet, k
 	end 'copy'
 	let m = e.temp("mi")
 	line(b, text: "var {m} = new{set.typeName("Target")}({form}, a: {la}, b: {lb}, c: {lc}, aux: {aux}, imm: {imm})")
-	if cond.isSome() then line(b, text: "{m}.cond = {tsv.held(cond, what: "condition")}")
-	if ref.isSome() 'ref'
-		let referred = tsv.held(ref, what: "referent")
+	if cond.isWritten() then line(b, text: "{m}.cond = {cond.held("condition")}")
+	if ref.isWritten() 'ref'
+		let referred = ref.held("referent")
 		line(b, text: "{m}.ref = {referred}.ref")
 		line(b, text: "{m}.aux = {referred}.aux")
 	end 'ref'
@@ -243,9 +241,17 @@ end 'emitForm'
 // referent is a local that holds what an expression of the rule refers to: a symbol, data or an import.
 function referent(mutates b String, mutates e Emitter, text String, tables Tables) returns String throws Problem
 	let v = e.temp("r")
-	line(b, text: "let {v} = {try value(e, text: text, ty: Option.none, tables: tables)}")
+	line(b, text: "let {v} = {try value(e, text: text, ty: isa.ParamType.untyped, tables: tables)}")
 	return v
 end 'referent'
+
+// operandIndex is the index of the operand of an operation that has the name.
+function operandIndex(o ir.Op, name String) returns Count throws Miss
+	for (i, x) in o.operands.enumerated() 'operands'
+		if x.name == name then return i as Count
+	end 'operands'
+	throw Miss.notFound
+end 'operandIndex'
 
 // edge is a local that refers to the edge to the block of a variable, with the arguments the instruction passes along it: a
 // terminator's target has the edge arguments of the operand that follows it, and a failure block none.
@@ -255,17 +261,9 @@ function edge(mutates b String, mutates e Emitter, name String, tables Tables) r
 	var count = "0"
 	if bound.kind == ir.Kind.block 'block'
 		let o = opAt(tables, i: e.r.pattern.irOp().index)
-		let operand = tsv.held(bound.operand, what: "operand")
-		var at as Option with Count
-		at = Option.none
-		for (i, x) in o.operands.enumerated() 'operands'
-			if x.name == operand 'found'
-				at = Option.some(i as Count)
-				break 'operands'
-			end 'found'
-		end 'operands'
-		if not at.isSome() then panic("rule: {o.name} has no operand {operand}")
-		let nextAt = plusOne(at.unwrap())
+		let operand = bound.operand.held()
+		let at = try operandIndex(o, name: operand) otherwise panic("rule: {o.name} has no operand {operand}")
+		let nextAt = plusOne(at)
 		if nextAt >= o.operands.count() then panic("rule: the block {operand} of {o.name} is followed by no edge arguments")
 		let next = operandAt(o.operands, i: nextAt)
 		if next.kind != ir.Kind.edgeArgs and next.kind != ir.Kind.moreEdgeArgs then panic("rule: the block {operand} of {o.name} is followed by no edge arguments")

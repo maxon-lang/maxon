@@ -32,8 +32,7 @@ interface LibraryFileSystem requires service
 	function isAnythingAt(path String) returns bool
 	// isNothingToReadAt is whether the reader of headers finds nothing at path.
 	function isNothingToReadAt(path String) returns bool
-	// physicalNameOf is the path that the filesystem names the file at path by, or none where it says none.
-	function physicalNameOf(path String) returns Option with String
+	function physicalNameOf(path String) returns String throws Miss
 	// isLinkAt is whether what is at path is itself a link, whatever leads to its directory.
 	function isLinkAt(path String) returns bool
 end 'LibraryFileSystem'
@@ -75,10 +74,10 @@ type HostLibraryFileSystem implements LibraryFileSystem
 		return isNothingToRead(path)
 	end 'isNothingToReadAt'
 
-	function physicalNameOf(path String) returns Option with String
-		let at = try FilePath.from(path) otherwise return Option.none
-		let physical = try at.resolvedPhysically() otherwise return Option.none
-		return Option.some(physical.path.clone())
+	function physicalNameOf(path String) returns String throws Miss
+		let at = try FilePath.from(path) otherwise throw Miss.notFound
+		let physical = try at.resolvedPhysically() otherwise throw Miss.notFound
+		return physical.path.clone()
 	end 'physicalNameOf'
 
 	function isLinkAt(path String) returns bool
@@ -98,10 +97,8 @@ end 'unreadBytes'
 // all the same, so such a path is unsettled, and not unread.
 function heldFile(system LibraryFileSystem, path String, bytes ByteArray) returns cheader.PathHeld
 	let ownLink = cheader.OwnLink.aLink if system.isLinkAt(path) else cheader.OwnLink.noLink
-	return match consumes system.physicalNameOf(path) 'named'
-		some(physical) gives cheader.PathHeld.read(cheader.fileDigest(bytes), identity: physical, ownLink: ownLink)
-		none gives cheader.PathHeld.unsettled
-	end 'named'
+	let physical = try system.physicalNameOf(path) otherwise return cheader.PathHeld.unsettled
+	return cheader.PathHeld.read(cheader.fileDigest(bytes), identity: physical, ownLink: ownLink)
 end 'heldFile'
 
 // libraryHeldIn is what a path of system holds at which the look for a library found this.
@@ -166,11 +163,10 @@ type LibraryDisk
 		return FoundFile.read(path, content: self.content(path))
 	end 'file'
 
-	// fileAt is the file at path, or none where the search goes past what is there: nothing, or a directory.
-	function fileAt(mutates self, path String) returns Option with FoundFile
-		if system.isFileAt(path) then return Option.some(self.file(path))
+	function fileAt(mutates self, path String) returns FoundFile throws Miss
+		if system.isFileAt(path) then return self.file(path)
 		asked.note(path, held: heldForNoFile(system, path: path))
-		return Option.none
+		throw Miss.notFound
 	end 'fileAt'
 
 	// isTaken is whether a macOS program takes what is at the path beside it for its library, which is then to be read.
@@ -182,10 +178,7 @@ type LibraryDisk
 
 	// physicalPath is the path that the filesystem names the file at path by, and path itself where it says none.
 	function physicalPath(path String) returns String
-		return match consumes system.physicalNameOf(path) 'named'
-			some(physical) gives physical
-			none gives path.clone()
-		end 'named'
+		return try system.physicalNameOf(path) otherwise path.clone()
 	end 'physicalPath'
 
 	// loaderDirectory is what `@loader_path` names in the file at path: the directory of the file that a link leads to.

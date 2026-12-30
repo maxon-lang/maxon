@@ -18,7 +18,7 @@ type RestedPlace
 
 	static function make(consumes path String, consumes identity String, consumes reading Reading) returns RestedPlace
 		let canonical = FilePath.canonicalForCompare(path)
-		let question = searchOf(canonical) if reading.listingOf().isSome() else fileOf(canonical)
+		let question = searchOf(canonical) if reading.answersListing() else fileOf(canonical)
 		return RestedPlace{path: path, canonical: canonical, question: question, identity: identity, reading: reading, listed: false}
 	end 'make'
 
@@ -49,10 +49,8 @@ export type RestedPlaces
 	export static function readBy(view DiskView) returns RestedPlaces
 		var read = RestedPlaces.new()
 		for place in view.asked 'asked'
-			match consumes view.used.readingOf(place.identity) 'reading'
-				some(reading) then read.putNew(RestedPlace.make(absolutePath(place.path), identity: place.identity.clone(), reading: reading))
-				none then continue 'asked'
-			end 'reading'
+			let reading = try view.used.readingOf(place.identity) otherwise continue 'asked'
+			read.putNew(RestedPlace.make(absolutePath(place.path), identity: place.identity.clone(), reading: reading))
 		end 'asked'
 		return read
 	end 'readBy'
@@ -70,7 +68,7 @@ export type RestedPlaces
 	export function staticLibraryFiles() returns ast.StringList
 		var paths = ast.StringList.create(0)
 		for place in places 'places'
-			if not place.reading.listingOf().isSome() and ast.namesStaticLibrary(place.path) then paths.push(place.path.clone())
+			if not place.reading.answersListing() and ast.namesStaticLibrary(place.path) then paths.push(place.path.clone())
 		end 'places'
 		return paths
 	end 'staticLibraryFiles'
@@ -93,10 +91,11 @@ export type RestedPlaces
 	// keepAgain keeps the reading now of each place that was holds, where the record holds none of it.
 	export function keepAgain(mutates self, was RestedPlaces, mutates walk Walk)
 		for place in was.places 'places'
-			match place.reading.listingOf() 'listing'
-				some(names) then self.keepListing(place.path, names: names, walk: walk)
-				none then self.keepFile(place.path, walk: walk)
-			end 'listing'
+			if let names = try place.reading.listingOf() 'listing'
+				self.keepListing(place.path, names: names, walk: walk)
+			end 'listing' else 'none'
+				self.keepFile(place.path, walk: walk)
+			end 'none'
 		end 'places'
 	end 'keepAgain'
 
@@ -140,21 +139,16 @@ export type RestedPlaces
 	// fileSettledBefore is whether the record's reading of the file at path shows it present and neither modified nor created at or
 	// after cutoff.
 	export function fileSettledBefore(path String, cutoff Timestamp) returns bool
-		return match self.placeOf(fileQuestion(path)).reading.asFile() 'file'
-			some(reading) gives reading.stamp.settledBefore(cutoff)
-			none gives false
-		end 'file'
+		return try self.placeOf(fileQuestion(path)).reading.asFile().stamp.settledBefore(cutoff) otherwise false
 	end 'fileSettledBefore'
 
 	// searchFound is whether the record's listing of the directory searched is the one that the search found.
 	export function searchFound(searched DirectorySearched) returns bool
-		return match self.placeOf(searchQuestion(searched.path)).reading.asDirectory() 'listing'
-			some(reading) gives match searched.seen 'seen'
-				some(digest) gives entriesDigest(reading.entries).equals(digest)
-				none gives false
-			end 'seen'
-			none gives not searched.seen.isSome()
-		end 'listing'
+		let reading = try self.placeOf(searchQuestion(searched.path)).reading.asDirectory() otherwise return not searched.seen.isListed()
+		return match searched.seen 'seen'
+			listed(digest) gives entriesDigest(reading.entries).equals(digest)
+			unlisted gives false
+		end 'seen'
 	end 'searchFound'
 
 	// moved is whether a place of the record has moved since, as walk reads the disk (RestedPlace.movedIn).

@@ -1,8 +1,8 @@
 // Where a function takes its area, on functions of a few blocks as selection writes them, for both architectures, and what the check of
 // the allocated code refuses.
 
-// BlockEnd is how a block of a case ends.
-union BlockEnd
+// CaseEnd is how a block of a case ends.
+union CaseEnd
 	returns
 	// fails ends the program there.
 	fails
@@ -11,18 +11,18 @@ union BlockEnd
 	// tests compares and goes on to target, which splits by the flags that it is entered with.
 	tests(target Count)
 	branches(target Count, other Count)
-end 'BlockEnd'
+end 'CaseEnd'
 
 // CaseBlock is a block of a case: whether it hands the address of the frame's object on, and how it ends.
 type CaseBlock
 	var handsOn as bool
-	var ends as BlockEnd
+	var ends as CaseEnd
 
-	static function using(consumes ends BlockEnd) returns CaseBlock
+	static function using(consumes ends CaseEnd) returns CaseBlock
 		return CaseBlock{handsOn: true, ends: ends}
 	end 'using'
 
-	static function plain(consumes ends BlockEnd) returns CaseBlock
+	static function plain(consumes ends CaseEnd) returns CaseBlock
 		return CaseBlock{handsOn: false, ends: ends}
 	end 'plain'
 end 'CaseBlock'
@@ -34,7 +34,7 @@ function caseBlockID(n Count) returns MBlockID
 end 'caseBlockID'
 
 // writeEnd ends the block being written.
-function writeEnd(mutates c HomeCode, ends BlockEnd)
+function writeEnd(mutates c HomeCode, ends CaseEnd)
 	let none = MRegList.create(0)
 	match ends 'ends'
 		returns then mirReturn(c.code.fn, value: c.word)
@@ -152,40 +152,40 @@ end 'stretchesHold'
 // besideReturn is the blocks of a function whose first goes to way, whose blocks are numbered from 2, or to a return at once.
 function besideReturn(way CaseBlocks) returns CaseBlocks
 	var blocks = CaseBlocks.create(0)
-	blocks.push(CaseBlock.plain(BlockEnd.splits(2, other: addCounts(way.count(), b: 2))))
+	blocks.push(CaseBlock.plain(CaseEnd.splits(2, other: addCounts(way.count(), b: 2))))
 	for block in way 'way'
 		blocks.push(block.clone())
 	end 'way'
-	blocks.push(CaseBlock.plain(BlockEnd.returns))
+	blocks.push(CaseBlock.plain(CaseEnd.returns))
 	return blocks
 end 'besideReturn'
 
 test 'a function that needs its area on one way alone takes it there and gives it back at the returns of that way'
-	let ending = CaseBlock.using(BlockEnd.returns)
+	let ending = CaseBlock.using(CaseEnd.returns)
 	expectTake("one way", blocks: besideReturn([ending.clone()]), taking: " 2", giving: " 2")
-	expectTake("an early return on it", blocks: besideReturn([CaseBlock.using(BlockEnd.splits(3, other: 4)), CaseBlock.plain(BlockEnd.returns), ending.clone()]), taking: " 2", giving: " 3 4")
-	expectTake("two uses under one block", blocks: besideReturn([CaseBlock.plain(BlockEnd.splits(3, other: 4)), ending.clone(), ending]), taking: " 2", giving: " 3 4")
-	expectTake("a way that fails", blocks: besideReturn([CaseBlock.using(BlockEnd.fails)]), taking: " 2", giving: "")
+	expectTake("an early return on it", blocks: besideReturn([CaseBlock.using(CaseEnd.splits(3, other: 4)), CaseBlock.plain(CaseEnd.returns), ending.clone()]), taking: " 2", giving: " 3 4")
+	expectTake("two uses under one block", blocks: besideReturn([CaseBlock.plain(CaseEnd.splits(3, other: 4)), ending.clone(), ending]), taking: " 2", giving: " 3 4")
+	expectTake("a way that fails", blocks: besideReturn([CaseBlock.using(CaseEnd.fails)]), taking: " 2", giving: "")
 end 'a function that needs its area on one way alone takes it there and gives it back at the returns of that way'
 
 test 'the prologue takes the area where a return follows both with it and without, and where each return follows it'
-	expectTake("one return for both", blocks: besideReturn([CaseBlock.using(BlockEnd.goes(3))]), taking: "", giving: "")
-	let ending = CaseBlock.using(BlockEnd.returns)
-	let start = CaseBlock.plain(BlockEnd.splits(2, other: 3))
-	expectTake("the usual way", blocks: [start.clone(), ending.clone(), CaseBlock.plain(BlockEnd.fails)], taking: "", giving: "")
+	expectTake("one return for both", blocks: besideReturn([CaseBlock.using(CaseEnd.goes(3))]), taking: "", giving: "")
+	let ending = CaseBlock.using(CaseEnd.returns)
+	let start = CaseBlock.plain(CaseEnd.splits(2, other: 3))
+	expectTake("the usual way", blocks: [start.clone(), ending.clone(), CaseBlock.plain(CaseEnd.fails)], taking: "", giving: "")
 	expectTake("two ways that need it", blocks: [start, ending.clone(), ending], taking: "", giving: "")
-	expectTake("two returns behind one use", blocks: [CaseBlock.plain(BlockEnd.goes(2)), CaseBlock.using(BlockEnd.splits(3, other: 4)), CaseBlock.plain(BlockEnd.returns), CaseBlock.plain(BlockEnd.returns)], taking: "", giving: "")
+	expectTake("two returns behind one use", blocks: [CaseBlock.plain(CaseEnd.goes(2)), CaseBlock.using(CaseEnd.splits(3, other: 4)), CaseBlock.plain(CaseEnd.returns), CaseBlock.plain(CaseEnd.returns)], taking: "", giving: "")
 end 'the prologue takes the area where a return follows both with it and without, and where each return follows it'
 
 test 'a block that nothing goes to has no say on where the area is taken'
-	expectTake("a use that no way leads to", blocks: [CaseBlock.plain(BlockEnd.splits(2, other: 3)), CaseBlock.using(BlockEnd.returns), CaseBlock.plain(BlockEnd.returns), CaseBlock.using(BlockEnd.goes(3))], taking: " 2", giving: " 2")
+	expectTake("a use that no way leads to", blocks: [CaseBlock.plain(CaseEnd.splits(2, other: 3)), CaseBlock.using(CaseEnd.returns), CaseBlock.plain(CaseEnd.returns), CaseBlock.using(CaseEnd.goes(3))], taking: " 2", giving: " 2")
 end 'a block that nothing goes to has no say on where the area is taken'
 
 test 'no loop takes the area again, and no take comes between a comparison and what reads its flags'
-	expectTake("a loop", blocks: besideReturn([CaseBlock.plain(BlockEnd.goes(3)), CaseBlock.using(BlockEnd.splits(3, other: 4)), CaseBlock.plain(BlockEnd.returns)]), taking: " 2", giving: " 4")
-	let ending = CaseBlock.using(BlockEnd.returns)
-	expectTake("flags that nothing reads", blocks: besideReturn([CaseBlock.plain(BlockEnd.tests(3)), ending.clone()]), taking: " 3", giving: " 3")
-	expectTake("flags that are read", blocks: besideReturn([CaseBlock.plain(BlockEnd.tests(3)), CaseBlock.plain(BlockEnd.branches(4, other: 5)), ending.clone(), ending]), taking: " 2", giving: " 4 5")
+	expectTake("a loop", blocks: besideReturn([CaseBlock.plain(CaseEnd.goes(3)), CaseBlock.using(CaseEnd.splits(3, other: 4)), CaseBlock.plain(CaseEnd.returns)]), taking: " 2", giving: " 4")
+	let ending = CaseBlock.using(CaseEnd.returns)
+	expectTake("flags that nothing reads", blocks: besideReturn([CaseBlock.plain(CaseEnd.tests(3)), ending.clone()]), taking: " 3", giving: " 3")
+	expectTake("flags that are read", blocks: besideReturn([CaseBlock.plain(CaseEnd.tests(3)), CaseBlock.plain(CaseEnd.branches(4, other: 5)), ending.clone(), ending]), taking: " 2", giving: " 4 5")
 end 'no loop takes the area again, and no take comes between a comparison and what reads its flags'
 
 // These options have the test below check, in a second process of this executable, a function that is refused, which ends that process.
@@ -245,8 +245,8 @@ let takesPastReadsOption = "takes-an-area-though-every-return-follows-a-read"
 // takesPast is whether a function whose two returns each follow a read takes its area in its body, with another edge entered in the ways
 // that the dominators are of than control goes along where planted.
 function takesPast(planted bool) returns bool
-	let ending = CaseBlock.plain(BlockEnd.returns)
-	let c = caseCode(ast.TargetArch.x64, blocks: [CaseBlock.plain(BlockEnd.splits(2, other: 3)), ending.clone(), ending])
+	let ending = CaseBlock.plain(CaseEnd.returns)
+	let c = caseCode(ast.TargetArch.x64, blocks: [CaseBlock.plain(CaseEnd.splits(2, other: 3)), ending.clone(), ending])
 	var takes = TakePlaces.new()
 	takes.findWays(c.code.fn.blocks.count(), leaves: [0, 1, 1], enters: [1, 2, 3], returning: [2, 3])
 	if planted then table.setItemAt(takes.from, at: 2, value: 2)

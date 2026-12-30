@@ -273,14 +273,9 @@ function integerLiteral(spellings Spellings, token CToken, cTarget CTarget) retu
 	let rest = text.sliceBytes(at, endPos: text.byteLength()).clone()
 	if isFloatRest(rest, base: base) then throw Stop.at(token.place, why: "'{shown}' is no integer")
 	if at == firstDigit then throw Stop.at(token.place, why: "'{shown}' is no number of C")
-	let suffix = match suffixOf(rest, cTarget: cTarget) 'suffix'
-		some(found) gives found.clone()
-		none throws Stop.at(token.place, why: "'{shown}' has a suffix that the reader does not know")
-	end 'suffix'
-	return match typeOf(value, isDecimal: base == 10, suffix: suffix, cTarget: cTarget) 'integer'
-		some(integer) gives IntegerLiteral.make(value, integer: integer, suffix: suffix)
-		none throws Stop.at(token.place, why: "'{shown}' has no type that holds it, or not the same one in each compiler")
-	end 'integer'
+	let suffix = try suffixOf(rest, cTarget: cTarget) otherwise throw Stop.at(token.place, why: "'{shown}' has a suffix that the reader does not know")
+	let integer = try typeOf(value, isDecimal: base == 10, suffix: suffix, cTarget: cTarget) otherwise throw Stop.at(token.place, why: "'{shown}' has no type that holds it, or not the same one in each compiler")
+	return IntegerLiteral.make(value, integer: integer, suffix: suffix)
 end 'integerLiteral'
 
 let mostSigned = 9223372036854775807 as Count
@@ -304,33 +299,33 @@ function isFloatRest(rest String, base Count) returns bool
 	return base != 2 and (lower.startsWith("e") or (base == 8 and lower.contains("e") and (lower.startsWith("8") or lower.startsWith("9"))))
 end 'isFloatRest'
 
-// suffixOf is what a suffix says, or none for one that the target's compiler does not take.
-function suffixOf(text String, cTarget CTarget) returns Option with Suffix
+// suffixOf is what a suffix says. One that the target's compiler does not take is a miss.
+function suffixOf(text String, cTarget CTarget) returns Suffix throws Miss
 	let lower = text.toLower()
-	if text != lower and text != text.toUpper() and lower.contains("ll") and not text.contains("ll") and not text.contains("LL") then return Option.none
+	if text != lower and text != text.toUpper() and lower.contains("ll") and not text.contains("ll") and not text.contains("LL") then throw Miss.notFound
 	if cTarget.isCl() and (text == lower or text == text.toUpper()) 'microsoft'
 		match lower 'suffix'
-			"i8" then return Option.some(Suffix.make(SuffixLength.bits8, isUnsigned: false))
-			"i16" then return Option.some(Suffix.make(SuffixLength.bits16, isUnsigned: false))
-			"i32" then return Option.some(Suffix.make(SuffixLength.bits32, isUnsigned: false))
-			"i64" then return Option.some(Suffix.make(SuffixLength.bits64, isUnsigned: false))
-			"ui8" then return Option.some(Suffix.make(SuffixLength.bits8, isUnsigned: true))
-			"ui16" then return Option.some(Suffix.make(SuffixLength.bits16, isUnsigned: true))
-			"ui32" then return Option.some(Suffix.make(SuffixLength.bits32, isUnsigned: true))
-			"ui64" then return Option.some(Suffix.make(SuffixLength.bits64, isUnsigned: true))
+			"i8" then return Suffix.make(SuffixLength.bits8, isUnsigned: false)
+			"i16" then return Suffix.make(SuffixLength.bits16, isUnsigned: false)
+			"i32" then return Suffix.make(SuffixLength.bits32, isUnsigned: false)
+			"i64" then return Suffix.make(SuffixLength.bits64, isUnsigned: false)
+			"ui8" then return Suffix.make(SuffixLength.bits8, isUnsigned: true)
+			"ui16" then return Suffix.make(SuffixLength.bits16, isUnsigned: true)
+			"ui32" then return Suffix.make(SuffixLength.bits32, isUnsigned: true)
+			"ui64" then return Suffix.make(SuffixLength.bits64, isUnsigned: true)
 			default then break 'suffix'
 		end 'suffix'
 	end 'microsoft'
 	return match lower 'plain'
-		"" gives Option.some(Suffix.make(SuffixLength.none, isUnsigned: false))
-		"u" gives Option.some(Suffix.make(SuffixLength.none, isUnsigned: true))
-		"l" gives Option.some(Suffix.make(SuffixLength.long, isUnsigned: false))
+		"" gives Suffix.make(SuffixLength.none, isUnsigned: false)
+		"u" gives Suffix.make(SuffixLength.none, isUnsigned: true)
+		"l" gives Suffix.make(SuffixLength.long, isUnsigned: false)
 		"ul" or
-		"lu" gives Option.some(Suffix.make(SuffixLength.long, isUnsigned: true))
-		"ll" gives Option.some(Suffix.make(SuffixLength.longLong, isUnsigned: false))
+		"lu" gives Suffix.make(SuffixLength.long, isUnsigned: true)
+		"ll" gives Suffix.make(SuffixLength.longLong, isUnsigned: false)
 		"ull" or
-		"llu" gives Option.some(Suffix.make(SuffixLength.longLong, isUnsigned: true))
-		default gives Option.none
+		"llu" gives Suffix.make(SuffixLength.longLong, isUnsigned: true)
+		default throws Miss.notFound
 	end 'plain'
 end 'suffixOf'
 
@@ -338,7 +333,7 @@ typealias CIntegers = Array with CInteger
 
 // typeOf is the first type of the list for its spelling that holds a constant. cl's list for a decimal one has `unsigned long`
 // before `long long`, as C89's has.
-function typeOf(value Count, isDecimal bool, suffix Suffix, cTarget CTarget) returns Option with CInteger
+function typeOf(value Count, isDecimal bool, suffix Suffix, cTarget CTarget) returns CInteger throws Miss
 	var types = CIntegers.create(0)
 	match suffix.length 'length'
 		none then types = wideFrom(CInteger.signedInt)
@@ -356,12 +351,12 @@ function typeOf(value Count, isDecimal bool, suffix Suffix, cTarget CTarget) ret
 		if suffix.isUnsigned and isSigned then continue 'types'
 		if not suffix.isUnsigned and not isSigned 'widened'
 			// A constant past its signed type is another one to cl where the suffix names the type.
-			if isMicrosoft or (cTarget.isCl() and suffix.length == SuffixLength.longLong) then return Option.none
+			if isMicrosoft or (cTarget.isCl() and suffix.length == SuffixLength.longLong) then throw Miss.notFound
 			if isDecimal and not (cTarget.isCl() and integer == CInteger.unsignedLong) then continue 'types'
 		end 'widened'
-		if integer.holds(ast.I128.fromCount(value), cTarget: cTarget) then return Option.some(integer)
+		if integer.holds(ast.I128.fromCount(value), cTarget: cTarget) then return integer
 	end 'types'
-	return Option.none
+	throw Miss.notFound
 end 'typeOf'
 
 function wideFrom(first CInteger) returns CIntegers

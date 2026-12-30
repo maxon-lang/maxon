@@ -72,7 +72,7 @@ function raceMet(mutates m Machine, lowered opt.LoweredLists)
 	end 'races'
 	if m.memory.races.listing then return
 	let report = raceReportAt(m, lowered: lowered, at: 0)
-	m.ending = Ending.none
+	m.ending = Ending.unended
 	m.found(interp.Oracle.rawRace, what: report.text(), functions: report.functions.clone())
 end 'raceMet'
 
@@ -200,27 +200,29 @@ enum RuntimeRecord
 		end 'record'
 	end 'described'
 
-	function rowAt(word Count) returns Option with String
+	function rowAt(word Count) returns String throws Miss
 		return match self 'record'
-			scheduler gives schedWordName(word)
-			processor gives procWordName(word)
-			context gives contextWordName(word)
-			green gives greenWordName(word)
-			heap gives heapWordName(word)
-			centralStack gives centralWordName(word)
-			arena gives arenaWordName(word)
+			scheduler gives try schedWordName(word)
+			processor gives try procWordName(word)
+			context gives try contextWordName(word)
+			green gives try greenWordName(word)
+			heap gives try heapWordName(word)
+			centralStack gives try centralWordName(word)
+			arena gives try arenaWordName(word)
 		end 'record'
 	end 'rowAt'
 
 	// wordText is the word at past bytes by the row that starts at it, or by the nearest below it, whose words the table gives one name.
 	function wordText(past Count) returns String
 		var word = past / bytesPerWord
-		let named = self.rowAt(word)
-		if named.isSome() then return "{named.unwrap()} of {self.described()}"
+		if let named = try self.rowAt(word) 'named'
+			return "{named} of {self.described()}"
+		end 'named'
 		while word > 0 'below'
 			word = word - 1
-			let below = self.rowAt(word)
-			if below.isSome() then return "a word past {below.unwrap()} of {self.described()}"
+			if let below = try self.rowAt(word) 'found'
+				return "a word past {below} of {self.described()}"
+			end 'found'
 		end 'below'
 		return "a word of {self.described()}"
 	end 'wordText'
@@ -232,82 +234,79 @@ extension Machine
 	// one race of the runtime has one name in every run.
 	function wordName(mutates self, address Count) returns String
 		let main = self.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
-		let own = self.contextWord(main, address: address)
-		if own.isSome() then return own.unwrap()
-		let sched = self.schedulerRecord()
-		if sched.isSome() 'scheduled'
-			let named = self.schedulerWord(sched.unwrap(), address: address)
-			if named.isSome() then return named.unwrap()
+		if let own = try self.contextWord(main, address: address) 'own'
+			return own
+		end 'own'
+		if let sched = try self.schedulerRecord() 'scheduled'
+			if let named = try self.schedulerWord(sched, address: address) 'named'
+				return named
+			end 'named'
 		end 'scheduled'
-		match consumes linked.symbolAt(address) 'symbol'
-			some(at) then return at.symbol.clone() if at.past == 0 else "{at.symbol} + {at.past}"
-			none then break
+		if let at = try linked.symbolAt(address) 'symbol'
+			return at.symbol.clone() if at.past == 0 else "{at.symbol} + {at.past}"
 		end 'symbol'
-		let given = self.pagesWord(self.countIn(self.countIn(main, offset: contextHeapOffset), offset: heapPagesOffset), address: address)
-		return given.unwrap() if given.isSome() else "memory that the page heap does not hold"
+		return try self.pagesWord(self.countIn(self.countIn(main, offset: contextHeapOffset), offset: heapPagesOffset), address: address) otherwise "memory that the page heap does not hold"
 	end 'wordName'
 
-	// schedulerWord is wordName of a word that the scheduler at an address leads to, none for one it does not.
-	function schedulerWord(mutates self, sched Count, address Count) returns Option with String
+	// schedulerWord is wordName of a word that the scheduler at an address leads to, and throws for one it does not.
+	function schedulerWord(mutates self, sched Count, address Count) returns String throws Miss
 		let processors = self.countIn(sched, offset: schedProcsOffset)
 		let processorsAt = ir.wrapAdd(sched, b: schedProcessorsOffset)
-		if holds(sched, bytes: wordsPast(schedProcessorsOffset, words: processors), address: address) then return Option.some(RuntimeRecord.scheduler.wordText(ir.wrapSub(address, b: sched)))
+		if holds(sched, bytes: wordsPast(schedProcessorsOffset, words: processors), address: address) then return RuntimeRecord.scheduler.wordText(ir.wrapSub(address, b: sched))
 		for id in 0 upto processors 'processors'
 			let processor = self.countIn(processorsAt, offset: ir.wrapMul(id, b: bytesPerWord))
-			if processor != 0 and holds(processor, bytes: procBytes, address: address) then return Option.some(RuntimeRecord.processor.wordText(ir.wrapSub(address, b: processor)))
+			if processor != 0 and holds(processor, bytes: procBytes, address: address) then return RuntimeRecord.processor.wordText(ir.wrapSub(address, b: processor))
 		end 'processors'
 		var context = self.countIn(sched, offset: schedAllThreadsOffset)
 		while context != 0 'contexts'
-			let own = self.contextWord(context, address: address)
-			if own.isSome() then return own
+			if let own = try self.contextWord(context, address: address) 'own'
+				return own
+			end 'own'
 			context = self.countIn(context, offset: contextAllNextOffset)
 		end 'contexts'
 		var green = self.countIn(sched, offset: schedAllGreensOffset)
 		while green != 0 'greens'
-			if holds(green, bytes: greenBytes, address: address) then return Option.some(RuntimeRecord.green.wordText(ir.wrapSub(address, b: green)))
+			if holds(green, bytes: greenBytes, address: address) then return RuntimeRecord.green.wordText(ir.wrapSub(address, b: green))
 			let record = ir.wrapAdd(green, b: greenSwitchOffset)
-			if address >= self.countIn(record, offset: switchStackLowOffset) and address < self.countIn(record, offset: switchStackBaseOffset) then return Option.some("a green thread's stack")
+			if address >= self.countIn(record, offset: switchStackLowOffset) and address < self.countIn(record, offset: switchStackBaseOffset) then return "a green thread's stack"
 			green = self.countIn(green, offset: greenAllNextOffset)
 		end 'greens'
-		return Option.none
+		throw Miss.notFound
 	end 'schedulerWord'
 
 	// contextWord is wordName of a word that the context of a thread leads to: its own, its stacks' and its heap's record.
-	function contextWord(mutates self, context Count, address Count) returns Option with String
-		if holds(context, bytes: contextBytes, address: address) then return Option.some(RuntimeRecord.context.wordText(ir.wrapSub(address, b: context)))
+	function contextWord(mutates self, context Count, address Count) returns String throws Miss
+		if holds(context, bytes: contextBytes, address: address) then return RuntimeRecord.context.wordText(ir.wrapSub(address, b: context))
 		let heap = self.countIn(context, offset: contextHeapOffset)
-		if heap != 0 and holds(heap, bytes: heapRecordBytes, address: address) then return Option.some(RuntimeRecord.heap.wordText(ir.wrapSub(address, b: heap)))
+		if heap != 0 and holds(heap, bytes: heapRecordBytes, address: address) then return RuntimeRecord.heap.wordText(ir.wrapSub(address, b: heap))
 		let guard = self.countIn(context, offset: contextStackGuardOffset)
 		let root = self.countIn(context, offset: contextStackRootOffset)
-		if address >= guard and address < root then return Option.some("a thread's stack")
+		if address >= guard and address < root then return "a thread's stack"
 		let signalStack = self.countIn(context, offset: contextSignalStackOffset)
-		if signalStack != 0 and holds(signalStack, bytes: faultStackGuarantee, address: address) then return Option.some("a thread's signal stack")
-		return Option.none
+		if signalStack != 0 and holds(signalStack, bytes: faultStackGuarantee, address: address) then return "a thread's signal stack"
+		throw Miss.notFound
 	end 'contextWord'
 
 	// pagesWord is wordName of a word of the page heap whose first arena is pages.
-	function pagesWord(mutates self, pages Count, address Count) returns Option with String
+	function pagesWord(mutates self, pages Count, address Count) returns String throws Miss
 		let central = self.countIn(pages, offset: pagesCentralOffset)
 		if central != 0 and holds(central, bytes: pageBytes, address: address) 'central'
 			let past = ir.wrapSub(address, b: central)
-			if past < centralStacksOffset then return Option.some(RuntimeRecord.heap.wordText(past))
-			return Option.some(RuntimeRecord.centralStack.wordText(ir.wrapSub(past, b: centralStacksOffset) mod centralStackBytes))
+			if past < centralStacksOffset then return RuntimeRecord.heap.wordText(past)
+			return RuntimeRecord.centralStack.wordText(ir.wrapSub(past, b: centralStacksOffset) mod centralStackBytes)
 		end 'central'
 		var arena = pages
 		while arena != 0 'arenas'
-			if holds(arena, bytes: arenaBitmapsOffset, address: address) then return Option.some(RuntimeRecord.arena.wordText(ir.wrapSub(address, b: arena)))
-			if holds(arena, bytes: ir.wrapMul(self.countIn(arena, offset: arenaPagesOffset), b: pageBytes), address: address) then return Option.some("the memory of the page heap")
+			if holds(arena, bytes: arenaBitmapsOffset, address: address) then return RuntimeRecord.arena.wordText(ir.wrapSub(address, b: arena))
+			if holds(arena, bytes: ir.wrapMul(self.countIn(arena, offset: arenaPagesOffset), b: pageBytes), address: address) then return "the memory of the page heap"
 			arena = self.countIn(arena, offset: arenaNextOffset)
 		end 'arenas'
-		return Option.none
+		throw Miss.notFound
 	end 'pagesWord'
 
 	// countIn is the word at a record's offset, 0 where memory holds none.
 	function countIn(mutates self, record Count, offset Count) returns Count
-		return match consumes self.addressIn(record, offset: offset) 'word'
-			some(word) gives word
-			none gives 0
-		end 'word'
+		return try self.addressIn(record, offset: offset) otherwise 0
 	end 'countIn'
 end 'Machine'
 

@@ -15,21 +15,40 @@ type ExprRef
 	var module as diag.ModuleID
 	var node as ast.NodeID
 	var builtAs as ast.TypeID
-	// site is the record literal and the field it leaves to this default, where the expression is one.
-	var site as Option with ast.DefaultSite
+	var site as ExprSite
 
 	static function make(module diag.ModuleID, node ast.NodeID) returns ExprRef
-		return ExprRef{module: module, node: node, builtAs: ast.noType, site: Option.none}
+		return ExprRef{module: module, node: node, builtAs: ast.noType, site: ExprSite.written}
 	end 'make'
 
 	static function again(module diag.ModuleID, node ast.NodeID, builtAs ast.TypeID) returns ExprRef
-		return ExprRef{module: module, node: node, builtAs: builtAs, site: Option.none}
+		return ExprRef{module: module, node: node, builtAs: builtAs, site: ExprSite.written}
 	end 'again'
 
 	static function ofDefault(module diag.ModuleID, node ast.NodeID, consumes site ast.DefaultSite) returns ExprRef
-		return ExprRef{module: module, node: node, builtAs: ast.noType, site: Option.some(site)}
+		return ExprRef{module: module, node: node, builtAs: ast.noType, site: ExprSite.ofDefault(site)}
 	end 'ofDefault'
 end 'ExprRef'
+
+// ExprSite is whether an expression is read where it is written, or as a default that a record literal leaves a field to.
+union ExprSite
+	written
+	ofDefault(site ast.DefaultSite)
+
+	function isDefault() returns bool
+		return match self 'site'
+			written gives false
+			ofDefault(_) gives true
+		end 'site'
+	end 'isDefault'
+
+	function leftAt() returns ast.DefaultSite throws Miss
+		return match self 'site'
+			written throws Miss.notFound
+			ofDefault(site) gives site.clone()
+		end 'site'
+	end 'leftAt'
+end 'ExprSite'
 
 // DefaultKeeping is what a binding keeps of the default being lowered, an expression of the module home; empty outside a
 // default.
@@ -168,6 +187,10 @@ type KeptGroup
 	static function make(scope Count) returns KeptGroup
 		return KeptGroup{scope: scope, drops: PendingList.create(0), holes: KeptHoles.create(0), open: true}
 	end 'make'
+
+	function isOpenIn(at Count) returns bool
+		return open and scope == at
+	end 'isOpenIn'
 end 'KeptGroup'
 
 typealias KeptGroups = Array with KeptGroup
@@ -235,6 +258,16 @@ union ExitDest
 		end 'a'
 	end 'same'
 
+	// jumpTarget is the block that a jump goes to, which a return and a throw have none of.
+	function jumpTarget() returns BlockID throws Miss
+		return match self 'dest'
+			ret or
+			throwErr throws Miss.notFound
+			jump(target, _) gives target
+			tryJump(target, _, _) gives target
+		end 'dest'
+	end 'jumpTarget'
+
 	function leavesFunction() returns bool
 		return match self 'dest'
 			ret or
@@ -262,15 +295,15 @@ union ExitDest
 		end 'dest'
 	end 'baseOf'
 
-	function lowestScope(scopeCount Count) returns Option with Count
+	function lowestScope(scopeCount Count) returns Count throws Miss
 		let floor = match self 'dest'
 			ret or
 			throwErr gives 0 as Count
 			jump(_, depth) gives depth
 			tryJump(_, depth, _) gives table.predecessor(depth) if depth > 0 else 0 as Count
 		end 'dest'
-		if floor >= scopeCount then return Option.none
-		return Option.some(floor)
+		if floor >= scopeCount then throw Miss.notFound
+		return floor
 	end 'lowestScope'
 end 'ExitDest'
 
@@ -299,8 +332,7 @@ type Scope
 	var block as bool
 	var drops as PendingList
 	var ladders as ScopeLadderList
-	// walk is set where the scope is a walk of a drain (pushDrainScope).
-	var walk as Option with DrainWalk
+	var walk as ScopeWalk
 	// rebinds is whether a var declared in it is bound to a borrowed result (LocalEntry.isView), so that a statement of a
 	// loop in it may keep a value here (openKept).
 	var rebinds as bool
@@ -308,13 +340,33 @@ type Scope
 	var declared as Count
 
 	static function make(block bool) returns Scope
-		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declared: 0, rebinds: false, walk: Option.none}
+		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declared: 0, rebinds: false, walk: ScopeWalk.undrained}
 	end 'make'
 
 	function dropAt(at Count) returns borrowed PendingDrop
 		return try drops.get(at) otherwise panic("Scope.drops: an index past the end")
 	end 'dropAt'
 end 'Scope'
+
+// ScopeWalk is whether a scope is the walk of a drain (pushDrainScope).
+union ScopeWalk
+	undrained
+	drains(walk DrainWalk)
+
+	function isDrain() returns bool
+		return match self 'scope'
+			undrained gives false
+			drains(_) gives true
+		end 'scope'
+	end 'isDrain'
+
+	function drained() returns DrainWalk
+		return match self 'scope'
+			undrained gives panic("lower: a drain is emptied for a scope that walks none")
+			drains(walk) gives walk.clone()
+		end 'scope'
+	end 'drained'
+end 'ScopeWalk'
 
 // DrainWalk is a walk of a drain: the array, of the type box names, that slot holds, and how an element of it is dropped.
 type DrainWalk
@@ -469,13 +521,26 @@ type ChunkErrors
 	var failure as ast.LoopFailure
 	var errorDrop as ast.TypeID
 	var errorBias as Word
-	var raised as Option with Raised
+	var raised as TakenRaise
 	var reports as ast.StringList
 
 	static function make(failure ast.LoopFailure) returns ChunkErrors
-		return ChunkErrors{failure: failure, errorDrop: ast.noType, errorBias: 0, raised: Option.none, reports: ast.StringList.create(0)}
+		return ChunkErrors{failure: failure, errorDrop: ast.noType, errorBias: 0, raised: TakenRaise.untaken, reports: ast.StringList.create(0)}
 	end 'make'
 end 'ChunkErrors'
+
+// TakenRaise is what the first failure of a parallel loop's body whose error is taken said of it.
+union TakenRaise
+	untaken
+	taken(raised Raised)
+
+	function raisedBy() returns Raised
+		return match self 'error'
+			untaken gives panic("lower: a loop whose error is taken has no failure that raised it")
+			taken(raised) gives raised.clone()
+		end 'error'
+	end 'raisedBy'
+end 'TakenRaise'
 
 // CopiedPlace is the slot of a start body that holds the value of the local loc of the function around it, a place that function
 // knows by address or a capture.
@@ -599,8 +664,7 @@ type Lowerer
 	// rebinding keeps the values its statement keeps (keepScope) rather than in an inner block.
 	var slotScopes as table.IntMap with Count
 	// keepScope is the scope that keeps the values the binding being lowered keeps (ast.keptValue): the block of the binding,
-	// and none outside a binding.
-	var keepScope as Option with Count
+	var keepScope as KeepScope
 	// keptSites are the values the binding being lowered keeps (keepValue), settled once its value is made (settleKept).
 	var keptSites as KeptSites
 	// keptGroups are what the loops of the function keep in the blocks around them (openKept).
@@ -653,28 +717,28 @@ type Lowerer
 	var inStored as bool
 	// taken is the expression that gives the default being lowered to what takes it there, where the ownership pass, which
 	// judges a default once for every site, did not mark it consumed (takenDefault).
-	var taken as Option with ExprRef
+	var taken as TakenExpr
 	var crossingBoxes as CrossingBoxes
 
 	// new is a lowerer of code whose type parameters bindParams are bound to bindArgs, with the conformances bindWitnesses for
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), setPlaces: SetPlaces.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: KeepScope.outsideBinding, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), setPlaces: SetPlaces.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: TakenExpr.untaken, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
 	function targetReads(mutates self) returns borrowed ast.TargetReads
 		match instances 'held'
-			some(mutates set) then return set.reads
-			none then panic("ir: the module's instances are read where another lowerer has them")
+			held(mutates set) then return set.reads
+			away then panic("ir: the module's instances are read where another lowerer has them")
 		end 'held'
 	end 'targetReads'
 
 	function callRecord(mutates self) returns borrowed CallRecord
 		match instances 'held'
-			some(mutates set) then return set.calls
-			none then panic("ir: the module's instances are read where another lowerer has them")
+			held(mutates set) then return set.calls
+			away then panic("ir: the module's instances are read where another lowerer has them")
 		end 'held'
 	end 'callRecord'
 
@@ -759,10 +823,25 @@ function leaveValue(mutates l Lowerer, outer NamedLocals)
 	l.slotBase = outer.base
 end 'leaveValue'
 
-typealias ReaderKeeping = Option with DefaultKeeping
+// ReaderKeeping is what entering a default did with Lowerer.keeping: it replaced the reader's, or left it.
+union ReaderKeeping
+	unchanged
+	replaced(keeping DefaultKeeping)
+end 'ReaderKeeping'
 
-// DefaultReader is what the reader of a default had, which leaveDefault gives back: Lowerer.inStored, and keeping where
-// entering the default replaced it.
+// KeepScope is the scope that keeps the values of the binding being lowered, outside a binding none does.
+union KeepScope
+	outsideBinding
+	block(scope Count)
+end 'KeepScope'
+
+// TakenExpr is the expression that what takes the default being lowered takes, where one is marked (takenDefault).
+union TakenExpr
+	untaken
+	given(expr ExprRef)
+end 'TakenExpr'
+
+// DefaultReader is what the reader of a default had, which leaveDefault gives back.
 type DefaultReader
 	export var inStored as bool
 	export var keeping as ReaderKeeping
@@ -775,10 +854,10 @@ end 'DefaultReader'
 // enterDefault makes what is lowered next e, the default that its site leaves out, where it has one, and gives what leaveDefault
 // takes.
 function enterDefault(mutates l Lowerer, p ast.Project, e ExprRef) returns DefaultReader
-	if not e.site.isSome() then return DefaultReader.make(l.inStored, keeping: ReaderKeeping.none)
-	let entered = DefaultKeeping.make(e.module, values: keptOf(p, code: e, kept: keptAt(l, p: p, site: e.site.clone().unwrap())))
+	let site = try e.site.leftAt() otherwise return DefaultReader.make(l.inStored, keeping: ReaderKeeping.unchanged)
+	let entered = DefaultKeeping.make(e.module, values: keptOf(p, code: e, kept: keptAt(l, p: p, site: site)))
 	let inStored = exchange(l.inStored, value: true)
-	return DefaultReader.make(inStored, keeping: ReaderKeeping.some(exchange(l.keeping, value: entered)))
+	return DefaultReader.make(inStored, keeping: ReaderKeeping.replaced(exchange(l.keeping, value: entered)))
 end 'enterDefault'
 
 // keptAt is as what a binding keeps the default that site leaves out, and empty where the statement ends all it makes. What a
@@ -811,9 +890,9 @@ end 'keptOf'
 function leaveDefault(mutates l Lowerer, consumes reader DefaultReader)
 	var outer = reader
 	l.inStored = outer.inStored
-	match consumes exchange(outer.keeping, value: ReaderKeeping.none) 'replaced'
-		some(keeping) then l.keeping = keeping
-		none then break
+	match consumes exchange(outer.keeping, value: ReaderKeeping.unchanged) 'replaced'
+		replaced(keeping) then l.keeping = keeping
+		unchanged then break
 	end 'replaced'
 end 'leaveDefault'
 
@@ -1034,6 +1113,7 @@ end 'takeField'
 
 // readField is a new register of the kind that holds the word at offset of the address obj.
 function readField(mutates l Lowerer, obj Reg, offset Count, kind IrKind) returns Reg
+	if isVectorKind(kind) then panic("ir: a vector read from a word of a layout, which holds none")
 	let d = newReg(l, kind: kind)
 	emit(l, i: newLoadField(d, obj: obj, offset: offset))
 	return d

@@ -2,6 +2,30 @@
 // cross-builds every program, benchrun itself among them, has the guest's benchrun run them there and reads what it measured
 // from a file.
 
+union RunHost
+	native
+	guest(value Guest)
+
+	function system() returns Guest throws Miss
+		return match self 'state'
+			native throws Miss.notFound
+			guest(held) gives held.clone()
+		end 'state'
+	end 'system'
+
+	function hosted() returns bool
+		return match self 'state'
+			native gives false
+			guest gives true
+		end 'state'
+	end 'hosted'
+end 'RunHost'
+
+union Distribution
+	standard
+	named(value String)
+end 'Distribution'
+
 // The operating system of every guest, as Go names it.
 let guestGoSystem = "linux"
 
@@ -57,7 +81,7 @@ let guestRunAllowanceMs = 60000 as Count
 // Guest is a system that a host runs the Linux target of its own architecture in, and which one of them.
 union Guest
 	// wsl is WSL's distribution of that name, or its default one.
-	wsl(distribution Option with String)
+	wsl(distribution Distribution)
 	orb(machine String)
 
 	// word is what --host and the log call it.
@@ -110,23 +134,22 @@ function wslPath(hostPath String) returns String throws harness.Failure
 	return try Wsl.path(hostPath) otherwise throw harness.Failure.build("{hostPath} is on no drive, which WSL would find it on")
 end 'wslPath'
 
-// guestOf is the guest that the command line names, none for the host itself. A flag that names a system of another guest is
+// guestOf is the guest that the command line names, native for the host itself. A flag that names a system of another guest is
 // refused.
-function guestOf(flags Flags) returns Option with Guest throws harness.Failure
+function guestOf(flags Flags) returns RunHost throws harness.Failure
 	let host = flags.value("host", fallback: nativeHostWord)
-	let distribution = flags.given(wslDistributionFlag)
-	let machine = flags.given(orbMachineFlag)
-	var guest = Option.none as Option with Guest
+	let distribution = try Distribution.named(flags.given(wslDistributionFlag)) otherwise Distribution.standard
+	var guest = RunHost.native
 	if host == wslHostWord 'wsl'
-		guest = Option.some(Guest.wsl(distribution.clone()))
+		guest = RunHost.guest(Guest.wsl(distribution.clone()))
 	end 'wsl' else if host == orbHostWord 'orb'
-		guest = Option.some(Guest.orb(flags.value(orbMachineFlag, fallback: defaultOrbMachine)))
+		guest = RunHost.guest(Guest.orb(flags.value(orbMachineFlag, fallback: defaultOrbMachine)))
 	end 'orb' else 'other'
 		if host != nativeHostWord then throw harness.Failure.usage("--host is {nativeHostWord}, {wslHostWord} or {orbHostWord}, not {host:q}")
 	end 'other'
-	if distribution.isSome() and host != wslHostWord then throw harness.Failure.usage("--{wslDistributionFlag} goes with --host={wslHostWord}")
-	if machine.isSome() and host != orbHostWord then throw harness.Failure.usage("--{orbMachineFlag} goes with --host={orbHostWord}")
-	if distribution.isSome() and flags.value(wslDistributionFlag, fallback: "") == "" then throw harness.Failure.usage("--{wslDistributionFlag} takes the name of a WSL distribution")
+	if flags.has(wslDistributionFlag) and host != wslHostWord then throw harness.Failure.usage("--{wslDistributionFlag} goes with --host={wslHostWord}")
+	if flags.has(orbMachineFlag) and host != orbHostWord then throw harness.Failure.usage("--{orbMachineFlag} goes with --host={orbHostWord}")
+	if flags.has(wslDistributionFlag) and flags.value(wslDistributionFlag, fallback: "") == "" then throw harness.Failure.usage("--{wslDistributionFlag} takes the name of a WSL distribution")
 	return guest
 end 'guestOf'
 
@@ -136,10 +159,14 @@ function requireOuterHost(guest Guest, system String) throws harness.Failure
 end 'requireOuterHost'
 
 function isOnPath(name String) returns bool throws harness.Failure
-	let found = try findOnPath(name, searchPath: environmentText("PATH")) otherwise (failure) 'unsearched'
-		throw harness.Failure.build(failure.text())
+	if let path = try findOnPath(name, searchPath: environmentText("PATH")) 'found'
+		return true
+	end 'found' else (error) 'unsearched'
+		match error 'search'
+			missing then return false
+			invalid(failure) then throw harness.Failure.build(failure.text())
+		end 'search'
 	end 'unsearched'
-	return found.isSome()
 end 'isOnPath'
 
 // requireOrbMachine refuses a name that `orb list -q` does not list.
@@ -185,10 +212,10 @@ type WslAnswer
 end 'WslAnswer'
 
 // shownDistribution is what a failure calls the distribution that was asked for.
-function shownDistribution(distribution Option with String) returns String
+function shownDistribution(distribution Distribution) returns String
 	return match distribution 'named'
-		some(name) gives "WSL's distribution {name:q}"
-		none gives "WSL's default distribution"
+		named(name) gives "WSL's distribution {name:q}"
+		standard gives "WSL's default distribution"
 	end 'named'
 end 'shownDistribution'
 
@@ -204,12 +231,15 @@ end 'listedDistributions'
 
 // requireListed refuses a WSL that has no distribution, or not the one named. A name is matched in any case: one that
 // wsl.exe then does not take runs no program, which the probe refuses.
-function requireListed(listed WslAnswer, distribution Option with String) throws harness.Failure
+function requireListed(listed WslAnswer, distribution Distribution) throws harness.Failure
 	if not listed.status.isSuccess() then throw harness.Failure.build("WSL lists no distribution to measure in; install WSL and one with `wsl --install` (`wsl --list --quiet`: {listed.said()})")
 	let names = listedDistributions(listed.printed)
 	if names.count() == 0 then throw harness.Failure.build("WSL has no distribution installed; install one with `wsl --install`")
-	if not distribution.isSome() then return
-	let wanted = distribution.clone().unwrap()
+	var wanted as String
+	match distribution 'distribution'
+		standard then return
+		named(name) then wanted = name.clone()
+	end 'distribution'
 	for name in names 'installed'
 		if name.toLower() == wanted.toLower() then return
 	end 'installed'
@@ -217,7 +247,7 @@ function requireListed(listed WslAnswer, distribution Option with String) throws
 end 'requireListed'
 
 // distributionName is what the distribution that ran the probe calls itself.
-function distributionName(probed WslAnswer, distribution Option with String) returns String throws harness.Failure
+function distributionName(probed WslAnswer, distribution Distribution) returns String throws harness.Failure
 	if not probed.status.isSuccess() then throw harness.Failure.build("{shownDistribution(distribution)} runs no program; name another with --{wslDistributionFlag} ({probed.said()})")
 	let name = probed.printed.trim().clone()
 	if name != "" then return name
@@ -249,7 +279,7 @@ function askedWsl(checkout harness.Checkout, arguments StringArray) returns WslA
 end 'askedWsl'
 
 // requireWsl refuses a system where the distribution asked for cannot run a program, before anything is built for it.
-function requireWsl(checkout harness.Checkout, distribution Option with String) returns String throws harness.Failure
+function requireWsl(checkout harness.Checkout, distribution Distribution) returns String throws harness.Failure
 	try requireListed(try askedWsl(checkout, arguments: ["--list", "--quiet"]), distribution: distribution)
 	let probe = inWslDistribution(distribution, arguments: Wsl.distributionProgram("/bin/sh", arguments: ["-c", wslNameScript.clone()]))
 	return "{wslHostWord} ({try distributionName(try askedWsl(checkout, arguments: probe), distribution: distribution)})"
@@ -297,18 +327,18 @@ type GuestLaunch
 end 'GuestLaunch'
 
 // inWslDistribution is the words of wsl.exe for the distribution named, or the arguments alone for the default one.
-function inWslDistribution(distribution Option with String, arguments StringArray) returns StringArray
+function inWslDistribution(distribution Distribution, arguments StringArray) returns StringArray
 	var words = StringArray.create(0)
 	match distribution 'named'
-		some(name) then words = [wslDistributionWord.clone(), name.clone()]
-		none then break
+		named(name) then words = [wslDistributionWord.clone(), name.clone()]
+		standard then break
 	end 'named'
 	words.append(arguments.clone())
 	return words
 end 'inWslDistribution'
 
 // wslLaunch runs the cross-built benchrun at runner, a path of this host, which is its own launcher.
-function wslLaunch(runner String, arguments StringArray, distribution Option with String) returns GuestLaunch throws harness.Failure
+function wslLaunch(runner String, arguments StringArray, distribution Distribution) returns GuestLaunch throws harness.Failure
 	let run = try Wsl.maxonRun(runner, launcher: runner, arguments: arguments, ends: WslLauncherEnds.atHangup) otherwise throw harness.Failure.build("{runner} is on no drive, which WSL would find it on")
 	let route = LauncherRoute.create(run.route.executable, arguments: inWslDistribution(distribution, arguments: run.route.arguments))
 	return GuestLaunch.make(Wsl.executable().displayName(), arguments: inWslDistribution(distribution, arguments: run.arguments), route: route)
@@ -340,12 +370,12 @@ end 'endingCode'
 
 // ranLaunch runs the guest's benchrun with what it prints shown, ends it and what it runs at the deadline or when this process
 // is asked to stop, and gives the code it ended with.
-function ranLaunch(launch GuestLaunch, deadlineMs WaitDeadlineMs, runEnd Option with RunEnd.handle) returns ExitCode throws harness.Failure
+function ranLaunch(launch GuestLaunch, deadlineMs WaitDeadlineMs, runEnd RunEndBinding) returns ExitCode throws harness.Failure
 	var config = Configuration.create(Executable.name(launch.program.clone()), deadline: deadlineMs)
 	config.arguments = launch.arguments.clone()
 	config.standardOutput = OutputDestination.inherit
 	config.standardError = OutputDestination.inherit
-	config.launcherRoute = Option.some(launch.route.clone())
+	config.launcherRoute = LauncherReach.through(launch.route.clone())
 	config.runEnd = runEnd.clone()
 	let out = try config.run() otherwise (error) 'unfinished'
 		if error.deadlineFired() then throw harness.Failure.verification("the run in the guest did not end within {deadlineMs / 1000} s and was ended")
@@ -397,7 +427,7 @@ union GuestOutcome
 	stopped(code ExitCode)
 end 'GuestOutcome'
 
-function measureInWsl(checkout harness.Checkout, distribution Option with String, runner String, words StringArray, deadlineMs WaitDeadlineMs) returns ExitCode throws harness.Failure
+function measureInWsl(checkout harness.Checkout, distribution Distribution, runner String, words StringArray, deadlineMs WaitDeadlineMs) returns ExitCode throws harness.Failure
 	let launch = try wslLaunch(runner, arguments: words, distribution: distribution)
 	return try ranLaunch(launch, deadlineMs: deadlineMs, runEnd: checkout.runEnd)
 end 'measureInWsl'

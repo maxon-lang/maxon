@@ -31,18 +31,31 @@ type Bounds
 	end 'make'
 end 'Bounds'
 
-// Immediate is what an immediate or displacement kind is in Maxon: its type, the constants that bound it, none for one as
-// wide as the machine IR's, and the helper that appends the field.
+// BoundsSaid is the constants that bound a kind, or unwritten for one as wide as the machine IR's.
+union BoundsSaid
+	unwritten
+	written(bounds Bounds)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+end 'BoundsSaid'
+
+// Immediate is what an immediate or displacement kind is in Maxon: its type, the constants that bound it, unwritten for one
+// as wide as the machine IR's, and the helper that appends the field.
 type Immediate
 	var ty as String
-	var bounds as Option with Bounds
+	var bounds as BoundsSaid
 	var writer as String
 
 	static function of(k Kind) returns Immediate
-		if k == Kind.imm8 then return Immediate{ty: "Imm8", bounds: Option.some(Bounds.make("imm8Min", hi: "imm8Max")), writer: "writeImm8"}
-		if k == Kind.imm32 or k == Kind.rel32 then return Immediate{ty: "Imm32", bounds: Option.some(Bounds.make("imm32Min", hi: "imm32Max")), writer: "writeImm32"}
-		if k == Kind.imm32U then return Immediate{ty: "Imm32U", bounds: Option.some(Bounds.make("0", hi: "imm32UMax")), writer: "writeImm32U"}
-		if k == Kind.imm64 then return Immediate{ty: insn.typeWide, bounds: Option.none, writer: "writeImm64"}
+		if k == Kind.imm8 then return Immediate{ty: "Imm8", bounds: BoundsSaid.written(Bounds.make("imm8Min", hi: "imm8Max")), writer: "writeImm8"}
+		if k == Kind.imm32 or k == Kind.rel32 then return Immediate{ty: "Imm32", bounds: BoundsSaid.written(Bounds.make("imm32Min", hi: "imm32Max")), writer: "writeImm32"}
+		if k == Kind.imm32U then return Immediate{ty: "Imm32U", bounds: BoundsSaid.written(Bounds.make("0", hi: "imm32UMax")), writer: "writeImm32U"}
+		if k == Kind.imm64 then return Immediate{ty: insn.typeWide, bounds: BoundsSaid.unwritten, writer: "writeImm64"}
 		panic("x64: a kind with no immediate")
 	end 'of'
 end 'Immediate'
@@ -51,36 +64,37 @@ function isImmediate(k Kind) returns bool
 	return k == Kind.imm8 or k == Kind.imm32 or k == Kind.imm32U or k == Kind.imm64
 end 'isImmediate'
 
-// scaleField is the SIB byte's scale field for a scale: its power of two, none where it is no scale of an index.
-function scaleField(scale FullRangeInt) returns Option with Count
-	if scale == 1 then return Option.some(0 as Count)
-	if scale == 2 then return Option.some(1 as Count)
-	if scale == 4 then return Option.some(2 as Count)
-	if scale == 8 then return Option.some(3 as Count)
-	return Option.none
+// scaleField is the SIB byte's scale field for a scale: its power of two, a miss where it is no scale of an index.
+function scaleField(scale FullRangeInt) returns Count throws Miss
+	if scale == 1 then return 0 as Count
+	if scale == 2 then return 1 as Count
+	if scale == 4 then return 2 as Count
+	if scale == 8 then return 3 as Count
+	throw Miss.notFound
 end 'scaleField'
 
+function isScale(scale FullRangeInt) returns bool
+	return scale == 1 or scale == 2 or scale == 4 or scale == 8
+end 'isScale'
+
 // indexScale is the scale of an indexed operand, which every one has.
-function indexScale(given Option with FullRangeInt, line Count) returns FullRangeInt throws insn.Problem
+function indexScale(given IndexScale, line Count) returns FullRangeInt throws insn.Problem
 	return match given 'given'
-		some(s) gives s
-		none throws insn.Problem.at(arch, line: line, what: "an indexed operand has no scale")
+		scaled(s) gives s
+		unscaled throws insn.Problem.at(arch, line: line, what: "an indexed operand has no scale")
 	end 'given'
 end 'indexScale'
 
 // checkScale refuses an indexed operand whose scale the SIB byte cannot hold.
-function checkScale(given Option with FullRangeInt, line Count) throws insn.Problem
+function checkScale(given IndexScale, line Count) throws insn.Problem
 	let scale = try indexScale(given, line: line)
-	if not scaleField(scale).isSome() then throw insn.Problem.at(arch, line: line, what: "{scale} is no scale of an index")
+	if not isScale(scale) then throw insn.Problem.at(arch, line: line, what: "{scale} is no scale of an index")
 end 'checkScale'
 
 // scaleBits is the SIB byte's scale field for the scale of an indexed operand that checkScale has accepted.
-function scaleBits(given Option with FullRangeInt, line Count) returns Count throws insn.Problem
+function scaleBits(given IndexScale, line Count) returns Count throws insn.Problem
 	let scale = try indexScale(given, line: line)
-	return match scaleField(scale) 'field'
-		some(bits) gives bits
-		none gives panic("x64: checkScale let {scale} through, which is no scale of an index")
-	end 'field'
+	return try scaleField(scale) otherwise panic("x64: checkScale let {scale} through, which is no scale of an index")
 end 'scaleBits'
 
 // paramsOf are the parameters of operands.
@@ -130,11 +144,11 @@ function inField(f Form, field Field) returns Operand
 end 'inField'
 
 // withKind is the first operand of a form of a kind, where it has one.
-function withKind(f Form, kind Kind) returns Option with Operand
+function withKind(f Form, kind Kind) returns Operand throws Miss
 	for o in f.operands 'ops'
-		if o.kind == kind then return Option.some(o.clone())
+		if o.kind == kind then return o.clone()
 	end 'ops'
-	return Option.none
+	throw Miss.notFound
 end 'withKind'
 
 function operandAt(f Form, i Count) returns Operand
@@ -142,11 +156,11 @@ function operandAt(f Form, i Count) returns Operand
 end 'operandAt'
 
 // defAt is the register operand a form writes, where it has one.
-function defAt(f Form) returns Option with Operand
+function defAt(f Form) returns Operand throws Miss
 	for o in f.operands 'ops'
-		if o.kind == Kind.reg and insn.writes(o.access) then return Option.some(o.clone())
+		if o.kind == Kind.reg and insn.writes(o.access) then return o.clone()
 	end 'ops'
-	return Option.none
+	throw Miss.notFound
 end 'defAt'
 
 function hasPatchField(f Form) returns bool
@@ -167,7 +181,7 @@ end 'formByName'
 
 // hasTwin is whether a form is a legacy xmm form that has a VEX encoding.
 function hasTwin(f Form) returns bool
-	if f.vex.isSome() or f.legacyOnly then return false
+	if f.vex.isWritten() or f.legacyOnly then return false
 	for o in f.operands 'ops'
 		if o.vector then return true
 	end 'ops'
@@ -180,15 +194,15 @@ function addsRegister(f Form) returns bool
 	return f.core.reuses()
 end 'addsRegister'
 
-// vexTwinName is the name of the twin of a legacy form, none where it has none: the mnemonic in the VEX spelling, a register
-// more where the twin takes the old destination as an operand.
-function vexTwinName(f Form) returns Option with String throws insn.Problem
-	if not hasTwin(f) then return Option.none
+// vexTwinName is the name of the twin of a legacy form, which has one: the mnemonic in the VEX spelling, a register more where
+// the twin takes the old destination as an operand.
+function vexTwinName(f Form) returns String throws insn.Problem
+	if not hasTwin(f) then panic("x64: {f.core.name} has no VEX twin")
 	let name = "V{output.lowerFirst(f.core.name)}"
-	if not addsRegister(f) then return Option.some(name)
+	if not addsRegister(f) then return name
 	let at = try name.findFirst(regText) otherwise throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has no register to name its twin's after")
 	let cut = try at.bytePos() + regText.byteLength() otherwise panic("x64: a name past a word")
-	return Option.some("{name.sliceBytes(0, endPos: cut)}{regText}{name.sliceBytes(cut, endPos: name.byteLength())}")
+	return "{name.sliceBytes(0, endPos: cut)}{regText}{name.sliceBytes(cut, endPos: name.byteLength())}"
 end 'vexTwinName'
 
 // vexTwins are the twins of the forms that have one, in their order.
@@ -217,11 +231,7 @@ let wideVectorBytes = 32 as Count
 
 // vexTwin is the VEX form of a legacy xmm form, which has one.
 function vexTwin(f Form, long bool) returns Form throws insn.Problem
-	let twin = try vexTwinName(f)
-	let name = match consumes twin 'twin'
-		some(n) gives n
-		none panic("x64: {f.core.name} has no VEX twin")
-	end 'twin'
+	let name = try vexTwinName(f)
 	var t = f.clone()
 	var prefix as VexPrefix
 	if f.prefix.count() == 0 'none'
@@ -260,31 +270,28 @@ function vexTwin(f Form, long bool) returns Form throws insn.Problem
 	t.mnemonic = "v{f.mnemonic}"
 	t.prefix = Bytes.create(0)
 	t.opcode = opcode
-	t.vex = Option.some(Vex.make(prefix, escape: escape, long: long))
+	t.vex = VexSaid.vex(Vex.make(prefix, escape: escape, long: long))
 	t.mergesDest = f.merges
 	t.merges = false
 	t.commutes = false
-	if long and f.core.address.unit.holds(vectorBytes) then t.core.address.unit = Option.some(wideVectorBytes)
+	if long and f.core.address.unit.holds(vectorBytes) then t.core.address.unit = insn.AddressUnit.stated(wideVectorBytes)
 	t.setOperands(try twinOperands(f))
 	return t
 end 'vexTwin'
+
+// readWriteOperand is the place of the first operand of a form that is read and written.
+function readWriteOperand(f Form) returns Count throws Miss
+	for (i, o) in f.operands.enumerated() 'ops'
+		if o.access.holds(insn.Access.readWrite) then return i as Count
+	end 'ops'
+	throw Miss.notFound
+end 'readWriteOperand'
 
 // twinOperands are the operands of a twin: those of its legacy form, with the destination of a two-address form written and
 // the register that it read beside it.
 function twinOperands(f Form) returns Operands throws insn.Problem
 	if not addsRegister(f) then return f.operands.clone()
-	var found as Option with Count
-	found = Option.none
-	for (i, o) in f.operands.enumerated() 'ops'
-		if o.access.holds(insn.Access.readWrite) 'found'
-			found = Option.some(i as Count)
-			break 'ops'
-		end 'found'
-	end 'ops'
-	let at = match found 'at'
-		some(i) gives i
-		none gives panic("x64: {f.core.name} reuses a register and reads and writes no operand")
-	end 'at'
+	let at = try readWriteOperand(f) otherwise panic("x64: {f.core.name} reuses a register and reads and writes no operand")
 	let dest = operandAt(f, i: at)
 	var first as Operand
 	var second as Operand
@@ -293,11 +300,11 @@ function twinOperands(f Form) returns Operands throws insn.Problem
 		second = Operand.xmm("left", field: Field.vvvv, access: insn.Access.read)
 	end 'reg' else if dest.field.holds(Field.rm) 'rm'
 		let holdsDigit = match f.modrm 'modrm'
-			some(m) gives match m 'kind'
+			written(m) gives match m 'kind'
 				operands gives false
 				digit gives true
 			end 'kind'
-			none gives false
+			unwritten gives false
 		end 'modrm'
 		if not holdsDigit then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} reads and writes an r/m operand and has no digit")
 		first = Operand.xmm("dest", field: Field.vvvv, access: insn.Access.write)
@@ -317,25 +324,28 @@ function twinOperands(f Form) returns Operands throws insn.Problem
 	return out
 end 'twinOperands'
 
-// wideTwinName is the name of the 256-bit counterpart of the twin of a legacy form, none where it has none: the twin's name
-// with Ymm after its mnemonic.
-function wideTwinName(f Form, wide StringArray) returns Option with String throws insn.Problem
-	let twin = try vexTwinName(f)
-	if not twin.isSome() or not wide.contains(f.core.name) then return Option.none
-	let name = twin.unwrap()
+// hasWideTwin is whether the twin of a legacy form has a 256-bit counterpart, which wide names by the legacy form's name.
+function hasWideTwin(f Form, wide StringArray) returns bool
+	return hasTwin(f) and wide.contains(f.core.name)
+end 'hasWideTwin'
+
+// wideTwinName is the name of the 256-bit counterpart of the twin of a legacy form, which has one: the twin's name with Ymm
+// after its mnemonic.
+function wideTwinName(f Form) returns String throws insn.Problem
+	let name = try vexTwinName(f)
 	let mnemonic = output.upperFirst("v{f.mnemonic}")
 	if not name.startsWith(mnemonic) then throw insn.Problem.at(arch, line: f.core.line, what: "the twin {name} of {f.core.name} does not start with its mnemonic {mnemonic}")
-	return Option.some("{mnemonic}Ymm{(try name.cutPrefix(mnemonic) otherwise name)}")
+	return "{mnemonic}Ymm{(try name.cutPrefix(mnemonic) otherwise name)}"
 end 'wideTwinName'
 
 // wideTwins are the 256-bit counterparts of the twins of the forms that have one, in their order.
 function wideTwins(fs Forms, wide StringArray, wideLines Counts) returns Forms throws insn.Problem
 	var out = Forms.create(0)
 	for f in fs 'forms'
-		let name = try wideTwinName(f, wide: wide)
-		if not name.isSome() then continue 'forms'
+		if not hasWideTwin(f, wide: wide) then continue 'forms'
+		let name = try wideTwinName(f)
 		var t = try vexTwin(f, long: true)
-		t.core.name = name.unwrap()
+		t.core.name = name.clone()
 		out.push(t)
 	end 'forms'
 	for (i, name) in wide.enumerated() 'wide'

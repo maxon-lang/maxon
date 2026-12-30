@@ -305,8 +305,8 @@ function hostRefusesListing(directory FilePath) returns bool
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-	if not result.status.exitCode().holds(listerRefusedExit) 'unanswered'
-		panic("the host's lister answered {result.status.exitCode().unwrap()}, neither listing nor refusing")
+	if not result.status.exitedWith(listerRefusedExit) 'unanswered'
+		panic("the host's lister answered {codeOfExit(result.status)}, neither listing nor refusing")
 	end 'unanswered'
 	return true
 end 'hostRefusesListing'
@@ -400,6 +400,14 @@ function main() returns ExitCode
 	end 'disagreed'
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -565,8 +573,16 @@ function main() returns ExitCode
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 7
 	print(run.stdout)
-	return try run.status.exitCode().unwrap() as ExitCode otherwise return 8
+	return try codeOfExit(run.status) as ExitCode otherwise return 8
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 notFound
@@ -1066,8 +1082,8 @@ function hostFindsAnEntryAt(path FilePath) returns bool
 	if result.succeeded() 'found'
 		return true
 	end 'found'
-	if not result.status.exitCode().holds(1) 'neither'
-		panic("the host's existence test answered {result.status.exitCode().unwrap()}, neither found nor absent")
+	if not result.status.exitedWith(1) 'neither'
+		panic("the host's existence test answered {codeOfExit(result.status)}, neither found nor absent")
 	end 'neither'
 	return false
 end 'hostFindsAnEntryAt'
@@ -1093,6 +1109,14 @@ function main() returns ExitCode
 	print("the file stays {survived}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 the answer is the file system's true
@@ -1705,8 +1729,8 @@ function hostRefusesListing(directory FilePath) returns bool
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-	if not result.status.exitCode().holds(listerRefusedExit) 'unanswered'
-		panic("the host's lister answered {result.status.exitCode().unwrap()}, neither listing nor refusing")
+	if not result.status.exitedWith(listerRefusedExit) 'unanswered'
+		panic("the host's lister answered {codeOfExit(result.status)}, neither listing nor refusing")
 	end 'unanswered'
 	return true
 end 'hostRefusesListing'
@@ -1811,6 +1835,14 @@ function main() returns ExitCode
 	end 'stillThere'
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -1857,8 +1889,8 @@ function hostRefusesListing(directory FilePath) returns bool
 	if result.succeeded() 'listable'
 		return false
 	end 'listable'
-	if not result.status.exitCode().holds(listerRefusedExit) 'unanswered'
-		panic("the host's lister answered {result.status.exitCode().unwrap()}, neither listing nor refusing")
+	if not result.status.exitedWith(listerRefusedExit) 'unanswered'
+		panic("the host's lister answered {codeOfExit(result.status)}, neither listing nor refusing")
 	end 'unanswered'
 	return true
 end 'hostRefusesListing'
@@ -1970,6 +2002,14 @@ function main() returns ExitCode
 	end 'stillThere'
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -2408,8 +2448,8 @@ function hostRefusesWriting(directory FilePath) returns bool
 	if result.succeeded() 'writable'
 		return false
 	end 'writable'
-	if not result.status.exitCode().holds(1) 'unanswered'
-		panic("the host's access test answered {result.status.exitCode().unwrap()}, neither writable nor refusing")
+	if not result.status.exitedWith(1) 'unanswered'
+		panic("the host's access test answered {codeOfExit(result.status)}, neither writable nor refusing")
 	end 'unanswered'
 	return true
 end 'hostRefusesWriting'
@@ -2474,6 +2514,14 @@ function main() returns ExitCode
 	end 'stillThere'
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0

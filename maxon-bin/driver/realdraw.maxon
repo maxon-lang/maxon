@@ -49,59 +49,78 @@ type RealDraw
 	end 'trial'
 end 'RealDraw'
 
+function drawPosition(seed Count) returns Count throws Miss
+	if seed == 0 then throw Miss.notFound
+	return table.successor((seed - 1) mod mutantCycle)
+end 'drawPosition'
+
+function drawsReal(seed Count) returns bool
+	let within = try drawPosition(seed) otherwise return false
+	return inRealShare(within)
+end 'drawsReal'
+
+function inRealShare(within Count) returns bool
+	return within > syntheticShare and within <= editorThrough
+end 'inRealShare'
+
+function drawsDamaged(seed Count) returns bool
+	let within = try drawPosition(seed) otherwise return false
+	return inDamagedShare(within)
+end 'drawsDamaged'
+
+function inDamagedShare(within Count) returns bool
+	return within > editorThrough and within <= damagedThrough
+end 'inDamagedShare'
+
 // Each kind walks the catalogue independently so a common divisor of a share and the catalogue size skips no source.
-function realDraw(seed Count) returns Option with RealDraw
-	if seed == 0 then return Option.none
-	let index = seed - 1
-	let within = table.successor(index mod mutantCycle)
-	if within <= syntheticShare or within > editorThrough then return Option.none
-	let cycle = index / mutantCycle
-	if within <= mutationThrough then return Option.some(RealDraw.of(fuzz.RealEdit.mutation, cycle: cycle, within: within, after: syntheticShare, through: mutationThrough))
-	if within <= declarationThrough then return Option.some(RealDraw.of(fuzz.RealEdit.declaration, cycle: cycle, within: within, after: mutationThrough, through: declarationThrough))
+function realDraw(seed Count) returns RealDraw throws Miss
+	let within = try drawPosition(seed)
+	if not inRealShare(within) then throw Miss.notFound
+	let cycle = table.predecessor(seed) / mutantCycle
+	if within <= mutationThrough then return RealDraw.of(fuzz.RealEdit.mutation, cycle: cycle, within: within, after: syntheticShare, through: mutationThrough)
+	if within <= declarationThrough then return RealDraw.of(fuzz.RealEdit.declaration, cycle: cycle, within: within, after: mutationThrough, through: declarationThrough)
 	let kind = fuzz.RealEdit.line if within == editorThrough else (fuzz.RealEdit.word if within == declarationThrough + 1 else fuzz.RealEdit.block)
-	return Option.some(RealDraw.of(kind, cycle: cycle, within: 1, after: 0, through: 1))
+	return RealDraw.of(kind, cycle: cycle, within: 1, after: 0, through: 1)
 end 'realDraw'
 
-function damagedDraw(seed Count) returns Option with DamagedDraw
-	if seed == 0 then return Option.none
-	let index = seed - 1
-	let within = table.successor(index mod mutantCycle)
-	if within <= editorThrough or within > damagedThrough then return Option.none
-	let cycle = index / mutantCycle
-	let kindIndex = within - editorThrough - 1
+function damagedDraw(seed Count) returns DamagedDraw throws Miss
+	let within = try drawPosition(seed)
+	if not inDamagedShare(within) then throw Miss.notFound
+	let cycle = table.predecessor(seed) / mutantCycle
+	let kindIndex = try within - editorThrough - 1 otherwise panic("fuzz: damaged draw outside its share")
 	let kind = try damagedKinds.get(kindIndex) otherwise panic("fuzz: damaged kind index out of range")
-	return Option.some(DamagedDraw.of(kind, ordinal: table.successor(cycle)))
+	return DamagedDraw.of(kind, ordinal: table.successor(cycle))
 end 'damagedDraw'
 
-function deepNestDraw(seed Count) returns Option with DeepNestDraw
-	if seed == 0 then return Option.none
-	let index = seed - 1
-	let within = table.successor(index mod mutantCycle)
-	if within <= damagedThrough then return Option.none
-	let cycle = index / mutantCycle
+function deepNestDraw(seed Count) returns DeepNestDraw throws Miss
+	let within = try drawPosition(seed)
+	if within <= damagedThrough then throw Miss.notFound
+	let cycle = table.predecessor(seed) / mutantCycle
 	let ordinal = try cycle * deepNestShare + (within - damagedThrough) otherwise panic("fuzz: deep nesting draw outside its share")
-	return Option.some(DeepNestDraw.of(ordinal))
+	return DeepNestDraw.of(ordinal)
 end 'deepNestDraw'
 
 function mutantPrograms(options FuzzOptions, seed Count, library String, sources RealSources) returns SeedPrograms
-	let damaged = damagedDraw(seed)
-	if damaged.isSome() then return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(damagedDumpText(damaged.unwrap())))
-	let deep = deepNestDraw(seed)
-	if deep.isSome() then return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.deepNestCase(deep.unwrap().ordinal).program.clone()))
-	let draw = realDraw(seed)
-	if not draw.isSome() then return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.generateMutants(seed, library: library).whole.clone()))
-	let picked = draw.unwrap()
+	if let damaged = try damagedDraw(seed) 'damaged'
+		return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(damagedDumpText(damaged)))
+	end 'damaged'
+	if let deep = try deepNestDraw(seed) 'deep'
+		return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.deepNestCase(deep.ordinal).program.clone()))
+	end 'deep'
+	let picked = try realDraw(seed) otherwise return SeedPrograms.alone(fuzz.GeneratedProgram.oneFile(fuzz.generateMutants(seed, library: library).whole.clone()))
 	let trial = picked.trial(realSources(options.base.home)) if sources.isEmpty() else picked.trial(sources)
 	var written = SeedPrograms.alone(table.itemAt(trial.states, at: 0).clone())
-	written.real = Option.some(trial)
+	written.real = ProgramOrigin.drawn(trial)
 	return written
 end 'mutantPrograms'
 
 function realOutcome(options FuzzOptions, stage MutantStage, build SharedRuntime, trial RealTrial) returns StageOutcome
-	let tier = stage.compileTier()
-	if not tier.isSome() 'editor'
-		return StageOutcome.make(false, fault: sequenceDifference(options, states: trial.states, source: trial.name))
+	let tier = try stage.compileTier() otherwise 'editor'
+		var edited = StageVerdict.passed
+		try sequenceDifference(options, states: trial.states, source: trial.name) otherwise (found) 'faulted'
+			edited = StageVerdict.faulted(found)
+		end 'faulted'
+		return StageOutcome.make(false, verdict: edited)
 	end 'editor'
-	let errs = builtErrors(build, program: trial.primary(), tier: tier.unwrap())
-	return StageOutcome.make(refusesProgram(errs), fault: errorFault(errs, strays: false, unplacedFaults: true))
+	return compiledOutcome(build, program: trial.primary(), tier: tier, strays: false)
 end 'realOutcome'

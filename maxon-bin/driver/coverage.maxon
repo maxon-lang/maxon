@@ -56,7 +56,7 @@ function coverageCommand(args StringArray) returns ExitCode
 end 'coverageCommand'
 
 function coverageOf(request CoverageRequest) returns ExitCode
-	if request.verb == commandline.reportVerb then return printCoverageReport(request.exe, dataPath: request.dataPath(), target: Option.none, json: request.json)
+	if request.verb == commandline.reportVerb then return printCoverageReport(request.exe, dataPath: request.dataPath(), target: ReportedEnd.unwatched, json: request.json)
 	if request.verb == commandline.runVerb then return runAndReport(request)
 	panic("coverage: {request.verb} is no verb of the roster")
 end 'coverageOf'
@@ -117,7 +117,7 @@ end 'refuseCoverage'
 function runAndReport(request CoverageRequest) returns ExitCode
 	let dataPath = request.dataPath()
 	return match consumes runForReport(request.exe, dataPath: dataPath, directory: inheritedDirectory, environment: StringArray.create(0), arguments: request.arguments, deadlineMs: request.deadlineMs, wrote: "counters") 'run'
-		ran(code) gives printCoverageReport(request.exe, dataPath: dataPath, target: Option.some(code), json: request.json)
+		ran(code) gives printCoverageReport(request.exe, dataPath: dataPath, target: ReportedEnd.ended(code), json: request.json)
 		refused(reason) gives refuseCoverage(reason)
 	end 'run'
 end 'runAndReport'
@@ -176,18 +176,23 @@ typealias CovIndexOf = table.StringMap with Count
 
 typealias CovMarkers = table.IntMap with String
 
+// ReportedEnd is how the run that a report is of ended: with an exit code, or unseen by the command that reports.
+union ReportedEnd
+	unwatched
+	ended(code ExitCode)
+end 'ReportedEnd'
+
 // CovReport is the join of a sidecar and its counters: the files by the index the lines and arms name, each line's state in
-// file and line order, and the arms in file, branch and point order. target is the program's exit code, which a report of a
-// run it did not watch has none of.
+// file and line order, and the arms in file, branch and point order.
 type CovReport
 	var exe as String
 	var runCompleted as bool
-	var target as Option with ExitCode
+	var target as ReportedEnd
 	var files as StringArray
 	var lines as CovLines
 	var arms as CovArms
 
-	static function make(consumes exe String, runCompleted bool, consumes target Option with ExitCode, consumes files StringArray, consumes lines CovLines, consumes arms CovArms) returns CovReport
+	static function make(consumes exe String, runCompleted bool, consumes target ReportedEnd, consumes files StringArray, consumes lines CovLines, consumes arms CovArms) returns CovReport
 		return CovReport{exe: exe, runCompleted: runCompleted, target: target, files: files, lines: lines, arms: arms}
 	end 'make'
 
@@ -227,7 +232,7 @@ end 'CovSummary'
 
 // joinCoverage is the report of the counters against the sidecar's points, which the caller has held to each other. A point
 // eliminated has no code that could have counted, so its counter is read as none.
-function joinCoverage(consumes exe String, reader mxdbg.MxdbgReader, data mxdbg.MxcovData, target Option with ExitCode) returns CovReport
+function joinCoverage(consumes exe String, reader mxdbg.MxdbgReader, data mxdbg.MxcovData, target ReportedEnd) returns CovReport
 	var files = StringArray.create(0)
 	let places = debugger.readingPlaces(reader.sourceRoot())
 	var fileOf = CovIndexOf.new()
@@ -280,10 +285,7 @@ end 'armOrder'
 // sourcePathOf is where the file the sidecar names is read, as the debugger reads it, and its name where this compiler has no
 // directory of its tier: the report then names a file it cannot list.
 function sourcePathOf(places mxdbg.MxdbgSourcePlaces, name String) returns String
-	return match consumes places.sourcePath(name) 'path'
-		some(located) gives located
-		none gives name.clone()
-	end 'path'
+	return try places.sourcePath(name) otherwise name.clone()
 end 'sourcePathOf'
 
 function armKindName(kind mxdbg.MxdbgCovKind) returns String
@@ -314,7 +316,7 @@ end 'lineStateName'
 
 // printCoverageReport holds the sidecar beside the executable, then the counters at dataPath, to each other in the order
 // maxon refuses them, and prints the report.
-function printCoverageReport(exe String, dataPath String, target Option with ExitCode, json bool) returns ExitCode
+function printCoverageReport(exe String, dataPath String, target ReportedEnd, json bool) returns ExitCode
 	return match consumes loadSidecar(exe) 'loaded'
 		refused(reason) gives refuseCoverage("{exe}: {reason}")
 		loaded(reader, _) gives reportAgainst(exe, reader: reader, dataPath: dataPath, target: target, json: json)
@@ -325,7 +327,7 @@ function mxcovRefusal(dataPath String, error mxdbg.MxcovReadError) returns Strin
 	return "{dataPath}: {error.text()}"
 end 'mxcovRefusal'
 
-function reportAgainst(exe String, reader mxdbg.MxdbgReader, dataPath String, target Option with ExitCode, json bool) returns ExitCode
+function reportAgainst(exe String, reader mxdbg.MxdbgReader, dataPath String, target ReportedEnd, json bool) returns ExitCode
 	if reader.coveragePointCount() == 0 then return refuseCoverage("{exe} was not built with coverage instrumentation — it has no coverage points to report on")
 	var image as ByteArray
 	match consumes writtenData(dataPath, absent: "no coverage data at {dataPath} — the program wrote none, so the run did not complete") 'written'
@@ -347,8 +349,8 @@ function renderCoverageText(report CovReport) returns String
 	var out = ByteArray.create(0)
 	out.appendString("coverage: {report.exe}\n")
 	match report.target 'target'
-		some(code) then out.appendString("target exit code: {code}\n")
-		none then break
+		ended(code) then out.appendString("target exit code: {code}\n")
+		unwatched then break
 	end 'target'
 	if not report.runCompleted then out.appendString("PARTIAL: the run did not complete — these counts stop where the program died\n")
 	out.appendString("lines: {totals.linesCovered}/{totals.linesInstrumented} covered  branches: {totals.armsTaken}/{totals.armsInstrumented} arms taken  eliminated: {totals.linesEliminated} lines\n")
@@ -389,8 +391,7 @@ function fileListing(lines CovLines, first Count, stop Count, path String) retur
 		markers.insert(line.line, value: lineMarker(line))
 	end 'lines'
 	var out = ByteArray.create(0)
-	let source = sourceLinesOf(path)
-	if not source.isSome() 'unread'
+	let rows = try sourceLinesOf(path) otherwise 'unread'
 		out.appendString("  (source not available: {path})\n")
 		for i in first upto stop 'states'
 			let line = try lines.get(i) otherwise panic("coverage: a line past the report")
@@ -398,7 +399,6 @@ function fileListing(lines CovLines, first Count, stop Count, path String) retur
 		end 'states'
 		return out
 	end 'unread'
-	let rows = source.unwrap()
 	for n in 0 upto rows.count() 'rows'
 		var mark = ""
 		var slot as Count
@@ -408,15 +408,15 @@ function fileListing(lines CovLines, first Count, stop Count, path String) retur
 	return out
 end 'fileListing'
 
-function sourceLinesOf(path String) returns Option with StringArray
-	let file = try FilePath.from(path) otherwise return Option.none
-	let body = try File.readText(file) otherwise return Option.none
+function sourceLinesOf(path String) returns StringArray throws Miss
+	let file = try FilePath.from(path) otherwise throw Miss.notFound
+	let body = try File.readText(file) otherwise throw Miss.notFound
 	var lines = StringArray.create(0)
 	for row in body.split("\n") 'rows'
 		lines.push(row.replace(carriageReturn, with: "") if row.endsWith(carriageReturn) else row.clone())
 	end 'rows'
 	if lines.count() > 0 and lines.get(lines.count() - 1) == "" then lines.truncate(lines.count() - 1)
-	return Option.some(lines)
+	return lines
 end 'sourceLinesOf'
 
 function renderCoverageJson(report CovReport) returns String
@@ -424,8 +424,8 @@ function renderCoverageJson(report CovReport) returns String
 	var out = ByteArray.create(0)
 	out.appendString("\{\"exe\":{jsonrpc.quotedText(report.exe)},\"runCompleted\":{"true" if report.runCompleted else "false"},")
 	match report.target 'target'
-		some(code) then out.appendString("\"targetExitCode\":{code},")
-		none then break
+		ended(code) then out.appendString("\"targetExitCode\":{code},")
+		unwatched then break
 	end 'target'
 	out.appendString("\"linesCovered\":{totals.linesCovered},\"linesInstrumented\":{totals.linesInstrumented},\"linesEliminated\":{totals.linesEliminated},\"armsTaken\":{totals.armsTaken},\"armsInstrumented\":{totals.armsInstrumented},\"files\":[")
 	for i in 0 upto report.lines.count() 'lines'

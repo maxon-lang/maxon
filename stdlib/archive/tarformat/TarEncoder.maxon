@@ -126,54 +126,92 @@ function requireDevice(numbers TarDevice) throws TarWriteError
 	if not fits then throw TarWriteError.invalidEntry("a device number is not from 0 to {tarLargestDeviceNumber}")
 end 'requireDevice'
 
-typealias TarNameSplit = core.Option with ElementIndex
+enum TarSplitError implements Error
+	unsplittable
+end 'TarSplitError'
+
+// The outcome of the walk for the `/` at which a name splits.
+union TarSplitPlace
+	found(at ElementIndex)
+	notThere
+end 'TarSplitPlace'
 
 // Where a name that the name field cannot hold splits into the prefix and the name of a header: the last `/` that leaves a
 // prefix of 1 to 155 bytes and a name of 1 to 100 bytes.
-function tarNameSplit(name ByteArray) returns TarNameSplit
+function tarSplitPlace(name ByteArray) returns TarSplitPlace
 	let nameWidth = TarField.name.width() as Count
 	let prefixWidth = TarField.prefix.width() as Count
 	let length = name.count()
-	var at = try (length - 2) as Count otherwise return TarNameSplit.none
+	var at = try (length - 2) as Count otherwise return TarSplitPlace.notThere
 	if at > prefixWidth then at = prefixWidth
 	// Below this a slash leaves a name too long for its field.
 	var least = 1 as Count
 	if length > nameWidth + 1 then least = (length - nameWidth - 1) as Count
 	while at >= least 'slashes'
-		if (try name.get(at) otherwise panic("tarNameSplit: inside the name")) == tarSlashByte then return TarNameSplit.some(at)
+		if (try name.get(at) otherwise panic("tarSplitPlace: inside the name")) == tarSlashByte then return TarSplitPlace.found(at)
 		at = (at - 1) as Count
 	end 'slashes'
-	return TarNameSplit.none
+	return TarSplitPlace.notThere
+end 'tarSplitPlace'
+
+function tarNameSplit(name ByteArray) returns ElementIndex throws TarSplitError
+	match tarSplitPlace(name) 'split'
+		found(at) then return at
+		notThere then throw TarSplitError.unsplittable
+	end 'split'
 end 'tarNameSplit'
+
+function tarNameSplits(name ByteArray) returns bool
+	return match tarSplitPlace(name) 'split'
+		found gives true
+		notThere gives false
+	end 'split'
+end 'tarNameSplits'
+
+// A text of an entry that only a record can state.
+type TarText
+	let key as ByteArray
+	let value as ByteArray
+
+	static function create(consumes key ByteArray, consumes value ByteArray) returns Self
+		return Self{key: key, value: value}
+	end 'create'
+end 'TarText'
+
+typealias TarTexts = Array with TarText
+
+// Add `value` to the texts of `key` that only a record can state, unless its field of the header `fits` it.
+function pushUnfitting(mutates texts TarTexts, key ByteArray, value ByteArray, fits bool)
+	if fits then return
+	texts.push(TarText.create(key.clone(), value: value.clone()))
+end 'pushUnfitting'
 
 // The records for the values of `entry` that its ustar header cannot hold, empty where it holds them all.
 function tarRecordsOf(entry TarEntry) returns ByteArray
 	var records = ByteArray.create(0)
-	var path = PaxBytes.none
+	var texts = TarTexts.create(0)
 	if entry.name.count() > TarField.name.width() 'longName'
-		match tarNameSplit(entry.name) 'split'
-			some then break
-			none then path = PaxBytes.some(entry.name.clone())
-		end 'split'
+		pushUnfitting(texts, key: paxPathKey, value: entry.name, fits: tarNameSplits(entry.name))
 	end 'longName'
-	var linkPath = PaxBytes.none
 	match entry.kind 'kind'
-		hardLink(target) then linkPath = tarTextRecord(target, fits: target.count() <= TarField.linkName.width())
-		symlink(target) then linkPath = tarTextRecord(target, fits: target.count() <= TarField.linkName.width())
+		hardLink(target) then pushUnfitting(texts, key: paxLinkPathKey, value: target, fits: target.count() <= TarField.linkName.width())
+		symlink(target) then pushUnfitting(texts, key: paxLinkPathKey, value: target, fits: target.count() <= TarField.linkName.width())
 		file or
 		charDevice or
 		blockDevice or
 		directory or
 		fifo then break
 	end 'kind'
-	let userName = tarTextRecord(entry.userName, fits: entry.userName.count() < TarField.userName.width())
-	let groupName = tarTextRecord(entry.groupName, fits: entry.groupName.count() < TarField.groupName.width())
-	let binary = isNotUtf8(path) or isNotUtf8(linkPath) or isNotUtf8(userName) or isNotUtf8(groupName)
+	pushUnfitting(texts, key: paxUserNameKey, value: entry.userName, fits: entry.userName.count() < TarField.userName.width())
+	pushUnfitting(texts, key: paxGroupNameKey, value: entry.groupName, fits: entry.groupName.count() < TarField.groupName.width())
+	var binary = false
+	for text in texts 'judged'
+		if not json.utf8IsWellFormed(text.value) then binary = true
+	end 'judged'
 	if binary then appendRecord(records, key: paxCharsetKey, value: paxBinaryCharset)
-	appendOptionalRecord(records, key: paxPathKey, value: path)
-	appendOptionalRecord(records, key: paxLinkPathKey, value: linkPath)
-	appendOptionalRecord(records, key: paxUserNameKey, value: userName)
-	appendOptionalRecord(records, key: paxGroupNameKey, value: groupName)
+	for text in texts 'stated'
+		appendRecord(records, key: text.key, value: text.value)
+	end 'stated'
 	if not fitsOctal(entry.userId, field: TarField.userId) then appendRecord(records, key: paxUserIdKey, value: "{entry.userId}".toByteArray())
 	if not fitsOctal(entry.groupId, field: TarField.groupId) then appendRecord(records, key: paxGroupIdKey, value: "{entry.groupId}".toByteArray())
 	let size = entry.size()
@@ -184,29 +222,10 @@ function tarRecordsOf(entry TarEntry) returns ByteArray
 	return records
 end 'tarRecordsOf'
 
-function tarTextRecord(value ByteArray, fits bool) returns PaxBytes
-	if fits then return PaxBytes.none
-	return PaxBytes.some(value.clone())
-end 'tarTextRecord'
-
-function isNotUtf8(value PaxBytes) returns bool
-	return match value 'value'
-		some(bytes) gives not json.utf8IsWellFormed(bytes)
-		none gives false
-	end 'value'
-end 'isNotUtf8'
-
 function appendRecord(mutates records ByteArray, key ByteArray, value ByteArray)
 	let record = try paxRecord(key, value: value) otherwise panic("appendRecord: the keys of the format are sound")
 	records.append(record)
 end 'appendRecord'
-
-function appendOptionalRecord(mutates records ByteArray, key ByteArray, value PaxBytes)
-	match value 'value'
-		some(bytes) then appendRecord(records, key: key, value: bytes)
-		none then return
-	end 'value'
-end 'appendOptionalRecord'
 
 function fitsOctal(value TarNumber, field TarField) returns bool
 	return value >= 0 and value <= tarOctalLimit(field.width()) as TarNumber
@@ -285,10 +304,11 @@ type TarHeader
 			self.name = entryName.clone()
 			return
 		end 'short'
-		match tarNameSplit(entryName) 'split'
-			some(slash) then self.setSplitName(entryName, slash: slash)
-			none then self.name = tarCutName(entryName)
-		end 'split'
+		let slash = try tarNameSplit(entryName) otherwise 'whole'
+			self.name = tarCutName(entryName)
+			return
+		end 'whole'
+		self.setSplitName(entryName, slash: slash)
 	end 'setName'
 
 	function setSplitName(mutates self, entryName ByteArray, slash ElementIndex)

@@ -96,7 +96,7 @@ public type Wsl
 	/// `stderr` is the rest, byte for byte what the program wrote, `left` the processes the launcher ended once the program had ended
 	/// (`WslLauncherEnds.atExit` or `atExitOrDeadline`), each its id and its name, `timedOut` whether the launcher ended the program's
 	/// tree at its deadline, `signal` the Linux signal that ended the program before any deadline in either reporting mode,
-	/// and `startFailure` why the program did not start (`WslStartFailure`), which any `ends` reports. A frame
+	/// and `start` whether the program started, or why not (`WslStart`), which any `ends` reports. A frame
 	/// is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token; one that carries another token, or none, is the
 	/// program's own output and stays.
 	public static function leftRunning(stderr String, token String) returns WslLeftRunning
@@ -105,8 +105,8 @@ public type Wsl
 		var kept = ByteArray.create(0)
 		var report = ByteArray.create(0)
 		var timedOut = false
-		var signal = core.Option.none as core.Option with Count
-		var startFailure = core.Option.none as core.Option with WslStartFailure
+		var signal = WslEndSignal.unreported
+		var start = WslStart.started
 		let length = stderr.byteLength()
 		var lineStart = 0 as Count
 		while lineStart < length 'lines'
@@ -123,14 +123,17 @@ public type Wsl
 				if frame.byteLength() >= fixedLength 'frame'
 					let nameStop = try frame.byteLength() - frameEnd.byteLength() otherwise panic("Wsl.leftRunning: a frame is longer than its end")
 					let body = frame.sliceBytes(wslFramePrefix.byteLength(), endPos: nameStop)
-					let refused = wslStartFailureOf(body)
 					if body == wslDeadlineFrame 'deadline'
 						timedOut = true
-					end 'deadline' else if refused.isSome() 'refusal'
-						startFailure = refused.clone()
-					end 'refusal' else if body.startsWith(wslSignalFrame) 'signalled'
-						if signal.isSome() then panic("Wsl.leftRunning: the launcher reported two signals")
-						signal = core.Option.some(wslSignalOf(body))
+					end 'deadline' else if body.startsWith(wslShellRefusedFrame) 'shell'
+						start = wslShellRefusal(body)
+					end 'shell' else if body.startsWith(wslLauncherRefusedFrame) 'launcher'
+						start = wslLauncherRefusal(body)
+					end 'launcher' else if body.startsWith(wslSignalFrame) 'signalled'
+						match signal 'earlier'
+							reported then panic("Wsl.leftRunning: the launcher reported two signals")
+							unreported then signal = WslEndSignal.reported(wslSignalOf(body))
+						end 'earlier'
 					end 'signalled' else 'process'
 						report.appendString(body)
 						report.push(wslNewlineByte)
@@ -141,33 +144,32 @@ public type Wsl
 			kept.appendString(stderr.sliceBytes(lineStart, endPos: keptStop))
 			lineStart = next
 		end 'lines'
-		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()), timedOut: timedOut, startFailure: startFailure, signal: signal)
+		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()), timedOut: timedOut, start: start, signal: signal)
 	end 'leftRunning'
 
-	/// Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution
-	/// (`distributionProgram`) within `wslProbeDeadlineMs` and judges the run (`readinessOf`). A host where `wsl.exe` is
-	/// installed with no distribution is `noDistribution`, since `wsl.exe` then answers every command with an error and fails.
-	/// The probe's tree is ended once it has exited, so it leaves nothing running.
-	public static function readiness() returns WslReadiness
+	/// Returns where this host runs Linux programs through WSL, and throws `WslUnready` where it does not: it starts `/bin/true`
+	/// in the default distribution (`distributionProgram`) within `wslProbeDeadlineMs` and judges the run (`requireReadyOf`). A
+	/// host where `wsl.exe` is installed with no distribution is `noDistribution`, since `wsl.exe` then answers every command with
+	/// an error and fails. The probe's tree is ended once it has exited, so it leaves nothing running.
+	public static function requireReady() throws WslUnready
 		var probe = try StreamingSubprocess.spawn(Wsl.executable(), arguments: Wsl.distributionProgram(wslProbeProgram, arguments: StringArray.create(0))) otherwise (error) 'unstarted'
-			return WslReadiness.unstarted(error)
+			throw WslUnready.unstarted(error)
 		end 'unstarted'
 		let status = try probe.wait(deadline: WaitDeadline.within(wslProbeDeadlineMs)) otherwise (error) 'unanswered'
 			probe.release()
-			return WslReadiness.unstarted(error)
+			throw WslUnready.unstarted(error)
 		end 'unanswered'
 		// wsl.exe leaves wslhost.exe running in its tree after it exits, which a caller that ends its descendants at its own end
 		// (a program a spec harness tracks) would report as left running.
 		_ = probe.endTree()
 		probe.release()
-		return Wsl.readinessOf(status)
-	end 'readiness'
+		try Wsl.requireReadyOf(status)
+	end 'requireReady'
 
-	/// What a probe's end says of WSL: `ready` for an exit with 0, `noDistribution` with how it ended for any other.
-	public static function readinessOf(status process.TerminationStatus) returns WslReadiness
-		if status.isSuccess() then return WslReadiness.ready
-		return WslReadiness.noDistribution(status.clone())
-	end 'readinessOf'
+	/// Judges a probe's end: returns for an exit with 0, and throws `noDistribution` with how it ended for any other.
+	public static function requireReadyOf(status process.TerminationStatus) throws WslUnready
+		if not status.isSuccess() then throw WslUnready.noDistribution(status.clone())
+	end 'requireReadyOf'
 
 	/// The path in WSL of a Windows path with a drive, `C:\dir\file` as `/mnt/c/dir/file`, the drive's letter in lower case and each
 	/// `\` a `/`. Throws `WslError.noDrive` for a path that does not start with a drive's letter and a colon.
@@ -182,18 +184,18 @@ end 'Wsl'
 
 /// The standard error of a Maxon program whose tree WSL's launcher ended (`Wsl.leftRunning`): `stderr` without the frames, `left`,
 /// each process the launcher ended once the program had ended, `timedOut`, whether the launcher ended the tree at the run's
-/// deadline (`WslLauncherEnds.atExitOrDeadline`), and `startFailure`, why the program did not start where it did not.
+/// deadline (`WslLauncherEnds.atExitOrDeadline`), and `start`, whether the program started, and why not where it did not.
 public type WslLeftRunning
 	public let stderr as String
 	public let left as process.DescendantProcessArray
 	public let timedOut as bool
-	public let startFailure as core.Option with WslStartFailure
+	public let start as WslStart
 	/// The Linux signal that ended the program, when the launcher reports it (`atExit` or `atExitOrDeadline`).
-	/// A program that exited with the signal's number, or whose deadline ended its tree, gives `none`.
-	public let signal = core.Option.none as core.Option with Count
+	/// A program that exited with the signal's number, or whose deadline ended its tree, gives `unreported`.
+	public let signal as WslEndSignal
 
-	public static function create(stderr String, consumes left process.DescendantProcessArray, timedOut bool, startFailure core.Option with WslStartFailure, signal core.Option with Count = core.Option.none) returns WslLeftRunning
-		return WslLeftRunning{stderr: stderr.clone(), left: left, timedOut: timedOut, startFailure: startFailure.clone(), signal: signal.clone()}
+	public static function create(stderr String, consumes left process.DescendantProcessArray, timedOut bool, start WslStart, signal WslEndSignal = WslEndSignal.unreported) returns WslLeftRunning
+		return WslLeftRunning{stderr: stderr.clone(), left: left, timedOut: timedOut, start: start.clone(), signal: signal.clone()}
 	end 'create'
 end 'WslLeftRunning'
 
@@ -247,24 +249,34 @@ public union WslLauncherEnds
 	atExitOrDeadline(deadlineMs WaitDeadlineMs, dumpGrace WaitDeadline)
 end 'WslLauncherEnds'
 
-/// What `Wsl.readiness` found: whether WSL's default distribution runs a Linux program.
-/// - `ready` — it ran the probe and the probe exited 0.
+/// Why WSL runs no Linux program (`Wsl.requireReady`).
 /// - `unstarted(error)` — the probe did not run to its end: `wsl.exe` did not start (WSL is not installed) or ran past the probe's deadline.
 /// - `noDistribution(status)` — `wsl.exe` ran and did not exit with 0, as on a host with no distribution installed.
-public union WslReadiness
-	ready
+public union WslUnready implements Error
 	unstarted(error MxSubprocessError)
 	noDistribution(status process.TerminationStatus)
 
-	/// Why WSL runs no program, with what makes it run one where that is known, or none when it is `ready`.
-	public function problem() returns core.Option with String
-		return match self 'readiness'
-			ready gives core.Option.none
-			unstarted(error) gives core.Option.some("wsl.exe did not run a program ({error.displayReason()}): {"it is slow or hangs" if error.deadlineFired() else "install WSL (wsl --install)"}")
-			noDistribution(status) gives core.Option.some("WSL's default distribution did not run a program (wsl.exe {status.description()}): install one (wsl --install -d Ubuntu) and start it once")
-		end 'readiness'
-	end 'problem'
-end 'WslReadiness'
+	/// Why WSL runs no program, with what makes it run one where that is known.
+	public function message() returns String
+		return match self 'unready'
+			unstarted(error) gives "wsl.exe did not run a program ({error.displayReason()}): {"it is slow or hangs" if error.deadlineFired() else "install WSL (wsl --install)"}"
+			noDistribution(status) gives "WSL's default distribution did not run a program (wsl.exe {status.description()}): install one (wsl --install -d Ubuntu) and start it once"
+		end 'unready'
+	end 'message'
+end 'WslUnready'
+
+/// Whether a program that WSL's launcher was to run started (`WslLeftRunning.start`): `started`, or `refused` with why not.
+public union WslStart
+	started
+	refused(failure WslStartFailure)
+end 'WslStart'
+
+/// The Linux signal that ended a program that WSL's launcher ran (`WslLeftRunning.signal`): `unreported`, the launcher reports
+/// none, or `reported` with its number.
+public union WslEndSignal
+	unreported
+	reported(number Count)
+end 'WslEndSignal'
 
 let wslExecutableName = "wsl.exe"
 
@@ -283,7 +295,7 @@ let wslZeroByte = 0 as Byte
 // The random bytes of a run's token, which no two runs draw alike.
 let wslTokenBytes = 16 as random.RandomByteCount
 
-// The probe of Wsl.readiness: a program every distribution has, which exits 0 and writes nothing.
+// The probe of `Wsl.requireReady`: a program every distribution has, which exits 0 and writes nothing.
 let wslProbeProgram = "/bin/true"
 
 // It guards against a hang alone: a distribution's first start after boot can take tens of seconds on a loaded machine.
@@ -419,19 +431,17 @@ function wslShellArguments(command String) returns StringArray
 	return arguments
 end 'wslShellArguments'
 
-// wslStartFailureOf is the start failure that the body of a frame carrying the run's token says, or none for the body of any other
-// frame. A frame of a start failure that holds no number is a fault of what wrote it.
-function wslStartFailureOf(body String) returns core.Option with WslStartFailure
-	if body.startsWith(wslShellRefusedFrame) 'shell'
-		let status = wslFrameNumber(body.sliceBytes(wslShellRefusedFrame.byteLength(), endPos: body.byteLength()))
-		return core.Option.some(WslStartFailure.shellRefused(try status as process.ExitInt otherwise panic("Wsl.leftRunning: a shell's start failure holds an exit status past an exit code")))
-	end 'shell'
-	if body.startsWith(wslLauncherRefusedFrame) 'launcher'
-		let errno = wslFrameNumber(body.sliceBytes(wslLauncherRefusedFrame.byteLength(), endPos: body.byteLength()))
-		return core.Option.some(WslStartFailure.launcherRefused(try errno as LinuxErrno otherwise panic("Wsl.leftRunning: a launcher's start failure holds a number that is no errno")))
-	end 'launcher'
-	return core.Option.none
-end 'wslStartFailureOf'
+// wslShellRefusal and wslLauncherRefusal are the start failure that the body of a frame of the shell's, or of the launcher's, says.
+// A frame of a start failure that holds no number is a fault of what wrote it.
+function wslShellRefusal(body String) returns WslStart
+	let status = wslFrameNumber(body.sliceBytes(wslShellRefusedFrame.byteLength(), endPos: body.byteLength()))
+	return WslStart.refused(WslStartFailure.shellRefused(try status as process.ExitInt otherwise panic("Wsl.leftRunning: a shell's start failure holds an exit status past an exit code")))
+end 'wslShellRefusal'
+
+function wslLauncherRefusal(body String) returns WslStart
+	let errno = wslFrameNumber(body.sliceBytes(wslLauncherRefusedFrame.byteLength(), endPos: body.byteLength()))
+	return WslStart.refused(WslStartFailure.launcherRefused(try errno as LinuxErrno otherwise panic("Wsl.leftRunning: a launcher's start failure holds a number that is no errno")))
+end 'wslLauncherRefusal'
 
 function wslSignalOf(body String) returns Count
 	let digits = body.sliceBytes(wslSignalFrame.byteLength(), endPos: body.byteLength())

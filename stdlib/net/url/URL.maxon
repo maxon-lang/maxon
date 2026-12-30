@@ -14,20 +14,20 @@ end 'URLError'
 public type URL implements core.Equatable, core.Stringable
 	public let scheme as String
 	public let path as String
-	var storedUserinfo as urlsyntax.UrlOptionalPart
-	var storedHost as urlsyntax.UrlOptionalPart
-	var storedPort as urlsyntax.UrlOptionalPort
-	var storedQuery as urlsyntax.UrlOptionalPart
-	var storedFragment as urlsyntax.UrlOptionalPart
+	var storedUserinfo as urlsyntax.UrlTextComponent
+	var storedHost as urlsyntax.UrlTextComponent
+	var storedPort as urlsyntax.UrlPortComponent
+	var storedQuery as urlsyntax.UrlTextComponent
+	var storedFragment as urlsyntax.UrlTextComponent
 
-	// --- Throwing accessors for optional fields ---
+	// --- Throwing accessors for the parts a URL may not hold ---
 
 	/// The host without the brackets of an IP literal, the address a socket connects to. Throws
 	/// `fieldNotPresent` for a URL without an authority.
 	public function host() returns String throws URLError
 		return match storedHost 'held'
-			some(spelled) gives urlsyntax.urlBareHost(spelled)
-			none throws URLError.fieldNotPresent
+			written(spelled) gives urlsyntax.urlBareHost(spelled)
+			absent throws URLError.fieldNotPresent
 		end 'held'
 	end 'host'
 
@@ -35,36 +35,36 @@ public type URL implements core.Equatable, core.Stringable
 	/// and a serialized URL carry. Throws `fieldNotPresent` for a URL without an authority.
 	public function authorityHost() returns String throws URLError
 		return match storedHost 'held'
-			some(spelled) gives spelled.clone()
-			none throws URLError.fieldNotPresent
+			written(spelled) gives spelled.clone()
+			absent throws URLError.fieldNotPresent
 		end 'held'
 	end 'authorityHost'
 
 	public function port() returns NetworkPort throws URLError
 		return match storedPort 'held'
-			some(number) gives number
-			none throws URLError.fieldNotPresent
+			written(number) gives number
+			absent throws URLError.fieldNotPresent
 		end 'held'
 	end 'port'
 
 	public function userinfo() returns String throws URLError
 		return match storedUserinfo 'held'
-			some(text) gives text.clone()
-			none throws URLError.fieldNotPresent
+			written(text) gives text.clone()
+			absent throws URLError.fieldNotPresent
 		end 'held'
 	end 'userinfo'
 
 	public function query() returns String throws URLError
 		return match storedQuery 'held'
-			some(text) gives text.clone()
-			none throws URLError.fieldNotPresent
+			written(text) gives text.clone()
+			absent throws URLError.fieldNotPresent
 		end 'held'
 	end 'query'
 
 	public function fragment() returns String throws URLError
 		return match storedFragment 'held'
-			some(text) gives text.clone()
-			none throws URLError.fieldNotPresent
+			written(text) gives text.clone()
+			absent throws URLError.fieldNotPresent
 		end 'held'
 	end 'fragment'
 
@@ -78,7 +78,7 @@ public type URL implements core.Equatable, core.Stringable
 	end 'parse'
 
 	static function withNoParts() returns URL
-		return URL{scheme: "", path: "", storedUserinfo: urlsyntax.UrlOptionalPart.none, storedHost: urlsyntax.UrlOptionalPart.none, storedPort: urlsyntax.UrlOptionalPort.none, storedQuery: urlsyntax.UrlOptionalPart.none, storedFragment: urlsyntax.UrlOptionalPart.none}
+		return URL{scheme: "", path: "", storedUserinfo: urlsyntax.UrlTextComponent.absent, storedHost: urlsyntax.UrlTextComponent.absent, storedPort: urlsyntax.UrlPortComponent.absent, storedQuery: urlsyntax.UrlTextComponent.absent, storedFragment: urlsyntax.UrlTextComponent.absent}
 	end 'withNoParts'
 
 	// --- Serialization ---
@@ -86,8 +86,8 @@ public type URL implements core.Equatable, core.Stringable
 	public function toString() returns String
 		let schemePart = "{scheme}:" if not scheme.isEmpty() else ""
 		let authority = match storedHost 'authority'
-			some(host) gives "//{urlDelimited(storedUserinfo, before: "", after: "@")}{host}{urlPortSuffix(storedPort)}"
-			none gives ""
+			written(host) gives "//{urlDelimited(storedUserinfo, before: "", after: "@")}{host}{urlPortSuffix(storedPort)}"
+			absent gives ""
 		end 'authority'
 		return "{schemePart}{authority}{path}{urlDelimited(storedQuery, before: "?", after: "")}{urlDelimited(storedFragment, before: "#", after: "")}"
 	end 'toString'
@@ -99,23 +99,23 @@ public type URL implements core.Equatable, core.Stringable
 		if base.scheme.isEmpty() then throw URLError.relativeWithoutBase
 		let r = try URL.referenceOf(reference)
 		// RFC 3986 5.2.2: a reference with a scheme or an authority keeps its own authority, path and query.
-		if not r.scheme.isEmpty() or r.storedHost.isSome() 'refAuthority'
+		if not r.scheme.isEmpty() or r.storedHost.isWritten() 'refAuthority'
 			let scheme = r.scheme.clone() if not r.scheme.isEmpty() else base.scheme.clone()
-			return URL{scheme: scheme, path: urlPathAsRead(urlsyntax.urlRemoveDotSegments(r.path), hasAuthority: r.storedHost.isSome()), storedUserinfo: r.storedUserinfo, storedHost: r.storedHost, storedPort: r.storedPort, storedQuery: r.storedQuery, storedFragment: r.storedFragment}
+			return URL{scheme: scheme, path: urlPathAsRead(urlsyntax.urlRemoveDotSegments(r.path), hasAuthority: r.storedHost.isWritten()), storedUserinfo: r.storedUserinfo, storedHost: r.storedHost, storedPort: r.storedPort, storedQuery: r.storedQuery, storedFragment: r.storedFragment}
 		end 'refAuthority'
 		var path as String
-		var query as urlsyntax.UrlOptionalPart
+		var query as urlsyntax.UrlTextComponent
 		if r.path.isEmpty() 'emptyPath'
 			path = base.path.clone()
-			query = r.storedQuery if r.storedQuery.isSome() else base.storedQuery.clone()
+			query = r.storedQuery if r.storedQuery.isWritten() else base.storedQuery.clone()
 		end 'emptyPath' else if r.path.byteAtOrPanic(0) == urlsyntax.UrlSlashByte 'absolutePath'
 			path = urlsyntax.urlRemoveDotSegments(r.path)
 			query = r.storedQuery
 		end 'absolutePath' else 'relativePath'
-			path = urlsyntax.urlRemoveDotSegments(urlsyntax.urlMergeBasePath(base.path, hasAuthority: base.storedHost.isSome(), refPath: r.path))
+			path = urlsyntax.urlRemoveDotSegments(urlsyntax.urlMergeBasePath(base.path, hasAuthority: base.storedHost.isWritten(), refPath: r.path))
 			query = r.storedQuery
 		end 'relativePath'
-		return URL{scheme: base.scheme.clone(), path: urlPathAsRead(path, hasAuthority: base.storedHost.isSome()), storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort.clone(), storedQuery: query, storedFragment: r.storedFragment}
+		return URL{scheme: base.scheme.clone(), path: urlPathAsRead(path, hasAuthority: base.storedHost.isWritten()), storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort.clone(), storedQuery: query, storedFragment: r.storedFragment}
 	end 'resolve'
 
 	// referenceOf reads a reference, which RFC 3986 (§4.4) lets be empty: the base without its fragment.
@@ -134,31 +134,31 @@ public type URL implements core.Equatable, core.Stringable
 end 'URL'
 
 // urlDelimited is `part` between its delimiters, and no text for a part the URL does not hold.
-function urlDelimited(part urlsyntax.UrlOptionalPart, before String, after String) returns String
+function urlDelimited(part urlsyntax.UrlTextComponent, before String, after String) returns String
 	return match part 'part'
-		some(text) gives "{before}{text}{after}"
-		none gives ""
+		written(text) gives "{before}{text}{after}"
+		absent gives ""
 	end 'part'
 end 'urlDelimited'
 
-function urlPortSuffix(port urlsyntax.UrlOptionalPort) returns String
+function urlPortSuffix(port urlsyntax.UrlPortComponent) returns String
 	return match port 'port'
-		some(number) gives ":{number}"
-		none gives ""
+		written(number) gives ":{number}"
+		absent gives ""
 	end 'port'
 end 'urlPortSuffix'
 
-function urlSamePart(one core.Option with Part, other core.Option with Part) uses Part returns bool where Part implements core.Equatable
+function urlSamePart(one urlsyntax.UrlComponent with Part, other urlsyntax.UrlComponent with Part) uses Part returns bool where Part implements core.Equatable
 	return match one 'one'
-		some(value) gives urlHolds(other, value: value)
-		none gives not other.isSome()
+		written(value) gives urlHolds(other, value: value)
+		absent gives not other.isWritten()
 	end 'one'
 end 'urlSamePart'
 
-function urlHolds(part core.Option with Part, value Part) uses Part returns bool where Part implements core.Equatable
+function urlHolds(part urlsyntax.UrlComponent with Part, value Part) uses Part returns bool where Part implements core.Equatable
 	return match part 'part'
-		some(held) gives held.equals(value)
-		none gives false
+		written(held) gives held.equals(value)
+		absent gives false
 	end 'part'
 end 'urlHolds'
 

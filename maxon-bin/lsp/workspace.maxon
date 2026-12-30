@@ -1,5 +1,20 @@
 let UntitledStem = "untitled"
 
+union PublishedDiagnostics
+	unpublished
+	sent(text String)
+end 'PublishedDiagnostics'
+
+union ClearedText
+	uncleared
+	cleared(arrival Count)
+end 'ClearedText'
+
+union DocumentWait
+	placed
+	awaiting(path String)
+end 'DocumentWait'
+
 // Document is a document the client has open: its text, the version the client last stated, and the path a check reads its
 // text at, which is its file's path for a `file:` uri and a path of its own in no directory for any other.
 export type Document
@@ -11,21 +26,21 @@ export type Document
 	// unchecked are the versions the client stated since the last check that published this document, oldest first.
 	export var unchecked as Versions
 	// published is the text of the diagnostics last published for it, and checkedVersion the version that publish was of.
-	export var published as Option with String
+	var published as PublishedDiagnostics
 	export var checkedVersion as JsonInt
 	// arrival is the number of the session's event that gave the document its text, which tells apart two texts that a client
 	// states under one version, as a change that states none or a document opened again does.
 	export var arrival as Count
 	// clearedArrival is the arrival of the text that the last publish cleared, none where that publish was a check's.
-	export var clearedArrival as Option with Count
+	var clearedArrival as ClearedText
 	// waitsFor is the project file whose run the document's text waits for, none once it has been placed.
-	var waitsFor as Option with String
+	var waitsFor as DocumentWait
 
 	export static function opened(uri String, consumes text String, version JsonInt) returns Document
 		let isFile = uri.startsWith(FileUriScheme)
 		var unchecked = Versions.create(0)
 		unchecked.push(version)
-		return Document{uri: uri.clone(), text: text, version: version, path: documentPathOf(uri), isFile: isFile, unchecked: unchecked, published: Option.none, checkedVersion: version, arrival: 0, clearedArrival: Option.none, waitsFor: Option.none}
+		return Document{uri: uri.clone(), text: text, version: version, path: documentPathOf(uri), isFile: isFile, unchecked: unchecked, published: PublishedDiagnostics.unpublished, checkedVersion: version, arrival: 0, clearedArrival: ClearedText.uncleared, waitsFor: DocumentWait.placed}
 	end 'opened'
 
 	export function lines() returns LineIndex
@@ -76,29 +91,9 @@ export type Folder
 		spellings.push(path.clone())
 		return Folder{spellings: spellings}
 	end 'opened'
-
-	// below is what of path lies below the folder, by the innermost reach any of its spellings gives.
-	function below(path String, mutates places project.Places) returns Option with String
-		var found as Option with String
-		found = Option.none
-		for spelling in spellings 'spellings'
-			match consumes places.placeBelow(path, dir: spelling) 'reach'
-				some(rest) then found = innerOf(found, rest: rest)
-				none then continue 'spellings'
-			end 'reach'
-		end 'spellings'
-		return found
-	end 'below'
 end 'Folder'
 
 export typealias Folders = Array with Folder
-
-function innerOf(consumes found Option with String, consumes rest String) returns Option with String
-	return match consumes found 'found'
-		some(held) gives Option.some(rest) if rest.byteLength() < held.byteLength() else Option.some(held)
-		none gives Option.some(rest)
-	end 'found'
-end 'innerOf'
 
 // folderOpened adds the spelling path to the folder of its place, or a folder of its own where none is that place.
 function folderOpened(mutates folders Folders, path String, mutates places project.Places)
@@ -141,7 +136,9 @@ end 'spelledAlike'
 // inSomeFolder is whether path lies in a workspace folder, under any of its spellings.
 function inSomeFolder(folders Folders, path String, mutates places project.Places) returns bool
 	for folder in folders 'folders'
-		if folder.below(path, places: places).isSome() then return true
+		for spelling in folder.spellings 'spellings'
+			if places.liesBelow(path, dir: spelling) then return true
+		end 'spellings'
 	end 'folders'
 	return false
 end 'inSomeFolder'
@@ -151,45 +148,58 @@ end 'inSomeFolder'
 function spelledUnder(path String, root ProjectRoot, mutates places project.Places) returns String
 	if root.isSingleFile() then return root.path()
 	let dir = root.path()
-	return match consumes places.placeBelow(path, dir: dir) 'below'
-		some(rest) gives ast.pathUnder(dir, rest: rest)
-		none panic("spelledUnder: a document the project reads lies outside its root")
-	end 'below'
+	let rest = try places.placeBelow(path, dir: dir) otherwise panic("spelledUnder: a document the project reads lies outside its root")
+	return ast.pathUnder(dir, rest: rest)
 end 'spelledUnder'
+
+union RootSpelling
+	asChecked
+	asOpened(dir String)
+end 'RootSpelling'
 
 // AnswerSpelling spells a file of a check, spelled from the project's root, for the document that asked: under the asker's
 // spelling of the root where the asker's path spells it, and under the check's otherwise.
 type AnswerSpelling
 	var root as String
-	var asker as Option with String
+	var asker as RootSpelling
 
 	// of is the spelling for the document at path, which the check read at checked, below the project's root.
 	static function of(root ProjectRoot, path String, checked String) returns AnswerSpelling
 		let dir = root.path()
-		let asker = askerRootOf(project.absolutePath(path), rest: project.pathBelow(checked, dir: dir))
+		var asker = RootSpelling.asChecked
+		if let rest = try project.pathBelow(checked, dir: dir) 'below'
+			asker = try RootSpelling.asOpened(spellingAbove(project.absolutePath(path), rest: rest)) otherwise RootSpelling.asChecked
+		end 'below'
 		return AnswerSpelling{root: dir, asker: asker}
 	end 'of'
 
 	function spelled(path String) returns String
-		var rest = ""
-		match consumes project.pathBelow(path, dir: root) 'below'
-			some(held) then rest = held
-			none then return path.clone()
-		end 'below'
+		let rest = try project.pathBelow(path, dir: root) otherwise return path.clone()
 		return match asker 'asker'
-			some(dir) gives ast.pathUnder(dir, rest: rest)
-			none gives path.clone()
+			asOpened(dir) gives ast.pathUnder(dir, rest: rest)
+			asChecked gives path.clone()
 		end 'asker'
 	end 'spelled'
 end 'AnswerSpelling'
 
-// askerRootOf is the asker's spelling of the root that the asker lies below as rest, where its path ends in rest.
-function askerRootOf(full String, consumes rest Option with String) returns Option with String
-	return match consumes rest 'rest'
-		some(below) gives spellingAbove(full, rest: below)
-		none gives Option.none
-	end 'rest'
-end 'askerRootOf'
+union GoverningFile
+	outsideProject
+	governed(path String)
+
+	function file() returns String throws Miss
+		return match self 'governing'
+			governed(path) gives path.clone()
+			outsideProject throws Miss.notFound
+		end 'governing'
+	end 'file'
+
+	function governs() returns bool
+		return match self 'governsFile'
+			governed gives true
+			outsideProject gives false
+		end 'governsFile'
+	end 'governs'
+end 'GoverningFile'
 
 // Climb is where the search for a document's project ends, from the document's own directory upward and stopping at the
 // workspace folder that holds it: the nearest directory of a tier checked whole (project.tierOf), below the project
@@ -205,25 +215,25 @@ end 'Climb'
 // project file's climb ends at itself where the disk holds it: one the disk does not hold marks no project, as for `maxon build`.
 function climbOf(home ast.Home, path String, folders Folders, mutates walk project.Walk) returns Climb
 	if project.isProjectFilePath(path) then return projectFileClimbOf(path, walk: walk)
-	let ceiling = ceilingOf(path, folders: folders, places: walk.places)
+	let ceiling = try project.SearchCeiling.at(ceilingOf(path, folders: folders, places: walk.places)) otherwise project.SearchCeiling.unbounded
 	var dir = project.parentDir(path)
-	let governing = project.governingProjectFile(dir, ceiling: ceiling, walk: walk)
+	let governing = try GoverningFile.governed(project.governingProjectFile(dir, ceiling: ceiling, walk: walk)) otherwise GoverningFile.outsideProject
 	var marked = ast.StringList.create(0)
 	while true 'climb'
 		if project.tierOf(home, path: dir, places: walk.places).isCheckedWhole() then return Climb.tier(dir)
-		let governs = match governing 'governing'
-			some(file) gives walk.places.samePlace(project.parentDir(file), b: dir)
-			none gives false
+		if let file = try governing.file() 'governing'
+			if walk.places.samePlace(project.parentDir(file), b: dir) 'project'
+				return Climb.projectFile(dir, path: file, marked: marked)
+			end 'project'
 		end 'governing'
-		if governs then return Climb.projectFile(dir, path: governing.unwrap(), marked: marked)
 		let atCeiling = match ceiling 'ceiling'
-			some(top) gives walk.places.samePlace(dir, b: top)
-			none gives false
+			at(top) gives walk.places.samePlace(dir, b: top)
+			unbounded gives false
 		end 'ceiling'
 		if atCeiling then break 'climb'
 		let above = project.parentDir(dir)
 		if above == dir or above == "" or above == "." then break 'climb'
-		if governing.isSome() and project.programHolding(above, path: path, walk: walk).isMarked() then marked.push(dir.clone())
+		if governing.governs() and project.programHolding(above, path: path, walk: walk).isMarked() then marked.push(dir.clone())
 		dir = above
 	end 'climb'
 	return Climb.unrooted
@@ -239,6 +249,11 @@ function projectFileClimbOf(path String, mutates walk project.Walk) returns Clim
 	return Climb.unrooted
 end 'projectFileClimbOf'
 
+union SupportPath
+	ordinary
+	support(path String)
+end 'SupportPath'
+
 // PlacedClimb is the climb of the open document of uri, and whether its own parse is in the library tier (FileTier.parsesInLibrary:
 // a file of the home's runtime, library or compiler, or a test of the runtime or the library, which its project parses where a
 // declaration may take the names reserved for the tier), and its path where it is a support file (project.supportPathOf), as the event
@@ -247,9 +262,9 @@ export type PlacedClimb
 	export var uri as String
 	export var climb as Climb
 	export var libraryTier as bool
-	export var supportPath as Option with String
+	var supportPath as SupportPath
 
-	export static function make(consumes uri String, consumes climb Climb, libraryTier bool, consumes supportPath Option with String) returns PlacedClimb
+	static function make(consumes uri String, consumes climb Climb, libraryTier bool, consumes supportPath SupportPath) returns PlacedClimb
 		return PlacedClimb{uri: uri, climb: climb, libraryTier: libraryTier, supportPath: supportPath}
 	end 'make'
 end 'PlacedClimb'
@@ -259,15 +274,17 @@ export typealias Climbs = Array with PlacedClimb
 // placedClimbOf is the placed climb of the open file document of uri at path, read through walk.
 function placedClimbOf(home ast.Home, uri String, path String, folders Folders, mutates walk project.Walk) returns PlacedClimb
 	let climb = climbOf(home, path: path, folders: folders, walk: walk)
-	return PlacedClimb.make(uri.clone(), climb: climb, libraryTier: project.tierOf(home, path: path, places: walk.places).parsesInLibrary(), supportPath: project.supportPathOf(home, path: path, places: walk.places))
+	let libraryTier = project.tierOf(home, path: path, places: walk.places).parsesInLibrary()
+	let supportPath = try SupportPath.support(project.supportPathOf(home, path: path, places: walk.places)) otherwise SupportPath.ordinary
+	return PlacedClimb.make(uri.clone(), climb: climb, libraryTier: libraryTier, supportPath: supportPath)
 end 'placedClimbOf'
 
 // climbIn is the placed climb of the document of uri among climbs, where they hold it.
-function climbIn(climbs Climbs, uri String) returns Option with PlacedClimb
+function climbIn(climbs Climbs, uri String) returns PlacedClimb throws Miss
 	for placed in climbs 'climbs'
-		if placed.uri == uri then return Option.some(placed.clone())
+		if placed.uri == uri then return placed.clone()
 	end 'climbs'
-	return Option.none
+	throw Miss.notFound
 end 'climbIn'
 
 // ClimbAsked is an open file document whose climb the session asks the record's service for: its uri and its path.
@@ -282,33 +299,41 @@ end 'ClimbAsked'
 
 export typealias ClimbsAsked = Array with ClimbAsked
 
+export union ProjectDescription
+	awaitingRun
+	described(root ProjectRoot)
+end 'ProjectDescription'
+
 // Placement is where a document stands: checked in the project of a root; a project file, checked as a program of its own (the
 // store's check of it, as `maxon check <file>.maxproj` reads it) and in the project it describes, which none is while its
 // first run is in progress; waiting for the first run of its project file; or in no project, where its project file's
 // resolution was refused.
 export union Placement
 	checked(root ProjectRoot)
-	projectFile(path String, project Option with ProjectRoot)
+	projectFile(path String, project ProjectDescription)
 	waiting(projectFile String)
 	cleared
 
 	// root is the root the document is checked in, whose check publishes its diagnostics and answers its requests.
-	export function root() returns Option with ProjectRoot
+	export function root() returns ProjectRoot throws Miss
 		return match self 'placement'
-			checked(root) gives Option.some(root.clone())
-			projectFile(path, _) gives Option.some(ProjectRoot.program(path.clone()))
+			checked(root) gives root.clone()
+			projectFile(path, _) gives ProjectRoot.program(path.clone())
 			waiting or
-			cleared gives Option.none
+			cleared throws Miss.notFound
 		end 'placement'
 	end 'root'
 
 	// project is the project the document belongs to, which a listing of the projects names.
-	export function project() returns Option with ProjectRoot
+	export function project() returns ProjectRoot throws Miss
 		return match self 'placement'
-			checked(root) gives Option.some(root.clone())
-			projectFile(_, project) gives project.clone()
+			checked(root) gives root.clone()
+			projectFile(_, project) gives match project 'description'
+				described(root) gives root.clone()
+				awaitingRun throws Miss.notFound
+			end 'description'
 			waiting or
-			cleared gives Option.none
+			cleared throws Miss.notFound
 		end 'placement'
 	end 'project'
 
@@ -316,40 +341,39 @@ export union Placement
 	function withItsTests() returns Placement
 		return match self 'placement'
 			checked(root) gives Placement.checked(root.withItsTests())
-			projectFile(path, project) gives Placement.projectFile(path.clone(), project: widenedRoot(project))
+			projectFile(path, project) gives match project 'description'
+				described(root) gives Placement.projectFile(path.clone(), project: ProjectDescription.described(root.withItsTests()))
+				awaitingRun gives self.clone()
+			end 'description'
 			waiting or
 			cleared gives self.clone()
 		end 'placement'
 	end 'withItsTests'
 
 	// awaited is the project file whose first run in progress decides the project the document belongs to.
-	export function awaited() returns Option with String
+	export function awaited() returns String throws Miss
 		return match self 'placement'
-			projectFile(path, project) gives Option.none if project.isSome() else Option.some(path.clone())
-			waiting(projectFile) gives Option.some(projectFile.clone())
+			projectFile(path, project) gives match project 'description'
+				described throws Miss.notFound
+				awaitingRun gives path.clone()
+			end 'description'
+			waiting(projectFile) gives projectFile.clone()
 			checked or
-			cleared gives Option.none
+			cleared throws Miss.notFound
 		end 'placement'
 	end 'awaited'
 
 	// answeringRoot is the root a request on the document at path is answered from: the root it is checked in, or, where it is
 	// in no project, its own program. A document that waits for its project file's first run has none.
-	export function answeringRoot(path String) returns Option with ProjectRoot
+	export function answeringRoot(path String) returns ProjectRoot throws Miss
 		return match self 'placement'
-			cleared gives Option.some(ProjectRoot.program(path.clone()))
+			cleared gives ProjectRoot.program(path.clone())
 			checked or
 			projectFile or
-			waiting gives self.root()
+			waiting gives try self.root()
 		end 'placement'
 	end 'answeringRoot'
 end 'Placement'
-
-function widenedRoot(root Option with ProjectRoot) returns Option with ProjectRoot
-	return match root 'root'
-		some(held) gives Option.some(held.withItsTests())
-		none gives Option.none
-	end 'root'
-end 'widenedRoot'
 
 // placementOf is the one place that decides where the document stands, from its climb: a document that is no file is a program
 // of its own; one in a library tier is in the tier's directory; a project file the disk holds is in the project it describes
@@ -368,16 +392,17 @@ end 'placementOf'
 function placementUnder(document Document, dir String, projectFile String, files ProjectFiles, trusted bool, mutates places project.Places, marked ast.StringList) returns Placement
 	let placed = resolvedPlacementUnder(document, dir: dir, projectFile: projectFile, files: files, trusted: trusted, places: places, marked: marked)
 	if not places.samePlace(document.path, b: projectFile) then return placed
-	return Placement.projectFile(projectFile.clone(), project: describedIn(placed, dir: dir))
+	let description = try ProjectDescription.described(describedIn(placed, dir: dir)) otherwise ProjectDescription.awaitingRun
+	return Placement.projectFile(projectFile.clone(), project: description)
 end 'placementUnder'
 
 // describedIn is the project a project file in dir describes, which its resolution placed it in: that of dir where its
 // resolution names no root, and none while its first run is awaited.
-function describedIn(placed Placement, dir String) returns Option with ProjectRoot
+function describedIn(placed Placement, dir String) returns ProjectRoot throws Miss
 	return match placed 'placed'
-		checked(root) gives Option.some(root.clone())
-		waiting gives Option.none
-		cleared gives Option.some(ProjectRoot.directory(dir.clone(), settings: projectfile.Settings.undescribed()))
+		checked(root) gives root.clone()
+		waiting throws Miss.notFound
+		cleared gives ProjectRoot.directory(dir.clone(), settings: projectfile.Settings.undescribed())
 		projectFile panic("describedIn: a resolution placed a project file as a project file")
 	end 'placed'
 end 'describedIn'
@@ -385,26 +410,29 @@ end 'describedIn'
 // resolvedPlacementUnder is where the resolution of the project file places the document under it.
 function resolvedPlacementUnder(document Document, dir String, projectFile String, files ProjectFiles, trusted bool, mutates places project.Places, marked ast.StringList) returns Placement
 	if not trusted then return Placement.checked(directoryRootOf(document, dir: dir, settings: projectfile.Settings.undescribed()))
-	var at = 0 as Count
-	match projectFileAt(files, path: projectFile, places: places) 'held'
-		some(found) then at = found
-		none then return Placement.waiting(projectFile.clone())
-	end 'held'
+	let at = try projectFileAt(files, path: projectFile, places: places) otherwise return Placement.waiting(projectFile.clone())
 	let entry = try files.get(at) otherwise panic("resolvedPlacementUnder: the project file was just found")
 	if entry.ending() then return Placement.waiting(projectFile.clone())
 	return match entry.settled 'settled'
-		some(settled) gives settled.placementOf(document, places: places, marked: marked)
-		none gives Placement.waiting(projectFile.clone()) if runsTargets(entry.roster) else rosterPlacement(entry.roster, document: document, dir: dir)
+		resolved(settled) gives settled.placementOf(document, places: places, marked: marked)
+		unresolved gives Placement.waiting(projectFile.clone()) if runsTargets(entry.roster) else rosterPlacement(entry.roster, document: document, dir: dir)
 	end 'settled'
 end 'resolvedPlacementUnder'
 
 // projectFileAt is the place of the project file at path among files.
-function projectFileAt(files ProjectFiles, path String, mutates places project.Places) returns Option with Count
+function projectFileAt(files ProjectFiles, path String, mutates places project.Places) returns Count throws Miss
 	for (i, entry) in files.enumerated() 'files'
-		if places.samePlace(entry.path, b: path) then return Option.some(i as Count)
+		if places.samePlace(entry.path, b: path) then return i as Count
 	end 'files'
-	return Option.none
+	throw Miss.notFound
 end 'projectFileAt'
+
+function hasProjectFile(files ProjectFiles, path String, mutates places project.Places) returns bool
+	for entry in files 'files'
+		if places.samePlace(entry.path, b: path) then return true
+	end 'files'
+	return false
+end 'hasProjectFile'
 
 // rosterPlacement is where a document under a project file stands whose run nothing waits for: in no project where its
 // targets could not be read, and in its directory where it declares none.
@@ -471,10 +499,8 @@ export type Settlement
 	export function placementOf(document Document, mutates places project.Places, marked ast.StringList) returns Placement
 		if roots.roots.isEmpty() then return Placement.cleared
 		if project.isProjectFilePath(document.path) then return Placement.checked(self.rootAt(0, document: document, places: places, marked: marked))
-		return match roots.holderOf(document.path, places: places) 'holder'
-			some(at) gives Placement.checked(self.rootAt(at, document: document, places: places, marked: marked))
-			none gives Placement.checked(ProjectRoot.program(document.path.clone()))
-		end 'holder'
+		let at = try roots.holderOf(document.path, places: places) otherwise return Placement.checked(ProjectRoot.program(document.path.clone()))
+		return Placement.checked(self.rootAt(at, document: document, places: places, marked: marked))
 	end 'placementOf'
 
 	// rootAt is the project of the root at `at` that the document is checked in: the root itself where it is a source file, and
@@ -490,7 +516,7 @@ export type Settlement
 				program = ast.ProgramChoice.marked(ast.lastComponent(child).clone())
 				break 'marked'
 			end 'selected'
-			if places.placeBelow(parent, dir: root.path).isSome() then return ProjectRoot.program(document.path.clone())
+			if places.liesBelow(parent, dir: root.path) then return ProjectRoot.program(document.path.clone())
 		end 'marked'
 		let settings = root.settings.clone() if project.isProjectFilePath(document.path) else roots.settingsOfRoot(root.path, program: program, places: places)
 		return directoryRootOf(document, dir: root.path, settings: settings)
@@ -632,21 +658,37 @@ export typealias Bases = Array with projectfile.Basis
 // decides whether its targets are built; running, with the request that stops it; or ending, asked to stop by a change of the
 // workspace's trust, its outcome to be dropped, and run again once it has ended where again asks.
 union ProjectFileRun
+	idle
 	awaitingCheck
 	running(ident Count, stop projectfile.StopRequest.handle)
 	ending(ident Count, again bool)
 
-	// again is the stage, where it is ending, asked to be followed by another run once it has ended.
-	function again() returns ProjectFileRun
-		return match self 'run'
-			ending(ident, _) gives ProjectFileRun.ending(ident, again: true)
+	function inProgress() returns bool
+		return match self 'stage'
+			idle gives false
 			awaitingCheck or
-			running gives self.clone()
-		end 'run'
-	end 'again'
+			running or
+			ending gives true
+		end 'stage'
+	end 'inProgress'
 end 'ProjectFileRun'
 
-typealias HeldRun = Option with ProjectFileRun
+union LastResolution
+	unresolved
+	resolved(settlement Settlement)
+
+	function isResolved() returns bool
+		return match self 'resolution'
+			unresolved gives false
+			resolved gives true
+		end 'resolution'
+	end 'isResolved'
+end 'LastResolution'
+
+union RunReading
+	unread
+	restedOn(places Rested)
+end 'RunReading'
 
 // RunPrompt is why the session asks whether project files run again: the client sent a text, which no program can have caused; a check
 // ended; a request came, or is answered again; or the client said that files changed. Any but a text may follow from what a run
@@ -669,9 +711,9 @@ end 'RunCause'
 type ProjectFileEntry
 	var path as String
 	var roster as projectfile.Roster
-	var settled as Option with Settlement
-	var rested as Option with Rested
-	var run as HeldRun
+	var settled as LastResolution
+	var rested as RunReading
+	var run as ProjectFileRun
 	// unsettled is whether its resolution is of places that moved during its last run, or since, with no run to follow: the next text
 	// runs it.
 	var unsettled as bool
@@ -690,25 +732,23 @@ type ProjectFileEntry
 
 	// unrun is the entry of the project file at path, which has not run.
 	static function unrun(path String) returns ProjectFileEntry
-		return ProjectFileEntry{path: path.clone(), roster: projectfile.Roster.noProjectFile, settled: Option.none, rested: Option.none, run: Option.none, unsettled: false, lineage: ast.StringList.create(0), overlapped: false, movedOutside: false, doubted: freeze(project.RestedPlaces.new()), checkedMeanwhile: false}
+		return ProjectFileEntry{path: path.clone(), roster: projectfile.Roster.noProjectFile, settled: LastResolution.unresolved, rested: RunReading.unread, run: ProjectFileRun.idle, unsettled: false, lineage: ast.StringList.create(0), overlapped: false, movedOutside: false, doubted: freeze(project.RestedPlaces.new()), checkedMeanwhile: false}
 	end 'unrun'
 
 	// forgotten is the entry of the project file at path whose resolution is forgotten while its run, which ends, is kept.
 	static function forgotten(path String, consumes run ProjectFileRun) returns ProjectFileEntry
 		var entry = ProjectFileEntry.unrun(path)
-		entry.run = Option.some(run)
+		entry.run = run
 		return entry
 	end 'forgotten'
 
 	// runs is whether the run ident is this project file's run in progress.
 	function runs(ident Count) returns bool
 		return match run 'run'
-			some(held) gives match held 'stage'
-				running(of, _) gives of == ident
-				ending(of, _) gives of == ident
-				awaitingCheck gives false
-			end 'stage'
-			none gives false
+			running(of, _) gives of == ident
+			ending(of, _) gives of == ident
+			idle or
+			awaitingCheck gives false
 		end 'run'
 	end 'runs'
 
@@ -738,7 +778,7 @@ type ProjectFileEntry
 	function restsOn(mutates self, consumes now Rested)
 		doubted = share(now.compiled) if checkedMeanwhile else freeze(project.RestedPlaces.new())
 		checkedMeanwhile = false
-		rested = Option.some(now)
+		rested = RunReading.restedOn(now)
 	end 'restsOn'
 
 	// doubts takes in what a check that ended read of the disk.
@@ -749,8 +789,8 @@ type ProjectFileEntry
 		end 'running'
 		var now as project.RestedPlaces
 		match rested 'rested'
-			some(held) then now = held.compiled.otherwiseIn(read)
-			none then return
+			restedOn(held) then now = held.compiled.otherwiseIn(read)
+			unread then return
 		end 'rested'
 		if now.isEmpty() then return
 		now.add(doubted)
@@ -767,8 +807,8 @@ type ProjectFileEntry
 	function compiledAsked(whole bool) returns frozen with project.RestedPlaces
 		if not whole then return share(doubted)
 		return match rested 'rested'
-			some(held) gives share(held.compiled)
-			none gives share(doubted)
+			restedOn(held) gives share(held.compiled)
+			unread gives share(doubted)
 		end 'rested'
 	end 'compiledAsked'
 
@@ -777,57 +817,54 @@ type ProjectFileEntry
 	function runsAtAText() returns bool
 		if unsettled then return true
 		return match settled 'settled'
-			some(held) gives held.refusedByHost()
-			none gives false
+			resolved(held) gives held.refusedByHost()
+			unresolved gives false
 		end 'settled'
 	end 'runsAtAText'
 
 	// mayBeRunning is whether a program of it may be alive.
 	function mayBeRunning() returns bool
 		return match run 'run'
-			some(held) gives match held 'stage'
-				running or
-				ending gives true
-				awaitingCheck gives false
-			end 'stage'
-			none gives false
+			running or
+			ending gives true
+			idle or
+			awaitingCheck gives false
 		end 'run'
 	end 'mayBeRunning'
 
 	// refusedAny is whether a target of its last settled resolution was refused (Settlement.refusedAny).
 	function refusedAny() returns bool
 		return match settled 'settled'
-			some(held) gives held.refusedAny()
-			none gives false
+			resolved(held) gives held.refusedAny()
+			unresolved gives false
 		end 'settled'
 	end 'refusedAny'
 
 	// runAgainOnceEnded asks a run that is ending to be followed by another once it has ended; any other stage runs as it is.
 	function runAgainOnceEnded(mutates self)
-		let next = match run 'run'
-			some(held) gives Option.some(held.again())
-			none gives HeldRun.none
-		end 'run'
-		run = next
+		match run 'stage'
+			ending(_, mutates again) then again = true
+			idle or
+			awaitingCheck or
+			running then return
+		end 'stage'
 	end 'runAgainOnceEnded'
 
 	// ending is whether the run in progress was asked to stop and its outcome is to be dropped.
 	function ending() returns bool
 		return match run 'run'
-			some(held) gives match held 'stage'
-				ending gives true
-				awaitingCheck or
-				running gives false
-			end 'stage'
-			none gives false
+			ending gives true
+			idle or
+			awaitingCheck or
+			running gives false
 		end 'run'
 	end 'ending'
 
 	// describes is whether the last settled resolution names root.
 	function describes(root String, mutates places project.Places) returns bool
 		return match settled 'settled'
-			some(held) gives places.holdsPlace(held.roots.roots, path: root)
-			none gives false
+			resolved(held) gives places.holdsPlace(held.roots.roots, path: root)
+			unresolved gives false
 		end 'settled'
 	end 'describes'
 end 'ProjectFileEntry'
@@ -861,40 +898,51 @@ export function uriOfPath(path String) returns String
 	return fileUriOf(try FilePath.from(project.holdingFile(path)) otherwise panic("uriOfPath: a path the session holds is no file path"))
 end 'uriOfPath'
 
-// ceilingOf is a spelling of the innermost workspace folder that holds path, where one does, which the climb meets by identity.
-function ceilingOf(path String, folders Folders, mutates places project.Places) returns Option with String
-	var found as Option with String
-	found = Option.none
-	var foundRest = 0 as Count
+union FolderReach
+	outside
+	inside(dir String, distance Count)
+
+	function asCloseAs(distance Count) returns bool
+		return match self 'reach'
+			outside gives false
+			inside(_, shortest) gives shortest <= distance
+		end 'reach'
+	end 'asCloseAs'
+end 'FolderReach'
+
+// A climb compares the shortest relative spelling but meets the folder by identity.
+function ceilingOf(path String, folders Folders, mutates places project.Places) returns String throws Miss
+	var found = FolderReach.outside
 	for folder in folders 'folders'
-		var rest = ""
-		match consumes folder.below(path, places: places) 'below'
-			some(held) then rest = held
-			none then continue 'folders'
-		end 'below'
-		if found.isSome() and rest.byteLength() >= foundRest then continue 'folders'
-		found = Option.some((try folder.spellings.get(0) otherwise panic("ceilingOf: a folder is held under no spelling")).clone())
-		foundRest = rest.byteLength()
+		for spelling in folder.spellings 'spellings'
+			let rest = try places.placeBelow(path, dir: spelling) otherwise continue 'spellings'
+			if found.asCloseAs(rest.byteLength()) then continue 'spellings'
+			let first = try folder.spellings.get(0) otherwise panic("ceilingOf: a folder is held under no spelling")
+			found = FolderReach.inside(first.clone(), distance: rest.byteLength())
+		end 'spellings'
 	end 'folders'
-	return found
+	return match consumes found 'found'
+		inside(dir, _) gives dir
+		outside throws Miss.notFound
+	end 'found'
 end 'ceilingOf'
 
 // spellingAbove is the directory of full's spelling that full lies below as rest, where full ends in rest.
-function spellingAbove(full String, rest String) returns Option with String
+function spellingAbove(full String, rest String) returns String throws Miss
 	let n = full.byteLength()
 	let m = rest.byteLength()
-	if m == 0 then return Option.some(full.clone())
-	if m >= n or not full.endsWith(rest) then return Option.none
+	if m == 0 then return full.clone()
+	if m >= n or not full.endsWith(rest) then throw Miss.notFound
 	let cut = n - m - 1
-	if not FilePath.isSeparator(full.byteAt(cut)) then return Option.none
+	if not FilePath.isSeparator(full.byteAt(cut)) then throw Miss.notFound
 	// A rest directly below a root follows the root's own separator, which the root keeps (project.pathBelow).
-	if cut < FilePath.rootLengthOf(full) then return Option.some(full.sliceBytes(0, endPos: cut + 1).clone())
-	return Option.some(full.sliceBytes(0, endPos: cut).clone())
+	if cut < FilePath.rootLengthOf(full) then return full.sliceBytes(0, endPos: cut + 1).clone()
+	return full.sliceBytes(0, endPos: cut).clone()
 end 'spellingAbove'
 
 // folderPathOf is the directory a workspace folder's uri names.
-function folderPathOf(uri String) returns Option with String
-	if uri.isEmpty() then return Option.none
-	let path = try FilePath.from(uri) otherwise return Option.none
-	return Option.some(project.absolutePath(path.path))
+function folderPathOf(uri String) returns String throws Miss
+	if uri.isEmpty() then throw Miss.notFound
+	let path = try FilePath.from(uri) otherwise throw Miss.notFound
+	return project.absolutePath(path.path)
 end 'folderPathOf'

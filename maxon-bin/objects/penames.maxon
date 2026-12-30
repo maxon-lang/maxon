@@ -23,18 +23,18 @@ let peExportOrdinalBytes = 2 as Count
 function peLibrary(file ByteArray, mutates budget NameBudget) returns LibraryRead throws target.FieldError
 	var image as PeImage
 	match consumes try peImageOf(file) 'headers'
-		some(read) then image = read
-		none then return LibraryRead.notALibrary("a DOS program, without the header of a Windows one")
+		windows(read) then image = read
+		dosProgram then return LibraryRead.notALibrary("a DOS program, without the header of a Windows one")
 	end 'headers'
 	if (image.header.characteristics and peCharacteristicDll) == 0 then return LibraryRead.notALibrary("a Windows executable")
 	let clr = try peDirectoryOf(file, image: image, index: peClrDirectory)
 	if clr.address != 0 then return LibraryRead.notALibrary("a .NET library, whose functions are no C functions")
 	var names = NameList.new()
-	var ownName = Option.none as Option with String
+	var ownName = OwnName.unnamed
 	let exports = try peDirectoryOf(file, image: image, index: peExportDirectory)
 	if exports.address != 0 'exported'
 		let header = try peExportHeader(file, image: image, exports: exports)
-		ownName = Option.some(try peString(file, image: image, address: try peExportField(file, header: header, at: peExportOwnNameAt), budget: budget))
+		ownName = OwnName.named(try peString(file, image: image, address: try peExportField(file, header: header, at: peExportOwnNameAt), budget: budget))
 		for found in try peExports(file, image: image, exports: exports, header: header, variables: false, budget: budget) 'names'
 			names.add(found.name)
 		end 'names'

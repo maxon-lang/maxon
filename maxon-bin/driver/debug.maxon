@@ -42,11 +42,10 @@ function countsWaits() returns bool
 	return waitCountValue() == waitCountOn
 end 'countsWaits'
 
-// waitCountRefusal is why a command refuses the value of waitCountVariable, none where it takes it.
-function waitCountRefusal(command String) returns Option with String
+function waitCountRefusal(command String) throws CommandRefusal
 	let value = waitCountValue()
-	if value == "" or value == waitCountOn then return Option.none
-	return Option.some("{command}: {waitCountVariable} is '{value}', and its one value is '{waitCountOn}': unset it, or set it to {waitCountOn}")
+	if value == "" or value == waitCountOn then return
+	throw CommandRefusal.refused("{command}: {waitCountVariable} is '{value}', and its one value is '{waitCountOn}': unset it, or set it to {waitCountOn}")
 end 'waitCountRefusal'
 
 // debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...`, `debug --complete=<partial
@@ -135,13 +134,11 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool, sc
 			commands = a.sliceBytes(commandline.commandsPrefix.byteLength(), endPos: a.byteLength()).clone()
 			hasCommands = true
 		end 'commands' else if hasPrefix(a, prefix: commandline.stopTimeoutPrefix) 'timeout'
-			match consumes debugger.stopTimeoutMs(a.sliceBytes(commandline.stopTimeoutPrefix.byteLength(), endPos: a.byteLength())) 'seconds'
-				some(ms) then budgetMs = ms
-				none then return refuseOption(a)
-			end 'seconds'
+			budgetMs = try debugger.stopTimeoutMs(a.sliceBytes(commandline.stopTimeoutPrefix.byteLength(), endPos: a.byteLength())) otherwise return refuseOption(a)
 		end 'timeout' else if isLaunchOption(a) 'launch'
-			let refusal = applyLaunchOption(program, option: a)
-			if refusal.isSome() then return refuseLaunchOption(a, reason: refusal.unwrap())
+			try applyLaunchOption(program, option: a) otherwise (refusal) 'refused'
+				return refuseLaunchOption(a, reason: refusal.message())
+			end 'refused'
 		end 'launch' else if a == commandline.traceSessionFlag 'trace'
 			traced = true
 		end 'trace' else if exe == "" 'exe'
@@ -155,26 +152,22 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool, sc
 		printError(commandline.usageBlock(commandline.debugCommandName))
 		return commandline.refusedExitCodeOf(commandline.debugCommandName)
 	end 'usage'
-	match consumes programPathRefusal(commandline.debugCommandName, path: exe, home: project.findHome()) 'refused'
-		some(reason) then return printedRefusal(reason, code: debugFailureExit)
-		none then break
+	try programPathRefusal(commandline.debugCommandName, path: exe, home: project.findHome()) otherwise (reason) 'refused'
+		return printedRefusal(reason.message(), code: debugFailureExit)
 	end 'refused'
-	let launched = absolutePath(exe)
-	if not launched.isSome() 'path'
+	program.executable = try absolutePath(exe) otherwise 'path'
 		printError("debug: '{exe}' is not a path\n")
 		return debugFailureExit
 	end 'path'
-	program.executable = launched.unwrap()
 	var front = debugger.FrontEnd.conversation(ordered)
 	if batch and commands == debugger.commandsFromInput 'fromInput'
-		front = debugger.FrontEnd.batch(Option.none, ordered: ordered)
+		front = debugger.FrontEnd.batch(debugger.BatchScript.standardInput, ordered: ordered)
 	end 'fromInput' else if batch 'listed'
-		let script = debugger.batchCommands(commands)
-		if not script.isSome() 'unreadable'
+		let script = try debugger.batchCommands(commands) otherwise 'unreadable'
 			printError("debug: the commands file '{commands}' cannot be read\n")
 			return debugFailureExit
 		end 'unreadable'
-		front = debugger.FrontEnd.batch(script, ordered: ordered)
+		front = debugger.FrontEnd.batch(debugger.BatchScript.listed(script), ordered: ordered)
 	end 'listed'
 	var host as debugger.HostKind
 	match consumes debugger.hostChoice(ast.Target.host()) 'host'
@@ -193,8 +186,9 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool, sc
 	if stopHold != debugger.StopHoldAsk.off and not debugger.holdsStops(host) 'holdless'
 		return refuseHost("debug: {stopHoldVariable} runs the program at a stop with the stopped thread held, which this host, {ast.Target.host().name()}, cannot: its stop holds the whole program; unset it")
 	end 'holdless'
-	let countRefused = waitCountRefusal(commandline.debugCommandName)
-	if countRefused.isSome() then return refuseHost(countRefused.unwrap())
+	try waitCountRefusal(commandline.debugCommandName) otherwise (countRefused) 'refused'
+		return refuseHost(countRefused.message())
+	end 'refused'
 	return match consumes loadSidecar(exe) 'loaded'
 		loaded(reader, _) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, aids: debugger.SessionAids.make(stopHold, countsWaits: countsWaits()), scratches: scratches, front: debugger.SessionFront.local(front))
 		refused(reason) gives refuseDebug(exe, reason: reason)
@@ -225,24 +219,28 @@ end 'isLaunchOption'
 
 // applyLaunchOption sets what a launch option says on the program, and gives why it cannot where it names a variable or a
 // directory the program cannot start with.
-function applyLaunchOption(mutates program debugger.ProgramLaunch, option String) returns Option with String
-	if hasPrefix(option, prefix: commandline.envPrefix) then return program.assign(afterPrefix(option, prefix: commandline.envPrefix))
+function applyLaunchOption(mutates program debugger.ProgramLaunch, option String) throws CommandRefusal
+	if hasPrefix(option, prefix: commandline.envPrefix) 'environment'
+		try program.assign(afterPrefix(option, prefix: commandline.envPrefix)) otherwise (refusal) 'refused'
+			throw CommandRefusal.refused(refusal.message())
+		end 'refused'
+		return
+	end 'environment'
 	if not hasPrefix(option, prefix: commandline.cwdPrefix) then panic("driver: {option} is no launch option")
 	let directory = afterPrefix(option, prefix: commandline.cwdPrefix).clone()
-	if not isDirectory(directory) then return Option.some("it is not a directory")
-	program.workingDirectory = Option.some(directory)
-	return Option.none
+	if not isDirectory(directory) then throw CommandRefusal.refused("it is not a directory")
+	program.workingDirectory = debugger.LaunchDirectory.at(directory)
 end 'applyLaunchOption'
 
 function isDirectory(path String) returns bool
 	return Directory.isDirectory(try FilePath.from(path) otherwise return false)
 end 'isDirectory'
 
-// absolutePath is the path taken against the debugger's own working directory, none for a spelling that is no path: the
+// absolutePath is the path taken against the debugger's own working directory, throwing for a spelling that is no path: the
 // program starts in its own, which a relative executable would otherwise be read against.
-function absolutePath(spelled String) returns Option with String
-	let path = try FilePath.from(spelled) otherwise return Option.none
-	return Option.some(path.resolve(table.workingDirectory()).path.clone())
+function absolutePath(spelled String) returns String throws Miss
+	let path = try FilePath.from(spelled) otherwise throw Miss.notFound
+	return path.resolve(table.workingDirectory()).path.clone()
 end 'absolutePath'
 
 function refuseDebug(exe String, reason String) returns ExitCode
@@ -274,9 +272,7 @@ end 'loadSidecar'
 // loadReadable is the sidecar of what a read-only form names: an executable, as loadSidecar takes it, or the sidecar itself,
 // which is held to the executable beside it when there is one, and read alone when there is none.
 function loadReadable(spelled String) returns mxdbg.MxdbgParse
-	let beside = mxdbg.executableOfSidecar(spelled)
-	if not beside.isSome() then return parsedOf(loadSidecar(spelled))
-	let exe = beside.unwrap()
+	let exe = try mxdbg.executableOfSidecar(spelled) otherwise return parsedOf(loadSidecar(spelled))
 	return match consumes parsedSidecar(spelled) 'parsed'
 		read(reader) gives parsedOf(vouchedSidecar(reader, exe: exe)) if executableExists(exe) else mxdbg.MxdbgParse.read(reader)
 		refused(reason) gives mxdbg.MxdbgParse.refused(reason)
@@ -309,27 +305,23 @@ function parsedSidecar(sidecarPath String) returns mxdbg.MxdbgParse
 end 'parsedSidecar'
 
 // sidecarWalkFault is what keeps the sidecar beside the executable at exe from being walked, as maxon's runner walks the one a
-// `<!-- DebugInfo -->` case builds, or nothing: it must load, as the reader holds it (damage.maxon), and name some type.
-function sidecarWalkFault(exe String) returns Option with String
-	return match consumes loadSidecar(exe) 'loaded'
-		loaded(reader, _) gives walkFault(reader)
-		refused(reason) gives Option.some("the sidecar cannot be read: {reason}")
+// `<!-- DebugInfo -->` case builds. It must load, as the reader holds it (damage.maxon), and name some type.
+function sidecarWalkFault(exe String) throws CommandRefusal
+	match consumes loadSidecar(exe) 'loaded'
+		loaded(reader, _) then try walkFault(reader)
+		refused(reason) throws CommandRefusal.refused("the sidecar cannot be read: {reason}")
 	end 'loaded'
 end 'sidecarWalkFault'
 
-function walkFault(reader mxdbg.MxdbgReader) returns Option with String
-	if reader.typeCount() == 0 then return Option.some("the sidecar describes no type")
-	return Option.none
+function walkFault(reader mxdbg.MxdbgReader) throws CommandRefusal
+	if reader.typeCount() == 0 then throw CommandRefusal.refused("the sidecar describes no type")
 end 'walkFault'
 
 function vouchedSidecar(consumes reader mxdbg.MxdbgReader, exe String) returns SidecarLoad
 	let exePath = try FilePath.from(exe) otherwise return SidecarLoad.refused("'{exe}' is not a path")
 	let image = (try File.readText(exePath) otherwise return SidecarLoad.refused("cannot read {exe}")).toByteArray()
 	var code as ByteArray
-	match consumes codeOfImage(image, reader: reader) 'placed'
-		some(bytes) then code = bytes
-		none then return SidecarLoad.refused("the debug info does not place the code in {exe}: it describes another build of it")
-	end 'placed'
+	code = try codeOfImage(image, reader: reader) otherwise return SidecarLoad.refused("the debug info does not place the code in {exe}: it describes another build of it")
 	let built = backend.codeBuildId(code)
 	if not reader.buildIdMatches(built) 'stale'
 		let apart = buildsApart("the executable", build: Hex.encode(built), sidecar: sidecarNameOf(exe), described: describedBuild(reader))
@@ -350,29 +342,22 @@ end 'describedBuild'
 
 // sidecarNameOf is the file name of the sidecar that an executable, or the sidecar itself, named by spelled is read by.
 function sidecarNameOf(spelled String) returns String
-	let path = spelled.clone() if mxdbg.executableOfSidecar(spelled).isSome() else mxdbg.sidecarPathOf(spelled)
+	let path = spelled.clone() if mxdbg.isSidecarPath(spelled) else mxdbg.sidecarPathOf(spelled)
 	return FilePath.init(path).filename().clone()
 end 'sidecarNameOf'
 
 // codeOfImage is the code of an executable, from where the sidecar places it (ImageTextRva) to where the image's headers end
 // it, so that its build ID is the executable's own whatever build the sidecar is of.
-function codeOfImage(image ByteArray, reader mxdbg.MxdbgReader) returns Option with ByteArray
-	var start = 0 as Count
-	match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
-		some(rva) then start = rva
-		none then return Option.none
-	end 'rva'
-	let places = debugger.imagePlacesOf(image)
-	if not places.isSome() then return Option.none
-	let bytes = try places.clone().unwrap().codeEnd - start otherwise return Option.none
-	let at = places.unwrap().fileOffsetOf(start, count: bytes)
-	if not at.isSome() then return Option.none
-	let first = at.unwrap()
+function codeOfImage(image ByteArray, reader mxdbg.MxdbgReader) returns ByteArray throws Miss
+	let start = try reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) otherwise throw Miss.notFound
+	let places = try debugger.imagePlacesOf(image) otherwise throw Miss.notFound
+	let bytes = try places.codeEnd - start otherwise throw Miss.notFound
+	let first = try places.fileOffsetOf(start, count: bytes) otherwise throw Miss.notFound
 	var code = ByteArray.create(0)
 	for i in first upto sumCounts(first, b: bytes) 'bytes'
-		code.push(try image.get(i) otherwise return Option.none)
+		code.push(try image.get(i) otherwise throw Miss.notFound)
 	end 'bytes'
-	return Option.some(code)
+	return code
 end 'codeOfImage'
 
 function sumCounts(a Count, b Count) returns Count
@@ -438,10 +423,9 @@ function namedQuote(reader mxdbg.MxdbgReader, sidecar String, text String) retur
 			other then continue 'lines'
 		end 'line'
 		if not lists then continue 'lines'
-		let calls = callsUnder(reader, line: bare)
-		if not calls.isSome() then continue 'lines'
+		let calls = try callsUnder(reader, line: bare) otherwise continue 'lines'
 		if not line.endsWith(newlineText) then out.push(newlineByte)
-		out.appendString(calls.clone().unwrap())
+		out.appendString(calls.clone())
 		listed = true
 	end 'lines'
 	if builds.count() == 0 then return NamedQuote.refused("the text has no `{toolchild.traceHeaderLead}<id>` line, which says what build its calls are of: quote that line too, or give the offsets as arguments")
@@ -456,13 +440,13 @@ function noteBuild(mutates builds StringArray, consumes id String)
 	if not builds.contains(id) then builds.push(id)
 end 'noteBuild'
 
-// callsUnder is the lines that name the calls a line lists, or none where it names no call, as a thread that has not started
+// callsUnder is the lines that name the calls a line lists, throwing where it names no call, as a thread that has not started
 // lists none. An address outside the program, the calls left out and a caller that may be missing have no name.
-function callsUnder(reader mxdbg.MxdbgReader, line String) returns Option with String
+function callsUnder(reader mxdbg.MxdbgReader, line String) returns String throws Miss
 	var listed as TraceItems
 	match consumes traceListOf(line) 'list'
 		calls(items) then listed = items
-		wrong then return Option.none
+		wrong then throw Miss.notFound
 	end 'list'
 	var out = ByteArray.create(0)
 	for item in listed 'items'
@@ -473,8 +457,8 @@ function callsUnder(reader mxdbg.MxdbgReader, line String) returns Option with S
 			leftOut then continue 'items'
 		end 'item'
 	end 'items'
-	if out.count() == 0 then return Option.none
-	return Option.some(String.from(out))
+	if out.count() == 0 then throw Miss.notFound
+	return String.from(out)
 end 'callsUnder'
 
 function refusedQuote(reason String) returns ExitCode
@@ -499,24 +483,24 @@ end 'FaultBase'
 // faultBaseOf is the diag_base among the arguments of a --symbolize call from from on, which a call that maps a rip gives
 // once, and one that maps none never gives.
 function faultBaseOf(args StringArray, from Count) returns FaultBase
-	var base as Option with Count
-	base = Option.none
+	var base = FaultBase.unneeded
 	var hasRip = false
 	for i in from upto args.count() 'bases'
 		let spelled = args.get(i)
 		if hasPrefix(spelled, prefix: backend.faultRipKey) then hasRip = true
 		if hasPrefix(spelled, prefix: backend.faultBaseKey) 'base'
-			if base.isSome() then return FaultBase.refused("two {backend.faultBaseKey}0x<address> arguments, where one serves every {backend.faultRipKey}0x<address> of the call")
-			match consumes debugger.parseNumber(afterPrefix(spelled, prefix: backend.faultBaseKey)) 'number'
-				some(b) then base = Option.some(b)
-				none then return FaultBase.refused("'{spelled}' is not an address")
-			end 'number'
+			match base 'held'
+				given(_) then return FaultBase.refused("two {backend.faultBaseKey}0x<address> arguments, where one serves every {backend.faultRipKey}0x<address> of the call")
+				unneeded then break
+				refused(_) then panic("symbolize: kept a refused base")
+			end 'held'
+			base = FaultBase.given(try debugger.parseNumber(afterPrefix(spelled, prefix: backend.faultBaseKey)) otherwise return FaultBase.refused("'{spelled}' is not an address"))
 		end 'base'
 	end 'bases'
-	if hasRip and not base.isSome() then return FaultBase.refused("a {backend.faultRipKey}0x<address> with no {backend.faultBaseKey}0x<address>, the base the fault line gives after it")
 	return match consumes base 'given'
-		some(b) gives FaultBase.given(b) if hasRip else FaultBase.refused("a {backend.faultBaseKey}0x<address> with no {backend.faultRipKey}0x<address> to map against it")
-		none gives FaultBase.unneeded
+		given(b) gives FaultBase.given(b) if hasRip else FaultBase.refused("a {backend.faultBaseKey}0x<address> with no {backend.faultRipKey}0x<address> to map against it")
+		unneeded gives FaultBase.refused("a {backend.faultRipKey}0x<address> with no {backend.faultBaseKey}0x<address>, the base the fault line gives after it") if hasRip else FaultBase.unneeded
+		refused(_) panic("symbolize: kept a refused base")
 	end 'given'
 end 'faultBaseOf'
 
@@ -529,58 +513,40 @@ end 'SpelledOffset'
 // ripOffset is the code offset of a fault line's address, spelled rip=0x..., against base, the runtime address of the code's
 // start where the fault was.
 function ripOffset(spelled String, base Count) returns SpelledOffset
-	return match consumes debugger.parseNumber(afterPrefix(spelled, prefix: backend.faultRipKey)) 'address'
-		some(address) gives SpelledOffset.offset(address - base) if address >= base else SpelledOffset.refused("'{spelled}' is below its {backend.faultBaseKey}0x{base:x}, so it is not in this program's code")
-		none gives SpelledOffset.refused("'{spelled}' is not an address")
-	end 'address'
+	let address = try debugger.parseNumber(afterPrefix(spelled, prefix: backend.faultRipKey)) otherwise return SpelledOffset.refused("'{spelled}' is not an address")
+	return SpelledOffset.offset(address - base) if address >= base else SpelledOffset.refused("'{spelled}' is below its {backend.faultBaseKey}0x{base:x}, so it is not in this program's code")
 end 'ripOffset'
 
 // parseCodeOffset is the code offset spelled: a number, or an offset from the image's start.
 function parseCodeOffset(reader mxdbg.MxdbgReader, spelled String) returns SpelledOffset
-	let parsed = parseImageOffset(reader, spelled: afterPrefix(spelled, prefix: imagePrefix)) if hasPrefix(spelled, prefix: imagePrefix) else debugger.parseNumber(spelled)
-	return match consumes parsed 'offset'
-		some(o) gives SpelledOffset.offset(o)
-		none gives SpelledOffset.refused("'{spelled}'")
-	end 'offset'
+	if hasPrefix(spelled, prefix: imagePrefix) 'image'
+		return try SpelledOffset.offset(parseImageOffset(reader, spelled: afterPrefix(spelled, prefix: imagePrefix))) otherwise SpelledOffset.refused("'{spelled}'")
+	end 'image'
+	return SpelledOffset.offset(try debugger.parseNumber(spelled) otherwise return SpelledOffset.refused("'{spelled}'"))
 end 'parseCodeOffset'
 
 // parseImageOffset is the code offset of an offset from the start of the image: the offset less the place of the code in the
 // image, which a profiler's offset from the load address is (on macOS the code starts after the Mach-O header, 0x400 in).
-function parseImageOffset(reader mxdbg.MxdbgReader, spelled String) returns Option with Count
-	var offset = 0 as Count
-	var textRva = 0 as Count
-	match consumes debugger.parseNumber(spelled) 'offset'
-		some(o) then offset = o
-		none then return Option.none
-	end 'offset'
-	match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
-		some(rva) then textRva = rva
-		none then return Option.none
-	end 'rva'
-	let code = try offset - textRva otherwise return Option.none
-	return Option.some(code)
+function parseImageOffset(reader mxdbg.MxdbgReader, spelled String) returns Count throws Miss
+	let offset = try debugger.parseNumber(spelled) otherwise throw Miss.notFound
+	let textRva = try reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) otherwise throw Miss.notFound
+	return try offset - textRva otherwise throw Miss.notFound
 end 'parseImageOffset'
 
 // symbolized is maxon's line for a code offset, `0x0151  app.maxon:25:15  (in main)`, and a line for each inlined call the
 // code is in, innermost first, `  inlined leaf called at app.maxon:40:3`. mark stands after the offset.
 function symbolized(reader mxdbg.MxdbgReader, offset Count, mark String = "") returns String
-	let fn = reader.functionAt(offset)
-	if not fn.isSome() then return "{hexOffset(offset)}{mark}  <no line>\n"
-	let f = fn.unwrap()
+	let f = try reader.functionAt(offset) otherwise return "{hexOffset(offset)}{mark}  <no line>\n"
 	var line = "<no line>"
-	match reader.rowAt(f, offset: offset) 'row'
-		some(r) then line = reader.place(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId), line: reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine), column: reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCol))
-		none then break
+	if let r = try reader.rowAt(f, offset: offset) 'row'
+		line = reader.place(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId), line: reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine), column: reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCol))
 	end 'row'
 	var out = ByteArray.create(0)
 	out.appendString("{hexOffset(offset)}{mark}  {line}  (in {reader.displayNameOf(f)})\n")
-	var site = reader.siteAt(offset)
-	while site.isSome() 'sites'
-		let s = site.unwrap()
+	var s = try reader.siteAt(offset) otherwise return String.from(out)
+	while true 'sites'
 		out.appendString("  inlined {reader.nameOf(reader.sites, i: s)} called at {sitePlace(reader, i: s)}\n")
-		let parent = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteParent)
-		site = Option.none
-		if parent != mxdbg.MxdbgNoInlineSite then site = Option.some(parent as Count)
+		s = try reader.parentSite(s) otherwise break 'sites'
 	end 'sites'
 	return String.from(out)
 end 'symbolized'
@@ -690,10 +656,7 @@ function heldDump(reader mxdbg.MxdbgReader) returns String
 		let start = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldCodeStart) as Count
 		let base = placeText(reader.heldBaseKind(i), value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldBaseValue), arch: arch)
 		let element = heldElementText(reader, i: i, arch: arch)
-		let owner = match consumes reader.functionAt(start) 'owner'
-			some(f) gives reader.nameOf(reader.funcs, i: f)
-			none gives "<no function>"
-		end 'owner'
+		let owner = try reader.nameOf(reader.funcs, i: reader.functionAt(start)) otherwise "<no function>"
 		out.appendString("    [{hexOffset(start)}, {hexOffset(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldCodeEnd) as Count)})  {base} +{hexOffset(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count)} = {element}  in {owner}\n")
 	end 'each'
 	return String.from(out)
@@ -704,10 +667,8 @@ function heldElementText(reader mxdbg.MxdbgReader, i Count, arch ast.TargetArch)
 	let value = reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue)
 	if kind == mxdbg.MxdbgLocKind.lent then return "{mxdbg.mxdbgLocKindName(kind)} word {value}"
 	if kind != mxdbg.MxdbgLocKind.constant then return placeText(kind, value: value, arch: arch)
-	return match consumes reader.heldConstant(i) 'value'
-		some(word) gives "{mxdbg.mxdbgLocKindName(kind)} {debugger.signedText(word)}"
-		none gives "{mxdbg.mxdbgLocKindName(kind)} <past the constant words>"
-	end 'value'
+	let word = try reader.heldConstant(i) otherwise return "{mxdbg.mxdbgLocKindName(kind)} <past the constant words>"
+	return "{mxdbg.mxdbgLocKindName(kind)} {debugger.signedText(word)}"
 end 'heldElementText'
 
 // shownAs is maxon's mark of a function whose display name is not its link name, `  as <display name>`.
@@ -816,9 +777,8 @@ function localLine(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) retur
 	if (flags and mxdbg.MxdbgLocalFlagSecondWord) != 0 then marks = "{marks} (second word)"
 	if (flags and mxdbg.MxdbgLocalFlagByRef) != 0 then marks = "{marks} (by reference)"
 	if (flags and mxdbg.MxdbgLocalFlagByAddress) != 0 then marks = "{marks} (by address)"
-	match consumes mxdbg.mxdbgGivenWordOf(flags) 'given'
-		some(word) then marks = "{marks} (word {word})"
-		none then break
+	if let word = try mxdbg.mxdbgGivenWordOf(flags) 'given'
+		marks = "{marks} (word {word})"
 	end 'given'
 	let piece = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset)
 	if piece != mxdbg.MxdbgWholeLocal then marks = "{marks} +{hexOffset(piece as Count)}"
@@ -879,10 +839,8 @@ function signedOffset(value mxdbg.MxdbgRecordFigure) returns String
 end 'signedOffset'
 
 function constantText(reader mxdbg.MxdbgReader, k Count) returns String
-	return match consumes reader.constantValue(k) 'value'
-		some(word) gives debugger.signedText(word)
-		none gives "<past the constant words>"
-	end 'value'
+	let word = try reader.constantValue(k) otherwise return "<past the constant words>"
+	return debugger.signedText(word)
 end 'constantText'
 
 // wordsText is the constant words of the window as `words [first, stop) = w...`, those past the table left out.
@@ -936,10 +894,10 @@ function verifySpans(p ast.Project, lowered opt.LoweredLists)
 	for m in 0 upto lowered.count() 'modules'
 		for fn in lowered.get(m) 'functions'
 			let own = functionSource(p, ms: ms, fid: fn.decl)
-			match consumes straySpan(p, ms: ms, f: fn, own: own) 'found'
-				some(problem) then panic("{problem}")
-				none then continue 'functions'
+			try straySpan(p, ms: ms, f: fn, own: own) otherwise (problem) 'found'
+				panic("{problem.message()}")
 			end 'found'
+			continue 'functions'
 		end 'functions'
 	end 'modules'
 end 'verifySpans'
@@ -991,7 +949,7 @@ function functionSource(p ast.Project, ms ast.ModuleState, fid ast.FuncID) retur
 	end 'value'
 	if owner.tree.kindOf(node) != ast.NodeKind.funcDecl then return expressionSource(owner.tree, module: module, root: node)
 	// A foreign function ends on the line it starts.
-	if entry.foreignMember().isSome() then return SourceRange.make(module, start: owner.tree.startOf(node), finish: owner.tree.startOf(node))
+	if entry.isForeign() then return SourceRange.make(module, start: owner.tree.startOf(node), finish: owner.tree.startOf(node))
 	if not entry.hasEnd() then panic("driver: the declaration of {entry.name} has no 'end'")
 	return SourceRange.make(module, start: owner.tree.startOf(node), finish: entry.endOffset(owner.tree))
 end 'functionSource'
@@ -1010,7 +968,7 @@ end 'expressionSource'
 
 // straySpan says which span of f, or of its bodies, is the first outside the source it is in: own for the function f's body
 // is, and for an inline site the callee's. A body no node stands for is held to own.
-function straySpan(p ast.Project, ms ast.ModuleState, f ir.IrFunction, own SourceRange) returns Option with String
+function straySpan(p ast.Project, ms ast.ModuleState, f ir.IrFunction, own SourceRange) throws CommandRefusal
 	if f.keepsSpans 'kept'
 		let sites = ir.sitesOf(f)
 		var sources = SourceRangeList.create(0)
@@ -1019,22 +977,18 @@ function straySpan(p ast.Project, ms ast.ModuleState, f ir.IrFunction, own Sourc
 			sources.push(functionSource(p, ms: ms, fid: sites.get(s).callee))
 			calls.push(sites.get(s).call)
 		end 'sites'
-		let instruction = strayAmong(p, ms: ms, f: f, own: own, sources: sources, spans: f.spans, what: "instruction")
-		if instruction.isSome() then return instruction
-		let call = strayAmong(p, ms: ms, f: f, own: own, sources: sources, spans: calls, what: "the call of inline site")
-		if call.isSome() then return call
+		try strayAmong(p, ms: ms, f: f, own: own, sources: sources, spans: f.spans, what: "instruction")
+		try strayAmong(p, ms: ms, f: f, own: own, sources: sources, spans: calls, what: "the call of inline site")
 	end 'kept'
 	for b in 0 upto f.bodies.count() 'bodies'
 		var body = functionSource(p, ms: ms, fid: f.bodies.get(b).decl)
 		if not body.held then body = own.clone()
-		let found = straySpan(p, ms: ms, f: f.bodies.get(b), own: body)
-		if found.isSome() then return found
+		try straySpan(p, ms: ms, f: f.bodies.get(b), own: body)
 	end 'bodies'
-	return Option.none
 end 'straySpan'
 
 // strayAmong is straySpan among spans of f: one of f's own body is held to own and one of the site s to sources[s].
-function strayAmong(p ast.Project, ms ast.ModuleState, f ir.IrFunction, own SourceRange, sources SourceRangeList, spans ir.SpanList, what String) returns Option with String
+function strayAmong(p ast.Project, ms ast.ModuleState, f ir.IrFunction, own SourceRange, sources SourceRangeList, spans ir.SpanList, what String) throws CommandRefusal
 	for i in 0 upto spans.count() 'spans'
 		let span = spans.get(i)
 		if span == ir.noSpan then continue 'spans'
@@ -1046,7 +1000,6 @@ function strayAmong(p ast.Project, ms ast.ModuleState, f ir.IrFunction, own Sour
 		if not outside then continue 'spans'
 		let at = ast.locateModuleOffset(p.moduleAt(ast.modIndex(module)), offset: offset)
 		let name = ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
-		return Option.some("driver: the span of {what} {i} of {name} (site {field}) is at {at.file}:{at.line}:{at.col}, outside the source of the function it is in")
+		throw CommandRefusal.refused("driver: the span of {what} {i} of {name} (site {field}) is at {at.file}:{at.line}:{at.col}, outside the source of the function it is in")
 	end 'spans'
-	return Option.none
 end 'strayAmong'

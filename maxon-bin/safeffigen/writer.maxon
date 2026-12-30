@@ -43,7 +43,7 @@ type Writer
 	static function of(consumes listing cheader.HeaderWithMacros, request GenerationRequest, consumes found FoundLibrary, consumes others TargetLibraries, consumes present DirectoryDeclarations, isAdding bool, bare ast.Project) returns Writer
 		var read = listing
 		let macros = exchange(read.macros, value: cheader.COwnMacros.create(0))
-		let shapes = Shapes.of(read.declarations, macros: macros, request: request, present: present, constantNumbers: ast.writtenNumberBounds(bare))
+		let shapes = Shapes.of(read.declarations, macros: macros, request: request, present: present, constantNumbers: try ast.PointerNumbers.bounded(ast.writtenNumberBounds(bare)) otherwise ast.PointerNumbers.nullOnly)
 		return Writer{shapes: shapes, request: request.clone(), found: found, others: others, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), setAside: ItemKeys.new(), partialEnums: EnumMarks.new(), unasked: Items.create(0), libraryName: "", file: ForeignFile.empty(), present: present, gained: Reach.new(), isAdding: isAdding}
 	end 'of'
 
@@ -126,7 +126,7 @@ type Writer
 	// findMembers takes of an enum the members that are asked for, a macro of a given header that repeats one asking for it.
 	function findMembers(mutates self, id cheader.CEnumId, repeated MacrosByName, mutates values EnumeratorValues)
 		let held = shapes.d.types.enumAt(id)
-		if not held.isDefined or held.undecided.isSome() then return
+		if not held.isDefined or held.undecided.isUndecided() then return
 		for (at, enumerator) in held.enumerators.enumerated() 'enumerators'
 			values.insert(enumerator.name.clone(), value: enumerator.value.toString())
 			let item = enumeratorItem(id, at: at as Count, enumerator: enumerator)
@@ -152,25 +152,42 @@ type Writer
 		return takers
 	end 'takersOf'
 
-	// lackingLibrary is the file of the library that lacks a function, or its slices that do, or none. It is this run's library that is asked, but for a
-	// function that only other targets ask for, of which theirs are.
-	function lackingLibrary(id Count) returns Option with String
+	// requireFunction throws where a function is left out whatever its types are.
+	function requireFunction(id Count) throws LeftOut
 		let f = table.itemAt(shapes.d.functions, at: id).clone()
-		var lacking = found.lackedBy(f.symbol, file: request.libraryFile)
-		if request.wants(f.name) or present.declaresFunction(f.symbol) then return lacking
-		for other in others 'others'
-			if not other.wants(f.name) then continue 'others'
-			lacking = other.found.lackedBy(f.symbol, file: other.libraryFile)
-			if not lacking.isSome() then return lacking
-		end 'others'
-		return lacking
-	end 'lackingLibrary'
+		if f.isInline then throw LeftOut.because("is an inline function")
+		try self.requireExported(f)
+		if ast.isReservedName(f.symbol) then throw LeftOut.because("starts with `__`, which Maxon reserves, {calledThroughC}")
+		if not syntax.takesName(syntax.NamedPlace.foreignFunction, name: f.symbol) then throw LeftOut.because("has a name that Maxon cannot write, {calledThroughC}")
+		if ast.isTakenName(ast.TypeKind.record, foreign: ast.ForeignKind.library, name: f.symbol) then throw LeftOut.because("has the name of a member that every foreign type has, {calledThroughC}")
+		try shapes.requireSignature(shapes.d.types.signatureAt(f.signature))
+		if let why = try f.undecided.why() 'undecided'
+			throw LeftOut.because(shapes.undecidedText(why))
+		end 'undecided'
+	end 'requireFunction'
+
+	// requireExported throws where the library lacks a function. It is this run's library that is asked, but for a function that
+	// only other targets ask for, of which theirs are.
+	function requireExported(f cheader.CFunction) throws LeftOut
+		var lacking = found.lackingText(f.symbol, file: request.libraryFile)
+		var isAskedByTheirs = false
+		if not (request.wants(f.name) or present.declaresFunction(f.symbol)) 'theirs'
+			for other in others 'others'
+				if not other.wants(f.name) then continue 'others'
+				if other.found.exported.has(f.symbol) then return
+				lacking = other.found.lackingText(f.symbol, file: other.libraryFile)
+				isAskedByTheirs = true
+			end 'others'
+		end 'theirs'
+		if not isAskedByTheirs and found.exported.has(f.symbol) then return
+		throw LeftOut.because("is not in {cheader.shownName(lacking)}")
+	end 'requireExported'
 
 	// isWritable is whether the function at id is one that would be written, were it not declared already.
 	function isWritable(id Count) returns bool
 		var needs = Reach.new()
 		try 'shape'
-			try shapes.requireFunction(id, lackedBy: self.lackingLibrary(id))
+			try self.requireFunction(id)
 			_ = try shapes.functionShape(id, reach: needs)
 		end 'shape' otherwise 'unwritable'
 			return false
@@ -180,7 +197,7 @@ type Writer
 
 	function findFunction(mutates self, id Count)
 		try 'shape'
-			try shapes.requireFunction(id, lackedBy: self.lackingLibrary(id))
+			try self.requireFunction(id)
 			_ = try shapes.functionShape(id, reach: reach)
 			reach.keep()
 			functionIds.push(id)
@@ -263,15 +280,25 @@ type Writer
 			if not shapes.d.isByGiven(held.place) then continue 'records'
 			let isNamed = not held.tag.isEmpty() or not held.alias.isEmpty()
 			if not isNamed or reach.has(ItemKey.of(ItemKind.record, number: id as Count)) or reach.has(ItemKey.of(ItemKind.foreignPointer, number: id as Count)) then continue 'records'
-			let why = shapes.whyNot(id, reach: reach) if held.isDefined else Option.none as Option with String
+			var text = unreachedText.clone()
+			if held.isDefined 'judged'
+				match shapes.verdictOf(id, reach: reach) 'verdict'
+					refused(why) then text = why.clone()
+					fits then break
+				end 'verdict'
+			end 'judged'
 			places.push(held.place)
-			notes.push(ForeignNote.of(shapes.d.types.recordText(id), text: textOr(why, fallback: unreachedText)))
+			notes.push(ForeignNote.of(shapes.d.types.recordText(id), text: text))
 		end 'records'
 		for id in shapes.d.ownEnums() 'enums'
 			let held = shapes.d.types.enumAt(id)
-			if not shapes.d.isByGiven(held.place) or held.isDefined and not held.undecided.isSome() then continue 'enums'
+			if not shapes.d.isByGiven(held.place) or held.isDefined and not held.undecided.isUndecided() then continue 'enums'
 			places.push(held.place)
-			notes.push(ForeignNote.of(self.enumSubject(id), text: shapes.d.types.undecidedAt(held.undecided.clone().unwrap()).why.clone() if held.undecided.isSome() else unreachedText.clone()))
+			var text = unreachedText.clone()
+			if let why = try held.undecided.why() 'undecided'
+				text = shapes.d.types.undecidedAt(why).why.clone()
+			end 'undecided'
+			notes.push(ForeignNote.of(self.enumSubject(id), text: text))
 		end 'enums'
 		for id in shapes.d.ownTypedefs() 'typedefs'
 			let held = shapes.d.types.typedefAt(id)
@@ -448,19 +475,20 @@ type Writer
 	function underTakers(text String, takers StringArray) returns String
 		var texts = TargetTexts.create(0)
 		for cTarget in shapes.targets 'targets'
-			var own = Option.none as Option with String
-			if takers.contains(cTarget.rawValue) then own = Option.some(text.clone())
-			texts.push(TargetText.make(cTarget, text: own))
+			var own = TargetLines.absent
+			if takers.contains(cTarget.rawValue) then own = TargetLines.written(text.clone())
+			texts.push(TargetText.make(cTarget, lines: own))
 		end 'targets'
 		return underConditions(texts, indent: "\t")
 	end 'underTakers'
 
 	function libraryBlock(mutates self) returns String
 		var assumed = StringArray.create(0)
-		if found.assumption.isSome() then assumed.push(found.assumption.clone().unwrap())
+		if let own = try found.assumption.text() 'own'
+			assumed.push(own)
+		end 'own'
 		for other in others 'others'
-			if not other.found.assumption.isSome() then continue 'others'
-			let theirs = other.found.assumption.clone().unwrap()
+			let theirs = try other.found.assumption.text() otherwise continue 'others'
 			if not assumed.contains(theirs) then assumed.push(theirs)
 		end 'others'
 		for assumption in assumed 'assumed'
@@ -468,10 +496,11 @@ type Writer
 		end 'assumed'
 		var texts = TargetTexts.create(0)
 		for cTarget in shapes.targets 'targets'
-			var line = Option.none as Option with String
-			let value = self.libraryText(cTarget)
-			if value.isSome() then line = Option.some("let {libraryName} = {value.clone().unwrap()}\n")
-			texts.push(TargetText.make(cTarget, text: line))
+			var line = TargetLines.absent
+			if let value = try self.libraryText(cTarget) 'value'
+				line = TargetLines.written("let {libraryName} = {value.clone()}\n")
+			end 'value'
+			texts.push(TargetText.make(cTarget, lines: line))
 		end 'targets'
 		return underConditions(texts, indent: "")
 	end 'libraryBlock'
@@ -549,18 +578,18 @@ type Writer
 		return "{lines.joined(separator: "\n")}\n"
 	end 'headText'
 
-	// libraryText is the constant that `has library` takes on a target of the file, or none for a target whose library is not read.
-	function libraryText(cTarget cheader.CTarget) returns Option with String
+	// libraryText is the constant that `has library` takes on a target of the file. A target whose library is not read is a miss.
+	function libraryText(cTarget cheader.CTarget) returns String throws Miss
 		var symbols = StringArray.create(0)
 		for id in functionIds.clone() 'functions'
 			let f = table.itemAt(shapes.d.functions, at: id).clone()
 			if present.declaresFunction(f.symbol) or self.takersOf(f.name).contains(cTarget.rawValue) then symbols.push(f.symbol.clone())
 		end 'functions'
-		if cTarget == shapes.d.cTarget then return Option.some(libraryValueText(found, symbols: symbols))
+		if cTarget == shapes.d.cTarget then return libraryValueText(found, symbols: symbols)
 		for other in others 'others'
-			if other.cTarget == cTarget then return Option.some(libraryValueText(other.found, symbols: symbols))
+			if other.cTarget == cTarget then return libraryValueText(other.found, symbols: symbols)
 		end 'others'
-		return Option.none
+		throw Miss.notFound
 	end 'libraryText'
 
 	function foreignTypeText(mutates self) returns String
@@ -590,7 +619,7 @@ end 'libraryConstant'
 // addEnum makes items of an enum, by its name where it has one, and of its enumerators.
 function addEnum(shapes Shapes, id cheader.CEnumId, mutates reach Reach, mutates values EnumeratorValues)
 	let held = shapes.d.types.enumAt(id)
-	if not held.isDefined or held.undecided.isSome() then return
+	if not held.isDefined or held.undecided.isUndecided() then return
 	let name = shapes.enumName(id)
 	if not name.isEmpty() then reach.add(Item.make(ItemKey.of(ItemKind.enumeration, number: id as Count), name: name, made: MadeName.inFunction(name, part: ""), place: held.place))
 	for (at, enumerator) in held.enumerators.enumerated() 'enumerators'
@@ -686,8 +715,10 @@ end 'ItemKind'
 function noteParts(written ForeignFunction, tabs Count, mutates notes ForeignFile) returns StringArray
 	var lines = StringArray.create(0)
 	for part in partsOf(written) 'parts'
-		if part.assumption.isSome() then notes.assumptions.push(ForeignNote.ofPart(written.name, part: part.name, text: part.assumption.clone().unwrap()))
-		if not part.mark.isSome() then continue 'parts'
+		if let assumed = try part.assumption.text() 'assumed'
+			notes.assumptions.push(ForeignNote.ofPart(written.name, part: part.name, text: assumed))
+		end 'assumed'
+		if not part.mark.isMarked() then continue 'parts'
 		let choices = part.choiceTexts()
 		lines.append(choiceLines(part.name, choices: choices, tabs: tabs))
 		notes.marks.push(ForeignNote.ofPart(written.name, part: part.name, text: choices.joined(separator: " | ")))
@@ -698,7 +729,10 @@ end 'noteParts'
 // partsOf are the parameters of a function and its result.
 function partsOf(written ForeignFunction) returns ForeignParts
 	var parts = written.parameters.clone()
-	if written.result.isSome() then parts.push(written.result.clone().unwrap())
+	match written.result 'result'
+		returned(part) then parts.push(part.clone())
+		unreturned then break
+	end 'result'
 	return parts
 end 'partsOf'
 
@@ -731,8 +765,9 @@ function meanings(functions ForeignFunctions) returns StringArray
 		for part in partsOf(written) 'parts'
 			for choice in part.choices 'choices'
 				used.insert(choice.form.rawValue.clone(), value: true)
-				let own = choice.own.form()
-				if own.isSome() then used.insert(own.unwrap().rawValue.clone(), value: true)
+				if let own = try choice.own.form() 'own'
+					used.insert(own.rawValue.clone(), value: true)
+				end 'own'
 			end 'choices'
 		end 'parts'
 	end 'functions'
@@ -756,8 +791,8 @@ end 'signatureText'
 
 function resultText(written ForeignFunction) returns String
 	return match written.result 'result'
-		some(result) gives " returns {result.typeText}"
-		none gives ""
+		returned(part) gives " returns {part.typeText}"
+		unreturned gives ""
 	end 'result'
 end 'resultText'
 
@@ -785,7 +820,10 @@ end 'isConstantValue'
 // isCastToOneOf is whether a macro of the value is a pointer that its cast writes by one of the typedefs.
 function isCastToOneOf(value cheader.CMacroValue, typedefs TypedefMarks) returns bool
 	return match value 'value'
-		pointer(_, typedef, _) gives typedef.isSome() and typedefs.has(typedef.clone().unwrap() as Count)
+		pointer(_, typedef, _) gives match typedef 'typedef'
+			typedef(id) gives typedefs.has(id as Count)
+			unaliased gives false
+		end 'typedef'
 		integer or
 		floating or
 		text or

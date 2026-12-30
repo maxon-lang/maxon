@@ -25,13 +25,21 @@ let gitDeadlineMs = 60000
 let pipeByte = 124 as Byte
 
 // repoText is the text of the file at path from root, its lines ending in LF.
-function repoText(root FilePath, path String, mutates problems Problems) returns Option with String
+function repoText(root FilePath, path String, mutates problems Problems) returns String throws Miss
 	let text = try File.readText(root.join(path)) otherwise 'unread'
 		problems.push("{path}: cannot be read")
-		return Option.none
+		throw Miss.notFound
 	end 'unread'
-	return Option.some(text.replace("\r\n", with: "\n"))
+	return text.replace("\r\n", with: "\n")
 end 'repoText'
+
+function repoPair(root FilePath, first String, second String, mutates problems Problems) returns (String, String) throws Miss
+	let left = try repoText(root, path: first, problems: problems) otherwise 'unread'
+		try repoText(root, path: second, problems: problems) otherwise ignore
+		throw Miss.notFound
+	end 'unread'
+	return (left, try repoText(root, path: second, problems: problems))
+end 'repoPair'
 
 // RepoPaths is the files of a repository and the directories that hold them, as paths from its root with slashes.
 type RepoPaths
@@ -49,12 +57,12 @@ type RepoPaths
 			if files.contains(path) then continue 'files'
 			files.insert(path.clone())
 			sorted.push(path.clone())
-			var parent = parentPath(path)
-			while parent.isSome() 'parents'
-				let directory = parent.unwrap()
+			var parent = path.clone()
+			while true 'parents'
+				let directory = try parentPath(parent) otherwise break 'parents'
 				if directories.contains(directory) then break 'parents'
 				directories.insert(directory.clone())
-				parent = parentPath(directory)
+				parent = directory
 			end 'parents'
 		end 'files'
 		return Self{files: files, directories: directories, sortedFiles: sorted}
@@ -74,34 +82,34 @@ type RepoPaths
 	end 'checkedDocuments'
 end 'RepoPaths'
 
-// parentPath is the directory of a path from the root, or nothing for a name in the root itself.
-function parentPath(path String) returns Option with String
-	let slash = try path.findLast("/") otherwise return Option.none
-	return Option.some(path.sliceBytes(0, endPos: slash.bytePos()).clone())
+// parentPath is the directory of a path from the root. A name in the root itself has none.
+function parentPath(path String) returns String throws Miss
+	let slash = try path.findLast("/") otherwise throw Miss.notFound
+	return path.sliceBytes(0, endPos: slash.bytePos()).clone()
 end 'parentPath'
 
 // trackedRepoPaths are the files git lists where root holds a `.git`, a directory or the file of a worktree: whatever the
 // case of the file system and without the build output. An extracted archive holds none and is walked.
-function trackedRepoPaths(root FilePath, mutates problems Problems) returns Option with RepoPaths
+function trackedRepoPaths(root FilePath, mutates problems Problems) returns RepoPaths throws Miss
 	if not File.exists(root.join(".git")) 'archive'
 		var walked = StringArray.create(0)
 		walkFiles(root, directory: "", files: walked, problems: problems)
-		return Option.some(RepoPaths.of(walked))
+		return RepoPaths.of(walked)
 	end 'archive'
 	let arguments = ["ls-files", "-z"]
 	let run = try Subprocess.runInDirectory(Executable.name("git"), arguments: arguments, directory: root, deadline: gitDeadlineMs) otherwise 'unrun'
 		problems.push("git ls-files: git cannot be run in {root.path}")
-		return Option.none
+		throw Miss.notFound
 	end 'unrun'
 	if not run.succeeded() 'failed'
 		problems.push("git ls-files: failed in {root.path}: {run.stderr.trim()}")
-		return Option.none
+		throw Miss.notFound
 	end 'failed'
 	var listed = StringArray.create(0)
 	for path in run.stdout.split("\0") 'records'
 		if not path.isEmpty() then listed.push(path.replace("\\", with: "/"))
 	end 'records'
-	return Option.some(RepoPaths.of(listed))
+	return RepoPaths.of(listed)
 end 'trackedRepoPaths'
 
 // walkFiles adds the files below the directory of root. A link is a file, whatever it names.
@@ -129,24 +137,24 @@ function walkFiles(root FilePath, directory String, mutates files StringArray, m
 	end 'entries'
 end 'walkFiles'
 
-// citedRepoPath is the repository path that the contents of a code span cite, or nothing where they are not one: words, a
-// glob, a placeholder, build output or a name that is no path.
-function citedRepoPath(span String) returns Option with String
+// citedRepoPath is the repository path that the contents of a code span cite. Words, a glob, a placeholder, build output
+// and a name that is no path cite none.
+function citedRepoPath(span String) returns String throws Miss
 	var token = span.trim().clone()
-	if token.isEmpty() then return Option.none
-	if token.splitOn().count() > 1 then return Option.none
+	if token.isEmpty() then throw Miss.notFound
+	if token.splitOn().count() > 1 then throw Miss.notFound
 	token = withoutPlace(token)
-	if token.isEmpty() then return Option.none
+	if token.isEmpty() then throw Miss.notFound
 	for placeholder in ["*", "?", "<", ">", "[", "]", "\{", "\}", "…", "..."] 'placeholders'
-		if token.contains(placeholder) then return Option.none
+		if token.contains(placeholder) then throw Miss.notFound
 	end 'placeholders'
 	token = token.replace("\\", with: "/")
 	if token.startsWith("./") then token = token.sliceBytes(2, endPos: token.byteLength()).clone()
 	for directory in citedDirectories 'directories'
-		if token.startsWith(directory) then return pathBelow(token)
+		if token.startsWith(directory) then return try pathBelow(token)
 	end 'directories'
-	if isRootDocument(token) then return Option.some(token)
-	return Option.none
+	if isRootDocument(token) then return token
+	throw Miss.notFound
 end 'citedRepoPath'
 
 // withoutPlace is the token without a `#anchor` and then without a `:line` or `:line-line` at its end.
@@ -180,17 +188,17 @@ function digitsStart(text String, until Count) returns Count
 end 'digitsStart'
 
 // pathBelow is the path that a token under a cited directory names, without a slash at its end.
-function pathBelow(token String) returns Option with String
+function pathBelow(token String) returns String throws Miss
 	var stop = token.byteLength()
 	while stop > 0 and token.sliceBytes(0, endPos: stop).endsWith("/") 'slashes'
 		stop = stop - 1
 	end 'slashes'
 	let path = token.sliceBytes(0, endPos: stop).clone()
-	if path == buildOutputPath or path.startsWith("{buildOutputPath}/") then return Option.none
+	if path == buildOutputPath or path.startsWith("{buildOutputPath}/") then throw Miss.notFound
 	// `dir/word` with no extension and no slash at its end is as likely a method name of a protocol, as MCP's `tools/list`.
 	let parts = path.split("/")
-	if stop == token.byteLength() and parts.count() == 2 and not parts.last().contains(".") then return Option.none
-	return Option.some(path)
+	if stop == token.byteLength() and parts.count() == 2 and not parts.last().contains(".") then throw Miss.notFound
+	return path
 end 'pathBelow'
 
 // isRootDocument is whether the token names a document by a name in capitals, as `README.md`.
@@ -214,17 +222,15 @@ end 'isUpperCaseByte'
 function checkCitedRepoPaths(root FilePath, paths RepoPaths, mutates problems Problems)
 	for document in paths.checkedDocuments() 'documents'
 		if not File.exists(root.join(document)) then continue 'documents'
-		let text = repoText(root, path: document, problems: problems)
-		if not text.isSome() then continue 'documents'
-		let source = FencedLines.read(text.unwrap())
+		let text = try repoText(root, path: document, problems: problems) otherwise continue 'documents'
+		let source = FencedLines.read(text)
 		for index in 0 upto source.lines.count() 'lines'
 			if not source.isFenced(index) then checkCitations(source.line(index), document: document, line: past(index, count: 1), paths: paths, problems: problems)
 		end 'lines'
 	end 'documents'
 	if not File.exists(root.join(errorMessages)) then return
-	let messages = repoText(root, path: errorMessages, problems: problems)
-	if not messages.isSome() then return
-	for row in tsvRows(messages.unwrap()) 'rows'
+	let messages = try repoText(root, path: errorMessages, problems: problems) otherwise return
+	for row in tsvRows(messages) 'rows'
 		checkCitations(row.fields.joined(separator: "\t"), document: errorMessages, line: row.line, paths: paths, problems: problems)
 	end 'rows'
 end 'checkCitedRepoPaths'
@@ -233,12 +239,11 @@ end 'checkCitedRepoPaths'
 // no directory may be one of the directory of its document.
 function checkCitations(text String, document String, line Count, paths RepoPaths, mutates problems Problems)
 	for span in codeSpans(text) 'spans'
-		let cited = citedRepoPath(span.content(text))
-		if not cited.isSome() then continue 'spans'
-		let path = cited.unwrap()
+		let path = try citedRepoPath(span.content(text)) otherwise continue 'spans'
 		if paths.holds(path) then continue 'spans'
-		let directory = parentPath(document)
-		if not path.contains("/") and directory.isSome() and paths.files.contains("{directory.unwrap()}/{path}") then continue 'spans'
+		if let directory = try parentPath(document) 'local'
+			if not path.contains("/") and paths.files.contains("{directory}/{path}") then continue 'spans'
+		end 'local'
 		problems.push("{document}:{line}: cited repository path `{path}` does not exist")
 	end 'spans'
 end 'checkCitations'
@@ -247,9 +252,8 @@ end 'checkCitations'
 // that is not swaps code and prose for the rest of its block.
 function checkCodeSpans(root FilePath, paths RepoPaths, mutates problems Problems)
 	for document in paths.checkedDocuments() 'documents'
-		let text = repoText(root, path: document, problems: problems)
-		if not text.isSome() then continue 'documents'
-		let source = FencedLines.read(text.unwrap())
+		let text = try repoText(root, path: document, problems: problems) otherwise continue 'documents'
+		let source = FencedLines.read(text)
 		var block = StringArray.create(0)
 		var first = 0 as Count
 		for index in 0 upto source.lines.count() 'lines'
@@ -273,7 +277,7 @@ function startsBlock(line String) returns bool
 	let at = Markdown.indentEnd(line, begin: 0, until: length)
 	if at >= length then return false
 	let c = line.byteAt(at)
-	return c == pipeByte or c == hashByte or listMarkerEnd(line, at: at).isSome()
+	return c == pipeByte or c == hashByte or hasListMarker(line, at: at)
 end 'startsBlock'
 
 // checkBlock adds a problem for the first backtick of the block, whose first line is first, that no other closes.
@@ -281,9 +285,8 @@ function checkBlock(block StringArray, document String, first Count, mutates pro
 	let text = block.joined(separator: "\n")
 	var at = 0 as Count
 	while at < text.byteLength() 'text'
-		let span = codeSpanAt(text, at: at)
-		if span.isSome() 'span'
-			at = span.unwrap().until
+		if let span = try codeSpanAt(text, at: at) 'span'
+			at = span.until
 			continue 'text'
 		end 'span'
 		if text.byteAt(at) == backtickByte 'unpaired'
@@ -403,11 +406,10 @@ type NameTable
 		return names
 	end 'rowNames'
 
-	// documentedNames are the names in the first column of the document's table, or nothing where the document has no table
-	// under the heading.
-	function documentedNames(text String) returns Option with NamedLines
+	// documentedNames are the names in the first column of the document's table under the heading.
+	function documentedNames(text String) returns NamedLines throws Miss
 		let lines = text.split("\n")
-		let found = try lines.findFirst(heading) otherwise return Option.none
+		let found = try lines.findFirst(heading) otherwise throw Miss.notFound
 		var at = past(found as Count, count: 1)
 		while at < lines.count() and not lines.get(at).startsWith("|") 'before'
 			at = at + 1
@@ -425,7 +427,7 @@ type NameTable
 				if shape.matches(name) then names.set(name, line: at)
 			end 'spans'
 		end 'rows'
-		return Option.some(names)
+		return names
 	end 'documentedNames'
 end 'NameTable'
 
@@ -449,16 +451,12 @@ type NamedLines
 end 'NamedLines'
 
 function checkNameTable(root FilePath, names NameTable, mutates problems Problems)
-	let rowsText = repoText(root, path: names.table, problems: problems)
-	let documentText = repoText(root, path: names.document, problems: problems)
-	if not rowsText.isSome() or not documentText.isSome() then return
-	let rows = names.rowNames(rowsText.unwrap(), problems: problems)
-	let found = names.documentedNames(documentText.unwrap())
-	if not found.isSome() 'tableless'
+	let (rowsText, documentText) = try repoPair(root, first: names.table, second: names.document, problems: problems) otherwise return
+	let rows = names.rowNames(rowsText, problems: problems)
+	let documented = try names.documentedNames(documentText) otherwise 'tableless'
 		problems.push("{names.document}: has no table headed \"{names.heading}\"")
 		return
 	end 'tableless'
-	let documented = found.unwrap()
 	for name in documented.names 'unbacked'
 		if not rows.lines.contains(name) then problems.push("{names.document}:{documented.lineOf(name)}: `{name}` is in {names.described}, and no {names.unbacked}")
 	end 'unbacked'

@@ -25,6 +25,10 @@ type EventItem
 		return EventItem{id: id, fd: fd, file: file, object: object, events: events, data: data, queued: false}
 	end 'make'
 
+	function isItemOf(openFile OpenFileIndex, number Count) returns bool
+		return file == openFile and fd == number
+	end 'isItemOf'
+
 	// listensFor are the events the item reports now, none for an item that a oneshot report turned off.
 	function listensFor() returns Count
 		return events and reportableEvents()
@@ -69,13 +73,21 @@ type EventQueue implements FileObject
 	end 'new'
 
 	// indexOf is the place of the item of an open file under a number.
-	function indexOf(file OpenFileIndex, fd Count) returns Option with Count
+	function indexOf(file OpenFileIndex, fd Count) returns Count throws Miss
 		for at in 0 upto items.count() 'items'
 			let item = table.itemAt(items, at: at)
-			if item.file == file and item.fd == fd then return Option.some(at)
+			if item.isItemOf(file, number: fd) then return at
 		end 'items'
-		return Option.none
+		throw Miss.notFound
 	end 'indexOf'
+
+	// watches is whether there is an item of an open file under a number.
+	function watches(file OpenFileIndex, fd Count) returns bool
+		for item in items 'items'
+			if item.isItemOf(file, number: fd) then return true
+		end 'items'
+		return false
+	end 'watches'
 
 	function placeOf(id Count) returns Count
 		for at in 0 upto items.count() 'items'
@@ -188,13 +200,9 @@ type EventQueue implements FileObject
 		return 0
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
-		return Option.none
-	end 'watchPoints'
-
 	// expiry is the earliest expiry of an object that the queue reports as readable.
 	function expiry(files OpenFiles) returns Deadline
-		var earliest = Deadline.none
+		var earliest = Deadline.endless
 		for item in items 'items'
 			if (item.listensFor() and linuxEpollIn) != 0 then earliest = earlier(earliest, b: files.expiry(item.file))
 		end 'items'
@@ -212,12 +220,12 @@ type EventQueue implements FileObject
 		return 0
 	end 'clockReached'
 
-	function anonymousName() returns Option with String
-		return Option.some("eventpoll")
+	function anonymousName() returns String throws Miss
+		return "eventpoll"
 	end 'anonymousName'
 
-	function status(at ObjectIndex) returns Option with FileStatus
-		return Option.none
+	function status(at ObjectIndex) returns FileStatus throws Miss
+		throw Miss.notFound
 	end 'status'
 
 	function closed(mutates self, file OpenFile) returns Count
@@ -232,14 +240,14 @@ type EventQueue implements FileObject
 end 'EventQueue'
 
 extension OpenFiles
-	// queueTaken takes the event queue that an object is out of its place (taken), none for an object that is none, which stays.
-	function queueTaken(mutates self, at ObjectIndex) returns Option with EventQueue
+	// queueTaken takes the event queue that an object is out of its place (taken), and throws for an object that is no event queue, which stays.
+	function queueTaken(mutates self, at ObjectIndex) returns EventQueue throws Miss
 		let object = self.taken(at)
 		let queue = try object as EventQueue otherwise 'other'
 			self.put(at, object: object)
-			return Option.none
+			throw Miss.notFound
 		end 'other'
-		return Option.some(queue)
+		return queue
 	end 'queueTaken'
 
 	// watchersOf are the event queues that were asked to watch an open file of an object. One that has let go of it since is among them,
@@ -262,7 +270,7 @@ extension OpenFiles
 		if place >= objects.count() then panic("model: the object {at}, which the run has not made")
 		objects.get(place).wakes.took(events)
 		for watcher in self.watchersOf(at) 'queues'
-			var queue = self.queueTaken(watcher).unwrap()
+			var queue = try self.queueTaken(watcher) otherwise panic("model: the object {watcher}, which watches, is no event queue")
 			let told = queue.woke(at, events: events, files: self)
 			self.put(watcher, object: queue, events: told)
 		end 'queues'
@@ -271,7 +279,7 @@ extension OpenFiles
 	// unwatched has every event queue that watches an open file, which is closed, let go of it.
 	function unwatched(mutates self, at OpenFileIndex)
 		for watcher in self.watchersOf(self.objectOf(at)) 'queues'
-			var queue = self.queueTaken(watcher).unwrap()
+			var queue = try self.queueTaken(watcher) otherwise panic("model: the object {watcher}, which watches, is no event queue")
 			queue.forget(at)
 			self.put(watcher, object: queue)
 		end 'queues'
@@ -337,9 +345,7 @@ extension Machine
 	function epollCtlFile(mutates self, queue OpenFileIndex, file OpenFileIndex, args Words) returns SyscallOutcome
 		if queue == file then return failure(linuxEinval)
 		let at = system.files.objectOf(queue)
-		let taken = system.files.queueTaken(at)
-		if not taken.isSome() then return failure(linuxEinval)
-		var changed = taken.unwrap()
+		var changed = try system.files.queueTaken(at) otherwise return failure(linuxEinval)
 		let outcome = self.controlled(changed, at: at, file: file, args: args)
 		let left = changed.left()
 		system.files.put(at, object: changed, events: left)
@@ -351,11 +357,10 @@ extension Machine
 		let operation = argumentAt(args, at: 1)
 		let fd = argumentAt(args, at: 2)
 		let object = system.files.objectOf(file)
-		if not system.files.object(object).watchPoints(object, events: 0).isSome() then return gapOf(GapKind.unmodelled, what: "epoll_ctl of the fd {fd}, a kind of file that the model's event queues do not watch")
-		let found = queue.indexOf(file, fd: fd)
+		if not system.files.object(object).watched() then return gapOf(GapKind.unmodelled, what: "epoll_ctl of the fd {fd}, a kind of file that the model's event queues do not watch")
 		if operation == linuxEpollCtlDel 'delete'
-			if not found.isSome() then return failure(linuxEnoent)
-			queue.remove(found.unwrap())
+			let found = try queue.indexOf(file, fd: fd) otherwise return failure(linuxEnoent)
+			queue.remove(found)
 			return SyscallOutcome.returned(0)
 		end 'delete'
 		if operation != linuxEpollCtlAdd and operation != linuxEpollCtlMod then return gapOf(GapKind.unmodelled, what: "epoll_ctl of the operation {operation}")
@@ -370,12 +375,12 @@ extension Machine
 		end 'events'
 		let isReady = (system.files.ready(file) and events and reportableEvents()) != 0
 		if operation == linuxEpollCtlAdd 'add'
-			if found.isSome() then return failure(linuxEexist)
+			if queue.watches(file, fd: fd) then return failure(linuxEexist)
 			queue.add(fd, file: file, object: object, events: events, data: data, isReady: isReady)
 			system.files.watched(object, by: at)
 		end 'add' else 'modify'
-			if not found.isSome() then return failure(linuxEnoent)
-			queue.modified(found.unwrap(), events: events, data: data, isReady: isReady)
+			let found = try queue.indexOf(file, fd: fd) otherwise return failure(linuxEnoent)
+			queue.modified(found, events: events, data: data, isReady: isReady)
 		end 'modify'
 		memory.races.sets(Point.watched(at, fd: fd))
 		return SyscallOutcome.returned(0)
@@ -392,9 +397,7 @@ extension Machine
 
 	function epollWaitOf(mutates self, file OpenFileIndex, args Words) returns SyscallOutcome
 		let at = system.files.objectOf(file)
-		let taken = system.files.queueTaken(at)
-		if not taken.isSome() then return failure(linuxEinval)
-		var queue = taken.unwrap()
+		var queue = try system.files.queueTaken(at) otherwise return failure(linuxEinval)
 		let most = argumentAt(args, at: 2) and intArgumentMask
 		let isAsked = most != 0 and (most and intSignBit) == 0
 		let reports = system.files.harvested(queue, most: most) if isAsked else EventReports.create(0)
@@ -410,9 +413,9 @@ extension Machine
 		let timeout = argumentAt(args, at: 3) and intArgumentMask
 		if timeout == 0 then return SyscallOutcome.returned(0)
 		let fd = argumentAt(args, at: 0)
-		let watched = Watched.make(SystemCall.epollWait, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "the event queue {fd}", timedOut: Option.some(0), turn: Turn.newest(waitQueue(at, direction: Direction.reads)))
-		if (timeout and intSignBit) != 0 then return remadeWait(watched, deadline: Deadline.none)
-		return remadeWait(watched, deadline: Deadline.some(system.clock.after(timeout * nanosPerMilli)))
+		let watched = Watched.make(SystemCall.epollWait, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "the event queue {fd}", timedOut: TimeoutAnswer.answers(0), turn: Turn.newest(waitQueue(at, direction: Direction.reads)))
+		if (timeout and intSignBit) != 0 then return remadeWait(watched, deadline: Deadline.endless)
+		return remadeWait(watched, deadline: Deadline.at(system.clock.after(timeout * nanosPerMilli)))
 	end 'epollWaitOf'
 
 	// handsOver is what a report of the event queue at a place orders for the thread that gets it: the epoll_ctl that asked for it, and
@@ -425,7 +428,7 @@ extension Machine
 	// takesReport is what a report of events of an object, by an event queue or a poll, orders for the thread that gets it: what made the
 	// events.
 	function takesReport(mutates self, object ObjectIndex, events Count)
-		for point in system.files.object(object).watchPoints(object, events: events).unwrap() 'points'
+		for point in system.files.object(object).watchPoints(object, events: events) 'points'
 			memory.races.takes(point)
 		end 'points'
 	end 'takesReport'

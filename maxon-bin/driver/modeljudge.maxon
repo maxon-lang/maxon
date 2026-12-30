@@ -29,7 +29,7 @@ type ModelVerdict
 
 	// unexcused is the verdict of a run that ended as ending, where the directives do not excuse it: a gap is gapped.
 	static function unexcused(ending model.ModelEnd, consumes detail String) returns ModelVerdict
-		if ending.gapKind().isSome() then return ModelVerdict.gapped(detail)
+		if ending.isGap() then return ModelVerdict.gapped(detail)
 		return ModelVerdict.failed(detail)
 	end 'unexcused'
 end 'ModelVerdict'
@@ -47,31 +47,41 @@ end 'GapExcuse'
 // that says model-end, the finding that it names and no other.
 // Where excuse is never, any end in a gap is gapped, whatever the directives say.
 function judgedModelRun(outcome model.ModelOutcome, expect Expectation, file String, excuse GapExcuse) returns ModelVerdict
-	if excuse == GapExcuse.never and outcome.ending.gapKind().isSome() then return ModelVerdict.gapped("the run on the machine model ended as {outcome.text()}: no directive excuses a gap in a harness of the lane, which the model must run to its end")
-	match consumes expect.modelEnd.clone() 'end'
-		some(wanted) then return modelFoundVerdict(outcome, wanted: wanted, expect: expect)
-		none then break
+	if excuse == GapExcuse.never and outcome.ending.isGap() then return ModelVerdict.gapped("the run on the machine model ended as {outcome.text()}: no directive excuses a gap in a harness of the lane, which the model must run to its end")
+	match expect.modelEnd 'end'
+		said(stated) then return modelFoundVerdict(outcome, wanted: stated, expect: expect)
+		unsaid then break
 	end 'end'
-	match consumes expect.modelGap.clone() 'gap'
-		some(wanted) then return modelGapVerdict(outcome, wanted: wanted, expect: expect)
-		none then break
+	match expect.modelGap 'gap'
+		said(kind) then return modelGapVerdict(outcome, wanted: kind, expect: expect)
+		unsaid then break
 	end 'gap'
-	match consumes modelStatusOf(outcome.ending) 'status'
-		some(status) then return modelEndVerdict(outcome, status: status, expect: expect, file: file)
-		none then return ModelVerdict.unexcused(outcome.ending, detail: "the run on the machine model ended as {outcome.text()}: {modelEndAdvice(outcome.ending)}")
-	end 'status'
+	let status = try modelStatusOf(outcome.ending) otherwise return ModelVerdict.unexcused(outcome.ending, detail: "the run on the machine model ended as {outcome.text()}: {modelEndAdvice(outcome.ending)}")
+	return modelEndVerdict(outcome, status: status, expect: expect, file: file)
 end 'judgedModelRun'
 
 // modelStatusOf is how the process of a run on the machine model ended as a native run's status gives it: its exit, or the
-// signal whose default action ended it; none for a run the process did not end.
-function modelStatusOf(ending model.ModelEnd) returns Option with TerminationStatus
+// signal whose default action ended it.
+function modelStatusOf(ending model.ModelEnd) returns TerminationStatus throws Miss
 	return match ending 'ending'
-		exited(code) gives Option.some(TerminationStatus.exited(try code as ExitInt otherwise panic("test: the model's exit code {code} is no exit code")))
-		signal(signal, _) gives Option.some(target.signalledBy(signal))
+		exited(code) gives TerminationStatus.exited(try code as ExitInt otherwise panic("test: the model's exit code {code} is no exit code"))
+		signal(signal, _) gives target.signalledBy(signal)
 		gap or
-		found gives Option.none
+		found throws Miss.notFound
 	end 'ending'
 end 'modelStatusOf'
+
+extension model.ModelEnd
+	// isOfProcess is whether the process of the run ended.
+	function isOfProcess() returns bool
+		return match self 'ending'
+			exited or
+			signal gives true
+			gap or
+			found gives false
+		end 'ending'
+	end 'isOfProcess'
+end 'ModelEnd'
 
 // modelEndVerdict is whether the run on the machine model, which ended with status, wrote and ended as the program's directives
 // say.
@@ -89,8 +99,7 @@ end 'modelEndVerdict'
 // modelGapVerdict is whether the run on the machine model ended in the kind of gap that the program's directive names, having
 // written a prefix of what the program's standard output says.
 function modelGapVerdict(outcome model.ModelOutcome, wanted model.GapKind, expect Expectation) returns ModelVerdict
-	let met = outcome.ending.gapKind()
-	if not (met.isSome() and met.clone().unwrap() == wanted) 'other'
+	if not (try (outcome.ending.gapKind() == wanted) otherwise false) 'other'
 		return otherEndVerdict(outcome, said: "{modelGapPrefix} {wanted.name}")
 	end 'other'
 	return modelPrefixVerdict(outcome, expect: expect, before: "the gap of {wanted.name}")
@@ -111,7 +120,7 @@ end 'modelFoundVerdict'
 
 // otherEndVerdict is the verdict of a run that ended in another way than the directive said says, which is stale where the process ended.
 function otherEndVerdict(outcome model.ModelOutcome, said String) returns ModelVerdict
-	let stale = " (the directive is stale: delete it)" if modelStatusOf(outcome.ending).isSome() else ""
+	let stale = " (the directive is stale: delete it)" if outcome.ending.isOfProcess() else ""
 	return ModelVerdict.unexcused(outcome.ending, detail: "the program says {said}, and the run on the machine model ended as {outcome.text()}{stale}")
 end 'otherEndVerdict'
 
@@ -124,7 +133,8 @@ end 'modelPrefixVerdict'
 
 // modelEndAdvice is what to do about a run on the machine model that the process did not end, where the program's directives expect it to.
 function modelEndAdvice(ending model.ModelEnd) returns String
-	let met = ending.gapKind()
-	if met.isSome() and met.clone().unwrap().isDirective() then return "a program that the model cannot run says why with `{modelGapPrefix} {met.unwrap().name}`"
+	if let met = try ending.gapKind() 'met'
+		if met.isDirective() then return "a program that the model cannot run says why with `{modelGapPrefix} {met.name}`"
+	end 'met'
 	return "no directive excuses it"
 end 'modelEndAdvice'

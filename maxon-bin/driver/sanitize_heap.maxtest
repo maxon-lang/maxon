@@ -97,13 +97,19 @@ let functionEnd = "end '"
 
 let hookReturn = "\treturn "
 
-// Hook is a runtime function that a build given --sanitize replaces, and the value its plain form gives where it gives one.
+// PlainForm is the body of a hook in a build without --sanitize: nothing, or the return of one expression.
+union PlainForm
+	empty
+	returned(value String)
+end 'PlainForm'
+
+// Hook is a runtime function that a build given --sanitize replaces.
 type Hook
 	var name as String
-	var value as Option with String
+	var plain as PlainForm
 
-	static function make(consumes name String, consumes value Option with String) returns Hook
-		return Hook{name: name, value: value}
+	static function make(consumes name String, consumes plain PlainForm) returns Hook
+		return Hook{name: name, plain: plain}
 	end 'make'
 end 'Hook'
 
@@ -118,29 +124,28 @@ function sanitizerHooks(runtime String) returns Hooks
 		let symbol = swap.replaced.clone()
 		if not symbol.startsWith(prefix) then panic("sanitize heap: the hook {symbol} is no function of the runtime's source")
 		let name = symbol.sliceBytes(prefix.byteLength(), endPos: symbol.byteLength()).clone()
-		hooks.push(Hook.make(name.clone(), value: plainValueOf(runtime, hook: name)))
+		hooks.push(Hook.make(name.clone(), plain: plainFormOf(runtime, hook: name)))
 	end 'swaps'
 	return hooks
 end 'sanitizerHooks'
 
-// plainValueOf is the expression that the plain form of hook returns, where its signature gives a value.
-function plainValueOf(runtime String, hook String) returns Option with String
+function plainFormOf(runtime String, hook String) returns PlainForm
 	let signature = "{functionStart}{hook}("
 	for file in filesEndingIn(runtime, suffix: sourceExtension) 'files'
 		var found = false
 		for line in readText(file).lines() 'lines'
 			if line.startsWith(signature) 'signature'
-				if not line.contains(" returns ") then return Option.none
+				if not line.contains(" returns ") then return PlainForm.empty
 				found = true
 			end 'signature' else if found and line.startsWith(hookReturn) 'value'
-				return Option.some(line.sliceBytes(hookReturn.byteLength(), endPos: line.byteLength()).clone())
+				return PlainForm.returned(line.sliceBytes(hookReturn.byteLength(), endPos: line.byteLength()).clone())
 			end 'value' else if found 'body'
 				panic("sanitize heap: the plain form of {hook} is more than the return of a value: {line}")
 			end 'body'
 		end 'lines'
 	end 'files'
 	panic("sanitize heap: no file of {runtime} declares the hook {hook}")
-end 'plainValueOf'
+end 'plainFormOf'
 
 // filesEndingIn are the paths of the files of dir whose names end in suffix, in the order of their names.
 function filesEndingIn(dir String, suffix String) returns ast.StringList
@@ -161,7 +166,10 @@ function bareLine(line String, hooks Hooks) returns String
 	var bare = line.clone()
 	for hook in hooks 'hooks'
 		if statement.startsWith("{hook.name}(") or (statement.startsWith("if {hook.name}(") and statement.endsWith("then return")) then return line.replace(statement, with: hooklessStatement)
-		if hook.value.isSome() then bare = bare.replace("{hook.name}()", with: hook.value.clone().unwrap())
+		match hook.plain 'plain'
+			returned(value) then bare = bare.replace("{hook.name}()", with: value)
+			empty then break 'plain'
+		end 'plain'
 	end 'hooks'
 	return bare
 end 'bareLine'
@@ -187,11 +195,13 @@ end 'stubbedSanitizer'
 // bareRuntime copies the runtime of home into made as the bare runtime, and gives its directory.
 function bareRuntime(made TestDirectory, home ast.Home) returns String
 	let runtime = match consumes home.runtime.clone() 'found'
-		some(found) gives found
-		none gives panic("sanitize heap: the compiler finds no runtime")
+		located(found) gives found
+		absent gives panic("sanitize heap: the compiler finds no runtime")
 	end 'found'
 	let bare = FilePath.joinedSpelling(made.path, name: bareRuntimeName)
-	copyTree(runtime, into: bare)
+	try copyTree(runtime, into: bare) otherwise (refusal) 'uncopied'
+		panic("sanitize: {refusal.message()}")
+	end 'uncopied'
 	let hooks = sanitizerHooks(bare)
 	for file in filesEndingIn(bare, suffix: sourceExtension) 'files'
 		let text = readText(file)
@@ -233,7 +243,7 @@ test 'a build without --sanitize is byte for byte the build on a runtime with no
 	var made = TestDirectory.make("sanitize-heap", of: "bare")
 	let home = project.findHome()
 	var bareHome = home.clone()
-	bareHome.runtime = Option.some(bareRuntime(made, home: home))
+	bareHome.runtime = ast.HomePath.located(bareRuntime(made, home: home))
 	for machine in [hostTarget(), linuxOfOtherArch()] 'targets'
 		let plain = plainBuildOn(made, home: home, machine: machine, side: "the tree's")
 		let bare = plainBuildOn(made, home: bareHome, machine: machine, side: "bare")

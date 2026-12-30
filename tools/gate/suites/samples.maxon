@@ -68,18 +68,17 @@ type SampleFile
 		return name.endsWith(testSuffix)
 	end 'isTest'
 
-	// shebang is the first line where it is one. It is a directive on the first line of a file alone, so the padding goes below it.
-	function shebang() returns Option with DocumentLine
-		let first = try lines.first() otherwise return Option.none
-		if first.text.startsWith(shebangStart) then return Option.some(first.clone())
-		return Option.none
-	end 'shebang'
+	// A shebang has to stay on the first line, so the padding goes below it.
+	function hasShebang() returns bool
+		let first = try lines.first() otherwise return false
+		return first.text.startsWith(shebangStart)
+	end 'hasShebang'
 
 	function text() returns String
 		let blank = "\n".repeated(padding)
 		var above = blank.clone()
 		var below = ""
-		if self.shebang().isSome() 'shebang'
+		if self.hasShebang() 'shebang'
 			above = ""
 			below = blank.clone()
 		end 'shebang'
@@ -91,12 +90,12 @@ type SampleFile
 		return all
 	end 'text'
 
-	// lineAt is the line of the file that stands on the line of the checked file, none where that is padding.
-	function lineAt(line Count) returns Option with DocumentLine
-		if line == 1 and self.shebang().isSome() then return self.shebang()
-		let index = try line - padding - 1 otherwise return Option.none
-		if index >= lines.count() then return Option.none
-		return Option.some(lines.get(index).clone())
+	// lineAt is the line of the file that stands on the line of the checked file outside the padding.
+	function lineAt(line Count) returns DocumentLine throws Miss
+		if line == 1 and self.hasShebang() then return (try lines.first() otherwise panic("gate: a shebang without a line")).clone()
+		let index = try line - padding - 1 otherwise throw Miss.notFound
+		if index >= lines.count() then throw Miss.notFound
+		return lines.get(index).clone()
 	end 'lineAt'
 end 'SampleFile'
 
@@ -110,9 +109,7 @@ function piecesOf(s Sample, flat DocumentLines) returns splitter.Sources throws 
 	end 'flat'
 	let text = "{texts.joined(separator: "\n")}\n"
 	if not s.hasSections() then return splitter.single(text)
-	let pieces = splitter.project(text)
-	if not pieces.isSome() then throw sys.fail("{s.name()}: the files of the surroundings make no project: each `// --- file: <path>.maxon` line names a path once, of letters, digits, `_` and `-`, and only blank lines stand before the first")
-	return pieces.unwrap()
+	return try splitter.project(text) otherwise throw sys.fail("{s.name()}: the files of the surroundings make no project: each `// --- file: <path>.maxon` line names a path once, of letters, digits, `_` and `-`, and only blank lines stand before the first")
 end 'piecesOf'
 
 // assembled are the files of the program that checks the sample, with an empty main where it has none.
@@ -185,15 +182,27 @@ type Position
 	end 'make'
 end 'Position'
 
+union Placement
+	unplaced
+	located(position Position)
+
+	function positionOf() returns Position throws Miss
+		return try match self 'placement'
+			unplaced throws Miss.notFound
+			located(place) gives place.clone()
+		end 'placement'
+	end 'positionOf'
+end 'Placement'
+
 // Diagnostic is one the compiler reports, its message's first line apart from those that follow it.
 type Diagnostic
 	var code as String
 	var message as String
-	var at as Option with Position
+	var at as Placement
 	var more as StringArray
 
 	static function unplaced(code String, message String) returns Diagnostic
-		return Diagnostic{code: code.clone(), message: message.clone(), at: Option.none, more: StringArray.create(0)}
+		return Diagnostic{code: code.clone(), message: message.clone(), at: Placement.unplaced, more: StringArray.create(0)}
 	end 'unplaced'
 
 	// parse reads the line that starts a diagnostic, without its severity.
@@ -215,7 +224,7 @@ type Diagnostic
 		d.message = after
 		// On Windows the compiler writes a file's path with backslashes.
 		let slashed = FilePath.toSlash(file)
-		d.at = Option.some(Position.make(try slashed.cutPrefix("./") otherwise slashed, line: line, column: column))
+		d.at = Placement.located(Position.make(try slashed.cutPrefix("./") otherwise slashed, line: line, column: column))
 		return d
 	end 'parse'
 end 'Diagnostic'
@@ -241,24 +250,35 @@ function diagnosticsOf(output String) returns Diagnostics
 	return all
 end 'diagnosticsOf'
 
-// lineIn is the line of the files that the diagnostic is placed on, none for one that is placed on none.
-function lineIn(files SampleFiles, d Diagnostic) returns Option with DocumentLine
-	if not d.at.isSome() then return Option.none
-	let at = d.at.clone().unwrap()
+// lineIn is the line of the files that the diagnostic is placed on.
+function lineIn(files SampleFiles, d Diagnostic) returns DocumentLine throws Miss
+	let at = try d.at.positionOf()
 	for file in files 'files'
-		if file.name == at.file then return file.lineAt(at.line)
+		if file.name == at.file then return try file.lineAt(at.line)
 	end 'files'
-	return Option.none
+	throw Miss.notFound
 end 'lineIn'
 
 // statesAt is whether the diagnostic is the refusal that is stated, of the document's line.
 function statesAt(stated Stated, files SampleFiles, d Diagnostic) returns bool
 	if d.code != stated.code or not d.message.startsWith(stated.words) then return false
-	return match lineIn(files, d: d) 'line'
-		some(l) gives l.line == stated.line
-		none gives false
-	end 'line'
+	return try (lineIn(files, d: d).line == stated.line) otherwise false
 end 'statesAt'
+
+function longestUnmet(all AllStated, met StringArray) returns Count throws Miss
+	for (i, candidate) in all.enumerated() 'first'
+		if met.contains("{i}") then continue 'first'
+		var at = i as Count
+		var longest = candidate.words.byteLength()
+		for (j, stated) in all.enumerated() 'later'
+			if j <= i or stated.words.byteLength() <= longest or met.contains("{j}") then continue 'later'
+			at = j as Count
+			longest = stated.words.byteLength()
+		end 'later'
+		return at
+	end 'first'
+	throw Miss.notFound
+end 'longestUnmet'
 
 // Judge checks one sample in a directory of its own, and collects what fails.
 type Judge
@@ -280,12 +300,9 @@ type Judge
 	// place in the checked files.
 	function addressed(files SampleFiles, d Diagnostic) returns String
 		var head = "{sample.name()}: {d.code}: {d.message}"
-		if d.at.isSome() 'placed'
-			let at = d.at.clone().unwrap()
+		if let at = try d.at.positionOf() 'placed'
 			head = "{head} (in {at.file}:{at.line}, which is no line of the document)"
-			let written = lineIn(files, d: d)
-			if written.isSome() 'written'
-				let l = written.clone().unwrap()
+			if let l = try lineIn(files, d: d) 'written'
 				if l.line > 0 then head = "{sample.document}:{l.line}:{l.documentColumn(at.column)}: {d.code}: {d.message}"
 			end 'written'
 		end 'placed'
@@ -335,14 +352,7 @@ type Judge
 		var unmet = StringArray.create(0)
 		// The longest words first: of two statements of one line and code, the one that says less takes what the other leaves.
 		for _ in 0 upto claims.stated.count() 'stated'
-			var next = Option.none as Option with Count
-			var longest = 0 as Count
-			for (i, stated) in claims.stated.enumerated() 'longest'
-				if met.contains("{i}") or (next.isSome() and stated.words.byteLength() <= longest) then continue 'longest'
-				next = Option.some(i as Count)
-				longest = stated.words.byteLength()
-			end 'longest'
-			let at = next.unwrap()
+			let at = try longestUnmet(claims.stated, met: met) otherwise panic("gate: no unmatched statement left")
 			met.push("{at}")
 			let stated = try claims.stated.get(at) otherwise panic("gate: a counted statement is missing")
 			var found = false
@@ -419,7 +429,10 @@ type Judge
 		for (i, hidden) in claims.hidden.enumerated() 'hidden'
 			try self.uncommented(hidden, files: files, below: "line{i}")
 		end 'hidden'
-		if sample.shown.isSome() then try self.printed(sample.shown.clone().unwrap(), files: files)
+		match sample.shown.clone() 'shown'
+			unshown then break
+			expected(block) then try self.printed(block, files: files)
+		end 'shown'
 	end 'judge'
 end 'Judge'
 

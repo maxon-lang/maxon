@@ -77,41 +77,41 @@ function lineColumns(code String, tabs Count) returns Count
 	return columns
 end 'lineColumns'
 
-// lineIfEdit is the edit that writes the block if id of t as a single-line if, or nothing where the form does not say the
+// lineIfEdit is the edit that writes the block if id of t as a single-line if, and throws Miss where the form does not say the
 // same, the if is not laid out as three lines alone, its header, its one statement and its end, with no comment on them, or
 // the single-line if would be wider than maxLineColumns.
-function lineIfEdit(t ast.Tree, id ast.NodeID, comments Offsets) returns Option with Edit
-	if ast.ifStmtIsLine(t, id: id) or ast.ifStmtHasElse(t, id: id) then return Option.none
+function lineIfEdit(t ast.Tree, id ast.NodeID, comments Offsets) returns Edit throws Miss
+	if ast.ifStmtIsLine(t, id: id) or ast.ifStmtHasElse(t, id: id) then throw Miss.notFound
 	let thenRef = ast.ifStmtThenRef(t, id: id)
-	if t.listLen(thenRef) != 1 then return Option.none
+	if t.listLen(thenRef) != 1 then throw Miss.notFound
 	let s = t.listAt(thenRef, index: 0) as ast.NodeID
 	let label = ast.ifStmtLabel(t, id: id)
-	if not takesLine(t, s: s, label: label) then return Option.none
+	if not takesLine(t, s: s, label: label) then throw Miss.notFound
 	let ifAt = t.startOf(id) as Count
 	let lineBegin = t.lineTable.startOf(ifAt)
 	let indent = t.text.sliceBytes(lineBegin, endPos: ifAt)
-	if Markdown.indentEnd(t.text, begin: lineBegin, until: ifAt) != ifAt then return Option.none
+	if Markdown.indentEnd(t.text, begin: lineBegin, until: ifAt) != ifAt then throw Miss.notFound
 	let headerEnd = lineEndAt(t.text, at: ifAt)
 	let labelAt = t.labelStart(ast.ifStmtLabelRef(t, id: id)) as Count
 	if ast.labelEnd(t.text, at: labelAt) != Markdown.trimEnd(t.text, begin: labelAt, until: headerEnd) or headerEnd >= t.text.byteLength() 'header'
-		return Option.none
+		throw Miss.notFound
 	end 'header'
 	let stmtLine = table.successor(headerEnd)
 	let stmtAt = t.startOf(s) as Count
-	if stmtAt < stmtLine or t.text.sliceBytes(stmtLine, endPos: stmtAt) != "{indent}\t" then return Option.none
+	if stmtAt < stmtLine or t.text.sliceBytes(stmtLine, endPos: stmtAt) != "{indent}\t" then throw Miss.notFound
 	let stmtEnd = lineEndAt(t.text, at: stmtAt)
-	if stmtEnd >= t.text.byteLength() then return Option.none
+	if stmtEnd >= t.text.byteLength() then throw Miss.notFound
 	let endLine = table.successor(stmtEnd)
 	let endStop = Markdown.trimEnd(t.text, begin: endLine, until: lineEndAt(t.text, at: endLine))
 	let closing = t.text.sliceBytes(endLine, endPos: endStop)
-	if closing != "{indent}{endWord}" and closing != "{indent}{endWord} '{label}'" then return Option.none
-	if holdsOffset(comments, begin: lineBegin, until: endStop) then return Option.none
+	if closing != "{indent}{endWord}" and closing != "{indent}{endWord} '{label}'" then throw Miss.notFound
+	if holdsOffset(comments, begin: lineBegin, until: endStop) then throw Miss.notFound
 	let condAt = ifAt + ifWord.byteLength()
 	let cond = t.text.sliceBytes(condAt, endPos: Markdown.trimEnd(t.text, begin: condAt, until: labelAt))
 	let statement = t.text.sliceBytes(stmtAt, endPos: Markdown.trimEnd(t.text, begin: stmtAt, until: stmtEnd))
 	let line = "{ifWord}{cond}{thenWord}{statement}"
-	if lineColumns(line, tabs: indent.byteLength()) > maxLineColumns then return Option.none
-	return Option.some(Edit.make(lineBegin, until: endStop, replacement: "{indent}{line}"))
+	if lineColumns(line, tabs: indent.byteLength()) > maxLineColumns then throw Miss.notFound
+	return Edit.make(lineBegin, until: endStop, replacement: "{indent}{line}")
 end 'lineIfEdit'
 
 // singleLineIfEdits writes as a single-line if every block if of src that says the same in that form: an if with no else whose
@@ -126,10 +126,8 @@ export function singleLineIfEdits(src Source, mutates errs diag.ErrorList) retur
 	for n in 1 upto p.tree.records.count() 'nodes'
 		let id = ast.nodeOf(n)
 		if p.tree.kindOf(id) == ast.NodeKind.ifStmt 'if'
-			match consumes lineIfEdit(p.tree, id: id, comments: comments) 'edit'
-				some(edit) then edits.push(edit)
-				none then continue 'nodes'
-			end 'edit'
+			let edit = try lineIfEdit(p.tree, id: id, comments: comments) otherwise continue 'nodes'
+			edits.push(edit)
 		end 'if'
 	end 'nodes'
 	return edits

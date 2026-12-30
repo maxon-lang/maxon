@@ -99,23 +99,21 @@ end 'IrFunctionText'
 typealias IrFunctionTexts = Array with IrFunctionText
 
 // firstClaimWord is where the earliest of the words of a claim stands in it.
-function firstClaimWord(text String) returns Option with Count
+function firstClaimWord(text String) returns Count throws Miss
 	for at in 0 upto text.byteLength() 'scan'
 		if matchesAt(text, at: at, needle: hasWord) or matchesAt(text, at: at, needle: callsWord) or matchesAt(text, at: at, needle: doesNotCallWord) 'found'
-			return Option.some(at)
+			return at
 		end 'found'
 	end 'scan'
-	return Option.none
+	throw Miss.notFound
 end 'firstClaimWord'
 
 // parseIrClaim reads what an expect-ir directive says after its marker.
 function parseIrClaim(text String) returns IrClaimParse
 	let body = trimSpace(text)
-	let start = firstClaimWord(body)
-	if not start.isSome() 'noWord'
+	let at = try firstClaimWord(body) otherwise 'noWord'
 		return IrClaimParse.malformed("write `<function> has no <op>`, `has some <op>`, `has <N> <op>`, `calls <symbol>` or `does not call <symbol>`")
 	end 'noWord'
-	let at = start.unwrap()
 	let subject = trimSpace(body.sliceBytes(0, endPos: at))
 	if matchesAt(body, at: at, needle: doesNotCallWord) 'doesNotCall'
 		return symbolClaim(subject, kind: IrClaimKind.doesNotCall, name: afterWord(body, at: at, word: doesNotCallWord))
@@ -147,15 +145,11 @@ function countClaim(subject String, rest String) returns IrClaimParse
 	if rest.startsWith(hasSomeWord) 'some'
 		return opClaim(subject, kind: IrClaimKind.present, times: 0, op: afterPrefix(rest, prefix: hasSomeWord))
 	end 'some'
-	let space = findText(rest, needle: " ")
-	if not space.isSome() 'noOp'
+	let split = try findText(rest, needle: " ") otherwise 'noOp'
 		return IrClaimParse.malformed("write `has no <op>`, `has some <op>` or `has <N> <op>` after {subject}")
 	end 'noOp'
-	let split = space.unwrap()
-	return match consumes parseCount(rest.sliceBytes(0, endPos: split)) 'number'
-		some(n) gives opClaim(subject, kind: IrClaimKind.counted, times: n, op: rest.sliceBytes(split, endPos: rest.byteLength()))
-		none gives IrClaimParse.malformed("`{rest.sliceBytes(0, endPos: split)}` is neither `no`, `some` nor a number of operations")
-	end 'number'
+	let n = try parseCount(rest.sliceBytes(0, endPos: split)) otherwise return IrClaimParse.malformed("`{rest.sliceBytes(0, endPos: split)}` is neither `no`, `some` nor a number of operations")
+	return opClaim(subject, kind: IrClaimKind.counted, times: n, op: rest.sliceBytes(split, endPos: rest.byteLength()))
 end 'countClaim'
 
 function opClaim(subject String, kind IrClaimKind, times Count, op String) returns IrClaimParse
@@ -164,7 +158,7 @@ function opClaim(subject String, kind IrClaimKind, times Count, op String) retur
 		if kind == IrClaimKind.present then return IrClaimParse.malformed("write `has no {frameBoxesWord}` or `has <N> {frameBoxesWord}` after {subject}")
 		return IrClaimParse.parsed(IrClaim.make(subject.clone(), kind: IrClaimKind.frameBoxes, times: times, name: name.clone()))
 	end 'frameBoxes'
-	if name.byteLength() == 0 or findText(name, needle: " ").isSome() 'malformed'
+	if name.byteLength() == 0 or name.contains(" ") 'malformed'
 		return IrClaimParse.malformed("name one IR operation after `has` for {subject}")
 	end 'malformed'
 	return IrClaimParse.parsed(IrClaim.make(subject.clone(), kind: kind, times: times, name: name.clone()))
@@ -196,19 +190,15 @@ end 'irFunctionTexts'
 // headerName is the name of the function a header line of the IR text starts: what stands between `function` and `params`.
 function headerName(line String) returns borrowed String
 	let start = functionHeaderWord.byteLength()
-	let stop = findText(line, needle: paramsWord)
-	if not stop.isSome() then panic("test: the IR text has a function header with no params: {line}")
-	return line.sliceBytes(start, endPos: stop.unwrap())
+	let stop = try findText(line, needle: paramsWord) otherwise panic("test: the IR text has a function header with no params: {line}")
+	return line.sliceBytes(start, endPos: stop)
 end 'headerName'
 
 // headerFrameBoxes is the count of frame boxes a header line of the IR text gives, which it leaves out when it is 0.
 function headerFrameBoxes(line String) returns Count
-	let found = findText(line, needle: headerFrameBoxesWord)
-	if not found.isSome() then return 0
-	let start = try found.unwrap() + headerFrameBoxesWord.byteLength() otherwise panic("test: a line of the IR text is too long")
-	let count = parseCount(line.sliceBytes(start, endPos: wordEnd(line, start: start)))
-	if not count.isSome() then panic("test: the IR text has a header whose frame boxes are no count: {line}")
-	return count.unwrap()
+	let found = try findText(line, needle: headerFrameBoxesWord) otherwise return 0
+	let start = try found + headerFrameBoxesWord.byteLength() otherwise panic("test: a line of the IR text is too long")
+	return try parseCount(line.sliceBytes(start, endPos: wordEnd(line, start: start))) otherwise panic("test: the IR text has a header whose frame boxes are no count: {line}")
 end 'headerFrameBoxes'
 
 // opStart is where the operation of an instruction's line starts: after the register that holds its value, when it has one.
@@ -218,9 +208,8 @@ function opStart(line String) returns Count
 		at = at + 1
 	end 'indent'
 	if at < line.byteLength() and line.byteAt(at) == percentByte 'result'
-		let equals = findText(line, needle: resultWord)
-		if equals.isSome() 'assigned'
-			return try equals.unwrap() + resultWord.byteLength() otherwise panic("test: a line of the IR text is too long")
+		if let equals = try findText(line, needle: resultWord) 'assigned'
+			return try equals + resultWord.byteLength() otherwise panic("test: a line of the IR text is too long")
 		end 'assigned'
 	end 'result'
 	return at
@@ -374,7 +363,11 @@ function irCountCommand(rest StringArray) returns ExitCode
 		end 'path'
 		pastName = true
 	end 'file'
-	let lines = readText(path).split(newlineText)
+	let text = try readGivenText(path) otherwise (refusal) 'unread'
+		printError("{commandline.ircountCommandName}: {refusal.message()}\n")
+		return commandline.refusedExitCodeOf(commandline.ircountCommandName)
+	end 'unread'
+	let lines = text.split(newlineText)
 	pastName = false
 	var pastFile = false
 	for arg in rest 'arguments'

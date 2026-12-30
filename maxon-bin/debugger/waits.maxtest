@@ -29,6 +29,13 @@
 	// What the session says of a program whose helper was ended while it ran.
 	let helperEndedLine = "\{\"event\":\"lost\",\"reason\":\"its helper maxon-reaper ended while it ran, and the debugger ended it\"\}"
 
+	function endLine(progress Progress) returns String
+		return match progress 'answer'
+			settled(reply) gives replyLine(reply)
+			running gives panic("the wait ended without a settlement")
+		end 'answer'
+	end 'endLine'
+
 	let untoldLine = "\{\"event\":\"lost\",\"reason\":\"its helper maxon-reaper ended before it told the exit\"\}"
 
 	let exitStart = "\{\"event\":\"exit\""
@@ -67,11 +74,11 @@
 	end 'ProgramHold'
 
 	function unbounded() returns HostWait
-		return HostWait.serving(Option.none, onLine: false, outputDueNanos: Option.none)
+		return HostWait.serving(WaitBound.unbounded, onLine: false, outputDue: OutputDue.never)
 	end 'unbounded'
 
 	function relaying() returns HostWait
-		return HostWait.serving(Option.none, onLine: false, outputDueNanos: Option.some(0))
+		return HostWait.serving(WaitBound.unbounded, onLine: false, outputDue: OutputDue.at(0))
 	end 'relaying'
 
 	function spoken() returns jsonrpc.ClientRead
@@ -153,6 +160,12 @@
 		helperThenProgram
 	end 'WaitCheck'
 
+	// EntryStop is the function at which a started program is held, unheld where at none.
+	union EntryStop
+		unheld
+		at(name String)
+	end 'EntryStop'
+
 	// HostChecks are the checks of a session's waits on a host, whose program they start toward its hold.
 	type HostChecks uses H where H implements DebugHost
 		// ParkedCount is how many sources a host's waits have parked, which DebugHost does not show.
@@ -199,62 +212,73 @@
 		end 'parkedNow'
 
 		// started runs the program from its entry, with a breakpoint at stopAt where one is given.
-		function started(mutates self, consumes stopAt Option with String)
-			let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(engine.reader)).unwrap()
+		function started(mutates self, consumes stopAt EntryStop)
+			let entry = try codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(engine.reader)) otherwise panic("codeEntryOf found nothing")
 			match consumes engine.waitLoader(entry) 'loader'
 				parked then break
 				refused(reason) then panic("{reason}")
 			end 'loader'
-			if stopAt.isSome() then self.breakAt(stopAt.unwrap())
+			match stopAt 'stop'
+				at(name) then self.breakAt(name)
+				unheld then break
+			end 'stop'
 			self.resumed()
 		end 'started'
 
 		function breakAt(mutates self, name String)
 			let offset = deliveryTarget(engine, name: name)
-			if not engine.armBreakpoint(offset, owner: BreakOwner.console, condition: Option.none, shown: StopView.hiding(0)) then panic("no breakpoint at {offset}")
+			if not engine.armBreakpoint(offset, owner: BreakOwner.console, condition: HoldCondition.unconditional, shown: StopView.hiding(0)) then panic("no breakpoint at {offset}")
 		end 'breakAt'
 
 		function resumed(mutates self)
-			if engine.resume().isSome() then panic("the program cannot be resumed")
+			try engine.resume() otherwise panic("the program cannot be resumed")
 		end 'resumed'
 
 		// comes waits with no bound until the program says that it stands in its hold.
 		function comes(mutates self) throws TestFailure
-			try Expect.isFalse(self.advanced(relaying()).isSome(), message: "the program's output settles nothing")
+			try Expect.isFalse(self.settles(relaying()), message: "the program's output settles nothing")
 			try Expect.isTrue(engine.host.takeOutput().count() > 0 and engine.isMoving(), message: "the program's output ends a wait with no bound and leaves the motion pending")
 		end 'comes'
 
 		// advanced is what one wait makes of the pending motion: its settlement, or none where the wait ended first.
-		function advanced(mutates self, ask HostWait) returns Option with String
+		function advanced(mutates self, ask HostWait) returns String throws Miss
 			return match consumes engine.advance(line, ask: ask, started: Clock.nowMs()) 'progress'
-				settled(reply) gives Option.some(replyLine(reply))
-				running gives Option.none
+				settled(reply) gives replyLine(reply)
+				running throws Miss.notFound
 			end 'progress'
 		end 'advanced'
 
+		// settles is whether one wait settles the pending motion.
+		function settles(mutates self, ask HostWait) returns bool
+			return match consumes engine.advance(line, ask: ask, started: Clock.nowMs()) 'progress'
+				settled(_) gives true
+				running gives false
+			end 'progress'
+		end 'settles'
+
 		function stopsAfterTheBound(mutates self, mutates hold ProgramHold) throws TestFailure
-			self.started(Option.some("export::reached"))
+			self.started(EntryStop.at("export::reached"))
 			try self.comes()
-			try Expect.isFalse(self.advanced(HostWait.within(waitsShortMs)).isSome(), message: "the program is held, so nothing settles the run within the bound")
+			try Expect.isFalse(self.settles(HostWait.within(waitsShortMs)), message: "the program is held, so nothing settles the run within the bound")
 			try Expect.isTrue(engine.isMoving(), message: "the bound ends the wait and leaves the motion pending")
 			hold.letGo()
-			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.reason.holds(StopReason.breakpoint), message: "the next wait gives the stop that came after the bound")
+			try Expect.isTrue(self.settles(unbounded()) and engine.reason.holds(StopReason.breakpoint), message: "the next wait gives the stop that came after the bound")
 			engine.terminate()
 		end 'stopsAfterTheBound'
 
 		function endsUnasked(mutates self, mutates hold ProgramHold) throws TestFailure
-			self.started(Option.none)
+			self.started(EntryStop.unheld)
 			line.ask(async spoken())
-			try Expect.isFalse(self.advanced(HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.none)).isSome(), message: "the client's message settles nothing")
+			try Expect.isFalse(self.settles(HostWait.serving(WaitBound.unbounded, onLine: true, outputDue: OutputDue.never)), message: "the client's message settles nothing")
 			try Expect.isTrue(line.hasCome() and engine.isMoving(), message: "the client's message ends a wait with no bound and leaves the motion pending")
-			_ = line.take()
+			_ = try line.take() otherwise panic("no message of the client's has come")
 			try self.comes()
 			hold.letGo()
-			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.state == ProgramState.ended, message: "the program's end comes with no message of the client")
+			try Expect.isTrue(self.settles(unbounded()) and engine.state == ProgramState.ended, message: "the program's end comes with no message of the client")
 		end 'endsUnasked'
 
 		function detachesFromAWait(mutates self, mutates hold ProgramHold) throws TestFailure
-			self.started(Option.none)
+			self.started(EntryStop.unheld)
 			try self.comes()
 			try Expect.equal(replyLine(engine.detach()), expected: replyLine(DebugReply.detached), message: "the program is let go")
 			hold.letGo()
@@ -263,26 +287,29 @@
 
 		// restsWithTheProgram waits on a program that does nothing: what a host's own looks would count as empty, run finds.
 		function restsWithTheProgram(mutates self, mutates hold ProgramHold) throws TestFailure
-			self.started(Option.none)
+			self.started(EntryStop.unheld)
 			try self.comes()
-			try Expect.isFalse(self.advanced(HostWait.within(waitsRestMs)).isSome(), message: "the program is held, so nothing settles the run within the bound")
+			try Expect.isFalse(self.settles(HostWait.within(waitsRestMs)), message: "the program is held, so nothing settles the run within the bound")
 			hold.letGo()
-			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.state == ProgramState.ended, message: "the program's end comes after the rest")
+			try Expect.isTrue(self.settles(unbounded()) and engine.state == ProgramState.ended, message: "the program's end comes after the rest")
 		end 'restsWithTheProgram'
 
 		// pausesAtItsEnd pauses a program that was let go to its end. A pause that the host took is answered by its stop or by the
 		// program's end, whichever the system came to first, and by one of them alone.
 		function pausesAtItsEnd(mutates self, mutates hold ProgramHold, delayMs Count) throws TestFailure
-			self.started(Option.none)
+			self.started(EntryStop.unheld)
 			try self.comes()
 			hold.letGo()
-			if not self.advanced(HostWait.within(delayMs)).isSome() 'running'
-				let refused = engine.pause().isSome()
-				try Expect.isTrue(self.advanced(unbounded()).isSome(), message: "a pause of a program that is ending is answered")
+			if not self.settles(HostWait.within(delayMs)) 'running'
+				var refused = false
+				try engine.pause() otherwise 'untaken'
+					refused = true
+				end 'untaken'
+				try Expect.isTrue(self.settles(unbounded()), message: "a pause of a program that is ending is answered")
 				if engine.state != ProgramState.ended 'paused'
 					try Expect.isTrue(engine.reason.holds(StopReason.pause) and not refused, message: "the one stop on the way to the end is that of a pause the host took: refused {refused}, {engine.stopReport().reason.name}")
 					self.resumed()
-					try Expect.isTrue(self.advanced(unbounded()).isSome(), message: "the paused program goes on to its end")
+					try Expect.isTrue(self.settles(unbounded()), message: "the paused program goes on to its end")
 				end 'paused'
 			end 'running'
 			try Expect.isTrue(engine.state == ProgramState.ended, message: "nothing stops the program after the answer to the pause")
@@ -292,23 +319,23 @@
 		// endsWithItsPauseOwed ends a program as if the system had taken a pause's break-in and the end came before its trap, an order
 		// that no test can make the system take.
 		function endsWithItsPauseOwed(mutates self, mutates hold ProgramHold) throws TestFailure
-			self.started(Option.none)
+			self.started(EntryStop.unheld)
 			try self.comes()
 			engine.breakInPending = true
 			hold.letGo()
-			try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.state == ProgramState.ended, message: "the program's end answers the pause")
+			try Expect.isTrue(self.settles(unbounded()) and engine.state == ProgramState.ended, message: "the program's end answers the pause")
 			try Expect.isFalse(engine.breakInPending, message: "the program's end leaves no pause owed")
 		end 'endsWithItsPauseOwed'
 
 		// standsSaying is the ids that the program says up to its hold, count of them and its own the last, in the motion that is pending or in
 		// a walk over the lines before it.
 		function standsSaying(mutates self, stepping bool, count Count = 1) returns SaidIds throws TestFailure
-			self.started(Option.some("export::main") if stepping else Option.none)
-			if stepping then try Expect.isTrue(self.advanced(unbounded()).isSome() and engine.reason.holds(StopReason.breakpoint), message: "the program comes to its first line")
+			self.started(EntryStop.at("export::main") if stepping else EntryStop.unheld)
+			if stepping then try Expect.isTrue(self.settles(unbounded()) and engine.reason.holds(StopReason.breakpoint), message: "the program comes to its first line")
 			if stepping then self.steppedOver()
 			var ids = SaidIds.create(0)
 			while ids.count() < count 'untilSaid'
-				while self.advanced(relaying()).isSome() 'lines'
+				while self.settles(relaying()) 'lines'
 					if not stepping or engine.state != ProgramState.stopped then panic("the program did not come to its hold")
 					self.steppedOver()
 				end 'lines'
@@ -320,7 +347,7 @@
 		end 'standsSaying'
 
 		function steppedOver(mutates self)
-			if engine.walk(WalkMode.over).isSome() then panic("the program cannot be stepped")
+			try engine.walk(WalkMode.over) otherwise panic("the program cannot be stepped")
 		end 'steppedOver'
 
 		// endsFromOutside has another process end the program, or its helper, during a motion of the session's, before its wait or in it. A
@@ -328,9 +355,9 @@
 		function endsFromOutside(mutates self, which EndedFromOutside, motion MotionAtTheEnd, inWait bool) throws TestFailure
 			let id = saidId(try self.standsSaying(motion == MotionAtTheEnd.steps), at: 0)
 			let program = try Process.open(id) otherwise panic("the program cannot be opened")
-			if (motion == MotionAtTheEnd.pauses or motion == MotionAtTheEnd.stands) and engine.pause().isSome() then panic("the program cannot be paused")
-			if motion == MotionAtTheEnd.stands and not self.advanced(unbounded()).isSome() then panic("the program did not stop")
-			var answer as Option with String
+			if (motion == MotionAtTheEnd.pauses or motion == MotionAtTheEnd.stands) then try engine.pause() otherwise panic("the program cannot be paused")
+			if motion == MotionAtTheEnd.stands and not self.settles(unbounded()) then panic("the program did not stop")
+			var answer as Progress
 			if inWait 'during'
 				let kill = async endedFromOutside(id, which: which)
 				answer = self.answeredTo(motion, which: which)
@@ -341,23 +368,21 @@
 			end 'before'
 			if motion == MotionAtTheEnd.pauses and engine.state == ProgramState.stopped 'paused'
 				self.resumed()
-				answer = self.advanced(unbounded())
+				answer = engine.advance(line, ask: unbounded(), started: Clock.nowMs())
 			end 'paused'
 			try self.toldTheEnd(which, answer: answer, program: program)
 		end 'endsFromOutside'
 
 		// answeredTo is what the session's wait makes of an end from outside, or, where the program stands, what its rest does. Windows and
 		// macOS hold a program that is killed at its stop until it is let run on, so its end comes to the next motion there.
-		function answeredTo(mutates self, motion MotionAtTheEnd, which EndedFromOutside) returns Option with String
-			if motion != MotionAtTheEnd.stands then return self.advanced(unbounded())
-			if which == EndedFromOutside.helper or ast.Target.host().system == ast.TargetSystem.linux 'atRest'
-				return match consumes engine.rest(line) 'rest'
-					some(reply) gives Option.some(replyLine(reply))
-					none gives Option.none
-				end 'rest'
-			end 'atRest'
-			self.resumed()
-			return self.advanced(unbounded())
+		function answeredTo(mutates self, motion MotionAtTheEnd, which EndedFromOutside) returns Progress
+			if motion == MotionAtTheEnd.stands 'standing'
+				if which == EndedFromOutside.helper or ast.Target.host().system == ast.TargetSystem.linux 'atRest'
+					return try Progress.settled(engine.rest(line)) otherwise Progress.running
+				end 'atRest'
+				self.resumed()
+			end 'standing'
+			return engine.advance(line, ask: unbounded(), started: Clock.nowMs())
 		end 'answeredTo'
 
 		// losesADetached ends the helper of a program that was let go, which runs on until it ends by itself.
@@ -379,22 +404,22 @@
 			let ids = try self.standsSaying(false, count: 2)
 			let orphan = try Process.open(saidId(ids, at: 0)) otherwise panic("the orphan cannot be opened")
 			endedFromOutside(saidId(ids, at: 1), which: EndedFromOutside.helper)
-			let answer = self.advanced(unbounded())
-			let left = engine.host.unended().isSome()
+			let answer = engine.advance(line, ask: unbounded(), started: Clock.nowMs())
+			let left = not engine.host.unended().isWhole()
 			let ran = not (try orphan.hasEnded() otherwise true)
 			try orphan.kill() otherwise ignore
 			orphan.close()
 			engine.terminate()
-			try Expect.equal(answer.clone().unwrap(), expected: helperEndedLine, message: "the session says that the exit is lost")
+			try Expect.equal(endLine(answer), expected: helperEndedLine, message: "the session says that the exit is lost")
 			try Expect.isTrue(left, message: "the loss says that a process may run on")
 			try Expect.isTrue(ran, message: "the orphan ran on, so that a process may run on is no idle word")
 		end 'losesAnOrphan'
 
 		// toldTheEnd holds the session to the end that it says, and the program to having ended.
-		function toldTheEnd(mutates self, which EndedFromOutside, answer Option with String, consumes program ProcessHandle) throws TestFailure
+		function toldTheEnd(mutates self, which EndedFromOutside, answer Progress, consumes program ProcessHandle) throws TestFailure
 			let gone = try program.hasEnded() otherwise true
 			program.close()
-			let told = answer.clone().unwrap()
+			let told = endLine(answer)
 			match which 'which'
 				helper then try Expect.equal(told, expected: helperEndedLine, message: "the session says that the exit is lost")
 				program then try Expect.isTrue(told.startsWith(exitStart), message: "the session says the program's exit: {told}")
@@ -407,16 +432,16 @@
 		end 'toldTheEnd'
 
 		function pausesWhilePrinting(mutates self) throws TestFailure
-			self.started(Option.none)
-			try Expect.isFalse(self.advanced(relaying()).isSome(), message: "the program's output ends the wait of a front end that relays it")
+			self.started(EntryStop.unheld)
+			try Expect.isFalse(self.settles(relaying()), message: "the program's output ends the wait of a front end that relays it")
 			try Expect.isTrue(engine.host.takeOutput().count() > 0, message: "the wait that the output ended has the program's lines")
 			line.ask(async spoken())
 			while not line.hasCome() 'relayed'
-				try Expect.isFalse(self.advanced(HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.some(0))).isSome(), message: "neither the output nor the client's message settles the run")
+				try Expect.isFalse(self.settles(HostWait.serving(WaitBound.unbounded, onLine: true, outputDue: OutputDue.at(0))), message: "neither the output nor the client's message settles the run")
 				_ = engine.host.takeOutput()
 			end 'relayed'
-			_ = line.take()
-			if engine.pause().isSome() then panic("the program cannot be paused")
+			_ = try line.take() otherwise panic("no message of the client's has come")
+			try engine.pause() otherwise panic("the program cannot be paused")
 			self.settledWhilePrinting()
 			try Expect.isTrue(engine.reason.holds(StopReason.pause), message: "the pause is heard over the program's output")
 			self.breakAt("export::turn")
@@ -428,15 +453,15 @@
 
 		// settledWhilePrinting relays the output of a program that prints without end until the pending motion settles.
 		function settledWhilePrinting(mutates self)
-			while not self.advanced(relaying()).isSome() 'relayed'
+			while not self.settles(relaying()) 'relayed'
 				_ = engine.host.takeOutput()
 			end 'relayed'
 		end 'settledWhilePrinting'
 	end 'HostChecks'
 
 	// macEngine is launchedEngine on macOS.
-	function macEngine(program ProgramLaunch, consumes reader mxdbg.MxdbgReader, consumes ring Option with TraceRing, registry LaunchRegistry) returns DebugEngine with MacosHost
-		let guards = StackGuards.read(reader).unwrap()
+	function macEngine(program ProgramLaunch, consumes reader mxdbg.MxdbgReader, consumes ring SessionRing, registry LaunchRegistry) returns DebugEngine with MacosHost
+		let guards = try StackGuards.read(reader) otherwise panic("StackGuards.read found nothing")
 		let textRva = FrameWalk.textRvaOf(reader)
 		return match consumes MacosHost.launch(program, output: ProgramOutput.events, ring: ring, guards: guards, hold: StopHoldAsk.off, scratches: registry.handle()) 'launch'
 			refused(why) gives panic("{why.words()}")
@@ -447,7 +472,7 @@
 	// windowsEngine is launchedEngine on Windows.
 	function windowsEngine(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns DebugEngine with WindowsHost
 		let textRva = FrameWalk.textRvaOf(reader)
-		return match consumes WindowsHost.launch(program, output: ProgramOutput.events, ring: Option.none, reader: reader) 'launch'
+		return match consumes WindowsHost.launch(program, output: ProgramOutput.events, ring: SessionRing.unrequested, reader: reader) 'launch'
 			refused(why) gives panic("{why.words()}")
 			launched(host) gives DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: waitsBoundMs)
 		end 'launch'
@@ -486,7 +511,7 @@
 			end 'failed'
 		end 'windows' else 'macos'
 			if system != ast.TargetSystem.macos then panic("a debug session on a host that the debugger does not serve")
-			var checks = HostChecks.of(macEngine(program, reader: built.reader(), ring: Option.none, registry: registry), built: built, countParked: function(host MacosHost) gives host.child.waits.arrivals.count())
+			var checks = HostChecks.of(macEngine(program, reader: built.reader(), ring: SessionRing.unrequested, registry: registry), built: built, countParked: function(host MacosHost) gives host.child.waits.arrivals.count())
 			try checks.run(check, hold: hold, round: round) otherwise (failure) 'failed'
 				hold.close()
 				registry.ended()
@@ -508,14 +533,14 @@
 			refused(reason) gives panic("{reason}")
 		end 'opened'
 		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: hold.argument())
-		var child = match consumes ProgramChild.startProgram(program, output: ProgramOutput.events, ring: Option.some(ring), traced: false) 'start'
+		var child = match consumes ProgramChild.startProgram(program, output: ProgramOutput.events, ring: SessionRing.opened(ring), traced: false) 'start'
 			started(c) gives c
 			refused(why) gives panic("{why.words()}")
 		end 'start'
 		var unasked = ClientLine.unasked()
 		let came = child.next(unasked, ask: HostWait.within(waitsBoundMs), started: Clock.nowMs(), capped: true)
 		hold.letGo()
-		let ended = eventWords(child.awaitOwnEnd(waitsBoundMs).unwrap().event())
+		let ended = eventWords((try child.awaitOwnEnd(waitsBoundMs) otherwise panic("ProgramChild.awaitOwnEnd found nothing")).event())
 		built.discard()
 		_ = await (try scratches.handle.removeAll() otherwise panic("waits test: the registry ended"))
 		scratches.stop()
@@ -651,11 +676,11 @@
 		let built = BuiltProgram.build("waits-launch", source: "{standingSource}{standSource}", options: StringArray.create(0))
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
 		var engine = launchedEngine(ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0)), reader: built.reader())
-		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(engine.reader)).unwrap()
+		let entry = try codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(engine.reader)) otherwise panic("codeEntryOf found nothing")
 		endedFromOutside(engine.host.child.processId(), which: EndedFromOutside.helper)
 		var unasked = ClientLine.unasked()
 		let told = match consumes engine.waitLoader(entry) 'loader'
-			parked gives replyLine(engine.rest(unasked).unwrap())
+			parked gives replyLine(try engine.rest(unasked) otherwise panic("the session at rest heard nothing"))
 			refused(reason) gives reason
 		end 'loader'
 		engine.terminate()

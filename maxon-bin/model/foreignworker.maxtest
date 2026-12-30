@@ -51,18 +51,21 @@ end 'an execve of the loader but for a worker of the program is a gap that says 
 test 'the program as a worker by the loader is no gap, and an execve of the worker itself is one'
 	var m = newRig()
 	let exec = execOf(m, path: systemLoaderPath, args: [systemLoaderPath, programPath, String.from(roleMarker())] as Texts, env: ["HOME=/"] as Texts)
-	m.process.libc = Option.some(LibcState.make(scratch + linuxPageBytes))
+	m.process.libc = Libc.libc(LibcState.make(scratch + linuxPageBytes))
 	Expect.equal(metGap(m, number: linuxSysExecve, args: exec).what, expected: "execve of {systemLoaderPath} by a foreign library's worker")
-	m.process.libc = Option.none
+	m.process.libc = Libc.noLoader
 	_ = m.outcomeOfCall(linuxSysExecve, args: exec)
-	Expect.isTrue(m.process.execPending.clone().unwrap().byLoader)
+	match m.process.execPending 'exec'
+		pending(image) then Expect.isTrue(image.byLoader)
+		noExec then Expect.fail("the execve of the worker is not under way")
+	end 'exec'
 end 'the program as a worker by the loader is no gap, and an execve of the worker itself is one'
 
 // forkedByC has the running process, which gets a C library, fork as C does, and gives the child's id.
 function forkedByC(mutates m Machine) returns Count
 	var state = LibcState.make(scratch + linuxPageBytes)
 	state.threads = 3
-	m.process.libc = Option.some(state)
+	m.process.libc = Libc.libc(state)
 	return callOn(m, number: linuxSysClone, args: [target.linuxSignalNumber("SIGCHLD"), 0, 0, 0, 0] as Words)
 end 'forkedByC'
 
@@ -70,10 +73,10 @@ test 'a process that C forks has a C library of its own, and a read of the threa
 	var m = cRig(CFunction.fork, argument: 0)
 	_ = forkedByC(m)
 	m.switchTo(worker)
-	Expect.equal(m.process.libc.clone().unwrap().textAt, expected: scratch + linuxPageBytes)
-	Expect.equal(m.process.libc.clone().unwrap().threads, expected: 1)
+	Expect.equal(m.libcState().textAt, expected: scratch + linuxPageBytes)
+	Expect.equal(m.libcState().threads, expected: 1)
 	_ = m.threadContext()
-	Expect.contains(m.takeEnding().finding().unwrap().found, needle: "reads the context of its thread")
+	Expect.contains(runFinding(m).found, needle: "reads the context of its thread")
 end 'a process that C forks has a C library of its own, and a read of the thread context there is a finding'
 
 test 'C runs a worker on the whole stack that the loader mapped for it, below which lies a page that nothing maps, and a frame past its low end is a finding'
@@ -88,5 +91,5 @@ test 'C runs a worker on the whole stack that the loader mapped for it, below wh
 	m.lowerSp(stack.low)
 	Expect.isFalse(m.halted(), message: "the whole stack is C's")
 	m.push(0)
-	Expect.contains(m.takeEnding().finding().unwrap().found, needle: "below the low end of the stack that it runs on, [{stack.low:x}, {stack.high:x})")
+	Expect.contains(runFinding(m).found, needle: "below the low end of the stack that it runs on, [{stack.low:x}, {stack.high:x})")
 end 'C runs a worker on the whole stack that the loader mapped for it, below which lies a page that nothing maps, and a frame past its low end is a finding'

@@ -181,6 +181,12 @@ end 'readChunkAt'
 // LeastPageBytes is the smallest page of a system's memory: a read of a plain file that stops before the file's end stops between two pages.
 let LeastPageBytes = 4096 as Count
 
+/// Why `FileSource.openedSize` gives no size: `notStated`, the system states none for what was opened.
+/// @category System
+public enum FileSizeError implements Error
+	notStated
+end 'FileSizeError'
+
 /// A file open for reading: `readSome` reads it in order from where it stands, and `readAt` reads it at any offset. One
 /// read gives at most 16 MiB, whatever it is asked for.
 public type FileSource implements stream.ByteSource, stream.ByteStore
@@ -261,11 +267,12 @@ public type FileSource implements stream.ByteSource, stream.ByteStore
 	end 'size'
 
 	/// The size that a regular file had when it was opened, which costs no call into the system: a reader that has come to it needs no
-	/// read that gives 0 to know that it is at the end. None for anything else, and for a file whose size the system gives as 0,
-	/// as it does for one that it makes up as it is read (Linux's /proc).
-	public function openedSize() returns core.Option with FileSize
+	/// read that gives 0 to know that it is at the end. Throws `notStated` for anything else, and for a file whose size the system
+	/// gives as 0, as it does for one that it makes up as it is read (Linux's /proc).
+	public function openedSize() returns FileSize throws FileSizeError
 		let size = file.openedSize()
-		return core.Option.some(size) if size > 0 else core.Option.none
+		if size == 0 then throw FileSizeError.notStated
+		return size
 	end 'openedSize'
 
 	/// Up to `most` bytes from `offset`, leaving what `readSome` gives next as it was. A file that has no offsets, a pipe

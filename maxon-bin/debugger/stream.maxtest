@@ -144,17 +144,12 @@ end 'the stream refuses a ring its wire format does not allow'
 
 test 'the summary of a ring is none for a program that never attached and refuses a peak past the ring'
 	var segment = ring(10)
-	let quiet = try traceSummary(segment, abandoned: 0) otherwise panic("stream test: the summary of an untouched ring is refused")
-	if quiet.isSome() then panic("stream test: an untouched ring has a summary")
+	if summaryRefusal(segment) != TraceFault.silentRing.text() then panic("stream test: the summary of an untouched ring is refused with {summaryRefusal(segment)}")
 	putSegmentWord(segment, at: traceOffTotalEvents, value: 5)
 	putSegmentWord(segment, at: traceOffPeakUsed, value: 1048576)
 	let summary = try traceSummary(segment, abandoned: 0) otherwise panic("stream test: the summary of a whole header is refused")
 	let want = "[debugstream] 5 events, 0 dropped, peak buffer: 1048576 bytes / 2097152 bytes (50%)"
-	let summarized = match summary 'summary'
-		some(text) gives text == want
-		none gives false
-	end 'summary'
-	if not summarized then panic("stream test: the summary of a ring of 5 events is not\n{want}")
+	if summary != want then panic("stream test: the summary of a ring of 5 events is not\n{want}")
 	putSegmentWord(segment, at: traceOffPeakUsed, value: 2097160)
 	let overPeak = TraceFault.malformed("a peak use of 2097160 bytes of a ring of 2097152").text()
 	if summaryRefusal(segment) != overPeak then panic("stream test: a peak past the ring is refused with {summaryRefusal(segment)}")
@@ -239,10 +234,8 @@ let doorLeftSerial = 13 as SegmentSerial
 
 // ownStart is the start of this process's identity, which its text gives after the id.
 function ownStart() returns String
-	match consumes scratch.ownIdentity() 'identity'
-		some(own) then return (try "{own}".cutPrefix("{own.pid}@") otherwise panic("stream test: the identity {own} does not start with its id")).clone()
-		none then panic("stream test: this process has no identity")
-	end 'identity'
+	let own = try scratch.ownIdentity() otherwise panic("stream test: this process has no identity")
+	return (try "{own}".cutPrefix("{own.pid}@") otherwise panic("stream test: the identity {own} does not start with its id")).clone()
 end 'ownStart'
 
 // publishedStartWord is the word of a published ring that says whose it is. The segment goes with the return, before the
@@ -268,10 +261,8 @@ function expectDoorFileRemoved(fifo FilePath)
 end 'expectDoorFileRemoved'
 
 test 'publishing a segment removes the doorbell file that an ended process of this id left'
-	match consumes scratch.ringDoorFile(segmentName(doorLeftSerial)) 'door'
-		some(fifo) then expectDoorFileRemoved(fifo)
-		none then return
-	end 'door'
+	let fifo = try scratch.ringDoorFile(segmentName(doorLeftSerial)) otherwise return
+	expectDoorFileRemoved(fifo)
 end 'publishing a segment removes the doorbell file that an ended process of this id left'
 
 function listedNames() returns ast.StringList
@@ -300,8 +291,10 @@ test 'the table of names reads its names by id and refuses one cut short'
 	_ = try traceNamesOf("no/such/executable") otherwise (e) 'unread'
 		let named = match e 'fault'
 			unreadable(path, reason) gives path == "no/such/executable" and not reason.isEmpty()
-			malformed(_) gives false
-			otherSchema(_) gives false
+			malformed or
+			otherSchema or
+			noTable or
+			silentRing gives false
 		end 'fault'
 		if not named then panic("stream test: an executable that does not exist is refused with {e.text()}")
 		return
@@ -400,21 +393,19 @@ function putAdrpAdd(mutates image ByteArray, entryAddress Count, tableAddress Co
 	putDword(image, at: codeAt + 4, value: 0x91000129 or ((tableAddress mod 4096) shl 10))
 end 'putAdrpAdd'
 
-function namesOf(image ByteArray) returns Option with StringArray
-	return try traceNamesIn(image, path: "a.out") otherwise (e) 'refused'
-		panic("stream test: an image's table of names is refused with {e.text()}")
-	end 'refused'
-end 'namesOf'
-
 function expectNames(image ByteArray, format String)
-	let names = namesOf(image)
-	if not names.isSome() then panic("stream test: the {format} image's table is not found through its entry")
-	let found = names.unwrap()
+	let found = try traceNamesIn(image, path: "a.out") otherwise (e) 'refused'
+		panic("stream test: the {format} image's table is not found through its entry: {e.text()}")
+	end 'refused'
 	if found.count() != 3 or found.get(2) != "beta" then panic("stream test: the {format} image's table reads {found.count()} names")
 end 'expectNames'
 
 function expectNoNames(image ByteArray, what String)
-	if namesOf(image).isSome() then panic("stream test: {what} reads as a table of names")
+	_ = try traceNamesIn(image, path: "a.out") otherwise (e) 'refused'
+		if e.text() != TraceFault.noTable.text() then panic("stream test: {what} is refused with {e.text()}")
+		return
+	end 'refused'
+	panic("stream test: {what} reads as a table of names")
 end 'expectNoNames'
 
 test 'the table of names is where the entry takes its address, in each format'

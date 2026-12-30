@@ -1,3 +1,16 @@
+// OwnEnd is how a CodeHost's program ends once it is let go, where a test says.
+union OwnEnd
+	untold
+	ends(exit ProgramExit)
+
+	function exit() returns ProgramExit throws Miss
+		return match self 'end'
+			untold throws Miss.notFound
+			ends(exit) gives exit.clone()
+		end 'end'
+	end 'exit'
+end 'OwnEnd'
+
 // CodeHost is a program whose code is its first codeEnd bytes at address 0 (main's 16 unless a test says), which read as nops
 // and take every write, whose other memory is the words of its stack, and whose threads' registers cannot be read: every other
 // operation of a host is one these tests never ask for. A scripted host answers the calls of a step as well, where every other
@@ -15,11 +28,11 @@ type CodeHost implements DebugHost
 	var written as StringArray
 	// unendedBy is why each end of the program in turn left it, and none once they are told: the next end takes it.
 	var unendedBy as StringArray
-	var unendedNow as Option with String
+	var unendedNow as toolchild.EndedTree
 	// atRest are the events of the program while it stands, in order, before the client's message, each of which woken stands for.
 	var atRest as HostEvents
 	// ownEnd is how the program ends once it is let go.
-	var ownEnd as Option with ProgramExit
+	var ownEnd as OwnEnd
 	// lists is whether the host still lists the program's threads.
 	var lists as bool
 	// waits counts the script's events as every host counts its program's: one ends a wait, and a look finds it or none.
@@ -34,22 +47,22 @@ type CodeHost implements DebugHost
 	end 'new'
 
 	static function over(consumes stack WordMemory) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true, waits: SessionWaits.new(), gone: false, behindStop: HostEvent.timedOut}
+		return CodeHost{stack: stack, codeEnd: mainCodeBytes, bases: ThreadBases.new(), scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: toolchild.EndedTree.whole, atRest: HostEvents.create(0), ownEnd: OwnEnd.untold, lists: true, waits: SessionWaits.new(), gone: false, behindStop: HostEvent.timedOut}
 	end 'over'
 
 	// stepping is a scripted host whose code is its first codeEnd bytes, over a stack, whose threads show the registers given.
 	static function stepping(consumes events ScriptedEvents, consumes shown ShownThreads, consumes stack WordMemory, codeEnd Count) returns CodeHost
-		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: Option.none, atRest: HostEvents.create(0), ownEnd: Option.none, lists: true, waits: SessionWaits.new(), gone: false, behindStop: HostEvent.timedOut}
+		return CodeHost{stack: stack, codeEnd: codeEnd, bases: ThreadBases.new(), scripted: true, events: events, shown: shown, stepsBegun: 0, written: StringArray.create(0), unendedBy: StringArray.create(0), unendedNow: toolchild.EndedTree.whole, atRest: HostEvents.create(0), ownEnd: OwnEnd.untold, lists: true, waits: SessionWaits.new(), gone: false, behindStop: HostEvent.timedOut}
 	end 'stepping'
 
-	function readSystem(address Count, count Count) returns Option with ByteArray
-		if address >= codeEnd then return stack.readMemory(address, count: count)
-		if plus(address, by: count) > codeEnd then return Option.none
+	function readSystem(address Count, count Count) returns ByteArray throws Miss
+		if address >= codeEnd then return try stack.readMemory(address, count: count)
+		if plus(address, by: count) > codeEnd then throw Miss.notFound
 		var code = ByteArray.create(0)
 		while code.count() < count 'bytes'
 			code.push(nop)
 		end 'bytes'
-		return Option.some(code)
+		return code
 	end 'readSystem'
 
 	function writeMemory(mutates self, address Count, bytes ByteArray) returns bool
@@ -67,17 +80,17 @@ type CodeHost implements DebugHost
 		waits.took(events.count() > 0)
 		if events.count() == 0 then return HostEvent.timedOut
 		var next = events.remove(0)
-		match consumes exchange(next.moves, value: Option.none as Option with WordMemory) 'moves'
-			some(memory) then stack = memory
-			none then break
+		match consumes exchange(next.moves, value: MemoryMove.kept) 'moves'
+			moved(memory) then stack = memory
+			kept then break
 		end 'moves'
-		match consumes exchange(next.shows, value: Option.none as Option with ShownThread) 'shows'
-			some(s) then self.show(s)
-			none then break
+		match consumes exchange(next.shows, value: ShownChange.unchanged) 'shows'
+			shown(thread) then self.show(thread)
+			unchanged then break
 		end 'shows'
 		if speaks(next.event) 'spoken'
 			let read = line.awaited()
-			line.read = Option.some(read)
+			line.read = HeardLine.heard(read)
 		end 'spoken'
 		gone = gone or endsIt(next.event)
 		return next.event.clone()
@@ -91,7 +104,7 @@ type CodeHost implements DebugHost
 			if not speaks(event) then return event
 		end 'scripted'
 		let read = line.awaited()
-		line.read = Option.some(read)
+		line.read = HeardLine.heard(read)
 		return HostEvent.woken
 	end 'rest'
 
@@ -116,11 +129,11 @@ type CodeHost implements DebugHost
 		panic("a fault was handed on")
 	end 'handOn'
 
-	function registers(thread Count) returns Option with RegisterFile
+	function registers(thread Count) returns RegisterFile throws Miss
 		for s in shown 'shown'
-			if s.thread == thread then return Option.some(s.registers.clone())
+			if s.thread == thread then return s.registers.clone()
 		end 'shown'
-		return Option.none
+		throw Miss.notFound
 	end 'registers'
 
 	function setProgramCounter(thread Count, address Count) returns bool
@@ -134,9 +147,12 @@ type CodeHost implements DebugHost
 	end 'setTrapFlag'
 
 	// holdThreads holds every thread but one a step spares, which begins that step.
-	function holdThreads(mutates self, spared Option with Count)
+	function holdThreads(mutates self, hold ThreadHold)
 		if not scripted then panic("the threads were held")
-		if spared.isSome() then stepsBegun = table.successor(stepsBegun)
+		match hold 'hold'
+			every then break
+			allBut then stepsBegun = table.successor(stepsBegun)
+		end 'hold'
 	end 'holdThreads'
 
 	function letHeldGo(mutates self)
@@ -153,9 +169,9 @@ type CodeHost implements DebugHost
 		return true
 	end 'detach'
 
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
+	function awaitOwnEnd(mutates self, boundMs Count) returns ProgramExit throws Miss
 		if not scripted then panic("the program's end was waited for")
-		return ownEnd.clone()
+		return try ownEnd.exit()
 	end 'awaitOwnEnd'
 
 	function terminate(mutates self)
@@ -164,16 +180,16 @@ type CodeHost implements DebugHost
 
 	function abandon(mutates self)
 		if not scripted then panic("the program was abandoned")
-		unendedNow = Option.none
-		if unendedBy.count() > 0 then unendedNow = Option.some(unendedBy.remove(0))
+		unendedNow = toolchild.EndedTree.whole
+		if unendedBy.count() > 0 then unendedNow = toolchild.EndedTree.partly(unendedBy.remove(0))
 	end 'abandon'
 
-	function unended() returns Option with String
+	function unended() returns toolchild.EndedTree
 		return unendedNow.clone()
 	end 'unended'
 
-	function programEnd() returns Option with ProgramEnd
-		return Option.none
+	function programEnd() returns ProgramEnd throws Miss
+		throw Miss.notFound
 	end 'programEnd'
 
 	// threadList is the threads that show registers, none of which has a context of the runtime.
@@ -187,8 +203,9 @@ type CodeHost implements DebugHost
 		return threads
 	end 'threadList'
 
-	function threadBase(thread Count) returns Option with Count
-		return bases.copied(thread)
+	function threadBase(thread Count) returns Count throws Miss
+		let base = try bases.copied(thread) otherwise throw Miss.notFound
+		return base
 	end 'threadBase'
 
 	function inSystemCall(thread Count) returns bool
@@ -210,11 +227,11 @@ type CodeHost implements DebugHost
 		return [line]
 	end 'takeOutput'
 
-	function outputFailure() returns Option with String
-		return Option.none
-	end 'outputFailure'
+	function requireOutput() throws DebugFault
+		return
+	end 'requireOutput'
 
-	function traceAnswer(mutates self, count Count) returns Option with DebugReply
+	function traceAnswer(mutates self, count Count) returns DebugReply throws Miss
 		panic("the debug stream was read")
 	end 'traceAnswer'
 end 'CodeHost'
@@ -272,15 +289,27 @@ end 'ShownThread'
 
 typealias ShownThreads = Array with ShownThread
 
-// ScriptedEvent is an event a scripted host's wait gives, the registers its thread shows from then on, none to leave them, and
-// the memory the program has from then on, none to leave it.
+// ShownChange is what a scripted event has a thread show from then on.
+union ShownChange
+	unchanged
+	shown(thread ShownThread)
+end 'ShownChange'
+
+// MemoryMove is the memory that a scripted event has the program hold from then on.
+union MemoryMove
+	kept
+	moved(memory WordMemory)
+end 'MemoryMove'
+
+// ScriptedEvent is an event a scripted host's wait gives, the registers its thread shows from then on and the memory the
+// program has from then on.
 type ScriptedEvent
 	var event as HostEvent
-	var shows as Option with ShownThread
-	var moves as Option with WordMemory
+	var shows as ShownChange
+	var moves as MemoryMove
 
-	static function make(consumes event HostEvent, consumes shows Option with ShownThread) returns ScriptedEvent
-		return ScriptedEvent{event: event, shows: shows, moves: Option.none}
+	static function make(consumes event HostEvent, consumes shows ShownChange) returns ScriptedEvent
+		return ScriptedEvent{event: event, shows: shows, moves: MemoryMove.kept}
 	end 'make'
 end 'ScriptedEvent'
 
@@ -333,9 +362,9 @@ end 'ownerName'
 
 // expectBreak has an owner break at main's start, under a condition where one is written, and holds it to its answer.
 function expectBreak(mutates session DebugSession with CodeHost, owner BreakOwner, condition String, wanted String)
-	var parsed = Option.none as Option with BreakCondition
-	if condition != "" then parsed = parseCondition(condition)
-	let action = answered(session, command: DebugCommand.breakAt(mainStart.clone(), condition: parsed, owner: owner.clone()))
+	var guard = BreakGuard.unconditional
+	if condition != "" then guard = BreakGuard.when(try parseCondition(condition) otherwise panic("'{condition}' is no condition"))
+	let action = answered(session, command: DebugCommand.breakAt(mainStart.clone(), condition: guard, owner: owner.clone()))
 	if action != wanted then panic("the {ownerName(owner)}'s break at main's start if '{condition}' answered '{action}', not '{wanted}'")
 end 'expectBreak'
 
@@ -344,8 +373,16 @@ function expectCleared(mutates session DebugSession with CodeHost, owner BreakOw
 	if action != "cleared" then panic("the {ownerName(owner)}'s clear at main's start answered '{action}'")
 end 'expectCleared'
 
+// hasComeNearer is whether a wait of the pending motion has come nearer its return.
+function hasComeNearer(engine DebugEngine with CodeHost) returns bool
+	return match engine.nearing.nearer 'nearer'
+		never gives false
+		at gives true
+	end 'nearer'
+end 'hasComeNearer'
+
 function trapWritten(session DebugSession with CodeHost) returns bool
-	return session.engine.trapAt(0).isSome()
+	return session.engine.isTrapAt(0)
 end 'trapWritten'
 
 // standingText is what stands at main's start for an owner's breakpoint, as a test names it.
@@ -367,7 +404,8 @@ end 'expectStanding'
 function firedText(mutates session DebugSession with CodeHost) returns String
 	session.engine.leaveTrap(session.engine.frameWalk.textBase)
 	var names = StringArray.create(0)
-	for hold in session.engine.firedAt(session.engine.trapAt(0), t: 1, way: mxdbg.MxdbgPlaceWhen.always, standing: Standing.arrived()) 'fired'
+	let held = try session.engine.trapAt(0) otherwise return ""
+	for hold in session.engine.firedAt(held, t: 1, way: mxdbg.MxdbgPlaceWhen.always, standing: Standing.arrived()) 'fired'
 		let name = ownerName(hold.owner)
 		names.push("{name}?" if hold.unreadable else name)
 	end 'fired'
@@ -435,7 +473,7 @@ end 'within one owner a differing condition at an offset is refused, and across 
 function unreadableStop(mutates session DebugSession with CodeHost, owner BreakOwner, fired String) returns String
 	expectBreak(session, owner: owner, condition: "spilled == 1", wanted: "set")
 	expectFired(session, wanted: fired)
-	let outcome = Outcome.stopped(1, reason: StopReason.breakpoint, fault: Option.none, address: 0)
+	let outcome = Outcome.stopped(1, reason: StopReason.breakpoint, fault: StopFault.noFault, address: 0)
 	let stop = match consumes try session.engine.turned(Motion.run(RunTo.free()), pausing: false, outcome: outcome) otherwise panic("the program of an unreadable condition is gone") 'turn'
 		settled(m, final) gives try session.engine.settledBy(m, outcome: final) otherwise panic("the program of an unreadable condition is gone")
 		goOn gives panic("an unreadable condition did not stop")
@@ -473,7 +511,7 @@ end 'spinAt'
 
 // showing is an event after which its thread stands at pc with a stack pointer.
 function showing(consumes event HostEvent, thread Count, pc Count, sp Count) returns ScriptedEvent
-	return ScriptedEvent.make(event, shows: Option.some(ShownThread.make(thread, registers: spinAt(pc, sp: sp))))
+	return ScriptedEvent.make(event, shows: ShownChange.shown(ShownThread.make(thread, registers: spinAt(pc, sp: sp))))
 end 'showing'
 
 // divertedEngine is an engine stopped with the stepper at spinPc, over a host whose first event is the step off spinPc, diverted,
@@ -493,15 +531,15 @@ end 'divertedEngine'
 // divertedRun is the program's continue from spin's breakpoint, begun.
 function divertedRun(consumes after ScriptedEvents) returns DebugEngine with CodeHost
 	var engine = divertedEngine(after)
-	if not engine.armBreakpoint(spinPc, owner: BreakOwner.console, condition: Option.none, shown: StopView.hiding(0)) then panic("spin's breakpoint cannot be written")
-	if engine.resume().isSome() then panic("the continue from spin's breakpoint answered before the program ran")
+	if not engine.armBreakpoint(spinPc, owner: BreakOwner.console, condition: HoldCondition.unconditional, shown: StopView.hiding(0)) then panic("spin's breakpoint cannot be written")
+	try engine.resume() otherwise panic("the continue from spin's breakpoint answered before the program ran")
 	return engine
 end 'divertedRun'
 
 // divertedWalk is the next of the line at spinPc, begun, with no breakpoint on it.
 function divertedWalk(consumes after ScriptedEvents) returns DebugEngine with CodeHost
 	var engine = divertedEngine(after)
-	if engine.walk(WalkMode.over).isSome() then panic("the next from spin's line answered before the program ran")
+	try engine.walk(WalkMode.over) otherwise panic("the next from spin's line answered before the program ran")
 	return engine
 end 'divertedWalk'
 
@@ -571,7 +609,7 @@ function expectRunResumed(t Count)
 	var after = ScriptedEvents.create(0)
 	after.push(showing(HostEvent.breakpoint(t, address: spinPc), thread: t, pc: spinPc, sp: spinSp))
 	after.push(showing(HostEvent.singleStep(t, address: plus(spinPc, by: 4)), thread: t, pc: plus(spinPc, by: 4), sp: spinSp))
-	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: Option.none))
+	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: ShownChange.unchanged))
 	var engine = divertedRun(after)
 	let line = settledLine(engine)
 	if line != replyLine(DebugReply.exited(0)) then panic("a continue whose step off a breakpoint a signal diverted, resumed by thread {t}, answered '{line}', not the program's end")
@@ -610,12 +648,12 @@ test 'a stop that settles the motion lifts the resume trap, and the step is owed
 	var after = ScriptedEvents.create(0)
 	after.push(showing(HostEvent.breakpoint(otherThread, address: otherBreakpoint), thread: otherThread, pc: otherBreakpoint, sp: otherSp))
 	var engine = divertedRun(after)
-	if not engine.armBreakpoint(otherBreakpoint, owner: BreakOwner.console, condition: Option.none, shown: StopView.hiding(0)) then panic("the other breakpoint cannot be written")
+	if not engine.armBreakpoint(otherBreakpoint, owner: BreakOwner.console, condition: HoldCondition.unconditional, shown: StopView.hiding(0)) then panic("the other breakpoint cannot be written")
 	let line = settledLine(engine)
 	if not engine.reason.holds(StopReason.breakpoint) or engine.thread != otherThread then panic("the other thread's breakpoint answered '{line}'")
-	let held = engine.trapAt(spinPc)
-	if not held.isSome() or engine.trapServes(held.unwrap(), purpose: TrapPurpose.stepResume) then panic("the settled motion left the resume trap, or lifted spin's breakpoint with it")
-	if engine.owed.isSome() then panic("the settled motion still owes the diverted step")
+	let held = try engine.trapAt(spinPc) otherwise panic("the settled motion left the resume trap, or lifted spin's breakpoint with it")
+	if engine.trapServes(held, purpose: TrapPurpose.stepResume) then panic("the settled motion left the resume trap, or lifted spin's breakpoint with it")
+	if engine.owed.isAwaited() then panic("the settled motion still owes the diverted step")
 end 'a stop that settles the motion lifts the resume trap, and the step is owed no longer'
 
 // expectWalkedPast holds a walk begun at spinPc to its end, with the steps it begun, at spinLineAfter on a thread.
@@ -623,7 +661,7 @@ function expectWalkedPast(mutates engine DebugEngine with CodeHost, thread Count
 	let line = settledLine(engine)
 	if not engine.reason.holds(StopReason.step) or engine.thread != thread or engine.programCounter(thread) != spinLineAfter then panic("the walk answered '{line}', and thread {thread} stands at {engine.programCounter(thread)}")
 	if engine.host.stepsBegun != steps then panic("the walk begun {engine.host.stepsBegun} steps, not {steps}")
-	if engine.trapAt(spinPc).isSome() or engine.owed.isSome() then panic("the walk's end left the resume trap or the owed step")
+	if engine.isTrapAt(spinPc) or engine.owed.isAwaited() then panic("the walk's end left the resume trap or the owed step")
 end 'expectWalkedPast'
 
 // scriptStepOffResume scripts thread t's stop at the resume trap with a stack pointer, then its step to spin's next line.
@@ -720,7 +758,7 @@ function pausedOver(consumes memory WordMemory, pc Count, sp Count, consumes eve
 	var engine = DebugEngine.make(host, reader: changedSidecar(), textRva: 0, budgetMs: 1000)
 	engine.thread = stepper
 	engine.state = ProgramState.stopped
-	engine.reason = Option.some(StopReason.pause)
+	engine.reason = LastStop.stoppedFor(StopReason.pause)
 	return engine
 end 'pausedOver'
 
@@ -730,7 +768,7 @@ end 'changedRegisters'
 
 // changedEvent is an event after which the stepper stands at pc with the caller's stack pointer.
 function changedEvent(consumes event HostEvent, pc Count) returns ScriptedEvent
-	return ScriptedEvent.make(event, shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(pc, sp: changedCallerSp))))
+	return ScriptedEvent.make(event, shows: ShownChange.shown(ShownThread.make(stepper, registers: changedRegisters(pc, sp: changedCallerSp))))
 end 'changedEvent'
 
 // expectAtCaller holds the settled motion to a step's stop in main at an offset, with the steps it began and no trap left.
@@ -738,7 +776,7 @@ function expectAtCaller(mutates engine DebugEngine with CodeHost, at Count, step
 	let line = settledLine(engine)
 	if not engine.reason.holds(StopReason.step) or engine.programCounter(stepper) != at then panic("the motion answered '{line}', and the thread stands at {engine.programCounter(stepper)}")
 	if engine.host.stepsBegun != steps then panic("the motion begun {engine.host.stepsBegun} steps, not {steps}")
-	if engine.trapAt(mainReturned).isSome() or engine.trapAt(changedStubStart).isSome() then panic("the motion left a trap at its return")
+	if engine.isTrapAt(mainReturned) or engine.isTrapAt(changedStubStart) then panic("the motion left a trap at its return")
 end 'expectAtCaller'
 
 // engineInWork is the program stopped in work past its first instruction, whose events are those given and then the arrival
@@ -753,7 +791,7 @@ test 'a step over whose return lands in rt.returnPreempt runs on to the caller, 
 	var events = ScriptedEvents.create(0)
 	events.push(changedEvent(HostEvent.singleStep(stepper, address: changedStubStart), pc: changedStubStart))
 	var engine = engineInWork(events)
-	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
+	try engine.walk(WalkMode.over) otherwise panic("the next answered before the program ran")
 	expectAtCaller(engine, at: mainReturned, steps: 1)
 end 'a step over whose return lands in rt.returnPreempt runs on to the caller, and ends there'
 
@@ -789,7 +827,7 @@ function engineInRuntime(callerOrigin mxdbg.MxdbgOrigin, consumes after Scripted
 	placed(words, at: wordAt(innerSp, base: innerSp), value: outerReturned)
 	placed(words, at: wordAt(outerSp, base: innerSp), value: mainReturned)
 	var events = ScriptedEvents.create(0)
-	events.push(ScriptedEvent.make(HostEvent.singleStep(stepper, address: outerReturned), shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(outerReturned, sp: outerSp)))))
+	events.push(ScriptedEvent.make(HostEvent.singleStep(stepper, address: outerReturned), shows: ShownChange.shown(ShownThread.make(stepper, registers: changedRegisters(outerReturned, sp: outerSp)))))
 	var rest = after
 	for event in rest.drain() 'after'
 		events.push(event)
@@ -800,36 +838,36 @@ function engineInRuntime(callerOrigin mxdbg.MxdbgOrigin, consumes after Scripted
 	var engine = DebugEngine.make(host, reader: readSidecar(w, targetTriple: "x64-linux"), textRva: 0, budgetMs: 1000)
 	engine.thread = stepper
 	engine.state = ProgramState.stopped
-	engine.reason = Option.some(StopReason.pause)
+	engine.reason = LastStop.stoppedFor(StopReason.pause)
 	return engine
 end 'engineInRuntime'
 
 test 'a walk from the runtime that returns into the runtime runs to the program frame that called it, past another frame there, and ends'
 	for mode in [WalkMode.over, WalkMode.into] 'modes'
 		var after = ScriptedEvents.create(0)
-		after.push(ScriptedEvent.make(HostEvent.breakpoint(stepper, address: mainReturned), shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(mainReturned, sp: innerSp)))))
-		after.push(ScriptedEvent.make(HostEvent.singleStep(stepper, address: mainNextLine), shows: Option.none))
-		after.push(ScriptedEvent.make(HostEvent.breakpoint(stepper, address: mainReturned), shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(mainReturned, sp: runtimeCallerSp)))))
+		after.push(ScriptedEvent.make(HostEvent.breakpoint(stepper, address: mainReturned), shows: ShownChange.shown(ShownThread.make(stepper, registers: changedRegisters(mainReturned, sp: innerSp)))))
+		after.push(ScriptedEvent.make(HostEvent.singleStep(stepper, address: mainNextLine), shows: ShownChange.unchanged))
+		after.push(ScriptedEvent.make(HostEvent.breakpoint(stepper, address: mainReturned), shows: ShownChange.shown(ShownThread.make(stepper, registers: changedRegisters(mainReturned, sp: runtimeCallerSp)))))
 		var engine = engineInRuntime(mxdbg.MxdbgOrigin.authored, after: after)
-		if engine.walk(mode).isSome() then panic("the step answered before the program ran")
+		try engine.walk(mode) otherwise panic("the step answered before the program ran")
 		expectAtCaller(engine, at: mainReturned, steps: 2)
 	end 'modes'
 end 'a walk from the runtime that returns into the runtime runs to the program frame that called it, past another frame there, and ends'
 
 test 'a walk from the runtime that returns into the runtime with no program frame outside it runs on, with no trap left'
 	var after = ScriptedEvents.create(0)
-	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: Option.none))
+	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: ShownChange.unchanged))
 	var engine = engineInRuntime(mxdbg.MxdbgOrigin.synthesized, after: after)
-	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
+	try engine.walk(WalkMode.over) otherwise panic("the next answered before the program ran")
 	_ = settledLine(engine)
 	if engine.state != ProgramState.ended then panic("the program did not run to its end")
 	if engine.host.stepsBegun != 1 then panic("the walk begun {engine.host.stepsBegun} steps, not 1")
-	if engine.trapAt(mainReturned).isSome() then panic("the walk left a trap")
+	if engine.isTrapAt(mainReturned) then panic("the walk left a trap")
 end 'a walk from the runtime that returns into the runtime with no program frame outside it runs on, with no trap left'
 
 test 'a finish from a function whose return was changed runs to the caller, not to rt.returnPreempt'
 	var engine = engineInWork(ScriptedEvents.create(0))
-	if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+	try engine.finish(0) otherwise panic("the finish answered before the program ran")
 	expectAtCaller(engine, at: mainReturned, steps: 0)
 end 'a finish from a function whose return was changed runs to the caller, not to rt.returnPreempt'
 
@@ -840,7 +878,7 @@ test 'a stop in rt.returnPreempt stands in the caller at its call, and a next fr
 	var engine = changedEngine(plus(changedStubStart, by: 5), sp: minus(changedCallerSp, by: figureNamed(mxdbg.ReturnPreemptX64FrameBytesFigureName)), events: events)
 	let report = engine.stopReport()
 	if report.functionName != "main" or report.line != 1 then panic("a stop in rt.returnPreempt is in {report.functionName} at line {report.line}")
-	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
+	try engine.walk(WalkMode.over) otherwise panic("the next answered before the program ran")
 	expectAtCaller(engine, at: mainNextLine, steps: 1)
 end 'a stop in rt.returnPreempt stands in the caller at its call, and a next from it runs to the caller and goes on to its next line'
 
@@ -879,13 +917,13 @@ end 'onGreenStack'
 
 // atStackPointer is an event after which the stepper stands at pc with a stack pointer.
 function atStackPointer(consumes event HostEvent, pc Count, sp Count) returns ScriptedEvent
-	return ScriptedEvent.make(event, shows: Option.some(ShownThread.make(stepper, registers: changedRegisters(pc, sp: sp))))
+	return ScriptedEvent.make(event, shows: ShownChange.shown(ShownThread.make(stepper, registers: changedRegisters(pc, sp: sp))))
 end 'atStackPointer'
 
 // afterTheMove is an event before which the runtime has moved the green thread's stack.
 function afterTheMove(consumes event HostEvent, pc Count, sp Count) returns ScriptedEvent
 	var moved = atStackPointer(event, pc: pc, sp: sp)
-	moved.moves = Option.some(greenMemory(movedStackHigh, returnAt: movedWorkSp, pushedAt: minus(movedWorkSp, by: wordBytes)))
+	moved.moves = MemoryMove.moved(greenMemory(movedStackHigh, returnAt: movedWorkSp, pushedAt: minus(movedWorkSp, by: wordBytes)))
 	return moved
 end 'afterTheMove'
 
@@ -895,7 +933,7 @@ test 'a finish from a frame whose stack moved ends at that frame\'s return, and 
 	events.push(atStackPointer(HostEvent.singleStep(stepper, address: plus(mainReturned, by: 1)), pc: plus(mainReturned, by: 1), sp: plus(movedDeeperSp, by: wordBytes)))
 	events.push(atStackPointer(HostEvent.breakpoint(stepper, address: mainReturned), pc: mainReturned, sp: plus(movedWorkSp, by: wordBytes)))
 	var engine = onGreenStack(events)
-	if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+	try engine.finish(0) otherwise panic("the finish answered before the program ran")
 	expectAtCaller(engine, at: mainReturned, steps: 1)
 end 'a finish from a frame whose stack moved ends at that frame\'s return, and a deeper frame\'s return runs on'
 
@@ -907,9 +945,9 @@ test 'a next over a call during which the stack moved goes on in the same frame,
 	events.push(atStackPointer(HostEvent.breakpoint(stepper, address: recursionReturned), pc: recursionReturned, sp: movedWorkSp))
 	events.push(atStackPointer(HostEvent.singleStep(stepper, address: workNextLine), pc: workNextLine, sp: movedWorkSp))
 	var engine = onGreenStack(events)
-	if engine.walk(WalkMode.over).isSome() then panic("the next answered before the program ran")
+	try engine.walk(WalkMode.over) otherwise panic("the next answered before the program ran")
 	expectAtCaller(engine, at: workNextLine, steps: 3)
-	if engine.trapAt(recursionReturned).isSome() then panic("the next left a trap at the return of the call it ran over")
+	if engine.isTrapAt(recursionReturned) then panic("the next left a trap at the return of the call it ran over")
 end 'a next over a call during which the stack moved goes on in the same frame, past a deeper return, to its next line'
 
 // returnedAt is the stepper's stop at a return address with a stack pointer, and its step off the trap there.
@@ -937,7 +975,7 @@ test 'each return of a deeper frame renews the bound of the wait for a finish'
 	end 'frames'
 	events.append(returnedAt(mainReturned, sp: changedCallerSp))
 	var engine = onGreenStack(events)
-	if engine.finish(0).isSome() then panic("the finish answered before the program ran")
+	try engine.finish(0) otherwise panic("the finish answered before the program ran")
 	if not isSettledInALateWait(engine) then panic("the wait gave up with {engine.host.events.count()} events of the script left")
 	if engine.programCounter(stepper) != mainReturned or engine.host.stepsBegun != 3 then panic("the finish stands at {engine.programCounter(stepper)} after {engine.host.stepsBegun} steps")
 end 'each return of a deeper frame renews the bound of the wait for a finish'
@@ -946,13 +984,13 @@ test 'a return that brings a finish no nearer leaves the bound of its wait as it
 	let far = minus(changedCallerSp, by: 2 * wordBytes)
 	for elsewhere in [far, minus(far, by: wordBytes), plus(changedCallerSp, by: wordBytes), otherSp] 'returns'
 		var events = returnedAt(mainReturned, sp: far)
-		events.push(ScriptedEvent.make(HostEvent.timedOut, shows: Option.none))
+		events.push(ScriptedEvent.make(HostEvent.timedOut, shows: ShownChange.unchanged))
 		events.append(returnedAt(mainReturned, sp: elsewhere))
 		events.append(returnedAt(mainReturned, sp: changedCallerSp))
 		var engine = onGreenStack(events)
-		if engine.finish(0).isSome() then panic("the finish answered before the program ran")
-		if isSettledInALateWait(engine) or not engine.nearing.at.isSome() then panic("the first return of a deeper frame does not renew the bound")
-		engine.nearing.at = Option.some(0)
+		try engine.finish(0) otherwise panic("the finish answered before the program ran")
+		if isSettledInALateWait(engine) or not hasComeNearer(engine) then panic("the first return of a deeper frame does not renew the bound")
+		engine.nearing.nearer = NearerAt.at(0)
 		if isSettledInALateWait(engine) then panic("a return at {elsewhere}, after one at {far}, renews the bound")
 	end 'returns'
 end 'a return that brings a finish no nearer leaves the bound of its wait as it was'

@@ -35,32 +35,63 @@ end 'HeaderCondition'
 // mostFindingBytes is how much of what is said of a function is shown.
 let mostFindingBytes = 4096 as Count
 
+union FindingCondition
+	required(condition HeaderCondition)
+	unconditional
+end 'FindingCondition'
+
+union FindingName
+	named(name String)
+	unnamed
+
+	function text(fallback String) returns String
+		return match self 'name'
+			named(held) gives held.clone()
+			unnamed gives fallback.clone()
+		end 'name'
+	end 'text'
+end 'FindingName'
+
+union HeaderSite
+	located(at cheader.HeaderPosition)
+	unplaced
+end 'HeaderSite'
+
+union HeaderSource
+	standard(name String)
+	other
+end 'HeaderSource'
+
+union CPlace
+	located(at cheader.Place)
+	unplaced
+end 'CPlace'
+
 // HeaderFinding is one line that is said of a function. What follows the name of its subject, in quotation marks and with a space
 // between, is text.
 type HeaderFinding
 	var kind as HeaderFindingKind
-	// condition is which one a finding of the kind condition is, and none for any other.
-	var condition as Option with HeaderCondition
-	// subject is the record that a note is about, or none where the finding is about the function.
-	var subject as Option with PlacedName
-	// parameter is the name of the parameter that the finding is about, and none for the result and for the function itself.
-	var parameter as Option with String
+	var condition as FindingCondition
+	// subject is the record that a note is about, or unnamed where the finding is about the function.
+	var subject as CrossingDeclaration
+	// parameter is the name of the parameter that the finding is about, and unnamed for the result and for the function itself.
+	var parameter as FindingName
 	// field is the name of the field of the parameter's or the result's record.
-	var field as Option with String
+	var field as FindingName
 	var text as String
 	// place is what stands in the header there, as text names it.
-	var place as Option with cheader.HeaderPosition
-	// saidUnder is the function whose line says a condition that is this function's too, or none where the line is this one's.
-	var saidUnder as Option with PlacedName
+	var place as HeaderSite
+	// saidUnder is the function whose line says a condition that is this function's too, or unnamed where the line is this one's.
+	var saidUnder as CrossingDeclaration
 	// isUnwritable is whether the difference is one that no declaration mends.
 	var isUnwritable as bool
 
-	static function make(kind HeaderFindingKind, consumes text String, consumes place Option with cheader.HeaderPosition) returns HeaderFinding
-		return HeaderFinding{kind: kind, condition: Option.none, subject: Option.none, parameter: Option.none, field: Option.none, text: table.shownText(text, most: mostFindingBytes), place: place, saidUnder: Option.none, isUnwritable: false}
+	static function make(kind HeaderFindingKind, consumes text String, consumes place HeaderSite) returns HeaderFinding
+		return HeaderFinding{kind: kind, condition: FindingCondition.unconditional, subject: CrossingDeclaration.unnamed, parameter: FindingName.unnamed, field: FindingName.unnamed, text: table.shownText(text, most: mostFindingBytes), place: place, saidUnder: CrossingDeclaration.unnamed, isUnwritable: false}
 	end 'make'
 
 	static function unwritable(consumes text String, consumes place cheader.HeaderPosition) returns HeaderFinding
-		var finding = HeaderFinding.make(HeaderFindingKind.difference, text: text, place: Option.some(place))
+		var finding = HeaderFinding.make(HeaderFindingKind.difference, text: text, place: HeaderSite.located(place))
 		finding.isUnwritable = true
 		return finding
 	end 'unwritable'
@@ -68,8 +99,8 @@ type HeaderFinding
 	// subjectOr is what the finding is said of: its own subject, or the function.
 	function subjectOr(function_ PlacedName) returns PlacedName
 		return match subject 'subject'
-			some(own) gives own.clone()
-			none gives function_.clone()
+			named(own) gives own.clone()
+			unnamed gives function_.clone()
 		end 'subject'
 	end 'subjectOr'
 
@@ -106,17 +137,16 @@ typealias ParameterNameList = Array with ParameterNames
 type HeaderAnswer
 	var declared as PlacedName
 	var status as HeaderStatus
-	// header is where C's declaration stands, and none for inNoHeader.
-	var header as Option with cheader.HeaderPosition
+	var header as HeaderSite
 	// findings are in the order of printing.
 	var findings as HeaderFindings
 	// names are those of the parameters, where both declarations have as many.
 	var names as ParameterNameList
 	// cLibraryHeader is the header of the C library by which the function is declared, where it is the C library's.
-	var cLibraryHeader as Option with String
+	var cLibraryHeader as HeaderSource
 
-	static function make(consumes declared PlacedName, status HeaderStatus, consumes header Option with cheader.HeaderPosition) returns HeaderAnswer
-		return HeaderAnswer{declared: declared, status: status, header: header, findings: HeaderFindings.create(0), names: ParameterNameList.create(0), cLibraryHeader: Option.none}
+	static function make(consumes declared PlacedName, status HeaderStatus, consumes header HeaderSite) returns HeaderAnswer
+		return HeaderAnswer{declared: declared, status: status, header: header, findings: HeaderFindings.create(0), names: ParameterNameList.create(0), cLibraryHeader: HeaderSource.other}
 	end 'make'
 
 	function isConditional() returns bool
@@ -228,13 +258,12 @@ union HeaderLookup
 	macro(place cheader.HeaderPosition)
 	nowhere
 
-	// function is C's function that the lookup met, or none.
-	function met() returns Option with cheader.CFunctionId
+	function met() returns cheader.CFunctionId throws Miss
 		return match self 'lookup'
-			found(id) gives Option.some(id)
-			renamed(id) gives Option.some(id)
-			macro(_) gives Option.none
-			nowhere gives Option.none
+			found(id) gives id
+			renamed(id) gives id
+			macro(_) throws Miss.notFound
+			nowhere throws Miss.notFound
 		end 'lookup'
 	end 'met'
 end 'HeaderLookup'
@@ -252,14 +281,14 @@ function functionsBySymbol(d cheader.HeaderDeclarations) returns FunctionBySymbo
 end 'functionsBySymbol'
 
 function headerLookup(name String, d cheader.HeaderDeclarations, functions FunctionBySymbol) returns HeaderLookup
-	let bySymbol = functions.copied(name)
-	if bySymbol.isSome() then return HeaderLookup.found(bySymbol.unwrap())
-	let byName = d.functionNamed(name)
-	if byName.isSome() then return HeaderLookup.renamed(byName.unwrap())
-	return match d.macroNamed(name) 'macro'
-		some(place) gives HeaderLookup.macro(place.clone())
-		none gives HeaderLookup.nowhere
-	end 'macro'
+	if let bySymbol = try functions.copied(name) 'bySymbol'
+		return HeaderLookup.found(bySymbol)
+	end 'bySymbol'
+	if let byName = try d.functionNamed(name) 'byName'
+		return HeaderLookup.renamed(byName)
+	end 'byName'
+	let place = try d.macroNamed(name) otherwise return HeaderLookup.nowhere
+	return HeaderLookup.macro(place.clone())
 end 'headerLookup'
 
 let inNoGivenHeader = "is in no given header"
@@ -306,9 +335,8 @@ function programAnswers(program ComparedProgram, consumes listing cheader.Header
 		var answer = HeaderTypeAnswer.make(here.declared.clone())
 		for declared in here.functions 'functions'
 			let lookup = headerLookup(declared.declared.name, d: declarations, functions: functions)
-			let id = lookup.met()
-			if id.isSome() 'met'
-				met.push(id.unwrap())
+			if let id = try lookup.met() 'met'
+				met.push(id)
 				answer.isCompared = true
 			end 'met'
 			asked.push(AskedFunction.make(declared.clone(), lookup: lookup))
@@ -321,15 +349,16 @@ function programAnswers(program ComparedProgram, consumes listing cheader.Header
 		typeNames.push(held.declared.name.clone())
 	end 'named'
 	let constants = safeffigen.headerConstants(listing, typeNames: typeNames, bare: bare)
-	answers.constants = constantAnswers(program, constants: constants, d: declarations, numbers: ast.writtenNumberBounds(bare))
+	let numbers = try ast.PointerNumbers.bounded(ast.writtenNumberBounds(bare)) otherwise ast.PointerNumbers.nullOnly
+	answers.constants = constantAnswers(program, constants: constants, d: declarations, numbers: numbers)
 	var places = cheader.CPlaces.create(0)
 	for id in met 'met'
 		places.push(declarations.functionAt(id).place)
 	end 'met'
 	for held in answers.constants 'constants'
 		match held.place 'place'
-			some(at) then places.push(at)
-			none then break
+			located(at) then places.push(at)
+			unplaced then break
 		end 'place'
 	end 'constants'
 	for (i, header) in headers.enumerated() 'headers'
@@ -347,9 +376,9 @@ function functionAnswers(asked AskedFunctions, mutates run HeaderRun, d cheader.
 	for held in asked 'functions'
 		match held.lookup 'lookup'
 			found(id) then answers.push(comparedAnswer(held.here, there: d.functionAt(id), run: run, d: d))
-			renamed(id) then answers.push(absentAnswer(held, d: d, place: Option.some(d.positionOf(d.functionAt(id).place))))
-			macro(place) then answers.push(absentAnswer(held, d: d, place: Option.some(place.clone())))
-			nowhere then answers.push(absentAnswer(held, d: d, place: Option.none))
+			renamed(id) then answers.push(absentAnswer(held, d: d, place: HeaderSite.located(d.positionOf(d.functionAt(id).place))))
+			macro(place) then answers.push(absentAnswer(held, d: d, place: HeaderSite.located(place.clone())))
+			nowhere then answers.push(absentAnswer(held, d: d, place: HeaderSite.unplaced))
 		end 'lookup'
 	end 'functions'
 	return answers
@@ -357,11 +386,11 @@ end 'functionAnswers'
 
 function comparedAnswer(here ComparedFunction, there cheader.CFunction, mutates run HeaderRun, d cheader.HeaderDeclarations) returns HeaderAnswer
 	let reading = compareFunction(here.declared, parameters: here.parameters, result: here.result, run: run, d: d, there: there)
-	var answer = HeaderAnswer.make(here.declared.clone(), status: reading.status(), header: Option.some(reading.position.clone()))
+	var answer = HeaderAnswer.make(here.declared.clone(), status: reading.status(), header: HeaderSite.located(reading.position.clone()))
 	answer.findings = reading.printed(run)
 	run.learn(reading)
 	answer.names = namesOfBoth(here.parameters, d: d, there: there)
-	answer.cLibraryHeader = d.cLibraryHeaderOf(there.place)
+	answer.cLibraryHeader = try HeaderSource.standard(d.cLibraryHeaderOf(there.place)) otherwise HeaderSource.other
 	return answer
 end 'comparedAnswer'
 
@@ -374,8 +403,8 @@ function namesOfBoth(here Crossings, d cheader.HeaderDeclarations, there cheader
 	return names
 end 'namesOfBoth'
 
-function absentAnswer(asked AskedFunction, d cheader.HeaderDeclarations, consumes place Option with cheader.HeaderPosition) returns HeaderAnswer
-	var answer = HeaderAnswer.make(asked.here.declared.clone(), status: HeaderStatus.inNoHeader, header: Option.none)
+function absentAnswer(asked AskedFunction, d cheader.HeaderDeclarations, consumes place HeaderSite) returns HeaderAnswer
+	var answer = HeaderAnswer.make(asked.here.declared.clone(), status: HeaderStatus.inNoHeader, header: HeaderSite.unplaced)
 	answer.findings.push(HeaderFinding.make(HeaderFindingKind.absent, text: absentText(asked.lookup, d: d), place: place))
 	return answer
 end 'absentAnswer'

@@ -85,19 +85,15 @@ function refuseMore(mutates r Reader, name String) throws Stop
 	if r.file.lexed.kind != CTokenKind.end then throw Stop.at(r.file.lexed.place(), why: "more than '#{name}' takes")
 end 'refuseMore'
 
-// directiveOf reads the name of a directive whose `#` has been read, and is none for a line that holds the `#` alone.
-function directiveOf(mutates r Reader) returns Option with CToken throws Stop
+// directiveOf reads the name of a directive whose `#` has been read. A line that holds the `#` alone has the end for one.
+function directiveOf(mutates r Reader) returns CToken throws Stop
 	try advance(r, withinLine: true)
-	if r.file.lexed.kind == CTokenKind.end then return Option.none
-	return Option.some(r.token())
+	if r.file.lexed.kind == CTokenKind.end then return CToken.ending(noPlace)
+	return r.token()
 end 'directiveOf'
 
 function readDirective(mutates r Reader) throws Stop
-	let read = try directiveOf(r)
-	let name = match read 'read'
-		some(token) gives token.clone()
-		none gives CToken.ending(noPlace)
-	end 'read'
+	let name = try directiveOf(r)
 	if name.kind == CTokenKind.end then return
 	let text = r.spellings.textOf(name.text)
 	let directive = try DirectiveName.fromRawValue(text) otherwise throw Stop.at(name.place, why: "a directive '#{shortened(text)}', which the reader does not know")
@@ -135,7 +131,7 @@ function readUndefine(mutates r Reader, place Place) throws Stop
 	try checkNameIsFree(r, name: name)
 	if r.origin() == SourceOrigin.file and isUndefined(r, name: name.text) then return
 	let handle = r.macros.named(name.text)
-	_ = r.unsettled.remove(name.text as Count)
+	try r.unsettled.remove(name.text as Count) otherwise ignore
 	r.removals.insert(name.text as Count, value: Removal.byUser if r.origin() == SourceOrigin.commandLine else Removal.byText)
 	if handle == 0 'none'
 		noteAltered(r, name: name.text)
@@ -213,9 +209,9 @@ end 'lineNumberOf'
 
 // openGroup reads an #if, #ifdef or #ifndef in text that is read.
 function openGroup(mutates r Reader, directive DirectiveName, place Place) throws Stop
-	let answer = try liveOf(r, directive: directive, place: place)
-	if not answer.isSome() then return
-	let isLive = answer.unwrap()
+	let liveness = try liveOf(r, directive: directive, place: place)
+	if liveness == CLiveness.readToEnd then return
+	let isLive = liveness == CLiveness.live
 	try pushGroup(r, place: place, outerIsLive: true, isLive: isLive)
 	if not isLive then try skipGroup(r)
 end 'openGroup'
@@ -236,24 +232,24 @@ end 'answerOf'
 
 function isDefinedName(mutates r Reader, name CToken) returns bool throws Stop
 	let answer = definedAnswer(r, name: name.text)
-	if answer.isSome() then return answer.unwrap()
+	if answer != Definedness.unknown then return answer == Definedness.defined
 	let unanswered = unansweredOf(r, name: name.text)
-	r.unanswered = Option.some(unanswered.clone())
+	r.unanswered = ConditionEnd.unanswered(unanswered.clone())
 	throw Stop.at(name.place, why: unanswered.why.clone())
 end 'isDefinedName'
 
-// definedAnswer is whether name is a macro here, or none where the reader does not know.
-function definedAnswer(r Reader, name SpellingId) returns Option with bool
+// definedAnswer is whether name is a macro here.
+function definedAnswer(r Reader, name SpellingId) returns Definedness
 	let handle = r.macros.named(name)
 	if handle > 0 'held'
 		let macro = r.macros.at(handle)
-		return Option.some(macro.form != MacroForm.builtIn or macro.builtIn.isDefinedIn(r.cTarget))
+		return Definedness.defined if macro.form != MacroForm.builtIn or macro.builtIn.isDefinedIn(r.cTarget) else Definedness.undefined
 	end 'held'
-	if builtinName(r.spellings.textOf(name), target: r.cTarget) then return Option.some(true)
+	if builtinName(r.spellings.textOf(name), target: r.cTarget) then return Definedness.defined
 	let answer = libraryAnswer(r, name: name)
-	if answer == LibraryAnswer.yes then return Option.some(true)
-	if r.unsettled.has(name as Count) then return Option.some(true) if unsettledAt(r, name: name).isDefined else Option.none
-	return Option.some(false) if answer == LibraryAnswer.no else Option.none
+	if answer == LibraryAnswer.yes then return Definedness.defined
+	if r.unsettled.has(name as Count) then return Definedness.defined if unsettledAt(r, name: name).isDefined else Definedness.unknown
+	return Definedness.undefined if answer == LibraryAnswer.no else Definedness.unknown
 end 'definedAnswer'
 
 // endPart reads the directive that ends a part of a conditional that was read.
@@ -277,10 +273,9 @@ function readPart(mutates r Reader, directive DirectiveName, place Place) return
 		group.isLive = group.outerIsLive and not group.isTaken
 		try readRest(r)
 	end 'else' else if group.outerIsLive and not group.isTaken 'asked'
-		let answer = try liveOf(r, directive: directive, place: place)
-		// Such a conditional has been read to its end.
-		if not answer.isSome() then return true
-		group.isLive = answer.unwrap()
+		let liveness = try liveOf(r, directive: directive, place: place)
+		if liveness == CLiveness.readToEnd then return true
+		group.isLive = liveness == CLiveness.live
 	end 'asked' else 'unasked'
 		group.isLive = false
 		try readRest(r)
@@ -368,7 +363,7 @@ function readInclude(mutates r Reader, place Place, isNext bool) throws Stop
 	end 'made'
 	let header = try headerNamed(r, text: text, place: name)
 	let found = try findHeader(r, header: header, isNext: isNext, place: name)
-	let quoting = Option.some(header.name.clone()) if header.isQuoted else Option.none as Option with String
+	let quoting = IncludeForm.quoted(header.name.clone()) if header.isQuoted else IncludeForm.bracketed
 	match consumes found 'found'
 		at(source, directory) then try includeSource(r, source: source, directory: directory, quoting: quoting, place: name)
 		missing then throw Stop.at(name, why: "{missingText(header, asker: r.settings.asker)}{r.library.lackingText()}")

@@ -170,6 +170,7 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	var types = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
 	let owner = c.owner
+	var places = SignaturePlaces.ofClosure()
 	for i in 0 upto n 'params'
 		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
 		if shape == ast.noType and ast.closureParamType(ms.tree(), id: param) == 0 'untyped'
@@ -177,19 +178,16 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: param), code: diag.errUnsupportedFeature, cause: diag.ErrorCause.needsExpectedType, msg: "the closure parameter '{name}' has no type, which only a closure written where a function type is expected may leave out; write it: '{typedParam(c, p: p, ms: ms, e: e, index: i, name: name)}'", errs: errs)
 			return ast.noType
 		end 'untyped'
-		var spec as ast.ParamSpec
-		match consumes closureParam(c, p: p, ms: ms, param: param, shape: shape, index: i, errs: errs) 'param'
-			some(taken) then spec = taken
-			none then return ast.noType
-		end 'param'
+		let spec = try closureParam(c, p: p, ms: ms, param: param, shape: shape, index: i, places: places, errs: errs) otherwise return ast.noType
 		types.push(spec.ty)
 		convs.push(spec.conv)
+		if i == 0 then places = places.calledOr(p, ms: ms, first: spec.ty, conv: spec.conv)
 	end 'params'
 	var result = ast.noType
 	var resultHint = ast.noType
 	let returnsRef = ast.closureExprReturns(ms.tree(), id: e)
 	if returnsRef != 0 'declared'
-		result = resolvePlaceType(c, p: p, ms: ms, tr: returnsRef, selfTy: owner, place: "the result of a closure", errs: errs)
+		result = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: owner, place: places.result, errs: errs)
 		if result == ast.noType then return ast.noType
 	end 'declared' else if shape != ast.noType 'expected'
 		result = ast.funcResult(ms.types, reads: p.types, t: shape)
@@ -201,8 +199,10 @@ function checkClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if made == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy == ast.noType 'failed'
 		return ast.noType
 	end 'failed'
-	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy, place: "the result of a closure", errs: errs) then return ast.noType
-	let t = ast.internFuncType(ms.types, reads: p.types, params: types, shape: ast.FuncShape.make(convs, mutatesCaptures: mutating), result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy)
+	let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made).retTy
+	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: given, place: places.result, errs: errs) then return ast.noType
+	if returnsRef == 0 then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), t: given, place: places.result)
+	let t = ast.internFuncType(ms.types, reads: p.types, params: types, shape: ast.FuncShape.make(convs, mutatesCaptures: mutating), result: given)
 	var info = ast.ClosureInfo.make(made, ty: t, captures: ast.CaptureList.create(0))
 	var capturedSlot as Count
 	if c.typing.closures.find(e as Count, slot: capturedSlot) 'foundCaptured'
@@ -253,14 +253,12 @@ function checkUnofferedClosure(mutates c Checker, p ast.Project, mutates ms ast.
 	let paramsRef = ast.closureExprParamsRef(ms.tree(), id: e)
 	var types = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
+	var places = SignaturePlaces.ofClosure()
 	for i in 0 upto ms.tree().listLen(paramsRef) 'params'
-		var spec as ast.ParamSpec
-		match consumes closureParam(c, p: p, ms: ms, param: ms.tree().listAt(paramsRef, index: i) as ast.NodeID, shape: ast.noType, index: i, errs: errs) 'param'
-			some(taken) then spec = taken
-			none then return
-		end 'param'
+		let spec = try closureParam(c, p: p, ms: ms, param: ms.tree().listAt(paramsRef, index: i) as ast.NodeID, shape: ast.noType, index: i, places: places, errs: errs) otherwise return
 		types.push(spec.ty)
 		convs.push(spec.conv)
+		if i == 0 then places = places.calledOr(p, ms: ms, first: spec.ty, conv: spec.conv)
 	end 'params'
 	_ = checkClosureBody(c, p: p, ms: ms, e: e, types: types, convs: convs, result: ast.noType, resultHint: ast.noType, mutating: false, errs: errs)
 end 'checkUnofferedClosure'
@@ -268,20 +266,20 @@ end 'checkUnofferedClosure'
 // closureParam is the parameter param, at index of its closure, written for the function type shape or for none. One
 // written with a type keeps its written convention. One written without a type is the parameter of shape at index whole,
 // but for a convention it writes, which the fit of the closure to shape then holds to shape's; with no shape its type is
-// none, a local whose type was refused. It is none where its written type is refused.
-function closureParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.NodeID, shape ast.TypeID, index Count, mutates errs diag.ErrorList) returns Option with ast.ParamSpec
+// none, a local whose type was refused. It throws where its written type is refused, which stands in places.
+function closureParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.NodeID, shape ast.TypeID, index Count, places SignaturePlaces, mutates errs diag.ErrorList) returns ast.ParamSpec throws Reported
 	let written = ast.closureParamConvention(ms.tree(), id: param)
 	let tr = ast.closureParamType(ms.tree(), id: param)
 	if tr != 0 'typed'
 		let owner = c.owner
-		let t = resolvePlaceType(c, p: p, ms: ms, tr: tr, selfTy: owner, place: "a parameter of a closure", errs: errs)
-		if t == ast.noType then return Option.none
-		return Option.some(ast.ParamSpec.make("", ty: t, conv: ast.parseConvention(written)))
+		let t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, place: places.parameter, errs: errs)
+		if t == ast.noType then throw Reported.refused
+		return ast.ParamSpec.make("", ty: t, conv: ast.parseConvention(written))
 	end 'typed'
-	if shape == ast.noType then return Option.some(ast.ParamSpec.make("", ty: ast.noType, conv: ast.parseConvention(written)))
+	if shape == ast.noType then return ast.ParamSpec.make("", ty: ast.noType, conv: ast.parseConvention(written))
 	var spec = paramOfType(p, ms: ms, t: shape, index: index)
 	if written != "" then spec.conv = ast.parseConvention(written)
-	return Option.some(spec)
+	return spec
 end 'closureParam'
 
 // paramOfType is the parameter at index of the function type t, every property the type gives it, which a closure written
@@ -410,9 +408,7 @@ function resultConstant(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 		if ms.tree().kindOf(literal) == ast.NodeKind.condExpr and lookupScopes(c.scopes, name: name) == ast.noLocal then return false
 		t = c.typing.localAt(local as Count).ty
 	end 'local' else 'module'
-		let bound = ast.nodeDecl(p, ms: ms, node: e as Count)
-		if not bound.isSome() then return false
-		let ref = bound.unwrap()
+		let ref = try ast.nodeDecl(p, ms: ms, node: e as Count) otherwise return false
 		if ref.module != c.modID or not ast.declIsConst(p, ref: ref) then return false
 		t = (try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return false).ty
 		literal = bareLiteral(p, ms: ms, value: ast.constValueNode(p, ref: ref), t: t)

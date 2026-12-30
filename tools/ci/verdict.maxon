@@ -93,15 +93,17 @@ end 'Log'
 
 // The streams, and the files GITHUB_OUTPUT and GITHUB_STEP_SUMMARY name, where Actions names them.
 type ActionsLog implements Log
-	let outputFile as Option with String
-	let summaryFile as Option with String
+	let outputFile as SuppliedText
+	let summaryFile as SuppliedText
 
-	static function make(consumes outputFile Option with String, consumes summaryFile Option with String) returns Self
+	static function make(consumes outputFile SuppliedText, consumes summaryFile SuppliedText) returns Self
 		return Self{outputFile: outputFile, summaryFile: summaryFile}
 	end 'make'
 
 	static function ofEnvironment() returns Self
-		return Self{outputFile: environmentSetting("GITHUB_OUTPUT"), summaryFile: environmentSetting("GITHUB_STEP_SUMMARY")}
+		let output = try SuppliedText.given(environmentSetting("GITHUB_OUTPUT")) otherwise SuppliedText.omitted
+		let summary = try SuppliedText.given(environmentSetting("GITHUB_STEP_SUMMARY")) otherwise SuppliedText.omitted
+		return Self.make(output, summaryFile: summary)
 	end 'ofEnvironment'
 
 	function say(mutates self, line String)
@@ -114,15 +116,15 @@ type ActionsLog implements Log
 
 	function output(mutates self, text String) throws CiFault
 		match self.outputFile 'file'
-			some(path) then try appendText(path, text: text)
-			none then return
+			given(path) then try appendText(path, text: text)
+			omitted then return
 		end 'file'
 	end 'output'
 
 	function summary(mutates self, text String) throws CiFault
 		match self.summaryFile 'file'
-			some(path) then try appendText(path, text: text)
-			none then return
+			given(path) then try appendText(path, text: text)
+			omitted then return
 		end 'file'
 	end 'summary'
 end 'ActionsLog'
@@ -134,11 +136,36 @@ function appendText(path String, text String) throws CiFault
 	try writer.writeAllText(text) otherwise throw fault
 end 'appendText'
 
-// The variable `name`, absent where it is unset or empty.
-function environmentSetting(name String) returns Option with String
-	let value = try Process.environmentVariable(name) otherwise return Option.none
-	if value.isEmpty() then return Option.none
-	return Option.some(value.clone())
+union SuppliedText
+	omitted
+	given(text String)
+
+	function isGiven() returns bool
+		return match self 'state'
+			given gives true
+			omitted gives false
+		end 'state'
+	end 'isGiven'
+
+	function equals(expected String) returns bool
+		return match self 'field'
+			omitted gives false
+			given(text) gives text == expected
+		end 'field'
+	end 'equals'
+
+	function value() returns String throws Miss
+		return match self 'field'
+			omitted throws Miss.notFound
+			given(text) gives text.clone()
+		end 'field'
+	end 'value'
+end 'SuppliedText'
+
+function environmentSetting(name String) returns String throws Miss
+	let value = try Process.environmentVariable(name) otherwise throw Miss.notFound
+	if value.isEmpty() then throw Miss.notFound
+	return value.clone()
 end 'environmentSetting'
 
 // The number that `text`, which is digits alone, spells.
@@ -173,11 +200,11 @@ end 'LaneConclusion'
 // A step of a job as the jobs API gives it.
 type JobStep
 	let name as String
-	let conclusion as Option with String
-	let startedAt as Option with String
-	let completedAt as Option with String
+	let conclusion as SuppliedText
+	let startedAt as SuppliedText
+	let completedAt as SuppliedText
 
-	static function make(consumes name String, consumes conclusion Option with String, consumes startedAt Option with String, consumes completedAt Option with String) returns Self
+	static function make(consumes name String, consumes conclusion SuppliedText, consumes startedAt SuppliedText, consumes completedAt SuppliedText) returns Self
 		return Self{name: name, conclusion: conclusion, startedAt: startedAt, completedAt: completedAt}
 	end 'make'
 end 'JobStep'
@@ -189,29 +216,35 @@ typealias JobSteps = Array with JobStep
 type Job
 	let name as String
 	let completed as bool
-	let conclusion as Option with String
+	let conclusion as SuppliedText
 	let ran as bool
-	let startedAt as Option with String
-	let completedAt as Option with String
+	let startedAt as SuppliedText
+	let completedAt as SuppliedText
 	let steps as JobSteps
 	// checkRun is the URL of the job's check run, which holds its annotations.
-	let checkRun as Option with String
+	let checkRun as SuppliedText
 
-	static function make(consumes name String, completed bool, consumes conclusion Option with String, ran bool, consumes startedAt Option with String, consumes completedAt Option with String, consumes steps JobSteps, consumes checkRun Option with String) returns Self
+	static function make(consumes name String, completed bool, consumes conclusion SuppliedText, ran bool, consumes startedAt SuppliedText, consumes completedAt SuppliedText, consumes steps JobSteps, consumes checkRun SuppliedText) returns Self
 		return Self{name: name, completed: completed, conclusion: conclusion, ran: ran, startedAt: startedAt, completedAt: completedAt, steps: steps, checkRun: checkRun}
 	end 'make'
 end 'Job'
 
 typealias Jobs = Array with Job
 
-// Appends the jobs of one page of the jobs API to `jobs`.
+function readJobTextIfPresent(answer JsonDoc, node JsonNodeId, name String, mutates field SuppliedText) throws CiFault
+	if let child = try memberOf(answer, node: node, name: name) 'supplied'
+		field = SuppliedText.given(try memberText(answer, child: child, name: name))
+	end 'supplied'
+end 'readJobTextIfPresent'
+
 function readJobs(answer JsonDoc, mutates jobs Jobs) throws CiFault
 	for node in try listOf(answer, node: answer.root, name: "jobs") 'jobs'
 		var runner = 0 as AnswerNumber
-		if memberOf(answer, node: node, name: "runner_id").isSome() then runner = try numberOf(answer, node: node, name: "runner_id")
+		if hasMember(answer, node: node, name: "runner_id") then runner = try numberOf(answer, node: node, name: "runner_id")
 		let steps = try stepsOf(answer, job: node)
 		let status = try textOf(answer, node: node, name: "status")
-		let checkRun = try optionalTextOf(answer, node: node, name: "check_run_url")
+		var checkRun = SuppliedText.omitted
+		try readJobTextIfPresent(answer, node: node, name: "check_run_url", field: checkRun)
 		let own = try stepOf(answer, node: node)
 		jobs.push(Job.make(own.name.clone(), completed: status == "completed", conclusion: own.conclusion.clone(), ran: runner != 0 or steps.count() > 0, startedAt: own.startedAt.clone(), completedAt: own.completedAt.clone(), steps: steps, checkRun: checkRun))
 	end 'jobs'
@@ -219,9 +252,8 @@ end 'readJobs'
 
 function stepsOf(answer JsonDoc, job JsonNodeId) returns JobSteps throws CiFault
 	var steps = JobSteps.create(0)
-	let listed = memberOf(answer, node: job, name: "steps")
-	if not listed.isSome() then return steps
-	for node in try elementsOf(answer, node: listed.unwrap(), name: "steps") 'steps'
+	let listed = try memberOf(answer, node: job, name: "steps") otherwise return steps
+	for node in try elementsOf(answer, node: listed, name: "steps") 'steps'
 		steps.push(try stepOf(answer, node: node))
 	end 'steps'
 	return steps
@@ -230,9 +262,12 @@ end 'stepsOf'
 // What the jobs API gives of a step, and of a job itself.
 function stepOf(answer JsonDoc, node JsonNodeId) returns JobStep throws CiFault
 	let name = try textOf(answer, node: node, name: "name")
-	let conclusion = try optionalTextOf(answer, node: node, name: "conclusion")
-	let startedAt = try optionalTextOf(answer, node: node, name: "started_at")
-	let completedAt = try optionalTextOf(answer, node: node, name: "completed_at")
+	var conclusion = SuppliedText.omitted
+	try readJobTextIfPresent(answer, node: node, name: "conclusion", field: conclusion)
+	var startedAt = SuppliedText.omitted
+	try readJobTextIfPresent(answer, node: node, name: "started_at", field: startedAt)
+	var completedAt = SuppliedText.omitted
+	try readJobTextIfPresent(answer, node: node, name: "completed_at", field: completedAt)
 	return JobStep.make(name, conclusion: conclusion, startedAt: startedAt, completedAt: completedAt)
 end 'stepOf'
 
@@ -273,8 +308,8 @@ end 'LaneOutcome'
 function outcomeOf(job Job) returns LaneOutcome
 	var word = "null"
 	match job.conclusion 'ended'
-		some(text) then word = text.clone()
-		none then break
+		given(text) then word = text.clone()
+		omitted then break
 	end 'ended'
 	let known = try LaneConclusion.fromRawValue(word) otherwise return LaneOutcome.unhandled(word)
 	return match known 'conclusion'
@@ -453,7 +488,7 @@ function pausedOnMain(workflow String, branch String, event String, jobs Jobs) r
 	for job in jobs 'jobs'
 		if job.name != "lanes" then continue 'jobs'
 		for step in job.steps 'steps'
-			if step.name == mainPauseStep and step.conclusion.holds("success") then return true
+			if step.name == mainPauseStep and step.conclusion.equals("success") then return true
 		end 'steps'
 	end 'jobs'
 	return false
@@ -473,11 +508,7 @@ function attemptState(mutates github G, repository String, id RunId, attempt Att
 	let workflow = try textOf(run, node: run.root, name: "path")
 	let eligible = try isOwnRepository(run)
 	let ended = try github.get("repos/{repository}/actions/runs/{id}/attempts/{attempt}")
-	var conclusion = ""
-	match try optionalTextOf(ended, node: ended.root, name: "conclusion") 'ended'
-		some(text) then conclusion = text.clone()
-		none then break
-	end 'ended'
+	let conclusion = try textOrBlank(ended, node: ended.root, name: "conclusion")
 	var jobs = Jobs.create(0)
 	for page in try github.getPages("repos/{repository}/actions/runs/{id}/attempts/{attempt}/jobs?per_page=100") 'pages'
 		try readJobs(page, jobs: jobs)
@@ -492,10 +523,8 @@ end 'attemptState'
 // Whether the run's commits are this repository's own; a fork that is gone has no name and is not.
 function isOwnRepository(run JsonDoc) returns bool throws CiFault
 	let own = try textOf(run, node: try requiredMember(run, node: run.root, name: "repository"), name: "full_name")
-	match memberOf(run, node: run.root, name: "head_repository") 'head'
-		some(head) then return try textOf(run, node: head, name: "full_name") == own
-		none then return false
-	end 'head'
+	let head = try memberOf(run, node: run.root, name: "head_repository") otherwise return false
+	return try textOf(run, node: head, name: "full_name") == own
 end 'isOwnRepository'
 
 // The runs come newest first, so the first page holds a newer one if there is any.
@@ -629,9 +658,8 @@ function runVerdict(arguments StringArray, mutates github G, mutates workflows W
 	end 'status' else if command == "last-decided" 'last'
 		try expectArguments(rest, count: 2, form: "last-decided <owner/repo> <commit>")
 		let history = try historyVerdicts(github, repository: argumentAt(rest, at: 0), expression: argumentAt(rest, at: 1))
-		match firstDecidedBefore(history) 'decided'
-			some(entry) then log.say("{entry.commit} {entry.state}")
-			none then break
+		if let entry = try firstDecidedBefore(history) 'decided'
+			log.say("{entry.commit} {entry.state}")
 		end 'decided'
 	end 'last' else if command == "decided-after" 'after'
 		try expectArguments(rest, count: 2, form: "decided-after <owner/repo> <commit>")
@@ -645,17 +673,13 @@ function runVerdict(arguments StringArray, mutates github G, mutates workflows W
 		end 'lines'
 	end 'covered' else if command == "open-issue" 'open'
 		try expectArguments(rest, count: 2, form: "open-issue <owner/repo> <title>")
-		match try openIssue(github, repository: argumentAt(rest, at: 0), title: argumentAt(rest, at: 1)) 'issue'
-			some(number) then log.say("{number}")
-			none then break
+		let openIssues = try botIssues(github, repository: argumentAt(rest, at: 0), state: "open")
+		if let number = try openIssue(openIssues, title: argumentAt(rest, at: 1)) 'issue'
+			log.say("{number}")
 		end 'issue'
 	end 'open' else if command == "near-limit-issues" 'near'
 		try expectArguments(rest, count: 4, form: "near-limit-issues <owner/repo> <workflow> <commit> <run url>")
-		var lanes = ""
-		match environmentSetting("NEAR_LIMIT") 'lanes'
-			some(text) then lanes = text.clone()
-			none then throw CiFault.failed("near-limit-issues reads the lanes from NEAR_LIMIT")
-		end 'lanes'
+		let lanes = try environmentSetting("NEAR_LIMIT") otherwise throw CiFault.failed("near-limit-issues reads the lanes from NEAR_LIMIT")
 		let run = NearRun.make(argumentAt(rest, at: 0), workflow: argumentAt(rest, at: 1), commit: argumentAt(rest, at: 2), url: argumentAt(rest, at: 3))
 		try nearLimitIssues(github, run: run, lanes: lanes, log: log)
 	end 'near' else 'unknown'

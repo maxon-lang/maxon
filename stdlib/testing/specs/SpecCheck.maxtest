@@ -71,16 +71,16 @@ function specOf(lines String, file String = __file__, line SourceLineNumber = __
 end 'specOf'
 
 function untold(spec SavedSpec) returns SpecRun
-	return SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.whole, vector: core.Option.none)
+	return SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.whole, vector: VectorAsked.every)
 end 'untold'
 
 // The message of a check that fails, or `holds`.
 function outcomeOf(spec SavedSpec, consumes run SpecRun, mutates answers A) uses A returns String where A implements SpecAnswers
 	var running = run
-	return match consumes runCheck(spec, run: running, answers: answers) 'outcome'
-		some(message) gives message
-		none gives "holds"
-	end 'outcome'
+	try runCheck(spec, run: running, answers: answers) otherwise (mismatch) 'failed'
+		return mismatch.reason()
+	end 'failed'
+	return "holds"
 end 'outcomeOf'
 
 function echoed(spec SavedSpec) returns String
@@ -135,8 +135,8 @@ function leftOutCalls(spec SavedSpec) returns String
 	var separator = ""
 	for call in planOf(spec).calls 'calls'
 		match call.leftOutBy 'left'
-			some(line) then left = "{left}{separator}{call.vector.id}:{line}"
-			none then continue 'calls'
+			listed(line) then left = "{left}{separator}{call.vector.id}:{line}"
+			unlisted then continue 'calls'
 		end 'left'
 		separator = " "
 	end 'calls'
@@ -379,7 +379,7 @@ test 'the data of vectors that await publication is given with the published'
 end 'the data of vectors that await publication is given with the published'
 
 function partRun(spec SavedSpec, index Count, count Count) returns SpecRun
-	return SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.part(index, count: count), vector: core.Option.none)
+	return SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.part(index, count: count), vector: VectorAsked.every)
 end 'partRun'
 
 test 'a part asks every so manyth vector, and counts those alone'
@@ -401,7 +401,7 @@ end 'a part asks every so manyth vector, and counts those alone'
 test 'a malformed part fails the check'
 	let spec = try specOf(echoLines(["a"]))
 	var answers = Echo.create()
-	let run = SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.malformed("3/2"), vector: core.Option.none)
+	let run = SpecRun.make(spec.name, reporter: SpecReporter.silent, part: SpecPart.malformed("3/2"), vector: VectorAsked.every)
 	try testing.Expect.equal(outcomeOf(spec, run: run, answers: answers), expected: "own/s: problems of the connecting file: 1\n    MAXON_SPEC_PART is \"3/2\", which is no `K/N` with 1 <= K <= N")
 end 'a malformed part fails the check'
 
@@ -409,7 +409,7 @@ end 'a malformed part fails the check'
 function asked(id String, reporter SpecReporter, mutates answers Echo) returns String throws testing.TestFailure
 	var spec = try specOf(echoLines(["a", "b", "c"]))
 	spec.leaveOut(SpecSet.vectors(["b"]), reason: "why")
-	let run = SpecRun.make(spec.name, reporter: reporter.clone(), part: SpecPart.whole, vector: core.Option.some(id.clone()))
+	let run = SpecRun.make(spec.name, reporter: reporter.clone(), part: SpecPart.whole, vector: VectorAsked.only(id.clone()))
 	return outcomeOf(spec, run: run, answers: answers)
 end 'asked'
 
@@ -441,10 +441,10 @@ function recordsOf(reporter SpecReporter) returns String
 end 'recordsOf'
 
 // The records of a check, of the whole spec or of the one vector asked for.
-function recordedCheck(spec SavedSpec, vector core.Option with String = core.Option.none) returns String
+function recordedCheck(spec SavedSpec, vector VectorAsked = VectorAsked.every) returns String
 	var run = SpecRun.make(spec.name, reporter: keeping(), part: SpecPart.whole, vector: vector.clone())
 	var answers = Echo.create()
-	_ = runCheck(spec, run: run, answers: answers)
+	try runCheck(spec, run: run, answers: answers) otherwise ignore
 	return recordsOf(run.reporter)
 end 'recordedCheck'
 
@@ -490,9 +490,9 @@ test 'the data lines of each function of dataOf are a reason of the check, and a
 	_ = spec.dataOf("blob")
 	_ = spec.dataOf("mark")
 	try testing.Expect.contains(recordedCheck(spec), needle: "spec-counts own/s|1|1|0|3||held\nspec-reason own/s|data|2|blob\nspec-reason own/s|data|1|mark\n")
-	try testing.Expect.contains(recordedCheck(spec, vector: core.Option.some("e")), needle: "spec-asked own/s|e|left-out|it is data of 'blob', by dataOf\n")
-	try testing.Expect.contains(recordedCheck(spec, vector: core.Option.some("zz")), needle: "spec-asked own/s|zz|absent|\n")
-	try testing.Expect.contains(recordedCheck(spec, vector: core.Option.some("a")), needle: "spec-asked own/s|a|ran|\n")
+	try testing.Expect.contains(recordedCheck(spec, vector: VectorAsked.only("e")), needle: "spec-asked own/s|e|left-out|it is data of 'blob', by dataOf\n")
+	try testing.Expect.contains(recordedCheck(spec, vector: VectorAsked.only("zz")), needle: "spec-asked own/s|zz|absent|\n")
+	try testing.Expect.contains(recordedCheck(spec, vector: VectorAsked.only("a")), needle: "spec-asked own/s|a|ran|\n")
 end 'the data lines of each function of dataOf are a reason of the check, and are told of when asked for'
 
 test 'the calls whose expected answer a rewrite changed are counted, and none where it changed none'
@@ -523,8 +523,10 @@ test 'the first fifty problems of the connecting file are shown, and the rest co
 end 'the first fifty problems of the connecting file are shown, and the rest counted'
 
 function launchText(run SpecRun) returns String
-	var vector = "every vector"
-	if run.vector.isSome() then vector = run.vector.clone().unwrap()
+	let vector = match run.vector 'asked'
+		every gives "every vector"
+		only(id) gives id.clone()
+	end 'asked'
 	return "{partShown(run.part.spelling())}, {vector}"
 end 'launchText'
 

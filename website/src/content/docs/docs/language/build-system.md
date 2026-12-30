@@ -319,7 +319,7 @@ of C.
 **What was decided stays.** A function, or a function type, that the lines write again for a target takes in the place of
 each mark the choice that the file has there, so a decision is made once for every target. A mark stands in the pasted line
 only where the file has no choice for it, or where its choice does not fit that target's type. What a function's comment
-offers instead of what is written (`consumes`, `Option with T`, `Array with T`, `ForeignPointer`) stays in the same way, as
+offers instead of what is written (`consumes`, `ForeignMaybeNull with T`, `Array with T`, `ForeignPointer`) stays in the same way, as
 does a `type` written in the place of a `foreign pointer`. A function that is written alike for the targets, once the types
 it takes have their arms, is not written twice.
 

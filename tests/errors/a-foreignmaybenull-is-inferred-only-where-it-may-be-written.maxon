@@ -1,0 +1,117 @@
+// What a call, a literal or a closure infers is refused as what is written is: a type argument of a generic function, `exchange` among
+// them, and of a generic type, an element of an array, a map or a tuple, a promise's value and the result of a closure. A closure captures
+// a ForeignMaybeNull, a local is assigned another, and a conditional and a `match` give one.
+// expect-error: E3931 at 55:10 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 56:6 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 61:10 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 62:24 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 63:24 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 69:20 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 69:52 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 70:19 containing a 'ForeignMaybeNull with String' cannot be an element of a tuple
+// expect-error: E3931 at 77:13 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 78:25 containing a 'ForeignMaybeNull with String' cannot be an element of a tuple
+// expect-error: E3931 at 79:15 containing a 'ForeignMaybeNull with String' cannot be a type argument, the element of a collection among them
+// expect-error: E3931 at 85:14 containing a 'ForeignMaybeNull with String' cannot be the result of a closure
+// expect-error: E3931 at 95:16 containing a 'ForeignMaybeNull with String' cannot be what a promise gives: it stands only where C gives or takes null (a foreign function, a function that C calls, a field of a record that C lays out) and in a local; write a method of the foreign type that matches it and returns a union of your own whose cases name the states, and start that with 'async'
+// expect-error: E3931 at 104:12 containing a 'ForeignMaybeNull with String' cannot be what 'exchange' swaps: it stands only where C gives or takes null (a foreign function, a function that C calls, a field of a record that C lays out) and in a local; write a method of the foreign type that matches it and returns a union of your own whose cases name the states, and exchange that
+// unsupported-targets: wasm32-wasi
+typealias MaybeText = ForeignMaybeNull with String
+
+union Perhaps uses T
+	some(value T)
+	none
+
+	function isFull() returns bool
+		return match self 'o'
+			some(_) gives true
+			none gives false
+		end 'o'
+	end 'isFull'
+end 'Perhaps'
+
+type Box uses T
+	export var held as T
+
+	static function of(consumes held T) returns Self
+		return Self{held: held}
+	end 'of'
+end 'Box'
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function getenv(name String) returns MaybeText
+end 'Crt'
+
+function isGiven(_ T) uses T returns bool
+	return true
+end 'isGiven'
+
+function same(consumes x T) uses T returns T
+	return x
+end 'same'
+
+function calls(mutates crt Crt) throws ForeignError
+	let given = try crt.getenv("name")
+	print("{isGiven(given)}\n")
+	_ = same(given.clone())
+end 'calls'
+
+function types(mutates crt Crt) throws ForeignError
+	let given = try crt.getenv("name")
+	_ = Box.of(given.clone())
+	let perhaps = Perhaps.some(given.clone())
+	let nothing = Perhaps.some(MaybeText.null)
+	print("{perhaps.isFull()} {nothing.isFull()}\n")
+end 'types'
+
+function joined(mutates crt Crt, yes bool) throws ForeignError
+	let given = try crt.getenv("name")
+	let one = Perhaps.some(given.clone()) if yes else Perhaps.none
+	let (text, _) = (given.clone(), 1 as CInt)
+	_ = text.clone()
+	print("{one.isFull()}\n")
+end 'joined'
+
+function literals(mutates crt Crt) throws ForeignError
+	let given = try crt.getenv("name")
+	let list = [given.clone(), given.clone()]
+	let pair = (1 as CInt, given.clone())
+	let names = ["name": given.clone()]
+	print("{list.count()} {pair.0} {names.count()}\n")
+end 'literals'
+
+function closures(mutates crt Crt) throws ForeignError
+	let given = try crt.getenv("name")
+	let giver = function() gives given.clone()
+	let isNull = function() gives match given 'given'
+		value(_) gives false
+		null gives true
+	end 'given'
+	_ = giver()
+	print("{isNull()}\n")
+end 'closures'
+
+function promised(mutates crt Crt)
+	let promise = async crt.getenv("name")
+	match try await promise otherwise MaybeText.null 'given'
+		value(text) then print("{text}\n")
+		null then print("null\n")
+	end 'given'
+end 'promised'
+
+function moved(mutates crt Crt, yes bool) throws ForeignError
+	var given = try crt.getenv("name")
+	let old = exchange(given, value: MaybeText.null)
+	let one = old.clone() if yes else given.clone()
+	for _ in 0 upto 2 'calls'
+		given = try crt.getenv("other")
+	end 'calls'
+	match one 'one'
+		value(text) then print("{text}\n")
+		null then print("null\n")
+	end 'one'
+end 'moved'
+
+function main() returns ExitCode
+	return 0
+end 'main'

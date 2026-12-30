@@ -17,16 +17,29 @@ end 'SharedLibrary'
 export type SharingEntry implements Cloneable
 	let cTarget as cheader.CTarget
 	let only as StringArray
-	let library as Option with SharedLibrary
+	let library as SharedFile
 
 	export static function make(cTarget cheader.CTarget, consumes only StringArray, consumes libraryFile String, consumes libraryPath String, consumes library objects.LibraryFile) returns SharingEntry
-		return SharingEntry{cTarget: cTarget, only: only, library: Option.some(SharedLibrary.make(libraryFile, path: libraryPath, file: library))}
+		return SharingEntry{cTarget: cTarget, only: only, library: SharedFile.shared(SharedLibrary.make(libraryFile, path: libraryPath, file: library))}
 	end 'make'
 
 	export static function withoutLibrary(cTarget cheader.CTarget, consumes only StringArray) returns SharingEntry
-		return SharingEntry{cTarget: cTarget, only: only, library: Option.none}
+		return SharingEntry{cTarget: cTarget, only: only, library: SharedFile.unshared}
 	end 'withoutLibrary'
 end 'SharingEntry'
+
+// SharedFile is whether another target's library is read for a file.
+union SharedFile implements Cloneable
+	unshared
+	shared(library SharedLibrary)
+
+	function named() returns SharedLibrary throws Miss
+		return match self 'file'
+			unshared throws Miss.notFound
+			shared(library) gives library.clone()
+		end 'file'
+	end 'named'
+end 'SharedFile'
 
 export typealias SharingEntries = Array with SharingEntry
 
@@ -72,13 +85,33 @@ function targetOf(cTarget cheader.CTarget) returns ast.Target
 	panic("safeffigen: no target reads its headers as {cTarget.rawValue}")
 end 'targetOf'
 
-// TargetText is the lines that stand in a file for one target, each with the end of its line, or none.
+// TargetLines are what one target has in a place of a file, or a declaration as that target is to have it.
+export union TargetLines implements Cloneable
+	absent
+	written(lines String)
+
+	export function isWritten() returns bool
+		return match self 'lines'
+			absent gives false
+			written gives true
+		end 'lines'
+	end 'isWritten'
+
+	export function text() returns String throws Miss
+		return match self 'lines'
+			absent throws Miss.notFound
+			written(lines) gives lines.clone()
+		end 'lines'
+	end 'text'
+end 'TargetLines'
+
+// TargetText is the lines that stand in a file for one target, each with the end of its line.
 type TargetText
 	let cTarget as cheader.CTarget
-	let text as Option with String
+	let lines as TargetLines
 
-	static function make(cTarget cheader.CTarget, consumes text Option with String) returns TargetText
-		return TargetText{cTarget: cTarget, text: text}
+	static function make(cTarget cheader.CTarget, consumes lines TargetLines) returns TargetText
+		return TargetText{cTarget: cTarget, lines: lines}
 	end 'make'
 end 'TargetText'
 
@@ -92,7 +125,9 @@ function underConditions(texts TargetTexts, indent String) returns String
 	var among = CTargets.create(0)
 	for one in texts 'texts'
 		among.push(one.cTarget)
-		if one.text.isSome() then arms.add(one.text.clone().unwrap(), member: one.cTarget.rawValue)
+		if let text = try one.lines.text() 'written'
+			arms.add(text, member: one.cTarget.rawValue)
+		end 'written'
 	end 'texts'
 	var written = ""
 	for (at, arm) in arms.groups.enumerated() 'arms'

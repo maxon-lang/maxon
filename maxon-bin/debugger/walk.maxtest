@@ -187,7 +187,7 @@ end 'placeWalkWord'
 function walkedNames(reader mxdbg.MxdbgReader, frames PhysicalFrames, textBase Count = 0) returns String
 	var names = StringArray.create(0)
 	for frame in frames 'frames'
-		names.push(reader.nameOf(reader.funcs, i: reader.functionAt(lookupOffset(frame, textBase: textBase)).unwrap()))
+		names.push(reader.nameOf(reader.funcs, i: try reader.functionAt(lookupOffset(frame, textBase: textBase)) otherwise panic("MxdbgReader.functionAt found nothing")))
 	end 'frames'
 	return names.joined(separator: " ")
 end 'walkedNames'
@@ -197,7 +197,7 @@ function walkCode(targetTriple String, arch ast.TargetArch) returns ImageCode
 	return ImageCode.of(walkSidecar(targetTriple, prologue: prologue), text: walkText(arch))
 end 'walkCode'
 
-function walkedBy(code ImageCode, memory WordMemory, seed PhysicalFrame, base Option with Count) returns String
+function walkedBy(code ImageCode, memory WordMemory, seed PhysicalFrame, base ThreadBase) returns String
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
 	return walkedNames(code.sidecar(), frames: walk.frames(memory, code: code, seed: seed, base: base).frames)
 end 'walkedBy'
@@ -206,12 +206,12 @@ function expectWalked(what String, names String, wanted String)
 	if names != wanted then panic("{what}: the walk is '{names}', not '{wanted}'")
 end 'expectWalked'
 
-function expectFrameWalk(targetTriple String, arch ast.TargetArch, memory WordMemory, seed PhysicalFrame, base Option with Count, what String)
+function expectFrameWalk(targetTriple String, arch ast.TargetArch, memory WordMemory, seed PhysicalFrame, base ThreadBase, what String)
 	let code = walkCode(targetTriple, arch: arch)
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
 	expectWalked(what, names: walkedBy(code, memory: memory, seed: seed, base: base), wanted: "runtime::wait main rt.entry")
-	let place = placeOnTrail(walk, memory: memory, code: code, trail: walk.trail(memory, code: code, seed: seed, base: base), view: StopView.hiding(0))
-	if not place.isSome() or place.clone().unwrap().functionName != "main" or place.unwrap().runtime then panic("{what}: the thread does not stand in main, the program's frame below the runtime's")
+	let place = try placeOnTrail(walk, memory: memory, code: code, trail: walk.trail(memory, code: code, seed: seed, base: base), view: StopView.hiding(0)) otherwise panic("{what}: the thread stands nowhere")
+	if place.functionName != "main" or place.runtime then panic("{what}: the thread does not stand in main, the program's frame below the runtime's")
 end 'expectFrameWalk'
 
 function systemSeed(arch ast.TargetArch) returns PhysicalFrame
@@ -225,23 +225,23 @@ end 'waitSeed'
 test 'a walk with no engine enters a program in a system call through its record, past the runtime, and ends at the entry'
 	let windowsSlot = plus(walkTeb, by: plus(target.tebTlsSlotsOffset, by: walkWindowsKey))
 	let windowsMemory = WordMemory.of(walkMemoryBase, words: walkWords(walkWindowsKey, slot: windowsSlot, entryFp: walkEntryFp))
-	if ContextRoute.tebSlot(walkKeyAt).contextAt(windowsMemory, base: Option.some(walkTeb), imageBase: 0) != walkContext then panic("a Windows context is not in the TEB's inline slots at the key")
+	if ContextRoute.tebSlot(walkKeyAt).contextAt(windowsMemory, base: ThreadBase.known(walkTeb), imageBase: 0) != walkContext then panic("a Windows context is not in the TEB's inline slots at the key")
 	let macosSlot = walkTsdSlot()
 	let macosMemory = WordMemory.of(walkMemoryBase, words: walkWords(walkMacosKey, slot: macosSlot, entryFp: walkEntryFp))
-	if ContextRoute.tsdSlot(walkKeyAt).contextAt(macosMemory, base: Option.some(walkTsd), imageBase: 0) != walkContext then panic("a macOS context is not the key's of the TSD array")
-	expectFrameWalk("x64-windows", arch: ast.TargetArch.x64, memory: windowsMemory, seed: systemSeed(ast.TargetArch.x64), base: Option.some(walkTeb), what: "x64-windows in the system")
-	expectFrameWalk("arm64-macos", arch: ast.TargetArch.arm64, memory: macosMemory, seed: systemSeed(ast.TargetArch.arm64), base: Option.some(walkTsd), what: "arm64-macos in the system")
-	expectFrameWalk("x64-linux", arch: ast.TargetArch.x64, memory: WordMemory.of(walkMemoryBase, words: walkWords(0, slot: macosSlot, entryFp: 0)), seed: waitSeed(ast.TargetArch.x64), base: Option.none, what: "x64-linux, whose entry marks the deepest frame")
-	expectFrameWalk("arm64-linux", arch: ast.TargetArch.arm64, memory: WordMemory.of(walkMemoryBase, words: walkWords(0, slot: macosSlot, entryFp: 0)), seed: waitSeed(ast.TargetArch.arm64), base: Option.none, what: "arm64-linux, whose entry marks the deepest frame")
+	if ContextRoute.tsdSlot(walkKeyAt).contextAt(macosMemory, base: ThreadBase.known(walkTsd), imageBase: 0) != walkContext then panic("a macOS context is not the key's of the TSD array")
+	expectFrameWalk("x64-windows", arch: ast.TargetArch.x64, memory: windowsMemory, seed: systemSeed(ast.TargetArch.x64), base: ThreadBase.known(walkTeb), what: "x64-windows in the system")
+	expectFrameWalk("arm64-macos", arch: ast.TargetArch.arm64, memory: macosMemory, seed: systemSeed(ast.TargetArch.arm64), base: ThreadBase.known(walkTsd), what: "arm64-macos in the system")
+	expectFrameWalk("x64-linux", arch: ast.TargetArch.x64, memory: WordMemory.of(walkMemoryBase, words: walkWords(0, slot: macosSlot, entryFp: 0)), seed: waitSeed(ast.TargetArch.x64), base: ThreadBase.baseless, what: "x64-linux, whose entry marks the deepest frame")
+	expectFrameWalk("arm64-linux", arch: ast.TargetArch.arm64, memory: WordMemory.of(walkMemoryBase, words: walkWords(0, slot: macosSlot, entryFp: 0)), seed: waitSeed(ast.TargetArch.arm64), base: ThreadBase.baseless, what: "arm64-linux, whose entry marks the deepest frame")
 end 'a walk with no engine enters a program in a system call through its record, past the runtime, and ends at the entry'
 
 test 'a Linux thread in the system is walked through the context its thread register reaches: the slot x64 fs points at, arm64 tpidr_el0 itself'
 	let linuxMemory = WordMemory.of(walkMemoryBase, words: walkWords(0, slot: walkTsdSlot(), entryFp: 0))
-	if ContextRoute.baseSlot.contextAt(linuxMemory, base: Option.some(walkTsdSlot()), imageBase: 0) != walkContext then panic("an x64 Linux context is not the word in the slot fs points at")
-	if ContextRoute.base.contextAt(linuxMemory, base: Option.some(walkContext), imageBase: 0) != walkContext then panic("an arm64 Linux context is not tpidr_el0 itself")
-	if ContextRoute.base.contextAt(linuxMemory, base: Option.none as Option with Count, imageBase: 0) != 0 then panic("a thread with no base has a context")
-	expectFrameWalk("x64-linux", arch: ast.TargetArch.x64, memory: linuxMemory, seed: systemSeed(ast.TargetArch.x64), base: Option.some(walkTsdSlot()), what: "x64-linux in the system")
-	expectFrameWalk("arm64-linux", arch: ast.TargetArch.arm64, memory: linuxMemory, seed: systemSeed(ast.TargetArch.arm64), base: Option.some(walkContext), what: "arm64-linux in the system")
+	if ContextRoute.baseSlot.contextAt(linuxMemory, base: ThreadBase.known(walkTsdSlot()), imageBase: 0) != walkContext then panic("an x64 Linux context is not the word in the slot fs points at")
+	if ContextRoute.base.contextAt(linuxMemory, base: ThreadBase.known(walkContext), imageBase: 0) != walkContext then panic("an arm64 Linux context is not tpidr_el0 itself")
+	if ContextRoute.base.contextAt(linuxMemory, base: ThreadBase.baseless, imageBase: 0) != 0 then panic("a thread with no base has a context")
+	expectFrameWalk("x64-linux", arch: ast.TargetArch.x64, memory: linuxMemory, seed: systemSeed(ast.TargetArch.x64), base: ThreadBase.known(walkTsdSlot()), what: "x64-linux in the system")
+	expectFrameWalk("arm64-linux", arch: ast.TargetArch.arm64, memory: linuxMemory, seed: systemSeed(ast.TargetArch.arm64), base: ThreadBase.known(walkContext), what: "arm64-linux in the system")
 end 'a Linux thread in the system is walked through the context its thread register reaches: the slot x64 fs points at, arm64 tpidr_el0 itself'
 
 function walkTsdSlot() returns Count
@@ -279,7 +279,10 @@ function placeLinuxSigframe(mutates words project.CountList, arch ast.TargetArch
 	if arch == ast.TargetArch.x64 'x64'
 		placeWalkWord(words, address: plus(registers, by: walkKernelRbp * wordBytes), value: fp, base: base)
 		placeWalkWord(words, address: plus(registers, by: walkKernelRsp * wordBytes), value: sp, base: base)
-		placeWalkWord(words, address: plus(ucontext, by: layout.fpstate.clone().unwrap()), value: plus(frame, by: walkFpstateAt), base: base)
+		match layout.fpstate 'fpstate'
+			pointedAt(at) then placeWalkWord(words, address: plus(ucontext, by: at), value: plus(frame, by: walkFpstateAt), base: base)
+			inUcontext then panic("an x64 signal frame keeps its vector registers where a word of its context points")
+		end 'fpstate'
 	end 'x64' else 'arm64'
 		placeWalkWord(words, address: plus(registers, by: walkKernelX29 * wordBytes), value: fp, base: base)
 		placeWalkWord(words, address: plus(registers, by: walkKernelX30 * wordBytes), value: link, base: base)
@@ -316,7 +319,7 @@ function expectLinuxSignalWalk(targetTriple String, arch ast.TargetArch, nested 
 		placeLinuxSigframe(words, arch: arch, frame: walkSignalFrame, pc: wait, sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn)
 	end 'single'
 	let seed = linuxHandlerSeed(words, arch: arch)
-	let names = walkedBy(walkCode(targetTriple, arch: arch), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.none)
+	let names = walkedBy(walkCode(targetTriple, arch: arch), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: ThreadBase.baseless)
 	let wanted = "runtime::fault rt.sigreturn rt.sigreturn runtime::wait main rt.entry" if nested else "runtime::fault rt.sigreturn runtime::wait main rt.entry"
 	expectWalked("{targetTriple} nested" if nested else targetTriple.clone(), names: names, wanted: wanted)
 end 'expectLinuxSignalWalk'
@@ -348,7 +351,7 @@ function expectHandlerWalk(arch ast.TargetArch, handler String, room mxdbg.Mxdbg
 		pc = plus(walkParkStart, by: 8)
 	end 'helper'
 	let seed = contextSeed(stoppedRegisters(arch, pc: pc, sp: sp, fp: fp, link: walkSigreturnStart if at == 0 else 0))
-	let names = walkedBy(code, memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.none)
+	let names = walkedBy(code, memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: ThreadBase.baseless)
 	let start = "runtime::park " if helper else ""
 	expectWalked("{triple} {handler} at {at}", names: names, wanted: "{start}{handler} rt.sigreturn runtime::wait main rt.entry")
 end 'expectHandlerWalk'
@@ -418,7 +421,7 @@ let walkCyclingUcontext = 0x3800 as Count
 // outside the image; a second, taken at the trampoline's first instruction before the first's handler ran, whose x4 is the first's
 // ucontext; and one whose x4 is its own.
 function macosDeliveryNames(ucontext Count) returns String
-	return walkedBy(walkCode("arm64-macos", arch: ast.TargetArch.arm64), memory: macosDeliveries(), seed: macosDeliverySeed(ucontext), base: Option.some(walkTsd))
+	return walkedBy(walkCode("arm64-macos", arch: ast.TargetArch.arm64), memory: macosDeliveries(), seed: macosDeliverySeed(ucontext), base: ThreadBase.known(walkTsd))
 end 'macosDeliveryNames'
 
 function macosDeliverySeed(ucontext Count) returns PhysicalFrame
@@ -463,7 +466,7 @@ function heldOutsideNames(mutates words project.CountList, link Count, fp Count)
 	let record = contractRecord()
 	placeWalkWord(words, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: 0)
 	let seed = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: walkOutsideImage, sp: fp, fp: fp, link: link))
-	return walkedBy(walkCode("arm64-macos", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words.clone()), seed: seed, base: Option.some(walkTsd))
+	return walkedBy(walkCode("arm64-macos", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words.clone()), seed: seed, base: ThreadBase.known(walkTsd))
 end 'heldOutsideNames'
 
 // trampolineDeliveryWords hold rt.sigreturn's frame record at walkTrampolineFp, with the ucontext below it of a delivery that stopped wait.
@@ -514,7 +517,7 @@ test 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a p
 	placeWalkWord(words, address: plus(record, by: wordBytes), value: plus(walkSpinStart, by: 8))
 	placeWalkWord(words, address: minus(record, by: target.asyncPreemptArm64LinkBelowRecordBytes), value: walkMainReturn)
 	let seed = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: plus(walkParkStart, by: 8), sp: parkFp, fp: parkFp, link: walkPreemptCall))
-	let names = walkedBy(walkCode("arm64-linux", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.none)
+	let names = walkedBy(walkCode("arm64-linux", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: ThreadBase.baseless)
 	expectWalked("a preempted leaf", names: names, wanted: "runtime::park rt.asyncPreempt spin main rt.entry")
 end 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a preempted leaf to its caller, by the link register the stub saved'
 
@@ -634,7 +637,7 @@ test 'a walk from any point of the call for a longer stack names the function th
 		for stop in askStops(arch) 'stops'
 			let what = "{arch.name} at 0x{stop.pc:x}"
 			let seed = contextSeed(stoppedRegisters(arch, pc: stop.pc, sp: stop.sp, fp: stop.fp, link: stop.link, kept: stop.kept))
-			let frames = walk.frames(askMemory(arch, filled: stop.filled), code: code, seed: seed, base: Option.some(walkLinuxBase(arch))).frames.clone()
+			let frames = walk.frames(askMemory(arch, filled: stop.filled), code: code, seed: seed, base: ThreadBase.known(walkLinuxBase(arch))).frames.clone()
 			expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: "{stop.names} deep main rt.entry")
 			let asks = frames.get(try frames.count() - 3 otherwise panic("a walk of fewer than three frames")).clone()
 			let caller = frames.get(try frames.count() - 2 otherwise panic("a walk of fewer than two frames")).clone()
@@ -662,7 +665,7 @@ end 'walkLinuxBase'
 function walkedFrames(targetTriple String, arch ast.TargetArch, words project.CountList, seed PhysicalFrame, base Count) returns PhysicalFrames
 	let code = walkCode(targetTriple, arch: arch)
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-	return walk.frames(WordMemory.of(walkMemoryBase, words: words.clone()), code: code, seed: seed, base: Option.some(base)).frames.clone()
+	return walk.frames(WordMemory.of(walkMemoryBase, words: words.clone()), code: code, seed: seed, base: ThreadBase.known(base)).frames.clone()
 end 'walkedFrames'
 
 // expectChangedWalk holds a walk to its functions, and the frames of the addresses given to those addresses.
@@ -804,7 +807,7 @@ function expectSwitchWalk(what String, arch ast.TargetArch, at Count, sp Count, 
 	if resumed == walkPreemptStart then placeWalkWord(words, address: plus(onto, by: wordBytes), value: walkLeftReturn)
 	let seed = contextSeed(stoppedRegisters(arch, pc: plus(walkHandlerStart, by: at), sp: sp, fp: fp, link: link))
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-	let frames = walk.frames(WordMemory.of(walkMemoryBase, words: words), code: code, seed: seed, base: Option.some(walkLinuxBase(arch))).frames.clone()
+	let frames = walk.frames(WordMemory.of(walkMemoryBase, words: words), code: code, seed: seed, base: ThreadBase.known(walkLinuxBase(arch))).frames.clone()
 	expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: wanted)
 	let outermost = table.itemAt(frames, at: table.predecessor(frames.count())).sp
 	if outermost != ends then panic("{what}: the walk ends at the stack pointer {hexWord(outermost)}, not {hexWord(ends)}")
@@ -929,7 +932,7 @@ function doorWalk(arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp C
 	placeWalkWord(words, address: plus(walkDoorFp, by: wordBytes), value: walkEntryReturn)
 	placeWalkWord(words, address: walkDoorCalledFp, value: walkWaitFp)
 	placeWalkWord(words, address: plus(walkDoorCalledFp, by: wordBytes), value: walkWaitReturn)
-	return walkedBy(code, memory: WordMemory.of(walkMemoryBase, words: words), seed: contextSeed(stoppedRegisters(arch, pc: pc, sp: at, fp: at, link: walkOutsideImage)), base: Option.some(walkLinuxBase(arch)))
+	return walkedBy(code, memory: WordMemory.of(walkMemoryBase, words: words), seed: contextSeed(stoppedRegisters(arch, pc: pc, sp: at, fp: at, link: walkOutsideImage)), base: ThreadBase.known(walkLinuxBase(arch)))
 end 'doorWalk'
 
 test 'a thread in a door that a function on the worker\'s stack uses is walked through that function and the outer door to the call that left the stack'
@@ -985,18 +988,19 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			return SpannedMemory{spans: spans}
 		end 'of'
 
-		function readSystem(address Count, count Count) returns Option with ByteArray
+		function readSystem(address Count, count Count) returns ByteArray throws Miss
 			for span in spans 'spans'
-				let read = span.readSystem(address, count: count)
-				if read.isSome() then return read
+				if let read = try span.readSystem(address, count: count) 'read'
+					return read
+				end 'read'
 			end 'spans'
-			return Option.none
+			throw Miss.notFound
 		end 'readSystem'
 	end 'SpannedMemory'
 
 	function spannedWalk(code ImageCode, consumes spans Array with WordMemory, seed PhysicalFrame, base Count) returns String
 		let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-		return walkedNames(code.sidecar(), frames: walk.frames(SpannedMemory.of(spans), code: code, seed: seed, base: Option.some(base)).frames)
+		return walkedNames(code.sidecar(), frames: walk.frames(SpannedMemory.of(spans), code: code, seed: seed, base: ThreadBase.known(base)).frames)
 	end 'spannedWalk'
 
 	function workerStackWords() returns project.CountList
@@ -1042,10 +1046,10 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		let code = ImageCode.of(walkSidecar(triple, prologue: prologue, handler: handler, room: (0 if x64 else frameRecordBytes) as mxdbg.MxdbgIndex), text: walkText(arch))
 		var altWords = project.CountList.filled(walkMemoryWords, value: 0)
 		var frame = walkAltSignalFrame
-		var stopped = PhysicalFrame.make(plus(walkWaitStart, by: 8), sp: walkWaitFp, fp: walkWaitFp, link: Option.some(walkMainReturn), top: true)
+		var stopped = PhysicalFrame.make(plus(walkWaitStart, by: 8), sp: walkWaitFp, fp: walkWaitFp, link: FrameLink.linked(walkMainReturn), top: true)
 		var wanted = "runtime::wait main rt.entry"
 		for _ in 0 upto deliveries 'deliveries'
-			placeLinuxSigframe(altWords, arch: arch, frame: frame, pc: stopped.pc, sp: stopped.sp, fp: stopped.fp, link: stopped.link.clone().unwrap(), base: walkAltStackBase)
+			placeLinuxSigframe(altWords, arch: arch, frame: frame, pc: stopped.pc, sp: stopped.sp, fp: stopped.fp, link: try stopped.link.address() otherwise panic("the stopped frame has no return in its link register"), base: walkAltStackBase)
 			let slot = minus(frame, by: wordBytes)
 			let record = minus(slot, by: wordBytes)
 			placeWalkWord(altWords, address: slot, value: walkSigreturnStart, base: walkAltStackBase)
@@ -1053,7 +1057,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			let calleeFp = minus(slot, by: frameRecordBytes) if x64 else minus(record, by: 0x20)
 			placeWalkWord(altWords, address: calleeFp, value: stopped.fp if x64 else record, base: walkAltStackBase)
 			placeWalkWord(altWords, address: plus(calleeFp, by: wordBytes), value: plus(walkHandlerStart, by: 12), base: walkAltStackBase)
-			stopped = PhysicalFrame.make(plus(walkFaultStart, by: 12), sp: minus(calleeFp, by: 0x10) if x64 else minus(record, by: walkFrameBytes as Count), fp: calleeFp, link: Option.some(0 as Count), top: true)
+			stopped = PhysicalFrame.make(plus(walkFaultStart, by: 12), sp: minus(calleeFp, by: 0x10) if x64 else minus(record, by: walkFrameBytes as Count), fp: calleeFp, link: FrameLink.linked(0 as Count), top: true)
 			wanted = "runtime::fault {handler} rt.sigreturn {wanted}"
 			frame = minus(frame, by: deliveryBytes)
 		end 'deliveries'
@@ -1156,7 +1160,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		// placeOf is where a stack pointer of the held thread stands.
 		function placeOf(sp Count) returns StackPlace
 			let walk = FrameWalk.of(workerDoorCode(triple, arch: arch, door: door).sidecar(), imageBase: 0, textRva: 0)
-			return walk.placeOf(WordMemory.of(walkMemoryBase, words: greenWords.clone()), base: Option.some(self.base()), thread: walkStacksThread, sp: sp)
+			return walk.placeOf(WordMemory.of(walkMemoryBase, words: greenWords.clone()), base: ThreadBase.known(self.base()), thread: walkStacksThread, sp: sp)
 		end 'placeOf'
 
 		// unlisted has no door on the thread's list.
@@ -1417,7 +1421,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenStackOffsetFigureName)), value: walkGreenSpan)
 			placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), value: walkOwnLow)
 			placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), value: walkOwnHigh)
-			let base = Option.some(walkTsd if macos else walkLinuxBase(arch))
+			let base = ThreadBase.known(walkTsd if macos else walkLinuxBase(arch))
 			let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
 			let memory = WordMemory.of(walkMemoryBase, words: words)
 			for (sp, stack) in [(walkGreenHigh, StackName.green(walkGreenNumber)), (walkAltStackBase, StackName.signal(walkStacksThread)), (walkOwnHigh, StackName.own(walkStacksThread)), (walkGreenHigh + wordBytes, StackName.unrecorded)] 'stacks'
@@ -1451,9 +1455,9 @@ function outermostKeyAt(id Count, high Count, sp Count) returns String
 	placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenStackOffsetFigureName)), value: plus(high, by: movingStackClass))
 	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), value: betweenLow)
 	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), value: betweenHigh)
-	let frame = PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: sp, fp: 0, link: Option.none, top: true)
+	let frame = PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: sp, fp: 0, link: FrameLink.unlinked, top: true)
 	let walk = FrameWalk.of(walkCode("x64-linux", arch: ast.TargetArch.x64).sidecar(), imageBase: 0, textRva: 0)
-	return walk.outermostPlace(WordMemory.of(walkMemoryBase, words: words), base: Option.some(walkTsdSlot()), thread: outermostThread, physical: [frame]).unwrap().key()
+	return (try walk.outermostPlace(WordMemory.of(walkMemoryBase, words: words), base: ThreadBase.known(walkTsdSlot()), thread: outermostThread, physical: [frame]) otherwise panic("FrameWalk.outermostPlace found nothing")).key()
 end 'outermostKeyAt'
 
 test 'the walks of one green thread\'s stack before and after it moved are of one stack, and a later green thread\'s on its memory of another'

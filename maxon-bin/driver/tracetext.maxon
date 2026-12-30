@@ -128,13 +128,12 @@ function isMissingItem(words StringArray, at Count) returns bool
 	return true
 end 'isMissingItem'
 
-// leftOutWritten is what a line that says calls are left out, `...<number> left out...`, has for their number, or none for
-// any other line.
-function leftOutWritten(text String) returns Option with String
+// leftOutWritten is what a line that says calls are left out, `...<number> left out...`, has for their number.
+function leftOutWritten(text String) returns String throws Miss
 	let words = text.split(" ")
-	if words.count() != leftOutWords then return Option.none
-	if words.get(1) != leftOutMiddle or words.get(2) != leftOutEnd or not words.get(0).startsWith(leftOutLead) then return Option.none
-	return Option.some(afterPrefix(words.get(0), prefix: leftOutLead).clone())
+	if words.count() != leftOutWords then throw Miss.notFound
+	if words.get(1) != leftOutMiddle or words.get(2) != leftOutEnd or not words.get(0).startsWith(leftOutLead) then throw Miss.notFound
+	return afterPrefix(words.get(0), prefix: leftOutLead).clone()
 end 'leftOutWritten'
 
 // statedCall and statedLeftOut are the lines of a block of names that a program's calls are stated by, as a `Stack trace:`
@@ -147,21 +146,33 @@ function statedLeftOut() returns String
 	return "{leftOutLead}{anyCount} {leftOutMiddle} {leftOutEnd}"
 end 'statedLeftOut'
 
-// decimalCount is the number that text spells in decimal digits, or none.
-function decimalCount(text String) returns Option with Count
-	return Option.some(try Count.fromDigits(text, base: 10) otherwise return Option.none)
+// saysLeftOut is whether a line says that a number of calls are left out.
+function saysLeftOut(text String) returns bool
+	let number = try leftOutWritten(text) otherwise return false
+	return isDecimal(number)
+end 'saysLeftOut'
+
+// decimalCount is the number that text spells in decimal digits.
+function decimalCount(text String) returns Count throws Miss
+	return try Count.fromDigits(text, base: 10) otherwise throw Miss.notFound
 end 'decimalCount'
 
-// nameLineOf is a line of a block of names without its indent and its place, `in <name>`, `outside`, the calls left out or missingItem, or
-// none where the line has no such form. The name is empty where the runtime's line had no room for it (nameText).
-function nameLineOf(line String) returns Option with String
-	if not line.startsWith(namedCallIndent) then return Option.none
+function isDecimal(text String) returns bool
+	return try (decimalCount(text) >= 0) otherwise false
+end 'isDecimal'
+
+// nameLineOf is a line of a block of names without its indent and its place: `in <name>`, `outside`, the calls left out or missingItem. The name is empty where the runtime's line had no room for it (nameText).
+function nameLineOf(line String) returns String throws Miss
+	if not line.startsWith(namedCallIndent) then throw Miss.notFound
 	let body = afterPrefix(line, prefix: namedCallIndent)
-	let leftOut = leftOutWritten(body)
-	if body == outsideItem or body == missingItem or (leftOut.isSome() and decimalCount(leftOut.clone().unwrap()).isSome()) then return Option.some(body.clone())
-	if not body.startsWith(nameCallLead) then return Option.none
-	return Option.some("{nameCallLead}{withoutPlace(afterPrefix(body, prefix: nameCallLead))}")
+	if body == outsideItem or body == missingItem or saysLeftOut(body) then return body.clone()
+	if not body.startsWith(nameCallLead) then throw Miss.notFound
+	return "{nameCallLead}{withoutPlace(afterPrefix(body, prefix: nameCallLead))}"
 end 'nameLineOf'
+
+function isNameLine(line String) returns bool
+	return try (nameLineOf(line) != "") otherwise false
+end 'isNameLine'
 
 // withoutPlace is what follows `in ` on a line, less the last ` at ` and the place after it, marked or not, where there is
 // one. A name may hold ` at ` itself, and a call with no line has no place.
@@ -179,7 +190,7 @@ function isPlace(text String) returns bool
 	if fields.count() <= placeNumbers then return false
 	for _ in 0 upto placeNumbers 'numbers'
 		let number = try fields.pop() otherwise panic("tracetext: a place has no number")
-		if not decimalCount(number).isSome() then return false
+		if not isDecimal(number) then return false
 	end 'numbers'
 	return true
 end 'isPlace'
@@ -194,7 +205,7 @@ union TraceLine
 end 'TraceLine'
 
 // traceLineOf is what line is, where inTrace says that the line before it is a trace's header or thread. A line is a thread's
-// only there, and where it starts as one, so what a program writes is none, whatever it ends in.
+// only there, and where it starts as one, so what a program writes is no thread's, whatever it ends in.
 function traceLineOf(line String, inTrace bool) returns TraceLine
 	if inTrace and (line.startsWith(mainThreadHead) or line.startsWith(runtimeStackHead) or line.startsWith(greenThreadHead)) then return TraceLine.thread
 	if line.startsWith(toolchild.traceHeaderLead) 'header'
@@ -270,7 +281,7 @@ typealias NameBlocks = Array with StringArray
 
 // CallTrace is one trace of a stream: the build its header names and, by each of its thread lines, the list of the line, empty
 // for a thread that lists no call, what tells the thread's block of names (threadIdentity), and the lines of that block without
-// their places, none where the thread has no block.
+// their places, an empty one where the thread has no block.
 type CallTrace
 	var build as String
 	var threads as TraceThreads
@@ -281,11 +292,11 @@ type CallTrace
 		return CallTrace{build: build, threads: TraceThreads.create(0), identities: StringArray.create(0), names: NameBlocks.create(0)}
 	end 'make'
 
-	function threadOf(identity String) returns Option with Count
+	function threadOf(identity String) returns Count throws Miss
 		for i in 0 upto identities.count() 'threads'
-			if identities.get(i) == identity then return Option.some(i)
+			if identities.get(i) == identity then return i
 		end 'threads'
-		return Option.none
+		throw Miss.notFound
 	end 'threadOf'
 end 'CallTrace'
 
@@ -333,30 +344,32 @@ type TraceReader
 		return Self{traces: CallTraces.create(0), rest: ByteArray.create(0), inTrace: false, naming: false, head: "", thread: 0, named: StringArray.create(0), nextNamed: 0}
 	end 'new'
 
-	// take reads one kept line, or says why the trace it stands in is none.
-	function take(mutates self, line String) returns Option with String
+	// take reads one kept line, or throws why the trace it stands in is not one.
+	function take(mutates self, line String) throws RunFault
 		let bare = lineBody(line)
 		if naming 'open'
-			if bare.startsWith(namedCallIndent) then return self.takeName(bare)
-			let ended = self.endBlock()
-			if ended.isSome() then return ended
+			if bare.startsWith(namedCallIndent) 'forwarded'
+				try self.takeName(bare)
+				return
+			end 'forwarded'
+			try self.endBlock()
 		end 'open'
 		if inTrace 'within'
-			if isNamesHead(bare) then return self.openBlock(bare)
-			if nameLineOf(bare).isSome() then return Option.some("`{bare}` stands under no thread's head")
+			if isNamesHead(bare) 'forwarded'
+				try self.openBlock(bare)
+				return
+			end 'forwarded'
+			if isNameLine(bare) then throw RunFault.failed("`{bare}` stands under no thread's head")
 		end 'within'
 		let what = traceLineOf(bare, inTrace: inTrace)
 		inTrace = goesOnTrace(what)
-		var fault as Option with String
-		fault = Option.none
 		match consumes what 'line'
 			header(id) then self.openTrace(id)
-			cut then fault = Option.some(cutHeaderReason(bare))
-			thread then fault = self.addThread(bare)
+			cut then throw RunFault.failed(cutHeaderReason(bare))
+			thread then try self.addThread(bare)
 			section or
 			other then rest.appendString(line)
 		end 'line'
-		return fault
 	end 'take'
 
 	function openTrace(mutates self, consumes id String)
@@ -365,52 +378,45 @@ type TraceReader
 	end 'openTrace'
 
 	// addThread gives the trace whose lines are being read the thread of a line, or says why the line has no list.
-	function addThread(mutates self, line String) returns Option with String
+	function addThread(mutates self, line String) throws RunFault
 		var listed as TraceItems
 		match consumes threadListOf(line) 'list'
 			calls(items) then listed = items
-			wrong(word) then return Option.some("`{line}` lists no call" if word == "" else "`{line}` lists `{word}`, which is no call")
+			wrong(word) then throw RunFault.failed("`{line}` lists no call" if word == "" else "`{line}` lists `{word}`, which is no call")
 		end 'list'
 		var open = try traces.pop() otherwise panic("tracetext: a thread line with no trace open")
 		open.threads.push(listed)
 		open.identities.push(threadIdentity(line))
 		open.names.push(StringArray.create(0))
 		traces.push(open)
-		return Option.none
 	end 'addThread'
 
 	// openBlock starts the block of names of the thread whose head is line. That thread may list no call in its own line: one
 	// that ran elsewhere as its calls were listed may have stopped before they were named.
-	function openBlock(mutates self, line String) returns Option with String
+	function openBlock(mutates self, line String) throws RunFault
 		let open = try traces.get(table.predecessor(traces.count())) otherwise panic("tracetext: a block of names with no trace open")
-		let found = open.threadOf(threadIdentity(line))
-		if not found.isSome() then return Option.some("`{line}` lists no call, and no line of its trace lists the calls of its thread")
-		let at = found.clone().unwrap()
-		if (try open.names.get(at) otherwise panic("tracetext: a thread with no names")).count() > 0 then return Option.some("`{line}` names the calls of that thread a second time")
-		if at < nextNamed then return Option.some("`{line}` stands after the block of a later thread")
+		let at = try open.threadOf(threadIdentity(line)) otherwise throw RunFault.failed("`{line}` lists no call, and no line of its trace lists the calls of its thread")
+		if (try open.names.get(at) otherwise panic("tracetext: a thread with no names")).count() > 0 then throw RunFault.failed("`{line}` names the calls of that thread a second time")
+		if at < nextNamed then throw RunFault.failed("`{line}` stands after the block of a later thread")
 		thread = at
 		nextNamed = table.successor(thread)
 		naming = true
 		head = line.clone()
-		return Option.none
 	end 'openBlock'
 
-	function takeName(mutates self, line String) returns Option with String
-		let name = nameLineOf(line)
-		if not name.isSome() then return Option.some("`{line}` is no line of a thread's calls")
-		named.push(name.clone().unwrap())
-		return Option.none
+	function takeName(mutates self, line String) throws RunFault
+		let name = try nameLineOf(line) otherwise throw RunFault.failed("`{line}` is no line of a thread's calls")
+		named.push(name.clone())
 	end 'takeName'
 
 	// endBlock gives the thread of the open block, if there is one, the calls the block names, of which there is at least one.
-	function endBlock(mutates self) returns Option with String
-		if not naming then return Option.none
+	function endBlock(mutates self) throws RunFault
+		if not naming then return
 		naming = false
-		if named.count() == 0 then return Option.some("`{head}` names no call")
+		if named.count() == 0 then throw RunFault.failed("`{head}` names no call")
 		var open = try traces.pop() otherwise panic("tracetext: a block of names with no trace open")
 		try open.names.set(thread, value: exchange(named, value: StringArray.create(0))) otherwise panic("tracetext: a block of a thread past the trace's")
 		traces.push(open)
-		return Option.none
 	end 'endBlock'
 end 'TraceReader'
 
@@ -419,11 +425,13 @@ end 'TraceReader'
 function splitTraces(text String) returns TraceSplit
 	var reader = TraceReader.new()
 	for line in linesKeepingEnds(text) 'lines'
-		let fault = reader.take(line)
-		if fault.isSome() then return TraceSplit.malformed(fault.clone().unwrap())
+		try reader.take(line) otherwise (fault) 'refused'
+			return TraceSplit.malformed(fault.message())
+		end 'refused'
 	end 'lines'
-	let ended = reader.endBlock()
-	if ended.isSome() then return TraceSplit.malformed(ended.clone().unwrap())
+	try reader.endBlock() otherwise (ended) 'refused'
+		return TraceSplit.malformed(ended.message())
+	end 'refused'
 	return TraceSplit.parted(reader.traces, rest: String.from(reader.rest))
 end 'splitTraces'
 
@@ -434,48 +442,53 @@ function threadListOf(line String) returns TraceList
 	return traceListOf(line)
 end 'threadListOf'
 
-// traceFault is what a trace in the text stream is wrong by as one of the program whose code is code, or none. Where a
+// traceFault throws what a trace in the text stream is wrong by as one of the program whose code is code. Where a
 // process the program starts may write to the stream too (childrenWrite), a trace of another build is that process's. The first
 // thread of a trace that ends a program is the one that failed, or at a deadlock one that waits, and lists its calls. In a dump, which
 // a program may be asked for at any moment, each may be running or not started, and one that a signal stopped may be in the system's
 // code.
-function traceFault(trace CallTrace, stream String, code LinkedCode, childrenWrite bool) returns Option with String
+function traceFault(trace CallTrace, stream String, code LinkedCode, childrenWrite bool) throws RunFault
 	if trace.build != code.buildId 'other'
-		if childrenWrite then return Option.none
-		return Option.some("a trace of build {trace.build}, and the program is of build {code.buildId}")
+		if childrenWrite then return
+		throw RunFault.failed("a trace of build {trace.build}, and the program is of build {code.buildId}")
 	end 'other'
-	let dumped = dumpStart(stream).isSome()
+	let dumped = try (dumpStart(stream) >= 0) otherwise false
 	if not dumped 'ending'
-		if trace.threads.count() == 0 then return Option.some("a trace that lists no thread")
-		if trace.threads.get(0).count() == 0 then return Option.some("a trace whose first thread lists no call")
+		if trace.threads.count() == 0 then throw RunFault.failed("a trace that lists no thread")
+		if trace.threads.get(0).count() == 0 then throw RunFault.failed("a trace whose first thread lists no call")
 	end 'ending'
 	let mayLeave = dumped or stream.contains(faultAddressMarker)
 	for calls in trace.threads 'threads'
 		for item in calls 'items'
-			let fault = itemFault(item, code: code, mayLeave: mayLeave)
-			if fault.isSome() then return fault
+			try itemFault(item, code: code, mayLeave: mayLeave)
 		end 'items'
 	end 'threads'
-	return Option.none
 end 'traceFault'
 
 // itemFault is traceFault of one item. mayLeave is whether an address outside the program's code may be listed: a fault's may be, and
 // the stopped code of a dump.
-function itemFault(item TraceItem, code LinkedCode, mayLeave bool) returns Option with String
-	return match item 'item'
-		call(offset, _) gives offsetFault(offset, code: code)
-		outside gives Option.none if mayLeave else Option.some("`{outsideItem}` with no fault line, and only a fault is outside the program's code")
+function itemFault(item TraceItem, code LinkedCode, mayLeave bool) throws RunFault
+	let excused = match item 'excused'
+		outside gives mayLeave
+		call(_, _) gives false
 		missing or
-		leftOut gives Option.none
+		leftOut gives false
+	end 'excused'
+	if excused then return
+	match item 'item'
+		call(offset, _) then try offsetFault(offset, code: code)
+		outside then throw RunFault.failed("`{outsideItem}` with no fault line, and only a fault is outside the program's code")
+		missing or
+		leftOut then return
 	end 'item'
 end 'itemFault'
 
-function offsetFault(offset Count, code LinkedCode) returns Option with String
-	if offset < code.bytes then return Option.none
-	return Option.some("0x{offset:x} is past the program's {code.bytes} bytes of code")
+function offsetFault(offset Count, code LinkedCode) throws RunFault
+	if offset < code.bytes then return
+	throw RunFault.failed("0x{offset:x} is past the program's {code.bytes} bytes of code")
 end 'offsetFault'
 
-// firstNamed is the calls that a trace names of its first thread, the failing one, none where it has no block.
+// firstNamed is the calls that a trace names of its first thread, the failing one, and no line where it has no block.
 function firstNamed(trace CallTrace) returns StringArray
 	if trace.names.count() == 0 then return StringArray.create(0)
 	return trace.names.get(0).clone()
@@ -488,7 +501,7 @@ function sameCalls(stated StringArray, named StringArray) returns bool
 		let wanted = stated.get(i)
 		let got = named.get(i)
 		// A named line of calls left out has a number: the reader refuses any other.
-		if wanted != got and not (leftOutWritten(wanted).holds(anyCount) and leftOutWritten(got).isSome()) then return false
+		if wanted != got and not ((try (leftOutWritten(wanted) == anyCount) otherwise false) and saysLeftOut(got)) then return false
 	end 'calls'
 	return true
 end 'sameCalls'

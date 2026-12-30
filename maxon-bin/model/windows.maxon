@@ -1,10 +1,42 @@
 let windowsInheritedErrorMode = 0x8001 as Count
 
+// WerFlags are the flags of Windows Error Reporting that the process set, where it set any.
+union WerFlags
+	unset
+	flags(value Count)
+
+	function value() returns Count throws Miss
+		return match self 'report'
+			flags(value) gives value
+			unset throws Miss.notFound
+		end 'report'
+	end 'value'
+end 'WerFlags'
+
+// Detaching is whether ExitProcess was called, with the code that the process then exits with once its DLLs are detached.
+union Detaching
+	notExiting
+	detaching(code Count)
+
+	function code() returns Count throws Miss
+		return match self 'exit'
+			detaching(code) gives code
+			notExiting throws Miss.notFound
+		end 'exit'
+	end 'code'
+end 'Detaching'
+
+// YieldTarget is the thread that the running one gives the processor to once its step is done, where its call yielded.
+union YieldTarget
+	noYield
+	yieldedTo(index ThreadIndex)
+end 'YieldTarget'
+
 type WindowsProcess
 	var tlsUsed as Count
 	var affinity as Count
 	var errorMode as Count
-	var werFlags as Option with Count
+	var werFlags as WerFlags
 	var exceptionHandler as Count
 	var continueHandler as Count
 	var exceptionFilter as Count
@@ -12,15 +44,15 @@ type WindowsProcess
 	var reservations as Spans
 	var copies as Spans
 	var handles as WindowsHandles
-	var detaching as Option with Count
+	var detaching as Detaching
 	var threadReady as bool
-	var yieldedTo as Option with ThreadIndex
+	var yieldedTo as YieldTarget
 	var waitables as WindowsWaitables
 	var ports as WinPorts
 	var packets as WinPackets
 
 	static function new() returns WindowsProcess
-		return WindowsProcess{tlsUsed: 0, affinity: processorMask(mostProcessors), errorMode: windowsInheritedErrorMode, werFlags: Option.none, exceptionHandler: 0, continueHandler: 0, exceptionFilter: 0, environment: Texts.create(0), reservations: Spans.new(), copies: Spans.new(), handles: WindowsHandles.new(), detaching: Option.none, threadReady: false, yieldedTo: Option.none, waitables: WindowsWaitables.create(0), ports: WinPorts.create(0), packets: WinPackets.create(0)}
+		return WindowsProcess{tlsUsed: 0, affinity: processorMask(mostProcessors), errorMode: windowsInheritedErrorMode, werFlags: WerFlags.unset, exceptionHandler: 0, continueHandler: 0, exceptionFilter: 0, environment: Texts.create(0), reservations: Spans.new(), copies: Spans.new(), handles: WindowsHandles.new(), detaching: Detaching.notExiting, threadReady: false, yieldedTo: YieldTarget.noYield, waitables: WindowsWaitables.create(0), ports: WinPorts.create(0), packets: WinPackets.create(0)}
 	end 'new'
 end 'WindowsProcess'
 
@@ -101,7 +133,7 @@ extension Machine
 			self.putThread(index, given: peer)
 		end 'peers'
 		// A pending suspension can stop the caller before DLL detach, after its resumer has died.
-		process.windows.detaching = Option.some(argumentAt(args, at: 0) and cIntMask)
+		process.windows.detaching = Detaching.detaching(argumentAt(args, at: 0) and cIntMask)
 		thread.suspended = thread.suspendCount != 0
 		self.stopRunning()
 		self.dueMoved()

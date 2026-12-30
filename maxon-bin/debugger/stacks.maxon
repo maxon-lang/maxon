@@ -101,12 +101,25 @@ function kindOfStack(stack StackName) returns StackKind
 	end 'stack'
 end 'kindOfStack'
 
-// leadsOut is whether the door whose frame is at to may be the next outward from the one at from, none for the innermost: nearer the high
-// end of the same stack, or on the stack that a signal's handler interrupted.
-function leadsOut(from Option with StackPlace, to StackPlace) returns bool
+// DoorBefore is the door of a thread's list that was read before the next one.
+union DoorBefore
+	// first is before the innermost door, which none was read before.
+	first
+	door(stands StackPlace)
+
+	function place() returns StackPlace throws Miss
+		return match self 'before'
+			first throws Miss.notFound
+			door(stands) gives stands.clone()
+		end 'before'
+	end 'place'
+end 'DoorBefore'
+
+// leadsOut is whether the door whose frame is at to may be the next outward from the one before it: nearer the high end of the same stack,
+// or on the stack that a signal's handler interrupted.
+function leadsOut(from DoorBefore, to StackPlace) returns bool
 	if kindOfStack(to.stack) == StackKind.unrecorded then return false
-	if not from.isSome() then return true
-	let inner = from.clone().unwrap()
+	let inner = try from.place() otherwise return true
 	if inner.isOnStackOf(to) then return to.below < inner.below
 	return kindOfStack(inner.stack) == StackKind.signal
 end 'leadsOut'
@@ -128,6 +141,19 @@ function doorStands(door StackPlace, code StackPlace) returns DoorStands
 	return DoorStands.around if kindOfStack(code.stack) == StackKind.signal else DoorStands.apart
 end 'doorStands'
 
+// SignalStackWord is where a thread's context has the low end of its signal stack. Windows has no signal stack.
+union SignalStackWord
+	unkept
+	kept(offset Count)
+
+	function contextOffset() returns Count throws Miss
+		return match self 'word'
+			unkept throws Miss.notFound
+			kept(offset) gives offset
+		end 'word'
+	end 'contextOffset'
+end 'SignalStackWord'
+
 // StackRecords are the figures by which the ends of a thread's stacks are found in the program's records: a green thread's in
 // a word that has both, of its record (greenStack) and of its stack's (stackSpan), and the thread's own and its signals' in its context.
 type StackRecords
@@ -138,27 +164,26 @@ type StackRecords
 	var stackUnit as Count
 	var ownLow as Count
 	var ownHigh as Count
-	// none on Windows, which has no signal stack
-	var signalLow as Option with Count
+	var signalLow as SignalStackWord
 	var signalBytes as Count
 	// the page below a signal stack that its overflow faults in
 	var signalGuard as Count
 
 	// read is the records a sidecar describes, none for a sidecar that lacks a figure of them.
-	static function read(reader mxdbg.MxdbgReader) returns Option with StackRecords
+	static function read(reader mxdbg.MxdbgReader) returns StackRecords throws Miss
 		var lacks = false
 		let signalWord = figureOf(reader, name: mxdbg.ContextSignalStackOffsetFigureName, lacks: lacks)
 		let system = programTarget(reader).system
 		let signalLow = match system 'system'
 			linux or
-			macos gives Option.some(signalWord)
-			windows gives Option.none as Option with Count
+			macos gives SignalStackWord.kept(signalWord)
+			windows gives SignalStackWord.unkept
 			wasi gives panic("debugger: no debug session walks a Wasi program")
 		end 'system'
 		let signalGuard = figureOf(reader, name: mxdbg.MacosPageBytesFigureName if system == ast.TargetSystem.macos else mxdbg.LinuxPageBytesFigureName, lacks: lacks)
 		let records = StackRecords{contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenId: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), stackSpan: plus(figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), by: figureOf(reader, name: mxdbg.StackRecordSpanOffsetFigureName, lacks: lacks)), stackUnit: figureOf(reader, name: mxdbg.StackClassUnitFigureName, lacks: lacks), ownLow: figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), ownHigh: figureOf(reader, name: mxdbg.ContextStackRootOffsetFigureName, lacks: lacks), signalLow: signalLow, signalBytes: figureOf(reader, name: mxdbg.FaultStackGuaranteeFigureName, lacks: lacks), signalGuard: signalGuard}
-		if lacks then return Option.none
-		return Option.some(records)
+		if lacks then throw Miss.notFound
+		return records
 	end 'read'
 
 	// endsHolding is the stack that holds sp among those of the thread of a context, 0 for a thread with none yet. The green
@@ -174,8 +199,8 @@ type StackRecords
 				if ends.holds(sp) then return ends
 			end 'words'
 		end 'green'
-		if signalLow.isSome() 'signals'
-			let low = memory.knownWord(plus(context, by: signalLow.clone().unwrap()))
+		if let word = try signalLow.contextOffset() 'signals'
+			let low = memory.knownWord(plus(context, by: word))
 			let ends = StackEnds.make(StackName.signal(thread), low: low, high: plus(low, by: signalBytes))
 			if low != 0 and ends.holds(sp) then return ends
 		end 'signals'
@@ -186,8 +211,8 @@ type StackRecords
 
 	// inSignalGuard is whether sp is in the guard of the signal stack of the thread of a context, which is of no stack.
 	function inSignalGuard(memory M, context Count, sp Count) uses M returns bool where M implements ProgramMemory
-		if not signalLow.isSome() then return false
-		let low = memory.knownWord(plus(context, by: signalLow.clone().unwrap()))
+		let word = try signalLow.contextOffset() otherwise return false
+		let low = memory.knownWord(plus(context, by: word))
 		return low != 0 and sp < low and sp >= minus(low, by: signalGuard)
 	end 'inSignalGuard'
 

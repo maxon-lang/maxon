@@ -16,7 +16,7 @@ let startingStackRoom = 0x20000 as Count
 // stackAlignment is the alignment of the stack pointer the process starts with.
 let stackAlignment = 16 as Count
 
-function loadProcess(mutates memory Memory, linked backend.Linked, args Texts, env Texts, mutates random interp.Rng, path Option with String = Option.none, skipped Count = 0) returns (Count, Count)
+function loadProcess(mutates memory Memory, linked backend.Linked, args Texts, env Texts, mutates random interp.Rng, path ExecPath = ExecPath.ofFirstArgument, skipped Count = 0) returns (Count, Count)
 	let watched = memory.races.pause()
 	for segment in linked.segments() 'segments'
 		try mapSegment(memory, segment: segment) otherwise panic("model: an image segment outside the pages it mapped")
@@ -42,16 +42,13 @@ end 'windowsStack'
 // mapSegment maps the pages of a segment, writes its bytes and gives the pages its access; the rest of its size is zero.
 function mapSegment(mutates memory Memory, segment backend.LoadSegment) throws Fault
 	let first = segment.address and not pageOffsetMask
-	let length = match consumes pagesRoundedUp(ir.wrapSub(ir.wrapAdd(segment.address, b: segment.size), b: first)) 'pages'
-		some(bytes) gives bytes
-		none gives panic("model: a segment of the image past the address space")
-	end 'pages'
+	let length = try pagesRoundedUp(ir.wrapSub(ir.wrapAdd(segment.address, b: segment.size), b: first)) otherwise panic("model: a segment of the image past the address space")
 	if not memory.isFree(first, length: length) then panic("model: two segments of the image share a page")
 	memory.map(first, length: length, protection: linuxProtReadWrite)
 	if segment.bytes.count() > segment.size then panic("model: a segment of the image that its file holds more of than it takes")
 	try memory.writeBytes(segment.address, bytes: segment.bytes)
 	// The segment is mapped from the file as it is: no store made it.
-	memory.place(first, length: length, word: Option.some(wordOfArea(protectionOf(segment.access), flags: areaOfImage)), view: noView)
+	memory.place(first, length: length, word: SpanValue.holds(wordOfArea(protectionOf(segment.access), flags: areaOfImage)), view: noView)
 end 'mapSegment'
 
 let pageOffsetMask = linuxPageBytes - 1
@@ -64,10 +61,16 @@ function protectionOf(access backend.SegmentAccess) returns Count
 	return protection
 end 'protectionOf'
 
+// ExecPath is the path that an image is loaded by, which AT_EXECFN names: a given one, or that of the first argument left.
+union ExecPath
+	ofFirstArgument
+	path(text String)
+end 'ExecPath'
+
 // Linux's create_elf_tables puts the auxiliary vector above the arguments and environment, below AT_RANDOM and the strings. The first skipped
 // arguments are those of the system's loader, which took them off the vector as it moved the rest down (_dl_start_args_adjust of glibc's rtld.c)
 // and left the stack pointer and the strings as they were. It has AT_EXECFN name the first argument that is left.
-function initialStack(mutates memory Memory, start target.ElfStart, args Texts, env Texts, mutates random interp.Rng, path Option with String, skipped Count = 0) returns Count throws Fault
+function initialStack(mutates memory Memory, start target.ElfStart, args Texts, env Texts, mutates random interp.Rng, path ExecPath, skipped Count = 0) returns Count throws Fault
 	let base = stackTop - initialStackBytes
 	memory.map(base, length: initialStackBytes, protection: linuxProtReadWrite, flags: areaOfStack)
 	var strings = ByteArray.create(0)
@@ -78,8 +81,8 @@ function initialStack(mutates memory Memory, start target.ElfStart, args Texts, 
 	addStrings(strings, offsets: envOffsets, texts: env)
 	let execfnOffset = strings.count()
 	let execfn = match path 'file'
-		some(named) gives named.clone()
-		none gives table.itemAt(args, at: 0).clone()
+		path(named) gives named.clone()
+		ofFirstArgument gives table.itemAt(args, at: 0).clone()
 	end 'file'
 	strings.appendString(execfn)
 	strings.push(0 as Byte)

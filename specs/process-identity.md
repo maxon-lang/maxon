@@ -158,7 +158,7 @@ function main() returns ExitCode
 	let identity = try ProcessIdentity.fromString(child.stdout.trim()) otherwise panic("the child printed no identity: {child.stdout}")
 	let running = not (try identity.hasEnded() otherwise panic("the end of the sleeper could not be asked"))
 	let sleeper = try identity.open() otherwise (e) 'unopened'
-		print("exit={child.status.exitCode().unwrap()} running={running} opened={e}\n")
+		print("exit={codeOfExit(child.status)} running={running} opened={e}\n")
 		return 0
 	end 'unopened'
 	try sleeper.kill() otherwise panic("the sleeper refused its kill")
@@ -169,9 +169,17 @@ function main() returns ExitCode
 		stillRunning gives false
 	end 'waited'
 	let ended = try identity.hasEnded() otherwise panic("the end of the sleeper could not be asked")
-	print("exit={child.status.exitCode().unwrap()} running={running} ended={waitEnded and ended}\n")
+	print("exit={codeOfExit(child.status)} running={running} ended={waitEnded and ended}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0

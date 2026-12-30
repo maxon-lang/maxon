@@ -42,39 +42,49 @@ type PathBuild
 	end 'refusedBy'
 end 'PathBuild'
 
+union BuildControl
+	held(build BuildHold)
+	free
+end 'BuildControl'
+
+union RunNotice
+	started(run lsp.RunStart)
+	quiet
+end 'RunNotice'
+
 // BuildHold is what holds a build of the language server: the gates of its tests, the stop of the run it builds the runner of, and
 // that run's start, which a generate has none of. A build of the command line has none.
 type BuildHold
 	var gates as project.WorkGates
 	var stop as projectfile.StopRequest.handle
-	var start as Option with lsp.RunStart
+	var start as RunNotice
 
-	static function make(consumes gates project.WorkGates, consumes stop projectfile.StopRequest.handle, consumes start Option with lsp.RunStart) returns BuildHold
+	static function make(consumes gates project.WorkGates, consumes stop projectfile.StopRequest.handle, consumes start RunNotice) returns BuildHold
 		return BuildHold{gates: gates, stop: stop, start: start}
 	end 'make'
 
 	// programStarts tells the run that a program of it starts now.
 	function programStarts()
 		match start 'start'
-			some(run) then run.programStarts()
-			none then return
+			started(run) then run.programStarts()
+			quiet then return
 		end 'start'
 	end 'programStarts'
 end 'BuildHold'
 
 // gateHolds is whether the gate of hold holds the build of path; a build with no hold has no gate.
-function gateHolds(hold Option with BuildHold, path String) returns bool
+function gateHolds(hold BuildControl, path String) returns bool
 	return match hold 'hold'
-		some(held) gives held.gates.holdsBuildOf(ast.lastComponent(path))
-		none gives false
+		held(control) gives control.gates.holdsBuildOf(ast.lastComponent(path))
+		free gives false
 	end 'hold'
 end 'gateHolds'
 
 // stopAsked is whether the stop of hold was asked for; a build with no hold has no stop.
-function stopAsked(hold Option with BuildHold) returns bool
+function stopAsked(hold BuildControl) returns bool
 	return match hold 'hold'
-		some(held) gives held.stop.isStopRequested()
-		none gives false
+		held(control) gives control.stop.isStopRequested()
+		free gives false
 	end 'hold'
 end 'stopAsked'
 
@@ -155,12 +165,8 @@ function programStep(consumes p ast.Project, path String, output String, mutates
 	var errors = errs
 	if errors.count() > 0 then return BuildStep.refused(errors)
 	let first = program.moduleCount()
-	var memory as project.SourceFiles
-	var testsBesideSources as bool
-	match consumes discoverChecked(program, rootPath: path, files: project.SourceFiles.overDisk(thaw(options.heldSources)), goal: goalOf(output, options: options), options: options, walk: found, errs: errors, testsBesideSources: testsBesideSources) 'found'
-		some(files) then memory = files
-		none then return BuildStep.refused(errors)
-	end 'found'
+	let discovered = try discoverChecked(program, rootPath: path, files: project.SourceFiles.overDisk(thaw(options.heldSources)), goal: goalOf(output, options: options), options: options, walk: found, errs: errors) otherwise return BuildStep.refused(errors)
+	let memory = discovered.memory
 	readBefore(options.buildRecord, listings: found.view.used.recordedListings(), runtime: ready.reads)
 	if options.runsTests 'tests'
 		let added = project.addTestFiles(program, first: first, under: options.testsUnder, files: memory, includesManual: options.includesManual or options.compilesTestsOnly, errs: errors)
@@ -171,7 +177,7 @@ function programStep(consumes p ast.Project, path String, output String, mutates
 	let compiled = ast.CompiledSet.from(first, count: program.moduleCount())
 	let makesProgram = output != ""
 	var prepared = prepareCompile(program, memory: memory, compiled: compiled, goal: goalOf(output, options: options), makesProgram: makesProgram, output: output, options: options, ready: ready, errs: errors, trace: trace, taker: EndTaker.build, keeping: Keeping.none())
-	prepared.testsBesideSources = testsBesideSources
+	prepared.testsBesideSources = discovered.testsBesideSources
 	return BuildStep.prepared(prepared)
 end 'programStep'
 
@@ -193,7 +199,7 @@ service BuildWork has stopPolicy Drain
 	// prepare is, where the gate of hold does not hold the build, the build cache's setup, the runtime, discovery, the files of
 	// tests of a compile of tests, whose program starts in the entry that a run of `test` staged beside them (testrun.maxon),
 	// and the compile, prepared.
-	export function prepare(path String, output String, options Options, hold Option with BuildHold, consumes traced Trace) returns BuildStep
+	export function prepare(path String, output String, options Options, hold BuildControl, consumes traced Trace) returns BuildStep
 		if gateHolds(hold, path: path) then return BuildStep.held
 		if traced.enabled() then holdForTest(options, hold: TraceHold.prepare)
 		let makesProgram = output != ""
@@ -210,7 +216,7 @@ service BuildWork has stopPolicy Drain
 	// and removes, since a message may not wait on the registry.
 	// generateIr's output is named in the compiler's temporary directory, which only a generate that passes its gate makes
 	// (ast.temporaryName): a generate stopped while held leaves nothing there.
-	export function generateIr(path String, text String, output String, options Options, hold Option with BuildHold) returns IrStep
+	export function generateIr(path String, text String, output String, options Options, hold BuildControl) returns IrStep
 		if gateHolds(hold, path: path) then return IrStep.held
 		var errs = diag.ErrorList.create(0)
 		try ast.makeTemporaryFolder() otherwise (refusal) 'unmade'
@@ -241,7 +247,7 @@ end 'IrStep'
 // diagnostics. The compile runs as messages of services, on every core: the last of them settles the diagnostics
 // (PathBuild.settled) and answers, or exits there where nothing is left to do. Its blocking work is done by a service of its
 // own (BuildWork), so that a build that hold's gate holds stalls no strand.
-function buildPath(path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
+function buildPath(path String, output String, options Options, hold BuildControl) returns BuildEnd
 	let work = spawn BuildWork.create()
 	let ended = buildWith(work.handle, path: path, output: output, options: options, hold: hold)
 	work.stop()
@@ -250,7 +256,7 @@ end 'buildPath'
 
 // buildWith is the build that work prepares, as its coordinator (buildsOf), and, where it is traced, the build's own end of its
 // trace (writeTrace), however the build ended.
-function buildWith(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
+function buildWith(work BuildWork.handle, path String, output String, options Options, hold BuildControl) returns BuildEnd
 	let ended = buildsOf(work, path: path, output: output, options: options, hold: hold)
 	if options.trace == "" then return ended
 	try writeTrace(options) otherwise (refusal) 'refused'
@@ -263,7 +269,7 @@ end 'buildWith'
 // (Trace.start). A compile that failed on names that modules it did not reach hide is done again with them, once
 // (hiddenModules), and one that a module has done again (doneAgain) is done again, taking no summary before it is made, both once the
 // store has written what the compile before them kept (compileTimed).
-function buildsOf(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
+function buildsOf(work BuildWork.handle, path String, output String, options Options, hold BuildControl) returns BuildEnd
 	var at = path.clone()
 	var built = options.clone()
 	while true 'builds'
@@ -306,10 +312,11 @@ function compileProject(path String, output String, options Options, mutates err
 	if errs.count() == 0 'program'
 		let first = p.moduleCount()
 		let testsRoot = testsRootOf(path, decided: options.testsRoot)
-		match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
-			some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, goal: goalOf(output, options: options), output: output, options: options, errs: errs)
-			none then reportTimings(ready.timed, errs: errs)
-		end 'found'
+		if let memory = try project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
+			_ = compileDiscovered(p, memory: memory, first: first, ready: ready, goal: goalOf(output, options: options), output: output, options: options, errs: errs)
+		end 'found' else 'none'
+			reportTimings(ready.timed, errs: errs)
+		end 'none'
 	end 'program' else 'refused'
 		reportTimings(ready.timed, errs: errs)
 	end 'refused'
@@ -442,7 +449,7 @@ type SharedRuntime
 	// library is the library that the programs compiled on the runtime share, none where the options of prepare did not ask or
 	// where it did not compile, and staged the library again for modules that have files of tests, compiled with that module's
 	// (project.addStagedTestFiles), as a program staged there compiles with them, which every program staged there shares.
-	var library as Option with LibraryBuild
+	var library as PreparedLibrary
 	var staged as LibraryBuilds
 	// others are the runtimes of other keys that enough of the run's cases compile on (SharedBuilds.others), each with builds of the
 	// library of its own and no others.
@@ -452,7 +459,7 @@ type SharedRuntime
 	// scratches is the registry of the process that prepared the runtime (Options.scratches).
 	var scratches as scratch.Registry.handle
 	// store is the writer of the build cache of the process that prepared the runtime (Options.store).
-	var store as Option with SegmentStore.handle
+	var store as HeldStore
 	// work is what was asked of the process that prepared the runtime (Options.work), and oneTaskAtATime how it runs.
 	var work as toolchild.WorkAsk
 	var oneTaskAtATime as bool
@@ -467,15 +474,16 @@ type SharedRuntime
 		var timed = exchange(prepared.timed, value: TimingReports.create(0))
 		let ready = freeze(prepared)
 		if not options.keepsTyping then ast.dropBody(p, module: runtimeModule)
-		var library = Option.none as Option with LibraryBuild
+		var library = PreparedLibrary.unprepared
 		var staged = LibraryBuilds.create(0)
 		var plan = SharingPlan.none()
 		if errs.count() == 0 'builds'
-			if options.sharesLibrary then library = LibraryBuild.prepare(p, runtimeReady: ready, module: "", options: options, timed: timed, unmade: plan.unmade)
+			if options.sharesLibrary 'shared'
+				library = try PreparedLibrary.ready(try LibraryBuild.prepare(p, runtimeReady: ready, module: "", options: options, timed: timed, unmade: plan.unmade)) otherwise PreparedLibrary.unprepared
+			end 'shared'
 			for library in staging 'staging'
-				match consumes LibraryBuild.prepare(p, runtimeReady: ready, module: library.module, options: library.keptBy(options), timed: timed, unmade: plan.unmade) 'build'
-					some(built) then staged.push(built)
-					none then break
+				if let built = try LibraryBuild.prepare(p, runtimeReady: ready, module: library.module, options: library.keptBy(options), timed: timed, unmade: plan.unmade) 'build'
+					staged.push(built)
 				end 'build'
 			end 'staging'
 		end 'builds'
@@ -509,7 +517,7 @@ type SharedRuntime
 	// none is the runtime of a run that compiles no executable, in the process whose registry is scratches: nothing is loaded or
 	// checked.
 	static function none(scratches scratch.Registry.handle) returns SharedRuntime
-		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())), ready: Ready.none(), key: SharedKey.of(BuiltPart.runtime, options: Options.new(ast.Home.none(), scratches: scratches)), cacheDir: "", library: Option.none, staged: LibraryBuilds.create(0), others: SharedRuntimes.create(0), plan: SharingPlan.none(), scratches: scratches.clone(), store: Option.none, work: toolchild.WorkAsk.none(), oneTaskAtATime: false}
+		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())), ready: Ready.none(), key: SharedKey.of(BuiltPart.runtime, options: Options.new(ast.Home.none(), scratches: scratches)), cacheDir: "", library: PreparedLibrary.unprepared, staged: LibraryBuilds.create(0), others: SharedRuntimes.create(0), plan: SharingPlan.none(), scratches: scratches.clone(), store: HeldStore.unopened, work: toolchild.WorkAsk.none(), oneTaskAtATime: false}
 	end 'none'
 
 	// blankOptions are the options of a compile at this runtime's home in the process that prepared it (Options.blank), for the
@@ -533,41 +541,55 @@ type SharedRuntime
 		return options
 	end 'blankOptions'
 
-	// buildFor is the build of the library that a program compiled with options compiles on, or none, where it compiles alone. A
+	// buildFor is the build of the library that a program compiled with options compiles on, throwing Miss where it compiles alone. A
 	// program staged in a library module that has files of tests compiles on the build made with them
 	// (staged), where the run made one of its key.
-	function buildFor(options Options) returns Option with LibraryBuild
+	function buildFor(options Options) returns LibraryBuild throws Miss
 		if options.stagesInLibrary 'staged'
 			for build in staged 'builds'
 				if build.module != options.stagedModule then continue 'builds'
-				let serving = servingBuild(build.clone(), options: options)
-				if serving.isSome() then return serving
+				return try servingBuild(build.clone(), options: options) otherwise continue 'builds'
 			end 'builds'
 		end 'staged'
-		let plain = match consumes library.clone() 'library'
-			some(build) gives servingBuild(build, options: options)
-			none gives Option.none as Option with LibraryBuild
+		match consumes library.clone() 'library'
+			ready(build) then return try servingBuild(build, options: options) otherwise break
+			unprepared then break
 		end 'library'
-		if plain.isSome() then return plain
 		for other in others 'others'
-			let serving = other.buildFor(options)
-			if serving.isSome() then return serving
+			return try other.buildFor(options) otherwise continue 'others'
 		end 'others'
-		return Option.none
+		throw Miss.notFound
 	end 'buildFor'
 
-	// runtimeFor is the runtime, this one or one of others, that a program compiled with options and on no shared library compiles on, or
-	// none, where it compiles the runtime too.
-	function runtimeFor(options Options) returns Option with SharedRuntime
-		if key.serves(options) then return Option.some(self.clone())
+	function hasBuildFor(options Options) returns bool
+		if let _ = try self.buildFor(options) 'served'
+			return true
+		end 'served'
+		return false
+	end 'hasBuildFor'
+
+	function runtimeFor(options Options) returns SharedRuntime throws Miss
+		if key.serves(options) then return self.clone()
 		for other in others 'others'
-			if other.key.serves(options) then return Option.some(other.clone())
+			if other.key.serves(options) then return other.clone()
 		end 'others'
-		return Option.none
+		throw Miss.notFound
 	end 'runtimeFor'
 end 'SharedRuntime'
 
 typealias SharedRuntimes = Array with SharedRuntime
+
+union PreparedLibrary
+	ready(build LibraryBuild)
+	unprepared
+
+	function isReady() returns bool
+		return match self 'library'
+			ready(_) gives true
+			unprepared gives false
+		end 'library'
+	end 'isReady'
+end 'PreparedLibrary'
 
 // SharingPlan is what a run is told of the builds it planned to share: how many of its cases compile on one as planned, and a line for
 // each that does not compile (unmadeBuild).
@@ -613,15 +635,15 @@ type LibraryBuild
 	var writesStreamNames as bool
 
 	// prepare is the library compiled on the project of the runtime alone, runtime, whose compile left runtimeReady, with the files of
-	// tests of module where it is not "", or none where it was not found or does not compile. A library that does not compile is no
+	// tests of module where it is not "", throwing Miss where it was not found or does not compile. A library that does not compile is no
 	// error of the run, which says so (unmade): the programs that name its broken module meet the error in their own compile, as they
 	// would without it. Its timings are added to timed.
-	static function prepare(runtime ast.Project, runtimeReady frozen with Ready, module String, options Options, mutates timed TimingReports, mutates unmade ast.StringList) returns Option with LibraryBuild
-		let dir = match consumes runtime.home.library.clone() 'found'
-			some(found) gives found
-			none gives ""
+	static function prepare(runtime ast.Project, runtimeReady frozen with Ready, module String, options Options, mutates timed TimingReports, mutates unmade ast.StringList) returns LibraryBuild throws Miss
+		var dir as String
+		match runtime.home.library 'found'
+			located(found) then dir = found.clone()
+			absent then throw Miss.notFound
 		end 'found'
-		if dir == "" then return Option.none
 		var p = copyOfProject(runtime)
 		var errs = diag.ErrorList.create(0)
 		let first = p.moduleCount()
@@ -634,7 +656,7 @@ type LibraryBuild
 		if errs.count() > 0 'uncompiled'
 			locateAuthoredErrors(p, errs: errs)
 			unmade.push(unmadeBuild("library" if module == "" else "library with the tests of {module}", errs: errs))
-			return Option.none
+			throw Miss.notFound
 		end 'uncompiled'
 		var units = thaw(runtimeReady.units)
 		units.append(exchange(run.made, value: backend.UnitList.create(0)))
@@ -647,28 +669,22 @@ type LibraryBuild
 			if not p.resolutionAt(m).debugStreamNames.isEmpty() then writesStreamNames = true
 		end 'named'
 		ast.freezePrefix(p)
-		return Option.some(LibraryBuild{module: module.clone(), p: freeze(p), ready: freeze(ready), key: key, writesStreamNames: writesStreamNames})
+		return LibraryBuild{module: module.clone(), p: freeze(p), ready: freeze(ready), key: key, writesStreamNames: writesStreamNames}
 	end 'prepare'
 end 'LibraryBuild'
 
 typealias LibraryBuilds = Array with LibraryBuild
 
-// servingBuild is build where a program compiled with options compiles on it, and none otherwise: where its key serves them
-// (SharedKey.serves) and the program is not staged in a module whose files of tests the build was compiled without. A
-// program's names of the debug stream are numbered ahead of the library's, so a unit of a build that writes one would
-// disagree with the program's table of them, and such a build serves none.
-function servingBuild(consumes build LibraryBuild, options Options) returns Option with LibraryBuild
-	if build.writesStreamNames or not build.key.serves(options) then return Option.none
-	if options.stagesInLibrary and build.module != options.stagedModule and holdsStagedTests(build.p, module: options.stagedModule) then return Option.none
-	return Option.some(build)
+// A program's debug stream names precede the library's, so a unit that writes them would disagree with the program's table.
+function servingBuild(consumes build LibraryBuild, options Options) returns LibraryBuild throws Miss
+	if build.writesStreamNames or not build.key.serves(options) then throw Miss.notFound
+	if options.stagesInLibrary and build.module != options.stagedModule and holdsStagedTests(build.p, module: options.stagedModule) then throw Miss.notFound
+	return build
 end 'servingBuild'
 
 // discoverLibraryInto adds the modules of the library at dir to p, and is the files its parse reads them with.
 function discoverLibraryInto(mutates p ast.Project, dir String, mutates walk project.Walk, mutates errs diag.ErrorList) returns project.SourceFiles
-	return match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'discovered'
-		some(found) gives found
-		none gives project.SourceFiles.disk()
-	end 'discovered'
+	return try project.discoverProjectInto(p, rootPath: dir, testsRoot: project.TestsRoot.undecided, files: project.SourceFiles.disk(), walk: walk, errs: errs) otherwise project.SourceFiles.disk()
 end 'discoverLibraryInto'
 
 // libraryOptionsOf are the options of the compile of the shared library, made from those that prepare the runtime, which are
@@ -746,10 +762,13 @@ type SharedKey
 end 'SharedKey'
 
 // sameTier is whether two homes' tiers are at one directory, or are both nowhere.
-function sameTier(tier Option with String, other Option with String) returns bool
+function sameTier(tier ast.HomePath, other ast.HomePath) returns bool
 	return match tier 'tier'
-		some(dir) gives other.holds(dir)
-		none gives not other.isSome()
+		located(dir) gives match other 'other'
+			located(path) gives path == dir
+			absent gives false
+		end 'other'
+		absent gives not other.isLocated()
 	end 'tier'
 end 'sameTier'
 
@@ -943,8 +962,8 @@ type SharedBuilds
 			var walk = project.Walk.new()
 			var errs = diag.ErrorList.create(0)
 			match build.home.library 'library'
-				some(dir) then _ = discoverLibraryInto(library, dir: dir, walk: walk, errs: errs)
-				none then break
+				located(dir) then _ = discoverLibraryInto(library, dir: dir, walk: walk, errs: errs)
+				absent then break
 			end 'library'
 			for planned in staged 'modules'
 				if not holdsLibraryModule(library, path: planned.module) or not holdsStagedTests(library, module: planned.module) 'testless'
@@ -974,18 +993,18 @@ end 'SharedBuilds'
 type SharedLibrary
 	var p as frozen with ast.Project
 
-	// prepare is the library checked for the options' target, or nothing when it has an error, which a check that shares it
+	// prepare is the library checked for the options' target, throwing Miss when it has an error, which a check that shares it
 	// would not report.
-	static function prepare(options Options) returns Option with SharedLibrary
+	static function prepare(options Options) returns SharedLibrary throws Miss
 		var p = projectFor(options)
 		var errs = diag.ErrorList.create(0)
 		match consumes options.home.library.clone() 'found'
-			some(dir) then _ = compileLibrary(p, dir: dir, options: options, errs: errs)
-			none then break
+			located(dir) then _ = compileLibrary(p, dir: dir, options: options, errs: errs)
+			absent then break
 		end 'found'
-		if errs.count() > 0 then return Option.none
+		if errs.count() > 0 then throw Miss.notFound
 		ast.freezePrefix(p)
-		return Option.some(SharedLibrary{p: freeze(p)})
+		return SharedLibrary{p: freeze(p)}
 	end 'prepare'
 
 	// projectForProgram is a copy of the project for the program compiled with options to be added to (programProjectFrom).
@@ -998,10 +1017,8 @@ end 'SharedLibrary'
 // goes.
 function compileLibrary(mutates p ast.Project, dir String, options Options, mutates errs diag.ErrorList) returns Generated
 	var walk = project.Walk.new()
-	match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
-		some(memory) then return compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, errs: errs)
-		none then return Generated.nothing()
-	end 'found'
+	let memory = try project.discoverProjectInto(p, rootPath: dir, testsRoot: project.TestsRoot.undecided, files: project.SourceFiles.disk(), walk: walk, errs: errs) otherwise return Generated.nothing()
+	return compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), goal: goalOf("", options: options), output: "", options: options, errs: errs)
 end 'compileLibrary'
 
 // projectFor is a new project of the options' target, which no module is in yet.
@@ -1040,7 +1057,10 @@ function takeOptions(mutates p ast.Project, options Options)
 	p.missesLetFields = options.missesLetFields
 	p.refusesForeignLentParts = options.refusesForeignLentParts
 	p.judgesClosureWaits = options.judgesClosureWaits
-	p.searchedFrom = options.searchedFrom.clone()
+	p.searchedFrom = match options.searchedFrom 'searched'
+		named(name) gives ast.SearchStart.named(name.clone())
+		automatic gives ast.SearchStart.disabled
+	end 'searched'
 	p.work = compileWork(options)
 end 'takeOptions'
 
@@ -1133,11 +1153,11 @@ union ProgramSource
 end 'ProgramSource'
 
 // StoreWait is how a compile waits, before it is made once more, until the store has written what it kept.
-typealias StoreWait = function(Option with SegmentStore.handle)
+typealias StoreWait = function(HeldStore)
 
 // waitsForNone is the wait of a compile in a message, which may not wait: one that is made again then reads of the store only
 // what is written by then.
-function waitsForNone(_ Option with SegmentStore.handle)
+function waitsForNone(_ HeldStore)
 	return
 end 'waitsForNone'
 
@@ -1158,6 +1178,10 @@ type ModelImage
 		return ModelImage{linked: linked, lowered: lowered}
 	end 'make'
 end 'ModelImage'
+
+union ModelDifference implements Error
+	part(description String)
+end 'ModelDifference'
 
 // ModelDigests are what a run that compares each shared build with the build alone compares of a program for the machine model: the digest
 // of its linked bytes and that of the code of its modules.
@@ -1184,13 +1208,26 @@ type ModelDigests
 		return ModelDigests{image: bytes.digest(), code: code.digest()}
 	end 'of'
 
-	// difference is what of a program differs between two builds of it, or none.
-	function difference(other ModelDigests) returns Option with String
-		if not image.equals(other.image) then return Option.some("the machine model's image")
-		if not code.equals(other.code) then return Option.some("the code that the machine model runs")
-		return Option.none
+	function difference(other ModelDigests) throws ModelDifference
+		if not image.equals(other.image) then throw ModelDifference.part("the machine model's image")
+		if not code.equals(other.code) then throw ModelDifference.part("the code that the machine model runs")
 	end 'difference'
 end 'ModelDigests'
+
+union SidecarRead
+	held(reader frozen with mxdbg.MxdbgReader)
+	unread
+end 'SidecarRead'
+
+union ModelComparison
+	measured(digests ModelDigests)
+	unmeasured
+end 'ModelComparison'
+
+union RuntimeShare
+	shared(runtime SharedRuntime)
+	independent
+end 'RuntimeShare'
 
 // ModelProgram is a program compiled for the machine model: its image, the index that its runs share, what a reader that holds its
 // threads goes by, for a program that is compiled to be held, whether it was compiled on a build that others share, and what a run that
@@ -1198,16 +1235,16 @@ end 'ModelDigests'
 type ModelProgram
 	var image as ModelImage
 	var index as frozen with model.ProgramIndex
-	var held as Option with frozen with mxdbg.MxdbgReader
+	var held as SidecarRead
 	var onBuild as bool
-	var digests as Option with ModelDigests
+	var digests as ModelComparison
 
 	static function make(p ast.Project, consumes image ModelImage, onBuild bool, reader ModelReader) returns ModelProgram
 		let index = freeze(model.ProgramIndex.of(p, lowered: image.lowered, linked: image.linked))
-		var held = Option.none as Option with frozen with mxdbg.MxdbgReader
-		if reader == ModelReader.holds then held = Option.some(freeze(heldSidecar(p, linked: image.linked)))
-		var digests = Option.none as Option with ModelDigests
-		if reader == ModelReader.compares then digests = Option.some(ModelDigests.of(p, image: image))
+		var held = SidecarRead.unread
+		if reader == ModelReader.holds then held = SidecarRead.held(freeze(heldSidecar(p, linked: image.linked)))
+		var digests = ModelComparison.unmeasured
+		if reader == ModelReader.compares then digests = ModelComparison.measured(ModelDigests.of(p, image: image))
 		return ModelProgram{image: image, index: index, held: held, onBuild: onBuild, digests: digests}
 	end 'make'
 
@@ -1221,7 +1258,7 @@ type ModelProgram
 
 	// calibrated is the calibration run of the program with these arguments, whose switch points a search of its run draws over
 	// (model.calibrationRun).
-	function calibrated(args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, consumes mark Option with model.SearchMark = Option.none) returns model.ModelOutcome
+	function calibrated(args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count, consumes mark model.Marking = model.Marking.unmarked) returns model.ModelOutcome
 		return model.calibrationRun(share(index), linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, steps: steps, mark: mark)
 	end 'calibrated'
 end 'ModelProgram'
@@ -1235,17 +1272,17 @@ enum ModelReader
 end 'ModelReader'
 
 // compileForModel is the test of the runtime at file compiled for the machine model with options (modelOptions), as the corpus compiles a
-// test of the runtime for the target it runs, and none where it does not compile, with its errors, sorted, in errs. It is
+// test of the runtime for the target it runs, throwing Miss where it does not compile, with its errors, sorted, in errs. It is
 // compiled on build, what the compiles of a run share, where that serves it, and with the runtime otherwise, as a
 // replay is.
-function compileForModel(file String, options Options, reader ModelReader, mutates errs diag.ErrorList, build Option with SharedRuntime = Option.none) returns Option with ModelProgram
+function compileForModel(file String, options Options, reader ModelReader, mutates errs diag.ErrorList, build RuntimeShare = RuntimeShare.independent) returns ModelProgram throws Miss
 	var start = CompileStart.make(options, build: build, errs: errs)
-	let compiled = start.image(ProgramSource.runtimeTest(file.clone()), errs: errs)
+	let image = try start.image(ProgramSource.runtimeTest(file.clone()), errs: errs) otherwise 'failed'
+		diag.sortErrors(errs)
+		throw Miss.notFound
+	end 'failed'
 	diag.sortErrors(errs)
-	return match consumes compiled 'image'
-		some(image) gives Option.some(ModelProgram.make(start.p, image: image, onBuild: start.onBuild, reader: reader))
-		none gives Option.none
-	end 'image'
+	return ModelProgram.make(start.p, image: image, onBuild: start.onBuild, reader: reader)
 end 'compileForModel'
 
 // modelOptions are the options of the compile for the machine model of a test of the runtime whose directives are expect.
@@ -1253,8 +1290,8 @@ function modelOptions(given Options, expect Expectation, target String = command
 	var options = modelBuildOptions(given, target: target)
 	// Under `moves` every function keeps its entry check, so that a stack moves at any.
 	let asks = expect.harnessAsks()
-	options.runtimeSwitches.keepsEntryChecks = asks.stackMoves.isSome()
-	options.searchedFrom = asks.searchedFrom.clone()
+	options.runtimeSwitches.keepsEntryChecks = asks.stackMoves.isMoving()
+	options.searchedFrom = try SearchStart.named(try asks.searchedFrom.name()) otherwise SearchStart.automatic
 	return options
 end 'modelOptions'
 
@@ -1289,10 +1326,10 @@ type CompileStart
 	// refused is whether the runtime does not compile, whose errors the program's are then.
 	var refused as bool
 
-	static function make(options Options, build Option with SharedRuntime, mutates errs diag.ErrorList) returns CompileStart
+	static function make(options Options, build RuntimeShare, mutates errs diag.ErrorList) returns CompileStart
 		return match build 'build'
-			some(shared) gives CompileStart.on(shared, options: options, alone: false, errs: errs)
-			none gives CompileStart.alone(options, compilesRuntime: options.keepsTyping, errs: errs)
+			shared(runtime) gives CompileStart.on(runtime, options: options, alone: false, errs: errs)
+			independent gives CompileStart.alone(options, compilesRuntime: options.keepsTyping, errs: errs)
 		end 'build'
 	end 'make'
 
@@ -1301,17 +1338,15 @@ type CompileStart
 	// program is a test of it: any other links the same unit of the runtime both ways.
 	static function on(shared SharedRuntime, options Options, alone bool, mutates errs diag.ErrorList) returns CompileStart
 		if not alone 'library'
-			match consumes shared.buildFor(options) 'build'
-				some(build) then return CompileStart.of(programProjectFrom(build.p, options: options), ready: share(build.ready), options: options.clone(), onBuild: true)
-				none then break
+			if let build = try shared.buildFor(options) 'build'
+				return CompileStart.of(programProjectFrom(build.p, options: options), ready: share(build.ready), options: options.clone(), onBuild: true)
 			end 'build'
 		end 'library'
 		var cached = options.clone()
 		if shared.cacheDir != "" and cached.cacheDir == "" and not refusesCache(cached) then takeCache(cached, dir: shared.cacheDir, compiler: shared.key.inputs.compiler)
 		if not (alone and options.keepsTyping) 'runtime'
-			match consumes shared.runtimeFor(options) 'found'
-				some(serving) then return CompileStart.of(programProjectFrom(serving.p, options: options), ready: share(serving.ready), options: cached, onBuild: options.keepsTyping)
-				none then break
+			if let serving = try shared.runtimeFor(options) 'found'
+				return CompileStart.of(programProjectFrom(serving.p, options: options), ready: share(serving.ready), options: cached, onBuild: options.keepsTyping)
 			end 'found'
 		end 'runtime'
 		return CompileStart.alone(cached, compilesRuntime: options.keepsTyping, errs: errs)
@@ -1341,32 +1376,43 @@ type CompileStart
 		return CompileStart{p: p, ready: ready, options: options, first: first, onBuild: onBuild, refused: false}
 	end 'of'
 
-	// add adds the program of source and gives the files that its parse reads, or none where there is none to compile.
-	function add(mutates self, source ProgramSource, mutates errs diag.ErrorList) returns Option with project.SourceFiles
-		if refused then return Option.none
+	function add(mutates self, source ProgramSource, mutates errs diag.ErrorList) returns project.SourceFiles throws Miss
+		if refused then throw Miss.notFound
 		var walk = project.Walk.new()
 		match source 'source'
-			stored(path) then return project.discoverProjectInto(p, rootPath: path, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs)
-			held(name, text) then return Option.some(project.discoverSourceInto(p, path: name, text: text, errs: errs))
-			filed(root, files) then return self.addFiled(root, files: project.SourceFiles.whole(files.clone()), errs: errs)
-			runtimeTest(path) then return Option.some(project.discoverRuntimeTest(p, path: path, text: readText(path), walk: walk, errs: errs))
+			stored(path) then return try project.discoverProjectInto(p, rootPath: path, testsRoot: project.TestsRoot.undecided, files: project.SourceFiles.disk(), walk: walk, errs: errs) otherwise throw Miss.notFound
+			held(name, text) then return project.discoverSourceInto(p, path: name, text: text, errs: errs)
+			filed(root, files) then return try self.addFiled(root, files: project.SourceFiles.whole(files.clone()), errs: errs)
+			runtimeTest(path) then return try self.addRuntimeTest(path, errs: errs)
 		end 'source'
 	end 'add'
 
-	// addFiled is add of a project whose files are held in memory.
-	function addFiled(mutates self, root String, files project.SourceFiles, mutates errs diag.ErrorList) returns Option with project.SourceFiles
+	// addRuntimeTest is add of the file at path as a test of the runtime.
+	function addRuntimeTest(mutates self, path String, mutates errs diag.ErrorList) returns project.SourceFiles throws Miss
+		let text = try readGivenText(path) otherwise 'unread'
+			project.pushUnreadableSource(errs, path: path)
+			throw Miss.notFound
+		end 'unread'
 		var walk = project.Walk.new()
-		if not project.discoverFilesInto(p, rootPath: root, files: files, walk: walk, errs: errs) then return Option.none
-		return Option.some(files.clone())
+		return project.discoverRuntimeTest(p, path: path, text: text, walk: walk, errs: errs)
+	end 'addRuntimeTest'
+
+	// addFiled is add of a project whose files are held in memory.
+	function addFiled(mutates self, root String, files project.SourceFiles, mutates errs diag.ErrorList) returns project.SourceFiles throws Miss
+		var walk = project.Walk.new()
+		if not project.discoverFilesInto(p, rootPath: root, files: files, walk: walk, errs: errs) then throw Miss.notFound
+		return files.clone()
 	end 'addFiled'
 
 	// compiled is the program of source compiled from here to the executable at output, or as far as its diagnostics where that is "".
 	function compiled(consumes self, source ProgramSource, output String, mutates errs diag.ErrorList, settles StoreWait = awaitKept) returns CompiledProgram
 		var start = self
-		let generated = match consumes start.add(source, errs: errs) 'added'
-			some(memory) gives start.generated(memory, output: output, errs: errs, settles: settles)
-			none gives Generated.nothing()
-		end 'added'
+		var generated as Generated
+		if let memory = try start.add(source, errs: errs) 'added'
+			generated = start.generated(memory, output: output, errs: errs, settles: settles)
+		end 'added' else 'missing'
+			generated = Generated.nothing()
+		end 'missing'
 		return CompiledProgram.make(start.p, generated: generated, onBuild: start.onBuild)
 	end 'compiled'
 
@@ -1374,10 +1420,12 @@ type CompileStart
 	// functions it runs are those of its generated modules, and what it cannot run is among errs.
 	function lowered(consumes self, source ProgramSource, mutates errs diag.ErrorList) returns CompiledProgram
 		var start = self
-		var generated = match consumes start.add(source, errs: errs) 'added'
-			some(memory) gives compileDiscovered(start.p, memory: memory, first: start.first, ready: share(start.ready), goal: Goal.lowered, output: "", options: start.options, errs: errs)
-			none gives Generated.nothing()
-		end 'added'
+		var generated as Generated
+		if let memory = try start.add(source, errs: errs) 'added'
+			generated = compileDiscovered(start.p, memory: memory, first: start.first, ready: share(start.ready), goal: Goal.lowered, output: "", options: start.options, errs: errs)
+		end 'added' else 'missing'
+			generated = Generated.nothing()
+		end 'missing'
 		generated = interpretable(start.p, generated: generated, errs: errs)
 		return CompiledProgram.make(start.p, generated: generated, onBuild: start.onBuild)
 	end 'lowered'
@@ -1387,23 +1435,22 @@ type CompileStart
 		return compileDiscovered(p, memory: memory, first: first, ready: share(ready), goal: goalOf(output, options: options), output: output, options: options, errs: errs, settles: settles)
 	end 'generated'
 
-	// image is the program of source, compiled and linked in memory with its parts described (linkImage), and none where it does not
-	// compile.
-	function image(mutates self, source ProgramSource, mutates errs diag.ErrorList) returns Option with ModelImage
-		return match consumes self.add(source, errs: errs) 'added'
-			some(memory) gives self.imageOfAdded(memory, errs: errs)
-			none gives Option.none
-		end 'added'
+	function image(mutates self, source ProgramSource, mutates errs diag.ErrorList) returns ModelImage throws Miss
+		let memory = try self.add(source, errs: errs)
+		return try self.imageOfAdded(memory, errs: errs)
 	end 'image'
 
 	// imageOfAdded is image of a program that a discovery added, with the files memory. It is the one compile whose goal is the image.
-	function imageOfAdded(mutates self, consumes memory project.SourceFiles, mutates errs diag.ErrorList) returns Option with ModelImage
+	function imageOfAdded(mutates self, consumes memory project.SourceFiles, mutates errs diag.ErrorList) returns ModelImage throws Miss
 		var files = memory
 		var walk = project.Walk.new()
 		stageDiscovered(p, first: first, goal: Goal.image, options: options, memory: files, walk: walk, errs: errs)
 		let compiled = ast.CompiledSet.from(first, count: p.moduleCount())
 		var run = runStages(p, from: Stage.parse, memory: files, compiled: compiled, goal: Goal.image, makesProgram: true, output: "", options: options, ready: share(ready), errs: errs)
-		return exchange(run.image, value: Option.none as Option with ModelImage)
+		return match consumes exchange(run.image, value: ModelOutput.unlinked) 'output'
+			linked(image) gives image
+			unlinked throws Miss.notFound
+		end 'output'
 	end 'imageOfAdded'
 end 'CompileStart'
 
@@ -1417,49 +1464,46 @@ function prepareRuntime(mutates p ast.Project, options Options, mutates walk pro
 	if errs.count() > refused then return Ready.make(noReadyUnits(), products: KnownProducts.create(0))
 	let runtimeOptions = runtimeOptionsOf(options)
 	if usesBuildCache(runtimeOptions) and not runtimeOptions.verifiesCache 'probe'
-		match consumes loadedRuntime(p, runtimeOptions: runtimeOptions) 'cached'
-			some(ready) then return ready
-			none then break
+		if let ready = try loadedRuntime(p, runtimeOptions: runtimeOptions) 'cached'
+			return ready
 		end 'cached'
 	end 'probe'
 	return runtimeUnits(p, first: first, options: options, errs: errs)
 end 'prepareRuntime'
 
-// loadedRuntime is the runtime's code from the build cache, or none where the cache holds none for the runtime's source on disk:
+// loadedRuntime is the runtime's code from the build cache, throwing Miss where the cache holds none for the runtime's source on disk:
 // the runtime's module stays what discoverRuntime made of it, a shell with its files' names, none of their text, and its source's
 // digest, which the program's keys hold. The name is the one the runtime's own compile, with runtimeOptions, finds its unit
 // under (unitNaming, as the runtime names no module, with runtimeProbeInputs and the place of the runtime's directory, which
 // discoverRuntime set as that compile's parse reads it), and an entry exists only for a compile that
 // passed the check of the compiler's functions (checkRuntimeFunctions) of the same compiler, so a hit has nothing left to check,
 // and nothing after the runtime's compile reads its declarations, types or bodies, which are what its stages would make.
-function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Option with Ready
+function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Ready throws Miss
 	let setup = cacheSetupOf(p, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), options: runtimeOptions)
 	var fileDigests as ast.Digests
 	var walk = project.Walk.new()
-	match consumes project.moduleFileDigests(p.moduleAt(0), memory: project.SourceFiles.disk(), walk: walk) 'digested'
-		some(found) then fileDigests = found
-		none then return Option.none
-	end 'digested'
+	if let found = try project.moduleFileDigests(p.moduleAt(0), memory: project.SourceFiles.disk(), walk: walk) 'digested'
+		fileDigests = found
+	end 'digested' else 'none'
+		throw Miss.notFound
+	end 'none'
 	let digest = project.sourceDigest(p.moduleAt(0).path, filePaths: p.moduleAt(0).filePaths, fileDigests: fileDigests)
 	var place as table.Digest
 	match consumes cachePlaceOf(p, dir: p.moduleAt(0).dir, keeping: setup.keeping) 'place'
 		kept(digest) then place = digest
-		unkept then return Option.none
+		unkept then throw Miss.notFound
 	end 'place'
 	let name = unitNaming(setup.base, kind: UnitKeyKind.unit, inputs: runtimeProbeInputs(), place: place, text: digest).name()
-	let found = readEntry(setup, name: name, check: ContentsCheck.onRead)
-	if not found.isSome() then return Option.none
+	let found = try readEntry(setup, name: name, check: ContentsCheck.onRead)
 	var units = backend.UnitList.create(0)
-	match consumes unitOf(found, setup: setup, p: p, own: p.moduleAt(0).id) 'unit'
-		some(unit) then units.push(unit)
-		none then return Option.none
-	end 'unit'
+	let unit = try unitIn(found, setup: setup, p: p, own: p.moduleAt(0).id)
+	units.push(unit)
 	p.moduleToChange(0).sourceDigest = digest
 	p.moduleToChange(0).anchors = freeze(ast.AnchorTable.placed(units.last().shellAnchors.clone()))
 	var ready = Ready.make(backend.freezeUnits(units), products: KnownProducts.create(0))
 	ready.reads = sourceReadsOf(p.moduleAt(0).filePaths, digests: fileDigests)
 	p.moduleToChange(0).fileDigests = freeze(fileDigests)
-	return Option.some(ready)
+	return ready
 end 'loadedRuntime'
 
 // runtimeOptionsOf are the options of the compile of the runtime that options ask for the program's compile: the key options
@@ -1501,8 +1545,8 @@ function runtimeUnits(mutates p ast.Project, first Count, options Options, mutat
 	ready.timed = exchange(run.timed, value: TimingReports.create(0))
 	for work in run.work 'modules'
 		match work 'held'
-			some(w) then ready.reads.append(w.digests.files.clone())
-			none then break
+			stationed(w) then ready.reads.append(w.digests.files.clone())
+			unstationed then break
 		end 'held'
 	end 'modules'
 	return ready
@@ -1584,25 +1628,10 @@ function compileTimed(mutates p ast.Project, memory project.SourceFiles, first C
 	placeLinked(run.compile, pending: run.pending, errs: errs)
 	timed.append(ready.timed.clone())
 	timed.append(exchange(run.timed, value: TimingReports.create(0)))
-	var again = Option.none as Option with Options
-	if redoes and run.doneAgain() 'redo'
-		var redone = options.clone()
-		redone.speculates = false
-		errs = earlier
-		again = Option.some(redone)
-	end 'redo' else if retries 'retry'
-		let reaches = hiddenModules(p, errs: errs, found: run.errors)
-		if not reaches.isEmpty() 'reaches'
-			var retried = options.clone()
-			retried.reachesAlso = reaches
-			errs = diag.ErrorList.create(0)
-			again = Option.some(retried)
-		end 'reaches'
-	end 'retry'
-	if again.isSome() 'again'
+	if let next = try retryOptions(options, redo: redoes and run.doneAgain(), retries: retries, p: p, run: run, earlier: earlier, errs: errs) 'again'
 		settles(options.store)
 		p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
-		return compileTimed(p, memory: memory, first: first, ready: ready.printed(), goal: goal, output: output, options: again.unwrap(), timed: timed, errs: errs, settles: settles)
+		return compileTimed(p, memory: memory, first: first, ready: ready.printed(), goal: goal, output: output, options: next, timed: timed, errs: errs, settles: settles)
 	end 'again'
 	var generated = run.generated()
 	generated.targetReads = targetReadsOf(p, reached: run.reached)
@@ -1612,6 +1641,22 @@ function compileTimed(mutates p ast.Project, memory project.SourceFiles, first C
 	locateAuthoredErrors(p, errs: errs)
 	return generated
 end 'compileTimed'
+
+function retryOptions(options Options, redo bool, retries bool, p ast.Project, run Run, consumes earlier diag.ErrorList, mutates errs diag.ErrorList) returns Options throws Miss
+	if redo 'redo'
+		var redone = options.clone()
+		redone.speculates = false
+		errs = earlier
+		return redone
+	end 'redo'
+	if not retries then throw Miss.notFound
+	let reaches = hiddenModules(p, errs: errs, found: run.errors)
+	if reaches.isEmpty() then throw Miss.notFound
+	var retried = options.clone()
+	retried.reachesAlso = reaches
+	errs = diag.ErrorList.create(0)
+	return retried
+end 'retryOptions'
 
 // laneVerdict is the verdict of the compile of the modules of p from the one at index first on, which a discovery added, from
 // their parse, on the calling thread (execute): the caller is one of several lanes that each compile a program at once, which
@@ -1630,14 +1675,11 @@ function coresVerdict(consumes p ast.Project, consumes memory project.SourceFile
 	var prepared = prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf("", options: options), makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs, trace: Trace.off(), taker: EndTaker.verdict(compares), keeping: keeping)
 	var ended = prepared.start()
 	if ended.again or ended.wasStopped then panic("driver: a compile that asked for a verdict was done again or stopped")
-	return match consumes exchange(ended.verdict, value: VerdictEnd.none) 'verdict'
-		some(found) gives found
-		none panic("driver: a compile that asked for a verdict ended with none")
+	return match consumes exchange(ended.verdict, value: VerdictEnd.ungiven) 'verdict'
+		given(found) gives found
+		ungiven panic("driver: a compile that asked for a verdict ended with none")
 	end 'verdict'
 end 'coresVerdict'
-
-// VerdictEnd is what a compile ended with of the verdict that its caller asked for (CompileEnd.verdict).
-typealias VerdictEnd = Option with CompileVerdict
 
 // hiddenModules are what the retry of a failed compile adds to its reach (Options.reachesAlso): the library modules, by their
 // paths below the library's root and in the project's order, that the compile did not parse and that declare a name that an
@@ -1706,9 +1748,8 @@ function locateAuthoredErrors(p ast.Project, mutates errs diag.ErrorList)
 	if p.stagedFrom == "" then return
 	for i in 0 upto errs.count() 'each'
 		if errs.get(i).file == "" then continue 'each'
-		match consumes project.authoredPath(p, path: errs.get(i).file) 'authored'
-			some(original) then errs.get(i).file = original
-			none then continue 'each'
+		if let original = try project.authoredPath(p, path: errs.get(i).file) 'authored'
+			errs.get(i).file = original.clone()
 		end 'authored'
 	end 'each'
 end 'locateAuthoredErrors'
@@ -1741,10 +1782,9 @@ function hiddenInLibrary(mutates p ast.Project, mutates errs diag.ErrorList)
 		let name = errs.get(i).unqualified.clone()
 		let from = errs.get(i).site.module
 		if name == "" or not isStagedModule(p, module: from) then continue 'errors'
-		let owner = hidden.getOr(name, fallback: p.moduleCount())
-		if owner == p.moduleCount() then continue 'errors'
+		let owner = try hidden.copied(name) otherwise continue 'errors'
 		errs.get(i).code = diag.errNotExported.clone()
-		errs.get(i).message = ast.notVisible(p, name: name, v: ast.Visibility.unexported, owner: p.moduleAt(owner).id, from: from).unwrap()
+		errs.get(i).message = try ast.notVisible(p, name: name, v: ast.Visibility.unexported, owner: p.moduleAt(owner).id, from: from) otherwise panic("driver: {name} is concealed from a module staged in the library")
 		errs.get(i).site.offset = errs.get(i).unqualifiedAt
 		errs.get(i).unqualified = ""
 	end 'errors'
@@ -1801,34 +1841,27 @@ function frontEndDiscovered(mutates p ast.Project, memory project.SourceFiles, o
 	return exchange(run.checked, value: check.Checked.none())
 end 'frontEndDiscovered'
 
-// stagesOfProject adds the project at rootPath to p and runs its stages with options as far as goal. It is none, with the reason
+// stagesOfProject adds the project at rootPath to p and runs its stages with options as far as goal. It throws Miss, with the reason
 // in errs, where the path names no file or directory that can be read, or its discovery found errors and no module.
-function stagesOfProject(mutates p ast.Project, rootPath String, testsRoot Option with String, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Option with Run
+function stagesOfProject(mutates p ast.Project, rootPath String, testsRoot project.TestsRoot, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Run throws Miss
 	var walk = project.Walk.new()
-	var memory as project.SourceFiles
-	match consumes project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
-		some(found) then memory = found
-		none then return Option.none
-	end 'found'
-	if errs.count() > 0 and p.moduleCount() == 0 then return Option.none
-	return Option.some(stagesOfDiscovered(p, memory: memory, goal: goal, makesProgram: makesProgram, options: options, errs: errs))
+	let memory = try project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) otherwise throw Miss.notFound
+	if errs.count() > 0 and p.moduleCount() == 0 then throw Miss.notFound
+	return stagesOfDiscovered(p, memory: memory, goal: goal, makesProgram: makesProgram, options: options, errs: errs)
 end 'stagesOfProject'
 
 // frontEndOfProject checks the project at rootPath as far as it goes, with options. It is false, with the reason in errs, where
-// stagesOfProject is none.
-function frontEndOfProject(mutates p ast.Project, rootPath String, testsRoot Option with String, options Options, mutates errs diag.ErrorList) returns bool
-	return stagesOfProject(p, rootPath: rootPath, testsRoot: testsRoot, goal: Goal.checked, makesProgram: false, options: options, errs: errs).isSome()
+// stagesOfProject throws Miss.
+function frontEndOfProject(mutates p ast.Project, rootPath String, testsRoot project.TestsRoot, options Options, mutates errs diag.ErrorList) returns bool
+	_ = try stagesOfProject(p, rootPath: rootPath, testsRoot: testsRoot, goal: Goal.checked, makesProgram: false, options: options, errs: errs) otherwise return false
+	return true
 end 'frontEndOfProject'
 
-// lowerOfProject lowers the project at rootPath as a build does, with options. It is none, with the reason in errs, where
-// stagesOfProject is none.
-function lowerOfProject(mutates p ast.Project, rootPath String, testsRoot Option with String, options Options, mutates errs diag.ErrorList) returns Option with Generated
-	var lowered as Run
-	match consumes stagesOfProject(p, rootPath: rootPath, testsRoot: testsRoot, goal: Goal.lowered, makesProgram: true, options: options, errs: errs) 'run'
-		some(run) then lowered = run
-		none then return Option.none
-	end 'run'
-	return Option.some(lowered.generated())
+// lowerOfProject lowers the project at rootPath as a build does, with options. It throws Miss, with the reason in errs, where
+// stagesOfProject throws Miss.
+function lowerOfProject(mutates p ast.Project, rootPath String, testsRoot project.TestsRoot, options Options, mutates errs diag.ErrorList) returns Generated throws Miss
+	var lowered = try stagesOfProject(p, rootPath: rootPath, testsRoot: testsRoot, goal: Goal.lowered, makesProgram: true, options: options, errs: errs)
+	return lowered.generated()
 end 'lowerOfProject'
 
 function appendErrors(mutates errs diag.ErrorList, found diag.ErrorList)
@@ -1866,9 +1899,8 @@ function verifyFunctionsIn(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, fns 
 		end 'broken'
 	end 'functions'
 	if optimized then return
-	match consumes opt.loweredFault(fns, tt: tt, types: p.types, b: p.builtins, ft: ft, funcReads: p.funcs) 'fault'
-		some(text) then panic("driver: {text}")
-		none then break
+	try opt.loweredFault(fns, tt: tt, types: p.types, b: p.builtins, ft: ft, funcReads: p.funcs) otherwise (text) 'fault'
+		panic("driver: {text.message()}")
 	end 'fault'
 end 'verifyFunctionsIn'
 
@@ -1956,8 +1988,8 @@ function explainInlining(c Compile, p ast.Project, known Known, reached ReachedM
 		for place in 0 upto product.verdicts.byPlace.count() 'functions'
 			let fid = (try product.code.get(place) otherwise panic("driver: a verdict on a function past the module's")).decl
 			match product.verdicts.byPlace.get(place) 'verdict'
-				some(verdict) then text.appendString(explainedLine(p, fid: fid, verdict: verdict))
-				none then continue 'functions'
+				judged(verdict) then text.appendString(explainedLine(p, fid: fid, verdict: verdict))
+				unexamined then continue 'functions'
 			end 'verdict'
 		end 'functions'
 	end 'modules'
@@ -1967,10 +1999,8 @@ end 'explainInlining'
 // explainedLine is the line of explainInlining for the function fid, which classify gave verdict.
 function explainedLine(p ast.Project, fid ast.FuncID, verdict opt.InlineVerdict) returns String
 	let line = "{ir.funcSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, fid: fid)}: {verdictText(p, verdict: verdict)}\n"
-	return match consumes declaredPlace(p, fid: fid) 'place'
-		some(at) gives "{at}: {line}"
-		none gives line
-	end 'place'
+	let at = try declaredPlace(p, fid: fid) otherwise return line
+	return "{at}: {line}"
 end 'explainedLine'
 
 // verdictText is what --explain-inline says of a function that classify gave verdict (opt.InlineVerdict).
@@ -1989,14 +2019,14 @@ function verdictText(p ast.Project, verdict opt.InlineVerdict) returns String
 end 'verdictText'
 
 // declaredPlace is the file and line of the declaration of the function fid, an instance's generic's, where it has one.
-function declaredPlace(p ast.Project, fid ast.FuncID) returns Option with String
+function declaredPlace(p ast.Project, fid ast.FuncID) returns String throws Miss
 	let origin = ast.funcOrigin(ast.FuncSlot.none(), funcReads: p.funcs, f: fid)
 	let module = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: origin).module
 	let node = ast.declaredAt(p, ft: ast.FuncSlot.none(), f: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: origin))
-	if module < 0 or node == 0 or p.moduleAt(ast.modIndex(module)).files.count() == 0 then return Option.none
+	if module < 0 or node == 0 or p.moduleAt(ast.modIndex(module)).files.count() == 0 then throw Miss.notFound
 	let m = ast.modIndex(module)
 	let at = ast.locateModuleOffset(p.moduleAt(m), offset: p.moduleAt(m).tree.startOf(node))
-	return Option.some("{at.file}:{at.line}")
+	return "{at.file}:{at.line}"
 end 'declaredPlace'
 
 // reportRefusals reports the places in a module's functions where a program needs something that the lowering could not make,

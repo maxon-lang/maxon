@@ -21,17 +21,17 @@ function deedsText(deeds check.Deeds) returns String
 	return text
 end 'deedsText'
 
-function functionBody(f ast.FuncDecl, name String) returns Option with diag.U32
-	if f.name == name then return Option.some(f.body)
-	return Option.none
+function functionBody(f ast.FuncDecl, name String) returns diag.U32 throws Miss
+	if f.name == name then return f.body
+	throw Miss.notFound
 end 'functionBody'
 
-function methodBody(methods ast.FuncDeclList, name String) returns Option with diag.U32
+function methodBody(methods ast.FuncDeclList, name String) returns diag.U32 throws Miss
 	for i in 0 upto methods.count() 'methods'
-		let found = functionBody(methods.get(i), name: name)
-		if found.isSome() then return found
+		let method = methods.get(i)
+		if method.name == name then return method.body
 	end 'methods'
-	return Option.none
+	throw Miss.notFound
 end 'methodBody'
 
 // statementDeeds is deedsText of each statement of the function named name, in order, each closed by ';', and adds the kinds
@@ -40,19 +40,17 @@ function statementDeeds(p ast.Project, name String, catchesAround bool, mutates 
 	let m = modulePlace(p, path: "")
 	let ms = ast.ModuleState.ofProject()
 	for decl in p.moduleAt(m).decls 'decls'
-		var found = Option.none as Option with diag.U32
+		var body as diag.U32
 		match decl 'kind'
-			funcDecl(f) then found = functionBody(f, name: name)
-			typeDecl(td) then found = methodBody(td.methods, name: name)
+			funcDecl(f) then body = try functionBody(f, name: name) otherwise continue 'decls'
+			typeDecl(td) then body = try methodBody(td.methods, name: name) otherwise continue 'decls'
 			constDecl or
 			aliasDecl or
 			interfaceDecl or
 			extensionDecl or
 			enumDecl or
-			unionDecl then break
+			unionDecl then continue 'decls'
 		end 'kind'
-		if not found.isSome() then continue 'decls'
-		let body = found.unwrap()
 		var text = ""
 		for i in 0 upto p.moduleAt(m).tree.listLen(body) 'statements'
 			let statement = p.moduleAt(m).tree.listAt(body, index: i) as ast.NodeID

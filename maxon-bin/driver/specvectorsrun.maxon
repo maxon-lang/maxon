@@ -20,7 +20,7 @@ function vectorsPartRun(test SpecTest, exe String, serial Count, deadlineMs Coun
 	var arguments = programArgumentsOf(test)
 	arguments.push("{ir.testTokenArgument}{token}")
 	var specs = SpecLog.new()
-	let started = withoutSpecRecords(startedRun(exe, runner: options.runner, directory: directory, assignments: assignments, arguments: arguments, input: specInput(test), deadlineMs: deadlineMs, pins: options.pins, token: token, runEnd: Option.none), token: token, specs: specs)
+	let started = withoutSpecRecords(startedRun(exe, runner: options.runner, directory: directory, assignments: assignments, arguments: arguments, input: specInput(test), deadlineMs: deadlineMs, pins: options.pins, token: token, runEnd: HeldRunEnd.unheld), token: token, specs: specs)
 	return VectorsPartRun.make(executableRunOf(started, deadlineMs: deadlineMs, environment: assignments), specs: specs)
 end 'vectorsPartRun'
 
@@ -42,11 +42,12 @@ function takenSpecRecords(stderr String, token String, mutates specs SpecLog) re
 	let lines = stderr.split(newlineText)
 	for i in 0 upto lines.count() 'lines'
 		let line = lines.get(i)
-		let found = wrappedRecordOf(withoutReturn(line), token: token)
-		if found.isSome() and takesSpecRecord(specs, record: found.clone().unwrap().record) 'record'
-			kept.appendString(found.clone().unwrap().before)
-			continue 'lines'
-		end 'record'
+		if let found = try wrappedRecordOf(withoutReturn(line), token: token) 'found'
+			if takesSpecRecord(specs, record: found.clone().record) 'record'
+				kept.appendString(found.clone().before)
+				continue 'lines'
+			end 'record'
+		end 'found'
 		kept.appendString(line)
 		if i < lines.count() - 1 then kept.push(newlineByte)
 	end 'lines'
@@ -91,7 +92,7 @@ end 'checkVectorRuns'
 function madeOwnCheck(specs SpecLog, name String, part String) returns bool
 	if specs.checks.count() != 1 then return false
 	let check = specs.checks.get(0)
-	return check.name == name and heldText(check.part, absent: "") == part
+	return check.name == name and check.part.variableValue() == part
 end 'madeOwnCheck'
 
 // ofPart is what, said of the run of the part where the line has parts.
@@ -121,7 +122,7 @@ end 'judgedPartRun'
 // endsAsStated is whether a program ended by itself with the exit code that the case states, or any where it states none.
 function endsAsStated(run ExecutableRun, test SpecTest, text String, compiledFor ast.Target) returns bool
 	return match run 'run'
-		ran(out) gives not exitFault(test, text: text, code: target.shellExitCodeOf(out.status), compiledFor: compiledFor).isSome()
+		ran(out) gives exitsAsStated(test, text: text, code: target.shellExitCodeOf(out.status), compiledFor: compiledFor)
 		leftRunning or
 		cannotStart or
 		timedOut or
@@ -134,8 +135,9 @@ end 'endsAsStated'
 // standard error, whole where a check failed, whose message it holds.
 function withEnd(detail String, test SpecTest, text String, out ProgramOutput, specs SpecLog, compiledFor ast.Target) returns String
 	var said = detail.clone()
-	let exit = exitFault(test, text: text, code: target.shellExitCodeOf(out.status), compiledFor: compiledFor)
-	if exit.isSome() then said = "{said}; {exit.unwrap()}"
+	try exitFault(test, text: text, code: target.shellExitCodeOf(out.status), compiledFor: compiledFor) otherwise (exit) 'refused'
+		said = "{said}; {exit.message()}"
+	end 'refused'
 	let stderr = withoutCarriageReturns(out.stderr, loneToo: false)
 	let checkFailed = specs.checks.containsWhere(function(check SavedCheck) gives check.outcome == SavedCheckOutcome.failed)
 	return joinedBy(said, separator: newlineText, second: trimSpace(stderr).clone() if checkFailed else shownStream(stderr))
@@ -146,8 +148,8 @@ end 'withEnd'
 // the program ended as the case states, which after a failed check says that it swallowed the failure.
 function specFaults(specs SpecLog, name String, part String, wentOn bool) returns ast.StringList
 	var faults = ast.StringList.create(0)
-	if specs.underWay.isSome() 'underWay'
-		faults.push(specs.underWay.clone().unwrap().failureLine())
+	if specs.underWay.isRunning() 'underWay'
+		faults.push(underWayLine(specs))
 		return faults
 	end 'underWay'
 	for refusal in specs.refusals 'refusals'
@@ -167,7 +169,7 @@ function specFaults(specs SpecLog, name String, part String, wentOn bool) return
 	if own.count() == 0 and specs.refusals.count() == 0 and not specs.opened.contains(name) then faults.push("made no check of {name}")
 	if own.count() > 1 then faults.push("checked {name} {own.count()} times, and a run checks it once")
 	for check in own 'held'
-		let checked = heldText(check.part, absent: "")
+		let checked = check.part.variableValue()
 		if checked != part then faults.push("checked {partWords(checked)} of {name}, and the run asked for {partWords(part)}")
 		if check.outcome == SavedCheckOutcome.failed then addOnce(faults, word: wentOnPast("the check of {name}") if wentOn else "the check of {name} failed")
 		// The program can set the variables of one vector and of a part itself.
@@ -199,8 +201,8 @@ end 'countsReport'
 // underWayLine names the vector that a run ended in, or is empty where it ended in none.
 function underWayLine(specs SpecLog) returns String
 	return match specs.underWay.clone() 'vector'
-		some(run) gives run.failureLine()
-		none gives ""
+		running(run) gives run.failureLine()
+		noVector gives ""
 	end 'vector'
 end 'underWayLine'
 

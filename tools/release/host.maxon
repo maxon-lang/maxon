@@ -21,11 +21,11 @@ let gateDeadlineMs = 7200000 as WaitDeadlineMs
 type ReleaseHost
 	var target as String
 	// Windows' own directory, none where the host names none.
-	var systemRoot as Option with String
+	var systemRoot as SuppliedText
 	// The directories of PATH, in order, where a Windows host looks for a tar.
 	var searchPath as StringArray
 
-	static function make(target String, consumes systemRoot Option with String, searchPath StringArray) returns Self
+	static function make(target String, consumes systemRoot SuppliedText, searchPath StringArray) returns Self
 		return Self{target: target.clone(), systemRoot: systemRoot, searchPath: searchPath.clone()}
 	end 'make'
 
@@ -87,22 +87,28 @@ function hostTargetName() returns String
 	#endif
 end 'hostTargetName'
 
-function environmentOption(name String) returns Option with String
-	let value = try Process.environmentVariable(name) otherwise return Option.none
-	return nonEmptyText(value)
-end 'environmentOption'
+function environmentText(name String) returns String throws Miss
+	let value = try Process.environmentVariable(name) otherwise throw Miss.notFound
+	return try nonEmptyText(value)
+end 'environmentText'
+
+function hasEnvironmentText(name String) returns bool
+	if let value = try environmentText(name) 'present'
+		return true
+	end 'present'
+	return false
+end 'hasEnvironmentText'
 
 // The directories of a Windows host's PATH, none where it has no PATH.
 function searchPathEntries() returns StringArray
-	match environmentOption(hostPathVariable) 'path'
-		some(path) then return path.split(windowsPathSeparator)
-		none then return StringArray.create(0)
-	end 'path'
+	let path = try environmentText(hostPathVariable) otherwise return StringArray.create(0)
+	return path.split(windowsPathSeparator)
 end 'searchPathEntries'
 
 function liveHost() returns ReleaseHost
 	let target = hostTargetName()
 	var searchPath = StringArray.create(0)
 	if target.endsWith(windowsTargetSuffix) then searchPath = searchPathEntries()
-	return ReleaseHost.make(target, systemRoot: environmentOption(windowsRootVariable), searchPath: searchPath)
+	let systemRoot = try SuppliedText.given(environmentText(windowsRootVariable)) otherwise SuppliedText.omitted
+	return ReleaseHost.make(target, systemRoot: systemRoot, searchPath: searchPath)
 end 'liveHost'

@@ -30,18 +30,23 @@ let rawTextElements = ["script", "style", "textarea", "title"]
 // Foreign content, in which `/>` closes an element.
 let foreignElement = "svg"
 
+union ElementId
+	anonymous
+	named(text String)
+end 'ElementId'
+
 type BuiltHeading
 	let depth as HeadingDepth
-	let id as Option with String
+	let id as ElementId
 
-	static function make(depth HeadingDepth, consumes id Option with String) returns Self
+	static function make(depth HeadingDepth, consumes id ElementId) returns Self
 		return Self{depth: depth, id: id}
 	end 'make'
 
 	function described() returns String
 		match id 'id'
-			some(held) then return "h{depth} #{held}"
-			none then return "h{depth} with no id"
+			named(held) then return "h{depth} #{held}"
+			anonymous then return "h{depth} with no id"
 		end 'id'
 	end 'described'
 end 'BuiltHeading'
@@ -50,11 +55,11 @@ end 'BuiltHeading'
 type StartTag
 	let name as String
 	let classes as String
-	let id as Option with String
+	let id as ElementId
 	// Whether the tag closes with `/>`.
 	let selfClosed as bool
 
-	static function make(consumes name String, consumes classes String, consumes id Option with String, selfClosed bool) returns Self
+	static function make(consumes name String, consumes classes String, consumes id ElementId, selfClosed bool) returns Self
 		return Self{name: name, classes: classes, id: id, selfClosed: selfClosed}
 	end 'make'
 end 'StartTag'
@@ -108,9 +113,8 @@ function readMarkup(html String, at Count) returns Markup
 	let next = past(at, count: 1)
 	if next >= length then return Markup.refused("the page ends in a `<`")
 	if Markdown.startsWithAt(html, at: at, until: length, prefix: Markdown.commentOpener()) 'comment'
-		let closed = pastFirst(html, needle: Markdown.commentCloser(), at: past(at, count: Markdown.commentOpener().byteLength()))
-		if not closed.isSome() then return Markup.refused("a comment that does not close")
-		return Markup.skipped(closed.unwrap())
+		let closed = try pastFirst(html, needle: Markdown.commentCloser(), at: past(at, count: Markdown.commentOpener().byteLength())) otherwise return Markup.refused("a comment that does not close")
+		return Markup.skipped(closed)
 	end 'comment'
 	let c = html.byteAt(next)
 	if c == exclamationByte 'doctype'
@@ -137,7 +141,7 @@ function readStartTag(html String, at Count) returns Markup
 	var stop = tagNameEnd(html, at: at)
 	let name = html.sliceBytes(at, endPos: stop).toLower()
 	var classes = ""
-	var id = Option.none as Option with String
+	var id = ElementId.anonymous
 	while true 'attributes'
 		stop = markupSpaceEnd(html, at: stop)
 		if stop >= length then return Markup.refused("a `<{name}` that does not close")
@@ -170,18 +174,17 @@ function readStartTag(html String, at Count) returns Markup
 			end 'bare'
 		end 'valued'
 		if attribute == "class" then classes = value.clone()
-		if attribute == "id" then id = Option.some(value.clone())
+		if attribute == "id" then id = ElementId.named(value.clone())
 	end 'attributes'
 end 'readStartTag'
 
 // headingElementDepth is the depth of the heading that an element of the name is.
-function headingElementDepth(name String) returns Option with HeadingDepth
-	if name.byteLength() != 2 or not name.startsWith("h") then return Option.none
+function headingElementDepth(name String) returns HeadingDepth throws Miss
+	if name.byteLength() != 2 or not name.startsWith("h") then throw Miss.notFound
 	let digit = name.byteAt(1)
-	if not isDigit(digit) then return Option.none
+	if not isDigit(digit) then throw Miss.notFound
 	let number = digit - zeroByte
-	let depth = try number as HeadingDepth otherwise return Option.none
-	return Option.some(depth)
+	return try number as HeadingDepth otherwise throw Miss.notFound
 end 'headingElementDepth'
 
 // Step is where the page goes on after some markup, or why the markup is not understood.
@@ -213,16 +216,13 @@ type ContentReader
 
 	function start(mutates self, tag StartTag, html String, until Count) returns Step
 		if rawTextElements.contains(tag.name) 'raw'
-			let ended = pastFirst(html, needle: "</{tag.name}>", at: until)
-			if not ended.isSome() then return Step.refused("a `<{tag.name}>` that does not close")
-			return Step.next(ended.unwrap())
+			let ended = try pastFirst(html, needle: "</{tag.name}>", at: until) otherwise return Step.refused("a `<{tag.name}>` that does not close")
+			return Step.next(ended)
 		end 'raw'
 		let isContent = tag.classes.split(" ").contains(contentClass)
 		if isContent then contents = past(contents, count: 1)
 		if open.count() == 0 and not isContent then return Step.next(until)
-		let depth = headingElementDepth(tag.name)
-		if depth.isSome() 'heading'
-			let level = depth.unwrap()
+		if let level = try headingElementDepth(tag.name) 'heading'
 			if level >= partDepth then headings.push(BuiltHeading.make(level, id: tag.id.clone()))
 		end 'heading'
 		if voidElements.contains(tag.name) then return Step.next(until)
@@ -242,9 +242,9 @@ type ContentReader
 	end 'end'
 end 'ContentReader'
 
-// builtHeadings are the h2 to h6 elements inside the content element of a built page, in order, or nothing once what keeps
-// them from being read is reported under label.
-function builtHeadings(html String, label String, mutates problems Problems) returns Option with BuiltHeadings
+// builtHeadings are the h2 to h6 elements inside the content element of a built page, in order. What keeps them from being
+// read is reported under label.
+function builtHeadings(html String, label String, mutates problems Problems) returns BuiltHeadings throws Miss
 	let length = html.byteLength()
 	var reader = ContentReader.new()
 	var at = 0 as Count
@@ -253,25 +253,25 @@ function builtHeadings(html String, label String, mutates problems Problems) ret
 		if less >= length then break 'page'
 		match consumes reader.read(html, at: less) 'step'
 			next(until) then at = until
-			refused(why) then return unreadPage(html, at: less, label: label, why: why, problems: problems)
+			refused(why) then return try unreadPage(html, at: less, label: label, why: why, problems: problems)
 		end 'step'
 	end 'page'
 	if reader.contents != 1 'count'
 		problems.push("{label}: holds {reader.contents} elements of class {contentClass}, not one")
-		return Option.none
+		throw Miss.notFound
 	end 'count'
 	if reader.open.count() > 0 'open'
 		problems.push("{label}: its element of class {contentClass} does not close")
-		return Option.none
+		throw Miss.notFound
 	end 'open'
-	return Option.some(reader.headings.clone())
+	return reader.headings.clone()
 end 'builtHeadings'
 
 // unreadPage reports the markup at at that the reader does not understand.
-function unreadPage(html String, at Count, label String, why String, mutates problems Problems) returns Option with BuiltHeadings
+function unreadPage(html String, at Count, label String, why String, mutates problems Problems) returns BuiltHeadings throws Miss
 	let line = past(html.sliceBytes(0, endPos: at).countOccurrences("\n"), count: 1)
 	problems.push("{label}:{line}: {why}, which the sync does not understand")
-	return Option.none
+	throw Miss.notFound
 end 'unreadPage'
 
 // HeadingSource is where the headings of a page of the model are written.
@@ -291,9 +291,7 @@ end 'HeadingSource'
 
 // registryPlace names the row of the code the heading is of. The heading of a stage is made of no one row.
 function registryPlace(rows TsvRows, heading Heading) returns String
-	let code = errorCodeOf(heading.plain)
-	if not code.isSome() then return errorCodeRegistry.clone()
-	let named = code.unwrap()
+	let named = try errorCodeOf(heading.plain) otherwise return errorCodeRegistry.clone()
 	for row in rows 'rows'
 		if row.fields.count() >= codeColumns and row.field(1).toLower() == named then return "{errorCodeRegistry}:{row.line}"
 	end 'rows'
@@ -322,15 +320,13 @@ type SiteComparison
 			problems.push("{name}: {file.path} cannot be read")
 			return
 		end 'unread'
-		let read = builtHeadings(html, label: file.path, problems: problems)
-		if not read.isSome() then return
-		let found = read.unwrap()
+		let found = try builtHeadings(html, label: file.path, problems: problems) otherwise return
 		pages = past(pages, count: 1)
 		var at = 0 as Count
 		for heading in expected 'expected'
 			if heading.depth < partDepth then continue 'expected'
 			headings = past(headings, count: 1)
-			let ours = BuiltHeading.make(heading.depth, id: Option.some(heading.slug.clone())).described()
+			let ours = BuiltHeading.make(heading.depth, id: ElementId.named(heading.slug.clone())).described()
 			var theirs = "no more headings"
 			if at < found.count() 'built'
 				let held = found.get(at)

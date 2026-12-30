@@ -4,14 +4,16 @@ function stage(doing String, module String) returns Mark
 end 'stage'
 
 function declared(module String, name String, line Count, elsewhere bool = false) returns Mark
-	return Mark.functionBegan(module.clone(), name: Option.some(name.clone()), place: Option.some(SourcePlace.make("main.maxon", line: line)), elsewhere: elsewhere)
+	return Mark.functionBegan(module.clone(), name: DeclaredName.named(name.clone()), place: DeclaredPlace.at(SourcePlace.make("main.maxon", line: line)), elsewhere: elsewhere)
 end 'declared'
 
 // taken is what is open after a child wrote marks.
 function taken(marks Array with Mark) returns OpenWork
 	var work = OpenWork.new()
 	for mark in marks 'marks'
-		if work.take(mark.line()).isSome() then panic("openwork: a mark is not taken for one: {mark.line()}")
+		if let passed = try work.take(mark.line()) 'passed'
+			panic("openwork: a mark is not taken for one: {mark.line()}, and {passed} is passed on")
+		end 'passed'
 	end 'marks'
 	return work
 end 'taken'
@@ -41,8 +43,8 @@ end 'the innermost function is named with its place, and the one around it once 
 
 test 'a declaration elsewhere, one with no place and one with no name each say what they can'
 	expectSentence([stage("lowering", module: "app"), declared("app", name: "Array.has", line: 3, elsewhere: true)], expected: "while lowering `Array.has`, main.maxon:3, for the module `app`")
-	expectSentence([stage("lowering", module: "app"), Mark.functionBegan("app", name: Option.some("Kind.name"), place: Option.none, elsewhere: false)], expected: "while lowering `Kind.name` for the module `app`")
-	expectSentence([stage("parsing", module: "app"), Mark.functionBegan("app", name: Option.none, place: Option.some(SourcePlace.make("main.maxon", line: 12)), elsewhere: false)], expected: "while parsing main.maxon:12")
+	expectSentence([stage("lowering", module: "app"), Mark.functionBegan("app", name: DeclaredName.named("Kind.name"), place: DeclaredPlace.unplaced, elsewhere: false)], expected: "while lowering `Kind.name` for the module `app`")
+	expectSentence([stage("parsing", module: "app"), Mark.functionBegan("app", name: DeclaredName.unparsed, place: DeclaredPlace.at(SourcePlace.make("main.maxon", line: 12)), elsewhere: false)], expected: "while parsing main.maxon:12")
 end 'a declaration elsewhere, one with no place and one with no name each say what they can'
 
 test 'several tasks open are all listed, each with its stage and module, and no function is claimed'
@@ -82,7 +84,9 @@ test 'a line that a death cut short is the record\'s and says nothing'
 	let whole = stage("lowering", module: "app").line()
 	var work = OpenWork.new()
 	for cut in [whole.sliceBytes(0, endPos: whole.byteLength() - 1).clone(), whole.sliceBytes(0, endPos: whole.byteLength() - 4).clone()] 'cuts'
-		if work.take(cut).isSome() then panic("openwork: a cut line is passed on: {cut}")
+		if let passed = try work.take(cut) 'passed'
+			panic("openwork: a cut line is passed on: {cut}, as {passed}")
+		end 'passed'
 	end 'cuts'
 	assertEqStr(work.sentence(), expected: "while it was at no stage", label: "after cut lines")
 end 'a line that a death cut short is the record\'s and says nothing'
@@ -91,7 +95,7 @@ test 'a line that holds no whole mark is not the record\'s'
 	var work = taken([stage("lowering", module: "app")])
 	let quoted = "panic: a name: `{Mark.stageEnded(1).line()}`"
 	for line in [quoted, "stack trace, build 0123456789abcdef", "", "@run-worker asked\t.", "said @run-worker", "said @run-worker\tnothing known", "said @run-worker\tasked\tmore"] 'lines'
-		if not work.take(line).holds(line) then panic("openwork: taken for a mark: {line}")
+		if not (try (work.take(line) == line) otherwise false) then panic("openwork: taken for a mark: {line}")
 	end 'lines'
 	assertEqStr(work.sentence(), expected: "while lowering `app`", label: "after the panic's text")
 end 'a line that holds no whole mark is not the record\'s'
@@ -100,11 +104,12 @@ end 'a line that holds no whole mark is not the record\'s'
 function saidBesideMarks(mutates work OpenWork, lines StringArray) returns String
 	var said = ""
 	for line in lines 'lines'
-		let left = work.take(line)
-		if left.isSome() then said = "{said}{left.clone().unwrap()}|"
+		if let left = try work.take(line) 'left'
+			said = "{said}{left.clone()}|"
+		end 'left'
 	end 'lines'
-	let over = work.leftOver()
-	return "{said}{over.clone().unwrap()}|" if over.isSome() else said
+	let over = try work.leftOver() otherwise return said
+	return "{said}{over}|"
 end 'saidBesideMarks'
 
 test 'a mark that lands in a line is taken, and the line is whole again'
@@ -132,8 +137,9 @@ test 'a mark at the end of a line that is read in pieces is taken, wherever the 
 		let rest = String.from(bytesOf(bytes, from: at, upTo: bytes.count()))
 		// The reader gives the rest of a line as text, which no part of a character is.
 		if at == 1 then continue 'cuts'
-		let left = work.take(rest)
-		if left.isSome() then panic("openwork: cut at {at}, the mark is passed on: {left.clone().unwrap()}")
+		if let left = try work.take(rest) 'left'
+			panic("openwork: cut at {at}, the mark is passed on: {left.clone()}")
+		end 'left'
 		kept.appendString(saidBesideMarks(work, lines: ["and more"]))
 		assertEqStr(String.from(kept), expected: "é said, @run-work, and more|", label: "cut at {at}")
 		assertEqStr(work.sentence(), expected: "while lowering `app`", label: "the record, cut at {at}")
@@ -149,14 +155,23 @@ test 'a piece of a line that only looks like a mark\'s beginning is given back'
 	end 'texts'
 end 'a piece of a line that only looks like a mark\'s beginning is given back'
 
+function requireNoStop(work OpenWork, label String)
+	if let at = try work.stopped() 'stopped'
+		panic("openwork: {label}: a stop before {at}")
+	end 'stopped'
+end 'requireNoStop'
+
 test 'the words of the ask are kept'
 	var work = OpenWork.new()
-	if work.asked() or work.passBegan() or work.stopped().isSome() then panic("openwork: a word nobody wrote")
-	_ = work.take(Mark.asked.line())
-	if not work.asked() or work.passBegan() or work.stopped().isSome() then panic("openwork: asked")
-	_ = work.take(Mark.passBegan.line())
-	_ = work.take(Mark.stopped("app.maxproj").line())
-	if not work.passBegan() or not work.stopped().holds("app.maxproj") then panic("openwork: pass or stopped")
+	if work.asked() or work.passBegan() then panic("openwork: a word nobody wrote")
+	requireNoStop(work, label: "a word nobody wrote")
+	try work.take(Mark.asked.line()) otherwise ignore
+	if not work.asked() or work.passBegan() then panic("openwork: asked")
+	requireNoStop(work, label: "asked")
+	try work.take(Mark.passBegan.line()) otherwise ignore
+	try work.take(Mark.stopped("app.maxproj").line()) otherwise ignore
+	let stoppedThere = try (work.stopped() == "app.maxproj") otherwise false
+	if not work.passBegan() or not stoppedThere then panic("openwork: pass or stopped")
 	assertEqStr(Mark.asked.line(), expected: "@run-worker\tasked\t.", label: "the form of a line")
 end 'the words of the ask are kept'
 

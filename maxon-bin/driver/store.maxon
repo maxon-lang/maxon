@@ -76,7 +76,7 @@ type KeptChecks
 	static function none() returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
-		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), facts: ModuleFacts.none(), published: PublishedList.create(0), from: Option.none}
+		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), facts: ModuleFacts.none(), published: PublishedList.create(0), from: HeldProject.unloaded}
 	end 'none'
 
 	// of is what the tasks of graph found, as states and errors hold them by task, of a project of the count modules, with the
@@ -99,7 +99,7 @@ type KeptChecks
 			end 'first'
 			try tasks.get(m).set(stage.ordinal, value: KeptTask.make(states.get(t), errors: (try errors.get(t) otherwise panic("errors: index out of range")).clone())) otherwise panic("driver: a stage past the stages")
 		end 'tasks'
-		return KeptChecks{tasks: tasks, orderParts: orderParts, facts: facts, published: published, from: Option.none}
+		return KeptChecks{tasks: tasks, orderParts: orderParts, facts: facts, published: published, from: HeldProject.unloaded}
 	end 'of'
 
 	// holds is whether the tasks of module m are kept.
@@ -163,18 +163,24 @@ type KeptChecks
 				ofKept.addNone(m as Count)
 			end 'compiled'
 		end 'modules'
-		return KeptChecks{tasks: held, orderParts: parts, facts: ofKept, published: published.clone(), from: Option.some(project)}
+		return KeptChecks{tasks: held, orderParts: parts, facts: ofKept, published: published.clone(), from: HeldProject.loaded(project)}
 	end 'keeping'
 end 'KeptChecks'
 
-typealias HeldProject = Option with frozen with ast.Project
+union HeldProject
+	loaded(project frozen with ast.Project)
+	unloaded
+end 'HeldProject'
 
 // renamedIn are the names that the modules of p that compiled compiles give otherwise than when the modules kept were checked: a kept
 // module that writes one is checked again, though it names none of them.
 function renamedIn(p ast.Project, kept KeptChecks, compiled ast.CompiledSet) returns ast.RenamedNames
 	var renamed = ast.RenamedNames.none()
-	if not kept.from.isSome() then return renamed
-	let before = kept.from.clone().unwrap()
+	var before as frozen with ast.Project
+	match kept.from 'project'
+		loaded(previous) then before = share(previous)
+		unloaded then return renamed
+	end 'project'
 	for slot in 0 upto compiled.count() 'compiled'
 		let m = compiled.moduleAt(slot)
 		renamed.note(p.moduleAt(m), before: before.moduleAt(m))
@@ -212,8 +218,11 @@ let erredFactsMark = "no facts of a module with an error"
 // of the check that kept them.
 function movedFor(c Compile, p ast.Project, now PublishedList, before PublishedList) returns project.CountList
 	var moved = project.CountList.create(0)
-	if not c.keeping.checks.from.isSome() then return moved
-	let from = c.keeping.checks.from.clone().unwrap()
+	var from as frozen with ast.Project
+	match c.keeping.checks.from 'project'
+		loaded(previous) then from = share(previous)
+		unloaded then return moved
+	end 'project'
 	for m in 0 upto c.compiled.moduleCount() 'kept'
 		if c.compiled.compiles(m) or not c.hasTasks(m) then continue 'kept'
 		if not reachPart(p, m: m, published: now).equals(reachPart(from, m: m, published: before)) then moved.push(m)
@@ -275,10 +284,9 @@ type CheckedState
 		return CheckedState{project: project, kept: kept, compiled: compiled, reached: reached, products: products, ran: ran}
 	end 'make'
 
-	// productOf is what the compile's stages made of module m, or none where it did not compile the module.
-	function productOf(m Count) returns Option with frozen with Product
-		if not compiled.compiles(m) then return Option.none
-		return Option.some(share(try products.get(compiled.slotOf(m)) otherwise panic("driver: module {m} is past the products kept")))
+	function productOf(m Count) returns frozen with Product throws Miss
+		if not compiled.compiles(m) then throw Miss.notFound
+		return share(try products.get(compiled.slotOf(m)) otherwise panic("driver: module {m} is past the products kept"))
 	end 'productOf'
 end 'CheckedState'
 
@@ -296,7 +304,10 @@ type CheckedRun
 end 'CheckedRun'
 
 // CheckedEnd is what a compile ended with of a check of the store (CompileEnd.checked).
-typealias CheckedEnd = Option with CheckedRun
+union CheckedEnd
+	completed(run CheckedRun)
+	ungiven
+end 'CheckedEnd'
 
 // StoredCheck is what the store keeps of its last check: the modules' paths, the project, with the source of each module, and what
 // each module's tasks found.
@@ -397,15 +408,18 @@ function putKeptHomes(mutates p ast.Project, from ast.Project, keeps Placed)
 	end 'homes'
 end 'putKeptHomes'
 
-typealias HeldCheck = Option with StoredCheck
+union HeldCheck
+	checked(state StoredCheck)
+	unchecked
+end 'HeldCheck'
 
 // Basis is what a check of the store starts from: the check the store held when it began, which the store holds again where
 // the check is stopped, and whether the check keeps modules of it, which a changed list of modules or a retry ends.
 type Basis
-	var held as Option with StoredCheck
+	var held as HeldCheck
 	var trusted as bool
 
-	static function of(consumes held Option with StoredCheck) returns Basis
+	static function of(consumes held HeldCheck) returns Basis
 		return Basis{held: held, trusted: true}
 	end 'of'
 
@@ -413,8 +427,8 @@ type Basis
 	function fresh(m Count, now ModuleSources) returns bool
 		if not trusted then return false
 		return match held 'held'
-			some(stored) gives stored.fresh(m, now: now)
-			none gives false
+			checked(stored) gives stored.fresh(m, now: now)
+			unchecked gives false
 		end 'held'
 	end 'fresh'
 
@@ -422,15 +436,15 @@ type Basis
 	function newWriters(p ast.Project, now ModuleSources, files project.SourceFiles, everyTarget bool) returns project.CountList
 		if not trusted then return project.CountList.create(0)
 		return match held 'held'
-			some(stored) gives writersOfNewWords(stored, p: p, now: now, files: files, everyTarget: everyTarget)
-			none gives project.CountList.create(0)
+			checked(stored) gives writersOfNewWords(stored, p: p, now: now, files: files, everyTarget: everyTarget)
+			unchecked gives project.CountList.create(0)
 		end 'held'
 	end 'newWriters'
 
 	function holdsModules(paths ast.StringList, p ast.Project) returns bool
 		return match held 'held'
-			some(stored) gives ast.sameStrings(stored.paths, b: paths) and samePrograms(stored.project, p: p)
-			none gives false
+			checked(stored) gives ast.sameStrings(stored.paths, b: paths) and samePrograms(stored.project, p: p)
+			unchecked gives false
 		end 'held'
 	end 'holdsModules'
 
@@ -438,8 +452,8 @@ type Basis
 	function transplant(mutates p ast.Project, keeps Placed) returns KeptChecks
 		if not trusted then return KeptChecks.none()
 		return match held 'held'
-			some(stored) gives stored.transplant(p, keeps: keeps)
-			none gives KeptChecks.none()
+			checked(stored) gives stored.transplant(p, keeps: keeps)
+			unchecked gives KeptChecks.none()
 		end 'held'
 	end 'transplant'
 end 'Basis'
@@ -509,10 +523,8 @@ type LoadLap
 		options.entry = projectfile.checkedEntryOf(root, files: files, conditions: options.conditions())
 		options.entry.readsPrograms = true
 		p = projectFor(options)
-		var testsBesideSources as bool
-		match consumes discoverChecked(p, rootPath: root, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
-			some(memory) then files = memory
-			none then break
+		if let discoveredFiles = try discoverChecked(p, rootPath: root, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs) 'found'
+			files = discoveredFiles.memory
 		end 'found'
 		absent = lsp.absentPlacesOf(errs)
 		paths = ast.modulePaths(p)
@@ -520,7 +532,17 @@ type LoadLap
 	end 'discover'
 end 'LoadLap'
 
-typealias HeldLap = Option with LoadLap
+union HeldLap
+	running(lap LoadLap)
+	idle
+
+	function isRunning() returns bool
+		return match self 'state'
+			running(_) gives true
+			idle gives false
+		end 'state'
+	end 'isRunning'
+end 'HeldLap'
 
 // LoadStep is what a step of a load gives: held by its gate, having done nothing; a step taken; or the lap, loaded.
 union LoadStep
@@ -538,24 +560,24 @@ service StoreWork has stopPolicy Drain
 	var lap as HeldLap
 
 	static function create() returns Self
-		return Self{lap: HeldLap.none}
+		return Self{lap: HeldLap.idle}
 	end 'create'
 
 	// begin starts a lap of the load.
 	export function begin(mutates self, consumes started LoadLap)
-		if lap.isSome() then panic("driver: a lap of a load began while another runs")
-		lap = Option.some(started)
+		if lap.isRunning() then panic("driver: a lap of a load began while another runs")
+		lap = HeldLap.running(started)
 	end 'begin'
 
 	// loadStep takes the lap's next step where its gate does not hold it (project.WorkGates.holds), and gives the lap back loaded.
 	export function loadStep(mutates self) returns LoadStep
 		var held = self.takeLap()
 		if held.gates.holds(project.WorkGate.check, name: ast.lastComponent(held.root)) 'gated'
-			lap = Option.some(held)
+			lap = HeldLap.running(held)
 			return LoadStep.held
 		end 'gated'
 		if held.stepped() then return LoadStep.loaded(held)
-		lap = Option.some(held)
+		lap = HeldLap.running(held)
 		return LoadStep.progressed
 	end 'loadStep'
 
@@ -578,9 +600,9 @@ service StoreWork has stopPolicy Drain
 	end 'prepareCheck'
 
 	function takeLap(mutates self) returns LoadLap
-		return match consumes exchange(lap, value: HeldLap.none) 'lap'
-			some(begun) gives begun
-			none panic("driver: a step of a load that no lap began")
+		return match consumes exchange(lap, value: HeldLap.idle) 'lap'
+			running(begun) gives begun
+			idle panic("driver: a step of a load that no lap began")
 		end 'lap'
 	end 'takeLap'
 end 'StoreWork'
@@ -593,7 +615,7 @@ type CheckStore implements lsp.Checker
 	var root as lsp.ProjectRoot
 	var options as Options
 	var gates as project.WorkGates
-	var stored as Option with StoredCheck
+	var stored as HeldCheck
 	// read are the places of the disk that the last check answered from (project.RestedPlaces.readBy), the library's among them, whether
 	// or not the store keeps what that check found.
 	var read as frozen with project.RestedPlaces
@@ -607,7 +629,7 @@ type CheckStore implements lsp.Checker
 		held.typesPastHalt = true
 		held.checksTests = root.readsTests()
 		held.checkedTier = diag.CodeTier.lint
-		return CheckStore{root: root, options: held, gates: gates, stored: Option.none, read: freeze(project.RestedPlaces.new())}
+		return CheckStore{root: root, options: held, gates: gates, stored: HeldCheck.unchecked, read: freeze(project.RestedPlaces.new())}
 	end 'make'
 
 	// check checks the texts, unless stop is ended first, as the coordinator of a service of its own that does its file work:
@@ -624,20 +646,16 @@ type CheckStore implements lsp.Checker
 	// checkWith is the check, whose loads work does: each run of it is a lap of the load, from discovery afresh, through a view of
 	// records taken for it.
 	function checkWith(mutates self, work StoreWork.handle, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns lsp.CheckAnswer
-		var basis = Basis.of(exchange(stored, value: HeldCheck.none))
+		var basis = Basis.of(exchange(stored, value: HeldCheck.unchecked))
 		var added = project.CountList.create(0)
 		var stale = project.CountList.create(0)
 		var reaches = ast.StringList.create(0)
 		while true 'runs'
 			let view = await (try records.view() otherwise panic("driver: the record of the disk ended before its check"))
-			let lap = LoadLap.make(root.path(), options: options.clone(), gates: gates.clone(), files: files.clone(), basis: exchange(basis, value: Basis.of(HeldCheck.none)), added: exchange(added, value: project.CountList.create(0)), stale: exchange(stale, value: project.CountList.create(0)), view: view)
+			let lap = LoadLap.make(root.path(), options: options.clone(), gates: gates.clone(), files: files.clone(), basis: exchange(basis, value: Basis.of(HeldCheck.unchecked)), added: exchange(added, value: project.CountList.create(0)), stale: exchange(stale, value: project.CountList.create(0)), view: view)
 			try work.begin(lap) otherwise panic("driver: the store's service ended before its check")
-			var load as LoadLap
-			match consumes self.loaded(work, stop: stop, records: records) 'load'
-				some(loaded) then load = loaded
-				none then return lsp.CheckAnswer.stopped
-			end 'load'
-			basis = exchange(load.basis, value: Basis.of(HeldCheck.none))
+			var load = try self.loaded(work, stop: stop, records: records) otherwise return lsp.CheckAnswer.stopped
+			basis = exchange(load.basis, value: Basis.of(HeldCheck.unchecked))
 			added = exchange(load.added, value: project.CountList.create(0))
 			options.entry = load.options.entry.clone()
 			var p = exchange(load.p, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone()))
@@ -655,7 +673,7 @@ type CheckStore implements lsp.Checker
 			let prepared = try work.prepareCheck(p, memory: load.files.clone(), compiled: ast.CompiledSet.of(load.marks.clone()), options: runOptions, errs: errs, recheck: Recheck.make(version, stop: stop), kept: keeps) otherwise panic("driver: the store's service ended before its check")
 			var ended = (await prepared).start()
 			if ended.wasStopped 'stoppedCompile'
-				stored = exchange(basis.held, value: HeldCheck.none)
+				stored = exchange(basis.held, value: HeldCheck.unchecked)
 				return lsp.CheckAnswer.stopped
 			end 'stoppedCompile'
 			if not ended.stale.isEmpty() 'again'
@@ -669,15 +687,15 @@ type CheckStore implements lsp.Checker
 				basis.trusted = false
 				continue 'runs'
 			end 'retry'
-			var run = match consumes exchange(ended.checked, value: CheckedEnd.none) 'checked'
-				some(checked) gives checked
-				none panic("driver: a check of the store ended with no checked state")
+			var run = match consumes exchange(ended.checked, value: CheckedEnd.ungiven) 'checked'
+				completed(checked) gives checked
+				ungiven panic("driver: a check of the store ended with no checked state")
 			end 'checked'
 			let snapshotProject = freeze(exchange(run.state.project, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone())))
 			let rechecked = compiledModules(run.state.compiled)
 			if reaches.isEmpty() 'keep'
 				let concluded = try work.conclude(load, checked: share(snapshotProject), kept: exchange(run.state.kept, value: KeptChecks.none())) otherwise panic("driver: the store's service ended before its check")
-				stored = Option.some(await concluded)
+				stored = HeldCheck.checked(await concluded)
 			end 'keep'
 			used.add(run.places)
 			read = freeze(used)
@@ -689,17 +707,17 @@ type CheckStore implements lsp.Checker
 	// loaded is the lap of the load that work runs, once its steps have loaded it; the stop is tested before each step, and
 	// where it was asked for the lap is taken back and the store holds again the check the lap began from. Either way, what the
 	// lap learned of the disk goes back to records.
-	function loaded(mutates self, work StoreWork.handle, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns HeldLap
+	function loaded(mutates self, work StoreWork.handle, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns LoadLap throws Miss
 		while true 'steps'
 			if stop.isStopRequested() 'stopped'
 				var lap = learnedOf(await (try work.release() otherwise panic("driver: the store's service ended before its check")), records: records)
-				stored = exchange(lap.basis.held, value: HeldCheck.none)
-				return Option.none
+				stored = exchange(lap.basis.held, value: HeldCheck.unchecked)
+				throw Miss.notFound
 			end 'stopped'
 			match consumes await (try work.loadStep() otherwise panic("driver: the store's service ended before its check")) 'step'
 				held or
 				progressed then continue 'steps'
-				loaded(lap) then return Option.some(learnedOf(lap, records: records))
+				loaded(lap) then return learnedOf(lap, records: records)
 			end 'step'
 		end 'steps'
 		panic("driver: a load ended without its lap")
@@ -715,8 +733,8 @@ type CheckStore implements lsp.Checker
 		return share(read)
 	end 'readPlaces'
 
-	function headersOwed() returns Option with lsp.HeaderReading
-		return Option.none
+	function headersOwed() returns lsp.HeaderReading throws lsp.Miss
+		throw lsp.Miss.notFound
 	end 'headersOwed'
 
 	function left()
@@ -741,41 +759,38 @@ function compiledMarks(p ast.Project, sources ModuleSources, basis Basis, added 
 	return marks
 end 'compiledMarks'
 
-// discoverChecked adds to p the project at rootPath as `maxon check` reads it for a compile for goal, with files lying over the
-// disk, with every module's files of tests where options check them (`check --tests`), and staged (stageDiscovered), and gives
-// the files the parse reads, or none where the path names no file or directory, or its root cannot be listed. testsBesideSources is
-// whether files of tests were added beside other files (project.addEveryTestFile). Both `check` and the language server's store
-// load a project through it.
-function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, goal Goal, options Options, mutates walk project.Walk, mutates errs diag.ErrorList, sets testsBesideSources bool) returns Option with project.SourceFiles
-	testsBesideSources = false
+type CheckDiscovery
+	var memory as project.SourceFiles
+	var testsBesideSources as bool
+
+	static function make(consumes memory project.SourceFiles, testsBesideSources bool) returns CheckDiscovery
+		return CheckDiscovery{memory: memory, testsBesideSources: testsBesideSources}
+	end 'make'
+end 'CheckDiscovery'
+
+function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, goal Goal, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns CheckDiscovery throws Miss
+	var testsBesideSources = false
 	let first = p.moduleCount()
 	let testsRoot = testsRootOf(rootPath, decided: options.testsRoot)
-	var memory as project.SourceFiles
-	match consumes project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: files, walk: walk, errs: errs) 'found'
-		some(found) then memory = found
-		none then return Option.none
-	end 'found'
+	var memory = try project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: files, walk: walk, errs: errs) otherwise throw Miss.notFound
 	if options.checksTests then testsBesideSources = project.addEveryTestFile(p, first: first, files: files, walk: walk, errs: errs)
 	stageDiscovered(p, first: first, goal: goal, options: options, memory: memory, walk: walk, errs: errs)
-	return Option.some(memory)
+	return CheckDiscovery.make(memory, testsBesideSources: testsBesideSources)
 end 'discoverChecked'
 
 // readSource is the digest of module's source as its parse reads it with files, through walk's view, or none, as the parse makes
 // none, where a file cannot be read.
 function readSource(module ast.Module, files project.SourceFiles, mutates walk project.Walk) returns table.Digest
-	return match consumes project.moduleSourceDigest(module, memory: files, walk: walk) 'read'
-		some(digest) gives digest
-		none gives table.Digest.none()
-	end 'read'
+	return try project.moduleSourceDigest(module, memory: files, walk: walk) otherwise table.Digest.none()
 end 'readSource'
 
 // addReachers adds to added, in the order of the modules, the modules stale, which do not stand as they are kept, and every module that
 // reaches one of them, in the stored project, whose modules' resolutions are those of each kept module.
-function addReachers(stored Option with StoredCheck, stale project.CountList, mutates added project.CountList)
+function addReachers(stored HeldCheck, stale project.CountList, mutates added project.CountList)
 	if stale.isEmpty() then return
 	let p = match stored 's'
-		some(held) gives share(held.project)
-		none panic("driver: a kept module does not stand in a check that kept none")
+		checked(held) gives share(held.project)
+		unchecked panic("driver: a kept module does not stand in a check that kept none")
 	end 's'
 	var reaching = reachersOf(stale, among: Graphs from [project.newGraph(p)], count: p.moduleCount())
 	for a in added 'added'

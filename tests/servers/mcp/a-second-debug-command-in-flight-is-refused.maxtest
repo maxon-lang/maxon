@@ -10,15 +10,15 @@ let InFlightWord = "in flight"
 
 test 'a second debug command while one is in flight is refused at once, and the first is still answered'
 	var session = McpSession.start()
-	let hold = try holdSession(session, caseDirName: InFlightCaseDirName, continueId: InFlightContinueId)
-	if not hold.isSome() then return
-	let held = hold.unwrap()
+	match consumes try holdSession(session, caseDirName: InFlightCaseDirName, continueId: InFlightContinueId) 'launch'
+		started(held) then try expectRefusedDuringContinue(session, held: held)
+		endedAtStart then return
+	end 'launch'
+end 'a second debug command while one is in flight is refused at once, and the first is still answered'
+
+function expectRefusedDuringContinue(mutates session McpSession, held HeldSession) throws TestFailure
 	let second = session.call(SecondId, tool: DebugLocalsTool, argumentsJson: sessionArguments(held.handle))
-	session.send(toolCallRequest(InFlightStopId, tool: DebugStopTool, argumentsJson: sessionArguments(held.handle)))
-	let ending = responses(session, count: 2)
-	let gone = harness.endOf(held.identity)
-	let code = session.close()
-	harness.discardStagedDir(held.caseDir)
+	let (ending, gone, code) = stopHeld(session, held: held, id: InFlightStopId)
 	try Expect.equal(responseId(second), expected: SecondId, message: "the second command is answered at once, ahead of the one in flight")
 	try Expect.isTrue(toolCallIsError(second), message: "a second command while one is in flight must be refused: {toolCallText(second)}")
 	try Expect.contains(toolRefusal(second), needle: InFlightWord, message: "the refusal must say a call is in flight")
@@ -28,4 +28,4 @@ test 'a second debug command while one is in flight is refused at once, and the 
 	try Expect.isFalse(toolCallIsError(answerTo(ending, id: InFlightStopId)), message: "`{DebugStopTool}` is not an error")
 	try Expect.isTrue(gone.isEnded(), message: "the program {held.identity} is still alive after `{DebugStopTool}`: {gone}")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
-end 'a second debug command while one is in flight is refused at once, and the first is still answered'
+end 'expectRefusedDuringContinue'

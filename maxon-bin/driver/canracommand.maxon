@@ -15,14 +15,14 @@ function specCommand(args StringArray) returns ExitCode
 		if word.startsWith(commandline.specCallFlag) then return calledSpec(word)
 	end 'called'
 	var json = false
-	var page = Option.none as Option with String
+	var page = specregistry.StatedPage.unstated
 	var words = StringArray.create(0)
 	for i in 1 upto args.count() 'words'
 		let word = args.get(i)
 		if word == commandline.jsonFlag 'json'
 			json = true
 		end 'json' else if word.startsWith(commandline.pageFlagPrefix) 'page'
-			page = Option.some(afterPrefix(word, prefix: commandline.pageFlagPrefix).clone())
+			page = specregistry.StatedPage.stated(afterPrefix(word, prefix: commandline.pageFlagPrefix).clone())
 		end 'page' else 'word'
 			words.push(word.clone())
 		end 'word'
@@ -88,7 +88,7 @@ function answeredSpec(consumes command specregistry.SpecCommand, verb String) re
 		search(words, page) then return try searchedSpecs(registry, words: words, page: page, json: json)
 		add(request) then return try addedSpec(registry, request: request, json: json)
 		outdated then return try writtenRows(try specregistry.outdatedSpecs(registry, root: try specRoot()), updating: false, json: json)
-		update(only) then return try writtenRows(try specregistry.updateSpecs(registry, root: try specRoot(), only: only.clone()), updating: true, json: json)
+		update(specs) then return try writtenRows(try specregistry.updateSpecs(registry, root: try specRoot(), only: specs.clone()), updating: true, json: json)
 	end 'asked'
 end 'answeredSpec'
 
@@ -129,8 +129,8 @@ function writtenRows(rows specregistry.SpecRows, updating bool, json bool) retur
 		print(try rowsText(rows, updating: updating))
 	end 'text'
 	match rows.stopped 'early'
-		some(fault) then printSpecFault(commandline.specUpdateVerb, fault: fault)
-		none then break
+		stopped(fault) then printSpecFault(commandline.specUpdateVerb, fault: fault)
+		complete then break
 	end 'early'
 	return rows.exitCode()
 end 'writtenRows'
@@ -174,8 +174,8 @@ function rowsText(rows specregistry.SpecRows, updating bool) returns String thro
 	for row in rows.specs 'eachRow'
 		var named = row.spec.clone()
 		match row.version 'saved'
-			some(version) then named = "{named}@{version}"
-			none then break
+			stated(version) then named = "{named}@{version}"
+			unstated then break
 		end 'saved'
 		let kept = " kept:" if updating and not row.status.isSettled() else ""
 		text = "{text}{named}{kept} {try statusText(row)}\n"
@@ -185,7 +185,8 @@ end 'rowsText'
 
 // statusText is what the line of a row says after the spec's name.
 function statusText(row specregistry.SpecRow) returns String throws specregistry.SpecFault
-	let fix = heldText(row.fix(), absent: "")
+	let fix = try row.fix() otherwise ""
+	let saved = try row.version.number() otherwise ""
 	match row.status 'status'
 		current then return "current"
 		outdated(latest, behind) then return "outdated: {latest} is the latest, {counted(behind.count(), one: "version behind", many: "versions behind")}: {fix}"
@@ -196,8 +197,8 @@ function statusText(row specregistry.SpecRow) returns String throws specregistry
 		unknownVersion(missing) then return "unknown version: canra.dev has no version {missing} of {row.spec}"
 		edited then return "edited: {fix} restores it"
 		foreign(folder) then return "not saved by {commandline.programName} {commandline.specCommandName}: remove {folder}, then run {fix}"
-		unreadable(reason, replacement) then return "unreadable: {reason}: replace it with {fix}" if replacement.isSome() else "unreadable: {reason}"
-		hashDiffers(registryHash, contentHash) then return "changed: canra.dev states {registryHash} for version {heldText(row.version, absent: "")}, the saved copy has {contentHash}"
+		unreadable(reason, replacement) then return "unreadable: {reason}: replace it with {fix}" if replacement.isStated() else "unreadable: {reason}"
+		hashDiffers(registryHash, contentHash) then return "changed: canra.dev states {registryHash} for version {saved}, the saved copy has {contentHash}"
 		unpublishable(latest, reason, page) then return "unpublishable: canra.dev publishes version {latest}, but it cannot be saved: {reason}; report it at {page}"
 		unfinished then return "unfinished: {fix} saves it whole"
 		changedMeanwhile then return "changed while it was downloaded: run {fix}"

@@ -44,10 +44,7 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	v.run(f)
 	if v.problems.count() == 0 then v.checkFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
 	if v.problems.count() == 0 then v.checkWords(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
-	let lends = match f.ownDecl() 'declared'
-		some(decl) gives ast.funcEntry(ft, funcReads: funcReads, f: decl).result == ast.ResultConv.resultBorrowed
-		none gives f.lendsResult
-	end 'declared'
+	let lends = try (ast.funcEntry(ft, funcReads: funcReads, f: f.ownDecl()).result == ast.ResultConv.resultBorrowed) otherwise f.lendsResult
 	if v.problems.count() == 0 then v.returnsOneKind(f)
 	if v.problems.count() == 0 then v.frameStaysHome(f, lends: lends)
 	if v.problems.count() == 0 then v.closuresStayFramed(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
@@ -278,10 +275,10 @@ function storedAddress(x Instr) returns Reg
 end 'storedAddress'
 
 // taggedReadsFrom is the first place among the registers x reads (instrReads) from which on each may be a tagged word
-// (IrKind.kindTagged), or none where no place may: the tagged word is no address and no number, so only what moves it
+// (IrKind.kindTagged). It throws where no place may: the tagged word is no address and no number, so only what moves it
 // whole reads it, a store of the word (a slot's, a field's or one through an address, a capture's or a box's), a move out of
 // a place, a call's argument, its drop and copy, and the operations that take it apart (UntagWord, WordTag).
-function taggedReadsFrom(x Instr) returns Option with Count
+function taggedReadsFrom(x Instr) returns Count throws Miss
 	return match x.op 'op'
 		opNone gives panic("ir: the operands of an instruction with no operation")
 		opStoreSlot or
@@ -296,13 +293,13 @@ function taggedReadsFrom(x Instr) returns Option with Count
 		opDrop or
 		opCopy or
 		opUntagWord or
-		opWordTag gives Option.some(0 as Count)
+		opWordTag gives 0 as Count
 		opStoreField or
 		opStoreAt or
 		opTakeAt or
 		opCallValue or
-		opCallWitness gives Option.some(1 as Count)
-		opWhen gives Option.some(whenServiceCount(x))
+		opCallWitness gives 1 as Count
+		opWhen gives whenServiceCount(x)
 		opConst or
 		opStr or
 		opDatum or
@@ -414,21 +411,21 @@ function taggedReadsFrom(x Instr) returns Option with Count
 		opMoveAt or
 		opOwn or
 		opOwnSlot or
-		opOwnAt gives Option.none
+		opOwnAt throws Miss.notFound
 	end 'op'
 end 'taggedReadsFrom'
 
 // taggedTermReadsFrom is taggedReadsFrom of the terminator t (termReads): an edge's arguments, the value returned and
 // the error thrown may be tagged words, the condition of a branch and the value a switch tests may not.
-function taggedTermReadsFrom(t Term) returns Option with Count
+function taggedTermReadsFrom(t Term) returns Count throws Miss
 	return match t.kind 'kind'
 		termNone gives panic("ir: the operands of a block with no terminator")
 		termJump or
 		termRet or
-		termThrow gives Option.some(0 as Count)
+		termThrow gives 0 as Count
 		termBranch or
-		termSwitch gives Option.some(1 as Count)
-		termTrap gives Option.none
+		termSwitch gives 1 as Count
+		termTrap throws Miss.notFound
 	end 'kind'
 end 'taggedTermReadsFrom'
 
@@ -589,17 +586,21 @@ type Verifier
 		for k in 0 upto f.instrs.count() 'instrs'
 			scratch.clear()
 			instrReads(f, x: f.instrAt(k), out: scratch)
-			match self.misreadTagged(f, from: taggedReadsFrom(f.instrAt(k))) 'misread'
-				some(r) then self.problem("instruction {k}, a {f.instrAt(k).op.name}, reads the tagged %{r}, which is no address and no number")
-				none then break
+			let tagged = try taggedReadsFrom(f.instrAt(k)) otherwise scratch.count()
+			try self.misreadTagged(f, before: tagged) otherwise (misread) 'misread'
+				match misread 'read'
+					reads(r) then self.problem("instruction {k}, a {f.instrAt(k).op.name}, reads the tagged %{r}, which is no address and no number")
+				end 'read'
 			end 'misread'
 		end 'instrs'
 		for b in 0 upto f.blocks.count() 'terms'
 			scratch.clear()
 			termReads(f, t: f.blockAt(b).term, out: scratch)
-			match self.misreadTagged(f, from: taggedTermReadsFrom(f.blockAt(b).term)) 'misread'
-				some(r) then self.problem("the terminator of b{b}, a {f.blockAt(b).term.kind.name}, reads the tagged %{r}, which is no address and no number")
-				none then break
+			let tagged = try taggedTermReadsFrom(f.blockAt(b).term) otherwise scratch.count()
+			try self.misreadTagged(f, before: tagged) otherwise (misread) 'misread'
+				match misread 'read'
+					reads(r) then self.problem("the terminator of b{b}, a {f.blockAt(b).term.kind.name}, reads the tagged %{r}, which is no address and no number")
+				end 'read'
 			end 'misread'
 		end 'terms'
 	end 'checkTagged'
@@ -665,18 +666,13 @@ type Verifier
 		end 'instrs'
 	end 'checkSent'
 
-	// misreadTagged is the first tagged word among the reads in scratch that is read before the place from.
-	function misreadTagged(f IrFunction, from Option with Count) returns Option with Reg
-		let first = match from 'from'
-			some(place) gives place
-			none gives scratch.count()
-		end 'from'
+	// misreadTagged throws the first tagged word among the reads in scratch that is read before the place end.
+	function misreadTagged(f IrFunction, before Count) throws TaggedMisread
 		for i in 0 upto scratch.count() 'reads'
-			if i >= first then break 'reads'
+			if i >= before then break 'reads'
 			let r = scratch.get(i)
-			if r != noReg and f.kindAt(r) == IrKind.kindTagged then return Option.some(r)
+			if r != noReg and f.kindAt(r) == IrKind.kindTagged then throw TaggedMisread.reads(r)
 		end 'reads'
-		return Option.none
 	end 'misreadTagged'
 
 	// provenRequired checks that every proven call names an entry with a proven requirement (provenAccess), which the
@@ -689,7 +685,7 @@ type Verifier
 			end 'unshifted'
 			if not isProvenCall(f.instrAt(k)) then continue 'instrs'
 			let symbol = callRuntimeSymbol(f.instrAt(k))
-			if not provenAccess(symbol).isSome() then self.problem("instruction {k} is a proven call of {rtText(symbol)}, an entry with no proven requirement: a call that the checker proved names an entry whose proven column says what it proved")
+			if not hasProvenAccess(symbol) then self.problem("instruction {k} is a proven call of {rtText(symbol)}, an entry with no proven requirement: a call that the checker proved names an entry whose proven column says what it proved")
 		end 'instrs'
 	end 'provenRequired'
 
@@ -795,10 +791,11 @@ type Verifier
 	// reducible checks that every loop is entered at its header alone, as lowering makes it and as the loop passes and the
 	// backend's loops require: no edge goes back to a segment that does not dominate its source.
 	function reducible(mutates self)
-		match flow.graph.irreducibleEdge() 'edge'
-			some(k) then self.problem("an edge back to segment {flow.graph.retreatToAt(k)} from segment {flow.graph.retreatFromAt(k)}, which it does not dominate: the control flow is irreducible")
-			none then break
-		end 'edge'
+		try flow.graph.requireReducible() otherwise (edge) 'irreducible'
+			match edge 'edge'
+				into(k) then self.problem("an edge back to segment {flow.graph.retreatToAt(k)} from segment {flow.graph.retreatFromAt(k)}, which it does not dominate: the control flow is irreducible")
+			end 'edge'
+		end 'irreducible'
 	end 'reducible'
 
 	// noLoneJumps checks, of IR the fold ran on, that no block but the entry has one edge in that is another block's jump: the

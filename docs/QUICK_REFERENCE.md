@@ -859,7 +859,7 @@ destructor cannot be dropped, so it is ended by calling one (E3919 otherwise). A
 arguments.
 
 A type may contain itself, directly or through other types, whenever a value of it can exist: in a union with a case
-that holds none of it (`var next as Option with Node`), in an `Array` or another collection, or in an interface or
+that holds none of it, in an `Array` or another collection, or in an interface or
 function value. Where making one needs another first (`var next as Node` inside `Node`) it is E4014. A list of any
 length is freed and cloned in constant stack; a tree takes a stack frame per level along its other children.
 
@@ -1212,28 +1212,30 @@ end 'main'
 
 Same rules as struct-backed enums: every variant must provide a backing value of the same struct type, all field values are compile-time constants.
 
-## Option
+## Missing Values
 
-`Option with T` is a value that may be missing: a union of the library with the cases `some(value)` and `none`, named
-through a typealias. `match` it, or use `isSome()`, `holds(value)` and `unwrap()`, which panics on `none`. See
-[Option](STDLIB_REFERENCE.md#option).
+A lookup that can miss throws. Use `try … otherwise` to handle a miss or `contains` to ask only about presence.
+To store a missing age, name both states in a union.
 
 ```maxon
 typealias Age = int(0 to 150)
 
-typealias MaybeAge = Option with Age
+typealias Ages = Map with (String, Age)
 
-function ageOf(name String) returns MaybeAge
-	if name == "ann" then return MaybeAge.some(30)
-	return MaybeAge.none
-end 'ageOf'
+union RecordedAge
+	known(years Age)
+	unreported
+end 'RecordedAge'
 
 function main() returns ExitCode
-	match ageOf("ann") 'age'
-		some(years) then print("{years}\n")
-		none then print("unknown\n")
+	var ages = Ages.create()
+	ages.upsert("ann", value: 30)
+	let age = try RecordedAge.known(ages.get("ann")) otherwise RecordedAge.unreported
+	match age 'age'
+		known(years) then print("{years}\n")
+		unreported then print("unknown\n")
 	end 'age'
-	print("{ageOf("bob").isSome()} {ageOf("ann").holds(30)}\n")
+	print("{ages.contains("bob")} {ages.contains("ann")}\n")
 	return 0
 end 'main'
 ```

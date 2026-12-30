@@ -34,9 +34,8 @@ function treeDeclarationsOf(text String) returns TreeDeclarationArray
 	var found = TreeDeclarationArray.create(0)
 	for (line, candidate) in text.split(harness.LineFeed).enumerated() 'eachLine'
 		let coordinate = try line as LspCoordinate otherwise panic("tree declarations: a line past the coordinates")
-		match consumes treeDeclarationOn(candidate, line: coordinate, keywords: keywords) 'head'
-			some(declaration) then found.push(declaration)
-			none then continue 'eachLine'
+		if let declaration = try treeDeclarationOn(candidate, line: coordinate, keywords: keywords) 'head'
+			found.push(declaration)
 		end 'head'
 	end 'eachLine'
 	return found
@@ -44,21 +43,22 @@ end 'treeDeclarationsOf'
 
 // treeDeclarationOn is the declaration the line opens: after its indentation, lowercase modifiers, a keyword, then the name, which
 // ends where its parameters open.
-function treeDeclarationOn(candidate String, line LspCoordinate, keywords StringArray) returns Option with TreeDeclaration
+function treeDeclarationOn(candidate String, line LspCoordinate, keywords StringArray) returns TreeDeclaration throws Miss
 	var at = treeIndentation(candidate)
 	let words = candidate.sliceBytes(at, endPos: candidate.byteLength()).trim().split(TreeWordSeparator)
 	for (index, word) in words.enumerated() 'eachWord'
 		at = try at + word.byteLength() + TreeWordSeparator.byteLength() otherwise panic("tree declarations: a line past the coordinates")
 		if keywords.contains(word) 'keyword'
-			let named = try words.get(try index + 1 otherwise return Option.none) otherwise return Option.none
+			let next = try index + 1 otherwise throw Miss.notFound
+			let named = try words.get(next) otherwise throw Miss.notFound
 			let name = (try named.split(TreeParametersOpen).get(0) otherwise panic("tree declarations: a split word has a part")).clone()
-			if name.isEmpty() then return Option.none
+			if name.isEmpty() then throw Miss.notFound
 			let character = candidate.sliceBytes(0, endPos: at).count() as LspCoordinate
-			return Option.some(TreeDeclaration.make(line, character: character, keyword: word, name: name))
+			return TreeDeclaration.make(line, character: character, keyword: word, name: name)
 		end 'keyword'
-		if not isTreeModifier(word) then return Option.none
+		if not isTreeModifier(word) then throw Miss.notFound
 	end 'eachWord'
-	return Option.none
+	throw Miss.notFound
 end 'treeDeclarationOn'
 
 function treeIndentation(candidate String) returns Count

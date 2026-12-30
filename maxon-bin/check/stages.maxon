@@ -31,12 +31,32 @@ export type ModuleState
 	end 'make'
 end 'ModuleState'
 
+// EntryModule is the module that declares the program's entry function, by its index, where one does.
+export union EntryModule
+	undeclared
+	declaredBy(modIdx Count)
+
+	function isDeclared() returns bool
+		return match self 'entry'
+			declaredBy(_) gives true
+			undeclared gives false
+		end 'entry'
+	end 'isDeclared'
+
+	function isDeclaredBy(modIdx Count) returns bool
+		return match self 'entry'
+			declaredBy(holder) gives holder == modIdx
+			undeclared gives false
+		end 'entry'
+	end 'isDeclaredBy'
+end 'EntryModule'
+
 // EntryPlan is what the declarations of every module decide about the program's entry function, which the task that orders
 // the modules finds: the module whose declare checks it, and whether the program needs one that no module declares.
 export type EntryPlan
 	export var program as ast.ProgramChoice
 	export var hint as String
-	export var module as Option with Count
+	export var module as EntryModule
 	export var missing as bool
 	// makesProgram is whether the compile makes an executable, which needs a main even in the runtime's own project.
 	export var makesProgram as bool
@@ -44,7 +64,7 @@ export type EntryPlan
 	export var name as String
 
 	export static function none(makesProgram bool) returns EntryPlan
-		return EntryPlan{program: ast.ProgramChoice.ordinary, hint: "", module: Option.none, missing: false, makesProgram: makesProgram, name: ""}
+		return EntryPlan{program: ast.ProgramChoice.ordinary, hint: "", module: EntryModule.undeclared, missing: false, makesProgram: makesProgram, name: ""}
 	end 'none'
 end 'EntryPlan'
 
@@ -102,8 +122,8 @@ export function planEntry(p ast.Project, order ModuleOrder, makesProgram bool, m
 	var plan = EntryPlan.none(makesProgram)
 	plan.name = p.entry.name.clone()
 	plan.program = p.entry.program.clone()
-	plan.module = firstEntryModule(plan, p: p, order: order)
-	plan.missing = not plan.module.isSome() and holdsAnEntryModule(plan, p: p, order: order) and (makesProgram or not mayLackMain)
+	plan.module = try EntryModule.declaredBy(try firstEntryModule(plan, p: p, order: order)) otherwise EntryModule.undeclared
+	plan.missing = not plan.module.isDeclared() and holdsAnEntryModule(plan, p: p, order: order) and (makesProgram or not mayLackMain)
 	// A syntax error left names unread in a module that may hold the entry: the entry may be one of them.
 	for module in order 'entries'
 		if ast.lostNames(p, module: module) and mayHoldEntry(plan, p: p, modIdx: ast.modIndex(module)) then plan.missing = false
@@ -120,7 +140,7 @@ end 'startModule'
 // entryRoleOf is what the declare of the module does about the program's entry function, which plan decided.
 export function entryRoleOf(plan EntryPlan, p ast.Project, modIdx Count) returns EntryRole
 	if not mayHoldEntry(plan, p: p, modIdx: modIdx) or not declaresEntry(p, modIdx: modIdx) then return EntryRole.none
-	if plan.module.holds(modIdx) then return EntryRole.entry
+	if plan.module.isDeclaredBy(modIdx) then return EntryRole.entry
 	return EntryRole.second
 end 'entryRoleOf'
 
@@ -209,9 +229,8 @@ export function projectEntry(plan EntryPlan, mutates errs diag.ErrorList)
 	if plan.missing then reportNoEntry(plan, errs: errs)
 end 'projectEntry'
 
-// firstEntryModule is the module whose entry function comes first in the order of the program's files, or none where no module
-// declares one.
-function firstEntryModule(plan EntryPlan, p ast.Project, order ModuleOrder) returns Option with Count
+// firstEntryModule is the module whose entry function comes first in the order of the program's files.
+function firstEntryModule(plan EntryPlan, p ast.Project, order ModuleOrder) returns Count throws ast.Miss
 	var found = false
 	var first = 0 as Count
 	var firstOrder = ""
@@ -225,8 +244,8 @@ function firstEntryModule(plan EntryPlan, p ast.Project, order ModuleOrder) retu
 			found = true
 		end 'earlier'
 	end 'each'
-	if found then return Option.some(first)
-	return Option.none
+	if found then return first
+	throw ast.Miss.notFound
 end 'firstEntryModule'
 
 // mayHoldEntry is whether the module is where the program's entry function is looked for: every module of the program, and
@@ -255,7 +274,7 @@ end 'moduleConstantOrder'
 export function moduleConstants(mutates state ModuleState, p ast.Project, mutates errs diag.ErrorList)
 	let order = state.constants.clone()
 	checkConstants(state.checker, p: p, ms: state.unit, order: order, errs: errs)
-	state.checker.extensionScope = Option.none
+	state.checker.extensionScope = ScopeGuard.unguarded
 	noteMembersNeedingWhere(state.checker, p: p, ms: state.unit)
 	let functions = state.functions.clone()
 	refuseUntypedPreconditions(state.checker, p: p, ms: state.unit, functions: functions, errs: errs)
@@ -312,6 +331,7 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 	verifyBounds(state.checker, p: p, ms: state.unit, bounds: bounds, errs: errs)
 	let borrowFree = state.checker.pendingBorrowFree.clone()
 	verifyBorrowFree(state.checker, p: p, ms: state.unit, pending: borrowFree, errs: errs)
+	verifyPlaces(state.checker, p: p, ms: state.unit, errs: errs)
 	let boxes = state.checker.pendingBoxes.clone()
 	verifyBoxes(state.checker, p: p, ms: state.unit, boxes: boxes, errs: errs)
 	let handles = state.checker.pendingHandles.clone()
@@ -512,18 +532,15 @@ function noteUnsoundExtension(mutates c Checker, p ast.Project, ms ast.ModuleSta
 		if bodyHoldsOffset(ms.tree(), f: f, at: at) then return
 	end 'methods'
 	if not xd.isInt 'named'
-		let bound = ast.nodeDecl(p, ms: ms, node: xd.target as Count)
-		if bound.isSome() 'declared'
-			match consumes ast.declType(p, ms: ms, ref: bound.unwrap()) 'typed'
-				some(t) then noteRefusedExtended(c, p: p, ms: ms, xd: xd, t: ast.originOf(ms.types, reads: p.types, t: t))
-				none then break
+		if let bound = try ast.nodeDecl(p, ms: ms, node: xd.target as Count) 'declared'
+			if let t = try ast.declType(p, ms: ms, ref: bound) 'typed'
+				noteRefusedExtended(c, p: p, ms: ms, xd: xd, t: ast.originOf(ms.types, reads: p.types, t: t))
 			end 'typed'
 			return
 		end 'declared'
 	end 'named'
-	match consumes extendedPrimitive(ms.tree(), xd: xd) 'primitive'
-		some(primitive) then noteRefusedExtended(c, p: p, ms: ms, xd: xd, t: primitive.familyIn(p.builtins))
-		none then break
+	if let primitive = try extendedPrimitive(ms.tree(), xd: xd) 'primitive'
+		noteRefusedExtended(c, p: p, ms: ms, xd: xd, t: primitive.familyIn(p.builtins))
 	end 'primitive'
 end 'noteUnsoundExtension'
 
@@ -542,9 +559,8 @@ end 'bodyHoldsOffset'
 
 // noteRefusedType adds the type declared at ref to ast.Typing.refusedTypes, so that no body that reaches it is lowered.
 function noteRefusedType(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef)
-	match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
-		some(t) then fileRefusedType(c, t: ast.originOf(ms.types, reads: p.types, t: t), atHome: true)
-		none then break
+	if let t = try ast.declType(p, ms: ms, ref: ref) 'declared'
+		fileRefusedType(c, t: ast.originOf(ms.types, reads: p.types, t: t), atHome: true)
 	end 'declared'
 end 'noteRefusedType'
 
@@ -576,9 +592,8 @@ function noteUnsoundAt(mutates c Checker, p ast.Project, ms ast.ModuleState, f a
 end 'noteUnsoundAt'
 
 function noteUnsound(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl)
-	match consumes ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
-		some(fid) then c.typing.unsoundBodies.insert(fid as Count, value: true)
-		none then break
+	if let fid = try ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
+		c.typing.unsoundBodies.insert(fid as Count, value: true)
 	end 'entry'
 end 'noteUnsound'
 

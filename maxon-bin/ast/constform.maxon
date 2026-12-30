@@ -126,15 +126,20 @@ export type ConstData
 	end 'make'
 end 'ConstData'
 
-// Walked is what the walk of a value finds: its form, and its data where it is not built. argument is, of a parameter of the
-// literal factory being read, its place among the parameters.
+// ParamPlace is which parameter of the literal factory being read a value is, or none of them.
+union ParamPlace
+	notParam
+	param(at Count)
+end 'ParamPlace'
+
+// Walked is what the walk of a value finds: its form, and its data where it is not built.
 export type Walked
 	export var form as ConstForm
 	export var data as ConstData
-	var argument as Option with Count
+	var argument as ParamPlace
 
 	static function make(form ConstForm, consumes size DataSize, width Count, boxWords Count, reported bool) returns Walked
-		return Walked{form: form, data: ConstData.make(size, width: width, boxWords: boxWords, reported: reported), argument: Option.none}
+		return Walked{form: form, data: ConstData.make(size, width: width, boxWords: boxWords, reported: reported), argument: ParamPlace.notParam}
 	end 'make'
 
 	static function built() returns Walked
@@ -342,8 +347,8 @@ end 'StoredRead'
 export function storedRead(p Project, ms ModuleState, code StoredCode, inStored bool) returns StoredRead
 	if not inStored or not code.isValue then return StoredRead.inPlace
 	match code.known 'known'
-		some(value) then return StoredRead.integer(value.clone())
-		none then break
+		folded(value) then return StoredRead.integer(value.clone())
+		unknown then break
 	end 'known'
 	if code.params.count() > 0 then return StoredRead.stub
 	if code.computedInPlace then return StoredRead.inPlace
@@ -582,7 +587,7 @@ function nameForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, 
 			if w.bound.params.get(i) != name.local then continue 'each'
 			let arg = try w.bound.values.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")
 			var met = Walked.make(arg.form, size: DataSize.counted(0), width: arg.data.width, boxWords: arg.data.boxWords, reported: arg.data.reported)
-			met.argument = Option.some(i)
+			met.argument = ParamPlace.param(i)
 			countUse(w.bound.met, at: i)
 			return met
 		end 'each'
@@ -677,10 +682,7 @@ function createForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing
 		count = statedCount(ms.types, reads: p.types, t: ty)
 	end 'typed' else 'argument'
 		if first == 0 or formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: first).form != ConstForm.word then return Walked.built()
-		match consumes knownCount(p, ms: ms, typing: typing, tree: tree, e: first) 'count'
-			some(known) then count = known
-			none then return Walked.built()
-		end 'count'
+		count = try knownCount(p, ms: ms, typing: typing, tree: tree, e: first) otherwise return Walked.built()
 	end 'argument'
 	var values = NodeIDList.create(0)
 	var value = 0 as NodeID
@@ -692,17 +694,18 @@ function createForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing
 	return Walked.box(parts.form, size: arraySize(p, ms: ms, ty: ty, capacity: count, targetReads: w.reads).plus(parts.data.size.times(count)), reported: parts.data.reported)
 end 'createForm'
 
-// knownCount is the number that e, a count whose form is a word, is, or none where the walk knows no number of it.
-function knownCount(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Option with Count
+// knownCount is the number that e, a count whose form is a word, is, and throws where the walk knows no number of it.
+function knownCount(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Count throws Miss
 	let ty = nodeType(typing, node: e)
-	if isNumberConstant(ms.types, reads: p.types, t: ty) then return countOf(typeEntry(ms.types, reads: p.types, t: ty).minVal)
+	if isNumberConstant(ms.types, reads: p.types, t: ty) then return try countOf(typeEntry(ms.types, reads: p.types, t: ty).minVal)
+	if tree.kindOf(e) == NodeKind.intLit then return try countOf(intLitValue(tree, id: e))
 	return match valueSource(tree, typing: typing, e: e) 'source'
 		samePlace or
-		converted gives knownPassed(p, ms: ms, typing: typing, tree: tree, e: e)
-		constant gives countOf(intLitValue(tree, id: e)) if tree.kindOf(e) == NodeKind.intLit else Option.none
-		called gives knownCopied(p, ms: ms, typing: typing, tree: tree, e: e)
+		converted gives try knownPassed(p, ms: ms, typing: typing, tree: tree, e: e)
+		called gives try knownCopied(p, ms: ms, typing: typing, tree: tree, e: e)
 		named or
-		part gives knownRead(p, ms: ms, typing: typing, tree: tree, e: e)
+		part gives try knownRead(p, ms: ms, typing: typing, tree: tree, e: e)
+		constant or
 		view or
 		chosen or
 		matched or
@@ -712,41 +715,37 @@ function knownCount(p Project, ms ModuleState, typing Typing, tree Tree, e NodeI
 		closure or
 		started or
 		computed or
-		never gives Option.none
+		never throws Miss.notFound
 	end 'source'
 end 'knownCount'
 
 // knownPassed is knownCount of e, which gives on what its operand gives (passedOperand).
-function knownPassed(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Option with Count
+function knownPassed(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Count throws Miss
 	let inner = passedOperand(tree, e: e)
 	let source = nodeType(typing, node: inner)
 	return match constantCast(ms.types, reads: p.types, src: source, target: nodeType(typing, node: e)) 'kind'
-		operand gives knownCount(p, ms: ms, typing: typing, tree: tree, e: inner)
-		word gives countOf(typeEntry(ms.types, reads: p.types, t: source).minVal)
-		built gives Option.none
+		operand gives try knownCount(p, ms: ms, typing: typing, tree: tree, e: inner)
+		word gives try countOf(typeEntry(ms.types, reads: p.types, t: source).minVal)
+		built throws Miss.notFound
 	end 'kind'
 end 'knownPassed'
 
 // knownCopied is knownCount of the call e: a copy of a number is that number, and no other call gives one that is known.
-function knownCopied(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Option with Count
-	if typing.calls.expect(e as Count, what: "call").kind != CallKind.callCopy then return Option.none
-	return knownCount(p, ms: ms, typing: typing, tree: tree, e: callReceiver(tree, e: e, kind: CallKind.callCopy))
+function knownCopied(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Count throws Miss
+	if typing.calls.expect(e as Count, what: "call").kind != CallKind.callCopy then throw Miss.notFound
+	return try knownCount(p, ms: ms, typing: typing, tree: tree, e: callReceiver(tree, e: e, kind: CallKind.callCopy))
 end 'knownCopied'
 
 // knownRead is knownCount of e, which reads a constant, or a part of one.
-function knownRead(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Option with Count
-	match consumes constantHeld(p, ms: ms, tree: tree, typing: typing, e: e) 'constant'
-		some(part) then return match part.number.span() 'span'
-			some(span) gives countOf(span.low)
-			none gives Option.none
-		end 'span'
-		none then return Option.none
-	end 'constant'
+function knownRead(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns Count throws Miss
+	let part = try constantHeld(p, ms: ms, tree: tree, typing: typing, e: e)
+	let span = try part.number.span()
+	return try countOf(span.low)
 end 'knownRead'
 
-function countOf(v I128) returns Option with Count
-	if not v.fitsU64() then return Option.none
-	return Option.some(v.lo)
+function countOf(v I128) returns Count throws Miss
+	if not v.fitsU64() then throw Miss.notFound
+	return v.lo
 end 'countOf'
 
 // factoryForm is what a call of a literal factory, a function whose body is one return of a record literal, is: built where
@@ -764,14 +763,7 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	if given.form == ConstForm.built then return given
 	if not w.whole then return Walked.assumed()
 	let fn = info.fn
-	var body as FuncBody
-	match shownFactory(p, ms: ms, f: fn) 'shape'
-		some(admitted) then body = admitted.clone()
-		none then return Walked.built()
-	end 'shape'
-	let module = body.module
-	let literal = returnedLiteral(tree, body: body) if module == typing.module else returnedLiteral(p.moduleAt(modIndex(module)).tree, body: body)
-	let value = literal.unwrap()
+	let (module, value) = try shownFactory(p, ms: ms, f: fn) otherwise return Walked.built()
 	var params = LocalIDList.create(0)
 	for i in 0 upto args.count() 'bind'
 		params.push(paramLocal(p, ms: ms, f: fn, index: i))
@@ -810,12 +802,12 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 		if form == ConstForm.built then return Walked.built()
 		var taken = part.data.width
 		var added = part.data.size.clone()
-		if inlinedRecord(ms.types, reads: p.types, owner: lit.ty, index: i).isSome() 'inline'
+		if isInlinedField(ms.types, reads: p.types, owner: lit.ty, index: i) 'inline'
 			taken = part.data.boxWords
 			match part.argument 'held'
 				// The argument's box is counted at the call, which takes it back where every use copies it (Arguments.copiedIn).
-				some(at) then countUse(w.bound.inlined, at: at)
-				none then added = added.less(try part.data.boxWords * wordBytes otherwise panic("ast: a record past memory"))
+				param(at) then countUse(w.bound.inlined, at: at)
+				notParam then added = added.less(try part.data.boxWords * wordBytes otherwise panic("ast: a record past memory"))
 			end 'held'
 		end 'inline'
 		size = size.plus(added)

@@ -43,23 +43,20 @@ extension Machine
 		system.scheduler.turnEnded(index)
 	end 'suspensionReached'
 
-	function windowsLiveThread(mutates self, handle Count, endedError Count) returns Option with ThreadIndex
-		let found = self.windowsThread(handle)
-		if not found.isSome() 'invalid'
+	function windowsLiveThread(mutates self, handle Count, endedError Count) returns ThreadIndex throws Miss
+		let found = try self.windowsThread(handle) otherwise 'invalid'
 			thread.lastError = windowsInvalidHandle
-			return Option.none
+			throw Miss.notFound
 		end 'invalid'
-		if not threadAt(thread, slots: system.threads, current: current, index: found.clone().unwrap()).live() 'ended'
+		if not threadAt(thread, slots: system.threads, current: current, index: found).live() 'ended'
 			thread.lastError = endedError
-			return Option.none
+			throw Miss.notFound
 		end 'ended'
 		return found
 	end 'windowsLiveThread'
 
 	function winSuspendThread(mutates self, args Words) returns Count
-		let found = self.windowsLiveThread(argumentAt(args, at: 0), endedError: winAccessDenied)
-		if not found.isSome() then return cIntMask
-		let index = found.unwrap()
+		let index = try self.windowsLiveThread(argumentAt(args, at: 0), endedError: winAccessDenied) otherwise return cIntMask
 		var targetThread = self.takeThread(index)
 		let before = targetThread.suspendCount
 		if before >= winMaximumSuspendCount 'full'
@@ -78,18 +75,16 @@ extension Machine
 	end 'winSuspendThread'
 
 	// GetThreadContext completes a pending suspension even while the target waits. Its wait and wake survive the stop.
-	function windowsStopped(mutates self, args Words) returns Option with ThreadIndex
-		let found = self.windowsLiveThread(argumentAt(args, at: 0), endedError: winGeneralFailure)
-		if not found.isSome() then return Option.none
-		let index = found.unwrap()
+	function windowsStopped(mutates self, args Words) returns ThreadIndex throws Miss
+		let index = try self.windowsLiveThread(argumentAt(args, at: 0), endedError: winGeneralFailure)
 		let selected = threadAt(thread, slots: system.threads, current: current, index: index)
 		if index == current or selected.suspendCount == 0 'running'
 			self.gap(GapKind.unmodelled, what: "a context request for a running thread")
-			return Option.none
+			throw Miss.notFound
 		end 'running'
 		if argumentAt(args, at: 1) mod windowsContextAlignment != 0 'alignment'
 			self.gap(GapKind.unmodelled, what: "an unaligned Windows thread context")
-			return Option.none
+			throw Miss.notFound
 		end 'alignment'
 		if not selected.suspended 'pending'
 			(try system.threads.get(index as ElementIndex) otherwise panic("model: a context of a missing thread")).suspended = true
@@ -98,18 +93,16 @@ extension Machine
 		memory.races.runs(index)
 		memory.races.wakes(current)
 		memory.races.runs(current)
-		return Option.some(index)
+		return index
 	end 'windowsStopped'
 
 	function winGetThreadContext(mutates self, args Words) returns Count
-		let found = self.windowsStopped(args)
-		if not found.isSome() then return 0
+		let index = try self.windowsStopped(args) otherwise return 0
 		let base = argumentAt(args, at: 1)
 		let flags = ir.wrapAdd(base, b: windowsContextFlagsOffset)
 		let requested = self.load(flags, width: ir.RawWidth.width32)
 		let parts = requested and not windowsContextExceptionRequest
 		if parts != windowsContextControl and parts != windowsContextInteger and parts != (windowsContextControl or windowsContextInteger) then return self.importGap("GetThreadContext flags {requested:x}", kind: GapKind.unmodelled)
-		let index = found.unwrap()
 		if (requested and windowsContextExceptionRequest) != 0 'reported'
 			let active = table.itemAt(system.threads, at: index as Count).contextActivity()
 			self.store(flags, value: requested or windowsContextExceptionReporting or active, width: ir.RawWidth.width32)
@@ -137,8 +130,7 @@ extension Machine
 	end 'winGetThreadContext'
 
 	function winSetThreadContext(mutates self, args Words) returns Count
-		let found = self.windowsStopped(args)
-		if not found.isSome() then return 0
+		let index = try self.windowsStopped(args) otherwise return 0
 		let base = argumentAt(args, at: 1)
 		let flags = self.load(ir.wrapAdd(base, b: windowsContextFlagsOffset), width: ir.RawWidth.width32)
 		if flags != windowsContextControl then return self.importGap("SetThreadContext flags {flags:x}", kind: GapKind.unmodelled)
@@ -147,7 +139,6 @@ extension Machine
 		let eflags = self.load(ir.wrapAdd(base, b: windowsContextEFlagsOffset), width: ir.RawWidth.width32)
 		let cs = self.load(ir.wrapAdd(base, b: windowsContextCsOffset), width: ir.RawWidth.width16)
 		let ss = self.load(ir.wrapAdd(base, b: windowsContextSsOffset), width: ir.RawWidth.width16)
-		let index = found.unwrap()
 		let stopped = table.itemAt(system.threads, at: index as Count)
 		if cs != winCodeSegment or ss != winStackSegment or eflags != stopped.contextFlags() then return self.importGap("SetThreadContext changing segments or processor flags", kind: GapKind.instructions)
 		if pc == stopped.contextPc() and sp == stopped.regs.sp() then return 1

@@ -74,6 +74,11 @@ enum Unsettled
 			unmerged gives "the checkout has unmerged paths: resolve each and `git add` it, or take it back with `git restore --source=HEAD --staged --worktree -- <path>`"
 		end 'state'
 	end 'text'
+
+	function refusal(landing bool) returns sys.Failure
+		if landing then return sys.fail("landing stopped: {self.text()}, then land again")
+		return sys.fail(self.text())
+	end 'refusal'
 end 'Unsettled'
 
 // inTheMiddleOf is the text of a state that its command finishes with --continue and leaves with --abort.
@@ -91,26 +96,66 @@ type Side
 	end 'make'
 end 'Side'
 
+union FileStage
+	absent
+	present(side Side)
+
+	function presentAtStage() returns bool
+		return match self 'stage'
+			present(_) gives true
+			absent gives false
+		end 'stage'
+	end 'presentAtStage'
+end 'FileStage'
+
+union RestoreError implements Error
+	retry(reason String)
+	fatal(cause sys.Failure)
+end 'RestoreError'
+
+union MergePlan
+	byHand
+	automatic(files Settlements)
+end 'MergePlan'
+
+union RebaseDirectory
+	idle
+	merging(path String)
+	applying(path String)
+end 'RebaseDirectory'
+
+union RebaseState
+	idle
+	stopped(details StoppedRebase)
+
+	function inProgress() returns bool
+		return match self 'status'
+			idle gives false
+			stopped(_) gives true
+		end 'status'
+	end 'inProgress'
+end 'RebaseState'
+
 // Unmerged is a file that a merge left unmerged, with the sides that have it: the common ancestor's, main's (the side a rebase
 // is onto) and the replayed commit's.
 type Unmerged
 	export var path as String
-	export var base as Option with Side
-	export var onMain as Option with Side
-	export var landing as Option with Side
+	export var base as FileStage
+	export var onMain as FileStage
+	export var landing as FileStage
 
 	static function make(path String) returns Unmerged
-		return Unmerged{path: path.clone(), base: Option.none, onMain: Option.none, landing: Option.none}
+		return Unmerged{path: path.clone(), base: FileStage.absent, onMain: FileStage.absent, landing: FileStage.absent}
 	end 'make'
 
 	// add takes the side of the stage that git numbers it by.
 	function add(mutates self, stage String, side Side) throws sys.Failure
 		if stage == baseStage 'ancestor'
-			base = Option.some(side.clone())
+			base = FileStage.present(side.clone())
 		end 'ancestor' else if stage == mainStage 'main'
-			onMain = Option.some(side.clone())
+			onMain = FileStage.present(side.clone())
 		end 'main' else if stage == landingStage 'replayed'
-			landing = Option.some(side.clone())
+			landing = FileStage.present(side.clone())
 		end 'replayed' else 'unknown'
 			throw sys.fail("git lists a stage {stage} of {path}")
 		end 'unknown'
@@ -167,11 +212,11 @@ end 'Settlement'
 
 typealias Settlements = Array with Settlement
 
-// keptOfMain is the settlement of a generated file: main's copy, or none where main deleted it.
+// keptOfMain is the settlement of a generated file: main's copy, or its deletion where main deleted it.
 function keptOfMain(file Unmerged) returns Settlement
 	return match file.onMain 'main'
-		some(side) gives Settlement.mainCopy(file.path.clone(), side: side.clone())
-		none gives Settlement.gone(file.path.clone())
+		present(side) gives Settlement.mainCopy(file.path.clone(), side: side.clone())
+		absent gives Settlement.gone(file.path.clone())
 	end 'main'
 end 'keptOfMain'
 
@@ -408,8 +453,8 @@ type Repo
 		let files = pathsOf(merged.unmerged)
 		if files.count() == 0 then return SettledMerge.settled(merged.tree.clone(), resolved: files)
 		return match try self.settlements(merged.unmerged) 'settled'
-			some(settled) gives SettledMerge.settled(try self.settledTree(merged.tree, settled: settled), resolved: files)
-			none gives SettledMerge.byHand(files)
+			automatic(settled) gives SettledMerge.settled(try self.settledTree(merged.tree, settled: settled), resolved: files)
+			byHand gives SettledMerge.byHand(files)
 		end 'settled'
 	end 'settledMerge'
 
@@ -450,19 +495,18 @@ type Repo
 		return MergedTree.make(tree, unmerged: unmerged)
 	end 'mergedTree'
 
-	// settlements is what each of the files comes to, none where any of them is merged by hand.
-	function settlements(files UnmergedFiles) returns Option with Settlements throws sys.Failure
+	function settlements(files UnmergedFiles) returns MergePlan throws sys.Failure
 		// Before any is read: a merge of rows that fails does not hide a conflict by hand.
 		for file in files 'named'
-			if resolutionOf(file.path) == Resolution.byHand then return Option.none
+			if resolutionOf(file.path) == Resolution.byHand then return MergePlan.byHand
 		end 'named'
 		var all = Settlements.create(0)
 		for file in files 'files'
 			let settled = try self.settlement(file)
-			if settled.isByHand() then return Option.none
+			if settled.isByHand() then return MergePlan.byHand
 			all.push(settled)
 		end 'files'
-		return Option.some(all)
+		return MergePlan.automatic(all)
 	end 'settlements'
 
 	// settlement is the one decision of what a conflict in a file comes to. A file that one side deleted has nothing to unite, and
@@ -485,28 +529,28 @@ type Repo
 	function united(resolution Resolution, file Unmerged) returns Settlement throws sys.Failure
 		var mains as Side
 		match file.onMain 'main'
-			some(side) then mains = side.clone()
-			none then return Settlement.byHand
+			present(side) then mains = side.clone()
+			absent then return Settlement.byHand
 		end 'main'
 		var landing = ""
 		match file.landing 'replayed'
-			some(side) then landing = try self.blob(side)
-			none then return Settlement.byHand
+			present(side) then landing = try self.blob(side)
+			absent then return Settlement.byHand
 		end 'replayed'
 		// A file that both sides added has no common ancestor: rows are united over none, and bullets are merged by hand.
-		if resolution == Resolution.bulletsUnited and not file.base.isSome() then return Settlement.byHand
 		var base = ""
+		if resolution == Resolution.bulletsUnited and not file.base.presentAtStage() then return Settlement.byHand
 		match file.base 'ancestor'
-			some(side) then base = try self.blob(side)
-			none then break
+			present(side) then base = try self.blob(side)
+			absent then break
 		end 'ancestor'
 		let onMain = try self.blob(mains)
 		let merged = try mergedSides(resolution, path: file.path, base: base, onMain: onMain, landing: landing) otherwise (error) 'refused'
 			throw sys.fail("{file.path}: {error.text()}")
 		end 'refused'
 		return match merged 'merged'
-			some(content) gives Settlement.text(file.path.clone(), mode: mains.mode.clone(), content: content.clone())
-			none gives Settlement.byHand
+			merged(content) gives Settlement.text(file.path.clone(), mode: mains.mode.clone(), content: content.clone())
+			byHand gives Settlement.byHand
 		end 'merged'
 	end 'united'
 
@@ -606,14 +650,6 @@ type Repo
 		return RebaseTry.done(Rebased.clean(resolved))
 	end 'rebaseOnce'
 
-	// requireSettled fails where git is in the middle of something (unsettled), saying what and how that is ended.
-	function requireSettled() throws sys.Failure
-		match try self.unsettled() 'found'
-			some(state) then throw sys.fail(state.text())
-			none then break
-		end 'found'
-	end 'requireSettled'
-
 	// requireAtRest fails when git is in the middle of something or a tracked file differs from its commit.
 	function requireAtRest() throws sys.Failure
 		try self.requireSettled()
@@ -621,20 +657,21 @@ type Repo
 		if changed != "" then throw sys.fail("the checkout has tracked files that differ from their commit:\n{changed}")
 	end 'requireAtRest'
 
-	// unsettled is what git is in the middle of in the checkout, where it is in the middle of anything. Git names each file that
-	// tells, since a worktree keeps its own in a directory of the repository's git directory.
-	function unsettled() returns Option with Unsettled throws sys.Failure
-		if (try self.rebaseDirectory()).isSome() then return Option.some(Unsettled.rebase)
-		if (try self.hasGitFile(mailMarker)) then return Option.some(Unsettled.mail)
-		if (try self.hasGitFile("MERGE_HEAD")) then return Option.some(Unsettled.merge)
-		if (try self.hasHead("CHERRY_PICK_HEAD")) then return Option.some(Unsettled.cherryPick)
-		if (try self.hasHead("REVERT_HEAD")) then return Option.some(Unsettled.revert)
-		let sequence = try self.sequenced()
-		if sequence.isSome() then return sequence
-		if (try self.hasGitFile("BISECT_LOG")) then return Option.some(Unsettled.bisect)
-		if (try self.paths(unmergedListing)).count() > 0 then return Option.some(Unsettled.unmerged)
-		return Option.none
-	end 'unsettled'
+	// Git names each marker because a worktree keeps its own in a directory of the repository's git directory.
+	function requireSettled(landing bool = false) throws sys.Failure
+		match try self.rebaseDirectory() 'rebase'
+			merging or
+			applying then throw Unsettled.rebase.refusal(landing)
+			idle then break
+		end 'rebase'
+		if (try self.hasGitFile(mailMarker)) then throw Unsettled.mail.refusal(landing)
+		if (try self.hasGitFile("MERGE_HEAD")) then throw Unsettled.merge.refusal(landing)
+		if (try self.hasHead("CHERRY_PICK_HEAD")) then throw Unsettled.cherryPick.refusal(landing)
+		if (try self.hasHead("REVERT_HEAD")) then throw Unsettled.revert.refusal(landing)
+		try self.requireNoSequence(landing)
+		if (try self.hasGitFile("BISECT_LOG")) then throw Unsettled.bisect.refusal(landing)
+		if (try self.paths(unmergedListing)).count() > 0 then throw Unsettled.unmerged.refusal(landing)
+	end 'requireSettled'
 
 	// gitPath is where git keeps the file of the name for this checkout.
 	function gitPath(name String) returns String throws sys.Failure
@@ -653,39 +690,39 @@ type Repo
 		throw sys.fail("git rev-parse --verify {name}: {out.ending}: {out.output.trim()}")
 	end 'hasHead'
 
-	// sequenced is the cherry-pick or revert whose later commits git holds: a commit made by hand in the middle of one takes its
-	// head away and leaves these.
-	function sequenced() returns Option with Unsettled throws sys.Failure
+	// A commit made by hand in the middle of a cherry-pick or revert takes its head away but leaves the later commits.
+	function requireNoSequence(landing bool) throws sys.Failure
 		let todo = try self.gitPath("sequencer/todo")
-		if not File.exists(try sys.pathOf(todo)) then return Option.none
+		if not File.exists(try sys.pathOf(todo)) then return
 		let words = (try sys.readText(todo)).splitOn()
 		let verb = try words.get(0) otherwise throw sys.fail("{todo} names no commit: remove its directory if no cherry-pick or revert is under way")
-		if verb == "pick" then return Option.some(Unsettled.cherryPick)
-		if verb == "revert" then return Option.some(Unsettled.revert)
+		if verb == "pick" then throw Unsettled.cherryPick.refusal(landing)
+		if verb == "revert" then throw Unsettled.revert.refusal(landing)
 		throw sys.fail("{todo} begins with {verb}, which is neither a cherry-pick's line nor a revert's")
-	end 'sequenced'
+	end 'requireNoSequence'
 
 	// rebaseDirectory is where git keeps the rebase under way, where one is: the merge back end's directory or the apply back
 	// end's, which `git am` uses too.
-	function rebaseDirectory() returns Option with String throws sys.Failure
+	function rebaseDirectory() returns RebaseDirectory throws sys.Failure
 		let merging = try self.gitPath("rebase-merge")
-		if Directory.isDirectory(try sys.pathOf(merging)) then return Option.some(merging)
-		if (try self.hasGitFile(mailMarker)) then return Option.none
+		if Directory.isDirectory(try sys.pathOf(merging)) then return RebaseDirectory.merging(merging)
+		if (try self.hasGitFile(mailMarker)) then return RebaseDirectory.idle
 		let applying = try self.gitPath("rebase-apply")
-		if Directory.isDirectory(try sys.pathOf(applying)) then return Option.some(applying)
-		return Option.none
+		if Directory.isDirectory(try sys.pathOf(applying)) then return RebaseDirectory.applying(applying)
+		return RebaseDirectory.idle
 	end 'rebaseDirectory'
 
 	// stoppedRebase is the rebase that is under way, where one is.
-	export function stoppedRebase() returns Option with StoppedRebase throws sys.Failure
-		var at = ""
+	export function stoppedRebase() returns RebaseState throws sys.Failure
+		var at as String
 		match try self.rebaseDirectory() 'rebase'
-			some(found) then at = found.clone()
-			none then return Option.none
+			merging(found) then at = found.clone()
+			applying(found) then at = found.clone()
+			idle then return RebaseState.idle
 		end 'rebase'
 		let onto = try sys.readText(FilePath.joinedSpelling(at, name: "onto"))
 		let tip = try sys.readText(FilePath.joinedSpelling(at, name: "orig-head"))
-		return Option.some(StoppedRebase.make(onto.trim(), tip: tip.trim()))
+		return RebaseState.stopped(StoppedRebase.make(onto.trim(), tip: tip.trim()))
 	end 'stoppedRebase'
 
 	// paths are what the git command, run with -z, lists, each with the name of its file as it is.
@@ -713,45 +750,69 @@ type Repo
 		var said = ""
 		for attempt in 1 to heldAttempts 'attempts'
 			if attempt > 1 then pause.pause()
-			match try self.putBackOnce(onto, untracked: untracked) 'tried'
-				some(refusal) then said = refusal.clone()
-				none then return
-			end 'tried'
+			try self.putBackOnce(onto, untracked: untracked) otherwise (error) 'refused'
+				match error 'tried'
+					retry(reason) then said = reason.clone()
+					fatal(cause) then throw cause.clone()
+				end 'tried'
+				continue 'attempts'
+			end 'refused'
+			return
 		end 'attempts'
 		let stopped = try self.stoppedRebase()
-		let underWay = ", in the middle of the rebase" if stopped.isSome() else ""
+		let underWay = ", in the middle of the rebase" if stopped.inProgress() else ""
 		let at = try self.git("rev-parse --short={tipAbbrev} {head}")
 		throw sys.fail("{why}; the checkout is NOT put back after {heldAttempts} tries: {said}\nIt is left at {at}{underWay}, with these tracked files differing:\n{try self.trackedChanges()}\nOnce no program holds its files, run `git rebase --abort` there, or restore them")
 	end 'putBack'
 
-	// putBackOnce is putBack's one try, and what refused it where something did. It restores a file that is gone or holds what
+	// putBackOnce is putBack's one try, which throws what refused it. It restores a file that is gone or holds what
 	// onto has, which loses nothing that a checkout of onto did not write.
-	function putBackOnce(onto String, untracked StringArray) returns Option with String throws sys.Failure
-		if (try self.stoppedRebase()).isSome() 'underWay'
-			let aborted = try self.ran("rebase --abort".splitOn(), env: sys.noEnvironment())
-			if not aborted.succeeded then return Option.some("git rebase --abort: {aborted.ending}: {aborted.output.trim()}")
+	function putBackOnce(onto String, untracked StringArray) throws RestoreError
+		let state = try self.stoppedRebase() otherwise (error) 'state'
+			throw RestoreError.fatal(error)
+		end 'state'
+		if state.inProgress() 'underWay'
+			let aborted = try self.ran("rebase --abort".splitOn(), env: sys.noEnvironment()) otherwise (error) 'abort'
+				throw RestoreError.fatal(error)
+			end 'abort'
+			if not aborted.succeeded then throw RestoreError.retry("git rebase --abort: {aborted.ending}: {aborted.output.trim()}")
 		end 'underWay'
-		for path in try self.paths(differingListing) 'changed'
-			if not (try self.isGone(path)) and not (try self.holds(path, commit: onto)) then continue 'changed'
-			let restored = try self.ran(words("checkout --quiet {head} --", then: path), env: sys.noEnvironment())
-			if not restored.succeeded then return Option.some("git checkout -- {path}: {restored.ending}: {restored.output.trim()}")
+		let changed = try self.paths(differingListing) otherwise (error) 'list'
+			throw RestoreError.fatal(error)
+		end 'list'
+		for path in changed 'changed'
+			var restored as sys.Ran
+			try 'checkout'
+				if not self.isGone(path) and not self.holds(path, commit: onto) then continue 'changed'
+				restored = self.ran(words("checkout --quiet {head} --", then: path), env: sys.noEnvironment())
+			end 'checkout' otherwise (error) throws RestoreError.fatal(error)
+			if not restored.succeeded then throw RestoreError.retry("git checkout -- {path}: {restored.ending}: {restored.output.trim()}")
 		end 'changed'
-		for path in try self.paths(sys.untrackedListing) 'added'
-			if untracked.contains(path) or not try self.holds(path, commit: onto) then continue 'added'
-			let added = try sys.pathOf(sys.inRoot(dir, path: path))
-			let undeleted = undeletedEntry(added)
-			if undeleted.isSome() then return Option.some("cannot remove {path}: {undeleted.unwrap()}")
+		let additions = try self.paths(sys.untrackedListing) otherwise (error) 'listAdded'
+			throw RestoreError.fatal(error)
+		end 'listAdded'
+		for path in additions 'added'
+			var added as FilePath
+			try 'locate'
+				if untracked.contains(path) or not self.holds(path, commit: onto) then continue 'added'
+				added = sys.pathOf(sys.inRoot(dir, path: path))
+			end 'locate' otherwise (error) throws RestoreError.fatal(error)
+			try deleteEntry(added) otherwise (error) 'kept'
+				throw RestoreError.retry("cannot remove {path}: {error.name()}")
+			end 'kept'
 		end 'added'
-		if (try self.trackedChanges()) != "" then return Option.some("tracked files still differ from their commit")
-		return Option.none
+		let changes = try self.trackedChanges() otherwise (error) 'diff'
+			throw RestoreError.fatal(error)
+		end 'diff'
+		if changes != "" then throw RestoreError.retry("tracked files still differ from their commit")
 	end 'putBackOnce'
 
 	// resolveConflicts settles each file in the checkout that a rebase stopped in and stages it, and tells whether it could: false
 	// is a conflict by hand.
 	function resolveConflicts(files UnmergedFiles) returns bool throws sys.Failure
 		match try self.settlements(files) 'settled'
-			some(settled) then try self.resolve(settled)
-			none then return false
+			automatic(settled) then try self.resolve(settled)
+			byHand then return false
 		end 'settled'
 		return true
 	end 'resolveConflicts'
@@ -867,16 +928,24 @@ function words(text String, then String) returns StringArray
 	return all
 end 'words'
 
-// undeletedEntry deletes an entry that a checkout made, a file or a symbolic link, and is what refused it where something did.
-function undeletedEntry(path FilePath) returns Option with String
+union Undeleted implements Error
+	entry(reason String)
+
+	function name() returns String
+		return match self 'failure'
+			entry(reason) gives reason.clone()
+		end 'failure'
+	end 'name'
+end 'Undeleted'
+
+function deleteEntry(path FilePath) throws Undeleted
 	try File.delete(path.clone()) otherwise (e) 'undeleted'
 		if e == FileDeleteError.isLink 'link'
 			try Link.delete(path) otherwise (kept) 'kept'
-				return Option.some(kept.name.clone())
+				throw Undeleted.entry(kept.name.clone())
 			end 'kept'
-			return Option.none
+			return
 		end 'link'
-		return Option.some(e.name.clone())
+		throw Undeleted.entry(e.name.clone())
 	end 'undeleted'
-	return Option.none
-end 'undeletedEntry'
+end 'deleteEntry'

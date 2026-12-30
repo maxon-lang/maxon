@@ -107,8 +107,8 @@ type MatrixRunner
 		let place = "{workload.name} P={processors}"
 		let run = try harness.ranForVerification(command, name: "{contender.name} at {place}")
 		let checked = match contender.kind 'kind'
-			maxon gives Option.some(leak)
-			peer gives Option.none
+			maxon gives harness.LeakCheck.checked(leak)
+			peer gives harness.LeakCheck.unchecked
 		end 'kind'
 		try harness.verifyExit(contender.name, at: place, run: run, leak: checked)
 		return run
@@ -124,9 +124,24 @@ type MatrixRunner
 	end 'expectedOutput'
 end 'MatrixRunner'
 
+function unmeasured(contender String, workload String, processors Count) returns harness.Failure
+	return harness.Failure.build("the system gave no CPU time or no peak memory for {contender} at {workload} P={processors}")
+end 'unmeasured'
+
 function measuredRun(run harness.Completed, workload String, processors Count, contender String) returns Measurement throws harness.Failure
-	if not run.cpu.isSome() or not run.peakBytes.isSome() then throw harness.Failure.build("the system gave no CPU time or no peak memory for {contender} at {workload} P={processors}")
-	return Measurement.make(workload, processors: processors, contender: contender, wallNanos: run.wallNanos, cpuNanos: run.cpu.clone().unwrap(), peakBytes: run.peakBytes.clone().unwrap())
+	let cpu = match run.cpu 'cpu'
+		value(time) gives time.total()
+		unsupported or
+		denied or
+		ended throws unmeasured(contender, workload: workload, processors: processors)
+	end 'cpu'
+	let peak = match run.peakBytes 'peak'
+		value(bytes) gives bytes
+		unsupported or
+		denied or
+		ended throws unmeasured(contender, workload: workload, processors: processors)
+	end 'peak'
+	return Measurement.make(workload, processors: processors, contender: contender, wallNanos: run.wallNanos, cpuNanos: cpu, peakBytes: peak)
 end 'measuredRun'
 
 // measureMatrix runs the matrix in the directory on this system, verifies every run and gives what the timed ones used.

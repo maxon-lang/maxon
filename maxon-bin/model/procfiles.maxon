@@ -83,15 +83,21 @@ enum Listing
 	end 'refusesNames'
 end 'Listing'
 
-// DescriptorLink is the link of an open file in /proc/self/fd: the number of its fd, its access mode, what the link says, none of a file that
-// the model has no name for, and the entry in the tree that it leads to, none of a file that no path names.
+// DescriptorName is what the link of an open file says, of a file that the model has a name for.
+union DescriptorName
+	unnamed
+	named(text String)
+end 'DescriptorName'
+
+// DescriptorLink is the link of an open file in /proc/self/fd: the number of its fd, its access mode, what the link says, and the entry in the
+// tree that it leads to.
 type DescriptorLink
 	var number as Count
 	var access as Count
-	var text as Option with String
-	var entry as Option with EntryIndex
+	var text as DescriptorName
+	var entry as TreeEntry
 
-	static function make(number Count, access Count, consumes text Option with String, consumes entry Option with EntryIndex) returns DescriptorLink
+	static function make(number Count, access Count, consumes text DescriptorName, consumes entry TreeEntry) returns DescriptorLink
 		return DescriptorLink{number: number, access: access, text: text, entry: entry}
 	end 'make'
 
@@ -161,7 +167,7 @@ type OwnText implements FileObject
 		return linuxEpollIn or linuxEpollOut
 	end 'ready'
 
-	function status(at ObjectIndex) returns Option with FileStatus
+	function status(at ObjectIndex) returns FileStatus throws Miss
 		panic("model: a text of the process is asked for its status past the tree")
 	end 'status'
 
@@ -209,26 +215,26 @@ typealias Mappings = Array with Mapping
 
 extension Memory
 	// mappingFrom is the first mapping of the process that ends past an address, without the part of the stack that is not there yet.
-	function mappingFrom(from Count) returns Option with Mapping
+	function mappingFrom(from Count) returns Mapping throws Miss
 		for range in mapped.firstPast(from) upto mapped.count() 'ranges'
-			if mapped.lowerAt(range) >= userSpaceEnd then return Option.none
+			if mapped.lowerAt(range) >= userSpaceEnd then throw Miss.notFound
 			var mapping = Mapping.make(mapped.lowerAt(range), past: mapped.upperAt(range), word: mapped.valueAt(range), view: mapped.extraAt(range))
-			if not mapping.isOf(areaOfStack) then return Option.some(mapping)
+			if not mapping.isOf(areaOfStack) then return mapping
 			if mapping.past <= stackLow then continue 'ranges'
 			mapping.start = larger(mapping.start, b: stackLow)
-			return Option.some(mapping)
+			return mapping
 		end 'ranges'
-		return Option.none
+		throw Miss.notFound
 	end 'mappingFrom'
 
 	// mappings are all of them, in the order of their addresses.
 	function mappings() returns Mappings
 		var found = Mappings.create(0)
-		var next = self.mappingFrom(0)
-		while next.isSome() 'each'
-			let mapping = next.clone().unwrap()
-			found.push(mapping.clone())
-			next = self.mappingFrom(mapping.past)
+		var from = 0 as Count
+		while true 'each'
+			let mapping = try self.mappingFrom(from) otherwise break 'each'
+			from = mapping.past
+			found.push(mapping)
 		end 'each'
 		return found
 	end 'mappings'
@@ -317,9 +323,10 @@ extension Machine
 	// ownTextRead is a read of a text of the process (seq_read_iter): what is held first, and only where that is all of it the records after it, as
 	// many whole ones as come before the count that is left and as the buffer has room for.
 	function ownTextRead(mutates self, file OpenFileIndex, address Count, asked Count) returns SyscallOutcome
-		let entry = system.files.file(file).entry.clone().unwrap()
-		let refusal = system.tree.foreignView(entry, process: process.id)
-		if refusal.isSome() then return refusal.unwrap()
+		let entry = try system.files.file(file).entry.index() otherwise panic("model: a text of the process that is open on no entry of the tree")
+		try system.tree.requireOwnView(entry, process: process.id) otherwise (refusal) 'refused'
+			return refusal
+		end 'refused'
 		if asked == 0 then return SyscallOutcome.returned(0)
 		let object = system.files.objectOf(file)
 		var text = system.files.ownTextTaken(object)
@@ -344,9 +351,7 @@ extension Machine
 	function recordsOf(mutates text OwnText, asked Count) returns ByteArray
 		var bytes = ByteArray.create(0)
 		while bytes.isEmpty() or bytes.count() < asked 'records'
-			let record = self.ownRecord(text.which, from: text.next)
-			if not record.isSome() then break 'records'
-			let made = record.unwrap()
+			let made = try self.ownRecord(text.which, from: text.next) otherwise break 'records'
 			let count = ir.wrapAdd(bytes.count(), b: made.text.byteLength())
 			if not bytes.isEmpty() and count >= text.room then break 'records'
 			while count >= text.room 'grows'
@@ -359,7 +364,7 @@ extension Machine
 	end 'recordsOf'
 
 	// ownRecord is the first record of a text from a place on: of maps an address, and of statm the count of the records before it.
-	function ownRecord(file OwnFile, from Count) returns Option with OwnRecord
+	function ownRecord(file OwnFile, from Count) returns OwnRecord throws Miss
 		match file 'file'
 			stat or
 			status or
@@ -367,25 +372,27 @@ extension Machine
 			cmdline or
 			children or
 			syscall then panic("model: a task record read as a mapping")
-			statm then return Option.some(OwnRecord.make(self.statmText(), next: 1)) if from == 0 else Option.none
+			statm then return try self.statmRecord(from)
 			maps then break
 		end 'file'
-		let next = memory.mappingFrom(from)
-		if not next.isSome() then return Option.none
-		let mapping = next.unwrap()
-		return Option.some(OwnRecord.make(self.mappingLine(mapping), next: mapping.past))
+		let mapping = try memory.mappingFrom(from)
+		return OwnRecord.make(self.mappingLine(mapping), next: mapping.past)
 	end 'ownRecord'
+
+	// statmRecord is ownRecord of statm, whose one record holds it all.
+	function statmRecord(from Count) returns OwnRecord throws Miss
+		if from != 0 then throw Miss.notFound
+		return OwnRecord.make(self.statmText(), next: 1)
+	end 'statmRecord'
 
 	// mappingLine is the line of a mapping in maps (show_map_vma).
 	function mappingLine(mapping Mapping) returns String
 		let protection = mapping.protection()
 		let bits = "{"r" if (protection and linuxProtRead) != 0 else "-"}{"w" if (protection and linuxProtWrite) != 0 else "-"}{"x" if (protection and linuxProtExec) != 0 else "-"}{"s" if memory.isShared(mapping) else "p"}"
-		let entry = self.entryMapped(mapping)
 		var device = noDevice
 		var inode = 0 as Count
 		var name = ""
-		if entry.isSome() 'file'
-			let at = entry.unwrap()
+		if let at = try self.entryMapped(mapping) 'file'
 			device = system.tree.nodeAt(at).system.device()
 			inode = system.tree.nodeAt(at).inode
 			name = system.tree.shownPath(at)
@@ -398,10 +405,11 @@ extension Machine
 		return "{line}{padding}{name}\n"
 	end 'mappingLine'
 
-	// entryMapped is the entry of the file that a mapping is of, none of one that is of no file.
-	function entryMapped(mapping Mapping) returns Option with EntryIndex
-		if mapping.view != noView then return system.files.file(memory.views.view(mapping.view).file).entry.clone()
-		return Option.some(process.image) if mapping.isOf(areaOfImage) else Option.none
+	// entryMapped is the entry of the file that a mapping is of, and throws for one that is of no file in the tree.
+	function entryMapped(mapping Mapping) returns EntryIndex throws Miss
+		if mapping.view != noView then return try system.files.file(memory.views.view(mapping.view).file).entry.index()
+		if mapping.isOf(areaOfImage) then return process.image
+		throw Miss.notFound
 	end 'entryMapped'
 
 	// placeMapped is where in its file a mapping starts, 0 of one that is of none.
@@ -425,25 +433,31 @@ extension Machine
 	function descriptorsNamed(mutates self)
 		var links = DescriptorLinks.create(0)
 		for fd in 0 upto process.fds.slots.count() as Count 'fds'
-			let found = process.fds.at(fd)
-			if not found.isSome() then continue 'fds'
-			let file = found.unwrap().file
-			links.push(DescriptorLink.make(fd, access: system.files.file(file).access, text: self.nameOfOpen(file), entry: system.files.file(file).entry.clone()))
+			let found = try process.fds.at(fd) otherwise continue 'fds'
+			let file = found.file
+			var text = DescriptorName.unnamed
+			if let name = try self.nameOfOpen(file) 'name'
+				text = DescriptorName.named(name)
+			end 'name'
+			links.push(DescriptorLink.make(fd, access: system.files.file(file).access, text: text, entry: system.files.file(file).entry.clone()))
 		end 'fds'
 		system.tree.describes(process.id, links: links)
 	end 'descriptorsNamed'
 
-	// nameOfOpen is what the link of an open file says (d_path), none of a kind of file that the model has no name for.
-	function nameOfOpen(file OpenFileIndex) returns Option with String
-		let entry = system.files.file(file).entry.clone()
-		if entry.isSome() then return Option.some(system.tree.shownPath(entry.unwrap()))
-		let anonymous = system.files.object(system.files.objectOf(file)).anonymousName()
-		if anonymous.isSome() then return Option.some("anon_inode:[{anonymous.unwrap()}]")
-		let status = system.files.object(system.files.objectOf(file)).status(system.files.objectOf(file))
-		if not status.isSome() then return Option.none
-		let its = status.unwrap()
-		if (its.mode and linuxModeTypeMask) == linuxModeFifo then return Option.some("pipe:[{its.inode}]")
-		return Option.some("socket:[{its.inode}]") if (its.mode and linuxModeTypeMask) == linuxModeSocket else Option.none
+	// nameOfOpen is what the link of an open file says (d_path). It throws for a kind of file that the model has no name for.
+	function nameOfOpen(file OpenFileIndex) returns String throws Miss
+		if let at = try system.files.file(file).entry.index() 'inTree'
+			return system.tree.shownPath(at)
+		end 'inTree'
+		let index = system.files.objectOf(file)
+		let object = system.files.object(index)
+		if let anonymous = try object.anonymousName() 'anonymous'
+			return "anon_inode:[{anonymous}]"
+		end 'anonymous'
+		let its = try object.status(index)
+		if (its.mode and linuxModeTypeMask) == linuxModeFifo then return "pipe:[{its.inode}]"
+		if (its.mode and linuxModeTypeMask) == linuxModeSocket then return "socket:[{its.inode}]"
+		throw Miss.notFound
 	end 'nameOfOpen'
 
 	// getdents64Call is getdents64(fd, buffer, bytes) of a directory.
@@ -457,11 +471,11 @@ extension Machine
 	// listed is the listing of an open directory from its position on, as many whole records as there is room for. A signal that waits for the
 	// thread ends it after any record but the last (filldir64).
 	function listed(mutates self, file OpenFileIndex, address Count, bytes Count) returns SyscallOutcome
-		let entry = system.files.file(file).entry.clone()
-		if not entry.isSome() or not system.tree.isDirectory(entry.clone().unwrap()) then return failure(linuxEnotdir)
-		let directory = entry.unwrap()
-		let refusal = system.tree.foreignView(directory, process: process.id)
-		if refusal.isSome() then return refusal.unwrap()
+		let directory = try system.files.file(file).entry.index() otherwise return failure(linuxEnotdir)
+		if not system.tree.isDirectory(directory) then return failure(linuxEnotdir)
+		try system.tree.requireOwnView(directory, process: process.id) otherwise (refusal) 'refused'
+			return refusal
+		end 'refused'
 		let listing = system.tree.directory(directory).listing
 		if listing != Listing.ofThreads and listing != Listing.ofDescriptors and listing != Listing.ofProcesses 'other'
 			let isOfProcesses = system.tree.nodeAt(directory).system == FileSystem.processes
@@ -475,14 +489,14 @@ extension Machine
 		var kept = fitting
 		if fitting > 1 and thread.signalPending(process.sharedPending) 'cut'
 			match system.scheduler.cutAt(table.predecessor(fitting)) 'place'
-				some(place) then kept = place
-				none then break
+				cutAt(place) then kept = place
+				whole then break
 			end 'place'
 		end 'cut'
 		let stored = self.itemsStored(items, count: kept, address: address)
 		let ends = stored == table.predecessor(items.count())
 		let stop = table.itemAt(items, at: stored)
-		open.next = Option.none if listing != Listing.ofThreads or ends or stop.name == "." or stop.name == ".." else Option.some(stop.name.clone())
+		open.next = UnlistedName.nothingLeft if listing != Listing.ofThreads or ends or stop.name == "." or stop.name == ".." else UnlistedName.leftOver(stop.name.clone())
 		system.files.put(object, object: open)
 		system.files.moves(file, to: stop.place)
 		if stored > 0 then return SyscallOutcome.returned(bytesOfItems(items, count: stored))
@@ -491,7 +505,7 @@ extension Machine
 	end 'listed'
 
 	// itemsOf are the names of a directory from a place on, and behind them the end, which has none.
-	function itemsOf(directory EntryIndex, from Count, next Option with String) returns ListedItems
+	function itemsOf(directory EntryIndex, from Count, next UnlistedName) returns ListedItems
 		var items = ListedItems.create(0)
 		let above = system.tree.entry(directory).above
 		if from == 0 then items.push(ListedItem.make(0, inode: system.tree.nodeAt(directory).inode, kind: directoryEntryKind, name: "."))
@@ -512,7 +526,7 @@ extension Machine
 		let past = ir.wrapSub(from, b: firstListedPlace) if from > firstListedPlace else 0
 		if system.tree.directory(directory).listing == Listing.ofDescriptors 'descriptors'
 			for at in names 'links'
-				let number = system.tree.descriptorAt(at).unwrap().number
+				let number = (try system.tree.descriptorAt(at) otherwise panic("model: a name in a directory of fds that is no link of one")).number
 				if number >= past then items.push(ListedItem.make(ir.wrapAdd(number, b: firstListedPlace), inode: system.tree.nodeAt(at).inode, kind: linkEntryKind, name: system.tree.entry(at).name.clone()))
 			end 'links'
 			let room = larger(descriptorRoomOf(process.fds.slots.count()), b: past)
@@ -532,12 +546,12 @@ extension Machine
 
 	// placeListed is where among the threads a listing goes on: at the one that it could not give last, or, where that has ended, past as many as it
 	// gave (first_tid).
-	function placeListed(names EntryIndexes, past Count, next Option with String) returns Count
-		if past > 0 and next.isSome() 'known'
-			for (at, entry) in names.enumerated() 'threads'
-				if system.tree.entry(entry).name == next.clone().unwrap() then return at as Count
-			end 'threads'
-		end 'known'
+	function placeListed(names EntryIndexes, past Count, next UnlistedName) returns Count
+		if past == 0 then return past
+		let name = try next.name() otherwise return past
+		for (at, entry) in names.enumerated() 'threads'
+			if system.tree.entry(entry).name == name then return at as Count
+		end 'threads'
 		return past
 	end 'placeListed'
 

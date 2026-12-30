@@ -335,11 +335,13 @@ public function calledAtDeadline(consumes session McpSession, requests StringArr
 	let (answered, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: met, step: step)
 	let (served, answers) = answered
 	requireDeadlineAnswer(answerTo(answers, id: deadlineId), attempt: attempt, answeredMs: answeredMs)
-	let gone = match came.told() 'told'
-		some(said) gives harness.endOf(identityCame(said), withinMs: attempt.waitMs())
-		none gives harness.AwaitedEnd.untold()
-	end 'told'
-	if not came.isInTime() and came.told().isSome() and not gone.isEnded() then panic("the program {came.told().unwrap()} of an attempt that is not judged is still alive after its deadline: {gone}")
+	var gone as harness.AwaitedEnd
+	if let said = try came.told() 'told'
+		gone = harness.endOf(identityCame(said), withinMs: attempt.waitMs())
+		if not came.isInTime() and not gone.isEnded() then panic("the program {said} of an attempt that is not judged is still alive after its deadline: {gone}")
+	end 'told' else 'unheard'
+		gone = harness.AwaitedEnd.untold()
+	end 'unheard'
 	met.close()
 	return (served, answers, came, gone)
 end 'calledAtDeadline'
@@ -350,15 +352,36 @@ public function requireDeadlineAnswer(answer JsonDoc, attempt harness.Attempt, a
 	attempt.requireNotEarly(answeredMs)
 end 'requireDeadlineAnswer'
 
+enum AttemptError implements Error
+	unjudged
+end 'AttemptError'
+
+function judgedSession(consumes served McpSession, mutates attempts harness.Attempts, came harness.Came) returns McpSession throws AttemptError
+	if attempts.judges(came.clone()) then return served
+	var open = served
+	_ = open.close()
+	throw AttemptError.unjudged
+end 'judgedSession'
+
+public union CountedFiles
+	untracked
+	under(dir FilePath)
+end 'CountedFiles'
+
+public union RemainingFiles
+	untracked
+	counted(total Count)
+end 'RemainingFiles'
+
 // CallStage is what an attempt's one call is made of: the members of its arguments but the deadline, the server's environment,
 // the directory whose files are counted once the call is answered, and the directories the attempt discards.
 public type CallStage
 	export let members as StringArray
 	export let environment as Environment
-	export let counted as Option with FilePath
+	export let counted as CountedFiles
 	export let discards as FilePaths
 
-	public static function of(members StringArray, environment Environment = Environment.inherit, counted Option with FilePath = Option.none, discards FilePaths = FilePaths.create(0)) returns CallStage
+	public static function of(members StringArray, environment Environment = Environment.inherit, counted CountedFiles = CountedFiles.untracked, discards FilePaths = FilePaths.create(0)) returns CallStage
 		return Self{members: members.clone(), environment: environment.clone(), counted: counted.clone(), discards: discards.clone()}
 	end 'of'
 end 'CallStage'
@@ -373,46 +396,41 @@ public type EndedCall
 	export let code as ExitInt
 	export let program as ProcessIdentity
 	export let gone as harness.AwaitedEnd
-	export let filesLeft as Option with Count
+	export let filesLeft as RemainingFiles
 	export let deadlineMs as WaitDeadlineMs
 
-	static function of(late JsonDoc, next JsonDoc, code ExitInt, program ProcessIdentity, consumes gone harness.AwaitedEnd, filesLeft Option with Count, deadlineMs WaitDeadlineMs) returns EndedCall
+	static function of(late JsonDoc, next JsonDoc, code ExitInt, program ProcessIdentity, consumes gone harness.AwaitedEnd, filesLeft RemainingFiles, deadlineMs WaitDeadlineMs) returns EndedCall
 		return Self{late: late.clone(), next: next.clone(), code: code, program: program.clone(), gone: gone, filesLeft: filesLeft.clone(), deadlineMs: deadlineMs}
 	end 'of'
 end 'EndedCall'
 
-// endedCallAttempt is one attempt at a call of tool that its deadline is to end, staged anew by stage from the meeting's port.
-function endedCallAttempt(mutates attempts harness.Attempts, tool String, stage CallStaging, step String) returns Option with EndedCall
-	var meeting = harness.Rendezvous.open()
-	let staged = stage(portText(meeting))
-	var session = McpSession.start(environment: staged.environment)
-	session.handshake()
-	let attempt = attempts.next()
-	var members = staged.members.clone()
-	members.push(secondsMember(wholeSeconds(attempt.deadlineMs)))
-	let request = toolCallRequest(2, tool: tool, argumentsJson: argumentsOf(members))
-	let (served, answers, came, gone) = calledAtDeadline(session, requests: [request], deadlineId: 2, attempt: attempt, meeting: meeting, step: step)
-	var open = served
-	let filesLeft = match staged.counted 'counted'
-		some(dir) gives Option.some(harness.filesUnder(dir).count())
-		none gives Option.none
-	end 'counted'
-	if not attempts.judges(came.clone()) 'unjudged'
-		_ = open.close()
-		discardStagedDirs(staged.discards)
-		return Option.none
-	end 'unjudged'
-	let next = open.call(3, tool: VersionTool)
-	let code = open.close()
-	discardStagedDirs(staged.discards)
-	return Option.some(EndedCall.of(answerTo(answers, id: 2), next: next, code: code, program: identityCame(came.line()), gone: gone, filesLeft: filesLeft, deadlineMs: attempt.deadlineMs))
-end 'endedCallAttempt'
-
 // endedAtDeadline is the call of tool in the first attempt that can be judged.
-typealias EndedCalls = harness.Judged with EndedCall
-
 public function endedAtDeadline(tool String, stage CallStaging, step String, firstDeadlineMs WaitDeadlineMs) returns EndedCall
-	return EndedCalls.until(firstDeadlineMs, attempt: function(attempts) gives endedCallAttempt(attempts, tool: tool, stage: stage, step: step))
+	var attempts = harness.Attempts.from(firstDeadlineMs)
+	while true 'retry'
+		var meeting = harness.Rendezvous.open()
+		let staged = stage(portText(meeting))
+		var session = McpSession.start(environment: staged.environment)
+		session.handshake()
+		let attempt = attempts.next()
+		var members = staged.members.clone()
+		members.push(secondsMember(wholeSeconds(attempt.deadlineMs)))
+		let request = toolCallRequest(2, tool: tool, argumentsJson: argumentsOf(members))
+		let (served, answers, came, gone) = calledAtDeadline(session, requests: [request], deadlineId: 2, attempt: attempt, meeting: meeting, step: step)
+		let filesLeft = match staged.counted 'counted'
+			under(dir) gives RemainingFiles.counted(harness.filesUnder(dir).count())
+			untracked gives RemainingFiles.untracked
+		end 'counted'
+		var open = try judgedSession(served, attempts: attempts, came: came) otherwise 'unjudged'
+			discardStagedDirs(staged.discards)
+			continue 'retry'
+		end 'unjudged'
+		let next = open.call(3, tool: VersionTool)
+		let code = open.close()
+		discardStagedDirs(staged.discards)
+		return EndedCall.of(answerTo(answers, id: 2), next: next, code: code, program: identityCame(came.line()), gone: gone, filesLeft: filesLeft, deadlineMs: attempt.deadlineMs)
+	end 'retry'
+	panic("the attempt returns once judged")
 end 'endedAtDeadline'
 
 // expectEndedAtDeadline holds a call that its deadline ended to what it leaves: no tree, a server that serves, and its exit.

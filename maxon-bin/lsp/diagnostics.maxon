@@ -62,7 +62,7 @@ end 'addFinding'
 // unless the check of the file found it already.
 function addProjectFileFindings(mutates findings Findings, refusals PlacedRefusals, untrustedRunner bool, record RecordFindings, document Document, mutates places project.Places)
 	let lines = document.lines()
-	let lexed = lexedTokens(document.text)
+	let lexed = try LexedTokens.lexed(documentTokens(document.text)) otherwise LexedTokens.unlexable
 	for placed in refusals 'refusals'
 		if not placed.refusal.text.isEmpty() then addFinding(findings, finding: Finding.uncoded(placed.at, until: tokenEndAt(document.text, lexed: lexed, at: placed.at), message: placed.refusal.text, severity: ErrorSeverity))
 		for error in placed.refusal.diagnostics 'diagnostics'
@@ -71,10 +71,8 @@ function addProjectFileFindings(mutates findings Findings, refusals PlacedRefusa
 				addFinding(findings, finding: Finding.make(placed.at, until: tokenEndAt(document.text, lexed: lexed, at: placed.at), error: error))
 				continue 'diagnostics'
 			end 'unplaced'
-			match consumes shownFinding(error, document: document, lines: lines, lexed: lexed, textless: false, places: places) 'shown'
-				some(finding) then addFinding(findings, finding: finding)
-				none then continue 'diagnostics'
-			end 'shown'
+			let finding = try shownFinding(error, document: document, lines: lines, lexed: lexed, textless: false, places: places) otherwise continue 'diagnostics'
+			addFinding(findings, finding: finding)
 		end 'diagnostics'
 	end 'refusals'
 	let startEnd = tokenEndAt(document.text, lexed: lexed, at: 0)
@@ -98,12 +96,11 @@ function outsideFilesOf(snapshot Snapshot, documents Documents, mutates places p
 	for error in snapshot.errors 'errors'
 		if not error.placed or not error.located or error.consequence then continue 'errors'
 		if snapshot.onlyForUses(error.file) then continue 'errors'
-		let excerpted = project.excerptedFrom(error.file)
-		if excerpted.isSome() 'excerpt'
-			addOutsideFile(files, path: excerpted.unwrap(), documents: documents, places: places)
+		if let excerpted = try project.excerptedFrom(error.file) 'excerpt'
+			addOutsideFile(files, path: excerpted, documents: documents, places: places)
 			continue 'errors'
 		end 'excerpt'
-		if project.isMaxonText(error.file) or snapshot.besideText(error.file).isSome() 'file'
+		if project.isMaxonText(error.file) or snapshot.holdsBeside(error.file) 'file'
 			addOutsideFile(files, path: error.file, documents: documents, places: places)
 			continue 'errors'
 		end 'file'
@@ -112,7 +109,7 @@ function outsideFilesOf(snapshot Snapshot, documents Documents, mutates places p
 			let module = snapshot.project.moduleAt(modulePlace)
 			if snapshot.onlyForUses(module.dir) then continue 'modules'
 			for file in module.files 'files'
-				if project.pathBelow(file.path, dir: error.file).isSome() then addOutsideFile(files, path: file.path, documents: documents, places: places)
+				if project.spelledBelow(file.path, dir: error.file) then addOutsideFile(files, path: file.path, documents: documents, places: places)
 			end 'files'
 		end 'modules'
 	end 'errors'
@@ -163,12 +160,10 @@ end 'isOpenPath'
 export function findingsOf(snapshot Snapshot, document Document, mutates places project.Places) returns Findings
 	var findings = Findings.create(0)
 	let lines = document.lines()
-	let lexed = lexedTokens(document.text)
+	let lexed = try LexedTokens.lexed(documentTokens(document.text)) otherwise LexedTokens.unlexable
 	for error in snapshot.errors 'errors'
-		match consumes shownFinding(error, document: document, lines: lines, lexed: lexed, textless: isTextless(snapshot, error: error), places: places) 'shown'
-			some(finding) then findings.push(finding)
-			none then continue 'errors'
-		end 'shown'
+		let finding = try shownFinding(error, document: document, lines: lines, lexed: lexed, textless: isTextless(snapshot, error: error), places: places) otherwise continue 'errors'
+		findings.push(finding)
 	end 'errors'
 	return findings
 end 'findingsOf'
@@ -179,26 +174,24 @@ function isPlacedIn(error diag.CompileError, path String, mutates places project
 end 'isPlacedIn'
 
 // shownFinding is the finding of error on the document, where it is shown there (shownAt): lines and lexed are the document's.
-function shownFinding(error diag.CompileError, document Document, lines LineIndex, lexed LexedTokens, textless bool, mutates places project.Places) returns Option with Finding
-	return match shownAt(error, document: document, lines: lines, textless: textless, places: places) 'placed'
-		some(begin) gives Option.some(Finding.make(begin, until: tokenEndAt(document.text, lexed: lexed, at: begin), error: error))
-		none gives Option.none
-	end 'placed'
+function shownFinding(error diag.CompileError, document Document, lines LineIndex, lexed LexedTokens, textless bool, mutates places project.Places) returns Finding throws Miss
+	let begin = try shownAt(error, document: document, lines: lines, textless: textless, places: places)
+	return Finding.make(begin, until: tokenEndAt(document.text, lexed: lexed, at: begin), error: error)
 end 'shownFinding'
 
 // shownAt is the byte of the document's text the error is shown at, where it is shown on the document. A source that cannot be
 // read is no document's text, so every document of the project shows it at its start, as it does a textless error
 // (isTextless); a finding of a directory, as a module's name is, shows at the start of every document below that directory.
-function shownAt(error diag.CompileError, document Document, lines LineIndex, textless bool, mutates places project.Places) returns Option with Count
-	if leavesUnloadable(error) or (textless and not error.placed) then return Option.some(0)
-	if not error.placed or not error.located or error.consequence then return Option.none
+function shownAt(error diag.CompileError, document Document, lines LineIndex, textless bool, mutates places project.Places) returns Count throws Miss
+	if leavesUnloadable(error) or (textless and not error.placed) then return 0
+	if not error.placed or not error.located or error.consequence then throw Miss.notFound
 	if isPlacedIn(error, path: document.path, places: places) 'inFile'
 		let line = (error.line - 1) if error.line > 0 else 0
 		let column = (error.col - 1) if error.col > 0 else 0
-		return Option.some(lines.placeOf(line, column: column))
+		return lines.placeOf(line, column: column)
 	end 'inFile'
-	if textless or places.placeBelow(document.path, dir: error.file).isSome() then return Option.some(0)
-	return Option.none
+	if textless or places.liesBelow(document.path, dir: error.file) then return 0
+	throw Miss.notFound
 end 'shownAt'
 
 // leavesUnloadable is whether error is a source of the project that cannot be read, which leaves the project unloadable.
@@ -221,13 +214,8 @@ end 'isUnloadable'
 function tokenEndAt(text String, lexed LexedTokens, at Count) returns Count
 	if at >= text.byteLength() then return text.byteLength()
 	if text.byteAt(at) == LineFeedByte then return at + 1
-	let covering = match lexed 'lexed'
-		some(tokens) gives coveringToken(tokens, at: at)
-		none gives Option.none as Option with syntax.Token
-	end 'lexed'
-	match covering 'token'
-		some(token) then return token.endOffset()
-		none then break 'token'
+	if let token = try lexed.covering(at) 'token'
+		return token.endOffset()
 	end 'token'
 	let word = ast.wordEnd(text, at: at)
 	if word > at then return word
@@ -240,21 +228,25 @@ function documentTokens(text String) returns syntax.Tokens throws syntax.SyntaxE
 	return try syntax.lexSource(syntax.sourceOf(text.clone(), path: ""), errs: errs)
 end 'documentTokens'
 
-// LexedTokens are the tokens of a document's text, or none where the text does not lex.
-typealias LexedTokens = Option with syntax.Tokens
+union LexedTokens
+	unlexable
+	lexed(tokens syntax.Tokens)
 
-function lexedTokens(text String) returns LexedTokens
-	let tokens = try documentTokens(text) otherwise return Option.none
-	return Option.some(tokens)
-end 'lexedTokens'
+	function covering(at Count) returns syntax.Token throws Miss
+		return match self 'source'
+			lexed(tokens) gives try coveringToken(tokens, at: at)
+			unlexable throws Miss.notFound
+		end 'source'
+	end 'covering'
+end 'LexedTokens'
 
 // coveringToken is the token of tokens that covers the byte at.
-function coveringToken(tokens syntax.Tokens, at Count) returns Option with syntax.Token
+function coveringToken(tokens syntax.Tokens, at Count) returns syntax.Token throws Miss
 	for token in tokens 'tokens'
 		if token.length == 0 then continue 'tokens'
-		if (token.start as Count) <= at and at < token.endOffset() then return Option.some(token.clone())
+		if (token.start as Count) <= at and at < token.endOffset() then return token.clone()
 	end 'tokens'
-	return Option.none
+	throw Miss.notFound
 end 'coveringToken'
 
 // diagnosticsNode is the protocol's array of the findings in the document of lines.

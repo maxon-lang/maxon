@@ -142,7 +142,7 @@ service QueueReporter implements Ends has stopPolicy Drain
 		var ticker = try tickers.pop() otherwise panic("gate: a tick of no ticker")
 		let at = sys.now()
 		let waited = try (at - began) as Nanos otherwise panic("gate: the clock went back")
-		print("{waitLine(waitingLine, what: holderWords(holderOf(lockPath), now: at), waited: waited)}\n")
+		print("{waitLine(waitingLine, what: holderWords(lockPath, now: at), waited: waited)}\n")
 		ticker.next(self.handle.post(QueueReporter.Message.tick))
 		tickers.push(ticker)
 	end 'tick'
@@ -164,7 +164,7 @@ end 'cancelTickers'
 // waitInQueue takes the lock of the file in the system's queue, where another holds it, and says so meanwhile.
 function waitInQueue(path FilePath) returns FileLock throws Failure
 	let began = sys.now()
-	print("{waitLine(waitingLine, what: holderWords(holderOf(path.path), now: began), waited: 0)}\n")
+	print("{waitLine(waitingLine, what: holderWords(path.path, now: began), waited: 0)}\n")
 	let reporter = spawn QueueReporter.create(path.path.clone(), began: began)
 	try reporter.start() otherwise panic("gate: the reporter of a wait stopped before its start")
 	let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise (e) 'unlocked'
@@ -175,6 +175,11 @@ function waitInQueue(path FilePath) returns FileLock throws Failure
 	return lock
 end 'waitInQueue'
 
+union RecordClaim
+	unclaimed
+	claimed(claim Claim)
+end 'RecordClaim'
+
 // Taken is the lock while this process holds it, with the record that says so. For as long, this process names itself in its own
 // heavyOwnerVariable, which the programs it starts inherit: a process that holds no lock names them no holder but the one it was
 // started under, so none of them runs beside other work unlocked.
@@ -183,12 +188,12 @@ type Taken
 	export var command as String
 	export var since as Nanos
 	var lock as FileLock
-	var claim as Option with Claim
+	var claim as RecordClaim
 	// above is what heavyOwnerVariable held before this hold.
 	var above as String
 
 	static function make(consumes path FilePath, consumes command String, since Nanos, consumes lock FileLock) returns Taken
-		let claim = Claim.make(path.path, command: command, since: since)
+		let claim = try RecordClaim.claimed(try Claim.make(path.path, command: command, since: since)) otherwise RecordClaim.unclaimed
 		let above = try Process.environmentVariable(heavyOwnerVariable) otherwise ""
 		nameHolder("{Process.id()}")
 		return Taken{path: path, command: command, since: since, lock: lock, claim: claim, above: above.clone()}
@@ -197,8 +202,8 @@ type Taken
 	function giveUp(destructs self)
 		nameHolder(above)
 		match consumes claim 'claim'
-			some(made) then made.withdraw(path.path)
-			none then break
+			claimed(made) then made.withdraw(path.path)
+			unclaimed then break
 		end 'claim'
 		releaseLock(lock)
 	end 'giveUp'
@@ -215,27 +220,32 @@ function releaseLock(consumes lock FileLock)
 	end 'unreleased'
 end 'releaseLock'
 
+union Ownership
+	unheld
+	owned(held Taken)
+end 'Ownership'
+
 // MachineHold is the machine's lock as a command holds it, or none of it where there is nothing to hold.
 export type MachineHold
-	var taken as Option with Taken
+	var taken as Ownership
 	// timed is whether a run was begun since others were last let in.
 	var timed as bool
 
 	// none holds nothing: the lock of a command under its holder, and of one that needs none.
 	export static function none() returns MachineHold
-		return MachineHold{taken: Option.none, timed: false}
+		return MachineHold{taken: Ownership.unheld, timed: false}
 	end 'none'
 
 	static function of(consumes path FilePath, consumes command String, since Nanos, consumes lock FileLock) returns MachineHold
-		return MachineHold{taken: Option.some(Taken.make(path, command: command, since: since, lock: lock)), timed: false}
+		return MachineHold{taken: Ownership.owned(Taken.make(path, command: command, since: since, lock: lock)), timed: false}
 	end 'of'
 
 	// beginRun names the run that begins as the holder's step.
 	export function beginRun(mutates self, step String)
 		timed = true
 		match taken 'taken'
-			some(held) then noteStepIn(held.path.path, step: Option.some(step.clone()))
-			none then return
+			owned(held) then noteStepIn(held.path.path, step: Progress.running(step.clone()))
+			unheld then return
 		end 'taken'
 	end 'beginRun'
 
@@ -249,10 +259,10 @@ export type MachineHold
 	function letOthersInPolling(mutates self, mutates poll P) uses P returns bool throws Failure where P implements LockPoll
 		if not timed then return false
 		timed = false
-		let held = exchange(taken, value: Option.none as Option with Taken)
+		let held = exchange(taken, value: Ownership.unheld)
 		match consumes held 'held'
-			some(before) then return try self.retaken(before, poll: poll)
-			none then return false
+			owned(before) then return try self.retaken(before, poll: poll)
+			unheld then return false
 		end 'held'
 	end 'letOthersInPolling'
 
@@ -265,28 +275,30 @@ export type MachineHold
 		let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise (e) 'untried'
 			throw untaken(path, why: e)
 		end 'untried'
-		var free = match consumes attempt 'attempt'
-			acquired(lock) gives Option.some(lock)
-			heldByAnother gives Option.none as Option with FileLock
+		let others = match attempt 'ownership'
+			acquired gives false
+			heldByAnother gives true
+		end 'ownership'
+		let lock = match consumes attempt 'attempt'
+			acquired(free) gives free
+			heldByAnother gives try waitForQuiet(path, poll: poll)
 		end 'attempt'
-		let others = not free.isSome()
-		let lock = try takenOrGivenWay(free, path: path, poll: poll)
 		self.keep(Taken.make(path, command: command, since: since, lock: lock))
 		return others
 	end 'retaken'
 
 	function keep(mutates self, consumes held Taken)
-		match consumes exchange(taken, value: Option.some(held)) 'before'
-			some(before) then before.giveUp()
-			none then return
+		match consumes exchange(taken, value: Ownership.owned(held)) 'before'
+			owned(before) then before.giveUp()
+			unheld then return
 		end 'before'
 	end 'keep'
 
 	// release gives the lock up, if this holds it.
 	export function release(destructs self)
 		match consumes taken 'taken'
-			some(held) then held.giveUp()
-			none then break
+			owned(held) then held.giveUp()
+			unheld then break
 		end 'taken'
 	end 'release'
 end 'MachineHold'
@@ -310,6 +322,11 @@ function holdQueued(path FilePath, command String) returns MachineHold throws Fa
 	return MachineHold.of(path.clone(), command: command.clone(), since: sys.now(), lock: lock)
 end 'holdQueued'
 
+union QuietLook
+	waiting
+	ready(lock FileLock)
+end 'QuietLook'
+
 // QuietLooks counts the looks in a row that found the lock free.
 type QuietLooks
 	var free as Count
@@ -320,23 +337,23 @@ type QuietLooks
 
 	// foundFree is a look that took the lock: it is kept when the looks before it found the lock free over the whole quiet period,
 	// and else given up at once, so that a command that meets the look waits no longer than it lasts.
-	function foundFree(mutates self, consumes lock FileLock) returns Option with FileLock
-		if free == quietPolls then return Option.some(lock)
+	function foundFree(mutates self, consumes lock FileLock) returns QuietLook
+		if free == quietPolls then return QuietLook.ready(lock)
 		releaseLock(lock)
 		free = try free + 1 otherwise panic("gate: the quiet looks are past Count")
-		return Option.none
+		return QuietLook.waiting
 	end 'foundFree'
 
 	// foundHeld is a look that found another holding the lock, which begins the quiet period again.
-	function foundHeld(mutates self) returns Option with FileLock
+	function foundHeld(mutates self) returns QuietLook
 		free = 0
-		return Option.none
+		return QuietLook.waiting
 	end 'foundHeld'
 
 	// words say what the caller waits for after the look: the holder of the lock of the file at lockPath, or the rest of the
 	// quiet period.
 	function words(lockPath String, now Nanos) returns String
-		if free == 0 then return holderWords(holderOf(lockPath), now: now)
+		if free == 0 then return holderWords(lockPath, now: now)
 		let seconds = free - 1
 		return "the lock has been free for {seconds}s of {quietPolls}s"
 	end 'words'
@@ -352,17 +369,12 @@ end 'holdMachineLockGivingWay'
 
 // holdGivingWay is holdMachineLockGivingWay of the lock of the file, for the command, under a holder of it where above is set.
 function holdGivingWay(path FilePath, command String, above bool, mutates poll P) uses P returns MachineHold throws Failure where P implements LockPoll
-	var lock = try holdOnceQuiet(path, above: above, poll: poll)
-	match consumes lock 'lock'
-		some(free) then return MachineHold.of(path.clone(), command: command.clone(), since: poll.now(), lock: free)
-		none then return MachineHold.none()
-	end 'lock'
+	if above then return MachineHold.none()
+	let lock = try waitForQuiet(path, poll: poll)
+	return MachineHold.of(path.clone(), command: command.clone(), since: poll.now(), lock: lock)
 end 'holdGivingWay'
 
-// holdOnceQuiet takes the lock of the file once it has stayed free for the quiet period, with a pause between one look and the
-// next. Under a holder of it (above) there is nothing to hold and no wait.
-function holdOnceQuiet(path FilePath, above bool, mutates poll P) uses P returns Option with FileLock throws Failure where P implements LockPoll
-	if above then return Option.none
+function waitForQuiet(path FilePath, mutates poll P) uses P returns FileLock throws Failure where P implements LockPoll
 	var report = WaitReport.beginning(poll.now())
 	var looks = QuietLooks.start()
 	while true 'looking'
@@ -374,8 +386,8 @@ function holdOnceQuiet(path FilePath, above bool, mutates poll P) uses P returns
 			heldByAnother gives looks.foundHeld()
 		end 'attempt'
 		match consumes kept 'kept'
-			some(lock) then return Option.some(lock)
-			none then break
+			ready(lock) then return lock
+			waiting then break
 		end 'kept'
 		let now = poll.now()
 		if report.isDue(now) 'due'
@@ -383,23 +395,10 @@ function holdOnceQuiet(path FilePath, above bool, mutates poll P) uses P returns
 		end 'due'
 		poll.pause()
 	end 'looking'
-end 'holdOnceQuiet'
-
-// takenOrGivenWay is the lock that was free, or else the lock of the file as a caller that gives way takes it.
-function takenOrGivenWay(consumes free Option with FileLock, path FilePath, mutates poll P) uses P returns FileLock throws Failure where P implements LockPoll
-	match consumes free 'free'
-		some(lock) then return lock
-		none then break
-	end 'free'
-	var again = try holdOnceQuiet(path, above: false, poll: poll)
-	match consumes again 'again'
-		some(lock) then return lock
-		none then panic("gate: a wait under no holder took no lock")
-	end 'again'
-end 'takenOrGivenWay'
+end 'waitForQuiet'
 
 // noteStep puts the step, or that there is none, in the record of the machine's lock, where this process holds it.
-export function noteStep(step Option with String)
+export function noteStep(step Progress)
 	let path = try machineLockPath() otherwise return
 	noteStepIn(path.path, step: step)
 end 'noteStep'
@@ -410,21 +409,18 @@ let entryMarkName = ".held"
 // EntryMark keeps a directory of bin/ from the clean of another command (bindir), which would otherwise take it for what a step
 // that did not end left: a timing that lets others in holds its compilers there meanwhile.
 export type EntryMark
-	var lock as Option with FileLock
+	var lock as FileLock
 
 	export static function on(dir String) returns EntryMark throws Failure
 		let path = try pathOf(FilePath.joinedSpelling(dir, name: entryMarkName))
 		let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise (e) 'unmarked'
 			throw fail("gate: cannot mark {dir} as held: {e.name}")
 		end 'unmarked'
-		return EntryMark{lock: Option.some(lock)}
+		return EntryMark{lock: lock}
 	end 'on'
 
 	export function lift(destructs self)
-		match consumes lock 'lock'
-			some(held) then releaseQuietly(held)
-			none then break
-		end 'lock'
+		releaseQuietly(lock)
 	end 'lift'
 end 'EntryMark'
 

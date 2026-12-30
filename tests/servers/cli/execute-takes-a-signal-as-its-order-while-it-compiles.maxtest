@@ -17,10 +17,15 @@
 
 	let ExitMostMs = 30000 as WaitDeadlineMs
 
-	function letGo(hold Option with harness.RemovalHold)
+	union StagedFile
+		removable
+		held(lock harness.RemovalHold)
+	end 'StagedFile'
+
+	function letGo(hold StagedFile)
 		match hold 'hold'
-			some(held) then held.release()
-			none then return
+			held(lock) then lock.release()
+			removable then return
 		end 'hold'
 	end 'letGo'
 
@@ -49,8 +54,8 @@
 		try Directory.createAll(entry) otherwise panic("could not make {entry.path}")
 		let stuck = entry.join("staged")
 		harness.writeStagedFile(stuck, content: "a staged file")
-		var hold = Option.none as Option with harness.RemovalHold
-		if holds then hold = Option.some(harness.RemovalHold.placedOn(stuck))
+		var hold = StagedFile.removable
+		if holds then hold = StagedFile.held(harness.RemovalHold.placedOn(stuck))
 		try compiler.signal(Signal.interrupt) otherwise panic("{what} could not be sent its signal")
 		var wrote = harness.ErrorRead.beside(compiler, what: what)
 		let status = try compiler.wait(WaitDeadline.within(ExitMostMs)) otherwise (e) 'unended'

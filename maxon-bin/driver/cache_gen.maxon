@@ -186,7 +186,7 @@ end 'digestComparedConstant'
 function digestComparedFunction(mutates h table.Hasher, v ComparedFunction)
 	digestPlacedName(h, v: v.declared)
 	digestArrayOfCrossing(h, v: v.parameters)
-	digestOptionOfCrossing(h, v: v.result)
+	digestCrossingResult(h, v: v.result)
 end 'digestComparedFunction'
 
 function digestComparedProgram(mutates h table.Hasher, v ComparedProgram)
@@ -252,6 +252,18 @@ function digestCrossing(mutates h table.Hasher, v Crossing)
 	h.addBool(v.mayChange)
 end 'digestCrossing'
 
+function digestCrossingDeclaration(mutates h table.Hasher, v CrossingDeclaration)
+	match v 'v'
+		named(p0) then digestCrossingDeclarationNamed(h, p0: p0)
+		unnamed then h.addCount(1)
+	end 'v'
+end 'digestCrossingDeclaration'
+
+function digestCrossingDeclarationNamed(mutates h table.Hasher, p0 PlacedName)
+	h.addCount(0)
+	digestPlacedName(h, v: p0)
+end 'digestCrossingDeclarationNamed'
+
 function digestCrossingForm(mutates h table.Hasher, v CrossingForm)
 	match v 'v'
 		number(p0) then digestCrossingFormNumber(h, p0: p0)
@@ -312,7 +324,7 @@ function digestCrossingFunction(mutates h table.Hasher, v CrossingFunction)
 	h.addText(v.name)
 	h.addText(v.library)
 	digestArrayOfCrossing(h, v: v.parameters)
-	digestOptionOfCrossing(h, v: v.result)
+	digestCrossingResult(h, v: v.result)
 end 'digestCrossingFunction'
 
 function digestCrossingPart(mutates h table.Hasher, v CrossingPart)
@@ -348,10 +360,22 @@ function digestCrossingPointer(mutates h table.Hasher, v CrossingPointer)
 	h.addText(v.name)
 end 'digestCrossingPointer'
 
+function digestCrossingResult(mutates h table.Hasher, v CrossingResult)
+	match v 'v'
+		returned(p0) then digestCrossingResultReturned(h, p0: p0)
+		voidResult then h.addCount(1)
+	end 'v'
+end 'digestCrossingResult'
+
+function digestCrossingResultReturned(mutates h table.Hasher, p0 Crossing)
+	h.addCount(0)
+	digestCrossing(h, v: p0)
+end 'digestCrossingResultReturned'
+
 function digestCrossingValue(mutates h table.Hasher, v CrossingValue)
 	h.addCount(v.identity)
 	h.addText(v.name)
-	digestOptionOfPlacedName(h, v: v.declared)
+	digestCrossingDeclaration(h, v: v.declared)
 	h.addBool(v.isRecord)
 	h.addCount(v.size)
 	h.addCount(v.alignment)
@@ -382,12 +406,24 @@ function digestGenerationLine(mutates h table.Hasher, v GenerationLine)
 	h.addBool(v.tests)
 end 'digestGenerationLine'
 
+function digestHeaderCompanion(mutates h table.Hasher, v HeaderCompanion)
+	match v 'v'
+		given(p0) then digestHeaderCompanionGiven(h, p0: p0)
+		omitted then h.addCount(1)
+	end 'v'
+end 'digestHeaderCompanion'
+
+function digestHeaderCompanionGiven(mutates h table.Hasher, p0 String)
+	h.addCount(0)
+	h.addText(p0)
+end 'digestHeaderCompanionGiven'
+
 function digestHeaderRequest(mutates h table.Hasher, v HeaderRequest)
 	digestArrayOfString(h, v: v.headers)
 	digestArrayOfString(h, v: v.directories)
 	digestArrayOfString(h, v: v.defines)
 	h.addText(v.defineLines)
-	table.digestOptionOfString(h, v: v.besides)
+	digestHeaderCompanion(h, v: v.besides)
 	h.addCount(v.asker.ordinal)
 end 'digestHeaderRequest'
 
@@ -435,30 +471,6 @@ function digestKeyedRuntimeLinked(mutates h table.Hasher, p0 table.Digest)
 	h.addCount(1)
 	table.digestDigest(h, v: p0)
 end 'digestKeyedRuntimeLinked'
-
-function digestOptionOfCrossing(mutates h table.Hasher, v Option with Crossing)
-	match v 'v'
-		some(p0) then digestOptionOfCrossingSome(h, p0: p0)
-		none then h.addCount(1)
-	end 'v'
-end 'digestOptionOfCrossing'
-
-function digestOptionOfCrossingSome(mutates h table.Hasher, p0 Crossing)
-	h.addCount(0)
-	digestCrossing(h, v: p0)
-end 'digestOptionOfCrossingSome'
-
-function digestOptionOfPlacedName(mutates h table.Hasher, v Option with PlacedName)
-	match v 'v'
-		some(p0) then digestOptionOfPlacedNameSome(h, p0: p0)
-		none then h.addCount(1)
-	end 'v'
-end 'digestOptionOfPlacedName'
-
-function digestOptionOfPlacedNameSome(mutates h table.Hasher, p0 PlacedName)
-	h.addCount(0)
-	digestPlacedName(h, v: p0)
-end 'digestOptionOfPlacedNameSome'
 
 function digestOrderInputs(mutates h table.Hasher, v OrderInputs)
 	digestEntryPart(h, v: v.entry)
@@ -528,8 +540,36 @@ function observesCompile(options Options) returns bool
 	return options.emitIr or options.timings or options.explainsInline or options.emitsReach or options.trace != "" or options.reversesModules or options.reversesSettling or options.verifiesReads or options.verifiesCache or options.metrics != "" or not options.irFunctions.isEmpty()
 end 'observesCompile'
 
+function plantIsSet(options Options) returns bool
+	return match options.plant 'plant'
+		planted(_) gives true
+		clean gives false
+	end 'plant'
+end 'plantIsSet'
+
+function foreignPartsIsSet(options Options) returns bool
+	return match options.foreignParts 'foreignParts'
+		given(_) gives true
+		automatic gives false
+	end 'foreignParts'
+end 'foreignPartsIsSet'
+
+function searchedFromIsSet(options Options) returns bool
+	return match options.searchedFrom 'searchedFrom'
+		named(_) gives true
+		automatic gives false
+	end 'searchedFrom'
+end 'searchedFromIsSet'
+
+function forcedSharingIsSet(options Options) returns bool
+	return match options.forcedSharing 'forcedSharing'
+		forced(_) gives true
+		automatic gives false
+	end 'forcedSharing'
+end 'forcedSharingIsSet'
+
 function refusesCache(options Options) returns bool
-	return options.plant.isSome() or options.foreignParts.isSome() or options.missesLetFields or options.refusesForeignLentParts or options.judgesClosureWaits or options.searchedFrom.isSome() or options.forcedSharing.isSome()
+	return plantIsSet(options) or foreignPartsIsSet(options) or options.missesLetFields or options.refusesForeignLentParts or options.judgesClosureWaits or searchedFromIsSet(options) or forcedSharingIsSet(options)
 end 'refusesCache'
 
 function carryRuntimeKeys(mutates runtime Options, from Options)

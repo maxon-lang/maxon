@@ -41,10 +41,8 @@ type ProjectQualifications
 
 	// ofFile is the qualifications of the file, none when it has none.
 	function ofFile(mutates self, file String) returns Qualifications
-		return match read.slots.find(file) 'slot'
-			some(at) gives foundAt(at).clone()
-			none gives Qualifications.create(0)
-		end 'slot'
+		let at = try read.slots.find(file) otherwise return Qualifications.create(0)
+		return foundAt(at).clone()
 	end 'ofFile'
 
 	// count is how many names the files hold to qualify.
@@ -63,17 +61,15 @@ end 'ProjectQualifications'
 
 // projectQualifications finds the qualifications of the project's files, its files of tests among them, by file; a file of tests
 // named as dir is read in the project at testsRoot. It leaves the errors that kept it from finding them in errs.
-function projectQualifications(dir String, testsRoot Option with String, home ast.Home, target ast.Target, mutates errs diag.ErrorList, program ast.ProgramChoice = ast.ProgramChoice.ordinary) returns ProjectQualifications
+function projectQualifications(dir String, testsRoot project.TestsRoot, home ast.Home, target ast.Target, mutates errs diag.ErrorList, program ast.ProgramChoice = ast.ProgramChoice.ordinary) returns ProjectQualifications
 	var p = ast.Project.new("", home: home.clone(), target: target.clone())
 	p.entry.program = program.clone()
 	p.entry.readsPrograms = true
 	var walk = project.Walk.new()
-	let found = project.discoverProjectInto(p, rootPath: dir, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs)
-	if not found.isSome() 'unloaded'
+	let memory = try project.discoverProjectInto(p, rootPath: dir, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) otherwise 'unloaded'
 		locateAuthoredErrors(p, errs: errs)
 		return ProjectQualifications.new()
 	end 'unloaded'
-	let memory = found.unwrap()
 	_ = project.addEveryTestFile(p, first: 0, files: memory, walk: walk, errs: errs)
 	project.parseModules(p, first: 0, memory: memory, errs: errs)
 	if not allRecovered(errs) 'broken'
@@ -108,12 +104,15 @@ function loadedQualifications(mutates p ast.Project, first Count) returns Projec
 				continue 'names'
 			end 'ambiguous'
 			let start = p.moduleAt(m).fileAt(file).start as Count
-			var slot = (try slots.get(file as Count) otherwise panic("qualify: a name of no file")).clone()
-			if not slot.isSome() 'first'
-				slot = Option.some(result.slotOf(p.moduleAt(m).fileAt(file).path, text: parsedText(p.moduleAt(m), file: file as Count)))
-				try slots.set(file as Count, value: slot.clone()) otherwise panic("qualify: a name of no file")
+			let usage = try slots.get(file as Count) otherwise panic("qualify: a name of no file")
+			var slot as Count
+			if let taken = try usage.index() 'known'
+				slot = taken
+			end 'known' else 'first'
+				slot = result.slotOf(p.moduleAt(m).fileAt(file).path, text: parsedText(p.moduleAt(m), file: file as Count))
+				try slots.set(file as Count, value: SlotUse.taken(slot)) otherwise panic("qualify: a name of no file")
 			end 'first'
-			result.add(slot.clone().unwrap(), offset: try (offset as Count) - start otherwise panic("qualify: a name before its file"), qualifier: owner.qualifier)
+			result.add(slot, offset: try (offset as Count) - start otherwise panic("qualify: a name before its file"), qualifier: owner.qualifier)
 		end 'names'
 	end 'modules'
 	return result
@@ -123,8 +122,11 @@ end 'loadedQualifications'
 // which the name then calls on self, as the check reads it (check.siblingMethod), whatever another module declares: the
 // resolve leaves the name unbound, since only the check knows the type's methods.
 function enclosingTypeDeclares(p ast.Project, m Count, item ast.UnboundName) returns bool
-	if not item.enclosing.isSome() then return false
-	let ordinal = item.enclosing.clone().unwrap()
+	var ordinal as ast.DeclOrdinal
+	match item.enclosing 'enclosing'
+		inside(at) then ordinal = at
+		outside then return false
+	end 'enclosing'
 	var seen = ast.DeclRefList.create(0)
 	return match p.moduleAt(m).declAt(ordinal as Count) 'body'
 		extensionDecl(xd) gives declaresFunction(xd.methods, name: item.name) or extendedTypeDeclares(p, m: m, xd: xd, name: item.name, seen: seen)
@@ -140,10 +142,8 @@ end 'enclosingTypeDeclares'
 
 function extendedTypeDeclares(p ast.Project, m Count, xd ast.ExtensionDecl, name String, mutates seen ast.DeclRefList) returns bool
 	if xd.isInt then return false
-	return match p.resolutionAt(m).decls.copied(xd.target as Count) 'extended'
-		some(ref) gives typeDeclares(p, ref: ref, name: name, seen: seen)
-		none gives false
-	end 'extended'
+	let ref = try p.resolutionAt(m).decls.copied(xd.target as Count) otherwise return false
+	return typeDeclares(p, ref: ref, name: name, seen: seen)
 end 'extendedTypeDeclares'
 
 // typeDeclares is whether the type or interface at ref has a method of the name: its own, an extension's of it in any module, or
@@ -186,20 +186,15 @@ end 'typeDeclares'
 // extends is whether the extension xd of the module at m extends the type at ref.
 function extends(p ast.Project, m Count, xd ast.ExtensionDecl, ref ast.DeclRef) returns bool
 	if xd.isInt then return false
-	return match p.resolutionAt(m).decls.copied(xd.target as Count) 'extended'
-		some(extended) gives extended == ref
-		none gives false
-	end 'extended'
+	return try (p.resolutionAt(m).decls.copied(xd.target as Count) == ref) otherwise false
 end 'extends'
 
 // interfacesDeclare is whether an interface that the list of the module at m names has a method of the name.
 function interfacesDeclare(p ast.Project, m Count, list diag.U32, name String, mutates seen ast.DeclRefList) returns bool
 	var found = false
 	for i in 0 upto p.moduleAt(m).tree.listLen(list) 'interfaces'
-		match p.resolutionAt(m).decls.copied(p.moduleAt(m).tree.listAt(list, index: i) as Count) 'named'
-			some(ref) then found = typeDeclares(p, ref: ref, name: name, seen: seen)
-			none then continue 'interfaces'
-		end 'named'
+		let ref = try p.resolutionAt(m).decls.copied(p.moduleAt(m).tree.listAt(list, index: i) as Count) otherwise continue 'interfaces'
+		found = typeDeclares(p, ref: ref, name: name, seen: seen)
 		if found then return true
 	end 'interfaces'
 	return false
@@ -260,8 +255,8 @@ type QualifyWalk implements SequentialWalk
 		return commandline.qualifyCommandName.clone()
 	end 'command'
 
-	function list(mutates self) returns Option with ExitCode
-		return Option.none
+	function list(mutates self) returns ExitCode throws GoesOn
+		throw GoesOn.goesOn
 	end 'list'
 
 	function unitCount() returns Count

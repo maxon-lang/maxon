@@ -5,11 +5,11 @@
 
 // storeConstant rewrites instruction k of fn where it is a store that needs no register for the constant it stores, and is
 // the register that it then reads no more. defAt and readCount are dead code removal's.
-function storeConstant(mutates fn MirFunction, k Count, defAt project.CountList, readCount project.CountList) returns Option with MReg
-	if fn.kindAt(k) != MKind.target then return Option.none
+function storeConstant(mutates fn MirFunction, k Count, defAt project.CountList, readCount project.CountList) returns MReg throws Miss
+	if fn.kindAt(k) != MKind.target then throw Miss.notFound
 	return match fn.arch 'arch'
-		x64 gives x64StoreImmediate(fn, k: k, defAt: defAt, readCount: readCount)
-		arm64 gives arm64StoreZero(fn, k: k, defAt: defAt)
+		x64 gives try x64StoreImmediate(fn, k: k, defAt: defAt, readCount: readCount)
+		arm64 gives try arm64StoreZero(fn, k: k, defAt: defAt)
 		wasm32 gives panic("backend: wasm32 has no storeConstant")
 	end 'arch'
 end 'storeConstant'
@@ -35,28 +35,26 @@ end 'ImmediateStore'
 
 // x64ImmediateStore is the ImmediateStore of x, where x is a store of a general register that has one. No operand of the
 // tables is an immediate of 2 bytes, so a store of 2 has none.
-function x64ImmediateStore(x MInstr) returns Option with ImmediateStore
-	if isX64Form(x, form: X64Form.storeBaseDispReg) then return Option.some(ImmediateStore.make(X64Form.storeBaseDispImm32, src: 1, field: StoreField.word))
-	if isX64Form(x, form: X64Form.storeBaseDispReg32) then return Option.some(ImmediateStore.make(X64Form.storeBaseDisp32Imm32, src: 1, field: StoreField.doubleword))
-	if isX64Form(x, form: X64Form.storeBaseDispReg8) then return Option.some(ImmediateStore.make(X64Form.storeBaseDispImm8, src: 1, field: StoreField.byte))
-	if isX64Form(x, form: X64Form.storeBaseIndex8DispReg) then return Option.some(ImmediateStore.make(X64Form.storeBaseIndex8DispImm32, src: 2, field: StoreField.word))
-	if isX64Form(x, form: X64Form.storeBaseIndex1DispReg) then return Option.some(ImmediateStore.make(X64Form.storeBaseIndex1DispImm32, src: 2, field: StoreField.word))
-	if isX64Form(x, form: X64Form.storeBaseIndex1DispReg8) then return Option.some(ImmediateStore.make(X64Form.storeBaseIndex1DispImm8, src: 2, field: StoreField.byte))
-	return Option.none
+function x64ImmediateStore(x MInstr) returns ImmediateStore throws Miss
+	if isX64Form(x, form: X64Form.storeBaseDispReg) then return ImmediateStore.make(X64Form.storeBaseDispImm32, src: 1, field: StoreField.word)
+	if isX64Form(x, form: X64Form.storeBaseDispReg32) then return ImmediateStore.make(X64Form.storeBaseDisp32Imm32, src: 1, field: StoreField.doubleword)
+	if isX64Form(x, form: X64Form.storeBaseDispReg8) then return ImmediateStore.make(X64Form.storeBaseDispImm8, src: 1, field: StoreField.byte)
+	if isX64Form(x, form: X64Form.storeBaseIndex8DispReg) then return ImmediateStore.make(X64Form.storeBaseIndex8DispImm32, src: 2, field: StoreField.word)
+	if isX64Form(x, form: X64Form.storeBaseIndex1DispReg) then return ImmediateStore.make(X64Form.storeBaseIndex1DispImm32, src: 2, field: StoreField.word)
+	if isX64Form(x, form: X64Form.storeBaseIndex1DispReg8) then return ImmediateStore.make(X64Form.storeBaseIndex1DispImm8, src: 2, field: StoreField.byte)
+	throw Miss.notFound
 end 'x64ImmediateStore'
 
 // x64StoreImmediate is storeConstant on x64: a form of the store's width holds the constant. A store of less than a word
 // takes the constant's low bytes, as it takes its register's.
-function x64StoreImmediate(mutates fn MirFunction, k Count, defAt project.CountList, readCount project.CountList) returns Option with MReg
-	let found = x64ImmediateStore(fn.instrAt(k))
-	if not found.isSome() then return Option.none
-	let store = found.unwrap()
+function x64StoreImmediate(mutates fn MirFunction, k Count, defAt project.CountList, readCount project.CountList) returns MReg throws Miss
+	let store = try x64ImmediateStore(fn.instrAt(k))
 	let src = operandAt(fn.instrAt(k), index: store.src)
-	if not isVirtual(src) or table.itemAt(readCount, at: vregIndex(src)) != 1 then return Option.none
+	if not isVirtual(src) or table.itemAt(readCount, at: vregIndex(src)) != 1 then throw Miss.notFound
 	let definition = table.itemAt(defAt, at: vregIndex(src))
-	if definition == noDefinition or not x64MovesConstant(fn.instrAt(definition)) then return Option.none
+	if definition == noDefinition or not x64MovesConstant(fn.instrAt(definition)) then throw Miss.notFound
 	let value = fn.instrAt(definition).imm
-	if store.field == StoreField.word and (value < imm32Min or value > imm32Max) then return Option.none
+	if store.field == StoreField.word and (value < imm32Min or value > imm32Max) then throw Miss.notFound
 	var stored = fn.instrAt(k).clone()
 	stored.form = x64FormID(store.form)
 	setOperand(stored, index: store.src, r: noMReg)
@@ -66,7 +64,7 @@ function x64StoreImmediate(mutates fn MirFunction, k Count, defAt project.CountL
 		byte gives signedLow(value, most: imm8Max)
 	end 'field'
 	try fn.instrs.set(k, value: stored) otherwise panic("backend: an instruction past the function's")
-	return Option.some(src)
+	return src
 end 'x64StoreImmediate'
 
 // x64MovesConstant is whether x sets its register to the word that is its immediate.
@@ -87,17 +85,17 @@ end 'signedLow'
 let arm64StoreSource = 0 as Count
 
 // arm64StoreZero is storeConstant on arm64: the zero register takes the place of a register that holds 0.
-function arm64StoreZero(mutates fn MirFunction, k Count, defAt project.CountList) returns Option with MReg
-	if not arm64StoresRegister(fn.instrAt(k)) then return Option.none
+function arm64StoreZero(mutates fn MirFunction, k Count, defAt project.CountList) returns MReg throws Miss
+	if not arm64StoresRegister(fn.instrAt(k)) then throw Miss.notFound
 	let src = operandAt(fn.instrAt(k), index: arm64StoreSource)
-	if not isVirtual(src) then return Option.none
+	if not isVirtual(src) then throw Miss.notFound
 	let definition = table.itemAt(defAt, at: vregIndex(src))
 	// A movz is the one move that makes a 0 (arm64ConstantInto).
-	if definition == noDefinition or not isArm64Form(fn.instrAt(definition), form: Arm64Form.movzRegImm) or fn.instrAt(definition).imm != 0 then return Option.none
+	if definition == noDefinition or not isArm64Form(fn.instrAt(definition), form: Arm64Form.movzRegImm) or fn.instrAt(definition).imm != 0 then throw Miss.notFound
 	var stored = fn.instrAt(k).clone()
 	setOperand(stored, index: arm64StoreSource, r: arm64PhysReg(arm64ZeroRegister))
 	try fn.instrs.set(k, value: stored) otherwise panic("backend: an instruction past the function's")
-	return Option.some(src)
+	return src
 end 'arm64StoreZero'
 
 // arm64StoresRegister is whether x is a store of a general register.

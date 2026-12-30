@@ -61,21 +61,29 @@ function textOf(mutates l Lowerer, p ast.Project, part TextPart) returns Reg
 	return part.value
 end 'textOf'
 
+function isLiteral(l Lowerer, p ast.Project, e ast.NodeID) returns bool
+	return p.moduleAt(l.mi).tree.kindOf(ast.through(p.moduleAt(l.mi).tree, e: e)) == ast.NodeKind.strLit
+end 'isLiteral'
+
 // literalOf is the parts of the string literal that e is, where it is one.
-function literalOf(l Lowerer, p ast.Project, e ast.NodeID) returns Option with diag.U32
+function literalOf(l Lowerer, p ast.Project, e ast.NodeID) returns diag.U32 throws Miss
 	let literal = ast.through(p.moduleAt(l.mi).tree, e: e)
-	if p.moduleAt(l.mi).tree.kindOf(literal) != ast.NodeKind.strLit then return Option.none
-	return Option.some(ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal))
+	if p.moduleAt(l.mi).tree.kindOf(literal) != ast.NodeKind.strLit then throw Miss.notFound
+	return ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: literal)
 end 'literalOf'
 
 // interpolatedParts is the parts of the literal that e is, where it is one that interpolates.
-function interpolatedParts(l Lowerer, p ast.Project, e ast.NodeID) returns Option with diag.U32
-	let literal = literalOf(l, p: p, e: e)
-	if not literal.isSome() then return Option.none
-	let partsRef = literal.unwrap()
-	if p.moduleAt(l.mi).tree.strIsPlain(partsRef) then return Option.none
-	return Option.some(partsRef)
+function interpolatedParts(l Lowerer, p ast.Project, e ast.NodeID) returns diag.U32 throws Miss
+	let partsRef = try literalOf(l, p: p, e: e)
+	if p.moduleAt(l.mi).tree.strIsPlain(partsRef) then throw Miss.notFound
+	return partsRef
 end 'interpolatedParts'
+
+// panicParts is interpolatedParts of the message e of a panic of the runtime's: only that panic is written part by part.
+function panicParts(l Lowerer, p ast.Project, e ast.NodeID) returns diag.U32 throws Miss
+	if not p.moduleAt(l.mi).tier.isRuntimeSource() then throw Miss.notFound
+	return try interpolatedParts(l, p: p, e: e)
+end 'panicParts'
 
 // joinParts is a new String of the texts of the parts in order. A lone String part that is no borrow is the String itself,
 // a lone integer is its digits, and two Strings are joined by the one entry that measures, allocates and copies both.
@@ -209,9 +217,7 @@ end 'appendLiteral'
 // appendsTo is whether an assignment of value to target appends to target: the value is an interpolated literal of more
 // than one part whose first is target itself, a String read with no format.
 function appendsTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID) returns bool
-	let interpolated = interpolatedParts(l, p: p, e: value)
-	if not interpolated.isSome() then return false
-	let partsRef = interpolated.unwrap()
+	let partsRef = try interpolatedParts(l, p: p, e: value) otherwise return false
 	if p.moduleAt(l.mi).tree.strPartCount(partsRef) < 2 or not p.moduleAt(l.mi).tree.strPartIsExpr(partsRef, index: 0 as Count) 'shape'
 		return false
 	end 'shape'
@@ -225,16 +231,16 @@ end 'appendsTo'
 // namesLentPlace is whether target is a variable lent a place to change (LentPlace): an assignment to it stores into the
 // place, which an append in place to the variable's String would not reach.
 function namesLentPlace(l Lowerer, p ast.Project, target ast.NodeID) returns bool
-	let named = localNamed(l, p: p, target: target)
-	return named.isSome() and lentPlace(l, local: named.unwrap()).isSome()
+	let named = try localNamed(l, p: p, target: target) otherwise return false
+	return isLentPlace(l, local: named)
 end 'namesLentPlace'
 
 // localNamed is the local that target names, where it is a bare name of one.
-function localNamed(l Lowerer, p ast.Project, target ast.NodeID) returns Option with ast.LocalID
-	if p.moduleAt(l.mi).tree.kindOf(target) != ast.NodeKind.nameExpr then return Option.none
+function localNamed(l Lowerer, p ast.Project, target ast.NodeID) returns ast.LocalID throws Miss
+	if p.moduleAt(l.mi).tree.kindOf(target) != ast.NodeKind.nameExpr then throw Miss.notFound
 	let name = nameInfoAt(p, module: l.module, node: target)
-	if name.kind != ast.NameKind.nameLocal then return Option.none
-	return Option.some(name.local)
+	if name.kind != ast.NameKind.nameLocal then throw Miss.notFound
+	return name.local
 end 'localNamed'
 
 // samePlace is whether two expressions name one place whatever runs between them: `self`, the same local, or the same field
@@ -272,9 +278,7 @@ end 'samePlace'
 function lowerAppend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID)
 	let partsRef = ast.strLitPartsRef(p.moduleAt(l.mi).tree, id: ast.through(p.moduleAt(l.mi).tree, e: value))
 	let parts = literalParts(l, p: p, ms: ms, partsRef: partsRef, from: 1 as Count)
-	let slot = localSlot(l, p: p, target: target)
-	if slot.isSome() 'slot'
-		let local = slot.unwrap()
+	if let local = try localSlot(l, p: p, target: target) 'slot'
 		let old = newReg(l, kind: IrKind.kindString)
 		emit(l, i: newMoveSlot(old, slot: local, vacant: false))
 		let grown = appendParts(l, p: p, old: old, parts: parts)
@@ -292,12 +296,11 @@ function lowerAppend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'lowerAppend'
 
 // localSlot is the slot of the local that target names, where the local lives in one of the function's own.
-function localSlot(mutates l Lowerer, p ast.Project, target ast.NodeID) returns Option with Count
-	let named = localNamed(l, p: p, target: target)
-	if not named.isSome() then return Option.none
-	let loc = localEntry(p, module: l.fnModule, id: named.unwrap())
-	if isByRef(l, local: loc) then return Option.none
-	return Option.some(slotOf(l, e: loc))
+function localSlot(mutates l Lowerer, p ast.Project, target ast.NodeID) returns Count throws Miss
+	let named = try localNamed(l, p: p, target: target)
+	let loc = localEntry(p, module: l.fnModule, id: named)
+	if isByRef(l, local: loc) then throw Miss.notFound
+	return slotOf(l, e: loc)
 end 'localSlot'
 
 // appendParts is old with the parts after its bytes, old consumed: one String part by the one entry that extends, puts and

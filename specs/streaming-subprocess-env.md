@@ -57,9 +57,17 @@ function main() returns ExitCode
 	end 'read'
 	let status = try child.wait() otherwise return 6
 	child.release()
-	print("line={echoed} childCode={status.exitCode().unwrap()}\n")
+	print("line={echoed} childCode={codeOfExit(status)}\n")
 	return try echoed.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 line=seen childCode=0

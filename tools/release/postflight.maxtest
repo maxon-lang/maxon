@@ -36,18 +36,15 @@ function postflightShown(row Row) returns String
 end 'postflightShown'
 
 // The text, or a mark where there is none.
-function postflightTextOf(text Option with String) returns String
+function postflightTextOf(text SuppliedText) returns String
 	match text 'text'
-		some(value) then return value.clone()
-		none then return "(none)"
+		given(value) then return value.clone()
+		omitted then return "(none)"
 	end 'text'
 end 'postflightTextOf'
 
 function postflightTestVersion() returns ReleaseVersion
-	match consumes ReleaseVersion.parse("0.7.0") 'version'
-		some(version) then return version
-		none then panic("0.7.0 is a version")
-	end 'version'
+	return try ReleaseVersion.parse("0.7.0") otherwise panic("0.7.0 is a version")
 end 'postflightTestVersion'
 
 function postflightTestTargets() returns ReleaseTargets
@@ -112,8 +109,7 @@ function postflightReleaseJson(assets StringArray) returns String
 end 'postflightReleaseJson'
 
 function postflightAssetsOver(mutates gh ScriptedProcesses) returns String
-	let none = Option.none as Option with String
-	return postflightShown(postflightAssets(postflightTestVersion(), targets: postflightTestTargets(), ghUnavailable: none, processes: gh))
+	return postflightShown(postflightAssets(postflightTestVersion(), targets: postflightTestTargets(), access: GhAccess.available, processes: gh))
 end 'postflightAssetsOver'
 
 function postflightAssetsAttached(assets StringArray) returns String
@@ -155,8 +151,8 @@ end 'release-assets fails where gh reads no release, with what gh said'
 
 test 'release-assets is skipped where gh can answer nothing, which asks it nothing'
 	var gh = ScriptedProcesses.make()
-	let reason = Option.some("the GitHub CLI (gh) is not on PATH")
-	let row = postflightAssets(postflightTestVersion(), targets: postflightTestTargets(), ghUnavailable: reason, processes: gh)
+	let reason = GhAccess.unavailable("the GitHub CLI (gh) is not on PATH")
+	let row = postflightAssets(postflightTestVersion(), targets: postflightTestTargets(), access: reason, processes: gh)
 	Expect.equal(postflightShown(row), expected: "SKIPPED release-assets: the GitHub CLI (gh) is not on PATH")
 end 'release-assets is skipped where gh can answer nothing, which asks it nothing'
 
@@ -279,10 +275,10 @@ function postflightTaggedRepository(script String) returns TestRepository
 end 'postflightTaggedRepository'
 
 // The row of install.sh, with git in the repository and `gh` scripted.
-function postflightInstallerIn(repository TestRepository, mutates doors PostflightDoors, mutates http ScriptedHttp, ghUnavailable Option with String) returns String
+function postflightInstallerIn(repository TestRepository, mutates doors PostflightDoors, mutates http ScriptedHttp, access GhAccess) returns String
 	var clock = FixedClock.make()
 	var terminal = RecordedTerminal.make()
-	return postflightShown(postflightInstaller("install.sh", root: repository.path(), tag: "v0.7.0", ghUnavailable: ghUnavailable, processes: doors, http: http, clock: clock, terminal: terminal))
+	return postflightShown(postflightInstaller("install.sh", root: repository.path(), tag: "v0.7.0", access: access, processes: doors, http: http, clock: clock, terminal: terminal))
 end 'postflightInstallerIn'
 
 // A process door that runs git and scripts every other program.
@@ -304,8 +300,7 @@ function postflightServes(tagged String, served String) returns String
 	let repository = postflightTaggedRepository(tagged)
 	var doors = PostflightDoors.make(ScriptedProcesses.make())
 	var http = postflightPage(postflightShUrl, body: served)
-	let none = Option.none as Option with String
-	let row = postflightInstallerIn(repository, doors: doors, http: http, ghUnavailable: none)
+	let row = postflightInstallerIn(repository, doors: doors, http: http, access: GhAccess.available)
 	repository.remove()
 	return row
 end 'postflightServes'
@@ -327,11 +322,10 @@ end 'served-install.sh fails where the site serves another file, one byte of it'
 test 'served-install.sh fails where the site does not serve it whole'
 	let repository = postflightTaggedRepository(postflightScript)
 	var doors = PostflightDoors.make(ScriptedProcesses.make())
-	let none = Option.none as Option with String
 	var missing = postflightPage(postflightShUrl, body: "", status: 404)
-	Expect.equal(postflightInstallerIn(repository, doors: doors, http: missing, ghUnavailable: none), expected: "FAIL served-install.sh: {postflightShUrl} returns 404")
+	Expect.equal(postflightInstallerIn(repository, doors: doors, http: missing, access: GhAccess.available), expected: "FAIL served-install.sh: {postflightShUrl} returns 404")
 	var cut = postflightCut(postflightShUrl)
-	Expect.equal(postflightInstallerIn(repository, doors: doors, http: cut, ghUnavailable: none), expected: "FAIL served-install.sh: {postflightShUrl} returns no whole response")
+	Expect.equal(postflightInstallerIn(repository, doors: doors, http: cut, access: GhAccess.available), expected: "FAIL served-install.sh: {postflightShUrl} returns no whole response")
 	repository.remove()
 end 'served-install.sh fails where the site does not serve it whole'
 
@@ -345,9 +339,8 @@ test 'served-install.sh asks GitHub for the tag\'s copy where the tag was not fe
 	var gh = ScriptedProcesses.make()
 	gh.on(postflightFileCommand, stdout: postflightScript)
 	var doors = PostflightDoors.make(gh)
-	let none = Option.none as Option with String
 	var http = postflightPage(postflightShUrl, body: postflightScript)
-	Expect.equal(postflightInstallerIn(repository, doors: doors, http: http, ghUnavailable: none), expected: postflightSameRow)
+	Expect.equal(postflightInstallerIn(repository, doors: doors, http: http, access: GhAccess.available), expected: postflightSameRow)
 	repository.remove()
 end 'served-install.sh asks GitHub for the tag\'s copy where the tag was not fetched'
 
@@ -358,10 +351,9 @@ test 'served-install.sh is skipped where neither the repository nor GitHub has t
 	var refused = ScriptedProcesses.make()
 	refused.on(postflightFileCommand, stderr: "gh: Not Found (HTTP 404)\n", status: 1)
 	var asked = PostflightDoors.make(refused)
-	let none = Option.none as Option with String
-	Expect.equal(postflightInstallerIn(repository, doors: asked, http: http, ghUnavailable: none), expected: postflightNoCopyRow)
+	Expect.equal(postflightInstallerIn(repository, doors: asked, http: http, access: GhAccess.available), expected: postflightNoCopyRow)
 	var unasked = PostflightDoors.make(ScriptedProcesses.make())
-	Expect.equal(postflightInstallerIn(repository, doors: unasked, http: http, ghUnavailable: Option.some("no gh")), expected: postflightNoCopyRow)
+	Expect.equal(postflightInstallerIn(repository, doors: unasked, http: http, access: GhAccess.unavailable("no gh")), expected: postflightNoCopyRow)
 	repository.remove()
 end 'served-install.sh is skipped where neither the repository nor GitHub has the tag\'s copy'
 
@@ -404,8 +396,8 @@ function postflightRegistryRows(repository TestRepository, fetched bool, mutates
 	var processes = GitProcesses.make()
 	var clock = FixedClock.make()
 	var terminal = RecordedTerminal.make()
-	var commit = Option.none as Option with String
-	if fetched then commit = Option.some(postflightCommit.clone())
+	var commit = SuppliedText.omitted
+	if fetched then commit = SuppliedText.given(postflightCommit.clone())
 	let shipped = postflightExtensionAt("v0.7.0", root: repository.path(), localCommit: commit, processes: processes)
 	var rows = StringArray.create(0)
 	for registry in postflightRegistries 'registries'
@@ -596,7 +588,7 @@ test 'a workflow and the deploy are skipped where their runs cannot be asked for
 	var gh = ScriptedProcesses.make()
 	let runs = PostflightRuns.unanswerable("gh is on PATH but not authenticated — run: gh auth login")
 	Expect.equal(postflightShown(postflightWorkflow("docker", tag: "v0.7.0", runs: runs, processes: gh)), expected: "SKIPPED workflow-docker: gh is on PATH but not authenticated — run: gh auth login")
-	Expect.equal(postflightShown(postflightDeployed("v0.7.0", runs: runs, processes: gh)), expected: "SKIPPED website-deployed: gh is on PATH but not authenticated — run: gh auth login")
+	Expect.equal(postflightShown(postflightWorkflow(postflightWebsiteWorkflow, tag: "v0.7.0", runs: runs, processes: gh, deployment: true)), expected: "SKIPPED website-deployed: gh is on PATH but not authenticated — run: gh auth login")
 end 'a workflow and the deploy are skipped where their runs cannot be asked for, which asks gh nothing'
 
 // --- The website's deployment ---
@@ -639,7 +631,7 @@ end 'postflightDeploying'
 
 function postflightDeployRow(mutates gh ScriptedProcesses) returns String
 	let runs = PostflightRuns.at(postflightCommit.clone())
-	return postflightShown(postflightDeployed("v0.7.0", runs: runs, processes: gh))
+	return postflightShown(postflightWorkflow(postflightWebsiteWorkflow, tag: "v0.7.0", runs: runs, processes: gh, deployment: true))
 end 'postflightDeployRow'
 
 function postflightDeployWrote(written StringArray) returns String
@@ -705,26 +697,28 @@ function postflightRunsText(runs PostflightRuns) returns String
 	end 'runs'
 end 'postflightRunsText'
 
-function postflightRunsFor(localCommit Option with String, mutates gh ScriptedProcesses) returns String
-	let none = Option.none as Option with String
-	return postflightRunsText(postflightRunsAt("v0.7.0", localCommit: localCommit, ghUnavailable: none, processes: gh))
+function postflightRunsFor(localCommit SuppliedText, mutates gh ScriptedProcesses) returns String
+	return postflightRunsText(postflightRunsAt("v0.7.0", localCommit: localCommit, access: GhAccess.available, processes: gh))
 end 'postflightRunsFor'
 
 test 'the runs are asked at the commit this repository has for the tag'
 	let repository = postflightTaggedRepository(postflightScript)
 	var git = GitProcesses.make()
-	let commit = postflightTextOf(postflightLocalCommit(repository.path(), tag: "v0.7.0", processes: git))
-	let absent = postflightTextOf(postflightLocalCommit(repository.path(), tag: "v9.9.9", processes: git))
+	let commit = try postflightLocalCommit(repository.path(), tag: "v0.7.0", processes: git) otherwise panic("missing tag v0.7.0")
+	var foundTag = false
+	if let unexpected = try postflightLocalCommit(repository.path(), tag: "v9.9.9", processes: git) 'tagged'
+		foundTag = true
+	end 'tagged'
 	let head = repository.git(["rev-parse", "HEAD"]).trim().clone()
 	repository.remove()
 	Expect.equal(commit, expected: head)
-	Expect.equal(absent, expected: "(none)")
+	Expect.isFalse(foundTag)
 	var gh = ScriptedProcesses.make()
-	Expect.equal(postflightRunsFor(Option.some(postflightCommit.clone()), gh: gh), expected: "at {postflightCommit}")
+	Expect.equal(postflightRunsFor(SuppliedText.given(postflightCommit.clone()), gh: gh), expected: "at {postflightCommit}")
 end 'the runs are asked at the commit this repository has for the tag'
 
 test 'GitHub names the tag\'s commit where the tag was not fetched, and an error names none'
-	let unfetched = Option.none as Option with String
+	let unfetched = SuppliedText.omitted
 	var named = ScriptedProcesses.make()
 	named.on(postflightCommitCommand, stdout: "\{\"sha\":\"{postflightCommit}\",\"node_id\":\"C_x\"\}")
 	Expect.equal(postflightRunsFor(unfetched, gh: named), expected: "at {postflightCommit}")

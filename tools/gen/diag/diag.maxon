@@ -33,19 +33,32 @@ export union DiagError implements Error
 	end 'text'
 end 'DiagError'
 
+// Repository is the maxon repository whose registry the codes are held to, where the run is given one.
+export union Repository
+	ungiven
+	given(path String)
+end 'Repository'
+
 // run is every output of the two tables of the repository at root, or, given a maxon repository, none: the code table is then checked against
 // the repository's registry.
-export function run(root String, consumes maxon Option with String) returns output.Outputs throws DiagError
+export function run(root String, consumes maxon Repository) returns output.Outputs throws DiagError
 	let tables = try readTables(root)
-	if not maxon.isSome() then return try generate(root, tables: tables)
-	let registry = try output.readText(maxon.unwrap(), path: registryPath) otherwise (error) 'unread'
+	match consumes maxon 'maxon'
+		ungiven then return try generate(root, tables: tables)
+		given(path) then try checkAgainst(path, tables: tables)
+	end 'maxon'
+	return output.Outputs.create(0)
+end 'run'
+
+// checkAgainst holds the code table to the registry of the maxon repository at repository.
+function checkAgainst(repository String, tables Tables) throws DiagError
+	let registry = try output.readText(repository, path: registryPath) otherwise (error) 'unread'
 		throw DiagError.file(error)
 	end 'unread'
 	try checkRegistry(tables.codes, registry: registry) otherwise (error) 'disagrees'
 		throw DiagError.registry(error)
 	end 'disagrees'
-	return output.Outputs.create(0)
-end 'run'
+end 'checkAgainst'
 
 // readTables reads the two tables from the repository at root.
 function readTables(root String) returns Tables throws DiagError

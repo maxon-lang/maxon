@@ -121,35 +121,47 @@ function holdsNul(text String) returns bool
 	return text.contains("\0")
 end 'holdsNul'
 
-// spawnRefusal is the failure of a spawn that the system does not serve or whose words are malformed, which the runtime refuses
-// before it starts anything, in its order, or none for one that is neither.
-function spawnRefusal(words SpawnWords, system ast.TargetSystem) returns Option with Count
-	let input = InputKind.ofWord(words.inputKind)
-	let output = StreamKind.ofWord(words.outputKind)
-	let errors = StreamKind.ofWord(words.errorKind)
-	if words.environmentSource > spawnEnvironmentParent or (words.environmentSource == spawnEnvironmentBlock and not blockIsWhole(words.environment)) then return Option.some(codeInvalidParameter)
-	if not input.isSome() or not output.isSome() or not errors.isSome() then return Option.some(codeInvalidParameter)
-	if words.outputKind > spawnOutputFile then return Option.some(codeInvalidParameter)
-	if (words.flags and spawnFlagsKnown) != words.flags then return Option.some(codeInvalidParameter)
-	if (words.flags and unservedFlags(system)) != 0 then return Option.some(codeNotSupported)
+// A SpawnRefusal is why the runtime refuses a spawn before it starts anything.
+enum SpawnRefusal implements Error
+	invalidParameter
+	notSupported
+
+	function code() returns Count
+		return match self 'refusal'
+			invalidParameter gives codeInvalidParameter
+			notSupported gives codeNotSupported
+		end 'refusal'
+	end 'code'
+end 'SpawnRefusal'
+
+// spawnRefusal refuses a spawn that the system does not serve or whose words are malformed, in the runtime's order.
+function spawnRefusal(words SpawnWords, system ast.TargetSystem) throws SpawnRefusal
+	if words.environmentSource > spawnEnvironmentParent or (words.environmentSource == spawnEnvironmentBlock and not blockIsWhole(words.environment)) then throw SpawnRefusal.invalidParameter
+	let input = try InputKind.ofWord(words.inputKind) otherwise throw SpawnRefusal.invalidParameter
+	let output = try StreamKind.ofWord(words.outputKind) otherwise throw SpawnRefusal.invalidParameter
+	let errors = try StreamKind.ofWord(words.errorKind) otherwise throw SpawnRefusal.invalidParameter
+	if words.outputKind > spawnOutputFile then throw SpawnRefusal.invalidParameter
+	if (words.flags and spawnFlagsKnown) != words.flags then throw SpawnRefusal.invalidParameter
+	if (words.flags and unservedFlags(system)) != 0 then throw SpawnRefusal.notSupported
 	let detached = (words.flags and spawnFlagsDetached) != 0
-	if detached and (words.flags and spawnFlagEndsTreeAtExit) != 0 then return Option.some(codeInvalidParameter)
-	let piped = input.clone().unwrap() == InputKind.bytes or input.clone().unwrap() == InputKind.hold or output.clone().unwrap() == StreamKind.collect or errors.clone().unwrap() == StreamKind.collect
-	if detached and piped then return Option.some(codeInvalidParameter)
-	if not blobHoldsTokens(words.blob, argc: words.argc) then return Option.some(codeInvalidParameter)
-	let inputFile = input.clone().unwrap() == InputKind.file
-	let outputFile = output.clone().unwrap() == StreamKind.file
-	let errorFile = errors.clone().unwrap() == StreamKind.file
-	if holdsNul(words.program) or holdsNul(words.directory) or (inputFile and holdsNul(words.inputData)) or (outputFile and holdsNul(words.outputData)) or (errorFile and holdsNul(words.errorData)) then return Option.some(codeInvalidParameter)
-	if input.clone().unwrap() == InputKind.bytes and words.inputLength > words.inputData.byteLength() then return Option.some(codeInvalidParameter)
-	return Option.none
+	if detached and (words.flags and spawnFlagEndsTreeAtExit) != 0 then throw SpawnRefusal.invalidParameter
+	let piped = input == InputKind.bytes or input == InputKind.hold or output == StreamKind.collect or errors == StreamKind.collect
+	if detached and piped then throw SpawnRefusal.invalidParameter
+	if not blobHoldsTokens(words.blob, argc: words.argc) then throw SpawnRefusal.invalidParameter
+	let inputFile = input == InputKind.file
+	let outputFile = output == StreamKind.file
+	let errorFile = errors == StreamKind.file
+	if holdsNul(words.program) or holdsNul(words.directory) or (inputFile and holdsNul(words.inputData)) or (outputFile and holdsNul(words.outputData)) or (errorFile and holdsNul(words.errorData)) then throw SpawnRefusal.invalidParameter
+	if input == InputKind.bytes and words.inputLength > words.inputData.byteLength() then throw SpawnRefusal.invalidParameter
 end 'spawnRefusal'
 
 // spawnOf is the request that the words of a spawn that is not refused make.
 function spawnOf(words SpawnWords, row String) returns Spawn
-	let input = InputKind.ofWord(words.inputKind).unwrap()
-	let output = StreamAsk.make(StreamKind.ofWord(words.outputKind).unwrap(), data: words.outputData.clone(), limit: words.outputLimit, stream: ir.standardOutputStream)
-	let errors = StreamAsk.make(StreamKind.ofWord(words.errorKind).unwrap(), data: words.errorData.clone(), limit: words.errorLimit, stream: ir.standardErrorStream)
+	let input = try InputKind.ofWord(words.inputKind) otherwise panic("interp: a spawn that was not refused has no kind of input")
+	let outputKind = try StreamKind.ofWord(words.outputKind) otherwise panic("interp: a spawn that was not refused has no kind of output")
+	let errorKind = try StreamKind.ofWord(words.errorKind) otherwise panic("interp: a spawn that was not refused has no kind of error output")
+	let output = StreamAsk.make(outputKind, data: words.outputData.clone(), limit: words.outputLimit, stream: ir.standardOutputStream)
+	let errors = StreamAsk.make(errorKind, data: words.errorData.clone(), limit: words.errorLimit, stream: ir.standardErrorStream)
 	return Spawn.spawned(row.clone(), program: words.program.clone(), argv: textsOfBlock(words.blob), directory: words.directory.clone(), inherits: words.environmentSource == spawnEnvironmentParent, block: textsOfBlock(words.environment), input: input, inputData: words.inputData.clone(), inputLength: words.inputLength, output: output, errors: errors, flags: words.flags)
 end 'spawnOf'
 
@@ -165,9 +177,8 @@ end 'invalidHandle'
 
 function entrySubprocessSpawn(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let words = try readSpawnWords(vm, f: f, x: x)
-	let refused = spawnRefusal(words, system: vm.machine.files.system)
-	if refused.isSome() 'refused'
-		failedWith(vm, word: recordedFailure(SpawnStep.program.number(), code: refused.unwrap()))
+	try spawnRefusal(words, system: vm.machine.files.system) otherwise (refusal) 'refused'
+		failedWith(vm, word: recordedFailure(SpawnStep.program.number(), code: refusal.code()))
 		giveNum(vm, x: x, n: noHandle)
 		return
 	end 'refused'
@@ -208,8 +219,8 @@ function awaiting(mutates vm Vm) returns Awaiting
 end 'awaiting'
 
 // childOfHandle is the row of the child that the handle word of an argument names while no wait has taken it.
-function childOfHandle(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns Option with Count
-	return vm.children.find(ir.bitsOfWord(argNum(vm, f: f, x: x, i: index)), kind: SlotKind.child)
+function childOfHandle(vm Vm, f ir.IrFunction, x ir.Instr, index Count) returns Count throws Miss
+	return try vm.children.find(countArg(vm, f: f, x: x, i: index), kind: SlotKind.child)
 end 'childOfHandle'
 
 function entrySubprocessWaitCollect(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -222,48 +233,49 @@ end 'entrySubprocessWaitCollect'
 
 // beginWaitCollect asks for the end of the child that the call names, which no wait has taken yet.
 function beginWaitCollect(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = childOfHandle(vm, f: f, x: x, index: 0)
-	if not found.isSome() or vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.spawned 'unknown'
-		invalidHandle(vm)
-		giveNum(vm, x: x, n: noHandle)
-		return
-	end 'unknown'
-	beginCollect(vm, row: found.unwrap(), ms: countArg(vm, f: f, x: x, i: 1))
+	if let row = try childOfHandle(vm, f: f, x: x, index: 0) 'named'
+		if vm.children.childAt(row).phase == ChildPhase.spawned 'spawned'
+			beginCollect(vm, row: row, ms: countArg(vm, f: f, x: x, i: 1))
+			return
+		end 'spawned'
+	end 'named'
+	invalidHandle(vm)
+	giveNum(vm, x: x, n: noHandle)
 end 'beginWaitCollect'
 
 function entrySubprocessGetPid(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = childOfHandle(vm, f: f, x: x, index: 0)
-	if not found.isSome() 'unknown'
+	let found = try childOfHandle(vm, f: f, x: x, index: 0) otherwise 'unknown'
 		giveNum(vm, x: x, n: noHandle)
 		return
 	end 'unknown'
-	giveNum(vm, x: x, n: vm.children.childAt(found.unwrap()).pid)
+	giveNum(vm, x: x, n: vm.children.childAt(found).pid)
 end 'entrySubprocessGetPid'
 
-// resultOf is the row of the child whose collect the result word of an argument names, none for a word that names no result.
-function resultOf(vm Vm, f ir.IrFunction, x ir.Instr) returns Option with Count
-	return vm.children.find(ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0)), kind: SlotKind.result)
+// resultOf is the row of the child whose collect the result word of an argument names.
+function resultOf(vm Vm, f ir.IrFunction, x ir.Instr) returns Count throws Miss
+	return try vm.children.find(countArg(vm, f: f, x: x, i: 0), kind: SlotKind.result)
 end 'resultOf'
 
 function entrySubprocessResultStatusKind(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = resultOf(vm, f: f, x: x)
 	var kind = 0 as Count
-	if found.isSome() then kind = vm.children.childAt(found.unwrap()).statusKind
+	if let row = try resultOf(vm, f: f, x: x) 'found'
+		kind = vm.children.childAt(row).statusKind
+	end 'found'
 	giveCount(vm, x: x, n: kind)
 end 'entrySubprocessResultStatusKind'
 
 function entrySubprocessResultStatusCode(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = resultOf(vm, f: f, x: x)
 	var code = 0 as ir.Word
-	if found.isSome() then code = vm.children.childAt(found.unwrap()).statusCode
+	if let row = try resultOf(vm, f: f, x: x) 'found'
+		code = vm.children.childAt(row).statusCode
+	end 'found'
 	giveNum(vm, x: x, n: code)
 end 'entrySubprocessResultStatusCode'
 
 // giveCollected gives a new byte array of what a destination kept, empty where the result is not found.
-function giveCollected(mutates vm Vm, x ir.Instr, found Option with Count, stream Count)
+function giveCollected(mutates vm Vm, f ir.IrFunction, x ir.Instr, stream Count)
 	var kept = ByteArray.create(0)
-	if found.isSome() 'found'
-		let row = found.clone().unwrap()
+	if let row = try resultOf(vm, f: f, x: x) 'found'
 		if stream == ir.standardOutputStream then kept = vm.children.childAt(row).output.kept.clone()
 		if stream == ir.standardErrorStream then kept = vm.children.childAt(row).errors.kept.clone()
 	end 'found'
@@ -272,20 +284,16 @@ function giveCollected(mutates vm Vm, x ir.Instr, found Option with Count, strea
 end 'giveCollected'
 
 function entrySubprocessResultStdout(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = resultOf(vm, f: f, x: x)
-	giveCollected(vm, x: x, found: found, stream: ir.standardOutputStream)
+	giveCollected(vm, f: f, x: x, stream: ir.standardOutputStream)
 end 'entrySubprocessResultStdout'
 
 function entrySubprocessResultStderr(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = resultOf(vm, f: f, x: x)
-	giveCollected(vm, x: x, found: found, stream: ir.standardErrorStream)
+	giveCollected(vm, f: f, x: x, stream: ir.standardErrorStream)
 end 'entrySubprocessResultStderr'
 
 function entrySubprocessResultDurationMs(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = resultOf(vm, f: f, x: x)
 	var milliseconds = 0 as ir.Word
-	if found.isSome() 'found'
-		let row = found.unwrap()
+	if let row = try resultOf(vm, f: f, x: x) 'found'
 		let began = vm.children.childAt(row).spawnedAt
 		let ended = vm.children.childAt(row).collectedAt
 		let elapsed = try ended - began otherwise 0
@@ -301,36 +309,35 @@ end 'entrySubprocessResultHeld'
 // entrySubprocessResultUsage gives a figure of the usage of a collected child: the interpreter's processes have the time that
 // they ran, which is user time, and no figure of memory.
 function entrySubprocessResultUsage(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = resultOf(vm, f: f, x: x)
 	let figure = countArg(vm, f: f, x: x, i: 1)
 	var answer = 0 as ir.Word
-	if found.isSome() 'found'
+	if let row = try resultOf(vm, f: f, x: x) 'found'
 		if figure == usageFigureKnown then answer = usageHasTimes
-		if figure == usageFigureUserNanos then answer = vm.children.childAt(found.unwrap()).userNanos
+		if figure == usageFigureUserNanos then answer = vm.children.childAt(row).userNanos
 	end 'found'
 	giveNum(vm, x: x, n: answer)
 end 'entrySubprocessResultUsage'
 
 function entrySubprocessResultRelease(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
-	if vm.children.find(word, kind: SlotKind.result).isSome() then vm.children.close(word)
+	let word = countArg(vm, f: f, x: x, i: 0)
+	if vm.children.names(word, kind: SlotKind.result) then vm.children.close(word)
 end 'entrySubprocessResultRelease'
 
 // entrySubprocessReleaseHandle gives back the slot of a child whose end a wait took. A child that no wait took is left running by
 // the runtime, which only the host's processes can be.
 function entrySubprocessReleaseHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let word = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))
-	let found = vm.children.find(word, kind: SlotKind.child)
-	if not found.isSome() then return
-	if vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.collected then throw unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.releaseHandle", reached: Option.none)
+	let word = countArg(vm, f: f, x: x, i: 0)
+	let row = try vm.children.find(word, kind: SlotKind.child) otherwise return
+	if vm.children.childAt(row).phase != ChildPhase.collected then throw unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.releaseHandle", reached: Reaching.rowAlone)
 	vm.children.close(word)
 end 'entrySubprocessReleaseHandle'
 
 // endedTree answers the rows that end a child's tree: a word that names no live child, and a child whose end a wait took,
 // whose end is closed, answer -1 with an invalid handle recorded; a child that has not been waited for is ended by the host.
 function endedTree(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String) throws Halt
-	let found = childOfHandle(vm, f: f, x: x, index: 0)
-	if found.isSome() and vm.children.childAt(found.clone().unwrap()).phase != ChildPhase.collected then throw unmodelled(vm, why: HaltReason.manages, row: row, reached: Option.none)
+	if let child = try childOfHandle(vm, f: f, x: x, index: 0) 'found'
+		if vm.children.childAt(child).phase != ChildPhase.collected then throw unmodelled(vm, why: HaltReason.manages, row: row, reached: Reaching.rowAlone)
+	end 'found'
 	invalidHandle(vm)
 	giveNum(vm, x: x, n: noHandle)
 end 'endedTree'
@@ -351,21 +358,20 @@ function entrySubprocessEndAtDeadline(mutates vm Vm, f ir.IrFunction, x ir.Instr
 end 'entrySubprocessEndAtDeadline'
 
 function entrySubprocessDumpGrace(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = childOfHandle(vm, f: f, x: x, index: 0)
-	if found.isSome() then vm.children.childAt(found.unwrap()).dumpGrace = countArg(vm, f: f, x: x, i: 1)
+	if let found = try childOfHandle(vm, f: f, x: x, index: 0) 'found'
+		vm.children.childAt(found).dumpGrace = countArg(vm, f: f, x: x, i: 1)
+	end 'found'
 end 'entrySubprocessDumpGrace'
 
 function entrySubprocessLauncherRoute(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	if childOfHandle(vm, f: f, x: x, index: 0).isSome() then throw unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.launcherRoute", reached: Option.none)
+	if vm.children.names(countArg(vm, f: f, x: x, i: 0), kind: SlotKind.child) then throw unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.launcherRoute", reached: Reaching.rowAlone)
 end 'entrySubprocessLauncherRoute'
 
 function entrySubprocessLeftRunning(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let found = childOfHandle(vm, f: f, x: x, index: 0)
-	if not found.isSome() 'unknown'
+	let child = try childOfHandle(vm, f: f, x: x, index: 0) otherwise 'unknown'
 		giveNum(vm, x: x, n: leftNoSuchChildAnswer)
 		return
 	end 'unknown'
-	let child = found.unwrap()
 	if vm.children.childAt(child).phase == ChildPhase.collected and vm.children.childAt(child).endsTree 'ended'
 		giveNum(vm, x: x, n: leftEmptyReport)
 		return
@@ -403,8 +409,9 @@ function entrySubprocessResolveOnPath(mutates vm Vm, f ir.IrFunction, x ir.Instr
 		let windows = vm.machine.files.windowsMachine()
 		var program = ProgramAt.unanchored
 		if not windows and carriesPath(name, windows: windows) 'placed'
-			let placed = pathInDirectory(vm, name: name, directory: directory)
-			if placed.isSome() then program = ProgramAt.runs(placed.unwrap())
+			if let placed = try pathInDirectory(vm, name: name, directory: directory) 'inDirectory'
+				program = ProgramAt.runs(placed)
+			end 'inDirectory'
 		end 'placed' else 'looked'
 			program = try programNamed(vm, row: "rt.subprocess.resolveOnPath", name: name, directory: directory)
 		end 'looked'
@@ -464,7 +471,7 @@ function beginCommandLine(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 		try failedCommandLine(vm, f: f, x: x)
 		return
 	end 'nul'
-	if not vm.machine.files.windowsMachine() then throw unmodelled(vm, why: HaltReason.foreignProgram, row: "rt.os.runCommandLine", reached: Option.none)
+	if not vm.machine.files.windowsMachine() then throw unmodelled(vm, why: HaltReason.foreignProgram, row: "rt.os.runCommandLine", reached: Reaching.rowAlone)
 	let words = splitCommandLine(line)
 	if words.count() == 0 'empty'
 		try failedCommandLine(vm, f: f, x: x)

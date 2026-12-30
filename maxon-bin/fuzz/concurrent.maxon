@@ -96,6 +96,25 @@ enum RequestedResult
 	ticket = "nappedTicket"
 end 'RequestedResult'
 
+// LoopIndex is whether a parallel loop over elements binds their indexes too.
+union LoopIndex
+	unindexed
+	named(name String)
+end 'LoopIndex'
+
+// ArrayLoop is the names of the element and the label of a loop over a new array, and the array's length and the number that
+// its elements are made from.
+type ArrayLoop
+	var element as String
+	var label as String
+	var length as Count
+	var number as String
+
+	static function make(consumes element String, consumes label String, length Count, consumes number String) returns ArrayLoop
+		return ArrayLoop{element: element, label: label, length: length, number: number}
+	end 'make'
+end 'ArrayLoop'
+
 type ConcGen
 	var rng as Rand
 	var helpers as StringList
@@ -234,17 +253,13 @@ type ConcGen
 			self.close("{kwEnd} '{loop}'")
 		end 'range' else if kind == pieceCells 'cells'
 			let cs = self.fresh("cs")
-			let c = self.fresh("c")
-			let loop = self.fresh("p")
-			let count = self.length()
-			let salt = self.literal()
-			self.line("{kwVar} {cs} = cellsOf({count}, salt: {salt})")
-			var index as Option with String
-			index = Option.none
-			if rng.chance(halfTheTime) then index = Option.some(self.fresh("i"))
-			self.openParallel(index, element: c, over: cs, mixed: "{c}.value", loop: loop)
-			self.cellStatements(c, loop: loop)
-			self.close("{kwEnd} '{loop}'")
+			let drawn = self.drawArrayLoop("c")
+			self.line("{kwVar} {cs} = cellsOf({drawn.length}, salt: {drawn.number})")
+			var index = LoopIndex.unindexed
+			if rng.chance(halfTheTime) then index = LoopIndex.named(self.fresh("i"))
+			self.openParallel(index, element: drawn.element, over: cs, mixed: "{drawn.element}.value", loop: drawn.label)
+			self.cellStatements(drawn.element, loop: drawn.label)
+			self.close("{kwEnd} '{drawn.label}'")
 			self.line("h = mix(h, v: cellSum({cs}))")
 		end 'cells' else if kind == pieceFailing 'failing'
 			self.failingPiece()
@@ -285,35 +300,42 @@ type ConcGen
 		end 'unknown'
 	end 'piece'
 
+	// drawArrayLoop draws what a loop over a new array is written with, its element named after base.
+	function drawArrayLoop(mutates self, base String) returns ArrayLoop
+		let element = self.fresh(base)
+		let label = self.fresh("p")
+		let length = self.length()
+		let number = self.literal()
+		return ArrayLoop.make(element, label: label, length: length, number: number)
+	end 'drawArrayLoop'
+
 	// numsPiece writes a parallel loop over the numbers of a new array, or over them and their indexes when enumerated, and
 	// folds their sum into h.
 	function numsPiece(mutates self, enumerated bool)
 		let xs = self.fresh("xs")
-		var index as Option with String
-		index = Option.none
-		if enumerated then index = Option.some(self.fresh("i"))
-		let x = self.fresh("x")
-		let loop = self.fresh("p")
-		let count = self.length()
-		let value = self.literal()
-		self.line("{kwVar} {xs} = Nums.filled({count}, value: {value})")
-		self.openParallel(index, element: x, over: xs, mixed: x, loop: loop)
-		self.numStatements(x, loop: loop, nested: true)
-		self.close("{kwEnd} '{loop}'")
+		var index = LoopIndex.unindexed
+		if enumerated then index = LoopIndex.named(self.fresh("i"))
+		let drawn = self.drawArrayLoop("x")
+		self.line("{kwVar} {xs} = Nums.filled({drawn.length}, value: {drawn.number})")
+		self.openParallel(index, element: drawn.element, over: xs, mixed: drawn.element, loop: drawn.label)
+		self.numStatements(drawn.element, loop: drawn.label, nested: true)
+		self.close("{kwEnd} '{drawn.label}'")
 		self.line("h = mix(h, v: sumOf({xs}))")
 	end 'numsPiece'
 
 	// openParallel opens a parallel loop over the elements of over, or over them and their indexes, which the place mixed then
-	// takes in, when there is an index.
-	function openParallel(mutates self, index Option with String, element String, over String, mixed String, loop String)
-		if not index.isSome() 'plain'
-			self.open("{kwParallel} {element} {kwIn} {over} '{loop}'")
-			return
-		end 'plain'
-		let i = index.clone().unwrap()
+	// takes in.
+	function openParallel(mutates self, index LoopIndex, element String, over String, mixed String, loop String)
+		match index 'index'
+			unindexed then self.open("{kwParallel} {element} {kwIn} {over} '{loop}'")
+			named(i) then self.openEnumerated(i, element: element, over: over, mixed: mixed, loop: loop)
+		end 'index'
+	end 'openParallel'
+
+	function openEnumerated(mutates self, i String, element String, over String, mixed String, loop String)
 		self.open("{kwParallel} ({i}, {element}) {kwIn} {over}.enumerated() '{loop}'")
 		self.line("{mixed} = mix({mixed}, v: numOf({i} {kwAs} Count))")
-	end 'openParallel'
+	end 'openEnumerated'
 
 	// failingPiece writes a helper whose loop throws at an index, or where its element is past a limit, and a call of it
 	// that folds which error the loop threw, the lowest index's, into h. What the loop left in its array depends on which

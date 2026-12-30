@@ -7,9 +7,9 @@ type LeftOutConformance
 	var interfaceName as String
 	var visibleAs as Nameable
 	var library as bool
-	var owner as Option with String
+	var owner as DeclarationOwner
 
-	static function of(consumes interfaceName String, consumes visibleAs Nameable, library bool, consumes owner Option with String) returns LeftOutConformance
+	static function of(consumes interfaceName String, consumes visibleAs Nameable, library bool, consumes owner DeclarationOwner) returns LeftOutConformance
 		return LeftOutConformance{interfaceName: interfaceName, visibleAs: visibleAs, library: library, owner: owner}
 	end 'of'
 end 'LeftOutConformance'
@@ -60,7 +60,7 @@ type Interfaces
 	end 'of'
 
 	// addExtending adds a conformance of owner to each interface that is the one of handle or extends it.
-	function addExtending(p ast.Project, handle Count, owner Option with String, mutates into LeftOutConformances)
+	function addExtending(p ast.Project, handle Count, owner DeclarationOwner, mutates into LeftOutConformances)
 		for each in listed 'interfaces'
 			if parents.withAncestors(p, child: each.handle).contains(handle) 'extends'
 				into.push(LeftOutConformance.of(each.name.clone(), visibleAs: Nameable.of(each.place.module, level: each.level), library: each.library, owner: owner.clone()))
@@ -90,11 +90,11 @@ type Interfaces
 
 	function addDeclaring(p ast.Project, module diag.ModuleID, at Count, mutates into LeftOutConformances)
 		for each in listed 'interfaces'
-			if each.place.module == module and each.requiredAt.contains(at) then self.addExtending(p, handle: each.handle, owner: Option.none, into: into)
+			if each.place.module == module and each.requiredAt.contains(at) then self.addExtending(p, handle: each.handle, owner: DeclarationOwner.topLevel, into: into)
 		end 'interfaces'
 	end 'addDeclaring'
 
-	function addRequiring(p ast.Project, name String, owner Option with String, mutates into LeftOutConformances)
+	function addRequiring(p ast.Project, name String, owner DeclarationOwner, mutates into LeftOutConformances)
 		for each in listed 'interfaces'
 			if each.requiredNames.contains(name) then self.addExtending(p, handle: each.handle, owner: owner.clone(), into: into)
 		end 'interfaces'
@@ -104,10 +104,8 @@ end 'Interfaces'
 // addInterface lists the interface that the declaration at ordinal of module writes, where the check made its type.
 function addInterface(p ast.Project, module ast.Module, ordinal Count, i ast.InterfaceDecl, mutates into ListedInterfaces)
 	var handle = 0 as Count
-	match module.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("Interfaces: too many declarations")) 'handled'
-		some(t) then handle = typeHandleOf(p, t: t)
-		none then return
-	end 'handled'
+	let t = try module.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("Interfaces: too many declarations")) otherwise return
+	handle = typeHandleOf(p, t: t)
 	var requiredNames = StringArray.create(0)
 	var requiredAt = project.CountList.create(0)
 	for sig in i.methods 'sigs'
@@ -126,10 +124,8 @@ function conformancesJoining(p ast.Project, places DeclarationPlaces) returns Le
 	if places.isEmpty() then return into
 	let interfaces = Interfaces.of(p)
 	for place in places 'places'
-		match consumes declaredAt(moduleOf(p, id: place.module), at: place.at) 'declared'
-			some(declared) then interfaces.addJoining(p, module: place.module, declared: declared, into: into)
-			none then continue 'places'
-		end 'declared'
+		let declared = try declaredAt(moduleOf(p, id: place.module), at: place.at) otherwise continue 'places'
+		interfaces.addJoining(p, module: place.module, declared: declared, into: into)
 	end 'places'
 	return into
 end 'conformancesJoining'
@@ -140,7 +136,7 @@ function conformancesExtending(p ast.Project, place Place) returns LeftOutConfor
 	var into = LeftOutConformances.create(0)
 	let interfaces = Interfaces.of(p)
 	for each in interfaces.listed 'interfaces'
-		if each.place.sameAs(place) then interfaces.addExtending(p, handle: each.handle, owner: Option.none, into: into)
+		if each.place.sameAs(place) then interfaces.addExtending(p, handle: each.handle, owner: DeclarationOwner.topLevel, into: into)
 	end 'interfaces'
 	return into
 end 'conformancesExtending'

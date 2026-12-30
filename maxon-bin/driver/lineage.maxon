@@ -63,34 +63,37 @@ end 'Lineage'
 typealias Lineages = Array with Lineage
 
 // takeIdentity is the directory of identity's entries in compilers, the build cache's directory, made, with this process's hold on
-// it and its lineage's record written (recordLineage), or none where it cannot be made or held, or where a sweep of it stays
+// it and its lineage's record written (recordLineage), throwing Miss where it cannot be made or held, or where a sweep of it stays
 // marked past the wait for it. The hold is made before the marks of sweeps are looked for, and the directory only once none is
 // left (sweepIdentity), so a sweep that removes the directory has done so before the take makes it. The hold comes before the
 // record too, so that a process that sweeps between the two finds it held. A compiler that goes with the run that copied it
 // (goesWithItsRun) records no lineage: its identity is its original's.
-function takeIdentity(compilers String, identity String, scratches scratch.Registry.handle, held RaceStep, store Option with SegmentStore.handle = Option.none) returns Option with String
+function takeIdentity(compilers String, identity String, scratches scratch.Registry.handle, held RaceStep, store HeldStore = HeldStore.unopened) returns String throws Miss
 	let holders = FilePath.joinedSpelling(compilers, name: holdersFolder)
-	if not holdIdentity(holders, identity: identity, scratches: scratches, store: store) then return Option.none
+	if not holdIdentity(holders, identity: identity, scratches: scratches, store: store) then throw Miss.notFound
 	let dir = FilePath.joinedSpelling(compilers, name: identity)
 	held(dir)
-	if not sweepsPassed(holders, identity: identity) then return Option.none
+	if not sweepsPassed(holders, identity: identity) then throw Miss.notFound
 	try project.makeDirectories(dir) otherwise (refusal) 'unmade'
 		reportRefused(store, file: dir, reason: refusal.reason())
-		return Option.none
+		throw Miss.notFound
 	end 'unmade'
 	// A compiler whose file was replaced or deleted since it started is at no path to record.
 	if let own = try Process.executablePath() 'placed'
 		let image = own.path.clone()
-		if not goesWithItsRun(image) then recordLineage(compilers, image: image, identity: identity, now: fileSystemNow(compilers), stamp: Clock.nowNanos() as Count)
+		if not goesWithItsRun(image) 'record'
+			let now = try CacheClock.stamped(try fileSystemNow(compilers)) otherwise CacheClock.unknown
+			recordLineage(compilers, image: image, identity: identity, now: now, stamp: Clock.nowNanos() as Count)
+		end 'record'
 	end 'placed'
-	return Option.some(dir)
+	return dir
 end 'takeIdentity'
 
 // goesWithItsRun is whether the compiler at image lies where a run puts what it deletes as it ends: in the directory of temporary
 // files, in a build directory of `maxon test`, or in a run's scratch directory, which is known by its name, since a test may give
 // the compilers it starts another directory of temporary files than the one its run's scratch directory is in.
 function goesWithItsRun(image String) returns bool
-	if CacheKeeping.of(image, temporary: systemTemporary()).keepsAll or inTestBuild(image) then return true
+	if CacheKeeping.of(image, temporary: CacheTemporary.system).keepsEverything() or inTestBuild(image) then return true
 	for name in FilePath.toSlash(image).split("/") 'names'
 		if name.startsWith(outsideScratchDirPrefix) then return true
 	end 'names'
@@ -100,7 +103,7 @@ end 'goesWithItsRun'
 // holdIdentity makes this process's entry in holders for identity, where it has none yet, kept by scratches until the process
 // ends, and is whether the process holds identity. It is kept before it is made, so that no end of the process leaves it; an
 // entry of this pid that the sweep keeps, since this process runs, is kept too, as one a killed process of the same pid left.
-function holdIdentity(holders String, identity String, scratches scratch.Registry.handle, store Option with SegmentStore.handle = Option.none) returns bool
+function holdIdentity(holders String, identity String, scratches scratch.Registry.handle, store HeldStore = HeldStore.unopened) returns bool
 	try project.makeDirectories(holders) otherwise (refusal) 'unmade'
 		reportRefused(store, file: holders, reason: refusal.reason())
 		return false
@@ -130,7 +133,11 @@ end 'sweepsPassed'
 // has ended are removed.
 function ownEntry(parent String, identity String, tail String) returns FilePath
 	var unremoved = StringArray.create(0)
-	return ownEntryAfterSweep(FilePath.init(parent), prefix: holderPrefix(identity), problems: unremoved, tail: Option.some(tail.clone()))
+	#if bootstrap(true)
+		return ownEntryAfterSweep(FilePath.init(parent), prefix: holderPrefix(identity), problems: unremoved, tail: Option.some(tail.clone()))
+	#else
+		return ownEntryAfterSweep(FilePath.init(parent), prefix: holderPrefix(identity), problems: unremoved, tail: OwnEntryTail.tailed(tail.clone()))
+	#endif
 end 'ownEntry'
 
 function holderPrefix(identity String) returns String
@@ -168,15 +175,12 @@ end 'holderGoes'
 // recordLineage writes the record of the lineage of the compiler at image, which runs identity, at now on the file system's
 // clock and stamp on its process's: where the record names identity, only a use the refresh allows (markUsed), so that the
 // lineages in use stay the newest; where it names another or none, the record anew, then the sweep (sweepSuperseded).
-function recordLineage(compilers String, image String, identity String, now Option with Count, stamp Count)
+function recordLineage(compilers String, image String, identity String, now CacheClock, stamp Count)
 	let lineages = FilePath.joinedSpelling(compilers, name: lineagesFolder)
 	try project.makeDirectories(lineages) otherwise return
 	let path = lineagePath(lineages, image: image)
 	let text = lineageText(identity, stamp: stamp, image: image)
-	let same = match readLineage(path) 'recorded'
-		some(found) gives found.identity == identity
-		none gives false
-	end 'recorded'
+	let same = try (readLineage(path).identity == identity) otherwise false
 	if same 'same'
 		markUsed(now, path: path, bytes: text)
 		return
@@ -196,22 +200,17 @@ function lineageText(identity String, stamp Count, image String) returns String
 	return "{lineageMagic}\n{identity}\n{stamp}\n{image}\n"
 end 'lineageText'
 
-// readLineage is the record at path, none where there is none or it is not one.
-function readLineage(path String) returns Option with Lineage
-	let text = try File.readText(FilePath.init(path)) otherwise return Option.none
+function readLineage(path String) returns Lineage throws Miss
+	let text = try File.readText(FilePath.init(path)) otherwise throw Miss.notFound
 	let lines = text.split("\n")
-	if lines.count() < 4 then return Option.none
-	if lines.get(0) != lineageMagic then return Option.none
+	if lines.count() < 4 then throw Miss.notFound
+	if lines.get(0) != lineageMagic then throw Miss.notFound
 	let identity = lines.get(1)
-	if not isLowerHex(identity, digits: identityDigits) then return Option.none
-	let stamp = try int.fromString(lines.get(2)) otherwise return Option.none
-	if stamp < 0 then return Option.none
-	var written = 0 as Count
-	match fileTime(path) 'time'
-		some(t) then written = t
-		none then return Option.none
-	end 'time'
-	return Option.some(Lineage.make(identity.clone(), executable: lines.get(3).clone(), path: path.clone(), written: written, stamp: stamp as Count))
+	if not isLowerHex(identity, digits: identityDigits) then throw Miss.notFound
+	let stamp = try int.fromString(lines.get(2)) otherwise throw Miss.notFound
+	if stamp < 0 then throw Miss.notFound
+	let written = try fileTime(path)
+	return Lineage.make(identity.clone(), executable: lines.get(3).clone(), path: path.clone(), written: written, stamp: stamp as Count)
 end 'readLineage'
 
 // isLowerHex is whether text is digits lowercase hexadecimal digits, as the name of an identity's directory and a build ID are.
@@ -231,10 +230,8 @@ function lineagesIn(compilers String) returns Lineages
 	let listed = try Directory.list(FilePath.init(lineages)) otherwise return found
 	for entry in listed 'entries'
 		if not entry.path.endsWith(lineageExtension) then continue 'entries'
-		match consumes readLineage(entry.path) 'record'
-			some(record) then insertNewestFirst(found, record: record)
-			none then continue 'entries'
-		end 'record'
+		let record = try readLineage(entry.path) otherwise continue 'entries'
+		insertNewestFirst(found, record: record)
 	end 'entries'
 	return found
 end 'lineagesIn'

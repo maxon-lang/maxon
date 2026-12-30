@@ -8,14 +8,14 @@ function startedHarness(made TestDirectory, name String, source String, from Str
 	return loadedModelTest(writtenSource(made, name: name, source: "// model-harness: processors 2{clause}\n{source}"))
 end 'startedHarness'
 
-// searchRefusal is why no search of test under pins can be planned, none where one can.
-function searchRefusal(test ModelTest, pins HashPins) returns Option with String
+// searchRefusal is why no search of test, from the function name, can be planned under pins.
+function searchRefusal(test ModelTest, name String, pins HashPins) returns String
 	_ = try test.planned(pins, runSeed: 1, searched: true) otherwise (fault) 'refused'
 		return match fault 'fault'
-			unsearchable(reason) gives Option.some(reason.clone())
+			unsearchable(reason) gives reason.clone()
 		end 'fault'
 	end 'refused'
-	return Option.none
+	panic("model searched from: a search from {name} is planned")
 end 'searchRefusal'
 
 // assertSearchRefused has the search of the harness of heldMethod that starts at name refused by that name, saying said, and
@@ -23,14 +23,11 @@ end 'searchRefusal'
 function assertSearchRefused(made TestDirectory, name String, said String)
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
 	let test = startedHarness(made, name: "refused", source: heldMethod, from: name)
-	let reason = match searchRefusal(test, pins: pins) 'reason'
-		some(found) gives found.clone()
-		none gives panic("model searched from: a search from {name} is planned")
-	end 'reason'
+	let reason = searchRefusal(test, name: name, pins: pins)
 	if not reason.contains("searched from {name}`") or not reason.contains(said) then panic("model searched from: {name} is refused as {reason}")
 	let plan = try test.planned(pins, runSeed: 1, searched: false) otherwise panic("model searched from: no run in turn of {test.file}")
 	let inTurn = plan.run(test.program, seed: 0, races: model.RaceMode.ends)
-	if not inTurn.ending.exitCode().holds(0) then panic("model searched from: a run in turn of a harness that says {name} ran to {inTurn.text()}")
+	if not (try (inTurn.ending.exitCode() == 0) otherwise false) then panic("model searched from: a run in turn of a harness that says {name} ran to {inTurn.text()}")
 end 'assertSearchRefused'
 
 test 'a search starts at the entry of a method that the source calls once, which is written after its type'

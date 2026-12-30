@@ -401,6 +401,26 @@ type Acting
 	end 'make'
 end 'Acting'
 
+// BadCallSeen is whether the oracle badDescriptor has found a call, which it keeps the first of.
+union BadCallSeen
+	clean
+	seen(call BadCall)
+
+	function isSeen() returns bool
+		return match self 'oracle'
+			seen gives true
+			clean gives false
+		end 'oracle'
+	end 'isSeen'
+
+	function call() returns BadCall throws Miss
+		return match self 'oracle'
+			seen(found) gives found.clone()
+			clean throws Miss.notFound
+		end 'oracle'
+	end 'call'
+end 'BadCallSeen'
+
 // Races is the detector's state: whether the run asks for it, whether it has started, whether it records now (not while it is
 // paused), and whether it lists each race and goes on or keeps the first; the cells, by the word of the arena: the stamp and the
 // site of the last plain write, and those of the last plain read; the words shared, and the places of those that no cell names; the
@@ -427,7 +447,7 @@ type Races
 	var clocks as Counts
 	var points as table.IntMap with table.Known
 	var numbers as table.IntMap with NumberHistory
-	var badCall as Option with BadCall
+	var badCall as BadCallSeen
 	var thread as Count
 	var stamp as Count
 	var place as Count
@@ -440,7 +460,7 @@ type Races
 	var listed as table.IntMap with Count
 
 	static function new() returns Races
-		return Races{asked: false, started: false, watching: false, listing: false, writes: Counts.create(0), writeSites: Counts.create(0), reads: Counts.create(0), readSites: Counts.create(0), shared: SharedWords.create(0), spare: Counts.create(0), discarded: Spans.new(), cellsHeld: 0, sharedHeld: 0, discardedHeld: 0, known: [table.Known.none()] as KnownList, clocks: [firstClock] as Counts, points: table.IntMap.new(), numbers: table.IntMap.new(), badCall: Option.none, thread: mainThread as Count, stamp: stampOf(firstClock, thread: mainThread as Count, mask: 0), place: 0, racing: StampedAccesses.create(0), found: RawRaces.create(0), told: 0, siteIds: table.IntMap.new(), pairIds: table.IntMap.new(), listed: table.IntMap.new()}
+		return Races{asked: false, started: false, watching: false, listing: false, writes: Counts.create(0), writeSites: Counts.create(0), reads: Counts.create(0), readSites: Counts.create(0), shared: SharedWords.create(0), spare: Counts.create(0), discarded: Spans.new(), cellsHeld: 0, sharedHeld: 0, discardedHeld: 0, known: [table.Known.none()] as KnownList, clocks: [firstClock] as Counts, points: table.IntMap.new(), numbers: table.IntMap.new(), badCall: BadCallSeen.clean, thread: mainThread as Count, stamp: stampOf(firstClock, thread: mainThread as Count, mask: 0), place: 0, racing: StampedAccesses.create(0), found: RawRaces.create(0), told: 0, siteIds: table.IntMap.new(), pairIds: table.IntMap.new(), listed: table.IntMap.new()}
 	end 'new'
 
 	// ask has the detector do what mode says from the start of the process's second thread on.
@@ -473,7 +493,7 @@ type Races
 
 	// stopsRun is whether something was found that the machine has not taken, a race or a bad call.
 	function stopsRun() returns bool
-		return self.untold() or badCall.isSome()
+		return self.untold() or badCall.isSeen()
 	end 'stopsRun'
 
 	// heldBytes is what the histories hold of the host: the cells, the shared words and the discards.
@@ -528,23 +548,23 @@ type Races
 
 	// meetsDiscard holds an access against the discard that stands for its page, whose memory is a file's.
 	function meetsDiscard(mutates self, address Count, count Count, access Access, how AccessClass)
-		let at = discarded.find(address)
-		if not at.isSome() or self.before(discarded.valueAt(at.clone().unwrap())) then return
-		racing.push(StampedAccess.make(discarded.valueAt(at.clone().unwrap()), site: discarded.extraAt(at.unwrap())))
+		let at = try discarded.find(address) otherwise return
+		if self.before(discarded.valueAt(at)) then return
+		racing.push(StampedAccess.make(discarded.valueAt(at), site: discarded.extraAt(at)))
 		self.racedWith(address, mine: StampedAccess.make(stamp or wordMask, site: place or siteKind(access == Access.write, how: how, bytes: count)))
 	end 'meetsDiscard'
 
 	// discards has the acting thread's write of a span stand as the last of each of its pages, none of which has memory.
 	function discards(mutates self, address Count, length Count)
 		let mine = self.pagesWritten()
-		self.setDiscarded(address, length: length, value: Option.some(mine.stamp), site: mine.site)
+		self.setDiscarded(address, length: length, value: SpanValue.holds(mine.stamp), site: mine.site)
 	end 'discards'
 
 	function forgetDiscards(mutates self, address Count, length Count)
-		self.setDiscarded(address, length: length, value: Option.none, site: 0)
+		self.setDiscarded(address, length: length, value: SpanValue.cleared, site: 0)
 	end 'forgetDiscards'
 
-	function setDiscarded(mutates self, address Count, length Count, value Option with Count, site Count)
+	function setDiscarded(mutates self, address Count, length Count, value SpanValue, site Count)
 		discarded.set(address, limit: ir.wrapAdd(address, b: length), value: value, extra: site)
 		discardedHeld = discarded.hostBytes()
 	end 'setDiscarded'
@@ -559,9 +579,7 @@ type Races
 	// pageMade gives the cells of the page just made at at in the arena the discard that stands for the page at address, where one
 	// does, which they hold from here on.
 	function pageMade(mutates self, at Count, address Count)
-		let span = discarded.find(address)
-		if not span.isSome() then return
-		let held = span.unwrap()
+		let held = try discarded.find(address) otherwise return
 		let wrote = discarded.valueAt(held)
 		let site = discarded.extraAt(held)
 		let first = at / bytesPerWord
@@ -685,10 +703,7 @@ type Races
 	end 'sets'
 
 	function pointTaken(mutates self, point Point) returns table.Known
-		return match consumes points.remove(point.key) 'point'
-			some(held) gives held
-			none gives table.Known.none()
-		end 'point'
+		return try points.remove(point.key) otherwise table.Known.none()
 	end 'pointTaken'
 
 	// takes gives the acting thread what a point hands over, which the next to take it has too.

@@ -128,7 +128,7 @@ end 'askedRig'
 // slowRig is a rig on whose loopback every second segment, by the draws of a seed, is held up.
 function slowRig(seed ir.Word) returns Machine
 	var m = askedRig()
-	m.system.files.net.delayRate = Option.some(likeliestOneIn)
+	m.system.files.net.delayRate = DelayRate.oneIn(likeliestOneIn)
 	m.system.files.net.draws = interp.Rng.stream(seed, of: interp.DrawStream.network)
 	return m
 end 'slowRig'
@@ -138,9 +138,7 @@ let seedsOfDelays = 32 as Count
 
 // comesTo moves the clock on to a time, where that is ahead, from arrival to arrival, and brings what has arrived.
 function comesTo(mutates m Machine, time Count)
-	while hasCome(m.system.files.nextArrival(), now: time) 'arrivals'
-		clockAt(m, time: m.system.files.nextArrival().unwrap())
-	end 'arrivals'
+	arrivesAll(m, through: time)
 	clockAt(m, time: time)
 end 'comesTo'
 
@@ -149,19 +147,21 @@ function clockAt(mutates m Machine, time Count)
 	m.system.files.clockReached(m.system.clock.elapsed)
 end 'clockAt'
 
-// arrivesAll moves the clock on till nothing is on its way.
-function arrivesAll(mutates m Machine)
-	while m.system.files.nextArrival().isSome() 'arrivals'
-		clockAt(m, time: m.system.files.nextArrival().unwrap())
+// arrivesAll brings each arrival up to and including the given time.
+function arrivesAll(mutates m Machine, through Count = u64.max)
+	while true 'arrivals'
+		let due = try m.system.files.nextArrival().time() otherwise break 'arrivals'
+		if due > through then break 'arrivals'
+		clockAt(m, time: due)
 	end 'arrivals'
 end 'arrivesAll'
 
 // expectBrought holds that what is on its way keeps an instant from being a hang, by the end of the run and by the probe, and brings it.
 function expectBrought(mutates m Machine, what String) throws TestFailure
-	try Expect.isTrue(m.earliestDue().isSome(), message: "{what} on the way: no end of the run's wait")
+	try Expect.isTrue(m.earliestDue().hasEnd(), message: "{what} on the way: no end of the run's wait")
 	try Expect.isTrue(m.waiters().until, message: "{what} on the way: covers no wait")
 	arrivesAll(m)
-	try Expect.isFalse(m.earliestDue().isSome(), message: "{what} on the way: still there")
+	try Expect.isFalse(m.earliestDue().hasEnd(), message: "{what} on the way: still there")
 end 'expectBrought'
 
 // lateDial is a socket that listens and has no room for another connection, its port, and a socket whose connect goes on.
@@ -213,9 +213,9 @@ test 'a connect that waits for its handshake goes on once that has come, which t
 		var m = slowRig(seed as ir.Word)
 		let (_, port, client) = newDial(m)
 		let args = nameArgs(m, fd: client, port: port)
-		if m.system.files.nextArrival().isSome() then panic("something is on its way before the connect")
+		if m.system.files.nextArrival().hasEnd() then panic("something is on its way before the connect")
 		let made = m.outcomeOfCall(linuxSysConnect, args: args)
-		if not m.system.files.nextArrival().isSome() then continue 'seeds'
+		if not m.system.files.nextArrival().hasEnd() then continue 'seeds'
 		if not hasWait(made) then continue 'seeds'
 		held = table.successor(held)
 		try expectBrought(m, what: "the end of a handshake")
@@ -231,12 +231,12 @@ test 'a receive that waits for bytes on their way goes on once they have come, w
 		let talk = newTalk(m)
 		var slots = slotsWith(blockedIn(m, number: linuxSysRecvfrom, args: [talk.server, bulk, 8, 0, 0, 0] as Words))
 		try expectWaiting(m, slots: slots)
-		Expect.isFalse(m.earliestDue().isSome(), message: "nothing is on its way")
+		Expect.isFalse(m.earliestDue().hasEnd(), message: "nothing is on its way")
 		Expect.isFalse(m.waiters().until, message: "nothing is on its way")
-		m.system.files.net.delayRate = Option.some(likeliestOneIn)
+		m.system.files.net.delayRate = DelayRate.oneIn(likeliestOneIn)
 		m.system.files.net.draws = interp.Rng.stream(seed as ir.Word, of: interp.DrawStream.network)
 		Expect.equal(sentTo(m, fd: talk.client, bytes: 5), expected: 5)
-		if not m.system.files.nextArrival().isSome() then continue 'seeds'
+		if not m.system.files.nextArrival().hasEnd() then continue 'seeds'
 		moveWaiters(m, slots: slots)
 		if table.itemAt(slots, at: 1).runnable() then continue 'seeds'
 		held = table.successor(held)
@@ -314,10 +314,11 @@ end 'a socket that listens with as many connections waiting as it queues has the
 
 // expectDueAt holds that something arrives so many seconds after from, and brings it.
 function expectDueAt(mutates m Machine, from Count, seconds Count) throws TestFailure
-	let due = m.system.files.nextArrival()
-	try Expect.isTrue(due.isSome(), message: "nothing arrives after {seconds} seconds")
-	try Expect.equal(ir.wrapSub(due.clone().unwrap(), b: from), expected: ir.wrapMul(seconds, b: nanosPerSecond))
-	comesTo(m, time: due.unwrap())
+	let next = m.system.files.nextArrival()
+	try Expect.isTrue(next.hasEnd(), message: "nothing arrives after {seconds} seconds")
+	let due = try next.time() otherwise panic("an arrival has no deadline")
+	try Expect.equal(ir.wrapSub(due, b: from), expected: ir.wrapMul(seconds, b: nanosPerSecond))
+	comesTo(m, time: due)
 end 'expectDueAt'
 
 test 'a connect that nobody has room for asks again after even waits and then longer ones, and ends timed out after the last'
@@ -329,7 +330,7 @@ test 'a connect that nobody has room for asks again after even waits and then lo
 		try expectDueAt(m, from: from, seconds: seconds as Count)
 	end 'asks'
 	Expect.equal(pendingError(m, fd: late), expected: linuxEtimedout)
-	Expect.isFalse(m.system.files.nextArrival().isSome())
+	Expect.isFalse(m.system.files.nextArrival().hasEnd())
 end 'a connect that nobody has room for asks again after even waits and then longer ones, and ends timed out after the last'
 
 // The time in which every segment of a handshake has come, however held up, and before any is sent again.
@@ -347,9 +348,9 @@ type Untaken
 	end 'make'
 end 'Untaken'
 
-// untaken is such a socket on the network of a seed, which holds nothing up from then on; none where the seed lets one client in before the
+// untaken is such a socket on the network of a seed, which holds nothing up from then on. It throws where the seed lets one client in before the
 // other asks.
-function untaken(mutates m Machine) returns Option with Untaken
+function untaken(mutates m Machine) returns Untaken throws Miss
 	let listener = listens(m, backlog: 0)
 	let port = ownPort(m, fd: listener)
 	let clients = [tcpSocket(m, flags: linuxSockNonblock), tcpSocket(m, flags: linuxSockNonblock)] as Words
@@ -357,23 +358,21 @@ function untaken(mutates m Machine) returns Option with Untaken
 		if connects(m, fd: client, port: port) != errnoWord(linuxEinprogress) then panic("a connect that may not wait has an answer")
 	end 'clients'
 	comesTo(m, time: ir.wrapAdd(m.system.clock.elapsed, b: shakenNanos))
-	m.system.files.net.delayRate = Option.none
+	m.system.files.net.delayRate = DelayRate.undelayed
 	let first = connects(m, fd: table.itemAt(clients, at: 0), port: port) == 0
 	let second = connects(m, fd: table.itemAt(clients, at: 1), port: port) == 0
-	if not first or not second then return Option.none
+	if not first or not second then throw Miss.notFound
 	let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(listener))
 	let isFirst = portOf(m, number: linuxSysGetpeername, fd: server) == ownPort(m, fd: table.itemAt(clients, at: 0))
-	return Option.some(Untaken.make(listener, queued: table.itemAt(clients, at: 0 if isFirst else 1), dropped: table.itemAt(clients, at: 1 if isFirst else 0)))
+	return Untaken.make(listener, queued: table.itemAt(clients, at: 0 if isFirst else 1), dropped: table.itemAt(clients, at: 1 if isFirst else 0))
 end 'untaken'
 
 test 'a client whose connection the queue never took learns of a close of the socket that listens only once it sends'
 	var held = 0 as Count
 	for seed in 0 upto seedsOfDelays 'seeds'
 		var m = slowRig(seed as ir.Word)
-		let found = untaken(m)
-		if not found.isSome() then continue 'seeds'
+		let clients = try untaken(m) otherwise continue 'seeds'
 		held = table.successor(held)
-		let clients = found.unwrap()
 		try closeFd(m, fd: clients.listener)
 		arrivesAll(m)
 		try expectErrno(m, number: linuxSysRecvfrom, args: receiveArgs(clients.dropped, bytes: 1), errno: linuxEagain)
@@ -387,11 +386,9 @@ test 'a connection that found the queue full is accepted once there is room, as 
 	var held = 0 as Count
 	for seed in 0 upto seedsOfDelays 'seeds'
 		var m = slowRig(seed as ir.Word)
-		let found = untaken(m)
-		if not found.isSome() then continue 'seeds'
+		let clients = try untaken(m) otherwise continue 'seeds'
 		held = table.successor(held)
 		arrivesAll(m)
-		let clients = found.unwrap()
 		let server = callOn(m, number: linuxSysAccept4, args: acceptArgs(clients.listener))
 		Expect.equal(portOf(m, number: linuxSysGetpeername, fd: server), expected: ownPort(m, fd: clients.dropped))
 	end 'seeds'
@@ -404,10 +401,10 @@ test 'a connect from the port of a connection whose reset is on its way still re
 		var m = askedRig()
 		let old = newTalk(m, from: 40000)
 		Expect.equal(sentTo(m, fd: old.server, bytes: 1), expected: 1)
-		m.system.files.net.delayRate = Option.some(likeliestOneIn)
+		m.system.files.net.delayRate = DelayRate.oneIn(likeliestOneIn)
 		m.system.files.net.draws = interp.Rng.stream(seed as ir.Word, of: interp.DrawStream.network)
 		try closeFd(m, fd: old.client)
-		if not m.system.files.nextArrival().isSome() then continue 'seeds'
+		if not m.system.files.nextArrival().hasEnd() then continue 'seeds'
 		held = table.successor(held)
 		let next = tcpSocket(m, flags: linuxSockNonblock)
 		Expect.equal(binds(m, fd: next, port: 40000), expected: 0)
@@ -427,15 +424,15 @@ test 'who watches a socket for changes is told as the other one has its end, tho
 	var held = 0 as Count
 	for seed in 0 upto seedsOfDelays 'seeds'
 		var m = slowRig(seed as ir.Word)
-		m.system.files.net.delayRate = Option.none
+		m.system.files.net.delayRate = DelayRate.undelayed
 		let talk = newTalk(m)
 		let queue = newQueue(m)
 		try watch(m, queue: queue, fd: talk.client, events: linuxEpollIn or linuxEpollOut or linuxEpollRdhup or linuxEpollEt, data: 6)
 		try expectOnce(m, queue: queue, data: 6)
-		m.system.files.net.delayRate = Option.some(likeliestOneIn)
+		m.system.files.net.delayRate = DelayRate.oneIn(likeliestOneIn)
 		try expectDone(m, number: linuxSysShutdown, args: [talk.client, linuxShutWrite] as Words, expected: 0)
 		try expectOnce(m, queue: queue, data: 6)
-		if not m.system.files.nextArrival().isSome() then continue 'seeds'
+		if not m.system.files.nextArrival().hasEnd() then continue 'seeds'
 		held = table.successor(held)
 		arrivesAll(m)
 		try expectOnce(m, queue: queue, data: 6)
@@ -448,7 +445,7 @@ test 'nobody comes after an end that is on its way still'
 	for seed in 0 upto seedsOfDelays 'seeds'
 		var m = watchedRig()
 		let talk = newTalk(m)
-		m.system.files.net.delayRate = Option.some(likeliestOneIn)
+		m.system.files.net.delayRate = DelayRate.oneIn(likeliestOneIn)
 		m.system.files.net.draws = interp.Rng.stream(seed as ir.Word, of: interp.DrawStream.network)
 		m.memory.races.runs(worker)
 		workerWrites(m, index: 0)

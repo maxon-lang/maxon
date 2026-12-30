@@ -59,8 +59,7 @@ type FrozenSeed
 		let tagPath = try atRoot(root, name: seedTagFile)
 		if not isNonEmptyFile(tagPath) then throw Refusal.because("release: {seedTagFile} is missing — run release freeze-seed first")
 		let tag = (try readFile(tagPath)).trim().clone()
-		let frozenAt = seedTagCommit(tag)
-		if not frozenAt.isSome() then throw Refusal.because("release: {seedTagFile} holds no seed tag: {tag}")
+		let frozenAt = try seedTagCommit(tag) otherwise throw Refusal.because("release: {seedTagFile} holds no seed tag: {tag}")
 		var archives = StringArray.create(0)
 		var needed = StringArray.create(0)
 		for target in targets 'targets'
@@ -76,7 +75,7 @@ type FrozenSeed
 		let sums = try checkedSums(root, directory: seedDistDirectory, names: archives) otherwise (refusal) 'mismatched'
 			throw Refusal.because("{refusal.message()} — run release freeze-seed again")
 		end 'mismatched'
-		return Self{tag: tag.clone(), commit: frozenAt.clone().unwrap(), archives: archives.clone(), sums: sums}
+		return Self{tag: tag.clone(), commit: frozenAt, archives: archives.clone(), sums: sums}
 	end 'read'
 
 	// The release's title, after the tag without its prefix.
@@ -86,12 +85,11 @@ type FrozenSeed
 	end 'title'
 end 'FrozenSeed'
 
-// The abbreviated commit that a seed's tag ends with, none where the word is no seed tag.
-function seedTagCommit(tag String) returns Option with String
-	if not tag.startsWith("{seedTagPrefix}{seedTagSeparator}") then return Option.none
-	let commit = (try tag.split(seedTagSeparator).last() otherwise return Option.none).clone()
-	if commit.byteLength() != seedCommitAbbreviation or not isMadeOf(commit, bytes: commitHexBytes) then return Option.none
-	return Option.some(commit.clone())
+function seedTagCommit(tag String) returns String throws Miss
+	if not tag.startsWith("{seedTagPrefix}{seedTagSeparator}") then throw Miss.notFound
+	let commit = (try tag.split(seedTagSeparator).last() otherwise throw Miss.notFound).clone()
+	if commit.byteLength() != seedCommitAbbreviation or not isMadeOf(commit, bytes: commitHexBytes) then throw Miss.notFound
+	return commit.clone()
 end 'seedTagCommit'
 
 // A release that GitHub holds of the seed's tag.
@@ -156,13 +154,13 @@ function checkedPublication(root String, host ReleaseHost, mutates processes P, 
 	let head = (try requiredGit(root, arguments: ["rev-parse", "HEAD"], processes: processes)).trim().clone()
 	if not head.startsWith(seed.commit) then throw Refusal.because("release: HEAD is not the commit that {seed.tag} was frozen from — run release freeze-seed again")
 	try requirePushAccess(processes)
-	let local = try tagCommit(root, repository: localRepository, tag: seed.tag, processes: processes)
-	try requireTagAt(local, head: head, tag: seed.tag, place: "this checkout")
-	let remote = try tagCommit(root, repository: publicationRemote, tag: seed.tag, processes: processes)
-	try requireTagAt(remote, head: head, tag: seed.tag, place: publicationRemote)
+	let local = try tagListing(root, repository: localRepository, tag: seed.tag, processes: processes)
+	let makesTag = try requiresTag(local, head: head, tag: seed.tag, place: "this checkout")
+	let remote = try tagListing(root, repository: publicationRemote, tag: seed.tag, processes: processes)
+	_ = try requiresTag(remote, head: head, tag: seed.tag, place: publicationRemote)
 	let unfinished = try unfinishedReleases(seed.tag, processes: processes)
 	if unfinished.count() > 0 then try requireNotPinnedOnMain(seed.tag, processes: processes)
-	return Publication.make(seed, head: head, makesTag: not local.isSome(), unfinished: unfinished)
+	return Publication.make(seed, head: head, makesTag: makesTag, unfinished: unfinished)
 end 'checkedPublication'
 
 // GitHub says of a repository what the one who asks may do there.
@@ -172,74 +170,76 @@ function requirePushAccess(mutates processes P) uses P throws Refusal where P im
 		throw Refusal.because(error.message())
 	end 'unasked'
 	var mayPush = false
-	match jsonMember(repository, node: repository.root, name: "permissions") 'permissions'
-		some(permissions) then mayPush = jsonFlag(repository, node: permissions, name: "push").holds(true)
-		none then break
+	if let permissions = try jsonMember(repository, node: repository.root, name: "permissions") 'permissions'
+		mayPush = try jsonFlag(repository, node: permissions, name: "push") otherwise false
 	end 'permissions'
 	if not mayPush then throw Refusal.because("release: gh may not write to {releaseRepository} — sign in with an account that may: gh auth login")
 end 'requirePushAccess'
 
-// The commit that the tag names in the repository, none where the repository has no such tag.
-function tagCommit(root String, repository String, tag String, mutates processes P) uses P returns Option with String throws Refusal where P implements ProcessDoor
+function tagReferences(tag String) returns (String, String)
 	let reference = "refs/tags/{tag}"
 	// The second pattern is the commit that an annotated tag is of.
 	let peeled = "{reference}^\{\}"
-	let listed = try requiredGit(root, arguments: ["ls-remote", repository.clone(), reference.clone(), peeled.clone()], processes: processes)
-	var commit = Option.none as Option with String
+	return (reference, peeled)
+end 'tagReferences'
+
+function tagListing(root String, repository String, tag String, mutates processes P) uses P returns String throws Refusal where P implements ProcessDoor
+	let (reference, peeled) = tagReferences(tag)
+	return try requiredGit(root, arguments: ["ls-remote", repository.clone(), reference.clone(), peeled.clone()], processes: processes)
+end 'tagListing'
+
+function tagCommit(listed String, tag String) returns String throws Miss
+	let (reference, peeled) = tagReferences(tag)
+	var commit = SuppliedText.omitted
 	for line in listed.lines() 'lines'
 		let cells = line.split("\t")
 		let name = try cells.get(1) otherwise continue 'lines'
 		let object = try cells.get(0) otherwise panic("tagCommit: a split gives a piece")
-		if name == peeled then return Option.some(object.clone())
-		if name == reference then commit = Option.some(object.clone())
+		if name == peeled then return object.clone()
+		if name == reference then commit = SuppliedText.given(object.clone())
 	end 'lines'
-	return commit
+	return match consumes commit 'tag'
+		given(object) gives object
+		omitted throws Miss.notFound
+	end 'tag'
 end 'tagCommit'
 
-function requireTagAt(commit Option with String, head String, tag String, place String) throws Refusal
-	if not commit.isSome() or commit.holds(head) then return
-	throw Refusal.because("release: the tag {tag} of {place} is at {commit.clone().unwrap()}, and HEAD is {head}: a tag is never moved")
-end 'requireTagAt'
+function requiresTag(listed String, head String, tag String, place String) returns bool throws Refusal
+	let commit = try tagCommit(listed, tag: tag) otherwise return true
+	if commit == head then return false
+	throw Refusal.because("release: the tag {tag} of {place} is at {commit}, and HEAD is {head}: a tag is never moved")
+end 'requiresTag'
 
-// The release where it is of the tag, none where it is of another. One of the tag that is published, or is no pre-release, is
-// refused, so what this gives may be deleted.
-function unfinishedReleaseOf(page JsonDoc, node JsonNodeId, tag String, path String) returns Option with SeedRelease throws Refusal
-	if not jsonText(page, node: node, name: "tag_name").holds(tag) then return Option.none
+function isReleaseOf(page JsonDoc, node JsonNodeId, tag String) returns bool
+	return try (jsonText(page, node: node, name: "tag_name") == tag) otherwise false
+end 'isReleaseOf'
+
+function unfinishedReleaseOf(page JsonDoc, node JsonNodeId, tag String, path String) returns SeedRelease throws Refusal
 	let release = try seedRelease(page, node: node, path: path)
 	if release.isPublished then throw Refusal.because("release: {tag} is already published")
 	if not release.isPrerelease then throw Refusal.because("release: {tag} has a release that is no pre-release, which is not deleted")
-	return Option.some(release)
+	return release
 end 'unfinishedReleaseOf'
 
 function unfinishedReleases(tag String, mutates processes P) uses P returns SeedReleases throws Refusal where P implements ProcessDoor
 	let path = "repos/{releaseRepository}/releases"
-	let pages = try ghPages(path, member: Option.none as Option with String, processes: processes) otherwise (error) 'unlisted'
+	let pages = try ghPages(path, member: SuppliedText.omitted, processes: processes) otherwise (error) 'unlisted'
 		throw Refusal.because(error.message())
 	end 'unlisted'
 	var releases = SeedReleases.create(0)
 	for page in pages 'pages'
-		let items = pageItems(page, member: Option.none as Option with String).unwrap()
+		let items = try pageItems(page, member: SuppliedText.omitted) otherwise panic("unfinishedReleases: ghPages gave a page that holds no list")
 		for item in items 'items'
-			match consumes try unfinishedReleaseOf(page, node: item, tag: tag, path: path) 'found'
-				some(release) then releases.push(release)
-				none then continue 'items'
-			end 'found'
+			if not isReleaseOf(page, node: item, tag: tag) then continue 'items'
+			releases.push(try unfinishedReleaseOf(page, node: item, tag: tag, path: path))
 		end 'items'
 	end 'pages'
 	return releases
 end 'unfinishedReleases'
 
 function seedRelease(page JsonDoc, node JsonNodeId, path String) returns SeedRelease throws Refusal
-	var id as JsonInt
-	match jsonNumber(page, node: node, name: "id") 'id'
-		some(number) then id = number
-		none then throw unreadRelease(path)
-	end 'id'
-	var prerelease as bool
-	match jsonFlag(page, node: node, name: "prerelease") 'mark'
-		some(flag) then prerelease = flag
-		none then throw unreadRelease(path)
-	end 'mark'
+	let id = try jsonNumber(page, node: node, name: "id") otherwise throw unreadRelease(path)
+	let prerelease = try jsonFlag(page, node: node, name: "prerelease") otherwise throw unreadRelease(path)
 	let assets = try releaseAssets(page, node: node, path: path)
 	return SeedRelease.make(id, isPrerelease: prerelease, isPublished: holdsChecksums(page, assets: assets))
 end 'seedRelease'
@@ -250,30 +250,21 @@ end 'unreadRelease'
 
 // The assets of a release that GitHub answered.
 function releaseAssets(page JsonDoc, node JsonNodeId, path String) returns JsonNodeIdArray throws Refusal
-	var list as JsonNodeId
-	match jsonMember(page, node: node, name: "assets") 'member'
-		some(member) then list = member
-		none then throw unreadRelease(path)
-	end 'member'
-	match consumes jsonElements(page, node: list) 'elements'
-		some(elements) then return elements
-		none then throw unreadRelease(path)
-	end 'elements'
+	let list = try jsonMember(page, node: node, name: "assets") otherwise throw unreadRelease(path)
+	return try jsonElements(page, node: list) otherwise throw unreadRelease(path)
 end 'releaseAssets'
 
-function assetNamed(page JsonDoc, assets JsonNodeIdArray, name String) returns Option with JsonNodeId
+function assetNamed(page JsonDoc, assets JsonNodeIdArray, name String) returns JsonNodeId throws Miss
 	for asset in assets 'assets'
-		if jsonText(page, node: asset, name: "name").holds(name) then return Option.some(asset)
+		if (try (jsonText(page, node: asset, name: "name") == name) otherwise false) then return asset
 	end 'assets'
-	return Option.none
+	throw Miss.notFound
 end 'assetNamed'
 
 // Whether the assets hold a SHA256SUMS that arrived.
 function holdsChecksums(page JsonDoc, assets JsonNodeIdArray) returns bool
-	match assetNamed(page, assets: assets, name: checksumsAsset) 'named'
-		some(asset) then return not jsonText(page, node: asset, name: "state").holds(failedUploadState)
-		none then return false
-	end 'named'
+	let asset = try assetNamed(page, assets: assets, name: checksumsAsset) otherwise return false
+	return not (try (jsonText(page, node: asset, name: "state") == failedUploadState) otherwise false)
 end 'holdsChecksums'
 
 // The pin is asked of the repository whose releases are deleted, which no remote of this checkout need be.
@@ -336,8 +327,8 @@ function deleteUnfinished(id JsonInt, tag String, mutates processes P, mutates t
 	try requireNotPinnedOnMain(tag, processes: processes)
 	let path = releasePath(id)
 	let answer = try releaseById(id, tag: tag, consequence: "it is not deleted", processes: processes)
-	let again = try unfinishedReleaseOf(answer, node: answer.root, tag: tag, path: path)
-	if not again.isSome() then throw Refusal.because("release: gh api {path} answered no release of {tag}, so it is not deleted")
+	if not isReleaseOf(answer, node: answer.root, tag: tag) then throw Refusal.because("release: gh api {path} answered no release of {tag}, so it is not deleted")
+	_ = try unfinishedReleaseOf(answer, node: answer.root, tag: tag, path: path)
 	terminal.say("release: deleting the unfinished pre-release {id} of {tag}")
 	_ = try requiredGh(["--method", "DELETE", "--silent"], path: path, processes: processes)
 end 'deleteUnfinished'
@@ -349,7 +340,7 @@ function requireTagOnGitHub(tag String, head String, mutates processes P) uses P
 	let answer = try ghGet(path, processes: processes) otherwise (error) 'unasked'
 		throw Refusal.because("{error.message()}\n{absent}")
 	end 'unasked'
-	if not jsonText(answer, node: answer.root, name: "sha").holds(head) then throw Refusal.because(absent)
+	if not (try (jsonText(answer, node: answer.root, name: "sha") == head) otherwise false) then throw Refusal.because(absent)
 end 'requireTagOnGitHub'
 
 // Creates the pre-release and gives its id.
@@ -358,10 +349,7 @@ function createSeedRelease(root String, seed FrozenSeed, mutates processes P) us
 	let notes = (try atRoot(root, name: seedNotesFile)).path.clone()
 	let answer = try requiredGh(["-f", "tag_name={seed.tag}", "-F", "prerelease=true", "-f", "name={seed.title()}", "-F", "body=@{notes}"], path: path, processes: processes)
 	let doc = try Json.parse(answer) otherwise throw Refusal.because("release: gh api {path} answered no JSON")
-	match jsonNumber(doc, node: doc.root, name: "id") 'created'
-		some(number) then return number
-		none then throw Refusal.because("release: gh api {path} answered no id of the release")
-	end 'created'
+	return try jsonNumber(doc, node: doc.root, name: "id") otherwise throw Refusal.because("release: gh api {path} answered no id of the release")
 end 'createSeedRelease'
 
 // The archives, and then SHA256SUMS where GitHub holds each of them as it was checked. A refusal leaves a release without it,
@@ -392,19 +380,11 @@ function requireArchivesArrived(id JsonInt, seed FrozenSeed, mutates processes P
 	let release = try releaseById(id, tag: seed.tag, consequence: unsent, processes: processes)
 	let assets = try releaseAssets(release, node: release.root, path: releasePath(id))
 	for listed in seed.sums.files 'files'
-		var asset as JsonNodeId
-		match assetNamed(release, assets: assets, name: listed.name) 'named'
-			some(node) then asset = node
-			none then throw Refusal.because("release: the release {id} holds no {listed.name}, so {unsent}")
-		end 'named'
+		let asset = try assetNamed(release, assets: assets, name: listed.name) otherwise throw Refusal.because("release: the release {id} holds no {listed.name}, so {unsent}")
 		// Stricter than what keeps a release from deletion: only an asset that GitHub says arrived is published.
-		if not jsonText(release, node: asset, name: "state").holds(arrivedUploadState) then throw Refusal.because("release: {listed.name} of the release {id} did not arrive, so {unsent}")
+		if not (try (jsonText(release, node: asset, name: "state") == arrivedUploadState) otherwise false) then throw Refusal.because("release: {listed.name} of the release {id} did not arrive, so {unsent}")
 		let checked = "{githubDigestPrefix}{listed.digest}"
-		var held as String
-		match jsonText(release, node: asset, name: "digest") 'digest'
-			some(digest) then held = digest.clone()
-			none then throw Refusal.because("release: GitHub gives {listed.name} of the release {id} no digest, so {unsent}")
-		end 'digest'
+		let held = try jsonText(release, node: asset, name: "digest") otherwise throw Refusal.because("release: GitHub gives {listed.name} of the release {id} no digest, so {unsent}")
 		if held != checked then throw Refusal.because("release: {listed.name} of the release {id} is {held}, not the {checked} that {checksumsAsset} gave it when it was checked, so {unsent}")
 	end 'files'
 end 'requireArchivesArrived'

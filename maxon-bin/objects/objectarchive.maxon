@@ -17,20 +17,47 @@ end 'DefinedName'
 
 typealias DefinedNames = Array with DefinedName
 
+typealias OtherTargets = Array with OtherTarget
+
+// DataDefiner is the member that first defines a name as data, where one does.
+union DataDefiner
+	notData
+	definedBy(member Count)
+
+	function defining() returns Count throws Miss
+		match self 'definer'
+			definedBy(member) then return member
+			notData then throw Miss.notFound
+		end 'definer'
+	end 'defining'
+
+	function isData() returns bool
+		return match self 'definer'
+			notData gives false
+			definedBy gives true
+		end 'definer'
+	end 'isData'
+end 'DataDefiner'
+
 // Definer is the member that a name is taken from, with the rank of its definition, and the first member that defines it as data.
 type Definer
 	var member as Count
 	var rank as DefinitionRank
-	var data as Option with Count
+	var data as DataDefiner
 
 	static function make(member Count, defined DefinedName) returns Definer
-		return Definer{member: member, rank: defined.rank, data: Option.some(member) if defined.isData else Option.none}
+		return Definer{member: member, rank: defined.rank, data: DataDefiner.definedBy(member) if defined.isData else DataDefiner.notData}
 	end 'make'
+
+	function outrightMember() returns Count throws Miss
+		if rank == DefinitionRank.weakAlias then throw Miss.notFound
+		return member
+	end 'outrightMember'
 
 	// joined is the definer of a name that a later member defines too.
 	function joined(later Definer) returns Definer
 		var best = later.clone() if later.rank.ordinal > rank.ordinal else self.clone()
-		best.data = data.clone() if data.isSome() else later.data.clone()
+		best.data = data.clone() if data.isData() else later.data.clone()
 		return best
 	end 'joined'
 end 'Definer'
@@ -68,15 +95,20 @@ export type ObjectArchive
 		return member.name.clone()
 	end 'memberName'
 
-	// definerOf is the member that a name is taken from, none where the archive has none that is wished for.
-	function definerOf(name String, wish NameWish = NameWish.definition) returns Option with Count
+	// defines is whether a member of the archive defines a name.
+	function defines(name String) returns bool
+		return definers.has(name)
+	end 'defines'
+
+	// definerOf is the member that a name is taken from, and throws where the archive has none that is wished for.
+	function definerOf(name String, wish NameWish = NameWish.definition) returns Count throws Miss
 		var found as Count
-		if not definers.find(name, slot: found) then return Option.none
+		if not definers.find(name, slot: found) then throw Miss.notFound
 		let definer = definers.valueAt(found)
 		return match wish 'wish'
-			definition gives Option.some(definer.member)
-			outright gives Option.some(definer.member) if definer.rank != DefinitionRank.weakAlias else Option.none
-			data gives definer.data.clone()
+			definition gives definer.member
+			outright gives try definer.outrightMember()
+			data gives try definer.data.defining()
 		end 'wish'
 	end 'definerOf'
 
@@ -89,37 +121,37 @@ export type ObjectArchive
 		end 'definers'
 	end 'addDefinedNames'
 
-	// whyUnread is why a member's own names are not read, none where they are. Such a member defines what the symbol map says,
-	// so without a map nothing leads to it: a name that no member defines may be one of theirs.
-	function whyUnread(at Count) returns Option with MemberRefusal
-		return unread.copied(at)
+	// whyUnread throws why a member's own names are not read, and returns where they are. Such a member defines what the symbol
+	// map says, so without a map nothing leads to it: a name that no member defines may be one of theirs.
+	function whyUnread(at Count) throws MemberRefusal
+		let refusal = try unread.copied(at) otherwise return
+		throw refusal
 	end 'whyUnread'
 
-	// otherTarget is how the archive's objects are another target's, and none where one of them is the link's own, a refused one
+	// otherTarget is how the archive's objects are another target's. It throws where one of them is the link's own, a refused one
 	// among them, or none of them is an object.
-	function otherTarget() returns Option with OtherTarget
-		var found = Option.none as Option with OtherTarget
+	function otherTarget() returns OtherTarget throws Miss
+		var found = OtherTargets.create(0)
 		for at in 0 upto members.count() 'members'
 			var belonging = Belonging.linked
-			match consumes self.whyUnread(at) 'unread'
-				some(why) then belonging = why.belonging()
-				none then break
+			try self.whyUnread(at) otherwise (why) 'unread'
+				belonging = why.belonging()
 			end 'unread'
 			match consumes belonging 'belonging'
-				linked then return Option.none
-				// An object of another system says more than one of the system's own for another processor.
-				another(how) then found = Option.some(how) if how == OtherTarget.system or not found.isSome() else found
+				linked then throw Miss.notFound
+				another(how) then found.push(how)
 				nobody then break
 			end 'belonging'
 		end 'members'
-		return found
+		// An object of another system says more than one of the system's own for another processor.
+		if found.contains(OtherTarget.system) then return OtherTarget.system
+		return try found.first() otherwise throw Miss.notFound
 	end 'otherTarget'
 
 	function object(at Count) returns ObjectFile throws ObjectRefusal
 		let member = try members.get(at) otherwise panic("objects: a member past the archive's last")
-		match self.whyUnread(at) 'unread'
-			some(why) then throw ObjectRefusal.member(member.name.clone(), why: why.clone())
-			none then break
+		try self.whyUnread(at) otherwise (why) 'unread'
+			throw ObjectRefusal.member(member.name.clone(), why: why.clone())
 		end 'unread'
 		var read = try readObjectMember(file, image: member.span, platform: platform) otherwise (fault) 'damaged'
 			throw ObjectRefusal.member(member.name.clone(), why: MemberRefusal.damaged(fault))
@@ -146,13 +178,9 @@ export function readObjectArchive(consumes file ByteArray, platform ast.Target) 
 	var symbols = ArchiveSymbols.create(0)
 	// Apple's tools leave the common names out of the map, and each member of theirs says its names itself.
 	if linked != LinkedFormat.macho 'mapped'
-		var mapped = try archiveSymbolMapOf(file, image: whole, budget: budget) otherwise (fault) 'unmapped'
+		symbols = try archiveSymbolMapOf(file, image: whole, budget: budget) otherwise (fault) 'unmapped'
 			throw ObjectRefusal.damaged(fault)
 		end 'unmapped'
-		match consumes mapped 'map'
-			some(found) then symbols = found
-			none then break
-		end 'map'
 	end 'mapped'
 	// Each member's row holds the places in the map of the names that the map gives it.
 	var listed = table.Csr.new()
@@ -187,22 +215,26 @@ function linkedPartOf(file ByteArray, linked LinkedFormat, arch ast.TargetArch) 
 	if file.count() < magicBytes then return whole
 	let magic = try target.readNumber(file, at: 0, width: target.u32FieldBytes, order: target.ByteOrder.big, what: "the magic number") otherwise panic("objects: a file shorter than it is")
 	if magic != fatMagic and magic != fatMagic64 then return whole
-	let slices = try machoSlicesOf(file, wide: magic == fatMagic64) otherwise (fault) 'damaged'
+	let read = try machoSlicesOf(file, wide: magic == fatMagic64) otherwise (fault) 'damaged'
 		throw ObjectRefusal.damaged(fault)
 	end 'damaged'
-	// A Java class file starts as a universal one does.
-	if not slices.isSome() then throw ObjectRefusal.notAnArchive
+	var parts as MachoSlices
+	match consumes read 'held'
+		universal(slices) then parts = slices
+		classFile then throw ObjectRefusal.notAnArchive
+	end 'held'
 	if linked != LinkedFormat.macho then throw ObjectRefusal.universal
-	let parts = slices.unwrap()
-	let part = try linkedSliceOf(parts, arch: arch) otherwise (fault) 'twice'
+	let plain = try plainSlicesOf(parts, arch: arch) otherwise (fault) 'twice'
 		throw ObjectRefusal.damaged(fault)
 	end 'twice'
-	if part.isSome() then return part.unwrap().span.clone()
+	if let part = try linkedSliceOf(plain, arch: arch) 'taken'
+		return part.span.clone()
+	end 'taken'
 	var held = ast.StringList.create(0)
 	var ofOtherKind = false
 	for slice in parts 'held'
 		held.push(machoProcessorText(slice.cpuType, cpuSubtype: slice.cpuSubtype))
-		ofOtherKind = ofOtherKind or target.machoArchOf(slice.cpuType).holds(arch)
+		ofOtherKind = ofOtherKind or (try (target.machoArchOf(slice.cpuType) == arch) otherwise false)
 	end 'held'
 	throw ObjectRefusal.otherProcessors(held, wanted: ast.archName(arch), ofOtherKind: ofOtherKind)
 end 'linkedPartOf'
@@ -256,8 +288,8 @@ function dllsOf(file ByteArray) returns ast.StringList throws ObjectRefusal
 	var dlls = NameList.new()
 	for image in library.images 'images'
 		match image.ownName 'own'
-			some(name) then dlls.add(name)
-			none then continue 'images'
+			named(name) then dlls.add(name)
+			unnamed then continue 'images'
 		end 'own'
 	end 'images'
 	return dlls.sorted()
@@ -325,8 +357,8 @@ function coffDefinedNames(file ByteArray, image target.FileSpan, header CoffHead
 	var names = DefinedNames.create(0)
 	for symbol in try coffExternalsOf(file, image: image, header: header, budget: budget) 'symbols'
 		match symbol.definition 'definition'
-			some(rank) then names.push(DefinedName.make(symbol.name.clone(), rank: rank))
-			none then continue 'symbols'
+			defined(rank) then names.push(DefinedName.make(symbol.name.clone(), rank: rank))
+			referenced then continue 'symbols'
 		end 'definition'
 	end 'symbols'
 	return MemberNames.names(names)

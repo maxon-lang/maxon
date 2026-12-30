@@ -188,11 +188,11 @@ function lentPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	return loadField(l, p: p, ms: ms, obj: record, owner: t, index: index, t: ty, moves: false)
 end 'lentPart'
 
-// optionIsGiven is whether v, a value of an `Option` t, is its some, and givenValue what that holds, lent.
-function optionIsGiven(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
+// isNotNull is whether v, of the ForeignMaybeNull t, holds a value, and givenValue that value, lent.
+function isNotNull(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	let tag = tagReg(l, p: p, ms: ms, t: t, v: v)
 	return compareWith(l, op: CmpOp.cmpEq, a: tag, value: offsetWord(payloadCase(ms.types, reads: p.types, t: t)), unsigned: true)
-end 'optionIsGiven'
+end 'isNotNull'
 
 function givenValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
 	let kind = holderKind(l, p: p, ms: ms, t: ast.heldCrossing(p, ms: ms, t: t))
@@ -307,19 +307,19 @@ function lendTextAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	lent.finish(l)
 end 'lendTextAt'
 
-// GivenValue is a value that a call lends C by an address, and its type: the argument itself, or what an `Option` that stands for C's
-// null holds. The code that lends it is written between begin and finish, and runs only where there is a value.
+// GivenValue is a value that a call lends C by an address, and its type: the argument itself, or what a
+// ForeignMaybeNull holds. The code that lends it is written between begin and finish, and runs only where there is a value.
 type GivenValue
 	var v as Reg
 	var ty as ast.TypeID
 	var after as BlockID
 
-	// begin writes the null pointer at the offset at of the area for a none.
+	// begin writes the null pointer at the offset at of the area for a null.
 	static function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, at Reg, t ast.TypeID, v Reg, nullable bool) returns GivenValue
 		if not nullable then return GivenValue{v: v, ty: t, after: noBlock}
 		let null = konst(l, value: 0 as Word)
 		giveWord(l, call: call, at: at, v: null)
-		let given = optionIsGiven(l, p: p, ms: ms, t: t, v: v)
+		let given = isNotNull(l, p: p, ms: ms, t: t, v: v)
 		let after = branchAround(l, cond: given)
 		return GivenValue{v: givenValue(l, p: p, ms: ms, t: t, v: v), ty: ast.heldCrossing(p, ms: ms, t: t), after: after}
 	end 'begin'
@@ -525,16 +525,16 @@ function addressValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return record
 end 'addressValue'
 
-// pointerValue is a value of the type t, a foreign pointer or an Option with one, of an address that the call gave, null only for
-// an Option.
+// pointerValue is a value of the type t, a foreign pointer or a ForeignMaybeNull with one, of an address that the call gave, null
+// only for the second.
 function pointerValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, address Reg, t ast.TypeID, nullable bool) returns Reg
-	if not nullable then return newPointer(l, p: p, ms: ms, call: call, address: address, t: t)
-	let some = NullableValue.begin(l, p: p, ms: ms, address: address, t: t)
-	let box = newPointer(l, p: p, ms: ms, call: call, address: address, t: some.held)
-	return some.finish(l, p: p, ms: ms, v: box)
+	if not nullable then return newPointer(l, p: p, ms: ms, number: call.number, address: address, t: t)
+	let given = NullableValue.begin(l, p: p, ms: ms, address: address, t: t)
+	let box = newPointer(l, p: p, ms: ms, number: call.number, address: address, t: given.held)
+	return given.finish(l, p: p, ms: ms, v: box)
 end 'pointerValue'
 
-// NullableValue is a new value of an `Option`, whose none is C's null, of what C has at an address or by it. The code that makes the value of the type
+// NullableValue is a new ForeignMaybeNull of what C has at an address or by it. The code that makes the value of the type
 // held is written between begin and finish, and runs only where the address is not null.
 type NullableValue
 	export let held as ast.TypeID
@@ -543,23 +543,24 @@ type NullableValue
 
 	static function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, address Reg, t ast.TypeID) returns NullableValue
 		let slot = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: t))
-		let none = emptyCaseValue(l, p: p, ms: ms, t: t)
-		emit(l, i: newStoreSlot(slot, src: none, borrow: false))
+		let null = emptyCaseValue(l, p: p, ms: ms, t: t)
+		emit(l, i: newStoreSlot(slot, src: null, borrow: false))
 		let present = compareWith(l, op: CmpOp.cmpNe, a: address, value: 0 as Word, unsigned: true)
 		return NullableValue{held: ast.heldCrossing(p, ms: ms, t: t), slot: slot, after: branchAround(l, cond: present)}
 	end 'begin'
 
-	// finish gives the `Option`, which owns v.
+	// finish gives the ForeignMaybeNull, which owns v.
 	function finish(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg) returns Reg
 		storeBoxed(l, p: p, ms: ms, slot: slot, v: v, t: held, after: after)
 		return movedOut(l, slot: slot)
 	end 'finish'
 end 'NullableValue'
 
-function newPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, call ForeignCall, address Reg, t ast.TypeID) returns Reg
+// newPointer is a new value of the foreign pointer t, of an address in the worker of the number.
+function newPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, number Reg, address Reg, t ast.TypeID) returns Reg
 	let box = recordAlloc(l, p: p, ms: ms, t: t)
 	let at = foreignWordsOffset
-	emit(l, i: newStoreField(box, offset: at, src: call.number, borrow: false))
+	emit(l, i: newStoreField(box, offset: at, src: number, borrow: false))
 	emit(l, i: newStoreField(box, offset: fieldWordOffset(at, i: 1), src: address, borrow: false))
 	return box
 end 'newPointer'

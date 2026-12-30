@@ -27,7 +27,7 @@ end 'expectDeleted'
 // lineageTo records identity as what the compiler at image last ran, with its entry, at stamp.
 function lineageTo(compilers String, image String, identity String, stamp Count)
 	withEntry(compilers, identity: identity)
-	recordLineage(compilers, image: image, identity: identity, now: Option.none, stamp: stamp)
+	recordLineage(compilers, image: image, identity: identity, now: CacheClock.unknown, stamp: stamp)
 end 'lineageTo'
 
 // keptAfterMove records the compiler at image running replaced at stamp, and then by, and expects replaced kept for why.
@@ -52,10 +52,7 @@ test 'a compiler that starts at one path with a new identity deletes the identit
 	expectDeleted(compilers, identity: first, why: "the compiler at its path started with another identity")
 	expectKept(compilers, identity: other, why: "it is the identity of a compiler at another path")
 	expectKept(compilers, identity: second, why: "it is the identity its compiler runs")
-	let recorded = match readLineage(lineagePath(FilePath.joinedSpelling(compilers, name: lineagesFolder), image: imageNumbered(1))) 'record'
-		some(record) gives record.identity.clone()
-		none gives "no record"
-	end 'record'
+	let recorded = try readLineage(lineagePath(FilePath.joinedSpelling(compilers, name: lineagesFolder), image: imageNumbered(1))).identity.clone() otherwise "no record"
 	if recorded != second then panic("the lineage of the replaced compiler names {recorded}, not {second}")
 	made.ended()
 end 'a compiler that starts at one path with a new identity deletes the identity it replaced, and a compiler at another path keeps its own'
@@ -110,10 +107,8 @@ test 'a take of an identity while a sweep that found it unheld removes its direc
 	try heldTake.close() otherwise ignore
 	try pausedSweep.close() otherwise ignore
 	_ = await sweep
-	match consumes await take 'taken'
-		some(_) then expectKept(compilers, identity: raced, why: "a take was given it while the sweep ran")
-		none then panic("the take of {raced} was refused while a sweep ran")
-	end 'taken'
+	_ = try await take otherwise panic("the take of {raced} was refused while a sweep ran")
+	expectKept(compilers, identity: raced, why: "a take was given it while the sweep ran")
 	try listener.close() otherwise ignore
 	made.ended()
 end 'a take of an identity while a sweep that found it unheld removes its directory is given a directory that stays'
@@ -140,8 +135,8 @@ function sweptPaused(compilers String, identity String, port NetworkPort) return
 	return true
 end 'sweptPaused'
 
-function takenTelling(compilers String, identity String, scratches scratch.Registry.handle, port NetworkPort) returns Option with String
-	return takeIdentity(compilers, identity: identity, scratches: scratches, held: function(dir String) gives cameTo(port))
+function takenTelling(compilers String, identity String, scratches scratch.Registry.handle, port NetworkPort) returns String throws Miss
+	return try takeIdentity(compilers, identity: identity, scratches: scratches, held: function(dir String) gives cameTo(port))
 end 'takenTelling'
 
 test 'a process whose compile took an identity leaves no hold of its pid once it ends'
@@ -186,7 +181,7 @@ end 'expectOrderReleases'
 
 // tookIdentity takes identity for a compile in the process of scratches and is the directory of its holders, where it holds it.
 function tookIdentity(compilers String, identity String, scratches scratch.Registry.handle) returns String
-	_ = takeIdentity(compilers, identity: identity, scratches: scratches, held: unraced)
+	try takeIdentity(compilers, identity: identity, scratches: scratches, held: unraced) otherwise ignore
 	let holders = FilePath.joinedSpelling(compilers, name: holdersFolder)
 	if not File.exists(ownEntry(holders, identity: identity, tail: heldTail)) then panic("the compile's process holds no entry of {identity} while it runs")
 	return holders

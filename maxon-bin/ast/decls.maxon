@@ -234,17 +234,16 @@ export union Decl
 		return self.level() != Visibility.unexported
 	end 'isExported'
 
-	// record is the declaration of a `type` or a `service`, or none.
-	export function record() returns Option with TypeDecl
+	export function record() returns TypeDecl throws Miss
 		return match self 'd'
-			typeDecl(td) gives Option.some(td.clone())
-			funcDecl(_) gives Option.none
-			constDecl(_) gives Option.none
-			enumDecl(_) gives Option.none
-			unionDecl(_) gives Option.none
-			aliasDecl(_) gives Option.none
-			interfaceDecl(_) gives Option.none
-			extensionDecl(_) gives Option.none
+			typeDecl(td) gives td.clone()
+			funcDecl(_) throws Miss.notFound
+			constDecl(_) throws Miss.notFound
+			enumDecl(_) throws Miss.notFound
+			unionDecl(_) throws Miss.notFound
+			aliasDecl(_) throws Miss.notFound
+			interfaceDecl(_) throws Miss.notFound
+			extensionDecl(_) throws Miss.notFound
 		end 'd'
 	end 'record'
 
@@ -562,12 +561,18 @@ export type LibraryLeaves
 		clashing.push(name)
 	end 'addClash'
 
-	// find is the module that the last name names, when one module has it.
-	export function find(name String) returns Option with diag.ModuleID
+	export function contains(name String) returns bool
 		for leaf in leaves 'each'
-			if leaf.name == name then return Option.some(leaf.id)
+			if leaf.name == name then return true
 		end 'each'
-		return Option.none
+		return false
+	end 'contains'
+
+	export function find(name String) returns diag.ModuleID throws Miss
+		for leaf in leaves 'each'
+			if leaf.name == name then return leaf.id
+		end 'each'
+		throw Miss.notFound
 	end 'find'
 
 	// clashes is whether more than one module has the last name.
@@ -728,14 +733,22 @@ end 'ModuleVersion'
 
 typealias VersionList = Array with ModuleVersion
 
-// MadeFor is a target by its place among the compiler's, or none for a module that no compile parsed.
-typealias MadeFor = Option with Count
+union MadeFor
+	target(index Count)
+	untracked
+end 'MadeFor'
 
 function isSameTarget(target MadeFor, other MadeFor) returns bool
-	return match target 'target'
-		some(at) gives other.holds(at)
-		none gives not other.isSome()
-	end 'target'
+	return match target 'held'
+		target(at) gives match other 'compared'
+			target(index) gives at == index
+			untracked gives false
+		end 'compared'
+		untracked gives match other 'missing'
+			target(_) gives false
+			untracked gives true
+		end 'missing'
+	end 'held'
 end 'isSameTarget'
 
 export typealias Digests = Array with table.Digest
@@ -816,7 +829,7 @@ export type Module
 	export var surface as frozen with Surface
 
 	export static function new(id diag.ModuleID, consumes path String, consumes files FileSpanList) returns Module
-		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), fileDigests: freeze(Digests.create(0)), lostNames: false, targetReads: TargetReads.none(), testsMet: TestsMet.nothing, testsCollisions: TestsCollisions.create(0), unknownEnds: FuncIDList.create(0), bodiesErred: false, placesNamed: PlacesNamed.none(), declaredReads: TargetReads.none(), parsedFor: MadeFor.none, madeFor: MadeFor.none, namedFor: freeze(VersionList.create(0)), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nestedAliases: freeze(NestedMemberList.create(0)), nestedStatics: freeze(NestedMemberList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty()), anchors: freeze(AnchorTable.empty()), surface: freeze(Surface.whole())}
+		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), fileDigests: freeze(Digests.create(0)), lostNames: false, targetReads: TargetReads.none(), testsMet: TestsMet.nothing, testsCollisions: TestsCollisions.create(0), unknownEnds: FuncIDList.create(0), bodiesErred: false, placesNamed: PlacesNamed.none(), declaredReads: TargetReads.none(), parsedFor: MadeFor.untracked, madeFor: MadeFor.untracked, namedFor: freeze(VersionList.create(0)), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: "", lineTable: LineTable.empty())), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nestedAliases: freeze(NestedMemberList.create(0)), nestedStatics: freeze(NestedMemberList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty()), anchors: freeze(AnchorTable.empty()), surface: freeze(Surface.whole())}
 	end 'new'
 
 	// readsOfTarget is what the module's stages read whose answer another target gives otherwise: its stages' targetReads, and
@@ -844,15 +857,23 @@ export type Module
 		return path == ""
 	end 'isQualifierRoot'
 
-	function findChild(p Project, name String, from diag.ModuleID) returns Option with diag.ModuleID
-		for i in 0 upto childNames.count() 'each'
-			if childNames.get(i) != name then continue 'each'
-			let child = try childIDs.get(i) otherwise panic("module: a child name without a module")
-			if programAvailable(p, owner: child, from: from) then return Option.some(child)
-			break 'each'
-		end 'each'
-		return Option.none
+	function hasChild(p Project, name String, from diag.ModuleID) returns bool
+		let child = try childNamed(name) otherwise return false
+		return programAvailable(p, owner: child, from: from)
+	end 'hasChild'
+
+	function findChild(p Project, name String, from diag.ModuleID) returns diag.ModuleID throws Miss
+		let child = try childNamed(name) otherwise throw Miss.notFound
+		if not programAvailable(p, owner: child, from: from) then throw Miss.notFound
+		return child
 	end 'findChild'
+
+	function childNamed(name String) returns diag.ModuleID throws Miss
+		for i in 0 upto childNames.count() 'each'
+			if childNames.get(i) == name then return try childIDs.get(i) otherwise panic("module: a child name without a module")
+		end 'each'
+		throw Miss.notFound
+	end 'childNamed'
 
 	// viewOf is the module as a task sees it that waited on the stages that made tree and, where parsed, on its parse: where it
 	// is, and those products, shared, with tables, a view of its tables.
@@ -925,6 +946,10 @@ end 'NameUse'
 
 export typealias NameUses = Array with NameUse
 
+export union DuplicateDecl implements Error
+	later(ordinal DeclOrdinal)
+end 'DuplicateDecl'
+
 // ParsedModule is a module's source as its parse makes it, which the parse owns and writes: its files, its tree, its
 // declarations, their names and the typealiases and static lets its types nest.
 export type ParsedModule
@@ -960,13 +985,13 @@ export type ParsedModule
 
 	// indexDecl files the declaration at ord under its name. Where another declaration has the name, the index holds the one
 	// that precedes the other, and indexDecl is the other.
-	export function indexDecl(mutates self, ord DeclOrdinal) returns Option with DeclOrdinal
-		if declAt(ord as Count).isExtension() then return Option.none
+	export function indexDecl(mutates self, ord DeclOrdinal) throws DuplicateDecl
+		if declAt(ord as Count).isExtension() then return
 		let n = declAt(ord as Count).name()
 		var dupSlot as Count
 		if not names.find(n, slot: dupSlot) 'first'
 			names.insert(n, value: ord)
-			return Option.none
+			return
 		end 'first'
 		let held = names.valueAt(dupSlot)
 		let heldStub = tree.isAbandoned(declAt(held as Count).nodeID())
@@ -974,11 +999,11 @@ export type ParsedModule
 		if heldStub or stub 'abandoned'
 			// A declaration that a syntax error abandoned stands by its name alone, so it never contests the name of one that is written.
 			if heldStub and not stub then names.insert(n, value: ord)
-			return Option.none
+			return
 		end 'abandoned'
-		if not precedes(ord, b: held) then return Option.some(ord)
+		if not precedes(ord, b: held) then throw DuplicateDecl.later(ord)
 		names.insert(n, value: ord)
-		return Option.some(held)
+		throw DuplicateDecl.later(held)
 	end 'indexDecl'
 
 	// precedes is whether the declaration at a comes before the one at b in the module's source (offsetPrecedes).

@@ -10,8 +10,9 @@
 function nameUnnamedModules(p ast.Project, memory project.SourceFiles, mutates errs diag.ErrorList)
 	for i in 0 upto errs.count() 'program'
 		if not marksLacked(errs.get(i)) or ast.isLibraryModule(p, modID: errs.get(i).site.module) then continue 'program'
-		let unseen = unseenExtensions(p, from: errs.get(i).site.module, lacked: errs.get(i).lacked.clone().unwrap())
-		errs.get(i).lacked = Option.none
+		let lacked = try errs.get(i).lacked.member() otherwise panic("driver: a marked error lacks no member")
+		let unseen = unseenExtensions(p, from: errs.get(i).site.module, lacked: lacked)
+		errs.get(i).lacked = diag.LackMark.unmarked
 		if not unseen.isEmpty() then check.nameUnseen(p, e: errs.get(i), hosts: unseen)
 	end 'program'
 	// The marks left are the library's, whose modules the compile may not have parsed.
@@ -19,8 +20,8 @@ function nameUnnamedModules(p ast.Project, memory project.SourceFiles, mutates e
 	let scans = scansOfUnparsed(p, memory: memory)
 	for i in 0 upto errs.count() 'errors'
 		if not marksLacked(errs.get(i)) then continue 'errors'
-		let lacked = errs.get(i).lacked.clone().unwrap()
-		errs.get(i).lacked = Option.none
+		let lacked = try errs.get(i).lacked.member() otherwise panic("driver: a marked error lacks no member")
+		errs.get(i).lacked = diag.LackMark.unmarked
 		let hosts = unnamedHosts(p, scans: scans, from: errs.get(i).site.module, lacked: lacked)
 		if not hosts.isEmpty() then check.nameUnnamed(p, e: errs.get(i), lacked: lacked, hosts: hosts)
 	end 'errors'
@@ -33,9 +34,8 @@ function unseenExtensions(p ast.Project, from diag.ModuleID, lacked diag.LackedM
 	for m in 0 upto p.moduleCount() 'modules'
 		if p.moduleAt(m).tier.layer() != ast.ModuleLayer.program then continue 'modules'
 		if not ast.programAvailable(p, owner: p.moduleAt(m).id, from: from) then continue 'modules'
-		match consumes ast.unseenExtensionOf(p, host: p.moduleAt(m), from: from, lacked: lacked) 'found'
-			some(found) then unseen.push(found)
-			none then continue 'modules'
+		if let found = try ast.unseenExtensionOf(p, host: p.moduleAt(m), from: from, lacked: lacked) 'found'
+			unseen.push(found)
 		end 'found'
 	end 'modules'
 	return unseen
@@ -43,7 +43,7 @@ end 'unseenExtensions'
 
 // marksLacked is whether e, an error that is shown, marks a member that its module lacks.
 function marksLacked(e diag.CompileError) returns bool
-	return e.lacked.isSome() and not e.consequence
+	return e.lacked.isMarked() and not e.consequence
 end 'marksLacked'
 
 typealias LibraryScans = Array with project.LibraryScan
@@ -75,9 +75,9 @@ function hostsOfKind(p ast.Project, scans LibraryScans, from diag.ModuleID, lack
 		if isUnparsedLibrary(module) 'scanned'
 			let scan = try scans.get(unparsed) otherwise panic("driver: a module that no compile parsed without its scan")
 			unparsed = table.successor(unparsed)
-			if scan.addsMember(lacked, module: module.id, isStatic: isStatic) then hosts.push(check.UnnamedHost.make(module.id, typeName: scan.namedType.clone()))
-		end 'scanned' else if module.tier.isLibrary and ast.unseenExtension(p, host: module, from: from, lacked: lacked, isStatic: isStatic).isSome() 'parsed'
-			hosts.push(check.UnnamedHost.make(module.id, typeName: ast.namedTypeOf(module)))
+			if scan.addsMember(lacked, module: module.id, isStatic: isStatic) then hosts.push(check.UnnamedHost.make(module.id, typeName: try check.HostType.written(try scan.typeName()) otherwise check.HostType.unwritable))
+		end 'scanned' else if module.tier.isLibrary and ast.hasUnseenExtension(p, host: module, from: from, lacked: lacked, isStatic: isStatic) 'parsed'
+			hosts.push(check.UnnamedHost.make(module.id, typeName: try check.HostType.written(ast.namedTypeOf(module)) otherwise check.HostType.unwritable))
 		end 'parsed'
 	end 'modules'
 	return hosts

@@ -3,10 +3,10 @@ let sampleBlock = ["$Attempts = 6", "", "function Get-Url \{", "    return 1", "
 test 'the block between the markers is rewritten, indented as the begin marker is, and nothing else'
 	let text = ["before", "    # >>> generated from lib.ps1 by another writer: stale", "    $Old = 1", "    # <<< generated", "after"].joined(separator: "\n")
 	var problems = Problems.create(0)
-	let next = embedGeneratedBlock(text, target: "install.ps1", source: "lib.ps1", body: sampleBlock, problems: problems).unwrap()
+	let next = try embedGeneratedBlock(text, target: "install.ps1", source: "lib.ps1", body: sampleBlock, problems: problems) otherwise panic("a text with both markers takes no block")
 	try Expect.equal(problems.count(), expected: 0)
 	try Expect.equal(next, expected: ["before", "    # >>> generated from lib.ps1 by tools/sitesync: edit that file, never this block", "    $Attempts = 6", "", "    function Get-Url \{", "        return 1", "    \}", "    # <<< generated", "after"].joined(separator: "\n"))
-	let again = embedGeneratedBlock(next, target: "install.ps1", source: "lib.ps1", body: sampleBlock, problems: problems).unwrap()
+	let again = try embedGeneratedBlock(next, target: "install.ps1", source: "lib.ps1", body: sampleBlock, problems: problems) otherwise panic("a text that holds its block takes no block")
 	try Expect.equal(problems.count(), expected: 0)
 	try Expect.equal(again, expected: next)
 end 'the block between the markers is rewritten, indented as the begin marker is, and nothing else'
@@ -14,8 +14,11 @@ end 'the block between the markers is rewritten, indented as the begin marker is
 test 'a file without exactly one pair of markers in order is refused'
 	var problems = Problems.create(0)
 	for text in ["no markers\n", "# <<< generated\n# >>> generated from lib.sh x\n", "# >>> generated from lib.sh x\n# <<< generated\n# >>> generated from lib.sh x\n# <<< generated\n"] 'texts'
-		let next = embedGeneratedBlock(text, target: "install.sh", source: "lib.sh", body: ["A=1"], problems: problems)
-		try Expect.equal(next.isSome(), expected: false)
+		var next = false
+		if let value = try embedGeneratedBlock(text, target: "install.sh", source: "lib.sh", body: ["A=1"], problems: problems) 'accepted'
+			next = true
+		end 'accepted'
+		try Expect.equal(next, expected: false)
 	end 'texts'
 	try Expect.equal(problems.count(), expected: 3)
 end 'a file without exactly one pair of markers in order is refused'

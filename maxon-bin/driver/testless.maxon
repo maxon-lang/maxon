@@ -118,17 +118,12 @@ end 'causeOf'
 // nestedWords says of name, a member's that hides another's, where else its owner's name is declared: in otherOwner, or by the
 // built-ins (diag.stdlibID). A library module that the compile did not parse gives its path alone.
 function nestedWords(p ast.Project, name String, otherOwner diag.ModuleID) returns String
-	let owner = match consumes ast.nestedAliasOwner(name) 'owner'
-		some(found) gives found
-		none panic("testless: '{name}' is no member's name")
-	end 'owner'
+	let owner = try ast.nestedAliasOwner(name) otherwise panic("testless: '{name}' is no member's name")
 	let words = "a nested name whose owner's name {owner} is also declared"
 	if otherOwner == diag.stdlibID then return "{words} by the built-ins"
 	let other = p.moduleAt(ast.modIndex(otherOwner))
-	match consumes ast.declarationNamed(p, module: otherOwner, name: owner) 'declared'
-		some(ref) then return "{words} in {placeWords(ast.locateModuleOffset(other, offset: ast.moduleDecl(p, ref: ref).offset(other.tree)))}"
-		none then return "{words} in {other.path}"
-	end 'declared'
+	let ref = try ast.declarationNamed(p, module: otherOwner, name: owner) otherwise return "{words} in {other.path}"
+	return "{words} in {placeWords(ast.locateModuleOffset(other, offset: ast.moduleDecl(p, ref: ref).offset(other.tree)))}"
 end 'nestedWords'
 
 function placeWords(at ast.ErrorLocation) returns String
@@ -150,12 +145,12 @@ union TestlessScope
 		return TestlessScope.modules(met.modules)
 	end 'after'
 
-	// checksFrom is Options.checksFrom for a check of the scope, or none where it needs no check.
-	function checksFrom() returns Option with ast.StringList
+	// checksFrom is Options.checksFrom for a check of the scope, and throws where it needs no check.
+	function checksFrom() returns ast.StringList throws Miss
 		return match self 'scope'
-			nothing gives Option.none
-			modules(paths) gives Option.some(paths.clone())
-			whole gives Option.some(ast.StringList.create(0))
+			nothing throws Miss.notFound
+			modules(paths) gives paths.clone()
+			whole gives ast.StringList.create(0)
 		end 'scope'
 	end 'checksFrom'
 end 'TestlessScope'

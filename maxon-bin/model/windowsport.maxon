@@ -49,15 +49,42 @@ extension Machine
 	end 'windowsHostCall'
 end 'Machine'
 
+// CompletionPacket is the wait completion packet that a completion came from, where one did.
+union CompletionPacket
+	noPacket
+	packet(id Count)
+
+	function isPacket(wanted Count) returns bool
+		return match self 'from'
+			packet(id) gives id == wanted
+			noPacket gives false
+		end 'from'
+	end 'isPacket'
+end 'CompletionPacket'
+
+// CompletionReceiver is who takes completions off a port: the thread that calls for them, or a thread that waits at the port.
+union CompletionReceiver
+	caller
+	waiter(index ThreadIndex)
+
+	// taken is what a packet is once the receiver has taken its completion.
+	function taken() returns WinPacket
+		return match self 'receiver'
+			caller gives WinPacket.idle
+			waiter(index) gives WinPacket.assigned(index)
+		end 'receiver'
+	end 'taken'
+end 'CompletionReceiver'
+
 type WinCompletion
 	var key as Count
 	var overlapped as Count
 	var status as Count
 	var value as Count
-	var packet as Option with Count
+	var packet as CompletionPacket
 	var clock as table.Known
 
-	static function make(key Count, overlapped Count, status Count, value Count, consumes packet Option with Count, consumes clock table.Known) returns WinCompletion
+	static function make(key Count, overlapped Count, status Count, value Count, consumes packet CompletionPacket, consumes clock table.Known) returns WinCompletion
 		return WinCompletion{key: key, overlapped: overlapped, status: status, value: value, packet: packet, clock: clock}
 	end 'make'
 end 'WinCompletion'
@@ -71,6 +98,15 @@ union WinPacket
 	armed(object WinObject, port Count, completion WinCompletion)
 	queued(port Count)
 	assigned(receiver ThreadIndex)
+
+	function isArmedOn(wanted WinObject) returns bool
+		return match self 'state'
+			armed(target, _, _) gives target.equals(wanted)
+			idle or
+			assigned or
+			queued gives false
+		end 'state'
+	end 'isArmedOn'
 end 'WinPacket'
 
 typealias WinPackets = Array with WinPacket
@@ -99,19 +135,16 @@ extension Machine
 	end 'winCreateIoCompletionPort'
 
 	function winPostQueuedCompletionStatus(mutates self, args Words) returns Count
-		let port = process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.port)
-		if not port.isSome() then return self.winFailure(windowsInvalidHandle)
+		let port = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.port) otherwise return self.winFailure(windowsInvalidHandle)
 		var clock = table.Known.none()
 		if memory.races.watching then memory.races.giveInto(clock)
-		let completion = WinCompletion.make(argumentAt(args, at: 2), overlapped: argumentAt(args, at: 3), status: 0, value: argumentAt(args, at: 1) and cIntMask, packet: Option.none, clock: clock)
-		self.queueCompletion(port.unwrap(), completion: completion)
+		let completion = WinCompletion.make(argumentAt(args, at: 2), overlapped: argumentAt(args, at: 3), status: 0, value: argumentAt(args, at: 1) and cIntMask, packet: CompletionPacket.noPacket, clock: clock)
+		self.queueCompletion(port, completion: completion)
 		return 1
 	end 'winPostQueuedCompletionStatus'
 
 	function winGetQueuedCompletionStatusEx(mutates self, args Words) returns Count
-		let selected = process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.port)
-		if not selected.isSome() then return self.winFailure(windowsInvalidHandle)
-		let port = selected.unwrap()
+		let port = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.port) otherwise return self.winFailure(windowsInvalidHandle)
 		let request = WinPortRequest.make(argumentAt(args, at: 1), count: argumentAt(args, at: 2) and cIntMask, removed: argumentAt(args, at: 3))
 		let millis = argumentAt(args, at: 4) and cIntMask
 		if argumentAt(args, at: 5) != 0 then return self.importGap("alertable GetQueuedCompletionStatusEx", kind: GapKind.unmodelled)
@@ -128,14 +161,14 @@ extension Machine
 		return 0
 	end 'winGetQueuedCompletionStatusEx'
 
-	function takeCompletions(mutates self, port Count, request WinPortRequest, receiver Option with ThreadIndex = Option.none)
+	function takeCompletions(mutates self, port Count, request WinPortRequest, receiver CompletionReceiver = CompletionReceiver.caller)
 		let available = table.itemAt(process.windows.ports, at: port).count()
 		let taken = smaller(available, b: request.count)
 		for i in 0 upto taken 'entries'
 			let completion = try process.windows.ports.get(port).remove(0) otherwise panic("model: a completion missing from its port")
-			if completion.packet.isSome() 'packet'
-				let state = WinPacket.assigned(receiver.clone().unwrap()) if receiver.isSome() else WinPacket.idle
-				table.setItemAt(process.windows.packets, at: completion.packet.unwrap(), value: state)
+			match completion.packet 'packet'
+				packet(id) then table.setItemAt(process.windows.packets, at: id, value: receiver.taken())
+				noPacket then break
 			end 'packet'
 			if memory.races.watching then memory.races.have(completion.clock)
 			let entry = ir.wrapAdd(request.entries, b: ir.wrapMul(i, b: windowsEntryBytes))
@@ -150,26 +183,35 @@ extension Machine
 	// The port hands its oldest completion to its newest waiter (Microsoft, I/O completion ports).
 	function queueCompletion(mutates self, port Count, consumes completion WinCompletion)
 		(try process.windows.ports.get(port) otherwise panic("model: unknown completion port")).push(completion)
-		var chosen = Option.none as Option with ThreadIndex
-		var newest = 0 as Count
-		for at in 0 upto system.threads.count() 'threads'
-			let index = placeOf(at)
-			let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
-			if not candidate.portRequest(port).isSome() or candidate.waitedSince < newest then continue 'threads'
-			chosen = Option.some(index)
-			newest = candidate.waitedSince
-		end 'threads'
-		if not chosen.isSome() then return
-		let index = chosen.unwrap()
+		let index = try self.newestPortWaiter(port) otherwise return
 		var waiter = self.takeThread(index)
-		let request = waiter.portRequest(port).unwrap()
+		let request = try waiter.portRequest(port) otherwise panic("model: a thread that waits at a port with no request")
 		let acting = memory.races.actsAs(index, from: waiter.callPlace)
-		self.takeCompletions(port, request: request, receiver: Option.some(index))
+		self.takeCompletions(port, request: request, receiver: CompletionReceiver.waiter(index))
 		memory.races.actsAgain(acting)
 		_ = waiter.woken(1)
 		self.putThread(index, given: waiter)
 		self.dueMoved()
 	end 'queueCompletion'
+
+	// newestPortWaiter is the thread that began to wait at a port last.
+	function newestPortWaiter(port Count) returns ThreadIndex throws Miss
+		var first = 0 as Count
+		while first < system.threads.count() and not threadAt(thread, slots: system.threads, current: current, index: placeOf(first)).waitsOnPort(port) 'others'
+			first = table.successor(first)
+		end 'others'
+		if first == system.threads.count() then throw Miss.notFound
+		var newest = placeOf(first)
+		var since = threadAt(thread, slots: system.threads, current: current, index: newest).waitedSince
+		for at in table.successor(first) upto system.threads.count() 'threads'
+			let index = placeOf(at)
+			let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
+			if not candidate.waitsOnPort(port) or candidate.waitedSince < since then continue 'threads'
+			newest = index
+			since = candidate.waitedSince
+		end 'threads'
+		return newest
+	end 'newestPortWaiter'
 
 	// A packet assigned to a waiter has left the queue. Cancellation still reports STATUS_PENDING until the waiter returns.
 	function collectedPackets(mutates self)
@@ -186,11 +228,9 @@ extension Machine
 end 'Machine'
 
 extension ModelThread
-	function portRequest(port Count) returns Option with WinPortRequest
-		return match consumes self.windowsRequest() 'wait'
-			some(wait) gives wait.portRequest(port)
-			none gives Option.none
-		end 'wait'
+	function portRequest(port Count) returns WinPortRequest throws Miss
+		let wait = try self.windowsRequest()
+		return try wait.portRequest(port)
 	end 'portRequest'
 end 'ModelThread'
 
@@ -206,51 +246,48 @@ extension Machine
 		return 0
 	end 'winNtCreateWaitCompletionPacket'
 
-	function packetWaiting(object WinObject) returns Option with Count
+	function packetWaiting(object WinObject) returns Count throws Miss
 		for (at, packet) in process.windows.packets.enumerated() 'packets'
-			let waiting = match packet 'state'
-				armed(target, _, _) gives target.equals(object)
-				idle or
-				assigned or
-				queued gives false
-			end 'state'
-			if waiting then return Option.some(at as Count)
+			if packet.isArmedOn(object) then return at as Count
 		end 'packets'
-		return Option.none
+		throw Miss.notFound
 	end 'packetWaiting'
 
+	// hasPacketWaiting is whether a completion packet waits for an object.
+	function hasPacketWaiting(object WinObject) returns bool
+		for packet in process.windows.packets 'packets'
+			if packet.isArmedOn(object) then return true
+		end 'packets'
+		return false
+	end 'hasPacketWaiting'
+
 	function winNtAssociateWaitCompletionPacket(mutates self, args Words) returns Count
-		let selected = process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.packet)
-		let port = process.windows.handles.idOfKind(argumentAt(args, at: 1), kind: WinObjectKind.port)
-		let target = process.windows.handles.lookup(argumentAt(args, at: 2))
-		if not selected.isSome() or not port.isSome() or not target.isSome() then return ntInvalidHandle
-		let id = selected.unwrap()
-		let held = target.unwrap()
+		let id = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.packet) otherwise return ntInvalidHandle
+		let port = try process.windows.handles.idOfKind(argumentAt(args, at: 1), kind: WinObjectKind.port) otherwise return ntInvalidHandle
+		let held = try process.windows.handles.lookup(argumentAt(args, at: 2)) otherwise return ntInvalidHandle
 		if not held.canWait then return ntAccessDenied
 		let object = held.object.clone()
-		if not object.waitableId().isSome() then return self.importGap("a wait packet for a non-event or non-timer", kind: GapKind.unmodelled)
+		if not object.isWaitable() then return self.importGap("a wait packet for a non-event or non-timer", kind: GapKind.unmodelled)
 		let busy = match table.itemAt(process.windows.packets, at: id) 'packet'
 			idle gives false
 			armed or
 			assigned or
 			queued gives true
 		end 'packet'
-		if busy or self.packetWaiting(object).isSome() 'busy'
+		if busy or self.hasPacketWaiting(object) 'busy'
 			return self.importGap("overlapping wait packet associations", kind: GapKind.unmodelled)
 		end 'busy'
 		let signalled = self.windowsSignalled(object)
 		let address = argumentAt(args, at: 7)
 		if address != 0 then self.store(address, value: 1 if signalled else 0, width: ir.RawWidth.width8)
-		let completion = WinCompletion.make(argumentAt(args, at: 3), overlapped: argumentAt(args, at: 4), status: argumentAt(args, at: 5), value: argumentAt(args, at: 6), packet: Option.some(id), clock: table.Known.none())
-		table.setItemAt(process.windows.packets, at: id, value: WinPacket.armed(object.clone(), port: port.unwrap(), completion: completion))
+		let completion = WinCompletion.make(argumentAt(args, at: 3), overlapped: argumentAt(args, at: 4), status: argumentAt(args, at: 5), value: argumentAt(args, at: 6), packet: CompletionPacket.packet(id), clock: table.Known.none())
+		table.setItemAt(process.windows.packets, at: id, value: WinPacket.armed(object.clone(), port: port, completion: completion))
 		if signalled and self.winPacketSignalled(object) then self.windowsConsume(object)
 		return 0
 	end 'winNtAssociateWaitCompletionPacket'
 
 	function winPacketSignalled(mutates self, object WinObject) returns bool
-		let found = self.packetWaiting(object)
-		if not found.isSome() then return false
-		let id = found.unwrap()
+		let id = try self.packetWaiting(object) otherwise return false
 		let packet = exchange(try process.windows.packets.get(id) otherwise panic("model: unknown wait packet"), value: WinPacket.idle)
 		match consumes packet 'packet'
 			idle or
@@ -265,7 +302,7 @@ extension Machine
 		var entry = completion
 		// Timer expiry hands on the clock of the thread that armed it, even when a different thread advances time.
 		if memory.races.watching 'clock'
-			let point = Point.of(PointKind.windowsSignal, id: object.waitableId().unwrap())
+			let point = Point.of(PointKind.windowsSignal, id: try object.waitableId() otherwise panic("model: a wait packet's object that is not waitable"))
 			entry.clock.join(memory.races.points.getOr(point.key, fallback: table.Known.none()))
 		end 'clock'
 		table.setItemAt(process.windows.packets, at: id, value: WinPacket.queued(port))
@@ -273,9 +310,7 @@ extension Machine
 	end 'deliverPacket'
 
 	function winNtCancelWaitCompletionPacket(mutates self, args Words) returns Count
-		let selected = process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.packet)
-		if not selected.isSome() then return ntInvalidHandle
-		let id = selected.unwrap()
+		let id = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.packet) otherwise return ntInvalidHandle
 		match consumes table.itemAt(process.windows.packets, at: id).clone() 'packet'
 			idle then return ntStatusCancelled
 			assigned then return ntStatusPending
@@ -288,8 +323,7 @@ extension Machine
 	function removePacket(mutates self, port Count, id Count, remove bool) returns Count
 		if not remove then return ntStatusPending
 		for at in 0 upto table.itemAt(process.windows.ports, at: port).count() 'entries'
-			let packet = table.itemAt(table.itemAt(process.windows.ports, at: port), at: at).packet.clone()
-			if not packet.isSome() or packet.unwrap() != id then continue 'entries'
+			if not table.itemAt(table.itemAt(process.windows.ports, at: port), at: at).packet.isPacket(id) then continue 'entries'
 			_ = try process.windows.ports.get(port).remove(at) otherwise panic("model: missing wait completion")
 			table.setItemAt(process.windows.packets, at: id, value: WinPacket.idle)
 			return 0

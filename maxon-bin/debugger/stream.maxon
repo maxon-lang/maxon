@@ -114,17 +114,23 @@ let traceNameField = "name"
 
 // TraceFault is why a reader of the stream could not read what a run left: the executable, whose table of names it reads,
 // could not be read or holds a table cut short, or the ring holds what its wire format does not allow, or was claimed by a
-// producer of another schema, neither of which a producer of this compiler's runtime writes.
+// producer of another schema, neither of which a producer of this compiler's runtime writes. noTable is an executable that
+// carries no table of names, as a build without --debugstream, and silentRing a run whose ring saw nothing, so that there is
+// nothing to sum up.
 export union TraceFault implements Error
 	unreadable(path String, reason String)
 	malformed(what String)
 	otherSchema(version SegmentWord)
+	noTable
+	silentRing
 
 	export function text() returns String
 		return match self 'fault'
 			unreadable(path, reason) gives "the executable {path} could not be read ({reason})"
 			malformed(what) gives "the debug stream holds {what}, which its wire format does not allow"
 			otherSchema(version) gives "the program writes the debug stream's schema {version}, not {traceSchemaVersion}: build it again with this compiler"
+			noTable gives "the program was not built with --debugstream, so it writes no trace ({notBuiltWithDebugStreamReason}): build it with `maxon build --debugstream`"
+			silentRing gives "the run's ring saw nothing"
 		end 'fault'
 	end 'text'
 end 'TraceFault'
@@ -265,11 +271,11 @@ export function drainTrace(mutates segment SharedSegment, names StringArray, end
 			drain.abandoned = try drain.abandoned + 1 otherwise panic("debugger: more abandoned entries than the ring's bytes")
 		end 'uncommitted' else if eventType != tracePadding 'event'
 			let entry = try segment.copyOut(at, byteCount: size as SegmentByteCount) otherwise panic("debugger: an entry of the debug stream lies past its segment")
-			let line = try traceLine(eventType, entry: entry, names: names, filter: filter)
-			match line 'line'
-				some(text) then drain.lines.push("{traceStamp((header shr 32) as Count)}{text}")
-				none then break 'line'
-			end 'line'
+			let log = filter.decodesLog() and isLogEntry(eventType)
+			if log or (filter.decodesSched() and isSchedEntry(eventType)) 'traced'
+				let line = (try traceLogLine(eventType, entry: entry, names: names)) if log else (try traceSchedLine(eventType, entry: entry))
+				drain.lines.push("{traceStamp((header shr 32) as Count)}{line}")
+			end 'traced'
 		end 'event'
 		read = try read + size otherwise panic("debugger: an entry of the debug stream past its write cursor")
 	end 'entries'
@@ -300,33 +306,29 @@ function paddedDigits(n Count, width Count) returns String
 	return text
 end 'paddedDigits'
 
-// traceLine is the line of an entry of a type of a family filter takes, or none for one it does not.
-function traceLine(eventType Count, entry ByteArray, names StringArray, filter commandline.TraceFilter) returns Option with String throws TraceFault
-	if filter.decodesLog() 'log'
-		let line = try traceLogLine(eventType, entry: entry, names: names)
-		if line.isSome() then return line
-	end 'log'
-	if filter.decodesSched() then return try traceSchedLine(eventType, entry: entry)
-	return Option.none
-end 'traceLine'
+function isLogEntry(eventType Count) returns bool
+	return eventType >= traceLogPhaseBegin and eventType <= traceLogText
+end 'isLogEntry'
+
+function isSchedEntry(eventType Count) returns bool
+	return eventType >= traceSchedFirst and eventType < traceSchedFirst + traceSchedNames.count()
+end 'isSchedEntry'
 
 // traceSchedLine is the line of an entry of the scheduler's family, `<event> g=<id> p=<id>` or a processor's `<event> p=<id>`, the
-// line an --async-trace build writes on standard error, or none for an entry of another family.
-function traceSchedLine(eventType Count, entry ByteArray) returns Option with String throws TraceFault
-	if eventType < traceSchedFirst or eventType >= traceSchedFirst + traceSchedNames.count() then return Option.none
+// line an --async-trace build writes on standard error.
+function traceSchedLine(eventType Count, entry ByteArray) returns String throws TraceFault
 	if entry.count() < traceSchedEntryBytes then throw TraceFault.malformed("a scheduler entry of type {eventType} of {entry.count()} bytes, short of the {traceSchedEntryBytes} its fields take")
 	let names = traceSchedNames
+	if eventType < traceSchedFirst then panic("debugger: an entry of type {eventType}, which is below the scheduler's family")
 	let index = eventType - traceSchedFirst
 	let name = try names.get(index) otherwise panic("debugger: a scheduler entry of type {eventType} past the family")
 	let proc = "p={entry.readWord64(traceSchedOffProc) as Count}"
-	if index + traceProcEvents >= names.count() then return Option.some("{name} {proc}")
-	return Option.some("{name} g={entry.readWord64(traceSchedOffSubject) as Count} {proc}")
+	if index + traceProcEvents >= names.count() then return "{name} {proc}"
+	return "{name} g={entry.readWord64(traceSchedOffSubject) as Count} {proc}"
 end 'traceSchedLine'
 
-// traceLogLine is the line of a log entry of a type, maxon's decoder's (DebugStreamDecoder.formatLogEvent), or none for an
-// entry of another family, which this reader does not decode.
-function traceLogLine(eventType Count, entry ByteArray, names StringArray) returns Option with String throws TraceFault
-	if eventType < traceLogPhaseBegin or eventType > traceLogText then return Option.none
+// traceLogLine is the line of a log entry of a type, maxon's decoder's (DebugStreamDecoder.formatLogEvent).
+function traceLogLine(eventType Count, entry ByteArray, names StringArray) returns String throws TraceFault
 	if entry.count() < traceLogFixedBytes then throw shortLogEntry(eventType, entry: entry, least: traceLogFixedBytes)
 	let fields = entry.readWord64(traceLogOffFields)
 	let unit = (fields shr 32) as Count
@@ -334,26 +336,23 @@ function traceLogLine(eventType Count, entry ByteArray, names StringArray) retur
 	if eventType == traceLogPhaseBegin or eventType == traceLogPhaseEnd 'phase'
 		let phase = traceName((fields and 0xFFFF) as Count, names: names)
 		let kind = "log_phase_begin" if eventType == traceLogPhaseBegin else "log_phase_end"
-		return Option.some("{kind} {phase} {who}")
+		return "{kind} {phase} {who}"
 	end 'phase'
 	let category = (fields and 0xFF) as Count
 	let level = ((fields shr 8) and 0xFF) as Count
 	let field = ((fields shr 16) and 0xFFFF) as Count
 	if eventType == traceLogEvent 'event'
 		if entry.count() < traceLogEventBytes then throw shortLogEntry(eventType, entry: entry, least: traceLogEventBytes)
-		return Option.some("log_event {traceName(field, names: names)} cat={category} lvl={level} {who} a0={entry.readWord64(traceLogOffArg0) as Count} a1={entry.readWord64(traceLogOffArg1) as Count}")
+		return "log_event {traceName(field, names: names)} cat={category} lvl={level} {who} a0={entry.readWord64(traceLogOffArg0) as Count} a1={entry.readWord64(traceLogOffArg1) as Count}"
 	end 'event'
 	// The text takes the place of the arguments, field bytes long.
-	var text = match consumes traceBytes(entry, at: traceLogOffArg0, length: field) 'text'
-		some(bytes) gives bytes
-		none then throw TraceFault.malformed("a log text of {field} bytes in an entry of {entry.count()}")
-	end 'text'
+	var text = try traceBytes(entry, at: traceLogOffArg0, length: field) otherwise throw TraceFault.malformed("a log text of {field} bytes in an entry of {entry.count()}")
 	while text.count() > 0 'trim'
 		let last = text.get(text.count() - 1)
 		if last != traceLineFeed and last != traceCarriageReturn then break 'trim'
 		_ = text.pop()
 	end 'trim'
-	return Option.some("log_text cat={category} lvl={level} {who} {escapedTraceText(String.from(text))}")
+	return "log_text cat={category} lvl={level} {who} {escapedTraceText(String.from(text))}"
 end 'traceLogLine'
 
 // shortLogEntry is the fault of a log entry of a type shorter than the least its fields take.
@@ -361,15 +360,15 @@ function shortLogEntry(eventType Count, entry ByteArray, least Count) returns Tr
 	return TraceFault.malformed("a log entry of type {eventType} of {entry.count()} bytes, short of the {least} its fields take")
 end 'shortLogEntry'
 
-// traceBytes are the length bytes of source from at, or none where they run past its end.
-function traceBytes(source ByteArray, at Count, length Count) returns Option with ByteArray
+// traceBytes are the length bytes of source from at, a miss where they run past its end.
+function traceBytes(source ByteArray, at Count, length Count) returns ByteArray throws Miss
 	var bytes = ByteArray.create(0)
 	for i in at upto source.count() 'bytes'
 		if bytes.count() == length then break 'bytes'
 		bytes.push(source.get(i))
 	end 'bytes'
-	if bytes.count() < length then return Option.none
-	return Option.some(bytes)
+	if bytes.count() < length then throw Miss.notFound
+	return bytes
 end 'traceBytes'
 
 // traceName is the name of an id in the table of the program's names, or `name=<id>` for 0 or an id the table lacks.
@@ -380,9 +379,9 @@ function traceName(id Count, names StringArray) returns String
 	return name.clone()
 end 'traceName'
 
-// traceNamesOf is the table of the names of the executable at path, or none where it carries none: a build without
+// traceNamesOf is the table of the names of the executable at path, noTable where it carries none: a build without
 // --debugstream.
-export function traceNamesOf(path String) returns Option with StringArray throws TraceFault
+export function traceNamesOf(path String) returns StringArray throws TraceFault
 	let file = try FilePath.from(path) otherwise throw TraceFault.unreadable(path.clone(), reason: "not a path")
 	let image = try File.readBinary(file) otherwise (e) 'unread'
 		throw TraceFault.unreadable(path.clone(), reason: "{e.name}")
@@ -391,25 +390,21 @@ export function traceNamesOf(path String) returns Option with StringArray throws
 end 'traceNamesOf'
 
 // traceNamesIn is the table of the names an executable's image carries (ir.debugStreamNameBlob): the names by their ids, the
-// empty name of id 0 first, or none where it carries no table, as a build without --debugstream does. The table is where the
+// empty name of id 0 first, noTable where it carries no table, as a build without --debugstream does. The table is where the
 // entry's first instruction takes its address (backend's keepDebugStreamNames), never where its magic first appears: a
 // program's own data may hold those bytes.
-function traceNamesIn(image ByteArray, path String) returns Option with StringArray throws TraceFault
-	let found = imagePlacesOf(image)
-	if not found.isSome() then return Option.none
-	let places = found.unwrap()
-	let address = tableAddress(image, places: places)
-	if not address.isSome() then return Option.none
+function traceNamesIn(image ByteArray, path String) returns StringArray throws TraceFault
+	let places = try imagePlacesOf(image) otherwise throw TraceFault.noTable
+	let address = try tableAddress(image, places: places) otherwise throw TraceFault.noTable
 	var opening = ir.debugStreamNameMagic.toByteArray()
 	opening.push(0)
-	let at = places.fileOffsetOf(address.unwrap(), count: opening.count())
-	if not at.isSome() then return Option.none
-	let start = at.unwrap()
+	let start = try places.fileOffsetOf(address, count: opening.count()) otherwise throw TraceFault.noTable
 	for i in 0 upto opening.count() 'opening'
-		let place = try start + i otherwise return Option.none
-		if (try image.get(place) otherwise return Option.none) != opening.get(i) then return Option.none
+		let place = try start + i otherwise throw TraceFault.noTable
+		let held = try image.get(place) otherwise throw TraceFault.noTable
+		if held != opening.get(i) then throw TraceFault.noTable
 	end 'opening'
-	return Option.some(try namesTableAt(image, at: start, path: path))
+	return try namesTableAt(image, at: start, path: path)
 end 'traceNamesIn'
 
 // namesTableAt reads the table of names whose magic starts at an offset of the image: the magic, a zero byte, and then the
@@ -420,10 +415,8 @@ function namesTableAt(image ByteArray, at Count, path String) returns StringArra
 	let count = try takeTraceField(image, at: place, path: path)
 	for _ in 0 upto count 'names'
 		let length = try takeTraceField(image, at: place, path: path)
-		match consumes traceBytes(image, at: place, length: length) 'name'
-			some(bytes) then names.push(String.from(bytes))
-			none then throw TraceFault.malformed("{path}: a table of names whose name of {length} bytes at {place} runs past the executable's {image.count()}")
-		end 'name'
+		let bytes = try traceBytes(image, at: place, length: length) otherwise throw TraceFault.malformed("{path}: a table of names whose name of {length} bytes at {place} runs past the executable's {image.count()}")
+		names.push(String.from(bytes))
 		place = try place + length otherwise panic("debugger: a name of the table past memory")
 	end 'names'
 	return names
@@ -483,56 +476,55 @@ let arm64PageShift = 12 as Count
 
 let arm64PageMask = 0xFFFFFFFFFFFFF000 as Count
 
-// tableAddress is the address the entry's first instruction takes as the table's, or none where it is no such instruction.
+// tableAddress is the address the entry's first instruction takes as the table's, a miss where it is no such instruction.
 // Each form is read as two 32-bit words, the first at the entry and the second where its architecture puts it.
-function tableAddress(image ByteArray, places ImagePlaces) returns Option with Count
+function tableAddress(image ByteArray, places ImagePlaces) returns Count throws Miss
 	let secondAt = match places.arch 'arch'
 		x64 gives leaDisplacementAt
 		arm64 gives arm64InstructionBytes
 		wasm32 gives panic("debugger: wasm32 has no tableAddress")
 	end 'arch'
-	let found = places.fileOffsetOf(places.entry, count: plus(secondAt, by: codeWordBytes))
-	if not found.isSome() then return Option.none
-	let at = found.unwrap()
-	let first = (try image.readWord32(at) otherwise return Option.none) as Count
-	let second = (try image.readWord32(plus(at, by: secondAt)) otherwise return Option.none) as Count
+	let at = try places.fileOffsetOf(places.entry, count: plus(secondAt, by: codeWordBytes)) otherwise throw Miss.notFound
+	let first = (try image.readWord32(at) otherwise throw Miss.notFound) as Count
+	let second = (try image.readWord32(plus(at, by: secondAt)) otherwise throw Miss.notFound) as Count
 	return match places.arch 'arch'
-		x64 gives x64TableAddress(first, displacement: second, entry: places.entry)
-		arm64 gives arm64TableAddress(first, add: second, entry: places.entry)
+		x64 gives try x64TableAddress(first, displacement: second, entry: places.entry)
+		arm64 gives try arm64TableAddress(first, add: second, entry: places.entry)
 		wasm32 gives panic("debugger: wasm32 has no tableAddress")
 	end 'arch'
 end 'tableAddress'
 
 // An address is a word here, whose arithmetic wraps as the processor's does: a displacement back is a sum.
-function x64TableAddress(first Count, displacement Count, entry Count) returns Option with Count
-	if (first and leaOpcodeMask) != leaRaxRip then return Option.none
-	return Option.some(plus(plus(entry, by: leaRaxRipBytes), by: target.signExtended(displacement, bits: leaDisplacementBits)))
+function x64TableAddress(first Count, displacement Count, entry Count) returns Count throws Miss
+	if (first and leaOpcodeMask) != leaRaxRip then throw Miss.notFound
+	return plus(plus(entry, by: leaRaxRipBytes), by: target.signExtended(displacement, bits: leaDisplacementBits))
 end 'x64TableAddress'
 
-function arm64TableAddress(adrp Count, add Count, entry Count) returns Option with Count
-	if (adrp and adrpMask) != adrpBits or (add and addImmediateMask) != addImmediateBits then return Option.none
+function arm64TableAddress(adrp Count, add Count, entry Count) returns Count throws Miss
+	if (adrp and adrpMask) != adrpBits or (add and addImmediateMask) != addImmediateBits then throw Miss.notFound
 	let register = adrp and arm64RegisterMask
-	if (add and arm64RegisterMask) != register or ((add shr arm64SourceShift) and arm64RegisterMask) != register then return Option.none
+	if (add and arm64RegisterMask) != register or ((add shr arm64SourceShift) and arm64RegisterMask) != register then throw Miss.notFound
 	let pages = (((adrp shr adrpHighShift) and adrpHighMask) shl adrpLowBits) or ((adrp shr adrpLowShift) and adrpLowMask)
 	let page = entry and arm64PageMask
 	let pageOffset = arm64Imm12(add)
-	return Option.some(plus(plus(page, by: ((target.signExtended(pages, bits: adrpPageBits) as Word) shl arm64PageShift) as Count), by: pageOffset))
+	return plus(plus(page, by: ((target.signExtended(pages, bits: adrpPageBits) as Word) shl arm64PageShift) as Count), by: pageOffset)
 end 'arm64TableAddress'
 
 // The percent of the ring the summary's peak is of.
 let tracePercent = 100 as Count
 
-// traceSummary is the monitor's closing line, maxon's, or none for a run whose ring saw nothing: a program that never attached.
-export function traceSummary(segment SharedSegment, abandoned Count) returns Option with String throws TraceFault
+// traceSummary is the monitor's closing line, maxon's, silentRing for a run whose ring saw nothing: a program that never
+// attached.
+export function traceSummary(segment SharedSegment, abandoned Count) returns String throws TraceFault
 	let total = try traceCount(segment, at: traceOffTotalEvents, what: "count of events")
 	let dropped = try traceCount(segment, at: traceOffDroppedEvents, what: "count of dropped events")
-	if total == 0 and dropped == 0 and abandoned == 0 then return Option.none
+	if total == 0 and dropped == 0 and abandoned == 0 then throw TraceFault.silentRing
 	let peak = try traceCount(segment, at: traceOffPeakUsed, what: "peak use")
 	if peak > traceRingBytes then throw TraceFault.malformed("a peak use of {peak} bytes of a ring of {traceRingBytes}")
 	let percent = peak * tracePercent / traceRingBytes
 	var note = ""
 	if abandoned != 0 then note = ", {abandoned} abandoned (producer died mid-entry)"
-	return Option.some("{traceSummaryPrefix} {total} events, {dropped} dropped{note}, peak buffer: {peak} bytes / {traceRingBytes} bytes ({percent}%)")
+	return "{traceSummaryPrefix} {total} events, {dropped} dropped{note}, peak buffer: {peak} bytes / {traceRingBytes} bytes ({percent}%)"
 end 'traceSummary'
 
 // normalizedLogTrace is a trace as a spec test's log-trace block holds it, maxon's runner's normalization of it: the lines of
@@ -623,23 +615,32 @@ type TraceLines
 	end 'latest'
 end 'TraceLines'
 
+// DrainState is whether a ring is still drained, or the fault that stopped its drains.
+union DrainState
+	reading
+	stopped(fault TraceFault)
+end 'DrainState'
+
 // TraceRing is the stream of a session that `debug --trace` started: the segment the program writes, the names of its
 // executable, the latest lines drained from it, and the fault that stopped the drains, if one did.
 type TraceRing
 	var segment as SharedSegment
 	var names as StringArray
 	var lines as TraceLines
-	var fault as Option with TraceFault
+	var state as DrainState
 	var name as String
 	var door as __RingDoor
 
 	static function make(consumes segment SharedSegment, consumes names StringArray, consumes name String, consumes door __RingDoor) returns TraceRing
-		return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), fault: Option.none, name: name, door: door}
+		return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), state: DrainState.reading, name: name, door: door}
 	end 'make'
 
 	// isRead is whether the ring is still drained: one whose drains a fault stopped would answer every wait for its fill at once.
 	function isRead() returns bool
-		return not fault.isSome()
+		return match state 'state'
+			reading gives true
+			stopped gives false
+		end 'state'
 	end 'isRead'
 
 	// halfFull waits for the ring to fill to its half, which leaves the producer the other half to write while the session wakes.
@@ -651,9 +652,9 @@ type TraceRing
 	// drain keeps the lines the ring holds; ended is whether the program has ended, so that no producer is left to commit an
 	// entry. A fault stops every later drain, and `trace` answers it.
 	function drain(mutates self, ended bool)
-		if fault.isSome() then return
+		if not self.isRead() then return
 		let drained = try drainTrace(segment, names: names, ended: ended, filter: commandline.TraceFilter.all) otherwise (e) 'refused'
-			fault = Option.some(e)
+			state = DrainState.stopped(e)
 			return
 		end 'refused'
 		for line in drained.lines 'lines'
@@ -664,16 +665,22 @@ type TraceRing
 	// answer is `trace`'s answer: the latest count lines and the events the producer dropped, or the fault that stopped the
 	// drains.
 	function answer(count Count) returns DebugReply
-		match fault 'fault'
-			some(e) then return DebugReply.failed(e.text())
-			none then break
-		end 'fault'
+		match state 'state'
+			stopped(fault) then return DebugReply.failed(fault.text())
+			reading then break
+		end 'state'
 		let dropped = try traceCount(segment, at: traceOffDroppedEvents, what: "count of dropped events") otherwise (e) 'unread'
 			return DebugReply.failed(e.text())
 		end 'unread'
 		return DebugReply.traced(lines.latest(count), dropped: dropped)
 	end 'answer'
 end 'TraceRing'
+
+// SessionRing is the debug stream of a session's program, unrequested for a session started without one.
+union SessionRing
+	unrequested
+	opened(ring TraceRing)
+end 'SessionRing'
 
 // TraceOpening is a traced session's stream made ready before the launch, or why it cannot be.
 union TraceOpening
@@ -689,11 +696,9 @@ let notBuiltWithDebugStreamReason = "program-not-built-with-debugstream"
 // since a program that has logged nothing yet is no different from one that cannot. The session drops its ring with no word of
 // it, so the ring's mark is left to scratches, which removes it at the process's end.
 function openTrace(exe String, scratches scratch.Registry.handle) returns TraceOpening
-	let carried = try traceNamesOf(exe) otherwise (e) 'unread'
+	let names = try traceNamesOf(exe) otherwise (e) 'unread'
 		return TraceOpening.refused(e.text())
 	end 'unread'
-	if not carried.isSome() then return TraceOpening.refused("the program was not built with --debugstream, so it writes no trace ({notBuiltWithDebugStreamReason}): build it with `maxon build --debugstream`")
-	let names = carried.unwrap()
 	match consumes openBellRing(scratches, serial: 0) 'ringed'
 		opened(segment, door, ring) then return TraceOpening.opened(TraceRing.make(segment, names: names, name: ring.name.clone(), door: door))
 		refused(reason) then return TraceOpening.refused(reason)

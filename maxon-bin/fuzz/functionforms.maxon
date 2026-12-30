@@ -91,26 +91,40 @@ type ClosureCell
 
 	// decision is what the meetings say, as that of the first table does.
 	function decision() returns HeldDecision
-		var met = HeldMets.create(0)
+		var refused = HeldDecisions.create(0)
 		for meeting in ClosureMeeting.allCases 'meetings'
-			met.push(self.meet(meeting))
+			try self.meet(meeting) otherwise (refusal) 'refused'
+				refused.push(HeldDecision.make(refusal.answer(), arm: self.asked(meeting)))
+			end 'refused'
 		end 'meetings'
-		let refusal = refusalOf(met, cell: self.text())
-		if refusal.isSome() then return refusal.clone().unwrap()
+		if refused.count() > 0 then return decidingRefusal(refused)
 		return writtenDecision(self.keeps(), code: self.code(), keptArm: "kept {value.name} {wait.name}", ruledArm: "ruled {value.name} {wait.name}")
 	end 'decision'
 
-	function meet(meeting ClosureMeeting) returns HeldMet
-		return match meeting 'meeting'
-			valueOfLender gives HeldMet.make(self.lenderOfValue(), asked: "valueOfLender {value.name} {lender.name}")
-			valueOfSource gives HeldMet.make(self.sourceWritten(), asked: "valueOfSource {value.name} {source.name}")
-			waitForValue gives HeldMet.make(self.waitOffered(), asked: "waitForValue {value.name} {wait.name}")
-			changeWhileWaiting gives HeldMet.make(self.changeOffered(), asked: "changeWhileWaiting {value.name} {wait.name} {change.name}")
-			changeOfLender gives HeldMet.make(self.changeRefused(), asked: "changeOfLender {lender.name} {change.name}")
-			sourceOfValue gives HeldMet.make(self.sourceRefused(), asked: "sourceOfValue {value.name} {source.name}")
-			waitOfValue gives HeldMet.make(self.waitRefused(), asked: "waitOfValue {value.name} {wait.name}")
+	function meet(meeting ClosureMeeting) throws HeldRefusal
+		match meeting 'meeting'
+			valueOfLender then try self.lenderOfValue()
+			valueOfSource then try self.sourceWritten()
+			waitForValue then try self.waitOffered()
+			changeWhileWaiting then try self.changeOffered()
+			changeOfLender then try self.changeRefused()
+			sourceOfValue then try self.sourceRefused()
+			waitOfValue then try self.waitRefused()
 		end 'meeting'
 	end 'meet'
+
+	// asked names a meeting and the members that it asks of.
+	function asked(meeting ClosureMeeting) returns String
+		return match meeting 'meeting'
+			valueOfLender gives "valueOfLender {value.name} {lender.name}"
+			valueOfSource gives "valueOfSource {value.name} {source.name}"
+			waitForValue gives "waitForValue {value.name} {wait.name}"
+			changeWhileWaiting gives "changeWhileWaiting {value.name} {wait.name} {change.name}"
+			changeOfLender gives "changeOfLender {lender.name} {change.name}"
+			sourceOfValue gives "sourceOfValue {value.name} {source.name}"
+			waitOfValue gives "waitOfValue {value.name} {wait.name}"
+		end 'meeting'
+	end 'asked'
 
 	// borrows is whether the function value holds a borrow of a lender.
 	function borrows() returns bool
@@ -135,92 +149,107 @@ type ClosureCell
 	end 'mutates'
 
 	// lenderOfValue is what no text writes of a value over a lender. A new member of either answers whether one does.
-	function lenderOfValue() returns Option with HeldAnswer
-		return match value 'value'
+	function lenderOfValue() throws HeldRefusal
+		match value 'value'
 			reads or
-			changes gives Option.none
-			owns gives match lender 'ofOwned'
-				variable gives Option.none
-				// The closure moved the whole record in, so only the move of another record meets nothing of it.
-				field gives Option.none if change == ClosureChange.moved else Option.some(HeldAnswer.impossible(diag.errUseAfterMove))
-				parameter gives Option.some(HeldAnswer.unwritable(Unwritable.borrowsWhatIsLent))
-				// The closure would move 'self' in, whose destructor no closure runs.
-				receiver gives Option.some(HeldAnswer.impossible(diag.errNotDroppable))
-			end 'ofOwned'
-			lent gives match lender 'ofLent'
-				variable gives Option.none
-				field or
-				parameter or
-				receiver gives Option.some(HeldAnswer.unwritable(Unwritable.callerHoldsLender))
-			end 'ofLent'
+			changes then return
+			owns then try self.lenderOfOwned()
+			lent then try self.lenderOfLent()
 		end 'value'
 	end 'lenderOfValue'
 
+	function lenderOfOwned() throws HeldRefusal
+		match lender 'ofOwned'
+			variable then return
+			// The closure moved the whole record in, so only the move of another record meets nothing of it.
+			field then try refuseWhere(change != ClosureChange.moved, refusal: HeldRefusal.impossible(diag.errUseAfterMove))
+			parameter then throw HeldRefusal.unwritable(Unwritable.borrowsWhatIsLent)
+			// The closure would move 'self' in, whose destructor no closure runs.
+			receiver then throw HeldRefusal.impossible(diag.errNotDroppable)
+		end 'ofOwned'
+	end 'lenderOfOwned'
+
+	function lenderOfLent() throws HeldRefusal
+		match lender 'ofLent'
+			variable then return
+			field or
+			parameter or
+			receiver then throw HeldRefusal.unwritable(Unwritable.callerHoldsLender)
+		end 'ofLent'
+	end 'lenderOfLent'
+
 	// sourceWritten refuses the closure written in place as a value that was lent.
-	function sourceWritten() returns Option with HeldAnswer
-		if value != ClosureValue.lent or source != ClosureSource.written then return Option.none
-		return Option.some(HeldAnswer.unwritable(Unwritable.lentIsNamed))
+	function sourceWritten() throws HeldRefusal
+		if value == ClosureValue.lent and source == ClosureSource.written then throw HeldRefusal.unwritable(Unwritable.lentIsNamed)
 	end 'sourceWritten'
 
 	// waitOffered is where a lent function value cannot wait. A new member of either answers it.
-	function waitOffered() returns Option with HeldAnswer
-		if value != ClosureValue.lent then return Option.none
-		return match wait 'wait'
+	function waitOffered() throws HeldRefusal
+		if value != ClosureValue.lent then return
+		match wait 'wait'
 			beside or
 			parallel or
-			drained gives Option.some(HeldAnswer.unwritable(Unwritable.callerHoldsLender))
+			drained then throw HeldRefusal.unwritable(Unwritable.callerHoldsLender)
 			bound or
 			coroutine or
 			promised or
 			returned or
 			stored or
 			captured or
-			cloned gives Option.none
+			cloned then return
 		end 'wait'
 	end 'waitOffered'
 
 	// changeOffered is which changes each wait can meet. A new member of either answers it.
-	function changeOffered() returns Option with HeldAnswer
+	function changeOffered() throws HeldRefusal
 		if value == ClosureValue.lent 'call'
-			if change == ClosureChange.ended then return Option.none
-			return Option.some(HeldAnswer.unwritable(Unwritable.lentMeetsItsCall))
+			try refuseWhere(change != ClosureChange.ended, refusal: HeldRefusal.unwritable(Unwritable.lentMeetsItsCall))
+			return
 		end 'call'
-		return match wait 'wait'
-			parallel gives onlyChange(change, offered: ClosureChange.changed, why: Unwritable.parallelMeetsElements)
-			drained gives onlyChange(change, offered: ClosureChange.partMoved, why: Unwritable.drainMovesOut)
+		match wait 'wait'
+			parallel then try onlyChange(change, offered: ClosureChange.changed, why: Unwritable.parallelMeetsElements)
+			drained then try onlyChange(change, offered: ClosureChange.partMoved, why: Unwritable.drainMovesOut)
 			returned or
-			promised gives onlyChange(change, offered: ClosureChange.ended, why: Unwritable.nothingRunsAfterReturn)
+			promised then try onlyChange(change, offered: ClosureChange.ended, why: Unwritable.nothingRunsAfterReturn)
 			bound or
 			beside or
 			coroutine or
 			stored or
 			captured or
-			cloned gives Option.some(HeldAnswer.unwritable(Unwritable.blockEndsName)) if change == ClosureChange.ended else Option.none
+			cloned then try refuseWhere(change == ClosureChange.ended, refusal: HeldRefusal.unwritable(Unwritable.blockEndsName))
 		end 'wait'
 	end 'changeOffered'
 
 	// changeRefused is what the rule meant refuses of a lender whatever borrows it. A new member of either answers it.
-	function changeRefused() returns Option with HeldAnswer
-		let moving = Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
-		// A coroutine under which a borrowed place is changed refuses every use of it, the move among them, and speaks first.
-		let whole = Option.some(HeldAnswer.impossible(diag.errUseAfterMove if wait == ClosureWait.coroutine and value == ClosureValue.changes else diag.errMoveOutOfBorrow))
-		return match lender 'lender'
+	function changeRefused() throws HeldRefusal
+		match lender 'lender'
 			// A variable that is read by a type without the clause is a parameter.
-			variable gives moving if self.lentVariable() and change == ClosureChange.moved else Option.none
-			field gives Option.none
-			parameter gives match change 'ofParameter'
-				// A drain moves the elements out and leaves the field.
-				partMoved gives Option.none if wait == ClosureWait.drained else moving
-				moved gives whole
-				replaced or
-				changed or
-				exchanged or
-				ended gives Option.none
-			end 'ofParameter'
+			variable then try refuseWhere(self.lentVariable() and change == ClosureChange.moved, refusal: HeldRefusal.impossible(diag.errMoveOutOfBorrow))
+			field then return
+			parameter then try self.changeOfParameterRefused()
 			// A destructor ends its 'self' whole through another destructor of the type.
-			receiver gives Option.none
+			receiver then return
 		end 'lender'
 	end 'changeRefused'
+
+	function changeOfParameterRefused() throws HeldRefusal
+		match change 'ofParameter'
+			// A drain moves the elements out and leaves the field.
+			partMoved then try refuseWhere(wait != ClosureWait.drained, refusal: HeldRefusal.impossible(diag.errMoveOutOfBorrow))
+			// A coroutine under which a borrowed place is changed refuses every use of it, the move among them, and speaks first.
+			moved then throw HeldRefusal.impossible(diag.errUseAfterMove if wait == ClosureWait.coroutine and value == ClosureValue.changes else diag.errMoveOutOfBorrow)
+			replaced or
+			changed or
+			exchanged or
+			ended then return
+		end 'ofParameter'
+	end 'changeOfParameterRefused'
+
+	// passesChange is whether changeRefused passes the cell.
+	function passesChange() returns bool
+		try self.changeRefused() otherwise return false
+		return true
+	end 'passesChange'
 
 	// lentVariable is whether the lender is a variable of the caller that the function of the case is lent to change.
 	function lentVariable() returns bool
@@ -229,24 +258,24 @@ type ClosureCell
 
 	// sourceRefused is what the rule refuses where the function value comes from the source. A new member of either answers
 	// it.
-	function sourceRefused() returns Option with HeldAnswer
+	function sourceRefused() throws HeldRefusal
 		// A generic type whose argument must be Copyable is given no type that mutates its captures.
-		if source == ClosureSource.generic and self.borrows() then return Option.some(HeldAnswer.impossible(diag.errBoundNotMet if self.mutates() else diag.errClosureBorrow))
+		if source == ClosureSource.generic and self.borrows() then throw HeldRefusal.impossible(diag.errBoundNotMet if self.mutates() else diag.errClosureBorrow)
 		// A function value that mutates its captures is called and passed on from a place that may be changed, which what a call
 		// lends is not. Where it waits otherwise, the rule of that wait speaks first.
-		if not self.mutates() or not self.lends() then return Option.none
+		if not self.mutates() or not self.lends() then return
 		let tuple = source == ClosureSource.tupleMember
-		return match wait 'wait'
+		match wait 'wait'
 			bound or
 			captured or
-			drained gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField if tuple else diag.errAssignToImmutable))
-			parallel gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField if tuple else diag.errParallelWrite))
+			drained then throw HeldRefusal.impossible(diag.errMoveOutOfField if tuple else diag.errAssignToImmutable)
+			parallel then throw HeldRefusal.impossible(diag.errMoveOutOfField if tuple else diag.errParallelWrite)
 			beside or
-			coroutine gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable))
+			coroutine then throw HeldRefusal.impossible(diag.errAssignToImmutable)
 			promised or
 			returned or
 			stored or
-			cloned gives Option.none
+			cloned then return
 		end 'wait'
 	end 'sourceRefused'
 
@@ -292,29 +321,32 @@ type ClosureCell
 
 	// waitRefused is what the rule refuses where the function value waits, whatever becomes of its lender. A new member of
 	// either answers it.
-	function waitRefused() returns Option with HeldAnswer
-		if value == ClosureValue.owns then return self.ownedTied()
-		return match wait 'wait'
+	function waitRefused() throws HeldRefusal
+		if value == ClosureValue.owns 'owned'
+			try self.ownedTied()
+			return
+		end 'owned'
+		match wait 'wait'
 			returned or
-			stored gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
-			cloned gives Option.some(HeldAnswer.impossible(diag.errNotCopyable if self.mutates() else diag.errClosureBorrow))
-			promised gives Option.some(HeldAnswer.impossible(diag.errTiedPromise))
+			stored then throw HeldRefusal.impossible(diag.errClosureBorrow)
+			cloned then throw HeldRefusal.impossible(diag.errNotCopyable if self.mutates() else diag.errClosureBorrow)
+			promised then throw HeldRefusal.impossible(diag.errTiedPromise)
 			// An iteration changes nothing that it did not declare, a function value that mutates its captures among that. What
 			// only reads, and what the iteration declares, it may call.
-			parallel gives Option.some(HeldAnswer.impossible(diag.errParallelWrite)) if self.mutates() and not (self.madeInside() and value == ClosureValue.reads) else Option.none
+			parallel then try refuseWhere(self.mutates() and not (self.madeInside() and value == ClosureValue.reads), refusal: HeldRefusal.impossible(diag.errParallelWrite))
 			bound or
 			beside or
 			drained or
 			coroutine or
-			captured gives Option.none
+			captured then return
 		end 'wait'
 	end 'waitRefused'
 
 	// ownedTied ties the promise of a call that is lent a function value from a place of the function, which holds it until the
 	// await, though the closure owns what it captured.
-	function ownedTied() returns Option with HeldAnswer
-		if wait != ClosureWait.promised then return Option.none
-		return match source 'source'
+	function ownedTied() throws HeldRefusal
+		if wait != ClosureWait.promised then return
+		match source 'source'
 			named or
 			lentTry or
 			fallback or
@@ -322,12 +354,12 @@ type ClosureCell
 			conditionalFallback or
 			tupleMember or
 			lentOn or
-			witness gives Option.some(HeldAnswer.impossible(diag.errTiedPromise))
+			witness then throw HeldRefusal.impossible(diag.errTiedPromise)
 			written or
 			conditional or
 			matched or
 			cast or
-			generic gives Option.none
+			generic then return
 		end 'source'
 	end 'ownedTied'
 
@@ -410,7 +442,7 @@ type ClosureCell
 		var out = StringList.create(0)
 		if not self.borrows() then return out
 		// A move that no text may make is also the change that the borrow refuses.
-		if self.changeRefused().isSome() then out.push(self.code())
+		if not self.passesChange() then out.push(self.code())
 		if not self.mutates() then return out
 		// A closure that a name holds meets the loop over its lender.
 		if wait == ClosureWait.parallel then out.push(diag.errExclusivity.clone())
@@ -422,8 +454,8 @@ type ClosureCell
 	end 'beside'
 end 'ClosureCell'
 
-function onlyChange(change ClosureChange, offered ClosureChange, why Unwritable) returns Option with HeldAnswer
-	return Option.none if change == offered else Option.some(HeldAnswer.unwritable(why))
+function onlyChange(change ClosureChange, offered ClosureChange, why Unwritable) throws HeldRefusal
+	try refuseWhere(change != offered, refusal: HeldRefusal.unwritable(why))
 end 'onlyChange'
 
 // ClosureBlock is a block of the table: the members of each axis that it crosses.

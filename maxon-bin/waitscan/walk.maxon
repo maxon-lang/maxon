@@ -173,15 +173,20 @@ type Walk
 		end 'open'
 	end 'met'
 
-	// bindingOf is the innermost binding of the name in scope, none for a name that the callable does not bind.
-	function bindingOf(name String) returns Option with Binding
+	// binds is whether the callable binds the name in scope.
+	function binds(name String) returns bool
+		return try (self.bindingOf(name).name == name) otherwise false
+	end 'binds'
+
+	// bindingOf is the innermost binding of the name in scope.
+	function bindingOf(name String) returns Binding throws Miss
 		var at = bindings.count()
 		while at > 0 'bound'
 			at = at - 1
 			let binding = try bindings.get(at) otherwise panic("waitscan: a name past the walk's")
-			if binding.name == name then return Option.some(binding.clone())
+			if binding.name == name then return binding.clone()
 		end 'bound'
-		return Option.none
+		throw Miss.notFound
 	end 'bindingOf'
 
 	// isNamed is whether the callee names a callable of the list: a function by its name, a method of the type that holds the
@@ -211,9 +216,8 @@ function bindHolder(m ast.ParsedModule, callable syntax.Callable, mutates w Walk
 	for d in m.decls 'decls'
 		if d.name() != callable.holder then continue 'decls'
 		if d.isExtension() then continue 'decls'
-		match consumes d.record() 'record'
-			some(td) then bindFields(w, fields: td.fields)
-			none then break
+		if let td = try d.record() 'record'
+			bindFields(w, fields: td.fields)
 		end 'record'
 		return
 	end 'decls'
@@ -445,9 +449,8 @@ end 'walkTryPanic'
 
 function walkHandler(t ast.Tree, mutates w Walk, e ast.NodeID, block ast.NodeID)
 	let kept = w.bindings.count()
-	match consumes ast.tryBinding(t, e: e) 'binding'
-		some(name) then w.bind(name, kind: BindingKind.held, init: ast.nodeOf(0))
-		none then break
+	if let name = try ast.tryBinding(t, e: e) 'binding'
+		w.bind(name, kind: BindingKind.held, init: ast.nodeOf(0))
 	end 'binding'
 	walkOnState(t, w: w, id: block)
 	w.unbind(kept)
@@ -623,7 +626,7 @@ end 'isWait'
 // call whose body the scan cannot read but the few that judge nothing.
 function mayEnd(t ast.Tree, w Walk, call ast.NodeID) returns bool
 	let callee = calleeText(t, callee: ast.callExprCallee(t, id: call))
-	if w.bindingOf(callee).isSome() then return true
+	if w.binds(callee) then return true
 	if w.isNamed(w.calls.declared, callee: callee) then return w.isNamed(w.calls.enders, callee: callee)
 	return not judgesNothing(callee)
 end 'mayEnd'
@@ -647,10 +650,8 @@ end 'sleeps'
 
 // importsSleep is whether the first argument of the call, which imports a function of the host, is the name of one that sleeps.
 function importsSleep(t ast.Tree, call ast.NodeID) returns bool
-	return match ast.firstArgument(t, call: call) 'first'
-		some(first) gives t.kindOf(first) == ast.NodeKind.strLit and hostSleeps.contains(ast.strPartsText(t, partsRef: ast.strLitPartsRef(t, id: first)))
-		none gives false
-	end 'first'
+	let first = try ast.firstArgument(t, call: call) otherwise return false
+	return t.kindOf(first) == ast.NodeKind.strLit and hostSleeps.contains(ast.strPartsText(t, partsRef: ast.strLitPartsRef(t, id: first)))
 end 'importsSleep'
 
 // calleeText is the function a call names as the program writes it, a name or a member of a name, and empty for any other callee.

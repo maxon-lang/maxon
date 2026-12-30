@@ -29,6 +29,12 @@ typealias Scalars = Array with Count
 
 typealias Depth = int(0 to 1000)
 
+union Atom
+	expression(index Count)
+	flags
+	comment
+end 'Atom'
+
 type Parser
 	var pattern as String
 	var chars as Scalars
@@ -141,8 +147,9 @@ type Parser
 				if parts.isEmpty() then throw self.refused("repetition operator missing expression", first: first, last: past(first, by: 1))
 			end 'nothing'
 			match consumes try self.atom() 'atom'
-				some(node) then parts.push(node)
-				none then continue 'parts'
+				expression(node) then parts.push(node)
+				flags or
+				comment then continue 'parts'
 			end 'atom'
 			try self.repeated(parts)
 		end 'parts'
@@ -225,18 +232,14 @@ type Parser
 	function counts(mutates self) returns (RepeatCount, RepeatMost) throws RegexError
 		let first = at
 		self.advance()
-		let least = try self.count(first)
-		let low = match least 'least'
-			some(n) gives n
-			none gives 0 as RepeatCount
-		end 'least'
+		self.skipSpaces()
+		let hasLeast = isDigit(self.peek())
+		let low = try self.count(first) if hasLeast else 0 as RepeatCount
 		var most = RepeatMost.times(low)
 		if self.taken(",") 'range'
-			match try self.count(first) 'most'
-				some(high) then most = try self.ranged(low, high: high, first: first)
-				none then most = RepeatMost.noEnd
-			end 'most'
-		end 'range' else if not least.isSome() 'none'
+			self.skipSpaces()
+			most = try self.ranged(low, high: try self.count(first), first: first) if isDigit(self.peek()) else RepeatMost.noEnd
+		end 'range' else if not hasLeast 'none'
 			throw self.refused("repetition quantifier expects a valid decimal", first: first)
 		end 'none'
 		if not self.taken("\}") then throw self.refused("unclosed counted repetition", first: first)
@@ -248,19 +251,15 @@ type Parser
 		return RepeatMost.times(high)
 	end 'ranged'
 
-	function count(mutates self, first Count) returns Option with RepeatCount throws RegexError
-		self.skipSpaces()
+	function count(mutates self, first Count) returns RepeatCount throws RegexError
 		var value = 0 as Count
-		var digits = false
 		while isDigit(self.peek()) 'digits'
-			digits = true
 			value = withDigit(value, base: 10, digit: hexDigit(self.peek()))
 			if value > 65535 then throw self.refused("repetition quantifier expects a valid decimal", first: first)
 			self.advance()
 		end 'digits'
 		self.skipSpaces()
-		if not digits then return Option.none
-		return Option.some(try value as RepeatCount otherwise panic("Parser.count: a count in its range"))
+		return try value as RepeatCount otherwise panic("Parser.count: a count in its range")
 	end 'count'
 
 	function skipSpaces(mutates self)
@@ -269,22 +268,21 @@ type Parser
 		end 'spaces'
 	end 'skipSpaces'
 
-	// atom is the next part before its repetitions, none for one that only sets flags or is a comment.
-	function atom(mutates self) returns Option with Count throws RegexError
+	function atom(mutates self) returns Atom throws RegexError
 		let first = at
 		let c = self.peek()
 		if c == 0x28 then return try self.group()
 		if c == 0x5B 'class'
 			let set = try self.bracketed()
-			return Option.some(self.classNode(set))
+			return Atom.expression(self.classNode(set))
 		end 'class'
-		if c == 0x5C then return Option.some(try self.escape())
+		if c == 0x5C then return Atom.expression(try self.escape())
 		self.advance()
-		if c == 0x2E then return Option.some(self.dot())
-		if c == 0x5E then return Option.some(self.look(self.lineLook(true)))
-		if c == 0x24 then return Option.some(self.look(self.lineLook(false)))
+		if c == 0x2E then return Atom.expression(self.dot())
+		if c == 0x5E then return Atom.expression(self.look(self.lineLook(true)))
+		if c == 0x24 then return Atom.expression(self.look(self.lineLook(false)))
 		if c == 0x7B and not self.isPcre() then throw self.refused("repetition operator missing expression", first: first)
-		return Option.some(self.literal(c))
+		return Atom.expression(self.literal(c))
 	end 'atom'
 
 	function look(mutates self, look Look) returns Count
@@ -309,21 +307,26 @@ type Parser
 		return self.classNode(set.negated(self.most()))
 	end 'dot'
 
-	function group(mutates self) returns Option with Count throws RegexError
+	function group(mutates self) returns Atom throws RegexError
 		let first = at
 		try self.deeper(first)
 		self.advance()
 		let outer = flags.clone()
-		var node as Option with Count
+		var node as Atom
 		if self.isPcre() and self.peek() == 0x2A then throw self.refused("(*VERB) not recognized or malformed", first: first)
 		if self.taken("?") 'special'
 			node = try self.special(first)
-			if not node.isSome() 'flags'
+			let closed = match node 'kind'
+				expression gives false
+				flags or
+				comment gives true
+			end 'kind'
+			if closed 'flags'
 				self.shallower()
-				return Option.none
+				return node
 			end 'flags'
 		end 'special' else 'captured'
-			node = Option.some(try self.captured("", first: first))
+			node = Atom.expression(try self.captured("", first: first))
 		end 'captured'
 		try self.closed(first)
 		flags = outer
@@ -349,28 +352,27 @@ type Parser
 		return tree.add(Node.capture(child, index: index))
 	end 'captured'
 
-	// special is a group after its `(?`: none for `(?flags)` and a comment, whose parenthesis it moves past.
-	function special(mutates self, first Count) returns Option with Count throws RegexError
-		if self.taken("P<") or (self.peek() == 0x3C and self.peek(1) != 0x3D and self.peek(1) != 0x21 and self.taken("<")) then return Option.some(try self.captured(try self.name(0x3E), first: first))
+	function special(mutates self, first Count) returns Atom throws RegexError
+		if self.taken("P<") or (self.peek() == 0x3C and self.peek(1) != 0x3D and self.peek(1) != 0x21 and self.taken("<")) then return Atom.expression(try self.captured(try self.name(0x3E), first: first))
 		if self.isPcre() 'pcre'
-			if self.taken("'") then return Option.some(try self.captured(try self.name(0x27), first: first))
-			if self.taken("=") then return Option.some(try self.around(true, negated: false))
-			if self.taken("!") then return Option.some(try self.around(true, negated: true))
-			if self.taken("<=") then return Option.some(try self.around(false, negated: false))
-			if self.taken("<!") then return Option.some(try self.around(false, negated: true))
-			if self.taken("P=") then return Option.some(try self.backNamed(0x29, first: first))
+			if self.taken("'") then return Atom.expression(try self.captured(try self.name(0x27), first: first))
+			if self.taken("=") then return Atom.expression(try self.around(true, negated: false))
+			if self.taken("!") then return Atom.expression(try self.around(true, negated: true))
+			if self.taken("<=") then return Atom.expression(try self.around(false, negated: false))
+			if self.taken("<!") then return Atom.expression(try self.around(false, negated: true))
+			if self.taken("P=") then return Atom.expression(try self.backNamed(0x29, first: first))
 			if self.taken(">") 'atomic'
 				let child = try self.alternation()
-				return Option.some(tree.add(Node.atomic(child)))
+				return Atom.expression(tree.add(Node.atomic(child)))
 			end 'atomic'
-			if self.taken("|") then return Option.some(try self.branchReset())
-			if self.taken("(") then return Option.some(try self.conditional(first))
+			if self.taken("|") then return Atom.expression(try self.branchReset())
+			if self.taken("(") then return Atom.expression(try self.conditional(first))
 			if self.taken("#") 'comment'
 				while not self.atEnd() and self.peek() != 0x29 'text'
 					self.advance()
 				end 'text'
 				try self.closed(first)
-				return Option.none
+				return Atom.comment
 			end 'comment'
 			if self.peek() == 0x52 or self.peek() == 0x26 or isDigit(self.peek()) or self.taken("P>") then throw self.refused("subroutine calls are not supported", first: first)
 		end 'pcre' else if self.peek() == 0x3D or self.peek() == 0x21 or self.peek() == 0x3C 'around'
@@ -379,8 +381,8 @@ type Parser
 			throw self.refused("look-around, including look-ahead and look-behind, is not supported", first: first)
 		end 'around'
 		let ends = try self.flagLetters(first)
-		if ends then return Option.none
-		return Option.some(try self.alternation())
+		if ends then return Atom.flags
+		return Atom.expression(try self.alternation())
 	end 'special'
 
 	// flagLetters sets the flags up to a `:`, or up to a `)`, for which it is true.
@@ -468,10 +470,11 @@ type Parser
 			let name = try self.name(close)
 			if close != 0x29 and not self.taken(")") then throw self.refused("missing closing parenthesis for condition", first: first)
 			let found = groupsNamed(name)
-			if found.isEmpty() then throw self.refused("reference to non-existent subpattern", first: first)
+			if found.isEmpty() then throw self.refused(noSuchSubpattern, first: first)
 			group = found.get(0) as Count
 		end 'named'
-		let index = try group as GroupIndex otherwise throw self.refused("reference to non-existent subpattern", first: first)
+		let index = try group as GroupIndex otherwise throw self.refused(noSuchSubpattern, first: first)
+		self.refers(index, first: first)
 		let yes = try self.concatenation()
 		let no = try self.concatenation() if self.taken("|") else tree.add(Node.empty)
 		if self.peek() == 0x7C then throw self.refused("conditional subpattern contains more than two branches", first: first)
@@ -490,14 +493,20 @@ type Parser
 		let name = try self.name(close)
 		if close == 0x29 then at = at - 1 if at > 0 else 0
 		let found = groupsNamed(name)
-		if found.isEmpty() then throw self.refused("reference to non-existent subpattern", first: first)
+		if found.isEmpty() then throw self.refused(noSuchSubpattern, first: first)
 		return tree.add(Node.back(found, folded: flags.ignoreCase))
 	end 'backNamed'
 
 	function backNumbered(mutates self, group Count, first Count) returns Count throws RegexError
-		let index = try group as GroupIndex otherwise throw self.refused("reference to non-existent subpattern", first: first)
+		let index = try group as GroupIndex otherwise throw self.refused(noSuchSubpattern, first: first)
+		self.refers(index, first: first)
 		return tree.add(Node.back(GroupIndexes from [index], folded: flags.ignoreCase))
 	end 'backNumbered'
+
+	function refers(mutates self, group GroupIndex, first Count)
+		if tree.furthest.reaches(group as Count) then return
+		tree.furthest = FurthestReference.to(group, pattern: pattern.clone(), first: first, last: at)
+	end 'refers'
 
 	function decimal(mutates self) returns Count
 		var value = 0 as Count
@@ -514,20 +523,23 @@ type Parser
 		self.advance()
 		if self.atEnd() then throw self.refused("incomplete escape sequence, reached end of pattern prematurely", first: first)
 		let c = self.peek()
-		let named = try self.classEscape(first)
-		if named.isSome() then return self.classNode(named.unwrap())
+		if isClassLetter(c, pcre: self.isPcre()) then return self.classNode(try self.classEscape(first))
 		if self.isPcre() 'pcre'
 			if c >= 0x31 and c <= 0x39 'back'
 				let start = at
 				let n = self.decimal()
 				if n < 10 or n < tree.groups then return try self.backNumbered(n, first: first)
 				at = start
-				if c >= 0x38 then throw self.refused("reference to non-existent subpattern", first: first)
+				if c >= 0x38 then throw self.refused(noSuchSubpattern, first: first)
 			end 'back'
 			if c == 0x67 or c == 0x6B then return try self.reference(first)
-			let known = try self.pcreEscape()
-			if known.isSome() then return known.unwrap()
+			return try self.pcreEscape(first)
 		end 'pcre'
+		return try self.commonEscape(first)
+	end 'escape'
+
+	function commonEscape(mutates self, first Count) returns Count throws RegexError
+		let c = self.peek()
 		match c 'look'
 			0x41 then return self.lookAfter(Look.textStart)
 			0x7A then return self.lookAfter(Look.textEnd)
@@ -543,7 +555,7 @@ type Parser
 			return self.setNode(ScalarSet.of(s, last: s), isByte: true)
 		end 'byte'
 		return self.literal(scalar)
-	end 'escape'
+	end 'commonEscape'
 
 	// nothing is for an arm that leaves a match with no more to do.
 	function nothing()
@@ -578,7 +590,7 @@ type Parser
 				let n = self.decimal()
 				if braced and not self.taken("\}") then throw self.refused("a numbered reference must not be zero", first: first)
 				let group = try tree.groups - n otherwise 0 if back else n
-				if group == 0 then throw self.refused("reference to non-existent subpattern", first: first)
+				if group == 0 then throw self.refused(noSuchSubpattern, first: first)
 				return try self.backNumbered(group, first: first)
 			end 'digits'
 			if braced and not back then return try self.backNamed(0x7D, first: first)
@@ -590,23 +602,22 @@ type Parser
 		throw self.refused("\\k is not followed by a braced, angle-bracketed, or quoted name", first: first)
 	end 'reference'
 
-	// pcreEscape is an escape that PCRE2 alone has, none for another.
-	function pcreEscape(mutates self) returns Option with Count throws RegexError
+	function pcreEscape(mutates self, first Count) returns Count throws RegexError
 		let c = self.peek()
 		if c == 0x4B 'keep'
 			if arounds > 0 then throw self.refused("\\K is not allowed in lookarounds", first: at)
 			self.advance()
-			return Option.some(tree.add(Node.keep))
+			return tree.add(Node.keep)
 		end 'keep'
-		if c == 0x5A then return Option.some(self.lookAfter(Look.textEndOrLine))
-		if c == 0x47 then return Option.some(self.lookAfter(Look.textStart))
+		if c == 0x5A then return self.lookAfter(Look.textEndOrLine)
+		if c == 0x47 then return self.lookAfter(Look.textStart)
 		if c == 0x58 'cluster'
 			self.advance()
-			return Option.some(tree.add(Node.cluster))
+			return tree.add(Node.cluster)
 		end 'cluster'
 		if c == 0x4E 'notNewline'
 			self.advance()
-			return Option.some(self.classNode(ScalarSet.of(0x0A, last: 0x0A).negated(self.most())))
+			return self.classNode(ScalarSet.of(0x0A, last: 0x0A).negated(self.most()))
 		end 'notNewline'
 		if c == 0x52 'lineBreak'
 			self.advance()
@@ -615,13 +626,12 @@ type Parser
 			let crlf = tree.add(Node.concat(NodeList from [cr, lf]))
 			let one = self.classNode(verticalSpace(flags.unicode))
 			let any = tree.add(Node.alternate(NodeList from [crlf, one]))
-			return Option.some(tree.add(Node.atomic(any)))
+			return tree.add(Node.atomic(any))
 		end 'lineBreak'
-		return Option.none
+		return try self.commonEscape(first)
 	end 'pcreEscape'
 
-	// classEscape is the set of an escape that names one, inside a class or out of it: none for another escape.
-	function classEscape(mutates self, first Count) returns Option with ScalarSet throws RegexError
+	function classEscape(mutates self, first Count) returns ScalarSet throws RegexError
 		let c = self.peek()
 		var set = ScalarSet.empty()
 		match c 'class'
@@ -632,25 +642,25 @@ type Parser
 			0x73 or
 			0x53 then set = spaceSet(flags.unicode)
 			0x70 or
-			0x50 then return Option.some(try self.property(first))
+			0x50 then return try self.property(first)
 			default then self.nothing()
 		end 'class'
 		if self.isPcre() 'pcre'
 			if c == 0x68 or c == 0x48 then set = horizontalSpace(flags.unicode)
 			if c == 0x76 or c == 0x56 then set = verticalSpace(flags.unicode)
 		end 'pcre'
-		if set.isEmpty() then return Option.none
+		if set.isEmpty() then panic("Parser.classEscape: a class letter names a set")
 		self.advance()
-		return Option.some(set if c >= 0x61 else set.negated(self.most()))
+		return set if c >= 0x61 else set.negated(self.most())
 	end 'classEscape'
 
-	function propertyNamed(name String) returns Option with ScalarSet
+	function propertyNamed(name String) returns ScalarSet throws Miss
 		return match name.toLower() if self.isPcre() else "" 'name'
-			"xan" gives Option.some(alnumSet())
-			"xwd" gives Option.some(wordSet(true))
+			"xan" gives alnumSet()
+			"xwd" gives wordSet(true)
 			"xps" or
-			"xsp" gives Option.some(spaceSet(true))
-			default gives propertyOf(name, extensions: self.isPcre())
+			"xsp" gives spaceSet(true)
+			default gives try propertyOf(name, extensions: self.isPcre())
 		end 'name'
 	end 'propertyNamed'
 
@@ -676,10 +686,7 @@ type Parser
 		end 'unequal' else if not self.isPcre() 'colon'
 			name = name.replace(":", with: "=")
 		end 'colon'
-		var set = match consumes self.propertyNamed(name) 'found'
-			some(s) gives s
-			none throws self.refused("Unicode property not found", first: first)
-		end 'found'
+		var set = try self.propertyNamed(name) otherwise throw self.refused("Unicode property not found", first: first)
 		set.ordered()
 		return set.negated(lastScalar) if negated else set
 	end 'property'
@@ -842,9 +849,8 @@ type Parser
 		let start = at
 		if self.peek() == 0x5B 'nested'
 			if self.peek(1) == 0x3A 'posix'
-				let named = self.posixClass()
-				if named.isSome() 'known'
-					set.addAll(named.unwrap())
+				if let named = try self.posixClass() 'known'
+					set.addAll(named)
 					return
 				end 'known'
 			end 'posix'
@@ -866,9 +872,8 @@ type Parser
 		if self.peek() == 0x5C 'escaped'
 			self.advance()
 			if self.atEnd() then throw self.refused("incomplete escape sequence, reached end of pattern prematurely", first: start)
-			let named = try self.classEscape(start)
-			if named.isSome() 'class'
-				set.addAll(named.unwrap())
+			if isClassLetter(self.peek(), pcre: self.isPcre()) 'class'
+				set.addAll(try self.classEscape(start))
 				if self.isPcre() then return
 				if self.peek() == 0x2D and self.peek(1) != 0x5D and self.peek(1) != 0x2D then throw self.refused("invalid range boundary, must be a literal", first: start)
 				return
@@ -907,8 +912,7 @@ type Parser
 		return scalar
 	end 'classChar'
 
-	// posixClass is `[:name:]` or `[:^name:]`, none where what comes next is no such class.
-	function posixClass(mutates self) returns Option with ScalarSet
+	function posixClass(mutates self) returns ScalarSet throws Miss
 		let start = at
 		self.advance(2)
 		let negated = self.taken("^")
@@ -917,13 +921,13 @@ type Parser
 			name = "{name}{Character.fromCodepoint(scalarOf(self.peek()))}"
 			self.advance()
 		end 'letters'
-		let set = widePosixSet(name) if self.isPcre() and flags.unicode else posixSet(name)
-		if not self.taken(":]") or not set.isSome() 'none'
-			at = start
-			return Option.none
-		end 'none'
-		if negated then return Option.some(set.unwrap().negated(self.most()))
-		return set
+		if self.taken(":]") 'closed'
+			if let set = try (widePosixSet(name) if self.isPcre() and flags.unicode else posixSet(name)) 'known'
+				return set.negated(self.most()) if negated else set
+			end 'known'
+		end 'closed'
+		at = start
+		throw Miss.notFound
 	end 'posixClass'
 end 'Parser'
 
@@ -1006,8 +1010,7 @@ function verticalSpace(unicode bool) returns ScalarSet
 	return out
 end 'verticalSpace'
 
-// posixSet is a class of ASCII by its POSIX name, none for a name that is none.
-function posixSet(name String) returns Option with ScalarSet
+function posixSet(name String) returns ScalarSet throws Miss
 	var set = ScalarSet.empty()
 	match name 'name'
 		"alnum" then set = rangesFrom([0x30, 0x39, 0x41, 0x5A, 0x61, 0x7A])
@@ -1024,27 +1027,26 @@ function posixSet(name String) returns Option with ScalarSet
 		"upper" then set = rangesFrom([0x41, 0x5A])
 		"word" then set = rangesFrom([0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A])
 		"xdigit" then set = rangesFrom([0x30, 0x39, 0x41, 0x46, 0x61, 0x66])
-		default then return Option.none
+		default then throw Miss.notFound
 	end 'name'
-	return Option.some(set)
+	return set
 end 'posixSet'
 
-// widePosixSet is a class by its POSIX name as PCRE2 takes it in Unicode, none for a name that is none.
-function widePosixSet(name String) returns Option with ScalarSet
+function widePosixSet(name String) returns ScalarSet throws Miss
 	match name 'name'
-		"alpha" then return propertyOf("L", extensions: true)
-		"lower" then return propertyOf("Ll", extensions: true)
-		"upper" then return propertyOf("Lu", extensions: true)
-		"alnum" then return Option.some(alnumSet())
-		"cntrl" then return propertyOf("Cc", extensions: true)
-		"digit" then return Option.some(digitSet(true))
-		"space" then return Option.some(spaceSet(true))
-		"word" then return Option.some(wordSet(true))
-		"blank" then return Option.some(horizontalSpace(true))
-		"graph" then return Option.some(shownSet(false))
-		"print" then return Option.some(shownSet(true))
-		"punct" then return Option.some(widePunctuation())
-		default then return posixSet(name)
+		"alpha" then return try propertyOf("L", extensions: true)
+		"lower" then return try propertyOf("Ll", extensions: true)
+		"upper" then return try propertyOf("Lu", extensions: true)
+		"alnum" then return alnumSet()
+		"cntrl" then return try propertyOf("Cc", extensions: true)
+		"digit" then return digitSet(true)
+		"space" then return spaceSet(true)
+		"word" then return wordSet(true)
+		"blank" then return horizontalSpace(true)
+		"graph" then return shownSet(false)
+		"print" then return shownSet(true)
+		"punct" then return widePunctuation()
+		default then return try posixSet(name)
 	end 'name'
 end 'widePosixSet'
 
@@ -1056,10 +1058,7 @@ function alnumSet() returns ScalarSet
 end 'alnumSet'
 
 function knownProperty(name String) returns ScalarSet
-	var set = match consumes propertyOf(name, extensions: true) 'found'
-		some(s) gives s
-		none panic("knownProperty: a property that every table has")
-	end 'found'
+	var set = try propertyOf(name, extensions: true) otherwise panic("knownProperty: a property that every table has")
 	set.ordered()
 	return set
 end 'knownProperty'

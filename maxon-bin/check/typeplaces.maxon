@@ -1,0 +1,445 @@
+// Which types may stand in which place. Two may not stand in every place that holds or passes a value, the runtime's vector and
+// the library's ForeignMaybeNull, and TypePlace says of each place what it takes of them.
+
+// NullRule is what a place takes of a ForeignMaybeNull and of a record that holds one.
+enum NullRule
+	takesBoth
+	takesRecords
+	// takesInRecord is a field: it takes both where C lays out the type that declares it.
+	takesInRecord
+	// takesValue is the type of the value of a ForeignMaybeNull itself, which is one that C has a null for.
+	takesValue
+	takesNeither
+end 'NullRule'
+
+// TypePlace is a place that a declaration, or what the compiler infers, gives a type.
+export enum TypePlace
+	field
+	payload
+	tupleElement
+	typeArgument
+	// nullValue is the type argument of a ForeignMaybeNull.
+	nullValue
+	// promised and exchanged are the type arguments of a promise and of a call of `exchange`.
+	promised
+	exchanged
+	functionTypeParameter
+	functionTypeResult
+	closureParameter
+	closureResult
+	// calledParameter and calledResult are of a function, a closure or a function type that C calls: its first parameter is a
+	// foreign type's value, lent to be changed.
+	calledParameter
+	calledResult
+	parameter
+	result
+	messageParameter
+	messageResult
+	factoryParameter
+	requirementParameter
+	requirementResult
+	foreignParameter
+	foreignResult
+	thrown
+	constant
+	// extended is the type that an extension adds to.
+	extended
+	// boxed is a value that is put in a value of an interface.
+	boxed
+	capture
+	// iterationRead is what the body of a parallel loop reads of the code around it.
+	iterationRead
+	// startedChange is a place that an async call lends its coroutine to change.
+	startedChange
+	local
+	// named is a type that is named and holds nothing there: what a cast converts to, what a typealias or a policy names, and what sizeof
+	// asks about.
+	named
+	// signed is the type of a parameter or of a result where it is read, before the whole signature says which place that is
+	// (queueSignature).
+	signed
+
+	// refusesVector is whether no vector stands there. The signature of a function is judged by another rule: one with a vector is
+	// copied into each of its calls (ast.expandedBy), and what cannot be copied is refused where it is declared.
+	function refusesVector() returns bool
+		return match self 'place'
+			field or
+			payload or
+			tupleElement or
+			typeArgument or
+			nullValue or
+			promised or
+			exchanged or
+			functionTypeParameter or
+			functionTypeResult or
+			closureParameter or
+			closureResult or
+			factoryParameter or
+			thrown or
+			extended or
+			boxed or
+			capture or
+			iterationRead or
+			startedChange gives true
+			calledParameter or
+			calledResult or
+			parameter or
+			result or
+			messageParameter or
+			messageResult or
+			requirementParameter or
+			requirementResult or
+			foreignParameter or
+			foreignResult or
+			constant or
+			local or
+			named or
+			signed gives false
+		end 'place'
+	end 'refusesVector'
+
+	function nullRule() returns NullRule
+		return match self 'place'
+			field gives NullRule.takesInRecord
+			nullValue gives NullRule.takesValue
+			calledParameter or
+			calledResult or
+			foreignParameter or
+			foreignResult or
+			capture or
+			iterationRead or
+			startedChange or
+			local or
+			named or
+			signed gives NullRule.takesBoth
+			functionTypeParameter or
+			functionTypeResult or
+			closureParameter or
+			closureResult or
+			parameter or
+			result or
+			requirementParameter or
+			requirementResult or
+			constant or
+			extended gives NullRule.takesRecords
+			payload or
+			tupleElement or
+			typeArgument or
+			promised or
+			exchanged or
+			messageParameter or
+			messageResult or
+			factoryParameter or
+			thrown or
+			boxed gives NullRule.takesNeither
+		end 'place'
+	end 'nullRule'
+
+	// words is the place as a message names it.
+	function words() returns String
+		return match self 'place'
+			field gives "a field"
+			payload gives "a union's payload"
+			tupleElement gives "an element of a tuple"
+			typeArgument gives "a type argument, the element of a collection among them"
+			nullValue gives "the value of a {ast.foreignMaybeNullName}"
+			promised gives "what a promise gives"
+			exchanged gives "what 'exchange' swaps"
+			functionTypeParameter gives "a parameter of a function type"
+			functionTypeResult gives "the result of a function type"
+			closureParameter gives "a parameter of a closure"
+			closureResult gives "the result of a closure"
+			calledParameter gives "a parameter of a function that C calls"
+			calledResult gives "the result of a function that C calls"
+			parameter gives "a parameter of a function"
+			result gives "the result of a function"
+			messageParameter gives "a parameter of a message"
+			messageResult gives "the result of a message"
+			factoryParameter gives "a parameter of a service's factory"
+			requirementParameter gives "a parameter of a requirement"
+			requirementResult gives "the result of a requirement"
+			foreignParameter gives "a parameter of a foreign function"
+			foreignResult gives "the result of a foreign function"
+			thrown gives "an error"
+			constant gives "a module's or a type's 'let'"
+			extended gives "what an extension adds to"
+			boxed gives "a value of an interface"
+			capture gives "what a closure captures"
+			iterationRead gives "what the body of a parallel loop reads of the code around it"
+			startedChange gives "what an async call lends its coroutine to change"
+			local gives "a local"
+			named gives "a type that is only named"
+			signed gives "a type of a signature"
+		end 'place'
+	end 'words'
+
+	// nullAdvice is what to write in place of a ForeignMaybeNull there.
+	function nullAdvice() returns String
+		let method = "write a method of the foreign type that matches it and returns a union of your own whose cases name the states"
+		return match self 'place'
+			promised gives "{method}, and start that with 'async'"
+			exchanged gives "{method}, and exchange that"
+			field or
+			payload or
+			tupleElement or
+			typeArgument or
+			nullValue or
+			functionTypeParameter or
+			functionTypeResult or
+			closureParameter or
+			closureResult or
+			calledParameter or
+			calledResult or
+			parameter or
+			result or
+			messageParameter or
+			messageResult or
+			factoryParameter or
+			requirementParameter or
+			requirementResult or
+			foreignParameter or
+			foreignResult or
+			thrown or
+			constant or
+			extended or
+			boxed or
+			capture or
+			iterationRead or
+			startedChange or
+			local or
+			named or
+			signed gives "match it where C gave it, then throw, or keep a union of your own whose cases name the states"
+		end 'place'
+	end 'nullAdvice'
+end 'TypePlace'
+
+// refusesHeldVector refuses the runtime's 128-bit or 256-bit vector at off in a place that takes none (TypePlace.refusesVector), and
+// is whether it did. No calling convention passes one and no layout holds one, so a vector lives in a local, which keeps it in
+// a vector register or a slot of the frame, or in a parameter or the result of a function that is copied into each of its calls.
+function refusesHeldVector(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, place TypePlace, mutates errs diag.ErrorList) returns bool
+	if t == ast.noType or not place.refusesVector() then return false
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.builtinVector128 'narrow'
+		checkFail(c.modID, off: off, code: diag.errVectorHeld, msg: "a __Vector128 cannot be {place.words()}, which no convention passes and no layout holds: keep the vector in a local, and pass its two words (__Raw.vectorWord) or the address it is stored at", errs: errs)
+		return true
+	end 'narrow'
+	if kind == ast.TypeKind.builtinVector256 'wide'
+		checkFail(c.modID, off: off, code: diag.errVectorHeld, msg: "a __Vector256 cannot be {place.words()}, which no convention passes and no layout holds: keep the vector in a local, and pass the address it is stored at (__Raw.vector256Store)", errs: errs)
+		return true
+	end 'wide'
+	return false
+end 'refusesHeldVector'
+
+// resolveTypeRef is the type written at tr, which place holds, of the type holder where it is a field, or none, after reporting
+// why, where it names no type or a vector that place takes none of. Each type that a program writes is read here but an error's
+// (errorOf), so that what reads one says where it stands.
+function resolveTypeRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, place TypePlace, mutates errs diag.ErrorList, holder ast.TypeID = ast.noType) returns ast.TypeID
+	let t = resolveTupleTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs) if ast.typeRefIsTuple(ms.tree(), id: tr) else resolveValueTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs)
+	let off = offsetOf(c, p: p, ms: ms, node: tr)
+	if refusesHeldVector(c, p: p, ms: ms, off: off, t: t, place: place, errs: errs) then return ast.noType
+	queuePlace(c, p: p, ms: ms, off: off, t: t, place: place, holder: holder)
+	return t
+end 'resolveTypeRef'
+
+// PendingPlace is a type in a place, for the verify stage to judge once the fields of every record are declared: holder is the
+// type that declares the place where that is a field.
+export type PendingPlace
+	export let off as diag.U32
+	export let t as ast.TypeID
+	export let place as TypePlace
+	export let holder as ast.TypeID
+
+	static function make(off diag.U32, t ast.TypeID, place TypePlace, holder ast.TypeID) returns Self
+		return Self{off: off, t: t, place: place, holder: holder}
+	end 'make'
+end 'PendingPlace'
+
+export typealias PendingPlaceList = Array with PendingPlace
+
+// queuePlace has the verify stage judge the type t at off in place, where the place may take it or not.
+function queuePlace(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, place TypePlace, holder ast.TypeID = ast.noType)
+	if t != ast.noType and mayBeRefused(p, ms: ms, t: t, place: place) then c.pendingPlaces.push(PendingPlace.make(off, t: t, place: place, holder: holder))
+end 'queuePlace'
+
+function mayBeRefused(p ast.Project, ms ast.ModuleState, t ast.TypeID, place TypePlace) returns bool
+	if place.refusesVector() and ast.isVectorType(ms.types, reads: p.types, t: t) then return true
+	return match place.nullRule() 'rule'
+		takesBoth gives false
+		takesRecords gives ast.isMaybeNull(p, ms: ms, t: t)
+		takesValue gives isNeverNull(p, ms: ms, t: t)
+		takesInRecord or
+		takesNeither gives ast.isMaybeNull(p, ms: ms, t: t) or mayHoldNull(p, ms: ms, t: t)
+	end 'rule'
+end 'mayBeRefused'
+
+// isNeverNull is whether C has no null for a value of the type t, which a ForeignMaybeNull with t so may not be of.
+function isNeverNull(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return t != p.builtins.erasedTy and not ast.mayBeNull(p, ms: ms, t: t)
+end 'isNeverNull'
+
+// mayHoldNull is whether t is a type whose fields may be a ForeignMaybeNull (TypePlace.field).
+function mayHoldNull(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
+	return entry.typeArgs.isEmpty() and entry.typeParams.isEmpty() and ast.isPlainRecord(p, ms: ms, t: t)
+end 'mayHoldNull'
+
+// queueArguments has the verify stage judge args, which stand for the type parameters params, of the function callee where they are
+// a function's: by the place that they stand in, and that the borrow-free parameters take no borrow.
+function queueArguments(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList)
+	if params.isEmpty() then return
+	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
+	let place = placeOfArguments(p, ms: ms, callee: callee, param: params.get(0))
+	for arg in args 'arguments'
+		queuePlace(c, p: p, ms: ms, off: off, t: arg, place: place)
+	end 'arguments'
+end 'queueArguments'
+
+// placeOfArguments is the place of a type argument that stands for the type parameter param, of the function callee or of a type.
+function placeOfArguments(p ast.Project, ms ast.ModuleState, callee ast.FuncID, param ast.TypeID) returns TypePlace
+	if callee != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).intrinsic == ast.Intrinsic.intrExchange then return TypePlace.exchanged
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner
+	if ast.isMaybeNull(p, ms: ms, t: owner) then return TypePlace.nullValue
+	return TypePlace.promised if owner == p.builtins.promiseOrigin else TypePlace.typeArgument
+end 'placeOfArguments'
+
+// SignaturePlaces are the places of the parameters and of the result of one function.
+type SignaturePlaces
+	let parameter as TypePlace
+	let result as TypePlace
+
+	static function make(parameter TypePlace, result TypePlace) returns Self
+		return Self{parameter: parameter, result: result}
+	end 'make'
+
+	// calledOr are the places of a function that C calls where first, the type of its first parameter, passed by conv, says that it is
+	// one, and otherwise these.
+	function calledOr(p ast.Project, ms ast.ModuleState, first ast.TypeID, conv ast.Convention) returns Self
+		if conv != ast.Convention.convMutates or not ast.isForeignLibrary(p, ms: ms, t: first) then return Self.make(self.parameter, result: self.result)
+		return Self.make(TypePlace.calledParameter, result: TypePlace.calledResult)
+	end 'calledOr'
+
+	static function ofFunctionType() returns Self
+		return Self.make(TypePlace.functionTypeParameter, result: TypePlace.functionTypeResult)
+	end 'ofFunctionType'
+
+	static function ofClosure() returns Self
+		return Self.make(TypePlace.closureParameter, result: TypePlace.closureResult)
+	end 'ofClosure'
+
+	static function ofRequirement() returns Self
+		return Self.make(TypePlace.requirementParameter, result: TypePlace.requirementResult)
+	end 'ofRequirement'
+
+	// of are the places of the function f, a member of nt or of no type, whose parameters are specs and which returns ret.
+	static function of(p ast.Project, ms ast.ModuleState, f ast.FuncDecl, nt ast.TypeID, specs ast.ParamSpecList, ret ast.TypeID) returns Self
+		if f.foreignWord != "" then return Self.make(TypePlace.foreignParameter, result: TypePlace.foreignResult)
+		if nt != ast.noType and ast.isServiceType(ms.types, reads: p.types, t: nt) and ast.isMessageKind(f) then return Self.make(TypePlace.messageParameter, result: TypePlace.messageResult)
+		if nt != ast.noType and f.isStatic and ast.makesService(ms.types, reads: p.types, owner: nt, ret: ret) then return Self.make(TypePlace.factoryParameter, result: TypePlace.result)
+		let plain = Self.make(TypePlace.parameter, result: TypePlace.result)
+		if specs.isEmpty() then return plain
+		return plain.calledOr(p, ms: ms, first: specs.get(0).ty, conv: specs.get(0).conv)
+	end 'of'
+end 'SignaturePlaces'
+
+// queueSignature has the verify stage judge the types specs of the written parameters params, and ret, which is written at
+// returnsRef, in places.
+function queueSignature(mutates c Checker, p ast.Project, ms ast.ModuleState, params ast.ParamList, specs ast.ParamSpecList, returnsRef ast.NodeID, ret ast.TypeID, places SignaturePlaces)
+	for i in 0 upto params.count() 'params'
+		let typeRef = params.get(i).typeRef
+		if typeRef != 0 and i < specs.count() then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: typeRef), t: specs.get(i).ty, place: places.parameter)
+	end 'params'
+	if returnsRef != 0 then queuePlace(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: returnsRef), t: ret, place: places.result)
+end 'queueSignature'
+
+// verifyPlaces refuses each type of the module that stands in a place that does not take it, once at each offset. Nothing that the
+// library's module `foreign` declares is refused for a ForeignMaybeNull, which that module makes for the calls of C.
+function verifyPlaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	if c.pendingPlaces.isEmpty() then return
+	let isForeign = try (ast.libraryModuleNamed(p, name: ast.libraryForeignModule) == c.modID) otherwise false
+	var holders = BoolIntMap.new()
+	var told = PendingPlaceList.create(0)
+	for pending in c.pendingPlaces.clone() 'places'
+		if isTold(told, pending: pending) then continue 'places'
+		let isRefused = refusesHeldVector(c, p: p, ms: ms, off: pending.off, t: pending.t, place: pending.place, errs: errs) or (not isForeign and refusesNull(c, p: p, ms: ms, pending: pending, holders: holders, errs: errs))
+		if isRefused then told.push(pending.clone())
+	end 'places'
+end 'verifyPlaces'
+
+// isTold is whether told, the places that were refused, has the type of pending at its offset.
+function isTold(told PendingPlaceList, pending PendingPlace) returns bool
+	for each in told 'told'
+		if each.off == pending.off and each.t == pending.t then return true
+	end 'told'
+	return false
+end 'isTold'
+
+// refusesNull refuses (E3931) what pending says where its place takes no ForeignMaybeNull and no record that holds one, and is
+// whether it did. holders are the records that were asked before whether they do.
+function refusesNull(mutates c Checker, p ast.Project, ms ast.ModuleState, pending PendingPlace, mutates holders BoolIntMap, mutates errs diag.ErrorList) returns bool
+	if pending.place.nullRule() == NullRule.takesValue then return refusesNullValue(c, p: p, ms: ms, off: pending.off, t: pending.t, errs: errs)
+	let isItself = ast.isMaybeNull(p, ms: ms, t: pending.t)
+	if not isItself and not holdsNull(p, ms: ms, t: pending.t, holders: holders) then return false
+	// An instance of a type that C has no null for is refused as that alone, where it is written (TypePlace.nullValue).
+	let isInstance = isItself and ast.originOf(ms.types, reads: p.types, t: pending.t) != pending.t
+	if isInstance and isNeverNull(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: pending.t, index: 0)) then return false
+	var spot = pending.place.words()
+	var isTold = false
+	if pending.place.nullRule() == NullRule.takesInRecord 'field'
+		let from = ast.ForeignScope.of(p, module: c.modID, reads: c.reads)
+		let holder = nameOfType(p, ms: ms, t: pending.holder)
+		let fault = try ast.recordFault(p, ms: ms, from: from, t: pending.holder, place: "'{holder}'") otherwise return false
+		isTold = restsOnError(p, ms: ms, fault: fault)
+		spot = "{spot} of '{holder}', which C does not lay out ({faultText(c, p: p, ms: ms, from: from, fault: fault, known: pending.holder)})"
+	end 'field'
+	let name = nameOfType(p, ms: ms, t: pending.t)
+	let what = "a '{name}'" if isItself else "'{name}' holds a {ast.foreignMaybeNullName} in its field '{nullPath(p, ms: ms, t: pending.t)}', so it"
+	let stands = "it stands only where C gives or takes null (a foreign function, a function that C calls, a field of a record that C lays out) and in a local; {pending.place.nullAdvice()}"
+	let carried = "such a record goes to C, and stands besides in a local, a parameter, a result and a field of another record that C lays out; keep what the program needs of it in a type of your own"
+	failUnlessTold(c, off: pending.off, code: diag.errForeignMaybeNullHeld, msg: "{what} cannot be {spot}: {stands if isItself else carried}", isTold: isTold, errs: errs)
+	return true
+end 'refusesNull'
+
+// refusesNullValue refuses t as the type of the value of a ForeignMaybeNull where C has no null for it, and is whether it did.
+function refusesNullValue(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if not isNeverNull(p, ms: ms, t: t) then return false
+	checkFail(c.modID, off: off, code: diag.errForeignMaybeNullHeld, msg: "C gives null only for a String, a WideText, a record or a foreign pointer, and {neverNullAdvice(p, ms: ms, t: t)}", errs: errs)
+	return true
+end 'refusesNullValue'
+
+function neverNullAdvice(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	let name = nameOfType(p, ms: ms, t: t)
+	if ast.isMaybeNull(p, ms: ms, t: t) then return "'{name}' holds its null already: write '{name}'"
+	if ast.isForeignPointerAddress(p, ms: ms, t: t) then return "'{name}.none' is the null of a '{name}': write '{name}'"
+	if ast.isFunction(p, ms: ms, t: t) then return "a function is lent to it for one call: write 'ForeignPointer', which takes 'pointer()' of a function that 'keep' keeps, and 'ForeignPointer.none' for null"
+	if ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return "'{name}' names a type parameter, which does not cross to C: write the type that C gives or takes"
+	return "a '{name}' is never null: write '{name}'"
+end 'neverNullAdvice'
+
+// holdsNull is whether t is a record that has a ForeignMaybeNull in a field, or in a field of a record that it holds.
+function holdsNull(p ast.Project, ms ast.ModuleState, t ast.TypeID, mutates holders BoolIntMap) returns bool
+	if t == ast.noType or not mayHoldNull(p, ms: ms, t: t) then return false
+	if holders.has(t as Count) then return holders.expect(t as Count, what: "record")
+	// A record that holds itself, which has no value, is asked again below its own fields.
+	holders.insert(t as Count, value: false)
+	var holds = false
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).fields.count() 'fields'
+		let ty = ast.typeEntry(ms.types, reads: p.types, t: t).fieldAt(i).ty
+		if not ast.isMaybeNull(p, ms: ms, t: ty) and not holdsNull(p, ms: ms, t: ty, holders: holders) then continue 'fields'
+		holds = true
+		break 'fields'
+	end 'fields'
+	holders.insert(t as Count, value: holds)
+	return holds
+end 'holdsNull'
+
+// nullPath names the first field of t, a record that holds a ForeignMaybeNull, that is one or holds one: `menu`, or `inner.menu`.
+function nullPath(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: t)
+	for i in 0 upto entry.fields.count() 'fields'
+		let field = entry.fieldAt(i).clone()
+		if ast.isMaybeNull(p, ms: ms, t: field.ty) then return field.name.clone()
+		var asked = BoolIntMap.new()
+		if holdsNull(p, ms: ms, t: field.ty, holders: asked) then return "{field.name}.{nullPath(p, ms: ms, t: field.ty)}"
+	end 'fields'
+	panic("check: a record that holds a {ast.foreignMaybeNullName} in no field")
+end 'nullPath'

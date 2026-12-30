@@ -28,11 +28,11 @@ type Compiled
 	var staged as bool
 
 	static function marked(consumes target ast.Target) returns Compiled
-		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: target, diesAfterVerify: false, source: rootSource, staged: false}
+		return Compiled{work: ast.Work.of(true, plant: ast.DoorSetting.unplanted), writes: true, target: target, diesAfterVerify: false, source: rootSource, staged: false}
 	end 'marked'
 
 	static function ofACopy() returns Compiled
-		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource, staged: true}
+		return Compiled{work: ast.Work.of(true, plant: ast.DoorSetting.unplanted), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource, staged: true}
 	end 'ofACopy'
 
 	// placed is path as the program's compile holds it.
@@ -45,16 +45,16 @@ type Compiled
 	end 'unmarked'
 
 	static function planted(consumes name String, death ast.PlantedDeath, writes bool) returns Compiled
-		let work = ast.Work.of(writes, plant: Option.some(ast.DoorPlant.make(name, death: death)))
+		let work = ast.Work.of(writes, plant: ast.DoorSetting.planted(ast.DoorPlant.make(name, death: death)))
 		return Compiled{work: work, writes: writes, target: ast.Target.linuxX64(), diesAfterVerify: false, source: rootSource, staged: false}
 	end 'planted'
 
 	static function madeNames() returns Compiled
-		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: false, source: madeSource, staged: false}
+		return Compiled{work: ast.Work.of(true, plant: ast.DoorSetting.unplanted), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: false, source: madeSource, staged: false}
 	end 'madeNames'
 
 	static function dyingPastTheLast() returns Compiled
-		return Compiled{work: ast.Work.of(true, plant: Option.none), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: true, source: rootSource, staged: false}
+		return Compiled{work: ast.Work.of(true, plant: ast.DoorSetting.unplanted), writes: true, target: ast.Target.linuxX64(), diesAfterVerify: true, source: rootSource, staged: false}
 	end 'dyingPastTheLast'
 end 'Compiled'
 
@@ -247,11 +247,8 @@ type Walk
 
 	// givenMethod is the method 'equals' that the check gives the enum declared at ref.
 	function givenMethod(ms ast.ModuleState, ref ast.DeclRef) returns ast.FuncID
-		let declared = ast.declType(p, ms: ms, ref: ref)
-		if not declared.isSome() then panic("workdoor: an enum of no type")
-		let method = ast.typeEntry(ms.types, reads: p.types, t: declared.unwrap()).findMethod("equals")
-		if not method.isSome() then panic("workdoor: an enum of no method that compares it")
-		return method.unwrap()
+		let declared = try ast.declType(p, ms: ms, ref: ref) otherwise panic("workdoor: an enum of no type")
+		return try ast.typeEntry(ms.types, reads: p.types, t: declared).findMethod("equals") otherwise panic("workdoor: an enum of no method that compares it")
 	end 'givenMethod'
 
 	function valueStubOf(mutates ms ast.ModuleState, consumes code ast.StoredCode) returns ast.FuncID
@@ -262,9 +259,8 @@ type Walk
 	function stubDefaults(mutates ms ast.ModuleState, f ast.FuncDecl, mutates made ast.FuncIDList)
 		for i in 0 upto f.params.count() 'params'
 			if f.params.get(i).defaultRef == 0 then continue 'params'
-			let declared = ast.nodeFunc(p, ms: ms, module: p.rootModule, node: f.id)
-			if not declared.isSome() then panic("workdoor: a function of no entry")
-			made.push(valueStubOf(ms, code: ast.StoredCode.make(p.rootModule, node: f.params.get(i).defaultRef, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: declared.unwrap())))
+			let declared = try ast.nodeFunc(p, ms: ms, module: p.rootModule, node: f.id) otherwise panic("workdoor: a function of no entry")
+			made.push(valueStubOf(ms, code: ast.StoredCode.make(p.rootModule, node: f.params.get(i).defaultRef, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: declared)))
 		end 'params'
 	end 'stubDefaults'
 
@@ -292,7 +288,7 @@ type Walk
 			var emitting = self.taken(m, doing: "emitting", lent: ast.Lent.tables, phase: ast.Phase.emit)
 			var forms = AsWritten.new()
 			var clock = EmitClock.off()
-			var shares = table.Shares.make(Option.none)
+			var shares = table.Shares.make(table.ForcedSharing.asWorthwhile)
 			_ = emitModule(p, ms: emitting.ms, fns: sanitized, forms: forms, verifies: false, shares: shares, clock: clock, errs: errs)
 			self.requireClean("emit")
 			self.given(m, turn: emitting)
@@ -354,25 +350,30 @@ function compiles(consumes how Compiled)
 	walk.generated(checked)
 end 'compiles'
 
-// ranApart is what the compile how wrote in a run of its own, which option names: none in every other run. The run of its own
+// ranApart is what the compile how wrote in a run of its own, which option names, and throws table.Rerun in that run, which
 // makes the compile and nothing more.
-function ranApart(option String, consumes how Compiled) returns Option with MxCollectedOutput
+function ranApart(option String, consumes how Compiled) returns MxCollectedOutput throws table.Rerun
 	if table.startedWith(option) 'child'
 		compiles(how)
-		return Option.none
+		throw table.Rerun.alreadySecond
 	end 'child'
-	return table.secondRun(option)
+	return try table.secondRun(option)
 end 'ranApart'
 
 // sentences are what a parent reads as each line of a child's standard error comes in: the sentence after each line that
 // changes it, a file of the library named from the library's directory.
 function sentences(said String) returns StringArray
-	let library = project.findHome().library.clone().unwrap()
+	let library = match consumes project.findHome().library.clone() 'library'
+		located(path) gives path
+		absent gives panic("backend: the compiler finds no library")
+	end 'library'
 	var open = table.OpenWork.new()
 	var read = StringArray.create(0)
 	var last = open.sentence()
 	for line in said.split("\n") 'lines'
-		if open.take(line).isSome() then continue 'lines'
+		if let passed = try open.take(line) 'passed'
+			continue 'lines'
+		end 'passed'
 		let now = open.sentence().replace(library, with: "stdlib")
 		if now != last then read.push(now.clone())
 		last = now
@@ -384,7 +385,7 @@ end 'sentences'
 function holdsAMark(said String) returns bool
 	var open = table.OpenWork.new()
 	for line in said.split("\n") 'lines'
-		if not open.take(line).isSome() then return true
+		_ = try open.take(line) otherwise return true
 	end 'lines'
 	return false
 end 'holdsAMark'
@@ -491,24 +492,20 @@ function everySentence() returns StringArray
 end 'everySentence'
 
 test 'every walk of a compile says which function or declaration it is at'
-	var ran = ranApart("writes-the-marks-of-every-walk", how: Compiled.marked(ast.Target.linuxX64()))
-	if not ran.isSome() then return
-	expectSentences(ran.unwrap(), prefix: "", expected: everySentence())
+	var ran = try ranApart("writes-the-marks-of-every-walk", how: Compiled.marked(ast.Target.linuxX64())) otherwise return
+	expectSentences(ran, prefix: "", expected: everySentence())
 end 'every walk of a compile says which function or declaration it is at'
 
 test 'the emit of WebAssembly says which function it is at'
-	var ran = ranApart("writes-the-marks-of-the-wasm-emit", how: Compiled.marked(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi)))
-	if not ran.isSome() then return
+	var ran = try ranApart("writes-the-marks-of-the-wasm-emit", how: Compiled.marked(ast.Target.make(ast.TargetArch.wasm32, system: ast.TargetSystem.wasi))) otherwise return
 	var expected = StringArray.create(0)
 	stage(expected, doing: "emitting", module: root, walks: [rootLowered()])
 	stage(expected, doing: "emitting", module: "util", walks: [utilTyped.clone()])
-	expectSentences(ran.unwrap(), prefix: "while emitting", expected: expected)
+	expectSentences(ran, prefix: "while emitting", expected: expected)
 end 'the emit of WebAssembly says which function it is at'
 
 test 'a compile whose doors are off writes nothing'
-	var ran = ranApart("compiles-with-the-doors-off", how: Compiled.unmarked())
-	if not ran.isSome() then return
-	let out = ran.unwrap()
+	let out = try ranApart("compiles-with-the-doors-off", how: Compiled.unmarked()) otherwise return
 	if table.exitOfSecondRun(out) != 0 then panic("workdoor: the second run fails: {out.stderr}")
 	if holdsAMark(out.stderr) then panic("workdoor: a compile with its doors off writes a line of the record: {out.stderr}")
 end 'a compile whose doors are off writes nothing'
@@ -523,13 +520,12 @@ function namedInTheOriginal(sentence String) returns String
 end 'namedInTheOriginal'
 
 test 'a mark of a staged copy names the file that it was copied from'
-	var ran = ranApart("writes-the-marks-of-a-staged-copy", how: Compiled.ofACopy())
-	if not ran.isSome() then return
+	var ran = try ranApart("writes-the-marks-of-a-staged-copy", how: Compiled.ofACopy()) otherwise return
 	var expected = StringArray.create(0)
 	for sentence in everySentence() 'sentences'
 		expected.push(namedInTheOriginal(sentence))
 	end 'sentences'
-	expectSentences(ran.unwrap(), prefix: "", expected: expected)
+	expectSentences(ran, prefix: "", expected: expected)
 end 'a mark of a staged copy names the file that it was copied from'
 
 // expectSentences holds a run of its own that ran to end clean, and its sentences that start with prefix to those of
@@ -559,9 +555,8 @@ let plantedExitCode = 3 as Count
 // expectPlanted holds a compile with a death planted at the door of name to end with code, saying text, and to have been at
 // expected.
 function expectPlanted(option String, name String, death ast.PlantedDeath, code Count, text String, expected String)
-	var ran = ranApart(option, how: Compiled.planted(name.clone(), death: death, writes: true))
-	if not ran.isSome() then return
-	let read = expectDeath(ran.unwrap(), code: code, text: text)
+	var ran = try ranApart(option, how: Compiled.planted(name.clone(), death: death, writes: true)) otherwise return
+	let read = expectDeath(ran, code: code, text: text)
 	table.assertEqStr(lastOf(read), expected: expected, label: "what the dead compile was at")
 end 'expectPlanted'
 
@@ -576,9 +571,7 @@ test 'a planted death comes at the door of a declaration too'
 end 'a planted death comes at the door of a declaration too'
 
 test 'a planted death comes in a compile that writes no line of the record'
-	var ran = ranApart("dies-and-writes-nothing", how: Compiled.planted("Counter.total", death: ast.PlantedDeath.panics, writes: false))
-	if not ran.isSome() then return
-	let out = ran.unwrap()
+	let out = try ranApart("dies-and-writes-nothing", how: Compiled.planted("Counter.total", death: ast.PlantedDeath.panics, writes: false)) otherwise return
 	_ = expectDeath(out, code: table.testPanicExitCode, text: plantedPanic)
 	if holdsAMark(out.stderr) then panic("workdoor: a compile that writes no record writes a line of it: {out.stderr}")
 end 'a planted death comes in a compile that writes no line of the record'
@@ -601,17 +594,15 @@ test 'a value stub is named by what holds its code, and a function the compiler 
 		walk.markMade()
 		return
 	end 'child'
-	var ran = table.secondRun("names-the-made-functions")
-	if not ran.isSome() then return
+	var ran = try table.secondRun("names-the-made-functions") otherwise return
 	var expected = StringArray.create(0)
 	stage(expected, doing: "lowering", module: root, walks: [["`Color.equals` for the module `root module`", "`shade`, main.maxon:8", "`pick`, main.maxon:10"]])
-	expectSentences(ran.unwrap(), prefix: "while lowering", expected: expected)
+	expectSentences(ran, prefix: "while lowering", expected: expected)
 end 'a value stub is named by what holds its code, and a function the compiler made by its module alone'
 
 test 'a death past the last function of a module is not that function\'s'
-	var ran = ranApart("dies-past-the-last-function", how: Compiled.dyingPastTheLast())
-	if not ran.isSome() then return
-	var read = expectDeath(ran.unwrap(), code: table.testPanicExitCode, text: "a death past the last function")
+	var ran = try ranApart("dies-past-the-last-function", how: Compiled.dyingPastTheLast()) otherwise return
+	var read = expectDeath(ran, code: table.testPanicExitCode, text: "a death past the last function")
 	let last = try read.pop() otherwise panic("workdoor: the dead compile wrote no line of the record")
 	table.assertEqStr(last, expected: "while verifying `root module`", label: "what the dead compile was at")
 	table.assertEqStr(lastOf(read), expected: "while verifying `main`, main.maxon:31", label: "what it had been at")

@@ -24,10 +24,8 @@ end 'putText'
 
 // expectHit holds the store at dir to a record of text under its key whose contents are those it was put with.
 function expectHit(index StoreIndex, text String, what String)
-	match consumes storeGet(index, store: Option.none, kind: SealedKind.entry, key: keyOf(text), now: Option.none, check: ContentsCheck.onRead) 'got'
-		some(found) then expectContents(found, text: text, what: what)
-		none then panic("segstore test: {what}: the record of {text} is a miss")
-	end 'got'
+	let found = try storeGet(index, store: HeldStore.unopened, kind: SealedKind.entry, key: keyOf(text), now: CacheClock.unknown, check: ContentsCheck.onRead) otherwise panic("segstore test: {what}: the record of {text} is a miss")
+	expectContents(found, text: text, what: what)
 end 'expectHit'
 
 // expectContents holds found to the contents text was put with.
@@ -37,7 +35,9 @@ function expectContents(found SealedFile, text String, what String)
 end 'expectContents'
 
 function expectMiss(index StoreIndex, text String, what String)
-	if storeGet(index, store: Option.none, kind: SealedKind.entry, key: keyOf(text), now: Option.none, check: ContentsCheck.onRead).isSome() then panic("segstore test: {what}: the record of {text} is a hit")
+	if let _ = try storeGet(index, store: HeldStore.unopened, kind: SealedKind.entry, key: keyOf(text), now: CacheClock.unknown, check: ContentsCheck.onRead) 'hit'
+		panic("segstore test: {what}: the record of {text} is a hit")
+	end 'hit'
 end 'expectMiss'
 
 // expectLoadedMissAndHit loads the store at dir and holds the record of missed to be a miss and the record of kept to be a hit.
@@ -99,25 +99,43 @@ test 'an index cut inside a record keeps the whole records before the cut'
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'an index cut inside a record keeps the whole records before the cut'
 
-// refusedOnce refuses each path the first time it is asked of it, and says so in a file beside it.
-function refusedOnce(path String) returns Option with FileAccessError
+enum TestRefusal implements CacheRefusal
+	once
+	busy
+	segments
+	firstIndex
+
+	function tryAt(path String) throws FileAccessError
+		match self 'access'
+			once then try refuseOnce(path)
+			busy then throw FileAccessError.busy
+			segments then try refuseSuffix(path, suffix: segmentExtension, fault: FileAccessError.accessDenied)
+			firstIndex then try refuseSuffix(path, suffix: "{seqSeparator}0{segmentIndexExtension}", fault: FileAccessError.busy)
+		end 'access'
+	end 'tryAt'
+end 'TestRefusal'
+
+function refuseSuffix(path String, suffix String, fault FileAccessError) throws FileAccessError
+	if path.endsWith(suffix) then throw fault
+end 'refuseSuffix'
+
+function refuseOnce(path String) throws FileAccessError
 	let said = "{path}.refused"
-	if fileTime(said).isSome() then return Option.none
+	if hasFileTime(said) then return
 	try File.writeText(try FilePath.from(said) otherwise panic("segstore test: {said} is not a path"), content: "") otherwise panic("segstore test: {said} cannot be written")
-	return Option.some(FileAccessError.busy)
-end 'refusedOnce'
+	throw FileAccessError.busy
+end 'refuseOnce'
 
 test 'a record whose segment the system refuses for a moment is read, and one appended to a file it refuses for a moment is written'
 	let dir = storeDir("refused")
 	var writer = SegmentWriter.own(dir.clone())
 	let put = putText(writer, text: "held")
-	let read = readRecordText(put, refusal: refusedOnce)
-	if not read.isSome() then panic("segstore test: a record whose segment was refused once is a miss")
+	_ = try readRecordText(put, refusal: TestRefusal.once) otherwise panic("segstore test: a record whose segment was refused once is a miss")
 	let other = FilePath.joinedSpelling(dir, name: "other{segmentExtension}")
 	for text in ["one", "two"] 'appends'
-		try appendTo(other, bytes: text.toByteArray(), refusal: refusedOnce) otherwise panic("segstore test: {text} was not appended to a file that was refused once")
+		try appendTo(other, bytes: text.toByteArray(), refusal: TestRefusal.once) otherwise panic("segstore test: {text} was not appended to a file that was refused once")
 	end 'appends'
-	if not fileTime("{other}.refused").isSome() or not fileTime("{put.segment}.refused").isSome() then panic("segstore test: nothing was refused")
+	if not hasFileTime("{other}.refused") or not hasFileTime("{put.segment}.refused") then panic("segstore test: nothing was refused")
 	if not fileEndsAt(other, size: "onetwo".byteLength()) then panic("segstore test: the file refused once does not hold both appends")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'a record whose segment the system refuses for a moment is read, and one appended to a file it refuses for a moment is written'
@@ -214,18 +232,16 @@ function killedHeldBuild(dir String) returns String
 end 'killedHeldBuild'
 
 // segmentsDirBelow is the directory at or below path that holds a segment.
-function segmentsDirBelow(path String) returns Option with String
-	let listed = try Directory.list(FilePath.init(path)) otherwise return Option.none
+function segmentsDirBelow(path String) returns String throws Miss
+	let listed = try Directory.list(FilePath.init(path)) otherwise throw Miss.notFound
 	for entry in listed 'segments'
-		if entry.path.endsWith(segmentExtension) then return Option.some(path.clone())
+		if entry.path.endsWith(segmentExtension) then return path.clone()
 	end 'segments'
 	for entry in listed 'below'
-		match consumes segmentsDirBelow(entry.path) 'found'
-			some(dir) then return Option.some(dir)
-			none then continue 'below'
-		end 'found'
+		let dir = try segmentsDirBelow(entry.path) otherwise continue 'below'
+		return dir
 	end 'below'
-	return Option.none
+	throw Miss.notFound
 end 'segmentsDirBelow'
 
 // indexedEnd is where the last record that index names in segment ends.
@@ -242,14 +258,11 @@ end 'indexedEnd'
 test 'a writer killed between a record and its index record loses that record alone, and every record it indexed hits'
 	let dir = storeDir("crash")
 	let held = killedHeldBuild(dir)
-	let segments = match consumes segmentsDirBelow(dir) 'dir'
-		some(found) gives found
-		none gives panic("segstore test: the held compile wrote no segment")
-	end 'dir'
+	let segments = try segmentsDirBelow(dir) otherwise panic("segstore test: the held compile wrote no segment")
 	let index = StoreIndex.load(segments)
 	if index.records.count() != heldIndexed then panic("segstore test: the killed writer's index holds {index.records.count()} records, not the {heldIndexed} it indexed before its hold")
 	for record in index.records 'indexed'
-		if not storeGet(index, store: Option.none, kind: record.kind, key: record.key, now: Option.none, check: ContentsCheck.onRead).isSome() then panic("segstore test: the indexed record {recordName(record.kind, key: record.key)} of the killed writer is a miss")
+		_ = try storeGet(index, store: HeldStore.unopened, kind: record.kind, key: record.key, now: CacheClock.unknown, check: ContentsCheck.onRead) otherwise panic("segstore test: the indexed record {recordName(record.kind, key: record.key)} of the killed writer is a miss")
 	end 'indexed'
 	var slot as Count
 	if index.places.find(held, slot: slot) then panic("segstore test: the record {held}, which the killed writer did not index, is found")
@@ -280,10 +293,7 @@ end 'expectSucceeds'
 function builtRecords(dir String) returns Count
 	let cacheRoot = buildCacheOf(dir)
 	expectSucceeds(spawnedCompiler(dir, command: "build", variables: EnvMap.create()), what: "the build of {cacheRoot}")
-	let segments = match consumes segmentsDirBelow(cacheRoot) 'dir'
-		some(found) gives found
-		none gives panic("segstore test: the build of {cacheRoot} wrote no segment")
-	end 'dir'
+	let segments = try segmentsDirBelow(cacheRoot) otherwise panic("segstore test: the build of {cacheRoot} wrote no segment")
 	return StoreIndex.load(segments).records.count()
 end 'builtRecords'
 
@@ -299,10 +309,7 @@ test 'a build exits only once its store has taken every record it put, as many a
 	_ = lastWordSaid(errors, line: storeHeldLine, unsaid: "the compile ended without holding its writer")
 	let settled = lastWordSaid(errors, line: storeSettledLine, unsaid: "the compile exited before its store settled")
 	_ = killed(child, what: "the held compile")
-	let held = match consumes parseCount(settled) 'held'
-		some(n) gives n
-		none gives panic("segstore test: the settled line names {settled}, which is no count of records")
-	end 'held'
+	let held = try parseCount(settled) otherwise panic("segstore test: the settled line names {settled}, which is no count of records")
 	let put = try heldIndexed + held otherwise panic("segstore test: the held build's records past memory")
 	if put != every then panic("segstore test: the held build put {put} records before its store settled, where an unheld build indexes {every}")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
@@ -430,18 +437,15 @@ end 'storeCopiesOf'
 
 // copiesAfterGet gets the entry "used" from a fresh load of the store at dir, with the clock at now, and is how many records of it
 // the store then holds.
-function copiesAfterGet(dir String, store Option with SegmentStore.handle, now Count) returns Count
+function copiesAfterGet(dir String, store HeldStore, now Count) returns Count
 	let loaded = StoreIndex.load(dir)
-	_ = storeGet(loaded, store: store, kind: SealedKind.entry, key: keyOf("used"), now: Option.some(now), check: ContentsCheck.onRead)
+	try storeGet(loaded, store: store, kind: SealedKind.entry, key: keyOf("used"), now: CacheClock.stamped(now), check: ContentsCheck.onRead) otherwise ignore
 	settledStore(store)
 	return storeCopiesOf(dir, text: "used")
 end 'copiesAfterGet'
 
 function writtenAt(segment String) returns Count
-	return match fileTime(segment) 'time'
-		some(t) gives t
-		none gives panic("segstore test: the segment {segment} has no time")
-	end 'time'
+	return try fileTime(segment) otherwise panic("segstore test: the segment {segment} has no time")
 end 'writtenAt'
 
 // EarlierRecord is the entry text, put by a writer of its own into a new store before a test's process starts: the store's
@@ -464,7 +468,7 @@ test 'a hit is copied into the reader own segment only where every segment holdi
 	let earlier = EarlierRecord.put("forward", text: "used")
 	let dir = earlier.dir.clone()
 	var process = TestProcess.start()
-	let store = process.writer()
+	let store = HeldStore.retained(process.writer())
 	if copiesAfterGet(dir, store: store, now: earlier.written + usedRefreshSeconds) != 1 then panic("segstore test: a hit an hour old at most was copied forward")
 	if copiesAfterGet(dir, store: store, now: earlier.written + usedRefreshSeconds + 1) != 2 then panic("segstore test: a hit more than an hour old was not copied forward")
 	var copied = 0 as Count
@@ -479,9 +483,9 @@ end 'a hit is copied into the reader own segment only where every segment holdin
 
 // putAgain puts the entry "again" with the contents of contentsText through a fresh load of the store at dir, with the clock at
 // now, and is how many records of it the store then holds.
-function putAgain(dir String, store Option with SegmentStore.handle, contentsText String, now Count) returns Count
+function putAgain(dir String, store HeldStore, contentsText String, now Count) returns Count
 	let loaded = StoreIndex.load(dir)
-	storePut(loaded, store: store, kind: SealedKind.entry, key: keyOf("again"), unchecked: project.CountList.create(0), contents: contentsOf(contentsText), now: Option.some(now))
+	storePut(loaded, store: store, kind: SealedKind.entry, key: keyOf("again"), unchecked: project.CountList.create(0), contents: contentsOf(contentsText), now: CacheClock.stamped(now))
 	settledStore(store)
 	return storeCopiesOf(dir, text: "again")
 end 'putAgain'
@@ -491,7 +495,7 @@ test 'a put of a record that a fresh segment holds with the same bytes adds noth
 	let dir = earlier.dir.clone()
 	let written = earlier.written
 	var process = TestProcess.start()
-	let store = process.writer()
+	let store = HeldStore.retained(process.writer())
 	if putAgain(dir, store: store, contentsText: "again", now: written) != 1 then panic("segstore test: a record put again with the bytes a fresh segment holds was appended")
 	if putAgain(dir, store: store, contentsText: "other", now: written) != 2 then panic("segstore test: a record put with other bytes under its key was not appended")
 	if putAgain(dir, store: store, contentsText: "other", now: written) != 2 then panic("segstore test: a record put again with the bytes of the newest copy was appended")
@@ -644,17 +648,6 @@ test 'a command that cannot write its hold on the cache says so in one line and 
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'a command that cannot write its hold on the cache says so in one line and builds without it'
 
-// refusedAlways refuses every file as Windows refuses one that another program never lets go.
-function refusedAlways(_ String) returns Option with FileAccessError
-	return Option.some(FileAccessError.busy)
-end 'refusedAlways'
-
-// refusedSegments denies every segment, and leaves every index as it is.
-function refusedSegments(path String) returns Option with FileAccessError
-	if path.endsWith(segmentExtension) then return Option.some(FileAccessError.accessDenied)
-	return Option.none
-end 'refusedSegments'
-
 test 'a segment whose information is refused for a moment keeps its time, and one refused for good is not gone and is not the oldest'
 	let earlier = EarlierRecord.put("stat-refused", text: "used")
 	let dir = earlier.dir.clone()
@@ -662,15 +655,15 @@ test 'a segment whose information is refused for a moment keeps its time, and on
 	writer.nextSegment()
 	let later = putText(writer, text: "later").segment.clone()
 	var momentary = SegmentsWritten.create(0)
-	momentary.push(SegmentWritten.of(earlier.segment.clone(), refusal: refusedOnce))
+	momentary.push(SegmentWritten.of(earlier.segment.clone(), refusal: TestRefusal.once))
 	momentary.push(SegmentWritten.gone("{later}.gone"))
-	if not fileTime("{earlier.segment}.refused").isSome() then panic("segstore test: nothing was refused")
+	if not hasFileTime("{earlier.segment}.refused") then panic("segstore test: nothing was refused")
 	if not momentary.get(0).ranks(SegmentTime.at(Timestamp.fromUnixSeconds(0))) then panic("segstore test: a segment refused once has no time")
 	if writtenSequence(momentary).get(0) != 1 then panic("segstore test: a segment refused once is ordered as one that is gone")
 	let others = FilePath.joinedSpelling(dir, name: "other{segmentExtension}")
 	plantedFile(others, bytes: plantedSegmentBytes, written: earlier.written + usedRefreshSeconds)
 	var lasting = SegmentsWritten.create(0)
-	lasting.push(SegmentWritten.of(earlier.segment.clone(), refusal: refusedAlways))
+	lasting.push(SegmentWritten.of(earlier.segment.clone(), refusal: TestRefusal.busy))
 	lasting.push(SegmentWritten.of(others.clone()))
 	lasting.push(SegmentWritten.gone("{later}.gone"))
 	if not lasting.get(0).ranks(SegmentTime.refused) then panic("segstore test: a segment refused for good is not told as refused")
@@ -685,7 +678,7 @@ end 'a segment whose information is refused for a moment keeps its time, and one
 test 'a bound leaves a segment whose information is refused, and its index'
 	let store = PlantedStore.make("bound-unknown")
 	store.plantedIn(inOne, stems: ["a-0", "a-1"])
-	let done = boundedStore(store.root, bound: StoreBound.make(1, target: 0), owned: noStems(), remove: removalOf, refusal: refusedSegments)
+	let done = boundedStore(store.root, bound: StoreBound.make(1, target: 0), owned: noStems(), remove: removalOf, refusal: TestRefusal.segments)
 	expectDeletedCount(done, count: 0, what: "a store whose segments tell nothing")
 	store.expectStems(noStems(), kept: ["a-0", "a-1"], what: "a store whose segments tell nothing")
 	store.discard()
@@ -696,33 +689,23 @@ test 'a fold leaves an index it cannot read'
 	let pid = endedChildPid()
 	let writers = mostEndedIndexes + 1
 	_ = endedWriters(dir, pid: pid, first: 0, count: writers)
-	if not foldEnded(dir, refusal: refusedAlwaysFirstIndex) then panic("segstore test: {writers} indexes of ended writers were not folded")
+	if not foldEnded(dir, refusal: TestRefusal.firstIndex) then panic("segstore test: {writers} indexes of ended writers were not folded")
 	if filesEnding(dir, extension: segmentIndexExtension) != 2 then panic("segstore test: the fold left {filesEnding(dir, extension: segmentIndexExtension)} indexes, not the merged one and the one it could not read")
 	expectHit(StoreIndex.load(dir), text: "ended 0", what: "a record of the index that could not be read")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'a fold leaves an index it cannot read'
 
-// refusedAlwaysFirstIndex refuses the index of a writer's segment 0.
-function refusedAlwaysFirstIndex(path String) returns Option with FileAccessError
-	if path.endsWith("{seqSeparator}0{segmentIndexExtension}") then return Option.some(FileAccessError.busy)
-	return Option.none
-end 'refusedAlwaysFirstIndex'
-
-function refusedWrite(_ String) returns Option with FileAccessError
-	return Option.some(FileAccessError.failed)
-end 'refusedWrite'
-
 // expectRefused appends the record of text through writer under refusal and holds the writer to report that it could not write
 // a segment of its own for reason.
 function expectWriteRefused(mutates writer SegmentWriter, text String, refusal CacheRefusal, reason String)
-	let why = match consumes appendRefusal(writer, kind: SealedKind.entry, key: keyOf(text), record: contentsOf(text), refusal: refusal) 'appended'
-		some(found) gives found
-		none gives panic("segstore test: the record of {text} was written to a file that is refused")
-	end 'appended'
-	match why 'why'
-		removed then panic("segstore test: a refused write is reported as a removed cache")
-		refused(file, said) then expectNamed(file, said: said, reason: reason)
-	end 'why'
+	_ = try writer.append(SealedKind.entry, key: keyOf(text), record: contentsOf(text), refusal: refusal) otherwise (why) 'refused'
+		match why 'why'
+			removed then panic("segstore test: a refused write is reported as a removed cache")
+			refused(file, said) then expectNamed(file, said: said, reason: reason)
+		end 'why'
+		return
+	end 'refused'
+	panic("segstore test: the record of {text} was written to a file that is refused")
 end 'expectWriteRefused'
 
 function expectNamed(file String, said String, reason String)
@@ -732,9 +715,9 @@ end 'expectNamed'
 test 'a writer tries a refused record in its next segment, and reports the file and the reason of a refusal that lasts'
 	let dir = storeDir("write-refused")
 	var writer = SegmentWriter.own(dir.clone())
-	expectWriteRefused(writer, text: "full", refusal: refusedWrite, reason: "the system refused the write")
+	expectWriteRefused(writer, text: "full", refusal: CacheAccess.denied, reason: "the system refused the write")
 	if writer.seq != recordAttempts then panic("segstore test: a refused record was tried in {writer.seq} segments")
-	if appendRefusal(writer, kind: SealedKind.entry, key: keyOf("momentary"), record: contentsOf("momentary"), refusal: refusedOnce).isSome() then panic("segstore test: a record refused once is not written")
+	_ = try writer.append(SealedKind.entry, key: keyOf("momentary"), record: contentsOf("momentary"), refusal: TestRefusal.once) otherwise panic("segstore test: a record refused once is not written")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
 end 'a writer tries a refused record in its next segment, and reports the file and the reason of a refusal that lasts'
 
@@ -863,7 +846,7 @@ type PlantedStore
 		var found = 0 as Count
 		for dir in [folder.clone(), one.clone(), two.clone()] 'dirs'
 			for suffix in [segmentExtension, segmentIndexExtension] 'files'
-				if fileTime(FilePath.joinedSpelling(dir, name: "{stem}{suffix}")).isSome() then found = table.successor(found)
+				if hasFileTime(FilePath.joinedSpelling(dir, name: "{stem}{suffix}")) then found = table.successor(found)
 			end 'files'
 		end 'dirs'
 		return found
@@ -954,10 +937,10 @@ test 'the records of the segments a bound left still read, and those of the segm
 end 'the records of the segments a bound left still read, and those of the segment it deleted are misses'
 
 // boundCheckedBy sends the check of the bound to the store's service and waits until it has made every check and append sent before.
-function boundCheckedBy(store Option with SegmentStore.handle, root String, limit Count, target Count)
+function boundCheckedBy(store HeldStore, root String, limit Count, target Count)
 	match store 'store'
-		some(writer) then try writer.checkBound(root.clone(), limit: limit, target: target) otherwise panic("segstore test: the store's service ended before the test")
-		none then panic("segstore test: the test has no store")
+		retained(writer) then try writer.checkBound(root.clone(), limit: limit, target: target) otherwise panic("segstore test: the store's service ended before the test")
+		unopened then panic("segstore test: the test has no store")
 	end 'store'
 	settledStore(store)
 end 'boundCheckedBy'
@@ -967,7 +950,7 @@ test 'a store service that wrote since its last check holds the store to its bou
 	let dir = planted.one.clone()
 	planted.plantedIn(inOne, stems: ["old-0", "old-1"])
 	var process = TestProcess.start()
-	let store = process.writer()
+	let store = HeldStore.retained(process.writer())
 	boundCheckedBy(store, root: planted.root, limit: 1, target: 0)
 	planted.expectStems(noStems(), kept: ["old-0", "old-1"], what: "a check by a service that wrote nothing")
 	let key = keyOf("service")
@@ -1003,7 +986,7 @@ function sealedMergedWithBody(body ByteArray) returns ByteArray
 	return out
 end 'sealedMergedWithBody'
 
-function expectNoIndexRecords(bytes ByteArray, count Option with Count, segment String, what String)
+function expectNoIndexRecords(bytes ByteArray, count IndexLimit, segment String, what String)
 	var records = StoreRecords.create(0)
 	var r = table.ByteReader.of(String.from(bytes))
 	readIndexRecords(r, count: count, segment: segment, records: records)
@@ -1030,10 +1013,10 @@ test 'byte-flipped and truncated index, merged index, and segment cache files re
 	readMergedIndex(dir, text: String.from(validMerged), records: checkMerged)
 	if checkMerged.count() != 1 then panic("segstore damage sweep: untouched merged index yielded {checkMerged.count()} records")
 	for (i, mutated) in fuzz.byteSweep(validIdx, maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'idxMutations'
-		expectNoIndexRecords(mutated, count: Option.none, segment: locator.segment, what: "idx mutation {i}")
+		expectNoIndexRecords(mutated, count: IndexLimit.toEnd, segment: locator.segment, what: "idx mutation {i}")
 	end 'idxMutations'
-	expectNoIndexRecords(ByteArray.create(0), count: Option.some(u64.max), segment: locator.segment, what: "empty idx with u64.max count")
-	expectNoIndexRecords(truncatedBytes(validIdx, length: 1), count: Option.some(u64.max), segment: locator.segment, what: "short idx with u64.max count")
+	expectNoIndexRecords(ByteArray.create(0), count: IndexLimit.records(u64.max), segment: locator.segment, what: "empty idx with u64.max count")
+	expectNoIndexRecords(truncatedBytes(validIdx, length: 1), count: IndexLimit.records(u64.max), segment: locator.segment, what: "short idx with u64.max count")
 	for (i, mutated) in fuzz.byteSweep(validMerged, maxFlips: damageFlipCount, maxTruncations: damageTruncationCount).enumerated() 'mergedMutations'
 		expectNoMergedRecords(dir, bytes: mutated, what: "merged mutation {i}")
 	end 'mergedMutations'

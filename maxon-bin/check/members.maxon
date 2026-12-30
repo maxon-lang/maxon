@@ -5,7 +5,7 @@ function declareRecordMembers(mutates c Checker, p ast.Project, mutates ms ast.M
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
 	for i in 0 upto td.fields.count() 'each'
 		let f = td.fields.get(i).clone()
-		if ast.typeEntry(ms.types, reads: p.types, t: tid).findField(f.name).isSome() 'dup'
+		if ast.typeEntry(ms.types, reads: p.types, t: tid).hasField(f.name) 'dup'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: f.id), code: diag.errDuplicateDefinition, msg: diag.duplicateField(f.name, typeName: td.name), errs: errs)
 			return
 		end 'dup'
@@ -13,7 +13,7 @@ function declareRecordMembers(mutates c Checker, p ast.Project, mutates ms ast.M
 		var ft = p.builtins.voidTy
 		if f.typeRef != 0 'typed'
 			let mark = errs.count()
-			ft = resolvePlaceType(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, place: "a field", errs: errs)
+			ft = resolveTypeRef(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, place: TypePlace.field, errs: errs, holder: tid)
 			if failedSince(errs, mark: mark) then return
 		end 'typed'
 		let level = ast.visibilityOf(f.visibility)
@@ -104,12 +104,10 @@ function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, name Stri
 	let written = writtenRawKind(p, ms: ms, raw: raw)
 	var literal = ""
 	if written == ast.RawKind.string or written == ast.RawKind.character 'text'
-		let text = ast.rawLiteralText(ms.tree(), id: raw)
-		if not text.isSome() 'interpolated'
+		literal = try ast.rawLiteralText(ms.tree(), id: raw) otherwise 'interpolated'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: raw), code: diag.errRawValueNotLiteral, msg: ast.interpolatedRawValue.clone(), errs: errs)
 			return false
 		end 'interpolated'
-		literal = text.unwrap()
 	end 'text'
 	let kind = ast.RawKind.value if st.valued and st.explicit else written
 	if st.started and not st.valued and st.kind != kind 'mismatch'
@@ -122,10 +120,8 @@ function readRaw(mutates c Checker, p ast.Project, ms ast.ModuleState, name Stri
 	if kind == ast.RawKind.integer 'integer'
 		st.value = st.next.clone()
 		if st.explicit 'written'
-			match consumes literalInteger(c, p: p, ms: ms, e: raw, errs: errs) 'literal'
-				some(v) then st.value = v
-				none then return false
-			end 'literal'
+			let v = try literalInteger(c, p: p, ms: ms, e: raw, errs: errs) otherwise return false
+			st.value = v
 		end 'written'
 		st.next = st.value.add(ast.I128.one())
 		st.text = ""
@@ -208,7 +204,7 @@ end 'refuseCase'
 
 // refusesDuplicateCase refuses, at off, a case of a name that a case of the type tid before it has.
 function refusesDuplicateCase(c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, name String, off diag.U32, mutates st RawState, mutates errs diag.ErrorList) returns bool
-	if not ast.typeEntry(ms.types, reads: p.types, t: tid).findCase(name).isSome() then return false
+	if not ast.typeEntry(ms.types, reads: p.types, t: tid).hasCase(name) then return false
 	var found = diag.ErrorList.create(0)
 	checkFail(c.modID, off: off, code: diag.errEnumDuplicateCase, msg: diag.duplicateEnumCase(name), errs: found)
 	refuseCase(ms, tid: tid, st: st, found: found, errs: errs)
@@ -246,7 +242,7 @@ function declarePayload(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			refuseCase(ms, tid: tid, st: st, found: found, errs: errs)
 		end 'convention'
 		var found = diag.ErrorList.create(0)
-		let t = resolvePlaceType(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, place: "a union's payload", errs: found)
+		let t = resolveTypeRef(c, p: p, ms: ms, tr: f.typeRef, selfTy: selfTy, place: TypePlace.payload, errs: found)
 		if failedSince(found, mark: 0) 'unknown'
 			refuseCase(ms, tid: tid, st: st, found: found, errs: errs)
 		end 'unknown' else 'known'

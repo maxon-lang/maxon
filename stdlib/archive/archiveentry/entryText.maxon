@@ -60,25 +60,28 @@ export union JudgedText
 	unsafe(text String)
 end 'JudgedText'
 
-export typealias MaybeArchivePath = core.Option with ArchivePath
+// Whether `judged` names the directory that is extracted into, which a reader passes over: only a directory may have
+// such a name. It is asked before `judgedPath`.
+export function namesExtractionRoot(judged JudgedText, isDirectory bool) returns bool
+	return match judged 'name'
+		itself gives isDirectory
+		name or
+		link or
+		unsafe gives false
+	end 'name'
+end 'namesExtractionRoot'
 
-// The path of an entry whose name came to `judged`, or `none` for the directory that is extracted into, which is passed
-// over: only a directory may have its name.
-export function judgedPath(consumes judged JudgedText, isDirectory bool) returns MaybeArchivePath throws ArchiveError
+// The path of an entry whose name came to `judged`. Where `namesExtractionRoot` gives true there is none, so a name of
+// that directory is refused here, being of what is no directory.
+export function judgedPath(consumes judged JudgedText) returns ArchivePath throws ArchiveError
 	var held = judged
 	match consumes held 'name'
-		name(path) then return MaybeArchivePath.some(path)
-		itself(text) then try requireOfDirectory(isDirectory, name: text)
+		name(path) then return path
+		itself(text) then throw ArchiveError.unsafePath(text.clone())
 		unsafe(text) then throw ArchiveError.unsafePath(text.clone())
 		link panic("judgedPath: a name comes to no link")
 	end 'name'
-	return MaybeArchivePath.none
 end 'judgedPath'
-
-// Refuse a name of the directory that is extracted into for what is no directory.
-function requireOfDirectory(isDirectory bool, name String) throws ArchiveError
-	if not isDirectory then throw ArchiveError.unsafePath(name.clone())
-end 'requireOfDirectory'
 
 // The kind of a link whose target came to `judged`.
 export function judgedLink(consumes judged JudgedText) returns ArchiveEntryKind throws ArchiveError

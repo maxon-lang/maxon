@@ -161,9 +161,7 @@ let noWaitReasonName = "noWaitReason"
 // that share a word.
 function checkWaitReasons(table Table) throws CheckError
 	if table.waitReasons.count() == 0 then return
-	let none = noWaitReasonWord(table)
-	if not none.isSome() then throw CheckError.noWaitReasonRow
-	let noWord = none.unwrap()
+	let noWord = try noWaitReasonWord(table) otherwise throw CheckError.noWaitReasonRow
 	for i in 0 upto table.waitReasons.count() 'reasons'
 		let r = table.waitReasons.get(i)
 		if r.word == noWord then throw CheckError.waitReasonNone(r.line, name: r.name.clone())
@@ -174,12 +172,13 @@ function checkWaitReasons(table Table) throws CheckError
 	end 'reasons'
 end 'checkWaitReasons'
 
-// noWaitReasonWord is the value of the plain const row noWaitReason that the runtime gets, none where the table has no such row.
-function noWaitReasonWord(table Table) returns Option with Count
+// noWaitReasonWord is the value of the plain const row noWaitReason that the runtime gets, a miss where the table has
+// no such row.
+function noWaitReasonWord(table Table) returns Count throws Miss
 	for c in table.consts 'consts'
-		if c.name == noWaitReasonName and c.plain and c.to.runtime then return Option.some(c.value)
+		if c.name == noWaitReasonName and c.plain and c.to.runtime then return c.value
 	end 'consts'
-	return Option.none
+	throw Miss.notFound
 end 'noWaitReasonWord'
 
 // checkBits refuses a bit of a word that no const row of the runtime declares, a slot of a word that is no set or past its set's
@@ -193,7 +192,7 @@ function checkBits(table Table) throws CheckError
 		if b.place >= places then throw CheckError.bitPast(b.line, name: b.name.clone(), place: b.place, places: places)
 		for j in 0 upto i 'above'
 			let above = table.bits.get(j)
-			if above.word == b.word and sameSlot(above.slot, b: b.slot) and above.place == b.place then throw CheckError.bitTwice(b.line, name: b.name.clone(), other: above.name.clone(), otherLine: above.line, word: b.word.clone(), place: b.place)
+			if above.word == b.word and above.slot.sameAs(b.slot) and above.place == b.place then throw CheckError.bitTwice(b.line, name: b.name.clone(), other: above.name.clone(), otherLine: above.line, word: b.word.clone(), place: b.place)
 		end 'above'
 	end 'bits'
 end 'checkBits'
@@ -201,14 +200,12 @@ end 'checkBits'
 // bitPlaces is how many places a bit's word leaves to bits: a word's bits, less the tags of its set where it is one, whose word the bit
 // names by its slot, and a slot of none but such a word.
 function bitPlaces(table Table, b BitRow) returns Count throws CheckError
-	let set = bitsetOf(table, word: b.word)
-	if not set.isSome() 'plain'
-		if b.slot.isSome() then throw CheckError.bitSlotNoSet(b.line, name: b.name.clone(), word: b.word.clone())
+	let words = try bitsetOf(table, word: b.word) otherwise 'plain'
+		if b.slot.isWritten() then throw CheckError.bitSlotNoSet(b.line, name: b.name.clone(), word: b.word.clone())
 		return wordBits
 	end 'plain'
-	let words = set.unwrap()
-	if not b.slot.isSome() then throw CheckError.bitNoSlot(b.line, name: b.name.clone(), word: b.word.clone(), words: words)
-	if b.slot.clone().unwrap() >= words then throw CheckError.bitSlotPast(b.line, name: b.name.clone(), slot: b.slot.clone().unwrap(), word: b.word.clone(), words: words)
+	if not b.slot.isWritten() then throw CheckError.bitNoSlot(b.line, name: b.name.clone(), word: b.word.clone(), words: words)
+	if b.slot.held("a slot") >= words then throw CheckError.bitSlotPast(b.line, name: b.name.clone(), slot: b.slot.held("a slot"), word: b.word.clone(), words: words)
 	return try wordBits - words otherwise panic("abi: a set of more words than a word has bits")
 end 'bitPlaces'
 
@@ -217,9 +214,7 @@ end 'bitPlaces'
 function checkBitsets(table Table) throws CheckError
 	for s in table.bitsets 'sets'
 		if s.words == 0 or s.words >= wordBits then throw CheckError.bitsetWords(s.line, word: s.word.clone(), words: s.words)
-		let first = runtimeWordOffset(table, name: s.word)
-		if not first.isSome() then throw CheckError.bitsetWord(s.line, word: s.word.clone())
-		let start = first.unwrap()
+		let start = try runtimeWordOffset(table, name: s.word) otherwise throw CheckError.bitsetWord(s.line, word: s.word.clone())
 		let record = recordOf(s.word)
 		for c in table.consts 'consts'
 			if c.plain or not c.to.runtime or c.name == s.word or recordOf(c.name) != record then continue 'consts'
@@ -228,26 +223,22 @@ function checkBitsets(table Table) throws CheckError
 	end 'sets'
 end 'checkBitsets'
 
-// bitsetOf is the count of words of the set that starts at a word, none where no bitset row names the word.
-function bitsetOf(table Table, word String) returns Option with Count
+// bitsetOf is the count of words of the set that starts at a word, a miss where no bitset row names the word.
+function bitsetOf(table Table, word String) returns Count throws Miss
 	for s in table.bitsets 'sets'
-		if s.word == word then return Option.some(s.words)
+		if s.word == word then return s.words
 	end 'sets'
-	return Option.none
+	throw Miss.notFound
 end 'bitsetOf'
 
-// runtimeWordOffset is the value of the const row of the runtime counted in words that a name names, none where there is none.
-function runtimeWordOffset(table Table, name String) returns Option with Count
+// runtimeWordOffset is the value of the const row of the runtime counted in words that a name names, a miss where there
+// is none.
+function runtimeWordOffset(table Table, name String) returns Count throws Miss
 	for c in table.consts 'consts'
-		if c.name == name and c.to.runtime and not c.plain then return Option.some(c.value)
+		if c.name == name and c.to.runtime and not c.plain then return c.value
 	end 'consts'
-	return Option.none
+	throw Miss.notFound
 end 'runtimeWordOffset'
-
-function sameSlot(a Option with Count, b Option with Count) returns bool
-	if a.isSome() != b.isSome() then return false
-	return not a.isSome() or a.clone().unwrap() == b.clone().unwrap()
-end 'sameSlot'
 
 // recordOf is the record whose offsets a row's name begins with: its leading lower-case letters (sched of schedLockOffset).
 function recordOf(name String) returns String
@@ -269,28 +260,27 @@ function checkVariables(table Table) throws CheckError
 	var declared = NameSet.create()
 	for v in table.variables 'variables'
 		if not v.name.endsWith(variableSuffix) then throw CheckError.variableName(v.line, name: v.name.clone())
-		match v.to.beyondRuntimeAndIr() 'file'
-			some(file) then throw CheckError.variableFile(v.line, name: v.name.clone(), file: file.clone())
-			none then declared.insert(v.name.clone())
-		end 'file'
+		if let file = try v.to.beyondRuntimeAndIr() 'file'
+			throw CheckError.variableFile(v.line, name: v.name.clone(), file: file.clone())
+		end 'file' else 'none'
+			declared.insert(v.name.clone())
+		end 'none'
 	end 'variables'
 	for w in table.variableWords 'words'
 		for variable in w.variables 'of'
 			if not declared.contains(variable) then throw CheckError.wordVariable(w.line, name: w.name.clone(), variable: variable.clone())
 		end 'of'
-		match w.to.beyondRuntimeAndIr() 'file'
-			some(file) then throw CheckError.wordFile(w.line, name: w.name.clone(), file: file.clone())
-			none then continue 'words'
-		end 'file'
+		let file = try w.to.beyondRuntimeAndIr() otherwise continue 'words'
+		throw CheckError.wordFile(w.line, name: w.name.clone(), file: file.clone())
 	end 'words'
 end 'checkVariables'
 
 // checkKinds refuses a kind whose count offset is no const row of the runtime's, and a place that no kind holds with one.
 function checkKinds(table Table) throws CheckError
 	for k in table.kinds 'kinds'
-		if not k.count.isSome() then continue 'kinds'
-		let count = k.count.clone().unwrap()
-		if not k.text.isSome() then throw CheckError.kindUnusedCount(k.line, name: k.name.clone())
+		if not k.count.isWritten() then continue 'kinds'
+		let count = k.count.held("a count")
+		if not k.text.isWritten() then throw CheckError.kindUnusedCount(k.line, name: k.name.clone())
 		if not runtimeConstNamed(table, name: count) then throw CheckError.kindCount(k.line, name: k.name.clone(), count: count.clone())
 	end 'kinds'
 end 'checkKinds'
@@ -354,7 +344,7 @@ function checkImports(table Table, systems target.OsReaches) throws CheckError
 	var names = ImportNames.of("HostImport")
 	for f in table.imports 'imports'
 		try checkImportSystem(f, systems: systems)
-		if (f.system == windowsSystem or f.signature.isSome()) and f.variadic then throw CheckError.importFixedWords(f.line, name: f.name.clone(), system: f.system.clone())
+		if (f.system == windowsSystem or f.signature.isWritten()) and f.variadic then throw CheckError.importFixedWords(f.line, name: f.name.clone(), system: f.system.clone())
 		try names.declare(f.line, system: f.system, name: f.name)
 	end 'imports'
 end 'checkImports'
@@ -368,8 +358,8 @@ function checkWorkerImports(table Table, systems target.OsReaches) throws CheckE
 		if reach != target.SystemReach.syscalls then throw CheckError.workerImportReach(w.line, system: w.system.clone())
 		try names.declare(w.line, system: w.system, name: w.name)
 		let results = match w.signature 'signature'
-			some(signature) gives signature.results.count()
-			none gives 0 as Count
+			written(signature) gives signature.results.count()
+			unwritten gives 0 as Count
 		end 'signature'
 		if results > 1 then throw CheckError.workerImportResults(w.line, name: w.name.clone())
 	end 'imports'
@@ -382,7 +372,7 @@ function checkImportSystem(f Import, systems target.OsReaches) throws CheckError
 	let reach = try reachOf(f.system, line: f.line, row: "an import", systems: systems)
 	if reach == target.SystemReach.syscalls then throw CheckError.importNoReach(f.line, system: f.system.clone())
 	let components = reach == target.SystemReach.components
-	if components != f.signature.isSome() then throw CheckError.importSignature(f.line, name: f.name.clone(), system: f.system.clone(), wanted: components)
+	if components != f.signature.isWritten() then throw CheckError.importSignature(f.line, name: f.name.clone(), system: f.system.clone(), wanted: components)
 end 'checkImportSystem'
 
 // reachOf is how the programs of the system named by a row, `an import` or `a workerImport`, reach it.
@@ -395,26 +385,45 @@ function reachOf(system String, line Count, row String, systems target.OsReaches
 	throw CheckError.importSystem(line, row: row.clone(), system: system.clone(), systems: output.joined(names, separator: ", "))
 end 'reachOf'
 
+// WordUse is what a word of an event entry holds while its fields are placed.
+union WordUse
+	free
+	takenBy(field String)
+
+	function isTaken() returns bool
+		return match self 'word'
+			free gives false
+			takenBy(_) gives true
+		end 'word'
+	end 'isTaken'
+
+	// field is for a caller that has found the word taken.
+	function field() returns String
+		return match self 'word'
+			free gives panic("abi: a free word has no field")
+			takenBy(field) gives field.clone()
+		end 'word'
+	end 'field'
+end 'WordUse'
+
 // checkEntry refuses a system's event entry that is not a whole number of lines, or that has a field past its end or two
 // fields in one word.
 function checkEntry(table Table, windows bool) throws CheckError
 	let size = try entrySize(table, windows: windows)
-	var taken = Array.create(0) as Array with Option with String
+	var taken = Array.create(0) as Array with WordUse
 	for _ in 0 upto size 'words'
-		taken.push(Option.none)
+		taken.push(WordUse.free)
 	end 'words'
 	for r in table.entry 'fields'
 		if r.name == entrySizeName then continue 'fields'
-		let place = r.place(windows)
-		if not place.isSome() then continue 'fields'
-		let first = place.clone().unwrap()
+		let first = try r.place(windows) otherwise continue 'fields'
 		let width = overlappedWords if r.name.endsWith(overlappedSuffix) else 1
 		let last = try first + width otherwise panic("abi: an entry's field past a Count")
 		for w in first upto last 'each'
 			if w >= size then throw CheckError.pastEnd(r.line, windows: windows, name: r.name.clone())
 			let other = try taken.get(w) otherwise panic("abi: a word below the entry's size is taken or not")
-			if other.isSome() then throw CheckError.overlaps(r.line, windows: windows, name: r.name.clone(), other: tsv.held(other, what: "field at a taken word"), word: w)
-			try taken.set(w, value: Option.some(r.name.clone())) otherwise panic("abi: a word below the entry's size is taken or not")
+			if other.isTaken() then throw CheckError.overlaps(r.line, windows: windows, name: r.name.clone(), other: other.field(), word: w)
+			try taken.set(w, value: WordUse.takenBy(r.name.clone())) otherwise panic("abi: a word below the entry's size is taken or not")
 		end 'each'
 	end 'fields'
 end 'checkEntry'
@@ -422,9 +431,8 @@ end 'checkEntry'
 // entrySize is the words of a system's event entry, the place of its entrySizeName row, which is a whole number of lines.
 function entrySize(table Table, windows bool) returns Count throws CheckError
 	for r in table.entry 'size'
-		let place = r.place(windows)
-		if r.name != entrySizeName or not place.isSome() then continue 'size'
-		let size = place.clone().unwrap()
+		if r.name != entrySizeName then continue 'size'
+		let size = try r.place(windows) otherwise continue 'size'
 		let bytes = try size * table.wordBytes otherwise panic("abi: an event entry past a Count in bytes")
 		if size == 0 or bytes mod entryLineBytes != 0 then throw CheckError.notLines(r.line, windows: windows, words: size)
 		return size
@@ -499,14 +507,12 @@ function checkSignals(table Table, linuxSystem bool) throws CheckError
 		let s = table.signals.get(i)
 		if s.flags == 0 then throw CheckError.noFlags(s.line, name: s.name.clone())
 		if s.has(uncatchableWord) and (s.flags and not (flagBit(uncatchableWord) or flagBit(stopWord))) != 0 then throw CheckError.uncatchableActs(s.line, name: s.name.clone())
-		let number = s.number(linuxSystem)
-		if not number.isSome() then continue 'rows'
+		let number = try s.number(linuxSystem) otherwise continue 'rows'
 		for j in 0 upto i 'above'
 			let above = table.signals.get(j)
-			let other = above.number(linuxSystem)
-			if not other.isSome() then continue 'above'
+			let other = try above.number(linuxSystem) otherwise continue 'above'
 			if above.name == s.name then throw CheckError.signalTwice(s.line, name: s.name.clone(), system: system)
-			if other.clone().unwrap() == number.clone().unwrap() then throw CheckError.numberTwice(s.line, name: s.name.clone(), other: above.name.clone(), system: system)
+			if other == number then throw CheckError.numberTwice(s.line, name: s.name.clone(), other: above.name.clone(), system: system)
 		end 'above'
 	end 'rows'
 end 'checkSignals'

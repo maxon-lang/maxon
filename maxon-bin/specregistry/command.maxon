@@ -13,20 +13,64 @@ let specVersionSeparator = "@"
 // Any version that passes its rule, for a line or a word that names none.
 let anyVersion = "0"
 
-// What `add` is asked to save: a spec, and the version where one is named, both held to the registry's rules.
+// Which version of a spec a line asks for.
+export union AskedVersion
+	latest
+	named(version String)
+
+	// The version asked for, where `published` is the latest.
+	function chosen(published String) returns String
+		return match self 'asked'
+			latest gives published.clone()
+			named(version) gives version.clone()
+		end 'asked'
+	end 'chosen'
+
+	function isNamed() returns bool
+		return match self 'asked'
+			latest gives false
+			named gives true
+		end 'asked'
+	end 'isNamed'
+end 'AskedVersion'
+
+// Which saved specs `update` is asked to bring up to date.
+export union UpdatedSpecs
+	every
+	only(spec String)
+
+	export function isOneSpec() returns bool
+		return match self 'which'
+			only gives true
+			every gives false
+		end 'which'
+	end 'isOneSpec'
+end 'UpdatedSpecs'
+
+// What `--page=` states on a command line.
+export union StatedPage
+	unstated
+	stated(text String)
+
+	function isStated() returns bool
+		return match self 'page'
+			unstated gives false
+			stated gives true
+		end 'page'
+	end 'isStated'
+end 'StatedPage'
+
+// What `add` is asked to save: a spec and a version of it, both held to the registry's rules.
 export type AddRequest
 	export let spec as String
-	export let version as Option with String
+	export let version as AskedVersion
 
-	export static function make(consumes spec String, consumes version Option with String) returns Self throws SpecFault
-		let refusal = match version 'named'
-			some(named) gives namingRefusal(spec, version: named)
-			none gives namingRefusal(spec)
-		end 'named'
-		match consumes refusal 'broken'
-			some(reason) then throw refusedWords(reason)
-			none then return Self{spec: spec, version: version}
-		end 'broken'
+	export static function make(consumes spec String, consumes version AskedVersion) returns Self throws SpecFault
+		match version 'asked'
+			named(number) then try requireNaming(spec, version: number)
+			latest then try requireNaming(spec)
+		end 'asked'
+		return Self{spec: spec, version: version}
 	end 'make'
 end 'AddRequest'
 
@@ -34,8 +78,7 @@ export union SpecAction
 	search(words StringArray, page SearchPageNumber)
 	add(request AddRequest)
 	outdated
-	// The one spec, or else every saved one.
-	update(only Option with String)
+	update(specs UpdatedSpecs)
 end 'SpecAction'
 
 export type SpecCommand
@@ -47,18 +90,18 @@ export type SpecCommand
 	end 'make'
 
 	// `words` are those after `spec`, the verb first, and `page` is the value that `--page=` was given.
-	export static function parse(words StringArray, page Option with String, json bool) returns Self throws SpecFault
+	export static function parse(words StringArray, page StatedPage, json bool) returns Self throws SpecFault
 		let verb = try words.get(0) otherwise panic("SpecCommand.parse: the roster requires a verb")
 		var operands = StringArray.create(0)
 		for at in 1 upto words.count() 'eachOperand'
 			operands.push(words.get(at).clone())
 		end 'eachOperand'
-		if page.isSome() and verb != commandline.specSearchVerb then throw refusedWords("`{commandline.pageFlagPrefix}` goes with `{commandline.specSearchVerb}` alone")
+		if page.isStated() and verb != commandline.specSearchVerb then throw refusedWords("`{commandline.pageFlagPrefix}` goes with `{commandline.specSearchVerb}` alone")
 		return Self.make(try actionOf(verb, operands: operands, page: page), json: json)
 	end 'parse'
 end 'SpecCommand'
 
-function actionOf(verb String, operands StringArray, page Option with String) returns SpecAction throws SpecFault
+function actionOf(verb String, operands StringArray, page StatedPage) returns SpecAction throws SpecFault
 	if verb == commandline.specSearchVerb 'search'
 		if operands.isEmpty() then throw refusedWords("`{verb}` takes at least one word")
 		return SpecAction.search(operands.clone(), page: try searchPageOf(page))
@@ -73,20 +116,20 @@ function actionOf(verb String, operands StringArray, page Option with String) re
 	end 'outdated'
 	if verb == commandline.specUpdateVerb 'update'
 		if operands.count() > 1 then throw refusedWords("`{verb}` takes at most one `<owner>/<name>`")
-		let word = try operands.get(0) otherwise return SpecAction.update(Option.none)
+		let word = try operands.get(0) otherwise return SpecAction.update(UpdatedSpecs.every)
 		let request = try addRequestOf(word)
-		match request.version 'named'
-			some(version) then throw refusedWords("`{verb}` takes no version: run `{specLine(commandline.specAddVerb, operand: versioned(request.spec, version: version))}`")
-			none then return SpecAction.update(Option.some(request.spec.clone()))
-		end 'named'
+		match request.version 'asked'
+			named(version) then throw refusedWords("`{verb}` takes no version: run `{specLine(commandline.specAddVerb, operand: versioned(request.spec, version: version))}`")
+			latest then return SpecAction.update(UpdatedSpecs.only(request.spec.clone()))
+		end 'asked'
 	end 'update'
 	panic("actionOf: the roster holds the verb to its own")
 end 'actionOf'
 
-function searchPageOf(page Option with String) returns SearchPageNumber throws SpecFault
+function searchPageOf(page StatedPage) returns SearchPageNumber throws SpecFault
 	match page 'given'
-		some(text) then return try pageNumberOf(text)
-		none then return firstSearchPage
+		stated(text) then return try pageNumberOf(text)
+		unstated then return firstSearchPage
 	end 'given'
 end 'searchPageOf'
 
@@ -100,23 +143,23 @@ end 'pageNumberOf'
 function addRequestOf(word String) returns AddRequest throws SpecFault
 	let parts = word.split(specVersionSeparator)
 	let spec = try parts.get(0) otherwise panic("addRequestOf: a split has a part")
-	var version = Option.none as Option with String
+	var version = AskedVersion.latest
 	if parts.count() > 1 'named'
 		let stated = try word.cutPrefix("{spec}{specVersionSeparator}") otherwise panic("addRequestOf: the word begins with its first part")
-		version = Option.some(stated.clone())
+		version = AskedVersion.named(stated.clone())
 	end 'named'
 	return try AddRequest.make(spec.clone(), version: version)
 end 'addRequestOf'
 
-// The library's words where `spec` is no `<owner>/<name>` or `version` is no version, and none where both rules hold.
-export function namingRefusal(spec String, version String = anyVersion) returns Option with String
-	if __SpecCopy.isName(spec) and __SpecCopy.isVersion(version) then return Option.none
+// Refuses, in the library's words, a `spec` that is no `<owner>/<name>` or a `version` that is no version.
+export function requireNaming(spec String, version String = anyVersion) throws SpecFault
+	if __SpecCopy.isName(spec) and __SpecCopy.isVersion(version) then return
 	// The library words both rules where it refuses a text, which it does before it reads the text.
 	_ = try __SpecCopy.of("", spec: spec, version: version) otherwise (problem) 'refused'
-		return Option.some(problemReason(problem))
+		throw refusedWords(problemReason(problem))
 	end 'refused'
-	panic("namingRefusal: {spec:q} at {version:q} fails a rule that the library does not refuse")
-end 'namingRefusal'
+	panic("requireNaming: {spec:q} at {version:q} fails a rule that the library does not refuse")
+end 'requireNaming'
 
 function refusedWords(problem String) returns SpecFault
 	return SpecFault.refusedRequest(problem.clone())

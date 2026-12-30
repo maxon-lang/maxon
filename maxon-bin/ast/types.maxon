@@ -414,8 +414,8 @@ export enum ParamFlag
 	// discard is a parameter the program declares as `_`: it binds nothing and takes its argument by its place, or by the label
 	// `_:`, where a built-in's `_` takes it by its place alone.
 	discard
-	// storesNoKeys is a parameter taken to change in which the function stores no table's key, no Option of one and no run of
-	// them, by any path: a caller may give it a part of a table's owner that holds keys (check.inferFlags).
+	// A caller may pass part of a table's owner to a storesNoKeys parameter because no path stores a key
+	// or a collection of keys in it (check.inferFlags).
 	storesNoKeys
 	// A positional-only built-in parameter has a name for its signature but accepts no argument label.
 	positionalOnly
@@ -942,10 +942,11 @@ export type TypeEntry
 	// addBareCase is the index of the case name, which it adds with no payload where the type has none (addPlacedCase).
 	export function addBareCase(mutates self, caseName String) returns Count
 		let at = cases.count()
-		match consumes findCase(caseName) 'found'
-			some(own) then return own
-			none then addPlacedCase(caseName.clone(), payload: CaseFieldList.create(0))
-		end 'found'
+		if let own = try findCase(caseName) 'found'
+			return own
+		end 'found' else 'none'
+			addPlacedCase(caseName.clone(), payload: CaseFieldList.create(0))
+		end 'none'
 		return at
 	end 'addBareCase'
 
@@ -961,17 +962,29 @@ export type TypeEntry
 		return refused or not refusedParts.isEmpty()
 	end 'hasRefusal'
 
-	export function findMethod(methodName String) returns Option with FuncID
-		let at = try methodRoster.positionOfName(methodName) otherwise return Option.none
-		return Option.some(methodAt(at).func)
+	export function hasMethod(methodName String) returns bool
+		return methodRoster.contains(methodName)
+	end 'hasMethod'
+
+	export function findMethod(methodName String) returns FuncID throws MissingMember
+		let at = try methodRoster.positionOfName(methodName)
+		return methodAt(at).func
 	end 'findMethod'
 
-	export function findField(fieldName String) returns Option with Count
-		return Option.some(try fieldRoster.positionOfName(fieldName) otherwise return Option.none)
+	export function hasField(fieldName String) returns bool
+		return fieldRoster.contains(fieldName)
+	end 'hasField'
+
+	export function findField(fieldName String) returns Count throws MissingMember
+		return try fieldRoster.positionOfName(fieldName)
 	end 'findField'
 
-	export function findCase(caseName String) returns Option with Count
-		return Option.some(try caseRoster.positionOfName(caseName) otherwise return Option.none)
+	export function hasCase(caseName String) returns bool
+		return caseRoster.contains(caseName)
+	end 'hasCase'
+
+	export function findCase(caseName String) returns Count throws MissingMember
+		return try caseRoster.positionOfName(caseName)
 	end 'findCase'
 
 	// addField appends a field with no default, after the fields the entry has.
@@ -1376,20 +1389,23 @@ export type FuncEntry
 		return tree.startOf(self.declBody().closer)
 	end 'endOffset'
 
-	// foreignMember is the member of a foreign type that the function is, or an instance of, or none for any other function.
-	export function foreignMember() returns Option with ForeignMember
+	export function isForeign() returns bool
 		return match declaredBody 'body'
-			foreign(member) gives Option.some(member)
-			written(_) gives Option.none
+			foreign(_) gives true
+			written(_) gives false
+		end 'body'
+	end 'isForeign'
+
+	export function foreignMember() returns ForeignMember throws Miss
+		return match declaredBody 'body'
+			foreign(member) gives member
+			written(_) throws Miss.notFound
 		end 'body'
 	end 'foreignMember'
 
 	// isCFunction is whether the function is a C function of a foreign type.
 	export function isCFunction() returns bool
-		return match self.foreignMember() 'member'
-			some(member) gives member == ForeignMember.cFunction
-			none gives false
-		end 'member'
+		return try (self.foreignMember() == ForeignMember.cFunction) otherwise false
 	end 'isCFunction'
 
 	export function setDeclared(mutates self, consumes body DeclaredBody)
@@ -1595,12 +1611,15 @@ export type TypeSlot implements SealedSlot
 		scratchCleared = true
 	end 'clearScratch'
 
-	export function scratchRefusal(what String) returns Option with String
-		return clearedScratchRefusal(scratchCleared, what: what, holder: "TypeSlot {slot}")
+	export function scratchRefusal(what String) throws TableRefusal
+		try clearedScratchRefusal(scratchCleared, what: what, holder: "TypeSlot {slot}")
 	end 'scratchRefusal'
 
 	export function requireScratch(what String)
-		if scratchCleared then requireScratchHeld(scratchRefusal(what))
+		if not scratchCleared then return
+		try scratchRefusal(what) otherwise (why) 'refused'
+			panic("{why.message()}")
+		end 'refused'
 	end 'requireScratch'
 
 	// scratch is a slot of its holder's own, for work outside the compile that needs an instance no module made of a finished
@@ -1884,17 +1903,16 @@ function requireOpen(slot Count, phase Count, segment Count)
 end 'requireOpen'
 
 // visibleRefusal is why reader may not read the entry at index of list of slot, which the view of the products of the stages
-// it waited on holds count of, none where it may: an entry past them is one that a stage it did not wait on made.
-function visibleRefusal(reader String, slot Count, list Count, index Count, count Count) returns Option with String
-	if index < count then return Option.none
-	return Option.some("{reader} reads entry {index} of list {list} of slot {slot}, which no product of a stage it waited on holds")
+// it waited on holds count of. It returns where reader may: an entry past them is one that a stage it did not wait on made.
+function visibleRefusal(reader String, slot Count, list Count, index Count, count Count) throws TableRefusal
+	if index < count then return
+	throw TableRefusal.because("{reader} reads entry {index} of list {list} of slot {slot}, which no product of a stage it waited on holds")
 end 'visibleRefusal'
 
 // requireVisible stops the compile where a task reads an entry that its view does not hold (visibleRefusal).
 function requireVisible(views TaskViews, slot Count, list Count, index Count, count Count)
-	match consumes visibleRefusal(viewOfTask(views).reader, slot: slot, list: list, index: index, count: count) 'unwaited'
-		some(why) then panic("{why}")
-		none then break
+	try visibleRefusal(viewOfTask(views).reader, slot: slot, list: list, index: index, count: count) otherwise (why) 'unwaited'
+		panic("{why.message()}")
 	end 'unwaited'
 end 'requireVisible'
 
@@ -2454,9 +2472,8 @@ end 'internIntRange'
 // internBounded is the shape of kind, bounded by range, that found holds under word, or a new one there; its entry is made
 // only where none is found.
 function internBounded(mutates tt TypeSlot, reads TypeTable, consumes found ShapeHit, word Count, kind TypeKind, consumes aliasName String, consumes range TargetRange, inferred bool) returns TypeID
-	match takeShape(tt, reads: reads, hit: found) 'hit'
-		some(id) then return id
-		none then break
+	if let id = try takeShape(tt, reads: reads, hit: found) 'hit'
+		return id
 	end 'hit'
 	var e = TypeEntry.make(kind, name: boundedName(kind, aliasName: aliasName, minVal: range.target.lo))
 	e.inferred = inferred
@@ -2552,32 +2569,29 @@ export function extendsInterface(tt TypeSlot, reads TypeTable, have TypeID, want
 	if want == wantOrig and haveOrig == want then return true
 	// An interface that extends none has no ancestor, with no walk made for one.
 	if typeEntry(tt, reads: reads, t: haveOrig).conforms.count() == 0 then return false
-	return match consumes ancestorBindings(tt, reads: reads, have: have, want: wantOrig) 'ancestor'
-		some(bindings) gives want == wantOrig or bindings.equals(typeEntry(tt, reads: reads, t: want).typeArgs)
-		none gives false
-	end 'ancestor'
+	let bindings = try ancestorBindings(tt, reads: reads, have: have, want: wantOrig) otherwise return false
+	return want == wantOrig or bindings.equals(typeEntry(tt, reads: reads, t: want).typeArgs)
 end 'extendsInterface'
 
 // ancestorBindings are what the associated types of the interface declaration want stand for where it is an interface that
-// the interface have extends, directly or through others, at the associated types that have binds; none where have does not
-// extend it. The first reach found is the only one: an interface reaches each declaration at one binding (ClauseReach.add).
-function ancestorBindings(tt TypeSlot, reads TypeTable, have TypeID, want TypeID) returns Option with TypeIDList
+// the interface have extends, directly or through others, at the associated types that have binds. It throws Miss where have
+// does not extend it. The first reach found is the only one: an interface reaches each declaration at one binding (ClauseReach.add).
+function ancestorBindings(tt TypeSlot, reads TypeTable, have TypeID, want TypeID) returns TypeIDList throws Miss
 	var walked = BindingsWalked.new()
-	return ancestorBindingsOf(tt, reads: reads, orig: typeEntry(tt, reads: reads, t: have).effectiveOrigin(), bindings: typeArgsOf(tt, reads: reads, t: have), want: want, walked: walked)
+	return try ancestorBindingsOf(tt, reads: reads, orig: typeEntry(tt, reads: reads, t: have).effectiveOrigin(), bindings: typeArgsOf(tt, reads: reads, t: have), want: want, walked: walked)
 end 'ancestorBindings'
 
-function ancestorBindingsOf(tt TypeSlot, reads TypeTable, orig TypeID, bindings TypeIDList, want TypeID, mutates walked BindingsWalked) returns Option with TypeIDList
+function ancestorBindingsOf(tt TypeSlot, reads TypeTable, orig TypeID, bindings TypeIDList, want TypeID, mutates walked BindingsWalked) returns TypeIDList throws Miss
 	for parent in typeEntry(tt, reads: reads, t: orig).conforms 'parents'
 		let parentBindings = inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent)
 		let parentOrigin = typeEntry(tt, reads: reads, t: parent).effectiveOrigin()
-		if parentOrigin == want then return Option.some(parentBindings)
+		if parentOrigin == want then return parentBindings
 		if not walked.enters(parentOrigin, bindings: parentBindings) then continue 'parents'
-		match consumes ancestorBindingsOf(tt, reads: reads, orig: parentOrigin, bindings: parentBindings, want: want, walked: walked) 'deeper'
-			some(found) then return Option.some(found)
-			none then break
+		if let found = try ancestorBindingsOf(tt, reads: reads, orig: parentOrigin, bindings: parentBindings, want: want, walked: walked) 'deeper'
+			return found
 		end 'deeper'
 	end 'parents'
-	return Option.none
+	throw Miss.notFound
 end 'ancestorBindingsOf'
 
 // isSubtypeOf is whether the ranged alias sub implements sup, directly or through the aliases it implements.
@@ -2631,9 +2645,8 @@ end 'instantiateType'
 function shapeOver(mutates tt TypeSlot, reads TypeTable, baseOrigin TypeID, args TypeIDList) returns TypeID
 	let word = instanceWord(tt, reads: reads, origin: baseOrigin, args: args)
 	let found = instanceUnder(tt, reads: reads, word: word, origin: baseOrigin, args: args)
-	match takeShape(tt, reads: reads, hit: found) 'hit'
-		some(id) then return id
-		none then break
+	if let id = try takeShape(tt, reads: reads, hit: found) 'hit'
+		return id
 	end 'hit'
 	let origKind = typeKind(tt, reads: reads, t: baseOrigin)
 	let origName = typeEntry(tt, reads: reads, t: baseOrigin).name.clone()
@@ -2750,9 +2763,8 @@ end 'statedCount'
 function tupleOrigin(mutates tt TypeSlot, reads TypeTable, arity Count) returns TypeID
 	let word = tupleOriginWord(arity)
 	let found = tupleOriginUnder(tt, reads: reads, word: word, arity: arity)
-	match takeShape(tt, reads: reads, hit: found) 'hit'
-		some(id) then return id
-		none then break
+	if let id = try takeShape(tt, reads: reads, hit: found) 'hit'
+		return id
 	end 'hit'
 	var e = TypeEntry.make(TypeKind.record, name: "Tuple{arity}")
 	e.isTuple = true
@@ -2833,8 +2845,8 @@ export function bothOfOrigin(tt TypeSlot, reads TypeTable, a TypeID, b TypeID, o
 end 'bothOfOrigin'
 
 // fieldIndexOf is the index of the field name of the record t, found in its origin, which holds the fields an instance has.
-export function fieldIndexOf(tt TypeSlot, reads TypeTable, t TypeID, name String) returns Option with Count
-	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).findField(name)
+export function fieldIndexOf(tt TypeSlot, reads TypeTable, t TypeID, name String) returns Count throws MissingMember
+	return try typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).findField(name)
 end 'fieldIndexOf'
 
 export function substituteType(mutates tt TypeSlot, reads TypeTable, t TypeID, params TypeIDList, args TypeIDList) returns TypeID
@@ -3018,10 +3030,13 @@ function composedNode(number Count) returns NodeID
 	return try (composedNodes + number) as NodeID otherwise panic("ast: the composed parts {number} have no node number")
 end 'composedNode'
 
-// composedIndex is the number of the composed parts that node names (composedNumber), or none where it is a node of a tree.
-export function composedIndex(node NodeID) returns Option with Count
-	if (node as Count) < composedNodes then return Option.none
-	return Option.some(try (node as Count) - composedNodes otherwise panic("ast: the node {node} numbers no composed brand"))
+export function isComposedNode(node NodeID) returns bool
+	return (node as Count) >= composedNodes
+end 'isComposedNode'
+
+export function composedIndex(node NodeID) returns Count throws Miss
+	if not isComposedNode(node) then throw Miss.notFound
+	return try (node as Count) - composedNodes otherwise panic("ast: the node {node} numbers no composed brand")
 end 'composedIndex'
 
 // brandsHash is the process-seeded fold of the brands of parts.
@@ -3192,9 +3207,8 @@ export function internFuncType(mutates tt TypeSlot, reads TypeTable, params Type
 	let word = funcOriginWord(shape)
 	var origin = noType
 	let found = funcOriginUnder(tt, reads: reads, word: word, shape: shape)
-	match takeShape(tt, reads: reads, hit: found) 'hit'
-		some(id) then origin = id
-		none then break
+	if let id = try takeShape(tt, reads: reads, hit: found) 'hit'
+		origin = id
 	end 'hit'
 	if origin == noType 'new'
 		var name = "function"
@@ -3750,27 +3764,42 @@ end 'carriesFunctionWithin'
 
 // standsForFunction is the type parameter in declared, the type a function declares a parameter with, that a function value in
 // an argument of the type given stands for, alone or as an element of a tuple.
-export function standsForFunction(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID) returns Option with TypeID
-	if not carriesFunction(tt, reads: reads, t: given) then return Option.none
+export function standsForFunction(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID) returns TypeID throws Miss
+	var param as TypeID
+	if not findFunctionParam(tt, reads: reads, declared: declared, given: given, param: param) then throw Miss.notFound
+	return param
+end 'standsForFunction'
+
+export function standsForAnyFunction(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID) returns bool
+	var param as TypeID
+	return findFunctionParam(tt, reads: reads, declared: declared, given: given, param: param)
+end 'standsForAnyFunction'
+
+function findFunctionParam(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID, sets param TypeID) returns bool
+	param = noType
+	if not carriesFunction(tt, reads: reads, t: given) then return false
 	var walked = BindingsWalked.new()
 	var carried = TypesWalked.new()
-	return standsForFunctionWithin(tt, reads: reads, declared: declared, given: given, walked: walked, carried: carried)
-end 'standsForFunction'
+	param = try standsForFunctionWithin(tt, reads: reads, declared: declared, given: given, walked: walked, carried: carried) otherwise return false
+	return true
+end 'findFunctionParam'
 
 // standsForFunctionWithin is standsForFunction for a part of the two types. walked are the tuples it has entered, each with what it
 // was given, and carried the types that it found no function value in: one that has any where a type parameter stands ends the walk.
-function standsForFunctionWithin(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID, mutates walked BindingsWalked, mutates carried TypesWalked) returns Option with TypeID
+function standsForFunctionWithin(mutates tt TypeSlot, reads TypeTable, declared TypeID, given TypeID, mutates walked BindingsWalked, mutates carried TypesWalked) returns TypeID throws Miss
 	if hasTypeKind(tt, reads: reads, t: declared, kind: TypeKind.typeParam) 'param'
 		var sawCycle = false
-		return Option.some(declared) if carriesFunctionWithin(tt, reads: reads, t: given, walked: carried, sawCycle: sawCycle) else Option.none
+		if carriesFunctionWithin(tt, reads: reads, t: given, walked: carried, sawCycle: sawCycle) then return declared
+		throw Miss.notFound
 	end 'param'
-	if not isTupleType(tt, reads: reads, t: declared) or not isTupleType(tt, reads: reads, t: given) then return Option.none
-	if not walked.enters(declared, bindings: oneType(given)) then return Option.none
+	if not isTupleType(tt, reads: reads, t: declared) or not isTupleType(tt, reads: reads, t: given) then throw Miss.notFound
+	if not walked.enters(declared, bindings: oneType(given)) then throw Miss.notFound
 	for i in 0 upto typeEntry(tt, reads: reads, t: declared).typeArgs.count() 'elements'
-		let found = standsForFunctionWithin(tt, reads: reads, declared: typeArgAt(tt, reads: reads, t: declared, index: i), given: typeArgAt(tt, reads: reads, t: given, index: i), walked: walked, carried: carried)
-		if found.isSome() then return found
+		if let found = try standsForFunctionWithin(tt, reads: reads, declared: typeArgAt(tt, reads: reads, t: declared, index: i), given: typeArgAt(tt, reads: reads, t: given, index: i), walked: walked, carried: carried) 'parameter'
+			return found
+		end 'parameter'
 	end 'elements'
-	return Option.none
+	throw Miss.notFound
 end 'standsForFunctionWithin'
 
 // changesInPlace is whether a value of the type can be changed where it is held, so that a program can tell a copy of it
@@ -4278,12 +4307,15 @@ export type FuncSlot implements SealedSlot
 		scratchCleared = true
 	end 'clearScratch'
 
-	export function scratchRefusal(what String) returns Option with String
-		return clearedScratchRefusal(scratchCleared, what: what, holder: "FuncSlot {slot}")
+	export function scratchRefusal(what String) throws TableRefusal
+		try clearedScratchRefusal(scratchCleared, what: what, holder: "FuncSlot {slot}")
 	end 'scratchRefusal'
 
 	export function requireScratch(what String)
-		if scratchCleared then requireScratchHeld(scratchRefusal(what))
+		if not scratchCleared then return
+		try scratchRefusal(what) otherwise (why) 'refused'
+			panic("{why.message()}")
+		end 'refused'
 	end 'requireScratch'
 
 	// beside is the slot as a worker that shares the work of the task holding it reads it (stateBeside), which makes no function.
@@ -4613,55 +4645,50 @@ end 'keepFuncSlot'
 
 // A bound has a declaring type or function. A synthesized parameter in a signature need not have either.
 export function typeParamOwnerName(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, param TypeID) returns String
-	let owner = parameterOwner(tt, reads: reads, ft: ft, funcReads: funcReads, param: param)
-	if owner.isSome() then return owner.unwrap()
+	if let owner = try parameterOwner(tt, reads: reads, ft: ft, funcReads: funcReads, param: param) 'owner'
+		return owner
+	end 'owner'
 	panic("the type parameter '{typeName(tt, reads: reads, t: param)}' is declared by no type or function")
 end 'typeParamOwnerName'
 
-function parameterOwner(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, param TypeID) returns Option with String
-	match consumes typeParamOwnerIn(tt, param: param) 'held'
-		some(name) then return Option.some(name)
-		none then break
+function parameterOwner(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, param TypeID) returns String throws Miss
+	if let name = try typeParamOwnerIn(tt, param: param) 'held'
+		return name
 	end 'held'
 	for s in 0 upto reads.slotCount() 'typeSlots'
-		match consumes typeParamOwnerIn(reads.slotAt(s), param: param) 'read'
-			some(name) then return Option.some(name)
-			none then break
+		if let name = try typeParamOwnerIn(reads.slotAt(s), param: param) 'read'
+			return name
 		end 'read'
 	end 'typeSlots'
-	match consumes funcParamOwnerIn(ft, param: param) 'heldFunc'
-		some(name) then return Option.some(name)
-		none then break
+	if let name = try funcParamOwnerIn(ft, param: param) 'heldFunc'
+		return name
 	end 'heldFunc'
 	for s in 0 upto funcReads.slotCount() 'funcSlots'
-		match consumes funcParamOwnerIn(funcReads.slotAt(s), param: param) 'readFunc'
-			some(name) then return Option.some(name)
-			none then break
+		if let name = try funcParamOwnerIn(funcReads.slotAt(s), param: param) 'readFunc'
+			return name
 		end 'readFunc'
 	end 'funcSlots'
-	return Option.none
+	throw Miss.notFound
 end 'parameterOwner'
 
-function typeParamOwnerIn(slot TypeSlot, param TypeID) returns Option with String
+function typeParamOwnerIn(slot TypeSlot, param TypeID) returns String throws Miss
 	for l in 0 upto slot.listCount() 'lists'
 		for i in 0 upto slot.listLength(l) 'types'
 			if slot.entryIn(l, index: i).origin == noType and slot.entryIn(l, index: i).typeParams.contains(param) 'type'
-				return Option.some(slot.entryIn(l, index: i).name.clone())
+				return slot.entryIn(l, index: i).name.clone()
 			end 'type'
 		end 'types'
 	end 'lists'
-	return Option.none
+	throw Miss.notFound
 end 'typeParamOwnerIn'
 
-function funcParamOwnerIn(slot FuncSlot, param TypeID) returns Option with String
+function funcParamOwnerIn(slot FuncSlot, param TypeID) returns String throws Miss
 	for l in 0 upto slot.listCount() 'lists'
 		for i in 0 upto slot.listLength(l) 'funcs'
-			if slot.entryIn(l, index: i).generics.contains(param) 'func'
-				return Option.some(slot.entryIn(l, index: i).name.clone())
-			end 'func'
+			if slot.entryIn(l, index: i).generics.contains(param) then return slot.entryIn(l, index: i).name.clone()
 		end 'funcs'
 	end 'lists'
-	return Option.none
+	throw Miss.notFound
 end 'funcParamOwnerIn'
 
 // deriveEntry is the one maker of an entry made from another's, whose parameters are params with generics bound to args: it holds
@@ -4723,9 +4750,8 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 	inst.result = funcEntry(ft, funcReads: funcReads, f: origin).result
 	inst.genericOrigin = origin
 	// A supplied member of a generic foreign type is lowered at each instance, whose fields' types are its own.
-	match consumes funcEntry(ft, funcReads: funcReads, f: origin).foreignMember() 'foreign'
-		some(member) then inst.setDeclared(DeclaredBody.foreign(member))
-		none then break
+	if let member = try funcEntry(ft, funcReads: funcReads, f: origin).foreignMember() 'foreign'
+		inst.setDeclared(DeclaredBody.foreign(member))
 	end 'foreign'
 	inst.retBrand = funcEntry(ft, funcReads: funcReads, f: origin).retBrand
 	inst.errBrand = funcEntry(ft, funcReads: funcReads, f: origin).errBrand
@@ -4927,39 +4953,57 @@ export function comparesInPlace(tt TypeSlot, reads TypeTable, elem TypeID) retur
 	return kind == TypeKind.intRange or kind == TypeKind.primBool or kind == TypeKind.primString or kind == TypeKind.enumTy
 end 'comparesInPlace'
 
-// The methods of the library's extensions of Array that compare elements through the element's equals, as maxon's Array
-// methods do: what an array's equals (and == and != of two arrays), contains and containsSequence run where the built-in
-// method does not compare the elements in place.
-let elementwiseEquals = "equalsByElements"
+// ElementwiseMethod is a method of the library's extensions of Array that compares elements through the element's equals, as
+// maxon's Array methods do, its case named as the library names it and its value the built-in that runs it: what an array's
+// equals (and == and != of two arrays), contains and containsSequence run where the built-in method does not compare the
+// elements in place.
+enum ElementwiseMethod
+	equalsByElements = "equals"
+	containsByElements = "contains"
+	containsSequenceByElements = "containsSequence"
+end 'ElementwiseMethod'
 
-let elementwiseContains = "containsByElements"
+export function hasElementwiseMethod(op Intrinsic) returns bool
+	var method as ElementwiseMethod
+	return findElementwise(op, method: method)
+end 'hasElementwiseMethod'
 
-let elementwiseContainsSequence = "containsSequenceByElements"
-
-// elementwiseMethod is the library's method that a call of the built-in method with the intrinsic op runs where the
-// built-in does not compare the elements in place, or none for a built-in that compares none.
-export function elementwiseMethod(op Intrinsic) returns Option with String
-	if op == Intrinsic.intrArrayEquals then return Option.some(elementwiseEquals.clone())
-	if op == Intrinsic.intrArrayContains then return Option.some(elementwiseContains.clone())
-	if op == Intrinsic.intrArrayContainsSequence then return Option.some(elementwiseContainsSequence.clone())
-	return Option.none
+function elementwiseMethod(op Intrinsic) returns String throws Miss
+	var method as ElementwiseMethod
+	if not findElementwise(op, method: method) then throw Miss.notFound
+	return method.name
 end 'elementwiseMethod'
 
-// builtinOfElementwise is the name of the built-in method that the library's elementwise method stands for, or none for a
-// name that is no elementwise method. A program never names an elementwise method: it is reached through the built-in.
-export function builtinOfElementwise(name String) returns Option with String
-	if name == elementwiseEquals then return Option.some("equals")
-	if name == elementwiseContains then return Option.some("contains")
-	if name == elementwiseContainsSequence then return Option.some("containsSequence")
-	return Option.none
+function findElementwise(op Intrinsic, sets method ElementwiseMethod) returns bool
+	method = ElementwiseMethod.equalsByElements
+	if op == Intrinsic.intrArrayContains then method = ElementwiseMethod.containsByElements
+	if op == Intrinsic.intrArrayContainsSequence then method = ElementwiseMethod.containsSequenceByElements
+	return method != ElementwiseMethod.equalsByElements or op == Intrinsic.intrArrayEquals
+end 'findElementwise'
+
+export function isElementwiseName(name String) returns bool
+	var method as ElementwiseMethod
+	return findElementwiseNamed(name, method: method)
+end 'isElementwiseName'
+
+export function builtinOfElementwise(name String) returns String throws Miss
+	var method as ElementwiseMethod
+	if not findElementwiseNamed(name, method: method) then throw Miss.notFound
+	return method.rawValue
 end 'builtinOfElementwise'
+
+function findElementwiseNamed(name String, sets method ElementwiseMethod) returns bool
+	method = ElementwiseMethod.equalsByElements
+	method = try ElementwiseMethod.fromName(name) otherwise return false
+	return true
+end 'findElementwiseNamed'
 
 // runsBuiltin is whether a call of the built-in method fid of the type t runs it: every one but a method that compares
 // the elements of an instance of Array whose elements it does not compare in place, for which the call runs the library's
 // elementwiseMethod, and the equals of an array of bools.
 function runsBuiltin(p Project, ms ModuleState, t TypeID, fid FuncID) returns bool
 	let op = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: fid).intrinsic
-	if not elementwiseMethod(op).isSome() then return true
+	if not hasElementwiseMethod(op) then return true
 	for elem in typeEntry(ms.types, reads: p.types, t: contentType(ms.types, reads: p.types, t: t)).typeArgs 'element'
 		// A bool is Equatable and not Hashable, so an array of bools meets no condition of the library's conformance and has
 		// no equals, as in maxon, though contains compares its elements in place.
@@ -4988,10 +5032,11 @@ end 'storageHashes'
 // keyMethodGiven is whether the enum's method of that name is none or the one the checker gives every payload-free enum,
 // which lowers to given, rather than one the enum declares.
 function keyMethodGiven(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, enumTy TypeID, name String, given Intrinsic) returns bool
-	match consumes typeEntry(tt, reads: reads, t: enumTy).findMethod(name) 'method'
-		some(f) then return funcEntry(ft, funcReads: funcReads, f: f).intrinsic == given
-		none then return true
-	end 'method'
+	if let f = try typeEntry(tt, reads: reads, t: enumTy).findMethod(name) 'method'
+		return funcEntry(ft, funcReads: funcReads, f: f).intrinsic == given
+	end 'method' else 'none'
+		return true
+	end 'none'
 	return true
 end 'keyMethodGiven'
 
@@ -5092,6 +5137,8 @@ end 'Expansion'
 // expandedBy is why every call of f is a copy of its body, or notExpanded: the one decision that the checks of its uses,
 // the finding of a module's instances and the lowering ask.
 export function expandedBy(f FuncEntry, tt TypeSlot, reads TypeTable) returns Expansion
+	// A foreign type's member has no body to copy, and the crossing to C refuses a parameter that would need one.
+	if f.isForeign() then return Expansion.notExpanded
 	for i in 0 upto f.params.count() 'lazy'
 		if f.params.get(i).has(ParamFlag.lazy) then return Expansion.lazyParameter
 	end 'lazy'
@@ -5179,7 +5226,7 @@ export let orderingGreaterThan = "greaterThan"
 export function isOrdering(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	if typeKind(tt, reads: reads, t: t) != TypeKind.enumTy then return false
 	let entry = typeEntry(tt, reads: reads, t: t)
-	return entry.findCase(orderingLessThan).isSome() and entry.findCase(orderingEqualTo).isSome() and entry.findCase(orderingGreaterThan).isSome()
+	return entry.hasCase(orderingLessThan) and entry.hasCase(orderingEqualTo) and entry.hasCase(orderingGreaterThan)
 end 'isOrdering'
 
 // callReceiver is the object a call of a method names before its dot, the left operand of an operator that calls a method
@@ -5187,8 +5234,9 @@ end 'isOrdering'
 export function callReceiver(tree Tree, e NodeID, kind CallKind) returns NodeID
 	if tree.kindOf(e) == NodeKind.binaryExpr then return binaryExprL(tree, id: e)
 	if kind == CallKind.callMethod or kind == CallKind.callBound or kind == CallKind.callCopy or kind == CallKind.callSend 'member'
-		let callee = memberCallee(tree, call: e)
-		if callee.isSome() then return memberExprObj(tree, id: callee.unwrap())
+		if let callee = try memberCallee(tree, call: e) 'callee'
+			return memberExprObj(tree, id: callee)
+		end 'callee'
 	end 'member'
 	return 0 as NodeID
 end 'callReceiver'
@@ -5271,13 +5319,13 @@ export function rebrandedOperand(tree Tree, e NodeID) returns NodeID
 end 'rebrandedOperand'
 
 // givesAnother is the expression whose value e gives under another type, whether as it is or converted: the operand of a cast,
-// or the argument that a built-in gives seen as another type (rebrandsPlace); none for any other e. Every walk that follows a
+// or the argument that a built-in gives seen as another type (rebrandsPlace). Every walk that follows a
 // value to where it was made asks it, or valueSource, so that no form of e hides what the value borrows.
-export function givesAnother(tree Tree, typing Typing, e NodeID) returns Option with NodeID
-	return match valueSource(tree, typing: typing, e: e) 'source'
-		converted gives Option.some(passedOperand(tree, e: e))
+export function givesAnother(tree Tree, typing Typing, e NodeID) returns NodeID throws Miss
+	match valueSource(tree, typing: typing, e: e) 'source'
+		converted then return passedOperand(tree, e: e)
 		// Of this class a re-brand gives another type's value, and a try that gives no value of its own does not.
-		samePlace gives Option.some(rebrandedOperand(tree, e: e)) if rebrandsPlace(tree, typing: typing, e: e) else Option.none
+		samePlace then break
 		view or
 		chosen or
 		matched or
@@ -5291,8 +5339,10 @@ export function givesAnother(tree Tree, typing Typing, e NodeID) returns Option 
 		started or
 		computed or
 		constant or
-		never gives Option.none
+		never then throw Miss.notFound
 	end 'source'
+	if not rebrandsPlace(tree, typing: typing, e: e) then throw Miss.notFound
+	return rebrandedOperand(tree, e: e)
 end 'givesAnother'
 
 // throughPlace is the expression whose place or value e is: e itself, or what the transparent tries (through) and the casts
@@ -5429,9 +5479,10 @@ export function isLentTry(typing Typing, e NodeID) returns bool
 end 'isLentTry'
 
 // fallbackHold is the local that holds the fallback of the lent try e, where the fallback is a value made there
-// (check.holdFallback), and none where it is a place the try lends as it stands.
-export function fallbackHold(typing Typing, e NodeID) returns Option with LocalID
-	return typing.fallbackHolds.copied(e as Count)
+// (check.holdFallback). It throws Miss where the fallback is a place the try lends as it stands.
+export function fallbackHold(typing Typing, e NodeID) returns LocalID throws Miss
+	let holds = try typing.fallbackHolds.copied(e as Count) otherwise throw Miss.notFound
+	return holds
 end 'fallbackHold'
 
 // fallbackLeaves is whether the value that the lent try e holds as its fallback is a temporary of an argument of a kept
@@ -5440,10 +5491,14 @@ export function fallbackLeaves(typing Typing, e NodeID) returns bool
 	return typing.startedFallbacks.has(e as Count)
 end 'fallbackLeaves'
 
-// keptValue is the local that stands for the value e where a binding keeps it (Typing.keptValues), and none where the
-// statement drops it.
-export function keptValue(typing Typing, e NodeID) returns Option with LocalID
-	return typing.keptValues.copied(e as Count)
+export function hasKeptValue(typing Typing, e NodeID) returns bool
+	return typing.keptValues.has(e as Count)
+end 'hasKeptValue'
+
+// keptValue is the local that stands for the value e where a binding keeps it.
+export function keptValue(typing Typing, e NodeID) returns LocalID throws Miss
+	let kept = try typing.keptValues.copied(e as Count) otherwise throw Miss.notFound
+	return kept
 end 'keptValue'
 
 // keptAt are the defaults of kept that the site leaves out at place.
@@ -5467,13 +5522,25 @@ export function addKept(mutates kept KeptDefaults, one KeptDefault)
 	if not holdsKept(kept, one: one) then kept.push(one.clone())
 end 'addKept'
 
-// placedLocal is the local that locals holds for the parameter or the field at place of site, and none where it holds none.
-export function placedLocal(locals NodeLocalListMap, site NodeID, place Count) returns Option with LocalID
-	var slot as Count
-	if not locals.find(site as Count, slot: slot) then return Option.none
-	let local = try locals.valueAt(slot).get(place) otherwise panic("ast: a site has no place {place}")
-	return Option.none if local == noLocal else Option.some(local)
+// placedLocal is the local that locals holds for the parameter or the field at place of site. It throws Miss where it holds none.
+export function placedLocal(locals NodeLocalListMap, site NodeID, place Count) returns LocalID throws Miss
+	var local as LocalID
+	if not findPlacedLocal(locals, site: site, place: place, local: local) then throw Miss.notFound
+	return local
 end 'placedLocal'
+
+export function hasPlacedLocal(locals NodeLocalListMap, site NodeID, place Count) returns bool
+	var local as LocalID
+	return findPlacedLocal(locals, site: site, place: place, local: local)
+end 'hasPlacedLocal'
+
+function findPlacedLocal(locals NodeLocalListMap, site NodeID, place Count, sets local LocalID) returns bool
+	local = noLocal
+	var slot as Count
+	if not locals.find(site as Count, slot: slot) then return false
+	local = try locals.valueAt(slot).get(place) otherwise panic("ast: a site has no place {place}")
+	return local != noLocal
+end 'findPlacedLocal'
 
 // placeLocal makes local what locals holds for the parameter or the field at place of site, which has count of them.
 export function placeLocal(mutates locals NodeLocalListMap, site NodeID, place Count, count Count, local LocalID)
@@ -5812,9 +5879,10 @@ export function valueStub(mutates ft FuncSlot, code StoredCode, witnesses Witnes
 end 'valueStub'
 
 // madeValueStub is the stub of code, given witnesses, that the slot's module made (valueStub).
-export function madeValueStub(ft FuncSlot, code StoredCode, witnesses WitnessList) returns Option with FuncID
+export function madeValueStub(ft FuncSlot, code StoredCode, witnesses WitnessList) returns FuncID throws Miss
 	ft.requireScratch("instCache")
-	return ft.instCache.copied(valueStubKey(code, witnesses: witnesses))
+	let made = try ft.instCache.copied(valueStubKey(code, witnesses: witnesses)) otherwise throw Miss.notFound
+	return made
 end 'madeValueStub'
 
 function valueStubKey(code StoredCode, witnesses WitnessList) returns String

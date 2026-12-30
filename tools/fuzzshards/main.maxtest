@@ -100,9 +100,11 @@ end 'the figures and lines that stand for a share are the ones of fuzz'
 
 test 'a range whose shards each accept too few is judged whole'
 	let line = "note\n60 programs: 5 accepted and clean (0 of them with a nonzero exit code, 0 ran out of steps), 55 rejected by the checker [E1:55], 0 failed\nmore\n"
-	let found = acceptedIn(line)
-	if not found.isSome() or found.unwrap() != 5 then panic("the accepted programs of the line are not read")
-	if acceptedIn("no counts here\n").isSome() then panic("a log with no line of counts has some")
+	let found = try acceptedIn(line) otherwise panic("missing accepted count")
+	if found != 5 then panic("the accepted programs of the line are not read")
+	if let unexpected = try acceptedIn("no counts here\n") 'unexpected'
+		panic("a log with no line of counts has some")
+	end 'unexpected'
 	let refused = try acceptsTooFew(["--waits"], count: 120, logs: [line.clone(), line.clone()]) otherwise panic("not judged")
 	if not refused then panic("10 of 120 is not judged")
 	let accepted = try acceptsTooFew(["--waits"], count: 100, logs: [line.clone(), line.clone()]) otherwise panic("not judged")
@@ -127,9 +129,11 @@ test 'a shard fails by a share alone when it names no seed and no worker'
 end 'a shard fails by a share alone when it names no seed and no worker'
 
 test 'a line of a slow seed names no failing seed'
-	if seedOfLine("seed 7: slow: the executable ran past its deadline of 10000 ms, and passed 3 times alone").isSome() then panic("a slow seed is read as a failing one")
-	let failed = seedOfLine("seed 7: slowly")
-	if not failed.isSome() or failed.unwrap() != 7 then panic("a failing seed is not read")
+	if let unexpected = try seedOfLine("seed 7: slow: the executable ran past its deadline of 10000 ms, and passed 3 times alone") 'unexpected'
+		panic("a slow seed is read as a failing one")
+	end 'unexpected'
+	let failed = try seedOfLine("seed 7: slowly") otherwise panic("missing failed count")
+	if failed != 7 then panic("a failing seed is not read")
 	let slow = slowLines("seed 7: slow: it\nseed 8: it\n8 programs\n").joined(separator: "|")
 	if slow != "seed 7: slow: it" then panic("the slow lines are {slow}")
 end 'a line of a slow seed names no failing seed'
@@ -140,10 +144,10 @@ test 'a failed shard replays under its own hash pins with or without a failing s
 	try makeDirectories(out) otherwise panic("cannot create {out}")
 	let summary = FilePath.joinedSpelling(root, name: "summary")
 	let compiler = "bin/missing-test-compiler"
-	let settings = Settings.make(compiler.clone(), flags: ["--native"], first: 1, count: 8, shards: 2, out: out.clone(), summary: summary.clone(), commit: "", tier: "", budget: Option.none)
+	let settings = Settings.make(compiler.clone(), flags: ["--native"], first: 1, count: 8, shards: 2, out: out.clone(), summary: summary.clone(), commit: "", tier: "", budget: TimeLimit.unlimited)
 	let failedStart = Shard.make(0, first: 1, count: 4, hashSeed: "1234567890abcdef", hashTier: "")
 	let job = try shardJob(settings, shard: failedStart) otherwise panic("no job")
-	let ending = runShard(ProcessRunner.make(), job: job, budget: Option.none)
+	let ending = runShard(ProcessRunner.make(), job: job, budget: TimeLimit.unlimited)
 	Expect.equal(howEnded(ending), expected: "unstarted", message: "the missing compiler")
 	let failedSeed = Shard.make(1, first: 5, count: 4, hashSeed: "fedcba0987654321", hashTier: "software")
 	write(keepPath(out, shard: 1), path: "seed7.maxon")
@@ -172,7 +176,7 @@ function exitedWith(code ExitInt) returns ShardEnd
 	return ShardEnd.exited(TerminationStatus.exited(code))
 end 'exitedWith'
 
-function settingsIn(root String, flags StringArray, count Count, shards Count, consumes budget Option with Budget) returns Settings
+function settingsIn(root String, flags StringArray, count Count, shards Count, consumes budget TimeLimit) returns Settings
 	let out = FilePath.joinedSpelling(root, name: "out")
 	let summary = FilePath.joinedSpelling(root, name: "summary")
 	return Settings.make("bin/compiler", flags: flags.clone(), first: 1, count: count, shards: shards, out: out, summary: summary, commit: "", tier: "", budget: budget)
@@ -220,7 +224,7 @@ function ranAgain(runner R, consumes root String, consumes settings Settings, ex
 end 'ranAgain'
 
 // ranOver runs the runner over the seeds from 1 in a new directory.
-function ranOver(runner R, flags StringArray, count Count, shards Count, consumes budget Option with Budget, exits ExitCode) uses R returns Ran where R implements ShardRunner and Copyable
+function ranOver(runner R, flags StringArray, count Count, shards Count, consumes budget TimeLimit, exits ExitCode) uses R returns Ran where R implements ShardRunner and Copyable
 	let root = scratchRoot()
 	let settings = settingsIn(root, flags: flags, count: count, shards: shards, budget: budget)
 	return ranAgain(runner, root: root, settings: settings, exits: exits)
@@ -230,8 +234,8 @@ end 'ranOver'
 let budgetStart = 1000 as InstantMs
 
 // budgetOf is a budget of the seconds from budgetStart.
-function budgetOf(seconds Count) returns Option with Budget
-	return Option.some(Budget.make(seconds, started: budgetStart))
+function budgetOf(seconds Count) returns TimeLimit
+	return TimeLimit.bounded(Budget.make(seconds, started: budgetStart))
 end 'budgetOf'
 
 function argumentOf(job ShardJob, flag String) returns Count
@@ -271,7 +275,7 @@ function walked(job ShardJob, consumes judged walk.SeedSet, consumes pending wal
 	let record = recordOf(job)
 	let worker = FilePath.joinedSpelling(record, name: "{first}-{last}")
 	try makeDirectories(worker) otherwise panic("cannot create {worker}")
-	let whole = walk.Walk.make(walk.WalkKind.chunks, tally: countedLine(10, refused: 0), judged: judged, pending: pending, running: Option.some(walk.Running.make(worker.clone(), first: first, last: last)))
+	let whole = walk.Walk.make(walk.WalkKind.chunks, tally: countedLine(10, refused: 0), judged: judged, pending: pending, running: walk.WalkWorker.working(walk.Running.make(worker.clone(), first: first, last: last)))
 	if not walk.writeWalk(record, walk: whole) then panic("the walk was not written")
 	if not walk.writeInHand(worker, inHand: inHand) then panic("the seed in hand was not written")
 end 'walked'
@@ -279,7 +283,7 @@ end 'walked'
 function seedInHand(seed Count, consumes handed walk.SeedSet) returns walk.InHand
 	var parts = walk.TallyLine.empty()
 	parts.count(walk.TallyField.units, more: 1)
-	return walk.InHand.make(seed, counted: countedLine(3, refused: 1), countedParts: parts.text(), handed: handed, part: Option.some(walk.Part.make(2, name: "awaited")))
+	return walk.InHand.make(seed, counted: countedLine(3, refused: 1), countedParts: parts.text(), handed: handed, part: walk.SeedPart.onePart(walk.Part.make(2, name: "awaited")))
 end 'seedInHand'
 
 // countedLine is the line of counts of accepted programs and refused ones.
@@ -497,7 +501,8 @@ test 'the seeds left are exactly those its record did not judge, and its command
 	let ran = ranOver(RecordedRunner.make(), flags: ["--waits"], count: 100, shards: 1, budget: budgetOf(3600), exits: exitCut)
 	ran.left("7, 23, 25-100")
 	var all = leftCommandsOf(ran.settings)
-	all.addAll(walk.SeedSet.parsed("1-6, 8-22, 24").unwrap())
+	let judged = try walk.SeedSet.parsed("1-6, 8-22, 24") otherwise panic("the judged seeds are no set")
+	all.addAll(judged)
 	Expect.equal(all.text(), expected: "1-100")
 	ran.saysEach(["fuzzshards: seeds left: 7, 23, 25-100 (78 seeds)", "7 overran, without its verdict", "23 overran, without its verdict", "25 in hand at part 2 (awaited)", "fuzzshards: CUT at its budget of 3600 s: 22 of 100 seeds judged, none failed, 78 left"])
 	let command = "bin/compiler --hash-seed="
@@ -621,7 +626,7 @@ end 'howEnded'
 test 'a shard\'s standard error is in its own file however it ended'
 	let root = scratchRoot()
 	for (code, redirect) in [(0 as ExitInt, "echo noted 1>&2 && exit 0"), (1 as ExitInt, "echo noted 1>&2 && exit 1")] 'codes'
-		let ending = runShard(ProcessRunner.make(), job: shellJob(root, script: redirect, deadlineMs: 60000), budget: Option.none)
+		let ending = runShard(ProcessRunner.make(), job: shellJob(root, script: redirect, deadlineMs: 60000), budget: TimeLimit.unlimited)
 		Expect.equal(howEnded(ending), expected: howEnded(exitedWith(code)))
 		Expect.equal(readOrEmpty(errorPath(root, shard: 0)).trim(), expected: "noted")
 		if readOrEmpty(logPath(root, shard: 0)).contains("noted") then panic("the log holds the standard error")
@@ -631,7 +636,7 @@ test 'a shard\'s standard error is in its own file however it ended'
 	var seconds = 1 as Count
 	while true 'loads'
 		let budget = Budget.make(try seconds + 300 otherwise panic("no budget"), started: Clock.nowMs())
-		let hung = runShard(ProcessRunner.make(), job: shellJob(root, script: hangScript(seconds * 2), deadlineMs: 3600000), budget: Option.some(budget))
+		let hung = runShard(ProcessRunner.make(), job: shellJob(root, script: hangScript(seconds * 2), deadlineMs: 3600000), budget: TimeLimit.bounded(budget))
 		Expect.equal(howEnded(hung), expected: "cut")
 		if readOrEmpty(errorPath(root, shard: 0)).contains("noted") then break 'loads'
 		if seconds >= mostHungSeconds then panic("the standard error of the cut shard is \"{readOrEmpty(errorPath(root, shard: 0))}\"")
@@ -679,18 +684,18 @@ end 'each shard has its own temporary directory under the output, which is remov
 
 test 'a budget that is no number is a usage error; none means no clock'
 	let started = Clock.nowMs()
-	Expect.equal(budgetWords(budgetNamed("", started: started)), expected: "unset")
-	Expect.equal(budgetWords(budgetNamed("360", started: started)), expected: "360")
+	Expect.equal(budgetWords("", started: started), expected: "unset")
+	Expect.equal(budgetWords("360", started: started), expected: "360")
 	for text in ["x", "-1", "1.5", "99999999999999999999", "18446744073709552"] 'others'
-		Expect.equal(budgetWords(budgetNamed(text, started: started)), expected: "malformed", message: text)
+		Expect.equal(budgetWords(text, started: started), expected: "malformed", message: text)
 	end 'others'
 end 'a budget that is no number is a usage error; none means no clock'
 
-function budgetWords(budget BudgetText) returns String
+function budgetWords(text String, started InstantMs) returns String
+	let budget = try budgetNamed(text, started: started) otherwise return "malformed"
 	return match budget 'budget'
-		unset gives "unset"
-		given(named) gives "{named.seconds}"
-		malformed gives "malformed"
+		unlimited gives "unset"
+		bounded(limit) gives "{limit.seconds}"
 	end 'budget'
 end 'budgetWords'
 
@@ -749,7 +754,7 @@ type NoticingRunner implements ShardRunner
 		for name in ["begun-1", "ended-1", "begun-2", "ended-2", "begun-3"] 'files'
 			writeAt(FilePath.joinedSpelling(lane, name: name), text: "")
 		end 'files'
-		let whole = walk.Walk.make(walk.WalkKind.lane, tally: "", judged: walk.SeedSet.empty(), pending: walk.SeedSet.empty(), running: Option.some(walk.Running.make(lane, first: 1, last: 20)))
+		let whole = walk.Walk.make(walk.WalkKind.lane, tally: "", judged: walk.SeedSet.empty(), pending: walk.SeedSet.empty(), running: walk.WalkWorker.working(walk.Running.make(lane, first: 1, last: 20)))
 		if not walk.writeWalk(record, walk: whole) then panic("the walk was not written")
 		return ShardEnd.cut
 	end 'run'
@@ -808,7 +813,7 @@ end 'a shard whose fuzz could not go on fails a cut run, and its seeds are neith
 // first to last and has no worker, and gives the directory of the walk.
 function judgedWalk(job ShardJob, first Count, last Count) returns String
 	let record = recordOf(job)
-	let whole = walk.Walk.make(walk.WalkKind.chunks, tally: countedLine(walk.SeedSet.between(first, last: last).count(), refused: 0), judged: walk.SeedSet.between(first, last: last), pending: walk.SeedSet.empty(), running: Option.none)
+	let whole = walk.Walk.make(walk.WalkKind.chunks, tally: countedLine(walk.SeedSet.between(first, last: last).count(), refused: 0), judged: walk.SeedSet.between(first, last: last), pending: walk.SeedSet.empty(), running: walk.WalkWorker.noWorker)
 	if not walk.writeWalk(record, walk: whole) then panic("the walk was not written")
 	return record
 end 'judgedWalk'

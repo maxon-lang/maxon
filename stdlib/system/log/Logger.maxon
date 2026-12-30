@@ -16,11 +16,23 @@ enum LogSinkKind
 	custom
 end 'LogSinkKind'
 
-typealias LogHandSlot = core.Option with LogHand.handle
+// Who writes what a task logs to a sink: a custom sink's hand, or nobody but the task itself, as for a stream's or a file's sink,
+// and for every sink on wasm32-wasi, which has no services.
+union LogSinkHand
+	direct
+	courier(hand LogHand.handle)
 
-/// Each sink's hand, in the order of the sinks: none for a stream's or a file's, and for every sink on wasm32-wasi, which has no
-/// services.
-typealias LogHands = Array with LogHandSlot
+	// ofCustomSink is the hand of a custom sink, which every one has where there are services.
+	function ofCustomSink() returns LogHand.handle
+		match self 'sink'
+			courier(hand) then return hand.clone()
+			direct then panic("a custom sink has no hand")
+		end 'sink'
+	end 'ofCustomSink'
+end 'LogSinkHand'
+
+/// Each sink's hand, in the order of the sinks.
+typealias LogHands = Array with LogSinkHand
 
 /// The levels of one root's sinks at one change, frozen and shared by every logger made from it then: for each level group a
 /// row of the least floor of its sinks, which a logger copies as its own floor, and each sink's floor.
@@ -422,11 +434,11 @@ typealias HandWord = __ServiceWord with LogHand
 // A custom sink's writer runs only in code that works for a service. Such code writes its record itself. A task hands its record
 // to the hand and waits for it with nothing held. A task never runs the writer: a cancel ends its sends and not its other waits,
 // such as an owner's stop.
-function writeCustom(id Count, hand LogHandSlot, bytes ByteArray)
+function writeCustom(id Count, hand LogSinkHand, bytes ByteArray)
 	#if not os(Wasi)
 		let turn = __Builtins.logTurn()
 		if turn != 0 'task'
-			let worker = hand.clone().unwrap()
+			let worker = hand.ofCustomSink()
 			try worker.write(id, turn: turn, bytes: bytes.clone()) otherwise 'courier'
 				_ = spawn LogCourier.create(worker, sink: id, turn: turn, bytes: bytes.clone())
 			end 'courier'

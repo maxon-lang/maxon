@@ -1,6 +1,18 @@
 // The producer killed while the monitor follows it: the monitor has to see that it ended and end too, though the producer
 // may have left an entry that nothing will commit.
 
+union MonitorStep
+	succeeded
+	failed(value String)
+
+	function hasFailed() returns bool
+		return match self 'state'
+			succeeded gives false
+			failed gives true
+		end 'state'
+	end 'hasFailed'
+end 'MonitorStep'
+
 // producerWritesMs is how long the producer runs before it is killed: past its start, and well short of its end.
 let producerWritesMs = 400 as Milliseconds
 
@@ -22,15 +34,15 @@ interface TakesLines
 	function take(mutates self, line String)
 end 'TakesLines'
 
-// readLines hands the taker every line of the reader, and gives why it could not where a read failed.
-function readLines(mutates reader StreamReader with Source, mutates taker Taker) uses Source, Taker returns Option with String where Source implements ByteSource, Taker implements TakesLines
+// readLines hands the taker every line of the reader. A read that fails ends it.
+function readLines(mutates reader StreamReader with Source, mutates taker Taker) uses Source, Taker throws Failure where Source implements ByteSource, Taker implements TakesLines
 	while true 'lines'
 		let read = try reader.readLine() otherwise (e) 'failed'
-			return Option.some(e.displayReason())
+			throw fail(e.displayReason())
 		end 'failed'
 		match consumes read 'read'
 			line(text) then taker.take(text)
-			ended then return Option.none
+			ended then return
 		end 'read'
 	end 'lines'
 	panic("readLines: the loop returns at the end of the stream")
@@ -40,20 +52,20 @@ end 'readLines'
 type KilledTrace implements TakesLines
 	// counted says that the producer printed its counts, which it does once every thread of its has emitted everything.
 	var counted as bool
-	var summary as Option with TraceSummary
-	var unread as Option with String
+	var summary as TraceEnd
+	var unread as MonitorStep
 	// unended says why what the monitor left running could not be ended.
-	var unended as Option with String
+	var unended as MonitorStep
 
 	static function make() returns Self
-		return Self{counted: false, summary: Option.none, unread: Option.none, unended: Option.none}
+		return Self{counted: false, summary: TraceEnd.unfinished, unread: MonitorStep.succeeded, unended: MonitorStep.succeeded}
 	end 'make'
 
 	function take(mutates self, line String)
 		if line.startsWith("{Figure.emitted.rawValue}=") 'counts'
 			counted = true
 		end 'counts' else if line.startsWith(summaryPrefix) 'closing'
-			summary = traceSummaryOf(line)
+			summary = try TraceEnd.summarized(traceSummaryOf(line)) otherwise TraceEnd.unfinished
 		end 'closing'
 	end 'take'
 end 'KilledTrace'
@@ -62,8 +74,9 @@ end 'KilledTrace'
 function killedTrace(consumes output ChildOutputReader) returns KilledTrace
 	var reader = output
 	var trace = KilledTrace.make()
-	let unread = readLines(reader, taker: trace)
-	trace.unread = unread.clone()
+	try readLines(reader, taker: trace) otherwise (e) 'unread'
+		trace.unread = MonitorStep.failed(e.text())
+	end 'unread'
 	return trace
 end 'killedTrace'
 
@@ -118,8 +131,8 @@ function producerUnder(monitor Pid, image FilePath) returns ProducerSearch throw
 	var parents = ParentIds.create()
 	for entry in listing 'parents'
 		match entry.parent 'parent'
-			some(parent) then parents.upsert(entry.pid, value: parent)
-			none then break
+			child(of) then parents.upsert(entry.pid, value: of)
+			parentless then break
 		end 'parent'
 	end 'parents'
 	for entry in listing 'candidates'
@@ -151,28 +164,26 @@ function producerOf(monitor StreamingSubprocess, image FilePath) returns Process
 	throw fail("no child of the monitor that runs {image.filename()} was seen within {producerSeenWithinMs} ms")
 end 'producerOf'
 
-// killRunning lets the producer write for a while and kills it alone, and gives why where it was not there to be killed: one
+// killRunning lets the producer write for a while and kills it alone. One that is not there to be killed fails it: a producer
 // that ended by itself tests nothing.
-function killRunning(producer ProcessHandle) returns Option with String
+function killRunning(producer ProcessHandle) throws Failure
 	sleep(producerWritesMs)
 	let ended = try producer.hasEnded() otherwise (e) 'unasked'
-		return Option.some("the producer cannot be asked whether it runs ({e})")
+		throw fail("the producer cannot be asked whether it runs ({e})")
 	end 'unasked'
-	if ended then return Option.some("the producer ended by itself before it could be killed")
+	if ended then throw fail("the producer ended by itself before it could be killed")
 	try producer.kill() otherwise (e) 'unkilled'
-		return Option.some("the producer cannot be killed ({e})")
+		throw fail("the producer cannot be killed ({e})")
 	end 'unkilled'
-	return Option.none
 end 'killRunning'
 
 function killProducerOf(monitor StreamingSubprocess, image FilePath) throws Failure
 	let producer = try producerOf(monitor, image: image)
-	let fault = killRunning(producer)
+	try killRunning(producer) otherwise (failure) 'failed'
+		producer.close()
+		throw failure
+	end 'failed'
 	producer.close()
-	match fault 'fault'
-		some(why) throws fail(why)
-		none then break
-	end 'fault'
 end 'killProducerOf'
 
 // endedTrace ends what the monitor left running, gives what was read of its output and lets go of the monitor. The read
@@ -183,7 +194,7 @@ function endedTrace(mutates monitor StreamingSubprocess, consumes reading Killed
 	var trace = await reading
 	match treeEnd 'tree'
 		ended then break
-		left then trace.unended = Option.some(treeEnd.displayReason())
+		left then trace.unended = MonitorStep.failed(treeEnd.displayReason())
 	end 'tree'
 	monitor.release()
 	return trace
@@ -192,8 +203,8 @@ end 'endedTrace'
 // unendedNote is what a failure says besides where the monitor's tree was not ended.
 function unendedNote(trace KilledTrace) returns String
 	return match trace.unended 'unended'
-		some(why) gives "; {why}"
-		none gives ""
+		failed(why) gives "; {why}"
+		succeeded gives ""
 	end 'unended'
 end 'unendedNote'
 
@@ -219,16 +230,16 @@ end 'killedProducerCheck'
 // race, so the summary may name an abandoned one or none.
 function judgeKilled(status TerminationStatus, trace KilledTrace) returns String throws Failure
 	match trace.unended 'unended'
-		some(why) throws fail("the monitor, with {endingOf(status)}, left processes that could not be ended: {why}")
-		none then break
+		failed(why) throws fail("the monitor, with {endingOf(status)}, left processes that could not be ended: {why}")
+		succeeded then break
 	end 'unended'
 	match trace.unread 'unread'
-		some(reason) throws fail("the monitor's output could not be read ({reason})")
-		none then break
+		failed(reason) throws fail("the monitor's output could not be read ({reason})")
+		succeeded then break
 	end 'unread'
 	if trace.counted then throw fail("the producer printed its counts, so it was not killed while it emitted")
 	return match trace.summary 'summary'
-		some(summary) gives "the monitor ended, with {endingOf(status)}, after its producer was killed, and reported {summary.abandoned} abandoned entries: {summary.line}"
-		none throws fail("the monitor ended, with {endingOf(status)}, without its summary")
+		summarized(summary) gives "the monitor ended, with {endingOf(status)}, after its producer was killed, and reported {summary.abandoned} abandoned entries: {summary.line}"
+		unfinished throws fail("the monitor ended, with {endingOf(status)}, without its summary")
 	end 'summary'
 end 'judgeKilled'

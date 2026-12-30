@@ -4,8 +4,7 @@ test 'the stopping run of a graph takes one of the schedules seeds, and seed 0 w
 end 'the stopping run of a graph takes one of the schedules seeds, and seed 0 where there are none'
 
 // expectStarved fails unless a tally names wanted as what was never seen.
-function expectStarved(starved Option with String, wanted String)
-	let named = starved.clone().unwrap() if starved.isSome() else "nothing"
+function expectStarved(named String, wanted String)
 	if named != wanted then panic("services: a tally that lacks a case passes or names another, naming {named}")
 end 'expectStarved'
 
@@ -13,12 +12,14 @@ test 'the lane fails while a sender in an ending service never sent a parcel to 
 	var ends = EndTally.new()
 	ends.add(DoorEndCase.discards, printed: "door cases ordered\nend cases muted=1 stopped=1 unrun=2 finish=1\n")
 	ends.add(DoorEndCase.drains, printed: "end cases muted=1 stopped=1 finish=1\n")
-	expectStarved(ends.starved(), wanted: "a parcel sent by a waiting message that ran after the stop of a service declared `has stopPolicy Drain`")
+	expectStarved(try ends.starved() otherwise "nothing", wanted: "a parcel sent by a waiting message that ran after the stop of a service declared `has stopPolicy Drain`")
 	ends.add(DoorEndCase.drains, printed: "end cases drained=3\n")
 	ends.add(DoorEndCase.asks, printed: "end cases muted=1 stopped=1 unrun=2 finish=1\n")
-	expectStarved(ends.starved(), wanted: "a parcel sent by a waiting message that ran after the stop of a service declared `has a stop policy of its own`")
+	expectStarved(try ends.starved() otherwise "nothing", wanted: "a parcel sent by a waiting message that ran after the stop of a service declared `has a stop policy of its own`")
 	ends.add(DoorEndCase.asks, printed: "end cases drained=1\n")
-	if ends.starved().isSome() then panic("services: a lane that saw every sender of each copy fails")
+	if let missing = try ends.starved() 'starved'
+		panic("services: a lane that saw every sender of each copy fails for {missing}")
+	end 'starved'
 end 'the lane fails while a sender in an ending service never sent a parcel to a receiver that was behind'
 
 test 'a graph s input ends with how many coroutines send to the backlog, how often it is filled again and what posts to a relay'
@@ -46,20 +47,24 @@ let writerCases = "shape cases writerBehind=1\nshape cases collectorRecords=1\ns
 test 'the lane fails while a relay or a sink was never behind'
 	var shapes = ShapeTally.new()
 	shapes.add("shape cases relay=3\nshape cases sink=0\nshape cases tickers=1\nshape cases sink=0\nshape cases sockets=0\nshape cases several=2\nshape cases slowest=0\n{noWriterCases}")
-	expectStarved(shapes.starved(), wanted: "a message handled by the sink of the slowed senders while behind")
+	expectStarved(try shapes.starved() otherwise "nothing", wanted: "a message handled by the sink of the slowed senders while behind")
 	shapes.add("shape cases relay=0\nshape cases sink=2\nshape cases tickers=1\nshape cases sink=0\nshape cases sockets=0\nshape cases several=2\nshape cases slowest=0\n{noWriterCases}")
-	expectStarved(shapes.starved(), wanted: "a message handled by the sockets of the slowed senders while behind")
+	expectStarved(try shapes.starved() otherwise "nothing", wanted: "a message handled by the sockets of the slowed senders while behind")
 	shapes.add("shape cases sink=0\nshape cases relay=0\nshape cases sockets=1\nshape cases sink=0\nshape cases tickers=0\nshape cases several=0\nshape cases slowest=0\n{noWriterCases}")
-	expectStarved(shapes.starved(), wanted: "a message handled by the slowest of several receivers of the slowed senders while behind")
+	expectStarved(try shapes.starved() otherwise "nothing", wanted: "a message handled by the slowest of several receivers of the slowed senders while behind")
 	shapes.add("shape cases sink=0\nshape cases relay=0\nshape cases sockets=0\nshape cases sink=0\nshape cases tickers=0\nshape cases several=0\nshape cases slowest=4\n{writerCases}")
-	if shapes.starved().isSome() then panic("services: a lane whose relays and sinks were behind fails")
+	if let missing = try shapes.starved() 'starved'
+		panic("services: a lane whose relays and sinks were behind fails for {missing}")
+	end 'starved'
 end 'the lane fails while a relay or a sink was never behind'
 
 test 'the lane fails while a case of the log writer that sends was never seen'
 	var shapes = ShapeTally.new()
 	let slowed = "shape cases relay=3\nshape cases sink=1\nshape cases tickers=1\nshape cases sink=0\nshape cases sockets=1\nshape cases several=1\nshape cases slowest=1\n"
 	shapes.add("{slowed}shape cases writerBehind=1\nshape cases collectorRecords=1\nshape cases droppedRecords=0\nshape cases helperRecords=1\n")
-	expectStarved(shapes.starved(), wanted: "a record dropped after the end of the root of a log writer that sends")
+	expectStarved(try shapes.starved() otherwise "nothing", wanted: "a record dropped after the end of the root of a log writer that sends")
 	shapes.add("{slowed}{writerCases}")
-	if shapes.starved().isSome() then panic("services: a lane that saw every case of its shapes fails")
+	if let missing = try shapes.starved() 'starved'
+		panic("services: a lane that saw every case of its shapes fails for {missing}")
+	end 'starved'
 end 'the lane fails while a case of the log writer that sends was never seen'

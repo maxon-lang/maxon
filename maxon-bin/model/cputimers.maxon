@@ -114,19 +114,16 @@ type CpuTimers
 		table.setItemAt(list, at: at, value: timer)
 	end 'replace'
 
-	// placeOfId is where the timer of an id is in the list, none where no timer has it.
-	function placeOfId(id Count) returns Option with Count
+	// placeOfId is where the timer of an id is in the list.
+	function placeOfId(id Count) returns Count throws Miss
 		for at in 0 upto list.count() 'timers'
-			if table.itemAt(list, at: at).id == id then return Option.some(at as Count)
+			if table.itemAt(list, at: at).id == id then return at as Count
 		end 'timers'
-		return Option.none
+		throw Miss.notFound
 	end 'placeOfId'
 
 	function placeOfQueued(id Count) returns Count
-		return match consumes self.placeOfId(id) 'place'
-			some(at) gives at
-			none gives panic("model: a signal waits of the timer {id}, which is deleted")
-		end 'place'
+		return try self.placeOfId(id) otherwise panic("model: a signal waits of the timer {id}, which is deleted")
 	end 'placeOfQueued'
 
 	// anyArmed is whether one of them, or ITIMER_PROF, has an expiry to come.
@@ -161,21 +158,22 @@ extension Machine
 		let notify = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventNotifyOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		let tid = try memory.loadWord(ir.wrapAdd(event, b: linuxSigeventThreadIdOffset), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		if notify != linuxSigevThreadId then return gapOf(GapKind.unmodelled, what: "timer_create with the notification {notify}")
-		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
-		let found = liveThreadOf(thread, slots: system.threads, current: current, tid: tid)
-		let counted = Option.some(current) if clock == linuxClockThreadCpu else liveThreadOf(thread, slots: system.threads, current: current, tid: clockThread(clock))
-		if not found.isSome() or not counted.isSome() then return failure(linuxEinval)
+		if not target.isSignalNumber(signal, linuxSystem: true) then return failure(linuxEinval)
+		let found = try liveThreadOf(thread, slots: system.threads, current: current, tid: tid) otherwise return failure(linuxEinval)
+		var counted = current
+		if clock != linuxClockThreadCpu 'another'
+			counted = try liveThreadOf(thread, slots: system.threads, current: current, tid: clockThread(clock)) otherwise return failure(linuxEinval)
+		end 'another'
 		if process.timers.count() >= table.itemAt(process.limits, at: limitsOfQueuedSignals) then return failure(linuxEagain)
-		let id = process.timers.create(counted.unwrap(), target: found.unwrap(), signal: signal)
+		let id = process.timers.create(counted, target: found, signal: signal)
 		try memory.storeWord(argumentAt(args, at: 2), value: id and timerIdMask, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'timerCreateCall'
 
 	// threadClockCall is clock_gettime(clock, timespec) of the processor clock of a thread of the process by its id (clockThread).
 	function threadClockCall(mutates self, args Words) returns SyscallOutcome
-		let counted = liveThreadOf(thread, slots: system.threads, current: current, tid: clockThread(argumentAt(args, at: 0)))
-		if not counted.isSome() then return failure(linuxEinval)
-		return timespecStored(memory, address: argumentAt(args, at: 1), nanos: threadAt(thread, slots: system.threads, current: current, index: counted.unwrap()).cpuNanos())
+		let counted = try liveThreadOf(thread, slots: system.threads, current: current, tid: clockThread(argumentAt(args, at: 0))) otherwise return failure(linuxEinval)
+		return timespecStored(memory, address: argumentAt(args, at: 1), nanos: threadAt(thread, slots: system.threads, current: current, index: counted).cpuNanos())
 	end 'threadClockCall'
 
 	// timerSettimeCall is timer_settime(id, flags, new, old) of a time relative to now, TIMER_ABSTIME being a gap, and ESRCH once the
@@ -183,10 +181,9 @@ extension Machine
 	function timerSettimeCall(mutates self, args Words) returns SyscallOutcome
 		let flags = argumentAt(args, at: 1)
 		if flags != 0 then return gapOf(GapKind.unmodelled, what: "timer_settime with the flags {flags}")
-		let found = process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
+		let at = try process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask) otherwise return failure(linuxEinval)
 		let given = argumentAt(args, at: 2)
-		if not found.isSome() or given == 0 then return failure(linuxEinval)
-		let at = found.unwrap()
+		if given == 0 then return failure(linuxEinval)
 		var period = 0 as Count
 		match consumes timespecAt(memory, address: ir.wrapAdd(given, b: linuxItimerspecIntervalOffset)) 'interval'
 			nanos(span) then period = stepsOf(span)
@@ -212,9 +209,8 @@ extension Machine
 
 	// timerGettimeCall is timer_gettime(id, value): the timer's period and what is left until it expires, 0 once its thread has ended.
 	function timerGettimeCall(mutates self, args Words) returns SyscallOutcome
-		let found = process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
-		if not found.isSome() then return failure(linuxEinval)
-		let timer = process.timers.timer(found.unwrap()).clone()
+		let at = try process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask) otherwise return failure(linuxEinval)
+		let timer = process.timers.timer(at).clone()
 		let counted = threadAt(thread, slots: system.threads, current: current, index: timer.clock)
 		let left = timer.left(counted.steps) if counted.live() else 0
 		try memory.storeWords(argumentAt(args, at: 1), words: itimerspecWords(timer.period, left: left)) otherwise return failure(linuxEfault)
@@ -223,9 +219,7 @@ extension Machine
 
 	// timerDeleteCall is timer_delete(id), which takes back a signal of the timer that waits, as Linux does from 6.13.
 	function timerDeleteCall(mutates self, args Words) returns SyscallOutcome
-		let found = process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask)
-		if not found.isSome() then return failure(linuxEinval)
-		let at = found.unwrap()
+		let at = try process.timers.placeOfId(argumentAt(args, at: 0) and timerIdMask) otherwise return failure(linuxEinval)
 		let timer = process.timers.timer(at).clone()
 		if timer.queued then self.unqueue(timer.target, id: timer.id)
 		let clock = timer.clock
@@ -316,7 +310,7 @@ extension Machine
 	function profTimerExpired(mutates self)
 		let signal = target.linuxSignalNumber("SIGPROF")
 		process.timers.profDue = expiryAfter(process.timers.profDue, span: process.timers.profPeriod)
-		var to = Option.some(current)
+		var to = SignalTarget.thread(current)
 		if (thread.sigmask and pendingBit(signal)) != 0 then to = processTarget(thread, slots: system.threads, current: current, main: process.main, signal: signal)
 		if self.posted(to, checked: current, signal: signal, cause: SignalCause.fromKernel, ofProcess: true) then self.signalled(signal)
 	end 'profTimerExpired'

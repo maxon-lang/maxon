@@ -4,7 +4,7 @@ type NoMemory implements ProgramMemory
 		return NoMemory{}
 	end 'new'
 
-	function readSystem(address Count, count Count) returns Option with ByteArray
+	function readSystem(address Count, count Count) returns ByteArray throws Miss
 		panic("the value was read from the program's memory at {address}, {count} bytes")
 	end 'readSystem'
 end 'NoMemory'
@@ -210,7 +210,7 @@ end 'addAddressOverMain'
 
 // renderedNamed is the display of the local of the name at the start of main.
 function renderedNamed(mutates tree ValueTree, reader mxdbg.MxdbgReader, name String) returns Count
-	return renderLocal(tree, host: NoMemory.new(), reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none, place: Option.none), reading: Reading.make(Option.none, fp: 0), name: name)
+	return renderLocal(tree, host: NoMemory.new(), reader: reader, scope: bodyStartScope(), reading: Reading.make(FrameRegisters.unheld, fp: 0), name: name)
 end 'renderedNamed'
 
 test 'a constant local is its figure, or the constant words it names, read from no memory'
@@ -238,7 +238,7 @@ function expectConstants(locals ShownLocals, paths StringArray, wanted StringArr
 		if tree.nodeAt(node).children.count() != children then panic("{name} has {tree.nodeAt(node).children.count()} children, not {children}")
 	end 'locals'
 	let host = WordMemory.of(0, words: project.CountList.create(0))
-	expectSplitPaths(host, reader: reader, reading: Reading.make(Option.none, fp: 0), paths: paths, wanted: wanted)
+	expectSplitPaths(host, reader: reader, reading: Reading.make(FrameRegisters.unheld, fp: 0), paths: paths, wanted: wanted)
 end 'expectConstants'
 
 function quoted(text String) returns String
@@ -280,7 +280,7 @@ end 'a condition steps into a constant'
 function expectConstantHolds(reader mxdbg.MxdbgReader, spelled String, offset Count)
 	let condition = parsedCondition(spelled)
 	match consumes armCondition(reader, f: 0, offset: offset, condition: condition, view: StopView.hiding(0)) 'arming'
-		armed(armed) then expectVerdict(conditionVerdict(NoMemory.new(), reader: reader, reading: Reading.make(Option.none, fp: 0), armed: armed), spelled: spelled)
+		armed(armed) then expectVerdict(conditionVerdict(NoMemory.new(), reader: reader, reading: Reading.make(FrameRegisters.unheld, fp: 0), armed: armed), spelled: spelled)
 		unconditional or
 		refused then panic("'{spelled}' is not armed")
 	end 'arming'
@@ -305,7 +305,7 @@ let copiedSite = 0 as mxdbg.MxdbgIndex
 
 // shownLocals is each local renderLocals shows in scope at the start of main, as `name=display`.
 function shownLocals(reader mxdbg.MxdbgReader, scope LocalScope) returns String
-	let tree = renderLocals(NoMemory.new(), reader: reader, scope: scope, reading: Reading.make(Option.none, fp: 0))
+	let tree = renderLocals(NoMemory.new(), reader: reader, scope: scope, reading: Reading.make(FrameRegisters.unheld, fp: 0))
 	var shown = StringArray.create(0)
 	for root in tree.roots 'roots'
 		shown.push("{tree.nodeAt(root).name}={tree.nodeAt(root).display}")
@@ -317,8 +317,8 @@ end 'shownLocals'
 // its own k in place of the function's.
 test 'a frame reads the locals of its own body, an inlined copy its own'
 	let reader = inlinedSidecar()
-	let own = LocalScope.make(0, offset: 0, site: Option.none, place: Option.none)
-	let copy = LocalScope.make(0, offset: 0, site: Option.some(copiedSite as Count), place: Option.none)
+	let own = bodyStartScope()
+	let copy = LocalScope.make(0, offset: 0, site: InlineHolder.inlined(copiedSite as Count), view: StopView.hiding(0))
 	if shownLocals(reader, scope: own) != "k=7" then panic("main's own body shows {shownLocals(reader, scope: own)}")
 	if shownLocals(reader, scope: copy) != "k=3 twice=6" then panic("the copy of scaled shows {shownLocals(reader, scope: copy)}")
 	if hasLocal(reader, scope: own, name: "twice") then panic("main's own body has the copy's twice")
@@ -384,12 +384,10 @@ function expectNode(tree ValueTree, index Count, display String, unavailable Str
 	if node.display != display or node.unavailable != unavailable then panic("{node.name}: got '{node.display}' ({node.unavailable}), want '{display}' ({unavailable})")
 end 'expectNode'
 
-function splitPathSummary(host WordMemory, reader mxdbg.MxdbgReader, reading Reading, path String) returns Option with String
-	let shown = renderPath(host, reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none, place: Option.none), reading: reading, path: path)
-	if not shown.isSome() then return Option.none
-	let tree = shown.unwrap()
+function splitPathSummary(host WordMemory, reader mxdbg.MxdbgReader, reading Reading, path String) returns String throws Miss
+	let tree = try renderPath(host, reader: reader, scope: bodyStartScope(), reading: reading, path: path)
 	let node = tree.nodeAt(try tree.roots.get(0) otherwise panic("a path shown as no value"))
-	return Option.some("{node.display}|{node.unavailable}")
+	return "{node.display}|{node.unavailable}"
 end 'splitPathSummary'
 
 function splitVerdict(host WordMemory, reader mxdbg.MxdbgReader, reading Reading, spelled String) returns ConditionVerdict
@@ -406,7 +404,7 @@ function childAt(tree ValueTree, parent Count, index Count) returns Count
 end 'childAt'
 
 function renderSplitLocal(mutates tree ValueTree, reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String) returns Count
-	let node = renderLocal(tree, host: host, reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none, place: Option.none), reading: reading, name: name)
+	let node = renderLocal(tree, host: host, reader: reader, scope: bodyStartScope(), reading: reading, name: name)
 	expectNode(tree, index: node, display: display, unavailable: "")
 	return node
 end 'renderSplitLocal'
@@ -428,6 +426,11 @@ function expectSplitRecord(reader mxdbg.MxdbgReader, host WordMemory, reading Re
 	expectNode(tree, index: childAt(tree, parent: rec, index: 4), display: "", unavailable: optimizedOutReason)
 end 'expectSplitRecord'
 
+// bodyStartScope is the scope of a stop at the first instruction of function 0, in its own body.
+function bodyStartScope() returns LocalScope
+	return LocalScope.make(0, offset: 0, site: InlineHolder.ownBody, view: StopView.hiding(0))
+end 'bodyStartScope'
+
 // expectStruct holds the node to a record whose fields, in their order, show each of fields.
 function expectStruct(tree ValueTree, node Count, fields StringArray)
 	expectNode(tree, index: node, display: structDisplay, unavailable: "")
@@ -443,13 +446,19 @@ function expectHeldStruct(reader mxdbg.MxdbgReader, host WordMemory, reading Rea
 	expectStruct(tree, node: childAt(tree, parent: node, index: 0), fields: fields)
 end 'expectHeldStruct'
 
-function expectSplitUnion(reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String, payload Option with String)
+// ShownPayload is the child that a union's local shows for its payload.
+union ShownPayload
+	bare
+	holding(want String)
+end 'ShownPayload'
+
+function expectSplitUnion(reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String, payload ShownPayload)
 	var tree = ValueTree.new()
 	let node = renderSplitLocal(tree, reader: reader, host: host, reading: reading, name: name, display: display)
 	let count = tree.nodeAt(node).children.count()
 	match payload 'payload'
-		some(want) then expectUnionChild(tree, node: node, want: want)
-		none then expectNoChildren(name, count: count)
+		holding(want) then expectUnionChild(tree, node: node, want: want)
+		bare then expectNoChildren(name, count: count)
 	end 'payload'
 end 'expectSplitUnion'
 
@@ -466,20 +475,21 @@ function expectSplitPaths(host WordMemory, reader mxdbg.MxdbgReader, reading Rea
 	for i in 0 upto paths.count() 'paths'
 		let path = paths.get(i)
 		let want = try wanted.get(i) otherwise panic("missing expected summary for {path}")
-		let got = splitPathSummary(host, reader: reader, reading: reading, path: path)
-		if not got.isSome() then panic("{path} resolved to none")
-		expectAnswer(got.unwrap(), wanted: want)
+		let got = try splitPathSummary(host, reader: reader, reading: reading, path: path) otherwise panic("{path} resolved to none")
+		expectAnswer(got, wanted: want)
 	end 'paths'
 end 'expectSplitPaths'
 
 function expectOptimizedOutRecord(host WordMemory, reader mxdbg.MxdbgReader, reading Reading)
 	expectSplitPaths(host, reader: reader, reading: reading, paths: ["gone", "gone.pt", "gone.pt.x"], wanted: ["|{optimizedOutReason}", "|{optimizedOutReason}", "|{optimizedOutReason}"])
-	if splitPathSummary(host, reader: reader, reading: reading, path: "gone.pt.unknown").isSome() then panic("an unknown field resolved")
+	if let summary = try splitPathSummary(host, reader: reader, reading: reading, path: "gone.pt.unknown") 'accepted'
+		panic("an unknown field resolved: {summary}")
+	end 'accepted'
 	if splitVerdict(host, reader: reader, reading: reading, spelled: "gone.pt.x == 0") != ConditionVerdict.unreadable then panic("a field of an optimized-out record is readable")
 end 'expectOptimizedOutRecord'
 
 test 'a split struct reads register, constant, string, nested in-place and dead fields'
-	expectSplitRecord(splitStructSidecar(), host: splitMemory(), reading: readingOf(Option.some(splitRegisters(11))), regDisplay: "11", regUnavailable: "")
+	expectSplitRecord(splitStructSidecar(), host: splitMemory(), reading: readingOf(FrameRegisters.held(splitRegisters(11))), regDisplay: "11", regUnavailable: "")
 end 'a split struct reads register, constant, string, nested in-place and dead fields'
 
 test 'a local is optimized out where a record says so, and is not live where none holds'
@@ -490,7 +500,7 @@ test 'a local is optimized out where a record says so, and is not live where non
 	let reader = readSidecar(w)
 	for (offset, wanted) in [(0, notLiveHereReason), (4, optimizedOutReason), (8, ""), (12, notLiveHereReason)] 'offsets'
 		var tree = ValueTree.new()
-		let at = renderLocal(tree, host: NoMemory.new(), reader: reader, scope: LocalScope.make(0, offset: offset as Count, site: Option.none, place: Option.none), reading: Reading.make(Option.none, fp: 0), name: "n")
+		let at = renderLocal(tree, host: NoMemory.new(), reader: reader, scope: LocalScope.make(0, offset: offset as Count, site: InlineHolder.ownBody, view: StopView.hiding(0)), reading: Reading.make(FrameRegisters.unheld, fp: 0), name: "n")
 		expectNode(tree, index: at, display: "7" if wanted == "" else "", unavailable: wanted)
 	end 'offsets'
 end 'a local is optimized out where a record says so, and is not live where none holds'
@@ -506,11 +516,9 @@ test 'a local of the area is read by the address that its function\'s frame keep
 	let reader = readSidecar(w)
 	let area = heldFramePointer + 16
 	let memory = WordMemory.of(heldFramePointer - 8, words: [area, 1, 2, 3, 4, 5, 6])
-	let scope = LocalScope.make(1, offset: 16, site: Option.none, place: Option.none)
+	let scope = LocalScope.make(1, offset: 16, site: InlineHolder.ownBody, view: StopView.hiding(0))
 	for (path, wanted) in [("word", "4|"), ("pair.a", "5|"), ("pair.b", "6|"), ("framed.a", "2|"), ("framed.b", "3|"), ("field", "6|")] 'paths'
-		let shown = renderPath(memory, reader: reader, scope: scope, reading: Reading.framed(heldFramePointer), path: path)
-		if not shown.isSome() then panic("{path} resolved to none")
-		let tree = shown.unwrap()
+		let tree = try renderPath(memory, reader: reader, scope: scope, reading: Reading.framed(heldFramePointer), path: path) otherwise panic("{path} resolved to none")
 		let node = tree.nodeAt(try tree.roots.get(0) otherwise panic("a path shown as no value"))
 		expectAnswer("{node.display}|{node.unavailable}", wanted: wanted)
 	end 'paths'
@@ -522,7 +530,7 @@ test 'a parameter by reference is read as far past the address as its record say
 	addOverMain(w, name: "whole", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 0, flags: mxdbg.MxdbgLocalFlagByRef, pieceOffset: mxdbg.MxdbgWholeLocal)
 	addOverMain(w, name: "field", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 0, flags: mxdbg.MxdbgLocalFlagByRef, pieceOffset: 8)
 	let box = 0x3000 as Count
-	expectSplitPaths(WordMemory.of(box, words: [21, 22]), reader: readSidecar(w), reading: readingOf(Option.some(splitRegisters(box))), paths: ["whole", "field"], wanted: ["21|", "22|"])
+	expectSplitPaths(WordMemory.of(box, words: [21, 22]), reader: readSidecar(w), reading: readingOf(FrameRegisters.held(splitRegisters(box))), paths: ["whole", "field"], wanted: ["21|", "22|"])
 end 'a parameter by reference is read as far past the address as its record says'
 
 test 'an outer frame reads spilled split fields while register pieces report in-register'
@@ -536,17 +544,19 @@ end 'an outer frame reads spilled split fields while register pieces report in-r
 test 'a split boxed union renders its tag and payload and steps into its active case'
 	let reader = splitStructSidecar()
 	let host = splitMemory()
-	let reading = readingOf(Option.some(splitRegisters(9)))
-	expectSplitUnion(reader, host: host, reading: reading, name: "hit", display: "square", payload: Option.some("9"))
-	expectSplitUnion(reader, host: host, reading: reading, name: "miss", display: "empty", payload: Option.none)
-	if splitPathSummary(host, reader: reader, reading: reading, path: "miss.square").isSome() then panic("miss.square resolved")
+	let reading = readingOf(FrameRegisters.held(splitRegisters(9)))
+	expectSplitUnion(reader, host: host, reading: reading, name: "hit", display: "square", payload: ShownPayload.holding("9"))
+	expectSplitUnion(reader, host: host, reading: reading, name: "miss", display: "empty", payload: ShownPayload.bare)
+	if let summary = try splitPathSummary(host, reader: reader, reading: reading, path: "miss.square") 'accepted'
+		panic("miss.square resolved: {summary}")
+	end 'accepted'
 	expectSplitPaths(host, reader: reader, reading: reading, paths: ["hit.square", "found.hit.x", "found.hit.y"], wanted: ["9|", "17|", "9|"])
 end 'a split boxed union renders its tag and payload and steps into its active case'
 
 test 'paths and breakpoint conditions read split fields and treat dead or register-only fields as unreadable'
 	let reader = splitStructSidecar()
 	let host = splitMemory()
-	let top = readingOf(Option.some(splitRegisters(11)))
+	let top = readingOf(FrameRegisters.held(splitRegisters(11)))
 	let outer = Reading.framed(splitFramePointer)
 	expectOptimizedOutRecord(host, reader: reader, reading: top)
 	expectSplitPaths(host, reader: reader, reading: top, paths: ["rec.regField", "rec.label", "rec.pt.x", "rec.pt.y", "rec.dead"], wanted: ["11|", "\"hi\" (len=2)|", "44|", "55|", "|{optimizedOutReason}"])
@@ -582,7 +592,7 @@ end 'taggedMemory'
 test 'a union held as a tagged word renders its case from the word masked, and its payload from the box the rest addresses'
 	let reader = taggedSidecar()
 	let host = taggedMemory()
-	let reading = Reading.make(Option.none, fp: 0)
+	let reading = Reading.make(FrameRegisters.unheld, fp: 0)
 	for (name, display) in [("one", "first"), ("two", "second")] 'cases'
 		expectHeldStruct(reader, host: host, reading: reading, name: name, display: display, fields: ["10", "20"])
 	end 'cases'
@@ -601,10 +611,12 @@ end 'a union held as a tagged word renders a case with no payload by its name, t
 test 'a path steps into the payload of the case a tagged word holds, and into no other'
 	let reader = taggedSidecar()
 	let host = taggedMemory()
-	let reading = Reading.make(Option.none, fp: 0)
+	let reading = Reading.make(FrameRegisters.unheld, fp: 0)
 	expectSplitPaths(host, reader: reader, reading: reading, paths: ["one.first.a", "one.first.b", "two.second.b"], wanted: ["10|", "20|", "20|"])
 	for path in ["one.second", "two.first", "none.first", "none.empty", "vacant.first"] 'refused'
-		if splitPathSummary(host, reader: reader, reading: reading, path: path).isSome() then panic("{path} resolved")
+		if let summary = try splitPathSummary(host, reader: reader, reading: reading, path: path) 'accepted'
+			panic("{path} resolved: {summary}")
+		end 'accepted'
 	end 'refused'
 end 'a path steps into the payload of the case a tagged word holds, and into no other'
 
@@ -648,12 +660,12 @@ test 'a chain of records is opened to the depth limit, its scalars there shown, 
 	let reader = chainSidecar()
 	for length in [minus(mostDepth, by: 1), mostDepth] 'whole'
 		var tree = ValueTree.new()
-		let head = renderSplitLocal(tree, reader: reader, host: chainMemory(length), reading: Reading.make(Option.none, fp: 0), name: "head", display: structDisplay)
+		let head = renderSplitLocal(tree, reader: reader, host: chainMemory(length), reading: Reading.make(FrameRegisters.unheld, fp: 0), name: "head", display: structDisplay)
 		let end_ = expectOpened(tree, node: head, opened: length)
 		expectNode(tree, index: end_, display: nullDisplay, unavailable: "")
 	end 'whole'
 	var tree = ValueTree.new()
-	let head = renderSplitLocal(tree, reader: reader, host: chainMemory(plus(mostDepth, by: 1)), reading: Reading.make(Option.none, fp: 0), name: "head", display: structDisplay)
+	let head = renderSplitLocal(tree, reader: reader, host: chainMemory(plus(mostDepth, by: 1)), reading: Reading.make(FrameRegisters.unheld, fp: 0), name: "head", display: structDisplay)
 	let cut = expectOpened(tree, node: head, opened: mostDepth)
 	expectNode(tree, index: cut, display: "", unavailable: tooDeepReason)
 	expectNoChildren("the record past the limit", count: tree.nodeAt(cut).children.count())
@@ -665,7 +677,7 @@ test 'a path to a value past the depth limit is rendered from depth 0'
 	for _ in 0 upto mostDepth 'steps'
 		path = "{path}.next"
 	end 'steps'
-	expectSplitPaths(chainMemory(plus(mostDepth, by: 1)), reader: reader, reading: Reading.make(Option.none, fp: 0), paths: ["{path}", "{path}.label"], wanted: ["{structDisplay}|", "{mostDepth}|"])
+	expectSplitPaths(chainMemory(plus(mostDepth, by: 1)), reader: reader, reading: Reading.make(FrameRegisters.unheld, fp: 0), paths: ["{path}", "{path}.label"], wanted: ["{structDisplay}|", "{mostDepth}|"])
 end 'a path to a value past the depth limit is rendered from depth 0'
 
 // severalSidecar describes main with a union Pair whose case two holds a and b, held in the constant data, tile, and by a
@@ -687,7 +699,7 @@ end 'severalSidecar'
 test 'a constant or split union in a case of several values shows each of them, and a path reads one'
 	let reader = severalSidecar()
 	let host = splitMemory()
-	let reading = readingOf(Option.some(splitRegisters(4)))
+	let reading = readingOf(FrameRegisters.held(splitRegisters(4)))
 	for name in ["tile", "cut"] 'locals'
 		expectHeldStruct(reader, host: host, reading: reading, name: name, display: "two", fields: ["3", "4"])
 	end 'locals'
@@ -716,9 +728,9 @@ type GuardedMemory implements ProgramMemory
 		return GuardedMemory{words: heldMemory(), guarded: guarded}
 	end 'make'
 
-	function readSystem(address Count, count Count) returns Option with ByteArray
+	function readSystem(address Count, count Count) returns ByteArray throws Miss
 		if address < plus(guarded, by: wordBytes) and guarded < plus(address, by: count) then panic("the held word at {guarded} was read from memory")
-		return words.readSystem(address, count: count)
+		return try words.readSystem(address, count: count)
 	end 'readSystem'
 end 'GuardedMemory'
 
@@ -755,7 +767,7 @@ end 'heldRegisters'
 // elementsOf is the displays of the elements of the array of the name, each with why it has none, as `print` shows them.
 function elementsOf(host M, reader mxdbg.MxdbgReader, reading Reading, name String) uses M returns String where M implements ProgramMemory
 	var tree = ValueTree.new()
-	let root = renderLocal(tree, host: host, reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none, place: Option.none), reading: reading, name: name)
+	let root = renderLocal(tree, host: host, reader: reader, scope: bodyStartScope(), reading: reading, name: name)
 	var out = ""
 	for i in 0 upto tree.nodeAt(root).children.count() 'elements'
 		let node = tree.nodeAt(childAt(tree, parent: root, index: i))
@@ -773,7 +785,7 @@ test 'a held element shows the register or the constant its record names, and is
 	let memory = GuardedMemory.make(heldBuffer + 8)
 	for (kind, value, wanted) in [(mxdbg.MxdbgLocKind.register, 2, "10 99 30"), (mxdbg.MxdbgLocKind.constant, 7, "10 7 30")] 'kinds'
 		let reader = heldSidecar(kind, elementValue: value as mxdbg.MxdbgRecordFigure)
-		let reading = interruptedAt(memory, reader: reader, registers: Option.some(heldRegisters()), offset: 4)
+		let reading = interruptedAt(memory, reader: reader, registers: FrameRegisters.held(heldRegisters()), offset: 4)
 		expectElements(elementsOf(memory, reader: reader, reading: reading, name: "a"), wanted: wanted, what: "held")
 		expectElements(elementsOf(memory, reader: reader, reading: reading, name: "b"), wanted: "40 50 60", what: "another buffer")
 	end 'kinds'
@@ -782,14 +794,14 @@ end 'a held element shows the register or the constant its record names, and is 
 test 'a held element whose value is nowhere is optimized out, and is not read from memory'
 	let memory = GuardedMemory.make(heldBuffer + 8)
 	let reader = heldSidecar(mxdbg.MxdbgLocKind.optimizedOut, elementValue: 0)
-	let reading = interruptedAt(memory, reader: reader, registers: Option.some(heldRegisters()), offset: 7)
+	let reading = interruptedAt(memory, reader: reader, registers: FrameRegisters.held(heldRegisters()), offset: 7)
 	expectElements(elementsOf(memory, reader: reader, reading: reading, name: "a"), wanted: "10 {optimizedOutReason} 30", what: "held nowhere")
 end 'a held element whose value is nowhere is optimized out, and is not read from memory'
 
 test 'a held element holds only over its code'
 	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
 	for offset in [0, 3, 8] 'outside'
-		let reading = interruptedAt(heldMemory(), reader: reader, registers: Option.some(heldRegisters()), offset: offset as Count)
+		let reading = interruptedAt(heldMemory(), reader: reader, registers: FrameRegisters.held(heldRegisters()), offset: offset as Count)
 		expectElements(elementsOf(heldMemory(), reader: reader, reading: reading, name: "a"), wanted: "10 20 30", what: "at {offset}")
 	end 'outside'
 end 'a held element holds only over its code'
@@ -857,7 +869,7 @@ end 'a read that straddles a held word takes the held bytes from it and the rest
 
 test 'a path, a parameter by reference and a condition read a held element'
 	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
-	let reading = interruptedAt(heldMemory(), reader: reader, registers: Option.some(heldRegisters()), offset: 4)
+	let reading = interruptedAt(heldMemory(), reader: reader, registers: FrameRegisters.held(heldRegisters()), offset: 4)
 	expectSplitPaths(heldMemory(), reader: reader, reading: reading, paths: ["a.[1]", "a.[0]", "p"], wanted: ["99|", "10|", "99|"])
 	if splitVerdict(heldMemory(), reader: reader, reading: reading, spelled: "p == 99") != ConditionVerdict.holds then panic("a condition on a held element reads memory")
 end 'a path, a parameter by reference and a condition read a held element'

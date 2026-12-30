@@ -40,8 +40,10 @@ export function lostText(reason String) returns String
 	return "the program's exit code was lost: {reason}"
 end 'lostText'
 
-function appendWalk(mutates lines StringArray, backtrace Backtrace, green Option with Count, reason String, sources SourceFiles)
-	if green.isSome() then lines.push("green thread {green.clone().unwrap()}:")
+function appendWalk(mutates lines StringArray, backtrace Backtrace, green GreenSubject, reason String, sources SourceFiles)
+	if let id = try green.id() 'green'
+		lines.push("green thread {id}:")
+	end 'green'
 	if reason != "" then lines.push("no frames: {reason}")
 	appendFrames(lines, frames: backtrace.frames, sources: sources)
 	if backtrace.more then lines.push("more frames are on the stack than are listed")
@@ -49,7 +51,10 @@ end 'appendWalk'
 
 function appendThreads(mutates lines StringArray, view ThreadsView, sources SourceFiles)
 	for t in view.os 'os'
-		let green = " running green thread {t.green.clone().unwrap()}" if t.green.isSome() else ""
+		let green = match t.green 'green'
+			running(id) gives " running green thread {id}"
+			noGreen gives ""
+		end 'green'
 		let stop = " (stopped)" if t.stopped else ""
 		lines.push("os thread {t.id}{stop}{green}{threadPlaceText(t.stand, sources: sources, rendering: Rendering.text)}")
 	end 'os'
@@ -68,8 +73,8 @@ end 'spotText'
 
 function greenText(answer GreenAnswer) returns String
 	let thread = match answer.id 'id'
-		some(n) gives "green thread {n}"
-		none gives "the selection"
+		green(n) gives "green thread {n}"
+		stoppedThread gives "the selection"
 	end 'id'
 	if answer.reason != "" then return "{thread}: {answer.result} ({answer.reason})"
 	return "{thread}: {answer.result}"
@@ -92,8 +97,8 @@ function breakpointText(answer BreakAnswer, sources SourceFiles) returns String
 	if answer.action == "no-match" then return "'{answer.target}' names no function"
 	if answer.action == refusedAction 'refused'
 		return match answer.instructionStart 'start'
-			some(at) gives "breakpoint at {hexWord(try answer.offsets.get(0) otherwise panic("debugger: an address refusal with no offset"))} refused ({answer.reason}, the instruction at {hexWord(at)})"
-			none gives "breakpoint at {spot} refused ({answer.reason})"
+			instruction(at) gives "breakpoint at {hexWord(try answer.offsets.get(0) otherwise panic("debugger: an address refusal with no offset"))} refused ({answer.reason}, the instruction at {hexWord(at)})"
+			noInstruction gives "breakpoint at {spot} refused ({answer.reason})"
 		end 'start'
 	end 'refused'
 	if answer.action == "no-code" then return "no code at {spot}"

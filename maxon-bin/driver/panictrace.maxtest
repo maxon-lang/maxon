@@ -71,8 +71,9 @@ function describedRun(made TestDirectory, name String, code LinkedCode) returns 
 		malformed(reason) gives panic("panic trace: {name}: {reason}: {out.stderr}")
 	end 'split'
 	for trace in traces 'traces'
-		let fault = traceFault(trace, stream: out.stderr, code: code, childrenWrite: false)
-		if fault.isSome() then panic("panic trace: {name}: {fault.clone().unwrap()}: {out.stderr}")
+		try traceFault(trace, stream: out.stderr, code: code, childrenWrite: false) otherwise (fault) 'refused'
+			panic("panic trace: {name}: {fault.message()}: {out.stderr}")
+		end 'refused'
 	end 'traces'
 	return match consumes loadSidecar(exe) 'loaded'
 		loaded(reader, _) gives tracedRun(reader, exe: exe, stderr: out.stderr, traces: traces)
@@ -87,17 +88,15 @@ end 'tracedRun'
 
 function stoppedFrameOf(reader mxdbg.MxdbgReader, traces CallTraces, stderr String, what String) returns Count
 	let first = try traces.get(0).threads.get(0).get(0) otherwise panic("panic trace: {what} lists no call: {stderr}")
-	let offset = match first 'first'
-		call(at, _) gives Option.some(at)
-		outside gives Option.none
+	var at as Count
+	match first 'first'
+		call(offset, _) then at = offset
+		outside then return 0
 		missing or
-		leftOut gives panic("panic trace: {what} starts with no call: {stderr}")
+		leftOut then panic("panic trace: {what} starts with no call: {stderr}")
 	end 'first'
-	if not offset.isSome() then return 0
-	let at = offset.unwrap()
-	let f = reader.functionAt(at)
-	if not f.isSome() then panic("panic trace: no function of the sidecar holds 0x{at:x} of {what}: {stderr}")
-	return reader.word(reader.funcs, i: f.unwrap(), field: mxdbg.MxdbgFuncFrameSize) as Count
+	let f = try reader.functionAt(at) otherwise panic("panic trace: no function of the sidecar holds 0x{at:x} of {what}: {stderr}")
+	return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count
 end 'stoppedFrameOf'
 
 // programTraced is the run of a program of its own.
@@ -129,9 +128,8 @@ end 'runtimeTraced'
 function requireInOrder(text String, parts StringArray, what String)
 	var rest = text.clone()
 	for part in parts 'parts'
-		let found = findText(rest, needle: part)
-		if not found.isSome() then panic("panic trace: {what} has no `{part}` in its place among {parts.joined(separator: ", ")}: {text}")
-		rest = rest.sliceBytes(found.unwrap(), endPos: rest.byteLength()).clone()
+		let found = try findText(rest, needle: part) otherwise panic("panic trace: {what} has no `{part}` in its place among {parts.joined(separator: ", ")}: {text}")
+		rest = rest.sliceBytes(found, endPos: rest.byteLength()).clone()
 	end 'parts'
 end 'requireInOrder'
 

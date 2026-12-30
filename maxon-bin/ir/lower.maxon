@@ -201,7 +201,7 @@ end 'lowerHeldValue'
 // leaveGiving ends the function being lowered with its result v, of the type t.
 function leaveGiving(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
 	let result = placedResult(l, p: p, ms: ms, v: v, t: t)
-	leaveReturn(l, p: p, ms: ms, value: Option.some(result), storeSlot: l.resultWords == 0)
+	leaveReturn(l, p: p, ms: ms, returned: Returned.result(result), storeSlot: l.resultWords == 0)
 end 'leaveGiving'
 
 // heldDefault is the default at node, of the type t, as its stub gives it.
@@ -346,11 +346,11 @@ function selfType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) 
 	return localEntry(p, module: l.fnModule, id: ast.receiverLocal(p, ms: ms, f: l.origin)).ty
 end 'selfType'
 
-// fieldAt is where the field at index of a box of the record owner, a type the body names, sits: the record a frozen value
-// holds, for one read through it.
-function fieldAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count) returns Count
+// A read through a frozen value uses the record it holds for both the offset and the interpreter's let mark.
+function fieldAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count) returns (ast.TypeID, Count)
 	let record = boundContent(p, ms: ms, t: owner, params: l.bindParams, args: l.bindArgs)
-	return recordFieldOffset(ms.types, reads: p.types, owner: record, index: index)
+	let offset = recordFieldOffset(ms.types, reads: p.types, owner: record, index: index)
+	return (record, offset)
 end 'fieldAt'
 
 // fieldPlace is the place of the field at index, of the type t, of obj, a box of the record owner, as a call that takes it
@@ -372,29 +372,22 @@ end 'fieldPlace'
 // fieldAddr is the address of the field at index of obj, a box of the record owner.
 function fieldAddr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count) returns Reg
 	let d = newReg(l, kind: IrKind.kindScalar)
-	let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
-	emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
-	markLetField(l, p: p, ms: ms, d: d, owner: owner, index: index)
+	let (record, offset) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
+	let mark = marksLetField(l, p: p, ms: ms, record: record, index: index)
+	emitFieldAddr(l, d: d, obj: obj, offset: offset, record: record, index: index, mark: mark)
 	return d
 end 'fieldAddr'
 
-// letFieldRecord is the record that declares the field at index of a box of the record owner, a type the body names, as a
-// let field, or none where the field is var.
-function letFieldRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count) returns Option with ast.TypeID
-	let record = boundContent(p, ms: ms, t: owner, params: l.bindParams, args: l.bindArgs)
-	if ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: record)).fieldAt(index).isVar then return Option.none
-	return Option.some(record)
-end 'letFieldRecord'
+function emitFieldAddr(mutates l Lowerer, d Reg, obj Reg, offset Count, record ast.TypeID, index Count, mark bool)
+	emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
+	if mark then l.b.f.markLetField(d, field: LetField.make(record, field: index))
+end 'emitFieldAddr'
 
-// markLetField records that d, which reads or lends the field at index of a box of the record owner, selects a let field
-// where the field is one, in IR that the interpreter runs.
-function markLetField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d Reg, owner ast.TypeID, index Count)
-	if not heldSet(l.instances).marksLets then return
-	match letFieldRecord(l, p: p, ms: ms, owner: owner, index: index) 'let'
-		some(record) then l.b.f.markLetField(d, field: LetField.make(record, field: index))
-		none then break
-	end 'let'
-end 'markLetField'
+function marksLetField(l Lowerer, p ast.Project, ms ast.ModuleState, record ast.TypeID, index Count) returns bool
+	if not heldSet(l.instances).marksLets then return false
+	let origin = ast.originOf(ms.types, reads: p.types, t: record)
+	return not ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(index).isVar
+end 'marksLetField'
 
 function selfReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns Reg
 	if l.selfOwner != noSlot then return load(l, slot: slotIndex(l.selfOwner))
@@ -622,7 +615,7 @@ end 'condition'
 // lowerBinding lowers e, the value bound to slot, while the binding's block keeps the values it keeps.
 function lowerBinding(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slot Count, e ast.NodeID) returns Reg
 	let scope = bindingScope(l, slot: slot)
-	let outer = exchange(l.keepScope, value: Option.some(scope))
+	let outer = exchange(l.keepScope, value: KeepScope.block(scope))
 	let outerSites = exchange(l.keptSites, value: KeptSites.create(0))
 	let v = lowerExpr(l, p: p, ms: ms, e: e)
 	let sites = exchange(l.keptSites, value: outerSites)
@@ -668,9 +661,7 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'visitLetStmt'
 
 function visitIfStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
-	let taken = takenArm(p, ms: ms, module: l.module, s: s, bindParams: l.bindParams, bindArgs: l.bindArgs)
-	if taken.isSome() 'decided'
-		let arm = taken.unwrap()
+	if let arm = try takenArm(p, ms: ms, module: l.module, s: s, bindParams: l.bindParams, bindArgs: l.bindArgs) 'decided'
 		lowerArm(l, p: p, ms: ms, s: s, arm: arm)
 		// Where the arm leaves the function, nothing reaches the block of the code after the 'if'.
 		let after = l.b.newBlock()
@@ -749,7 +740,7 @@ end 'wordPlace'
 function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let value = ast.returnStmtValue(p.moduleAt(l.mi).tree, id: s)
 	if value == 0 'none'
-		leaveReturn(l, p: p, ms: ms, value: Option.none as Option with Reg, storeSlot: false)
+		leaveReturn(l, p: p, ms: ms, returned: Returned.bare, storeSlot: false)
 		l.cur = l.b.newBlock()
 		return
 	end 'none'
@@ -839,7 +830,7 @@ function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 			if l.lentWords > 0 then v = lentToArea(l, p: p, ms: ms, v: v, t: want)
 		end 'lent'
 	end 'some'
-	leaveReturn(l, p: p, ms: ms, value: Option.some(v), storeSlot: true)
+	leaveReturn(l, p: p, ms: ms, returned: Returned.result(v), storeSlot: true)
 	l.cur = l.b.newBlock()
 end 'returnValue'
 
@@ -863,7 +854,7 @@ function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let v = lowerReturned(l, p: p, ms: ms, s: s, value: value)
 		copyWords(l, dst: area, src: v, words: l.resultWords)
 	end 'made'
-	leaveReturn(l, p: p, ms: ms, value: Option.some(area), storeSlot: false)
+	leaveReturn(l, p: p, ms: ms, returned: Returned.result(area), storeSlot: false)
 	l.cur = l.b.newBlock()
 end 'returnPlaced'
 
@@ -1187,8 +1178,8 @@ end 'countedRange'
 // which is a character literal.
 function rangeBound(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, characters bool) returns Reg
 	if characters 'character'
-		let cp = ast.charLitCodepoint(p.moduleAt(l.mi).tree, id: e)
-		return konst(l, value: countWord(cp.unwrap()))
+		let cp = try ast.charLitCodepoint(p.moduleAt(l.mi).tree, id: e) otherwise panic("lower: a character range bound has no code point")
+		return konst(l, value: countWord(cp))
 	end 'character'
 	return lowerExpr(l, p: p, ms: ms, e: e)
 end 'rangeBound'
@@ -1577,9 +1568,8 @@ function loweredFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncI
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).adapts != ast.noFunc 'adapter'
 		return lowerAdapterStub(p, ms: ms, fn: fn, instances: instances)
 	end 'adapter'
-	match consumes ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).foreignMember() 'foreign'
-		some(member) then return lowerForeignMember(p, ms: ms, fn: fn, member: member, instances: instances)
-		none then break
+	if let member = try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).foreignMember() 'foreign'
+		return lowerForeignMember(p, ms: ms, fn: fn, member: member, instances: instances)
 	end 'foreign'
 	var bindParams = ast.TypeIDList.create(0)
 	var bindArgs = ast.TypeIDList.create(0)
@@ -1592,7 +1582,7 @@ function loweredFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncI
 		bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).heldParams)
 		bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs)
 	end 'value'
-	var l = Lowerer.new(exchange(instances, value: LoweringSet.none), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone())
+	var l = Lowerer.new(exchange(instances, value: LoweringSet.away), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone())
 	begin(l, p: p, ms: ms, fn: fn, name: "")
 	if holds.isSome() 'held'
 		lowerHeldValue(l, p: p, ms: ms, node: ast.heldMember(p, ft: ms.funcs, held: holds).node)
@@ -1613,7 +1603,7 @@ function loweredFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncI
 	let numbers = l.numbers.taken()
 	recordNumbers(l.instances, numbers: numbers, f: f)
 	ms.targetReads.merge(heldSet(l.instances).reads)
-	instances = exchange(l.instances, value: LoweringSet.none)
+	instances = exchange(l.instances, value: LoweringSet.away)
 	return f
 end 'loweredFunction'
 
@@ -1678,19 +1668,18 @@ function runtimeFoundByName(mutates instances LoweringSet, p ast.Project, ms ast
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy != ast.noType then return false
 	if ast.moduleLinkPath(p, modID: module) != ast.runtimeQualifier then return false
 	return match instances 'held'
-		some(mutates set) gives set.isFoundByName(p, symbol: "{ast.runtimeQualifier}{ast.linkSeparator}{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).name}")
-		none gives panic("ir: the module's instances are read where another lowerer has them")
+		held(mutates set) gives set.isFoundByName(p, symbol: "{ast.runtimeQualifier}{ast.linkSeparator}{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).name}")
+		away gives panic("ir: the module's instances are read where another lowerer has them")
 	end 'held'
 end 'runtimeFoundByName'
 
 // isSearchedFrom is whether fn is the function that a harness has the machine model's search start at, which stays one call so
 // that the model meets its entry wherever the source calls it.
 function isSearchedFrom(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns bool
-	if not p.searchedFrom.isSome() then return false
-	return match ast.writtenName(p, ms: ms, f: fn) 'written'
-		some(name) gives p.searchedFrom.holds(name)
-		none gives false
-	end 'written'
+	return match p.searchedFrom 'search'
+		named(name) gives try ast.writtenName(p, ms: ms, f: fn) == name otherwise false
+		disabled gives false
+	end 'search'
 end 'isSearchedFrom'
 
 // settledTarget is the function a call of target calls: target, or in a build with runtime switches the form of a runtime
@@ -1739,7 +1728,7 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 		end 'sites'
 	end 'discarding'
 	let inRuntime = ast.isRuntimeModule(p, modID: ms.module)
-	var lent = Option.some(instances)
+	var lent = LoweringSet.held(instances)
 	for i in 0 upto lowers.count() 'functions'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: lowers.get(i)).generics.count() == 0 and ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: lowers.get(i)), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded 'plain'
 			lowered.push(lowerFunction(p, ms: ms, fn: lowers.get(i), instances: lent, inRuntime: inRuntime))
@@ -1751,10 +1740,18 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 		copies.push(lowerFunction(p, ms: ms, fn: expanded.get(i), instances: lent, inRuntime: inRuntime))
 	end 'expanded'
 	_ = lowerListed(p, ms: ms, from: instanced, instances: lent, inRuntime: inRuntime, lowered: lowered)
-	var done = lent.unwrap()
+	var done = returnedSet(lent)
 	calls = exchange(done.calls, value: CallRecord.new())
 	return lowered
 end 'lowerModule'
+
+// returnedSet is the set that instances holds, once every lowerer has given it back.
+function returnedSet(consumes instances LoweringSet) returns InstanceSet
+	match consumes instances 'held'
+		held(set) then return set
+		away then panic("ir: the module's instances are read where another lowerer has them")
+	end 'held'
+end 'returnedSet'
 
 // lowerListed lowers into lowered the functions that instances lists from the place from on, those that the lowering of one adds
 // (needStub) among them, and gives how many are listed.

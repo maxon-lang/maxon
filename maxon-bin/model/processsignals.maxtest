@@ -1,9 +1,19 @@
+// childIndex is the place of the child that has an id.
+function childIndex(m Machine, id Count) returns ProcessIndex
+	return try m.childById(id) otherwise panic("{id} names no child")
+end 'childIndex'
+
+// runFinding is what an oracle found by the end of a run.
+function runFinding(mutates m Machine) returns interp.OracleFailure
+	return try m.takeEnding().finding() otherwise panic("the run ended with no finding")
+end 'runFinding'
+
 function signalChild(mutates m Machine) returns Count
 	let id = m.registerChild(worker, vfork: false)
-	let index = m.childById(id).unwrap()
+	let index = childIndex(m, id: id)
 	let child = Process.make(id, main: worker, memory: firstMemory, fds: FdTable.ofStreams(), image: rootEntry, working: rootEntry)
-	m.system.processes.push(ProcessSlot.some(child))
-	m.addThread(runner(id), index: worker, owner: Option.some(index))
+	m.system.processes.push(ProcessSlot.stored(child))
+	m.addThread(runner(id), index: worker, owner: ThreadOwner.process(index))
 	return id
 end 'signalChild'
 
@@ -103,6 +113,6 @@ test 'a numeric group signal checks the recipients even when it would end the wh
 	_ = m.killByNumber(group, signal: noSignal)
 	Expect.isFalse(m.ended())
 	_ = m.killByNumber(group, signal: target.linuxSignalNumber("SIGKILL"))
-	Expect.isTrue(m.takeEnding().finding().unwrap().oracle == interp.Oracle.strayKill)
+	Expect.isTrue(runFinding(m).oracle == interp.Oracle.strayKill)
 	Expect.isFalse(table.itemAt(m.system.children, at: 1).endedByOutsideGroupSignal)
 end 'a numeric group signal checks the recipients even when it would end the whole group'

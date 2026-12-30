@@ -92,10 +92,10 @@ end 'copied'
 // CopyUnit is a run of a copied file's lines: a top-level declaration, by its name, with the comment lines right above it, the
 // lines of its body and the blank lines after it; or one of a comment that no declaration follows, which every copy keeps.
 type CopyUnit
-	var name as Option with String
+	var name as tsv.CellText
 	var lines as StringArray
 
-	static function make(consumes name Option with String, consumes lines StringArray) returns CopyUnit
+	static function make(consumes name tsv.CellText, consumes lines StringArray) returns CopyUnit
 		return CopyUnit{name: name, lines: lines}
 	end 'make'
 end 'CopyUnit'
@@ -114,19 +114,19 @@ function unitsOf(text String) returns CopyUnits
 		let declared = output.topLevelNames(line)
 		if declared.count() == 1 and not line.startsWith(bodyIndent) 'declaration'
 			pending.push(line.clone())
-			units.push(CopyUnit.make(Option.some(declared.first().clone()), lines: exchange(pending, value: StringArray.create(0))))
+			units.push(CopyUnit.make(tsv.CellText.written(declared.first().clone()), lines: exchange(pending, value: StringArray.create(0))))
 		end 'declaration' else if line.startsWith(commentLead) 'comment'
 			pending.push(line.clone())
 		end 'comment' else if line == "" and pending.count() > 0 'apart'
 			pending.push(line.clone())
-			units.push(CopyUnit.make(Option.none, lines: exchange(pending, value: StringArray.create(0))))
+			units.push(CopyUnit.make(tsv.CellText.unwritten, lines: exchange(pending, value: StringArray.create(0))))
 		end 'apart' else if units.count() > 0 'body'
 			units.get(units.count() - 1).lines.push(line.clone())
 		end 'body' else 'lead'
-			units.push(CopyUnit.make(Option.none, lines: [line.clone()]))
+			units.push(CopyUnit.make(tsv.CellText.unwritten, lines: [line.clone()]))
 		end 'lead'
 	end 'lines'
-	if pending.count() > 0 then units.push(CopyUnit.make(Option.none, lines: pending))
+	if pending.count() > 0 then units.push(CopyUnit.make(tsv.CellText.unwritten, lines: pending))
 	return units
 end 'unitsOf'
 
@@ -137,10 +137,10 @@ function asked(text String, dest String, helpers output.Helpers) returns String
 	var kept = StringArray.create(0)
 	for u in units 'roots'
 		let root = match u.name 'name'
-			some(name) gives helpers.asks(dest, name: name)
-			none gives false
+			written(name) gives helpers.asks(dest, name: name)
+			unwritten gives false
 		end 'name'
-		if root then kept.push(u.name.clone().unwrap())
+		if root then kept.push(u.name.held("a name"))
 	end 'roots'
 	var next = 0 as Count
 	while next < kept.count() 'closure'
@@ -156,8 +156,8 @@ function asked(text String, dest String, helpers output.Helpers) returns String
 	var out = StringArray.create(0)
 	for u in units 'keep'
 		let keeps = match u.name 'name'
-			some(name) gives kept.contains(name)
-			none gives true
+			written(name) gives kept.contains(name)
+			unwritten gives true
 		end 'name'
 		if keeps then out.append(u.lines.clone())
 	end 'keep'

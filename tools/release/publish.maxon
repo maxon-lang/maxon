@@ -24,7 +24,7 @@ function publishUsage() returns StringArray
 end 'publishUsage'
 
 function publishRequest(args StringArray) returns PublishRequest
-	var tag = Option.none as Option with String
+	var tag = SuppliedText.omitted
 	var dryRun = false
 	for arg in args 'arguments'
 		if arg == dryRunFlag 'dry'
@@ -32,14 +32,14 @@ function publishRequest(args StringArray) returns PublishRequest
 		end 'dry' else if isHelpFlag(arg) 'help'
 			return PublishRequest.help
 		end 'help' else if arg.startsWith(tagMark) 'tag'
-			tag = Option.some(arg.clone())
+			tag = SuppliedText.given(arg.clone())
 		end 'tag' else 'unknown'
 			return PublishRequest.refused(unknownWordMessage(arg))
 		end 'unknown'
 	end 'arguments'
 	match tag 'given'
-		some(named) then return PublishRequest.publish(named.clone(), dryRun: dryRun)
-		none then return PublishRequest.refused("release: publish needs a version, e.g. v0.1.0")
+		given(named) then return PublishRequest.publish(named.clone(), dryRun: dryRun)
+		omitted then return PublishRequest.refused("release: publish needs a version, e.g. v0.1.0")
 	end 'given'
 end 'publishRequest'
 
@@ -93,7 +93,7 @@ function hostArchiveName(tag String, names StringArray, target ReleaseTarget) re
 	let expected = target.archiveName(number)
 	if names.contains(expected) then return expected
 	for name in names 'names'
-		if target.versionOfArchive(name).isSome() then return name.clone()
+		if target.namesArchive(name) then return name.clone()
 	end 'names'
 	throw Refusal.because("release: no {target.name} archive in {distDirectory}/ to read the version from")
 end 'hostArchiveName'
@@ -153,11 +153,8 @@ end 'releaseNotesBody'
 // The notes link to maxon.dev rather than copying it: the release notes and the installation page change between releases, and
 // notes once published never do.
 function defaultNotes(root String, version String, names StringArray) returns String throws Refusal
-	var postUrl = ""
-	match consumes ReleaseVersion.parse(version) 'version'
-		some(parsed) then postUrl = parsed.postUrl()
-		none then throw Refusal.because(notAVersionMessage(version))
-	end 'version'
+	let parsed = try ReleaseVersion.parse(version) otherwise throw Refusal.because(notAVersionMessage(version))
+	let postUrl = parsed.postUrl()
 	var lines = ["- [What's new in Maxon {version}]({postUrl})", "- [Release notes]({releaseNotesPageUrl()}), every release", "- [Installation]({installationUrl()})", "", "## Assets", ""]
 	for name in names 'assets'
 		if File.exists(try atRoot(root, name: "{distDirectory}/{name}{untestedSuffix}")) 'untested'

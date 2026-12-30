@@ -72,11 +72,11 @@ enum ForeignKind
 	// type is the type of the part.
 	function type() returns String
 		return match self 'kind'
-			text gives "String"
+			text or
+			maybeText gives "String"
 			wide gives "WideText"
-			maybeText gives "Option {kwWith} String"
-			note gives "Note"
-			maybeNote gives "Option {kwWith} Note"
+			note or
+			maybeNote gives "Note"
 			printed gives "Printed"
 			frame gives "Frame"
 			ids gives "Ids"
@@ -85,6 +85,40 @@ enum ForeignKind
 			flag gives "bool"
 		end 'kind'
 	end 'type'
+
+	// taken is the type that the C function takes the part as. No field of a library value holds a ForeignMaybeNull, so one is made in the call.
+	function taken() returns String
+		return match self 'kind'
+			maybeText or
+			maybeNote gives "ForeignMaybeNull {kwWith} {self.type()}"
+			printed gives "Laid"
+			text or
+			wide or
+			note or
+			frame or
+			ids or
+			frames or
+			pointer or
+			flag gives self.type()
+		end 'kind'
+	end 'taken'
+
+	// given is the argument that the C function gets for the part, which an expression writes.
+	function given(part String) returns String
+		return match self 'kind'
+			maybeText or
+			maybeNote gives "ForeignMaybeNull.value(({part}).clone())"
+			printed gives "Laid.of({part})"
+			text or
+			wide or
+			note or
+			frame or
+			ids or
+			frames or
+			pointer or
+			flag gives part.clone()
+		end 'kind'
+	end 'given'
 
 	// handed is the type that the function takes C's pointer to the part as: an array's is one to its first element, and C is given a
 	// bool where it takes a pointer.
@@ -97,7 +131,7 @@ enum ForeignKind
 			maybeNote or
 			printed or
 			frame or
-			pointer gives self.type()
+			pointer gives self.taken()
 			ids gives "Id"
 			frames gives "Frame"
 			flag gives "ForeignPointer"
@@ -124,12 +158,12 @@ enum ForeignKind
 	// written is a value of the kind, made of a number.
 	function written(value Count) returns String
 		return match self 'kind'
-			text gives "\"{textOf(value)}\""
+			text or
+			maybeText gives "\"{textOf(value)}\""
 			wide gives "WideText.from(\"{value} units\")"
-			maybeText gives maybeWritten(value, some: "\"{textOf(value)}\"")
-			note gives noteWritten(value)
-			maybeNote gives maybeWritten(value, some: noteWritten(value))
-			printed gives "Printed.of({value}, note: {maybeWritten(value, some: "\"{textOf(value)}\"")})"
+			note or
+			maybeNote gives noteWritten(value)
+			printed gives "Printed.of({value}, note: \"{noteOf(value)}\")"
 			frame gives frameWritten(value)
 			ids gives "Ids {kwFrom} [{value}, 1]"
 			frames gives "Frames {kwFrom} [{frameWritten(value)}, {frameWritten(1)}]"
@@ -141,14 +175,14 @@ enum ForeignKind
 	// shown is what the function prints of the part made of a number.
 	function shown(value Count) returns String
 		return match self 'kind'
-			text gives textOf(value)
+			text or
+			maybeText gives textOf(value)
 			wide or
 			ids or
 			pointer gives "{value}"
-			maybeText gives maybeShown(value, some: textOf(value))
-			note gives "{value}.{textOf(value)}"
-			maybeNote gives maybeShown(value, some: "{value}.{textOf(value)}")
-			printed gives "a printed name of {value} {maybeShown(value, some: textOf(value))} {value}.{value}"
+			note or
+			maybeNote gives "{value}.{textOf(value)}"
+			printed gives "a printed name of {value} {"none" if hasNoNote(value) else textOf(value)} {value}.{value}"
 			frame or
 			frames gives "{value}.{value}"
 			flag gives "{value < newValuesFrom}"
@@ -160,10 +194,10 @@ enum ForeignKind
 		return match self 'kind'
 			text gives "key.clone()"
 			wide gives "{kwTry} $UNITS {kwOtherwise} 0"
-			maybeText gives "shownMaybe(key)"
+			maybeText gives matched("key", value: "found{caseMark}(lib, text: held)")
 			note gives "shownNote(key)"
-			maybeNote gives "shownMaybeNote(key)"
-			printed gives "shownPrinted(key)"
+			maybeNote gives matched("key", value: "shownNote(held)")
+			printed gives "shownLaid(key)"
 			frame or
 			frames gives "shownFrame(key)"
 			ids gives "key.value"
@@ -176,10 +210,10 @@ enum ForeignKind
 	function holds() returns String
 		return match self 'kind'
 			text or
+			maybeText or
 			flag gives "{openBrace}c.app.key{closeBrace}"
-			maybeText gives "{openBrace}shownMaybe(c.app.key){closeBrace}"
-			note gives "{openBrace}shownNote(c.app.key){closeBrace}"
-			maybeNote gives "{openBrace}shownMaybeNote(c.app.key){closeBrace}"
+			note or
+			maybeNote gives "{openBrace}shownNote(c.app.key){closeBrace}"
 			printed gives "{openBrace}shownPrinted(c.app.key){closeBrace}"
 			frame gives "{openBrace}shownFrame(c.app.key){closeBrace}"
 			ids gives "{openBrace}shownIds(c.app.key){closeBrace}"
@@ -207,18 +241,19 @@ function frameWritten(value Count) returns String
 	return "Frame.of({value})"
 end 'frameWritten'
 
-// isNone is whether the Option of a number is none. One that is lent never is: the search takes no null.
-function isNone(value Count) returns bool
-	return value >= newValuesFrom and value mod 2 == 1
-end 'isNone'
+// hasNoNote is whether the record of a number has an empty note, which C is given as null.
+function hasNoNote(value Count) returns bool
+	return value mod 3 == 0
+end 'hasNoNote'
 
-function maybeWritten(value Count, some String) returns String
-	return "Option.none" if isNone(value) else "Option.some({some})"
-end 'maybeWritten'
+function noteOf(value Count) returns String
+	return "" if hasNoNote(value) else textOf(value)
+end 'noteOf'
 
-function maybeShown(value Count, some String) returns String
-	return "none" if isNone(value) else some.clone()
-end 'maybeShown'
+// matched is an expression of what a ForeignMaybeNull holds: value over the name `held`, or the text none for null.
+function matched(maybe String, value String) returns String
+	return "{kwMatch} {maybe} 'maybe'\n\t\tvalue(held) {kwGives} {value}\n\t\tnull {kwGives} \"none\"\n\t{kwEnd} 'maybe'"
+end 'matched'
 
 // ForeignCallee is what the case lends the part to.
 enum ForeignCallee
@@ -456,7 +491,7 @@ export type ForeignCase implements TruthUnit
 		end 'beside'
 		if callee == ForeignCallee.held then out.push("{kwLet} through = untold{caseMark} {kwAs} Through{caseMark}")
 		return match callee 'callee'
-			named gives "c.$LFIND({part}, base: c.app.base, num: num, width: {width}, compare: {by})"
+			named gives "c.$LFIND({kind.given(part)}, base: c.app.base, num: num, width: {width}, compare: {by})"
 			method gives "c.finds({part}, base: base, num: num, compare: {by})"
 			free gives "through{caseMark}(c, key: {part}, base: base, num: num, compare: {by})"
 			required gives "required{caseMark}(c, key: {part}, base: base, num: num, compare: {by})"
@@ -501,8 +536,8 @@ export type ForeignCase implements TruthUnit
 	// declared is the text of the case over the part of the library that each case declares.
 	function declared(each String) returns String
 		let shown = "{openBrace}shownFrame(element){closeBrace}" if framesBase else "{openBrace}element.value{closeBrace}"
-		var text = each.replace("$KEY", with: kind.type()).replace("$HANDED", with: kind.handed()).replace("$BASE", with: self.baseType()).replace("$ELEMENT", with: "Frame" if framesBase else "Id").replace("$COUNT", with: "{elements}").replace("$WIDTH", with: "{self.width()}")
-		text = text.replace("$CONV", with: "{kwMutates} " if writes else "").replace("$OWNED", with: "own" if writes else "key").replace("$OWN", with: "{kwVar} own = key.clone()\n\t\t" if writes else "")
+		var text = each.replace("$KEY", with: kind.type()).replace("$TAKEN", with: kind.taken()).replace("$HANDED", with: kind.handed()).replace("$BASE", with: self.baseType()).replace("$ELEMENT", with: "Frame" if framesBase else "Id").replace("$COUNT", with: "{elements}").replace("$WIDTH", with: "{self.width()}")
+		text = text.replace("$CONV", with: "{kwMutates} " if writes else "").replace("$OWNED", with: "own" if writes else kind.given("key")).replace("$OWN", with: "{kwVar} own = key.clone()\n\t\t" if writes else "")
 		text = text.replace("$REPLACE", with: self.replacement().joined(separator: "\n\t")).replace("$AT", with: "{at}").replace("$HIT", with: "{hit}").replace("$SHOWN", with: kind.shows()).replace("$OF", with: shown)
 		return "{text}{kwFunction} case{caseMark}()\n\t{self.body().joined(separator: "\n\t")}\n{kwEnd} 'case{caseMark}'\n\n".replace(caseMark, with: "{number}")
 	end 'declared'

@@ -231,9 +231,19 @@ export type Change
 	end 'of'
 end 'Change'
 
+export union Scope
+	whole
+	changed(change Change)
+end 'Scope'
+
+union Attribution
+	allFindings
+	explain(comparison Comparison)
+end 'Attribution'
+
 // check is the step: the scan by the compiler, then the ledger files held to its groups, every problem in one failure. A run that
 // knows the change (a focused gate's) names the groups it altered as the cause of a problem in an area it did not touch.
-export function check(root String, compiler String, env EnvMap, change Option with Change) throws sys.Failure
+export function check(root String, compiler String, env EnvMap, change Scope) throws sys.Failure
 	let report = try sys.standardOutputOf(root, env: env, name: compiler, args: scanArgs([jsonFlag]))
 	let listing = sys.commandText(compiler, args: scanArgs(StringArray.create(0)))
 	let found = try problems(report, files: try ledgerFiles(root), scan: listing, comparison: comparisonOf(root, change: change, compiler: compiler, env: env))
@@ -241,10 +251,10 @@ export function check(root String, compiler String, env EnvMap, change Option wi
 	throw sys.fail("the duplication ledger ({ledgerDirectory}/) does not hold what the scan found: a change that takes part in a group folds it, or adds its row with the reason it stays\n\n{found.joined(separator: "\n\n")}")
 end 'check'
 
-function comparisonOf(root String, change Option with Change, compiler String, env EnvMap) returns Option with Comparison
+function comparisonOf(root String, change Scope, compiler String, env EnvMap) returns Attribution
 	return match change 'change'
-		none gives Option.none as Option with Comparison
-		some(c) gives Option.some(Comparison.make(c.paths, now: Tree.directory(root.clone()), before: Before.revision(root.clone(), base: c.base.clone(), compiler: compiler.clone(), env: env.clone())))
+		whole gives Attribution.allFindings
+		changed(c) gives Attribution.explain(Comparison.make(c.paths, now: Tree.directory(root.clone()), before: Before.revision(root.clone(), base: c.base.clone(), compiler: compiler.clone(), env: env.clone())))
 	end 'change'
 end 'comparisonOf'
 
@@ -258,7 +268,7 @@ end 'ledgerFiles'
 
 // problems are every way the ledger files and the scanner's report disagree, each with its fix; a report that is not the
 // scanner's throws.
-function problems(report String, files TextFiles, scan String, comparison Option with Comparison) returns StringArray throws sys.Failure
+function problems(report String, files TextFiles, scan String, comparison Attribution) returns StringArray throws sys.Failure
 	var found = StringArray.create(0)
 	let table = areaTable()
 	let now = try Scan.of(report, table: table, problems: found)
@@ -276,8 +286,8 @@ function problems(report String, files TextFiles, scan String, comparison Option
 		checkArea(i as Count, area: area, ledger: ledger, groups: groups, findings: findings)
 	end 'areas'
 	match comparison 'comparison'
-		none then found.append(findings.texts)
-		some(c) then found.append(try c.explained(findings, table: table, scanned: now, scan: scan))
+		allFindings then found.append(findings.texts)
+		explain(c) then found.append(try c.explained(findings, table: table, scanned: now, scan: scan))
 	end 'comparison'
 	return found
 end 'problems'
@@ -560,7 +570,7 @@ function notReport(key String) returns sys.Failure
 end 'notReport'
 
 // areaOfGroup is the index in the table of the area that holds every place of the group: the one area of them all, or a cross
-// area. A place in no area is a problem, and the group then has none.
+// area. It throws for a place in no area, which it lists as a problem.
 function areaOfGroup(group Group, table Areas, mutates problems StringArray) returns Count throws sys.Failure
 	var areas = Indices.create(0)
 	for p in group.places 'places'

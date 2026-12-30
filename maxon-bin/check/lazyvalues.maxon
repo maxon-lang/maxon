@@ -8,39 +8,56 @@ function endsWithRead(o Ownership, local ast.LocalID) returns bool
 	return o.c.typing.localAt(local as Count).isLazy
 end 'endsWithRead'
 
-// readBorrowed is the lazy parameter whose value b borrows the place of and that ends with its read: none for one that a
-// block holds for a coroutine (OwnBorrows.kept).
-function readBorrowed(o Ownership, b OwnBorrows) returns Option with ast.LocalID
+// readBorrowed is the lazy parameter whose value b borrows the place of and that ends with its read, which one that a block
+// holds for a coroutine does not (OwnBorrows.kept).
+function readBorrowed(o Ownership, b OwnBorrows) returns ast.LocalID throws ast.Miss
 	for root in b.roots 'roots'
-		if endsWithRead(o, local: root) and not b.kept.contains(root) then return Option.some(root)
+		if isBorrowedRead(o, b: b, root: root) then return root
 	end 'roots'
-	return Option.none
+	throw ast.Miss.notFound
 end 'readBorrowed'
+
+// isBorrowedRead is whether root, one of the roots of b, is a lazy parameter that readBorrowed gives.
+function isBorrowedRead(o Ownership, b OwnBorrows, root ast.LocalID) returns bool
+	return endsWithRead(o, local: root) and not b.kept.contains(root)
+end 'isBorrowedRead'
+
+// borrowsRead is whether readBorrowed finds a lazy parameter.
+function borrowsRead(o Ownership, b OwnBorrows) returns bool
+	for root in b.roots 'roots'
+		if isBorrowedRead(o, b: b, root: root) then return true
+	end 'roots'
+	return false
+end 'borrowsRead'
 
 // readEndedBefore is the lazy parameter whose value b borrows and that has ended when the handler of the try written at from
 // runs: with its read, or with the block inside the try that holds it for a coroutine.
-function readEndedBefore(o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, from diag.U32) returns Option with ast.LocalID
-	let read = readBorrowed(o, b: b)
-	if read.isSome() then return read
+function readEndedBefore(o Ownership, p ast.Project, ms ast.ModuleState, b OwnBorrows, from diag.U32) returns ast.LocalID throws ast.Miss
+	if let read = try readBorrowed(o, b: b) 'read'
+		return read
+	end 'read'
 	for slot in o.promised.inKeyOrder() 'promises'
 		let at = o.c.typing.localAt(o.promised.keyAt(slot)).definedAt
 		if offsetOfOwn(o, p: p, ms: ms, node: at) < from then continue 'promises'
 		for local in o.promised.valueAt(slot).kept 'kept'
-			if b.roots.contains(local) then return Option.some(local)
+			if b.roots.contains(local) then return local
 		end 'kept'
 	end 'promises'
-	return Option.none
+	throw ast.Miss.notFound
 end 'readEndedBefore'
 
 // readLending is the lazy parameter whose value the place e, which a call lends, lies in. What is given by its words
 // lies in none, and borrows what its words do.
-function readLending(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Option with ast.LocalID
+function readLending(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.LocalID throws ast.Miss
 	if ast.givenByWords(ms.types, reads: p.types, t: ownType(o, node: e)) 'words'
 		let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
-		return readBorrowed(o, b: b)
+		return try readBorrowed(o, b: b)
 	end 'words'
 	let places = unrefusedLentPlaces(o, p: p, ms: ms, e: e)
-	return places.lazyRead.clone()
+	return match places.lazyRead 'read'
+		parameter(local) gives local
+		eager throws ast.Miss.notFound
+	end 'read'
 end 'readLending'
 
 // readEnds is what a refusal says of the value of the lazy parameter local.
@@ -57,9 +74,7 @@ end 'readAdvice'
 // refuseReadLender refuses binding name to the place e that lies in the value of a lazy parameter, which the binding would
 // outlive.
 function refuseReadLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, name String, e ast.NodeID)
-	let read = readLending(o, p: p, ms: ms, e: e)
-	if not read.isSome() then return
-	let local = read.unwrap()
+	let local = try readLending(o, p: p, ms: ms, e: e) otherwise return
 	let lead = "'{name}' is bound to a place in {readEnds(o, local: local)}, so '{name}' would outlive it"
 	let advice = readAdvice(o, p: p, ms: ms, local: local)
 	failApartAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowEscapes, lead: lead, e: e, t: ownType(o, node: e), root: local, ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: advice)
@@ -68,9 +83,7 @@ end 'refuseReadLender'
 // refuseReadBorrowed refuses, at the node at, what what names where it holds the borrows b, one of the value of a lazy
 // parameter among them, which it would outlive, and says whether it did. fix is the change that the refusal offers.
 function refuseReadBorrowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, b OwnBorrows, what String, consumes fix diag.Fix = diag.Fix.none()) returns bool
-	let read = readBorrowed(o, b: b)
-	if not read.isSome() then return false
-	let local = read.unwrap()
+	let local = try readBorrowed(o, b: b) otherwise return false
 	failReadEnds(o, p: p, ms: ms, at: at, local: local, lead: "{what} borrows {readEnds(o, local: local)}, and would outlive it", fix: fix)
 	return true
 end 'refuseReadBorrowed'
@@ -85,7 +98,7 @@ end 'failReadEnds'
 // or since a refusal has said that it ends.
 function keepReads(o Ownership, mutates b OwnBorrows)
 	for root in b.roots 'roots'
-		if endsWithRead(o, local: root) and not b.kept.contains(root) then b.kept.push(root)
+		if isBorrowedRead(o, b: b, root: root) then b.kept.push(root)
 	end 'roots'
 end 'keepReads'
 
@@ -98,7 +111,7 @@ function requireReadOutlivesResult(mutates o Ownership, p ast.Project, mutates m
 		if not takesRead(call, lender: lender) then continue 'lenders'
 		var given = OwnBorrows.new()
 		addLenderBorrows(o, p: p, ms: ms, from: lender, fallback: false, out: given)
-		if not given.untracked and not readBorrowed(o, b: given).isSome() then continue 'lenders'
+		if not given.untracked and not borrowsRead(o, b: given) then continue 'lenders'
 		let at = match lender.lender 'lender'
 			written(value) gives value
 			omitted(site, _) gives site

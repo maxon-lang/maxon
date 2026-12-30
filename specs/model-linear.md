@@ -27564,10 +27564,10 @@ service Quiet implements Ends has stopPolicy Drain
 end 'Quiet'
 
 service Cell uses T has stopPolicy Drain
-	var held as Option with T
+	var held as CellState with T
 
 	static function create() returns Self
-		return Self{held: Option.none}
+		return Self{held: CellState.vacant}
 	end 'create'
 
 	export function ping()
@@ -27585,9 +27585,14 @@ function main() returns ExitCode
 	print("done\n")
 	return 0
 end 'main'
+
+union CellState uses T
+	occupied(value T)
+	vacant
+end 'CellState'
 ```
 ```maxoncstderr
-error E3956: specs/model-linear/error.the-state-of-a-generic-service-that-holds-an-option-of-an-owner-must-be-ended.maxon:36:10: the state of the service 'Cell with Quiet.owner' cannot be dropped ('Cell with Quiet.owner' holds 'Option with Quiet.owner' in its field 'held'; 'Option with Quiet.owner' holds 'Quiet.owner' in the payload 'value' of its case 'some'; 'Quiet.owner' is the owner of a service, the one value that ends it), so the service cannot end it when it stops: declare 'service Cell implements Ends has stopPolicy Drain' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there
+error E3956: specs/model-linear/error.the-state-of-a-generic-service-that-holds-an-option-of-an-owner-must-be-ended.maxon:36:10: the state of the service 'Cell with Quiet.owner' cannot be dropped ('Cell with Quiet.owner' holds 'CellState with Quiet.owner' in its field 'held'; 'CellState with Quiet.owner' holds 'Quiet.owner' in the payload 'value' of its case 'occupied'; 'Quiet.owner' is the owner of a service, the one value that ends it), so the service cannot end it when it stops: declare 'service Cell implements Ends has stopPolicy Drain' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there
 ```
 
 <!-- test: a-generic-service-is-spawned-through-an-alias-of-an-instance-that-holds-no-owner -->

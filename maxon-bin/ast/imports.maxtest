@@ -20,12 +20,13 @@ test 'the functions of a component have core signatures in the order of the tabl
 	var signatures = StringArray.create(0)
 	for host in HostImport.allCases 'imports'
 		let component = hostImportSystem(host) == TargetSystem.wasi
-		let signature = hostImportSignature(host)
-		if signature.isSome() != component then panic("the function {hostImportName(host)} has a signature: {signature.isSome()}, and is of a component: {component}")
-		if signature.isSome() 'component'
+		if let signature = try hostImportSignature(host) 'signed'
+			if not component then panic("the function {hostImportName(host)} has a signature, and is of no component")
 			named.push(hostImportName(host).clone())
-			signatures.push(signatureText(signature.unwrap()))
-		end 'component'
+			signatures.push(signatureText(signature))
+		end 'signed' else 'unsigned'
+			if component then panic("the function {hostImportName(host)} has no signature, and is of a component")
+		end 'unsigned'
 	end 'imports'
 	if named.joined(separator: "\n") != wasiImports.joined(separator: "\n") then panic("the functions of the component are {named.joined(separator: ", ")}")
 	let expected = ["i32 ->", "-> i32", "i32 i32 i32 i32 ->", "-> i32", "-> i64", "-> i64", "i64 -> i32", "i32 ->", "i32 ->", "i32 ->", "i32 ->", "i32 ->"]
@@ -34,8 +35,12 @@ end 'the functions of a component have core signatures in the order of the table
 
 test 'a function of a component is found by its name in the system that has it alone'
 	for name in wasiImports 'names'
-		let found = hostImportNamed(TargetSystem.wasi, name: name)
-		if not found.isSome() or hostImportName(found.unwrap()) != name then panic("{name} is no function of Wasi")
-		if hostImportNamed(TargetSystem.macos, name: name).isSome() or hostImportNamed(TargetSystem.windows, name: name).isSome() then panic("{name} is a function of a library")
+		let found = try hostImportNamed(TargetSystem.wasi, name: name) otherwise panic("{name} is no function of Wasi")
+		if hostImportName(found) != name then panic("{name} is no function of Wasi")
+		for system in [TargetSystem.macos, TargetSystem.windows] 'libraries'
+			if let listed = try hostImportNamed(system, name: name) 'listed'
+				panic("{name} is a function of a library: {hostImportName(listed)}")
+			end 'listed'
+		end 'libraries'
 	end 'names'
 end 'a function of a component is found by its name in the system that has it alone'

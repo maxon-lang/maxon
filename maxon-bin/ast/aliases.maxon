@@ -1,119 +1,134 @@
+// SizedInteger is a sized integer type, its case named as the type is written.
+enum SizedInteger
+	u8
+	u16
+	u32
+	u64
+	i8
+	i16
+	i32
+	i64
+end 'SizedInteger'
+
 // sizedBounds are the ranges a bound can name as, for example i64.min: the sized integer's lowest and highest value.
-function sizedBounds(name String) returns Option with IntBounds
-	return match name 'sized'
-		"u8" gives Option.some(IntBounds.make(I128.zero(), hi: I128.fromCount(255 as Count)))
-		"u16" gives Option.some(IntBounds.make(I128.zero(), hi: I128.fromCount(65535 as Count)))
-		"u32" gives Option.some(IntBounds.make(I128.zero(), hi: I128.fromCount(4294967295 as Count)))
-		"u64" gives Option.some(IntBounds.make(I128.zero(), hi: I128.u64Max()))
-		"i8" gives Option.some(IntBounds.make(I128.fromInt(-128 as FullRangeInt), hi: I128.fromInt(127 as FullRangeInt)))
-		"i16" gives Option.some(IntBounds.make(I128.fromInt(-32768 as FullRangeInt), hi: I128.fromInt(32767 as FullRangeInt)))
-		"i32" gives Option.some(IntBounds.make(I128.fromInt(-2147483648 as FullRangeInt), hi: I128.fromInt(2147483647 as FullRangeInt)))
-		"i64" gives Option.some(IntBounds.make(I128.i64Min(), hi: I128.i64Max()))
-		default gives Option.none
+function sizedBounds(name String) returns IntBounds throws Miss
+	var integer as SizedInteger
+	if not findSizedInteger(name, integer: integer) then throw Miss.notFound
+	return match integer 'sized'
+		u8 gives IntBounds.make(I128.zero(), hi: I128.fromCount(255 as Count))
+		u16 gives IntBounds.make(I128.zero(), hi: I128.fromCount(65535 as Count))
+		u32 gives IntBounds.make(I128.zero(), hi: I128.fromCount(4294967295 as Count))
+		u64 gives IntBounds.make(I128.zero(), hi: I128.u64Max())
+		i8 gives IntBounds.make(I128.fromInt(-128 as FullRangeInt), hi: I128.fromInt(127 as FullRangeInt))
+		i16 gives IntBounds.make(I128.fromInt(-32768 as FullRangeInt), hi: I128.fromInt(32767 as FullRangeInt))
+		i32 gives IntBounds.make(I128.fromInt(-2147483648 as FullRangeInt), hi: I128.fromInt(2147483647 as FullRangeInt))
+		i64 gives IntBounds.make(I128.i64Min(), hi: I128.i64Max())
 	end 'sized'
 end 'sizedBounds'
+
+function findSizedInteger(name String, sets integer SizedInteger) returns bool
+	integer = SizedInteger.u8
+	integer = try SizedInteger.fromName(name) otherwise return false
+	return true
+end 'findSizedInteger'
 
 // isSizedTypeName is whether name is a sized numeric type's, which names a width and no range: one of the sized integers that
 // a bound names, or f32 or f64.
 export function isSizedTypeName(name String) returns bool
-	return sizedBounds(name).isSome() or name == "f32" or name == "f64"
+	return name == "f32" or name == "f64" or isSizedInteger(name)
 end 'isSizedTypeName'
 
-// sizedLimit is the value that a bound written as a sized integer's limit names, or none after it reported why it names
-// none.
-function sizedLimit(modID diag.ModuleID, off diag.U32, b Bound, mutates errs diag.ErrorList) returns Option with I128
-	match consumes sizedBounds(b.sized) 'range'
-		some(r) then return sizedLimitOf(modID, off: off, b: b, r: r, errs: errs)
-		none then break
+function isSizedInteger(name String) returns bool
+	var integer as SizedInteger
+	return findSizedInteger(name, integer: integer)
+end 'isSizedInteger'
+
+function sizedLimit(modID diag.ModuleID, off diag.U32, b Bound, mutates errs diag.ErrorList) returns I128 throws Miss
+	if let r = try sizedBounds(b.sized) 'range'
+		return try sizedLimitOf(modID, off: off, b: b, r: r, errs: errs)
 	end 'range'
 	// Maxon's parser reads a bound's qualifier as one of the sized types' names, and refuses any other there.
 	diag.pushSiteError(errs, code: diag.errExpectedToken, message: diag.expectedToken("'a sized numeric type (u8/u16/u32/u64/i8/i16/i32/i64/f32/f64)'", got: b.sized), module: modID, offset: off)
-	return Option.none
+	throw Miss.notFound
 end 'sizedLimit'
 
-function sizedLimitOf(modID diag.ModuleID, off diag.U32, b Bound, r IntBounds, mutates errs diag.ErrorList) returns Option with I128
-	match consumes limitOf(r, member: b.limit) 'limit'
-		some(v) then return Option.some(v)
-		none then break
+function sizedLimitOf(modID diag.ModuleID, off diag.U32, b Bound, r IntBounds, mutates errs diag.ErrorList) returns I128 throws Miss
+	if let v = try limitOf(r, member: b.limit) 'limit'
+		return v
 	end 'limit'
 	diag.pushSiteError(errs, code: diag.errUnknownField, message: "'{b.sized}.{b.limit}' is not a bound; write '{b.sized}.min' or '{b.sized}.max'", module: modID, offset: off)
-	return Option.none
+	throw Miss.notFound
 end 'sizedLimitOf'
 
-// boundValue is the value a bound of a range alias writes, or none after it reported why the bound names none.
-function boundValue(modID diag.ModuleID, tree Tree, b Bound, mutates errs diag.ErrorList) returns Option with I128
+// boundValue is the value a bound of a range alias writes.
+function boundValue(modID diag.ModuleID, tree Tree, b Bound, mutates errs diag.ErrorList) returns I128 throws Miss
 	var v = b.value.clone()
-	if b.sized != "" 'sized'
-		match consumes sizedLimit(modID, off: tree.startOf(b.id), b: b, errs: errs) 'limit'
-			some(limit) then v = limit
-			none then return Option.none
-		end 'limit'
-	end 'sized'
+	if b.sized != "" then v = try sizedLimit(modID, off: tree.startOf(b.id), b: b, errs: errs)
 	if b.negative 'negative'
 		v = v.neg()
 		if v.lt(I128.i64Min()) 'below'
 			diag.pushSiteError(errs, code: diag.errIntegerLiteralRange, message: diag.integerLiteralOverflow(v.toString()), module: modID, offset: tree.startOf(b.id))
-			return Option.none
+			throw Miss.notFound
 		end 'below'
 	end 'negative'
-	return Option.some(v)
+	return v
 end 'boundValue'
 
 // writtenNumberBounds are the numbers that the library's `ForeignPointer.constant` takes, as the range alias of its module
-// writes them, or none where the library declares no such range of integers. It reads the declaration alone, so that a
+// writes them. It reads the declaration alone, so that a
 // program which is not checked answers too.
-export function writtenNumberBounds(p Project) returns Option with IntBounds
-	let found = libraryDeclNamed(p, module: libraryForeignModule, name: writtenNumberRange)
-	if not found.isSome() then return Option.none
-	let ref = found.unwrap()
+export function writtenNumberBounds(p Project) returns IntBounds throws Miss
+	let bounds = try writtenNumberRangeOf(p)
+	if bounds.lo.gt(bounds.hi) then throw Miss.notFound
+	return bounds
+end 'writtenNumberBounds'
+
+function writtenNumberRangeOf(p Project) returns IntBounds throws Miss
+	let ref = try libraryDeclNamed(p, module: libraryForeignModule, name: writtenNumberRange)
 	match moduleDecl(p, ref: ref) 'decl'
-		aliasDecl(alias) then return integerAliasBounds(ref.module, tree: p.moduleAt(modIndex(ref.module)).tree, alias: alias)
+		aliasDecl(alias) then return try integerAliasBounds(ref.module, tree: p.moduleAt(modIndex(ref.module)).tree, alias: alias)
 		funcDecl or
 		constDecl or
 		typeDecl or
 		enumDecl or
 		unionDecl or
 		interfaceDecl or
-		extensionDecl then return Option.none
+		extensionDecl then throw Miss.notFound
 	end 'decl'
-end 'writtenNumberBounds'
+end 'writtenNumberRangeOf'
+
+export function hasWrittenNumberBounds(p Project) returns bool
+	let bounds = try writtenNumberRangeOf(p) otherwise return false
+	return not bounds.lo.gt(bounds.hi)
+end 'hasWrittenNumberBounds'
+
+export union PointerNumbers
+	bounded(bounds IntBounds)
+	nullOnly
+end 'PointerNumbers'
 
 // isWritablePointer is whether a program can write the address as a pointer constant: C's null as `ForeignPointer.none`, and
 // any other where it is one of numbers, which writtenNumberBounds gives.
-export function isWritablePointer(address I128, numbers Option with IntBounds) returns bool
+export function isWritablePointer(address I128, numbers PointerNumbers) returns bool
 	if address.isZero() then return true
 	return match numbers 'numbers'
-		some(range) gives range.holds(address)
-		none gives false
+		bounded(range) gives range.holds(address)
+		nullOnly gives false
 	end 'numbers'
 end 'isWritablePointer'
 
-// integerAliasBounds are the bounds of a typealias of a range of integers, or none for any other, one that names no number
-// or holds none included: its own declaration reports that.
-function integerAliasBounds(modID diag.ModuleID, tree Tree, alias AliasDecl) returns Option with IntBounds
-	if aliasNamesInstance(alias) or alias.number != "" or alias.high.id == (0 as NodeID) then return Option.none
+function integerAliasBounds(modID diag.ModuleID, tree Tree, alias AliasDecl) returns IntBounds throws Miss
+	if aliasNamesInstance(alias) or alias.number != "" or alias.high.id == (0 as NodeID) then throw Miss.notFound
 	var errs = diag.ErrorList.create(0)
-	match consumes writtenBounds(modID, tree: tree, alias: alias, errs: errs) 'written'
-		some(bounds) then return Option.none if bounds.lo.gt(bounds.hi) else Option.some(bounds.clone())
-		none then return Option.none
-	end 'written'
+	return try writtenBounds(modID, tree: tree, alias: alias, errs: errs)
 end 'integerAliasBounds'
 
-// writtenBounds are the lowest and the highest number of a range of integers, or none after it reported why a bound names
-// none. The lowest is above the highest where the range holds no number.
-function writtenBounds(modID diag.ModuleID, tree Tree, alias AliasDecl, mutates errs diag.ErrorList) returns Option with IntBounds
-	var lo as I128
-	match consumes boundValue(modID, tree: tree, b: alias.low, errs: errs) 'low'
-		some(v) then lo = v
-		none then return Option.none
-	end 'low'
-	var hi as I128
-	match consumes boundValue(modID, tree: tree, b: alias.high, errs: errs) 'high'
-		some(v) then hi = v
-		none then return Option.none
-	end 'high'
+// The lowest is above the highest where the range holds no number.
+function writtenBounds(modID diag.ModuleID, tree Tree, alias AliasDecl, mutates errs diag.ErrorList) returns IntBounds throws Miss
+	let lo = try boundValue(modID, tree: tree, b: alias.low, errs: errs)
+	var hi = try boundValue(modID, tree: tree, b: alias.high, errs: errs)
 	if not alias.inclusive then hi = hi.sub(I128.one())
-	return Option.some(IntBounds.make(lo, hi: hi))
+	return IntBounds.make(lo, hi: hi)
 end 'writtenBounds'
 
 // boundSpelling is a bound that names a sized integer's limit as the source writes it.
@@ -154,9 +169,7 @@ export function declareRangeAlias(mutates ms ModuleState, p Project, ref DeclRef
 		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: diag.mismatchedRangeBoundTypes(boundSpelling(ad.low), high: boundSpelling(ad.high)), module: ref.module, offset: rangeOff)
 		return
 	end 'mismatched'
-	let written = writtenBounds(ref.module, tree: ms.parsed.tree, alias: ad, errs: errs)
-	if not written.isSome() then return
-	let bounds = written.unwrap()
+	let bounds = try writtenBounds(ref.module, tree: ms.parsed.tree, alias: ad, errs: errs) otherwise return
 	let lo = bounds.lo.clone()
 	let hi = bounds.hi.clone()
 	if lo.gt(hi) 'empty'
@@ -230,16 +243,8 @@ function declareFloatAlias(mutates ms ModuleState, p Project, ref DeclRef, ad Al
 		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "a float range includes its upper bound: write 'to' in place of 'upto'", module: ref.module, offset: rangeOff)
 		return
 	end 'exclusive'
-	var lo = 0 as Count
-	match floatBound(ref.module, tree: ms.parsed.tree, b: ad.low, errs: errs) 'low'
-		some(v) then lo = v
-		none then return
-	end 'low'
-	var hi = 0 as Count
-	match floatBound(ref.module, tree: ms.parsed.tree, b: ad.high, errs: errs) 'high'
-		some(v) then hi = v
-		none then return
-	end 'high'
+	let lo = try floatBound(ref.module, tree: ms.parsed.tree, b: ad.low, errs: errs) otherwise return
+	let hi = try floatBound(ref.module, tree: ms.parsed.tree, b: ad.high, errs: errs) otherwise return
 	if floatCompare(lo, b: hi) == FloatOrder.greater 'empty'
 		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: "the range float({floatDiagnosticText(lo)} to {floatDiagnosticText(hi)}) is empty: its lower bound is above its upper bound", module: ref.module, offset: rangeOff)
 		return
@@ -249,22 +254,22 @@ function declareFloatAlias(mutates ms ModuleState, p Project, ref DeclRef, ad Al
 	declareAliasEntry(ms, ref: ref, e: e)
 end 'declareFloatAlias'
 
-// floatBound is the double a bound of a float range writes, or none after it reported why it names none. A bound that
+// floatBound is the double a bound of a float range writes. A bound that
 // is no float literal is an integer literal, whose double it is; both read 0 for 0.
-function floatBound(modID diag.ModuleID, tree Tree, b Bound, mutates errs diag.ErrorList) returns Option with Count
+function floatBound(modID diag.ModuleID, tree Tree, b Bound, mutates errs diag.ErrorList) returns Count throws Miss
 	var bits = b.real.lo
 	if b.sized != "" 'sized'
 		let limit = floatMaxBits if b.sized == "f64" else f32MaxBits
 		if (b.sized != "f64" and b.sized != "f32") or (b.limit != "min" and b.limit != "max") 'unknown'
 			diag.pushSiteError(errs, code: diag.errUnknownField, message: "'{b.sized}.{b.limit}' is not a bound of a float range; write f64.min, f64.max, f32.min or f32.max", module: modID, offset: tree.startOf(b.id))
-			return Option.none
+			throw Miss.notFound
 		end 'unknown'
 		bits = limit if b.limit == "max" else floatNegate(limit)
 	end 'sized' else if bits == 0 'integer'
 		bits = floatFromInt(b.value)
 	end 'integer'
-	if b.negative then return Option.some(floatNegate(bits))
-	return Option.some(bits)
+	if b.negative then return floatNegate(bits)
+	return bits
 end 'floatBound'
 
 // nestedOwnerSeparator is the dot that ends the owner's name in the name of a typealias declared in the body of a type or in
@@ -297,15 +302,8 @@ export function extendedTypeName(t Tree, xd ExtensionDecl) returns String
 	return typeRefName(t, id: xd.target).clone()
 end 'extendedTypeName'
 
-// nestedOwnerLength is where the last dot is in the name of a nested typealias: the length of its owner's name, or none for
-// a name that is not one.
-function nestedOwnerLength(name String) returns Option with Count
-	var last as Option with Count
-	last = Option.none
-	for i in 0 upto name.byteLength() 'each'
-		if name.byteAt(i) == nestedOwnerSeparator then last = Option.some(i)
-	end 'each'
-	return last
+function nestedOwnerLength(name String) returns Count throws Miss
+	return (try name.findLast(".") otherwise throw Miss.notFound).bytePos()
 end 'nestedOwnerLength'
 
 // nestedIn is whether the declaration at ordinal of module is a typealias that the body of the type named owner, or an
@@ -361,10 +359,8 @@ end 'nestedOf'
 function addNestedMembers(p Project, declaring diag.ModuleID, from diag.ModuleID, nested NestedMemberList, owner String, mutates out DeclRefIndex)
 	for i in 0 upto nested.count() 'each'
 		if nested.get(i).owner != owner then continue 'each'
-		match consumes seenDecl(p, ref: DeclRef.make(declaring, ordinal: nested.get(i).ordinal), from: from) 'seen'
-			some(ref) then out.insert(nested.get(i).member.clone(), value: ref)
-			none then continue 'each'
-		end 'seen'
+		let ref = try seenDecl(p, ref: DeclRef.make(declaring, ordinal: nested.get(i).ordinal), from: from) otherwise continue 'each'
+		out.insert(nested.get(i).member.clone(), value: ref)
 	end 'each'
 end 'addNestedMembers'
 
@@ -493,15 +489,16 @@ end 'isBuiltinUnion'
 
 // isNestedAlias is whether the name is that of a typealias declared in a type's body.
 export function isNestedAlias(name String) returns bool
-	return nestedOwnerLength(name).isSome()
+	for i in 0 upto name.byteLength() 'each'
+		if name.byteAt(i) == nestedOwnerSeparator then return true
+	end 'each'
+	return false
 end 'isNestedAlias'
 
 // nestedAliasMember is the name a nested typealias is declared by in its type's body.
 export function nestedAliasMember(name String) returns borrowed String
-	match nestedOwnerLength(name) 'dot'
-		some(n) then return name.sliceBytes(try n + 1 otherwise n, endPos: name.byteLength())
-		none then return name
-	end 'dot'
+	let n = try nestedOwnerLength(name) otherwise return name
+	return name.sliceBytes(try n + 1 otherwise panic("a nested name is too long"), endPos: name.byteLength())
 end 'nestedAliasMember'
 
 // nestedVisibility is the visibility modifier a typealias has that a type's body declares with the modifier member: the
@@ -511,57 +508,58 @@ export function nestedVisibility(owner String, member String) returns String
 	return owner.clone()
 end 'nestedVisibility'
 
-// nestedAliasOwner is the name of the type whose body declares the typealias of the name, or none for a name that is
-// no nested typealias's.
-export function nestedAliasOwner(name String) returns Option with String
-	match nestedOwnerLength(name) 'dot'
-		some(n) then return Option.some(name.sliceBytes(0 as Count, endPos: n).clone())
-		none then return Option.none
-	end 'dot'
+export function nestedAliasOwner(name String) returns String throws Miss
+	let n = try nestedOwnerLength(name)
+	return name.sliceBytes(0 as Count, endPos: n).clone()
 end 'nestedAliasOwner'
 
 // languageHead is the name that heads a member where the language may have its own meaning of it, `u16` of `u16.max` and
 // `bool` of a static that an extension of `bool` adds: no value (a local, a parameter, a field, a top-level binding) and no
 // type parameter has the name, and the resolve refused nothing written on it, as a member that a directory of the name lacks.
-// It is none otherwise. A type that the program declares is not judged here: the check asks for a primitive's word before the
+// A type that the program declares is not judged here: the check asks for a primitive's word before the
 // program's types, as `bool` and `String` mean the compiler's types wherever a type is written, and for a sized type's limit
 // after them, as `u16` is no type where the program declares none.
-export function languageHead(p Project, res Resolution, tree Tree, head NodeID) returns Option with String
-	if tree.kindOf(head) != NodeKind.nameExpr or res.valueHeads.has(head as Count) or res.typeParamSlots.has(head as Count) then return Option.none
-	if res.refusedNames.has(head as Count) then return Option.none
+export function languageHead(p Project, res Resolution, tree Tree, head NodeID) returns String throws Miss
+	if tree.kindOf(head) != NodeKind.nameExpr or res.valueHeads.has(head as Count) or res.typeParamSlots.has(head as Count) then throw Miss.notFound
+	if res.refusedNames.has(head as Count) then throw Miss.notFound
 	var slot as Count
-	if res.decls.find(head as Count, slot: slot) and declIsConst(p, ref: res.decls.valueAt(slot)) then return Option.none
-	return Option.some(nameExprName(tree, id: head).clone())
+	if res.decls.find(head as Count, slot: slot) and declIsConst(p, ref: res.decls.valueAt(slot)) then throw Miss.notFound
+	return nameExprName(tree, id: head).clone()
 end 'languageHead'
 
-// sizedLimitRead is the value that `head.member` reads of a sized integer's limit, as `u64.max` does, or none where head is
-// not the language's (languageHead), or names no sized integer, or member is neither of its limits.
-export function sizedLimitRead(p Project, res Resolution, tree Tree, head NodeID, member String) returns Option with I128
-	var name = ""
-	match consumes languageHead(p, res: res, tree: tree, head: head) 'language'
-		some(word) then name = word
-		none then return Option.none
-	end 'language'
-	match consumes sizedBounds(name) 'range'
-		some(r) then return limitOf(r, member: member)
-		none then return Option.none
-	end 'range'
+export function isSizedLimitRead(p Project, res Resolution, tree Tree, head NodeID, member String) returns bool
+	var name as String
+	return findSizedLimit(p, res: res, tree: tree, head: head, member: member, name: name)
+end 'isSizedLimitRead'
+
+export function sizedLimitRead(p Project, res Resolution, tree Tree, head NodeID, member String) returns I128 throws Miss
+	var name as String
+	if not findSizedLimit(p, res: res, tree: tree, head: head, member: member, name: name) then throw Miss.notFound
+	let r = try sizedBounds(name)
+	return try limitOf(r, member: member)
 end 'sizedLimitRead'
 
-function limitOf(r IntBounds, member String) returns Option with I128
-	if member == lowestLimitMember then return Option.some(r.lo.clone())
-	if member == highestLimitMember then return Option.some(r.hi.clone())
-	return Option.none
+// findSizedLimit is whether head.member reads a limit of a sized integer, as `u16.max` does, and then name is that
+// integer's.
+function findSizedLimit(p Project, res Resolution, tree Tree, head NodeID, member String, sets name String) returns bool
+	name = ""
+	if member != lowestLimitMember and member != highestLimitMember then return false
+	name = try languageHead(p, res: res, tree: tree, head: head) otherwise return false
+	return isSizedInteger(name)
+end 'findSizedLimit'
+
+function limitOf(r IntBounds, member String) returns I128 throws Miss
+	if member == lowestLimitMember then return r.lo.clone()
+	if member == highestLimitMember then return r.hi.clone()
+	throw Miss.notFound
 end 'limitOf'
 
-// aliasInstanceNode is the node of the type that the typealias ref is of: an instance of a generic type, or a tuple. It is none
-// for a typealias of a function, of a range, and for any declaration that is no typealias.
-export function aliasInstanceNode(p Project, ref DeclRef) returns Option with NodeID
+export function aliasInstanceNode(p Project, ref DeclRef) returns NodeID throws Miss
 	match aliasTargetOf(p, ref: ref) 'target'
-		instance(node) then return Option.some(node)
-		functionType(_) then return Option.none
-		range then return Option.none
-		notAlias then return Option.none
+		instance(node) then return node
+		functionType(_) then throw Miss.notFound
+		range then throw Miss.notFound
+		notAlias then throw Miss.notFound
 	end 'target'
 end 'aliasInstanceNode'
 

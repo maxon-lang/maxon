@@ -129,7 +129,7 @@ typealias Relocations = Array with Relocation
 
 // ObjectSection is a section: the family whose sections of one kind an image holds side by side and the key that orders it
 // among them, its alignment, how far past a multiple of that it starts, its size when loaded and the bytes of the file that hold
-// it, which a section of zeros has none of. A discarded section's relocations are not read. isKept is whether a section of a group
+// it. A discarded section's relocations are not read. isKept is whether a section of a group
 // that is kept is in the image though nothing refers to it; one of no group always is.
 type ObjectSection
 	var name as String
@@ -139,16 +139,36 @@ type ObjectSection
 	var alignment as Count
 	var remainder as Count
 	var size as Count
-	var contents as Option with target.FileSpan
+	var contents as SectionContents
 	var relocations as Relocations
 	var isKept as bool
 
-	static function make(consumes name String, consumes family String, consumes orderKey String, kind SectionKind, alignment Count, size Count, consumes contents Option with target.FileSpan, isKept bool, remainder Count = 0) returns ObjectSection
+	static function make(consumes name String, consumes family String, consumes orderKey String, kind SectionKind, alignment Count, size Count, consumes contents SectionContents, isKept bool, remainder Count = 0) returns ObjectSection
 		return ObjectSection{name: name, family: family, orderKey: orderKey, kind: kind, alignment: alignment, remainder: remainder, size: size, contents: contents, relocations: Relocations.create(0), isKept: isKept}
 	end 'make'
 end 'ObjectSection'
 
 typealias ObjectSections = Array with ObjectSection
+
+// SectionContents are the bytes of the file that hold a section, where one takes any.
+union SectionContents
+	takesNone
+	held(span target.FileSpan)
+
+	function holdsBytes() returns bool
+		return match self 'contents'
+			takesNone gives false
+			held gives true
+		end 'contents'
+	end 'holdsBytes'
+
+	function span() returns target.FileSpan throws Miss
+		match self 'contents'
+			held(span) then return span.clone()
+			takesNone then throw Miss.notFound
+		end 'contents'
+	end 'span'
+end 'SectionContents'
 
 union SymbolPlace
 	inSection(section SectionIndex, at SectionOffset)
@@ -163,12 +183,32 @@ enum WeakSearch
 	alias
 end 'WeakSearch'
 
+// WeakFallback is what a weak external takes where nothing else defines its name.
+union WeakFallback
+	zeroAddress
+	symbol(index SymbolIndex)
+
+	function isSymbol() returns bool
+		return match self 'fallback'
+			zeroAddress gives false
+			symbol gives true
+		end 'fallback'
+	end 'isSymbol'
+
+	function symbolIndex() returns SymbolIndex throws Miss
+		match self 'fallback'
+			symbol(index) then return index
+			zeroAddress then throw Miss.notFound
+		end 'fallback'
+	end 'symbolIndex'
+end 'WeakFallback'
+
 union SymbolBinding
 	strong(place SymbolPlace)
 	weak(place SymbolPlace)
 	local(place SymbolPlace)
-	// A name that takes its fallback where nothing else defines it, and address zero where it has none.
-	weakExternal(fallback Option with SymbolIndex, search WeakSearch)
+	// A name that takes its fallback where nothing else defines it.
+	weakExternal(fallback WeakFallback, search WeakSearch)
 	common(size Count, alignment Count)
 	undefined
 	// An undefined name that, where nothing defines it, is that of a word which holds the address of another name.
@@ -208,6 +248,14 @@ union GroupLeader
 	symbol(at SymbolIndex)
 	name(text String)
 	none
+
+	function isLeaderless() returns bool
+		return match self 'leader'
+			symbol or
+			name gives false
+			none gives true
+		end 'leader'
+	end 'isLeaderless'
 end 'GroupLeader'
 
 // ObjectGroup is sections that are kept or discarded together, each a child of the others: one that is reached brings the rest.
@@ -284,7 +332,7 @@ end 'Belonging'
 
 // MemberRefusal is why a member of an archive is not taken into a link. Its names are as the file has them: `describe` gives
 // the text for a person.
-export union MemberRefusal
+export union MemberRefusal implements Error
 	damaged(fault target.FieldError)
 	otherProcessor(processor String)
 	// An object of another system than the link's, said as what it is.
@@ -444,6 +492,13 @@ function linkTimeText(compiler LinkTimeCompiler) returns String
 	end 'compiler'
 end 'linkTimeText'
 
+// processorTarget is how a universal file without a part for the link's processor is another target's: it has parts, and none is of
+// that processor of any kind.
+function processorTarget(parts Count, ofOtherKind bool) returns OtherTarget throws Miss
+	if parts > 0 and not ofOtherKind then return OtherTarget.processor
+	throw Miss.notFound
+end 'processorTarget'
+
 // ObjectRefusal is why an archive, or a member of it, is not taken into a link.
 export union ObjectRefusal implements Error
 	notAnArchive
@@ -479,12 +534,12 @@ export union ObjectRefusal implements Error
 		end 'refusal'
 	end 'describe'
 
-	// otherTarget is how a file that is refused whole is another target's, none where nothing says that it is, as
-	// ObjectArchive.otherTarget is of one that is read.
-	function otherTarget() returns Option with OtherTarget
+	// otherTarget is how a file that is refused whole is another target's, as ObjectArchive.otherTarget says of one that is read.
+	// It throws where nothing says that it is.
+	function otherTarget() returns OtherTarget throws Miss
 		return match self 'refusal'
-			universal gives Option.some(OtherTarget.system)
-			otherProcessors(held, _, ofOtherKind) gives Option.some(OtherTarget.processor) if not held.isEmpty() and not ofOtherKind else Option.none
+			universal gives OtherTarget.system
+			otherProcessors(held, _, ofOtherKind) gives try processorTarget(held.count(), ofOtherKind: ofOtherKind)
 			notAnArchive or
 			thinArchive or
 			linkerScript or
@@ -492,7 +547,7 @@ export union ObjectRefusal implements Error
 			importLibrary or
 			damaged or
 			staleSymbolMap or
-			member gives Option.none
+			member throws Miss.notFound
 		end 'refusal'
 	end 'otherTarget'
 end 'ObjectRefusal'

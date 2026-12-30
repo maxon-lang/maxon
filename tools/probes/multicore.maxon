@@ -72,9 +72,8 @@ type Cell
 	function firstFigures(mutates self, program Program, output String)
 		var lines = StringArray.create(0)
 		for figure in program.prints 'figures'
-			match lineOf(output, figure: figure) 'line'
-				some(line) then lines.push(line.clone())
-				none then break
+			if let line = try lineOf(output, figure: figure) 'line'
+				lines.push(line.clone())
 			end 'line'
 		end 'figures'
 		figures = lines.joined(separator: " ")
@@ -127,7 +126,7 @@ type Matrix implements Probing
 	end 'judge'
 
 	function judgeBuilt(mutates self, program Program, mutates work Work) throws Failure
-		var aggregate = Option.none as Option with String
+		var aggregate = Aggregate.unchecked
 		for count in processors.clone() 'counts'
 			try self.judgeAt(program, count: count, work: work, aggregate: aggregate)
 		end 'counts'
@@ -135,7 +134,7 @@ type Matrix implements Probing
 
 	// judgeAt runs the program at the processor count, and stops at a run that did not finish, since each further one
 	// could take as long.
-	function judgeAt(mutates self, program Program, count Processors, mutates work Work, mutates aggregate Option with String) throws Failure
+	function judgeAt(mutates self, program Program, count Processors, mutates work Work, mutates aggregate Aggregate) throws Failure
 		let launch = work.programRun(program.name, count: count)
 		let command = launch.commandText()
 		var cell = Cell.create()
@@ -153,9 +152,11 @@ type Matrix implements Probing
 	end 'judgeAt'
 
 	// judgeFinished judges a run that gave a status, and says that the runs go on.
-	function judgeFinished(mutates self, program Program, count Processors, run Count, command String, output MxCollectedOutput, work Work, mutates cell Cell, mutates aggregate Option with String) returns bool throws Failure
+	function judgeFinished(mutates self, program Program, count Processors, run Count, command String, output MxCollectedOutput, work Work, mutates cell Cell, mutates aggregate Aggregate) returns bool throws Failure
 		let observed = Observed.make(output.status.clone(), output: output.stdout.clone())
-		if not aggregate.isSome() then aggregate = lineOf(observed.output, figure: Figure.aggregate)
+		if not aggregate.hasBaseline() 'first'
+			aggregate = try Aggregate.baseline(lineOf(observed.output, figure: Figure.aggregate)) otherwise Aggregate.unchecked
+		end 'first'
 		let found = faultsOf(program, run: observed, bounds: Bounds.make(count.clone(), leakExit: leakExit, firstAggregate: aggregate.clone()))
 		if run == 1 'first'
 			rows.push(tableRow(program, processors: count, run: observed))

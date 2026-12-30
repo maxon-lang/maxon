@@ -18,6 +18,11 @@ end 'startedWith'
 // secondRunDeadlineMs is a backstop against a hang, far above what the tests of a module take.
 let secondRunDeadlineMs = 60000 as WaitDeadlineMs
 
+// Rerun is why a run of the test executable makes no second run of itself.
+export enum Rerun implements Error
+	alreadySecond
+end 'Rerun'
+
 // testPanicExitCode is the runtime's exit code for a panic, which a fault ends as.
 export let testPanicExitCode = 2
 
@@ -28,9 +33,7 @@ export let testTokenArgument = "--descendant-token="
 
 // expectPanicOfSecondRun holds a second run of this test executable to end in a panic that says expected.
 export function expectPanicOfSecondRun(option String, expected String)
-	var ran = secondRun(option)
-	if not ran.isSome() then return
-	let out = ran.unwrap()
+	let out = try secondRun(option) otherwise return
 	let code = exitOfSecondRun(out)
 	if code != testPanicExitCode then panic("the second run exits with {code}: {out.stderr}")
 	if not out.stderr.contains(expected) then panic("the second run reports `{out.stderr}`, without `{expected}`")
@@ -46,9 +49,9 @@ end 'exitOfSecondRun'
 // secondRun runs this test executable again, with its arguments and --option, and gives what that run wrote and how it ended.
 //
 // The second run makes every test before that one again, so it makes no run of its own for any: each would make all of them
-// again. A second run is given none.
-export function secondRun(option String) returns Option with MxCollectedOutput
-	if startedWith(secondRunOption) then return Option.none
+// again. In a second run it throws Rerun.alreadySecond.
+export function secondRun(option String) returns MxCollectedOutput throws Rerun
+	if startedWith(secondRunOption) then throw Rerun.alreadySecond
 	let own = CommandLine.args()
 	var arguments = StringArray.create(0)
 	for i in 1 upto own.count() 'arguments'
@@ -60,7 +63,7 @@ export function secondRun(option String) returns Option with MxCollectedOutput
 	arguments.push("--{secondRunOption}")
 	arguments.push("--{option}")
 	let running = try Process.executablePath() otherwise panic("the running test has no path")
-	return Option.some(try MxSubprocess.run(Executable.path(running), arguments: arguments, deadline: secondRunDeadlineMs) otherwise panic("cannot run the test's executable again"))
+	return try MxSubprocess.run(Executable.path(running), arguments: arguments, deadline: secondRunDeadlineMs) otherwise panic("cannot run the test's executable again")
 end 'secondRun'
 
 // onWindows is whether the host is Windows, whose paths, separators and tools a test expects otherwise than the others'.

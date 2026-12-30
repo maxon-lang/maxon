@@ -2,13 +2,13 @@
 // foreign types, where declarations written of the headers would have a constant or an enum by its name. A name that no header
 // constant has is the program's own, unless the headers are owed it (HeaderClaim).
 
-// ConstantAnswer is what the headers say of one of them, which C has at place, and at none where no header has its name.
+// ConstantAnswer is what the headers say of one of them, which C has at place, and leaves unplaced where no header has its name.
 type ConstantAnswer
 	var kind as ConstantKind
 	var answer as HeaderAnswer
-	var place as Option with cheader.Place
+	var place as CPlace
 
-	static function make(kind ConstantKind, consumes answer HeaderAnswer, consumes place Option with cheader.Place) returns ConstantAnswer
+	static function make(kind ConstantKind, consumes answer HeaderAnswer, consumes place CPlace) returns ConstantAnswer
 		return ConstantAnswer{kind: kind, answer: answer, place: place}
 	end 'make'
 end 'ConstantAnswer'
@@ -26,7 +26,7 @@ end 'ConstantVerdict'
 typealias ConstantPlaces = table.StringMap with Count
 
 // numbers are those that a program's pointer constant may have beside 0 (ast.writtenNumberBounds).
-function constantAnswers(program ComparedProgram, constants safeffigen.HeaderConstants, d cheader.HeaderDeclarations, numbers Option with ast.IntBounds) returns ConstantAnswers
+function constantAnswers(program ComparedProgram, constants safeffigen.HeaderConstants, d cheader.HeaderDeclarations, numbers ast.PointerNumbers) returns ConstantAnswers
 	var named = ConstantPlaces.new()
 	for (i, constant) in constants.enumerated() 'constants'
 		named.insert(constant.name.clone(), value: i as Count)
@@ -38,45 +38,45 @@ function constantAnswers(program ComparedProgram, constants safeffigen.HeaderCon
 			let there = table.itemAt(constants, at: named.valueAt(slot))
 			if there.isType == (here.kind == ConstantKind.enumType) 'alike'
 				let answer = constantAnswer(here.declared.clone(), at: d.positionOf(there.place), verdict: verdictOf(here, there: there.value, numbers: numbers))
-				answers.push(ConstantAnswer.make(here.kind, answer: answer, place: Option.some(there.place)))
+				answers.push(ConstantAnswer.make(here.kind, answer: answer, place: CPlace.located(there.place)))
 				continue 'declarations'
 			end 'alike'
 		end 'named'
-		let lacked = lackedAnswer(here)
-		if lacked.isSome() then answers.push(ConstantAnswer.make(here.kind, answer: lacked.unwrap(), place: Option.none))
+		if let lacked = try lackedAnswer(here) 'lacked'
+			answers.push(ConstantAnswer.make(here.kind, answer: lacked, place: CPlace.unplaced))
+		end 'lacked'
 	end 'declarations'
 	return answers
 end 'constantAnswers'
 
-// lackedAnswer is what is said of here, whose name the headers have no constant of, or none.
-function lackedAnswer(here ComparedConstant) returns Option with HeaderAnswer
+function lackedAnswer(here ComparedConstant) returns HeaderAnswer throws Miss
 	return match here.claim 'claim'
-		own gives Option.none
-		noted gives Option.some(lackedBy(here.declared.clone(), status: HeaderStatus.notDecided, kind: HeaderFindingKind.undecided, text: "{inNoGivenHeader}, so this entry does not compare it"))
-		required gives Option.some(lackedBy(here.declared.clone(), status: HeaderStatus.inNoHeader, kind: HeaderFindingKind.absent, text: inNoGivenHeader))
+		own throws Miss.notFound
+		noted gives lackedBy(here.declared.clone(), status: HeaderStatus.notDecided, kind: HeaderFindingKind.undecided, text: "{inNoGivenHeader}, so this entry does not compare it")
+		required gives lackedBy(here.declared.clone(), status: HeaderStatus.inNoHeader, kind: HeaderFindingKind.absent, text: inNoGivenHeader)
 	end 'claim'
 end 'lackedAnswer'
 
 function lackedBy(consumes declared PlacedName, status HeaderStatus, kind HeaderFindingKind, consumes text String) returns HeaderAnswer
-	var answer = HeaderAnswer.make(declared, status: status, header: Option.none)
-	answer.findings.push(HeaderFinding.make(kind, text: text, place: Option.none))
+	var answer = HeaderAnswer.make(declared, status: status, header: HeaderSite.unplaced)
+	answer.findings.push(HeaderFinding.make(kind, text: text, place: HeaderSite.unplaced))
 	return answer
 end 'lackedBy'
 
-function verdictOf(here ComparedConstant, there safeffigen.HeaderValue, numbers Option with ast.IntBounds) returns ConstantVerdict
+function verdictOf(here ComparedConstant, there safeffigen.HeaderValue, numbers ast.PointerNumbers) returns ConstantVerdict
 	let fact = try here.gathered() otherwise (missing) 'missing'
 		panic("{missing.text()}")
 	end 'missing'
 	return match fact 'fact'
 		value(value) gives valueVerdict(value, there: there, numbers: numbers)
-		integers(range) gives enumVerdict(Option.some(range.clone()), there: there)
-		otherType gives enumVerdict(Option.none, there: there)
+		integers or
+		otherType gives enumVerdict(fact, there: there)
 		ungathered(why) gives panic("driver: a fact that is not gathered, given as one: {why}")
 	end 'fact'
 end 'verdictOf'
 
 // valueVerdict is whether a constant of the program has the value that C has by its name, whatever the types of the two.
-function valueVerdict(here ProgramValue, there safeffigen.HeaderValue, numbers Option with ast.IntBounds) returns ConstantVerdict
+function valueVerdict(here ProgramValue, there safeffigen.HeaderValue, numbers ast.PointerNumbers) returns ConstantVerdict
 	match there 'there'
 		unread(why) then return ConstantVerdict.undecided(why.clone())
 		number or
@@ -95,9 +95,10 @@ function valueVerdict(here ProgramValue, there safeffigen.HeaderValue, numbers O
 		pointer then break
 	end 'known'
 	if isSameValue(here, there: there) then return ConstantVerdict.agrees
-	let pointerThere = pointerOf(there)
-	let text = "it is {here.shown(pointerThere.isSome())} here and {shownThere(there, besidePointer: isPointerValue(here))} there"
-	if pointerThere.isSome() and not ast.isWritablePointer(pointerThere.unwrap(), numbers: numbers) then return ConstantVerdict.unwritable(text)
+	let shown = shownThere(there, besidePointer: isPointerValue(here))
+	let pointer = try pointerOf(there) otherwise return ConstantVerdict.differs("it is {here.shown(false)} here and {shown} there")
+	let text = "it is {here.shown(true)} here and {shown} there"
+	if not ast.isWritablePointer(pointer, numbers: numbers) then return ConstantVerdict.unwritable(text)
 	return ConstantVerdict.differs(text)
 end 'valueVerdict'
 
@@ -113,15 +114,14 @@ function isPointerValue(value ProgramValue) returns bool
 	end 'value'
 end 'isPointerValue'
 
-// pointerOf is the address of a value that is a pointer, or none.
-function pointerOf(value safeffigen.HeaderValue) returns Option with ast.I128
+function pointerOf(value safeffigen.HeaderValue) returns ast.I128 throws Miss
 	return match value 'value'
-		pointer(address) gives Option.some(address.clone())
+		pointer(address) gives address.clone()
 		number or
 		floating or
 		text or
 		enumType or
-		unread gives Option.none
+		unread throws Miss.notFound
 	end 'value'
 end 'pointerOf'
 
@@ -180,10 +180,13 @@ function shownThere(there safeffigen.HeaderValue, besidePointer bool) returns St
 end 'shownThere'
 
 // enumVerdict is whether the type of the program, of the range here where it is an integer type, holds every value that C's enum may give.
-function enumVerdict(here Option with ast.IntBounds, there safeffigen.HeaderValue) returns ConstantVerdict
+function enumVerdict(here ConstantFact, there safeffigen.HeaderValue) returns ConstantVerdict
 	return match there 'there'
 		unread(why) gives ConstantVerdict.undecided(why.clone())
-		enumType(range, otherSign) gives rangeVerdict(here, range: range, otherSign: otherSign)
+		enumType(range, otherSign) gives match otherSign 'sign'
+			both(other) gives ConstantVerdict.agrees if holdsRange(here, range: other) else rangeVerdict(here, range: range)
+			one gives rangeVerdict(here, range: range)
+		end 'sign'
 		number or
 		floating or
 		text or
@@ -191,12 +194,23 @@ function enumVerdict(here Option with ast.IntBounds, there safeffigen.HeaderValu
 	end 'there'
 end 'enumVerdict'
 
-function rangeVerdict(held Option with ast.IntBounds, range ast.IntBounds, otherSign Option with ast.IntBounds) returns ConstantVerdict
-	if not held.isSome() then return ConstantVerdict.differs("it is no integer type here, and an enum there")
-	let here = held.clone().unwrap()
-	if holdsAll(here, values: range) then return ConstantVerdict.agrees
-	if otherSign.isSome() and holdsAll(here, values: otherSign.clone().unwrap()) then return ConstantVerdict.agrees
-	return ConstantVerdict.differs("it holds {here.lo.toString()} to {here.hi.toString()} here, and C's enum holds each number from {range.lo.toString()} to {range.hi.toString()}")
+function holdsRange(held ConstantFact, range ast.IntBounds) returns bool
+	return match held 'type'
+		integers(bounds) gives holdsAll(bounds, values: range)
+		otherType gives false
+		value or
+		ungathered gives panic("driver: expected the type of an enum")
+	end 'type'
+end 'holdsRange'
+
+function rangeVerdict(held ConstantFact, range ast.IntBounds) returns ConstantVerdict
+	if holdsRange(held, range: range) then return ConstantVerdict.agrees
+	return match held 'type'
+		integers(here) gives ConstantVerdict.differs("it holds {here.lo.toString()} to {here.hi.toString()} here, and C's enum holds each number from {range.lo.toString()} to {range.hi.toString()}")
+		otherType gives ConstantVerdict.differs("it is no integer type here, and an enum there")
+		value or
+		ungathered gives panic("driver: expected the type of an enum")
+	end 'type'
 end 'rangeVerdict'
 
 function holdsAll(range ast.IntBounds, values ast.IntBounds) returns bool
@@ -210,12 +224,12 @@ function constantAnswer(consumes declared PlacedName, at cheader.HeaderPosition,
 		unwritable gives HeaderStatus.differs
 		undecided gives HeaderStatus.notDecided
 	end 'status'
-	var answer = HeaderAnswer.make(declared, status: status, header: Option.some(at.clone()))
+	var answer = HeaderAnswer.make(declared, status: status, header: HeaderSite.located(at.clone()))
 	match verdict 'finding'
 		agrees then break
-		differs(text) then answer.findings.push(HeaderFinding.make(HeaderFindingKind.difference, text: differenceText(at, text: text), place: Option.some(at.clone())))
+		differs(text) then answer.findings.push(HeaderFinding.make(HeaderFindingKind.difference, text: differenceText(at, text: text), place: HeaderSite.located(at.clone())))
 		unwritable(text) then answer.findings.push(HeaderFinding.unwritable(differenceText(at, text: text), place: at.clone()))
-		undecided(why) then answer.findings.push(HeaderFinding.make(HeaderFindingKind.undecided, text: notDecidedText(at, why: why), place: Option.some(at.clone())))
+		undecided(why) then answer.findings.push(HeaderFinding.make(HeaderFindingKind.undecided, text: notDecidedText(at, why: why), place: HeaderSite.located(at.clone())))
 	end 'finding'
 	return answer
 end 'constantAnswer'

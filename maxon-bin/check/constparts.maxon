@@ -16,7 +16,7 @@ function noteInlineParts(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if ms.tree().kindOf(n) != ast.NodeKind.memberExpr then continue 'nodes'
 		var slot as Count
 		if not c.typing.members.find(n as Count, slot: slot) then continue 'nodes'
-		if c.typing.members.valueAt(slot).kind != ast.MemberKind.memberField or ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n).isSome() then continue 'nodes'
+		if c.typing.members.valueAt(slot).kind != ast.MemberKind.memberField or ast.hasConstantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n) then continue 'nodes'
 		let index = c.typing.members.valueAt(slot).fieldIndex
 		var probe = diag.ErrorList.create(0)
 		let parts = constantParts(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n), errs: probe)
@@ -29,8 +29,9 @@ function constantParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let n = ast.throughPanicTry(ms.tree(), e: ast.through(ms.tree(), e: e))
 	var slot as Count
 	if c.typing.structLits.find(n as Count, slot: slot) then return literalParts(c, p: p, ms: ms, e: n, errs: errs)
-	let held = ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n)
-	if held.isSome() then return held.unwrap().parts.clone()
+	if let held = try ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: n) 'held'
+		return held.parts.clone()
+	end 'held'
 	let k = ms.tree().kindOf(n)
 	if k == ast.NodeKind.castExpr then return unfolded(constantParts(c, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: n), errs: errs))
 	if k == ast.NodeKind.callExpr then return callParts(c, p: p, ms: ms, e: n, errs: errs)
@@ -44,27 +45,32 @@ end 'constantParts'
 
 // constantPartOf is what the check knows of the expression e, a part of a constant's value.
 function constantPartOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.ConstPart
-	let held = ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: e)
-	if held.isSome() then return held.unwrap()
+	if let held = try ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: c.typing, e: e) 'held'
+		return held
+	end 'held'
 	let t = ast.nodeType(c.typing, node: e)
 	var span = anySpan()
 	if ast.isIntType(ms.types, reads: p.types, t: t) then span = rangeConstant(c, p: p, ms: ms, value: e, errs: errs)
 	var part = ast.ConstPart.unknown()
 	part.number = constantNumber(c, p: p, ms: ms, e: e, t: t, s: span)
-	match literalKindOf(p, ms: ms, t: t) 'k'
+	let literal = match literalKindOf(p, ms: ms, t: t) 'k'
 		float or
 		string or
-		character then keepFolded(part, found: foldedLiteralOf(c, p: p, ms: ms, e: e, t: t))
+		character gives true
 		integer or
-		value then break
+		value gives false
 	end 'k'
+	if literal 'literal'
+		if let found = try foldedLiteralOf(c, p: p, ms: ms, e: e, t: t) 'folded'
+			keepFolded(part, found: found)
+		end 'folded'
+	end 'literal'
 	part.parts = constantParts(c, p: p, ms: ms, e: e, errs: errs)
 	return part
 end 'constantPartOf'
 
-function keepFolded(mutates part ast.ConstPart, found Option with ast.FoldedValue)
-	if not found.isSome() then return
-	part.folded = found.clone().unwrap()
+function keepFolded(mutates part ast.ConstPart, consumes found ast.FoldedValue)
+	part.folded = found
 	part.hasFolded = true
 end 'keepFolded'
 
@@ -152,11 +158,10 @@ function factoryParts(p ast.Project, ms ast.ModuleState, fn ast.FuncID, args ast
 	let body = ast.enterShown(p, ms: ms, f: fn)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
 	var parts = ast.ConstPartList.create(0)
-	let literal = ast.returnedLiteral(p.moduleAt(ast.modIndex(entry.module)).tree, body: body)
-	if not literal.isSome() then return parts
+	let literal = try ast.returnedLiteral(p.moduleAt(ast.modIndex(entry.module)).tree, body: body) otherwise return parts
 	let record = ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: record).fields.count() 'fields'
-		parts.push(factoryFieldPart(p, ms: ms, fn: fn, literal: literal.clone().unwrap(), record: record, index: i, args: args))
+		parts.push(factoryFieldPart(p, ms: ms, fn: fn, literal: literal.clone(), record: record, index: i, args: args))
 	end 'fields'
 	return parts
 end 'factoryParts'
@@ -166,12 +171,9 @@ end 'factoryParts'
 function factoryFieldPart(p ast.Project, ms ast.ModuleState, fn ast.FuncID, literal ast.NodeID, record ast.TypeID, index Count, args ast.ConstPartList) returns ast.ConstPart
 	let module = ast.modIndex(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module)
 	let field = ast.typeEntry(ms.types, reads: p.types, t: record).fieldAt(index).name.clone()
-	let written = writtenFieldValue(p.moduleAt(module).tree, literal: literal, field: field)
-	if not written.isSome() then return defaultPart(p, ms: ms, record: record, index: index)
-	let value = written.unwrap()
-	let param = parameterNamed(p, ms: ms, fn: fn, tree: p.moduleAt(module).tree, e: value)
-	if not param.isSome() then return writtenPart(p.moduleAt(module).tree, e: value)
-	return (try args.get(param.unwrap()) otherwise panic("check: a parameter of a factory that no argument was made for")).clone()
+	let value = try writtenFieldValue(p.moduleAt(module).tree, literal: literal, field: field) otherwise return defaultPart(p, ms: ms, record: record, index: index)
+	let param = try parameterNamed(p, ms: ms, fn: fn, tree: p.moduleAt(module).tree, e: value) otherwise return writtenPart(p.moduleAt(module).tree, e: value)
+	return (try args.get(param) otherwise panic("check: a parameter of a factory that no argument was made for")).clone()
 end 'factoryFieldPart'
 
 // defaultPart is the field at index of a record that leaves it to its default, which the record's declaration writes.
@@ -180,25 +182,25 @@ function defaultPart(p ast.Project, ms ast.ModuleState, record ast.TypeID, index
 	return writtenPart(p.moduleAt(ast.modIndex(module)).tree, e: ast.typeEntry(ms.types, reads: p.types, t: record).fieldAt(index).defaultExpr)
 end 'defaultPart'
 
-// writtenFieldValue is the value that the record literal writes for the field, or none where it leaves it out.
-function writtenFieldValue(tree ast.Tree, literal ast.NodeID, field String) returns Option with ast.NodeID
+// writtenFieldValue is the value that the record literal writes for the field. It misses where it leaves it out.
+function writtenFieldValue(tree ast.Tree, literal ast.NodeID, field String) returns ast.NodeID throws ast.Miss
 	let fields = ast.structLitExprFieldsRef(tree, id: literal)
 	for i in 0 upto tree.listLen(fields) 'each'
 		let written = tree.listAt(fields, index: i) as ast.NodeID
-		if ast.structFieldName(tree, id: written) == field then return Option.some(ast.structFieldValue(tree, id: written))
+		if ast.structFieldName(tree, id: written) == field then return ast.structFieldValue(tree, id: written)
 	end 'each'
-	return Option.none
+	throw ast.Miss.notFound
 end 'writtenFieldValue'
 
-// parameterNamed is the place of the parameter of fn that the expression e of its body names, or none where it is no name of
-// one.
-function parameterNamed(p ast.Project, ms ast.ModuleState, fn ast.FuncID, tree ast.Tree, e ast.NodeID) returns Option with Count
-	if tree.kindOf(e) != ast.NodeKind.nameExpr then return Option.none
+// parameterNamed is the place of the parameter of fn that the expression e of its body names. It misses where e is no name
+// of one.
+function parameterNamed(p ast.Project, ms ast.ModuleState, fn ast.FuncID, tree ast.Tree, e ast.NodeID) returns Count throws ast.Miss
+	if tree.kindOf(e) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
 	let name = ast.nameExprName(tree, id: e)
 	for i in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.count() 'params'
-		if (try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.get(i) otherwise panic("check: a parameter past the last")).name == name then return Option.some(i)
+		if (try ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.get(i) otherwise panic("check: a parameter past the last")).name == name then return i
 	end 'params'
-	return Option.none
+	throw ast.Miss.notFound
 end 'parameterNamed'
 
 // writtenPart is what the text of the expression e of tree says of it, which no check of it is needed for: a literal's
@@ -212,9 +214,11 @@ function writtenPart(tree ast.Tree, e ast.NodeID) returns ast.ConstPart
 		let value = ast.intLitValue(tree, id: e)
 		part.number = ast.ConstNumber.between(value.clone(), high: value)
 	end 'int' else if k == ast.NodeKind.floatLit 'float'
-		keepFolded(part, found: Option.some(ast.FoldedValue.ofFloat(ast.floatLitBits(tree, id: e))))
+		keepFolded(part, found: ast.FoldedValue.ofFloat(ast.floatLitBits(tree, id: e)))
 	end 'float' else if k == ast.NodeKind.strLit or k == ast.NodeKind.charLit 'text'
-		keepFolded(part, found: foldedText(tree, e: e))
+		if let found = try foldedText(tree, e: e) 'folded'
+			keepFolded(part, found: found)
+		end 'folded'
 	end 'text' else if k == ast.NodeKind.tupleExpr 'tuple'
 		let elements = ast.tupleExprElemsRef(tree, id: e)
 		for i in 0 upto tree.listLen(elements) 'elements'
@@ -248,7 +252,7 @@ function agreedParts(first ast.ConstPartList, second ast.ConstPartList) returns 
 		let b = second.get(i)
 		var part = ast.ConstPart.unknown()
 		if sameNumber(a.number, b: b.number) then part.number = a.number.clone()
-		if a.hasFolded and b.hasFolded and a.folded.kind == b.folded.kind and a.folded.value.eq(b.folded.value) and a.folded.text == b.folded.text then keepFolded(part, found: Option.some(a.folded.clone()))
+		if a.hasFolded and b.hasFolded and a.folded.kind == b.folded.kind and a.folded.value.eq(b.folded.value) and a.folded.text == b.folded.text then keepFolded(part, found: a.folded.clone())
 		part.parts = agreedParts(a.parts, second: b.parts)
 		parts.push(part)
 	end 'each'

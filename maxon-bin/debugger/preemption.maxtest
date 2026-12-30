@@ -8,143 +8,149 @@
 	function deliveryTarget(code C, name String) uses C returns Count where C implements CodeSource
 		let reader = code.sidecar()
 		for f in 0 upto reader.functionCount() 'functions'
-			if reader.nameOf(reader.funcs, i: f) == name or reader.displayNameOf(f) == name then return plus(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count, by: entryOffset(programTarget(reader).arch, code: code.codeOf(f).unwrap()))
+			if reader.nameOf(reader.funcs, i: f) == name or reader.displayNameOf(f) == name then return plus(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count, by: entryOffset(programTarget(reader).arch, code: try code.codeOf(f) otherwise panic("CodeSource.codeOf found nothing")))
 		end 'functions'
 		panic("no function named {name}")
 	end 'deliveryTarget'
 
 	// instructionAt names the instruction at a code offset: its function, how many bytes into it, and the offset.
 	function instructionAt(reader mxdbg.MxdbgReader, offset Count) returns String
-		return match consumes reader.functionAt(offset) 'f'
-			some(f) gives "{reader.nameOf(reader.funcs, i: f)}+{minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)} (code offset {offset})"
-			none gives "code offset {offset}, in no function"
-		end 'f'
+		let f = try reader.functionAt(offset) otherwise return "code offset {offset}, in no function"
+		return "{reader.nameOf(reader.funcs, i: f)}+{minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)} (code offset {offset})"
 	end 'instructionAt'
 
-	function deliveryStop(mutates engine DebugEngine with H, offset Count) uses H returns Option with String where H implements DebugHost
+	function deliveryStop(mutates engine DebugEngine with H, offset Count) uses H throws DebugFault where H implements DebugHost
 		let wanted = instructionAt(engine.reader, offset: offset)
-		if engine.resume().isSome() then return Option.some("could not resume to {wanted}")
+		try engine.resume() otherwise throw DebugFault.refused("could not resume to {wanted}")
 		var settled as DebugReply
 		var unasked = ClientLine.unasked()
 		match consumes engine.advance(unasked, ask: HostWait.within(deliveryBudgetMs), started: Clock.nowMs()) 'stop'
-			running then return Option.some("timed out running to {wanted}")
+			running then throw DebugFault.refused("timed out running to {wanted}")
 			settled(reply) then settled = reply
 		end 'stop'
 		if engine.state != ProgramState.stopped or not engine.reason.holds(StopReason.breakpoint) 'miss'
-			return Option.some("expected a breakpoint at {wanted}, got {replyLine(settled)}")
+			throw DebugFault.refused("expected a breakpoint at {wanted}, got {replyLine(settled)}")
 		end 'miss'
-		if engine.programCounter(engine.thread) != plus(engine.frameWalk.textBase, by: offset) then return Option.some("stopped away from {wanted}")
-		return Option.none
+		if engine.programCounter(engine.thread) != plus(engine.frameWalk.textBase, by: offset) then throw DebugFault.refused("stopped away from {wanted}")
 	end 'deliveryStop'
 
 	// stopOnceAt runs to offset, the code of name, for the nth time from here, and leaves no breakpoint there.
-	function stopOnceAt(mutates engine DebugEngine with H, offset Count, name String, nth Count = 1) uses H returns Option with String where H implements DebugHost
-		if not engine.armBreakpoint(offset, owner: BreakOwner.console, condition: Option.none, shown: StopView.hiding(0)) then return Option.some("cannot hold {name}")
+	function stopOnceAt(mutates engine DebugEngine with H, offset Count, name String, nth Count = 1) uses H throws DebugFault where H implements DebugHost
+		if not engine.armBreakpoint(offset, owner: BreakOwner.console, condition: HoldCondition.unconditional, shown: StopView.hiding(0)) then throw DebugFault.refused("cannot hold {name}")
 		for _ in 0 upto nth 'stops'
-			let reached = deliveryStop(engine, offset: offset)
-			if reached.isSome() then return reached
+			try deliveryStop(engine, offset: offset)
 		end 'stops'
 		engine.clearBreakpoint(offset, owner: BreakOwner.console, shown: StopView.hiding(0))
-		return Option.none
 	end 'stopOnceAt'
 
 	// reachFrom is stopOnceAt from the program's start.
-	function reachFrom(mutates engine DebugEngine with H, entry Count, offset Count, name String, nth Count = 1) uses H returns Option with String where H implements DebugHost
+	function reachFrom(mutates engine DebugEngine with H, entry Count, offset Count, name String, nth Count = 1) uses H throws DebugFault where H implements DebugHost
 		match consumes engine.waitLoader(entry) 'loader'
 			parked then break
-			refused(reason) then return Option.some(reason)
+			refused(reason) then throw DebugFault.refused(reason)
 		end 'loader'
-		return stopOnceAt(engine, offset: offset, name: name, nth: nth)
+		try stopOnceAt(engine, offset: offset, name: name, nth: nth)
 	end 'reachFrom'
 
+	function mustReach(mutates engine DebugEngine with H, entry Count, offset Count, name String, nth Count = 1) uses H where H implements DebugHost
+		try reachFrom(engine, entry: entry, offset: offset, name: name, nth: nth) otherwise (fault) 'missed'
+			panic("{fault.message()}")
+		end 'missed'
+	end 'mustReach'
+
+	function mustStop(mutates engine DebugEngine with H, offset Count, name String, nth Count = 1) uses H where H implements DebugHost
+		try stopOnceAt(engine, offset: offset, name: name, nth: nth) otherwise (fault) 'missed'
+			panic("{fault.message()}")
+		end 'missed'
+	end 'mustStop'
+
 	function launchedEngine(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns DebugEngine with PtraceHost
-		let guards = StackGuards.read(reader).unwrap()
+		let guards = try StackGuards.read(reader) otherwise panic("StackGuards.read found nothing")
 		let textRva = FrameWalk.textRvaOf(reader)
-		return match consumes PtraceHost.launch(program, output: ProgramOutput.events, ring: Option.none, guards: guards) 'launch'
+		return match consumes PtraceHost.launch(program, output: ProgramOutput.events, ring: SessionRing.unrequested, guards: guards) 'launch'
 			refused(why) gives panic("{why.words()}")
 			launched(host) gives DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: deliveryBudgetMs)
 		end 'launch'
 	end 'launchedEngine'
 
-	function pauseInHandler(mutates engine DebugEngine with PtraceHost, entry Count, spin Count, handler Count) returns Option with String
-		let reached = reachFrom(engine, entry: entry, offset: spin, name: "spin")
-		if reached.isSome() then return reached
+	function pauseInHandler(mutates engine DebugEngine with PtraceHost, entry Count, spin Count, handler Count) throws DebugFault
+		try reachFrom(engine, entry: entry, offset: spin, name: "spin")
 		let thread = engine.thread
 		// Queue delivery to the stopped thread so its first resumed instruction enters the handler with spin below it.
-		if not engine.armBreakpoint(handler, owner: BreakOwner.console, condition: Option.none, shown: StopView.hiding(0)) then return Option.some("cannot hold the preemption handler")
+		if not engine.armBreakpoint(handler, owner: BreakOwner.console, condition: HoldCondition.unconditional, shown: StopView.hiding(0)) then throw DebugFault.refused("cannot hold the preemption handler")
 		let process = engine.host.processId as DebuggeeProcessId
-		if not engine.host.trace.signalThread(process, thread: thread as DebuggeeThreadId, signal: signalOf("SIGURG")) then return Option.some("cannot signal spin")
-		let delivered = deliveryStop(engine, offset: handler)
-		if delivered.isSome() then return delivered
-		if engine.thread != thread then return Option.some("the signal reached another thread")
+		if not engine.host.trace.signalThread(process, thread: thread as DebuggeeThreadId, signal: signalOf("SIGURG")) then throw DebugFault.refused("cannot signal spin")
+		try deliveryStop(engine, offset: handler)
+		if engine.thread != thread then throw DebugFault.refused("the signal reached another thread")
 		_ = try engine.pausedStop() otherwise panic("the paused program is gone")
 		let frames = engine.frameWalk.framesOn(engine.host, code: engine, trail: threadTrail(engine, thread: engine.thread)).frames.clone()
 		var names = StringArray.create(0)
 		for frame in frames 'frames'
-			names.push(engine.reader.displayNameOf(engine.functionOf(frame)).clone())
+			let f = try engine.frameWalk.functionOf(engine, frame: frame) otherwise throw DebugFault.refused("no function for the frame at {hexWord(frame.pc)}")
+			names.push(engine.reader.displayNameOf(f).clone())
 		end 'frames'
 		let listed = names.joined(separator: " ")
-		if engine.thread != thread or names.count() < 4 or names.get(0) != ir.rtSymbol(ir.Rt.rtPreemptHandler) or names.get(1) != ir.rtSymbol(ir.Rt.rtSigreturn) or names.get(2) != "export::spin" or names.get(3) != "export::main" then return Option.some("pause at handler entry: {listed}")
-		return Option.none
+		if engine.thread != thread or names.count() < 4 or names.get(0) != ir.rtSymbol(ir.Rt.rtPreemptHandler) or names.get(1) != ir.rtSymbol(ir.Rt.rtSigreturn) or names.get(2) != "export::spin" or names.get(3) != "export::main" then throw DebugFault.refused("pause at handler entry: {listed}")
 	end 'pauseInHandler'
 
-	function traceDelivery(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns Option with String
+	function traceDelivery(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) throws DebugFault
 		let text = FrameWalk.textRvaOf(reader)
-		let entry = codeEntryOf(program.executable, textRva: text).unwrap()
+		let entry = try codeEntryOf(program.executable, textRva: text) otherwise panic("codeEntryOf found nothing")
 		var engine = launchedEngine(program, reader: reader)
 		let spin = deliveryTarget(engine, name: "export::spin")
 		let handler = deliveryTarget(engine, name: ir.rtSymbol(ir.Rt.rtPreemptHandler))
-		let result = pauseInHandler(engine, entry: entry, spin: spin, handler: handler)
+		try pauseInHandler(engine, entry: entry, spin: spin, handler: handler) otherwise (fault) 'failed'
+			engine.terminate()
+			throw fault
+		end 'failed'
 		engine.terminate()
-		return result
 	end 'traceDelivery'
 
-	function checkSuspension(mutates engine DebugEngine with WindowsHost, entry Count, spin Count, finding Count) returns Option with String
-		let reached = reachFrom(engine, entry: entry, offset: spin, name: "spin")
-		if reached.isSome() then return reached
+	function checkSuspension(mutates engine DebugEngine with WindowsHost, entry Count, spin Count, finding Count) throws DebugFault
+		try reachFrom(engine, entry: entry, offset: spin, name: "spin")
 		let worker = engine.thread
 		// At stopFinding the monitor has saved the suspended worker's flags and may write them back before it resumes it.
-		let suspended = stopOnceAt(engine, offset: finding, name: "stopFinding")
-		if suspended.isSome() then return suspended
+		try stopOnceAt(engine, offset: finding, name: "stopFinding")
 		let monitor = engine.thread
-		if worker == monitor then return Option.some("spin stopped itself")
+		if worker == monitor then throw DebugFault.refused("spin stopped itself")
 		// The event keeps both stopped while resume tells us which threads the debug port itself held.
-		let owner = engine.host.handleOf(monitor).unwrap()
-		let targetThread = engine.host.handleOf(worker).unwrap()
-		engine.host.holdThreads(Option.some(worker))
+		let owner = try engine.host.handleOf(monitor) otherwise panic("WindowsHost.handleOf found nothing")
+		let targetThread = try engine.host.handleOf(worker) otherwise panic("WindowsHost.handleOf found nothing")
+		engine.host.holdThreads(ThreadHold.allBut(worker))
 		let blocked = engine.host.port.resume(owner) or engine.host.port.resume(targetThread)
 		engine.host.letHeldGo()
-		if blocked then return Option.some("stepping spin held it or the monitor that must resume it")
-		engine.host.holdThreads(Option.some(monitor))
+		if blocked then throw DebugFault.refused("stepping spin held it or the monitor that must resume it")
+		engine.host.holdThreads(ThreadHold.allBut(monitor))
 		let held = engine.host.port.resume(targetThread)
 		engine.host.letHeldGo()
-		if not held then return Option.some("stepping the monitor left spin free")
-		engine.host.holdThreads(Option.none)
+		if not held then throw DebugFault.refused("stepping the monitor left spin free")
+		engine.host.holdThreads(ThreadHold.every)
 		let both = engine.host.port.resume(owner) and engine.host.port.resume(targetThread)
 		engine.host.letHeldGo()
-		if not both then return Option.some("detach did not hold both threads")
+		if not both then throw DebugFault.refused("detach did not hold both threads")
 		engine.beginStep(worker)
 		let event = engine.ownEvent(deliveryBudgetMs)
-		let outcome = try engine.classify(event) otherwise return Option.some("the program is gone")
+		let outcome = try engine.classify(event) otherwise throw DebugFault.refused("the program is gone")
 		engine.landStep()
-		if not outcomeStoppedFor(outcome, why: StopReason.step) then return Option.some("the step did not land after the monitor redirected spin")
-		if outcomeThread(outcome) != worker then return Option.some("another thread took the step")
-		return Option.none
+		if not outcomeStoppedFor(outcome, why: StopReason.step) then throw DebugFault.refused("the step did not land after the monitor redirected spin")
+		if outcomeThread(outcome) != worker then throw DebugFault.refused("another thread took the step")
 	end 'checkSuspension'
 
-	function traceSuspension(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns Option with String
+	function traceSuspension(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) throws DebugFault
 		let text = FrameWalk.textRvaOf(reader)
-		let entry = codeEntryOf(program.executable, textRva: text).unwrap()
+		let entry = try codeEntryOf(program.executable, textRva: text) otherwise panic("codeEntryOf found nothing")
 		var engine as DebugEngine with WindowsHost
-		match consumes WindowsHost.launch(program, output: ProgramOutput.events, ring: Option.none, reader: reader) 'launch'
-			refused(why) then return Option.some(why.words())
+		match consumes WindowsHost.launch(program, output: ProgramOutput.events, ring: SessionRing.unrequested, reader: reader) 'launch'
+			refused(why) then throw DebugFault.refused(why.words())
 			launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: text, budgetMs: deliveryBudgetMs)
 		end 'launch'
 		let spin = deliveryTarget(engine, name: "export::spin")
 		let finding = deliveryTarget(engine, name: "runtime::stopFinding")
-		let result = checkSuspension(engine, entry: entry, spin: spin, finding: finding)
+		try checkSuspension(engine, entry: entry, spin: spin, finding: finding) otherwise (fault) 'failed'
+			engine.terminate()
+			throw fault
+		end 'failed'
 		engine.terminate()
-		return result
 	end 'traceSuspension'
 
 	// BuiltProgram is a program that the compiler under test built in a directory of its own, which discard deletes, and its code as
@@ -164,8 +170,8 @@
 		// ofRuntimeTest builds a test of the runtime, which the compiler lets call the raw floor only where the checkout has it.
 		static function ofRuntimeTest(label String, name String) returns BuiltProgram
 			let tests = match consumes project.findHome().tests.clone() 'tests'
-				some(found) gives found
-				none gives panic("no tests of the runtime for {label}")
+				located(found) gives found
+				absent gives panic("no tests of the runtime for {label}")
 			end 'tests'
 			let file = try FilePath.from("{tests}/runtime/{name}") otherwise panic("no path of {name}")
 			return BuiltProgram.ofFile(label, dir: BuiltProgram.directory(label), file: file, options: StringArray.create(0))
@@ -194,8 +200,8 @@
 				refused(reason) gives panic("{reason}")
 			end 'parsed'
 			let image = try File.readBinary(exe.clone()) otherwise panic("cannot read {exe.path}")
-			let bytes = reader.figureCountNamed(mxdbg.ImageTextBytesFigureName).unwrap()
-			let at = imagePlacesOf(image).unwrap().fileOffsetOf(FrameWalk.textRvaOf(reader), count: bytes).unwrap()
+			let bytes = try reader.figureCountNamed(mxdbg.ImageTextBytesFigureName) otherwise panic("MxdbgReader.figureCountNamed found nothing")
+			let at = try (try imagePlacesOf(image) otherwise panic("imagePlacesOf found nothing")).fileOffsetOf(FrameWalk.textRvaOf(reader), count: bytes) otherwise panic("ImagePlaces.fileOffsetOf found nothing")
 			let text = (try image.slice(at, endIndex: plus(at, by: bytes)) otherwise panic("the code lies past the file")).toArray()
 			return BuiltProgram{dir: dir, exe: exe, code: ImageCode.of(reader, text: text)}
 		end 'ofFile'
@@ -213,12 +219,25 @@
 		let built = BuiltProgram.build("signal-delivery", source: deliverySource, options: StringArray.create(0))
 		let system = ast.Target.host().system
 		var program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
-		if system == ast.TargetSystem.windows and program.assign("MAXON_PREEMPT=on").isSome() then panic("cannot enable preemption")
+		if system == ast.TargetSystem.windows 'preempted'
+			try program.assign("MAXON_PREEMPT=on") otherwise panic("cannot enable preemption")
+		end 'preempted'
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		let result = traceSuspension(program, reader: built.reader()) if system == ast.TargetSystem.windows else traceDelivery(program, reader: built.reader())
+		try 'trace'
+			if system == ast.TargetSystem.windows 'windows'
+				traceSuspension(program, reader: built.reader())
+			end 'windows' else 'linux'
+				traceDelivery(program, reader: built.reader())
+			end 'linux'
+		end 'trace' otherwise (fault) 'failed'
+			Scheduler.unpinFromMachine()
+			built.discard()
+			match consumes fault 'refusal'
+				refused(why) then panic("{why}")
+			end 'refusal'
+		end 'failed'
 		Scheduler.unpinFromMachine()
 		built.discard()
-		if result.isSome() then panic("{result.unwrap()}")
 	end 'tracePreemption'
 
 	test 'a Windows step leaves the monitor free to resume the suspended thread'

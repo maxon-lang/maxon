@@ -66,9 +66,8 @@ type StaticLibraryFiles
 	end 'make'
 
 	function contentAt(mutates self, path String) returns objects.ArchiveContent
-		match consumes held.copied(path) 'held'
-			some(content) then return content
-			none then break
+		if let content = try held.copied(path) 'held'
+			return content
 		end 'held'
 		// The place is kept before the bytes are read: a file that changes as it is read has then moved.
 		if keepsPlaces then found.places.keepFile(path, walk: walk)
@@ -89,8 +88,8 @@ type StaticLibraryFiles
 	// supportFile is the file of the name that the runtime of home holds for the parts of an image.
 	function supportFile(mutates self, home ast.Home, name String) returns objects.NamedArchive
 		match home.runtime 'runtime'
-			some(dir) then return self.archiveAt(name, path: project.absolutePath(FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: foreignSupportDirectory), name: name)))
-			none then return objects.NamedArchive.make(name.clone(), path: name.clone(), content: objects.ArchiveContent.unread("the compiler found no source of its runtime"))
+			located(dir) then return self.archiveAt(name, path: project.absolutePath(FilePath.joinedSpelling(FilePath.joinedSpelling(dir, name: foreignSupportDirectory), name: name)))
+			absent then return objects.NamedArchive.make(name.clone(), path: name.clone(), content: objects.ArchiveContent.unread("the compiler found no source of its runtime"))
 		end 'runtime'
 	end 'supportFile'
 
@@ -106,10 +105,12 @@ type StaticLibraryFiles
 			elsewhere(spelled) then return objects.NamedArchive.make(name.clone(), path: spelled, content: objects.ArchiveContent.absent)
 			nowhere(why) then return objects.NamedArchive.make(name.clone(), path: name.clone(), content: objects.ArchiveContent.unanchored(why))
 		end 'place'
-		match consumes packageLeft(path, declaring: declaring, home: home) 'left'
-			some(package) then return objects.NamedArchive.make(name.clone(), path: path, content: objects.ArchiveContent.outside(package))
-			none then return self.archiveAt(name, path: path)
+		try packageLeft(path, declaring: declaring, home: home) otherwise (fault) 'left'
+			match consumes fault 'fault'
+				outside(package) then return objects.NamedArchive.make(name.clone(), path: path, content: objects.ArchiveContent.outside(package))
+			end 'fault'
 		end 'left'
+		return self.archiveAt(name, path: path)
 	end 'archiveNamed'
 end 'StaticLibraryFiles'
 
@@ -147,9 +148,8 @@ function staticLibraryName(path String, output String) returns String
 	var base = project.parentDir(project.absolutePath(output))
 	var up = ""
 	while true 'directories'
-		match consumes project.pathBelow(path, dir: base) 'below'
-			some(rest) then return "{up}{FilePath.toSlash(rest)}"
-			none then break
+		if let rest = try project.pathBelow(path, dir: base) 'below'
+			return "{up}{FilePath.toSlash(rest)}"
 		end 'below'
 		let above = project.parentDir(base)
 		if above == base then return FilePath.toSlash(project.absolutePath(path))
@@ -159,12 +159,13 @@ function staticLibraryName(path String, output String) returns String
 	panic("driver: the directories above {output} have no end")
 end 'staticLibraryName'
 
-// packageLeft is the scriptlib package that holds the file declaring and does not hold path, or none.
-function packageLeft(path String, declaring String, home ast.Home) returns Option with String
-	match consumes project.tierHolding(home, path: declaring) 'held'
-		some(held) then return Option.some("{ast.scriptlibQualifier}.{ast.lastComponent(held.root)}") if held.tier == project.HomeTier.scriptlib and not project.pathBelow(path, dir: held.root).isSome() else Option.none
-		none then return Option.none
-	end 'held'
+union PackageFault implements Error
+	outside(package String)
+end 'PackageFault'
+
+function packageLeft(path String, declaring String, home ast.Home) throws PackageFault
+	let held = try project.tierHolding(home, path: declaring) otherwise return
+	if held.tier == project.HomeTier.scriptlib and not project.spelledBelow(path, dir: held.root) then throw PackageFault.outside("{ast.scriptlibQualifier}.{ast.lastComponent(held.root)}")
 end 'packageLeft'
 
 // staticLibrariesOf reads the static libraries that the foreign types of the modules reached name, and has each type's made a
@@ -177,7 +178,7 @@ function staticLibrariesOf(c Compile, p ast.Project, reached ReachedModules, ref
 	for m in 0 upto p.moduleCount() 'modules'
 		if not isReached(reached, m: m) then continue 'modules'
 		for ref in libraryTypesOf(p, m: m) 'types'
-			readForeignType(c, p: p, ref: ref, td: ast.moduleDecl(p, ref: ref).record().unwrap(), keeps: keeps, files: files, errs: errs)
+			readForeignType(c, p: p, ref: ref, td: try ast.moduleDecl(p, ref: ref).record() otherwise panic("driver: a foreign type is declared by something other than a type"), keeps: keeps, files: files, errs: errs)
 		end 'types'
 	end 'modules'
 	return exchange(files.found, value: StaticLibraries.none())
@@ -187,21 +188,24 @@ end 'staticLibrariesOf'
 // clause that the check refuses names nothing here.
 function readForeignType(c Compile, p ast.Project, ref ast.DeclRef, td ast.TypeDecl, keeps bool, mutates files StaticLibraryFiles, mutates errs diag.ErrorList)
 	let m = ast.modIndex(ref.module)
-	let clause = ast.foreignLibraries(p, ms: ast.ModuleState.idle(ref.module), module: ref.module, td: td)
-	if not clause.isSome() then return
+	let clause = try ast.foreignLibraries(p, ms: ast.ModuleState.idle(ref.module), module: ref.module, td: td) otherwise return
 	let declaring = declaredAt(p, m: m, node: td.id).file.clone()
 	var archives = objects.NamedArchives.create(0)
 	var names = ast.StringList.create(0)
 	var places = LibraryPlaces.create(0)
 	var opensLibraries = false
-	for library in clause.unwrap() 'libraries'
-		if not library.name.isSome() then return
+	for library in clause 'libraries'
+		var name as String
+		match library.name 'name'
+			known(text) then name = text.clone()
+			undetermined then return
+		end 'name'
 		if not library.isStatic 'dynamic'
 			opensLibraries = true
 			continue 'libraries'
 		end 'dynamic'
-		archives.push(files.archiveNamed(library.name.clone().unwrap(), declaring: declaring, home: p.home, system: c.options.target.system))
-		names.push(library.name.clone().unwrap())
+		archives.push(files.archiveNamed(name, declaring: declaring, home: p.home, system: c.options.target.system))
+		names.push(name)
 		places.push(library.at)
 	end 'libraries'
 	if archives.isEmpty() then return
@@ -231,14 +235,14 @@ end 'refusedOthers'
 // judgeLibraries adds to judged each library of a clause of module, at its place among places.
 function judgeLibraries(p ast.Project, module diag.ModuleID, places LibraryPlaces, identities ast.StringList, others objects.OtherTargetLibraries, mutates judged JudgedLibraries)
 	for (at, identity) in identities.enumerated() 'libraries'
-		var how = Option.none as Option with objects.OtherTarget
+		var fit = LibraryFit.unopposed
 		for other in others 'others'
-			if other.library == at then how = Option.some(other.how)
+			if other.library == at then fit = LibraryFit.anothers(other.how)
 		end 'others'
 		let declaring = p.moduleAt(ast.modIndex(module))
 		let offset = declaring.tree.reportStartOf(table.itemAt(places, at: at as Count))
 		let location = ast.locateModuleOffset(declaring, offset: offset)
-		judged.push(JudgedLibrary.make(diag.Site.make(module, offset: offset), named: "{location.file}:{location.line}:{location.col} {identity}", other: how))
+		judged.push(JudgedLibrary.make(diag.Site.make(module, offset: offset), named: "{location.file}:{location.line}:{location.col} {identity}", fit: fit))
 	end 'libraries'
 end 'judgeLibraries'
 
@@ -251,14 +255,18 @@ function keepPart(keeps bool, p ast.Project, ref ast.DeclRef, consumes names ast
 	found.clauses.push(PartClause.make(owner, module: ref.module, names: names, places: places))
 end 'keepPart'
 
-// pushRefusedPart reports, at the libraries of its type, a part that the link could not place in the image.
-function pushRefusedPart(mutates errs diag.ErrorList, p ast.Project, statics StaticLibraries, refused Option with backend.RefusedPart, platform ast.Target)
-	if not refused.isSome() then return
-	let part = refused.clone().unwrap()
+// pushRefusedPart reports, at the libraries of its type, a part that the link could not place in the image, and is whether there
+// was one.
+function pushRefusedPart(mutates errs diag.ErrorList, p ast.Project, statics StaticLibraries, refused backend.PartPlacementResult, platform ast.Target) returns bool
+	var part as backend.RefusedPart
+	match refused 'placement'
+		accepted then return false
+		refused(found) then part = found.clone()
+	end 'placement'
 	for clause in statics.clauses 'clauses'
 		if clause.owner != part.owner then continue 'clauses'
 		pushFindings(errs, p: p, module: clause.module, findings: [objects.refusalFinding(part.why, archives: clause.names, platform: platform)], places: clause.places)
-		return
+		return true
 	end 'clauses'
 	panic("driver: the part of {part.owner}, which no type of the program has, cannot be placed in the image")
 end 'pushRefusedPart'
@@ -273,9 +281,8 @@ end 'pushFindings'
 
 function foreignKeyOf(p ast.Project, ref ast.DeclRef) returns String
 	var ms = ast.ModuleState.ofProject()
-	let declared = ast.declType(p, ms: ms, ref: ref)
-	if not declared.isSome() then panic("driver: a foreign type of a program that is linked has no type")
-	return ir.foreignTypeKey(p, ms: ms, t: declared.unwrap())
+	let declared = try ast.declType(p, ms: ms, ref: ref) otherwise panic("driver: a foreign type of a program that is linked has no type")
+	return ir.foreignTypeKey(p, ms: ms, t: declared)
 end 'foreignKeyOf'
 
 // linksProgram is whether a compile for goal links its program.

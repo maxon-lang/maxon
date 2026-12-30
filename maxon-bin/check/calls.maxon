@@ -62,10 +62,8 @@ end 'noteIteration'
 // recordTypedCall records the call that typeCall typed and the entry that typed it keeps (a call or an async start): typeCall
 // writes its record in steps, and only the entry knows which call the function makes. It is recordCall's answer.
 function recordTypedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
-	return match consumes c.typing.calls.remove(call as Count) 'typed'
-		some(info) gives recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(info), errs: errs)
-		none gives panic("check: a call was typed without a record of what it calls")
-	end 'typed'
+	let info = try c.typing.calls.remove(call as Count) otherwise panic("check: a call was typed without a record of what it calls")
+	return recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(info), errs: errs)
 end 'recordTypedCall'
 
 // refusesFactoryCall refuses record, the call that the node at makes, where it runs a service's static factory, and is whether it
@@ -373,7 +371,7 @@ function callStaticSpelling(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	ms.ownsTree()
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	let args = ast.callExprArgsRef(ms.tree(), id: call)
-	let receiver = ast.firstArgument(ms.tree(), call: call).unwrap()
+	let receiver = try ast.firstArgument(ms.tree(), call: call) otherwise panic("check: a static spelling of a method has no argument for its receiver")
 	// The call is typed as rewritten, so a constant's, which the constants stage types, cannot wait for the bodies.
 	ms.copyTreeToRewrite()
 	var rest = ast.U32List.create(0)
@@ -417,9 +415,8 @@ end 'callStaticSpelling'
 function staticMethodNameAt(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee ast.NodeID) returns diag.U32
 	var at = offsetOf(c, p: p, ms: ms, node: call)
 	if ms.tree().kindOf(callee) == ast.NodeKind.memberExpr 'member'
-		match ast.exprEnd(ms.tree(), e: ast.memberExprObj(ms.tree(), id: callee)) 'end'
-			some(stop) then at = try (stop + 1) as diag.U32 otherwise at
-			none then break
+		if let stop = try ast.exprEnd(ms.tree(), e: ast.memberExprObj(ms.tree(), id: callee)) 'end'
+			at = try (stop + 1) as diag.U32 otherwise at
 		end 'end'
 	end 'member'
 	return at
@@ -455,7 +452,7 @@ function writtenCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	let method = ast.memberExprName(ms.tree(), id: callee).clone()
 	// A literal is bound to the declaration of its type too, and writes no name of it.
-	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr or (ms.tree().kindOf(obj) == ast.NodeKind.memberExpr and ast.nodeDecl(p, ms: ms, node: obj as Count).isSome()) then return "{writtenName(ms.tree(), e: obj)}.{method}"
+	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr or (ms.tree().kindOf(obj) == ast.NodeKind.memberExpr and ast.hasNodeDecl(p, ms: ms, node: obj as Count)) then return "{writtenName(ms.tree(), e: obj)}.{method}"
 	let t = ast.nodeType(c.typing, node: obj)
 	if t == ast.noType then return method
 	return "{declaredNameOfType(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: t))}.{method}"
@@ -498,10 +495,8 @@ end 'namesFunctionField'
 function hasFunctionField(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String) returns bool
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	if not typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.record) then return false
-	match consumes ast.fieldNamed(p, ms: ms, from: ms.module, t: content, name: name) 'field'
-		some(index) then return fieldIsFunction(p, ms: ms, owner: content, index: index)
-		none then return false
-	end 'field'
+	let index = try ast.fieldNamed(p, ms: ms, from: ms.module, t: content, name: name) otherwise return false
+	return fieldIsFunction(p, ms: ms, owner: content, index: index)
 end 'hasFunctionField'
 
 function fieldIsFunction(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count) returns bool
@@ -545,9 +540,8 @@ export let printErrorWord = "printError"
 // callNamed types a call of a name that no local stands for: print or a function.
 function callNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = ast.nameExprName(ms.tree(), id: callee).clone()
-	match consumes ast.nodeDecl(p, ms: ms, node: callee as Count) 'bound'
-		some(ref) then return callDeclared(c, p: p, ms: ms, call: call, ref: ref, name: name, errs: errs)
-		none then break
+	if let ref = try ast.nodeDecl(p, ms: ms, node: callee as Count) 'bound'
+		return callDeclared(c, p: p, ms: ms, call: call, ref: ref, name: name, errs: errs)
 	end 'bound'
 	if name == printWord or name == printErrorWord 'print'
 		return callPrint(c, p: p, ms: ms, call: call, name: name, errs: errs)
@@ -557,7 +551,10 @@ function callNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return ast.noType
 	end 'refused'
 	if refusedAsHidden(c, p: p, ms: ms, node: callee, name: name, off: offsetOf(c, p: p, ms: ms, node: call), errs: errs) then return ast.noType
-	let lacked = lackedSibling(c, p: p, ms: ms, name: name)
+	var lacked = diag.LackMark.unmarked
+	if let member = try lackedSibling(c, p: p, ms: ms, name: name) 'lacks'
+		lacked = diag.LackMark.lacks(member)
+	end 'lacks'
 	if addedUnnamed(c, p: p, lacked: lacked) 'added'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnknownFunction, msg: undefinedFunctionText(name), errs: errs)
 	end 'added' else 'unknown'
@@ -574,7 +571,7 @@ function refusedAsHidden(c Checker, p ast.Project, ms ast.ModuleState, node ast.
 	if not ast.resolutionOf(p, ms: ms).hiders.find(node as Count, slot: slot) then return false
 	let ref = ast.resolutionOf(p, ms: ms).hiders.valueAt(slot)
 	// The resolve keeps no hider that does not exist for the module (ast.isConcealed).
-	checkFail(c.modID, off: off, code: diag.errNotExported, msg: ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: c.modID).unwrap(), errs: errs)
+	checkFail(c.modID, off: off, code: diag.errNotExported, msg: try ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: c.modID) otherwise panic("check: the resolve kept a hider that is concealed from the module"), errs: errs)
 	return true
 end 'refusedAsHidden'
 
@@ -591,10 +588,7 @@ end 'callDeclared'
 
 // declaredFunction is the function that a declaration is, or none for a declaration of another kind.
 function declaredFunction(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.FuncID
-	match ast.declFunc(p, ms: ms, ref: ref) 'fn'
-		some(fid) then return fid
-		none then return ast.noFunc
-	end 'fn'
+	return try ast.declFunc(p, ms: ms, ref: ref) otherwise return ast.noFunc
 end 'declaredFunction'
 
 // methodNamed is the method that the declaration of a type has under a name that the module's text or a requirement holds, or
@@ -609,10 +603,7 @@ end 'methodNamed'
 
 // ownMethod is the method of that name that the declaration of a type has, or none, whether or not it exists for the module.
 function ownMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	match ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) 'method'
-		some(fid) then return fid
-		none then return ast.noFunc
-	end 'method'
+	return try ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) otherwise return ast.noFunc
 end 'ownMethod'
 
 // methodOf sets method to the method that the name finds for a value of type t, or none. It returns false where it
@@ -621,7 +612,7 @@ function methodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, na
 	let lookup = ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name)
 	let mayBeMixed = match lookup 'lookup'
 		absent gives false
-		found(fid) gives not ast.bodyMethod(p, ms: ms, t: t, name: name).holds(fid) and ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID)
+		found(fid) gives not (try (ast.bodyMethod(p, ms: ms, t: t, name: name) == fid) otherwise false) and ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID)
 		ambiguous gives onType
 	end 'lookup'
 	if mayBeMixed and refusesMixedMembers(c, p: p, ms: ms, t: t, name: name, off: offsetOf(c, p: p, ms: ms, node: node), errs: errs) 'mixed'
@@ -775,8 +766,9 @@ export function methodsReached(p ast.Project, mutates ms ast.ModuleState, from d
 	end 'requirements'
 	let throughInterfaces = not have.isEmpty()
 	for name in ast.methodNameCandidates(p, ms: ms, from: from, t: holder) 'names'
-		let own = ast.bodyMethod(p, ms: ms, t: holder, name: name)
-		if own.isSome() and not ast.methodConcealed(p, ms: ms, f: own.unwrap(), from: from) then continue 'names'
+		if let own = try ast.bodyMethod(p, ms: ms, t: holder, name: name) 'own'
+			if not ast.methodConcealed(p, ms: ms, f: own, from: from) then continue 'names'
+		end 'own'
 		let lookup = ast.interfaceExtensionMethod(p, ms: ms, from: from, have: have, name: name) if throughInterfaces else ast.methodLookup(p, ms: ms, from: from, t: holder, name: name)
 		let fid = onlyFound(lookup)
 		if fid != ast.noFunc then reached.added.push(fid)
@@ -809,26 +801,17 @@ end 'implicitSelfRefusal'
 // (ast.languageHead): String or Character, whose methods the table gives, or the family of `int`, `float` or `bool`, whose
 // static functions only extensions add. It is noType otherwise.
 function languageFamily(p ast.Project, res ast.Resolution, tree ast.Tree, head ast.NodeID) returns ast.TypeID
-	match consumes ast.languageHead(p, res: res, tree: tree, head: head) 'language'
-		some(word) then return match primitiveWithMembers(word) 'primitive'
-			some(primitive) gives primitive.familyIn(p.builtins)
-			none gives ast.noType
-		end 'primitive'
-		none then return ast.noType
-	end 'language'
+	let word = try ast.languageHead(p, res: res, tree: tree, head: head) otherwise return ast.noType
+	return try primitiveWithMembers(word).familyIn(p.builtins) otherwise ast.noType
 end 'languageFamily'
 
 // primitiveAliasNamed is the type that the typealias e names, where it is an integer, a float or bool, which qualifies a
 // static of its family as the family's name does (`Port.limit`, `Port.fromString(text)`), or noType, as for a typealias the
 // module may not name, which typeNamed refuses.
 function primitiveAliasNamed(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
-	let bound = ast.nodeDecl(p, ms: ms, node: e as Count)
-	if not bound.isSome() then return ast.noType
-	let ref = bound.unwrap()
+	let ref = try ast.nodeDecl(p, ms: ms, node: e as Count) otherwise return ast.noType
 	if not ast.declIsAlias(p, ref: ref) or not ast.declVisibleFrom(p, ref: ref, from: ms.module) then return ast.noType
-	let typed = ast.declType(p, ms: ms, ref: ref)
-	if not typed.isSome() then return ast.noType
-	let t = typed.unwrap()
+	let t = try ast.declType(p, ms: ms, ref: ref) otherwise return ast.noType
 	if ast.isIntType(ms.types, reads: p.types, t: t) or ast.isFloatType(ms.types, reads: p.types, t: t) or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.primBool 'primitive'
 		return t
 	end 'primitive'
@@ -1019,14 +1002,13 @@ function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return ast.noType
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let head = ast.memberExprObj(ms.tree(), id: e)
-	let afterMessage = ms.tree().kindOf(head) == ast.NodeKind.memberExpr and ast.serviceMemberWord(member, ofMessage: true).isSome()
+	let afterMessage = ms.tree().kindOf(head) == ast.NodeKind.memberExpr and ast.isServiceMemberWord(member, ofMessage: true)
 	let messageOwner = headOwnerType(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: head), errs: errs) if afterMessage else ast.noType
 	let message = ast.memberExprName(ms.tree(), id: head).clone() if afterMessage else ""
 	let ofMessage = afterMessage and namesMessage(c, p: p, ms: ms, owner: messageOwner, message: message)
 	let owner = messageOwner if ofMessage else headOwnerType(c, p: p, ms: ms, e: head, errs: errs)
-	match consumes serviceMemberValue(c, p: p, ms: ms, e: e, owner: owner, word: member, message: message, ofMessage: ofMessage, errs: errs) 'service'
-		some(t) then return t
-		none then break
+	if let t = try serviceMemberValue(c, p: p, ms: ms, e: e, owner: owner, word: member, message: message, ofMessage: ofMessage, errs: errs) 'service'
+		return t
 	end 'service'
 	if owner == ast.noType then return ast.noType
 	if member == ast.unionCasesMember then return unionCasesOf(ms, p: p, u: owner)
@@ -1034,7 +1016,7 @@ function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if ast.typeKind(ms.types, reads: p.types, t: owner) != ast.TypeKind.record then return ast.noType
 	let messages = ast.nestedTypeOf(p, ms: ms, nt: owner, member: member)
 	if ast.messageUnionOf(p, ms: ms, nt: owner) != ast.noType 'union'
-		let declaring = ast.originDecl(p, ms: ms, t: owner).unwrap()
+		let declaring = try ast.originDecl(p, ms: ms, t: owner) otherwise panic("check: a record with a message union has no declaration")
 		if refusesMessageNames(c, p: p, owner: declaring, off: exprOffset(c, p: p, ms: ms, node: e), errs: errs) then return ast.noType
 	end 'union'
 	// Where a message of the union may be of any instance, which one a case written after an instance is of is its payload's to
@@ -1099,9 +1081,7 @@ function overloadByFirstArgument(mutates c Checker, p ast.Project, mutates ms as
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declared).intrinsic != ast.Intrinsic.intrHashBytes 'single'
 		return declared
 	end 'single'
-	let argument = ast.firstArgument(ms.tree(), call: call)
-	if not argument.isSome() then return declared
-	let first = argument.unwrap()
+	let first = try ast.firstArgument(ms.tree(), call: call) otherwise return declared
 	if ms.tree().kindOf(first) != ast.NodeKind.nameExpr then return declared
 	if checkExpr(c, p: p, ms: ms, e: first, errs: errs) == p.builtins.stringTy 'string'
 		return p.builtins.hashStringBytesFunc
@@ -1127,7 +1107,7 @@ function callsStaticLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	result = ast.noType
 	let mark = errs.count()
 	let callee = ast.callExprCallee(ms.tree(), id: call)
-	if not typeStaticOf(c, p: p, ms: ms, nt: nt, member: name, e: callee, errs: errs).isSome() then return failedSince(errs, mark: mark)
+	_ = try typeStaticOf(c, p: p, ms: ms, nt: nt, member: name, e: callee, errs: errs) otherwise return failedSince(errs, mark: mark)
 	result = callValue(c, p: p, ms: ms, call: call, callee: callee, errs: errs)
 	return true
 end 'callsStaticLet'
@@ -1141,9 +1121,8 @@ function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.typeParam 'parameter'
 		return callOnTypeParam(c, p: p, ms: ms, call: call, param: nt, name: name, errs: errs)
 	end 'parameter'
-	let supplied = ast.suppliedMember(kindOfType(p, ms: ms, t: nt), name: name)
-	if supplied.isSome() 'supplied'
-		match supplied.unwrap() 'lookup'
+	if let supplied = try ast.suppliedMember(kindOfType(p, ms: ms, t: nt), name: name) 'supplied'
+		match supplied 'lookup'
 			deepCopy or
 			caseList or
 			caseNameList then break
@@ -1162,7 +1141,7 @@ function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			caseCompanion then panic("check: a function may take the name '{name}'")
 		end 'lookup'
 	end 'supplied'
-	if ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).findCase(name).isSome() 'union'
+	if ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).hasCase(name) 'union'
 		return unionConstructor(c, p: p, ms: ms, call: call, ut: nt, caseName: name, errs: errs)
 	end 'union'
 	if name == "create" and ast.originOf(ms.types, reads: p.types, t: nt) == p.builtins.fixedArrayOrigin 'fixedArray'
@@ -1212,9 +1191,7 @@ end 'hiddenOnBuiltin'
 // refusesStaticReceiver refuses, as maxon does (E3005), the call `Type.method(x, ...)` of an instance method of a built-in
 // type whose first argument, the receiver of that spelling, is of another type, and says whether it did.
 function refusesStaticReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let argument = ast.firstArgument(ms.tree(), call: call)
-	if not argument.isSome() then return false
-	let receiver = argument.unwrap()
+	let receiver = try ast.firstArgument(ms.tree(), call: call) otherwise return false
 	let mark = errs.count()
 	let t = checkExpr(c, p: p, ms: ms, e: receiver, errs: errs)
 	if failedSince(errs, mark: mark) then return true
@@ -1246,7 +1223,10 @@ function unknownTypeFunction(c Checker, p ast.Project, ms ast.ModuleState, call 
 	// that type (E4006), where a bare name is one undefined function.
 	let code = diag.errInvalidFieldAccess if qualified else diag.errUnknownFunction
 	let off = offsetOf(c, p: p, ms: ms, node: call)
-	let lacked = lackedMember(c, p: p, ms: ms, t: nt, member: name, onValue: false, onType: true)
+	var lacked = diag.LackMark.unmarked
+	if let member = try lackedMember(c, p: p, ms: ms, t: nt, member: name, onValue: false, onType: true) 'lacks'
+		lacked = diag.LackMark.lacks(member)
+	end 'lacks'
 	if builtIn and not addedUnnamed(c, p: p, lacked: lacked) 'builtIn'
 		let head = ast.memberExprObj(ms.tree(), id: callee)
 		ast.pushNameMiss(p, errs: errs, code: code.clone(), message: undefinedFunctionText(written), module: c.modID, offset: off, name: ast.nameExprName(ms.tree(), id: head).clone(), at: offsetOf(c, p: p, ms: ms, node: head))
@@ -1266,16 +1246,15 @@ let toArrayMethod = "toArray"
 // append among them: a slice's view, read-only, where the program changes the slice as maxon's copy.
 function viewLacksArrayMethod(p ast.Project, ms ast.ModuleState, content ast.TypeID, name String) returns bool
 	if ast.originOf(ms.types, reads: p.types, t: content) != p.builtins.arrayViewOrigin then return false
-	return ast.typeEntry(ms.types, reads: p.types, t: p.builtins.arrayOrigin).findMethod(name).isSome()
+	return ast.typeEntry(ms.types, reads: p.types, t: p.builtins.arrayOrigin).hasMethod(name)
 end 'viewLacksArrayMethod'
 
 // viewCopyFix copies the view that a call's receiver is out into an array of its own, `.toArray()`: after the receiver where
 // it is the view's making, and after the value a local was bound to where the receiver names the local, so the local holds
 // the copy it changes.
 function viewCopyFix(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns diag.Fix
-	let callee = ast.memberCallee(ms.tree(), call: call)
-	if not callee.isSome() then return diag.Fix.none()
-	return viewCopyAt(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()), bound: true)
+	let callee = try ast.memberCallee(ms.tree(), call: call) otherwise return diag.Fix.none()
+	return viewCopyAt(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee), bound: true)
 end 'viewCopyFix'
 
 // callOnValue types 'value.method(...)'.
@@ -1298,10 +1277,8 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: holder, name: name, node: call, method: method, errs: errs) then return ast.noType
 	if method != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
-		return match consumes seenMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, holder: holder, method: method, errs: errs) 'args'
-			some(args) gives callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
-			none gives ast.noType
-		end 'args'
+		let args = try seenMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, holder: holder, method: method, errs: errs) otherwise return ast.noType
+		return callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
 	end 'ofInterface'
 	if method != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic 'instance'
 		return callMethod(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: overloadByArgumentCount(p, ms: ms, call: call, declared: method), name: name, errs: errs)
@@ -1369,26 +1346,26 @@ end 'callMethod'
 
 // seenMethodArgs is addedMethodArgs at what the declarations that the module sees say of the type holder, whose methods a value
 // of the type content has.
-function seenMethodArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, holder ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList) returns Option with ast.TypeIDList
+function seenMethodArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, holder ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList) returns ast.TypeIDList throws Reported
 	let bindings = ast.seenBindings(p, ms: ms, from: c.modID, t: holder, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
-	return addedMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: method, bindings: bindings, errs: errs)
+	return try addedMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: method, bindings: bindings, errs: errs)
 end 'seenMethodArgs'
 
 // addedMethodArgs are the type arguments of the instance that a call, written or not, runs of the method that an extension of an
 // interface adds, on a value of the type content, which implements the extended interface at the bindings: content and the
 // associated types that it binds, whose bound the verify stage checks as any instance's, with the conformance the module of the
-// call sees. It is none where it refused the call: two bindings that the code names neither of (E3941), a change of a frozen
+// call sees. It throws where it refused the call: two bindings that the code names neither of (E3941), a change of a frozen
 // value, or a value that says no binding.
-function addedMethodArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, bindings ast.ConformanceList, mutates errs diag.ErrorList) returns Option with ast.TypeIDList
+function addedMethodArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, bindings ast.ConformanceList, mutates errs diag.ErrorList) returns ast.TypeIDList throws Reported
 	if not requireNotFrozenChange(c, p: p, ms: ms, call: call, recv: receiver, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv, method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name, errs: errs) 'frozen'
-		return Option.none
+		throw Reported.refused
 	end 'frozen'
 	match consumes ast.interfaceExtensionArgs(p, ms: ms, recv: ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: content), bindings: bindings, fid: method) 'bound'
-		bound(args) then return Option.some(args)
+		bound(args) then return args
 		unbound then refuseUnboundCall(c, p: p, ms: ms, call: call, content: content, method: method, errs: errs)
 		twoBindings(first, second) then refuseTwoBindingsCall(c, p: p, ms: ms, call: call, content: content, method: method, first: first, second: second, errs: errs)
 	end 'bound'
-	return Option.none
+	throw Reported.refused
 end 'addedMethodArgs'
 
 // refuseUnboundCall refuses the call of the method that an extension of an interface adds, on a value of the type content, of
@@ -1446,27 +1423,24 @@ function addedMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if not lookedUp(c, p: p, ms: ms, t: content, name: name, node: node, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), method: extended, errs: errs) then return AddedMethod.refused
 	if extended == ast.noFunc then return AddedMethod.absent
 	let bindings = ast.boundBindings(p, ms: ms, recv: content, have: have, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: extended).extendedIface)
-	return match consumes addedMethodArgs(c, p: p, ms: ms, call: node, receiver: receiver, content: content, method: extended, bindings: bindings, errs: errs) 'args'
-		some(args) gives AddedMethod.found(extended, args: args)
-		none gives AddedMethod.refused
-	end 'args'
+	let args = try addedMethodArgs(c, p: p, ms: ms, call: node, receiver: receiver, content: content, method: extended, bindings: bindings, errs: errs) otherwise return AddedMethod.refused
+	return AddedMethod.found(extended, args: args)
 end 'addedMethod'
 
 // interfaceExtensionCall types the call of the method name on a value of the type content that implements the interfaces have,
-// where an extension of one of them adds it. It is none where none does, and some of noType where the lookup or the call was
+// where an extension of one of them adds it. It throws where none does, and is noType where the lookup or the call was
 // refused.
-function interfaceExtensionCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, have ast.TypeIDList, name String, mutates errs diag.ErrorList) returns Option with ast.TypeID
+function interfaceExtensionCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, have ast.TypeIDList, name String, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
 	return match consumes addedMethod(c, p: p, ms: ms, node: call, receiver: receiver, content: content, have: have, name: name, errs: errs) 'added'
-		absent gives Option.none
-		refused gives Option.some(ast.noType)
-		found(method, args) gives Option.some(callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs))
+		absent throws ast.Miss.notFound
+		refused gives ast.noType
+		found(method, args) gives callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
 	end 'added'
 end 'interfaceExtensionCall'
 
 function callExtensionWith(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, method ast.FuncID, args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
-	match consumes calleeObject(ms, call: call) 'receiver'
-		some(object) then noteInterfaceThrough(c, p: p, ms: ms, call: call, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface, receiver: ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: object)))
-		none then break
+	if let object = try calleeObject(ms, call: call) 'receiver'
+		noteInterfaceThrough(c, p: p, ms: ms, call: call, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface, receiver: ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: object)))
 	end 'receiver'
 	// A method with type parameters of its own is typed as a generic call that infers them, which queues every bound.
 	if not ast.hasOwnTypeParams(p, ms: ms, fid: method) 'bounded'
@@ -1556,6 +1530,7 @@ function callFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		return ast.noType
 	end 'outsideRuntime'
 	if refusesRawCall(c, p: p, ms: ms, call: call, target: target, errs: errs) then return ast.noType
+	if refusesTaking(c, p: p, ms: ms, call: call, target: target, errs: errs) then return ast.noType
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic == ast.Intrinsic.intrRawAvx2Level and refusesLevelMarker(c, p: p, ms: ms, call: call, errs: errs) then return ast.noType
 	// A target that lacks the operation refuses it below (refusesUnreachedIntrinsic), where a marker of the level would not help.
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic
@@ -1634,9 +1609,7 @@ function typeArgumentsOfOtherModule(mutates c Checker, p ast.Project, mutates ms
 	for i in 0 upto count 'each'
 		let arg = ms.tree().listAt(argsRef, index: i) as ast.NodeID
 		var want = ast.noType
-		let slot = argSlot(i, label: ast.argLabel(ms.tree(), id: arg), names: ParamNames.declared(fn), p: p, ms: ms)
-		if slot.isSome() 'taken'
-			let at = slot.unwrap()
+		if let at = try argSlot(i, label: ast.argLabel(ms.tree(), id: arg), names: ParamNames.declared(fn), p: p, ms: ms) 'taken'
 			if at < specs.count() and specs.get(at).has(ast.ParamFlag.refused) 'refused'
 				// Typed as bindOrdered types the argument of a refused parameter.
 				noteReachesRefused(c)
@@ -1710,7 +1683,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var ordered as ast.NodeIDList
 	var parts = JoinedParts.create(0)
 	let mark = errs.count()
-	let around = exchange(c.keeping, value: keepCallOf(p, ms: ms, node: call, f: target, given: given))
+	let around = exchange(c.keeping, value: try KeptArgument.ofKeep(try keepCallOf(p, ms: ms, node: call, f: target, given: given)) otherwise KeptArgument.plain)
 	var areArgumentsChecked = false
 	if instanced 'instance'
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
@@ -1725,7 +1698,7 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	// A built-in is judged by the types of its arguments, so where one waits for its parameter the call is judged once that is read.
 	var judgesFirst = isFree
 	for part in parts 'waiting'
-		judgesFirst = judgesFirst and not part.waits.isSome()
+		judgesFirst = judgesFirst and not part.waits.isWaiting()
 	end 'waiting'
 	if judgesFirst 'checkFirst'
 		judgeBuiltinCall(c, p: p, ms: ms, call: call, target: target, ordered: ordered, errs: errs)
@@ -1841,10 +1814,8 @@ end 'unionConstructor'
 // isGenericMessages is whether t is the message union of a generic type, named without type arguments.
 function isGenericMessages(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	if ast.typeEntry(ms.types, reads: p.types, t: t).typeParams.count() == 0 then return false
-	return match consumes ast.originDecl(p, ms: ms, t: t) 'declared'
-		some(decl) gives ast.isMessageUnionDecl(p, decl: decl)
-		none gives false
-	end 'declared'
+	let decl = try ast.originDecl(p, ms: ms, t: t) otherwise return false
+	return ast.isMessageUnionDecl(p, decl: decl)
 end 'isGenericMessages'
 
 // messagesAt is the message union u of a type, named after instance: at instance's arguments where they are other than the
@@ -1864,36 +1835,46 @@ function openParams(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast
 	return ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeParams)
 end 'openParams'
 
-// unionGiven is the instance of the union ut that the place of node expects, or none where it expects none, or ut itself, or
-// where ut is not generic.
-function unionGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, ut ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
+// unionGiven is the instance of the generic union ut, other than ut itself, that the place of node expects.
+function unionGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, ut ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
-	if params.count() == 0 then return Option.none
+	if params.count() == 0 then throw ast.Miss.notFound
 	var args = openArgs(params.count())
 	let own = ast.selfType(ms.types, reads: p.types, declTy: ut)
 	unifyExpected(c, p: p, ms: ms, params: params, result: own, args: args)
-	if args.contains(ast.noType) then return Option.none
+	if args.contains(ast.noType) then throw ast.Miss.notFound
 	let given = instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: node), orig: ut, args: args, errs: errs)
-	return Option.none if given == ut else Option.some(given)
+	if given == ut then throw ast.Miss.notFound
+	return given
 end 'unionGiven'
 
+// unionExpected is unionGiven, where that is not open (openParams) at a type parameter of ut that payload mentions.
+function unionExpected(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, ut ast.TypeID, payload ast.ParamSpecList, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	let place = try unionGiven(c, p: p, ms: ms, node: node, ut: ut, errs: errs)
+	if opensAtMentioned(p, ms: ms, ut: ut, place: place, payload: payload) then throw ast.Miss.notFound
+	return place
+end 'unionExpected'
+
 // messageInstance is the instance of the message union ut that a use at node of a case of it is of, head being what the case
-// is written after and payload what it carries, or none where the payload's values are to give it. A case written after an
+// is written after and payload what it carries. It throws where the payload's values are to give it. A case written after an
 // instance is of that one where its payload mentions a type parameter, whatever the values leave open, but where the place
 // states another that is the same at each parameter the payload mentions. Any other place expects its instance unless it is
 // open at a type parameter that the payload mentions: a message of no instance is one that nothing chose, which gives way to a
 // typed value. The instance that head writes, `BoolBox.Message`, means the same in the type's code as outside it: only the
 // bare name stands there for the union at the type's own parameters (ownMessages).
-function messageInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, head ast.NodeID, ut ast.TypeID, payload ast.ParamSpecList, mutates errs diag.ErrorList) returns Option with ast.TypeID
-	let named = messagesWritten(c, p: p, ms: ms, head: head, ut: ut, errs: errs)
-	let place = unionGiven(c, p: p, ms: ms, node: node, ut: ut, errs: errs)
-	let expects = place.isSome() and not opensAtMentioned(p, ms: ms, ut: ut, place: place.clone().unwrap(), payload: payload)
-	if named.isSome() and mentionsAnyParam(p, ms: ms, payload: payload) 'written'
-		let agrees = expects and not c.expectIsHint and not contradicts(p, ms: ms, ut: ut, place: place.clone().unwrap(), written: named.clone().unwrap(), payload: payload)
-		return place if agrees else named
+function messageInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, head ast.NodeID, ut ast.TypeID, payload ast.ParamSpecList, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	if let named = try messagesWritten(c, p: p, ms: ms, head: head, ut: ut, errs: errs) 'written'
+		if mentionsAnyParam(p, ms: ms, payload: payload) 'mentioned'
+			let place = try unionExpected(c, p: p, ms: ms, node: node, ut: ut, payload: payload, errs: errs) otherwise return named
+			let agrees = not c.expectIsHint and not contradicts(p, ms: ms, ut: ut, place: place, written: named, payload: payload)
+			return place if agrees else named
+		end 'mentioned'
+		return try unionExpected(c, p: p, ms: ms, node: node, ut: ut, payload: payload, errs: errs)
 	end 'written'
-	if expects then return place
-	return Option.none if named.isSome() else ownMessages(c, p: p, ms: ms, ut: ut)
+	if let place = try unionExpected(c, p: p, ms: ms, node: node, ut: ut, payload: payload, errs: errs) 'expected'
+		return place
+	end 'expected'
+	return try ownMessages(c, p: p, ms: ms, ut: ut)
 end 'messageInstance'
 
 // mentionsAnyParam is whether a value of the payload is of a type that names a type parameter.
@@ -1933,13 +1914,14 @@ function payloadMentions(p ast.Project, ms ast.ModuleState, payload ast.ParamSpe
 end 'payloadMentions'
 
 // ownMessages is ut at its type's own parameters where it is the message union of the generic type whose code is checked, as
-// the type's bare name is there, or none anywhere else.
-function ownMessages(c Checker, p ast.Project, mutates ms ast.ModuleState, ut ast.TypeID) returns Option with ast.TypeID
+// the type's bare name is there. It throws anywhere else.
+function ownMessages(c Checker, p ast.Project, mutates ms ast.ModuleState, ut ast.TypeID) returns ast.TypeID throws ast.Miss
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
-	if params.count() == 0 or not isGenericMessages(p, ms: ms, t: ut) then return Option.none
-	if not checksCodeOver(c, p: p, ms: ms, param: params.get(0)) then return Option.none
+	if params.count() == 0 or not isGenericMessages(p, ms: ms, t: ut) then throw ast.Miss.notFound
+	if not checksCodeOver(c, p: p, ms: ms, param: params.get(0)) then throw ast.Miss.notFound
 	let own = ast.selfType(ms.types, reads: p.types, declTy: ut)
-	return Option.none if own == ut else Option.some(own)
+	if own == ut then throw ast.Miss.notFound
+	return own
 end 'ownMessages'
 
 // checksCodeOver is whether the code being checked is that of the generic type that declares the type parameter param, which it
@@ -1975,17 +1957,20 @@ function constructMessage(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let head = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
 	var waiting = ordered.clone()
 	var parts = JoinedParts.create(0)
-	var instance as ast.TypeID
-	match messageInstance(c, p: p, ms: ms, node: call, head: head, ut: ut, payload: declared, errs: errs) 'from'
-		some(given) then instance = given
-		none then instance = instanceOfValues(c, p: p, ms: ms, call: call, ut: ut, specs: declared, ordered: ordered, waiting: waiting, parts: parts, errs: errs)
-	end 'from'
+	var instance = try messageInstance(c, p: p, ms: ms, node: call, head: head, ut: ut, payload: declared, errs: errs) otherwise instanceOfValues(c, p: p, ms: ms, call: call, ut: ut, specs: declared, ordered: ordered, waiting: waiting, parts: parts, errs: errs)
 	if instance == ast.noType then return ast.noType
 	let specs = payloadSpecs(p, ms: ms, ut: instance, caseIndex: caseIndex, owner: owner)
 	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs) then return ast.noType
-	if c.expectIsHint and not messagesWritten(c, p: p, ms: ms, head: head, ut: ut, errs: errs).isSome() then instance = instanceBeside(c, p: p, ms: ms, ut: ut, hinted: instance, declared: declared, specs: specs, ordered: ordered)
+	if c.expectIsHint then instance = instanceAsHinted(c, p: p, ms: ms, head: head, ut: ut, hinted: instance, declared: declared, specs: specs, ordered: ordered, errs: errs)
 	return constructCase(c, p: p, ms: ms, call: call, ut: instance, caseIndex: caseIndex, ordered: ordered, parts: parts, bound: false, errs: errs)
 end 'constructMessage'
+
+// instanceAsHinted is the instance of the message union ut that a message beside others, which was read as one of theirs,
+// hinted, is of: hinted where head names an instance, and else what instanceBeside makes of its payload.
+function instanceAsHinted(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, ut ast.TypeID, hinted ast.TypeID, declared ast.ParamSpecList, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+	_ = try messagesWritten(c, p: p, ms: ms, head: head, ut: ut, errs: errs) otherwise return instanceBeside(c, p: p, ms: ms, ut: ut, hinted: hinted, declared: declared, specs: specs, ordered: ordered)
+	return hinted
+end 'instanceAsHinted'
 
 // instanceBeside is the instance of the message union ut that a message beside others is of, which names none before its case
 // and was read as one of theirs, hinted: that one, but where a payload value, one of ordered, which goes to a parameter of
@@ -2025,13 +2010,14 @@ function instanceOfValues(mutates c Checker, p ast.Project, mutates ms ast.Modul
 end 'instanceOfValues'
 
 // messagesWritten is the message union ut at the instance that head, what a case of it is written after, names,
-// `WordBox.Message`, or none where it names no other than the union's own.
-function messagesWritten(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, ut ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
-	if ms.tree().kindOf(head) != ast.NodeKind.memberExpr then return Option.none
+// `WordBox.Message`, where that is another than the union's own.
+function messagesWritten(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, ut ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID throws ast.Miss
+	if ms.tree().kindOf(head) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
 	let owner = headOwnerType(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: head), errs: errs)
-	if owner == ast.noType then return Option.none
+	if owner == ast.noType then throw ast.Miss.notFound
 	let at = messagesAt(p, ms: ms, instance: owner, u: ut)
-	return Option.none if at == ut else Option.some(at)
+	if at == ut then throw ast.Miss.notFound
+	return at
 end 'messagesWritten'
 
 // inferredUnion is the instance of the generic union ut that the call constructs, whose type arguments come from those of the
@@ -2112,9 +2098,8 @@ end 'constructCase'
 
 // caseIndexNamed is the place of the case of that name among those of a union or an enum, which has one.
 function caseIndexNamed(p ast.Project, ms ast.ModuleState, orig ast.TypeID, name String) returns Count
-	match ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(name) 'case'
-		some(i) then return i
-		none then break
+	if let i = try ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(name) 'case'
+		return i
 	end 'case'
 	panic("'{ast.typeEntry(ms.types, reads: p.types, t: orig).name}' has no case '{name}'")
 end 'caseIndexNamed'
@@ -2162,8 +2147,9 @@ end 'boundCall'
 // unrequiredBoundCall types a call on a value of the type parameter param of a name that no bound of it requires: a method
 // that an extension of a bound's interface adds, or an error.
 function unrequiredBoundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, param ast.TypeID, receiver ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let added = interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: param, have: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param), name: name, errs: errs)
-	if added.isSome() then return added.unwrap()
+	if let added = try interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: param, have: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param), name: name, errs: errs) 'added'
+		return added
+	end 'added'
 	return refuseUnrequired(c, p: p, ms: ms, call: call, t: param, name: name, code: diag.errUnsupportedFeature, msg: diag.noBoundRequirement(name, param: nameOfType(p, ms: ms, t: param)), errs: errs)
 end 'unrequiredBoundCall'
 

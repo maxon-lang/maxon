@@ -28,23 +28,32 @@ type NestedCallSession implements DapSession
 		_ = try client.request(ConfigurationDoneCommand)
 		_ = try client.awaitOutputContaining(NestedCallLine)
 		for _ in 0 upto NestedCallMostPauses 'untilItNaps'
-			_ = try client.request(PauseCommand, argumentsJson: dapThreadArguments(NestedCallThreadId))
-			_ = try client.awaitEvent(StoppedEvent)
-			self.paused = dapStackFrameNames(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(NestedCallThreadId)))
-			if frameNaming(self.paused, name: NestedCallFunction).isSome() then break 'untilItNaps'
+			self.paused = try pausedFrames(client, threadId: NestedCallThreadId)
+			if hasFrame(self.paused, name: NestedCallFunction) then break 'untilItNaps'
 			_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(NestedCallThreadId))
 		end 'untilItNaps'
 		_ = try client.request(DisconnectCommand)
 	end 'drive'
 end 'NestedCallSession'
 
-// frameNaming is where the first frame of a function lies whose name ends in name, none for no such frame.
-function frameNaming(frames StringArray, name String) returns Option with Count
-	for (at, frame) in frames.enumerated() 'frames'
-		if frame.endsWith(name) then return Option.some(at as Count)
+function hasFrame(frames StringArray, name String) returns bool
+	for frame in frames 'frames'
+		if frame.endsWith(name) then return true
 	end 'frames'
-	return Option.none
+	return false
+end 'hasFrame'
+
+function frameNaming(frames StringArray, name String) returns Count throws Miss
+	for (at, frame) in frames.enumerated() 'frames'
+		if frame.endsWith(name) then return at as Count
+	end 'frames'
+	throw Miss.notFound
 end 'frameNaming'
+
+function callersBelow(frames StringArray, napping Count) returns bool
+	let door = try frameNaming(frames, name: "rt.onWorkerStack") otherwise return false
+	return try (napping < door and door < frameNaming(frames, name: harness.MainFrameFunctionName)) otherwise false
+end 'callersBelow'
 
 // A thread in the system's code on Windows and macOS has a call of its own there that is not the one its system record names.
 test 'a pause in a system call that a function on the worker stack makes shows that function and its callers'
@@ -53,10 +62,11 @@ test 'a pause in a system call that a function on the worker stack makes shows t
 	var session = NestedCallSession.create(harness.buildStagedSource(harness.checkoutFile(NestedCallProgram), staged: staged))
 	try dapRunSession(session, completing: "complete the pause in the nested call")
 	let stood = harness.joined(session.paused, separator: harness.Space)
-	let napping = frameNaming(session.paused, name: NestedCallFunction)
-	try Expect.isTrue(napping.isSome(), message: "a pause in the system call lists the function that makes it; it stood in {stood}")
-	let door = frameNaming(session.paused, name: "rt.onWorkerStack")
-	let left = frameNaming(session.paused, name: harness.MainFrameFunctionName)
-	try Expect.isTrue(door.isSome() and left.isSome() and napping.clone().unwrap() < door.clone().unwrap() and door.unwrap() < left.unwrap(), message: "below that function stand the door that left the green thread's stack and main, which used it; it stood in {stood}")
+	let napping = try frameNaming(session.paused, name: NestedCallFunction) otherwise 'missing'
+		try Expect.fail("a pause in the system call lists the function that makes it; it stood in {stood}")
+		panic("a failed assertion throws")
+	end 'missing'
+	let below = callersBelow(session.paused, napping: napping)
+	try Expect.isTrue(below, message: "below that function stand the door that left the green thread's stack and main, which used it; it stood in {stood}")
 	harness.discardStagedDir(staged)
 end 'a pause in a system call that a function on the worker stack makes shows that function and its callers'

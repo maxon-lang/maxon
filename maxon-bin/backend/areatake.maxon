@@ -10,6 +10,11 @@
 // AreaWalk holds the allocated code to the same: whichever way control goes, each read of the area's address comes after a take, and each
 // return after a give or with none taken.
 
+union ReaderRoot
+	unreached
+	dominates(node Count)
+end 'ReaderRoot'
+
 // TakePlaces chooses where a function takes its area, and writes the take and the gives. Its lists are reused from one function to the
 // next.
 type TakePlaces implements InstrRewriter
@@ -108,14 +113,19 @@ type TakePlaces implements InstrRewriter
 			graph.addEdge(from.get(i), dest: table.itemAt(to, at: i))
 		end 'edges'
 		graph.build(fn.blocks.count())
-		var at = Option.none as Option with Count
+		var at = ReaderRoot.unreached
 		for b in readers 'readers'
 			let n = self.nodeOf(b)
 			if not table.itemAt(reached, at: n) then continue 'readers'
-			at = Option.some(graph.commonDominatorOf(at.unwrap(), other: n) if at.isSome() else n)
+			at = match at 'root'
+				unreached gives ReaderRoot.dominates(n)
+				dominates(node) gives ReaderRoot.dominates(graph.commonDominatorOf(node, other: n))
+			end 'root'
 		end 'readers'
-		if not at.isSome() then return false
-		return self.settle(fn, first: at.unwrap())
+		return match at 'chosen'
+			unreached gives false
+			dominates(node) gives self.settle(fn, first: node)
+		end 'chosen'
 	end 'dominates'
 
 	// nodeOf is the node of block b, and the block of node b.

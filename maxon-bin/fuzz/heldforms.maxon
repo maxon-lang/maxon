@@ -158,6 +158,23 @@ union HeldAnswer
 	end 'label'
 end 'HeldAnswer'
 
+// HeldRefusal is what a meeting refuses a cell with: its forms do not go together, or no text writes it.
+union HeldRefusal implements Error
+	impossible(code String)
+	unwritable(reason Unwritable)
+
+	function answer() returns HeldAnswer
+		return match self 'refusal'
+			impossible(code) gives HeldAnswer.impossible(code.clone())
+			unwritable(reason) gives HeldAnswer.unwritable(reason)
+		end 'refusal'
+	end 'answer'
+end 'HeldRefusal'
+
+function refuseWhere(holds bool, consumes refusal HeldRefusal) throws HeldRefusal
+	if holds then throw refusal
+end 'refuseWhere'
+
 // SourceForms are the members of HeldOrigin that write a member of ast.ValueSource, or why the table has none.
 union SourceForms
 	by(sources HeldOrigins)
@@ -240,34 +257,16 @@ type HeldDecision
 	end 'make'
 end 'HeldDecision'
 
-// HeldMet is what a meeting says of a cell, none where it lets it pass, and the members that it asked of.
-type HeldMet
-	var answer as Option with HeldAnswer
-	// asked names the meeting and the members that it asked of.
-	var asked as String
+typealias HeldDecisions = Array with HeldDecision
 
-	static function make(consumes answer Option with HeldAnswer, consumes asked String) returns HeldMet
-		return HeldMet{answer: answer, asked: asked}
-	end 'make'
-end 'HeldMet'
-
-typealias HeldMets = Array with HeldMet
-
-// refusalOf is what the meetings of a cell of either table refuse, or none where all let it pass: a cell that one cannot
-// write is unwritable, else the first that refuses it decides.
-function refusalOf(meetings HeldMets, cell String) returns Option with HeldDecision
-	var refusal as Option with HeldDecision
-	refusal = Option.none
-	for met in meetings 'meetings'
-		if not met.answer.isSome() then continue 'meetings'
-		let said = met.answer.clone().unwrap()
-		let decided = HeldDecision.make(said.clone(), arm: met.asked.clone())
-		if said.isUnwritable() then return Option.some(decided)
-		if not HeldSort.impossible.takes(said) then panic("fuzz: {cell}: a meeting writes a cell, which the last alone does")
-		if not refusal.isSome() then refusal = Option.some(decided)
-	end 'meetings'
-	return refusal
-end 'refusalOf'
+// decidingRefusal is the one of the refusals of a cell of any table that decides it: a cell that a meeting cannot write is
+// unwritable, else the first that refuses it decides.
+function decidingRefusal(refused HeldDecisions) returns HeldDecision
+	for one in refused 'refusals'
+		if one.answer.isUnwritable() then return one.clone()
+	end 'refusals'
+	return (try refused.get(0) otherwise panic("fuzz: no meeting refused the cell")).clone()
+end 'decidingRefusal'
 
 // writtenDecision is that of a cell that no meeting refuses: kept where the rule accepts the change, else ruled with the code.
 function writtenDecision(keeps bool, code String, keptArm String, ruledArm String) returns HeldDecision
@@ -372,22 +371,23 @@ type HeldCell
 	// decision is what the meetings say: a cell that one cannot write is unwritable, else the first that refuses it decides,
 	// else what keeps its lender is kept, else the conflict is ruled.
 	function decision() returns HeldDecision
-		var met = HeldMets.create(0)
+		var refused = HeldDecisions.create(0)
 		for meeting in HeldMeeting.allCases 'meetings'
-			met.push(self.meet(meeting))
+			try self.meet(meeting) otherwise (refusal) 'refused'
+				refused.push(HeldDecision.make(refusal.answer(), arm: self.asked(meeting)))
+			end 'refused'
 		end 'meetings'
-		let refusal = refusalOf(met, cell: self.text())
-		if refusal.isSome() then return refusal.clone().unwrap()
+		if refused.count() > 0 then return decidingRefusal(refused)
 		return writtenDecision(self.keeps(), code: self.code(), keptArm: "kept {held.name} {source.name} {destination.name} {lender.name}", ruledArm: "ruled {destination.name} {conflict.name}")
 	end 'decision'
 
-	function lazyException() returns Option with HeldAnswer
-		return match destination 'destination'
+	function lazyException() throws HeldRefusal
+		match destination 'destination'
 			bound or
 			assigned or
 			fieldAssigned or
-			captured gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
-			returned gives Option.some(HeldAnswer.impossible(diag.errNotExpanded)) if self.isLentPlace() else Option.none
+			captured then throw HeldRefusal.impossible(diag.errBorrowEscapes)
+			returned then try refuseWhere(self.isLentPlace(), refusal: HeldRefusal.impossible(diag.errNotExpanded))
 			coroutine or
 			beside or
 			forSubject or
@@ -404,7 +404,7 @@ type HeldCell
 			lazyArgument or
 			setsArgument or
 			genericCode or
-			storedByCall gives Option.none
+			storedByCall then return
 		end 'destination'
 	end 'lazyException'
 
@@ -526,124 +526,148 @@ type HeldCell
 		end 'source'
 	end 'givesCopy'
 
-	// meet asks a meeting of the members that it names, which are its arm's.
-	function meet(meeting HeldMeeting) returns HeldMet
-		return match meeting 'meeting'
-			lenderConflict gives HeldMet.make(self.lenderUnderConflict(), asked: "lenderConflict {lender.name} {conflict.name}")
-			heldSource gives HeldMet.make(self.heldFromSource(), asked: "heldSource {held.name} {source.name}")
-			sourceConflict gives HeldMet.make(self.sourceUnderConflict(), asked: "sourceConflict {source.name} {conflict.name}")
-			heldConflict gives HeldMet.make(self.heldUnderConflict(), asked: "heldConflict {held.name} {conflict.name}")
-			heldDestination gives HeldMet.make(self.heldInDestination(), asked: "heldDestination {held.name} {destination.name}")
-			exception gives HeldMet.make(self.excepted(), asked: "exception {held.name} {source.name} {destination.name}")
+	// meet asks a meeting of the members that it names, and throws what it refuses.
+	function meet(meeting HeldMeeting) throws HeldRefusal
+		match meeting 'meeting'
+			lenderConflict then try self.lenderUnderConflict()
+			heldSource then try self.heldFromSource()
+			sourceConflict then try self.sourceUnderConflict()
+			heldConflict then try self.heldUnderConflict()
+			heldDestination then try self.heldInDestination()
+			exception then try self.excepted()
 		end 'meeting'
 	end 'meet'
 
+	// asked names a meeting and the members that it asks of.
+	function asked(meeting HeldMeeting) returns String
+		return match meeting 'meeting'
+			lenderConflict gives "lenderConflict {lender.name} {conflict.name}"
+			heldSource gives "heldSource {held.name} {source.name}"
+			sourceConflict gives "sourceConflict {source.name} {conflict.name}"
+			heldConflict gives "heldConflict {held.name} {conflict.name}"
+			heldDestination gives "heldDestination {held.name} {destination.name}"
+			exception gives "exception {held.name} {source.name} {destination.name}"
+		end 'meeting'
+	end 'asked'
+
 	// lenderUnderConflict: a new place of a lender answers, for each conflict, whether no text writes it there or the rule refuses
 	// it whatever is held.
-	function lenderUnderConflict() returns Option with HeldAnswer
-		return match lender 'lender'
-			variable gives Option.none
-			parameterPart gives match conflict 'conflict'
-				replaced or
-				changed or
-				exchanged gives Option.none
-				moved gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
-				ended or
-				scopeEnded gives Option.some(HeldAnswer.unwritable(Unwritable.outlivesStatement))
-			end 'conflict'
-			localField gives match conflict 'conflict'
-				replaced or
-				changed or
-				moved or
-				exchanged gives Option.none
-				ended gives Option.some(HeldAnswer.unwritable(Unwritable.outlivesStatement))
-				// A local record of an inner block ends with it.
-				scopeEnded gives Option.none
-			end 'conflict'
+	function lenderUnderConflict() throws HeldRefusal
+		match lender 'lender'
+			variable then return
+			parameterPart then try self.parameterPartUnderConflict()
+			localField then try self.localFieldUnderConflict()
 		end 'lender'
 	end 'lenderUnderConflict'
 
+	function parameterPartUnderConflict() throws HeldRefusal
+		match conflict 'conflict'
+			replaced or
+			changed or
+			exchanged then return
+			moved then throw HeldRefusal.impossible(diag.errMoveOutOfBorrow)
+			ended or
+			scopeEnded then throw HeldRefusal.unwritable(Unwritable.outlivesStatement)
+		end 'conflict'
+	end 'parameterPartUnderConflict'
+
+	function localFieldUnderConflict() throws HeldRefusal
+		match conflict 'conflict'
+			replaced or
+			changed or
+			moved or
+			exchanged then return
+			ended then throw HeldRefusal.unwritable(Unwritable.outlivesStatement)
+			// A local record of an inner block ends with it.
+			scopeEnded then return
+		end 'conflict'
+	end 'localFieldUnderConflict'
+
 	// heldFromSource is what refuses to give what is held from the source. A new member of either answers whether a text of the
 	// source gives that kind, and with what code the rule meant refuses one that does not.
-	function heldFromSource() returns Option with HeldAnswer
-		return match source 'source'
+	function heldFromSource() throws HeldRefusal
+		match source 'source'
 			named or
 			called or
 			tryFallback or
 			tryReturningArgument or
 			tryLeaving or
 			tupleMember or
-			omittedDefault gives self.fromCall()
+			omittedDefault then try self.fromCall()
 			calledOwner or
-			calledBorrower gives self.fromFunctionValue()
+			calledBorrower then try self.fromFunctionValue()
 			conditional or
-			matched gives self.moving()
-			started gives Option.none if held == HeldKind.promise else Option.some(HeldAnswer.unwritable(Unwritable.startGivesPromise))
+			matched then try self.moving()
+			started then try refuseWhere(held != HeldKind.promise, refusal: HeldRefusal.unwritable(Unwritable.startGivesPromise))
 			cast or
 			literal or
 			clone or
-			awaited gives self.fromWrapped()
-			converted gives self.fromConversion()
-			generic gives self.fromGeneric()
-			omittedField gives self.fromFieldDefault()
-			interpolated gives Option.none if held == HeldKind.place else Option.some(HeldAnswer.unwritable(Unwritable.interpolationGivesText))
-			walked gives self.fromWalk()
+			awaited then try self.fromWrapped()
+			converted then try self.fromConversion()
+			generic then try self.fromGeneric()
+			omittedField then try self.fromFieldDefault()
+			interpolated then try refuseWhere(held != HeldKind.place, refusal: HeldRefusal.unwritable(Unwritable.interpolationGivesText))
+			walked then try self.fromWalk()
 			// The record that a lent var lends holds what each kind of its block reads; a block that crosses another says what it reads.
 			reassigned or
 			reassignedKeeping or
 			secondName or
 			lazyMethod or
-			lazyCall gives Option.none
+			lazyCall then return
 		end 'source'
 	end 'heldFromSource'
 
 	// tiedPromise: a promise that its call lent something is bound by its declaration alone, so no call returns it and no name,
 	// arm or item gives it.
-	function tiedPromise() returns Option with HeldAnswer
-		return Option.some(HeldAnswer.impossible(diag.errTiedPromise))
+	function tiedPromise() throws HeldRefusal
+		throw HeldRefusal.impossible(diag.errTiedPromise)
 	end 'tiedPromise'
 
-	function fromCall() returns Option with HeldAnswer
-		return match held 'held'
+	function tiedUnlessUntied() throws HeldRefusal
+		if not self.untied() then try self.tiedPromise()
+	end 'tiedUnlessUntied'
+
+	function fromCall() throws HeldRefusal
+		match held 'held'
 			place or
 			view or
 			cursor or
 			holder or
 			boxed or
-			element gives Option.none
+			element then return
 			// A function that returns a closure over what it is lent or owns.
 			function or
-			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow)) if source == HeldOrigin.omittedDefault else Option.none
-			promise gives self.tiedPromise()
+			mutatingFunction then try refuseWhere(source == HeldOrigin.omittedDefault, refusal: HeldRefusal.impossible(diag.errClosureBorrow))
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'fromCall'
 
-	function fromFunctionValue() returns Option with HeldAnswer
-		return match held 'held'
+	function fromFunctionValue() throws HeldRefusal
+		match held 'held'
 			place or
 			boxed or
-			element gives Option.some(HeldAnswer.unwritable(Unwritable.noBorrowedResultType))
+			element then throw HeldRefusal.unwritable(Unwritable.noBorrowedResultType)
 			view or
 			cursor or
-			holder gives Option.none
+			holder then return
 			function or
-			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
-			promise gives self.tiedPromise()
+			mutatingFunction then throw HeldRefusal.impossible(diag.errClosureBorrow)
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'fromFunctionValue'
 
 	// moving: a form with arms moves the place that an arm gives.
-	function moving() returns Option with HeldAnswer
-		return match held 'held'
+	function moving() throws HeldRefusal
+		match held 'held'
 			place or
 			boxed or
-			element gives Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
+			element then throw HeldRefusal.impossible(self.movedPlaceCode())
 			view or
 			cursor or
 			holder or
 			function or
-			mutatingFunction gives Option.none
-			promise gives self.tiedPromise()
+			mutatingFunction then return
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'moving'
 
@@ -651,86 +675,83 @@ type HeldCell
 	// cast that a start or code over a type parameter is given is lent on as the place is. A clone gives a value of its own
 	// where one can be copied: a
 	// function value that borrows, one that changes its captures and an interface value cannot.
-	function fromWrapped() returns Option with HeldAnswer
-		if held == HeldKind.promise then return self.tiedPromise()
-		return match held 'held'
+	function fromWrapped() throws HeldRefusal
+		match held 'held'
 			place or
 			boxed or
-			element gives self.lentWrapped()
+			element then try self.lentWrapped()
 			view or
 			cursor or
-			holder gives Option.none
+			holder then return
 			// A function value that borrows is copied by no clone and put in no tuple.
-			function gives Option.none if source == HeldOrigin.cast or source == HeldOrigin.awaited else Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			function then try refuseWhere(source != HeldOrigin.cast and source != HeldOrigin.awaited, refusal: HeldRefusal.impossible(diag.errClosureBorrow))
 			// What a call lends of one is a place, which a cast would move.
-			mutatingFunction gives self.mutatingWrapped()
-			promise gives self.tiedPromise()
+			mutatingFunction then try self.mutatingWrapped()
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'fromWrapped'
 
-	function lentWrapped() returns Option with HeldAnswer
+	function lentWrapped() throws HeldRefusal
 		let lentOn = source == HeldOrigin.cast and (destination == HeldDestination.coroutine or destination == HeldDestination.genericCode) and held != HeldKind.boxed
-		if source == HeldOrigin.literal or (source == HeldOrigin.cast and not lentOn) then return Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
-		if source == HeldOrigin.clone and held == HeldKind.boxed then return Option.some(HeldAnswer.impossible(diag.errNotCopyable))
-		return Option.none
+		if source == HeldOrigin.literal or (source == HeldOrigin.cast and not lentOn) then throw HeldRefusal.impossible(self.movedPlaceCode())
+		if source == HeldOrigin.clone and held == HeldKind.boxed then throw HeldRefusal.impossible(diag.errNotCopyable)
 	end 'lentWrapped'
 
-	function mutatingWrapped() returns Option with HeldAnswer
-		if source == HeldOrigin.cast then return Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
-		if source == HeldOrigin.clone then return Option.some(HeldAnswer.impossible(diag.errNotCopyable))
-		if source == HeldOrigin.literal then return Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
-		return Option.none
+	function mutatingWrapped() throws HeldRefusal
+		if source == HeldOrigin.cast then throw HeldRefusal.impossible(diag.errMoveOutOfField)
+		if source == HeldOrigin.clone then throw HeldRefusal.impossible(diag.errNotCopyable)
+		if source == HeldOrigin.literal then throw HeldRefusal.impossible(diag.errClosureBorrow)
 	end 'mutatingWrapped'
 
 	// fromConversion: a value that holds a borrow is put in no interface value.
-	function fromConversion() returns Option with HeldAnswer
-		return match held 'held'
-			boxed gives Option.none
+	function fromConversion() throws HeldRefusal
+		match held 'held'
+			boxed then return
 			view or
 			cursor or
 			holder or
-			element gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+			element then throw HeldRefusal.impossible(diag.errBorrowEscapes)
 			place or
 			function or
 			mutatingFunction or
-			promise gives Option.some(HeldAnswer.unwritable(Unwritable.conversionGivesInterface))
+			promise then throw HeldRefusal.unwritable(Unwritable.conversionGivesInterface)
 		end 'held'
 	end 'fromConversion'
 
 	// fromGeneric: a type that holds a borrow stands for no type parameter.
-	function fromGeneric() returns Option with HeldAnswer
-		return match held 'held'
-			place gives Option.none
+	function fromGeneric() throws HeldRefusal
+		match held 'held'
+			place then return
 			view or
 			cursor or
 			holder or
-			element gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+			element then throw HeldRefusal.impossible(diag.errBorrowEscapes)
 			function or
-			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			mutatingFunction then throw HeldRefusal.impossible(diag.errClosureBorrow)
 			// What the closure lends of an interface value moves into no result, and no name gives a tied promise.
-			boxed gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField.clone() if conflict == HeldConflict.ended else diag.errMoveOutOfBorrow.clone()))
-			promise gives self.tiedPromise()
+			boxed then throw HeldRefusal.impossible(diag.errMoveOutOfField.clone() if conflict == HeldConflict.ended else diag.errMoveOutOfBorrow.clone())
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'fromGeneric'
 
 	// fromFieldDefault: what a default borrows of what it makes ends in the function that makes the record.
-	function fromFieldDefault() returns Option with HeldAnswer
-		return match held 'held'
+	function fromFieldDefault() throws HeldRefusal
+		match held 'held'
 			view or
 			cursor or
-			holder gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+			holder then throw HeldRefusal.impossible(diag.errBorrowEscapes)
 			// A field of the record names what its default made, so a call lends a place of it.
 			place or
-			boxed gives Option.none
+			boxed then return
 			element or
 			function or
 			mutatingFunction or
-			promise gives Option.some(HeldAnswer.unwritable(Unwritable.fieldDefaultOwns))
+			promise then throw HeldRefusal.unwritable(Unwritable.fieldDefaultOwns)
 		end 'held'
 	end 'fromFieldDefault'
 
-	function fromWalk() returns Option with HeldAnswer
-		return match held 'held'
+	function fromWalk() throws HeldRefusal
+		match held 'held'
 			place or
 			element or
 			view or
@@ -738,35 +759,21 @@ type HeldCell
 			holder or
 			function or
 			mutatingFunction or
-			boxed gives Option.none
-			promise gives Option.some(HeldAnswer.unwritable(Unwritable.forGivesElements))
+			boxed then return
+			promise then throw HeldRefusal.unwritable(Unwritable.forGivesElements)
 		end 'held'
 	end 'fromWalk'
 
 	// sourceUnderConflict is what refuses the conflict of a source's lender. A new source answers which conflicts no text can
 	// bring about, since nothing names its lender.
-	function sourceUnderConflict() returns Option with HeldAnswer
-		return match source 'source'
+	function sourceUnderConflict() throws HeldRefusal
+		match source 'source'
 			named or
 			reassigned or
 			reassignedKeeping or
-			secondName gives match conflict 'conflict'
-				replaced or
-				changed or
-				moved or
-				exchanged or
-				scopeEnded gives Option.none
-				ended gives Option.some(HeldAnswer.unwritable(Unwritable.nameMakesNothing))
-			end 'conflict'
+			secondName then try self.unwritableEnd(Unwritable.nameMakesNothing)
 			lazyMethod or
-			lazyCall gives match conflict 'conflict'
-				replaced or
-				changed or
-				moved or
-				exchanged or
-				scopeEnded gives Option.some(HeldAnswer.unwritable(Unwritable.lazyNamesNothing))
-				ended gives Option.none
-			end 'conflict'
+			lazyCall then try self.lazyUnderConflict()
 			called or
 			calledOwner or
 			conditional or
@@ -783,137 +790,173 @@ type HeldCell
 			awaited or
 			generic or
 			interpolated or
-			walked gives Option.none
-			calledBorrower gives match conflict 'conflict'
-				replaced or
-				changed or
-				moved or
-				exchanged or
-				scopeEnded gives Option.none
-				ended gives Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
-			end 'conflict'
+			walked then return
+			calledBorrower then try self.unwritableEnd(Unwritable.capturesByName)
 			omittedDefault or
-			omittedField gives match conflict 'conflict'
-				replaced or
-				changed or
-				moved or
-				exchanged or
-				scopeEnded gives Option.none if self.defaultedField() else Option.some(HeldAnswer.unwritable(Unwritable.defaultUnnamed))
-				ended gives Option.none
-			end 'conflict'
+			omittedField then try self.defaultUnderConflict()
 		end 'source'
 	end 'sourceUnderConflict'
 
+	// unwritableEnd refuses the end of a lender, for the reason why no text writes it.
+	function unwritableEnd(reason Unwritable) throws HeldRefusal
+		match conflict 'conflict'
+			replaced or
+			changed or
+			moved or
+			exchanged or
+			scopeEnded then return
+			ended then throw HeldRefusal.unwritable(reason)
+		end 'conflict'
+	end 'unwritableEnd'
+
+	function lazyUnderConflict() throws HeldRefusal
+		match conflict 'conflict'
+			replaced or
+			changed or
+			moved or
+			exchanged or
+			scopeEnded then throw HeldRefusal.unwritable(Unwritable.lazyNamesNothing)
+			ended then return
+		end 'conflict'
+	end 'lazyUnderConflict'
+
+	function defaultUnderConflict() throws HeldRefusal
+		match conflict 'conflict'
+			replaced or
+			changed or
+			moved or
+			exchanged or
+			scopeEnded then try refuseWhere(not self.defaultedField(), refusal: HeldRefusal.unwritable(Unwritable.defaultUnnamed))
+			ended then return
+		end 'conflict'
+	end 'defaultUnderConflict'
+
 	// heldUnderConflict is what refuses the conflict of the lender of what is held.
-	function heldUnderConflict() returns Option with HeldAnswer
-		return match held 'held'
+	function heldUnderConflict() throws HeldRefusal
+		match held 'held'
 			place or
 			view or
 			cursor or
 			holder or
 			promise or
 			boxed or
-			element gives Option.none
+			element then return
 			function or
-			mutatingFunction gives match conflict 'conflict'
-				replaced or
-				changed or
-				moved or
-				exchanged or
-				scopeEnded gives Option.none
-				ended gives Option.none if source == HeldOrigin.walked else Option.some(HeldAnswer.unwritable(Unwritable.capturesByName))
-			end 'conflict'
+			mutatingFunction then try self.closureUnderConflict()
 		end 'held'
 	end 'heldUnderConflict'
 
+	function closureUnderConflict() throws HeldRefusal
+		match conflict 'conflict'
+			replaced or
+			changed or
+			moved or
+			exchanged or
+			scopeEnded then return
+			ended then try refuseWhere(source != HeldOrigin.walked, refusal: HeldRefusal.unwritable(Unwritable.capturesByName))
+		end 'conflict'
+	end 'closureUnderConflict'
+
 	// heldInDestination is what refuses to keep what is held in the destination. A new member of either answers the code of the
-	// rule that refuses the store, or none where the destination takes it.
-	function heldInDestination() returns Option with HeldAnswer
-		if destination == HeldDestination.staticValue then return Option.some(HeldAnswer.unwritable(Unwritable.staticReachesNone))
-		if destination == HeldDestination.forSubject and (not self.isWalked() or source == HeldOrigin.literal) then return Option.some(HeldAnswer.unwritable(Unwritable.notWalked))
-		if self.givesCopy() then return Option.none
-		return match held 'held'
+	// rule that refuses the store, or passes where the destination takes it.
+	function heldInDestination() throws HeldRefusal
+		if destination == HeldDestination.staticValue then throw HeldRefusal.unwritable(Unwritable.staticReachesNone)
+		if destination == HeldDestination.forSubject and (not self.isWalked() or source == HeldOrigin.literal) then throw HeldRefusal.unwritable(Unwritable.notWalked)
+		if self.givesCopy() then return
+		match held 'held'
 			place or
 			boxed or
-			element gives match destination 'destination'
-				bound or
-				assigned or
-				captured or
-				coroutine gives Option.none
-				fieldAssigned or
-				parameterField gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow.clone() if source == HeldOrigin.tryReturningArgument else self.movedPlaceCode()))
-				storedByCall gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
-				tupleItem gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow.clone() if self.givesNamedPlace() else self.movedPlaceCode()))
-				beside or
-				parallel or
-				payload or
-				returned or
-				thrown or
-				forSubject or
-				matchBinding or
-				ifBinding or
-				message or
-				spawned or
-				staticValue or
-				lazyArgument or
-				setsArgument or
-				genericCode gives self.laterDestination()
-			end 'destination'
+			element then try self.placeInDestination()
 			view or
 			cursor or
-			holder gives self.laterDestination()
-			promise gives match destination 'destination'
-				bound gives Option.none
-				assigned or
-				fieldAssigned or
-				parameterField or
-				storedByCall or
-				tupleItem gives self.tiedPromise()
-				// A start given what its statement makes takes it over, so its promise is tied to nothing and passes on.
-				coroutine gives Option.none if source == HeldOrigin.started and conflict == HeldConflict.ended else self.tiedPromise()
-				captured gives Option.some(HeldAnswer.impossible(diag.errPromiseBorrowed))
-				beside or
-				parallel or
-				payload or
-				returned or
-				thrown or
-				forSubject or
-				matchBinding or
-				ifBinding or
-				message or
-				spawned or
-				staticValue or
-				lazyArgument or
-				setsArgument or
-				genericCode gives self.laterDestination()
-			end 'destination'
+			holder then try self.laterDestination()
+			promise then try self.promiseInDestination()
 			function or
-			mutatingFunction gives match destination 'destination'
-				bound or
-				captured or
-				coroutine gives Option.none
-				assigned gives self.functionAssigned()
-				fieldAssigned or
-				parameterField or
-				storedByCall or
-				tupleItem gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
-				beside or
-				parallel or
-				payload or
-				returned or
-				thrown or
-				forSubject or
-				matchBinding or
-				ifBinding or
-				message or
-				spawned or
-				staticValue or
-				lazyArgument or
-				setsArgument or
-				genericCode gives self.laterDestination()
-			end 'destination'
+			mutatingFunction then try self.functionInDestination()
 		end 'held'
 	end 'heldInDestination'
+
+	function placeInDestination() throws HeldRefusal
+		match destination 'destination'
+			bound or
+			assigned or
+			captured or
+			coroutine then return
+			fieldAssigned or
+			parameterField then throw HeldRefusal.impossible(diag.errMoveOutOfBorrow.clone() if source == HeldOrigin.tryReturningArgument else self.movedPlaceCode())
+			storedByCall then throw HeldRefusal.impossible(diag.errMoveOutOfBorrow)
+			tupleItem then throw HeldRefusal.impossible(diag.errMoveOutOfBorrow.clone() if self.givesNamedPlace() else self.movedPlaceCode())
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode then try self.laterDestination()
+		end 'destination'
+	end 'placeInDestination'
+
+	function promiseInDestination() throws HeldRefusal
+		match destination 'destination'
+			bound then return
+			assigned or
+			fieldAssigned or
+			parameterField or
+			storedByCall or
+			tupleItem then try self.tiedPromise()
+			// A start given what its statement makes takes it over, so its promise is tied to nothing and passes on.
+			coroutine then try self.tiedUnlessUntied()
+			captured then throw HeldRefusal.impossible(diag.errPromiseBorrowed)
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode then try self.laterDestination()
+		end 'destination'
+	end 'promiseInDestination'
+
+	function functionInDestination() throws HeldRefusal
+		match destination 'destination'
+			bound or
+			captured or
+			coroutine then return
+			assigned then try self.functionAssigned()
+			fieldAssigned or
+			parameterField or
+			storedByCall or
+			tupleItem then throw HeldRefusal.impossible(diag.errClosureBorrow)
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode then try self.laterDestination()
+		end 'destination'
+	end 'functionInDestination'
 
 	function isWalked() returns bool
 		return match held 'held'
@@ -931,8 +974,8 @@ type HeldCell
 
 	// laterDestination refuses a value in the destinations that pass it on. A new one answers what each class of what is held
 	// may do there: a lent place moves into no owner, a value that borrows goes into no box, function value or service.
-	function laterDestination() returns Option with HeldAnswer
-		return match destination 'destination'
+	function laterDestination() throws HeldRefusal
+		match destination 'destination'
 			bound or
 			assigned or
 			fieldAssigned or
@@ -942,19 +985,19 @@ type HeldCell
 			staticValue or
 			forSubject or
 			parameterField or
-			storedByCall gives Option.none
+			storedByCall then return
 			beside or
 			lazyArgument or
-			parallel gives self.passedOn()
+			parallel then try self.passedOn()
 			payload or
 			matchBinding or
-			thrown gives self.promiseBorrowed() if held == HeldKind.promise and conflict == HeldConflict.ended else self.boxedInCase()
-			returned gives Option.none if self.untied() else self.givenBack()
-			ifBinding gives Option.none if self.untied() else self.movedOrRefused(diag.errBorrowEscapes)
-			message gives Option.some(HeldAnswer.impossible(diag.errNotSendable)) if self.untied() else self.movedOrRefused(diag.errNotSendable)
-			spawned gives Option.some(HeldAnswer.impossible(diag.errNotSendable)) if held == HeldKind.promise else self.movedOrRefused(diag.errNotSendable)
-			setsArgument gives Option.none if self.untied() else self.movedOrRefused(diag.errBorrowEscapes)
-			genericCode gives Option.none if self.untied() else self.overTypeParameter()
+			thrown then try self.boxedInCase()
+			returned then try self.givenBack()
+			ifBinding or
+			setsArgument then try self.movedOrRefused(diag.errBorrowEscapes)
+			message then try self.sentToService(self.untied())
+			spawned then try self.sentToService(held == HeldKind.promise)
+			genericCode then try self.overTypeParameter()
 		end 'destination'
 	end 'laterDestination'
 
@@ -963,77 +1006,83 @@ type HeldCell
 		return held == HeldKind.promise and conflict == HeldConflict.ended and source == HeldOrigin.started
 	end 'untied'
 
-	function promiseBorrowed() returns Option with HeldAnswer
-		return Option.some(HeldAnswer.impossible(diag.errPromiseBorrowed))
-	end 'promiseBorrowed'
-
 	// passedOn is what refuses a promise that a call is passed: a tied one is passed nowhere, a lazy parameter only borrows it,
 	// and no iteration of a parallel loop takes one from around it.
-	function passedOn() returns Option with HeldAnswer
-		if held != HeldKind.promise then return Option.none
-		if destination == HeldDestination.parallel then return Option.some(HeldAnswer.impossible(diag.errParallelCapture))
-		if destination == HeldDestination.lazyArgument then return self.promiseBorrowed()
-		return Option.none if self.untied() else self.tiedPromise()
+	function passedOn() throws HeldRefusal
+		if held != HeldKind.promise then return
+		if destination == HeldDestination.parallel then throw HeldRefusal.impossible(diag.errParallelCapture)
+		if destination == HeldDestination.lazyArgument then throw HeldRefusal.impossible(diag.errPromiseBorrowed)
+		try self.tiedUnlessUntied()
 	end 'passedOn'
 
+	// sentToService refuses what no service takes where unsendable, and else what a parameter that takes it over does.
+	function sentToService(unsendable bool) throws HeldRefusal
+		if unsendable then throw HeldRefusal.impossible(diag.errNotSendable)
+		try self.movedOrRefused(diag.errNotSendable)
+	end 'sentToService'
+
 	// movedOrRefused: a parameter that takes its argument over moves no lent place, and the code refuses what else holds a borrow.
-	function movedOrRefused(code String) returns Option with HeldAnswer
-		return match held 'held'
+	function movedOrRefused(code String) throws HeldRefusal
+		if self.untied() then return
+		match held 'held'
 			place or
-			boxed gives Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
+			boxed then throw HeldRefusal.impossible(self.movedPlaceCode())
 			// An element holds a view, which an 'if let' and a service refuse before its place.
-			element gives Option.some(HeldAnswer.impossible(self.movedPlaceCode() if destination == HeldDestination.setsArgument else code.clone()))
+			element then throw HeldRefusal.impossible(self.movedPlaceCode() if destination == HeldDestination.setsArgument else code.clone())
 			view or
 			cursor or
-			holder gives Option.some(HeldAnswer.impossible(code.clone()))
+			holder then throw HeldRefusal.impossible(code.clone())
 			function or
-			mutatingFunction gives Option.some(HeldAnswer.impossible(code.clone() if code == diag.errNotSendable else diag.errClosureBorrow.clone()))
-			promise gives self.tiedPromise()
+			mutatingFunction then throw HeldRefusal.impossible(code.clone() if code == diag.errNotSendable else diag.errClosureBorrow.clone())
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'movedOrRefused'
 
 	// boxedInCase: a case keeps a cursor, and neither a view nor a function value that borrows.
-	function boxedInCase() returns Option with HeldAnswer
-		return match held 'held'
+	function boxedInCase() throws HeldRefusal
+		if held == HeldKind.promise and conflict == HeldConflict.ended then throw HeldRefusal.impossible(diag.errPromiseBorrowed)
+		match held 'held'
 			place or
-			boxed gives Option.some(HeldAnswer.impossible(self.movedPlaceCode()))
-			cursor gives Option.none
+			boxed then throw HeldRefusal.impossible(self.movedPlaceCode())
+			cursor then return
 			view or
 			element or
-			holder gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+			holder then throw HeldRefusal.impossible(diag.errBorrowEscapes)
 			function or
-			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
-			promise gives self.tiedPromise()
+			mutatingFunction then throw HeldRefusal.impossible(diag.errClosureBorrow)
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'boxedInCase'
 
 	// givenBack: an element lies in a cursor that the function ends, so no place of it is returned.
-	function givenBack() returns Option with HeldAnswer
-		return match held 'held'
-			element gives Option.some(HeldAnswer.impossible(diag.errBorrowedReturn))
+	function givenBack() throws HeldRefusal
+		if self.untied() then return
+		match held 'held'
+			element then throw HeldRefusal.impossible(diag.errBorrowedReturn)
 			place or
 			boxed or
 			view or
 			cursor or
-			holder gives Option.none
+			holder then return
 			function or
-			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
-			promise gives self.tiedPromise()
+			mutatingFunction then throw HeldRefusal.impossible(diag.errClosureBorrow)
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'givenBack'
 
 	// overTypeParameter: a type that holds a borrow stands for no type parameter.
-	function overTypeParameter() returns Option with HeldAnswer
-		return match held 'held'
+	function overTypeParameter() throws HeldRefusal
+		if self.untied() then return
+		match held 'held'
 			place or
-			boxed gives Option.none
+			boxed then return
 			function or
-			mutatingFunction gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			mutatingFunction then throw HeldRefusal.impossible(diag.errClosureBorrow)
 			view or
 			cursor or
 			holder or
-			element gives Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
-			promise gives self.tiedPromise()
+			element then throw HeldRefusal.impossible(diag.errBorrowEscapes)
+			promise then try self.tiedPromise()
 		end 'held'
 	end 'overTypeParameter'
 
@@ -1104,38 +1153,40 @@ type HeldCell
 	end 'givesNamedPlace'
 
 	// excepted is the refusal of the cells that three of their members refuse, or two that no function above asks of.
-	function excepted() returns Option with HeldAnswer
+	function excepted() throws HeldRefusal
 		// What a call of a closure of the function's own gives lies in that closure.
-		if (destination == HeldDestination.returned or destination == HeldDestination.thrown) and source == HeldOrigin.calledBorrower and held != HeldKind.promise then return Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+		if (destination == HeldDestination.returned or destination == HeldDestination.thrown) and source == HeldOrigin.calledBorrower and held != HeldKind.promise then throw HeldRefusal.impossible(diag.errBorrowEscapes)
 		// The variable of a for that owns storage, or changes what it captured, moves into no name and no closure.
-		if source == HeldOrigin.walked and held == HeldKind.mutatingFunction and conflict == HeldConflict.ended then return Option.some(HeldAnswer.impossible(diag.errMutatesLoopSource))
-		if self.walksMoved() and destination != HeldDestination.coroutine then return Option.some(HeldAnswer.impossible(self.walkedMoveCode()))
+		if source == HeldOrigin.walked and held == HeldKind.mutatingFunction and conflict == HeldConflict.ended then throw HeldRefusal.impossible(diag.errMutatesLoopSource)
+		if self.walksMoved() and destination != HeldDestination.coroutine then throw HeldRefusal.impossible(self.walkedMoveCode())
 		// A lazy argument is made where the callee reads it, which is no place for what waits, leaves or makes a closure.
-		if destination == HeldDestination.lazyArgument and self.writesNoLazy() then return Option.some(HeldAnswer.impossible(diag.errLazyArgumentForm))
+		if destination == HeldDestination.lazyArgument and self.writesNoLazy() then throw HeldRefusal.impossible(diag.errLazyArgumentForm)
 		// A coroutine that a var outside the block takes is tied, and no function returns what a block of it ends.
-		if conflict == HeldConflict.scopeEnded and destination == HeldDestination.coroutine then return Option.some(HeldAnswer.impossible(diag.errTiedPromise))
-		if conflict == HeldConflict.scopeEnded and destination == HeldDestination.returned then return Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
-		if conflict == HeldConflict.scopeEnded and not self.outlivesBlock() then return Option.some(HeldAnswer.unwritable(Unwritable.blockEndsName))
+		if conflict == HeldConflict.scopeEnded and destination == HeldDestination.coroutine then throw HeldRefusal.impossible(diag.errTiedPromise)
+		if conflict == HeldConflict.scopeEnded and destination == HeldDestination.returned then throw HeldRefusal.impossible(diag.errBorrowEscapes)
+		if conflict == HeldConflict.scopeEnded and not self.outlivesBlock() then throw HeldRefusal.unwritable(Unwritable.blockEndsName)
 		// What a read of a lazy parameter gives ends with the statement, whatever the caller gives it: a name keeps nothing of
 		// it, and no result lends a place of it.
-		if self.lazily() then return self.lazyException()
+		if self.lazily() 'lazy'
+			try self.lazyException()
+			return
+		end 'lazy'
 		// What is read through an assigned var borrows the var, and is stored only where that is borrowed already.
-		if self.relends() and self.outlivesBlock() then return Option.some(HeldAnswer.impossible(diag.errBorrowEscapes))
+		if self.relends() and self.outlivesBlock() then throw HeldRefusal.impossible(diag.errBorrowEscapes)
 		// A lazy argument calls no function value of the caller's that changes its captures.
-		if self.mutatingMaker() and destination == HeldDestination.lazyArgument then return Option.some(HeldAnswer.impossible(diag.errLazyArgumentChanges))
+		if self.mutatingMaker() and destination == HeldDestination.lazyArgument then throw HeldRefusal.impossible(diag.errLazyArgumentChanges)
 		// Another call of a function value that changes its captures is a change of what the first call gave.
-		if self.mutatingMaker() and (destination == HeldDestination.assigned or destination == HeldDestination.fieldAssigned) then return Option.some(HeldAnswer.impossible(diag.errExclusivity))
-		return match held 'held'
+		if self.mutatingMaker() and (destination == HeldDestination.assigned or destination == HeldDestination.fieldAssigned) then throw HeldRefusal.impossible(diag.errExclusivity)
+		match held 'held'
 			place or
 			boxed or
-			element gives self.placeException()
-			// A lent try lends the cursor or the record itself, which is moved out of no borrow.
+			element then try self.placeException()
 			cursor or
-			holder gives self.lentRecordException() if source == HeldOrigin.tryReturningArgument else Option.none
+			holder then try self.lentRecordException()
 			view or
 			function or
-			promise gives Option.none
-			mutatingFunction gives self.lentMutating()
+			promise then return
+			mutatingFunction then try self.lentMutating()
 		end 'held'
 	end 'excepted'
 
@@ -1212,9 +1263,9 @@ type HeldCell
 
 	// lentMutating: a call of a function that returns borrowed lends a value that changes its captures to be read alone, and a
 	// call of it changes it.
-	function lentMutating() returns Option with HeldAnswer
+	function lentMutating() throws HeldRefusal
 		// A var that outlives the block is refused the value before any call of it.
-		if conflict == HeldConflict.scopeEnded then return Option.none
+		if conflict == HeldConflict.scopeEnded then return
 		match destination 'destination'
 			bound or
 			assigned or
@@ -1226,7 +1277,7 @@ type HeldCell
 			parameterField or
 			storedByCall or
 			lazyArgument then break
-			parallel then return Option.some(HeldAnswer.impossible(diag.errParallelWrite))
+			parallel then throw HeldRefusal.impossible(diag.errParallelWrite)
 			payload or
 			returned or
 			thrown or
@@ -1237,38 +1288,15 @@ type HeldCell
 			spawned or
 			staticValue or
 			setsArgument or
-			genericCode then return Option.none
+			genericCode then return
 		end 'destination'
-		return match source 'source'
+		match source 'source'
 			called or
 			tryFallback or
 			tryReturningArgument or
 			tryLeaving or
-			awaited gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable))
-			tupleMember gives match destination 'destination'
-				bound or
-				captured gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
-				assigned or
-				fieldAssigned or
-				parameterField or
-				storedByCall or
-				tupleItem or
-				coroutine or
-				beside or
-				parallel or
-				payload or
-				returned or
-				thrown or
-				forSubject or
-				matchBinding or
-				ifBinding or
-				message or
-				spawned or
-				staticValue or
-				lazyArgument or
-				setsArgument or
-				genericCode gives Option.some(HeldAnswer.impossible(diag.errAssignToImmutable))
-			end 'destination'
+			awaited then throw HeldRefusal.impossible(diag.errAssignToImmutable)
+			tupleMember then try self.lentMutatingMember()
 			named or
 			calledOwner or
 			calledBorrower or
@@ -1288,9 +1316,36 @@ type HeldCell
 			reassignedKeeping or
 			secondName or
 			lazyMethod or
-			lazyCall gives Option.none
+			lazyCall then return
 		end 'source'
 	end 'lentMutating'
+
+	function lentMutatingMember() throws HeldRefusal
+		match destination 'destination'
+			bound or
+			captured then throw HeldRefusal.impossible(diag.errMoveOutOfBorrow)
+			assigned or
+			fieldAssigned or
+			parameterField or
+			storedByCall or
+			tupleItem or
+			coroutine or
+			beside or
+			parallel or
+			payload or
+			returned or
+			thrown or
+			forSubject or
+			matchBinding or
+			ifBinding or
+			message or
+			spawned or
+			staticValue or
+			lazyArgument or
+			setsArgument or
+			genericCode then throw HeldRefusal.impossible(diag.errAssignToImmutable)
+		end 'destination'
+	end 'lentMutatingMember'
 
 	// keeping is how the destination takes a name's value. A new destination answers it.
 	function keeping() returns HeldKeeping
@@ -1322,21 +1377,26 @@ type HeldCell
 
 	// placeException: a place is bound where a call lends it, and what a name stands for already is moved to no other name. A
 	// member of the tuple that the statement itself makes is bound to no name, and may be assigned where a lent place was.
-	function placeException() returns Option with HeldAnswer
+	function placeException() throws HeldRefusal
 		// The variable of a for stands for an element, and what it gives is moved to no other name.
 		// An element of a caller's array is lent back as a place of its own.
-		if source == HeldOrigin.walked then return Option.none if destination == HeldDestination.coroutine or destination == HeldDestination.returned else Option.some(HeldAnswer.impossible(diag.errMoveOutOfBorrow))
-		if source != HeldOrigin.named and source != HeldOrigin.tupleMember then return Option.none
+		if source == HeldOrigin.walked 'walked'
+			try refuseWhere(destination != HeldDestination.coroutine and destination != HeldDestination.returned, refusal: HeldRefusal.impossible(diag.errMoveOutOfBorrow))
+			return
+		end 'walked'
+		if source != HeldOrigin.named and source != HeldOrigin.tupleMember then return
 		let ended = conflict == HeldConflict.ended
-		return match self.keeping() 'keeping'
-			binds gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField.clone() if ended else diag.errMoveOutOfBorrow.clone()))
-			stores gives Option.none if ended else Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
-			passes gives Option.none
+		match self.keeping() 'keeping'
+			binds then throw HeldRefusal.impossible(diag.errMoveOutOfField.clone() if ended else diag.errMoveOutOfBorrow.clone())
+			stores then try refuseWhere(not ended, refusal: HeldRefusal.impossible(diag.errMoveOutOfField))
+			passes then return
 		end 'keeping'
 	end 'placeException'
 
-	function lentRecordException() returns Option with HeldAnswer
-		return match destination 'destination'
+	function lentRecordException() throws HeldRefusal
+		// A lent try lends the cursor or the record itself, which is moved out of no borrow.
+		if source != HeldOrigin.tryReturningArgument then return
+		match destination 'destination'
 			bound or
 			assigned or
 			captured or
@@ -1351,28 +1411,28 @@ type HeldCell
 			staticValue or
 			lazyArgument or
 			setsArgument or
-			genericCode gives Option.none
+			genericCode then return
 			parameterField or
 			storedByCall or
 			fieldAssigned or
 			tupleItem or
 			payload or
 			thrown or
-			matchBinding gives Option.some(HeldAnswer.impossible(diag.errMoveOutOfField))
+			matchBinding then throw HeldRefusal.impossible(diag.errMoveOutOfField)
 		end 'destination'
 	end 'lentRecordException'
 
 	// functionAssigned: a var that a call lends a function value may be given another so lent, and one that owns its value none that
 	// borrows.
-	function functionAssigned() returns Option with HeldAnswer
-		return match source 'source'
+	function functionAssigned() throws HeldRefusal
+		match source 'source'
 			called or
 			tryFallback or
 			tryReturningArgument or
 			tryLeaving or
 			cast or
 			clone or
-			awaited gives Option.none
+			awaited then return
 			named or
 			calledOwner or
 			calledBorrower or
@@ -1391,7 +1451,7 @@ type HeldCell
 			reassignedKeeping or
 			secondName or
 			lazyMethod or
-			lazyCall gives Option.some(HeldAnswer.impossible(diag.errClosureBorrow))
+			lazyCall then throw HeldRefusal.impossible(diag.errClosureBorrow)
 		end 'source'
 	end 'functionAssigned'
 
@@ -3420,8 +3480,7 @@ end 'refusedBeside'
 // no accepted neighbour, so a calmed case of one is a case of nothing, unless d asks for the neighbour, which is refused as the
 // case is.
 function formCase(d CaseDraw, helper String, calm bool) returns CaseText
-	if not d.form.isSome() then panic("fuzz: a case of the tables of forms that drew no cell")
-	let drawn = d.form.clone().unwrap()
+	let drawn = d.drawnForm()
 	let answer = drawn.cell.answer()
 	let impossible = HeldSort.impossible.takes(answer)
 	let nothing = calm and impossible and not drawn.neighbour

@@ -20,15 +20,46 @@ let MostAlive = 3 as Count
 
 let MostEndingAtAStart = 1 as Count
 
-typealias HeldEpisode = Option with Episode
+union HeldEpisode
+	settled
+	ongoing(episode Episode)
 
-typealias HeldGeneration = Option with Generation
+	function isOngoing() returns bool
+		return match self 'state'
+			settled gives false
+			ongoing gives true
+		end 'state'
+	end 'isOngoing'
 
-typealias NamedRoot = Option with String
+	function take(consumes self) returns Episode throws Miss
+		match consumes self 'state'
+			ongoing(held) then return held
+			settled then throw Miss.notFound
+		end 'state'
+	end 'take'
+end 'HeldEpisode'
 
-typealias NamedWork = Option with RelayedWork
+union DeathRecord
+	unrecorded
+	noted(note DeathNote)
 
-typealias OpenedUri = Option with String
+	function isRecorded() returns bool
+		return match self 'state'
+			unrecorded gives false
+			noted gives true
+		end 'state'
+	end 'isRecorded'
+end 'DeathRecord'
+
+union DeathPlace
+	unmarked
+	marked(text String)
+end 'DeathPlace'
+
+union NamedWork
+	unknown
+	begun(work RelayedWork)
+end 'NamedWork'
 
 typealias Holds = Array with Hold
 
@@ -43,10 +74,10 @@ typealias KeptFindings = Array with KeptFinding
 type DeathManner
 	var words as String
 	var isFromOutside as bool
-	var place as Option with String
+	var place as DeathPlace
 
 	static function of(consumes words String, isFromOutside bool) returns DeathManner
-		return DeathManner{words: words, isFromOutside: isFromOutside, place: Option.none}
+		return DeathManner{words: words, isFromOutside: isFromOutside, place: DeathPlace.unmarked}
 	end 'of'
 
 	// isEvidence is whether the end says anything but that it happened, which every rule of what follows a death asks. One from outside
@@ -59,8 +90,8 @@ type DeathManner
 	// lastText is what a sentence of the deaths of several compilers, which may have ended each in its own way, says of the last.
 	function lastText() returns String
 		return match self.place 'place'
-			some(last) gives ", the last time ({self.words}) while {last}"
-			none gives ", the last time ({self.words})"
+			marked(last) gives ", the last time ({self.words}) while {last}"
+			unmarked gives ", the last time ({self.words})"
 		end 'place'
 	end 'lastText'
 
@@ -73,36 +104,36 @@ end 'DeathManner'
 // DeathNote is what a death is told by: how the compiler ended, and what it was at, none where it said nothing.
 type DeathNote
 	var manner as DeathManner
-	var work as Option with RelayedWork
+	var work as NamedWork
 
-	static function of(consumes manner DeathManner, consumes work Option with RelayedWork) returns DeathNote
+	static function of(consumes manner DeathManner, consumes work NamedWork) returns DeathNote
 		return DeathNote{manner: manner, work: work}
 	end 'of'
 
 	// doing is what the compiler was at, for the message that tells of the death.
 	function doing() returns String
 		return match self.manner.place 'place'
-			some(place) gives "{self.workText()}, {place}"
-			none gives self.workText()
+			marked(place) gives "{self.workText()}, {place}"
+			unmarked gives self.workText()
 		end 'place'
 	end 'doing'
 
 	function workText() returns String
 		return match self.work 'work'
-			some(last) gives doingOf(last)
-			none gives "serving"
+			begun(last) gives doingOf(last)
+			unknown gives "serving"
 		end 'work'
 	end 'workText'
 end 'DeathNote'
 
 function doingOf(work RelayedWork) returns String
 	match work.method 'method'
-		some(method) then return answeringText(method, documents: work.documents)
-		none then break
+		request(method) then return answeringText(method, documents: work.documents)
+		background then break
 	end 'method'
 	return match work.root 'root'
-		some(root) gives "checking {root}"
-		none gives "serving"
+		project(root) gives "checking {root}"
+		unplaced gives "serving"
 	end 'root'
 end 'doingOf'
 
@@ -115,11 +146,11 @@ end 'answeringText'
 // cache was tried, whether the next start is it, and how many starts it made, and holds, each of which allows one start more.
 type Episode
 	// The death that began it, none where a change did.
-	var death as Option with DeathNote
+	var death as DeathRecord
 	var triedCacheless as bool
 	var startsCacheless as bool
 	// The death of the replay with the cache.
-	var cachedDeath as Option with DeathNote
+	var cachedDeath as DeathRecord
 	var starts as Count
 	var holds as Count
 	// What its deaths were at that are evidence, and whether one was at no work it named.
@@ -134,8 +165,8 @@ type Episode
 	// What it ceased to ask, for the message that tells of it.
 	var ceased as StringArray
 
-	static function begun(consumes death Option with DeathNote, cacheless bool, holds Count) returns Episode
-		return Episode{death: death, triedCacheless: cacheless, startsCacheless: false, cachedDeath: Option.none, starts: 0, holds: holds, works: DiedAtWorks.create(0), diedUnnamed: false, replayDied: false, moved: StringArray.create(0), showsHold: false, ceased: StringArray.create(0)}
+	static function begun(consumes death DeathRecord, cacheless bool, holds Count) returns Episode
+		return Episode{death: death, triedCacheless: cacheless, startsCacheless: false, cachedDeath: DeathRecord.unrecorded, starts: 0, holds: holds, works: DiedAtWorks.create(0), diedUnnamed: false, replayDied: false, moved: StringArray.create(0), showsHold: false, ceased: StringArray.create(0)}
 	end 'begun'
 
 	function diedAt(mutates self, pieces DeathPieces)
@@ -148,15 +179,15 @@ type Episode
 	function goesOnWithoutTheCache(mutates self, cached DeathNote)
 		self.triedCacheless = true
 		self.startsCacheless = true
-		self.cachedDeath = Option.some(cached.clone())
+		self.cachedDeath = DeathRecord.noted(cached.clone())
 	end 'goesOnWithoutTheCache'
 
 	// recordsNext is whether its next replay is to record what it is at. After a death that is no evidence, one that records nothing, which
 	// is at full speed, comes first.
 	function recordsNext() returns bool
 		return match self.death 'death'
-			some(note) gives self.replayDied or note.manner.isEvidence()
-			none gives true
+			noted(note) gives self.replayDied or note.manner.isEvidence()
+			unrecorded gives true
 		end 'death'
 	end 'recordsNext'
 
@@ -188,7 +219,7 @@ type Episode
 	// any document may be of it.
 	function isToJudgeAnew() returns bool
 		if not self.startsCacheless then return false
-		return self.moved.containsWhere(function(uri String) gives self.diedUnnamed or self.works.containsWhere(function(work RelayedWork) gives readsDocument(work, uri: uri)))
+		return self.moved.containsWhere(function(uri String) gives self.diedUnnamed or self.works.containsWhere(function(work RelayedWork) gives coversDocument(work.root, documents: work.documents, uri: uri)))
 	end 'isToJudgeAnew'
 
 	// judgeAnew begins the episode again where it is to be. Every death stays counted (DeathCounts), so that changes cannot keep it from
@@ -197,7 +228,7 @@ type Episode
 		if not self.isToJudgeAnew() then return
 		self.triedCacheless = cacheless
 		self.startsCacheless = false
-		self.cachedDeath = Option.none
+		self.cachedDeath = DeathRecord.unrecorded
 		self.starts = 0
 		self.holds = 0
 	end 'judgeAnew'
@@ -208,14 +239,13 @@ type Episode
 	end 'startRefused'
 end 'Episode'
 
-// readsDocument is whether the document of uri is one of work, or lies in the project it is of.
-function readsDocument(work RelayedWork, uri String) returns bool
-	if work.documents.containsWhere(function(document String) gives sameDocument(document, b: uri)) then return true
-	return match work.root 'root'
-		some(root) gives liesBelow(uri, root: root)
-		none gives false
+function coversDocument(root NamedRoot, documents StringArray, uri String) returns bool
+	if namesDocument(documents, uri: uri) then return true
+	return match root 'root'
+		project(path) gives liesBelow(uri, root: path)
+		unplaced gives false
 	end 'root'
-end 'readsDocument'
+end 'coversDocument'
 
 // HeldAll is why nothing is served: each replay ended, the last as manner says, at no work it named. taken is the last change they were
 // given.
@@ -262,7 +292,7 @@ end 'CacheStanding'
 // client closed too, since it kills again when it is opened again; how the last compiler that tried it ended; whether edits alone
 // killed; what its deaths say of the disk cache.
 type Hold
-	var root as Option with String
+	var root as NamedRoot
 	var documents as StringArray
 	var manner as DeathManner
 	var byEdit as bool
@@ -276,7 +306,7 @@ type Hold
 	// How many of the last trials in a row ended in a way that is no evidence.
 	var cutTrials as Count
 
-	static function of(consumes root Option with String, consumes documents StringArray, consumes manner DeathManner, byEdit bool, cache CacheStanding, triedAt ChangeNumber) returns Hold
+	static function of(consumes root NamedRoot, consumes documents StringArray, consumes manner DeathManner, byEdit bool, cache CacheStanding, triedAt ChangeNumber) returns Hold
 		return Hold{root: root, documents: documents, manner: manner, byEdit: byEdit, cache: cache, triedAt: triedAt, documentAt: 0, fileAt: 0, fileTrials: 0, cutTrials: 0}
 	end 'of'
 
@@ -311,34 +341,22 @@ type Hold
 
 	// isAt is whether work is of the held project or of a document of it.
 	function isAt(work RelayedWork) returns bool
-		if self.documents.containsWhere(function(document String) gives work.documents.containsWhere(function(uri String) gives sameDocument(document, b: uri))) then return true
+		if self.wasGiven(work.documents) then return true
 		return match self.root 'root'
-			some(held) gives work.root.holds(held)
-			none gives false
+			project(held) gives work.root.holds(held)
+			unplaced gives false
 		end 'root'
 	end 'isAt'
 
-	function names(uri String) returns bool
-		return self.documents.containsWhere(function(document String) gives sameDocument(document, b: uri))
-	end 'names'
-
 	// wasGiven is whether a compiler given the documents of uris was given one of it.
 	function wasGiven(uris StringArray) returns bool
-		return uris.containsWhere(function(uri String) gives self.names(uri))
+		return uris.containsWhere(function(uri String) gives namesDocument(self.documents, uri: uri))
 	end 'wasGiven'
-
-	// covers is whether the file of uri lies in the held project.
-	function covers(uri String) returns bool
-		return match self.root 'root'
-			some(held) gives self.names(uri) or liesBelow(uri, root: held)
-			none gives self.names(uri)
-		end 'root'
-	end 'covers'
 
 	function place() returns String
 		return match self.root 'root'
-			some(path) gives path.clone()
-			none gives documentPathOf(try self.documents.get(0) otherwise panic("Hold.place: a hold is of a document"))
+			project(path) gives path.clone()
+			unplaced gives documentPathOf(try self.documents.get(0) otherwise panic("Hold.place: a hold is of a document"))
 		end 'root'
 	end 'place'
 
@@ -350,17 +368,17 @@ type Hold
 end 'Hold'
 
 function liesBelow(uri String, root String) returns bool
-	return project.pathBelow(documentPathOf(uri), dir: root).isSome()
+	return project.spelledBelow(documentPathOf(uri), dir: root)
 end 'liesBelow'
 
 function cacheText(note DeathNote) returns String
 	let root = match note.work 'work'
-		some(work) gives work.root.clone()
-		none gives NamedRoot.none
+		begun(work) gives work.root.clone()
+		unknown gives NamedRoot.unplaced
 	end 'work'
 	let checked = match root 'root'
-		some(path) gives "checked {path}"
-		none gives "started on this session"
+		project(path) gives "checked {path}"
+		unplaced gives "started on this session"
 	end 'root'
 	return "{LogLead}the compiler ended ({note.manner.words}) each time it {checked} with maxon's disk cache, and not without it, so this session runs without the cache: project files' runs are not kept and projects' release records are not read. `maxon cache clear` empties the cache."
 end 'cacheText'
@@ -390,47 +408,48 @@ let AllWaitsForAnEditText = "the compiler ended on this session after each of th
 
 // isAttributable is whether a death at work says something of a project or a document. The relay's own question does not.
 function isAttributable(work RelayedWork) returns bool
-	return not work.method.holds(MethodRelaySettled) and (work.root.isSome() or not work.documents.isEmpty())
+	return not work.method.holds(MethodRelaySettled) and (work.root.isPlaced() or not work.documents.isEmpty())
 end 'isAttributable'
 
 // lastWork is the last piece that began of the works a compiler died at, which is what its strand was at.
-function lastWork(works BegunWorks) returns Option with BegunWork
-	var last = Option.none as Option with BegunWork
-	for begun in works 'works'
-		if isAttributable(begun.work) then last = Option.some(begun.clone())
+function lastWork(works BegunWorks) returns borrowed BegunWork throws Miss
+	var at = works.count()
+	while at > 0 'works'
+		at = table.predecessor(at)
+		let begun = try works.get(at) otherwise panic("lastWork: a work in the list is missing")
+		if isAttributable(begun.work) then return begun
 	end 'works'
-	return last
+	throw Miss.notFound
 end 'lastWork'
 
 // noteOf is the death of compiler, which ended as manner says, at the last piece of its work.
 function noteOf(compiler RelayCompiler, consumes manner DeathManner) returns DeathNote
-	let work = match lastWork(compiler.record.works) 'last'
-		some(begun) gives Option.some(begun.work.clone())
-		none gives NamedWork.none
-	end 'last'
+	let work = try NamedWork.begun(lastWork(compiler.record.works).work.clone()) otherwise NamedWork.unknown
 	return DeathNote.of(manner, work: work)
 end 'noteOf'
 
-// countedOf is what the deaths of a compiler at work are counted at, none where the work is the relay's own question or is of nothing it
-// names. The documents that the client has open are among open.
-function countedOf(work RelayedWork, open RelayDocuments) returns Option with CountedWork
+function countedOf(work RelayedWork, open RelayDocuments) returns CountedWork throws Miss
 	match work.method 'method'
-		some(method) then return Option.none if method == MethodRelaySettled else Option.some(CountedWork.request(method.clone(), document: openedAmong(open, uri: firstOf(work.documents))))
-		none then return Option.some(CountedWork.project(projectOf(work))) if isAttributable(work) else Option.none
+		background then break
+		request(method) then return try countedRequest(method, documents: work.documents, open: open)
 	end 'method'
+	if not isAttributable(work) then throw Miss.notFound
+	return CountedWork.project(projectOf(work))
 end 'countedOf'
 
-function firstOf(uris StringArray) returns OpenedUri
-	return Option.some(try uris.get(0).clone() otherwise return Option.none)
-end 'firstOf'
+function countedRequest(method String, documents StringArray, open RelayDocuments) returns CountedWork throws Miss
+	if method == MethodRelaySettled then throw Miss.notFound
+	var document = RequestUri.unspecified
+	if not documents.isEmpty() 'first'
+		let uri = table.itemAt(documents, at: 0)
+		if containsDocument(open, uri: uri) then document = RequestUri.named(uri.clone())
+	end 'first'
+	return CountedWork.request(method.clone(), document: document)
+end 'countedRequest'
 
-// openedAmong is uri where a document of open is it.
-function openedAmong(open RelayDocuments, uri Option with String) returns OpenedUri
-	return match uri 'uri'
-		some(named) gives Option.some(named.clone()) if open.containsWhere(function(document RelayDocument) gives sameDocument(document.uri, b: named)) else OpenedUri.none
-		none gives OpenedUri.none
-	end 'uri'
-end 'openedAmong'
+function containsDocument(open RelayDocuments, uri String) returns bool
+	return open.containsWhere(function(document RelayDocument) gives sameDocument(document.uri, b: uri))
+end 'containsDocument'
 
 function showHeld(uri String, text String)
 	var findings = Findings.create(0)
@@ -441,20 +460,20 @@ end 'showHeld'
 extension Relay
 	// outputOver takes in the end of a compiler's output, which is the end of the compiler. The session loses its compiler here, and
 	// the death is judged once the compiler is over (releaseIfOver).
-	function outputOver(mutates self, generation Generation, consumes broken Option with String)
+	function outputOver(mutates self, generation Generation, consumes broken BrokenOutput)
 		self.forwardStderr()
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.outputOver: the compiler was just found")
 		self.compilers.get(at).child.stdoutOpen = false
 		// One that the relay ended for its silence ends its output as well.
-		if not self.compilers.get(at).brokenBy.isSome() then self.compilers.get(at).brokenBy = broken
+		if not self.compilers.get(at).brokenBy.isBroken() then self.compilers.get(at).brokenBy = broken
 		self.endAt(at)
 		if self.current.holds(generation) then self.currentLost(generation)
 		self.releaseIfOver(generation)
 	end 'outputOver'
 
 	function currentLost(mutates self, generation Generation)
-		self.current = Option.none
+		self.current = HeldGeneration.detached
 		self.answerInitializeInProcess()
 		self.failInFlight(EndedText, sparesInitialize: false)
 		self.takeBackFrom(generation)
@@ -464,21 +483,22 @@ extension Relay
 	// died judges the death of the compiler that served, unless a later version took its place.
 	function died(mutates self, compiler RelayCompiler, ending toolchild.ChildEnd)
 		if self.shutdownRequested then return
-		match startRefusedBy(compiler, ending: ending) 'refused'
-			some(status) then self.startEndedFromOutside(status)
-			none then self.judgeDeath(compiler, ending: ending)
+		if let status = try startRefusedBy(compiler, ending: ending) 'refused'
+			self.startEndedFromOutside(status)
+			return
 		end 'refused'
+		self.judgeDeath(compiler, ending: ending)
 	end 'died'
 
 	// judgeDeath counts the death of a compiler that served, and does what follows by the counts.
 	function judgeDeath(mutates self, compiler RelayCompiler, ending toolchild.ChildEnd)
 		let death = noteOf(compiler, manner: compiler.mannerOf(ending))
 		self.reportDeath(death)
-		match consumes exchange(self.episode, value: HeldEpisode.none) 'episode'
-			some(begun) then self.replayDied(compiler, death: death, begun: begun)
-			none then self.servingDied(compiler, death: death)
+		match consumes exchange(self.episode, value: HeldEpisode.settled) 'episode'
+			ongoing(begun) then self.replayDied(compiler, death: death, begun: begun)
+			settled then self.servingDied(compiler, death: death)
 		end 'episode'
-		if not self.episode.isSome() or self.restartDue then return
+		if not self.episode.isOngoing() or self.restartDue then return
 		self.restartDue = true
 		self.retryLater(outlasted(compiler.heardAt))
 	end 'judgeDeath'
@@ -498,7 +518,7 @@ extension Relay
 		if compiler.diedTogether() and death.manner.isEvidence() 'together'
 			// One that hung so leaves one task at a time too: that way is known to settle.
 			self.oneTaskAtATime = true
-			self.oneTaskUntold = Option.some(oneTaskText(death, why: compiler.child.marks.togetherWords(compiler.wasSilent())))
+			self.oneTaskUntold = Warning.untold(oneTaskText(death, why: compiler.child.marks.togetherWords(compiler.wasSilent())))
 			self.episode = self.counts.togetherDied(begun).episode.clone()
 			return
 		end 'together'
@@ -508,7 +528,7 @@ extension Relay
 		let doubt = CacheStanding.doubted if begun.startsCacheless else CacheStanding.untold
 		let verdict = self.counts.replayDied(begun, death: death, pieces: pieces)
 		self.follows(verdict, manner: death.manner, byEdit: false, cache: doubt.after(death.manner, cached: compiler.cached))
-		if not self.episode.isSome() then self.holdAll(death.manner.clone(), taken: compiler.givenAt)
+		if not self.episode.isOngoing() then self.holdAll(death.manner.clone(), taken: compiler.givenAt)
 	end 'replayDied'
 
 	// follows holds what a verdict on a death holds, and goes on with its episode.
@@ -523,10 +543,8 @@ extension Relay
 	function piecesOf(compiler RelayCompiler, isHoldable WorkTest) returns DeathPieces
 		var pieces = DeathPieces.create(0)
 		for begun in compiler.record.works 'works'
-			match consumes countedOf(begun.work, open: self.documents) 'counted'
-				some(counted) then pieces = withPiece(pieces, piece: DeathPiece.of(counted, begun: begun, isHoldable: isHoldable(begun.work)))
-				none then continue 'works'
-			end 'counted'
+			let counted = try countedOf(begun.work, open: self.documents) otherwise continue 'works'
+			pieces = withPiece(pieces, piece: DeathPiece.of(counted, begun: begun, isHoldable: isHoldable(begun.work)))
 		end 'works'
 		return pieces
 	end 'piecesOf'
@@ -534,23 +552,23 @@ extension Relay
 	function judgeAnew(mutates self)
 		let runsCacheless = self.cacheless
 		match self.episode 'episode'
-			some(mutates held) then held.judgeAnew(runsCacheless)
-			none then return
+			ongoing(mutates held) then held.judgeAnew(runsCacheless)
+			settled then return
 		end 'episode'
 	end 'judgeAnew'
 
 	// openAmong are those of uris that the client has open and that no hold names yet.
 	function openAmong(uris StringArray) returns StringArray
-		return uris.clone().filter(function(uri String) gives self.documents.containsWhere(function(document RelayDocument) gives sameDocument(document.uri, b: uri)) and not self.holdOf(uri).isSome())
+		return uris.clone().filter(function(uri String) gives containsDocument(self.documents, uri: uri) and not self.isHeld(uri))
 	end 'openAmong'
 
-	function hold(mutates self, consumes root Option with String, consumes uris StringArray, manner DeathManner, byEdit bool, cache CacheStanding, triedAt ChangeNumber)
+	function hold(mutates self, consumes root NamedRoot, consumes uris StringArray, manner DeathManner, byEdit bool, cache CacheStanding, triedAt ChangeNumber)
 		if uris.isEmpty() then return
 		var held = Hold.of(root, documents: uris, manner: manner.clone(), byEdit: byEdit, cache: cache, triedAt: triedAt)
 		held.documentAt = self.closeChange
 		held.fileAt = self.fileChange
 		for document in self.documents 'documents'
-			if document.changedAt > held.documentAt and held.covers(document.uri) then held.documentAt = document.changedAt
+			if document.changedAt > held.documentAt and coversDocument(held.root, documents: held.documents, uri: document.uri) then held.documentAt = document.changedAt
 		end 'documents'
 		self.showHold(held)
 		self.holds.push(held)
@@ -560,7 +578,7 @@ extension Relay
 	function showHold(mutates self, hold Hold)
 		let text = hold.text()
 		for uri in self.openOf(hold) 'documents'
-			self.nowShows(uri, generation: HeldGeneration.none, shows: false)
+			self.nowShows(uri, generation: HeldGeneration.detached, shows: false)
 			showHeld(uri, text: text)
 		end 'documents'
 	end 'showHold'
@@ -569,7 +587,7 @@ extension Relay
 	function openOf(hold Hold) returns StringArray
 		var uris = StringArray.create(0)
 		for document in self.documents 'documents'
-			if hold.names(document.uri) then uris.push(document.uri.clone())
+			if namesDocument(hold.documents, uri: document.uri) then uris.push(document.uri.clone())
 		end 'documents'
 		return uris
 	end 'openOf'
@@ -577,9 +595,9 @@ extension Relay
 	function holdAll(mutates self, consumes manner DeathManner, taken ChangeNumber)
 		let held = HeldAll.of(manner, taken: taken)
 		for document in self.documents.clone() 'documents'
-			if not self.holdOf(document.uri).isSome() then self.showHeldAll(document.uri, text: held.text())
+			if not self.isHeld(document.uri) then self.showHeldAll(document.uri, text: held.text())
 		end 'documents'
-		self.heldAll = Option.some(held)
+		self.heldAll = HeldService.held(held)
 		if self.fileStarts == FileTrialsInARow and self.documentChange <= taken then self.report(AllWaitsForAnEditText)
 		if self.changes > taken then self.tryAll(self.documentChange <= taken)
 	end 'holdAll'
@@ -587,79 +605,73 @@ extension Relay
 	// showHeldAll shows on a document that nothing is served. The next compiler that settles clears it as it does what a dead one
 	// published.
 	function showHeldAll(mutates self, uri String, text String)
-		self.nowShows(uri, generation: HeldGeneration.none, shows: true)
+		self.nowShows(uri, generation: HeldGeneration.detached, shows: true)
 		showHeld(uri, text: text)
 	end 'showHeldAll'
 
 	// tryAll begins an episode at a change where everything is held, unless files alone (byFile) have begun FileTrialsInARow in a row.
 	function tryAll(mutates self, byFile bool)
-		if not self.heldAll.isSome() or self.episode.isSome() then return
+		if not self.heldAll.isHeld() or self.episode.isOngoing() then return
 		if byFile and self.fileStarts >= FileTrialsInARow then return
 		self.fileStarts = table.successor(self.fileStarts) if byFile else 0
-		self.episode = Option.some(Episode.begun(Option.none, cacheless: self.cacheless, holds: 0))
+		self.episode = HeldEpisode.ongoing(Episode.begun(DeathRecord.unrecorded, cacheless: self.cacheless, holds: 0))
 		self.restartDue = true
 		self.retryLater(false)
 	end 'tryAll'
 
-	function holdOf(uri String) returns Position
-		for (at, hold) in self.holds.enumerated() 'holds'
-			if hold.names(uri) then return Position.some(at)
+	function holdOf(uri String, open bool) returns borrowed Hold throws Miss
+		for at in 0 upto self.holds.count() 'holds'
+			if namesDocument(self.holds.get(at).documents, uri: uri) then return self.holds.get(at)
 		end 'holds'
-		return Position.none
+		if open then throw Miss.notFound
+		let at = try self.holdCovering(uri)
+		return try self.holds.get(at) otherwise panic("Relay.holdOf: the hold was just found")
 	end 'holdOf'
 
-	function holdCovering(uri String) returns Position
+	function isHeld(uri String) returns bool
+		return self.holds.containsWhere(function(hold Hold) gives namesDocument(hold.documents, uri: uri))
+	end 'isHeld'
+
+	function holdCovering(uri String) returns ElementIndex throws Miss
 		for (at, hold) in self.holds.enumerated() 'holds'
-			if hold.covers(uri) then return Position.some(at)
+			if coversDocument(hold.root, documents: hold.documents, uri: uri) then return at
 		end 'holds'
-		return Position.none
+		throw Miss.notFound
 	end 'holdCovering'
 
-	// heldReason is why a request of method on the document of uri is answered by no compiler, none where one is asked.
-	function heldReason(method String, document Option with String) returns Option with String
-		let refusal = self.counts.refusalText(method, document: openedAmong(self.documents, uri: document))
-		if refusal.isSome() then return refusal
-		match document 'document'
-			some(uri) then return self.heldDocumentText(uri)
-			none then return Option.none
+	function requireUnheld(method String, document RequestUri, opened RequestUri) throws WorkRefusal
+		try self.counts.requireAllowed(method, document: opened)
+		let held = try self.requestHold(document, open: opened.isNamed()) otherwise return
+		throw WorkRefusal.refused(held.text())
+	end 'requireUnheld'
+
+	function requestHold(document RequestUri, open bool) returns borrowed Hold throws Miss
+		return match document 'document'
+			named(uri) gives try self.holdOf(uri, open: open)
+			unspecified throws Miss.notFound
 		end 'document'
-	end 'heldReason'
-
-	function heldDocumentText(uri String) returns Option with String
-		let found = match self.holdOf(uri) 'named'
-			some(at) gives Position.some(at)
-			none gives Position.none if self.isOpen(uri) else self.holdCovering(uri)
-		end 'named'
-		return match found 'held'
-			some(at) gives Option.some((try self.holds.get(at) otherwise panic("Relay.heldDocumentText: the hold was just found")).text())
-			none gives Option.none
-		end 'held'
-	end 'heldDocumentText'
-
-	function isOpen(uri String) returns bool
-		return self.documents.containsWhere(function(document RelayDocument) gives sameDocument(document.uri, b: uri))
-	end 'isOpen'
+	end 'requestHold'
 
 	// isHeldOpen is whether the client has the document of uri open and is shown why it is held.
 	function isHeldOpen(uri String) returns bool
-		return self.holdOf(uri).isSome() and self.isOpen(uri)
+		return self.isHeld(uri) and containsDocument(self.documents, uri: uri)
 	end 'isHeldOpen'
 
 	// keptBack is whether what the serving compiler publishes on uri is kept from the client, whose document is held.
 	function keptBack(mutates self, uri String, body String, shows bool, generation Generation) returns bool
-		if not self.holdOf(uri).isSome() then return false
+		if not self.isHeld(uri) then return false
 		self.keptFindings = exchange(self.keptFindings, value: KeptFindings.create(0)).filter(function(kept KeptFinding) gives not sameDocument(kept.uri, b: uri))
 		if shows then self.keptFindings.push(KeptFinding.of(uri.clone(), body: body.clone(), generation: generation))
-		return self.isOpen(uri)
+		return containsDocument(self.documents, uri: uri)
 	end 'keptBack'
 
 	// takesHeldNotice is whether the notice of method on the document of uri, which change numbers, is of a held one, which no serving
 	// compiler hears of. A change of any document of a held project has its hold tried again.
 	function takesHeldNotice(mutates self, method String, uri String, change ChangeNumber) returns bool
-		let isNamed = self.holdOf(uri).isSome()
+		let isNamed = self.isHeld(uri)
 		if method == MethodDidOpen and not isNamed then return self.opensBesideAHold(uri, change: change)
 		for mutates hold in self.holds 'holds'
-			if hold.covers(uri) then hold.documentAt = change
+			if coversDocument(hold.root, documents: hold.documents, uri: uri) then hold.documentAt = change
 		end 'holds'
 		if not isNamed then return false
 		if method == MethodDidOpen then self.showReopened(uri)
@@ -668,26 +680,20 @@ extension Relay
 	end 'takesHeldNotice'
 
 	function showReopened(mutates self, uri String)
-		match self.heldDocumentText(uri) 'held'
-			some(text) then showHeld(uri, text: text)
-			none panic("Relay.showReopened: a hold names the document")
-		end 'held'
-		self.nowShows(uri, generation: HeldGeneration.none, shows: false)
+		let held = try self.holdOf(uri, open: true) otherwise panic("Relay.showReopened: a hold names the document")
+		showHeld(uri, text: held.text())
+		self.nowShows(uri, generation: HeldGeneration.detached, shows: false)
 	end 'showReopened'
 
 	// opensBesideAHold holds a document opened in a held project, where uri is in one, apart from the hold: it may be of a project within,
 	// which kills nothing. The hold itself is tried with a text that is known to kill only once that changes, but for a file again.
 	function opensBesideAHold(mutates self, uri String, change ChangeNumber) returns bool
-		var beside = Option.none as Option with Hold
-		for mutates hold in self.holds 'holds'
-			if not hold.covers(uri) then continue 'holds'
-			hold.fileTrials = 0
-			if not beside.isSome() then beside = Option.some(hold.clone())
+		let first = try self.holdCovering(uri) otherwise return false
+		for at in (first as Count) upto self.holds.count() 'holds'
+			if at == first or coversDocument(self.holds.get(at).root, documents: self.holds.get(at).documents, uri: uri) then self.holds.get(at).fileTrials = 0
 		end 'holds'
-		match consumes beside 'beside'
-			some(hold) then self.hold(hold.root.clone(), uris: [uri.clone()], manner: hold.manner, byEdit: hold.byEdit, cache: hold.cache, triedAt: try change - 1 otherwise panic("Relay.opensBesideAHold: the first change is numbered one"))
-			none then return false
-		end 'beside'
+		let held = try self.holds.get(first).clone() otherwise panic("Relay.opensBesideAHold: the hold was just found")
+		self.hold(held.root.clone(), uris: [uri.clone()], manner: held.manner, byEdit: held.byEdit, cache: held.cache, triedAt: try change - 1 otherwise panic("Relay.opensBesideAHold: the first change is numbered one"))
 		return true
 	end 'opensBesideAHold'
 
@@ -698,7 +704,7 @@ extension Relay
 			return
 		end 'unkept'
 		let last = try self.keptFindings.get(at).clone() otherwise panic("Relay.closeHeld: the findings were just found")
-		self.nowShows(last.uri, generation: Option.some(last.generation), shows: true)
+		self.nowShows(last.uri, generation: HeldGeneration.attached(last.generation), shows: true)
 		self.send(last.body)
 	end 'closeHeld'
 
@@ -707,10 +713,10 @@ extension Relay
 		self.counts.moved(uri, opened: method == MethodDidOpen)
 		if method == MethodDidClose then self.closeChange = change
 		match self.episode 'episode'
-			some(mutates held) then held.moved.push(uri.clone())
-			none then break
+			ongoing(mutates held) then held.moved.push(uri.clone())
+			settled then break
 		end 'episode'
-		if self.heldAll.isSome() then self.heldAllMoved(method, uri: uri)
+		if self.heldAll.isHeld() then self.heldAllMoved(method, uri: uri)
 	end 'documentMoved'
 
 	// editPassed takes in that the serving compiler was given an edit of the document at uri.
@@ -721,12 +727,12 @@ extension Relay
 
 	function heldAllMoved(mutates self, method String, uri String)
 		let text = match self.heldAll 'heldAll'
-			some(held) gives held.text()
-			none panic("Relay.heldAllMoved: everything is held")
+			held(all) gives all.text()
+			serving panic("Relay.heldAllMoved: everything is held")
 		end 'heldAll'
 		if method == MethodDidOpen then self.showHeldAll(uri, text: text)
 		if method == MethodDidClose 'closed'
-			self.nowShows(uri, generation: HeldGeneration.none, shows: false)
+			self.nowShows(uri, generation: HeldGeneration.detached, shows: false)
 			publishCleared(uri)
 		end 'closed'
 		self.tryAll(false)
@@ -747,7 +753,7 @@ extension Relay
 		self.fileChange = change
 		self.counts.moved(uri, opened: false)
 		for mutates hold in self.holds 'holds'
-			if hold.covers(uri) then hold.fileAt = change
+			if coversDocument(hold.root, documents: hold.documents, uri: uri) then hold.fileAt = change
 		end 'holds'
 		self.tryAll(true)
 	end 'fileMoved'
@@ -804,9 +810,9 @@ extension Relay
 		self.counts.replaySettled()
 		self.fileStarts = 0
 		let recorded = self.compilers.get(at).child.marks.asked()
-		match consumes exchange(self.episode, value: HeldEpisode.none) 'episode'
-			some(settled) then self.tellOf(settled, recorded: recorded)
-			none then break
+		match consumes exchange(self.episode, value: HeldEpisode.settled) 'episode'
+			ongoing(over) then self.tellOf(over, recorded: recorded)
+			settled then break
 		end 'episode'
 		self.clearStale(generation)
 		self.askEditsSettled()
@@ -815,32 +821,28 @@ extension Relay
 
 	// tellOf tells the user, once, what an episode that ended came to, where no diagnostic says it.
 	function tellOf(mutates self, consumes over Episode, recorded bool)
-		let oneTask = exchange(self.oneTaskUntold, value: Option.none as Option with String)
+		let oneTask = exchange(self.oneTaskUntold, value: Warning.silent)
 		match oneTask 'oneTask'
-			some(text) then warnReader(text)
-			none then break
+			untold(text) then warnReader(text)
+			silent then break
 		end 'oneTask'
 		if over.startsCacheless 'cacheless'
 			self.cacheless = true
 			match over.cachedDeath 'death'
-				some(note) then warnReader(cacheText(note))
-				none panic("Relay.tellOf: a replay without the cache follows the death of one with it")
+				noted(note) then warnReader(cacheText(note))
+				unrecorded panic("Relay.tellOf: a replay without the cache follows the death of one with it")
 			end 'death'
 		end 'cacheless'
 		match over.death 'death'
-			some(note) then tellOfDeath(note, ceased: over.ceased, isShown: over.startsCacheless or over.showsHold or oneTask.isSome(), recorded: recorded)
-			none then return
+			noted(note) then tellOfDeath(note, ceased: over.ceased, isShown: over.startsCacheless or over.showsHold or oneTask.isUntold(), recorded: recorded)
+			unrecorded then return
 		end 'death'
 	end 'tellOf'
 
 	// askEditsSettled asks the serving compiler to say when it has settled an edit of a project whose deaths are counted, which ends the
 	// count.
 	function askEditsSettled(mutates self)
-		var generation = 0 as Generation
-		match self.settledCurrent() 'current'
-			some(held) then generation = held
-			none then return
-		end 'current'
+		let generation = try self.settledCurrent() otherwise return
 		let at = self.placeOf(generation)
 		if at >= self.compilers.count() then panic("Relay.askEditsSettled: the compiler was just found")
 		if self.compilers.get(at).isAskedOfEdits() or not self.counts.awaitsAnEdit(self.compilers.get(at).givenAt) then return
@@ -855,12 +857,21 @@ extension Relay
 	end 'editsSettled'
 
 	// settledCurrent is the serving compiler once it has settled the documents it started with.
-	function settledCurrent() returns Option with Generation
-		match self.current 'current'
-			some(generation) then return Option.some(generation) if self.hasSettled(generation) else Option.none
-			none then return Option.none
+	function settledCurrent() returns Generation throws Miss
+		let generation = match self.current 'current'
+			attached(held) gives held
+			detached throws Miss.notFound
 		end 'current'
+		if not self.hasSettled(generation) then throw Miss.notFound
+		return generation
 	end 'settledCurrent'
+
+	function hasSettledCurrent() returns bool
+		return match self.current 'current'
+			attached(generation) gives self.hasSettled(generation)
+			detached gives false
+		end 'current'
+	end 'hasSettledCurrent'
 
 	function hasSettled(generation Generation) returns bool
 		return (try self.compilers.get(self.placeOf(generation)) otherwise panic("Relay.hasSettled: the compiler was just found")).stage == CompilerStage.settled
@@ -868,7 +879,7 @@ extension Relay
 
 	// isTriable is whether a compiler is to try the hold: it changed since one did, and a document of it is open.
 	function isTriable(hold Hold) returns bool
-		return hold.isDue() and self.documents.containsWhere(function(document RelayDocument) gives hold.names(document.uri))
+		return hold.isDue() and self.documents.containsWhere(function(document RelayDocument) gives namesDocument(hold.documents, uri: document.uri))
 	end 'isTriable'
 
 	// triedDocuments are the documents that a trial is given: every open one but those of a hold that nothing changed since they ended a
@@ -876,44 +887,44 @@ extension Relay
 	function triedDocuments() returns StringArray
 		var uris = StringArray.create(0)
 		for document in self.documents 'documents'
-			if not self.holds.containsWhere(function(hold Hold) gives hold.names(document.uri) and not hold.isDue()) then uris.push(document.uri.clone())
+			if not self.holds.containsWhere(function(hold Hold) gives namesDocument(hold.documents, uri: document.uri) and not hold.isDue()) then uris.push(document.uri.clone())
 		end 'documents'
 		return uris
 	end 'triedDocuments'
 
 	// tryHeld has a hold that changed tried after a pause, which doubles from one trial to the next, while a compiler serves.
 	function tryHeld(mutates self)
-		if self.trial.isSome() or self.trialArmed or self.startWaits or self.shutdownRequested then return
-		if not self.settledCurrent().isSome() or not self.holds.containsWhere(function(hold Hold) gives self.isTriable(hold)) then return
-		if outlasted(self.triedLast) then self.trialPause = RetryWait.none
-		var pause = match consumes exchange(self.trialPause, value: RetryWait.none) 'pause'
-			some(held) gives held
-			none gives checkout.slotPause()
+		if self.trial.isAttached() or self.trialArmed or self.startWaits or self.shutdownRequested then return
+		if not self.hasSettledCurrent() or not self.holds.containsWhere(function(hold Hold) gives self.isTriable(hold)) then return
+		if outlasted(self.triedLast) then self.trialPause = RetryWait.fresh
+		var pause = match consumes exchange(self.trialPause, value: RetryWait.fresh) 'pause'
+			paused(held) gives held
+			fresh gives checkout.slotPause()
 		end 'pause'
 		self.trialArmed = true
 		self.arrivals.push(async arrivalAfter(pause.take(), arrival: RelayArrival.trialDue))
-		self.trialPause = RetryWait.some(pause)
+		self.trialPause = RetryWait.paused(pause)
 	end 'tryHeld'
 
 	// trialIsDue starts a compiler that tries the holds that are due, without the disk cache where that may be what kills one of them. A
 	// trial too many beside those that end waits for an end.
 	function trialIsDue(mutates self)
 		self.trialArmed = false
-		if self.trial.isSome() or self.startWaits or self.shutdownRequested or not self.settledCurrent().isSome() then return
+		if self.trial.isAttached() or self.startWaits or self.shutdownRequested or not self.hasSettledCurrent() then return
 		if self.endingCompilers() > MostEndingAtAStart then return
 		let due = self.holds.clone().filter(function(hold Hold) gives self.isTriable(hold))
 		if due.isEmpty() then return
 		if self.refusesOverBound(self.episode.clone()) then return
 		let cached = not self.cacheless and not due.containsWhere(function(hold Hold) gives hold.cache == CacheStanding.doubted)
 		let uris = self.triedDocuments()
-		self.triedLast = Option.some(Clock.nowMs())
+		self.triedLast = RelayTime.at(Clock.nowMs())
 		let tool = try self.spawnSlot(cached) otherwise (failure) 'unspawned'
 			self.trialRefused(failure)
 			return
 		end 'unspawned'
 		let generation = self.begun(tool, role: CompilerRole.tries, cached: cached, replaces: false)
-		self.trial = Option.some(generation)
-		self.replay(generation, given: uris, marks: Option.some(RelayMarks.alone))
+		self.trial = HeldGeneration.attached(generation)
+		self.replay(generation, given: uris, marks: Recording.recording(RelayMarks.alone))
 	end 'trialIsDue'
 
 	function trialRefused(mutates self, failure MxSubprocessError)
@@ -962,14 +973,14 @@ extension Relay
 	// release gives the documents of a hold that is over to the serving compiler.
 	function release(mutates self, hold Hold)
 		let serving = match self.current 'current'
-			some(generation) gives generation
-			none panic("Relay.release: a trial runs only while a compiler serves")
+			attached(generation) gives generation
+			detached panic("Relay.release: a trial runs only while a compiler serves")
 		end 'current'
 		// The deaths that edits alone brought are not of the project as it is opened, which is all that a trial tells of.
 		if not hold.byEdit then self.counts.trialPassed(hold.place())
-		self.keptFindings = exchange(self.keptFindings, value: KeptFindings.create(0)).filter(function(kept KeptFinding) gives not hold.names(kept.uri))
+		self.keptFindings = exchange(self.keptFindings, value: KeptFindings.create(0)).filter(function(kept KeptFinding) gives not namesDocument(hold.documents, uri: kept.uri))
 		for document in self.documents.clone() 'documents'
-			if not hold.names(document.uri) then continue 'documents'
+			if not namesDocument(hold.documents, uri: document.uri) then continue 'documents'
 			publishCleared(document.uri)
 			self.sendNoticed(serving, body: document.openedText(), uri: document.uri, change: document.changedAt)
 		end 'documents'
@@ -978,8 +989,8 @@ extension Relay
 	// trialDied keeps the holds that the compiler tried and was at, each that it was given where it was at none. A start that was refused
 	// tries nothing, as does one whose end is no evidence (Hold.isTriedBy).
 	function trialDied(mutates self, compiler RelayCompiler, ending toolchild.ChildEnd)
-		self.trial = Option.none
-		if startRefusedBy(compiler, ending: ending).isSome() then return
+		self.trial = HeldGeneration.detached
+		if isStartRefused(compiler, ending: ending) then return
 		let death = noteOf(compiler, manner: compiler.mannerOf(ending))
 		self.reportDeath(death)
 		let isNamed = self.holds.containsWhere(function(hold Hold) gives hold.wasGiven(compiler.given) and compiler.isAt(hold))
@@ -1004,9 +1015,9 @@ extension Relay
 
 	// endTrial ends the compiler that tries what is held, whose result no longer counts.
 	function endTrial(mutates self)
-		match exchange(self.trial, value: HeldGeneration.none) 'trial'
-			some(generation) then self.retire(generation)
-			none then return
+		match exchange(self.trial, value: HeldGeneration.detached) 'trial'
+			attached(generation) then self.retire(generation)
+			detached then return
 		end 'trial'
 	end 'endTrial'
 
@@ -1030,21 +1041,21 @@ extension Relay
 	function forgetDeaths(mutates self)
 		for hold in exchange(self.holds, value: Holds.create(0)) 'holds'
 			for uri in self.openOf(hold) 'documents'
-				self.nowShows(uri, generation: HeldGeneration.none, shows: true)
+				self.nowShows(uri, generation: HeldGeneration.detached, shows: true)
 			end 'documents'
 		end 'holds'
 		self.keptFindings = KeptFindings.create(0)
 		self.counts = DeathCounts.create()
-		self.episode = Option.none
+		self.episode = HeldEpisode.settled
 		self.oneTaskAtATime = false
-		self.oneTaskUntold = Option.none
+		self.oneTaskUntold = Warning.silent
 	end 'forgetDeaths'
 end 'Relay'
 
 function projectOf(work RelayedWork) returns String
 	return match work.root 'root'
-		some(root) gives root.clone()
-		none gives documentPathOf(try work.documents.get(0) otherwise panic("projectOf: work that is of no project is of a document"))
+		project(root) gives root.clone()
+		unplaced gives documentPathOf(try work.documents.get(0) otherwise panic("projectOf: work that is of no project is of a document"))
 	end 'root'
 end 'projectOf'
 
@@ -1072,9 +1083,9 @@ function tellOfDeath(note DeathNote, ceased StringArray, isShown bool, recorded 
 end 'tellOfDeath'
 
 // outlasted is whether what began at since, where it did, has lasted past the longest pause between starts.
-function outlasted(since Option with InstantMs) returns bool
+function outlasted(since RelayTime) returns bool
 	return match since 'since'
-		some(instant) gives checkout.outlastsSlotPause(instant)
-		none gives false
+		at(instant) gives checkout.outlastsSlotPause(instant)
+		unset gives false
 	end 'since'
 end 'outlasted'

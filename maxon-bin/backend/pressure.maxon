@@ -674,9 +674,9 @@ end 'HotVerdict'
 
 // originAt is the block of the source form that the instruction k of block b of fn was written in, in a function whose spans
 // hold that (HotLoops.trace). One with no origin of its own gives its block's.
-function originAt(fn MirFunction, b Count, k Count) returns Option with Count
-	if fn.spanAt(k) == ir.noSpan then return ir.sourceBlockOf(fn.blockAt(b).origin)
-	return Option.some(originOfSpan(fn.spanAt(k)))
+function originAt(fn MirFunction, b Count, k Count) returns Count throws Miss
+	if fn.spanAt(k) != ir.noSpan then return originOfSpan(fn.spanAt(k))
+	return try ir.sourceBlockOf(fn.blockAt(b).origin) otherwise throw Miss.notFound
 end 'originAt'
 
 function originOfSpan(span ir.Word) returns Count
@@ -703,9 +703,8 @@ function loopsOver(fn MirFunction, g MirGraph, over OverOrigins) returns BoolLis
 	for b in 0 upto fn.blocks.count() 'blocks'
 		let loop = g.loops.loopOfAt(b)
 		if not g.graph.reachedAt(b) or loop == ir.noLoop then continue 'blocks'
-		match consumes ir.sourceBlockOf(fn.blockAt(b).origin) 'origin'
-			some(block) then judgeClassesOf(block, loop: countOfIndex(loop), over: over, judged: judged)
-			none then break
+		if let block = try ir.sourceBlockOf(fn.blockAt(b).origin) 'origin'
+			judgeClassesOf(block, loop: countOfIndex(loop), over: over, judged: judged)
 		end 'origin'
 	end 'blocks'
 	return judged
@@ -744,9 +743,8 @@ function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan Bl
 		if not isProgramWork(fn.instrAt(at)) then continue 'points'
 		let b = scan.logBlockAt(p)
 		if rule.traces() 'traced'
-			match consumes originAt(fn, b: b, k: at) 'origin'
-				some(block) then found.add(block, c: scan.logClassAt(p))
-				none then break
+			if let block = try originAt(fn, b: b, k: at) 'origin'
+				found.add(block, c: scan.logClassAt(p))
 			end 'origin'
 		end 'traced'
 		let loop = countOfIndex(g.loops.loopOfAt(b))

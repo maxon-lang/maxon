@@ -11,6 +11,12 @@ export union CIntegerType implements Cloneable
 	named(typedef CTypedefId, integer CInteger)
 end 'CIntegerType'
 
+// CMacroTypedef is the typedef that a cast to a pointer is written by.
+export union CMacroTypedef implements Cloneable
+	unaliased
+	typedef(id CTypedefId)
+end 'CMacroTypedef'
+
 export union CMacroValue implements Cloneable
 	// integer is the value of an integer constant. isHex is whether the macro's body writes one hexadecimal literal.
 	integer(value ast.I128, written CIntegerType, isHex bool)
@@ -20,7 +26,7 @@ export union CMacroValue implements Cloneable
 	text(bytes String)
 	// pointer is a number that is cast to a pointer, to a function too: the address that C computes of it, as a signed number,
 	// and the typedef that the outermost cast writes it by. isHex is whether the one number of the macro is hexadecimal.
-	pointer(address ast.I128, typedef Option with CTypedefId, isHex bool)
+	pointer(address ast.I128, typedef CMacroTypedef, isHex bool)
 	// refused is why the macro is no constant that a program can have, after the name of the macro.
 	refused(why String)
 	hasParameters
@@ -114,17 +120,15 @@ function listMacros(mutates r Reader) returns CListedMacros
 		listed.push(CListedMacro.make(r.spellings.textOf(define.name), place: define.place, body: body))
 	end 'macros'
 	r.isInDirective = false
+	r.expanding = Expanding.text
 	return listed
 end 'listMacros'
 
 // expandListed is what the name of a macro stands for on a line of its own.
 function expandListed(mutates r Reader, name SpellingId, macro Macro, place Place) returns CMacroBody
 	let contexts = r.contexts.count()
-	let builtIns = r.builtInValues
+	r.expanding = Expanding.listed
 	r.metUnsettled = false
-	// `__LINE__` in the body is read as one of a directive at the macro's own place.
-	r.directivePlace = place
-	r.lastPlace = place
 	r.line.clear()
 	r.line.push(CToken.make(CTokenKind.name, spaceBefore: false, text: name, place: place, use: 0))
 	try 'expanding'
@@ -142,10 +146,10 @@ function expandListed(mutates r Reader, name SpellingId, macro Macro, place Plac
 			at or
 			ending gives stop.fault()
 		end 'stop'
-		let why = "is not known: {table.shownText(fault.why, most: mostMessageBytes)}" if r.metUnsettled else "is no constant: {table.shownText(fault.why, most: mostMessageBytes)}"
+		let why = "is not known: {table.shownText(fault.why(), most: mostMessageBytes)}" if r.metUnsettled else "is no constant: {table.shownText(fault.why(), most: mostMessageBytes)}"
 		return CMacroBody.unknown(why)
 	end 'stopped'
-	if r.builtInValues != builtIns then return CMacroBody.placeDependent
+	if r.expanding == Expanding.listedPlaceDependent then return CMacroBody.placeDependent
 	return CMacroBody.expanded(r.expanded.clone(), isHex: isHexBody(r, macro: macro))
 end 'expandListed'
 
@@ -241,10 +245,7 @@ extension CParser
 	function classified(mutates self, from Count, until Count, isHex bool) returns CMacroValue
 		if from >= until then return CMacroValue.refused("is no constant")
 		if self.areStrings(from, until: until) then return self.stringValue(from, until: until)
-		return match self.floatValue(from, until: until) 'float'
-			some(value) gives value.clone()
-			none gives self.integerValue(from, until: until, isHex: isHex)
-		end 'float'
+		return try self.floatValue(from, until: until) otherwise self.integerValue(from, until: until, isHex: isHex)
 	end 'classified'
 
 	function areStrings(from Count, until Count) returns bool
@@ -284,8 +285,8 @@ extension CParser
 		return CMacroValue.text(value)
 	end 'stringValue'
 
-	// floatValue is the value of a floating constant, under any signs and parentheses, or none where the tokens hold none.
-	function floatValue(from Count, until Count) returns Option with CMacroValue
+	// floatValue is the value of a floating constant, under any signs and parentheses. Tokens that hold none are a miss.
+	function floatValue(from Count, until Count) returns CMacroValue throws Miss
 		var at = from
 		var closing = until
 		var isNegative = false
@@ -302,11 +303,16 @@ extension CParser
 				break 'around'
 			end 'literal'
 		end 'around'
-		if target.sum(at, b: 1) != closing or self.kindAt(at) != CTokenKind.number then return Option.none
+		if target.sum(at, b: 1) != closing or self.kindAt(at) != CTokenKind.number then throw Miss.notFound
 		let text = self.textAt(at)
-		if not isFloatText(text) then return Option.none
-		return Option.some(floatingValue(text, isNegative: isNegative))
+		if not isFloatText(text) then throw Miss.notFound
+		return floatingValue(text, isNegative: isNegative)
 	end 'floatValue'
+
+	function macroTypedefOf(id CTypeId) returns CMacroTypedef
+		let named = try types.typedefOf(id) otherwise return CMacroTypedef.unaliased
+		return CMacroTypedef.typedef(named)
+	end 'macroTypedefOf'
 
 	function integerValue(mutates self, from Count, until Count, isHex bool) returns CMacroValue
 		if target.sum(from, b: 1) == until and self.kindAt(from) == CTokenKind.name 'name'
@@ -319,9 +325,9 @@ extension CParser
 		try 'reading'
 			let read = self.constantAt(from, rules: rules.clone())
 			if read.next == until 'whole'
-				match read.pointer 'held'
-					some(typeId) then value = CMacroValue.pointer(read.number.value.clone(), typedef: types.typedefOf(typeId), isHex: try self.writesOneHexAddress(from, until: until))
-					none then value = CMacroValue.integer(read.number.value.clone(), written: self.typeOfConstant(from, until: until, integer: read.number.integer, rules: rules), isHex: isHex)
+				match read.address 'held'
+					pointer(typeId) then value = CMacroValue.pointer(read.number.value.clone(), typedef: self.macroTypedefOf(typeId), isHex: try self.writesOneHexAddress(from, until: until))
+					number then value = CMacroValue.integer(read.number.value.clone(), written: self.typeOfConstant(from, until: until, integer: read.number.integer, rules: rules), isHex: isHex)
 				end 'held'
 			end 'whole'
 		end 'reading' otherwise (stop) 'stopped'
@@ -329,7 +335,7 @@ extension CParser
 				at or
 				ending gives stop.fault()
 			end 'stop'
-			return CMacroValue.refused("is no constant: {table.shownText(fault.why, most: mostMessageBytes)}")
+			return CMacroValue.refused("is no constant: {table.shownText(fault.why(), most: mostMessageBytes)}")
 		end 'stopped'
 		return value
 	end 'integerValue'
@@ -369,12 +375,9 @@ extension CParser
 			let read = try self.typeInside(table.successor(from))
 			let operand = try self.unaryAt(table.successor(read.next), level: ConstantLevel.start(rules))
 			if operand.next == until 'whole'
-				let cast = self.integerOf(read.typeId)
-				if not cast.isSome() then return CIntegerType.plain(integer)
-				return match types.typedefOf(read.typeId) 'typedef'
-					some(typedef) gives CIntegerType.named(typedef, integer: cast.unwrap())
-					none gives CIntegerType.plain(cast.unwrap())
-				end 'typedef'
+				let cast = try self.integerOf(read.typeId) otherwise return CIntegerType.plain(integer)
+				let typedef = try types.typedefOf(read.typeId) otherwise return CIntegerType.plain(cast)
+				return CIntegerType.named(typedef, integer: cast)
 			end 'whole'
 		end 'cast'
 		return CIntegerType.size if usedSize and integer == self.sizeType() else CIntegerType.plain(integer)

@@ -119,7 +119,7 @@ union Match
 			compilerInput gives isCompilerInput(path)
 			driverFile gives suites.isDriverFilePath(path)
 			supportFile gives suites.isSupportFile(path)
-			testedLibraryModule gives testedLibraryModule(root, path: path).isSome()
+			testedLibraryModule gives hasTestedLibraryModule(root, path: path)
 		end 'match'
 	end 'holds'
 end 'Match'
@@ -493,6 +493,25 @@ end 'Planned'
 
 typealias Plan = Array with Planned
 
+export union StepChoice
+	unset
+	named(name String)
+
+	function isNamed() returns bool
+		return match self 'name'
+			unset gives false
+			named gives true
+		end 'name'
+	end 'isNamed'
+
+	function names(step String) returns bool
+		return match self 'choice'
+			unset gives false
+			named(name) gives name == step
+		end 'choice'
+	end 'names'
+end 'StepChoice'
+
 // Focused is a run of the focused gate.
 export type Focused implements StepRunner
 	var gate as Gate
@@ -508,10 +527,10 @@ export type Focused implements StepRunner
 	var root as String
 	// skip is the step that the command line leaves out of the run, which the run proves nothing of: a run that skips one is no pass
 	// that `gate land --gated` may stand on (failureRecorded).
-	export var skip as Option with String
+	export var skip as StepChoice
 	// only is the one step that the command line runs alone (plus the compiler build if the step needs it), which records no pass for
 	// `gate land --gated` (failureRecorded).
-	export var only as Option with String
+	export var only as StepChoice
 	// passes are the recorded passes of steps, which only a landing that goes on with a moved gate reuses.
 	export var passes as StepPasses
 	// earlier is whether the run is for an earlier landing of a task (Part.earlier).
@@ -522,7 +541,7 @@ export type Focused implements StepRunner
 	// lanes are CI's: of their executables the focused gate runs only a selected case that the host skips, on a target the host runs
 	// (CaseStep.otherTargets).
 	export static function make(root String, consumes changed StringArray, since String, selection Selection, generatorPaths StringArray, documentPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
-		let host = suites.Host.of(hosts.target(), table: table, hostOnly: true, part: Option.none)
+		let host = suites.Host.of(hosts.target(), table: table, hostOnly: true, part: suites.Part.every)
 		var suite = suites.Suite.make(root, host: host.clone(), compiler: try sys.absolute(root, path: compilers.compilerPath()))
 		var documents = StringArray.create(0)
 		var read = changed.clone()
@@ -538,8 +557,8 @@ export type Focused implements StepRunner
 		end 'present'
 		suite.checkedFiles = suites.CheckedFiles.only(present)
 		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
-		suite.change = Option.some(dupes.Change.of(changed, base: since))
-		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: Option.none, only: Option.none, passes: StepPasses.make(root), earlier: false}
+		suite.change = dupes.Scope.changed(dupes.Change.of(changed, base: since))
+		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: StepChoice.unset, only: StepChoice.unset, passes: StepPasses.make(root), earlier: false}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -690,27 +709,27 @@ end 'generalized'
 // FocusedOptions are what the command line of `gate check --focused` asks for.
 type FocusedOptions
 	var since as String
-	var skip as Option with String
-	var only as Option with String
+	var skip as StepChoice
+	var only as StepChoice
 
 	static function parse(args StringArray) returns FocusedOptions throws sys.Failure
-		var o = FocusedOptions{since: "", skip: Option.none, only: Option.none}
+		var o = FocusedOptions{since: "", skip: StepChoice.unset, only: StepChoice.unset}
 		for arg in args 'args'
 			if arg == focusedFlag 'focused'
 				continue 'args'
 			end 'focused' else if arg.startsWith(sinceFlag) 'since'
 				o.since = try arg.cutPrefix(sinceFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'since' else if arg.startsWith(skipFlag) 'skip'
-				if o.skip.isSome() then throw sys.fail("check --focused: {skipWord} names one step: a second {skipFlag} is no further step; run the rest on a host that can")
-				o.skip = Option.some(try arg.cutPrefix(skipFlag).clone() otherwise panic("the argument starts with its flag"))
+				if o.skip.isNamed() then throw sys.fail("check --focused: {skipWord} names one step: a second {skipFlag} is no further step; run the rest on a host that can")
+				o.skip = StepChoice.named(try arg.cutPrefix(skipFlag).clone() otherwise panic("the argument starts with its flag"))
 			end 'skip' else if arg.startsWith(onlyFlag) 'only'
-				if o.only.isSome() then throw sys.fail("check --focused: {onlyWord} names one step: a second {onlyFlag} is no further step")
-				o.only = Option.some(try arg.cutPrefix(onlyFlag).clone() otherwise panic("the argument starts with its flag"))
+				if o.only.isNamed() then throw sys.fail("check --focused: {onlyWord} names one step: a second {onlyFlag} is no further step")
+				o.only = StepChoice.named(try arg.cutPrefix(onlyFlag).clone() otherwise panic("the argument starts with its flag"))
 			end 'only' else 'unknown'
 				throw sys.fail("check --focused: no argument \"{arg}\": it takes {sinceFlag}<rev> {skipFlag}<step> {onlyFlag}<step>")
 			end 'unknown'
 		end 'args'
-		if o.skip.isSome() and o.only.isSome() then throw sys.fail("check --focused: {skipFlag}<step> and {onlyFlag}<step> do not go together")
+		if o.skip.isNamed() and o.only.isNamed() then throw sys.fail("check --focused: {skipFlag}<step> and {onlyFlag}<step> do not go together")
 		return o
 	end 'parse'
 end 'FocusedOptions'
@@ -762,10 +781,10 @@ end 'pathsRun'
 
 // requireNamedStep fails, naming the steps the plan runs, unless the step that opt names is one of them. A name that is none of
 // them selects or skips nothing, so a typo never passes silently.
-function requireNamedStep(chosen Plan, flag String, opt Option with String) throws sys.Failure
+function requireNamedStep(chosen Plan, flag String, opt StepChoice) throws sys.Failure
 	match opt 'opt'
-		none then return
-		some(name) then try requireRuns(chosen, flag: flag, name: name)
+		unset then return
+		named(name) then try requireRuns(chosen, flag: flag, name: name)
 	end 'opt'
 end 'requireNamedStep'
 
@@ -792,6 +811,18 @@ function selectOnlySteps(chosen Plan, name String) returns Candidates
 	end 'steps'
 	return steps
 end 'selectOnlySteps'
+
+function selectSteps(chosen Plan, skip StepChoice, only StepChoice) returns Candidates
+	match only 'choice'
+		named(name) then return selectOnlySteps(chosen, name: name)
+		unset then break
+	end 'choice'
+	var steps = Candidates.create(0)
+	for p in chosen 'steps'
+		if not skip.names(p.candidate.name) then steps.push(p.candidate.clone())
+	end 'steps'
+	return steps
+end 'selectSteps'
 
 // skippedLine is the line of the plan, and of the report, that names a step the run leaves out.
 function skippedLine(name String) returns String
@@ -837,14 +868,7 @@ function plannedWith(mutates run Focused, since String, checks NeedChecks) retur
 	let chosen = run.plan(notNeeded, leftOut: leftOut)
 	try requireNamedStep(chosen, flag: skipFlag, opt: run.skip)
 	try requireNamedStep(chosen, flag: onlyFlag, opt: run.only)
-	var steps = Candidates.create(0)
-	if run.only.isSome() 'only'
-		steps = selectOnlySteps(chosen, name: run.only.clone().unwrap())
-	end 'only' else 'all'
-		for p in chosen 'steps'
-			if not run.skip.holds(p.candidate.name) then steps.push(p.candidate.clone())
-		end 'steps'
-	end 'all'
+	let steps = selectSteps(chosen, skip: run.skip, only: run.only)
 	if checks != NeedChecks.supplied 'probe'
 		var needs = focusedNeeds(steps, host: run.suite.host, selection: run.selection)
 		if checks == NeedChecks.beforeGeneration then needs.append(Work.generators.needs())
@@ -855,18 +879,18 @@ function plannedWith(mutates run Focused, since String, checks NeedChecks) retur
 	end 'probe'
 	print("focused gate on {head(run.root)} since {shortRevision(since)}: {run.allPaths().count()} changed paths\n")
 	var selectedNames = StringArray.create(0)
-	if run.only.isSome() 'selected'
+	if run.only.isNamed() 'selected'
 		for c in steps 'names'
 			selectedNames.push(c.name.clone())
 		end 'names'
 	end 'selected'
 	let width = nameWidth(run.candidates())
 	for p in chosen 'chosen'
-		if run.skip.holds(p.candidate.name) 'skipped'
+		if run.skip.names(p.candidate.name) 'skipped'
 			print("  {skippedLine(p.candidate.name)}\n")
 			continue 'chosen'
 		end 'skipped'
-		if run.only.isSome() and not selectedNames.contains(p.candidate.name) then continue 'chosen'
+		if run.only.isNamed() and not selectedNames.contains(p.candidate.name) then continue 'chosen'
 		print("{runLine(p, width: width)}\n")
 	end 'chosen'
 	for n in notNeeded 'skipped'
@@ -895,14 +919,14 @@ function focusedFailure(root String, args StringArray, table hosts.Targets) retu
 end 'focusedFailure'
 
 // passedWords end a focused gate that passed: one that skipped a step or ran only one names it and says that it is no full pass.
-function passedWords(skipped Option with String, only Option with String) returns String
+function passedWords(skipped StepChoice, only StepChoice) returns String
 	match skipped 'skipped'
-		some(name) then return "focused gate passed, but {skippedLine(name)}: no pass is recorded, and `gate land --gated` takes none\n"
-		none then break
+		named(name) then return "focused gate passed, but {skippedLine(name)}: no pass is recorded, and `gate land --gated` takes none\n"
+		unset then break
 	end 'skipped'
 	match only 'only'
-		some(name) then return "focused gate passed, but {onlyWord} ran {name}: no pass is recorded, and `gate land --gated` takes none\n"
-		none then return "focused gate passed\n"
+		named(name) then return "focused gate passed, but {onlyWord} ran {name}: no pass is recorded, and `gate land --gated` takes none\n"
+		unset then return "focused gate passed\n"
 	end 'only'
 end 'passedWords'
 

@@ -189,11 +189,13 @@ export type Sanitizer
 			self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.elementAddress)
 			return
 		end 'word'
-		match table.itemAt(stored, at: ir.regIndex(x.dst)) 'stored'
-			none then self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.byteAddress)
-			byte then self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.byteWrite)
-			word(bytes) then self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.wordWrite, room: Option.some(bytes))
+		let store = table.itemAt(stored, at: ir.regIndex(x.dst)).clone()
+		let access = match store 'stored'
+			none gives ir.AccessKind.byteAddress
+			byte gives ir.AccessKind.byteWrite
+			word(_) gives ir.AccessKind.wordWrite
 		end 'stored'
+		self.testAt(f, data: data, index: index, disp: disp, last: 0, access: access, store: store)
 	end 'testAddress'
 
 	// byteRead is a read of a byte of the elements data addresses, by the kind of its collection.
@@ -202,10 +204,10 @@ export type Sanitizer
 	end 'byteRead'
 
 	// testAt writes the test that index plus disp plus last is below the length of the collection whose elements data
-	// addresses, or, with room, that room bytes from there fit in it, failing to a report of the access, where data is a
+	// addresses, or, for a word store, that its bytes from there fit in it, failing to a report of the access, where data is a
 	// collection's: the elements of a switch's table (a Datum) have no length and need no test, since the switch tested its
 	// index.
-	function testAt(mutates self, mutates f ir.IrFunction, data ir.Reg, index ir.Reg, disp ir.Word, last Count, access ir.AccessKind, room Option with Count = Option.none)
+	function testAt(mutates self, mutates f ir.IrFunction, data ir.Reg, index ir.Reg, disp ir.Word, last Count, access ir.AccessKind, store ByteStore = ByteStore.none)
 		let src = table.itemAt(source, at: ir.regIndex(data))
 		if src == noSource 'noCollection'
 			if table.itemAt(tables, at: ir.regIndex(data)) then return
@@ -217,14 +219,18 @@ export type Sanitizer
 		let offset = try disp + (last as ir.Word) otherwise panic("opt: a displacement past a word")
 		let at = indexPlus(f, out: made, index: index, disp: offset)
 		self.writeMade(f)
-		if not room.isSome() 'one'
-			self.testOutside(f, value: at, limit: length, access: access, index: at, length: length)
-			return
-		end 'one'
-		let width = f.newReg(ir.IrKind.kindScalar)
-		f.instrs.push(ir.newConst(width, value: try room.clone().unwrap() as ir.Word otherwise panic("opt: a width of a word past a word")))
-		self.testRoom(f, index: at, width: width, length: length, access: access)
+		match store 'writing'
+			none or
+			byte then self.testOutside(f, value: at, limit: length, access: access, index: at, length: length)
+			word(n) then self.testWordStore(f, at: at, bytes: n, length: length, access: access)
+		end 'writing'
 	end 'testAt'
+
+	function testWordStore(mutates self, mutates f ir.IrFunction, at ir.Reg, bytes Count, length ir.Reg, access ir.AccessKind)
+		let width = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newConst(width, value: try bytes as ir.Word otherwise panic("opt: a width of a word past a word")))
+		self.testRoom(f, index: at, width: width, length: length, access: access)
+	end 'testWordStore'
 
 	// testProven writes, before x where x is a proven call, the test of what the checker proved of it, which its entry's
 	// proven column says (ir.provenAccess), failing to a report of its access at its index outside the collection.

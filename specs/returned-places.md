@@ -1852,7 +1852,7 @@ service Box uses T where T implements Droppable has stopPolicy Drain
 		self.n = 1
 	end 'own'
 
-	export function both(mutates self, consumes a Option with T, consumes b T)
+	export function both(mutates self, consumes a Attachment with T, consumes b T)
 		self.n = 2
 	end 'both'
 end 'Box'
@@ -1868,11 +1868,11 @@ function at0(a Names) returns borrowed String
 end 'at0'
 
 function inAPayload(all Names) returns borrowed String
-	_ = Box.Message.both(Option.none if (try gate() otherwise 'h'
+	_ = Box.Message.both(Attachment.detached if (try gate() otherwise 'h'
 		var x = at0(all)
 		x = try all.get(7) otherwise "made {all.count()} in text of its own that is long enough"
 		return x
-	end 'h') > 1 else Option.none, b: "b")
+	end 'h') > 1 else Attachment.detached, b: "b")
 	return at0(all)
 end 'inAPayload'
 
@@ -1890,6 +1890,11 @@ function main() returns ExitCode
 	print("{inAPayload(all)}{beside(all)}\n")
 	return 0
 end 'main'
+
+union Attachment uses T
+	attached(value T)
+	detached
+end 'Attachment'
 ```
 ```maxoncstderr
 error E3926: specs/returned-places/error.var-stored-in-what-is-read-twice.maxon:44:10: 'x' lies in what it is given: 'inAPayload' returns a borrowed place, and what its 'try' falls back to is a value made here, which nothing owns once it returns; leave on a failure, as 'otherwise panic(..)' does, or fall back to a parameter, or a field or an element of one, or declare 'returns T' to give a value

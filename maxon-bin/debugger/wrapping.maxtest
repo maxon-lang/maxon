@@ -9,9 +9,7 @@ let wrappingToOne = 0x2000000000000001 as Count
 
 // expectReturnTo holds the return that is pushes words past a stack pointer in a memory to an address and the stack pointer past it.
 function expectReturnTo(memory WordMemory, sp Count, pushes Count, address Count, past Count)
-	let back = returnAt(memory, sp: sp, pushes: pushes, fp: 0)
-	if not back.isSome() then panic("no return {pushes} words past {sp:x}")
-	let found = back.clone().unwrap()
+	let found = try returnAt(memory, sp: sp, pushes: pushes, fp: 0) otherwise panic("no return {pushes} words past {sp:x}")
 	if found.address != address or found.sp != past then panic("the return {pushes} words past {sp:x} is to {found.address:x} with sp {found.sp:x}, not to {address:x} with sp {past:x}")
 end 'expectReturnTo'
 
@@ -21,14 +19,16 @@ test 'a return past a stack pointer at either end of the address space is read w
 	expectReturnTo(memory, sp: 0, pushes: 1, address: 0x5678, past: wordBytes * 2)
 	expectReturnTo(memory, sp: 0, pushes: wrappingToOne, address: 0x5678, past: wordBytes * 2)
 	expectReturnTo(memory, sp: topWord, pushes: wrappingToOne, address: 0x1234, past: wordBytes)
-	if returnAt(memory, sp: topWord, pushes: 0, fp: 0).isSome() then panic("a return is read at the last word of the address space")
+	if let _ = try returnAt(memory, sp: topWord, pushes: 0, fp: 0) 'read'
+		panic("a return is read at the last word of the address space")
+	end 'read'
 end 'a return past a stack pointer at either end of the address space is read where the sum wraps to'
 
 test 'a thread-local slot of a key past memory is read where it wraps to'
 	let memory = WordMemory.of(0, words: [0x1234, 0x5678, wrappingToOne])
 	let route = ContextRoute.tsdSlot(wordBytes * 2)
 	for (base, held) in [(0 as Count, 0x5678 as Count), (topWord, 0x1234 as Count)] 'bases'
-		let context = route.contextAt(memory, base: Option.some(base), imageBase: 0)
+		let context = route.contextAt(memory, base: ThreadBase.known(base), imageBase: 0)
 		if context != held then panic("the context from {base:x} is {context:x}, not {held:x}")
 	end 'bases'
 end 'a thread-local slot of a key past memory is read where it wraps to'

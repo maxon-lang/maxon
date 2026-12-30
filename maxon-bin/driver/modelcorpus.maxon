@@ -5,9 +5,9 @@
 
 function refuseModelDirectives(mutates expect Expectation, file String)
 	if expect.modelsWindows then refuseModelDirective(expect, prefix: modelTargetPrefix, file: file)
-	if expect.modelGap.isSome() then refuseModelDirective(expect, prefix: modelGapPrefix, file: file)
-	if expect.modelEnd.isSome() then refuseModelDirective(expect, prefix: modelEndPrefix, file: file)
-	if expect.modelHarness.isSome() then refuseModelDirective(expect, prefix: modelHarnessPrefix, file: file)
+	if expect.modelGap.isSaid() then refuseModelDirective(expect, prefix: modelGapPrefix, file: file)
+	if expect.modelEnd.isSaid() then refuseModelDirective(expect, prefix: modelEndPrefix, file: file)
+	if expect.isHarness() then refuseModelDirective(expect, prefix: modelHarnessPrefix, file: file)
 end 'refuseModelDirectives'
 
 function refuseModelDirective(mutates expect Expectation, prefix String, file String)
@@ -27,11 +27,11 @@ enum CorpusImage
 		end 'image'
 	end 'modelTarget'
 
-	static function namedModel(target String) returns Option with CorpusImage
-		if target == commandline.modelTargetName then return Option.some(CorpusImage.linux)
-		if target == commandline.windowsModelTarget then return Option.some(CorpusImage.windows)
+	static function namedModel(target String) returns CorpusImage throws RefusalSaid
+		if target == commandline.modelTargetName then return CorpusImage.linux
+		if target == commandline.windowsModelTarget then return CorpusImage.windows
 		printError("--model takes {commandline.modelTargetName} or {commandline.windowsModelTarget}\n")
-		return Option.none
+		throw RefusalSaid.said
 	end 'namedModel'
 
 	function runs(expect Expectation) returns bool
@@ -89,16 +89,16 @@ end 'corpusModelPins'
 // made of, which the model runs.
 function stageModelRun(runtimes RunRuntimes, job CorpusJob, options CorpusOptions) returns Staged
 	var errs = diag.ErrorList.create(0)
-	let built = corpusCompile(job, build: CorpusBuild.judged, given: runtimes.shared.blankOptions(), corpus: options)
-	if not built.isSome() then panic("test: {job.name} is compiled where the run makes no image of it")
-	let given = built.unwrap()
+	let given = try corpusCompile(job, build: CorpusBuild.judged, given: runtimes.shared.blankOptions(), corpus: options) otherwise panic("test: {job.name} is compiled where the run makes no image of it")
 	let reader = ModelReader.compares if options.comparesAlone else ModelReader.runs
-	let compiled = compileForModel(job.file, options: given, reader: reader, errs: errs, build: Option.some(runtimes.shared.clone()))
-	if errs.count() > 0 or not compiled.isSome() then return Staged.done(modelFailure(joinErrors(errs)))
-	let program = compiled.unwrap()
-	let digests = program.digests.clone()
-	let alone = comparedAlone(options, onBuild: program.onBuild, alone: function() gives modelChange(digests, file: job.file, options: given))
-	if alone.change.isSome() then return Staged.done(TestResult.failed(alone.change.unwrap()).checkedAs(alone.checks))
+	let program = try compileForModel(job.file, options: given, reader: reader, errs: errs, build: RuntimeShare.shared(runtimes.shared.clone())) otherwise return Staged.done(modelFailure(joinErrors(errs)))
+	if errs.count() > 0 then return Staged.done(modelFailure(joinErrors(errs)))
+	let checks = aloneChecksOf(options, onBuild: program.onBuild)
+	if checks.compares() 'compared'
+		try modelChange(program.digests, file: job.file, options: given) otherwise (difference) 'changed'
+			return Staged.done(TestResult.failed(difference.message()).checkedAs(checks))
+		end 'changed'
+	end 'compared'
 	let plan = ModelPlan.ofCorpus(program, file: job.file, expect: job.expect)
 	let started = Clock.nowNanos() as Count
 	let outcome = plan.run(program, seed: corpusModelSeed, races: model.RaceMode.ends)
@@ -106,20 +106,32 @@ function stageModelRun(runtimes RunRuntimes, job CorpusJob, options CorpusOption
 	var result = modelRunResult(outcome, expect: job.expect, file: job.file)
 	result.modelRuns = 1
 	result.modelNanos = nanos
-	return Staged.done(result.checkedAs(alone.checks))
+	return Staged.done(result.checkedAs(checks))
 end 'stageModelRun'
 
-// modelChange is how the test at file compiled with options, whose image has digests, differs from the one compiled alone, or none.
-function modelChange(digests Option with ModelDigests, file String, options Options) returns Option with String
+// modelChange throws how the test at file compiled with options, whose image has digests, differs from the one compiled alone.
+function modelChange(digests ModelComparison, file String, options Options) throws BuildDifference
 	var errs = diag.ErrorList.create(0)
-	let alone = compileForModel(file, options: options, reader: ModelReader.compares, errs: errs)
-	let refusal = BuildText.ofErrors(diag.ErrorList.create(0)).difference(BuildText.ofErrors(errs))
-	if refusal.isSome() then return Option.some(sharedDifference(refusal.unwrap()))
-	return match digests.clone().unwrap().difference(alone.unwrap().digests.clone().unwrap()) 'differs'
-		some(what) gives Option.some(sharedDifference(what))
-		none gives Option.none
+	var independent = ModelComparison.unmeasured
+	if let alone = try compileForModel(file, options: options, reader: ModelReader.compares, errs: errs) 'compiled'
+		independent = alone.digests.clone()
+	end 'compiled'
+	try BuildText.ofErrors(diag.ErrorList.create(0)).difference(BuildText.ofErrors(errs)) otherwise (refusal) 'refused'
+		throw BuildDifference.differs(sharedDifference(refusal.message()))
+	end 'refused'
+	try measuredDigests(digests).difference(measuredDigests(independent)) otherwise (difference) 'differs'
+		match consumes difference 'part'
+			part(what) throws BuildDifference.differs(sharedDifference(what))
+		end 'part'
 	end 'differs'
 end 'modelChange'
+
+function measuredDigests(comparison ModelComparison) returns borrowed ModelDigests
+	return match comparison 'comparison'
+		measured(values) gives values
+		unmeasured gives panic("model: a comparison needs the digests of the compiled program")
+	end 'comparison'
+end 'measuredDigests'
 
 // modelGiven are the options that the compiles for the machine model of a run are made from, its programs' and their runtime's.
 function modelGiven(options CorpusOptions) returns Options

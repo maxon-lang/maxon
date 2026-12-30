@@ -32,7 +32,7 @@ function check(t Table) throws insn.Problem
 		try checkFixup(f)
 		if f.holds and not f.operands.containsWhere(function(o Operand) gives o.kind == Kind.disp) then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has the flag holds and no offset whose field could hold one")
 		if not f.direct 'machine'
-			try f.core.checkAlloc(arch, file: t.file, remedy: Option.some(directRemedy.clone()))
+			try f.core.checkAlloc(arch, file: t.file, remedy: insn.Remedy.advised(directRemedy.clone()))
 			try f.core.checkAddress(arch)
 		end 'machine'
 		effects.add(f.core.effects)
@@ -83,10 +83,10 @@ function fieldMask(f Form, o Operand) returns tsv.Pattern throws insn.Problem
 		if not isLadder(f) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: a word that no field holds in a form that is not the ladder")
 		return 0
 	end 'word'
-	if not o.field.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} has no field: give its first bit and its width")
+	if not o.field.isWritten() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} has no field: give its first bit and its width")
 	let b = o.bits()
 	if o.kind == Kind.reg 'reg'
-		if b.width != regBits or not o.access.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} has no 5-bit field or no access")
+		if b.width != regBits or not o.access.isWritten() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: register {o.name} has no 5-bit field or no access")
 		return try bitsAt(b.at, width: b.width, line: line)
 	end 'reg'
 	if o.kind == Kind.address 'address'
@@ -106,9 +106,9 @@ function checkForm(f Form) throws insn.Problem
 	var imm = 0 as Count
 	for (i, o) in f.operands.enumerated() 'ops'
 		let m = try fieldMask(f, o: o)
-		if o.kind != Kind.reg and (o.access.isSome() or o.vector or o.stack) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} is no register and has a register's access")
-		if isUnits(o.kind) != o.scale.isSome() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} has a scale exactly when its field counts units")
-		if o.scale.isSome() and o.unitScale() < 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} has the scale {o.unitScale()}, and a unit is at least 1")
+		if o.kind != Kind.reg and (o.access.isWritten() or o.vector or o.stack) then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} is no register and has a register's access")
+		if isUnits(o.kind) != o.scale.isScaled() then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} has a scale exactly when its field counts units")
+		if o.scale.isScaled() and o.unitScale() < 1 then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: {o.name} has the scale {o.unitScale()}, and a unit is at least 1")
 		if (used and m) != 0 then throw insn.Problem.at(arch, line: line, what: "{f.core.name}: the field of {o.name} overlaps the opcode or another field")
 		used = used or m
 		if isPatched(o.kind) 'patched'
@@ -126,9 +126,9 @@ end 'checkForm'
 // backend has not, and a fixup of a form that no machine instruction holds or that has no such field.
 function checkFixup(f Form) throws insn.Problem
 	let patched = hasPatchField(f) and not f.direct
-	if patched and not f.fixup.isSome() then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has a field a reference patches and no fixup row")
-	if not patched and f.fixup.isSome() then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has a fixup row and no field a reference patches of a machine instruction")
-	if f.fixup.isSome() and not fixupKinds.contains(tsv.held(f.fixup, what: "fixup")) then throw insn.Problem.at(arch, line: f.core.line, what: "{tsv.held(f.fixup, what: "fixup")} is no fixup kind")
+	if patched and not f.fixup.isFixed() then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has a field a reference patches and no fixup row")
+	if not patched and f.fixup.isFixed() then throw insn.Problem.at(arch, line: f.core.line, what: "{f.core.name} has a fixup row and no field a reference patches of a machine instruction")
+	if f.fixup.isFixed() and not fixupKinds.contains(f.fixup.kindName()) then throw insn.Problem.at(arch, line: f.core.line, what: "{f.fixup.kindName()} is no fixup kind")
 end 'checkFixup'
 
 // fixupKinds are the kinds of fixup an arm64 form's field takes, cases of the backend's FixupKind.

@@ -117,7 +117,7 @@ function emitMayRaise(mutates b String, groups RuleSets, tables Tables)
 			let t = c.rule.pattern.irOp()
 			let o = opAt(tables, i: t.index)
 			var test = "x.op == ir.Opcode.op{o.name}"
-			if t.cas.isSome() then test = "{test} and {caseTest(tables, t: t, instr: "x", equal: true)}"
+			if t.cas.isNamed() then test = "{test} and {caseTest(tables, t: t, instr: "x", equal: true)}"
 			if seen.contains(test) then continue 'rules'
 			seen.push(test.clone())
 			n = plusOne(n)
@@ -155,10 +155,10 @@ type Emitter
 	var tg as Target
 	var curNames as StringArray
 	var curRegs as StringArray
-	var final as Option with FinalDef
+	var final as FinalResult
 
 	static function make(r Rule, consumes tg Target) returns Emitter
-		return Emitter{r: r.clone(), vars: Vars.empty(), bound: StringArray.create(0), labels: 0, temps: 0, madeNames: StringArray.create(0), madeLocals: StringArray.create(0), tg: tg, curNames: StringArray.create(0), curRegs: StringArray.create(0), final: Option.none}
+		return Emitter{r: r.clone(), vars: Vars.empty(), bound: StringArray.create(0), labels: 0, temps: 0, madeNames: StringArray.create(0), madeLocals: StringArray.create(0), tg: tg, curNames: StringArray.create(0), curRegs: StringArray.create(0), final: FinalResult.unfound}
 	end 'make'
 
 	function temp(mutates self, prefix String) returns String
@@ -169,11 +169,24 @@ type Emitter
 	// definesResult is whether form k defines the variable name as the operation's result.
 	function definesResult(k Count, name String) returns bool
 		return match final 'final'
-			some(f) gives f.form == k and f.name == name
-			none gives false
+			found(f) gives f.form == k and f.name == name
+			unfound gives false
 		end 'final'
 	end 'definesResult'
 end 'Emitter'
+
+// FinalResult is the definition that is a rule's result, or unfound before it is looked for.
+union FinalResult
+	unfound
+	found(definition FinalDef)
+
+	function isFound() returns bool
+		return match self 'final'
+			unfound gives false
+			found(_) gives true
+		end 'final'
+	end 'isFound'
+end 'FinalResult'
 
 // FinalDef is the definition that is an instruction selection rule's result: the result that defines it (form) and the
 // variable it defines.
@@ -208,11 +221,10 @@ end 'emitRule'
 
 // emitToInstr rewrites the instruction to the result t, which takes the instruction's register where it gives one.
 function emitToInstr(mutates b String, mutates e Emitter, t OpTerm, tables Tables) throws Problem
-	var dst as Option with String
-	dst = Option.none
-	if opAt(tables, i: t.irOp().index).result.isSome() 'dst'
+	var dst = tsv.CellText.unwritten
+	if opAt(tables, i: t.irOp().index).result.isWritten() 'dst'
 		line(b, text: "let dst = {rootInstr}.dst")
-		dst = Option.some("dst")
+		dst = tsv.CellText.written("dst")
 	end 'dst'
 	let ctor = try build(b, e: e, t: t, dst: dst, tables: tables)
 	b = "{b}\tout.instr = {ctor}\n"
@@ -257,20 +269,19 @@ end 'getter'
 // another.
 function caseTest(tables Tables, t IrOp, instr String, equal bool) returns String
 	let o = opAt(tables, i: t.index)
-	let ei = enumAt(o)
-	if not ei.isSome() then panic("rule: {o.name} has no case to test")
-	let x = operandAt(o.operands, i: ei.unwrap())
+	let ei = try enumAt(o) otherwise panic("rule: {o.name} has no case to test")
+	let x = operandAt(o.operands, i: ei)
 	let en = enumOf(tables, name: x.required(ir.OperandCell.enumName))
 	let compare = "==" if equal else "!="
-	return "{getter(o, x: x)}({instr}) {compare} ir.{en.name}.{output.lowerFirst(en.prefix)}{tsv.held(t.cas, what: "case")}"
+	return "{getter(o, x: x)}({instr}) {compare} ir.{en.name}.{output.lowerFirst(en.prefix)}{t.cas.held()}"
 end 'caseTest'
 
 // matchRoot checks the variant v against e's rule, which binds its variables in e, then matches the instruction instr,
 // whose opcode is already the pattern's, against the rest of the pattern and the rule's condition.
 function matchRoot(mutates b String, mutates e Emitter, v OpTerm, instr String, tables Tables) throws Problem
 	_ = try checkMatch(e.r, t: v, vars: e.vars, root: true, tables: tables)
-	if v.bind.isSome() 'bind'
-		let name = tsv.held(v.bind, what: "binding")
+	if v.bind.isWritten() 'bind'
+		let name = v.bind.held("binding")
 		// An instruction selection rule's root binding names the variable whose definition is the result, which no condition
 		// and no use reads before a form defines it (checkResultName, checkUse): it binds no value.
 		match e.tg 'target'
@@ -279,14 +290,14 @@ function matchRoot(mutates b String, mutates e Emitter, v OpTerm, instr String, 
 		end 'target'
 	end 'bind'
 	matchOp(b, e: e, t: v, instr: instr, tables: tables)
-	if e.r.cond.isSome() then reject(b, e: e, cond: "not ({try e.tg.condition(e.r, vars: e.vars, locals: true)})")
+	if e.r.cond.isWritten() then reject(b, e: e, cond: "not ({try e.tg.condition(e.r, vars: e.vars, locals: true)})")
 end 'matchRoot'
 
 // matchOp matches the instruction instr, whose opcode is already t's, against the rest of t.
 function matchOp(mutates b String, mutates e Emitter, t OpTerm, instr String, tables Tables)
 	let resolved = t.irOp()
 	let o = opAt(tables, i: resolved.index)
-	if resolved.cas.isSome() then reject(b, e: e, cond: caseTest(tables, t: resolved, instr: instr, equal: false))
+	if resolved.cas.isNamed() then reject(b, e: e, cond: caseTest(tables, t: resolved, instr: instr, equal: false))
 	for x in o.operands 'flags'
 		if not testsFlag(resolved, x: x) then continue 'flags'
 		var has = "{getter(o, x: x)}({instr})"
@@ -336,7 +347,7 @@ end 'matchValue'
 function matchDefinition(mutates b String, mutates e Emitter, t OpTerm, expr String, tables Tables)
 	let reg = e.temp("reg")
 	line(b, text: "let {reg} = {expr}")
-	if t.bind.isSome() then bindOrCompare(b, e: e, name: tsv.held(t.bind, what: "binding"), expr: reg)
+	if t.bind.isWritten() then bindOrCompare(b, e: e, name: t.bind.held("binding"), expr: reg)
 	let opName = opAt(tables, i: t.irOp().index).name.clone()
 	let (defined, read) = match e.tg 'reads'
 		generic gives ("definedBy(fn, defs: defs, r: {reg}, op: ir.Opcode.op{opName})", "defOf(defs, r: {reg})")
@@ -353,13 +364,13 @@ end 'matchDefinition'
 
 // testsFlag is whether a pattern of the resolved op tests the flag of its operand x.
 function testsFlag(resolved IrOp, x ir.Operand) returns bool
-	return x.flag.isSome() and resolved.hasFlag(x.required(ir.OperandCell.flag))
+	return x.flag.isWritten() and resolved.hasFlag(x.required(ir.OperandCell.flag))
 end 'testsFlag'
 
 // readsInstr is whether matchOp reads the instruction t matches: for its case, a flag, or an operand that is no _.
 function readsInstr(t OpTerm, tables Tables) returns bool
 	let resolved = t.irOp()
-	if resolved.cas.isSome() then return true
+	if resolved.cas.isNamed() then return true
 	for x in opAt(tables, i: resolved.index).operands 'flags'
 		if testsFlag(resolved, x: x) then return true
 	end 'flags'
@@ -404,12 +415,12 @@ end 'absent'
 
 // build is the constructor call of a result's operation, after the instructions of its nested operations, each of which
 // defines a new register, are pushed to out.pre.
-function build(mutates b String, mutates e Emitter, t OpTerm, dst Option with String, tables Tables) returns String throws Problem
+function build(mutates b String, mutates e Emitter, t OpTerm, dst tsv.CellText, tables Tables) returns String throws Problem
 	let resolved = t.irOp()
 	let o = opAt(tables, i: resolved.index)
 	let pos = positionals(o)
 	var args = StringArray.create(0)
-	if dst.isSome() then args.push(tsv.held(dst, what: "destination"))
+	if dst.isWritten() then args.push(dst.held("destination"))
 	var at = 0 as Count
 	for x in o.operands 'operands'
 		var v = ""
@@ -420,7 +431,7 @@ function build(mutates b String, mutates e Emitter, t OpTerm, dst Option with St
 			panic("rule: a result builds the call {o.name}, whose float signature or failure its function's pool holds")
 		end 'pools' else if k == ir.Kind.enum 'enum'
 			let en = enumOf(tables, name: x.required(ir.OperandCell.enumName))
-			v = "ir.{en.name}.{output.lowerFirst(en.prefix)}{tsv.held(resolved.cas, what: "case")}"
+			v = "ir.{en.name}.{output.lowerFirst(en.prefix)}{resolved.cas.held()}"
 		end 'enum' else if k == ir.Kind.flag 'flag'
 			v = "true" if resolved.flag(x.required(ir.OperandCell.flag)) else "false"
 		end 'flag' else 'positional'
@@ -463,11 +474,11 @@ end 'madeOrLocal'
 // buildNested is the new register of a nested operation t of a result, whose instruction is pushed to out.pre.
 function buildNested(mutates b String, mutates e Emitter, t OpTerm, tables Tables) returns String throws Problem
 	let n = e.temp("new")
-	let ctor = try build(b, e: e, t: t, dst: Option.some(n.clone()), tables: tables)
+	let ctor = try build(b, e: e, t: t, dst: tsv.CellText.written(n.clone()), tables: tables)
 	line(b, text: "let {n} = fn.newReg(ir.IrKind.kindScalar)")
 	line(b, text: "out.pre.push({ctor})")
-	if t.bind.isSome() 'binds'
-		e.madeNames.push(tsv.held(t.bind, what: "binding"))
+	if t.bind.isWritten() 'binds'
+		e.madeNames.push(t.bind.held("binding"))
 		e.madeLocals.push(n.clone())
 	end 'binds'
 	return n

@@ -22,10 +22,7 @@ end 'trapsWhereUnlowered'
 // reservedSurface is what the refusal of name, one kept from programs (ast.keptFromPrograms), says of it: what the library's
 // table says of a raw type, and of any other that the prefix is what keeps it.
 function reservedSurface(name String) returns ast.RawSurface
-	return match consumes ast.rawLibraryTypeSurface(name.clone()) 'raw'
-		some(door) gives door
-		none gives ast.RawSurface.make("a name that starts with '{ast.reservedPrefix}' is nameable", instead: "it has no public replacement")
-	end 'raw'
+	return try ast.rawLibraryTypeSurface(name.clone()) otherwise ast.RawSurface.make("a name that starts with '{ast.reservedPrefix}' is nameable", instead: "it has no public replacement")
 end 'reservedSurface'
 
 // refuseName refuses name, written at off, for what surface says of it.
@@ -78,13 +75,14 @@ function doorsEachCall(p ast.Project, t ast.TypeID) returns bool
 end 'doorsEachCall'
 
 // typeDoor is why the type origin may not be named outside the library tiers: it is one of the raw surface of the table, or
-// its name is kept from programs. None where it may be.
-function typeDoor(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns Option with ast.RawSurface
-	let surface = ast.rawTypeSurface(p.builtins, origin: origin)
-	if surface.isSome() then return surface
+// its name is kept from programs. It throws where the type may be named.
+function typeDoor(p ast.Project, ms ast.ModuleState, origin ast.TypeID) returns ast.RawSurface throws ast.Miss
+	if let surface = try ast.rawTypeSurface(p.builtins, origin: origin) 'door'
+		return surface
+	end 'door'
 	let name = ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()
-	if not ast.keptFromPrograms(name) then return Option.none
-	return Option.some(reservedSurface(name))
+	if not ast.keptFromPrograms(name) then throw ast.Miss.notFound
+	return reservedSurface(name)
 end 'typeDoor'
 
 // refusesRawType refuses a type that a module outside the library tiers names at off and may not (typeDoor). Where keeps says
@@ -94,18 +92,16 @@ function refusesRawType(mutates c Checker, p ast.Project, ms ast.ModuleState, of
 	let origin = ast.originOf(ms.types, reads: p.types, t: t)
 	if refusesMissingFacility(c, p: p, ms: ms, off: off, origin: origin, errs: errs) then return true
 	if checksLibraryTier(c, p: p) then return false
-	match consumes typeDoor(p, ms: ms, origin: origin) 'door'
-		some(door) then refuseName(c, name: ast.typeEntry(ms.types, reads: p.types, t: origin).name, off: off, surface: door, errs: errs)
-		none then return false
-	end 'door'
+	let door = try typeDoor(p, ms: ms, origin: origin) otherwise return false
+	refuseName(c, name: ast.typeEntry(ms.types, reads: p.types, t: origin).name, off: off, surface: door, errs: errs)
 	return not keeps
 end 'refusesRawType'
 
 // isRawSurfaceType is whether t is a type of the raw surface, a built-in one or one the library declares (__ManagedFile).
 function isRawSurfaceType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	let origin = ast.originOf(ms.types, reads: p.types, t: t)
-	if ast.rawTypeSurface(p.builtins, origin: origin).isSome() then return true
-	return ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and ast.rawLibraryTypeSurface(ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone()).isSome()
+	if ast.hasRawTypeSurface(p.builtins, origin: origin) then return true
+	return ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and ast.hasRawLibraryTypeSurface(ast.typeEntry(ms.types, reads: p.types, t: origin).name.clone())
 end 'isRawSurfaceType'
 
 // refusesMissingFacility refuses a type of the library that is a facility the target's system does not have yet (E3104,
@@ -119,53 +115,54 @@ function refusesMissingFacility(mutates c Checker, p ast.Project, ms ast.ModuleS
 	end 'unlisted'
 	let name = entry.name.clone()
 	let sought = name.clone()
-	if not p.targetAnswerBy(c.reads, test: function(target ast.Target) gives ast.missingFacility(sought, system: target.system).isSome()) then return false
+	if not p.targetAnswerBy(c.reads, test: function(target ast.Target) gives ast.lacksFacility(sought, system: target.system)) then return false
 	let compiled = p.targetReadBy(c.reads).clone()
-	let missing = ast.missingFacility(name.clone(), system: compiled.system)
-	checkFail(c.modID, off: off, code: diag.errTargetUnsupported, msg: "'{name}' is not available for {compiled.name()}: {missing.unwrap()}", errs: errs)
+	let missing = try ast.missingFacility(name.clone(), system: compiled.system) otherwise panic("check: a facility that the target lacks has no reason")
+	checkFail(c.modID, off: off, code: diag.errTargetUnsupported, msg: "'{name}' is not available for {compiled.name()}: {missing}", errs: errs)
 	return true
 end 'refusesMissingFacility'
 
 // RawDoor is which door of maxon's raw surface a function is, which a module outside the library tiers may not reach: a raw
 // static function, a hidden member, a raw member of a type that is not raw (a door such as `SlotKey.fromWord`), or a method of
 // a type of the raw surface. Any other static function of such a type is called on its name, which refusesRawType refuses.
-export union RawDoor
+union RawDoor
 	rawCall(ownerName String, instead String)
 	hidden(ownerName String)
 	rawMember(door ast.RawSurface)
 end 'RawDoor'
 
-// rawDoorOf is which door of the raw surface the function target is, none where it is none.
-export function rawDoorOf(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, target ast.FuncID) returns Option with RawDoor
-	let owner = ast.funcEntry(ft, funcReads: p.funcs, f: target).ownerTy
-	if owner == ast.noType then return Option.none
-	let origin = ast.originOf(tt, reads: p.types, t: owner)
+// rawDoorOf is which door of the raw surface the function target is. It throws where target is none (isRawDoor).
+function rawDoorOf(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, target ast.FuncID) returns RawDoor throws ast.Miss
+	if not isRawDoor(p, tt: tt, ft: ft, target: target) then throw ast.Miss.notFound
+	let origin = ast.originOf(tt, reads: p.types, t: ast.funcEntry(ft, funcReads: p.funcs, f: target).ownerTy)
 	let name = ast.funcEntry(ft, funcReads: p.funcs, f: target).name.clone()
-	match consumes ast.rawCallInstead(p.builtins, owner: origin, name: name) 'call'
-		some(instead) then return Option.some(RawDoor.rawCall(ast.typeEntry(tt, reads: p.types, t: origin).name.clone(), instead: instead))
-		none then break
+	if let instead = try ast.rawCallInstead(p.builtins, owner: origin, name: name) 'call'
+		return RawDoor.rawCall(ast.typeEntry(tt, reads: p.types, t: origin).name.clone(), instead: instead)
 	end 'call'
-	if ast.rawMemberHidden(p.builtins, owner: origin, name: name) then return Option.some(RawDoor.hidden(ast.typeEntry(tt, reads: p.types, t: origin).name.clone()))
-	match consumes ast.rawMemberSurface(p.builtins, owner: origin, name: name.clone()) 'member'
-		some(door) then return Option.some(RawDoor.rawMember(door))
-		none then break
+	if ast.rawMemberHidden(p.builtins, owner: origin, name: name) then return RawDoor.hidden(ast.typeEntry(tt, reads: p.types, t: origin).name.clone())
+	if let door = try ast.rawMemberSurface(p.builtins, owner: origin, name: name.clone()) 'member'
+		return RawDoor.rawMember(door)
 	end 'member'
-	if not ast.funcEntry(ft, funcReads: p.funcs, f: target).hasReceiver then return Option.none
-	return match consumes ast.rawMethodSurface(p.builtins, origin: origin) 'method'
-		some(door) gives Option.some(RawDoor.rawMember(door))
-		none gives Option.none
-	end 'method'
+	let door = try ast.rawMethodSurface(p.builtins, origin: origin) otherwise panic("check: a door of the raw surface is of none of its kinds")
+	return RawDoor.rawMember(door)
 end 'rawDoorOf'
+
+// isRawDoor is whether the function target is a door of the raw surface, of one of the kinds of RawDoor.
+export function isRawDoor(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, target ast.FuncID) returns bool
+	let entry = ast.funcEntry(ft, funcReads: p.funcs, f: target)
+	if entry.ownerTy == ast.noType then return false
+	let origin = ast.originOf(tt, reads: p.types, t: entry.ownerTy)
+	if ast.hasRawCalls(p.builtins, owner: origin) then return true
+	if ast.rawMemberHidden(p.builtins, owner: origin, name: entry.name) then return true
+	if ast.hasRawMemberSurface(p.builtins, owner: origin, name: entry.name) then return true
+	return entry.hasReceiver and ast.hasRawMethodSurface(p.builtins, origin: origin)
+end 'isRawDoor'
 
 // refusesRawCall refuses a call that a module outside the library tiers makes of a door of the raw surface (rawDoorOf), and is
 // whether it did.
 function refusesRawCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
 	if checksLibraryTier(c, p: p) then return false
-	var door as RawDoor
-	match consumes rawDoorOf(p, tt: ms.types, ft: ms.funcs, target: target) 'door'
-		some(found) then door = found
-		none then return false
-	end 'door'
+	let door = try rawDoorOf(p, tt: ms.types, ft: ms.funcs, target: target) otherwise return false
 	if not refusesArgumentFirst(c, p: p, ms: ms, call: call, errs: errs) then refuseRawDoor(c, p: p, ms: ms, node: call, target: target, door: door, errs: errs)
 	return true
 end 'refusesRawCall'
@@ -174,10 +171,8 @@ end 'refusesRawCall'
 // declares at site, where it is a door of the raw surface, and is whether it did: a call through the bound reaches it as a
 // direct call would.
 function refusesRawWitness(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, m ast.FuncID, mutates errs diag.ErrorList) returns bool
-	match consumes rawDoorOf(p, tt: ms.types, ft: ms.funcs, target: m) 'door'
-		some(door) then refuseRawDoor(c, p: p, ms: ms, node: site, target: m, door: door, errs: errs)
-		none then return false
-	end 'door'
+	let door = try rawDoorOf(p, tt: ms.types, ft: ms.funcs, target: m) otherwise return false
+	refuseRawDoor(c, p: p, ms: ms, node: site, target: m, door: door, errs: errs)
 	return true
 end 'refusesRawWitness'
 
@@ -279,28 +274,3 @@ function viewPromiseHandle(mutates c Checker, e ast.NodeID, t ast.TypeID, origin
 	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(ast.MemberKind.memberPromiseInner, ownerTy: t))
 	return origin
 end 'viewPromiseHandle'
-
-// refusesHeldVector refuses the runtime's 128-bit or 256-bit vector written at off as place: a field, a payload, an element, a
-// type argument, or a parameter or the result of a function value. No calling convention passes one and no layout holds one,
-// so a vector lives in a local, which keeps it in a vector register or a slot of the frame, or in a parameter or the result
-// of a function that is copied into each of its calls (ast.expandedBy).
-function refusesHeldVector(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, place String, mutates errs diag.ErrorList) returns bool
-	if t == ast.noType then return false
-	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
-	if kind == ast.TypeKind.builtinVector128 'narrow'
-		checkFail(c.modID, off: off, code: diag.errVectorHeld, msg: "a __Vector128 cannot be {place}, which no convention passes and no layout holds: keep the vector in a local, and pass its two words (__Raw.vectorWord) or the address it is stored at", errs: errs)
-		return true
-	end 'narrow'
-	if kind == ast.TypeKind.builtinVector256 'wide'
-		checkFail(c.modID, off: off, code: diag.errVectorHeld, msg: "a __Vector256 cannot be {place}, which no convention passes and no layout holds: keep the vector in a local, and pass the address it is stored at (__Raw.vector256Store)", errs: errs)
-		return true
-	end 'wide'
-	return false
-end 'refusesHeldVector'
-
-// resolvePlaceType is the type written at tr as place, or none, after reporting it, where it is a vector that place cannot hold.
-function resolvePlaceType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, place String, mutates errs diag.ErrorList) returns ast.TypeID
-	let t = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: selfTy, errs: errs)
-	if refusesHeldVector(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: tr), t: t, place: place, errs: errs) then return ast.noType
-	return t
-end 'resolvePlaceType'

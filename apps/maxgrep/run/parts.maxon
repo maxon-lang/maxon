@@ -66,12 +66,12 @@ end 'closeReader'
 type Partial
 	var output = ByteArray.create(0)
 	var tally = search.Tally.empty()
-	var trouble as Option with String
+	var trouble as search.ReadStatus
 	// nul is the offset of a NUL in a line that was found.
-	var nul as Option with Count
+	var nul as search.BinaryStatus
 
 	static function empty() returns Partial
-		return Partial{trouble: Option.none, nul: Option.none}
+		return Partial{trouble: search.ReadStatus.complete, nul: search.BinaryStatus.text}
 	end 'empty'
 end 'Partial'
 
@@ -105,7 +105,7 @@ service PartWorker has stopPolicy Drain
 	export function search(mutates self, part Part, consumes output ByteArray) returns Partial
 		var found = Partial.empty()
 		var feed = try PartFeed.open(path, part: part) otherwise (error) 'unopened'
-			found.trouble = Option.some(error.name)
+			found.trouble = search.ReadStatus.failed(error.name)
 			return found
 		end 'unopened'
 		searcher.printer.out = output
@@ -113,7 +113,7 @@ service PartWorker has stopPolicy Drain
 		found.tally = searcher.searchPart(feed, shown: shown, offset: part.first, firstNumber: part.number)
 		feed.close()
 		found.output = exchange(searcher.printer.out, value: ByteArray.create(0))
-		found.trouble = exchange(searcher.trouble, value: Option.none)
+		found.trouble = exchange(searcher.trouble, value: search.ReadStatus.complete)
 		found.nul = searcher.nulFound()
 		return found
 	end 'search'
@@ -197,7 +197,9 @@ function searchParts(mutates searcher search.Searcher, path FilePath, shown Stri
 	while not replies.isEmpty() 'replies'
 		takePart(replies, whole: whole, writer: writer, rooms: rooms, chosen: chosen)
 	end 'replies'
-	if whole.trouble.isSome() then problems.tell("{shown}: {whole.trouble.clone().unwrap()}")
+	if let reason = try whole.trouble.problem() 'trouble'
+		problems.tell("{shown}: {reason}")
+	end 'trouble'
 	for worker in workers.drain() 'stopped'
 		worker.stop()
 	end 'stopped'
@@ -206,7 +208,7 @@ end 'searchParts'
 
 // isEnded is whether nothing more of a file is written, since a line that was found before makes it binary.
 function isEnded(whole Partial, chosen settings.Settings) returns bool
-	return whole.nul.isSome() and chosen.report == settings.Report.lines
+	return whole.nul.isBinary() and chosen.report == settings.Report.lines
 end 'isEnded'
 
 // takePart waits for the first part that is not written yet, writes what was found in it, adds it to what came of the parts before
@@ -217,8 +219,8 @@ function takePart(mutates replies Partials, mutates whole Partial, mutates write
 	if isEnded(whole, chosen: chosen) then return
 	writer.write(found.output)
 	whole.tally.add(found.tally)
-	if not whole.trouble.isSome() then whole.trouble = found.trouble.clone()
-	if not whole.nul.isSome() then whole.nul = found.nul.clone()
+	if not whole.trouble.hasFailed() then whole.trouble = found.trouble.clone()
+	if not whole.nul.isBinary() then whole.nul = found.nul.clone()
 	rooms.push(exchange(found.output, value: ByteArray.create(0)))
 end 'takePart'
 

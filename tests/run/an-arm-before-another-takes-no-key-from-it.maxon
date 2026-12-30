@@ -1,0 +1,123 @@
+// The arms of a match each run from its subject: one that moves the index of the element that the subject reads, or replaces the
+// owner, leaves the arms after it the keys that they bind.
+typealias Num = int(0 to 1000)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+typealias Keys = Array with RowKey
+
+typealias Links = Array with Link
+
+typealias Graphs = Array with Graph
+
+union Up
+	top
+	under(row RowKey)
+end 'Up'
+
+type Hop
+	export var to as RowKey
+	export var worth as Num
+
+	static function make(to RowKey, worth Num) returns Hop
+		return Hop{to: to, worth: worth}
+	end 'make'
+end 'Hop'
+
+union Tie
+	loose
+	tied(hop Hop)
+	kids(run KeyRange with RowKey)
+	many(ks Keys)
+	both(hop Hop, up Up)
+end 'Tie'
+
+type Link
+	export var up as Up
+	export var tie as Tie
+
+	static function make(consumes up Up, consumes tie Tie) returns Link
+		return Link{up: up, tie: tie}
+	end 'make'
+end 'Link'
+
+type Graph
+	export var ks as Keys
+	export var up as Up
+	export var tie as Tie
+	export var links as Links
+	export var rows as Rows
+
+	static function filled(n Num) returns Graph
+		var g = Graph{ks: Keys.create(0), up: Up.top, tie: Tie.loose, links: Links.create(0), rows: Rows.create()}
+		for i in 0 upto n 'fill'
+			let k = g.rows.push((i + 10) mod 1000)
+			g.ks.push(k)
+			g.up = Up.under(k)
+			g.tie = Tie.tied(Hop.make(k, worth: 1))
+			g.links.push(Link.make(Up.under(k), tie: Tie.kids(g.rows.keys())))
+		end 'fill'
+		return g
+	end 'filled'
+end 'Graph'
+
+function emptied(mutates g Graph) returns Num
+	g = Graph.filled(0)
+	return 0
+end 'emptied'
+
+function grown(mutates g Graph) returns Num
+	_ = g.rows.push(7)
+	return 0
+end 'grown'
+
+function summed(run KeyRange with RowKey, t Rows) returns Num
+	var got = 0 as Num
+	for k in run 'run'
+		got = (got + t.get(k)) mod 1000
+	end 'run'
+	return got
+end 'summed'
+
+function bare(gs Graphs) returns Num
+	var i = 0 as ElementIndex
+	while i < gs.count() 'i'
+		match gs.get(i).up 'up'
+			top then i = i + 1
+			under(row) then return gs.get(i).rows.get(row)
+		end 'up'
+	end 'i'
+	return 0
+end 'bare'
+
+function within(gs Graphs) returns Num
+	var i = 0 as ElementIndex
+	while i < gs.count() 'i'
+		match gs.get(i).tie 'tie'
+			loose or
+			kids or
+			many or
+			both then i = i + 1
+			tied(hop) then return gs.get(i).rows.get(hop.to)
+		end 'tie'
+	end 'i'
+	return 0
+end 'within'
+
+function replaced(mutates g Graph) returns Num
+	return match g.up.clone() 'up'
+		top gives emptied(g)
+		under(row) gives g.rows.get(row)
+	end 'up'
+end 'replaced'
+
+function main() returns ExitCode
+	let gs = [Graph.filled(0), Graph.filled(2)]
+	var g = Graph.filled(4)
+	print("{bare(gs)} {within(gs)} {replaced(g)}\n")
+	return 0
+end 'main'
+
+//> 11 11 13

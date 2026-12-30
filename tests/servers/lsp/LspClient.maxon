@@ -83,10 +83,14 @@ public let AnsweredText = "answered"
 // refusalTextOf is the code the server refused the request id with, or AnsweredText where it answered it, for a case that
 // expects one or the other.
 public function refusalTextOf(mutates client LspClient, id LspRequestIdNumber) returns String throws LspClientError
-	return match try client.refusalOf(id) 'refusal'
-		some(code) gives "{code}"
-		none gives AnsweredText
-	end 'refusal'
+	_ = try client.awaitReply(id) otherwise (e) 'refused'
+		match e 'reason'
+			serverRefused(code, _) then return "{code}"
+			transportFailed or
+			malformedResponse then throw e
+		end 'reason'
+	end 'refused'
+	return AnsweredText
 end 'refusalTextOf'
 
 public function abandonedStagedSession(mutates client LspClient, staged FilePath, failure LspClientError, doing String, afterwards String = "") throws TestFailure
@@ -466,13 +470,18 @@ public type ListProjectsResult
 	end 'of'
 end 'ListProjectsResult'
 
+public union ReportedCheckout
+	outside
+	inside(path String)
+end 'ReportedCheckout'
+
 // What `maxon/compiler` answered: the executable that answers the session, and the root of the checkout the
-// session is routed for, absent where it is routed for none.
+// session is routed for, `outside` where it is routed for none.
 public type CompilerAnswer
 	public var path as String
-	public var checkout as Option with String
+	public var checkout as ReportedCheckout
 
-	static function of(path String, consumes checkout Option with String) returns CompilerAnswer
+	static function of(path String, consumes checkout ReportedCheckout) returns CompilerAnswer
 		return Self{path: path.clone(), checkout: checkout}
 	end 'of'
 end 'CompilerAnswer'
@@ -1455,8 +1464,8 @@ public type LspClient
 	public function compiler(mutates self) returns CompilerAnswer throws LspClientError
 		let (replyDoc, result) = try self.emptyParamsRequest(MethodCompiler)
 		let path = try stringMember(replyDoc, of: result, key: PathKey)
-		if isNull(replyDoc, id: try memberNode(replyDoc, of: result, key: CheckoutKey)) then return CompilerAnswer.of(path, checkout: Option.none)
-		return CompilerAnswer.of(path, checkout: Option.some(try stringMember(replyDoc, of: result, key: CheckoutKey)))
+		if isNull(replyDoc, id: try memberNode(replyDoc, of: result, key: CheckoutKey)) then return CompilerAnswer.of(path, checkout: ReportedCheckout.outside)
+		return CompilerAnswer.of(path, checkout: ReportedCheckout.inside(try stringMember(replyDoc, of: result, key: CheckoutKey)))
 	end 'compiler'
 
 	// ----------------------------------------------------------------------------------------
@@ -1600,18 +1609,6 @@ public type LspClient
 		return false
 	end 'hasAnswered'
 
-	// refusalOf awaits the reply to the request id, and is the code the server refused it with, or none where it answered it.
-	public function refusalOf(mutates self, id LspRequestIdNumber) returns Option with JsonRpcErrorCode throws LspClientError
-		_ = try self.awaitReply(id) otherwise (e) 'refused'
-			match e 'reason'
-				serverRefused(code, _) then return Option.some(code)
-				transportFailed or
-				malformedResponse then throw e
-			end 'reason'
-		end 'refused'
-		return Option.none
-	end 'refusalOf'
-
 	function answerServerRequest(request JsonDoc) throws LspClientError
 		var reply = JsonDoc.create()
 		var message = JsonObjectBuilder.create()
@@ -1656,23 +1653,14 @@ public type LspClient
 		return WatchRegistrationSearch.none
 	end 'takeWatchRegistration'
 
-	// takeServerRequest is the first request of method that the server has made and that is not taken yet, as it came.
-	function takeServerRequest(mutates self, method String) returns Option with String throws LspClientError
-		for position in 0 upto self.serverRequests.count() 'eachRequest'
-			let doc = try parsedMessage(try self.serverRequests.get(position) otherwise panic("LspClient.takeServerRequest: a position below the count"))
-			if (try stringMember(doc, of: doc.root, key: JsonRpcMethodKey)) != method then continue 'eachRequest'
-			return Option.some(try self.serverRequests.remove(position) otherwise panic("LspClient.takeServerRequest: a position below the count"))
-		end 'eachRequest'
-		return Option.none
-	end 'takeServerRequest'
-
 	public function awaitServerRequest(mutates self, method String) returns String throws LspClientError
 		let started = Clock.nowMs()
 		while true 'untilAsked'
-			match consumes try self.takeServerRequest(method) 'request'
-				some(body) then return body
-				none then break
-			end 'request'
+			for position in 0 upto self.serverRequests.count() 'eachRequest'
+				let doc = try parsedMessage(try self.serverRequests.get(position) otherwise panic("LspClient.awaitServerRequest: a position below the count"))
+				if (try stringMember(doc, of: doc.root, key: JsonRpcMethodKey)) != method then continue 'eachRequest'
+				return try self.serverRequests.remove(position) otherwise panic("LspClient.awaitServerRequest: a position below the count")
+			end 'eachRequest'
 			if not try self.admittedBefore(started, boundMs: ProjectCheckPublishFailureBoundMs) then throw LspClientError.transportFailed("the server asked for no {method} within {ProjectCheckPublishFailureBoundMs} ms")
 		end 'untilAsked'
 		panic("LspClient.awaitServerRequest: the wait ends at a request or at its bound")

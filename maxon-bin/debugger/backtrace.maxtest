@@ -19,7 +19,7 @@ type DeepWalk
 
 	static function from(consumes code ImageCode, consumes memory WordMemory, seed PhysicalFrame, base Count) returns DeepWalk
 		let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-		let trail = walk.trail(memory, code: code, seed: seed, base: Option.some(base))
+		let trail = walk.trail(memory, code: code, seed: seed, base: ThreadBase.known(base))
 		return DeepWalk{walk: walk, code: code, memory: memory, trail: trail}
 	end 'from'
 
@@ -67,8 +67,11 @@ test 'a frame of a backtrace is found by its number however deep it lies, with t
 			broken gives panic("frame {number} is not found")
 		end 'found'
 		if found.logical.frame.number != number or found.logical.physical != number then panic("frame {number} is found as {found.logical.frame.number}")
-		if found.called.isSome() != (number > 0) or found.caller.isSome() != (number < 999) then panic("frame {number} has a frame too many or too few beside it")
-		if number > 0 and found.called.unwrap().sp >= found.frame.sp then panic("frame {number} lies below the one that it called")
+		if found.called.hasCallee() != (number > 0) or found.caller.isFrame() != (number < 999) then panic("frame {number} has a frame too many or too few beside it")
+		if number > 0 'called'
+			let callee = try found.called.callee() otherwise panic("frame {number} has a frame too many or too few beside it")
+			if callee.sp >= found.frame.sp then panic("frame {number} lies below the one that it called")
+		end 'called'
 	end 'numbers'
 	let known = match deep.find(FrameChoice.numbered(deepStack)) 'past'
 		past(count) gives count
@@ -81,7 +84,9 @@ end 'a frame of a backtrace is found by its number however deep it lies, with th
 test 'the program\'s own frame is found below any number of the runtime\'s'
 	let deep = DeepWalk.of(deepStack, inner: walkWaitReturn)
 	let search = deep.walk.programFrame(deep.memory, code: deep.code, trail: deep.trail.clone())
-	if not search.frame.isSome() or search.frame.clone().unwrap().pc != walkMainReturn or search.called.clone().unwrap().pc != walkWaitReturn then panic("the frame of main is not found below {deepStack} frames")
+	let found = try search.foundFrame() otherwise panic("the frame of main is not found below {deepStack} frames")
+	let callee = try search.callee() otherwise panic("the frame of main is not found below {deepStack} frames")
+	if found.pc != walkMainReturn or callee.pc != walkWaitReturn then panic("the frame of main is not found below {deepStack} frames")
 	let number = match deep.find(FrameChoice.ofProgram) 'found'
 		found(chosen) gives chosen.logical.frame.number
 		past or
@@ -93,7 +98,7 @@ end 'the program\'s own frame is found below any number of the runtime\'s'
 test 'a search of a stack whose calls return into themselves ends, and says so'
 	let cycle = cyclingWalk()
 	let search = cycle.walk.programFrame(cycle.memory, code: cycle.code, trail: cycle.trail.clone())
-	if search.frame.isSome() or not search.broken then panic("a stack with no end is searched to its end")
+	if not search.isLooped() then panic("a stack with no end is searched to its end")
 	let broken = match cycle.find(FrameChoice.numbered(deepStack)) 'found'
 		broken gives true
 		found or
@@ -116,18 +121,18 @@ test 'a pause deep in the runtime\'s code stands in the program that called it, 
 	let report = engine.stopReport()
 	if report.stand != PauseStand.inProgram then panic("a pause above main is told as {report.stand.name}")
 	if report.backtrace.frames.count() != mostFrames or not report.backtrace.more then panic("the stop lists {report.backtrace.frames.count()} frames, {"with" if report.backtrace.more else "without"} more")
-	let back = engine.programReturn()
-	if not back.isSome() or back.unwrap().offset != walkMainReturn then panic("the way back into main is not found")
-	let place = osStand(engine, thread: aThread, view: StopView.hiding(0)).place.clone()
-	if not place.isSome() or place.clone().unwrap().functionName != "main" or place.unwrap().runtime then panic("the thread is not told to stand in main")
+	let back = try engine.programReturn() otherwise panic("the way back into main is not found")
+	if back.offset != walkMainReturn then panic("the way back into main is not found")
+	let place = try osStand(engine, thread: aThread, view: StopView.hiding(0)).place.spot() otherwise panic("the thread is not told to stand in main")
+	if place.functionName != "main" or place.runtime then panic("the thread is not told to stand in main")
 end 'a pause deep in the runtime\'s code stands in the program that called it, and goes on into it'
 
 test 'the stop and the list of a stack say in the event and in the text that it goes on'
 	let report = pausedDeep(deepStack, inner: walkMainReturn).stopReport()
-	let cut = DebugReply.walked(report.backtrace.clone(), green: Option.none, reason: "")
+	let cut = DebugReply.walked(report.backtrace.clone(), green: GreenSubject.stoppedThread, reason: "")
 	if not eventLine(cut, sources: testSources()).endsWith("],\"framesTruncated\":true\}") then panic("the event of a list that is cut does not say so")
 	if not eventLine(DebugReply.stopped(report), sources: testSources()).endsWith("],\"backtraceTruncated\":true\}") then panic("the event of a stop does not say that its list is cut")
 	if not textLines(cut, sources: testSources()).joined(separator: "\n").endsWith("more frames are on the stack than are listed") then panic("the text of a list that is cut does not say so")
-	let whole = DebugReply.walked(pausedDeep(mostFrames, inner: walkMainReturn).stopReport().backtrace.clone(), green: Option.none, reason: "")
+	let whole = DebugReply.walked(pausedDeep(mostFrames, inner: walkMainReturn).stopReport().backtrace.clone(), green: GreenSubject.stoppedThread, reason: "")
 	if eventLine(whole, sources: testSources()).contains("Truncated") or textLines(whole, sources: testSources()).joined(separator: "\n").contains("more frames") then panic("a list of all the frames is told as cut")
 end 'the stop and the list of a stack say in the event and in the text that it goes on'

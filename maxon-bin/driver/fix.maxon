@@ -2,6 +2,59 @@
 // and checks again, until the program is clean or what is left names no change. It works on a .maxon file, a project's
 // directory, or the tests of spec files, and for a spec test only on its maxon block.
 
+// ExpectedCode is what a program that is fixed ends with: the error of a code first, or no diagnostic.
+union ExpectedCode
+	code(value String)
+	clean
+
+	function isCode() returns bool
+		return match self 'state'
+			code(_) gives true
+			clean gives false
+		end 'state'
+	end 'isCode'
+
+	// report names it in a message.
+	function report() returns String
+		return match self 'expected'
+			code(named) gives named.clone()
+			clean gives cleanReport.clone()
+		end 'expected'
+	end 'report'
+end 'ExpectedCode'
+
+union FixSelection
+	kind(value diag.FixKind)
+	all
+end 'FixSelection'
+
+union EditSource
+	placed(value String)
+	unplaced
+end 'EditSource'
+
+union CleanupState
+	left(value String)
+	removed
+
+	function isLeft() returns bool
+		return match self 'state'
+			left(_) gives true
+			removed gives false
+		end 'state'
+	end 'isLeft'
+end 'CleanupState'
+
+function discardAfterFix(exe String, mutates state CleanupState)
+	try discarded(exe) otherwise (fault) 'failed'
+		match consumes fault 'fault'
+			left(path) then state = CleanupState.left(path)
+		end 'fault'
+		return
+	end 'failed'
+	state = CleanupState.removed
+end 'discardAfterFix'
+
 let panicWord = "panic"
 
 typealias Flags = Array with bool
@@ -31,8 +84,9 @@ type Kept
 		var places = StringArray.create(0)
 		let wanted = trimSpace(replaceText(expected, needle: "specs/{fileStem(display)}/{test.name}.maxon", replacement: fragmentToken)).clone()
 		for line in wanted.split(newlineText) 'lines'
-			let named = namedPlace(line)
-			if named.isSome() then places.push(named.unwrap())
+			if let named = try namedPlace(line) 'named'
+				places.push(named)
+			end 'named'
 		end 'lines'
 		return Kept{places: places, sections: sections.clone(), tryOnly: tryOnly}
 	end 'of'
@@ -48,9 +102,7 @@ type Kept
 	function leaves(e diag.CompileError) returns bool
 		if e.fix.isKind(diag.FixKind.cast) then return true
 		if tryOnly and e.code != diag.errUncheckedFailure and not isOwnerFix(e.fix) and not e.fix.isKind(diag.FixKind.requiresService) and not e.fix.isKind(diag.FixKind.copyClone) then return true
-		let named = namedPlace(diagnosticText(e, sections: sections))
-		if not named.isSome() then return false
-		let got = named.unwrap()
+		let got = try namedPlace(diagnosticText(e, sections: sections)) otherwise return false
 		for want in places 'places'
 			if got == want or got.startsWith("{want}{placeEnd}") then return true
 		end 'places'
@@ -64,19 +116,19 @@ let placeEnd = ": "
 // namedPlace is the code of the error that a line of a maxoncstderr block lists and the line of the fragment that it names, or
 // its code alone where it names none, and nothing for a line that lists no error. fix mends a test whose block is another
 // compiler's text, whose words and columns are not this compiler's, so which error the block expects is what a code and a line say.
-function namedPlace(line String) returns Option with String
+function namedPlace(line String) returns String throws Miss
 	let codeEnd = offsetBy(errorLinePrefix.byteLength(), by: diagnosticCodeWidth)
-	if not line.startsWith(errorLinePrefix) or line.byteLength() < codeEnd then return Option.none
+	if not line.startsWith(errorLinePrefix) or line.byteLength() < codeEnd then throw Miss.notFound
 	let head = line.sliceBytes(0, endPos: codeEnd)
-	if not matchesAt(line, at: codeEnd, needle: placeEnd) then return Option.some(head.clone())
+	if not matchesAt(line, at: codeEnd, needle: placeEnd) then return head.clone()
 	let placeStart = offsetBy(codeEnd, by: placeEnd.byteLength())
 	var at = placeStart
 	while at < line.byteLength() and not matchesAt(line, at: at, needle: placeEnd) 'place'
 		at = offsetBy(at, by: 1)
 	end 'place'
 	let place = line.sliceBytes(placeStart, endPos: at)
-	if not place.contains(fragmentToken) then return Option.some(head.clone())
-	return Option.some("{head}{placeEnd}{withoutColumn(place)}")
+	if not place.contains(fragmentToken) then return head.clone()
+	return "{head}{placeEnd}{withoutColumn(place)}"
 end 'namedPlace'
 
 // withoutColumn is a place `<fragment>:line:column` without its column, and a place that has none as it is.
@@ -135,7 +187,7 @@ type FixProgram
 	// path (programRead).
 	var entry as ast.ProgramEntry
 	// leftOut says which targets the project leaves unjudged (judgedTargets), none where it leaves none.
-	var leftOut as Option with String
+	var leftOut as TargetNote
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
 		let judged = judgedTargets(candidates, entries: given.foreignLibraries)
@@ -149,11 +201,11 @@ type FixProgram
 		return FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), given: given)
 	end 'ofText'
 
-	function fileIndex(path String) returns Option with Count
+	function fileIndex(path String) returns Count throws Miss
 		for i in 0 upto files.count() 'files'
-			if files.get(i).path == path then return Option.some(i)
+			if files.get(i).path == path then return i
 		end 'files'
-		return Option.none
+		throw Miss.notFound
 	end 'fileIndex'
 
 	function fileAt(at Count) returns borrowed project.SourceFile
@@ -178,12 +230,11 @@ type FixProgram
 	// mayChange is whether fix may change the file at path: one of the program's that no generator writes (a finding in one is
 	// the generator's table to fix), within the path the command names.
 	function mayChange(path String) returns bool
-		let at = fileIndex(path)
-		if not at.isSome() then return false
-		if ast.isGeneratedSource(fileAt(at.unwrap()).text) then return false
+		let at = try fileIndex(path) otherwise return false
+		if ast.isGeneratedSource(fileAt(at).text) then return false
 		return match scope 'scope'
 			file(named) gives project.samePlace(named, b: path)
-			directory(dir) gives project.placeBelow(path, dir: dir).isSome()
+			directory(dir) gives project.liesBelow(path, dir: dir)
 			all gives true
 		end 'scope'
 	end 'mayChange'
@@ -200,17 +251,17 @@ type FixOutcome
 	var changed as Flags
 	var fixed as project.CountList
 	var kinds as ast.StringList
-	var left as Option with String
+	var left as ExpectedCode
 	var said as String
 	// rounds are the rounds that made a fix.
 	var rounds as Count
 
-	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes fixed project.CountList, consumes kinds ast.StringList, consumes left Option with String, consumes said String, rounds Count) returns FixOutcome
+	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes fixed project.CountList, consumes kinds ast.StringList, consumes left ExpectedCode, consumes said String, rounds Count) returns FixOutcome
 		return FixOutcome{files: files, changed: changed, fixed: fixed, kinds: kinds, left: left, said: said, rounds: rounds}
 	end 'make'
 
 	// undone is the outcome of fixing that leaves every file as it was.
-	static function undone(consumes files project.SourceFileList, consumes left Option with String, consumes said String, rounds Count) returns FixOutcome
+	static function undone(consumes files project.SourceFileList, consumes left ExpectedCode, consumes said String, rounds Count) returns FixOutcome
 		var changed = Flags.create(0)
 		var fixed = project.CountList.create(0)
 		for _ in 0 upto files.count() 'files'
@@ -220,17 +271,17 @@ type FixOutcome
 		return FixOutcome.make(files, changed: changed, fixed: fixed, kinds: ast.StringList.create(0), left: left, said: said, rounds: rounds)
 	end 'undone'
 
-	// leaves is whether fixing leaves code first, or checks clean where code is none.
-	function leaves(code Option with String) returns bool
+	// leaves is whether fixing leaves code first, or checks clean where code is clean.
+	function leaves(code ExpectedCode) returns bool
 		return match code 'code'
-			some(named) gives left.holds(named)
-			none gives not left.isSome()
+			code(named) gives isExpectedCode(named, expected: left)
+			clean gives not left.isCode()
 		end 'code'
 	end 'leaves'
 
 	// leftReport names the first diagnostic left in a message.
 	function leftReport() returns String
-		return heldText(left, absent: cleanReport)
+		return left.report()
 	end 'leftReport'
 
 	function anyChanged() returns bool
@@ -253,12 +304,14 @@ type FixOutcome
 	end 'fileAt'
 end 'FixOutcome'
 
-// SharedLibraryOption is the library checked once for a target, or nothing when each check checks it again.
-typealias SharedLibraryOption = Option with SharedLibrary
+union LibraryShare
+	shared(value SharedLibrary)
+	privateBuild
+end 'LibraryShare'
 
 // FixLibraries are the libraries that the checks of a run of fix share, by the place of their target among the compiler's
 // (ast.knownTargets), or none, where every check checks the library itself.
-typealias FixLibraries = Array with SharedLibraryOption
+typealias FixLibraries = Array with LibraryShare
 
 function noFixLibraries() returns FixLibraries
 	return FixLibraries.create(0)
@@ -276,9 +329,9 @@ function prepareFixLibraries(needed Flags, programs Count, given Options) return
 		if (try needed.get(i) otherwise panic("needed: index out of range")) 'needed'
 			var options = given.blank()
 			options.target = known.get(i).clone()
-			libraries.push(SharedLibrary.prepare(options))
+			libraries.push(try LibraryShare.shared(SharedLibrary.prepare(options)) otherwise LibraryShare.privateBuild)
 		end 'needed' else 'unneeded'
-			libraries.push(Option.none)
+			libraries.push(LibraryShare.privateBuild)
 		end 'unneeded'
 	end 'targets'
 	return libraries
@@ -286,10 +339,7 @@ end 'prepareFixLibraries'
 
 // knownTargetIndex is the place of a target among the compiler's.
 function knownTargetIndex(target ast.Target) returns Count
-	return match ast.knownTargetIndex(target) 'known'
-		some(at) gives at
-		none gives panic("fix: {target.name()} is no target of the compiler")
-	end 'known'
+	return try ast.knownTargetIndex(target) otherwise panic("fix: {target.name()} is no target of the compiler")
 end 'knownTargetIndex'
 
 // FixTargets is which of a program's targets checkFixing checks it for.
@@ -334,10 +384,10 @@ typealias TargetChecks = Array with TargetCheck
 function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, checked FixTargets) returns FixCheck
 	var timed = TimingReports.create(0)
 	var result = checkTargets(prog, libraries: libraries, lanes: lanes, checked: checked, timed: timed)
-	let testless = testlessProgram(prog, scope: TestlessScope.after(result.errs, met: result.met.clone()))
-	let testlessRan = testless.isSome()
-	if testlessRan 'testless'
-		let other = checkTargets(testless.unwrap(), libraries: libraries, lanes: lanes, checked: checked, timed: timed)
+	var testlessRan = false
+	if let testless = try testlessProgram(prog, scope: TestlessScope.after(result.errs, met: result.met.clone())) 'testless'
+		testlessRan = true
+		let other = checkTargets(testless, libraries: libraries, lanes: lanes, checked: checked, timed: timed)
 		result.reads.merge(other.reads)
 		addErrorsAtNewPlaces(result.errs, found: other.errs)
 	end 'testless'
@@ -369,22 +419,22 @@ function reportFixMetrics(path String, testlessRan bool, met MetTests, targets T
 end 'reportFixMetrics'
 
 // testlessProgram is prog as a build reads it, without its files of tests, where what a file of tests declares, an anchor among
-// it, is none of its module's, to be checked for scope. It is none where the scope is nothing, where the program has no file of
+// it, is none of its module's, to be checked for scope. It throws where the scope is nothing, where the program has no file of
 // tests or nothing else, or where fix may change only a file of tests, which no build reads.
-function testlessProgram(prog FixProgram, scope TestlessScope) returns Option with FixProgram
-	let from = scope.checksFrom()
-	if not from.isSome() or prog.changesOnlyAFileOfTests() then return Option.none
+function testlessProgram(prog FixProgram, scope TestlessScope) returns FixProgram throws Miss
+	let from = try scope.checksFrom()
+	if prog.changesOnlyAFileOfTests() then throw Miss.notFound
 	var sources = project.SourceFileList.create(0)
 	for file in prog.files 'files'
 		if not ast.endsWithMaxtest(file.path) then sources.push(file.clone())
 	end 'files'
-	if sources.isEmpty() or sources.count() == prog.files.count() then return Option.none
+	if sources.isEmpty() or sources.count() == prog.files.count() then throw Miss.notFound
 	var built = prog.clone()
 	built.files = sources
 	built.leavesOutTests = true
-	built.checksFrom = from.unwrap()
+	built.checksFrom = from
 	built.checkedTier = diag.CodeTier.build
-	return Option.some(built)
+	return built
 end 'testlessProgram'
 
 // checkTargets is the check of the program for each of its targets that checked tells it to check: the verdict of the program on
@@ -394,21 +444,19 @@ function checkTargets(prog FixProgram, libraries FixLibraries, lanes CheckLanes,
 	var reads = ast.TargetReads.none()
 	var met = MetTests.none()
 	var found = TargetChecks.create(0)
-	var first = KeptByLater.none
+	var first = KeptByLater.unheld
 	for target in prog.targets 'targets'
 		if checked == FixTargets.whereVerdictsDiffer and answersAlike(found, target: target) then continue 'targets'
 		let options = fixOptions(prog, target: target)
-		var ended = match first 'first'
-			some(state) gives laterCheck(prog, libraries: libraries, options: options, first: state, timed: timed)
-			none gives LaterEnd.none
-		end 'first'
-		if not ended.isSome() 'whole'
+		var own as TargetCheck
+		if let later = try laterCheck(prog, libraries: libraries, options: options, first: first, timed: timed) 'later'
+			own = later
+		end 'later' else 'whole'
 			let compares = checked == FixTargets.whereVerdictsDiffer and lanes == CheckLanes.everyCore and found.isEmpty() and prog.targets.count() > 1
 			var verdict = checkFixingFor(prog, libraries: libraries, lanes: lanes, options: options, compares: compares, timed: timed)
-			ended = Option.some(TargetCheck.ofWhole(target, verdict: verdict))
-			if compares then first = keptByLater(verdict)
+			own = TargetCheck.ofWhole(target, verdict: verdict)
+			if compares then first = try KeptByLater.retained(keptByLater(verdict)) otherwise KeptByLater.unheld
 		end 'whole'
-		let own = ended.unwrap()
 		reads.merge(own.reads)
 		met.merge(own.met)
 		found.push(own)
@@ -489,7 +537,7 @@ function checkFixingFor(prog FixProgram, libraries FixLibraries, lanes CheckLane
 		var retried = options.clone()
 		retried.reachesAlso = verdict.reachesAlso.clone()
 		verdict = fixedVerdict(prog, libraries: libraries, lanes: lanes, options: retried, compares: false)
-		verdict.state = Option.none
+		verdict.state = LeftState.nothing
 		timed.append(exchange(verdict.timed, value: TimingReports.create(0)))
 	end 'again'
 	diag.sortErrors(verdict.errors)
@@ -532,7 +580,7 @@ end 'fixOptions'
 function fixProject(prog FixProgram, libraries FixLibraries, options Options) returns ast.Project
 	if not project.getsLibrary(prog.base.home, rootPath: prog.root) then return projectFor(options)
 	var p = sharedProject(libraries, options: options)
-	if p.library.isSome() and holdsStagedTests(p, module: stagedModuleOf(prog, options: options)) then p = projectFor(options)
+	if p.library.isLoaded() and holdsStagedTests(p, module: stagedModuleOf(prog, options: options)) then p = projectFor(options)
 	return p
 end 'fixProject'
 
@@ -540,8 +588,8 @@ end 'fixProject'
 function sharedProject(libraries FixLibraries, options Options) returns ast.Project
 	if libraries.count() > 0 'shared'
 		match (try libraries.get(knownTargetIndex(options.target)) otherwise panic("libraries: index out of range")) 'library'
-			some(library) then return library.projectForProgram(options)
-			none then break
+			shared(library) then return library.projectForProgram(options)
+			privateBuild then break
 		end 'library'
 	end 'shared'
 	return projectFor(options)
@@ -745,7 +793,7 @@ end 'addOnce'
 // program keeps (Kept). With only, a fix of another kind is left alone. The ending of a value that an exit would drop
 // (diag.FixKind.ending) waits for a round with no other fix: another fix may end the value itself, as a parameter declared
 // consumes ends what is passed to it, and an ending written before it would end the value twice.
-function chooseFixes(prog FixProgram, errs diag.ErrorList, expected Option with String, only Option with diag.FixKind, choices bool) returns Choice
+function chooseFixes(prog FixProgram, errs diag.ErrorList, expected ExpectedCode, only FixSelection, choices bool) returns Choice
 	var choice = Choice.new()
 	addFixes(choice, prog: prog, errs: errs, expected: expected, only: only, endings: false, choices: choices)
 	if choice.isEmpty() 'settled'
@@ -755,7 +803,7 @@ function chooseFixes(prog FixProgram, errs diag.ErrorList, expected Option with 
 end 'chooseFixes'
 
 // addFixes adds to choice the fixes of the diagnostics that fit, the endings or the others.
-function addFixes(mutates choice Choice, prog FixProgram, errs diag.ErrorList, expected Option with String, only Option with diag.FixKind, endings bool, choices bool)
+function addFixes(mutates choice Choice, prog FixProgram, errs diag.ErrorList, expected ExpectedCode, only FixSelection, endings bool, choices bool)
 	for e in errs 'errors'
 		if isExpectedCode(e.code, expected: expected) or (prog.kept.isActive() and prog.kept.leaves(e)) 'about'
 			continue 'errors'
@@ -774,7 +822,7 @@ end 'isEnding'
 // of a program whose first diagnostic is the expected one, which the passes that follow values find in the sound bodies beside
 // it: a copy is what the old compiler's read of an element or binding of a var makes where this compiler writes it, `.clone()`. Those of the
 // expected code are left alone, as chooseFixes leaves them.
-function fixesPast(prog FixProgram, errs diag.ErrorList, expected Option with String, choices bool) returns Choice
+function fixesPast(prog FixProgram, errs diag.ErrorList, expected ExpectedCode, choices bool) returns Choice
 	var choice = Choice.new()
 	for e in errs 'errors'
 		let mends = (prog.endsOwners and isOwnerFix(e.fix)) or (e.code == diag.errUncheckedFailure and e.fix.isKind(diag.FixKind.tryFailure)) or e.fix.isKind(diag.FixKind.copyClone)
@@ -791,42 +839,36 @@ function isOwnerFix(fix diag.Fix) returns bool
 end 'isOwnerFix'
 
 // isChosenKind is whether the fix is of the one kind that only names, or of any kind where it names none.
-function isChosenKind(fix diag.Fix, only Option with diag.FixKind) returns bool
+function isChosenKind(fix diag.Fix, only FixSelection) returns bool
 	return match only 'only'
-		some(kind) gives fix.isKind(kind)
-		none gives true
+		kind(selected) gives fix.isKind(selected)
+		all gives true
 	end 'only'
 end 'isChosenKind'
 
 // isExpectedCode is whether code is the first code that a test expects, when it expects a compile error.
-function isExpectedCode(code String, expected Option with String) returns bool
+function isExpectedCode(code String, expected ExpectedCode) returns bool
 	return match expected 'expected'
-		some(wanted) gives code == wanted
-		none gives false
+		code(wanted) gives code == wanted
+		clean gives false
 	end 'expected'
 end 'isExpectedCode'
 
-// laidOutText is the text of file with the edits that fixes holds for it made and put in the one layout, or nothing where the
-// layout refuses the result (an empty block).
-function laidOutText(file project.SourceFile, fixes Choice) returns Option with String
+function layoutOfEdits(file project.SourceFile, fixes Choice) returns syntax.FormatResult
 	let edited = syntax.applyEdits(file.text, edits: syntax.takingEmptied(file.path, text: file.text, edits: fixes.editsOfFile(file.path)))
-	return match syntax.formatSource(file.path, text: edited) 'layout'
-		formatted(text) gives Option.some(text.clone())
-		refused(_) gives Option.none
-	end 'layout'
-end 'laidOutText'
+	return syntax.formatSource(file.path, text: edited)
+end 'layoutOfEdits'
 
-// laidOut is the files with the edits of fixes made in each file they edit, or nothing where the layout refuses one of them.
-function laidOut(files project.SourceFileList, fixes Choice) returns Option with project.SourceFileList
+function laidOut(files project.SourceFileList, fixes Choice) returns project.SourceFileList throws Miss
 	var out = files.clone()
 	for i in 0 upto out.count() 'files'
 		if not fixes.touches(out.get(i).path) then continue 'files'
-		match consumes laidOutText(out.get(i), fixes: fixes) 'layout'
-			some(text) then out.get(i).text = text
-			none then return Option.none
+		match consumes layoutOfEdits(out.get(i), fixes: fixes) 'layout'
+			formatted(text) then out.get(i).text = text
+			refused(_) then throw Miss.notFound
 		end 'layout'
 	end 'files'
-	return Option.some(out)
+	return out
 end 'laidOut'
 
 // keptFixes is the fixes of choice that stand where the layout refuses the round as a whole: they are added one at a time to
@@ -838,10 +880,12 @@ function keptFixes(files project.SourceFileList, choice Choice) returns Choice
 		kept.add(fix)
 		for file in files 'files'
 			if not editsFile(fix, path: file.path) then continue 'files'
-			if not laidOutText(file, fixes: kept).isSome() 'refused'
-				_ = try kept.fixes.pop() otherwise panic("fix: the fix just added is no longer there")
-				break 'files'
-			end 'refused'
+			match layoutOfEdits(file, fixes: kept) 'layout'
+				formatted(_) then continue 'files'
+				refused(_) then break
+			end 'layout'
+			_ = try kept.fixes.pop() otherwise panic("fix: the fix just added is no longer there")
+			break 'files'
 		end 'files'
 	end 'fixes'
 	return kept
@@ -851,16 +895,13 @@ end 'keptFixes'
 // fixes made. A fix whose result the layout refuses in any file it edits (an empty block) is not made, whole: where the round as
 // a whole is refused, the fixes are made one at a time (keptFixes), and the finding of one that is not made stands.
 function applyChoice(mutates prog FixProgram, choice Choice, mutates changed Flags) returns Choice
-	var made = laidOut(prog.files, fixes: choice)
 	var kept = choice.clone()
-	if not made.isSome() 'refused'
+	if let made = try laidOut(prog.files, fixes: choice) 'made'
+		prog.files = made
+	end 'made' else 'refused'
 		kept = keptFixes(prog.files, choice: choice)
-		made = laidOut(prog.files, fixes: kept)
+		prog.files = try laidOut(prog.files, fixes: kept) otherwise panic("fix: the fixes kept for the layout do not lay out")
 	end 'refused'
-	prog.files = match consumes made 'made'
-		some(files) gives files
-		none panic("fix: the fixes kept for the layout do not lay out")
-	end 'made'
 	for i in 0 upto prog.files.count() 'files'
 		if kept.touches(prog.files.get(i).path) 'edited'
 			try changed.set(i, value: true) otherwise panic("changed: index out of range")
@@ -883,7 +924,7 @@ let maxFixRounds = 64 as Count
 // diagnostics of that code alone. With only, the fixes of that kind are the only ones made. A fix that is one of several changes, each of which keeps a meaning
 // the program may have (diag.Fix.isChoice), is made only with choices (`fix --choices`): without, the diagnostic stands and
 // its message names the choices.
-function fixProgram(consumes prog FixProgram, libraries FixLibraries, lanes CheckLanes, expected Option with String, only Option with diag.FixKind, choices bool) returns FixOutcome
+function fixProgram(consumes prog FixProgram, libraries FixLibraries, lanes CheckLanes, expected ExpectedCode, only FixSelection, choices bool) returns FixOutcome
 	let original = prog.files.clone()
 	var current = prog
 	var changed = Flags.create(0)
@@ -893,7 +934,7 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, lanes Chec
 		fixed.push(0)
 	end 'unchanged'
 	var kinds = ast.StringList.create(0)
-	var left = Option.none as Option with String
+	var left = ExpectedCode.clean
 	let rounds = maxFixRounds
 	var applied = 0 as Count
 	if current.qualifies 'qualifies'
@@ -903,14 +944,14 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, lanes Chec
 	for round in 0 upto table.successor(rounds) 'rounds'
 		let errs = checkFixing(current, libraries: libraries, lanes: lanes, checked: FixTargets.whereVerdictsDiffer).errs.clone()
 		if errs.count() == 0 'clean'
-			left = Option.none
+			left = ExpectedCode.clean
 			break 'rounds'
 		end 'clean'
 		let code = errs.get(0).code.clone()
-		left = Option.some(code.clone())
+		left = ExpectedCode.code(code.clone())
 		let reached = isExpectedCode(code, expected: expected)
 		if not reached 'unreached'
-			if expected.isSome() and not errs.get(0).fix.isSome() then break 'rounds'
+			if expected.isCode() and not errs.get(0).fix.isSome() then break 'rounds'
 			if round == rounds 'last'
 				return FixOutcome.undone(original, left: left, said: "unended  fixing {current.name}: did not converge after {rounds} rounds, so it is left as it was\n", rounds: applied)
 			end 'last'
@@ -930,10 +971,7 @@ function applyRound(mutates prog FixProgram, choice Choice, mutates changed Flag
 	let made = applyChoice(prog, choice: choice, changed: changed)
 	if made.isEmpty() then return false
 	for file in made.fixedFiles() 'findings'
-		let at = match prog.fileIndex(file) 'file'
-			some(index) gives index
-			none panic("fix: a repaired finding in {file}, which is no file of the program")
-		end 'file'
+		let at = try prog.fileIndex(file) otherwise panic("fix: a repaired finding in {file}, which is no file of the program")
 		let count = try fixed.get(at) otherwise panic("fixed: index out of range")
 		try fixed.set(at, value: table.successor(count)) otherwise panic("fixed: index out of range")
 	end 'findings'
@@ -962,8 +1000,8 @@ type FixTally
 	function count(mutates self, outcome FixOutcome)
 		rounds = maxCount(rounds, b: outcome.rounds)
 		match outcome.left 'counted'
-			some(code) then countIn(codes, counts: codeCounts, key: code, by: 1)
-			none then break
+			code(code) then countIn(codes, counts: codeCounts, key: code, by: 1)
+			clean then break
 		end 'counted'
 	end 'count'
 
@@ -1064,16 +1102,12 @@ end 'printFixSummary'
 // fixCommand is `fix [--check] [--choices] <path>...`: rest holds the command's name, then the paths and the flags in any order.
 function fixCommand(rest StringArray, options Options) returns ExitCode throws ast.OutputRefusal
 	var words as PathWords
-	match consumes pathWords(rest, command: commandline.fixCommandName, known: [commandline.checkFlag, commandline.choicesFlag]) 'words'
-		some(given) then words = given
-		none then return commandline.refusedExitCodeOf(commandline.fixCommandName)
-	end 'words'
+	words = try pathWords(rest, command: commandline.fixCommandName, known: [commandline.checkFlag, commandline.choicesFlag]) otherwise return commandline.refusedExitCodeOf(commandline.fixCommandName)
 	let checkOnly = words.has(commandline.checkFlag)
 	let choices = words.has(commandline.choicesFlag)
 	let paths = words.paths
-	match judgedByPinnedRelease(commandline.fixCommandName, paths: paths, options: options) 'release'
-		some(code) then return code
-		none then break 'release'
+	if let code = try judgedByPinnedRelease(commandline.fixCommandName, paths: paths, options: options) 'release'
+		return code
 	end 'release'
 	for path in paths 'readable'
 		if refusesUnreadable(path) then return diagnosticsExitCode
@@ -1096,21 +1130,26 @@ type ProgramShare
 	end 'make'
 end 'ProgramShare'
 
-typealias ProgramShares = Array with Option with ProgramShare
+union ProgramShareSlot
+	job(value ProgramShare)
+	jobless
+end 'ProgramShareSlot'
+
+typealias ProgramShares = Array with ProgramShareSlot
 
 // programShares are the shares of the program arguments among paths, each at the argument's place in paths. A run fixes a file
 // once, whichever of its arguments reach it (project.Places): the job of a directory fixes it before the job of a file does.
-// None for a spec path, and for an argument every file of which other jobs fix.
+// A spec path, and an argument every file of which other jobs fix, is `jobless`.
 function programShares(paths ast.StringList) returns ProgramShares
 	var shares = ProgramShares.create(0)
 	var programs = 0 as Count
 	for path in paths 'arguments'
 		if isSpecPath(path) 'spec'
-			shares.push(Option.none)
+			shares.push(ProgramShareSlot.jobless)
 			continue 'arguments'
 		end 'spec'
 		programs = table.successor(programs)
-		shares.push(Option.some(ProgramShare.make(path.clone(), others: ast.StringList.create(0))))
+		shares.push(ProgramShareSlot.job(ProgramShare.make(path.clone(), others: ast.StringList.create(0))))
 	end 'arguments'
 	if programs < 2 then return shares
 	var taken = FileSlots.new()
@@ -1131,8 +1170,8 @@ function programShares(paths ast.StringList) returns ProgramShares
 					others.push(file.clone())
 				end 'met'
 			end 'files'
-			var share = Option.none as Option with ProgramShare
-			if own or others.count() == 0 then share = Option.some(ProgramShare.make(path, others: others))
+			var share = ProgramShareSlot.jobless
+			if own or others.count() == 0 then share = ProgramShareSlot.job(ProgramShare.make(path, others: others))
 			try shares.set(i, value: share) otherwise panic("fix: a share of no argument")
 		end 'arguments'
 	end 'kinds'
@@ -1153,7 +1192,7 @@ end 'leftToOthers'
 // FixProgramsWalk is a run of fix over programs and no spec file, a program a unit: each is fixed and written before the next is
 // read, so that a fix sees what the ones before it wrote.
 type FixProgramsWalk implements SequentialWalk
-	var shares as ProgramShares
+	var shares as Array with ProgramShare
 	var checkOnly as bool
 	var choices as bool
 	var options as Options
@@ -1161,9 +1200,13 @@ type FixProgramsWalk implements SequentialWalk
 	var tally as FixTally
 
 	static function make(arguments ProgramShares, checkOnly bool, choices bool, options Options) returns FixProgramsWalk
-		var shares = ProgramShares.create(0)
+		var shares as Array with ProgramShare
+		shares = Array.create(0)
 		for share in arguments 'arguments'
-			if share.isSome() then shares.push(share.clone())
+			match share 'job'
+				job(job) then shares.push(job.clone())
+				jobless then continue 'arguments'
+			end 'job'
 		end 'arguments'
 		return FixProgramsWalk{shares: shares, checkOnly: checkOnly, choices: choices, options: options.clone(), libraries: noFixLibraries(), tally: FixTally.new()}
 	end 'make'
@@ -1172,8 +1215,8 @@ type FixProgramsWalk implements SequentialWalk
 		return commandline.fixCommandName.clone()
 	end 'command'
 
-	function list(mutates self) returns Option with ExitCode
-		return Option.none
+	function list(mutates self) returns ExitCode throws GoesOn
+		throw GoesOn.goesOn
 	end 'list'
 
 	function unitCount() returns Count
@@ -1181,7 +1224,7 @@ type FixProgramsWalk implements SequentialWalk
 	end 'unitCount'
 
 	function shareAt(index Count) returns ProgramShare
-		return (try shares.get(index) otherwise panic("walk: a unit past the run's")).clone().unwrap()
+		return (try shares.get(index) otherwise panic("walk: a unit past the run's")).clone()
 	end 'shareAt'
 
 	function unitName(index Count) returns String
@@ -1266,12 +1309,12 @@ type FixResult
 	var writes as SourceWrites
 	var edits as syntax.Edits
 	// editsOf is the digest of the text of the spec file that edits place themselves in, none for a result of no spec test.
-	var editsOf as Option with String
+	var editsOf as EditSource
 	var tally as FixTally
-	var left as LeftExecutable
+	var left as CleanupState
 
 	static function new() returns FixResult
-		return FixResult{out: "", writes: SourceWrites.create(0), edits: syntax.Edits.create(0), editsOf: Option.none, tally: FixTally.new(), left: Option.none}
+		return FixResult{out: "", writes: SourceWrites.create(0), edits: syntax.Edits.create(0), editsOf: EditSource.unplaced, tally: FixTally.new(), left: CleanupState.removed}
 	end 'new'
 
 	function say(mutates self, text String)
@@ -1283,7 +1326,7 @@ type FixResult
 	function addPass(mutates self, consumes pass FixResult)
 		var taken = pass
 		say(taken.out)
-		if taken.left.isSome() then left = exchange(taken.left, value: LeftExecutable.none)
+		if taken.left.isLeft() then left = exchange(taken.left, value: CleanupState.removed)
 		tally.addPass(taken.tally)
 	end 'addPass'
 end 'FixResult'
@@ -1349,8 +1392,8 @@ function programAt(place ProgramPlace, given Options, readsTests bool, readsProg
 	end 'project'
 	if ast.endsWithMaxtest(path) 'tests'
 		return match place.testsRoot 'root'
-			some(root) gives testFileProgram(path, root: root, given: given)
-			none panic("fix: the file of tests {path} was named with no root of its project")
+			decided(root) gives testFileProgram(path, root: root, given: given)
+			undecided panic("fix: the file of tests {path} was named with no root of its project")
 		end 'root'
 	end 'tests'
 	readSourceFile(path, files: files, errs: errs)
@@ -1426,8 +1469,9 @@ end 'programRead'
 // readSourceFile adds to files the file at path as the library reads it, or reports in errs that it cannot be read, as a compile
 // reports such a file (project.pushUnreadableSource).
 function readSourceFile(path String, mutates files project.SourceFileList, mutates errs diag.ErrorList)
-	let text = readFirstText(path, errs: errs)
-	if text.isSome() then files.push(project.SourceFile.make(path.clone(), text: text.unwrap()))
+	if let text = try readFirstText(path, errs: errs) 'text'
+		files.push(project.SourceFile.make(path.clone(), text: text))
+	end 'text'
 end 'readSourceFile'
 
 // placedProgramAt is the program at path, as programAt reads it in the project that holds it, a path in a tier of the home being
@@ -1444,9 +1488,7 @@ end 'placedProgramAt'
 function testFileProgram(path String, root String, given Options) returns PlacedProgram
 	var errs = diag.ErrorList.create(0)
 	var walk = project.Walk.new()
-	let found = project.testFileProject(path, root: root, walk: walk, errs: errs, program: given.program)
-	if not found.isSome() then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
-	var held = found.unwrap()
+	var held = try project.testFileProject(path, root: root, walk: walk, errs: errs, program: given.program) otherwise return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 	var prog = FixProgram.make(held.root.clone(), name: path.clone(), single: false, files: held.files.take(), candidates: ast.knownTargets(), given: given)
 	prog.scope = EditScope.file(held.file.clone())
 	return PlacedProgram.read(prog)
@@ -1472,9 +1514,9 @@ end 'refusedFix'
 // fixReadProgram fixes the program prog that fixProgramAt read: the files it changed are to be written, or with check named.
 function fixReadProgram(consumes prog FixProgram, libraries FixLibraries, lanes CheckLanes, checkOnly bool, choices bool) returns FixResult
 	var result = FixResult.new()
-	if prog.leftOut.isSome() then printError(prog.leftOut.clone().unwrap())
+	prog.leftOut.report()
 	let firsts = prog.files.clone()
-	let outcome = fixProgram(prog, libraries: libraries, lanes: lanes, expected: Option.none, only: Option.none, choices: choices)
+	let outcome = fixProgram(prog, libraries: libraries, lanes: lanes, expected: ExpectedCode.clean, only: FixSelection.all, choices: choices)
 	result.say(outcome.said)
 	result.tally.count(outcome)
 	if not outcome.anyChanged() then return result
@@ -1491,7 +1533,7 @@ end 'fixReadProgram'
 
 // fixSource is the text that fix makes of one program file, path naming it in the diagnostics, and what fixing it came to.
 function fixSource(path String, text String, given Options, lanes CheckLanes, choices bool) returns FixOutcome
-	return fixProgram(FixProgram.ofText(path, text: text, given: given), libraries: noFixLibraries(), lanes: lanes, expected: Option.none, only: Option.none, choices: choices)
+	return fixProgram(FixProgram.ofText(path, text: text, given: given), libraries: noFixLibraries(), lanes: lanes, expected: ExpectedCode.clean, only: FixSelection.all, choices: choices)
 end 'fixSource'
 
 // isFixable is whether fix may change a spec test: one with no skip line, that runs a program rather than being about a
@@ -1508,8 +1550,8 @@ end 'isFixableBlock'
 
 // expectsTrap is whether what the test expects on stderr is a panic, which a trap of maxon's prints.
 function expectsTrap(test SpecTest, text String) returns bool
-	let stderr = fenceText(test, text: text, base: stderrFence, target: hostTarget())
-	return stderr.isSome() and stderr.unwrap().contains(panicWord)
+	let stderr = try fenceText(test, text: text, base: stderrFence, target: hostTarget()) otherwise return false
+	return stderr.contains(panicWord)
 end 'expectsTrap'
 
 // withoutFinalNewline is a file's text as a block of a spec holds it, which ends before the newline that ends the file.
@@ -1524,21 +1566,19 @@ end 'withoutFinalNewline'
 // withoutSpecText is the fixed text of a one-file case without line, the declaration that the runner puts after its block. It is
 // found by its place, since a fix may add a declaration after it.
 function withoutSpecText(text String, line String) returns String
-	let declared = topLevelDeclaration(text, name: specTextName)
-	if not declared.isSome() then panic("fix: a fix deleted the declaration that the runner puts after a block")
-	let at = declared.unwrap()
+	let at = try topLevelDeclaration(text, name: specTextName) otherwise panic("fix: a fix deleted the declaration that the runner puts after a block")
 	if not matchesAt(text, at: at, needle: line) then panic("fix: a fix changed the declaration that the runner puts after a block")
 	return "{withoutFinalNewline(text.sliceBytes(0, endPos: at))}\n{text.sliceBytes(offsetBy(at, by: line.byteLength()), endPos: text.byteLength())}"
 end 'withoutSpecText'
 
 // fixedBlock is the maxon block of a test after fixing: the file, which is checked between the header line that the runner
 // puts above it and the declaration it puts below, where it puts one, or each section of a multi-file block in its place.
-function fixedBlock(source String, sections SourceSections, outcome FixOutcome, declaration Option with String) returns String
+function fixedBlock(source String, sections SourceSections, outcome FixOutcome, declaration CaseDeclaration) returns String
 	if sections.count() == 0 'single'
 		var text = outcome.fileAt(0).text.clone()
 		match declaration 'constant'
-			some(line) then text = withoutSpecText(text, line: line)
-			none then break
+			declared(line) then text = withoutSpecText(text, line: line)
+			undeclared then break
 		end 'constant'
 		var at = 0 as Count
 		while at < text.byteLength() and text.byteAt(at) != newlineByte 'header'
@@ -1596,30 +1636,30 @@ end 'fixTarget'
 // some host of the gate has each.
 let gateHonours = RunHonours.make(false, present: HostCapability.allCases)
 
-// unreportedCodeOf is the code that a test the runner would run expects first of a compile error and whose first error this compiler
-// reports under another code, compiled for the test's fix target to the executable at exe; nothing for any other test. left is
-// that executable when the system kept it from being deleted, and found what the compile reported.
-function unreportedCodeOf(shared SharedRuntimes, exe String, test SpecTest, text String, mutates left LeftExecutable, mutates found diag.ErrorList) returns Option with String
+union UnreportedCode implements Error
+	expected(code String)
+end 'UnreportedCode'
+
+// A different first diagnostic lets the fixer work up to the error the test expects.
+function unreportedCodeOf(shared SharedRuntimes, exe String, test SpecTest, text String, mutates left CleanupState, mutates found diag.ErrorList) throws UnreportedCode
 	let at = fixTargetOf(test)
-	if not test.hasSource or skipReasonFor(test, text: text, target: try ast.knownTargets().get(at) otherwise panic("knownTargets: index out of range"), honours: gateHonours).isSome() 'unrun'
-		return Option.none
+	if not test.hasSource or skipsCase(test, text: text, target: try ast.knownTargets().get(at) otherwise panic("knownTargets: index out of range"), honours: gateHonours) 'unrun'
+		return
 	end 'unrun'
-	let expected = expectedFirstCode(test, text: text, target: fixTarget(test))
-	if not expected.isSome() then return Option.none
+	let expected = try expectedFirstCode(test, text: text, target: fixTarget(test)) otherwise return
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	compileAsRun(shared, exe: exe, test: test, source: source, errs: found)
 	if found.count() == 0 'compiled'
-		left = discarded(exe)
-		return Option.none
+		discardAfterFix(exe, state: left)
+		return
 	end 'compiled'
-	if isExpectedCode(found.get(0).code, expected: expected) then return Option.none
-	return expected
+	if found.get(0).code != expected then throw UnreportedCode.expected(expected)
 end 'unreportedCodeOf'
 
 // compileAsRun compiles the source of a test as the runner does, for the test's fix target, to the executable at exe.
 function compileAsRun(shared SharedRuntimes, exe String, test SpecTest, source String, mutates errs diag.ErrorList)
 	let runtime = try shared.get(fixTargetOf(test)) otherwise panic("shared: index out of range")
-	_ = compileSpecSource(runtime, exe: exe, test: test, program: CaseProgram.make(source.clone(), declaration: analysedSpecText(test)), options: specCaseOptions(runtime.blankOptions(), test: test, verifies: false), errs: errs)
+	_ = compileSpecSource(runtime, exe: exe, test: test, program: CaseProgram.make(source.clone(), declaration: CaseDeclaration.ofCase(test)), options: specCaseOptions(runtime.blankOptions(), test: test, verifies: false), errs: errs)
 end 'compileAsRun'
 
 // maxTestPasses bounds the passes of fixing one spec test (fixSpecTestAt). Most tests take one pass, and a test whose fixes make
@@ -1699,8 +1739,10 @@ end 'changedRange'
 function fixSpecTestPass(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, display String, text String, test SpecTest, choices bool) returns FixResult
 	var result = FixResult.new()
 	var found = diag.ErrorList.create(0)
-	let unreported = unreportedCodeOf(shared, exe: exe, test: test, text: text, left: result.left, found: found)
-	if unreported.isSome() 'unreported'
+	try unreportedCodeOf(shared, exe: exe, test: test, text: text, left: result.left, found: found) otherwise (fault) 'unreported'
+		let unreported = match consumes fault 'fault'
+			expected(code) gives ExpectedCode.code(code)
+		end 'fault'
 		fixSpecTest(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, expected: unreported, result: result, choices: choices)
 		return result
 	end 'unreported'
@@ -1710,7 +1752,7 @@ function fixSpecTestPass(shared SharedRuntimes, libraries FixLibraries, lanes Ch
 		return result
 	end 'grammar'
 	if isFixable(test, text: text) 'runs'
-		fixSpecTest(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, expected: Option.none, result: result, choices: choices)
+		fixSpecTest(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, expected: ExpectedCode.clean, result: result, choices: choices)
 	end 'runs' else if isFixableBlock(test, text: text) and not passesAsRun(test, text: text, display: display, found: found) 'refused'
 		fixAroundExpected(shared, libraries: libraries, lanes: lanes, given: given, exe: exe, test: test, text: text, display: display, result: result, choices: choices)
 	end 'refused'
@@ -1720,17 +1762,16 @@ end 'fixSpecTestPass'
 // passesAsRun is whether a test that expects a compile error gets what it expects from found, what the runner's compile of it
 // reported, so that fixing has nothing to mend.
 function passesAsRun(test SpecTest, text String, display String, mutates found diag.ErrorList) returns bool
-	let checked = checkedAsRun(test, text: text, display: display, found: found)
-	if not checked.isSome() then return false
-	return checked.unwrap().outcome == TestOutcome.testPassed
+	let checked = try checkedAsRun(test, text: text, display: display, found: found) otherwise return false
+	return checked.outcome == TestOutcome.testPassed
 end 'passesAsRun'
 
 // checkedAsRun is how the diagnostics found, what the runner's compile of the test reported, meet the test's maxoncstderr block of
-// the fix target, or nothing for a test that has none.
-function checkedAsRun(test SpecTest, text String, display String, mutates found diag.ErrorList) returns Option with TestResult
-	if not resultFence(test, base: compilerErrorFence, target: fixTarget(test)).isSome() then return Option.none
+// the fix target, throwing where the test has no such block.
+function checkedAsRun(test SpecTest, text String, display String, mutates found diag.ErrorList) returns TestResult throws Miss
+	if not hasFence(test, base: compilerErrorFence, target: fixTarget(test)) then throw Miss.notFound
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
-	return Option.some(checkSpecError(test, text: text, stem: fileStem(display), target: fixTarget(test), errs: found, sections: splitSections(source)))
+	return checkSpecError(test, text: text, stem: fileStem(display), target: fixTarget(test), errs: found, sections: splitSections(source))
 end 'checkedAsRun'
 
 // grammarMint is the edit that gives a test that expects maxon's parser to refuse its source the syntax error that found, what the
@@ -1738,11 +1779,10 @@ end 'checkedAsRun'
 // its own grammar does (docs/DIFFERENCES.md, Where it differs from Maxon: A syntax error is the grammar's).
 function grammarMint(test SpecTest, text String, display String, mutates found diag.ErrorList) returns syntax.Edits
 	if found.count() == 0 or found.get(0).code != diag.errExpectedToken then return syntax.Edits.create(0)
-	let expected = expectedFirstCode(test, text: text, target: fixTarget(test))
-	if not expected.isSome() or expected.unwrap() != diag.errExpectedToken then return syntax.Edits.create(0)
-	let checked = checkedAsRun(test, text: text, display: display, found: found)
-	if not checked.isSome() then return syntax.Edits.create(0)
-	return checked.unwrap().mint.clone()
+	let expected = try expectedFirstCode(test, text: text, target: fixTarget(test)) otherwise return syntax.Edits.create(0)
+	if expected != diag.errExpectedToken then return syntax.Edits.create(0)
+	let checked = try checkedAsRun(test, text: text, display: display, found: found) otherwise return syntax.Edits.create(0)
+	return checked.mint.clone()
 end 'grammarMint'
 
 // fixAroundExpected adds to edits the fixes, the missing tries and the language's other differences, of a test that expects a
@@ -1757,16 +1797,15 @@ end 'fixAroundExpected'
 
 // mendAroundExpected is one try of fixAroundExpected, of the fixes that tryOnly allows, and says whether it changed the test.
 function mendAroundExpected(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, test SpecTest, text String, display String, tryOnly bool, mutates result FixResult, choices bool) returns bool
-	let fence = fenceText(test, text: text, base: compilerErrorFence, target: fixTarget(test))
-	if not fence.isSome() then return false
-	let expected = fence.unwrap().clone()
+	let fence = try fenceText(test, text: text, base: compilerErrorFence, target: fixTarget(test)) otherwise return false
+	let expected = fence.clone()
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	let sections = splitSections(source)
 	var prog = specProgram(test, display: display, source: source, sections: sections, given: given)
 	prog.kept = Kept.of(test, expected: expected, display: display, sections: sections, tryOnly: tryOnly)
-	let outcome = fixProgram(prog, libraries: libraries, lanes: lanes, expected: Option.none, only: Option.none, choices: choices)
+	let outcome = fixProgram(prog, libraries: libraries, lanes: lanes, expected: ExpectedCode.clean, only: FixSelection.all, choices: choices)
 	if not outcome.anyChanged() then return false
-	let fixed = fixedBlock(source, sections: sections, outcome: outcome, declaration: analysedSpecText(test))
+	let fixed = fixedBlock(source, sections: sections, outcome: outcome, declaration: CaseDeclaration.ofCase(test))
 	let verdict = checkedFixed(shared, exe: exe, test: test, text: text, display: display, fixed: fixed, result: result)
 	if verdict.outcome != TestOutcome.testPassed and verdict.mint.count() == 0 then return false
 	result.say(outcome.said)
@@ -1781,7 +1820,7 @@ function checkedFixed(shared SharedRuntimes, exe String, test SpecTest, text Str
 	let sections = splitSections(fixed)
 	var errs = diag.ErrorList.create(0)
 	compileAsRun(shared, exe: exe, test: test, source: fixed, errs: errs)
-	if errs.count() == 0 then result.left = discarded(exe)
+	if errs.count() == 0 then discardAfterFix(exe, state: result.left)
 	return checkSpecError(test, text: text, stem: fileStem(display), target: fixTarget(test), errs: errs, sections: sections)
 end 'checkedFixed'
 
@@ -1799,14 +1838,14 @@ end 'pushFixed'
 function specProgram(test SpecTest, display String, source String, sections SourceSections, given Options) returns FixProgram
 	if sections.count() == 0 'single'
 		var files = project.SourceFileList.create(0)
-		files.push(project.SourceFile.make(fragmentToken, text: fragmentText(test, source: source, declaration: analysedSpecText(test))))
+		files.push(project.SourceFile.make(fragmentToken, text: fragmentText(test, source: source, declaration: CaseDeclaration.ofCase(test))))
 		var prog = FixProgram.make(fragmentToken, name: "{display}: {test.name}", single: true, files: files, candidates: runTargets(test), given: given)
 		prog.inLibrary = stagedInLibrary(test)
 		prog.stagedModule = stagedModule(test)
 		prog.endsOwners = true
 		return prog
 	end 'single'
-	var prog = FixProgram.make(projectRoot, name: "{display}: {test.name}", single: false, files: CaseProgram.make(source.clone(), declaration: analysedSpecText(test)).files(), candidates: runTargets(test), given: given)
+	var prog = FixProgram.make(projectRoot, name: "{display}: {test.name}", single: false, files: CaseProgram.make(source.clone(), declaration: CaseDeclaration.ofCase(test)).files(), candidates: runTargets(test), given: given)
 	prog.inLibrary = stagedInLibrary(test)
 	prog.stagedModule = stagedModule(test)
 	prog.qualifies = spansDirectories(prog.files)
@@ -1836,13 +1875,13 @@ end 'spansDirectories'
 // diagnostics are the codes it lists, in order. A program that is clean after the fixes is changed so that the test fails for the
 // one thing missing: the diagnostic. A test that expects the run-time trap that a fix would turn into the panic of a try is left
 // as it was, and named.
-function fixSpecTest(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, test SpecTest, text String, display String, expected Option with String, mutates result FixResult, choices bool)
+function fixSpecTest(shared SharedRuntimes, libraries FixLibraries, lanes CheckLanes, given Options, exe String, test SpecTest, text String, display String, expected ExpectedCode, mutates result FixResult, choices bool)
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	let sections = splitSections(source)
-	let outcome = fixProgram(specProgram(test, display: display, source: source, sections: sections, given: given), libraries: libraries, lanes: lanes, expected: expected, only: Option.none, choices: choices)
+	let outcome = fixProgram(specProgram(test, display: display, source: source, sections: sections, given: given), libraries: libraries, lanes: lanes, expected: expected, only: FixSelection.all, choices: choices)
 	result.say(outcome.said)
 	result.tally.count(outcome)
-	if expected.isSome() and not outcome.leaves(expected) and outcome.left.isSome() then return
+	if expected.isCode() and not outcome.leaves(expected) and outcome.left.isCode() then return
 	if not outcome.anyChanged() then return
 	if outcome.kinds.contains(diag.FixKind.tryFailure.word()) and expectsTrap(test, text: text) 'trap'
 		result.tally.trapsLeft = table.successor(result.tally.trapsLeft)
@@ -1850,8 +1889,8 @@ function fixSpecTest(shared SharedRuntimes, libraries FixLibraries, lanes CheckL
 		return
 	end 'trap'
 	result.tally.countChange(outcome)
-	let fixed = fixedBlock(source, sections: sections, outcome: outcome, declaration: analysedSpecText(test))
+	let fixed = fixedBlock(source, sections: sections, outcome: outcome, declaration: CaseDeclaration.ofCase(test))
 	var mint = syntax.Edits.create(0)
-	if expected.isSome() then mint = checkedFixed(shared, exe: exe, test: test, text: text, display: display, fixed: fixed, result: result).mint.clone()
+	if expected.isCode() then mint = checkedFixed(shared, exe: exe, test: test, text: text, display: display, fixed: fixed, result: result).mint.clone()
 	pushFixed(result, test: test, fixed: fixed, mint: mint)
 end 'fixSpecTest'

@@ -17,13 +17,17 @@ export function sidecarPathOf(path String) returns String
 	return "{path}{MxdbgSidecarExtension}"
 end 'sidecarPathOf'
 
-// executableOfSidecar is the executable a sidecar's path names, the path less its extension, and none for a path that is not a
-// sidecar's: every command that takes either an executable or a sidecar tells them apart here.
-export function executableOfSidecar(path String) returns Option with String
-	let n = path.byteLength()
-	let suffixBytes = MxdbgSidecarExtension.byteLength()
-	if n <= suffixBytes or not path.endsWith(MxdbgSidecarExtension) then return Option.none
-	return Option.some(path.sliceBytes(0, endPos: n - suffixBytes).clone())
+// isSidecarPath is whether a path is a sidecar's: every command that takes either an executable or a sidecar tells them apart
+// here.
+export function isSidecarPath(path String) returns bool
+	return path.byteLength() > MxdbgSidecarExtension.byteLength() and path.endsWith(MxdbgSidecarExtension)
+end 'isSidecarPath'
+
+// executableOfSidecar is the executable a sidecar's path names, the path less its extension.
+export function executableOfSidecar(path String) returns String throws Miss
+	if not isSidecarPath(path) then throw Miss.notFound
+	let stem = try path.byteLength() - MxdbgSidecarExtension.byteLength() otherwise panic("mxdbg: a sidecar's path no longer than the extension")
+	return path.sliceBytes(0, endPos: stem).clone()
 end 'executableOfSidecar'
 
 // MxdbgConstantBase is the address of the constant data's first byte, so that a constant address says where in them what it
@@ -33,12 +37,15 @@ export let MxdbgConstantBase = 0x6D78646200000000 as Count
 // constantAddressSpan is how far past MxdbgConstantBase an address is still a constant one, further than the data reaches.
 let constantAddressSpan = 0x100000000 as Count
 
-// mxdbgConstantOffset is the offset in the constant data that address is, or none for an address of the program.
-export function mxdbgConstantOffset(address Count) returns Option with Count
-	if address < MxdbgConstantBase then return Option.none
-	let offset = address - MxdbgConstantBase
-	if offset >= constantAddressSpan then return Option.none
-	return Option.some(offset)
+// mxdbgIsConstantAddress is whether an address is one in the constant data, and none of the program.
+export function mxdbgIsConstantAddress(address Count) returns bool
+	return address >= MxdbgConstantBase and address < MxdbgConstantBase + constantAddressSpan
+end 'mxdbgIsConstantAddress'
+
+// mxdbgConstantOffset is the offset in the constant data that address is.
+export function mxdbgConstantOffset(address Count) returns Count throws Miss
+	if not mxdbgIsConstantAddress(address) then throw Miss.notFound
+	return try address - MxdbgConstantBase otherwise panic("mxdbg: a constant address below the constants")
 end 'mxdbgConstantOffset'
 
 // MxdbgNoInlineSite is the parent of a site that is in the function's own body; MxdbgNoSourceFile the file of a call that
@@ -105,12 +112,25 @@ function mxdbgPlaceFlags(when MxdbgPlaceWhen, elements bool) returns MxdbgIndex
 	return reached or MxdbgPlaceFlagElements if elements else reached
 end 'mxdbgPlaceFlags'
 
-// mxdbgPlaceWhenOf is when a place of the flags is at its statement, or none for flags no place is written with.
-function mxdbgPlaceWhenOf(flags MxdbgIndex) returns Option with MxdbgPlaceWhen
+// mxdbgPlaceWrittenWith is whether a place of when is written with the flags.
+function mxdbgPlaceWrittenWith(flags MxdbgIndex, when MxdbgPlaceWhen) returns bool
+	return mxdbgPlaceFlags(when, elements: false) == flags or mxdbgPlaceFlags(when, elements: true) == flags
+end 'mxdbgPlaceWrittenWith'
+
+// mxdbgNamesPlaceWhen is whether a place is written with the flags.
+function mxdbgNamesPlaceWhen(flags MxdbgIndex) returns bool
 	for when in MxdbgPlaceWhen.allCases 'whens'
-		if mxdbgPlaceFlags(when, elements: false) == flags or mxdbgPlaceFlags(when, elements: true) == flags then return Option.some(when)
+		if mxdbgPlaceWrittenWith(flags, when: when) then return true
 	end 'whens'
-	return Option.none
+	return false
+end 'mxdbgNamesPlaceWhen'
+
+// mxdbgPlaceWhenOf is when a place of the flags is at its statement.
+function mxdbgPlaceWhenOf(flags MxdbgIndex) returns MxdbgPlaceWhen throws Miss
+	for when in MxdbgPlaceWhen.allCases 'whens'
+		if mxdbgPlaceWrittenWith(flags, when: when) then return when
+	end 'whens'
+	throw Miss.notFound
 end 'mxdbgPlaceWhenOf'
 
 // A coverage point's flags, maxon's: its kind, and whether it is eliminated (no live code carries it, while code of its owner
@@ -147,14 +167,25 @@ export function mxdbgCovKindFlags(kind MxdbgCovKind) returns MxdbgIndex
 	end 'kind'
 end 'mxdbgCovKindFlags'
 
-// mxdbgCovKindOf is the kind that a point's flags, the eliminated bit aside, are written for, or none.
-function mxdbgCovKindOf(flags MxdbgIndex) returns Option with MxdbgCovKind
-	var kindBits = flags
-	if (flags and MxdbgCovFlagEliminated) != 0 then kindBits = try flags - MxdbgCovFlagEliminated otherwise panic("mxdbg: a flag bit set and not set")
+// mxdbgIsCovKind is whether a point's flags, the eliminated bit aside, are written for the kind.
+function mxdbgIsCovKind(flags MxdbgIndex, kind MxdbgCovKind) returns bool
+	return (mxdbgCovKindFlags(kind) or MxdbgCovFlagEliminated) == (flags or MxdbgCovFlagEliminated)
+end 'mxdbgIsCovKind'
+
+// mxdbgNamesCovKind is whether a point's flags, the eliminated bit aside, are written for a kind.
+function mxdbgNamesCovKind(flags MxdbgIndex) returns bool
 	for kind in MxdbgCovKind.allCases 'kinds'
-		if mxdbgCovKindFlags(kind) == kindBits then return Option.some(kind)
+		if mxdbgIsCovKind(flags, kind: kind) then return true
 	end 'kinds'
-	return Option.none
+	return false
+end 'mxdbgNamesCovKind'
+
+// mxdbgCovKindOf is the kind that a point's flags, the eliminated bit aside, are written for.
+function mxdbgCovKindOf(flags MxdbgIndex) returns MxdbgCovKind throws Miss
+	for kind in MxdbgCovKind.allCases 'kinds'
+		if mxdbgIsCovKind(flags, kind: kind) then return kind
+	end 'kinds'
+	throw Miss.notFound
 end 'mxdbgCovKindOf'
 
 // MxdbgWholeLocal is the piece offset of a local record that describes the whole local rather than one split field word.
@@ -254,10 +285,10 @@ export function mxdbgLocKindWord(kind MxdbgLocKind) returns MxdbgIndex
 	return try kind.rawValue as MxdbgIndex otherwise panic("mxdbg: a location kind past a word")
 end 'mxdbgLocKindWord'
 
-// mxdbgLocKindOf is the location kind written as the word, or none for a word that is none.
-export function mxdbgLocKindOf(word MxdbgIndex) returns Option with MxdbgLocKind
-	let kind = try MxdbgLocKind.fromRawValue(word as Count) otherwise return Option.none
-	return Option.some(kind)
+// mxdbgLocKindOf is the location kind written as the word.
+export function mxdbgLocKindOf(word MxdbgIndex) returns MxdbgLocKind throws Miss
+	let kind = try MxdbgLocKind.fromRawValue(word as Count) otherwise throw Miss.notFound
+	return kind
 end 'mxdbgLocKindOf'
 
 // mxdbgLocKindName is how a dump spells a location kind.
@@ -302,10 +333,20 @@ export function mxdbgGivenWordFlags(number MxdbgGivenNumber) returns MxdbgIndex
 	return (number as MxdbgIndex) * MxdbgLocalFlagGivenUnit
 end 'mxdbgGivenWordFlags'
 
-// mxdbgGivenWordOf is which of the words that its function gives back in registers a local of the flags is, from 0, or none.
-export function mxdbgGivenWordOf(flags MxdbgIndex) returns Option with Count
-	let number = (flags / MxdbgLocalFlagGivenUnit mod givenWordNumbers) as Count
-	return Option.none if number == 0 else Option.some(number - 1)
+function givenWordNumberOf(flags MxdbgIndex) returns Count
+	return (flags / MxdbgLocalFlagGivenUnit mod givenWordNumbers) as Count
+end 'givenWordNumberOf'
+
+// mxdbgIsGivenWord is whether a local of the flags is a word that its function gives back in registers.
+export function mxdbgIsGivenWord(flags MxdbgIndex) returns bool
+	return givenWordNumberOf(flags) != 0
+end 'mxdbgIsGivenWord'
+
+// mxdbgGivenWordOf is which of those words a local of the flags is, from 0.
+export function mxdbgGivenWordOf(flags MxdbgIndex) returns Count throws Miss
+	let number = givenWordNumberOf(flags)
+	if number == 0 then throw Miss.notFound
+	return number - 1
 end 'mxdbgGivenWordOf'
 
 // parameter, this compiler's, says that the local is a parameter of the function, and none of a body inlined into it.
@@ -328,83 +369,91 @@ end 'mxdbgIsCopiedWord'
 
 let machineWordBytes = 8 as Count
 
-// The rules of a sidecar's records that its writer and its reader both hold: each is why a record breaks one, or none. A
-// record is what a reader calls it and its index.
+// MxdbgFlaw is a rule of a sidecar's records that one breaks.
+union MxdbgFlaw implements Error
+	broken(reason String)
+
+	function message() returns String
+		return match self 'flaw'
+			broken(reason) gives reason.clone()
+		end 'flaw'
+	end 'message'
+end 'MxdbgFlaw'
+
+// The rules of a sidecar's records that its writer and its reader both hold: each throws why a record breaks it. A record is
+// what a reader calls it and its index.
 
 // mxdbgOrderRefusal holds a record's code range [first, stop), after ranges that end at previousEnd, to the order a reader
 // searches them in: ascending and disjoint, none inverted, and none empty unless emptyHeld.
-function mxdbgOrderRefusal(what String, i Count, first MxdbgIndex, stop MxdbgIndex, previousEnd MxdbgIndex, emptyHeld bool) returns Option with String
-	if first >= previousEnd and (first < stop or (first == stop and emptyHeld)) then return Option.none
+function mxdbgOrderRefusal(what String, i Count, first MxdbgIndex, stop MxdbgIndex, previousEnd MxdbgIndex, emptyHeld bool) throws MxdbgFlaw
+	if first >= previousEnd and (first < stop or (first == stop and emptyHeld)) then return
 	let shape = "inverted" if emptyHeld else "empty or inverted"
-	return Option.some("{what} {i} is [{first}, {stop}), {shape} or behind {previousEnd}; the ranges are disjoint and ascending")
+	throw MxdbgFlaw.broken("{what} {i} is [{first}, {stop}), {shape} or behind {previousEnd}; the ranges are disjoint and ascending")
 end 'mxdbgOrderRefusal'
 
 // mxdbgRowOrderRefusal holds line row i, at offset, to the order of the code, the row before it being at before.
-function mxdbgRowOrderRefusal(i Count, offset MxdbgIndex, before MxdbgIndex) returns Option with String
-	if offset >= before then return Option.none
-	return Option.some("line row {i} is at {offset}, behind the row before it; the table is written in the order of the code")
+function mxdbgRowOrderRefusal(i Count, offset MxdbgIndex, before MxdbgIndex) throws MxdbgFlaw
+	if offset >= before then return
+	throw MxdbgFlaw.broken("line row {i} is at {offset}, behind the row before it; the table is written in the order of the code")
 end 'mxdbgRowOrderRefusal'
 
 // mxdbgIndexRefusal holds the index of another table that a record names to the count records of that table, past saying
 // what the record does that it may not.
-function mxdbgIndexRefusal(what String, i Count, index MxdbgIndex, count Count, past String) returns Option with String
-	if index as Count < count then return Option.none
-	return Option.some("{what} {i} {past}")
+function mxdbgIndexRefusal(what String, i Count, index MxdbgIndex, count Count, past String) throws MxdbgFlaw
+	if index as Count < count then return
+	throw MxdbgFlaw.broken("{what} {i} {past}")
 end 'mxdbgIndexRefusal'
 
 // mxdbgOptionalIndexRefusal is mxdbgIndexRefusal of an index that may name none.
-function mxdbgOptionalIndexRefusal(what String, i Count, index MxdbgIndex, count Count, past String) returns Option with String
-	if index == MxdbgNone then return Option.none
-	return mxdbgIndexRefusal(what, i: i, index: index, count: count, past: past)
+function mxdbgOptionalIndexRefusal(what String, i Count, index MxdbgIndex, count Count, past String) throws MxdbgFlaw
+	if index == MxdbgNone then return
+	try mxdbgIndexRefusal(what, i: i, index: index, count: count, past: past)
 end 'mxdbgOptionalIndexRefusal'
 
 // mxdbgSiteRefusal holds inline site i to a parent recorded before it, and its call to one of the files.
-function mxdbgSiteRefusal(i Count, parent MxdbgIndex, file MxdbgIndex, files Count) returns Option with String
-	if parent != MxdbgNoInlineSite and parent as Count >= i then return Option.some("inline site {i} names a parent that is not recorded before it")
-	return mxdbgOptionalIndexRefusal("inline site", i: i, index: file, count: files, past: "is called from a file past the file table")
+function mxdbgSiteRefusal(i Count, parent MxdbgIndex, file MxdbgIndex, files Count) throws MxdbgFlaw
+	if parent != MxdbgNoInlineSite and parent as Count >= i then throw MxdbgFlaw.broken("inline site {i} names a parent that is not recorded before it")
+	try mxdbgOptionalIndexRefusal("inline site", i: i, index: file, count: files, past: "is called from a file past the file table")
 end 'mxdbgSiteRefusal'
 
 // mxdbgLocalScopeRefusal holds the code [start, stop) that local i holds over to that of its function f, [codeStart, codeEnd).
-function mxdbgLocalScopeRefusal(i Count, start MxdbgIndex, stop MxdbgIndex, codeStart MxdbgIndex, codeEnd MxdbgIndex, f Count) returns Option with String
-	if start < stop and start >= codeStart and stop <= codeEnd then return Option.none
-	return Option.some("local {i} holds over code that is empty or outside that of its function, {f}")
+function mxdbgLocalScopeRefusal(i Count, start MxdbgIndex, stop MxdbgIndex, codeStart MxdbgIndex, codeEnd MxdbgIndex, f Count) throws MxdbgFlaw
+	if start < stop and start >= codeStart and stop <= codeEnd then return
+	throw MxdbgFlaw.broken("local {i} holds over code that is empty or outside that of its function, {f}")
 end 'mxdbgLocalScopeRefusal'
 
-// mxdbgPieceLocalRefusal is why a local record at index i with pieceOffset, kindWord and flags is invalid, or none.
+// mxdbgPieceLocalRefusal holds a local record at index i to what its pieceOffset, kindWord and flags may say together.
 // A split piece describes one machine word at a word-aligned byte offset, never Indirect or SecondWord; it is not
 // bounded by the local's type size because a FrameArea of a builtinView holds three words
 // while its debug type is an 8-byte ManagedRecord. Beside ByRef the offset is how far the place is past the address that the
 // record's register or slot holds.
-function mxdbgPieceLocalRefusal(i Count, pieceOffset MxdbgIndex, kindWord MxdbgIndex, flags MxdbgIndex) returns Option with String
-	if pieceOffset == MxdbgWholeLocal then return Option.none
+function mxdbgPieceLocalRefusal(i Count, pieceOffset MxdbgIndex, kindWord MxdbgIndex, flags MxdbgIndex) throws MxdbgFlaw
+	if pieceOffset == MxdbgWholeLocal then return
 	if (pieceOffset as Count) mod machineWordBytes != 0 'unaligned'
-		return Option.some("local {i} has piece offset {pieceOffset}, which is not a multiple of {machineWordBytes}")
+		throw MxdbgFlaw.broken("local {i} has piece offset {pieceOffset}, which is not a multiple of {machineWordBytes}")
 	end 'unaligned'
 	if (flags and MxdbgLocalFlagSecondWord) != 0 or (flags and (MxdbgLocalFlagIndirect or MxdbgLocalFlagByRef)) == MxdbgLocalFlagIndirect 'flags'
-		return Option.some("local {i} has piece offset {pieceOffset} with flags {flags} that a split piece cannot carry")
+		throw MxdbgFlaw.broken("local {i} has piece offset {pieceOffset} with flags {flags} that a split piece cannot carry")
 	end 'flags'
 	if (flags and MxdbgLocalFlagByRef) != 0 and not mxdbgHoldsWord(kindWord) 'address'
-		return Option.some("local {i} has piece offset {pieceOffset} past an address that no register or slot holds")
+		throw MxdbgFlaw.broken("local {i} has piece offset {pieceOffset} past an address that no register or slot holds")
 	end 'address'
-	return Option.none
 end 'mxdbgPieceLocalRefusal'
 
 // mxdbgHoldsWord is whether a place of the kind word may hold an address: a register, or a word or a place of the frame or the area.
 function mxdbgHoldsWord(kindWord MxdbgIndex) returns bool
-	return match consumes mxdbgLocKindOf(kindWord) 'kind'
-		some(kind) gives match kind 'place'
-			stackSlot or
-			areaSlot or
-			frameAddress or
-			areaAddress or
-			register gives true
-			optimizedOut or
-			constant or
-			constantAddress or
-			lent gives false
-		end 'place'
-		none gives false
-	end 'kind'
+	let kind = try mxdbgLocKindOf(kindWord) otherwise return false
+	return match kind 'place'
+		stackSlot or
+		areaSlot or
+		frameAddress or
+		areaAddress or
+		register gives true
+		optimizedOut or
+		constant or
+		constantAddress or
+		lent gives false
+	end 'place'
 end 'mxdbgHoldsWord'
 
 // mxdbgHoldsConstantWords is whether a local of the kind word and the flags is the word the constant words at its figure
@@ -413,55 +462,72 @@ export function mxdbgHoldsConstantWords(kindWord MxdbgIndex, flags MxdbgIndex) r
 	return kindWord == mxdbgLocKindWord(MxdbgLocKind.constant) and (flags and MxdbgLocalFlagConstantWords) != 0
 end 'mxdbgHoldsConstantWords'
 
-// mxdbgConstantRefusal is why record i, of the kind word, the flags and the figure's word, names constant data that a table
-// of words constant words does not hold, or none.
-function mxdbgConstantRefusal(what String, i Count, kindWord MxdbgIndex, flags MxdbgIndex, figure MxdbgIndex, words Count) returns Option with String
+// mxdbgConstantRefusal holds the constant data that record i names, by its kind word, flags and figure's word, to a table of
+// words constant words.
+function mxdbgConstantRefusal(what String, i Count, kindWord MxdbgIndex, flags MxdbgIndex, figure MxdbgIndex, words Count) throws MxdbgFlaw
 	let bytes = try words * MxdbgConstEntrySize otherwise panic("mxdbg: constant words past memory")
 	if mxdbgHoldsConstantWords(kindWord, flags: flags) and (figure as Count) + machineWordBytes > bytes 'word'
-		return Option.some("{what} {i} names a constant word past the constant table")
+		throw MxdbgFlaw.broken("{what} {i} names a constant word past the constant table")
 	end 'word'
 	if kindWord == mxdbgLocKindWord(MxdbgLocKind.constantAddress) and figure as Count >= bytes 'address'
-		return Option.some("{what} {i} names a constant address past the constant table")
+		throw MxdbgFlaw.broken("{what} {i} names a constant address past the constant table")
 	end 'address'
-	return Option.none
 end 'mxdbgConstantRefusal'
 
-// mxdbgHeldBaseKindOf is the location kind of the address of a held element's buffer written as the word, or none for a word
-// that is none of those.
-function mxdbgHeldBaseKindOf(word MxdbgIndex) returns Option with MxdbgLocKind
-	return match consumes mxdbgLocKindOf(word) 'kind'
-		some(kind) gives match kind 'held'
-			stackSlot or
-			areaSlot or
-			frameAddress or
-			areaAddress or
-			register or
-			optimizedOut gives Option.some(kind)
-			constant or
-			constantAddress or
-			lent gives Option.none
-		end 'held'
-		none gives Option.none
-	end 'kind'
+// mxdbgMayHoldBase is whether the address of a held element's buffer may have the location kind.
+function mxdbgMayHoldBase(kind MxdbgLocKind) returns bool
+	return match kind 'held'
+		stackSlot or
+		areaSlot or
+		frameAddress or
+		areaAddress or
+		register or
+		optimizedOut gives true
+		constant or
+		constantAddress or
+		lent gives false
+	end 'held'
+end 'mxdbgMayHoldBase'
+
+// mxdbgNamesHeldBase is whether the word writes a location kind that the address of a held element's buffer may have.
+function mxdbgNamesHeldBase(word MxdbgIndex) returns bool
+	let kind = try mxdbgLocKindOf(word) otherwise return false
+	return mxdbgMayHoldBase(kind)
+end 'mxdbgNamesHeldBase'
+
+// mxdbgHeldBaseKindOf is the location kind of the address of a held element's buffer written as the word.
+function mxdbgHeldBaseKindOf(word MxdbgIndex) returns MxdbgLocKind throws Miss
+	let kind = try mxdbgLocKindOf(word)
+	if not mxdbgMayHoldBase(kind) then throw Miss.notFound
+	return kind
 end 'mxdbgHeldBaseKindOf'
 
-// mxdbgHeldElementKindOf is the location kind of a held element's value written as the word, or none for a word that is none
-// of those.
-function mxdbgHeldElementKindOf(word MxdbgIndex) returns Option with MxdbgLocKind
-	return match consumes mxdbgLocKindOf(word) 'kind'
-		some(kind) gives match kind 'held'
-			stackSlot or
-			areaSlot or
-			frameAddress or
-			areaAddress or
-			register or
-			constant or
-			optimizedOut or
-			lent gives Option.some(kind)
-			constantAddress gives Option.none
-		end 'held'
-		none gives Option.none
-	end 'kind'
+// mxdbgMayHoldElement is whether a held element's value may have the location kind.
+function mxdbgMayHoldElement(kind MxdbgLocKind) returns bool
+	return match kind 'held'
+		stackSlot or
+		areaSlot or
+		frameAddress or
+		areaAddress or
+		register or
+		constant or
+		optimizedOut or
+		lent gives true
+		constantAddress gives false
+	end 'held'
+end 'mxdbgMayHoldElement'
+
+// mxdbgNamesHeldElement is whether the word writes a location kind that a held element's value may have.
+function mxdbgNamesHeldElement(word MxdbgIndex) returns bool
+	let kind = try mxdbgLocKindOf(word) otherwise return false
+	return mxdbgMayHoldElement(kind)
+end 'mxdbgNamesHeldElement'
+
+// mxdbgHeldElementKindOf is the location kind of a held element's value written as the word.
+function mxdbgHeldElementKindOf(word MxdbgIndex) returns MxdbgLocKind throws Miss
+	let kind = try mxdbgLocKindOf(word)
+	if not mxdbgMayHoldElement(kind) then throw Miss.notFound
+	return kind
 end 'mxdbgHeldElementKindOf'
 
 // MxdbgHeldWords is a held-element record as its words, which the reader and the writer hold to mxdbgHeldRefusal.
@@ -479,18 +545,18 @@ type MxdbgHeldWords
 	end 'make'
 end 'MxdbgHeldWords'
 
-// mxdbgHeldRefusal is why the held-element record at index i, after records whose code starts no later than startBefore, is
-// invalid beside a table of words constant words, or none.
-function mxdbgHeldRefusal(i Count, held MxdbgHeldWords, startBefore MxdbgIndex, words Count) returns Option with String
-	if held.codeStart >= held.codeEnd then return Option.some("held element {i} holds over no code")
-	if held.codeStart < startBefore then return Option.some("held element {i} starts before the one before it, and the records are in the order of the code")
-	if not mxdbgHeldBaseKindOf(held.baseKind).isSome() then return Option.some("held element {i} names location kind {held.baseKind} for the address of its buffer, which none is")
-	if (held.offset as Count) mod machineWordBytes != 0 then return Option.some("held element {i} has offset {held.offset}, which is not a multiple of {machineWordBytes}")
-	if not mxdbgHeldElementKindOf(held.elementKind).isSome() then return Option.some("held element {i} names location kind {held.elementKind} for its value, which none is")
+// mxdbgHeldRefusal holds the held-element record at index i, after records whose code starts no later than startBefore, to the
+// format beside a table of words constant words.
+function mxdbgHeldRefusal(i Count, held MxdbgHeldWords, startBefore MxdbgIndex, words Count) throws MxdbgFlaw
+	if held.codeStart >= held.codeEnd then throw MxdbgFlaw.broken("held element {i} holds over no code")
+	if held.codeStart < startBefore then throw MxdbgFlaw.broken("held element {i} starts before the one before it, and the records are in the order of the code")
+	if not mxdbgNamesHeldBase(held.baseKind) then throw MxdbgFlaw.broken("held element {i} names location kind {held.baseKind} for the address of its buffer, which none is")
+	if (held.offset as Count) mod machineWordBytes != 0 then throw MxdbgFlaw.broken("held element {i} has offset {held.offset}, which is not a multiple of {machineWordBytes}")
+	if not mxdbgNamesHeldElement(held.elementKind) then throw MxdbgFlaw.broken("held element {i} names location kind {held.elementKind} for its value, which none is")
 	if held.elementFlags != 0 and (held.elementFlags != MxdbgLocalFlagConstantWords or held.elementKind != mxdbgLocKindWord(MxdbgLocKind.constant)) 'flags'
-		return Option.some("held element {i} has flags {held.elementFlags} that its value cannot carry")
+		throw MxdbgFlaw.broken("held element {i} has flags {held.elementFlags} that its value cannot carry")
 	end 'flags'
-	return mxdbgConstantRefusal("held element", i: i, kindWord: held.elementKind, flags: held.elementFlags, figure: held.elementValue, words: words)
+	try mxdbgConstantRefusal("held element", i: i, kindWord: held.elementKind, flags: held.elementFlags, figure: held.elementValue, words: words)
 end 'mxdbgHeldRefusal'
 
 // An index into one of the sidecar's tables, a code offset as it records one, or any other of its 32-bit words.

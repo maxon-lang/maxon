@@ -1564,17 +1564,20 @@ typealias Tag = int(0 to 1000)
 
 typealias Nodes = Table with (NodeKey, Tag)
 
-typealias KeyOption = Option with NodeKey
+union Cursor
+	positioned(key NodeKey)
+	unstarted
+end 'Cursor'
 
 interface Slot uses Held
 	function slot(mutates self) returns borrowed Held
 end 'Slot'
 
 type Stepper implements Iterator with Tag
-	export var k as KeyOption
+	export var k as Cursor
 
 	static function make() returns Self
-		return Self{k: Option.none}
+		return Self{k: Cursor.unstarted}
 	end 'make'
 
 	function current() returns Tag
@@ -1582,7 +1585,7 @@ type Stepper implements Iterator with Tag
 	end 'current'
 
 	function advance(mutates self) throws IterationError
-		self.k = Option.some(4000 as NodeKey)
+		self.k = Cursor.positioned(4000 as NodeKey)
 		throw IterationError.exhausted
 	end 'advance'
 end 'Stepper'
@@ -1618,8 +1621,8 @@ function main() returns ExitCode
 	var o = Own.make()
 	each(o, like: Stepper.make())
 	match o.step.k 'm'
-		some(k) then print("{o.nodes.get(k)}\n")
-		none then print("none\n")
+		positioned(k) then print("{o.nodes.get(k)}\n")
+		unstarted then print("none\n")
 	end 'm'
 	return 0
 end 'main'

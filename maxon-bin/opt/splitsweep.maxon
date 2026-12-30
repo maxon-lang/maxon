@@ -331,10 +331,8 @@ type SplitJoins
 	end 'valuedAtStart'
 
 	function pieceFor(a Count, offset Count) returns Count
-		match findOffsetIndex(pieceOffset, lo: table.itemAt(pieceStart, at: a), hi: table.itemAt(pieceStart, at: table.successor(a)), target: offset) 'found'
-			some(at) then return table.itemAt(pieceBinding, at: at)
-			none panic("opt: a split piece offset was not minted")
-		end 'found'
+		let at = try findOffsetIndex(pieceOffset, lo: table.itemAt(pieceStart, at: a), hi: table.itemAt(pieceStart, at: table.successor(a)), target: offset) otherwise panic("opt: a split piece offset was not minted")
+		return table.itemAt(pieceBinding, at: at)
 	end 'pieceFor'
 end 'SplitJoins'
 
@@ -779,9 +777,8 @@ type SplitSweep
 		keys.clear()
 		targets.clear()
 		for i in 0 upto argPhi.count() 'args'
-			let from = self.phiOf(table.itemAt(argValue, at: i))
-			if from.isSome() 'phi'
-				keys.push(from.unwrap())
+			if let from = try self.phiOf(table.itemAt(argValue, at: i)) 'phi'
+				keys.push(from)
 				targets.push(table.itemAt(argPhi, at: i))
 			end 'phi'
 		end 'args'
@@ -803,19 +800,16 @@ type SplitSweep
 	end 'resolve'
 
 	// phiOf is the phi that the value stands for, where it is one's.
-	function phiOf(value Count) returns Option with Count
-		if value < classCount or value == noSplitClass then return Option.none
-		return Option.some(value - classCount)
+	function phiOf(value Count) returns Count throws Miss
+		if value < classCount or value == noSplitClass then throw Miss.notFound
+		return value - classCount
 	end 'phiOf'
 
 	function meet(p Count) returns Count
 		var met = unresolvedHeld
 		for e in argsByPhi.rowStart(p) upto argsByPhi.rowEnd(p) 'args'
 			let given = table.itemAt(argValue, at: argsByPhi.entryAt(e))
-			let value = match self.phiOf(given) 'from'
-				some(from) gives table.itemAt(phiValue, at: from)
-				none gives given
-			end 'from'
+			let value = try table.itemAt(phiValue, at: self.phiOf(given)) otherwise given
 			if value == unresolvedHeld then continue 'args'
 			if met != unresolvedHeld and met != value then return noSplitClass
 			met = value

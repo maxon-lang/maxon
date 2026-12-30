@@ -66,11 +66,19 @@ function main() returns ExitCode
 	print("continued {continueProcess(id as DebuggeeProcessId)}\n")
 	child.closeStdin()
 	let status = try child.wait() otherwise panic("the child could not be waited for")
-	print("exited {status.exitCode().unwrap()}\n")
+	print("exited {codeOfExit(status)}\n")
 	child.release()
 	print("no process {stopProcess(NoProcessId)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 stopped true

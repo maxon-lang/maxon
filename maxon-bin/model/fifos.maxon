@@ -5,9 +5,7 @@ extension Machine
 	// that with O_NONBLOCK the first goes on, and hangs up only once a writer has come and gone, and the second fails with ENXIO. One for both
 	// never waits. One that waits is there for those who open the other end.
 	function fifoOpened(mutates self, at ObjectIndex, entry EntryIndex, path String, access Count, flags Count) returns SyscallOutcome
-		let reserved = self.numberReserved()
-		if not reserved.isSome() then return failure(linuxEmfile)
-		let number = reserved.unwrap()
+		let number = try self.numberReserved() otherwise return failure(linuxEmfile)
 		let waits = (flags and linuxOpenNonblock) == 0
 		var pipe = system.files.pipeTaken(at)
 		if access == linuxAccessWriteOnly and not waits and pipe.readers == 0 'noReader'
@@ -20,7 +18,7 @@ extension Machine
 		let others = pipe.writerOpenings if access == linuxAccessReadOnly else pipe.readerOpenings
 		system.files.put(at, object: pipe)
 		let file = system.files.open(at, access: access, flags: flags)
-		self.fileEntered(file, entry: Option.some(entry), flags: keptOfOpen(flags), writersBefore: others if isAlone and not waits else 0)
+		self.fileEntered(file, entry: TreeEntry.at(entry), flags: keptOfOpen(flags), writersBefore: others if isAlone and not waits else 0)
 		if access != linuxAccessWriteOnly then memory.races.adds(channelPoint(at, part: ChannelPart.readerOpened))
 		if access != linuxAccessReadOnly then memory.races.adds(channelPoint(at, part: ChannelPart.writerOpened))
 		// wake_up_partner wakes the queue of the readers alone, whichever end was opened.
@@ -31,8 +29,8 @@ extension Machine
 			return SyscallOutcome.returned(number)
 		end 'opened'
 		system.files.setBegun(file, begun: false)
-		let watched = Watched.make(SystemCall.openat, files: [NumberedFile.make(number, file: file)] as NumberedFiles, text: "the FIFO {path} to be opened at its other end", timedOut: Option.none, midway: Midway.opening(number, others: others))
-		return remadeWait(watched, deadline: Deadline.none)
+		let watched = Watched.make(SystemCall.openat, files: [NumberedFile.make(number, file: file)] as NumberedFiles, text: "the FIFO {path} to be opened at its other end", timedOut: TimeoutAnswer.untimed, midway: Midway.opening(number, others: others))
+		return remadeWait(watched, deadline: Deadline.endless)
 	end 'fifoOpened'
 
 	// partnerMet is what the open of a FIFO orders for its thread: the opens at the other end.
@@ -57,17 +55,17 @@ extension Machine
 
 	// openingAgain is the open of a FIFO that waits, made again.
 	function openingAgain(mutates self, number Count, others Count, flags Count) returns SyscallOutcome
-		if self.openingMet(thread.heldFile(number).unwrap(), number: number, others: others, flags: flags) then return SyscallOutcome.returned(number)
+		if self.openingMet(try thread.heldFile(number) otherwise panic("model: an open of a FIFO made again, whose wait holds no file under its number {number}"), number: number, others: others, flags: flags) then return SyscallOutcome.returned(number)
 		return SyscallOutcome.blocked(thread.waitCopy())
 	end 'openingAgain'
 
-	// openingBroken is the open of a FIFO whose wait a signal broke off: the number where the other end was opened all the same, and none where
-	// it was not, which gives the number and the file up.
-	function openingBroken(mutates self, wait Wait, number Count, others Count) returns Option with Count
-		let file = wait.on.file(number).unwrap()
-		if self.openingMet(file, number: number, others: others, flags: thread.regs.word(syscallArg(openFlagsArg))) then return Option.some(number)
+	// openingBroken is the open of a FIFO whose wait a signal broke off: it answers the number where the other end was opened all the same,
+	// and is left to the restart rule where it was not, which gives the number and the file up.
+	function openingBroken(mutates self, wait Wait, number Count, others Count) returns BrokenEnd
+		let file = try wait.on.file(number) otherwise panic("model: an open of a FIFO that waits and holds no file under its number {number}")
+		if self.openingMet(file, number: number, others: others, flags: thread.regs.word(syscallArg(openFlagsArg))) then return BrokenEnd.answers(number)
 		process.fds.free(number)
 		_ = self.letsGo(file)
-		return Option.none
+		return BrokenEnd.byRule
 	end 'openingBroken'
 end 'Machine'

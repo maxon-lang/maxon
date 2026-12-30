@@ -444,20 +444,20 @@ enum SplitGrowthEnd
 	leadsBack
 end 'SplitGrowthEnd'
 
-// growthOf is the end of the growth that a program about stratum has, or none.
-function growthOf(stratum SplitStratum) returns Option with SplitGrowthEnd
+// growthOf is the end of the growth that a program about stratum has.
+function growthOf(stratum SplitStratum) returns SplitGrowthEnd throws Miss
 	return match stratum 'stratum'
-		ends gives Option.some(SplitGrowthEnd.ends)
-		comesBack gives Option.some(SplitGrowthEnd.comesBack)
-		leadsBack gives Option.some(SplitGrowthEnd.leadsBack)
-		endless gives Option.some(SplitGrowthEnd.endless)
+		ends gives SplitGrowthEnd.ends
+		comesBack gives SplitGrowthEnd.comesBack
+		leadsBack gives SplitGrowthEnd.leadsBack
+		endless gives SplitGrowthEnd.endless
 		chains or
 		lent or
 		lentTwoWays or
 		spawned or
 		published or
 		reached or
-		given gives Option.none
+		given throws Miss.notFound
 	end 'stratum'
 end 'growthOf'
 
@@ -533,6 +533,13 @@ type SplitWriter
 	static function new(seed Count) returns SplitWriter
 		return SplitWriter{rng: Rand.new(seed), roots: SplitRootList.create(0), decls: SplitDeclList.create(0), main: StringList.create(0), aliases: StringList.create(0), feeds: false, isEndless: false}
 	end 'new'
+
+	// writeChains writes the roots that were drawn and what their chains call.
+	function writeChains(mutates self)
+		self.writeRoots()
+		self.writeLinks()
+		self.writeForks()
+	end 'writeChains'
 
 	// ---- roots ----
 
@@ -1277,13 +1284,13 @@ function namedBy(decl SplitDecl, names StringList) returns bool
 end 'namedBy'
 
 // joinedRank is the rank of the declaration that the one at at must lie beside, where that is another.
-function joinedRank(decls SplitDeclList, at Count, ranks project.CountList) returns Option with Count
+function joinedRank(decls SplitDeclList, at Count, ranks project.CountList) returns Count throws Miss
 	let beside = (try decls.get(at) otherwise panic("fuzz: no declaration {at}")).beside.clone()
-	if beside.isEmpty() then return Option.none
+	if beside.isEmpty() then throw Miss.notFound
 	for before in 0 upto at 'before'
-		if (try decls.get(before) otherwise panic("fuzz: no declaration {before}")).names.contains(beside) then return Option.some(try ranks.get(before) otherwise panic("fuzz: a declaration with no module"))
+		if (try decls.get(before) otherwise panic("fuzz: no declaration {before}")).names.contains(beside) then return try ranks.get(before) otherwise panic("fuzz: a declaration with no module")
 	end 'before'
-	return Option.none
+	throw Miss.notFound
 end 'joinedRank'
 
 // groupNames are the names that the declaration at at gives and those of the ones that must lie beside it.
@@ -1312,9 +1319,8 @@ function drawPlacement(decls SplitDeclList, mutates rng Rand) returns SplitPlace
 			let rank = try ranks.get(before) otherwise panic("fuzz: a declaration with no module")
 			if rank > floor then floor = rank
 		end 'before'
-		let joined = joinedRank(decls, at: at as Count, ranks: ranks)
-		if joined.isSome() 'beside'
-			ranks.push(joined.unwrap())
+		if let joined = try joinedRank(decls, at: at as Count, ranks: ranks) 'beside'
+			ranks.push(joined)
 			continue 'decls'
 		end 'beside'
 		let room = try splitModuleRanks - floor otherwise panic("fuzz: a rank past the last")
@@ -1346,16 +1352,19 @@ end 'splitPlacementName'
 // generateSplits writes the program of the seed, whose library text is waits.txt's, in each of its forms: one module first,
 // then the same in the reverse order, then the placements.
 export function generateSplits(seed Count, library String) returns SplitFormList
-	let grows = growthOf(stratumOf(seed))
-	if not grows.isSome() and stratumOf(seed) != SplitStratum.chains then return conformanceForms(seed, library: library)
+	let stratum = stratumOf(seed)
 	var writer = SplitWriter.new(seed)
-	writer.drawRoots()
-	// What more roots are refused for beside a growth would leave few programs accepted.
-	if grows.isSome() then writer.roots.truncate(1)
-	writer.writeRoots()
-	writer.writeLinks()
-	writer.writeForks()
-	if grows.isSome() then writer.writeGrowth(grows.unwrap())
+	if let end_ = try growthOf(stratum) 'grown'
+		writer.drawRoots()
+		// What more roots are refused for beside a growth would leave few programs accepted.
+		writer.roots.truncate(1)
+		writer.writeChains()
+		writer.writeGrowth(end_)
+	end 'grown' else 'still'
+		if stratum != SplitStratum.chains then return conformanceForms(seed, library: library)
+		writer.drawRoots()
+		writer.writeChains()
+	end 'still'
 	writer.writeShared()
 	var decls = SplitDeclList.create(0)
 	decls.push(writer.mainDecl())

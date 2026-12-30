@@ -42,26 +42,22 @@ type ComparedBuilds
 	end 'make'
 end 'ComparedBuilds'
 
-function comparedBuilds(report String) returns Option with ComparedBuilds
+function comparedBuilds(report String) returns ComparedBuilds throws Miss
 	for line in report.lines() 'lines'
 		let digits = firstPiece(line, delimiter: " ")
 		let compared = try Count.fromDigits(digits) otherwise continue 'lines'
 		for words in sharedBuildWords 'words'
-			if line.startsWith("{digits}{words}{comparedWords}") then return Option.some(ComparedBuilds.make(line.clone(), compared: compared))
+			if line.startsWith("{digits}{words}{comparedWords}") then return ComparedBuilds.make(line.clone(), compared: compared)
 		end 'words'
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'comparedBuilds'
 
-// Why the comparing run is red; none where it passed and compared a build.
-function faultOfComparison(run CompilerRun) returns Option with String
-	let unclean = uncleanRun(run, command: comparingCommand)
-	if unclean.isSome() then return unclean
-	return match comparedBuilds(run.stdout) 'counted'
-		some(builds) gives Option.none as Option with String if builds.compared > 0 else Option.some("it compared no build: {builds.line}")
-		none gives Option.some("`maxon {comparingCommand}` did not say how many builds it compared")
-	end 'counted'
-end 'faultOfComparison'
+function checkComparison(run CompilerRun) throws RunFault
+	try checkRunEnding(run, command: comparingCommand)
+	let builds = try comparedBuilds(run.stdout) otherwise throw RunFault.failed("`maxon {comparingCommand}` did not say how many builds it compared")
+	if builds.compared == 0 then throw RunFault.failed("it compared no build: {builds.line}")
+end 'checkComparison'
 
 // `args` are the words after `compare-alone`, and `tier` is the hash tier that the environment names, empty where it names none.
 function runCompareAlone(arguments StringArray, root String, tier String, mutates runner R, mutates log L) uses R, L throws CiFault where R implements CompilerRunner, L implements Log
@@ -75,14 +71,19 @@ function runCompareAlone(arguments StringArray, root String, tier String, mutate
 	let subject = "corpus shard {shard} of {compareShardCount}"
 	try log.summary("## The corpus compiled alone, shard {shard} of {compareShardCount}\n\nRepeat it from the repository's root:\n\n```\n{command.repeated}\n```\n")
 	let run = saidRun(subject, command: command, compiler: compiler, root: root, deadline: compareRunMs, runner: runner, log: log)
-	let fault = faultOfComparison(run)
-	log.say(outcomeLine(fault.isSome(), seconds: run.seconds(), subject: subject))
-	match comparedBuilds(run.stdout) 'counted'
-		some(builds) then try log.summary("\n{builds.line}\n")
-		none then break
+	var result = RunOutcome.green
+	try checkComparison(run) otherwise (fault) 'red'
+		result = RunOutcome.red(fault.message())
+	end 'red'
+	log.say(outcomeLine(result.isRed(), seconds: run.seconds(), subject: subject))
+	if let builds = try comparedBuilds(run.stdout) 'counted'
+		try log.summary("\n{builds.line}\n")
 	end 'counted'
-	if not fault.isSome() then return
-	let why = fault.clone().unwrap()
+	var why as String
+	match consumes result 'outcome'
+		green then return
+		red(reason) then why = reason
+	end 'outcome'
 	try reportRed(subject, why: why, command: command.repeated, log: log)
 	throw CiFault.failed("{subject}: {why}")
 end 'runCompareAlone'

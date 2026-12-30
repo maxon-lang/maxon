@@ -239,8 +239,8 @@ type FakeSlot
 	let relayed as bool
 	let killedAfterAnswer as bool
 	let silent as bool
-	// What the relay asked for in initialize, none where it asked for nothing or this start is silent.
-	var ask as Option with RelayAsk
+	// sendsNotices is whether the relay asked in initialize for notices of work.
+	var sendsNotices as bool
 	var replays as bool
 	var record as RelayRecord
 	var works as WorkNumber
@@ -253,7 +253,7 @@ type FakeSlot
 	var stopped = false
 
 	static function create(generation Generation, directory FilePath, relayed bool, killedAfterAnswer bool, silent bool) returns FakeSlot
-		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, silent: silent, ask: Option.none, replays: false, record: RelayRecord.of(Option.none, plant: Option.none), works: 1, hover: jsonrpc.RequestId.unaddressed, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
+		return Self{generation: generation, directory: directory.clone(), relayed: relayed, killedAfterAnswer: killedAfterAnswer, silent: silent, sendsNotices: false, replays: false, record: RelayRecord.of(Recording.off, plant: RelayPlant.unplanted), works: 1, hover: jsonrpc.RequestId.unaddressed, documents: DocumentTexts.create(), versions: DocumentVersions.create()}
 	end 'create'
 
 	function exitCode() returns ExitCode
@@ -295,12 +295,12 @@ type FakeSlot
 	end 'taken'
 
 	// begins tells the relay of a piece of work about to begin, and ends that the last that began has ended.
-	function begins(kind WorkKind, root Option with String, of StringArray, method Option with String = Option.none)
-		if self.ask.isSome() then send(WorkNotice.begins(self.works, work: RelayedWork.of(kind, root: root.clone(), documents: of.clone(), method: method.clone())).text())
+	function begins(consumes work RelayedWork)
+		if self.sendsNotices then send(WorkNotice.begins(self.works, work: work).text())
 	end 'begins'
 
 	function ends(mutates self)
-		if self.ask.isSome() then send(WorkNotice.ends(self.works).text())
+		if self.sendsNotices then send(WorkNotice.ends(self.works).text())
 		self.works = try self.works + 1 otherwise panic("the fake slot compiler counts no further")
 	end 'ends'
 
@@ -321,8 +321,14 @@ type FakeSlot
 	end 'requested'
 
 	function initialized(mutates self, id jsonrpc.RequestId, doc JsonDoc, params JsonNodeId)
-		if not self.silent then self.ask = relayAskIn(doc, params: params)
-		self.replays = self.ask.holds(RelayAsk.replay)
+		if not self.silent 'speaking'
+			self.sendsNotices = false
+			self.replays = false
+			if let ask = try relayAskIn(doc, params: params) 'asked'
+				self.sendsNotices = true
+				self.replays = ask == RelayAsk.replay
+			end 'asked'
+		end 'speaking'
 		self.record = relayRecordIn(doc, params: params)
 		appendLine(self.directory, name: AsksRecordName, line: askWords(self.record))
 		if consumedMarker(self.directory, name: SwapOnInitializeMarkerName) then self.replaceOwnImage()
@@ -352,7 +358,7 @@ type FakeSlot
 	end 'settled'
 
 	function records()
-		if not self.record.marks.isSome() then return
+		if not self.record.marks.isRecording() then return
 		for (_, text) in self.documents.clone() 'documents'
 			if not text.contains(RecordsText) then continue 'documents'
 			printError(AskedMark)
@@ -365,26 +371,19 @@ type FakeSlot
 	// diesTogether ends a replay that is to make both passes where a document asks for it, as one that settled them in the first does.
 	function diesTogether()
 		if not self.record.marks.holds(RelayMarks.both) then return
-		var isKilled = false
-		var isSilent = false
-		var asking = Option.none as Option with String
 		for (uri, text) in self.documents.clone() 'documents'
-			isKilled = text.contains(KilledTogetherText) and consumedMarker(self.directory, name: KilledTogetherText)
-			isSilent = text.contains(SilentTogetherText)
+			let isKilled = text.contains(KilledTogetherText) and consumedMarker(self.directory, name: KilledTogetherText)
+			let isSilent = text.contains(SilentTogetherText)
 			if not isKilled and not isSilent and not text.contains(PanicTogetherText) then continue 'documents'
-			asking = Option.some(uri.clone())
-			break 'documents'
+			self.begins(RelayedWork.of(WorkKind.check, root: NamedRoot.project(directoryOf(uri)), documents: [uri.clone()]))
+			printError(AskedMark)
+			printError(PassMark)
+			printError(stageMark(1, module: "a"))
+			printError(stageMark(2, module: "b"))
+			if isKilled then killed()
+			if isSilent then sleep(UnreadMs)
+			panic("a check of {uri} as the compiler usually runs")
 		end 'documents'
-		if not asking.isSome() then return
-		let uri = asking.clone().unwrap()
-		self.begins(WorkKind.check, root: Option.some(directoryOf(uri)), of: [uri.clone()])
-		printError(AskedMark)
-		printError(PassMark)
-		printError(stageMark(1, module: "a"))
-		printError(stageMark(2, module: "b"))
-		if isKilled then killed()
-		if isSilent then sleep(UnreadMs)
-		panic("a check of {uri} as the compiler usually runs")
 	end 'diesTogether'
 
 	function openedIn(root String) returns StringArray
@@ -397,7 +396,7 @@ type FakeSlot
 
 	// tookIn places a document that a notice named, and checks its project unless a replay does so later.
 	function tookIn(mutates self, uri String, edited bool)
-		self.begins(WorkKind.place, root: Option.none, of: [uri.clone()])
+		self.begins(RelayedWork.of(WorkKind.place, root: NamedRoot.unplaced, documents: [uri.clone()]))
 		self.ends()
 		if not self.replays then self.checked(uri, edited: edited, published: [uri.clone()])
 	end 'tookIn'
@@ -405,7 +404,7 @@ type FakeSlot
 	function checked(mutates self, uri String, edited bool, published StringArray)
 		let root = directoryOf(uri)
 		let uris = self.openedIn(root)
-		self.begins(WorkKind.check, root: Option.some(root.clone()), of: uris)
+		self.begins(RelayedWork.of(WorkKind.check, root: NamedRoot.project(root.clone()), documents: uris.clone()))
 		var loads = false
 		for each in uris 'documents'
 			let text = try self.documents.get(each) otherwise panic("the document was just listed")
@@ -423,7 +422,7 @@ type FakeSlot
 	// diesAt panics where the text asks for it. It writes to its error output first, and then to the client, so that the relay forwards
 	// what it holds of the error output before the panic.
 	function diesAt(text String, uri String, edited bool)
-		if text.contains(SilentInReplayText) and self.replays and self.record.marks.isSome() then fallSilent()
+		if text.contains(SilentInReplayText) and self.replays and self.record.marks.isRecording() then fallSilent()
 		if text.contains(ExitOnCheckText) and self.generation == 1 then Process.exit(CrashExit)
 		if text.contains(PanicLaterText) and self.generation == 2 then panic("a check of {uri} by the later compiler")
 		if text.contains(PanicWithCacheText) and usesTheCache() then panic("a check of {uri} with the cache")
@@ -477,10 +476,8 @@ type FakeSlot
 	function cancelledIn(doc JsonDoc) returns String
 		let params = try doc.getChild(doc.root, key: "params") otherwise return "nothing"
 		let node = try doc.getChild(params, key: "id") otherwise return "nothing"
-		return match consumes jsonrpc.requestIdAt(doc, node: node) 'id'
-			some(id) gives "its last hover" if id.sameAs(self.hover) else "another request"
-			none gives "nothing"
-		end 'id'
+		let id = try jsonrpc.requestIdAt(doc, node: node) otherwise return "nothing"
+		return "its last hover" if id.sameAs(self.hover) else "another request"
 	end 'cancelledIn'
 
 	function opened(mutates self, doc JsonDoc)
@@ -518,7 +515,7 @@ type FakeSlot
 		let uri = try doc.getString(item, key: "uri") otherwise return
 		_ = self.documents.remove(uri)
 		_ = self.versions.remove(uri)
-		self.begins(WorkKind.place, root: Option.none, of: [uri.clone()])
+		self.begins(RelayedWork.of(WorkKind.place, root: NamedRoot.unplaced, documents: [uri.clone()]))
 		self.ends()
 		publish(uri, diagnostics: "[]")
 	end 'closed'
@@ -545,13 +542,13 @@ type FakeSlot
 		if self.swapsAt(SwapMarkerName) then return
 		let item = try doc.getChild(params, key: "textDocument") otherwise return
 		let uri = try doc.getString(item, key: "uri") otherwise return
-		self.begins(WorkKind.request, root: Option.none, of: [uri.clone()], method: Option.some(MethodHover.clone()))
+		self.begins(RelayedWork.of(WorkKind.request, root: NamedRoot.unplaced, documents: [uri.clone()], method: WorkMethod.request(MethodHover.clone())))
 		let text = try self.documents.get(uri) otherwise ""
 		if text.contains(PanicOnHoverText) then panic("a hover on {uri}")
 		if text.contains(PanicBesideCheckText) or consumedMarker(self.directory, name: CheckBesideHoverMarkerName) 'beside'
 			self.works = try self.works + 1 otherwise panic("the fake slot compiler counts no further")
 			let root = directoryOf(uri)
-			self.begins(WorkKind.check, root: Option.some(root.clone()), of: self.openedIn(root))
+			self.begins(RelayedWork.of(WorkKind.check, root: NamedRoot.project(root.clone()), documents: self.openedIn(root)))
 			panic("a hover on {uri} beside a check")
 		end 'beside'
 		let port = try File.readText(self.directory.join(WaitOnHoverMarkerName)) otherwise ""
@@ -619,12 +616,12 @@ end 'fallSilent'
 
 function askWords(record RelayRecord) returns String
 	let marks = match record.marks 'marks'
-		some(asked) gives asked.name
-		none gives NotAsked
+		recording(asked) gives asked.name
+		off gives NotAsked
 	end 'marks'
 	return match record.plant 'plant'
-		some(entry) gives "{marks}{entry}"
-		none gives marks
+		planted(entry) gives "{marks}{entry}"
+		unplanted gives marks
 	end 'plant'
 end 'askWords'
 

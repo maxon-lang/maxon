@@ -164,7 +164,7 @@ test 'an entry that the stack of C has no room for is a finding, on whatever rec
 		for _ in 0 upto 2 'steps'
 			_ = runSlotCode(m, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots), step: ir.wrapSub(m.thread.pc, b: slotSection), start: slotSection)
 		end 'steps'
-		Expect.contains(m.takeEnding().finding().unwrap().found, needle: "below the low end of the stack")
+		Expect.contains(runFinding(m).found, needle: "below the low end of the stack")
 	end 'rooms'
 	var m = slotRig()
 	_ = entersProgram(m, slot: slotOfTest)
@@ -185,7 +185,10 @@ test 'an unwinder that asks for the frame of the entry has the worker ended, on 
 	Expect.equal(storedWord(m, address: ir.wrapAdd(record, b: stackRecordAreaTopOffset)), expected: ir.wrapAdd(record, b: stackRecordBytes))
 	answers(m, value: 0)
 	_ = runSlotCode(m, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots), step: ir.wrapSub(m.thread.pc, b: slotSection), start: slotSection)
-	Expect.equal(m.thread.raised.unwrap().signal, expected: target.linuxSignalNumber("SIGILL"), message: "the entry goes on past it")
+	match m.thread.raised.clone() 'raised'
+		raised(signal) then Expect.equal(signal.signal, expected: target.linuxSignalNumber("SIGILL"), message: "the entry goes on past it")
+		unraised then panic("the entry raises no signal")
+	end 'raised'
 end 'an unwinder that asks for the frame of the entry has the worker ended, on a stack record of its own with an empty area'
 
 test 'an address within the section that starts no code is a stray jump that names the section'
@@ -193,7 +196,7 @@ test 'an address within the section that starts no code is a stray jump that nam
 	var m = slotRig()
 	m.thread.running = Running.intrinsicRunning(symbol.clone())
 	Expect.isTrue(runSlotCode(m, symbol: symbol, step: foreignSlotStubBytes + 1, start: slotSection))
-	let finding = m.takeEnding().finding().unwrap()
+	let finding = runFinding(m)
 	Expect.isTrue(finding.oracle == interp.Oracle.strayJump, message: finding.found)
 	Expect.contains(finding.found, needle: "inside {symbol}, where none of its steps starts")
 end 'an address within the section that starts no code is a stray jump that names the section'
@@ -217,7 +220,7 @@ test 'a value of a key whose block C has yet to allocate is a gap, and null for 
 	for _ in 0 to cKeysAtOnce 'keys'
 		state.destructors.push(0)
 	end 'keys'
-	m.process.libc = Option.some(state)
+	m.process.libc = Libc.libc(state)
 	Expect.equal(keyCalled(m, called: CFunction.pthreadSetspecific, key: cKeysAtOnce - 1, value: 1) and lowHalf, expected: 0)
 	Expect.equal(keyCalled(m, called: CFunction.pthreadSetspecific, key: cKeysAtOnce, value: 0) and lowHalf, expected: 0)
 	_ = keyCalled(m, called: CFunction.pthreadSetspecific, key: cKeysAtOnce, value: 1)

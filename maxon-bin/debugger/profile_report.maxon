@@ -205,11 +205,11 @@ union CpuBill
 	// withChildren is whether the figure holds what the children that the program waited for used as well.
 	billed(nanos Count, withChildren bool)
 
-	static function of(nanos Option with Count, withChildren bool) returns CpuBill
-		return match nanos 'nanos'
-			some(figure) gives CpuBill.billed(figure, withChildren: withChildren)
-			none gives CpuBill.ungiven
-		end 'nanos'
+	static function of(reap ReapBill, withChildren bool) returns CpuBill
+		return match reap 'reap'
+			billed(nanos) gives CpuBill.billed(nanos, withChildren: withChildren)
+			unbilled gives CpuBill.ungiven
+		end 'reap'
 	end 'of'
 
 	// line is the report's line on the bill, which counts what no sample stands for: a period not yet over at a thread's end, and what the
@@ -235,9 +235,8 @@ end 'CpuBill'
 // billsChildren is whether the system of a target bills an ended program with the children that it had waited for as well: Linux and macOS add what a
 // child used to its parent as the parent reaps it, and the times of a process on Windows are its own.
 function billsChildren(target String) returns bool
-	let known = ast.targetNamed(target)
-	if not known.isSome() then panic("debugger: a profiled program is built for {target}, which is no target")
-	return match known.unwrap().system 'system'
+	let known = try ast.targetNamed(target) otherwise panic("debugger: a profiled program is built for {target}, which is no target")
+	return match known.system 'system'
 		linux or
 		macos gives true
 		windows gives false
@@ -248,12 +247,12 @@ end 'billsChildren'
 // ProfileRunKind is what a run's header says about how its figures were taken. It is the one place a report of CPU time differs
 // from one of heap: every table, the percentages and the three renderings are the same code over the columns.
 union ProfileRunKind
-	// cpu is a CPU profile that the program took of itself, whose duration is none where the file is cut short; foreignLibraries is whether the
-	// program may open a C library, which runs in a process that the profile has no samples of.
-	cpu(rateHz Count, durationNanos Option with Count, lostSamples Count, foreignLibraries bool, bill CpuBill)
+	// cpu is a CPU profile that the program took of itself; foreignLibraries is whether the program may open a C library, which
+	// runs in a process that the profile has no samples of.
+	cpu(rateHz Count, duration CpuDuration, lostSamples Count, foreignLibraries bool, bill CpuBill)
 	// heap is one view of the allocations, sampled every `rate` bytes on average; estimated is whether the figures are scaled from
 	// samples. selfCheck is the bytes the heap itself counted as allocated, for the one view that can be compared with it.
-	heap(view HeapView, rate Count, estimated bool, selfCheck Option with Count)
+	heap(view HeapView, rate Count, estimated bool, selfCheck HeapSelfCheck)
 
 	// words are the titles of the report that name what its kind measures; weight is the name of the weight column.
 	function words(weight String) returns KindWords
@@ -276,24 +275,62 @@ type KindWords
 end 'KindWords'
 
 // heapRunKind is the header of a heap run: its figures are estimates above rate 1, where every allocation is not sampled.
-function heapRunKind(view HeapView, rate Count, consumes selfCheck Option with Count) returns ProfileRunKind
+function heapRunKind(view HeapView, rate Count, consumes selfCheck HeapSelfCheck) returns ProfileRunKind
 	return ProfileRunKind.heap(view, rate: rate, estimated: rate > exactHeapRate, selfCheck: selfCheck)
 end 'heapRunKind'
 
+// CpuDuration is how long a CPU profile ran, cutShort where the profile's file is cut short.
+union CpuDuration
+	cutShort
+	lasted(nanos Count)
+end 'CpuDuration'
+
+// HeapSelfCheck is the bytes that the heap itself counted as allocated, uncompared where the view cannot be compared with them.
+union HeapSelfCheck
+	uncompared
+	against(bytes Count)
+
+	function counted() returns Count throws Miss
+		return match self 'check'
+			uncompared throws Miss.notFound
+			against(bytes) gives bytes
+		end 'check'
+	end 'counted'
+end 'HeapSelfCheck'
+
+// SeenExit is the exit code of the program as the report saw it, unwatched where the report watched no run of it.
+export union SeenExit
+	unwatched
+	exitCode(code Count)
+end 'SeenExit'
+
+// NodeParent is where a node of the call tree hangs: below the root, or below another node.
+union NodeParent
+	root
+	node(at Count)
+
+	function row() returns Count throws Miss
+		return match self 'parent'
+			root throws Miss.notFound
+			node(at) gives at
+		end 'parent'
+	end 'row'
+end 'NodeParent'
+
 // ProfileEnding is how a profiled run ended, as far as the profile saw it.
 union ProfileEnding
-	// exited is a program that ended by itself, its code none where the report watched no run of it.
-	exited(code Option with Count)
+	// exited is a program that ended by itself.
+	exited(code SeenExit)
 	// aborted is a program that a panic or a fault ended before its exit door, or a profile's file that says it was ended by a failure.
-	aborted(code Option with Count)
+	aborted(code SeenExit)
 	// atCaptures is a program the profile ended once it had its goal of samples.
 	atCaptures(goal ProfileCaptureGoal)
 	// stillRunning is a program whose end the profile had not seen when its deadline passed.
 	stillRunning
 	// lost is a program whose exit code can no longer come, which may still run.
 	lost(reason LossReason)
-	// cutOff is a profile file that ended before its end record was written, its code none where the report watched no run of it.
-	cutOff(code Option with Count)
+	// cutOff is a profile file that ended before its end record was written.
+	cutOff(code SeenExit)
 end 'ProfileEnding'
 
 // ProfileRun is what the run itself says, apart from the stacks it charged.
@@ -411,7 +448,7 @@ type ProfileAccumulator
 		if runtimeOnly(stack.frames) then inRuntime = mxdbg.saturatingSum(inRuntime, plus: weight)
 		let leaf = table.itemAt(stack.frames, at: table.predecessor(frameCount))
 		if leaf.synthetic() and stack.captures > 0 then unsymbolized = mxdbg.saturatingSum(unsymbolized, plus: weight)
-		var parent = Option.none as Option with Count
+		var parent = NodeParent.root
 		for at in 0 upto frameCount 'frames'
 			let frame = table.itemAt(stack.frames, at: at)
 			let row = self.functionRow(frame.name)
@@ -425,7 +462,7 @@ type ProfileAccumulator
 				addValues(functionSelf, row: row, values: stack.values)
 				addValues(nodeSelf, row: node, values: stack.values)
 			end 'leafFrame'
-			parent = Option.some(node)
+			parent = NodeParent.node(node)
 		end 'frames'
 		stackRoots.push(outermostNamedFrame(stack.frames))
 		for value in stack.values 'stackRow'
@@ -446,12 +483,11 @@ type ProfileAccumulator
 		return row
 	end 'functionRow'
 
-	// nodeRow is the row of the child of parent called name, none for a child of the root; a new one where it is not there yet.
-	function nodeRow(mutates self, parent Option with Count, name String, depth Count) returns Count
+	// nodeRow is the row of the child of parent called name, a new one where it is not there yet.
+	function nodeRow(mutates self, parent NodeParent, name String, depth Count) returns Count
 		var key = pathSeparator
 		var path = name.clone()
-		if parent.isSome() 'underNode'
-			let above = parent.clone().unwrap()
+		if let above = try parent.row() 'underNode'
 			key = "{above}{pathSeparator}"
 			path = "{table.itemAt(nodePaths, at: above)}{pathSeparator}{name}"
 		end 'underNode'
@@ -554,7 +590,7 @@ export type ProfileReport
 	// measuredLines is what the header says about the figures: how they were taken and what they add up to.
 	function measuredLines() returns String
 		return match run.kind 'kind'
-			cpu(rateHz, durationNanos, lostSamples, foreignLibraries, bill) gives cpuMeasuredLines(captures, rateHz: rateHz, durationNanos: durationNanos, lostSamples: lostSamples, foreignLibraries: foreignLibraries, bill: bill)
+			cpu(rateHz, duration, lostSamples, foreignLibraries, bill) gives cpuMeasuredLines(captures, rateHz: rateHz, duration: duration, lostSamples: lostSamples, foreignLibraries: foreignLibraries, bill: bill)
 			heap(view, rate, estimated, selfCheck) gives "view: {view.name} ({heapViewMeaning(view)})\n{rateLine(rate, estimated: estimated)}total: {self.totalsText()} from {captures} sampled stacks\n{self.selfCheckLine(selfCheck, estimated: estimated)}"
 		end 'kind'
 	end 'measuredLines'
@@ -570,9 +606,8 @@ export type ProfileReport
 
 	// selfCheckLine compares the bytes the profile holds as allocated with the heap's own count: they are equal where every
 	// allocation was sampled, and an estimate of it elsewhere. A view with no count to compare says nothing.
-	function selfCheckLine(selfCheck Option with Count, estimated bool) returns String
-		if not selfCheck.isSome() then return ""
-		let counted = selfCheck.clone().unwrap()
+	function selfCheckLine(selfCheck HeapSelfCheck, estimated bool) returns String
+		let counted = try selfCheck.counted() otherwise return ""
 		if estimated then return "self-check: the profile estimates {self.weight()} bytes allocated, the heap counted {counted}\n"
 		if self.weight() == counted then return "self-check: equal, the heap counted {counted} bytes allocated\n"
 		return "self-check: DIFFERS, the profile holds {self.weight()} bytes allocated and the heap counted {counted}\n"
@@ -763,14 +798,13 @@ export type ProfileReport
 	// kindJson is the header fields only this kind of run has, each followed by a comma.
 	function kindJson() returns String
 		return match run.kind 'kind'
-			cpu(rateHz, durationNanos, lostSamples, foreignLibraries, bill) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsJson(durationNanos)},{bill.json()}\"lostSamples\":{lostSamples},{"\"foreignLibraries\":true," if foreignLibraries else ""}"
+			cpu(rateHz, duration, lostSamples, foreignLibraries, bill) gives "\"rateHz\":{rateHz},\"durationSeconds\":{secondsJson(duration)},{bill.json()}\"lostSamples\":{lostSamples},{"\"foreignLibraries\":true," if foreignLibraries else ""}"
 			heap(view, rate, estimated, selfCheck) gives "\"view\":\"{view.name}\",\"rate\":{rate},\"estimated\":{estimated},{self.selfCheckJson(selfCheck)}"
 		end 'kind'
 	end 'kindJson'
 
-	function selfCheckJson(selfCheck Option with Count) returns String
-		if not selfCheck.isSome() then return ""
-		let counted = selfCheck.clone().unwrap()
+	function selfCheckJson(selfCheck HeapSelfCheck) returns String
+		let counted = try selfCheck.counted() otherwise return ""
 		return "\"selfCheck\":\{\"profiled\":{self.weight()},\"counted\":{counted},\"equal\":{self.weight() == counted}\},"
 	end 'selfCheckJson'
 
@@ -971,10 +1005,10 @@ function roundedQuotient(numerator Count, denominator Count) returns Count
 	return quotient
 end 'roundedQuotient'
 
-function cpuMeasuredLines(samples Count, rateHz Count, durationNanos Option with Count, lostSamples Count, foreignLibraries bool, bill CpuBill) returns String
-	let over = match durationNanos 'duration'
-		some(nanos) gives " over {secondsText(nanos)}s"
-		none gives ""
+function cpuMeasuredLines(samples Count, rateHz Count, duration CpuDuration, lostSamples Count, foreignLibraries bool, bill CpuBill) returns String
+	let over = match duration 'duration'
+		lasted(nanos) gives " over {secondsText(nanos)}s"
+		cutShort gives ""
 	end 'duration'
 	var out = "samples: {samples} at {rateHz} Hz{over}\n{bill.line()}"
 	if lostSamples > 0 then out = "{out}lost: {lostSamples} samples that were due and not taken: the system looked at the thread's clock too late, or the profile's buffer was full\n"
@@ -1022,16 +1056,18 @@ function percentText(part Count, total Count) returns String
 end 'percentText'
 
 // targetExit is a known exit code between the two texts, and nothing where none is known.
-function targetExit(code Option with Count, before String, after String) returns String
-	if not code.isSome() then return ""
-	return "{before}{code.clone().unwrap()}{after}"
+function targetExit(seen SeenExit, before String, after String) returns String
+	return match seen 'seen'
+		exitCode(code) gives "{before}{code}{after}"
+		unwatched gives ""
+	end 'seen'
 end 'targetExit'
 
 // secondsJson is a duration as secondsText has it, or null where there is none.
-function secondsJson(duration Option with Count) returns String
+function secondsJson(duration CpuDuration) returns String
 	return match duration 'duration'
-		some(nanos) gives secondsText(nanos)
-		none gives "null"
+		lasted(nanos) gives secondsText(nanos)
+		cutShort gives "null"
 	end 'duration'
 end 'secondsJson'
 

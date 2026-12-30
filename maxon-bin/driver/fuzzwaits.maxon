@@ -5,17 +5,17 @@
 // work in its place, which the checker must accept whole: a verdict on one chain that moves the verdict on another is a fault
 // of its own.
 
-// heldWaitFault is why the held wait oracle's verdict on a run fails the run, or none: holes are the numbers of the accepted
+// heldWaitFault throws why the held wait oracle's verdict on a run fails the run: holes are the numbers of the accepted
 // chains that wait on another party while their service is held, and fired what the oracle found. The oracle fails each hold
 // once, and each hole is a held body of its own that runs once, so it names each hole once: a count short of them says that
 // the truth of a chain or the oracle is wrong, and a firing that no hole explains is found by the run with the holes calmed
 // (waitsFault). A run with holes fails whatever the oracle found.
-function heldWaitFault(chains fuzz.WaitsChains, holes project.CountList, fired interp.OracleFailures) returns Option with String
-	if holes.count() == 0 and fired.count() == 0 then return Option.none
-	if holes.count() == 0 then return Option.some("the held wait oracle fired where no accepted chain waits on another party, so a chain's truth or the oracle is wrong:{interp.oracleFailuresText(fired)}")
+function heldWaitFault(chains fuzz.WaitsChains, holes project.CountList, fired interp.OracleFailures) throws RunFault
+	if holes.count() == 0 and fired.count() == 0 then return
+	if holes.count() == 0 then throw RunFault.failed("the held wait oracle fired where no accepted chain waits on another party, so a chain's truth or the oracle is wrong:{interp.oracleFailuresText(fired)}")
 	let text = "the checker accepted chains that wait on another party while their service is held:{unitsText(chains, numbers: holes)}"
-	if fired.count() < holes.count() then return Option.some("{text}\nand the held wait oracle named {fired.count()} of their {holes.count()} holds, so a chain's truth or the oracle is wrong:{interp.oracleFailuresText(fired)}")
-	return Option.some("{text}\nand the held wait oracle found:{interp.oracleFailuresText(fired)}")
+	if fired.count() < holes.count() then throw RunFault.failed("{text}\nand the held wait oracle named {fired.count()} of their {holes.count()} holds, so a chain's truth or the oracle is wrong:{interp.oracleFailuresText(fired)}")
+	throw RunFault.failed("{text}\nand the held wait oracle found:{interp.oracleFailuresText(fired)}")
 end 'heldWaitFault'
 
 // HeldWaits is a run's oracle failures split into the held wait oracle's and the others'.
@@ -37,15 +37,14 @@ type HeldWaits
 end 'HeldWaits'
 
 // calmedRun checks and runs the program of the seed with the chains numbered in calmed calling pure work from their held body,
-// and is why it fails the run, or none; oracle failures but the held wait oracle's are judged as every lane judges them
+// and throws why it fails the run; oracle failures but the held wait oracle's are judged as every lane judges them
 // (cleanRunFault), and the held wait oracle's by heldWaitFault over the chains that wait and are not calmed.
-function calmedRun(options FuzzOptions, seed Count, library String, chains fuzz.WaitsChains, calmed project.CountList) returns Option with String
+function calmedRun(options FuzzOptions, seed Count, library String, chains fuzz.WaitsChains, calmed project.CountList) throws RunFault
 	let program = fuzz.generateWaits(seed, library: library, calmed: calmed)
 	let outcome = unitsRun(options, source: program.source, runs: true)
 	let split = HeldWaits.sorted(outcome.oracleFailures)
-	let fault = cleanRunFault(outcome, judged: split.others)
-	if fault.isSome() then return fault
-	return heldWaitFault(chains, holes: holesOf(chains, refused: calmed), fired: split.fired)
+	try cleanRunFault(outcome, judged: split.others)
+	try heldWaitFault(chains, holes: holesOf(chains, refused: calmed), fired: split.fired)
 end 'calmedRun'
 
 // waitsGenerated is the program of a seed of the waits generator as a run's generator gives one.
@@ -63,22 +62,30 @@ end 'waitsSummary'
 // judgeWaits judges the program of a seed of the waits generator and adds what it came to to the tally.
 function judgeWaits(options FuzzOptions, seed Count, library String, mutates tally FuzzTally)
 	let program = fuzz.generateWaits(seed, library: library, calmed: project.CountList.create(0))
-	let fault = waitsFault(options, seed: seed, library: library, program: program, tally: tally)
-	judgedSeed(options, seed: seed, fault: fault, tally: tally)
+	var faults = ast.StringList.create(0)
+	try waitsFault(options, seed: seed, library: library, program: program, tally: tally) otherwise (fault) 'failed'
+		faults.push(fault.message())
+	end 'failed'
+	judgedSeed(options, seed: seed, faults: faults, tally: tally)
 end 'judgeWaits'
 
-// waitsFault is why the program of a seed fails the run, or none, each of its chains judged by its truth. A program with holes
+// waitsFault throws why the program of a seed fails the run, each of its chains judged by its truth. A program with holes
 // runs again with them calmed too, so that a firing of the held wait oracle that no hole explains is told apart from theirs.
-function waitsFault(options FuzzOptions, seed Count, library String, program fuzz.WaitsProgram, mutates tally FuzzTally) returns Option with String
+function waitsFault(options FuzzOptions, seed Count, library String, program fuzz.WaitsProgram, mutates tally FuzzTally) throws RunFault
 	var verdict = checkedVerdict(options, source: program.source, units: program.chains, tally: tally.judged)
-	if not verdict.explained then return joinedFaults(verdict.faults)
+	if not verdict.explained 'forwarded'
+		try joinedFaults(verdict.faults)
+		return
+	end 'forwarded'
 	let refused = verdict.refused.clone()
-	let run = calmedRun(options, seed: seed, library: library, chains: program.chains, calmed: refused)
-	if run.isSome() then verdict.faults.push(run.unwrap())
+	try calmedRun(options, seed: seed, library: library, chains: program.chains, calmed: refused) otherwise (run) 'refused'
+		verdict.faults.push(run.message())
+	end 'refused'
 	let holes = holesOf(program.chains, refused: refused)
 	if holes.count() > 0 'holes'
-		let unexplained = calmedRun(options, seed: seed, library: library, chains: program.chains, calmed: calmedWithHoles(refused, holes: holes))
-		if unexplained.isSome() then verdict.faults.push("with the holes' held bodies calling pure work too, {unexplained.unwrap()}")
+		try calmedRun(options, seed: seed, library: library, chains: program.chains, calmed: calmedWithHoles(refused, holes: holes)) otherwise (unexplained) 'refused'
+			verdict.faults.push("with the holes' held bodies calling pure work too, {unexplained.message()}")
+		end 'refused'
 	end 'holes'
-	return joinedFaults(verdict.faults)
+	try joinedFaults(verdict.faults)
 end 'waitsFault'

@@ -6,15 +6,17 @@ end 'constantExpr'
 // exprIn lowers an expression that is in another module than the code around it.
 function exprIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns Reg
 	if e.builtAs != ast.noType then return builtAgain(l, p: p, ms: ms, literal: e.node, ty: e.builtAs)
-	if e.site.isSome() and l.inStored 'nested'
-		let site = e.site.clone().unwrap()
-		let lit = structLitInfoAt(p, module: l.module, node: site.node)
-		let given = storedDefault(l, p: p, ms: ms, site: site, code: ast.fieldDefault(p, ms: ms, lit: lit, place: site.place), takes: true)
-		if given.isSome() then return given.unwrap()
-	end 'nested'
+	if l.inStored 'stored'
+		if let site = try e.site.leftAt() 'nested'
+			let lit = structLitInfoAt(p, module: l.module, node: site.node)
+			if let given = try storedDefault(l, p: p, ms: ms, site: site, code: ast.fieldDefault(p, ms: ms, lit: lit, place: site.place), takes: true) 'given'
+				return given
+			end 'given'
+		end 'nested'
+	end 'stored'
 	let saved = l.module
 	let elsewhere = l.writtenElsewhere
-	l.writtenElsewhere = elsewhere or e.site.isSome()
+	l.writtenElsewhere = elsewhere or e.site.isDefault()
 	enterExpr(l, p: p, e: e)
 	let locals = enterValue(l, p: p, ms: ms, e: e)
 	let reader = enterDefault(l, p: p, e: e)
@@ -28,8 +30,8 @@ end 'exprIn'
 
 // valueIn is the value that code, the stored code of a constant or a case, has where it is read (ast.storedRead). In place it
 // is built in the module that declares it, with its type's parameters, where it names some, bound to code.args as the reader's
-// bindings give them. site is the name that reads a constant, and none for a case, whose value names no type parameter.
-function valueIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site Option with ast.NodeID, code ast.StoredCode) returns Reg
+// bindings give them.
+function valueIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ReadSite, code ast.StoredCode) returns Reg
 	match ast.storedRead(p, ms: ms, code: code, inStored: l.inStored) 'read'
 		integer(value) then return konst(l, value: wordOf(value))
 		stub then return storedCall(l, p: p, ms: ms, site: site, code: code)
@@ -38,11 +40,24 @@ function valueIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s
 	let value = ExprRef.make(code.module, node: code.node)
 	if code.params.count() == 0 then return storedIn(l, p: p, ms: ms, e: value)
 	let args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: l.bindParams, args: l.bindArgs)
-	let reader = bindStored(l, p: p, ms: ms, node: site.clone().unwrap(), code: code, args: args)
+	let reader = bindStored(l, p: p, ms: ms, node: site.named(), code: code, args: args)
 	let v = storedIn(l, p: p, ms: ms, e: value)
 	restoreBindings(l, saved: reader)
 	return v
 end 'valueIn'
+
+// ReadSite is what reads stored code: the name that reads a constant, or a case's value, which names no type parameter.
+union ReadSite
+	caseValue
+	name(node ast.NodeID)
+
+	function named() returns ast.NodeID
+		return match self 'site'
+			caseValue gives panic("lower: the value of a case names a type parameter")
+			name(node) gives node
+		end 'site'
+	end 'named'
+end 'ReadSite'
 
 // storedIn is exprIn of the stored code e, whose reads of values are reads inside stored code.
 function storedIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns Reg
@@ -55,12 +70,12 @@ function storedIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 end 'storedIn'
 
 // storedCall is the value of code, read at site (valueIn), as the function that holds it gives it, which the read owns.
-function storedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site Option with ast.NodeID, code ast.StoredCode) returns Reg
+function storedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ReadSite, code ast.StoredCode) returns Reg
 	var bound = code.clone()
 	bound.args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: l.bindParams, args: l.bindArgs)
 	let witnesses = match site 'site'
-		some(node) gives decidedWitnesses(l, p: p, ms: ms, node: node, code: code, args: bound.args)
-		none gives ast.WitnessList.create(0)
+		name(node) gives decidedWitnesses(l, p: p, ms: ms, node: node, code: code, args: bound.args)
+		caseValue gives ast.WitnessList.create(0)
 	end 'site'
 	let stub = valueStubOf(p, ms: ms, code: bound, given: witnesses)
 	let target = checkedCallee(l, p: p, ms: ms, target: stub)
@@ -71,20 +86,20 @@ function storedCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 end 'storedCall'
 
 // storedDefault is the default code, left out at site, where the code that leaves it out is stored code itself and so calls the
-// stub (ast.defaultRead), and none where it is built in place. takes is whether its place owns what it is given: the value is then in
+// stub (ast.defaultRead). It throws where it is built in place. takes is whether its place owns what it is given: the value is then in
 // flight until that place takes it, and is owned as one made here would be otherwise (keepMade).
-function storedDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.DefaultSite, code ast.StoredCode, takes bool) returns Option with Reg
+function storedDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.DefaultSite, code ast.StoredCode, takes bool) returns Reg throws Miss
 	var bound = code.clone()
 	bound.args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: l.bindParams, args: l.bindArgs)
-	if not ast.defaultRead(p, ms: ms, reading: p.typingAt(l.mi), code: bound, inStored: l.inStored).callsStub() then return Option.none
-	let v = storedCall(l, p: p, ms: ms, site: Option.some(site.node), code: code)
+	if not ast.defaultRead(p, ms: ms, reading: p.typingAt(l.mi), code: bound, inStored: l.inStored).callsStub() then throw Miss.notFound
+	let v = storedCall(l, p: p, ms: ms, site: ReadSite.name(site.node), code: code)
 	let t = ast.substituteType(ms.types, reads: p.types, t: code.takenAs, params: code.params, args: bound.args)
 	if takes 'taken'
 		putInFlight(l, p: p, ms: ms, v: v, t: t)
 	end 'taken' else 'lent'
 		keepMade(l, p: p, ms: ms, site: site, v: v, t: t)
 	end 'lent'
-	return Option.some(v)
+	return v
 end 'storedDefault'
 
 // keepMade gives v, of the type t, which the stub of the default that site leaves out made, its owner here: the binding, where it
@@ -148,7 +163,7 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if p.typingAt(l.mi).rawReads.has(e as Count) 'raw'
 		let content = ast.contentType(ms.types, reads: p.types, t: applied)
 		let index = contentsLent(l, p: p, ms: ms, e: e, v: v, have: applied, want: content)
-		return rawValueOf(l, p: p, ms: ms, t: content, index: index, named: Option.none)
+		return rawValueOf(l, p: p, ms: ms, t: content, index: index, named: ast.RawCaseSelection.byValue)
 	end 'raw'
 	let ownerHandle = p.typingAt(l.mi).ownerHandles.getOr(e as Count, fallback: ast.noType)
 	if ownerHandle != ast.noType 'ownerHandle'
@@ -211,12 +226,12 @@ function settle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e 
 	end 'constant'
 	if consumed and p.typingAt(l.mi).copiedConstants.has(e as Count) then return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: ty)
 	if liesInFrame(l, p: p, e: e) 'framed'
-		if consumed or ast.keptValue(p.typingAt(l.mi), e: e).isSome() or keptOfDefault(l, e: e) then panic("lower: the closure at offset {p.moduleAt(l.mi).tree.startOf(e)} of module {l.module} lies in the frame, and what is around it takes or keeps it")
+		if consumed or ast.hasKeptValue(p.typingAt(l.mi), e: e) or keptOfDefault(l, e: e) then panic("lower: the closure at offset {p.moduleAt(l.mi).tree.startOf(e)} of module {l.module} lies in the frame, and what is around it takes or keeps it")
 		return v
 	end 'framed'
 	if not ast.isStorage(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), node: e) 'fresh'
 		if consumed or ast.isImmortal(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: e, inStored: l.inStored) then return v
-		if ast.keptValue(p.typingAt(l.mi), e: e).isSome() or keptOfDefault(l, e: e) 'kept'
+		if ast.hasKeptValue(p.typingAt(l.mi), e: e) or keptOfDefault(l, e: e) 'kept'
 			keepValue(l, p: p, ms: ms, e: e, v: v, t: ty)
 		end 'kept' else 'temporary'
 			ownTemp(l, p: p, ms: ms, v: v, t: ty)
@@ -262,7 +277,7 @@ function visitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if k == ast.NodeKind.charLit 'charLit'
 		if ast.isIntType(ms.types, reads: p.types, t: exprType(p, module: l.module, node: e)) 'codepoint'
 			// A literal beside an integer is its code point (check.integerized).
-			return konst(l, value: countWord(ast.charLitCodepoint(p.moduleAt(l.mi).tree, id: e).unwrap()))
+			return konst(l, value: countWord(try ast.charLitCodepoint(p.moduleAt(l.mi).tree, id: e) otherwise panic("ir: a character literal typed as an integer is not one code point")))
 		end 'codepoint'
 		return characterOf(l, text: ast.charLitText(p.moduleAt(l.mi).tree, id: e))
 	end 'charLit'
@@ -759,9 +774,8 @@ end 'shownPlace'
 function visitPanicExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let message = ast.panicExprMessage(p.moduleAt(l.mi).tree, id: e)
 	let location = shownPlace(l, p: p, ms: ms, module: l.mi, offset: p.moduleAt(l.mi).tree.startOf(e))
-	let interpolated = interpolatedParts(l, p: p, e: message)
-	if p.moduleAt(l.mi).tier.isRuntimeSource() and interpolated.isSome() 'byParts'
-		panicByParts(l, p: p, ms: ms, partsRef: interpolated.unwrap(), location: location)
+	if let partsRef = try panicParts(l, p: p, e: message) 'byParts'
+		panicByParts(l, p: p, ms: ms, partsRef: partsRef, location: location)
 	end 'byParts' else 'whole'
 		let msg = lowerExpr(l, p: p, ms: ms, e: message)
 		let place = strReg(l, value: location)
@@ -815,12 +829,11 @@ function visitNameExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return entry(l, p: p, site: siteOf(l, p: p, node: e), symbol: Rt.rtAsyncHandle, kind: IrKind.kindScalar, args: argsOf1(promise))
 	end 'promiseHandle'
 	if name.kind == ast.NameKind.nameConst 'const'
-		match consumes constantDatum(p, ms: ms, name: name, pastFailure: heldSet(l.instances).soundOnly, targetReads: l.targetReads()) 'datum'
-			some(d) then return datumReg(l, d: d)
-			none then break
+		if let d = try constantDatum(p, ms: ms, name: name, pastFailure: heldSet(l.instances).soundOnly, targetReads: l.targetReads()) 'datum'
+			return datumReg(l, d: d)
 		end 'datum'
 		let code = ast.constantCode(p, ms: ms, typing: p.typingAt(l.mi), site: e, ref: name.decl)
-		return valueIn(l, p: p, ms: ms, site: Option.some(e), code: code)
+		return valueIn(l, p: p, ms: ms, site: ReadSite.name(e), code: code)
 	end 'const'
 	if name.kind == ast.NameKind.nameFunc then return functionValue(l, p: p, ms: ms, fn: name.func)
 	panic("lower: unresolved name '{ast.nameExprName(p.moduleAt(l.mi).tree, id: e)}'")
@@ -932,7 +945,7 @@ end 'storeRefit'
 // whoever keeps the value copies the words.
 function loadField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, moves bool) returns Reg
 	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
-	let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
+	let (record, offset) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
 	match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
 		heldInline(_) then emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
 		heldWord or
@@ -943,7 +956,9 @@ function loadField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'
 	// A value that leaves the field is no longer inside it.
-	if not moves then markLetField(l, p: p, ms: ms, d: d, owner: owner, index: index)
+	if not moves and marksLetField(l, p: p, ms: ms, record: record, index: index) 'let'
+		l.b.f.markLetField(d, field: LetField.make(record, field: index))
+	end 'let'
 	return d
 end 'loadField'
 
@@ -981,8 +996,9 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 				let captured = captureRead(l, p: p, ms: ms, loc: loc)
 				return heldPlace(l, v: captured, kind: IrKind.kindManaged)
 			end 'receiver'
-			let lent = lentAddress(l, p: p, ms: ms, local: name.local)
-			if lent != noReg then return lent
+			if let at = try lentPlace(l, local: name.local) 'lent'
+				return lentAddress(l, p: p, ms: ms, at: at)
+			end 'lent'
 			placeSlot(l, slot: slotOf(l, e: loc))
 			return slotAddr(l, slot: slotOf(l, e: loc))
 		end 'local'
@@ -1071,28 +1087,34 @@ end 'refuseSelfLent'
 type CallSite
 	var node as ast.NodeID
 	var receiver as ast.NodeID
-	var held as Option with ast.CallInfo
+	var held as HeldCall
 	var module as diag.ModuleID
 	var slot as Count
 
 	static function recorded(p ast.Project, module diag.ModuleID, node ast.NodeID, receiver ast.NodeID) returns CallSite
 		var slot as Count
 		if not p.typingAt(ast.modIndex(module)).calls.find(node as Count, slot: slot) then panic("ir: no call was recorded at node {node}")
-		return CallSite{node: node, receiver: receiver, held: Option.none, module: module, slot: slot}
+		return CallSite{node: node, receiver: receiver, held: HeldCall.recorded, module: module, slot: slot}
 	end 'recorded'
 
 	static function holding(node ast.NodeID, consumes info ast.CallInfo, receiver ast.NodeID) returns CallSite
-		return CallSite{node: node, receiver: receiver, held: Option.some(info), module: diag.stdlibID, slot: 0 as Count}
+		return CallSite{node: node, receiver: receiver, held: HeldCall.written(info), module: diag.stdlibID, slot: 0 as Count}
 	end 'holding'
 
 	// info is the call, whose ordered are the arguments in the order of the parameters.
 	function info(p ast.Project) returns borrowed ast.CallInfo
 		match held 'call'
-			some(own) then return own
-			none then return p.typingAt(ast.modIndex(module)).calls.valueAt(slot)
+			written(own) then return own
+			recorded then return p.typingAt(ast.modIndex(module)).calls.valueAt(slot)
 		end 'call'
 	end 'info'
 end 'CallSite'
+
+// HeldCall is where a CallSite reads its call: where the checker recorded it, or one that the lowering wrote.
+union HeldCall
+	recorded
+	written(info ast.CallInfo)
+end 'HeldCall'
 
 // callSite is the call a node is, with what its module's checker found out about it.
 function callSite(l Lowerer, p ast.Project, node ast.NodeID) returns CallSite
@@ -1452,10 +1474,7 @@ end 'bindStored'
 
 function decidedWitnesses(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, code ast.StoredCode, args ast.TypeIDList) returns ast.WitnessList
 	var refused = diag.ErrorList.create(0)
-	return match consumes storedWitnesses(p, ms: ms, module: l.module, site: node, code: code, args: args, enclosing: l.bindWitnesses, errs: refused) 'decided'
-		some(decided) gives decided
-		none gives panic("lower: the conformances of stored code were refused after its module's instances were found")
-	end 'decided'
+	return try storedWitnesses(p, ms: ms, module: l.module, site: node, code: code, args: args, enclosing: l.bindWitnesses, errs: refused) otherwise panic("lower: the conformances of stored code were refused after its module's instances were found")
 end 'decidedWitnesses'
 
 function restoreBindings(mutates l Lowerer, consumes saved TypeBindings)
@@ -1481,9 +1500,7 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	// A let parameter whose value an async call's coroutine owns takes it as a consumes parameter does (ast.Typing.asyncOwned).
 	let takes = spec.callerLocation == ast.CallerLocation.none and spec.conv == ast.Convention.convConsumes
 	if spec.callerLocation == ast.CallerLocation.none and l.inStored 'nested'
-		let nested = storedDefault(l, p: p, ms: ms, site: site, code: code, takes: takes)
-		if nested.isSome() 'stub'
-			let v = nested.unwrap()
+		if let v = try storedDefault(l, p: p, ms: ms, site: site, code: code, takes: takes) 'stub'
 			return boxedInFlight(l, p: p, ms: ms, v: v, t: ty) if takes else v
 		end 'stub'
 	end 'nested'
@@ -1520,7 +1537,7 @@ function takenDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let through = ast.givenBy(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e)
 	let want = applyType(l, p: p, ms: ms, t: t)
 	let outer = l.taken.clone()
-	if ast.givesOwn(p, ms: ms, module: l.module, typing: p.typingAt(ast.modIndex(l.module)), e: e, t: want) then l.taken = Option.some(ExprRef.make(l.module, node: through))
+	if ast.givesOwn(p, ms: ms, module: l.module, typing: p.typingAt(ast.modIndex(l.module)), e: e, t: want) then l.taken = TakenExpr.given(ExprRef.make(l.module, node: through))
 	let v = lowerConverted(l, p: p, ms: ms, e: e, target: t)
 	// Lowering e put a value that it gives away in flight itself.
 	let settled = isTaken(l, p: p, e: through) or ast.isImmortal(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, e: through, inStored: l.inStored)
@@ -1535,8 +1552,8 @@ end 'takenDefault'
 function isTaken(l Lowerer, p ast.Project, e ast.NodeID) returns bool
 	if isConsumed(p, module: l.module, node: e) then return true
 	return match l.taken 'taken'
-		some(taken) gives taken.module == l.module and taken.node == e
-		none gives false
+		given(expr) gives expr.module == l.module and expr.node == e
+		untaken gives false
 	end 'taken'
 end 'isTaken'
 
@@ -1740,10 +1757,8 @@ end 'lendsByAddressAt'
 // missing one, or one refused, is a compiler bug: the executable would depend on another module having made the instance.
 function callee(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, info ast.CallInfo, receiver ast.NodeID) returns ast.FuncID
 	var refused = diag.ErrorList.create(0)
-	match consumes resolveTarget(p, ms: ms, module: l.module, site: node, receiver: receiver, info: info, bindParams: l.bindParams, bindArgs: l.bindArgs, bindWitnesses: l.bindWitnesses, errs: refused) 'resolved'
-		some(fid) then return checkedCallee(l, p: p, ms: ms, target: fid)
-		none then panic("lower: a call was refused after its module's instances were found")
-	end 'resolved'
+	let fid = try resolveTarget(p, ms: ms, module: l.module, site: node, receiver: receiver, info: info, bindParams: l.bindParams, bindArgs: l.bindArgs, bindWitnesses: l.bindWitnesses, errs: refused) otherwise panic("lower: a call was refused after its module's instances were found")
+	return checkedCallee(l, p: p, ms: ms, target: fid)
 end 'callee'
 
 function checkedCallee(l Lowerer, p ast.Project, ms ast.ModuleState, target ast.FuncID) returns ast.FuncID
@@ -1803,7 +1818,7 @@ end 'record'
 function valueOrder(l Lowerer, p ast.Project, values ExprRefList) returns ast.ParamIndexList
 	var parts = ast.NodeIDList.create(0)
 	for value in values 'values'
-		parts.push(0 as ast.NodeID if value.site.isSome() else value.node)
+		parts.push(0 as ast.NodeID if value.site.isDefault() else value.node)
 	end 'values'
 	return ast.evaluationOrder(p.moduleAt(l.mi).tree, parts: parts)
 end 'valueOrder'
@@ -1955,10 +1970,9 @@ end 'heldIn'
 // value itself. site is the source that needs the copy.
 function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, v Reg, t ast.TypeID) returns Reg
 	let ty = applyType(l, p: p, ms: ms, t: t)
-	match copyFault(l, p: p, ms: ms, ty: ty) 'fault'
-		some(message) then panic("{message}")
-		none then break
-	end 'fault'
+	try requireCopyable(l, p: p, ms: ms, ty: ty) otherwise (fault) 'uncopyable'
+		panic("{fault.message()}")
+	end 'uncopyable'
 	match heldAs(p, ms: ms, t: ty) 'holding'
 		heldAddress(words) then return placedCopy(l, words: words, v: v)
 		heldWord or
@@ -1974,9 +1988,9 @@ function copyValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return d
 end 'copyValue'
 
-// copyFault is the compiler fault of a copy of a value of the type ty, as applied, that is not Copyable: the checker refuses
-// every such copy, and one that reached the lowering would give what one owner may hold a second owner.
-function copyFault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns Option with String
+// requireCopyable throws the compiler fault of a copy of a value of the type ty, as applied, that is not Copyable: the
+// checker refuses every such copy, and one that reached the lowering would give what one owner may hold a second owner.
+function requireCopyable(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) throws UncopyableCopy
 	var slot as Count
 	var copies as bool
 	if l.copyables.find(ty as Count, slot: slot) 'known'
@@ -1985,10 +1999,10 @@ function copyFault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		copies = ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: ty)
 		l.copyables.insert(ty as Count, value: copies)
 	end 'asked'
-	if copies then return Option.none
+	if copies then return
 	let fn = irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f)
-	return Option.some("ir: {fn} copies a value of '{ast.typeName(ms.types, reads: p.types, t: ty)}', which is not Copyable")
-end 'copyFault'
+	throw UncopyableCopy.copies(fn, typeName: ast.typeName(ms.types, reads: p.types, t: ty))
+end 'requireCopyable'
 
 // unionWord is a value of the union t that is held in no box (ast.UnionForm): the case's index, or the payload of the case
 // that carries one, or the niche for the case that does not.
@@ -2083,9 +2097,8 @@ end 'caseIndexOf'
 // enumCaseWord is the word of the case name of the enum t, one that the compiler knows by the names of its cases: its place in
 // the enum's declaration, which alone orders them.
 function enumCaseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns Word
-	let found = ast.typeEntry(ms.types, reads: p.types, t: t).findCase(name)
-	if not found.isSome() then panic("ir: the enum '{ast.typeName(ms.types, reads: p.types, t: t)}' has no case '{name}'")
-	return try found.unwrap() as Word otherwise panic("ir: a case past a word")
+	let found = try ast.typeEntry(ms.types, reads: p.types, t: t).findCase(name) otherwise panic("ir: the enum '{ast.typeName(ms.types, reads: p.types, t: t)}' has no case '{name}'")
+	return try found as Word otherwise panic("ir: a case past a word")
 end 'enumCaseWord'
 
 // enumErrorWord is the word that a failure with the case name of the error enum t leaves: its case plus 1, 0 being none.
@@ -2150,9 +2163,7 @@ function visitMemberExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		let ot = exprType(p, module: l.module, node: obj)
 		let v = lowerExpr(l, p: p, ms: ms, e: obj)
 		let index = caseIndexOf(l, p: p, ms: ms, t: ot, v: v)
-		let named = ast.namedRawCase(p, ms: ms, tree: p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), site: e)
-		if kind == ast.MemberKind.memberRawField then return rawFieldOf(l, p: p, ms: ms, t: ot, index: index, named: named, field: member.fieldIndex, ft: exprType(p, module: l.module, node: e))
-		return rawValueOf(l, p: p, ms: ms, t: ot, index: index, named: named)
+		return lowerRawRead(l, p: p, ms: ms, e: e, member: member, t: ot, index: index)
 	end 'raw'
 	if kind == ast.MemberKind.memberCaseName or kind == ast.MemberKind.memberCaseOrdinal or kind == ast.MemberKind.memberCaseRaw or kind == ast.MemberKind.memberCaseRawField 'caseRead'
 		return lowerCaseRead(l, p: p, ms: ms, e: e, member: member)
@@ -2177,19 +2188,23 @@ function lowerCaseRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return strReg(l, value: ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(member.enumCase).name.clone())
 	end 'name'
 	if member.kind == ast.MemberKind.memberCaseOrdinal then return index
-	let named = ast.namedRawCase(p, ms: ms, tree: p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), site: e)
-	if member.kind == ast.MemberKind.memberCaseRaw 'raw'
-		return rawValueOf(l, p: p, ms: ms, t: member.ownerTy, index: index, named: named)
-	end 'raw'
-	if member.kind == ast.MemberKind.memberCaseRawField 'field'
-		return rawFieldOf(l, p: p, ms: ms, t: member.ownerTy, index: index, named: named, field: member.fieldIndex, ft: exprType(p, module: l.module, node: e))
-	end 'field'
-	panic("lower: a member of kind {member.kind.name} is no read of a case")
+	return lowerRawRead(l, p: p, ms: ms, e: e, member: member, t: member.ownerTy, index: index)
 end 'lowerCaseRead'
+
+function lowerRawRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, member ast.MemberInfo, t ast.TypeID, index Reg) returns Reg
+	let named = try ast.RawCaseSelection.named(ast.namedRawCase(p, ms: ms, tree: p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), site: e)) otherwise ast.RawCaseSelection.byValue
+	if member.kind == ast.MemberKind.memberCaseRaw or member.kind == ast.MemberKind.memberEnumRaw or member.kind == ast.MemberKind.memberUnionRaw 'raw'
+		return rawValueOf(l, p: p, ms: ms, t: t, index: index, named: named)
+	end 'raw'
+	if member.kind == ast.MemberKind.memberCaseRawField or member.kind == ast.MemberKind.memberRawField 'field'
+		return rawFieldOf(l, p: p, ms: ms, t: t, index: index, named: named, field: member.fieldIndex, ft: exprType(p, module: l.module, node: e))
+	end 'field'
+	panic("lower: a member of kind {member.kind.name} is no raw read")
+end 'lowerRawRead'
 
 // rawFieldOf is a field of the raw value of the case that index says: the raw value is made for the read and dropped after it,
 // which only a field that holds no value of its own survives.
-function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, named Option with Count, field Count, ft ast.TypeID) returns Reg
+function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, named ast.RawCaseSelection, field Count, ft ast.TypeID) returns Reg
 	let record = rawValueOf(l, p: p, ms: ms, t: t, index: index, named: named)
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let recordTy = ast.rawTypeOf(p, ms: ms, t: origin)
@@ -2245,7 +2260,7 @@ end 'readsRawDatums'
 // rawValueOf is the raw value of the case of the enum or union type t that index says: the index itself for integers that the
 // cases did not write, and otherwise the raw value of each case, chosen by a switch. named is the case where the read names it
 // (ast.namedRawCase).
-function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, named Option with Count) returns Reg
+function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, named ast.RawCaseSelection) returns Reg
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let kind = ast.rawKindOf(p, ms: ms, t: origin)
 	if kind == ast.RawKind.value 'value'
@@ -2265,7 +2280,10 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	end 'text'
 	if kind == ast.RawKind.integer and not ast.hasExplicitRaw(p, ms: ms, t: origin) then return index
 	// A case the read names is the only one index can say, so no other case's code is here.
-	if named.isSome() then return rawNumber(l, p: p, ms: ms, origin: origin, index: named.clone().unwrap())
+	match named 'selection'
+		named(at) then return rawNumber(l, p: p, ms: ms, origin: origin, index: at)
+		byValue then break 'selection'
+	end 'selection'
 	let count = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
 	let sel = selectStart(l, kind: IrKind.kindScalar, index: index, count: count)
 	for i in 0 upto count 'each'
@@ -2285,12 +2303,11 @@ end 'rawNumber'
 // runRawValue runs what a read of the number of the case at index of the enum or union t has to (ast.rawNumberRuns). The
 // value that runs is not used: the folded number is the raw value.
 function runRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Count)
-	let runs = ast.rawNumberRuns(p, ms: ms, t: t, index: index)
-	if not runs.isSome() then return
+	let runs = try ast.rawNumberRuns(p, ms: ms, t: t, index: index) otherwise return
 	let module = ast.typeEntry(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()).decl.module
 	pushScope(l, block: false)
 	let mark = l.pending.count()
-	_ = valueIn(l, p: p, ms: ms, site: Option.none, code: ast.plainValueCode(module, node: runs.unwrap()))
+	_ = valueIn(l, p: p, ms: ms, site: ReadSite.caseValue, code: ast.plainValueCode(module, node: runs))
 	popPending(l, n: mark)
 	popScope(l, p: p, ms: ms)
 end 'runRawValue'
@@ -2298,7 +2315,7 @@ end 'runRawValue'
 // builtRawValue is the raw value of the case that index says, when the cases write expressions: the one the case writes, built
 // where it is read, in the module that declares the type. Whoever reads it owns it, as for a call's result. Only the cases
 // that the read builds (ast.rawCasesBuilt) have an arm: a named case is the one arm, which every index takes.
-function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, index Reg, named Option with Count) returns Reg
+function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, index Reg, named ast.RawCaseSelection) returns Reg
 	let cases = ast.rawCasesBuilt(p, ms: ms, origin: origin, named: named)
 	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
 	let elsewhere = exchange(l.writtenElsewhere, value: true)
@@ -2307,7 +2324,7 @@ function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		selectArm(l, s: sel, i: arm as Count)
 		pushScope(l, block: false)
 		let mark = l.pending.count()
-		let v = valueIn(l, p: p, ms: ms, site: Option.none, code: ast.plainValueCode(module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr))
+		let v = valueIn(l, p: p, ms: ms, site: ReadSite.caseValue, code: ast.plainValueCode(module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr))
 		emit(l, i: newStoreSlot(sel.result, src: v, borrow: false))
 		popPending(l, n: mark)
 		endArm(l, p: p, ms: ms, join: sel.join)
@@ -2440,9 +2457,8 @@ end 'literalParts'
 function textParts(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, partsRef diag.U32, from Count, mutates parts TextParts)
 	let count = p.moduleAt(l.mi).tree.strPartCount(partsRef)
 	for i in from upto count 'parts'
-		let nested = ast.nestedTextParts(p.moduleAt(l.mi).tree, partsRef: partsRef, index: i)
-		if nested.isSome() 'nested'
-			textParts(l, p: p, ms: ms, partsRef: nested.unwrap(), from: 0 as Count, parts: parts)
+		if let nested = try ast.nestedTextParts(p.moduleAt(l.mi).tree, partsRef: partsRef, index: i) 'nested'
+			textParts(l, p: p, ms: ms, partsRef: nested, from: 0 as Count, parts: parts)
 			continue 'parts'
 		end 'nested'
 		let part = strPart(l, p: p, ms: ms, partsRef: partsRef, index: i)

@@ -72,11 +72,9 @@ function durationText(seconds LaneSeconds) returns String
 	return "{seconds / secondsPerMinute}m {seconds mod secondsPerMinute}s"
 end 'durationText'
 
-// The warning of what took over marginPercent of its limit, none within it: `limitText` words the limit.
-function nearLimitWarning(subject String, took LaneSeconds, limit LimitSeconds, limitText String) returns Option with String throws CiFault
-	let spent = try took * percent otherwise throw CiFault.refused("the times of {subject} are too far apart")
-	if spent <= marginPercent * limit then return Option.none
-	return Option.some("::warning title=Near its time limit::{subject} took {durationText(took)} of its {limitText} limit ({spent / limit}%), over the {marginPercent}% margin")
+function nearLimitWarning(subject String, took LaneSeconds, spent FullRangeInt, limit LimitSeconds, limitText String) returns String throws Miss
+	if spent <= marginPercent * limit then throw Miss.notFound
+	return "::warning title=Near its time limit::{subject} took {durationText(took)} of its {limitText} limit ({spent / (limit as FullRangeInt)}%), over the {marginPercent}% margin"
 end 'nearLimitWarning'
 
 // Each lane that ran on a runner, weighed against the limit of its job in `workflow`: a table in the log and the job's summary,
@@ -105,10 +103,8 @@ function margins(workflow String, jobs Jobs, mutates workflows W, mutates log L)
 		let spent = try seconds * percent otherwise throw CiFault.refused("the times of the job {job.name} are too far apart")
 		let share = spent / limitSeconds
 		table = "{table}\n| {job.name} | {durationText(seconds)} | {limit}m | {share}% |"
-		match try nearLimitWarning(job.name, took: seconds, limit: limitSeconds, limitText: "{limit}m") 'close'
-			some(warning) then annotations.push(warning.clone())
-			none then continue 'jobs'
-		end 'close'
+		let warning = try nearLimitWarning(job.name, took: seconds, spent: spent, limit: limitSeconds, limitText: "{limit}m") otherwise continue 'jobs'
+		annotations.push(warning)
 		near = "{near}- `{job.name}`: {durationText(seconds)} of its {limit}m limit ({share}%)\n"
 	end 'jobs'
 	log.say(table)
@@ -120,15 +116,15 @@ function margins(workflow String, jobs Jobs, mutates workflows W, mutates log L)
 end 'margins'
 
 // How long what `owner` names ran.
-function secondsBetween(startedAt Option with String, completedAt Option with String, owner String) returns LaneSeconds throws CiFault
+function secondsBetween(startedAt SuppliedText, completedAt SuppliedText, owner String) returns LaneSeconds throws CiFault
 	let started = try secondsAt(startedAt, field: "{owner}'s started_at")
 	let completed = try secondsAt(completedAt, field: "{owner}'s completed_at")
 	return try completed - started otherwise throw CiFault.refused("the times of {owner} are too far apart")
 end 'secondsBetween'
 
-function secondsAt(time Option with String, field String) returns EpochSeconds throws CiFault
+function secondsAt(time SuppliedText, field String) returns EpochSeconds throws CiFault
 	match time 'time'
-		some(text) then return try githubSeconds(text, field: field)
-		none then throw CiFault.refused("{field} is missing from GitHub's answer")
+		given(text) then return try githubSeconds(text, field: field)
+		omitted then throw CiFault.refused("{field} is missing from GitHub's answer")
 	end 'time'
 end 'secondsAt'

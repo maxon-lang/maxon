@@ -3,8 +3,6 @@
 // How often one name is tried where other programs put files there and take them away meanwhile.
 let PlaceTries = 16
 
-typealias MaybeKind = core.Option with file.FileKind
-
 typealias MoveArray = Array with Move
 
 // How an entry took its name.
@@ -44,22 +42,31 @@ union NameRefusal implements Error
 	end 'of'
 end 'NameRefusal'
 
-// The kind of what a name of the directory `held` holds itself, or `none`.
-function kindThere(held directory.__HeldDirectory, name String) returns MaybeKind throws NameRefusal
+// Why the kind of what is at a name is not told.
+union KindError implements Error
+	nothingThere
+	unread(cause __HeldDirectoryError)
+end 'KindError'
+
+// The kind of what a name of the directory `held` holds itself.
+function kindThere(held directory.__HeldDirectory, name String) returns file.FileKind throws KindError
 	let mode = try held.mode(name) otherwise (e) 'unread'
-		if e == __HeldDirectoryError.notFound then return MaybeKind.none
-		throw NameRefusal.refused(e)
+		if e == __HeldDirectoryError.notFound then throw KindError.nothingThere
+		throw KindError.unread(e)
 	end 'unread'
-	return MaybeKind.some(mode.kind)
+	return mode.kind
 end 'kindThere'
 
 // Whether something is at the name `name` of `held`, where the archive has a directory or something else, and does not stop the
 // extraction. A directory of the archive goes into one that is there alone, and never through a link.
 function isThere(held directory.__HeldDirectory, name String, isDirectory bool, existing ExistingFiles) returns bool throws NameRefusal
-	match try kindThere(held, name: name) 'there'
-		some(kind) then try requireNotInTheWay(kind, isDirectory: isDirectory, existing: existing)
-		none then return false
-	end 'there'
+	let kind = try kindThere(held, name: name) otherwise (e) 'absent'
+		match e 'why'
+			nothingThere then return false
+			unread(cause) then throw NameRefusal.refused(cause)
+		end 'why'
+	end 'absent'
+	try requireNotInTheWay(kind, isDirectory: isDirectory, existing: existing)
 	return true
 end 'isThere'
 
@@ -103,14 +110,14 @@ end 'goAboveThere'
 
 function unopenedThere(held directory.__HeldDirectory, name String, cause __HeldDirectoryError) returns NameRefusal
 	if cause != __HeldDirectoryError.otherKind then return NameRefusal.refused(cause)
-	let kind = try kindThere(held, name: name) otherwise (e) 'unread'
-		return e
-	end 'unread'
-	return match kind 'there'
-		// A directory is what was wanted: one that is there again was none as it was opened.
-		some(found) gives NameRefusal.refused(cause) if found == file.FileKind.directory else NameRefusal.inTheWay(found)
-		none gives NameRefusal.refused(cause)
-	end 'there'
+	let kind = try kindThere(held, name: name) otherwise (e) 'absent'
+		match e 'why'
+			nothingThere then return NameRefusal.refused(cause)
+			unread(refusal) then return NameRefusal.refused(refusal)
+		end 'why'
+	end 'absent'
+	// A directory is what was wanted: one that is there again was none as it was opened.
+	return NameRefusal.refused(cause) if kind == file.FileKind.directory else NameRefusal.inTheWay(kind)
 end 'unopenedThere'
 
 // The second step: refuse the extraction where a name is taken by what stays. Nothing is asked below a name that is not there.

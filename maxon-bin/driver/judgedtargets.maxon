@@ -1,12 +1,24 @@
 // The targets that `lint` and `fix` of a described root judge. The entries of several targets that name one output write one
 // file, whose parts stand under `#if` with no `#else`, so a target for which none of them writes it cannot compile.
 
+union TargetNote
+	omittedTargets(value String)
+	complete
+
+	function report()
+		match self 'note'
+			omittedTargets(text) then printError(text)
+			complete then return
+		end 'note'
+	end 'report'
+end 'TargetNote'
+
 // JudgedTargets are the targets that are judged, and the line that says which are left out and why.
 type JudgedTargets
 	var targets as ast.TargetList
-	var leftOut as Option with String
+	var leftOut as TargetNote
 
-	static function make(consumes targets ast.TargetList, consumes leftOut Option with String) returns JudgedTargets
+	static function make(consumes targets ast.TargetList, consumes leftOut TargetNote) returns JudgedTargets
 		return JudgedTargets{targets: targets, leftOut: leftOut}
 	end 'make'
 end 'JudgedTargets'
@@ -23,28 +35,28 @@ function judgedTargets(candidates ast.TargetList, entries projectfile.ForeignEnt
 		for other in entries 'others'
 			if not project.samePlace(other.output, b: entry.output) then continue 'others'
 			match other.target 'target'
-				some(named) then writers.push(named.clone())
-				none then holdsForAll = true
+				only(named) then writers.push(named.clone())
+				every then holdsForAll = true
 			end 'target'
 		end 'others'
 		if holdsForAll or writers.count() < 2 then continue 'entries'
 		for candidate in candidates 'candidates'
-			if ast.targetIndex(writers, target: candidate).isSome() then continue 'candidates'
+			if ast.containsTarget(writers, target: candidate) then continue 'candidates'
 			let output = pathFrom(table.workingDirectory(), path: entry.output)
 			if not files.contains(output) then files.push(output)
 			projectFile = entry.projectFileName()
-			if not ast.targetIndex(left, target: candidate).isSome() then left.push(candidate.clone())
+			if not ast.containsTarget(left, target: candidate) then left.push(candidate.clone())
 		end 'candidates'
 	end 'entries'
 	var judged = ast.TargetList.create(0)
 	var named = StringArray.create(0)
 	for candidate in candidates 'judged'
-		if ast.targetIndex(left, target: candidate).isSome() 'out'
+		if ast.containsTarget(left, target: candidate) 'out'
 			named.push(candidate.name())
 		end 'out' else 'in'
 			judged.push(candidate.clone())
 		end 'in'
 	end 'judged'
-	if named.isEmpty() or judged.isEmpty() then return JudgedTargets.make(candidates.clone(), leftOut: Option.none)
-	return JudgedTargets.make(judged, leftOut: Option.some("note: not judged for {table.joinedWords(named)}, for which {projectFile} has no entry for a file that targets share: {table.joinedWords(files)}\n"))
+	if named.isEmpty() or judged.isEmpty() then return JudgedTargets.make(candidates.clone(), leftOut: TargetNote.complete)
+	return JudgedTargets.make(judged, leftOut: TargetNote.omittedTargets("note: not judged for {table.joinedWords(named)}, for which {projectFile} has no entry for a file that targets share: {table.joinedWords(files)}\n"))
 end 'judgedTargets'

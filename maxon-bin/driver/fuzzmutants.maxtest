@@ -29,8 +29,11 @@ end 'the programs that the mutants generator starts from are accepted where thei
 function requireMutantFault(code String, message String, strays bool, wanted bool)
 	var errs = diag.ErrorList.create(0)
 	diag.pushSiteError(errs, code: code.clone(), message: message.clone(), module: 0 as diag.ModuleID, offset: 0 as diag.U32)
-	let fault = mutantFault(fuzz.Mutant.make("", changed: "", strays: strays), errs: errs)
-	if fault.isSome() != wanted then panic("fuzz: {code} '{message}' fails a mutant: {fault.isSome()}")
+	var faulted = false
+	try mutantFault(fuzz.Mutant.make("", changed: "", strays: strays), errs: errs) otherwise 'refused'
+		faulted = true
+	end 'refused'
+	if faulted != wanted then panic("fuzz: {code} '{message}' fails a mutant: {faulted}")
 end 'requireMutantFault'
 
 test 'a mutant fails for a refusal that was hidden, and one with a stray token for any error but of its syntax'
@@ -41,7 +44,7 @@ test 'a mutant fails for a refusal that was hidden, and one with a stray token f
 end 'a mutant fails for a refusal that was hidden, and one with a stray token for any error but of its syntax'
 
 // judgedMutants is what the mutants of seed 1, from firstPart on, come to.
-function judgedMutants(options FuzzOptions, library String, libraries FixLibraries, firstPart Option with Count) returns FuzzTally
+function judgedMutants(options FuzzOptions, library String, libraries FixLibraries, firstPart SeedStart) returns FuzzTally
 	var tally = FuzzTally.new()
 	recordSeed(options.record, seed: 1, counted: tally, handed: fuzzwalk.SeedSet.empty())
 	judgeMutants(options, seed: 1, library: library, libraries: libraries, counted: FuzzTally.new(), handed: fuzzwalk.SeedSet.empty(), firstPart: firstPart, tally: tally)
@@ -54,14 +57,13 @@ test 'a seed that has failed is judged from the mutant it is given on, gets no v
 	options.record = recordDirectory("mutants-parts")
 	let library = checkoutLibrary(options)
 	let libraries = hostLibraries(1, given: options.base)
-	let whole = judgedMutants(options, library: library, libraries: libraries, firstPart: Option.none as Option with Count)
-	let rest = judgedMutants(options, library: library, libraries: libraries, firstPart: Option.some(6))
+	let whole = judgedMutants(options, library: library, libraries: libraries, firstPart: SeedStart.whole)
+	let rest = judgedMutants(options, library: library, libraries: libraries, firstPart: SeedStart.goesOnAt(6))
 	if whole.judged.units != 8 or whole.accepted != 1 then panic("fuzz: {whole.judged.units} mutants of a whole seed were judged and {whole.accepted} seeds ran")
 	if rest.judged.units != 3 or rest.accepted != 0 or rest.failures != 0 then panic("fuzz: {rest.judged.units} mutants from the sixth were judged, {rest.accepted} seeds ran and {rest.failures} failed")
-	let recorded = recordedSeed(options.record)
-	if not recorded.isSome() then panic("fuzz: the record has no seed in hand")
-	let hand = recorded.clone().unwrap()
-	if not hand.part.isSome() or hand.part.clone().unwrap().number != 8 then panic("fuzz: the record does not name the last mutant")
+	let hand = try recordedSeed(options.record) otherwise panic("fuzz: the record has no seed in hand")
+	let last = try hand.part.partAlone() otherwise panic("fuzz: the record does not name the last mutant")
+	if last.number != 8 then panic("fuzz: the record does not name the last mutant")
 	var before = FuzzTally.new()
 	before.merge(hand.countedParts)
 	if before.judged.units != 2 then panic("fuzz: the record counts {before.judged.units} mutants before the last one of the two before it")
@@ -110,9 +112,11 @@ end 'the stages of a mutant are parts of its seed in their order, and a worker g
 test 'the line with a stray token is found in a mutant and mended in a candidate'
 	let line = strayedLine("function f()\n\tsaid(1)\nend 'f'\n", text: "function f()\n\tsaid(1) )\nend 'f'\n")
 	if line.strayed != "said(1) )" or line.mended != "said(1)" then panic("fuzz: the strayed line is '{line.strayed}', mended '{line.mended}'")
-	let mended = withoutStray("#if os(linux)\n\t\tsaid(1) )\n#endif\n", line: line)
-	if not mended.isSome() or mended.unwrap() != "#if os(linux)\n\t\tsaid(1)\n#endif\n" then panic("fuzz: a candidate is not mended")
-	if withoutStray("said(2)\n", line: line).isSome() then panic("fuzz: a candidate with no strayed line is mended")
+	let mended = try withoutStray("#if os(linux)\n\t\tsaid(1) )\n#endif\n", line: line) otherwise panic("fuzz: a candidate is not mended")
+	if mended != "#if os(linux)\n\t\tsaid(1)\n#endif\n" then panic("fuzz: a candidate is not mended")
+	if let other = try withoutStray("said(2)\n", line: line) 'mended'
+		panic("fuzz: a candidate with no strayed line is mended: {other}")
+	end 'mended'
 end 'the line with a stray token is found in a mutant and mended in a candidate'
 
 test 'every form of deep nesting is a program that the compiler accepts'

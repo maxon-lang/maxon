@@ -47,7 +47,7 @@ end 'startedBorrows'
 
 // fallsBackUnheld is whether tried, a value the try e gives, is the fallback of a lent try that holds no local of its own.
 function fallsBackUnheld(o Ownership, ms ast.ModuleState, e ast.NodeID, tried ast.NodeID) returns bool
-	return tried == ast.tryFallback(ms.tree(), e: e) and isLentTryOwn(o, ms: ms, e: e) and not ast.fallbackHold(o.c.typing, e: e).isSome()
+	return tried == ast.tryFallback(ms.tree(), e: e) and isLentTryOwn(o, ms: ms, e: e) and not o.c.typing.fallbackHolds.has(e as Count)
 end 'fallsBackUnheld'
 
 function addValueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
@@ -114,10 +114,11 @@ end 'addNameBorrows'
 // addLocalBorrows adds what the value of a local borrows: what the local was bound to, or, for a parameter, 'self' or a
 // binding of a value it does not own, whatever the caller's or the subject's value borrows.
 function addLocalBorrows(o Ownership, local ast.LocalID, mutates out OwnBorrows)
-	match consumes heldBy(o, local: local, kind: HeldKind.ofType) 'holder'
-		some(held) then out.addAll(held)
-		none then out.inherit(local)
-	end 'holder'
+	if let held = try heldBy(o, local: local, kind: HeldKind.ofType) 'holder'
+		out.addAll(held)
+	end 'holder' else 'none'
+		out.inherit(local)
+	end 'none'
 end 'addLocalBorrows'
 
 // addPartBorrows adds what the parts of the literal e or the payload of the case e borrow, a field that a literal leaves out
@@ -173,19 +174,20 @@ function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		addCallBorrows(o, p: p, ms: ms, e: call, fallback: fallback, out: out, gives: gives)
 		return
 	end 'started'
-	match consumes promisedOutcome(o, ms: ms, promise: promise) 'outcome'
-		some(bound) then out.addAll(bound)
-		none then out.markUnfollowed(Unfollowed.callers)
-	end 'outcome'
+	if let bound = try promisedOutcome(o, ms: ms, promise: promise) 'outcome'
+		out.addAll(bound)
+	end 'outcome' else 'none'
+		out.markUnfollowed(Unfollowed.callers)
+	end 'none'
 end 'addAwaitedBorrows'
 
 // promisedOutcome is what the outcome of the coroutine borrows whose promise is the local that promise names, as its
-// declaration recorded it (bindPromised), and none where promise names no such local.
-function promisedOutcome(o Ownership, ms ast.ModuleState, promise ast.NodeID) returns Option with OwnBorrows
-	if not ast.isNameRead(ms.tree(), typing: o.c.typing, e: promise) then return Option.none
+// declaration recorded it (bindPromised). It misses where promise names no such local.
+function promisedOutcome(o Ownership, ms ast.ModuleState, promise ast.NodeID) returns OwnBorrows throws ast.Miss
+	if not ast.isNameRead(ms.tree(), typing: o.c.typing, e: promise) then throw ast.Miss.notFound
 	let name = ownName(o, node: promise)
-	if name.kind != ast.NameKind.nameLocal then return Option.none
-	return o.promised.copied(name.local as Count)
+	if name.kind != ast.NameKind.nameLocal then throw ast.Miss.notFound
+	return try o.promised.copied(name.local as Count) otherwise throw ast.Miss.notFound
 end 'promisedOutcome'
 
 function addLenderBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from CallLender, fallback bool, mutates out OwnBorrows)
@@ -371,7 +373,7 @@ function addPlaceBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	for path in places.paths 'lent'
 		out.add(o.c.typing.localAt(path.root as Count).name, path: path.clone(), changes: false)
 	end 'lent'
-	if out.lasting or not temporaryIn(o, p: p, ms: ms, e: place, fallback: fallback).isSome() then return
+	if out.lasting or not liesInTemporary(o, p: p, ms: ms, e: place, fallback: fallback) then return
 	out.untracked = true
 	out.markUnfollowed(liesUnfollowed(o, p: p, ms: ms, e: place))
 end 'addPlaceBorrows'
@@ -490,8 +492,9 @@ end 'requireOutlivesScope'
 function borrowsEnded(o Ownership, b OwnBorrows, ended ast.LocalIDList) returns bool
 	if b.untracked then return true
 	for root in b.roots 'roots'
-		let home = homeDepth(o, local: root)
-		if ended.contains(root) or (home.isSome() and table.successor(home.unwrap()) == o.scopes.count()) then return true
+		if ended.contains(root) then return true
+		let home = try homeDepth(o, local: root) otherwise continue 'roots'
+		if table.successor(home) == o.scopes.count() then return true
 	end 'roots'
 	return false
 end 'borrowsEnded'
@@ -512,7 +515,7 @@ function bindBorrowSet(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let name = o.c.typing.localAt(local as Count).name.clone()
 	// A slice of a temporary array, which maxon's copy outlived: a fix keeps a copy of the view instead.
 	var fix = diag.Fix.none()
-	if b.untracked or readBorrowed(o, b: b).isSome() 'ends'
+	if b.untracked or borrowsRead(o, b: b) 'ends'
 		if copiesView(p, ms: ms, t: ty) then fix = toArrayFix(ms.tree(), e: e)
 	end 'ends'
 	if b.untracked 'untracked'
@@ -626,31 +629,26 @@ function requireHeldBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, b
 		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow that the compiler cannot follow, so it cannot be stored in '{entry.name}'; declare a variable with the value instead")
 		return
 	end 'untracked'
-	var held = heldBy(o, local: holder, kind: HeldKind.ofType)
+	var have as OwnBorrows
 	if entry.isCapture 'captured'
-		var own = OwnBorrows.new()
-		own.inherit(holder)
-		held = Option.some(own)
-	end 'captured'
-	if not held.isSome() 'unheld'
-		failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: borrowedName(o, b: b))
-		return
-	end 'unheld'
-	let have = held.unwrap()
-	var more = firstNotIn(b.roots, have: have.roots)
-	if not more.isSome() then more = firstNotIn(b.inherits, have: have.inherits)
-	match consumes more 'more'
-		some(l) then failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: o.c.typing.localAt(l as Count).name.clone())
-		none then return
-	end 'more'
+		have = OwnBorrows.new()
+		have.inherit(holder)
+	end 'captured' else 'bound'
+		have = try heldBy(o, local: holder, kind: HeldKind.ofType) otherwise 'unheld'
+			failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: borrowedName(o, b: b))
+			return
+		end 'unheld'
+	end 'bound'
+	let more = try firstNotIn(b.roots, have: have.roots) otherwise try firstNotIn(b.inherits, have: have.inherits) otherwise return
+	failNotHeld(o, p: p, site: site, holder: entry.name, borrowed: o.c.typing.localAt(more as Count).name.clone())
 end 'requireHeldBy'
 
 // firstNotIn is the first local of mine that have lacks.
-function firstNotIn(mine ast.LocalIDList, have ast.LocalIDList) returns Option with ast.LocalID
+function firstNotIn(mine ast.LocalIDList, have ast.LocalIDList) returns ast.LocalID throws ast.Miss
 	for i in 0 upto mine.count() 'each'
-		if not have.contains(mine.get(i)) then return Option.some(mine.get(i))
+		if not have.contains(mine.get(i)) then return mine.get(i)
 	end 'each'
-	return Option.none
+	throw ast.Miss.notFound
 end 'firstNotIn'
 
 function failNotHeld(mutates o Ownership, p ast.Project, site diag.U32, holder String, borrowed String)
@@ -848,9 +846,7 @@ function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let scopes = o.catchAt(last).scopes
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
 	let standing = standingBorrows(o, p: p, ms: ms, b: thrown, from: from, s: s)
-	let ended = endedInFlight(o, p: p, ms: ms, mark: o.catchAt(last).stale, locals: standing.met, s: s)
-	if ended.isSome() 'inFlight'
-		let change = ended.unwrap()
+	if let change = try endedInFlight(o, p: p, ms: ms, mark: o.catchAt(last).stale, locals: standing.met, s: s) 'inFlight'
 		let borrowed = "'{o.c.typing.localAt(change.local as Count).name}'"
 		failCaught(o, p: p, ms: ms, e: e, borrowed: borrowed, fix: "'{change.place}', which it is lent from, is moved at line {lineOf(o, p: p, ms: ms, site: change.site)} into what never runs now, and is dropped with the failure; compute what can fail before the move, into a variable, or give the error a copy of what it borrows")
 		return
@@ -861,9 +857,7 @@ function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		failCaught(o, p: p, ms: ms, e: e, borrowed: ends, fix: "bind what it borrows to a variable before the 'try'")
 		return
 	end 'untracked'
-	let read = readEndedBefore(o, p: p, ms: ms, b: b, from: from)
-	if read.isSome() 'read'
-		let lazy = read.unwrap()
+	if let lazy = try readEndedBefore(o, p: p, ms: ms, b: b, from: from) 'read'
 		let borrowed = "the value of the lazy parameter '{o.c.typing.localAt(lazy as Count).name}'"
 		let fix = readAdvice(o, p: p, ms: ms, local: lazy)
 		failCaught(o, p: p, ms: ms, e: e, borrowed: borrowed, fix: fix)
@@ -904,8 +898,8 @@ function endsBeforeHandler(o Ownership, p ast.Project, ms ast.ModuleState, local
 	if o.standIns.find(local as Count, slot: slot) then return o.standIns.valueAt(slot).at >= from
 	if offsetOfOwn(o, p: p, ms: ms, node: entry.definedAt) < from then return false
 	if not standsForMade(o, local: local) then return true
-	let home = homeDepth(o, local: local)
-	return not home.isSome() or table.successor(home.unwrap()) >= scopes
+	let home = try homeDepth(o, local: local) otherwise return true
+	return table.successor(home) >= scopes
 end 'endsBeforeHandler'
 
 // StandingBorrows are what standingBorrows gives: the borrows, and in met every local on the way there, those left in the
@@ -940,9 +934,7 @@ function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			carriedMet.push(local)
 		end 'carriedOnce'
 		met.push(local)
-		let stands = standsFor(o, p: p, ms: ms, local: local, place: place, from: from, s: s)
-		if stands.isSome() 'other'
-			let source = stands.unwrap()
+		if let source = try standsFor(o, p: p, ms: ms, local: local, place: place, from: from, s: s) 'other'
 			places.append(source.roots.clone())
 			carried.append(source.inherits.clone())
 			out.carryMarks(source)
@@ -957,9 +949,9 @@ end 'standingBorrows'
 
 // standsFor is what a local stands for where it is borrowed as a place, or where what it carries is (place false): a
 // payload binding or a loop variable (OwnStandIn) for its subject or its collection, and a let bound to a borrowed result
-// for what that lends it. None for a local that is its own value, or that stands for another still at from, declared
+// for what that lends it. It misses for a local that is its own value, or that stands for another still at from, declared
 // before the try written there.
-function standsFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, place bool, from diag.U32, s OwnState) returns Option with OwnBorrows
+function standsFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, place bool, from diag.U32, s OwnState) returns OwnBorrows throws ast.Miss
 	var out = OwnBorrows.new()
 	var slot as Count
 	if o.standIns.find(local as Count, slot: slot) 'bound'
@@ -967,12 +959,12 @@ function standsFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 		let source = standIn.source
 		let owns = standIn.owns
 		let reaches = standIn.reaches
-		if standIn.at < from or (owns and place) then return Option.none
+		if standIn.at < from or (owns and place) then throw ast.Miss.notFound
 		addSubjectBorrows(o, p: p, ms: ms, subject: source, place: place or reaches, out: out)
-		return Option.some(out)
+		return out
 	end 'bound'
 	let entry = o.c.typing.localAt(local as Count).clone()
-	if not isLentLet(ms.tree(), l: entry) or offsetOfOwn(o, p: p, ms: ms, node: entry.definedAt) < from then return Option.none
+	if not isLentLet(ms.tree(), l: entry) or offsetOfOwn(o, p: p, ms: ms, node: entry.definedAt) < from then throw ast.Miss.notFound
 	for i in 0 upto o.projections.count() 'lends'
 		if o.projectionAt(i).lender == local then out.add(entry.name, path: o.projectionAt(i).subject.clone(), changes: false)
 	end 'lends'
@@ -981,7 +973,7 @@ function standsFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	end 'keeps'
 	let init = ast.letStmtInit(ms.tree(), id: entry.definedAt)
 	if holdsBorrowOf(o, p: p, ms: ms, t: entry.ty) then addValueBorrows(o, p: p, ms: ms, e: init, fallback: false, out: out)
-	return Option.some(out)
+	return out
 end 'standsFor'
 
 function failTakenOver(mutates o Ownership, p ast.Project, site diag.U32, dest OwnDest)

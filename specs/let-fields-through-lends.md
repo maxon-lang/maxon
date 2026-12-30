@@ -9,7 +9,7 @@ category: memory
 ## Documentation
 
 A `let` field is read-only wherever it is reached, and so is every place inside it: a field of it at any depth, an
-element of an array it holds, a member of a tuple it holds, a union's or an `Option`'s payload. That holds for a path
+element of an array it holds, a member of a tuple it holds, or a union's payload. That holds for a path
 the program writes and for a place a method lends, which gives its caller the access it would have to the place if it
 named the place itself.
 
@@ -254,8 +254,8 @@ error E3926: specs/let-fields-through-lends/error.a-mutates-self-method-lends-no
 ```
 
 <!-- test: error.a-mutates-self-method-lends-no-let-option -->
-### No `let` `Option`
-The caller would replace the `Option` that the `let` field `maybe` holds.
+### No `let` `Slot`
+The caller would replace the `Slot` that the `let` field `maybe` holds.
 
 ```maxon
 typealias Num = int(0 to 1000)
@@ -268,30 +268,35 @@ type Word
 	end 'create'
 end 'Word'
 
-typealias MaybeWord = Option with Word
+typealias WordSlot = Slot with Word
 
 type Holder
-	export let maybe as MaybeWord
+	export let maybe as WordSlot
 
 	static function create() returns Self
-		return Self{maybe: MaybeWord.some(Word.create(1))}
+		return Self{maybe: WordSlot.held(Word.create(1))}
 	end 'create'
 
-	function lend(mutates self) returns borrowed MaybeWord
+	function lend(mutates self) returns borrowed WordSlot
 		return self.maybe
 	end 'lend'
 end 'Holder'
 
 function main() returns ExitCode
 	var h = Holder.create()
-	_ = exchange(h.lend(), value: MaybeWord.none)
+	_ = exchange(h.lend(), value: WordSlot.free)
 	let held = match h.maybe 'm'
-		some(w) gives w.at
-		none gives 0
+		held(w) gives w.at
+		free gives 0
 	end 'm'
 	print("{held}\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	held(value T)
+	free
+end 'Slot'
 ```
 ```maxoncstderr
 error E3926: specs/let-fields-through-lends/error.a-mutates-self-method-lends-no-let-option.maxon:22:15: 'lend' lends a place to be changed, and 'self.maybe' lies in the let field 'maybe', which nothing may change; declare it with 'var', or lend it from a method with a 'let' receiver, which lends it to be read
@@ -916,7 +921,7 @@ error E2013: specs/let-fields-through-lends/error.a-let-receiver-method-lends-a-
 
 <!-- test: error.a-let-receiver-method-lends-through-a-let-field-only-to-be-read -->
 ### A lend through a `let` field is only to be read
-Each method reaches its place through a `let` field: a field inside it, an element of it, its union, its `Option`.
+Each method reaches its place through a `let` field: a field inside it, an element of it, its union, its `Slot`.
 
 ```maxon
 typealias Num = int(0 to 1000)
@@ -936,7 +941,7 @@ union Shape
 	empty
 end 'Shape'
 
-typealias MaybeWord = Option with Word
+typealias WordSlot = Slot with Word
 
 type Outer
 	export var word as Word
@@ -950,10 +955,10 @@ type Holder
 	export let outer as Outer
 	export let words as Words
 	export let shape as Shape
-	export let maybe as MaybeWord
+	export let maybe as WordSlot
 
 	static function create() returns Self
-		return Self{outer: Outer.create(), words: [Word.create(1)], shape: Shape.box(Word.create(1)), maybe: MaybeWord.some(Word.create(1))}
+		return Self{outer: Outer.create(), words: [Word.create(1)], shape: Shape.box(Word.create(1)), maybe: WordSlot.held(Word.create(1))}
 	end 'create'
 
 	function outerWord() returns borrowed Word
@@ -968,7 +973,7 @@ type Holder
 		return self.shape
 	end 'shapeRef'
 
-	function maybeRef() returns borrowed MaybeWord
+	function maybeRef() returns borrowed WordSlot
 		return self.maybe
 	end 'maybeRef'
 end 'Holder'
@@ -978,18 +983,23 @@ function main() returns ExitCode
 	h.outerWord().at = 7
 	h.element().at = 7
 	_ = exchange(h.shapeRef(), value: Shape.empty)
-	_ = exchange(h.maybeRef(), value: MaybeWord.none)
+	_ = exchange(h.maybeRef(), value: WordSlot.free)
 	let boxed = match h.shape 's'
 		box(w) gives w.at
 		empty gives 0
 	end 's'
 	let held = match h.maybe 'm'
-		some(w) gives w.at
-		none gives 0
+		held(w) gives w.at
+		free gives 0
 	end 'm'
 	print("{h.outer.word.at} {h.words.count()} {boxed} {held}\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	held(value T)
+	free
+end 'Slot'
 ```
 ```maxoncstderr
 error E2013: specs/let-fields-through-lends/error.a-let-receiver-method-lends-through-a-let-field-only-to-be-read.maxon:58:2: 'outerWord' returns a borrowed place to be read, so what it gives cannot be assigned; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = outerWord(...).clone()'

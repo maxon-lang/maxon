@@ -385,11 +385,19 @@ function main() returns ExitCode
 	let first = spawnChild(me)
 	let second = spawnChild(me)
 	let third = spawnChild(me)
-	print("children exit={first.status.exitCode().unwrap()} {second.status.exitCode().unwrap()} {third.status.exitCode().unwrap()}\n")
+	print("children exit={codeOfExit(first.status)} {codeOfExit(second.status)} {codeOfExit(third.status)}\n")
 	print("children printed a hash: {first.stdout.count() > 1 and second.stdout.count() > 1 and third.stdout.count() > 1}\n")
 	print("not all equal: {not (first.stdout == second.stdout and second.stdout == third.stdout)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -480,7 +488,7 @@ function answeredAsTheHostAllows(run MxCollectedOutput, tier String) returns boo
 	if hostRuns(tier) 'runs'
 		return run.succeeded() and run.stderr == "" and run.stdout.count() > 1
 	end 'runs'
-	return run.status.exitCode().holds(1) and run.stdout == "" and run.stderr == "MAXON_HASH_TIER={tier} is not available on this host: its best hash tier is {bestTier()}\n"
+	return run.status.exitedWith(1) and run.stdout == "" and run.stderr == "MAXON_HASH_TIER={tier} is not available on this host: its best hash tier is {bestTier()}\n"
 end 'answeredAsTheHostAllows'
 
 function main() returns ExitCode
@@ -552,9 +560,17 @@ function main() returns ExitCode
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child stdout=[{run.stdout}]\n")
 	print("child stderr=[{run.stderr}]\n")
-	print("child exit={run.status.exitCode().unwrap()}\n")
+	print("child exit={codeOfExit(run.status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -603,7 +619,7 @@ function main() returns ExitCode
 	let upper = spawnPinned(me, seed: "0123456789ABCDEF")
 	let lower = spawnPinned(me, seed: "0123456789abcdef")
 	let other = spawnPinned(me, seed: "fedcba9876543210")
-	print("children exit={upper.status.exitCode().unwrap()} {lower.status.exitCode().unwrap()} {other.status.exitCode().unwrap()}\n")
+	print("children exit={codeOfExit(upper.status)} {codeOfExit(lower.status)} {codeOfExit(other.status)}\n")
 	print("children stderr=[{upper.stderr}] [{lower.stderr}] [{other.stderr}]\n")
 	print("a hash was printed: {upper.stdout.count() > 1}\n")
 	print("the child's fold is its string hash: {upper.stdout.endsWith("\ntrue\n")}\n")
@@ -611,6 +627,14 @@ function main() returns ExitCode
 	print("another seed, another hash: {upper.stdout != other.stdout}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -649,9 +673,17 @@ function main() returns ExitCode
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
 	print("child stdout=[{run.stdout}]\n")
 	print("child stderr=[{run.stderr}]\n")
-	print("child exit={run.status.exitCode().unwrap()}\n")
+	print("child exit={codeOfExit(run.status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -1143,12 +1175,20 @@ function main() returns ExitCode
 		let run = runUnder(me, tier: tier)
 		if not run.succeeded() or run.stdout != intactReport() 'forgot'
 			kept = false
-			print("tier={tier} exit={run.status.exitCode().unwrap()}\n{run.stdout}{run.stderr}")
+			print("tier={tier} exit={codeOfExit(run.status)}\n{run.stdout}{run.stderr}")
 		end 'forgot'
 	end 'eachTier'
 	print("all tiers keep the state: {kept}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -1239,9 +1279,17 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.environment = Environment.inheritUpdating(["MAXON_HASH_TIER": "software"])
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	print("child exit={run.status.exitCode().unwrap()} stderr=[{run.stderr}]\n{run.stdout}")
+	print("child exit={codeOfExit(run.status)} stderr=[{run.stderr}]\n{run.stdout}")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -1509,11 +1557,19 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let first = spawnPinned(me)
 	let second = spawnPinned(me)
-	print("children exit={first.status.exitCode().unwrap()} {second.status.exitCode().unwrap()}\n")
+	print("children exit={codeOfExit(first.status)} {codeOfExit(second.status)}\n")
 	print("each child printed four seeds: {first.stdout.count() == DrawsPerChild * SpelledSeedLength and second.stdout.count() == DrawsPerChild * SpelledSeedLength}\n")
 	print("the two runs drew one sequence: {first.stdout == second.stdout}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -1579,7 +1635,7 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let aes = runUnder(me, tier: "aes")
 	let software = runUnder(me, tier: "software")
-	let aesAsTheHostAllows = drewFourSeeds(aes) if hostRunsAes() else aes.status.exitCode().holds(1) and aes.stdout == "" and aes.stderr == "MAXON_HASH_TIER=aes is not available on this host: its best hash tier is software\n"
+	let aesAsTheHostAllows = drewFourSeeds(aes) if hostRunsAes() else aes.status.exitedWith(1) and aes.stdout == "" and aes.stderr == "MAXON_HASH_TIER=aes is not available on this host: its best hash tier is software\n"
 	print("aes answers as the host allows: {aesAsTheHostAllows}\n")
 	print("software drew four seeds: {drewFourSeeds(software)}\n")
 	print("the tiers drew one sequence: {not hostRunsAes() or aes.stdout == software.stdout}\n")
@@ -1642,12 +1698,20 @@ function main() returns ExitCode
 	let me = try Process.executablePath() otherwise return 2
 	let one = spawnPinned(me, seed: "0123456789abcdef")
 	let other = spawnPinned(me, seed: "fedcba9876543210")
-	print("children exit={one.status.exitCode().unwrap()} {other.status.exitCode().unwrap()}\n")
+	print("children exit={codeOfExit(one.status)} {codeOfExit(other.status)}\n")
 	print("each child printed four seeds: {one.stdout.count() == DrawsPerChild * SpelledSeedLength and other.stdout.count() == DrawsPerChild * SpelledSeedLength}\n")
 	print("the first draws differ: {firstDraw(one) != firstDraw(other)}\n")
 	print("the sequences differ: {one.stdout != other.stdout}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -1728,12 +1792,20 @@ function main() returns ExitCode
 	let pinned = spawnUnder(me, mode: "every", seed: "0123456789abcdef")
 	let discarding = spawnUnder(me, mode: "discarding", seed: "0123456789abcdef")
 	let unpinned = spawnUnder(me, mode: "every", seed: "")
-	print("children exit={pinned.status.exitCode().unwrap()} {discarding.status.exitCode().unwrap()} {unpinned.status.exitCode().unwrap()}\n")
+	print("children exit={codeOfExit(pinned.status)} {codeOfExit(discarding.status)} {codeOfExit(unpinned.status)}\n")
 	print("pinned, every draw differs: {drawsDiffer(pinned)}\n")
 	print("unpinned, every draw differs: {drawsDiffer(unpinned)}\n")
 	print("the discarded draw advanced the sequence: {line(discarding, at: 0) == line(pinned, at: 0) and line(discarding, at: 1) == line(pinned, at: 2)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0

@@ -128,20 +128,21 @@ type StoreBuffers
 	end 'note'
 
 	// wordOf is where the held word at a place of the arena is among the held ones.
-	function wordOf(place Count) returns Option with Count
+	function wordOf(place Count) returns Count throws Miss
 		for at in 0 upto words.count() 'words'
-			if table.itemAt(words, at: at).at == place then return Option.some(at)
+			if table.itemAt(words, at: at).at == place then return at
 		end 'words'
-		return Option.none
+		throw Miss.notFound
 	end 'wordOf'
 
 	// ownOf is the value of the last store that a thread holds to a word.
-	function ownOf(thread Count, place Count) returns Option with Count
-		var found = Option.none as Option with Count
-		for store in held 'stores'
-			if store.thread == thread and store.at == place then found = Option.some(store.value)
+	function ownOf(thread Count, place Count) returns Count throws Miss
+		var at = held.count()
+		while at > 0 'stores'
+			at = table.predecessor(at)
+			if table.itemAt(held, at: at).thread == thread and table.itemAt(held, at: at).at == place then return table.itemAt(held, at: at).value
 		end 'stores'
-		return found
+		throw Miss.notFound
 	end 'ownOf'
 
 	// firstsOf are the places of the first store that each thread holds to a word.
@@ -271,7 +272,7 @@ extension Memory
 
 	function goesOut(mutates self, place Count)
 		let store = try stores.held.remove(place) otherwise panic("model: a held store past the list")
-		let at = stores.wordOf(store.at).unwrap()
+		let at = try stores.wordOf(store.at) otherwise panic("model: a thread holds a store to a word that is not among the held ones")
 		races.handsOver(store.at, clock: store.hands)
 		let firsts = stores.firstsOf(store.at)
 		if firsts.isEmpty() 'last'
@@ -314,9 +315,7 @@ extension Memory
 		self.drains(races.thread)
 		if stores.words.isEmpty() then return false
 		let place = try self.byteIndex(address, access: Access.write)
-		let found = stores.wordOf(place)
-		if not found.isSome() then return false
-		let at = found.unwrap()
+		let at = try stores.wordOf(place) otherwise return false
 		// What others hold goes over it as it goes out, and in memory has gone over it already.
 		try self.touch(address, count: count, access: Access.write, how: how)
 		var word = table.itemAt(stores.words, at: at).clone()
@@ -339,10 +338,11 @@ extension Memory
 		try self.touch(address, count: bytesPerWord, access: Access.write, how: AccessClass.release)
 		let hands = races.handedAt(index)
 		races.handsOver(index, clock: handed)
-		match stores.wordOf(index) 'word'
-			some(at) then self.contends(at, thread: thread)
-			none then stores.words.push(HeldWord.make(index, seen: (try arena.readWord64(index) otherwise panic("model: a word past the arena")) as Count))
-		end 'word'
+		if let at = try stores.wordOf(index) 'word'
+			self.contends(at, thread: thread)
+		end 'word' else 'first'
+			stores.words.push(HeldWord.make(index, seen: (try arena.readWord64(index) otherwise panic("model: a word past the arena")) as Count))
+		end 'first'
 		self.setHeldWord(index, value: value)
 		let due = ir.wrapAdd(stores.step, b: table.successor(stores.draws.intN(stores.longest)))
 		stores.held.push(HeldStore.make(thread, space: space, address: address, at: index, value: value, hands: hands, due: due))
@@ -358,31 +358,32 @@ extension Memory
 		table.setItemAt(stores.words, at: at, value: word)
 	end 'contends'
 
-	// loadsHeld is what an atomic load sees where a store is held to its word, none where it is to be read from memory: what its thread
+	// loadsHeld is what an atomic load sees where a store is held to its word, and that it reads memory where none is: what its thread
 	// wrote last where its thread holds a store to the word, or else what has gone out, once the seed has said which go out first.
-	function loadsHeld(mutates self, address Count, count Count, how AccessClass) returns Option with Count throws Fault
+	function loadsHeld(mutates self, address Count, count Count, how AccessClass) returns Count throws Fault
 		if not inOneWord(address, count: count) 'part'
 			try self.drainsPart(address, count: count, access: Access.read)
-			return Option.none
+			return try self.loadWordBytes(address, count: count, how: how)
 		end 'part'
 		let word = try self.byteIndex(wordStart(address), access: Access.read)
-		let own = stores.ownOf(races.thread, place: word)
-		if own.isSome() 'own'
+		if let own = try stores.ownOf(races.thread, place: word) 'own'
 			// What another handed over by the word it does not read, and has nothing of.
 			try self.touch(address, count: count, access: Access.read, how: AccessClass.relaxed)
 			// Memory has the thread's last write of the word, a plain one over its held store among them, unless another thread holds a store
 			// to the word, with which such a write of the thread's races.
-			if table.itemAt(stores.words, at: stores.wordOf(word).unwrap()).contended then return Option.some(partOfWord(own.unwrap(), address: address, count: count))
-			return Option.some(try self.wordAt(address, count: count))
+			let at = try stores.wordOf(word) otherwise panic("model: a thread holds a store to a word that is not among the held ones")
+			if table.itemAt(stores.words, at: at).contended then return partOfWord(own, address: address, count: count)
+			return try self.wordAt(address, count: count)
 		end 'own'
-		while stores.wordOf(word).isSome() and coin(stores.draws, oneIn: stores.outRate) 'out'
+		while true 'out'
+			let left = try stores.wordOf(word) otherwise return try self.loadWordBytes(address, count: count, how: how)
+			if not coin(stores.draws, oneIn: stores.outRate) 'read'
+				try self.touch(address, count: count, access: Access.read, how: how)
+				return partOfWord(table.itemAt(stores.words, at: left).seen, address: address, count: count)
+			end 'read'
 			let firsts = stores.firstsOf(word)
 			self.letOut(table.itemAt(firsts, at: stores.draws.intN(firsts.count())))
 		end 'out'
-		let left = stores.wordOf(word)
-		if not left.isSome() then return Option.none
-		try self.touch(address, count: count, access: Access.read, how: how)
-		return Option.some(partOfWord(table.itemAt(stores.words, at: left.unwrap()).seen, address: address, count: count))
 	end 'loadsHeld'
 end 'Memory'
 
@@ -434,7 +435,7 @@ end 'Races'
 // (Machine.kernelAnswer).
 function callEmpties(number Count, args Words, outcome SyscallOutcome) returns bool
 	return match outcome 'outcome'
-		returned(value) gives returnedEmpties(number, args: args, errno: errnoOf(value))
+		returned(value) gives returnedEmpties(number, args: args, value: value)
 		blocked or
 		exited or
 		threadEnded or
@@ -446,10 +447,9 @@ function callEmpties(number Count, args Words, outcome SyscallOutcome) returns b
 	end 'outcome'
 end 'callEmpties'
 
-// returnedEmpties is callEmpties of a call that returned, with the errno that it failed with.
-function returnedEmpties(number Count, args Words, errno Option with Count) returns bool
+function returnedEmpties(number Count, args Words, value Count) returns bool
 	let call = try SystemCall.fromRawValue(number) otherwise panic("model: the call {number} returned, which the table has no row of")
-	return emptiesOf(call).holds(args, errno: errno)
+	return emptiesOf(call).holds(args, value: value)
 end 'returnedEmpties'
 
 // Emptying is when a system call that returns has emptied the store buffer of its thread, as the column `empties` of its row says
@@ -468,12 +468,12 @@ union Emptying
 	// once where what it sets is set already, is one that empties nothing.
 	never
 
-	function holds(args Words, errno Option with Count) returns bool
+	function holds(args Words, value Count) returns bool
 		return match self 'rule'
 			always gives true
-			reached gives not errno.isSome() or errno.holds(linuxEagain)
-			succeeds gives not errno.isSome()
-			succeedsGiven(argument) gives not errno.isSome() and argumentAt(args, at: argument) != 0
+			reached gives not isFailure(value) or value == errnoWord(linuxEagain)
+			succeeds gives not isFailure(value)
+			succeedsGiven(argument) gives not isFailure(value) and argumentAt(args, at: argument) != 0
 			never gives false
 		end 'rule'
 	end 'holds'

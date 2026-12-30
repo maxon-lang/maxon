@@ -171,7 +171,7 @@
 	// end of the child's tree is held by (endClaim), what the reap that took the child's status measured of it (a usage), and a record
 	// for each of the two output streams and for the input.
 	//
-	// The child, pid, start and reaper are fixed while the wait is shared. The settle lock guards settling, the look lock
+	// The child, pid, start, reaper and exit end asked are fixed while the wait is shared. The settle lock guards settling, the look lock
 	// guards status and usage, and the loss lock guards the list of waiters. A look publishes usage through isReaped.
 	// The end lock guards the route, end state, sweep, refusal, remaining members and route result. The exit report is
 	// immutable once its verdict publishes it. Outside these locks the settle, cut, survived, reaped, run end, dump grace,
@@ -259,7 +259,11 @@
 
 	let waitLossWaitersOffset = (waitLossLockOffset + wordBytes) as Count
 
-	let waitBytes = (waitLossWaitersOffset + wordBytes) as Count
+	// What the run's start asked of the end at the child's exit, leftArmed or leftNotAsked, which a child that is a transport no more
+	// goes back to (transportUnawaited).
+	let waitExitAskedOffset = (waitLossWaitersOffset + wordBytes) as Count
+
+	let waitBytes = (waitExitAskedOffset + wordBytes) as Count
 
 	// A usage is what the reap of a child measured of it, five words: which of its figures the system gave (the bits of usageHasMemory,
 	// usageHasTimes and usageHasCommit), then the child's peak memory in bytes, its user CPU time and its system CPU time in
@@ -967,6 +971,12 @@
 		if not exitEndMade(wordAt(wait, offset: waitLeftVerdictOffset)) then __Raw.storeRelease(wait, offset: waitLeftVerdictOffset, value: leftAwaited)
 	end 'transportAwaited'
 
+	// transportUnawaited undoes transportAwaited for a child whose route is taken away: an end at the exit that is not made yet is
+	// asked as the run's start asked it. The caller holds the end (endClaim).
+	function transportUnawaited(wait Count)
+		if wordAt(wait, offset: waitLeftVerdictOffset) == leftAwaited then __Raw.storeRelease(wait, offset: waitLeftVerdictOffset, value: wordAt(wait, offset: waitExitAskedOffset))
+	end 'transportUnawaited'
+
 	// exitEndMade is whether the end at the child's exit has been made (exitEnd), whatever its verdict.
 	function exitEndMade(verdict Count) returns bool
 		return verdict == leftEnded or verdict == leftUnlisted or verdict == leftUnfinished or verdict == leftSurvived
@@ -1212,10 +1222,12 @@
 	end 'routeAsked'
 
 	// routeEnded ends the tree below the launcher of a child that has a route, before the end of the child's own process: the end that
-	// the route's program makes is bounded and says in the wait what it came to (endComplete, endRefusalOf, endLeftOf).
+	// the route's program makes is bounded and says in the wait what it came to (endComplete, endRefusalOf, endLeftOf). An end of a child
+	// with no route leaves nothing below a launcher, whatever an earlier end through a route that has been taken away came to.
 	function routeEnded(wait Count)
-		if wordAt(wait, offset: waitRouteOffset) == noRoute then return
-		__Raw.storeWord(wait, offset: waitRouteEndOffset, value: routeAsked(wait, verb: routeEndVerb))
+		var came = routeDone
+		if wordAt(wait, offset: waitRouteOffset) != noRoute then came = routeAsked(wait, verb: routeEndVerb)
+		__Raw.storeWord(wait, offset: waitRouteEndOffset, value: came)
 	end 'routeEnded'
 
 	// endComplete is whether the end of a child's tree left nothing running: the system's own tree (treeEnded) and, where the child has a

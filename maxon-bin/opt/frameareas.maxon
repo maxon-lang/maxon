@@ -61,16 +61,17 @@ type FrameAreas
 		for k in 0 upto f.instrs.count() 'rewrite'
 			let x = f.instrAt(k).clone()
 			if x.op == ir.Opcode.opLoadField 'load'
-				let w = self.promotedWord(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x))
-				if w.isSome() then ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: try wordSlot.get(w.unwrap()) otherwise panic("wordSlot: index out of range")))
+				if let w = try self.promotedWord(ir.loadFieldObj(x), offset: ir.loadFieldOffset(x)) 'w'
+					ir.putInstr(f, k: k, x: ir.newLoadSlot(x.dst, slot: try wordSlot.get(w) otherwise panic("wordSlot: index out of range")))
+				end 'w'
 			end 'load' else if x.op == ir.Opcode.opStoreField 'store'
-				let w = self.promotedWord(ir.storeFieldObj(x), offset: ir.storeFieldOffset(x))
-				if w.isSome() 'promoted'
-					ir.putInstr(f, k: k, x: ir.newStoreSlot(try wordSlot.get(w.unwrap()) otherwise panic("wordSlot: index out of range"), src: ir.storeFieldSrc(x), borrow: ir.storeFieldBorrow(x)))
+				if let w = try self.promotedWord(ir.storeFieldObj(x), offset: ir.storeFieldOffset(x)) 'promoted'
+					ir.putInstr(f, k: k, x: ir.newStoreSlot(try wordSlot.get(w) otherwise panic("wordSlot: index out of range"), src: ir.storeFieldSrc(x), borrow: ir.storeFieldBorrow(x)))
 				end 'promoted'
 			end 'store' else if ir.ownsArrayPlace(x) 'own'
-				let w = self.promotedWord(ir.ownAtBase(x), offset: ir.ownAtOffset(x))
-				if w.isSome() then ir.putInstr(f, k: k, x: ir.newOwnSlot(x.dst, slot: table.itemAt(wordSlot, at: w.unwrap()), src: ir.ownedArray(x), packed: ir.ownAtPacked(x)))
+				if let w = try self.promotedWord(ir.ownAtBase(x), offset: ir.ownAtOffset(x)) 'w'
+					ir.putInstr(f, k: k, x: ir.newOwnSlot(x.dst, slot: table.itemAt(wordSlot, at: w), src: ir.ownedArray(x), packed: ir.ownAtPacked(x)))
+				end 'w'
 			end 'own'
 		end 'rewrite'
 		if f.keepsSpans 'debug'
@@ -92,10 +93,8 @@ type FrameAreas
 	// debugSlot is the slot of the promoted word that is offset past the area's address r, as ir.nameSlots takes it: no slot
 	// is a word that nothing reads or writes.
 	function debugSlot(r ir.Reg, offset Count) returns Count
-		return match self.promotedWord(r, offset: offset) 'word'
-			some(w) gives table.itemAt(wordSlot, at: w) if table.itemAt(wordSeen, at: w) else ir.noBinding
-			none gives ir.notInSlot
-		end 'word'
+		let w = try self.promotedWord(r, offset: offset) otherwise return ir.notInSlot
+		return table.itemAt(wordSlot, at: w) if table.itemAt(wordSeen, at: w) else ir.noBinding
 	end 'debugSlot'
 
 	// findAreas records the frame areas of f and the boxes each takes, and gives whether f has any.
@@ -224,10 +223,10 @@ type FrameAreas
 
 	// promotedWord is the word of the areas that the word at offset bytes into the area obj is the address of is, where
 	// that area is made slots.
-	function promotedWord(obj ir.Reg, offset Count) returns Option with Count
+	function promotedWord(obj ir.Reg, offset Count) returns Count throws Miss
 		let area = try areaOfReg.get(ir.regIndex(obj)) otherwise panic("areaOfReg: index out of range")
-		if area == noArea or (try kept.get(area - 1) otherwise panic("kept: index out of range")) then return Option.none
-		return Option.some(areaSum(try wordStart.get(area - 1) otherwise panic("wordStart: index out of range"), b: offset / ir.wordBytes))
+		if area == noArea or (try kept.get(area - 1) otherwise panic("kept: index out of range")) then throw Miss.notFound
+		return areaSum(try wordStart.get(area - 1) otherwise panic("wordStart: index out of range"), b: offset / ir.wordBytes)
 	end 'promotedWord'
 end 'FrameAreas'
 

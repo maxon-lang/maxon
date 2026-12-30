@@ -93,13 +93,12 @@ export let stdlibCompilesStep = "stdlib compiles for "
 // crossDigestsStep is the step of the hosts whose builds for other targets CI compares (digests.listingHosts).
 let crossDigestsStep = "cross digests"
 
-// specsCompiledFor is the one foreign target whose every spec test the host's gate compiles, or none. Compiling them costs
+// Compiling the spec tests costs
 // minutes for each target, so it is paid once: x64 Linux takes x64-windows, whose register set and calling convention no
 // lane but Windows's sees, and its cross job has the room under its cap that the Mac's has not.
-function specsCompiledFor(host String) returns Option with String
-	if host == x64LinuxTarget then return Option.some(windowsTarget.clone())
-	return Option.none
-end 'specsCompiledFor'
+function compilesSpecsFor(host String, target String) returns bool
+	return host == x64LinuxTarget and target == windowsTarget
+end 'compilesSpecsFor'
 
 // A lane whose verdict every host shares can run once on the host of its role.
 enum FuzzHosts
@@ -146,18 +145,30 @@ function runsUnderWsl(h Host, t String) returns bool
 	return h.windows() and not h.hostOnly and t == wslTarget and not h.table.crossBuilt.contains(t)
 end 'runsUnderWsl'
 
-// runsTarget is why the host cannot run the executables of a target, or none when it can: Windows runs x64 Linux's under WSL,
+union TargetRun
+	runnable
+	skipped(reason String)
+
+	function canRun() returns bool
+		return match self 'run'
+			runnable gives true
+			skipped(_) gives false
+		end 'run'
+	end 'canRun'
+end 'TargetRun'
+
+// Windows runs x64 Linux's under WSL,
 // in its default distribution; x64 Linux and macOS run only their own, and no host but macOS runs macOS's; a host of a target
 // that runs a cross-built compiler runs only its own, and no other host runs that target's: the gate never runs an executable
 // through an emulator. A Windows machine without WSL or a distribution fails the step instead.
-function runsTarget(h Host, t String) returns Option with String throws sys.Failure
-	if h.hostOnly then return Option.some(hostOnlyWhy.clone())
-	if h.table.crossBuilt.contains(t) and t != h.target then return Option.some(crossBuiltOnlyWhy(t))
-	if runsUnderWsl(h, t: t) then return Option.none
-	if not h.windows() and t == windowsTarget then return Option.some("Windows executables run only on Windows")
-	if not h.macos() and t == macOSTarget then return Option.some("macOS executables run only on macOS")
-	if h.crossBuilt() then return Option.some("{h.target} runs a cross-built compiler and only its own executables, with no emulator for {t}'s, whose own gate runs that corpus natively")
-	if h.macos() and t == wslTarget then return Option.some("Linux executables run on Linux or under WSL, and macOS has no way to run them")
+function runsTarget(h Host, t String) returns TargetRun throws sys.Failure
+	if h.hostOnly then return TargetRun.skipped(hostOnlyWhy.clone())
+	if h.table.crossBuilt.contains(t) and t != h.target then return TargetRun.skipped(crossBuiltOnlyWhy(t))
+	if runsUnderWsl(h, t: t) then return TargetRun.runnable
+	if not h.windows() and t == windowsTarget then return TargetRun.skipped("Windows executables run only on Windows")
+	if not h.macos() and t == macOSTarget then return TargetRun.skipped("macOS executables run only on macOS")
+	if h.crossBuilt() then return TargetRun.skipped("{h.target} runs a cross-built compiler and only its own executables, with no emulator for {t}'s, whose own gate runs that corpus natively")
+	if h.macos() and t == wslTarget then return TargetRun.skipped("Linux executables run on Linux or under WSL, and macOS has no way to run them")
 	throw sys.fail("gate: {h.target} has no way to run {t} executables")
 end 'runsTarget'
 
@@ -173,7 +184,7 @@ function foreignTargets(h Host) returns StringArray
 			continue 'targets'
 		end 'mac'
 		let why = try runsTarget(h, t: t) otherwise continue 'targets'
-		if why.isSome() then foreign.push(t.clone())
+		if not why.canRun() then foreign.push(t.clone())
 	end 'targets'
 	return foreign
 end 'foreignTargets'
@@ -192,7 +203,7 @@ end 'localTargets'
 // runsExecutablesOf is whether a host of the run's target runs the executables of t (localTargets), whatever a run of it is limited
 // to: the focused gate runs there a case its host skips.
 export function runsExecutablesOf(h Host, t String) returns bool
-	return localTargets(Host.of(h.target, table: h.table, hostOnly: false, part: Option.none)).contains(t)
+	return localTargets(Host.of(h.target, table: h.table, hostOnly: false, part: Part.every)).contains(t)
 end 'runsExecutablesOf'
 
 // words are the words of the text, separated by spaces, as arguments.

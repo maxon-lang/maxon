@@ -6,7 +6,7 @@ let UnwrittenSpecText = "let a\n"
 // text, begins with.
 function resultRenaming(text String = UnwrittenSpecText) returns FixResult
 	var result = FixResult.new()
-	result.editsOf = Option.some(editedTextOf(text))
+	result.editsOf = EditSource.placed(editedTextOf(text))
 	result.edits.push(syntax.Edit.make(0, until: 3, replacement: "var"))
 	return result
 end 'resultRenaming'
@@ -17,9 +17,9 @@ test 'the edits of a spec file that cannot be written do not reach the file afte
 	makeTestDirectory(unwritable)
 	let written = writtenHere(made, name: "open.md", text: UnwrittenSpecText)
 	var intake = FixIntake.make(false, unit: "tests")
-	try intake.take(resultRenaming(), closes: Option.some(FixFile.make(unwritable.clone(), display: "locked.md", text: UnwrittenSpecText))) otherwise panic("a directory was written over as a spec file")
+	try intake.take(resultRenaming(), closes: FixClose.last(FixFile.make(unwritable.clone(), display: "locked.md", text: UnwrittenSpecText))) otherwise panic("a directory was written over as a spec file")
 	if intake.tally.refused != 1 or not project.isDirectoryPath(unwritable) then panic("a directory was written over as a spec file")
-	try intake.take(resultRenaming(), closes: Option.some(FixFile.make(written.clone(), display: "open.md", text: UnwrittenSpecText))) otherwise (refusal) 'unwritten'
+	try intake.take(resultRenaming(), closes: FixClose.last(FixFile.make(written.clone(), display: "open.md", text: UnwrittenSpecText))) otherwise (refusal) 'unwritten'
 		panic("the spec file after it is refused: {refusal.message()}")
 	end 'unwritten'
 	let text = try File.readText(try FilePath.from(written) otherwise panic("{written} is not a path")) otherwise panic("{written} cannot be read")
@@ -33,7 +33,7 @@ function requireSpecKept(spec String, consumes result FixResult, want String)
 	var intake = FixIntake.make(false, unit: "tests")
 	var changing = result
 	changing.tally.changed = 1
-	try intake.take(changing, closes: Option.some(FixFile.make(spec.clone(), display: "kept.md", text: UnwrittenSpecText))) otherwise panic("fix writes no file")
+	try intake.take(changing, closes: FixClose.last(FixFile.make(spec.clone(), display: "kept.md", text: UnwrittenSpecText))) otherwise panic("fix writes no file")
 	requireHeld(spec, want: want, what: "the refused spec file")
 	if intake.summarized() != diagnosticsExitCode or intake.tally.changed != 0 then panic("a refused spec file is no failure, or its tests count as fixed")
 end 'requireSpecKept'
@@ -79,11 +79,11 @@ end 'fix fixes a spec file once, however many times it is named'
 		let written = writtenHere(made, name: "open.md", text: UnwrittenSpecText)
 		var intake = FixIntake.make(false, unit: "tests")
 		var refused = false
-		try intake.take(resultRenaming(readText(unwritableSpec)), closes: Option.some(FixFile.make(unwritableSpec.clone(), display: "ostype.md", text: readText(unwritableSpec)))) otherwise (refusal) 'refused'
+		try intake.take(resultRenaming(readText(unwritableSpec)), closes: FixClose.last(FixFile.make(unwritableSpec.clone(), display: "ostype.md", text: readText(unwritableSpec)))) otherwise (refusal) 'refused'
 			refused = refusal.message() != ""
 		end 'refused'
 		if not refused then panic("a file that cannot be written was written as a spec file")
-		try intake.take(resultRenaming(), closes: Option.some(FixFile.make(written.clone(), display: "open.md", text: UnwrittenSpecText))) otherwise panic("the spec file after it is refused")
+		try intake.take(resultRenaming(), closes: FixClose.last(FixFile.make(written.clone(), display: "open.md", text: UnwrittenSpecText))) otherwise panic("the spec file after it is refused")
 		requireHeld(written, want: "var a\n", what: "the spec file after the unwritable one")
 		made.ended()
 	end 'the edits of a spec file that the system refuses to write do not reach the file after it'
@@ -103,8 +103,8 @@ end 'fix leaves a spec file whose tests a worker fixed from another text of it'
 function requireShare(paths ast.StringList, index Count, job bool, others ast.StringList)
 	let shares = programShares(paths)
 	match consumes (try shares.get(index) otherwise panic("a path with no share")).clone() 'share'
-		some(share) then requireOthers(share, job: job, others: others)
-		none then requireNoJob(job, path: try paths.get(index) otherwise panic("a path past the last"))
+		job(share) then requireOthers(share, job: job, others: others)
+		jobless then requireNoJob(job, path: try paths.get(index) otherwise panic("a path past the last"))
 	end 'share'
 end 'requireShare'
 

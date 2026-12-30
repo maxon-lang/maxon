@@ -176,23 +176,23 @@ type NotesVersion
 	end 'endKey'
 
 	// neighbourBlanks is the blank lines between the two items where the version holds them next to each other, above first.
-	function neighbourBlanks(above String, below String) returns Option with Count
-		if not places.contains(above) or not places.contains(below) then return Option.none
+	function neighbourBlanks(above String, below String) returns Count throws Miss
+		if not places.contains(above) or not places.contains(below) then throw Miss.notFound
 		let at = self.placeOf(below)
-		let previous = try at - 1 otherwise return Option.none
-		if self.placeOf(above) != previous then return Option.none
-		return Option.some(self.itemAt(at).blanks)
+		let previous = try at - 1 otherwise throw Miss.notFound
+		if self.placeOf(above) != previous then throw Miss.notFound
+		return self.itemAt(at).blanks
 	end 'neighbourBlanks'
 
 	// besideBullet is the blank lines between the bullet with the key and a bullet next to it, the one below first.
-	function besideBullet(key String) returns Option with Count
+	function besideBullet(key String) returns Count throws Miss
 		let at = self.placeOf(key)
-		if self.itemAt(at).kind != ItemKind.bullet then return Option.none
+		if self.itemAt(at).kind != ItemKind.bullet then throw Miss.notFound
 		let below = try at + 1 otherwise panic("land: a place past a count")
-		if self.itemAt(below).kind == ItemKind.bullet then return Option.some(self.itemAt(below).blanks)
-		let above = try at - 1 otherwise return Option.none
-		if self.itemAt(above).kind == ItemKind.bullet then return Option.some(self.itemAt(at).blanks)
-		return Option.none
+		if self.itemAt(below).kind == ItemKind.bullet then return self.itemAt(below).blanks
+		let above = try at - 1 otherwise throw Miss.notFound
+		if self.itemAt(above).kind == ItemKind.bullet then return self.itemAt(at).blanks
+		throw Miss.notFound
 	end 'besideBullet'
 end 'NotesVersion'
 
@@ -271,21 +271,26 @@ function addedApart(base NotesVersion, onMain NotesVersion, landing NotesVersion
 	return false
 end 'addedApart'
 
-// isUnder is whether the item stands under the `### ` heading, or true where none is given.
-function isUnder(item NotesItem, section Option with String) returns bool
-	return match section 'within'
-		some(heading) gives item.section == heading
-		none gives true
-	end 'within'
-end 'isUnder'
+union HeadingScope
+	sections
+	groups(section String)
+end 'HeadingScope'
 
 // headingsOf are the headings that the version's items stand under, each once and in order, "" for none: their `### ` headings, or
 // the `#### ` headings of the items under the one given.
-function headingsOf(version NotesVersion, under Option with String) returns StringArray
+function headingsOf(version NotesVersion, under HeadingScope) returns StringArray
 	var headings = StringArray.create(0)
 	for item in version.items 'items'
-		if item.kind == ItemKind.sectionEnd or not isUnder(item, section: under) then continue 'items'
-		let heading = item.group.clone() if under.isSome() else item.section.clone()
+		if item.kind == ItemKind.sectionEnd then continue 'items'
+		let included = match under 'section'
+			sections gives true
+			groups(section) gives item.section == section
+		end 'section'
+		if not included then continue 'items'
+		let heading = match under 'scope'
+			sections gives item.section.clone()
+			groups(_) gives item.group.clone()
+		end 'scope'
 		if not headings.contains(heading) then headings.push(heading)
 	end 'items'
 	return headings
@@ -304,8 +309,8 @@ end 'keysOfGroup'
 // and then those that the landing added.
 function mergedKeys(base NotesVersion, onMain NotesVersion, landing NotesVersion) returns StringArray
 	var keys = StringArray.create(0)
-	for section in rows.unionRows(headingsOf(base, under: Option.none), ours: headingsOf(onMain, under: Option.none), theirs: headingsOf(landing, under: Option.none)) 'sections'
-		let under = Option.some(section.clone())
+	for section in rows.unionRows(headingsOf(base, under: HeadingScope.sections), ours: headingsOf(onMain, under: HeadingScope.sections), theirs: headingsOf(landing, under: HeadingScope.sections)) 'sections'
+		let under = HeadingScope.groups(section.clone())
 		for group in rows.unionRows(headingsOf(base, under: under), ours: headingsOf(onMain, under: under), theirs: headingsOf(landing, under: under)) 'groups'
 			keys.append(rows.unionRows(keysOfGroup(base, section: section, group: group), ours: keysOfGroup(onMain, section: section, group: group), theirs: keysOfGroup(landing, section: section, group: group)))
 		end 'groups'
@@ -325,13 +330,11 @@ end 'holderOf'
 // the two are neighbours, main's first. Otherwise a heading keeps its own and the section's end those after the item above; two
 // bullets are spaced as either is from a bullet of its own side, and not at all where neither has one.
 function blanksBetween(above String, below String, onMain NotesVersion, landing NotesVersion) returns Count
-	match onMain.neighbourBlanks(above, below: below) 'main'
-		some(blanks) then return blanks
-		none then break
+	if let blanks = try onMain.neighbourBlanks(above, below: below) 'main'
+		return blanks
 	end 'main'
-	match landing.neighbourBlanks(above, below: below) 'landing'
-		some(blanks) then return blanks
-		none then break
+	if let blanks = try landing.neighbourBlanks(above, below: below) 'landing'
+		return blanks
 	end 'landing'
 	let upper = holderOf(above, onMain: onMain, landing: landing)
 	let lower = holderOf(below, onMain: onMain, landing: landing)
@@ -340,30 +343,19 @@ function blanksBetween(above String, below String, onMain NotesVersion, landing 
 		heading gives item.blanks
 		sectionEnd gives upper.itemAt(try upper.placeOf(above) + 1 otherwise panic("land: a place past a count")).blanks
 		bullet or
-		prose gives spacingOfBullets(upper.besideBullet(above), other: lower.besideBullet(below))
+		prose gives try upper.besideBullet(above) otherwise (try lower.besideBullet(below) otherwise 0)
 	end 'kind'
 end 'blanksBetween'
 
-function spacingOfBullets(one Option with Count, other Option with Count) returns Count
-	match one 'one'
-		some(blanks) then return blanks
-		none then break
-	end 'one'
-	return match other 'other'
-		some(blanks) gives blanks
-		none gives 0
-	end 'other'
-end 'spacingOfBullets'
-
 // unitedNotes merges the two sides of the release notes that both changed from base, where each side only added whole bullets and
 // headings under `## Unreleased`: the bullets of both under each heading, main's first, a bullet both added once, and every other
-// byte as it was. Anything else is none, which is a conflict by hand.
-function unitedNotes(base String, onMain String, landing String) returns Option with String
-	let baseNotes = try parsedNotes(base) otherwise return Option.none
-	let mainNotes = try parsedNotes(onMain) otherwise return Option.none
-	let landingNotes = try parsedNotes(landing) otherwise return Option.none
-	if not onlyAdds(mainNotes, base: baseNotes) or not onlyAdds(landingNotes, base: baseNotes) then return Option.none
-	if addedApart(baseNotes, onMain: mainNotes, landing: landingNotes) then return Option.none
+// byte as it was. Other conflicts require a manual merge.
+function unitedNotes(base String, onMain String, landing String) returns String throws Miss
+	let baseNotes = try parsedNotes(base) otherwise throw Miss.notFound
+	let mainNotes = try parsedNotes(onMain) otherwise throw Miss.notFound
+	let landingNotes = try parsedNotes(landing) otherwise throw Miss.notFound
+	if not onlyAdds(mainNotes, base: baseNotes) or not onlyAdds(landingNotes, base: baseNotes) then throw Miss.notFound
+	if addedApart(baseNotes, onMain: mainNotes, landing: landingNotes) then throw Miss.notFound
 	var lines = mainNotes.before.clone()
 	var above = ""
 	for (i, key) in mergedKeys(baseNotes, onMain: mainNotes, landing: landingNotes).enumerated() 'keys'
@@ -378,5 +370,5 @@ function unitedNotes(base String, onMain String, landing String) returns Option 
 		above = key.clone()
 	end 'keys'
 	lines.append(mainNotes.after.clone())
-	return Option.some(lines.joined(separator: notesLineEnd))
+	return lines.joined(separator: notesLineEnd)
 end 'unitedNotes'

@@ -485,15 +485,6 @@ public enum HeldStreams
 		return "the run's deadline came after the child had exited, while a process other than it still held its {named}, so the output was ended at the deadline; wait for the process that holds the pipe before the child exits, or redirect the output of a process that is meant to outlive it"
 	end 'heldReason'
 
-	// ofResult is the streams that a result's held word names (subprocessResultHeld), none for 0.
-	static function ofResult(word FullRangeInt) returns core.Option with HeldStreams
-		if word == ResultHeldNone then return core.Option.none
-		if word == ResultHeldStdout then return core.Option.some(HeldStreams.stdout)
-		if word == ResultHeldStderr then return core.Option.some(HeldStreams.stderr)
-		if word == ResultHeldBoth then return core.Option.some(HeldStreams.both)
-		panic("HeldStreams.ofResult: the runtime answered {word}, which names no output streams")
-	end 'ofResult'
-
 	/// The streams that are held when the held ones of `self` are joined by `stream`.
 	public function with(stream StdioStream) returns HeldStreams
 		let other = HeldStreams.ofStream(stream)
@@ -748,16 +739,36 @@ public service RunEnd implements services.Ends has stopPolicy services.Drain
 	end 'finish'
 end 'RunEnd'
 
-// RunEndBinding is the RunEnd that the run of a child holds, where it holds one.
-union RunEndBinding
+// The output streams of a run that a process other than the child still held when the run ended its output.
+union RunHeldStreams
+	unheld
+	held(streams HeldStreams)
+
+	// ofResult is what a result's held word names (subprocessResultHeld), unheld for 0.
+	static function ofResult(word FullRangeInt) returns RunHeldStreams
+		if word == ResultHeldNone then return RunHeldStreams.unheld
+		if word == ResultHeldStdout then return RunHeldStreams.held(HeldStreams.stdout)
+		if word == ResultHeldStderr then return RunHeldStreams.held(HeldStreams.stderr)
+		if word == ResultHeldBoth then return RunHeldStreams.held(HeldStreams.both)
+		panic("RunHeldStreams.ofResult: the runtime answered {word}, which names no output streams")
+	end 'ofResult'
+end 'RunHeldStreams'
+
+/// The `RunEnd` whose end ends the run of a child (`Configuration.runEnd`, `StreamingSubprocess.setRunEnd`): `unbound`, none, or
+/// `bound`, to the handle of one.
+/// @category System
+public union RunEndBinding
 	unbound
 	bound(runEnd RunEnd.handle)
 
-	// of binds the run of the child that handle names to runEnd, where there is one, without waiting on it: a RunEnd that has ended
-	// counts as an end asked for, and the run ends its child at once. It throws where a cancel refused the message.
-	static function of(runEnd core.Option with RunEnd.handle, handle FullRangeInt) returns RunEndBinding throws MxSubprocessError
-		if not runEnd.isSome() then return RunEndBinding.unbound
-		let ending = runEnd.clone().unwrap()
+	// of binds the run of the child that handle names to the RunEnd of runEnd, where there is one, without waiting on it: a RunEnd
+	// that has ended counts as an end asked for, and the run ends its child at once. It throws where a cancel refused the message.
+	static function of(runEnd RunEndBinding, handle FullRangeInt) returns RunEndBinding throws MxSubprocessError
+		var ending as RunEnd.handle
+		match runEnd 'given'
+			unbound then return RunEndBinding.unbound
+			bound(given) then ending = given.clone()
+		end 'given'
 		try ending.bind(handle) otherwise (failure) 'unsent'
 			try requireStopped(failure)
 			_ = __Builtins.subprocessEndRunTree(handle)
@@ -813,22 +824,34 @@ public type LauncherRoute
 	end 'create'
 end 'LauncherRoute'
 
-// RouteOperands is the argv blob of a launcher route and its token count, which the runtime copies.
-type RouteOperands
-	let operands as SpawnOperands
+/// How a run reaches its child's program (`Configuration.launcherRoute`, `StreamingSubprocess.setLauncherRoute`): `direct`, by
+/// the child's own process alone, or `through` a launcher route.
+/// @category System
+public union LauncherReach
+	direct
+	through(route LauncherRoute)
+end 'LauncherReach'
 
-	// of is the operands of the route, where there is one.
-	static function of(route core.Option with LauncherRoute) returns core.Option with RouteOperands throws MxSubprocessError
-		return match route 'route'
-			some(given) gives core.Option.some(RouteOperands{operands: try SpawnOperands.prepare(given.executable, arguments: given.arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit)})
-			none gives core.Option.none
-		end 'route'
+// The launcher route of a run as the runtime takes it: `through` is the argv blob and the token count, which the runtime copies,
+// and `direct` takes away whatever route the child has.
+union SpawnRoute
+	direct
+	through(operands SpawnOperands)
+
+	static function of(reach LauncherReach) returns SpawnRoute throws MxSubprocessError
+		match reach 'reach'
+			direct then return SpawnRoute.direct
+			through(route) then return SpawnRoute.through(try SpawnOperands.prepare(route.executable, arguments: route.arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit))
+		end 'reach'
 	end 'of'
 
 	function giveTo(handle FullRangeInt)
-		__Builtins.subprocessLauncherRoute(handle, self.operands.executablePath.cstr(), self.operands.argv.addressableBytes(), self.operands.argc)
+		match self 'route'
+			direct then __Builtins.subprocessDirectRoute(handle)
+			through(operands) then __Builtins.subprocessLauncherRoute(handle, operands.executablePath.cstr(), operands.argv.addressableBytes(), operands.argc)
+		end 'route'
 	end 'giveTo'
-end 'RouteOperands'
+end 'SpawnRoute'
 
 /// Builder for a subprocess invocation. The fields are public mutable — set
 /// what you need with direct assignment after `Configuration.create(...)`,
@@ -853,10 +876,10 @@ public type Configuration
 	public var dumpGrace as WaitDeadline
 	/// The launcher route of the run (`Wsl.maxonRun` makes it with the launch's arguments): the deadline's dump and the end of the
 	/// child's tree run it, where the child is only the transport to the program (`wsl.exe`), and the child's exit waits for its own
-	/// tree to end in place of `endsTreeAtExit` (`LauncherRoute`). `none`, the default, reaches the child's own process alone.
-	public var launcherRoute = core.Option.none as core.Option with LauncherRoute
-	/// The handle of the `RunEnd` whose end ends the run as its deadline would. `none`, the default, has none.
-	public var runEnd = core.Option.none as core.Option with RunEnd.handle
+	/// tree to end in place of `endsTreeAtExit` (`LauncherRoute`). `direct`, the default, reaches the child's own process alone.
+	public var launcherRoute = LauncherReach.direct
+	/// The `RunEnd` whose end ends the run as its deadline would. `unbound`, the default, has none.
+	public var runEnd = RunEndBinding.unbound
 	/// Whether the run ends its child's whole process tree the moment it sees the child exit, before the output streams end: each
 	/// process of the tree still running then is ended, and named in the result's `exitTreeEnd`, so a process that holds a pipe of
 	/// the run ends it at once rather than at its deadline. The tree is the one the deadline ends (a Linux run's reaper's
@@ -921,7 +944,7 @@ public type MxSubprocess
 	public static function runConfiguration(config Configuration) returns MxCollectedOutput throws MxSubprocessError
 		try requireNulFreeStandardStreams(config.standardInput, stdout: config.standardOutput, stderr: config.standardError)
 		let operands = try SpawnOperands.prepare(config.executable, arguments: config.arguments, workingDirectory: config.workingDirectory, environment: config.environment)
-		let route = try RouteOperands.of(config.launcherRoute)
+		let route = try SpawnRoute.of(config.launcherRoute)
 		let stdinTriple = stdinTripleFromSource(config.standardInput)
 		let stdoutTriple = outputTripleFromDestination(config.standardOutput)
 		let stderrTriple = outputTripleFromDestination(config.standardError)
@@ -930,10 +953,7 @@ public type MxSubprocess
 		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath, recorded: __Builtins.subprocessLastErrorCode())
 		let pid = __Builtins.subprocessGetPid(handle)
 		__Builtins.subprocessDumpGrace(handle, process.waitMsOf(config.dumpGrace))
-		match route 'route'
-			some(given) then given.giveTo(handle)
-			none then break
-		end 'route'
+		route.giveTo(handle)
 		// A run that a cancel refused the RunEnd goes to its collect without it, which the same cancel ends.
 		_ = try RunEndBinding.of(config.runEnd, handle: handle) otherwise RunEndBinding.unbound
 		let result = __Builtins.subprocessWaitCollect(handle, config.deadline)
@@ -948,7 +968,7 @@ public type MxSubprocess
 		let stdoutManaged = __Builtins.subprocessResultStdout(result)
 		let stderrManaged = __Builtins.subprocessResultStderr(result)
 		let durationMs = __Builtins.subprocessResultDurationMs(result)
-		let held = HeldStreams.ofResult(__Builtins.subprocessResultHeld(result))
+		let held = RunHeldStreams.ofResult(__Builtins.subprocessResultHeld(result))
 		let usage = usageOfResult(result)
 		let exitTreeEnd = exitTreeEndOf(handle)
 		let stdout = String.init(stdoutManaged)
@@ -958,8 +978,8 @@ public type MxSubprocess
 		let statusKind = try ResultStatusKind.fromRawValue(statusKindRaw) otherwise panic("MxSubprocess.runConfiguration: runtime returned unexpected statusKind raw={statusKindRaw}")
 		let status = try terminationStatusFromKind(statusKind, statusCode: try statusCode as process.ExitInt otherwise panic("out of range"), durationMs: durationMs, stdout: stdout, stderr: stderr, recorded: recorded)
 		match held 'held'
-			some(streams) then throw MxSubprocessError.outputHeld(streams, status: status, stdout: stdout, stderr: stderr, exitTreeEnd: exitTreeEnd)
-			none then return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd)
+			held(streams) then throw MxSubprocessError.outputHeld(streams, status: status, stdout: stdout, stderr: stderr, exitTreeEnd: exitTreeEnd)
+			unheld then return MxCollectedOutput.create(status, stdout: stdout, stderr: stderr, pid: try pid as Pid otherwise panic("out of range"), durationMs: durationMs, usage: usage, exitTreeEnd: exitTreeEnd)
 		end 'held'
 	end 'runConfiguration'
 
@@ -1334,8 +1354,8 @@ function terminationStatusFromKind(statusKind ResultStatusKind, statusCode proce
 		reapedElsewhere then throw MxSubprocessError.statusLost(stdout.clone(), stderr: stderr.clone())
 		cancelled then throw MxSubprocessError.ioFailed(runCancelledReason)
 		inputRefused then throw MxSubprocessError.ioFailed(writeRefusedReason(statusCode as process.OsErrorCode))
-		outputRefused then throw MxSubprocessError.ioFailed(readRefusedReason(StdioStream.stdout, refusal: core.Option.some(statusCode as process.OsErrorCode)))
-		errorRefused then throw MxSubprocessError.ioFailed(readRefusedReason(StdioStream.stderr, refusal: core.Option.some(statusCode as process.OsErrorCode)))
+		outputRefused then throw MxSubprocessError.ioFailed(readRefusedReason(StdioStream.stdout, refusal: PipeRefusal.refused(statusCode as process.OsErrorCode)))
+		errorRefused then throw MxSubprocessError.ioFailed(readRefusedReason(StdioStream.stderr, refusal: PipeRefusal.refused(statusCode as process.OsErrorCode)))
 	end 's'
 end 'terminationStatusFromKind'
 
@@ -1694,12 +1714,9 @@ public type StreamingSubprocess is noncopyable
 		return try remaining as BytePos otherwise panic("out of range")
 	end 'pushQueuedStdin'
 
-	// The reason of the failure where the system refused a write of the queued payload, which the push answers as written out.
-	export function queuedStdinRefusal() returns core.Option with String
-		return match pipeRefusal(handle, pipe: PipeStream.input) 'refusal'
-			some(osError) gives core.Option.some(writeRefusedReason(osError))
-			none gives core.Option.none
-		end 'refusal'
+	// Whether the system refused a write of the queued payload, which the push answers as written out.
+	export function queuedStdinRefusal() returns PipeRefusal
+		return pipeRefusal(handle, pipe: PipeStream.input)
 	end 'queuedStdinRefusal'
 
 	/// Take the child's stdout out as a `ChildOutputReader`, once: a second take throws `ioFailed`, and so does a take of
@@ -1876,14 +1893,13 @@ public type StreamingSubprocess is noncopyable
 	/// Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree` reach the
 	/// child's program through it (a dump asked for within the grace, the tree below its launcher ended) before the child's own
 	/// process, which is only the transport to the program. Throws what starting the route's command would for a command that holds
-	/// a NUL or names no program. `none` leaves the child reached by its own process alone. Nothing after `release()`.
-	public function setLauncherRoute(route core.Option with LauncherRoute) throws MxSubprocessError
+	/// a NUL or names no program. `direct` takes away a route given before: the child is reached by its own process alone, and its
+	/// exit ends its tree or leaves it as `endsTreeAtExit` says. The call waits for an end of the child's tree that is under way.
+	/// Nothing after `release()`.
+	public function setLauncherRoute(route LauncherReach) throws MxSubprocessError
 		if released then return
-		let operands = try RouteOperands.of(route)
-		match operands 'operands'
-			some(given) then given.giveTo(try handle as FullRangeInt otherwise panic("out of range"))
-			none then break
-		end 'operands'
+		let prepared = try SpawnRoute.of(route)
+		prepared.giveTo(try handle as FullRangeInt otherwise panic("out of range"))
 	end 'setLauncherRoute'
 
 	/// Make the child's run one that the `RunEnd` of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a
@@ -1891,7 +1907,7 @@ public type StreamingSubprocess is noncopyable
 	/// gives the child's exit throws what that deadline throws. Nothing after `release()`. Throws `ioFailed` where the coroutine is
 	/// cancelled and a `RunEnd` is behind on its messages: the child runs on, and the `RunEnd` of `runEnd` does not end it; the one the
 	/// child had may hold it still.
-	public function setRunEnd(mutates self, runEnd core.Option with RunEnd.handle) throws MxSubprocessError
+	public function setRunEnd(mutates self, runEnd RunEndBinding) throws MxSubprocessError
 		if released then return
 		let word = try handle as FullRangeInt otherwise panic("out of range")
 		try self.ending.letGo(word)
@@ -2043,10 +2059,8 @@ public type StreamingSubprocess is noncopyable
 	/// `ProcessIdentity.open` throws otherwise.
 	public function openProcess() returns process.ProcessHandle throws process.ProcessError
 		try requireOpenProcess()
-		match opened.identityKept() 'kept'
-			some(kept) then return try kept.open()
-			none then throw process.ProcessError.notFound
-		end 'kept'
+		let kept = try opened.identityKept()
+		return try kept.open()
 	end 'openProcess'
 
 	function requireOpenProcess() throws process.ProcessError
@@ -2233,11 +2247,11 @@ function writeRefusedReason(osError process.OsErrorCode) returns String
 	return "write to child stdin failed: os error {osError}"
 end 'writeRefusedReason'
 
-function readRefusedReason(which StdioStream, refusal core.Option with process.OsErrorCode) returns String
+function readRefusedReason(which StdioStream, refusal PipeRefusal) returns String
 	let read = "a read on the child's {streamName(which)} failed"
 	return match refusal 'refusal'
-		some(osError) gives "{read}: os error {osError}"
-		none gives read
+		refused(osError) gives "{read}: os error {osError}"
+		unrefused gives read
 	end 'refusal'
 end 'readRefusedReason'
 
@@ -2255,11 +2269,16 @@ function pipeOf(which StdioStream) returns PipeStream
 	end 'stream'
 end 'pipeOf'
 
-// The system's error that refused a pipe of a streaming child, none for one that nothing refused.
-function pipeRefusal(handle StreamingHandle, pipe PipeStream) returns core.Option with process.OsErrorCode
+// Whether the system refused a pipe of a streaming child, and with what error.
+export union PipeRefusal
+	unrefused
+	refused(osError process.OsErrorCode)
+end 'PipeRefusal'
+
+function pipeRefusal(handle StreamingHandle, pipe PipeStream) returns PipeRefusal
 	let answer = __Builtins.subprocessPipeError(try handle as FullRangeInt otherwise panic("out of range"), try pipe.rawValue as FullRangeInt otherwise panic("out of range"))
-	if answer == 0 then return core.Option.none
-	return core.Option.some(try answer as process.OsErrorCode otherwise panic("subprocessPipeError: an error past the system's"))
+	if answer == 0 then return PipeRefusal.unrefused
+	return PipeRefusal.refused(try answer as process.OsErrorCode otherwise panic("subprocessPipeError: an error past the system's"))
 end 'pipeRefusal'
 
 let UncollectedStreamLimit = 0

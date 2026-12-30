@@ -72,21 +72,82 @@ function nightlyTargetsOf(table targets.TargetTable) returns NightlyTargets thro
 	return NightlyTargets.make(matrix, services: target, servicesRunner: runner, modelWindows: windows)
 end 'nightlyTargetsOf'
 
+// JobText is what a job of the workflow says of one of its settings, or unsaid where it says nothing of it.
+union JobText
+	unsaid
+	said(text String)
+
+	function isSaid() returns bool
+		return match self 'setting'
+			unsaid gives false
+			said(_) gives true
+		end 'setting'
+	end 'isSaid'
+
+	function holds(wanted String) returns bool
+		return match self 'setting'
+			unsaid gives false
+			said(text) gives text == wanted
+		end 'setting'
+	end 'holds'
+
+	// held is for a caller that has found the setting said; what names it for the panic otherwise.
+	function held(what String) returns String
+		return match self 'setting'
+			unsaid gives panic("fuzzlanes: a job does not say {what}")
+			said(text) gives text.clone()
+		end 'setting'
+	end 'held'
+end 'JobText'
+
+// JobMinutes is the timeout of a job or of a step of it in whole minutes, or unbounded where none is spelled.
+union JobMinutes
+	unbounded
+	bounded(minutes Count)
+
+	function isBounded() returns bool
+		return match self 'timeout'
+			unbounded gives false
+			bounded(_) gives true
+		end 'timeout'
+	end 'isBounded'
+
+	// held is for a caller that has found a bound.
+	function held() returns Count
+		return match self 'timeout'
+			unbounded gives panic("fuzzlanes: a step with no bound")
+			bounded(minutes) gives minutes
+		end 'timeout'
+	end 'held'
+end 'JobMinutes'
+
+// OpenJob is the job whose lines the walk of the workflow is among, or between two.
+union OpenJob
+	between
+	within(key String)
+end 'OpenJob'
+
+// SoughtLine is the line of the template that writes a job: the first line of its lane's shape, or else the line of its key.
+union SoughtLine
+	ofKey
+	shaped(line String)
+end 'SoughtLine'
+
 // Job is what the checks read of a job of the workflow: its key, and of its fuzz step and its upload what each gives.
 type Job
 	var key as String
-	var runner as Option with String
+	var runner as JobText
 	var windowsMatrix as bool
-	var minutes as Option with Count
-	var stepMinutes as Option with Count
-	var out as Option with String
-	var uploaded as Option with String
-	var condition as Option with String
+	var minutes as JobMinutes
+	var stepMinutes as JobMinutes
+	var out as JobText
+	var uploaded as JobText
+	var condition as JobText
 	var sharded as bool
-	var budget as Option with String
+	var budget as JobText
 
 	static function keyed(key String) returns Job
-		return Job{key: key.clone(), windowsMatrix: false, runner: Option.none, minutes: Option.none, stepMinutes: Option.none, out: Option.none, uploaded: Option.none, condition: Option.none, sharded: false, budget: Option.none}
+		return Job{key: key.clone(), windowsMatrix: false, runner: JobText.unsaid, minutes: JobMinutes.unbounded, stepMinutes: JobMinutes.unbounded, out: JobText.unsaid, uploaded: JobText.unsaid, condition: JobText.unsaid, sharded: false, budget: JobText.unsaid}
 	end 'keyed'
 end 'Job'
 
@@ -99,18 +160,18 @@ enum Step
 	upload
 end 'Step'
 
-// jobKeyOf is the key of the job that the line starts, none for a line that starts none.
-function jobKeyOf(line String) returns Option with String
-	let rest = try line.cutPrefix(jobIndent) otherwise return Option.none
+// jobKeyOf is the key of the job that the line starts, a miss for a line that starts none.
+function jobKeyOf(line String) returns String throws Miss
+	let rest = try line.cutPrefix(jobIndent) otherwise throw Miss.notFound
 	let written = rest.trim()
-	if not rest.startsWith(written) then return Option.none
-	let key = try written.cutSuffix(":") otherwise return Option.none
-	if key == "" then return Option.none
+	if not rest.startsWith(written) then throw Miss.notFound
+	let key = try written.cutSuffix(":") otherwise throw Miss.notFound
+	if key == "" then throw Miss.notFound
 	for i in 0 upto key.byteLength() 'bytes'
 		let c = key.byteAt(i)
-		if not output.isNameByte(c) and c != hyphenByte then return Option.none
+		if not output.isNameByte(c) and c != hyphenByte then throw Miss.notFound
 	end 'bytes'
-	return Option.some(key.clone())
+	return key.clone()
 end 'jobKeyOf'
 
 // valueOf is what follows the key on the line, which starts with it.
@@ -122,11 +183,17 @@ function firstWord(text String) returns String
 	return (try text.split(" ").get(0) otherwise panic("fuzzlanes: a split has a first word")).clone()
 end 'firstWord'
 
-// minutesOf is the count of whole minutes that the word spells, none for a word that spells none.
-function minutesOf(word String) returns Option with Count
-	if word.startsWith("0") then return Option.none
-	return Option.some(try ascii.valueOf(word, base: ascii.decimalBase) otherwise return Option.none)
+// minutesOf is the count of whole minutes that the word spells.
+function minutesOf(word String) returns Count throws Miss
+	if word.startsWith("0") then throw Miss.notFound
+	return try ascii.valueOf(word, base: ascii.decimalBase) otherwise throw Miss.notFound
 end 'minutesOf'
+
+// timedMinutes are the minutes of a row of the table of times, whose third cell spells them.
+function timedMinutes(cells StringArray) returns Count throws Miss
+	if cells.count() != timesColumns.count() then throw Miss.notFound
+	return try minutesOf(try cells.get(2) otherwise panic("fuzzlanes: a row of three cells"))
+end 'timedMinutes'
 
 function stepOf(line String) returns Step
 	if line.endsWith(fuzzStepEnd) then return Step.fuzz
@@ -135,16 +202,21 @@ function stepOf(line String) returns Step
 end 'stepOf'
 
 function readFuzzStep(mutates job Job, line String)
-	if line.startsWith(stepMinutesKey) then job.stepMinutes = minutesOf(firstWord(valueOf(line, key: stepMinutesKey)))
-	if line.startsWith(outKey) then job.out = Option.some(valueOf(line, key: outKey))
+	if line.startsWith(stepMinutesKey) 'bound'
+		job.stepMinutes = JobMinutes.unbounded
+		if let minutes = try minutesOf(firstWord(valueOf(line, key: stepMinutesKey))) 'spelled'
+			job.stepMinutes = JobMinutes.bounded(minutes)
+		end 'spelled'
+	end 'bound'
+	if line.startsWith(outKey) then job.out = JobText.said(valueOf(line, key: outKey))
 	let budgetKey = "{envIndent}{budgetVariable}:"
-	if line.startsWith(budgetKey) then job.budget = Option.some(valueOf(line, key: budgetKey))
+	if line.startsWith(budgetKey) then job.budget = JobText.said(valueOf(line, key: budgetKey))
 	if line.contains(shardsProgram) then job.sharded = true
 end 'readFuzzStep'
 
 function readUploadStep(mutates job Job, line String)
-	if line.startsWith(conditionKey) then job.condition = Option.some(valueOf(line, key: conditionKey))
-	if line.startsWith(pathKey) then job.uploaded = Option.some(valueOf(line, key: pathKey))
+	if line.startsWith(conditionKey) then job.condition = JobText.said(valueOf(line, key: conditionKey))
+	if line.startsWith(pathKey) then job.uploaded = JobText.said(valueOf(line, key: pathKey))
 end 'readUploadStep'
 
 // jobOf is the job of the key, whose lines are body.
@@ -153,8 +225,13 @@ function jobOf(key String, body StringArray) returns Job
 	var step = Step.other
 	for line in body 'lines'
 		if line.contains("fromJSON(needs.prepare.outputs.{NightlyHosts.modelWindows.rawValue})") then job.windowsMatrix = true
-		if line.startsWith(jobRunnerKey) then job.runner = Option.some(firstWord(valueOf(line, key: jobRunnerKey)))
-		if line.startsWith(jobMinutesKey) then job.minutes = minutesOf(firstWord(valueOf(line, key: jobMinutesKey)))
+		if line.startsWith(jobRunnerKey) then job.runner = JobText.said(firstWord(valueOf(line, key: jobRunnerKey)))
+		if line.startsWith(jobMinutesKey) 'bound'
+			job.minutes = JobMinutes.unbounded
+			if let minutes = try minutesOf(firstWord(valueOf(line, key: jobMinutesKey))) 'spelled'
+				job.minutes = JobMinutes.bounded(minutes)
+			end 'spelled'
+		end 'bound'
 		if line.startsWith(stepStart) then step = stepOf(line)
 		match step 'step'
 			fuzz then readFuzzStep(job, line: line)
@@ -169,7 +246,7 @@ end 'jobOf'
 function jobsOf(workflow String) returns Jobs
 	var jobs = Jobs.create(0)
 	var inJobs = false
-	var open = Option.none as Option with String
+	var open = OpenJob.between
 	var body = StringArray.create(0)
 	for line in workflow.lines() 'lines'
 		if line.startsWith(jobsLine) and line.trim() == jobsLine 'jobs'
@@ -177,21 +254,20 @@ function jobsOf(workflow String) returns Jobs
 			continue 'lines'
 		end 'jobs'
 		if not inJobs then continue 'lines'
-		let key = jobKeyOf(line)
-		if not key.isSome() 'inside'
+		let key = try jobKeyOf(line) otherwise 'inside'
 			body.push(line.clone())
 			continue 'lines'
 		end 'inside'
 		match open 'ended'
-			some(ended) then jobs.push(jobOf(ended, body: body))
-			none then break
+			within(ended) then jobs.push(jobOf(ended, body: body))
+			between then break
 		end 'ended'
-		open = key.clone()
+		open = OpenJob.within(key)
 		body = StringArray.create(0)
 	end 'lines'
 	match open 'last'
-		some(ended) then jobs.push(jobOf(ended, body: body))
-		none then break
+		within(ended) then jobs.push(jobOf(ended, body: body))
+		between then break
 	end 'last'
 	return jobs
 end 'jobsOf'
@@ -201,30 +277,33 @@ function isFuzzJobName(name String) returns bool
 	return name == fuzzJob or name.startsWith("{fuzzJob}-")
 end 'isFuzzJobName'
 
-// shapeWriting is the shape that writes the job of the key, none for a job that is no lane's.
-function shapeWriting(lanes Lanes, key String) returns Option with ShapeName
+// shapeWriting is the shape that writes the job of the key, a miss for a job that is no lane's.
+function shapeWriting(lanes Lanes, key String) returns ShapeName throws Miss
 	for lane in lanes 'lanes'
 		if lane.job() != key then continue 'lanes'
 		match lane.night 'night'
-			some(night) then return Option.some(shapeOf(night.hosts))
-			none then break
+			nightly(night) then return shapeOf(night.hosts)
+			never then break
 		end 'night'
 	end 'lanes'
-	return Option.none
+	throw Miss.notFound
 end 'shapeWriting'
 
-// writtenAt is the number of the template's line that writes the job of the key: the first line of its lane's shape, or the line
-// of its own key where the template spells it, none where neither does.
-function writtenAt(template String, lanes Lanes, key String) returns Option with Count
-	let shape = shapeWriting(lanes, key: key)
+// writtenAt is the number of the template's line that writes the job of the key: the first line of its lane's shape, or
+// the line of its own key where the template spells it, a miss where neither does.
+function writtenAt(template String, lanes Lanes, key String) returns Count throws Miss
+	var sought = SoughtLine.ofKey
+	if let name = try shapeWriting(lanes, key: key) 'shaped'
+		sought = SoughtLine.shaped("{shapeStart}{name.rawValue}{placeholderMark}")
+	end 'shaped'
 	for (i, line) in template.split("\n").enumerated() 'lines'
-		let found = match shape 'shape'
-			some(name) gives line == "{shapeStart}{name.rawValue}{placeholderMark}"
-			none gives jobKeyOf(line).holds(key)
-		end 'shape'
-		if found then return Option.some(try i + 1 otherwise panic("fuzzlanes: a template of more lines than a Count"))
+		let found = match sought 'sought'
+			shaped(wanted) gives line == wanted
+			ofKey gives try (jobKeyOf(line) == key) otherwise false
+		end 'sought'
+		if found then return try i + 1 otherwise panic("fuzzlanes: a template of more lines than a Count")
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'writtenAt'
 
 // stepProblems are what keeps a fuzz job from reporting and uploading what its shards did when its night runs long: its fuzz
@@ -233,27 +312,27 @@ end 'writtenAt'
 function stepProblems(job Job) returns StringArray
 	var problems = StringArray.create(0)
 	let jobMinutes = match job.minutes 'job'
-		some(minutes) gives minutes
-		none gives 0 as Count
+		bounded(minutes) gives minutes
+		unbounded gives 0 as Count
 	end 'job'
 	let bounded = match job.stepMinutes 'step'
-		some(minutes) gives minutes < jobMinutes
-		none gives false
+		bounded(minutes) gives minutes < jobMinutes
+		unbounded gives false
 	end 'step'
 	if not bounded then problems.push("its fuzz step has no timeout-minutes under the job's, whose bound would cancel the upload: bound the step that begins `- {fuzzStepEnd}` below the job")
 	let uploaded = match job.uploaded 'uploaded'
-		some(path) gives path.clone()
-		none gives ""
+		said(path) gives path.clone()
+		unsaid gives ""
 	end 'uploaded'
-	if not job.out.isSome() 'unnamed'
+	if not job.out.isSaid() 'unnamed'
 		problems.push("its fuzz step names no FUZZ_OUT: give the env: of the step that begins `- {fuzzStepEnd}` one")
 	end 'unnamed' else if not job.out.holds(uploaded) 'partial'
-		let out = job.out.clone().unwrap()
+		let out = job.out.held("its out")
 		problems.push("it uploads '{uploaded}' and not its FUZZ_OUT whole, '{out}': write `path: {out}` in the step that begins `- {uploadStepWord}`")
 	end 'partial'
 	if not job.condition.holds(failureCondition) then problems.push("its upload is not under if: {failureCondition}: write `if: {failureCondition}` in the step that begins `- {uploadStepWord}`")
 	// A step with no bound of its own is a problem already, and has no seconds to give.
-	if job.sharded and job.stepMinutes.isSome() then problems.append(budgetProblems(job, seconds: secondsOf(job.stepMinutes.clone().unwrap())))
+	if job.sharded and job.stepMinutes.isBounded() then problems.append(budgetProblems(job, seconds: secondsOf(job.stepMinutes.held())))
 	return problems
 end 'stepProblems'
 
@@ -261,9 +340,9 @@ end 'stepProblems'
 function budgetProblems(job Job, seconds Count) returns StringArray
 	let wanted = budgetValue(seconds)
 	let line = "{budgetVariable}: {wanted}"
-	if not job.budget.isSome() then return ["its fuzz step gives its shards no {budgetVariable}: give the env: of the step that begins `- {fuzzStepEnd}` the line `{line}`"]
+	if not job.budget.isSaid() then return ["its fuzz step gives its shards no {budgetVariable}: give the env: of the step that begins `- {fuzzStepEnd}` the line `{line}`"]
 	if job.budget.holds(wanted) then return StringArray.create(0)
-	return ["its fuzz step gives its shards {budgetVariable} '{job.budget.clone().unwrap()}', and its bound is {seconds} s: write `{line}`"]
+	return ["its fuzz step gives its shards {budgetVariable} '{job.budget.held("its budget")}', and its bound is {seconds} s: write `{line}`"]
 end 'budgetProblems'
 
 // artifactProblems are the problems of the workflow's fuzz jobs, each at the line of the template that writes its job.
@@ -271,10 +350,10 @@ function artifactProblems(jobs Jobs, template String, lanes Lanes) returns Strin
 	var problems = StringArray.create(0)
 	for job in jobs 'jobs'
 		if not isFuzzJobName(job.key) then continue 'jobs'
-		let at = match writtenAt(template, lanes: lanes, key: job.key) 'at'
-			some(line) gives "{templatePath}:{line}"
-			none gives templatePath.clone()
-		end 'at'
+		var at = templatePath.clone()
+		if let line = try writtenAt(template, lanes: lanes, key: job.key) 'written'
+			at = "{templatePath}:{line}"
+		end 'written'
 		for problem in stepProblems(job) 'problems'
 			problems.push("{at}: {job.key}: {problem}")
 		end 'problems'
@@ -282,9 +361,9 @@ function artifactProblems(jobs Jobs, template String, lanes Lanes) returns Strin
 	return problems
 end 'artifactProblems'
 
-// boundOf is the bound in minutes of the fuzz job of the key that runs on the target, none where the nightly has no such job: a
-// job on the services runner runs on the services target, and every other one on each target of its matrix.
-function boundOf(jobs Jobs, key String, target String, runners NightlyTargets) returns Option with Count
+// boundOf is the bound in minutes of the fuzz job of the key that runs on the target, a miss where the nightly has no
+// such job: a job on the services runner runs on the services target, and every other one on each target of its matrix.
+function boundOf(jobs Jobs, key String, target String, runners NightlyTargets) returns Count throws Miss
 	for job in jobs 'jobs'
 		if job.key != key or not isFuzzJobName(key) then continue 'jobs'
 		var ran = runners.matrix.contains(target)
@@ -292,11 +371,11 @@ function boundOf(jobs Jobs, key String, target String, runners NightlyTargets) r
 		if job.runner.holds(runners.servicesRunner) then ran = runners.services == target
 		if not ran then continue 'jobs'
 		return match job.minutes 'minutes'
-			some(minutes) gives Option.some(minutes)
-			none gives Option.some(unlimitedJobMinutes)
+			bounded(minutes) gives minutes
+			unbounded gives unlimitedJobMinutes
 		end 'minutes'
 	end 'jobs'
-	return Option.none
+	throw Miss.notFound
 end 'boundOf'
 
 // marginOf is the most whole minutes within marginPercent of the bound.
@@ -322,22 +401,17 @@ function timeProblems(times String, jobs Jobs, runners NightlyTargets) returns S
 		if i == 0 or line == "" then continue 'rows'
 		let at = "{timesPath}:{try i + 1 otherwise panic("fuzzlanes: a table of more lines than a Count")}"
 		let cells = line.split("\t")
-		var row = Option.none as Option with Count
-		if cells.count() == timesColumns.count() then row = minutesOf(try cells.get(2) otherwise panic("fuzzlanes: a row of three cells"))
-		if not row.isSome() 'malformed'
+		let minutes = try timedMinutes(cells) otherwise 'malformed'
 			problems.push("{at}: {output.quoted(line)} is not a job, a target and whole minutes: write the three apart by tabs, or remove the line")
 			continue 'rows'
 		end 'malformed'
-		let minutes = row.unwrap()
 		let job = try cells.get(0) otherwise panic("fuzzlanes: a row of three cells")
 		let target = try cells.get(1) otherwise panic("fuzzlanes: a row of three cells")
 		let name = "{job} on {target}"
-		let found = boundOf(jobs, key: job, target: target, runners: runners)
-		if not found.isSome() 'unknown'
+		let bound = try boundOf(jobs, key: job, target: target, runners: runners) otherwise 'unknown'
 			problems.push("{at}: {name} is no job of the nightly: name a fuzz job and a target it runs on, or remove the row")
 			continue 'rows'
 		end 'unknown'
-		let bound = found.unwrap()
 		if measured.contains(name) then problems.push("{at}: {name} has two rows: keep one of them")
 		measured.push(name.clone())
 		if minutes > marginOf(bound) then problems.push("{at}: {name} takes {minutes} of its {bound} minutes, over {marginPercent}%: split the job's seeds over more jobs, one after another on a lane with few runners, and drop no seed")
@@ -353,8 +427,8 @@ function checkNightly(table String, template String, times String, hostTable tar
 	var problems = artifactProblems(jobs, template: template, lanes: lanes)
 	let hosts = try nightlyTargetsOf(hostTable)
 	for lane in lanes 'lanes'
-		if not lane.night.isSome() then continue 'lanes'
-		let night = lane.night.clone().unwrap()
+		if not lane.night.isNightly() then continue 'lanes'
+		let night = lane.night.held()
 		if night.hosts != NightlyHosts.modelWindows then continue 'lanes'
 		let flag = "--model={hosts.modelWindows}"
 		if not night.flags.contains(flag) then problems.push("{tablePath}:{lane.line}: the {night.hosts.rawValue} matrix selects {flag}: give that flag in nightly-flags")

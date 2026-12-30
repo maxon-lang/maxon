@@ -7,6 +7,7 @@
 // the debugger puts the instruction back, arms the single step (mdscr_el1.SS) and answers; the step raises EXC_BREAKPOINT
 // with subcode 0 past the instruction, by the same thread (its id); the debugger disarms the step, plants the trap again and
 // answers, and the child runs to its exit, 0. A failed step ends the child's tree, so no child outlives the case.
+// with: process_facts
 //> one thread at the entry true
 //> hit the trap true
 //> stepped past it true
@@ -66,9 +67,8 @@ function wordOf(words MachRegisterWords, at ElementIndex) returns RegisterWord
 end 'wordOf'
 
 function threadIdOf(task MachTask, thread MachThread) returns DebuggeeThreadId
-	let identity = task.identity(thread)
-	if not identity.isSome() then return 0
-	return identity.unwrap().threadId
+	let identity = try task.identity(thread) otherwise return 0
+	return identity.threadId
 end 'threadIdOf'
 
 // abandoned ends, reaps and releases a child that a failed step leaves suspended or stopped, and gives that step's code.
@@ -113,9 +113,7 @@ function main() returns ExitCode
 	let original = try task.readMemory(entry, count: instructionBytes) otherwise return abandoned(child, task: task, code: 12)
 	try task.writeCode(entry, content: trapBytes()) otherwise return abandoned(child, task: task, code: 13)
 	if not task.resume() then return abandoned(child, task: task, code: 14)
-	let hit = task.receive(receiveBudgetMs)
-	if not hit.isSome() then return abandoned(child, task: task, code: 15)
-	var stop = hit.unwrap()
+	var stop = try task.receive(receiveBudgetMs) otherwise return abandoned(child, task: task, code: 15)
 	let hitState = try task.state(stop.thread, flavor: MachStateFlavor.general) otherwise return abandoned(child, task: task, code: 16)
 	let entryWord = try entry as RegisterWord otherwise panic("an address of user space is below the sign bit")
 	print("hit the trap {stop.kind == MachExceptionKind.breakpoint and stop.subcode == entryWord and wordOf(hitState, at: programCounterWord) == entryWord}\n")
@@ -123,9 +121,7 @@ function main() returns ExitCode
 	try task.writeCode(entry, content: original) otherwise return abandoned(child, task: task, code: 17)
 	try task.setSingleStep(stop.thread, stepping: true) otherwise return abandoned(child, task: task, code: 18)
 	if not task.reply(stop, handled: true) then return abandoned(child, task: task, code: 19)
-	let stepped = task.receive(receiveBudgetMs)
-	if not stepped.isSome() then return abandoned(child, task: task, code: 20)
-	var step = stepped.unwrap()
+	var step = try task.receive(receiveBudgetMs) otherwise return abandoned(child, task: task, code: 20)
 	let stepState = try task.state(step.thread, flavor: MachStateFlavor.general) otherwise return abandoned(child, task: task, code: 21)
 	print("stepped past it {step.kind == MachExceptionKind.breakpoint and step.subcode == 0 and wordOf(stepState, at: programCounterWord) != entryWord}\n")
 	print("the same thread {hitThread != 0 and threadIdOf(task, thread: step.thread) == hitThread}\n")
@@ -135,6 +131,6 @@ function main() returns ExitCode
 	let code = try child.wait() otherwise return abandoned(child, task: task, code: 25)
 	task.close()
 	child.release()
-	print("exit {code.exitCode().unwrap()}\n")
+	print("exit {codeOfExit(code)}\n")
 	return 0
 end 'main'

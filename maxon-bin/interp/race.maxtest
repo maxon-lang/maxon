@@ -129,9 +129,7 @@ end 'an access from another family starts the place again'
 let readObject = 7 as Count
 
 function expectReader(label String, mutates spans ReadSpans, index Count, t Count, clocks Clocks, want Count)
-	let found = spans.unorderedReader(readObject, index: index, t: t, clocks: clocks)
-	var got = noRacer
-	if found.isSome() then got = found.unwrap()
+	let got = try spans.unorderedReader(readObject, index: index, t: t, clocks: clocks) otherwise noRacer
 	if got != want then panic("{label}: index {index} has the unordered reader {got}, wanted {want}")
 end 'expectReader'
 
@@ -462,17 +460,17 @@ function writesAtIndex(mutates w Walk, n ir.Word, addr ir.Reg, src ir.Reg)
 end 'writesAtIndex'
 
 // mainOverSlot is main whose loop of count indices runs chunk with the address of a slot of main as its environment.
-function mainOverSlot(mutates p ast.Project, consumes chunk ir.IrFunction, count ir.Word, cap Option with ir.Word) returns ir.IrFunction
+function mainOverSlot(mutates p ast.Project, consumes chunk ir.IrFunction, count ir.Word, cap LoopCap) returns ir.IrFunction
 	var b = Fn.main(p)
 	let (_, lent) = lentSlot(b)
-	_ = runLoop(b, body: chunk, count: count, env: Option.some(lent), cap: cap)
+	_ = runLoop(b, body: chunk, count: count, environment: LoopEnvironment.lent(lent), cap: cap)
 	return b.idle()
 end 'mainOverSlot'
 
 // loopOverArray runs chunk as a loop of count indices whose environment holds array.
 function loopOverArray(mutates b Fn, consumes chunk ir.IrFunction, count ir.Word, array ir.Reg)
 	let env = environment(b, words: ir.regs1(array))
-	_ = runLoop(b, body: chunk, count: count, env: Option.some(env))
+	_ = runLoop(b, body: chunk, count: count, environment: LoopEnvironment.lent(env))
 end 'loopOverArray'
 
 // endsAfterReading reads the first element of the array, drops it, and ends the function.
@@ -493,7 +491,7 @@ function arrayOfZeros(mutates b Fn, count ir.Word) returns ir.Reg
 end 'arrayOfZeros'
 
 // endsSharing is main whose loop's first and last iterations write one slot of main.
-function endsSharing(mutates p ast.Project, count ir.Word, cap Option with ir.Word) returns ir.IrFunction
+function endsSharing(mutates p ast.Project, count ir.Word, cap LoopCap) returns ir.IrFunction
 	var w = Walk.start(p)
 	let one = w.fn.konst(1)
 	writesAtIndex(w, n: 0, addr: w.env, src: one)
@@ -504,8 +502,6 @@ end 'endsSharing'
 
 typealias LoopCounts = Array with ir.Word
 
-typealias LoopCap = Option with ir.Word
-
 typealias LoopCaps = Array with LoopCap
 
 let sharingCounts = LoopCounts from [2, 3, 8, 100]
@@ -515,7 +511,7 @@ let oneWorker = 1 as ir.Word
 
 test 'two iterations that write one place race under every schedule'
 	for count in sharingCounts 'counts'
-		for cap in LoopCaps from [LoopCap.none, LoopCap.some(oneWorker)] 'caps'
+		for cap in LoopCaps from [LoopCap.uncapped, LoopCap.capped(oneWorker)] 'caps'
 			var p = ir.irProject()
 			let main = endsSharing(p, count: count, cap: cap)
 			expectRaceAtEverySeed("{count} indices", p: p, main: main, others: ir.IrFunctionList.create(0), fragment: "writes slot s0 of main")
@@ -525,7 +521,7 @@ end 'two iterations that write one place race under every schedule'
 
 test 'a race of two iterations names the indices of their chunks'
 	var p = ir.irProject()
-	let pair = endsSharing(p, count: 2, cap: Option.some(oneWorker))
+	let pair = endsSharing(p, count: 2, cap: LoopCap.capped(oneWorker))
 	let out = runOracles(p, main: pair, others: ir.IrFunctionList.create(0), seed: 0)
 	expectOracle("two indices", out: out, oracle: Oracle.dataRace, fragment: "chunk (iteration 1 of a parallel loop) writes slot s0 of main")
 	expectOracle("two indices", out: out, oracle: Oracle.dataRace, fragment: "which chunk (iteration 0 of a parallel loop) wrote")
@@ -533,7 +529,7 @@ test 'a race of two iterations names the indices of their chunks'
 	let one = w.fn.konst(1)
 	w.fn.emit(ir.newStoreAt(w.env, src: one))
 	let chunk = w.done()
-	let all = mainOverSlot(p, chunk: chunk, count: 100, cap: Option.some(oneWorker))
+	let all = mainOverSlot(p, chunk: chunk, count: 100, cap: LoopCap.capped(oneWorker))
 	expectRaceAtEverySeed("100 indices", p: p, main: all, others: ir.IrFunctionList.create(0), fragment: "which chunk (iterations 0 to ")
 end 'a race of two iterations names the indices of their chunks'
 
@@ -597,7 +593,7 @@ test 'the chunks one worker runs share nothing of what the runtime keeps for it'
 	_ = w.fn.runtime(ir.Rt.rtReturnScratchBytes, kind: ir.IrKind.kindScalar, args: ir.regs1(scratch))
 	let chunk = w.done()
 	var b = Fn.main(p)
-	_ = runLoop(b, body: chunk, count: 100, cap: Option.some(oneWorker))
+	_ = runLoop(b, body: chunk, count: 100, cap: LoopCap.capped(oneWorker))
 	expectRaceFreeAtEverySeed("one worker", p: p, main: b.idle(), others: others1(helper))
 end 'the chunks one worker runs share nothing of what the runtime keeps for it'
 
@@ -649,7 +645,7 @@ function nestedLoops(mutates p ast.Project, sharing Sharing) returns ir.IrFuncti
 	var outer = Walk.start(p)
 	let (array, _, base) = ownPart(outer, length: inners)
 	let passed = environment(outer.fn, words: ir.regs2(array, b: base))
-	_ = runLoop(outer.fn, body: innerChunk, count: inners, env: Option.some(passed))
+	_ = runLoop(outer.fn, body: innerChunk, count: inners, environment: LoopEnvironment.lent(passed))
 	if sharing == Sharing.none then _ = outer.fn.elemLoad(array, index: base, filled: false)
 	let outerChunk = outer.done()
 	var b = Fn.main(p)
@@ -733,7 +729,7 @@ test 'an iteration races with the coroutine that another iteration started and a
 	let one = w.fn.konst(1)
 	writesAtIndex(w, n: 1, addr: w.env, src: one)
 	let chunk = w.done()
-	let main = mainOverSlot(p, chunk: chunk, count: 2, cap: Option.none)
+	let main = mainOverSlot(p, chunk: chunk, count: 2, cap: LoopCap.uncapped)
 	for seed in 0 upto loopSeeds 'seeds'
 		let out = runOracles(p, main: main, others: others1(writer), seed: seedOfTest(seed))
 		for fragment in ["writes slot s0 of main", "writer (coroutine)", "chunk (iteration 1 of a parallel loop)"] 'fragments'

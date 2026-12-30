@@ -69,7 +69,7 @@ let elfNoSections = 0 as Count
 function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList) returns Image
 	let binds = imports.count() > 0
 	let binding = ElfBinding.of(imports)
-	let framed = layout.frames.isSome()
+	let framed = layout.frames.hasFrames()
 	var headerCount = elfImportingHeaders(arch) if binds else elfStaticHeaderCount
 	if framed then headerCount = table.successor(headerCount)
 	for room in layout.partRooms 'parts'
@@ -82,8 +82,8 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	let framesAt = table.alignUp(layout.constSize, alignment: wordBytes) if framed else layout.constSize
 	let framesOffset = target.sum(constOffset, b: framesAt)
 	let frames = match layout.frames 'frames'
-		some(rows) gives rows.bytes(elfAddress(framesOffset), codeAddress: elfAddress(codeOffset))
-		none gives ByteArray.create(0)
+		recorded(rows) gives rows.bytes(elfAddress(framesOffset), codeAddress: elfAddress(codeOffset))
+		frameless gives ByteArray.create(0)
 	end 'frames'
 	let framesEnd = target.sum(framesAt, b: frames.count())
 	let tablesAt = table.alignUp(framesEnd, alignment: wordBytes)
@@ -144,8 +144,8 @@ function buildElfImage(arch ast.TargetArch, layout ImageLayout, imports NameList
 	var image = Image.asInFile(file, format: ast.ImageFormat.elf, base: elfLoadAddress, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset, iatRva: wordsOffset if binds else 0, importSlots: imports.count())
 	image.partSections = partSections
 	match layout.frames 'rows'
-		some(rows) then image.partRows = Option.some(FramePartRows.make(target.sum(framesOffset, b: rows.partRowsAt()), count: rows.partRows, header: framesOffset))
-		none then break 'rows'
+		recorded(rows) then image.partRows = FrameRows.recorded(FramePartRows.make(target.sum(framesOffset, b: rows.partRowsAt()), count: rows.partRows, header: framesOffset))
+		frameless then break 'rows'
 	end 'rows'
 	return image
 end 'buildElfImage'

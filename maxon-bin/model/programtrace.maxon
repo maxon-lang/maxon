@@ -36,9 +36,9 @@ let notesAt = 896 as Count
 let notesBytes = 68 as Count
 
 extension NodeBody
-	function traceSteps() returns Option with ProgramSteps
+	function traceSteps() returns ProgramSteps throws Miss
 		return match self 'image'
-			systemProgram(name) gives programSteps(name)
+			systemProgram(name) gives try programSteps(name)
 			directory or
 			link or
 			image or
@@ -49,7 +49,7 @@ extension NodeBody
 			regular or
 			fixed or
 			own or
-			descriptor gives Option.none
+			descriptor throws Miss.notFound
 		end 'image'
 	end 'traceSteps'
 end 'NodeBody'
@@ -72,20 +72,20 @@ extension Tree
 	end 'loaderFile'
 end 'Tree'
 
-function sleepSpan(text String) returns Option with Count
+function sleepSpan(text String) returns Count throws Miss
 	let parts = text.split(".")
-	if parts.count() > 2 then return Option.none
-	let seconds = try Count.fromString(table.itemAt(parts, at: 0)) otherwise return Option.none
-	var whole = try seconds * nanosPerSecond otherwise return Option.none
+	if parts.count() > 2 then throw Miss.notFound
+	let seconds = try Count.fromString(table.itemAt(parts, at: 0)) otherwise throw Miss.notFound
+	var whole = try seconds * nanosPerSecond otherwise throw Miss.notFound
 	if parts.count() == 2 'fraction'
 		var place = nanosPerSecond
 		for digit in table.itemAt(parts, at: 1).toByteArray() 'places'
-			if digit < '0' or digit > '9' or place == 1 then return Option.none
+			if digit < '0' or digit > '9' or place == 1 then throw Miss.notFound
 			place = place / 10
-			whole = try whole + (digit - '0') * place otherwise return Option.none
+			whole = try whole + (digit - '0') * place otherwise throw Miss.notFound
 		end 'places'
 	end 'fraction'
-	return Option.some(whole)
+	return whole
 end 'sleepSpan'
 
 type TraceFile implements Equatable
@@ -96,36 +96,100 @@ type TraceFile implements Equatable
 		return device == other.device and inode == other.inode
 	end 'equals'
 
-	static function regular(mutates memory Memory) returns Option with TraceFile
+	static function regular(mutates memory Memory) returns TraceFile throws Miss
 		let mode = try memory.loadWord(traceBuffer + linuxStatModeOffset, width: ir.RawWidth.width32) otherwise panic("model: missing stat result")
-		if (mode and linuxModeTypeMask) != linuxModeRegular then return Option.none
+		if (mode and linuxModeTypeMask) != linuxModeRegular then throw Miss.notFound
 		let device = try memory.loadWord(traceBuffer + linuxStatDeviceOffset, width: ir.RawWidth.width64) otherwise panic("model: missing stat result")
 		let inode = try memory.loadWord(traceBuffer + linuxStatInodeOffset, width: ir.RawWidth.width64) otherwise panic("model: missing stat result")
-		return Option.some(TraceFile{device: device, inode: inode})
+		return TraceFile{device: device, inode: inode}
 	end 'regular'
 end 'TraceFile'
+
+// TraceOperand is the file that a program's argument names for it to read, where it has one.
+union TraceOperand
+	noOperand
+	operand(text String)
+
+	// text is the file that is named, and throws where none is.
+	function text() returns String throws Miss
+		return match self 'named'
+			noOperand throws Miss.notFound
+			operand(text) gives text.clone()
+		end 'named'
+	end 'text'
+
+	// namesNoFile is whether the program is to read its standard input.
+	function namesNoFile() returns bool
+		return match self 'named'
+			noOperand gives true
+			operand(text) gives text == "-"
+		end 'named'
+	end 'namesNoFile'
+end 'TraceOperand'
+
+// TraceLibrary is the fd of the library that the loader has open, while it has one.
+union TraceLibrary
+	unopened
+	library(fd Count)
+end 'TraceLibrary'
+
+// TraceOutput is the regular file that a program's output goes to, where it is known to be one.
+union TraceOutput
+	unknownOutput
+	regular(file TraceFile)
+
+	function isRegular() returns bool
+		return match self 'output'
+			regular gives true
+			unknownOutput gives false
+		end 'output'
+	end 'isRegular'
+
+	function isFile(file TraceFile) returns bool
+		return match self 'output'
+			regular(written) gives written == file
+			unknownOutput gives false
+		end 'output'
+	end 'isFile'
+end 'TraceOutput'
 
 type ProgramTrace
 	var steps as ProgramSteps
 	var at = 0 as Count
-	var operand = Option.none as Option with String
+	var operand = TraceOperand.noOperand
 	var input = backend.linuxStdinFd as Count
-	var library = Option.none as Option with Count
+	var library = TraceLibrary.unopened
 	var bytes = 0 as Count
 	var written = 0 as Count
-	var output = Option.none as Option with TraceFile
+	var output = TraceOutput.unknownOutput
 
 	static function start(consumes body ProgramSteps, args Texts) returns ProgramTrace
 		var steps = loaderSteps.clone()
 		steps.append(body)
 		var trace = ProgramTrace{steps: steps}
-		if args.count() > 1 then trace.operand = Option.some(table.itemAt(args, at: 1).clone())
+		if args.count() > 1 then trace.operand = TraceOperand.operand(table.itemAt(args, at: 1).clone())
 		return trace
 	end 'start'
 
 	function action() returns ProgramStep
 		return table.itemAt(steps, at: at)
 	end 'action'
+
+	// libraryFd is the fd of the library that the loader has open, which a step on it asks for.
+	function libraryFd() returns Count
+		return match library 'loader'
+			library(fd) gives fd
+			unopened gives panic("model: a step on a library that the loader has not opened")
+		end 'loader'
+	end 'libraryFd'
+
+	// readsOutput is what the program learns of its output by the status that a call has just given it.
+	function readsOutput(mutates self, mutates memory Memory)
+		output = TraceOutput.unknownOutput
+		if let file = try TraceFile.regular(memory) 'regular'
+			output = TraceOutput.regular(file)
+		end 'regular'
+	end 'readsOutput'
 
 	function toStep(mutates self, action ProgramStep)
 		for (position, step) in steps.enumerated() 'steps'
@@ -142,16 +206,16 @@ type ProgramTrace
 		return match action 'args'
 			openCache gives traceOpen(memory, path: "/etc/{cacheName}", flags: linuxOpenCloseOnExec)
 			openLibc gives traceOpen(memory, path: "/lib/{libcDirectory}/{libcName}", flags: linuxOpenCloseOnExec)
-			statLibrary gives traceStat(library.clone().unwrap())
-			closeLibrary gives [library.clone().unwrap()] as Words
-			readHeader gives [library.clone().unwrap(), traceBuffer, headerRead] as Words
-			preadHeaders gives [library.clone().unwrap(), traceBuffer, programHeadersBytes, programHeadersAt] as Words
-			preadProperties gives [library.clone().unwrap(), traceBuffer, propertiesBytes, propertiesAt] as Words
-			preadNotes gives [library.clone().unwrap(), traceBuffer, notesBytes, notesAt] as Words
+			statLibrary gives traceStat(self.libraryFd())
+			closeLibrary gives [self.libraryFd()] as Words
+			readHeader gives [self.libraryFd(), traceBuffer, headerRead] as Words
+			preadHeaders gives [self.libraryFd(), traceBuffer, programHeadersBytes, programHeadersAt] as Words
+			preadProperties gives [self.libraryFd(), traceBuffer, propertiesBytes, propertiesAt] as Words
+			preadNotes gives [self.libraryFd(), traceBuffer, notesBytes, notesAt] as Words
 			getrandom gives [traceBuffer, bytesPerWord, linuxGetrandomNonblock] as Words
 			clockNanosleep gives [linuxClockRealtime, 0, traceTimespec, traceRemainder] as Words
 			statOutput gives traceStat(out)
-			openInput gives traceOpen(memory, path: operand.clone().unwrap(), flags: linuxAccessReadOnly)
+			openInput gives traceOpen(memory, path: try operand.text() otherwise panic("model: an open of an input that no argument names"), flags: linuxAccessReadOnly)
 			statInput gives traceStat(input)
 			fadvise64 gives [input, 0, 0, linuxFadvSequential] as Words
 			readInput gives [input, traceBuffer, catBufferBytes] as Words
@@ -179,12 +243,14 @@ end 'traceOpen'
 extension Machine
 	function receivedTrace(mutates self, mutates trace ProgramTrace, answer Count)
 		let step = trace.action()
-		let error = errnoOf(answer)
-		if error.isSome() and step != ProgramStep.fadvise64 'failed'
-			if (step == ProgramStep.readInput or step == ProgramStep.writeOutput) and error.holds(linuxEintr) then return
-			self.gap(GapKind.processes, what: "system program {step.name} failed with errno {error.unwrap()}")
-			return
-		end 'failed'
+		if step != ProgramStep.fadvise64 'checked'
+			try requireSuccess(answer) otherwise (refusal) 'failed'
+				let errno = refusal.errno()
+				if (step == ProgramStep.readInput or step == ProgramStep.writeOutput) and errno == linuxEintr then return
+				self.gap(GapKind.processes, what: "system program {step.name} failed with errno {errno}")
+				return
+			end 'failed'
+		end 'checked'
 		if step == ProgramStep.writeOutput 'write'
 			if answer == 0 'stalled'
 				self.gap(GapKind.processes, what: "cat write made no progress")
@@ -202,19 +268,20 @@ extension Machine
 			trace.bytes = answer
 			trace.written = 0
 		end 'read'
-		if step == ProgramStep.statInput and trace.output.isSome() 'input'
-			let file = TraceFile.regular(memory)
-			if file.holds(trace.output.clone().unwrap()) 'alias'
-				self.gap(GapKind.processes, what: "cat input file is output file")
-				return
-			end 'alias'
+		if step == ProgramStep.statInput and trace.output.isRegular() 'input'
+			if let file = try TraceFile.regular(memory) 'regular'
+				if trace.output.isFile(file) 'alias'
+					self.gap(GapKind.processes, what: "cat input file is output file")
+					return
+				end 'alias'
+			end 'regular'
 		end 'input'
 		match step 'answer'
 			openCache or
-			openLibc then trace.library = Option.some(answer)
+			openLibc then trace.library = TraceLibrary.library(answer)
 			openInput then trace.input = answer
-			closeLibrary then trace.library = Option.none
-			statOutput then trace.output = TraceFile.regular(memory)
+			closeLibrary then trace.library = TraceLibrary.unopened
+			statOutput then trace.readsOutput(memory)
 			statInput or
 			writeOutput or
 			readInput or
@@ -233,7 +300,7 @@ extension Machine
 			exitFailure then panic("model: exit_group returned")
 		end 'answer'
 		trace.at = table.successor(trace.at)
-		if trace.action() == ProgramStep.openInput and (not trace.operand.isSome() or trace.operand.clone().unwrap() == "-") then trace.at = table.successor(trace.at)
+		if trace.action() == ProgramStep.openInput and trace.operand.namesNoFile() then trace.at = table.successor(trace.at)
 	end 'receivedTrace'
 
 	function startTrace(mutates self, consumes image ExecImage)
@@ -242,7 +309,7 @@ extension Machine
 			elf(start) gives start
 			pe gives panic("model: a Linux system program on Windows")
 		end 'image'
-		let sp = try initialStack(memory, start: entry, args: image.args, env: image.env, random: system.auxRandom, path: Option.some(image.path.clone())) otherwise panic("model: a system program's arguments outside its stack")
+		let sp = try initialStack(memory, start: entry, args: image.args, env: image.env, random: system.auxRandom, path: ExecPath.path(image.path.clone())) otherwise panic("model: a system program's arguments outside its stack")
 		thread.enterImage(entry.entry, sp: sp)
 		thread.running = Running.intrinsicRunning(thread.comm.clone())
 		memory.races.resume(watched)
@@ -250,7 +317,11 @@ extension Machine
 	end 'startTrace'
 
 	function traceArguments(mutates self, image ExecImage)
-		let trace = ProgramTrace.start(image.steps.clone().unwrap(), args: image.args)
+		let body = match image.steps 'image'
+			traced(steps) gives steps.clone()
+			ownCode gives panic("model: a trace of an image that runs its own code")
+		end 'image'
+		let trace = ProgramTrace.start(body, args: image.args)
 		let first = table.itemAt(trace.steps, at: loaderSteps.count())
 		if (first == ProgramStep.exitSuccess or first == ProgramStep.exitFailure) and image.args.count() == 2 'constant'
 			let option = table.itemAt(image.args, at: 1)
@@ -265,12 +336,10 @@ extension Machine
 				return
 			end 'arguments'
 			let text = table.itemAt(image.args, at: 1)
-			let span = sleepSpan(text)
-			if not span.isSome() 'duration'
+			let nanos = try sleepSpan(text) otherwise 'duration'
 				self.gap(GapKind.processes, what: "sleep duration {text}")
 				return
 			end 'duration'
-			let nanos = span.unwrap()
 			try memory.storeWords(traceTimespec, words: [nanos / nanosPerSecond, nanos mod nanosPerSecond] as Words) otherwise panic("model: a sleep request outside its stack")
 		end 'sleep'
 		if trace.steps.contains(ProgramStep.openInput) 'cat'
@@ -278,15 +347,14 @@ extension Machine
 				self.gap(GapKind.processes, what: "cat with several inputs")
 				return
 			end 'many'
-			if trace.operand.isSome() 'file'
-				let path = trace.operand.clone().unwrap()
+			if let path = try trace.operand.text() 'file'
 				if (path.startsWith("-") and path != "-") or path.byteLength() >= pathBytes 'unknown'
 					self.gap(GapKind.processes, what: "cat argument {path}")
 					return
 				end 'unknown'
 			end 'file'
 		end 'cat'
-		process.trace = Option.some(trace)
+		process.trace = Tracing.tracing(trace)
 	end 'traceArguments'
 
 	function answeredTrace(mutates self, value Count)
@@ -295,13 +363,16 @@ extension Machine
 	end 'answeredTrace'
 
 	function traceStep(mutates self)
-		if thread.resume != Resume.answered and (thread.broken.isSome() or self.signalDue()) 'signal'
+		if thread.resume != Resume.answered and (thread.broken.isBroken() or self.signalDue()) 'signal'
 			if self.switchesAt(SwitchPoint.signalEntry) then return
 			if self.signalDue() 'taken'
 				self.signalAtStart()
 				return
 			end 'taken'
-			let wait = exchange(thread.broken, value: BrokenWait.none).unwrap()
+			let wait = match consumes exchange(thread.broken, value: WaitBreak.unbroken) 'cut'
+				broken(left) gives left
+				unbroken gives panic("model: a traced thread that resumes with no broken wait and no signal")
+			end 'cut'
 			match consumes self.brokenOff(wait, handled: false, restarts: false) 'broken'
 				remade then return
 				resumed then self.block(wait)
@@ -311,8 +382,8 @@ extension Machine
 		end 'signal'
 		if self.ticked() then return
 		let action = match process.trace 'trace'
-			some(active) gives active.action()
-			none gives panic("model: a system program without a trace")
+			tracing(active) gives active.action()
+			untraced gives panic("model: a system program without a trace")
 		end 'trace'
 		let number = action.number()
 		if self.switchesAt(SwitchPoint.syscall(number)) then return
@@ -323,20 +394,24 @@ extension Machine
 			value = thread.regs.word(syscallResult())
 		end 'woken' else 'enter'
 			let args = match process.trace 'arguments'
-				some(active) gives active.argsFor(action, memory: memory)
-				none gives panic("model: no program to make a system call")
+				tracing(active) gives active.argsFor(action, memory: memory)
+				untraced gives panic("model: no program to make a system call")
 			end 'arguments'
-			let answer = self.registeredCall(number, args: args)
-			if not answer.isSome() then return
-			value = answer.unwrap()
+			match self.registeredCall(number, args: args) 'call'
+				returned(given) then value = given
+				unreturned then return
+			end 'call'
 			thread.regs.setWord(syscallResult(), value: value)
 			if action == ProgramStep.exitSuccess or action == ProgramStep.exitFailure 'refused'
 				self.gap(GapKind.processes, what: "exit_group refused in a system program")
 				return
 			end 'refused'
 		end 'enter'
-		var trace = exchange(process.trace, value: Option.none as Option with ProgramTrace).unwrap()
+		var trace = match consumes exchange(process.trace, value: Tracing.untraced) 'taken'
+			tracing(active) gives active
+			untraced gives panic("model: a system program without a trace")
+		end 'taken'
 		self.receivedTrace(trace, answer: value)
-		process.trace = Option.some(trace)
+		process.trace = Tracing.tracing(trace)
 	end 'traceStep'
 end 'Machine'

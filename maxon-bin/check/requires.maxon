@@ -20,13 +20,13 @@ end 'refusesPreconditionValue'
 // suppliedTerm is the first comparison of the precondition of the call info that names its receiver, for a call whose site
 // supplies the receiver itself, which no source names and so no guard can prove. It reads the lowered precondition alone,
 // before any range analysis.
-function suppliedTerm(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns Option with ast.RequireTerm
+function suppliedTerm(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns ast.RequireTerm throws ast.Miss
 	let owner = preconditionsOf(p, ms: ms, info: info)
-	if owner == ast.noFunc then return Option.none
+	if owner == ast.noFunc then throw ast.Miss.notFound
 	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).preconditions 'terms'
-		if term.x.root == ast.RequireRoot.requireReceiver or term.y.root == ast.RequireRoot.requireReceiver then return Option.some(term.clone())
+		if term.x.root == ast.RequireRoot.requireReceiver or term.y.root == ast.RequireRoot.requireReceiver then return term.clone()
 	end 'terms'
-	return Option.none
+	throw ast.Miss.notFound
 end 'suppliedTerm'
 
 // CallSite is the code that makes a call, which the error of a precondition the call does not prove names, with the place to
@@ -99,20 +99,16 @@ end 'startOf'
 // rangeAssumeRequires makes the precondition of the function being walked known where its body starts.
 function rangeAssumeRequires(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
 	for term in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions 'terms'
-		let x = ownSide(r, p: p, ms: ms, side: term.x)
-		let y = ownSide(r, p: p, ms: ms, side: term.y)
-		if x.isSome() and y.isSome() 'known'
-			let xs = x.unwrap()
-			let ys = y.unwrap()
-			rangeAssume(r, x: xs, op: term.op, y: ys)
-			rangeAssume(r, x: ys, op: flippedComparison(term.op), y: xs)
-		end 'known'
+		let x = try ownSide(r, p: p, ms: ms, side: term.x) otherwise continue 'terms'
+		let y = try ownSide(r, p: p, ms: ms, side: term.y) otherwise continue 'terms'
+		rangeAssume(r, x: x, op: term.op, y: y)
+		rangeAssume(r, x: y, op: flippedComparison(term.op), y: x)
 	end 'terms'
 end 'rangeAssumeRequires'
 
 // ownSide is a side of the precondition of the function being walked, as its body sees it where it starts.
-function ownSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns Option with CompareSide
-	if not side.isPlace() then return constantCompareSide(p, ms: ms, side: side)
+function ownSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns CompareSide throws ast.Miss
+	if not side.isPlace() then return try constantCompareSide(p, ms: ms, side: side)
 	var holder = 0 as ast.LocalID
 	if side.root == ast.RequireRoot.requireReceiver 'receiver'
 		holder = ast.receiverLocal(p, ms: ms, f: r.fn)
@@ -126,9 +122,9 @@ function ownSide(r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSi
 				break 'locals'
 			end 'match'
 		end 'locals'
-		if not found then return Option.none
+		if not found then throw ast.Miss.notFound
 	end 'param'
-	return placedSide(r, p: p, ms: ms, at: Place.local(slotOf(r, local: holder)), side: side)
+	return try placedSide(r, p: p, ms: ms, at: Place.local(slotOf(r, local: holder)), side: side)
 end 'ownSide'
 
 // paramOrdinal is the index among the parameters of f of the parameter whose local's paramIndex is index, which counts the
@@ -140,66 +136,64 @@ end 'paramOrdinal'
 
 // placedSide is the side that the place at of the caller's or the callee's own, extended by the path and the count of side,
 // is, moved by side's by.
-function placedSide(r Ranges, p ast.Project, ms ast.ModuleState, at Place, side ast.RequireSide) returns Option with CompareSide
+function placedSide(r Ranges, p ast.Project, ms ast.ModuleState, at Place, side ast.RequireSide) returns CompareSide throws ast.Miss
 	var place = at.clone()
 	for d in 0 upto side.depth 'fields'
 		let field = side.first if d == 0 else side.second
-		match consumes placeField(place, field: field) 'deeper'
-			some(q) then place = q
-			none then return Option.none
-		end 'deeper'
+		place = try placeField(place, field: field)
 	end 'fields'
 	if side.counted 'count'
-		if place.counted then return Option.none
+		if place.counted then throw ast.Miss.notFound
 		place = placeCount(place)
 	end 'count'
-	let by = sideMove(p, ms: ms, side: side)
-	if not by.isSome() then return Option.none
+	let by = try sideMove(p, ms: ms, side: side)
 	let span = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: place, t: side.ty)
-	return Option.some(CompareSide.placed(place, span: span, by: by.unwrap()))
+	return CompareSide.placed(place, span: span, by: by)
 end 'placedSide'
 
 // constantCompareSide is the side that a number or a constant moved by a number and a constant is, where each constant has one
 // value.
-function constantCompareSide(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns Option with CompareSide
-	let by = sideMove(p, ms: ms, side: side)
-	if not by.isSome() then return Option.none
-	if side.root == ast.RequireRoot.requireLiteral then return Option.some(CompareSide.constant(by.unwrap()))
-	let value = oneConstantValue(p, ms: ms, ref: side.constant)
-	if not value.isSome() then return Option.none
-	return Option.some(CompareSide.constant(value.unwrap().add(by.unwrap())))
+function constantCompareSide(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns CompareSide throws ast.Miss
+	let by = try sideMove(p, ms: ms, side: side)
+	if side.root == ast.RequireRoot.requireLiteral then return CompareSide.constant(by)
+	let value = try oneConstantValue(p, ms: ms, ref: side.constant)
+	return CompareSide.constant(value.add(by))
 end 'constantCompareSide'
 
 // sideMove is how far a side is moved: its number, and the value of the constant it is moved by, where it has one value.
-function sideMove(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns Option with ast.I128
-	if side.moved == ast.RequireMove.moveNone then return Option.some(side.by.clone())
-	let value = oneConstantValue(p, ms: ms, ref: side.offset)
-	if not value.isSome() then return Option.none
-	if side.moved == ast.RequireMove.moveDown then return Option.some(side.by.sub(value.unwrap()))
-	return Option.some(side.by.add(value.unwrap()))
+function sideMove(p ast.Project, ms ast.ModuleState, side ast.RequireSide) returns ast.I128 throws ast.Miss
+	if side.moved == ast.RequireMove.moveNone then return side.by.clone()
+	let value = try oneConstantValue(p, ms: ms, ref: side.offset)
+	if side.moved == ast.RequireMove.moveDown then return side.by.sub(value)
+	return side.by.add(value)
 end 'sideMove'
 
 // oneConstantValue is the number that a constant is, where it is one.
-function oneConstantValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Option with ast.I128
-	let constant = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return Option.none
+function oneConstantValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.I128 throws ast.Miss
+	let constant = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise throw ast.Miss.notFound
 	return match constant.number 'number'
-		between(low, high) gives Option.some(low.clone()) if low.eq(high) else Option.none
+		between(low, high) gives try onlyNumber(low, high: high)
 		noNumber or
-		rawsRefused gives Option.none
+		rawsRefused throws ast.Miss.notFound
 	end 'number'
 end 'oneConstantValue'
+
+// onlyNumber is the number that lies from low to high, where only one does.
+function onlyNumber(low ast.I128, high ast.I128) returns ast.I128 throws ast.Miss
+	if not low.eq(high) then throw ast.Miss.notFound
+	return low.clone()
+end 'onlyNumber'
 
 // rangeAssume makes 'x op y' known in the current state, as a condition that holds narrows it: the span of x's place, and
 // how far it lies from y's.
 function rangeAssume(mutates r Ranges, x CompareSide, op String, y CompareSide)
-	if not x.at.isSome() or isDead(r, s: r.st) then return
+	if not x.at.isPlaced() or isDead(r, s: r.st) then return
 	let at = x.place()
 	var st = r.st
 	let from = r.st
-	if y.at.isSome() and not y.place().same(at) 'relation'
-		match consumes comparedGap(op, dx: x.by, dy: y.by, exact: true) 'gap'
-			some(gap) then rangeRelateBy(r, st: st, from: from, x: at, y: y.place(), gap: gap)
-			none then break
+	if y.at.isPlaced() and not y.place().same(at) 'relation'
+		if let gap = try comparedGap(op, dx: x.by, dy: y.by, exact: true) 'gap'
+			rangeRelateBy(r, st: st, from: from, x: at, y: y.place(), gap: gap)
 		end 'gap'
 	end 'relation'
 	let cur = r.states.tightened(st, p: at, cur: x.span)
@@ -224,15 +218,24 @@ function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 		// A term that compares anything but numbers is refused where its line stands (refuseUntypedPreconditions), or follows
 		// from an error reported there.
 		if termTyping(p, ms: ms, term: term) != TermTyping.numbers then continue 'terms'
-		let x = callSide(r, p: p, ms: ms, side: term.x, info: info, receiver: receiver, site: site, since: since)
-		let y = callSide(r, p: p, ms: ms, side: term.y, info: info, receiver: receiver, site: site, since: since)
-		let compared = x.isSome() and y.isSome() and r.states.provesCompared(r.st, x: x.unwrap(), op: term.op, y: y.clone().unwrap())
-		if not compared and not provesStoredTie(r, p: p, ms: ms, term: term, info: info, y: y, since: since) 'unproven'
-			rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: term, info: info, receiver: receiver))
-			return
-		end 'unproven'
+		let x = try CalledSide.followed(try callSide(r, p: p, ms: ms, side: term.x, info: info, receiver: receiver, site: site, since: since)) otherwise CalledSide.unfollowed
+		if let y = try callSide(r, p: p, ms: ms, side: term.y, info: info, receiver: receiver, site: site, since: since) 'right'
+			let compared = match x 'left'
+				followed(left) gives r.states.provesCompared(r.st, x: left, op: term.op, y: y)
+				unfollowed gives false
+			end 'left'
+			if compared or provesStoredTie(r, p: p, ms: ms, term: term, info: info, y: y, since: since) then continue 'terms'
+		end 'right'
+		rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: term, info: info, receiver: receiver))
+		return
 	end 'terms'
 end 'rangeProvePreconditions'
+
+// CalledSide is a side of a precondition at a call, where the caller's analysis follows it.
+union CalledSide
+	unfollowed
+	followed(side CompareSide)
+end 'CalledSide'
 
 // rangeProveUncalledRequires proves each comparison of the precondition of fid, a function that is started with no written
 // call, where it is written, which is what its author can change. It takes no argument, so the constants it compares alone
@@ -246,9 +249,11 @@ function rangeProveUncalledRequires(mutates r Ranges, p ast.Project, ms ast.Modu
 	let comparisons = lineComparisons(ms.tree(), lines: ast.ownBody(p, ms: ms, f: fid).clauses)
 	for (k, term) in terms.enumerated() 'terms'
 		if termTyping(p, ms: ms, term: term) != TermTyping.numbers then continue 'terms'
-		let x = ownSide(r, p: p, ms: ms, side: term.x)
-		let y = ownSide(r, p: p, ms: ms, side: term.y)
-		if x.isSome() and y.isSome() and r.states.provesCompared(r.st, x: x.unwrap(), op: term.op, y: y.clone().unwrap()) then continue 'terms'
+		if let x = try ownSide(r, p: p, ms: ms, side: term.x) 'left'
+			if let y = try ownSide(r, p: p, ms: ms, side: term.y) 'right'
+				if r.states.provesCompared(r.st, x: x, op: term.op, y: y) then continue 'terms'
+			end 'right'
+		end 'left'
 		let at = try comparisons.get(k) otherwise panic("ranges: a term of an uncalled function's 'requires' clause has no comparison")
 		let words = UncalledWords.of(p, ms: ms, fid: fid, start: start)
 		rangeRefuseKnown(r, p: p, ms: ms, node: at, code: diag.errRequiresUnproven, msg: "{words.subject} does not prove '{term.text}' of its precondition 'requires {term.lineText}': {words.reason}, so its constants alone have to prove the line; change the line, or remove it")
@@ -275,64 +280,57 @@ end 'UncalledWords'
 // provesStoredTie is whether the comparison term is a key argument's tie to a table, 'k < t.count()', whose argument is a key read
 // out of the owner of the table that the side y is the count of, which every such key is below (rule 3 of the owners), and which
 // no argument computed after the key may have replaced.
-function provesStoredTie(mutates r Ranges, p ast.Project, ms ast.ModuleState, term ast.RequireTerm, info ast.CallInfo, y Option with CompareSide, since Count) returns bool
-	if term.op != "<" or not y.isSome() or not term.x.isPlace() or term.x.root != ast.RequireRoot.requireParam or term.x.depth != 0 or term.x.counted then return false
-	let side = y.clone().unwrap()
-	if not side.at.isSome() or not side.by.eq(ast.I128.zero()) or not sideMove(p, ms: ms, side: term.x).isSome() or not sideMove(p, ms: ms, side: term.x).unwrap().eq(ast.I128.zero()) then return false
-	let count = side.place()
+function provesStoredTie(mutates r Ranges, p ast.Project, ms ast.ModuleState, term ast.RequireTerm, info ast.CallInfo, y CompareSide, since Count) returns bool
+	if term.op != "<" or not term.x.isPlace() or term.x.root != ast.RequireRoot.requireParam or term.x.depth != 0 or term.x.counted then return false
+	if not y.at.isPlaced() or not y.by.eq(ast.I128.zero()) then return false
+	let unmoved = try (sideMove(p, ms: ms, side: term.x).eq(ast.I128.zero())) otherwise false
+	if not unmoved then return false
+	let count = y.place()
 	if not count.counted then return false
 	let arg = orderedAt(info.ordered, i: term.x.param)
 	if arg == 0 then return false
-	let table = storedKeyTable(r, p: p, ms: ms, e: arg, since: partSince(r, e: arg, since: since))
-	return table.isSome() and placeCount(table.unwrap()).same(count)
+	let table = try storedKeyTable(r, p: p, ms: ms, e: arg, since: partSince(r, e: arg, since: since)) otherwise return false
+	return placeCount(table).same(count)
 end 'provesStoredTie'
 
 // callSide is a side of the precondition of a call's function as the caller knows it: a constant's, or the place its argument
 // names, extended by the side's path and count, if the analysis follows it and nothing wrote it since that argument was computed.
-function callSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, site CallSite, since Count) returns Option with CompareSide
-	if not side.isPlace() then return constantCompareSide(p, ms: ms, side: side)
+function callSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, site CallSite, since Count) returns CompareSide throws ast.Miss
+	if not side.isPlace() then return try constantCompareSide(p, ms: ms, side: side)
 	var arg = receiver
 	if side.root == ast.RequireRoot.requireParam 'param'
-		if side.param >= info.ordered.count() then return Option.none
+		if side.param >= info.ordered.count() then throw ast.Miss.notFound
 		arg = info.ordered.get(side.param)
 	end 'param'
 	let began = partSince(r, e: arg, since: since)
 	var at as Place
 	if arg == 0 'implicit'
-		if side.root == ast.RequireRoot.requireParam or site == CallSite.siteCase then return Option.none
+		if side.root == ast.RequireRoot.requireParam or site == CallSite.siteCase then throw ast.Miss.notFound
 		if site != CallSite.siteWritten then panic("ranges: a precondition names the receiver of a call made on a value no code names, which suppliedTerm refuses")
-		if r.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).hasReceiver then return Option.none
+		if r.fn == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).hasReceiver then throw ast.Miss.notFound
 		at = selfPlace(r, p: p, ms: ms)
 	end 'implicit' else if side.depth == 0 and not side.counted 'value'
-		let value = rangeSideOf(r, p: p, ms: ms, e: arg, s: r.st)
-		if not value.isSome() then return Option.none
-		let by = sideMove(p, ms: ms, side: side)
-		if not by.isSome() then return Option.none
-		var out = value.unwrap()
-		if out.at.isSome() and changedIn(out.place(), written: r.written, since: began) then return Option.none
-		out.by = out.by.add(by.unwrap())
-		return Option.some(out)
+		var out = try rangeSideOf(r, p: p, ms: ms, e: arg, s: r.st)
+		let by = try sideMove(p, ms: ms, side: side)
+		if out.at.isPlaced() and changedIn(out.place(), written: r.written, since: began) then throw ast.Miss.notFound
+		out.by = out.by.add(by)
+		return out
 	end 'value' else 'place'
-		match consumes rangePlaceOf(r, p: p, ms: ms, e: arg) 'named'
-			some(q) then at = q
-			none then return runEndSide(r, p: p, ms: ms, side: side, arg: arg, since: began)
-		end 'named'
+		at = try rangePlaceOf(r, p: p, ms: ms, e: arg) otherwise return try runEndSide(r, p: p, ms: ms, side: side, arg: arg, since: began)
 	end 'place'
-	if changedIn(at, written: r.written, since: began) then return Option.none
-	return placedSide(r, p: p, ms: ms, at: at, side: side)
+	if changedIn(at, written: r.written, since: began) then throw ast.Miss.notFound
+	return try placedSide(r, p: p, ms: ms, at: at, side: side)
 end 'callSide'
 
 // runEndSide is the side that the end of a run of keys is where the argument that gives the run is no place, as a table's
 // keys() is: the table's count, or the end that the call names.
-function runEndSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, arg ast.NodeID, since Count) returns Option with CompareSide
-	if side.depth != 1 or side.counted or side.first != ast.keyRangeEndExclusiveField or not isKeyRun(p, ms: ms, t: typeOf(r, e: arg)) then return Option.none
-	let run = keyRunOf(r, p: p, ms: ms, e: arg, since: since)
-	if not run.endExclusive.isSome() then return Option.none
-	let o = run.endExclusive.clone().unwrap()
-	let by = sideMove(p, ms: ms, side: side)
-	if not o.exact or not by.isSome() or changedIn(o.at, written: r.written, since: since) then return Option.none
+function runEndSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, arg ast.NodeID, since Count) returns CompareSide throws ast.Miss
+	if side.depth != 1 or side.counted or side.first != ast.keyRangeEndExclusiveField or not isKeyRun(p, ms: ms, t: typeOf(r, e: arg)) then throw ast.Miss.notFound
+	let o = try keyRunOf(r, p: p, ms: ms, e: arg, since: since).endExclusive.offset()
+	let by = try sideMove(p, ms: ms, side: side)
+	if not o.exact or changedIn(o.at, written: r.written, since: since) then throw ast.Miss.notFound
 	let span = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: o.at, t: side.ty)
-	return Option.some(CompareSide.placed(o.at.clone(), span: span, by: o.by.add(by.unwrap())))
+	return CompareSide.placed(o.at.clone(), span: span, by: o.by.add(by))
 end 'runEndSide'
 
 // unprovenText is the error of a call that site makes that does not prove the comparison term of the precondition of owner: it
@@ -341,38 +339,35 @@ end 'runEndSide'
 // argument be written.
 function unprovenText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, term ast.RequireTerm, info ast.CallInfo, receiver ast.NodeID) returns String
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).name.clone()
-	let first = argumentText(p, ms: ms, owner: owner, site: site, side: term.x, info: info, receiver: receiver)
-	let second = argumentText(p, ms: ms, owner: owner, site: site, side: term.y, info: info, receiver: receiver)
-	let given = match first 'first'
-		some(a) gives match second 'second'
-			some(b) gives ", where {a}" if a == b else ", where {a} and {b}"
-			none gives ", where {a}"
-		end 'second'
-		none gives match second 'second'
-			some(b) gives ", where {b}"
-			none gives ""
-		end 'second'
+	var places = ast.StringList.create(0)
+	if let first = try argumentText(p, ms: ms, owner: owner, site: site, side: term.x, info: info, receiver: receiver) 'first'
+		places.push(first)
 	end 'first'
+	if let second = try argumentText(p, ms: ms, owner: owner, site: site, side: term.y, info: info, receiver: receiver) 'second'
+		if not places.contains(second) then places.push(second)
+	end 'second'
+	let given = "" if places.count() == 0 else ", where {places.joined(separator: " and ")}"
 	let words = SiteWords.of(site, name: name)
 	var fix = words.fix.clone()
-	let defaulted = defaultedParam(term, info: info)
-	if defaulted.isSome() then fix = "write the argument '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).paramAt(defaulted.unwrap()).name}', since a call proves nothing of a default it leaves out"
+	if let defaulted = try defaultedParam(term, info: info) 'defaulted'
+		fix = "write the argument '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).paramAt(defaulted).name}', since a call proves nothing of a default it leaves out"
+	end 'defaulted'
 	return "{words.subject} does not prove '{term.text}' of its precondition 'requires {term.lineText}'{given}: the range analysis does not know it here; {fix}"
 end 'unprovenText'
 
 // defaultedParam is the index of a parameter that a side of the comparison term names and the call leaves to its default.
-function defaultedParam(term ast.RequireTerm, info ast.CallInfo) returns Option with Count
-	if leftToDefault(term.x, info: info) then return Option.some(term.x.param)
-	if leftToDefault(term.y, info: info) then return Option.some(term.y.param)
-	return Option.none
+function defaultedParam(term ast.RequireTerm, info ast.CallInfo) returns Count throws ast.Miss
+	if leftToDefault(term.x, info: info) then return term.x.param
+	if leftToDefault(term.y, info: info) then return term.y.param
+	throw ast.Miss.notFound
 end 'defaultedParam'
 
 function leftToDefault(side ast.RequireSide, info ast.CallInfo) returns bool
 	return side.isPlace() and side.root == ast.RequireRoot.requireParam and (side.param >= info.ordered.count() or info.ordered.get(side.param) == 0)
 end 'leftToDefault'
 
-function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID) returns Option with String
-	if not side.isPlace() then return Option.none
+function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID) returns String throws ast.Miss
+	if not side.isPlace() then throw ast.Miss.notFound
 	var param = "self"
 	var arg = receiver
 	if side.root == ast.RequireRoot.requireParam 'param'
@@ -380,7 +375,7 @@ function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site 
 		arg = 0 as ast.NodeID
 		if side.param < info.ordered.count() then arg = info.ordered.get(side.param)
 	end 'param'
-	if arg != 0 and argumentWords(ms.tree(), e: arg) == param then return Option.none
+	if arg != 0 and argumentWords(ms.tree(), e: arg) == param then throw ast.Miss.notFound
 	var text = "the caller's 'self'"
 	if site == CallSite.siteCase then text = "the service the message is posted to"
 	if arg != 0 'written'
@@ -388,7 +383,7 @@ function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site 
 	end 'written' else if side.root == ast.RequireRoot.requireParam 'defaulted'
 		text = "left to its default"
 	end 'defaulted'
-	return Option.some("'{param}' is {text}")
+	return "'{param}' is {text}"
 end 'argumentText'
 
 // argumentWords is the text of an argument: a place as the code names it, or the expression as written.

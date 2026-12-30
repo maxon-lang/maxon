@@ -254,9 +254,8 @@ end 'endSendsBy'
 function printedCount(word String, of String) returns (String, Count)
 	let parts = word.split("=")
 	if parts.count() != 2 then panic("fuzz: the services lane's program printed '{word}' for a count of its {of}")
-	let count = parseCount(parts.get(1))
-	if not count.isSome() then panic("fuzz: the services lane's program printed '{word}' for a count of its {of}")
-	return (parts.get(0).clone(), count.unwrap())
+	let count = try parseCount(parts.get(1)) otherwise panic("fuzz: the services lane's program printed '{word}' for a count of its {of}")
+	return (parts.get(0).clone(), count)
 end 'printedCount'
 
 // EndTally is how many parcels of an ending service each of its senders sent over the runs, for each copy of the program.
@@ -295,13 +294,13 @@ type EndTally
 	end 'sent'
 
 	// starved names the first sender that never sent a parcel.
-	function starved() returns Option with String
+	function starved() returns String throws Miss
 		for ending in DoorEndCase.allCases 'ends'
 			for by in SentByCase.allCases 'senders'
-				if endSendsBy(ending, by: by) and self.sent(ending, by: by) == 0 then return Option.some("a parcel sent by {by.rawValue} of a service declared `{ending.rawValue}`")
+				if endSendsBy(ending, by: by) and self.sent(ending, by: by) == 0 then return "a parcel sent by {by.rawValue} of a service declared `{ending.rawValue}`"
 			end 'senders'
 		end 'ends'
-		return Option.none
+		throw Miss.notFound
 	end 'starved'
 
 	function report() returns String
@@ -343,11 +342,11 @@ type ShapeTally
 	end 'seen'
 
 	// starved names the first case that was never seen.
-	function starved() returns Option with String
+	function starved() returns String throws Miss
 		for which in ShapeCase.allCases 'cases'
-			if self.seen(which) == 0 then return Option.some(which.rawValue.clone())
+			if self.seen(which) == 0 then return which.rawValue.clone()
 		end 'cases'
-		return Option.none
+		throw Miss.notFound
 	end 'starved'
 
 	function report() returns String
@@ -432,17 +431,17 @@ type HookTally
 
 	// starved names the first hook of a policy that never ran: the admit of any the runtime asks, the shed of those that shed,
 	// and the atStop of a stop policy of the program's own.
-	function starved() returns Option with String
+	function starved() returns String throws Miss
 		for policy in firstAskedPolicy upto lanePolicies 'policies'
-			if runsAt(admits, policy: policy) == 0 then return Option.some("the admit of {policyTypeName(policy)}")
+			if runsAt(admits, policy: policy) == 0 then return "the admit of {policyTypeName(policy)}"
 			if policy >= firstSheddingPolicy and runsAt(sheds, policy: policy) == 0 'noShed'
-				return Option.some("the shed of {policyTypeName(policy)}")
+				return "the shed of {policyTypeName(policy)}"
 			end 'noShed'
 		end 'policies'
 		for asking in AskingPolicyCase.allCases 'asking'
-			if runsAt(stops, policy: asking.ordinal) == 0 then return Option.some("the atStop of {asking.rawValue}")
+			if runsAt(stops, policy: asking.ordinal) == 0 then return "the atStop of {asking.rawValue}"
 		end 'asking'
-		return Option.none
+		throw Miss.notFound
 	end 'starved'
 
 	function report() returns String
@@ -525,8 +524,8 @@ type DoorTally
 	end 'new'
 
 	// add takes in the counts that a run of the copy of the program for end printed, the run's group and then every case, each
-	// by its name, and gives why the run's messages do not add up, or none.
-	function add(mutates self, ending DoorEndCase, printed String) returns Option with String
+	// by its name, and throws why the run's messages do not add up.
+	function add(mutates self, ending DoorEndCase, printed String) throws RunFault
 		for line in printed.split(newlineText) 'lines'
 			let listed = try line.cutPrefix(doorCasesPrefix) otherwise continue 'lines'
 			let words = listed.split(spaceText)
@@ -545,28 +544,28 @@ type DoorTally
 				let total = try before + seen otherwise panic("fuzz: more messages than a word")
 				try counts.set(slot, value: total) otherwise panic("fuzz: a case past the door's")
 			end 'words'
-			return self.unaccounted(ending, run: run)
+			try self.unaccounted(ending, run: run)
+			return
 		end 'lines'
 		panic("fuzz: the services lane's program printed no counts of its door")
 	end 'add'
 
-	// unaccounted says why the counts of one run do not add up, or gives none. A message is handled, or runs its unrun body, or
+	// unaccounted throws why the counts of one run do not add up. A message is handled, or runs its unrun body, or
 	// its send is refused, or a stop drops it: a draining service drops none, and one whose stop may drop drops those alone
 	// whose message has no unrun body. A posted message is dropped too where it was cancelled or came behind its service's end.
-	function unaccounted(ending DoorEndCase, run project.CountList) returns Option with String
+	function unaccounted(ending DoorEndCase, run project.CountList) throws RunFault
 		for kind in doorKinds() 'kinds'
 			let sent = self.countIn(run, kind: kind, seen: DoorSeenCase.sent)
 			let unrun = self.countIn(run, kind: kind, seen: DoorSeenCase.unrun)
 			let answered = try self.countIn(run, kind: kind, seen: DoorSeenCase.handled) + unrun + self.countIn(run, kind: kind, seen: DoorSeenCase.stopped) + self.countIn(run, kind: kind, seen: DoorSeenCase.cancelled) otherwise panic("fuzz: more messages than a word")
 			let found = "of the {sent} messages sent under {kind.text()} to a service declared `{ending.rawValue}`"
-			if answered > sent then return Option.some("{found}, {answered} were handled, ran an unrun body or were refused")
+			if answered > sent then throw RunFault.failed("{found}, {answered} were handled, ran an unrun body or were refused")
 			let dropped = sent - answered
 			let mayDrop = kind.isPosted() or (endMayDrop(ending) and not kind.hasUnrun())
 			let mayRunUnrun = endMayDrop(ending) and kind.hasUnrun()
-			if dropped > 0 and not mayDrop then return Option.some("{found}, {dropped} were neither handled, nor ran an unrun body, nor were refused")
-			if unrun > 0 and not mayRunUnrun then return Option.some("{found}, {unrun} ran an unrun body, which their message has none of")
+			if dropped > 0 and not mayDrop then throw RunFault.failed("{found}, {dropped} were neither handled, nor ran an unrun body, nor were refused")
+			if unrun > 0 and not mayRunUnrun then throw RunFault.failed("{found}, {unrun} ran an unrun body, which their message has none of")
 		end 'kinds'
-		return Option.none
 	end 'unaccounted'
 
 	function caseAt(kind DoorKind, seen DoorSeenCase) returns Count
@@ -597,30 +596,30 @@ type DoorTally
 	end 'dropped'
 
 	// starved names the first case that was never seen.
-	function starved() returns Option with String
+	function starved() returns String throws Miss
 		for ending in DoorEndCase.allCases 'ends'
 			for kind in doorKinds() 'kinds'
 				let under = "under {kind.text()}, the service declared `{ending.rawValue}`"
-				if self.seen(ending, kind: kind, what: DoorSeenCase.handled) == 0 then return Option.some("a message handled {under}")
+				if self.seen(ending, kind: kind, what: DoorSeenCase.handled) == 0 then return "a message handled {under}"
 				if kind.isPosted() 'posted'
 					let bodied = endMayDrop(ending) and kind.hasUnrun()
-					if bodied and self.seen(ending, kind: kind, what: DoorSeenCase.unrun) == 0 then return Option.some("an unrun body run {under}")
+					if bodied and self.seen(ending, kind: kind, what: DoorSeenCase.unrun) == 0 then return "an unrun body run {under}"
 					continue 'kinds'
 				end 'posted'
-				if self.seen(ending, kind: kind, what: DoorSeenCase.stopped) == 0 then return Option.some("a send refused as stopped {under}")
-				if self.seen(ending, kind: kind, what: DoorSeenCase.cancelled) == 0 then return Option.some("a send refused as cancelled {under}")
+				if self.seen(ending, kind: kind, what: DoorSeenCase.stopped) == 0 then return "a send refused as stopped {under}"
+				if self.seen(ending, kind: kind, what: DoorSeenCase.cancelled) == 0 then return "a send refused as cancelled {under}"
 				if endMayDrop(ending) 'dropping'
 					if not kind.hasUnrun() 'unbodied'
-						if self.dropped(ending, kind: kind) == 0 then return Option.some("a queued message dropped {under}")
+						if self.dropped(ending, kind: kind) == 0 then return "a queued message dropped {under}"
 					end 'unbodied' else 'bodied'
-						if self.seen(ending, kind: kind, what: DoorSeenCase.unrun) == 0 then return Option.some("an unrun body run {under}")
+						if self.seen(ending, kind: kind, what: DoorSeenCase.unrun) == 0 then return "an unrun body run {under}"
 					end 'bodied'
 				end 'dropping'
-				if self.inGroup(ending, group: DoorGroup.racing, kind: kind, seen: DoorSeenCase.handled) == 0 then return Option.some("a racing message handled {under}")
-				if self.inGroup(ending, group: DoorGroup.racing, kind: kind, seen: DoorSeenCase.stopped) == 0 then return Option.some("a racing send refused as stopped {under}")
+				if self.inGroup(ending, group: DoorGroup.racing, kind: kind, seen: DoorSeenCase.handled) == 0 then return "a racing message handled {under}"
+				if self.inGroup(ending, group: DoorGroup.racing, kind: kind, seen: DoorSeenCase.stopped) == 0 then return "a racing send refused as stopped {under}"
 			end 'kinds'
 		end 'ends'
-		return Option.none
+		throw Miss.notFound
 	end 'starved'
 
 	function report() returns String
@@ -844,16 +843,22 @@ function loadServices(mutates p ast.Project, program String, options Options, mu
 	return lowerForInterpreter(p, options: options, errs: errs)
 end 'loadServices'
 
-// runReport is what went wrong with a run that broke a rule, timed out or did not end with 0, or none.
-function runReport(out interp.Outcome) returns Option with String
-	if out.violations.count() == 0 and out.oracleFailures.count() == 0 and not out.timedOut and out.exitCode == 0 then return Option.none
+// runReport throws what went wrong with a run that broke a rule, timed out or did not end with 0.
+function runReport(out interp.Outcome) throws RunFault
+	if out.violations.count() == 0 and out.oracleFailures.count() == 0 and not out.timedOut and out.exitCode == 0 then return
 	var report = "exit {out.exitCode}, the program printing\n{out.stdout}{out.stderr}"
 	if out.timedOut then report = "a timeout"
 	for i in 0 upto out.violations.count() 'each'
 		report = "{report}\n{out.violations.get(i).text}"
 	end 'each'
-	return Option.some("{report}{interp.oracleFailuresText(out.oracleFailures)}")
+	throw RunFault.failed("{report}{interp.oracleFailuresText(out.oracleFailures)}")
 end 'runReport'
+
+// countRun takes a run of the copy of the program for ending into door, or throws what is wrong with the run.
+function countRun(mutates door DoorTally, ending DoorEndCase, out interp.Outcome) throws RunFault
+	try runReport(out)
+	try door.add(ending, printed: out.stdout)
+end 'countRun'
 
 // LaneCopy is one copy of the lane's program, checked and lowered, with the end of its services.
 type LaneCopy
@@ -883,9 +888,8 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 		copies.push(LaneCopy.make(ending, project: p, generated: generated))
 	end 'copies'
 	var conditioned = ConditionedTally.new()
-	let conditionedFaulted = conditionedLane(options, tally: conditioned)
-	if conditionedFaulted.isSome() 'conditioned'
-		printError("fuzz --services: {conditionedFaulted.unwrap()}\n")
+	try conditionedLane(options, tally: conditioned) otherwise (conditionedFaulted) 'conditioned'
+		printError("fuzz --services: {conditionedFaulted.message()}\n")
 		return diagnosticsExitCode
 	end 'conditioned'
 	let graphs = sendGraphs()
@@ -919,10 +923,8 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 			let at = try runs mod copies.count() otherwise panic("fuzz: a lane of no copy")
 			let copy = try copies.get(at) otherwise panic("fuzz: a copy past the lane's")
 			let out = interpretGenerated(copy.project, generated: copy.generated, stepLimit: laneStepLimit, seed: seed, stdin: input, pins: options.pins)
-			var fault = runReport(out)
-			if not fault.isSome() then fault = door.add(copy.ending, printed: out.stdout)
-			if fault.isSome() 'faulted'
-				printError("fuzz --services: the graph {input}, its services declared `{copy.ending.rawValue}`, under the schedule of seed {seed} ends with {fault.unwrap()}\n")
+			try countRun(door, ending: copy.ending, out: out) otherwise (fault) 'faulted'
+				printError("fuzz --services: the graph {input}, its services declared `{copy.ending.rawValue}`, under the schedule of seed {seed} ends with {fault.message()}\n")
 				return diagnosticsExitCode
 			end 'faulted'
 			hooks.add(policy, out: out)
@@ -932,24 +934,20 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 			behaviours = try behaviours + out.behaviours otherwise panic("fuzz: more behaviours than a word")
 		end 'schedules'
 	end 'graphs'
-	let starved = hooks.starved()
-	if starved.isSome() 'starved'
-		printError("fuzz --services: {starved.unwrap()} never ran in {runs} runs of {last} send graphs, so the lane never had a service behind, or asked to stop with a message waiting, for it; the runs held{hooks.report()}\nRun more graphs with a larger --count\n")
+	if let starved = try hooks.starved() 'starved'
+		printError("fuzz --services: {starved} never ran in {runs} runs of {last} send graphs, so the lane never had a service behind, or asked to stop with a message waiting, for it; the runs held{hooks.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'starved'
-	let unseen = door.starved()
-	if unseen.isSome() 'unseen'
-		printError("fuzz --services: {unseen.unwrap()} was never seen in {runs} runs of {last} send graphs; the door's messages were{door.report()}\nRun more graphs with a larger --count\n")
+	if let unseen = try door.starved() 'unseen'
+		printError("fuzz --services: {unseen} was never seen in {runs} runs of {last} send graphs; the door's messages were{door.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'unseen'
-	let unsent = ends.starved()
-	if unsent.isSome() 'unsent'
-		printError("fuzz --services: {unsent.unwrap()} never happened in {runs} runs of {last} send graphs; the parcels were{ends.report()}\nRun more graphs with a larger --count\n")
+	if let unsent = try ends.starved() 'unsent'
+		printError("fuzz --services: {unsent} never happened in {runs} runs of {last} send graphs; the parcels were{ends.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'unsent'
-	let unshaped = shapes.starved()
-	if unshaped.isSome() 'unshaped'
-		printError("fuzz --services: {unshaped.unwrap()} never happened in {runs} runs of {last} send graphs; the other shapes held{shapes.report()}\nRun more graphs with a larger --count\n")
+	if let unshaped = try shapes.starved() 'unshaped'
+		printError("fuzz --services: {unshaped} never happened in {runs} runs of {last} send graphs; the other shapes held{shapes.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'unshaped'
 	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; {conditioned.refused} conditioned programs were refused as they must be and {conditioned.ran} of the others ran clean; the policies' hooks ran{hooks.report()}\nand the door's messages were{door.report()}\nand the parcels of an ending service to a receiver that was behind were{ends.report()}\nand the other shapes held{shapes.report()}\n")

@@ -5,18 +5,6 @@
 // heldReadSeeds are the seeds whose programs are read here.
 let heldReadSeeds = 64 as Count
 
-// ownershipLibraryText is the library of the lane, whose function types the reader reads.
-function ownershipLibraryText() returns String
-	let compiler = match consumes project.findHome().compiler.clone() 'compiler'
-		some(dir) gives dir
-		none gives panic("fuzz: the compiler finds no sources of its own")
-	end 'compiler'
-	return match consumes project.readTextFile(FilePath.joinedSpelling(FilePath.joinedSpelling(compiler, name: "fuzz"), name: "ownership.txt")) 'library'
-		some(text) gives text
-		none gives panic("fuzz: no ownership.txt")
-	end 'library'
-end 'ownershipLibraryText'
-
 // ReadTexts reads the cell of each case of a program of one table.
 typealias ReadTexts = function(String, OwnershipCases) returns StringList
 
@@ -25,7 +13,7 @@ typealias ReadCells = table.StringMap with Count
 // roundFaults are what the reader of a table finds wrong in a round of its seeds: a written cell that is read as another, and
 // one that no seed makes.
 function roundFaults(of FormTable, reader ReadTexts) returns StringList
-	let library = ownershipLibraryText()
+	let library = fuzzLibraryText("ownership.txt")
 	var made = table.StringMap.new() as ReadCells
 	var faults = StringList.create(0)
 	for seed in seedsOf(of, last: roundSize()) 'seeds'
@@ -120,7 +108,7 @@ end 'seedsOf'
 
 // everyHeldMisreading reads the program of every cell of the table that is of the sort, and fails where one is read as another.
 function everyHeldMisreading(sort HeldSort)
-	let program = generateHeldCells(FormTable.held, impossible: sort == HeldSort.impossible, calm: false, pick: HeldPick.every, library: ownershipLibraryText())
+	let program = generateHeldCells(FormTable.held, impossible: sort == HeldSort.impossible, calm: false, pick: HeldPick.every, library: fuzzLibraryText("ownership.txt"))
 	let faults = misreadings(readTexts(program.source, cases: program.cases), cases: program.cases)
 	if faults.count() != 0 then panic("fuzz: {faults.count()} cells: {faults.joined(separator: "\n")}")
 	if program.cases.count() != cellsOfSort(FormTable.held, sort: sort).count() then panic("fuzz: {program.cases.count()} cells are read")
@@ -136,10 +124,10 @@ end 'the text of every impossible cell of the table of forms is read as that cel
 
 test 'changing the owner of a promised result awaits the second call in both cases'
 	let cell = HeldCell.make(HeldKind.promise, source: HeldOrigin.calledOwner, destination: HeldDestination.bound, conflict: HeldConflict.changed, lender: HeldLender.variable)
-	let library = ownershipLibraryText()
+	let library = fuzzLibraryText("ownership.txt")
 	var rng = Rand.new(0)
 	var draw = CaseDraw.draw(rng, door: OwnershipDoor.heldForm)
-	draw.form = Option.some(DrawnForm.make(FormCell.ofHeld(cell.clone()), neighbour: true))
+	draw.form = CaseForm.ofTables(DrawnForm.make(FormCell.ofHeld(cell.clone()), neighbour: true))
 	var gen = OwnershipGen.new(0, library: library, calmed: project.CountList.create(0), form: OwnershipForm.direct, unformed: project.CountList.create(0))
 	gen.draws.push(draw)
 	var twin = gen.clone()
@@ -164,7 +152,7 @@ test 'changing the owner of a promised result awaits the second call in both cas
 end 'changing the owner of a promised result awaits the second call in both cases'
 
 test 'the written cell that a seed writes into its program is the one read there'
-	let library = ownershipLibraryText()
+	let library = fuzzLibraryText("ownership.txt")
 	for seed in seedsOf(FormTable.held, last: heldReadSeeds) 'seeds'
 		let written = SeedWritten.of(seed, library: library)
 		let faults = misreadings(readTexts(written.source, cases: written.cases), cases: written.cases)
@@ -178,7 +166,7 @@ function requireCalmedAsWritten(cell HeldCell, at Count)
 end 'requireCalmedAsWritten'
 
 test 'a cell whose text is given the label of another is caught, and so is a text that no cell is written as'
-	let library = ownershipLibraryText()
+	let library = fuzzLibraryText("ownership.txt")
 	let program = generateHeldCells(FormTable.held, impossible: false, calm: false, pick: HeldPick.arms, library: library)
 	var others = program.cases.clone()
 	others.push(others.get(0).clone())

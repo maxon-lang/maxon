@@ -5,7 +5,24 @@
 // the event that awaits it (handOver), and is in hand again while that event is taken in (takeEvent), so that a notice that names it
 // ends after the last thing done for it.
 
-typealias HeldWork = Option with WorkNumber
+union HeldWork
+	idle
+	active(number WorkNumber)
+
+	function isActive() returns bool
+		return match self 'state'
+			idle gives false
+			active gives true
+		end 'state'
+	end 'isActive'
+
+	function number() returns WorkNumber throws Miss
+		return match self 'state'
+			idle throws Miss.notFound
+			active(value) gives value
+		end 'state'
+	end 'number'
+end 'HeldWork'
 
 // ReplayStage is where a replay stands: it takes in the documents, and begins no work beside the strand; or it was asked to say when
 // they are settled, and settles them, one piece of work at a time.
@@ -21,13 +38,10 @@ union RelayedPace
 	free
 	replaying(stage ReplayStage)
 
-	static function askedBy(ask Option with RelayAsk) returns RelayedPace
+	static function askedBy(ask RelayAsk) returns RelayedPace
 		return match ask 'ask'
-			some(asked) gives match asked 'asked'
-				notices gives RelayedPace.free
-				replay gives RelayedPace.replaying(ReplayStage.receiving)
-			end 'asked'
-			none gives RelayedPace.unasked
+			notices gives RelayedPace.free
+			replay gives RelayedPace.replaying(ReplayStage.receiving)
 		end 'ask'
 	end 'askedBy'
 
@@ -59,15 +73,15 @@ end 'RelayedPace'
 typealias HeldEvents = Array with SessionEvent
 
 // workHeldBy is the piece of work that goes on until the event of source comes, where it is one.
-function workHeldBy(source EventSource) returns HeldWork
+function workHeldBy(source EventSource) returns WorkNumber throws Miss
 	return match source 'source'
-		check(_, work) gives work.clone()
-		run(_, work) gives work.clone()
-		generate(_, work) gives work.clone()
-		headers(_, work) gives work.clone()
+		check(_, work) gives try work.number()
+		run(_, work) gives try work.number()
+		generate(_, work) gives try work.number()
+		headers(_, work) gives try work.number()
 		client or
 		quiet or
-		judge gives HeldWork.none
+		judge throws Miss.notFound
 	end 'source'
 end 'workHeldBy'
 
@@ -80,31 +94,43 @@ extension Session
 	// workBegins is the one door of the session's work: it tells the relay of the piece about to begin, whole and before the first
 	// thing done for it, and takes it in hand.
 	function workBegins(mutates self, work RelayedWork)
-		if inHand.isSome() then panic("Session.workBegins: a piece of work began before the one in hand ended")
+		if inHand.isActive() then panic("Session.workBegins: a piece of work began before the one in hand ended")
 		workNumber = table.successor(workNumber)
 		let number = try workNumber as WorkNumber otherwise panic("Session.workBegins: more pieces of work than a number holds")
 		writeContentLengthFrame(WorkNotice.begins(number, work: work.clone()).text())
-		inHand = HeldWork.some(number)
+		inHand = HeldWork.active(number)
 	end 'workBegins'
 
 	// workEnds tells the relay that the piece in hand has ended, where one is: one handed over goes on.
 	function workEnds(mutates self)
-		match exchange(inHand, value: HeldWork.none) 'inHand'
-			some(number) then writeContentLengthFrame(WorkNotice.ends(number).text())
-			none then return
+		match exchange(inHand, value: HeldWork.idle) 'inHand'
+			active(number) then writeContentLengthFrame(WorkNotice.ends(number).text())
+			idle then return
 		end 'inHand'
 	end 'workEnds'
 
 	// handOver gives the piece in hand to the event that goes on with it. Work that begins beside the strand under no notice is a way
 	// to start it that passes the door by.
-	function handOver(mutates self) returns HeldWork
-		if pace.isAsked() and not inHand.isSome() then panic("Session.handOver: work goes on that no notice names")
-		return exchange(inHand, value: HeldWork.none)
+	function handOver(mutates self) returns WorkNumber throws Miss
+		if pace.isAsked() and not inHand.isActive() then panic("Session.handOver: work goes on that no notice names")
+		return try exchange(inHand, value: HeldWork.idle).number()
 	end 'handOver'
 
 	// workGoesOn is whether a piece of work goes on beside the strand.
 	function workGoesOn() returns bool
-		return sources.containsWhere(function(source EventSource) gives workHeldBy(source).isSome())
+		for source in sources 'sources'
+			let active = match source 'source'
+				check(_, work) gives work.isActive()
+				run(_, work) gives work.isActive()
+				generate(_, work) gives work.isActive()
+				headers(_, work) gives work.isActive()
+				client or
+				quiet or
+				judge gives false
+			end 'source'
+			if active then return true
+		end 'sources'
+		return false
 	end 'workGoesOn'
 
 	// strandIsFree is whether the strand may work: a replay leaves it idle while a piece of work goes on beside it.
@@ -130,7 +156,7 @@ extension Session
 	end 'holdsBack'
 
 	// takeHeldBack is the first of the events held back that may be taken now.
-	function takeHeldBack(mutates self) returns Option with SessionEvent
+	function takeHeldBack(mutates self) returns SessionEvent throws Miss
 		for at in 0 upto heldBack.count() 'held'
 			let isDue = match try heldBack.get(at) otherwise panic("Session.takeHeldBack: an event past those held") 'event'
 				heldFrame gives not pace.isReplay()
@@ -144,9 +170,9 @@ extension Session
 			end 'event'
 			if not isDue then continue 'held'
 			self.eventBegins()
-			return Option.some(try heldBack.remove(at) otherwise panic("Session.takeHeldBack: the event was just found"))
+			return try heldBack.remove(at) otherwise panic("Session.takeHeldBack: the event was just found")
 		end 'held'
-		return Option.none
+		throw Miss.notFound
 	end 'takeHeldBack'
 
 	// messageBegins begins the handling of message, whose params are of doc, a client's message that ends no session.
@@ -167,23 +193,21 @@ extension Session
 
 	function noticeArrived(mutates self, doc JsonDoc, method String, params JsonNodeId)
 		if endsSession(method) then return
-		self.workBegins(RelayedWork.of(WorkKind.place, root: Option.none, documents: namedIn(doc, params: params)))
+		self.workBegins(RelayedWork.of(WorkKind.place, root: NamedRoot.unplaced, documents: namedIn(doc, params: params)))
 	end 'noticeArrived'
 
 	// requestBegins begins the answer of the request of method, which a parked one comes to again at each event.
 	function requestBegins(mutates self, doc JsonDoc, method String, params JsonNodeId)
 		if not pace.isAsked() then return
 		let kind = WorkKind.generate if method == MethodGenerateIr else WorkKind.request
-		self.workBegins(RelayedWork.of(kind, root: Option.none, documents: self.documentsAsked(doc, method: method, params: params), method: Option.some(method.clone())))
+		self.workBegins(RelayedWork.of(kind, root: NamedRoot.unplaced, documents: self.documentsAsked(doc, method: method, params: params), method: WorkMethod.request(method.clone())))
 	end 'requestBegins'
 
 	// documentsAsked are the uris of the document that a request asks of, as the client opened it where it is open.
 	function documentsAsked(doc JsonDoc, method String, params JsonNodeId) returns StringArray
 		if method == MethodGenerateIr then return self.documentsAt(try generatedPathIn(doc, params: params) otherwise return StringArray.create(0))
-		match self.requestedDocument(doc, params: params) 'open'
-			some(at) then return [self.openedAt(at).uri.clone()]
-			none then return namedIn(doc, params: params)
-		end 'open'
+		let at = try self.requestedDocument(doc, params: params) otherwise return namedIn(doc, params: params)
+		return [self.openedAt(at).uri.clone()]
 	end 'documentsAsked'
 
 	// documentsAt are the uris of the open document at path, which a compile to IR names, one of the session's or a file of tasks.
@@ -209,7 +233,7 @@ extension Session
 	// projectWorkBegins begins work of kind on the project of root.
 	function projectWorkBegins(mutates self, kind WorkKind, root ProjectRoot)
 		if not pace.isAsked() then return
-		self.workBegins(RelayedWork.of(kind, root: Option.some(root.path()), documents: self.documentsOn(root)))
+		self.workBegins(RelayedWork.of(kind, root: NamedRoot.project(root.path()), documents: self.documentsOn(root)))
 	end 'projectWorkBegins'
 
 	// runBegins begins a run of the project file at path, on its directory's project, which a client is told of its load by
@@ -225,13 +249,13 @@ extension Session
 		for i in 0 upto documents.count() 'documents'
 			if self.liesUnder(i, projectFile: path) or self.waitedFor(i, projectFile: path) then uris.push(self.openedAt(i).uri.clone())
 		end 'documents'
-		self.workBegins(RelayedWork.of(kind, root: Option.some(project.parentDir(path)), documents: uris))
+		self.workBegins(RelayedWork.of(kind, root: NamedRoot.project(project.parentDir(path)), documents: uris))
 	end 'projectFileWorkBegins'
 
 	// upkeepBegins begins work that the session does for no one project or document, such as a look at which projects are still held.
 	function upkeepBegins(mutates self)
 		if not pace.isAsked() then return
-		self.workBegins(RelayedWork.of(WorkKind.place, root: Option.none, documents: StringArray.create(0)))
+		self.workBegins(RelayedWork.of(WorkKind.place, root: NamedRoot.unplaced, documents: StringArray.create(0)))
 	end 'upkeepBegins'
 
 	// judgeReadBegins begins the handling of what a judge of generation said.
@@ -241,7 +265,7 @@ extension Session
 		for file in taskFiles 'files'
 			if file.judge.holds(generation) then uris.push(file.document.uri.clone())
 		end 'files'
-		self.workBegins(RelayedWork.of(WorkKind.place, root: Option.none, documents: uris))
+		self.workBegins(RelayedWork.of(WorkKind.place, root: NamedRoot.unplaced, documents: uris))
 	end 'judgeReadBegins'
 
 	// documentsOn are the uris of the open documents that a check of the project of root is of: those answered from it or in the
@@ -252,25 +276,17 @@ extension Session
 		for i in 0 upto documents.count() 'documents'
 			let document = self.openedAt(i)
 			let placement = self.placementAt(i)
-			let isPlaced = self.isReadBy(root, placed: placement.answeringRoot(document.path)) or self.isReadBy(root, placed: placement.project())
-			if isPlaced or self.waitsForCheckOf(i, root: root) or (readsSupport and self.supportPathAt(i).isSome()) then uris.push(document.uri.clone())
+			let answers = try root.reads(placement.answeringRoot(document.path), places: places) otherwise false
+			let isPlaced = answers or (try root.reads(placement.project(), places: places) otherwise false)
+			if isPlaced or self.waitsForCheckOf(i, root: root) or (readsSupport and self.isSupportAt(i)) then uris.push(document.uri.clone())
 		end 'documents'
 		return uris
 	end 'documentsOn'
 
-	function isReadBy(mutates self, root ProjectRoot, placed Option with ProjectRoot) returns bool
-		return match placed 'placed'
-			some(held) gives root.reads(held, places: places)
-			none gives false
-		end 'placed'
-	end 'isReadBy'
-
 	function waitsForCheckOf(mutates self, i Count, root ProjectRoot) returns bool
 		if not root.isSingleFile() then return false
-		return match consumes self.runAwaitedBy(i) 'awaited'
-			some(projectFile) gives places.samePlace(projectFile, b: root.path())
-			none gives false
-		end 'awaited'
+		let projectFile = try self.runAwaitedBy(i) otherwise return false
+		return places.samePlace(projectFile, b: root.path())
 	end 'waitsForCheckOf'
 
 	// loadsForTheSettle holds the project of root under a notice of its own, in place of that of the settle.
@@ -283,7 +299,7 @@ extension Session
 
 	// runsForTheSettle has the project file at path run, where the session does not hold it, under a notice of its own.
 	function runsForTheSettle(mutates self, path String)
-		if projectFileAt(projectFiles, path: path, places: places).isSome() then return
+		if hasProjectFile(projectFiles, path: path, places: places) then return
 		self.workEnds()
 		self.projectFileWorkBegins(WorkKind.place, path: path)
 		self.ensureRun(path)
@@ -292,7 +308,7 @@ extension Session
 
 	function settleGoesOn(mutates self)
 		self.workEnds()
-		self.workBegins(RelayedWork.of(WorkKind.request, root: Option.none, documents: StringArray.create(0), method: Option.some(MethodRelaySettled)))
+		self.workBegins(RelayedWork.of(WorkKind.request, root: NamedRoot.unplaced, documents: StringArray.create(0), method: WorkMethod.request(MethodRelaySettled)))
 	end 'settleGoesOn'
 
 	// documentsSettled is whether no work is left that an open document waits for: each is placed, and its project checked as its texts
@@ -300,10 +316,8 @@ extension Session
 	function documentsSettled(mutates self) returns bool
 		// A project file made or removed on the disk puts a document in a project that nothing may have asked for yet.
 		for i in 0 upto documents.count() 'documents'
-			match consumes self.placementAt(i).awaited() 'awaited'
-				some(projectFile) then self.runsForTheSettle(projectFile)
-				none then continue 'documents'
-			end 'awaited'
+			let projectFile = try self.placementAt(i).awaited() otherwise continue 'documents'
+			self.runsForTheSettle(projectFile)
 		end 'documents'
 		var unloaded = self.documentRoots()
 		for at in 0 upto unloaded.count() 'roots'
@@ -311,32 +325,31 @@ extension Session
 			if not self.isLoaded(root) then self.loadsForTheSettle(root)
 		end 'roots'
 		let isPlaced = self.placedSettled()
-		let isReading = projects.containsWhere(function(entry ProjectEntry) gives entry.wantsReading or entry.reading.isSome())
-		return isPlaced and not isReading and not self.runInProgress() and not keptPrompt.isSome()
+		let isReading = projects.containsWhere(function(entry ProjectEntry) gives entry.wantsReading or entry.reading.isActive())
+		return isPlaced and not isReading and not self.runInProgress() and not keptPrompt.isKept()
 	end 'documentsSettled'
 
 	// recordBegins has the session's compiles recorded as the relay asks of a replay, whose settle ends the record.
 	function recordBegins(mutates self, consumes asked RelayRecord)
 		record = asked
-		if not pace.isReplay() then record.marks = Option.none
-		let isRecorded = record.marks.isSome()
+		if not pace.isReplay() then record.marks = Recording.off
+		let isRecorded = record.marks.isRecording()
 		if isRecorded then table.Mark.asked.write()
 		togetherIsDue = record.marks.holds(RelayMarks.both)
-		if isRecorded or record.plant.isSome() then self.compilesAs(toolchild.WorkPass.alone if isRecorded else toolchild.WorkPass.none)
+		if isRecorded or record.plant.isPlanted() then self.compilesAs(toolchild.WorkPass.alone if isRecorded else toolchild.WorkPass.none)
 	end 'recordBegins'
 
 	// compilesAs has what the session compiles from now on run as pass says, and die where a test plants a death.
 	function compilesAs(mutates self, pass toolchild.WorkPass)
-		var plant = Option.none as Option with toolchild.WorkPlant
+		var plant = toolchild.StagePlant.unplanted
 		match record.plant 'planted'
-			some(entry) then plant = toolchild.WorkPlant.parsed(entry)
-			none then break
+			planted(entry) then plant = try toolchild.StagePlant.planted(try toolchild.WorkPlant.parsed(entry)) otherwise toolchild.StagePlant.unplanted
+			unplanted then break
 		end 'planted'
 		// The first pass runs the program of a project file, whose build no check can be made without.
-		match consumes compiler.worksAs(toolchild.WorkAsk.make(pass, runsProjectPrograms: true, plant: plant)) 'refusal'
-			some(reason) then panic("{reason}")
-			none then return
-		end 'refusal'
+		try compiler.worksAs(toolchild.WorkAsk.make(pass, runsProjectPrograms: true, plant: plant)) otherwise (reason) 'refused'
+			panic("{reason.message()}")
+		end 'refused'
 	end 'compilesAs'
 
 	// settledTwice is whether the documents are settled, and where the relay asks for both passes, settled again as the compiler usually

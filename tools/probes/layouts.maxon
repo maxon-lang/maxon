@@ -91,14 +91,12 @@ function compilerCommand(flags Flags, compiler CompilerKind, sources FilePath, o
 		gcc gives gccFlag
 		clang gives clangFlag
 	end 'compiler'
-	match flags.given(name) 'named'
-		some(file) then return CompilerCommand.native(try absolute(file))
-		none then break
+	if let file = try flags.given(name) 'named'
+		return CompilerCommand.native(try absolute(file))
 	end 'named'
 	if compiler == CompilerKind.gcc 'contained'
-		match flags.given(gccImageFlag) 'image'
-			some(image) then return CompilerCommand.container(image.clone(), sources: sources.clone(), outputs: outputs.clone())
-			none then break
+		if let image = try flags.given(gccImageFlag) 'image'
+			return CompilerCommand.container(image.clone(), sources: sources.clone(), outputs: outputs.clone())
 		end 'image'
 	end 'contained'
 	throw refuse("this target needs --{name}=<file>")
@@ -277,32 +275,30 @@ end 'tableText'
 
 typealias AnswerMaps = Array with QueryValues
 
-// firstDifference says where two texts first differ, or that they do not.
-function firstDifference(checkedIn String, found String) returns Option with String
+function compareTables(checkedIn String, found String) throws Failure
 	let had = checkedIn.lines()
 	let has = found.lines()
 	let shorter = had.count() if had.count() < has.count() else has.count()
 	for i in 0 upto shorter 'lines'
 		let before = had.get(i)
 		let now = has.get(i)
-		if before != now then return Option.some("line {i + 1}: checked in `{before}`, the compilers give `{now}`")
+		if before != now then throw fail("line {i + 1}: checked in `{before}`, the compilers give `{now}`")
 	end 'lines'
-	if had.count() != has.count() then return Option.some("{had.count()} lines are checked in, the compilers give {has.count()}")
-	return Option.none
-end 'firstDifference'
+	if had.count() != has.count() then throw fail("{had.count()} lines are checked in, the compilers give {has.count()}")
+end 'compareTables'
 
 // versionLine is the line of a run of versionWords that names the compiler: cl writes its banner to the error stream and its
 // usage to the output.
-function versionLine(compiler CompilerKind, output MxCollectedOutput) returns Option with String
+function versionLine(compiler CompilerKind, output MxCollectedOutput) returns String throws Miss
 	let text = match compiler 'compiler'
 		cl gives output.stderr.clone()
 		gcc or
 		clang gives output.stdout.clone()
 	end 'compiler'
 	for line in text.lines() 'lines'
-		if line.trim() != "" then return Option.some(line.trim().clone())
+		if line.trim() != "" then return line.trim().clone()
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'versionLine'
 
 function ran(launch Launch) returns MxCollectedOutput throws Failure
@@ -327,10 +323,7 @@ function columnOf(target LayoutTarget, compiler CompilerKind, flags Flags, recor
 	let sources = try records.parent() otherwise throw fail("{records.path} has no directory")
 	let command = try compilerCommand(flags, compiler: compiler, sources: sources, outputs: work)
 	let named = try ran(command.launch(versionWords(compiler), directory: work))
-	let version = match versionLine(compiler, output: named) 'version'
-		some(line) gives line.clone()
-		none throws fail("{compiler.rawValue} names no version")
-	end 'version'
+	let version = try versionLine(compiler, output: named) otherwise throw fail("{compiler.rawValue} names no version")
 	let object = work.join("{target.rawValue}-{compiler.rawValue}.o")
 	_ = try ran(command.launch(compileWords(compiler, target: target, source: command.sourcePath(records), object: command.objectPath(object)), directory: work))
 	let bytes = try File.readBinary(object) otherwise throw fail("{compiler.rawValue} wrote no object at {object.path}")
@@ -366,16 +359,7 @@ type Asking implements Probing
 			end 'compilers'
 			let found = tableText(target, columns: columns)
 			let table = directory.join(target.tableName())
-			if write 'writes'
-				try writeText(table, text: found)
-				work.report.pass("{target.rawValue}: {table.path} is written")
-				continue 'targets'
-			end 'writes'
-			let checkedIn = try readText(table)
-			match firstDifference(checkedIn, found: found) 'difference'
-				some(difference) then work.report.fail("{target.rawValue}: {difference}")
-				none then work.report.pass("{target.rawValue}: the compilers answer as {target.tableName()} says")
-			end 'difference'
+			try reportTable(table, found: found, write: write, name: target.rawValue, agreement: "the compilers answer as {target.tableName()} says", report: work.report)
 		end 'targets'
 	end 'probe'
 end 'Asking'
@@ -389,3 +373,17 @@ function layoutsCommand(words StringArray) returns ExitCode throws Failure
 	var asking = Asking.make(targets, flags: flags.clone(), directory: directory, write: flags.has(writeFlag))
 	return try probed(asking)
 end 'layoutsCommand'
+
+function reportTable(table FilePath, found String, write bool, name String, agreement String, mutates report Report) throws Failure
+	if write 'writes'
+		try writeText(table, text: found)
+		report.pass("{name}: {table.path} is written")
+		return
+	end 'writes'
+	let checkedIn = try readText(table)
+	try compareTables(checkedIn, found: found) otherwise (difference) 'difference'
+		report.fail("{name}: {difference.text()}")
+		return
+	end 'difference'
+	report.pass("{name}: {agreement}")
+end 'reportTable'

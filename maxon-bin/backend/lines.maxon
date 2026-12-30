@@ -344,10 +344,11 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 		end 'named'
 		while local < records.count() and records.get(local).start < finish 'locals'
 			// A local of a site no live row names is in no frame a stop can be in, and is left out with its site.
-			let body = describedSite(siteAt, site: records.get(local).body)
-			if named and records.get(local).start >= begin and body.isSome() and not cutWhole(kept, start: records.get(local).start, stop: records.get(local).stop) 'kept'
-				placeLocal(unit, record: records.get(local), l: l, s: s, u: u, body: body.unwrap(), typeNamed: typeNamed, first: first)
-				table.setItemAt(keptRecords, at: local, value: true)
+			if named and records.get(local).start >= begin and not cutWhole(kept, start: records.get(local).start, stop: records.get(local).stop) 'kept'
+				if let body = try describedSite(siteAt, site: records.get(local).body) 'described'
+					placeLocal(unit, record: records.get(local), l: l, s: s, u: u, body: body, typeNamed: typeNamed, first: first)
+					table.setItemAt(keptRecords, at: local, value: true)
+				end 'described'
 			end 'kept'
 			local = local + 1
 		end 'locals'
@@ -381,10 +382,8 @@ function describeUnit(mutates unit UnitLines, l LinkUnit, u CodeUnit)
 		var placed = DebugPlace.make(at, span: globalSpan(unit.lines, originAt: originAt, siteAt: siteAt, u: u, span: place.span), when: place.when)
 		placed.elements = place.elements
 		for i in 0 upto place.names.count() 'unsettled'
-			match consumes describedSite(siteAt, site: table.itemAt(place.bodies, at: i)) 'body'
-				some(body) then placed.unsettle(place.names.get(i), body: body)
-				none then continue 'unsettled'
-			end 'body'
+			let body = try describedSite(siteAt, site: table.itemAt(place.bodies, at: i)) otherwise continue 'unsettled'
+			placed.unsettle(place.names.get(i), body: body)
 		end 'unsettled'
 		unit.lines.places.push(placed)
 	end 'placed'
@@ -498,10 +497,7 @@ function globalSpan(mutates lines CodeLines, mutates originAt SiteIndexes, siteA
 	if span == ir.noSpan then return span
 	let o = ir.spanOrigin(span)
 	if (try originAt.get(o) otherwise panic("originAt: index out of range")) == noSite 'first'
-		let site = match consumes describedSite(siteAt, site: ir.spanSite(u.lineOrigins, s: span)) 'site'
-			some(kept) gives kept
-			none gives panic("link: a row in a site the description left out")
-		end 'site'
+		let site = try describedSite(siteAt, site: ir.spanSite(u.lineOrigins, s: span)) otherwise panic("link: a row in a site the description left out")
 		try originAt.set(o, value: try (lines.origins.count()) as ir.Index otherwise panic("link: more origins of spans than an index names")) otherwise panic("originAt: index out of range")
 		lines.origins.push(ir.SpanOrigin.make(ir.spanModule(u.lineOrigins, s: span), anchor: ir.spanAnchor(u.lineOrigins, s: span), site: site))
 	end 'first'
@@ -509,13 +505,12 @@ function globalSpan(mutates lines CodeLines, mutates originAt SiteIndexes, siteA
 	return ir.atOriginOf(span, origin: global)
 end 'globalSpan'
 
-// describedSite is site, ownBody or t + 1 for the unit's site t, as the description names it (siteAt), and none for a site the
-// description leaves out.
-function describedSite(siteAt SiteIndexes, site Count) returns Option with Count
-	if site == ir.ownBody then return Option.some(ir.ownBody)
+// Site numbers reserve ownBody and count the unit's sites from one.
+function describedSite(siteAt SiteIndexes, site Count) returns Count throws Miss
+	if site == ir.ownBody then return ir.ownBody
 	let kept = try siteAt.get(site - 1) otherwise panic("siteAt: index out of range")
-	if kept == noSite then return Option.none
-	return Option.some(table.successor(kept as Count))
+	if kept == noSite then throw Miss.notFound
+	return table.successor(kept as Count)
 end 'describedSite'
 
 // SectionPlace is the section of a unit's code in which the last offset lies that was asked for, from begin up to finish, and what the image

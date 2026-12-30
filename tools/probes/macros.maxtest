@@ -68,8 +68,10 @@ test 'a header that the preprocessor stops in has no macros of the next file'
 	let text = "maxon_probe_header 0\nmaxon_probe_end\nmaxon_probe_header 1\n#define A 1\n# 1 \"h2.c\"\n# 1 \"<built-in>\" 1\n#define __GNUC__ 4\nmaxon_probe_header 2\n#define B 1\nmaxon_probe_end\n"
 	let sections = sectionsOf(text, compiler: CompilerKind.clang)
 	expectText(sectionText(try sections.get(1) otherwise panic("one section")), want: "1 [A: 1] h2.c")
-	if sectionNumbered(sections, header: 0).isSome() then panic("a header that is cut short is told")
-	expectText(sectionText(sectionNumbered(sections, header: 1).unwrap()), want: "2 [B: 1] ")
+	if let unexpected = try sectionNumbered(sections, header: 0) 'unexpected'
+		panic("a header that is cut short is told")
+	end 'unexpected'
+	expectText(sectionText(try sectionNumbered(sections, header: 1) otherwise panic("the header after one that is cut short has no section")), want: "2 [B: 1] ")
 end 'a header that the preprocessor stops in has no macros of the next file'
 
 test 'cl prints the macros of a file after its text, those that it defines itself among them'
@@ -175,7 +177,9 @@ test 'the names of a family share a row that says nothing for certain'
 	reading.homes.upsert("__MAC_14_0", value: "one.h")
 	expectText(rowsText(reading, libraryCount: 1), want: "family|-|-|2|2|-|-|__VERSION_*_H\nfamily|-|-|3|3|-|one.h|__MAC_*\nobject|-|-|1|1|-|one.h|__MAC_13_0\nobject|-|-|2|2|-|one.h|__MAC_14_0\nobject|1|1|1|1|-|-|A=1")
 	for name in ["__MAC", "__VERSION_H", "X__MAC_1"] 'others'
-		if familyOf(name, families: reading.families).isSome() then panic("{name} is of a family")
+		if let unexpected = try familyOf(name, families: reading.families) 'unexpected'
+			panic("{name} is of a family")
+		end 'unexpected'
 	end 'others'
 end 'the names of a family share a row that says nothing for certain'
 
@@ -218,14 +222,14 @@ end 'a library is one of the table whose directories are all there'
 test 'the text of a header is the same but for the directives of the name that was changed'
 	let head = "maxon_probe_header 0\nmaxon_probe_end\nmaxon_probe_header 1\n"
 	let given = "#define A 1\nint f(void);\n\n# 3 \"a.h\"\n#undef B\nmaxon_probe_end\n"
-	let same = sectionNumbered(sectionsOf("{head}#undef A\n#define A 7\nint f(void);\n#undef B\nmaxon_probe_end\n", compiler: CompilerKind.clang), header: 0).unwrap()
-	let other = sectionNumbered(sectionsOf("{head}int f(long);\n#undef B\nmaxon_probe_end\n", compiler: CompilerKind.clang), header: 0).unwrap()
-	let first = sectionNumbered(sectionsOf("{head}{given}", compiler: CompilerKind.clang), header: 0).unwrap()
+	let same = try sectionNumbered(sectionsOf("{head}#undef A\n#define A 7\nint f(void);\n#undef B\nmaxon_probe_end\n", compiler: CompilerKind.clang), header: 0) otherwise panic("the run that defines A again has no section for the header")
+	let other = try sectionNumbered(sectionsOf("{head}int f(long);\n#undef B\nmaxon_probe_end\n", compiler: CompilerKind.clang), header: 0) otherwise panic("the run with another function has no section for the header")
+	let first = try sectionNumbered(sectionsOf("{head}{given}", compiler: CompilerKind.clang), header: 0) otherwise panic("the first run has no section for the header")
 	var types = NameSet.create()
 	types.insert("f")
 	if not saysTheSame(first, b: same, name: "A", types: types) or not saysTheSame(same, b: first, name: "A", types: types) then panic("the change of A alone is another text")
 	if saysTheSame(first, b: same, name: "B", types: types) or not saysTheSame(first, b: other, name: "A", types: types) then panic("a directive is not compared, or a function is")
-	let wide = sectionNumbered(sectionsOf("{head}{given.replace("int f(void)", with: "typedef int f(void)")}", compiler: CompilerKind.clang), header: 0).unwrap()
+	let wide = try sectionNumbered(sectionsOf("{head}{given.replace("int f(void)", with: "typedef int f(void)")}", compiler: CompilerKind.clang), header: 0) otherwise panic("the run with another type has no section for the header")
 	if saysTheSame(first, b: wide, name: "A", types: types) then panic("another type is the same")
 end 'the text of a header is the same but for the directives of the name that was changed'
 
@@ -334,7 +338,7 @@ test 'a run that does not print every header to its end is refused, but for one 
 	end 'runs'
 	var filled = cut.clone()
 	addEmpty(filled, asking: 3)
-	expectText(sectionText(sectionNumbered(filled, header: 1).unwrap()), want: "2 [] ")
+	expectText(sectionText(try sectionNumbered(filled, header: 1) otherwise panic("a header added as empty has no section")), want: "2 [] ")
 end 'a run that does not print every header to its end is refused, but for one that an #error ends'
 
 function refusedSections(sections SectionList, headers Count) returns String

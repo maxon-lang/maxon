@@ -45,13 +45,11 @@ type ScalarSet
 		return ranges.isEmpty()
 	end 'isEmpty'
 
-	// single is the one code point of the set, none where it holds more or none.
-	function single() returns Option with Codepoint
-		if ranges.count() != 1 then return Option.none
+	function isSingle() returns bool
+		if ranges.count() != 1 then return false
 		let only = ranges.get(0)
-		if only.first != only.last then return Option.none
-		return Option.some(only.first)
-	end 'single'
+		return only.first == only.last
+	end 'isSingle'
 
 	function contains(scalar Codepoint) returns bool
 		for range in ranges 'ranges'
@@ -217,16 +215,15 @@ function foldPairs() returns ScalarRanges
 	return out
 end 'foldPairs'
 
-// propertyNamed is the set of a row of the table of properties by one of its names, none where no row has it.
-function propertyNamed(name String) returns Option with ScalarSet
+function propertyNamed(name String) returns ScalarSet throws Miss
 	var i = 0 as Count
 	while i + 1 < propertyTable.count() 'rows'
 		for known in tableText(i).split(" ") 'names'
-			if known == name then return Option.some(rangesOf(tableText(i + 1)))
+			if known == name then return rangesOf(tableText(i + 1))
 		end 'names'
 		i = i + 2
 	end 'rows'
-	return Option.none
+	throw Miss.notFound
 end 'propertyNamed'
 
 function tableText(at Count) returns String
@@ -248,10 +245,7 @@ end 'rangesOf'
 
 // known is a property that a class of the syntax is made of, which the table has.
 function known(name String) returns ScalarSet
-	return match consumes propertyNamed(name) 'property'
-		some(set) gives set
-		none panic("the table of properties has no '{name}'")
-	end 'property'
+	return try propertyNamed(name) otherwise panic("the table of properties has no '{name}'")
 end 'known'
 
 // wordSet is what \w matches: the letters, marks, decimal digits, connector punctuation and join controls of Unicode, or of ASCII.
@@ -292,27 +286,29 @@ function loosened(name String) returns String
 end 'loosened'
 
 // propertyOf is what \p{text} names: a general category, a script or a binary property by its name alone, or property=value. A
-// script's bare name is its Script_Extensions where extensions says so, as PCRE2 reads it. None where nothing has the name.
-function propertyOf(text String, extensions bool) returns Option with ScalarSet
+// script's bare name is its Script_Extensions where extensions says so, as PCRE2 reads it.
+function propertyOf(text String, extensions bool) returns ScalarSet throws Miss
 	if let equals = try text.findFirst("=") 'named'
 		let property = loosened(text.sliceBytes(0, endPos: equals.bytePos()))
 		let value = loosened(text.sliceBytes(past(equals.bytePos(), by: 1), endPos: text.byteLength()))
 		return match property 'property'
 			"gc" or
-			"generalcategory" gives categoryNamed(value)
+			"generalcategory" gives try categoryNamed(value)
 			"sc" or
-			"script" gives propertyNamed("sc={value}")
+			"script" gives try propertyNamed("sc={value}")
 			"scx" or
-			"scriptextensions" gives propertyNamed("scx={value}")
-			default gives Option.none
+			"scriptextensions" gives try propertyNamed("scx={value}")
+			default throws Miss.notFound
 		end 'property'
 	end 'named'
 	let name = loosened(text)
-	let category = categoryNamed(name)
-	if category.isSome() then return category
-	let script = propertyNamed("scx={name}" if extensions else "sc={name}")
-	if script.isSome() then return script
-	return propertyNamed(name)
+	if let category = try categoryNamed(name) 'category'
+		return category
+	end 'category'
+	if let script = try propertyNamed("scx={name}" if extensions else "sc={name}") 'script'
+		return script
+	end 'script'
+	return try propertyNamed(name)
 end 'propertyOf'
 
 // The categories that are made of others, by each name, and the letters that begin the names of those they are made of.
@@ -320,10 +316,10 @@ let groupNames = ["l", "letter", "lc", "casedletter", "m", "mark", "combiningmar
 
 let groupMembers = ["lu ll lt lm lo", "lu ll lt lm lo", "lu ll lt", "lu ll lt", "mn mc me", "mn mc me", "mn mc me", "nd nl no", "nd nl no", "pc pd ps pe pi pf po", "pc pd ps pe pi pf po", "pc pd ps pe pi pf po", "sm sc sk so", "sm sc sk so", "zs zl zp", "zs zl zp", "cc cf cs co cn", "cc cf cs co cn"]
 
-function categoryNamed(name String) returns Option with ScalarSet
-	if name == "any" then return Option.some(ScalarSet.of(0, last: lastScalar))
-	if name == "ascii" then return Option.some(ScalarSet.of(0, last: lastAscii))
-	if name == "assigned" then return Option.some(known("gc=cn").negated(lastScalar))
+function categoryNamed(name String) returns ScalarSet throws Miss
+	if name == "any" then return ScalarSet.of(0, last: lastScalar)
+	if name == "ascii" then return ScalarSet.of(0, last: lastAscii)
+	if name == "assigned" then return known("gc=cn").negated(lastScalar)
 	for (i, group) in groupNames.enumerated() 'groups'
 		if group != name then continue 'groups'
 		var out = ScalarSet.empty()
@@ -331,9 +327,9 @@ function categoryNamed(name String) returns Option with ScalarSet
 			out.addAll(known("gc={member}"))
 		end 'members'
 		out.ordered()
-		return Option.some(out)
+		return out
 	end 'groups'
-	return propertyNamed("gc={name}")
+	return try propertyNamed("gc={name}")
 end 'categoryNamed'
 
 // isUpperCase is whether the character is a letter in upper case.

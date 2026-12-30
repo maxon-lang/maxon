@@ -150,7 +150,7 @@ end 'movedResult'
 
 // ----- Each flow, as text -----
 
-function addText(mutates registry Registry, root FilePath, version Option with String, spec String = "own/spec") returns String
+function addText(mutates registry Registry, root FilePath, version AskedVersion, spec String = "own/spec") returns String
 	let request = try AddRequest.make(spec.clone(), version: version.clone()) otherwise (fault) 'refused'
 		return faultText(fault)
 	end 'refused'
@@ -200,18 +200,15 @@ function rowsText(rows SpecRows) returns String
 	var lines = StringArray.create(0)
 	for row in rows.specs 'eachRow'
 		let version = match row.version 'saved'
-			some(text) gives "@{text}"
-			none gives ""
+			stated(text) gives "@{text}"
+			unstated gives ""
 		end 'saved'
-		let fix = match row.fix() 'acts'
-			some(command) gives " => {command}"
-			none gives ""
-		end 'acts'
+		let fix = try " => {row.fix()}" otherwise ""
 		lines.push("{row.spec}{version} {statusLine(row.status)}{fix}")
 	end 'eachRow'
 	match rows.stopped 'early'
-		some(fault) then lines.push("stopped {faultText(fault)}")
-		none then break
+		stopped(fault) then lines.push("stopped {faultText(fault)}")
+		complete then break
 	end 'early'
 	lines.push("exit {rows.exitCode()}")
 	return lines.joined(separator: "\n")
@@ -224,7 +221,7 @@ function outdatedText(mutates registry Registry, root FilePath) returns String
 	return rowsText(rows)
 end 'outdatedText'
 
-function updateText(mutates registry Registry, root FilePath, only Option with String) returns String
+function updateText(mutates registry Registry, root FilePath, only UpdatedSpecs) returns String
 	let rows = try updateSpecs(registry, root: root, only: only.clone()) otherwise (fault) 'none'
 		return faultText(fault)
 	end 'none'
@@ -258,16 +255,20 @@ union AskedFlow
 	search(words StringArray, page SearchPageNumber)
 end 'AskedFlow'
 
-function givenText(text String) returns Option with String
-	return Option.none as Option with String if text.isEmpty() else Option.some(text.clone())
-end 'givenText'
+function versionOf(text String) returns AskedVersion
+	return AskedVersion.latest if text.isEmpty() else AskedVersion.named(text.clone())
+end 'versionOf'
+
+function specsOf(text String) returns UpdatedSpecs
+	return UpdatedSpecs.every if text.isEmpty() else UpdatedSpecs.only(text.clone())
+end 'specsOf'
 
 function flowText(consumes registry Registry, root FilePath, asked AskedFlow) returns String
 	var asking = registry
 	return match asked 'flow'
-		add(version, spec) gives addText(asking, root: root, version: givenText(version), spec: spec)
+		add(version, spec) gives addText(asking, root: root, version: versionOf(version), spec: spec)
 		outdated gives outdatedText(asking, root: root)
-		update(only) gives updateText(asking, root: root, only: givenText(only))
+		update(only) gives updateText(asking, root: root, only: specsOf(only))
 		search(words, page) gives searchText(asking, words: words, page: page)
 	end 'flow'
 end 'flowText'
@@ -583,7 +584,7 @@ end 'update refuses a spec and a version that the registry does not have'
 test 'add is an error offline and writes nothing'
 	let root = projectNamed("add-offline")
 	var registry = absentRegistry()
-	Expect.equal(addText(registry, root: root, version: Option.none), expected: offline)
+	Expect.equal(addText(registry, root: root, version: AskedVersion.latest), expected: offline)
 	Expect.equal(diskOf(root), expected: "")
 	removeProject(root)
 end 'add is an error offline and writes nothing'
@@ -604,8 +605,8 @@ test 'update is an error offline and writes nothing'
 	let root = projectWith("update-offline")
 	let before = diskOf(root)
 	var registry = absentRegistry()
-	Expect.equal(updateText(registry, root: root, only: Option.none), expected: offline)
-	Expect.equal(updateText(registry, root: root, only: Option.some("own/spec")), expected: offline)
+	Expect.equal(updateText(registry, root: root, only: UpdatedSpecs.every), expected: offline)
+	Expect.equal(updateText(registry, root: root, only: UpdatedSpecs.only("own/spec")), expected: offline)
 	let half = updated(root, answers: [results([newerResult()])])
 	Expect.equal(half.outcome, expected: offline)
 	Expect.equal(diskOf(root), expected: before)
@@ -880,7 +881,7 @@ end 'the ids of an update are reported as they are and listed for text with thei
 
 function updatedAll(consumes registry Registry, root FilePath) returns SpecRows throws SpecFault
 	var asking = registry
-	return try updateSpecs(asking, root: root, only: Option.none)
+	return try updateSpecs(asking, root: root, only: UpdatedSpecs.every)
 end 'updatedAll'
 
 function expectEscaped(added StringArray) throws TestFailure
@@ -934,9 +935,9 @@ end 'quoted'
 
 function putFlow(mutates registry Registry, mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, root FilePath, asked AskedFlow) throws SpecFault
 	match asked 'flow'
-		add(version, spec) then putAddReport(doc, fields: fields, report: try addSpec(registry, root: root, request: try AddRequest.make(spec.clone(), version: givenText(version))), bounds: ReportBounds.whole)
+		add(version, spec) then putAddReport(doc, fields: fields, report: try addSpec(registry, root: root, request: try AddRequest.make(spec.clone(), version: versionOf(version))), bounds: ReportBounds.whole)
 		outdated then putSpecRows(doc, fields: fields, rows: try outdatedSpecs(registry, root: root), bounds: ReportBounds.whole)
-		update(only) then putSpecRows(doc, fields: fields, rows: try updateSpecs(registry, root: root, only: givenText(only)), bounds: ReportBounds.whole)
+		update(only) then putSpecRows(doc, fields: fields, rows: try updateSpecs(registry, root: root, only: specsOf(only)), bounds: ReportBounds.whole)
 		search(words, page) then putSearchPage(doc, fields: fields, found: try searchSpecs(registry, words: words, page: page))
 	end 'flow'
 end 'putFlow'
@@ -1002,21 +1003,21 @@ test 'a bounded document holds the first entries of a list, cuts a heading and c
 	putAddReport(doc, fields: fields, report: report, bounds: bounds)
 	Expect.equal(writtenText(doc, fields: fields), expected: "\{\"tool\":\"t\",\"outcome\":\"saved\",\"spec\":\"own/x\",\"version\":\"1\",\"path\":\"p\",\"contentHash\":\"h\",\"vectors\":1,\"functions\":[\"abcde\",\"b\"],\"functionsOmitted\":2,\"headings\":[\{\"line\":1,\"level\":1,\"text\":\"abcde\"\},\{\"line\":2,\"level\":2,\"text\":\"ab\"\}],\"headingsOmitted\":1,\"page\":\"u\",\"notice\":\"{specNotice}\"\}")
 	var rows = SpecRowList.create(0)
-	rows.push(SpecRow.make("own/a", version: Option.some("1"), status: SpecStatus.replaced("2", added: names.clone(), removed: StringArray.create(0), changed: ["toolongname"])))
-	rows.push(SpecRow.make("own/b", version: Option.some("1"), status: SpecStatus.outdated("4", behind: ["4", "3", "2"])))
+	rows.push(SpecRow.make("own/a", version: StatedVersion.stated("1"), status: SpecStatus.replaced("2", added: names.clone(), removed: StringArray.create(0), changed: ["toolongname"])))
+	rows.push(SpecRow.make("own/b", version: StatedVersion.stated("1"), status: SpecStatus.outdated("4", behind: ["4", "3", "2"])))
 	var listed = JsonDoc.create()
 	var members = documentStart(listed)
-	putSpecRows(listed, fields: members, rows: SpecRows.make("r", savedFolder: "f", specs: rows, stopped: Option.none), bounds: bounds)
+	putSpecRows(listed, fields: members, rows: SpecRows.make("r", savedFolder: "f", specs: rows, stopped: RowsEnd.complete), bounds: bounds)
 	Expect.equal(writtenText(listed, fields: members), expected: "\{\"tool\":\"t\",\"root\":\"r\",\"specs\":[\{\"spec\":\"own/a\",\"version\":\"1\",\"status\":\"replaced\",\"latest\":\"2\",\"added\":[\"abcde\",\"b\"],\"addedOmitted\":2,\"removed\":[],\"changed\":[],\"changedOmitted\":1\},\{\"spec\":\"own/b\",\"version\":\"1\",\"status\":\"outdated\",\"latest\":\"4\",\"behind\":[\"4\",\"3\"],\"behindOmitted\":1,\"fix\":\"maxon spec update own/b\"\}]\}")
 end 'a bounded document holds the first entries of a list, cuts a heading and counts what it leaves out'
 
 test 'a bounded document cuts the reason of a row and the message of what stopped a listing'
 	var rows = SpecRowList.create(0)
-	rows.push(SpecRow.make("own/a", version: Option.none, status: SpecStatus.unreadable("its reason", replacement: Option.none)))
-	rows.push(SpecRow.make("own/b", version: Option.some("1"), status: SpecStatus.unpublishable("2", reason: "why\u00e9 not", page: "u")))
+	rows.push(SpecRow.make("own/a", version: StatedVersion.unstated, status: SpecStatus.unreadable("its reason", replacement: StatedVersion.unstated)))
+	rows.push(SpecRow.make("own/b", version: StatedVersion.stated("1"), status: SpecStatus.unpublishable("2", reason: "why\u00e9 not", page: "u")))
 	var doc = JsonDoc.create()
 	var fields = documentStart(doc)
-	putSpecRows(doc, fields: fields, rows: SpecRows.make("r", savedFolder: "f", specs: rows, stopped: Option.some(SpecFault.localFailure("stopped here"))), bounds: ReportBounds.bounded(2, mostTextBytes: 5, mostMessageBytes: 4))
+	putSpecRows(doc, fields: fields, rows: SpecRows.make("r", savedFolder: "f", specs: rows, stopped: RowsEnd.stopped(SpecFault.localFailure("stopped here"))), bounds: ReportBounds.bounded(2, mostTextBytes: 5, mostMessageBytes: 4))
 	// A cut falls between characters.
 	Expect.equal(writtenText(doc, fields: fields), expected: "\{\"tool\":\"t\",\"root\":\"r\",\"specs\":[\{\"spec\":\"own/a\",\"status\":\"unreadable\",\"reason\":\"its ...\"\},\{\"spec\":\"own/b\",\"version\":\"1\",\"status\":\"unpublishable\",\"latest\":\"2\",\"reason\":\"why\u00e9...\"\}],\"stopped\":\"stop...\"\}")
 end 'a bounded document cuts the reason of a row and the message of what stopped a listing'
@@ -1074,18 +1075,32 @@ end 'update keeps a spec that was edited while it downloaded, a row of every spe
 // ----- The command line -----
 
 function parsedText(words StringArray, page String = "", json bool = false) returns String
-	let given = Option.none as Option with String if page.isEmpty() else Option.some(page.clone())
+	let given = StatedPage.unstated if page.isEmpty() else StatedPage.stated(page.clone())
 	let command = try SpecCommand.parse(words, page: given, json: json) otherwise (fault) 'refused'
 		return faultText(fault)
 	end 'refused'
 	let asked = match command.action 'action'
 		search(found, number) gives "search {found.joined(separator: ",")} page {number}"
-		add(request) gives "add {request.spec}@{request.version.clone().unwrap()}" if request.version.isSome() else "add {request.spec}"
+		add(request) gives addedWords(request)
 		outdated gives "outdated"
-		update(only) gives "update {only.clone().unwrap()}" if only.isSome() else "update all"
+		update(specs) gives updatedWords(specs)
 	end 'action'
 	return "{asked}{" json" if command.json else ""}"
 end 'parsedText'
+
+function addedWords(request AddRequest) returns String
+	match request.version 'asked'
+		named(version) then return "add {request.spec}@{version}"
+		latest then return "add {request.spec}"
+	end 'asked'
+end 'addedWords'
+
+function updatedWords(specs UpdatedSpecs) returns String
+	match specs 'which'
+		only(spec) then return "update {spec}"
+		every then return "update all"
+	end 'which'
+end 'updatedWords'
 
 test 'a command line says what each verb is asked'
 	Expect.equal(parsedText(["search", "a", "b"]), expected: "search a,b page 1")

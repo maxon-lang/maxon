@@ -44,9 +44,14 @@ function dword(bytes ByteArray) returns DebuggeeAddress
 	return value
 end 'dword'
 
+union ChildProcess
+	uncreated
+	created(process DebugHandle)
+end 'ChildProcess'
+
 // Session is what the driver knows of its debuggee.
 type Session
-	export var process as Option with DebugHandle
+	export var process as ChildProcess
 	export var imageBase as DebuggeeAddress
 	export var entry as DebuggeeAddress
 	export var entryByte as Byte
@@ -56,7 +61,7 @@ type Session
 	export var done as bool
 
 	static function make() returns Session
-		return Session{process: Option.none, imageBase: 0, entry: 0, entryByte: 0, threadIds: ThreadIds.create(0), threads: ThreadHandles.create(0), loaderSeen: false, done: false}
+		return Session{process: ChildProcess.uncreated, imageBase: 0, entry: 0, entryByte: 0, threadIds: ThreadIds.create(0), threads: ThreadHandles.create(0), loaderSeen: false, done: false}
 	end 'make'
 
 	function remember(mutates self, id DebuggeeThreadId, handle DebugHandle)
@@ -73,8 +78,8 @@ type Session
 
 	function processHandle() returns DebugHandle
 		return match process 'process'
-			some(handle) gives handle.clone()
-			none gives panic("the child's process was asked of before its creation")
+			created(handle) gives handle.clone()
+			uncreated gives panic("the child's process was asked of before its creation")
 		end 'process'
 	end 'processHandle'
 
@@ -102,7 +107,7 @@ service Spinner has stopPolicy Drain
 end 'Spinner'
 
 function created(mutates s Session, port DebugPort, thread DebuggeeThreadId, process DebugHandle, threadHandle DebugHandle, imageBase DebuggeeAddress)
-	s.process = Option.some(process.clone())
+	s.process = ChildProcess.created(process.clone())
 	s.imageBase = imageBase
 	s.remember(thread, handle: threadHandle)
 	let header = try port.readMemory(process, address: imageBase, count: 2) otherwise panic("the image's header is unreadable")

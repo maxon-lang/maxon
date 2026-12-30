@@ -26,10 +26,7 @@ export function useIndexOf(snapshot Snapshot) returns UseIndex
 		let whole = ModuleFile.of(m, start: 0, finish: module.tree.text.byteLength())
 		for site in sitesOf(p, module: m, file: whole, others: others) 'sites'
 			var place as Place
-			match consumes placeOf(p, referent: site.referent) 'declared'
-				some(found) then place = found
-				none then continue 'sites'
-			end 'declared'
+			place = try placeOf(p, referent: site.referent) otherwise continue 'sites'
 			if place.module == diag.stdlibID then continue 'sites'
 			if place.module == module.id and place.at == site.at then continue 'sites'
 			let use = table.pairKey(m, value: site.at)
@@ -96,15 +93,9 @@ end 'selectUses'
 function usesAt(asked Asked, position TextPosition, index UseIndex, includeDeclaration bool) returns UseAnswer
 	let p = share(asked.snapshot.project)
 	var referent as Referent
-	match consumes referentAt(asked, position: position) 'referent'
-		some(found) then referent = found
-		none then return UseAnswer.empty()
-	end 'referent'
+	referent = try referentAt(asked, position: position) otherwise return UseAnswer.empty()
 	var target as Place
-	match consumes placeOf(p, referent: referent) 'place'
-		some(place) then target = place
-		none then return UseAnswer.empty()
-	end 'place'
+	target = try placeOf(p, referent: referent) otherwise return UseAnswer.empty()
 	if target.module == diag.stdlibID then return UseAnswer.empty()
 	let name = nameSpelledAt(moduleOf(p, id: target.module).tree, start: target.at)
 	let library = ast.isLibraryModule(p, modID: target.module)
@@ -147,16 +138,13 @@ end 'isConversionInit'
 // or one of its family; a local or a parameter within what holds it, and a parameter as a call's label too.
 function soughtOfUses(p ast.Project, target Place, members FamilyMembers, name String, library bool) returns LeftOutSought
 	let module = moduleOf(p, id: target.module)
-	match consumes declaredAt(module, at: target.at) 'declared'
-		some(declared) then return soughtOfFamily(p, target: target, level: declared.level, members: members, name: name, library: library)
-		none then break
+	if let declared = try declaredAt(module, at: target.at) 'declared'
+		return soughtOfFamily(p, target: target, level: declared.level, members: members, name: name, library: library)
 	end 'declared'
 	let home = moduleIndex(target.module)
 	let holder = bytesHolding(module, at: target.at)
-	return match consumes declaredWithParameterAt(module, at: target.at) 'labelled'
-		some(taking) gives LeftOutSought.parameter(name.clone(), module: home, holder: holder, called: taking.name.clone(), visibleAs: [Nameable.of(target.module, level: taking.level)], library: library)
-		none gives LeftOutSought.local(name.clone(), module: home, holder: holder)
-	end 'labelled'
+	let taking = try declaredWithParameterAt(module, at: target.at) otherwise return LeftOutSought.local(name.clone(), module: home, holder: holder)
+	return LeftOutSought.parameter(name.clone(), module: home, holder: holder, called: taking.name.clone(), visibleAs: [Nameable.of(target.module, level: taking.level)], library: library)
 end 'soughtOfUses'
 
 function soughtOfFamily(p ast.Project, target Place, level ast.Visibility, members FamilyMembers, name String, library bool) returns LeftOutSought

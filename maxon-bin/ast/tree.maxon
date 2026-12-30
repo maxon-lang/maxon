@@ -149,10 +149,9 @@ export function nodeOf(at Count) returns NodeID
 	return try at as NodeID otherwise panic("ast: an index past a tree's node handles")
 end 'nodeOf'
 
-// textStart is the offset that a record's name or label starts at, none where the record holds none.
-export function textStart(ref diag.U32) returns Option with Count
-	if ref == 0 then return Option.none
-	return Option.some((ref - 1) as Count)
+export function textStart(ref diag.U32) returns Count throws Miss
+	if ref == 0 then throw Miss.notFound
+	return (ref - 1) as Count
 end 'textStart'
 
 export let byteNewline = 10 as Byte
@@ -333,33 +332,41 @@ export type Tree
 		strings.truncate(stringCount)
 	end 'rewind'
 
-	// writtenOverOf is the written await or cancel that the node id stands for, or none where it stands for itself.
-	export function writtenOverOf(id NodeID) returns Option with WrittenOver
-		let at = table.firstPlace(writtenOver, key: id as Count)
-		if at >= writtenOver.count() or writtenOver.get(at).node != id then return Option.none
-		let held = writtenOver.get(at)
-		return Option.some(WrittenOver.make(held.node, root: held.root, begin: held.begin, until: held.until))
+	export function writtenOverOf(id NodeID) returns WrittenOver throws Miss
+		var at as Count
+		if not findWrittenOver(id, at: at) then throw Miss.notFound
+		let held = try writtenOver.get(at) otherwise panic("ast: a written expression is outside the table")
+		return WrittenOver.make(held.node, root: held.root, begin: held.begin, until: held.until)
 	end 'writtenOverOf'
+
+	export function hasWrittenOver(id NodeID) returns bool
+		var at as Count
+		return findWrittenOver(id, at: at)
+	end 'hasWrittenOver'
+
+	function findWrittenOver(id NodeID, sets at Count) returns bool
+		at = table.firstPlace(writtenOver, key: id as Count)
+		return at < writtenOver.count() and writtenOver.get(at).node == id
+	end 'findWrittenOver'
 
 	// inOneWritten is whether a and b each stand for a part of one written await or cancel.
 	export function inOneWritten(a NodeID, b NodeID) returns bool
-		return self.writtenOverOf(a).isSome() and self.writtenOverOf(b).isSome() and self.writtenRootOf(a) == self.writtenRootOf(b)
+		let left = try self.writtenOverOf(a) otherwise return false
+		let right = try self.writtenOverOf(b) otherwise return false
+		return left.root == right.root
 	end 'inOneWritten'
 
 	// writtenRootOf is the node made of what is written where id stands for a part of that, and id anywhere else.
 	export function writtenRootOf(id NodeID) returns NodeID
-		return match consumes self.writtenOverOf(id) 'over'
-			some(over) gives over.root
-			none gives id
-		end 'over'
+		return try self.writtenOverOf(id).root otherwise id
 	end 'writtenRootOf'
 
 	// standFor records that the node id stands for what written does.
 	export function standFor(mutates self, id NodeID, written WrittenOver)
-		let at = table.firstPlace(writtenOver, key: id as Count)
 		let over = WrittenOver.make(id, root: written.root, begin: written.begin, until: written.until)
-		if at < writtenOver.count() and writtenOver.get(at).node == id 'again'
-			writtenOver.set(at, value: over)
+		var at as Count
+		if findWrittenOver(id, at: at) 'again'
+			try writtenOver.set(at, value: over) otherwise panic("ast: a written expression is outside the table")
 		end 'again' else 'first'
 			writtenOver.insert(at, value: over)
 		end 'first'
@@ -383,13 +390,11 @@ export type Tree
 		return (try grouped.get(at) otherwise panic("grouped: index out of range")).depth
 	end 'groupingOf'
 
-	// parenthesesOf is the outermost grouping parentheses the expression id is written in, or none where it is written in
-	// none.
-	export function parenthesesOf(id NodeID) returns Option with GroupedNode
+	export function parenthesesOf(id NodeID) returns GroupedNode throws Miss
 		let at = table.firstPlace(grouped, key: id as Count)
-		if not self.holdsAt(at, id: id) then return Option.none
+		if not self.holdsAt(at, id: id) then throw Miss.notFound
 		let held = try grouped.get(at) otherwise panic("grouped: index out of range")
-		return Option.some(GroupedNode.make(held.node, depth: held.depth, opens: held.opens as Count, closes: held.closes as Count))
+		return GroupedNode.make(held.node, depth: held.depth, opens: held.opens as Count, closes: held.closes as Count)
 	end 'parenthesesOf'
 
 	// group records that the expression id is written in one more pair of parentheses, which stand from opens until closes
@@ -407,11 +412,9 @@ export type Tree
 	// regroup writes the node by, which the check makes in place of the expression replaced, in the parentheses that one is
 	// written in, so that its extent is still the text written there.
 	export function regroup(mutates self, replaced NodeID, by NodeID)
-		let parentheses = self.parenthesesOf(replaced)
-		if not parentheses.isSome() then return
+		let held = try self.parenthesesOf(replaced) otherwise return
 		let at = table.firstPlace(grouped, key: by as Count)
 		if self.holdsAt(at, id: by) then panic("regroup: the node {by} that the check made is written in parentheses of its own")
-		let held = parentheses.unwrap()
 		grouped.insert(at, value: GroupedNode.make(by, depth: held.depth, opens: held.opens as Count, closes: held.closes as Count))
 	end 'regroup'
 
@@ -684,15 +687,16 @@ export type Tree
 	// restore makes the node target what it is in written, the tree this one was copied from, whatever the check made of it.
 	export function restore(mutates self, target NodeID, written Tree)
 		try records.set(target as Count, value: written.recordAt(target as Count).clone()) otherwise panic("records: index out of range")
-		match consumes written.writtenOverOf(target) 'over'
-			some(over) then self.standFor(target, written: over)
-			none then self.forgetWrittenOver(target)
-		end 'over'
+		if let over = try written.writtenOverOf(target) 'over'
+			self.standFor(target, written: over)
+		end 'over' else 'none'
+			self.forgetWrittenOver(target)
+		end 'none'
 	end 'restore'
 
 	function forgetWrittenOver(mutates self, id NodeID)
-		if not self.writtenOverOf(id).isSome() then return
-		_ = try writtenOver.remove(table.firstPlace(writtenOver, key: id as Count)) otherwise panic("writtenOver: index out of range")
+		var at as Count
+		if findWrittenOver(id, at: at) then _ = try writtenOver.remove(at) otherwise panic("ast: a written expression is outside the table")
 	end 'forgetWrittenOver'
 
 	export function appendCaptureRefs(mutates self, useNode NodeID, depth Count)

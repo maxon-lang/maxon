@@ -28,10 +28,14 @@
 		// step notes what the registers held where the thread, which stood at before one instruction ago, has just called.
 		function step(mutates self, engine DebugEngine with PtraceHost, before RegisterFile, after RegisterFile)
 			let sp = after.stackPointer()
-			let (back, caller) = match consumes after.linkRegister() 'link'
-				some(link) gives (link, sp)
-				none gives (engine.host.knownWord(sp), plus(sp, by: wordBytes))
-			end 'link'
+			var back = 0 as Count
+			var caller = sp
+			if let link = try after.linkRegister() 'link'
+				back = link
+			end 'link' else 'pushed'
+				back = engine.host.knownWord(sp)
+				caller = plus(sp, by: wordBytes)
+			end 'pushed'
 			if caller != before.stackPointer() or back <= before.pc or minus(back, by: before.pc) > mostCallBytes or after.pc == back then return
 			held.insert(calledFromKey(engine, sp: caller, pc: back), value: before.words.clone())
 		end 'step'
@@ -54,15 +58,14 @@
 					let words = try held.get(key) otherwise panic("a frame without its registers")
 					for number in 0 upto words.count() 'registers'
 						if not isPreserved(walk.arch, number: number as Count) then continue 'registers'
-						let read = walk.registerOf(engine.host, code: engine, frame: frame, inner: inner, number: number as Count, saves: saves)
-						if not read.isSome() 'untold'
+						let read = try walk.registerOf(engine.host, code: engine, frame: frame, inner: inner, number: number as Count, saves: saves) otherwise 'untold'
 							let name = functionNameAt(reader, offset: minus(pc, by: walk.textBase))
 							if not untold.contains(name) then untold.push(name)
 							continue 'registers'
 						end 'untold'
 						told = table.successor(told)
 						let want = table.itemAt(words, at: number as Count)
-						if read.clone().unwrap() != want then wrong.push("register {number} of {functionNameAt(reader, offset: lookupOffset(frame, textBase: walk.textBase))}, frame {nth} of a thread at {hexWord(pc)}, is {hexWord(read.unwrap())}, not {hexWord(want)}")
+						if read.clone() != want then wrong.push("register {number} of {functionNameAt(reader, offset: lookupOffset(frame, textBase: walk.textBase))}, frame {nth} of a thread at {hexWord(pc)}, is {hexWord(read)}, not {hexWord(want)}")
 					end 'registers'
 				end 'known'
 				inner.push(frame.clone())
@@ -86,14 +89,14 @@
 	function climbEveryStep(launch ProgramLaunch, built BuiltProgram) returns ClimbCheck
 		let reader = built.reader()
 		var engine = launchedEngine(launch, reader: reader)
-		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(built.code.reader)).unwrap()
-		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine, name: climbName), name: climbName))
+		let entry = try codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(built.code.reader)) otherwise panic("codeEntryOf found nothing")
+		mustReach(engine, entry: entry, offset: deliveryTarget(engine, name: climbName), name: climbName)
 		let thread = engine.thread
 		var check = ClimbCheck.new()
 		for _ in 0 upto mostClimbSteps 'steps'
-			let before = engine.host.registers(thread).unwrap()
+			let before = try engine.host.registers(thread) otherwise panic("PtraceHost.registers found nothing")
 			stepOne(engine)
-			let after = engine.host.registers(thread).unwrap()
+			let after = try engine.host.registers(thread) otherwise panic("PtraceHost.registers found nothing")
 			let name = functionNameAt(engine.reader, offset: minus(after.pc, by: engine.frameWalk.textBase))
 			if name == "export::main" and after.stackPointer() > before.stackPointer() 'back'
 				engine.terminate()
@@ -112,8 +115,8 @@
 		let reader = built.reader()
 		let arch = programTarget(reader).arch
 		var kept = project.CountList.create(0)
-		let switch = reader.functionAt(deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtStackSwitch))).unwrap()
-		for save in switchSaves(arch, code: built.code.codeOf(switch).unwrap()) 'saves'
+		let switch = try reader.functionAt(deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtStackSwitch))) otherwise panic("MxdbgReader.functionAt found nothing")
+		for save in switchSaves(arch, code: try built.code.codeOf(switch) otherwise panic("ImageCode.codeOf found nothing")) 'saves'
 			if save.number != target.stackPointerNumber(arch) and save.number != target.framePointerNumber(arch) then kept.push(save.number)
 		end 'saves'
 		for number in 0 upto target.registerFileSize(arch) 'registers'
@@ -128,7 +131,11 @@
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
 		for moves in [false, true] 'runs'
 			var launch = singleProcessor(built)
-			if moves and launch.assign(movesStacks).isSome() then panic("cannot set {movesStacks}")
+			if moves 'moved'
+				try launch.assign(movesStacks) otherwise (refusal) 'refused'
+					panic("cannot set {movesStacks}: {refusal.message()}")
+				end 'refused'
+			end 'moved'
 			let check = climbEveryStep(launch, built: built)
 			if not check.wrong.isEmpty() then panic("{check.wrong.count()} registers are told wrong:\n{check.wrong.joined(separator: "\n")}")
 			if check.told < leastTold then panic("only {check.told} registers were told")
@@ -150,7 +157,7 @@
 		var at = arm64EntryCheckBytes(code)
 		while plus(at, by: arm64InstructionBytes) <= code.count() 'instructions'
 			for number in over 'over'
-				let frame = PhysicalFrame.make(0, sp: 0, fp: 0, link: Option.none, top: true)
+				let frame = PhysicalFrame.make(0, sp: 0, fp: 0, link: FrameLink.unlinked, top: true)
 				let isBack = match savedRegister(ast.TargetArch.arm64, frame: frame, saves: saves, code: code, at: at, callerSp: 0, record: 0, number: number) 'saved'
 					inRegister gives true
 					kept or
@@ -160,13 +167,17 @@
 			end 'over'
 			let instruction = arm64InstructionAt(code, at: at)
 			let past = plus(at, by: arm64InstructionBytes)
-			let store = Arm64Store.of(instruction)
-			if store.isSome() 'store'
-				let base = places.of(store.clone().unwrap().base)
-				let words = 2 as Count if store.clone().unwrap().second.isSome() or (instruction and arm64StoreMask) == arm64StoreQuad else 1 as Count
+			if let store = try Arm64Store.of(instruction) 'store'
+				let pair = match store.second 'second'
+					single gives false
+					paired(_) gives true
+				end 'second'
+				let words = 2 as Count if pair or (instruction and arm64StoreMask) == arm64StoreQuad else 1 as Count
 				for save in saves 'saves'
-					if not base.isSome() or not save.place.isSome() or save.past >= past then continue 'saves'
-					let into = minus(save.place.clone().unwrap(), by: plus(base.clone().unwrap(), by: store.clone().unwrap().disp))
+					if save.past >= past then continue 'saves'
+					let base = try places.of(store.base) otherwise continue 'saves'
+					let place = try save.place.bytesTold() otherwise continue 'saves'
+					let into = minus(place, by: plus(base, by: store.disp))
 					if into >= target.product(words, b: wordBytes) or over.contains(save.number) then continue 'saves'
 					over.push(save.number)
 					if not met.contains("{save.number}") then met.push("{save.number}")
@@ -185,7 +196,7 @@
 			let built = BuiltProgram.build("overwritten-{machine}", source: climbingSource, options: ["--target={machine}"])
 			var zeroing = StringArray.create(0)
 			for f in 0 upto built.code.reader.functionCount() 'functions'
-				let code = built.code.codeOf(f).unwrap()
+				let code = try built.code.codeOf(f) otherwise panic("ImageCode.codeOf found nothing")
 				let name = built.code.reader.nameOf(built.code.reader.funcs, i: f).clone()
 				let prologue = built.code.reader.word(built.code.reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
 				let met = overwrittenSaves("{machine}: {name}", code: code, prologue: prologue)

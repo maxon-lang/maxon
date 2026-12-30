@@ -1,0 +1,270 @@
+// A key or a run of keys in what an arm binds is the table's only where the subject is a part of that table's owner, and where
+// nothing that runs between the subject and the read replaces the owner, moves the element that the subject reads or changes the
+// payload.
+typealias Num = int(0 to 1000)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+typealias Keys = Array with RowKey
+
+typealias Links = Array with Link
+
+typealias Graphs = Array with Graph
+
+union Up
+	top
+	under(row RowKey)
+end 'Up'
+
+type Hop
+	export var to as RowKey
+	export var worth as Num
+
+	static function make(to RowKey, worth Num) returns Hop
+		return Hop{to: to, worth: worth}
+	end 'make'
+end 'Hop'
+
+union Tie
+	loose
+	tied(hop Hop)
+	kids(run KeyRange with RowKey)
+	many(ks Keys)
+	both(hop Hop, up Up)
+end 'Tie'
+
+type Link
+	export var up as Up
+	export var tie as Tie
+
+	static function make(consumes up Up, consumes tie Tie) returns Link
+		return Link{up: up, tie: tie}
+	end 'make'
+end 'Link'
+
+type Graph
+	export var ks as Keys
+	export var up as Up
+	export var tie as Tie
+	export var links as Links
+	export var rows as Rows
+
+	static function filled(n Num) returns Graph
+		var g = Graph{ks: Keys.create(0), up: Up.top, tie: Tie.loose, links: Links.create(0), rows: Rows.create()}
+		for i in 0 upto n 'fill'
+			let k = g.rows.push((i + 10) mod 1000)
+			g.ks.push(k)
+			g.up = Up.under(k)
+			g.tie = Tie.tied(Hop.make(k, worth: 1))
+			g.links.push(Link.make(Up.under(k), tie: Tie.kids(g.rows.keys())))
+		end 'fill'
+		return g
+	end 'filled'
+end 'Graph'
+
+function emptied(mutates g Graph) returns Num
+	g = Graph.filled(0)
+	return 0
+end 'emptied'
+
+function grown(mutates g Graph) returns Num
+	_ = g.rows.push(7)
+	return 0
+end 'grown'
+
+function summed(run KeyRange with RowKey, t Rows) returns Num
+	var got = 0 as Num
+	for k in run 'run'
+		got = (got + t.get(k)) mod 1000
+	end 'run'
+	return got
+end 'summed'
+
+type Outer
+	export var inner as Graph
+	export var rows as Rows
+end 'Outer'
+
+function late(k RowKey, n Num, t Rows) returns Num
+	return t.get(k)
+end 'late'
+
+function lateRun(run KeyRange with RowKey, n Num, t Rows) returns Num
+	return summed(run, t: t)
+end 'lateRun'
+
+function first(mutates g Graph) returns ElementIndex
+	g = Graph.filled(0)
+	return 0
+end 'first'
+
+function restarted(mutates i ElementIndex) returns bool
+	i = 0
+	return true
+end 'restarted'
+
+function pointed(mutates hop Hop, k RowKey) returns Num
+	hop.to = k
+	return 0
+end 'pointed'
+
+function inTheArm(mutates g Graph) returns Num
+	return match g.tie.clone() 'tie'
+		tied(hop) gives (emptied(g) + g.rows.get(hop.to)) mod 1000
+		loose or
+		kids or
+		many or
+		both gives 0
+	end 'tie'
+end 'inTheArm'
+
+function runInTheArm(mutates g Graph) returns Num
+	return match g.tie.clone() 'tie'
+		kids(run) gives (emptied(g) + summed(run, t: g.rows)) mod 1000
+		loose or
+		tied or
+		many or
+		both gives 0
+	end 'tie'
+end 'runInTheArm'
+
+function byTheIndex(mutates g Graph) returns Num
+	return match g.tie.clone() 'tie'
+		many(ks) gives g.rows.get(try ks.get(first(g)) otherwise panic("no key"))
+		loose or
+		tied or
+		kids or
+		both gives 0
+	end 'tie'
+end 'byTheIndex'
+
+function matchedAgain(mutates g Graph) returns Num
+	return match g.tie.clone() 'tie'
+		both(_, up) gives match up 'up'
+			under(row) gives g.rows.get(row)
+			top gives emptied(g)
+		end 'up'
+		loose or
+		tied or
+		kids or
+		many gives 0
+	end 'tie'
+end 'matchedAgain'
+
+function byAnArgument(mutates g Graph) returns Num
+	return match g.tie.clone() 'tie'
+		tied(hop) gives late(hop.to, n: emptied(g), t: g.rows)
+		kids(run) gives lateRun(run, n: emptied(g), t: g.rows)
+		loose or
+		many or
+		both gives 0
+	end 'tie'
+end 'byAnArgument'
+
+function runOfTheSubject(mutates g Graph) returns Num
+	return match (try g.links.clone().get(first(g)) otherwise panic("no link")).tie 'tie'
+		kids(run) gives summed(run.clone(), t: g.rows)
+		loose or
+		tied or
+		many or
+		both gives 0
+	end 'tie'
+end 'runOfTheSubject'
+
+function overCopy(mutates g Graph) returns Num
+	var got = 0 as Num
+	for link in g.links.clone() 'links'
+		match link.tie 'tie'
+			tied(hop) then got = (got + g.rows.get(hop.to)) mod 1000
+			loose or
+			kids or
+			many or
+			both then got = emptied(g)
+		end 'tie'
+	end 'links'
+	return got
+end 'overCopy'
+
+function changed(mutates g Graph)
+	let other = 77 as RowKey
+	match g.tie 'tie'
+		tied(mutates hop) then hop.to = other
+		loose or
+		kids or
+		many or
+		both then break
+	end 'tie'
+end 'changed'
+
+function changedCopy(g Graph) returns Num
+	return match consumes g.tie.clone() 'tie'
+		tied(hop) gives (pointed(hop, k: 9) + g.rows.get(hop.to)) mod 1000
+		loose or
+		kids or
+		many or
+		both gives 0
+	end 'tie'
+end 'changedCopy'
+
+function ofAnother(g Graph, h Graph) returns Num
+	return match h.tie 'tie'
+		tied(hop) gives g.rows.get(hop.to)
+		loose or
+		kids or
+		many or
+		both gives 0
+	end 'tie'
+end 'ofAnother'
+
+function ofNone(g Graph, tie Tie) returns Num
+	return match tie 'tie'
+		tied(hop) gives g.rows.get(hop.to)
+		loose or
+		kids or
+		many or
+		both gives 0
+	end 'tie'
+end 'ofNone'
+
+function ofTheNearest(o Outer) returns Num
+	return match o.inner.tie 'tie'
+		tied(hop) gives o.rows.get(hop.to)
+		loose or
+		kids or
+		many or
+		both gives 0
+	end 'tie'
+end 'ofTheNearest'
+
+function ofTheElementBefore(gs Graphs) returns Num
+	var i = 1 as ElementIndex
+	if i >= gs.count() then return 0
+	return match gs.get(i).tie 'tie'
+		tied(hop) gives (gs.get(i).rows.get(hop.to) if i < gs.count() else 1) if restarted(i) else 1
+		loose or
+		kids or
+		many or
+		both gives 0
+	end 'tie'
+end 'ofTheElementBefore'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3057 at 115:43
+// expect-error: E3976 at 125:39
+// expect-error: E3057 at 135:28
+// expect-error: E3057 at 146:31
+// expect-error: E3976 at 158:23
+// expect-error: E3976 at 159:26
+// expect-error: E3976 at 168:25
+// expect-error: E3057 at 180:42
+// expect-error: E3057 at 193:26
+// expect-error: E3057 at 203:51
+// expect-error: E3057 at 213:29
+// expect-error: E3057 at 223:29
+// expect-error: E3057 at 233:29
+// expect-error: E3057 at 245:38

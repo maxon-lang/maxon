@@ -28,9 +28,10 @@ end 'traceNaming'
 
 function faultOfRun(program fuzz.StacksProgram, code Count, stdout String, stderr String) returns String
 	let out = ProgramOutput.make(TerminationStatus.exited(try code as ExitInt otherwise panic("fuzz: no exit code {code}")), stdout: stdout.clone(), stderr: stderr.clone())
-	let fault = stacksRunFault(out, program: program, code: judgedCode())
-	if not fault.isSome() then return "agrees"
-	return fault.clone().unwrap()
+	try stacksRunFault(out, program: program, code: judgedCode()) otherwise (fault) 'refused'
+		return fault.message()
+	end 'refused'
+	return "agrees"
 end 'faultOfRun'
 
 test 'a run of a stacks program is judged by its exit code, output, panic line and calls'
@@ -65,8 +66,8 @@ test 'a program of the stacks generator that panics is built, run under each wor
 	requireNoRuntimeErrors(errs)
 	let program = firstPanicking()
 	var tally = FuzzTally.new()
-	let fault = try stacksFault(shared, program: program, pins: options.pins, moves: 0, tally: tally) otherwise panic("fuzz: the program writes no output")
-	if fault.isSome() or tally.overrunReport.isSome() then panic("fuzz: the program is faulted or ran past its deadline")
+	try stacksFault(shared, program: program, pins: options.pins, moves: 0, tally: tally) otherwise panic("fuzz: the program is faulted, or writes no output")
+	if tally.overrunReport.isOverrun() then panic("fuzz: the program is faulted or ran past its deadline")
 	process.ended()
 end 'a program of the stacks generator that panics is built, run under each worker count and judged to agree'
 
@@ -83,5 +84,7 @@ end 'requireAlwaysNative'
 
 test 'the stacks lane is chosen by its flag, always runs natively, takes --sanitize and refuses --native'
 	requireAlwaysNative(commandline.fuzzStacksFlag, lane: FuzzLane.stacks)
-	if FuzzLane.stacks.libraryFile().isSome() then panic("fuzz: the programs of the stacks lane start with a library")
+	if let library = try FuzzLane.stacks.libraryFile() 'library'
+		panic("fuzz: the programs of the stacks lane start with a library, {library}")
+	end 'library'
 end 'the stacks lane is chosen by its flag, always runs natively, takes --sanitize and refuses --native'

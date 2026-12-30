@@ -77,10 +77,31 @@ union Opened
 	refused(outcome SyscallOutcome)
 end 'Opened'
 
+// Sweep is whether a process is closing a range of its fds one by one, and from which number.
+union Sweep
+	noSweep
+	from(fd Count)
+
+	function isSweeping() returns bool
+		return match self 'sweep'
+			from gives true
+			noSweep gives false
+		end 'sweep'
+	end 'isSweeping'
+
+	// reaches is whether there is a sweep whose range a number is in.
+	function reaches(number Count) returns bool
+		return match self 'sweep'
+			from(fd) gives number >= fd
+			noSweep gives false
+		end 'sweep'
+	end 'reaches'
+end 'Sweep'
+
 // FdTable is a process's fds by their numbers.
 type FdTable
 	var slots as Descriptors
-	var sweepFrom = Option.none as Option with Count
+	var sweepFrom = Sweep.noSweep
 	var sharedSinceSweep = false
 	var swept as table.IntMap with bool
 
@@ -91,11 +112,11 @@ type FdTable
 	// The first refused range can end at a protected descriptor. The fallback walks past it to the hard limit.
 	// This cannot distinguish one unrelated close of a hole from the sweep's first visit to it.
 	function beginSweep(mutates self, first Count, shared bool)
-		sweepFrom = Option.some(first)
+		sweepFrom = Sweep.from(first)
 		sharedSinceSweep = shared
 		swept = table.IntMap.new()
 		for fd in first upto slots.count() 'numbers'
-			if self.at(fd).isSome() then swept.insert(fd, value: true)
+			if self.isOpen(fd) then swept.insert(fd, value: true)
 		end 'numbers'
 	end 'beginSweep'
 
@@ -110,15 +131,25 @@ type FdTable
 		return fd < slots.count()
 	end 'has'
 
-	// at is the fd of a number, none for a number that no fd has.
-	function at(fd Count) returns Option with Descriptor
-		if not self.has(fd) then return Option.none
+	// at is the fd of a number, and throws for a number that no fd has.
+	function at(fd Count) returns Descriptor throws Miss
+		if not self.has(fd) then throw Miss.notFound
 		return match table.itemAt(slots, at: fd) 'slot'
-			open(descriptor) gives Option.some(descriptor.clone())
+			open(descriptor) gives descriptor.clone()
 			reserved or
-			free gives Option.none
+			free throws Miss.notFound
 		end 'slot'
 	end 'at'
+
+	// isOpen is whether a number has an fd.
+	function isOpen(fd Count) returns bool
+		if not self.has(fd) then return false
+		return match table.itemAt(slots, at: fd) 'slot'
+			open gives true
+			reserved or
+			free gives false
+		end 'slot'
+	end 'isOpen'
 
 	// isReserved is whether a call holds a number for a file that it has yet to open.
 	function isReserved(fd Count) returns bool
@@ -130,19 +161,29 @@ type FdTable
 		end 'slot'
 	end 'isReserved'
 
-	// lowestFree is the number the next fd gets, the lowest from one up that no fd has, none where it would pass the limit of open files.
-	function lowestFree(from Count, limit Count) returns Option with Count
+	// lowestFree is the number the next fd gets, the lowest from one up that no fd has, and throws where it would pass the limit of open files.
+	function lowestFree(from Count, limit Count) returns Count throws Miss
+		let fd = self.firstFreeFrom(from)
+		if fd >= limit then throw Miss.notFound
+		return fd
+	end 'lowestFree'
+
+	// hasFree is whether a number from one up and below the limit of open files has no fd.
+	function hasFree(from Count, limit Count) returns bool
+		return self.firstFreeFrom(from) < limit
+	end 'hasFree'
+
+	function firstFreeFrom(from Count) returns Count
 		var fd = from
 		while fd < slots.count() and not table.itemAt(slots, at: fd).isFree() 'taken'
 			fd = table.successor(fd)
 		end 'taken'
-		if fd >= limit then return Option.none
-		return Option.some(fd)
-	end 'lowestFree'
+		return fd
+	end 'firstFreeFrom'
 
 	// put makes an fd of a number, whose reference to its open file the table has from then on.
 	function put(mutates self, fd Count, descriptor Descriptor)
-		if sweepFrom.isSome() then swept.insert(fd, value: true)
+		if sweepFrom.isSweeping() then swept.insert(fd, value: true)
 		self.set(fd, slot: Slot.open(descriptor.clone()))
 	end 'put'
 
@@ -171,8 +212,9 @@ extension Machine
 	// reports expiries in the order in which they came, also where the call goes on to wait.
 	function fileNamed(mutates self, fd Count, call SystemCall, args Words) returns Opened
 		self.looksAtFiles()
-		let held = thread.heldFile(fd)
-		if held.isSome() then return Opened.file(held.unwrap())
+		if let held = try thread.heldFile(fd) 'held'
+			return Opened.file(held)
+		end 'held'
 		return match consumes self.numbered(fd, call: call, args: args) 'number'
 			file(at) gives Opened.file(at)
 			closed gives Opened.refused(failure(linuxEbadf))
@@ -206,7 +248,7 @@ extension Machine
 	function numbered(mutates self, fd Count, call SystemCall, args Words) returns Numbered
 		if fd >= fileLimitHard then return Numbered.closed
 		let asks = asksOf(call).holds(args)
-		if call == SystemCall.close and process.fds.sweepFrom.isSome() and fd >= process.fds.sweepFrom.clone().unwrap() and not process.fds.at(fd).isSome() 'sweep'
+		if call == SystemCall.close and process.fds.sweepFrom.reaches(fd) and not process.fds.isOpen(fd) 'sweep'
 			if not process.fds.visitsHole(fd) then memory.races.numberMissed(processAt, number: fd, asks: false, repeated: true)
 			return Numbered.closed
 		end 'sweep'
@@ -214,8 +256,7 @@ extension Machine
 			if asks then return Numbered.closed
 			return Numbered.unknown(gapOf(GapKind.files, what: "{callName(call.rawValue)} of the fd {fd}, which the model has made no file of"))
 		end 'outside'
-		let found = process.fds.at(fd)
-		if not found.isSome() 'closed'
+		let found = try process.fds.at(fd) otherwise 'closed'
 			// A diagnostic can take EBADF on a closed standard stream. A reused slot still goes through numberUsed.
 			if call != SystemCall.write or fd >= standardStreams then memory.races.numberMissed(processAt, number: fd, asks: asks or self.inC())
 			return Numbered.closed
@@ -227,14 +268,14 @@ extension Machine
 			memory.races.numberUsed(processAt, number: fd, closes: closes)
 			if closes and self.inC() then memory.races.numberMissed(processAt, number: fd, asks: true)
 		end 'uses'
-		return Numbered.file(found.unwrap().file)
+		return Numbered.file(found.file)
 	end 'numbered'
 
-	// numberReserved takes the number of an fd, the lowest from one up, for a file that a call has yet to open, none where the limit of open
-	// files has none.
-	function numberReserved(mutates self, from Count = 0) returns Option with Count
-		let fd = process.fds.lowestFree(from, limit: table.itemAt(process.limits, at: limitsOfFiles))
-		if fd.isSome() then process.fds.reserve(fd.clone().unwrap())
+	// numberReserved takes the number of an fd, the lowest from one up, for a file that a call has yet to open, and throws where the limit of
+	// open files has none.
+	function numberReserved(mutates self, from Count = 0) returns Count throws Miss
+		let fd = try process.fds.lowestFree(from, limit: table.itemAt(process.limits, at: limitsOfFiles))
+		process.fds.reserve(fd)
 		return fd
 	end 'numberReserved'
 
@@ -246,30 +287,29 @@ extension Machine
 	end 'numberGiven'
 
 	// openedNew is the fd that a call makes of a new open file of a new object, with the access mode and the flags it gave, those that nothing
-	// changes (kept) and its entry in the tree, if it has one, none where the limit of open files has none.
-	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0, entry Option with EntryIndex = Option.none) returns Option with NewFile
-		let fd = self.numberReserved()
-		if not fd.isSome() then return Option.none
-		let number = fd.unwrap()
+	// changes (kept) and its entry in the tree, if it has one, and throws where the limit of open files has none.
+	function openedNew(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0, entry TreeEntry = TreeEntry.outsideTree) returns NewFile throws Miss
+		let number = try self.numberReserved()
 		let made = system.files.made(object)
 		let file = system.files.open(made, access: access, flags: flags)
 		self.fileEntered(file, entry: entry, flags: kept)
 		self.numberGiven(number, file: file, flags: flags)
-		return Option.some(NewFile.make(number, object: made))
+		return NewFile.make(number, object: made)
 	end 'openedNew'
 
 	// fileEntered has a new open file hold its entry in the tree, if it has one, with what else stands in it (OpenFiles.keeps).
-	function fileEntered(mutates self, file OpenFileIndex, entry Option with EntryIndex, flags Count, writersBefore Count = 0)
-		if entry.isSome() then system.tree.holds(entry.clone().unwrap())
+	function fileEntered(mutates self, file OpenFileIndex, entry TreeEntry, flags Count, writersBefore Count = 0)
+		match entry 'entry'
+			at(index) then system.tree.holds(index)
+			outsideTree then break
+		end 'entry'
 		system.files.keeps(file, flags: flags, entry: entry, writersBefore: writersBefore)
 	end 'fileEntered'
 
 	// opening is the answer of a call that makes such an fd and nothing more.
-	function opening(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0, entry Option with EntryIndex = Option.none) returns SyscallOutcome
-		return match self.openedNew(object, access: access, flags: flags, kept: kept, entry: entry) 'opened'
-			some(made) gives SyscallOutcome.returned(made.number)
-			none gives failure(linuxEmfile)
-		end 'opened'
+	function opening(mutates self, consumes object FileObject, access Count, flags Count, kept Count = 0, entry TreeEntry = TreeEntry.outsideTree) returns SyscallOutcome
+		let made = try self.openedNew(object, access: access, flags: flags, kept: kept, entry: entry) otherwise return failure(linuxEmfile)
+		return SyscallOutcome.returned(made.number)
 	end 'opening'
 
 	// writeCall is write(fd, buffer, count).
@@ -293,8 +333,9 @@ extension Machine
 
 	// transferred is a transfer of an open file, by the flags of a send or a receive (MSG_).
 	function transferred(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, args Words, flags Count = 0) returns SyscallOutcome
-		let refusal = self.refusedRoom(file, direction: direction, place: system.files.file(file).position, args: args)
-		if refusal.isSome() then return refusal.unwrap()
+		try self.requireRoom(file, direction: direction, place: system.files.file(file).position, args: args) otherwise (refusal) 'refused'
+			return refusal
+		end 'refused'
 		let asked = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
 		let kind = system.files.object(system.files.objectOf(file)).kind()
 		if direction == Direction.writes and kind == ObjectKind.regularFile then return self.regularWritten(call, fd: fd, file: file, address: argumentAt(args, at: 1), asked: asked)
@@ -303,15 +344,15 @@ extension Machine
 		return self.transfers(call, direction: direction, fd: fd, file: file, whole: Request.make(argumentAt(args, at: 1), bytes: asked, flags: flags))
 	end 'transferred'
 
-	// refusedRoom is what a call at a place of an open file answers before it looks at what that has, whose second argument and third are its
+	// requireRoom throws what a call at a place of an open file answers before it looks at what that has, whose second argument and third are its
 	// buffer: one that its access mode does not allow, a buffer that is not all of it the process's (access_ok), though no byte is moved, or
 	// one that reaches from the place past the last that a file may have (rw_verify_area).
-	function refusedRoom(file OpenFileIndex, direction Direction, place Count, args Words) returns Option with SyscallOutcome
-		if not system.files.file(file).allows(direction) then return Option.some(failure(linuxEbadf))
+	function requireRoom(file OpenFileIndex, direction Direction, place Count, args Words) throws SyscallOutcome
+		if not system.files.file(file).allows(direction) then throw failure(linuxEbadf)
 		let bytes = argumentAt(args, at: 2)
-		if not isOfUser(argumentAt(args, at: 1), bytes: bytes) then return Option.some(failure(linuxEfault))
-		return Option.some(failure(linuxEinval)) if bytes > bytesPast(place, length: mostFileBytes) else Option.none
-	end 'refusedRoom'
+		if not isOfUser(argumentAt(args, at: 1), bytes: bytes) then throw failure(linuxEfault)
+		if bytes > bytesPast(place, length: mostFileBytes) then throw failure(linuxEinval)
+	end 'requireRoom'
 
 	// transfers is the transfer that a call asked for as a whole, or the rest of it where the call waited with a part moved.
 	function transfers(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, consumes whole Request) returns SyscallOutcome
@@ -320,8 +361,8 @@ extension Machine
 		let object = system.files.object(system.files.objectOf(file))
 		// A read of zeros ends early for a signal alone (read_zero).
 		let isCut = object.kind() != ObjectKind.zeros or thread.signalPending(process.sharedPending)
-		let cut = self.cutBytes(call, direction: direction, cuts: object.cuts(direction, asked: left) if isCut else Cuts.none())
-		let request = whole.after(before, asked: cut.unwrap() if cut.isSome() else left, waits: thread.waits())
+		let asked = self.cutBytes(call, direction: direction, cuts: object.cuts(direction, asked: left) if isCut else Cuts.none(), whole: left)
+		let request = whole.after(before, asked: asked, waits: thread.waits())
 		let waits = self.mayWait(file) and (whole.flags and linuxMsgDontwait) == 0
 		let transfer = system.files.transfer(direction, at: file, memory: memory, request: request)
 		if direction == Direction.writes and transfer.moved() > 0 then self.nodeWritten(file)
@@ -334,19 +375,17 @@ extension Machine
 		end 'transfer'
 	end 'transfers'
 
-	// nodeOf is the file of the tree that an open file is, none of one that is no such file.
-	function nodeOf(file OpenFileIndex) returns Option with NodeIndex
+	// nodeOf is the file of the tree that an open file is, and throws for one that is no such file.
+	function nodeOf(file OpenFileIndex) returns NodeIndex throws Miss
 		return match system.files.file(file).entry 'entry'
-			some(at) gives Option.some(system.tree.entry(at).node)
-			none gives Option.none
+			at(index) gives system.tree.entry(index).node
+			outsideTree throws Miss.notFound
 		end 'entry'
 	end 'nodeOf'
 
 	// nodeWritten gives the file of the tree that an open file is the time of a write, which the null device does not keep.
 	function nodeWritten(mutates self, file OpenFileIndex)
-		let node = self.nodeOf(file)
-		if not node.isSome() then return
-		let at = node.unwrap()
+		let at = try self.nodeOf(file) otherwise return
 		if system.tree.node(at).body.typeBits() != linuxModeCharacter then system.tree.written(at, now: self.nowOfFiles())
 	end 'nodeWritten'
 
@@ -357,15 +396,15 @@ extension Machine
 		return thread.waits() and system.files.object(system.files.objectOf(file)).kind() != ObjectKind.pipe
 	end 'mayWait'
 
-	// cutBytes is how many bytes a transfer of a call moves that is cut short now, none where it is whole: at one of its cuts, where
-	// the call's row says that a transfer of it may be short and the scheduler says so.
-	function cutBytes(mutates self, call SystemCall, direction Direction, cuts Cuts) returns Option with Count
-		let short = shortOf(call)
-		if cuts.places() == 0 or not short.isSome() then return Option.none
-		if short.unwrap() != direction then panic("model: the row of {call.name} says that its transfer goes the other way than it does")
+	// cutBytes is how many bytes a transfer of a call moves now that asks for whole of them: fewer where it is cut short at one of its cuts,
+	// where the call's row says that a transfer of it may be short and the scheduler says so.
+	function cutBytes(mutates self, call SystemCall, direction Direction, cuts Cuts, whole Count) returns Count
+		let short = try shortOf(call) otherwise return whole
+		if cuts.places() == 0 then return whole
+		if short != direction then panic("model: the row of {call.name} says that its transfer goes the other way than it does")
 		return match system.scheduler.cutAt(cuts.places()) 'cut'
-			some(place) gives Option.some(cuts.bytesAt(place))
-			none gives Option.none
+			cutAt(place) gives cuts.bytesAt(place)
+			whole gives whole
 		end 'cut'
 	end 'cutBytes'
 
@@ -375,14 +414,14 @@ extension Machine
 	function nothingYet(mutates self, call SystemCall, direction Direction, fd Count, file OpenFileIndex, waits bool, before Count, more Count) returns SyscallOutcome
 		let moved = ir.wrapAdd(before, b: more)
 		if not waits then return SyscallOutcome.returned(moved) if moved > 0 else failure(linuxEagain)
-		if more > 0 and system.scheduler.cutAt(1).isSome() 'cut'
+		if more > 0 and system.scheduler.cutAt(1).isCut() 'cut'
 			self.endsShort(file)
 			return SyscallOutcome.returned(moved)
 		end 'cut'
 		let object = system.files.objectOf(file)
 		let turn = system.files.object(object).turn(object, direction: direction)
-		let watched = Watched.make(call, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "the fd {fd} to be {direction.wanted()}", timedOut: Option.none, turn: turn, midway: Midway.part(moved) if moved > 0 else Midway.start)
-		return remadeWait(watched, deadline: Deadline.none)
+		let watched = Watched.make(call, files: [NumberedFile.make(fd, file: file)] as NumberedFiles, text: "the fd {fd} to be {direction.wanted()}", timedOut: TimeoutAnswer.untimed, turn: turn, midway: Midway.part(moved) if moved > 0 else Midway.start)
+		return remadeWait(watched, deadline: Deadline.endless)
 	end 'nothingYet'
 
 	// endsShort has whoever watches an open file be told of a write of it that a signal ends short of its bytes.
@@ -415,11 +454,7 @@ extension Machine
 
 	function closeDescriptors(mutates self, first Count, past Count, why CloseReason)
 		for fd in first upto past 'numbers'
-			var entry as Descriptor
-			match consumes process.fds.at(fd) 'slot'
-				none then continue 'numbers'
-				some(descriptor) then entry = descriptor
-			end 'slot'
+			let entry = try process.fds.at(fd) otherwise continue 'numbers'
 			let closes = match why 'reason'
 				exec gives entry.closeOnExec
 				processExit or
@@ -452,13 +487,21 @@ extension Machine
 
 	function placed(mutates self, file OpenFileIndex, number Count, flags Count) returns SyscallOutcome
 		if process.fds.isReserved(number) then return failure(linuxEbusy)
-		let replaced = process.fds.at(number)
-		if replaced.isSome() then memory.races.numberUsed(processAt, number: number, closes: true)
-		system.files.refer(file)
-		self.numberGiven(number, file: file, flags: flags)
-		if replaced.isSome() then _ = self.letsGo(replaced.unwrap().file)
+		if let replaced = try process.fds.at(number) 'replaced'
+			memory.races.numberUsed(processAt, number: number, closes: true)
+			self.numberShared(number, file: file, flags: flags)
+			_ = self.letsGo(replaced.file)
+			return SyscallOutcome.returned(number)
+		end 'replaced'
+		self.numberShared(number, file: file, flags: flags)
 		return SyscallOutcome.returned(number)
 	end 'placed'
+
+	// numberShared makes the fd of a number one more of an open file.
+	function numberShared(mutates self, number Count, file OpenFileIndex, flags Count)
+		system.files.refer(file)
+		self.numberGiven(number, file: file, flags: flags)
+	end 'numberShared'
 
 	// fstatCall is fstat(fd, stat).
 	function fstatCall(mutates self, args Words) returns SyscallOutcome
@@ -470,13 +513,12 @@ extension Machine
 	end 'fstatCall'
 
 	function statusOf(mutates self, fd Count, file OpenFileIndex, address Count) returns SyscallOutcome
-		let entry = system.files.file(file).entry.clone()
-		if entry.isSome() then return self.nodeStatus(entry.unwrap(), address: address, call: SystemCall.fstat)
+		if let entry = try system.files.file(file).entry.index() 'entry'
+			return self.nodeStatus(entry, address: address, call: SystemCall.fstat)
+		end 'entry'
 		let object = system.files.objectOf(file)
-		return match consumes system.files.object(object).status(object) 'status'
-			some(status) gives statusStored(memory, address: address, status: status)
-			none gives gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, a kind of file that the model has no status of")
-		end 'status'
+		let status = try system.files.object(object).status(object) otherwise return gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, a kind of file that the model has no status of")
+		return statusStored(memory, address: address, status: status)
 	end 'statusOf'
 
 	// fstatfsCall is fstatfs(fd, statfs), whose room is the model's own but in /proc, which has none.
@@ -489,9 +531,9 @@ extension Machine
 	end 'fstatfsCall'
 
 	function fileSystemOf(mutates self, fd Count, file OpenFileIndex, address Count) returns SyscallOutcome
-		let node = self.nodeOf(file)
-		if not node.isSome() or system.tree.isDevice(node.clone().unwrap()) then return gapOf(GapKind.files, what: "fstatfs of the fd {fd}, whose file system the model does not have")
-		let kind = system.tree.node(node.unwrap()).system
+		let node = try self.nodeOf(file) otherwise return unknownFileSystem(fd)
+		if system.tree.isDevice(node) then return unknownFileSystem(fd)
+		let kind = system.tree.node(node).system
 		if kind == FileSystem.memory then return gapOf(GapKind.files, what: "fstatfs of the file of memory of the fd {fd}")
 		let room = 0 as Count if kind.isMade() else roomBlocks
 		// The words of a struct statfs from f_type on: its f_fsid is one of them, and the last four are spare.
@@ -512,7 +554,7 @@ extension Machine
 	end 'fcntlCall'
 
 	function fcntlOf(mutates self, fd Count, file OpenFileIndex, command Count, argument Count) returns SyscallOutcome
-		if command == linuxFcntlGetDescriptorFlags then return SyscallOutcome.returned(linuxFdCloseOnExec if process.fds.at(fd).unwrap().closeOnExec else 0)
+		if command == linuxFcntlGetDescriptorFlags then return SyscallOutcome.returned(linuxFdCloseOnExec if (try process.fds.at(fd) otherwise panic("model: fcntl of the fd {fd}, which the process does not have")).closeOnExec else 0)
 		if command == linuxFcntlGetFlags then return SyscallOutcome.returned(system.files.file(file).status())
 		if command == linuxFcntlSetDescriptorFlags 'closeOnExec'
 			process.fds.put(fd, descriptor: Descriptor.make(file, closeOnExec: (argument and linuxFdCloseOnExec) != 0))
@@ -530,11 +572,8 @@ extension Machine
 	// duplicated is one more fd of an open file, the lowest from a number up, which an execve closes.
 	function duplicated(mutates self, file OpenFileIndex, from Count) returns SyscallOutcome
 		if from >= table.itemAt(process.limits, at: limitsOfFiles) then return failure(linuxEinval)
-		let reserved = self.numberReserved(from)
-		if not reserved.isSome() then return failure(linuxEmfile)
-		let number = reserved.unwrap()
-		system.files.refer(file)
-		self.numberGiven(number, file: file, flags: linuxOpenCloseOnExec)
+		let number = try self.numberReserved(from) otherwise return failure(linuxEmfile)
+		self.numberShared(number, file: file, flags: linuxOpenCloseOnExec)
 		return SyscallOutcome.returned(number)
 	end 'duplicated'
 
@@ -550,9 +589,8 @@ extension Machine
 	function ioctlOf(mutates self, file OpenFileIndex, request Count, argument Count) returns SyscallOutcome
 		if request == linuxTiocgpgrp then return self.groupInFrontAsked(file)
 		if request != linuxFionread then return gapOf(GapKind.files, what: "ioctl of the request {request:x}")
-		let unread = system.files.object(system.files.objectOf(file)).unread()
-		if not unread.isSome() then return gapOf(GapKind.files, what: "ioctl of the request FIONREAD of a file that is neither a pipe nor a socket")
-		try memory.storeWord(argument, value: unread.unwrap(), width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		let unread = try system.files.object(system.files.objectOf(file)).unread() otherwise return gapOf(GapKind.files, what: "ioctl of the request FIONREAD of a file that is neither a pipe nor a socket")
+		try memory.storeWord(argument, value: unread, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(0)
 	end 'ioctlOf'
 
@@ -562,6 +600,10 @@ extension Machine
 		return failure(linuxEnotty)
 	end 'groupInFrontAsked'
 end 'Machine'
+
+function unknownFileSystem(fd Count) returns SyscallOutcome
+	return gapOf(GapKind.files, what: "fstatfs of the fd {fd}, whose file system the model does not have")
+end 'unknownFileSystem'
 
 function statusStored(mutates memory Memory, address Count, status FileStatus) returns SyscallOutcome
 	var stat = ByteArray.filled(linuxStatBytes, value: 0 as Byte)
@@ -587,7 +629,7 @@ end 'isOfUser'
 // movedInAll is the answer of a transfer that moved before bytes and then came to a value: the count of all, which an error does not take
 // back.
 function movedInAll(before Count, value Count) returns Count
-	if before > 0 and errnoOf(value).isSome() then return before
+	if before > 0 and isFailure(value) then return before
 	return ir.wrapAdd(before, b: value)
 end 'movedInAll'
 

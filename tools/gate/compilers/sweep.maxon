@@ -77,38 +77,41 @@ function sweptDirectory(root String, directory String, pinned String, source Str
 	let kept = try SeedStaging.ofRelease(root, directory: directory, target: hosts.target(), tag: pinned, source: source)
 	for name in try sys.sortedNames(held) 'names'
 		let path = FilePath.joinedSpelling(held, name: name)
-		match try leftover(path, name: name, kept: kept) 'found'
-			some(why) then try sweptAway(path, name: "{directory}/{name}", why: why)
-			none then continue 'names'
+		match try sweepEntry(path, name: name, kept: kept) 'found'
+			remove(why) then try sweptAway(path, name: "{directory}/{name}", why: why)
+			retain then continue 'names'
 		end 'found'
 	end 'names'
 end 'sweptDirectory'
 
-// leftover is why the entry at path is one that no command reads, none for one that stays.
-function leftover(path String, name String, kept SeedStaging) returns Option with String throws sys.Failure
+union Sweep
+	retain
+	remove(why String)
+end 'Sweep'
+
+function sweepEntry(path String, name String, kept SeedStaging) returns Sweep throws sys.Failure
 	let pinned = try sys.baseName(try sys.directoryOf(kept.compiler))
 	if name.contains(replacedMarker) 'aside'
-		if not name.contains("-{hosts.target()}{replacedMarker}") then return Option.none
+		if not name.contains("-{hosts.target()}{replacedMarker}") then return Sweep.retain
 		// A fetch that goes on may put it back, and one that was killed may have left no other.
-		if name.startsWith("{pinned}{replacedMarker}") and not (try kept.isInstalled()) then return Option.none
-		return Option.some("a seed that a fetch set aside")
+		if name.startsWith("{pinned}{replacedMarker}") and not (try kept.isInstalled()) then return Sweep.retain
+		return Sweep.remove("a seed that a fetch set aside")
 	end 'aside'
 	if name.contains(partialMarker) or name.endsWith(unfinishedRecordSuffix) then return try abandoned(path, why: "an unfinished fetch")
 	if name.startsWith(starterPrefix) then return try abandoned(path, why: "a starter of the gate that a launcher left")
-	if name.endsWith(lockDirectorySuffix) and Directory.isDirectory(try sys.pathOf(path)) then return Option.some("a lock of a fetch")
-	if name.startsWith(hosts.libraryStagingPrefix) and name.endsWith("-{hosts.target()}") and name != pinned then return Option.some("the seed of a release that is not pinned")
+	if name.endsWith(lockDirectorySuffix) and Directory.isDirectory(try sys.pathOf(path)) then return Sweep.remove("a lock of a fetch")
+	if name.startsWith(hosts.libraryStagingPrefix) and name.endsWith("-{hosts.target()}") and name != pinned then return Sweep.remove("the seed of a release that is not pinned")
 	let oldSeed = "{oldSeedStem}{hosts.executableSuffix()}"
-	if name == oldSeed or name == "{oldSeed}{hosts.seedRecordSuffix}" then return Option.some("the seed's old place")
-	return Option.none
-end 'leftover'
+	if name == oldSeed or name == "{oldSeed}{hosts.seedRecordSuffix}" then return Sweep.remove("the seed's old place")
+	return Sweep.retain
+end 'sweepEntry'
 
-// abandoned is why the entry at path goes, none while it may be that of a run that goes on, which makes no link.
-function abandoned(path String, why String) returns Option with String throws sys.Failure
-	if (try sys.isLink(path)) then return Option.some(why.clone())
+function abandoned(path String, why String) returns Sweep throws sys.Failure
+	if (try sys.isLink(path)) then return Sweep.remove(why.clone())
 	let at = try sys.pathOf(path)
 	let info = try File.info(at) otherwise throw sys.fail("cannot read {path}")
-	let age = try WallClock.nowUnixSeconds() - info.modifiedTime.unixSeconds() otherwise return Option.none
-	return Option.some(why.clone()) if age > partialKeptSeconds else Option.none
+	let age = try WallClock.nowUnixSeconds() - info.modifiedTime.unixSeconds() otherwise return Sweep.retain
+	return Sweep.remove(why.clone()) if age > partialKeptSeconds else Sweep.retain
 end 'abandoned'
 
 // removedSeed removes the directory of a seed, or another entry, its compiler first, so that one whose compiler the system will

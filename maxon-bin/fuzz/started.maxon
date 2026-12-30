@@ -117,12 +117,12 @@ union StartedTouch
 		end 'touch'
 	end 'calmedAfter'
 
-	// refusal is the code the statement is refused with before the await, or none.
-	function refusal() returns Option with String
+	// refusal is the code the statement is refused with before the await, which an allowed one is not.
+	function refusal() returns String throws Miss
 		return match self 'touch'
-			allowed(_) gives Option.none
-			refused(_, code, _) gives Option.some(code.clone())
-			spent(_, code, _) gives Option.some(code.clone())
+			allowed(_) throws Miss.notFound
+			refused(_, code, _) gives code.clone()
+			spent(_, code, _) gives code.clone()
 		end 'touch'
 	end 'refusal'
 
@@ -157,18 +157,33 @@ enum StartedWrap
 	inLentPair
 end 'StartedWrap'
 
-// PromiseRefusal is the code that a promise of a call is refused with whatever its case does, and whether a coroutine so started
-// would read what was ended.
-type PromiseRefusal
-	var code as String
-	var breaks as bool
+// PromiseRefusal is whether a promise of a call is refused whatever its case does, and if so with which code and whether a
+// coroutine so started would read what was ended.
+union PromiseRefusal
+	unrefused
+	refused(code String, breaks bool)
 
-	static function make(code String, breaks bool) returns PromiseRefusal
-		return PromiseRefusal{code: code.clone(), breaks: breaks}
-	end 'make'
+	function isRefused() returns bool
+		return match self 'promise'
+			unrefused gives false
+			refused(_, _) gives true
+		end 'promise'
+	end 'isRefused'
+
+	function codeOr(other String) returns String
+		return match self 'promise'
+			unrefused gives other.clone()
+			refused(code, _) gives code.clone()
+		end 'promise'
+	end 'codeOr'
+
+	function breaksKept() returns bool
+		return match self 'promise'
+			unrefused gives false
+			refused(_, breaks) gives breaks
+		end 'promise'
+	end 'breaksKept'
 end 'PromiseRefusal'
-
-typealias MaybePromiseRefusal = Option with PromiseRefusal
 
 // StartedShape is the call of a case and what stands around it. A case whose promise is refused whatever the case does, kept
 // (keptRefusal) or returned (returnRefusal), is written direct where calmed. resultType is the type of what the promise gives,
@@ -184,15 +199,15 @@ type StartedShape
 	var after as StringList
 	var changeEnds as bool
 	var temporary as bool
-	var keptRefusal as MaybePromiseRefusal
-	var returnRefusal as MaybePromiseRefusal
+	var keptRefusal as PromiseRefusal
+	var returnRefusal as PromiseRefusal
 	var resultType as String
 	var churns as bool
 	var facts as String
 	var wrap as StartedWrap
 
 	static function make(consumes call String, consumes reads StartedGives) returns StartedShape
-		return StartedShape{helpers: Blocks.create(0), before: StringList.create(0), call: call, reads: reads, change: StartedTouch.allowed(""), use: StartedTouch.allowed(""), after: StringList.create(0), changeEnds: false, temporary: false, keptRefusal: MaybePromiseRefusal.none, returnRefusal: MaybePromiseRefusal.none, resultType: "Tag", churns: false, facts: "", wrap: StartedWrap.inCase}
+		return StartedShape{helpers: Blocks.create(0), before: StringList.create(0), call: call, reads: reads, change: StartedTouch.allowed(""), use: StartedTouch.allowed(""), after: StringList.create(0), changeEnds: false, temporary: false, keptRefusal: PromiseRefusal.unrefused, returnRefusal: PromiseRefusal.unrefused, resultType: "Tag", churns: false, facts: "", wrap: StartedWrap.inCase}
 	end 'make'
 
 	// lends says that the coroutine reads, or with exclusive changes, what replaced replaces and read reads: a change is refused,
@@ -207,12 +222,12 @@ type StartedShape
 	// tie marks a call whose promise borrows a local of the function that starts it, which may not return it. breaks is whether
 	// the coroutine would read what ended with that function.
 	function tie(mutates self, breaks bool)
-		self.returnRefusal = Option.some(PromiseRefusal.make(diag.errTiedPromise, breaks: breaks))
+		self.returnRefusal = PromiseRefusal.refused(diag.errTiedPromise, breaks: breaks)
 	end 'tie'
 
-	function promiseRefusal(moment StartedMoment) returns MaybePromiseRefusal
+	function promiseRefusal(moment StartedMoment) returns PromiseRefusal
 		return match moment 'moment'
-			atOnce gives MaybePromiseRefusal.none
+			atOnce gives PromiseRefusal.unrefused
 			kept or
 			cancelled gives keptRefusal.clone()
 			returned gives returnRefusal.clone()
@@ -302,9 +317,9 @@ function startedCase(consumes shape StartedShape, number Count, kind StartedKind
 	let refused = shape.promiseRefusal(moment)
 	// What the call is made on is a value of the statement's own where the shape is temporary, which nothing else names, and
 	// what a returned promise was given is in the function that returns it.
-	let touched = bound and not leaves and act != StartedAct.nothing and not shape.temporary and not refused.isSome()
+	let touched = bound and not leaves and act != StartedAct.nothing and not shape.temporary and not refused.isRefused()
 	let touch = shape.change.clone() if act == StartedAct.changes else shape.use.clone()
-	let direct = not bound or (refused.isSome() and calm)
+	let direct = not bound or (refused.isRefused() and calm)
 	var helpers = shape.helpers.clone()
 	var body = shape.before.clone()
 	if direct 'atOnce'
@@ -344,23 +359,22 @@ function startedCase(consumes shape StartedShape, number Count, kind StartedKind
 	out.helpers = helpers
 	var ruled = false
 	// A refusal of a case that the rule accepts would be false, and one of a call that is refused kept carries its code.
-	var code = diag.errLentToCoroutine
-	if shape.keptRefusal.isSome() then code = shape.keptRefusal.clone().unwrap().code.clone()
+	var code = shape.keptRefusal.codeOr(diag.errLentToCoroutine)
 	var breaks = false
-	if refused.isSome() 'promised'
-		let promised = refused.clone().unwrap()
+	if refused.isRefused() 'promised'
 		ruled = true
-		code = promised.code.clone()
+		code = refused.codeOr(code)
 		// A coroutine cancelled before its start reads nothing.
-		breaks = promised.breaks and moment != StartedMoment.cancelled
+		breaks = refused.breaksKept() and moment != StartedMoment.cancelled
 	end 'promised'
-	let touching = touch.refusal()
-	if touched and touching.isSome() 'touching'
-		ruled = true
-		code = touching.clone().unwrap()
-		// A coroutine cancelled before its start reads nothing.
-		breaks = touch.breaksKept() and moment == StartedMoment.kept
-	end 'touching'
+	if touched 'touched'
+		if let touching = try touch.refusal() 'touching'
+			ruled = true
+			code = touching
+			// A coroutine cancelled before its start reads nothing.
+			breaks = touch.breaksKept() and moment == StartedMoment.kept
+		end 'touching'
+	end 'touched'
 	out.judged(ruled, broken: breaks, code: code, shown: holderKinds())
 	return out
 end 'startedCase'
@@ -632,7 +646,7 @@ function endsValueShape() returns StartedShape
 	var shape = StartedShape.make("t.punch(ended)", reads: StartedGives.printedValue)
 	shape.before = ["{kwLet} t = Ticket.make(pick)", "{kwVar} ended = 0 {kwAs} Tag"]
 	shape.after = [printed("ended")]
-	shape.keptRefusal = Option.some(PromiseRefusal.make(diag.errUnsupportedFeature, breaks: false))
+	shape.keptRefusal = PromiseRefusal.refused(diag.errUnsupportedFeature, breaks: false)
 	return shape
 end 'endsValueShape'
 
@@ -642,7 +656,7 @@ function setsShape(number Count) returns StartedShape
 	shape.helpers.push(block("{kwFunction} {fill}({kwSets} out Tag) {kwReturns} Tag", label: fill, body: ["out = 5", "{kwReturn} 6"]))
 	shape.before = ["{kwVar} x {kwAs} Tag"]
 	shape.after = [printed("x")]
-	shape.keptRefusal = Option.some(PromiseRefusal.make(diag.errUnsupportedFeature, breaks: false))
+	shape.keptRefusal = PromiseRefusal.refused(diag.errUnsupportedFeature, breaks: false)
 	return shape
 end 'setsShape'
 

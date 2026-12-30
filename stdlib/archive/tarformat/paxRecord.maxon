@@ -113,11 +113,28 @@ function paxSpanAt(content ArrayView with Byte, start ElementIndex) returns PaxS
 	return PaxSpan.create(keyStart, keyEnd: keyEnd, valueEnd: valueEnd)
 end 'paxSpanAt'
 
-typealias PaxBytes = core.Option with ByteArray
+// A value that the records of a header may state.
+union PaxValue uses T
+	unstated
+	stated(value T)
 
-typealias PaxNumber = core.Option with TarNumber
+	function isStated() returns bool
+		return match self 'value'
+			stated gives true
+			unstated gives false
+		end 'value'
+	end 'isStated'
+end 'PaxValue'
 
-typealias PaxTime = core.Option with TarTime
+enum PaxLookupError implements Error
+	unstated
+end 'PaxLookupError'
+
+typealias PaxBytes = PaxValue with ByteArray
+
+typealias PaxNumber = PaxValue with TarNumber
+
+typealias PaxTime = PaxValue with TarTime
 
 // The values that the records of a header give, of the keys that count; every other key is let go.
 type PaxValues
@@ -134,7 +151,7 @@ type PaxValues
 	var linkPathsStated as Count
 
 	static function create() returns Self
-		return Self{path: PaxBytes.none, linkPath: PaxBytes.none, userName: PaxBytes.none, groupName: PaxBytes.none, size: PaxNumber.none, userId: PaxNumber.none, groupId: PaxNumber.none, modified: PaxTime.none, pathsStated: 0, linkPathsStated: 0}
+		return Self{path: PaxBytes.unstated, linkPath: PaxBytes.unstated, userName: PaxBytes.unstated, groupName: PaxBytes.unstated, size: PaxNumber.unstated, userId: PaxNumber.unstated, groupId: PaxNumber.unstated, modified: PaxTime.unstated, pathsStated: 0, linkPathsStated: 0}
 	end 'create'
 
 	// Judge every record of `content` in order and keep its value, the last of a key winning.
@@ -152,26 +169,26 @@ type PaxValues
 
 	function keep(mutates self, key ArrayView with Byte, value ArrayView with Byte) throws PaxFault
 		if key.equals(paxPathKey) 'path'
-			self.path = PaxBytes.some(value.toArray())
+			self.path = PaxBytes.stated(value.toArray())
 			self.pathsStated = try self.pathsStated + 1 otherwise panic("PaxValues.keep: fewer records than bytes")
 		end 'path' else if key.equals(paxLinkPathKey) 'linkPath'
-			self.linkPath = PaxBytes.some(value.toArray())
+			self.linkPath = PaxBytes.stated(value.toArray())
 			self.linkPathsStated = try self.linkPathsStated + 1 otherwise panic("PaxValues.keep: fewer records than bytes")
 		end 'linkPath' else if key.equals(paxUserNameKey) 'userName'
-			self.userName = PaxBytes.some(value.toArray())
+			self.userName = PaxBytes.stated(value.toArray())
 		end 'userName' else if key.equals(paxGroupNameKey) 'groupName'
-			self.groupName = PaxBytes.some(value.toArray())
+			self.groupName = PaxBytes.stated(value.toArray())
 		end 'groupName' else if key.equals(paxSizeKey) 'size'
 			// A size has no sign, so `-0` is refused too.
 			if tarHoldsByteAt(value, at: 0, byte: tarMinusByte) then throw PaxFault.badValue(paxSizeKey.clone())
-			self.size = PaxNumber.some(try paxNumberOf(paxSizeKey, value: value))
+			self.size = PaxNumber.stated(try paxNumberOf(paxSizeKey, value: value))
 		end 'size' else if key.equals(paxUserIdKey) 'userId'
-			self.userId = PaxNumber.some(try paxNumberOf(paxUserIdKey, value: value))
+			self.userId = PaxNumber.stated(try paxNumberOf(paxUserIdKey, value: value))
 		end 'userId' else if key.equals(paxGroupIdKey) 'groupId'
-			self.groupId = PaxNumber.some(try paxNumberOf(paxGroupIdKey, value: value))
+			self.groupId = PaxNumber.stated(try paxNumberOf(paxGroupIdKey, value: value))
 		end 'groupId' else if key.equals(paxModifiedKey) 'modified'
 			let time = try TarTime.fromDecimal(value) otherwise throw PaxFault.badValue(paxModifiedKey.clone())
-			self.modified = PaxTime.some(time)
+			self.modified = PaxTime.stated(time)
 		end 'modified'
 	end 'keep'
 end 'PaxValues'
@@ -188,15 +205,18 @@ end 'paxHasPrefix'
 
 // The name of the file that the records of a header speak of, for a message about them: what GNU tar states of a sparse
 // file, else the `path`. It reads up to the first record that is none.
-function paxNameHint(content ArrayView with Byte) returns PaxBytes
-	var hint = PaxBytes.none
+function paxNameHint(content ArrayView with Byte) returns ByteArray throws PaxLookupError
+	var hint = PaxBytes.unstated
 	var at = 0 as ElementIndex
 	while at < content.count() 'eachRecord'
-		let span = try paxSpanAt(content, start: at) otherwise return hint
+		let span = try paxSpanAt(content, start: at) otherwise break
 		let key = span.key(content)
-		if key.equals(paxSparseNameKey) then return PaxBytes.some(span.value(content).toArray())
-		if key.equals(paxPathKey) then hint = PaxBytes.some(span.value(content).toArray())
+		if key.equals(paxSparseNameKey) then return span.value(content).toArray()
+		if key.equals(paxPathKey) then hint = PaxBytes.stated(span.value(content).toArray())
 		at = span.past()
 	end 'eachRecord'
-	return hint
+	match consumes hint 'hint'
+		stated(name) then return name
+		unstated then throw PaxLookupError.unstated
+	end 'hint'
 end 'paxNameHint'

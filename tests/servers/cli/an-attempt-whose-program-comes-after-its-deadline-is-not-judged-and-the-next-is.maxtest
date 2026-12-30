@@ -1,5 +1,3 @@
-typealias LateRuns = harness.Judged with WaitDeadlineMs
-
 // The harness's attempts, held to a program that comes to its place later than the first deadline on any machine.
 let LateCaseDirName = "cli-an-attempt-whose-program-comes-after-its-deadline"
 
@@ -21,20 +19,24 @@ function lateRun(executable FilePath, port NetworkPort, deadlineMs WaitDeadlineM
 	return false
 end 'lateRun'
 
-function lateAttempt(mutates attempts harness.Attempts, executable FilePath) returns Option with WaitDeadlineMs
-	var meeting = harness.Rendezvous.open()
-	let attempt = attempts.next()
-	let running = async lateRun(executable.clone(), port: meeting.port(), deadlineMs: attempt.deadlineMs)
-	let (timedOut, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the program held back")
-	meeting.close()
-	if not timedOut then panic("the run failed with no program at its deadline")
-	attempt.requireNotEarly(answeredMs)
-	return Option.some(attempt.deadlineMs) if attempts.judges(came) else Option.none
-end 'lateAttempt'
+function judgedLate(executable FilePath) returns WaitDeadlineMs
+	var attempts = harness.Attempts.from(FirstLateDeadlineMs)
+	while true 'retry'
+		var meeting = harness.Rendezvous.open()
+		let attempt = attempts.next()
+		let running = async lateRun(executable.clone(), port: meeting.port(), deadlineMs: attempt.deadlineMs)
+		let (timedOut, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: meeting, step: "the program held back")
+		meeting.close()
+		if not timedOut then panic("the run failed with no program at its deadline")
+		attempt.requireNotEarly(answeredMs)
+		if attempts.judges(came) then return attempt.deadlineMs
+	end 'retry'
+	panic("the attempt returns once judged")
+end 'judgedLate'
 
 test 'an attempt whose program comes after its deadline is not judged and a later one with twice it is'
 	let executable = harness.debuggeeIn(LateCaseDirName, source: lateSource())
-	let within = LateRuns.until(FirstLateDeadlineMs, attempt: function(attempts) gives lateAttempt(attempts, executable: executable))
+	let within = judgedLate(executable)
 	harness.discardStagedDir(harness.testScratchDir().join(LateCaseDirName))
 	try Expect.isTrue(within >= FirstLateDeadlineMs * 2 as WaitDeadlineMs, message: "the program was judged to have come within {within} ms, and comes {HeldBackMs} ms after it starts")
 end 'an attempt whose program comes after its deadline is not judged and a later one with twice it is'

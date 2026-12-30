@@ -100,28 +100,36 @@ function withoutLends(consumes s OwnState, holder ast.LocalID) returns OwnState
 	return out
 end 'withoutLends'
 
-// holdsLends is whether the promise in local holds lends, which makes it tied.
-function holdsLends(s OwnState, holder ast.LocalID) returns bool
-	return lendOf(s, local: holder, side: LendSide.holder).isSome()
-end 'holdsLends'
-
 // LendSide is which local of a lend a search matches: the one its promise is bound to, or the one whose place it borrows.
 enum LendSide
 	holder
 	root
 end 'LendSide'
 
+// isLendWith is whether lend has local on that side.
+function isLendWith(lend OwnLend, local ast.LocalID, side LendSide) returns bool
+	let found = match side 'side'
+		holder gives lend.holder
+		root gives lend.path.root
+	end 'side'
+	return found == local
+end 'isLendWith'
+
 // lendOf is the first lend with local on that side, which says where its async call is.
-function lendOf(s OwnState, local ast.LocalID, side LendSide) returns Option with OwnLend
-	for i in 0 upto s.lends.count() 'each'
-		let found = match side 'side'
-			holder gives s.lends.get(i).holder
-			root gives s.lends.get(i).path.root
-		end 'side'
-		if found == local then return Option.some(s.lends.get(i).clone())
+function lendOf(s OwnState, local ast.LocalID, side LendSide) returns OwnLend throws ast.Miss
+	for lend in s.lends 'each'
+		if isLendWith(lend, local: local, side: side) then return lend.clone()
 	end 'each'
-	return Option.none
+	throw ast.Miss.notFound
 end 'lendOf'
+
+// hasLendWith is whether a lend has local on that side: a promise that a local holds lends on the holder's, which makes it tied.
+function hasLendWith(s OwnState, local ast.LocalID, side LendSide) returns bool
+	for lend in s.lends 'each'
+		if isLendWith(lend, local: local, side: side) then return true
+	end 'each'
+	return false
+end 'hasLendWith'
 
 // bindLends gives the lends the statement's async call made to the local its promise is bound to.
 function bindLends(consumes s OwnState, holder ast.LocalID) returns OwnState
@@ -154,9 +162,10 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	// refused for moving into the coroutine.
 	let ends = holds and startedBorrows(o, p: p, ms: ms, call: call).untracked
 	let subject = ast.callSubject(ms.tree(), e: call, kind: info.kind)
-	let owned = Option.some(table.noArgs) if ends else startOwned(o, p: p, ms: ms, e: e, info: info, lent: lent != 0, holds: holds, site: site)
-	if not owned.isSome() then return startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: table.noArgs, awaited: false, s: s)
-	let lets = owned.unwrap()
+	var lets = table.noArgs
+	if not ends 'owned'
+		lets = try startOwned(o, p: p, ms: ms, e: e, info: info, lent: lent != 0, holds: holds, site: site) otherwise return startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: table.noArgs, awaited: false, s: s)
+	end 'owned'
 	if lets != table.noArgs then o.c.typing.asyncOwned.insert(e as Count, value: lets)
 	let moves = table.hasArg(lets, place: ast.subjectPlace(info), wide: o.c.typing.asyncWide)
 	var out = startedCallOwn(o, p: p, ms: ms, site: site, call: call, info: info.clone(), owned: lets, awaited: false, s: s)
@@ -337,8 +346,8 @@ function isStartHeld(o Ownership, e ast.NodeID, place Count) returns bool
 	return table.hasArg(o.c.typing.asyncHeld.getOr(e as Count, fallback: table.noArgs), place: place, wide: o.c.typing.asyncWide)
 end 'isStartHeld'
 
-// startOwned is the let parameters of the call that the async call e starts whose values its coroutine owns, or none where it refused
-// one: a temporary the statement makes, which it would drop while the coroutine reads it, and a managed default. What the call is made on is such a parameter too, at
+// startOwned is the let parameters of the call that the async call e starts whose values its coroutine owns. It throws where it
+// refused one: a temporary the statement makes, which it would drop while the coroutine reads it, and a managed default. What the call is made on is such a parameter too, at
 // the place after them (ast.subjectPlace). Each must
 // be Droppable, as what a consumes parameter takes is, since a cancel before the coroutine starts drops it. Where the promise
 // is a lent one (lent), what the result may lie in is not the coroutine's, which would drop it before the result is
@@ -346,7 +355,7 @@ end 'isStartHeld'
 // Where the result or the error holds a borrow (holds), a value made here that
 // it may borrow is refused where the promise is bound (bindPromised). It records the parameters whose values lie in a temporary, or
 // borrow one, which the coroutine owns with them (ast.Typing.asyncHeld).
-function startOwned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, lent bool, holds bool, site diag.U32) returns Option with table.ArgSet
+function startOwned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, lent bool, holds bool, site diag.U32) returns table.ArgSet throws Reported
 	var owned = table.noArgs
 	var held = table.noArgs
 	var refused = false
@@ -382,13 +391,13 @@ function startOwned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		end 'undroppable'
 		owned = table.withArg(owned, place: i, places: places, wide: o.c.typing.asyncWide)
 	end 'params'
-	if refused then return Option.none
+	if refused then throw Reported.refused
 	if held != table.noArgs 'held'
 		o.c.typing.asyncHeld.insert(e as Count, value: held)
 		// A loop's body is walked again.
 		if not o.heldStarts.contains(e) then o.heldStarts.push(e)
 	end 'held'
-	return Option.some(owned)
+	return owned
 end 'startOwned'
 
 // outcomeRoots are the locals that the outcome of the started call may lie in, whatever reaches them: what its result is lent from where
@@ -428,8 +437,10 @@ function leaveFallbacks(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	for root in roots 'roots'
 		let local = o.c.typing.localAt(root as Count).clone()
 		let made = local.definedAt
-		if outcome.contains(root) or not walk.holding.contains(made) or not isHeldBy(ast.fallbackHold(o.c.typing, e: made), local: root) then continue 'roots'
-		if ast.startRefusal(ms.types, reads: p.types, callee: "", part: ast.StartPart.temporary, t: local.ty).isSome() then continue 'roots'
+		if outcome.contains(root) or not walk.holding.contains(made) then continue 'roots'
+		let held = try ast.fallbackHold(o.c.typing, e: made) otherwise continue 'roots'
+		if held != root then continue 'roots'
+		try ast.startRefusal(ms.types, reads: p.types, callee: "", part: ast.StartPart.temporary, t: local.ty) otherwise continue 'roots'
 		o.c.typing.startedFallbacks.insert(made as Count, value: true)
 	end 'roots'
 end 'leaveFallbacks'
@@ -443,7 +454,7 @@ function readsTemporary(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let lies = ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.ownsValue(spec.conv) and not moves
 	if arg == 0 then return (borrows and defaultEnds(o, p: p, ms: ms, site: call, place: place, view: true, fallback: false)) or (lies and defaultEnds(o, p: p, ms: ms, site: call, place: place, view: false, fallback: false))
 	if borrows and valueBorrows(o, p: p, ms: ms, e: arg, fallback: false).untracked then return true
-	if lies and temporaryIn(o, p: p, ms: ms, e: arg, fallback: false).isSome() then return true
+	if lies and liesInTemporary(o, p: p, ms: ms, e: arg, fallback: false) then return true
 	if not borrows and not lies then return false
 	for path in lentPaths(o, p: p, ms: ms, e: arg) 'places'
 		if endsWithRead(o, local: path.root) then return true
@@ -457,7 +468,7 @@ function endsWithStatement(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	let t = info.paramSpecAt(place).ty if arg == 0 else ownType(o, node: arg)
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) then return true
 	if arg == 0 then return defaultEnds(o, p: p, ms: ms, site: call, place: place, view: false, fallback: false)
-	return temporaryIn(o, p: p, ms: ms, e: arg, fallback: false).isSome()
+	return liesInTemporary(o, p: p, ms: ms, e: arg, fallback: false)
 end 'endsWithStatement'
 
 // bindPromised records for local what the result or the error of the coroutine that the async expression init starts borrows, where
@@ -649,10 +660,8 @@ function lendToChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		var root = path.root
 		for _ in 0 to o.lenders.count() 'lenders'
 			out = lend(o, p: p, ms: ms, path: path, exclusive: true, site: site, argSite: argSite, s: out, root: root)
-			match consumes lenderOf(o, local: root) 'lender'
-				some(lender) then root = lender.source.root
-				none then break 'lenders'
-			end 'lender'
+			let lender = try lenderOf(o, local: root) otherwise break 'lenders'
+			root = lender.source.root
 		end 'lenders'
 	end 'places'
 	return out
@@ -693,7 +702,7 @@ end 'takePending'
 
 // failTied refuses at site a use of the promise in holder, the statement's where it is noLocal, that takes it out of its scope.
 function failTied(mutates o Ownership, p ast.Project, holder ast.LocalID, site diag.U32, s OwnState)
-	let lend = lendOf(s, local: holder, side: LendSide.holder).unwrap()
+	let lend = try lendOf(s, local: holder, side: LendSide.holder) otherwise panic("ownership: a tied promise with no lend, though failTied is asked only of a holder that has one")
 	fail(o, p: p, site: site, code: diag.errTiedPromise, msg: tiedEscapesText(o, lend: lend))
 end 'failTied'
 
@@ -724,12 +733,14 @@ function refuseTemporaryPromised(mutates o Ownership, p ast.Project, mutates ms 
 	let call = startedLend(o.c, p: p, ms: ms, e: init)
 	if call == 0 then return
 	let entry = o.c.typing.localAt(local as Count).clone()
-	let found = temporaryUnkept(o, p: p, ms: ms, e: call, binding: OwnBinding.make(local, at: entry.definedAt))
+	let found = try temporaryUnkept(o, p: p, ms: ms, e: call, binding: OwnBinding.make(local, at: entry.definedAt)) otherwise 'outlives'
+		refuseReadPromised(o, p: p, ms: ms, name: entry.name, call: call)
+		return
+	end 'outlives'
 	refuseReadPromised(o, p: p, ms: ms, name: entry.name, call: call)
-	if not found.isSome() then return
 	let ends = "ends with the statement, so an await of '{entry.name}' would read it after its end"
 	let lends = "'{entry.name}' is the promise of what '{projectionName(o, p: p, ms: ms, call: call)}' lends"
-	match found.unwrap() 'lender'
+	match found 'lender'
 		written(value) then fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, msg: "{lends} from this value, which {ends}; bind the value to a variable first")
 		omitted(at, place) then fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, msg: "{lends}, and '{projectionName(o, p: p, ms: ms, call: at)}' may return a place in its parameter '{paramNameAt(o, site: at, place: place)}', which this call leaves out: its default {ends}; pass '{paramNameAt(o, site: at, place: place)}' a variable that holds the value")
 	end 'lender'
@@ -737,10 +748,8 @@ end 'refuseTemporaryPromised'
 
 // refuseReadPromised refuses binding name to the lent promise of call where that lends a place in the value of a lazy parameter.
 function refuseReadPromised(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, name String, call ast.NodeID)
-	match readLending(o, p: p, ms: ms, e: call) 'read'
-		some(local) then failReadEnds(o, p: p, ms: ms, at: call, local: local, lead: "'{name}' is the promise of a place in {readEnds(o, local: local)}, so an await of '{name}' would read it after its end", fix: diag.Fix.none())
-		none then return
-	end 'read'
+	let local = try readLending(o, p: p, ms: ms, e: call) otherwise return
+	failReadEnds(o, p: p, ms: ms, at: call, local: local, lead: "'{name}' is the promise of a place in {readEnds(o, local: local)}, so an await of '{name}' would read it after its end", fix: diag.Fix.none())
 end 'refuseReadPromised'
 
 // refuseLentReassigned refuses at site giving another promise to the variable local of a lent promise, or of one whose result
@@ -772,7 +781,7 @@ end 'endPending'
 // releaseHolder ends the lends of the promise in the local root, which moves to dest: an await ends them; anything else
 // gives away a tied promise.
 function releaseHolder(mutates o Ownership, p ast.Project, root ast.LocalID, site diag.U32, dest OwnDest, consumes s OwnState) returns OwnState
-	if not holdsLends(s, holder: root) then return s
+	if not hasLendWith(s, local: root, side: LendSide.holder) then return s
 	if dest.kind != OwnDestKind.destAwait then failTied(o, p: p, holder: root, site: site, s: s)
 	return withoutLends(s, holder: root)
 end 'releaseHolder'
@@ -781,20 +790,31 @@ end 'releaseHolder'
 // of one that a coroutine borrows to change. place is the expression of the place at site, or 0 where site names the root: a
 // coroutine that has the place to change was refused its use where place names it (lentBase), which is one use.
 function requireUnlent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, s OwnState, reading bool = false, place ast.NodeID = 0)
-	match consumes lendHolding(o, path: path, s: s, reading: reading) 'lent'
-		some(lend) then lentFail(o, p: p, ms: ms, lend: lend, site: offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place)) if lend.exclusive and place != 0 else site)
-		none then return
-	end 'lent'
+	let lend = try lendHolding(o, path: path, s: s, reading: reading) otherwise return
+	lentFail(o, p: p, ms: ms, lend: lend, site: offsetOfOwn(o, p: p, ms: ms, node: lentBase(o, ms: ms, e: place)) if lend.exclusive and place != 0 else site)
 end 'requireUnlent'
 
-// lendHolding is the lend by which a coroutine borrows a place that path overlaps, one to change where reading, or none.
-function lendHolding(o Ownership, path AccessPath, s OwnState, reading bool = false) returns Option with OwnLend
-	for i in 0 upto s.lends.count() 'each'
-		if not s.lends.get(i).path.isPlace() or (reading and not s.lends.get(i).exclusive) then continue 'each'
-		if liesInLent(o, path: path, lent: s.lends.get(i).path) then return Option.some(s.lends.get(i).clone())
+// lendBorrows is whether lend borrows a place that path overlaps, one to change where reading.
+function lendBorrows(o Ownership, lend OwnLend, path AccessPath, reading bool) returns bool
+	if not lend.path.isPlace() or (reading and not lend.exclusive) then return false
+	return liesInLent(o, path: path, lent: lend.path)
+end 'lendBorrows'
+
+// lendHolding is the lend by which a coroutine borrows a place that path overlaps, one to change where reading.
+function lendHolding(o Ownership, path AccessPath, s OwnState, reading bool = false) returns OwnLend throws ast.Miss
+	for lend in s.lends 'each'
+		if lendBorrows(o, lend: lend, path: path, reading: reading) then return lend.clone()
 	end 'each'
-	return Option.none
+	throw ast.Miss.notFound
 end 'lendHolding'
+
+// isLentOut is whether a coroutine borrows a place that path overlaps.
+function isLentOut(o Ownership, path AccessPath, s OwnState) returns bool
+	for lend in s.lends 'each'
+		if lendBorrows(o, lend: lend, path: path, reading: false) then return true
+	end 'each'
+	return false
+end 'isLentOut'
 
 // liesInLent is whether path overlaps lent, itself or as the place it lies in: the variable of a for that lends an element is a part
 // of the collection, which the coroutine may have by its root, or by the variable of any for between the two.
@@ -802,10 +822,8 @@ function liesInLent(o Ownership, path AccessPath, lent AccessPath) returns bool
 	var at = path.clone()
 	for _ in 0 to o.lenders.count() 'lenders'
 		if at.overlaps(lent) then return true
-		match consumes lenderOf(o, local: at.root) 'lender'
-			some(lender) then at = lender.through(at)
-			none then return false
-		end 'lender'
+		let lender = try lenderOf(o, local: at.root) otherwise return false
+		at = lender.through(at)
 	end 'lenders'
 	return false
 end 'liesInLent'
@@ -897,24 +915,24 @@ end 'promiseEnds'
 // promiseDropped is E3213, or E3212 for a tied promise, as maxon's reportDroppedPromise: the promise of the type t in the
 // local named name, or in no local where name is empty, is dropped where d says.
 function promiseDropped(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, holder ast.LocalID, name String, d OwnDrop, s OwnState)
-	let tied = lendOf(s, local: holder, side: LendSide.holder)
-	if holder != ast.noLocal and tied.isSome() 'tied'
-		let lend = tied.unwrap()
-		let at = ast.locateTextOffset(ms.tree().lineTable, files: p.moduleAt(o.c.modIdx).files, offset: lend.site)
-		let ends = promiseEnds(o, p: p, ms: ms, t: t, name: name, joint: " or ", lent: boundLend(o.c, p: p, ms: ms, local: holder) != 0)
-		let exit = diag.tiedPromiseExit(name, line: "{at.line}", column: "{at.col}", ends: ends)
-		let leaves = "this exit leaves '{name}' neither awaited nor cancelled, and the `async` call at {at.line}:{at.col}"
-		let msg = match lend.tie 'tie'
-			lent or
-			calls gives exit
-			place gives "{leaves} gives a place that its function returns 'borrowed', which nothing else may take: {ends} before this exit"
-			borrow gives "{leaves} gives a value that holds a borrow, which nothing else may take: {ends} before this exit"
-			error gives "{leaves} may fail with an error that holds a borrow, which nothing else may take: {ends} before this exit"
-			words gives "{leaves} was given a value that lies in this function's frame: {ends} before this exit"
-		end 'tie'
-		failProvisional(o, p: p, site: site, code: diag.errTiedPromise, msg: msg)
-		return
-	end 'tied'
+	if holder != ast.noLocal 'held'
+		if let lend = try lendOf(s, local: holder, side: LendSide.holder) 'tied'
+			let at = ast.locateTextOffset(ms.tree().lineTable, files: p.moduleAt(o.c.modIdx).files, offset: lend.site)
+			let ends = promiseEnds(o, p: p, ms: ms, t: t, name: name, joint: " or ", lent: boundLend(o.c, p: p, ms: ms, local: holder) != 0)
+			let exit = diag.tiedPromiseExit(name, line: "{at.line}", column: "{at.col}", ends: ends)
+			let leaves = "this exit leaves '{name}' neither awaited nor cancelled, and the `async` call at {at.line}:{at.col}"
+			let msg = match lend.tie 'tie'
+				lent or
+				calls gives exit
+				place gives "{leaves} gives a place that its function returns 'borrowed', which nothing else may take: {ends} before this exit"
+				borrow gives "{leaves} gives a value that holds a borrow, which nothing else may take: {ends} before this exit"
+				error gives "{leaves} may fail with an error that holds a borrow, which nothing else may take: {ends} before this exit"
+				words gives "{leaves} was given a value that lies in this function's frame: {ends} before this exit"
+			end 'tie'
+			failProvisional(o, p: p, site: site, code: diag.errTiedPromise, msg: msg)
+			return
+		end 'tied'
+	end 'held'
 	let ends = promiseEnds(o, p: p, ms: ms, t: t, name: name, joint: ", ", lent: false)
 	if name == "" 'unnamed'
 		failProvisional(o, p: p, site: site, code: diag.errPromiseDropped, msg: diag.promiseDroppedUnnamed(ends))
@@ -964,9 +982,10 @@ function requireNoPromiseCaptured(mutates o Ownership, p ast.Project, mutates ms
 		return false
 	end 'owner'
 	let t = ownType(o, node: ref)
-	match consumes ast.promiseCaptureRefusal(ms.types, reads: p.types, name: name, t: t) 'refusal'
-		some(msg) then fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: msg)
-		none then return true
+	if try ast.promiseCaptureRefusal(ms.types, reads: p.types, name: name, t: t) 'passed'
+		return true
+	end 'passed' else (msg) 'refusal'
+		fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: msg.message())
 	end 'refusal'
 	return false
 end 'requireNoPromiseCaptured'

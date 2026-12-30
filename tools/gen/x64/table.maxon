@@ -43,10 +43,10 @@ enum Field
 end 'Field'
 
 // fieldNumber is the number of an operand's field, as a message names it, of an operand the check has put in one.
-function fieldNumber(field Option with Field) returns Count
+function fieldNumber(field OperandField) returns Count
 	return match field 'field'
-		some(given) gives numberOf(given)
-		none gives panic("x64: the field number of an operand in no field")
+		unfielded gives panic("x64: the field number of an operand in no field")
+		field(given) gives numberOf(given)
 	end 'field'
 end 'fieldNumber'
 
@@ -59,10 +59,29 @@ function numberOf(field Field) returns Count
 	end 'field'
 end 'numberOf'
 
-// readField is the field of an operand row's cell, none for an operand in no field.
-function readField(cell String, line Count) returns Option with Field throws tsv.CellError
-	if cell == tsv.noneCell then return Option.none
-	return Option.some(try Field.fromName(cell) otherwise throw tsv.CellError.notWord(line, word: cell.clone(), words: Field.allCaseNames))
+// OperandField is the field that holds an operand, or unfielded for an operand that no field holds.
+union OperandField
+	unfielded
+	field(given Field)
+
+	function isWritten() returns bool
+		return match self 'field'
+			unfielded gives false
+			field(_) gives true
+		end 'field'
+	end 'isWritten'
+
+	function holds(wanted Field) returns bool
+		return match self 'field'
+			unfielded gives false
+			field(given) gives given == wanted
+		end 'field'
+	end 'holds'
+end 'OperandField'
+
+// readField is the field that an operand row's cell names.
+function readField(cell String, line Count) returns Field throws tsv.CellError
+	return try Field.fromName(cell) otherwise throw tsv.CellError.notWord(line, word: cell.clone(), words: Field.allCaseNames)
 end 'readField'
 
 // ModRm says what a form's ModRM byte is: an operand in its reg field and one in r/m, or a digit in reg that extends the
@@ -79,6 +98,19 @@ union ModRm
 		end 'kind'
 	end 'written'
 end 'ModRm'
+
+// ModRmSaid is the ModRM byte that a form row writes, or the none cell.
+union ModRmSaid
+	unwritten
+	written(byte ModRm)
+
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+end 'ModRmSaid'
 
 // FormFlag is a word of a form row's flags cell.
 enum FormFlag
@@ -150,19 +182,45 @@ type Vex
 	end 'mapBits'
 end 'Vex'
 
-// Operand is one operand of a form or a sequence, its field and its access none where it has none.
+// VexSaid is the VEX prefix of a form, or legacy for a form that has none.
+union VexSaid
+	legacy
+	vex(given Vex)
+
+	function isWritten() returns bool
+		return match self 'vex'
+			legacy gives false
+			vex(_) gives true
+		end 'vex'
+	end 'isWritten'
+end 'VexSaid'
+
+// IndexScale is the scale that an operand row writes, which the row of an indexed operand has.
+union IndexScale
+	unscaled
+	scaled(by FullRangeInt)
+
+	function isScaled() returns bool
+		return match self 'index'
+			unscaled gives false
+			scaled(_) gives true
+		end 'index'
+	end 'isScaled'
+end 'IndexScale'
+
+// Operand is one operand of a form or a sequence.
 type Operand
 	var name as String
 	var kind as Kind
-	var field as Option with Field
+	var field as OperandField
 	var byteReg as bool
 	var vector as bool
-	var access as Option with insn.Access
-	var scale as Option with FullRangeInt
+	var access as insn.AccessSaid
+	var scale as IndexScale
 
 	// xmm is an xmm register operand.
 	static function xmm(consumes name String, field Field, access insn.Access) returns Operand
-		return Operand{name: name, kind: Kind.reg, field: Option.some(field), byteReg: false, vector: true, access: Option.some(access), scale: Option.none}
+		return Operand{name: name, kind: Kind.reg, field: OperandField.field(field), byteReg: false, vector: true, access: insn.AccessSaid.written(access), scale: IndexScale.unscaled}
 	end 'xmm'
 
 	// read is an operand row.
@@ -184,13 +242,18 @@ type Operand
 			rel32 gives Kind.rel32
 			cond gives Kind.cond
 		end 'kind'
-		let scale = try tsv.optionalInteger(row.column(6), line: row.line)
-		return Operand{name: row.column(2), kind: kind, field: try readField(row.column(4), line: row.line), byteReg: kindWord == KindWord.byteReg, vector: kindWord == KindWord.xmm, access: try insn.readAccess(row.column(5), line: row.line), scale: scale}
+		var scale = IndexScale.unscaled
+		if row.writes(6) then scale = IndexScale.scaled(try tsv.integer(row.column(6), line: row.line))
+		var field = OperandField.unfielded
+		if row.writes(4) then field = OperandField.field(try readField(row.column(4), line: row.line))
+		var access = insn.AccessSaid.unwritten
+		if row.writes(5) then access = insn.AccessSaid.written(try insn.readAccess(row.column(5), line: row.line))
+		return Operand{name: row.column(2), kind: kind, field: field, byteReg: kindWord == KindWord.byteReg, vector: kindWord == KindWord.xmm, access: access, scale: scale}
 	end 'read'
 
 	function withAccess(given insn.Access) returns Operand
 		var out = self.clone()
-		out.access = Option.some(given)
+		out.access = insn.AccessSaid.written(given)
 		return out
 	end 'withAccess'
 end 'Operand'
@@ -206,18 +269,18 @@ type Form
 	var operands as Operands
 	var prefix as Bytes
 	var rexW as bool
-	// vex is the form's VEX prefix, none for a legacy form; mergesDest says that its vvvv field is its destination's
+	// vex is the form's VEX prefix; mergesDest says that its vvvv field is its destination's
 	// register.
-	var vex as Option with Vex
+	var vex as VexSaid
 	var mergesDest as bool
 	var opcode as Bytes
-	var modrm as Option with ModRm
+	var modrm as ModRmSaid
 	var merges as bool
 	var legacyOnly as bool
 	var commutes as bool
 
 	static function named(consumes name String, consumes mnemonic String, line Count) returns Form
-		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, operands: Operands.create(0), prefix: Bytes.create(0), rexW: false, vex: Option.none, mergesDest: false, opcode: Bytes.create(0), modrm: Option.none, merges: false, legacyOnly: false, commutes: false}
+		return Form{core: insn.Form.named(name, line: line), mnemonic: mnemonic, operands: Operands.create(0), prefix: Bytes.create(0), rexW: false, vex: VexSaid.legacy, mergesDest: false, opcode: Bytes.create(0), modrm: ModRmSaid.unwritten, merges: false, legacyOnly: false, commutes: false}
 	end 'named'
 
 	// addOperand adds an operand, and the registers its encoder takes: a register, or a memory operand's base and index.
@@ -243,8 +306,8 @@ type Form
 	// vexOf is the VEX prefix of a form that has one.
 	function vexOf() returns Vex
 		match vex 'vex'
-			some(v) then return v.clone()
-			none then panic("x64: {core.name} has no VEX prefix")
+			vex(given) then return given.clone()
+			legacy then panic("x64: {core.name} has no VEX prefix")
 		end 'vex'
 	end 'vexOf'
 
@@ -267,7 +330,7 @@ end 'Form'
 
 // baseRegister is a general register a memory operand reads.
 function baseRegister(consumes name String) returns insn.Register
-	return insn.Register.make(name, access: Option.some(insn.Access.read), vector: false, stack: true)
+	return insn.Register.make(name, access: insn.AccessSaid.written(insn.Access.read), vector: false, stack: true)
 end 'baseRegister'
 
 typealias Forms = Array with Form
@@ -361,16 +424,37 @@ end 'Table'
 
 typealias Counts = Array with Count
 
+// TwinsAt is where the twins row stands among the forms: unseen before it is read.
+union TwinsAt
+	unseen
+	before(forms Count)
+
+	function isSeen() returns bool
+		return match self 'twins'
+			unseen gives false
+			before(_) gives true
+		end 'twins'
+	end 'isSeen'
+
+	// place is for a caller that has found the row.
+	function place() returns Count
+		return match self 'twins'
+			unseen gives panic("x64: the twins row has no place")
+			before(forms) gives forms
+		end 'twins'
+	end 'place'
+end 'TwinsAt'
+
 // Reading is what the rows above a row say about it: the forms read so far, where the twins row stands among them, and
 // whether an operand row adds to the last form or to the last sequence.
 type Reading
 	var base as Forms
-	var twinsAt as Option with Count
+	var twinsAt as TwinsAt
 	var ownerForm as bool
 	var ownerSequence as bool
 
 	static function start() returns Reading
-		return Reading{base: Forms.create(0), twinsAt: Option.none, ownerForm: false, ownerSequence: false}
+		return Reading{base: Forms.create(0), twinsAt: TwinsAt.unseen, ownerForm: false, ownerSequence: false}
 	end 'start'
 
 	function addForm(mutates self, row tsv.Row) throws insn.Problem
@@ -407,8 +491,8 @@ type Reading
 	end 'addOperand'
 
 	function addTwins(mutates self, row tsv.Row) throws insn.Problem
-		if twinsAt.isSome() then throw insn.Problem.at(arch, line: row.line, what: "a second twins row")
-		twinsAt = Option.some(base.count())
+		if twinsAt.isSeen() then throw insn.Problem.at(arch, line: row.line, what: "a second twins row")
+		twinsAt = TwinsAt.before(base.count())
 		ownerForm = false
 	end 'addTwins'
 
@@ -455,11 +539,11 @@ function readTable(src String, file target.RegisterFile) returns Table throws in
 		end 'kind'
 	end 'rows'
 	var base = exchange(r.base, value: Forms.create(0))
-	if not r.twinsAt.isSome() 'plain'
+	if not r.twinsAt.isSeen() 'plain'
 		t.forms = base
 		return t
 	end 'plain'
-	let twinsAt = r.twinsAt.unwrap()
+	let twinsAt = r.twinsAt.place()
 	var fs = Forms.create(0)
 	for (i, f) in base.enumerated() 'before'
 		if i < twinsAt then fs.push(f.clone())
@@ -486,9 +570,9 @@ function readForm(row tsv.Row) returns Form throws insn.Problem
 	f.opcode = try hexBytes(row.column(4), line: row.line)
 	let m = row.column(5)
 	if m == "/r" 'operands'
-		f.modrm = Option.some(ModRm.operands)
+		f.modrm = ModRmSaid.written(ModRm.operands)
 	end 'operands' else if m.byteLength() == 2 and m.byteAt(0) == slashByte and ascii.isDigit(m.byteAt(1)) 'digit'
-		f.modrm = Option.some(ModRm.digit(try Count.fromDigits(m.sliceBytes(1, endPos: 2), base: ascii.decimalBase) otherwise panic("x64: a digit that is none")))
+		f.modrm = ModRmSaid.written(ModRm.digit(try Count.fromDigits(m.sliceBytes(1, endPos: 2), base: ascii.decimalBase) otherwise panic("x64: a digit that is none")))
 	end 'digit' else if m != tsv.noneCell 'unknown'
 		throw insn.Problem.at(arch, line: row.line, what: "{m} is no ModRM byte")
 	end 'unknown'
@@ -513,7 +597,7 @@ function readVex(mutates f Form, cell String, line Count) throws insn.Problem
 	let vex = try Vex.read(pp, escape: escape, long: n == 3, line: line) otherwise (error) 'words'
 		throw insn.Problem.cell(arch, error: error)
 	end 'words'
-	f.vex = Option.some(vex)
+	f.vex = VexSaid.vex(vex)
 end 'readVex'
 
 let slashByte = 47 as Byte

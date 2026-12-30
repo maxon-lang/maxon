@@ -1346,16 +1346,28 @@ function thrower(mutates p ast.Project) returns ast.FuncID
 	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 end 'thrower'
 
+union ReceiverForm
+	omitted
+	destination(kind ir.IrKind)
+
+	function allocate(mutates b OwnedFn) returns ir.Reg
+		return match self 'receiver'
+			omitted gives ir.noReg
+			destination(kind) gives b.reg(kind)
+		end 'receiver'
+	end 'allocate'
+end 'ReceiverForm'
+
 // receiving calls thrower and drops what it gives, in a register for the value and one for the error, of the kinds given,
 // or none for either.
-function receiving(mutates p ast.Project, value Option with ir.IrKind, error Option with ir.IrKind) returns OwnedFn
+function receiving(mutates p ast.Project, value ReceiverForm, error ReceiverForm) returns OwnedFn
 	let target = thrower(p)
 	var b = OwnedFn.main(p)
 	let start = b.block()
 	let failed = b.block()
 	let returned = b.block()
-	let v = b.reg(value.clone().unwrap()) if value.isSome() else ir.noReg
-	let err = b.reg(error.clone().unwrap()) if error.isSome() else ir.noReg
+	let v = value.allocate(b)
+	let err = error.allocate(b)
 	b.call(start, target: target, args: noArgs(), dst: v, err: err)
 	if err == ir.noReg 'unasked'
 		if v != ir.noReg then b.drop(start, r: v)
@@ -1373,7 +1385,7 @@ function receiving(mutates p ast.Project, value Option with ir.IrKind, error Opt
 end 'receiving'
 
 // refusedReceiving requires the call of receiving to be refused for what alone.
-function refusedReceiving(mutates p ast.Project, label String, value Option with ir.IrKind, error Option with ir.IrKind, what String)
+function refusedReceiving(mutates p ast.Project, label String, value ReceiverForm, error ReceiverForm, what String)
 	var b = receiving(p, value: value, error: error)
 	b.breaks(p, label: label, want: ["{what} is received by no register of its kind: instruction 0 (Call) of b0"])
 end 'refusedReceiving'
@@ -1385,12 +1397,12 @@ test 'what a call gives its caller to own is received by a register of its kind'
 	let number = ir.IrKind.kindScalar
 	let given = "what instruction 0 (Call) gives"
 	let thrown = "the error of instruction 0 (Call)"
-	var both = receiving(p, value: Option.some(text), error: Option.some(box))
+	var both = receiving(p, value: ReceiverForm.destination(text), error: ReceiverForm.destination(box))
 	both.keeps(p, label: "both received")
-	refusedReceiving(p, label: "no register for the value", value: Option.none, error: Option.some(box), what: given)
-	refusedReceiving(p, label: "a number for the value", value: Option.some(number), error: Option.some(box), what: given)
-	refusedReceiving(p, label: "no register for the error", value: Option.some(text), error: Option.none, what: thrown)
-	refusedReceiving(p, label: "a number for the error", value: Option.some(text), error: Option.some(number), what: thrown)
+	refusedReceiving(p, label: "no register for the value", value: ReceiverForm.omitted, error: ReceiverForm.destination(box), what: given)
+	refusedReceiving(p, label: "a number for the value", value: ReceiverForm.destination(number), error: ReceiverForm.destination(box), what: given)
+	refusedReceiving(p, label: "no register for the error", value: ReceiverForm.destination(text), error: ReceiverForm.omitted, what: thrown)
+	refusedReceiving(p, label: "a number for the error", value: ReceiverForm.destination(text), error: ReceiverForm.destination(number), what: thrown)
 end 'what a call gives its caller to own is received by a register of its kind'
 
 test 'an entry of the runtime that makes a value has a register for it'
@@ -1649,7 +1661,7 @@ test 'a value whose names double the states where any may be a way to take it is
 	var f = noted.fn.b.finish()
 	f.name = "main.noted"
 	for phase in [OptPhase.lowering, OptPhase.ssa] 'phases'
-		if check.broken(f, phase: phase).isSome() then panic("a value left unjudged stops the compile")
+		try check.broken(f, phase: phase) otherwise panic("a value left unjudged stops the compile")
 	end 'phases'
 	table.assertEqStr(check.told.joined(separator: " "), expected: "main.noted", label: "the functions noted")
 end 'a value whose names double the states where any may be a way to take it is left unjudged, and is no fault'

@@ -93,12 +93,12 @@ function maxonConv(conv String) returns String
 	return "Convention.conv{output.upperFirst(conv)}"
 end 'maxonConv'
 
-// primMaxon is the Maxon expression of a prim of the table, none for a name that is no prim.
-function primMaxon(t Types, name String) returns Option with String
+// primMaxon is the Maxon expression of a prim of the table, a miss for a name that is no prim.
+function primMaxon(t Types, name String) returns String throws Miss
 	for p in t.prims 'prims'
-		if p.key == name then return Option.some(p.maxon.clone())
+		if p.key == name then return p.maxon.clone()
 	end 'prims'
-	return Option.none
+	throw Miss.notFound
 end 'primMaxon'
 
 // DeclaredParam is a row's own type parameter and the expression that holds it.
@@ -111,18 +111,39 @@ type DeclaredParam
 	end 'make'
 end 'DeclaredParam'
 
-// Scope is what a type in a row's signature may name besides the table's types: the owner's parameters and Self, none for a
-// free function and a typealias, and the row's own type parameter, none where it has none.
-type Scope
-	var owner as Option with String
-	var generic as Option with DeclaredParam
+// ScopeGeneric is the type parameter of its own that a row's signature may name.
+union ScopeGeneric
+	unwritten
+	written(param DeclaredParam)
 
-	static function make(consumes owner Option with String, consumes generic Option with DeclaredParam) returns Scope
+	function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+
+	// held is for a caller that has found it written; what names it for the panic otherwise.
+	function held(what String) returns DeclaredParam
+		return match self 'written'
+			unwritten gives panic("builtin: no {what}")
+			written(param) gives param.clone()
+		end 'written'
+	end 'held'
+end 'ScopeGeneric'
+
+// Scope is what a type in a row's signature may name besides the table's types: the owner's parameters and Self (owner is
+// unwritten for a free function and a typealias), and the row's own type parameter.
+type Scope
+	var owner as tsv.CellText
+	var generic as ScopeGeneric
+
+	static function make(consumes owner tsv.CellText, consumes generic ScopeGeneric) returns Scope
 		return Scope{owner: owner, generic: generic}
 	end 'make'
 
 	static function ofType(consumes key String) returns Scope
-		return Scope{owner: Option.some(key), generic: Option.none}
+		return Scope{owner: tsv.CellText.written(key), generic: ScopeGeneric.unwritten}
 	end 'ofType'
 end 'Scope'
 
@@ -139,25 +160,24 @@ function tyOf(mutates m Body, t Types, scope Scope, ty TypeExpr) returns String
 	if ty.name == selfName 'self'
 		let v = m.fresh("ty")
 		let owner = match scope.owner 'owner'
-			some(ownerKey) gives ownerKey.clone()
-			none gives panic("builtin: a row of no owner names Self")
+			written(ownerKey) gives ownerKey.clone()
+			unwritten gives panic("builtin: a row of no owner names Self")
 		end 'owner'
 		m.line("let {v} = selfType(tt, reads: reads, declTy: {maxonOwner(t, key: owner)})")
 		return v
 	end 'self'
-	if scope.generic.isSome() 'own'
-		let own = scope.generic.clone().unwrap()
+	if scope.generic.isWritten() 'own'
+		let own = scope.generic.held("a generic")
 		if own.param.name == ty.name then return own.expr.clone()
 	end 'own'
-	if scope.owner.isSome() 'owner'
-		let owner = scope.owner.clone().unwrap()
+	if scope.owner.isWritten() 'owner'
+		let owner = scope.owner.held("an owner")
 		for (i, p) in ownerParams(t, name: owner).enumerated() 'params'
 			if p == ty.name then return ownerParam(m, t: t, owner: owner, i: i as Count)
 		end 'params'
 	end 'owner'
-	match consumes primMaxon(t, name: ty.name) 'prim'
-		some(prim) then return prim
-		none then break
+	if let prim = try primMaxon(t, name: ty.name) 'prim'
+		return prim
 	end 'prim'
 	if ty.args.count() == 1 'one'
 		let arg = tyOf(m, t: t, scope: scope, ty: ty.args.first())
@@ -185,7 +205,7 @@ end 'tyOf'
 // heldOrder is the type arguments of an instance of the type name in the order its instance holds them: a keyed table's
 // element before its key, which a program writes first.
 function heldOrder(t Types, name String, args TypeExprs) returns TypeExprs
-	if not keyedParam(t, owner: name).isSome() or args.count() != 2 then return args.clone()
+	if not isKeyed(t, owner: name) or args.count() != 2 then return args.clone()
 	var out = TypeExprs.create(0)
 	out.push(args.last().clone())
 	out.push(args.first().clone())
@@ -210,16 +230,16 @@ function paramsOf(mutates m Body, t Types, f Fn, scope Scope) returns String
 		if p.judged then maker = "ofJudged"
 		if takesView(f, i: i as Count, p: p) then maker = "ofByteBufferView" if p.byteBuffer else "viewable"
 		var extra = ""
-		if p.defaultCase.isSome() 'default'
-			let index = defaultIndex(t, p: p, defaultCase: p.defaultCase.clone().unwrap())
+		if p.defaultCase.isWritten() 'default'
+			let index = defaultIndex(t, p: p, defaultCase: p.defaultCase.held("a default case"))
 			maker = "withCaseDefault"
 			extra = ", defaultCase: {index}"
 		end 'default'
 		let made = "ParamSpec.{maker}({output.quoted(p.name)}, ty: {ty}, conv: {maxonConv(p.conv)}{extra})"
-		if p.ty.brand.isSome() or p.positionalOnly 'marked'
+		if p.ty.brand.isWritten() or p.positionalOnly 'marked'
 			let spec = m.fresh("spec")
 			m.line("var {spec} = {made}")
-			if p.ty.brand.isSome() then m.line("{spec}.brand = b.{p.ty.brand.clone().unwrap()}")
+			if p.ty.brand.isWritten() then m.line("{spec}.brand = b.{p.ty.brand.held("a brand")}")
 			if p.positionalOnly then m.line("{spec}.set(ParamFlag.positionalOnly, on: true)")
 			m.line("{v}.push({spec})")
 			continue 'params'
@@ -241,66 +261,68 @@ end 'boundMark'
 // rowMarks writes on the function id what its row states of its entry: the error it throws, the place or view it lends
 // in place of a value, the brand of its result and whether a call never comes back.
 function rowMarks(mutates m Body, f Fn, id String)
-	if f.row.thrown.isSome() then markFunc(m, id: id, mark: "errorType(b.{maxonField(f.row.thrown.clone().unwrap(), generic: false)})")
+	if f.row.thrown.isWritten() then markFunc(m, id: id, mark: "errorType(b.{maxonField(f.row.thrown.held("a thrown"), generic: false)})")
 	if f.row.lends then markFunc(m, id: id, mark: "lendsResult")
 	if f.row.place then markFunc(m, id: id, mark: "lendsPlace")
-	if f.result.brand.isSome() then markFunc(m, id: id, mark: "retBrand(b.{f.result.brand.clone().unwrap()})")
+	if f.result.brand.isWritten() then markFunc(m, id: id, mark: "retBrand(b.{f.result.brand.held("a brand")})")
 	if f.row.diverges then markFunc(m, id: id, mark: "diverges")
 end 'rowMarks'
 
 // marksEntry is whether rowMarks writes anything for the row.
 function marksEntry(f Fn) returns bool
-	return f.row.thrown.isSome() or f.row.lends or f.row.place or f.result.brand.isSome() or f.row.diverges
+	return f.row.thrown.isWritten() or f.row.lends or f.row.place or f.result.brand.isWritten() or f.row.diverges
 end 'marksEntry'
 
-// typeParam declares the type parameter of a function of its own, with its bound, and gives it with the expression of it, none
-// for a function that has none.
-function typeParam(mutates m Body, f Fn) returns Option with DeclaredParam
-	if not f.generic.isSome() then return Option.none
-	let own = f.generic.clone().unwrap()
+// typeParam declares the type parameter of a function of its own, with its bound, and gives it with the expression of it.
+function typeParam(mutates m Body, f Fn) returns DeclaredParam throws Miss
+	if not f.generic.isWritten() then throw Miss.notFound
+	let own = f.generic.held("a generic")
 	let tp = m.fresh("tp")
 	m.line("var {tp} = TypeEntry.make(TypeKind.typeParam, name: {output.quoted(own.name)})")
-	if own.bound.isSome() then m.line("{tp}.boundIface = b.{maxonField(own.bound.clone().unwrap(), generic: false)}")
+	if own.bound.isWritten() then m.line("{tp}.boundIface = b.{maxonField(own.bound.held("a bound"), generic: false)}")
 	let generic = m.fresh("g")
 	m.line("let {generic} = allocType(tt, module: diag.stdlibID, e: {tp})")
-	return Option.some(DeclaredParam.make(own, expr: generic))
+	return DeclaredParam.make(own, expr: generic)
 end 'typeParam'
 
 // markOwnBound marks the function id with the bound of its own type parameter, where it has one.
 function markOwnBound(mutates m Body, id String, own DeclaredParam)
-	if own.param.bound.isSome() then markFunc(m, id: id, mark: boundMark(own.expr, iface: own.param.bound.clone().unwrap()))
+	if own.param.bound.isWritten() then markFunc(m, id: id, mark: boundMark(own.expr, iface: own.param.bound.held("a bound")))
 end 'markOwnBound'
 
-function groupFunction(owner Option with String) returns String
+function groupFunction(owner tsv.CellText) returns String
 	return match owner 'owner'
-		some(ownerKey) gives "declare{ownerKey}Methods"
-		none gives "declareBuiltinFunctions"
+		written(ownerKey) gives "declare{ownerKey}Methods"
+		unwritten gives "declareBuiltinFunctions"
 	end 'owner'
 end 'groupFunction'
 
 // declareFunction writes the declaration of a row.
 function declareFunction(mutates m Body, t Types, f Fn)
 	let row = f.row.clone()
-	let own = typeParam(m, f: f)
+	var own = ScopeGeneric.unwritten
+	if let param = try typeParam(m, f: f) 'own'
+		own = ScopeGeneric.written(param)
+	end 'own'
 	let scope = Scope.make(row.owner.clone(), generic: own.clone())
 	let ret = tyOf(m, t: t, scope: scope, ty: f.result)
 	let ps = paramsOf(m, t: t, f: f, scope: scope)
 	let op = "Intrinsic.intr{row.intrinsic}"
-	let method = row.owner.isSome() and not isPrimOwner(row.owner)
+	let method = row.owner.isWritten() and not isPrimOwner(row.owner)
 	var call as String
 	var plain as bool
 	if method 'method'
-		call = "registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: {maxonOwner(t, key: row.methodOwner())}, op: {op}, name: {output.quoted(row.name)}, isStatic: {row.isStatic}, selfConv: {maxonConv(row.receiverConvention())}, ret: {ret}, params: {ps}, listed: {not row.field.isSome()})"
-		plain = f.bounds.count() == 0 and not row.field.isSome() and not row.proven.isSome() and not marksEntry(f) and not own.isSome()
+		call = "registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: {maxonOwner(t, key: row.methodOwner())}, op: {op}, name: {output.quoted(row.name)}, isStatic: {row.isStatic}, selfConv: {maxonConv(row.receiverConvention())}, ret: {ret}, params: {ps}, listed: {not row.field.isWritten()})"
+		plain = f.bounds.count() == 0 and not row.field.isWritten() and not row.proven.isWritten() and not marksEntry(f) and not own.isWritten()
 	end 'method' else 'function'
 		var generics = "TypeIDList.create(0)"
 		var bounded = false
-		if own.isSome() 'own'
-			let param = own.clone().unwrap()
+		if own.isWritten() 'own'
+			let param = own.held("an own")
 			generics = "TypeIDList from [{param.expr}]"
-			bounded = param.param.bound.isSome()
+			bounded = param.param.bound.isWritten()
 		end 'own'
-		let declared = not row.owner.isSome() and not row.field.isSome()
+		let declared = not row.owner.isWritten() and not row.field.isWritten()
 		call = "registerStdFunc(ft, funcReads: funcReads, std: std, funcMap: funcMap, op: {op}, name: {output.quoted(row.name)}, generics: {generics}, ret: {ret}, params: {ps}, declareInStd: {declared})"
 		plain = declared and not bounded and not marksEntry(f)
 	end 'function'
@@ -311,8 +333,8 @@ function declareFunction(mutates m Body, t Types, f Fn)
 	let id = m.fresh("f")
 	m.line("let {id} = {call}")
 	if method 'methodMarks'
-		if own.isSome() 'generic'
-			let param = own.clone().unwrap()
+		if own.isWritten() 'generic'
+			let param = own.held("an own")
 			markFunc(m, id: id, mark: "methodGeneric({param.expr})")
 			markOwnBound(m, id: id, own: param)
 		end 'generic'
@@ -328,17 +350,17 @@ function declareFunction(mutates m Body, t Types, f Fn)
 		end 'bounds'
 	end 'methodMarks' else 'functionMarks'
 		rowMarks(m, f: f, id: id)
-		if own.isSome() then markOwnBound(m, id: id, own: own.clone().unwrap())
+		if own.isWritten() then markOwnBound(m, id: id, own: own.held("an own"))
 		if isPrimOwner(row.owner) 'prim'
 			let prefix = output.lowerFirst(row.methodOwner())
 			markFunc(m, id: id, mark: "owner(b.{prefix}Ty, staticMember: {row.isStatic})")
-			if row.receiver.isSome() then markFunc(m, id: id, mark: "receiverConv({maxonConv(row.receiverConvention())})")
+			if row.receiver.isWritten() then markFunc(m, id: id, mark: "receiverConv({maxonConv(row.receiverConvention())})")
 			// A twin is chosen by the checker for a call of the row it stands in for, so a call of the name finds the row that has it.
-			if not row.field.isSome() then m.line("b.{prefix}Methods.insert({output.quoted(row.name)}, value: {id})")
+			if not row.field.isWritten() then m.line("b.{prefix}Methods.insert({output.quoted(row.name)}, value: {id})")
 		end 'prim'
 	end 'functionMarks'
-	if row.field.isSome() then m.line("b.{output.lowerFirst(row.field.clone().unwrap())}Func = {id}")
-	if row.proven.isSome() then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
+	if row.field.isWritten() then m.line("b.{output.lowerFirst(row.field.held("a field"))}Func = {id}")
+	if row.proven.isWritten() then m.line("b.{output.lowerFirst(f.provenCheckedField())}Func = {id}")
 end 'declareFunction'
 
 // intrinsicIfs are the ifs that give true for each intrinsic a test holds of, the body of a function of an Intrinsic.
@@ -351,7 +373,7 @@ function trueIfs(names StringArray) returns String
 end 'trueIfs'
 
 // TargetNames reads the systems or the architectures that the row of an intrinsic names.
-typealias TargetNames = function(Intrinsic) returns Option with StringArray
+typealias TargetNames = function(Intrinsic) returns TargetList
 
 // loweredIfs are the ifs of intrinsicRunsOn and intrinsicRunsOnArch: for each intrinsic whose row names what lowers it (named),
 // whether the value of the variable, of the enum ty, is one of them.
@@ -359,8 +381,8 @@ function loweredIfs(built Built, named TargetNames, variable String, ty String) 
 	var out = ""
 	for each in built.intrinsics 'intrinsics'
 		let names = named(each)
-		if not names.isSome() then continue 'intrinsics'
-		out = "{out}\tif op == Intrinsic.intr{each.name} 'intr{each.name}'\n\t\treturn {oneOfTest(variable, ty: ty, names: names.unwrap())}\n\tend 'intr{each.name}'\n"
+		if not names.isWritten() then continue 'intrinsics'
+		out = "{out}\tif op == Intrinsic.intr{each.name} 'intr{each.name}'\n\t\treturn {oneOfTest(variable, ty: ty, names: names.held("a names"))}\n\tend 'intr{each.name}'\n"
 	end 'intrinsics'
 	return out
 end 'loweredIfs'
@@ -390,8 +412,8 @@ function caseConstants(cases Cases) returns String
 	var sb = ""
 	for (i, c) in cases.enumerated() 'cases'
 		match c.constant 'constant'
-			some(name) then sb = "{sb}let {output.lowerFirst(name)} = {i} as Count\n\n"
-			none then continue 'cases'
+			written(name) then sb = "{sb}let {output.lowerFirst(name)} = {i} as Count\n\n"
+			unwritten then continue 'cases'
 		end 'constant'
 	end 'cases'
 	return sb
@@ -417,15 +439,13 @@ function missingEntriesText(runtime RuntimeTable, built Built) returns String
 	let systems = missingSystems(runtime)
 	let anywhere = "false" if systems.count() == 0 else systemsTest(systems)
 	sb = "{sb}\treturn {anywhere}\nend 'systemMissesEntries'\n\n"
-	sb = "{sb}// intrinsicEntryName is the name in the table of the runtime entry that a call of the intrinsic is, or that its row says it reaches, for an\n// entry that the runtime of some system has no implementation of; none for any other intrinsic.\nfunction intrinsicEntryName(op Intrinsic) returns Option with String\n"
+	sb = "{sb}// intrinsicEntryName is the name in the table of the runtime entry that a call of the intrinsic is, or that its row says it reaches, for an\n// entry that the runtime of some system has no implementation of, a miss for any other intrinsic.\nfunction intrinsicEntryName(op Intrinsic) returns String throws Miss\n"
 	for each in built.intrinsics 'intrinsics'
-		let named = loweredEntry(each)
-		if not named.isSome() then continue 'intrinsics'
-		let entryName = named.unwrap()
+		let entryName = try loweredEntry(each) otherwise continue 'intrinsics'
 		if entryNamed(runtime, name: entryName).missing.count() == 0 then continue 'intrinsics'
-		sb = "{sb}\tif op == Intrinsic.intr{each.name} then return Option.some({output.quoted(entryName)})\n"
+		sb = "{sb}\tif op == Intrinsic.intr{each.name} then return {output.quoted(entryName)}\n"
 	end 'intrinsics'
-	sb = "{sb}\treturn Option.none\nend 'intrinsicEntryName'\n\n"
+	sb = "{sb}\tthrow Miss.notFound\nend 'intrinsicEntryName'\n\n"
 	sb = "{sb}// entryNamedMissingOn is whether the runtime of the system has no implementation of the entry of the name in the table.\nfunction entryNamedMissingOn(name String, system TargetSystem) returns bool\n"
 	for e in runtime.entries 'entries'
 		if e.missing.count() == 0 then continue 'entries'
@@ -440,13 +460,12 @@ function missingEntriesText(runtime RuntimeTable, built Built) returns String
 	return "{sb}\tpanic(\"ast: \{name\} is no entry that a system lacks\")\nend 'entryNamedSymbol'\n\n"
 end 'missingEntriesText'
 
-// loweredEntry is the entry that a call of the intrinsic is, or that a row says its handler or its family lowers to (reaches), none
-// for an intrinsic that says none.
-function loweredEntry(each Intrinsic) returns Option with String
+// loweredEntry is the entry that a call of the intrinsic is, or that a row says its handler or its family lowers to (reaches).
+function loweredEntry(each Intrinsic) returns String throws Miss
 	return match each.lowering 'lowering'
-		handler gives each.reaches.clone()
-		entry(name, call) gives Option.some(name.clone())
-		family(name, args) gives each.reaches.clone()
+		handler gives try each.reaches.text() otherwise throw Miss.notFound
+		entry(name, _) gives name.clone()
+		family(_, _) gives try each.reaches.text() otherwise throw Miss.notFound
 	end 'lowering'
 end 'loweredEntry'
 
@@ -490,7 +509,7 @@ function declareText(t Types, built Built, runtime RuntimeTable) returns String 
 		if each.runtimeOnly then runtimeOnly.push(each.name.clone())
 		if each.needsAvx2 then needsAvx2.push(each.name.clone())
 		if each.mayOverlap then mayOverlap.push(each.name.clone())
-		if each.checked or each.runtimeOnly or each.needsAvx2 or each.atCall or each.constant.isSome() or each.on.isSome() or each.arch.isSome() or unchecked.contains(each.name) then judgedAtCall.push(each.name.clone())
+		if each.checked or each.runtimeOnly or each.needsAvx2 or each.atCall or each.constant.isWritten() or each.on.isWritten() or each.arch.isWritten() or unchecked.contains(each.name) then judgedAtCall.push(each.name.clone())
 	end 'intrinsics'
 	sb = "{sb}end 'Intrinsic'\n\n"
 	sb = "{sb}// intrinsicRuntimeOnly is whether only the runtime module may call the intrinsic (E3152).\nfunction intrinsicRuntimeOnly(op Intrinsic) returns bool\n{trueIfs(runtimeOnly)}\treturn false\nend 'intrinsicRuntimeOnly'\n\n"
@@ -541,7 +560,7 @@ function rangedAliasRows(a RangedAlias) returns String
 		bounds(lo, hi, float) gives boundsRegister(quotedName, lo: lo, hi: hi, float: float)
 	end 'range'
 	var rows = "\tb.{a.field} = {register}\n"
-	if a.parent.isSome() then rows = "{rows}\tsetStdAliasParent(tt, t: b.{a.field}, parent: b.{a.parent.clone().unwrap()})\n"
+	if a.parent.isWritten() then rows = "{rows}\tsetStdAliasParent(tt, t: b.{a.field}, parent: b.{a.parent.held("a parent")})\n"
 	return rows
 end 'rangedAliasRows'
 
@@ -568,7 +587,7 @@ end 'typeRow'
 function typesBody(t Types) returns Body throws EmitError
 	var m = Body.empty()
 	for b in t.builtins 'builtins'
-		let kind = textOr(b.kind, fallback: b.key)
+		let kind = b.kind.textOr(b.key)
 		typeRow(m, t: t, key: b.key, head: "registerPrimType({registerArgs}, kind: TypeKind.builtin{kind}", name: b.name, params: b.params)
 	end 'builtins'
 	for r in t.records 'records'
@@ -628,12 +647,12 @@ function typesBody(t Types) returns Body throws EmitError
 			m.line("conformBuiltin(tt, t: {maxonOwner(t, key: r.key)}, iface: b.{maxonField(iface, generic: false)})")
 		end 'each'
 	end 'conforms'
-	let none = Scope.make(Option.none, generic: Option.none)
+	let none = Scope.make(tsv.CellText.unwritten, generic: ScopeGeneric.unwritten)
 	for a in t.aliases 'aliases'
 		m.cut()
 		let ty = tyOf(m, t: t, scope: none, ty: try typed(a.ty, aliases: t.aliases))
-		if a.brand.isSome() 'brand'
-			m.line("b.{a.brand.clone().unwrap()} = registerStdInstanceAlias(std, typeMap: typeMap, name: {output.quoted(a.name)}, ty: {ty})")
+		if a.brand.isWritten() 'brand'
+			m.line("b.{a.brand.held("a brand")} = registerStdInstanceAlias(std, typeMap: typeMap, name: {output.quoted(a.name)}, ty: {ty})")
 			continue 'aliases'
 		end 'brand'
 		m.line("_ = registerStdInstanceAlias(std, typeMap: typeMap, name: {output.quoted(a.name)}, ty: {ty})")
@@ -720,13 +739,13 @@ function columnsText(built Built) returns String
 		sb = "{sb}end '{c.enumName}'\n\n// {c.query} is {c.doc}.\nfunction {c.query}(op Intrinsic) returns {c.enumName}\n{arms}end '{c.query}'\n\n"
 	end 'columns'
 	sb = "{sb}{widthsText(built)}"
-	sb = "{sb}// provenTwin is the row that does what a built-in row does where the checker proved what the row requires, with no failure\n// exit, or none for a row that has no such twin.\nfunction provenTwin(b Builtins, f FuncID) returns Option with FuncID\n"
+	sb = "{sb}// provenTwin is the row that does what a built-in row does where the checker proved what the row requires, with no failure\n// exit, which a row need not have.\nfunction provenTwin(b Builtins, f FuncID) returns FuncID throws Miss\n"
 	for f in built.fns 'fns'
-		if not f.row.proven.isSome() then continue 'fns'
+		if not f.row.proven.isWritten() then continue 'fns'
 		let label = output.lowerFirst(f.provenCheckedField())
-		sb = "{sb}\tif f == b.{label}Func '{label}'\n\t\treturn Option.some(b.{output.lowerFirst(f.row.proven.clone().unwrap())}Func)\n\tend '{label}'\n"
+		sb = "{sb}\tif f == b.{label}Func '{label}'\n\t\treturn b.{output.lowerFirst(f.row.proven.held("a proven"))}Func\n\tend '{label}'\n"
 	end 'fns'
-	return "{sb}\treturn Option.none\nend 'provenTwin'\n\n"
+	return "{sb}\tthrow Miss.notFound\nend 'provenTwin'\n\n"
 end 'columnsText'
 
 // widthsText is intrinsicWidth, how many elements a call of an intrinsic covers from its argument 0 on: a function from each
@@ -781,23 +800,23 @@ function calledMembersText(t Types) returns String
 	return sb
 end 'calledMembersText'
 
-// someSurface is a door of the raw surface as the Maxon of an Option that holds it.
-function someSurface(s Surface) returns String
-	return "Option.some(RawSurface.make({output.quoted(s.what)}, instead: {output.quoted(s.instead)}))"
-end 'someSurface'
+// madeSurface is the Maxon that makes a door of the raw surface.
+function madeSurface(s Surface) returns String
+	return "RawSurface.make({output.quoted(s.what)}, instead: {output.quoted(s.instead)})"
+end 'madeSurface'
 
 // insteadOf is what a program calls in place of a static function of a record whose calls are raw, which loadRow holds every
 // such row to name.
 function insteadOf(f FunctionRow) returns String
 	return match f.instead 'instead'
-		some(text) gives text.clone()
-		none gives panic("builtin: {f.key()} is a raw call that names nothing to call instead")
+		written(text) gives text.clone()
+		unwritten gives panic("builtin: {f.key()} is a raw call that names nothing to call instead")
 	end 'instead'
 end 'insteadOf'
 
 // surfaceIf is an if of a door of the raw surface, labelled.
 function surfaceIf(test String, label String, s Surface) returns String
-	return "\tif {test} '{label}'\n\t\treturn {someSurface(s)}\n\tend '{label}'\n"
+	return "\tif {test} '{label}'\n\t\treturn {madeSurface(s)}\n\tend '{label}'\n"
 end 'surfaceIf'
 
 // unprovidedText is the table of the members that maxon provides on a type and this compiler does not: the type that says why
@@ -806,15 +825,21 @@ function unprovidedText(t Types, built Built) returns String
 	var sb = "// Unprovided is a member of maxon's that this compiler does not provide: why, and what a program writes instead. provided is\n// whether the owner has a member of the name for another use (byteAt of a buffer of bytes), which keeps the name in the roster of\n// the owner's surface, since only the use the refusal names is refused.\n"
 	sb = "{sb}type Unprovided\n\tvar why as String\n\tvar instead as String\n\tvar provided as bool\n\n"
 	sb = "{sb}\tstatic function make(consumes why String, consumes instead String, provided bool) returns Unprovided\n\t\treturn Unprovided\{why: why, instead: instead, provided: provided\}\n\tend 'make'\nend 'Unprovided'\n\n"
-	sb = "{sb}// unprovidedMember is the row of the members that this compiler does not provide that names the member of that name of the type\n// owner, or none for a member that is not in the table.\n"
-	sb = "{sb}function unprovidedMember(b Builtins, owner TypeID, name String) returns Option with Unprovided\n"
+	sb = "{sb}// unprovidedMember is the row of the members that this compiler does not provide that names the member of that name of the type\n// owner, where the table has one.\n"
+	sb = "{sb}function unprovidedMember(b Builtins, owner TypeID, name String) returns Unprovided throws Miss\n"
 	for r in built.unprovided 'rows'
 		let test = "owner == {maxonOwner(t, key: r.owner)} and name == {output.quoted(r.name)}"
-		let row = "Option.some(Unprovided.make({output.literal(r.why)}, instead: {output.literal(r.instead)}, provided: {built.isProvided(r.owner, name: r.name)}))"
+		let row = "Unprovided.make({output.literal(r.why)}, instead: {output.literal(r.instead)}, provided: {built.isProvided(r.owner, name: r.name)})"
 		sb = "{sb}\tif {test} '{output.lowerFirst(r.owner)}{output.upperFirst(r.name)}'\n\t\treturn {row}\n\tend '{output.lowerFirst(r.owner)}{output.upperFirst(r.name)}'\n"
 	end 'rows'
-	return "{sb}\treturn Option.none\nend 'unprovidedMember'\n\n"
+	return "{sb}\tthrow Miss.notFound\nend 'unprovidedMember'\n\n"
 end 'unprovidedText'
+
+// anyOfText is the predicate name, which holds where one of tests does.
+function anyOfText(name String, asks String, params String, tests StringArray) returns String
+	let body = "false" if tests.isEmpty() else output.joined(tests, separator: " or ")
+	return "// {name} is whether {asks}.\nfunction {name}({params}) returns bool\n\treturn {body}\nend '{name}'\n\n"
+end 'anyOfText'
 
 // rawSurfaceText is what the checker refuses outside the library tiers (E3185): the types of maxon's raw surface, the static
 // functions of the records whose calls are raw, and the views.
@@ -825,24 +850,39 @@ function rawSurfaceText(t Types, built Built) returns String
 	for methods in [false, true] 'doors'
 		let name = "rawMethodSurface" if methods else "rawTypeSurface"
 		let doc = "calling a method of a type of the table is" if methods else "naming a type of the table is"
-		sb = "{sb}// {name} is the door of the raw surface that {doc}, or none for a type that is no part of it.\n"
-		sb = "{sb}function {name}(b Builtins, origin TypeID) returns Option with RawSurface\n"
+		sb = "{sb}// {name} is the door of the raw surface that {doc}, where the type is part of it.\n"
+		sb = "{sb}function {name}(b Builtins, origin TypeID) returns RawSurface throws Miss\n"
+		var doored = StringArray.create(0)
 		for b in t.builtins 'builtins'
 			// A type whose values are a program's but whose name is the library's has a door for its name alone.
 			let door = b.methods.clone() if methods else b.named.clone()
-			if b.named.isSome() and door.isSome() then sb = "{sb}{surfaceIf("origin == {maxonOwner(t, key: b.key)}", label: "raw{b.key}", s: door.clone().unwrap())}"
+			if b.named.isWritten() and door.isWritten() 'door'
+				let test = "origin == {maxonOwner(t, key: b.key)}"
+				sb = "{sb}{surfaceIf(test, label: "raw{b.key}", s: door.held("a door"))}"
+				doored.push(test.clone())
+			end 'door'
 		end 'builtins'
 		for p in t.rawPrims 'prims'
-			if not methods and p.named.isSome() then sb = "{sb}{surfaceIf("origin == {maxonOwner(t, key: p.key)}", label: "raw{p.key}", s: p.named.clone().unwrap())}"
+			if not methods and p.named.isWritten() 'prim'
+				let test = "origin == {maxonOwner(t, key: p.key)}"
+				sb = "{sb}{surfaceIf(test, label: "raw{p.key}", s: p.named.held("a named"))}"
+				doored.push(test.clone())
+			end 'prim'
 		end 'prims'
-		sb = "{sb}\treturn Option.none\nend '{name}'\n\n"
+		sb = "{sb}\tthrow Miss.notFound\nend '{name}'\n\n"
+		let asked = "hasRawMethodSurface" if methods else "hasRawTypeSurface"
+		sb = "{sb}{anyOfText(asked, asks: "{name} has a door for the type origin", params: "b Builtins, origin TypeID", tests: doored)}"
 	end 'doors'
-	sb = "{sb}// rawLibraryTypeSurface is the door of the raw surface that naming a type the library declares by the name is, or none for\n// a name that is no part of it.\n"
-	sb = "{sb}function rawLibraryTypeSurface(name String) returns Option with RawSurface\n"
+	sb = "{sb}// rawLibraryTypeSurface is the door of the raw surface that naming a type the library declares by the name is, where the\n// name is part of it.\n"
+	sb = "{sb}function rawLibraryTypeSurface(name String) returns RawSurface throws Miss\n"
+	var named = StringArray.create(0)
 	for r in t.libraries 'libraries'
-		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{r.name.trimStart(CharacterSet.from(CharSet from ['_']))}", s: r.named)}"
+		let test = "name == {output.quoted(r.name)}"
+		sb = "{sb}{surfaceIf(test, label: "raw{r.name.trimStart(CharacterSet.from(CharSet from ['_']))}", s: r.named)}"
+		named.push(test.clone())
 	end 'libraries'
-	sb = "{sb}\treturn Option.none\nend 'rawLibraryTypeSurface'\n\n"
+	sb = "{sb}\tthrow Miss.notFound\nend 'rawLibraryTypeSurface'\n\n"
+	sb = "{sb}{anyOfText("hasRawLibraryTypeSurface", asks: "rawLibraryTypeSurface has a door for the name", params: "name String", tests: named)}"
 	sb = "{sb}// libraryNativeDrop is whether the type the library declares by the name is dropped by the runtime's release of what it holds,\n// which its drop routine calls before it frees the box (libraryNativeDrops): such a record is never held in place.\n"
 	sb = "{sb}function libraryNativeDrop(name String) returns bool\n"
 	for d in t.nativeDrops 'drops'
@@ -855,35 +895,45 @@ function rawSurfaceText(t Types, built Built) returns String
 		if r.osHandle then sb = "{sb}\tif name == {output.quoted(r.name)} then return true\n"
 	end 'handles'
 	sb = "{sb}\treturn false\nend 'libraryOsHandle'\n\n"
-	sb = "{sb}// libraryThreadBound is what binds a value of the type the library declares by the name to the green thread that made it, or\n// none for a type that is not bound (threadBoundTypes): ast.threadBoundWithin's one rule.\n"
-	sb = "{sb}function libraryThreadBound(name String) returns Option with String\n"
+	sb = "{sb}// libraryThreadBound is what binds a value of the type the library declares by the name to the green thread that made it, where\n// the type is bound (threadBoundTypes): ast.threadBoundWithin's one rule.\n"
+	sb = "{sb}function libraryThreadBound(name String) returns String throws Miss\n"
 	for r in t.threadBounds 'bound'
-		sb = "{sb}\tif name == {output.quoted(r.name)} then return Option.some({output.quoted(r.tie)})\n"
+		sb = "{sb}\tif name == {output.quoted(r.name)} then return {output.quoted(r.tie)}\n"
 	end 'bound'
-	sb = "{sb}\treturn Option.none\nend 'libraryThreadBound'\n\n"
+	sb = "{sb}\tthrow Miss.notFound\nend 'libraryThreadBound'\n\n"
 	sb = "{sb}// libraryThreadBoundOn is whether a value of the type the library declares by the name is bound to the green thread that\n// made it on the system: on the systems its threadBound row names, on every one where it names none.\n"
 	sb = "{sb}function libraryThreadBoundOn(name String, system TargetSystem) returns bool\n"
 	for r in t.threadBounds 'boundOn'
 		sb = "{sb}\tif name == {output.quoted(r.name)} then return {boundSystemsTest(r.systems)}\n"
 	end 'boundOn'
 	sb = "{sb}\treturn false\nend 'libraryThreadBoundOn'\n\n"
-	sb = "{sb}// rawCallInstead is what a program calls in place of a static function of a record of the table whose calls are raw, or\n// none for a function of any other owner.\n"
-	sb = "{sb}function rawCallInstead(b Builtins, owner TypeID, name String) returns Option with String\n"
+	sb = "{sb}// rawCallInstead is what a program calls in place of a static function of a record of the table whose calls are raw, a miss for a\n// function of any other owner.\n"
+	sb = "{sb}function rawCallInstead(b Builtins, owner TypeID, name String) returns String throws Miss\n"
 	for r in t.records 'records'
 		if not r.rawCalls then continue 'records'
 		sb = "{sb}\tif owner == {maxonOwner(t, key: r.key)} 'raw{r.key}'\n"
 		for f in built.fns 'fns'
-			if f.row.owner.holds(r.key) then sb = "{sb}\t\tif name == {output.quoted(f.row.name)} '{f.row.name}'\n\t\t\treturn Option.some({output.quoted(insteadOf(f.row))})\n\t\tend '{f.row.name}'\n"
+			if f.row.owner.holds(r.key) then sb = "{sb}\t\tif name == {output.quoted(f.row.name)} '{f.row.name}'\n\t\t\treturn {output.quoted(insteadOf(f.row))}\n\t\tend '{f.row.name}'\n"
 		end 'fns'
 		sb = "{sb}\t\tpanic(\"'\{name\}' is no static function of {r.name}\")\n\tend 'raw{r.key}'\n"
 	end 'records'
-	sb = "{sb}\treturn Option.none\nend 'rawCallInstead'\n\n"
-	sb = "{sb}// rawMemberSurface is the door of the raw surface that calling a method of that name of a type of the table is, for a\n// method that is one, or none.\n"
-	sb = "{sb}function rawMemberSurface(b Builtins, owner TypeID, name String) returns Option with RawSurface\n"
+	sb = "{sb}\tthrow Miss.notFound\nend 'rawCallInstead'\n\n"
+	var rawCalled = StringArray.create(0)
+	for r in t.records 'called'
+		if r.rawCalls then rawCalled.push("owner == {maxonOwner(t, key: r.key)}")
+	end 'called'
+	sb = "{sb}{anyOfText("hasRawCalls", asks: "the calls of the static functions of owner are raw, which rawCallInstead answers for", params: "b Builtins, owner TypeID", tests: rawCalled)}"
+	sb = "{sb}// rawMemberSurface is the door of the raw surface that calling a method of that name of a type of the table is, for a\n// method that is one.\n"
+	sb = "{sb}function rawMemberSurface(b Builtins, owner TypeID, name String) returns RawSurface throws Miss\n"
 	for f in built.fns 'members'
-		if f.row.rawSurface.isSome() then sb = "{sb}{surfaceIf("owner == {maxonOwner(t, key: f.row.methodOwner())} and name == {output.quoted(f.row.name)}", label: "{output.lowerFirst(f.row.methodOwner())}{output.upperFirst(f.row.name)}", s: f.row.rawSurface.clone().unwrap())}"
+		if f.row.rawSurface.isWritten() then sb = "{sb}{surfaceIf("owner == {maxonOwner(t, key: f.row.methodOwner())} and name == {output.quoted(f.row.name)}", label: "{output.lowerFirst(f.row.methodOwner())}{output.upperFirst(f.row.name)}", s: f.row.rawSurface.held("a raw surface"))}"
 	end 'members'
-	sb = "{sb}\treturn Option.none\nend 'rawMemberSurface'\n\n"
+	sb = "{sb}\tthrow Miss.notFound\nend 'rawMemberSurface'\n\n"
+	sb = "{sb}// hasRawMemberSurface is whether rawMemberSurface has a door for the method of that name of the type owner.\nfunction hasRawMemberSurface(b Builtins, owner TypeID, name String) returns bool\n"
+	for f in built.fns 'surfaced'
+		if f.row.rawSurface.isWritten() then sb = "{sb}\tif owner == {maxonOwner(t, key: f.row.methodOwner())} and name == {output.quoted(f.row.name)} then return true\n"
+	end 'surfaced'
+	sb = "{sb}\treturn false\nend 'hasRawMemberSurface'\n\n"
 	sb = "{sb}// rawMemberHidden is whether the method of that name of a type of the table is one that maxon's library does not export, so\n// a call of it from outside the library tiers is E3008, as maxon reports it.\n"
 	sb = "{sb}function rawMemberHidden(b Builtins, owner TypeID, name String) returns bool\n"
 	for f in built.fns 'hidden'

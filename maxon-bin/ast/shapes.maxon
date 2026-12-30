@@ -111,19 +111,18 @@ function clashMessage(tt TypeSlot, reads TypeTable, word Count, existing TypeID,
 	return "internal error: the types '{typeName(tt, reads: reads, t: existing)}' and '{other}' have one structural hash, {word}"
 end 'clashMessage'
 
-// takeShape is the type a lookup found, which the running task's slot then holds, or none where it found nothing; it stops
-// the compile at a clash.
-function takeShape(mutates tt TypeSlot, reads TypeTable, consumes hit ShapeHit) returns Option with TypeID
+// A hit must also make the shape available in the running task's slot.
+function takeShape(mutates tt TypeSlot, reads TypeTable, consumes hit ShapeHit) returns TypeID throws Miss
 	match consumes hit 'hit'
-		absent then return Option.none
+		absent then throw Miss.notFound
 		same(id, place) then return adoptedShape(tt, reads: reads, id: id, place: place)
 		clash(message) then panic("{message}")
 	end 'hit'
 end 'takeShape'
 
-function adoptedShape(mutates tt TypeSlot, reads TypeTable, id TypeID, place Count) returns Option with TypeID
+function adoptedShape(mutates tt TypeSlot, reads TypeTable, id TypeID, place Count) returns TypeID
 	adoptShape(tt, reads: reads, place: place, word: id as Count)
-	return Option.some(id)
+	return id
 end 'adoptedShape'
 
 // intRangeWord is the word of an integer range: of its bounds, or, where the systems bound it differently, of its bounds on each of
@@ -216,10 +215,10 @@ function nestedUnder(tt TypeSlot, reads TypeTable, word Count, kind TypeKind, na
 end 'nestedUnder'
 
 // nestedShape is the type of kind, named name, that a module made for the type owner under the member's name (makeNestedShape),
-// as the slot tt or a slot it reads holds it, or none where none did.
-export function nestedShape(mutates tt TypeSlot, reads TypeTable, kind TypeKind, owner TypeID, member String, name String) returns Option with TypeID
+// as the slot tt or a slot it reads holds it.
+export function nestedShape(mutates tt TypeSlot, reads TypeTable, kind TypeKind, owner TypeID, member String, name String) returns TypeID throws Miss
 	let word = nestedWord(kind, owner: owner, member: member)
-	return takeShape(tt, reads: reads, hit: nestedUnder(tt, reads: reads, word: word, kind: kind, name: name))
+	return try takeShape(tt, reads: reads, hit: nestedUnder(tt, reads: reads, word: word, kind: kind, name: name))
 end 'nestedShape'
 
 // makeNestedShape makes the type e, whole, for the type owner under the member's name, where nestedShape found none: no stage

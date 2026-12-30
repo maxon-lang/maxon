@@ -59,7 +59,7 @@ end 'expectSysVStub'
 
 // expectSysVResult holds the stub of a function with no argument and a result to the code that keeps the result registers after the call
 // and the code that gives the result once errno is written.
-function expectSysVResult(consumes result Option with ast.CValue, keep String, give String)
+function expectSysVResult(consumes result ast.CResult, keep String, give String)
 	var golden = ByteArray.create(0)
 	sysVPrefix(golden, frame: "48 81 ec c0 00 00 00")
 	emitHex(golden, hex: "41 ff d3") // call r11
@@ -72,11 +72,11 @@ end 'expectSysVResult'
 
 test 'a System V stub of no arguments widens every result type after errno'
 	// xor r8, r8
-	expectSysVResult(Option.none, keep: "", give: "4d 31 c0")
+	expectSysVResult(ast.CResult.voidResult, keep: "", give: "4d 31 c0")
 	for case in resultCases() 'results'
 		match case.result 'result'
-			some(cType) then expectSysVResult(Option.some(ast.CValue.scalar(cType)), keep: sysVKeep(cType), give: "4c 8b 45 e8 {case.widen}") // mov r8, [rbp-24]
-			none then continue 'results'
+			scalar(cType) then expectSysVResult(ast.CResult.value(ast.CValue.scalar(cType)), keep: sysVKeep(cType), give: "4c 8b 45 e8 {case.widen}") // mov r8, [rbp-24]
+			void then continue 'results'
 		end 'result'
 	end 'results'
 end 'a System V stub of no arguments widens every result type after errno'
@@ -91,7 +91,7 @@ end 'sysVKeep'
 test 'a System V stub counts words and floats apart, and passes those past the registers of their class on the stack'
 	let i64 = ast.CType.int64
 	let d = ast.CType.float64
-	let signature = stubSignature([i64, d, i64, d, i64, d, i64, d, i64, d, i64, d, i64, d, d, ast.CType.float32], result: Option.some(d))
+	let signature = stubSignature([i64, d, i64, d, i64, d, i64, d, i64, d, i64, d, i64, d, d, ast.CType.float32], result: StubReturn.scalar(d))
 	var golden = ByteArray.create(0)
 	sysVPrefix(golden, frame: "48 81 ec d0 00 00 00")
 	// The seventh word and the ninth float.
@@ -125,7 +125,7 @@ end 'a System V stub counts words and floats apart, and passes those past the re
 test 'a System V stub widens an argument of less than 32 bits by its sign, in a register and on the stack'
 	let i8 = ast.CType.int8
 	let u16 = ast.CType.uint16
-	let signature = stubSignature([i8, ast.CType.int16, ast.CType.uint8, u16, ast.CType.byteBool, ast.CType.int32, i8, u16, ast.CType.uint32], result: Option.none)
+	let signature = stubSignature([i8, ast.CType.int16, ast.CType.uint8, u16, ast.CType.byteBool, ast.CType.int32, i8, u16, ast.CType.uint32], result: StubReturn.void)
 	var golden = ByteArray.create(0)
 	sysVPrefix(golden, frame: "48 81 ec e0 00 00 00")
 	emitHex(golden, hex: "49 8b 42 50") // mov rax, [r10+80]
@@ -167,7 +167,7 @@ test 'a System V stub passes a record of up to 16 bytes by the class of each wor
 	let f = ast.CType.float32
 	let d = ast.CType.float64
 	let args = [naturalRecord([i64, i64]), naturalRecord([i64, d]), naturalRecord([d, i64]), naturalRecord([f, f, f]), naturalRecord([u8, u8, u8]), naturalRecord([f, f])]
-	let signature = ast.ForeignSignature.make(args, result: Option.some(naturalRecord([d, i64])))
+	let signature = ast.ForeignSignature.make(args, result: ast.CResult.value(naturalRecord([d, i64])))
 	var golden = ByteArray.create(0)
 	sysVPrefix(golden, frame: "48 81 ec d0 00 00 00")
 	// A record of 3 bytes, which no one load moves, is copied first.
@@ -273,7 +273,7 @@ test 'a System V stub passes a record of more than 16 bytes on the stack, and gi
 	let i64 = ast.CType.int64
 	let large = naturalRecord([i64, i64, i64])
 	let args = [large.clone(), ast.CValue.scalar(ast.CType.int32), naturalRecord(repeated(i64, count: 9))]
-	let signature = ast.ForeignSignature.make(args, result: Option.some(large))
+	let signature = ast.ForeignSignature.make(args, result: ast.CResult.value(large))
 	var golden = ByteArray.create(0)
 	sysVPrefix(golden, frame: "48 81 ec 40 01 00 00")
 	emitHex(golden, hex: "49 8b 72 20") // mov rsi, [r10+32]
@@ -340,7 +340,7 @@ test 'a System V stub keeps a record from the result registers of its words, and
 	cases.push(RecordResult.make(naturalRecord([u8, u8, u8]), keep: "48 89 45 e8", copies: "48 0f b7 06 66 89 07 48 0f b6 46 02 88 47 02"))
 	for case in cases 'results'
 		// mov rdi, [rbp-8]; mov rdi, [rdi+32]; lea rsi, [rbp-24]; the copy; xor r8, r8
-		expectSysVResult(Option.some(case.value.clone()), keep: case.keep, give: "48 8b 7d f8 48 8b 7f 20 48 8d 75 e8 {case.copies} 4d 31 c0")
+		expectSysVResult(ast.CResult.value(case.value.clone()), keep: case.keep, give: "48 8b 7d f8 48 8b 7f 20 48 8d 75 e8 {case.copies} 4d 31 c0")
 	end 'results'
 end 'a System V stub keeps a record from the result registers of its words, and writes its bytes and no more'
 

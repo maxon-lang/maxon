@@ -6,10 +6,22 @@
 // ContentsIndex is the place of a file's contents in their list, which is never given again.
 typealias ContentsIndex = int(0 to 4294967295)
 
+// Seals are the seals of a file of memory; a file of a disk takes none, since its file system has no seals.
+union Seals
+	onDisk
+	inMemory(bits Count)
+
+	function held() returns Count throws Miss
+		return match self 'file'
+			inMemory(bits) gives bits
+			onDisk throws Miss.notFound
+		end 'file'
+	end 'held'
+end 'Seals'
+
 // FileContents is what a file holds: its length; its frames, by their pages, where a page with none is zeros; the pages that it has storage for,
 // which are blocks of its status (stored); how many mappings of it there are, in every address space (views), and whether there ever was one
-// (wasViewed); the first page that each cut took from the views that there were (cuts); and its seals, none of a file of a disk, whose file system
-// has no seals.
+// (wasViewed); the first page that each cut took from the views that there were (cuts); and its seals.
 type FileContents
 	var length as Count
 	var frames as table.IntMap with Count
@@ -17,9 +29,9 @@ type FileContents
 	var views as Count
 	var wasViewed as bool
 	var cuts as Counts
-	var seals as Option with Count
+	var seals as Seals
 
-	static function empty(seals Option with Count) returns FileContents
+	static function empty(seals Seals) returns FileContents
 		return FileContents{length: 0, frames: table.IntMap.new(), stored: Spans.new(), views: 0, wasViewed: false, cuts: Counts.create(0), seals: seals.clone()}
 	end 'empty'
 
@@ -28,10 +40,11 @@ type FileContents
 		return page < pagesOf(length)
 	end 'holds'
 
-	// frameAt is the frame of a page, none for one that nothing has reached.
-	function frameAt(page Count) returns Option with Count
+	// frameAt is the frame of a page, and throws for one that nothing has reached.
+	function frameAt(page Count) returns Count throws Miss
 		var slot as Count
-		return Option.some(frames.valueAt(slot)) if frames.find(page, slot: slot) else Option.none
+		if frames.find(page, slot: slot) then return frames.valueAt(slot)
+		throw Miss.notFound
 	end 'frameAt'
 
 	function storedPages() returns Count
@@ -43,17 +56,20 @@ type FileContents
 	end 'storedPages'
 
 	function stores(mutates self, from Count, past Count)
-		stored.set(from, limit: past, value: Option.some(0), extra: 0)
+		stored.set(from, limit: past, value: SpanValue.holds(0), extra: 0)
 	end 'stores'
 
 	function isInMemory() returns bool
-		return seals.isSome()
+		return match seals 'seals'
+			inMemory gives true
+			onDisk gives false
+		end 'seals'
 	end 'isInMemory'
 
 	function isSealed(seal Count) returns bool
 		return match seals 'seals'
-			some(has) gives (has and seal) != 0
-			none gives false
+			inMemory(bits) gives (bits and seal) != 0
+			onDisk gives false
 		end 'seals'
 	end 'isSealed'
 end 'FileContents'
@@ -67,7 +83,7 @@ end 'pagesOf'
 
 extension Memory
 	// contentsMade is the contents of a new file, of no bytes.
-	function contentsMade(mutates self, seals Option with Count = Option.none) returns ContentsIndex
+	function contentsMade(mutates self, seals Seals = Seals.onDisk) returns ContentsIndex
 		let at = try contents.count() as ContentsIndex otherwise panic("model: more files than a run makes")
 		contents.push(FileContents.empty(seals))
 		return at
@@ -80,7 +96,7 @@ extension Memory
 	function sealedWith(mutates self, at ContentsIndex, seals Count)
 		let place = at as ElementIndex
 		if place >= contents.count() then panic("model: the contents of no file")
-		contents.get(place).seals = Option.some(seals)
+		contents.get(place).seals = Seals.inMemory(seals)
 	end 'sealedWith'
 
 	// countsView has a file have one more mapping, or one fewer.
@@ -101,8 +117,9 @@ extension Memory
 
 	// frameOf is the frame of a page of a file, which gets one of zeros where nothing has reached it, and its storage in a file system in memory.
 	function frameOf(mutates self, at ContentsIndex, page Count) returns Count
-		let known = self.contentsAt(at).frameAt(page)
-		if known.isSome() then return known.unwrap()
+		if let known = try self.contentsAt(at).frameAt(page) 'known'
+			return known
+		end 'known'
 		let frame = self.newPage()
 		let place = at as ElementIndex
 		if place >= contents.count() then panic("model: the contents of no file")
@@ -118,7 +135,7 @@ extension Memory
 		let before = contents.get(place).length
 		contents.get(place).length = length
 		if length >= before then return
-		contents.get(place).stored.set(pagesOf(length), limit: highestAddress, value: Option.none, extra: 0)
+		contents.get(place).stored.set(pagesOf(length), limit: highestAddress, value: SpanValue.cleared, extra: 0)
 		let had = contents.get(place).frames.clone()
 		cacheHolds = false
 		for i in had.inKeyOrder() 'frames'
@@ -142,10 +159,8 @@ extension Memory
 	function isStoredPast(at ContentsIndex) returns bool
 		let length = self.contentsAt(at).length
 		if not self.contentsAt(at).wasViewed or pageAligned(length) then return false
-		return match self.contentsAt(at).frameAt(pageOf(length)) 'frame'
-			some(frame) gives self.holdsAny(ir.wrapAdd(pageStart(frame), b: length and pageMask), count: bytesToPageEnd(length))
-			none gives false
-		end 'frame'
+		let frame = try self.contentsAt(at).frameAt(pageOf(length)) otherwise return false
+		return self.holdsAny(ir.wrapAdd(pageStart(frame), b: length and pageMask), count: bytesToPageEnd(length))
 	end 'isStoredPast'
 
 	function holdsAny(from Count, count Count) returns bool
@@ -161,7 +176,7 @@ extension Memory
 		if from == 0 'whole'
 			let place = at as ElementIndex
 			if place >= contents.count() then panic("model: the contents of no file")
-			_ = contents.get(place).frames.remove(page)
+			try contents.get(place).frames.remove(page) otherwise ignore
 			self.release(frame)
 			return
 		end 'whole'
@@ -178,10 +193,7 @@ extension Memory
 		self.drainsWithin(from, length: count, by: SpanOf.place)
 		if not races.watching then return
 		// Where another address space alone has it mapped, a report shows the place in the file.
-		let address = match self.mappedAt(at, page: pageOf(place)) 'mapped'
-			some(start) gives ir.wrapAdd(start, b: place and pageMask)
-			none gives place
-		end 'mapped'
+		let address = try ir.wrapAdd(self.mappedAt(at, page: pageOf(place)), b: place and pageMask) otherwise place
 		races.note(from, address: address, count: count, access: access, how: how)
 	end 'reachedByCall'
 
@@ -191,12 +203,10 @@ extension Memory
 		while bytes.count() < count 'pages'
 			let place = ir.wrapAdd(from, b: bytes.count())
 			let part = smaller(ir.wrapSub(count, b: bytes.count()), b: bytesToPageEnd(place))
-			let held = self.contentsAt(at).frameAt(pageOf(place))
-			if not held.isSome() 'zeros'
+			let frame = try self.contentsAt(at).frameAt(pageOf(place)) otherwise 'zeros'
 				bytes.growFilled(ir.wrapAdd(bytes.count(), b: part), value: 0 as Byte)
 				continue 'pages'
 			end 'zeros'
-			let frame = held.unwrap()
 			self.reachedByCall(at, place: place, frame: frame, count: part, access: Access.read, how: AccessClass.relaxed)
 			bytes.append(self.arenaBytes(ir.wrapAdd(pageStart(frame), b: place and pageMask), count: part))
 		end 'pages'

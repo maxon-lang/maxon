@@ -158,7 +158,7 @@ commands of the previous compiler are not in this release and return in a later 
 
 #### Standard library
 
-- `Slot` is `Cell`, and `Option with T` (`some`, `none`, `isSome()`, `unwrap()`) is in the library.
+- `Slot` is `Cell`.
   Fix: rename `Slot`.
 - Strings are built by interpolation: there is no `StringBuilder` and no `String.append`. `s = "{s}{x}"` appends in place. A slice of a
   String (`slice`, `trim`, `sliceBytes`) is a view, and keeping one takes a copy.

@@ -8,7 +8,7 @@ end 'printed'
 // faultsAt judges a run that ended with the code, asked for the processors, after a first run whose aggregate was 5.
 function faultsAt(name String, output String, asked Processors = Processors.unset, code ExitInt = 42) returns String
 	let run = Observed.make(TerminationStatus.exited(code), output: output.clone())
-	return faultsOf(programNamed(name), run: run, bounds: Bounds.make(asked.clone(), leakExit: leakCheckExit, firstAggregate: Option.some("aggregate=5"))).joined(separator: "; ")
+	return faultsOf(programNamed(name), run: run, bounds: Bounds.make(asked.clone(), leakExit: leakCheckExit, firstAggregate: Aggregate.baseline("aggregate=5"))).joined(separator: "; ")
 end 'faultsAt'
 
 function expectPass(found String)
@@ -35,7 +35,7 @@ end 'an exit status that is not the program s own is a fault, and the leak check
 
 test 'a run ended by a signal is a fault'
 	let run = Observed.make(TerminationStatus.signalled(11), output: "aggregate=5\nprocs=4\n")
-	let found = faultsOf(programNamed("scavenge-race-torture"), run: run, bounds: Bounds.make(Processors.unset, leakExit: leakCheckExit, firstAggregate: Option.none))
+	let found = faultsOf(programNamed("scavenge-race-torture"), run: run, bounds: Bounds.make(Processors.unset, leakExit: leakCheckExit, firstAggregate: Aggregate.unchecked))
 	expectFault(found.joined(separator: "; "), containing: "signal 11")
 end 'a run ended by a signal is a fault'
 
@@ -95,6 +95,8 @@ end 'the pin cannot be judged without the monitor s reading or the processor cou
 
 test 'a figure is read from the start of its line up to a space'
 	let output = "rounds=3 leaked=9\nleaked=0 carved=4\n"
-	if not valueOf(output, figure: Figure.leaked).holds("0") then panic("leaked was not read from its own line")
-	if valueOf(output, figure: Figure.workers).isSome() then panic("workers was read where none is printed")
+	if not (try (valueOf(output, figure: Figure.leaked) == "0") otherwise false) then panic("leaked was not read from its own line")
+	if let unexpected = try valueOf(output, figure: Figure.workers) 'unexpected'
+		panic("workers was read where none is printed")
+	end 'unexpected'
 end 'a figure is read from the start of its line up to a space'

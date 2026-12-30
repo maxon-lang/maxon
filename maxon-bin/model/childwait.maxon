@@ -8,26 +8,47 @@ let waitOptions = linuxWaitNoHang or linuxWaitStopped or linuxWaitContinued or l
 
 let waitEvents = linuxWaitExited or linuxWaitStopped or linuxWaitContinued
 
+// ChildSelection is which children a wait is for.
+union ChildSelection
+	anyChild
+	child(index ProcessIndex)
+
+	function includes(wanted ProcessIndex) returns bool
+		return match self 'selection'
+			anyChild gives true
+			child(index) gives index == wanted
+		end 'selection'
+	end 'includes'
+
+	// index is the one child that the wait is for, and throws for a wait for any.
+	function index() returns ProcessIndex throws Miss
+		return match self 'selection'
+			anyChild throws Miss.notFound
+			child(index) gives index
+		end 'selection'
+	end 'index'
+end 'ChildSelection'
+
 // Linux holds a struct pid across a sleeping wait, even if the descriptor closes or the number changes hands.
 type ChildWait
-	var which as Option with ProcessIndex
+	var which as ChildSelection
 	var ownThread as bool
 	var nonblocking as bool
 
-	static function make(consumes which Option with ProcessIndex, options Count, nonblocking bool = false) returns ChildWait
+	static function make(consumes which ChildSelection, options Count, nonblocking bool = false) returns ChildWait
 		return ChildWait{which: which, ownThread: (options and linuxWaitOwnThread) != 0, nonblocking: nonblocking}
 	end 'make'
 
 	function matches(index ProcessIndex, child Child, parent ProcessIndex, caller ThreadIndex) returns bool
-		if index == firstProcess or not child.parent.holds(parent) then return false
+		if index == firstProcess or not child.parent.isProcess(parent) then return false
 		if ownThread and child.creator != caller then return false
-		return not which.isSome() or which.holds(index)
+		return which.includes(index)
 	end 'matches'
 
 	function text() returns String
 		return match which 'which'
-			some(index) gives "the end of process {index}"
-			none gives "the end of any child"
+			child(index) gives "the end of process {index}"
+			anyChild gives "the end of any child"
 		end 'which'
 	end 'text'
 end 'ChildWait'
@@ -36,6 +57,14 @@ union ChildAnswer
 	none
 	pending
 	ready(index ProcessIndex)
+
+	function readyIndex() returns ProcessIndex throws Miss
+		return match self 'answer'
+			ready(index) gives index
+			none or
+			pending throws Miss.notFound
+		end 'answer'
+	end 'readyIndex'
 end 'ChildAnswer'
 
 type WaitRequest
@@ -57,8 +86,8 @@ type WaitRequest
 	end 'wantsExit'
 
 	function wantsJob(child Child) returns bool
-		if not child.jobNotice.isSome() then return false
-		let event = linuxWaitContinued if child.jobNotice.holds(continuedStatus) else linuxWaitStopped
+		let status = try child.jobNotice.status() otherwise return false
+		let event = linuxWaitContinued if status == continuedStatus else linuxWaitStopped
 		return (options and event) != 0
 	end 'wantsJob'
 
@@ -101,9 +130,8 @@ extension Machine
 			let index = placeOf(at)
 			let t = threadAt(thread, slots: system.threads, current: current, index: index)
 			if not t.sleepsOn() then continue 'threads'
-			let selection = t.waitCopy().on.childWait()
-			if not selection.isSome() then continue 'threads'
-			if not selection.unwrap().matches(child, child: table.itemAt(system.children, at: child as Count), parent: t.process, caller: index) then continue 'threads'
+			let selection = try t.waitCopy().on.childWait() otherwise continue 'threads'
+			if not selection.matches(child, child: table.itemAt(system.children, at: child as Count), parent: t.process, caller: index) then continue 'threads'
 			var waiter = self.takeThread(index)
 			waiter.setSleep(Sleep.woken)
 			self.putThread(index, given: waiter)
@@ -139,26 +167,27 @@ extension Machine
 
 	function waitForChild(mutates self, request WaitRequest, which Count, id Count, args Words) returns SyscallOutcome
 		let options = request.options
-		if thread.waits() then return self.childLook(request, selection: thread.waitCopy().on.childWait().unwrap())
-		if which == linuxIdAll then return self.childLook(request, selection: ChildWait.make(Option.none, options: options))
+		if thread.waits() then return self.childLook(request, selection: try thread.waitCopy().on.childWait() otherwise panic("model: a waitid made again from a wait that is for no child"))
+		if which == linuxIdAll then return self.childLook(request, selection: ChildWait.make(ChildSelection.anyChild, options: options))
 		if which == linuxIdPgid then return gapOf(GapKind.processes, what: "waitid for a process group")
 		if which == linuxIdPidfd 'fd'
 			match consumes self.pidReference(id, call: SystemCall.waitid, args: args) 'reference'
 				badDescriptor then return self.waitEmpty(request, error: errnoWord(linuxEbadf))
 				refused(outcome) then return outcome
-				held(index, nonblocking) then return self.childLook(request, selection: ChildWait.make(Option.some(index), options: options, nonblocking: nonblocking))
+				held(index, nonblocking) then return self.childLook(request, selection: ChildWait.make(ChildSelection.child(index), options: options, nonblocking: nonblocking))
 			end 'reference'
 		end 'fd'
 		if which != linuxIdPid then return self.waitEmpty(request, error: errnoWord(linuxEinval))
-		let child = self.childById(id)
-		if child.isSome() then return self.childLook(request, selection: ChildWait.make(child, options: options))
+		if let running = try self.childById(id) 'running'
+			return self.childLook(request, selection: ChildWait.make(ChildSelection.child(running), options: options))
+		end 'running'
 		if not request.probes() and not request.clonesOnly() 'consuming'
 			var left = system.children.count()
 			while left > 0 'reaped'
 				left = table.predecessor(left)
 				let index = processIndexOf(left)
 				if table.itemAt(system.children, at: index as Count).id != id then continue 'reaped'
-				return self.childGone(request, selection: ChildWait.make(Option.some(index), options: options))
+				return self.childGone(request, selection: ChildWait.make(ChildSelection.child(index), options: options))
 			end 'reaped'
 		end 'consuming'
 		return self.waitEmpty(request, error: errnoWord(linuxEchild))
@@ -166,9 +195,7 @@ extension Machine
 
 	// __do_wait looks at the caller's children first, then each sibling's in thread-list order.
 	function childAnswer(selection ChildWait, request WaitRequest) returns ChildAnswer
-		var pending = false
-		var found = Option.none as Option with ProcessIndex
-		var creator = current
+		var answer = ChildAnswer.none
 		for index in system.childOrder 'children'
 			let child = table.itemAt(system.children, at: index as Count)
 			if not selection.matches(index, child: child, parent: processAt, caller: current) then continue 'children'
@@ -178,17 +205,23 @@ extension Machine
 				zombie gives request.wantsExit()
 			end 'state'
 			if not ready 'unready'
-				if child.state == ChildState.live then pending = true
+				if child.state == ChildState.live 'live'
+					match answer 'waiting'
+						none then answer = ChildAnswer.pending
+						pending or
+						ready then break
+					end 'waiting'
+				end 'live'
 				continue 'children'
 			end 'unready'
 			if child.creator == current then return ChildAnswer.ready(index)
-			if not found.isSome() or earlierCreator(child.creator, than: creator, from: current) 'earlier'
-				creator = child.creator
-				found = Option.some(index)
-			end 'earlier'
+			if let previous = try answer.readyIndex() 'previous'
+				let creator = table.itemAt(system.children, at: previous as Count).creator
+				if not earlierCreator(child.creator, than: creator, from: current) then continue 'children'
+			end 'previous'
+			answer = ChildAnswer.ready(index)
 		end 'children'
-		if found.isSome() then return ChildAnswer.ready(found.unwrap())
-		return ChildAnswer.pending if pending else ChildAnswer.none
+		return answer
 	end 'childAnswer'
 
 	function childLook(mutates self, request WaitRequest, selection ChildWait) returns SyscallOutcome
@@ -202,17 +235,18 @@ extension Machine
 		if (options and linuxWaitNoHang) != 0 then return self.waitEmpty(request, error: 0)
 		if selection.nonblocking then return self.waitEmpty(request, error: errnoWord(linuxEagain))
 		let call = SystemCall.waitid if request.info else SystemCall.wait4
-		return SyscallOutcome.blocked(Wait.make(WaitOn.child(selection.clone()), deadline: Option.none, restart: restartOf(call, deadline: Option.none)))
+		return SyscallOutcome.blocked(Wait.make(WaitOn.child(selection.clone()), deadline: Deadline.endless, restart: restartOf(call, deadline: Deadline.endless)))
 	end 'childLook'
 
 	function childGone(mutates self, request WaitRequest, selection ChildWait) returns SyscallOutcome
-		if request.wantsExit() and not thread.waits() and not request.probes() and selection.which.isSome() 'consuming'
-			let index = selection.which.clone().unwrap()
-			let child = table.itemAt(system.children, at: index as Count)
-			let id = child.id
-			if selection.matches(index, child: child, parent: processAt, caller: current) and child.reapedBy.holds(processAt) 'twice'
-				self.reapedTwice(id)
-			end 'twice'
+		if request.wantsExit() and not thread.waits() and not request.probes() 'consuming'
+			if let index = try selection.which.index() 'one'
+				let child = table.itemAt(system.children, at: index as Count)
+				let id = child.id
+				if selection.matches(index, child: child, parent: processAt, caller: current) and child.reapedBy.isReapedBy(processAt) 'twice'
+					self.reapedTwice(id)
+				end 'twice'
+			end 'one'
 		end 'consuming'
 		return self.waitEmpty(request, error: errnoWord(linuxEchild))
 	end 'childGone'
@@ -229,17 +263,18 @@ extension Machine
 		let pid = child.id
 		let peek = (request.options and linuxWaitNoWait) != 0
 		let job = child.state == ChildState.live
-		let status = child.jobNotice.clone().unwrap() if job else child.leaderStatus if peek and system.legacyWait else child.status
+		var status = child.leaderStatus if peek and system.legacyWait else child.status
+		if job then status = try child.jobNotice.status() otherwise panic("model: a stopped or continued child with no notice of it")
 		var usage = child.usage.clone()
 		if job and (child.step == ExitStep.running or child.step == ExitStep.stopping) then usage.saw(self.taskMemory(self.taskProcess(index).memory).peakResidentPages())
 		usage.charge(self.processCpu(index) if job else child.exitCpu.clone())
 		memory.races.takes(Point.of(PointKind.childExit, id: index as Count))
 		if job and not peek 'observed'
-			(try system.children.get(index as ElementIndex) otherwise panic("model: a missing job")).jobNotice = Option.none
+			(try system.children.get(index as ElementIndex) otherwise panic("model: a missing job")).jobNotice = JobNotice.settled
 		end 'observed' else if not peek 'take'
 			(try system.children.get(processAt as ElementIndex) otherwise panic("model: waiting process is missing")).usage.collect(usage)
 			(try system.children.get(index as ElementIndex) otherwise panic("model: reaping an unknown process")).state = ChildState.reaped
-			(try system.children.get(index as ElementIndex) otherwise panic("model: missing reaped child")).reapedBy = Option.some(processAt)
+			(try system.children.get(index as ElementIndex) otherwise panic("model: missing reaped child")).reapedBy = Reaped.reapedBy(processAt)
 			self.forgetProcessName(pid)
 			self.pidfdsChanged(index)
 		end 'take'

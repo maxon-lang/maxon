@@ -3,11 +3,19 @@
 // firstProcessId is the id of the process that a run starts, whose main thread is the run's first.
 let firstProcessId = 4242 as Count
 
-typealias ProcessSlot = Option with Process
+// ProcessSlot holds a process but the running one, which lies in the machine.
+union ProcessSlot
+	inMachine
+	stored(process Process)
+end 'ProcessSlot'
 
 typealias ProcessSlots = Array with ProcessSlot
 
-typealias MemorySlot = Option with Memory
+// MemorySlot holds an address space but that of the running process, which lies in the machine.
+union MemorySlot
+	inMachine
+	stored(memory Memory)
+end 'MemorySlot'
 
 typealias MemorySlots = Array with MemorySlot
 
@@ -51,28 +59,34 @@ type System
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		var processes = ProcessSlots.create(0)
-		processes.push(ProcessSlot.none)
+		processes.push(ProcessSlot.inMachine)
 		var memories = MemorySlots.create(0)
-		memories.push(MemorySlot.none)
+		memories.push(MemorySlot.inMachine)
 		let bits = ir.bitsOfWord(seed)
 		let root = Child.make(firstProcessId, parent: firstProcess, main: mainThread, creator: mainThread, vfork: false)
-		return System{seccompPrograms: SeccompPrograms.create(0), children: [root] as Children, legacyWait: (bits and legacyWaitBit) != 0, reusePids: (bits and reusePidBit) != 0, execClosesFirst: (bits and execClosesFirstBit) != 0, clock: MachineClock.new(), random: interp.Rng.stream(seed, of: interp.DrawStream.getrandom), auxRandom: interp.Rng.stream(seed, of: interp.DrawStream.auxRandom), foreignRandom: interp.Rng.stream(seed, of: interp.DrawStream.foreignCode), scheduler: scheduler, threads: threads, processes: processes, memories: memories, files: OpenFiles.ofStreams(input), tree: Tree.new(), nextDue: Deadline.none, nextSelfEnd: noSelfEnd, waitsBegun: 0, memoriesHeld: 0}
+		return System{seccompPrograms: SeccompPrograms.create(0), children: [root] as Children, legacyWait: (bits and legacyWaitBit) != 0, reusePids: (bits and reusePidBit) != 0, execClosesFirst: (bits and execClosesFirstBit) != 0, clock: MachineClock.new(), random: interp.Rng.stream(seed, of: interp.DrawStream.getrandom), auxRandom: interp.Rng.stream(seed, of: interp.DrawStream.auxRandom), foreignRandom: interp.Rng.stream(seed, of: interp.DrawStream.foreignCode), scheduler: scheduler, threads: threads, processes: processes, memories: memories, files: OpenFiles.ofStreams(input), tree: Tree.new(), nextDue: Deadline.endless, nextSelfEnd: noSelfEnd, waitsBegun: 0, memoriesHeld: 0}
 	end 'new'
 
 	function processTaken(mutates self, at ProcessIndex) returns Process
 		let slot = at as ElementIndex
 		if slot >= processes.count() then panic("model: the process {at}, which the run has not made")
-		return exchange(processes.get(slot), value: ProcessSlot.none).unwrap()
+		return match consumes exchange(processes.get(slot), value: ProcessSlot.inMachine) 'slot'
+			stored(process) gives process
+			inMachine gives panic("model: the process {at}, which is out of its slot")
+		end 'slot'
 	end 'processTaken'
 
 	function putProcess(mutates self, at ProcessIndex, consumes process Process)
-		table.setItemAt(processes, at: at as Count, value: ProcessSlot.some(process))
+		table.setItemAt(processes, at: at as Count, value: ProcessSlot.stored(process))
 	end 'putProcess'
 
 	function memoryTaken(mutates self, at MemoryIndex) returns Memory
 		let slot = at as ElementIndex
 		if slot >= memories.count() then panic("model: the address space {at}, which the run has not made")
-		let memory = exchange(memories.get(slot), value: MemorySlot.none).unwrap()
+		let memory = match consumes exchange(memories.get(slot), value: MemorySlot.inMachine) 'slot'
+			stored(taken) gives taken
+			inMachine gives panic("model: the address space {at}, which is out of its slot")
+		end 'slot'
 		memoriesHeld = ir.wrapSub(memoriesHeld, b: memory.heldBytes())
 		return memory
 	end 'memoryTaken'
@@ -81,7 +95,7 @@ type System
 		memoriesHeld = heldSum(memoriesHeld, b: memory.heldBytes())
 		var given = memory
 		given.space = at
-		table.setItemAt(memories, at: at as Count, value: MemorySlot.some(given))
+		table.setItemAt(memories, at: at as Count, value: MemorySlot.stored(given))
 	end 'putMemory'
 
 	// pendingShared is the signals pending for each process that its threads block, by its place, where running, of the place at, lies out
@@ -94,8 +108,8 @@ type System
 				continue 'processes'
 			end 'running'
 			pending.push(match slot 'slot'
-				some(process) gives process.sharedPending
-				none gives panic("model: a process that does not run is out of its slot")
+				stored(process) gives process.sharedPending
+				inMachine gives panic("model: a process that does not run is out of its slot")
 			end 'slot')
 		end 'processes'
 		return pending

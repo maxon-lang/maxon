@@ -26,14 +26,32 @@ function isExecutableFile(at FilePath) returns bool
 	end 'permissions'
 end 'isExecutableFile'
 
+union SearchError implements Error
+	missing
+	invalid(reason Failure)
+
+	function requireValid() throws Failure
+		match self 'search'
+			missing then return
+			invalid(reason) then throw reason.clone()
+		end 'search'
+	end 'requireValid'
+end 'SearchError'
+
+function searchPathOf(name String) returns FilePath throws SearchError
+	return try absolute(name) otherwise (error) 'invalid'
+		throw SearchError.invalid(error)
+	end 'invalid'
+end 'searchPathOf'
+
 // findOnPath is the file of the program of that name in the first directory of searchPath, a PATH, that holds it.
-function findOnPath(name String, searchPath String) returns Option with String throws Failure
+function findOnPath(name String, searchPath String) returns String throws SearchError
 	for dir in searchPath.split(pathListSeparator()) 'dirs'
 		if dir == "" then continue 'dirs'
-		let at = try absolute(FilePath.joinedSpelling(dir, name: "{name}{executableSuffix()}"))
-		if isExecutableFile(at) then return Option.some(at.path.clone())
+		let at = try searchPathOf(FilePath.joinedSpelling(dir, name: "{name}{executableSuffix()}"))
+		if isExecutableFile(at) then return at.path.clone()
 	end 'dirs'
-	return Option.none
+	throw SearchError.missing
 end 'findOnPath'
 
 // goInstallPath is where Go is installed when it is on no PATH.
@@ -46,22 +64,26 @@ function goInstallPath() returns String
 end 'goInstallPath'
 
 // locateGo is the go command: the one configured names, which must run, else the PATH's, else the installed one.
-function locateGo(configured String, searchPath String, installed String) returns Option with String throws Failure
+function locateGo(configured String, searchPath String, installed String) returns String throws SearchError
 	if configured != "" 'configured'
-		let at = try absolute(configured)
-		if not isExecutableFile(at) then throw fail("{goPathVariable}={configured} is not an executable file; unset it to search the PATH, or point it at the go command")
-		return Option.some(at.path.clone())
+		let at = try searchPathOf(configured)
+		if not isExecutableFile(at) then throw SearchError.invalid(fail("{goPathVariable}={configured} is not an executable file; unset it to search the PATH, or point it at the go command"))
+		return at.path.clone()
 	end 'configured'
-	match try findOnPath("go", searchPath: searchPath) 'listed'
-		some(path) then return Option.some(path.clone())
-		none then break
-	end 'listed'
-	let at = try FilePath.from(installed) otherwise return Option.none
-	if isExecutableFile(at) then return Option.some(at.path.clone())
-	return Option.none
+	if let path = try findOnPath("go", searchPath: searchPath) 'listed'
+		return path
+	end 'listed' else (error) 'unlisted'
+		match error 'search'
+			missing then break
+			invalid then throw error
+		end 'search'
+	end 'unlisted'
+	let at = try FilePath.from(installed) otherwise throw SearchError.missing
+	if isExecutableFile(at) then return at.path.clone()
+	throw SearchError.missing
 end 'locateGo'
 
-function findGo() returns Option with String throws Failure
+function findGo() returns String throws SearchError
 	return try locateGo(environmentText(goPathVariable), searchPath: environmentText("PATH"), installed: goInstallPath())
 end 'findGo'
 
@@ -71,43 +93,42 @@ function noGo() returns String
 end 'noGo'
 
 // clangInstallPath is where LLVM installs clang when it is on no PATH, where the system has such a place.
-function clangInstallPath() returns Option with String
+function clangInstallPath() returns String throws Miss
 	#if os(Windows)
-		return Option.some("C:\\Program Files\\LLVM\\bin\\clang.exe")
+		return "C:\\Program Files\\LLVM\\bin\\clang.exe"
 	#else
-		return Option.none
+		throw Miss.notFound
 	#endif
 end 'clangInstallPath'
 
 // locateClang is clang: the one given, as it is spelled, else LLVM's installed one, else the PATH's.
-function locateClang(given Option with String, installed Option with String, searchPath String) returns Option with String throws Failure
-	if given.isSome() then return given.clone()
-	if installed.isSome() 'llvm'
-		let at = try absolute(installed.clone().unwrap())
-		if isExecutableFile(at) then return Option.some(at.path.clone())
+function locateClang(given SettingText, installed SettingText, searchPath String) returns String throws SearchError
+	if let path = try given.text() 'given'
+		return path
+	end 'given'
+	if let path = try installed.text() 'llvm'
+		let at = try searchPathOf(path)
+		if isExecutableFile(at) then return at.path.clone()
 	end 'llvm'
 	return try findOnPath("clang", searchPath: searchPath)
 end 'locateClang'
 
-function findClang(given Option with String) returns Option with String throws Failure
-	return try locateClang(given, installed: clangInstallPath(), searchPath: environmentText("PATH"))
+function findClang(given SettingText) returns String throws SearchError
+	return try locateClang(given, installed: try SettingText.supplied(clangInstallPath()) otherwise SettingText.unset, searchPath: environmentText("PATH"))
 end 'findClang'
 
 // noClang says that there is no clang, and where one was looked for.
 function noClang() returns String
-	let elsewhere = match clangInstallPath() 'llvm'
-		some(path) gives " and there is no {path}"
-		none gives ""
-	end 'llvm'
+	let elsewhere = try " and there is no {clangInstallPath()}" otherwise ""
 	return "clang is not installed (there is none on the PATH{elsewhere})"
 end 'noClang'
 
 // requireGo is the go command of a run that cannot go on without it, for the purpose given.
 function requireGo(purpose String) returns String throws Failure
-	match try findGo() 'go'
-		some(path) then return path.clone()
-		none then throw fail("{noGo()}: {purpose}, so install Go or set {goPathVariable}")
-	end 'go'
+	return try findGo() otherwise (error) 'missing'
+		try error.requireValid()
+		throw fail("{noGo()}: {purpose}, so install Go or set {goPathVariable}")
+	end 'missing'
 end 'requireGo'
 
 // Skipped is what a run left out and why, which it tells last, below every figure it did measure.

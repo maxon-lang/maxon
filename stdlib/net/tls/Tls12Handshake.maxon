@@ -101,18 +101,24 @@ interface Tls12Flow
 	function dispatch(mutates self, message ByteArray, mutates session TlsSession, mutates peer TlsPeerAuthenticator) throws TlsHandshakeError
 end 'Tls12Flow'
 
+// Where a handshake keeps its TLS 1.2 flow, which begins only if the peer's hello settles on TLS 1.2.
+union Tls12Slot uses Flow
+	notBegun
+	running(flow Flow)
+end 'Tls12Slot'
+
 // tlsRunTls12 gives a message to the handshake's TLS 1.2 flow, which is taken out of its slot for it and put back, thrown
 // or not.
-function tlsRunTls12(mutates slot core.Option with Flow, message ByteArray, mutates session TlsSession, mutates peer TlsPeerAuthenticator) uses Flow throws TlsHandshakeError where Flow implements Tls12Flow, Flow implements Droppable
-	var empty as core.Option with Flow
-	empty = core.Option.none
+function tlsRunTls12(mutates slot Tls12Slot with Flow, message ByteArray, mutates session TlsSession, mutates peer TlsPeerAuthenticator) uses Flow throws TlsHandshakeError where Flow implements Tls12Flow, Flow implements Droppable
+	var empty as Tls12Slot with Flow
+	empty = Tls12Slot.notBegun
 	var flow = match consumes exchange(slot, value: empty) 'slot'
-		some(running) gives running
-		none gives panic("tlsRunTls12: a TLS 1.2 message came before the flow began")
+		running(held) gives held
+		notBegun gives panic("tlsRunTls12: a TLS 1.2 message came before the flow began")
 	end 'slot'
 	try flow.dispatch(message, session: session, peer: peer) otherwise (error) 'failed'
-		slot = core.Option.some(flow)
+		slot = Tls12Slot.running(flow)
 		throw error
 	end 'failed'
-	slot = core.Option.some(flow)
+	slot = Tls12Slot.running(flow)
 end 'tlsRunTls12'

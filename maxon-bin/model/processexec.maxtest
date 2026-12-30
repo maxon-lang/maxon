@@ -11,7 +11,7 @@ test 'the vfork parent can read its pipe between memory release and close on exe
 	run.m.switchTo(worker)
 	run.m.thread.resume = Resume.ask
 	_ = run.m.kernelCall(linuxSysExecve, args: [treePath, 0, 0] as Words)
-	Expect.isTrue(run.m.process.execPending.isSome())
+	Expect.isTrue(run.m.process.execPending.isPending())
 	executeOn(run.m, lowered: run.lowered)
 	Expect.equal(run.m.current, expected: mainThread)
 	Expect.isTrue(run.m.thread.resume == Resume.answered)
@@ -19,7 +19,7 @@ test 'the vfork parent can read its pipe between memory release and close on exe
 	Expect.equal(pipeRead(run.m, pipe: pipe, bytes: 1), expected: errnoWord(linuxEagain))
 	run.m.switchTo(worker)
 	Expect.isTrue(run.m.thread.resume == Resume.decided)
-	Expect.isTrue(run.m.process.fds.at(pipe.writer).unwrap().closeOnExec)
+	Expect.isTrue((try run.m.process.fds.at(pipe.writer) otherwise panic("the writing end of the pipe is not open")).closeOnExec)
 end 'the vfork parent can read its pipe between memory release and close on exec'
 
 // execPart has the running thread take the next part of its execve.
@@ -45,18 +45,18 @@ test 'the parent can read that its child has executed while a file that the exec
 	let at = m.processAt as ElementIndex
 	execPart(m)
 	Expect.isTrue(m.system.children.get(at).execed)
-	Expect.isTrue(m.process.fds.at(kept).isSome())
-	Expect.isTrue(m.process.execPending.isSome())
+	Expect.isTrue(m.process.fds.isOpen(kept))
+	Expect.isTrue(m.process.execPending.isPending())
 	execPart(m)
-	Expect.isFalse(m.process.fds.at(kept).isSome())
-	Expect.isTrue(m.process.execPending.isSome())
+	Expect.isFalse(m.process.fds.isOpen(kept))
+	Expect.isTrue(m.process.execPending.isPending())
 end 'the parent can read that its child has executed while a file that the execve closes is still open'
 
 test 'an execve may close its files while it has its old memory and counts as one that has only forked'
 	var m = newRig()
 	let kept = execAsked(m, closesFirst: true)
 	let at = m.processAt as ElementIndex
-	Expect.isFalse(m.process.fds.at(kept).isSome())
+	Expect.isFalse(m.process.fds.isOpen(kept))
 	Expect.isFalse(m.process.execReleased())
 	Expect.isFalse(m.locksGone(m.current))
 	execPart(m)

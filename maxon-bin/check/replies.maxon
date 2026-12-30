@@ -35,23 +35,21 @@ function replyIsDeclared(p ast.Project, ms ast.ModuleState, fid ast.FuncID, call
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramRoster().contains(replyLaterBase) then return true
 	if isSelfFieldName(p, ms: ms, fn: fid, name: replyLaterBase) then return true
 	let base = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
-	return match consumes ast.nodeDecl(p, ms: ms, node: base as Count) 'bound'
-		some(ref) gives ast.declKindOf(p, ref: ref) != ast.DeclKind.funcDecl
-		none gives false
-	end 'bound'
+	let ref = try ast.nodeDecl(p, ms: ms, node: base as Count) otherwise return false
+	return ast.declKindOf(p, ref: ref) != ast.DeclKind.funcDecl
 end 'replyIsDeclared'
 
-// replyLaterLet is the call of the first first-level `let` of the body whose whole initializer is `reply.later()`, or none,
-// also where a local named reply is declared before it.
-function replyLaterLet(tree ast.Tree, body diag.U32) returns Option with ast.NodeID
+// replyLaterLet is the call of the first first-level `let` of the body whose whole initializer is `reply.later()`. It misses
+// where there is none, and where a local named reply is declared before it.
+function replyLaterLet(tree ast.Tree, body diag.U32) returns ast.NodeID throws ast.Miss
 	for i in 0 upto tree.listLen(body) 'statements'
 		let s = tree.listAt(body, index: i) as ast.NodeID
 		if tree.kindOf(s) == ast.NodeKind.letStmt and isReplyLaterShape(tree, call: ast.letStmtInit(tree, id: s)) 'deferring'
-			return Option.some(ast.letStmtInit(tree, id: s))
+			return ast.letStmtInit(tree, id: s)
 		end 'deferring'
 		if declaresReplyLocal(tree, s: s) then break
 	end 'statements'
-	return Option.none
+	throw ast.Miss.notFound
 end 'replyLaterLet'
 
 // declaresReplyLocal is whether the statement s declares a local named reply in the block that holds it.
@@ -82,10 +80,8 @@ function defersReply(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDec
 	if ast.typeKind(ms.types, reads: p.types, t: nt) != ast.TypeKind.record or ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 'generic'
 		return false
 	end 'generic'
-	return match consumes replyLaterLet(ms.tree(), body: f.body) 'let'
-		some(call) gives not replyIsDeclared(p, ms: ms, fid: fid, call: call)
-		none gives false
-	end 'let'
+	let call = try replyLaterLet(ms.tree(), body: f.body) otherwise return false
+	return not replyIsDeclared(p, ms: ms, fid: fid, call: call)
 end 'defersReply'
 
 // requireResultsHoldNoReply refuses each function of declared whose result, a message's reply among them, can hold a Reply. A
@@ -164,15 +160,16 @@ end 'callReplyLater'
 // notAMessageText is why `reply.later()` is refused in the function f, which is no message: only an `export` or `public`
 // instance method of a `service` can defer its reply.
 function notAMessageText(f ast.FuncEntry) returns String
-	let ofMessage = ast.unrunMessageName(f.name)
-	if ofMessage.isSome() then return "`reply.later()` appears in the unrun body of '{ofMessage.clone().unwrap()}', which answers no reply: the reply of a message that its service's end drops fails with serviceStopped"
+	if let ofMessage = try ast.unrunMessageName(f.name) 'ofMessage'
+		return "`reply.later()` appears in the unrun body of '{ofMessage.clone()}', which answers no reply: the reply of a message that its service's end drops fails with serviceStopped"
+	end 'ofMessage'
 	return "`reply.later()` appears in '{f.name}', which is not a message of a service: only an `export` or `public` method of a type declared `service` can defer its reply"
 end 'notAMessageText'
 
 // whyNoDeferral is why a function whose body is shaped to defer its reply does not, which defersReply decided at its
 // declaration.
 function whyNoDeferral(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncEntry) returns String
-	if f.ownerTy == ast.noType or f.isStatic or ast.unrunMessageName(f.name).isSome() then return notAMessageText(f)
+	if f.ownerTy == ast.noType or f.isStatic or ast.isUnrunName(f.name) then return notAMessageText(f)
 	if f.retTy == p.builtins.voidTy 'noReply'
 		return "a message with no `returns` clause has no reply to defer: give it one, or send the answer another way"
 	end 'noReply'

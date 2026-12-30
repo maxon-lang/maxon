@@ -17,9 +17,8 @@ typealias Counts = Array with Count
 // firstCapacity is the slots of a map's first table.
 let firstCapacity = 16 as Count
 
-// A map holds its values in a slot array of slot states' length whose slots that hold no entry are empty, so that neither a
-// slot nor a lookup boxes an Option, and a reader is lent the value where it lies (find and valueAt) rather than given a
-// copy.
+// A map holds its values in a slot array of slot states' length whose slots that hold no entry are empty, so that no slot
+// boxes its value apart, and a reader is lent the value where it lies (find and valueAt) rather than given a copy.
 
 // loadReached is whether a table of cap slots may not hold entries entries: insert grows it for the entry that would reach
 // the load, so a table's capacity follows its length alone.
@@ -262,10 +261,10 @@ export type StringMap uses V
 		return vals.lendSlot(try self.slotOf(key))
 	end 'get'
 
-	// copied is a copy of the value of key, or none, for a caller that keeps it as an Option; a reader is lent it by get.
-	export function copied(key String) returns Option with V where V implements Copyable
-		let slot = try self.slotOf(key) otherwise return Option.none
-		return Option.some(vals.lendSlot(slot).clone())
+	// copied is a copy of the value of key, for a caller that keeps it; a reader is lent it by get.
+	export function copied(key String) returns V throws MapMiss where V implements Copyable
+		let slot = try self.slotOf(key) otherwise throw MapMiss.keyNotFound
+		return vals.lendSlot(slot).clone()
 	end 'copied'
 
 	// getOr lends the value of key where it lies, or fallback, which the caller lent, where the map holds none.
@@ -329,12 +328,12 @@ export type StringMap uses V
 		len = try len + 1 otherwise len
 	end 'insert'
 
-	export function remove(mutates self, key String) returns Option with V where V implements Droppable
-		let slot = try self.slotOf(key) otherwise return Option.none
+	export function remove(mutates self, key String) returns V throws MapMiss where V implements Droppable
+		let slot = try self.slotOf(key) otherwise throw MapMiss.keyNotFound
 		let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
 		len = try len - 1 otherwise 0 as Count
 		self.closeHole(slot)
-		return Option.some(removed)
+		return removed
 	end 'remove'
 
 	// closeHole empties slot, whose value is taken, after moving up every entry of the run of slots after it that a probe
@@ -465,10 +464,10 @@ export type IntMap uses V
 		return vals.lendSlot(try self.slotOf(key))
 	end 'get'
 
-	// copied is a copy of the value of key, or none, for a caller that keeps it as an Option; a reader is lent it by get.
-	export function copied(key Count) returns Option with V where V implements Copyable
-		let slot = try self.slotOf(key) otherwise return Option.none
-		return Option.some(vals.lendSlot(slot).clone())
+	// copied is a copy of the value of key, for a caller that keeps it; a reader is lent it by get.
+	export function copied(key Count) returns V throws MapMiss where V implements Copyable
+		let slot = try self.slotOf(key) otherwise throw MapMiss.keyNotFound
+		return vals.lendSlot(slot).clone()
 	end 'copied'
 
 	// getOr lends the value of key where it lies, or fallback, which the caller lent, where the map holds none.
@@ -532,12 +531,12 @@ export type IntMap uses V
 		len = try len + 1 otherwise len
 	end 'insert'
 
-	export function remove(mutates self, key Count) returns Option with V where V implements Droppable
-		let slot = try self.slotOf(key) otherwise return Option.none
+	export function remove(mutates self, key Count) returns V throws MapMiss where V implements Droppable
+		let slot = try self.slotOf(key) otherwise throw MapMiss.keyNotFound
 		let removed = try vals.takeSlot(slot) otherwise panic("table: an occupied slot of a map holds no value")
 		len = try len - 1 otherwise 0 as Count
 		self.closeHole(slot)
-		return Option.some(removed)
+		return removed
 	end 'remove'
 
 	// closeHole empties slot, whose value is taken, after moving up every entry of the run of slots after it that a probe
@@ -594,10 +593,7 @@ end 'placeFor'
 
 // pushPlace adds place to the end of the places that byKey holds at key, which start empty.
 export function pushPlace(mutates byKey IntMap with Places, key Count, place Count)
-	var places = match consumes byKey.remove(key) 'places'
-		some(held) gives held
-		none gives Places.create(0)
-	end 'places'
+	var places = try byKey.remove(key) otherwise Places.create(0)
 	places.push(place)
 	byKey.insert(key, value: places)
 end 'pushPlace'

@@ -16,8 +16,8 @@ end 'listingOf'
 function listingFrom(consumes files cheader.HeaderFiles, header String, consumes settings cheader.HeaderSettings) returns cheader.HeaderWithMacros
 	let listing = cheader.readWithMacros(settings, headers: ast.StringList from [header.clone()], files: files)
 	match listing.declarations.refusal 'refusal'
-		some(refusal) then panic("the header is not read: {refusal.describe()}")
-		none then return listing
+		refused(refusal) then panic("the header is not read: {refusal.describe()}")
+		whole then return listing
 	end 'refusal'
 end 'listingFrom'
 
@@ -39,11 +39,11 @@ function libraryOf(names ast.StringList, cTarget cheader.CTarget) returns object
 		arm64Linux gives objects.LibraryFormat.elf
 		arm64Macos gives objects.LibraryFormat.macho
 	end 'cTarget'
-	let ownName = Option.some("/usr/lib/liblib.dylib") if format == objects.LibraryFormat.macho else Option.none as Option with String
+	let ownName = objects.OwnName.named("/usr/lib/liblib.dylib") if format == objects.LibraryFormat.macho else objects.OwnName.unnamed
 	return libraryFileOf(format, target: target, ownName: ownName, names: names)
 end 'libraryOf'
 
-function libraryFileOf(format objects.LibraryFormat, target ast.Target, ownName Option with String, names ast.StringList) returns objects.LibraryFile
+function libraryFileOf(format objects.LibraryFormat, target ast.Target, ownName objects.OwnName, names ast.StringList) returns objects.LibraryFile
 	let image = objects.LibraryImage.make(objects.LibraryProcessor.targeted(target.arch), system: objects.LibrarySystem.targeted(target.system), ownName: ownName.clone(), names: names.clone(), reexports: ast.StringList.create(0), needs: ast.StringList.create(0), loads: objects.ImageLoads.none())
 	return objects.LibraryFile.make(format, processors: objects.LibraryProcessors from [objects.LibraryProcessor.targeted(target.arch)], images: objects.LibraryImages from [image])
 end 'libraryFileOf'
@@ -178,12 +178,14 @@ type Settled
 	end 'partsText'
 
 	function resultText(mutates self, f safeffigen.ForeignFunction, turn Count) returns String
-		if not f.result.isSome() then return ""
-		return " returns {self.typeText(f.result.clone().unwrap(), turn: turn)}"
+		return match f.result 'result'
+			unreturned gives ""
+			returned(part) gives " returns {self.typeText(part.clone(), turn: turn)}"
+		end 'result'
 	end 'resultText'
 
 	function typeText(mutates self, part safeffigen.ForeignPart, turn Count) returns String
-		if not part.mark.isSome() then return part.typeText.clone()
+		if not part.mark.isMarked() then return part.typeText.clone()
 		let choice = choiceOf(part, turn: turn)
 		let name = "{yoursName}{own.count()}"
 		let declared = match choice.own 'own'
@@ -207,7 +209,7 @@ function choiceOf(part safeffigen.ForeignPart, turn Count) returns safeffigen.Fo
 end 'choiceOf'
 
 function chosen(part safeffigen.ForeignPart, turn Count) returns ast.Convention
-	return choiceOf(part, turn: turn).convention if part.mark.isSome() else part.convention
+	return choiceOf(part, turn: turn).convention if part.mark.isMarked() else part.convention
 end 'chosen'
 
 // mostChoices is the most that a mark has: that many turns settle each mark by each of its choices.
@@ -218,7 +220,10 @@ function mostChoices(file safeffigen.ForeignFile) returns Count
 			for part in f.parameters 'parameters'
 				most = max(most, part.choices.count())
 			end 'parameters'
-			if f.result.isSome() then most = max(most, f.result.clone().unwrap().choices.count())
+			match f.result 'result'
+				returned(part) then most = max(most, part.choices.count())
+				unreturned then break
+			end 'result'
 		end 'functions'
 	end 'lists'
 	return most
@@ -228,7 +233,13 @@ end 'mostChoices'
 function isNoted(line String, file safeffigen.ForeignFile) returns bool
 	for notes in [file.assumptions.clone(), file.marks.clone()] 'lists'
 		for note in notes 'notes'
-			let subject = textOf(note.subject)
+			var subject as String
+			match note.subject 'subject'
+				wholeFile then continue 'notes'
+				declaration(name) then subject = name.clone()
+				unlessNamed(name, _) then subject = name.clone()
+				member(name, _) then subject = name.clone()
+			end 'subject'
 			if subject.isEmpty() or not line.contains("'{subject}'") then continue 'notes'
 			if line.contains(" of '{subject}'") or line.contains(notedPlace(note)) then return true
 		end 'notes'
@@ -238,16 +249,13 @@ end 'isNoted'
 
 // notedPlace is how the check names what a note is about.
 function notedPlace(note safeffigen.ForeignNote) returns String
-	let part = textOf(note.part)
-	return part if part == "the result" else "'{part}'"
+	return match note.subject 'subject'
+		member(_, part) gives part.clone() if part == "the result" else "'{part}'"
+		wholeFile or
+		declaration or
+		unlessNamed gives "''"
+	end 'subject'
 end 'notedPlace'
-
-function textOf(text Option with String) returns String
-	return match text 'text'
-		some(held) gives held.clone()
-		none gives ""
-	end 'text'
-end 'textOf'
 
 // expectSettles holds each settled text to the header that it was written from: it compiles, nothing of it differs, and what it
 // depends on is noted.
@@ -367,7 +375,12 @@ test 'one assumption is worded alike whatever the type and the name, so that it 
 	let file = generatedText("held.h", text: "#include <time.h>\n#include <locale.h>\ntypedef struct one_state one;\nvoid use_one(one *held);\nvoid use_time(struct tm *held);\nvoid use_locale(struct lconv *held);\nvoid first(int pair[2]);\nvoid second(int other[2]);\n", cTarget: cheader.CTarget.x64Windows)
 	var groups = safeffigen.NoteGroups.new()
 	for note in file.assumptions 'assumptions'
-		if note.subject.isSome() then groups.add(note.text, member: note.sentence())
+		match note.subject 'subject'
+			wholeFile then break
+			declaration or
+			unlessNamed or
+			member then groups.add(note.text, member: note.sentence())
+		end 'subject'
 	end 'assumptions'
 	try Expect.equal(groups.groups.count(), expected: 3, message: notesText(file.assumptions))
 	try Expect.contains(notesText(file.assumptions), needle: "tm: a record of a header that is not the library's own, written as a `foreign pointer`, which only C makes: where the caller makes one, replace it by a `type` of the record's fields in C's order, which `safeffi check` compares with the header\n")
@@ -379,9 +392,9 @@ test 'the assumption of a text says who keeps it and where it ends'
 	let utf = "a text in UTF-8 up to its zero, lent for the call: C does not keep it"
 	let wide = "a text of `wchar_t` up to its zero, lent for the call: C does not keep it"
 	let unwritten = "a text in UTF-8 up to its zero, lent for the call: C writes nothing to it and does not keep it"
-	let noNull = ", and null is not allowed (`Option with` its type if it is)"
+	let noNull = ", and null is not allowed (`ForeignMaybeNull with` its type if it is)"
 	let kept = "; where C keeps it, or reads past its zero, `ForeignPointer` to memory of C's"
-	let mayThrow = "a text up to its zero: a null result throws `nullPointer` (`Option with String` if it may be null), and nothing frees the text"
+	let mayThrow = "a text up to its zero: a null result throws `nullPointer` (`ForeignMaybeNull with String` if it may be null), and nothing frees the text"
 	let noThrow = "a text up to its zero, and nothing frees the text"
 	let instead = "; where C gives its length instead, or the address is given back to C, `ForeignPointer`"
 	let expected = "lend, text: {utf}{noNull}{kept}\nlend, wide: {wide}{noNull}{kept}\nlend, unwritten: {unwritten}{kept}\nmaybe, text: {utf}{kept}\nmaybe, wide: {wide}{kept}\ngiven, the result: {mayThrow}{instead}\nperhaps, the result: {noThrow}{instead}\nalways, the result: {noThrow}{instead}\nfor another target, run `maxon safeffi check <dir> --header=held.h --target=<arch>-<os>`\n"
@@ -462,7 +475,7 @@ end 'a static library of Linux or macOS is named by its path from the file that 
 
 // archiveOf is a static library for cTarget whose members define the functions names.
 function archiveOf(names ast.StringList, cTarget cheader.CTarget) returns objects.LibraryFile
-	return libraryFileOf(objects.LibraryFormat.archive, target: foreignTargetOf(cTarget), ownName: Option.none, names: names)
+	return libraryFileOf(objects.LibraryFormat.archive, target: foreignTargetOf(cTarget), ownName: objects.OwnName.unnamed, names: names)
 end 'archiveOf'
 
 test 'a static library is named by its path from the file that is written, and gives the functions that its members define'
@@ -492,7 +505,7 @@ test 'an import library gives the names of its DLLs, in the order in which the f
 	let target = foreignTargetOf(cheader.CTarget.x64Windows)
 	var images = objects.LibraryImages.create(0)
 	for (name, exported) in [("one.dll", "f"), ("two.dll", "g"), ("three.dll", "unused")] 'images'
-		images.push(objects.LibraryImage.make(objects.LibraryProcessor.targeted(target.arch), system: objects.LibrarySystem.targeted(target.system), ownName: Option.some(name.clone()), names: [exported.clone()], reexports: ast.StringList.create(0), needs: ast.StringList.create(0), loads: objects.ImageLoads.none()))
+		images.push(objects.LibraryImage.make(objects.LibraryProcessor.targeted(target.arch), system: objects.LibrarySystem.targeted(target.system), ownName: objects.OwnName.named(name.clone()), names: [exported.clone()], reexports: ast.StringList.create(0), needs: ast.StringList.create(0), loads: objects.ImageLoads.none()))
 	end 'images'
 	let archive = objects.LibraryFile.make(objects.LibraryFormat.archive, processors: objects.LibraryProcessors from [objects.LibraryProcessor.targeted(target.arch)], images: images)
 	let listing = listingOf(["one.h", "int g(int a);\nint f(int a);\n"], header: "one.h", cTarget: cheader.CTarget.x64Windows)

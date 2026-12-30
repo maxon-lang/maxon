@@ -7,7 +7,11 @@ let CapPartsPerHead = 4
 
 typealias LineTally = int(0 to u64.max)
 
-typealias LostByte = core.Option with Byte
+// Whether a byte has left the ring of a retention, and which one left it last.
+union LostLast
+	allHeld
+	lost(byte Byte)
+end 'LostLast'
 
 /// The text of a line stream kept within a byte cap: its first lines in a quarter of the cap and its last lines in the
 /// rest, with the count of the whole lines between them that are left out.
@@ -20,13 +24,12 @@ public type CappedRetention
 	var ring as ByteArray
 	var oldest as Count
 	var lineEnds as LineTally
-	// The last byte that left the ring, none while every byte is held.
-	var lost as LostByte
+	var lost as LostLast
 
 	public static function create(capBytes Count) returns CappedRetention
 		let headCap = (capBytes / CapPartsPerHead) as Count
 		let tailCap = try (capBytes - headCap) as Count otherwise panic("CappedRetention.create: the head is a part of the cap")
-		return Self{headCap: headCap, tailCap: tailCap, head: ByteArray.create(0), ring: ByteArray.create(0), oldest: 0, lineEnds: 0, lost: LostByte.none}
+		return Self{headCap: headCap, tailCap: tailCap, head: ByteArray.create(0), ring: ByteArray.create(0), oldest: 0, lineEnds: 0, lost: LostLast.allHeld}
 	end 'create'
 
 	public function keep(mutates self, line String)
@@ -49,12 +52,12 @@ public type CappedRetention
 		let last = exchange(self.ring, value: ByteArray.create(0))
 		let tail = unrolled(last, oldest: self.oldest)
 		let lines = self.lineEnds
-		let lostLast = exchange(self.lost, value: LostByte.none)
+		let lostLast = exchange(self.lost, value: LostLast.allHeld)
 		self.oldest = 0
 		self.lineEnds = 0
 		match lostLast 'lost'
-			some(before) then return withLinesOmitted(first, tail: tail, before: before, lines: lines)
-			none then first.append(tail)
+			lost(before) then return withLinesOmitted(first, tail: tail, before: before, lines: lines)
+			allHeld then first.append(tail)
 		end 'lost'
 		return String.from(first)
 	end 'take'
@@ -70,10 +73,10 @@ public type CappedRetention
 			return
 		end 'filling'
 		if self.tailCap == 0 'noTail'
-			self.lost = LostByte.some(byte)
+			self.lost = LostLast.lost(byte)
 			return
 		end 'noTail'
-		self.lost = LostByte.some(try self.ring.get(self.oldest) otherwise panic("CappedRetention.add: the oldest byte is in the ring"))
+		self.lost = LostLast.lost(try self.ring.get(self.oldest) otherwise panic("CappedRetention.add: the oldest byte is in the ring"))
 		try self.ring.set(self.oldest, value: byte) otherwise panic("CappedRetention.add: the oldest byte is in the ring")
 		self.oldest = try ((self.oldest + 1) mod self.tailCap) as Count otherwise panic("CappedRetention.add: a place in the ring is a count")
 	end 'add'

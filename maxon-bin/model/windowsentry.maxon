@@ -40,8 +40,7 @@ extension Machine
 			self.gap(GapKind.processes, what: "WerGetFlags handle {handle:x}")
 			return 0
 		end 'other'
-		if not process.windows.werFlags.isSome() then return werNotFound
-		let flags = process.windows.werFlags.clone().unwrap()
+		let flags = try process.windows.werFlags.value() otherwise return werNotFound
 		self.store(argumentAt(args, at: 1), value: flags, width: ir.RawWidth.width32)
 		return 0
 	end 'winWerGetFlags'
@@ -52,7 +51,7 @@ extension Machine
 			self.gap(GapKind.unmodelled, what: "WerSetFlags flags {flags:x}")
 			return 0
 		end 'unsupported'
-		process.windows.werFlags = Option.some(flags)
+		process.windows.werFlags = WerFlags.flags(flags)
 		return 0
 	end 'winWerSetFlags'
 
@@ -94,10 +93,7 @@ extension Machine
 
 	function windowsThreadLocals(mutates self) returns ThreadLocals
 		let bytes = windowsTebBytes()
-		let teb = match consumes memory.findFree(bytes) 'space'
-			some(address) gives address
-			none gives panic("model: no memory for the TEB")
-		end 'space'
+		let teb = try memory.findFree(bytes) otherwise panic("model: no memory for the TEB")
 		memory.map(teb, length: bytes, protection: linuxProtReadWrite)
 		let context = self.windowsTlsOffset(ir.Rt.rtTlsOffset)
 		let stack = self.windowsTlsOffset(ir.Rt.rtTlsStackOffset)
@@ -112,7 +108,7 @@ extension Machine
 end 'Machine'
 
 function windowsTebBytes() returns Count
-	return pagesRoundedUp(target.tebTlsSlotsOffset + backend.tebTlsSlots * bytesPerWord).unwrap()
+	return try pagesRoundedUp(target.tebTlsSlotsOffset + backend.tebTlsSlots * bytesPerWord) otherwise panic("model: a TEB whose pages are past a word")
 end 'windowsTebBytes'
 
 function windowsStubFrame(mutates m Machine, pushed Count) returns Count

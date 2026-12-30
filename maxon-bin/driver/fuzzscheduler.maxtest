@@ -84,7 +84,7 @@ test 'each failing seed has one notice on standard error, and its report on stan
 	let stdout = readWhole(lane.stdout)
 	let stderr = await errors
 	let status = endOf(lane.child, stage: lane.stage)
-	Expect.isTrue(status.exitCode().holds(diagnosticsExitCode as ExitInt), message: "{stdout}{stderr}")
+	Expect.isTrue(status.exitedWith(diagnosticsExitCode as ExitInt), message: "{stdout}{stderr}")
 	let reported = seedsOf(stdout, start: "seed ")
 	var noticed = seedsOf(stderr, start: noticeStart)
 	noticed.sort()
@@ -142,18 +142,22 @@ type PlantedLane implements LaneWorkers
 		if not isMarkedRecord(options.record) then panic("fuzz scheduler: a worker was given a record that its supervisor did not make")
 		if not starts then return LaneEnd.make(TerminationStatus.exited(fuzzFailedExitCode as ExitInt), said: "")
 		let record = LaneRecord.at(options.record)
-		let alone = record.alone()
-		if hears != alone.isSome() then panic("fuzz scheduler: the supervisor reads the errors of a run alone, and no other's")
-		if alone.isSome() then return self.took(record, seeds: [alone.unwrap()] as project.CountList, atOnce: false)
+		if let alone = try record.alone() 'alone'
+			if not hears then panic("fuzz scheduler: the supervisor reads the errors of a run alone, and no other's")
+			return self.took(record, seeds: [alone] as project.CountList, atOnce: false)
+		end 'alone'
+		if hears then panic("fuzz scheduler: the supervisor reads the errors of a run alone, and no other's")
 		var failures = 0 as Count
 		var seed = options.first
 		let last = try options.first + options.count otherwise panic("fuzz scheduler: the seeds pass the largest number")
 		while seed < last 'seeds'
 			var seeds = project.CountList.create(0)
 			while seed < last and seeds.count() < plantedAtOnce 'takes'
-				let made = record.ended(seed)
-				if not made.isSome() then seeds.push(seed)
-				if made.isSome() and made.unwrap().kind != ModelVerdictKind.passed then failures = table.successor(failures)
+				if let made = try record.ended(seed) 'made'
+					if made.kind != ModelVerdictKind.passed then failures = table.successor(failures)
+				end 'made' else 'unmade'
+					seeds.push(seed)
+				end 'unmade'
 				seed = table.successor(seed)
 			end 'takes'
 			let ran = self.took(record, seeds: seeds, atOnce: true)
@@ -197,14 +201,13 @@ type PlantedEnd
 		var texts = RunTexts.create(0)
 		let last = try options.first + seeds otherwise panic("fuzz scheduler: the seeds pass the largest number")
 		for seed in options.first upto last 'seeds'
-			let run = record.ended(seed)
-			if not run.isSome() 'lost'
+			let run = try record.ended(seed) otherwise 'lost'
 				if code != fuzzFailedExitCode then panic("fuzz scheduler: seed {seed} was not run")
 				continue 'seeds'
 			end 'lost'
-			if run.clone().unwrap().kind == ModelVerdictKind.passed then continue 'seeds'
+			if run.clone().kind == ModelVerdictKind.passed then continue 'seeds'
 			failed.push(seed)
-			texts.push(run.unwrap().ended.clone())
+			texts.push(run.ended.clone())
 		end 'seeds'
 		let faults = walkFaults(options.record)
 		removeKept(options.record)
@@ -248,11 +251,13 @@ test 'what a record holds of a seed is its run, and a file that was cut holds no
 	record.ends(8, run: SeedRun.ofLostProcess("two\nlines"))
 	record.ends(9, run: SeedRun.waiting())
 	let whole = try File.readBinary(FilePath.init(record.file("{fuzzwalk.endedPrefix}8"))) otherwise panic("fuzz scheduler: the end of seed 8 cannot be read")
-	Expect.equal(record.ended(8).unwrap().ended, expected: "two\nlines")
+	Expect.equal((try record.ended(8) otherwise panic("LaneRecord.ended found nothing")).ended, expected: "two\nlines")
 	Expect.equal(seedsText(record.inHand()), expected: "seed 7")
 	for length in 0 upto whole.count() 'cuts'
 		try File.writeBinary(FilePath.init(record.file("{fuzzwalk.endedPrefix}8")), content: whole.slice(0, endIndex: length)) otherwise panic("fuzz scheduler: the end of seed 8 cannot be cut")
-		Expect.isTrue(not record.ended(8).isSome(), message: "a record cut to {length} bytes")
+		if let run = try record.ended(8) 'read'
+			Expect.isTrue(false, message: "a record cut to {length} bytes is read as a run that ended {run.ended}")
+		end 'read'
 	end 'cuts'
 	Expect.equal(seedsText(record.inHand()), expected: "seeds 7 and 8")
 	Expect.equal(record.noticeOf(7, prefix: fuzzwalk.begunPrefix), expected: "seed 7\n")
@@ -263,6 +268,15 @@ end 'what a record holds of a seed is its run, and a file that was cut holds non
 let buildPollMs = 2 as Milliseconds
 
 let plantedPanic = "panic: model: planted for a build"
+
+// polledStatus is how the worker that was polled ended. It throws while the worker runs.
+function polledStatus(poll ExitPoll) returns TerminationStatus throws Miss
+	return match poll 'exit'
+		ended(how) gives how.clone()
+		running throws Miss.notFound
+		reapedElsewhere gives panic("fuzz scheduler: the end of a worker is lost")
+	end 'exit'
+end 'polledStatus'
 
 // EndedBuilds are workers of a staged lane, each a process of the compiler. One that builds the harness `green` is ended there, as a panic
 // of its calibration run ends it, or, where aloneToo is not set, only one that has the lane to run.
@@ -282,41 +296,34 @@ type EndedBuilds implements LaneWorkers
 		var child = try StreamingSubprocess.spawnWithCwd(Executable.path(FilePath.init(compiler)), arguments: workerArguments(options, first: options.first, count: options.count), workingDirectory: WorkingDirectory.at(FilePath.init(stage))) otherwise panic("fuzz scheduler: a worker does not start")
 		let output = async readWhole(try child.takeStdout() otherwise panic("fuzz scheduler: a worker's output cannot be taken"))
 		let errors = async readWhole(try child.takeStderr() otherwise panic("fuzz scheduler: a worker's errors cannot be taken"))
-		var status = Option.none as Option with TerminationStatus
 		var ends = aloneToo or not hears
 		var planted = ""
-		while not status.isSome() 'runs'
+		var status as TerminationStatus
+		while true 'runs'
 			if ends and buildsGreen(record) 'planted'
 				_ = child.endTree()
 				ends = false
 				planted = plantedPanic.clone()
 			end 'planted'
-			match child.pollExit() 'exit'
-				ended(how) then status = Option.some(how.clone())
-				running then sleep(buildPollMs)
-				reapedElsewhere then panic("fuzz scheduler: the end of a worker is lost")
-			end 'exit'
+			if let how = try polledStatus(child.pollExit()) 'over'
+				status = how
+				break 'runs'
+			end 'over'
+			sleep(buildPollMs)
 		end 'runs'
 		let said = await errors
 		let wrote = await output
 		child.release()
-		let before = match consumes project.readTextFile(told) 'before'
-			some(text) gives text
-			none gives ""
-		end 'before'
+		let before = try project.readTextFile(told) otherwise ""
 		if not writeStagedFile(told, text: "{before}{wrote}worker\n") then panic("fuzz scheduler: {told} cannot be written")
-		return LaneEnd.make(status.unwrap(), said: "{said}{planted}\n")
+		return LaneEnd.make(status, said: "{said}{planted}\n")
 	end 'ranLane'
 end 'EndedBuilds'
 
 // buildsGreen is whether a worker is building the harness `green`. The mark may go between the two reads of it.
 function buildsGreen(record LaneRecord) returns bool
-	let building = record.building()
-	if not building.isSome() then return false
-	return match consumes project.readTextFile(record.file("{buildingPrefix}{building.unwrap()}")) 'notice'
-		some(notice) gives notice.contains(" green is not searched")
-		none gives false
-	end 'notice'
+	let building = try record.building() otherwise return false
+	return try project.readTextFile(record.file("{buildingPrefix}{building}")).contains(" green is not searched") otherwise false
 end 'buildsGreen'
 
 let buildLaneSeeds = 20 as Count
@@ -337,7 +344,7 @@ test 'a harness whose build ends the process of the lane fails by its name, no s
 		Expect.contains(faults, needle: "fuzz: green is not searched: the lane's process ended as it was built; replay: maxon --hash-seed=")
 		// What the lane's end says of a harness as a whole, which no seed names, is recorded as it is printed.
 		Expect.contains(faults, needle: "\ngreen{unjudgedMark}the harness was not searched: ")
-		let told = project.readTextFile(workers.told).unwrap()
+		let told = try project.readTextFile(workers.told) otherwise panic("fuzzscheduler: {workers.told} cannot be read")
 		removeStage(stage)
 		Expect.equal(code, expected: diagnosticsExitCode, message: told)
 		// The lane, the build alone, and the lane over the other seeds.
@@ -369,7 +376,7 @@ test 'a lane whose worker cannot take the harnesses says why in its walk'
 	var options = FuzzOptions.new(process.options(checkoutHome()))
 	options.lane = FuzzLane.scheduler
 	options.record = recordDirectory("lane-refused")
-	options.harness = Option.some("nothing-of-this-name")
+	options.harness = HarnessChoice.only("nothing-of-this-name")
 	options.count = 2
 	let code = supervisedLane(options, workers: OwnWorkerLane.of())
 	let faults = walkFaults(options.record)

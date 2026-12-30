@@ -94,17 +94,32 @@ union JobProperty
 	calls(path String)
 	stepOpened
 	stepNamed(name String)
-	// stepMinutes is the timeout-minutes of the open step, none where it is no number.
-	stepMinutes(limit Option with LimitMinutes)
+	stepMinutes(limit TimeLimit)
 end 'JobProperty'
 
-// A step of a job as far as its lines have been read.
+union TimeLimit
+	defaulted
+	// unreadable is a step's timeout-minutes that is no number: a cut that claims it is held to no limit.
+	unreadable
+	explicit(minutes LimitMinutes)
+end 'TimeLimit'
+
+union StepIndent
+	closed
+	open(column Count)
+end 'StepIndent'
+
+union UploadLine
+	absent
+	used(line LineNumber)
+end 'UploadLine'
+
 type WorkflowStep
-	var name as Option with String
-	var minutes as Option with LimitMinutes
+	var name as SuppliedText
+	var minutes as TimeLimit
 
 	static function make() returns Self
-		return Self{name: Option.none, minutes: Option.none}
+		return Self{name: SuppliedText.omitted, minutes: TimeLimit.defaulted}
 	end 'make'
 end 'WorkflowStep'
 
@@ -113,24 +128,30 @@ typealias WorkflowSteps = Array with WorkflowStep
 type WorkflowJob
 	var id as String
 	// display is a fixed name:, and matrixName one that holds expressions.
-	var display as Option with String
-	var matrixName as Option with String
+	var display as SuppliedText
+	var matrixName as SuppliedText
 	var matrix as bool
-	var minutes as Option with LimitMinutes
+	var minutes as TimeLimit
 	var capped as bool
 	// calls is the path of the workflow of this repository that the job runs.
-	var calls as Option with String
+	var calls as SuppliedText
 	var steps as WorkflowSteps
 
 	static function make(consumes id String) returns Self
-		return Self{id: id, display: Option.none, matrixName: Option.none, matrix: false, minutes: Option.none, capped: false, calls: Option.none, steps: WorkflowSteps.create(0)}
+		return Self{id: id, display: SuppliedText.omitted, matrixName: SuppliedText.omitted, matrix: false, minutes: TimeLimit.defaulted, capped: false, calls: SuppliedText.omitted, steps: WorkflowSteps.create(0)}
 	end 'make'
 
 	// stepLimits are those of the job's steps that have a name and a timeout-minutes of their own.
 	function stepLimits() returns StepLimits
 		var limits = StepLimits.create(0)
 		for step in steps 'steps'
-			if step.name.isSome() and step.minutes.isSome() then limits.push(StepLimit.make(step.name.clone().unwrap(), limit: step.minutes.clone().unwrap()))
+			if let name = try step.name.value() 'named'
+				match step.minutes 'timed'
+					explicit(duration) then limits.push(StepLimit.make(name, limit: duration))
+					defaulted or
+					unreadable then continue 'steps'
+				end 'timed'
+			end 'named'
 		end 'steps'
 		return limits
 	end 'stepLimits'
@@ -142,11 +163,11 @@ type WorkflowJob
 
 	function nameStep(mutates self, consumes named String)
 		var step = self.lastStep()
-		step.name = Option.some(named)
+		step.name = SuppliedText.given(named)
 		steps.push(step)
 	end 'nameStep'
 
-	function timeStep(mutates self, limit Option with LimitMinutes)
+	function timeStep(mutates self, limit TimeLimit)
 		var step = self.lastStep()
 		step.minutes = limit.clone()
 		steps.push(step)
@@ -155,8 +176,9 @@ type WorkflowJob
 	// limit is the job's own timeout-minutes, or GitHub's where it has none.
 	function limit() returns LimitMinutes
 		return match minutes 'minutes'
-			some(given) gives given
-			none gives unlimitedJobMinutes
+			explicit(given) gives given
+			defaulted gives unlimitedJobMinutes
+			unreadable panic("workflow: a job's timeout-minutes that is no number is a problem and is not stored")
 		end 'minutes'
 	end 'limit'
 end 'WorkflowJob'
@@ -188,7 +210,7 @@ typealias UploadSteps = Array with UploadStep
 
 type Workflow
 	var lines as StringArray
-	var name as Option with String
+	var name as SuppliedText
 	var triggers as StringArray
 	// pushFilters are the lines of `on: push:`, a key two indents in, less their indent.
 	var pushFilters as StringArray
@@ -201,7 +223,7 @@ type Workflow
 
 	static function read(root String, path String) returns Workflow throws WorkflowError
 		let lines = try fileLines(root, path: path)
-		var workflow = Workflow{lines: lines, name: Option.none, triggers: StringArray.create(0), pushFilters: StringArray.create(0), jobs: WorkflowJobs.create(0), rerunList: StringArray.create(0), actionUses: ActionUses.create(0), uploads: UploadSteps.create(0), problems: StringArray.create(0)}
+		var workflow = Workflow{lines: lines, name: SuppliedText.omitted, triggers: StringArray.create(0), pushFilters: StringArray.create(0), jobs: WorkflowJobs.create(0), rerunList: StringArray.create(0), actionUses: ActionUses.create(0), uploads: UploadSteps.create(0), problems: StringArray.create(0)}
 		workflow.scan()
 		return workflow
 	end 'read'
@@ -210,7 +232,7 @@ type Workflow
 		var section = ""
 		var inJob = false
 		// stepIndent is the column of the open step's dash. It starts at the margin, so a line there ends a step that no dash opened.
-		var stepIndent = Option.some(0 as Count)
+		var stepIndent = StepIndent.open(0)
 		var upload = UploadWatch.make()
 		for (at, line) in lines.clone().enumerated() 'lines'
 			if isTopLevelKey(line) 'top'
@@ -222,32 +244,31 @@ type Workflow
 			if section == eventsSection 'events'
 				self.readEventLine(line)
 				if line.startsWith(listKey) 'list'
-					match flowList(line) 'flow'
-						some(listed) then rerunList.append(wordsOf(listed))
-						none then problems.push("workflows: is not one flow list")
-					end 'flow'
+					if let listed = try flowList(line) 'flow'
+						rerunList.append(wordsOf(listed))
+					end 'flow' else 'none'
+						problems.push("workflows: is not one flow list")
+					end 'none'
 				end 'list'
 			end 'events'
 			if section == jobsSection 'jobs'
-				let key = jobKeyOf(line)
-				if key.isSome() then inJob = true
-				match key 'key'
-					some(id) then jobs.push(WorkflowJob.make(id.clone()))
-					none then break
+				if let id = try jobKeyOf(line) 'key'
+					inJob = true
+					jobs.push(WorkflowJob.make(id))
 				end 'key'
 				if inJob then self.readJobLine(line)
 			end 'jobs'
 			let indent = leadingBlanks(line)
 			let dashed = isDashLine(line)
 			let outdented = match stepIndent 'step'
-				some(column) gives indent < line.byteLength() and indent <= column
-				none gives false
+				open(column) gives indent < line.byteLength() and indent <= column
+				closed gives false
 			end 'step'
 			if dashed or outdented 'closing'
 				self.closeStep(upload)
-				stepIndent = Option.none
+				stepIndent = StepIndent.closed
 			end 'closing'
-			if dashed then stepIndent = Option.some(indent)
+			if dashed then stepIndent = StepIndent.open(indent)
 			if line.contains("{usesWord} ") then self.readUse(line, at: at, upload: upload)
 			if isOverwriteLine(line) then upload.overwrites = true
 		end 'lines'
@@ -258,9 +279,8 @@ type Workflow
 	// judgeNames holds each job to a name: by which the lanes of its runs can be mapped to it and told apart.
 	function judgeNames(mutates self)
 		for job in jobs 'jobs'
-			match nameProblem(job) 'problem'
-				some(problem) then problems.push(problem.clone())
-				none then continue 'jobs'
+			try checkJobName(job) otherwise (fault) 'problem'
+				problems.push(fault.text())
 			end 'problem'
 		end 'jobs'
 	end 'judgeNames'
@@ -268,7 +288,7 @@ type Workflow
 	function readTopKey(mutates self, section String, line String)
 		if section == "name" 'named'
 			let value = withoutTrailingBlanks(afterKey(line))
-			if not value.isEmpty() then name = Option.some(value)
+			if not value.isEmpty() then name = SuppliedText.given(value)
 		end 'named'
 		if section == eventsSection and not isBareKey(line, key: "{eventsSection}:") then problems.push("on: is not a block of events")
 	end 'readTopKey'
@@ -280,10 +300,11 @@ type Workflow
 		if written.isEmpty() or written.startsWith("#") then return
 		let indent = leadingBlanks(line)
 		if indent == jobIndent.byteLength() 'event'
-			match eventOf(line) 'read'
-				some(event) then triggers.push(event.clone())
-				none then problems.push("the line `{written}` under on: is no event as every workflow writes one (`push:`)")
-			end 'read'
+			if let event = try eventOf(line) 'read'
+				triggers.push(event.clone())
+			end 'read' else 'none'
+				problems.push("the line `{written}` under on: is no event as every workflow writes one (`push:`)")
+			end 'none'
 			return
 		end 'event'
 		if indent != filterIndent.byteLength() then return
@@ -309,10 +330,11 @@ type Workflow
 			if value == matrixCapLimit 'capped'
 				self.describeJob(JobProperty.capped)
 			end 'capped' else 'numbered'
-				match limitOf(value) 'limit'
-					some(limit) then self.describeJob(JobProperty.minutes(limit))
-					none then problems.push(notMinutes(id))
-				end 'limit'
+				if let limit = try limitOf(value) 'limit'
+					self.describeJob(JobProperty.minutes(limit))
+				end 'limit' else 'none'
+					problems.push(notMinutes(id))
+				end 'none'
 			end 'numbered'
 		end 'timed'
 		if line.startsWith(callKey) 'calling'
@@ -331,7 +353,10 @@ type Workflow
 		for key in stepNameKeys 'keys'
 			if line.startsWith(key) then self.describeJob(JobProperty.stepNamed(scalarOf(line)))
 		end 'keys'
-		if line.startsWith(stepTimeoutKey) then self.describeJob(JobProperty.stepMinutes(limitOf(scalarOf(line))))
+		if line.startsWith(stepTimeoutKey) 'timed'
+			let limit = try TimeLimit.explicit(limitOf(scalarOf(line))) otherwise TimeLimit.unreadable
+			self.describeJob(JobProperty.stepMinutes(limit))
+		end 'timed'
 	end 'readStepLine'
 
 	function lastJobId() returns String
@@ -342,12 +367,12 @@ type Workflow
 	function describeJob(mutates self, consumes property JobProperty)
 		var job = try jobs.pop() otherwise panic("workflow: a property of a job follows its key")
 		match consumes property 'property'
-			display(value) then job.display = Option.some(value)
-			matrixName(value) then job.matrixName = Option.some(value)
+			display(value) then job.display = SuppliedText.given(value)
+			matrixName(value) then job.matrixName = SuppliedText.given(value)
 			matrix then job.matrix = true
-			minutes(limit) then job.minutes = Option.some(limit)
+			minutes(limit) then job.minutes = TimeLimit.explicit(limit)
 			capped then job.capped = true
-			calls(path) then job.calls = Option.some(path)
+			calls(path) then job.calls = SuppliedText.given(path)
 			stepOpened then job.steps.push(WorkflowStep.make())
 			stepNamed(named) then job.nameStep(named)
 			stepMinutes(limit) then job.timeStep(limit)
@@ -366,16 +391,16 @@ type Workflow
 			let mark = action.byteLength() + 1
 			version = used.sliceBytes(mark, endPos: used.byteLength()).clone()
 		end 'versioned'
-		if action == uploadAction then upload.line = Option.some(try (at + 1) as LineNumber otherwise panic("workflow: a file of more lines than a LineNumber"))
+		if action == uploadAction then upload.line = UploadLine.used(try (at + 1) as LineNumber otherwise panic("workflow: a file of more lines than a LineNumber"))
 		actionUses.push(ActionUse.make(action, version: version))
 	end 'readUse'
 
 	function closeStep(mutates self, mutates upload UploadWatch)
 		match upload.line 'used'
-			some(line) then uploads.push(UploadStep.make(line, overwrites: upload.overwrites))
-			none then break
+			used(line) then uploads.push(UploadStep.make(line, overwrites: upload.overwrites))
+			absent then break
 		end 'used'
-		upload.line = Option.none
+		upload.line = UploadLine.absent
 		upload.overwrites = false
 	end 'closeStep'
 
@@ -421,11 +446,11 @@ end 'Workflow'
 
 // The upload-artifact step being read, and whether it says it overwrites.
 type UploadWatch
-	var line as Option with LineNumber
+	var line as UploadLine
 	var overwrites as bool
 
 	static function make() returns Self
-		return Self{line: Option.none, overwrites: false}
+		return Self{line: UploadLine.absent, overwrites: false}
 	end 'make'
 end 'UploadWatch'
 
@@ -454,13 +479,13 @@ function addLanes(root String, path String, prefix String, callers StringArray, 
 	if workflow.jobs.count() == 0 then throw WorkflowError.jobless(path.clone())
 	for job in workflow.jobs 'jobs'
 		let shown = match job.display 'display'
-			some(display) gives display.clone()
-			none gives job.id.clone()
+			given(display) gives display.clone()
+			omitted gives job.id.clone()
 		end 'display'
 		let name = "{prefix}{shown}"
 		match job.calls 'calls'
-			some(called) then try addLanes(root, path: called, prefix: "{name} / ", callers: open, lanes: lanes)
-			none then lanes.append(try ownLanes(root, job: job, name: name))
+			given(called) then try addLanes(root, path: called, prefix: "{name} / ", callers: open, lanes: lanes)
+			omitted then lanes.append(try ownLanes(root, job: job, name: name))
 		end 'calls'
 	end 'jobs'
 end 'addLanes'
@@ -577,49 +602,54 @@ function isBareKey(line String, key String) returns bool
 end 'isBareKey'
 
 // eventOf is the event of a line of `on:`, a key one indent in.
-function eventOf(line String) returns Option with String
-	if not line.startsWith(jobIndent) or not line.contains(":") then return Option.none
+function eventOf(line String) returns String throws Miss
+	if not line.startsWith(jobIndent) or not line.contains(":") then throw Miss.notFound
 	let key = firstPiece(line.sliceBytes(jobIndent.byteLength(), endPos: line.byteLength()).clone(), delimiter: ":")
-	if key.isEmpty() or not consistsOf(key, allowed: eventBytes) then return Option.none
-	return Option.some(key)
+	if key.isEmpty() or not consistsOf(key, allowed: eventBytes) then throw Miss.notFound
+	return key
 end 'eventOf'
 
-// flowList is the words between the brackets of a `workflows: [a, b]` line, none where the line is not one flow list.
-function flowList(line String) returns Option with String
+function flowList(line String) returns String throws Miss
 	let opening = "{listKey} ["
-	if not line.startsWith(opening) then return Option.none
+	if not line.startsWith(opening) then throw Miss.notFound
 	let rest = line.sliceBytes(opening.byteLength(), endPos: line.byteLength()).clone()
-	let closing = try rest.findFirst("]") otherwise return Option.none
+	let closing = try rest.findFirst("]") otherwise throw Miss.notFound
 	let after = try closing.bytePos() + 1 otherwise panic("workflow: a match lies inside its line")
-	if not withoutTrailingBlanks(rest.sliceBytes(after, endPos: rest.byteLength()).clone()).isEmpty() then return Option.none
-	return Option.some(rest.sliceBytes(0, endPos: closing.bytePos()).replace(",", with: " "))
+	if not withoutTrailingBlanks(rest.sliceBytes(after, endPos: rest.byteLength()).clone()).isEmpty() then throw Miss.notFound
+	return rest.sliceBytes(0, endPos: closing.bytePos()).replace(",", with: " ")
 end 'flowList'
 
-function jobKeyOf(line String) returns Option with String
-	if not line.startsWith(jobIndent) then return Option.none
+function jobKeyOf(line String) returns String throws Miss
+	if not line.startsWith(jobIndent) then throw Miss.notFound
 	let written = withoutTrailingBlanks(line)
-	if written.byteLength() <= jobIndent.byteLength() or not written.endsWith(":") then return Option.none
+	if written.byteLength() <= jobIndent.byteLength() or not written.endsWith(":") then throw Miss.notFound
 	let stop = written.byteLength() - 1
 	let id = written.sliceBytes(jobIndent.byteLength(), endPos: stop).clone()
-	if id.isEmpty() or not consistsOf(id, allowed: jobIdBytes) then return Option.none
-	return Option.some(id)
+	if id.isEmpty() or not consistsOf(id, allowed: jobIdBytes) then throw Miss.notFound
+	return id
 end 'jobKeyOf'
 
-function limitOf(text String) returns Option with LimitMinutes
-	return Option.some(try LimitMinutes.fromDigits(text) otherwise return Option.none)
+function limitOf(text String) returns LimitMinutes throws Miss
+	return try LimitMinutes.fromDigits(text) otherwise throw Miss.notFound
 end 'limitOf'
 
-// nameProblem is why the lanes of the job's runs cannot be mapped to it by its name:, none where they can.
-function nameProblem(job WorkflowJob) returns Option with String
+function validLimit(text String) returns bool
+	if let minutes = try limitOf(text) 'minutes'
+		return true
+	end 'minutes'
+	return false
+end 'validLimit'
+
+function checkJobName(job WorkflowJob) throws WorkflowError
 	let wanted = "`name: {job.id} ($\{\{ matrix.<key> \}\})`"
 	let mapped = match job.matrixName 'named'
-		some(given) gives job.matrix and isMatrixName(given, job: job.id)
-		none gives not job.matrix
+		given(given) gives job.matrix and isMatrixName(given, job: job.id)
+		omitted gives not job.matrix
 	end 'named'
-	if mapped then return Option.none
-	if job.matrixName.isSome() then return Option.some("the name: of the job {job.id} is an expression, so its lanes cannot be mapped to it: give it a fixed name, or, where it has a matrix, {wanted}")
-	return Option.some("the job {job.id} has a matrix and no name: of its matrix values, so GitHub would name its lanes by every value of an entry and cut a long one: give it {wanted}")
-end 'nameProblem'
+	if mapped then return
+	if job.matrixName.isGiven() then throw WorkflowError.unmade("the name: of the job {job.id} is an expression, so its lanes cannot be mapped to it: give it a fixed name, or, where it has a matrix, {wanted}")
+	throw WorkflowError.unmade("the job {job.id} has a matrix and no name: of its matrix values, so GitHub would name its lanes by every value of an entry and cut a long one: give it {wanted}")
+end 'checkJobName'
 
 // isMatrixName is whether a name: is the job's key and then, in parentheses, values of its matrix and the text between them.
 function isMatrixName(name String, job String) returns bool

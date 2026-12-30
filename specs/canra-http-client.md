@@ -476,9 +476,9 @@ end 'valueOf'
 // What the vector states of the answer: a field that it does not state is not compared.
 function statedOf(response HttpResponse, arrived StringArray, expected SpecValue) returns SpecValue
 	var fields = SpecFields from [SpecField.create("status", value: SpecValue.number("{response.statusCode().number()}"))]
-	match response.url() 'final'
-		some(final) then fields.push(SpecField.create("url", value: SpecValue.text("{final}")))
-		none then panic("a response that came from a server names its URL")
+	match response.answerer() 'final'
+		server(final) then fields.push(SpecField.create("url", value: SpecValue.text("{final}")))
+		program then panic("a response that came from a server names its URL")
 	end 'final'
 	fields.push(SpecField.create("redirects", value: SpecValue.number("{try arrived.count() - 1 otherwise 0}")))
 	if expected.has("body") then fields.push(SpecField.create("body", value: bytesRecord(response.body())))

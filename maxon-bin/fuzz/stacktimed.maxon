@@ -75,19 +75,26 @@ function loopIntegers() returns StacksTypes
 	return [StacksType.s32, StacksType.u32, StacksType.s64] as StacksTypes
 end 'loopIntegers'
 
+// RoundCheck is what a callee holds a variable of its loop to: nothing, for the round itself, or the value expected of the
+// round.
+union RoundCheck
+	unchecked
+	holds(wanted String)
+end 'RoundCheck'
+
 // StacksRunning is a value that a loop holds in a variable and advances each round, and what a callee given it computes of
-// it: the value expected of the round, unless it is the round itself. A bool is in neither sum.
+// it. A bool is in neither sum.
 type StacksRunning
 	var written as StacksType
 	var initial as String
 	var step as String
-	var wanted as Option with String
+	var check as RoundCheck
 	var base as Count
 	var stride as Count
 	var descends as bool
 
-	static function make(written StacksType, consumes initial String, consumes step String, consumes wanted Option with String, base Count, stride Count, descends bool) returns StacksRunning
-		return StacksRunning{written: written, initial: initial, step: step, wanted: wanted, base: base, stride: stride, descends: descends}
+	static function make(written StacksType, consumes initial String, consumes step String, consumes check RoundCheck, base Count, stride Count, descends bool) returns StacksRunning
+		return StacksRunning{written: written, initial: initial, step: step, check: check, base: base, stride: stride, descends: descends}
 	end 'make'
 
 	function isFloat() returns bool
@@ -103,14 +110,14 @@ typealias StacksRunnings = Array with StacksRunning
 
 // runningRound is p0, the round itself.
 function runningRound() returns StacksRunning
-	return StacksRunning.make(StacksType.round, initial: "0 {kwAs} {StacksType.round.written()}", step: "p0 = p0 + 1", wanted: Option.none, base: 0, stride: 1, descends: false)
+	return StacksRunning.make(StacksType.round, initial: "0 {kwAs} {StacksType.round.written()}", step: "p0 = p0 + 1", check: RoundCheck.unchecked, base: 0, stride: 1, descends: false)
 end 'runningRound'
 
 function drawnRunningBool(mutates w StacksWriter, mutates signature StacksSignature, at Count) returns StacksRunning
 	let initial = signature.boolLiteral(w)
 	// The variable is true in the rounds of this parity.
 	let parity = 0 as Count if initial == kwTrue else 1 as Count
-	return StacksRunning.make(StacksType.boolean, initial: initial, step: "p{at} = {kwNot} p{at}", wanted: Option.some("p0 mod 2 == {parity}"), base: 0, stride: 0, descends: false)
+	return StacksRunning.make(StacksType.boolean, initial: initial, step: "p{at} = {kwNot} p{at}", check: RoundCheck.holds("p0 mod 2 == {parity}"), base: 0, stride: 0, descends: false)
 end 'drawnRunningBool'
 
 // drawnBase is the value that a loop's variable begins at, written before suffix: above 0, where the round begins, and unlike
@@ -132,7 +139,7 @@ function drawnRunningInteger(mutates w StacksWriter, mutates signature StacksSig
 	let stride = w.rand.atLeast(1, extra: maxLoopStride)
 	let descends = drawn.isSigned() and w.rand.chance(negativePercent)
 	let sign = "-" if descends else "+"
-	return StacksRunning.make(drawn, initial: "{base} {kwAs} {drawn.written()}", step: "p{at} = {kwTry} p{at} {sign} {stride} {orOutOfRange()}", wanted: Option.some("{base} {sign} (p0 {kwAs} Signed) * {stride}"), base: base, stride: stride, descends: descends)
+	return StacksRunning.make(drawn, initial: "{base} {kwAs} {drawn.written()}", step: "p{at} = {kwTry} p{at} {sign} {stride} {orOutOfRange()}", check: RoundCheck.holds("{base} {sign} (p0 {kwAs} Signed) * {stride}"), base: base, stride: stride, descends: descends)
 end 'drawnRunningInteger'
 
 function drawnRunningFloat(mutates w StacksWriter, mutates signature StacksSignature, at Count) returns StacksRunning
@@ -140,7 +147,7 @@ function drawnRunningFloat(mutates w StacksWriter, mutates signature StacksSigna
 	let base = drawnBase(w, signature: signature, suffix: ".0")
 	let stride = w.rand.atLeast(1, extra: maxLoopStride)
 	let real = StacksType.real.written()
-	return StacksRunning.make(StacksType.real, initial: "{base}.0 {kwAs} {real}", step: "p{at} = p{at} + {stride}.0", wanted: Option.some("(p0 {kwAs} {real}) * {stride}.0 + {base}.0"), base: base, stride: stride, descends: false)
+	return StacksRunning.make(StacksType.real, initial: "{base}.0 {kwAs} {real}", step: "p{at} = p{at} + {stride}.0", check: RoundCheck.holds("(p0 {kwAs} {real}) * {stride}.0 + {base}.0"), base: base, stride: stride, descends: false)
 end 'drawnRunningFloat'
 
 // drawnRunnings are what one loop holds, p0 first: the floats and the others of a signature, at least one float.
@@ -201,15 +208,10 @@ function declareTurn(mutates w StacksWriter, door StacksDoor, turn StacksCallee,
 				if running.written.isWide() then wide = true
 			end 'integer'
 		end 'summed'
-		if not running.wanted.isSome() then continue 'runnings'
-		var given = "p{at}"
-		var wanted = running.wanted.clone().unwrap()
-		if running.isSummed() and not running.isFloat() 'widened'
-			body.push("{kwLet} w{at} = {wanted}")
-			given = "(p{at} {kwAs} Signed)"
-			wanted = "w{at}"
-		end 'widened'
-		body.append(block("{kwIf} {given} != ({wanted}) 'bad{at}'", label: "bad{at}", body: [printedText("wrong loop {loop} parameter {at}"), "held = {kwFalse}"]))
+		match running.check 'check'
+			unchecked then break
+			holds(wanted) then checkRunning(body, running: running, wanted: wanted, at: at as Count, loop: loop)
+		end 'check'
 	end 'runnings'
 	var whole = integers.joined(separator: " + ")
 	// Only a sum that holds an S64 can leave Signed: the round and every narrower integer together do not.
@@ -217,6 +219,18 @@ function declareTurn(mutates w StacksWriter, door StacksDoor, turn StacksCallee,
 	body.push("{kwReturn} ({whole}, {floats.joined(separator: " + ")}, held)")
 	w.calleeBehind(door, callee: turn, body: body)
 end 'declareTurn'
+
+// checkRunning adds to body the test that the variable at at holds what is wanted of the round.
+function checkRunning(mutates body StringList, running StacksRunning, wanted String, at Count, loop Count)
+	var given = "p{at}"
+	var held = wanted.clone()
+	if running.isSummed() and not running.isFloat() 'widened'
+		body.push("{kwLet} w{at} = {wanted}")
+		given = "(p{at} {kwAs} Signed)"
+		held = "w{at}"
+	end 'widened'
+	body.append(block("{kwIf} {given} != ({held}) 'bad{at}'", label: "bad{at}", body: [printedText("wrong loop {loop} parameter {at}"), "held = {kwFalse}"]))
+end 'checkRunning'
 
 // declareLoop declares loop number loop of a section, whose function reached reaches and which calls through one of doors, and
 // gives the comparison of what it gives, held in the local named got, with what it must.

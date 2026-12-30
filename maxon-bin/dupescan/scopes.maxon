@@ -227,16 +227,14 @@ function addOperandChains(tree ast.Tree, toks syntax.Tokens, mutates into Syntax
 		let kind = tree.kindOf(id)
 		if kind == ast.NodeKind.binaryExpr and not table.itemAt(held, at: at) 'binary'
 			// A chain inside a string's interpolation is part of the string's token, which is never an operand's.
-			if not tokenAt(toks, offset: tree.startOf(id) as Count).isSome() then continue 'roots'
+			if not startsToken(toks, offset: tree.startOf(id) as Count) then continue 'roots'
 			var operators = Links.create(0)
 			addOperators(tree, toks: toks, id: id, held: held, operators: operators)
 			if table.itemAt(into.owners, at: table.itemAt(operators, at: 0)) == outsideStatements then continue 'roots'
 			// A chain that ends in an operand whose end the parse does not know (a match whose `end` has no label, or a try
 			// that handles its failure with a block) cannot be cut into its operands, so it counts whole, as any statement
 			// that repeats no period does. The grouping parentheses the chain stands in belong to none of its operands.
-			let found = ast.innerExtent(tree, e: id)
-			if not found.isSome() then continue 'roots'
-			let extent = found.unwrap()
+			let extent = try ast.innerExtent(tree, e: id) otherwise continue 'roots'
 			drafts.push(ChainDraft.make(operandsBetween(syntax.firstTokenFrom(toks, offset: extent.begin as Count), limit: syntax.firstTokenFrom(toks, offset: extent.until as Count), separators: operators)))
 		end 'binary' else if kind == ast.NodeKind.matchCore 'match'
 			let arms = matchArmRegions(tree, toks: toks, id: id)
@@ -279,13 +277,13 @@ function armPatternRegions(tree ast.Tree, toks syntax.Tokens, id ast.NodeID, own
 	let n = tree.listLen(ref)
 	if n < 2 then return empty
 	let firstOffset = tree.startOf(tree.listAt(ref, index: 0) as ast.NodeID) as Count
-	if not tokenAt(toks, offset: firstOffset).isSome() then return empty
+	if not startsToken(toks, offset: firstOffset) then return empty
 	let first = syntax.firstTokenFrom(toks, offset: firstOffset)
 	if table.itemAt(owners, at: first) == outsideStatements then return empty
 	let bodyNode = ast.matchArmValue(tree, id: id) if ast.matchArmValue(tree, id: id) != 0 else ast.matchArmAction(tree, id: id)
 	if bodyNode == 0 then return empty
 	let bodyOffset = tree.startOf(bodyNode) as Count
-	if not tokenAt(toks, offset: bodyOffset).isSome() then return empty
+	if not startsToken(toks, offset: bodyOffset) then return empty
 	var patLimit = syntax.firstTokenFrom(toks, offset: bodyOffset)
 	if patLimit > first 'keyword'
 		let beforeKind = (try toks.get(backward(patLimit, by: 1)) otherwise panic("dupescan: a match arm past its tokens")).kind
@@ -592,10 +590,8 @@ function namedTokens(tree ast.Tree, toks syntax.Tokens) returns Flags
 		let id = ast.nodeOf(at)
 		let naming = namingOf(tree, id: id)
 		if naming == Naming.unnamed then continue 'records'
-		match tokenAt(toks, offset: tree.startOf(id) as Count) 'token'
-			some(t) then table.setItemAt(named, at: namedToken(tree, toks: toks, id: id, at: t, naming: naming), value: true)
-			none then continue 'records'
-		end 'token'
+		let t = try tokenAt(toks, offset: tree.startOf(id) as Count) otherwise continue 'records'
+		table.setItemAt(named, at: namedToken(tree, toks: toks, id: id, at: t, naming: naming), value: true)
 	end 'records'
 	return named
 end 'namedTokens'
@@ -615,14 +611,19 @@ function isNamedCallee(tree ast.Tree, call ast.NodeID) returns bool
 	return calleeKind == ast.NodeKind.nameExpr or calleeKind == ast.NodeKind.memberExpr
 end 'isNamedCallee'
 
-// tokenAt is the token that starts at the offset, past an indentation there, or none when the offset is inside a token's
-// text: a string's interpolation.
-function tokenAt(toks syntax.Tokens, offset Count) returns Option with Count
+// startsToken is whether a token starts at the offset (tokenAt).
+function startsToken(toks syntax.Tokens, offset Count) returns bool
+	return try (tokenAt(toks, offset: offset) < toks.count()) otherwise false
+end 'startsToken'
+
+// tokenAt is the token that starts at the offset, past an indentation there; an offset inside a token's text, as one in a
+// string's interpolation is, starts none.
+function tokenAt(toks syntax.Tokens, offset Count) returns Count throws Miss
 	let at = syntax.firstTokenFrom(toks, offset: offset)
-	if at < toks.count() and (toks.get(at).start as Count) == offset then return Option.some(at)
+	if at < toks.count() and (toks.get(at).start as Count) == offset then return at
 	if at > 0 'inside'
 		let before = try toks.get(at - 1) otherwise panic("dupescan: a search past the tokens")
-		if (before.start as Count) < offset and offset < forward(before.start as Count, by: before.length as Count) then return Option.none
+		if (before.start as Count) < offset and offset < forward(before.start as Count, by: before.length as Count) then throw Miss.notFound
 	end 'inside'
 	panic("dupescan: a node that starts at no token")
 end 'tokenAt'

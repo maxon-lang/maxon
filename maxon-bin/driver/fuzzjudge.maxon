@@ -17,9 +17,7 @@ function unitRefusals(checked GeneratedRun, units Array with U) uses U returns U
 	if checked.syntaxFail then return UnitRefusals.unexplained("the generator wrote a program that does not parse: {checked.rejectedText}")
 	for (i, code) in checked.rejectedCodes.enumerated() 'errors'
 		let line = try checked.rejectedLines.get(i) otherwise panic("fuzz: an error with no line")
-		let at = unitAt(units, line: line)
-		if not at.isSome() then return UnitRefusals.unexplained("the checker reports {code} at line {line}, which is no unit's: {checked.rejectedText}")
-		let place = at.unwrap()
+		let place = try unitAt(units, line: line) otherwise return UnitRefusals.unexplained("the checker reports {code} at line {line}, which is no unit's: {checked.rejectedText}")
 		let unit = try units.get(place) otherwise panic("fuzz: no unit at {place}")
 		if not unit.expects(code) then return UnitRefusals.unexplained("the checker refuses {unit.text()} with {code}, which the generator never aims at there: {checked.rejectedText}")
 		let number = unit.unitNumber()
@@ -29,12 +27,12 @@ function unitRefusals(checked GeneratedRun, units Array with U) uses U returns U
 end 'unitRefusals'
 
 // unitAt is the place in units of the unit that owns line.
-function unitAt(units Array with U, line Count) uses U returns Option with Count where U implements fuzz.TruthUnit
+function unitAt(units Array with U, line Count) uses U returns Count throws Miss where U implements fuzz.TruthUnit
 	for i in 0 upto units.count() 'units'
 		let unit = units.get(i)
-		if unit.firstLine() <= line and line <= unit.lastLine() then return Option.some(i)
+		if unit.firstLine() <= line and line <= unit.lastLine() then return i
 	end 'units'
-	return Option.none
+	throw Miss.notFound
 end 'unitAt'
 
 // UnitTally is what the units of a run came to.
@@ -56,10 +54,10 @@ type UnitTally
 	end 'add'
 end 'UnitTally'
 
-// unitRefusalFault counts the units and the refused ones by their truth, and is why the refusals fail the run, or none: a
+// unitRefusalFault counts the units and the refused ones by their truth, and throws why the refusals fail the run: a
 // refusal of a unit that breaks no rule is a false one, which fails the run where the check claims to judge every door of the
 // unit precisely, and is the check's stated conservatism where it does not.
-function unitRefusalFault(units Array with U, refused project.CountList, mutates tally UnitTally) uses U returns Option with String where U implements fuzz.TruthUnit
+function unitRefusalFault(units Array with U, refused project.CountList, mutates tally UnitTally) uses U throws RunFault where U implements fuzz.TruthUnit
 	tally.units = try tally.units + units.count() otherwise panic("fuzz: more units than memory")
 	var falseRefusals = ""
 	for unit in units 'units'
@@ -72,8 +70,8 @@ function unitRefusalFault(units Array with U, refused project.CountList, mutates
 			tally.conservative = table.successor(tally.conservative)
 		end 'conservative'
 	end 'units'
-	if falseRefusals == "" then return Option.none
-	return Option.some("the checker refuses units that break no rule through doors it claims to judge precisely:{falseRefusals}")
+	if falseRefusals == "" then return
+	throw RunFault.failed("the checker refuses units that break no rule through doors it claims to judge precisely:{falseRefusals}")
 end 'unitRefusalFault'
 
 // UnitVerdict is what the check of a program of units made of them, judged by their truth.
@@ -118,8 +116,9 @@ end 'errorVerdict'
 function truthVerdict(consumes errors UnitVerdict, units Array with U, mutates tally UnitTally) uses U returns UnitVerdict where U implements fuzz.TruthUnit
 	var verdict = errors
 	if not verdict.explained then return verdict
-	let refusal = unitRefusalFault(units, refused: verdict.refused, tally: tally)
-	if refusal.isSome() then verdict.faults.push(refusal.unwrap())
+	try unitRefusalFault(units, refused: verdict.refused, tally: tally) otherwise (refusal) 'refused'
+		verdict.faults.push(refusal.message())
+	end 'refused'
 	return verdict
 end 'truthVerdict'
 
@@ -139,10 +138,10 @@ function checkedVerdict(options FuzzOptions, source String, units Array with U, 
 	return refusalVerdict(unitsRun(options, source: source, runs: false), units: units, tally: tally)
 end 'checkedVerdict'
 
-// joinedFaults is the faults of a seed as the one that fails it, or none when there are none.
-function joinedFaults(faults ast.StringList) returns Option with String
-	if faults.count() == 0 then return Option.none
-	return Option.some(faults.joined(separator: "\n"))
+// joinedFaults throws the faults of a seed as the one that fails it, where there are any.
+function joinedFaults(faults ast.StringList) throws RunFault
+	if faults.count() == 0 then return
+	throw RunFault.failed(faults.joined(separator: "\n"))
 end 'joinedFaults'
 
 // calmedPair are the programs of a seed whose units a generator calms: the program and its calm form.
@@ -177,14 +176,36 @@ function calmedPairFaults(options FuzzOptions, programs SeedPrograms, units Arra
 	return verdict.faults.clone()
 end 'calmedPairFaults'
 
-// judgedSeed fails the seed with fault, or counts it accepted when it has none.
-function judgedSeed(options FuzzOptions, seed Count, fault Option with String, mutates tally FuzzTally)
-	if fault.isSome() 'failed'
-		fail(tally, options: options, seed: seed, message: fault.clone().unwrap())
-	end 'failed' else 'clean'
-		tally.accepted = table.successor(tally.accepted)
-	end 'clean'
+// JudgeFault is why a lane's judge of one seed stops: the seed failed, or an output could not be written.
+union JudgeFault implements Error
+	failed(why String)
+	output(refusal ast.OutputRefusal)
+end 'JudgeFault'
+
+// pushJudged adds to faults why fault says that the seed has failed, and throws the output that could not be written.
+function pushJudged(fault JudgeFault, mutates faults ast.StringList) throws ast.OutputRefusal
+	match fault 'fault'
+		failed(why) then faults.push(why.clone())
+		output(refusal) then throw refusal.clone()
+	end 'fault'
+end 'pushJudged'
+
+// judgedSeed fails the seed with its faults, or counts it accepted where it has none.
+function judgedSeed(options FuzzOptions, seed Count, faults ast.StringList, mutates tally FuzzTally)
+	if faults.count() == 0 'accepted'
+		tally.countAccepted()
+		return
+	end 'accepted'
+	fail(tally, options: options, seed: seed, message: faults.joined(separator: "\n"))
 end 'judgedSeed'
+
+// pushExecutableDifference runs the program of source as an executable and adds to faults how that differs from outcome, said
+// between saying and after. Where it does not differ and it ran, it is counted compared.
+function pushExecutableDifference(options FuzzOptions, source String, outcome GeneratedRun, saying String, shared SharedRuntime, mutates faults ast.StringList, mutates tally FuzzTally, after String = "") throws ast.OutputRefusal
+	let native = try compareNative(shared, program: fuzz.GeneratedProgram.oneFile(source.clone()), lane: options.lane, outcome: outcome, pins: options.pins, tally: tally)
+	if native.mismatch != "" then faults.push("{saying}: {native.mismatch}{after}")
+	if native.mismatch == "" and native.ran then tally.countCompared(outcome)
+end 'pushExecutableDifference'
 
 // calmedWithHoles are the numbers of the units to calm to run the program with its holes calmed too: those refused and the holes.
 function calmedWithHoles(refused project.CountList, holes project.CountList) returns project.CountList
@@ -268,18 +289,16 @@ enum CleanProgram
 	end 'endsInPanic'
 end 'CleanProgram'
 
-// cleanRunFault is why the run of a program written to be accepted and to end with no fault fails the run, or none. judged are the
+// cleanRunFault throws why the run of a program written to be accepted and to end with no fault fails the run. judged are the
 // oracle failures that every lane judges, the lane having taken out those it judges by its own verdict. claims is whether the
 // program's own claims of its output are held to it (runFault).
-function cleanRunFault(outcome GeneratedRun, judged interp.OracleFailures, claims bool = true, program CleanProgram = CleanProgram.calmed) returns Option with String
-	if outcome.rejected then return Option.some("{program.refusal()}: {outcome.rejectedText}")
-	let fault = runFault(outcome, judged: judged, claims: claims)
-	if fault.isSome() then return fault
-	if outcome.timedOut then return Option.some("the program ran out of steps, which {program.written()} is written never to do")
+function cleanRunFault(outcome GeneratedRun, judged interp.OracleFailures, claims bool = true, program CleanProgram = CleanProgram.calmed) throws RunFault
+	if outcome.rejected then throw RunFault.failed("{program.refusal()}: {outcome.rejectedText}")
+	try runFault(outcome, judged: judged, claims: claims)
+	if outcome.timedOut then throw RunFault.failed("the program ran out of steps, which {program.written()} is written never to do")
 	if program.endsInPanic() 'panics'
-		if outcome.exitCode == 0 then return Option.some("the program ran to its end, which {program.written()} is written never to do")
+		if outcome.exitCode == 0 then throw RunFault.failed("the program ran to its end, which {program.written()} is written never to do")
 	end 'panics' else if outcome.exitCode != 0 'failed'
-		return Option.some("the program ended with exit code {outcome.exitCode}, which {program.written()} is written never to do")
+		throw RunFault.failed("the program ended with exit code {outcome.exitCode}, which {program.written()} is written never to do")
 	end 'failed'
-	return Option.none
 end 'cleanRunFault'

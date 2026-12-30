@@ -894,6 +894,11 @@ type Fork
 	end 'open'
 end 'Fork'
 
+union PassedWord
+	parameter
+	constant(value ir.Word)
+end 'PassedWord'
+
 // Join is a function whose entry compares x, its first parameter, and branches to two sides that each jump to one join and
 // pass it a value, which the join takes as its parameter.
 type Join
@@ -918,12 +923,11 @@ type Join
 		return Join{b: b, entry: fork.entry, onTrue: fork.onTrue, onFalse: fork.onFalse, join: fork.join, x: fork.x, y: fork.y, zero: fork.zero, param: param}
 	end 'make'
 
-	// passes ends side in a jump to the join that passes x where passed is none, and the constant passed otherwise.
-	function passes(mutates self, side ir.BlockID, passed Option with ir.Word)
+	function passes(mutates self, side ir.BlockID, passed PassedWord)
 		var value = x
 		match passed 'passed'
-			some(v) then value = b.konst(side, value: v)
-			none then break
+			constant(v) then value = b.konst(side, value: v)
+			parameter then break
 		end 'passed'
 		b.jumpTo(side, target: join, args: ir.regs1(value))
 	end 'passes'
@@ -933,8 +937,8 @@ end 'Join'
 // `left after right` (testsAndReturns); the operands name the entry's 0, the join's parameter and y as 0, 1 and 2.
 function joinTesting(mutates p ast.Project, before ir.CmpOp, after ir.CmpOp, left Count, right Count) returns ir.IrFunction
 	var j = Join.make(p, op: before, againstZero: false)
-	j.passes(j.onTrue, passed: Option.none)
-	j.passes(j.onFalse, passed: Option.none)
+	j.passes(j.onTrue, passed: PassedWord.parameter)
+	j.passes(j.onFalse, passed: PassedWord.parameter)
 	var operands = ir.RegList.create(0)
 	operands.push(j.zero)
 	operands.push(j.param)
@@ -945,7 +949,7 @@ end 'joinTesting'
 
 // testsPassed makes j's true side pass onTrue and its false side onFalse (Join.passes), and its join test its parameter
 // against tested and return (testsAndReturns), and gives the block where they are equal.
-function testsPassed(mutates j Join, onTrue Option with ir.Word, onFalse Option with ir.Word, tested ir.Word) returns ir.BlockID
+function testsPassed(mutates j Join, onTrue PassedWord, onFalse PassedWord, tested ir.Word) returns ir.BlockID
 	j.passes(j.onTrue, passed: onTrue)
 	j.passes(j.onFalse, passed: onFalse)
 	let against = j.b.konst(j.join, value: tested)
@@ -969,7 +973,7 @@ type ThreadedJoin
 			countSides(j)
 			countIn(j.b, block: j.join, index: 2)
 		end 'all'
-		let yes = testsPassed(j, onTrue: Option.some(5), onFalse: Option.none, tested: 5)
+		let yes = testsPassed(j, onTrue: PassedWord.constant(5), onFalse: PassedWord.parameter, tested: 5)
 		var f = j.b.b.clone().finish()
 		if anchored 'x'
 			f.keepsSpans = true
@@ -994,8 +998,8 @@ type SideJoin
 		var j = Join.make(p, op: ir.CmpOp.cmpEq, againstZero: true)
 		if sides then countSides(j)
 		if join then countIn(j.b, block: j.join, index: 2)
-		j.passes(j.onTrue, passed: Option.none)
-		j.passes(j.onFalse, passed: Option.none)
+		j.passes(j.onTrue, passed: PassedWord.parameter)
+		j.passes(j.onFalse, passed: PassedWord.parameter)
 		let yes = j.b.block()
 		let no = j.b.block()
 		let twice = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
@@ -1092,7 +1096,7 @@ end 'saidAt'
 // expectStraySides threads a Join whose entry branches on `x != 0` and whose join tests its parameter (testsPassed), with
 // a local x that each side of the join's branch defines to the parameter — the side where the test holds to the parameter
 // added to itself in the join, where computes — and requires x to be said yes there and no on the other side.
-function expectStraySides(onTrue Option with ir.Word, onFalse Option with ir.Word, tested ir.Word, computes bool, yes String, no String)
+function expectStraySides(onTrue PassedWord, onFalse PassedWord, tested ir.Word, computes bool, yes String, no String)
 	var p = ir.irProject()
 	var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
 	var given = j.param
@@ -1113,29 +1117,29 @@ end 'expectStraySides'
 // The true side passes 5, so its edge goes past the join to the side that 5 takes, which the join's other edge, passing x,
 // still reaches: the parameter is no longer what a definition there gives. The other side is entered through the join alone.
 test 'a definition that names a parameter of a block an edge is threaded past ends where that edge reaches'
-	expectStraySides(Option.some(5), onFalse: Option.none, tested: 5, computes: false, yes: "end", no: "param")
+	expectStraySides(PassedWord.constant(5), onFalse: PassedWord.parameter, tested: 5, computes: false, yes: "end", no: "param")
 end 'a definition that names a parameter of a block an edge is threaded past ends where that edge reaches'
 
 // Both sides pass the constant 5, in two registers, so both edges go past the join and nothing defines the parameter: it
 // is 5 wherever it was read.
 test 'a definition that names a parameter every edge passes one value keeps it'
-	expectStraySides(Option.some(5), onFalse: Option.some(5), tested: 5, computes: false, yes: "5", no: "param")
+	expectStraySides(PassedWord.constant(5), onFalse: PassedWord.constant(5), tested: 5, computes: false, yes: "5", no: "param")
 end 'a definition that names a parameter every edge passes one value keeps it'
 
 // Each side passes a constant of its own and goes past the join to the side that takes it, which the other edge does not
 // lead to: each side of the join's branch has the value of the one edge that reaches it.
 test 'a definition that names a parameter takes the value of the edges that lead to it'
-	expectStraySides(Option.some(5), onFalse: Option.some(7), tested: 5, computes: false, yes: "5", no: "7")
+	expectStraySides(PassedWord.constant(5), onFalse: PassedWord.constant(7), tested: 5, computes: false, yes: "5", no: "7")
 end 'a definition that names a parameter takes the value of the edges that lead to it'
 
 // The false side passes x where the entry's branch says x is 0, the constant the true side passes.
 test 'a definition that names a parameter a branch makes one constant on every edge takes it'
-	expectStraySides(Option.some(0), onFalse: Option.none, tested: 0, computes: false, yes: "0", no: "param")
+	expectStraySides(PassedWord.constant(0), onFalse: PassedWord.parameter, tested: 0, computes: false, yes: "0", no: "param")
 end 'a definition that names a parameter a branch makes one constant on every edge takes it'
 
 // The edge past the join does not compute what the join computes.
 test 'a definition that names what a block computes ends where an edge threaded past it reaches'
-	expectStraySides(Option.some(5), onFalse: Option.none, tested: 5, computes: true, yes: "end", no: "param")
+	expectStraySides(PassedWord.constant(5), onFalse: PassedWord.parameter, tested: 5, computes: true, yes: "end", no: "param")
 end 'a definition that names what a block computes ends where an edge threaded past it reaches'
 
 // anchorEnd anchors at the end of block's instructions, on the edge in slot of its terminator alone, an end of the value
@@ -1153,7 +1157,7 @@ end 'anchorEnd'
 test 'an edge threaded past a branch takes nothing anchored on the branch s other edge'
 	var p = ir.irProject()
 	var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
-	_ = testsPassed(j, onTrue: Option.some(5), onFalse: Option.none, tested: 5)
+	_ = testsPassed(j, onTrue: PassedWord.constant(5), onFalse: PassedWord.parameter, tested: 5)
 	var f = j.b.b.finish()
 	f.keepsSpans = true
 	let taken = ir.declaredLocal(f, name: "taken", slot: ir.noBinding)
@@ -1270,8 +1274,8 @@ end 'a side argument that the block computes keeps the edge that would pass it'
 test 'a parameter that each edge passes a register or a constant its chain says the register equals is the register'
 	var p = ir.irProject()
 	var j = Join.make(p, op: ir.CmpOp.cmpEq, againstZero: true)
-	j.passes(j.onTrue, passed: Option.some(0))
-	j.passes(j.onFalse, passed: Option.none)
+	j.passes(j.onTrue, passed: PassedWord.constant(0))
+	j.passes(j.onFalse, passed: PassedWord.parameter)
 	let yes = j.b.block()
 	let no = j.b.block()
 	j.b.branchOn(j.join, op: ir.CmpOp.cmpNe, left: j.param, right: j.zero, ifTrue: yes, ifFalse: no)

@@ -113,11 +113,16 @@ end 'singleState'
 function quantityPlace(q Count) returns Place
 	if q == 0 then return Place.local(0 as Count)
 	if q == 1 then return placeCount(Place.local(1 as Count))
-	if q == 2 then return placeCount(placeField(Place.local(2 as Count), field: 0 as Count).unwrap())
-	if q == atCollection then return placeField(Place.local(2 as Count), field: 0 as Count).unwrap()
+	if q == 2 then return placeCount(localField(2 as Count, field: 0 as Count))
+	if q == atCollection then return localField(2 as Count, field: 0 as Count)
 	if q == second then return Place.local(3 as Count)
 	panic("rules: no quantity {q}")
 end 'quantityPlace'
+
+// localField is the place of a field of the local at slot.
+function localField(slot Count, field Count) returns Place
+	return try placeField(Place.local(slot), field: field) otherwise panic("rules: the field of a local is within a place's depth")
+end 'localField'
 
 // quantityPlaces are the places of the quantities, by quantity.
 function quantityPlaces() returns PlaceList
@@ -176,10 +181,10 @@ end 'holderPaths'
 function holderPlace(h Count) returns Place
 	if h == 0 then return Place.local(0 as Count)
 	if h == 1 then return Place.local(1 as Count)
-	if h == 2 then return placeField(Place.local(1 as Count), field: 0 as Count).unwrap()
+	if h == 2 then return localField(1 as Count, field: 0 as Count)
 	if h == 3 then return Place.local(2 as Count)
-	if h == 4 then return placeField(Place.local(2 as Count), field: 0 as Count).unwrap()
-	if h == 5 then return placeField(Place.local(2 as Count), field: 1 as Count).unwrap()
+	if h == 4 then return localField(2 as Count, field: 0 as Count)
+	if h == 5 then return localField(2 as Count, field: 1 as Count)
 	panic("rules: no holder {h}")
 end 'holderPlace'
 
@@ -219,10 +224,7 @@ end 'exact'
 
 // spanOf is what a state knows of a quantity, its type's span where it knows nothing, as the walk's rangeSpanAt gives.
 function spanOf(st States, p Place) returns Span
-	return match consumes st.knownAt(theState, place: p) 'known'
-		some(s) gives s
-		none gives countSpan()
-	end 'known'
+	return try st.knownAt(theState, place: p) otherwise countSpan()
 end 'spanOf'
 
 // holdsIn is whether a valuation is one the state describes.
@@ -534,11 +536,11 @@ end 'collectionStates'
 
 // guardSide narrows x by 'x + dx op y + dy', as the walk's rangeCompareAt does: the relation the comparison records, then
 // x's span by other, the span of y's side as the walk's rangeSidePeek gives it.
-function guardSide(mutates st States, x Place, dx ast.I128, op String, y Option with Place, dy ast.I128, exact bool, other Span)
+function guardSide(mutates st States, x Place, dx ast.I128, op String, y SidePlace, dy ast.I128, exact bool, other Span)
 	if st.listAt(theState).dead then return
 	match y 'y'
-		some(py) then relateShifted(st, x: x, dx: dx, op: op, y: py, dy: dy, exact: exact)
-		none then break
+		placed(py) then relateShifted(st, x: x, dx: dx, op: op, y: py, dy: dy, exact: exact)
+		constant then break
 	end 'y'
 	let cur = spanOf(st, p: x)
 	refineGuarded(st, x: x, cur: cur, next: comparedSpan(cur, op: op, other: other, dx: dx, exact: exact))
@@ -551,9 +553,8 @@ function refineGuarded(mutates st States, x Place, cur Span, next Span)
 end 'refineGuarded'
 
 function relateShifted(mutates st States, x Place, dx ast.I128, op String, y Place, dy ast.I128, exact bool)
-	match consumes comparedGap(op, dx: dx, dy: dy, exact: exact) 'gap'
-		some(gap) then st.listAt(theState).relate(x, lo: y, gap: gap)
-		none then break
+	if let gap = try comparedGap(op, dx: dx, dy: dy, exact: exact) 'gap'
+		st.listAt(theState).relate(x, lo: y, gap: gap)
 	end 'gap'
 end 'relateShifted'
 
@@ -570,26 +571,32 @@ function applied(st States, op Op) returns States
 	let zero = ast.I128.zero()
 	match op 'op'
 		compare(x, cmp, y) then guardBoth(out, x: x, dx: 0, op: cmp, y: y, dy: 0, wraps: false)
-		constant(x, cmp, k) then guardSide(out, x: quantityPlace(x), dx: zero, op: cmp, y: Option.none, dy: zero, exact: true, other: exact(k))
+		constant(x, cmp, k) then guardSide(out, x: quantityPlace(x), dx: zero, op: cmp, y: SidePlace.constant, dy: zero, exact: true, other: exact(k))
 		shifted(x, dx, cmp, y, dy, wraps) then guardBoth(out, x: x, dx: dx, op: cmp, y: y, dy: dy, wraps: wraps)
-		empty(q, truth) then guardSide(out, x: quantityPlace(q), dx: zero, op: emptyComparison(truth), y: Option.none, dy: zero, exact: true, other: exact(0 as Count))
+		empty(q, truth) then guardSide(out, x: quantityPlace(q), dx: zero, op: emptyComparison(truth), y: SidePlace.constant, dy: zero, exact: true, other: exact(0 as Count))
 		effect(h, e) then affectHolder(out, holder: h, effect: e)
 		write(h) then out.listAt(theState).drop(Gone.overlapping(holderPlace(h)))
 		assign(t, k) then assignLocal(out, target: t, v: exact(k))
 		assignAny(t) then assignLocal(out, target: t, v: countSpan())
 		bind(t, source, k) then bindShifted(out, target: t, source: source, k: k)
 		forget(mask) then forgetRoots(out, mask: mask)
-		pop(h) then accessOn(out, holder: h, index: Option.none, checked: ast.Intrinsic.intrArrayPop, twin: ast.Intrinsic.intrArrayPopProven)
-		removeAt(h, i) then accessOn(out, holder: h, index: Option.some(i), checked: ast.Intrinsic.intrArrayRemove, twin: ast.Intrinsic.intrArrayRemoveProven)
+		pop(h) then accessOn(out, holder: h, index: AccessIndex.unindexed, checked: ast.Intrinsic.intrArrayPop, twin: ast.Intrinsic.intrArrayPopProven)
+		removeAt(h, i) then accessOn(out, holder: h, index: AccessIndex.indexed(i), checked: ast.Intrinsic.intrArrayRemove, twin: ast.Intrinsic.intrArrayRemoveProven)
 		midpoint(t, low, high) then bindMidpoint(out, target: t, low: low, high: high)
 	end 'op'
 	return out
 end 'applied'
 
-// accessOn is the success of an access on the collection at holder, at the index the quantity index holds or with none,
+// AccessIndex is the quantity that holds the index of an access, where the access has one.
+union AccessIndex
+	unindexed
+	indexed(quantity Count)
+end 'AccessIndex'
+
+// accessOn is the success of an access on the collection at holder, at the index the quantity index holds or with no index,
 // as the walk's rangeAccess and rangeCallExpr take it: where the state proves the precondition of the checked row, the call
 // is the twin, which moves the count by its exact step, and elsewhere the checked row, whose effect is true of both exits.
-function accessOn(mutates st States, holder Count, index Option with Count, checked ast.Intrinsic, twin ast.Intrinsic)
+function accessOn(mutates st States, holder Count, index AccessIndex, checked ast.Intrinsic, twin ast.Intrinsic)
 	var chosen = checked
 	if provenAccess(st, holder: holder, index: index, requirement: ast.intrinsicRequires(checked), width: ast.intrinsicWidth(checked)) then chosen = twin
 	affectHolder(st, holder: holder, effect: ast.intrinsicCountEffect(chosen))
@@ -615,23 +622,21 @@ end 'isCollection'
 
 // provenAccess is whether the state proves an access's requirement on the count of the collection at holder, as the walk's
 // rangeProves decides it: from the count's span less the index's, or, for an index, the count's least distance above it.
-function provenAccess(st States, holder Count, index Option with Count, requirement ast.Precondition, width Count) returns bool
+function provenAccess(st States, holder Count, index AccessIndex, requirement ast.Precondition, width Count) returns bool
 	if st.listAt(theState).dead then return false
 	let count = placeCount(holderPlace(holder))
 	let known = spanOf(st, p: count)
 	return match index 'index'
-		some(i) gives provesPrecondition(requirement, least: countAbove(st, count: count, known: known, i: quantityPlace(i)), lowest: spanOf(st, p: quantityPlace(i)).lo, width: width, between: ast.I128.zero())
-		none gives provesPrecondition(requirement, least: known.lo.clone(), lowest: ast.I128.zero(), width: width, between: ast.I128.zero())
+		indexed(i) gives provesPrecondition(requirement, least: countAbove(st, count: count, known: known, i: quantityPlace(i)), lowest: spanOf(st, p: quantityPlace(i)).lo, width: width, between: ast.I128.zero())
+		unindexed gives provesPrecondition(requirement, least: known.lo.clone(), lowest: ast.I128.zero(), width: width, between: ast.I128.zero())
 	end 'index'
 end 'provenAccess'
 
 // countAbove is the least that count lies above the place i, by their spans and by a chain of relations.
 function countAbove(st States, count Place, known Span, i Place) returns ast.I128
 	let bySpans = known.lo.sub(spanOf(st, p: i).hi)
-	return match consumes st.listAt(theState).least(count, lo: i) 'gap'
-		some(g) gives ast.maxI128(bySpans, b: g)
-		none gives bySpans
-	end 'gap'
+	let g = try st.listAt(theState).least(count, lo: i) otherwise return bySpans
+	return ast.maxI128(bySpans, b: g)
 end 'countAbove'
 
 // countQuantity is the quantity that is the count of the collection at holder.
@@ -657,7 +662,7 @@ end 'guardBoth'
 // of guardBoth sees what the first narrowed.
 function guardAgainst(mutates st States, x Place, dx ast.I128, op String, y Place, dy ast.I128, exact bool)
 	let other = sideSpan(st, p: y, d: dy, exact: exact)
-	guardSide(st, x: x, dx: dx, op: op, y: Option.some(y.clone()), dy: dy, exact: exact, other: other)
+	guardSide(st, x: x, dx: dx, op: op, y: SidePlace.placed(y.clone()), dy: dy, exact: exact, other: other)
 end 'guardAgainst'
 
 // assignLocal writes the local quantity target, as the walk's rangeWrite does.
@@ -884,8 +889,8 @@ end 'removedAt'
 // which has no check, would run where the checked row fails.
 function checkProof(st States, op Op, v Ints)
 	let broken = match op 'op'
-		pop(h) gives provenAccess(st, holder: h, index: Option.none, requirement: ast.intrinsicRequires(ast.Intrinsic.intrArrayPop), width: ast.intrinsicWidth(ast.Intrinsic.intrArrayPop)) and (try v.get(countQuantity(h)) otherwise panic("v: index out of range")) == 0
-		removeAt(h, i) gives provenAccess(st, holder: h, index: Option.some(i), requirement: ast.intrinsicRequires(ast.Intrinsic.intrArrayRemove), width: ast.intrinsicWidth(ast.Intrinsic.intrArrayRemove)) and (try v.get(i) otherwise panic("v: index out of range")) >= (try v.get(countQuantity(h)) otherwise panic("v: index out of range"))
+		pop(h) gives provenAccess(st, holder: h, index: AccessIndex.unindexed, requirement: ast.intrinsicRequires(ast.Intrinsic.intrArrayPop), width: ast.intrinsicWidth(ast.Intrinsic.intrArrayPop)) and (try v.get(countQuantity(h)) otherwise panic("v: index out of range")) == 0
+		removeAt(h, i) gives provenAccess(st, holder: h, index: AccessIndex.indexed(i), requirement: ast.intrinsicRequires(ast.Intrinsic.intrArrayRemove), width: ast.intrinsicWidth(ast.Intrinsic.intrArrayRemove)) and (try v.get(i) otherwise panic("v: index out of range")) >= (try v.get(countQuantity(h)) otherwise panic("v: index out of range"))
 		midpoint(t, low, high) gives st.provesMidpoint(theState, low: quantitySide(st, q: low), high: quantitySide(st, q: high)) and (try v.get(high) otherwise panic("v: index out of range")) <= (try v.get(low) otherwise panic("v: index out of range"))
 		compare(x, cmp, y) gives false
 		constant(x, cmp, k) gives false
@@ -1002,8 +1007,9 @@ type Bounds
 		for hi in 0 upto quantities 'hi'
 			for lo in 0 upto quantities 'lo'
 				if hi != lo 'apart'
-					let found = st.listAt(theState).least(try places.get(hi) otherwise panic("places: index out of range"), lo: try places.get(lo) otherwise panic("places: index out of range"))
-					if found.isSome() then self.addGap(hi, lo: lo, gap: found.unwrap())
+					if let found = try st.listAt(theState).least(try places.get(hi) otherwise panic("places: index out of range"), lo: try places.get(lo) otherwise panic("places: index out of range")) 'found'
+						self.addGap(hi, lo: lo, gap: found)
+					end 'found'
 				end 'apart'
 			end 'lo'
 			self.addSpan(hi, s: st.tightened(theState, p: try places.get(hi) otherwise panic("places: index out of range"), cur: spanOf(st, p: try places.get(hi) otherwise panic("places: index out of range"))))
@@ -1386,9 +1392,8 @@ end 'comparesSigned'
 
 // checkGap fails unless the relation 'x op y' records holds of x and y.
 function checkGap(op String, x FullRangeInt, y FullRangeInt)
-	match consumes relationGap(op) 'gap'
-		some(gap) then requireGap(op, x: x, y: y, gap: gap)
-		none then break
+	if let gap = try relationGap(op) 'gap'
+		requireGap(op, x: x, y: y, gap: gap)
 	end 'gap'
 end 'checkGap'
 
@@ -1886,8 +1891,8 @@ union CounterFact
 
 	function gap(by FullRangeInt) returns FullRangeInt
 		return match self 'fact'
-			bound(inclusive) gives small(boundGap(ast.I128.fromInt(by), exact: true, inclusive: inclusive).unwrap())
-			start gives small(startGap(ast.I128.fromInt(by), exact: true).unwrap())
+			bound(inclusive) gives small(try boundGap(ast.I128.fromInt(by), exact: true, inclusive: inclusive) otherwise panic("rules: an exact bound has a gap"))
+			start gives small(try startGap(ast.I128.fromInt(by), exact: true) otherwise panic("rules: an exact start has a gap"))
 		end 'fact'
 	end 'gap'
 

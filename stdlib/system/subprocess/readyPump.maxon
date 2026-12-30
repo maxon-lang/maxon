@@ -3,6 +3,12 @@
 // coroutines that the event queue wakes some time after the bytes came. The type is the library tiers' (E3185), which the compiler's
 // own source is in: a program has `ChildPump`. No such pump is in maxon.
 
+/// Why `__ReadyPump.readable` gives no wait: `drained`, the end of every stream has been handed out.
+/// @category System
+public enum __ReadyPumpError implements Error
+	drained
+end '__ReadyPumpError'
+
 public type __ReadyPump
 	var streams as ReadyStreams
 	var lineCap as stream.LineCap
@@ -51,15 +57,15 @@ public type __ReadyPump
 	end 'handOutWritten'
 
 	/// What a coroutine waits on for more of the child's output beside the pump (`async`), of the streams whose end has not been
-	/// handed out; `none` once every one has, when there is nothing to wait for. An owner whose queue of the output is full takes
-	/// none: the child then fills its pipe and waits, as it does while nothing reads it.
-	public function readable() returns core.Option with __ReadyWatch
+	/// handed out. Throws `drained` once every one has, when there is nothing to wait for. An owner whose queue of the output is
+	/// full takes no wait: the child then fills its pipe and waits, as it does while nothing reads it.
+	public function readable() returns __ReadyWatch throws __ReadyPumpError
 		var outputs = WatchedOutputs.create(0)
 		for each in self.streams 'streams'
 			if not each.over then outputs.push(ChildOutput.over(each.handle, which: each.which))
 		end 'streams'
-		if outputs.isEmpty() then return core.Option.none
-		return core.Option.some(__ReadyWatch.over(outputs))
+		if outputs.isEmpty() then throw __ReadyPumpError.drained
+		return __ReadyWatch.over(outputs)
 	end 'readable'
 end '__ReadyPump'
 

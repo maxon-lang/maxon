@@ -24,6 +24,12 @@ union ObjectRead
 	refused(why MemberRefusal)
 end 'ObjectRead'
 
+// FirstRefusal is the first reason that was found to refuse an object.
+union FirstRefusal
+	unrefused
+	refused(why MemberRefusal)
+end 'FirstRefusal'
+
 // ObjectParts is what of an object is gathered for its model, and the first reason to refuse it. Only `finished` makes a
 // model, so no refused object becomes one.
 type ObjectParts
@@ -31,22 +37,35 @@ type ObjectParts
 	var symbols as ObjectSymbols
 	var groups as ObjectGroups
 	var directives as Directives
-	var refusal as Option with MemberRefusal
+	var refusal as FirstRefusal
 
 	static function new() returns ObjectParts
-		return ObjectParts{sections: ObjectSections.create(0), symbols: ObjectSymbols.create(0), groups: ObjectGroups.create(0), directives: Directives.create(0), refusal: Option.none}
+		return ObjectParts{sections: ObjectSections.create(0), symbols: ObjectSymbols.create(0), groups: ObjectGroups.create(0), directives: Directives.create(0), refusal: FirstRefusal.unrefused}
 	end 'new'
 
 	function refuse(mutates self, consumes why MemberRefusal)
-		if not refusal.isSome() then refusal = Option.some(why)
+		if not self.refused() then refusal = FirstRefusal.refused(why)
 	end 'refuse'
 
 	function refused() returns bool
-		return refusal.isSome()
+		return match refusal 'first'
+			unrefused gives false
+			refused gives true
+		end 'first'
 	end 'refused'
 
+	// requireUnrefused throws why the object is refused, where it is.
+	function requireUnrefused() throws MemberRefusal
+		match refusal 'first'
+			refused(why) then throw why.clone()
+			unrefused then return
+		end 'first'
+	end 'requireUnrefused'
+
 	function finished(consumes self, arch ast.TargetArch) returns ObjectRead
-		if refusal.isSome() then return ObjectRead.refused(refusal.unwrap().clone())
+		try self.requireUnrefused() otherwise (why) 'unfit'
+			return ObjectRead.refused(why.clone())
+		end 'unfit'
 		return ObjectRead.read(ObjectFile.make(arch, sections: self.sections, symbols: self.symbols, groups: self.groups, directives: self.directives))
 	end 'finished'
 end 'ObjectParts'
@@ -68,36 +87,49 @@ function sectionFamilyOf(name String) returns String
 end 'sectionFamilyOf'
 
 // definedPlaceOf is where a symbol stands that its object places.
-function definedPlaceOf(binding SymbolBinding) returns Option with SymbolPlace
+function definedPlaceOf(binding SymbolBinding) returns SymbolPlace throws Miss
 	return match binding 'binding'
-		strong(place) gives Option.some(place.clone())
-		weak(place) gives Option.some(place.clone())
-		local(place) gives Option.some(place.clone())
+		strong(place) gives place.clone()
+		weak(place) gives place.clone()
+		local(place) gives place.clone()
 		weakExternal or
 		common or
 		undefined or
 		pointer or
-		imageStart gives Option.none
+		imageStart throws Miss.notFound
 	end 'binding'
 end 'definedPlaceOf'
 
+// isPlaced is whether the object gives a symbol a place.
+function isPlaced(binding SymbolBinding) returns bool
+	return match binding 'binding'
+		strong or
+		weak or
+		local gives true
+		weakExternal or
+		common or
+		undefined or
+		pointer or
+		imageStart gives false
+	end 'binding'
+end 'isPlaced'
+
 // sectionOf is the section that a symbol which the object defines stands in.
-function sectionOf(binding SymbolBinding) returns Option with SectionIndex
-	let place = definedPlaceOf(binding)
-	if not place.isSome() then return Option.none
-	return match place.unwrap() 'place'
-		inSection(section, _) gives Option.some(section)
-		absolute gives Option.none
+function sectionOf(binding SymbolBinding) returns SectionIndex throws Miss
+	let place = try definedPlaceOf(binding)
+	return match place 'place'
+		inSection(section, _) gives section
+		absolute throws Miss.notFound
 	end 'place'
 end 'sectionOf'
 
-// absoluteOf is the address of a symbol that its object gives one, none for one that stands in a section or that it does not place.
-function absoluteOf(binding SymbolBinding) returns Option with Count
-	let place = definedPlaceOf(binding)
-	if not place.isSome() then return Option.none
-	return match place.unwrap() 'place'
-		absolute(value) gives Option.some(value)
-		inSection gives Option.none
+// absoluteOf is the address of a symbol that its object gives one, and throws for one that stands in a section or that it does
+// not place.
+function absoluteOf(binding SymbolBinding) returns Count throws Miss
+	let place = try definedPlaceOf(binding)
+	return match place 'place'
+		absolute(value) gives value
+		inSection throws Miss.notFound
 	end 'place'
 end 'absoluteOf'
 
@@ -137,22 +169,31 @@ function requireParentsEnd(groups ObjectGroups, sections Count, at Count) throws
 	var successors = table.IntMap.new() as Successors
 	for group in groups 'groups'
 		let child = try group.sections.first() otherwise panic("objects: a group of no section")
-		match parentOf(group.selection) 'parent'
-			some(parent) then successors.insert(child as Count, value: parent as Count)
-			none then continue 'groups'
-		end 'parent'
+		let parent = try parentOf(group.selection) otherwise continue 'groups'
+		successors.insert(child as Count, value: parent as Count)
 	end 'groups'
 	if not chainsEnd(successors, count: sections) then throw target.FieldError.impossible("associative sections that hang on each other", at: at)
 end 'requireParentsEnd'
 
-function parentOf(selection Selection) returns Option with SectionIndex
+function hasParent(selection Selection) returns bool
 	return match selection 'selection'
-		associative(parent) gives Option.some(parent)
+		associative gives true
 		noDuplicates or
 		any or
 		sameSize or
 		exactMatch or
-		largest gives Option.none
+		largest gives false
+	end 'selection'
+end 'hasParent'
+
+function parentOf(selection Selection) returns SectionIndex throws Miss
+	return match selection 'selection'
+		associative(parent) gives parent
+		noDuplicates or
+		any or
+		sameSize or
+		exactMatch or
+		largest throws Miss.notFound
 	end 'selection'
 end 'parentOf'
 
@@ -185,5 +226,5 @@ function requireInside(section ObjectSection, field Count, width target.FieldByt
 	let past = "a relocation at {field} of a section of {section.size} bytes"
 	let finish = try field + (width as Count) otherwise throw target.FieldError.impossible(past, at: at)
 	if finish > section.size then throw target.FieldError.impossible(past, at: at)
-	if not section.contents.isSome() then throw target.FieldError.impossible("a relocation in a section without bytes", at: at)
+	if not section.contents.holdsBytes() then throw target.FieldError.impossible("a relocation in a section without bytes", at: at)
 end 'requireInside'

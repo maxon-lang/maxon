@@ -159,10 +159,10 @@ function symbolNameAt(model ObjectFile, at Count) returns String
 	return symbol.name.clone()
 end 'symbolNameAt'
 
-function fallbackText(model ObjectFile, fallback Option with SymbolIndex) returns String
+function fallbackText(model ObjectFile, fallback WeakFallback) returns String
 	return match fallback 'fallback'
-		some(at) gives symbolNameAt(model, at: at as Count)
-		none gives "-"
+		symbol(index) gives symbolNameAt(model, at: index as Count)
+		zeroAddress gives "-"
 	end 'fallback'
 end 'fallbackText'
 
@@ -207,7 +207,7 @@ end 'selectionText'
 
 // sectionLineOf is a section of a model as the facts have it, without its relocations.
 function sectionLineOf(at Count, section ObjectSection) returns String
-	let contents = " contents" if section.contents.isSome() else ""
+	let contents = " contents" if section.contents.holdsBytes() else ""
 	let remainder = " remainder={section.remainder}" if section.remainder > 0 else ""
 	return "section {table.successor(at)} {section.name} {kindText(section.kind)} align={section.alignment}{remainder} size={section.size}{contents}{" kept" if section.isKept else ""}"
 end 'sectionLineOf'
@@ -277,10 +277,11 @@ function answeredLines(mutates archive ObjectArchive, facts ast.StringList) retu
 		let first = try words.get(0) otherwise panic("contents test: an empty fact")
 		if first == "map" 'map'
 			let name = try words.get(1) otherwise panic("contents test: a map line without a name")
-			match archive.definerOf(name) 'definer'
-				some(at) then lines.push("map {name} {archive.memberName(at)}")
-				none then lines.push("map {name} -")
-			end 'definer'
+			if let at = try archive.definerOf(name) 'definer'
+				lines.push("map {name} {archive.memberName(at)}")
+			end 'definer' else 'undefined'
+				lines.push("map {name} -")
+			end 'undefined'
 		end 'map' else if first == "member" 'member'
 			let name = try words.get(1) otherwise panic("contents test: a member line without a name")
 			let model = try archive.object(memberNamed(archive, name: name)) otherwise (refusal) 'refused'
@@ -723,10 +724,8 @@ function craftedShortImport(symbol String, dll String) returns ByteArray
 end 'craftedShortImport'
 
 function definerText(archive ObjectArchive, name String) returns String
-	return match archive.definerOf(name) 'definer'
-		some(at) gives archive.memberName(at)
-		none gives "-"
-	end 'definer'
+	let at = try archive.definerOf(name) otherwise return "-"
+	return archive.memberName(at)
 end 'definerText'
 
 test 'without a symbol map the names are taken from the members, the first that defines a name'
@@ -1001,9 +1000,10 @@ end 'a member whose names are not read is listed with why, and is found by the s
 function whyUnreadText(archive ObjectArchive) returns String
 	var lines = ast.StringList.create(0)
 	for at in 0 upto archive.memberCount() 'members'
-		match archive.whyUnread(at) 'why'
-			some(why) then lines.push("{archive.memberName(at)}: {memberRefusalText(why)}")
-			none then continue 'members'
+		if try archive.whyUnread(at) 'passed'
+			continue 'members'
+		end 'passed' else (why) 'why'
+			lines.push("{archive.memberName(at)}: {memberRefusalText(why)}")
 		end 'why'
 	end 'members'
 	return lines.joined(separator: ", ")

@@ -6,6 +6,11 @@ let manualTimeoutMs = 600000 as Count
 
 export typealias TestRuns = Array with StringArray
 
+export function inTestProject(root String, path String) returns bool
+	_ = try testProjectOf(root, path: path) otherwise return false
+	return true
+end 'inTestProject'
+
 // TestRun is one `maxon test` of a directory, filtered to its named files.
 type TestRun
 	var dir as String
@@ -28,10 +33,9 @@ export function testFileRuns(root String, files StringArray, declaring StringArr
 	var dirs = StringArray.create(0)
 	var named = StringArray.create(0)
 	for file in files 'files'
-		match filterFault(file) 'fault'
-			some(why) then throw sys.fail(why.clone())
-			none then break
-		end 'fault'
+		try filterFault(file) otherwise (fault) 'invalid'
+			throw sys.fail(fault.message())
+		end 'invalid'
 		if not declaring.contains(file) then continue 'files'
 		named.push(file.clone())
 		let dir = runDirectoryOf(root, file: file)
@@ -130,12 +134,12 @@ export type NamedTests implements stamp.Stamped
 
 	// stamp is what the runs' verdict follows: what the compiler was made of, the target, each run's arguments and deadline, the
 	// environment the step adds and the variables a test inherits, and the content of the projects the runs compile with the
-	// runtime and the library. None for a compiler that says nothing of what it was made of.
-	export function stamp() returns Option with String throws sys.Failure
+	// runtime and the library. Rerun for a compiler that says nothing of what it was made of.
+	export function stamp() returns stamp.Reuse throws sys.Failure
 		var made as String
 		match try compilers.madeOf(root, compiler: compiler) 'made'
-			none then return Option.none
-			some(text) then made = text.clone()
+			rerun then return stamp.Reuse.rerun
+			keyed(text) then made = text.clone()
 		end 'made'
 		var lines = StringArray.create(0)
 		lines.push("target {target}")
@@ -152,7 +156,7 @@ export type NamedTests implements stamp.Stamped
 			lines.push("run {args.joined(separator: "\0")}")
 		end 'runs'
 		lines.push("inputs {try stamp.pathsDigest(root, paths: try self.inputs(), omit: stamp.Omitted.ofARun(StringArray.create(0)))}")
-		return Option.some(lines.joined(separator: "\n"))
+		return stamp.Reuse.keyed(lines.joined(separator: "\n"))
 	end 'stamp'
 
 	// inputs are the paths that the runs read: the root of each run's project, the runtime and the library, and reads; every file that git

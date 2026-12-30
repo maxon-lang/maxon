@@ -82,22 +82,17 @@ export function foreignPartOf(consumes functions ast.StringList, consumes archiv
 	var others = OtherTargetLibraries.create(0)
 	for (at, archive) in archives.enumerated() 'archives'
 		names.push(archive.name.clone())
-		var other as Option with OtherTarget
-		match consumes archiveOpened(archive, at: at as Count, keeper: FileKeeper.program, platform: platform, findings: findings, other: other) 'opened'
-			some(link) then opened.push(link)
-			none then break
-		end 'opened'
-		match other 'other'
-			some(how) then others.push(OtherTargetLibrary.make(at as Count, how: how))
-			none then break
-		end 'other'
+		let link = try archiveOpened(archive, at: at as Count, keeper: FileKeeper.program, platform: platform, findings: findings, others: others) otherwise continue 'archives'
+		opened.push(link)
 	end 'archives'
 	if not findings.isEmpty() then return ForeignPart.refused(findings, others: others)
-	var ofSupport as Option with OtherTarget
-	let routines = archiveOpened(support, at: 0, keeper: FileKeeper.compiler, platform: platform, findings: findings, other: ofSupport)
-	let system = openedNames(systemNames, findings: findings)
-	if not routines.isSome() or not system.isSome() then return ForeignPart.refused(findings, others: others)
-	let request = PartRequest.make(functions, own: opened, support: routines.unwrap(), system: system.unwrap(), opensLibraries: opensLibraries, platform: platform)
+	let routines = try archiveOpened(support, at: 0, keeper: FileKeeper.compiler, platform: platform, findings: findings, others: others) otherwise 'unsupported'
+		// The list of the system's names is told of too.
+		try openedNames(systemNames, findings: findings) otherwise ignore
+		return ForeignPart.refused(findings, others: others)
+	end 'unsupported'
+	let system = try openedNames(systemNames, findings: findings) otherwise return ForeignPart.refused(findings, others: others)
+	let request = PartRequest.make(functions, own: opened, support: routines, system: system, opensLibraries: opensLibraries, platform: platform)
 	let layout = try laidPart(try reachedPart(try selectedPart(request))) otherwise (refusal) 'refused'
 		return ForeignPart.refused([refusalFinding(refusal, archives: names, linked: archives, platform: platform)], others: others)
 	end 'refused'
@@ -146,46 +141,49 @@ function ownFinding(name String, why String) returns LibraryFinding
 	return LibraryFinding.make(0, code: diag.errStaticLibraryRefused, message: "'{shownPath(name)}' is not used: {why}; {installAgain}")
 end 'ownFinding'
 
-// bytesOf are the bytes of a file that was read, none with a finding at a place where it was not.
-function bytesOf(archive NamedArchive, at Count, keeper FileKeeper, mutates findings LibraryFindings) returns Option with ByteArray
+// ToldRefusal is the failure of a read whose reason is among the findings.
+enum ToldRefusal implements Error
+	inFindings
+end 'ToldRefusal'
+
+// bytesOf are the bytes of a file that was read. It throws with a finding at a place where it was not.
+function bytesOf(archive NamedArchive, at Count, keeper FileKeeper, mutates findings LibraryFindings) returns ByteArray throws ToldRefusal
 	var message = ""
 	match archive.content 'content'
-		read(bytes) then return Option.some(bytes.clone())
+		read(bytes) then return bytes.clone()
 		absent then message = "'{shownPath(archive.name)}' cannot be read: {noFileThere} ({shownPath(archive.path)}); {keeper.absentFix()}"
 		unread(reason) then message = "'{shownPath(archive.name)}' cannot be read: {reason} ({shownPath(archive.path)}){keeper.unreadFix()}"
 		unanchored(why) then message = "'{shownPath(archive.name)}' {why}"
 		outside(package) then message = "'{shownPath(archive.name)}' leads out of the package '{shownName(package)}' ({shownPath(archive.path)}), whose build reads its own files alone: name a library in the package"
 	end 'content'
 	findings.push(LibraryFinding.make(at, code: diag.errStaticLibraryUnread, message: message))
-	return Option.none
+	throw ToldRefusal.inFindings
 end 'bytesOf'
 
-// archiveOpened reads the archive of a file, none with a finding at a place where that is refused. Its last parameter gets how the
-// file is another target's, whether it is refused whole or by the objects in it.
-function archiveOpened(archive NamedArchive, at Count, keeper FileKeeper, platform ast.Target, mutates findings LibraryFindings, sets other Option with OtherTarget) returns Option with LinkArchive
-	other = Option.none
-	var bytes as ByteArray
-	match consumes bytesOf(archive, at: at, keeper: keeper, findings: findings) 'bytes'
-		some(read) then bytes = read
-		none then return Option.none
-	end 'bytes'
+// archiveOpened reads the archive of a file. It throws with a finding at a place where that is refused. A file of the program's
+// that is another target's, whether it is refused whole or by the objects in it, is added to others.
+function archiveOpened(archive NamedArchive, at Count, keeper FileKeeper, platform ast.Target, mutates findings LibraryFindings, mutates others OtherTargetLibraries) returns LinkArchive throws ToldRefusal
+	let bytes = try bytesOf(archive, at: at, keeper: keeper, findings: findings)
 	let opened = try readObjectArchive(bytes, platform: platform) otherwise (why) 'refused'
-		other = why.otherTarget()
+		if let how = try why.otherTarget() 'foreign'
+			if keeper == FileKeeper.program then others.push(OtherTargetLibrary.make(at, how: how))
+		end 'foreign'
 		findings.push(keeper.refusedFinding(archive.name, at: at, why: why, words: LibraryWords.of(platform)))
-		return Option.none
+		throw ToldRefusal.inFindings
 	end 'refused'
-	other = opened.otherTarget()
-	return Option.some(LinkArchive.make(archive.name.clone(), archive: opened))
+	if let how = try opened.otherTarget() 'foreign'
+		if keeper == FileKeeper.program then others.push(OtherTargetLibrary.make(at, how: how))
+	end 'foreign'
+	return LinkArchive.make(archive.name.clone(), archive: opened)
 end 'archiveOpened'
 
-function openedNames(list NamedArchive, mutates findings LibraryFindings) returns Option with SystemNameIndex
-	match consumes bytesOf(list, at: 0, keeper: FileKeeper.compiler, findings: findings) 'bytes'
-		some(bytes) then return Option.some(SystemNameIndex.of(try readSystemNames(String.from(bytes)) otherwise (why) 'refused'
-			findings.push(ownFinding(list.name, why: why.describe()))
-			return Option.none
-		end 'refused'))
-		none then return Option.none
-	end 'bytes'
+function openedNames(list NamedArchive, mutates findings LibraryFindings) returns SystemNameIndex throws ToldRefusal
+	let bytes = try bytesOf(list, at: 0, keeper: FileKeeper.compiler, findings: findings)
+	let names = try readSystemNames(String.from(bytes)) otherwise (why) 'refused'
+		findings.push(ownFinding(list.name, why: why.describe()))
+		throw ToldRefusal.inFindings
+	end 'refused'
+	return SystemNameIndex.of(names)
 end 'openedNames'
 
 // mostShownPathBytes is how much of a path a finding shows, which is as long as the system's own bound on one of a common length.
@@ -283,10 +281,7 @@ function fileFinding(name String, at Count, why ObjectRefusal, fix String) retur
 end 'fileFinding'
 
 function scriptFix(name String, words LibraryWords) returns String
-	return match consumes runtimeFix(name, words: words) 'runtime'
-		some(fix) gives fix
-		none gives "name the archives that it lists in its place"
-	end 'runtime'
+	return try runtimeFix(name, words: words) otherwise "name the archives that it lists in its place"
 end 'scriptFix'
 
 function importFix(dlls ast.StringList) returns String
@@ -297,10 +292,8 @@ end 'importFix'
 // memberFix is what to do about a member of a library that is refused, as what ends the sentence that says why. No member of a
 // compiler's library for the runtime of C is to be made another way: the library is not to be named.
 function memberFix(why MemberRefusal, library String, words LibraryWords) returns String
-	return match consumes runtimeFix(library, words: words) 'runtime'
-		some(fix) gives ": {fix}"
-		none gives ownMemberFix(why, words: words)
-	end 'runtime'
+	let fix = try runtimeFix(library, words: words) otherwise return ownMemberFix(why, words: words)
+	return ": {fix}"
 end 'memberFix'
 
 function ownMemberFix(why MemberRefusal, words LibraryWords) returns String
@@ -349,10 +342,8 @@ end 'ownMemberFix'
 
 // threadLocalFix is what to do about storage of a thread's own, which a switch of the compiler may ask for and the C not.
 function threadLocalFix(what String, words LibraryWords) returns String
-	return match sourceOf(what, words: words) 'source'
-		some(source) gives ": {source.advice()}{orDynamic}"
-		none gives " so far: {words.threadLocalFix()}{orDynamic}"
-	end 'source'
+	let source = try sourceOf(what, words: words) otherwise return " so far: {words.threadLocalFix()}{orDynamic}"
+	return ": {source.advice()}{orDynamic}"
 end 'threadLocalFix'
 
 // The directive that an object of `/fsanitize=address` holds.
@@ -388,7 +379,7 @@ end 'partFaultText'
 // missingPlace is the library that wants the first of the names that nobody has.
 function missingPlace(archives ast.StringList, names MissingNames) returns Count
 	return match table.itemAt(names, at: 0).wantedBy 'by'
-		some(place) gives placeAmong(archives, name: place.archive)
-		none gives 0
+		member(place) gives placeAmong(archives, name: place.archive)
+		declaration gives 0
 	end 'by'
 end 'missingPlace'

@@ -54,26 +54,37 @@ function applyBuildDirective(mutates expect Expectation, line String, file Strin
 		end 'command'
 	end 'commands'
 	if line.startsWith(expectStdoutHoldsPrefix) 'stdout'
-		expect.build.stdoutHolds.push(trimSpace(afterPrefix(line, prefix: expectStdoutHoldsPrefix)).clone())
+		takeStated(expect.build.stdoutHolds, refusals: expect.refusals, line: line, prefix: expectStdoutHoldsPrefix, file: file)
 		return true
 	end 'stdout'
 	if line.startsWith(expectStderrPrefix) 'stderr'
-		expect.build.stderrHolds.push(trimSpace(afterPrefix(line, prefix: expectStderrPrefix)).clone())
+		takeStated(expect.build.stderrHolds, refusals: expect.refusals, line: line, prefix: expectStderrPrefix, file: file)
 		return true
 	end 'stderr'
 	if line.startsWith(expectFilePrefix) 'file'
-		expect.build.filesMade.push(trimSpace(afterPrefix(line, prefix: expectFilePrefix)).clone())
+		takeStated(expect.build.filesMade, refusals: expect.refusals, line: line, prefix: expectFilePrefix, file: file)
 		return true
 	end 'file'
 	return false
 end 'applyBuildDirective'
+
+// takeStated adds what line says after prefix to stated, or refuses a line that says nothing: every output holds the empty text, and
+// the case's own directory is the file of no name, so the check of such a line could not fail.
+function takeStated(mutates stated ast.StringList, mutates refusals ast.StringList, line String, prefix String, file String)
+	let said = trimSpace(afterPrefix(line, prefix: prefix))
+	if said.isEmpty() 'bare'
+		refusals.push("{file}: a bare `{prefix}` checks nothing: write what it expects after the colon, or remove the line")
+		return
+	end 'bare'
+	stated.push(said.clone())
+end 'takeStated'
 
 // buildCaseReportSubject is what the compiler a build case runs is called in the report of the processes it left running.
 let buildCaseReportSubject = "compiler"
 
 // compilerRun is the run of the compiler at compiler with the arguments in directory, under the pins, as the run numbered serial.
 function compilerRun(compiler String, directory String, arguments StringArray, pins HashPins, serial Count) returns ExecutableRun
-	return runExecutable(compiler, runner: TargetRunner.native, directory: directory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: table.compilerRunDeadlineMs, pins: pins, serial: serial, runEnd: Option.none)
+	return runExecutable(compiler, runner: TargetRunner.native, directory: directory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: table.compilerRunDeadlineMs, pins: pins, serial: serial, runEnd: HeldRunEnd.unheld)
 end 'compilerRun'
 
 // runBuildCase runs the command of the case at dir, test index of the run, by compiler, the run's copy (checkout.compilerOfRun),
@@ -87,7 +98,10 @@ function runBuildCase(scratches scratch.Registry.handle, compiler String, dir St
 	end 'unmade'
 	let holder = (try made.resolvedPhysically() otherwise panic("test: the directory {made.path} just made has no physical path")).path.clone()
 	let staged = FilePath.joinedSpelling(holder, name: "case")
-	copyTree(dir, into: staged)
+	try copyTree(dir, into: staged) otherwise (refusal) 'unread'
+		removeMadeTree(scratches, directory: FilePath.init(holder))
+		return TestResult.failed(refusal.message())
+	end 'unread'
 	var arguments = StringArray.create(0)
 	if expect.build.command != wholeLineCommand then arguments.push(expect.build.command.clone())
 	for word in expect.build.words 'words'
@@ -144,7 +158,7 @@ function checkBuildOutput(out ProgramOutput, staged String, expect Expectation) 
 	let caseJson = jsonrpc.quotedText(staged)
 	for line in expect.build.stdoutHolds 'stdout'
 		let wanted = line.replace(caseJsonMark, with: caseJson)
-		if not findText(stdout, needle: wanted).isSome() then return TestResult.failed("stdout holds no `{wanted}`; stdout:\n{stdout}")
+		if not stdout.contains(wanted) then return TestResult.failed("stdout holds no `{wanted}`; stdout:\n{stdout}")
 	end 'stdout'
 	let held = checkStderrHolds(out, expect: expect)
 	if held.outcome != TestOutcome.testPassed then return held
@@ -160,7 +174,7 @@ end 'checkBuildOutput'
 function checkStderrHolds(out ProgramOutput, expect Expectation) returns TestResult
 	let stderr = withoutCarriageReturns(out.stderr, loneToo: false)
 	for wanted in expect.build.stderrHolds 'stderr'
-		if not findText(stderr, needle: wanted).isSome() then return TestResult.failed("stderr holds no `{wanted}`; stderr:\n{stderr}")
+		if not stderr.contains(wanted) then return TestResult.failed("stderr holds no `{wanted}`; stderr:\n{stderr}")
 	end 'stderr'
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkStderrHolds'
@@ -171,20 +185,21 @@ function fileIsThere(path String) returns bool
 end 'fileIsThere'
 
 // copyTree copies the directory from, with every directory below it and every file but a special one, to the new directory into.
-function copyTree(from String, into String)
+function copyTree(from String, into String) throws CommandRefusal
 	let made = try FilePath.from(into) otherwise panic("test: {into} is not a path")
 	try Directory.createAll(made) otherwise panic("test: cannot make {into}")
 	let source = try FilePath.from(from) otherwise panic("test: {from} is not a path")
-	let listed = try Directory.list(source) otherwise panic("test: cannot read {from}")
+	let listed = try Directory.list(source) otherwise throw CommandRefusal.refused("cannot read {from}: it cannot be listed")
 	for entry in listed 'entries'
 		let name = ast.lastComponent(entry.path).clone()
 		let held = FilePath.joinedSpelling(from, name: name)
 		let copied = FilePath.joinedSpelling(into, name: name)
 		if project.isDirectoryPath(held) 'directory'
-			copyTree(held, into: copied)
+			try copyTree(held, into: copied)
 		end 'directory' else if not project.isSpecialFile(held) 'file'
 			let target = try FilePath.from(copied) otherwise panic("test: {copied} is not a path")
-			try File.writeText(target, content: readText(held)) otherwise panic("test: cannot write {copied}")
+			let text = try readGivenText(held)
+			try File.writeText(target, content: text) otherwise panic("test: cannot write {copied}")
 		end 'file'
 	end 'entries'
 end 'copyTree'

@@ -77,13 +77,17 @@ function indented(text String) returns String
 	return out
 end 'indented'
 
-// failOperand is the place among the operands of o of its failure block, none where it has none.
-function failOperand(o Op) returns Option with Count
+// failOperand is the place among the operands of o of its failure block, a miss where it has none.
+function failOperand(o Op) returns Count throws Miss
 	for (i, x) in o.operands.enumerated() 'operands'
-		if x.kind == Kind.fail then return Option.some(i as Count)
+		if x.kind == Kind.fail then return i as Count
 	end 'operands'
-	return Option.none
+	throw Miss.notFound
 end 'failOperand'
+
+function hasFailOperand(o Op) returns bool
+	return o.operands.containsWhere(function(x Operand) gives x.kind == Kind.fail)
+end 'hasFailOperand'
 
 function operandAt(o Op, i Count) returns borrowed Operand
 	return try o.operands.get(i) otherwise panic("ir: an operand past its operation")
@@ -129,10 +133,10 @@ function addressArm(t Table, o Op) returns String
 	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
 end 'addressArm'
 
-function madeBody(o Op, orKeeps Option with String) returns String
+function madeBody(o Op, orKeeps tsv.CellText) returns String
 	return match orKeeps 'orKeeps'
-		some(operand) gives "\t\treturn AddressFlow.makesOrKeeps({addressRead(o, operand: operand)})\n"
-		none gives "\t\treturn AddressFlow.makes\n"
+		written(operand) gives "\t\treturn AddressFlow.makesOrKeeps({addressRead(o, operand: operand)})\n"
+		unwritten gives "\t\treturn AddressFlow.makes\n"
 	end 'orKeeps'
 end 'madeBody'
 
@@ -186,35 +190,32 @@ end 'effectsArm'
 
 function defArm(o Op) returns String
 	let body = match o.result 'result'
-		some(result) gives match result 'some'
-			value gives "\t\treturn Option.some(x.dst)\n"
-			optional gives "\t\tif x.dst == noReg 'none'\n\t\t\treturn Option.none\n\t\tend 'none'\n\t\treturn Option.some(x.dst)\n"
+		written(result) gives match result 'some'
+			value gives "\t\treturn x.dst\n"
+			optional gives "\t\tif x.dst == noReg then throw Miss.notFound\n\t\treturn x.dst\n"
 		end 'some'
-		none gives "\t\treturn Option.none\n"
+		unwritten gives "\t\tthrow Miss.notFound\n"
 	end 'result'
 	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
 end 'defArm'
 
 function failArm(o Op) returns String
-	let body = match consumes failOperand(o) 'fails'
-		some(at) gives failBody(o, x: operandAt(o, i: at))
-		none gives "\t\treturn Option.none\n"
+	var body = "\t\tthrow Miss.notFound\n"
+	if let at = try failOperand(o) 'fails'
+		body = failBody(o, x: operandAt(o, i: at))
 	end 'fails'
 	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
 end 'failArm'
 
 // failBody is what the arm of failArm gives for the failure block x.
 function failBody(o Op, x Operand) returns String
-	if optional(x) then return "\t\treturn {maxonGetter(o, x: x)}(x)\n"
-	return "\t\treturn Option.some({maxonGetter(o, x: x)}(x))\n"
+	if optional(x) then return "\t\treturn try {maxonGetter(o, x: x)}(x)\n"
+	return "\t\treturn {maxonGetter(o, x: x)}(x)\n"
 end 'failBody'
 
 // canFailArm is the arm of an operation that has a failure block, which instrCanFail asks only those of.
 function canFailArm(o Op) returns String
-	let at = match consumes failOperand(o) 'fails'
-		some(at) gives at
-		none panic("ir: {o.name} has no failure block, and is asked whether it can fail")
-	end 'fails'
+	let at = try failOperand(o) otherwise panic("ir: {o.name} has no failure block, and is asked whether it can fail")
 	let x = operandAt(o, i: at)
 	let body = "\t\treturn {maxonHas(o, x: x)}(x)\n" if optional(x) else "\t\treturn true\n"
 	return "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n{body}\tend '{maxonCase(o)}'\n"
@@ -247,15 +248,15 @@ end 'regsArm'
 function writesArm(o Op) returns String
 	var w = "\tif x.op == {maxonConst(o)} '{maxonCase(o)}'\n"
 	let body = match o.result 'result'
-		some(result) gives match result 'some'
+		written(result) gives match result 'some'
 			value gives "\t\tout.push(x.dst)\n"
 			optional gives "\t\tif x.dst != noReg 'value'\n\t\t\tout.push(x.dst)\n\t\tend 'value'\n"
 		end 'some'
-		none gives ""
+		unwritten gives ""
 	end 'result'
 	w = "{w}{body}"
 	for x in o.operands 'operands'
-		if x.kind == Kind.errorReg then w = "{w}\t\tif {maxonHas(o, x: x)}(x) 'error'\n\t\t\tout.push({maxonGetter(o, x: x)}(x).unwrap())\n\t\tend 'error'\n"
+		if x.kind == Kind.errorReg then w = "{w}\t\tif {maxonHas(o, x: x)}(x) 'error'\n\t\t\tout.push(try {maxonGetter(o, x: x)}(x) otherwise panic(\"ir: an error register that is not there\"))\n\t\tend 'error'\n"
 	end 'operands'
 	return "{w}\t\treturn\n\tend '{maxonCase(o)}'\n"
 end 'writesArm'

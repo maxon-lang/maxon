@@ -330,18 +330,24 @@ function elementsLeaf(text String, typeName String, numbers StringList) returns 
 	return JoinLeaf.make(text.clone(), typeName: typeName.clone(), shape: JoinShape.elements, atoms: elementsAtoms(numbers))
 end 'elementsLeaf'
 
+// JoinAnchor is whether the values of a pool need one of them beside them to meet, and which.
+union JoinAnchor
+	unanchored
+	needs(leaf JoinLeaf)
+end 'JoinAnchor'
+
 // JoinPool is the values that a multiset is drawn from: the anchor, where there is one, is a value that the others mostly need
 // beside them to meet, and the multiset usually holds it.
 type JoinPool
 	var leaves as JoinLeaves
-	var anchor as Option with JoinLeaf
+	var anchor as JoinAnchor
 
 	static function of(consumes leaves JoinLeaves) returns JoinPool
-		return JoinPool{leaves: leaves, anchor: Option.none}
+		return JoinPool{leaves: leaves, anchor: JoinAnchor.unanchored}
 	end 'of'
 
 	static function anchored(consumes anchor JoinLeaf, consumes leaves JoinLeaves) returns JoinPool
-		return JoinPool{leaves: leaves, anchor: Option.some(anchor)}
+		return JoinPool{leaves: leaves, anchor: JoinAnchor.needs(anchor)}
 	end 'anchored'
 end 'JoinPool'
 
@@ -356,23 +362,30 @@ function openPool(mutates rng Rand) returns JoinPool
 	return JoinPool.anchored(JoinLeaf.computed("[amt()]", typeName: "Amounts", shape: JoinShape.elements, atoms: elementsAtoms(["40"]), trace: "@amt "), leaves: [elementsLeaf("b\"ab\"", typeName: "ByteArray", numbers: ["97", "98"]), elementsLeaf("[1]", typeName: "Amounts", numbers: ["1"]), elementsLeaf("[500]", typeName: "Others", numbers: ["500"]), JoinLeaf.untyped("Array.create(0)", typeName: "Amounts", shape: JoinShape.elements, atoms: elementsAtoms(StringList.create(0))), elementsLeaf("wrap(5)", typeName: "Amounts", numbers: ["5"]), JoinLeaf.computed("wrap(amt())", typeName: "Amounts", shape: JoinShape.elements, atoms: elementsAtoms(["40"]), trace: "@amt ")])
 end 'openPool'
 
-// messageLeaf is a message of the service Desk through prefix, of one element where element is given.
-function messageLeaf(prefix String, element Option with String) returns JoinLeaf
+// JoinMessage is which message of the service Desk a value is: tick, or els of one element.
+union JoinMessage
+	tick
+	els(digits String)
+end 'JoinMessage'
+
+// messageLeaf is a message through prefix.
+function messageLeaf(prefix String, message JoinMessage) returns JoinLeaf
 	// A message of the service named bare is one of its instance of amounts.
 	let instance = "SX" if prefix == "Desk" else prefix.clone()
 	let typeName = "{instance}.Message"
-	if not element.isSome() then return JoinLeaf.make("{prefix}.Message.tick", typeName: typeName, shape: JoinShape.message, atoms: [JoinAtom.word("tick")])
-	let digits = element.clone().unwrap()
-	return JoinLeaf.make("{prefix}.Message.els([{digits}])", typeName: typeName, shape: JoinShape.message, atoms: [JoinAtom.word("els"), JoinAtom.word("1"), JoinAtom.word(digits.clone())])
+	return match message 'message'
+		tick gives JoinLeaf.make("{prefix}.Message.tick", typeName: typeName, shape: JoinShape.message, atoms: [JoinAtom.word("tick")])
+		els(digits) gives JoinLeaf.make("{prefix}.Message.els([{digits}])", typeName: typeName, shape: JoinShape.message, atoms: [JoinAtom.word("els"), JoinAtom.word("1"), JoinAtom.word(digits.clone())])
+	end 'message'
 end 'messageLeaf'
 
 function messagePool(mutates rng Rand) returns JoinPool
-	var leaves = [messageLeaf("Desk", element: Option.none), messageLeaf("Desk", element: Option.some("1")), messageLeaf("SX", element: Option.some("2"))]
+	var leaves = [messageLeaf("Desk", message: JoinMessage.tick), messageLeaf("Desk", message: JoinMessage.els("1")), messageLeaf("SX", message: JoinMessage.els("2"))]
 	if rng.chance(joinSecondInstancePercent) 'second'
-		leaves.push(messageLeaf("TX", element: Option.none))
-		leaves.push(messageLeaf("TX", element: Option.some("3")))
+		leaves.push(messageLeaf("TX", message: JoinMessage.tick))
+		leaves.push(messageLeaf("TX", message: JoinMessage.els("3")))
 	end 'second'
-	return JoinPool.anchored(messageLeaf("SX", element: Option.none), leaves: leaves)
+	return JoinPool.anchored(messageLeaf("SX", message: JoinMessage.tick), leaves: leaves)
 end 'messagePool'
 
 // functionLeaf is a function value, which gives result when it is given 7.
@@ -720,6 +733,11 @@ function drawnWraps(mutates rng Rand) returns JoinWraps
 	return wraps
 end 'drawnWraps'
 
+// drawAnchor puts the anchor of a pool into the multiset, most of the time.
+function drawAnchor(mutates rng Rand, mutates cores JoinLeaves, anchor JoinLeaf)
+	if rng.chance(joinAnchorPercent) then cores.push(anchor.clone())
+end 'drawAnchor'
+
 // drawJoinCase is the multiset of the seed. Seeds that follow one another draw the families in turn.
 export function drawJoinCase(seed Count) returns JoinCase
 	var rng = Rand.new(seed)
@@ -734,7 +752,10 @@ export function drawJoinCase(seed Count) returns JoinCase
 		size = 3
 	end 'three'
 	var cores = JoinLeaves.create(0)
-	if pool.anchor.isSome() and rng.chance(joinAnchorPercent) then cores.push(pool.anchor.clone().unwrap())
+	match pool.anchor 'anchor'
+		needs(leaf) then drawAnchor(rng, cores: cores, anchor: leaf)
+		unanchored then break
+	end 'anchor'
 	for drawn in rng.perm(pool.leaves.count()) 'leaves'
 		if cores.count() == size then break 'leaves'
 		cores.push((try pool.leaves.get(drawn) otherwise panic("fuzz: a value past its pool")).clone())

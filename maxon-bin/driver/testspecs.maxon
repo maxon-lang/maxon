@@ -54,19 +54,25 @@ enum SavedCall
 	awaiting = "awaiting"
 end 'SavedCall'
 
-// SavedRefusal is a member of `SavedSpec` that threw; name is none where the one asked for is a text no record holds.
+// RefusedSpec is the spec that a member of `SavedSpec` that threw was asked for: unnamed where that is a text no record holds.
+union RefusedSpec
+	unnamed
+	named(spec String)
+end 'RefusedSpec'
+
+// SavedRefusal is a member of `SavedSpec` that threw.
 type SavedRefusal
-	var name as Option with String
+	var name as RefusedSpec
 	var call as SavedCall
 
-	static function make(consumes name Option with String, call SavedCall) returns SavedRefusal
+	static function make(consumes name RefusedSpec, call SavedCall) returns SavedRefusal
 		return SavedRefusal{name: name, call: call}
 	end 'make'
 
 	function subject() returns String
 		return match consumes self.name.clone() 'named'
-			some(spec) gives "SavedSpec.{call.rawValue} of {spec}"
-			none gives "SavedSpec.{call.rawValue}"
+			named(spec) gives "SavedSpec.{call.rawValue} of {spec}"
+			unnamed gives "SavedSpec.{call.rawValue}"
 		end 'named'
 	end 'subject'
 end 'SavedRefusal'
@@ -80,22 +86,27 @@ enum SavedAskedOutcome
 	absent = "absent"
 end 'SavedAskedOutcome'
 
-// VectorRun is a vector that a test is running; argument is the one that the check for unread arguments asks about, if it
-// is what runs the vector.
+// VectorPurpose is what runs a vector: the check of its spec, or the check for unread arguments, which asks about one argument.
+union VectorPurpose
+	checking
+	askingAbout(argument String)
+end 'VectorPurpose'
+
+// VectorRun is a vector that a test is running.
 type VectorRun
 	var name as String
 	var id as String
-	var argument as Option with String
+	var purpose as VectorPurpose
 
-	static function make(name String, id String, consumes argument Option with String) returns VectorRun
-		return VectorRun{name: name.clone(), id: id.clone(), argument: argument}
+	static function make(name String, id String, consumes purpose VectorPurpose) returns VectorRun
+		return VectorRun{name: name.clone(), id: id.clone(), purpose: purpose}
 	end 'make'
 
 	// failureLine says, of a test that died or ran out of time, what it was running.
 	function failureLine() returns String
-		return match consumes self.argument.clone() 'asking'
-			some(asked) gives "while the check for unread arguments was asking vector {name} {id} about its argument {asked}"
-			none gives "while vector {name} {id} ran"
+		return match consumes self.purpose.clone() 'asking'
+			askingAbout(asked) gives "while the check for unread arguments was asking vector {name} {id} about its argument {asked}"
+			checking gives "while vector {name} {id} ran"
 		end 'asking'
 	end 'failureLine'
 
@@ -103,10 +114,42 @@ type VectorRun
 		var fields = JsonFields.new()
 		fields.text(doc, key: "spec", value: name)
 		fields.text(doc, key: "id", value: id)
-		if argument.isSome() then fields.text(doc, key: "argument", value: argument.clone().unwrap())
+		match purpose 'asking'
+			askingAbout(asked) then fields.text(doc, key: "argument", value: asked)
+			checking then break
+		end 'asking'
 		return fields.object(doc)
 	end 'json'
 end 'VectorRun'
+
+// RunningVector is the vector that a test is running: the one begun last whose check has not ended.
+union RunningVector
+	noVector
+	running(run VectorRun)
+
+	function isRunning() returns bool
+		return match self 'vector'
+			running(_) gives true
+			noVector gives false
+		end 'vector'
+	end 'isRunning'
+
+	// isOf is whether a vector of the spec name is running.
+	function isOf(name String) returns bool
+		return match self 'vector'
+			running(run) gives run.name == name
+			noVector gives false
+		end 'vector'
+	end 'isOf'
+
+	// isVector is whether the vector id is running.
+	function isVector(id String) returns bool
+		return match self 'vector'
+			running(run) gives run.id == id
+			noVector gives false
+		end 'vector'
+	end 'isVector'
+end 'RunningVector'
 
 type SavedReason
 	var kind as SavedReasonKind
@@ -135,11 +178,11 @@ type SavedCheck
 	var passed as Count
 	var failed as Count
 	var data as Count
-	var part as Option with String
+	var part as SpecPart
 	var outcome as SavedCheckOutcome
 	var reasons as SavedReasons
 
-	static function make(name String, vectors Count, passed Count, failed Count, data Count, consumes part Option with String, outcome SavedCheckOutcome) returns SavedCheck
+	static function make(name String, vectors Count, passed Count, failed Count, data Count, consumes part SpecPart, outcome SavedCheckOutcome) returns SavedCheck
 		return SavedCheck{name: name.clone(), vectors: vectors, passed: passed, failed: failed, data: data, part: part, outcome: outcome, reasons: SavedReasons.create(0)}
 	end 'make'
 
@@ -147,7 +190,7 @@ type SavedCheck
 	// every part counts the data lines whole.
 	static function combined(checks SavedChecks) returns SavedCheck
 		var total = (try checks.first() otherwise panic("test: no check to combine")).clone()
-		total.part = Option.none
+		total.part = SpecPart.whole
 		for i in 1 upto checks.count() 'others'
 			total.add(checks.get(i))
 		end 'others'
@@ -202,7 +245,10 @@ type SavedCheck
 		let leftOut = self.leftOutCount()
 		if leftOut > 0 then headline = "{headline}, {leftOut} left out"
 		if data > 0 then headline = "{headline}, {counted(data, one: "data line", many: "data lines")}"
-		if part.isSome() then headline = "{headline}, part {part.clone().unwrap()}"
+		match part 'part'
+			part(text) then headline = "{headline}, part {text}"
+			whole then break
+		end 'part'
 		var block = "{indent}{headline}\n"
 		for reason in reasons 'reasons'
 			block = "{block}{indent}{reportIndent}{reason.count} {reason.kind.label()}: {reason.reason}\n"
@@ -220,7 +266,10 @@ type SavedCheck
 		let leftOut = self.leftOutCount()
 		if leftOut > 0 then fields.number(doc, key: "leftOut", value: leftOut)
 		if data > 0 then fields.number(doc, key: "data", value: data)
-		if part.isSome() then fields.text(doc, key: "part", value: part.clone().unwrap())
+		match part 'part'
+			part(text) then fields.text(doc, key: "part", value: text)
+			whole then break
+		end 'part'
 		if reasons.count() > 0 'reasoned'
 			var listed = JsonNodeIdArray.create(0)
 			for reason in reasons 'reasons'
@@ -270,11 +319,10 @@ type SpecLog
 	var checks as SavedChecks
 	var asked as SavedAskedList
 	var refusals as SavedRefusals
-	// underWay is the vector begun last whose check has not ended.
-	var underWay as Option with VectorRun
+	var underWay as RunningVector
 
 	static function new() returns SpecLog
-		return SpecLog{opened: ast.StringList.create(0), openedSaved: ast.StringList.create(0), checks: SavedChecks.create(0), asked: SavedAskedList.create(0), refusals: SavedRefusals.create(0), underWay: Option.none}
+		return SpecLog{opened: ast.StringList.create(0), openedSaved: ast.StringList.create(0), checks: SavedChecks.create(0), asked: SavedAskedList.create(0), refusals: SavedRefusals.create(0), underWay: RunningVector.noVector}
 	end 'new'
 
 	function hasChecked(name String) returns bool
@@ -304,7 +352,7 @@ type SpecLog
 	function take(mutates self, consumes record SavedRecord)
 		match consumes record 'record'
 			opened(name, origin) then self.open(name, origin: origin)
-			vectorBegan(run) then underWay = Option.some(run)
+			vectorBegan(run) then underWay = RunningVector.running(run)
 			checked(check) then self.finishCheck(check)
 			reasoned(name, reason) then self.addReason(name, reason: reason)
 			asked(answer) then asked.push(answer)
@@ -318,7 +366,7 @@ type SpecLog
 	end 'open'
 
 	function finishCheck(mutates self, consumes check SavedCheck)
-		if underWay.isSome() and underWay.clone().unwrap().name == check.name then underWay = Option.none
+		if underWay.isOf(check.name) then underWay = RunningVector.noVector
 		checks.push(check)
 	end 'finishCheck'
 
@@ -389,103 +437,107 @@ end 'wentOnPast'
 union SpecPart
 	whole
 	part(text String)
-	malformed
+
+	// variableValue is the part as the field and the variable of the part name it.
+	function variableValue() returns String
+		return match consumes self.clone() 'part'
+			part(named) gives named
+			whole gives ""
+		end 'part'
+	end 'variableValue'
 end 'SpecPart'
 
-function specPartOf(text String) returns SpecPart
+function specPartOf(text String) returns SpecPart throws Miss
 	if text == "" then return SpecPart.whole
 	let sides = text.split(specPartSeparator)
-	if sides.count() != 2 then return SpecPart.malformed
-	let index = protocolNumber(sides.get(0))
-	let count = protocolNumber(sides.get(1))
-	if not index.isSome() or not count.isSome() then return SpecPart.malformed
-	let k = index.unwrap()
-	if k < 1 or k > count.unwrap() then return SpecPart.malformed
+	if sides.count() != 2 then throw Miss.notFound
+	let k = try protocolNumber(sides.get(0))
+	let count = try protocolNumber(sides.get(1))
+	if k < 1 or k > count then throw Miss.notFound
 	return SpecPart.part(text.clone())
 end 'specPartOf'
 
-// savedRecordOf is the record of a spec that the fields of the launch of token are, or none.
-function savedRecordOf(fields StringArray, token String) returns Option with SavedRecord
-	if fields.count() < 2 or fields.get(1) != token then return Option.none
+// savedRecordOf is the record of a spec that the fields of the launch of token are, and throws where they are none.
+function savedRecordOf(fields StringArray, token String) returns SavedRecord throws Miss
+	if fields.count() < 2 or fields.get(1) != token then throw Miss.notFound
 	let tag = fields.get(0)
 	if tag == specOpenedTag 'opened'
-		if fields.count() != 4 then return Option.none
-		let origin = try SavedOrigin.fromName(fields.get(3)) otherwise return Option.none
-		return Option.some(SavedRecord.opened(fields.get(2).clone(), origin: origin))
+		if fields.count() != 4 then throw Miss.notFound
+		let origin = try SavedOrigin.fromName(fields.get(3)) otherwise throw Miss.notFound
+		return SavedRecord.opened(fields.get(2).clone(), origin: origin)
 	end 'opened'
 	if tag == specVectorTag 'vector'
-		if fields.count() != 5 then return Option.none
-		return Option.some(SavedRecord.vectorBegan(VectorRun.make(fields.get(2), id: fields.get(3), argument: textOfField(fields.get(4)))))
+		if fields.count() != 5 then throw Miss.notFound
+		let purpose = try VectorPurpose.askingAbout(try textOfField(fields.get(4))) otherwise VectorPurpose.checking
+		return SavedRecord.vectorBegan(VectorRun.make(fields.get(2), id: fields.get(3), purpose: purpose))
 	end 'vector'
-	if tag == specCountsTag then return countsRecordOf(fields)
-	if tag == specReasonTag then return reasonRecordOf(fields)
-	if tag == specAskedTag then return askedRecordOf(fields)
-	if tag == specRefusedTag then return refusedRecordOf(fields)
-	return Option.none
+	if tag == specCountsTag then return try countsRecordOf(fields)
+	if tag == specReasonTag then return try reasonRecordOf(fields)
+	if tag == specAskedTag then return try askedRecordOf(fields)
+	if tag == specRefusedTag then return try refusedRecordOf(fields)
+	throw Miss.notFound
 end 'savedRecordOf'
 
-function countsRecordOf(fields StringArray) returns Option with SavedRecord
-	if fields.count() != 9 then return Option.none
-	let vectors = protocolNumber(fields.get(3))
-	let passed = protocolNumber(fields.get(4))
-	let failed = protocolNumber(fields.get(5))
-	let data = protocolNumber(fields.get(6))
-	if not vectors.isSome() or not passed.isSome() or not failed.isSome() or not data.isSome() then return Option.none
-	var part as Option with String
-	part = Option.none
-	match consumes specPartOf(fields.get(7)) 'part'
-		whole then break
-		part(text) then part = Option.some(text)
-		malformed then return Option.none
-	end 'part'
-	let outcome = try SavedCheckOutcome.fromRawValue(fields.get(8)) otherwise return Option.none
-	return Option.some(SavedRecord.checked(SavedCheck.make(fields.get(2), vectors: vectors.unwrap(), passed: passed.unwrap(), failed: failed.unwrap(), data: data.unwrap(), part: part, outcome: outcome)))
+function countsRecordOf(fields StringArray) returns SavedRecord throws Miss
+	if fields.count() != 9 then throw Miss.notFound
+	let vectors = try protocolNumber(fields.get(3))
+	let passed = try protocolNumber(fields.get(4))
+	let failed = try protocolNumber(fields.get(5))
+	let data = try protocolNumber(fields.get(6))
+	let part = try specPartOf(fields.get(7))
+	let outcome = try SavedCheckOutcome.fromRawValue(fields.get(8)) otherwise throw Miss.notFound
+	return SavedRecord.checked(SavedCheck.make(fields.get(2), vectors: vectors, passed: passed, failed: failed, data: data, part: part, outcome: outcome))
 end 'countsRecordOf'
 
-function refusedRecordOf(fields StringArray) returns Option with SavedRecord
-	if fields.count() != 4 then return Option.none
-	let call = try SavedCall.fromRawValue(fields.get(3)) otherwise return Option.none
-	return Option.some(SavedRecord.refused(SavedRefusal.make(textOfField(fields.get(2)), call: call)))
+function refusedRecordOf(fields StringArray) returns SavedRecord throws Miss
+	if fields.count() != 4 then throw Miss.notFound
+	let call = try SavedCall.fromRawValue(fields.get(3)) otherwise throw Miss.notFound
+	let spec = try RefusedSpec.named(try textOfField(fields.get(2))) otherwise RefusedSpec.unnamed
+	return SavedRecord.refused(SavedRefusal.make(spec, call: call))
 end 'refusedRecordOf'
 
-// textOfField is the text of a field that a record leaves empty where there is none to hold.
-function textOfField(field String) returns Option with String
-	if field == "" then return Option.none
-	return Option.some(field.clone())
+// textOfField is the text of a field, which a record leaves empty where it holds no text.
+function textOfField(field String) returns String throws Miss
+	if field == "" then throw Miss.notFound
+	return field.clone()
 end 'textOfField'
 
-function reasonRecordOf(fields StringArray) returns Option with SavedRecord
-	if fields.count() != 6 then return Option.none
-	let kind = try SavedReasonKind.fromRawValue(fields.get(3)) otherwise return Option.none
-	let count = protocolNumber(fields.get(4))
-	if not count.isSome() then return Option.none
-	return Option.some(SavedRecord.reasoned(fields.get(2).clone(), reason: SavedReason.make(kind, count: count.unwrap(), reason: fields.get(5))))
+function reasonRecordOf(fields StringArray) returns SavedRecord throws Miss
+	if fields.count() != 6 then throw Miss.notFound
+	let kind = try SavedReasonKind.fromRawValue(fields.get(3)) otherwise throw Miss.notFound
+	let count = try protocolNumber(fields.get(4))
+	return SavedRecord.reasoned(fields.get(2).clone(), reason: SavedReason.make(kind, count: count, reason: fields.get(5)))
 end 'reasonRecordOf'
 
-function askedRecordOf(fields StringArray) returns Option with SavedRecord
-	if fields.count() != 6 then return Option.none
-	let outcome = try SavedAskedOutcome.fromRawValue(fields.get(4)) otherwise return Option.none
-	return Option.some(SavedRecord.asked(SavedAsked.make(fields.get(2), id: fields.get(3), outcome: outcome, reason: fields.get(5))))
+function askedRecordOf(fields StringArray) returns SavedRecord throws Miss
+	if fields.count() != 6 then throw Miss.notFound
+	let outcome = try SavedAskedOutcome.fromRawValue(fields.get(4)) otherwise throw Miss.notFound
+	return SavedRecord.asked(SavedAsked.make(fields.get(2), id: fields.get(3), outcome: outcome, reason: fields.get(5)))
 end 'askedRecordOf'
 
-// vectorProblem is why no spec of the run ran the vector id, or none when one did: a test that died running it ran it.
-function vectorProblem(files UnitResultFiles, id String) returns Option with String
+// vectorProblem throws why no spec of the run ran the one vector that it was asked to check: a test that died running it ran it.
+function vectorProblem(files UnitResultFiles, asked AskedVector) throws RunFault
+	var id as String
+	match consumes asked.clone() 'asked'
+		only(wanted) then id = wanted
+		everyVector then return
+	end 'asked'
 	var leftOut = ast.StringList.create(0)
 	for file in files 'files'
 		for result in file.results 'results'
-			if result.vectorUnderWay.isSome() and result.vectorUnderWay.clone().unwrap().id == id then return Option.none
+			if result.vectorUnderWay.isVector(id) then return
 			for answer in result.specs.asked 'asked'
 				if answer.id != id then continue 'asked'
 				match answer.outcome 'outcome'
-					ran then return Option.none
+					ran then return
 					leftOut then leftOut.push("by {answer.name}: {answer.reason}")
 					absent then continue 'asked'
 				end 'outcome'
 			end 'asked'
 		end 'results'
 	end 'files'
-	if leftOut.count() > 0 then return Option.some("vector {id} is left out {leftOut.joined(separator: "; ")}")
-	return Option.some("no spec that ran has vector {id}")
+	if leftOut.count() > 0 then throw RunFault.failed("vector {id} is left out {leftOut.joined(separator: "; ")}")
+	throw RunFault.failed("no spec that ran has vector {id}")
 end 'vectorProblem'
 
 // savedSpecNames are the specs saved in the project that a run in directory reads its saved specs from (`__SpecCopy.root`),
@@ -508,21 +560,36 @@ function savedSpecNames(directory FilePath, mutates problems ast.StringList) ret
 	return names
 end 'savedSpecNames'
 
+// VectorNote is what a run says of the one vector that it was to check.
+union VectorNote
+	unremarked
+	notRun(why String)
+
+	function isNotRun() returns bool
+		return match self 'note'
+			notRun(_) gives true
+			unremarked gives false
+		end 'note'
+	end 'isNotRun'
+end 'VectorNote'
+
 // RunNotes are what a run says of its specs as a whole: why none ran the vector it was to check, which fails it, and on a
 // run of the whole project the saved specs that no test opened, with why some could not be read.
 type RunNotes
-	var vectorNotRun as Option with String
+	var vectorNotRun as VectorNote
 	var unopened as ast.StringList
 	var unlisted as ast.StringList
 
 	static function none() returns RunNotes
-		return RunNotes{vectorNotRun: Option.none, unopened: ast.StringList.create(0), unlisted: ast.StringList.create(0)}
+		return RunNotes{vectorNotRun: VectorNote.unremarked, unopened: ast.StringList.create(0), unlisted: ast.StringList.create(0)}
 	end 'none'
 
 	static function of(files UnitResultFiles, flags TestFlags, bailed bool) returns RunNotes
 		var notes = RunNotes.none()
 		if flags.compilesOnly then return notes
-		if flags.vector.isSome() then notes.vectorNotRun = vectorProblem(files, id: flags.vector.clone().unwrap())
+		try vectorProblem(files, asked: flags.vector) otherwise (fault) 'unrun'
+			notes.vectorNotRun = VectorNote.notRun(fault.message())
+		end 'unrun'
 		if not flags.runsWholeProject() or bailed then return notes
 		var opened = ast.StringList.create(0)
 		for file in files 'files'
@@ -539,7 +606,10 @@ type RunNotes
 	// text are the lines of the notes under a text report.
 	function text(color bool) returns String
 		var block = ""
-		if vectorNotRun.isSome() then block = "{painted(" {vectorNotRun.clone().unwrap()}", code: sgrRed, color: color)}\n"
+		match vectorNotRun 'vector'
+			notRun(why) then block = "{painted(" {why}", code: sgrRed, color: color)}\n"
+			unremarked then break
+		end 'vector'
 		if unopened.count() > 0 then block = "{block} {counted(unopened.count(), one: "saved spec", many: "saved specs")} no test opened: {unopened.joined(separator: ", ")}\n"
 		for problem in unlisted 'unlisted'
 			block = "{block} not every saved spec that no test opened is named: {problem}\n"
@@ -548,7 +618,10 @@ type RunNotes
 	end 'text'
 
 	function addJson(mutates doc JsonDoc, mutates fields JsonFields)
-		if vectorNotRun.isSome() then fields.text(doc, key: "vectorNotRun", value: vectorNotRun.clone().unwrap())
+		match vectorNotRun 'vector'
+			notRun(why) then fields.text(doc, key: "vectorNotRun", value: why)
+			unremarked then break
+		end 'vector'
 		if unopened.count() > 0 then fields.node("unopenedSpecs", value: stringsJson(doc, texts: unopened))
 		if unlisted.count() > 0 then fields.node("unlistedSpecDirectories", value: stringsJson(doc, texts: unlisted))
 	end 'addJson'

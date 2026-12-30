@@ -60,13 +60,13 @@ typealias LaterTargetMetrics = Array with LaterTargetMetric
 
 typealias LaterRemadeMetrics = Array with LaterRemadeMetric
 
-function compilerLintRemadeBound(target String) returns Option with Count
-	if target == "x64-windows" then return Option.some(remadeBoundX64Windows)
-	if target == "x64-linux" then return Option.some(remadeBoundX64Linux)
-	if target == "arm64-linux" then return Option.some(remadeBoundArm64Linux)
-	if target == "arm64-macos" then return Option.some(remadeBoundArm64Macos)
-	if target == "wasm32-wasi" then return Option.some(remadeBoundWasm32Wasi)
-	return Option.none
+function compilerLintRemadeBound(target String) returns Count throws Miss
+	if target == "x64-windows" then return remadeBoundX64Windows
+	if target == "x64-linux" then return remadeBoundX64Linux
+	if target == "arm64-linux" then return remadeBoundArm64Linux
+	if target == "arm64-macos" then return remadeBoundArm64Macos
+	if target == "wasm32-wasi" then return remadeBoundWasm32Wasi
+	throw Miss.notFound
 end 'compilerLintRemadeBound'
 
 function remadeModuleLines(remades LaterRemadeMetrics, target String) returns String
@@ -80,10 +80,15 @@ function remadeModuleLines(remades LaterRemadeMetrics, target String) returns St
 	return "\n{lines.joined(separator: "\n")}"
 end 'remadeModuleLines'
 
+union TestlessPass
+	skipped
+	ran(detail String)
+end 'TestlessPass'
+
 function checkCompilerLintMetrics(metricsText String) throws sys.Failure
 	var sawTestless = false
 	// What the second pass ran for, and the lines that name what made it of the whole program.
-	var testlessRanFor = Option.none as Option with String
+	var testlessRanFor = TestlessPass.skipped
 	var causes = StringArray.create(0)
 	var targets = LaterTargetMetrics.create(0)
 	var remades = LaterRemadeMetrics.create(0)
@@ -101,7 +106,7 @@ function checkCompilerLintMetrics(metricsText String) throws sys.Failure
 			let scope = cols.get(2)
 			let modules = cols.get(3)
 			if status == lintTestlessRan 'ran'
-				testlessRanFor = Option.some("{scope}: {modules}" if modules != "" else scope.clone())
+				testlessRanFor = TestlessPass.ran("{scope}: {modules}" if modules != "" else scope.clone())
 			end 'ran' else if status != lintTestlessSkipped 'unknownStatus'
 				throw sys.fail("lint {compilerRoot}: unknown testless status `{status}` in metrics row: {line}")
 			end 'unknownStatus'
@@ -119,16 +124,13 @@ function checkCompilerLintMetrics(metricsText String) throws sys.Failure
 	end 'lines'
 	if not sawTestless then throw sys.fail("lint {compilerRoot}: metrics output is missing a `{lintTestlessRow}` row")
 	match consumes testlessRanFor 'ran'
-		some(detail) then throw sys.fail("lint {compilerRoot}: testless pass ran ({detail}); a .maxtest declaration collided with non-test code and forced a second full pass{causes.joined(separator: "")}")
-		none then break
+		ran(detail) then throw sys.fail("lint {compilerRoot}: testless pass ran ({detail}); a .maxtest declaration collided with non-test code and forced a second full pass{causes.joined(separator: "")}")
+		skipped then break
 	end 'ran'
 	for entry in targets 'targets'
 		if entry.mode == lintModeWhole then throw sys.fail("lint {compilerRoot}: later target {entry.target} fell back to a {lintModeWhole} compile ({entry.remadeCount} modules)")
 		if entry.mode != lintModeIncremental then throw sys.fail("lint {compilerRoot}: unknown {lintLaterTargetRow} mode `{entry.mode}` for target {entry.target}")
-		let bound = match compilerLintRemadeBound(entry.target) 'bound'
-			some(limit) gives limit
-			none throws sys.fail("lint {compilerRoot}: unknown target `{entry.target}` in metrics; add it to compilerLintRemadeBound in {lintBoundSource}")
-		end 'bound'
+		let bound = try compilerLintRemadeBound(entry.target) otherwise throw sys.fail("lint {compilerRoot}: unknown target `{entry.target}` in metrics; add it to compilerLintRemadeBound in {lintBoundSource}")
 		if entry.remadeCount > bound 'exceeded'
 			let details = remadeModuleLines(remades, target: entry.target)
 			throw sys.fail("lint {compilerRoot}: target {entry.target} remade {entry.remadeCount} modules (bound {bound}){details}\nIf a module rightly varies by target, raise its bound in compilerLintRemadeBound in {lintBoundSource}.")

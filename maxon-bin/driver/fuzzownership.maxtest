@@ -9,7 +9,11 @@ typealias StagePicks = Array with fuzz.OwnershipPicks
 
 typealias Probes = Array with StageProbe
 
-typealias StageProbe = Option with fuzz.RefusalStage
+// StageProbe is what stands beside the cases of a stage: nothing, or a declaration that is refused at a stage of its own.
+union StageProbe
+	alone
+	beside(stage fuzz.RefusalStage)
+end 'StageProbe'
 
 // refusedAtStage is a declaration that the check refuses at stage.
 function refusedAtStage(stage fuzz.RefusalStage) returns String
@@ -39,9 +43,9 @@ function stagePicks(library String) returns StagePicks
 	return picks
 end 'stagePicks'
 
-// stageFault is why what the check reports of the program of the cases of stage, beside a probe, is not what the stages they
-// and the probe state give, or none. lines are the program's, which the probe's follow.
-function stageFault(checked GeneratedRun, program fuzz.OwnershipProgram, stage fuzz.RefusalStage, probe Option with fuzz.RefusalStage) returns Option with String
+// stageFault throws why what the check reports of the program of the cases of stage, beside a probe, is not what the stages they
+// and the probe state give. lines are the program's, which the probe's follow.
+function stageFault(checked GeneratedRun, program fuzz.OwnershipProgram, stage fuzz.RefusalStage, probe StageProbe) throws RunFault
 	var lines = 0 as Count
 	for _ in program.source.split("\n") 'lines'
 		lines = table.successor(lines)
@@ -60,22 +64,25 @@ function stageFault(checked GeneratedRun, program fuzz.OwnershipProgram, stage f
 		ofCases.rejectedLines.push(line)
 	end 'errors'
 	let verdict = errorVerdict(ofCases, units: program.cases)
-	if not verdict.explained then return joinedFaults(verdict.faults)
+	if not verdict.explained 'forwarded'
+		try joinedFaults(verdict.faults)
+		return
+	end 'forwarded'
 	let casesReported = match probe 'cases'
-		some(other) gives stage.ordinal <= other.ordinal
-		none gives true
+		beside(other) gives stage.ordinal <= other.ordinal
+		alone gives true
 	end 'cases'
 	let probeReported = match probe 'declaration'
-		some(other) gives other.ordinal <= stage.ordinal
-		none gives false
+		beside(other) gives other.ordinal <= stage.ordinal
+		alone gives false
 	end 'declaration'
-	if probed != probeReported then return Option.some("the declaration beside them is {"reported" if probed else "not reported"}: {checked.rejectedText}")
+	if probed != probeReported then throw RunFault.failed("the declaration beside them is {"reported" if probed else "not reported"}: {checked.rejectedText}")
 	var wrong = project.CountList.create(0)
 	for unit in program.cases 'cases'
 		if verdict.refused.contains(unit.unitNumber()) != casesReported then wrong.push(unit.unitNumber())
 	end 'cases'
-	if wrong.count() == 0 then return Option.none
-	return Option.some("these are {"not reported" if casesReported else "reported"}:{unitsText(program.cases, numbers: wrong)}")
+	if wrong.count() == 0 then return
+	throw RunFault.failed("these are {"not reported" if casesReported else "reported"}:{unitsText(program.cases, numbers: wrong)}")
 end 'stageFault'
 
 // holdStage panics where the check of the sampled cases of stage, alone or beside a declaration of any stage, reports other than
@@ -90,22 +97,23 @@ function holdStage(stage fuzz.RefusalStage)
 	if picked.count() == 0 then panic("fuzz: no case of the sample is refused at stage {stage.name}")
 	let program = fuzz.generateOwnershipOf(picked, library: library)
 	var probes = Probes.create(0)
-	probes.push(Option.none)
+	probes.push(StageProbe.alone)
 	for other in fuzz.RefusalStage.allCases 'stages'
-		probes.push(Option.some(other))
+		probes.push(StageProbe.beside(other))
 	end 'stages'
 	var faults = ""
 	for probe in probes 'probes'
 		let source = match probe 'source'
-			some(other) gives "{program.source}\n{refusedAtStage(other)}"
-			none gives program.source.clone()
+			beside(other) gives "{program.source}\n{refusedAtStage(other)}"
+			alone gives program.source.clone()
 		end 'source'
 		let beside = match probe 'beside'
-			some(other) gives "beside a refusal of stage {other.name}"
-			none gives "alone"
+			beside(other) gives "beside a refusal of stage {other.name}"
+			alone gives "alone"
 		end 'beside'
-		let fault = stageFault(unitsRun(options, source: source, runs: false), program: program, stage: stage, probe: probe)
-		if fault.isSome() then faults = "{faults}\nthe cases of stage {stage.name}, {beside}: {fault.unwrap()}"
+		try stageFault(unitsRun(options, source: source, runs: false), program: program, stage: stage, probe: probe) otherwise (fault) 'refused'
+			faults = "{faults}\nthe cases of stage {stage.name}, {beside}: {fault.message()}"
+		end 'refused'
 	end 'probes'
 	if faults != "" then panic("fuzz:{faults}")
 	process.ended()
@@ -140,8 +148,12 @@ test 'the ownership lane fails two forms of a program that get other codes for a
 	direct.stdout = "one\ntwo\n"
 	var awaited = GeneratedRun.new()
 	awaited.stdout = "one\nthree\n"
-	if outputDifference(direct, second: direct, forms: forms).isSome() then panic("fuzz: one output in both forms is a difference")
-	waitsFaultSays("an output that differs", fault: outputDifference(direct, second: awaited, forms: forms), fragment: "at line 2 the direct form prints 'two' where the awaited one prints 'three'")
+	try outputDifference(direct, second: direct, forms: forms) otherwise panic("fuzz: one output in both forms is a difference")
+	var differs = ""
+	try outputDifference(direct, second: awaited, forms: forms) otherwise (fault) 'differs'
+		differs = fault.message()
+	end 'differs'
+	waitsFaultSays("an output that differs", said: differs, fragment: "at line 2 the direct form prints 'two' where the awaited one prints 'three'")
 end 'the ownership lane fails two forms of a program that get other codes for a case or print other lines'
 
 // cellFaults are what the check of a program of cells says against what each states: an error that its cell does not carry or
@@ -158,12 +170,11 @@ function cellFaults(of fuzz.FormTable, impossible bool, calm bool, pick fuzz.Hel
 	var refused = project.CountList.create(0)
 	for (i, code) in checked.rejectedCodes.enumerated() 'errors'
 		let line = try checked.rejectedLines.get(i) otherwise panic("fuzz: an error with no line")
-		let at = unitAt(program.cases, line: line)
-		if not at.isSome() 'outside'
+		let at = try unitAt(program.cases, line: line) otherwise 'outside'
 			text = "{text}\n{code} at line {line}, of no cell"
 			continue 'errors'
 		end 'outside'
-		let unit = try program.cases.get(at.unwrap()) otherwise panic("fuzz: no case at its place")
+		let unit = try program.cases.get(at) otherwise panic("fuzz: no case at its place")
 		refused.push(unit.unitNumber())
 		let accepted = not impossible and (calm or not unit.refused())
 		if accepted or not unit.expects(code) then text = "{text}\n{code} at line {line}: {unit.text()}"
@@ -213,15 +224,15 @@ function builtinLenders() returns ast.StringList
 end 'builtinLenders'
 
 // nameAfter is the name that the header of a declaration gives after word, up to what follows it.
-function nameAfter(line String, word String) returns Option with String
+function nameAfter(line String, word String) returns String throws Miss
 	let words = line.split(" ")
 	for (at, one) in words.enumerated() 'words'
 		if one != word then continue 'words'
 		let next = try at + 1 otherwise panic("fuzz: a line past memory")
-		let named = try words.get(next) otherwise return Option.none
-		return Option.some((try named.split("(").get(0) otherwise panic("fuzz: a declaration of no name")).clone())
+		let named = try words.get(next) otherwise throw Miss.notFound
+		return (try named.split("(").get(0) otherwise panic("fuzz: a declaration of no name")).clone()
 	end 'words'
-	return Option.none
+	throw Miss.notFound
 end 'nameAfter'
 
 // libraryLenders are the types, or the functions of no type, of the library's public declarations that give a borrowed
@@ -235,14 +246,11 @@ function libraryLenders() returns ast.StringList
 		for line in (try File.readText(path) otherwise panic("fuzz: {source} is not read")).split("\n") 'lines'
 			if not line.startsWith("\t") 'header'
 				for word in ["type", "extension", "interface", "union", "enum"] 'kinds'
-					match nameAfter(line, word: word) 'named'
-						some(name) then owner = name.clone()
-						none then continue 'kinds'
-					end 'named'
+					owner = try nameAfter(line, word: word) otherwise continue 'kinds'
 				end 'kinds'
 			end 'header'
 			if not line.contains("public function") or not line.contains("returns borrowed") then continue 'lines'
-			let name = owner.clone() if line.startsWith("\t") else nameAfter(line, word: "function").unwrap()
+			let name = owner.clone() if line.startsWith("\t") else (try nameAfter(line, word: "function") otherwise panic("nameAfter found nothing"))
 			if not out.contains(name) then out.push(name)
 		end 'lines'
 	end 'files'
@@ -313,9 +321,9 @@ function moveCounterpart(destination fuzz.HeldDestination) returns MoveCounterpa
 	end 'destination'
 end 'moveCounterpart'
 
-// destWithout is why the table of forms has no destination for a destination of a move in the check, none where it has one.
-function destWithout(kind check.OwnDestKind) returns Option with String
-	return match kind 'kind'
+// destWithout throws why the table of forms has no destination for a destination of a move in the check.
+function destWithout(kind check.OwnDestKind) throws RunFault
+	match kind 'kind'
 		destVariable or
 		destParameter or
 		destField or
@@ -324,14 +332,14 @@ function destWithout(kind check.OwnDestKind) returns Option with String
 		destLiteral or
 		destMatch or
 		destClosure or
-		destBinding gives Option.none
-		destResult gives Option.some("the value of a conditional or of a match is a source of the table")
-		destCast gives Option.some("the operand of a cast is a source of the table")
-		destTry gives Option.some("the result of a try is a source of the table")
-		destDestructor gives Option.some("a destructor takes its receiver as a consumes parameter does, and what holds a borrow has none")
-		destAwait gives Option.some("an await takes a promise, which the table reads and keeps nowhere")
-		destCaught gives Option.some("an error that a handler names is the one thrown to it, which destThrow keeps")
-		destPassedOn gives Option.some("an error that is passed on leaves the function as a thrown one does")
+		destBinding then return
+		destResult throws RunFault.failed("the value of a conditional or of a match is a source of the table")
+		destCast throws RunFault.failed("the operand of a cast is a source of the table")
+		destTry throws RunFault.failed("the result of a try is a source of the table")
+		destDestructor throws RunFault.failed("a destructor takes its receiver as a consumes parameter does, and what holds a borrow has none")
+		destAwait throws RunFault.failed("an await takes a promise, which the table reads and keeps nowhere")
+		destCaught throws RunFault.failed("an error that a handler names is the one thrown to it, which destThrow keeps")
+		destPassedOn throws RunFault.failed("an error that is passed on leaves the function as a thrown one does")
 	end 'kind'
 end 'destWithout'
 
@@ -359,15 +367,15 @@ function dropCounterpart(kind check.OwnDropKind) returns DropCounterpart
 	end 'kind'
 end 'dropCounterpart'
 
-// dropsNothing is why the check ends nothing that a conflict takes from the lender, none where a drop answers with the conflict.
-function dropsNothing(of fuzz.HeldConflict) returns Option with String
-	return match of 'conflict'
+// dropsNothing throws why the check ends nothing that a conflict takes from the lender, and returns where a drop answers with it.
+function dropsNothing(of fuzz.HeldConflict) throws RunFault
+	match of 'conflict'
 		replaced or
 		moved or
 		ended or
 		exchanged or
-		scopeEnded gives Option.none
-		changed gives Option.some("a change in place drops nothing of the lender")
+		scopeEnded then return
+		changed throws RunFault.failed("a change in place drops nothing of the lender")
 	end 'conflict'
 end 'dropsNothing'
 
@@ -423,10 +431,18 @@ test 'the destinations and conflicts of the table of forms and the enums of the 
 	var faults = ""
 	for kind in check.OwnDestKind.allCases 'kinds'
 		let named = destinationsOf(kind).count() > 0
-		if named == destWithout(kind).isSome() then faults = "{faults}\n{kind.name} has {"a destination and a reason to have none" if named else "no destination and no reason"}"
+		var without = false
+		try destWithout(kind) otherwise 'none'
+			without = true
+		end 'none'
+		if named == without then faults = "{faults}\n{kind.name} has {"a destination and a reason to have none" if named else "no destination and no reason"}"
 	end 'kinds'
 	for of in fuzz.HeldConflict.allCases 'conflicts'
-		if dropsSomething(of) == dropsNothing(of).isSome() then faults = "{faults}\n{of.name} drops what its reason says it does not, or nothing with no reason"
+		var nothing = false
+		try dropsNothing(of) otherwise 'why'
+			nothing = true
+		end 'why'
+		if dropsSomething(of) == nothing then faults = "{faults}\n{of.name} drops what its reason says it does not, or nothing with no reason"
 		var changed = false
 		for kind in check.ChangeKind.allCases 'changes'
 			if changesOfConflict(of).contains(kind) then changed = true

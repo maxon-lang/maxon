@@ -31,11 +31,14 @@ function linkedImageOf(source String, machine ast.Target, label String) returns 
 	options.target = machine.clone()
 	var errs = diag.ErrorList.create(0)
 	var start = CompileStart.alone(options, compilesRuntime: true, errs: errs)
-	let compiled = start.image(ProgramSource.runtimeTest(file.clone()), errs: errs)
+	let compiled = try start.image(ProgramSource.runtimeTest(file.clone()), errs: errs) otherwise 'unlinked'
+		process.ended()
+		panic("{label}, {machine.name()}: {joinErrors(errs)}")
+	end 'unlinked'
 	process.ended()
-	if errs.count() > 0 or not compiled.isSome() then panic("{label}, {machine.name()}: {joinErrors(errs)}")
+	if errs.count() > 0 then panic("{label}, {machine.name()}: {joinErrors(errs)}")
 	made.ended()
-	return compiled.unwrap().linked.clone()
+	return compiled.linked.clone()
 end 'linkedImageOf'
 
 // past is how far an address is past start.
@@ -377,10 +380,11 @@ type WalkedCode
 	end 'refuse'
 
 	function stepX64(mutates self)
-		let length = debugger.x64Length(code, at: at)
-		if not length.isSome() then self.refuse("no instruction")
+		let length = try debugger.x64Length(code, at: at) otherwise 'none'
+			self.refuse("no instruction")
+		end 'none'
 		let jumps = debugger.isIndexedJump(code, at: at)
-		at = target.sum(at, b: length.unwrap())
+		at = target.sum(at, b: length)
 		if jumps then at = pastTable(code, at: at)
 	end 'stepX64'
 
@@ -613,10 +617,7 @@ end 'the map of a linked image says of each function what its instructions do to
 
 // startsOnABoundary is whether the function that symbol names starts on so many bytes of the image's code, past the entry check that it may have.
 function startsOnABoundary(linked backend.Linked, symbol String, boundary Count) returns bool
-	let body = match consumes linked.sectionAt(resolved(linked, symbol: symbol)) 'section'
-		some(section) gives section.body
-		none gives panic("no part of the image holds {symbol}")
-	end 'section'
+	let body = try linked.sectionAt(resolved(linked, symbol: symbol)).body otherwise panic("no part of the image holds {symbol}")
 	let into = past(resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart)), address: body)
 	return (try into mod boundary otherwise panic("a boundary of 0")) == 0
 end 'startsOnABoundary'

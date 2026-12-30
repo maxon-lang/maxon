@@ -146,9 +146,8 @@ type LibraryMacros
 		for id in sorted upto spellings.count() 'spellings'
 			let name = try id as SpellingId otherwise panic("cheader: a spelling past its range")
 			if (try rowOf.get(id) otherwise 0) != 0 then continue 'spellings'
-			match self.rowNamed(name, spellings: spellings) 'row'
-				some(at) then self.addToFamily(at, name: name)
-				none then break 'row'
+			if let at = try self.rowNamed(name, spellings: spellings) 'row'
+				self.addToFamily(at, name: name)
 			end 'row'
 		end 'spellings'
 		sorted = spellings.count()
@@ -161,23 +160,20 @@ type LibraryMacros
 		setWord(rowOf, at: name as Count, value: wordOf(table.successor(row)))
 	end 'addToFamily'
 
-	// rowNamed is the row that holds name, by itself or as one of a family, or none.
-	function rowNamed(name SpellingId, spellings Spellings) returns Option with Count
+	// rowNamed is the row that holds name, by itself or as one of a family.
+	function rowNamed(name SpellingId, spellings Spellings) returns Count throws Miss
 		let held = try rowOf.get(name as Count) otherwise 0
-		if held > 0 then return Option.some(table.predecessor(held as Count))
-		if name as Count < sorted then return Option.none
+		if held > 0 then return table.predecessor(held as Count)
+		if name as Count < sorted then throw Miss.notFound
 		for family in families 'families'
-			if spellings.isWithin(name, start: family.start, ending: family.ending) then return Option.some(family.row)
+			if spellings.isWithin(name, start: family.start, ending: family.ending) then return family.row
 		end 'families'
-		return Option.none
+		throw Miss.notFound
 	end 'rowNamed'
 
 	// rowHolding is the row of a name that has one.
 	function rowHolding(name SpellingId, spellings Spellings) returns borrowed LibraryRow
-		let row = match self.rowNamed(name, spellings: spellings) 'row'
-			some(at) gives at
-			none gives panic("cheader: a name that no header of the library defines")
-		end 'row'
+		let row = try self.rowNamed(name, spellings: spellings) otherwise panic("cheader: a name that no header of the library defines")
 		return self.rowAt(row)
 	end 'rowHolding'
 
@@ -212,10 +208,11 @@ type LibraryMacros
 		return (read and row.plainly and taken) != 0 and (read and row.plainly and not taken) == 0
 	end 'isTaken'
 
-	// valueOf is the spelling of what every library makes of name, a number, a name or nothing, or none where they differ.
-	function valueOf(name SpellingId) returns Option with SpellingId
+	// valueOf is the spelling of what every library makes of name, a number, a name or nothing. Where they differ it is a miss.
+	function valueOf(name SpellingId) returns SpellingId throws Miss
 		let held = try values.get(name as Count) otherwise 0
-		return Option.none if held == 0 else Option.some(try table.predecessor(held as Count) as SpellingId otherwise panic("cheader: a spelling past its range"))
+		if held == 0 then throw Miss.notFound
+		return try table.predecessor(held as Count) as SpellingId otherwise panic("cheader: a spelling past its range")
 	end 'valueOf'
 
 	// setNamed is the set of the header that Maxon brings at path, none for one that is Maxon's alone.
@@ -323,10 +320,8 @@ end 'noteHomes'
 // libraryAnswer is what is known of a name that no text defines at this place. In Maxon's own headers it is no macro: they ask only
 // for what the program defines.
 function libraryAnswer(r Reader, name SpellingId) returns LibraryAnswer
-	return match r.macrosOfLibrary.rowNamed(name, spellings: r.spellings) 'row'
-		some(at) gives answerOfRow(r, name: name, row: r.macrosOfLibrary.rowAt(at))
-		none gives LibraryAnswer.no
-	end 'row'
+	let at = try r.macrosOfLibrary.rowNamed(name, spellings: r.spellings) otherwise return LibraryAnswer.no
+	return answerOfRow(r, name: name, row: r.macrosOfLibrary.rowAt(at))
 end 'libraryAnswer'
 
 function answerOfRow(r Reader, name SpellingId, row LibraryRow) returns LibraryAnswer
@@ -357,10 +352,7 @@ end 'libraryFolder'
 function libraryAdvice(r Reader, name SpellingId, kind LibraryKind) returns String
 	let folder = libraryFolder(r.settings.asker)
 	if kind == LibraryKind.function then return folder
-	let value = match r.macrosOfLibrary.valueOf(name) 'value'
-		some(held) gives r.spellings.textOf(held)
-		none gives "<value>"
-	end 'value'
+	let value = try r.spellings.textOf(r.macrosOfLibrary.valueOf(name)) otherwise "<value>"
 	return "{folder}, or its value there with {r.settings.asker.defineWord("{r.spellings.textOf(name)}={value}")}"
 end 'libraryAdvice'
 
@@ -416,16 +408,18 @@ function heedSwitches(mutates r Reader, source Count, place Place) throws Stop
 	for at in 0 upto r.macrosOfLibrary.switches.count() 'switches'
 		let row = r.macrosOfLibrary.switches.get(at)
 		if isHome(r, row: row) then continue 'switches'
-		let given = givenName(r, row: row)
-		if given.isSome() then table.setItemAt(r.macrosOfLibrary.heeded, at: at, value: true)
-		let isHeeded = given.isSome() if row.kind == LibraryKind.compiler else table.itemAt(r.macrosOfLibrary.heeded, at: at)
 		let fresh = set and not r.macrosOfLibrary.read
 		let disturbed = row.always and fresh
 		let narrowed = row.usually and fresh
 		let widened = row.some and set
 		let taken = row.plainly and fresh
-		if (disturbed or narrowed or widened or taken) == 0 or not isHeeded then continue 'switches'
-		if row.kind == LibraryKind.compiler then throw Stop.at(place, why: "the header changes '{r.spellings.textOf(given.unwrap())}', which the compiler defines itself and the C library's own {r.macrosOfLibrary.headerIn(widened)} asks for, {libraryFolder(r.settings.asker)}")
+		let isReached = (disturbed or narrowed or widened or taken) != 0
+		if let given = try givenName(r, row: row) 'given'
+			table.setItemAt(r.macrosOfLibrary.heeded, at: at, value: true)
+			if isReached and row.kind == LibraryKind.compiler then throw Stop.at(place, why: "the header changes '{r.spellings.textOf(given)}', which the compiler defines itself and the C library's own {r.macrosOfLibrary.headerIn(widened)} asks for, {libraryFolder(r.settings.asker)}")
+		end 'given'
+		// A name of the compiler's counts only while the program gives it, and then has ended the reading above.
+		if row.kind == LibraryKind.compiler or not isReached or not table.itemAt(r.macrosOfLibrary.heeded, at: at) then continue 'switches'
 		r.macrosOfLibrary.disturbed = r.macrosOfLibrary.disturbed or disturbed
 		r.macrosOfLibrary.narrowed = r.macrosOfLibrary.narrowed or narrowed
 		r.macrosOfLibrary.widened = r.macrosOfLibrary.widened or widened
@@ -459,17 +453,13 @@ end 'refuseAltered'
 // says what every library does. The compiler's own header does so in the library's stead.
 function noteAltered(mutates r Reader, name SpellingId)
 	if r.macrosOfLibrary.read == 0 or r.origin() != SourceOrigin.file then return
-	var row = 0 as Count
-	match r.macrosOfLibrary.rowNamed(name, spellings: r.spellings) 'row'
-		some(at) then row = at
-		none then return
-	end 'row'
+	let row = try r.macrosOfLibrary.rowNamed(name, spellings: r.spellings) otherwise return
 	let held = r.macrosOfLibrary.rowAt(row)
 	if r.macrosOfLibrary.touching(held) == 0 or (isHome(r, row: held) and fileNameOf(r.sources.pathOf(r.file.source)).toLower() == held.home) then return
 	let handle = r.macros.named(name)
 	let isSame = handle > 0 and hasLibraryValue(r, macro: r.macros.at(handle)) and r.macrosOfLibrary.isCertain(held)
 	if isSame 'same'
-		_ = r.macrosOfLibrary.altered.remove(name as Count)
+		try r.macrosOfLibrary.altered.remove(name as Count) otherwise ignore
 	end 'same' else 'other'
 		r.macrosOfLibrary.altered.insert(name as Count, value: r.macrosOfLibrary.defining(held) != 0 or isHome(r, row: held))
 	end 'other'
@@ -481,18 +471,18 @@ function isUndefined(r Reader, name SpellingId) returns bool
 end 'isUndefined'
 
 // givenName is a name of a row that the program or its command line defines, or may, or that it undefined where it is the compiler's.
-function givenName(r Reader, row LibraryRow) returns Option with SpellingId
+function givenName(r Reader, row LibraryRow) returns SpellingId throws Miss
 	for word in row.names 'names'
 		let name = word as SpellingId
 		let handle = r.macros.named(name)
 		if handle == 0 'none'
-			if r.unsettled.has(name as Count) or row.kind == LibraryKind.compiler and r.removalOf(name) != Removal.never then return Option.some(name)
+			if r.unsettled.has(name as Count) or row.kind == LibraryKind.compiler and r.removalOf(name) != Removal.never then return name
 			continue 'names'
 		end 'none'
 		let origin = r.macros.at(handle).origin
-		if origin == SourceOrigin.file or origin == SourceOrigin.commandLine then return Option.some(name)
+		if origin == SourceOrigin.file or origin == SourceOrigin.commandLine then return name
 	end 'names'
-	return Option.none
+	throw Miss.notFound
 end 'givenName'
 
 // doubtMacro takes the value from a macro that the program defined before the header at path, and with isKept false whether it is one.
@@ -518,10 +508,8 @@ end 'doubtMacro'
 function hasLibraryValue(r Reader, macro Macro) returns bool
 	let count = macro.itemCount()
 	if macro.form != MacroForm.object or count > 1 then return false
-	return match r.macrosOfLibrary.valueOf(macro.name) 'value'
-		some(held) gives r.spellings.textOf(held).isEmpty() if count == 0 else table.itemAt(r.macros.items, at: macro.bodyStart as Count).text == held
-		none gives false
-	end 'value'
+	let held = try r.macrosOfLibrary.valueOf(macro.name) otherwise return false
+	return r.spellings.textOf(held).isEmpty() if count == 0 else table.itemAt(r.macros.items, at: macro.bodyStart as Count).text == held
 end 'hasLibraryValue'
 
 // macroAt is the macro that a name stands for here: what a text defined, or what every library does where all define it.
@@ -530,10 +518,8 @@ function macroAt(mutates r Reader, name SpellingId) returns MacroHandle
 	if held > 0 or r.unsettled.has(name as Count) or libraryAnswer(r, name: name) != LibraryAnswer.yes then return held
 	let made = try r.macrosOfLibrary.made.get(name as Count) otherwise 0
 	if made > 0 then return made
-	return match r.macrosOfLibrary.valueOf(name) 'value'
-		some(value) gives makeMacro(r, name: name, value: r.spellings.textOf(value))
-		none gives 0
-	end 'value'
+	let value = try r.macrosOfLibrary.valueOf(name) otherwise return 0
+	return makeMacro(r, name: name, value: r.spellings.textOf(value))
 end 'macroAt'
 
 // makeMacro is a macro of the table's, whose text is a source of its own.

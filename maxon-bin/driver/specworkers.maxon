@@ -31,8 +31,7 @@ end 'tellRunCache'
 
 // toldRunCache is the build cache that the run told its worker of, or "" where it has none.
 function toldRunCache(told WorkerSelection) returns String
-	let cached = told.setting(cacheDirectorySetting)
-	return cached.unwrap() if cached.isSome() else ""
+	return try told.setting(cacheDirectorySetting) otherwise ""
 end 'toldRunCache'
 
 let specTestsChanged = "the spec tests changed while the run went on: run it again"
@@ -53,10 +52,8 @@ end 'textsDigest'
 // readsOtherTexts is whether a worker whose spec files that the run writes blocks into are mintable read one of them as
 // another text than the run's first worker did, whose offsets its blocks would then be placed by.
 function readsOtherTexts(told WorkerSelection, mintable project.SourceFileList) returns bool
-	return match consumes told.setting(mintedTextsSetting) 'held'
-		some(first) gives first != textsDigest(mintable)
-		none gives false
-	end 'held'
+	let first = try told.setting(mintedTextsSetting) otherwise return false
+	return first != textsDigest(mintable)
 end 'readsOtherTexts'
 
 // superviseSpecs runs the spec tests of the directory or file at root in workers, which read, compile and run them, and takes
@@ -66,12 +63,12 @@ function superviseSpecs(consumes tally SpecRun, root String, compiling CorpusOpt
 	var held = tally
 	var settings = toolchild.ChildSettings.create(0)
 	match consumes madeRunDirectories(compiling, root: root) 'directories'
-		made(value) then held.made = Option.some(value)
+		made(value) then held.made = OwnDirectories.made(value)
 		unmade(problem) then settings.push(toolchild.ChildSetting.make(unmadeDirectorySetting.clone(), value: problem.clone()))
 	end 'directories'
 	match held.made 'made'
-		some(directories) then settings.append(directorySettings(directories))
-		none then break
+		made(directories) then settings.append(directorySettings(directories))
+		madeNone then break
 	end 'made'
 	let runScratch = try specScratch(compiling)
 	tellRunCache(runScratch, settings: settings)
@@ -89,8 +86,8 @@ function directorySettings(directories RunDirectories) returns toolchild.ChildSe
 	var settings = toolchild.ChildSettings.create(0)
 	settings.push(toolchild.ChildSetting.make(runDirectorySetting.clone(), value: directories.executables.clone()))
 	match directories.sanitized 'sanitized'
-		some(directory) then settings.push(toolchild.ChildSetting.make(sanitizedDirectorySetting.clone(), value: directory.clone()))
-		none then break
+		madeAt(directory) then settings.push(toolchild.ChildSetting.make(sanitizedDirectorySetting.clone(), value: directory.clone()))
+		unsanitized then break
 	end 'sanitized'
 	return settings
 end 'directorySettings'
@@ -110,11 +107,12 @@ function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, pa
 		taken.push((try jobs.get(serial) otherwise panic("jobs: index out of range")).clone())
 	end 'cases'
 	let noneToRun = leavesNoneToRun(taken)
-	let unmade = told.setting(unmadeDirectorySetting)
 	// A run with no test to run needs no directory to run one in.
-	if unmade.isSome() and not noneToRun 'unmade'
-		printError("{commandline.specTestCommandName}: {unmade.unwrap()}\n")
-		return diagnosticsExitCode
+	if let unmade = try told.setting(unmadeDirectorySetting) 'unmade'
+		if not noneToRun 'needed'
+			printError("{commandline.specTestCommandName}: {unmade}\n")
+			return diagnosticsExitCode
+		end 'needed'
 	end 'unmade'
 	if told.takesEvery() then reportSpecCases(jobs, paths: paths, mintable: mintable)
 	if noneToRun 'leftOut'
@@ -125,10 +123,9 @@ function runSpecWorker(selection String, jobs Jobs, consumes files SpecFiles, pa
 		return 0
 	end 'leftOut'
 	var corpus = compiling.clone()
-	corpus.workingDirectory = told.setting(runDirectorySetting).unwrap()
-	match told.setting(sanitizedDirectorySetting) 'sanitized'
-		some(directory) then corpus.sanitizedDirectory = directory.clone()
-		none then break
+	corpus.workingDirectory = try told.setting(runDirectorySetting) otherwise panic("{commandline.specTestCommandName}: a worker is told no setting `{runDirectorySetting}`, the directory its programs run in")
+	if let directory = try told.setting(sanitizedDirectorySetting) 'sanitized'
+		corpus.sanitizedDirectory = directory.clone()
 	end 'sanitized'
 	let runScratch = try specScratch(corpus)
 	var errs = diag.ErrorList.create(0)
@@ -203,7 +200,7 @@ function parsedSpecCase(mutates fields FieldReader) returns Job throws FieldFaul
 	for name in try fields.texts() 'fences'
 		test.fences.push(SpecFence.make(name.clone(), line: 0, open: 0, start: 0, finish: 0, after: 0))
 	end 'fences'
-	return Job.spec(SpecJob.make(file, key: key, test: test, listed: listed, byHand: byHand, replayed: Option.none))
+	return Job.spec(SpecJob.make(file, key: key, test: test, listed: listed, byHand: byHand, replayed: JobReplay.notReplayed))
 end 'parsedSpecCase'
 
 // specRerunWords are the words of the run's command with the filter and path of the one spec test.

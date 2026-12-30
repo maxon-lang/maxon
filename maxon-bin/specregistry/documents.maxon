@@ -112,17 +112,21 @@ export function putSpecRows(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBu
 	fields.putText(doc, key: "root", text: rows.root)
 	fields.put(doc, key: "specs", node: JsonNode.arrayNode(items))
 	match rows.stopped 'early'
-		some(fault) then fields.putText(doc, key: "stopped", text: bounds.message(fault.message()))
-		none then break
+		stopped(fault) then fields.putText(doc, key: "stopped", text: bounds.message(fault.message()))
+		complete then break
 	end 'early'
 end 'putSpecRows'
 
 function rowNode(mutates doc JsonDoc, row SpecRow, bounds ReportBounds) returns JsonNodeId
 	var members = jsonrpc.ObjectBuilder.create()
 	members.putText(doc, key: "spec", text: row.spec)
-	members.putOptionalText(doc, key: "version", text: row.version)
+	if let version = try row.version.number() 'saved'
+		members.putText(doc, key: "version", text: version)
+	end 'saved'
 	members.putText(doc, key: "status", text: row.status.name())
-	members.putOptionalText(doc, key: "latest", text: latestOf(row))
+	if let latest = try latestOf(row) 'newer'
+		members.putText(doc, key: "latest", text: latest)
+	end 'newer'
 	match row.status 'status'
 		outdated(_, behind) then putNames(doc, fields: members, key: "behind", names: behind, bounds: bounds)
 		replaced(_, added, removed, changed) then putChanges(doc, fields: members, added: added, removed: removed, changed: changed, bounds: bounds)
@@ -139,18 +143,20 @@ function rowNode(mutates doc JsonDoc, row SpecRow, bounds ReportBounds) returns 
 		unfinished or
 		changedMeanwhile then break
 	end 'status'
-	members.putOptionalText(doc, key: "fix", text: row.fix())
+	if let fix = try row.fix() 'acts'
+		members.putText(doc, key: "fix", text: fix)
+	end 'acts'
 	return members.finish(doc)
 end 'rowNode'
 
 // The version that a row names beside the saved one.
-function latestOf(row SpecRow) returns Option with String
+function latestOf(row SpecRow) returns String throws Miss
 	return match row.status 'status'
-		outdated(latest, _) gives Option.some(latest.clone())
-		replaced(latest, _, _, _) gives Option.some(latest.clone())
-		unpublishable(latest, _, _) gives Option.some(latest.clone())
-		unreadable(_, replacement) gives replacement.clone()
-		unknownVersion(missing) gives unlistedLatest(row.version, missing: missing)
+		outdated(latest, _) gives latest.clone()
+		replaced(latest, _, _, _) gives latest.clone()
+		unpublishable(latest, _, _) gives latest.clone()
+		unreadable(_, replacement) gives try replacement.number()
+		unknownVersion(missing) gives try unlistedLatest(row.version, missing: missing)
 		current or
 		quarantined or
 		moved or
@@ -159,16 +165,14 @@ function latestOf(row SpecRow) returns Option with String
 		foreign or
 		hashDiffers or
 		unfinished or
-		changedMeanwhile gives Option.none
+		changedMeanwhile throws Miss.notFound
 	end 'status'
 end 'latestOf'
 
 // A list of versions may lack the latest one that the registry names, which is then not the saved one.
-function unlistedLatest(saved Option with String, missing String) returns Option with String
-	return match saved 'saved'
-		some(version) gives Option.none if version == missing else Option.some(missing.clone())
-		none gives Option.some(missing.clone())
-	end 'saved'
+function unlistedLatest(saved StatedVersion, missing String) returns String throws Miss
+	if saved.states(missing) then throw Miss.notFound
+	return missing.clone()
 end 'unlistedLatest'
 
 function putChanges(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, added StringArray, removed StringArray, changed StringArray, bounds ReportBounds)

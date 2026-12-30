@@ -1,6 +1,6 @@
 // The runs of targets and tasks that this process is part of. The program of a target may run the compiler, and a compiler that then
 // runs the target again would do so without end, so each program is told of the runs it is part of, and a run inside itself is
-// refused (refusedAgain). A run goes on for as long as the compiler that started it holds the run's witness, a shared-memory
+// refused (requireNotRunning). A run goes on for as long as the compiler that started it holds the run's witness, a shared-memory
 // segment that no cleaner of temporary files removes, or the lock of its mark, a file beside its runner, which alone holds
 // where the system gives no segment. Neither outlives the compiler as a witness: the system takes the lock with the process, and
 // a segment that a POSIX system keeps after a killed one has an owner that ended, until a sweep removes it with the mark that
@@ -75,13 +75,13 @@ type EnclosingRun
 		return EnclosingRun{key: runKeyOf(request.manifest, entry: request.entry, arguments: request.arguments), witness: witness.clone(), mark: mark.clone()}
 	end 'of'
 
-	static function read(line String) returns Option with EnclosingRun
+	static function read(line String) returns EnclosingRun throws Miss
 		let words = line.split(fieldSeparator)
-		if words.count() < 3 then return Option.none
+		if words.count() < 3 then throw Miss.notFound
 		let key = words.get(0)
 		let witness = words.get(1)
 		let markAt = try key.byteLength() + witness.byteLength() + 2 * fieldSeparator.byteLength() otherwise panic("projectfile: the fields of {line} are longer than it")
-		return Option.some(EnclosingRun{key: key.clone(), witness: witness.clone(), mark: line.sliceBytes(markAt, endPos: line.byteLength()).clone()})
+		return EnclosingRun{key: key.clone(), witness: witness.clone(), mark: line.sliceBytes(markAt, endPos: line.byteLength()).clone()}
 	end 'read'
 
 	function line() returns String
@@ -124,32 +124,34 @@ function markHeld(mark String) returns bool
 	return false
 end 'markHeld'
 
-// publishedWitness publishes the run's segment under the first of its names that the system gives. Each name is written into the
-// mark before it is published, so that a compiler killed at any moment leaves no segment that no mark names. It is none where
-// every name is refused, and the mark alone then tells that the run goes on.
-function publishedWitness(files RunnerFiles) returns Option with SharedSegment throws FileWriteError
+// RunWitness is what tells that a run goes on: its mark alone, or the segment that the mark names too.
+union RunWitness
+	markAlone
+	published(segment SharedSegment)
+end 'RunWitness'
+
+// publishWitness publishes the run's segment under the first of its names that the system gives, as witness. Each name is written
+// into the mark before it is published, so that a compiler killed at any moment leaves no segment that no mark names. Where
+// every name is refused witness stays as it was, and the mark alone tells that the run goes on.
+function publishWitness(files RunnerFiles, mutates witness RunWitness) throws FileWriteError
 	for attempt in 0 upto witnessNames 'names'
 		let name = files.witnessName(attempt)
 		try File.writeText(pathOf(files.mark), content: "{name}\n")
 		let segment = try SharedSegment.publish(name, bytes: witnessBytes) otherwise continue 'names'
-		return Option.some(segment)
+		witness = RunWitness.published(segment)
+		return
 	end 'names'
-	return Option.none
-end 'publishedWitness'
+end 'publishWitness'
 
-// runWitnessed runs the program of the run while published, its segment where the system gave one, holds the run's stamp. The
+// runWitnessed runs the program of the run while witness, its segment where the system gave one, holds the run's stamp. The
 // segment is dropped on return, so that its name is gone before the mark that leads to it.
-function runWitnessed(request RunRequest, files RunnerFiles, consumes published Option with SharedSegment, streams ProgramStreams) returns ProgramExit
+function runWitnessed(request RunRequest, files RunnerFiles, consumes witness RunWitness, streams ProgramStreams) returns ProgramExit
 	var segment as SharedSegment
-	match consumes published 'published'
-		some(held) then segment = held
-		none then return runRunner(request, files: files, witness: noWitness, streams: streams)
-	end 'published'
-	var owner as ProcessIdentity
-	match consumes scratch.ownIdentity() 'identity'
-		some(own) then owner = own
-		none then return runRunner(request, files: files, witness: noWitness, streams: streams)
-	end 'identity'
+	match consumes witness 'witness'
+		published(held) then segment = held
+		markAlone then return runRunner(request, files: files, witness: noWitness, streams: streams)
+	end 'witness'
+	let owner = try scratch.ownIdentity() otherwise return runRunner(request, files: files, witness: noWitness, streams: streams)
 	try segment.writeWord(0, value: files.stamp) otherwise panic("projectfile: a run's segment holds a word")
 	let ran = runRunner(request, files: files, witness: "{segment.segmentName()}{witnessSeparator}{files.stamp}{witnessSeparator}{owner}", streams: streams)
 	// A judge may keep the section past the drop of its publisher, so the run's end is written into it.
@@ -164,9 +166,7 @@ function enclosingRuns() returns EnclosingRuns
 	var runs = EnclosingRuns.create(0)
 	let told = try Process.environmentVariable(enclosingRunsVariable) otherwise return runs
 	for line in told.split(enclosingRunEnd) 'lines'
-		let read = EnclosingRun.read(line)
-		if not read.isSome() then continue 'lines'
-		let run = read.unwrap()
+		let run = try EnclosingRun.read(line) otherwise continue 'lines'
 		if run.goesOn() then runs.push(run)
 	end 'lines'
 	return runs
@@ -198,11 +198,22 @@ function runKeyOf(manifest String, entry String, arguments StringArray) returns 
 	return hasher.digest().hex()
 end 'runKeyOf'
 
-// refusedAgain is the refusal of request where this process is part of a run of the same target or task.
-export function refusedAgain(request RunRequest) returns Option with Step
-	if not isInside(enclosingRuns(), manifest: request.manifest, entry: request.entry, arguments: request.arguments) then return Option.none
-	return Option.some(Step.refused(runAgainRefusal(request.manifest, entry: request.entry), basis: request.basis.clone()))
-end 'refusedAgain'
+// RunningAlready is a run asked for inside a run of the same target or task, with the step that refuses it.
+export union RunningAlready implements Error
+	refused(step Step)
+
+	export function refusal() returns Step
+		return match self 'fault'
+			refused(step) gives step.clone()
+		end 'fault'
+	end 'refusal'
+end 'RunningAlready'
+
+// requireNotRunning throws where this process is part of a run of the target or task of request.
+export function requireNotRunning(request RunRequest) throws RunningAlready
+	if not isInside(enclosingRuns(), manifest: request.manifest, entry: request.entry, arguments: request.arguments) then return
+	throw RunningAlready.refused(Step.refused(runAgainRefusal(request.manifest, entry: request.entry), basis: request.basis.clone()))
+end 'requireNotRunning'
 
 // AnswerInside is what comes of a command that asks the targets of a project file where this process is part of a run of one of
 // them: its refusal, or the line that says that the file it builds is built as it is.
@@ -211,24 +222,30 @@ export union AnswerInside
 	asItIs(line String)
 end 'AnswerInside'
 
-// answerInside is that answer for a command that runs every one of targets, or none where this process is part of a run of none
-// of them. It is asked before the first of them runs, since the answer is the same whatever the others describe. builtPath is the
-// file or directory that `build` or `execute` asks them about, none for any other command.
-export function answerInside(projectFile String, targets DeclaredTargets, builtPath Option with String) returns Option with AnswerInside
+// BuildAsk is what a command asks the targets of a project file about: the file or directory that `build` or `execute` names,
+// or nothing, as every other command asks.
+export union BuildAsk
+	otherCommand
+	ofPath(path String)
+end 'BuildAsk'
+
+// answerInside is that answer for a command that runs every one of targets; a miss where this process is part of a run of none
+// of them. It is asked before the first of them runs, since the answer is the same whatever the others describe.
+export function answerInside(projectFile String, targets DeclaredTargets, ask BuildAsk) returns AnswerInside throws Miss
 	let runs = enclosingRuns()
 	for target in targets 'targets'
 		if not isInside(runs, manifest: projectFile, entry: target.name, arguments: StringArray.create(0)) then continue 'targets'
-		return Option.some(answerInsideRunOf(projectFile, entry: target.name, builtPath: builtPath))
+		return answerInsideRunOf(projectFile, entry: target.name, ask: ask)
 	end 'targets'
-	return Option.none
+	throw Miss.notFound
 end 'answerInside'
 
 // answerInsideRunOf is the one choice of what a command does that would have to run the target entry inside its own run.
-function answerInsideRunOf(projectFile String, entry String, builtPath Option with String) returns AnswerInside
+function answerInsideRunOf(projectFile String, entry String, ask BuildAsk) returns AnswerInside
 	var built as String
-	match builtPath 'asked'
-		some(path) then built = path.clone()
-		none then return AnswerInside.refused(runAgainRefusal(projectFile, entry: entry))
+	match ask 'asked'
+		ofPath(path) then built = path.clone()
+		otherCommand then return AnswerInside.refused(runAgainRefusal(projectFile, entry: entry))
 	end 'asked'
 	if project.isDirectoryPath(built) 'folder'
 		return AnswerInside.refused(folderAskedRefusal(projectFile, entry: entry, folder: built))

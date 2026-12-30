@@ -208,22 +208,17 @@ export function declMembersSlot(mutates byDecl DeclMembersByDecl, p Project, ref
 	panic("ast: the members of a declaration are not kept once built")
 end 'declMembersSlot'
 
-// declaredStatic is the static let that the body of the type, the enum or the union at ref declares under the name member, or
-// none where it declares none, or the reader's module, from, is one that it does not exist for (declConcealed). The name is the
-// reader's: one its text writes or the language calls, which the reader finds a member by.
-export function declaredStatic(mutates byDecl DeclMembersByDecl, p Project, from diag.ModuleID, ref DeclRef, member String) returns Option with DeclRef
+// The reader can reach the static let only by a name its text writes or the language calls.
+export function declaredStatic(mutates byDecl DeclMembersByDecl, p Project, from diag.ModuleID, ref DeclRef, member String) returns DeclRef throws Miss
 	let slot = declMembersSlot(byDecl, p: p, ref: ref)
-	if not byDecl.valueAt(slot).statics.contains(member) then return Option.none
+	if not byDecl.valueAt(slot).statics.contains(member) then throw Miss.notFound
 	requireFoundByText(p, module: ref.module, name: member)
 	let owner = declName(p, ref: ref)
-	match consumes declaredIn(p, module: ref.module, name: nestedAliasName(owner, name: member)) 'declared'
-		some(o) then return seenDecl(p, ref: DeclRef.make(ref.module, ordinal: o), from: from)
-		none then panic("the static let '{member}' of '{owner}' is not among the declarations of its module")
-	end 'declared'
+	let o = try declaredIn(p, module: ref.module, name: nestedAliasName(owner, name: member)) otherwise panic("the static let '{member}' of '{owner}' is not among the declarations of its module")
+	return try seenDecl(p, ref: DeclRef.make(ref.module, ordinal: o), from: from)
 end 'declaredStatic'
 
-// seenDecl is the declaration ref, or none where the module from is one that it does not exist for (declConcealed).
-export function seenDecl(p Project, consumes ref DeclRef, from diag.ModuleID) returns Option with DeclRef
-	if declConcealed(p, ref: ref, from: from) then return Option.none
-	return Option.some(ref)
+export function seenDecl(p Project, consumes ref DeclRef, from diag.ModuleID) returns DeclRef throws Miss
+	if declConcealed(p, ref: ref, from: from) then throw Miss.notFound
+	return ref
 end 'seenDecl'

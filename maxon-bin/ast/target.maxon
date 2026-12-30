@@ -47,16 +47,23 @@ export type Target
 	export function name() returns String
 		return "{self.archText().toLower()}-{self.os().toLower()}"
 	end 'name'
+
+	function matches(other Target) returns bool
+		return arch == other.arch and system == other.system
+	end 'matches'
 end 'Target'
 
 export typealias TargetList = Array with Target
 
-// targetIndex is the place of a target among targets, or none for one that is not there.
-export function targetIndex(targets TargetList, target Target) returns Option with Count
+export function containsTarget(targets TargetList, target Target) returns bool
+	return targets.containsWhere(function(each Target) gives each.matches(target))
+end 'containsTarget'
+
+function targetIndex(targets TargetList, target Target) returns Count throws Miss
 	for (i, each) in targets.enumerated() 'targets'
-		if each.arch == target.arch and each.system == target.system then return Option.some(i as Count)
+		if each.matches(target) then return i as Count
 	end 'targets'
-	return Option.none
+	throw Miss.notFound
 end 'targetIndex'
 
 export function targetNames(targets TargetList) returns StringList
@@ -67,13 +74,27 @@ export function targetNames(targets TargetList) returns StringList
 	return names
 end 'targetNames'
 
-// targetNamed is the target called name, as --target and a project file spell it, or none for no target of the compiler.
-export function targetNamed(name String) returns Option with Target
-	for target in knownTargets() 'targets'
-		if target.name() == name then return Option.some(target.clone())
-	end 'targets'
-	return Option.none
+export function hasTargetNamed(name String) returns bool
+	var at as Count
+	return findTargetNamed(knownTargets(), name: name, at: at)
+end 'hasTargetNamed'
+
+export function targetNamed(name String) returns Target throws Miss
+	let targets = knownTargets()
+	var at as Count
+	if not findTargetNamed(targets, name: name, at: at) then throw Miss.notFound
+	return (try targets.get(at) otherwise panic("ast: a target found by its name lies past the list")).clone()
 end 'targetNamed'
+
+function findTargetNamed(targets TargetList, name String, sets at Count) returns bool
+	for (i, each) in targets.enumerated() 'targets'
+		if each.name() != name then continue 'targets'
+		at = i as Count
+		return true
+	end 'targets'
+	at = 0 as Count
+	return false
+end 'findTargetNamed'
 
 // targetRoster is the names of the targets, as the refusal of an unknown one lists them.
 export function targetRoster() returns String
@@ -85,7 +106,7 @@ end 'targetRoster'
 export function directiveCondition(targets TargetList) returns String
 	var terms = StringList.create(0)
 	for target in targets 'targets'
-		let whole = not knownTargets().containsWhere(function(known Target) gives known.system == target.system and not targetIndex(targets, target: known).isSome())
+		let whole = not knownTargets().containsWhere(function(known Target) gives known.system == target.system and not containsTarget(targets, target: known))
 		let term = "os({target.os()})" if whole else "os({target.os()}) and arch({target.archText()})"
 		if not terms.contains(term) then terms.push(term)
 	end 'targets'

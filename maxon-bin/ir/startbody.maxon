@@ -199,17 +199,18 @@ function valuesGiven(tree ast.Tree, typing ast.Typing, module diag.ModuleID, e a
 	next.push(e)
 	while next.count() > 0 'next'
 		let at = ast.through(tree, e: next.pop())
-		let given = ast.givesAnother(tree, typing: typing, e: at)
-		if ast.boxedTo(typing, node: at) != ast.noType or not (given.isSome() or ast.isLentTry(typing, e: at)) 'made'
-			out.push(ExprRef.make(module, node: at))
-			continue 'next'
-		end 'made'
-		if given.isSome() 'cast'
-			next.push(given.unwrap())
-			continue 'next'
-		end 'cast'
-		next.push(ast.tryExprE(tree, id: at))
-		next.push(ast.tryFallback(tree, e: at))
+		if ast.boxedTo(typing, node: at) == ast.noType 'unboxed'
+			if let given = try ast.givesAnother(tree, typing: typing, e: at) 'cast'
+				next.push(given)
+				continue 'next'
+			end 'cast'
+			if ast.isLentTry(typing, e: at) 'lent'
+				next.push(ast.tryExprE(tree, id: at))
+				next.push(ast.tryFallback(tree, e: at))
+				continue 'next'
+			end 'lent'
+		end 'unboxed'
+		out.push(ExprRef.make(module, node: at))
 	end 'next'
 	return out
 end 'valuesGiven'
@@ -307,9 +308,9 @@ end 'takeTemporaries'
 // requireLeaves refuses, at the call at, a temporary of the type t that would move into its coroutine and may not leave
 // (ast.startRefusal), which the check left to the instance of generic code (check.requireHeldLeave).
 function requireLeaves(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, t ast.TypeID)
-	match consumes ast.startRefusal(ms.types, reads: p.types, callee: "", part: ast.StartPart.temporary, t: t) 'refusal'
-		some(refusal) then refuseIn(l, p: p, ms: ms, at: at, code: refusal.code.clone(), message: refusal.message.clone())
-		none then return
+	try ast.startRefusal(ms.types, reads: p.types, callee: "", part: ast.StartPart.temporary, t: t) otherwise (denied) 'refusal'
+		let refusal = denied.refusal()
+		refuseIn(l, p: p, ms: ms, at: at, code: refusal.code.clone(), message: refusal.message.clone())
 	end 'refusal'
 end 'requireLeaves'
 
@@ -767,12 +768,12 @@ function makeStarted(mutates body Lowerer, p ast.Project, mutates ms ast.ModuleS
 	_ = enterPropagating(body)
 	if body.given.givesAddress 'address'
 		let place = lowerCall(body, p: p, ms: ms, c: callSite(body, p: p, node: node))
-		leaveReturn(body, p: p, ms: ms, value: Option.some(place), storeSlot: true)
+		leaveReturn(body, p: p, ms: ms, returned: Returned.result(place), storeSlot: true)
 		return
 	end 'address'
 	let v = visitCallExpr(body, p: p, ms: ms, node: node)
 	if given == p.builtins.voidTy 'nothing'
-		leaveReturn(body, p: p, ms: ms, value: Option.none as Option with Reg, storeSlot: false)
+		leaveReturn(body, p: p, ms: ms, returned: Returned.bare, storeSlot: false)
 	end 'nothing' else 'value'
 		leaveGiving(body, p: p, ms: ms, v: v, t: given)
 	end 'value'

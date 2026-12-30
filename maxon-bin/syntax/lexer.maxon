@@ -222,6 +222,12 @@ function labelsHandler(toks Tokens, at Count) returns bool
 	return (try toks.get(keyword) otherwise panic("tokens: index out of range")).kind == TokenKind.kw_otherwise and not afterDot(toks, at: keyword)
 end 'labelsHandler'
 
+// BrokenQuote is the quote of a quoted literal that its line ended, which the next one of its kind closes.
+union BrokenQuote
+	settled
+	open(quote Byte)
+end 'BrokenQuote'
+
 // Hold is where the lexer goes back to when the brackets of a line it joins never close: the first break it joined there,
 // with its counts at that break.
 type Hold
@@ -236,10 +242,10 @@ type Hold
 	var indent as Count
 	var headers as Offsets
 	var refusedLine as bool
-	var broken as Option with Byte
+	var broken as BrokenQuote
 
 	static function make() returns Hold
-		return Hold{at: 0 as Count, tokens: 0 as Count, lines: 0 as Count, errors: 0 as Count, bang: 0 as Count, depth: 0 as Count, brackets: 0 as Count, began: 0 as Count, indent: 0 as Count, headers: Offsets.create(0), refusedLine: false, broken: Option.none}
+		return Hold{at: 0 as Count, tokens: 0 as Count, lines: 0 as Count, errors: 0 as Count, bang: 0 as Count, depth: 0 as Count, brackets: 0 as Count, began: 0 as Count, indent: 0 as Count, headers: Offsets.create(0), refusedLine: false, broken: BrokenQuote.settled}
 	end 'make'
 end 'Hold'
 
@@ -293,10 +299,10 @@ type Lexer
 	// lostNames is whether an error took the rest of a file, so that the names it declares there are unknown.
 	var lostNames as bool
 	// broken is the quote of the last quoted literal that its line ended, until the quote that closes it.
-	var broken as Option with Byte
+	var broken as BrokenQuote
 
 	static function make(file Count, pos Count, limit Count, inline bool, recovers bool) returns Lexer
-		return Lexer{file: file, pos: pos, limit: limit, inline: inline, depth: 0 as Count, brackets: 0 as Count, opener: 0 as Count, openerToken: 0 as Count, holding: false, held: Hold.make(), decided: false, closing: Closes.create(0), closingFrom: 0 as Count, rewinds: 0 as Count, indent: 0 as Count, headers: Offsets.create(0), blocks: KeptBlocks.create(0), began: 0 as Count, tokens: Tokens.create(0), lines: ast.LineSpans.create(0), errors: diag.ErrorList.create(0), bang: diag.ErrorList.create(0), recovers: recovers, lexemeAt: pos, refusedLine: false, lostNames: false, broken: Option.none}
+		return Lexer{file: file, pos: pos, limit: limit, inline: inline, depth: 0 as Count, brackets: 0 as Count, opener: 0 as Count, openerToken: 0 as Count, holding: false, held: Hold.make(), decided: false, closing: Closes.create(0), closingFrom: 0 as Count, rewinds: 0 as Count, indent: 0 as Count, headers: Offsets.create(0), blocks: KeptBlocks.create(0), began: 0 as Count, tokens: Tokens.create(0), lines: ast.LineSpans.create(0), errors: diag.ErrorList.create(0), bang: diag.ErrorList.create(0), recovers: recovers, lexemeAt: pos, refusedLine: false, lostNames: false, broken: BrokenQuote.settled}
 	end 'make'
 
 	// fail records the error at the offset, which is what the lexer then throws.
@@ -325,7 +331,7 @@ type Lexer
 		headers.truncate(0)
 		blocks.truncate(0)
 		refusedLine = false
-		broken = Option.none
+		broken = BrokenQuote.settled
 		var codeFrom = from
 		if startsWithByteOrderMark(src.text, at: from, limit: until) then codeFrom = try from + byteOrderMarkLength otherwise panic("a source offset overflows")
 		pos = afterShebang(src.text, from: codeFrom, until: until)
@@ -547,12 +553,16 @@ type Lexer
 		var at = lexemeAt
 		if src.text.byteAt(at) == byteLowerB then at = table.successor(at)
 		let quote = src.text.byteAt(at)
-		if broken.isSome() and broken.clone().unwrap() == quote and at > 0 and not opensAfter(src.text.byteAt(table.predecessor(at))) 'closes'
+		let closes = match broken 'earlier'
+			open(earlier) gives earlier == quote and at > 0 and not opensAfter(src.text.byteAt(table.predecessor(at)))
+			settled gives false
+		end 'earlier'
+		if closes 'closes'
 			_ = try errors.pop() otherwise panic("a refused line has no error")
-			broken = Option.none
+			broken = BrokenQuote.settled
 			return
 		end 'closes'
-		broken = Option.some(quote)
+		broken = BrokenQuote.open(quote)
 	end 'judgeBroken'
 
 	// restEnd is where what a refused line holds from `from` ends: at its newline, or at the newline that follows the block

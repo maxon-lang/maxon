@@ -166,11 +166,11 @@ type Medians
 	end 'lines'
 end 'Medians'
 
-function portIn(line String) returns Option with Count
-	let rest = try line.cutPrefix(listeningPrefix).clone() otherwise return Option.none
-	let port = try Count.fromString(rest.trim()) otherwise return Option.none
-	if port == 0 or port > highestPort then return Option.none
-	return Option.some(port)
+function portIn(line String) returns Count throws Miss
+	let rest = try line.cutPrefix(listeningPrefix).clone() otherwise throw Miss.notFound
+	let port = try Count.fromString(rest.trim()) otherwise throw Miss.notFound
+	if port == 0 or port > highestPort then throw Miss.notFound
+	return port
 end 'portIn'
 
 // stoppedInTime stops the timer, and is whether it had not fired yet.
@@ -181,6 +181,21 @@ function stoppedInTime(consumes deadline Timer, within DurationMs) returns bool
 	return armed
 end 'stoppedInTime'
 
+// portSaid reads lines into `said` up to the first that names a port.
+function portSaid(mutates output ChildOutputReader, mutates said StringArray) returns Count throws Miss
+	while true 'lines'
+		let read = try output.readLine() otherwise break 'lines'
+		match read 'read'
+			line(text) then said.push(text.clone())
+			ended then break 'lines'
+		end 'read'
+		if let port = try portIn(said.last()) 'listening'
+			return port
+		end 'listening'
+	end 'lines'
+	throw Miss.notFound
+end 'portSaid'
+
 // listeningPort reads what a server prints as it arrives until it names its port. A server that has not by `within` is ended,
 // with whatever else holds the run end, so that the read returns. That end is for good, so a port read as the time runs out
 // is refused with the rest.
@@ -190,18 +205,14 @@ function listeningPort(mutates server StreamingSubprocess, label String, stop St
 	end 'unread'
 	let deadline = stop.endingAfter(within)
 	var said = StringArray.create(0)
-	var port = Option.none as Option with Count
-	while not port.isSome() 'lines'
-		let read = try output.readLine() otherwise break 'lines'
-		match read 'read'
-			line(text) then said.push(text.clone())
-			ended then break 'lines'
-		end 'read'
-		port = portIn(said.last())
-	end 'lines'
-	let inTime = stoppedInTime(deadline, within: within)
-	try stop.requireNone()
-	if inTime and port.isSome() then return port.unwrap()
+	if let port = try portSaid(output, said: said) 'heard'
+		let inTime = stoppedInTime(deadline, within: within)
+		try stop.requireNone()
+		if inTime then return port
+	end 'heard' else 'unheard'
+		_ = stoppedInTime(deadline, within: within)
+		try stop.requireNone()
+	end 'unheard'
 	throw fail("the {label} server printed no `listening <port>` line within {within} ms; it wrote {said.joined(separator: "\n"):q}")
 end 'listeningPort'
 
@@ -225,7 +236,7 @@ function loadCounts(generator String, label String, mode String, counts FlagCoun
 end 'loadCounts'
 
 function driveServer(mutates child StreamingSubprocess, label String, generator String, plan RpsPlan, mutates medians Medians, stop Stop, within DurationMs) throws Failure
-	try child.setRunEnd(Option.some(stop.runEnd())) otherwise (e) 'unbound'
+	try child.setRunEnd(RunEndBinding.bound(stop.runEnd())) otherwise (e) 'unbound'
 		throw fail("the {label} server cannot be ended by a signal: {e.displayReason()}")
 	end 'unbound'
 	let port = try listeningPort(child, label: label, stop: stop, within: within)

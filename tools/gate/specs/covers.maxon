@@ -54,32 +54,48 @@ function coveredPaths(value String, place String) returns StringArray throws sys
 	return paths
 end 'coveredPaths'
 
+union Directive
+	unstated
+	stated(value String)
+
+	function text() returns String throws Miss
+		return match self 'directive'
+			unstated throws Miss.notFound
+			stated(value) gives value.clone()
+		end 'directive'
+	end 'text'
+end 'Directive'
+
 // coveringsIn are the `covers:` lines of the cases of a spec file's text. A case has one exactly when it has a `vectors:` line.
 function coveringsIn(file String, text String) returns Coverings throws sys.Failure
 	var found = Coverings.create(0)
 	for c in MarkdownDocument.scan(text).cases 'cases'
-		var spec = ""
-		var covers = Option.none as Option with String
+		var vectors = Directive.unstated
+		var covers = Directive.unstated
 		var place = "{file}:{c.marker.line}"
 		for placed in c.comments 'comments'
 			let key = Markdown.commentKey(placed.comment.body)
-			let value = match Markdown.commentValue(placed.comment.body) 'value'
-				some(text) gives text.clone()
-				none gives ""
-			end 'value'
+			#if bootstrap(true)
+				let value = match consumes Markdown.commentValue(placed.comment.body) 'value'
+					some(text) gives text
+					none gives ""
+				end 'value'
+			#else
+				let value = try Markdown.commentValue(placed.comment.body) otherwise ""
+			#endif
 			if key == vectorsKey 'vectors'
-				spec = (try value.trim().splitOn().get(0) otherwise throw sys.fail("{file}:{placed.line}: {vectorsKey} names no saved spec")).clone()
+				vectors = Directive.stated((try value.trim().splitOn().get(0) otherwise throw sys.fail("{file}:{placed.line}: {vectorsKey} names no saved spec")).clone())
 			end 'vectors' else if key == coversKey 'covers'
-				covers = Option.some(value.clone())
+				covers = Directive.stated(value)
 				place = "{file}:{placed.line}"
 			end 'covers'
 		end 'comments'
-		if not covers.isSome() 'uncovered'
-			if spec == "" then continue 'cases'
+		let paths = try covers.text() otherwise 'uncovered'
+			let spec = try vectors.text() otherwise continue 'cases'
 			throw sys.fail("{place}: the case runs the vectors of {spec} and does not say what they cover: add {Markdown.commentText("{coversKey}: <path>, ...")} below its {vectorsKey} line, with the files or directories whose behaviour the spec holds")
 		end 'uncovered'
-		if spec == "" then throw sys.fail("{place}: a {coversKey} line says what the saved spec of the case's {vectorsKey} line covers, and the case has none: delete the line")
-		found.push(Covering.make(spec, place: place, file: file, paths: try coveredPaths(covers.unwrap(), place: place)))
+		let spec = try vectors.text() otherwise throw sys.fail("{place}: a {coversKey} line says what the saved spec of the case's {vectorsKey} line covers, and the case has none: delete the line")
+		found.push(Covering.make(spec, place: place, file: file, paths: try coveredPaths(paths, place: place)))
 	end 'cases'
 	return found
 end 'coveringsIn'

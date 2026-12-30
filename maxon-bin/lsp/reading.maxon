@@ -16,21 +16,33 @@ type ModuleReading
 	end 'of'
 end 'ModuleReading'
 
+union ParentIndex
+	unbuilt
+	indexed(parents TypeParents)
+
+	function isBuilt() returns bool
+		return match self 'state'
+			unbuilt gives false
+			indexed gives true
+		end 'state'
+	end 'isBuilt'
+end 'ParentIndex'
+
 // What reading the names of a module takes from the others, made once for all the modules that one request reads.
 type ProjectReading
 	var parameters as ParameterMaps
-	var parents as Option with TypeParents
+	var parents as ParentIndex
 
 	static function new() returns ProjectReading
-		return ProjectReading{parameters: ParameterMaps.new(), parents: Option.none}
+		return ProjectReading{parameters: ParameterMaps.new(), parents: ParentIndex.unbuilt}
 	end 'new'
 
 	// programAncestors are child and every interface above it that the program's modules and its declaration say.
 	function programAncestors(mutates self, p ast.Project, child Count) returns project.CountList
-		if not parents.isSome() then parents = Option.some(programParents(p))
+		if not parents.isBuilt() then parents = ParentIndex.indexed(programParents(p))
 		match parents 'made'
-			some(found) then return found.withAncestors(p, child: child)
-			none panic("ProjectReading.programAncestors: the parents were just made")
+			indexed(found) then return found.withAncestors(p, child: child)
+			unbuilt panic("ProjectReading.programAncestors: the parents were just made")
 		end 'made'
 	end 'programAncestors'
 end 'ProjectReading'
@@ -67,10 +79,10 @@ type Receivers
 	end 'of'
 
 	// latestAt is the receiver of the last method that starts at or before the offset.
-	function latestAt(offset Count) returns Option with ast.TypeID
+	function latestAt(offset Count) returns ast.TypeID throws Miss
 		let at = table.countAtMost(starts, at: offset)
-		if at == 0 then return Option.none
-		return Option.some(try types.get(table.predecessor(at)) otherwise panic("Receivers: a receiver for each start"))
+		if at == 0 then throw Miss.notFound
+		return try types.get(table.predecessor(at)) otherwise panic("Receivers: a receiver for each start")
 	end 'latestAt'
 end 'Receivers'
 
@@ -133,7 +145,7 @@ type ModuleFunctions
 
 	// holding is the function whose declaration spans the offset, the one that starts last where the span of a function that
 	// its file leaves open reaches over the next one.
-	function holding(offset Count) returns Option with ast.FuncDecl
+	function holding(offset Count) returns ast.FuncDecl throws Miss
 		var before = table.countAtMost(starts, at: offset)
 		while before > 0 'earlier'
 			before = table.predecessor(before)
@@ -141,9 +153,9 @@ type ModuleFunctions
 			if span.reach <= offset then break 'earlier'
 			if offset >= span.stop then continue 'earlier'
 			let found = try declared.get(span.listed) otherwise panic("ModuleFunctions: a span of a listed function")
-			return Option.some(found.clone())
+			return found.clone()
 		end 'earlier'
-		return Option.none
+		throw Miss.notFound
 	end 'holding'
 end 'ModuleFunctions'
 
@@ -157,21 +169,9 @@ function copiedParams(p ast.Project, module Count) returns CopiedParams
 	let resolution = p.resolutionAt(module)
 	var copied = CopiedParams.new()
 	for decl in m.decls 'decls'
-		var extended as ast.ExtensionDecl
-		match consumes extensionOf(decl) 'extension'
-			some(found) then extended = found
-			none then continue 'decls'
-		end 'extension'
-		var first as Count
-		match consumes resolution.extParams.copied(extended.id as Count) 'first'
-			some(found) then first = found
-			none then continue 'decls'
-		end 'first'
-		var target as ast.DeclRef
-		match consumes resolution.decls.copied(extended.target as Count) 'target'
-			some(found) then target = found
-			none then continue 'decls'
-		end 'target'
+		let extended = try extensionOf(decl) otherwise continue 'decls'
+		let first = try resolution.extParams.copied(extended.id as Count) otherwise continue 'decls'
+		let target = try resolution.decls.copied(extended.target as Count) otherwise continue 'decls'
 		if target.module == diag.stdlibID then continue 'decls'
 		for (i, original) in moduleOf(p, id: target.module).declAt(target.ordinal as Count).declaredTypeParams().enumerated() 'originals'
 			copied.insert(try first + (i as Count) otherwise panic("copiedParams: a type parameter past a count"), value: Referent.declaration(target.module, node: original.id))

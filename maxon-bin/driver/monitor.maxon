@@ -88,7 +88,7 @@ function followedProgram(exe String, path FilePath, arguments StringArray, consu
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorFailedExitCode
 	end 'unstarted'
-	var fault = try followedToExit(child, door: ring.door, segment: ring.segment, names: names, filter: filter) otherwise (e) 'unfollowed'
+	let reading = try followedToExit(child, door: ring.door, segment: ring.segment, names: names, filter: filter) otherwise (e) 'unfollowed'
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not follow {exe}: {e.text()}\n")
 		return monitorGaveUp(child)
 	end 'unfollowed'
@@ -98,21 +98,31 @@ function followedProgram(exe String, path FilePath, arguments StringArray, consu
 	end 'failed'
 	child.release()
 	input.programWaited()
-	input.programEnded(Option.none)
-	if not fault.isSome() then fault = endTrace(ring.segment, names: names, filter: filter)
-	match fault 'fault'
-		some(e) then return refusedTrace(e)
-		none then return (target.shellExitCodeOf(status) as Count and 255) as ExitCode
-	end 'fault'
+	input.programEnded(toolchild.EndSignal.unsignalled)
+	try endReading(reading, segment: ring.segment, names: names, filter: filter) otherwise (e) 'unread'
+		return refusedTrace(e)
+	end 'unread'
+	return (target.shellExitCodeOf(status) as Count and 255) as ExitCode
 end 'followedProgram'
+
+// endReading ends the reading of the ring of a program that ended (endTrace), or throws the fault that stopped it before.
+function endReading(consumes reading RingReading, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) throws debugger.TraceFault
+	match consumes reading 'reading'
+		undrained then try endTrace(segment, names: names, filter: filter)
+		stopped(fault) then throw fault
+	end 'reading'
+end 'endReading'
 
 // monitorGaveUp ends the program of a monitor that cannot follow it, which would run on with nobody to end it, and gives the
 // monitor's exit code, having said why where the program could not be ended.
 function monitorGaveUp(mutates child StreamingSubprocess) returns ExitCode
 	let program = try child.processId() otherwise panic("monitor: a child just spawned has no process id")
-	let unended = toolchild.leftRunning(child.endTree(), process: program)
+	var tree = toolchild.EndedTree.whole
+	try toolchild.requireEndedTreeOf(child.endTree(), process: program) otherwise (unended) 'unended'
+		tree = toolchild.EndedTree.partly(unended.message())
+	end 'unended'
 	child.release()
-	return toolchild.saidEndedCode("{commandline.programName} {commandline.monitorCommandName}", unended: unended, code: monitorFailedExitCode)
+	return toolchild.saidEndedCode("{commandline.programName} {commandline.monitorCommandName}", tree: tree, code: monitorFailedExitCode)
 end 'monitorGaveUp'
 
 // drainedRunning prints what the ring holds of a program that still runs, and gives the count of its lines.
@@ -131,9 +141,21 @@ end 'MonitorArrival'
 
 typealias MonitorArrivals = Array with Promise with MonitorArrival
 
-// followedToExit prints the program's events as the ring gives them until the program has ended, and gives the fault that
-// stopped the reading, if one did. A ring whose reading faulted is read no more, and its doorbell is not waited for.
-function followedToExit(mutates child StreamingSubprocess, door __RingDoor, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault throws MonitorStop
+// RingReading is how far a monitor read the ring of a program that has ended: all of it but what endTrace drains, or up to a fault.
+union RingReading
+	undrained
+	stopped(fault debugger.TraceFault)
+
+	function isStopped() returns bool
+		return match self 'reading'
+			undrained gives false
+			stopped gives true
+		end 'reading'
+	end 'isStopped'
+end 'RingReading'
+
+// followedToExit prints the program's events as the ring gives them until the program has ended. A ring whose reading faulted is read no more, and its doorbell is not waited for.
+function followedToExit(mutates child StreamingSubprocess, door __RingDoor, mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns RingReading throws MonitorStop
 	let watched = try child.openProcess() otherwise (e) 'unopened'
 		throw MonitorStop.unwatched("{e.name}")
 	end 'unopened'
@@ -142,12 +164,11 @@ function followedToExit(mutates child StreamingSubprocess, door __RingDoor, muta
 	var arrivals = MonitorArrivals.create(0)
 	arrivals.push(async programExit(program))
 	var ringing = false
-	var fault as Option with debugger.TraceFault
-	fault = Option.none
+	var reading = RingReading.undrained
 	while true 'following'
-		if not fault.isSome() 'reading'
+		if not reading.isStopped() 'reading'
 			_ = try drainedRunning(segment, names: names, filter: filter) otherwise (e) 'refused'
-				fault = Option.some(e)
+				reading = RingReading.stopped(e)
 				continue 'following'
 			end 'refused'
 			if not ringing 'arming'
@@ -163,7 +184,7 @@ function followedToExit(mutates child StreamingSubprocess, door __RingDoor, muta
 			programUnwatched then throw MonitorStop.unwatched("the wait for it failed")
 		end 'arrival'
 	end 'following'
-	return fault
+	return reading
 end 'followedToExit'
 
 // programExit waits for the program's end, which it does not reap.
@@ -184,10 +205,15 @@ end 'ringFill'
 // traceNamesOrNone is the table of the names of the executable at path, empty for one that carries none, which then writes no
 // event to name: the monitor runs any program, as maxon's does.
 function traceNamesOrNone(path String) returns StringArray throws debugger.TraceFault
-	return match consumes try debugger.traceNamesOf(path) 'names'
-		some(names) gives names
-		none gives StringArray.create(0)
-	end 'names'
+	return try debugger.traceNamesOf(path) otherwise (fault) 'unnamed'
+		match fault 'fault'
+			noTable then return StringArray.create(0)
+			unreadable or
+			malformed or
+			otherSchema or
+			silentRing then throw fault
+		end 'fault'
+	end 'unnamed'
 end 'traceNamesOrNone'
 
 // refusedTrace reports why the monitor could not read what the run left, and gives the monitor's exit code for it.
@@ -196,17 +222,22 @@ function refusedTrace(fault debugger.TraceFault) returns ExitCode
 	return monitorFailedExitCode
 end 'refusedTrace'
 
-// endTrace drains what the program left in the ring once it ended and prints the summary, or gives why it could not.
-function endTrace(mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault
+// endTrace drains what the program left in the ring once it ended and prints the summary, or throws why it could not.
+function endTrace(mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) throws debugger.TraceFault
 	let last = try debugger.drainTrace(segment, names: names, ended: true, filter: filter) otherwise (e) 'undrained'
-		return Option.some(e)
+		throw e
 	end 'undrained'
 	printTraceLines(last.lines)
 	let summary = try debugger.traceSummary(segment, abandoned: last.abandoned) otherwise (e) 'unsummed'
-		return Option.some(e)
+		match e 'fault'
+			silentRing then return
+			unreadable or
+			malformed or
+			otherSchema or
+			noTable then throw e
+		end 'fault'
 	end 'unsummed'
-	if summary.isSome() then printError("{summary.unwrap()}\n")
-	return Option.none
+	printError("{summary}\n")
 end 'endTrace'
 
 function printTraceLines(lines ast.StringList)

@@ -19,13 +19,13 @@ export type ForeignFunctionRow
 	end 'make'
 end 'ForeignFunctionRow'
 
-// foreignFunctionRow is the row of the function fn, or none where fn is no C function of a foreign type.
-export function foreignFunctionRow(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates targetReads ast.TargetReads) returns Option with ForeignFunctionRow
-	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isCFunction() then return Option.none
+// foreignFunctionRow is the row of the function fn, a C function of a foreign type.
+export function foreignFunctionRow(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates targetReads ast.TargetReads) returns ForeignFunctionRow throws Miss
+	if not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).isCFunction() then throw Miss.notFound
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let owner = foreignTypeKey(p, ms: ms, t: entry.ownerTy)
 	let lister = memberLinkName(p, ms: ms, t: entry.ownerTy, member: ast.ForeignMember.missingFunctions)
-	return Option.some(ForeignFunctionRow.make(owner, lister: lister, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), name: entry.name.clone(), signature: ast.foreignSignature(p, ms: ms, f: fn, reads: targetReads)))
+	return ForeignFunctionRow.make(owner, lister: lister, index: foreignFunctionIndex(p, ms: ms, t: entry.ownerTy, fn: fn), name: entry.name.clone(), signature: ast.foreignSignature(p, ms: ms, f: fn, reads: targetReads))
 end 'foreignFunctionRow'
 
 // foreignTypeKey names the foreign type t among the program's: the link name of its `open`, which no other type's has.
@@ -49,10 +49,7 @@ function foreignFunctionIndex(p ast.Project, ms ast.ModuleState, t ast.TypeID, f
 end 'foreignFunctionIndex'
 
 function methodNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	return match consumes ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) 'method'
-		some(f) gives f
-		none gives panic("ir: a type without the member '{name}'")
-	end 'method'
+	return try ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) otherwise panic("ir: a type without the member '{name}'")
 end 'methodNamed'
 
 // lowerForeignMember is the IR of fn, the member of a foreign type that member says.
@@ -77,6 +74,7 @@ function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.Fu
 		readMemory then lowerForeignRequest(l, p: p, ms: ms, fn: fn, call: ast.ForeignWorkerMember.readMemory, target: RequestSubject.pointer)
 		abandon then lowerForeignAbandon(l, p: p, ms: ms, fn: fn)
 		pointer then lowerForeignAddress(l, p: p, ms: ms, fn: fn)
+		taking then lowerForeignTaking(l, p: p, ms: ms, fn: fn)
 		equality then lowerForeignEquality(l, p: p, ms: ms, fn: fn)
 	end 'member'
 	var f = finishLeft(l, p: p, ms: ms, fn: fn, instances: instances)
@@ -88,10 +86,7 @@ end 'lowerForeignMember'
 // workerCall calls the function of __ForeignWorker that member names and gives its result, noReg for nothing; a failure is the
 // function's own.
 function workerCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, member ast.ForeignWorkerMember, args RegList) returns Reg
-	let target = match consumes ast.foreignWorkerFunction(p, ms: ms, member: member) 'function'
-		some(f) gives f
-		none gives panic("ir: the check refuses a library without '{member.name}' (requireCalledForeignWorker)")
-	end 'function'
+	let target = try ast.foreignWorkerFunction(p, ms: ms, member: member) otherwise panic("ir: the check refuses a library without '{member.name}' (requireCalledForeignWorker)")
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).clone()
 	let result = noReg if entry.retTy == p.builtins.voidTy else newReg(l, kind: kindOf(l, p: p, ms: ms, t: entry.retTy))
 	emitCallHandingOn(l, p: p, ms: ms, dst: result, target: target, args: args, errTy: entry.errTy)
@@ -114,7 +109,10 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 			hasPart = true
 			continue 'libraries'
 		end 'static'
-		let name = strReg(l, value: library.name.clone().unwrap())
+		let name = match library.name 'name'
+			known(text) gives strReg(l, value: text)
+			undetermined gives panic("ir: a dynamic foreign library has no name")
+		end 'name'
 		_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.loaded, args: argsOf2(worker, b: name))
 	end 'libraries'
 	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: owner))
@@ -145,7 +143,7 @@ end 'movedOut'
 function declaredLibraries(p ast.Project, ms ast.ModuleState, owner ast.TypeID) returns ast.ForeignLibraries
 	let ref = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
 	return match ast.moduleDecl(p, ref: ref) 'declaration'
-		typeDecl(td) gives ast.foreignLibraries(p, ms: ms, module: ref.module, td: td).unwrap()
+		typeDecl(td) gives try ast.foreignLibraries(p, ms: ms, module: ref.module, td: td) otherwise panic("ir: a library clause that the check accepted names nothing")
 		funcDecl or
 		constDecl or
 		enumDecl or
@@ -274,6 +272,25 @@ function lowerForeignAddress(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	leaveGiving(l, p: p, ms: ms, v: address, t: entry.retTy)
 end 'lowerForeignAddress'
 
+// lowerForeignTaking gives a foreign pointer of the address and the worker of the ForeignPointer that it is given, which fails for C's
+// null and for a constant, an address of no worker. Whether the worker is the right one its first use tells.
+function lowerForeignTaking(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
+	let param = entry.paramAt(0).clone()
+	let given = passedParam(l, p: p, ms: ms, index: 0, conv: param.conv, byAddress: false, t: param.ty)
+	let number = lentPart(l, p: p, ms: ms, record: given, t: param.ty, index: ast.pointerWorkerField)
+	let address = lentPart(l, p: p, ms: ms, record: given, t: param.ty, index: ast.pointerAddressField)
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)).name.clone()
+	let cName = strReg(l, value: "{owner}.{entry.name}")
+	var call = ForeignCall.make(noReg, cName: cName, from: ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads()))
+	requirePointer(l, call: call, address: address, nullable: false)
+	let hasWorker = compareWith(l, op: CmpOp.cmpNe, a: number, value: 0 as Word, unsigned: true)
+	call.require(hasWorker, failure: ForeignFailure.pointerOfAnother, l: l)
+	let box = newPointer(l, p: p, ms: ms, number: number, address: address, t: entry.retTy)
+	leaveGiving(l, p: p, ms: ms, v: box, t: entry.retTy)
+	failForeign(l, p: p, ms: ms, call: call, thrown: entry.errTy)
+end 'lowerForeignTaking'
+
 function lowerForeignEquality(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let left = pointerWordsAt(l, p: p, ms: ms, entry: entry, index: 0)
@@ -401,14 +418,17 @@ end 'enterForeign'
 function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let from = ast.ForeignScope.of(p, module: entry.module, reads: l.targetReads())
-	let result = ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy)
+	let result = try ast.CallbackResult.value(ast.foreignResult(p, ms: ms, from: from, name: entry.name, t: entry.retTy)) otherwise ast.CallbackResult.voidResult
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
 	enterForeign(l, worker: worker)
 	let cName = strReg(l, value: entry.name)
 	var call = ForeignCall.make(worker, cName: cName, from: from)
 	var arguments = foreignArguments(l, p: p, ms: ms, from: call.from, entry: entry)
-	let resultBytes = resultBlockBytes(result)
-	beginForeign(l, p: p, ms: ms, call: call, arguments: arguments, result: result, resultBytes: resultBytes)
+	var form = ResultForm.word
+	if let bytes = try resultBlockBytes(result) 'record'
+		form = ResultForm.record(bytes)
+	end 'record'
+	beginForeign(l, p: p, ms: ms, call: call, arguments: arguments, result: result, form: form)
 	// With no slot left the call fails here, before anything else of it is done. What is bound ends with the request, on every way out.
 	for argument in arguments 'callbacks'
 		if argument.isCallback() then lendCallback(l, p: p, ms: ms, call: call, entry: entry, argument: argument)
@@ -422,9 +442,9 @@ function lowerForeignCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		arguments.get(i).lent = lent
 	end 'written'
 	var resultBlock = noReg
-	if resultBytes.isSome() 'resultPlace'
+	if let bytes = try form.recordBytes() 'resultPlace'
 		let at = argumentAt(l, index: entry.params.count())
-		resultBlock = lendOne(l, p: p, ms: ms, call: call, at: at, bytes: resultBytes.unwrap(), cleared: true)
+		resultBlock = lendOne(l, p: p, ms: ms, call: call, at: at, bytes: bytes, cleared: true)
 		if first == noReg then first = resultBlock
 	end 'resultPlace'
 	let until = runtime(l, symbol: Rt.rtForeignRequested, kind: IrKind.kindScalar, args: argsOf1(worker)) if first != noReg else noReg
@@ -469,38 +489,60 @@ function argumentAt(mutates l Lowerer, index Count) returns Reg
 	return countReg(l, value: try index * wordBytes otherwise panic("ir: more arguments than memory"))
 end 'argumentAt'
 
-// resultBlockBytes is the size of the block that C writes a record it returns to, or none for any other result, which is a word.
-function resultBlockBytes(result Option with ast.ForeignCrossing) returns Option with Count
+// ResultForm is how C gives a result back: as a word, or as a record of bytes that it writes to a block it is lent.
+union ResultForm
+	word
+	record(bytes Count)
+
+	function recordBytes() returns Count throws Miss
+		return match self 'form'
+			word throws Miss.notFound
+			record(bytes) gives bytes
+		end 'form'
+	end 'recordBytes'
+
+	function isRecord() returns bool
+		return match self 'form'
+			word gives false
+			record(_) gives true
+		end 'form'
+	end 'isRecord'
+end 'ResultForm'
+
+// resultBlockBytes is the size of the block that C writes a record it returns to; any other result is a word.
+function resultBlockBytes(result ast.CallbackResult) returns Count throws Miss
 	return match result 'result'
-		some(crossing) gives recordBytes(crossing)
-		none gives Option.none
+		value(crossing) gives try valueBytes(crossing)
+		voidResult throws Miss.notFound
 	end 'result'
 end 'resultBlockBytes'
 
-function recordBytes(crossing ast.ForeignCrossing) returns Option with Count
-	return match crossing 'crossing'
-		byValue(value) gives Option.some(value.size) if value.isRecord else Option.none
-		text(_, _) gives Option.none
-		pointer(_) gives Option.none
+function valueBytes(crossing ast.ForeignCrossing) returns Count throws Miss
+	let value = match crossing 'crossing'
+		byValue(held) gives held.clone()
+		text(_, _) throws Miss.notFound
+		pointer(_) throws Miss.notFound
 		address(_, _) gives panic("ir: a C function that gives an address of no foreign pointer")
 		elements(_) gives panic("ir: a C function that gives an array")
 		callback gives panic("ir: a C function that gives a function")
 		refused(fault) gives panic("ir: {fault.place} does not cross to C")
 	end 'crossing'
-end 'recordBytes'
+	if not value.isRecord then throw Miss.notFound
+	return value.size
+end 'valueBytes'
 
-function beginForeign(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, arguments ForeignArguments, result Option with ast.ForeignCrossing, resultBytes Option with Count)
+function beginForeign(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, arguments ForeignArguments, result ast.CallbackResult, form ResultForm)
 	var words = arguments.count()
 	var places = 0 as Count
 	var pointers = match result 'result'
-		some(crossing) gives crossesPointer(crossing)
-		none gives false
+		value(crossing) gives crossesPointer(crossing)
+		voidResult gives false
 	end 'result'
 	for argument in arguments 'arguments'
 		places = try places + argument.places() otherwise panic("ir: more pointers in a call than memory")
 		pointers = pointers or argument.holdsPointer()
 	end 'arguments'
-	if resultBytes.isSome() 'resultPlace'
+	if form.isRecord() 'resultPlace'
 		words = table.successor(words)
 		places = table.successor(places)
 	end 'resultPlace'
@@ -593,14 +635,14 @@ function lendArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	return LentBlock.none()
 end 'lendArgument'
 
-// lendRecord lends the call the address of a record, which C has as value, or null for the none of an Option.
+// lendRecord lends the call the address of a record, which C has as value, or null for a ForeignMaybeNull's null.
 function lendRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, value ast.CValue, nullable bool)
 	let lent = GivenValue.begin(l, p: p, ms: ms, call: call, at: argument.at, t: argument.ty, v: argument.given, nullable: nullable)
 	_ = lendValue(l, p: p, ms: ms, call: call, at: argument.at, value: value, t: lent.ty, v: lent.v)
 	lent.finish(l)
 end 'lendRecord'
 
-// lendPointer gives the call the address that a foreign pointer has, or null for the none of an Option.
+// lendPointer gives the call the address that a foreign pointer has, or null for a ForeignMaybeNull's null.
 function lendPointer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, argument ForeignArgument, nullable bool)
 	let lent = GivenValue.begin(l, p: p, ms: ms, call: call, at: argument.at, t: argument.ty, v: argument.given, nullable: nullable)
 	let address = checkedPointer(l, p: p, ms: ms, call: call, t: lent.ty, box: lent.v)
@@ -639,16 +681,16 @@ end 'lendElements'
 
 // foreignAsked makes the call of args, whose result is of the type t, and gives the slot that owns the text it gave, or noSlot for a
 // result that is none.
-function foreignAsked(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result Option with ast.ForeignCrossing, args RegList, t ast.TypeID) returns Index
+function foreignAsked(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result ast.CallbackResult, args RegList, t ast.TypeID) returns Index
 	let isText = match result 'result'
-		some(crossing) gives givesText(crossing)
-		none gives false
+		value(crossing) gives givesText(crossing)
+		voidResult gives false
 	end 'result'
 	if not isText 'word'
 		_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.called, args: args)
 		return noSlot
 	end 'word'
-	let text = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.text if t == p.builtins.stringTy else ast.ForeignWorkerMember.optionalText, args: args)
+	let text = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.text if t == p.builtins.stringTy else ast.ForeignWorkerMember.maybeNullText, args: args)
 	let kind = kindOf(l, p: p, ms: ms, t: t)
 	return indexOf(ownedSlot(l, p: p, ms: ms, v: text, kind: kind, t: t))
 end 'foreignAsked'
@@ -726,10 +768,10 @@ end 'giveArray'
 
 // foreignResultValue is the value of the type t that the call gave, noReg for nothing: what the slot text holds, what C wrote at the address
 // place for a record, and else the word of the reply. The call fails where it is no value of t.
-function foreignResultValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, result Option with ast.ForeignCrossing, t ast.TypeID, text Index, place Reg) returns Reg
+function foreignResultValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates call ForeignCall, result ast.CallbackResult, t ast.TypeID, text Index, place Reg) returns Reg
 	match result 'result'
-		none then return noReg
-		some(crossing) then return crossedResult(l, p: p, ms: ms, call: call, crossing: crossing, t: t, text: text, place: place)
+		voidResult then return noReg
+		value(crossing) then return crossedResult(l, p: p, ms: ms, call: call, crossing: crossing, t: t, text: text, place: place)
 	end 'result'
 end 'foreignResultValue'
 

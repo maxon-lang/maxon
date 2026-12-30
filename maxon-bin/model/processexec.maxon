@@ -11,12 +11,25 @@ enum ExecPart
 	filesClosed
 end 'ExecPart'
 
+// ImageSteps is what an image runs: its own code, or the steps of a system program that the model traces.
+union ImageSteps
+	ownCode
+	traced(steps ProgramSteps)
+
+	function isTraced() returns bool
+		return match self 'image'
+			traced gives true
+			ownCode gives false
+		end 'image'
+	end 'isTraced'
+end 'ImageSteps'
+
 type ExecImage
 	var image as EntryIndex
 	var path as String
 	var args as Texts
 	var env as Texts
-	var steps = Option.none as Option with ProgramSteps
+	var steps = ImageSteps.ownCode
 	// byLoader is whether the system's loader is executed, with the program's own image as its argument.
 	var byLoader = false
 	var part = ExecPart.memoryReleased
@@ -27,21 +40,21 @@ type ExecImage
 end 'ExecImage'
 
 extension Machine
-	function readVector(mutates self, address Count, mutates parts Texts, mutates room Count) returns Option with SyscallOutcome
-		if address == 0 then return Option.none
+	function readVector(mutates self, address Count, mutates parts Texts, mutates room Count) throws SyscallOutcome
+		if address == 0 then return
 		var at = address
 		while true 'pointers'
-			let stringAt = try memory.loadWord(at, width: ir.RawWidth.width64) otherwise return Option.some(failure(linuxEfault))
-			if stringAt == 0 then return Option.none
-			if room <= bytesPerWord then return Option.some(failure(linuxE2big))
+			let stringAt = try memory.loadWord(at, width: ir.RawWidth.width64) otherwise throw failure(linuxEfault)
+			if stringAt == 0 then return
+			if room <= bytesPerWord then throw failure(linuxE2big)
 			room = room - bytesPerWord
 			let most = smaller(room, b: linuxMaxArgStrlen)
 			var text as String
 			match consumes wordsAt(memory, address: stringAt, limit: most) 'text'
-				refused(outcome) then return Option.some(outcome)
+				refused(outcome) then throw outcome
 				path(value) then text = value
 			end 'text'
-			if text.byteLength() >= most then return Option.some(failure(linuxE2big))
+			if text.byteLength() >= most then throw failure(linuxE2big)
 			room = ir.wrapSub(room, b: table.successor(text.byteLength()))
 			parts.push(text)
 			at = ir.wrapAdd(at, b: bytesPerWord)
@@ -67,38 +80,45 @@ extension Machine
 		end 'found'
 		let file = system.tree.nodeAt(image)
 		if file.body.typeBits() != linuxModeRegular or not file.allows(mayExecute) then return failure(linuxEacces)
-		var steps = Option.none as Option with ProgramSteps
+		var steps = ImageSteps.ownCode
 		let byLoader = system.tree.entry(image).node == system.tree.entry(system.tree.entryAt(systemLoaderPath)).node
-		if process.libc.isSome() then return gapOf(GapKind.processes, what: "execve of {path} by a foreign library's worker")
+		if process.libc.isLoaded() then return gapOf(GapKind.processes, what: "execve of {path} by a foreign library's worker")
 		if system.tree.entry(image).node != system.tree.entry(process.image).node 'other'
-			steps = file.body.traceSteps()
-			if not steps.isSome() and not byLoader then return gapOf(GapKind.processes, what: "execve of {path}")
+			if let trace = try file.body.traceSteps() 'traced'
+				steps = ImageSteps.traced(trace)
+			end 'traced'
+			if not steps.isTraced() and not byLoader then return gapOf(GapKind.processes, what: "execve of {path}")
 		end 'other'
 		if current != process.main or othersLive(thread, slots: system.threads, current: current) then return gapOf(GapKind.processes, what: "execve in a process with other threads")
 		// These vectors can be in the waiting parent's stack. Finish every read before mm_release.
 		var room = ir.wrapSub(execArgumentBytes, b: table.successor(path.byteLength()))
 		var argv = Texts.create(0)
 		var env = Texts.create(0)
-		let arguments = self.readVector(argumentAt(args, at: 1), parts: argv, room: room)
-		if arguments.isSome() then return arguments.unwrap()
+		try self.readVector(argumentAt(args, at: 1), parts: argv, room: room) otherwise (arguments) 'refused'
+			return arguments
+		end 'refused'
 		if argv.isEmpty() 'empty'
 			argv.push("")
 			room = ir.wrapSub(room, b: bytesPerWord + 1)
 		end 'empty'
-		let environment = self.readVector(argumentAt(args, at: 2), parts: env, room: room)
-		if environment.isSome() then return environment.unwrap()
+		try self.readVector(argumentAt(args, at: 2), parts: env, room: room) otherwise (environment) 'refused'
+			return environment
+		end 'refused'
 		var pending = ExecImage.make(image, path: path, args: argv, env: env)
 		pending.steps = steps
 		pending.byLoader = byLoader
-		let unloadable = self.loaderGap(pending)
-		if byLoader and unloadable.isSome() then return gapOf(GapKind.processes, what: "execve of {pending.path}, the system's loader, {unloadable.unwrap()}")
+		if byLoader 'loader'
+			try self.requireWorkerStart(pending) otherwise (unloadable) 'unloadable'
+				return gapOf(GapKind.processes, what: "execve of {pending.path}, the system's loader, {unloadable.message()}")
+			end 'unloadable'
+		end 'loader'
 		if not system.execClosesFirst 'memoryFirst'
 			self.releaseForImage(pending)
 			return SyscallOutcome.restored
 		end 'memoryFirst'
 		self.closeProcessFiles(true)
 		pending.part = ExecPart.filesClosedFirst
-		process.execPending = Option.some(pending)
+		process.execPending = PendingExec.pending(pending)
 		return SyscallOutcome.restored
 	end 'execveCall'
 
@@ -120,16 +140,19 @@ extension Machine
 		system.tree.runs(image)
 		self.leaves(system.tree.programEnded(process.image))
 		process.image = image
-		system.tree.setsImage(process.id, entry: Option.some(image))
+		system.tree.setsImage(process.id, entry: TreeEntry.at(image))
 		process.hasOwnRuntime = false
 		pending.part = ExecPart.memoryReleased
-		process.execPending = Option.some(pending)
+		process.execPending = PendingExec.pending(pending)
 	end 'releaseForImage'
 
 	function execStep(mutates self)
 		// The parent woken by mm_release can still find a writer that do_close_on_exec will close.
 		if self.switchesAt(SwitchPoint.syscall(linuxSysExecve)) then return
-		var pending = exchange(process.execPending, value: Option.none as Option with ExecImage).unwrap()
+		var pending = match consumes exchange(process.execPending, value: PendingExec.noExec) 'exec'
+			pending(entered) gives entered
+			noExec gives panic("model: a step of an execve in a process that is in none")
+		end 'exec'
 		if pending.part == ExecPart.filesClosedFirst 'released'
 			self.releaseForImage(pending)
 			return
@@ -145,11 +168,11 @@ extension Machine
 			(try system.children.get(processAt as ElementIndex) otherwise panic("model: a missing caller of execve")).execed = true
 			pending.part = ExecPart.forkForgotten
 		end 'flag'
-		process.execPending = Option.some(pending)
+		process.execPending = PendingExec.pending(pending)
 	end 'execStep'
 
 	function imageEntered(mutates self, consumes pending ExecImage)
-		if not pending.steps.isSome() then self.noteImage(pending.args)
+		if not pending.steps.isTraced() then self.noteImage(pending.args)
 		// The supplied name survives a symlink lookup even when the executable is the caller's own image.
 		let name = (try pending.path.split("/").last() otherwise panic("model: an exec path with no name")).clone()
 		thread.comm = name.sliceBytes(0, endPos: smaller(name.byteLength(), b: taskNameBytes)).clone()
@@ -159,7 +182,7 @@ extension Machine
 			if ignored then action.handler = linuxSigIgnore
 		end 'signals'
 		process.timers.list.clear()
-		if pending.steps.isSome() 'trace'
+		if pending.steps.isTraced() 'trace'
 			self.startTrace(pending)
 			return
 		end 'trace'
@@ -167,7 +190,7 @@ extension Machine
 			self.startWorker(pending)
 			return
 		end 'loader'
-		let (sp, entry) = loadProcess(memory, linked: linked, args: pending.args, env: pending.env, random: system.auxRandom, path: Option.some(pending.path))
+		let (sp, entry) = loadProcess(memory, linked: linked, args: pending.args, env: pending.env, random: system.auxRandom, path: ExecPath.path(pending.path))
 		thread.enterImage(entry, sp: sp)
 		process.hasOwnRuntime = true
 	end 'imageEntered'
@@ -186,7 +209,7 @@ extension ModelThread
 		stack = StackSpan.none()
 		ofC = CThread.none()
 		askedContext = 0
-		savedMask = SavedMask.none
+		savedMask = SavedMask.ownInPlace
 		timerQueue.clear()
 		timerBits = 0
 		cpuDue = noExpiry

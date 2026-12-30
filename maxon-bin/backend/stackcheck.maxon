@@ -21,6 +21,18 @@
 // says __Raw.askWholeStack) asks the stack for it, its own bytes and all that its calls take, which the link puts in the function's word of
 // it (DataSection.depths). It allows nothing under the limit, so that nothing that it calls has the stack grown, which would move it.
 
+union StackRequest
+	frame
+	whole(symbol String)
+
+	function isWhole() returns bool
+		return match self 'state'
+			frame gives false
+			whole(_) gives true
+		end 'state'
+	end 'isWhole'
+end 'StackRequest'
+
 // checkScratch and checkWanted are the registers that a check works in on x64, no arguments of a call: where Windows has the limit, and the
 // place that a big frame asks for.
 let checkScratch = target.X64Register.r11
@@ -70,22 +82,22 @@ end 'emitFunctionCheck'
 // emitEntryCheck writes the check of the section begun last, whose symbol the unit has just defined, for a function that takes bytes of the
 // stack, not counting its return address.
 function emitEntryCheck(mutates u CodeUnit, a ast.TargetArch, system ast.TargetSystem, bytes Count)
-	emitCheck(u, a: a, system: system, bytes: bytes, asked: Option.none)
+	emitCheck(u, a: a, system: system, bytes: bytes, asked: StackRequest.frame)
 end 'emitEntryCheck'
 
 // emitAskedCheck is emitEntryCheck for a function that needs room for its whole depth, whose symbol is symbol: what its calls take is read
 // from the function's word of it.
 function emitAskedCheck(mutates u CodeUnit, a ast.TargetArch, system ast.TargetSystem, bytes Count, symbol String)
-	emitCheck(u, a: a, system: system, bytes: bytes, asked: Option.some(symbol.clone()))
+	emitCheck(u, a: a, system: system, bytes: bytes, asked: StackRequest.whole(symbol.clone()))
 	u.setSectionCheckAsks()
 end 'emitAskedCheck'
 
 // emitCheck writes a check, the one that asks for the whole depth of the function that asked names, where it names one.
-function emitCheck(mutates u CodeUnit, a ast.TargetArch, system ast.TargetSystem, bytes Count, consumes asked Option with String)
+function emitCheck(mutates u CodeUnit, a ast.TargetArch, system ast.TargetSystem, bytes Count, consumes asked StackRequest)
 	if u.asm.pos() != u.sectionStart() then panic("backend: an entry check that its section does not start with")
 	// What the section says that its check asks for (CodeSection.checkedBytes): a check that asks for a whole depth allows nothing under
 	// the limit, so it says the frame's own bytes, to which the depth is added.
-	let checked = bytes if asked.isSome() else maxOf(bytes, b: uncheckedChainBytes)
+	let checked = bytes if asked.isWhole() else maxOf(bytes, b: uncheckedChainBytes)
 	let grow = match a 'arch'
 		x64 gives emitX64EntryCheck(u, system: system, bytes: bytes, asked: asked)
 		arm64 gives emitArm64EntryCheck(u, bytes: bytes, asked: asked)
@@ -101,8 +113,8 @@ export function moreStackOf(placed bool) returns String
 end 'moreStackOf'
 
 // emitX64EntryCheck writes the check on x64, and gives the length of what lies before it.
-function emitX64EntryCheck(mutates u CodeUnit, system ast.TargetSystem, bytes Count, consumes asked Option with String) returns Count
-	let placed = asked.isSome() or bytes > uncheckedChainBytes
+function emitX64EntryCheck(mutates u CodeUnit, system ast.TargetSystem, bytes Count, consumes asked StackRequest) returns Count
+	let placed = asked.isWhole() or bytes > uncheckedChainBytes
 	let grow = u.asm.pos()
 	u.asm.callSymbol(moreStackOf(placed))
 	let toBody = u.asm.pos()
@@ -111,8 +123,8 @@ function emitX64EntryCheck(mutates u CodeUnit, system ast.TargetSystem, bytes Co
 	u.enterHere()
 	let entry = u.asm.pos()
 	match consumes asked 'wanted'
-		some(symbol) then emitX64WantedWhole(u, bytes: bytes, symbol: symbol, grow: grow)
-		none then emitX64Wanted(u, bytes: bytes, grow: grow)
+		whole(symbol) then emitX64WantedWhole(u, bytes: bytes, symbol: symbol, grow: grow)
+		frame then emitX64Wanted(u, bytes: bytes, grow: grow)
 	end 'wanted'
 	var lowest = rsp
 	if placed then lowest = checkWanted
@@ -159,9 +171,9 @@ function x64BranchBack(mutates u CodeUnit, cond MCond, to Count)
 end 'x64BranchBack'
 
 // emitArm64EntryCheck is emitX64EntryCheck on arm64.
-function emitArm64EntryCheck(mutates u CodeUnit, bytes Count, consumes asked Option with String) returns Count
+function emitArm64EntryCheck(mutates u CodeUnit, bytes Count, consumes asked StackRequest) returns Count
 	let sp = target.Arm64Register.sp
-	let placed = asked.isSome() or bytes > uncheckedChainBytes
+	let placed = asked.isWhole() or bytes > uncheckedChainBytes
 	let grow = u.asm.pos()
 	u.asm.arm64Mov(arm64CheckReturn, src: arm64LinkRegister)
 	u.asm.arm64CallSymbol(moreStackOf(placed))
@@ -170,8 +182,8 @@ function emitArm64EntryCheck(mutates u CodeUnit, bytes Count, consumes asked Opt
 	u.enterHere()
 	let entry = u.asm.pos()
 	match consumes asked 'wanted'
-		some(symbol) then emitArm64WantedWhole(u, bytes: bytes, symbol: symbol, grow: grow)
-		none then emitArm64Wanted(u, bytes: bytes, grow: grow)
+		whole(symbol) then emitArm64WantedWhole(u, bytes: bytes, symbol: symbol, grow: grow)
+		frame then emitArm64Wanted(u, bytes: bytes, grow: grow)
 	end 'wanted'
 	u.asm.arm64Load(arm64CheckLimit, base: arm64StackWord, disp: arm64Disp(stackRecordLimitOffset))
 	if placed 'place'

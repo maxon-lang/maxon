@@ -30,7 +30,7 @@ function fullDelivery(dir FilePath) returns Delivery
 end 'fullDelivery'
 
 function fullBytes(text String) returns DeliveredBytes
-	return DeliveredBytes.make("{text} program".toByteArray(), sidecar: Option.some("{text} sidecar".toByteArray()), symbolMap: Option.some("{text} map".toByteArray()))
+	return DeliveredBytes.make("{text} program".toByteArray(), sidecar: DeliveryContent.includeBytes("{text} sidecar".toByteArray()), symbolMap: DeliveryContent.includeBytes("{text} map".toByteArray()))
 end 'fullBytes'
 
 function quietLog() returns Logger
@@ -57,10 +57,10 @@ function refusalOfDelivery(delivery Delivery, consumes contents DeliveredBytes, 
 end 'refusalOfDelivery'
 
 // besideAt is the path a delivery names beside its executable.
-function besideAt(path Option with String) returns String
+function besideAt(path DeliveryPath) returns String
 	match path 'path'
-		some(at) then return at.clone()
-		none then panic("the delivery places no file there")
+		beside(at) then return at.clone()
+		omitted then panic("the delivery places no file there")
 	end 'path'
 end 'besideAt'
 
@@ -95,12 +95,12 @@ test 'a delivery places every file of its set, deletes the stale counts and leav
 	delivered(delivery, contents: fullBytes("new"))
 	expectText(delivery.executable, expected: "new program")
 	match delivery.sidecar 'sidecar'
-		some(path) then expectText(path, expected: "new sidecar")
-		none then panic("a delivery with debug info has no sidecar")
+		beside(path) then expectText(path, expected: "new sidecar")
+		omitted then panic("a delivery with debug info has no sidecar")
 	end 'sidecar'
 	match delivery.symbolMap 'map'
-		some(path) then expectText(path, expected: "new map")
-		none then panic("a delivery with a map has none")
+		beside(path) then expectText(path, expected: "new map")
+		omitted then panic("a delivery with a map has none")
 	end 'map'
 	if File.exists(FilePath.init(delivery.counts)) then panic("the counts of the earlier executable are left")
 	expectNoEntry(delivery)
@@ -136,8 +136,15 @@ test 'a refused stage removes only the files the pass created'
 	try Directory.createAll(entry) otherwise panic("cannot make the staging entry")
 	plant(occupied.path, text: "occupied")
 	plant(later.path, text: "later")
-	let refusal = try stageAll(placings, output: delivery.executable, entry: entry, staging: delivery.staging()) otherwise panic("the output is writable")
-	if not refusal.isSome() then panic("the stage overwrote another delivery's file")
+	if try stageAll(placings, output: delivery.executable, entry: entry, staging: delivery.staging()) 'overwrote'
+		panic("the stage overwrote another delivery's file")
+	end 'overwrote' else (e) 'refused'
+		match e 'why'
+			delivery then break
+			unwritable or
+			unusable then panic("the output is writable")
+		end 'why'
+	end 'refused'
 	if File.exists(written) then panic("the first staged file remains")
 	expectText(occupied.path, expected: "occupied")
 	expectText(later.path, expected: "later")
@@ -151,7 +158,7 @@ test 'a target that a reader holds is replaced, moved aside where the rename ove
 	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
 	plant(delivery.executable, text: "old")
 	var held = try File.openRead(FilePath.init(delivery.executable)) otherwise panic("{delivery.executable} cannot be opened")
-	delivered(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.none))
+	delivered(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.omitted))
 	let old = try held.readToEnd() otherwise panic("the held file cannot be read")
 	try held.source.close() otherwise panic("the held file cannot be closed")
 	if old != "old".toByteArray() then panic("the reader of the earlier executable reads what replaced it")
@@ -185,7 +192,7 @@ test 'a file of the set that cannot be placed puts back what was placed, leaving
 	plant(first.executable, text: "old program")
 	try Directory.createAll(FilePath.init(besideAt(first.sidecar)).join("held")) otherwise panic("the sidecar's directory cannot be made")
 	let firstProgram = digestOf(first.executable)
-	expectRefused(refusalOfDelivery(first, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.some("new".toByteArray()), symbolMap: Option.none)), step: "renaming")
+	expectRefused(refusalOfDelivery(first, contents: DeliveredBytes.make("new".toByteArray(), sidecar: DeliveryContent.includeBytes("new".toByteArray()), symbolMap: DeliveryContent.omitted)), step: "renaming")
 	if digestOf(first.executable) != firstProgram then panic("a delivery refused at its debug info changed the executable")
 	expectNoEntry(first)
 	_ = Directory.removeTree(dir)
@@ -206,7 +213,7 @@ function plantSidecar(path String)
 end 'plantSidecar'
 
 function bareBytes(text String) returns DeliveredBytes
-	return DeliveredBytes.make(text.toByteArray(), sidecar: Option.none, symbolMap: Option.none)
+	return DeliveredBytes.make(text.toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.omitted)
 end 'bareBytes'
 
 // bareDeliveryOverDebugInfo is a delivery with no debug info in dir, over an earlier executable and its debug info.
@@ -237,7 +244,7 @@ end 'a delivery with no debug info takes away the debug info of an earlier execu
 test 'a refused delivery with no debug info puts back the debug info of the earlier executable it had taken away'
 	let dir = deliveryScratch("supersededback")
 	let delivery = bareDeliveryOverDebugInfo(dir, mapsSymbols: true)
-	expectKeptAtRefusedMap(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.some("new".toByteArray())))
+	expectKeptAtRefusedMap(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.includeBytes("new".toByteArray())))
 	_ = Directory.removeTree(dir)
 end 'a refused delivery with no debug info puts back the debug info of the earlier executable it had taken away'
 
@@ -321,7 +328,7 @@ test 'a delivery sweeps the staging entries of processes that have ended and kee
 	if not File.exists(live.join("aside")) then panic("the sweep removed the entry of a process that runs")
 	_ = Directory.removeTree(live)
 	plantEntry(ended)
-	delivered(delivery, contents: DeliveredBytes.make("program".toByteArray(), sidecar: Option.none, symbolMap: Option.none))
+	delivered(delivery, contents: DeliveredBytes.make("program".toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.omitted))
 	if File.exists(ended) then panic("the door placed a set and left the entry of an ended process")
 	_ = Directory.removeTree(dir)
 end 'a delivery sweeps the staging entries of processes that have ended and keeps the entry of one that runs'
@@ -434,7 +441,7 @@ test 'an earlier executable that another program holds without sharing its renam
 	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
 	plant(delivery.executable, text: "old")
 	var holder = Holder.over(FilePath.init(delivery.executable), sharing: "Read")
-	deliveredHeld(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.none), holder: holder)
+	deliveredHeld(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.omitted), holder: holder)
 	holder.ended()
 	expectText(delivery.executable, expected: "new")
 	expectNoEntry(delivery)
@@ -467,7 +474,7 @@ test 'a program that runs at the target is moved aside at once and the delivery 
 	arguments.push("/c")
 	arguments.push("set /p answer=")
 	var running = try StreamingSubprocess.spawn(Executable.path(FilePath.init(delivery.executable)), arguments: arguments) otherwise panic("the program at the target does not start")
-	delivered(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.none), pausing: neverPaused)
+	delivered(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.omitted), pausing: neverPaused)
 	running.closeStdin()
 	_ = try running.wait() otherwise panic("the program at the target does not end")
 	running.release()
@@ -479,12 +486,12 @@ test 'a delivery to an output that no build locks leaves no staging directory, a
 	let dir = deliveryScratch("unlocked")
 	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: false)
 	let staging = delivery.staging()
-	delivered(delivery, contents: DeliveredBytes.make("one".toByteArray(), sidecar: Option.none, symbolMap: Option.none))
+	delivered(delivery, contents: DeliveredBytes.make("one".toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.omitted))
 	let unlockedLeft = File.exists(staging.clone())
 	let lock = outputLockOf(FilePath.init(delivery.executable))
 	table.madeDirectory(staging)
 	plant(lock.path, text: "")
-	delivered(delivery, contents: DeliveredBytes.make("two".toByteArray(), sidecar: Option.none, symbolMap: Option.none))
+	delivered(delivery, contents: DeliveredBytes.make("two".toByteArray(), sidecar: DeliveryContent.omitted, symbolMap: DeliveryContent.omitted))
 	let lockLeft = File.exists(lock)
 	_ = Directory.removeTree(dir)
 	if unlockedLeft then panic("the delivery to an output that no build locks left the staging directory {staging.path}")

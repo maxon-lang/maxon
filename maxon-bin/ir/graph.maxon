@@ -87,15 +87,14 @@ export type Graph
 		self.reversePostorder(nodes)
 	end 'buildOrder'
 
-	// irreducibleEdge is the first edge the walk took back, by its place in retreatFrom and retreatTo, whose target does not
-	// dominate its source: such an edge enters a loop at a node other than the one that dominates it, which makes the graph
+	// requireReducible throws the first edge the walk took back, by its place in retreatFrom and retreatTo, whose target does
+	// not dominate its source: such an edge enters a loop at a node other than the one that dominates it, which makes the graph
 	// irreducible.
-	export function irreducibleEdge() returns Option with Count
+	export function requireReducible() throws IrreducibleEdge
 		for k in 0 upto retreatFrom.count() 'retreats'
-			if not self.dominates(self.retreatToAt(k), b: self.retreatFromAt(k)) then return Option.some(k)
+			if not self.dominates(self.retreatToAt(k), b: self.retreatFromAt(k)) then throw IrreducibleEdge.into(k)
 		end 'retreats'
-		return Option.none
-	end 'irreducibleEdge'
+	end 'requireReducible'
 
 	export function nodeCount() returns Count
 		return rpo.count()
@@ -420,10 +419,11 @@ export type GraphLoops
 		end 'none'
 		table.resetCounts(depth, n: nodes)
 		resetFlags(isHeader, n: nodes)
-		match g.irreducibleEdge() 'reducible'
-			some(k) then panic("ir: an edge back to node {g.retreatToAt(k)} from node {g.retreatFromAt(k)}, which it does not dominate: the control flow is irreducible")
-			none then break
-		end 'reducible'
+		try g.requireReducible() otherwise (edge) 'irreducible'
+			match edge 'edge'
+				into(k) then panic("ir: an edge back to node {g.retreatToAt(k)} from node {g.retreatFromAt(k)}, which it does not dominate: the control flow is irreducible")
+			end 'edge'
+		end 'irreducible'
 		for k in 0 upto g.retreatTo.count() 'marks'
 			try isHeader.set(g.retreatToAt(k), value: true) otherwise panic("isHeader: index out of range")
 		end 'marks'

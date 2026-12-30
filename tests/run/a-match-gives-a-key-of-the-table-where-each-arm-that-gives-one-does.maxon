@@ -1,0 +1,208 @@
+// A match gives its value to what takes it arm by arm, as a conditional expression does: a key, or a run of keys, is the table's
+// where each arm that gives a value gives one of that table's. An arm that leaves says nothing of it.
+typealias Num = int(0 to 1000)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+typealias Keys = Array with RowKey
+
+typealias Links = Array with Link
+
+typealias Graphs = Array with Graph
+
+union Up
+	top
+	under(row RowKey)
+end 'Up'
+
+type Hop
+	export var to as RowKey
+	export var worth as Num
+
+	static function make(to RowKey, worth Num) returns Hop
+		return Hop{to: to, worth: worth}
+	end 'make'
+end 'Hop'
+
+union Tie
+	loose
+	tied(hop Hop)
+	kids(run KeyRange with RowKey)
+	many(ks Keys)
+	both(hop Hop, up Up)
+end 'Tie'
+
+type Link
+	export var up as Up
+	export var tie as Tie
+
+	static function make(consumes up Up, consumes tie Tie) returns Link
+		return Link{up: up, tie: tie}
+	end 'make'
+end 'Link'
+
+type Graph
+	export var ks as Keys
+	export var up as Up
+	export var tie as Tie
+	export var links as Links
+	export var rows as Rows
+
+	static function filled(n Num) returns Graph
+		var g = Graph{ks: Keys.create(0), up: Up.top, tie: Tie.loose, links: Links.create(0), rows: Rows.create()}
+		for i in 0 upto n 'fill'
+			let k = g.rows.push((i + 10) mod 1000)
+			g.ks.push(k)
+			g.up = Up.under(k)
+			g.tie = Tie.tied(Hop.make(k, worth: 1))
+			g.links.push(Link.make(Up.under(k), tie: Tie.kids(g.rows.keys())))
+		end 'fill'
+		return g
+	end 'filled'
+end 'Graph'
+
+function emptied(mutates g Graph) returns Num
+	g = Graph.filled(0)
+	return 0
+end 'emptied'
+
+function grown(mutates g Graph) returns Num
+	_ = g.rows.push(7)
+	return 0
+end 'grown'
+
+function summed(run KeyRange with RowKey, t Rows) returns Num
+	var got = 0 as Num
+	for k in run 'run'
+		got = (got + t.get(k)) mod 1000
+	end 'run'
+	return got
+end 'summed'
+
+enum Lost implements Error
+	lost
+end 'Lost'
+
+function panicking(g Graph) returns Num
+	let k = match g.up 'up'
+		under(row) gives row
+		top gives panic("no row")
+	end 'up'
+	return g.rows.get(k)
+end 'panicking'
+
+function throwing(g Graph) returns Num throws Lost
+	let k = match g.up 'up'
+		under(row) gives row
+		top throws Lost.lost
+	end 'up'
+	return g.rows.get(k)
+end 'throwing'
+
+function leaving(g Graph) returns Num
+	var got = 0 as Num
+	for i in 0 upto 9 'each'
+		let k = match g.tie 'tie'
+			tied(hop) gives hop.to
+			loose gives try g.ks.get(i) otherwise return 1
+			kids gives try g.ks.get(i) otherwise break 'each'
+			many or
+			both gives try g.ks.get(i) otherwise continue 'each'
+		end 'tie'
+		got = (got + g.rows.get(k)) mod 1000
+	end 'each'
+	return got
+end 'leaving'
+
+function twoArms(g Graph) returns Num
+	let k = match g.up 'up'
+		under(row) gives row
+		top gives try g.ks.get(0) otherwise panic("no key")
+	end 'up'
+	return g.rows.get(k)
+end 'twoArms'
+
+function assigned(mutates g Graph) returns Num
+	var k = g.rows.push(500)
+	let first = g.rows.get(k)
+	k = match g.up 'up'
+		under(row) gives row
+		top gives k
+	end 'up'
+	return (first + g.rows.get(k)) mod 1000
+end 'assigned'
+
+function nested(g Graph, long bool) returns Num
+	let k = match g.up 'up'
+		under(row) gives row if long else (try g.ks.get(0) otherwise panic("no key"))
+		top gives match g.tie 'tie'
+			tied(hop) gives hop.to
+			loose or
+			kids or
+			many or
+			both gives panic("no hop")
+		end 'tie'
+	end 'up'
+	return g.rows.get(k)
+end 'nested'
+
+// The arm that replaces the owner leaves, so no path that has the key has replaced it, and what follows only grows the table.
+function replacedWhereItLeaves(mutates g Graph) returns Num
+	let k = match g.up.clone() 'up'
+		top gives panic("{emptied(g)}")
+		under(row) gives row
+	end 'up'
+	_ = grown(g)
+	return g.rows.get(k)
+end 'replacedWhereItLeaves'
+
+function kept(mutates g Graph)
+	let k = match g.up.clone() 'up'
+		under(row) gives row
+		top gives panic("no row")
+	end 'up'
+	g.ks.push(k)
+	g.tie = Tie.tied(Hop.make(k, worth: 2))
+end 'kept'
+
+function given(mutates g Graph)
+	g.ks.push(match g.up.clone() 'up'
+		under(row) gives row
+		top gives panic("no row")
+	end 'up')
+end 'given'
+
+function walked(g Graph) returns Num
+	var got = 0 as Num
+	let run = match (try g.links.get(1) otherwise panic("no link")).tie 'tie'
+		kids(run) gives run.clone()
+		loose or
+		tied or
+		many or
+		both gives g.rows.keys(from: 0)
+	end 'tie'
+	for k in run 'run'
+		got = (got + g.rows.get(k)) mod 1000
+	end 'run'
+	return got
+end 'walked'
+
+function chosenRun(g Graph, long bool) returns Num
+	let run = g.rows.keys() if long else g.rows.keys(from: 0)
+	let again = run.clone()
+	return summed(again, t: g.rows)
+end 'chosenRun'
+
+function main() returns ExitCode
+	var g = Graph.filled(3)
+	print("{panicking(g)} {try throwing(g) otherwise 0} {leaving(g)} {twoArms(g)} {assigned(g)} {nested(g, long: false)}\n")
+	kept(g)
+	given(g)
+	print("{g.ks.count()} {walked(g)} {chosenRun(g, long: true)} {replacedWhereItLeaves(g)}\n")
+	return 0
+end 'main'
+
+//> 12 12 108 12 512 10
+//> 5 21 533 12

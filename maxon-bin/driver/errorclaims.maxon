@@ -9,13 +9,10 @@ type ErrorDirective
 
 	static function parse(expected String) returns ErrorDirective
 		// The message itself may contain either separator.
-		let boundary = findText(expected, needle: messageSplit)
-		let stop = boundary.unwrap() if boundary.isSome() else expected.byteLength()
+		let stop = try findText(expected, needle: messageSplit) otherwise expected.byteLength()
 		let head = expected.sliceBytes(0, endPos: stop)
 		let part = expected.sliceBytes(offsetBy(stop, by: messageSplit.byteLength()), endPos: expected.byteLength()).clone() if stop < expected.byteLength() else ""
-		let split = findText(head, needle: errorLocationSplit)
-		if not split.isSome() then return ErrorDirective{text: expected.clone(), code: head.clone(), position: "", pinsPosition: false, part: part}
-		let found = split.unwrap()
+		let found = try findText(head, needle: errorLocationSplit) otherwise return ErrorDirective{text: expected.clone(), code: head.clone(), position: "", pinsPosition: false, part: part}
 		let atStart = try found + errorLocationSplit.byteLength() otherwise panic("test: {expected} is too long")
 		return ErrorDirective{text: expected.clone(), code: head.sliceBytes(0, endPos: found).clone(), position: head.sliceBytes(atStart, endPos: stop).clone(), pinsPosition: true, part: part}
 	end 'parse'
@@ -35,17 +32,17 @@ typealias ErrorDirectives = Array with ErrorDirective
 // Marks, one for each error or each directive of a program: whether a directive has claimed the error, or an error the directive.
 typealias Claimed = Array with bool
 
-// claimError is the first error of errs that directive claims and taken does not hold, which taken then holds, or none: an error
+// claimError is the first error of errs that directive claims and taken does not hold, which taken then holds. An error
 // satisfies one directive.
-function claimError(directive ErrorDirective, errs diag.ErrorList, mutates taken Claimed, moving bool = false) returns Option with Count
+function claimError(directive ErrorDirective, errs diag.ErrorList, mutates taken Claimed, moving bool = false) returns Count throws Miss
 	for i in 0 upto errs.count() 'each'
 		let held = try taken.get(i) otherwise panic("test: an error with no mark")
 		if not held and directive.claims(errs.get(i), moving: moving) 'claimed'
 			try taken.set(i, value: true) otherwise panic("test: an error with no mark")
-			return Option.some(i)
+			return i
 		end 'claimed'
 	end 'each'
-	return Option.none
+	throw Miss.notFound
 end 'claimError'
 
 // claimDirectives lets each directive that pins a position (or, when pinning is false, does not) and has no error yet claim one,
@@ -55,7 +52,7 @@ function claimDirectives(directives ErrorDirectives, errs diag.ErrorList, mutate
 	for i in 0 upto directives.count() 'directives'
 		let done = try satisfied.get(i) otherwise panic("test: a directive with no mark")
 		if done or directives.get(i).pinsPosition != pinning then continue 'directives'
-		if claimError(directives.get(i), errs: errs, taken: taken).isSome() 'claimed'
+		if let _ = try claimError(directives.get(i), errs: errs, taken: taken) 'claimed'
 			try satisfied.set(i, value: true) otherwise panic("test: a directive with no mark")
 		end 'claimed'
 	end 'directives'
@@ -67,15 +64,19 @@ function movePositions(directives ErrorDirectives, file String, mutates moves Mo
 	for i in 0 upto directives.count() 'directives'
 		let done = try satisfied.get(i) otherwise panic("test: a directive with no mark")
 		if done or not directives.get(i).pinsPosition then continue 'directives'
-		let claimed = claimError(directives.get(i), errs: errs, taken: taken, moving: true)
-		if not claimed.isSome() then continue 'directives'
-		let moved = try errs.get(claimed.unwrap()) otherwise panic("test: a claimed error that is not one")
+		let claimed = try claimError(directives.get(i), errs: errs, taken: taken, moving: true) otherwise continue 'directives'
+		let moved = try errs.get(claimed) otherwise panic("test: a claimed error that is not one")
 		moves.move(file, old: directives.get(i).text, replacement: directives.get(i).positioned(moved))
 		try satisfied.set(i, value: true) otherwise panic("test: a directive with no mark")
 	end 'directives'
 end 'movePositions'
 
-typealias Claimants = Array with Option with Count
+union Claimant
+	claimed(value Count)
+	unclaimed
+end 'Claimant'
+
+typealias Claimants = Array with Claimant
 
 // A position and a message can each single out a different subset of the errors. A claim may displace
 // another only if that directive can move to another error, leaving the earlier claims intact on failure.
@@ -86,8 +87,12 @@ function fitDirective(index Count, directives ErrorDirectives, errs diag.ErrorLi
 		if visited or not directive.claims(errs.get(i), moving: moving) then continue 'errors'
 		try seen.set(i, value: true) otherwise panic("test: an error with no visit mark")
 		let owner = (try owners.get(i) otherwise panic("test: an error with no claimant slot")).clone()
-		if owner.isSome() and not fitDirective(owner.unwrap(), directives: directives, errs: errs, owners: owners, seen: seen, moving: moving) then continue 'errors'
-		try owners.set(i, value: Option.some(index)) otherwise panic("test: an error with no claimant slot")
+		let available = match owner 'claim'
+			claimed(previous) gives fitDirective(previous, directives: directives, errs: errs, owners: owners, seen: seen, moving: moving)
+			unclaimed gives true
+		end 'claim'
+		if not available then continue 'errors'
+		try owners.set(i, value: Claimant.claimed(index)) otherwise panic("test: an error with no claimant slot")
 		return true
 	end 'errors'
 	return false
@@ -96,7 +101,7 @@ end 'fitDirective'
 function claimMessages(directives ErrorDirectives, errs diag.ErrorList, mutates taken Claimed, mutates satisfied Claimed, file String, mutates moves MovedDirectives, updatePositions bool)
 	var owners = Claimants.create(0)
 	for i in 0 upto errs.count() 'slots'
-		owners.push(Option.none)
+		owners.push(Claimant.unclaimed)
 	end 'slots'
 	// Give every directive its chance at an exact match before considering any position changes.
 	for moving in [false, true] 'passes'
@@ -111,9 +116,13 @@ function claimMessages(directives ErrorDirectives, errs diag.ErrorList, mutates 
 	end 'passes'
 	for i in 0 upto errs.count() 'results'
 		let owner = try owners.get(i) otherwise panic("test: an error with no claimant slot")
-		if not owner.isSome() then continue 'results'
+		var claimant as Count
+		match owner 'claim'
+			claimed(at) then claimant = at
+			unclaimed then continue 'results'
+		end 'claim'
 		try taken.set(i, value: true) otherwise panic("test: an error with no mark")
-		let directive = try directives.get(owner.clone().unwrap()) otherwise panic("test: missing claimant")
+		let directive = try directives.get(claimant) otherwise panic("test: missing claimant")
 		if not directive.claims(errs.get(i)) 'moved'
 			moves.move(file, old: directive.text, replacement: directive.positioned(errs.get(i)))
 		end 'moved'

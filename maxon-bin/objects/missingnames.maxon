@@ -170,12 +170,12 @@ function matchesAny(name String, patterns ast.StringList) returns bool
 	return false
 end 'matchesAny'
 
-// sourceOf is what makes code need name, none for a name of the library's own.
-function sourceOf(name String, words LibraryWords) returns Option with NameSource
+// sourceOf is what makes code need name, and throws for a name of the library's own.
+function sourceOf(name String, words LibraryWords) returns NameSource throws Miss
 	for source in words.sources() 'sources'
-		if matchesAny(name, patterns: source.patterns()) then return Option.some(source)
+		if matchesAny(name, patterns: source.patterns()) then return source
 	end 'sources'
-	return Option.none
+	throw Miss.notFound
 end 'sourceOf'
 
 // The words of a COFF object that ask a linker for a library start with this, behind a slash or a dash.
@@ -188,22 +188,23 @@ function isCompilerRuntime(library String, words LibraryWords) returns bool
 	return matchesAny(bare, patterns: words.cRuntimePatterns())
 end 'isCompilerRuntime'
 
-// runtimeFix is what to do about a library of a compiler's for the runtime of C, none for any other.
-function runtimeFix(library String, words LibraryWords) returns Option with String
-	return Option.some(takenOut(library, words: words)) if isCompilerRuntime(library, words: words) else Option.none
+// runtimeFix is what to do about a library of a compiler's for the runtime of C, and throws for any other.
+function runtimeFix(library String, words LibraryWords) returns String throws Miss
+	if isCompilerRuntime(library, words: words) then return takenOut(library, words: words)
+	throw Miss.notFound
 end 'runtimeFix'
 
 function takenOut(library String, words LibraryWords) returns String
 	return "take '{shownPath(library)}' out of the type's libraries: {words.cRuntime()}, and a compiler's is never started here"
 end 'takenOut'
 
-// defaultLibraryIn is the library that a word of a COFF object asks for, none for one that asks for no library.
-function defaultLibraryIn(wish String) returns Option with String
+// defaultLibraryIn is the library that a word of a COFF object asks for, and throws for one that asks for no library.
+function defaultLibraryIn(wish String) returns String throws Miss
 	let lowered = wish.toLower()
-	if lowered.byteLength() <= defaultLibraryOption.byteLength() then return Option.none
+	if lowered.byteLength() <= defaultLibraryOption.byteLength() then throw Miss.notFound
 	let option = lowered.sliceBytes(1, endPos: lowered.byteLength())
-	if not option.startsWith(defaultLibraryOption) then return Option.none
-	return Option.some(option.sliceBytes(defaultLibraryOption.byteLength(), endPos: option.byteLength()).clone())
+	if not option.startsWith(defaultLibraryOption) then throw Miss.notFound
+	return option.sliceBytes(defaultLibraryOption.byteLength(), endPos: option.byteLength()).clone()
 end 'defaultLibraryIn'
 
 // The two forms of an option by which a Mach-O object asks a linker for a library.
@@ -212,30 +213,41 @@ let plainLibraryOption = "-l"
 let frameworkOption = "-framework "
 
 // machoLibraryIn is the library that an option in a Mach-O object asks for, by its name without its ending.
-function machoLibraryIn(wish String) returns Option with String
-	if wish.startsWith(plainLibraryOption) then return Option.some("lib{wish.sliceBytes(plainLibraryOption.byteLength(), endPos: wish.byteLength())}")
-	return frameworkIn(wish)
+function machoLibraryIn(wish String) returns String throws Miss
+	if wish.startsWith(plainLibraryOption) then return "lib{wish.sliceBytes(plainLibraryOption.byteLength(), endPos: wish.byteLength())}"
+	return try frameworkIn(wish)
 end 'machoLibraryIn'
 
-function frameworkIn(wish String) returns Option with String
-	if not wish.startsWith(frameworkOption) then return Option.none
-	return Option.some(wish.sliceBytes(frameworkOption.byteLength(), endPos: wish.byteLength()).clone())
+function frameworkIn(wish String) returns String throws Miss
+	if not wish.startsWith(frameworkOption) then throw Miss.notFound
+	return wish.sliceBytes(frameworkOption.byteLength(), endPos: wish.byteLength()).clone()
 end 'frameworkIn'
 
 function asksForCompilerRuntime(wish String, words LibraryWords) returns bool
-	return match consumes words.askedLibrary(wish) 'asked'
-		some(library) gives isCompilerRuntime(library, words: words)
-		none gives false
-	end 'asked'
+	let library = try words.askedLibrary(wish) otherwise return false
+	return isCompilerRuntime(library, words: words)
 end 'asksForCompilerRuntime'
 
 // wantingRuntimeFix is what to do about the library whose member wants the name, where that is a compiler's for the runtime of C.
-function wantingRuntimeFix(missing MissingName, words LibraryWords) returns Option with String
+function wantingRuntimeFix(missing MissingName, words LibraryWords) returns String throws Miss
 	return match missing.wantedBy 'by'
-		some(place) gives runtimeFix(place.archive, words: words)
-		none gives Option.none
+		member(place) gives try runtimeFix(place.archive, words: words)
+		declaration throws Miss.notFound
 	end 'by'
 end 'wantingRuntimeFix'
+
+// AskedFramework is the framework that a member with a missing name asks a linker for, where one does.
+union AskedFramework
+	unasked
+	asked(name String)
+
+	function isAsked() returns bool
+		return match self 'framework'
+			unasked gives false
+			asked gives true
+		end 'framework'
+	end 'isAsked'
+end 'AskedFramework'
 
 // Remedies are what a finding of missing names says to do.
 type Remedies
@@ -248,28 +260,34 @@ type Remedies
 	var librariesSaid as ast.StringList
 	var runtimeAsked as bool
 	// frameworkAsked is the first framework that a member with such a name asks a linker for.
-	var frameworkAsked as Option with String
+	var frameworkAsked as AskedFramework
 
 	static function make(words LibraryWords) returns Self
-		return Self{words: words, texts: ast.StringList.create(0), unexplained: false, sourcesSaid: NameSources.create(0), librariesSaid: ast.StringList.create(0), runtimeAsked: false, frameworkAsked: Option.none}
+		return Self{words: words, texts: ast.StringList.create(0), unexplained: false, sourcesSaid: NameSources.create(0), librariesSaid: ast.StringList.create(0), runtimeAsked: false, frameworkAsked: AskedFramework.unasked}
 	end 'make'
 
 	function note(mutates self, missing MissingName, defined ast.StringList)
 		for wish in missing.wishes 'wishes'
 			runtimeAsked = runtimeAsked or asksForCompilerRuntime(wish, words: words)
-			if not frameworkAsked.isSome() then frameworkAsked = frameworkIn(wish)
+			if not frameworkAsked.isAsked() 'first'
+				if let framework = try frameworkIn(wish) 'framework'
+					frameworkAsked = AskedFramework.asked(framework)
+				end 'framework'
+			end 'first'
 		end 'wishes'
-		match consumes wantingRuntimeFix(missing, words: words) 'runtime'
-			some(fix) then texts.push("for '{shownName(missing.name)}', {fix}")
-			none then self.sayOfName(missing, defined: defined)
-		end 'runtime'
+		if let fix = try wantingRuntimeFix(missing, words: words) 'runtime'
+			texts.push("for '{shownName(missing.name)}', {fix}")
+		end 'runtime' else 'none'
+			self.sayOfName(missing, defined: defined)
+		end 'none'
 	end 'note'
 
 	function sayOfName(mutates self, missing MissingName, defined ast.StringList)
-		match sourceOf(missing.name, words: words) 'source'
-			some(source) then self.sayOfSource(source, name: missing.name)
-			none then self.sayOfOthers(missing, defined: defined)
-		end 'source'
+		if let source = try sourceOf(missing.name, words: words) 'source'
+			self.sayOfSource(source, name: missing.name)
+		end 'source' else 'none'
+			self.sayOfOthers(missing, defined: defined)
+		end 'none'
 	end 'sayOfName'
 
 	// sayOfOthers says who has a name that only a library gives. No dynamic library gives one that is the part's alone, so none is
@@ -280,16 +298,17 @@ type Remedies
 			return
 		end 'inner'
 		match missing.listedIn 'listed'
-			some(library) then self.sayOfLibrary(library, name: missing.name, bound: ", and the program then runs only where that library has the name")
-			none then self.sayOfUnlisted(missing.name, defined: defined)
+			listed(library) then self.sayOfLibrary(library, name: missing.name, bound: ", and the program then runs only where that library has the name")
+			unlisted then self.sayOfUnlisted(missing.name, defined: defined)
 		end 'listed'
 	end 'sayOfOthers'
 
 	function sayOfUnlisted(mutates self, name String, defined ast.StringList)
-		match words.libraryOf(name) 'system'
-			some(library) then self.sayOfLibrary(library, name: name, bound: "")
-			none then self.sayNearest(name, defined: defined)
-		end 'system'
+		if let library = try words.libraryOf(name) 'system'
+			self.sayOfLibrary(library, name: name, bound: "")
+		end 'system' else 'none'
+			self.sayNearest(name, defined: defined)
+		end 'none'
 	end 'sayOfUnlisted'
 
 	// sayOfLibrary says to name a library of the system's, and bound what the program then depends on.
@@ -327,7 +346,12 @@ function missingNamesText(names MissingNames, count Count, unread UnreadMembers,
 	let listedNames = names.count()
 	if remedies.unexplained or count > listedNames then said.push("name the library that has {"it" if count == 1 else "them"}")
 	said.append(remedies.texts)
-	if remedies.unexplained and remedies.frameworkAsked.isSome() then said.push("a framework is named by its path, as `{frameworkPath(shownName(remedies.frameworkAsked.unwrap()))}`")
+	if remedies.unexplained 'unexplained'
+		match remedies.frameworkAsked 'framework'
+			asked(name) then said.push("a framework is named by its path, as `{frameworkPath(shownName(name))}`")
+			unasked then break
+		end 'framework'
+	end 'unexplained'
 	if remedies.unexplained and remedies.runtimeAsked then said.push("{words.cRuntime()}, so name no library of a compiler's for it, as {words.cRuntimeExamples()}")
 	let text = "nothing defines {wantedList(names, count: count, words: words)}: {said.joined(separator: "; ")}"
 	if unreadCount == 0 then return text
@@ -381,8 +405,8 @@ end 'listedText'
 
 function wantedText(missing MissingName, words LibraryWords) returns String
 	return match missing.wantedBy 'by'
-		some(place) gives "{shownPlace(place)} uses{wishText(missing.wishes, words: words)}"
-		none gives "the foreign type declares"
+		member(place) gives "{shownPlace(place)} uses{wishText(missing.wishes, words: words)}"
+		declaration gives "the foreign type declares"
 	end 'by'
 end 'wantedText'
 
@@ -391,7 +415,8 @@ end 'wantedText'
 function wishText(wishes ast.StringList, words LibraryWords) returns String
 	var asked = ast.StringList.create(0)
 	for wish in wishes 'wishes'
-		if words.askedLibrary(wish).isSome() and not asksForCompilerRuntime(wish, words: words) then asked.push(wish.clone())
+		let library = try words.askedLibrary(wish) otherwise continue 'wishes'
+		if not isCompilerRuntime(library, words: words) then asked.push(wish.clone())
 	end 'wishes'
 	if asked.isEmpty() then return ""
 	return " (its library asks a linker for {table.shownText(asked.joined(separator: " "), most: mostShownListBytes)})"

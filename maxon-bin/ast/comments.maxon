@@ -41,23 +41,28 @@ export type DeclHeader
 	end 'make'
 end 'DeclHeader'
 
+union HeaderComments
+	attached(begin Count)
+	detached
+end 'HeaderComments'
+
 // HeaderScan reads the lines between the code before a declaration and its first token, keeping where the comment lines
 // attached to it begin.
 type HeaderScan
 	var lineBegin as Count
-	var attached as Option with Count
+	var attached as HeaderComments
 	var holdsComment as bool
 	var holdsOther as bool
 	// lead is the first code on the declaration's line, where it stands before the token the declaration is read at.
-	var lead as Option with Count
+	var lead as Count
 
-	static function at(lineBegin Count) returns HeaderScan
-		return HeaderScan{lineBegin: lineBegin, attached: Option.none, holdsComment: false, holdsOther: false, lead: Option.none}
+	static function at(lineBegin Count, start Count) returns HeaderScan
+		return HeaderScan{lineBegin: lineBegin, attached: HeaderComments.detached, holdsComment: false, holdsOther: false, lead: start}
 	end 'at'
 
 	// endLine ends the line at the newline at newline, and is where the next one starts.
 	function endLine(mutates self, newline Count) returns Count
-		if holdsOther or not holdsComment then attached = Option.none
+		if holdsOther or not holdsComment then attached = HeaderComments.detached
 		holdsComment = false
 		holdsOther = false
 		lineBegin = table.successor(newline)
@@ -66,7 +71,10 @@ type HeaderScan
 
 	function passComment(mutates self, t Tree, until Count) returns Count
 		if holdsOther then return until
-		if not attached.isSome() then attached = Option.some(lineBegin)
+		match attached 'comments'
+			attached(_) then break
+			detached then attached = HeaderComments.attached(lineBegin)
+		end 'comments'
 		holdsComment = true
 		lineBegin = t.lineTable.startOf(until)
 		return until
@@ -75,7 +83,7 @@ type HeaderScan
 	// passOther passes the token at at, on a line that is none of the declaration's.
 	function passOther(mutates self, t Tree, at Count) returns Count
 		holdsOther = true
-		attached = Option.none
+		attached = HeaderComments.detached
 		return tokenEnd(t, at: at)
 	end 'passOther'
 
@@ -83,7 +91,7 @@ type HeaderScan
 	// the declaration's first token, and the scan is done.
 	function passCode(mutates self, t Tree, at Count, declLine Count, start Count) returns Count
 		if at < declLine then return self.passOther(t, at: at)
-		lead = Option.some(at)
+		lead = at
 		return start
 	end 'passCode'
 end 'HeaderScan'
@@ -92,7 +100,7 @@ end 'HeaderScan'
 export function declHeader(t Tree, start Count) returns DeclHeader
 	let declLine = t.lineTable.startOf(start)
 	var at = gapStart(t, at: start)
-	var scan = HeaderScan.at(at)
+	var scan = HeaderScan.at(at, start: start)
 	while true 'gap'
 		match gapItem(t.text, from: at, until: start) 'item'
 			finish then break 'gap'
@@ -102,17 +110,11 @@ export function declHeader(t Tree, start Count) returns DeclHeader
 			code(place) then at = scan.passCode(t, at: place, declLine: declLine, start: start)
 		end 'item'
 	end 'gap'
-	var linesBegin = declLine
-	match consumes scan.attached.clone() 'comments'
-		some(begin) then linesBegin = begin
-		none then break
+	let linesBegin = match scan.attached 'comments'
+		attached(begin) gives begin
+		detached gives declLine
 	end 'comments'
-	var lead = start
-	match consumes scan.lead.clone() 'lead'
-		some(first) then lead = first
-		none then break
-	end 'lead'
-	return DeclHeader.make(linesBegin, lead: lead)
+	return DeclHeader.make(linesBegin, lead: scan.lead)
 end 'declHeader'
 
 // gapStart is where the text between the code line before the one that holds at and that one begins, in at's file.

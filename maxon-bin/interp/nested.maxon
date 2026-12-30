@@ -40,9 +40,8 @@ end 'executeProcess'
 // host's processes answer a process that no collect ran, and then what it left live or unanswered is the checks of a run's end.
 function finishProcess(mutates vm Vm)
 	if vm.fatal != fatalNone then return
-	let unrun = vm.children.unrun()
-	if unrun.isSome() 'unrun'
-		_ = unmodelled(vm, why: HaltReason.manages, row: vm.children.childAt(unrun.unwrap()).row.clone(), reached: Option.none)
+	if let unrun = try vm.children.unrun() 'unrun'
+		_ = unmodelled(vm, why: HaltReason.manages, row: vm.children.childAt(unrun).row.clone(), reached: Reaching.rowAlone)
 		return
 	end 'unrun'
 	if waitsOn(vm) 'live'
@@ -64,10 +63,12 @@ function pinningOf(parent HashPinning, environment MachineEnvironment) returns H
 	if not parent.honoured() then return HashPinning.drawn
 	var seed = ""
 	var tier = ""
-	let pinned = environment.valueOf(ir.hashSeedVariable)
-	if pinned.isSome() then seed = pinned.clone().unwrap()
-	let named = environment.valueOf(ir.hashTierVariable)
-	if named.isSome() then tier = named.clone().unwrap()
+	if let pinned = try environment.valueOf(ir.hashSeedVariable) 'pinned'
+		seed = pinned.clone()
+	end 'pinned'
+	if let named = try environment.valueOf(ir.hashTierVariable) 'named'
+		tier = named.clone()
+	end 'named'
 	return HashPinning.pinned(seed, tier: tier)
 end 'pinningOf'
 
@@ -120,7 +121,10 @@ function joinProcess(mutates vm Vm, row Count, mutates ended Vm)
 	if vm.children.childAt(row).input == InputKind.inherit then vm.stdinRead = try vm.stdinRead + ended.stdinRead otherwise panic("interp: the input read is past a word")
 	joinFindings(vm, ended: ended)
 	if ended.fatal == fatalUnmodelled 'halted'
-		_ = unmodelledInChild(vm, ended: ended.halted.clone().unwrap(), pid: ended.pid, started: vm.children.childAt(row).row.clone())
+		match consumes ended.halted.clone() 'met'
+			met(halted) then _ = unmodelledInChild(vm, ended: halted, pid: ended.pid, started: vm.children.childAt(row).row.clone())
+			unmet then panic("interp: a child that ended at what is not modelled met nothing")
+		end 'met'
 		return
 	end 'halted'
 	if ended.fatal == fatalTimeout 'steps'
@@ -132,7 +136,7 @@ function joinProcess(mutates vm Vm, row Count, mutates ended Vm)
 		return
 	end 'violated'
 	if ended.fatal == fatalCut and vm.children.childAt(row).dumpGrace != 0 'dumping'
-		_ = unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.waitCollect", reached: Option.none)
+		_ = unmodelled(vm, why: HaltReason.manages, row: "rt.subprocess.waitCollect", reached: Reaching.rowAlone)
 		return
 	end 'dumping'
 	endedWith(vm, row: row, ended: ended, windows: windows)

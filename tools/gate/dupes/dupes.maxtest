@@ -60,7 +60,7 @@ function withLedger(files TextFiles, area String, text String) returns TextFiles
 	return all
 end 'withLedger'
 
-function problemsOf(report String, files TextFiles, comparison Option with Comparison) returns String
+function problemsOf(report String, files TextFiles, comparison Attribution) returns String
 	let found = try problems(report, files: files, scan: scanText, comparison: comparison) otherwise (error) 'failed'
 		return error.text()
 	end 'failed'
@@ -68,13 +68,13 @@ function problemsOf(report String, files TextFiles, comparison Option with Compa
 end 'problemsOf'
 
 function passes(report String, files TextFiles, what String)
-	let found = problemsOf(report, files: files, comparison: Option.none)
+	let found = problemsOf(report, files: files, comparison: Attribution.allFindings)
 	if found != "" then panic("{what}: {found}")
 end 'passes'
 
 // fails holds the problems of the report, by a run that has no change, to name every one of the texts.
 function fails(report String, files TextFiles, what String, names String)
-	says(problemsOf(report, files: files, comparison: Option.none), what: what, names: names)
+	says(problemsOf(report, files: files, comparison: Attribution.allFindings), what: what, names: names)
 end 'fails'
 
 // says holds the problems found to name every one of the texts, separated by `|`.
@@ -120,7 +120,7 @@ test 'a row whose places are not sorted is refused with the text of the fix, and
 	let places = "tools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf\n"
 	let unsorted = "tools/gate/check/focused.maxon\truleOf\ntools/gate/check/focused.maxon\tFocused.plan\n"
 	let refusal = "tools/dupes/gate.txt:3: the places of a row are sorted: they read\n{places.trim()}"
-	let found = problemsOf(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason kept\n{unsorted}"), comparison: Option.none)
+	let found = problemsOf(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason kept\n{unsorted}"), comparison: Attribution.allFindings)
 	if found != refusal then panic("an unsorted row is refused with\n{found}\nand not with\n{refusal}")
 	passes(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason kept\n{places}"), what: "the same row sorted")
 end 'a row whose places are not sorted is refused with the text of the fix, and the sorted row passes'
@@ -182,10 +182,10 @@ function sysTree(text String) returns Tree
 end 'sysTree'
 
 // changedSys is the comparison of a change to sys.maxon alone, from the report before it, sys.maxon's text before and after.
-function changedSys(before String, textBefore String, textNow String) returns Option with Comparison
+function changedSys(before String, textBefore String, textNow String) returns Attribution
 	var paths = StringArray.create(0)
 	paths.push(sysPath.clone())
-	return Option.some(Comparison.make(paths, now: sysTree(textNow), before: Before.given(before.clone(), tree: sysTree(textBefore))))
+	return Attribution.explain(Comparison.make(paths, now: sysTree(textNow), before: Before.given(before.clone(), tree: sysTree(textBefore))))
 end 'changedSys'
 
 let checkPair = "maxon-bin/check/owners.maxon:a maxon-bin/check/lends.maxon:b"
@@ -208,7 +208,7 @@ test 'a stale row and an unexplained group in an area the change did not touch n
 	let found = problemsOf(oneGroup(joined), files: files, comparison: compared)
 	says(found, what: "a group of check that a changed gate file joined", names: "check.txt:3: the row matches no group of check|cause: check {movedNote}|now:\n  maxon-bin/check/owners.maxon:3 in a|{sysPath}:3 in c|before the change:\n  maxon-bin/check/owners.maxon:3 in a|cross-tree has a group that no row|cause: cross-tree {movedNote}|gate.txt:3: the row matches no group of gate: delete it")
 	if found.contains("cause: gate {movedNote}") then panic("the area of the changed file is said to hold none: {found}")
-	let unnamed = problemsOf(oneGroup(joined), files: files, comparison: Option.none)
+	let unnamed = problemsOf(oneGroup(joined), files: files, comparison: Attribution.allFindings)
 	says(unnamed, what: "the same problems in a run with no change", names: "check.txt:3: the row matches no group of check|cross-tree has a group that no row")
 	if unnamed.contains("cause:") then panic("a run with no change names a cause: {unnamed}")
 end 'a stale row and an unexplained group in an area the change did not touch name the groups the change altered that join it'
@@ -251,7 +251,7 @@ test 'a group whose text the change altered at a changed file is a cause'
 end 'a group whose text the change altered at a changed file is a cause'
 
 test 'a change to the ledger file of an area touches it'
-	let compared = Option.some(Comparison.make(changedOf("tools/dupes/check.txt"), now: sysTree(plainSys()), before: Before.given(oneGroup(checkPair), tree: sysTree(plainSys()))))
+	let compared = Attribution.explain(Comparison.make(changedOf("tools/dupes/check.txt"), now: sysTree(plainSys()), before: Before.given(oneGroup(checkPair), tree: sysTree(plainSys()))))
 	let found = problemsOf(oneGroup(checkPair), files: ledgersWith("check", text: "audited\n"), comparison: compared)
 	says(found, what: "a group of check whose row the change deleted", names: "check has a group that no row")
 	if found.contains("cause:") then panic("the area whose ledger the change touched is said to hold no changed file: {found}")

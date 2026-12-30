@@ -14,16 +14,16 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code
 		value(_) gives ast.noFunc
 	end 'function'
 	c.valueSite = match code 'site'
-		body(_) gives Option.none
-		value(site) gives Option.some(site.clone())
+		body(_) gives ValueSite.inFunction
+		value(site) gives ValueSite.declaration(site.clone())
 	end 'site'
-	if f == ast.noFunc and not c.valueSite.isSome() then panic("check: the body of no function")
+	if f == ast.noFunc and not c.valueSite.isDeclaration() then panic("check: the body of no function")
 	c.fn = f
 	c.rootFn = f
-	c.storedNow = Option.none
+	c.storedNow = CodeStored.unstored
 	match code 'bounds'
-		body(_) then holdBounds(c, p: p, ms: ms, f: f, scope: Option.none)
-		value(site) then holdBounds(c, p: p, ms: ms, f: f, scope: staticScope(c, p: p, ms: ms, site: site))
+		body(_) then holdBounds(c, p: p, ms: ms, f: f, scope: ScopeGuard.unguarded)
+		value(site) then holdBounds(c, p: p, ms: ms, f: f, scope: try ScopeGuard.guarded(try staticScope(c, p: p, ms: ms, site: site)) otherwise ScopeGuard.unguarded)
 	end 'bounds'
 	c.bodiesMade = 0 as Count
 	c.halted = false
@@ -52,13 +52,14 @@ end 'enterContext'
 // default shares as part of the signature, and in the value of a static let of a conditional extension, its 'where'. A
 // field's default or a raw value has its type's bounds alone. Every pass that judges code calls it first, so that none is
 // judged with what the code before it left.
-function holdBounds(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, consumes scope Option with ExtensionScope)
+function holdBounds(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, consumes scope ScopeGuard)
 	c.boundedFn = ast.noFunc if f == ast.noFunc else boundedBy(p, ms: ms, f: f)
 	c.extensionScope = scope
-	match consumes givenWhere(p, ms: ms, scope: c.extensionScope, withinFn: c.boundedFn) 'given'
-		some(within) then c.boundedFn = within
-		none then c.boundedFn = ast.noFunc
-	end 'given'
+	if let within = try givenWhere(p, ms: ms, scope: c.extensionScope, withinFn: c.boundedFn) 'given'
+		c.boundedFn = within
+	end 'given' else 'none'
+		c.boundedFn = ast.noFunc
+	end 'none'
 end 'holdBounds'
 
 // boundedBy is the function whose bounds hold in the code of the function f: f itself, or none where it has none.
@@ -68,12 +69,11 @@ function boundedBy(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.
 end 'boundedBy'
 
 // staticScope is the scope of the value of the declaration site where that is a static let of a conditional extension, whose
-// type sees the 'where'; any other value has none.
-function staticScope(c Checker, p ast.Project, ms ast.ModuleState, site String) returns Option with ExtensionScope
-	return match consumes ast.declarationNamed(p, module: c.modID, name: site) 'named'
-		some(ref) gives memberScope(p, ms: ms, ref: ref) if ast.declIsConst(p, ref: ref) else Option.none
-		none gives Option.none
-	end 'named'
+// type sees the 'where'. It throws for any other value.
+function staticScope(c Checker, p ast.Project, ms ast.ModuleState, site String) returns ExtensionScope throws ast.Miss
+	let ref = try ast.declarationNamed(p, module: c.modID, name: site) otherwise throw ast.Miss.notFound
+	if ast.declIsConst(p, ref: ref) then return try memberScope(p, ms: ms, ref: ref)
+	throw ast.Miss.notFound
 end 'staticScope'
 
 // keepValueLocals keeps the locals that the value node, checked in no function, declares (ast.Typing.valueLocals).
@@ -103,8 +103,8 @@ end 'slottedLocals'
 function bodiesSite(c Checker, p ast.Project, ms ast.ModuleState) returns String
 	if c.fn != ast.noFunc then return funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: c.fn)
 	return match c.valueSite 'site'
-		some(site) gives site.clone()
-		none panic("check: a body made before the checker entered any code")
+		declaration(site) gives site.clone()
+		inFunction panic("check: a body made before the checker entered any code")
 	end 'site'
 end 'bodiesSite'
 
@@ -300,6 +300,7 @@ function declareFunctionSignature(mutates c Checker, p ast.Project, mutates ms a
 		return
 	end 'badParams'
 	let ret = returnOf(c, p: p, ms: ms, returnsRef: f.returnsRef, selfTy: selfTy, errs: errs)
+	if not failedSince(errs, mark: mark) then queueSignature(c, p: p, ms: ms, params: f.params, specs: specs, returnsRef: f.returnsRef, ret: ret, places: SignaturePlaces.of(p, ms: ms, f: f, nt: nt, specs: specs, ret: ret))
 	var err = ast.noType if failedSince(errs, mark: mark) else errorOf(c, p: p, ms: ms, site: f.id, throwsRef: f.throwsRef, requirement: false, selfTy: selfTy, errs: errs)
 	// A test implicitly throws the library's TestFailure, as maxon's tests do (ast.UnwrittenNeed.testing), and nothing in a
 	// compile with no library.
@@ -363,15 +364,18 @@ end 'returnNames'
 // conformanceRequires is whether an interface that the type nt implements, where the module from sees it, requires a
 // method of the name.
 function conformanceRequires(p ast.Project, ms ast.ModuleState, from diag.ModuleID, nt ast.TypeID, name String) returns bool
-	return requirementNamed(p, ms: ms, from: from, nt: nt, name: name).isSome()
+	for iface in ast.seenInterfaces(p, ms: ms, from: from, t: nt) 'interfaces'
+		if ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: name).count() > 0 then return true
+	end 'interfaces'
+	return false
 end 'conformanceRequires'
 
 // requirementNamed is the method of the name that an interface the type nt implements requires, written with the interface
-// that declares it ('Equatable.equals'), or none. Its own declaration and the extensions the module from sees say which
+// that declares it ('Equatable.equals'). Its own declaration and the extensions the module from sees say which
 // interfaces it implements.
-function requirementNamed(p ast.Project, ms ast.ModuleState, from diag.ModuleID, nt ast.TypeID, name String) returns Option with String
-	let req = try firstRequirement(p, ms: ms, ifaces: ast.seenInterfaces(p, ms: ms, from: from, t: nt), name: name) otherwise return Option.none
-	return Option.some("{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: req.iface))}.{name}")
+function requirementNamed(p ast.Project, ms ast.ModuleState, from diag.ModuleID, nt ast.TypeID, name String) returns String throws ast.Miss
+	let req = try firstRequirement(p, ms: ms, ifaces: ast.seenInterfaces(p, ms: ms, from: from, t: nt), name: name) otherwise throw ast.Miss.notFound
+	return "{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: req.iface))}.{name}"
 end 'requirementNamed'
 
 // firstRequirement is the first requirement of the name among those of the interfaces ifaces, and misses where none has one.
@@ -410,9 +414,8 @@ end 'newMethodEntry'
 // addUnrunMethod declares the unrun body m of a message of the type nt: a function with the message's signature, but that it
 // owns every argument, and returns and throws nothing. A message whose declaration was refused has no signature to give.
 function addUnrunMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, message String, nt ast.TypeID, mutates declared ast.FuncIDList)
-	let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(message)
-	if not found.isSome() then return
-	let of = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: found.unwrap()).clone()
+	let found = try ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(message) otherwise return
+	let of = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: found).clone()
 	let fid = newMethodEntry(c, p: p, ms: ms, m: m, nt: nt)
 	var owned = of.params.clone()
 	for i in 0 upto owned.count() 'params'
@@ -434,9 +437,8 @@ function addUnrunMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'addUnrunMethod'
 
 function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
-	let ofMessage = ast.unrunMessageName(m.name)
-	if ofMessage.isSome() 'unrun'
-		addUnrunMethod(c, p: p, ms: ms, m: m, message: ofMessage.clone().unwrap(), nt: nt, declared: declared)
+	if let ofMessage = try ast.unrunMessageName(m.name) 'unrun'
+		addUnrunMethod(c, p: p, ms: ms, m: m, message: ofMessage.clone(), nt: nt, declared: declared)
 		return
 	end 'unrun'
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
@@ -450,13 +452,12 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		checkFail(c.modID, off: off, code: diag.errDestructorMisuse, msg: "'{nameOfType(p, ms: ms, t: nt)}' is a foreign type, whose only destructor is the supplied 'close', which ends its worker: remove 'destructs' from '{m.name}'", errs: errs)
 		return
 	end 'foreignDestructor'
-	let prior = ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(m.name)
-	if prior.isSome() 'dup'
-		duplicateMethodAt(c, p: p, ms: ms, owner: nt, name: m.name, off: off, prior: prior.unwrap(), errs: errs)
+	if let prior = try ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(m.name) 'dup'
+		duplicateMethodAt(c, p: p, ms: ms, owner: nt, name: m.name, off: off, prior: prior, errs: errs)
 		return
 	end 'dup'
-	let field = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(m.name).isSome()
-	if field or ast.typeEntry(ms.types, reads: p.types, t: nt).findCase(m.name).isSome() 'data'
+	let field = ast.typeEntry(ms.types, reads: p.types, t: nt).hasField(m.name)
+	if field or ast.typeEntry(ms.types, reads: p.types, t: nt).hasCase(m.name) 'data'
 		verifyMember(c, p: p, ms: ms, owner: nt, name: m.name, kind: kind, node: m.id, inBody: true, errs: errs)
 		// Keep the method for calls. A use of a member the refused type lacks is a consequence.
 		if field then ms.types.openEntry(nt).refused = true
@@ -475,41 +476,39 @@ function markWrittenNumber(mutates specs ast.ParamSpecList)
 	specs.set(0, value: spec)
 end 'markWrittenNumber'
 
-// mainDecl is the declaration of the entry function that the module declares, or none where it declares no function of
-// that name.
-function mainDecl(p ast.Project, modIdx Count) returns Option with ast.FuncDecl
-	match consumes entryOrdinal(p, modIdx: modIdx) 'named'
-		some(ord) then return functionOf(p.moduleAt(modIdx).declAt(ord as Count).clone())
-		none then return Option.none
-	end 'named'
+// mainDecl is the declaration of the entry function that the module declares.
+function mainDecl(p ast.Project, modIdx Count) returns ast.FuncDecl throws ast.Miss
+	let ord = try entryOrdinal(p, modIdx: modIdx)
+	return try functionOf(p.moduleAt(modIdx).declAt(ord as Count).clone())
 end 'mainDecl'
 
-// entryOrdinal is where the module declares its entry function, or none where it declares no function of that name.
-function entryOrdinal(p ast.Project, modIdx Count) returns Option with ast.DeclOrdinal
-	let ord = try p.moduleAt(modIdx).names.get(p.entry.name) otherwise return Option.none
-	return onlyIfFunction(p, modIdx: modIdx, ord: ord)
+// entryOrdinal is where the module declares its entry function. It throws where it declares no function of that name.
+function entryOrdinal(p ast.Project, modIdx Count) returns ast.DeclOrdinal throws ast.Miss
+	let ord = try p.moduleAt(modIdx).names.get(p.entry.name) otherwise throw ast.Miss.notFound
+	if not declaresFunctionAt(p, modIdx: modIdx, ord: ord) then throw ast.Miss.notFound
+	return ord
 end 'entryOrdinal'
 
-function onlyIfFunction(p ast.Project, modIdx Count, ord ast.DeclOrdinal) returns Option with ast.DeclOrdinal
-	if p.moduleAt(modIdx).declAt(ord as Count).kind() == ast.DeclKind.funcDecl then return Option.some(ord)
-	return Option.none
-end 'onlyIfFunction'
+function declaresFunctionAt(p ast.Project, modIdx Count, ord ast.DeclOrdinal) returns bool
+	return p.moduleAt(modIdx).declAt(ord as Count).kind() == ast.DeclKind.funcDecl
+end 'declaresFunctionAt'
 
 // declaresEntry is whether the module declares the entry function.
 function declaresEntry(p ast.Project, modIdx Count) returns bool
-	return entryOrdinal(p, modIdx: modIdx).isSome()
+	let ord = try p.moduleAt(modIdx).names.get(p.entry.name) otherwise return false
+	return declaresFunctionAt(p, modIdx: modIdx, ord: ord)
 end 'declaresEntry'
 
-function functionOf(consumes d ast.Decl) returns Option with ast.FuncDecl
+function functionOf(consumes d ast.Decl) returns ast.FuncDecl throws ast.Miss
 	return match consumes d 'k'
-		funcDecl(f) gives Option.some(f)
-		constDecl(_) gives Option.none
-		typeDecl(_) gives Option.none
-		enumDecl(_) gives Option.none
-		unionDecl(_) gives Option.none
-		aliasDecl(_) gives Option.none
-		interfaceDecl(_) gives Option.none
-		extensionDecl(_) gives Option.none
+		funcDecl(f) gives f
+		constDecl(_) throws ast.Miss.notFound
+		typeDecl(_) throws ast.Miss.notFound
+		enumDecl(_) throws ast.Miss.notFound
+		unionDecl(_) throws ast.Miss.notFound
+		aliasDecl(_) throws ast.Miss.notFound
+		interfaceDecl(_) throws ast.Miss.notFound
+		extensionDecl(_) throws ast.Miss.notFound
 	end 'k'
 end 'functionOf'
 
@@ -517,10 +516,8 @@ end 'functionOf'
 // which every target's exit status holds, as in maxon.
 function returnsExitCode(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl) returns bool
 	if f.returnsRef == 0 then return false
-	match consumes ast.nodeDecl(p, ms: ms, node: f.returnsRef as Count) 'bound'
-		some(ref) then return isExitCodeAlias(p, ms: ms, ref: ref, targetReads: c.reads)
-		none then return false
-	end 'bound'
+	let ref = try ast.nodeDecl(p, ms: ms, node: f.returnsRef as Count) otherwise return false
+	return isExitCodeAlias(p, ms: ms, ref: ref, targetReads: c.reads)
 end 'returnsExitCode'
 
 function isExitCodeAlias(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates targetReads ast.TargetReads) returns bool
@@ -546,11 +543,7 @@ end 'namesExitCode'
 // checkMain checks the entry function that the module declares, which takes no parameters, returns an ExitCode and throws
 // nothing, and gives its function. It gives none after it reported each way the function is not one.
 function checkMain(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList) returns ast.FuncID
-	var f as ast.FuncDecl
-	match consumes mainDecl(p, modIdx: c.modIdx) 'found'
-		some(fd) then f = fd
-		none then panic("checkMain: module {c.modID} declares no {p.entry.name}")
-	end 'found'
+	let f = try mainDecl(p, modIdx: c.modIdx) otherwise panic("checkMain: module {c.modID} declares no {p.entry.name}")
 	if ms.tree().isAbandoned(f.id) 'abandoned'
 		// A syntax error refused the declaration, which its own error reported.
 		return ast.noFunc
@@ -605,11 +598,10 @@ function checkOfferedShape(mutates c Checker, p ast.Project, ms ast.ModuleState,
 	let mark = errs.count()
 	checkEntryShape(c, p: p, ms: ms, f: f, errs: errs)
 	if errs.count() != mark then return
-	match ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'fn'
-		some(fid) then c.entryPoints.push(fid)
-		// A declaration that an error refused has no function.
-		none then return
-	end 'fn'
+	// A declaration that an error refused has no function.
+	if let fid = try ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
+		c.entryPoints.push(fid)
+	end 'entry'
 end 'checkOfferedShape'
 
 // offersTarget is whether a build of the project file that p's entry drives may run, in place of that entry, the function of
@@ -621,10 +613,7 @@ end 'offersTarget'
 // entryOrder is where the module's entry function stands in the order of the program's files, which is the byte order of their
 // paths with a slash for each separator: the later of two entry functions is the duplicate.
 function entryOrder(p ast.Project, modIdx Count) returns String
-	let ord = match consumes entryOrdinal(p, modIdx: modIdx) 'found'
-		some(o) gives o
-		none panic("entryOrder: module {modIdx} declares no {p.entry.name}")
-	end 'found'
+	let ord = try entryOrdinal(p, modIdx: modIdx) otherwise panic("entryOrder: module {modIdx} declares no {p.entry.name}")
 	let at = p.moduleAt(modIdx).declAt(ord as Count).offset(p.moduleAt(modIdx).tree)
 	return FilePath.toSlash(p.moduleAt(modIdx).fileAt(ast.findFileIndex(p.moduleAt(modIdx).files, offset: at)).path)
 end 'entryOrder'
@@ -632,10 +621,7 @@ end 'entryOrder'
 // reportSecondEntry reports the entry function of a module when an earlier module of the program declares one: the program has
 // one entry, whatever directory declares it.
 function reportSecondEntry(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
-	let ord = match consumes entryOrdinal(p, modIdx: c.modIdx) 'found'
-		some(o) gives o
-		none panic("reportSecondEntry: module {c.modID} declares no {p.entry.name}")
-	end 'found'
+	let ord = try entryOrdinal(p, modIdx: c.modIdx) otherwise panic("reportSecondEntry: module {c.modID} declares no {p.entry.name}")
 	let off = p.moduleAt(c.modIdx).declAt(ord as Count).offset(ms.tree())
 	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateDefinition(p.entry.name, keyword: "function"), errs: errs)
 end 'reportSecondEntry'
@@ -650,9 +636,8 @@ function reportNoEntry(plan EntryPlan, mutates errs diag.ErrorList)
 end 'reportNoEntry'
 
 function mainFuncOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl) returns ast.FuncID
-	match ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'fn'
-		some(fid) then return fid
-		none then break
+	if let fid = try ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'fn'
+		return fid
 	end 'fn'
 	panic("the entry function of module {c.modID} was not declared")
 end 'mainFuncOf'
@@ -667,9 +652,8 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
 	let serviceName = nameOfType(p, ms: ms, t: nt)
 	let policyName = nameOfType(p, ms: ms, t: policy)
-	let linear = ast.firstLost(p, ms: ms, search: c.caps, kind: fid, question: ast.LinearQuestion.declared)
-	if linear.isSome() 'linear'
-		checkFail(c.modID, off: at, code: diag.errLinearKindPolicy, msg: ast.droppingPolicyText(policyName, kind: name, serviceName: serviceName, linear: ast.linearText(p, ms: ms, param: linear.unwrap()), other: ""), errs: errs)
+	if let linear = try ast.firstLost(p, ms: ms, search: c.caps, kind: fid, question: ast.LinearQuestion.declared) 'linear'
+		checkFail(c.modID, off: at, code: diag.errLinearKindPolicy, msg: ast.droppingPolicyText(policyName, kind: name, serviceName: serviceName, linear: ast.linearText(p, ms: ms, param: linear), other: ""), errs: errs)
 		return
 	end 'linear'
 	let coalescing = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.coalescingPolicyName.clone()))
@@ -702,10 +686,7 @@ end 'declarePolicy'
 
 // numberShedPolicy gives the message fid its shedding policy's number among its type's (ShedNumbering).
 function numberShedPolicy(mutates ms ast.ModuleState, mutates numbers ShedNumberings, fid ast.FuncID, nt ast.TypeID, policy ast.TypeID, field Count)
-	var numbering = match consumes numbers.remove(nt as Count) 'held'
-		some(held) gives held
-		none gives ShedNumbering.new()
-	end 'held'
+	var numbering = try numbers.remove(nt as Count) otherwise ShedNumbering.new()
 	ms.funcs.openEntry(fid).shedPolicy = numbering.numberOf(policy, field: field)
 	numbers.insert(nt as Count, value: numbering)
 end 'numberShedPolicy'
@@ -743,10 +724,8 @@ end 'shedNumberIn'
 function declaredTypes(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeIDList
 	var types = ast.TypeIDList.create(0)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
-		match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))) 'declared'
-			some(t) then types.push(t)
-			none then continue 'decls'
-		end 'declared'
+		let t = try ast.declType(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))) otherwise continue 'decls'
+		types.push(t)
 	end 'decls'
 	return types
 end 'declaredTypes'
@@ -773,7 +752,7 @@ end 'sendKinds'
 // neither 'Self' nor an associated type of iface (ast.boundParamOf), over which its error would differ for each binding.
 function isSendRequirement(p ast.Project, ms ast.ModuleState, iface ast.TypeID, sig ast.FuncID) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
-	return not entry.isStatic and entry.generics.count() == 0 and not ast.boundParamOf(p, ms: ms, iface: iface, sig: sig).isSome()
+	return not entry.isStatic and entry.generics.count() == 0 and not ast.hasBoundParam(p, ms: ms, iface: iface, sig: sig)
 end 'isSendRequirement'
 
 // givesBackOnSend is whether a send of kind, of the service or interface nt, gives its arguments back, which it does where one
@@ -872,7 +851,7 @@ function declareMessageErrors(mutates c Checker, p ast.Project, mutates ms ast.M
 		made = false
 		var later = AwaitErrorSites.create(0)
 		for site in waiting 'sites'
-			if awaitedSite(c, p: p, ms: ms, fid: site.fid, waiting: waiting).isSome() 'waits'
+			if awaitsUnmade(c, p: p, ms: ms, fid: site.fid, waiting: waiting) 'waits'
 				later.push(site.clone())
 				continue 'sites'
 			end 'waits'
@@ -922,20 +901,47 @@ function awaitErrorSites(c Checker, p ast.Project, ms ast.ModuleState) returns A
 	return sites
 end 'awaitErrorSites'
 
+// awaitsUnmade is whether awaitedSite finds a site that fid waits on.
+function awaitsUnmade(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, waiting AwaitErrorSites) returns bool
+	let at = try thrownAwaitError(c, p: p, ms: ms, fid: fid) otherwise return false
+	let pending = try c.pendingMembers.get(at) otherwise panic("check: no pending member {at}")
+	for site in waiting 'sites'
+		if isUnmadeSiteOf(p, ms: ms, site: site, pending: pending) then return true
+	end 'sites'
+	return false
+end 'awaitsUnmade'
+
 // awaitedSite is the site of waiting whose await error the handler of fid throws, named before it was made, while it is not
 // made yet: the error of fid's await begins with its cases.
-function awaitedSite(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, waiting AwaitErrorSites) returns Option with AwaitErrorSite
-	let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid))
-	if thrown == ast.noType then return Option.none
-	for pending in c.pendingMembers 'pending'
-		if pending.ty != thrown or pending.member != ast.ServiceMember.awaitError then continue 'pending'
-		for site in waiting 'sites'
-			let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: site.fid)
-			if site.nt == pending.nt and entry.name == pending.message and entry.awaitErrTy == ast.noType then return Option.some(site.clone())
-		end 'sites'
-	end 'pending'
-	return Option.none
+function awaitedSite(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, waiting AwaitErrorSites) returns AwaitErrorSite throws ast.Miss
+	let at = try thrownAwaitError(c, p: p, ms: ms, fid: fid)
+	let pending = try c.pendingMembers.get(at) otherwise panic("check: no pending member {at}")
+	for site in waiting 'sites'
+		if isUnmadeSiteOf(p, ms: ms, site: site, pending: pending) then return site.clone()
+	end 'sites'
+	throw ast.Miss.notFound
 end 'awaitedSite'
+
+// thrownAwaitError is the place among the pending members of the await error that the handler of fid throws.
+function thrownAwaitError(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Count throws ast.Miss
+	let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid))
+	if thrown == ast.noType then throw ast.Miss.notFound
+	for (i, pending) in c.pendingMembers.enumerated() 'pending'
+		if pending.ty == thrown and pending.member == ast.ServiceMember.awaitError then return i as Count
+	end 'pending'
+	throw ast.Miss.notFound
+end 'thrownAwaitError'
+
+// isUnmadeSiteOf is whether site is of the message whose await error pending names, and that error is not made yet.
+function isUnmadeSiteOf(p ast.Project, ms ast.ModuleState, site AwaitErrorSite, pending PendingMember) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: site.fid)
+	return site.nt == pending.nt and entry.name == pending.message and entry.awaitErrTy == ast.noType
+end 'isUnmadeSiteOf'
+
+// siteWaitedOn is awaitedSite of fid, whose own await error is among those left waiting.
+function siteWaitedOn(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, waiting AwaitErrorSites) returns AwaitErrorSite
+	return try awaitedSite(c, p: p, ms: ms, fid: fid, waiting: waiting) otherwise panic("check: an await error left waiting waits on none")
+end 'siteWaitedOn'
 
 // refuseAwaitCycle refuses the handler of site, whose await error waits, through the errors its handler and theirs throw, on
 // one that waits on itself: site's own cycle, naming it, or a cycle site's chain reaches, naming the message site waits on and
@@ -949,10 +955,8 @@ function refuseAwaitCycle(c Checker, p ast.Project, ms ast.ModuleState, site Awa
 		checkFail(c.modID, off: off, code: diag.errResolutionCycle, msg: "{begins}, and {walked.text}, which no error can be made of: make the handler throw an enum of its own", errs: errs)
 		return
 	end 'own'
-	let waited = match consumes awaitedSite(c, p: p, ms: ms, fid: site.fid, waiting: waiting) 'waited'
-		some(next) gives messageSpelling(p, ms: ms, nt: next.nt, fid: next.fid)
-		none gives panic("check: an await error left waiting waits on none")
-	end 'waited'
+	let next = siteWaitedOn(c, p: p, ms: ms, fid: site.fid, waiting: waiting)
+	let waited = messageSpelling(p, ms: ms, nt: next.nt, fid: next.fid)
 	let cycle = awaitChain(c, p: p, ms: ms, site: walked.closes, waiting: waiting)
 	checkFail(c.modID, off: off, code: diag.errResolutionCycle, msg: "{begins}, '{waited}.{ast.ServiceMember.awaitError.word()}', which waits on a cycle that no error can be made of: {cycle.text}; make a handler of that cycle throw an enum of its own", errs: errs)
 end 'refuseAwaitCycle'
@@ -976,10 +980,7 @@ function awaitChain(c Checker, p ast.Project, ms ast.ModuleState, site AwaitErro
 	seen.push(site.fid)
 	var at = site.fid
 	while true 'chain'
-		let next = match consumes awaitedSite(c, p: p, ms: ms, fid: at, waiting: waiting) 'next'
-			some(waited) gives waited
-			none gives panic("check: an await error left waiting waits on none")
-		end 'next'
+		let next = siteWaitedOn(c, p: p, ms: ms, fid: at, waiting: waiting)
 		let named = messageSpelling(p, ms: ms, nt: next.nt, fid: next.fid)
 		chain = "{chain} throws '{named}.{ast.ServiceMember.awaitError.word()}'"
 		if seen.contains(next.fid) then return AwaitChain.make(chain, closes: next)
@@ -1025,10 +1026,23 @@ union KindNamed
 	absent
 end 'KindNamed'
 
+// AskedFrom is where a kind of send is asked from: a finished program, or the declare stage of a module of it.
+union AskedFrom
+	finishedProgram
+	declaring(modID diag.ModuleID)
+
+	function isDeclaring(modID diag.ModuleID) returns bool
+		return match self 'asker'
+			declaring(asking) gives asking == modID
+			finishedProgram gives false
+		end 'asker'
+	end 'isDeclaring'
+end 'AskedFrom'
+
 // sendKindNamed is the kind of the service or interface nt named so: its message, or the requirement of that name that nt or
 // an interface it extends declares (requirementDeclarers), with the interface that declares it, whose error a derived
-// interface's `Keeper.take.sendError` names. checking is the module whose declare stage asks, none for a finished program.
-function sendKindNamed(checking Option with diag.ModuleID, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns KindNamed
+// interface's `Keeper.take.sendError` names. checking is who asks.
+function sendKindNamed(checking AskedFrom, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns KindNamed
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
 		let fid = methodNamed(p, ms: ms, t: nt, name: message)
 		if fid == ast.noFunc then return KindNamed.absent
@@ -1049,11 +1063,11 @@ end 'sendKindNamed'
 // called name. Those of the module being checked are read from their declarations: the declare stage declares their
 // requirements in source order, and a header that names one before its interface is declared must find the interface one
 // after it finds.
-function requirementDeclarers(checking Option with diag.ModuleID, p ast.Project, ms ast.ModuleState, iface ast.TypeID, name String) returns ast.TypeIDList
+function requirementDeclarers(checking AskedFrom, p ast.Project, ms ast.ModuleState, iface ast.TypeID, name String) returns ast.TypeIDList
 	var out = ast.TypeIDList.create(0)
 	for origin in ast.interfaceOrigins(ms.types, reads: p.types, iface: iface) 'origins'
 		let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
-		if checking.isSome() and entry.hasDecl and entry.decl.module == checking.clone().unwrap() 'own'
+		if entry.hasDecl and checking.isDeclaring(entry.decl.module) 'own'
 			if declaresRequirement(p.moduleAt(ast.modIndex(entry.decl.module)).declAt(entry.decl.ordinal as Count), name: name) then out.push(origin)
 			continue 'origins'
 		end 'own'
@@ -1085,7 +1099,7 @@ end 'declaresRequirement'
 function declareSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, fid ast.FuncID)
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).clone()
 	let made = memberShell(c, p: p, ms: ms, nt: nt, message: f.name, member: ast.ServiceMember.sendError)
-	if ast.typeEntry(ms.types, reads: p.types, t: made).typeParams.count() == 0 and ast.paramNaming(p, ms: ms, params: f.params, types: ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams).isSome() 'unsound'
+	if ast.typeEntry(ms.types, reads: p.types, t: made).typeParams.count() == 0 and ast.hasParamNaming(p, ms: ms, params: f.params, types: ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams) 'unsound'
 		panic("check: the send error of '{messageSpelling(p, ms: ms, nt: nt, fid: fid)}' was made without the type parameters its arguments name")
 	end 'unsound'
 	for name in ast.sendFailureCaseNames() 'cases'
@@ -1127,6 +1141,6 @@ end 'declareAwaitError'
 function reportHiddenReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, returnsRef ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList)
 	if returnsRef == 0 then return
 	var rest = diag.ErrorList.create(0)
-	_ = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, errs: rest)
+	_ = resolveTypeRef(c, p: p, ms: ms, tr: returnsRef, selfTy: selfTy, place: TypePlace.signed, errs: rest)
 	keepHidden(p, rest: rest, errs: errs)
 end 'reportHiddenReturn'

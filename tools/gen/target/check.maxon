@@ -122,9 +122,9 @@ end 'registerType'
 // registers do not split the registers that are not reserved, or whose argument, result or error registers are not
 // registers it may leave holding anything.
 function checkTarget(t Target) throws CheckError
-	let roles = t.stackAlignment.isSome() and t.stack.isSome() and t.frame.isSome()
+	let roles = t.stackAlignment.isWritten() and t.stack.isWritten() and t.frame.isWritten()
 	if t.hasRegisterFile() and not roles then throw CheckError.registerCells(t.name.clone())
-	let noRoles = not t.stackAlignment.isSome() and not t.stack.isSome() and not t.frame.isSome() and not t.link.isSome() and t.reserved.count() == 0
+	let noRoles = not t.stackAlignment.isWritten() and not t.stack.isWritten() and not t.frame.isWritten() and not t.link.isWritten() and t.reserved.count() == 0
 	if not t.hasRegisterFile() and not noRoles then throw CheckError.registerlessCells(t.name.clone())
 	var vectorSeen = false
 	for r in t.registers 'order'
@@ -167,12 +167,12 @@ function checkConvention(t Target, c Convention, reserved RegBits, all RegBits) 
 	let lost = try mask(t, names: c.callerSaved)
 	let none = 0 as RegBits
 	if (kept and lost) != none or (kept and reserved) != none or (lost and reserved) != none or (kept or lost or reserved) != all then throw CheckError.notSplit(t.name.clone(), prefix: c.prefix.clone())
-	if c.number.isSome() 'number'
-		let number = tsv.held(c.number, what: "number register")
+	if c.number.isWritten() 'number'
+		let number = c.number.held("number register")
 		let m = try maskOf(t, name: number)
 		if (m and lost) == none or c.args.contains(number) or c.floatArgs.count() > 0 then throw CheckError.numberRegister(t.name.clone(), prefix: c.prefix.clone())
 	end 'number'
-	if (c.floatArgs.count() == 0) == c.floatResult.isSome() then throw CheckError.floatResult(t.name.clone(), prefix: c.prefix.clone())
+	if (c.floatArgs.count() == 0) == c.floatResult.isWritten() then throw CheckError.floatResult(t.name.clone(), prefix: c.prefix.clone())
 	var floats = c.floatArgs.clone()
 	pushHeld(floats, o: c.floatResult)
 	for name in floats 'floats'
@@ -190,19 +190,19 @@ function checkConvention(t Target, c Convention, reserved RegBits, all RegBits) 
 		let m = try maskOf(t, name: name)
 		if (m and lost) == none then throw CheckError.notCallerSaved(t.name.clone(), prefix: c.prefix.clone(), name: name.clone())
 	end 'moved'
-	if c.secondResult.isSome() 'second'
-		let second = tsv.held(c.secondResult, what: "second result register")
+	if c.secondResult.isWritten() 'second'
+		let second = c.secondResult.held("second result register")
 		if second == c.result or c.error.holds(second) then throw CheckError.secondResult(t.name.clone(), prefix: c.prefix.clone())
 	end 'second'
-	if c.error.isSome() 'error'
-		let error = tsv.held(c.error, what: "error flag register")
+	if c.error.isWritten() 'error'
+		let error = c.error.held("error flag register")
 		if error == c.result or c.args.contains(error) then throw CheckError.errorFlag(t.name.clone(), prefix: c.prefix.clone())
 	end 'error'
 end 'checkConvention'
 
-function pushHeld(mutates names StringArray, o Option with String)
+function pushHeld(mutates names StringArray, o tsv.CellText)
 	match o 'o'
-		some(name) then names.push(name.clone())
-		none then return
+		written(name) then names.push(name.clone())
+		unwritten then return
 	end 'o'
 end 'pushHeld'

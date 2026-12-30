@@ -14,9 +14,8 @@ function giveEnumKeys(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	// Only methods actually granted to this enum take a case's name. An authored method already met the case in addMethod.
 	for item in ed.cases 'cases'
 		if item.name != ast.hashMember and item.name != equalsMethod then continue 'cases'
-		let method = ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(item.name)
-		if not method.isSome() then continue 'cases'
-		let given = MemberSite.ofMethod(p, ms: ms, fid: method.unwrap(), inBody: true)
+		let method = try ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(item.name) otherwise continue 'cases'
+		let given = MemberSite.ofMethod(p, ms: ms, fid: method, inBody: true)
 		if given.node != 0 then continue 'cases'
 		let site = MemberSite.make(ast.DeclaredMember.enumCase, node: item.id, module: c.modID, inBody: true)
 		duplicateAt(c, p: p, ms: ms, owner: ed.name, name: item.name, first: given, second: site, errs: errs)
@@ -56,7 +55,7 @@ end 'giveKeyMethod'
 // declaresKeyMethod is whether the enum tid declares an instance method name itself: in its body, or in an extension of
 // its own module, whose methods are declared after the enum's.
 function declaresKeyMethod(mutates c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeID, name String) returns bool
-	if ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(name).isSome() then return true
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).hasMethod(name) then return true
 	if not c.extensionMethods.gathered then c.extensionMethods = ExtensionMethods.of(p, ms: ms, module: p.moduleAt(c.modIdx))
 	return c.extensionMethods.adds(ast.typeEntry(ms.types, reads: p.types, t: tid).decl, name: name)
 end 'declaresKeyMethod'
@@ -98,13 +97,9 @@ export type ExtensionMethods
 end 'ExtensionMethods'
 
 function addInstanceMethods(mutates byDecl MethodRosters, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl)
-	let target = extensionTarget(p, ms: ms, module: ms.module, xd: xd)
-	if not target.isSome() then return
-	let key = ast.declKey(target.unwrap())
-	var roster = match consumes byDecl.remove(key) 'held'
-		some(held) gives held
-		none gives ast.MemberRoster.new()
-	end 'held'
+	let target = try extensionTarget(p, ms: ms, module: ms.module, xd: xd) otherwise return
+	let key = ast.declKey(target)
+	var roster = try byDecl.remove(key) otherwise ast.MemberRoster.new()
 	roster.pushMethods(xd.methods, isStatic: false)
 	byDecl.insert(key, value: roster)
 end 'addInstanceMethods'
@@ -133,10 +128,8 @@ end 'addGranted'
 
 // namedReaches is whether the interface that the type reference tr names reaches iface.
 function namedReaches(p ast.Project, ms ast.ModuleState, tr ast.NodeID, iface ast.TypeID) returns bool
-	match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'named'
-		some(ref) then return ast.reachesInterface(ms.types, reads: p.types, have: declTypeOf(p, ms: ms, ref: ref), want: iface)
-		none then return false
-	end 'named'
+	let ref = try ast.nodeDecl(p, ms: ms, node: tr as Count) otherwise return false
+	return ast.reachesInterface(ms.types, reads: p.types, have: declTypeOf(p, ms: ms, ref: ref), want: iface)
 end 'namedReaches'
 
 // checkGrantedKeys holds each method that the enum tid declares itself under the name of a requirement of an interface it

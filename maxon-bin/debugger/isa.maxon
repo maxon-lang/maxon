@@ -37,11 +37,12 @@ function instructionStartAt(arch ast.TargetArch, code ByteArray, codeStart Count
 	end 'arch'
 end 'instructionStartAt'
 
-// instructionLengthAt is the bytes of the instruction at an offset of code, none where it decodes as none.
-function instructionLengthAt(arch ast.TargetArch, code ByteArray, at Count) returns Option with Count
+// instructionLengthAt is the bytes of the instruction at an offset of code, which misses where the bytes there decode as no
+// instruction.
+function instructionLengthAt(arch ast.TargetArch, code ByteArray, at Count) returns Count throws Miss
 	return match arch 'arch'
-		x64 gives x64Length(code, at: at)
-		arm64 gives Option.some(arm64InstructionBytes)
+		x64 gives try x64Length(code, at: at)
+		arm64 gives arm64InstructionBytes
 		wasm32 gives panic("debugger: wasm32 has no instructionLengthAt")
 	end 'arch'
 end 'instructionLengthAt'
@@ -62,25 +63,36 @@ function callBytes(arch ast.TargetArch) returns Count
 	end 'arch'
 end 'callBytes'
 
-// ChangedReturn is a return into the program that the runtime changed, to have the green thread stop as it returns: stub,
-// rt.returnPreempt's first instruction, stands where the return was, and original is what the green thread's record keeps
-// of it, none where that cannot be read.
-type ChangedReturn
-	var stub as Count
-	var original as Option with Count
+// ReturnChange is what the runtime changes of the program's returns, to have a green thread stop as it returns: nothing, or
+// stub, rt.returnPreempt's first instruction, stands where the return was, which the green thread's record keeps as
+// original, or cannot be read from it.
+union ReturnChange
+	unchanged
+	unread(stub Count)
+	kept(stub Count, original Count)
 
-	static function make(stub Count, consumes original Option with Count) returns ChangedReturn
-		return ChangedReturn{stub: stub, original: original}
-	end 'make'
-end 'ChangedReturn'
+	function replaces(address Count) returns bool
+		return match self 'change'
+			unchanged gives false
+			unread(stub) gives address == stub
+			kept(stub, _) gives address == stub
+		end 'change'
+	end 'replaces'
+
+	function keptOriginal() returns Count throws Miss
+		return match self 'change'
+			unchanged throws Miss.notFound
+			unread(_) throws Miss.notFound
+			kept(_, original) gives original
+		end 'change'
+	end 'keptOriginal'
+end 'ReturnChange'
 
 // originalReturn is where a word read out of the program as a return address returns to: the word, but the original where
-// it is the stub's, none where nothing keeps that. Every return address a walk or a step reads goes through it.
-function originalReturn(address Count, changed Option with ChangedReturn) returns Option with Count
-	return match changed 'changed'
-		some(c) gives c.original.clone() if address == c.stub else Option.some(address)
-		none gives Option.some(address)
-	end 'changed'
+// it is the stub's, which misses where nothing keeps that. Every return address a walk or a step reads goes through it.
+function originalReturn(address Count, changed ReturnChange) returns Count throws Miss
+	if not changed.replaces(address) then return address
+	return try changed.keptOriginal()
 end 'originalReturn'
 
 // returnStubCallerSp is the stack pointer that the caller of a changed return has, for a thread stopped in rt.returnPreempt
@@ -111,54 +123,48 @@ type Stepped
 end 'Stepped'
 
 // callReturn is where a call returns to when the instruction a thread stepped from before, call (its first callBytes bytes,
-// with no trap over them), was one, with the stack pointer its thread has there; none when it was not. after are the thread's
+// with no trap over them), was one, with the stack pointer its thread has there; it misses when it was not. after are the thread's
 // registers past the instruction, and place where their stack pointer stands.
-function callReturn(arch ast.TargetArch, before Stepped, after RegisterFile, place StackPlace, call ByteArray, memory M, changed Option with ChangedReturn) uses M returns Option with Return where M implements ProgramMemory
+function callReturn(arch ast.TargetArch, before Stepped, after RegisterFile, place StackPlace, call ByteArray, memory M, changed ReturnChange) uses M returns Return throws Miss where M implements ProgramMemory
 	return match arch 'arch'
-		x64 gives x64CallReturn(before, after: after, place: place, memory: memory, changed: changed)
-		arm64 gives arm64CallReturn(before, after: after, call: call, changed: changed)
+		x64 gives try x64CallReturn(before, after: after, place: place, memory: memory, changed: changed)
+		arm64 gives try arm64CallReturn(before, after: after, call: call, changed: changed)
 		wasm32 gives panic("debugger: wasm32 has no callReturn")
 	end 'arch'
 end 'callReturn'
 
 // x64CallReturn: the stack pointer fell one word, and the word at the top of the stack is a return address just past the
 // instruction: it pushed it, so it was a call.
-function x64CallReturn(before Stepped, after RegisterFile, place StackPlace, memory M, changed Option with ChangedReturn) uses M returns Option with Return where M implements ProgramMemory
-	if not place.isPushedFrom(before.place) then return Option.none
+function x64CallReturn(before Stepped, after RegisterFile, place StackPlace, memory M, changed ReturnChange) uses M returns Return throws Miss where M implements ProgramMemory
+	if not place.isPushedFrom(before.place) then throw Miss.notFound
 	let sp = after.stackPointer()
-	let pushed = memory.readWord(sp)
-	if not pushed.isSome() then return Option.none
-	let returned = originalReturn(pushed.unwrap(), changed: changed)
-	if not returned.isSome() then return Option.none
-	let ret = returned.unwrap()
-	if ret <= before.pc or ret > plus(before.pc, by: longestX64Instruction) then return Option.none
-	return Option.some(Return.make(ret, sp: plus(sp, by: wordBytes), fp: after.framePointer()))
+	let pushed = try memory.readWord(sp)
+	let ret = try originalReturn(pushed, changed: changed)
+	if ret <= before.pc or ret > plus(before.pc, by: longestX64Instruction) then throw Miss.notFound
+	return Return.make(ret, sp: plus(sp, by: wordBytes), fp: after.framePointer())
 end 'x64CallReturn'
 
 // arm64CallReturn: the instruction is a bl or a blr, which left the address past it in the link register and the stack
 // pointer where it was.
-function arm64CallReturn(before Stepped, after RegisterFile, call ByteArray, changed Option with ChangedReturn) returns Option with Return
+function arm64CallReturn(before Stepped, after RegisterFile, call ByteArray, changed ReturnChange) returns Return throws Miss
 	let instruction = word(call, at: 0, width: arm64InstructionBytes)
-	if not arm64Is(instruction, form: Arm64Form.branchLink) and not arm64Is(instruction, form: Arm64Form.branchLinkRegister) then return Option.none
-	let link = after.linkRegister()
+	if not arm64Is(instruction, form: Arm64Form.branchLink) and not arm64Is(instruction, form: Arm64Form.branchLinkRegister) then throw Miss.notFound
 	let past = plus(before.pc, by: arm64InstructionBytes)
-	if not link.isSome() then return Option.none
-	let returned = originalReturn(link.unwrap(), changed: changed)
-	if not returned.isSome() or returned.unwrap() != past then return Option.none
-	return Option.some(Return.make(past, sp: after.stackPointer(), fp: after.framePointer()))
+	let link = try after.linkRegister() otherwise throw Miss.notFound
+	let returned = try originalReturn(link, changed: changed)
+	if returned != past then throw Miss.notFound
+	return Return.make(past, sp: after.stackPointer(), fp: after.framePointer())
 end 'arm64CallReturn'
 
 // hasReturned is whether a walk's thread, at the code offset with its stack pointer at place, returned from the frame it
 // started in, whose return is back: x64's frame pops its return address, so its thread stands at or above the frame's return
 // on that stack; an arm64 frameless leaf never moves the stack pointer, so its thread has returned only once it stands at the
 // frame's return address too.
-function hasReturned(arch ast.TargetArch, back Option with ReturnPoint, offset Count, place Option with StackPlace) returns bool
-	if not back.isSome() or not place.isSome() then return false
-	let r = back.clone().unwrap()
-	let reached = place.clone().unwrap().isAtOrAbove(r.place)
+function hasReturned(arch ast.TargetArch, back ReturnPoint, offset Count, place StackPlace) returns bool
+	let reached = place.isAtOrAbove(back.place)
 	return match arch 'arch'
 		x64 gives reached
-		arm64 gives reached and offset == r.offset
+		arm64 gives reached and offset == back.offset
 		wasm32 gives panic("debugger: wasm32 has no hasReturned")
 	end 'arch'
 end 'hasReturned'
@@ -179,22 +185,19 @@ end 'walksOn'
 // topReturn is where the frame at the top of a stopped thread returns to: its function's code (with no trap over it), the
 // offset at in it the frame stands at, and the sidecar's offset of its body past the prologue and its frame's size. A function that starts
 // with an entry check has nothing of its own on the stack in it, and its frame's setup comes after it.
-function topReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
+function topReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Return throws Miss where M implements ProgramMemory
 	let check = entryCheckBytes(arch, code: code)
-	if check == 0 then return bodyReturn(arch, memory: memory, frame: frame, code: code, at: at, prologue: prologue, frameSize: frameSize)
-	if at < check then return entryReturn(arch, memory: memory, frame: frame)
+	if check == 0 then return try bodyReturn(arch, memory: memory, frame: frame, code: code, at: at, prologue: prologue, frameSize: frameSize)
+	if at < check then return try entryReturn(arch, memory: memory, frame: frame)
 	let body = try code.slice(check, endIndex: code.count()) otherwise panic("debugger: an entry check past its function")
-	return bodyReturn(arch, memory: memory, frame: frame, code: body.toArray(), at: minus(at, by: check), prologue: minus(prologue, by: check), frameSize: frameSize)
+	return try bodyReturn(arch, memory: memory, frame: frame, code: body.toArray(), at: minus(at, by: check), prologue: minus(prologue, by: check), frameSize: frameSize)
 end 'topReturn'
 
 // entryReturn is where a frame returns to whose function has run nothing but its entry check.
-function entryReturn(arch ast.TargetArch, memory M, frame PhysicalFrame) uses M returns Option with Return where M implements ProgramMemory
+function entryReturn(arch ast.TargetArch, memory M, frame PhysicalFrame) uses M returns Return throws Miss where M implements ProgramMemory
 	return match arch 'arch'
-		x64 gives returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
-		arm64 gives match consumes frame.link.clone() 'link'
-			some(link) gives Option.some(Return.make(link, sp: frame.sp, fp: frame.fp))
-			none gives Option.none
-		end 'link'
+		x64 gives try returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
+		arm64 gives Return.make(try frame.link.address(), sp: frame.sp, fp: frame.fp)
 		wasm32 gives panic("debugger: wasm32 has no entryReturn")
 	end 'arch'
 end 'entryReturn'
@@ -270,20 +273,25 @@ function arm64EntryCheckBytes(code ByteArray) returns Count
 end 'arm64EntryCheckBytes'
 
 // bodyReturn is topReturn of a function that starts with no entry check.
-function bodyReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
+function bodyReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Return throws Miss where M implements ProgramMemory
 	return match arch 'arch'
-		x64 gives x64TopReturn(memory, frame: frame, code: code, at: at, prologue: prologue, frameSize: frameSize)
-		arm64 gives arm64TopReturn(memory, frame: frame, code: code, at: at, prologue: prologue, frameSize: frameSize)
+		x64 gives try x64TopReturn(memory, frame: frame, code: code, at: at, prologue: prologue, frameSize: frameSize)
+		arm64 gives try arm64TopReturn(memory, frame: frame, code: code, at: at, prologue: prologue, frameSize: frameSize)
 		wasm32 gives panic("debugger: wasm32 has no bodyReturn")
 	end 'arch'
 end 'bodyReturn'
 
-// callerFrameReturn is where a frame below the top returns to, through the frame record its function stored, whose frame is of
-// frameSize bytes, none for a frame in no function.
-function callerFrameReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, frameSize Option with Count) uses M returns Option with Return where M implements ProgramMemory
+// FrameSize is the bytes of a frame, as the function it stands in says them.
+union FrameSize
+	outsideFunctions
+	sized(bytes Count)
+end 'FrameSize'
+
+// callerFrameReturn is where a frame below the top returns to, through the frame record its function stored.
+function callerFrameReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, frameSize FrameSize) uses M returns Return throws Miss where M implements ProgramMemory
 	return match arch 'arch'
-		x64 gives recordBelowCaller(memory, fp: frame.fp)
-		arm64 gives arm64RecordReturn(memory, frame: frame, frameSize: frameSize)
+		x64 gives try recordBelowCaller(memory, fp: frame.fp)
+		arm64 gives try arm64RecordReturn(memory, frame: frame, frameSize: frameSize)
 		wasm32 gives panic("debugger: wasm32 has no callerFrameReturn")
 	end 'arch'
 end 'callerFrameReturn'
@@ -292,16 +300,16 @@ end 'callerFrameReturn'
 // caller's stack pointer, as Apple's arm64 code stores it.
 let frameRecordBytes = 16 as Count
 
-function recordBelowCaller(memory M, fp Count) uses M returns Option with Return where M implements ProgramMemory
-	return callerReturn(memory, fp: fp, sp: plus(fp, by: frameRecordBytes))
+function recordBelowCaller(memory M, fp Count) uses M returns Return throws Miss where M implements ProgramMemory
+	return try callerReturn(memory, fp: fp, sp: plus(fp, by: frameRecordBytes))
 end 'recordBelowCaller'
 
 // arm64's frame record is at the bottom of the frame, with the outgoing arguments below it: the stack pointer of a frame past
 // its prologue is the frame's size below its caller's.
-function arm64RecordReturn(memory M, frame PhysicalFrame, frameSize Option with Count) uses M returns Option with Return where M implements ProgramMemory
+function arm64RecordReturn(memory M, frame PhysicalFrame, frameSize FrameSize) uses M returns Return throws Miss where M implements ProgramMemory
 	return match frameSize 'size'
-		some(size) gives callerReturn(memory, fp: frame.fp, sp: plus(frame.sp, by: size))
-		none gives Option.none
+		sized(bytes) gives try callerReturn(memory, fp: frame.fp, sp: plus(frame.sp, by: bytes))
+		outsideFunctions throws Miss.notFound
 	end 'size'
 end 'arm64RecordReturn'
 
@@ -337,20 +345,19 @@ let loweredPrologueBytes = 4 as Count
 
 // x64TopReturn: one that saves rbp is unwound through it once it is set, and a leaf with no frame by the registers it has
 // pushed at the instruction it stands on, which the bytes of its prologue and epilogue say.
-function x64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
-	if at >= code.count() then return Option.none
+function x64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Return throws Miss where M implements ProgramMemory
+	if at >= code.count() then throw Miss.notFound
 	let framed = code.count() >= framedPrologueBytes and code.get(0) == pushRbp and code.get(1) == rexW and code.get(2) == movToRm and code.get(3) == rbpFromRsp
 	let lowered = code.count() >= loweredPrologueBytes and word(code, at: 0, width: loweredPrologueBytes) == leaOfRsp
-	if at == 0 or code.get(at) == returnByte then return returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
-	if lowered and at >= prologue then return recordBelowCaller(memory, fp: frame.fp)
+	if at == 0 or code.get(at) == returnByte then return try returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
+	if lowered and at >= prologue then return try recordBelowCaller(memory, fp: frame.fp)
 	if framed 'framed'
-		if x64LeavesByJump(code, at: at) then return returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
+		if x64LeavesByJump(code, at: at) then return try returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
 		if at == 1 'pushed'
-			let savedFp = memory.readWord(frame.sp)
-			if not savedFp.isSome() then return Option.none
-			return returnAt(memory, sp: frame.sp, pushes: 1, fp: savedFp.unwrap())
+			let savedFp = try memory.readWord(frame.sp)
+			return try returnAt(memory, sp: frame.sp, pushes: 1, fp: savedFp)
 		end 'pushed'
-		return recordBelowCaller(memory, fp: frame.fp)
+		return try recordBelowCaller(memory, fp: frame.fp)
 	end 'framed'
 	var pushes = 0 as Count
 	if at < prologue 'prologue'
@@ -360,12 +367,9 @@ function x64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, p
 			pushes = try pushes + 1 otherwise panic("debugger: more pushes than memory")
 		end 'pushes'
 	end 'prologue' else 'body'
-		pushes = match consumes popsBeforeReturn(code, at: at) 'pops'
-			some(pops) gives pops
-			none gives frameSize / wordBytes
-		end 'pops'
+		pushes = try popsBeforeReturn(code, at: at) otherwise frameSize / wordBytes
 	end 'body'
-	return returnAt(memory, sp: frame.sp, pushes: pushes, fp: frame.fp)
+	return try returnAt(memory, sp: frame.sp, pushes: pushes, fp: frame.fp)
 end 'x64TopReturn'
 
 // SavedRegister is where the word of a register that calls preserve is, which a function's caller had in it: at an address that the function
@@ -376,15 +380,28 @@ union SavedRegister
 	unknown
 end 'SavedRegister'
 
+// PrologueDistance is a distance in bytes as the instructions of a function's code give it.
+union PrologueDistance
+	untold
+	told(bytes Count)
+
+	function bytesTold() returns Count throws Miss
+		return match self 'distance'
+			untold throws Miss.notFound
+			told(bytes) gives bytes
+		end 'distance'
+	end 'bytesTold'
+end 'PrologueDistance'
+
 // RegisterSave is where the code of a function saves a register that calls preserve: past is the offset in the code behind the store, and place
 // how far the word lies below the caller's stack pointer on x64 and above the frame pointer on arm64, or in a switch record for the code that
-// writes one. There is no place where the code does not tell it.
+// writes one.
 type RegisterSave
 	var number as Count
 	var past as Count
-	var place as Option with Count
+	var place as PrologueDistance
 
-	static function make(number Count, past Count, consumes place Option with Count) returns RegisterSave
+	static function make(number Count, past Count, consumes place PrologueDistance) returns RegisterSave
 		return RegisterSave{number: number, past: past, place: place}
 	end 'make'
 end 'RegisterSave'
@@ -429,8 +446,7 @@ function savedRegister(arch ast.TargetArch, frame PhysicalFrame, saves RegisterS
 	for save in saves 'saves'
 		if save.number != number then continue 'saves'
 		if frame.top and at < save.past then return SavedRegister.inRegister
-		if not save.place.isSome() then return SavedRegister.unknown
-		let place = save.place.clone().unwrap()
+		let place = try save.place.bytesTold() otherwise return SavedRegister.unknown
 		return match arch 'arch'
 			// What lies between the stack pointer and the caller's has been taken back. A door runs on another stack.
 			x64 gives SavedRegister.inRegister if frame.top and minus(callerSp, by: frame.sp) < place else SavedRegister.kept(minus(callerSp, by: place))
@@ -450,8 +466,8 @@ type X64Store
 	var length as Count
 	var stores as bool
 
-	// at is the move that starts at an offset of the code, none for any other instruction, and for a base that takes a byte of its own.
-	static function at(code ByteArray, start Count) returns Option with X64Store
+	// at is the move that starts at an offset of the code, which misses for any other instruction, and for a base that takes a byte of its own.
+	static function at(code ByteArray, start Count) returns X64Store throws Miss
 		let first = word(code, at: start, width: 1)
 		var high = false
 		var vector = false
@@ -459,7 +475,7 @@ type X64Store
 		var highBase = false
 		if first == vexTwoBytes 'vex'
 			let low = word(code, at: opcodeAt, width: 1)
-			if low != vexLowVector and low != vexHighVector then return Option.none
+			if low != vexLowVector and low != vexHighVector then throw Miss.notFound
 			high = low == vexHighVector
 			vector = true
 			opcodeAt = plus(opcodeAt, by: 1)
@@ -473,21 +489,21 @@ type X64Store
 			end 'none'
 			vector = word(code, at: opcodeAt, width: 1) == twoByteEscape
 			if vector then opcodeAt = plus(opcodeAt, by: 1)
-			if not vector and (not hasRex or (first and rexWide) == 0) then return Option.none
+			if not vector and (not hasRex or (first and rexWide) == 0) then throw Miss.notFound
 		end 'legacy'
 		let opcode = word(code, at: opcodeAt, width: 1)
 		let stores = opcode == (vectorStoreOpcode if vector else wordStoreOpcode)
-		if not stores and opcode != (vectorLoadOpcode if vector else wordLoadOpcode) then return Option.none
+		if not stores and opcode != (vectorLoadOpcode if vector else wordLoadOpcode) then throw Miss.notFound
 		let modrm = word(code, at: plus(opcodeAt, by: 1), width: 1)
 		let mode = modrm / modRmModUnit
 		let low = modrm mod highRegisters
-		if mode == modRmRegisterMod or low == sibRm or (mode == 0 and low == noBaseRm) then return Option.none
+		if mode == modRmRegisterMod or low == sibRm or (mode == 0 and low == noBaseRm) then throw Miss.notFound
 		let dispAt = plus(opcodeAt, by: 2)
 		let past = dispAt if mode == 0 else plus(dispAt, by: 1 if mode == modRmByteMod else wideRoomBytes)
 		var number = modrm / modRmRegUnit mod highRegisters
 		if high then number = plus(number, by: highRegisters)
 		if vector then number = plus(number, by: target.x64FirstVector)
-		return Option.some(X64Store{number: number, base: plus(low, by: highRegisters) if highBase else low, disp: signedWord(code, from: dispAt, to: past), length: minus(past, by: start), stores: stores})
+		return X64Store{number: number, base: plus(low, by: highRegisters) if highBase else low, disp: signedWord(code, from: dispAt, to: past), length: minus(past, by: start), stores: stores}
 	end 'at'
 end 'X64Store'
 
@@ -539,14 +555,14 @@ function x64RegisterSaves(code ByteArray, prologue Count) returns RegisterSaves
 	var saves = RegisterSaves.create(0)
 	var at = x64EntryCheckBytes(code)
 	var below = wordBytes
-	var recordBelow = Option.none as Option with Count
+	var recordBelow = PrologueDistance.untold
 	while at < code.count() 'instructions'
 		if at < prologue and isPushAt(code, at: at) 'push'
 			let length = instructionPushLength(code, at: at)
 			let low = minus(word(code, at: minus(plus(at, by: length), by: 1), width: 1), by: firstPush as Count)
 			below = plus(below, by: wordBytes)
 			at = plus(at, by: length)
-			saves.push(RegisterSave.make(plus(low, by: highRegisters) if length > 1 else low, past: at, place: Option.some(below)))
+			saves.push(RegisterSave.make(plus(low, by: highRegisters) if length > 1 else low, past: at, place: PrologueDistance.told(below)))
 			continue 'instructions'
 		end 'push'
 		let form = word(code, at: at, width: plainPrologueBytes)
@@ -560,28 +576,33 @@ function x64RegisterSaves(code ByteArray, prologue Count) returns RegisterSaves
 		end 'wideRoom' else if at < prologue and word(code, at: at, width: wideRoomBytes) == touchPage 'touch'
 			at = plus(at, by: wideRoomBytes)
 		end 'touch' else if at < prologue and form == setRbpFromRsp 'record'
-			recordBelow = Option.some(below)
+			recordBelow = PrologueDistance.told(below)
 			at = operandAt
 		end 'record' else 'store'
-			let read = X64Store.at(code, start: at)
-			if not read.isSome() or not recordBelow.isSome() then return saves
-			let store = read.unwrap()
+			let store = try X64Store.at(code, start: at) otherwise return saves
+			let below = try recordBelow.bytesTold() otherwise return saves
 			if not store.stores or store.number < target.x64FirstVector or store.base != target.framePointerNumber(ast.TargetArch.x64) then return saves
 			at = plus(at, by: store.length)
-			saves.push(RegisterSave.make(store.number, past: at, place: Option.some(minus(recordBelow.clone().unwrap(), by: store.disp))))
+			saves.push(RegisterSave.make(store.number, past: at, place: PrologueDistance.told(minus(below, by: store.disp))))
 		end 'store'
 	end 'instructions'
 	return saves
 end 'x64RegisterSaves'
 
+// PairedRegister is the second register of a store: `stp` has one.
+union PairedRegister
+	single
+	paired(second Count)
+end 'PairedRegister'
+
 // Arm64Store is `str` of one register or `stp` of a pair to memory at a base and an offset: x, d or q registers.
 type Arm64Store
 	var first as Count
-	var second as Option with Count
+	var second as PairedRegister
 	var base as Count
 	var disp as Count
 
-	static function of(instruction Count) returns Option with Arm64Store
+	static function of(instruction Count) returns Arm64Store throws Miss
 		let form = instruction and arm64StoreMask
 		let low = instruction and arm64RegisterMask
 		let base = (instruction shr arm64BaseShift) and arm64RegisterMask
@@ -592,16 +613,19 @@ type Arm64Store
 			let second = plus(rt2, by: target.arm64FirstVector) if vector else rt2
 			let imm7 = (instruction shr arm64Imm7Shift) and arm64Imm7Mask
 			let disp = ((target.signExtended(imm7, bits: arm64Imm7Bits) as Word) shl wordShift) as Count
-			return Option.some(Arm64Store{first: first, second: Option.some(second), base: base, disp: disp})
+			return Arm64Store{first: first, second: PairedRegister.paired(second), base: base, disp: disp}
 		end 'pair'
 		let forms = [arm64StoreWord, arm64StoreDouble, arm64StoreQuad] as project.CountList
-		if not forms.contains(form) then return Option.none
+		if not forms.contains(form) then throw Miss.notFound
 		let bytes = target.product(wordBytes, b: 2) if form == arm64StoreQuad else wordBytes
-		return Option.some(Arm64Store{first: low if form == arm64StoreWord else plus(low, by: target.arm64FirstVector), second: Option.none, base: base, disp: target.product((instruction shr arm64Imm12Shift) and arm64Imm12Mask, b: bytes)})
+		return Arm64Store{first: low if form == arm64StoreWord else plus(low, by: target.arm64FirstVector), second: PairedRegister.single, base: base, disp: target.product((instruction shr arm64Imm12Shift) and arm64Imm12Mask, b: bytes)}
 	end 'of'
 
 	function names(number Count) returns bool
-		return first == number or (second.isSome() and second.clone().unwrap() == number)
+		return match second 'second'
+			single gives first == number
+			paired(other) gives first == number or other == number
+		end 'second'
 	end 'names'
 end 'Arm64Store'
 
@@ -664,20 +688,21 @@ let arm64StackNumber = 31 as Count
 // Arm64Places are the two registers that a prologue addresses its saves by beside the frame pointer, as distances from it: the stack
 // pointer, and the scratch register through which a save goes that no offset reaches (including wide offsets built with movz/movk + add).
 type Arm64Places
-	var stack as Option with Count
-	var scratch as Option with Count
+	var stack as PrologueDistance
+	var scratch as PrologueDistance
 	var scratchNumber as Count
-	var literal as Option with Count
+	var literal as PrologueDistance
 	var literalNumber as Count
 
 	static function none() returns Arm64Places
-		return Arm64Places{stack: Option.none, scratch: Option.none, scratchNumber: 0, literal: Option.none, literalNumber: 0}
+		return Arm64Places{stack: PrologueDistance.untold, scratch: PrologueDistance.untold, scratchNumber: 0, literal: PrologueDistance.untold, literalNumber: 0}
 	end 'none'
 
-	function of(number Count) returns Option with Count
-		if number == target.framePointerNumber(ast.TargetArch.arm64) then return Option.some(0 as Count)
-		if number == arm64StackNumber then return stack.clone()
-		return scratch.clone() if number == scratchNumber else Option.none
+	function of(number Count) returns Count throws Miss
+		if number == target.framePointerNumber(ast.TargetArch.arm64) then return 0
+		if number == arm64StackNumber then return try stack.bytesTold()
+		if number != scratchNumber then throw Miss.notFound
+		return try scratch.bytesTold()
 	end 'of'
 
 	// take has the places know of an instruction, and gives whether it is one of a prologue's that moves them.
@@ -686,9 +711,9 @@ type Arm64Places
 		let source = (instruction shr arm64BaseShift) and arm64RegisterMask
 		let into = instruction and arm64RegisterMask
 		if arm64SetsFramePointer(instruction) 'record'
-			scratch = Option.none
-			literal = Option.none
-			stack = Option.some(0 as Count) if source == arm64StackNumber and form == arm64AddImmediate else Option.none
+			scratch = PrologueDistance.untold
+			literal = PrologueDistance.untold
+			stack = PrologueDistance.told(0) if source == arm64StackNumber and form == arm64AddImmediate else PrologueDistance.untold
 			return true
 		end 'record'
 		if form == arm64MovzImmediate or form == arm64MovkImmediate 'movImm'
@@ -696,29 +721,31 @@ type Arm64Places
 			let imm16 = (instruction shr arm64MovImm16Shift) and arm64MovImm16Mask
 			let shifted = ((imm16 as Word) shl (hw * arm64MovHwBits)) as Count
 			if form == arm64MovzImmediate 'movz'
-				literal = Option.some(shifted)
+				literal = PrologueDistance.told(shifted)
 				literalNumber = into
 				return true
 			end 'movz'
-			if not literal.isSome() or into != literalNumber then return false
+			let low = try literal.bytesTold() otherwise return false
+			if into != literalNumber then return false
 			let clear = not (((arm64MovImm16Mask as Word) shl (hw * arm64MovHwBits)) as Count)
-			literal = Option.some((literal.clone().unwrap() and clear) or shifted)
+			literal = PrologueDistance.told((low and clear) or shifted)
 			return true
 		end 'movImm'
 		if (instruction and arm64AddRegisterMask) == arm64AddRegister 'addReg'
 			let right = (instruction shr arm64RmShift) and arm64RegisterMask
-			if not literal.isSome() then return false
+			let distance = try literal.bytesTold() otherwise return false
 			if right != literalNumber and source != literalNumber then return false
-			let from = self.of(source if right == literalNumber else right)
-			if not from.isSome() then return false
-			scratch = Option.some(plus(from.unwrap(), by: literal.clone().unwrap()))
+			let from = try self.of(source if right == literalNumber else right) otherwise return false
+			scratch = PrologueDistance.told(plus(from, by: distance))
 			scratchNumber = into
-			literal = Option.none
+			literal = PrologueDistance.untold
 			return true
 		end 'addReg'
 		if form != arm64AddImmediate and form != arm64SubImmediate then return false
-		let from = self.of(source)
-		let to = Option.none as Option with Count if not from.isSome() else Option.some(plus(from.clone().unwrap(), by: arm64Imm12(instruction)) if form == arm64AddImmediate else minus(from.clone().unwrap(), by: arm64Imm12(instruction)))
+		var to = PrologueDistance.untold
+		if let from = try self.of(source) 'from'
+			to = PrologueDistance.told(plus(from, by: arm64Imm12(instruction)) if form == arm64AddImmediate else minus(from, by: arm64Imm12(instruction)))
+		end 'from'
 		if into == arm64StackNumber 'stack'
 			stack = to
 			return true
@@ -729,18 +756,21 @@ type Arm64Places
 	end 'take'
 end 'Arm64Places'
 
-function arm64PushSave(mutates saves RegisterSaves, number Count, base Option with Count, disp Count, past Count)
-	if isPreserved(ast.TargetArch.arm64, number: number) 'preserved'
-		saves.push(RegisterSave.make(number, past: past, place: Option.some(plus(base.clone().unwrap(), by: disp)) if base.isSome() else Option.none))
-	end 'preserved'
+function arm64PushSave(mutates saves RegisterSaves, number Count, base PrologueDistance, disp Count, past Count)
+	if not isPreserved(ast.TargetArch.arm64, number: number) then return
+	var place = PrologueDistance.untold
+	if let from = try base.bytesTold() 'told'
+		place = PrologueDistance.told(plus(from, by: disp))
+	end 'told'
+	saves.push(RegisterSave.make(number, past: past, place: place))
 end 'arm64PushSave'
 
 // arm64PushStoreSaves appends every preserved register stored by store at base + store.disp (and + wordBytes for a pair).
-function arm64PushStoreSaves(mutates saves RegisterSaves, store Arm64Store, base Option with Count, past Count)
+function arm64PushStoreSaves(mutates saves RegisterSaves, store Arm64Store, base PrologueDistance, past Count)
 	arm64PushSave(saves, number: store.first, base: base.clone(), disp: store.disp, past: past)
 	match store.second 'second'
-		some(reg) then arm64PushSave(saves, number: reg, base: base, disp: plus(store.disp, by: wordBytes), past: past)
-		none then break
+		paired(reg) then arm64PushSave(saves, number: reg, base: base, disp: plus(store.disp, by: wordBytes), past: past)
+		single then break
 	end 'second'
 end 'arm64PushStoreSaves'
 
@@ -752,10 +782,11 @@ function arm64RegisterSaves(code ByteArray, prologue Count) returns RegisterSave
 	while plus(at, by: arm64InstructionBytes) <= code.count() 'instructions'
 		let instruction = arm64InstructionAt(code, at: at)
 		at = plus(at, by: arm64InstructionBytes)
-		let read = Arm64Store.of(instruction)
-		if read.isSome() 'store'
-			let store = read.unwrap()
-			let base = places.of(store.base)
+		if let store = try Arm64Store.of(instruction) 'store'
+			var base = PrologueDistance.untold
+			if let from = try places.of(store.base) 'told'
+				base = PrologueDistance.told(from)
+			end 'told'
 			arm64PushStoreSaves(saves, store: store, base: base, past: at)
 			continue 'instructions'
 		end 'store'
@@ -771,9 +802,8 @@ function arm64HasGivenBack(code ByteArray, at Count, number Count) returns bool
 	while plus(i, by: arm64InstructionBytes) <= code.count() 'epilogue'
 		let instruction = arm64InstructionAt(code, at: i)
 		if arm64LeavesFunction(code, at: i) then return true
-		let move = Arm64Store.of(instruction and (not arm64LoadBit))
-		if move.isSome() 'move'
-			if (instruction and arm64LoadBit) != 0 and move.unwrap().names(number) then return false
+		if let move = try Arm64Store.of(instruction and (not arm64LoadBit)) 'move'
+			if (instruction and arm64LoadBit) != 0 and move.names(number) then return false
 		end 'move' else if not arm64Is(instruction, form: Arm64Form.addStack) and not arm64Is(instruction, form: Arm64Form.loadFrameRecord) and instruction != arm64StackFromFrame 'other'
 			return false
 		end 'other'
@@ -808,12 +838,10 @@ function x64SwitchSaves(code ByteArray) returns RegisterSaves
 	var saves = RegisterSaves.create(0)
 	var at = 0 as Count
 	while at < code.count() 'moves'
-		let read = X64Store.at(code, start: at)
-		if not read.isSome() then return saves
-		let store = read.unwrap()
+		let store = try X64Store.at(code, start: at) otherwise return saves
 		at = plus(at, by: store.length)
 		if store.stores 'save'
-			saves.push(RegisterSave.make(store.number, past: at, place: Option.some(store.disp)))
+			saves.push(RegisterSave.make(store.number, past: at, place: PrologueDistance.told(store.disp)))
 		end 'save' else if saves.count() > 0 'loads'
 			return saves
 		end 'loads'
@@ -825,34 +853,34 @@ function arm64SwitchSaves(code ByteArray) returns RegisterSaves
 	var saves = RegisterSaves.create(0)
 	var at = 0 as Count
 	while plus(at, by: arm64InstructionBytes) <= code.count() 'instructions'
-		let read = Arm64Store.of(arm64InstructionAt(code, at: at))
+		let instruction = arm64InstructionAt(code, at: at)
 		at = plus(at, by: arm64InstructionBytes)
-		if not read.isSome() then continue 'instructions'
-		arm64PushStoreSaves(saves, store: read.unwrap(), base: Option.some(0 as Count), past: at)
+		let store = try Arm64Store.of(instruction) otherwise continue 'instructions'
+		arm64PushStoreSaves(saves, store: store, base: PrologueDistance.told(0), past: at)
 	end 'instructions'
 	return saves
 end 'arm64SwitchSaves'
 
-// calledBefore is how far from an offset of the code, at which a direct call returns, the function lies that it called: none where no such call
-// ends there.
-function calledBefore(arch ast.TargetArch, code ByteArray, at Count) returns Option with Count
+// calledBefore is how far from an offset of the code, at which a direct call returns, the function lies that it called. It misses
+// where no such call ends there.
+function calledBefore(arch ast.TargetArch, code ByteArray, at Count) returns Count throws Miss
 	return match arch 'arch'
-		x64 gives x64CalledBefore(code, at: at)
-		arm64 gives arm64CalledBefore(code, at: at)
+		x64 gives try x64CalledBefore(code, at: at)
+		arm64 gives try arm64CalledBefore(code, at: at)
 		wasm32 gives panic("debugger: wasm32 has no calledBefore")
 	end 'arch'
 end 'calledBefore'
 
-function x64CalledBefore(code ByteArray, at Count) returns Option with Count
-	if at < growCallBytes or word(code, at: minus(at, by: growCallBytes), width: 1) != callOpcode as Count then return Option.none
-	return Option.some(signedWord(code, from: minus(at, by: table.predecessor(growCallBytes)), to: at))
+function x64CalledBefore(code ByteArray, at Count) returns Count throws Miss
+	if at < growCallBytes or word(code, at: minus(at, by: growCallBytes), width: 1) != callOpcode as Count then throw Miss.notFound
+	return signedWord(code, from: minus(at, by: table.predecessor(growCallBytes)), to: at)
 end 'x64CalledBefore'
 
-function arm64CalledBefore(code ByteArray, at Count) returns Option with Count
-	if at < arm64InstructionBytes then return Option.none
+function arm64CalledBefore(code ByteArray, at Count) returns Count throws Miss
+	if at < arm64InstructionBytes then throw Miss.notFound
 	let instruction = arm64InstructionAt(code, at: minus(at, by: arm64InstructionBytes))
-	if not arm64Is(instruction, form: Arm64Form.branchLink) then return Option.none
-	return Option.some(minus(arm64BranchDistance(instruction), by: arm64InstructionBytes))
+	if not arm64Is(instruction, form: Arm64Form.branchLink) then throw Miss.notFound
+	return minus(arm64BranchDistance(instruction), by: arm64InstructionBytes)
 end 'arm64CalledBefore'
 
 // arm64BranchDistance is how far from itself a `b` or a `bl` goes.
@@ -868,14 +896,16 @@ let arm64InstructionShift = 2
 // preemptedPlace is where the frame of rt.asyncPreempt keeps the register of a number of the code that it stopped, whose stack pointer was sp
 // (the backend's emitAsyncPreempt): on x64 each but the stack pointer and the frame pointer, in their order from the frame's bottom, and on
 // arm64 each general one by its number. None for one that it does not keep: arm64's vectors lie in the thread's block.
-function preemptedPlace(arch ast.TargetArch, sp Count, number Count) returns Option with Count
+function preemptedPlace(arch ast.TargetArch, sp Count, number Count) returns Count throws Miss
 	let first = target.firstVectorOf(arch)
-	if number == target.stackPointerNumber(arch) or number == target.framePointerNumber(arch) then return Option.none
-	return match arch 'arch'
-		x64 gives x64PreemptedPlace(minus(sp, by: target.asyncPreemptX64FrameBytes), number: number)
-		arm64 gives Option.none if number >= first or arm64Unkept().contains(number) else Option.some(plus(minus(sp, by: target.asyncPreemptArm64FrameBytes), by: target.product(number, b: wordBytes)))
-		wasm32 gives panic("debugger: wasm32 has no preemptedPlace")
+	if number == target.stackPointerNumber(arch) or number == target.framePointerNumber(arch) then throw Miss.notFound
+	match arch 'arch'
+		x64 then return x64PreemptedPlace(minus(sp, by: target.asyncPreemptX64FrameBytes), number: number)
+		arm64 then break
+		wasm32 then panic("debugger: wasm32 has no preemptedPlace")
 	end 'arch'
+	if number >= first or arm64Unkept().contains(number) then throw Miss.notFound
+	return plus(minus(sp, by: target.asyncPreemptArm64FrameBytes), by: target.product(number, b: wordBytes))
 end 'preemptedPlace'
 
 function arm64Unkept() returns project.CountList
@@ -885,14 +915,14 @@ end 'arm64Unkept'
 // x64UnkeptGenerals are the stack pointer and the frame pointer, over which the frame's general registers close up.
 let x64UnkeptGenerals = 2 as Count
 
-function x64PreemptedPlace(bottom Count, number Count) returns Option with Count
+function x64PreemptedPlace(bottom Count, number Count) returns Count
 	let first = target.x64FirstVector as Count
 	if number >= first 'vector'
 		let vectors = plus(bottom, by: target.product(minus(first, by: x64UnkeptGenerals), b: wordBytes))
-		return Option.some(plus(vectors, by: target.product(minus(number, by: first), b: vectorRegisterBytes)))
+		return plus(vectors, by: target.product(minus(number, by: first), b: vectorRegisterBytes))
 	end 'vector'
 	let slot = number if number < target.stackPointerNumber(ast.TargetArch.x64) else minus(number, by: x64UnkeptGenerals)
-	return Option.some(plus(bottom, by: target.product(slot, b: wordBytes)))
+	return plus(bottom, by: target.product(slot, b: wordBytes))
 end 'x64PreemptedPlace'
 
 // isPushAt is whether a push of a general register starts at an offset: the pushes open a leaf's prologue, whose parameters'
@@ -911,24 +941,24 @@ function instructionPushLength(code ByteArray, at Count) returns Count
 	return 2 if (try code.get(at) otherwise panic("code: index out of range")) == rexB else 1
 end 'instructionPushLength'
 
-// popsBeforeReturn is how many pops stand between the offset and the return of a leaf's epilogue, or none when what follows
-// is not one.
-function popsBeforeReturn(code ByteArray, at Count) returns Option with Count
+// popsBeforeReturn is how many pops stand between the offset and the return of a leaf's epilogue, which misses when what
+// follows is not one.
+function popsBeforeReturn(code ByteArray, at Count) returns Count throws Miss
 	var i = at
 	var pops = 0 as Count
 	while i < code.count() 'scan'
 		let b = code.get(i)
-		if b == returnByte then return Option.some(pops)
+		if b == returnByte then return pops
 		if b >= firstPop and b <= lastPop 'pop'
 			i = i + 1
 		end 'pop' else if b == rexB and i + 1 < code.count() and code.get(i + 1) >= firstPop and code.get(i + 1) <= lastPop 'popHigh'
 			i = i + 2
 		end 'popHigh' else 'other'
-			return Option.none
+			throw Miss.notFound
 		end 'other'
 		pops = try pops + 1 otherwise panic("debugger: more pops than memory")
 	end 'scan'
-	return Option.none
+	throw Miss.notFound
 end 'popsBeforeReturn'
 
 // Arm64Form is an instruction the unwinder and the call test tell apart, by the bits that fix it: its mask and their value.
@@ -1013,11 +1043,11 @@ function arm64StackFall(instruction Count) returns Count
 	return (arm64Imm7Span - imm7) * wordBytes
 end 'arm64StackFall'
 
-// arm64RecordRise is how far the load of a frame record raises the stack pointer, none for another instruction. The record is at the
+// arm64RecordRise is how far the load of a frame record raises the stack pointer, which misses for another instruction. The record is at the
 // stack pointer there, where a routine whose frame lies below its record has given the frame back already.
-function arm64RecordRise(instruction Count) returns Option with Count
-	if not arm64Is(instruction, form: Arm64Form.loadFrameRecord) then return Option.none
-	return Option.some(((instruction shr arm64Imm7Shift) and arm64Imm7Mask) * wordBytes)
+function arm64RecordRise(instruction Count) returns Count throws Miss
+	if not arm64Is(instruction, form: Arm64Form.loadFrameRecord) then throw Miss.notFound
+	return ((instruction shr arm64Imm7Shift) and arm64Imm7Mask) * wordBytes
 end 'arm64RecordRise'
 
 function arm64SetsFramePointer(instruction Count) returns bool
@@ -1045,11 +1075,10 @@ let jumpBytes = 5 as Count
 // instructions, the frame record loaded back, whose stack pointer is still to rise by what they add. At the load of the record the
 // stack pointer is at it, and rises by what the load adds. Anywhere else the frame
 // pointer is set and the frame record holds the return.
-function arm64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
-	if plus(at, by: arm64InstructionBytes) > code.count() then return Option.none
-	if not frame.link.isSome() then return Option.none
-	let link = frame.link.clone().unwrap()
-	if frameSize == 0 then return Option.some(Return.make(link, sp: frame.sp, fp: frame.fp))
+function arm64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Return throws Miss where M implements ProgramMemory
+	if plus(at, by: arm64InstructionBytes) > code.count() then throw Miss.notFound
+	let link = try frame.link.address()
+	if frameSize == 0 then return Return.make(link, sp: frame.sp, fp: frame.fp)
 	if at < prologue 'prologue'
 		var fell = 0 as Count
 		var framed = false
@@ -1061,19 +1090,20 @@ function arm64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count,
 			i = plus(i, by: arm64InstructionBytes)
 		end 'instructions'
 		// The take of an area, behind the record, may have called.
-		if framed then return callerReturn(memory, fp: frame.fp, sp: plus(frame.sp, by: fell))
-		return Option.some(Return.make(link, sp: plus(frame.sp, by: fell), fp: frame.fp))
+		if framed then return try callerReturn(memory, fp: frame.fp, sp: plus(frame.sp, by: fell))
+		return Return.make(link, sp: plus(frame.sp, by: fell), fp: frame.fp)
 	end 'prologue'
-	let loads = arm64RecordRise(arm64InstructionAt(code, at: at))
-	if loads.isSome() then return callerReturn(memory, fp: frame.sp, sp: plus(frame.sp, by: loads.unwrap()))
+	if let loads = try arm64RecordRise(arm64InstructionAt(code, at: at)) 'loads'
+		return try callerReturn(memory, fp: frame.sp, sp: plus(frame.sp, by: loads))
+	end 'loads'
 	var rise = 0 as Count
 	var i = at
 	while plus(i, by: arm64InstructionBytes) <= code.count() 'epilogue'
 		let instruction = arm64InstructionAt(code, at: i)
-		if arm64LeavesFunction(code, at: i) then return Option.some(Return.make(link, sp: plus(frame.sp, by: rise), fp: frame.fp))
+		if arm64LeavesFunction(code, at: i) then return Return.make(link, sp: plus(frame.sp, by: rise), fp: frame.fp)
 		if not arm64Is(instruction, form: Arm64Form.addStack) then break
 		rise = plus(rise, by: arm64Imm12(instruction))
 		i = plus(i, by: arm64InstructionBytes)
 	end 'epilogue'
-	return arm64RecordReturn(memory, frame: frame, frameSize: Option.some(frameSize))
+	return try arm64RecordReturn(memory, frame: frame, frameSize: FrameSize.sized(frameSize))
 end 'arm64TopReturn'

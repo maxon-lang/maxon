@@ -20,7 +20,7 @@ function assetListing(directory FilePath) returns String
 	return names.joined(separator: " ")
 end 'assetListing'
 
-function assetRun(mutates web ScriptedHttp, args StringArray, base Option with String) returns VerbResult
+function assetRun(mutates web ScriptedHttp, args StringArray, base SuppliedText) returns VerbResult
 	var clock = FixedClock.make()
 	var terminal = RecordedTerminal.make()
 	let status = runAsset(args, base: base, http: web, clock: clock, terminal: terminal)
@@ -29,7 +29,7 @@ end 'assetRun'
 
 // One run into the directory from the repository's releases.
 function assetFrom(mutates web ScriptedHttp, directory String) returns VerbResult
-	let none = Option.none as Option with String
+	let none = SuppliedText.omitted
 	return assetRun(web, args: [assetTestTag, assetTestName, directory.clone()], base: none)
 end 'assetFrom'
 
@@ -56,7 +56,7 @@ end 'the asset is written whole into the directory, which is made, and nothing i
 
 test 'the command line is a tag, an asset and a directory'
 	let usage = "release: usage: release asset TAG ASSET DIRECTORY\n"
-	let none = Option.none as Option with String
+	let none = SuppliedText.omitted
 	for args in [StringArray.create(0), ["v1"], ["v1", "a"], ["v1", "a", "d", "e"]] 'wrong'
 		var web = ScriptedHttp.make()
 		let run = assetRun(web, args: args.clone(), base: none)
@@ -135,7 +135,7 @@ test 'the base the environment names takes the repository\'s place, with or with
 		var web = ScriptedHttp.make()
 		web.answers("{mirror}/v0.7.0/SHA256SUMS", body: "sums")
 		let directory = testDirectory("asset")
-		let run = assetRun(web, args: [assetTestTag, "SHA256SUMS", directory.path.clone()], base: Option.some(base.clone()))
+		let run = assetRun(web, args: [assetTestTag, "SHA256SUMS", directory.path.clone()], base: SuppliedText.given(base.clone()))
 		Expect.equal(run.status, expected: 0, message: base)
 		Expect.equal(standInRead(directory.path, name: "SHA256SUMS"), expected: "sums")
 		_ = Directory.removeTree(directory)
@@ -147,14 +147,17 @@ function setBaseVariable(value String)
 end 'setBaseVariable'
 
 test 'the base is read from MAXON_DOWNLOAD_BASE, where it is set and not empty'
-	let before = environmentOption(assetBaseVariable)
+	let before = try SuppliedText.given(environmentText(assetBaseVariable)) otherwise SuppliedText.omitted
 	setBaseVariable("http://localhost:2")
-	Expect.equal(environmentOption(assetBaseVariable).unwrap(), expected: "http://localhost:2")
+	Expect.equal(try environmentText(assetBaseVariable) otherwise panic("the test set the asset base"), expected: "http://localhost:2")
 	setBaseVariable("")
-	Expect.isFalse(environmentOption(assetBaseVariable).isSome())
+	Expect.isFalse(hasEnvironmentText(assetBaseVariable))
 	try Process.removeEnvironmentVariable(assetBaseVariable) otherwise panic("the variable is not removed")
-	Expect.isFalse(environmentOption(assetBaseVariable).isSome())
-	if before.isSome() then setBaseVariable(before.unwrap())
+	Expect.isFalse(hasEnvironmentText(assetBaseVariable))
+	match consumes before 'restore'
+		given(original) then setBaseVariable(original)
+		omitted then break
+	end 'restore'
 end 'the base is read from MAXON_DOWNLOAD_BASE, where it is set and not empty'
 
 test 'a redirect is followed to https, and no credential goes with any request'
@@ -186,7 +189,7 @@ function assetRunLive(args StringArray, base String) returns VerbResult
 	var http = LiveHttp.make()
 	var clock = FixedClock.make()
 	var terminal = RecordedTerminal.make()
-	let status = runAsset(args, base: Option.some(base.clone()), http: http, clock: clock, terminal: terminal)
+	let status = runAsset(args, base: SuppliedText.given(base.clone()), http: http, clock: clock, terminal: terminal)
 	return VerbResult.of(status, terminal: terminal)
 end 'assetRunLive'
 

@@ -38,10 +38,7 @@ test 'The Host of a request is the authority of its absolute-form target, by eve
 	// The target, and the Host that is read of a request for it whose Host line says `sent.example`.
 	for (target, host) in [("/a", "sent.example"), ("*", "sent.example"), ("http://target.example/a", "target.example"), ("HTTP://Target.example:81?q", "Target.example:81"), ("https://[::1]:8080", "[::1]:8080")] 'eachTarget'
 		let head = parsedHead("OPTIONS {target} HTTP/1.1\r\nX-A: 1\r\nhOST: sent.example\r\nX-B: 2\r\n\r\n")
-		let named = match head.field(HttpFieldName.host) 'field'
-			found(value) gives value.clone()
-			absent gives "absent"
-		end 'field'
+		let named = requestFieldText(head, name: HttpFieldName.host)
 		if not head.hasField(HttpFieldName.host) or named != host then panic("field of {target}: {named}")
 		if head.fieldCount() != 3 or not head.fieldName(1).equals(HttpFieldName.host) then panic("the lines of {target} keep their places")
 		if head.fieldValue(1).value() != host then panic("fieldValue of {target}: {head.fieldValue(1).value()}")
@@ -52,6 +49,15 @@ test 'The Host of a request is the authority of its absolute-form target, by eve
 	let old = parsedHead("GET http://target.example/a HTTP/1.0\r\nX-A: 1\r\n\r\n")
 	if old.hasField(HttpFieldName.host) or old.fieldCount() != 1 then panic("a head with no Host has none")
 end 'The Host of a request is the authority of its absolute-form target, by every reader'
+
+test 'A field that the head does not have is HttpFieldError.absent'
+	let head = parsedHead("GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+	let value = try head.field(HttpFieldName.cookie) otherwise (e) 'refused'
+		if e != HttpFieldError.absent then panic("a field the head does not have: {e.name}")
+		return
+	end 'refused'
+	panic("a field the head does not have was found: {value}")
+end 'A field that the head does not have is HttpFieldError.absent'
 
 test 'A pipelined request with an absolute-form target reads the authority of its own'
 	var fields = HeadFields.create()
@@ -113,6 +119,12 @@ function repeated(text String, count Count) returns String
 	return all
 end 'repeated'
 
+test 'A method that is none of those served, as it is sent, is a 501'
+	for method in ["BREW", "get", "GE", "GETS"] 'unserved'
+		checkStatus("{method} / HTTP/1.1\r\nHost: a\r\n\r\n", status: 501)
+	end 'unserved'
+end 'A method that is none of those served, as it is sent, is a 501'
+
 test 'A request line past its cap is a 414, and a method longer than any served a 501'
 	// The line is `GET /aaa... HTTP/1.1`: 14 bytes and the target's a's.
 	let line = "GET /{repeated("a", count: 8178)} HTTP/1.1"
@@ -159,10 +171,7 @@ test 'A chunk extension may have whitespace around its semicolon and its equals 
 end 'A chunk extension may have whitespace around its semicolon and its equals sign'
 
 function requestFieldText(head RequestHead, name HttpFieldName) returns String
-	return match head.field(name) 'lookup'
-		found(value) gives value.clone()
-		absent gives "absent"
-	end 'lookup'
+	return try head.field(name) otherwise "absent"
 end 'requestFieldText'
 
 test 'Folded header lines are joined with a space, and a fold as the first line is a 400'

@@ -80,10 +80,8 @@ end 'fileKinds'
 // isGeneratedOnDisk is whether the file at path can be read and is one a generator writes (ast.isGeneratedSource): a file that
 // cannot be read is reported where its text is read.
 function isGeneratedOnDisk(path String) returns bool
-	return match consumes project.readTextFile(path) 'read'
-		some(text) gives ast.isGeneratedSource(text)
-		none gives false
-	end 'read'
+	let text = try project.readTextFile(path) otherwise return false
+	return ast.isGeneratedSource(text)
 end 'isGeneratedOnDisk'
 
 // readKindsText names the kinds in the refusal of a file named that is none of them.
@@ -118,9 +116,11 @@ end 'collectSourceFiles'
 function refusesUnreadable(path String) returns bool
 	if project.isDirectoryPath(path) then return false
 	var errs = diag.ErrorList.create(0)
-	if readFirstText(path, errs: errs).isSome() then return false
-	_ = report(errs)
-	return true
+	_ = try readFirstText(path, errs: errs) otherwise 'unread'
+		_ = report(errs)
+		return true
+	end 'unread'
+	return false
 end 'refusesUnreadable'
 
 // collectSourceFilesOf adds to files the files of the kinds at paths, each a file or a directory to search, sorted by
@@ -183,7 +183,7 @@ end 'PathWords'
 
 // pathWords is the words of rest, which holds the command's name and then its words: a word that is one of known is a flag,
 // any other a path. Nothing, with the command's usage said, when there is no path.
-function pathWords(rest StringArray, command String, known ast.StringList) returns Option with PathWords
+function pathWords(rest StringArray, command String, known ast.StringList) returns PathWords throws Miss
 	var words = PathWords.new()
 	for i in 1 upto rest.count() 'args'
 		if known.contains(rest.get(i)) 'flag'
@@ -194,17 +194,15 @@ function pathWords(rest StringArray, command String, known ast.StringList) retur
 	end 'args'
 	if words.paths.count() == 0 'none'
 		printError(commandline.usageBlock(command))
-		return Option.none
+		throw Miss.notFound
 	end 'none'
-	return Option.some(words)
+	return words
 end 'pathWords'
 
 // formatCommand is the fmt command: rest holds the command's name, then the paths and the --check flag in any order.
 function formatCommand(rest StringArray) returns ExitCode throws ast.OutputRefusal
-	return match consumes pathWords(rest, command: commandline.fmtCommandName, known: [commandline.checkFlag]) 'words'
-		some(words) gives try formatFiles(words.paths, check: words.has(commandline.checkFlag))
-		none gives commandline.refusedExitCodeOf(commandline.fmtCommandName)
-	end 'words'
+	let words = try pathWords(rest, command: commandline.fmtCommandName, known: [commandline.checkFlag]) otherwise return commandline.refusedExitCodeOf(commandline.fmtCommandName)
+	return try formatFiles(words.paths, check: words.has(commandline.checkFlag))
 end 'formatCommand'
 
 // formatFiles puts every file of Maxon text under paths, and the Maxon code blocks of every .md file, in the one layout, and with
@@ -245,10 +243,8 @@ function formatPlan(paths ast.StringList, files ast.StringList, check bool, muta
 	var plan = FormatPlan.new()
 	var named = namedFilesOf(paths)
 	for path in files 'files'
-		let explicit = named.find(path).isSome()
-		let read = readFirstText(path, errs: errs)
-		if not read.isSome() then continue 'files'
-		let text = read.unwrap()
+		let explicit = named.contains(path)
+		let text = try readFirstText(path, errs: errs) otherwise continue 'files'
 		var formatted = text.clone()
 		if path.endsWith(project.markdownExtension) 'markdown'
 			formatted = syntax.formatMarkdown(path, text: text)

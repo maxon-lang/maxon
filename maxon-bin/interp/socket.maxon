@@ -326,21 +326,28 @@ type Loopback
 
 	// bound is the open socket of a kind bound to the port that takes what is sent to an address: one bound to the address itself
 	// before one bound to its family's any address (an IPv6 one takes IPv4 too), the first made among equals.
-	function bound(address ByteArray, port Count, kind SocketKind) returns Option with Count
-		var wild = Option.none as Option with Count
-		for s in 1 upto sockets.count() 'sockets'
-			if self.socketAt(s).kind != kind or self.socketAt(s).localPort != port then continue 'sockets'
-			if sameHost(self.socketAt(s).local, b: address) then return Option.some(s)
-			if not wild.isSome() and covers(self.socketAt(s).local, b: address) then wild = Option.some(s)
-		end 'sockets'
-		return wild
+	function bound(address ByteArray, port Count, kind SocketKind) returns Count throws Miss
+		for s in 1 upto sockets.count() 'exact'
+			if not self.isBoundAt(s, port: port, kind: kind) then continue 'exact'
+			if sameHost(self.socketAt(s).local, b: address) then return s
+		end 'exact'
+		for s in 1 upto sockets.count() 'any'
+			if not self.isBoundAt(s, port: port, kind: kind) then continue 'any'
+			if covers(self.socketAt(s).local, b: address) then return s
+		end 'any'
+		throw Miss.notFound
 	end 'bound'
+
+	// isBoundAt is whether the socket of a row is of a kind and holds the port.
+	function isBoundAt(s Count, port Count, kind SocketKind) returns bool
+		return self.socketAt(s).kind == kind and self.socketAt(s).localPort == port
+	end 'isBoundAt'
 
 	// bindTaken is whether a listener or a datagram socket of a kind bound to an address and a port would share them with one
 	// open already: the same host, or either one's any address over the other's family.
 	function bindTaken(address ByteArray, port Count, kind SocketKind) returns bool
 		for s in 1 upto sockets.count() 'sockets'
-			if self.socketAt(s).kind != kind or self.socketAt(s).localPort != port then continue 'sockets'
+			if not self.isBoundAt(s, port: port, kind: kind) then continue 'sockets'
 			let local = self.socketAt(s).local.clone()
 			if sameHost(local, b: address) or covers(local, b: address) or covers(address, b: local) then return true
 		end 'sockets'
@@ -366,34 +373,39 @@ function isWildcard(address ByteArray) returns bool
 end 'isWildcard'
 
 // ipv4Of is the IPv4 address that an address is, as 4 bytes or IPv4-mapped.
-function ipv4Of(address ByteArray) returns Option with ByteArray
-	if address.count() == ipv4Bytes then return Option.some(address.clone())
+function ipv4Of(address ByteArray) returns ByteArray throws Miss
+	if address.count() == ipv4Bytes then return address.clone()
 	for i in 0 upto mappedZeroBytes 'zeros'
-		if byteAt(address, i: i) != 0 then return Option.none
+		if byteAt(address, i: i) != 0 then throw Miss.notFound
 	end 'zeros'
-	if byteAt(address, i: mappedZeroBytes) != mappedMarkByte or byteAt(address, i: table.successor(mappedZeroBytes)) != mappedMarkByte then return Option.none
-	return Option.some(table.copiedBytes(address, start: ipv6Bytes - ipv4Bytes, stop: ipv6Bytes))
+	if byteAt(address, i: mappedZeroBytes) != mappedMarkByte or byteAt(address, i: table.successor(mappedZeroBytes)) != mappedMarkByte then throw Miss.notFound
+	return table.copiedBytes(address, start: ipv6Bytes - ipv4Bytes, stop: ipv6Bytes)
 end 'ipv4Of'
 
 // sameHost is whether two addresses name one host, an IPv4 one as itself or IPv4-mapped.
 function sameHost(a ByteArray, b ByteArray) returns bool
-	let a4 = ipv4Of(a)
-	let b4 = ipv4Of(b)
-	if a4.isSome() and b4.isSome() then return a4.unwrap() == b4.unwrap()
-	return a == b
+	let a4 = try ipv4Of(a) otherwise return a == b
+	let b4 = try ipv4Of(b) otherwise return a == b
+	return a4 == b4
 end 'sameHost'
 
 // covers is whether a socket bound to address a, a family's any address, takes what is sent to b: an IPv6 one takes every
 // address.
 function covers(a ByteArray, b ByteArray) returns bool
 	if not isWildcard(a) then return false
-	return a.count() == ipv6Bytes or ipv4Of(b).isSome()
+	return a.count() == ipv6Bytes or isIpv4(b)
 end 'covers'
+
+// isIpv4 is whether an address is an IPv4 one (ipv4Of).
+function isIpv4(address ByteArray) returns bool
+	return try (ipv4Of(address).count() == ipv4Bytes) otherwise false
+end 'isIpv4'
 
 // isLoopback is whether an address is one of the loopback's: 127.0.0.0/8, as itself or IPv4-mapped, or ::1.
 function isLoopback(address ByteArray) returns bool
-	let four = ipv4Of(address)
-	if four.isSome() then return byteAt(four.unwrap(), i: 0) == loopbackNetworkByte
+	if let four = try ipv4Of(address) 'four'
+		return byteAt(four, i: 0) == loopbackNetworkByte
+	end 'four'
 	let last = ipv6Bytes - 1
 	for i in 0 upto last 'zeros'
 		if byteAt(address, i: i) != 0 then return false
@@ -404,13 +416,12 @@ end 'isLoopback'
 // seenAs is an address as a socket of a family sees it: an IPv4 one IPv4-mapped by an IPv6 socket, and a mapped one as its
 // 4 bytes by an IPv4 socket.
 function seenAs(address ByteArray, family Count) returns ByteArray
-	let four = ipv4Of(address)
-	if not four.isSome() then return address.clone()
-	if family == ipv4Bytes then return four.unwrap()
+	let four = try ipv4Of(address) otherwise return address.clone()
+	if family == ipv4Bytes then return four
 	var mapped = ByteArray.filled(mappedZeroBytes, value: 0)
 	mapped.push(mappedMarkByte)
 	mapped.push(mappedMarkByte)
-	mapped.append(four.unwrap())
+	mapped.append(four)
 	return mapped
 end 'seenAs'
 
@@ -468,17 +479,23 @@ type Peer
 	end 'make'
 end 'Peer'
 
-// peerArg is the address and port an entry is given as arguments at and the one after, or none where the entry ended with
-// errorCase: the port is past the ports, or refused says the entry cannot reach one. An address outside the loopback halts at row.
-function peerArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, at Count, refused bool, row String, errorCase Count) returns Option with Peer throws Halt
+// A PeerArgument is the peer that an entry's arguments name, or an entry that has been answered for them.
+union PeerArgument
+	named(peer Peer)
+	answered
+end 'PeerArgument'
+
+// peerArg is the address and port an entry is given as arguments at and the one after. The entry is answered with errorCase
+// where the port is past the ports or refused says the entry cannot reach one. An address outside the loopback halts at row.
+function peerArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, at Count, refused bool, row String, errorCase Count) returns PeerArgument throws Halt
 	let address = try addressArg(vm, f: f, x: x, i: at)
 	let port = countArg(vm, f: f, x: x, i: table.successor(at))
 	if port > highestPort or refused 'refused'
 		try giveFailed(vm, f: f, x: x, errorCase: errorCase)
-		return Option.none
+		return PeerArgument.answered
 	end 'refused'
-	if not isLoopback(address) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some(addressText(address)))
-	return Option.some(Peer.make(address, port: port))
+	if not isLoopback(address) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Reaching.naming(addressText(address)))
+	return PeerArgument.named(Peer.make(address, port: port))
 end 'peerArg'
 
 // socketArg is the row of the open socket an entry is given the descriptor of as argument i: the library's socket is linear, so
@@ -640,8 +657,9 @@ function closeProcessSockets(mutates vm Vm)
 		end 'modes'
 	end 'sockets'
 	for word in 1 upto vm.descriptors.rows.count() 'descriptors'
-		let held = vm.descriptors.find(word, kind: DescriptorKind.socket)
-		if held.isSome() then closeSocket(vm, s: held.unwrap())
+		if let held = try vm.descriptors.find(word, kind: DescriptorKind.socket) 'held'
+			closeSocket(vm, s: held)
+		end 'held'
 	end 'descriptors'
 end 'closeProcessSockets'
 
@@ -780,9 +798,8 @@ end 'socketWaitOutside'
 // sender, or from the one socket it is connected to, which no socket of this process is.
 function datagramSenderOutside(vm Vm, s Count) returns bool
 	if vm.machine.loopback.socketAt(s).remote.isEmpty() then return true
-	let sender = vm.machine.loopback.bound(vm.machine.loopback.socketAt(s).remote.clone(), port: vm.machine.loopback.socketAt(s).remotePort, kind: SocketKind.datagram)
-	if not sender.isSome() then return true
-	return not heldHere(vm, s: sender.unwrap())
+	let sender = try vm.machine.loopback.bound(vm.machine.loopback.socketAt(s).remote.clone(), port: vm.machine.loopback.socketAt(s).remotePort, kind: SocketKind.datagram) otherwise return true
+	return not heldHere(vm, s: sender)
 end 'datagramSenderOutside'
 
 // deadlineAfter is the time of the clock ms milliseconds from now, or noTimer for 0.
@@ -832,15 +849,13 @@ end 'sendStream'
 function sendDatagram(mutates vm Vm, s Count, bytes ByteArray, address ByteArray, port Count, connected bool) returns Attempt
 	if address.isEmpty() then return Attempt.failed(ast.errorSocketSendFailed)
 	let sent = Attempt.done(bytes.count())
-	let found = vm.machine.loopback.bound(address, port: port, kind: SocketKind.datagram)
-	if not found.isSome() 'nobody'
+	let to = try vm.machine.loopback.bound(address, port: port, kind: SocketKind.datagram) otherwise 'nobody'
 		if connected 'refused'
 			vm.machine.loopback.socketAt(s).refused = true
 			edge(vm, s: s, mode: readingMode)
 		end 'refused'
 		return sent
 	end 'nobody'
-	let to = found.unwrap()
 	let sender = seenAs(vm.machine.loopback.socketAt(s).local, family: vm.machine.loopback.socketAt(to).local.count())
 	let senderPort = vm.machine.loopback.socketAt(s).localPort
 	let expected = vm.machine.loopback.socketAt(to).remote.clone()
@@ -881,24 +896,40 @@ function readStream(mutates vm Vm, s Count, most Count) returns (Attempt, ByteAr
 end 'readStream'
 
 function readDatagram(mutates vm Vm, s Count, most Count) returns (Attempt, ByteArray)
-	let (got, datagram) = takeDatagram(vm, s: s)
-	if not datagram.isSome() then return (got, ByteArray.create(0))
-	let bytes = datagram.unwrap().bytes.clone()
+	var bytes = ByteArray.create(0)
+	match consumes takeDatagram(vm, s: s) 'taken'
+		datagram(taken) then bytes = taken.bytes.clone()
+		unread(got) then return (got, ByteArray.create(0))
+	end 'taken'
 	let count = bytes.count() if bytes.count() < most else most
 	return (Attempt.done(count), table.copiedBytes(bytes, start: 0, stop: count))
 end 'readDatagram'
 
+// A Received is the next datagram of a socket, or what a read of a socket that gives none answers.
+union Received
+	datagram(taken Datagram)
+	unread(got Attempt)
+
+	// blocks is whether the read has nothing to answer yet.
+	function blocks() returns bool
+		return match self 'received'
+			datagram(_) gives false
+			unread(got) gives got.blocks()
+		end 'received'
+	end 'blocks'
+end 'Received'
+
 // takeDatagram takes the next datagram of a datagram socket, or reports the refusal a connected send met.
-function takeDatagram(mutates vm Vm, s Count) returns (Attempt, Option with Datagram)
+function takeDatagram(mutates vm Vm, s Count) returns Received
 	if vm.machine.loopback.socketAt(s).refused 'refused'
 		vm.machine.loopback.socketAt(s).refused = false
-		return (Attempt.failed(ast.errorSocketRecvFailed), Option.none)
+		return Received.unread(Attempt.failed(ast.errorSocketRecvFailed))
 	end 'refused'
-	if vm.machine.loopback.socketAt(s).datagrams.isEmpty() then return (Attempt.wouldBlock, Option.none)
+	if vm.machine.loopback.socketAt(s).datagrams.isEmpty() then return Received.unread(Attempt.wouldBlock)
 	let datagram = try vm.machine.loopback.socketAt(s).datagrams.remove(0) otherwise panic("interp: a datagram past the queue")
 	let count = datagram.bytes.count()
 	vm.machine.loopback.socketAt(s).datagramBytes = try vm.machine.loopback.socketAt(s).datagramBytes - count otherwise panic("interp: a datagram socket holds fewer bytes than its datagrams")
-	return (Attempt.done(count), Option.some(datagram))
+	return Received.datagram(datagram)
 end 'takeDatagram'
 
 // Connections.
@@ -995,7 +1026,7 @@ function entrySocketListen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	let address = try addressArg(vm, f: f, x: x, i: 0)
 	let port = countArg(vm, f: f, x: x, i: 1)
 	let kind = SocketKind.datagram if argNum(vm, f: f, x: x, i: 2) != 0 else SocketKind.listening
-	if not isLoopback(address) and not isWildcard(address) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.socket.listen", reached: Option.some(addressText(address)))
+	if not isLoopback(address) and not isWildcard(address) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.socket.listen", reached: Reaching.naming(addressText(address)))
 	if port > highestPort or port != 0 and vm.machine.loopback.bindTaken(address, port: port, kind: kind) 'taken'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorListenerBindFailed)
 		return
@@ -1020,9 +1051,10 @@ function entrySocketConnect(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	if vm.socketWaits.endOf(vm.cur) != WaitEnd.none then s = vm.socketWaits.socketOf(vm.cur)
 	var step = resumed(vm)
 	if s == 0 'first'
-		let made = try connectStarted(vm, f: f, x: x)
-		if not made.isSome() then return
-		s = made.unwrap()
+		match try connectStarted(vm, f: f, x: x) 'connect'
+			waiting(made) then s = made
+			answered then return
+		end 'connect'
 	end 'first'
 	while step == Step.attempt 'attempt'
 		if vm.machine.loopback.socketAt(s).kind == SocketKind.connected 'made'
@@ -1043,13 +1075,21 @@ function entrySocketConnect(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws H
 	try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketTimedOut if step == Step.expired else ast.errorSocketConnectFailed)
 end 'entrySocketConnect'
 
+// A Connecting is what a connect has made: the socket that its entry waits on, or an entry that has been answered.
+union Connecting
+	waiting(socket Count)
+	answered
+end 'Connecting'
+
 // connectStarted makes the socket of a connect: a datagram one, which the entry gives at once, or a stream one connected to the
-// listener there, or waiting for room in its backlog; or none where the entry ended, with nothing to connect to.
-function connectStarted(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Option with Count throws Halt
+// listener there, or waiting for room in its backlog; the entry is answered where there is nothing to connect to.
+function connectStarted(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Connecting throws Halt
 	let cancelled = isCancelled(vm)
-	let peer = try peerArg(vm, f: f, x: x, at: 0, refused: cancelled, row: "rt.socket.connect", errorCase: ast.errorSocketConnectFailed)
-	if not peer.isSome() then return Option.none
-	let to = peer.unwrap()
+	var to as Peer
+	match consumes try peerArg(vm, f: f, x: x, at: 0, refused: cancelled, row: "rt.socket.connect", errorCase: ast.errorSocketConnectFailed) 'peer'
+		named(peer) then to = peer
+		answered then return Connecting.answered
+	end 'peer'
 	let datagram = argNum(vm, f: f, x: x, i: 3) != 0
 	var made = LoopSocket.make(SocketKind.datagram if datagram else SocketKind.connecting, local: to.address, localPort: vm.machine.loopback.freePort())
 	made.remote = to.address.clone()
@@ -1058,14 +1098,12 @@ function connectStarted(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Opti
 		let d = vm.machine.loopback.add(made)
 		registered(vm, s: d)
 		try giveSocket(vm, f: f, x: x, s: d)
-		return Option.none
+		return Connecting.answered
 	end 'datagram'
-	let listener = vm.machine.loopback.bound(to.address, port: to.port, kind: SocketKind.listening)
-	if not listener.isSome() 'nobody'
+	let l = try vm.machine.loopback.bound(to.address, port: to.port, kind: SocketKind.listening) otherwise 'nobody'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketConnectFailed)
-		return Option.none
+		return Connecting.answered
 	end 'nobody'
-	let l = listener.unwrap()
 	made.peer = l
 	made.writeDeadline = deadlineAfter(vm, ms: countArg(vm, f: f, x: x, i: 2))
 	let s = vm.machine.loopback.add(made)
@@ -1074,7 +1112,7 @@ function connectStarted(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Opti
 	end 'room' else 'full'
 		vm.machine.loopback.socketAt(l).connectors.push(s)
 	end 'full'
-	return Option.some(s)
+	return Connecting.waiting(s)
 end 'connectStarted'
 
 // entrySocketAccept is the next connection to a listener, parking while there is none until the read deadline, which sets
@@ -1165,9 +1203,15 @@ function sendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, bytes Byt
 	return 0
 end 'sendSpan'
 
+// A SendSpan is the bytes that a send takes from a buffer, or an entry that has been answered for them.
+union SendSpan
+	held(bytes ByteArray)
+	answered
+end 'SendSpan'
+
 // spanOf is the bytes of the buffer of argument 1 from argument 2 for argument 3's count, or to its end where the row gives no
-// count, or none where they run past the buffer, which fails bufferOutOfBounds.
-function spanOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, counted bool) returns Option with ByteArray throws Halt
+// count. Bytes that run past the buffer answer the entry with bufferOutOfBounds.
+function spanOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, counted bool) returns SendSpan throws Halt
 	let buffer = try bytesArg(vm, f: f, x: x, index: 1, what: "a socket's send")
 	let at = countArg(vm, f: f, x: x, i: 2)
 	let length = ir.bitsOfWord(try arrayCount(vm, o: buffer))
@@ -1175,15 +1219,17 @@ function spanOf(mutates vm Vm, f ir.IrFunction, x ir.Instr, counted bool) return
 	let count = countArg(vm, f: f, x: x, i: 3) if counted else rest
 	if at > length or count > rest 'past'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketBufferOutOfBounds)
-		return Option.none
+		return SendSpan.answered
 	end 'past'
-	return Option.some(readBytes(vm, b: buffer, start: at, count: count))
+	return SendSpan.held(readBytes(vm, b: buffer, start: at, count: count))
 end 'spanOf'
 
 // sendFromBuffer is a send of the span of the buffer of arguments 1 to 3 on s, as sendSpan makes it.
 function sendFromBuffer(mutates vm Vm, f ir.IrFunction, x ir.Instr, s Count, waits bool) throws Halt
-	let bytes = try spanOf(vm, f: f, x: x, counted: true)
-	if bytes.isSome() then _ = try sendSpan(vm, f: f, x: x, s: s, bytes: bytes.unwrap(), waits: waits)
+	match consumes try spanOf(vm, f: f, x: x, counted: true) 'span'
+		held(bytes) then _ = try sendSpan(vm, f: f, x: x, s: s, bytes: bytes, waits: waits)
+		answered then break
+	end 'span'
 end 'sendFromBuffer'
 
 function entrySocketSendFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -1199,9 +1245,11 @@ end 'entrySocketTrySend'
 // entrySocketSendPair sends the first buffer from an index and then the whole of the second as one send.
 function entrySocketSendPair(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
-	let first = try spanOf(vm, f: f, x: x, counted: false)
-	if not first.isSome() then return
-	var bytes = first.unwrap()
+	var bytes = ByteArray.create(0)
+	match consumes try spanOf(vm, f: f, x: x, counted: false) 'span'
+		held(first) then bytes = first
+		answered then return
+	end 'span'
 	bytes.append(try bytesOf(vm, f: f, x: x, index: 3, what: "a socket's send"))
 	_ = try sendSpan(vm, f: f, x: x, s: s, bytes: bytes, waits: true)
 end 'entrySocketSendPair'
@@ -1225,27 +1273,31 @@ function entrySocketSendFile(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	end 'nothing'
 	let row = descriptorOf(vm, word: countArg(vm, f: f, x: x, i: sendFileFileArg), kind: DescriptorKind.file)
 	let position = vm.files.rowAt(row).position
-	let held = readableBytes(vm, row: row, at: position, most: most)
-	if not held.isSome() 'unreadable'
+	let held = try readableBytes(vm, row: row, at: position, most: most) otherwise 'unreadable'
 		try giveFailed(vm, f: f, x: x, errorCase: ast.errorSocketSendFailed)
 		return
 	end 'unreadable'
-	let sent = try sendSpan(vm, f: f, x: x, s: s, bytes: held.unwrap(), waits: true)
+	let sent = try sendSpan(vm, f: f, x: x, s: s, bytes: held, waits: true)
 	vm.files.rowAt(row).position = try position + sent otherwise panic("interp: a position past memory")
 end 'entrySocketSendFile'
 
 // entrySocketSendTo sends a span of the buffer as one datagram to an address of the loopback and a port, whole.
 function entrySocketSendTo(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let s = waitingSocketArg(vm, f: f, x: x)
-	let bytes = try spanOf(vm, f: f, x: x, counted: true)
-	if not bytes.isSome() then return
+	var bytes = ByteArray.create(0)
+	match consumes try spanOf(vm, f: f, x: x, counted: true) 'span'
+		held(span) then bytes = span
+		answered then return
+	end 'span'
 	let notDatagram = vm.machine.loopback.socketAt(s).kind != SocketKind.datagram
-	let peer = try peerArg(vm, f: f, x: x, at: 4, refused: notDatagram, row: "rt.socket.sendTo", errorCase: ast.errorSocketSendFailed)
-	if not peer.isSome() then return
-	let to = peer.unwrap()
+	var to as Peer
+	match consumes try peerArg(vm, f: f, x: x, at: 4, refused: notDatagram, row: "rt.socket.sendTo", errorCase: ast.errorSocketSendFailed) 'peer'
+		named(peer) then to = peer
+		answered then return
+	end 'peer'
 	let refused = try refusedUnwaited(vm, f: f, x: x, s: s, mode: sendingMode, expiredCase: ast.errorSocketTimedOut)
 	if refused then return
-	let got = sendDatagram(vm, s: s, bytes: bytes.unwrap(), address: to.address, port: to.port, connected: false)
+	let got = sendDatagram(vm, s: s, bytes: bytes, address: to.address, port: to.port, connected: false)
 	try finish(vm, f: f, x: x, got: got)
 end 'entrySocketSendTo'
 
@@ -1262,15 +1314,14 @@ function entrySocketReadFrom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	end 'stream'
 	var step = preparedStep(vm, s: s, mode: readingMode)
 	while step == Step.attempt 'attempt'
-		let (got, datagram) = takeDatagram(vm, s: s)
-		if datagram.isSome() 'read'
-			try giveDatagram(vm, f: f, x: x, datagram: datagram.unwrap(), most: most)
+		let received = takeDatagram(vm, s: s)
+		if not received.blocks() 'ends'
+			match consumes received 'taken'
+				datagram(taken) then try giveDatagram(vm, f: f, x: x, datagram: taken, most: most)
+				unread(got) then try finish(vm, f: f, x: x, got: got)
+			end 'taken'
 			return
-		end 'read'
-		if not got.blocks() 'failed'
-			try finish(vm, f: f, x: x, got: got)
-			return
-		end 'failed'
+		end 'ends'
 		step = awaitMode(vm, x: x, s: s, mode: readingMode)
 	end 'attempt'
 	if step == Step.parked then return
@@ -1409,7 +1460,7 @@ end 'socketRecordEnded'
 function entrySocketResolve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let name = String.from(try bytesOf(vm, f: f, x: x, index: 0, what: "a host's name"))
 	if name.toLower() != localhostName 'outside'
-		throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.socket.resolve", reached: Option.some(Strconv.quote(name)))
+		throw unmodelled(vm, why: HaltReason.outsideMachine, row: "rt.socket.resolve", reached: Reaching.naming(Strconv.quote(name)))
 	end 'outside'
 	var four = ByteArray.create(0)
 	four.push(loopbackNetworkByte)

@@ -41,7 +41,39 @@ function heldSum(a Count, b Count) returns Count
 	return try a + b otherwise panic("model: a run holds more of the host than a word counts")
 end 'heldSum'
 
-typealias Ending = Option with ModelEnd
+// Ending is whether a run, or a process of it that waits to shut down, has ended, and how.
+union Ending
+	unended
+	ended(how ModelEnd)
+
+	function hasEnded() returns bool
+		return match self 'ending'
+			ended gives true
+			unended gives false
+		end 'ending'
+	end 'hasEnded'
+end 'Ending'
+
+// CallReturn is what the code of a system call comes back with: the call's answer, or no answer now, where the thread waits in the call, the
+// call ended the thread, its process or the run, or a signal's frame took the thread away from the code that made the call.
+union CallReturn
+	returned(answer Count)
+	unreturned
+
+	function isReturned() returns bool
+		return match self 'call'
+			returned gives true
+			unreturned gives false
+		end 'call'
+	end 'isReturned'
+
+	function answer() returns Count throws Miss
+		return match self 'call'
+			returned(value) gives value
+			unreturned throws Miss.notFound
+		end 'call'
+	end 'answer'
+end 'CallReturn'
 
 // CallWords are the words a call passes, in the order of the convention, each with whether it is a float.
 type CallWords
@@ -129,10 +161,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// awaited are the functions of the index whose first entry begins the run's search (Schedule.mark): none in a run that has no
 	// mark, and none once one was entered, when markedAt holds the switch points that the run had reached.
 	var awaited as FunctionNumbers
-	var markedAt as Option with Count
+	var markedAt as MarkReached
 	var schedule as ScheduleFold
 	var ending as Ending
-	var rootEnd = Ending.none
+	var rootEnd = Ending.unended
 	var returnedFromMain = false
 	var retired as Count
 	var limit as Count
@@ -164,7 +196,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		whole.tree.holds(working)
 		let process = Process.make(firstProcessId, main: mainThread, memory: firstMemory, fds: FdTable.ofStreams(), image: image, working: working)
 		let main = ModelThread.make(id, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, awaited: FunctionNumbers.create(0), markedAt: Option.none, schedule: ScheduleFold.new(), ending: Option.none, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
+		return Machine{memory: space, system: whole, process: process, processAt: firstProcess, program: program, linked: linked, thread: main, current: mainThread, switchPoints: 0, awaited: FunctionNumbers.create(0), markedAt: MarkReached.unreached, schedule: ScheduleFold.new(), ending: Ending.unended, retired: 0, limit: limit, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopTally.none(), holding: Holds.none(), moves: 0, forcedMoves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
 	end 'make'
 
 	function imageSystem() returns ast.TargetSystem
@@ -172,13 +204,13 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'imageSystem'
 
 	function ended() returns bool
-		return ending.isSome()
+		return ending.hasEnded()
 	end 'ended'
 
 	// halted is whether the step that runs does nothing more: the run ended, or the step raised a signal, which is delivered
 	// once the step has given up (Machine.deliverRaised) with the step's loads and stores past the first fault left undone.
 	function halted() returns bool
-		return ending.isSome() or thread.raised.isSome()
+		return ending.hasEnded() or thread.raised.isRaised()
 	end 'halted'
 
 	function outcome(mutates self) returns ModelOutcome
@@ -196,16 +228,16 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// takeEnding is how the run ended, past which it may go on.
 	function takeEnding(mutates self) returns ModelEnd
-		return match consumes exchange(ending, value: Ending.none) 'ending'
-			some(found) gives found
-			none gives panic("model: the outcome of a run that has not ended")
+		return match consumes exchange(ending, value: Ending.unended) 'ending'
+			ended(found) gives found
+			unended gives panic("model: the outcome of a run that has not ended")
 		end 'ending'
 	end 'takeEnding'
 
 	function finish(mutates self, consumes how ModelEnd)
 		thread.inFrame = false
-		if ending.isSome() then return
-		ending = Option.some(how)
+		if ending.hasEnded() then return
+		ending = Ending.ended(how)
 	end 'finish'
 
 	// stepped is the start of a step of the run: the clock moves, past the deadlines it reaches, the running thread has taken
@@ -342,10 +374,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			self.probeFailed("raised the signal {signal.signal}")
 			return
 		end 'probe'
-		if thread.raised.isSome() then return
+		if thread.raised.isRaised() then return
 		var placed = signal
 		placed.place = memory.races.place
-		thread.raised = Option.some(placed)
+		thread.raised = RaisedSignal.raised(placed)
 	end 'raise'
 
 	// restoreFrame leaves the running function's frame at the instruction at of block, with its stack and frame pointers as
@@ -524,20 +556,18 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// resolve is the address of a symbol the code names, which the link must keep.
 	function resolve(mutates self, symbol String) returns Count
-		match consumes linked.resolve(symbol) 'address'
-			some(address) then return address
-			none then self.gap(GapKind.unmodelled, what: "{symbol}, which the link keeps no definition of")
-		end 'address'
-		return 0
+		return try linked.resolve(symbol) otherwise self.missingSymbol(symbol)
 	end 'resolve'
+
+	function missingSymbol(mutates self, symbol String) returns Count
+		self.gap(GapKind.unmodelled, what: "{symbol}, which the link keeps no definition of")
+		return 0
+	end 'missingSymbol'
 
 	// calleeAddress is resolve of a function that the IR names by its handle. It takes no copy of the name, which would count on a text
 	// that the runs on every processor share.
 	function calleeAddress(mutates self, callee ast.FuncID) returns Count
-		return match consumes linked.resolve(program.calleeSymbol(callee)) 'address'
-			some(address) gives address
-			none gives self.resolve(program.calleeSymbol(callee).clone())
-		end 'address'
+		return try linked.resolve(program.calleeSymbol(callee)) otherwise self.missingSymbol(program.calleeSymbol(callee).clone())
 	end 'calleeAddress'
 
 	function storeAtSymbol(mutates self, symbol String, value Count)
@@ -558,15 +588,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.returnMade(slot, value: address)
 	end 'returnFrom'
 
-	// kernelCall makes a system call of the running thread: what it answered, none where the thread waits in it, the call
-	// ended the thread, the call left the code it was made from for the place a signal's frame held, or the call ended the run.
-	function kernelCall(mutates self, number Count, args Words) returns Option with Count
+	// kernelCall makes a system call of the running thread, and is what its code comes back with (CallReturn).
+	function kernelCall(mutates self, number Count, args Words) returns CallReturn
 		if probing 'probe'
 			self.probeFailed("made the system call {callName(number)}")
-			return Option.none
+			return CallReturn.unreturned
 		end 'probe'
 		// The step that passed the limit makes no call: a wait begun in it would leave the thread at a place that nothing says (standStill).
-		if self.ended() then return Option.none
+		if self.ended() then return CallReturn.unreturned
 		// An intrinsic can make several system calls in one step of the clock.
 		if thread.lastKernelStep != thread.steps 'kernel'
 			thread.kernelSteps = table.successor(thread.kernelSteps)
@@ -578,16 +607,15 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return answer
 	end 'kernelCall'
 
-	function kernelAnswer(mutates self, number Count, args Words) returns Option with Count
+	function kernelAnswer(mutates self, number Count, args Words) returns CallReturn
 		// A parked call retries inside the kernel. Only entry from the program runs the filters.
 		if not thread.filters.isEmpty() 'filtered'
-			let refusal = self.seccompRefusal(number, args: args)
-			if refusal.isSome() 'denied'
-				if number == linuxSysCloseRange and refusal.clone().unwrap() != 0 'fallback'
+			try self.requireSeccompAllows(number, args: args) otherwise (refusal) 'denied'
+				if number == linuxSysCloseRange and refusal.errno() != 0 'fallback'
 					let shared = liveInProcess(thread, slots: system.threads, current: current).count() != 1
 					process.fds.beginSweep(argumentAt(args, at: 0) and intArgumentMask, shared: shared)
 				end 'fallback'
-				return self.answered(refusal.unwrap())
+				return self.answered(errnoWord(refusal.errno()))
 			end 'denied'
 		end 'filtered'
 		let clock = memory.races.clockNow()
@@ -607,12 +635,12 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			restored then thread.inFrame = false
 			gap(met) then self.gap(met.kind, what: met.what.clone())
 		end 'outcome'
-		return Option.none
+		return CallReturn.unreturned
 	end 'kernelAnswer'
 
 	// syscall is a system call of code that is not the IR's, which may not wait in it: such code keeps nothing in the machine
 	// across a wait.
-	function syscall(mutates self, number Count, args Words) returns Option with Count
+	function syscall(mutates self, number Count, args Words) returns CallReturn
 		let answer = self.kernelCall(number, args: args)
 		if thread.standsAtCall() then self.gap(GapKind.unmodelled, what: "{callName(number)}, which waits, made by {self.placeName()}")
 		return answer
@@ -901,10 +929,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// layoutPlaceOf is the place of the layout of the function at code, made at its first entry.
 	function layoutPlaceOf(mutates self, f ir.IrFunction, code Count, unit Count, part Count) returns Count
-		match consumes layouts.placeOf(code) 'made'
-			some(place) then return self.layoutStillAt(place, entry: program.part(part).body)
-			none then return self.layoutMade(f, code: code, unit: unit, part: part)
-		end 'made'
+		let place = try layouts.placeOf(code) otherwise return self.layoutMade(f, code: code, unit: unit, part: part)
+		return self.layoutStillAt(place, entry: program.part(part).body)
 	end 'layoutPlaceOf'
 
 	// layoutMade is the layout of a function at its first entry, whose code past its entry check is what the layout has for its entry. One
@@ -925,8 +951,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// a return or a push of rbp: a stop finds the leaf's return by the byte at the address, which the model puts inside an
 	// instruction as often as at one.
 	function stoppedOffsetOf(mutates self, entry Count, walk backend.CodeWalk) returns Count
-		if not leafPushes(walk).isSome() then return interruptOffset
-		let pushes = leafPushes(walk).unwrap()
+		let pushes = try leafPushes(walk) otherwise return interruptOffset
 		var offset = leafPrologue(walk)
 		if offset < interruptOffset then offset = interruptOffset
 		while offset < mostStoppedOffset 'bytes'
@@ -1044,8 +1069,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function behaviourMade(mutates self, f ir.IrFunction, dst ir.Reg, record Count, lowering backend.WhenLowering)
 		self.fillBox(f, box: record, stores: lowering.stores, values: lowering.values)
 		match lowering.acquire 'acquire'
-			some(call) then self.callLowered(f, call: call, inputs: CallInputs.subject(record), after: AfterCall.nothing)
-			none then self.setWord(dst, value: record)
+			acquire(call) then self.callLowered(f, call: call, inputs: CallInputs.subject(record), after: AfterCall.nothing)
+			posted then self.setWord(dst, value: record)
 		end 'acquire'
 	end 'behaviourMade'
 
@@ -1053,16 +1078,18 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// into the image that an allocation gives first.
 	function coroutineMade(mutates self, f ir.IrFunction, dst ir.Reg, lowering backend.AsyncLowering)
 		self.takeResult(f, dst: dst, float: false, err: ir.noReg)
-		if lowering.image.isSome() 'image'
-			let image = lowering.image.clone().unwrap()
-			self.callLowered(f, call: image.alloc.clone(), inputs: CallInputs.box(image.bytes), after: AfterCall.coroutineImaged(dst, lowering: lowering.clone()))
-			return
+		match lowering.image 'image'
+			imaged(image) then self.callLowered(f, call: image.alloc.clone(), inputs: CallInputs.box(image.bytes), after: AfterCall.coroutineImaged(dst, lowering: lowering.clone()))
+			direct then self.coroutineStarted(f, promise: self.word(dst), words: self.word(dst), lowering: lowering)
 		end 'image'
-		self.coroutineStarted(f, promise: self.word(dst), words: self.word(dst), lowering: lowering)
 	end 'coroutineMade'
 
 	function coroutineImaged(mutates self, f ir.IrFunction, dst ir.Reg, image Count, lowering backend.AsyncLowering)
-		self.storeWord(ir.wrapAdd(self.word(dst), b: lowering.image.clone().unwrap().at), value: image)
+		let at = match lowering.image 'setup'
+			imaged(plan) gives plan.at
+			direct gives panic("model: a direct coroutine received an argument image")
+		end 'setup'
+		self.storeWord(ir.wrapAdd(self.word(dst), b: at), value: image)
 		self.coroutineStarted(f, promise: self.word(dst), words: image, lowering: lowering)
 	end 'coroutineImaged'
 
@@ -1165,24 +1192,23 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function outcomeOf(mutates self, f ir.IrFunction, x ir.Instr, outcome ir.Outcome, value ir.Word)
 		match outcome 'outcome'
 			outcomeValue then self.setSigned(x.dst, value: value)
-			outcomeFails then self.fail(f, block: ir.instrFail(x).unwrap())
+			outcomeFails then self.fail(f, block: try ir.instrFail(x) otherwise panic("model: a checked operation has no failure block"))
 			outcomeDividesByZero then self.raise(Raised.make(target.linuxSignalNumber("SIGFPE"), code: linuxFpeIntegerDivide, address: self.stoppedPc()))
 		end 'outcome'
 	end 'outcomeOf'
 
-	function literal(text String) returns Option with Words
-		if backend.holdsInline(text) then return Option.some([ir.bitsOfWord(backend.inlineTextWord(text, from: 0, count: bytesPerWord) as ir.Word), ir.bitsOfWord(backend.inlineStringWord(text) as ir.Word)] as Words)
-		return match consumes linked.textAddress(self.runningLayout().unit, text: text) 'address'
-			some(address) gives Option.some([address, ir.bitsOfWord(backend.literalWord(text) as ir.Word)] as Words)
-			none gives Option.none
-		end 'address'
+	function literal(text String) returns Words throws Miss
+		if backend.holdsInline(text) then return [ir.bitsOfWord(backend.inlineTextWord(text, from: 0, count: bytesPerWord) as ir.Word), ir.bitsOfWord(backend.inlineStringWord(text) as ir.Word)] as Words
+		let address = try linked.textAddress(self.runningLayout().unit, text: text) otherwise throw Miss.notFound
+		return [address, ir.bitsOfWord(backend.literalWord(text) as ir.Word)] as Words
 	end 'literal'
 
 	function setLiteral(mutates self, r ir.Reg, text String)
-		match consumes self.literal(text) 'literal'
-			some(words) then self.setString(r, bytes: table.itemAt(words, at: 0), word: table.itemAt(words, at: 1))
-			none then self.missingLiteral(text)
-		end 'literal'
+		if let words = try self.literal(text) 'literal'
+			self.setString(r, bytes: table.itemAt(words, at: 0), word: table.itemAt(words, at: 1))
+		end 'literal' else 'unheld'
+			self.missingLiteral(text)
+		end 'unheld'
 	end 'setLiteral'
 
 	function missingLiteral(mutates self, text String)
@@ -1374,14 +1400,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			thread.frames.atInstr = table.predecessor(thread.frames.atInstr)
 			return
 		end 'waits'
-		match consumes answer 'answer'
-			some(value) then self.syscallAnswered(x.dst, value: value)
-			none then return
+		match answer 'answer'
+			returned(value) then self.syscallAnswered(x.dst, value: value)
+			unreturned then return
 		end 'answer'
 	end 'visitSyscall'
 
 	// A woken call reads its number and arguments out of registers even in a program with no IR frame.
-	function registeredCall(mutates self, number Count, args Words) returns Option with Count
+	function registeredCall(mutates self, number Count, args Words) returns CallReturn
 		thread.regs.setWord(syscallNumber(), value: number)
 		for (at, word) in args.enumerated() 'registers'
 			thread.regs.setWord(syscallArg(at as Count), value: word)
@@ -1460,10 +1486,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// depthWordAddress is where the link keeps the word of the depths of the calls of the running function.
 	function depthWordAddress() returns Count
-		return match consumes linked.depthWordAddress(self.runningLayout().unit, symbol: program.symbolOf(self.runningLayout().code)) 'word'
-			some(at) gives at
-			none gives panic("model: a stack depth of {program.symbolOf(self.runningLayout().code)} whose word the link did not keep")
-		end 'word'
+		return try linked.depthWordAddress(self.runningLayout().unit, symbol: program.symbolOf(self.runningLayout().code)) otherwise panic("model: a stack depth of {program.symbolOf(self.runningLayout().code)} whose word the link did not keep")
 	end 'depthWordAddress'
 
 	function visitFramePointer(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1477,7 +1500,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// threadContext is the running thread's context, held at fs:0 or in a slot of the TEB.
 	function threadContext(mutates self) returns Count
-		if process.libc.isSome() then self.found(interp.Oracle.runtimeState, what: "the worker of a foreign library reads the context of its thread, whose word is libc's")
+		if process.libc.isLoaded() then self.found(interp.Oracle.runtimeState, what: "the worker of a foreign library reads the context of its thread, whose word is libc's")
 		return self.loadWord(thread.locals.context)
 	end 'threadContext'
 
@@ -1749,18 +1772,20 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function visitCpuid(mutates self, f ir.IrFunction, x ir.Instr)
 		let leaf = self.word(ir.cpuidLeaf(x))
 		let subleaf = self.word(ir.cpuidSubleaf(x))
-		match consumes cpuid(leaf, subleaf: subleaf, register: ir.cpuidRegister(x)) 'answer'
-			some(value) then self.setWord(x.dst, value: value)
-			none then self.gap(GapKind.unmodelled, what: "cpuid of the leaf {leaf:x} and the subleaf {subleaf}, which the model's processor has no answer for")
-		end 'answer'
+		if let value = try cpuid(leaf, subleaf: subleaf, register: ir.cpuidRegister(x)) 'answer'
+			self.setWord(x.dst, value: value)
+		end 'answer' else 'unanswered'
+			self.gap(GapKind.unmodelled, what: "cpuid of the leaf {leaf:x} and the subleaf {subleaf}, which the model's processor has no answer for")
+		end 'unanswered'
 	end 'visitCpuid'
 
 	function visitXgetbv(mutates self, f ir.IrFunction, x ir.Instr)
 		let register = self.word(ir.xgetbvIndex(x))
-		match consumes xgetbv(register) 'answer'
-			some(value) then self.setWord(x.dst, value: value)
-			none then self.gap(GapKind.unmodelled, what: "xgetbv of the register {register}, which the model's processor has no answer for")
-		end 'answer'
+		if let value = try xgetbv(register) 'answer'
+			self.setWord(x.dst, value: value)
+		end 'answer' else 'unanswered'
+			self.gap(GapKind.unmodelled, what: "xgetbv of the register {register}, which the model's processor has no answer for")
+		end 'unanswered'
 	end 'visitXgetbv'
 
 	function visitArm64Crc32(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1851,26 +1876,19 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// routineSymbol is the routine of kind of the type ty, which the unit that compiled the code that reaches it named.
 	function routineSymbol(kind backend.RoutineKind, ty ast.TypeID) returns String
-		return match consumes linked.routineSymbol(kind, ty: ty) 'named'
-			some(symbol) gives symbol
-			none gives panic("model: the {kind} of a type that no unit of the link named")
-		end 'named'
+		return try linked.routineSymbol(kind, ty: ty) otherwise panic("model: the {kind} of a type that no unit of the link named")
 	end 'routineSymbol'
 
 	// typeSymbol is the symbol of the data that names the type ty, which the unit that compiled the code that names it named.
 	function typeSymbol(ty ast.TypeID) returns String
-		return match consumes linked.typeSymbol(ty) 'named'
-			some(symbol) gives symbol
-			none gives panic("model: the name of a type that no unit of the link named")
-		end 'named'
+		return try linked.typeSymbol(ty) otherwise panic("model: the name of a type that no unit of the link named")
 	end 'typeSymbol'
 
 	function allocate(mutates self, f ir.IrFunction, bytes Count, kind Count, ty ast.TypeID, consumes after AfterCall)
-		var record = Option.none as Option with backend.BoxRecord
+		var record = backend.BoxTracking.untracked
 		if program.sanitized 'named'
-			var name = Option.none as Option with String
-			if ty != ast.noType then name = Option.some(self.typeSymbol(ty))
-			record = Option.some(backend.BoxRecord.make(kind, typeName: name))
+			let name = backend.BoxTypeName.anonymous if ty == ast.noType else backend.BoxTypeName.named(self.typeSymbol(ty))
+			record = backend.BoxTracking.tracked(backend.BoxRecord.make(kind, typeName: name))
 		end 'named'
 		self.callLowered(f, call: backend.allocCall(ir.Rt.rtAlloc, record: record), inputs: CallInputs.box(bytes), after: after)
 	end 'allocate'
@@ -1887,7 +1905,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			if program.passesNothing(ir.callCallee(f, x: x), place: i) then continue 'args'
 			self.addOperands(args, f: f, start: ir.callArgsStart(x), count: table.successor(i), floats: floats, first: i)
 		end 'args'
-		let err = errorRegOf(ir.callErrReg(x))
+		let err = try ir.callErrReg(x) otherwise ir.noReg
 		self.callFrom(target, args: args, after: AfterCall.result(x.dst, float: ir.callReturnsFloat(x), err: err))
 	end 'visitCall'
 
@@ -1955,10 +1973,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			self.gap(GapKind.unmodelled, what: "a function value in the frame that {owners} owners hold as its statement ends")
 			return
 		end 'shared'
-		match consumes backend.endClosureRoutine(f, x: x, symbol: program.symbolOf(self.runningLayout().code)) 'routine'
-			some(symbol) then self.callLowered(f, call: backend.typeRoutineCall(symbol), inputs: CallInputs.value(src), after: AfterCall.nothing)
-			none then return
-		end 'routine'
+		let symbol = try backend.endClosureRoutine(f, x: x, symbol: program.symbolOf(self.runningLayout().code)) otherwise return
+		self.callLowered(f, call: backend.typeRoutineCall(symbol), inputs: CallInputs.value(src), after: AfterCall.nothing)
 	end 'visitEndClosure'
 
 	function visitCallValue(mutates self, f ir.IrFunction, x ir.Instr)
@@ -2004,7 +2020,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let call = backend.witnessCall(ir.callWitnessSlot(x), recv: ir.callWitnessRecv(x))
 		let iface = self.argWord(f, start: start, at: 0)
 		let inputs = CallInputs.call(start, count: ir.callWitnessArgsCount(x), floats: ir.callFloats(f, x: x), held: iface)
-		let err = errorRegOf(ir.callWitnessErrReg(x))
+		let err = try ir.callWitnessErrReg(x) otherwise ir.noReg
 		self.callLowered(f, call: call, inputs: inputs, after: AfterCall.witness(x.dst, float: ir.callReturnsFloat(x), err: err, iface: iface, frees: call.frees))
 	end 'visitCallWitness'
 
@@ -2213,10 +2229,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// serviceEnding passes the entry the service and the address of the code of its state type's finish.
 	function serviceEnding(mutates self, f ir.IrFunction, x ir.Instr)
-		let finish = match ir.callRuntimeRoutine(f, x: x) 'routine'
-			some(routine) gives self.calleeAddress(routine)
-			none gives panic("model: the ending of a service names no finish")
-		end 'routine'
+		let routine = try ir.callRuntimeRoutine(f, x: x) otherwise panic("model: the ending of a service names no finish")
+		let finish = self.calleeAddress(routine)
 		if self.halted() then return
 		var args = CallWords.new()
 		args.add(self.argWord(f, start: ir.callRuntimeArgsStart(x), at: 0), float: false)
@@ -2241,10 +2255,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// addLiteral adds the two words of a String literal to a call, false where the unit keeps no bytes of it, which ends the run.
 	function addLiteral(mutates self, mutates args CallWords, text String) returns bool
-		match consumes self.literal(text) 'literal'
-			some(words) then args.addAll(words)
-			none then self.missingLiteral(text)
-		end 'literal'
+		if let words = try self.literal(text) 'literal'
+			args.addAll(words)
+		end 'literal' else 'unheld'
+			self.missingLiteral(text)
+		end 'unheld'
 		return not self.halted()
 	end 'addLiteral'
 
@@ -2292,23 +2307,21 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return true
 	end 'elementIn'
 
-	// pushed counts an element at the end of an array whose buffer has room for it and gives the address of the elements, none
+	// pushed counts an element at the end of an array whose buffer has room for it and gives the address of the elements. It misses
 	// where the index is not the length or there is no room.
-	function pushed(mutates self, box Count, index Count) returns Option with Count
+	function pushed(mutates self, box Count, index Count) returns Count throws Miss
 		let lengthAt = ir.wrapAdd(box, b: arrayLengthOffset)
-		if index != self.loadWord(lengthAt) then return Option.none
-		if index >= self.loadWord(ir.wrapAdd(box, b: arrayCapacityOffset)) then return Option.none
+		if index != self.loadWord(lengthAt) then throw Miss.notFound
+		if index >= self.loadWord(ir.wrapAdd(box, b: arrayCapacityOffset)) then throw Miss.notFound
 		self.storeWord(lengthAt, value: ir.wrapAdd(index, b: 1))
-		return Option.some(self.dataOf(box))
+		return self.dataOf(box)
 	end 'pushed'
 
 	// opened opens the room at the end of an array for an element of bytes bytes, which the entry leaves zeroed: an empty String
 	// or a record's words, which a shrink may have left.
 	function opened(mutates self, box Count, index Count, bytes Count, keeps bool, dst ir.Reg) returns bool
-		match consumes self.pushed(box, index: index) 'room'
-			some(data) then self.openedAt(ir.wrapAdd(data, b: ir.wrapMul(index, b: bytes)), bytes: bytes, keeps: keeps, dst: dst)
-			none then return false
-		end 'room'
+		let data = try self.pushed(box, index: index) otherwise return false
+		self.openedAt(ir.wrapAdd(data, b: ir.wrapMul(index, b: bytes)), bytes: bytes, keeps: keeps, dst: dst)
 		return true
 	end 'opened'
 
@@ -2329,10 +2342,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'byteGot'
 
 	function inserted(mutates self, box Count, index Count, value Count, width ir.RawWidth, shift Count) returns bool
-		match consumes self.pushed(box, index: index) 'room'
-			some(data) then self.store(ir.wrapAdd(data, b: scaled(index, shift: shift)), value: value, width: width)
-			none then return false
-		end 'room'
+		let data = try self.pushed(box, index: index) otherwise return false
+		self.store(ir.wrapAdd(data, b: scaled(index, shift: shift)), value: value, width: width)
 		return true
 	end 'inserted'
 
@@ -2403,11 +2414,3 @@ let viewLengthOperand = 2 as Count
 function wordRegister(index Count) returns Count
 	return backend.wordResult(x64, system: ast.TargetSystem.linux, index: index) as Count
 end 'wordRegister'
-
-// errorRegOf is the register a call's error goes into, noReg for a call that throws none, as a kept result's is.
-function errorRegOf(err Option with ir.Reg) returns ir.Reg
-	return match err 'err'
-		some(r) gives r
-		none gives ir.noReg
-	end 'err'
-end 'errorRegOf'

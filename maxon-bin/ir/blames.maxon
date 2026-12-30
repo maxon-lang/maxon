@@ -23,18 +23,45 @@ union RefusedFor
 	ungiven(need Need)
 end 'RefusedFor'
 
+// OuterFrame is the frame of the code that other code stands in, a place in InstanceSet.frames: unframed where that code has no
+// type parameters.
+union OuterFrame
+	unframed
+	framed(place Count)
+
+	function isFramed() returns bool
+		return match self 'frame'
+			unframed gives false
+			framed(_) gives true
+		end 'frame'
+	end 'isFramed'
+
+	function framedAt() returns Count
+		return match self 'frame'
+			unframed gives panic("ir: code with no type parameters has no frame")
+			framed(place) gives place
+		end 'frame'
+	end 'framedAt'
+
+	function same(other OuterFrame) returns bool
+		return match self 'frame'
+			unframed gives not other.isFramed()
+			framed(place) gives other.isFramed() and other.framedAt() == place
+		end 'frame'
+	end 'same'
+end 'OuterFrame'
+
 // A Frame is code whose type parameters a use binds: the use is at site, in the code of module, and around is the frame of the
-// code it stands in, a place in InstanceSet.frames, or none where that code has no type parameters. at is the step
-// through the use (Refusals.steps).
+// code it stands in. at is the step through the use (Refusals.steps).
 type Frame
 	let code as FrameCode
 	let module as diag.ModuleID
 	let site as ast.NodeID
 	let source as TypeSource
-	let around as Option with Count
+	let around as OuterFrame
 	let at as Count
 
-	static function make(consumes code FrameCode, module diag.ModuleID, site ast.NodeID, consumes source TypeSource, consumes around Option with Count, at Count) returns Self
+	static function make(consumes code FrameCode, module diag.ModuleID, site ast.NodeID, consumes source TypeSource, consumes around OuterFrame, at Count) returns Self
 		return Self{code: code, module: module, site: site, source: source, around: around, at: at}
 	end 'make'
 end 'Frame'
@@ -105,12 +132,36 @@ type Use
 	end 'hooked'
 end 'Use'
 
-typealias MadeUse = Option with Use
+// MadeUse is the call by which a use has its types, where it is one.
+union MadeUse
+	call(made Use)
+	noCall
+
+	function called() returns Use throws Miss
+		return match self 'use'
+			call(made) gives made.clone()
+			noCall throws Miss.notFound
+		end 'use'
+	end 'called'
+end 'MadeUse'
 
 union FrameCode
 	instance(fn ast.FuncID)
 	stored(code ast.StoredCode)
 end 'FrameCode'
+
+// SearchedCode is the code whose uses the search is at.
+union SearchedCode
+	nowhere
+	inCode(code FrameCode)
+
+	function code() returns FrameCode throws Miss
+		return match self 'search'
+			nowhere throws Miss.notFound
+			inCode(held) gives held.clone()
+		end 'search'
+	end 'code'
+end 'SearchedCode'
 
 // A TypeSource is where a use has the types that it binds the type parameters to, as its code writes them.
 union TypeSource
@@ -183,25 +234,22 @@ end 'BindingWords'
 // that code writes it: the instance, and the use that binds a type parameter to what does not cross, or that no binding would
 // help. It ends in what the author can do, and is empty in code with no type parameters.
 function bindingText(p ast.Project, mutates ms ast.ModuleState, of RefusedFor, t ast.TypeID, found InstanceSet) returns String
-	if not found.around.isSome() then return ""
-	var place = found.around.clone().unwrap()
+	if not found.around.isFramed() then return ""
+	var place = found.around.framedAt()
 	let words = BindingWords.of(of)
 	let put = ". {words.put} {frameName(p, ms: ms, code: table.itemAt(found.frames, at: place).code)}"
 	let within = boundIn(p, ms: ms, found: found, place: found.around)
 	var blame = Blame.of(of.clone())
-	var fault = causeIn(p, ms: ms, t: t, within: within, blame: blame)
-	if not fault.isSome() then return "{put}, where {words.stays} whatever the type parameters are bound to: {words.instead}"
+	var index = try causeIn(p, ms: ms, t: t, within: within, blame: blame) otherwise return "{put}, where {words.stays} whatever the type parameters are bound to: {words.instead}"
 	while true 'outward'
 		let frame = table.itemAt(found.frames, at: place).clone()
 		let outer = boundIn(p, ms: ms, found: found, place: frame.around)
-		fault = faultAtUse(p, ms: ms, frame: frame, index: fault.unwrap(), outer: outer, blame: blame)
-		if fault.isSome() 'passed'
-			place = frame.around.clone().unwrap()
-			continue 'outward'
-		end 'passed'
-		let use = ast.placeText(p.moduleAt(ast.modIndex(frame.module)), offset: p.moduleAt(ast.modIndex(frame.module)).tree.reportStartOf(frame.site), named: ms.placesNamed)
-		let param = ast.typeName(ms.types, reads: p.types, t: blame.param)
-		return "{put}, made by the use at {use}, which binds '{param}' to '{ast.typeName(ms.types, reads: p.types, t: blame.bound)}': bind '{param}' to {words.bound}, or {words.instead}"
+		index = try faultAtUse(p, ms: ms, frame: frame, index: index, outer: outer, blame: blame) otherwise 'chosen'
+			let use = ast.placeText(p.moduleAt(ast.modIndex(frame.module)), offset: p.moduleAt(ast.modIndex(frame.module)).tree.reportStartOf(frame.site), named: ms.placesNamed)
+			let param = ast.typeName(ms.types, reads: p.types, t: blame.param)
+			return "{put}, made by the use at {use}, which binds '{param}' to '{ast.typeName(ms.types, reads: p.types, t: blame.bound)}': bind '{param}' to {words.bound}, or {words.instead}"
+		end 'chosen'
+		place = frame.around.framedAt()
 	end 'outward'
 	panic("ir: the way out of an instance ends at the use that made it")
 end 'bindingText'
@@ -214,9 +262,9 @@ function frameName(p ast.Project, ms ast.ModuleState, code FrameCode) returns St
 end 'frameName'
 
 // boundIn is what binds the code of the frame at place, and nothing where there is none.
-function boundIn(p ast.Project, ms ast.ModuleState, found InstanceSet, place Option with Count) returns Bound
-	if not place.isSome() then return Bound.make(ast.TypeIDList.create(0), args: ast.TypeIDList.create(0))
-	return match table.itemAt(found.frames, at: place.clone().unwrap()).code 'code'
+function boundIn(p ast.Project, ms ast.ModuleState, found InstanceSet, place OuterFrame) returns Bound
+	if not place.isFramed() then return Bound.make(ast.TypeIDList.create(0), args: ast.TypeIDList.create(0))
+	return match table.itemAt(found.frames, at: place.framedAt()).code 'code'
 		instance(fn) gives Bound.make(genericsOf(p, ms: ms, instance: fn), args: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs))
 		stored(code) gives Bound.make(code.params.clone(), args: code.args.clone())
 	end 'code'
@@ -227,41 +275,56 @@ function genericsOf(p ast.Project, ms ast.ModuleState, instance ast.FuncID) retu
 end 'genericsOf'
 
 // causeIn is the place of the type parameter of the code that within binds whose argument has the type t, written there,
-// refused for what blame is of, and blame gets it. It is none where t is refused whatever they are bound to.
-function causeIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, within Bound, mutates blame Blame) returns Option with Count
-	let refusal = refusalAt(p, ms: ms, of: blame.refusal, t: t, params: within.params, args: within.args)
-	if not refusal.isSome() then panic("ir: '{ast.typeName(ms.types, reads: p.types, t: t)}' is not refused where it was found refused")
-	let why = refusal.unwrap()
+// refused for what blame is of, and blame gets it. It throws where t is refused whatever they are bound to.
+function causeIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, within Bound, mutates blame Blame) returns Count throws Miss
+	try requireUnrefused(p, ms: ms, of: blame.refusal, t: t, params: within.params, args: within.args) otherwise (refusal) 'refused'
+		return try causeNaming(p, ms: ms, t: t, within: within, why: refusal.message(), blame: blame)
+	end 'refused'
+	panic("ir: '{ast.typeName(ms.types, reads: p.types, t: t)}' is not refused where it was found refused")
+end 'causeIn'
+
+// causeNaming is causeIn of the refusal that says why.
+function causeNaming(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, within Bound, why String, mutates blame Blame) returns Count throws Miss
 	// Each type parameter stands for a type that nothing refuses until its turn comes to be bound.
 	var args = ast.TypeIDList.create(0)
 	for _ in 0 upto within.params.count() 'standing'
 		args.push(p.builtins.boolTy)
 	end 'standing'
-	if refusalAt(p, ms: ms, of: blame.refusal, t: t, params: within.params, args: args).isSome() then return Option.none
+	try requireUnrefused(p, ms: ms, of: blame.refusal, t: t, params: within.params, args: args) otherwise throw Miss.notFound
 	for i in 0 upto within.params.count() 'each'
 		let arg = table.itemAt(within.args, at: i)
 		table.setItemAt(args, at: i, value: arg)
-		let stops = refusalAt(p, ms: ms, of: blame.refusal, t: t, params: within.params, args: args)
-		if not stops.isSome() or stops.unwrap() != why then continue 'each'
-		blame.param = within.params.get(i)
-		blame.bound = arg
-		return Option.some(i)
+		try requireUnrefused(p, ms: ms, of: blame.refusal, t: t, params: within.params, args: args) otherwise (stops) 'stopped'
+			if stops.message() == why 'same'
+				blame.param = within.params.get(i)
+				blame.bound = arg
+				return i
+			end 'same'
+		end 'stopped'
 	end 'each'
 	panic("ir: a type that is refused is not with each of its type parameters bound")
-end 'causeIn'
+end 'causeNaming'
 
-// refusalAt is why the type t is refused for of with params bound to args, or none where it is not.
-function refusalAt(p ast.Project, mutates ms ast.ModuleState, of RefusedFor, t ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns Option with String
+// requireUnrefused throws why the type t is refused for of with params bound to args, where it is.
+function requireUnrefused(p ast.Project, mutates ms ast.ModuleState, of RefusedFor, t ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) throws ast.CrossingProblem
 	let applied = ast.substituteType(ms.types, reads: p.types, t: t, params: params, args: args)
-	return match of 'of'
-		crossing gives ast.boxStays(ms.types, reads: p.types, t: applied)
+	match of 'of'
+		crossing then try ast.boxStays(ms.types, reads: p.types, t: applied)
 		starting or
-		capturing gives ast.staysText(ms.types, reads: p.types, t: applied)
-		replacing gives Option.some(ast.typeName(ms.types, reads: p.types, t: applied)) if ast.isForeignLibrary(p, ms: ms, t: applied) else Option.none
-		keeping gives Option.some(ast.typeName(ms.types, reads: p.types, t: applied)) if ast.carriesFunction(ms.types, reads: p.types, t: applied) else Option.none
-		ungiven(need) gives Option.some(needText(p, ms: ms, need: need)) if lacks(p, ms: ms, need: need, t: applied) else Option.none
+		capturing then try ast.staysText(ms.types, reads: p.types, t: applied)
+		replacing then try refuseType(ast.isForeignLibrary(p, ms: ms, t: applied), p: p, ms: ms, t: applied)
+		keeping then try refuseType(ast.carriesFunction(ms.types, reads: p.types, t: applied), p: p, ms: ms, t: applied)
+		ungiven(need) then try requireAnswer(p, ms: ms, t: applied, need: need)
 	end 'of'
-end 'refusalAt'
+end 'requireUnrefused'
+
+function refuseType(refused bool, p ast.Project, ms ast.ModuleState, t ast.TypeID) throws ast.CrossingProblem
+	if refused then throw ast.CrossingProblem.refused(ast.typeName(ms.types, reads: p.types, t: t))
+end 'refuseType'
+
+function requireAnswer(p ast.Project, ms ast.ModuleState, t ast.TypeID, need Need) throws ast.CrossingProblem
+	if lacks(p, ms: ms, need: need, t: t) then throw ast.CrossingProblem.refused(needText(p, ms: ms, need: need))
+end 'requireAnswer'
 
 // lacks is whether the type t, as code bound to its arguments has it, has no answer to need.
 function lacks(p ast.Project, ms ast.ModuleState, need Need, t ast.TypeID) returns bool
@@ -293,12 +356,11 @@ end 'requireGiven'
 // written there: site where its own code writes the erased type itself, and otherwise each use that wrote it, going out from that
 // code (refuseChosen). One error stands for each such use and type parameter, however many needs lie behind it.
 function refuseUngiven(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, need Need, t ast.TypeID, mutates found InstanceSet)
-	if found.around.isSome() 'generic'
+	if found.around.isFramed() 'generic'
 		var blame = Blame.of(RefusedFor.ungiven(need.clone()))
-		let fault = causeIn(p, ms: ms, t: t, within: boundIn(p, ms: ms, found: found, place: found.around), blame: blame)
-		if fault.isSome() 'passed'
+		if let fault = try causeIn(p, ms: ms, t: t, within: boundIn(p, ms: ms, found: found, place: found.around), blame: blame) 'passed'
 			found.refusals.refused = true
-			if found.refusals.tells then found.every.needs.push(UngivenNeed.make(need.clone(), place: found.around.clone().unwrap(), index: fault.unwrap(), blame: blame))
+			if found.refusals.tells then found.every.needs.push(UngivenNeed.make(need.clone(), place: found.around.framedAt(), index: fault, blame: blame))
 			return
 		end 'passed'
 	end 'generic'
@@ -306,19 +368,21 @@ function refuseUngiven(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	if not found.refusals.tells then return
 	let outer = boundIn(p, ms: ms, found: found, place: found.around)
 	let applied = ast.substituteType(ms.types, reads: p.types, t: t, params: outer.params, args: outer.args)
-	let reading = found.reading.clone()
-	if not reading.isSome() then panic("ir: a need is met in no code that the search reads")
+	let reading = try found.reading.code() otherwise panic("ir: a need is met in no code that the search reads")
 	var expressions = ast.NodeIDList.create(0)
 	expressions.push(site)
-	let named = erasedParamIn(p, ms: ms, t: applied)
-	let message = needingText(p, ms: ms, module: module, expressions: expressions, callee: codeName(p, ms: ms, code: reading.unwrap()), need: need, named: named)
+	var named = NamedParam.unnamed
+	if let param = try erasedParamIn(p, ms: ms, t: applied) 'held'
+		named = NamedParam.named(param)
+	end 'held'
+	let message = needingText(p, ms: ms, module: module, expressions: expressions, callee: codeName(p, ms: ms, code: reading), need: need, named: named)
 	let at = found.refusals.step()
-	refuseNeed(p, found: found, module: module, site: site, param: RefusedParam.none, at: at, message: message)
+	refuseNeed(p, found: found, module: module, site: site, param: NamedParam.unnamed, at: at, message: message)
 end 'refuseUngiven'
 
 // refuseNeed adds the refusal of the use at site, which the step at leads through, for the type parameter param, which is one fault in every module that finds it,
 // whatever needs the argument there.
-function refuseNeed(p ast.Project, mutates found InstanceSet, module diag.ModuleID, site ast.NodeID, param RefusedParam, at Count, consumes message String)
+function refuseNeed(p ast.Project, mutates found InstanceSet, module diag.ModuleID, site ast.NodeID, param NamedParam, at Count, consumes message String)
 	let refusal = diag.CompileError.atSite(diag.errBareGenericSubjectUnbound, message: message, site: diag.Site.make(module, offset: p.moduleAt(ast.modIndex(module)).tree.reportStartOf(site)))
 	found.refusals.add(p, refusal: refusal, at: at, ends: false, fault: refusedParamText(param))
 end 'refuseNeed'
@@ -352,17 +416,15 @@ function refuseChosen(p ast.Project, mutates ms ast.ModuleState, mutates found I
 				let frame = table.itemAt(found.frames, at: at).clone()
 				var blame = fault.blame.clone()
 				let param = blame.param
-				let further = faultAtUse(p, ms: ms, frame: frame, index: fault.index, outer: boundIn(p, ms: ms, found: found, place: frame.around), blame: blame)
-				if not further.isSome() 'chosen'
+				let further = try faultAtUse(p, ms: ms, frame: frame, index: fault.index, outer: boundIn(p, ms: ms, found: found, place: frame.around), blame: blame) otherwise 'chosen'
 					refuseUse(p, ms: ms, found: found, chosen: Chosen.make(at, index: fault.index, param: param), need: met.need)
 					continue 'uses'
 				end 'chosen'
-				let outer = frame.around.clone().unwrap()
-				let index = further.unwrap()
-				let key = "{outer}:{index}"
+				let outer = frame.around.framedAt()
+				let key = "{outer}:{further}"
 				if reached.has(key) then continue 'uses'
 				reached.insert(key, value: true)
-				passed.push(FaultPassed.make(outer, index: index, blame: blame))
+				passed.push(FaultPassed.make(outer, index: further, blame: blame))
 			end 'uses'
 		end 'outward'
 	end 'needs'
@@ -387,20 +449,23 @@ end 'usesOf'
 function refuseUse(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet, chosen Chosen, need Need)
 	let frame = table.itemAt(found.frames, at: chosen.frame).clone()
 	let text = ungivenText(p, ms: ms, chosen: chosen, need: need, found: found)
-	refuseNeed(p, found: found, module: frame.module, site: frame.site, param: Option.some(chosen.param), at: frame.at, message: text)
+	refuseNeed(p, found: found, module: frame.module, site: frame.site, param: NamedParam.named(chosen.param), at: frame.at, message: text)
 end 'refuseUse'
 
-function refusedParamText(param RefusedParam) returns String
-	return "{param.clone().unwrap()}" if param.isSome() else "written"
+function refusedParamText(param NamedParam) returns String
+	return match param 'param'
+		unnamed gives "written"
+		named(held) gives "{held}"
+	end 'param'
 end 'refusedParamText'
 
-// madeUseOf is the call by which a use has its types, none for a use that is no call.
-function madeUseOf(source TypeSource) returns MadeUse
+// madeUseOf is the call by which a use has its types.
+function madeUseOf(source TypeSource) returns Use throws Miss
 	return match source 'source'
-		call(use) gives MadeUse.some(use.clone())
-		written(_, by) gives by.clone()
-		value(_) gives MadeUse.none
-		concrete gives MadeUse.none
+		call(use) gives use.clone()
+		written(_, by) gives try by.called()
+		value(_) throws Miss.notFound
+		concrete throws Miss.notFound
 	end 'source'
 end 'madeUseOf'
 
@@ -409,16 +474,17 @@ end 'madeUseOf'
 // code, as a call that leaves a default out does, is the call written there.
 function ungivenText(p ast.Project, mutates ms ast.ModuleState, chosen Chosen, need Need, found InstanceSet) returns String
 	let frame = table.itemAt(found.frames, at: chosen.frame).clone()
-	let code = boundIn(p, ms: ms, found: found, place: Option.some(chosen.frame))
+	let code = boundIn(p, ms: ms, found: found, place: OuterFrame.framed(chosen.frame))
 	let bound = table.itemAt(code.params, at: chosen.index)
 	let outer = boundIn(p, ms: ms, found: found, place: frame.around)
-	let use = madeUseOf(frame.source)
-	let brought = broughtBy(p, ms: ms, module: frame.module, use: use, param: bound, outer: outer)
+	var brought = NamedParam.unnamed
 	var callee = codeName(p, ms: ms, code: frame.code)
 	var expressions = ast.NodeIDList.create(0)
 	expressions.push(frame.site)
-	if use.isSome() 'call'
-		let made = use.unwrap()
+	if let made = try madeUseOf(frame.source) 'call'
+		if let param = try broughtBy(p, ms: ms, module: frame.module, made: made, param: bound, outer: outer) 'brought'
+			brought = NamedParam.named(param)
+		end 'brought'
 		for node in made.info.ordered 'arguments'
 			if node != 0 then expressions.push(node)
 		end 'arguments'
@@ -426,14 +492,17 @@ function ungivenText(p ast.Project, mutates ms ast.ModuleState, chosen Chosen, n
 		if made.info.kind == ast.CallKind.callStatic 'static'
 			callee = writtenName(p, ms: ms, fn: made.info.fn)
 			let owner = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: made.info.fn).ownerTy)
-			if ast.typeEntry(ms.types, reads: p.types, t: bound).paramOwner == owner and not brought.isSome() 'bareName'
+			if ast.typeEntry(ms.types, reads: p.types, t: bound).paramOwner == owner and not brought.isNamed() 'bareName'
 				let base = ast.typeName(ms.types, reads: p.types, t: owner)
 				let name = ast.typeName(ms.types, reads: p.types, t: bound)
 				return "'{base}' is named without type arguments and nothing binds its parameter '{name}', so '{callee}' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument"
 			end 'bareName'
 		end 'static'
 	end 'call'
-	let named = brought if brought.isSome() else Option.some(heldParam(p, ms: ms, param: chosen.param, applied: table.itemAt(code.args, at: chosen.index)))
+	let named = match brought 'brought'
+		unnamed gives NamedParam.named(heldParam(p, ms: ms, param: chosen.param, applied: table.itemAt(code.args, at: chosen.index)))
+		named(_) gives brought.clone()
+	end 'brought'
 	return needingText(p, ms: ms, module: frame.module, expressions: expressions, callee: callee, need: need, named: named)
 end 'ungivenText'
 
@@ -441,72 +510,69 @@ end 'ungivenText'
 // or else the one by which a generic type that applied names holds the erased argument, where one does.
 function heldParam(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, applied ast.TypeID) returns ast.TypeID
 	if ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner != ast.noType then return param
-	let held = erasedParamIn(p, ms: ms, t: applied)
-	if held.isSome() then return held.unwrap()
-	return param
+	return try erasedParamIn(p, ms: ms, t: applied) otherwise param
 end 'heldParam'
 
-// broughtBy is the type parameter to name where a value that use hands over, as outer binds it, binds param to a type that names
-// the erased one, and none where no value does: the values are what says so, and not the bare name of a type.
-function broughtBy(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, use MadeUse, param ast.TypeID, outer Bound) returns Option with ast.TypeID
-	if not use.isSome() then return Option.none
-	let made = use.clone().unwrap()
+// broughtBy is the type parameter to name where a value that made hands over, as outer binds it, binds param to a type that
+// names the erased one, where one does: the values are what says so, and not the bare name of a type.
+function broughtBy(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, made Use, param ast.TypeID, outer Bound) returns ast.TypeID throws Miss
 	let fn = made.info.signature()
-	if fn == ast.noFunc then return Option.none
+	if fn == ast.noFunc then throw Miss.notFound
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
 	if made.receiver != 0 and owner != ast.noType 'receiver'
 		let declared = ast.selfType(ms.types, reads: p.types, declTy: ast.originOf(ms.types, reads: p.types, t: owner))
-		let found = broughtAt(p, ms: ms, module: module, value: made.receiver, declared: declared, param: param, outer: outer)
-		if found.isSome() then return found
+		if let found = try broughtAt(p, ms: ms, module: module, value: made.receiver, declared: declared, param: param, outer: outer) 'found'
+			return found
+		end 'found'
 	end 'receiver'
 	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.clone()
 	for i in 0 upto made.info.ordered.count() 'arguments'
 		let value = made.info.orderedAt(i)
 		if value == 0 or i >= params.count() then continue 'arguments'
-		let found = broughtAt(p, ms: ms, module: module, value: value, declared: params.get(i).ty, param: param, outer: outer)
-		if found.isSome() then return found
+		if let found = try broughtAt(p, ms: ms, module: module, value: value, declared: params.get(i).ty, param: param, outer: outer) 'found'
+			return found
+		end 'found'
 	end 'arguments'
-	return Option.none
+	throw Miss.notFound
 end 'broughtBy'
 
 // broughtAt is broughtBy for the value handed to a place that the function declares as the type declared.
-function broughtAt(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, value ast.NodeID, declared ast.TypeID, param ast.TypeID, outer Bound) returns Option with ast.TypeID
+function broughtAt(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, value ast.NodeID, declared ast.TypeID, param ast.TypeID, outer Bound) returns ast.TypeID throws Miss
 	let written = p.typingAt(ast.modIndex(module)).types.at(value as Count)
-	if written == ast.noType then return Option.none
+	if written == ast.noType then throw Miss.notFound
 	let applied = ast.substituteType(ms.types, reads: p.types, t: written, params: outer.params, args: outer.args)
-	return erasedPlace(p, ms: ms, declared: declared, applied: applied, param: param, holder: RefusedParam.none)
+	return try erasedPlace(p, ms: ms, declared: declared, applied: applied, param: param, holder: NamedParam.unnamed)
 end 'broughtAt'
 
 // erasedPlace is the type parameter to name where the type applied, standing where the type declared is written, puts a type that
 // names the erased one where declared writes param: holder is the parameter of a generic type at that place, where one is.
-function erasedPlace(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, applied ast.TypeID, param ast.TypeID, holder Option with ast.TypeID) returns Option with ast.TypeID
+function erasedPlace(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, applied ast.TypeID, param ast.TypeID, holder NamedParam) returns ast.TypeID throws Miss
 	if declared == param 'bound'
-		if not ast.mentionsErased(ms.types, reads: p.types, b: p.builtins, t: applied) then return Option.none
-		if applied == p.builtins.erasedTy then return holder.clone() if holder.isSome() else Option.some(param)
-		let held = erasedParamIn(p, ms: ms, t: applied)
-		return held.clone() if held.isSome() else Option.some(param)
+		if not ast.mentionsErased(ms.types, reads: p.types, b: p.builtins, t: applied) then throw Miss.notFound
+		if applied == p.builtins.erasedTy then return try holder.typeNamed() otherwise param
+		return try erasedParamIn(p, ms: ms, t: applied) otherwise param
 	end 'bound'
 	let content = ast.contentType(ms.types, reads: p.types, t: applied)
-	if ast.typeKind(ms.types, reads: p.types, t: declared) != ast.typeKind(ms.types, reads: p.types, t: content) then return Option.none
+	if ast.typeKind(ms.types, reads: p.types, t: declared) != ast.typeKind(ms.types, reads: p.types, t: content) then throw Miss.notFound
 	let wanted = ast.typeArgsOf(ms.types, reads: p.types, t: declared)
 	let given = ast.typeArgsOf(ms.types, reads: p.types, t: content)
-	if wanted.count() != given.count() then return Option.none
+	if wanted.count() != given.count() then throw Miss.notFound
 	let declares = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: declared)).typeParams)
 	for i in 0 upto wanted.count() 'args'
-		let at = Option.some(declares.get(i)) if i < declares.count() else RefusedParam.none
-		let found = erasedPlace(p, ms: ms, declared: wanted.get(i), applied: given.get(i), param: param, holder: at)
-		if found.isSome() then return found
+		let at = NamedParam.named(declares.get(i)) if i < declares.count() else NamedParam.unnamed
+		if let found = try erasedPlace(p, ms: ms, declared: wanted.get(i), applied: given.get(i), param: param, holder: at) 'found'
+			return found
+		end 'found'
 	end 'args'
-	return Option.none
+	throw Miss.notFound
 end 'erasedPlace'
 
 // needingText says that callee needs need of the argument that nothing gives, at a use in the code of module whose values are
-// expressions. named is the type parameter at fault, none where no generic type holds the argument.
-function needingText(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, expressions ast.NodeIDList, consumes callee String, need Need, named Option with ast.TypeID) returns String
+// expressions. named is the type parameter at fault, unnamed where no generic type holds the argument.
+function needingText(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, expressions ast.NodeIDList, consumes callee String, need Need, named NamedParam) returns String
 	var holder = callee.clone()
 	var name = "its type"
-	if named.isSome() 'named'
-		let found = named.clone().unwrap()
+	if let found = try named.typeNamed() 'named'
 		name = "'{ast.typeName(ms.types, reads: p.types, t: found)}'"
 		let owner = ast.typeEntry(ms.types, reads: p.types, t: found).paramOwner
 		if owner != ast.noType then holder = ast.typeName(ms.types, reads: p.types, t: owner)
@@ -515,9 +581,9 @@ function needingText(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 	return "{message}{messageClause(p, ms: ms, module: module, expressions: expressions)}"
 end 'needingText'
 
-// erasedParamIn is the type parameter of a generic type at the first place in t that holds the erased argument, none where no
+// erasedParamIn is the type parameter of a generic type at the first place in t that holds the erased argument, where an
 // instance that t names holds it.
-function erasedParamIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
+function erasedParamIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID throws Miss
 	var named = ast.TypeIDList.create(0)
 	named.push(t)
 	named.append(ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart))
@@ -527,10 +593,10 @@ function erasedParamIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) 
 		for i in 0 upto args.count() 'args'
 			if args.get(i) != p.builtins.erasedTy then continue 'args'
 			let declared = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: part)).typeParams)
-			if i < declared.count() then return Option.some(declared.get(i))
+			if i < declared.count() then return declared.get(i)
 		end 'args'
 	end 'parts'
-	return Option.none
+	throw Miss.notFound
 end 'erasedParamIn'
 
 // messageClause says where a message takes its instance, when one of the expressions is a value that a pattern took out of a
@@ -544,12 +610,11 @@ function messageClause(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 		let pattern = p.typingAt(ast.modIndex(module)).localAt(local as Count).definedAt
 		if pattern == 0 or p.moduleAt(ast.modIndex(module)).tree.kindOf(pattern) != ast.NodeKind.pattern then continue 'each'
 		let subject = subjectOfPattern(p, module: module, pattern: pattern)
-		let declared = ast.originDecl(p, ms: ms, t: exprType(p, module: module, node: subject))
-		if not declared.isSome() or not ast.isMessageUnionDecl(p, decl: declared.clone().unwrap()) then continue 'each'
-		let owner = ast.nestedAliasOwner(ast.declName(p, ref: declared.unwrap()))
-		if not owner.isSome() then panic("ir: a message union is named after no type")
+		let declared = try ast.originDecl(p, ms: ms, t: exprType(p, module: module, node: subject)) otherwise continue 'each'
+		if not ast.isMessageUnionDecl(p, decl: declared) then continue 'each'
+		let owner = try ast.nestedAliasOwner(ast.declName(p, ref: declared)) otherwise panic("ir: a message union is named after no type")
 		let kind = ast.patternCaseName(p.moduleAt(ast.modIndex(module)).tree, id: pattern)
-		return "; a message takes its instance from the typealias it is written after, 'Alias.Message.{kind}(...)' where 'Alias' is a typealias of '{owner.unwrap()}'"
+		return "; a message takes its instance from the typealias it is written after, 'Alias.Message.{kind}(...)' where 'Alias' is a typealias of '{owner}'"
 	end 'each'
 	return ""
 end 'messageClause'
@@ -588,25 +653,25 @@ function writtenName(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns S
 end 'writtenName'
 
 // faultAtUse is the place, among the type parameters that outer binds, of the one that the use of frame passes on as what is at
-// fault in its type parameter at index, or none where the use writes the type itself: it is the one to change.
-function faultAtUse(p ast.Project, mutates ms ast.ModuleState, frame Frame, index Count, outer Bound, mutates blame Blame) returns Option with Count
+// fault in its type parameter at index. It throws where the use writes the type itself: it is the one to change.
+function faultAtUse(p ast.Project, mutates ms ast.ModuleState, frame Frame, index Count, outer Bound, mutates blame Blame) returns Count throws Miss
 	return match frame.source 'source'
-		call(use) gives faultInCall(p, ms: ms, frame: frame, info: use.info, index: index, outer: outer, blame: blame)
-		value(t) gives faultInValue(p, ms: ms, frame: frame, t: t, index: index, outer: outer, blame: blame)
-		written(args, _) gives faultIn(p, ms: ms, t: table.itemAt(args, at: index), within: outer, blame: blame)
-		concrete gives Option.none
+		call(use) gives try faultInCall(p, ms: ms, frame: frame, info: use.info, index: index, outer: outer, blame: blame)
+		value(t) gives try faultInValue(p, ms: ms, frame: frame, t: t, index: index, outer: outer, blame: blame)
+		written(args, _) gives try faultIn(p, ms: ms, t: table.itemAt(args, at: index), within: outer, blame: blame)
+		concrete throws Miss.notFound
 	end 'source'
 end 'faultAtUse'
 
-function faultInCall(p ast.Project, mutates ms ast.ModuleState, frame Frame, info ast.CallInfo, index Count, outer Bound, mutates blame Blame) returns Option with Count
-	if info.kind == ast.CallKind.callBound then return faultInValue(p, ms: ms, frame: frame, t: info.receiverTy, index: index, outer: outer, blame: blame)
-	return faultIn(p, ms: ms, t: table.itemAt(info.typeArgs, at: index), within: outer, blame: blame)
+function faultInCall(p ast.Project, mutates ms ast.ModuleState, frame Frame, info ast.CallInfo, index Count, outer Bound, mutates blame Blame) returns Count throws Miss
+	if info.kind == ast.CallKind.callBound then return try faultInValue(p, ms: ms, frame: frame, t: info.receiverTy, index: index, outer: outer, blame: blame)
+	return try faultIn(p, ms: ms, t: table.itemAt(info.typeArgs, at: index), within: outer, blame: blame)
 end 'faultInCall'
 
 // faultInValue is faultAtUse for a method of a value of the type t, whose type parameters are those that witnessFor binds: a
 // family member's one and the first of a method that an extension of an interface adds are the value's type, the rest of the
 // latter are the associated types as the value's type binds them, and any other method has the type parameters of that type.
-function faultInValue(p ast.Project, mutates ms ast.ModuleState, frame Frame, t ast.TypeID, index Count, outer Bound, mutates blame Blame) returns Option with Count
+function faultInValue(p ast.Project, mutates ms ast.ModuleState, frame Frame, t ast.TypeID, index Count, outer Bound, mutates blame Blame) returns Count throws Miss
 	let instance = match frame.code 'code'
 		instance(fn) gives fn
 		stored(_) gives panic("ir: stored code is a method of no value")
@@ -615,32 +680,30 @@ function faultInValue(p ast.Project, mutates ms ast.ModuleState, frame Frame, t 
 	let ofInterface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType
 	let ofFamily = ast.familyOfSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).ownerTy) != ast.noType
 	if ofInterface and index > 0 'associated'
-		match faultInConformance(p, ms: ms, instance: instance, t: t, index: index, outer: outer, blame: blame) 'further'
-			some(at) then blame.way.push(at)
-			none then blame.takeWhole()
-		end 'further'
+		if let at = try faultInConformance(p, ms: ms, instance: instance, t: t, index: index, outer: outer, blame: blame) 'further'
+			blame.way.push(at)
+		end 'further' else 'none'
+			blame.takeWhole()
+		end 'none'
 	end 'associated' else if not ofInterface and not ofFamily 'ofType'
 		blame.way.push(index)
 	end 'ofType'
-	return faultIn(p, ms: ms, t: t, within: outer, blame: blame)
+	return try faultIn(p, ms: ms, t: t, within: outer, blame: blame)
 end 'faultInValue'
 
 // faultInConformance is the place, among the type parameters of the type that a value of the type t is of, of the one that is at
-// fault in the associated type at index of the method that instance is of, which an extension of an interface adds. It is
-// none where the conformance itself binds the associated type to what does not cross, as an interface value's type does.
-function faultInConformance(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, t ast.TypeID, index Count, outer Bound, mutates blame Blame) returns Option with Count
+// fault in the associated type at index of the method that instance is of, which an extension of an interface adds. It
+// throws where the conformance itself binds the associated type to what does not cross, as an interface value's type does.
+function faultInConformance(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, t ast.TypeID, index Count, outer Bound, mutates blame Blame) returns Count throws Miss
 	let applied = ast.substituteType(ms.types, reads: p.types, t: t, params: outer.params, args: outer.args)
 	let recv = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: holderOf(p, ms: ms, t: applied))
-	if standsForInterface(p, ms: ms, t: recv) then return Option.none
+	if standsForInterface(p, ms: ms, t: recv) then throw Miss.notFound
 	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
 	let conformer = ast.originOf(ms.types, reads: p.types, t: recv)
 	let conformance = conformanceOf(p, ms: ms, instance: instance)
-	let written = match consumes ast.conformerArgs(p, ms: ms, declaring: conformance, recv: recv, fid: method) 'bound'
-		some(args) gives args.written.clone()
-		none gives panic("ir: a method was made for a conformance that binds none of its interface's associated types")
-	end 'bound'
+	let written = try ast.conformerArgs(p, ms: ms, declaring: conformance, recv: recv, fid: method).written.clone() otherwise panic("ir: a method was made for a conformance that binds none of its interface's associated types")
 	let within = Bound.make(ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: conformer).typeParams), args: ast.typeArgsOf(ms.types, reads: p.types, t: recv))
-	return faultIn(p, ms: ms, t: table.itemAt(written, at: index), within: within, blame: blame)
+	return try faultIn(p, ms: ms, t: table.itemAt(written, at: index), within: within, blame: blame)
 end 'faultInConformance'
 
 // conformanceOf is the module of the conformance by which instance, of a method that an extension of an interface adds, was given
@@ -655,19 +718,19 @@ function conformanceOf(p ast.Project, ms ast.ModuleState, instance ast.FuncID) r
 end 'conformanceOf'
 
 // faultIn is the place, among the type parameters that within binds, of the one that the type t, written there, has at fault at the
-// end of the way of blame, or none where t writes that part itself. A type parameter met on the way holds the rest of it.
-function faultIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, within Bound, mutates blame Blame) returns Option with Count
+// end of the way of blame. It throws where t writes that part itself. A type parameter met on the way holds the rest of it.
+function faultIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, within Bound, mutates blame Blame) returns Count throws Miss
 	var written = t
 	while blame.way.count() > 0 'way'
 		written = holderOf(p, ms: ms, t: written)
-		if isParam(p, ms: ms, t: written) then return Option.some(indexOfParam(within.params, param: written))
+		if isParam(p, ms: ms, t: written) then return indexOfParam(within.params, param: written)
 		let step = blame.way.pop()
 		written = ast.typeArgAt(ms.types, reads: p.types, t: written, index: step)
 	end 'way'
-	if not blame.whole then return causeIn(p, ms: ms, t: written, within: within, blame: blame)
+	if not blame.whole then return try causeIn(p, ms: ms, t: written, within: within, blame: blame)
 	written = holderOf(p, ms: ms, t: written)
-	if not isParam(p, ms: ms, t: written) then return Option.none
-	return Option.some(indexOfParam(within.params, param: written))
+	if not isParam(p, ms: ms, t: written) then throw Miss.notFound
+	return indexOfParam(within.params, param: written)
 end 'faultIn'
 
 function isParam(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool

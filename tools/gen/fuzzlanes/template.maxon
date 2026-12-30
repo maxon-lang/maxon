@@ -22,6 +22,12 @@ end 'ShapeName'
 // Shapes are the lines of each shape of the template by its name.
 typealias Shapes = Map with String, StringArray
 
+// OpenShape is the shape whose lines the walk of the template is among, or outside every one.
+union OpenShape
+	outside
+	inside(name String)
+end 'OpenShape'
+
 // Template is the template's lines outside every shape, and its shapes.
 type Template
 	var lines as StringArray
@@ -34,35 +40,34 @@ type Template
 	static function parsed(text String) returns Template throws FuzzLanesError
 		var lines = StringArray.create(0)
 		var shapes = Shapes.create()
-		var open = Option.none as Option with String
+		var open = OpenShape.outside
 		var body = StringArray.create(0)
 		for line in text.split("\n") 'lines'
 			if line.startsWith(shapeStart) and line.endsWith(placeholderMark) 'start'
 				match open 'nested'
-					some(name) then throw FuzzLanesError.shapeUnended(name.clone())
-					none then break
+					inside(name) then throw FuzzLanesError.shapeUnended(name.clone())
+					outside then break
 				end 'nested'
-				open = Option.some(shapeNameOf(line))
+				open = OpenShape.inside(shapeNameOf(line))
 				body = StringArray.create(0)
 				continue 'lines'
 			end 'start'
 			if line == shapeEnd 'end'
 				match open 'ended'
-					some(name) then try addShape(shapes, name: name, lines: body.clone())
-					none then throw FuzzLanesError.stray(line.clone())
+					inside(name) then try addShape(shapes, name: name, lines: body.clone())
+					outside then throw FuzzLanesError.stray(line.clone())
 				end 'ended'
-				open = Option.none
+				open = OpenShape.outside
 				continue 'lines'
 			end 'end'
-			if open.isSome() 'inside'
-				body.push(line.clone())
-			end 'inside' else 'outside'
-				lines.push(line.clone())
-			end 'outside'
+			match open 'kept'
+				inside(_) then body.push(line.clone())
+				outside then lines.push(line.clone())
+			end 'kept'
 		end 'lines'
 		match open 'unended'
-			some(name) then throw FuzzLanesError.shapeUnended(name.clone())
-			none then break
+			inside(name) then throw FuzzLanesError.shapeUnended(name.clone())
+			outside then break
 		end 'unended'
 		for name in ShapeName.allCases 'wanted'
 			if not shapes.contains(name.rawValue) then throw FuzzLanesError.shapeMissing(name.rawValue.clone())

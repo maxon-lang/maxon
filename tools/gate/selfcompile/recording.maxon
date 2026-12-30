@@ -9,17 +9,18 @@ export union Subject
 	// mainHead is headInputs with HEAD on origin/main.
 	mainHead(inputs StringArray)
 
-	// tree is HEAD's tree where the checkout whose root is dir holds what the subject says.
-	function tree(dir String) returns Option with String throws sys.Failure
-		if not isCheckoutRoot(dir) then return Option.none
-		let holds = match self 'subject'
+	function holds(dir String) returns bool throws sys.Failure
+		if not isCheckoutRoot(dir) then return false
+		return match self 'subject'
 			headInputs(inputs) gives try sys.unchangedFromHead(dir, paths: inputs)
 			mainHead(inputs) gives try isMainAt(dir, inputs: inputs)
 		end 'subject'
-		if not holds then return Option.none
-		return Option.some(try sys.gitOutput(dir, args: ["rev-parse", "--verify", "HEAD^\{tree\}"]))
-	end 'tree'
+	end 'holds'
 end 'Subject'
+
+function headTree(dir String) returns String throws sys.Failure
+	return try sys.gitOutput(dir, args: ["rev-parse", "--verify", "HEAD^\{tree\}"])
+end 'headTree'
 
 // isCheckoutRoot is whether dir is the top of a git working tree that has a commit: a copy of the repository below one, which git
 // answers for with the outer checkout's HEAD, holds other files than it.
@@ -37,24 +38,25 @@ function isMainAt(dir String, inputs StringArray) returns bool throws sys.Failur
 	return try sys.unchangedFromHead(dir, paths: inputs)
 end 'isMainAt'
 
+export union RecordingPlan
+	skipped
+	started(recording Recording)
+end 'RecordingPlan'
+
 // Recording is a build whose figure is to be recorded.
 export type Recording
 	var dir as String
 	var subject as Subject
 	var tree as String
 
-	// begin is asked before the build, and is none where its figure is not to be recorded.
-	export static function begin(dir String, consumes subject Subject) returns Option with Recording throws sys.Failure
-		match try subject.tree(dir) 'tree'
-			some(found) then return Option.some(Recording{dir: dir.clone(), subject: subject, tree: found.clone()})
-			none then return Option.none
-		end 'tree'
+	export static function begin(dir String, consumes subject Subject) returns RecordingPlan throws sys.Failure
+		if not (try subject.holds(dir)) then return RecordingPlan.skipped
+		return RecordingPlan.started(Recording{dir: dir.clone(), subject: subject, tree: try headTree(dir)})
 	end 'begin'
 
 	// keep records the figure of the build, unless the checkout no longer holds what it held when the build began.
 	export function keep(setup Setup, sample Sample) throws sys.Failure
-		let now = try subject.tree(dir)
-		if not now.holds(tree) 'changed'
+		if not (try subject.holds(dir)) or (try headTree(dir)) != tree 'changed'
 			print("self compile: not recorded, as the checkout changed while the compiler was built\n")
 			return
 		end 'changed'

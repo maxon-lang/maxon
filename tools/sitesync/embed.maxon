@@ -74,8 +74,8 @@ function libraryBody(text String) returns StringArray
 end 'libraryBody'
 
 // embedGeneratedBlock is the text with the lines from its begin marker to its end marker replaced by the block of source,
-// indented as the begin marker is, or nothing where the markers are not there once each and in order.
-function embedGeneratedBlock(text String, target String, source String, body StringArray, mutates problems Problems) returns Option with String
+// indented as the begin marker is. The markers must be there once each and in order.
+function embedGeneratedBlock(text String, target String, source String, body StringArray, mutates problems Problems) returns String throws Miss
 	let lines = text.split("\n")
 	var begins = 0 as Count
 	var ends = 0 as Count
@@ -96,7 +96,7 @@ function embedGeneratedBlock(text String, target String, source String, body Str
 	end 'lines'
 	if begins != 1 or ends != 1 or close < begin 'unmarked'
 		problems.push("{target}: must hold one \"{embedBeginMarker}{source} ...\" line followed by one \"{embedEndMarker}\" line, between which the policy of {source} is written")
-		return Option.none
+		throw Miss.notFound
 	end 'unmarked'
 	var written = StringArray.create(0)
 	for (index, line) in lines.enumerated() 'kept'
@@ -111,18 +111,17 @@ function embedGeneratedBlock(text String, target String, source String, body Str
 		end 'block'
 		if (index as Count) < begin or index as Count > close then written.push(line.clone())
 	end 'kept'
-	return Option.some(written.joined(separator: "\n"))
+	return written.joined(separator: "\n")
 end 'embedGeneratedBlock'
 
 // installerPolicyOutputs are the installers with the policy of their libraries written into them.
 function installerPolicyOutputs(root FilePath, mutates problems Problems) returns OutputFiles
 	var outputs = OutputFiles.create(0)
 	for copy in installerPolicyCopies() 'installers'
-		let library = repoText(root, path: copy.source, problems: problems)
-		if not library.isSome() then continue 'installers'
+		let library = try repoText(root, path: copy.source, problems: problems) otherwise continue 'installers'
 		var body = StringArray.create(0)
 		var ascii = true
-		for line in libraryBody(library.unwrap()) 'body'
+		for line in libraryBody(library) 'body'
 			ascii = ascii and line.isAscii()
 			body.push(copy.restyle(line))
 		end 'body'
@@ -130,13 +129,10 @@ function installerPolicyOutputs(root FilePath, mutates problems Problems) return
 			problems.push("{copy.source}: holds a non-ASCII character, which {copy.target} cannot carry (Windows PowerShell 5.1 decodes it as ISO-8859-1)")
 			continue 'installers'
 		end 'unfit'
-		let current = repoText(root, path: copy.target, problems: problems)
-		if not current.isSome() then continue 'installers'
-		let text = current.unwrap()
-		let next = embedGeneratedBlock(text, target: copy.target, source: copy.source, body: body, problems: problems)
-		if not next.isSome() then continue 'installers'
+		let text = try repoText(root, path: copy.target, problems: problems) otherwise continue 'installers'
+		let next = try embedGeneratedBlock(text, target: copy.target, source: copy.source, body: body, problems: problems) otherwise continue 'installers'
 		let label = try copy.target.cutPrefix(websitePrefix) otherwise panic("sitesync: an installer outside the website: {copy.target}")
-		outputs.push(OutputFile.make(label.clone(), from: copy.source.clone(), path: root.join(copy.target), current: text.clone(), next: next.unwrap()))
+		outputs.push(OutputFile.make(label.clone(), from: copy.source.clone(), path: root.join(copy.target), current: text.clone(), next: next))
 	end 'installers'
 	return outputs
 end 'installerPolicyOutputs'

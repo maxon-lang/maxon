@@ -165,7 +165,7 @@ function checkRuntimeWipes(p ast.Project, held HeldCode, facts RuntimeFacts, low
 		let module = p.moduleAt(entry.module).id
 		match ir.rtKeyMaterial(entry.want.entry) 'says'
 			wipes then holdWipe(entry, f: tierFunction(held.code, lowered: lowered, node: entry.node), module: module, at: at, errs: errs)
-			unsaid then holdRow(entry, way: facts.way(nodeLinkName(p, ms: ms, held: held, lowered: lowered, node: entry.node)), module: module, at: at, errs: errs)
+			unsaid then holdRow(entry, facts: facts, linkName: nodeLinkName(p, ms: ms, held: held, lowered: lowered, node: entry.node), module: module, at: at, errs: errs)
 			unwiped then continue 'entries'
 		end 'says'
 	end 'entries'
@@ -198,13 +198,9 @@ function holdWipe(entry HeldEntry, f ir.IrFunction, module diag.ModuleID, at dia
 end 'holdWipe'
 
 // holdRow refuses an entry that the table says nothing of where its function has a way to what handles a key (keyPaths).
-function holdRow(entry HeldEntry, consumes way Option with KeyWay, module diag.ModuleID, at diag.U32, mutates errs diag.ErrorList)
-	var path = ""
-	match consumes way 'way'
-		some(found) then path = found.path.clone()
-		none then return
-	end 'way'
-	diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "'{entry.want.name}' runs the processor's cipher or hash instructions, or refuses a wrong size as the crypto routines do ({path}), and {entriesTable} has neither a wipes nor an unwiped row of {ir.rtText(entry.want.entry)}: add a wipes row and end it with {wipeCall}, or an unwiped row that says why it does not wipe", module: module, offset: at)
+function holdRow(entry HeldEntry, facts RuntimeFacts, linkName String, module diag.ModuleID, at diag.U32, mutates errs diag.ErrorList)
+	let way = try facts.way(linkName) otherwise return
+	diag.pushSiteError(errs, code: diag.errEntryLeavesKey, message: "'{entry.want.name}' runs the processor's cipher or hash instructions, or refuses a wrong size as the crypto routines do ({way.path}), and {entriesTable} has neither a wipes nor an unwiped row of {ir.rtText(entry.want.entry)}: add a wipes row and end it with {wipeCall}, or an unwiped row that says why it does not wipe", module: module, offset: at)
 end 'holdRow'
 
 // tierFunction is the code of the function at node of code.
@@ -317,14 +313,14 @@ function keyPaths(p ast.Project, ms ast.ModuleState, held HeldCode, lowered opt.
 	let calls = CallReader.of(p, outside: outside, refusal: refusal)
 	for node in 0 upto held.code.functions.count() 'nodes'
 		var called = project.CountList.create(0)
-		var beyond = Option.none as Option with KeyWay
+		var beyond = WayOutside.noneNamed
 		if calls.note(p, ms: ms, f: tierFunction(held.code, lowered: lowered, node: node), held: held, called: called, beyond: beyond) 'handles'
 			paths.toward.insert(node, value: node)
 			addDue(due, steps: 0, node: node)
 		end 'handles' else 'calls'
 			match consumes beyond 'beyond'
-				some(way) then noteLeaving(paths, leaving: leaving, node: node, way: way)
-				none then break
+				shortest(way) then noteLeaving(paths, leaving: leaving, node: node, way: way)
+				noneNamed then break
 			end 'beyond'
 		end 'calls'
 		for callee in called 'callees'
@@ -369,6 +365,20 @@ function addDue(mutates due Array with project.CountList, steps Count, node Coun
 	due.get(steps).push(node)
 end 'addDue'
 
+// WayOutside is the shortest way of the functions outside the code that a function names.
+union WayOutside
+	noneNamed
+	shortest(way KeyWay)
+
+	// isAtMost is whether a way is kept that takes at most steps.
+	function isAtMost(steps Count) returns bool
+		return match self 'kept'
+			shortest(way) gives way.steps <= steps
+			noneNamed gives false
+		end 'kept'
+	end 'isAtMost'
+end 'WayOutside'
+
 // CallReader is what keyPaths reads the calls of a function by: the facts of the runtime's functions outside the code, the
 // runtime's module, and the text that the crypto routines end the program with.
 type CallReader
@@ -383,7 +393,7 @@ type CallReader
 	// note adds to called the node of each function that f or one of its bodies names, by a call, a value or a witness table,
 	// or by a call of a runtime entry that the runtime's source defines, gives beyond the shortest way of those it names
 	// outside the code, and gives whether one of them handles a key itself (keyPaths).
-	function note(p ast.Project, ms ast.ModuleState, f ir.IrFunction, held HeldCode, mutates called project.CountList, mutates beyond Option with KeyWay) returns bool
+	function note(p ast.Project, ms ast.ModuleState, f ir.IrFunction, held HeldCode, mutates called project.CountList, mutates beyond WayOutside) returns bool
 		var handles = false
 		for callee in f.callees 'callees'
 			self.noteCallee(p, ms: ms, callee: callee, code: held.code, called: called, beyond: beyond)
@@ -410,7 +420,7 @@ type CallReader
 		return handles
 	end 'note'
 
-	function noteCallee(p ast.Project, ms ast.ModuleState, callee ast.FuncID, code TierCode, mutates called project.CountList, mutates beyond Option with KeyWay)
+	function noteCallee(p ast.Project, ms ast.ModuleState, callee ast.FuncID, code TierCode, mutates called project.CountList, mutates beyond WayOutside)
 		var slot as Count
 		if code.byDecl.find(callee as Count, slot: slot) 'held'
 			called.push(code.byDecl.valueAt(slot))
@@ -420,19 +430,15 @@ type CallReader
 	end 'noteCallee'
 
 	// noteOutside keeps in beyond the shorter of it and the way of the function outside the code of the link name name.
-	function noteOutside(name String, mutates beyond Option with KeyWay)
-		match consumes outside.way(name) 'way'
-			some(way) then keepShorter(beyond, way: way)
-			none then return
-		end 'way'
+	function noteOutside(name String, mutates beyond WayOutside)
+		let way = try outside.way(name) otherwise return
+		keepShorter(beyond, way: way)
 	end 'noteOutside'
 end 'CallReader'
 
-function keepShorter(mutates beyond Option with KeyWay, consumes way KeyWay)
-	if beyond.isSome() 'held'
-		if beyond.clone().unwrap().steps <= way.steps then return
-	end 'held'
-	beyond = Option.some(way)
+function keepShorter(mutates beyond WayOutside, consumes way KeyWay)
+	if beyond.isAtMost(way.steps) then return
+	beyond = WayOutside.shortest(way)
 end 'keepShorter'
 
 // wayFrom is the way from the node from of held's code to what handles a key, as paths has it.

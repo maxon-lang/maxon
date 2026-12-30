@@ -36,7 +36,7 @@ end 'supportLink'
 // supportMember is the member of the support archive that a name is taken from.
 function supportMember(name String) returns String
 	let support = supportLink()
-	return support.archive.memberName(support.archive.definerOf(name).unwrap())
+	return support.archive.memberName(try support.archive.definerOf(name) otherwise panic("part test: the support archive does not define {name}"))
 end 'supportMember'
 
 function placeWords(place MemberPlace) returns String
@@ -60,8 +60,8 @@ function missingText(names MissingNames, count Count) returns String
 	var texts = ast.StringList.create(0)
 	for missing in names 'names'
 		let by = match missing.wantedBy 'by'
-			some(place) gives placeWords(place)
-			none gives "the type"
+			member(place) gives placeWords(place)
+			declaration gives "the type"
 		end 'by'
 		let wishes = "" if missing.wishes.isEmpty() else " wishes {missing.wishes.joined(separator: ",")}"
 		texts.push("{missing.name} by {by}{wishes}")
@@ -96,26 +96,39 @@ function partRefusalText(refusal PartRefusal) returns String
 	end 'refusal'
 end 'partRefusalText'
 
+// MakeOutcome is whether a request was made into a part at its place, or refused.
+union MakeOutcome
+	refusedPart
+	placedPart(part PlacedPart)
+end 'MakeOutcome'
+
 // Making is a part at its place with its table, or the words of why there is none.
 type Making
-	var part as Option with PlacedPart
+	var outcome as MakeOutcome
 	var tableBytes as ByteArray
 	var refusal as String
 
+	function isPlaced() returns bool
+		return match outcome 'outcome'
+			refusedPart gives false
+			placedPart gives true
+		end 'outcome'
+	end 'isPlaced'
+
 	function placed() returns borrowed PlacedPart
-		return match part 'part'
-			some(made) gives made
-			none gives panic("part test: no part: {refusal}")
-		end 'part'
+		return match outcome 'outcome'
+			placedPart(part) gives part
+			refusedPart gives panic("part test: no part: {refusal}")
+		end 'outcome'
 	end 'placed'
 
 	static function made(consumes part PlacedPart) returns Making
 		let bytes = partTableOf(part, owner: ownerKey, start: tableStart)
-		return Making{part: Option.some(part), tableBytes: bytes, refusal: ""}
+		return Making{outcome: MakeOutcome.placedPart(part), tableBytes: bytes, refusal: ""}
 	end 'made'
 
 	static function refused(consumes refusal String) returns Making
-		return Making{part: Option.none, tableBytes: ByteArray.create(0), refusal: refusal}
+		return Making{outcome: MakeOutcome.refusedPart, tableBytes: ByteArray.create(0), refusal: refusal}
 	end 'refused'
 end 'Making'
 
@@ -621,7 +634,7 @@ end 'craftedMaking'
 
 // takenText are the members of a part in the order they were taken, or why there is none.
 function takenText(making Making) returns String
-	if not making.part.isSome() then return making.refusal.clone()
+	if not making.isPlaced() then return making.refusal.clone()
 	var texts = ast.StringList.create(0)
 	for member in making.placed().layout.reach.selection.members 'members'
 		texts.push(placeWords(memberPlaceOf(making.placed().layout.reach.selection.request.archives, member: member)))

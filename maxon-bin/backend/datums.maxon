@@ -85,17 +85,15 @@ function stringNicheBits() returns project.CountList
 	return [0, ast.stringNiche] as project.CountList
 end 'stringNicheBits'
 
-// inlineTextBits are the two words of a String that holds its bytes in them (holdsInline), or none for one that does not.
-function inlineTextBits(text String) returns Option with project.CountList
-	if not holdsInline(text) then return Option.none
-	return Option.some([ir.bitsOfWord(inlineTextWord(text, from: 0, count: wordBytes) as ir.Word), ir.bitsOfWord(inlineStringWord(text) as ir.Word)] as project.CountList)
+function inlineTextBits(text String) returns project.CountList throws Miss
+	if not holdsInline(text) then throw Miss.notFound
+	return [ir.bitsOfWord(inlineTextWord(text, from: 0, count: wordBytes) as ir.Word), ir.bitsOfWord(inlineStringWord(text) as ir.Word)] as project.CountList
 end 'inlineTextBits'
 
-// shownTextBits are the two words a reader of a String needs, or none where the first is an address it reads: those that
-// hold its bytes, or an empty one's, whose address nothing reads.
-function shownTextBits(text String) returns Option with project.CountList
-	if text.byteLength() == 0 then return Option.some([0, ir.bitsOfWord(literalWord(text) as ir.Word)] as project.CountList)
-	return inlineTextBits(text)
+// A reader needs no address for an empty String or one that holds its bytes inline.
+function shownTextBits(text String) returns project.CountList throws Miss
+	if text.byteLength() == 0 then return [0, ir.bitsOfWord(literalWord(text) as ir.Word)] as project.CountList
+	return try inlineTextBits(text)
 end 'shownTextBits'
 
 function textIndexOf(word ir.DatumWord) returns Count
@@ -116,9 +114,8 @@ end 'pushText'
 // pushLiteral writes the two words of the String of a literal text, whose bytes are at bytesAt of the data where it holds them
 // outside its words.
 function pushLiteral(mutates data DataSection, text String, bytesAt Count)
-	let inline = inlineTextBits(text)
-	if inline.isSome() 'inline'
-		pushWords(data.bytes, words: inline.clone().unwrap())
+	if let inline = try inlineTextBits(text) 'inline'
+		pushWords(data.bytes, words: inline)
 		return
 	end 'inline'
 	pushPointer(data, address: bytesAt, addend: 0)

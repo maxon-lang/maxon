@@ -2,6 +2,18 @@
 // benchrun started, and benchrun goes on to remove what it made. The native runner is passed the signal instead, so that it
 // removes what it made itself, and it is waited for.
 
+union Interrupt
+	quiet
+	caught(value Signal)
+
+	function received() returns bool
+		return match self 'state'
+			quiet gives false
+			caught gives true
+		end 'state'
+	end 'received'
+end 'Interrupt'
+
 // stoppingSignals ask benchrun to end. A hangup is not one: a watch takes a signal that the program was started ignoring, as
 // under nohup, and a program cannot ask whether it was.
 let stoppingSignals = [Signal.interrupt, Signal.terminate]
@@ -19,17 +31,17 @@ end 'Relay'
 service Interrupts implements Ends has stopPolicy Drain
 	var heard as InterruptWatch
 	var ending as InterruptWatch
-	var first as Option with Signal
+	var first as Interrupt
 	var relay as Relay
 
 	static function create(consumes heard InterruptWatch, consumes ending InterruptWatch) returns Self
-		var state = Self{heard: heard, ending: ending, first: Option.none, relay: Relay.nobody}
+		var state = Self{heard: heard, ending: ending, first: Interrupt.quiet, relay: Relay.nobody}
 		state.heard.rearm(self.handle.post(Interrupts.Message.signalled))
 		return state
 	end 'create'
 
 	// came is the first signal that came, one that the watch has not posted yet among them.
-	export function came(mutates self) returns Option with Signal
+	export function came(mutates self) returns Interrupt
 		self.gather()
 		return self.first.clone()
 	end 'came'
@@ -40,8 +52,8 @@ service Interrupts implements Ends has stopPolicy Drain
 		let program = try Process.open(pid) otherwise panic("benchrun: a child that has not been waited for cannot be opened")
 		letGo(exchange(self.relay, value: Relay.runner(program)))
 		match self.first 'came'
-			some(signal) then self.passOn(signal)
-			none then break
+			caught(signal) then self.passOn(signal)
+			quiet then break
 		end 'came'
 		return true
 	end 'relayTo'
@@ -58,7 +70,7 @@ service Interrupts implements Ends has stopPolicy Drain
 
 	function gather(mutates self)
 		for signal in self.heard.take() 'each'
-			if not self.first.isSome() then self.first = Option.some(signal)
+			if not self.first.received() then self.first = Interrupt.caught(signal)
 			self.passOn(signal)
 		end 'each'
 	end 'gather'
@@ -131,8 +143,8 @@ type Stop
 	function requireNone() throws Failure
 		let came = try await interrupts.came() otherwise panic("benchrun: the watch of the signals has ended")
 		match came 'came'
-			some(signal) then throw Failure.interrupted(signal)
-			none then return
+			caught(signal) then throw Failure.interrupted(signal)
+			quiet then return
 		end 'came'
 	end 'requireNone'
 end 'Stop'

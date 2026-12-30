@@ -120,7 +120,7 @@ union ProbedReader
 	tarGzip(reader GzipTarReader)
 	zip(reader PlainZipReader)
 
-	function next(mutates self) returns MaybeArchiveEntry throws ArchiveError
+	function next(mutates self) returns EntryOrEnd throws ArchiveError
 		match self 'format'
 			tar(mutates reader) then return try reader.next()
 			tarGzip(mutates reader) then return try reader.next()
@@ -216,8 +216,8 @@ function readingOf(mutates reader ProbedReader, below Count, mutates style Conte
 		if faults.count() > found then return reading
 		var more = true
 		match consumes next 'next'
-			some(entry) then more = readEntry(reader, entry: entry, below: below, style: style, reading: reading, faults: faults)
-			none then break 'entries'
+			entry(entry) then more = readEntry(reader, entry: entry, below: below, style: style, reading: reading, faults: faults)
+			ended then break 'entries'
 		end 'next'
 		if not more then return reading
 	end 'entries'
@@ -321,7 +321,11 @@ function requireFaultStays(mutates reader ProbedReader, reason String, mutates f
 			holdSameFault(reason, again: e.displayReason(), faults: faults)
 			return
 		end 'faulted'
-		faults.push("after \"{reason}\" the reader gave {"an entry" if next.isSome() else "the end"}")
+		let given = match next 'given'
+			entry gives "an entry"
+			ended gives "the end"
+		end 'given'
+		faults.push("after \"{reason}\" the reader gave {given}")
 		return
 	end 'again'
 end 'requireFaultStays'
@@ -332,7 +336,10 @@ function requireEndStays(mutates reader ProbedReader, mutates faults StringArray
 		faults.push("after the end the reader threw \"{e.displayReason()}\"")
 		return
 	end 'faulted'
-	if next.isSome() then faults.push("after the end the reader gave an entry")
+	match next 'given'
+		entry then faults.push("after the end the reader gave an entry")
+		ended then return
+	end 'given'
 end 'requireEndStays'
 
 // readEntry adds the entry with its content to the reading, and is whether the reading goes on.

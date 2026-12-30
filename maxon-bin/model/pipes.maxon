@@ -200,13 +200,17 @@ type Pipe implements FileObject
 		return events
 	end 'ready'
 
-	function watchPoints(at ObjectIndex, events Count) returns Option with Points
+	function watched() returns bool
+		return true
+	end 'watched'
+
+	function watchPoints(at ObjectIndex, events Count) returns Points
 		var points = Points.create(0)
 		if (events and linuxEpollIn) != 0 then points.push(channelPoint(at, part: ChannelPart.data))
 		if (events and linuxEpollOut) != 0 then points.push(channelPoint(at, part: ChannelPart.room))
 		if (events and linuxEpollHup) != 0 then points.push(channelPoint(at, part: ChannelPart.writersGone))
 		if (events and linuxEpollErr) != 0 then points.push(channelPoint(at, part: ChannelPart.readersGone))
-		return Option.some(points)
+		return points
 	end 'watchPoints'
 
 	function closePoints(at ObjectIndex, file OpenFile) returns Points
@@ -217,23 +221,24 @@ type Pipe implements FileObject
 	end 'closePoints'
 
 	function expiry(files OpenFiles) returns Deadline
-		return Option.none
+		return Deadline.endless
 	end 'expiry'
 
 	function clockReached(mutates self, now Count) returns Count
 		return 0
 	end 'clockReached'
 
-	function status(at ObjectIndex) returns Option with FileStatus
-		return Option.none if named else Option.some(pipeStatus(at))
+	function status(at ObjectIndex) returns FileStatus throws Miss
+		if named then throw Miss.notFound
+		return pipeStatus(at)
 	end 'status'
 
-	function unread() returns Option with Count
+	function unread() returns Count throws Miss
 		var bytes = 0 as Count
 		for page in pages 'pages'
 			bytes = ir.wrapAdd(bytes, b: page.left())
 		end 'pages'
-		return Option.some(bytes)
+		return bytes
 	end 'unread'
 
 	// closed tells every watcher of an end that is left alone, and forgets what the pipe held and how often it was opened with its last file.
@@ -286,15 +291,11 @@ end 'EndNumbers'
 extension Machine
 	// endsReserved takes the numbers of the two fds that a call makes, and writes them, two ints, where it asked.
 	function endsReserved(mutates self, address Count) returns EndNumbers
-		let lower = self.numberReserved()
-		if not lower.isSome() then return EndNumbers.refused(failure(linuxEmfile))
-		let first = lower.unwrap()
-		let upper = self.numberReserved()
-		if not upper.isSome() 'full'
+		let first = try self.numberReserved() otherwise return EndNumbers.refused(failure(linuxEmfile))
+		let second = try self.numberReserved() otherwise 'full'
 			process.fds.free(first)
 			return EndNumbers.refused(failure(linuxEmfile))
 		end 'full'
-		let second = upper.unwrap()
 		let both = first or (try second shl secondIntShift otherwise panic("model: an fd past an int"))
 		try memory.storeWord(address, value: both, width: ir.RawWidth.width64) otherwise 'fault'
 			process.fds.free(first)

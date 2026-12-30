@@ -1,10 +1,10 @@
 // What each parameter and the result of a C function of a foreign type cross as, which the lowering of its call asks of the
 // checked entry. The check is for each target that calls C (ast.foreignTargets), on every host.
 
-let foreignSource = "typealias Fd = int(-1 to 1000) implements CInt\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function fixedWidths(a CInt8, b CInt16, c CInt32, d CInt64, e CUint8, f CUint16, g CUint32, h CUint64) returns CSize\n\tforeign function namedWidths(a CInt, b CUint, c CSize, d CFloat, e CDouble, f Fd) returns CInt\n\tforeign function lent(a bool, b String, c WideText) returns Option with String\n\tforeign function flag(a Fd) returns bool\n\tforeign function word() returns String\n\tforeign function silent()\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+let foreignSource = "typealias Fd = int(-1 to 1000) implements CInt\n\nforeign type Maths has library \"ucrtbase.dll\"\n\tforeign function fixedWidths(a CInt8, b CInt16, c CInt32, d CInt64, e CUint8, f CUint16, g CUint32, h CUint64) returns CSize\n\tforeign function namedWidths(a CInt, b CUint, c CSize, d CFloat, e CDouble, f Fd) returns CInt\n\tforeign function lent(a bool, b String, c WideText) returns ForeignMaybeNull with String\n\tforeign function flag(a Fd) returns bool\n\tforeign function word() returns String\n\tforeign function silent()\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
 // recordSource has a record with narrow fields between wide ones, and one that holds it, fixed arrays and pointers.
-let recordSource = "foreign pointer Database\n\ntypealias Count16 = int(0 to 100) implements CUint16\n\ntypealias Row = FixedArray with 3 Count16\n\ntypealias Cells = FixedArray with 2 Cell\n\ntypealias CellList = Array with Cell\n\ntypealias Numbers = Array with Count16\n\ntypealias MaybeText = Option with String\n\ntypealias MaybeCell = Option with Cell\n\ntypealias MaybeDatabase = Option with Database\n\ntype Cell\n\tvar x as CUint8\n\tvar y as CUint32\nend 'Cell'\n\ntype Mixed\n\tvar a as CUint8\n\tvar b as CInt64\n\tvar c as bool\n\tvar d as CFloat\n\tvar e as Count16\n\tvar f as CDouble\nend 'Mixed'\n\ntype Outer\n\tvar tag as CUint8\n\tvar inner as Mixed\n\tvar row as Row\n\tvar cells as Cells\n\tvar user as ForeignPointer\nend 'Outer'\n\ntype Tiny\n\tvar only as CInt16\nend 'Tiny'\n\ntype Titled\n\tvar tag as CUint8\n\tvar title as String\n\tvar wide as WideText\n\tvar note as MaybeText\nend 'Titled'\n\nforeign type Maths has library \"a.dll\"\n\tforeign function moved(consumes m Mixed, consumes o Outer, consumes t Titled) returns Outer\n\tforeign function small(consumes t Tiny) returns Tiny\n\tforeign function lent(m Mixed, t Titled, c MaybeCell, xs CellList, ns Numbers)\n\tforeign function changed(mutates m Mixed, mutates xs CellList, mutates n Count16, mutates b bool, mutates p ForeignPointer, sets c Cell, sets d CDouble)\n\tforeign function pointers(a Database, consumes b Database, c MaybeDatabase, sets d Database, sets e MaybeDatabase, f ForeignPointer) returns MaybeDatabase\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+let recordSource = "foreign pointer Database\n\ntypealias Count16 = int(0 to 100) implements CUint16\n\ntypealias Row = FixedArray with 3 Count16\n\ntypealias Cells = FixedArray with 2 Cell\n\ntypealias CellList = Array with Cell\n\ntypealias Numbers = Array with Count16\n\ntypealias MaybeText = ForeignMaybeNull with String\n\ntypealias MaybeCell = ForeignMaybeNull with Cell\n\ntypealias MaybeDatabase = ForeignMaybeNull with Database\n\ntype Cell\n\tvar x as CUint8\n\tvar y as CUint32\nend 'Cell'\n\ntype Mixed\n\tvar a as CUint8\n\tvar b as CInt64\n\tvar c as bool\n\tvar d as CFloat\n\tvar e as Count16\n\tvar f as CDouble\nend 'Mixed'\n\ntype Outer\n\tvar tag as CUint8\n\tvar inner as Mixed\n\tvar row as Row\n\tvar cells as Cells\n\tvar user as ForeignPointer\nend 'Outer'\n\ntype Tiny\n\tvar only as CInt16\nend 'Tiny'\n\ntype Titled\n\tvar tag as CUint8\n\tvar title as String\n\tvar wide as WideText\n\tvar note as MaybeText\nend 'Titled'\n\nforeign type Maths has library \"a.dll\"\n\tforeign function moved(consumes m Mixed, consumes o Outer, consumes t Titled) returns Outer\n\tforeign function small(consumes t Tiny) returns Tiny\n\tforeign function lent(m Mixed, t Titled, c MaybeCell, xs CellList, ns Numbers)\n\tforeign function changed(mutates m Mixed, mutates xs CellList, mutates n Count16, mutates b bool, mutates p ForeignPointer, sets c Cell, sets d CDouble)\n\tforeign function pointers(a Database, consumes b Database, c MaybeDatabase, sets d Database, sets e ForeignPointer, f ForeignPointer) returns MaybeDatabase\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
 // callbackSource gives a foreign function two functions that C calls, and another one that is none of its library's, which the check
 // refuses.
@@ -34,15 +34,8 @@ end 'declareForeignInto'
 // mathsMethod is the function called name of source's type Maths.
 function mathsMethod(p ast.Project, ms ast.ModuleState, name String) returns ast.FuncID
 	let ordinal = try p.moduleAt(ast.modIndex(p.rootModule)).names.get("Maths") otherwise panic("no type Maths is declared")
-	var maths as ast.TypeID
-	match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(p.rootModule, ordinal: ordinal)) 'declared'
-		some(t) then maths = t
-		none then panic("Maths declares no type")
-	end 'declared'
-	match consumes ast.typeEntry(ms.types, reads: p.types, t: maths).findMethod(name) 'found'
-		some(f) then return f
-		none then panic("Maths has no {name}")
-	end 'found'
+	let maths = try ast.declType(p, ms: ms, ref: ast.DeclRef.make(p.rootModule, ordinal: ordinal)) otherwise panic("Maths declares no type")
+	return try ast.typeEntry(ms.types, reads: p.types, t: maths).findMethod(name) otherwise panic("Maths has no {name}")
 end 'mathsMethod'
 
 // signaturesOf is the signature of each C function of source's type Maths that names holds, a line each, on target.
@@ -67,8 +60,8 @@ function spelledSignature(signature ast.ForeignSignature) returns String
 	end 'args'
 	var result = "none"
 	match signature.result 'result'
-		some(value) then result = spelledValue(value)
-		none then break
+		value(c) then result = spelledValue(c)
+		voidResult then break
 	end 'result'
 	return "{args.joined(separator: " ")} -> {result}"
 end 'spelledSignature'

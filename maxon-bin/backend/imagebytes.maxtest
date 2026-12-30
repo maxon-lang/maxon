@@ -78,8 +78,8 @@ function containerFile(platform ast.Target, made ContainerImage) returns ByteArr
 	end 'imports'
 	let frames = match made 'frames'
 		plain or
-		importing gives Option.none as Option with FrameTable
-		framed gives Option.some(containerFrames(platform.arch))
+		importing gives ImageFrames.frameless
+		framed gives ImageFrames.recorded(containerFrames(platform.arch))
 	end 'frames'
 	let relocated = [containerCodeWordAt, containerConstWordAt, containerDataWordAt] as project.CountList
 	let layout = ImageLayout.make(containerCodeBytes, constSize: containerConstBytes, dataSize: containerDataBytes, entryOffset: containerEntryAt, relocated: relocated, frames: frames)
@@ -90,7 +90,7 @@ function containerFile(platform ast.Target, made ContainerImage) returns ByteArr
 	placeCode(image, at: 0, bytes: patternBytes(containerCodeBytes, seed: 0))
 	placeConstants(image, bytes: patternBytes(containerConstBytes, seed: 1))
 	placeData(image, at: 0, bytes: data)
-	let delivered = deliveredBytesOf(image, delivery: ast.Delivery.of("container", debugInfo: false, mapsSymbols: false), attachable: false, sidecar: Option.none, symbolMap: Option.none)
+	let delivered = deliveredBytesOf(image, delivery: ast.Delivery.of("container", debugInfo: false, mapsSymbols: false), attachable: false, sidecar: ast.DeliveryContent.omitted, symbolMap: ast.DeliveryContent.omitted)
 	return delivered.executable.clone()
 end 'containerFile'
 
@@ -140,13 +140,13 @@ test 'the entry of an image without a static library refers to no symbol of a pa
 			var options = RuntimeOptions.make(false)
 			options.servesForeign = servesForeign
 			for closesParts in [false, true] 'parts'
-				let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none, heapProfile: Option.none, closesParts: closesParts), options: options, target: platform)
+				let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: CoveragePlan.off, heapProfile: HeapProfiling.off, closesParts: closesParts), options: options, target: platform)
 				// Every entry names the main thread's context, so a unit whose references are not seen fails here.
-				if not fixupOf(u, symbol: ir.rtSymbol(ir.Rt.rtMainContext)).isSome() then panic("image bytes: the entry for {platform.name()} shows no reference to the main thread's context")
+				if not hasFixup(u, symbol: ir.rtSymbol(ir.Rt.rtMainContext)) then panic("image bytes: the entry for {platform.name()} shows no reference to the main thread's context")
 				var expected = ast.StringList.create(0)
 				if closesParts then expected = entryPartSymbols(platform.system)
 				for symbol in partSymbols 'symbols'
-					if fixupOf(u, symbol: symbol).isSome() != expected.contains(symbol) then panic("image bytes: the entry for {platform.name()}, serving {servesForeign}, with a part {closesParts}, is wrong in whether it refers to {symbol}")
+					if hasFixup(u, symbol: symbol) != expected.contains(symbol) then panic("image bytes: the entry for {platform.name()}, serving {servesForeign}, with a part {closesParts}, is wrong in whether it refers to {symbol}")
 				end 'symbols'
 			end 'parts'
 		end 'roles'

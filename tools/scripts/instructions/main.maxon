@@ -21,16 +21,21 @@ let againstOption = "--against="
 
 let optionMark = "--"
 
-// Request is what the command line asks: the runs of each program, the program with its arguments, and the program that it is
-// compared with.
+// Comparison is whether the program is run alone or in turn with another.
+union Comparison
+	alone
+	against(other String)
+end 'Comparison'
+
+// Request is what the command line asks: the runs of each program, the program with its arguments, and what it is compared with.
 type Request
 	var runs as Count
 	var program as String
 	var args as StringArray
-	var against as Option with String
+	var comparison as Comparison
 
-	static function make(runs Count, consumes program String, consumes args StringArray, consumes against Option with String) returns Self
-		return Self{runs: runs, program: program, args: args, against: against}
+	static function make(runs Count, consumes program String, consumes args StringArray, consumes comparison Comparison) returns Self
+		return Self{runs: runs, program: program, args: args, comparison: comparison}
 	end 'make'
 end 'Request'
 
@@ -49,8 +54,7 @@ end 'Wrong'
 // are every word after it.
 function requested(words StringArray) returns Request throws Wrong
 	var runs = 0 as Count
-	var against as Option with String
-	against = Option.none
+	var comparison = Comparison.alone
 	var rest = StringArray.create(0)
 	for word in words 'words'
 		if not rest.isEmpty() or not word.startsWith(optionMark) 'ofProgram'
@@ -62,7 +66,7 @@ function requested(words StringArray) returns Request throws Wrong
 		end 'runs' else if word.startsWith(againstOption) 'against'
 			let other = try word.cutPrefix(againstOption) otherwise panic("instructions: an option begins with its prefix")
 			if other == "" then throw Wrong.arguments("{againstOption} takes a program")
-			against = Option.some(other.clone())
+			comparison = Comparison.against(other.clone())
 		end 'against' else 'unknown'
 			throw Wrong.arguments("no option {word}")
 		end 'unknown'
@@ -74,7 +78,7 @@ function requested(words StringArray) returns Request throws Wrong
 	for (i, word) in rest.enumerated() 'args'
 		if i > 0 then args.push(word.clone())
 	end 'args'
-	return Request.make(runs, program: program.clone(), args: args, against: against)
+	return Request.make(runs, program: program.clone(), args: args, comparison: comparison)
 end 'requested'
 
 function main() returns ExitCode
@@ -103,10 +107,10 @@ end 'countOfRun'
 
 // measured runs the program alone, or the two in turn, and prints what the runs come to.
 function measured(request Request) throws NoCount
-	match request.against 'against'
-		some(other) then try measuredPair(request, other: other)
-		none then try measuredAlone(request)
-	end 'against'
+	match request.comparison 'comparison'
+		against(other) then try measuredPair(request, other: other)
+		alone then try measuredAlone(request)
+	end 'comparison'
 end 'measured'
 
 function measuredAlone(request Request) throws NoCount

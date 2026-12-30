@@ -8,6 +8,11 @@ export union ReplacementPart
 	group(index Count)
 end 'ReplacementPart'
 
+union Column
+	unmarked
+	position(number Count)
+end 'Column'
+
 // Printer writes the lines of one file after another into its bytes, which the run writes out in the order of the files.
 export type Printer
 	let settings as frozen with settings.Settings
@@ -135,12 +140,15 @@ export type Printer
 	end 'makePathField'
 
 	// pushLinkedFields writes what comes before a line's text as one link, which ends before the last separator.
-	function pushLinkedFields(mutates self, isMatch bool, number Count, column Option with Count, offset Count)
+	function pushLinkedFields(mutates self, isMatch bool, number Count, column Column, offset Count)
 		let separator = settings.matchSeparator.clone() if isMatch else settings.contextFieldSeparator.clone()
 		let isNamed = settings.fileNames and not settings.heading
-		let hasColumn = settings.columns and column.isSome()
+		let (hasColumn, linkColumn) = match column 'column'
+			position(c) gives (settings.columns, c)
+			unmarked gives (false, 1 as Count)
+		end 'column'
 		if not isNamed and not settings.lineNumbers and not hasColumn and not settings.byteOffsets then return
-		self.push(links.opened(number if settings.lineNumbers else 1, column: column.clone().unwrap() if column.isSome() else 1))
+		self.push(links.opened(number if settings.lineNumbers else 1, column: linkColumn))
 		var isFirst = true
 		if isNamed 'path'
 			self.pushName()
@@ -153,7 +161,7 @@ export type Printer
 			if isFirst then out.push(0)
 		end 'path'
 		if settings.lineNumbers then isFirst = self.pushNext("{number}", color: settings.colors.line.clone(), separator: separator, isFirst: isFirst)
-		if hasColumn then isFirst = self.pushNext("{column.clone().unwrap()}", color: settings.colors.column.clone(), separator: separator, isFirst: isFirst)
+		if hasColumn then isFirst = self.pushNext("{linkColumn}", color: settings.colors.column.clone(), separator: separator, isFirst: isFirst)
 		if settings.byteOffsets then isFirst = self.pushNext("{offset}", color: settings.colors.column.clone(), separator: separator, isFirst: isFirst)
 		self.push(links.closed())
 		if not isFirst then self.push(separator)
@@ -167,7 +175,7 @@ export type Printer
 	end 'pushNext'
 
 	// pushFields writes what comes before a line's text: its file, number, column and offset, those asked for.
-	function pushFields(mutates self, isMatch bool, number Count, column Option with Count, offset Count)
+	function pushFields(mutates self, isMatch bool, number Count, column Column, offset Count)
 		if links.isOn() and settings.fileNames and (links.isByLine or not settings.heading) 'linked'
 			self.pushLinkedFields(isMatch, number: number, column: column, offset: offset)
 			return
@@ -186,8 +194,8 @@ export type Printer
 			self.push(separator)
 		end 'number'
 		match column 'column'
-			some(c) then self.pushColumn(c, separator: separator)
-			none then self.push("")
+			position(c) then self.pushColumn(c, separator: separator)
+			unmarked then self.push("")
 		end 'column'
 		if settings.byteOffsets 'offset'
 			let color = settings.colors.column.clone()
@@ -205,8 +213,8 @@ export type Printer
 
 	export function separator(mutates self)
 		match settings.contextSeparator.clone() 'text'
-			some(text) then self.pushSeparator(text.clone())
-			none then self.push("")
+			separated(text) then self.pushSeparator(text.clone())
+			continuous then self.push("")
 		end 'text'
 	end 'separator'
 
@@ -218,7 +226,7 @@ export type Printer
 	// context writes a line that is not selected, or with -v the matches of which are not told.
 	export function context(mutates self, bytes ByteArray, block Block, number Count, offset Count, stop Count)
 		self.pushHeading()
-		self.pushFields(false, number: number, column: Option.none, offset: offset)
+		self.pushFields(false, number: number, column: Column.unmarked, offset: offset)
 		if self.isTooLong(block, stop: stop) 'long'
 			self.pushOmitted(bytes, block: block, stop: stop, matches: Matches.create(0), isMatch: false)
 			return
@@ -265,7 +273,7 @@ export type Printer
 			end 'alone'
 			let line = lines.blockOf(bytes, at: hit.start) if settings.multiline else block.clone()
 			let place = plus(number, other: lines.count(bytes, first: block.start, last: line.start)) if settings.multiline else number
-			self.selectedLine(bytes, block: line, number: place, offset: plus(offset, other: length(block.start, last: line.start)), matches: Matches from [hit.clone()], column: Option.some(columnOf(hit, block: line)))
+			self.selectedLine(bytes, block: line, number: place, offset: plus(offset, other: length(block.start, last: line.start)), matches: Matches from [hit.clone()], column: Column.position(columnOf(hit, block: line)))
 		end 'matches'
 	end 'selected'
 
@@ -308,7 +316,7 @@ export type Printer
 
 	// selectedLines writes each line with the column of the first match, wherever that lies.
 	function selectedLines(mutates self, bytes ByteArray, block Block, number Count, offset Count, matches Matches)
-		let column = Option.none if matches.isEmpty() else Option.some(columnOf(matches.get(0), block: block))
+		let column = Column.unmarked if matches.isEmpty() else Column.position(columnOf(matches.get(0), block: block))
 		if not settings.multiline 'one'
 			self.selectedLine(bytes, block: block, number: number, offset: offset, matches: matches, column: column)
 			return
@@ -341,7 +349,7 @@ export type Printer
 		end 'lines'
 	end 'matched'
 
-	function selectedLine(mutates self, bytes ByteArray, block Block, number Count, offset Count, matches Matches, column Option with Count)
+	function selectedLine(mutates self, bytes ByteArray, block Block, number Count, offset Count, matches Matches, column Column)
 		let stop = lines.textStop(bytes, block: block)
 		self.pushFields(true, number: number, column: column, offset: offset)
 		if self.isTooLong(block, stop: stop) 'long'
@@ -403,7 +411,7 @@ export type Printer
 
 	// part writes a part of a line alone (`-o`).
 	function part(mutates self, bytes ByteArray, part regex.Match, number Count, offset Count, column Count)
-		self.pushFields(true, number: number, column: Option.some(column), offset: offset)
+		self.pushFields(true, number: number, column: Column.position(column), offset: offset)
 		let whole = Block.make(part.start, stop: part.stop)
 		if self.isTooLong(whole, stop: part.stop) 'long'
 			self.pushOmitted(bytes, block: whole, stop: part.stop, matches: Matches from [part.clone()], isMatch: true)
@@ -494,10 +502,13 @@ end 'isAsciiSpace'
 
 // replacementOf is the parts of a replacement's text: $1, ${1}, $name, ${name} and $$. A name takes every letter, digit and
 // underscore that follows it, and one that no group has is replaced by nothing.
-function replacementOf(replacement Option with String, finder Finder) returns Replacements
+function replacementOf(replacement settings.Replacement, finder Finder) returns Replacements
 	var parts = Replacements.create(0)
 	var literal = ByteArray.create(0)
-	let text = replacement.clone().unwrap() if replacement.isSome() else ""
+	let text = match replacement 'replacement'
+		original gives ""
+		substitute(value) gives value.clone()
+	end 'replacement'
 	let bytes = text.toByteArray()
 	var i = 0 as Count
 	while i < bytes.count() 'bytes'
@@ -531,10 +542,11 @@ function replacementOf(replacement Option with String, finder Finder) returns Re
 		if number != regex.unset 'numbered'
 			parts.push(ReplacementPart.group(number))
 		end 'numbered' else 'named'
-			match finder.groupIndex(name) 'group'
-				some(index) then parts.push(ReplacementPart.group(index))
-				none then parts.push(ReplacementPart.text(ByteArray.create(0)))
-			end 'group'
+			if let index = try finder.groupIndex(name) 'group'
+				parts.push(ReplacementPart.group(index))
+			end 'group' else 'none'
+				parts.push(ReplacementPart.text(ByteArray.create(0)))
+			end 'none'
 		end 'named'
 		i = after(last) if braced else last
 	end 'bytes'

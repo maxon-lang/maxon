@@ -38,6 +38,22 @@ let LineMost = 16
 
 let RunDeadlineMs = 120000 as WaitDeadlineMs
 
+enum Missed implements Error
+	heldTestNeverCame
+	runDidNotStart
+end 'Missed'
+
+enum ScratchFailure implements Error
+	unlisted
+	absent
+end 'ScratchFailure'
+
+// BesideRun is the run started beside the held one, whose scratch is judged once the held run has ended too.
+union BesideRun
+	ran(pid Pid)
+	unstarted
+end 'BesideRun'
+
 function compiler() returns Executable
 	return Executable.path(try TestCompiler.path() otherwise panic("the case runs under no maxon test"))
 end 'compiler'
@@ -111,33 +127,26 @@ function endedProcessId() returns Pid
 	return pid
 end 'endedProcessId'
 
-// heldCame waits for the held test to come to listener, and is its connection, which holds the test until it is closed; none where
-// the run of the held test ended first, which its pid says, or where it did not come within HeldWaitMs.
-function heldCame(mutates listener TcpListener, heldPid Pid) returns Option with TcpClient
+// heldCame waits for the held test to come to listener, and is its connection, which holds the test until it is closed. It throws
+// where the run of the held test ended first, which its pid says, or where the test did not come within HeldWaitMs.
+function heldCame(mutates listener TcpListener, heldPid Pid) returns TcpClient throws Missed
 	let watching = async endTold(heldPid, port: listener.port())
 	try listener.setAcceptDeadline(HeldWaitMs) otherwise panic("cannot bound the wait for the held test")
 	var held = try listener.accept() otherwise 'unheld'
 		watching.cancel()
-		return Option.none
+		throw Missed.heldTestNeverCame
 	end 'unheld'
 	let said = try held.readSome(LineMost) otherwise panic("the held test said nothing")
 	if String.from(said).trim() == EndedLine 'ended'
 		try held.close() otherwise ignore
 		_ = await watching
-		return Option.none
+		throw Missed.heldTestNeverCame
 	end 'ended'
 	watching.cancel()
-	return Option.some(held)
+	return held
 end 'heldCame'
 
-// released lets the held test go, and records a problem where its connection cannot be closed.
-function released(consumes held Option with TcpClient, mutates problems StringArray)
-	match consumes held 'held'
-		some(connection) then closed(connection, problems: problems)
-		none then return
-	end 'held'
-end 'released'
-
+// closed lets the held test go, and records a problem where its connection cannot be closed.
 function closed(consumes connection TcpClient, mutates problems StringArray)
 	try connection.close() otherwise 'unclosed'
 		problems.push("cannot let the held test go")
@@ -145,23 +154,26 @@ function closed(consumes connection TcpClient, mutates problems StringArray)
 end 'closed'
 
 // scratchOf is the directory of parent named for the process owner of this pid space under prefix.
-function scratchOf(parent FilePath, prefix String, owner Pid) returns Option with FilePath throws DirectoryListError
-	let entries = try Directory.list(parent)
+function scratchOf(parent FilePath, prefix String, owner Pid) returns FilePath throws ScratchFailure
+	let entries = try Directory.list(parent) otherwise throw ScratchFailure.unlisted
 	let named = entryNameOf(prefix, pid: owner)
 	for entry in entries 'entries'
-		if entry.filename() == named then return Option.some(entry.clone())
+		if entry.filename() == named then return entry.clone()
 	end 'entries'
-	return Option.none
+	throw ScratchFailure.absent
 end 'scratchOf'
 
-// scratchHeld is whether the directory of parent named for owner under prefix is there, which a failed listing records as a
-// problem and answers as the opposite of present, so that the check fails with it.
+// scratchHeld is whether the directory of parent named for owner under prefix is there. A failed listing records a problem, so
+// that the check fails with it, and answers that it is not.
 function scratchHeld(parent FilePath, prefix String, owner Pid, mutates problems StringArray) returns bool
-	let found = try scratchOf(parent, prefix: prefix, owner: owner) otherwise 'unlisted'
-		problems.push("cannot list {parent.path}")
+	_ = try scratchOf(parent, prefix: prefix, owner: owner) otherwise (failure) 'unfound'
+		match failure 'why'
+			unlisted then problems.push("cannot list {parent.path}")
+			absent then break
+		end 'why'
 		return false
-	end 'unlisted'
-	return found.isSome()
+	end 'unfound'
+	return true
 end 'scratchHeld'
 
 function requireScratch(parent FilePath, prefix String, owner Pid, present bool, why String, mutates problems StringArray)
@@ -179,14 +191,14 @@ function requireRemoved(area FilePath, products FilePath, owner Pid, who String,
 end 'requireRemoved'
 
 function requireStaged(products FilePath, owner Pid, why String, mutates problems StringArray)
-	let found = try scratchOf(products, prefix: ProjectScratchPrefix, owner: owner) otherwise 'unlisted'
-		problems.push("cannot list {products.path}")
+	let dir = try scratchOf(products, prefix: ProjectScratchPrefix, owner: owner) otherwise (failure) 'unfound'
+		match failure 'why'
+			unlisted then problems.push("cannot list {products.path}")
+			absent then problems.push("{products.path} holds no directory {entryNameOf(ProjectScratchPrefix, pid: owner)}: {why}")
+		end 'why'
 		return
-	end 'unlisted'
-	match found 'staging'
-		some(dir) then requireDirectory(dir.join(StagedName), present: true, why: why, problems: problems)
-		none then problems.push("{products.path} holds no directory {entryNameOf(ProjectScratchPrefix, pid: owner)}: {why}")
-	end 'staging'
+	end 'unfound'
+	requireDirectory(dir.join(StagedName), present: true, why: why, problems: problems)
 end 'requireStaged'
 
 // plantedScratch is the scratch directory of a run at dir, holding a file, as a killed run leaves one.
@@ -196,16 +208,16 @@ function plantedScratch(consumes dir FilePath) returns FilePath
 	return dir
 end 'plantedScratch'
 
-// besideRun starts a run of the plain tests of shared beside the held one, waits for it and answers its process id, or none
-// when it did not start.
-function besideRun(shared FilePath, area FilePath, mutates problems StringArray) returns Option with Pid
+// besideRun starts a run of the plain tests of shared beside the held one, waits for it and answers its process id. A run that
+// does not start is recorded as a problem.
+function besideRun(shared FilePath, area FilePath, mutates problems StringArray) returns Pid throws Missed
 	let run = try startedTestRun(shared, area: area, filter: "plain") otherwise 'unstarted'
 		problems.push("cannot start maxon test on {shared.path} beside the held run")
-		return Option.none
+		throw Missed.runDidNotStart
 	end 'unstarted'
 	let pid = pidOf(run)
 	ended(run, what: "the run of the same directory beside the held one", problems: problems)
-	return Option.some(pid)
+	return pid
 end 'besideRun'
 
 function reported(problems StringArray) returns String
@@ -229,30 +241,31 @@ test 'two runs of one directory at once keep their own scratch apart and sweep a
 	var problems = StringArray.create(0)
 	let held = try startedTestRun(shared, area: area, filter: "held") otherwise panic("cannot start maxon test on {shared.path}")
 	let heldPid = pidOf(held)
-	var besidePid = Option.none as Option with Pid
-	let holding = heldCame(listener, heldPid: heldPid)
-	let readied = holding.isSome()
-	if not readied then problems.push("the held test never came to the loopback: its run ended or {HeldWaitMs} ms passed")
-	if readied 'held'
+	var beside = BesideRun.unstarted
+	if let connection = try heldCame(listener, heldPid: heldPid) 'held'
 		let endedRun = plantedScratch(area.join(entryNameOf(RunScratchPrefix, pid: endedPid)))
 		let endedProject = plantedScratch(products.join(entryNameOf(ProjectScratchPrefix, pid: endedPid)))
 		requireScratch(area, prefix: RunScratchPrefix, owner: heldPid, present: true, why: "a held run's scratch is there while its test runs", problems: problems)
 		requireStaged(products, owner: heldPid, why: "a held run's staged tree is there while its test runs", problems: problems)
-		besidePid = besideRun(shared, area: area, problems: problems)
+		if let pid = try besideRun(shared, area: area, problems: problems) 'started'
+			beside = BesideRun.ran(pid)
+		end 'started'
 		requireDirectory(endedRun, present: false, why: "a run removes the scratch of a run that has ended", problems: problems)
 		requireDirectory(endedProject, present: false, why: "a run removes the staging of a run of its directory that has ended", problems: problems)
 		requireScratch(area, prefix: RunScratchPrefix, owner: heldPid, present: true, why: "a run never removes the scratch of a live run", problems: problems)
 		requireStaged(products, owner: heldPid, why: "a run of the same directory never empties a live run's staged tree", problems: problems)
 		requireDirectory(ownRun, present: true, why: "a run never removes the scratch of the live run that started it", problems: problems)
-	end 'held'
-	released(holding, problems: problems)
+		closed(connection, problems: problems)
+	end 'held' else 'unheld'
+		problems.push("the held test never came to the loopback: its run ended or {HeldWaitMs} ms passed")
+	end 'unheld'
 	try listener.close() otherwise 'unclosed'
 		problems.push("cannot close the listener the held test came to")
 	end 'unclosed'
 	ended(held, what: "the held run", problems: problems)
-	match besidePid 'beside'
-		some(pid) then requireRemoved(area, products: products, owner: pid, who: "a run", problems: problems)
-		none then problems.push("the run beside the held one did not start")
+	match beside 'beside'
+		ran(pid) then requireRemoved(area, products: products, owner: pid, who: "a run", problems: problems)
+		unstarted then problems.push("the run beside the held one did not start")
 	end 'beside'
 	requireRemoved(area, products: products, owner: heldPid, who: "the held run", problems: problems)
 	if problems.count() > 0 then panic("the checks that did not hold:{reported(problems)}")

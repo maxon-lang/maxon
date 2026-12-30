@@ -281,7 +281,7 @@ type Deliveries
 	end 'notePostedLate'
 
 	function giveBack(mutates self, pair Count, poisoning bool)
-		_ = pairs.remove(table.pairKey(self.senderAt(pair), value: self.receiverAt(pair)))
+		try pairs.remove(table.pairKey(self.senderAt(pair), value: self.receiverAt(pair))) otherwise ignore
 		pool.giveBack(pair, again: not poisoning)
 		if poisoning then self.writeRow(PoisonedRow.row, at: pair, from: 0, to: 0)
 	end 'giveBack'
@@ -369,17 +369,17 @@ end 'taskSender'
 // of the relay sends it one message. The header counts a service's messages from
 // its first slowed send to its mute, which is a whole handler's, so a relay whose handler sends more passes its consumer
 // more per mute, and that shape states no number.
-function queueBound(d Deliveries, svc Count, turn Count) returns Option with Count
+function queueBound(d Deliveries, svc Count, turn Count) returns Count throws Miss
 	let traffic = d.trafficOf(svc)
 	if traffic.receivers == 0 and traffic.tasks == traffic.senders 'leaf'
-		return Option.some(try turn + 2 * traffic.senders - 1 otherwise panic("interp: a bound past a word"))
+		return try turn + 2 * traffic.senders - 1 otherwise panic("interp: a bound past a word")
 	end 'leaf'
-	if traffic.isRelay() then return Option.some(try turn + 3 * traffic.tasks - 1 otherwise panic("interp: a bound past a word"))
+	if traffic.isRelay() then return try turn + 3 * traffic.tasks - 1 otherwise panic("interp: a bound past a word")
 	if traffic.fedByOne() and d.feedsOnce(svc) 'consumer'
 		let relay = d.trafficOf(traffic.feeder / senderTag)
-		if relay.isRelay() and relay.tasks == 1 then return Option.some(consumerBound(turn, relay: relay))
+		if relay.isRelay() and relay.tasks == 1 then return consumerBound(turn, relay: relay)
 	end 'consumer'
-	return Option.none
+	throw Miss.notFound
 end 'queueBound'
 
 // closedRelayFinishSends is what the finish of a closed relay sends a consumer that each of its handlers sends once.
@@ -398,11 +398,15 @@ end 'consumerBound'
 // sends as it is ended, or its one sender later, makes no bound smaller: it states another shape, whose bound is larger or none.
 // One shape alone has none now and may have one later: the consumer of a service that no message has come to yet.
 function settledQueue(d Deliveries, svc Count, turn Count, most Count, room Count) returns bool
-	var bound = queueBound(d, svc: svc, turn: turn)
 	let traffic = d.trafficOf(svc)
+	var bound = 0 as Count
 	// A service that nothing was sent to may still become a relay, whose bound counts on what was posted to it up to now at least.
-	if traffic.fedByOne() and d.feedsOnce(svc) and d.trafficOf(traffic.feeder / senderTag).senders == 0 then bound = Option.some(consumerBound(turn, relay: d.trafficOf(traffic.feeder / senderTag)))
-	return not bound.isSome() or most <= (try bound.unwrap() + room otherwise panic("interp: a bound past a word"))
+	if traffic.fedByOne() and d.feedsOnce(svc) and d.trafficOf(traffic.feeder / senderTag).senders == 0 'later'
+		bound = consumerBound(turn, relay: d.trafficOf(traffic.feeder / senderTag))
+	end 'later' else 'now'
+		bound = try queueBound(d, svc: svc, turn: turn) otherwise return true
+	end 'now'
+	return most <= (try bound + room otherwise panic("interp: a bound past a word"))
 end 'settledQueue'
 
 // unslowedRoom is how many messages the queue of a service holds past its bound: a pending word holds one at most, whose behaviour
@@ -603,11 +607,10 @@ function checkEnded(mutates vm Vm)
 		oracleFails(vm, oracle: Oracle.exactlyOnce, found: "{messageText(vm, b: b, pair: vm.behaviours.pairAt(b))} was never handled")
 	end 'behaviours'
 	for svc in vm.deliveries.unjudged() 'receivers'
-		let bound = queueBound(vm.deliveries, svc: svc, turn: vm.turnLimit)
-		if not bound.isSome() then continue 'receivers'
+		let bound = try queueBound(vm.deliveries, svc: svc, turn: vm.turnLimit) otherwise continue 'receivers'
 		let data = vm.h.oDataAt(svc)
 		let most = vm.h.sharedAt(data).most
-		let limit = try bound.unwrap() + unslowedRoom(vm.h.sharedAt(data)) otherwise panic("interp: a bound past a word")
+		let limit = try bound + unslowedRoom(vm.h.sharedAt(data)) otherwise panic("interp: a bound past a word")
 		if most > limit then oracleFails(vm, oracle: Oracle.queueBound, found: "{objectText(vm, o: svc)} held {most} messages, past the {limit} its senders and receivers allow with a turn of {vm.turnLimit}")
 	end 'receivers'
 end 'checkEnded'

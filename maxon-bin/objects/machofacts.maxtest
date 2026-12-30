@@ -177,14 +177,27 @@ function scaleOfBytes(bytes String) returns String
 	end 'bytes'
 end 'scaleOfBytes'
 
+// Subtracted is where in the section the subtrahend of a distance stands.
+union Subtracted
+	nothingSubtracted
+	placeAt(offset FullRangeInt)
+
+	function offsetSaid() returns FullRangeInt throws Miss
+		match self 'subtracted'
+			placeAt(offset) then return offset
+			nothingSubtracted then throw Miss.notFound
+		end 'subtracted'
+	end 'offsetSaid'
+end 'Subtracted'
+
 // MachoSaid is what the lines before a relocation say of it: the addend of an ADDEND, and where in the section the subtrahend of a
 // SUBTRACTOR stands.
 type MachoSaid
 	var addend as FullRangeInt
-	var origin as Option with FullRangeInt
+	var origin as Subtracted
 
 	static function nothing() returns MachoSaid
-		return MachoSaid{addend: 0, origin: Option.none}
+		return MachoSaid{addend: 0, origin: Subtracted.nothingSubtracted}
 	end 'nothing'
 end 'MachoSaid'
 
@@ -205,11 +218,11 @@ function expectedMachoRelocation(words StringArray, before MachoSaid, facts Mach
 		"ARM64_RELOC_UNSIGNED" then break
 		default then panic("macho facts: no reading of a relocation {table.itemAt(raw, at: 0)}")
 	end 'name'
-	if before.origin.isSome() 'distance'
+	if let origin = try before.origin.offsetSaid() 'distance'
 		let isWide = bytes == "8"
 		let at = signedDecimal(table.itemAt(words, at: 1))
 		let past = 0 as FullRangeInt if isWide else 4 as FullRangeInt
-		let addend = try at - before.origin.clone().unwrap() + own + past otherwise panic("macho facts: a distance past its range")
+		let addend = try at - origin + own + past otherwise panic("macho facts: a distance past its range")
 		return "{"distance64" if isWide else "pcRelative32/0"} {to} {addend} itself"
 	end 'distance'
 	if not said.contains(",") then return "absolute64 {to} {own} itself"
@@ -304,7 +317,7 @@ function expectedMachoLines(lines ast.StringList) returns ast.StringList
 			end 'addend'
 			if raw.startsWith("ARM64_RELOC_SUBTRACTOR") 'origin'
 				let place = placeOfTarget(table.itemAt(words, at: 3))
-				said.origin = Option.some(signedDecimal(table.itemAt(place.split("+"), at: 1)))
+				said.origin = Subtracted.placeAt(signedDecimal(table.itemAt(place.split("+"), at: 1)))
 				continue 'lines'
 			end 'origin'
 			let at = decimal(table.itemAt(words, at: 1))
@@ -338,19 +351,23 @@ function expectedMachoLines(lines ast.StringList) returns ast.StringList
 	return all
 end 'expectedMachoLines'
 
-function relocationAt(section ObjectSection, at Count) returns Option with Relocation
+function relocationAt(section ObjectSection, at Count) returns Relocation throws Miss
 	for relocation in section.relocations 'relocations'
-		if relocation.at as Count == at then return Option.some(relocation.clone())
+		if relocation.at as Count == at then return relocation.clone()
 	end 'relocations'
-	return Option.none
+	throw Miss.notFound
 end 'relocationAt'
+
+function isRelocatedAt(section ObjectSection, at Count) returns bool
+	if let found = try relocationAt(section, at: at) 'found'
+		return true
+	end 'found'
+	return false
+end 'isRelocatedAt'
 
 // addressAt is the relocation of a field that has one.
 function addressAt(section ObjectSection, at Count) returns Relocation
-	return match relocationAt(section, at: at) 'found'
-		some(relocation) gives relocation.clone()
-		none gives panic("macho facts: no relocation at {at} of a section of {section.name}")
-	end 'found'
+	return try relocationAt(section, at: at) otherwise panic("macho facts: no relocation at {at} of a section of {section.name}")
 end 'addressAt'
 
 // ledToText is the place that an address leads to, in the shape of the facts.
@@ -358,17 +375,12 @@ function ledToText(model ObjectFile, relocation Relocation) returns String
 	var parts = ObjectParts.new()
 	parts.sections = model.sections.clone()
 	parts.symbols = model.symbols.clone()
-	return match ownPlaceLedTo(relocation, parts: parts) 'place'
-		some(place) gives "s{table.successor(place.section as Count)}+{place.at}"
-		none gives "nowhere"
-	end 'place'
+	let place = try ownPlaceLedTo(relocation, parts: parts) otherwise return "nowhere"
+	return "s{table.successor(place.section as Count)}+{place.at}"
 end 'ledToText'
 
 function wholeContentsOf(section ObjectSection) returns target.FileSpan
-	return match section.contents 'contents'
-		some(span) gives span.clone()
-		none gives panic("macho facts: a section of {section.name} without bytes")
-	end 'contents'
+	return try section.contents.span() otherwise panic("macho facts: a section of {section.name} without bytes")
 end 'wholeContentsOf'
 
 function littleAt(file ByteArray, span target.FileSpan, at Count, width target.FieldBytes) returns Count
@@ -376,24 +388,17 @@ function littleAt(file ByteArray, span target.FileSpan, at Count, width target.F
 end 'littleAt'
 
 function symbolSectionOf(model ObjectFile, relocation Relocation) returns Count
-	return match sectionOf(table.itemAt(model.symbols, at: relocation.symbol as Count).binding) 'section'
-		some(section) gives section as Count
-		none gives panic("macho facts: a relocation to no section of its object")
-	end 'section'
+	return try (sectionOf(table.itemAt(model.symbols, at: relocation.symbol as Count).binding) as Count) otherwise panic("macho facts: a relocation to no section of its object")
 end 'symbolSectionOf'
 
 function personalityText(model ObjectFile, section ObjectSection, at Count) returns String
-	return match relocationAt(section, at: at) 'personality'
-		some(held) gives " personality {targetText(model, at: held.symbol as Count)}{routeText(held.route)}"
-		none gives ""
-	end 'personality'
+	let held = try relocationAt(section, at: at) otherwise return ""
+	return " personality {targetText(model, at: held.symbol as Count)}{routeText(held.route)}"
 end 'personalityText'
 
 function handlersText(model ObjectFile, section ObjectSection, at Count) returns String
-	return match relocationAt(section, at: at) 'handlers'
-		some(held) gives " lsda {ledToText(model, relocation: held)}"
-		none gives ""
-	end 'handlers'
+	let held = try relocationAt(section, at: at) otherwise return ""
+	return " lsda {ledToText(model, relocation: held)}"
 end 'handlersText'
 
 // machoFrameLine is an entry of call frames as the facts have it, by the pointers that the model gives it. `starts` has the places
@@ -434,7 +439,7 @@ function machoRowLine(file ByteArray, model ObjectFile, holder target.FileSpan, 
 	let length = littleAt(file, span: span, at: machoRowLengthAt, width: target.u32FieldBytes)
 	let encoding = littleAt(file, span: span, at: machoRowEncodingAt, width: target.u32FieldBytes)
 	let isDwarf = ((encoding shr machoRowModeShift) and machoRowModeMask) == machoRowDwarf
-	try Expect.equal(relocationAt(section, at: machoRowEncodingAt).isSome(), expected: isDwarf)
+	try Expect.equal(isRelocatedAt(section, at: machoRowEncodingAt), expected: isDwarf)
 	if isDwarf 'entry'
 		let frame = table.itemAt(model.sections, at: symbolSectionOf(model, relocation: addressAt(section, at: machoRowEncodingAt)))
 		try Expect.equal(ledToText(model, relocation: addressAt(frame, at: frameCodeAt)), expected: code)

@@ -1,10 +1,12 @@
 test 'a condition is its path, its comparison and its literal, separated by blanks'
 	for spelled in ["i == 3", "  p.x   !=  -0x10 ", "flag == true", "c < 'a'", "c >= '\\n'", "b <= 0b101", "n > 18446744073709551615", "e == 'é'"] 'conditions'
-		if not parseCondition(spelled).isSome() then panic("'{spelled}' is refused as a condition")
+		if parsedCondition(spelled).text().isEmpty() then panic("'{spelled}' has no condition text")
 	end 'conditions'
 	if parsedCondition("  p.x   !=  -0x10 ").text() != "p.x != -0x10" then panic("a condition's text is not its parts, one blank apart")
-	for spelled in ["", "i", "i ==", "i == ", "i=3", "i === 3", "i =~ 3", "i == 3 4", "i == three", "i == 0x", "i == -", "i == 18446744073709551616", "c == 'ab'", "c == ''", "c == 'a", "c == '\\q'", "b == True"] 'malformed'
-		if parseCondition(spelled).isSome() then panic("'{spelled}' parses as a condition")
+	for spelled in ["", "i", "i ==", "i == ", "i=3", "i === 3", "i =~ 3", "i == 3 4", "i == three", "i == 0x", "i == -", "i == 18446744073709551616", "c == 'ab'", "c == ''", "c == 'a", "c == '\\'", "c == '\\q'", "b == True"] 'malformed'
+		if let condition = try parseCondition(spelled) 'accepted'
+			panic("'{spelled}' parses as a condition: {condition.text()}")
+		end 'accepted'
 	end 'malformed'
 end 'a condition is its path, its comparison and its literal, separated by blanks'
 
@@ -22,10 +24,7 @@ function expectAnswer(answer String, wanted String)
 end 'expectAnswer'
 
 function parsedCondition(spelled String) returns BreakCondition
-	return match consumes parseCondition(spelled) 'parsed'
-		some(c) gives c
-		none gives panic("'{spelled}' is no condition")
-	end 'parsed'
+	return try parseCondition(spelled) otherwise panic("'{spelled}' is no condition")
 end 'parsedCondition'
 
 test 'a literal fits a leaf by its size and signedness, its kind and its comparison'
@@ -133,7 +132,7 @@ end 'a condition is refused at break where its path or its literal does not fit 
 function verdictOf(reader mxdbg.MxdbgReader, spelled String) returns ConditionVerdict
 	let condition = parsedCondition(spelled)
 	return match consumes armCondition(reader, f: 0, offset: 0, condition: condition, view: StopView.hiding(0)) 'arming'
-		armed(armed) gives conditionVerdict(NoMemory.new(), reader: reader, reading: readingOf(Option.none), armed: armed)
+		armed(armed) gives conditionVerdict(NoMemory.new(), reader: reader, reading: readingOf(FrameRegisters.unheld), armed: armed)
 		unconditional or
 		refused gives panic("'{spelled}' is not armed")
 	end 'arming'
@@ -152,27 +151,33 @@ end 'a condition holds, fails, or is unreadable where its local holds no value'
 
 // shownAt is how print of a path shows its value at the start of main, the value's name, display and why it is unavailable,
 // or none where the path names nothing.
-function shownAt(reader mxdbg.MxdbgReader, path String) returns Option with String
-	let shown = renderPath(NoMemory.new(), reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none, place: Option.none), reading: readingOf(Option.none), path: path)
-	if not shown.isSome() then return Option.none
-	let tree = shown.unwrap()
+function shownAt(reader mxdbg.MxdbgReader, path String) returns String throws Miss
+	let tree = try renderPath(NoMemory.new(), reader: reader, scope: bodyStartScope(), reading: readingOf(FrameRegisters.unheld), path: path)
 	let node = tree.nodeAt(try tree.roots.get(0) otherwise panic("a path shown as no value"))
-	return Option.some("{node.name} '{node.display}' {node.unavailable}")
+	return "{node.name} '{node.display}' {node.unavailable}"
 end 'shownAt'
+
+// written is the condition a break argument writes, as the test says it.
+function written(split BreakArgument) returns String
+	return match split.condition 'condition'
+		unwritten gives "no condition"
+		written(text) gives text.clone()
+	end 'condition'
+end 'written'
 
 test 'print of a path names the payload of a case and refuses what names nothing'
 	let reader = conditionSidecar()
 	for path in ["tile.empty", "p.y", "n.x", "m"] 'nothing'
-		if shownAt(reader, path: path).isSome() then panic("'{path}' names a value")
+		if let shown = try shownAt(reader, path: path) 'accepted'
+			panic("'{path}' names a value: {shown}")
+		end 'accepted'
 	end 'nothing'
 	let paths = ["tile.square", "letter", "p.on", "p.x", "late"]
 	let wanted = ["tile.square '3' ", "letter '\"é\" (len=2)' ", "p.on 'true' ", "p.x '5' ", "late '' {notLiveHereReason}"]
 	for i in 0 upto paths.count() 'shown'
 		let path = paths.get(i)
 		let want = try wanted.get(i) otherwise panic("a path with no display")
-		let shown = shownAt(reader, path: path)
-		if not shown.isSome() then panic("{path} names nothing")
-		let got = shown.unwrap()
+		let got = try shownAt(reader, path: path) otherwise panic("{path} names nothing")
 		if got != want then panic("{path} shows {got}, not {want}")
 	end 'shown'
 end 'print of a path names the payload of a case and refuses what names nothing'
@@ -180,16 +185,22 @@ end 'print of a path names the payload of a case and refuses what names nothing'
 test 'a break argument splits at its last if, as a condition holds none and a path may'
 	let split = splitCondition("C:/a dir if here/main.maxon:5 if i == 1")
 	if split.target != "C:/a dir if here/main.maxon:5" then panic("the target is '{split.target}'")
-	if split.condition.clone().unwrap() != "i == 1" then panic("the condition is '{split.condition.clone().unwrap()}'")
+	if written(split) != "i == 1" then panic("the condition is '{written(split)}'")
 	let plain = splitCondition("main.maxon:5")
-	if plain.target != "main.maxon:5" or plain.condition.isSome() then panic("a target with no if is split")
+	if plain.target != "main.maxon:5" or plain.condition.isWritten() then panic("a target with no if is split")
 end 'a break argument splits at its last if, as a condition holds none and a path may'
+
+// isCarried is whether a command line carries a command.
+function isCarried(command DebugCommand) returns bool
+	try requireCommandLine(command) otherwise return false
+	return true
+end 'isCarried'
 
 test 'a command line refuses a line break, and a target holding if with no condition'
 	let target = "C:/a dir if here/main.maxon:5"
-	if not commandLineRefusal(DebugCommand.breakAt(target.clone(), condition: Option.none, owner: BreakOwner.console)).isSome() then panic("a target holding if with no condition is carried")
-	if commandLineRefusal(DebugCommand.breakAt(target.clone(), condition: parseCondition("i == 1"), owner: BreakOwner.console)).isSome() then panic("a target holding if with a condition is refused")
-	if commandLineRefusal(DebugCommand.breakAt("main.maxon:5", condition: Option.none, owner: BreakOwner.console)).isSome() then panic("a plain target is refused")
-	if not commandLineRefusal(DebugCommand.printPath("total\rcontinue")).isSome() then panic("an expression holding a carriage return is carried")
-	if not commandLineRefusal(DebugCommand.clearAt("main.maxon:5\ncontinue", owner: BreakOwner.console)).isSome() then panic("a target holding a line break is carried")
+	if isCarried(DebugCommand.breakAt(target.clone(), condition: BreakGuard.unconditional, owner: BreakOwner.console)) then panic("a target holding if with no condition is carried")
+	if not isCarried(DebugCommand.breakAt(target.clone(), condition: BreakGuard.when(parsedCondition("i == 1")), owner: BreakOwner.console)) then panic("a target holding if with a condition is refused")
+	if not isCarried(DebugCommand.breakAt("main.maxon:5", condition: BreakGuard.unconditional, owner: BreakOwner.console)) then panic("a plain target is refused")
+	if isCarried(DebugCommand.printPath("total\rcontinue")) then panic("an expression holding a carriage return is carried")
+	if isCarried(DebugCommand.clearAt("main.maxon:5\ncontinue", owner: BreakOwner.console)) then panic("a target holding a line break is carried")
 end 'a command line refuses a line break, and a target holding if with no condition'

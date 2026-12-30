@@ -383,31 +383,32 @@ type OwnState
 		return at < emptied.count() and samePath(emptied.get(at), b: path)
 	end 'isEmptied'
 
-	// find is the index of the fact of a local, if it has one.
-	function find(l ast.LocalID) returns Option with Count
+	// isFactAt is whether the fact at the index at is l's.
+	function isFactAt(at Count, l ast.LocalID) returns bool
+		return at < facts.count() and facts.get(at).local == l
+	end 'isFactAt'
+
+	// find is the index of the fact of a local.
+	function find(l ast.LocalID) returns Count throws ast.Miss
 		let at = table.firstPlace(facts, key: l as Count)
-		if at < facts.count() and facts.get(at).local == l then return Option.some(at)
-		return Option.none
+		if self.isFactAt(at, l: l) then return at
+		throw ast.Miss.notFound
 	end 'find'
 
 	function has(l ast.LocalID) returns bool
-		return self.find(l).isSome()
+		return self.isFactAt(table.firstPlace(facts, key: l as Count), l: l)
 	end 'has'
 
 	// factOf is the fact of a local that has one.
 	function factOf(l ast.LocalID) returns OwnFact
-		match self.find(l) 'hit'
-			some(i) then return (try facts.get(i) otherwise panic("facts: index out of range")).clone()
-			none then panic("ownership: the local {l} has no fact")
-		end 'hit'
+		let i = try self.find(l) otherwise panic("ownership: the local {l} has no fact")
+		return (try facts.get(i) otherwise panic("facts: index out of range")).clone()
 	end 'factOf'
 
 	// hasPartial is whether a local has lost some of its fields.
 	function hasPartial(l ast.LocalID) returns bool
-		return match self.find(l) 'hit'
-			some(i) gives (try facts.get(i) otherwise panic("facts: index out of range")).isPartial()
-			none gives false
-		end 'hit'
+		let i = try self.find(l) otherwise return false
+		return (try facts.get(i) otherwise panic("facts: index out of range")).isPartial()
 	end 'hasPartial'
 
 	function factAt(at Count) returns borrowed OwnFact
@@ -469,9 +470,8 @@ end 'without'
 function whole(consumes s OwnState, l ast.LocalID) returns OwnState
 	var out = s
 	if out.dead then return out
-	match out.find(l) 'hit'
-		some(i) then _ = try out.facts.remove(i) otherwise panic("ownership: a fact vanished")
-		none then break
+	if let i = try out.find(l) 'hit'
+		_ = try out.facts.remove(i) otherwise panic("ownership: a fact vanished")
 	end 'hit'
 	if out.refused.count() > 0 'refused'
 		let i = try out.refused.findFirst(l) otherwise return out
@@ -641,26 +641,32 @@ export enum OwnDropKind
 	dropDrained
 end 'OwnDropKind'
 
+// DrainHold is whether the variable of a walk of a drain still holds the current element, which the walk then drops with the
+// rest.
+union DrainHold
+	emptied
+	holds(variable String)
+end 'DrainHold'
+
 // OwnDrop is an implicit drop: the kind, and the name of the variable, parameter or payload it concerns. A walk of a drain
-// (dropDrained) is named by its array, and element is its variable where that still holds the current element, which the
-// walk drops with the rest.
+// (dropDrained) is named by its array, and element is what its variable holds.
 type OwnDrop
 	var kind as OwnDropKind
 	var name as String
-	var element as Option with String
+	var element as DrainHold
 
 	static function make(kind OwnDropKind, consumes name String) returns OwnDrop
-		return OwnDrop{kind: kind, name: name, element: Option.none}
+		return OwnDrop{kind: kind, name: name, element: DrainHold.emptied}
 	end 'make'
 
-	static function drained(consumes name String, consumes element Option with String) returns OwnDrop
+	static function drained(consumes name String, consumes element DrainHold) returns OwnDrop
 		return OwnDrop{kind: OwnDropKind.dropDrained, name: name, element: element}
 	end 'drained'
 
 	function heldText() returns String
 		match element 'held'
-			some(variable) then return "the element '{variable}' holds and "
-			none then return ""
+			holds(variable) then return "the element '{variable}' holds and "
+			emptied then return ""
 		end 'held'
 	end 'heldText'
 
@@ -943,6 +949,12 @@ type OwnWalk
 		return OwnWalk{lets: lets, before: before, after: after}
 	end 'make'
 end 'OwnWalk'
+
+// PassChange is what each pass of a loop changes of what it walks: nothing for a loop that walks no collection so.
+union PassChange
+	unchanged
+	changes(walk OwnWalk)
+end 'PassChange'
 
 // HeldPlace is a place that a function value reaches when it is called, and whether it changes it.
 type HeldPlace
@@ -1302,20 +1314,58 @@ typealias PlaceChanges = Array with PlaceChange
 
 typealias ClosureChanges = table.IntMap with PlaceChanges
 
-// CapturedPlace is a place that a body reaches of a variable, used at node. changedAt is where a closure changes it, or none where
-// it only reads it. method is the method called on the place there (noteReceiver), or none.
+// CapturedUse is what a closure does with a place of a variable it reaches, with the site of its first change of one.
+union CapturedUse
+	reads
+	changes(site diag.U32)
+
+	function isChange() returns bool
+		return match self 'use'
+			changes(_) gives true
+			reads gives false
+		end 'use'
+	end 'isChange'
+end 'CapturedUse'
+
+// CapturedPlace is a place that a body reaches of a variable, used at node. changedAt is what a closure does with it. method is the method called on the place there (noteReceiver), or none.
 type CapturedPlace
 	var path as AccessPath
 	var node as ast.NodeID
-	var changedAt as Option with diag.U32
+	var changedAt as CapturedUse
 	var method as ast.FuncID
 
 	static function make(consumes path AccessPath, node ast.NodeID, method ast.FuncID = ast.noFunc) returns CapturedPlace
-		return CapturedPlace{path: path, node: node, changedAt: Option.none, method: method}
+		return CapturedPlace{path: path, node: node, changedAt: CapturedUse.reads, method: method}
 	end 'make'
 end 'CapturedPlace'
 
 typealias CapturedPlaces = Array with CapturedPlace
+
+// ValueKeeper is what keeps the values that a statement makes: the statement, which drops them at its end, or the binding
+// whose value is walked (keepValue).
+union ValueKeeper
+	statement
+	binding(binding OwnBinding)
+
+	function isBinding() returns bool
+		return match self 'keeper'
+			binding(_) gives true
+			statement gives false
+		end 'keeper'
+	end 'isBinding'
+end 'ValueKeeper'
+
+// TakenApart is the statement taking a tuple apart whose steps the walk is in, where it is in one's.
+union TakenApart
+	outside
+	inside(st ast.NodeID)
+end 'TakenApart'
+
+// RefusedValue is the last expression that gave no value to move, where one did.
+union RefusedValue
+	noRefusal
+	refused(e ast.NodeID)
+end 'RefusedValue'
 
 // Ownership is the pass over one module. It holds the module's checker, which answers which types can be copied and
 // dropped and where the pass marks what it finds consumed, and the errors, for the time it runs.
@@ -1417,9 +1467,9 @@ type Ownership
 	var scopes as OwnScopes
 	var opened as Count
 	var homes as LocalScopes
-	// keeping is the binding whose statement the walk of its value keeps the values for (keepValue), and keeps are the values
-	// the bindings of the function keep, each named by a local.
-	var keeping as Option with OwnBinding
+	// keeping is who keeps the values of the walk, and keeps are the values the bindings of the function keep, each named by a
+	// local.
+	var keeping as ValueKeeper
 	var keeps as OwnKeeps
 	// judging is whether a default is being judged (judgedDefault), for which keepValue says whether a binding could keep a value
 	// and keeps none. heldDefaults are the locals that stand for the holds of lent tries in the defaults of omitted values, by
@@ -1429,9 +1479,8 @@ type Ownership
 	var heldDefaults as ast.NodeLocalListMap
 	var keptDefaults as ast.NodeLocalListMap
 	var judged as ast.KeptValues
-	// destructuring is the statement that takes a tuple apart whose steps the walk is in, which a message about an element
-	// names by the name the program gives it (lentTupleCall).
-	var destructuring as Option with ast.NodeID
+	// destructuring names the statement whose elements a message names by the names the program gives them (lentTupleCall).
+	var destructuring as TakenApart
 	// leavingMatch is the innermost match statement being walked each of whose arms leaves the function (armsAllLeave), or 0:
 	// the ends of owners that an exit inside it leaves are written before it.
 	var leavingMatch as ast.NodeID
@@ -1488,15 +1537,15 @@ type Ownership
 	// walkRefusals counts the refusals that walks of the return laws have made, one the list of errors already held among
 	// them: a loop's body is walked again.
 	var walkRefusals as Count
-	// refusedValue is the last expression that gave no value to move. A binding checks its own
-	// source, since a call may still return a value even when one of its arguments was refused.
-	var refusedValue as Option with ast.NodeID
+	// A binding checks its own source against refusedValue, since a call may still return a value even when one of its
+	// arguments was refused.
+	var refusedValue as RefusedValue
 	// mergeSteps counts the facts and emptied arrays that the joins of paths have walked, which the tests hold to grow with
 	// the states rather than with their squares.
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), deciding: BoolIntMap.new(), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, usedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, handing: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), deciding: BoolIntMap.new(), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), obligedSets: 0 as Count, partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), changedPlaces: PlaceChanges.create(0), closureChanges: ClosureChanges.new(), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, usedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), receiverOf: CallsByReceiver.new(), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: ValueKeeper.statement, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: TakenApart.outside, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, handing: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), overlapsMet: 0 as Count, walkRefusals: 0 as Count, refusedValue: RefusedValue.noRefusal, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1606,10 +1655,11 @@ function checkMethodsOwn(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 end 'checkMethodsOwn'
 
 function checkIfDeclaredOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, isDeclared BoolIntMap)
-	match consumes ast.nodeFunc(p, ms: ms, module: o.c.modID, node: f.id) 'entry'
-		some(fid) then checkIfListed(o, p: p, ms: ms, f: f, fid: fid, isDeclared: isDeclared)
-		none then refusedBefore(o.c, what: "the function '{f.name}' of module {o.c.modID} has no entry")
-	end 'entry'
+	if let fid = try ast.nodeFunc(p, ms: ms, module: o.c.modID, node: f.id) 'entry'
+		checkIfListed(o, p: p, ms: ms, f: f, fid: fid, isDeclared: isDeclared)
+	end 'entry' else 'none'
+		refusedBefore(o.c, what: "the function '{f.name}' of module {o.c.modID} has no entry")
+	end 'none'
 end 'checkIfDeclaredOwn'
 
 function checkIfListed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, isDeclared BoolIntMap)
@@ -1632,7 +1682,7 @@ end 'checkIfListed'
 // value it makes of the default, so a parameter that takes its argument consumes the default, and a fresh value in it needs no
 // drop.
 function checkParamValues(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, f ast.FuncDecl)
-	holdBounds(o.c, p: p, ms: ms, f: fid, scope: Option.none)
+	holdBounds(o.c, p: p, ms: ms, f: fid, scope: ScopeGuard.unguarded)
 	for i in 0 upto f.params.count() 'each'
 		if f.params.get(i).defaultRef != 0 and ast.callerLocationOfDefault(ms.tree(), e: f.params.get(i).defaultRef) == ast.CallerLocation.none 'default'
 			resetOwn(o, fid: ast.noFunc)
@@ -1642,7 +1692,7 @@ function checkParamValues(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 			o.defaultOf = ast.noFunc
 		end 'default'
 	end 'each'
-	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
+	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: ScopeGuard.unguarded)
 end 'checkParamValues'
 
 // checkHeldValue checks e, an expression that a declaration holds outside any function body, as an argument given to dest as
@@ -1656,7 +1706,7 @@ end 'checkHeldValue'
 // checkFunctionOwn checks a function. The checker answers for the function's own bounds on its type's parameters from
 // here on.
 function checkFunctionOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, body diag.U32, paramSites ast.NodeIDList)
-	holdBounds(o.c, p: p, ms: ms, f: fid, scope: Option.none)
+	holdBounds(o.c, p: p, ms: ms, f: fid, scope: ScopeGuard.unguarded)
 	o.guarded = fid if isGuardedMethod(p, ms: ms, from: o.c.modID, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)) else ast.noFunc
 	run(o, p: p, ms: ms, fid: fid, body: body, paramSites: paramSites)
 end 'checkFunctionOwn'
@@ -1686,9 +1736,9 @@ function resetOwn(mutates o Ownership, fid ast.FuncID)
 	o.scopes.truncate(0)
 	o.opened = 0 as Count
 	if not o.homes.isEmpty() then o.homes = LocalScopes.new()
-	o.keeping = Option.none
+	o.keeping = ValueKeeper.statement
 	o.keeps.truncate(0)
-	o.destructuring = Option.none
+	o.destructuring = TakenApart.outside
 	o.arguing = 0 as Count
 	if not o.changedCaptures.isEmpty() then o.changedCaptures = BoolIntMap.new()
 	o.rebuilds.truncate(0)
@@ -1818,12 +1868,12 @@ end 'failApartAdvised'
 
 // apartCopy is the copy that a refusal of a change of the place held has the reader write in place of e, whose value is that
 // place or lies in it. Where e gives what the place lends, the copy is of that, whose type is the one that is asked for a copy,
-// and not of the place, which may be of another type and may have no copy. It is none where a copy borrows the place still
+// and not of the place, which may be of another type and may have no copy. It misses where a copy borrows the place still
 // (copyBorrows).
-function apartCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, held AccessPath) returns Option with String
-	if pathOf(o, p: p, ms: ms, e: e).isPlace() then return Option.some("{pathText(o, p: p, ms: ms, path: held)}.clone()")
-	if copyBorrows(o, p: p, ms: ms, e: e, root: held.root) then return Option.none
-	return editedText(ms.tree(), e: e, edits: cloneEdits(ms.tree(), e: e))
+function apartCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, held AccessPath) returns String throws ast.Miss
+	if pathOf(o, p: p, ms: ms, e: e).isPlace() then return "{pathText(o, p: p, ms: ms, path: held)}.clone()"
+	if copyBorrows(o, p: p, ms: ms, e: e, root: held.root) then throw ast.Miss.notFound
+	return try editedText(ms.tree(), e: e, edits: cloneEdits(ms.tree(), e: e))
 end 'apartCopy'
 
 // oblige records a local that owns a value of a type that cannot be dropped, and, in a lint, how that value is ended, which
@@ -1928,10 +1978,8 @@ function endingFixFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result == ast.ResultConv.resultBorrowed 'lent'
 		value = 0 as ast.NodeID
 	end 'lent'
-	match consumes endingOf(o.c, p: p, ms: ms, t: t, depth: 0) 'ending'
-		some(ending) then return endingFix(ms, p: p, fn: o.fn, at: site, name: d.name, call: endingCall(d.name, ending: ending), label: "{d.name}Ended", value: value, sole: ending.sole)
-		none then return diag.Fix.none()
-	end 'ending'
+	let ending = try endingOf(o.c, p: p, ms: ms, t: t, depth: 0) otherwise return diag.Fix.none()
+	return endingFix(ms, p: p, fn: o.fn, at: site, name: d.name, call: endingCall(d.name, ending: ending), label: "{d.name}Ended", value: value, sole: ending.sole)
 end 'endingFixFor'
 
 // namesVariable is whether name is a variable the program declared, which a fix may write: not a field of self, nor a local
@@ -1961,9 +2009,7 @@ type EndingCalls
 
 	// add notes the call that ends the value written name, of type t, and says whether its type has one way to end it.
 	export function add(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, t ast.TypeID, depth Count) returns bool
-		let found = endingOf(c, p: p, ms: ms, t: t, depth: depth)
-		if not found.isSome() then return false
-		let ending = found.clone().unwrap()
+		let ending = try endingOf(c, p: p, ms: ms, t: t, depth: depth) otherwise return false
 		self.sole = self.sole and ending.sole
 		self.calls.push(endingCall(name, ending: ending))
 		return true
@@ -1977,10 +2023,10 @@ let endingParts = 4 as Count
 // its `close` where it has others without parameters too (a TlsStream's closeAfterDraining), else its one destructor without
 // parameters that gives nothing, where the others give what the caller takes on (a MachinePin's release beside the surrender
 // that gives its token), or, for a record without destructors, the ending of its one part that cannot be dropped
-// (`.file.close()`); none where there is no single such way.
-function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, depth Count) returns Option with Ending
+// (`.file.close()`). It misses where there is no single such way.
+function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, depth Count) returns Ending throws ast.Miss
 	if depth >= endingParts or ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record 'opaque'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'opaque'
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
 	var ended = false
@@ -2008,17 +2054,17 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		end 'destructor'
 	end 'methods'
 	if ended 'destructors'
-		if nullary.count() > 1 and closes then return Option.some(Ending.make(".close()", fails: closeThrows, sole: false))
+		if nullary.count() > 1 and closes then return Ending.make(".close()", fails: closeThrows, sole: false)
 		if nullary.count() > 1 and silent.count() == 1 'silentOne'
 			for only in silent 'onlySilent'
-				return Option.some(Ending.make(".{only}()", fails: silentThrows, sole: false))
+				return Ending.make(".{only}()", fails: silentThrows, sole: false)
 			end 'onlySilent'
 		end 'silentOne'
-		if nullary.count() != 1 then return Option.none
+		if nullary.count() != 1 then throw ast.Miss.notFound
 		for only in nullary 'only'
-			return Option.some(Ending.make(".{only}()", fails: throwing, sole: true))
+			return Ending.make(".{only}()", fails: throwing, sole: true)
 		end 'only'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'destructors'
 	var parts = ast.StringList.create(0)
 	var partType = ast.noType
@@ -2029,14 +2075,12 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			partType = fTy
 		end 'linear'
 	end 'fields'
-	if parts.count() != 1 then return Option.none
+	if parts.count() != 1 then throw ast.Miss.notFound
 	for part in parts 'part'
-		match consumes endingOf(c, p: p, ms: ms, t: partType, depth: depth + 1) 'inner'
-			some(ending) then return Option.some(Ending.make(".{part}{ending.path}", fails: ending.fails, sole: ending.sole))
-			none then return Option.none
-		end 'inner'
+		let ending = try endingOf(c, p: p, ms: ms, t: partType, depth: depth + 1)
+		return Ending.make(".{part}{ending.path}", fails: ending.fails, sole: ending.sole)
 	end 'part'
-	return Option.none
+	throw ast.Miss.notFound
 end 'endingOf'
 
 // holdsNothingToEnd is whether e writes a value that holds nothing to end, whatever its type may hold: a union's case whose
@@ -2255,10 +2299,8 @@ function joinPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let other = aroundLoop(b) if loopBack else b
 	var out = mergeOwn(a, b: other, steps: o.mergeSteps)
 	for l in spentOnSome 'maybes'
-		match out.find(l) 'fact'
-			some(j) then out.factAt(j).maybe = true
-			none then panic("ownership: a local that holds nothing on one path has no fact past the join")
-		end 'fact'
+		let j = try out.find(l) otherwise panic("ownership: a local that holds nothing on one path has no fact past the join")
+		out.factAt(j).maybe = true
 	end 'maybes'
 	return out
 end 'joinPaths'
@@ -2344,9 +2386,14 @@ function reportHeldMisfits(mutates o Ownership)
 	end 'each'
 end 'reportHeldMisfits'
 
-// dropSaidOfSite takes back the errors of this function that the pass reported at site: those of the code only, where one
-// is given.
-function dropSaidOfSite(mutates o Ownership, site diag.Site, only Option with String = Option.none)
+// SaidCode is which of the errors at a site are asked after.
+union SaidCode
+	anyCode
+	onlyCode(code String)
+end 'SaidCode'
+
+// dropSaidOfSite takes back the errors of this function that the pass reported at site, those that only asks after.
+function dropSaidOfSite(mutates o Ownership, site diag.Site, only SaidCode = SaidCode.anyCode)
 	var kept = diag.ErrorList.create(0)
 	var dropped = false
 	for i in 0 upto o.errs.count() 'each'
@@ -2362,7 +2409,7 @@ end 'dropSaidOfSite'
 // saidAt is whether this function has an error of the code at site.
 function saidAt(o Ownership, site diag.Site, code String) returns bool
 	for i in o.errsMark upto o.errs.count() 'each'
-		if saysAt(o.errs.get(i), site: site, code: Option.some(code.clone())) then return true
+		if saysAt(o.errs.get(i), site: site, code: SaidCode.onlyCode(code.clone())) then return true
 	end 'each'
 	return false
 end 'saidAt'
@@ -2375,12 +2422,12 @@ function saidOfSite(o Ownership, site diag.Site) returns bool
 	return false
 end 'saidOfSite'
 
-// saysAt is whether err is at site, and of the code where one is given.
-function saysAt(err diag.CompileError, site diag.Site, code Option with String = Option.none) returns bool
+// saysAt is whether err is at site, and of the codes that code asks after.
+function saysAt(err diag.CompileError, site diag.Site, code SaidCode = SaidCode.anyCode) returns bool
 	if err.site.module != site.module or err.site.offset != site.offset then return false
 	return match code 'code'
-		some(wanted) gives err.code == wanted
-		none gives true
+		onlyCode(wanted) gives err.code == wanted
+		anyCode gives true
 	end 'code'
 end 'saysAt'
 
@@ -2537,7 +2584,7 @@ end 'requireSetsInitialised'
 // checkValueUnlessAbandoned checks the value of the constant cd, which has none where a syntax error abandoned it.
 function checkValueUnlessAbandoned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, cd ast.ConstDecl)
 	if ms.tree().isAbandoned(cd.id) then return
-	let scope = memberScope(p, ms: ms, ref: ast.DeclRef.make(o.c.modID, ordinal: ord))
+	let scope = try ScopeGuard.guarded(try memberScope(p, ms: ms, ref: ast.DeclRef.make(o.c.modID, ordinal: ord))) otherwise ScopeGuard.unguarded
 	checkValue(o, p: p, ms: ms, e: cd.value, name: cd.name, scope: scope)
 end 'checkValueUnlessAbandoned'
 
@@ -2562,7 +2609,7 @@ function checkRawValueExprs(mutates o Ownership, p ast.Project, mutates ms ast.M
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).cases.count() 'each'
 		let e = ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).rawExpr
 		if e != 0 'written'
-			checkValue(o, p: p, ms: ms, e: e, name: ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).name.clone(), scope: Option.none)
+			checkValue(o, p: p, ms: ms, e: e, name: ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).name.clone(), scope: ScopeGuard.unguarded)
 		end 'written'
 	end 'each'
 end 'checkRawValueExprs'
@@ -2573,14 +2620,14 @@ function checkFieldValues(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 			let e = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
 			let name = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name.clone()
 			judgeHeldDefault(o, p: p, ms: ms, e: e)
-			checkValue(o, p: p, ms: ms, e: e, name: name, scope: Option.none)
+			checkValue(o, p: p, ms: ms, e: e, name: name, scope: ScopeGuard.unguarded)
 		end 'given'
 	end 'each'
 end 'checkFieldValues'
 
 // judgeHeldDefault judges what e, the default of a field, lends (judgedDefault), outside any function.
 function judgeHeldDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
-	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
+	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: ScopeGuard.unguarded)
 	resetOwn(o, fid: ast.noFunc)
 	_ = judgedDefault(o, p: p, ms: ms, e: e)
 end 'judgeHeldDefault'
@@ -2592,8 +2639,8 @@ function judgeFieldDefaults(mutates o Ownership, p ast.Project, mutates ms ast.M
 	end 'each'
 end 'judgeFieldDefaults'
 
-function checkValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, consumes scope Option with ExtensionScope)
+function checkValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, consumes scope ScopeGuard)
 	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: scope)
 	checkHeldValue(o, p: p, ms: ms, e: e, conv: ast.Convention.convConsumes, dest: OwnDest.make(OwnDestKind.destField, name: name.clone()))
-	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
+	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: ScopeGuard.unguarded)
 end 'checkValue'

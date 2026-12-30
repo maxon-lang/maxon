@@ -33,7 +33,7 @@
 
 	// requestOf is a run of a program for as long as is told, by default one that is for a hang alone, with a goal that nothing reaches.
 	function requestOf(consumes launch ProgramLaunch, timeoutMs Count = childWaitMs, file FilePath = FilePath.init(noFile)) returns ProfileRequest
-		return ProfileRequest.make(launch, timeoutMs: timeoutMs as DurationMs, captureGoal: Option.some(unreachedGoal), rateHz: 100, file: file.clone())
+		return ProfileRequest.make(launch, timeoutMs: timeoutMs as DurationMs, captureGoal: CaptureGoal.stated(unreachedGoal), rateHz: 100, file: file.clone())
 	end 'requestOf'
 
 	function unlooked() returns mxdbg.MxcpuGrowth
@@ -64,17 +64,17 @@
 	// reportOver is the report of a file that a run left, whole or cut off.
 	function reportOver(run ProfiledRun, cut bool = false, status mxdbg.MxcpuStatus = mxdbg.MxcpuStatus.completed) returns ProfileReport
 		let data = cpuDataOf(cutSamples(), status: status, cut: cut)
-		return try cpuReportOf(cpuTestSidecar(), data: data, executable: "app.exe", minPercent: 0.0, run: Option.some(run.clone())) otherwise (e) 'refused'
+		return try cpuReportOf(cpuTestSidecar(), data: data, executable: "app.exe", minPercent: 0.0, run: RunSeen.watched(run.clone())) otherwise (e) 'refused'
 			panic("the file of a run is refused: {e.text()}")
 		end 'refused'
 	end 'reportOver'
 
-	function runSeen(consumes exit Option with ProgramExit, consumes endedAt Option with ProfileCaptureGoal = Option.none) returns ProfiledRun
-		return ProfiledRun.make(exit, endedAt: endedAt, billedNanos: Option.some(1500000000 as Count), unended: Option.none)
+	function runSeen(consumes exit RunExit, consumes endedAt GoalKill = GoalKill.unkilled) returns ProfiledRun
+		return ProfiledRun.make(exit, endedAt: endedAt, bill: ReapBill.billed(1500000000 as Count), unended: toolchild.EndedTree.whole)
 	end 'runSeen'
 
-	function exitedWith(code Count) returns Option with ProgramExit
-		return Option.some(ProgramExit.exited(code))
+	function exitedWith(code Count) returns RunExit
+		return RunExit.seen(ProgramExit.exited(code))
 	end 'exitedWith'
 
 	// foreverMs is a timeout that no test comes to.
@@ -117,11 +117,11 @@
 		try expectEnding(reportOver(runSeen(exitedWith(3))), inText: ["target exit code: 3\n", "cpu billed: 1.5s from "], notInText: ["PARTIAL"], inJson: "\"targetExitCode\":3,\"runCompleted\":true,", exit: profileCompleted, what: "a program that ended by itself")
 		try expectEnding(reportOver(runSeen(exitedWith(1)), status: mxdbg.MxcpuStatus.aborted), inText: ["target exit code: 1\n", "PARTIAL: the program failed, or a write of the profile's file did"], notInText: ["ended at"], inJson: "\"targetExitCode\":1,\"runCompleted\":false,", exit: profileIncomplete, what: "a program that panicked")
 		try expectEnding(reportOver(runSeen(exitedWith(137)), cut: true), inText: ["target exit code: 137\n", "PARTIAL: the profile file was cut off before its end record"], notInText: ["ended at"], inJson: "\"targetExitCode\":137,\"runCompleted\":false,", exit: profileIncomplete, what: "a program killed from outside")
-		try expectEnding(reportOver(runSeen(Option.none), status: mxdbg.MxcpuStatus.aborted), inText: ["PARTIAL: the program failed, or a write of the profile's file did"], notInText: ["target exit code", "still running"], inJson: "\"runCompleted\":false,", exit: profileIncomplete, what: "a program that ran on though a write of its profile failed")
-		try expectEnding(reportOver(runSeen(Option.none, endedAt: Option.some(200)), cut: true), inText: ["ended at 200 captures"], notInText: ["target exit code", "PARTIAL"], inJson: "\"endedAtCaptures\":200,\"runCompleted\":false,", exit: profileCompleted, what: "a program killed at its goal whose end came past the timeout")
-		try expectEnding(reportOver(runSeen(Option.none), cut: true), inText: ["PARTIAL: the program was still running when sampling stopped"], notInText: ["target exit code"], inJson: "\"runCompleted\":false,", exit: profileIncomplete, what: "a program past its timeout")
-		try expectEnding(reportOver(runSeen(exitedWith(137), endedAt: Option.some(200)), cut: true), inText: ["ended at 200 captures"], notInText: ["target exit code", "PARTIAL"], inJson: "\"endedAtCaptures\":200,\"runCompleted\":false,", exit: profileCompleted, what: "a program that the profile killed at its goal")
-		try expectEnding(reportOver(runSeen(exitedWith(0), endedAt: Option.some(200))), inText: ["target exit code: 0\n"], notInText: ["ended at", "PARTIAL"], inJson: "\"targetExitCode\":0,\"runCompleted\":true,", exit: profileCompleted, what: "a program that ended by itself before the kill reached it")
+		try expectEnding(reportOver(runSeen(RunExit.notSeen), status: mxdbg.MxcpuStatus.aborted), inText: ["PARTIAL: the program failed, or a write of the profile's file did"], notInText: ["target exit code", "still running"], inJson: "\"runCompleted\":false,", exit: profileIncomplete, what: "a program that ran on though a write of its profile failed")
+		try expectEnding(reportOver(runSeen(RunExit.notSeen, endedAt: GoalKill.killedAt(200)), cut: true), inText: ["ended at 200 captures"], notInText: ["target exit code", "PARTIAL"], inJson: "\"endedAtCaptures\":200,\"runCompleted\":false,", exit: profileCompleted, what: "a program killed at its goal whose end came past the timeout")
+		try expectEnding(reportOver(runSeen(RunExit.notSeen), cut: true), inText: ["PARTIAL: the program was still running when sampling stopped"], notInText: ["target exit code"], inJson: "\"runCompleted\":false,", exit: profileIncomplete, what: "a program past its timeout")
+		try expectEnding(reportOver(runSeen(exitedWith(137), endedAt: GoalKill.killedAt(200)), cut: true), inText: ["ended at 200 captures"], notInText: ["target exit code", "PARTIAL"], inJson: "\"endedAtCaptures\":200,\"runCompleted\":false,", exit: profileCompleted, what: "a program that the profile killed at its goal")
+		try expectEnding(reportOver(runSeen(exitedWith(0), endedAt: GoalKill.killedAt(200))), inText: ["target exit code: 0\n"], notInText: ["ended at", "PARTIAL"], inJson: "\"targetExitCode\":0,\"runCompleted\":true,", exit: profileCompleted, what: "a program that ended by itself before the kill reached it")
 	end 'how a run ended is joined from its file and from what the profile saw of it'
 
 	test 'a profile of a program built for another target starts nothing'
@@ -133,7 +133,11 @@
 		end 'outcome'
 		if started then panic("a program built for {foreignTarget()} is started")
 		let own = ast.Target.host().name()
-		table.assertEqStr(targetRefusal("prog", builtFor: foreignTarget()).unwrap(), expected: "prog: the program is built for {foreignTarget()}, and this debugger runs on {own}: build it for {own}", label: "the refusal")
+		var refused = ""
+		try requireHostTarget("prog", builtFor: foreignTarget()) otherwise (fault) 'refused'
+			refused = fault.message()
+		end 'refused'
+		table.assertEqStr(refused, expected: "prog: the program is built for {foreignTarget()}, and this debugger runs on {own}: build it for {own}", label: "the refusal")
 	end 'a profile of a program built for another target starts nothing'
 
 	test 'a profile starts a program untraced and takes its output and its exit'
@@ -146,22 +150,22 @@
 	test 'a profile whose program ended exits with its own code'
 		var child = startedChild(endingLaunch())
 		let run = runOf(child, request: requestOf(endingLaunch()))
-		try Expect.isFalse(run.unended.isSome(), message: "the program's tree is left")
-		try Expect.equal(toolchild.saidEndedCode("test", unended: run.unended, code: profileCodeOf(reportOver(run).run.ending)), expected: profileCompleted, message: "a report over a program that ended")
+		try Expect.isTrue(run.unended.isWhole(), message: "the program's tree is left")
+		try Expect.equal(toolchild.saidEndedCode("test", tree: run.unended.clone(), code: profileCodeOf(reportOver(run).run.ending)), expected: profileCompleted, message: "a report over a program that ended")
 	end 'a profile whose program ended exits with its own code'
 
 	test 'a profile ends its program at the timeout, and says of a run with no file why there may be none'
 		var child = startedChild(runningLaunch())
 		let run = runOf(child, request: requestOf(runningLaunch(), timeoutMs: 1))
-		try Expect.isFalse(run.exit.isSome(), message: "a program past its timeout has an exit")
-		try Expect.isTrue(child.ended and not run.unended.isSome(), message: "the program is ended")
+		try Expect.isFalse(run.exit.isSeen(), message: "a program past its timeout has an exit")
+		try Expect.isTrue(child.ended and run.unended.isWhole(), message: "the program is ended")
 		let first = "before the first write to the profile's file"
 		let empty = "{first}, or that write failed, as on a full disk"
 		let why = "{first}, or it runs with privileges that its starter has not (set-user-id) and so obeys no MAXON_CPU_PROFILE"
 		try Expect.equal(run.wroteNone("app", begun: true), expected: "app wrote no profile: the profile ended it at its timeout {empty}", message: "the words of a file that was made and is empty")
 		try Expect.equal(run.wroteNone("app", begun: false), expected: "app wrote no profile: the profile ended it at its timeout {why}", message: "the timeout's words")
 		try Expect.equal(runSeen(exitedWith(4)).wroteNone("app", begun: false), expected: "app wrote no profile: it ended with exit code 4 {why}", message: "the words of an exit")
-		try Expect.equal(runSeen(Option.some(ProgramExit.lost(LossReason.exitUntold))).wroteNone("app", begun: false), expected: "app wrote no profile: it ended, its exit code lost, {why}", message: "the words of a lost exit")
+		try Expect.equal(runSeen(RunExit.seen(ProgramExit.lost(LossReason.exitUntold))).wroteNone("app", begun: false), expected: "app wrote no profile: it ended, its exit code lost, {why}", message: "the words of a lost exit")
 	end 'a profile ends its program at the timeout, and says of a run with no file why there may be none'
 
 	test 'a profile that hears the loss of its program s exit while it runs is partial, says why, ends the program and exits 1'
@@ -171,13 +175,16 @@
 		try expectLost(report, partial: goneRunningPartial, what: "a loss heard while the program ran")
 		try Expect.contains(report.json(), needle: goneRunningJson, message: "the JSON of it: {report.json()}")
 		try Expect.isFalse(report.text().contains("target exit code"), message: "a lost exit has a code: {report.text()}")
-		try Expect.isTrue(child.ended and not run.unended.isSome(), message: "the program that ran on is ended")
+		try Expect.isTrue(child.ended and run.unended.isWhole(), message: "the program that ran on is ended")
 	end 'a profile that hears the loss of its program s exit while it runs is partial, says why, ends the program and exits 1'
 
 	test 'a profile whose program s exit has come is not partial though the loss is heard too'
 		var child = startedChild(endingLaunch())
-		let refused = child.waitRefusal()
-		try Expect.isFalse(refused.isSome(), message: "the program's exit does not come")
+		var came = true
+		try child.requireStatus() otherwise 'untold'
+			came = false
+		end 'untold'
+		try Expect.isTrue(came, message: "the program's exit does not come")
 		let report = reportOver(lossHeardRun(child))
 		try expectEnding(report, inText: ["target exit code: 0\n"], notInText: ["PARTIAL"], inJson: "\"targetExitCode\":0,", exit: profileCompleted, what: "a run whose exit is known")
 	end 'a profile whose program s exit has come is not partial though the loss is heard too'
@@ -197,12 +204,15 @@
 		let launch = ProgramLaunch.make(built.exe.path.clone(), arguments: [profile.path.clone(), records.path.clone()])
 		var child = startedChild(launch)
 		var request = requestOf(launch, timeoutMs: floodBoundMs, file: profile)
-		request.captureGoal = Option.some(floodedSamples)
+		request.captureGoal = CaptureGoal.stated(floodedSamples)
 		let run = runOf(child, request: request)
 		built.discard()
 		discarded(records)
 		discarded(profile)
-		try Expect.isTrue(run.endedAt.holds(floodedSamples), message: "the program waits on its pipe")
+		match run.endedAt 'kill'
+			unkilled then try Expect.fail("the program waits on its pipe")
+			killedAt(goal) then try Expect.equal(goal, expected: floodedSamples, message: "the goal that ended the program")
+		end 'kill'
 	end 'a program that writes much does not wait on its pipe while the profile looks at its file'
 
 	test 'a run with a goal ends a program that runs on though a write of its profile has failed'
@@ -212,21 +222,21 @@
 		var child = startedChild(runningLaunch())
 		let run = runOf(child, request: requestOf(runningLaunch(), timeoutMs: foreverMs, file: profile))
 		discarded(profile)
-		try Expect.isTrue(child.ended and not run.unended.isSome(), message: "the program is ended")
-		try Expect.isFalse(run.exit.isSome(), message: "a program that the profile ended has an exit of its own")
+		try Expect.isTrue(child.ended and run.unended.isWhole(), message: "the program is ended")
+		try Expect.isFalse(run.exit.isSeen(), message: "a program that the profile ended has an exit of its own")
 		try expectEnding(reportOver(run, status: mxdbg.MxcpuStatus.aborted), inText: ["PARTIAL: the program failed, or a write of the profile's file did"], notInText: ["target exit code"], inJson: "\"runCompleted\":false,", exit: profileIncomplete, what: "a run whose file took no more writes")
 	end 'a run with a goal ends a program that runs on though a write of its profile has failed'
 
 	test 'a lost exit that the poll of the program gives is partial too, unless the profile killed the program at its goal'
-		let lost = Option.some(ProgramExit.lost(LossReason.exitUntold))
+		let lost = RunExit.seen(ProgramExit.lost(LossReason.exitUntold))
 		try expectLost(reportOver(runSeen(lost.clone())), partial: untoldPartial, what: "an exit lost to the poll")
-		let atGoal = reportOver(runSeen(lost, endedAt: Option.some(200)), cut: true)
+		let atGoal = reportOver(runSeen(lost, endedAt: GoalKill.killedAt(200)), cut: true)
 		try Expect.contains(atGoal.text(), needle: "ended at 200 captures", message: "a program the profile killed at its goal: {atGoal.text()}")
 		try Expect.equal(profileCodeOf(atGoal.run.ending), expected: profileCompleted, message: "the profile's own code at the goal")
 	end 'a lost exit that the poll of the program gives is partial too, unless the profile killed the program at its goal'
 
 	test 'a refused profile s code is above its own where the refusal names a program left running'
-		let abandoned = refusedProfile(LaunchRefusal.abandoned("not started", unended: Option.some("it runs on")))
+		let abandoned = refusedProfile(LaunchRefusal.abandoned("not started", unended: toolchild.EndedTree.partly("it runs on")))
 		try Expect.equal(abandoned, expected: commandline.treeNotEndedExitCode, message: "a launch refused over a program left running")
 		try Expect.equal(refusedProfile(LaunchRefusal.unstarted("not started")), expected: profileIncomplete, message: "a launch refused with no program started")
 	end 'a refused profile s code is above its own where the refusal names a program left running'

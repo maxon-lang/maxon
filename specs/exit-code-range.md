@@ -1726,17 +1726,29 @@ error E3005: specs/exit-code-range/error.a-loop-counter-past-posix-is-not-assign
 
 <!-- test: a-loop-counter-past-posix-is-an-option-on-windows -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
-The same for an `Option with ExitCode`.
+The same for a `Status with ExitCode`.
 ```maxon
 typealias Wide = int(0 to u32.max)
 
 function main() returns ExitCode
-	var o = Option.some(0 as ExitCode)
+	var o = Status.some(0 as ExitCode)
 	for i in 0 to 300 'l'
-		o = Option.some(i)
+		o = Status.some(i)
 	end 'l'
 	return o.unwrap()
 end 'main'
+
+union Status uses T
+	some(value T)
+	none
+
+	function unwrap(consumes self) returns T
+		match consumes self 'status'
+			some(v) then return v
+			none then panic("missing exit status")
+		end 'status'
+	end 'unwrap'
+end 'Status'
 ```
 ```exitcode
 300
@@ -1749,12 +1761,24 @@ The Linux, macOS and WASI half of the case above.
 typealias Wide = int(0 to u32.max)
 
 function main() returns ExitCode
-	var o = Option.some(0 as ExitCode)
+	var o = Status.some(0 as ExitCode)
 	for i in 0 to 300 'l'
-		o = Option.some(i)
+		o = Status.some(i)
 	end 'l'
 	return o.unwrap()
 end 'main'
+
+union Status uses T
+	some(value T)
+	none
+
+	function unwrap(consumes self) returns T
+		match consumes self 'status'
+			some(v) then return v
+			none then panic("missing exit status")
+		end 'status'
+	end 'unwrap'
+end 'Status'
 ```
 ```maxoncstderr
 error E3005: specs/exit-code-range/error.a-loop-counter-past-posix-is-no-option-on-posix.maxon:7:20: Value 300 is outside the range of 'ExitCode' (int(0 to 255)) — 'ExitCode' does not hold every value of 'int(0 to 300)': cast it with 'as ExitCode', which fails or converts a value outside 'ExitCode', or give it a type that 'ExitCode' holds

@@ -68,7 +68,7 @@ end 'selfRecord'
 // isSelfFieldName is whether name is a field of the record that the method fn belongs to.
 function isSelfFieldName(p ast.Project, ms ast.ModuleState, fn ast.FuncID, name String) returns bool
 	let rt = selfRecord(p, ms: ms, fn: fn)
-	return rt != ast.noType and ast.fieldNamed(p, ms: ms, from: ms.module, t: rt, name: name).isSome()
+	return rt != ast.noType and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name)
 end 'isSelfFieldName'
 
 function nominalRecordOrNone(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
@@ -80,7 +80,7 @@ end 'nominalRecordOrNone'
 function bindLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes entry ast.LocalEntry, off diag.U32, mutates errs diag.ErrorList) returns ast.LocalID
 	let name = entry.name.clone()
 	let rt = selfRecord(p, ms: ms, fn: c.fn)
-	if rt != ast.noType and ast.fieldNamed(p, ms: ms, from: ms.module, t: rt, name: name).isSome() 'shadows'
+	if rt != ast.noType and ast.hasFieldNamed(p, ms: ms, from: ms.module, t: rt, name: name) 'shadows'
 		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.localShadowsSelfField(name, typeName: ast.typeEntry(ms.types, reads: p.types, t: rt).name), errs: errs)
 		return ast.noLocal
 	end 'shadows'
@@ -232,7 +232,7 @@ function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	// A constant subject is matched as the anonymous 64-bit integer its patterns are held to (patternTarget): one that does
 	// not fit it would be matched by the pattern its bits make.
 	if isConstInt(p, ms: ms, t: st) and not coerceExpected(c, p: p, ms: ms, node: subject, src: st, target: patternTarget(p, ms: ms, st: st), errs: errs) then return false
-	if ast.matchDomainOf(ms.types, reads: p.types, t: st).isSome() then return true
+	if ast.hasMatchDomain(ms.types, reads: p.types, t: st) then return true
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	if ms.tree().listLen(armsRef) > 0 'arms'
 		let patternsRef = ast.matchArmPatternsRef(ms.tree(), id: ms.tree().listAt(armsRef, index: 0) as ast.NodeID)
@@ -241,7 +241,7 @@ function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			let mark = errs.count()
 			if ast.patternForm(ms.tree(), id: first) == ast.PatternKind.patLiteral 'literal'
 				var state = MatchState.make(operandBrand(c, p: p, ms: ms, e: subject, t: st))
-				checkLiteralPattern(c, p: p, ms: ms, pattern: first, st: st, state: state, errs: errs)
+				_ = checkPatternOperand(c, p: p, ms: ms, node: ast.patternValue(ms.tree(), id: first), st: st, domain: SubjectDomain.noDomain, state: state, errs: errs)
 			end 'literal'
 			if failedSince(errs, mark: mark) then return false
 		end 'patterns'
@@ -276,7 +276,7 @@ function checkArmScoped(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let at = c.standingArms.count()
 	if isExpr 'stands'
 		c.standingArms.push(StandingArm.make((try c.blocks.last() otherwise panic("check: an arm in the block of no match")).clone(), outer: outer.clone()))
-		branches.arm = Option.some(at)
+		branches.arm = ArmAround.arm(at)
 	end 'stands'
 	checkArm(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, state: state, branches: branches, errs: errs)
 	branches.arm = outer
@@ -305,9 +305,8 @@ function checkArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			return
 		end 'inExpr'
 		let action = ast.matchArmAction(ms.tree(), id: arm)
-		let block = blockStatementKeyword(ms.tree().kindOf(action))
-		if block.isSome() 'block'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: action), code: diag.errMatchBlockStatement, msg: diag.matchBlockStatement(block.unwrap()), errs: errs)
+		if let block = try blockStatementKeyword(ms.tree().kindOf(action)) 'block'
+			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: action), code: diag.errMatchBlockStatement, msg: diag.matchBlockStatement(block), errs: errs)
 			return
 		end 'block'
 		if ms.tree().kindOf(action) == ast.NodeKind.tryStmt 'tryBlock'
@@ -354,13 +353,13 @@ function blockHandlerOf(tree ast.Tree, action ast.NodeID) returns ast.NodeID
 	end 'failure'
 end 'blockHandlerOf'
 
-// blockStatementKeyword is the word that opens a statement that holds a block, or none for one that does not.
-function blockStatementKeyword(kind ast.NodeKind) returns Option with String
-	if kind == ast.NodeKind.ifStmt or kind == ast.NodeKind.ifTryStmt then return Option.some("if")
-	if kind == ast.NodeKind.whileStmt then return Option.some("while")
-	if kind == ast.NodeKind.forStmt then return Option.some("for")
-	if kind == ast.NodeKind.matchStmt then return Option.some("match")
-	return Option.none
+// blockStatementKeyword is the word that opens a statement that holds a block. It throws for one that holds none.
+function blockStatementKeyword(kind ast.NodeKind) returns String throws ast.Miss
+	if kind == ast.NodeKind.ifStmt or kind == ast.NodeKind.ifTryStmt then return "if"
+	if kind == ast.NodeKind.whileStmt then return "while"
+	if kind == ast.NodeKind.forStmt then return "for"
+	if kind == ast.NodeKind.matchStmt then return "match"
+	throw ast.Miss.notFound
 end 'blockStatementKeyword'
 
 // expectedGiven is the type of the value node, of type t, that an arm or a branch gives where expect is needed, so that
@@ -391,7 +390,7 @@ function checkExhaustive(c Checker, p ast.Project, ms ast.ModuleState, core ast.
 	// A match that does not cover its subject is reported at the 'end' that closes it.
 	let off = offsetOf(c, p: p, ms: ms, node: ast.matchCoreCloser(ms.tree(), id: core))
 	var leavesOut = false
-	match ast.matchDomainOf(ms.types, reads: p.types, t: st).unwrap() 'domain'
+	match (try ast.matchDomainOf(ms.types, reads: p.types, t: st) otherwise panic("check: a match over a subject that takes no patterns is judged for its coverage")) 'domain'
 		cases then checkCasesExhaustive(c, p: p, ms: ms, core: core, st: st, isExpr: isExpr, state: state, off: off, errs: errs)
 		bool then leavesOut = not (state.sawTrue and state.sawFalse)
 		integer or
@@ -474,16 +473,10 @@ function checkCasePattern(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		return
 	end 'notCases'
 	let orig = ast.originOf(ms.types, reads: p.types, t: st)
-	var caseIdx = 0 as Count
-	let found = ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(caseName)
-	if not found.isSome() 'unknown'
+	let caseIdx = try ast.typeEntry(ms.types, reads: p.types, t: orig).findCase(caseName) otherwise 'unknown'
 		reportUnknownCase(c, p: p, ms: ms, t: st, off: off, caseName: caseName, errs: errs)
 		return
 	end 'unknown'
-	match consumes found 'index'
-		some(i) then caseIdx = i
-		none then break
-	end 'index'
 	var locals = ast.LocalIDList.create(0)
 	if ast.patternHasBindings(ms.tree(), id: pattern) 'binds'
 		if not bindCase(c, p: p, ms: ms, pattern: pattern, st: st, through: state.subject, caseIdx: caseIdx, owned: owned, altCount: altCount, locals: locals, errs: errs) 'bad'
@@ -549,10 +542,10 @@ end 'bindCase'
 
 function checkLiteralPattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
 	let value = ast.patternValue(ms.tree(), id: pattern)
-	let domain = ast.matchDomainOf(ms.types, reads: p.types, t: st)
-	let t = checkPatternOperand(c, p: p, ms: ms, node: value, st: st, domain: domain, state: state, errs: errs)
+	let domain = try ast.matchDomainOf(ms.types, reads: p.types, t: st) otherwise panic("check: a pattern was checked without a match domain")
+	let t = checkPatternOperand(c, p: p, ms: ms, node: value, st: st, domain: SubjectDomain.within(domain), state: state, errs: errs)
 	if t == ast.noType then return
-	match domain.clone().unwrap() 'domain'
+	match domain 'domain'
 		bool then recordBoolPattern(c, p: p, ms: ms, pattern: pattern, value: value, state: state, errs: errs)
 		integer or
 		float then coercePattern(c, p: p, ms: ms, node: value, src: t, st: st, errs: errs)
@@ -577,13 +570,26 @@ function patternTarget(p ast.Project, ms ast.ModuleState, st ast.TypeID) returns
 	return st
 end 'patternTarget'
 
+// SubjectDomain is which literals a match's subject takes as patterns: a subject with no match domain takes none.
+union SubjectDomain
+	noDomain
+	within(domain ast.MatchDomain)
+
+	function takes(tree ast.Tree, node ast.NodeID) returns bool
+		return match self 'subject'
+			within(domain) gives operandFitsDomain(tree, node: node, domain: domain)
+			noDomain gives false
+		end 'subject'
+	end 'takes'
+end 'SubjectDomain'
+
 // checkPatternOperand types the literal at node, a value pattern or a closed bound of a range, and holds it to the subject's
 // domain by its kind (E2028); it gives the literal's type, or none where the literal was refused.
-function checkPatternOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, st ast.TypeID, domain Option with ast.MatchDomain, state MatchState, mutates errs diag.ErrorList) returns ast.TypeID
+function checkPatternOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, st ast.TypeID, domain SubjectDomain, state MatchState, mutates errs diag.ErrorList) returns ast.TypeID
 	let checked = checkExpr(c, p: p, ms: ms, e: node, errs: errs)
 	if checked == ast.noType then return ast.noType
 	let t = integerized(c, p: p, ms: ms, e: node, t: checked, other: st)
-	if operandFitsDomain(ms.tree(), node: node, domain: domain) 'fits'
+	if domain.takes(ms.tree(), node: node) 'fits'
 		if ast.isIntegerSelf(ms.types, reads: p.types, t: st) and not literalIsSigned(c, p: p, ms: ms, e: node, t: t, errs: errs) then return ast.noType
 		return t
 	end 'fits'
@@ -594,11 +600,10 @@ end 'checkPatternOperand'
 
 // operandFitsDomain is whether the literal at node is one that a pattern of the domain may be: an integer takes integer and
 // the character literals that are one code point, a float takes float literals and integer ones, which convert to their double.
-function operandFitsDomain(tree ast.Tree, node ast.NodeID, domain Option with ast.MatchDomain) returns bool
-	if not domain.isSome() then return false
+function operandFitsDomain(tree ast.Tree, node ast.NodeID, domain ast.MatchDomain) returns bool
 	let kind = tree.kindOf(node)
-	return match domain.clone().unwrap() 'domain'
-		integer gives kind == ast.NodeKind.intLit or (kind == ast.NodeKind.charLit and ast.charLitCodepoint(tree, id: node).isSome())
+	return match domain 'domain'
+		integer gives kind == ast.NodeKind.intLit or (kind == ast.NodeKind.charLit and ast.hasCharLitCodepoint(tree, id: node))
 		float gives kind == ast.NodeKind.floatLit or kind == ast.NodeKind.intLit
 		character gives kind == ast.NodeKind.charLit
 		string gives kind == ast.NodeKind.strLit and tree.strIsPlain(ast.strLitPartsRef(tree, id: node))
@@ -634,8 +639,8 @@ end 'recordBoolPattern'
 // checkRangePattern holds a range pattern to a subject that its values are ordered in, and each closed bound to the domain of
 // the subject; an open bound is no literal and is held to nothing.
 function checkRangePattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, pattern ast.NodeID, st ast.TypeID, state MatchState, mutates errs diag.ErrorList)
-	let domain = ast.matchDomainOf(ms.types, reads: p.types, t: st)
-	let ordered = match domain.clone().unwrap() 'domain'
+	let domain = try ast.matchDomainOf(ms.types, reads: p.types, t: st) otherwise panic("check: a pattern was checked without a match domain")
+	let ordered = match domain 'domain'
 		integer or
 		float or
 		character gives true
@@ -651,9 +656,9 @@ function checkRangePattern(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	// refused where its type is known, and an instance of `Self` decides it where it is not (testInstanceRange).
 	for node in [ast.patternValue(ms.tree(), id: pattern), ast.patternHigh(ms.tree(), id: pattern)] 'bounds'
 		if node == 0 then continue 'bounds'
-		let t = checkPatternOperand(c, p: p, ms: ms, node: node, st: st, domain: domain, state: state, errs: errs)
+		let t = checkPatternOperand(c, p: p, ms: ms, node: node, st: st, domain: SubjectDomain.within(domain), state: state, errs: errs)
 		if t == ast.noType then return
-		if domain.clone().unwrap() == ast.MatchDomain.character then continue 'bounds'
+		if domain == ast.MatchDomain.character then continue 'bounds'
 		coercePattern(c, p: p, ms: ms, node: node, src: t, st: st, errs: errs)
 	end 'bounds'
 end 'checkRangePattern'

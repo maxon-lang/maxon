@@ -4,7 +4,10 @@ let ExitBoundMs = 60000 as WaitDeadlineMs
 
 let ProgramEndHoldVariable = "MAXON_PROGRAM_END_HOLD"
 
-public typealias KeptReader = Option with ChildOutputReader
+public union KeptReader
+	open(reader ChildOutputReader)
+	abandoned
+end 'KeptReader'
 
 typealias HeardRead = (ChildOutputReader, String)
 
@@ -24,21 +27,21 @@ function stderrUntil(consumes reader ChildOutputReader, consumes needle String) 
 end 'stderrUntil'
 
 // waitedFor is stderrUntil within boundMs, read beside this strand so that a build that says nothing fails the wait here
-// and not by the runner's kill of the whole process. The reader is none when the bound passed, and is abandoned with the read.
+// and not by the runner's kill of the whole process. The reader is abandoned with the read when the bound passes.
 public function waitedFor(consumes reader ChildOutputReader, needle String, boundMs DurationMs = WaitingLineBoundMs) returns (KeptReader, String)
 	let target = needle.clone()
 	var pending = BoundedWork.of(async stderrUntil(reader, needle: target))
-	if not pending.endedWithin(boundMs) then return (KeptReader.none, "")
+	if not pending.endedWithin(boundMs) then return (KeptReader.abandoned, "")
 	let (kept, heard) = pending.value()
-	return (KeptReader.some(kept), heard)
+	return (KeptReader.open(kept), heard)
 end 'waitedFor'
 
 // heardAgain reads on from a standard error an earlier wait kept until it says needle (waitedFor); one the earlier wait abandoned
 // stays abandoned and is heard to say nothing.
 public function heardAgain(consumes kept KeptReader, needle String) returns (KeptReader, String)
 	match consumes kept 'kept'
-		some(reader) then return waitedFor(reader, needle: needle)
-		none then return (KeptReader.none, "")
+		open(reader) then return waitedFor(reader, needle: needle)
+		abandoned then return (KeptReader.abandoned, "")
 	end 'kept'
 end 'heardAgain'
 
@@ -99,8 +102,8 @@ end 'signalledAtProgramEnd'
 // it wrote.
 public function finishedAfterRelease(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes kept KeptReader, heard String, what String, hold String, boundMs WaitDeadlineMs = ExitBoundMs) returns HeldRun throws TestFailure
 	match consumes kept 'kept'
-		some(stderr) then return try finishedReading(build, stdout: stdout, stderr: stderr, heard: heard, what: what, hold: hold, boundMs: boundMs)
-		none then try abandoned(build, reason: "{what} did not say on standard error what the test waited for, within the wait's bound, while {hold}.")
+		open(stderr) then return try finishedReading(build, stdout: stdout, stderr: stderr, heard: heard, what: what, hold: hold, boundMs: boundMs)
+		abandoned then try abandoned(build, reason: "{what} did not say on standard error what the test waited for, within the wait's bound, while {hold}.")
 	end 'kept'
 	panic("harness: an abandoned build throws")
 end 'finishedAfterRelease'

@@ -1,10 +1,36 @@
 // How the unwinder of macOS finds its way out of the code of a part. An image has one table of that for all of its code, so the rows of compact
 // unwinding that are live with their code are no bytes of the part: they are kept here by the places of the part, for the table.
 
+// UnwindPersonality is the personality routine of a row, by its place among the part's, where the row names one.
+export union UnwindPersonality
+	noRoutine
+	listed(at Count)
+
+	export function isListed() returns bool
+		return match self 'routine'
+			noRoutine gives false
+			listed gives true
+		end 'routine'
+	end 'isListed'
+end 'UnwindPersonality'
+
+// UnwindHandlers is the table that a row's personality routine reads, where the row names one.
+export union UnwindHandlers
+	noTable
+	placed(at PartAddress)
+
+	export function isPlaced() returns bool
+		return match self 'table'
+			noTable gives false
+			placed gives true
+		end 'table'
+	end 'isPlaced'
+end 'UnwindHandlers'
+
 // UnwindWay is how the code of a row is unwound.
 export union UnwindWay
-	// By a compact encoding, with the personality routine, by its place among the part's, and the table that the routine reads.
-	compact(encoding Count, personality Option with Count, handlers Option with PartAddress)
+	// By a compact encoding, with the personality routine and the table that the routine reads.
+	compact(encoding Count, personality UnwindPersonality, handlers UnwindHandlers)
 	// By this entry of call frames, which names the routine and its table itself.
 	callFrames(entry PartAddress)
 end 'UnwindWay'
@@ -36,45 +62,48 @@ typealias PartPersonalities = Array with PartPersonality
 
 // addUnwind takes a row of compact unwinding into the layout, whose pieces all have their places.
 function addUnwind(mutates layout PartLayout, row Count) throws PartRefusal
-	let code = rowPlace(layout, row: row, field: machoRowFunctionAt).unwrap()
+	let code = try rowPlace(layout, row: row, field: machoRowFunctionAt) otherwise panic("objects: a row of unwinding without the address of its code")
 	let held = layout.reach.sectionAt(row).contents.clone()
-	if not held.isSome() 'entryAlone'
-		layout.unwinds.push(CodeUnwind.make(code, bytes: describedBytes(layout, row: row), way: UnwindWay.callFrames(rowPlace(layout, row: row, field: machoRowEncodingAt).unwrap())))
+	if not held.holdsBytes() 'entryAlone'
+		layout.unwinds.push(CodeUnwind.make(code, bytes: describedBytes(layout, row: row), way: UnwindWay.callFrames(try rowPlace(layout, row: row, field: machoRowEncodingAt) otherwise panic("objects: a row of unwinding with neither bytes nor an entry of call frames"))))
 		return
 	end 'entryAlone'
-	let start = held.unwrap().start
+	let written = try held.span() otherwise panic("objects: a row of compact unwinding without its bytes")
+	let start = written.start
 	let bytes = rowNumber(layout, row: row, at: target.sum(start, b: machoRowLengthAt))
-	let entry = rowPlace(layout, row: row, field: machoRowEncodingAt)
-	if entry.isSome() 'entry'
-		layout.unwinds.push(CodeUnwind.make(code, bytes: bytes, way: UnwindWay.callFrames(entry.unwrap())))
+	if let entry = try rowPlace(layout, row: row, field: machoRowEncodingAt) 'entry'
+		layout.unwinds.push(CodeUnwind.make(code, bytes: bytes, way: UnwindWay.callFrames(entry)))
 		return
 	end 'entry'
-	let personality = try personalityOf(layout, row: row)
+	var personality = UnwindPersonality.noRoutine
+	if let relocation = try unwindField(layout, row: row, field: machoRowPersonalityAt) 'named'
+		personality = UnwindPersonality.listed(try personalityOf(layout, row: row, relocation: relocation))
+	end 'named'
 	let encoding = rowNumber(layout, row: row, at: target.sum(start, b: machoRowEncodingAt))
-	layout.unwinds.push(CodeUnwind.make(code, bytes: bytes, way: UnwindWay.compact(encoding, personality: personality, handlers: rowPlace(layout, row: row, field: machoRowHandlersAt))))
+	var handlers = UnwindHandlers.noTable
+	if let lsda = try rowPlace(layout, row: row, field: machoRowHandlersAt) 'table'
+		handlers = UnwindHandlers.placed(lsda)
+	end 'table'
+	layout.unwinds.push(CodeUnwind.make(code, bytes: bytes, way: UnwindWay.compact(encoding, personality: personality, handlers: handlers)))
 end 'addUnwind'
 
-// unwindField is the relocation of a field of a row, none for one that holds no address.
-function unwindField(layout PartLayout, row Count, field Count) returns Option with Relocation
+// unwindField is the relocation of a field of a row, and throws for one that holds no address.
+function unwindField(layout PartLayout, row Count, field Count) returns Relocation throws Miss
 	for relocation in layout.reach.sectionAt(row).relocations 'fields'
-		if relocation.at as Count == field then return Option.some(relocation.clone())
+		if relocation.at as Count == field then return relocation.clone()
 	end 'fields'
-	return Option.none
+	throw Miss.notFound
 end 'unwindField'
 
 function rowTarget(layout PartLayout, row Count, relocation Relocation) returns LinkTarget
 	return knownTarget(layout.reach, m: table.itemAt(layout.reach.selection.names.memberOf, at: row), relocation: relocation)
 end 'rowTarget'
 
-// rowPlace is the place that a field of a row leads to, none for one that holds no address.
-function rowPlace(layout PartLayout, row Count, field Count) returns Option with PartAddress
-	let held = unwindField(layout, row: row, field: field)
-	if not held.isSome() then return Option.none
-	let relocation = held.unwrap()
-	let leads = addressOf(layout, leads: rowTarget(layout, row: row, relocation: relocation))
-	if not leads.isSome() then panic("objects: a row of unwinding that leads out of the part")
-	let place = leads.unwrap()
-	return Option.some(PartAddress.make(place.run, at: wrappingSum(place.at, b: ast.signedToU64Bits(relocation.addend))))
+// rowPlace is the place that a field of a row leads to, and throws for one that holds no address.
+function rowPlace(layout PartLayout, row Count, field Count) returns PartAddress throws Miss
+	let relocation = try unwindField(layout, row: row, field: field)
+	let place = try addressOf(layout, leads: rowTarget(layout, row: row, relocation: relocation)) otherwise panic("objects: a row of unwinding that leads out of the part")
+	return PartAddress.make(place.run, at: wrappingSum(place.at, b: ast.signedToU64Bits(relocation.addend)))
 end 'rowPlace'
 
 // fileHolding is the archive that a section of the link is in.
@@ -88,7 +117,7 @@ end 'rowNumber'
 
 // describedBytes is how long the code of a row is of which its object says no more than the entry of call frames.
 function describedBytes(layout PartLayout, row Count) returns Count
-	return match rowTarget(layout, row: row, relocation: unwindField(layout, row: row, field: machoRowEncodingAt).unwrap()) 'entry'
+	return match rowTarget(layout, row: row, relocation: try unwindField(layout, row: row, field: machoRowEncodingAt) otherwise panic("objects: a row of unwinding without an entry of call frames")) 'entry'
 		section(entry, _) gives entryBytes(layout, entry: entry)
 		absolute or
 		common or
@@ -106,34 +135,30 @@ end 'describedBytes'
 function entryBytes(layout PartLayout, entry Count) returns Count
 	let held = layout.reach.sectionAt(entry)
 	let width = table.itemAt(held.relocations, at: 0).kind.width()
-	return try frameRangeOf(fileHolding(layout, section: entry), frame: held.contents.clone().unwrap(), width: width, what: machoRangeText) otherwise panic("objects: an entry of call frames that is no longer whole")
+	let frame = try held.contents.span() otherwise panic("objects: an entry of call frames without its bytes")
+	return try frameRangeOf(fileHolding(layout, section: entry), frame: frame, width: width, what: machoRangeText) otherwise panic("objects: an entry of call frames that is no longer whole")
 end 'entryBytes'
 
-// personalityOf is the place of a row's personality routine among those of the part, none for a row without one. Two rows have the same
+// personalityOf is the place among the part's of the personality routine that a relocation of a row names. Two rows have the same
 // routine where one word holds the address for both.
-function personalityOf(mutates layout PartLayout, row Count) returns Option with Count throws PartRefusal
-	let held = unwindField(layout, row: row, field: machoRowPersonalityAt)
-	if not held.isSome() then return Option.none
-	let relocation = held.unwrap()
+function personalityOf(mutates layout PartLayout, row Count, relocation Relocation) returns Count throws PartRefusal
 	let word = rowTarget(layout, row: row, relocation: relocation)
-	let key = wordKeyOf(word).unwrap()
+	let key = try wordKeyOf(word) otherwise panic("objects: a personality routine that no word can hold")
 	for (at, known) in layout.personalities.enumerated() 'known'
-		if wordKeyOf(known.word).holds(key) then return Option.some(at as Count)
+		if (try (wordKeyOf(known.word) == key) otherwise false) then return at as Count
 	end 'known'
 	let name = routineName(layout, row: row, relocation: relocation)
 	if layout.personalities.count() == target.foreignPersonalities then throw PartRefusal.personalities(personalityNames(layout, past: name))
 	layout.personalities.push(PartPersonality.make(name, word: word))
-	return Option.some(table.predecessor(layout.personalities.count()))
+	return table.predecessor(layout.personalities.count())
 end 'personalityOf'
 
 // routineName is what the object of a row calls the personality routine that the row names. Clang names one of the object's own by its section
 // and its place there, where a symbol of the object says the name.
 function routineName(layout PartLayout, row Count, relocation Relocation) returns String
 	let written = referenceName(layout.reach, section: row, relocation: relocation)
-	return match placeWithAddend(table.itemAt(layout.reach.memberHolding(row).model.symbols, at: relocation.symbol as Count).binding, addend: relocation.addend) 'place'
-		some(place) gives nameAt(layout.reach.memberHolding(row).model, place: place, written: written)
-		none gives written
-	end 'place'
+	let place = try placeWithAddend(table.itemAt(layout.reach.memberHolding(row).model.symbols, at: relocation.symbol as Count).binding, addend: relocation.addend) otherwise return written
+	return nameAt(layout.reach.memberHolding(row).model, place: place, written: written)
 end 'routineName'
 
 // nameAt is the name of a place of an object that is written as so: another than its section's, where a symbol there has one.
@@ -146,19 +171,17 @@ function nameAt(model ObjectFile, place OwnPlace, written String) returns String
 end 'nameAt'
 
 function standsAt(binding SymbolBinding, place OwnPlace) returns bool
-	return match placeWithAddend(binding, addend: 0) 'stands'
-		some(own) gives own.section == place.section and own.at == place.at
-		none gives false
-	end 'stands'
+	let own = try placeWithAddend(binding, addend: 0) otherwise return false
+	return own.section == place.section and own.at == place.at
 end 'standsAt'
 
-// placeWithAddend is the section of its object, and the place there, that an addend leads to from a symbol, none from one of no section.
-function placeWithAddend(binding SymbolBinding, addend FullRangeInt) returns Option with OwnPlace
-	let place = definedPlaceOf(binding)
-	if not place.isSome() then return Option.none
-	return match place.unwrap() 'place'
-		inSection(section, at) gives Option.some(OwnPlace.make(section, at: wrappingSum(at as Count, b: ast.signedToU64Bits(addend)) as SectionOffset))
-		absolute gives Option.none
+// placeWithAddend is the section of its object, and the place there, that an addend leads to from a symbol. It throws from one of
+// no section.
+function placeWithAddend(binding SymbolBinding, addend FullRangeInt) returns OwnPlace throws Miss
+	let place = try definedPlaceOf(binding)
+	return match place 'place'
+		inSection(section, at) gives OwnPlace.make(section, at: wrappingSum(at as Count, b: ast.signedToU64Bits(addend)) as SectionOffset)
+		absolute throws Miss.notFound
 	end 'place'
 end 'placeWithAddend'
 

@@ -63,7 +63,9 @@ end 'namingWriter'
 
 // preparedWriter finds what the headers of listing declare and the library exports, and names it beside what present declares.
 function preparedWriter(consumes listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project, consumes present DirectoryDeclarations, isAdding bool) returns PreparedWriter
-	if listing.declarations.refusal.isSome() then return PreparedWriter.refused(listing.declarations.refusal.clone().unwrap().describe())
+	if let unread = try listing.declarations.refusal.why() 'unread'
+		return PreparedWriter.refused(unread.describe())
+	end 'unread'
 	if not takesTopName(bare, place: syntax.NamedPlace.typeName, name: request.typeName) then return PreparedWriter.refused("'{request.typeName}' cannot be the name of the foreign type: it is no name of a type, or it is one that every program sees")
 	let found = try libraryFor(library, fileName: request.libraryFile, path: request.libraryPath, target: listing.declarations.cTarget.rawValue) otherwise (none) 'noLibrary'
 		return match none 'why'
@@ -73,8 +75,7 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 	var others = TargetLibraries.create(0)
 	for other in request.sharing 'sharing'
 		if isAdding then break
-		if not other.library.isSome() then panic("safeffigen: a file written anew for {other.cTarget.rawValue} too, without its library")
-		let named = other.library.clone().unwrap()
+		let named = try other.library.named() otherwise panic("safeffigen: a file written anew for {other.cTarget.rawValue} too, without its library")
 		let theirs = try libraryFor(named.file, fileName: named.fileName, path: named.path, target: other.cTarget.rawValue) otherwise (none) 'noOtherLibrary'
 			return match none 'why'
 				because(why) gives PreparedWriter.refused(why.clone())
@@ -83,15 +84,21 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 		others.push(TargetLibrary.make(other.cTarget, only: other.only, libraryFile: named.fileName, found: theirs))
 	end 'sharing'
 	var naming = namingWriter(listing.clone(), request: request, bare: bare)
-	let unmatched = unmatchedPattern(listing.declarations, request: request, naming: naming)
-	if unmatched.isSome() then return PreparedWriter.refused("'{unmatched.unwrap()}' matches no function and no constant that the library's own headers declare")
+	try requireMatched(listing.declarations, request: request, naming: naming) otherwise (unmatched) 'unmatched'
+		return match unmatched 'which'
+			pattern(written) gives PreparedWriter.refused("'{written}' matches no function and no constant that the library's own headers declare")
+		end 'which'
+	end 'unmatched'
 	var writer = Writer.of(listing, request: request, found: found, others: others, present: present, isAdding: isAdding, bare: bare)
 	writer.find()
 	if request.only.isEmpty() and not isAdding then writer.findUnwritten()
 	if not writer.nameItems(naming, bare: bare) then return PreparedWriter.refused("the header has a type or a constant '{request.typeName}' of its own: give the foreign type another name")
 	if not isAdding 'new'
-		let clash = writer.clashWithDirectory()
-		if clash.isSome() then return PreparedWriter.refused(clash.unwrap())
+		try writer.requireNoClash() otherwise (clash) 'clash'
+			return match clash 'why'
+				because(why) gives PreparedWriter.refused(why.clone())
+			end 'why'
+		end 'clash'
 	end 'new'
 	return PreparedWriter.ready(writer)
 end 'preparedWriter'
@@ -125,7 +132,12 @@ function additionsOf(consumes prepared Writer) returns ForeignAdditions
 	return writer.writeAdditions()
 end 'additionsOf'
 
-function unmatchedPattern(d cheader.HeaderDeclarations, request GenerationRequest, naming Writer) returns Option with String
+// Unmatched is a pattern of an `only:` that gives no name of the library's.
+union Unmatched implements Error
+	pattern(written String)
+end 'Unmatched'
+
+function requireMatched(d cheader.HeaderDeclarations, request GenerationRequest, naming Writer) throws Unmatched
 	for pattern in request.only 'patterns'
 		var isMatched = naming.givesConstant(pattern)
 		for f in d.functions 'functions'
@@ -133,10 +145,9 @@ function unmatchedPattern(d cheader.HeaderDeclarations, request GenerationReques
 			isMatched = true
 			break 'functions'
 		end 'functions'
-		if not isMatched then return Option.some(pattern.clone())
+		if not isMatched then throw Unmatched.pattern(pattern.clone())
 	end 'patterns'
-	return Option.none
-end 'unmatchedPattern'
+end 'requireMatched'
 
 // takesTopName is whether a declaration at the top of the file may have the name: one that it could take from another file of its
 // directory, whatever that names by it, or that is a mark, is none.

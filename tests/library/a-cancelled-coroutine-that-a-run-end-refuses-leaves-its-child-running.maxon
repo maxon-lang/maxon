@@ -7,6 +7,7 @@
 // with: dumpholds
 // with: bounds
 // with: rendezvous
+// with: process_facts
 // native-only: streams
 // unsupported-targets: x64-windows, wasm32-wasi
 //> the run: I/O failed: the coroutine that waited for the run was cancelled, which ended the wait and no process
@@ -61,19 +62,19 @@ function runLate(runEnd RunEnd.handle, port String) returns bool
 	sleepUntilRefused(runEnd)
 	var configuration = Configuration.create(ownProgram(), deadline: FarMs)
 	configuration.arguments = memberArguments(port, line: "ran")
-	configuration.runEnd = Option.some(runEnd.clone())
+	configuration.runEnd = RunEndBinding.bound(runEnd.clone())
 	let out = try configuration.run() otherwise (e) 'failed'
 		print("the run: {e.displayReason()}\n")
 		return false
 	end 'failed'
-	print("the run gave {out.status.exitCode().unwrap()}\n")
+	print("the run gave {codeOfExit(out.status)}\n")
 	return true
 end 'runLate'
 
 function setLate(runEnd RunEnd.handle, port String) returns bool
 	sleepUntilRefused(runEnd)
 	var child = streamed(memberArguments(port, line: "streamed"))
-	try child.setRunEnd(Option.some(runEnd.clone())) otherwise (e) 'refused'
+	try child.setRunEnd(RunEndBinding.bound(runEnd.clone())) otherwise (e) 'refused'
 		print("setRunEnd: {e.displayReason()}\n")
 		child.release()
 		return false
@@ -85,7 +86,7 @@ end 'setLate'
 
 function feedLate(runEnd RunEnd.handle, port String) returns bool
 	sleepUntilRefused(runEnd)
-	_ = try runChildFedAfterLine(ownProgram(), argv: memberArguments(port, line: "fed"), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: FarMs, anchor: "never said", feed: "", runEnd: Option.some(runEnd.clone())) otherwise (e) 'refused'
+	_ = try runChildFedAfterLine(ownProgram(), argv: memberArguments(port, line: "fed"), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: FarMs, anchor: "never said", feed: "", runEnd: RunEndBinding.bound(runEnd.clone())) otherwise (e) 'refused'
 		print("the fed run: {e.displayReason()}\n")
 		return false
 	end 'refused'
@@ -116,7 +117,7 @@ function main() returns ExitCode
 	holderArguments.push(port.clone())
 	var holder = streamed(holderArguments)
 	holder.setDumpGrace(WaitDeadline.within(FarMs))
-	try holder.setRunEnd(Option.some(runEnd.handle)) otherwise panic("no cancel refuses the RunEnd")
+	try holder.setRunEnd(RunEndBinding.bound(runEnd.handle)) otherwise panic("no cancel refuses the RunEnd")
 	_ = rendezvous.told("the child that is to hold the RunEnd")
 	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
 	// A message that starts leaves room for one more, so the RunEnd is behind for good only once its end() has begun.

@@ -40,8 +40,9 @@ export function specChild(consumes registry specregistry.Registry, request Strin
 	for tool in specTools() 'tools'
 		if tool.name != name then continue 'tools'
 		// The server may be of another version, whose tool takes other arguments.
-		let problem = argumentsProblem(tool, doc: doc, arguments: arguments)
-		if problem.isSome() then return resultText(specFailure(name, problem: problem.unwrap()))
+		try argumentsProblem(tool, doc: doc, arguments: arguments) otherwise (problem) 'refused'
+			return resultText(specFailure(name, problem: problem.message()))
+		end 'refused'
 		let ask = try specAskOf(specToolOf(tool), doc: doc, given: arguments) otherwise (fault) 'refused'
 			return resultText(specFailure(name, problem: fault.message()))
 		end 'refused'
@@ -66,13 +67,13 @@ function specAnswerWithin(consumes registry specregistry.Registry, tool String, 
 	var steps = SpecSteps.create(0)
 	steps.push(async flowStep(registry, ask: ask))
 	steps.push(late)
-	var stoppedAt = Option.none as Option with DurationMs
+	var stoppedAt = SpecStop.unstopped
 	while true 'steps'
 		let at = steps.awaitAny() as Count
 		let step = try steps.remove(at) otherwise panic("specAnswerWithin: a step past those awaited")
 		match consumes await step 'step'
 			flowed(outcome) then return answeredFlow(tool, outcome: outcome, stoppedAt: stoppedAt, rest: steps)
-			late then stoppedAt = Option.some(deadlineMs)
+			late then stoppedAt = SpecStop.stopped(deadlineMs)
 		end 'step'
 		let flow = try steps.get(0) otherwise panic("specAnswerWithin: the deadline came with no flow to stop")
 		flow.requestCancel()
@@ -80,7 +81,7 @@ function specAnswerWithin(consumes registry specregistry.Registry, tool String, 
 end 'specAnswerWithin'
 
 // answeredFlow is the answer of a flow that ended, once the wait for the deadline, where rest still holds it, is ended too.
-function answeredFlow(tool String, consumes outcome SpecOutcome, stoppedAt Option with DurationMs, consumes rest SpecSteps) returns jsonrpc.Reply
+function answeredFlow(tool String, consumes outcome SpecOutcome, stoppedAt SpecStop, consumes rest SpecSteps) returns jsonrpc.Reply
 	var waiting = rest
 	while not waiting.isEmpty() 'waiting'
 		let step = waiting.remove(0)
@@ -109,14 +110,14 @@ function resultText(reply jsonrpc.Reply) returns SpecChildAnswer
 	end 'reply'
 end 'resultText'
 
-// relayedResult is the document of the result that a spec child printed, none where written holds no whole one.
-function relayedResult(written String) returns Option with JsonDoc
-	let doc = try Json.parse(written) otherwise return Option.none
-	let content = try doc.getChild(doc.root, key: ResultContentKey) otherwise return Option.none
-	let structured = try doc.getChild(doc.root, key: ResultStructuredKey) otherwise return Option.none
-	let isError = try doc.getChild(doc.root, key: ResultErrorKey) otherwise return Option.none
+// relayedResult is the document of the whole result that a spec child printed.
+function relayedResult(written String) returns JsonDoc throws Miss
+	let doc = try Json.parse(written) otherwise throw Miss.notFound
+	let content = try doc.getChild(doc.root, key: ResultContentKey) otherwise throw Miss.notFound
+	let structured = try doc.getChild(doc.root, key: ResultStructuredKey) otherwise throw Miss.notFound
+	let isError = try doc.getChild(doc.root, key: ResultErrorKey) otherwise throw Miss.notFound
 	if doc.get(content).kind != JsonKind.jsonArray or doc.get(structured).kind != JsonKind.jsonObject or doc.get(isError).kind != JsonKind.jsonBool 'misshaped'
-		return Option.none
+		throw Miss.notFound
 	end 'misshaped'
-	return Option.some(doc)
+	return doc
 end 'relayedResult'

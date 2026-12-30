@@ -23,29 +23,28 @@ end 'sizeOf'
 
 // expectNext holds the next segment that arrives to carry size bytes to a socket.
 function expectNext(mutates net Loopback, to ObjectIndex, size Count) throws TestFailure
-	let next = net.arrived()
-	try Expect.isTrue(next.isSome(), message: "the segment of {size} bytes has not arrived")
-	let segment = next.unwrap()
+	let segment = try net.arrived() otherwise panic("the segment of {size} bytes has not arrived")
 	try Expect.equal(sizeOf(segment), expected: size)
 	try Expect.isTrue(segment.to == to, message: "the segment of {size} bytes went to {segment.to}")
 end 'expectNext'
 
-function holderAt(port Count, object ObjectIndex, consumes toward Option with Count = Option.none) returns PortHolder
+function holderAt(port Count, object ObjectIndex, consumes toward PeerPort = PeerPort.unconnected) returns PortHolder
 	return PortHolder.make(port, object: object, reuse: false, listening: false, toward: toward)
 end 'holderAt'
 
 test 'the segments between two sockets arrive in the order that they were sent in, whatever way each took, and all arrive'
 	for seed in 0 upto 64 'seeds'
 		var net = Loopback.drawn(seed as ir.Word)
-		net.delayRate = Option.some(likeliestOneIn)
+		net.delayRate = DelayRate.oneIn(likeliestOneIn)
 		for size in 1 to 20 'sends'
 			net.send(firstEnd, dispatch: Dispatch.make(secondEnd, cargo: bytesOf(size as Count)))
 			net.now = ir.wrapAdd(net.now, b: 100)
 		end 'sends'
 		var last = 0 as Count
-		while net.earliest().isSome() 'arrivals'
-			net.now = larger(net.now, b: net.earliest().unwrap())
-			let size = sizeOf(net.arrived().unwrap())
+		while true 'arrivals'
+			let due = try net.earliest().time() otherwise break 'arrivals'
+			net.now = larger(net.now, b: due)
+			let size = sizeOf(try net.arrived() otherwise panic("no segment has arrived"))
 			Expect.equal(size, expected: last + 1, message: "the seed {seed}")
 			last = size
 		end 'arrivals'
@@ -58,17 +57,21 @@ test 'a segment that is sent again comes after its wait, and those behind it aft
 	net.send(firstEnd, dispatch: Dispatch.make(secondEnd, cargo: bytesOf(1)))
 	net.send(firstEnd, dispatch: Dispatch.make(secondEnd, cargo: bytesOf(2)))
 	net.send(secondEnd, dispatch: Dispatch.make(firstEnd, cargo: bytesOf(3)))
-	let first = net.arrived().unwrap()
+	let first = try net.arrived() otherwise panic("no segment has arrived")
 	net.sendAgain(firstEnd, receiver: secondEnd, cargo: first.cargo.clone(), wait: againNanos(first.tries), tries: first.tries)
 	try expectNext(net, to: firstEnd, size: 3)
-	Expect.isFalse(net.arrived().isSome(), message: "a segment overtakes the one before it")
+	if let early = try net.arrived() 'overtaking'
+		panic("a segment overtakes the one before it, of {sizeOf(early)} bytes")
+	end 'overtaking'
 	net.now = nanosPerSecond - 1
-	Expect.isFalse(net.arrived().isSome(), message: "a segment comes again before its time")
+	if let early = try net.arrived() 'hasty'
+		panic("a segment comes again before its time, of {sizeOf(early)} bytes")
+	end 'hasty'
 	net.now = nanosPerSecond
-	let again = net.arrived().unwrap()
+	let again = try net.arrived() otherwise panic("no segment has arrived")
 	Expect.equal(sizeOf(again), expected: 1)
 	net.sendAgain(firstEnd, receiver: secondEnd, cargo: again.cargo.clone(), wait: againNanos(again.tries), tries: again.tries)
-	Expect.equal(net.earliest().unwrap(), expected: 3 * nanosPerSecond)
+	Expect.equal(try net.earliest().time() otherwise panic("nothing is on its way"), expected: 3 * nanosPerSecond)
 	net.now = 3 * nanosPerSecond
 	try expectNext(net, to: secondEnd, size: 1)
 	try expectNext(net, to: secondEnd, size: 2)
@@ -79,7 +82,7 @@ test 'a port for a bind is odd and one for a connect even while there are such, 
 		var net = Loopback.drawn(5) if drawn else Loopback.still()
 		for index in 0 upto 200 'ports'
 			for binds in [true, false] 'users'
-				let port = net.portFor(binds, toward: Option.none).unwrap()
+				let port = try net.portFor(binds, toward: PeerPort.unconnected) otherwise panic("every port is held")
 				Expect.isTrue(port >= lowestDrawnPort and port <= highestDrawnPort, message: "the port {port}")
 				Expect.equal(port mod 2, expected: 1 if binds else 0)
 				Expect.isFalse(net.isHeld(port), message: "the port {port} is held")
@@ -93,20 +96,22 @@ test 'a connect is given the port that it asks at in some run, where that is fre
 	var own = 0 as Count
 	for seed in 0 upto 64 'seeds'
 		var net = Loopback.drawn(seed as ir.Word)
-		if net.portFor(false, toward: Option.some(40000)).holds(40000) then own = table.successor(own)
+		let first = try net.portFor(false, toward: PeerPort.port(40000)) otherwise panic("every port is held")
+		if first == 40000 then own = table.successor(own)
 		net.holds(holderAt(40000, object: firstEnd))
-		Expect.isFalse(net.portFor(false, toward: Option.some(40000)).holds(40000), message: "a port that is held is given")
+		let second = try net.portFor(false, toward: PeerPort.port(40000)) otherwise panic("every port is held")
+		Expect.isFalse(second == 40000, message: "a port that is held is given")
 	end 'seeds'
 	Expect.isTrue(own > 0)
 end 'a connect is given the port that it asks at in some run, where that is free'
 
 test 'the port of a connection that is over is held for its minute, by no socket that lives'
 	var net = Loopback.still()
-	net.holds(holderAt(40000, object: firstEnd, toward: Option.some(40001)))
-	Expect.isTrue(net.connectedAt(40000, toward: 40001).isSome())
-	Expect.isFalse(net.connectedAt(40000, toward: 40003).isSome())
+	net.holds(holderAt(40000, object: firstEnd, toward: PeerPort.port(40001)))
+	Expect.isTrue(net.isConnectedAt(40000, toward: 40001))
+	Expect.isFalse(net.isConnectedAt(40000, toward: 40003))
 	net.letsGo(firstEnd, waits: true)
-	Expect.isFalse(net.connectedAt(40000, toward: 40001).isSome())
+	Expect.isFalse(net.isConnectedAt(40000, toward: 40001))
 	Expect.isTrue(net.conflicts(40000, by: secondEnd, reuse: false))
 	Expect.isTrue(net.conflicts(40000, by: secondEnd, reuse: true), message: "the first did not share it")
 	net.now = timeWaitNanos

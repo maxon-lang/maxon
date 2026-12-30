@@ -99,9 +99,8 @@ export type SurfaceWalk
 	// names to holdMembers. A type that the compiler makes for a service, Service.handle or Service.take.sendError, is its
 	// service's tier.
 	function holdOwner(mutates self, p Project, resolution Resolution, s DeclSurface, position String, tr NodeID, expandsMembers bool, mutates errs diag.ErrorList)
-		let slot = resolution.memberSlotOf(tr)
-		if not slot.isSome() then return
-		let ref = resolution.memberRefAt(slot.unwrap())
+		let slot = try resolution.memberSlotOf(tr) otherwise return
+		let ref = resolution.memberRefAt(slot)
 		if holdDecl(p, s: s, position: position, ref: ref.owner, expandsMembers: expandsMembers, errs: errs) then return
 		match ref.named 'named'
 			alias(_) then members.push(SurfaceMember.make(s, position: position, module: resolution.module, node: tr))
@@ -180,9 +179,7 @@ export type SurfaceWalk
 		while i < members.count() 'each'
 			let member = members.get(i).clone()
 			i = i + 1
-			let decl = typeDeclAt(p, ms: ms, module: member.module, node: member.node)
-			if not decl.isSome() then continue 'each'
-			let ref = decl.unwrap()
+			let ref = try typeDeclAt(p, ms: ms, module: member.module, node: member.node) otherwise continue 'each'
 			if holdDecl(p, s: member.s, position: member.position, ref: ref, expandsMembers: false, errs: errs) then continue 'each'
 			if ref.module != modID 'foreign'
 				if not isHeldAtItsUses(p, ms: ms, ref: ref) then continue 'each'
@@ -193,11 +190,11 @@ export type SurfaceWalk
 	end 'holdMembers'
 end 'SurfaceWalk'
 
-// typeDeclAt is the declaration that the type written at node of the module's tree names, or none where it names none.
-function typeDeclAt(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns Option with DeclRef
-	let bound = resolutionIn(p, ms: ms, module: module).decls.copied(node as Count)
-	if bound.isSome() then return bound
-	return tablesOf(p, ms: ms, module: module).memberDecl(node as Count)
+function typeDeclAt(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns DeclRef throws Miss
+	if let bound = try resolutionIn(p, ms: ms, module: module).decls.copied(node as Count) 'bound'
+		return bound
+	end 'bound'
+	return try tablesOf(p, ms: ms, module: module).memberDecl(node as Count)
 end 'typeDeclAt'
 
 // isHeldAtItsUses is whether the target of the typealias ref is held to the surfaces that name the typealias in other modules:

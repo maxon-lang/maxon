@@ -13,6 +13,11 @@ enum CheckState
 	settled
 end 'CheckState'
 
+union SectionReach
+	dead
+	live(section LiveSection)
+end 'SectionReach'
+
 // AreaChains are the sections that a program reaches from its entry, and what the calls of each may take.
 type AreaChains
 	// firstOf is the number of each unit's first section among those of all units.
@@ -24,16 +29,16 @@ type AreaChains
 	// calls. hostCall calls the system alone, which enters only the program's handlers, each on an area of its own from its start, and
 	// workerStack the functions that it is handed, which are among the taken.
 	var taken as LiveSectionList
-	var listing as Option with LiveSection
-	var hostCall as Option with LiveSection
-	var workerStack as Option with LiveSection
+	var listing as SectionReach
+	var hostCall as SectionReach
+	var workerStack as SectionReach
 	// bounded is whether no chain has come back to a function.
 	var bounded as bool
 
 	static function of(links LinkUnitList, symbols SymbolIds, defined LinkTargetList) returns AreaChains
 		var sections as Count
 		let firstOf = firstSections(links, count: sections)
-		return AreaChains{firstOf: firstOf, state: Array.filled(sections, value: CheckState.unseen), depth: project.CountList.filled(sections, value: 0), taken: LiveSectionList.create(0), listing: liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtFatalTraceback), hostCall: liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtHostCall), workerStack: liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtOnWorkerStack), bounded: true}
+		return AreaChains{firstOf: firstOf, state: Array.filled(sections, value: CheckState.unseen), depth: project.CountList.filled(sections, value: 0), taken: LiveSectionList.create(0), listing: try SectionReach.live(liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtFatalTraceback)) otherwise SectionReach.dead, hostCall: try SectionReach.live(liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtHostCall)) otherwise SectionReach.dead, workerStack: try SectionReach.live(liveSectionOf(links, symbols: symbols, defined: defined, entry: ir.Rt.rtOnWorkerStack)) otherwise SectionReach.dead, bounded: true}
 	end 'of'
 
 	function nodeOf(at LiveSection) returns Count
@@ -82,7 +87,12 @@ type AreaChains
 		end 'words'
 		if not makesUnnamedCall(units.at(at.unit), begin: begin.code, finish: finish.code) or isSection(hostCall, at: at) then return out
 		out.append(taken.clone())
-		if listing.isSome() and not isSection(workerStack, at: at) then out.push(listing.clone().unwrap())
+		if not isSection(workerStack, at: at) 'worker'
+			match listing 'listed'
+				live(section) then out.push(section.clone())
+				dead then break 'listed'
+			end 'listed'
+		end 'worker'
 		return out
 	end 'callees'
 
@@ -107,16 +117,17 @@ type AreaChains
 	end 'below'
 end 'AreaChains'
 
-function isSection(section Option with LiveSection, at LiveSection) returns bool
-	return section.isSome() and section.clone().unwrap().isSame(at)
+function isSection(section SectionReach, at LiveSection) returns bool
+	return match section 'reached'
+		live(here) gives here.isSame(at)
+		dead gives false
+	end 'reached'
 end 'isSection'
 
 // liveSectionOf is the section of an entry of the runtime, where the program has it.
-function liveSectionOf(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, entry ir.Rt) returns Option with LiveSection
-	return match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(entry)) 'entry'
-		some(at) gives Option.some(LiveSection.make(at.unit, index: at.part))
-		none gives Option.none
-	end 'entry'
+function liveSectionOf(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, entry ir.Rt) returns LiveSection throws Miss
+	let at = try liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(entry))
+	return LiveSection.make(at.unit, index: at.part)
 end 'liveSectionOf'
 
 // areasFit is whether all that the live code from start may take of an area fits the first block of a handler's, the smallest there is,

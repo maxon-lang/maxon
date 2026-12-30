@@ -1,16 +1,28 @@
-// The record that holds a table owns it: every key, Option of a key and run of keys it holds is below the count of its table
+// The record that holds a table owns it: every key, union with a key in it and run of keys it holds is below the count of its table
 // of that key, which each store into it proves and each read out of it knows, so a key read out of an owner indexes its table
 // with no test. An owner holds a table of each of two keys, an element of one stores keys of both, and a side table beside one.
 typealias NodeKey = int(0 to i64.max) implements TableKey
 
 typealias EdgeKey = int(0 to i64.max) implements TableKey
 
+// Parent is the node that a node hangs under.
+union Parent
+	rootless
+	under(key NodeKey)
+end 'Parent'
+
+// Root is the node that a graph hangs from.
+union Root
+	unplanted
+	planted(key NodeKey)
+end 'Root'
+
 type Node
-	var parent as Option with NodeKey
+	var parent as Parent
 	var edges as KeyRange with EdgeKey
 	var weight as Count
 
-	static function make(consumes parent Option with NodeKey, consumes edges KeyRange with EdgeKey, weight Count) returns Node
+	static function make(consumes parent Parent, consumes edges KeyRange with EdgeKey, weight Count) returns Node
 		return Node{parent: parent, edges: edges, weight: weight}
 	end 'make'
 end 'Node'
@@ -29,25 +41,25 @@ typealias Nodes = Table with (NodeKey, Node)
 type Graph
 	var nodes as Nodes
 	var edges as Table with (EdgeKey, Edge)
-	var root as Option with NodeKey
+	var root as Root
 	var marks as SideTable with (NodeKey, Count)
 
 	static function make() returns Graph
 		let nodes = Nodes.create()
 		let marks = nodes.side(0 as Count)
-		return Graph{nodes: nodes, edges: Table.create(), root: Option.none, marks: marks}
+		return Graph{nodes: nodes, edges: Table.create(), root: Root.unplanted, marks: marks}
 	end 'make'
 
 	// addRoot pushes a node with no parent, which names itself the graph's root.
 	function addRoot(mutates self, weight Count) returns NodeKey
-		let k = nodes.push(Node.make(Option.none, edges: edges.keys(), weight: weight))
-		root = Option.some(k)
+		let k = nodes.push(Node.make(Parent.rootless, edges: edges.keys(), weight: weight))
+		root = Root.planted(k)
 		return k
 	end 'addRoot'
 
 	// addChild pushes a node under parent, and an edge from the parent to it, which the parent's run of edges then holds.
 	function addChild(mutates self, parent NodeKey, weight Count) returns NodeKey
-		let k = nodes.push(Node.make(Option.some(parent), edges: edges.keys(), weight: weight))
+		let k = nodes.push(Node.make(Parent.under(parent), edges: edges.keys(), weight: weight))
 		let e = edges.push(Edge.make(parent, to: k))
 		nodes.get(k).edges = edges.keys(from: e, to: e)
 		nodes.get(parent).edges = edges.keys()
@@ -57,8 +69,8 @@ type Graph
 	// parentWeight reads the parent a node stores, a key read out of the owner, and indexes the nodes by it.
 	function parentWeight(k NodeKey) returns Count
 		return match nodes.get(k).parent.clone() 'parent'
-			some(up) gives nodes.get(up).weight
-			none gives 0
+			under(up) gives nodes.get(up).weight
+			rootless gives 0
 		end 'parent'
 	end 'parentWeight'
 
@@ -79,8 +91,10 @@ type Graph
 end 'Graph'
 
 function rootWeight(g Graph) returns Count
-	let root = g.root.clone().unwrap()
-	return g.nodes.get(root).weight
+	return match g.root.clone() 'root'
+		planted(k) gives g.nodes.get(k).weight
+		unplanted gives panic("the graph has no root")
+	end 'root'
 end 'rootWeight'
 
 function main() returns ExitCode
@@ -89,7 +103,11 @@ function main() returns ExitCode
 	let a = try g.nodes.check(first) otherwise return 1
 	let second = g.addChild(a, weight: 2)
 	let b = try g.nodes.check(second) otherwise return 1
-	let root = try g.nodes.check(g.root.clone().unwrap()) otherwise return 1
+	let planted = match g.root.clone() 'root'
+		planted(k) gives k
+		unplanted gives panic("the graph has no root")
+	end 'root'
+	let root = try g.nodes.check(planted) otherwise return 1
 	let third = g.addChild(root, weight: 4)
 	let c = try g.nodes.check(third) otherwise return 1
 	g.marks.extend(to: g.nodes)

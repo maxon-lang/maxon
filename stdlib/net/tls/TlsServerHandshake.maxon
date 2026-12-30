@@ -40,14 +40,14 @@ type TlsServerHandshake implements TlsEndpoint
 	var phase as TlsServerPhase
 	// tls12 is the TLS 1.2 flow, which is made only once the peer's hello settles on TLS 1.2, so that a TLS 1.3 handshake
 	// holds no second copy of the configuration and the entropy.
-	var tls12 as core.Option with Tls12ServerFlow
+	var tls12 as Tls12Slot with Tls12ServerFlow
 
 	public static function create(config TlsServerConfig, entropy TlsServerEntropy, consumes peer TlsPeerAuthenticator) returns TlsServerHandshake throws TlsHandshakeError
 		if entropy.random.count() != tlsRandomLength or config.chain.isEmpty() 'configuration'
 			throw TlsHandshakeError.internalError
 		end 'configuration'
 		let session = TlsSession.create(TlsRole.server, firstRecordVersion: tlsRecordVersion)
-		return Self{config: config.clone(), entropy: entropy.clone(), peer: peer, storedSession: session, phase: TlsServerPhase.awaitingClientHello, tls12: core.Option.none}
+		return Self{config: config.clone(), entropy: entropy.clone(), peer: peer, storedSession: session, phase: TlsServerPhase.awaitingClientHello, tls12: Tls12Slot.notBegun}
 	end 'create'
 
 	function session(mutates self) returns borrowed TlsSession
@@ -86,7 +86,7 @@ type TlsServerHandshake implements TlsEndpoint
 	function beginTls12(mutates self, raw ByteArray, hello TlsClientHello, scan TlsExtensionScan) throws TlsHandshakeError
 		var flow = Tls12ServerFlow.create(config, entropy: entropy)
 		try flow.begin(raw, hello: hello, scan: scan, session: storedSession)
-		tls12 = core.Option.some(flow)
+		tls12 = Tls12Slot.running(flow)
 		phase = TlsServerPhase.tls12
 	end 'beginTls12'
 

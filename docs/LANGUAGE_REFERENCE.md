@@ -509,7 +509,7 @@ The element type comes from all the elements at once, and a map's key and value 
 values, so the order they are written in never changes it. Numbers give the alias that holds them all, or the range they
 span: `[1.5, 1]` holds `1.0`, and beside a `Price`, `[price, 7]` is an `Array with Price`. A class beside an interface that
 it implements gives the interface, and function values called alike join: beside one that takes a `Tally`, one that takes
-a narrower `Few` makes every element of the narrower type. A value with no type of its own, such as `Option.none`, takes
+a narrower `Few` makes every element of the narrower type. A value with no type of its own, such as `Reading.denied`, takes
 the type that the others give. Elements that no one type holds, such as `["a", 1]` or two unrelated aliases, are **E3005**,
 in words that name both types. A generic service's message
 that no instance types takes the instance that another element names, at any depth (see [Generic Types](#generic-types)).
@@ -1693,11 +1693,16 @@ union Tree
 	node(left Tree, value Amount, right Tree)
 end 'Tree'
 
+union NextTask
+	finished
+	queued(task Task)
+end 'NextTask'
+
 type Task
 	export var name as String
-	export var next as Option with Task
+	export var next as NextTask
 
-	static function create(consumes name String, consumes next Option with Task) returns Self
+	static function create(consumes name String, consumes next NextTask) returns Self
 		return Self{name: name, next: next}
 	end 'create'
 end 'Task'
@@ -1711,7 +1716,7 @@ end 'sum'
 
 function main() returns ExitCode
 	let tree = Tree.node(Tree.node(Tree.leaf, value: 1, right: Tree.leaf), value: 2, right: Tree.leaf)
-	let todo = Task.create("write", next: Option.some(Task.create("ship", next: Option.none)))
+	let todo = Task.create("write", next: NextTask.queued(Task.create("ship", next: NextTask.finished)))
 	print("{sum(tree)} {todo.name}\n") // 3 write
 	return 0
 end 'main'
@@ -1725,7 +1730,7 @@ A value is made of values that already exist, so which types have one follows fr
 | an `Array`, `Map`, `Set`, `List`, a view, a `FixedArray` sized at run time | always: it may be empty |
 | an interface value, a function value, a service handle, a promise, a type parameter | always |
 | a record, a tuple | every field's type has a value; a default does not help |
-| a union, `Option` included | some case has a value for each of its payloads |
+| a union | some case has a value for each of its payloads |
 | `frozen with T`, `FixedArray with N T` (N of 1 or more), `SideTable with (K, T)` | `T` has a value |
 | a typealias | the type it names has a value |
 
@@ -1738,7 +1743,7 @@ type Node // E4014: no value of 'Node' can exist: making one needs another first
 end 'Node'
 ```
 
-Hold it in a union that has a case without it, as `Option with Node` does, or in an `Array`. A type that only needs a
+Hold it in a union that has a case without it, as `NextTask` does for `Task`, or in an `Array`. A type that only needs a
 refused type, or a union with no case, is on no cycle and is not refused. A generic type is judged once, at its
 declaration, and one that holds itself over a larger type argument each time is **E3184**.
 
@@ -2240,6 +2245,9 @@ function main() returns ExitCode
 end 'main'
 ```
 
+In the examples below, the library union `Reading with T` carries a measurement in `value(figure T)` or a reason
+such as `denied` in a case without a payload.
+
 A call infers `T` from its arguments, whichever is written first:
 
 - Arguments of one alias give that alias. An argument with no alias (a literal, arithmetic over literals)
@@ -2252,7 +2260,7 @@ A call infers `T` from its arguments, whichever is written first:
   integers is its code point, as in an array.
 - A type that no alias names also takes the alias that the result needs where it goes, where that holds the value: a declared
   function, a closure, and a float that is computed or chosen by a conditional or a `match`. So
-  `return Option.some(double)` gives an `Option with Step`, where `Step` is a function alias of the shape of `double`, and
+  `return Reading.value(double)` gives a `Reading with Step`, where `Step` is a function alias of the shape of `double`, and
   `return Array.filled(3, value: 3.5 if on else 0.5)` gives an `Array with Price`, where `Price` holds both numbers. A value
   of another alias keeps it, and the result is refused there (**E3005**). A call that returns `T` itself keeps the type of an
   argument that is no closure and no written number, and what it returns is converted where it goes:
@@ -2266,11 +2274,11 @@ A call infers `T` from its arguments, whichever is written first:
 - A tuple, array or map literal adopts what the other arguments declare part by part, as a number does:
   `exchange(best, value: ("a", 1))` over a `best` of `(String, Score)` puts a `(String, Score)` there. Where no argument
   declares a type, the literals take the one that the result needs where it goes, and else what they have by themselves.
-  A call that only literals fixed adopts it too: `Option.some(5)` beside an `Option with Score` is an `Option with Score`.
-- An argument that has no type by itself, a case with no payload (`Option.none`), a value built of one, or a closure that
+  A call that only literals fixed adopts it too: `Reading.value(5)` beside a `Reading with Score` is a `Reading with Score`.
+- An argument that has no type by itself, a case with no payload (`Reading.denied`), a value built of one, or a closure that
   leaves out its parameters' types, takes the type of its parameter: the type the parameter is declared with where that
-  names no type parameter, and otherwise the one that where the result goes gives it. So where an
-  `Option with (Option with Score)` is taken, returned or assigned, `Option.some(Option.none)` is one. Such an argument
+  names no type parameter, and otherwise the one that where the result goes gives it. So where a
+  `Reading with (Reading with Score)` is taken, returned or assigned, `Reading.value(Reading.denied)` is one. Such an argument
   chooses no type argument: one that has a type by itself chooses as above, and the others are held to what it chose. This
   holds for every call that infers type arguments, a generic function, a static of a generic type and a case of a generic
   union.
@@ -3220,6 +3228,10 @@ end 'TokenKind'
 A `union` declares a fixed set of cases, each of which may carry **associated values**. A value of a union
 is exactly one case with its payload, and `match` is how you read it.
 
+A lookup that can miss throws a named error. Handle a missing key with `try scores.get(name) otherwise 0`
+or ask only about presence with `scores.contains(name)`. To store an absence, declare a union beside the type
+that stores it. For example, `ProcessEntry.parent` holds a `ProcessParent` with cases `parentless` and `child(of Pid)`.
+
 ```maxon
 typealias Amount = int(i64.min to i64.max)
 
@@ -3458,7 +3470,7 @@ of a union adds methods under the rules of an [enum's extension](#enum-methods).
 A union with no payload is a bare tag. A union of two cases, one that carries a value and one that carries
 nothing, is that value alone where the value's type has a bit pattern that no value of it has (a record, an
 array, a `String`, an integer with room below its range, an enum or a `bool`, among others): the pattern stands
-for the empty case, as in `Option with Point`. Otherwise, a union of at most seven cases, each with no payload
+for the empty case, as in `NextTask` above. Otherwise, a union of at most seven cases, each with no payload
 or exactly one heap value (a record, an array, a map, a function value, an interface value, a frozen value, a
 service handle or a promise), is one machine word: the payload's address with the case's key in its low three
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
@@ -4497,7 +4509,7 @@ The purity and unused-result rules (`E3064`, `E3065`) are lint rules, which `max
 In generic code a discarded call is judged only where it does the same at every type argument. A call that runs something of a
 type argument gets neither code: a method called through a bound, a built-in such as `contains` that compares, copies or drops
 elements (`count` and `isEmpty` read none, and are judged), and a generic function or method called at the code's own type
-parameters, unless it only takes its values to read them and runs nothing of theirs (`Set.count` and `Option.isSome` are
+parameters, unless it only takes its values to read them and runs nothing of theirs (`Set.count` is
 judged).
 
 `maxon lint --fix` deletes a statement only where doing so keeps what the program does: a statement that may leave (`return`,
@@ -4781,7 +4793,7 @@ an [array literal](#array-and-dictionary-literals) is:
   give: `3.5 if c else 1.0` is a `float(1.0 to 3.5)`, which goes to any float alias that holds it with no cast.
 - A class beside an interface that it implements gives the interface, and function values called alike join.
 - Tuples, arrays and maps join part by part, and each literal is built as the join: `(1, 2) if c else (500, 2)`.
-- A branch with no type of its own, such as `Option.none` or `Array.create(0)`, takes the type that the others give.
+- A branch with no type of its own, such as `Reading.denied` or `Array.create(0)`, takes the type that the others give.
 - A branch that is a conditional or a `match` itself gives its values to the expression around it, so
   `a if c else (b if d else e)`, `(a if c else b) if d else e` and a `match` of the three have one type.
 
@@ -8575,7 +8587,7 @@ of C.
 **What was decided stays.** A function, or a function type, that the lines write again for a target takes in the place of
 each mark the choice that the file has there, so a decision is made once for every target. A mark stands in the pasted line
 only where the file has no choice for it, or where its choice does not fit that target's type. What a function's comment
-offers instead of what is written (`consumes`, `Option with T`, `Array with T`, `ForeignPointer`) stays in the same way, as
+offers instead of what is written (`consumes`, `ForeignMaybeNull with T`, `Array with T`, `ForeignPointer`) stays in the same way, as
 does a `type` written in the place of a `foreign pointer`. A function that is written alike for the targets, once the types
 it takes have their arms, is not written twice.
 
@@ -9070,7 +9082,7 @@ end 'main'
 ```
 
 A `let` field is read-only wherever it is reached, and so is every place inside it: a field of it at any depth, an
-element of an array it holds, a member of a tuple it holds, a union's or an `Option`'s payload. That holds for a path
+element of an array it holds, a member of a tuple it holds, a union's payload. That holds for a path
 the program writes and for a place a method lends. A lend gives its caller the access it would have to the place if it
 named the place itself:
 
@@ -9361,8 +9373,8 @@ variable or in a field of another. A record that has a destructor of its own sti
 
 A temporary, a value that no variable or field holds, is dropped where what is written for it holds nothing to end,
 whatever its type may hold: a union case with no payload, a case whose payloads hold nothing to end, a tuple or a record
-literal whose every part does the same, and a conditional or a `match` that gives only such values. So `Option.none` may
-be lent to a parameter of type `Option with Txn`, or be its default. A call's result, a variable, and a branch that
+literal whose every part does the same, and a conditional or a `match` that gives only such values. So `Transaction.idle` may
+be lent to a parameter of type `Transaction` with cases `idle` and `active(txn Txn)`, or be its default. A call's result, a variable, and a branch that
 gives a `Txn` are **E3919**. A union that has a destructor of its own is ended by it, whichever case it holds.
 
 ### Values in Flight
@@ -9674,7 +9686,7 @@ home has no key 2
   after `try table.check(key)` whose failure leaves, in a function whose parameters hold one table of its type (a
   [precondition](#preconditions) that every call proves), and where it is read out of the table's owner.
 - **The owner.** A record that takes no type parameter owns the table of its `Table` field, at most one table of each
-  key type (**E3005**). Every key, `Option` of a key and `KeyRange` of that
+  key type (**E3005**). Every key, key in a union payload and `KeyRange` of that
   type that the record holds is a key of its table, proven where it is stored and known where it is read.
 - **Removal.** Nothing removes an element, so a key stays a key of its table while the table lives. Replacing the
   table whole ends its keys. Where entries come and go, use a [`SlotMap`](STDLIB_REFERENCE.md#slotmap), whose
@@ -9800,8 +9812,7 @@ Programs use the safe library types built on them: `Array`, `File`, `Directory`,
 `Scheduler`, `Clock`, `Console`, `Math` and `HeapStats`.
 
 A plain enum value comes from `Enum.fromRawValue(raw)`, which throws `noSuchRawValue` for a value no case carries,
-and a union value from its case constructor; a cast from an integer is **E3009**. A value that may be absent is a
-union with an absent case, such as the library's `Option`.
+and a union value from its case constructor; a cast from an integer is **E3009**.
 
 ### Stacks
 
@@ -10107,7 +10118,7 @@ The value that the call is made on may be a variable, a field, an element (`try 
 a method lends (`pair.library()`). It is evaluated before the arguments, so where that changes the part, a `let` that was lent
 it before the call is refused. A method that lends with `mutates self` counts as one that changes it: declare the method without
 `mutates self`, or name the part in the call. A binding of a `match` holds the subject until its arm ends, so `c.puts(note)`
-is refused in an arm of `match c.app.note`: match on `c.app.note.clone()`, or pass the `Option` whole where C takes one.
+is refused in an arm of `match c.app.note`: match on `c.app.note.clone()`.
 
 #### Numbers
 
@@ -10277,10 +10288,80 @@ end 'main'
 
 #### Null
 
-`Option with T` stands for C's null around a text (a parameter, a field of a record that goes to C, or a result), a record
-that is lent, and a foreign pointer that is lent, moved with `consumes`, returned or `sets`. `Option.none` goes to C as
-null, and a null from C is `Option.none`. A null from C where there is no `Option` fails the call with `nullPointer`. A
-`ForeignPointer` takes no `Option`: its null is `ForeignPointer.none`.
+**`ForeignMaybeNull with T`** is what C may give or take as null: a union of module `foreign`, used with no import, whose
+cases are `null` and `value(value T)`. `T` is one of these, and in each place of a declaration for C it may stand for what the
+table says:
+
+| `T` | Lent to C | A result of C | A field of a record | Given by C to a function that it calls |
+|-----|-----------|---------------|---------------------|------------------------------------------|
+| `String` | yes | yes | yes, in a record that goes to C | yes |
+| `WideText` | yes | no | yes, in a record that goes to C | yes |
+| a record | yes | no | no | yes |
+| a [foreign pointer](#foreign-pointers) | yes, also with `consumes` | yes | no | yes, and as the function's result |
+
+`ForeignMaybeNull.null` goes to C as null, and a null from C is that. **A null from C where the declaration has a plain type
+fails the call with `nullPointer`.** A number, a `bool` and a function are never null, and a `ForeignPointer` has a null of its
+own, `ForeignPointer.none`: around one of these the type is **E3931**.
+
+```maxon
+#if os(Windows)
+	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
+#else
+	let cLibrary = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	union Setting
+		unset
+		text(text String)
+	end 'Setting'
+
+	foreign type Environment has library cLibrary
+		foreign function getenv(name String) returns ForeignMaybeNull with String
+
+		export function setting(mutates self, name String) returns Setting throws ForeignError
+			return match consumes try self.getenv(name) 'found'
+				value(text) gives Setting.text(text)
+				null gives Setting.unset
+			end 'found'
+		end 'setting'
+	end 'Environment'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		var environment = try Environment.open() otherwise return 1
+		let path = try environment.setting("PATH") otherwise panic("the call failed")
+		match path 'path'
+			text(text) then print("PATH has {text.byteLength()} bytes\n")
+			unset then print("no PATH\n")
+		end 'path'
+		environment.close()
+	#endif
+	return 0
+end 'main'
+```
+
+**It stays at the border to C.** `match` it where C gave it, then throw, or give a union of your own whose cases say what the null
+means there. It stands in these places and is **E3931** in every other, written or inferred:
+
+- a parameter or the result of a foreign function;
+- a parameter or the result of a function, a closure or a function type that C calls, whose first parameter is `mutates` a
+  foreign type;
+- a field of a record that C lays out, which is a `type` without type parameters or a destructor whose every field crosses to C;
+- a local, and what a closure captures of one or a parallel loop's body reads of it.
+
+So it is no parameter or result of any other function, no error that a function `throws` or a `throw` gives, no element of a
+collection or a tuple, no payload of a union, no type argument, no `let` of a module or a type and no field of a foreign type. It has
+no methods and nothing extends it. A promise gives none and `exchange` swaps none: where a C function that may give null is
+to be started with `async`, start a method of the foreign type like `setting`, which returns a union of your own.
+
+**A record with such a field is confined as it is**, and so is a record that holds that record, at any depth. It may besides be
+a parameter or the result of any function and a `let` of a module or a type, so that a function can make one and hand it on. It is in no message
+of a service and in no argument of a service's factory, no value of an interface, no element, no payload, no type argument and no field of a type that C
+does not lay out.
 
 #### What C Writes
 
@@ -10302,7 +10383,7 @@ C gets a copy. The pointer is good until the function returns, so the library mu
 never reaches the program's `String`.
 
 The worker copies a returned text before it replies, so the program has a `String` of its own. A function that may
-return null is declared `returns Option with String`, and null is `Option.none`. A null from a function declared
+return null is declared `returns ForeignMaybeNull with String` (see [Null](#null)). A null from a function declared
 `returns String` fails the call with `nullPointer`. Bytes that are not UTF-8 are kept, as in any `String` made at run time.
 Nothing frees C's text: wrap a function whose caller must free the result in a C function of your own.
 
@@ -10317,7 +10398,7 @@ Nothing frees C's text: wrap a function whose caller must free the result in a C
 
 #if os(Windows) or os(Linux) or os(macOS)
 	foreign type Texts has library cLibrary
-		foreign function getenv(name String) returns Option with String
+		foreign function getenv(name String) returns ForeignMaybeNull with String
 		foreign function wcslen(text WideText) returns CSize
 	end 'Texts'
 #endif
@@ -10325,10 +10406,10 @@ Nothing frees C's text: wrap a function whose caller must free the result in a C
 function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
 		var texts = try Texts.open() otherwise return 1
-		let path = try texts.getenv("PATH") otherwise Option.none
+		let path = try texts.getenv("PATH") otherwise ForeignMaybeNull.null
 		match path 'path'
-			some(value) then print("PATH has {value.byteLength()} bytes\n")
-			none then print("no PATH\n")
+			value(text) then print("PATH has {text.byteLength()} bytes\n")
+			null then print("no PATH\n")
 		end 'path'
 		let units = try texts.wcslen(WideText.from("aé😀")) otherwise 0
 		print("{units}\n") // 4 on Windows, 3 on Linux and macOS
@@ -10347,7 +10428,8 @@ A **foreign pointer** is a pointer of a C library's that the program holds and g
 [ visibility ] 'foreign' 'pointer' Name
 ```
 
-Only C makes its values, as the result of a foreign function or by `sets`: `Name{...}` is **E3936**. A value belongs to
+Only C makes its values, as the result of a foreign function or by `sets`, and [`taking`](#an-address-that-c-may-leave-null) makes one of an address
+that C set: `Name{...}` is **E3936**. A value belongs to
 the worker that gave it, since its address means something there alone. `pointer` is a word only after `foreign`. A foreign
 pointer may be declared on every target, though only a [foreign type](#targets-of-a-foreign-type) calls C.
 
@@ -10395,21 +10477,72 @@ end 'main'
 
 Without the call of `sqlite3_close`, `db` is left over: **E3919**.
 
-The compiler gives every foreign pointer these. An extension may add members, but none of the name `abandon`, `pointer`
-or `equals` (**E3006**):
+The compiler gives every foreign pointer these. An extension may add members, but none of the name `abandon`, `pointer`,
+`equals` or `taking` (**E3006**):
 
 | Member | What it does |
 |--------|--------------|
 | `value.abandon()` | ends the value, with no call of C |
 | `value.pointer()` | gives its bare address, a [`ForeignPointer`](#foreignpointer) |
 | `a == b` | whether two have the same address in the same worker |
+| `Name.taking(address)` | makes a value of an [address that C set](#an-address-that-c-may-leave-null) |
 
 **Another foreign value's pointer.** A call that passes a pointer to a foreign value other than the one that gave it, one
 that was opened later among them, fails with `ForeignError.pointerOfAnother`, and C is not called.
 
 A foreign pointer can be a field of a type, which then must be ended as well: the field is
-[moved out](#moving-fields-out-and-match-consumes) to the C function that consumes it, or abandoned. `Option with Name`
-holds one that may be absent, and `match consumes` takes it out to be ended.
+[moved out](#moving-fields-out-and-match-consumes) to the C function that consumes it, or abandoned. A result that may be
+null is a [`ForeignMaybeNull`](#null) with the foreign pointer, and `match consumes` takes the pointer out of it to be ended.
+
+#### An Address That C May Leave Null
+
+A `sets` parameter of a foreign pointer's type takes null as a failure, `nullPointer`. Where C may set null, or gives in another result
+whether it set anything, the parameter is a [`ForeignPointer`](#foreignpointer), and **`Name.taking(address)`** makes the address a value of
+the foreign pointer `Name`, which then has to be ended as any other. It takes `try`: `ForeignPointer.none` fails with
+`nullPointer("Name.taking")`, and a constant of C's with `pointerOfAnother("Name.taking")`. It calls no C, so an address of
+another worker is taken, and the first call that is given the value fails with `pointerOfAnother`.
+
+The declarations of the C functions alone say that C gave an address up, so `taking` is called only in a method, static or not, in the body
+of a `foreign type`: anywhere else, in an extension of the foreign type too, is **E3188**. It is no function value and meets no
+requirement of an interface.
+
+**The method answers for the address, which the compiler cannot check.** Take an address once, and only one that C has just given up to the program.
+Never take one that `pointer()` gave: that foreign pointer still has to be ended, or C has freed what it names, and the second value would
+end it again. A method that takes a `ForeignPointer` from its caller and calls `taking` on it hands this duty to the caller, so call the C
+function that sets the address and `taking` in one method, as `opened` does here.
+
+```maxon
+foreign pointer Stream
+
+#if os(Windows)
+	foreign type Files has library "ucrtbase.dll"
+		foreign function fopen_s(sets stream ForeignPointer, path String, mode String) returns CInt
+		foreign function fclose(consumes stream Stream) returns CInt
+
+		export function opened(mutates self, path String, mode String) returns Stream throws ForeignError
+			var address as ForeignPointer
+			_ = try self.fopen_s(address, path: path, mode: mode)
+			return try Stream.taking(address)
+		end 'opened'
+	end 'Files'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows)
+		var files = try Files.open() otherwise return 1
+		let sink = try files.opened("NUL", mode: "w") otherwise panic("not opened")
+		_ = try files.fclose(sink) otherwise panic("not closed")
+		let missing = try files.opened("no-such-directory/file", mode: "r") otherwise (failure) 'failed'
+			print("{failure}\n")
+			files.close()
+			return 0
+		end 'failed'
+		missing.abandon()
+		files.close()
+	#endif
+	return 0
+end 'main'
+```
 
 #### `ForeignPointer`
 
@@ -10477,8 +10610,6 @@ so a parameter that C gives constants, as the `HKEY_CURRENT_USER` of `RegOpenKey
 ```maxon
 foreign pointer File
 
-typealias MaybeFile = Option with File
-
 #if os(Windows)
 	let cLibrary = "ucrtbase.dll"
 
@@ -10495,7 +10626,7 @@ typealias MaybeFile = Option with File
 
 #if os(Windows) or os(Linux) or os(macOS)
 	foreign type Files has library cLibrary
-		foreign function fopen(path String, mode String) returns Option with File
+		foreign function fopen(path String, mode String) returns ForeignMaybeNull with File
 		foreign function fflush(stream ForeignPointer) returns CInt
 		foreign function fclose(consumes stream File) returns CInt
 	end 'Files'
@@ -10510,20 +10641,15 @@ typealias MaybeFile = Option with File
 	function flushElsewhere(mutates other Files, address ForeignPointer) throws ForeignError
 		_ = try other.fflush(address)
 	end 'flushElsewhere'
-
-	function shut(mutates files Files, consumes stream MaybeFile)
-		match consumes stream 'stream'
-			some(opened) then _ = try files.fclose(opened) otherwise panic("not closed")
-			none then print("no such file\n")
-		end 'stream'
-	end 'shut'
 #endif
 
 function main() returns ExitCode
 	#if os(Windows) or os(Linux) or os(macOS)
 		var files = try Files.open() otherwise return 1
-		let opened = try files.fopen(nullDevice, mode: "w") otherwise panic("the call failed")
-		let sink = opened.unwrap()
+		let sink = match consumes try files.fopen(nullDevice, mode: "w") otherwise panic("the call failed") 'opened'
+			value(stream) gives stream
+			null gives panic("no null device")
+		end 'opened'
 		let address = sink.pointer()
 		let flushed = try files.fflush(address) otherwise -1
 		print("{flushed} {address != ForeignPointer.none}\n") // 0 true
@@ -10533,8 +10659,10 @@ function main() returns ExitCode
 		end 'refused'
 		second.close()
 		sink.abandon() // the stream ends with the worker
-		let missing = try files.fopen("no-such-directory/file", mode: "r") otherwise panic("the call failed")
-		shut(files, stream: missing) // no such file
+		match consumes try files.fopen("no-such-directory/file", mode: "r") otherwise panic("the call failed") 'missing'
+			value(stream) then _ = try files.fclose(stream) otherwise panic("not closed")
+			null then print("no such file\n")
+		end 'missing'
 		files.close()
 	#endif
 	return 0
@@ -10675,7 +10803,7 @@ it may change. The parameters after it are what C gives. Anything else is **E393
 | Part of the type | What it may be |
 |------------------|----------------|
 | the first parameter | `mutates` the foreign type. In the body of a generic foreign type write a typealias with `mutates Self`, and outside it name the instance, as `mutates Win32 with Screen` |
-| a parameter after it | what a C function may be lent: a number, a `bool`, a record, a text, a `ForeignPointer`, a foreign pointer, or an `Option` that stands for [null](#null). It has no convention: the function gets a copy. An array is a `ForeignPointer`, since C gives an address and no length. A text is read up to its zero; one that C gives with its length is a `ForeignPointer` |
+| a parameter after it | what a C function may be lent: a number, a `bool`, a record, a text, a `ForeignPointer`, a foreign pointer, or a `ForeignMaybeNull` that stands for [null](#null). It has no convention: the function gets a copy. An array is a `ForeignPointer`, since C gives an address and no length. A text is read up to its zero; one that C gives with its length is a `ForeignPointer` |
 | the result | nothing, a number, a `bool`, a record by value, a `ForeignPointer` or a foreign pointer. A text or an array is refused, since C would hold a pointer whose end nobody knows |
 
 The function type that C declares must not be variadic, which is not refused, since nothing in a declaration tells one: on macOS
@@ -10688,7 +10816,7 @@ with `ended`, and so does each later one. `type` is the name of the function's t
 | What does not fit | `ForeignError` |
 |-------------------|----------------|
 | C gave a number outside its type's range | `outOfRange(type)` |
-| C gave null where the type has no `Option` | `nullPointer(type)` |
+| C gave null where the type has no `ForeignMaybeNull` | `nullPointer(type)` |
 | C gave texts and records for which the call has no room left | `tooLarge(function)`, with the name of the C function |
 | the function gave a pointer that belongs to another foreign value | `pointerOfAnother(type)` |
 
@@ -10708,8 +10836,8 @@ reads a part of it: [Closures](#closures) says how the function keeps such a loc
 
 - C never gets null for one. Where C may be given null, or where it stores the function, declare the parameter a
   `ForeignPointer`, and pass `ForeignPointer.none`, a constant of C's (`ForeignPointer.constant`, as `SIG_IGN` is) or the
-  address of a [kept function](#kept-functions). An `Option` of a function
-  type, a function in a record, in an array or as a result, and `sets` or `consumes` on one are **E3934**.
+  address of a [kept function](#kept-functions). A function in a record, in an array or as a result, and `sets` or `consumes` on one
+  are **E3934**, and a `ForeignMaybeNull` of a function type is **E3931**.
 - A function that changes what it captured says so, as anywhere: its type ends in `mutates captures`, and the parameter is
   `mutates compare Counting`. C may not call such a function again while it runs, on the same
   [thread](#threads-that-c-starts) or on another. That ends the worker: the call of C that the running function had made fails with `protocolBroken`, and the call around it with `ended`. Any other function may be entered again, by a call of C that it makes itself: keep the state of such a one in the
@@ -10754,11 +10882,11 @@ Both can fail with `ForeignError`, so they take `try`, and neither waits for C. 
 		export let icon as ForeignPointer
 		export let cursor as ForeignPointer
 		export let background as ForeignPointer
-		export let menu as Option with WideText
+		export let menu as ForeignMaybeNull with WideText
 		export let name as WideText
 
 		static function of(consumes procedure ForeignPointer, name WideText) returns Self
-			return Self{style: 0, procedure: procedure, classExtra: 0, windowExtra: 0, instance: ForeignPointer.none, icon: ForeignPointer.none, cursor: ForeignPointer.none, background: ForeignPointer.none, menu: Option.none, name: name.clone()}
+			return Self{style: 0, procedure: procedure, classExtra: 0, windowExtra: 0, instance: ForeignPointer.none, icon: ForeignPointer.none, cursor: ForeignPointer.none, background: ForeignPointer.none, menu: ForeignMaybeNull.null, name: name.clone()}
 		end 'of'
 	end 'WindowClass'
 
@@ -10775,9 +10903,9 @@ Both can fail with `ForeignError`, so they take `try`, and neither waits for C. 
 	foreign type Win32 uses App has library "user32.dll"
 		export var app as App
 		foreign function RegisterClassW(class WindowClass) returns CUint16
-		foreign function CreateWindowExW(extended CUint32, class WideText, title WideText, style CUint32, x CInt, y CInt, width CInt, height CInt, parent Option with Window, menu ForeignPointer, instance ForeignPointer, parameter ForeignPointer) returns Window
+		foreign function CreateWindowExW(extended CUint32, class WideText, title WideText, style CUint32, x CInt, y CInt, width CInt, height CInt, parent ForeignMaybeNull with Window, menu ForeignPointer, instance ForeignPointer, parameter ForeignPointer) returns Window
 		foreign function DefWindowProcW(window Window, kind CUint, wide CUint64, long CInt64) returns CInt64
-		foreign function GetMessageW(sets message Message, window Option with Window, first CUint, last CUint) returns CInt
+		foreign function GetMessageW(sets message Message, window ForeignMaybeNull with Window, first CUint, last CUint) returns CInt
 		foreign function DispatchMessageW(message Message) returns CInt64
 		foreign function PostQuitMessage(code CInt)
 	end 'Win32'
@@ -10815,11 +10943,11 @@ Both can fail with `ForeignError`, so they take `try`, and neither waits for C. 
 	function runWindow(mutates win Win32 with Screen, consumes procedure ForeignPointer) throws ForeignError
 		let name = WideText.from("maxon")
 		_ = try win.RegisterClassW(WindowClass.of(procedure, name: name))
-		let window = try win.CreateWindowExW(0, class: name, title: name, style: overlappedVisible, x: useDefault, y: 0, width: 640, height: 480, parent: Option.none, menu: ForeignPointer.none, instance: ForeignPointer.none, parameter: ForeignPointer.none)
+		let window = try win.CreateWindowExW(0, class: name, title: name, style: overlappedVisible, x: useDefault, y: 0, width: 640, height: 480, parent: ForeignMaybeNull.null, menu: ForeignPointer.none, instance: ForeignPointer.none, parameter: ForeignPointer.none)
 		window.abandon() // Windows destroys it when its user closes it
 		while true 'messages'
 			var message as Message
-			let more = try win.GetMessageW(message, window: Option.none, first: 0, last: 0)
+			let more = try win.GetMessageW(message, window: ForeignMaybeNull.null, first: 0, last: 0)
 			if more <= 0 then break
 			_ = try win.DispatchMessageW(message) // onMessage runs in here
 		end 'messages'
@@ -11065,7 +11193,7 @@ fails with `ForeignOpenError`. `close` and `lastError` cannot fail.
 | `crashed(code)` | a fault ended the worker during the call, such as an access violation, a stack overflow or a corrupt heap, or on Linux and macOS any signal did |
 | `exited(code)` | the library ended the worker during the call, by `exit`, by ending the process itself or by ending the thread of the call |
 | `ended` | the worker had already died, so no call was made; also a call of C during which an [ender](#enders) ended the worker, or a function that it called made a call that ended it |
-| `nullPointer(function)` | C gave null where the declaration has no `Option`: a `String` result, or a foreign pointer that it returned or `sets`; where it gave null to a [function that it calls](#functions-that-c-calls), the name is that function's type's and the worker is ended; or `readMemory` was given `ForeignPointer.none` |
+| `nullPointer(function)` | C gave null where the declaration has no `ForeignMaybeNull`: a `String` result, or a foreign pointer that it returned or `sets`; where it gave null to a [function that it calls](#functions-that-c-calls), the name is that function's type's and the worker is ended; or `readMemory` was given `ForeignPointer.none`, or [`taking`](#an-address-that-c-may-leave-null) was, and then the name is `Name.taking` |
 | `textHoldsZero` | a text the call lends, by itself or in a record, holds a zero, so C was not called |
 | `tooLarge(function)` | the arguments of the call with what they point at, or the text it returns, are more than the 1 GiB that a call can pass, or the system refused the memory for them or for the table of the functions that C may call, which macOS does not do; where it is the returned text, C has already run; where it is what C gave a function that it calls, the worker is ended; or `allocate`, `writeBlock`, `readBlock` or `readMemory` was given more bytes than that, or `allocate` more than C's allocator gives; or more than 1,023 [threads that C started](#threads-that-c-starts) called the program at once, which the text says after the function's name, and the worker is ended |
 | `outOfRange(function)` | a number that C returned or wrote is outside its type's range; for one that C gave a function that it calls, the name is that function's type's and the worker is ended; or `writeBlock` or `readBlock` reaches past the end of the block |
@@ -11872,7 +12000,7 @@ the first in the array is called, save that a [static library](#static-libraries
 | a ranged alias that names no C type | a typealias that `implements` a C type that holds the range |
 | an enum, a union, a tuple, a service or a foreign type | a number that names a C type, a `bool`, or a `type` of these |
 | a function type whose first parameter is not `mutates` the foreign type, or another part of which C cannot give or take | the type that [Functions That C Calls](#functions-that-c-calls) describes |
-| a function in an `Option`, a record or an array, as a result, or with `sets` or `consumes`; a `Kept` | a `ForeignPointer`, which takes `pointer()` of a [kept function](#kept-functions), `ForeignPointer.none` or a `ForeignPointer.constant` |
+| a function in a record or an array, as a result, or with `sets` or `consumes`; a `Kept` | a `ForeignPointer`, which takes `pointer()` of a [kept function](#kept-functions), `ForeignPointer.none` or a `ForeignPointer.constant` |
 | a function whose type `mutates captures`, lent, and `mutates` on any other | `mutates` with the one, and no word with the other |
 | `mutates` on a foreign pointer | lend it, end it with `consumes`, or take a new one with `sets` |
 | `mutates`, `sets` or `consumes` on a text, and a `WideText` result | an `Array` of `CUint8` or `CUint16` that C fills as `mutates`, or a `ForeignPointer` result |
@@ -11885,7 +12013,8 @@ the first in the array is called, save that a [static library](#static-libraries
 | a [`ForeignBlock`](#memory-that-c-keeps) | a `ForeignPointer`, which takes its `pointer()` |
 | a [`ForeignEnder`](#enders) | nothing: it ends a worker of the program's, which C cannot do with it |
 | a text in a record that C writes or returns, or in an array | a `ForeignPointer`, or in a record a `FixedArray` of `CUint8` |
-| `Option` anywhere that [Null](#null) does not name | the type itself; `ForeignPointer.none` is C's null |
+| a user-defined union for a nullable parameter | [`ForeignMaybeNull`](#null) with a text, a record or a foreign pointer; `ForeignPointer.none` for a `ForeignPointer` |
+| `mutates` or `sets` on a `ForeignMaybeNull` of a foreign pointer | `sets` on a `ForeignPointer`, then [`Name.taking`](#an-address-that-c-may-leave-null) |
 | a record with type parameters, a destructor or no field | a `type` without them |
 | a type parameter of the foreign type | the type that C takes; every instance calls the one C function |
 | a record of more than 1048576 numbers | an `Array` |

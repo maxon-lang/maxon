@@ -84,18 +84,22 @@ function usage() returns String
 	return "usage: gen [{output.joined(names, separator: " | ")}]"
 end 'usage'
 
-// repositoryOf is the maxon repository that the words after a generator's name give it, none where they give none.
-function repositoryOf(g Generator, words StringArray) returns Option with String throws GenError
+// checkArguments refuses a word after a generator's name other than the maxon repository that the generator takes.
+function checkArguments(g Generator, words StringArray) throws GenError
 	for word in words 'words'
 		if g != repositoryTaker or not word.startsWith(maxonFlag) then throw GenError.argument(g, text: word.clone())
 	end 'words'
-	if words.count() == 0 then return Option.none
+end 'checkArguments'
+
+// repositoryOf is the maxon repository that the words checkArguments accepts give, where they give one.
+function repositoryOf(words StringArray) returns String throws Miss
+	if words.count() == 0 then throw Miss.notFound
 	let last = words.get(words.count() - 1)
-	return Option.some(try last.cutPrefix(maxonFlag).clone() otherwise panic("gen: a word that starts with its flag"))
+	return try last.cutPrefix(maxonFlag).clone() otherwise panic("gen: a word that starts with its flag")
 end 'repositoryOf'
 
 // outputsOf is every output of a generator, from the repository at root.
-function outputsOf(root String, g Generator, consumes repository Option with String) returns output.Outputs throws GenError
+function outputsOf(root String, g Generator, consumes repository diag.Repository) returns output.Outputs throws GenError
 	return match g 'generator'
 		diag gives try diag.run(root, maxon: repository) otherwise (error) 'diag'
 			throw GenError.refused(error.text())
@@ -203,7 +207,12 @@ end 'inputText'
 
 // generated runs a generator with the words after its name and writes its outputs into the repository at root.
 function generated(root String, g Generator, words StringArray) throws GenError
-	let outs = try outputsOf(root, g: g, repository: try repositoryOf(g, words: words))
+	try checkArguments(g, words: words)
+	var repository = diag.Repository.ungiven
+	if let path = try repositoryOf(words) 'given'
+		repository = diag.Repository.given(path.clone())
+	end 'given'
+	let outs = try outputsOf(root, g: g, repository: repository)
 	try output.written(root, outputs: outs) otherwise (error) 'unwritten'
 		throw GenError.file(error)
 	end 'unwritten'

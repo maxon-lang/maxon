@@ -60,12 +60,25 @@ enum GiverLeaf
 	waits
 end 'GiverLeaf'
 
-typealias GiverLeaves = Array with Option with GiverLeaf
+// ItemTap is what a module gives Item of a tap: no conformance, or one whose method does what the leaf says.
+union ItemTap
+	ungiven
+	given(leaf GiverLeaf)
 
-// GiverPlan is what the generator drew: the modules, of which leaves says what each gives Item, or that it gives none; the links; and where the
+	function isGiven() returns bool
+		return match self 'tap'
+			ungiven gives false
+			given(_) gives true
+		end 'tap'
+	end 'isGiven'
+end 'ItemTap'
+
+typealias ItemTaps = Array with ItemTap
+
+// GiverPlan is what the generator drew: the modules, of which leaves says what each gives Item; the links; and where the
 // function that makes the first of them lies, what it holds, and the generic function that makes it instead, where there is one.
 type GiverPlan
-	var leaves as GiverLeaves
+	var leaves as ItemTaps
 	var links as GiverLinks
 	var askHome as Count
 	var argument as GivenParts
@@ -74,17 +87,21 @@ type GiverPlan
 	var baseHome as Count
 
 	// of is a plan whose links hold nothing yet.
-	static function of(consumes leaves GiverLeaves, consumes links GiverLinks, askHome Count, throughHome Count, caseHome Count, baseHome Count) returns GiverPlan
+	static function of(consumes leaves ItemTaps, consumes links GiverLinks, askHome Count, throughHome Count, caseHome Count, baseHome Count) returns GiverPlan
 		return GiverPlan{leaves: leaves, links: links, askHome: askHome, argument: GivenParts.create(0), throughHome: throughHome, caseHome: caseHome, baseHome: baseHome}
 	end 'of'
 
-	function leafOf(home Count) returns Option with GiverLeaf
-		return table.itemAt(leaves, at: home).clone()
-	end 'leafOf'
-
 	function gives(home Count) returns bool
-		return self.leafOf(home).isSome()
+		return table.itemAt(leaves, at: home).isGiven()
 	end 'gives'
+
+	// leafOf is what the method of the module at home does, for a module that gives Item its tap.
+	function leafOf(home Count) returns GiverLeaf
+		match table.itemAt(leaves, at: home) 'tap'
+			ungiven then panic("fuzz: module {home} writes an Item that it gives no conformance")
+			given(leaf) then return leaf
+		end 'tap'
+	end 'leafOf'
 
 	// started is the type that the chain begins on.
 	function started() returns GivenParts
@@ -103,7 +120,7 @@ function giverOutcome(plan GiverPlan) returns GiverLeaf
 	var parts = plan.started()
 	while parts.count() > 0 'parts'
 		let part = parts.remove(0)
-		if part.name == itemType then return plan.leafOf(part.home).unwrap()
+		if part.name == itemType then return plan.leafOf(part.home)
 		for (i, link) in plan.links.enumerated() 'links'
 			if part.name != linkName(i as Count) then continue 'links'
 			var past = link.element.clone()
@@ -133,43 +150,43 @@ function valueOfRow(parts GivenParts, holds String) returns String
 end 'valueOfRow'
 
 extension ConformanceWriter
-	function drawLeaf(mutates self, isGiver bool) returns Option with GiverLeaf
-		if not isGiver then return Option.none
+	function drawTap(mutates self, isGiver bool) returns ItemTap
+		if not isGiver then return ItemTap.ungiven
 		return match rng.pick(4) 'leaf'
-			0 to 1 gives Option.some(GiverLeaf.calm)
-			2 gives Option.some(GiverLeaf.sends)
-			default gives Option.some(GiverLeaf.waits)
+			0 to 1 gives ItemTap.given(GiverLeaf.calm)
+			2 gives ItemTap.given(GiverLeaf.sends)
+			default gives ItemTap.given(GiverLeaf.waits)
 		end 'leaf'
-	end 'drawLeaf'
+	end 'drawTap'
 
 	// drawGivers draws the modules from the root down, each naming the next, and then what each link holds from the last up.
 	function drawGivers(mutates self) returns GiverPlan
-		var leaves = GiverLeaves.create(0)
-		leaves.push(self.drawLeaf(rng.chance(giverPercent)))
+		var leaves = ItemTaps.create(0)
+		leaves.push(self.drawTap(rng.chance(giverPercent)))
 		var askHome = 0 as Count
 		if rng.chance(50) 'asks'
 			askHome = 1
-			leaves.push(self.drawLeaf(not table.itemAt(leaves, at: 0).isSome() and rng.chance(giverPercent)))
+			leaves.push(self.drawTap(not table.itemAt(leaves, at: 0).isGiven() and rng.chance(giverPercent)))
 		end 'asks'
 		var last = askHome
 		var throughHome = noHome
 		if rng.chance(throughPercent) 'through'
-			leaves.push(self.drawLeaf(not table.itemAt(leaves, at: last).isSome() and rng.chance(giverPercent)))
+			leaves.push(self.drawTap(not table.itemAt(leaves, at: last).isGiven() and rng.chance(giverPercent)))
 			last = table.predecessor(leaves.count())
 			throughHome = last
 		end 'through'
 		var links = GiverLinks.create(0)
 		for i in 0 upto rng.atLeast(1, extra: mostLinks) 'links'
 			if i == 0 or not rng.chance(sharedHomePercent) 'module'
-				leaves.push(self.drawLeaf(not table.itemAt(leaves, at: last).isSome() and rng.chance(giverPercent)))
+				leaves.push(self.drawTap(not table.itemAt(leaves, at: last).isGiven() and rng.chance(giverPercent)))
 				last = table.predecessor(leaves.count())
 			end 'module'
 			links.push(GiverLink.at(last, byWhere: rng.chance(50)))
 		end 'links'
 		let caseHome = leaves.count()
-		leaves.push(self.drawLeaf(rng.chance(30)))
+		leaves.push(self.drawTap(rng.chance(30)))
 		let baseHome = leaves.count()
-		leaves.push(Option.none)
+		leaves.push(ItemTap.ungiven)
 		var plan = GiverPlan.of(leaves, links: links, askHome: askHome, throughHome: throughHome, caseHome: caseHome, baseHome: baseHome)
 		let count = plan.links.count()
 		for i in 1 to count 'elements'
@@ -215,8 +232,7 @@ extension ConformanceWriter
 		self.keepHolder(caseType, needs: true, byWhere: rng.chance(50), element: typeOfRow(crated, holds: "T"), value: valueOfRow(crated, holds: "{kwSelf}.inner.clone()"))
 		for at in 0 upto plan.leaves.count() 'givers'
 			home = at
-			let leaf = plan.leafOf(at)
-			if leaf.isSome() then self.keepGiven(leaf.unwrap())
+			if plan.gives(at) then self.keepGiven(plan.leafOf(at))
 		end 'givers'
 		home = plan.baseHome
 		self.keepHolder(crateType, needs: true, byWhere: rng.chance(50), element: "T", value: "{kwSelf}.inner.clone()")

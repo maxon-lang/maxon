@@ -50,7 +50,7 @@ export type RuntimeOptions
 	// can open one alone, so that every other program's entry is without the call.
 	export var servesForeign as bool
 	// forcedSharing is how a test has the link split its work (table.Shares).
-	export var forcedSharing as Option with table.ForcedSharing
+	export var forcedSharing as table.ForcedSharing
 	// keepsEntryChecks has the link leave no function of a program with the scheduler without its entry check (cutEntryChecks).
 	export var keepsEntryChecks as bool
 	// moduleOrder is the modules whose units the link lays out, in their order (ast.modulesInOutputOrder), where the ready units
@@ -61,9 +61,26 @@ export type RuntimeOptions
 	export var parsedModules as ast.ModuleIndexes
 
 	export static function make(countAllocations bool) returns RuntimeOptions
-		return RuntimeOptions{countAllocations: countAllocations, countsInstanceCopies: false, honoursHashEnvironment: false, countsBoundsTests: false, debugStreamNames: "", attachable: false, forModel: false, servesForeign: false, keepsEntryChecks: false, forcedSharing: Option.none, moduleOrder: ast.ModuleIndexes.create(0), parsedModules: ast.ModuleIndexes.create(0)}
+		return RuntimeOptions{countAllocations: countAllocations, countsInstanceCopies: false, honoursHashEnvironment: false, countsBoundsTests: false, debugStreamNames: "", attachable: false, forModel: false, servesForeign: false, keepsEntryChecks: false, forcedSharing: table.ForcedSharing.asWorthwhile, moduleOrder: ast.ModuleIndexes.create(0), parsedModules: ast.ModuleIndexes.create(0)}
 	end 'make'
 end 'RuntimeOptions'
+
+union CoveragePlan
+	off
+	instrumented(image CoverageImage)
+
+	function counts() returns bool
+		return match self 'state'
+			off gives false
+			instrumented(_) gives true
+		end 'state'
+	end 'counts'
+end 'CoveragePlan'
+
+union HeapProfiling
+	off
+	recording(path String)
+end 'HeapProfiling'
 
 // EntryCalls is the function the entry calls, by symbol: the program's entry, main or an executable of tests'
 // __maxon_test_main, whose result is the exit code. reportsBoundsTests has main's green thread write the count of the bounds
@@ -74,11 +91,11 @@ end 'RuntimeOptions'
 type EntryCalls
 	var symbol as String
 	var reportsBoundsTests as bool
-	var coverage as Option with CoverageImage
-	var heapProfile as Option with String
+	var coverage as CoveragePlan
+	var heapProfile as HeapProfiling
 	var closesParts as bool
 
-	static function make(consumes symbol String, reportsBoundsTests bool, consumes coverage Option with CoverageImage, consumes heapProfile Option with String, closesParts bool = false) returns EntryCalls
+	static function make(consumes symbol String, reportsBoundsTests bool, consumes coverage CoveragePlan, consumes heapProfile HeapProfiling, closesParts bool = false) returns EntryCalls
 		return EntryCalls{symbol: symbol, reportsBoundsTests: reportsBoundsTests, coverage: coverage, heapProfile: heapProfile, closesParts: closesParts}
 	end 'make'
 end 'EntryCalls'
@@ -600,10 +617,7 @@ end 'faultLineOpening'
 
 // signalImm is a caught signal's number on a system.
 export function signalImm(signal target.SystemSignal, system ast.TargetSystem) returns FullRangeInt
-	let number = match signal.number(system == ast.TargetSystem.linux) 'number'
-		some(n) gives n
-		none gives panic("backend: signal {signal.name} is caught on a system that lacks it")
-	end 'number'
+	let number = try signal.number(system == ast.TargetSystem.linux) otherwise panic("backend: signal {signal.name} is caught on a system that lacks it")
 	return try number as FullRangeInt otherwise panic("backend: a signal's number past an immediate")
 end 'signalImm'
 

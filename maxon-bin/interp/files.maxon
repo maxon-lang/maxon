@@ -315,20 +315,24 @@ type MachineFiles
 	end 'placeIn'
 
 	// entryOf is the node a directory holds under a name, as the machine's system compares names.
-	function entryOf(directory Count, name String) returns Option with Count
-		let place = self.placeNamed(directory, name: name)
-		if not place.isSome() then return Option.none
-		return Option.some(self.entryAt(directory, place: place.unwrap()))
+	function entryOf(directory Count, name String) returns Count throws Miss
+		let place = try self.placeNamed(directory, name: name)
+		return self.entryAt(directory, place: place)
 	end 'entryOf'
 
 	// placeNamed is the place among a directory's names of the one that the machine's system takes for this one.
-	function placeNamed(directory Count, name String) returns Option with Count
+	function placeNamed(directory Count, name String) returns Count throws Miss
 		let wanted = FilePath.canonicalForCompare(name)
 		for (place, held) in self.nodeAt(directory).names.enumerated() 'names'
-			if FilePath.canonicalForCompare(held) == wanted then return Option.some(place as Count)
+			if FilePath.canonicalForCompare(held) == wanted then return place as Count
 		end 'names'
-		return Option.none
+		throw Miss.notFound
 	end 'placeNamed'
+
+	// holdsName is whether a directory holds a node under a name (entryOf).
+	function holdsName(directory Count, name String) returns bool
+		return try (self.placeNamed(directory, name: name) < self.nodeAt(directory).names.count()) otherwise false
+	end 'holdsName'
 
 	function entryAt(directory Count, place Count) returns Count
 		return try self.nodeAt(directory).entries.get(place) otherwise panic("interp: a name of a directory with no entry")
@@ -458,11 +462,8 @@ type MachineFiles
 	// exchanged has two entries change places at a time, each name staying in its directory. The caller has judged that both names
 	// are held and that neither node is the other's directory or holds it.
 	function exchanged(mutates self, first Count, firstName String, second Count, secondName String, at FileTime)
-		let one = self.placeNamed(first, name: firstName)
-		let other = self.placeNamed(second, name: secondName)
-		if not one.isSome() or not other.isSome() then panic("interp: an exchange of a name that a directory does not hold")
-		let firstPlace = one.unwrap()
-		let secondPlace = other.unwrap()
+		let firstPlace = try self.placeNamed(first, name: firstName) otherwise panic("interp: an exchange of a name that a directory does not hold")
+		let secondPlace = try self.placeNamed(second, name: secondName) otherwise panic("interp: an exchange of a name that a directory does not hold")
 		let moving = self.entryAt(first, place: firstPlace)
 		let returning = self.entryAt(second, place: secondPlace)
 		if self.within(second, directory: moving) or self.within(first, directory: returning) then panic("interp: an exchange that would put a directory inside itself")
@@ -551,7 +552,7 @@ function requireHostRules(mutates vm Vm, row String) throws Halt
 	if hostHoldsPathRules(vm.machine.files.system) then return
 	let host = ast.systemName(ast.Target.host().system)
 	let machine = ast.systemName(vm.machine.files.system)
-	throw unmodelled(vm, why: HaltReason.pathRules, row: row, reached: Option.some("a {machine} machine's path on a {host} host"))
+	throw unmodelled(vm, why: HaltReason.pathRules, row: row, reached: Reaching.naming("a {machine} machine's path on a {host} host"))
 end 'requireHostRules'
 
 // A Failure is how the runtime sorts what the system refused (failureOf), before each row names it as a case of its own error.
@@ -570,7 +571,7 @@ end 'Failure'
 // working directory whose length no start on Windows takes, the working directory that Windows's CreateProcessW refuses as
 // invalid (directoryFailure), more links along a path than a walk follows, and a name, a path or a link's target past the
 // system's longest.
-enum Refusal
+enum Refusal implements Error
 	noEntry
 	notDirectory
 	isDirectory
@@ -610,6 +611,26 @@ enum Refusal
 	end 'failure'
 end 'Refusal'
 
+// A CallAnswer is the machine's answer to a call that changes it: done, or the system's refusal of it.
+union CallAnswer
+	done
+	refused(refusal Refusal)
+
+	function isRefused() returns bool
+		return match self 'answer'
+			done gives false
+			refused(_) gives true
+		end 'answer'
+	end 'isRefused'
+
+	function isRefusal(wanted Refusal) returns bool
+		return match self 'answer'
+			done gives false
+			refused(refusal) gives refusal == wanted
+		end 'answer'
+	end 'isRefusal'
+end 'CallAnswer'
+
 // FailureCases are a row's case of its error for each failure, as the runtime's tables (failureCases) hold them.
 type FailureCases
 	var notFound as Count
@@ -622,10 +643,16 @@ type FailureCases
 		return FailureCases{notFound: notFound, accessDenied: accessDenied, busy: busy, alreadyExists: alreadyExists, other: other}
 	end 'make'
 
-	// word is the error word of a refusal, 0 for none.
-	function word(refused Option with Refusal) returns ir.Word
-		if not refused.isSome() then return 0
-		let errorCase = match refused.clone().unwrap().failure() 'failure'
+	// word is the error word of a call's answer, 0 for a call that is done.
+	function word(answer CallAnswer) returns ir.Word
+		return match answer 'answer'
+			done gives 0
+			refused(refusal) gives self.refusedWord(refusal)
+		end 'answer'
+	end 'word'
+
+	function refusedWord(refusal Refusal) returns ir.Word
+		let errorCase = match refusal.failure() 'failure'
 			notFound gives notFound
 			accessDenied gives accessDenied
 			busy gives busy
@@ -633,7 +660,7 @@ type FailureCases
 			other gives other
 		end 'failure'
 		return caseWord(errorCase)
-	end 'word'
+	end 'refusedWord'
 end 'FailureCases'
 
 function accessCases() returns FailureCases
@@ -653,9 +680,9 @@ function linkCases() returns FailureCases
 end 'linkCases'
 
 // linkWord is the error word of an entry of the library's Link, which has a case of its own for an entry that is no link.
-function linkWord(refused Option with Refusal) returns ir.Word
-	if refused.holds(Refusal.isNoLink) then return caseWord(ast.errorLinkNotALink)
-	return linkCases().word(refused)
+function linkWord(answer CallAnswer) returns ir.Word
+	if answer.isRefusal(Refusal.isNoLink) then return caseWord(ast.errorLinkNotALink)
+	return linkCases().word(answer)
 end 'linkWord'
 
 function listCases() returns FailureCases
@@ -667,17 +694,17 @@ function fileDeleteCases() returns FailureCases
 end 'fileDeleteCases'
 
 // fileDeleteWord is the error word of a delete of a file, which has a case of its own for each kind of entry that it refuses.
-function fileDeleteWord(refused Option with Refusal) returns ir.Word
-	if refused.holds(Refusal.isLink) then return caseWord(ast.errorFileDeleteIsLink)
-	if refused.holds(Refusal.isDirectory) then return caseWord(ast.errorFileDeleteIsDirectory)
-	return fileDeleteCases().word(refused)
+function fileDeleteWord(answer CallAnswer) returns ir.Word
+	if answer.isRefusal(Refusal.isLink) then return caseWord(ast.errorFileDeleteIsLink)
+	if answer.isRefusal(Refusal.isDirectory) then return caseWord(ast.errorFileDeleteIsDirectory)
+	return fileDeleteCases().word(answer)
 end 'fileDeleteWord'
 
 // directoryDeleteWord is the error word of a delete of a directory, as fileDeleteWord is a file's.
-function directoryDeleteWord(refused Option with Refusal) returns ir.Word
-	if refused.holds(Refusal.isLink) then return caseWord(ast.errorDirectoryDeleteIsLink)
-	if refused.holds(Refusal.isFile) then return caseWord(ast.errorDirectoryDeleteNotADirectory)
-	return directoryDeleteCases().word(refused)
+function directoryDeleteWord(answer CallAnswer) returns ir.Word
+	if answer.isRefusal(Refusal.isLink) then return caseWord(ast.errorDirectoryDeleteIsLink)
+	if answer.isRefusal(Refusal.isFile) then return caseWord(ast.errorDirectoryDeleteNotADirectory)
+	return directoryDeleteCases().word(answer)
 end 'directoryDeleteWord'
 
 // directoryDeleteCases is the runtime's directoryDeleteFailures: a directory that holds a name is the failure a name taken is.
@@ -768,11 +795,11 @@ type LinkWalk
 		after.push(names)
 	end 'enter'
 
-	// left takes out the innermost link whose text the walk has left where names of its path are to come, or none.
-	function left(mutates self, names Count) returns Option with Count
-		if after.count() == 0 or after.last() < names then return Option.none
+	// left takes out the innermost link whose text the walk has left where names of its path are to come.
+	function left(mutates self, names Count) returns Count throws Miss
+		if after.count() == 0 or after.last() < names then throw Miss.notFound
 		_ = after.pop()
-		return Option.some(try inside.pop() otherwise panic("interp: a walk leaves a link that it did not enter"))
+		return try inside.pop() otherwise panic("interp: a walk leaves a link that it did not enter")
 	end 'left'
 
 	// refuses is whether the system ends the walk at a link: a POSIX one by the count, a Windows machine by the cycle alone.
@@ -787,37 +814,56 @@ end 'LinkWalk'
 union Reach
 	node(at Count)
 	refused(refusal Refusal)
+
+	function isRefused() returns bool
+		return match self 'reach'
+			node(_) gives false
+			refused(_) gives true
+		end 'reach'
+	end 'isRefused'
+
+	// foundNode is the node reached, which a refused path does not have.
+	function foundNode() returns Count throws Miss
+		return match self 'reach'
+			node(at) gives at
+			refused(_) throws Miss.notFound
+		end 'reach'
+	end 'foundNode'
 end 'Reach'
 
-// workingPath is the path of the directory that the process works in, none once it is removed. It is read from the node at each
-// use, so that a rename of the directory or of one above it shows.
-function workingPath(vm Vm) returns Option with String
-	if vm.machine.files.removed(vm.working) then return Option.none
-	return Option.some(vm.machine.files.plainPath(vm.working))
+// workingPath is the path of the directory that the process works in, and throws once that is removed. It is read from the node
+// at each use, so that a rename of the directory or of one above it shows.
+function workingPath(vm Vm) returns String throws Miss
+	if vm.machine.files.removed(vm.working) then throw Miss.notFound
+	return vm.machine.files.plainPath(vm.working)
 end 'workingPath'
 
-// anchoredHere is a path as the process reads it, under its working directory where it is relative (anchored), and none where it
-// needs the path of a working directory that is removed.
-function anchoredHere(vm Vm, text String) returns Option with String
-	let directory = workingPath(vm)
-	if directory.isSome() then return Option.some(anchored(directory.unwrap(), text: text))
-	if isAbsolutePath(text, windows: vm.machine.files.windowsMachine()) then return Option.some(text.clone())
-	return Option.none
+// anchoredHere is a path as the process reads it, under its working directory where it is relative (anchored). It throws where
+// anchorsHere does not hold.
+function anchoredHere(vm Vm, text String) returns String throws Miss
+	if not anchorsHere(vm, text: text) then throw Miss.notFound
+	let directory = try workingPath(vm) otherwise return text.clone()
+	return anchored(directory, text: text)
 end 'anchoredHere'
+
+// anchorsHere is whether a path can be read as the process reads it: a relative one needs the path of the working directory.
+function anchorsHere(vm Vm, text String) returns bool
+	return not vm.machine.files.removed(vm.working) or isAbsolutePath(text, windows: vm.machine.files.windowsMachine())
+end 'anchorsHere'
 
 // shownPath is a path made whole where it can be (anchoredHere), and else as the program spells it.
 function shownPath(vm Vm, text String) returns String
-	let whole = anchoredHere(vm, text: text)
-	if whole.isSome() then return whole.unwrap()
+	if let whole = try anchoredHere(vm, text: text) 'whole'
+		return whole
+	end 'whole'
 	return text.clone()
 end 'shownPath'
 
 // textRefusal is the system's refusal of the text of a path or of a link's target as it reads it, before it looks any name up:
 // the empty one, which the runtime also hands it for one that holds a NUL, and, where bounded, one past the longest.
-function textRefusal(files MachineFiles, text String, bounded bool) returns Option with Refusal
-	if text == "" or text.contains("\0") then return Option.some(Refusal.noEntry)
-	if bounded and files.textTooLong(text) then return Option.some(Refusal.nameTooLong)
-	return Option.none
+function textRefusal(files MachineFiles, text String, bounded bool) throws Refusal
+	if text == "" or text.contains("\0") then throw Refusal.noEntry
+	if bounded and files.textTooLong(text) then throw Refusal.nameTooLong
 end 'textRefusal'
 
 // located is what a path names, resolved from the working directory. A name that a directory along the path does not hold is not
@@ -835,7 +881,7 @@ function located(mutates vm Vm, row String, text String, outside HaltReason = Ha
 end 'located'
 
 function longWalk(mutates vm Vm, row String, text String, links LinkWalk) returns Halt
-	return unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some("{links.passed} links of a Windows machine along {shownPath(vm, text: text)}"))
+	return unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Reaching.naming("{links.passed} links of a Windows machine along {shownPath(vm, text: text)}"))
 end 'longWalk'
 
 // goesThroughLink is whether a path leads through a link.
@@ -850,12 +896,13 @@ function walked(mutates vm Vm, row String, text String, outside HaltReason, last
 	try requireHostRules(vm, row: row)
 	// Linux's directoryResolve walks the text itself, and hands the system only the paths it has reached.
 	let handedWhole = walker == Walker.kernel or not vm.machine.files.linuxMachine()
-	let unread = textRefusal(vm.machine.files, text: text, bounded: handedWhole)
-	if unread.isSome() then return Place.refused(unread.clone().unwrap())
+	try textRefusal(vm.machine.files, text: text, bounded: handedWhole) otherwise (unread) 'refused'
+		return Place.refused(unread.clone())
+	end 'refused'
 	let windows = vm.machine.files.windowsMachine()
 	let path = shownPath(vm, text: text) if windows else text.clone()
 	let rootLength = FilePath.rootLengthOf(path) as Count
-	if not vm.machine.files.holdsRoot(path.sliceBytes(0, endPos: rootLength).clone()) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(path.clone()))
+	if not vm.machine.files.holdsRoot(path.sliceBytes(0, endPos: rootLength).clone()) then throw unmodelled(vm, why: outside, row: row, reached: Reaching.naming(path.clone()))
 	var names = namesOf(path, from: rootLength, folded: windows)
 	var at = vm.machine.files.root
 	if rootLength == 0 then at = vm.working
@@ -882,16 +929,14 @@ function walked(mutates vm Vm, row String, text String, outside HaltReason, last
 		if ends then step = last.step(separated)
 		if step == LastStep.makeSeparated then return try separatedCreation(vm, row: row, text: text, directory: at, name: name)
 		if vm.machine.files.nameTooLong(name) then return Place.refused(Refusal.nameTooLong)
-		let found = vm.machine.files.entryOf(at, name: name)
-		if not found.isSome() 'missing'
+		let held = try vm.machine.files.entryOf(at, name: name) otherwise 'missing'
 			if ends 'absent'
 				if windows and last == LastLink.created then try requireLeads(vm, row: row, text: text, links: links)
 				return Place.absent(at, name: name.clone(), separated: separated)
 			end 'absent'
-			if not vm.machine.files.answersMiss(at, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(shownPath(vm, text: text)))
+			if not vm.machine.files.answersMiss(at, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Reaching.naming(shownPath(vm, text: text)))
 			return Place.refused(Refusal.noEntry)
 		end 'missing'
-		let held = found.unwrap()
 		if vm.machine.files.isLink(held) and (try followsLink(vm, row: row, text: text, link: held, step: step, separated: separated)) 'link'
 			if links.refuses(vm.machine.files, walker: walker, link: held) then return Place.refused(Refusal.tooManyLinks)
 			if windows and links.passed == windowsLinksWalked then throw longWalk(vm, row: row, text: text, links: links)
@@ -917,10 +962,9 @@ end 'walked'
 // run halts where the node is not of the kind that the link was made for.
 function leaveLinks(mutates vm Vm, row String, text String, mutates links LinkWalk, names Count, at Count) throws Halt
 	let reached = LinkLead.directory if vm.machine.files.isDirectory(at) else LinkLead.file
-	var link = links.left(names)
-	while link.isSome() 'links'
-		try requireLead(vm, row: row, text: text, link: link.unwrap(), wanted: reached)
-		link = links.left(names)
+	while true 'links'
+		let link = try links.left(names) otherwise break 'links'
+		try requireLead(vm, row: row, text: text, link: link, wanted: reached)
 	end 'links'
 end 'leaveLinks'
 
@@ -933,7 +977,7 @@ end 'requireLeads'
 
 function requireLead(mutates vm Vm, row String, text String, link Count, wanted LinkLead) throws Halt
 	if vm.machine.files.nodeAt(link).leads == wanted then return
-	throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some("a {wanted.name} at {shownPath(vm, text: text)} by a link of a Windows machine that was not made for one"))
+	throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Reaching.naming("a {wanted.name} at {shownPath(vm, text: text)} by a link of a Windows machine that was not made for one"))
 end 'requireLead'
 
 // leadAtMaking is what a Windows machine makes a symbolic link of a text for: what the text names now, each link followed, and what
@@ -965,10 +1009,10 @@ end 'endsInSeparator'
 function followsLink(mutates vm Vm, row String, text String, link Count, step LastStep, separated bool) returns bool throws Halt
 	if step == LastStep.follow 'follows'
 		let target = vm.machine.files.linkTarget(link)
-		if vm.machine.files.windowsMachine() and not vm.machine.files.followsText(target) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some("a link of a Windows machine at {shownPath(vm, text: text)} to {target}"))
+		if vm.machine.files.windowsMachine() and not vm.machine.files.followsText(target) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Reaching.naming("a link of a Windows machine at {shownPath(vm, text: text)} to {target}"))
 		return true
 	end 'follows'
-	if separated and not vm.machine.files.linuxMachine() then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some("a separator after the symbolic link {shownPath(vm, text: text)} on a macOS machine"))
+	if separated and not vm.machine.files.linuxMachine() then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Reaching.naming("a separator after the symbolic link {shownPath(vm, text: text)} on a macOS machine"))
 	return false
 end 'followsLink'
 
@@ -976,13 +1020,11 @@ end 'followsLink'
 // the name up. macOS answers by what the name holds, and what it answers where that is a link or nothing is not held.
 function separatedCreation(mutates vm Vm, row String, text String, directory Count, name String) returns Place throws Halt
 	if vm.machine.files.linuxMachine() then return Place.refused(Refusal.isDirectory)
-	let found = vm.machine.files.entryOf(directory, name: name)
-	if found.isSome() 'held'
-		let held = found.unwrap()
-		if vm.machine.files.isDirectory(held) then return Place.refused(Refusal.isDirectory)
-		if not vm.machine.files.isLink(held) then return Place.refused(Refusal.notDirectory)
+	if let found = try vm.machine.files.entryOf(directory, name: name) 'held'
+		if vm.machine.files.isDirectory(found) then return Place.refused(Refusal.isDirectory)
+		if not vm.machine.files.isLink(found) then return Place.refused(Refusal.notDirectory)
 	end 'held'
-	throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some("a separator after a name to make, {shownPath(vm, text: text)}, on a macOS machine"))
+	throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Reaching.naming("a separator after a name to make, {shownPath(vm, text: text)}, on a macOS machine"))
 end 'separatedCreation'
 
 // namesOf is the names of a path past its root, split at each separator; folded drops each `.` and each `..` with the name before
@@ -1026,7 +1068,7 @@ end 'windowsNameAllowed'
 // absentRefusal is the answer to a name that an existing directory does not hold: not found where the machine answers a miss
 // (answersMiss), and a halt in any other closed directory, whose real names the machine does not model.
 function absentRefusal(mutates vm Vm, row String, text String, directory Count, name String, outside HaltReason) returns Refusal throws Halt
-	if not vm.machine.files.answersMiss(directory, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(shownPath(vm, text: text)))
+	if not vm.machine.files.answersMiss(directory, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Reaching.naming(shownPath(vm, text: text)))
 	return Refusal.noEntry
 end 'absentRefusal'
 
@@ -1053,17 +1095,17 @@ end 'calendarReading'
 
 // contentOf is the node of a file whose content, size or times a row reads or changes: the executable halts it.
 function contentOf(mutates vm Vm, row String, n Count) throws Halt
-	if vm.machine.files.nodeAt(n).kind == NodeKind.executable then throw unmodelled(vm, why: HaltReason.executable, row: row, reached: Option.some(vm.machine.files.executableText.clone()))
+	if vm.machine.files.nodeAt(n).kind == NodeKind.executable then throw unmodelled(vm, why: HaltReason.executable, row: row, reached: Reaching.naming(vm.machine.files.executableText.clone()))
 end 'contentOf'
 
 // writeFile replaces the content of the file at a path, made where nothing is as the runtime's writeFile opens it (O_CREAT|O_TRUNC,
-// or on Windows an open that replaces). It gives the refusal, or none.
-function writeFile(mutates vm Vm, row String, text String, content ByteArray, executable bool) returns Option with Refusal throws Halt
+// or on Windows an open that replaces).
+function writeFile(mutates vm Vm, row String, text String, content ByteArray, executable bool) returns CallAnswer throws Halt
 	match consumes try madeFile(vm, row: row, text: text, existing: ExistingFile.emptied, executable: executable) 'file'
 		node(n) then vm.machine.files.nodeAt(n).bytes = content.clone()
-		refused(refusal) then return Option.some(refusal)
+		refused(refusal) then return CallAnswer.refused(refusal)
 	end 'file'
-	return Option.none
+	return CallAnswer.done
 end 'writeFile'
 
 // ExistingFile is what an open that makes a file where nothing is (O_CREAT) does to a file that is there: refuses it as a name taken
@@ -1097,8 +1139,10 @@ end 'existingFile'
 
 // emptied empties a node a path found, which must be a file the program may change.
 function emptied(mutates vm Vm, row String, n Count) returns Reach throws Halt
-	let refusal = try changeRefusal(vm, row: row, n: n, fileOnly: true)
-	if refusal.isSome() then return Reach.refused(refusal.unwrap())
+	match try changeRefusal(vm, row: row, n: n, fileOnly: true) 'change'
+		done then break
+		refused(refusal) then return Reach.refused(refusal)
+	end 'change'
 	let at = calendarReading(vm)
 	vm.machine.files.nodeAt(n).bytes = ByteArray.create(0)
 	vm.machine.files.nodeAt(n).modified = at
@@ -1120,20 +1164,21 @@ function readableNode(mutates vm Vm, row String, n Count) returns Reach throws H
 	return Reach.node(n)
 end 'readableNode'
 
-// changeRefusal is the refusal of a change to a node a path reached, or none: a directory where fileOnly asks for a file, and a node
+// changeRefusal judges a change to a node a path reached, which it refuses of a directory where fileOnly asks for a file and of a node
 // whose directory is closed, as a user's process is refused. The executable halts the run (contentOf).
-function changeRefusal(mutates vm Vm, row String, n Count, fileOnly bool) returns Option with Refusal throws Halt
-	if fileOnly and vm.machine.files.isDirectory(n) then return Option.some(Refusal.isDirectory)
+function changeRefusal(mutates vm Vm, row String, n Count, fileOnly bool) returns CallAnswer throws Halt
+	if fileOnly and vm.machine.files.isDirectory(n) then return CallAnswer.refused(Refusal.isDirectory)
 	try contentOf(vm, row: row, n: n)
-	if not vm.machine.files.changeable(n) then return Option.some(Refusal.denied)
-	return Option.none
+	if not vm.machine.files.changeable(n) then return CallAnswer.refused(Refusal.denied)
+	return CallAnswer.done
 end 'changeRefusal'
 
 // changeableReach is a node a path reached, or the refusal of a change to it (changeRefusal).
 function changeableReach(mutates vm Vm, row String, n Count, fileOnly bool) returns Reach throws Halt
-	let refusal = try changeRefusal(vm, row: row, n: n, fileOnly: fileOnly)
-	if refusal.isSome() then return Reach.refused(refusal.unwrap())
-	return Reach.node(n)
+	return match try changeRefusal(vm, row: row, n: n, fileOnly: fileOnly) 'change'
+		done gives Reach.node(n)
+		refused(refusal) gives Reach.refused(refusal)
+	end 'change'
 end 'changeableReach'
 
 // changeableAt is the node at a path that the program may change, or the refusal of the path or of the change (changeRefusal).
@@ -1155,25 +1200,25 @@ end 'createdIn'
 // as rename(2) and renameat2's RENAME_NOREPLACE do. A directory moves only onto an empty directory and never into itself; on
 // Windows, MoveFileExW refuses to replace a directory or with one, and moves neither a directory that a process works in nor one
 // above it (heldMove).
-function moved(mutates vm Vm, row String, source String, dest String, replace bool) returns Option with Refusal throws Halt
+function moved(mutates vm Vm, row String, source String, dest String, replace bool) returns CallAnswer throws Halt
 	let dotted = try dotMoveRefusal(vm, row: row, source: source, dest: dest, replace: replace)
-	if dotted.isSome() then return dotted
+	if dotted.isRefused() then return dotted
 	var s = 0 as Count
 	match consumes try changeableAt(vm, row: row, text: source, fileOnly: false, last: LastLink.entry) 'source'
 		node(at) then s = at
-		refused(refusal) then return Option.some(refusal)
+		refused(refusal) then return CallAnswer.refused(refusal)
 	end 'source'
-	let held = heldMove(vm, n: s)
-	if held.isSome() then return held
+	try heldMove(vm, n: s) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
 	return try movedFrom(vm, row: row, s: s, dest: dest, replace: replace)
 end 'moved'
 
 // heldMove is Windows' refusal to move a node that a process holds open as its working directory, or one above it, or a
 // directory that a handle of this process is open below.
-function heldMove(vm Vm, n Count) returns Option with Refusal
-	if vm.machine.holdsDirectory(n) then return Option.some(Refusal.busy)
-	if vm.machine.holdsBelow(n) or holdsOpenBelow(vm, directory: n) then return Option.some(Refusal.denied)
-	return Option.none
+function heldMove(vm Vm, n Count) throws Refusal
+	if vm.machine.holdsDirectory(n) then throw Refusal.busy
+	if vm.machine.holdsBelow(n) or holdsOpenBelow(vm, directory: n) then throw Refusal.denied
 end 'heldMove'
 
 // holdsOpenBelow is whether a Windows machine's process has a file or a held directory open below a directory.
@@ -1196,27 +1241,28 @@ end 'holdsOpenBelow'
 // dotMoveRefusal is rename(2)'s refusal of a path whose last name is `.` or `..`, which it gives once the directories of both
 // last names are found: busy, and exists where only such a destination is one and nothing may be replaced. Windows folds those
 // names from the text.
-function dotMoveRefusal(mutates vm Vm, row String, source String, dest String, replace bool) returns Option with Refusal throws Halt
-	if vm.machine.files.windowsMachine() then return Option.none
+function dotMoveRefusal(mutates vm Vm, row String, source String, dest String, replace bool) returns CallAnswer throws Halt
+	if vm.machine.files.windowsMachine() then return CallAnswer.done
 	let fromDots = isDotName(finalName(source))
-	if not fromDots and not isDotName(finalName(dest)) then return Option.none
+	if not fromDots and not isDotName(finalName(dest)) then return CallAnswer.done
 	let unsourced = try parentRefusal(vm, row: row, text: source)
-	if unsourced.isSome() then return unsourced
+	if unsourced.isRefused() then return unsourced
 	let undested = try parentRefusal(vm, row: row, text: dest)
-	if undested.isSome() then return undested
-	if not fromDots and not replace then return Option.some(Refusal.exists)
-	return Option.some(Refusal.busy)
+	if undested.isRefused() then return undested
+	if not fromDots and not replace then return CallAnswer.refused(Refusal.exists)
+	return CallAnswer.refused(Refusal.busy)
 end 'dotMoveRefusal'
 
-// parentRefusal is the refusal of what leads to the last name of a path, or none. The name itself is not looked up.
-function parentRefusal(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
-	let unread = textRefusal(vm.machine.files, text: text, bounded: true)
-	if unread.isSome() then return unread
+// parentRefusal judges what leads to the last name of a path. The name itself is not looked up.
+function parentRefusal(mutates vm Vm, row String, text String) returns CallAnswer throws Halt
+	try textRefusal(vm.machine.files, text: text, bounded: true) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
 	let parent = text.sliceBytes(0, endPos: finalNameStart(text)).clone()
-	if parent == "" then return Option.none
+	if parent == "" then return CallAnswer.done
 	match consumes try reached(vm, row: row, text: parent) 'reached'
-		node(_) then return Option.none
-		refused(refusal) then return Option.some(refusal)
+		node(_) then return CallAnswer.done
+		refused(refusal) then return CallAnswer.refused(refusal)
 	end 'reached'
 end 'parentRefusal'
 
@@ -1239,70 +1285,84 @@ function isDotName(name String) returns bool
 end 'isDotName'
 
 // movedFrom moves a node the program may change to a path (moved).
-function movedFrom(mutates vm Vm, row String, s Count, dest String, replace bool) returns Option with Refusal throws Halt
+function movedFrom(mutates vm Vm, row String, s Count, dest String, replace bool) returns CallAnswer throws Halt
 	match consumes try located(vm, row: row, text: dest, last: LastLink.entry) 'dest'
 		found(at, separated) then return try movedOnto(vm, row: row, s: s, d: at, separated: separated, replace: replace)
 		absent(directory, name, separated) then return movedToName(vm, s: s, directory: directory, name: name, separated: separated)
-		refused(refusal) then return Option.some(refusal)
+		refused(refusal) then return CallAnswer.refused(refusal)
 	end 'dest'
 end 'movedFrom'
 
 // A separator after a destination asks for a directory: a source that is none is refused.
-function movedToName(mutates vm Vm, s Count, directory Count, name String, separated bool) returns Option with Refusal
-	if separated and not vm.machine.files.isDirectory(s) then return Option.some(Refusal.notDirectory)
-	return movedInto(vm, source: s, directory: directory, name: name, replaced: Option.none)
+function movedToName(mutates vm Vm, s Count, directory Count, name String, separated bool) returns CallAnswer
+	if separated and not vm.machine.files.isDirectory(s) then return CallAnswer.refused(Refusal.notDirectory)
+	try movedInto(vm, source: s, directory: directory, name: name, replaced: Displaced.nothing) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
+	return CallAnswer.done
 end 'movedToName'
 
 // movedOnto moves a node onto the node at the destination. Of a source that is no directory and a destination that a separator
 // ends, Linux refuses the separator whatever is there, and macOS answers as the replacing rule does where a directory is.
-function movedOnto(mutates vm Vm, row String, s Count, d Count, separated bool, replace bool) returns Option with Refusal throws Halt
-	if not replace then return Option.some(Refusal.exists)
-	if separated and not vm.machine.files.isDirectory(s) and (vm.machine.files.linuxMachine() or not vm.machine.files.isDirectory(d)) then return Option.some(Refusal.notDirectory)
-	if d == s then return Option.none
-	let nested = nestedRefusal(vm.machine.files, source: s, dest: d)
-	if nested.isSome() then return nested
+function movedOnto(mutates vm Vm, row String, s Count, d Count, separated bool, replace bool) returns CallAnswer throws Halt
+	if not replace then return CallAnswer.refused(Refusal.exists)
+	if separated and not vm.machine.files.isDirectory(s) and (vm.machine.files.linuxMachine() or not vm.machine.files.isDirectory(d)) then return CallAnswer.refused(Refusal.notDirectory)
+	if d == s then return CallAnswer.done
+	try nestedRefusal(vm.machine.files, source: s, dest: d) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
 	let held = try changeRefusal(vm, row: row, n: d, fileOnly: false)
-	if held.isSome() then return held
-	let refusal = replacing(vm.machine.files, source: s, dest: d)
-	if refusal.isSome() then return refusal
+	if held.isRefused() then return held
+	try replacing(vm.machine.files, source: s, dest: d) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
 	let into = vm.machine.files.nodeAt(d).parent
 	let place = vm.machine.files.placeIn(into, n: d)
 	let name = (try vm.machine.files.nodeAt(into).names.get(place) otherwise panic("interp: no name {place} of a directory")).clone()
-	return movedInto(vm, source: s, directory: into, name: name, replaced: Option.some(d))
+	try movedInto(vm, source: s, directory: into, name: name, replaced: Displaced.node(d)) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
+	return CallAnswer.done
 end 'movedOnto'
 
 // nestedRefusal is Linux's refusal of a move between a node and one above it, which it gives before it asks what kind each is
 // and whether the caller may: a destination below the source is EINVAL, and one that holds the source ENOTEMPTY.
-function nestedRefusal(files MachineFiles, source Count, dest Count) returns Option with Refusal
-	if not files.linuxMachine() then return Option.none
-	if files.within(dest, directory: source) then return Option.some(Refusal.wrongKind)
-	if files.within(source, directory: dest) then return Option.some(Refusal.notEmpty)
-	return Option.none
+function nestedRefusal(files MachineFiles, source Count, dest Count) throws Refusal
+	if not files.linuxMachine() then return
+	if files.within(dest, directory: source) then throw Refusal.wrongKind
+	if files.within(source, directory: dest) then throw Refusal.notEmpty
 end 'nestedRefusal'
+
+// What a move takes out of the directory it moves into.
+union Displaced
+	nothing
+	node(at Count)
+end 'Displaced'
 
 // movedInto moves a node under a name of a directory, taking out the node it replaces first: the directory must be open and, for a
 // directory moved, not inside it.
-function movedInto(mutates vm Vm, source Count, directory Count, name String, consumes replaced Option with Count) returns Option with Refusal
-	if not vm.machine.files.nodeAt(directory).open then return Option.some(Refusal.denied)
-	if vm.machine.files.isDirectory(source) and vm.machine.files.within(directory, directory: source) then return Option.some(Refusal.wrongKind)
+function movedInto(mutates vm Vm, source Count, directory Count, name String, replaced Displaced) throws Refusal
+	if not vm.machine.files.nodeAt(directory).open then throw Refusal.denied
+	if vm.machine.files.isDirectory(source) and vm.machine.files.within(directory, directory: source) then throw Refusal.wrongKind
 	let at = calendarReading(vm)
-	if replaced.isSome() then vm.machine.files.detach(replaced.unwrap())
+	match replaced 'replaced'
+		nothing then break
+		node(gone) then vm.machine.files.detach(gone)
+	end 'replaced'
 	vm.machine.files.remove(source, at: at)
 	vm.machine.files.attach(directory, name: name, n: source)
 	vm.machine.files.nodeAt(directory).modified = at.clone()
-	return Option.none
 end 'movedInto'
 
-// replacing is the refusal of a move of a node onto another, or none: a directory replaces only an empty directory and a file only
+// replacing refuses a move of a node onto another: a directory replaces only an empty directory and a file only
 // a file.
-function replacing(files MachineFiles, source Count, dest Count) returns Option with Refusal
+function replacing(files MachineFiles, source Count, dest Count) throws Refusal
 	let fromDirectory = files.isDirectory(source)
 	let ontoDirectory = files.isDirectory(dest)
-	if files.windowsMachine() and (fromDirectory or ontoDirectory) then return Option.some(Refusal.denied)
-	if not fromDirectory and ontoDirectory then return Option.some(Refusal.isDirectory)
-	if fromDirectory and not ontoDirectory then return Option.some(Refusal.notDirectory)
-	if ontoDirectory and files.nodeAt(dest).entries.count() > 0 then return Option.some(Refusal.notEmpty)
-	return Option.none
+	if files.windowsMachine() and (fromDirectory or ontoDirectory) then throw Refusal.denied
+	if not fromDirectory and ontoDirectory then throw Refusal.isDirectory
+	if fromDirectory and not ontoDirectory then throw Refusal.notDirectory
+	if ontoDirectory and files.nodeAt(dest).entries.count() > 0 then throw Refusal.notEmpty
 end 'replacing'
 
 function endsWithSeparator(text String) returns bool
@@ -1321,76 +1381,85 @@ end 'separatedLook'
 // deleteOpenRefusal is what Windows refuses the open of a node for deletion with, which comes before anything judges the node:
 // the access check, then the sharing check, which a directory that a process works in fails. A delete by path still tells the
 // kind of what the sharing check refused, by a look, as the runtime's refusedDeleteError does.
-function deleteOpenRefusal(vm Vm, n Count) returns Option with Refusal
-	if not vm.machine.files.windowsMachine() then return Option.none
-	if not vm.machine.files.changeable(n) then return Option.some(Refusal.denied)
-	if vm.machine.holdsDirectory(n) then return Option.some(Refusal.busy)
-	return Option.none
+function deleteOpenRefusal(vm Vm, n Count) throws Refusal
+	if not vm.machine.files.windowsMachine() then return
+	if not vm.machine.files.changeable(n) then throw Refusal.denied
+	if vm.machine.holdsDirectory(n) then throw Refusal.busy
 end 'deleteOpenRefusal'
+
+// deletionDenied is whether Windows refuses the open of a node for deletion with access denied (deleteOpenRefusal).
+function deletionDenied(vm Vm, n Count) returns bool
+	try deleteOpenRefusal(vm, n: n) otherwise (refusal) 'refused'
+		return refusal == Refusal.denied
+	end 'refused'
+	return false
+end 'deletionDenied'
 
 // deletedFile deletes the file at a path, and where takesLink a link there, as the runtime's osDelete does. A path that ends in a
 // separator names the directory it leads to, never the entry before the separator, so nothing is deleted: a directory there is
 // refused as one.
-function deletedFile(mutates vm Vm, row String, text String, takesLink bool) returns Option with Refusal throws Halt
+function deletedFile(mutates vm Vm, row String, text String, takesLink bool) returns CallAnswer throws Halt
 	if endsWithSeparator(text) 'separated'
 		match consumes try separatedLook(vm, row: row, text: text) 'look'
-			node(_) then return Option.some(Refusal.isDirectory)
-			refused(refusal) then return Option.some(refusal)
+			node(_) then return CallAnswer.refused(Refusal.isDirectory)
+			refused(refusal) then return CallAnswer.refused(refusal)
 		end 'look'
 	end 'separated'
 	var n = 0 as Count
 	match consumes try reached(vm, row: row, text: text, last: LastLink.entry) 'entry'
 		node(at) then n = at
-		refused(refusal) then return Option.some(refusal)
+		refused(refusal) then return CallAnswer.refused(refusal)
 	end 'entry'
 	try contentOf(vm, row: row, n: n)
-	if deleteOpenRefusal(vm, n: n).holds(Refusal.denied) then return Option.some(Refusal.denied)
-	if not takesLink and vm.machine.files.isLink(n) then return Option.some(Refusal.isLink)
-	let refused = try changeRefusal(vm, row: row, n: n, fileOnly: true)
-	if refused.isSome() then return refused
-	return deletedNode(vm, n: n)
+	if deletionDenied(vm, n: n) then return CallAnswer.refused(Refusal.denied)
+	if not takesLink and vm.machine.files.isLink(n) then return CallAnswer.refused(Refusal.isLink)
+	let unchangeable = try changeRefusal(vm, row: row, n: n, fileOnly: true)
+	if unchangeable.isRefused() then return unchangeable
+	deletedNode(vm, n: n)
+	return CallAnswer.done
 end 'deletedFile'
 
 // deletedNode takes a node out of its directory, which is written as it is.
-function deletedNode(mutates vm Vm, n Count) returns Option with Refusal
+function deletedNode(mutates vm Vm, n Count)
 	let at = calendarReading(vm)
 	vm.machine.files.remove(n, at: at)
-	return Option.none
 end 'deletedNode'
 
 // deletedDirectory removes the empty directory at a path: a file or a link there is refused as that, POSIX's last name `.` is
 // wrongKind, which the runtime's osDeleteDirectory answers deleteFailed, its `..` is notEmpty, and the rest is removedDirectory's. The
 // separators that end the path are cut first, never a root's, so that a link there is not followed.
-function deletedDirectory(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
+function deletedDirectory(mutates vm Vm, row String, text String) returns CallAnswer throws Halt
 	var n = 0 as Count
 	let cut = withoutTrailingSeparators(text, keeping: FilePath.rootLengthOf(text) as Count)
 	match consumes try located(vm, row: row, text: cut, last: LastLink.entry) 'place'
 		found(at, _) then n = at
-		absent(directory, name, _) then return Option.some(try absentRefusal(vm, row: row, text: text, directory: directory, name: name, outside: HaltReason.outsideMachine))
-		refused(refusal) then return Option.some(refusal)
+		absent(directory, name, _) then return CallAnswer.refused(try absentRefusal(vm, row: row, text: text, directory: directory, name: name, outside: HaltReason.outsideMachine))
+		refused(refusal) then return CallAnswer.refused(refusal)
 	end 'place'
 	if not vm.machine.files.isDirectory(n) 'other'
 		// Linux judges the caller before the kind too (may_delete, fs/namei.c), and macOS the kind first (vn_authorize_rmdir,
 		// bsd/vfs/vfs_subr.c).
-		if not vm.machine.files.changeable(n) and (vm.machine.files.linuxMachine() or vm.machine.files.windowsMachine()) then return Option.some(Refusal.denied)
-		return Option.some(try noDirectoryRefusal(vm, row: row, text: text, n: n))
+		if not vm.machine.files.changeable(n) and (vm.machine.files.linuxMachine() or vm.machine.files.windowsMachine()) then return CallAnswer.refused(Refusal.denied)
+		return CallAnswer.refused(try noDirectoryRefusal(vm, row: row, text: text, n: n))
 	end 'other'
 	if not vm.machine.files.windowsMachine() 'posix'
 		let last = finalName(text)
-		if last == currentName then return Option.some(Refusal.wrongKind)
-		if last == parentName then return Option.some(Refusal.notEmpty)
+		if last == currentName then return CallAnswer.refused(Refusal.wrongKind)
+		if last == parentName then return CallAnswer.refused(Refusal.notEmpty)
 	end 'posix'
-	return removedDirectory(vm, n: n)
+	try removedDirectory(vm, n: n) otherwise (refusal) 'refused'
+		return CallAnswer.refused(refusal)
+	end 'refused'
+	return CallAnswer.done
 end 'deletedDirectory'
 
 // removedDirectory takes a directory that holds no name out of the one that holds it. A POSIX root is busy.
-function removedDirectory(mutates vm Vm, n Count) returns Option with Refusal
-	let opened = deleteOpenRefusal(vm, n: n)
-	if opened.isSome() then return opened
-	if n == vm.machine.files.root then return Option.some(Refusal.busy)
-	if not vm.machine.files.changeable(n) then return Option.some(Refusal.denied)
-	if vm.machine.files.nodeAt(n).entries.count() > 0 then return Option.some(Refusal.notEmpty)
-	return deletedNode(vm, n: n)
+function removedDirectory(mutates vm Vm, n Count) throws Refusal
+	try deleteOpenRefusal(vm, n: n)
+	if n == vm.machine.files.root then throw Refusal.busy
+	if not vm.machine.files.changeable(n) then throw Refusal.denied
+	if vm.machine.files.nodeAt(n).entries.count() > 0 then throw Refusal.notEmpty
+	deletedNode(vm, n: n)
 end 'removedDirectory'
 
 // noDirectoryRefusal is deletedDirectory's answer to a node that is no directory: isLink or isFile, and by a path that ends in a
@@ -1449,7 +1518,7 @@ function listing(mutates vm Vm, row String, text String, suffix String, withKind
 	end 'reached'
 	if not vm.machine.files.isDirectory(n) then return Listing.refused(Refusal.notDirectory)
 	if vm.machine.files.removed(n) then return Listing.refused(Refusal.noEntry)
-	if not vm.machine.files.listable(n) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some(shownPath(vm, text: text)))
+	if not vm.machine.files.listable(n) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Reaching.naming(shownPath(vm, text: text)))
 	var kept = ast.StringList.create(0)
 	var kinds = ast.StringList.create(0)
 	for at in 0 upto vm.machine.files.nodeAt(n).names.count() 'names'
@@ -1479,17 +1548,17 @@ function listedPath(path String, name String) returns String
 end 'listedPath'
 
 // timesSet sets the times a node was last read and written, which a FILETIME keeps to its step on Windows.
-function timesSet(mutates vm Vm, row String, text String, accessed FileTime, modified FileTime) returns Option with Refusal throws Halt
+function timesSet(mutates vm Vm, row String, text String, accessed FileTime, modified FileTime) returns CallAnswer throws Halt
 	match consumes try changeableAt(vm, row: row, text: text, fileOnly: false) 'node'
-		node(n) then return timesSetAt(vm.machine.files, n: n, accessed: accessed, modified: modified)
-		refused(refusal) then return Option.some(refusal)
+		node(n) then timesSetAt(vm.machine.files, n: n, accessed: accessed, modified: modified)
+		refused(refusal) then return CallAnswer.refused(refusal)
 	end 'node'
+	return CallAnswer.done
 end 'timesSet'
 
-function timesSetAt(mutates files MachineFiles, n Count, accessed FileTime, modified FileTime) returns Option with Refusal
+function timesSetAt(mutates files MachineFiles, n Count, accessed FileTime, modified FileTime)
 	files.nodeAt(n).accessed = keptTime(files, time: accessed)
 	files.nodeAt(n).modified = keptTime(files, time: modified)
-	return Option.none
 end 'timesSetAt'
 
 function keptTime(files MachineFiles, time FileTime) returns FileTime
@@ -1512,15 +1581,13 @@ let windowsDirectory = "C:\\Windows"
 // made absolute from the working directory and without the separators at its end unless it is a root.
 function temporaryPath(mutates vm Vm) returns String throws Halt
 	if not vm.machine.files.windowsMachine() 'posix'
-		let named = vm.environment.setValue(posixTemporaryVariable)
-		if named.isSome() then return named.unwrap()
-		return vm.machine.files.temporaryText.clone()
+		return try vm.environment.setValue(posixTemporaryVariable) otherwise vm.machine.files.temporaryText.clone()
 	end 'posix'
-	var named = vm.environment.setValue(windowsTemporaryVariable)
-	if not named.isSome() then named = vm.environment.setValue(windowsSecondTemporaryVariable)
-	if not named.isSome() then named = vm.environment.setValue(windowsProfileVariable)
 	var path = windowsDirectory.clone()
-	if named.isSome() then path = named.unwrap()
+	for variable in [windowsTemporaryVariable, windowsSecondTemporaryVariable, windowsProfileVariable] 'variables'
+		path = try vm.environment.setValue(variable) otherwise continue 'variables'
+		break 'variables'
+	end 'variables'
 	try requireHostRules(vm, row: "rt.os.temporaryPath")
 	let full = shownPath(vm, text: path)
 	return withoutTrailingSeparators(full, keeping: FilePath.rootLengthOf(full) as Count)

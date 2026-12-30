@@ -125,13 +125,13 @@ function usage() returns String
 	return "usage: gate {commandForms().joined(separator: "\n       gate ")}"
 end 'usage'
 
-function commandUsage(command String) returns Option with String
+function commandUsage(command String) returns String throws Miss
 	var matches = StringArray.create(0)
 	for form in commandForms() 'forms'
 		if form == command or form.startsWith("{command} ") then matches.push(form.clone())
 	end 'forms'
-	if matches.count() == 0 then return Option.none
-	return Option.some("usage: gate {matches.joined(separator: "\n       gate ")}")
+	if matches.count() == 0 then throw Miss.notFound
+	return "usage: gate {matches.joined(separator: "\n       gate ")}"
 end 'commandUsage'
 
 function requestsHelp(command String, rest StringArray) returns bool
@@ -161,13 +161,12 @@ function main() returns ExitCode
 		print("{usage()}\n")
 		return exitOK
 	end 'all'
-	let help = commandUsage(command)
-	if not help.isSome() 'unknown'
+	let help = try commandUsage(command) otherwise 'unknown'
 		printError("gate: no command {command}\n{usage()}\n")
 		return exitUsage
 	end 'unknown'
 	if requestsHelp(command, rest: rest) 'help'
-		print("{help.unwrap()}\n")
+		print("{help}\n")
 		return exitOK
 	end 'help'
 	if not atRoot() 'elsewhere'
@@ -290,23 +289,22 @@ function ranToExit(dir String, program String, args StringArray) returns ExitCod
 	return sys.shellExitCodeOf(status)
 end 'ranToExit'
 
-// siteArgs are the site sync's arguments for those of `gate site`, none where those are no form of it. The directory of a built
+// siteArgs are the site sync's arguments for those of `gate site`. The directory of a built
 // site is taken from launch, the directory the gate was started from.
-function siteArgs(args StringArray, launch String) returns Option with StringArray
-	if args.count() == 0 then return Option.some(StringArray.create(0))
+function siteArgs(args StringArray, launch String) returns StringArray throws Miss
+	if args.count() == 0 then return StringArray.create(0)
 	let flag = args.get(0)
-	if args.count() == 1 and flag == programs.siteSyncCheckFlag then return Option.some(args.clone())
+	if args.count() == 1 and flag == programs.siteSyncCheckFlag then return args.clone()
 	if args.count() == 2 and flag == builtSiteFlag 'built'
-		return Option.some(["{builtSiteFlag}={fromLaunch(args.get(1), launch: launch)}"])
+		return ["{builtSiteFlag}={fromLaunch(args.get(1), launch: launch)}"]
 	end 'built'
-	return Option.none
+	throw Miss.notFound
 end 'siteArgs'
 
 // site runs the site sync on the repository at root.
 function site(root String, args StringArray, table hosts.Targets) returns ExitCode
 	let launch = try Process.environmentVariable(launchDirectoryVariable) otherwise ""
-	let syncArgs = siteArgs(args, launch: launch)
-	if not syncArgs.isSome() 'refused'
+	let syncArgs = try siteArgs(args, launch: launch) otherwise 'refused'
 		printError("{usage()}\n")
 		return exitUsage
 	end 'refused'
@@ -314,7 +312,7 @@ function site(root String, args StringArray, table hosts.Targets) returns ExitCo
 		printError("{error.text()}\n")
 		return exitFailed
 	end 'unbuilt'
-	return ranToExit(root, program: sync, args: syncArgs.clone().unwrap())
+	return ranToExit(root, program: sync, args: syncArgs)
 end 'site'
 
 // rootMarks are the directories that the repository's root holds, where the gate runs.
@@ -479,7 +477,7 @@ function ledgerStep(root String, command String, table hosts.Targets) throws sys
 	let env = sys.noEnvironment()
 	var ledger = "waits"
 	if command == dupesCommand 'duplication'
-		try dupes.check(root, compiler: compiler, env: env, change: Option.none)
+		try dupes.check(root, compiler: compiler, env: env, change: dupes.Scope.whole)
 		ledger = "duplication"
 	end 'duplication' else 'waiting'
 		try waits.check(root, compiler: compiler, env: env)
@@ -510,8 +508,10 @@ function namedDocument(root String, path String, launch String) returns String t
 	let at = (try sys.pathOf(path)).resolve(from).normalize()
 	let below = try at.relativeTo(top.normalize()) otherwise throw sys.fail("{samplesCommand}: {path} is outside the repository")
 	let document = below.path.replace("\\", with: "/")
-	let why = try suites.whyUnchecked(root, path: document)
-	if why.isSome() then throw sys.fail("{samplesCommand}: {path} is no checked document: {why.clone().unwrap()}")
+	match try suites.documentScope(root, path: document) 'scope'
+		checked then break
+		excluded(why) then throw sys.fail("{samplesCommand}: {path} is no checked document: {why}")
+	end 'scope'
 	return document
 end 'namedDocument'
 

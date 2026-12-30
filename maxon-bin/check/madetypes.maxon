@@ -1,90 +1,123 @@
 // The types that the compiler makes and a program names after a type, `Calc.request` or `Shape.unionCases`, or after a
 // message of one, `Sink.take.sendError`, as the check takes such a name in a finished program, which the language server asks.
 
-// MadeType is such a type: what the compiler's help says of it; its declaration, none for a handle or an owner, which is
-// instantiated where it is named, and for a companion that no code names; and whether the name stands for a generic
+// MadeDeclaration is the declaration of such a type. A handle and an owner have none before they are instantiated where they
+// are named, and neither has a companion that no code names.
+export union MadeDeclaration
+	undeclared
+	declared(ty ast.TypeID)
+end 'MadeDeclaration'
+
+// BoundHead is what the name before a made type is bound to. `handle` and `owner` are read off a declaration, so a typealias of
+// an instance, as a type the compiler makes, has neither.
+export union BoundHead
+	compilerMade
+	declaration(ref ast.DeclRef)
+end 'BoundHead'
+
+// MadeAfter is whether a made type is named after its owner or after a message of its owner.
+export union MadeAfter
+	ofType
+	ofMessage(message String)
+
+	export function isMessage() returns bool
+		return match self 'after'
+			ofType gives false
+			ofMessage gives true
+		end 'after'
+	end 'isMessage'
+end 'MadeAfter'
+
+// MadeType is such a type: what the compiler's help says of it; its declaration; and whether the name stands for a generic
 // declaration, no instance of it (needsInstance). The declaration stands for each of its instances, which a finished program
 // takes no new one of.
 export type MadeType
 	export var help as String
-	export var ty as Option with ast.TypeID
+	export var ty as MadeDeclaration
 	export var generic as bool
 
-	static function make(consumes help String, consumes ty Option with ast.TypeID, generic bool) returns Self
+	static function make(consumes help String, consumes ty MadeDeclaration, generic bool) returns Self
 		return Self{help: help, ty: ty, generic: generic}
 	end 'make'
 end 'MadeType'
 
-// madeTypeNamed is the type that word names after the type owner, or after its message where message gives one, or none where
-// the check refuses the name. written is the declaration that the name before it is bound to, none after a type the compiler
-// makes: `handle` and `owner` are read off it, so a typealias of an instance has neither.
-export function madeTypeNamed(p ast.Project, written Option with ast.DeclRef, owner ast.TypeID, message Option with String, word String) returns Option with MadeType
+// madeTypeNamed is the type that word names after the type owner, or after its message where message names one. It is a miss
+// where the check refuses the name. written is what the name before it is bound to.
+export function madeTypeNamed(p ast.Project, written BoundHead, owner ast.TypeID, message MadeAfter, word String) returns MadeType throws ast.Miss
 	var ms = ast.ModuleState.ofFinished()
-	if message.isSome() then return messageErrorNamed(p, ms: ms, owner: owner, message: message.clone().unwrap(), word: word)
-	match consumes ast.serviceMemberWord(word, ofMessage: false) 'service'
-		some(member) then return serviceTypeNamed(p, ms: ms, written: written, owner: owner, member: member)
-		none then return suppliedTypeNamed(p, owner: owner, word: word)
-	end 'service'
+	match message 'after'
+		ofMessage(name) then return try messageErrorNamed(p, ms: ms, owner: owner, message: name, word: word)
+		ofType then break
+	end 'after'
+	let member = try ast.serviceMemberWord(word, ofMessage: false) otherwise return try suppliedTypeNamed(p, owner: owner, word: word)
+	return try serviceTypeNamed(p, ms: ms, written: written, owner: owner, member: member)
 end 'madeTypeNamed'
+
+// hasSuppliedType is whether suppliedTypeNamed finds a type.
+export function hasSuppliedType(p ast.Project, owner ast.TypeID, word String) returns bool
+	if owner == ast.noType then return false
+	var ms = ast.ModuleState.ofFinished()
+	let kind = ast.typeKind(ms.types, reads: p.types, t: owner)
+	if word == ast.messageUnionMember and kind == ast.TypeKind.record then return ast.nestedTypeOf(p, ms: ms, nt: owner, member: word) != ast.noType
+	return word == ast.unionCasesMember and kind == ast.TypeKind.unionTy and hasUnionCases(p, ms: ms, u: ast.originOf(ms.types, reads: p.types, t: owner))
+end 'hasSuppliedType'
 
 // suppliedTypeNamed is madeTypeNamed of the types that are no service member, `Message` and `unionCases`, which alone a type
 // written through a typealias of an instance reaches.
-export function suppliedTypeNamed(p ast.Project, owner ast.TypeID, word String) returns Option with MadeType
-	if owner == ast.noType then return Option.none
+export function suppliedTypeNamed(p ast.Project, owner ast.TypeID, word String) returns MadeType throws ast.Miss
+	if not hasSuppliedType(p, owner: owner, word: word) then throw ast.Miss.notFound
 	var ms = ast.ModuleState.ofFinished()
-	let kind = ast.typeKind(ms.types, reads: p.types, t: owner)
-	if word == ast.messageUnionMember and kind == ast.TypeKind.record 'messages'
+	if word == ast.messageUnionMember 'messages'
 		let messages = ast.nestedTypeOf(p, ms: ms, nt: owner, member: word)
-		if messages == ast.noType then return Option.none
 		let open = ast.typeEntry(ms.types, reads: p.types, t: messages).takesOpen
 		let generic = needsInstance(p, ms: ms, nt: messages) and (open or needsInstance(p, ms: ms, nt: owner))
-		return Option.some(MadeType.make(ast.SuppliedMember.messageUnion.help(), ty: Option.some(messages), generic: generic))
+		return MadeType.make(ast.SuppliedMember.messageUnion.help(), ty: MadeDeclaration.declared(messages), generic: generic)
 	end 'messages'
-	if word != ast.unionCasesMember or kind != ast.TypeKind.unionTy then return Option.none
 	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
-	if not hasUnionCases(p, ms: ms, u: origin) then return Option.none
-	var made = Option.some(ast.nestedTypeOf(p, ms: ms, nt: origin, member: word))
-	if made.clone().unwrap() == ast.noType 'shaped'
+	let nested = ast.nestedTypeOf(p, ms: ms, nt: origin, member: word)
+	var made = MadeDeclaration.declared(nested)
+	if nested == ast.noType 'shaped'
 		let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: origin), name: word)
-		made = ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: origin, member: word, name: name)
+		made = try MadeDeclaration.declared(try ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: origin, member: word, name: name)) otherwise MadeDeclaration.undeclared
 	end 'shaped'
-	return Option.some(MadeType.make(ast.SuppliedMember.caseCompanion.help(), ty: made, generic: false))
+	return MadeType.make(ast.SuppliedMember.caseCompanion.help(), ty: made, generic: false)
 end 'suppliedTypeNamed'
 
 // serviceTypeNamed is the type that the service member written after the type owner names (serviceMemberValue).
-function serviceTypeNamed(p ast.Project, ms ast.ModuleState, written Option with ast.DeclRef, owner ast.TypeID, member ast.ServiceMember) returns Option with MadeType
-	if not ast.sentThrough(ms.types, reads: p.types, t: owner) or not ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl then return Option.none
+function serviceTypeNamed(p ast.Project, ms ast.ModuleState, written BoundHead, owner ast.TypeID, member ast.ServiceMember) returns MadeType throws ast.Miss
+	if not ast.sentThrough(ms.types, reads: p.types, t: owner) or not ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl then throw ast.Miss.notFound
 	// `handle` and `owner` are read off the declaration the source names, and `request` off the one the type is declared by.
 	var decl = written.clone()
 	match member 'member'
 		handle or
 		owner then break
-		request then decl = Option.some(ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone())
+		request then decl = BoundHead.declaration(ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone())
 		sendError or
 		awaitError then panic("check: '{member.word()}' is named after a message")
 	end 'member'
-	if not decl.isSome() or not ast.serviceMemberNamed(p, owner: decl.unwrap(), word: member.word(), ofMessage: false).isSome() then return Option.none
-	if member != ast.ServiceMember.request then return Option.some(MadeType.make(member.help(), ty: Option.none, generic: false))
+	let isNamed = match decl 'head'
+		declaration(ref) gives ast.hasServiceMemberNamed(p, owner: ref, word: member.word(), ofMessage: false)
+		compilerMade gives false
+	end 'head'
+	if not isNamed then throw ast.Miss.notFound
+	if member != ast.ServiceMember.request then return MadeType.make(member.help(), ty: MadeDeclaration.undeclared, generic: false)
 	let requests = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).requestTy
 	let generic = needsInstance(p, ms: ms, nt: requests) and needsInstance(p, ms: ms, nt: owner)
-	return Option.some(MadeType.make(member.help(), ty: Option.some(requests), generic: generic))
+	return MadeType.make(member.help(), ty: MadeDeclaration.declared(requests), generic: generic)
 end 'serviceTypeNamed'
 
 // messageErrorNamed is the error of the send or of the await that word names after the message of owner: the one that was made
 // for the message, where one was (sendErrorNamed, awaitErrorNamed).
-function messageErrorNamed(p ast.Project, ms ast.ModuleState, owner ast.TypeID, message String, word String) returns Option with MadeType
+function messageErrorNamed(p ast.Project, ms ast.ModuleState, owner ast.TypeID, message String, word String) returns MadeType throws ast.Miss
 	var member as ast.ServiceMember
-	match consumes ast.serviceMemberWord(word, ofMessage: true) 'word'
-		some(found) then member = found
-		none then return Option.none
-	end 'word'
-	if not ast.sentThrough(ms.types, reads: p.types, t: owner) then return Option.none
+	member = try ast.serviceMemberWord(word, ofMessage: true) otherwise throw ast.Miss.notFound
+	if not ast.sentThrough(ms.types, reads: p.types, t: owner) then throw ast.Miss.notFound
 	var kind = ast.noFunc
-	match consumes sendKindNamed(Option.none, p: p, ms: ms, nt: owner, message: message) 'kind'
+	match consumes sendKindNamed(AskedFrom.finishedProgram, p: p, ms: ms, nt: owner, message: message) 'kind'
 		found(sent) then kind = sent.fid
 		undeclared or
 		twice or
-		absent then return Option.none
+		absent then throw ast.Miss.notFound
 	end 'kind'
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind)
 	var made = match member 'member'
@@ -94,8 +127,8 @@ function messageErrorNamed(p ast.Project, ms ast.ModuleState, owner ast.TypeID, 
 		owner or
 		request gives panic("check: '{member.word()}' is not named after a message")
 	end 'member'
-	if made == ast.noType then return Option.none
+	if made == ast.noType then throw ast.Miss.notFound
 	made = ast.originOf(ms.types, reads: p.types, t: made)
 	let generic = needsInstance(p, ms: ms, nt: made) and needsInstance(p, ms: ms, nt: owner)
-	return Option.some(MadeType.make(member.help(), ty: Option.some(made), generic: generic))
+	return MadeType.make(member.help(), ty: MadeDeclaration.declared(made), generic: generic)
 end 'messageErrorNamed'

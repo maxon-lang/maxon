@@ -106,17 +106,15 @@ function formIDs(machines InstructionSets) returns MachineForms throws MachineEr
 		if i > 0 and base / isa.formRange <= lastRange then throw MachineError.refused("{m.name}: the instruction sets are not in the order of their FormIDs")
 		lastRange = base / isa.formRange
 		for role in isa.NamedRole.allCases 'roles'
-			let named = m.named.form(role)
-			if not named.isSome() 'unnamed'
+			let name = try m.named.form(role) otherwise 'unnamed'
 				if isa.isRequired(role) then throw MachineError.refused("{m.name}: its named rows name no form for {role.name}")
 				continue 'roles'
 			end 'unnamed'
-			let name = named.unwrap()
 			if not hasForm(m, name: name) then throw MachineError.refused("{m.name}: {name} is no form of its")
 		end 'roles'
 		for (j, f) in m.forms.enumerated() 'forms'
-			if f.vexTwin.isSome() 'twin'
-				let twin = f.vexTwin.clone().unwrap()
+			if f.vexTwin.isTwinned() 'twin'
+				let twin = f.vexTwin.held("a VEX twin")
 				if not hasForm(m, name: twin) then throw MachineError.refused("{m.name}: {twin}, the VEX twin of {f.name}, is no form of its")
 			end 'twin'
 			out.push(MachineForm.make(try base + j otherwise panic("machine: a FormID past a word"), form: f, named: m.named))
@@ -145,10 +143,7 @@ end 'formID'
 
 // requiredForm is the form of a role that every instruction set names, which formIDs holds each to.
 function requiredForm(n isa.Named, role isa.NamedRole) returns String
-	return match consumes n.form(role) 'named'
-		some(f) gives f
-		none panic("machine: no form for the required role {role.name}, which formIDs refuses")
-	end 'named'
+	return try n.form(role) otherwise panic("machine: no form for the required role {role.name}, which formIDs refuses")
 end 'requiredForm'
 
 // flag is a yes or no as a digit.
@@ -175,7 +170,7 @@ function columnOf(i Count, f isa.Form, n isa.Named) returns Count
 	if i == 13 then return flag(n.names(isa.NamedRole.tableJump, given: f.name))
 	if i == 14 then return flag(n.names(isa.NamedRole.kernel, given: f.name))
 	if i == 15 then return flag(n.names(isa.NamedRole.xorGeneral, given: f.name) or n.names(isa.NamedRole.xorVector, given: f.name) or n.names(isa.NamedRole.xorVectorVex, given: f.name) or n.names(isa.NamedRole.xorVectorWide, given: f.name))
-	if i == 16 then return flag(f.vexTwin.isSome())
+	if i == 16 then return flag(f.vexTwin.isTwinned())
 	if i == 17 then return f.addressOperands
 	if i == 18 then return f.stackOperands
 	return f.vectorOperands
@@ -221,8 +216,8 @@ function twinFunction(consumes b String, forms MachineForms, wide bool) returns 
 	for f in forms 'forms'
 		var twin = f.form.vexTwin.clone()
 		if wide then twin = f.form.wideTwin.clone()
-		if not twin.isSome() then continue 'forms'
-		let twinName = twin.unwrap()
+		if not twin.isTwinned() then continue 'forms'
+		let twinName = twin.held("a twin")
 		let base = try f.id - f.id mod isa.formRange otherwise panic("machine: a FormID below its range")
 		for t in forms 'find'
 			if t.id >= base and t.id - base < isa.formRange and t.form.name == twinName 'found'
@@ -402,15 +397,15 @@ end 'generateFrom'
 // at question, which name is.
 function internalRegister(t target.MachineTarget, question ElementIndex, name String) returns String throws MachineError
 	let named = match question 'question'
-		0 gives Option.some(t.result.clone())
+		0 gives tsv.CellText.written(t.result.clone())
 		1 gives t.secondResult.clone()
 		2 gives t.floatResult.clone()
 		3 gives t.error.clone()
 		default gives panic("machine: no internal register question {question}")
 	end 'question'
 	return match named 'named'
-		some(reg) gives reg.clone()
-		none throws MachineError.refused("{t.name}: the internal convention names no register for {name}")
+		written(reg) gives reg.clone()
+		unwritten throws MachineError.refused("{t.name}: the internal convention names no register for {name}")
 	end 'named'
 end 'internalRegister'
 
@@ -430,10 +425,7 @@ end 'archEnd'
 
 // number is a register's number in a target's register file.
 function number(file target.RegisterFile, name String, target String) returns Count throws MachineError
-	return match file.number(name) 'found'
-		some(n) gives n
-		none throws MachineError.refused("{target}: {name} is no register")
-	end 'found'
+	return try file.number(name) otherwise throw MachineError.refused("{target}: {name} is no register")
 end 'number'
 
 // mask is the set of the named registers.

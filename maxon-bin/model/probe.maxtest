@@ -1,10 +1,16 @@
-// lossText is the oracle that finds a loss in an instant judged as owed, with what it saw, and "" where nothing is lost.
+// lossText is the oracle that finds the loss of an instant judged as owed, with what it saw.
 function lossText(owed Owed, waiters Waiters) returns String
-	return match consumes lossOf(owed, waiters: waiters) 'loss'
-		some(loss) gives interp.OracleFailure.make(loss.oracle, found: loss.seen).text()
-		none gives ""
+	try requireCovered(owed, waiters: waiters) otherwise (loss) 'loss'
+		return interp.OracleFailure.make(loss.oracle(), found: loss.seen()).text()
 	end 'loss'
+	panic("{owed.name} is covered, and no loss")
 end 'lossText'
+
+function expectCovered(owed Owed, waiters Waiters)
+	try requireCovered(owed, waiters: waiters) otherwise (loss) 'loss'
+		panic("{owed.name} is covered, and lost as \"{loss.seen()}\"")
+	end 'loss'
+end 'expectCovered'
 
 function waitersOf(inEventQueue bool, inEventQueueUntil bool, until bool, sleeps bool, signalled bool = false) returns Waiters
 	var waits = Waiters.none()
@@ -29,8 +35,7 @@ end 'everyWaitBut'
 function expectCover(owed Owed, oracle String, cover Waiters)
 	let others = lossText(owed, waiters: everyWaitBut(cover))
 	if not others.startsWith("the {oracle} oracle failed: ") then panic("{owed.name} with no thread that covers it is reported as \"{others}\"")
-	let covered = lossText(owed, waiters: cover)
-	if covered != "" then panic("{owed.name} is covered, and reported as \"{covered}\"")
+	expectCovered(owed, waiters: cover)
 end 'expectCover'
 
 function expectLoss(owed Owed, oracle String, seen String)
@@ -48,7 +53,7 @@ test 'a loss of the runtime is found by the oracle its code names, whatever the 
 	expectLoss(Owed.eventUnclaimed, oracle: "timer owed", seen: "something waits for an event and no thread holds")
 	expectLoss(Owed.timerLate, oracle: "timer owed", seen: "waits past the timer")
 	expectLoss(Owed.nothingCanRun, oracle: "hang", seen: "nothing runs again")
-	Expect.equal(lossText(Owed.nothing, waiters: Waiters.none()), expected: "")
+	expectCovered(Owed.nothing, waiters: Waiters.none())
 end 'a loss of the runtime is found by the oracle its code names, whatever the threads wait for'
 
 test 'a claim whose holder says that it waits is a loss unless a thread waits in the event queue until a deadline'
@@ -66,8 +71,8 @@ end 'nothing left to run is a hang unless a thread other than the monitor waits 
 test 'a processor held with nothing for the monitor to find is a hang unless a wait has a deadline or a signal may come'
 	let elsewhere = lossText(Owed.nothingIfAlone, waiters: waitersOf(true, inEventQueueUntil: true, until: false, sleeps: true))
 	if not elsewhere.startsWith("the hang oracle failed: ") or not elsewhere.contains("only the monitor goes on") then panic("it is reported as \"{elsewhere}\"")
-	Expect.equal(lossText(Owed.nothingIfAlone, waiters: waitersOf(false, inEventQueueUntil: false, until: true, sleeps: false)), expected: "")
-	Expect.equal(lossText(Owed.nothingIfAlone, waiters: waitersOf(false, inEventQueueUntil: false, until: false, sleeps: false, signalled: true)), expected: "")
+	expectCovered(Owed.nothingIfAlone, waiters: waitersOf(false, inEventQueueUntil: false, until: true, sleeps: false))
+	expectCovered(Owed.nothingIfAlone, waiters: waitersOf(false, inEventQueueUntil: false, until: false, sleeps: false, signalled: true))
 end 'a processor held with nothing for the monitor to find is a hang unless a wait has a deadline or a signal may come'
 
 test 'a thread counted as spinning is a skip where one other than the monitor sleeps, and a loss where none does'
@@ -125,16 +130,18 @@ test 'a probe leaves a process signal pending for the program to take'
 	let stack = ProbeStack.made(m, context: 0)
 	let program = exchange(m.thread, value: stack.caller(m.processAt, entry: 0, argument: 0))
 	Expect.isFalse(m.signalDue())
-	Expect.isFalse(m.taken().isSome())
+	if let early = try m.taken() 'taken'
+		panic("a probe's thread takes the signal {early.signal} of the process")
+	end 'taken'
 	m.thread = program
 	m.thread.sigmask = 0
 	Expect.isTrue(m.signalDue())
-	Expect.equal(m.taken().unwrap().signal, expected: signal)
+	Expect.equal((try m.taken() otherwise panic("the program takes no signal")).signal, expected: signal)
 	Expect.equal(m.process.sharedPending, expected: 0)
 end 'a probe leaves a process signal pending for the program to take'
 
 function probeFutex() returns ThreadState
-	return ThreadState.blocked(Wait.make(WaitOn.futex(scratch), deadline: Deadline.none, restart: RestartRule.byAction))
+	return ThreadState.blocked(Wait.make(WaitOn.futex(scratch), deadline: Deadline.endless, restart: RestartRule.byAction))
 end 'probeFutex'
 
 test 'a child about to wake covers its vfork parent but shares none of the scheduler claims'
@@ -144,10 +151,10 @@ test 'a child about to wake covers its vfork parent but shares none of the sched
 	let other = sleeper.process
 	sleeper.locals = ThreadLocals.atFs(scratch)
 	m.storeWord(scratch, value: reportBuffer)
-	sleeper.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.never))
+	sleeper.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.at(1), restart: RestartRule.never))
 	m.putThread(index, given: sleeper)
-	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.vfork(other), deadline: Deadline.none, restart: RestartRule.never))
-	Expect.isFalse(m.runsWith(index, context: Option.some(reportBuffer)), message: "the parent read the child's thread-local slot")
+	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.vfork(other), deadline: Deadline.endless, restart: RestartRule.never))
+	Expect.isFalse(m.runsWith(index, context: RuntimeContext.context(reportBuffer)), message: "the parent read the child's thread-local slot")
 	let local = m.waiters()
 	Expect.isFalse(local.sleeps or local.until, message: "the child's sleep counted as the parent's")
 	Expect.isTrue(local.canWakeFromOutside)
@@ -164,12 +171,12 @@ end 'a child about to wake covers its vfork parent but shares none of the schedu
 function probeChild(mutates m Machine, vfork bool = false) returns ThreadIndex
 	let index = placeOf(m.system.threads.count())
 	let id = m.registerChild(index, vfork: vfork)
-	let owner = m.childById(id)
+	let owner = childIndex(m, id: id)
 	let space = m.childSpace(vfork)
 	var child = Process.make(id, main: index, memory: space, fds: FdTable.ofStreams(), image: rootEntry, working: rootEntry)
 	child.hasOwnRuntime = false
-	m.system.processes.push(ProcessSlot.some(child))
-	m.addThread(runner(id), index: index, owner: owner)
+	m.system.processes.push(ProcessSlot.stored(child))
+	m.addThread(runner(id), index: index, owner: ThreadOwner.process(owner))
 	return index
 end 'probeChild'
 
@@ -193,7 +200,7 @@ function waitForInput(mutates m Machine, fd Count) throws TestFailure
 end 'waitForInput'
 
 function enterPeer(mutates m Machine, fd Count)
-	let peer = m.process.fds.at(fd).unwrap()
+	let peer = try m.process.fds.at(fd) otherwise panic("the fd to hand over is not open")
 	m.process.fds.free(fd)
 	_ = enterChild(m)
 	m.process.fds.put(fd, descriptor: peer)
@@ -204,12 +211,12 @@ test 'a socket relay can wake through its child but an unrelated timer cannot'
 	let sockets = newSockets(m, kind: linuxSockSeqpacket)
 	try waitForInput(m, fd: sockets.reader)
 	_ = enterChild(m)
-	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.never))
+	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.at(1), restart: RestartRule.never))
 	m.switchTo(mainThread)
 	enterPeer(m, fd: sockets.writer)
 	let child = probeChild(m)
-	let selected = ChildWait.make(Option.none, options: 0)
-	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.child(selected), deadline: Deadline.none, restart: RestartRule.byAction))
+	let selected = ChildWait.make(ChildSelection.anyChild, options: 0)
+	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.child(selected), deadline: Deadline.endless, restart: RestartRule.byAction))
 	m.switchTo(mainThread)
 	Expect.isTrue(m.otherMayWake())
 	let local = m.waiters()
@@ -290,7 +297,7 @@ test 'a signalfd in the queue can wake when a sleeping child sends a user signal
 	let child = probeChild(m)
 	try waitForInput(m, fd: fd)
 	m.switchTo(child)
-	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.some(1), restart: RestartRule.never))
+	m.thread.state = ThreadState.blocked(Wait.make(WaitOn.sleep, deadline: Deadline.at(1), restart: RestartRule.never))
 	m.switchTo(mainThread)
 	Expect.isTrue(m.otherMayWake())
 	let local = m.waiters()

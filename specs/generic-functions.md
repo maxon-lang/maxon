@@ -1723,7 +1723,7 @@ typealias WideStep = function(Amount) returns Wide
 
 typealias Named = (Step, Amount)
 
-typealias Taken = (Option with Step, Amount)
+typealias Taken = (Choice with Step, Amount)
 
 function double(a Amount) returns Amount
 	return try a * 2 otherwise 1000
@@ -1746,10 +1746,10 @@ type Box uses T
 end 'Box'
 
 type Holder
-	export var step as Option with Step
+	export var step as Choice with Step
 
 	static function make() returns Self
-		return Self{step: Option.some(double)}
+		return Self{step: Choice.pick(double)}
 	end 'make'
 end 'Holder'
 
@@ -1757,76 +1757,76 @@ function same(consumes a T) uses T returns T
 	return a
 end 'same'
 
-function firstOf(consumes xs Array with T) uses T returns Option with T where T implements Droppable
+function firstOf(consumes xs Array with T) uses T returns Choice with T where T implements Droppable
 	var held = xs
-	return Option.some(try held.pop() otherwise panic("no value"))
+	return Choice.pick(try held.pop() otherwise panic("no value"))
 end 'firstOf'
 
-function boxed(consumes a T) uses T returns Option with T
-	return Option.some(a)
+function boxed(consumes a T) uses T returns Choice with T
+	return Choice.pick(a)
 end 'boxed'
 
-function run(o Option with Step, on Amount) returns Amount
+function run(o Choice with Step, on Amount) returns Amount
 	return match o 'given'
-		some(step) gives step(on)
-		none gives 0
+		pick(step) gives step(on)
+		pass gives 0
 	end 'given'
 end 'run'
 
-function returned() returns Option with Step
-	return Option.some(double)
+function returned() returns Choice with Step
+	return Choice.pick(double)
 end 'returned'
 
-function chosen(on bool) returns Option with Step
-	return Option.some(double if on else (triple if not on else fromWide))
+function chosen(on bool) returns Choice with Step
+	return Choice.pick(double if on else (triple if not on else fromWide))
 end 'chosen'
 
-function matched(n Amount) returns Option with Step
-	return Option.some(match n 'which'
+function matched(n Amount) returns Choice with Step
+	return Choice.pick(match n 'which'
 		1 gives double
 		default gives function(a Amount) gives try a + n otherwise 0
 	end 'which')
 end 'matched'
 
-function branches(on bool) returns Option with Step
-	return Option.some(double) if on else Option.some((triple))
+function branches(on bool) returns Choice with Step
+	return Choice.pick(double) if on else Choice.pick((triple))
 end 'branches'
 
-function local() returns Option with Step
+function local() returns Choice with Step
 	let step = triple
-	return Option.some(step)
+	return Choice.pick(step)
 end 'local'
 
-function wider() returns Option with Step
-	return Option.some(fromWide)
+function wider() returns Choice with Step
+	return Choice.pick(fromWide)
 end 'wider'
 
-function narrower() returns Option with WideStep
-	return Option.some(double)
+function narrower() returns Choice with WideStep
+	return Choice.pick(double)
 end 'narrower'
 
-function constant() returns Option with Step
-	return Option.some(function(_ Amount) gives 5)
+function constant() returns Choice with Step
+	return Choice.pick(function(_ Amount) gives 5)
 end 'constant'
 
-function choosing(on bool) returns Option with Step
-	return Option.some((function(_ Amount) gives 6) if on else double)
+function choosing(on bool) returns Choice with Step
+	return Choice.pick((function(_ Amount) gives 6) if on else double)
 end 'choosing'
 
 function whole() returns Step
 	return same(function(_ Amount) gives 8)
 end 'whole'
 
-function nested() returns Option with (Option with Step)
-	return Option.some(Option.some(same(double)))
+function nested() returns Choice with (Choice with Step)
+	return Choice.pick(Choice.pick(same(double)))
 end 'nested'
 
-function tupled() returns Option with Named
-	return Option.some((double, 4))
+function tupled() returns Choice with Named
+	return Choice.pick((double, 4))
 end 'tupled'
 
-function taken() returns Option with Taken
-	return Option.some((Option.some(triple), 4))
+function taken() returns Choice with Taken
+	return Choice.pick((Choice.pick(triple), 4))
 end 'taken'
 
 function filled() returns Array with Step
@@ -1837,47 +1837,47 @@ function made() returns Box with Step
 	return Box.make(triple)
 end 'made'
 
-function listed() returns Option with Step
+function listed() returns Choice with Step
 	return firstOf([triple, double])
 end 'listed'
 
-function awaited() returns Option with Step
+function awaited() returns Choice with Step
 	return await async boxed(double)
 end 'awaited'
 
-function byName() returns Option with Step
-	return Option.fromName("some", value: triple)
+function byName() returns Choice with Step
+	return Choice.fromName("pick", value: triple)
 end 'byName'
 
 function main() returns ExitCode
-	print("{run(returned(), on: 10)} {run(Option.some(triple), on: 10)} {run(Holder.make().step, on: 10)}\n")
+	print("{run(returned(), on: 10)} {run(Choice.pick(triple), on: 10)} {run(Holder.make().step, on: 10)}\n")
 	print("{run(chosen(true), on: 10)} {run(chosen(false), on: 10)} {run(matched(1), on: 10)} {run(matched(2), on: 10)}\n")
 	print("{run(branches(true), on: 10)} {run(branches(false), on: 10)} {run(local(), on: 10)} {run(wider(), on: 10)}\n")
 	print("{run(constant(), on: 10)} {run(choosing(true), on: 10)} {run(choosing(false), on: 10)} {whole()(10)}\n")
-	let cast = Option.some(double) as Option with Step
-	var stored = Option.none as Option with Step
-	stored = Option.some(triple)
-	let several = [Option.some(double), Option.some(whole()), Option.some(function(a) gives a)] as Array with (Option with Step)
+	let cast = Choice.pick(double) as Choice with Step
+	var stored = Choice.pass as Choice with Step
+	stored = Choice.pick(triple)
+	let several = [Choice.pick(double), Choice.pick(whole()), Choice.pick(function(a) gives a)] as Array with (Choice with Step)
 	print("{run(cast, on: 10)} {run(stored, on: 10)}")
 	for each in several 'several'
 		print(" {run(each, on: 10)}")
 	end 'several'
 	print("\n")
 	match nested() 'nested'
-		some(inner) then print("{run(inner, on: 10)}")
-		none then print("none")
+		pick(inner) then print("{run(inner, on: 10)}")
+		pass then print("none")
 	end 'nested'
 	match tupled() 'tupled'
-		some(pair) then print(" {pair.0(pair.1)}")
-		none then print(" none")
+		pick(pair) then print(" {pair.0(pair.1)}")
+		pass then print(" none")
 	end 'tupled'
 	match taken() 'taken'
-		some(pair) then print(" {run(pair.0, on: pair.1)}")
-		none then print(" none")
+		pick(pair) then print(" {run(pair.0, on: pair.1)}")
+		pass then print(" none")
 	end 'taken'
 	match narrower() 'narrower'
-		some(step) then print(" {step(10)}\n")
-		none then print(" none\n")
+		pick(step) then print(" {step(10)}\n")
+		pass then print(" none\n")
 	end 'narrower'
 	for step in filled() 'filled'
 		print("{step(10)} ")
@@ -1886,6 +1886,11 @@ function main() returns ExitCode
 	print("{box.item(10)} {run(listed(), on: 10)} {run(awaited(), on: 10)} {run(byName(), on: 10)}\n")
 	return 0
 end 'main'
+
+union Choice uses T
+	pick(value T)
+	pass
+end 'Choice'
 ```
 ```stdout
 20 30 20
@@ -1976,22 +1981,22 @@ function real() returns Real
 end 'real'
 
 type Holder
-	export var number as Option with Real
+	export var number as Choice with Real
 
 	static function make(on bool) returns Self
-		return Self{number: Option.some(3.5 if on else 0.5)}
+		return Self{number: Choice.pick(3.5 if on else 0.5)}
 	end 'make'
 end 'Holder'
 
-function pick(consumes a T, b T) uses T returns Option with T where T implements Equatable and Droppable
-	if a == b then return Option.none
-	return Option.some(a)
+function pick(consumes a T, b T) uses T returns Choice with T where T implements Equatable and Droppable
+	if a == b then return Choice.pass
+	return Choice.pick(a)
 end 'pick'
 
-function of(o Option with Real) returns Real
+function of(o Choice with Real) returns Real
 	return match o 'given'
-		some(number) gives number
-		none gives -1.0
+		pick(number) gives number
+		pass gives -1.0
 	end 'given'
 end 'of'
 
@@ -2003,47 +2008,47 @@ function singles(on bool) returns Array with Single
 	return Array.filled(2, value: 3.5 if on else 0.5)
 end 'singles'
 
-function matched(n Amount) returns Option with Small
-	return Option.some(match n 'which'
+function matched(n Amount) returns Choice with Small
+	return Choice.pick(match n 'which'
 		1 gives 3.5
 		2 gives (1.5 if n > 1 else 4)
 		default gives 0.5
 	end 'which')
 end 'matched'
 
-function local(on bool) returns Option with Small
+function local(on bool) returns Choice with Small
 	let number = 3.5 if on else 0.5
-	return Option.some(number)
+	return Choice.pick(number)
 end 'local'
 
-function nested(on bool) returns Option with (Option with Real)
-	return Option.some(Option.some(3.5 if on else 0.5))
+function nested(on bool) returns Choice with (Choice with Real)
+	return Choice.pick(Choice.pick(3.5 if on else 0.5))
 end 'nested'
 
-function tupled(on bool) returns Option with Named
-	return Option.some((3.5 if on else 0.5, 2))
+function tupled(on bool) returns Choice with Named
+	return Choice.pick((3.5 if on else 0.5, 2))
 end 'tupled'
 
-function both(on bool) returns Option with Small
+function both(on bool) returns Choice with Small
 	return pick(3.5 if on else 0.5, b: 7.5 if on else 0.5)
 end 'both'
 
-function computed() returns Option with Real
-	return Option.some(real() * 2.0)
+function computed() returns Choice with Real
+	return Choice.pick(real() * 2.0)
 end 'computed'
 
-function whole() returns Option with FullRangeFloat
-	return Option.some(real() * 2.0)
+function whole() returns Choice with FullRangeFloat
+	return Choice.pick(real() * 2.0)
 end 'whole'
 
-function converted(a Amount) returns Option with Real
-	return Option.some(a if a > 3 else 1.5)
+function converted(a Amount) returns Choice with Real
+	return Choice.pick(a if a > 3 else 1.5)
 end 'converted'
 
-function smallText(o Option with Small) returns String
+function smallText(o Choice with Small) returns String
 	return match o 'given'
-		some(number) gives "{number}"
-		none gives "none"
+		pick(number) gives "{number}"
+		pass gives "none"
 	end 'given'
 end 'smallText'
 
@@ -2055,32 +2060,37 @@ function main() returns ExitCode
 	for each in singles(not on) 'singles'
 		print("{each} ")
 	end 'singles'
-	print("{of(Holder.make(on).number)} {of(Option.some(3.5 if not on else 0.5))}\n")
+	print("{of(Holder.make(on).number)} {of(Choice.pick(3.5 if not on else 0.5))}\n")
 	print("{smallText(matched(1))} {smallText(matched(2))} {smallText(matched(3))} {smallText(local(on))}\n")
 	print("{smallText(both(on))} {smallText(both(not on))} {of(computed())} {of(converted(9))} {of(converted(2))}\n")
-	let cast = Option.some(3.5 if on else 0.5) as Option with Real
-	var stored = Option.none as Option with Real
-	stored = Option.some(1.5 if on else 0.5)
-	let several = [Option.some(3.5 if on else 0.5), Option.some(real()), Option.none] as Array with (Option with Real)
+	let cast = Choice.pick(3.5 if on else 0.5) as Choice with Real
+	var stored = Choice.pass as Choice with Real
+	stored = Choice.pick(1.5 if on else 0.5)
+	let several = [Choice.pick(3.5 if on else 0.5), Choice.pick(real()), Choice.pass] as Array with (Choice with Real)
 	print("{of(cast)} {of(stored)}")
 	for each in several 'several'
 		print(" {of(each)}")
 	end 'several'
 	print("\n")
 	match nested(on) 'nested'
-		some(inner) then print("{of(inner)}")
-		none then print("none")
+		pick(inner) then print("{of(inner)}")
+		pass then print("none")
 	end 'nested'
 	match tupled(on) 'tupled'
-		some(pair) then print(" {pair.0} {pair.1}")
-		none then print(" none")
+		pick(pair) then print(" {pair.0} {pair.1}")
+		pass then print(" none")
 	end 'tupled'
 	match whole() 'whole'
-		some(number) then print(" {number}\n")
-		none then print(" none\n")
+		pick(number) then print(" {number}\n")
+		pass then print(" none\n")
 	end 'whole'
 	return 0
 end 'main'
+
+union Choice uses T
+	pick(value T)
+	pass
+end 'Choice'
 ```
 ```stdout
 3.5 3.5 0.5 0.5 3.5 0.5
@@ -2114,60 +2124,65 @@ function other() returns Other
 	return double
 end 'other'
 
-function firstOf(consumes xs Array with T) uses T returns Option with T where T implements Droppable
+function firstOf(consumes xs Array with T) uses T returns Choice with T where T implements Droppable
 	var held = xs
-	return Option.some(try held.pop() otherwise panic("no value"))
+	return Choice.pick(try held.pop() otherwise panic("no value"))
 end 'firstOf'
 
-function arity() returns Option with Make
-	return Option.some(double)
+function arity() returns Choice with Make
+	return Choice.pick(double)
 end 'arity'
 
-function parameter() returns Option with FromWide
-	return Option.some(double)
+function parameter() returns Choice with FromWide
+	return Choice.pick(double)
 end 'parameter'
 
-function alias() returns Option with Step
-	return Option.some(other())
+function alias() returns Choice with Step
+	return Choice.pick(other())
 end 'alias'
 
-function joined(on bool) returns Option with Step
-	return Option.some(double if on else other())
+function joined(on bool) returns Choice with Step
+	return Choice.pick(double if on else other())
 end 'joined'
 
-function held() returns Option with Step
-	let one = Option.some(double)
+function held() returns Choice with Step
+	let one = Choice.pick(double)
 	return one
 end 'held'
 
-function listed() returns Option with Step
+function listed() returns Choice with Step
 	let steps = [double]
 	return firstOf(steps)
 end 'listed'
 
-function closureArity() returns Option with Step
-	return Option.some(function() gives 5)
+function closureArity() returns Choice with Step
+	return Choice.pick(function() gives 5)
 end 'closureArity'
 
-function closureRange() returns Option with Step
-	return Option.some(function(_ Amount) gives 5000)
+function closureRange() returns Choice with Step
+	return Choice.pick(function(_ Amount) gives 5000)
 end 'closureRange'
 
-function closureText() returns Option with Step
-	return Option.some(function(_ Amount) gives "five")
+function closureText() returns Choice with Step
+	return Choice.pick(function(_ Amount) gives "five")
 end 'closureText'
 
 function main() returns ExitCode
 	return 0
 end 'main'
+
+union Choice uses T
+	pick(value T)
+	pass
+end 'Choice'
 ```
 ```maxoncstderr
-error E3005: <fragment>:28:2: Cannot return 'Option with fn(Amount) returns Amount' from function declared to return 'Option with Make'
-error E3005: <fragment>:32:2: Cannot return 'Option with fn(Amount) returns Amount' from function declared to return 'Option with FromWide'
-error E3005: <fragment>:36:2: Cannot return 'Option with Other' from function declared to return 'Option with Step'
-error E3005: <fragment>:40:2: Cannot return 'Option with Other' from function declared to return 'Option with Step'
-error E3005: <fragment>:45:2: Cannot return 'Option with fn(Amount) returns Amount' from function declared to return 'Option with Step'
-error E3005: <fragment>:50:2: Cannot return 'Option with fn(Amount) returns Amount' from function declared to return 'Option with Step'
+error E3005: <fragment>:28:2: Cannot return 'Choice with fn(Amount) returns Amount' from function declared to return 'Choice with Make'
+error E3005: <fragment>:32:2: Cannot return 'Choice with fn(Amount) returns Amount' from function declared to return 'Choice with FromWide'
+error E3005: <fragment>:36:2: Cannot return 'Choice with Other' from function declared to return 'Choice with Step'
+error E3005: <fragment>:40:2: Cannot return 'Choice with Other' from function declared to return 'Choice with Step'
+error E3005: <fragment>:45:2: Cannot return 'Choice with fn(Amount) returns Amount' from function declared to return 'Choice with Step'
+error E3005: <fragment>:50:2: Cannot return 'Choice with fn(Amount) returns Amount' from function declared to return 'Choice with Step'
 error E3005: <fragment>:54:16: the closure takes 0 parameter(s), and 'Step' takes 1; give it one for each
 error E3005: <fragment>:58:46: Value 5000 is outside the range of 'Amount' (int(0 to 1000))
 error E3005: <fragment>:62:46: Cannot return 'String' from closure whose result is 'Amount'
@@ -2192,37 +2207,42 @@ function small() returns Small
 	return 2.5
 end 'small'
 
-function outside(on bool) returns Option with Tiny
-	return Option.some(3.5 if on else 0.5)
+function outside(on bool) returns Choice with Tiny
+	return Choice.pick(3.5 if on else 0.5)
 end 'outside'
 
-function computed() returns Option with Small
-	return Option.some(real() * 2.0)
+function computed() returns Choice with Small
+	return Choice.pick(real() * 2.0)
 end 'computed'
 
-function alias() returns Option with Real
-	return Option.some(small())
+function alias() returns Choice with Real
+	return Choice.pick(small())
 end 'alias'
 
-function integer(on bool) returns Option with Amount
-	return Option.some(3.5 if on else 0.5)
+function integer(on bool) returns Choice with Amount
+	return Choice.pick(3.5 if on else 0.5)
 end 'integer'
 
-function held(on bool) returns Option with Real
-	let one = Option.some(3.5 if on else 0.5)
+function held(on bool) returns Choice with Real
+	let one = Choice.pick(3.5 if on else 0.5)
 	return one
 end 'held'
 
 function main() returns ExitCode
 	return 0
 end 'main'
+
+union Choice uses T
+	pick(value T)
+	pass
+end 'Choice'
 ```
 ```maxoncstderr
 error E3005: <fragment>:19:39: type mismatch: 'expected Tiny, got float(0.5 to 3.5)' — 'Tiny' does not hold every value of 'float(0.5 to 3.5)': cast it with 'as Tiny', which fails or converts a value outside 'Tiny', or give it a type that 'Tiny' holds
-error E3005: <fragment>:23:2: Cannot return 'Option with FullRangeFloat' from function declared to return 'Option with Small'
-error E3005: <fragment>:27:2: Cannot return 'Option with Small' from function declared to return 'Option with Real'
+error E3005: <fragment>:23:2: Cannot return 'Choice with FullRangeFloat' from function declared to return 'Choice with Small'
+error E3005: <fragment>:27:2: Cannot return 'Choice with Small' from function declared to return 'Choice with Real'
 error E3009: <fragment>:31:39: cannot implicitly convert 'float' to 'Amount': the conversion is lossy and must be explicit — use trunc(x) to truncate toward zero (or round/floor/ceil)
-error E3005: <fragment>:36:2: Cannot return 'Option with FullRangeFloat' from function declared to return 'Option with Real'
+error E3005: <fragment>:36:2: Cannot return 'Choice with FullRangeFloat' from function declared to return 'Choice with Real'
 ```
 
 <!-- test: a-closure-beside-an-argument-that-fixes-the-type-argument-leaves-it-that-type -->
@@ -2389,11 +2409,11 @@ function lastBeside(consumes d T, consumes xs (Array with T, Amount)) uses T ret
 	return try inner.pop() otherwise d
 end 'lastBeside'
 
-function held(consumes o (Option with T, T)) uses T returns T where T implements Droppable
+function held(consumes o (Choice with T, T)) uses T returns T where T implements Droppable
 	let (first, second) = o
 	return match consumes first 'first'
-		some(value) gives value
-		none gives second
+		pick(value) gives value
+		pass gives second
 	end 'first'
 end 'held'
 
@@ -2408,7 +2428,7 @@ function closureBeside() returns WideStep
 end 'closureBeside'
 
 function box() returns WideStep
-	let one = Option.some(double)
+	let one = Choice.pick(double)
 	return held((one, function(a Amount) gives a))
 end 'box'
 
@@ -2428,6 +2448,11 @@ function main() returns ExitCode
 	print("{numbers()} {numberBeside(on)}\n")
 	return 0
 end 'main'
+
+union Choice uses T
+	pick(value T)
+	pass
+end 'Choice'
 ```
 ```stdout
 9 12 6

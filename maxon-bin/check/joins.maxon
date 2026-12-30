@@ -202,14 +202,14 @@ type MessagePair
 	end 'make'
 end 'MessagePair'
 
-// messagesApart is the first pair of message unions that a and b hold at one place and that differ as how says, or none.
-function messagesApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, how Apart, mutates targetReads ast.TargetReads) returns Option with MessagePair
+// messagesApart is the first pair of message unions that a and b hold at one place and that differ as how says.
+function messagesApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, how Apart, mutates targetReads ast.TargetReads) returns MessagePair throws ast.Miss
 	var met = ast.TypeIDList.create(0)
-	return pairApart(p, ms: ms, a: a, b: b, how: how, met: met, targetReads: targetReads)
+	return try pairApart(p, ms: ms, a: a, b: b, how: how, met: met, targetReads: targetReads)
 end 'messagesApart'
 
-function pairApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, how Apart, mutates met ast.TypeIDList, mutates targetReads ast.TargetReads) returns Option with MessagePair
-	if a == b or not isOneShape(p, ms: ms, a: a, b: b) or ast.metPair(met, a: a, b: b) then return Option.none
+function pairApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, how Apart, mutates met ast.TypeIDList, mutates targetReads ast.TargetReads) returns MessagePair throws ast.Miss
+	if a == b or not isOneShape(p, ms: ms, a: a, b: b) or ast.metPair(met, a: a, b: b) then throw ast.Miss.notFound
 	met.push(a)
 	met.push(b)
 	if isMessages(p, ms: ms, t: a) 'messages'
@@ -218,13 +218,13 @@ function pairApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b as
 			twoInstances gives joined == ast.noType
 			secondOpen gives joined != ast.noType and joined != b
 		end 'how'
-		return Option.some(MessagePair.make(a, second: b)) if differs else Option.none
+		if differs then return MessagePair.make(a, second: b)
+		throw ast.Miss.notFound
 	end 'messages'
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count() 'args'
-		let found = pairApart(p, ms: ms, a: ast.typeArgAt(ms.types, reads: p.types, t: a, index: i), b: ast.typeArgAt(ms.types, reads: p.types, t: b, index: i), how: how, met: met, targetReads: targetReads)
-		if found.isSome() then return found
+		return try pairApart(p, ms: ms, a: ast.typeArgAt(ms.types, reads: p.types, t: a, index: i), b: ast.typeArgAt(ms.types, reads: p.types, t: b, index: i), how: how, met: met, targetReads: targetReads) otherwise continue 'args'
 	end 'args'
-	return Option.none
+	throw ast.Miss.notFound
 end 'pairApart'
 
 // joinedValueName is what a refusal of a join calls a value of type t: its type, and a number that no alias names its family.
@@ -257,14 +257,27 @@ function twoInstancesText(p ast.Project, ms ast.ModuleState, pair MessagePair) r
 	return "the messages that meet here name two instances, '{table.itemAt(names, at: 0)}' and '{table.itemAt(names, at: 1)}', and no one type holds both: make each a message of the same instance"
 end 'twoInstancesText'
 
+// ArmAround is the arm of a match that something stands in, by its index in Checker.standingArms.
+union ArmAround
+	noArm
+	arm(index Count)
+
+	function at() returns Count throws ast.Miss
+		return match self 'arm'
+			arm(index) gives index
+			noArm throws ast.Miss.notFound
+		end 'arm'
+	end 'at'
+end 'ArmAround'
+
 // StandingArm is an arm of a match that gives values, whose patterns bind the names of scope, in the block of the match. outer
-// is the arm that the match is a value of, by its index in Checker.standingArms.
+// is the arm that the match is a value of.
 type StandingArm
 	var scope as LocalScope
 	var block as BlockFrame
-	var outer as Option with Count
+	var outer as ArmAround
 
-	static function make(consumes block BlockFrame, consumes outer Option with Count) returns Self
+	static function make(consumes block BlockFrame, consumes outer ArmAround) returns Self
 		return Self{scope: LocalScope.new(), block: block, outer: outer}
 	end 'make'
 end 'StandingArm'
@@ -281,6 +294,38 @@ union JoinStand
 	argument(call ast.NodeID)
 end 'JoinStand'
 
+// FirstReading is the first reading of a part, kept where it may be made again.
+union FirstReading
+	unkept
+	kept(reading Reading)
+end 'FirstReading'
+
+// PartWait is whether a part has been read, and where one that has not is to stand once it is.
+union PartWait
+	read
+	waits(stood LeftMarks)
+
+	function isWaiting() returns bool
+		return match self 'part'
+			waits(_) gives true
+			read gives false
+		end 'part'
+	end 'isWaiting'
+end 'PartWait'
+
+// PartRefusal is what refused a part as what it joined others at, by the errors that reading it again as that met.
+union PartRefusal
+	unrefused
+	told(errors diag.ErrorList)
+
+	function isRefused() returns bool
+		return match self 'refusal'
+			told(_) gives true
+			unrefused gives false
+		end 'refusal'
+	end 'isRefused'
+end 'PartRefusal'
+
 // JoinedPart is a value that joins others at one place. ty is the type its last reading gave and want, once every one is read,
 // what the place joined them at. reading is its first reading where another may give it another type, settled is whether the
 // value is judged no further, as that reading reported an error, for which it is not made again, or the place took the value as
@@ -296,43 +341,54 @@ type JoinedPart
 	var node as ast.NodeID
 	var ty as ast.TypeID
 	var want as ast.TypeID
-	var reading as Option with Reading
+	var reading as FirstReading
 	var stands as JoinStand
 	var settled as bool
 	var slot as Count
 	var statedAt as ast.TypeID
-	var waits as Option with LeftMarks
+	var waits as PartWait
 	var literal as bool
 	var refusedAlone as bool
 	var untyped as bool
-	var refused as Option with diag.ErrorList
+	var refused as PartRefusal
 	var joined as bool
 
-	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count, statedAt ast.TypeID) returns Self
-		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false, refusedAlone: false, untyped: false, refused: Option.none, joined: false}
+	static function make(node ast.NodeID, ty ast.TypeID, consumes reading FirstReading, settled bool, slot Count, statedAt ast.TypeID) returns Self
+		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: PartWait.read, literal: false, refusedAlone: false, untyped: false, refused: PartRefusal.unrefused, joined: false}
 	end 'make'
 
 	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
-		var part = Self.make(node, ty: ast.noType, reading: Option.none, settled: true, slot: slot, statedAt: ast.noType)
-		part.waits = Option.some(stood)
+		var part = Self.make(node, ty: ast.noType, reading: FirstReading.unkept, settled: true, slot: slot, statedAt: ast.noType)
+		part.waits = PartWait.waits(stood)
 		return part
 	end 'waiting'
 
 	// movePast moves what the part says of the lists past what run, a reading put before it there, left.
 	function movePast(mutates self, run Reading)
-		if reading.isSome() then reading = Option.some(reading.clone().unwrap().movedPast(run))
-		if waits.isSome() then waits = Option.some(waits.clone().unwrap().movedPast(run))
+		match consumes exchange(reading, value: FirstReading.unkept) 'first'
+			kept(first) then reading = FirstReading.kept(first.movedPast(run))
+			unkept then break
+		end 'first'
+		match consumes exchange(waits, value: PartWait.read) 'standing'
+			waits(stood) then waits = PartWait.waits(stood.movedPast(run))
+			read then break
+		end 'standing'
 	end 'movePast'
 end 'JoinedPart'
 
 typealias JoinedParts = Array with JoinedPart
 
-typealias MarksBefore = Option with LeftMarks
+// ReadingStart is how far the check had come before a first reading that may be made again (FirstReading).
+union ReadingStart
+	unkept
+	since(marks LeftMarks)
+end 'ReadingStart'
 
-// marksBefore is how far the check has come before the first reading of node, or none where no second one can be made of use:
+// marksBefore is how far the check has come before the first reading of node. It throws where no second one can be made of use:
 // where joins says that the place joins no messages, or where node has one type wherever it stands.
-function marksBefore(c Checker, ms ast.ModuleState, node ast.NodeID, joins bool) returns MarksBefore
-	return Option.some(leftNow(c)) if joins and not hasOneType(ms.tree().kindOf(node)) else Option.none
+function marksBefore(c Checker, ms ast.ModuleState, node ast.NodeID, joins bool) returns LeftMarks throws ast.Miss
+	if not joins or hasOneType(ms.tree().kindOf(node)) then throw ast.Miss.notFound
+	return leftNow(c)
 end 'marksBefore'
 
 // hasOneType is whether an expression of the kind has one type wherever it stands, or none: it gives messages of no type but
@@ -365,7 +421,7 @@ end 'isWrittenNumber'
 function noteLiteral(mutates parts JoinedParts)
 	(try parts.last() otherwise panic("noteLiteral: a literal with no part")).literal = true
 	// One that was typed is judged again against its parameter; one that waits is read there.
-	if not (try parts.last() otherwise panic("noteLiteral: a literal with no part")).waits.isSome() 'typed'
+	if not (try parts.last() otherwise panic("noteLiteral: a literal with no part")).waits.isWaiting() 'typed'
 		(try parts.last() otherwise panic("noteLiteral: a literal with no part")).settled = false
 	end 'typed'
 end 'noteLiteral'
@@ -384,7 +440,7 @@ end 'isOfBareLiteral'
 // in place of the errors since mark of an inference that had nothing of it.
 function refuseWaitingLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, parts JoinedParts, mark Count, mutates errs diag.ErrorList)
 	for part in parts 'waiting'
-		if not part.literal or not part.waits.isSome() then continue 'waiting'
+		if not part.literal or not part.waits.isWaiting() then continue 'waiting'
 		var told = diag.ErrorList.create(0)
 		readUnwanted(c, p: p, ms: ms, part: part, call: call, told: told)
 		if told.isEmpty() then continue 'waiting'
@@ -397,16 +453,17 @@ function refuseWaitingLiteral(mutates c Checker, p ast.Project, mutates ms ast.M
 end 'refuseWaitingLiteral'
 
 // notePart adds the value node to parts, whose first reading, begun at marks, just gave it the type t, where t holds messages.
-function notePart(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, node ast.NodeID, t ast.TypeID, consumes marks MarksBefore, erred bool, slot Count = 0 as Count)
+function notePart(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, node ast.NodeID, t ast.TypeID, consumes marks ReadingStart, erred bool, slot Count = 0 as Count)
 	if not holdsMessages(p, ms: ms, t: t) then return
-	var reading = Option.none as Option with Reading
-	if marks.isSome() and not erred then reading = Option.some(Reading.since(node, from: marks.unwrap(), c: c))
+	var reading = FirstReading.unkept
+	if not erred 'first'
+		match consumes marks 'begun'
+			since(from) then reading = FirstReading.kept(Reading.since(node, from: from, c: c))
+			unkept then break
+		end 'begun'
+	end 'first'
 	parts.push(JoinedPart.make(node, ty: t, reading: reading, settled: erred, slot: slot, statedAt: statedAt(c, node: node)))
 end 'notePart'
-
-function noReading() returns Option with Reading
-	return Option.none
-end 'noReading'
 
 // placeWaiting puts what reading, the last one made, left where the one of parts that waits to be read there says, if one
 // does, and moves on what those of the arguments after it left.
@@ -414,8 +471,11 @@ function placeWaiting(mutates c Checker, mutates parts JoinedParts, reading Read
 	var stood = LeftMarksList.create(0)
 	var slot = 0 as Count
 	for part in parts 'waiting'
-		if part.node != reading.node or not part.waits.isSome() then continue 'waiting'
-		stood.push(part.waits.clone().unwrap())
+		if part.node != reading.node then continue 'waiting'
+		match part.waits 'standing'
+			waits(marks) then stood.push(marks.clone())
+			read then continue 'waiting'
+		end 'standing'
 		slot = part.slot
 	end 'waiting'
 	if stood.isEmpty() then return
@@ -431,25 +491,31 @@ end 'placeWaiting'
 // where one of them all stores into a variable: such a store may give the variable its brand, by which those after it are
 // judged and those before it are not (refusesAssignedBrand), so they are read in the order of the source.
 function waitInTurn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, mutates waiting ast.NodeIDList)
-	var stood = Option.none as MarksBefore
+	var stood = PartWait.read
 	var typed = Readings.create(0)
 	var stores = false
 	for part in parts 'parts'
-		if not stood.isSome() then stood = part.waits.clone()
-		if not stood.isSome() then continue 'parts'
-		if part.reading.isSome() then typed.push(part.reading.clone().unwrap())
+		if not stood.isWaiting() then stood = part.waits.clone()
+		if not stood.isWaiting() then continue 'parts'
+		match part.reading 'first'
+			kept(reading) then typed.push(reading.clone())
+			unkept then break
+		end 'first'
 		stores = stores or holdsStore(ms.tree(), root: part.node)
 	end 'parts'
 	if not stores or typed.isEmpty() then return
 	_ = forgetReadings(c, p: p, ms: ms, readings: typed)
 	var inTurn = false
 	for i in 0 upto parts.count() 'after'
-		inTurn = inTurn or table.itemAt(parts, at: i).waits.isSome()
+		inTurn = inTurn or table.itemAt(parts, at: i).waits.isWaiting()
 		if not inTurn then continue 'after'
 		let slot = table.itemAt(parts, at: i).slot
 		let node = table.itemAt(parts, at: i).node
 		table.setItemAt(waiting, at: slot, value: node)
-		table.setItemAt(parts, at: i, value: JoinedPart.waiting(node, stood: stood.clone().unwrap(), slot: slot))
+		match stood 'standing'
+			waits(marks) then table.setItemAt(parts, at: i, value: JoinedPart.waiting(node, stood: marks.clone(), slot: slot))
+			read then panic("waitInTurn: a part takes its turn after none that waits")
+		end 'standing'
 	end 'after'
 end 'waitInTurn'
 
@@ -503,10 +569,10 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			let misfits = parts.get(i).literal and not assignable(p, ms: ms, src: parts.get(i).ty, dst: want, targetReads: c.reads)
 			if not misfits and not waitsFor(p, ms: ms, t: parts.get(i).ty, want: want, targetReads: c.reads) then continue 'waiting'
 		end 'first'
-		let first = exchange(parts.get(i).reading, value: noReading())
+		let first = exchange(parts.get(i).reading, value: FirstReading.unkept)
 		match consumes first 'reading'
-			none then continue 'waiting'
-			some(reading) then readings.push(reading)
+			unkept then continue 'waiting'
+			kept(reading) then readings.push(reading)
 		end 'reading'
 		again.push(i)
 	end 'waiting'
@@ -522,7 +588,7 @@ function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let t = readAsWanted(c, p: p, ms: ms, part: part, readings: made, errs: told)
 		restoreBrands(c, p: p, ms: ms, run: later)
 		if t == ast.noType 'refused'
-			(try parts.get(i) otherwise panic("joins: a part past the last")).refused = Option.some(told)
+			(try parts.get(i) otherwise panic("joins: a part past the last")).refused = PartRefusal.told(told)
 			continue 'again'
 		end 'refused'
 		errs.append(told)
@@ -563,13 +629,11 @@ end 'readStanding'
 // armsAround are the arm at innermost of Checker.standingArms and each that it stands in, from the innermost out.
 function armsAround(c Checker, innermost Count) returns table.Places
 	var around = table.Places from [innermost]
-	var outer = table.itemAt(c.standingArms, at: innermost).outer.clone()
-	while outer.isSome() 'outer'
-		let at = outer.unwrap()
+	var at = innermost
+	while true 'outer'
+		at = try table.itemAt(c.standingArms, at: at).outer.at() otherwise return around
 		around.push(at)
-		outer = table.itemAt(c.standingArms, at: at).outer.clone()
 	end 'outer'
-	return around
 end 'armsAround'
 
 function enterArms(mutates c Checker, innermost Count)
@@ -593,37 +657,65 @@ end 'leaveArms'
 // failUnclosed refuses the join of parts for part, one of them, which is no value of what it wants: where that names an instance
 // and part holds messages of none, at the message that names it, and otherwise at part, by the two types.
 function failUnclosed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, part JoinedPart, site JoinSite, mutates errs diag.ErrorList)
-	let apart = messagesApart(p, ms: ms, a: part.want, b: part.ty, how: Apart.secondOpen, targetReads: c.reads)
-	let names = clashTypes(p, ms: ms, a: part.want, b: part.ty)
 	var source = part.node
-	var msg = diag.expectedGot(names.first, got: names.second)
-	if apart.isSome() 'open'
-		let instance = apart.unwrap().first
-		source = messageAmong(c, p: p, ms: ms, parts: parts, open: part, t: instance)
-		msg = openPlaceText(c, p: p, ms: ms, node: source, src: instance, place: holderWord(p, ms: ms, t: part.ty))
-	end 'open'
+	var msg as String
+	if let apart = try messagesApart(p, ms: ms, a: part.want, b: part.ty, how: Apart.secondOpen, targetReads: c.reads) 'open'
+		source = messageAmong(c, p: p, ms: ms, parts: parts, open: part, t: apart.first)
+		msg = openPlaceText(c, p: p, ms: ms, node: source, src: apart.first, place: holderWord(p, ms: ms, t: part.ty))
+	end 'open' else 'closed'
+		let names = clashTypes(p, ms: ms, a: part.want, b: part.ty)
+		msg = diag.expectedGot(names.first, got: names.second)
+	end 'closed'
 	match site 'site'
 		elements(_) then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: source), code: diag.errTypeMismatch, msg: msg, errs: errs)
 		branches(clash, off) then failAtClash(c, off: off, clash: clash, msg: msg, errs: errs)
 	end 'site'
 end 'failUnclosed'
 
+// WrittenMessage is the message of one union that the values of a place write, where one does: headed is one written after a
+// typealias that names its instance.
+union WrittenMessage
+	unwritten
+	bare(node ast.NodeID)
+	headed(node ast.NodeID, head String)
+
+	function isWritten() returns bool
+		return match self 'message'
+			bare or
+			headed gives true
+			unwritten gives false
+		end 'message'
+	end 'isWritten'
+
+	// isHeadedFirst is whether the message is headed by a name that other does not sort before.
+	function isHeadedFirst(other String) returns bool
+		return match self 'message'
+			headed(_, earlier) gives other.compare(earlier) != Ordering.lessThan
+			unwritten or
+			bare gives false
+		end 'message'
+	end 'isHeadedFirst'
+end 'WrittenMessage'
+
 // messageAmong is where parts name the instance whose messages are of the union t, which open, one of them, holds none of: the
 // message of it that one writes after a typealias of the instance (caseHeadNaming), the one whose name sorts first of
 // several, or the first message of it that one writes, or the first part of the type they join at, a variable say.
 function messageAmong(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, open JoinedPart, t ast.TypeID) returns ast.NodeID
-	var written = Option.none as Option with ast.NodeID
-	var named = Option.none as Option with String
+	var found = WrittenMessage.unwritten
 	for part in parts 'written'
-		let message = messageAt(c, p: p, ms: ms, e: part.node, t: t)
-		if not message.isSome() then continue 'written'
-		let head = caseHeadNaming(c, p: p, ms: ms, node: message.clone().unwrap(), src: t)
-		let isFirst = head.isSome() and (not named.isSome() or head.clone().unwrap().compare(named.clone().unwrap()) == Ordering.lessThan)
-		if written.isSome() and not isFirst then continue 'written'
-		written = message
-		named = head
+		let message = try messageAt(c, p: p, ms: ms, e: part.node, t: t) otherwise continue 'written'
+		if let head = try caseHeadNaming(c, p: p, ms: ms, node: message, src: t) 'named'
+			if found.isHeadedFirst(head) then continue 'written'
+			found = WrittenMessage.headed(message, head: head)
+		end 'named' else 'unnamed'
+			if not found.isWritten() then found = WrittenMessage.bare(message)
+		end 'unnamed'
 	end 'written'
-	if written.isSome() then return written.unwrap()
+	match found 'message'
+		bare(node) then return node
+		headed(node, _) then return node
+		unwritten then break
+	end 'message'
 	for part in parts 'held'
 		if part.ty == open.want then return part.node
 	end 'held'
@@ -635,36 +727,46 @@ function holderWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Str
 	return "the collection" if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinArray) or isLibraryMap(p, ms: ms, t: t) else "the value"
 end 'holderWord'
 
-// messageAt is the expression in e, first in the source, that gives a message of the union t, or none where e writes none.
-function messageAt(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns Option with ast.NodeID
+// EarliestMessage is the message of a union that stands first in the source among those met, where one is met.
+union EarliestMessage
+	unmet
+	met(node ast.NodeID, off diag.U32)
+
+	// standsBy is whether the message met stands at off or before it.
+	function standsBy(off diag.U32) returns bool
+		return match self 'message'
+			met(_, at) gives off >= at
+			unmet gives false
+		end 'message'
+	end 'standsBy'
+end 'EarliestMessage'
+
+// messageAt is the expression in e, first in the source, that gives a message of the union t.
+function messageAt(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.NodeID throws ast.Miss
 	var under = ast.NodeIDList.create(0)
 	ast.subtreeNodes(ms.tree(), root: e, out: under)
-	var first = Option.none as Option with ast.NodeID
-	var at = 0 as diag.U32
+	var first = EarliestMessage.unmet
 	for node in under 'under'
 		if ast.nodeType(c.typing, node: node) != t then continue 'under'
 		let off = exprOffset(c, p: p, ms: ms, node: node)
-		if first.isSome() and off >= at then continue 'under'
-		first = Option.some(node)
-		at = off
+		if first.standsBy(off) then continue 'under'
+		first = EarliestMessage.met(node, off: off)
 	end 'under'
-	return first
+	match first 'found'
+		met(node, _) then return node
+		unmet then throw ast.Miss.notFound
+	end 'found'
 end 'messageAt'
 
 // messageIn is messageAt, or e where it writes no such message.
 function messageIn(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.NodeID
-	return match messageAt(c, p: p, ms: ms, e: e, t: t) 'message'
-		some(node) gives node
-		none gives e
-	end 'message'
+	return try messageAt(c, p: p, ms: ms, e: e, t: t) otherwise e
 end 'messageIn'
 
 // refusesTwoInstances refuses the value e of type t, which joins values of the type before, where the two hold messages of two
 // instances at one place, and is whether it did.
 function refusesTwoInstances(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, before ast.TypeID, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let apart = messagesApart(p, ms: ms, a: before, b: t, how: Apart.twoInstances, targetReads: c.reads)
-	if not apart.isSome() then return false
-	let pair = apart.unwrap()
+	let pair = try messagesApart(p, ms: ms, a: before, b: t, how: Apart.twoInstances, targetReads: c.reads) otherwise return false
 	let at = messageIn(c, p: p, ms: ms, e: e, t: pair.second)
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: at), code: diag.errTypeMismatch, msg: twoInstancesText(p, ms: ms, pair: pair), errs: errs)
 	return true
@@ -765,7 +867,7 @@ function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		let slot = parts.get(i).slot
 		parts.get(i).want = argumentWant(table.itemAt(specs, at: slot))
 		parts.get(i).stands = JoinStand.argument(call)
-		if not parts.get(i).literal or not parts.get(i).waits.isSome() then continue 'each'
+		if not parts.get(i).literal or not parts.get(i).waits.isWaiting() then continue 'each'
 		table.setItemAt(waiting, at: slot, value: parts.get(i).node)
 		if isOfBareLiteral(c, p: p, ms: ms, parts: parts, want: parts.get(i).want) then (try stated.get(slot) otherwise panic("closeArguments: no parameter for a literal")).ty = ast.noType
 	end 'each'

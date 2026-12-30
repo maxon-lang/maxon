@@ -158,10 +158,10 @@ export function putInstr(mutates f IrFunction, k Count, consumes x Instr)
 	try f.instrs.set(k, value: put) otherwise panic("ir: an instruction past the function's")
 end 'putInstr'
 
-// sourceBlockOf is the block of the source form that origin names, or none for a block that has none.
-export function sourceBlockOf(origin BlockOrigin) returns Option with Count
-	if origin < 0 then return Option.none
-	return Option.some(origin as Count)
+// sourceBlockOf is the block of the source form that origin names.
+export function sourceBlockOf(origin BlockOrigin) returns Count throws Miss
+	if origin < 0 then throw Miss.notFound
+	return origin as Count
 end 'sourceBlockOf'
 
 // Block is a run of instructions, instrs[first] up to but not including instrs[endAt], of its function, and how it ends. Its
@@ -471,11 +471,11 @@ export type IrFunction
 		return IrFunction.new(decl, name: "", paramCount: 0)
 	end 'standIn'
 
-	// ownDecl is the declaration this function is the code of, which alone says what that code is given and what it gives, or
-	// none. decl names the function and its source for every body too.
-	export function ownDecl() returns Option with ast.FuncID
-		if declIsEnclosing or decl == ast.noFunc then return Option.none
-		return Option.some(decl)
+	// ownDecl is the declaration this function is the code of, which alone says what that code is given and what it gives. It
+	// throws for a body of another declaration's code; decl names the function and its source for every body too.
+	export function ownDecl() returns ast.FuncID throws Miss
+		if declIsEnclosing or decl == ast.noFunc then throw Miss.notFound
+		return decl
 	end 'ownDecl'
 
 	// isCallbackBody is whether the function is one of the bodies of a callback type.
@@ -508,26 +508,18 @@ export type IrFunction
 		letReads.set(at, value: letFields.count())
 	end 'markLetField'
 
-	// takeLetMark gives r the mark, if any, of a register that it is a new name of (letFieldAt).
-	export function takeLetMark(mutates self, r Reg, consumes mark Option with LetField)
-		match consumes mark 'mark'
-			some(field) then markLetField(r, field: field)
-			none then return
-		end 'mark'
-	end 'takeLetMark'
-
 	// letFieldAt is the let field whose value or address the register numbered r is.
-	export function letFieldAt(r Count) returns Option with LetField
-		if r >= letReads.count() then return Option.none
+	export function letFieldAt(r Count) returns LetField throws Miss
+		if r >= letReads.count() then throw Miss.notFound
 		let marked = letReads.get(r)
-		if marked == 0 then return Option.none
-		return Option.some((try letFields.get(marked - 1) otherwise panic("ir: a let field past the pool")).clone())
+		if marked == 0 then throw Miss.notFound
+		return (try letFields.get(marked - 1) otherwise panic("ir: a let field past the pool")).clone()
 	end 'letFieldAt'
 
 	// resultArea is the parameter word that holds the address of the area its caller passes for the result, if it takes one.
-	export function resultArea() returns Option with Count
-		if takesArea then return Option.some(table.predecessor(paramCount))
-		return Option.none
+	export function resultArea() returns Count throws Miss
+		if takesArea then return table.predecessor(paramCount)
+		throw Miss.notFound
 	end 'resultArea'
 
 	// instrAt, blockAt and caseAt lend instruction k, block b and case i of the function where they lie; a copy is

@@ -8,7 +8,7 @@ extension Machine
 		if option == linuxPrSetParentDeathSignal 'death'
 			let signal = value and intArgumentMask
 			if signal >= signalSlots then return failure(linuxEinval)
-			if signal != noSignal and not target.signalNumbered(signal, linuxSystem: true).isSome() 'unknown'
+			if signal != noSignal and not target.isSignalNumber(signal, linuxSystem: true) 'unknown'
 				return gapOf(GapKind.processes, what: "parent death signal {signal}")
 			end 'unknown'
 			thread.parentDeathSignal = signal
@@ -48,39 +48,43 @@ extension Machine
 		return gapOf(GapKind.processes, what: "prctl option {option}")
 	end 'prctlCall'
 
-	function processOfTask(id Count) returns Option with ProcessIndex
-		if id == 0 then return Option.some(processAt)
-		let leader = self.childById(id)
-		if leader.isSome() then return leader
-		return match consumes self.taskById(id) 'task'
-			none gives Option.none
-			some(index) gives Option.some(threadAt(thread, slots: system.threads, current: current, index: index).process)
-		end 'task'
+	function processOfTask(id Count) returns ProcessIndex throws Miss
+		if id == 0 then return processAt
+		if let leader = try self.childById(id) 'leader'
+			return leader
+		end 'leader'
+		let index = try self.taskById(id)
+		return threadAt(thread, slots: system.threads, current: current, index: index).process
 	end 'processOfTask'
 
 	function getpgidCall(args Words) returns SyscallOutcome
-		let owner = self.processOfTask(argumentAt(args, at: 0) and intArgumentMask)
-		if not owner.isSome() then return failure(linuxEsrch)
-		return SyscallOutcome.returned(table.itemAt(system.children, at: owner.unwrap() as Count).pgid)
+		let owner = try self.processOfTask(argumentAt(args, at: 0) and intArgumentMask) otherwise return failure(linuxEsrch)
+		return SyscallOutcome.returned(table.itemAt(system.children, at: owner as Count).pgid)
 	end 'getpgidCall'
 
 	function getsidCall(args Words) returns SyscallOutcome
-		let owner = self.processOfTask(argumentAt(args, at: 0) and intArgumentMask)
-		if not owner.isSome() then return failure(linuxEsrch)
-		return SyscallOutcome.returned(table.itemAt(system.children, at: owner.unwrap() as Count).sid)
+		let owner = try self.processOfTask(argumentAt(args, at: 0) and intArgumentMask) otherwise return failure(linuxEsrch)
+		return SyscallOutcome.returned(table.itemAt(system.children, at: owner as Count).sid)
 	end 'getsidCall'
 
 	// A group survives its leader. Any remaining member identifies the group's session.
-	function sessionOfGroup(pgid Count) returns Option with Count
+	function sessionOfGroup(pgid Count) returns Count throws Miss
 		for child in system.children 'children'
-			if child.state != ChildState.reaped and child.pgid == pgid then return Option.some(child.sid)
+			if child.isMemberOf(pgid) then return child.sid
 		end 'children'
-		return Option.none
+		throw Miss.notFound
 	end 'sessionOfGroup'
+
+	function groupExists(pgid Count) returns bool
+		for child in system.children 'children'
+			if child.isMemberOf(pgid) then return true
+		end 'children'
+		return false
+	end 'groupExists'
 
 	function setsidCall(mutates self, args Words) returns SyscallOutcome
 		let id = process.id
-		if self.sessionOfGroup(id).isSome() then return failure(linuxEperm)
+		if self.groupExists(id) then return failure(linuxEperm)
 		let caller = table.itemAt(system.children, at: processAt as Count)
 		if caller.sid == id then return failure(linuxEperm)
 		let slot = processAt as ElementIndex
@@ -96,21 +100,19 @@ extension Machine
 		let id = process.id if pid == 0 else pid
 		let pgid = id if group == 0 else group
 		if (pgid and intSignBit) != 0 then return failure(linuxEinval)
-		let found = self.processOfTask(id)
-		if not found.isSome() then return failure(linuxEsrch)
-		let index = found.unwrap()
+		let index = try self.processOfTask(id) otherwise return failure(linuxEsrch)
 		let child = table.itemAt(system.children, at: index as Count)
 		if child.id != id then return failure(linuxEinval)
 		let sid = table.itemAt(system.children, at: processAt as Count).sid
 		if index != processAt 'other'
-			if not child.parent.holds(processAt) then return failure(linuxEsrch)
+			if not child.parent.isProcess(processAt) then return failure(linuxEsrch)
 			if child.sid != sid then return failure(linuxEperm)
 			if child.execed then return failure(linuxEacces)
 		end 'other'
 		if child.sid == id then return failure(linuxEperm)
 		if pgid != id 'join'
-			let session = self.sessionOfGroup(pgid)
-			if not session.isSome() or session.unwrap() != sid then return failure(linuxEperm)
+			let session = try self.sessionOfGroup(pgid) otherwise return failure(linuxEperm)
+			if session != sid then return failure(linuxEperm)
 		end 'join'
 		(try system.children.get(index as ElementIndex) otherwise panic("model: a missing group member")).pgid = pgid
 		return SyscallOutcome.returned(0)

@@ -1,7 +1,5 @@
 typealias RerunRun = (MxCollectedOutput, WaitDeadlineMs)
 
-typealias RerunRuns = harness.Judged with RerunRun
-
 let RerunCaseDirName = "cli-test-says-that-a-file-at-its-deadline-is-run-again-test-by-test"
 
 let RerunMarkerDirName = "cli-test-says-that-a-file-at-its-deadline-is-run-again-marker"
@@ -40,30 +38,34 @@ function endedAloneInTime(mutates meeting harness.Rendezvous, attempt harness.At
 	return true
 end 'endedAloneInTime'
 
-// rerunAttempt is one attempt: the run and its deadline, where it can be judged. The deadline bounds each run of a test alone
+// The deadline bounds each run of a test alone
 // too. Such a run starts no earlier than the first deadline, so its own comes no earlier than twice that after the beginning:
 // a test that had ended by then and is said TIMED OUT is the product's failure, and only another leaves the attempt unjudged.
-function rerunAttempt(mutates attempts harness.Attempts, staged harness.CommandCase, markerDir FilePath) returns Option with RerunRun
-	let marker = markerDir.join(RerunMarkerFileName)
-	if File.exists(marker) then try File.delete(marker) otherwise panic("the gate could not run: could not delete {marker.path}")
-	var meeting = harness.Rendezvous.open()
-	harness.writeStagedFile(markerDir.join(RerunPortFileName), content: "{meeting.port()}")
-	let attempt = attempts.next()
-	let running = async ranRerun(staged.clone(), deadlineMs: attempt.deadlineMs)
-	let answering = async harness.answeredAt(running, attempt: attempt.clone(), port: Option.some(meeting.port()))
-	let came = attempt.came(meeting, step: "the first process of the file's tests")
-	let aloneByMs = try (attempt.deadlineMs as DurationMs) * 2 otherwise panic("twice a deadline inside the bound is too long")
-	var endedAlone = false
-	if came.isInTime() then endedAlone = endedAloneInTime(meeting, attempt: attempt, byMs: aloneByMs)
-	let (ran, answeredMs) = await answering
-	meeting.close()
-	if not ran.stderr.contains(rerunSaid(attempt.deadlineMs)) then panic("the run failed with no process at its deadline: {ran.stdout}{ran.stderr}")
-	attempt.requireNotEarly(answeredMs)
-	var seen = came.clone()
-	if came.isInTime() and not endedAlone and ran.stdout.contains("TIMED OUT") then seen = harness.Came.notInTime("a test run alone had not ended before its deadline could come")
-	if not attempts.judges(seen) then return Option.none
-	return Option.some((ran, attempt.deadlineMs))
-end 'rerunAttempt'
+function judgedRerun(staged harness.CommandCase, markerDir FilePath) returns RerunRun
+	var attempts = harness.Attempts.from(FirstRerunDeadlineMs)
+	while true 'retry'
+		let marker = markerDir.join(RerunMarkerFileName)
+		if File.exists(marker) then try File.delete(marker) otherwise panic("the gate could not run: could not delete {marker.path}")
+		var meeting = harness.Rendezvous.open()
+		harness.writeStagedFile(markerDir.join(RerunPortFileName), content: "{meeting.port()}")
+		let attempt = attempts.next()
+		let running = async ranRerun(staged.clone(), deadlineMs: attempt.deadlineMs)
+		let answering = async harness.answeredAt(running, attempt: attempt.clone(), port: harness.AnswerNotice.at(meeting.port()))
+		let came = attempt.came(meeting, step: "the first process of the file's tests")
+		let aloneByMs = try (attempt.deadlineMs as DurationMs) * 2 otherwise panic("twice a deadline inside the bound is too long")
+		var endedAlone = false
+		if came.isInTime() then endedAlone = endedAloneInTime(meeting, attempt: attempt, byMs: aloneByMs)
+		let (ran, answeredMs) = await answering
+		meeting.close()
+		if not ran.stderr.contains(rerunSaid(attempt.deadlineMs)) then panic("the run failed with no process at its deadline: {ran.stdout}{ran.stderr}")
+		attempt.requireNotEarly(answeredMs)
+		var seen = came.clone()
+		if came.isInTime() and not endedAlone and ran.stdout.contains("TIMED OUT") then seen = harness.Came.notInTime("a test run alone had not ended before its deadline could come")
+		if not attempts.judges(seen) then continue 'retry'
+		return (ran, attempt.deadlineMs)
+	end 'retry'
+	panic("the attempt returns once judged")
+end 'judgedRerun'
 
 function rerunSaid(deadlineMs WaitDeadlineMs) returns String
 	return "test: {RerunTestFile}: the process of 2 tests hit its deadline of {deadlineMs} ms, so each is run again in a process of its own\n"
@@ -75,9 +77,7 @@ test 'maxon test says that a file whose process hit its deadline is run again te
 	let staged = harness.CommandCase.stagedIn(RerunCaseDirName, files: files)
 	// Built before the attempts, so that a deadline is spent on the runs and not on the build of the file.
 	_ = staged.run(testRunArguments([RerunTestFile, "--compile-only"]))
-	let lentStaged = staged.clone()
-	let lentMarkerDir = markerDir.clone()
-	let (ran, deadlineMs) = RerunRuns.until(FirstRerunDeadlineMs, attempt: function(attempts) gives rerunAttempt(attempts, staged: lentStaged, markerDir: lentMarkerDir))
+	let (ran, deadlineMs) = judgedRerun(staged, markerDir: markerDir)
 	let report = passingRunOutput(RerunTestFile, names: [HangingTestName, LaterTestName])
 	let what = "`maxon test {RerunTestFile} --timeout={deadlineMs}`"
 	harness.expectRun(ran, staged: staged.tree, exitCode: 0, stdout: report, stderr: rerunSaid(deadlineMs), tree: treeAfterTestRun(files, root: ""), what: what)

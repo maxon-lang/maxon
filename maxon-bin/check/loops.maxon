@@ -33,9 +33,8 @@ end 'rangeLoopTop'
 // rangeLoopOf is the loop s among the scans, its body scanned the first time it is asked for: a loop inside one already
 // scanned was scanned with it.
 function rangeLoopOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID) returns Count
-	match consumes r.scans.find(s) 'found'
-		some(loop) then return loop
-		none then break
+	if let loop = try r.scans.find(s) 'found'
+		return loop
 	end 'found'
 	var scans = exchange(r.scans, value: LoopScans.new())
 	let loop = effectsOfLoop(r, p: p, ms: ms, s: s, scans: scans)
@@ -501,8 +500,16 @@ function rangeInvariantForm(r Ranges, p ast.Project, ms ast.ModuleState, e ast.N
 		return rangeInvariantForm(r, p: p, ms: ms, e: l) and rangeInvariantForm(r, p: p, ms: ms, e: right)
 	end 'conjunction'
 	if not ast.isComparisonOp(op) or op == "!=" then return false
-	return rangeSideOf(r, p: p, ms: ms, e: l, s: r.st).isSome() and rangeSideOf(r, p: p, ms: ms, e: right, s: r.st).isSome()
+	return isRangeSide(r, p: p, ms: ms, e: l) and isRangeSide(r, p: p, ms: ms, e: right)
 end 'rangeInvariantForm'
+
+// isRangeSide is whether rangeSideOf finds a side for e.
+function isRangeSide(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	if not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: e)) then return false
+	if isRangeConstant(r, p: p, ms: ms, e: e) then return true
+	let o = try rangeOffsetOf(r, p: p, ms: ms, e: e) otherwise return false
+	return o.exact
+end 'isRangeSide'
 
 // invariantFormText is the error for a loop invariant that says what the analysis does not follow.
 function invariantFormText(t ast.Tree, e ast.NodeID) returns String
@@ -511,22 +518,19 @@ end 'invariantFormText'
 
 // rangeSideOf is the side of a comparison that the integer expression e is, with the span its place has in the state s: a
 // constant, or a place moved by a constant whose sum is exact. A sum that may wrap says nothing of its place.
-function rangeSideOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, s Count) returns Option with CompareSide
-	if not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: e)) then return Option.none
-	match consumes rangeConstantOf(r, p: p, ms: ms, e: e) 'constant'
-		some(c) then return Option.some(CompareSide.constant(c))
-		none then break
+function rangeSideOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, s Count) returns CompareSide throws ast.Miss
+	if not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: e)) then throw ast.Miss.notFound
+	if let c = try rangeConstantOf(r, p: p, ms: ms, e: e) 'constant'
+		return CompareSide.constant(c)
 	end 'constant'
-	match consumes rangeOffsetOf(r, p: p, ms: ms, e: e) 'offset'
-		some(o) then return rangeOffsetSide(r, p: p, ms: ms, o: o, s: s)
-		none then return Option.none
-	end 'offset'
+	let o = try rangeOffsetOf(r, p: p, ms: ms, e: e)
+	return try rangeOffsetSide(r, p: p, ms: ms, o: o, s: s)
 end 'rangeSideOf'
 
-function rangeOffsetSide(r Ranges, p ast.Project, ms ast.ModuleState, o Offset, s Count) returns Option with CompareSide
-	if not o.exact then return Option.none
+function rangeOffsetSide(r Ranges, p ast.Project, ms ast.ModuleState, o Offset, s Count) returns CompareSide throws ast.Miss
+	if not o.exact then throw ast.Miss.notFound
 	let span = rangeSpanAt(r, p: p, ms: ms, s: s, place: o.at, t: bareTypeOf(r, ms: ms, e: o.node))
-	return Option.some(CompareSide.placed(o.at.clone(), span: span, by: o.by.clone()))
+	return CompareSide.placed(o.at.clone(), span: span, by: o.by.clone())
 end 'rangeOffsetSide'
 
 // rangeUnproven is the first comparison of the invariant e, whose form rangeInvariantForm accepted, that the state s does not
@@ -540,8 +544,8 @@ function rangeUnproven(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID
 		if first != 0 then return first
 		return rangeUnproven(r, p: p, ms: ms, e: right, s: s)
 	end 'conjunction'
-	let x = rangeSideOf(r, p: p, ms: ms, e: l, s: s).unwrap()
-	let y = rangeSideOf(r, p: p, ms: ms, e: right, s: s).unwrap()
+	let x = try rangeSideOf(r, p: p, ms: ms, e: l, s: s) otherwise panic("ranges: rangeInvariantForm accepted a left side that rangeSideOf does not follow")
+	let y = try rangeSideOf(r, p: p, ms: ms, e: right, s: s) otherwise panic("ranges: rangeInvariantForm accepted a right side that rangeSideOf does not follow")
 	if r.states.provesCompared(s, x: x, op: op, y: y) then return 0 as ast.NodeID
 	return e
 end 'rangeUnproven'
@@ -611,11 +615,7 @@ function counterTerms(mutates r Ranges, p ast.Project, ms ast.ModuleState, c ast
 	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr or not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: name)) then return
 	if not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: ast.binaryExprR(ms.tree(), id: e))) then return
 	if not ast.holdsOfNumbers(ms.types, reads: p.types, l: typeOf(r, e: name), op: op, r: typeOf(r, e: ast.binaryExprR(ms.tree(), id: e))) then return
-	var place as Place
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: name) 'place'
-		some(q) then place = q
-		none then return
-	end 'place'
+	let place = try rangePlaceOf(r, p: p, ms: ms, e: name) otherwise return
 	if not place.isLocal() then return
 	let entered = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: place, t: typeOf(r, e: name))
 	out.push(LoopCounter.make(place, node: name, entered: entered, offset: offset, strict: op == "<", bound: ast.binaryExprR(ms.tree(), id: e)))
@@ -628,11 +628,10 @@ function rangeCountersAtTop(mutates r Ranges, p ast.Project, ms ast.ModuleState,
 	if counters.isEmpty() or isDead(r, s: r.st) then return
 	let loop = rangeLoopOf(r, p: p, ms: ms, s: s)
 	for counter in counters 'each'
-		let writes = r.scans.writesTo(loop, q: counter.place, mutable: r.mutable)
-		if not writes.isSome() then continue 'each'
+		let writes = try r.scans.writesTo(loop, q: counter.place, mutable: r.mutable) otherwise continue 'each'
 		var steps = CounterSteps.new()
 		counterSteps(r, p: p, ms: ms, body: ast.whileStmtBodyRef(ms.tree(), id: s), counter: counter, steps: steps)
-		if not steps.ok or steps.count != writes.unwrap() then continue 'each'
+		if not steps.ok or steps.count != writes then continue 'each'
 		var top = rangePeek(r, p: p, ms: ms, s: r.st, e: counter.bound).hi.sub(counter.offset).add(steps.sum)
 		if counter.strict then top = top.sub(ast.I128.one())
 		let reach = Span.make(counter.entered.lo.clone(), hi: ast.maxI128(counter.entered.hi, b: top))
@@ -679,8 +678,8 @@ end 'counterSteps'
 // counterStep counts the assignment s if it is a step of the counter: `i = i + c` or `i = c + i`, c a constant of 0 or
 // more, or that sum under a try that panics on a failure. An assignment of the counter of any other form is no step.
 function counterStep(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, counter LoopCounter, mutates steps CounterSteps)
-	let target = rangePlaceOf(r, p: p, ms: ms, e: ast.assignStmtTarget(ms.tree(), id: s))
-	if not target.isSome() or not target.unwrap().same(counter.place) then return
+	let target = try rangePlaceOf(r, p: p, ms: ms, e: ast.assignStmtTarget(ms.tree(), id: s)) otherwise return
+	if not target.same(counter.place) then return
 	var v = ast.through(ms.tree(), e: ast.assignStmtValue(ms.tree(), id: s))
 	v = unwrapNeedless(r, ms: ms, e: ast.throughPanicTry(ms.tree(), e: v))
 	if ms.tree().kindOf(v) != ast.NodeKind.binaryExpr or ast.binaryExprOp(ms.tree(), id: v) != "+" 'other'

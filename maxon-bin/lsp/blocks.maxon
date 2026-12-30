@@ -14,6 +14,23 @@ enum BlockKind
 	labelled
 end 'BlockKind'
 
+union EndLabel
+	unnamed
+	named(at Count)
+
+	function isNamed() returns bool
+		return match self 'label'
+			named gives true
+			unnamed gives false
+		end 'label'
+	end 'isNamed'
+end 'EndLabel'
+
+union BlockEnd
+	open
+	closed(until Count)
+end 'BlockEnd'
+
 // Block is a block of a document as the parse of its text holds it: the name that opens it, the name in the end label that
 // closes it, the label a `break` or a `continue` writes to go to it, and where it ends, as bytes of the document's text.
 type Block
@@ -22,15 +39,17 @@ type Block
 	// opener is where the block's first line starts its header, and nameAt where the name that opens it starts.
 	var opener as Count
 	var nameAt as Count
-	var closer as Option with Count
+	var closer as EndLabel
 	// until is past the block's end label, or past its `end` where that names none; none for a block its file leaves open.
-	var until as Option with Count
+	var until as BlockEnd
 	var topLevel as bool
 	// jumps are where a `break` or a `continue` names the block.
 	var jumps as table.Places
 
-	static function make(kind BlockKind, consumes name String, opener Count, nameAt Count, consumes closer Option with Count, consumes until Option with Count, topLevel bool, consumes jumps table.Places = table.Places.create(0)) returns Block
-		return Block{kind: kind, name: name, opener: opener, nameAt: nameAt, closer: closer, until: until, topLevel: topLevel, jumps: jumps}
+	static function make(kind BlockKind, consumes name String, opener Count, nameAt Count, tree ast.Tree, closerNode ast.NodeID, endRef ast.NodeID, span FileTree, topLevel bool, consumes jumps table.Places = table.Places.create(0)) returns Block
+		let closer = try EndLabel.named(try closerOf(tree, endRef: endRef, span: span)) otherwise EndLabel.unnamed
+		let until = try BlockEnd.closed(try untilOf(tree, closerNode: closerNode, endRef: endRef, span: span)) otherwise BlockEnd.open
+		return Block{kind: kind, name: name, opener: span.byteOf(opener), nameAt: span.byteOf(nameAt), closer: closer, until: until, topLevel: topLevel, jumps: jumps}
 	end 'make'
 
 	function nameEnd() returns Count
@@ -42,8 +61,8 @@ type Block
 		var names = table.Places.create(0)
 		names.push(nameAt)
 		match closer 'closer'
-			some(held) then names.push(held)
-			none then break
+			named(held) then names.push(held)
+			unnamed then break
 		end 'closer'
 		names.append(jumps.clone())
 		return names
@@ -51,7 +70,7 @@ type Block
 
 	// isNamedAt is whether a cursor at the byte at is on a name of a block its end label closes, the name's end included.
 	function isNamedAt(at Count) returns bool
-		if not closer.isSome() then return false
+		if not closer.isNamed() then return false
 		for start in self.namesAt() 'names'
 			if touches(at, start: start, finish: endOfName(start, name: name)) then return true
 		end 'names'
@@ -178,12 +197,10 @@ end 'addMethodBlocks'
 function addFunctionBlock(tree ast.Tree, f ast.FuncDecl, span FileTree, topLevel bool, mutates into Blocks)
 	let start = tree.startOf(f.id) as Count
 	if not span.holds(start) then return
-	let closer = closerOf(tree, endRef: f.endRef, span: span)
-	let until = untilOf(tree, closerNode: f.closer, endRef: f.endRef, span: span)
 	let (name, at) = listedNameOf(tree, f: f)
 	// Nothing but its own end names an unrun body's label.
 	let kind = BlockKind.function if f.unrunLabel.isEmpty() else BlockKind.labelled
-	into.push(Block.make(kind, name: name.clone(), opener: span.byteOf(start), nameAt: span.byteOf(at), closer: closer, until: until, topLevel: topLevel))
+	into.push(Block.make(kind, name: name, opener: start, nameAt: at, tree: tree, closerNode: f.closer, endRef: f.endRef, span: span, topLevel: topLevel))
 end 'addFunctionBlock'
 
 // listedNameOf is the name a function is listed under, and where it starts: a test's and an unrun body's is the text inside the
@@ -210,10 +227,7 @@ end 'addExtensionBlock'
 // keyword that no target holds.
 function extensionNameStart(tree ast.Tree, x ast.ExtensionDecl) returns Count
 	if x.isInt then return tree.declNameStart(x.id) as Count
-	return match consumes siteNameStart(tree, id: x.target) 'target'
-		some(found) gives found
-		none gives tree.startOf(x.target) as Count
-	end 'target'
+	return try siteNameStart(tree, id: x.target) otherwise tree.startOf(x.target) as Count
 end 'extensionNameStart'
 
 // addWordBlock adds the top-level declaration id, whose name is the word at the offset at.
@@ -221,25 +235,25 @@ function addWordBlock(tree ast.Tree, id ast.NodeID, kind BlockKind, at Count, cl
 	let start = tree.startOf(id) as Count
 	if not span.holds(start) then return
 	let name = tree.text.sliceBytes(at, endPos: ast.wordEnd(tree.text, at: at))
-	into.push(Block.make(kind, name: name.clone(), opener: span.byteOf(start), nameAt: span.byteOf(at), closer: closerOf(tree, endRef: endRef, span: span), until: untilOf(tree, closerNode: closerNode, endRef: endRef, span: span), topLevel: true))
+	into.push(Block.make(kind, name: name.clone(), opener: start, nameAt: at, tree: tree, closerNode: closerNode, endRef: endRef, span: span, topLevel: true))
 end 'addWordBlock'
 
 // closerOf is where the name of the end label endRef starts, which a block that its file leaves open has none of.
-function closerOf(tree ast.Tree, endRef ast.NodeID, span FileTree) returns Option with Count
-	if endRef == NoNode then return Option.none
+function closerOf(tree ast.Tree, endRef ast.NodeID, span FileTree) returns Count throws Miss
+	if endRef == NoNode then throw Miss.notFound
 	let ref = ast.endLabelNameRef(tree, id: endRef)
-	if ref == 0 then return Option.none
+	if ref == 0 then throw Miss.notFound
 	let at = (ref - 1) as Count
-	if not span.holds(at) then return Option.none
-	return Option.some(span.byteOf(at))
+	if not span.holds(at) then throw Miss.notFound
+	return span.byteOf(at)
 end 'closerOf'
 
 // untilOf is where the block that the `end` closerNode closes ends (ast.blockStop), which a block its file leaves open has
 // none of.
-function untilOf(tree ast.Tree, closerNode ast.NodeID, endRef ast.NodeID, span FileTree) returns Option with Count
-	if closerNode == NoNode then return Option.none
-	if not span.holds(tree.startOf(closerNode) as Count) then return Option.none
-	return Option.some(span.byteOf(ast.blockStop(tree, closer: closerNode, endLabel: endRef)))
+function untilOf(tree ast.Tree, closerNode ast.NodeID, endRef ast.NodeID, span FileTree) returns Count throws Miss
+	if closerNode == NoNode then throw Miss.notFound
+	if not span.holds(tree.startOf(closerNode) as Count) then throw Miss.notFound
+	return span.byteOf(ast.blockStop(tree, closer: closerNode, endLabel: endRef))
 end 'untilOf'
 
 function addStatementBlocks(tree ast.Tree, span FileTree, mutates into Blocks)
@@ -305,7 +319,7 @@ function addLabelled(tree ast.Tree, id ast.NodeID, labelRef diag.U32, closerNode
 	if not span.holds(at) then return
 	let name = tree.labelAt(labelRef)
 	let opener = tree.lineTable.startOf(at)
-	into.push(Block.make(BlockKind.labelled, name: name.clone(), opener: span.byteOf(opener), nameAt: span.byteOf(at), closer: closerOf(tree, endRef: endRef, span: span), until: untilOf(tree, closerNode: closerNode, endRef: endRef, span: span), topLevel: false, jumps: jumps))
+	into.push(Block.make(BlockKind.labelled, name: name.clone(), opener: opener, nameAt: at, tree: tree, closerNode: closerNode, endRef: endRef, span: span, topLevel: false, jumps: jumps))
 end 'addLabelled'
 
 // touches is whether a cursor at the byte at is on the name from start to finish.

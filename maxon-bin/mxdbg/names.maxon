@@ -42,102 +42,92 @@ end 'libraryTiers'
 let workingDirectoryName = "."
 
 // rootDirectory is the directory a program's names are from: the root itself when it is a directory, and the directory that
-// holds it when it is one file, of source or of tests, named with its directory or alone (`.` then); none for a root that is no
-// path of this host.
-function rootDirectory(root String) returns Option with FilePath
-	let path = try FilePath.from(root) otherwise return Option.none
-	if not namesOneFile(root) then return Option.some(path)
-	let parent = try path.parent() otherwise return hostPath(workingDirectoryName)
-	return Option.some(parent)
+// holds it when it is one file, of source or of tests, named with its directory or alone (`.` then). A root that is no path of
+// this host has none.
+function rootDirectory(root String) returns FilePath throws Miss
+	let path = try FilePath.from(root) otherwise throw Miss.notFound
+	if not namesOneFile(root) then return path
+	let parent = try path.parent() otherwise 'alone'
+		return try FilePath.from(workingDirectoryName) otherwise panic("mxdbg: '{workingDirectoryName}' is no path of this host")
+	end 'alone'
+	return parent
 end 'rootDirectory'
 
 function namesOneFile(root String) returns bool
 	return root.endsWith(sourceFileExtension) or root.endsWith(testsFileExtension) or root.endsWith(projectFileExtension) or root.endsWith(taskFileExtension)
 end 'namesOneFile'
 
-// hostPath is the path text names on this host, and none for a text the host refuses as a path: a program's file need not be
-// a file of the system (the spec runner names a test's block `<fragment>`, which Windows refuses), and neither need the root
-// a sidecar's header names.
-function hostPath(text String) returns Option with FilePath
-	let path = try FilePath.from(text) otherwise return Option.none
-	return Option.some(path)
-end 'hostPath'
+// HeldTier is a tier of the library and the directory that the compiler which reads a sidecar has it in.
+type HeldTier
+	var tier as MxdbgSourceTier
+	var directory as String
 
-// hostPathOf is hostPath of a tier's directory, none where there is none.
-function hostPathOf(dir Option with String) returns Option with FilePath
-	return match consumes dir.clone() 'dir'
-		some(text) gives hostPath(text)
-		none gives Option.none
-	end 'dir'
-end 'hostPathOf'
+	static function make(tier MxdbgSourceTier, consumes directory String) returns HeldTier
+		return HeldTier{tier: tier, directory: directory}
+	end 'make'
+end 'HeldTier'
 
 // MxdbgSourcePlaces are the directories a sidecar's names are from: the root its header names, and the directory of each tier
-// of the library, none where the compiler that reads it has none.
+// of the library that the compiler which reads it has.
 export type MxdbgSourcePlaces
 	var root as String
-	var runtime as Option with String
-	var library as Option with String
-	var scriptlib as Option with String
+	var tiers as Array with HeldTier
 
-	export static function make(consumes root String, consumes runtime Option with String, consumes library Option with String, consumes scriptlib Option with String) returns MxdbgSourcePlaces
-		return MxdbgSourcePlaces{root: root, runtime: runtime, library: library, scriptlib: scriptlib}
+	export static function make(consumes root String) returns MxdbgSourcePlaces
+		return MxdbgSourcePlaces{root: root, tiers: Array.create(0)}
 	end 'make'
 
-	// tierDirectory is the directory of a tier here, or of the program's names; none where it has none on this host.
-	function tierDirectory(tier MxdbgSourceTier) returns Option with FilePath
-		return match tier 'tier'
-			program gives rootDirectory(root)
-			runtime gives hostPathOf(runtime)
-			library gives hostPathOf(library)
-			scriptlib gives hostPathOf(scriptlib)
-		end 'tier'
+	// holdTier has the files of a tier of the library read from a directory.
+	export function holdTier(mutates self, tier MxdbgSourceTier, consumes directory String)
+		tiers.push(HeldTier.make(tier, directory: directory))
+	end 'holdTier'
+
+	// tierDirectory is the directory of a tier here, or of the program's names.
+	function tierDirectory(tier MxdbgSourceTier) returns FilePath throws Miss
+		if tier == MxdbgSourceTier.program then return try rootDirectory(root)
+		for held in tiers 'tiers'
+			if held.tier == tier then return try FilePath.from(held.directory) otherwise throw Miss.notFound
+		end 'tiers'
+		throw Miss.notFound
 	end 'tierDirectory'
 
 	// recordedName is the name a sidecar records for the file at path of a tier: its path from the tier's directory, with
 	// portableSeparator between names, after the tier's directory name for a tier of the library; and its absolute path where it
 	// is not below that directory, or where a name of the program's would open as a tier's does. A path that is no path of this
-	// host is recorded as it is spelled, with portableSeparator between names.
+	// host is recorded as it is spelled, with portableSeparator between names: a program's file need not be a file of the system
+	// (the spec runner names a test's block `<fragment>`, which Windows refuses).
 	export function recordedName(path String, tier MxdbgSourceTier) returns String
-		let named = hostPath(path)
-		if not named.isSome() then return FilePath.toSlash(path)
-		let full = absoluteOf(named.clone().unwrap())
-		let dir = self.tierDirectory(tier)
-		if not dir.isSome() then return full.path.clone()
-		let below = pathBelow(full, dir: dir.clone().unwrap())
-		if not below.isSome() then return full.path.clone()
-		let rest = below.clone().unwrap()
+		let named = try FilePath.from(path) otherwise return FilePath.toSlash(path)
+		let full = absoluteOf(named)
+		let dir = try self.tierDirectory(tier) otherwise return full.path.clone()
+		let rest = try pathBelow(full, dir: dir) otherwise return full.path.clone()
 		if tier != MxdbgSourceTier.program then return "{tierDirectoryName(tier)}{portableSeparator}{rest}"
-		if tierOfName(rest).isSome() then return full.path.clone()
+		if tierOfName(rest) != MxdbgSourceTier.program then return full.path.clone()
 		return rest.clone()
 	end 'recordedName'
 
 	// sourcePath is where the file a sidecar names is read: an absolute name is the path, and a relative one is joined to the
-	// directory of the tier it opens with, or of the program's names; none for a name that is no path of this host and for a
-	// tier whose directory is not here.
-	export function sourcePath(name String) returns Option with String
-		let path = hostPath(name)
-		if not path.isSome() then return Option.none
-		if path.clone().unwrap().isAbsolute() then return Option.some(name.clone())
-		var tier = MxdbgSourceTier.program
+	// directory of the tier it opens with, or of the program's names. It misses a name that is no path of this host and a tier
+	// whose directory is not here.
+	export function sourcePath(name String) returns String throws Miss
+		let path = try FilePath.from(name) otherwise throw Miss.notFound
+		if path.isAbsolute() then return name.clone()
+		let tier = tierOfName(name)
 		var rest = name.clone()
-		let named = tierOfName(name)
-		if named.isSome() 'library'
-			tier = named.clone().unwrap()
+		if tier != MxdbgSourceTier.program 'library'
 			rest = name.sliceBytes(tierDirectoryName(tier).byteLength() + portableSeparator.byteLength(), endPos: name.byteLength()).clone()
 		end 'library'
-		return match consumes self.tierDirectory(tier) 'dir'
-			some(dir) gives Option.some(FilePath.joinedSpelling(dir.path, name: FilePath.fromSlash(rest)))
-			none gives Option.none
-		end 'dir'
+		let dir = try self.tierDirectory(tier)
+		return FilePath.joinedSpelling(dir.path, name: FilePath.fromSlash(rest))
 	end 'sourcePath'
 end 'MxdbgSourcePlaces'
 
-// tierOfName is the tier of the library whose directory name opens a relative name, none for a name of the program's.
-function tierOfName(name String) returns Option with MxdbgSourceTier
+// A relative name belongs to the program unless it opens with a library tier's directory.
+function tierOfName(name String) returns MxdbgSourceTier
 	for tier in libraryTiers() 'tiers'
-		if name.startsWith("{tierDirectoryName(tier)}{portableSeparator}") then return Option.some(tier)
+		if name.startsWith("{tierDirectoryName(tier)}{portableSeparator}") then return tier
 	end 'tiers'
-	return Option.none
+	return MxdbgSourceTier.program
 end 'tierOfName'
 
 // absoluteOf is a path from the working directory when it is relative, its `.` and `..` folded.
@@ -145,10 +135,10 @@ function absoluteOf(path FilePath) returns FilePath
 	return path.resolve(table.workingDirectory())
 end 'absoluteOf'
 
-// pathBelow is the path from the directory dir to the file full, which is absolute, with portableSeparator between its names,
-// and none where full is not below dir.
-function pathBelow(full FilePath, dir FilePath) returns Option with String
-	let below = try full.relativeTo(absoluteOf(dir)) otherwise return Option.none
-	if below.isEmpty() then return Option.none
-	return Option.some(FilePath.toSlash(below.path))
+// pathBelow is the path from the directory dir to the file full below it, which is absolute, with portableSeparator between its
+// names.
+function pathBelow(full FilePath, dir FilePath) returns String throws Miss
+	let below = try full.relativeTo(absoluteOf(dir)) otherwise throw Miss.notFound
+	if below.isEmpty() then throw Miss.notFound
+	return FilePath.toSlash(below.path)
 end 'pathBelow'

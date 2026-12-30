@@ -132,21 +132,21 @@ enum StacksType
 		end 'type'
 	end 'scalar'
 
-	// range is that of an integer type of a width, and none for any other.
-	function range() returns Option with StacksRange
+	// range is that of an integer type of a width, which no other type has.
+	function range() returns StacksRange throws Miss
 		return match self 'type'
-			s8 gives Option.some(StacksRange.make("i8.min", highest: "i8.max", greatest: 127))
-			u8 gives Option.some(StacksRange.make("0", highest: "u8.max", greatest: 255))
-			s16 gives Option.some(StacksRange.make("i16.min", highest: "i16.max", greatest: 32767))
-			u16 gives Option.some(StacksRange.make("0", highest: "u16.max", greatest: 65535))
-			s32 gives Option.some(StacksRange.make("i32.min", highest: "i32.max", greatest: 2147483647))
-			u32 gives Option.some(StacksRange.make("0", highest: "u32.max", greatest: 4294967295))
-			s64 gives Option.some(StacksRange.make("i64.min", highest: "i64.max", greatest: 9223372036854775807))
-			u64 gives Option.some(StacksRange.make("0", highest: "u64.max", greatest: 18446744073709551615))
+			s8 gives StacksRange.make("i8.min", highest: "i8.max", greatest: 127)
+			u8 gives StacksRange.make("0", highest: "u8.max", greatest: 255)
+			s16 gives StacksRange.make("i16.min", highest: "i16.max", greatest: 32767)
+			u16 gives StacksRange.make("0", highest: "u16.max", greatest: 65535)
+			s32 gives StacksRange.make("i32.min", highest: "i32.max", greatest: 2147483647)
+			u32 gives StacksRange.make("0", highest: "u32.max", greatest: 4294967295)
+			s64 gives StacksRange.make("i64.min", highest: "i64.max", greatest: 9223372036854775807)
+			u64 gives StacksRange.make("0", highest: "u64.max", greatest: 18446744073709551615)
 			round or
 			boolean or
 			real or
-			text gives Option.none
+			text throws Miss.notFound
 		end 'type'
 	end 'range'
 
@@ -191,7 +191,7 @@ typealias StacksTypes = Array with StacksType
 function integerTypes() returns StacksTypes
 	var types = StacksTypes.create(0)
 	for each in StacksType.allCases 'types'
-		if each.range().isSome() then types.push(each)
+		if each.scalar() == StacksScalar.integer and each != StacksType.round then types.push(each)
 	end 'types'
 	return types
 end 'integerTypes'
@@ -340,7 +340,7 @@ function declareType(mutates w StacksWriter, written StacksType)
 		s32 or
 		u32 or
 		s64 or
-		u64 then w.typealiasOf(written.written(), range: written.range().unwrap().between())
+		u64 then w.typealiasOf(written.written(), range: (try written.range() otherwise panic("fuzz: an integer type of a width with no range")).between())
 		round then w.typealiasOf(written.written(), range: "0 {kwTo} {loopRounds}")
 		real then w.declareOnce(written.written(), declaration: ["{kwTypealias} {written.written()} = float(f64.min {kwTo} f64.max)"])
 		boolean or
@@ -357,7 +357,7 @@ function drawnInteger(mutates w StacksWriter, mutates signature StacksSignature)
 	let types = integerTypes()
 	let drawn = try types.get(w.rand.intn(types.count())) otherwise panic("fuzz: a draw past the integers")
 	declareType(w, written: drawn)
-	let range = drawn.range().unwrap()
+	let range = try drawn.range() otherwise panic("fuzz: an integer type drawn with no range")
 	return scalarArgument(drawn, literal: integerLiteral(w, signature: signature, written: drawn, range: range), copied: false)
 end 'drawnInteger'
 

@@ -32,7 +32,7 @@ function emitShape(table Table, helpers output.Helpers) returns String throws Ch
 	var links = StringArray.create(0)
 	for t in compiled 'shape'
 		if not t.hasRegisterFile() 'bare'
-			let none = "panic(\"target: {t.name} has no register file\")"
+			let none = "gives panic(\"target: {t.name} has no register file\")"
 			sizes.push(none.clone())
 			firsts.push(none.clone())
 			stacks.push(none.clone())
@@ -40,20 +40,20 @@ function emitShape(table Table, helpers output.Helpers) returns String throws Ch
 			links.push(none.clone())
 			continue 'shape'
 		end 'bare'
-		sizes.push("{t.name}RegisterFileSize")
-		firsts.push("{t.name}FirstVector")
-		stacks.push("{try registerNumber(t, name: t.stackRegister())}")
-		frames.push("{try registerNumber(t, name: t.frameRegister())}")
+		sizes.push("gives {t.name}RegisterFileSize")
+		firsts.push("gives {t.name}FirstVector")
+		stacks.push("gives {try registerNumber(t, name: t.stackRegister())}")
+		frames.push("gives {try registerNumber(t, name: t.frameRegister())}")
 		match t.link 'link'
-			some(link) then links.push("Option.some({try registerNumber(t, name: link)} as Count)")
-			none then links.push("Option.none")
+			written(link) then links.push("gives {try registerNumber(t, name: link)} as Count")
+			unwritten then links.push("throws Miss.notFound")
 		end 'link'
 	end 'shape'
-	b = archFunction(b, targets: compiled, name: "registerFileSize", doc: "how many registers an architecture's register file has, its vector ones last", ty: "Count", values: sizes)
-	b = archFunction(b, targets: compiled, name: "firstVectorOf", doc: "the number in an architecture's register file of its first vector register, after the general ones", ty: "Count", values: firsts)
-	b = archFunction(b, targets: compiled, name: "stackPointerNumber", doc: "the number of the architecture's stack pointer in its register file", ty: "Count", values: stacks)
-	b = archFunction(b, targets: compiled, name: "framePointerNumber", doc: "the number of the architecture's frame pointer in its register file, which a slot is measured from", ty: "Count", values: frames)
-	b = archFunction(b, targets: compiled, name: "linkRegisterNumber", doc: "the number of the register a call leaves its return address in, none where a call pushes it", ty: "Option with Count", values: links)
+	b = archFunction(b, targets: compiled, name: "registerFileSize", doc: "how many registers an architecture's register file has, its vector ones last", ty: "Count", arms: sizes)
+	b = archFunction(b, targets: compiled, name: "firstVectorOf", doc: "the number in an architecture's register file of its first vector register, after the general ones", ty: "Count", arms: firsts)
+	b = archFunction(b, targets: compiled, name: "stackPointerNumber", doc: "the number of the architecture's stack pointer in its register file", ty: "Count", arms: stacks)
+	b = archFunction(b, targets: compiled, name: "framePointerNumber", doc: "the number of the architecture's frame pointer in its register file, which a slot is measured from", ty: "Count", arms: frames)
+	b = archFunction(b, targets: compiled, name: "linkRegisterNumber", doc: "the number of the register a call leaves its return address in, and throws Miss where a call pushes it", ty: "Count throws Miss", arms: links)
 	for t in compiled 'hosts'
 		for c in t.conventions 'conventions'
 			if c.role == Role.host and helpers.asks(shapeOutput, name: "{c.prefix}ArgNumber") then b = try emitArgNumbers(b, t: t, c: c)
@@ -77,11 +77,11 @@ function emitRegisterEnum(consumes b String, t Target) returns String throws Che
 	return "{out}\t\tdefault panic(\"target: a register number that is no general register of {t.name}\")\n\tend 'number'\nend '{t.name}RegisterOf'\n\n"
 end 'emitRegisterEnum'
 
-// archFunction is b with a function of an architecture, of one value for each compiled target.
-function archFunction(consumes b String, targets Targets, name String, doc String, ty String, values StringArray) returns String
+// archFunction is b with a function of an architecture, of one arm for each compiled target.
+function archFunction(consumes b String, targets Targets, name String, doc String, ty String, arms StringArray) returns String
 	var out = "{b}// {name} is {doc}.\nfunction {name}(arch ast.TargetArch) returns {ty}\n\treturn match arch 'arch'\n"
 	for (i, t) in targets.enumerated() 'targets'
-		out = "{out}\t\t{t.name} gives {try values.get(i) otherwise panic("target: a value missing for {t.name}")}\n"
+		out = "{out}\t\t{t.name} {try arms.get(i) otherwise panic("target: an arm missing for {t.name}")}\n"
 	end 'targets'
 	return "{out}\tend 'arch'\nend '{name}'\n\n"
 end 'archFunction'

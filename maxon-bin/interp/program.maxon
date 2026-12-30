@@ -4,10 +4,8 @@
 // addFunction indexes a function and the bodies of the behaviours, closures and parallel loops it holds.
 function addFunction(mutates prog Program, mutates paths CountLists, p ast.Project, f ir.IrFunction, path project.CountList)
 	let fi = prog.symbols.count()
-	let declared = f.ownDecl()
 	var accesses = ir.ParamAccessList.create(0)
-	if declared.isSome() 'declared'
-		let decl = declared.clone().unwrap()
+	if let decl = try f.ownDecl() 'declared'
 		if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).isClosure 'closure'
 			accesses = ir.closureAccesses(ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
 		end 'closure' else 'function'
@@ -23,7 +21,9 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 	try prog.fnParamOwned.set(fi, value: owned) otherwise panic("Program.fnParamOwned: an index past the end")
 	// The area of a result that a start body lends is the frame's that awaits it, as a lending function's is (addDeclared).
 	try prog.fnPlacesResult.set(fi, value: f.takesArea and not (f.startBody.isStart and f.lendsResult)) otherwise panic("Program.fnPlacesResult: an index past the end")
-	if declared.isSome() then addDeclared(prog, p: p, f: f, fi: fi, decl: declared.unwrap())
+	if let declared = try f.ownDecl() 'own'
+		addDeclared(prog, p: p, f: f, fi: fi, decl: declared)
+	end 'own'
 	try prog.fnCaptureOwned.set(fi, value: f.captureOwned.clone()) otherwise panic("Program.fnCaptureOwned: an index past the end")
 	try prog.fnSelfCapture.set(fi, value: f.selfCapture) otherwise panic("Program.fnSelfCapture: an index past the end")
 	try prog.fnEndsState.set(fi, value: f.endsState) otherwise panic("Program.fnEndsState: an index past the end")
@@ -206,8 +206,8 @@ function reachesHashState(f ir.IrFunction, prog Program, mutates seen project.Co
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
 		if readsHashState(x) then return true
-		let callee = namedCallee(f, x: x)
-		if callee != ast.noFunc then reach(prog, decl: callee, seen: seen, pending: pending)
+		let callee = try namedCallee(f, x: x) otherwise continue 'instrs'
+		reach(prog, decl: callee, seen: seen, pending: pending)
 	end 'instrs'
 	for i in 0 upto f.tables.count() 'tables'
 		for method in f.tables.get(i).methods 'methods'
@@ -221,19 +221,24 @@ function reachesHashState(f ir.IrFunction, prog Program, mutates seen project.Co
 end 'reachesHashState'
 
 // namedCallee is the declaration of the function that the instruction x of f calls, takes the code of, starts, makes a value
-// of or gives a runtime entry, ast.noFunc where it names none.
-export function namedCallee(f ir.IrFunction, x ir.Instr) returns ast.FuncID
+// of or gives a runtime entry.
+export function namedCallee(f ir.IrFunction, x ir.Instr) returns ast.FuncID throws ir.Miss
+	var callee as ast.FuncID
 	if x.op == ir.Opcode.opCallRuntime 'runtime'
-		return match consumes ir.callRuntimeRoutine(f, x: x) 'routine'
-			some(routine) gives routine
-			none gives ast.noFunc
-		end 'routine'
-	end 'runtime'
-	if x.op == ir.Opcode.opCall then return ir.callCallee(f, x: x)
-	if x.op == ir.Opcode.opCodeAddress then return ir.codeAddressCallee(f, x: x)
-	if x.op == ir.Opcode.opAsync then return ir.asyncCallee(f, x: x)
-	if x.op == ir.Opcode.opFuncValue then return ir.funcValueCallee(f, x: x)
-	return ast.noFunc
+		callee = try ir.callRuntimeRoutine(f, x: x)
+	end 'runtime' else if x.op == ir.Opcode.opCall 'call'
+		callee = ir.callCallee(f, x: x)
+	end 'call' else if x.op == ir.Opcode.opCodeAddress 'address'
+		callee = ir.codeAddressCallee(f, x: x)
+	end 'address' else if x.op == ir.Opcode.opAsync 'asyncCall'
+		callee = ir.asyncCallee(f, x: x)
+	end 'asyncCall' else if x.op == ir.Opcode.opFuncValue 'value'
+		callee = ir.funcValueCallee(f, x: x)
+	end 'value' else 'unnamed'
+		throw ir.Miss.notFound
+	end 'unnamed'
+	if callee == ast.noFunc then throw ir.Miss.notFound
+	return callee
 end 'namedCallee'
 
 // reach puts the function of a declaration on pending the first time the walk meets it. A declaration with no entry of its
@@ -246,6 +251,32 @@ function reach(prog Program, decl ast.FuncID, mutates seen project.CountList, mu
 	pending.push(fi)
 end 'reach'
 
+// The use of what the native runtime does and the interpreter does not model that ended a run.
+export union UnmodelledUse
+	unmet
+	met(reason HaltReason)
+
+	export function isMet() returns bool
+		return match self 'use'
+			unmet gives false
+			met(_) gives true
+		end 'use'
+	end 'isMet'
+
+	export function isFor(wanted HaltReason) returns bool
+		return match self 'use'
+			unmet gives false
+			met(reason) gives reason == wanted
+		end 'use'
+	end 'isFor'
+end 'UnmodelledUse'
+
+// The signal whose default action ended a run, as the system ends a process, which has no exit code of its own.
+export union SignalEnd
+	unsignalled
+	signalled(signal Count)
+end 'SignalEnd'
+
 // Outcome is what a run did. A program that panics or traps has an exit code like the executable's; a violation is separate from
 // that, and a run that has one stops there.
 export type Outcome
@@ -254,14 +285,12 @@ export type Outcome
 	export var exitCode as ir.Word
 	// timedOut is whether the run used up its step limit.
 	export var timedOut as bool
-	// unmodelled is the reason the run ended at a use of what the native runtime does and the interpreter does not model, none
-	// where it ended otherwise; stderr names the row.
-	export var unmodelled as Option with HaltReason
+	// unmodelled is the use of what the interpreter does not model that the run ended at, if it ended so; stderr names the row.
+	export var unmodelled as UnmodelledUse
 	// deadlocked is whether the run ended in the runtime's fatal error of a deadlock, which a program of the fuzz lanes
 	// is written never to meet.
 	export var deadlocked as bool
-	// signalled is the number of the signal whose default action ended the run, as the system ends a process, which has no exit code of its own.
-	export var signalled as Option with Count
+	export var signalled as SignalEnd
 	// uncheckedAccess is whether a violation is an access that was lowered with no check, because the checker proved its
 	// index in range or because no slot of its array is empty, and that the check would have failed.
 	export var uncheckedAccess as bool
@@ -302,7 +331,7 @@ export type Outcome
 	export var oracleFailures as OracleFailures
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), objectRows: 0, cellRows: 0, tableRows: project.CountList.create(0), sweeps: 0, heldBytes: 0, behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: UnmodelledUse.unmet, deadlocked: false, signalled: SignalEnd.unsignalled, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), objectRows: 0, cellRows: 0, tableRows: project.CountList.create(0), sweeps: 0, heldBytes: 0, behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
 	end 'new'
 
 	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours, drew among answers or split
@@ -511,7 +540,10 @@ export function runChecked(p ast.Project, modules opt.LoweredLists, entry ast.Fu
 	var job = Interp.new(vm)
 	executeProcess(job, p: p, modules: modules, paths: paths)
 	finishProcess(job.m.vm)
-	if job.m.vm.halted.isSome() then job.m.vm.writeError("interp: {job.m.vm.halted.clone().unwrap().text}\n")
+	match consumes job.m.vm.halted.clone() 'halting'
+		met(halted) then job.m.vm.writeError("interp: {halted.text}\n")
+		unmet then break
+	end 'halting'
 	var out = Outcome.new()
 	out.stdout = String.from(job.m.vm.stdout)
 	out.stderr = String.from(job.m.vm.stderr)
@@ -543,12 +575,15 @@ export function runChecked(p ast.Project, modules opt.LoweredLists, entry ast.Fu
 	end 'exited' else if job.m.vm.fatal == fatalTimeout 'timedOut'
 		out.timedOut = true
 	end 'timedOut' else if job.m.vm.fatal == fatalUnmodelled 'unmodelled'
-		out.unmodelled = Option.some(job.m.vm.halted.clone().unwrap().reason)
+		match consumes job.m.vm.halted.clone() 'met'
+			met(halted) then out.unmodelled = UnmodelledUse.met(halted.reason)
+			unmet then panic("interp: a run that ended at what is not modelled met nothing")
+		end 'met'
 	end 'unmodelled' else if job.m.vm.fatal == fatalDeadlock 'deadlocked'
 		out.exitCode = job.m.vm.exitCode
 		out.deadlocked = true
 	end 'deadlocked' else if job.m.vm.fatal == fatalSignalled 'signalled'
-		out.signalled = Option.some(ir.bitsOfWord(job.m.vm.exitCode))
+		out.signalled = SignalEnd.signalled(ir.bitsOfWord(job.m.vm.exitCode))
 	end 'signalled'
 	out.leaksAlone = job.m.vm.violations.count() > 0
 	for violation in job.m.vm.violations 'violations'

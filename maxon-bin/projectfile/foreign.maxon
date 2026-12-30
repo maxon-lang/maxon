@@ -27,10 +27,16 @@ enum ForeignField
 	end 'want'
 end 'ForeignField'
 
+// EntryTargets are the targets that the builds of a foreign library's entry are for: every one, or the one it names.
+export union EntryTargets
+	every
+	only(target ast.Target)
+end 'EntryTargets'
+
 // ForeignEntry is one library of a described build: the foreign type that takes the declarations, the C header, the
 // library's file, the file of declarations, the patterns of the functions to declare (none for every one), the directories
-// of included headers, the macros, and the one target it is for, none for every target. Its paths are read against the
-// project file's directory. projectFile, the file that lists it, is no part of whether two are the same entry (sameAs).
+// of included headers, the macros, and the targets it is for. Its paths are read against the project file's directory.
+// projectFile, the file that lists it, is no part of whether two are the same entry (sameAs).
 export type ForeignEntry
 	export var name as String
 	export var header as String
@@ -39,11 +45,11 @@ export type ForeignEntry
 	export var only as ast.StringList
 	export var includes as ast.StringList
 	export var macros as ast.StringList
-	export var target as Option with ast.Target
+	export var target as EntryTargets
 	export var projectFile as String
 
 	// make is the entry of those values, which the caller holds to what a build can take of them (foreignEntries).
-	export static function make(consumes name String, consumes header String, consumes library String, consumes output String, consumes only ast.StringList, consumes includes ast.StringList, consumes macros ast.StringList, consumes target Option with ast.Target, consumes projectFile String) returns ForeignEntry
+	export static function make(consumes name String, consumes header String, consumes library String, consumes output String, consumes only ast.StringList, consumes includes ast.StringList, consumes macros ast.StringList, consumes target EntryTargets, consumes projectFile String) returns ForeignEntry
 		return ForeignEntry{name: name, header: header, library: library, output: output, only: only, includes: includes, macros: macros, target: target, projectFile: projectFile}
 	end 'make'
 
@@ -51,16 +57,14 @@ export type ForeignEntry
 	static function read(view Description) returns ForeignEntry throws FieldFault
 		let name = try view.required(ForeignField.name.rawValue)
 		if not syntax.takesName(syntax.NamedPlace.typeName, name: name) then throw FieldFault.malformed(ForeignField.name.rawValue, error: FieldError.notATypeName(name.clone()))
-		let word = match consumes try view.text(ForeignField.target.rawValue, allowsEmpty: true) 'target'
-			some(stated) gives stated
-			none gives ""
-		end 'target'
-		var target = Option.none as Option with ast.Target
-		if not word.isEmpty() then target = Option.some(try targetStated(word))
+		var word = ""
+		if view.states(ForeignField.target.rawValue) then word = try view.text(ForeignField.target.rawValue, allowsEmpty: true)
+		var target = EntryTargets.every
+		if not word.isEmpty() then target = EntryTargets.only(try targetStated(word))
 		// The target that the entry is for, the host's where it names none, says which rules its paths are spelled by.
 		let windows = (match target 'rules'
-			some(named) gives named.system
-			none gives ast.Target.host().system
+			only(named) gives named.system
+			every gives ast.Target.host().system
 		end 'rules') == ast.TargetSystem.windows
 		let header = try view.wholePath(ForeignField.header.rawValue, spelling: try view.required(ForeignField.header.rawValue), windows: windows)
 		let library = try view.wholePath(ForeignField.library.rawValue, spelling: try view.required(ForeignField.library.rawValue), windows: windows)
@@ -83,23 +87,30 @@ export type ForeignEntry
 	// isFor is whether a build for other takes the entry.
 	export function isFor(other ast.Target) returns bool
 		return match target 'target'
-			some(named) gives named.name() == other.name()
-			none gives true
+			only(named) gives named.name() == other.name()
+			every gives true
 		end 'target'
 	end 'isFor'
 
-	// bothFor is the words for the targets whose builds take this entry and other, or none where no build takes both.
-	function bothFor(other ForeignEntry) returns Option with String
-		return match target 'own'
-			some(named) gives Option.some(named.name()) if other.isFor(named) else Option.none
-			none gives Option.some(other.targetWords())
-		end 'own'
+	// bothFor is the words for the targets whose builds take this entry and other; a miss where no build takes both.
+	function bothFor(other ForeignEntry) returns String throws Miss
+		let own = try self.namedTarget() otherwise return other.targetWords()
+		if not other.isFor(own) then throw Miss.notFound
+		return own.name()
 	end 'bothFor'
+
+	// namedTarget is the one target the entry names; an entry for every target names none.
+	function namedTarget() returns ast.Target throws Miss
+		return match target 'target'
+			only(named) gives named.clone()
+			every throws Miss.notFound
+		end 'target'
+	end 'namedTarget'
 
 	export function targetWords() returns String
 		return match target 'target'
-			some(named) gives named.name()
-			none gives "every target"
+			only(named) gives named.name()
+			every gives "every target"
 		end 'target'
 	end 'targetWords'
 
@@ -121,10 +132,7 @@ function requireMacros(macros ast.StringList) throws FieldFault
 end 'requireMacros'
 
 function targetStated(word String) returns ast.Target throws FieldFault
-	return match consumes ast.targetNamed(word) 'named'
-		some(target) gives target
-		none throws FieldFault.malformed(ForeignField.target.rawValue, error: FieldError.unknownTarget(word.clone()))
-	end 'named'
+	return try ast.targetNamed(word) otherwise throw FieldFault.malformed(ForeignField.target.rawValue, error: FieldError.unknownTarget(word.clone()))
 end 'targetStated'
 
 // foreignEntries are the entries that description lists for a build of the source root source, none where it lists none.
@@ -151,11 +159,7 @@ function requireReadByTheBuild(entry ForeignEntry, label String, source String, 
 	let outputName = ast.lastComponent(output)
 	if not project.endsWithMaxon(outputName) then throw outputFault(label, problem: "holds `{output}`, which does not end in `{project.sourceExtension}`: name a `{project.sourceExtension}` file below `{source}`")
 	if project.isLeftOutFileName(outputName) then throw outputFault(label, problem: "holds `{output}`, whose name starts with `.`, which the build does not read: name a `{project.sourceExtension}` file whose name does not start with `.`")
-	var rest as String
-	match consumes belowRoot(source, path: output, places: places) 'below'
-		some(below) then rest = below
-		none then throw outputFault(label, problem: unheldOutput(output, source: source))
-	end 'below'
+	let rest = try belowRoot(source, path: output, places: places) otherwise throw outputFault(label, problem: unheldOutput(output, source: source))
 	var dir = source.clone()
 	let names = rest.split(FilePath.separator())
 	for i in 1 upto names.count() 'directories'
@@ -175,8 +179,9 @@ end 'unheldOutput'
 function requireOwnOutput(entry ForeignEntry, label String, earlier ForeignEntries, mutates places project.Places) throws FieldFault
 	for other in earlier 'earlier'
 		if not places.samePlace(entry.output, b: other.output) then continue 'earlier'
-		let targets = entry.bothFor(other)
-		if targets.isSome() then throw outputFault(label, problem: "holds `{entry.output}`, which the entry `{other.name}` writes too for {targets.unwrap()}: a target takes one entry for each output, so give each its own `{ForeignField.output.rawValue}`, or each its own `{ForeignField.target.rawValue}`")
+		if let targets = try entry.bothFor(other) 'both'
+			throw outputFault(label, problem: "holds `{entry.output}`, which the entry `{other.name}` writes too for {targets}: a target takes one entry for each output, so give each its own `{ForeignField.output.rawValue}`, or each its own `{ForeignField.target.rawValue}`")
+		end 'both'
 		if entry.name != other.name then throw outputFault(label, problem: "holds `{entry.output}`, which the entry `{other.name}` writes for {other.targetWords()}: the entries that share a file declare one foreign type, so name this one `{other.name}` too, or give each its own `{ForeignField.output.rawValue}`")
 	end 'earlier'
 end 'requireOwnOutput'

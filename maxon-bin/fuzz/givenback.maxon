@@ -97,15 +97,21 @@ typealias BackParams = Array with BackParam
 
 typealias BackKinds = Array with BackKind
 
-// BackSignature is a function: its parameters before its depth, what it returns where it does, and whether it throws.
+// BackResult is what a function returns.
+union BackResult
+	nothing
+	value(kind BackKind)
+end 'BackResult'
+
+// BackSignature is a function: its parameters before its depth, what it returns, and whether it throws.
 type BackSignature
 	var index as Count
 	var params as BackParams
-	var result as Option with BackKind
+	var result as BackResult
 	var throwing as bool
 	var recursive as bool
 
-	static function make(index Count, consumes params BackParams, consumes result Option with BackKind, throwing bool, recursive bool) returns BackSignature
+	static function make(index Count, consumes params BackParams, consumes result BackResult, throwing bool, recursive bool) returns BackSignature
 		return BackSignature{index: index, params: params, result: result, throwing: throwing, recursive: recursive}
 	end 'make'
 
@@ -124,10 +130,25 @@ type BackSignature
 		return false
 	end 'hasSets'
 
+	function hasResult() returns bool
+		return match result 'result'
+			nothing gives false
+			value(_) gives true
+		end 'result'
+	end 'hasResult'
+
+	// gotKind is the kind of the record field that holds what the twin gave, which is a number where nothing is returned.
+	function gotKind() returns BackKind
+		return match result 'result'
+			nothing gives BackKind.number
+			value(kind) gives kind
+		end 'result'
+	end 'gotKind'
+
 	// ending is what follows the parameters in a header.
 	function ending() returns String
 		var text = ""
-		if result.isSome() then text = " {kwReturns} {result.clone().unwrap().rawValue}"
+		if self.hasResult() then text = " {kwReturns} {self.gotKind().rawValue}"
 		if throwing then text = "{text} {kwThrows} BackFault"
 		return text
 	end 'ending'
@@ -173,25 +194,27 @@ type BackBody
 	end 'make'
 
 	// held is a parameter of the kind, a word or a plain one, where there is one.
-	function held(mutates self, kind BackKind) returns Option with String
+	function held(mutates self, kind BackKind) returns String throws Miss
 		var found = StringList.create(0)
 		for (i, p) in signature.params.enumerated() 'each'
 			if p.kind == kind then found.push("${i}" if p.word else p.name.clone())
 		end 'each'
-		if found.count() == 0 then return Option.none
-		return Option.some(chosen(rng, from: found))
+		if found.count() == 0 then throw Miss.notFound
+		return chosen(rng, from: found)
 	end 'held'
 
 	// numeric is a number that the function holds, or a literal.
 	function numeric(mutates self) returns String
-		let found = self.held(BackKind.number if rng.chance(70) else BackKind.byte)
-		if found.isSome() then return found.unwrap()
+		if let found = try self.held(BackKind.number if rng.chance(70) else BackKind.byte) 'found'
+			return found
+		end 'found'
 		return "{rng.pick(100)}"
 	end 'numeric'
 
 	function expression(mutates self, kind BackKind) returns String
-		let copied = self.held(kind)
-		if copied.isSome() and rng.chance(25) then return copied.unwrap()
+		if let copied = try self.held(kind) 'copied'
+			if rng.chance(25) then return copied
+		end 'copied'
 		return match kind 'kind'
 			number or
 			byte gives "{self.numeric()} {kwMod} 100 + {rng.pick(50)}"
@@ -202,13 +225,13 @@ type BackBody
 
 	// condition is a test of one parameter, on whose way taken the parameter's value is mostly known.
 	function condition(mutates self) returns String
-		let flag = self.held(BackKind.flag)
-		if flag.isSome() and rng.chance(60) then return "{kwNot} {flag.unwrap()}" if rng.chance(50) else flag.unwrap()
-		let hue = self.held(BackKind.hue)
-		if hue.isSome() and rng.chance(50) then return "{hue.unwrap()} == BackHue.{chosen(rng, from: ["red", "green", "blue"])}"
-		let number = self.held(BackKind.number if rng.chance(60) else BackKind.byte)
-		if not number.isSome() then return "depth == {rng.pick(3)}"
-		let tested = number.unwrap()
+		if let flag = try self.held(BackKind.flag) 'flag'
+			if rng.chance(60) then return "{kwNot} {flag}" if rng.chance(50) else flag
+		end 'flag'
+		if let hue = try self.held(BackKind.hue) 'hue'
+			if rng.chance(50) then return "{hue} == BackHue.{chosen(rng, from: ["red", "green", "blue"])}"
+		end 'hue'
+		let tested = try self.held(BackKind.number if rng.chance(60) else BackKind.byte) otherwise return "depth == {rng.pick(3)}"
 		let above = rng.pick(40)
 		let below = rng.pick(3)
 		return chosen(rng, from: ["{tested} {kwMod} 3 == 0", "{tested} > {above}", "{tested} < {below}"])
@@ -229,8 +252,8 @@ type BackBody
 	end 'written'
 
 	function returning(mutates self) returns String
-		if not signature.result.isSome() then return kwReturn.clone()
-		let kind = signature.result.clone().unwrap()
+		if not signature.hasResult() then return kwReturn.clone()
+		let kind = signature.gotKind()
 		return "{kwReturn} {self.expression(kind)}"
 	end 'returning'
 
@@ -239,11 +262,10 @@ type BackBody
 		if signature.throwing and rng.chance(40) then return ["{kwIf} {self.condition()} {kwThen} {kwThrow} BackFault.bad"]
 		let condition = self.condition()
 		var way = self.returning()
-		if signature.result.isSome() and rng.chance(50) 'tested'
-			let kind = signature.result.clone().unwrap()
+		if signature.hasResult() and rng.chance(50) 'tested'
 			let tested = condition.startsWith("{kwNot} ")
 			let bare = condition.sliceBytes(4, endPos: condition.byteLength()).clone() if tested else condition.clone()
-			if kind == BackKind.flag then way = "{kwReturn} {bare}"
+			if signature.gotKind() == BackKind.flag then way = "{kwReturn} {bare}"
 		end 'tested'
 		return ["{kwIf} {condition} {kwThen} {way}"]
 	end 'left'
@@ -270,7 +292,7 @@ type BackBody
 		end 'statements'
 		out.append(self.left())
 		out.push(self.written())
-		if signature.result.isSome() then out.push("{self.returning()}")
+		if signature.hasResult() then out.push("{self.returning()}")
 		return out
 	end 'lines'
 
@@ -291,7 +313,7 @@ type BackBody
 		names.push("depth")
 		arguments.push("depth - 1")
 		var call = backTried(backCalled(callee, names: names, arguments: arguments), throwing: signature.throwing)
-		if signature.result.isSome() then call = "deeper = {call}"
+		if signature.hasResult() then call = "deeper = {call}"
 		return [call]
 	end 'recursion'
 end 'BackBody'
@@ -317,8 +339,8 @@ function backFunctionBody(body BackBody, signature BackSignature, lines StringLi
 		held.push("c.{p.name}" if twin and p.word else p.name.clone())
 	end 'each'
 	var out = StringList.create(0)
-	let kept = signature.recursive and signature.result.isSome()
-	if kept then out.push("{kwVar} deeper = {backDefault(signature.result.clone().unwrap())}")
+	let kept = signature.recursive and signature.hasResult()
+	if kept then out.push("{kwVar} deeper = {backDefault(signature.gotKind())}")
 	var floor = StringList.create(0)
 	for (i, p) in signature.params.enumerated() 'each'
 		if p.given then floor.push("{try held.get(i) otherwise panic("fuzz: a parameter past the last")} = {backDefault(p.kind)}")
@@ -367,8 +389,8 @@ function drawBackSignature(mutates rng Rand, index Count) returns BackSignature
 		let at = rng.pick(table.successor(params.count()))
 		params.insert(at, value: BackParam.make("i{i}", kind: chosen(rng, from: BackKind.allCases), word: false, given: false))
 	end 'inputs'
-	var result = Option.none as Option with BackKind
-	if rng.chance(givenBackReturnsPercent) then result = Option.some(chosen(rng, from: BackKind.allCases))
+	var result = BackResult.nothing
+	if rng.chance(givenBackReturnsPercent) then result = BackResult.value(chosen(rng, from: BackKind.allCases))
 	let throwing = rng.chance(givenBackThrowsPercent)
 	return BackSignature.make(index, params: params, result: result, throwing: throwing, recursive: rng.chance(givenBackRecursesPercent))
 end 'drawBackSignature'
@@ -431,9 +453,8 @@ function backFunctions(mutates rng Rand, mutates body BackBody, signature BackSi
 			plain.push(p.name.clone())
 		end 'input'
 	end 'each'
-	let got = signature.result.clone().unwrap() if signature.result.isSome() else BackKind.number
 	fields.push("got")
-	types.push(got.rawValue.clone())
+	types.push(signature.gotKind().rawValue.clone())
 	twinParams.push("depth BackDepth")
 	names.push("depth")
 	plain.push("depth")
@@ -442,13 +463,13 @@ function backFunctions(mutates rng Rand, mutates body BackBody, signature BackSi
 	var call = backCalled(signature.twin(), names: names, arguments: plain)
 	if signature.throwing 'throwing'
 		call = "{kwTry} {call}"
-		if signature.result.isSome() then call = "{kwLet} got = {call}"
+		if signature.hasResult() then call = "{kwLet} got = {call}"
 		call = "{call} {kwOtherwise} {kwReturn} {kwTrue}"
-	end 'throwing' else if signature.result.isSome() 'returns'
+	end 'throwing' else if signature.hasResult() 'returns'
 		call = "{kwLet} got = {call}"
 	end 'returns'
 	var reference = [call] as StringList
-	if signature.result.isSome() then reference.push("c.got = got")
+	if signature.hasResult() then reference.push("c.got = got")
 	reference.push("{kwReturn} {kwFalse}")
 	eitherDeclared(out, lines: block("{kwFunction} backReference{index}({twinParams.joined(separator: ", ")}) {kwReturns} bool", label: "backReference{index}", body: reference))
 	eitherDeclared(out, lines: block("{kwInterface} BackShape{index}", label: "BackShape{index}", body: ["{kwFunction} step{header}"]))
@@ -463,7 +484,7 @@ function backFunctions(mutates rng Rand, mutates body BackBody, signature BackSi
 	forwarded.push("depth")
 	forwardedNames.push("depth")
 	var onward = backTried(backCalled(signature.name(), names: forwardedNames, arguments: forwarded), throwing: signature.throwing)
-	if signature.result.isSome() then onward = "{kwReturn} {onward}"
+	if signature.hasResult() then onward = "{kwReturn} {onward}"
 	if rng.chance(50) then method = [onward.clone()]
 	var members = ["{kwVar} calls {kwAs} BackNum", ""] as StringList
 	members.append(block("{kwStatic} {kwFunction} make() {kwReturns} BackImpl{index}", label: "make", body: ["{kwReturn} BackImpl{index}{openBrace}calls: 0{closeBrace}"]))
@@ -471,7 +492,7 @@ function backFunctions(mutates rng Rand, mutates body BackBody, signature BackSi
 	members.append(block("{kwFunction} step{header}", label: "step", body: method))
 	eitherDeclared(out, lines: block("{kwType} BackImpl{index} {kwImplements} BackShape{index}", label: "BackImpl{index}", body: members))
 	var through = backTried(backCalled("by.step", names: forwardedNames, arguments: forwarded), throwing: signature.throwing)
-	if signature.result.isSome() then through = "{kwReturn} {through}"
+	if signature.hasResult() then through = "{kwReturn} {through}"
 	eitherDeclared(out, lines: block("{kwFunction} backBound{index}(by T, {signature.declaredParams()}) {kwUses} T{signature.ending()} {kwWhere} T {kwImplements} BackShape{index}", label: "backBound{index}", body: [through]))
 	return out
 end 'backFunctions'
@@ -584,7 +605,7 @@ function backWalk(mutates rng Rand, signature BackSignature, route BackRoute) re
 		words.push(word)
 	end 'each'
 	if boxArguments.count() > 0 then body.push("{kwVar} box = BackBox{index}{route.name}.make({backUnlabelledFirst(boxArguments)})")
-	stateArguments.push("got: {backDefault(signature.result.clone().unwrap() if signature.result.isSome() else BackKind.number)}")
+	stateArguments.push("got: {backDefault(signature.gotKind())}")
 	body.push("{kwVar} c = BackState{index}.make({backUnlabelledFirst(stateArguments)})")
 	body.push("{kwLet} deep = n {kwMod} {rng.atLeast(3, extra: 3)}")
 	arguments.push("deep {kwAs} BackDepth")
@@ -595,8 +616,8 @@ function backWalk(mutates rng Rand, signature BackSignature, route BackRoute) re
 	var call = backRouted(body, signature: signature, route: route, names: names, arguments: arguments)
 	call = backTried(call, throwing: signature.throwing)
 	var differs = StringList.create(0)
-	if signature.result.isSome() 'gives'
-		let kind = signature.result.clone().unwrap()
+	if signature.hasResult() 'gives'
+		let kind = signature.gotKind()
 		body.push("{kwVar} got = {backDefault(kind)}")
 		call = "got = {call}"
 		differs.push("{kwIf} got != c.got {kwThen} {backDiffers(what, about: "result")}")
@@ -675,7 +696,7 @@ end 'backRouted'
 function backUnlabelledFirst(arguments StringList) returns String
 	var parts = arguments.clone()
 	let first = try parts.get(0) otherwise panic("fuzz: a factory of no parameter")
-	let at = textPosition(first, needle: ": ").unwrap()
+	let at = try textPosition(first, needle: ": ") otherwise panic("fuzz: an argument of a factory with no label")
 	try parts.set(0, value: first.sliceBytes(try at + 2 otherwise panic("fuzz: a label past memory"), endPos: first.byteLength()).clone()) otherwise panic("fuzz: a factory of no parameter")
 	return parts.joined(separator: ", ")
 end 'backUnlabelledFirst'
@@ -691,9 +712,9 @@ function backRewritten(word BackWord) returns String
 end 'backRewritten'
 
 // generateGivenBack is the program of a seed, on the seeds that take one.
-export function generateGivenBack(seed Count) returns Option with GeneratedProgram
+export function generateGivenBack(seed Count) returns GeneratedProgram throws Miss
 	var rng = Rand.new((seed mod maxWord) + givenBackSeedOffset)
-	if rng.pick(givenBackSeedsIn) != 0 then return Option.none
+	if rng.pick(givenBackSeedsIn) != 0 then throw Miss.notFound
 	var out = backDeclarations()
 	var runs = StringList.create(0)
 	for index in 0 upto rng.atLeast(1, extra: givenBackFunctionsExtra) 'functions'
@@ -709,5 +730,5 @@ export function generateGivenBack(seed Count) returns Option with GeneratedProgr
 	end 'functions'
 	let loop = labelled("{kwFor} n {kwIn} 0 {kwUpto} {givenBackRuns}", label: "runs", body: runs)
 	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: joined(loop, after: ["{kwReturn} 0"])))
-	return Option.some(GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n"))
+	return GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n")
 end 'generateGivenBack'

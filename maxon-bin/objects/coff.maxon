@@ -131,9 +131,8 @@ let coffMachineUnknown = 0 as Count
 let coffObjectMachines = [coffMachineX86, target.peMachineX64, target.peMachineArm64, coffMachineThumb, coffMachineArm, coffMachineArm64Ec, coffMachineArm64X, coffMachineIa64]
 
 function coffProcessorOf(machine Count) returns LibraryProcessor
-	match target.peArchOf(machine) 'arch'
-		some(arch) then return LibraryProcessor.targeted(arch)
-		none then break
+	if let arch = try target.peArchOf(machine) 'arch'
+		return LibraryProcessor.targeted(arch)
 	end 'arch'
 	if machine == coffMachineX86 then return LibraryProcessor.other("x86")
 	if machine == coffMachineArm or machine == coffMachineThumb then return LibraryProcessor.other("arm")
@@ -279,13 +278,12 @@ function coffStringsOf(file ByteArray, image target.FileSpan, header CoffHeader)
 	return try target.spanWithin(image, at: after, length: size, what: what)
 end 'coffStringsOf'
 
-// coffLongNameAt is where in the string table the name of a section stands whose field says so, none for a name that the
-// field holds: a slash and the offset in decimal, or two slashes and the offset in base 64 for one of more digits.
-function coffLongNameAt(field String, at Count) returns Option with Count throws target.FieldError
-	if not field.startsWith("/") then return Option.none
+// coffLongNameAt is where in the string table the name of a section stands whose field says so by a leading slash: the offset
+// in decimal after it, or in base 64 after a second one for an offset of more digits.
+function coffLongNameAt(field String, at Count) returns Count throws target.FieldError
 	let what = "a long section name"
 	let digits = withoutFirstByte(field)
-	if not digits.startsWith("/") then return Option.some(try decimalNumber(digits, what: what, at: at))
+	if not digits.startsWith("/") then return try decimalNumber(digits, what: what, at: at)
 	let encoded = withoutFirstByte(digits).toByteArray()
 	if encoded.isEmpty() then throw target.FieldError.impossible(what, at: at)
 	var offset = 0 as Count
@@ -306,7 +304,7 @@ function coffLongNameAt(field String, at Count) returns Option with Count throws
 		end 'other'
 		offset = try offset * base64Radix + value otherwise throw target.FieldError.impossible(what, at: at)
 	end 'digits'
-	return Option.some(offset)
+	return offset
 end 'coffLongNameAt'
 
 function coffSectionNameField(file ByteArray, section CoffSection) returns String throws target.FieldError
@@ -316,20 +314,20 @@ end 'coffSectionNameField'
 // coffSectionNameStartsWith is whether a section's name starts with a text, without taking a long name whole.
 function coffSectionNameStartsWith(file ByteArray, image target.FileSpan, header CoffHeader, section CoffSection, prefix String) returns bool throws target.FieldError
 	let field = try coffSectionNameField(file, section: section)
-	match try coffLongNameAt(field, at: section.header.start) 'long'
-		some(offset) then return try coffStringStartsWith(file, strings: try coffStringsOf(file, image: image, header: header), at: offset, prefix: prefix)
-		none then return field.startsWith(prefix)
-	end 'long'
+	if not field.startsWith("/") then return field.startsWith(prefix)
+	let offset = try coffLongNameAt(field, at: section.header.start)
+	return try coffStringStartsWith(file, strings: try coffStringsOf(file, image: image, header: header), at: offset, prefix: prefix)
 end 'coffSectionNameStartsWith'
 
 // coffSectionName is a section's name, taken from the budget.
 function coffSectionName(file ByteArray, image target.FileSpan, header CoffHeader, section CoffSection, mutates budget NameBudget) returns String throws target.FieldError
 	let field = try coffSectionNameField(file, section: section)
-	match try coffLongNameAt(field, at: section.header.start) 'long'
-		some(offset) then return try coffStringAt(file, strings: try coffStringsOf(file, image: image, header: header), at: offset, budget: budget)
-		none then try budget.charge(field, at: section.header.start)
-	end 'long'
-	return field
+	if not field.startsWith("/") 'held'
+		try budget.charge(field, at: section.header.start)
+		return field
+	end 'held'
+	let offset = try coffLongNameAt(field, at: section.header.start)
+	return try coffStringAt(file, strings: try coffStringsOf(file, image: image, header: header), at: offset, budget: budget)
 end 'coffSectionName'
 
 // CoffSymbolHome is what the section field of a symbol says.
@@ -447,14 +445,27 @@ enum DefinitionRank
 	definite
 end 'DefinitionRank'
 
+// CoffDefinition is whether an object defines a name that it holds, and how well.
+union CoffDefinition
+	referenced
+	defined(rank DefinitionRank)
+
+	function isDefinition() returns bool
+		return match self 'definition'
+			referenced gives false
+			defined gives true
+		end 'definition'
+	end 'isDefinition'
+end 'CoffDefinition'
+
 // CoffSymbol is a name of an object that the link sees: an external symbol, or a weak external that is a name of its fallback,
-// with the home of what it names, and the rank of the object's definition where it defines it.
+// with the home of what it names, and the object's definition of it.
 type CoffSymbol
 	var name as String
 	var home as CoffSymbolHome
-	var definition as Option with DefinitionRank
+	var definition as CoffDefinition
 
-	static function make(consumes name String, consumes home CoffSymbolHome, consumes definition Option with DefinitionRank) returns CoffSymbol
+	static function make(consumes name String, consumes home CoffSymbolHome, consumes definition CoffDefinition) returns CoffSymbol
 		return CoffSymbol{name: name, home: home, definition: definition}
 	end 'make'
 end 'CoffSymbol'
@@ -470,12 +481,12 @@ function coffExternalsOf(file ByteArray, image target.FileSpan, header CoffHeade
 	let strings = try coffStringsOf(file, image: image, header: header)
 	for record in records 'records'
 		var home = record.home.clone()
-		var definition = Option.some(DefinitionRank.definite)
+		var definition = CoffDefinition.defined(DefinitionRank.definite)
 		if record.class == coffClassExternal 'external'
 			match record.home 'home'
 				debug then continue 'records'
 				// A symbol in no section is a common one where it has a value, and is not defined where it has none.
-				undefined then definition = Option.none if record.value == 0 else Option.some(DefinitionRank.common)
+				undefined then definition = CoffDefinition.referenced if record.value == 0 else CoffDefinition.defined(DefinitionRank.common)
 				absolute or
 				section then break
 			end 'home'
@@ -483,7 +494,7 @@ function coffExternalsOf(file ByteArray, image target.FileSpan, header CoffHeade
 			let weak = try coffWeakExternalOf(file, image: image, header: header, record: record)
 			if weak.search != weakSearchAlias then continue 'records'
 			home = try homeAt(records, place: weak.fallback, at: weak.at)
-			definition = Option.some(DefinitionRank.weakAlias)
+			definition = CoffDefinition.defined(DefinitionRank.weakAlias)
 		end 'weak' else 'other'
 			continue 'records'
 		end 'other'

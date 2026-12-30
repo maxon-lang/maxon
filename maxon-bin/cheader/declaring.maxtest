@@ -4,11 +4,17 @@ function declaredBy(cTarget CTarget, text String) returns HeaderDeclarations
 	return HeaderDeclarations.of(readText(cTarget, text: text))
 end 'declaredBy'
 
-function reasonFor(d HeaderDeclarations, why Option with CUndecidedId) returns String
-	if not why.isSome() then return ""
-	let held = d.types.undecidedAt(why.clone().unwrap())
+function reasonFor(d HeaderDeclarations, why CDecision) returns String
+	let reason = try why.why() otherwise return ""
+	let held = d.types.undecidedAt(reason)
 	return " ! {held.why} ({d.positionOf(held.place).line})"
 end 'reasonFor'
+
+// typeReasonFor is reasonFor of a type, or empty for one that is decided.
+function typeReasonFor(d HeaderDeclarations, id CTypeId) returns String
+	let why = try d.types.undecidedOf(id) otherwise return ""
+	return reasonFor(d, why: CDecision.undecided(why))
+end 'typeReasonFor'
 
 // functionsOf is each function on a line of its own, with `= symbol` where that is not its name and `! why (line)` where it is not
 // decided, and the refusal after them.
@@ -19,8 +25,8 @@ function functionsOf(d HeaderDeclarations) returns String
 		lines.push("{d.types.declaredText(f.typeId, inner: f.name)}{symbol}{reasonFor(d, why: f.undecided.clone())}")
 	end 'functions'
 	match d.refusal 'refusal'
-		some(refusal) then lines.push("refused: {refusal.describe()}")
-		none then break 'refusal'
+		refused(refusal) then lines.push("refused: {refusal.describe()}")
+		whole then break 'refusal'
 	end 'refusal'
 	return lines.joined(separator: "\n")
 end 'functionsOf'
@@ -211,7 +217,7 @@ test 'the bounds of declarations'
 	declares("int {"(".repeated(255)}f{")".repeated(255)}(void);", gives: "int f(void)")
 	declares("int {"(".repeated(256)}f{")".repeated(256)}(void);", gives: "refused: main.c:1:261: declarations, types and constants more than 256 deep inside each other")
 	let many = "int,".repeated(1023)
-	if declaredBy(CTarget.x64Linux, text: "int f({many}int);").refusal.isSome() then panic("1024 parameters are refused")
+	if declaredBy(CTarget.x64Linux, text: "int f({many}int);").refusal.isRefused() then panic("1024 parameters are refused")
 	declares("int f({many}int,int);", gives: "refused: main.c:1:4103: a function of more than 1024 parameters")
 	declares("typedef int A[2305843009213693951]; int f(A *);", gives: "int f(A *)")
 	declares("typedef char A[2305843009213693952]; int f(A *, char (*)[sizeof(A)]);", gives: "int f(A *, char (*)[2305843009213693952])")

@@ -36,6 +36,9 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
 - **[Swift](https://github.com/swiftlang/swift-foundation/blob/main/Proposals/0007-swift-subprocess.md).** The API that starts
   and manages child processes is modelled on Swift's `Subprocess`.
 - **[Zig](https://ziglang.org).** The rules for the bytes that a source file may hold are Zig's, with two more.
+- **Null at the C boundary.** That a declaration says where C may give or take null
+  ([Null](/docs/language/foreign-libraries/#null)) follows the nullability that Swift's ClangImporter carries and Rust's
+  `Option<NonNull<T>>`.
 
 ## The Runtime and the Standard Library
 

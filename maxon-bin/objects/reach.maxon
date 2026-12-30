@@ -71,23 +71,28 @@ end 'LinkSet'
 
 typealias LinkSets = Array with LinkSet
 
-// ImportSlot is a word that the open of the type fills with the address of a name of a dynamic library: the place of the
-// library among the system's, none for one of the type's own, whether the part jumps through the word, and whether the word
-// stays zero where nobody has the name.
+// ImportSlot is a word that the open of the type fills with the address of a name of a dynamic library: the library, whether the
+// part jumps through the word, and whether the word stays zero where nobody has the name.
 type ImportSlot
 	var name as String
-	var library as Option with Count
+	var library as LibraryPlace
 	var called as bool
 	var optional as bool
 
-	static function make(consumes name String, consumes library Option with Count, optional bool) returns ImportSlot
+	static function make(consumes name String, consumes library LibraryPlace, optional bool) returns ImportSlot
 		return ImportSlot{name: name, library: library, called: false, optional: optional}
 	end 'make'
 end 'ImportSlot'
 
 typealias ImportSlots = Array with ImportSlot
 
-typealias KnownTargets = Array with Option with LinkTarget
+// ResolvedTarget is what a name has been found to lead to, once it has been resolved.
+union ResolvedTarget
+	unresolved
+	resolved(target LinkTarget)
+end 'ResolvedTarget'
+
+typealias KnownTargets = Array with ResolvedTarget
 
 // PartReach is the sections, common symbols and words that a part holds, each in the order it was reached.
 export type PartReach
@@ -113,7 +118,7 @@ export type PartReach
 	static function of(consumes selection PartSelection) returns PartReach
 		var targets = KnownTargets.create(0)
 		for _ in 0 upto selection.names.names.count() 'names'
-			targets.push(Option.none)
+			targets.push(ResolvedTarget.unresolved)
 		end 'names'
 		var live = Array.create(0) as Array with bool
 		live.resize(selection.names.memberOf.count())
@@ -135,8 +140,9 @@ export type PartReach
 		end 'sections'
 		if format != LinkedFormat.macho then return
 		for name in 0 upto selection.names.names.count() 'names'
-			let asked = setEndOf(selection.request, text: selection.names.at(name).text)
-			if asked.isSome() then _ = self.setNamed(asked.unwrap().set.clone())
+			if let asked = try setEndOf(selection.request, text: selection.names.at(name).text) 'asked'
+				_ = self.setNamed(asked.set.clone())
+			end 'asked'
 		end 'names'
 	end 'gatherSets'
 
@@ -166,7 +172,7 @@ export type PartReach
 		if not slotAt.has(name) 'fresh'
 			slotAt.insert(name, value: slots.count())
 			let asked = selection.names.at(name)
-			let place = selection.request.importPlaceOf(asked).unwrap()
+			let place = try selection.request.importPlaceOf(asked) otherwise panic("objects: a slot for a name that no library is asked for")
 			slots.push(ImportSlot.make(asked.text.clone(), library: place.library.clone(), optional: place.optional))
 		end 'fresh'
 		if not called then return
@@ -176,9 +182,9 @@ export type PartReach
 
 	// holdWord makes a word for what a target is, where that is something that the link itself places.
 	function holdWord(mutates self, target LinkTarget)
-		let key = wordKeyOf(target)
-		if not key.isSome() or wordAt.has(key.clone().unwrap()) then return
-		wordAt.insert(key.unwrap(), value: words.count())
+		let key = try wordKeyOf(target) otherwise return
+		if wordAt.has(key.clone()) then return
+		wordAt.insert(key, value: words.count())
 		words.push(target.clone())
 	end 'holdWord'
 
@@ -195,7 +201,7 @@ export type PartReach
 			importedAddress or
 			word or
 			setStart or
-			setStop gives LinkTarget.word(try wordAt.get(wordKeyOf(target).unwrap()) otherwise panic("objects: a word that was never made"))
+			setStop gives LinkTarget.word(try wordAt.get(try wordKeyOf(target) otherwise panic("objects: a word of a target that no word can hold")) otherwise panic("objects: a word that was never made"))
 		end 'target'
 	end 'wordOf'
 
@@ -219,26 +225,26 @@ export type PartReach
 	// known is the target of a name that was resolved.
 	function known(name Count) returns borrowed LinkTarget
 		return match table.itemAt(targets, at: name) 'answered'
-			some(target) gives target
-			none gives panic("objects: a name that was never resolved")
+			resolved(target) gives target
+			unresolved gives panic("objects: a name that was never resolved")
 		end 'answered'
 	end 'known'
 end 'PartReach'
 
-// wordKeyOf tells the target of one word from another's, and is none where the word is a dynamic library's or nobody's.
-function wordKeyOf(target LinkTarget) returns Option with String
+// wordKeyOf tells the target of one word from another's, and throws where the word is a dynamic library's or nobody's.
+function wordKeyOf(target LinkTarget) returns String throws Miss
 	return match target 'target'
-		section(number, at) gives Option.some("section {number} {at}")
-		absolute(value) gives Option.some("absolute {value}")
-		common(name) gives Option.some("common {name}")
-		imageStart gives Option.some("image")
-		importedWord(name) gives Option.some("imported word {name}")
-		importedAddress(name) gives Option.some("imported address {name}")
-		word(at) gives Option.some("word {at}")
-		setStart(set) gives Option.some("start {set}")
-		setStop(set) gives Option.some("stop {set}")
+		section(number, at) gives "section {number} {at}"
+		absolute(value) gives "absolute {value}"
+		common(name) gives "common {name}"
+		imageStart gives "image"
+		importedWord(name) gives "imported word {name}"
+		importedAddress(name) gives "imported address {name}"
+		word(at) gives "word {at}"
+		setStart(set) gives "start {set}"
+		setStop(set) gives "stop {set}"
 		imported or
-		missing gives Option.none
+		missing throws Miss.notFound
 	end 'target'
 end 'wordKeyOf'
 
@@ -246,21 +252,23 @@ end 'wordKeyOf'
 export function reachedPart(consumes selection PartSelection) returns PartReach throws PartRefusal
 	var reach = PartReach.of(selection)
 	for name in reach.selection.functions.clone() 'functions'
-		let found = try declaredTarget(reach, name: name)
-		if found.isSome() then reach.markSection(found.unwrap())
+		match try declaredTarget(reach, name: name) 'declared'
+			held(section) then reach.markSection(section)
+			toLibraries then break
+		end 'declared'
 	end 'functions'
 	for asked in reach.selection.names.included.clone() 'included'
 		let target = try targetOf(reach, name: table.pairValue(asked))
 		if isPlaceable(reach, target: target) 'held'
-			try reachTarget(reach, target: target, by: Option.some(table.pairFirst(asked)))
+			try reachTarget(reach, target: target, by: Asker.member(table.pairFirst(asked)))
 			continue 'included'
 		end 'held'
 		// A name of nothing in the image asks for nothing, but its word would be one that has no address to hold.
-		if wordPlaceOf(target).isSome() then throw PartRefusal.member(memberPlaceOf(reach.selection.request.archives, member: table.itemAt(reach.selection.members, at: table.pairFirst(asked))), why: PartFault.unplaced(directiveSection.clone(), symbol: reach.selection.names.at(table.pairValue(asked)).text.clone()))
+		if isWord(target) then throw PartRefusal.member(memberPlaceOf(reach.selection.request.archives, member: table.itemAt(reach.selection.members, at: table.pairFirst(asked))), why: PartFault.unplaced(directiveSection.clone(), symbol: reach.selection.names.at(table.pairValue(asked)).text.clone()))
 	end 'included'
-	if reach.selection.start.isSome() 'start'
-		let routine = try targetOf(reach, name: reach.selection.start.clone().unwrap())
-		try reachTarget(reach, target: routine, by: Option.none)
+	if let routine = try reach.selection.start.routineName() 'start'
+		let leads = try targetOf(reach, name: routine)
+		try reachTarget(reach, target: leads, by: Asker.declaration)
 	end 'start'
 	markKept(reach)
 	var next = 0 as Count
@@ -278,10 +286,10 @@ function missingRefusal(reach PartReach) returns PartRefusal
 	var count = 0 as Count
 	for held in reach.selection.request.archives 'archives'
 		for i in 0 upto held.archive.memberCount() 'members'
-			let why = held.archive.whyUnread(i)
-			if not why.isSome() then continue 'members'
-			count = table.successor(count)
-			if unread.count() < mostMissingListed then unread.push(UnreadMember.make(MemberPlace.make(held.name.clone(), member: held.archive.memberName(i)), why: why.unwrap()))
+			try held.archive.whyUnread(i) otherwise (why) 'unread'
+				count = table.successor(count)
+				if unread.count() < mostMissingListed then unread.push(UnreadMember.make(MemberPlace.make(held.name.clone(), member: held.archive.memberName(i)), why: why.clone()))
+			end 'unread'
 		end 'members'
 	end 'archives'
 	return PartRefusal.missing(reach.missing.clone(), count: reach.missingCount, unread: unread, unreadCount: count)
@@ -343,9 +351,15 @@ function markKept(mutates reach PartReach)
 	end 'members'
 end 'markKept'
 
-// declaredTarget is the section that holds a declared function, none where the function is left to the type's dynamic
-// libraries. What the support archive or the system has under its name is no function of the type's archives.
-function declaredTarget(mutates reach PartReach, name Count) returns Option with Count throws PartRefusal
+// Declared is where a declared function is: in a section of the part, or left to the type's dynamic libraries.
+union Declared
+	held(section Count)
+	toLibraries
+end 'Declared'
+
+// declaredTarget is where a declared function is. What the support archive or the system has under its name is no function of the
+// type's archives.
+function declaredTarget(mutates reach PartReach, name Count) returns Declared throws PartRefusal
 	let text = reach.selection.names.at(name).text.clone()
 	match try targetOf(reach, name: name) 'target'
 		section(number, _) then return try declaredSection(reach, name: name, section: number)
@@ -361,7 +375,7 @@ function declaredTarget(mutates reach PartReach, name Count) returns Option with
 		setStop then throw PartRefusal.notCode(text)
 	end 'target'
 	leaveToLibraries(reach, name: name)
-	return Option.none
+	return Declared.toLibraries
 end 'declaredTarget'
 
 // requireAbsent refuses a declared function that is an absolute address, but where it is the zero of a name that nobody has and
@@ -373,16 +387,16 @@ end 'requireAbsent'
 
 // leaveToLibraries has the type's own dynamic libraries give a declared function, which is missing where there are none.
 function leaveToLibraries(mutates reach PartReach, name Count)
-	if not reach.selection.request.opensLibraries then noteMissing(reach, name: name, by: Option.none)
+	if not reach.selection.request.opensLibraries then noteMissing(reach, name: name, by: Asker.declaration)
 end 'leaveToLibraries'
 
-function declaredSection(mutates reach PartReach, name Count, section Count) returns Option with Count throws PartRefusal
+function declaredSection(mutates reach PartReach, name Count, section Count) returns Declared throws PartRefusal
 	if reach.memberHolding(section).archive == reach.selection.request.supportPlace() 'support'
 		leaveToLibraries(reach, name: name)
-		return Option.none
+		return Declared.toLibraries
 	end 'support'
 	if reach.sectionAt(section).kind != SectionKind.code then throw PartRefusal.notCode(reach.selection.names.at(name).text.clone())
-	return Option.some(section)
+	return Declared.held(section)
 end 'declaredSection'
 
 // targetOf resolves a name, and keeps the answer for every name on the way to it.
@@ -396,7 +410,7 @@ function targetOf(mutates reach PartReach, name Count) returns LinkTarget throws
 			reach.holdWord(found)
 			found = reach.wordOf(found)
 		end 'word'
-		table.setItemAt(reach.targets, at: passed, value: Option.some(found.clone()))
+		table.setItemAt(reach.targets, at: passed, value: ResolvedTarget.resolved(found.clone()))
 	end 'names'
 	return found
 end 'targetOf'
@@ -407,8 +421,8 @@ function walkedTarget(reach PartReach, name Count, mutates walked table.Places, 
 	var at = name
 	while true 'walk'
 		match table.itemAt(reach.targets, at: at) 'answered'
-			some(known) then return known.clone()
-			none then break 'answered'
+			resolved(known) then return known.clone()
+			unresolved then break 'answered'
 		end 'answered'
 		if points.has(at) then throw PartRefusal.fallbackCycle(reach.selection.names.at(at).text.clone())
 		walked.push(at)
@@ -429,32 +443,34 @@ end 'walkedTarget'
 function stepFrom(reach PartReach, name Count) returns ResolveStep
 	let asked = reach.selection.names.at(name)
 	let system = reach.selection.request.isSystems(asked)
-	let home = homeSymbol(asked.home)
-	if home.isSome() then return ResolveStep.ends(targetOfSymbol(reach.selection, symbol: home.unwrap()))
+	if let home = try homeSymbol(asked.home) 'home'
+		return ResolveStep.ends(targetOfSymbol(reach.selection, symbol: home))
+	end 'home'
 	match asked.home 'home'
 		common then return ResolveStep.ends(LinkTarget.common(name))
 		nowhere or
 		strong or
 		weak then break
 	end 'home'
-	if asked.fallback.isSome() 'weak'
+	if let symbol = try asked.fallback.symbolPair() 'weak'
 		if system and asked.searched and not asked.aliased then return ResolveStep.ends(LinkTarget.imported(name))
-		return stepToFallback(reach.selection, symbol: asked.fallback.clone().unwrap())
+		return stepToFallback(reach.selection, symbol: symbol)
 	end 'weak'
-	if asked.pointerTo.isSome() 'pointer'
-		let to = asked.pointerTo.clone().unwrap()
-		return ResolveStep.ends(LinkTarget.importedWord(to)) if reach.selection.request.isSystems(reach.selection.names.at(to)) else ResolveStep.points(to)
+	match asked.pointerTo 'pointer'
+		pointsTo(to) then return ResolveStep.ends(LinkTarget.importedWord(to)) if reach.selection.request.isSystems(reach.selection.names.at(to)) else ResolveStep.points(to)
+		pointsNowhere then break
 	end 'pointer'
-	let setEnd = setEndOf(reach.selection.request, text: asked.text)
-	if setEnd.isSome() then return ResolveStep.ends(setTarget(reach, name: name, asked: setEnd.unwrap()))
+	if let setEnd = try setEndOf(reach.selection.request, text: asked.text) 'setEnd'
+		return ResolveStep.ends(setTarget(reach, name: name, asked: setEnd))
+	end 'setEnd'
 	if system then return ResolveStep.ends(LinkTarget.imported(name))
-	if asked.alternate.isSome() 'alternate'
+	if let pair = try asked.alternate.standing() 'alternate'
 		// What stands for a name is a name that something has, and none that another stands for.
-		let said = table.pairValue(asked.alternate.clone().unwrap())
+		let said = table.pairValue(pair)
 		let other = reach.selection.names.at(said)
-		if other.isDefined() or other.fallback.isSome() or reach.selection.request.isSystems(other) then return ResolveStep.goes(said)
+		if other.isDefined() or other.hasFallback() or reach.selection.request.isSystems(other) then return ResolveStep.goes(said)
 	end 'alternate'
-	if reach.selection.request.importOf(asked).isSome() then return ResolveStep.ends(LinkTarget.imported(name))
+	if reach.selection.request.imports(asked) then return ResolveStep.ends(LinkTarget.imported(name))
 	return ResolveStep.ends(targetOfNobody(asked, name: name))
 end 'stepFrom'
 
@@ -472,33 +488,33 @@ function namesSet(format LinkedFormat, section String) returns bool
 	end 'format'
 end 'namesSet'
 
-// setEndOf is the end of a set that a name asks for, none for any other name.
-function setEndOf(request PartRequest, text String) returns Option with SetEnd
+// setEndOf is the end of a set that a name asks for, and throws for any other name.
+function setEndOf(request PartRequest, text String) returns SetEnd throws Miss
 	return match request.image.format 'format'
-		coff gives Option.none
-		elf gives elfSetEndOf(text)
-		macho gives machoSetEndOf(text)
+		coff throws Miss.notFound
+		elf gives try elfSetEndOf(text)
+		macho gives try machoSetEndOf(text)
 	end 'format'
 end 'setEndOf'
 
-function elfSetEndOf(text String) returns Option with SetEnd
+function elfSetEndOf(text String) returns SetEnd throws Miss
 	for (prefix, isStop) in [(setStartPrefix, false), (setStopPrefix, true)] 'prefixes'
 		let set = try text.cutPrefix(prefix) otherwise continue 'prefixes'
-		if isCIdentifier(set) then return Option.some(SetEnd.make(set.clone(), isStop: isStop))
+		if isCIdentifier(set) then return SetEnd.make(set.clone(), isStop: isStop)
 	end 'prefixes'
-	return Option.none
+	throw Miss.notFound
 end 'elfSetEndOf'
 
-function machoSetEndOf(text String) returns Option with SetEnd
-	let written = try text.cutPrefix(assemblerNamePrefix) otherwise return Option.none
+function machoSetEndOf(text String) returns SetEnd throws Miss
+	let written = try text.cutPrefix(assemblerNamePrefix) otherwise throw Miss.notFound
 	for (prefix, isStop) in [(machoSetStartPrefix, false), (machoSetStopPrefix, true)] 'prefixes'
 		let place = try written.cutPrefix(prefix) otherwise continue 'prefixes'
 		// A section's name may have the mark in it, and a segment's may not.
 		let parts = place.split(machoSetMark)
-		if parts.count() < 2 then return Option.none
-		return Option.some(SetEnd.make(machoSectionName(parts.get(0), section: table.itemsFrom(parts, from: 1).joined(separator: machoSetMark)), isStop: isStop))
+		if parts.count() < 2 then throw Miss.notFound
+		return SetEnd.make(machoSectionName(parts.get(0), section: table.itemsFrom(parts, from: 1).joined(separator: machoSetMark)), isStop: isStop)
 	end 'prefixes'
-	return Option.none
+	throw Miss.notFound
 end 'machoSetEndOf'
 
 function isCIdentifier(text String) returns bool
@@ -626,23 +642,35 @@ function followSection(mutates reach PartReach, section Count) throws PartRefusa
 		let relocation = table.itemAt(reach.sectionAt(section).relocations, at: i).clone()
 		let leads = try referenceTarget(reach, m: m, relocation: relocation)
 		try checkReference(reach, section: section, relocation: relocation, leads: leads)
-		try reachTarget(reach, target: leads, by: Option.some(m))
+		try reachTarget(reach, target: leads, by: Asker.member(m))
 	end 'relocations'
 end 'followSection'
+
+// Asker is what asks for what a reference leads to: the type by a declaration, or a member by its place among those taken.
+union Asker
+	declaration
+	member(at Count)
+
+	function memberAt() returns Count throws Miss
+		match self 'asker'
+			member(at) then return at
+			declaration then throw Miss.notFound
+		end 'asker'
+	end 'memberAt'
+end 'Asker'
 
 // pastWords is what a target leads to in the end: a word leads on to what it holds the address of.
 function pastWords(reach PartReach, target LinkTarget) returns LinkTarget
 	var leads = target.clone()
-	var held = wordPlaceOf(leads)
-	while held.isSome() 'words'
-		leads = table.itemAt(reach.words, at: held.unwrap()).clone()
-		held = wordPlaceOf(leads)
+	while true 'words'
+		let held = try wordPlaceOf(leads) otherwise break 'words'
+		leads = table.itemAt(reach.words, at: held).clone()
 	end 'words'
 	return leads
 end 'pastWords'
 
 // reachTarget puts what a reference leads to in the part.
-function reachTarget(mutates reach PartReach, target LinkTarget, by Option with Count) throws PartRefusal
+function reachTarget(mutates reach PartReach, target LinkTarget, by Asker) throws PartRefusal
 	match pastWords(reach, target: target) 'leads'
 		section(number, _) then reach.markSection(number)
 		common(name) then reach.markCommon(name)
@@ -671,10 +699,10 @@ function askForSet(mutates reach PartReach, set Count) throws PartRefusal
 	end 'sections'
 end 'askForSet'
 
-// wordPlaceOf is the place of a word of the link's own among them, none where a target is anything else.
-function wordPlaceOf(target LinkTarget) returns Option with Count
+// isWord is whether a target is a word of the link's own.
+function isWord(target LinkTarget) returns bool
 	return match target 'target'
-		word(at) gives Option.some(at)
+		word gives true
 		section or
 		absolute or
 		common or
@@ -684,26 +712,46 @@ function wordPlaceOf(target LinkTarget) returns Option with Count
 		importedAddress or
 		setStart or
 		setStop or
-		missing gives Option.none
+		missing gives false
+	end 'target'
+end 'isWord'
+
+// wordPlaceOf is the place of a word of the link's own among them.
+function wordPlaceOf(target LinkTarget) returns Count throws Miss
+	return match target 'target'
+		word(at) gives at
+		section or
+		absolute or
+		common or
+		imageStart or
+		imported or
+		importedWord or
+		importedAddress or
+		setStart or
+		setStop or
+		missing throws Miss.notFound
 	end 'target'
 end 'wordPlaceOf'
 
 // noteMissing takes a name that nobody has, once, with the member that wants it.
-function noteMissing(mutates reach PartReach, name Count, by Option with Count)
+function noteMissing(mutates reach PartReach, name Count, by Asker)
 	if reach.missed.has(name) then return
 	reach.missed.insert(name, value: true)
 	reach.missingCount = table.successor(reach.missingCount)
 	if reach.missing.count() >= mostMissingListed then return
 	let text = reach.selection.names.at(name).text.clone()
 	let isInner = reach.selection.names.at(name).isInner
-	let listedIn = reach.selection.request.system.glibcLibraryOf(text)
-	var wantedBy = Option.none as Option with MemberPlace
+	var listedIn = SystemListing.unlisted
+	if let library = try reach.selection.request.system.glibcLibraryOf(text) 'listed'
+		listedIn = SystemListing.listed(library)
+	end 'listed'
+	var wantedBy = WantedBy.declaration
 	var wishes = ast.StringList.create(0)
-	if by.isSome() 'member'
-		let member = table.itemAt(reach.selection.members, at: by.clone().unwrap())
-		wantedBy = Option.some(memberPlaceOf(reach.selection.request.archives, member: member))
+	if let at = try by.memberAt() 'asked'
+		let member = table.itemAt(reach.selection.members, at: at)
+		wantedBy = WantedBy.member(memberPlaceOf(reach.selection.request.archives, member: member))
 		wishes = wishesOf(reach.selection.members, archive: member.archive)
-	end 'member'
+	end 'asked'
 	reach.missing.push(MissingName.make(text, wantedBy: wantedBy, wishes: wishes, isInner: isInner, listedIn: listedIn))
 end 'noteMissing'
 
@@ -733,26 +781,24 @@ function checkShape(reach PartReach, section Count) throws PartRefusal
 	let held = reach.sectionAt(section)
 	let most = reach.selection.request.image.pageBytes
 	if held.alignment > most then throw reach.memberFault(section, why: PartFault.alignment(held.name.clone(), bytes: held.alignment, most: most))
-	let entry = tableEntryBytes(held.kind)
-	if not entry.isSome() then return
-	let bytes = entry.unwrap()
+	let bytes = try tableEntryBytes(held.kind) otherwise return
 	let whole = try held.size mod bytes == 0 otherwise panic("objects: a table of entries of no size")
-	var fits = whole and (held.size == 0 or held.contents.isSome())
+	var fits = whole and (held.size == 0 or held.contents.holdsBytes())
 	for relocation in held.relocations 'relocations'
 		if not fitsTable(relocation, kind: held.kind) then fits = false
 	end 'relocations'
 	if not fits then throw reach.memberFault(section, why: PartFault.misshapen(held.name.clone()))
 end 'checkShape'
 
-// tableEntryBytes is the size of an entry of a section that is a table for the system or of initializers, none for another.
-function tableEntryBytes(kind SectionKind) returns Option with Count
+// isTableKind is whether a section of a kind is a table for the system or of initializers.
+function isTableKind(kind SectionKind) returns bool
 	return match kind 'kind'
-		unwindRows gives Option.some(unwindRowBytes)
+		unwindRows or
 		statusInitializers or
 		initializers or
 		reversedInitializers or
 		terminators or
-		forwardTerminators gives Option.some(ast.wordBytes)
+		forwardTerminators gives true
 		code or
 		constants or
 		data or
@@ -763,8 +809,14 @@ function tableEntryBytes(kind SectionKind) returns Option with Count
 		compactRow or
 		threadLocal or
 		discarded or
-		directives gives Option.none
+		directives gives false
 	end 'kind'
+end 'isTableKind'
+
+// tableEntryBytes is the size of an entry of a table, and throws for a section of another kind.
+function tableEntryBytes(kind SectionKind) returns Count throws Miss
+	if not isTableKind(kind) then throw Miss.notFound
+	return unwindRowBytes if kind == SectionKind.unwindRows else ast.wordBytes
 end 'tableEntryBytes'
 
 // fitsTable is whether a relocation writes a whole field of a table's entry: the rows' are relative to the image, and an
@@ -839,9 +891,7 @@ end 'checkReference'
 function checkImported(reach PartReach, section Count, name Count, route ReferenceRoute) throws PartRefusal
 	let text = reach.selection.names.at(name).text.clone()
 	if route == ReferenceRoute.itself then throw reach.memberFault(section, why: PartFault.importedDirectly(reach.sectionAt(section).name.clone(), name: text))
-	let listed = reach.selection.request.system.placeOf(text)
-	if not listed.isSome() then return
-	let place = listed.unwrap()
+	let place = try reach.selection.request.system.placeOf(text) otherwise return
 	if place.data then throw reach.memberFault(section, why: PartFault.importedData(reach.sectionAt(section).name.clone(), name: text, dll: table.itemAt(reach.selection.request.system.libraries, at: place.library).clone()))
 end 'checkImported'
 

@@ -174,11 +174,18 @@ type DeclarationsPlan
 		end 'lack'
 	end 'isNewFile'
 
-	// written is the text of the file of declarations with what the plan adds, none where it adds nothing.
-	function written() returns Option with String
+	function writes() returns bool
 		return match lack 'lack'
-			file(generated, _) gives Option.some(generated.text.clone())
-			additions(additions, _, _, written, _) gives Option.none if additions.isEmpty() else Option.some(written.clone())
+			file gives true
+			additions(additions, _, _, _, _) gives not additions.isEmpty()
+		end 'lack'
+	end 'writes'
+
+	function written() returns String throws Miss
+		if not self.writes() then throw Miss.notFound
+		return match lack 'lack'
+			file(generated, _) gives generated.text.clone()
+			additions(_, _, _, written, _) gives written.clone()
 		end 'lack'
 	end 'written'
 
@@ -199,20 +206,20 @@ type DeclarationsPlan
 	end 'taken'
 
 	// declaredWhole is the digest of what the directory declares, where the plan leaves nothing to add, to finish or to mend by hand.
-	function declaredWhole() returns Option with table.Digest
+	function declaredWhole() returns table.Digest throws Miss
+		if self.writes() or self.isMarked() then throw Miss.notFound
 		return match lack 'lack'
-			file gives Option.none
-			additions(additions, present, _, _, marks) gives Option.some(present.declared.digest(not self.taken().isEmpty())) if additions.isEmpty() and marks.isEmpty() else Option.none
+			file gives panic("driver: a new file writes nothing")
+			additions(_, present, _, _, _) gives present.declared.digest(not self.taken().isEmpty())
 		end 'lack'
 	end 'declaredWhole'
 
 	// addWrite adds what writes written() to the writes of a run.
 	function addWrite(mutates newFiles NewFiles, mutates changes SourceWrites)
-		let added = self.written()
-		if not added.isSome() then return
+		let added = try self.written() otherwise return
 		match lack 'lack'
-			file(_, path) then newFiles.push(NewFile.make(path.clone(), text: added.unwrap()))
-			additions(_, _, text, _, _) then changes.push(SourceWrite.make(line.output.clone(), first: text.clone(), written: added.unwrap(), said: ""))
+			file(_, path) then newFiles.push(NewFile.make(path.clone(), text: added))
+			additions(_, _, text, _, _) then changes.push(SourceWrite.make(line.output.clone(), first: text.clone(), written: added, said: ""))
 		end 'lack'
 	end 'addWrite'
 end 'DeclarationsPlan'
@@ -388,7 +395,7 @@ end 'foreignReadingOf'
 
 // plannedDeclarations reads the header and the library of line and says what its declarations lack, sharers being the lines of
 // the other targets of the file. It writes nothing.
-function plannedDeclarations(line GenerationLine, sharers GenerationLines, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = Option.none, under Option with table.Digest = Option.none) returns PlannedDeclarations throws ast.OutputRefusal
+function plannedDeclarations(line GenerationLine, sharers GenerationLines, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = KeptBare.unheld, under BareKey = BareKey.unkeyed) returns PlannedDeclarations throws ast.OutputRefusal
 	return match consumes try foreignReadingOf(line, headers: DiskHeaders.make()) 'found'
 		read(reading) gives try plannedFrom(line, sharers: sharers, reading: reading, options: options, over: over, kept: kept, under: under)
 		refused(refusal) gives PlannedDeclarations.refused(refusal)
@@ -396,15 +403,16 @@ function plannedDeclarations(line GenerationLine, sharers GenerationLines, optio
 end 'plannedDeclarations'
 
 // textOver is the text of the file at path among files, which lie over the disk, or on disk.
-function textOver(files project.SourceFiles, path String) returns Option with String
-	let held = files.textOf(path)
-	if held.isSome() then return held
+function textOver(files project.SourceFiles, path String) returns String throws Miss
+	if let held = try files.textOf(path) 'held'
+		return held
+	end 'held'
 	// What is held may be spelled with other separators than path, as a path joined to one of a project file is.
 	let wanted = project.absolutePath(path)
 	for file in files.listed(project.parentDir(path)).files 'held'
-		if project.sameSpelling(project.absolutePath(file), b: wanted) then return files.textOf(file)
+		if project.sameSpelling(project.absolutePath(file), b: wanted) then return try files.textOf(file) otherwise throw Miss.notFound
 	end 'held'
-	return project.readTextFile(path)
+	return try project.readTextFile(path) otherwise throw Miss.notFound
 end 'textOver'
 
 // readLibrary is the library of line, which reading read.
@@ -460,7 +468,7 @@ end 'entriesAnew'
 
 // plannedFrom says what the declarations of line, as they are in the files that lie over the disk now, lack of what reading has. kept
 // and under are those of keptOrRead.
-function plannedFrom(line GenerationLine, sharers GenerationLines, consumes reading ForeignReading, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = Option.none, under Option with table.Digest = Option.none) returns PlannedDeclarations throws ast.OutputRefusal
+function plannedFrom(line GenerationLine, sharers GenerationLines, consumes reading ForeignReading, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = KeptBare.unheld, under BareKey = BareKey.unkeyed) returns PlannedDeclarations throws ast.OutputRefusal
 	let outputPath = try ast.outputPathOf(line.output)
 	let library = readLibrary(line, reading: reading)
 	var request = requestOf(line, reading: reading)
@@ -487,8 +495,8 @@ end 'plannedFrom'
 // plannedFile is the plan of a new file of declarations, beside what its directory declares.
 function plannedFile(line GenerationLine, sharers GenerationLines, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare frozen with KeyedBare, outputPath FilePath, consumes beside safeffigen.DirectoryDeclarations) returns PlannedDeclarations
 	match reading.listing.declarations.refusal 'refusal'
-		some(refusal) then return PlannedDeclarations.refused(PlanRefusal.unreadHeader(refusal.clone()))
-		none then break
+		refused(refusal) then return PlannedDeclarations.refused(PlanRefusal.unreadHeader(refusal.clone()))
+		whole then break
 	end 'refusal'
 	return match consumes safeffigen.generate(reading.listing.clone(), library: library, request: request, bare: bare.program, beside: beside) 'generated'
 		written(file) gives PlannedDeclarations.planned(DeclarationsPlan.make(line.clone(), sharers: sharers.clone(), reading: reading, seen: SourceReads.create(0), lack: Lack.file(file, path: outputPath.clone()), bare: share(bare)))
@@ -534,9 +542,8 @@ function otherSources(output String, over project.SourceFiles) returns Directory
 	for name in names 'names'
 		let path = FilePath.joinedSpelling(dir, name: name)
 		if project.samePlace(path, b: output) then continue 'names'
-		let text = textOver(over, path: path)
-		if not text.isSome() then return DirectoryRead.refused("{path} cannot be read")
-		sources.push(safeffigen.DirectorySource.make(path, text: text.unwrap()))
+		let text = try textOver(over, path: path) otherwise return DirectoryRead.refused("{path} cannot be read")
+		sources.push(safeffigen.DirectorySource.make(path, text: text))
 	end 'names'
 	return DirectoryRead.read(sources)
 end 'otherSources'
@@ -566,9 +573,7 @@ end 'seenSource'
 
 // presentOf reads the declarations of line and the files beside them for target, from over where it holds them.
 function presentOf(line GenerationLine, target ast.Target, over project.SourceFiles = project.SourceFiles.disk()) returns PresentRead
-	let held = textOver(over, path: line.output)
-	if not held.isSome() then return PresentRead.refused("{line.output} cannot be read")
-	let text = held.clone().unwrap()
+	let text = try textOver(over, path: line.output) otherwise return PresentRead.refused("{line.output} cannot be read")
 	var others as safeffigen.DirectorySources
 	match consumes otherSources(line.output, over: over) 'others'
 		read(sources) then others = sources
@@ -598,8 +603,8 @@ function plannedAdditions(line GenerationLine, sharers GenerationLines, consumes
 	let text = held.text.clone()
 	let directory = held.directory.clone()
 	match reading.listing.declarations.refusal 'refusal'
-		some(refusal) then return PlannedDeclarations.refused(PlanRefusal.unreadHeader(refusal.clone()))
-		none then break
+		refused(refusal) then return PlannedDeclarations.refused(PlanRefusal.unreadHeader(refusal.clone()))
+		whole then break
 	end 'refusal'
 	if not request.sharing.isEmpty() 'shared'
 		match consumes safeffigen.linesForTarget(safeffigen.DirectorySource.make(line.output, text: text.clone()), listing: reading.listing.clone(), library: library, request: request, bare: bare.program) 'lines'
@@ -638,9 +643,8 @@ end 'refutedLines'
 
 // pathInProgram is the path by which a compile of the program at place reads the file at path, which lies below it.
 function pathInProgram(place ProgramPlace, path String) returns String
-	let below = project.pathBelow(path, dir: place.path)
-	if not below.isSome() then panic("driver: declarations at {path} are no part of the program at {place.path}")
-	return ast.pathUnder(place.path, rest: FilePath.toSlash(below.unwrap()))
+	let below = try project.pathBelow(path, dir: place.path) otherwise panic("driver: declarations at {path} are no part of the program at {place.path}")
+	return ast.pathUnder(place.path, rest: FilePath.toSlash(below))
 end 'pathInProgram'
 
 function functionNames(functions safeffigen.ForeignFunctions) returns StringArray
@@ -655,8 +659,9 @@ end 'functionNames'
 function heldTexts(plans DeclarationsPlans, place ProgramPlace) returns project.SourceFileList
 	var held = project.SourceFileList.create(0)
 	for plan in plans 'held'
-		let written = plan.written()
-		if written.isSome() then held.push(project.SourceFile.make(pathInProgram(place, path: plan.line.output), text: written.unwrap()))
+		if let written = try plan.written() 'written'
+			held.push(project.SourceFile.make(pathInProgram(place, path: plan.line.output), text: written))
+		end 'written'
 	end 'held'
 	return held
 end 'heldTexts'
@@ -694,18 +699,18 @@ function entrySearch(line GenerationLine, library NamedLibrary, options Options)
 	var named = NamedLibraries.create(0)
 	named.push(library.clone())
 	let none = StringArray.create(0)
-	return LibrarySearch.make(options.target, host: hostTarget(), places: none, overrides: none, moving: none, cache: Option.none, named: named, asker: line.headers.asker)
+	return LibrarySearch.make(options.target, host: hostTarget(), places: none, overrides: none, moving: none, cache: LoaderCache.unavailable, named: named, asker: line.headers.asker)
 end 'entrySearch'
 
 // entryHeaders is the comparison of program with the header of the plan's line.
 function entryHeaders(program ComparedProgram, plan DeclarationsPlan) returns HeaderReport
 	let files = [plan.reading.header.clone()]
 	let compared = match plan.reading.listing.declarations.refusal 'refusal'
-		some(refusal) gives HeaderReading.unread(refusal.clone())
-		none gives HeaderReading.compared(programAnswers(program, listing: plan.reading.listing.clone(), headers: files, bare: plan.bare.program))
+		refused(refusal) gives HeaderReading.unread(refusal.clone())
+		whole gives HeaderReading.compared(programAnswers(program, listing: plan.reading.listing.clone(), headers: files, bare: plan.bare.program))
 	end 'refusal'
 	var report = HeaderReport.make(program.target.clone(), defines: plan.line.headers.defines.clone(), files: files, reading: compared)
-	report.library = plan.reading.listing.declarations.library()
+	report.library = try HeaderLibrary.chosen(plan.reading.listing.declarations.library()) otherwise HeaderLibrary.unspecified
 	return report
 end 'entryHeaders'
 
@@ -747,13 +752,20 @@ function inputRefusal(line GenerationLine, input EntryInput, why String) returns
 	end 'input'
 end 'inputRefusal'
 
+union GenerationFault implements Error
+	unwritable(plan PlannedGeneration)
+end 'GenerationFault'
+
 // newGeneration is the run that makes a new file of declarations.
 function newGeneration(plan DeclarationsPlan, generated safeffigen.ForeignFile, place ProgramPlace, options Options) returns PlannedGeneration throws ast.OutputRefusal
 	let line = plan.line.clone()
 	// A marked file is one for the user to finish, which does not compile until then.
 	if generated.marks.isEmpty() 'whole'
-		let refused = unwritableNew(plan, generated: generated, place: place, options: options)
-		if refused.isSome() then return refused.unwrap()
+		try unwritableNew(plan, generated: generated, place: place, options: options) otherwise (fault) 'fault'
+			match consumes fault 'generation'
+				unwritable(refused) then return refused
+			end 'generation'
+		end 'fault'
 	end 'whole'
 	var files = NewFiles.create(0)
 	var changes = SourceWrites.create(0)
@@ -783,45 +795,44 @@ function addedGeneration(plan DeclarationsPlan, additions safeffigen.ForeignAddi
 		plan.addWrite(files, changes: changes)
 		if line.tests 'tests'
 			let calls = callsPathOf(line.output)
-			let addedTests = safeffigen.addedCallTests(additions, present: present.declared, typeName: line.typeName, declarations: fileNameOf(line.output, system: hostTarget().system))
-			if addedTests.isSome() 'added'
-				let added = addedTests.unwrap()
-				let misplaced = callsMisplaced(calls, line: line)
-				if misplaced.isSome() then return PlannedGeneration.refused(misplaced.unwrap())
-				let first = project.readTextFile(calls)
-				if first.isSome() 'there'
-					let was = first.clone().unwrap()
+			if let added = try safeffigen.addedCallTests(additions, present: present.declared, typeName: line.typeName, declarations: fileNameOf(line.output, system: hostTarget().system)) 'added'
+				try callsMisplaced(calls, line: line) otherwise (misplaced) 'refused'
+					return PlannedGeneration.refused(misplaced.message())
+				end 'refused'
+				var isNew = false
+				if let was = try project.readTextFile(calls) 'there'
 					changes.push(SourceWrite.make(calls.clone(), first: was.clone(), written: safeffigen.appendedText(was, added: added.tests), said: ""))
-				end 'there'
-				if not first.isSome() then files.push(NewFile.make(try ast.outputPathOf(calls), text: added.whole.clone()))
-				tests = TestsWritten.added(calls, count: added.count, isNew: not first.isSome())
+				end 'there' else 'missing'
+					files.push(NewFile.make(try ast.outputPathOf(calls), text: added.whole.clone()))
+					isNew = true
+				end 'missing'
+				tests = TestsWritten.added(calls, count: added.count, isNew: isNew)
 			end 'added'
 		end 'tests'
 	end 'written'
 	return PlannedGeneration.planned(GenerationPlan.ofAdditions(plan, additions: additions, present: present, comparison: comparison, tests: tests, newFiles: files, changes: changes))
 end 'addedGeneration'
 
-// callsMisplaced is why the file of calls at path cannot take tests, or none: it is another file of the run, or one that is
+// callsMisplaced rejects a file of calls at path that cannot take tests: it is another file of the run, or one that is
 // there and cannot be read.
-function callsMisplaced(path String, line GenerationLine) returns Option with String
-	if project.samePlace(path, b: line.output) then return Option.some("{path} is the file of {commandline.outputFlag}, and the tests of added functions are written there")
-	if project.samePlace(path, b: line.header) then return Option.some("{path} is the header that is read, and the tests of added functions are written there")
-	if project.readTextFile(path).isSome() then return Option.none
-	let held = try FilePath.from(path) otherwise return Option.some("{path} cannot be read")
-	if File.exists(held) or Directory.isDirectory(held) then return Option.some("{path} cannot be read")
-	return Option.none
+function callsMisplaced(path String, line GenerationLine) throws CommandRefusal
+	if project.samePlace(path, b: line.output) then throw CommandRefusal.refused("{path} is the file of {commandline.outputFlag}, and the tests of added functions are written there")
+	if project.samePlace(path, b: line.header) then throw CommandRefusal.refused("{path} is the header that is read, and the tests of added functions are written there")
+	if project.isReadableFile(path) then return
+	let held = try FilePath.from(path) otherwise throw CommandRefusal.refused("{path} cannot be read")
+	if File.exists(held) or Directory.isDirectory(held) then throw CommandRefusal.refused("{path} cannot be read")
 end 'callsMisplaced'
 
-// unwritableNew is why the new file of plan is not written, or none: the directory has to compile with it, and nothing of it
+// unwritableNew rejects a new file when it cannot be written: the directory has to compile with it, and nothing of it
 // may be known to differ from its library or its header.
-function unwritableNew(plan DeclarationsPlan, generated safeffigen.ForeignFile, place ProgramPlace, options Options) returns Option with PlannedGeneration
+function unwritableNew(plan DeclarationsPlan, generated safeffigen.ForeignFile, place ProgramPlace, options Options) throws GenerationFault
 	var checked as CheckedDirectory
 	match consumes comparedAdditions([plan.clone()], place: place, options: options) 'compiled'
 		uncompiled(errors) then checked = CheckedDirectory.uncompiled(errors)
 		compared(entries) then checked = table.itemAt(entries, at: 0).clone()
 	end 'compiled'
-	if checked.isCompared() and not checked.isRefuted() then return Option.none
-	return Option.some(PlannedGeneration.planned(GenerationPlan.ofFile(plan, generated: generated.clone(), comparison: Comparison.checked(checked, isAsAdded: true), tests: TestsWritten.none, newFiles: NewFiles.create(0), changes: SourceWrites.create(0))))
+	if checked.isCompared() and not checked.isRefuted() then return
+	throw GenerationFault.unwritable(PlannedGeneration.planned(GenerationPlan.ofFile(plan, generated: generated.clone(), comparison: Comparison.checked(checked, isAsAdded: true), tests: TestsWritten.none, newFiles: NewFiles.create(0), changes: SourceWrites.create(0))))
 end 'unwritableNew'
 
 // isWritable is whether declarations that lack something are written: not where they do not compile with it, nor where a
@@ -839,13 +850,12 @@ end 'isWritable'
 function comparisonOf(plan DeclarationsPlan, place ProgramPlace, additions safeffigen.ForeignAdditions, present safeffigen.PresentDeclarations, marks safeffigen.OpenMarks, options Options) returns Comparison
 	let line = plan.line.clone()
 	if present.written.openMarks().isEmpty() 'comparable'
-		let asItIs = checkedDirectory(place, files: project.SourceFiles.disk(), named: [line.library.clone()], headers: line.headers, options: options, kept: Option.some(share(plan.bare)))
+		let asItIs = checkedDirectory(place, files: project.SourceFiles.disk(), named: [line.library.clone()], headers: line.headers, options: options, kept: KeptBare.retained(share(plan.bare)))
 		// What differs is mended before anything is added; what only does not compile may lack what is added.
 		if additions.isEmpty() or asItIs.differs() then return Comparison.checked(asItIs, isAsAdded: false)
 	end 'comparable'
 	if not marks.isEmpty() then return Comparison.marked(marks.clone())
-	let written = plan.written()
-	if not written.isSome() then panic("driver: declarations that lack nothing are compared as they would be")
-	let files = project.SourceFiles.overDisk([project.SourceFile.make(pathInProgram(place, path: line.output), text: written.unwrap())])
-	return Comparison.checked(checkedDirectory(place, files: files, named: [line.library.clone()], headers: line.headers, options: options, kept: Option.some(share(plan.bare))), isAsAdded: true)
+	let written = try plan.written() otherwise panic("driver: declarations that lack nothing are compared as they would be")
+	let files = project.SourceFiles.overDisk([project.SourceFile.make(pathInProgram(place, path: line.output), text: written)])
+	return Comparison.checked(checkedDirectory(place, files: files, named: [line.library.clone()], headers: line.headers, options: options, kept: KeptBare.retained(share(plan.bare))), isAsAdded: true)
 end 'comparisonOf'

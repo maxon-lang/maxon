@@ -27,17 +27,22 @@
 
 foreign pointer Counter
 
-typealias MaybeCounter = Option with Counter
+typealias MaybeCounter = ForeignMaybeNull with Counter
 
 typealias Small = int(0 to 1000) implements CInt
 
 foreign type Counters has library libraryOfCName
 	foreign function mx_counter_open(first CInt) returns MaybeCounter
-	foreign function mx_counter_sets(sets counter MaybeCounter, first CInt) returns CInt
+	foreign function mx_counter_sets(sets counter ForeignPointer, first CInt) returns CInt
 	foreign function mx_counter_next(counter MaybeCounter) returns CInt
 	foreign function mx_counter_close(consumes counter Counter) returns CInt
 	foreign function mx_counters_live() returns CInt
 	foreign function mx_fails(error CInt) returns CInt
+
+	// taken is the counter that mx_counter_sets put at address.
+	export static function taken(address ForeignPointer) returns Counter throws ForeignError
+		return try Counter.taking(address)
+	end 'taken'
 end 'Counters'
 
 foreign type Required has library libraryOfCName
@@ -54,19 +59,20 @@ function opened() returns Counters
 	end 'failed'
 end 'opened'
 
-function present(consumes counter MaybeCounter) returns Counter
-	return match consumes counter 'counter'
-		some(given) gives given
-		none gives panic("C gave no counter")
+// counted is a counter that C returns, and uncounted what C returns where there is none.
+function counted(mutates c Counters, first CInt) returns Counter
+	return match consumes try c.mx_counter_open(first) otherwise panic("mx_counter_open") 'counter'
+		value(given) gives given
+		null gives panic("C gave no counter")
 	end 'counter'
-end 'present'
+end 'counted'
 
-function absent(consumes counter MaybeCounter) returns String
-	return match consumes counter 'counter'
-		some(given) gives abandoned(given)
-		none gives "none"
+function uncounted(mutates c Counters, first CInt) returns String
+	return match consumes try c.mx_counter_open(first) otherwise panic("mx_counter_open of a negative") 'counter'
+		value(given) gives abandoned(given)
+		null gives "none"
 	end 'counter'
-end 'absent'
+end 'uncounted'
 
 function abandoned(consumes counter Counter) returns String
 	counter.abandon()
@@ -89,23 +95,28 @@ function live(mutates c Counters) returns CInt
 end 'live'
 
 function returned(mutates c Counters) returns Counter
-	let given = present(try c.mx_counter_open(40) otherwise panic("mx_counter_open"))
-	let lent = MaybeCounter.some(given)
+	let lent = MaybeCounter.value(counted(c, first: 40))
 	print("returned: {live(c)}, {next(c, counter: lent)} {next(c, counter: lent)}\n")
-	let negative = try c.mx_counter_open(-1) otherwise panic("mx_counter_open of a negative")
-	print("null returned: {absent(negative)}\n")
-	return present(lent)
+	print("null returned: {uncounted(c, first: -1)}\n")
+	return match consumes lent 'lent'
+		value(counter) gives counter
+		null gives panic("the counter that was lent")
+	end 'lent'
 end 'returned'
 
 function setByC(mutates c Counters) returns Counter
-	var given as MaybeCounter
+	var given as ForeignPointer
 	_ = try c.mx_counter_sets(given, first: 70) otherwise panic("mx_counter_sets")
-	print("set: {live(c) - 1}, {next(c, counter: given)}\n")
-	var nothing as MaybeCounter
+	let lent = MaybeCounter.value(try Counters.taken(given) otherwise panic("C set no counter"))
+	print("set: {live(c) - 1}, {next(c, counter: lent)}\n")
+	var nothing as ForeignPointer
 	let status = try c.mx_counter_sets(nothing, first: -1) otherwise panic("mx_counter_sets of a negative")
-	print("null set: {status} {absent(nothing)}\n")
-	print("lent null: {next(c, counter: MaybeCounter.none)}\n")
-	return present(given)
+	print("null set: {status} {"none" if nothing == ForeignPointer.none else "a pointer"}\n")
+	print("lent null: {next(c, counter: MaybeCounter.null)}\n")
+	return match consumes lent 'lent'
+		value(counter) gives counter
+		null gives panic("the counter that was lent")
+	end 'lent'
 end 'setByC'
 
 function failing(mutates c Counters)
@@ -146,10 +157,14 @@ function main() returns ExitCode
 	let first = returned(c)
 	let second = setByC(c)
 	var other = opened()
-	let lent = MaybeCounter.some(first)
+	let lent = MaybeCounter.value(first)
 	print("another worker: {next(other, counter: lent)}\n")
 	other.close()
-	print("closed: {close(c, counter: present(lent))} {close(c, counter: second)}, {live(c)} open\n")
+	let ended = match consumes lent 'lent'
+		value(counter) gives close(c, counter: counter)
+		null gives panic("the counter that was lent")
+	end 'lent'
+	print("closed: {ended} {close(c, counter: second)}, {live(c)} open\n")
 	required()
 	failing(c)
 	c.close()

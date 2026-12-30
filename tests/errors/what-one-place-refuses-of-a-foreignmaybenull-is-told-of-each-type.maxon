@@ -1,0 +1,72 @@
+// Each type that stands at one place and may not is told, two instances of ForeignMaybeNull among them, and one type once. A service's
+// factory takes a record that holds one no more than a message does, and another static function of the service takes it as any
+// function does.
+// expect-error: E3931 at 19:21 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a type argument
+// expect-error: E3931 at 19:21 containing a 'ForeignMaybeNull with Stream' cannot be a type argument
+// expect-error: E3931 at 45:31 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a parameter of a service's factory
+// expect-error: E3931 at 60:12 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a type argument
+// expect-error: E3931 at 60:12 containing a 'ForeignMaybeNull with Stream' cannot be a type argument
+// expect-error: E3931 at 61:12 containing a 'ForeignMaybeNull with Stream' cannot be a type argument
+// expect-error: E3931 at 61:12 containing a 'ForeignMaybeNull with String' cannot be a type argument
+// expect-error: E3931 at 62:12 containing 'Inner' holds a ForeignMaybeNull in its field 'name', so it cannot be a type argument
+// unsupported-targets: wasm32-wasi
+foreign pointer Stream
+
+typealias MaybeText = ForeignMaybeNull with String
+
+typealias MaybeStream = ForeignMaybeNull with Stream
+
+typealias Streams = Pair with (Inner, MaybeStream)
+
+type Pair uses A, B
+	export var a as A
+	export var b as B
+end 'Pair'
+
+type Inner
+	export var number as CInt
+	export var name as ForeignMaybeNull with String
+
+	static function make() returns Self
+		return Self{number: 1, name: MaybeText.null}
+	end 'make'
+end 'Inner'
+
+foreign type Crt has library "ucrtbase.dll"
+	foreign function getenv(name String) returns MaybeText
+	foreign function fopen(name String, mode String) returns MaybeStream
+	foreign function fclose(consumes stream Stream) returns CInt
+	foreign function inner(inner Inner) returns CInt
+end 'Crt'
+
+service Keeps has stopPolicy Drain
+	var number as CInt
+
+	static function create(inner Inner) returns Self
+		return Self{number: Self.of(inner)}
+	end 'create'
+
+	static function of(inner Inner) returns CInt
+		return inner.number
+	end 'of'
+end 'Keeps'
+
+function areGiven(_ A, _ B) uses A, B returns bool
+	return true
+end 'areGiven'
+
+function pairs(mutates crt Crt) throws ForeignError
+	let stream = try crt.fopen("name", mode: "r")
+	let one = areGiven(Inner.make(), stream)
+	let two = areGiven(MaybeText.null, stream)
+	let six = areGiven(Inner.make(), Inner.make())
+	print("{one} {two} {six}\n")
+	match consumes stream 'stream'
+		value(s) then _ = try crt.fclose(s)
+		null then print("null\n")
+	end 'stream'
+end 'pairs'
+
+function main() returns ExitCode
+	return 0
+end 'main'

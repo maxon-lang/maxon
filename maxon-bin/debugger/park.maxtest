@@ -4,43 +4,82 @@
 #if not os(Wasi)
 	let parkedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
-	// parkedElsewhere is where the launch's park leaves the program's thread, unless that is the entry.
-	function parkedElsewhere(mutates engine DebugEngine with H, entry Count) uses H returns Option with String where H implements DebugHost
-		match consumes engine.waitLoader(entry) 'loader'
-			parked then break
-			refused(reason) then return Option.some(reason)
-		end 'loader'
-		let at = engine.programCounter(engine.thread)
-		let due = plus(engine.frameWalk.textBase, by: entry)
-		if at != due then return Option.some("the program is parked at {hexWord(at)}, not at its entry, {hexWord(due)}")
-		return Option.none
-	end 'parkedElsewhere'
+	union ParkFailure implements Error
+		refused(why String)
+		unreadable
+		assertion(failure TestFailure)
+	end 'ParkFailure'
 
-	test 'a launch parks the program at the entry of its image'
-		let built = BuiltProgram.build("park-at-entry", source: parkedSource, options: StringArray.create(0))
-		let program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
-		let entry = codeEntryOf(program.executable, textRva: FrameWalk.textRvaOf(built.reader())).unwrap()
-		let system = ast.Target.host().system
-		let registry = LaunchRegistry.start()
-		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
-		var away as Option with String
-		if system == ast.TargetSystem.linux 'linux'
-			var engine = launchedEngine(program, reader: built.reader())
-			away = parkedElsewhere(engine, entry: entry)
+	function parkedAt(engine DebugEngine with H, due Count) uses H throws ParkFailure where H implements DebugHost
+		let at = engine.programCounter(engine.thread)
+		if at != due then throw ParkFailure.refused("the program is parked at {hexWord(at)}, not at its entry, {hexWord(due)}")
+	end 'parkedAt'
+
+	enum ParkCheck
+		atEntry
+		pastEnd
+
+		function inspect(mutates engine DebugEngine with H, entry Count) uses H throws ParkFailure where H implements DebugHost
+			match consumes engine.waitLoader(entry) 'loader'
+				parked then break
+				refused(reason) then throw ParkFailure.refused(reason)
+			end 'loader'
+			let due = plus(engine.frameWalk.textBase, by: entry)
+			match self 'check'
+				atEntry then try parkedAt(engine, due: due)
+				pastEnd then try answersNothingPastItsEnd(engine, at: due)
+			end 'check'
+		end 'inspect'
+
+		function checkEngine(mutates engine DebugEngine with H, entry Count) uses H throws ParkFailure where H implements DebugHost
+			try self.inspect(engine, entry: entry) otherwise (failure) 'failed'
+				engine.terminate()
+				throw failure
+			end 'failed'
 			engine.terminate()
-		end 'linux' else if system == ast.TargetSystem.windows 'windows'
-			var engine = windowsEngine(program, reader: built.reader())
-			away = parkedElsewhere(engine, entry: entry)
-			engine.terminate()
-		end 'windows' else 'macos'
-			if system != ast.TargetSystem.macos then panic("a debug session on a host that the debugger does not serve")
-			var engine = macEngine(program, reader: built.reader(), ring: Option.none, registry: registry)
-			away = parkedElsewhere(engine, entry: entry)
-			engine.terminate()
-		end 'macos'
+		end 'checkEngine'
+
+		function onHost(built BuiltProgram, registry LaunchRegistry) throws ParkFailure
+			let program = ProgramLaunch.make(built.exe.path.clone(), arguments: StringArray.create(0))
+			let entry = try codeEntryOf(program.executable, textRva: FrameWalk.textRvaOf(built.reader())) otherwise panic("codeEntryOf found nothing")
+			let system = ast.Target.host().system
+			if system == ast.TargetSystem.linux 'linux'
+				var engine = launchedEngine(program, reader: built.reader())
+				try self.checkEngine(engine, entry: entry)
+			end 'linux' else if system == ast.TargetSystem.windows 'windows'
+				var engine = windowsEngine(program, reader: built.reader())
+				try self.checkEngine(engine, entry: entry)
+			end 'windows' else 'macos'
+				if system != ast.TargetSystem.macos then panic("a debug session on a host that the debugger does not serve")
+				var engine = macEngine(program, reader: built.reader(), ring: SessionRing.unrequested, registry: registry)
+				try self.checkEngine(engine, entry: entry)
+			end 'macos'
+		end 'onHost'
+
+		function run(built BuiltProgram) throws TestFailure
+			let registry = LaunchRegistry.start()
+			if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+			try self.onHost(built, registry: registry) otherwise (failure) 'failed'
+				finishLaunch(built, registry: registry)
+				match consumes failure 'report'
+					refused(why) then panic("{why}")
+					unreadable then try Expect.isTrue(false, message: "the parked program can be read")
+					assertion(failed) then throw failed
+				end 'report'
+				return
+			end 'failed'
+			finishLaunch(built, registry: registry)
+		end 'run'
+	end 'ParkCheck'
+
+	function finishLaunch(built BuiltProgram, consumes registry LaunchRegistry)
 		Scheduler.unpinFromMachine()
 		registry.ended()
 		built.discard()
-		if away.isSome() then panic("{away.unwrap()}")
+	end 'finishLaunch'
+
+	test 'a launch parks the program at the entry of its image'
+		let built = BuiltProgram.build("park-at-entry", source: parkedSource, options: StringArray.create(0))
+		try ParkCheck.atEntry.run(built)
 	end 'a launch parks the program at the entry of its image'
 #endif

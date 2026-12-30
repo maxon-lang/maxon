@@ -16,7 +16,28 @@ let GatherName = "gone"
 // whether what it moves keeps its identity.
 let TriedName = "tried"
 
-typealias MaybeHeldDirectory = core.Option with directory.__HeldDirectory
+// How far `old` has come.
+union OldDirectory
+	notMade
+	made
+	opened(handle directory.__HeldDirectory)
+
+	function isMade() returns bool
+		return match self 'old'
+			made or
+			opened gives true
+			notMade gives false
+		end 'old'
+	end 'isMade'
+
+	function isOpened() returns bool
+		return match self 'old'
+			opened gives true
+			notMade or
+			made gives false
+		end 'old'
+	end 'isOpened'
+end 'OldDirectory'
 
 type Stage
 	let path as filepath.FilePath
@@ -26,8 +47,7 @@ type Stage
 	var into as DirectoryCursor
 	let held as directory.__HeldDirectory
 	var tree as DirectoryCursor
-	var old as MaybeHeldDirectory
-	var hasOld as bool
+	var old as OldDirectory
 	var hasGather as bool
 	// Whether a moved entry keeps its identity here: a file system may number a file by where its name is, as FAT does.
 	let keepsIdentities as bool
@@ -41,7 +61,7 @@ type Stage
 			try held.close() otherwise ignore
 			throw e.of(path, into: into)
 		end 'unmade'
-		return Stage{path: path, name: name, base: base.clone(), into: DirectoryCursor.over(held), held: made.held, tree: DirectoryCursor.over(made.parts.tree), old: MaybeHeldDirectory.none, hasOld: false, hasGather: false, keepsIdentities: made.parts.keepsIdentities}
+		return Stage{path: path, name: name, base: base.clone(), into: DirectoryCursor.over(held), held: made.held, tree: DirectoryCursor.over(made.parts.tree), old: OldDirectory.notMade, hasGather: false, keepsIdentities: made.parts.keepsIdentities}
 	end 'begin'
 
 	// Ensure `gone` exists exclusively below the private directory before any entry is written into `tree`, so removal needs no
@@ -54,20 +74,21 @@ type Stage
 
 	// `old` is made in the third step, where a refusal undoes everything and undoing needs no new directory.
 	function ensureOld(mutates self, mutates steps S) uses S throws __HeldDirectoryError where S implements ExtractionSteps
-		if self.old.isSome() then return
-		if not self.hasOld 'make'
+		if self.old.isOpened() then return
+		if not self.old.isMade() 'make'
 			try madeDirectory(steps, step: ExtractionStep.makePrivate, held: self.held, name: OldName)
-			self.hasOld = true
+			closeOld(exchange(self.old, value: OldDirectory.made))
 		end 'make'
 		let opened = try self.held.openDirectory(OldName)
-		closeHeldOption(exchange(self.old, value: MaybeHeldDirectory.some(opened)))
+		closeOld(exchange(self.old, value: OldDirectory.opened(opened)))
 	end 'ensureOld'
 
 	// Return the held `old` directory, which is already open because a file was set aside into it.
 	function heldOld() returns borrowed directory.__HeldDirectory
 		return match self.old 'opened'
-			some(opened) gives opened
-			none gives panic("Stage.heldOld: no file was set aside")
+			opened(handle) gives handle
+			notMade or
+			made gives panic("Stage.heldOld: no file was set aside")
 		end 'opened'
 	end 'heldOld'
 
@@ -83,8 +104,9 @@ type Stage
 	// Remove the private directory with all that is left in it of `nodes`, and of the third step `rest`.
 	function clear(destructs self, mutates steps S, nodes EntryNodes, rest StageRest) uses S returns Removal where S implements ExtractionSteps
 		self.tree.end()
-		closeHeldOption(self.old)
-		let removal = clearPrivate(steps, within: self.into.root(), base: self.base, held: self.held, name: self.name, nodes: nodes, rest: rest, hasOld: self.hasOld, hasGather: self.hasGather)
+		let hasOld = self.old.isMade()
+		closeOld(self.old)
+		let removal = clearPrivate(steps, within: self.into.root(), base: self.base, held: self.held, name: self.name, nodes: nodes, rest: rest, hasOld: hasOld, hasGather: self.hasGather)
 		self.into.end()
 		return removal
 	end 'clear'
@@ -103,18 +125,19 @@ type Stage
 	// Close the handles and leave the private directory where it is, with all that is in it.
 	function leave(destructs self)
 		self.tree.end()
-		closeHeldOption(self.old)
+		closeOld(self.old)
 		try self.held.close() otherwise ignore
 		self.into.end()
 	end 'leave'
 end 'Stage'
 
-function closeHeldOption(consumes option MaybeHeldDirectory)
-	match consumes option 'opened'
-		some(dir) then try dir.close() otherwise ignore
-		none then return
-	end 'opened'
-end 'closeHeldOption'
+function closeOld(consumes old OldDirectory)
+	match consumes old 'old'
+		opened(handle) then try handle.close() otherwise ignore
+		notMade or
+		made then return
+	end 'old'
+end 'closeOld'
 
 // The handle of the tree in a private directory that has been made, and what the tried move told.
 type StageParts

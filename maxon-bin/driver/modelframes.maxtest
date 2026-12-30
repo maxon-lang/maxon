@@ -6,7 +6,7 @@ let waysTest = "a-function-takes-its-area-where-its-ways-part-and-a-way-that-goe
 
 // functionEnding is the part of the image of the one function whose link name ends in name.
 function functionEnding(linked backend.Linked, name String) returns backend.LinkedSection
-	var found = Option.none as Option with backend.LinkedSection
+	var found = Array.create(0) as Array with backend.LinkedSection
 	for section in linked.sections() 'sections'
 		let isNamed = match section.source 'source'
 			irFunction(linkName, _) gives linkName == name or linkName.endsWith("::{name}")
@@ -15,20 +15,17 @@ function functionEnding(linked backend.Linked, name String) returns backend.Link
 			data gives false
 		end 'source'
 		if not isNamed then continue 'sections'
-		if found.isSome() then panic("model frames: two functions of the image are named {name}")
-		found = Option.some(section.clone())
+		if not found.isEmpty() then panic("model frames: two functions of the image are named {name}")
+		found.push(section.clone())
 	end 'sections'
-	return match consumes found 'found'
-		some(section) gives section
-		none gives panic("model frames: the image holds no function named {name}")
-	end 'found'
+	return try found.pop() otherwise panic("model frames: the image holds no function named {name}")
 end 'functionEnding'
 
 // takeText is where the function name takes its area.
 function takeText(linked backend.Linked, name String) returns String
 	return match functionEnding(linked, name: name).area 'area'
-		some(take) gives takePlaceText(take.place)
-		none gives "nowhere"
+		takes(take) gives takePlaceText(take.place)
+		ordinary gives "nowhere"
 	end 'area'
 end 'takeText'
 
@@ -85,22 +82,22 @@ let subOfWord = 0x81 as Byte
 
 let subFromSp = 0xEC as Byte
 
-// frameBytesOf is what the code at body of the image takes off the stack pointer once it has made its frame record, read from its bytes,
-// and none for code that does not start so.
-function frameBytesOf(code backend.LoadSegment, body Count) returns Option with Count
+// frameBytesOf is what the code at body of the image takes off the stack pointer once it has made its frame record, read from its bytes.
+// Code that does not start so has none to read.
+function frameBytesOf(code backend.LoadSegment, body Count) returns Count throws Miss
 	let at = ir.wrapSub(body, b: code.address)
 	for (i, wanted) in frameRecordCode.enumerated() 'record'
-		if byteOf(code, at: ir.wrapAdd(at, b: i as Count)) != wanted then return Option.none
+		if byteOf(code, at: ir.wrapAdd(at, b: i as Count)) != wanted then throw Miss.notFound
 	end 'record'
 	let sub = ir.wrapAdd(at, b: frameRecordCode.count())
-	if byteOf(code, at: ir.wrapAdd(sub, b: 1)) != subFromSp then return Option.none
-	if byteOf(code, at: sub) == subOfByte then return Option.some(ir.wrapAdd(byteOf(code, at: ir.wrapAdd(sub, b: 2)) as Count, b: pushedAt(code, first: ir.wrapAdd(sub, b: 3))))
-	if byteOf(code, at: sub) != subOfWord then return Option.none
+	if byteOf(code, at: ir.wrapAdd(sub, b: 1)) != subFromSp then throw Miss.notFound
+	if byteOf(code, at: sub) == subOfByte then return ir.wrapAdd(byteOf(code, at: ir.wrapAdd(sub, b: 2)) as Count, b: pushedAt(code, first: ir.wrapAdd(sub, b: 3)))
+	if byteOf(code, at: sub) != subOfWord then throw Miss.notFound
 	var bytes = pushedAt(code, first: ir.wrapAdd(sub, b: 6))
 	for i in 0 upto 4 'immediate'
 		bytes = ir.wrapAdd(bytes, b: (byteOf(code, at: ir.wrapAdd(sub, b: 2 + i)) as Count) shl (8 * i))
 	end 'immediate'
-	return Option.some(bytes)
+	return bytes
 end 'frameBytesOf'
 
 // pushedAt is the bytes that the pushes of saved registers from first on take: push of a register, with a prefix for r8 to r15.
@@ -142,10 +139,7 @@ let heldValuesSource = "let testValues = 24 as Count\n\nlet testRecordBytes = 16
 test 'the stack pointer of a frame lies where its native code has it, for a function with spills and saved registers'
 	let program = modelProgramOfSource("held-values", source: heldValuesSource)
 	let linked = program.image.linked.clone()
-	let native = match consumes frameBytesOf(codeOf(linked), body: functionEnding(linked, name: "testHolds").body) 'native'
-		some(bytes) gives bytes
-		none gives panic("model frames: testHolds makes no frame that the test can read")
-	end 'native'
+	let native = try frameBytesOf(codeOf(linked), body: functionEnding(linked, name: "testHolds").body) otherwise panic("model frames: testHolds makes no frame that the test can read")
 	let outcome = runOnModel(program, file: "held-values", schedule: model.Schedule.roundRobin, steps: model.stepBound, races: model.RaceMode.ends)
 	table.assertEqStr(String.from(outcome.out), expected: "{native}\n", label: "the bytes that a frame takes of its stack on the model, against its native code")
 	if native <= heldInRegisters then panic("model frames: testHolds takes {native} bytes, which hold no value beside the saved registers")
@@ -173,10 +167,9 @@ let leastFrames = 100 as Count
 // checkedFrame holds the stack that the image says that section, the code of the function name, takes to what its native code takes, and is
 // 1, or 0 where the code does not start with a frame that the test can read.
 function checkedFrame(section backend.LinkedSection, name String, code backend.LoadSegment) returns Count
-	let native = frameBytesOf(code, body: section.body)
-	if not native.isSome() then return 0
+	let native = try frameBytesOf(code, body: section.body) otherwise return 0
 	let taken = ir.wrapSub(section.stackBytes, b: section.pushedBytes)
-	if taken != ir.wrapAdd(native.clone().unwrap(), b: returnAndRecordBytes) then panic("model frames: the image says that {name} takes {taken} bytes, and its code takes {native.unwrap()} below its frame record")
+	if taken != ir.wrapAdd(native.clone(), b: returnAndRecordBytes) then panic("model frames: the image says that {name} takes {taken} bytes, and its code takes {native} below its frame record")
 	return 1
 end 'checkedFrame'
 

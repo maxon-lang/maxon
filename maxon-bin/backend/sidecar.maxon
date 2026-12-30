@@ -16,10 +16,11 @@ function sidecarBytes(p ast.Project, modules ast.ModuleIndexes, shells ShellSour
 	let listed = ast.modulesInOutputOrder(p) if modules.isEmpty() else modules.clone()
 	for m in listed 'modules'
 		try firstFile.set(m, value: w.fileCount()) otherwise panic("firstFile: a module past the project's")
-		match shells.slotOf(m) 'shell'
-			some(slot) then addFiles(w, places: places, p: p, m: m, files: shells.filesAt(slot))
-			none then addFiles(w, places: places, p: p, m: m, files: p.moduleAt(m).files)
-		end 'shell'
+		if let slot = try shells.slotOf(m) 'shell'
+			addFiles(w, places: places, p: p, m: m, files: shells.filesAt(slot))
+		end 'shell' else 'none'
+			addFiles(w, places: places, p: p, m: m, files: p.moduleAt(m).files)
+		end 'none'
 	end 'modules'
 	let ids = lines.types.types.writeInto(w)
 	let siteSpans = siteSpansOf(lines)
@@ -56,16 +57,16 @@ function sidecarBytes(p ast.Project, modules ast.ModuleIndexes, shells ShellSour
 		w.addLayoutFigure(f.name, figure: f.figure)
 	end 'contract'
 	var unrecorded = ast.TargetReads.none()
-	w.shares = exchange(shares, value: table.Shares.make(Option.none))
+	w.shares = exchange(shares, value: table.Shares.make(table.ForcedSharing.asWorthwhile))
 	let bytes = w.build(described.buildId, targetTriple: p.targetReadBy(unrecorded).name(), sourceRoot: sidecarRoot(p), compilerVersion: compilerStamp)
-	shares = exchange(w.shares, value: table.Shares.make(Option.none))
+	shares = exchange(w.shares, value: table.Shares.make(table.ForcedSharing.asWorthwhile))
 	return bytes
 end 'sidecarBytes'
 
 // linkedSidecar is the sidecar of the image that linkProgram made of p, whose build keeps its spans and has no shell among its modules, as
 // a compile that reads all of its source has none.
 export function linkedSidecar(p ast.Project, linked Linked) returns ByteArray
-	var shares = table.Shares.make(Option.none)
+	var shares = table.Shares.make(table.ForcedSharing.asWorthwhile)
 	return sidecarBytes(p, modules: ast.ModuleIndexes.create(0), shells: ShellSources.none(), lines: linked.lines.clone(), shares: shares)
 end 'linkedSidecar'
 
@@ -215,16 +216,13 @@ end 'isPlaced'
 // sourcePlacesOf are the directories the sidecar's names are from: the root its header names and the tiers of the compiler
 // that builds it.
 function sourcePlacesOf(p ast.Project) returns mxdbg.MxdbgSourcePlaces
-	return mxdbg.MxdbgSourcePlaces.make(sidecarRoot(p), runtime: p.home.runtime.clone(), library: p.home.library.clone(), scriptlib: p.home.scriptlib.clone())
+	return p.home.sourcePlaces(sidecarRoot(p))
 end 'sourcePlacesOf'
 
 // recordedName is how the sidecar names the file at path of module m: a file of a staged copy by the file it was copied from,
 // since the header names the root of the original and the copy is deleted when the run ends.
 function recordedName(places mxdbg.MxdbgSourcePlaces, p ast.Project, m Count, path String) returns String
-	let authored = match consumes project.authoredPath(p, path: path) 'authored'
-		some(original) gives original
-		none gives path.clone()
-	end 'authored'
+	let authored = try project.authoredPath(p, path: path) otherwise path.clone()
 	return places.recordedName(authored, tier: sourceTierOf(p.moduleAt(m).tier.layer()))
 end 'recordedName'
 
@@ -252,16 +250,19 @@ type SourcePlace
 		if span == ir.noSpan then return SourcePlace.none()
 		let m = ast.modIndex(ir.spanModule(origins, s: span))
 		if m >= p.moduleCount() or isCompilerWritten(p, origins: origins, span: span) then return SourcePlace.none()
-		if p.moduleAt(m).files.count() == 0 and not shells.slotOf(m).isSome() then return SourcePlace.none()
+		if p.moduleAt(m).files.count() == 0 'shell'
+			let slot = try shells.slotOf(m) otherwise return SourcePlace.none()
+			let first = try firstFile.get(m) otherwise panic("firstFile: index out of range")
+			return SourcePlace.inText(shells.linesAt(slot), files: shells.filesAt(slot), first: first, offset: ir.spanPlace(p, origins: origins, s: span))
+		end 'shell'
 		return SourcePlace.at(p, shells: shells, m: m, offset: ir.spanPlace(p, origins: origins, s: span), firstFile: firstFile)
 	end 'of'
 
 	// at is the place of offset in the text of module m.
 	static function at(p ast.Project, shells ShellSources, m Count, offset diag.U32, firstFile project.CountList) returns SourcePlace
 		let first = try firstFile.get(m) otherwise panic("firstFile: index out of range")
-		match shells.slotOf(m) 'shell'
-			some(slot) then return SourcePlace.inText(shells.linesAt(slot), files: shells.filesAt(slot), first: first, offset: offset)
-			none then break
+		if let slot = try shells.slotOf(m) 'shell'
+			return SourcePlace.inText(shells.linesAt(slot), files: shells.filesAt(slot), first: first, offset: offset)
 		end 'shell'
 		if p.moduleAt(m).files.count() == 0 then return SourcePlace.none()
 		return SourcePlace.inText(p.moduleAt(m).tree.lineTable, files: p.moduleAt(m).files, first: first, offset: offset)
@@ -374,11 +375,11 @@ type ShellSources
 		files.push(exchange(joined.files, value: ast.FileSpanList.create(0)))
 	end 'read'
 
-	function slotOf(m Count) returns Option with Count
+	function slotOf(m Count) returns Count throws Miss
 		for slot in 0 upto modules.count() 'shells'
-			if modules.get(slot) == m then return Option.some(slot)
+			if modules.get(slot) == m then return slot
 		end 'shells'
-		return Option.none
+		throw Miss.notFound
 	end 'slotOf'
 
 	function linesAt(slot Count) returns borrowed ast.LineTable
@@ -653,11 +654,11 @@ type CoveredSpans
 		return role
 	end 'noteRow'
 
-	// firstRowOf is the code of the first live row that carries the span of point, of module m, or none.
-	function firstRowOf(m Count, point ast.Point) returns Option with Count
+	// firstRowOf is the code of the first live row that carries the span of point, of module m, and throws where none does.
+	function firstRowOf(m Count, point ast.Point) returns Count throws Miss
 		var slot as Count
-		if not firstRows.find(pointKey(m, point: point), slot: slot) then return Option.none
-		return Option.some(firstRows.valueAt(slot))
+		if not firstRows.find(pointKey(m, point: point), slot: slot) then throw Miss.notFound
+		return firstRows.valueAt(slot)
 	end 'firstRowOf'
 end 'CoveredSpans'
 
@@ -685,13 +686,13 @@ function writeCoverage(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellS
 		var codes = Array.create(0) as Array with mxdbg.MxdbgIndex
 		var live = Array.create(0) as Array with bool
 		for point in p.moduleAt(m).points.points 'live'
-			let found = covered.firstRowOf(m, point: point)
-			live.push(found.isSome())
-			let code = match consumes found 'code'
-				some(at) gives mxdbg.mxdbgWord(at)
-				none gives 0 as mxdbg.MxdbgIndex
-			end 'code'
-			codes.push(code)
+			if let at = try covered.firstRowOf(m, point: point) 'found'
+				live.push(true)
+				codes.push(mxdbg.mxdbgWord(at))
+			end 'found' else 'absent'
+				live.push(false)
+				codes.push(0)
+			end 'absent'
 		end 'live'
 		let eliminated = eliminatedPoints(p.moduleAt(m).points.owners, live: live)
 		for i in 0 upto p.moduleAt(m).points.points.count() 'points'

@@ -50,9 +50,8 @@ end 'imageFileName'
 export function compilerOfRun(runScratch FilePath) returns FilePath throws ReplaceError
 	let copy = runScratch.join(imageFileName())
 	if File.exists(copy) then return copy
-	let start = project.homeStart()
-	if not start.isSome() then panic("checkout: {imageGoneText}")
-	try replaceWhole(project.homeStartFileOf(copy), bytes: start.unwrap().toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter)
+	let start = try project.homeStart() otherwise panic("checkout: {imageGoneText}")
+	try replaceWhole(project.homeStartFileOf(copy), bytes: start.toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter)
 	let own = try Process.executablePath() otherwise panic("checkout: {imageGoneText}")
 	let image = try File.readBinary(own) otherwise panic("checkout: the running image cannot read its own executable")
 	try replaceWhole(copy, bytes: image, mode: FilePermission.executable, sweep: BesideSweep.byWriter)
@@ -98,33 +97,38 @@ export type PinnedRelease
 	end 'isRunning'
 end 'PinnedRelease'
 
-// pinnedReleaseOf is the release that the checkout at root pins, none where root is no checkout or pins none.
-function pinnedReleaseOf(root FilePath) returns Option with PinnedRelease
-	if not isCheckout(root) then return Option.none
+// pinnedReleaseOf is the release that the checkout at root pins, and throws Miss where root is no checkout or pins none.
+function pinnedReleaseOf(root FilePath) returns PinnedRelease throws Miss
+	if not isCheckout(root) then throw Miss.notFound
 	let pin = root.join(FilePath.fromSlash(releasePinPath))
-	let text = try File.readText(pin) otherwise return Option.none
+	let text = try File.readText(pin) otherwise throw Miss.notFound
 	let tag = text.trim().clone()
-	if tag.isEmpty() then return Option.none
+	if tag.isEmpty() then throw Miss.notFound
 	let staging = root.join(FilePath.fromSlash(releaseSlotDirectory)).join("{stagedLibraryPrefix}{tag}-{ast.Target.host().name()}")
-	return Option.some(PinnedRelease.make(root.clone(), tag: tag, output: "{releaseSlotDirectory}/{imageFileName()}", compiler: staging.join(imageFileName())))
+	return PinnedRelease.make(root.clone(), tag: tag, output: "{releaseSlotDirectory}/{imageFileName()}", compiler: staging.join(imageFileName()))
 end 'pinnedReleaseOf'
 
 // runnerOfTasks is the release that runs the file of tasks of the checkout at root, whichever compiler was asked: the one the checkout
-// pins. It is none where root is no checkout or pins none, and where the running compiler, of the given version, is that release.
-export function runnerOfTasks(root FilePath, version String) returns Option with PinnedRelease
-	let pinned = pinnedReleaseOf(root)
-	if not pinned.isSome() then return Option.none
-	let release = pinned.unwrap()
-	return Option.none if release.isRunning(version) else Option.some(release)
+// pins. It throws Miss where root is no checkout or pins none, and where the running compiler, of the given version, is that release.
+export function runnerOfTasks(root FilePath, version String) returns PinnedRelease throws Miss
+	let release = try pinnedReleaseOf(root)
+	if release.isRunning(version) then throw Miss.notFound
+	return release
 end 'runnerOfTasks'
 
-// releaseOfTasks is the release that judges the file at path as it runs it (runnerOfTasks), none for a file that is no checkout's own
-// file of tasks.
-export function releaseOfTasks(path String, version String) returns Option with PinnedRelease
-	if not path.endsWith(project.taskFileExtension) then return Option.none
-	let file = try FilePath.from(project.absolutePath(path)) otherwise return Option.none
-	let root = try file.parent() otherwise return Option.none
-	return runnerOfTasks(root, version: version)
+// judgesByPin is whether a pinned release judges the file at path (releaseOfTasks).
+export function judgesByPin(path String, version String) returns bool
+	_ = try releaseOfTasks(path, version: version) otherwise return false
+	return true
+end 'judgesByPin'
+
+// releaseOfTasks is the release that judges the file at path as it runs it (runnerOfTasks), and throws Miss for a file that is no
+// checkout's own file of tasks.
+export function releaseOfTasks(path String, version String) returns PinnedRelease throws Miss
+	if not path.endsWith(project.taskFileExtension) then throw Miss.notFound
+	let file = try FilePath.from(project.absolutePath(path)) otherwise throw Miss.notFound
+	let root = try file.parent() otherwise throw Miss.notFound
+	return try runnerOfTasks(root, version: version)
 end 'releaseOfTasks'
 
 function isRunningImage(slot FilePath) returns bool

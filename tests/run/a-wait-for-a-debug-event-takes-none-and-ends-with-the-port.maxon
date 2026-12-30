@@ -26,31 +26,55 @@ function waited(mutates port DebugPort) returns Promise with DebugPortArrival
 	end 'next'
 end 'waited'
 
-// taken gives the event that waits after a wait said so, none where the wait brought none.
-function taken(mutates port DebugPort) returns Option with DebugPortEvent
-	return match consumes port.nextEvent() 'next'
-		came(event) gives Option.some(event)
-		awaited(arrival) gives nothingAfter(arrival)
+enum EventMiss implements Error
+	notBrought
+end 'EventMiss'
+
+enum ExitMiss implements Error
+	notExited
+end 'ExitMiss'
+
+// Run is how far the debuggee has got: still going, or ended with its exit code.
+union Run
+	going
+	exited(code DebuggeeExitCode)
+
+	function isGoing() returns bool
+		return match self 'run'
+			going gives true
+			exited gives false
+		end 'run'
+	end 'isGoing'
+
+	function exitCode() returns DebuggeeExitCode
+		return match self 'run'
+			going gives panic("the debuggee has not ended")
+			exited(code) gives code
+		end 'run'
+	end 'exitCode'
+end 'Run'
+
+// taken gives the event that waits after a wait said so, and throws where the wait brought none.
+function taken(mutates port DebugPort) returns DebugPortEvent throws EventMiss
+	match consumes port.nextEvent() 'next'
+		came(event) then return event
+		awaited(arrival) then arrival.cancel()
 	end 'next'
+	throw EventMiss.notBrought
 end 'taken'
 
-function nothingAfter(consumes arrival Promise with DebugPortArrival) returns Option with DebugPortEvent
-	arrival.cancel()
-	return Option.none
-end 'nothingAfter'
-
-// answered answers the event the port holds, and gives the debuggee's exit code where that was its exit.
-function answered(port DebugPort, event DebugPortEvent) returns Option with DebuggeeExitCode
+// answered answers the event the port holds, gives the debuggee's exit code where that was its exit, and throws for any other.
+function answered(port DebugPort, event DebugPortEvent) returns DebuggeeExitCode throws ExitMiss
 	if not port.continueEvent(DebugDisposition.handled) then panic("the event cannot be continued")
-	return match event 'event'
-		processExited(_, exitCode) gives Option.some(exitCode)
+	match event 'event'
+		processExited(_, exitCode) then return exitCode
 		timedOut or
 		processCreated or
 		threadCreated or
 		threadExited or
 		libraryLoaded or
 		exception or
-		other gives Option.none
+		other then throw ExitMiss.notExited
 	end 'event'
 end 'answered'
 
@@ -67,19 +91,19 @@ function drive() returns ExitCode
 	print("the other member won {winner == 1}\n")
 	let other = try waits.remove(winner) otherwise panic("the winner is a member")
 	_ = await other
-	_ = answered(port, event: first)
+	try answered(port, event: first) otherwise ignore
 	let beaten = try waits.pop() otherwise panic("the beaten wait is a member")
 	print("the beaten wait saw the event {await beaten == DebugPortArrival.queued}\n")
 	var empty = 0 as Count
-	var code = Option.none as Option with DebuggeeExitCode
-	while not code.isSome() 'events'
+	var run = Run.going
+	while run.isGoing() 'events'
 		match consumes port.nextEvent() 'next'
-			came(event) then code = answered(port, event: event)
-			awaited(arrival) then empty = try empty + broughtNone(port, arrival: arrival, code: code) otherwise panic("too many waits")
+			came(event) then answeredInto(port, event: event, run: run)
+			awaited(arrival) then empty = try empty + broughtNone(port, arrival: arrival, run: run) otherwise panic("too many waits")
 		end 'next'
 	end 'events'
 	print("waits that brought no event: {empty}\n")
-	print("exited {code.unwrap()}\n")
+	print("exited {run.exitCode()}\n")
 	let parked = waited(port)
 	Scheduler.yield()
 	port.close()
@@ -88,18 +112,17 @@ function drive() returns ExitCode
 	return 0
 end 'drive'
 
-// broughtNone awaits a wait, answers the event it brought, whose exit code goes to code, and is 1 where it brought none.
-function broughtNone(mutates port DebugPort, consumes arrival Promise with DebugPortArrival, mutates code Option with DebuggeeExitCode) returns Count
+// broughtNone awaits a wait, answers the event it brought, whose exit goes to run, and is 1 where it brought none.
+function broughtNone(mutates port DebugPort, consumes arrival Promise with DebugPortArrival, mutates run Run) returns Count
 	if await arrival != DebugPortArrival.queued then panic("a wait for the debuggee's next event ended without one")
-	return match consumes taken(port) 'taken'
-		some(event) gives answeredInto(port, event: event, code: code)
-		none gives 1
-	end 'taken'
+	let event = try taken(port) otherwise return 1
+	answeredInto(port, event: event, run: run)
+	return 0
 end 'broughtNone'
 
-function answeredInto(port DebugPort, event DebugPortEvent, mutates code Option with DebuggeeExitCode) returns Count
-	code = answered(port, event: event)
-	return 0
+function answeredInto(port DebugPort, event DebugPortEvent, mutates run Run)
+	let code = try answered(port, event: event) otherwise return
+	run = Run.exited(code)
 end 'answeredInto'
 
 function main() returns ExitCode

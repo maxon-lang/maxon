@@ -59,12 +59,12 @@ type GreensMade
 	end 'made'
 
 	function ended(mutates self, record Count, id Count)
-		if not live.remove(record).holds(id) then panic("model: the green thread {id} at {record:x}, which nothing made, is over")
+		if not (try (live.remove(record) == id) otherwise false) then panic("model: the green thread {id} at {record:x}, which nothing made, is over")
 		over.insert(record, value: id)
 	end 'ended'
 
 	function letGo(mutates self, record Count)
-		if not over.remove(record).isSome() then panic("model: a thread lets go of a green thread at {record:x} that is not over")
+		_ = try over.remove(record) otherwise panic("model: a thread lets go of a green thread at {record:x} that is not over")
 	end 'letGo'
 end 'GreensMade'
 
@@ -86,7 +86,7 @@ extension Machine
 			self.gap(GapKind.unmodelled, what: "a return at {slot:x}, where the last call made returns at {held.slot:x}")
 			return
 		end 'elsewhere'
-		if value == held.address or not linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt)).holds(value) then return
+		if value == held.address or not self.isReturnPreempt(value) then return
 		thread.frames.heldReturns.push(HeldReturn.make(slot, address: held.address, top: true))
 	end 'returnTaken'
 
@@ -111,8 +111,12 @@ extension Machine
 	end 'handlerLeft'
 
 	function isPreemptStart(pc Count) returns bool
-		return linked.resolve(ir.rtSymbol(ir.Rt.rtAsyncPreempt)).holds(pc)
+		return try (linked.resolve(ir.rtSymbol(ir.Rt.rtAsyncPreempt)) == pc) otherwise false
 	end 'isPreemptStart'
+
+	function isReturnPreempt(pc Count) returns bool
+		return try (linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt)) == pc) otherwise false
+	end 'isReturnPreempt'
 
 	// storedRelease follows what a store with a release of the running thread says: that the stack which it moves has gone, by the place in its
 	// system record, and that it lets go of a green thread that is over, by the one in its context.
@@ -139,18 +143,10 @@ extension Machine
 		return program.symbolOf(code) == name
 	end 'isFunction'
 
-	// awaits has the run note the first entry of a function of mark, and begin its search there.
-	function awaits(mutates self, consumes mark Option with SearchMark)
-		match consumes mark 'mark'
-			some(found) then awaited = found.functions.clone()
-			none then return
-		end 'mark'
-	end 'awaits'
-
 	// searchBegins is the first entry of an awaited function, from which the run's search draws the places of its knobs.
 	function searchBegins(mutates self)
 		awaited = FunctionNumbers.create(0)
-		markedAt = Option.some(switchPoints)
+		markedAt = MarkReached.reachedAt(switchPoints)
 		system.scheduler.searchBegins()
 		memory.stores.begins()
 		system.files.net.begins()
@@ -175,7 +171,7 @@ extension Machine
 	// stack switches it: all that this one called has returned then.
 	function greenLeft(mutates self)
 		if not holding.follows or not self.runnerSwitches() then return
-		let note = thread.frames.note.clone().unwrap()
+		let note = try thread.frames.note.note() otherwise panic("model: a green thread is over on a stack that the machine saw nothing start on")
 		holding.greens.ended(note.green, id: note.number)
 		thread.left = note.green
 		let context = self.peekWord(thread.locals.context)

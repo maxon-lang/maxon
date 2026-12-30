@@ -27,7 +27,7 @@ union SpecAsk
 	search(query String, page specregistry.SearchPageNumber)
 	add(root FilePath, request specregistry.AddRequest)
 	outdated(root FilePath)
-	update(root FilePath, only Option with String)
+	update(root FilePath, only specregistry.UpdatedSpecs)
 end 'SpecAsk'
 
 // ----- The tools -----
@@ -59,11 +59,21 @@ end 'specPlanOf'
 function specAskOf(which SpecTool, doc JsonDoc, given JsonNodeId) returns SpecAsk throws specregistry.SpecFault
 	match which 'tool'
 		search then return SpecAsk.search(try specQueryOf(doc, given: given), page: searchPageOf(doc, given: given))
-		add then return SpecAsk.add(try specRootOf(doc, given: given), request: try specregistry.AddRequest.make(textOf(doc, given: given, name: SpecArgument), version: givenTextOf(doc, given: given, name: VersionArgument)))
+		add then return try specAddAskOf(doc, given: given)
 		outdated then return SpecAsk.outdated(try specRootOf(doc, given: given))
 		update then return SpecAsk.update(try specRootOf(doc, given: given), only: try updatedSpecOf(doc, given: given))
 	end 'tool'
 end 'specAskOf'
+
+function specAddAskOf(doc JsonDoc, given JsonNodeId) returns SpecAsk throws specregistry.SpecFault
+	let root = try specRootOf(doc, given: given)
+	let spec = textOf(doc, given: given, name: SpecArgument)
+	var asked = specregistry.AskedVersion.latest
+	if let version = try givenTextOf(doc, given: given, name: VersionArgument) 'named'
+		asked = specregistry.AskedVersion.named(version)
+	end 'named'
+	return SpecAsk.add(root, request: try specregistry.AddRequest.make(spec, version: asked))
+end 'specAddAskOf'
 
 function specQueryOf(doc JsonDoc, given JsonNodeId) returns String throws specregistry.SpecFault
 	let query = textOf(doc, given: given, name: QueryArgument)
@@ -76,23 +86,19 @@ function searchPageOf(doc JsonDoc, given JsonNodeId) returns specregistry.Search
 	return try wholeOf(doc, given: given, name: PageArgument) as specregistry.SearchPageNumber otherwise panic("searchPageOf: '{PageArgument}' was checked to be a page")
 end 'searchPageOf'
 
-function updatedSpecOf(doc JsonDoc, given JsonNodeId) returns Option with String throws specregistry.SpecFault
-	match givenTextOf(doc, given: given, name: SpecArgument) 'named'
-		some(spec) then return Option.some((try specregistry.AddRequest.make(spec.clone(), version: Option.none)).spec.clone())
-		none then return Option.none
-	end 'named'
+function updatedSpecOf(doc JsonDoc, given JsonNodeId) returns specregistry.UpdatedSpecs throws specregistry.SpecFault
+	let spec = try givenTextOf(doc, given: given, name: SpecArgument) otherwise return specregistry.UpdatedSpecs.every
+	return specregistry.UpdatedSpecs.only((try specregistry.AddRequest.make(spec.clone(), version: specregistry.AskedVersion.latest)).spec.clone())
 end 'updatedSpecOf'
 
-function givenTextOf(doc JsonDoc, given JsonNodeId, name String) returns Option with String
-	if not doc.hasChild(given, key: name) then return Option.none
-	return Option.some(textOf(doc, given: given, name: name))
+function givenTextOf(doc JsonDoc, given JsonNodeId, name String) returns String throws Miss
+	if not doc.hasChild(given, key: name) then throw Miss.notFound
+	return textOf(doc, given: given, name: name)
 end 'givenTextOf'
 
 function specRootOf(doc JsonDoc, given JsonNodeId) returns FilePath throws specregistry.SpecFault
-	match givenTextOf(doc, given: given, name: PathArgument) 'start'
-		some(named) then return __SpecCopy.root(try existingPathOf(named))
-		none then return __SpecCopy.root(try specregistry.workingDirectory())
-	end 'start'
+	let named = try givenTextOf(doc, given: given, name: PathArgument) otherwise return __SpecCopy.root(try specregistry.workingDirectory())
+	return __SpecCopy.root(try existingPathOf(named))
 end 'specRootOf'
 
 // A path that names nothing is refused, since `spec_add` would make its directories.
@@ -134,10 +140,15 @@ function flowOutcome(mutates registry specregistry.Registry, ask SpecAsk) return
 	end 'ask'
 end 'flowOutcome'
 
+union SpecStop
+	unstopped
+	stopped(deadlineMs DurationMs)
+end 'SpecStop'
+
 // specReply is the answer of a call of tool. `stoppedAt` is the deadline of a call that ran past it and had its requests
 // stopped: the report that the flow gave all the same is answered, since it says what was written, rows that are not whole
 // saying that the deadline ended them, and a flow that gave none is that refusal alone.
-function specReply(tool String, consumes outcome SpecOutcome, stoppedAt Option with DurationMs) returns jsonrpc.Reply
+function specReply(tool String, consumes outcome SpecOutcome, stoppedAt SpecStop) returns jsonrpc.Reply
 	match consumes outcome 'outcome'
 		found(page) then return searchReply(tool, found: page)
 		added(report) then return addReply(tool, report: report)
@@ -146,20 +157,20 @@ function specReply(tool String, consumes outcome SpecOutcome, stoppedAt Option w
 	end 'outcome'
 end 'specReply'
 
-function listedReply(tool String, consumes rows specregistry.SpecRows, stoppedAt Option with DurationMs) returns jsonrpc.Reply
-	if not rows.stopped.isSome() then return rowsReply(tool, rows: rows)
+function listedReply(tool String, consumes rows specregistry.SpecRows, stoppedAt SpecStop) returns jsonrpc.Reply
+	if not rows.stopped.isStopped() then return rowsReply(tool, rows: rows)
 	var listing = rows
 	match stoppedAt 'late'
-		some(deadlineMs) then listing.stopped = Option.some(specregistry.SpecFault.localFailure(specDeadlineProblem(deadlineMs)))
-		none then break
+		stopped(deadlineMs) then listing.stopped = specregistry.RowsEnd.stopped(specregistry.SpecFault.localFailure(specDeadlineProblem(deadlineMs)))
+		unstopped then break
 	end 'late'
 	return rowsReply(tool, rows: listing)
 end 'listedReply'
 
-function refusedReply(tool String, problem String, stoppedAt Option with DurationMs) returns jsonrpc.Reply
+function refusedReply(tool String, problem String, stoppedAt SpecStop) returns jsonrpc.Reply
 	return match stoppedAt 'late'
-		some(deadlineMs) gives specFailure(tool, problem: specDeadlineProblem(deadlineMs))
-		none gives specFailure(tool, problem: problem)
+		stopped(deadlineMs) gives specFailure(tool, problem: specDeadlineProblem(deadlineMs))
+		unstopped gives specFailure(tool, problem: problem)
 	end 'late'
 end 'refusedReply'
 
@@ -196,7 +207,7 @@ function rowsReply(tool String, rows specregistry.SpecRows) returns jsonrpc.Repl
 	var doc = JsonDoc.create()
 	var structured = answerOf(tool, doc: doc)
 	specregistry.putSpecRows(doc, fields: structured, rows: rows, bounds: specBounds())
-	return toolReply(structured, doc: doc, isError: rows.stopped.isSome())
+	return toolReply(structured, doc: doc, isError: rows.stopped.isStopped())
 end 'rowsReply'
 
 function specBounds() returns specregistry.ReportBounds

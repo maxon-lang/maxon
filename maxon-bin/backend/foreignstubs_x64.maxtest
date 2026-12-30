@@ -45,11 +45,11 @@ end 'goldenEpilogue'
 // ResultCase is a result type with the code a stub keeps it with while GetLastError runs, and the code that widens it
 // once it is loaded back.
 type ResultCase
-	var result as Option with ast.CType
+	var result as StubReturn
 	var keep as String
 	var widen as String
 
-	static function make(consumes result Option with ast.CType, keep String, widen String) returns ResultCase
+	static function make(consumes result StubReturn, keep String, widen String) returns ResultCase
 		return ResultCase{result: result, keep: keep.clone(), widen: widen.clone()}
 	end 'make'
 end 'ResultCase'
@@ -63,23 +63,23 @@ let keepFloat = "66 48 0f 7e c0 48 89 45 f0"
 
 function resultCases() returns ResultCases
 	var cases = ResultCases.create(0)
-	cases.push(ResultCase.make(Option.none, keep: "", widen: ""))
+	cases.push(ResultCase.make(StubReturn.void, keep: "", widen: ""))
 	// shl r8 and sar r8 by 64 less the width.
-	cases.push(ResultCase.make(Option.some(ast.CType.int8), keep: keepWord, widen: "49 c1 e0 38 49 c1 f8 38"))
-	cases.push(ResultCase.make(Option.some(ast.CType.int16), keep: keepWord, widen: "49 c1 e0 30 49 c1 f8 30"))
-	cases.push(ResultCase.make(Option.some(ast.CType.int32), keep: keepWord, widen: "49 c1 e0 20 49 c1 f8 20"))
-	cases.push(ResultCase.make(Option.some(ast.CType.int64), keep: keepWord, widen: ""))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.int8), keep: keepWord, widen: "49 c1 e0 38 49 c1 f8 38"))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.int16), keep: keepWord, widen: "49 c1 e0 30 49 c1 f8 30"))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.int32), keep: keepWord, widen: "49 c1 e0 20 49 c1 f8 20"))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.int64), keep: keepWord, widen: ""))
 	// shl r8 and shr r8.
-	cases.push(ResultCase.make(Option.some(ast.CType.uint8), keep: keepWord, widen: "49 c1 e0 38 49 c1 e8 38"))
-	cases.push(ResultCase.make(Option.some(ast.CType.uint16), keep: keepWord, widen: "49 c1 e0 30 49 c1 e8 30"))
-	cases.push(ResultCase.make(Option.some(ast.CType.uint32), keep: keepWord, widen: "49 c1 e0 20 49 c1 e8 20"))
-	cases.push(ResultCase.make(Option.some(ast.CType.uint64), keep: keepWord, widen: ""))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.uint8), keep: keepWord, widen: "49 c1 e0 38 49 c1 e8 38"))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.uint16), keep: keepWord, widen: "49 c1 e0 30 49 c1 e8 30"))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.uint32), keep: keepWord, widen: "49 c1 e0 20 49 c1 e8 20"))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.uint64), keep: keepWord, widen: ""))
 	// and r8, 255; setne r8b; movzx r8, r8b
-	cases.push(ResultCase.make(Option.some(ast.CType.byteBool), keep: keepWord, widen: "49 81 e0 ff 00 00 00 41 0f 95 c0 4d 0f b6 c0"))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.byteBool), keep: keepWord, widen: "49 81 e0 ff 00 00 00 41 0f 95 c0 4d 0f b6 c0"))
 	// shl r8, 32; shr r8, 32
-	cases.push(ResultCase.make(Option.some(ast.CType.float32), keep: keepFloat, widen: "49 c1 e0 20 49 c1 e8 20"))
-	cases.push(ResultCase.make(Option.some(ast.CType.float64), keep: keepFloat, widen: ""))
-	cases.push(ResultCase.make(Option.some(ast.CType.pointer), keep: keepWord, widen: ""))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.float32), keep: keepFloat, widen: "49 c1 e0 20 49 c1 e8 20"))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.float64), keep: keepFloat, widen: ""))
+	cases.push(ResultCase.make(StubReturn.scalar(ast.CType.pointer), keep: keepWord, widen: ""))
 	return cases
 end 'resultCases'
 
@@ -98,7 +98,7 @@ test 'a stub of no arguments widens every result type after GetLastError and err
 		emitHex(golden, hex: "41 ff d3") // call r11
 		if case.keep != "" then emitHex(golden, hex: case.keep)
 		goldenErrors(golden)
-		if case.result.isSome() 'loaded'
+		if case.result.hasValue() 'loaded'
 			emitHex(golden, hex: "4c 8b 45 f0") // mov r8, [rbp-16]
 			if case.widen != "" then emitHex(golden, hex: case.widen)
 		end 'loaded' else 'none'
@@ -197,7 +197,7 @@ test 'a stub passes records in registers and on the stack by their size, copies 
 	emitHex(golden, hex: "48 89 47 08") // mov [rdi+8], rax
 	emitHex(golden, hex: "4d 31 c0") // xor r8, r8
 	goldenEpilogue(golden)
-	expectStubCode(ast.ForeignSignature.make(args, result: Option.some(naturalRecord([i64, i64]))), golden: golden)
+	expectStubCode(ast.ForeignSignature.make(args, result: ast.CResult.value(naturalRecord([i64, i64]))), golden: golden)
 end 'a stub passes records in registers and on the stack by their size, copies the others into its frame, and stores a result from there'
 
 test 'a stub stores a record that comes back in rax by its own bytes'
@@ -213,7 +213,7 @@ test 'a stub stores a record that comes back in rax by its own bytes'
 	emitHex(golden, hex: "89 07") // mov dword ptr [rdi], eax
 	emitHex(golden, hex: "4d 31 c0") // xor r8, r8
 	goldenEpilogue(golden)
-	expectStubCode(ast.ForeignSignature.make(ast.CValues.create(0), result: Option.some(naturalRecord([ast.CType.float32]))), golden: golden)
+	expectStubCode(ast.ForeignSignature.make(ast.CValues.create(0), result: ast.CResult.value(naturalRecord([ast.CType.float32]))), golden: golden)
 end 'a stub stores a record that comes back in rax by its own bytes'
 
 // StubTarget is the C function a check calls: one of a library, whose handle the program keeps in the data at slot, or one
@@ -231,6 +231,11 @@ end 'StubArg'
 
 typealias StubArgs = Array with StubArg
 
+union ExpectedError
+	ignored
+	matchesCode(code FullRangeInt)
+end 'ExpectedError'
+
 // RunCheck is a call through the stub of a signature and the words it must give: the result, and errno and GetLastError
 // after it where they are known. The bytes are those of a result that is a record.
 type RunCheck
@@ -238,18 +243,18 @@ type RunCheck
 	var signature as ast.ForeignSignature
 	var args as StubArgs
 	var result as FullRangeInt
-	var errnoAfter as Option with FullRangeInt
-	var lastErrorAfter as Option with FullRangeInt
+	var errnoAfter as ExpectedError
+	var lastErrorAfter as ExpectedError
 	var bytes as String
 
-	static function make(consumes target StubTarget, consumes signature ast.ForeignSignature, consumes args StubArgs, result FullRangeInt, consumes errnoAfter Option with FullRangeInt = Option.none, consumes lastErrorAfter Option with FullRangeInt = Option.none) returns RunCheck
+	static function make(consumes target StubTarget, consumes signature ast.ForeignSignature, consumes args StubArgs, result FullRangeInt, consumes errnoAfter ExpectedError = ExpectedError.ignored, consumes lastErrorAfter ExpectedError = ExpectedError.ignored) returns RunCheck
 		return RunCheck{target: target, signature: signature, args: args, result: result, errnoAfter: errnoAfter, lastErrorAfter: lastErrorAfter, bytes: ""}
 	end 'make'
 
 	// ofRecords is the call of a function with argument values, whose result is a record of the bytes.
 	static function ofRecords(consumes target StubTarget, consumes values ast.CValues, consumes args StubArgs, result ast.CValue, bytes String) returns RunCheck
 		if bytes.byteLength() != result.size then panic("the bytes of a record are not as many as it has")
-		var check = RunCheck.make(target, signature: ast.ForeignSignature.make(values, result: Option.some(result.clone())), args: args, result: 0)
+		var check = RunCheck.make(target, signature: ast.ForeignSignature.make(values, result: ast.CResult.value(result.clone())), args: args, result: 0)
 		check.bytes = bytes.clone()
 		return check
 	end 'ofRecords'
@@ -312,7 +317,7 @@ let eightSingle = 0x41000000
 let twoAndAHalfSingle = 0x40200000
 
 function ownSignature(args CTypes, result ast.CType) returns ast.ForeignSignature
-	return stubSignature(args, result: Option.some(result))
+	return stubSignature(args, result: StubReturn.scalar(result))
 end 'ownSignature'
 
 function libraryCall(slot String, name String, args CTypes, result ast.CType, values StubArgs, expected FullRangeInt) returns RunCheck
@@ -501,12 +506,12 @@ function pushRecordChecks(mutates checks RunChecks)
 	let d = ast.CType.float64
 	let word = ast.CValue.scalar(i64)
 	let letterC = 99
-	checks.push(RunCheck.make(StubTarget.own(thirdByte.clone()), signature: ast.ForeignSignature.make([bytesRecord(3)], result: Option.some(word.clone())), args: [StubArg.text(letters(3))], result: letterC))
-	checks.push(RunCheck.make(StubTarget.own(copyAlignment.clone()), signature: ast.ForeignSignature.make([bytesRecord(3), bytesRecord(24)], result: Option.some(word.clone())), args: [StubArg.text(letters(3)), StubArg.text(letters(24))], result: 0))
+	checks.push(RunCheck.make(StubTarget.own(thirdByte.clone()), signature: ast.ForeignSignature.make([bytesRecord(3)], result: ast.CResult.value(word.clone())), args: [StubArg.text(letters(3))], result: letterC))
+	checks.push(RunCheck.make(StubTarget.own(copyAlignment.clone()), signature: ast.ForeignSignature.make([bytesRecord(3), bytesRecord(24)], result: ast.CResult.value(word.clone())), args: [StubArg.text(letters(3)), StubArg.text(letters(24))], result: 0))
 	let all = [bytesRecord(24), word.clone(), naturalRecord([i64, d]), naturalRecord([i32, f]), naturalRecord([f, f, f]), ast.CValue.scalar(d), bytesRecord(2)]
 	let given = [StubArg.text(letters(24)), StubArg.word(1000), StubArg.text("ABCDEFGHIJKLMNOP"), StubArg.text("01234567"), StubArg.text(letters(12)), StubArg.word(twoAndAHalfBits), StubArg.text("yz")]
 	// x, 1000, P, 7, l, 0x4004 and z.
-	checks.push(RunCheck.make(StubTarget.own(lastBytes.clone()), signature: ast.ForeignSignature.make(all, result: Option.some(word.clone())), args: given, result: 120 + 1000 + 80 + 55 + 108 + 0x4004 + 122))
+	checks.push(RunCheck.make(StubTarget.own(lastBytes.clone()), signature: ast.ForeignSignature.make(all, result: ast.CResult.value(word.clone())), args: given, result: 120 + 1000 + 80 + 55 + 108 + 0x4004 + 122))
 	for size in [3, 5, 16, 24, 63, 64, 65, longRecord] 'inMemory'
 		checks.push(RunCheck.ofRecords(StubTarget.own(echoInMemory.clone()), values: [bytesRecord(size), word.clone()], args: [StubArg.text(letters(size)), StubArg.word(size)], result: bytesRecord(size), bytes: letters(size)))
 	end 'inMemory'
@@ -521,7 +526,7 @@ function pushRecordChecks(mutates checks RunChecks)
 	// The complex number 24 + 32i, whose absolute value is 40, and 2 + 8i of 32-bit floats: cproj gives a finite number back.
 	let complex = "\0\0\0\0\0\08@\0\0\0\0\0\0@@"
 	let doubles = naturalRecord([d, d])
-	checks.push(RunCheck.make(StubTarget.imported(ucrtSlot.clone(), name: "cabs\0"), signature: ast.ForeignSignature.make([doubles.clone()], result: Option.some(ast.CValue.scalar(d))), args: [StubArg.text(complex.clone())], result: 0x4044000000000000))
+	checks.push(RunCheck.make(StubTarget.imported(ucrtSlot.clone(), name: "cabs\0"), signature: ast.ForeignSignature.make([doubles.clone()], result: ast.CResult.value(ast.CValue.scalar(d))), args: [StubArg.text(complex.clone())], result: 0x4044000000000000))
 	checks.push(libraryRecord("cproj\0", values: [doubles.clone()], args: [StubArg.text(complex.clone())], result: doubles, bytes: complex))
 	let single = "\0\0\0@\0\0\0A"
 	let singles = naturalRecord([f, f])
@@ -556,13 +561,13 @@ function runChecks() returns RunChecks
 	checks.push(ordinalComparison(0, expected: 1))
 	// strtol past the range of a long sets errno to ERANGE, and the next call starts from 0 again.
 	var overflow = libraryCall(ucrtSlot, name: "strtol\0", args: [p, p, i], result: i, values: [StubArg.text("99999999999999999999\0"), StubArg.word(0), StubArg.word(10)], expected: 2147483647)
-	overflow.errnoAfter = Option.some(34)
+	overflow.errnoAfter = ExpectedError.matchesCode(34)
 	checks.push(overflow)
 	var cleared = libraryCall(ucrtSlot, name: "atoi\0", args: [p], result: i, values: [StubArg.text("-5\0")], expected: -5)
-	cleared.errnoAfter = Option.some(0)
+	cleared.errnoAfter = ExpectedError.matchesCode(0)
 	checks.push(cleared)
-	var lastError = RunCheck.make(StubTarget.imported(kernelSlot.clone(), name: "SetLastError\0"), signature: stubSignature([ast.CType.uint32], result: Option.none), args: wordArgs([5]), result: 0)
-	lastError.lastErrorAfter = Option.some(5)
+	var lastError = RunCheck.make(StubTarget.imported(kernelSlot.clone(), name: "SetLastError\0"), signature: stubSignature([ast.CType.uint32], result: StubReturn.void), args: wordArgs([5]), result: 0)
+	lastError.lastErrorAfter = ExpectedError.matchesCode(5)
 	checks.push(lastError)
 	let none = CTypes.create(0)
 	let nothing = StubArgs.create(0)
@@ -681,10 +686,10 @@ function emitRunCheck(mutates u CodeUnit, check RunCheck, index Count, fail Labe
 	expectAfter(u, disp: foreignCallLastErrorOffset, expected: check.lastErrorAfter, fail: fail)
 end 'emitRunCheck'
 
-function expectAfter(mutates u CodeUnit, disp Imm32, expected Option with FullRangeInt, fail LabelID)
+function expectAfter(mutates u CodeUnit, disp Imm32, expected ExpectedError, fail LabelID)
 	match expected 'expected'
-		some(word) then expectRecordWord(u, disp: disp, expected: word, fail: fail)
-		none then return
+		matchesCode(word) then expectRecordWord(u, disp: disp, expected: word, fail: fail)
+		ignored then return
 	end 'expected'
 end 'expectAfter'
 

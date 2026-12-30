@@ -213,30 +213,21 @@ public function specRunOfDeathsEnds(caseDirName String, files TreeFileArray, arg
 	staged.discard()
 end 'specRunOfDeathsEnds'
 
-// laneRunnerProblem is why the host's runner for LaneWithRunner runs no program, or none: on Windows that lane runs under WSL,
-// which a host can have with no distribution, and spec-test then refuses the lane as one with no runner.
-public function laneRunnerProblem() returns Option with String
-	#if os(Windows)
-		return Wsl.readiness().problem()
-	#else
-		return Option.none
-	#endif
-end 'laneRunnerProblem'
-
 // laneRunEnds stages the spec files, runs `spec-test` over them for LaneWithRunner and holds the run to passing every one of its
 // cases, and ending with hostStarts (hostProcessStarts, or nothing), or, where the host's runner for the lane runs no program, to
 // spec-test's refusal of a lane with no runner, which names why; then it removes what it staged.
 public function laneRunEnds(staged StagedSpecs, cases Count, hostStarts String, refusedExitCode Count)
 	let ran = ranSpecTest(staged, arguments: ["--target={LaneWithRunner}"])
-	let problem = laneRunnerProblem()
 	var exitCode = 0 as Count
 	var stdout = "{passedSummary(cases)}{hostStarts}"
 	var stderr = ""
-	if problem.isSome() 'refused'
-		exitCode = refusedExitCode
-		stdout = ""
-		stderr = "test: no runner on {HostLane} starts the executables of {LaneWithRunner}: {problem.unwrap()}, so its spec tests run on another host: --compile-only compiles them for {LaneWithRunner}\n"
-	end 'refused'
+	#if os(Windows)
+		try Wsl.requireReady() otherwise (problem) 'refused'
+			exitCode = refusedExitCode
+			stdout = ""
+			stderr = "test: no runner on {HostLane} starts the executables of {LaneWithRunner}: {problem.message()}, so its spec tests run on another host: --compile-only compiles them for {LaneWithRunner}\n"
+		end 'refused'
+	#endif
 	expectSpecRun(staged, ran: ran, exitCode: exitCode, stdout: stdout, stderr: stderr)
 	staged.discard()
 end 'laneRunEnds'

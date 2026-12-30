@@ -1,35 +1,50 @@
 // What a run of a stress program is held to, judged on what it printed and how it ended.
 
+union Aggregate
+	unchecked
+	baseline(value String)
+
+	function hasBaseline() returns bool
+		return match self 'state'
+			unchecked gives false
+			baseline gives true
+		end 'state'
+	end 'hasBaseline'
+end 'Aggregate'
+
 // lineOf is the first line of the output that prints the figure.
-function lineOf(output String, figure Figure) returns Option with String
+function lineOf(output String, figure Figure) returns String throws Miss
 	let start = "{figure.rawValue}="
 	for line in output.lines() 'lines'
-		if line.startsWith(start) then return Option.some(line.clone())
+		if line.startsWith(start) then return line.clone()
 	end 'lines'
-	return Option.none
+	throw Miss.notFound
 end 'lineOf'
 
 let spaceByte = 32 as Byte
 
 // valueOf is the figure's value: what follows its name on its line, up to a space.
-function valueOf(output String, figure Figure) returns Option with String
-	return match lineOf(output, figure: figure) 'line'
-		some(line) gives Option.some(line.sliceBytes(figure.rawValue.byteLength() + 1, endPos: indexOfByte(line, byte: spaceByte)).clone())
-		none gives Option.none
-	end 'line'
+function valueOf(output String, figure Figure) returns String throws Miss
+	let line = try lineOf(output, figure: figure) otherwise throw Miss.notFound
+	return line.sliceBytes(figure.rawValue.byteLength() + 1, endPos: indexOfByte(line, byte: spaceByte)).clone()
 end 'valueOf'
 
 // countOf is the figure's value where it is printed and is a count.
-function countOf(output String, figure Figure) returns Option with Count
-	return match valueOf(output, figure: figure) 'value'
-		some(value) gives parsedCount(value)
-		none gives Option.none
-	end 'value'
+function countOf(output String, figure Figure) returns Count throws Miss
+	let value = try valueOf(output, figure: figure) otherwise throw Miss.notFound
+	return try parsedCount(value)
 end 'countOf'
 
-function parsedCount(text String) returns Option with Count
-	let count = try Count.fromDigits(text) otherwise return Option.none
-	return Option.some(count)
+function hasCount(output String, figure Figure) returns bool
+	if let found = try countOf(output, figure: figure) 'present'
+		return true
+	end 'present'
+	return false
+end 'hasCount'
+
+function parsedCount(text String) returns Count throws Miss
+	let count = try Count.fromDigits(text) otherwise throw Miss.notFound
+	return count
 end 'parsedCount'
 
 // Observed is how one run of a program ended and what it printed.
@@ -48,9 +63,9 @@ type Bounds
 	var asked as Processors
 	var leakExit as ExitInt
 	// firstAggregate is the aggregate line of the program's first run that printed one.
-	var firstAggregate as Option with String
+	var firstAggregate as Aggregate
 
-	static function make(consumes asked Processors, leakExit ExitInt, consumes firstAggregate Option with String) returns Self
+	static function make(consumes asked Processors, leakExit ExitInt, consumes firstAggregate Aggregate) returns Self
 		return Self{asked: asked, leakExit: leakExit, firstAggregate: firstAggregate}
 	end 'make'
 end 'Bounds'
@@ -95,28 +110,28 @@ end 'exitCodeFaults'
 
 function figureFaults(program Program, output String, mutates faults StringArray)
 	for figure in program.prints 'figures'
-		match lineOf(output, figure: figure) 'line'
-			some(line) then garbledFault(line, output: output, figure: figure, faults: faults)
-			none then faults.push("printed no {figure.rawValue}= line")
-		end 'line'
+		if let line = try lineOf(output, figure: figure) 'line'
+			garbledFault(line, output: output, figure: figure, faults: faults)
+		end 'line' else 'none'
+			faults.push("printed no {figure.rawValue}= line")
+		end 'none'
 	end 'figures'
 end 'figureFaults'
 
 function garbledFault(line String, output String, figure Figure, mutates faults StringArray)
-	if schedulerFigures.contains(figure) and not countOf(output, figure: figure).isSome() then faults.push("printed {line}, which is no count")
+	if schedulerFigures.contains(figure) and not hasCount(output, figure: figure) then faults.push("printed {line}, which is no count")
 end 'garbledFault'
 
-function aggregateFaults(output String, first Option with String, mutates faults StringArray)
+function aggregateFaults(output String, first Aggregate, mutates faults StringArray)
 	match first 'first'
-		some(reference) then differingAggregate(output, reference: reference, faults: faults)
-		none then break
+		baseline(reference) then differingAggregate(output, reference: reference, faults: faults)
+		unchecked then break
 	end 'first'
 end 'aggregateFaults'
 
 function differingAggregate(output String, reference String, mutates faults StringArray)
-	match lineOf(output, figure: Figure.aggregate) 'line'
-		some(line) then unlikeAggregate(line, reference: reference, faults: faults)
-		none then break
+	if let line = try lineOf(output, figure: Figure.aggregate) 'line'
+		unlikeAggregate(line, reference: reference, faults: faults)
 	end 'line'
 end 'differingAggregate'
 
@@ -125,9 +140,8 @@ function unlikeAggregate(line String, reference String, mutates faults StringArr
 end 'unlikeAggregate'
 
 function leakFaults(output String, mutates faults StringArray)
-	match valueOf(output, figure: Figure.leaked) 'leaked'
-		some(leaked) then unreclaimed(leaked, faults: faults)
-		none then break
+	if let leaked = try valueOf(output, figure: Figure.leaked) 'leaked'
+		unreclaimed(leaked, faults: faults)
 	end 'leaked'
 end 'leakFaults'
 
@@ -140,9 +154,8 @@ let mostCount = u64.max as Count
 // holdCount adds a fault for a figure that is printed outside the range. One that is not printed is for the program's row to
 // require.
 function holdCount(output String, figure Figure, least Count, most Count, why String, mutates faults StringArray)
-	match countOf(output, figure: figure) 'count'
-		some(count) then outsideRange(count, figure: figure, least: least, most: most, why: why, faults: faults)
-		none then break
+	if let count = try countOf(output, figure: figure) 'count'
+		outsideRange(count, figure: figure, least: least, most: most, why: why, faults: faults)
 	end 'count'
 end 'holdCount'
 
@@ -178,16 +191,16 @@ end 'lateWorker'
 function schedulingFaults(program Program, output String, mutates faults StringArray)
 	let spawns = spawnsServices(program)
 	if spawns 'awaited'
-		match valueOf(output, figure: Figure.workerwait) 'wait'
-			some(wait) then lateWorker(wait, faults: faults)
-			none then break
+		if let wait = try valueOf(output, figure: Figure.workerwait) 'wait'
+			lateWorker(wait, faults: faults)
 		end 'wait'
 	end 'awaited'
-	if not countOf(output, figure: Figure.workers).isSome() and not countOf(output, figure: Figure.steals).isSome() then return
-	match countOf(output, figure: Figure.procs) 'processors'
-		some(processors) then processorPins(output, processors: processors, spawns: spawns, faults: faults)
-		none then faults.push("printed no procs= reading, at which the scheduler's pins are judged")
-	end 'processors'
+	if not hasCount(output, figure: Figure.workers) and not hasCount(output, figure: Figure.steals) then return
+	if let processors = try countOf(output, figure: Figure.procs) 'processors'
+		processorPins(output, processors: processors, spawns: spawns, faults: faults)
+	end 'processors' else 'none'
+		faults.push("printed no procs= reading, at which the scheduler's pins are judged")
+	end 'none'
 end 'schedulingFaults'
 
 // processorPins holds a program that spawns services to a second worker wherever there can be one. A coroutine program
@@ -210,12 +223,11 @@ let noSteal = "at one processor, where there is nobody to steal from"
 // processor.
 function oneProcessorPins(output String, spawns bool, mutates faults StringArray)
 	if spawns then holdCount(output, figure: Figure.steals, least: 0, most: 0, why: noSteal, faults: faults)
-	let monitor = countOf(output, figure: Figure.monitor)
-	if not monitor.isSome() 'unread'
+	let monitor = try countOf(output, figure: Figure.monitor) otherwise 'unread'
 		faults.push("printed no monitor= reading, on which the one-processor pin depends")
 		return
 	end 'unread'
-	if not monitor.holds(0) then return
+	if monitor != 0 then return
 	holdCount(output, figure: Figure.workers, least: 1, most: 1, why: "at one processor with monitor=0, where no action of the monitor accounts for a second worker", faults: faults)
 	if not spawns then holdCount(output, figure: Figure.steals, least: 0, most: 0, why: noSteal, faults: faults)
 end 'oneProcessorPins'
@@ -256,10 +268,7 @@ function tableHeader() returns String
 end 'tableHeader'
 
 function shownFigure(output String, figure Figure) returns String
-	return match valueOf(output, figure: figure) 'value'
-		some(value) gives value.clone()
-		none gives absentFigure.clone()
-	end 'value'
+	return try valueOf(output, figure: figure) otherwise absentFigure.clone()
 end 'shownFigure'
 
 function tableRow(program Program, processors Processors, run Observed) returns String

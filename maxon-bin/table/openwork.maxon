@@ -54,16 +54,29 @@ export type SourcePlace
 	end 'make'
 end 'SourcePlace'
 
+// DeclaredName is what a mark calls the declaration that a task begins on.
+export union DeclaredName
+	// unparsed is a declaration that is not parsed yet.
+	unparsed
+	named(name String)
+end 'DeclaredName'
+
+// DeclaredPlace is where a mark says that declaration stands.
+export union DeclaredPlace
+	// unplaced is a declaration that stands in no source a mark can name: a function that the compiler made, or wrote into one.
+	unplaced
+	at(place SourcePlace)
+end 'DeclaredPlace'
+
 // Mark is one line of the record.
 export union Mark
 	// stageBegan is a task that begins a stage. module is the display path of the module the stage is of, empty for a stage
 	// of the whole project, which subject then names.
 	stageBegan(task Count, doing String, module String, subject String)
 	stageEnded(task Count)
-	// functionBegan is a function or a declaration that the task of module begins on. name is none for a declaration that is
-	// not parsed yet, place is none for a function that the compiler made, and elsewhere is whether the declaration is
+	// functionBegan is a function or a declaration that the task of module begins on. elsewhere is whether the declaration is
 	// another module's.
-	functionBegan(module String, name Option with String, place Option with SourcePlace, elsewhere bool)
+	functionBegan(module String, name DeclaredName, place DeclaredPlace, elsewhere bool)
 	functionEnded(module String)
 	// asked is the first line of a child that records what it is at.
 	asked
@@ -95,57 +108,55 @@ export union Mark
 	end 'write'
 end 'Mark'
 
-function functionBeganFields(module String, name Option with String, place Option with SourcePlace, elsewhere bool) returns StringArray
-	var named = ""
-	match name 'name'
-		some(written) then named = written.clone()
-		none then break
+function functionBeganFields(module String, name DeclaredName, place DeclaredPlace, elsewhere bool) returns StringArray
+	let written = match name 'name'
+		named(text) gives text.clone()
+		unparsed gives ""
 	end 'name'
-	var file = ""
-	var lineNumber = ""
-	if place.isSome() 'declared'
-		let found = place.clone().unwrap()
-		file = found.file.clone()
-		lineNumber = "{found.line}"
-	end 'declared'
-	return [functionWord, module.clone(), named, file, lineNumber, "{elsewhere}"]
+	let file = match place 'file'
+		at(spot) gives spot.file.clone()
+		unplaced gives ""
+	end 'file'
+	let lineNumber = match place 'line'
+		at(spot) gives "{spot.line}"
+		unplaced gives ""
+	end 'line'
+	return [functionWord, module.clone(), written, file, lineNumber, "{elsewhere}"]
 end 'functionBeganFields'
 
-// parsedMark is the mark that the fields between the prefix and the end of a line write, none where they write none.
-function parsedMark(body String) returns Option with Mark
+// parsedMark is the mark that the fields between the prefix and the end of a line write, and throws Miss where they write none.
+function parsedMark(body String) returns Mark throws Miss
 	var fields = StringArray.create(0)
 	for field in body.split(workerFieldSeparator) 'fields'
-		let text = unescapedField(field)
-		if not text.isSome() then return Option.none
-		fields.push(text.clone().unwrap())
+		fields.push(try unescapedField(field))
 	end 'fields'
-	if fields.isEmpty() then return Option.none
+	if fields.isEmpty() then throw Miss.notFound
 	let word = fields.get(0)
 	let count = fields.count()
 	if word == stageWord and count == stageFields 'stage'
-		let task = try Count.fromString(itemAt(fields, at: 1)) otherwise return Option.none
-		return Option.some(Mark.stageBegan(task, doing: itemAt(fields, at: 2).clone(), module: itemAt(fields, at: 3).clone(), subject: itemAt(fields, at: 4).clone()))
+		let task = try Count.fromString(itemAt(fields, at: 1)) otherwise throw Miss.notFound
+		return Mark.stageBegan(task, doing: itemAt(fields, at: 2).clone(), module: itemAt(fields, at: 3).clone(), subject: itemAt(fields, at: 4).clone())
 	end 'stage'
 	if word == stageEndedWord and count == endedFields 'stageEnd'
-		let task = try Count.fromString(itemAt(fields, at: 1)) otherwise return Option.none
-		return Option.some(Mark.stageEnded(task))
+		let task = try Count.fromString(itemAt(fields, at: 1)) otherwise throw Miss.notFound
+		return Mark.stageEnded(task)
 	end 'stageEnd'
-	if word == functionWord and count == functionFields then return parsedFunction(fields)
-	if word == functionEndedWord and count == endedFields then return Option.some(Mark.functionEnded(itemAt(fields, at: 1).clone()))
-	if word == askedWord and count == wordAloneFields then return Option.some(Mark.asked)
-	if word == passWord and count == wordAloneFields then return Option.some(Mark.passBegan)
-	if word == stoppedWord and count == stoppedFields then return Option.some(Mark.stopped(itemAt(fields, at: 1).clone()))
-	return Option.none
+	if word == functionWord and count == functionFields then return try parsedFunction(fields)
+	if word == functionEndedWord and count == endedFields then return Mark.functionEnded(itemAt(fields, at: 1).clone())
+	if word == askedWord and count == wordAloneFields then return Mark.asked
+	if word == passWord and count == wordAloneFields then return Mark.passBegan
+	if word == stoppedWord and count == stoppedFields then return Mark.stopped(itemAt(fields, at: 1).clone())
+	throw Miss.notFound
 end 'parsedMark'
 
-// fieldsOf is how many fields the line of word has, none where word starts no mark.
-function fieldsOf(word String) returns Option with Count
-	if word == stageWord then return Option.some(stageFields)
-	if word == functionWord then return Option.some(functionFields)
-	if word == stoppedWord then return Option.some(stoppedFields)
-	if word == stageEndedWord or word == functionEndedWord then return Option.some(endedFields)
-	if word == askedWord or word == passWord then return Option.some(wordAloneFields)
-	return Option.none
+// fieldsOf is how many fields the line of word has, and throws Miss where word starts no mark.
+function fieldsOf(word String) returns Count throws Miss
+	if word == stageWord then return stageFields
+	if word == functionWord then return functionFields
+	if word == stoppedWord then return stoppedFields
+	if word == stageEndedWord or word == functionEndedWord then return endedFields
+	if word == askedWord or word == passWord then return wordAloneFields
+	throw Miss.notFound
 end 'fieldsOf'
 
 // isCutShort is whether body, which follows a prefix, is the beginning of a mark that goes on.
@@ -154,10 +165,8 @@ function isCutShort(body String) returns bool
 	let word = itemAt(fields, at: 0)
 	let count = fields.count()
 	if count == 1 then return [stageWord, stageEndedWord, functionWord, functionEndedWord, askedWord, passWord, stoppedWord].containsWhere(function(known String) gives known.startsWith(word))
-	return match fieldsOf(word) 'fields'
-		some(all) gives count <= all or (count == successor(all) and itemAt(fields, at: all).isEmpty())
-		none gives false
-	end 'fields'
+	let all = try fieldsOf(word) otherwise return false
+	return count <= all or (count == successor(all) and itemAt(fields, at: all).isEmpty())
 end 'isCutShort'
 
 // openEndOf is where the end of bytes, a piece of a line that goes on, may be a mark, whose rest is still to come: their count
@@ -194,25 +203,25 @@ function bytesOf(bytes ByteArray, from Count, upTo Count) returns ByteArray
 	return piece
 end 'bytesOf'
 
-function parsedFunction(fields StringArray) returns Option with Mark
-	var name = Option.none as Option with String
-	if not itemAt(fields, at: 2).isEmpty() then name = Option.some(itemAt(fields, at: 2).clone())
-	var place = Option.none as Option with SourcePlace
+function parsedFunction(fields StringArray) returns Mark throws Miss
+	var name = DeclaredName.unparsed
+	if not itemAt(fields, at: 2).isEmpty() then name = DeclaredName.named(itemAt(fields, at: 2).clone())
+	var place = DeclaredPlace.unplaced
 	if not itemAt(fields, at: 3).isEmpty() 'declared'
-		let lineNumber = try Count.fromString(itemAt(fields, at: 4)) otherwise return Option.none
-		place = Option.some(SourcePlace.make(itemAt(fields, at: 3).clone(), line: lineNumber))
+		let lineNumber = try Count.fromString(itemAt(fields, at: 4)) otherwise throw Miss.notFound
+		place = DeclaredPlace.at(SourcePlace.make(itemAt(fields, at: 3).clone(), line: lineNumber))
 	end 'declared'
 	let elsewhere = itemAt(fields, at: 5)
-	if elsewhere != "true" and elsewhere != "false" then return Option.none
-	return Option.some(Mark.functionBegan(itemAt(fields, at: 1).clone(), name: name, place: place, elsewhere: elsewhere == "true"))
+	if elsewhere != "true" and elsewhere != "false" then throw Miss.notFound
+	return Mark.functionBegan(itemAt(fields, at: 1).clone(), name: name, place: place, elsewhere: elsewhere == "true")
 end 'parsedFunction'
 
 type OpenFunction
-	var name as Option with String
-	var place as Option with SourcePlace
+	var name as DeclaredName
+	var place as DeclaredPlace
 	var elsewhere as bool
 
-	static function make(consumes name Option with String, consumes place Option with SourcePlace, elsewhere bool) returns OpenFunction
+	static function make(consumes name DeclaredName, consumes place DeclaredPlace, elsewhere bool) returns OpenFunction
 		return OpenFunction{name: name, place: place, elsewhere: elsewhere}
 	end 'make'
 end 'OpenFunction'
@@ -229,28 +238,41 @@ type OpenStage
 	end 'make'
 end 'OpenStage'
 
-// OpenTask is a task that is open: its stage, and the functions it is in, the innermost last. A function marked in no
-// stage's task makes one with no stage, which ends with its last function.
+// TaskStage is the stage that a task is of.
+union TaskStage
+	// unstaged is the task that a function marked in no stage's task made, which ends with its last function.
+	unstaged
+	staged(stage OpenStage)
+end 'TaskStage'
+
+// OpenTask is a task that is open: its stage, and the functions it is in, the innermost last.
 type OpenTask
-	var stage as Option with OpenStage
+	var stage as TaskStage
 	var module as String
 	var functions as OpenFunctions
 
-	static function of(consumes module String, consumes stage Option with OpenStage) returns OpenTask
+	static function of(consumes module String, consumes stage TaskStage) returns OpenTask
 		return OpenTask{stage: stage, module: module, functions: OpenFunctions.create(0)}
 	end 'of'
 
 	function isOf(task Count) returns bool
 		return match stage 'stage'
-			some(open) gives open.task == task
-			none gives false
+			staged(open) gives open.task == task
+			unstaged gives false
 		end 'stage'
 	end 'isOf'
 
+	function isStaged() returns bool
+		return match stage 'stage'
+			staged gives true
+			unstaged gives false
+		end 'stage'
+	end 'isStaged'
+
 	function doing() returns String
 		return match stage 'stage'
-			some(open) gives open.doing.clone()
-			none gives compilingWord.clone()
+			staged(open) gives open.doing.clone()
+			unstaged gives compilingWord.clone()
 		end 'stage'
 	end 'doing'
 
@@ -258,8 +280,8 @@ type OpenTask
 	function stagePhrase() returns String
 		if not module.isEmpty() then return "{self.doing()} `{module}`"
 		return match stage 'stage'
-			some(open) gives "{open.doing} {open.subject}"
-			none gives compilingWord.clone()
+			staged(open) gives "{open.doing} {open.subject}"
+			unstaged gives compilingWord.clone()
 		end 'stage'
 	end 'stagePhrase'
 
@@ -269,13 +291,13 @@ type OpenTask
 		let inner = functions.last()
 		let forModule = "for the module `{module}`"
 		return match inner.place 'place'
-			some(at) gives match inner.name 'named'
-				some(name) gives "{self.doing()} `{name}`, {at.file}:{at.line}{", {forModule}" if inner.elsewhere else ""}"
-				none gives "{self.doing()} {at.file}:{at.line}{", {forModule}" if inner.elsewhere else ""}"
+			at(spot) gives match inner.name 'named'
+				named(name) gives "{self.doing()} `{name}`, {spot.file}:{spot.line}{", {forModule}" if inner.elsewhere else ""}"
+				unparsed gives "{self.doing()} {spot.file}:{spot.line}{", {forModule}" if inner.elsewhere else ""}"
 			end 'named'
-			none gives match inner.name 'unplaced'
-				some(name) gives "{self.doing()} `{name}` {forModule}"
-				none gives self.stagePhrase()
+			unplaced gives match inner.name 'unplaced'
+				named(name) gives "{self.doing()} `{name}` {forModule}"
+				unparsed gives self.stagePhrase()
 			end 'unplaced'
 		end 'place'
 	end 'phrase'
@@ -283,12 +305,18 @@ end 'OpenTask'
 
 typealias OpenTasks = Array with OpenTask
 
+// ReplayStop is whether a child's replay ended before the run of a program.
+union ReplayStop
+	unstopped
+	stoppedBefore(projectFile String)
+end 'ReplayStop'
+
 // OpenWork is what a child that records what it is at has open, as the lines of its standard error say.
 export type OpenWork
 	var tasks as OpenTasks
 	var sawAsked as bool
 	var sawPass as bool
-	var stoppedAt as Option with String
+	var stoppedAt as ReplayStop
 	// ahead is the text of a line that is still to be given back: what stood ahead of a mark, which another thread was writing as the
 	// mark came and goes on with in the next line, or the end of a piece of a line, which may be a mark's beginning.
 	var ahead as ByteArray
@@ -296,13 +324,13 @@ export type OpenWork
 	var isMidLine as bool
 
 	export static function new() returns OpenWork
-		return OpenWork{tasks: OpenTasks.create(0), sawAsked: false, sawPass: false, stoppedAt: Option.none, ahead: ByteArray.create(0), isMidLine: false}
+		return OpenWork{tasks: OpenTasks.create(0), sawAsked: false, sawPass: false, stoppedAt: ReplayStop.unstopped, ahead: ByteArray.create(0), isMidLine: false}
 	end 'new'
 
-	// take reads a line of the child's standard error, without its newline, and is what its reader keeps or passes on of it, none
-	// where the line ended with a mark: the text ahead of that is of the line that comes next. A line that starts as a mark and
-	// that a death cut short, or whose word a compiler of another version wrote, is the record's and says nothing.
-	export function take(mutates self, line String) returns Option with String
+	// take reads a line of the child's standard error, without its newline, and is what its reader keeps or passes on of it. It
+	// throws Miss where the line ended with a mark: the text ahead of that is of the line that comes next. A line that starts as a
+	// mark and that a death cut short, or whose word a compiler of another version wrote, is the record's and says nothing.
+	export function take(mutates self, line String) returns String throws Miss
 		let startsLine = not exchange(isMidLine, value: false)
 		var whole = exchange(ahead, value: ByteArray.create(0))
 		whole.appendString(line)
@@ -314,17 +342,16 @@ export type OpenWork
 			isMark = self.takeBody(body, startsLine: startsLine and at == 1 and said.isEmpty())
 			if not isMark then said = "{said}{workerLinePrefix}{body}"
 		end 'pieces'
-		if not isMark then return Option.some(said)
+		if not isMark then return said
 		ahead = said.toByteArray()
-		return Option.none
+		throw Miss.notFound
 	end 'take'
 
 	// takeBody reads what follows a prefix, and is whether it is a mark.
 	function takeBody(mutates self, body String, startsLine bool) returns bool
 		let fields = try body.cutSuffix(workerLineEnd) otherwise return startsLine or isCutShort(body)
-		match consumes parsedMark(fields) 'mark'
-			some(mark) then self.record(mark)
-			none then break
+		if let mark = try parsedMark(fields) 'mark'
+			self.record(mark)
 		end 'mark'
 		return true
 	end 'takeBody'
@@ -339,12 +366,14 @@ export type OpenWork
 		return bytesOf(whole, from: 0, upTo: end_)
 	end 'takePart'
 
-	// leftOver is the text still to be given back once the child's standard error has ended, none where there is none.
-	export function leftOver(mutates self) returns Option with String
-		if ahead.isEmpty() then return Option.none
-		let said = self.take("")
-		if said.isSome() then return said
-		return Option.none if ahead.isEmpty() else Option.some(String.from(exchange(ahead, value: ByteArray.create(0))))
+	// leftOver is the text still to be given back once the child's standard error has ended, and throws Miss where there is none.
+	export function leftOver(mutates self) returns String throws Miss
+		if ahead.isEmpty() then throw Miss.notFound
+		if let said = try self.take("") 'passed'
+			return said
+		end 'passed'
+		if ahead.isEmpty() then throw Miss.notFound
+		return String.from(exchange(ahead, value: ByteArray.create(0)))
 	end 'leftOver'
 
 	export function asked() returns bool
@@ -355,9 +384,12 @@ export type OpenWork
 		return sawPass
 	end 'passBegan'
 
-	// stopped is the project file whose program the child stopped before, none where it stopped before none.
-	export function stopped() returns Option with String
-		return stoppedAt.clone()
+	// stopped is the project file whose program the child stopped before, and throws Miss where it stopped before none.
+	export function stopped() returns String throws Miss
+		return match stoppedAt 'stop'
+			stoppedBefore(projectFile) gives projectFile.clone()
+			unstopped throws Miss.notFound
+		end 'stop'
 	end 'stopped'
 
 	export function hasOpen() returns bool
@@ -400,13 +432,13 @@ export type OpenWork
 
 	function record(mutates self, consumes mark Mark)
 		match consumes mark 'mark'
-			stageBegan(task, doing, module, subject) then tasks.push(OpenTask.of(module, stage: Option.some(OpenStage.make(task, doing: doing, subject: subject))))
+			stageBegan(task, doing, module, subject) then tasks.push(OpenTask.of(module, stage: TaskStage.staged(OpenStage.make(task, doing: doing, subject: subject))))
 			stageEnded(task) then self.endStage(task)
 			functionBegan(module, name, place, elsewhere) then self.beginFunction(module, function_: OpenFunction.make(name, place: place, elsewhere: elsewhere))
 			functionEnded(module) then self.endFunction(module)
 			asked then sawAsked = true
 			passBegan then sawPass = true
-			stopped(projectFile) then stoppedAt = Option.some(projectFile.clone())
+			stopped(projectFile) then stoppedAt = ReplayStop.stoppedBefore(projectFile.clone())
 		end 'mark'
 	end 'record'
 
@@ -421,30 +453,29 @@ export type OpenWork
 	end 'endStage'
 
 	// openTaskOf is the place of the task of module that began last.
-	function openTaskOf(module String) returns Option with Count
+	function openTaskOf(module String) returns Count throws Miss
 		for back in 0 upto tasks.count() 'tasks'
 			let at = try tasks.count() - 1 - back otherwise panic("table: an open task past the first")
-			if (try tasks.get(at) otherwise panic("table: an open task past the last")).module == module then return Option.some(at)
+			if (try tasks.get(at) otherwise panic("table: an open task past the last")).module == module then return at
 		end 'tasks'
-		return Option.none
+		throw Miss.notFound
 	end 'openTaskOf'
 
 	function beginFunction(mutates self, consumes module String, consumes function_ OpenFunction)
-		var found = self.openTaskOf(module)
-		if not found.isSome() 'outside'
-			found = Option.some(tasks.count())
-			tasks.push(OpenTask.of(module.clone(), stage: Option.none))
+		var at = tasks.count()
+		if let open = try self.openTaskOf(module) 'open'
+			at = open
+		end 'open' else 'outside'
+			tasks.push(OpenTask.of(module.clone(), stage: TaskStage.unstaged))
 		end 'outside'
-		(try tasks.get(found.unwrap()) otherwise panic("table: the task of a function is gone")).functions.push(function_)
+		(try tasks.get(at) otherwise panic("table: the task of a function is gone")).functions.push(function_)
 	end 'beginFunction'
 
 	function endFunction(mutates self, module String)
-		let found = self.openTaskOf(module)
-		if not found.isSome() then return
-		let at = found.unwrap()
+		let at = try self.openTaskOf(module) otherwise return
 		_ = try (try tasks.get(at) otherwise panic("table: the task of a function is gone")).functions.pop() otherwise return
 		let task = try tasks.get(at) otherwise panic("table: the task of a function is gone")
-		if task.functions.isEmpty() and not task.stage.isSome() then _ = try tasks.remove(at) otherwise panic("table: an open task is gone")
+		if task.functions.isEmpty() and not task.isStaged() then _ = try tasks.remove(at) otherwise panic("table: an open task is gone")
 	end 'endFunction'
 end 'OpenWork'
 

@@ -56,9 +56,7 @@ function slotRenewed(f ir.IrFunction, slot Count, calls ir.CallUses, mutates rea
 			let fail = ir.failTarget(x)
 			if fail != ir.noBlock then reachSlotState(at, queued: queued, work: work, b: ir.blockIndex(fail), state: state)
 			if not ir.instrNamesSlot(x) or ir.instrSlot(x) != slot then continue 'instrs'
-			let after = slotAfter(f, x: x, calls: calls, reads: reads, state: state)
-			if not after.isSome() then return false
-			state = after.unwrap()
+			state = try slotAfter(f, x: x, calls: calls, reads: reads, state: state) otherwise return false
 		end 'instrs'
 		let t = block.term.clone()
 		if t.kind == ir.TermKind.termNone then return false
@@ -99,27 +97,26 @@ function reachSlotState(mutates at SlotStates, mutates queued SlotFlags, mutates
 	end 'queue'
 end 'reachSlotState'
 
-// slotAfter is the state of the slot x names past x, from state before it, or none where x refuses the copy: it reads
-// the slot where a path may not have stored it yet, or does what leaves the slot unknown.
-function slotAfter(f ir.IrFunction, x ir.Instr, calls ir.CallUses, mutates reads ir.RegList, state Count) returns Option with Count
-	if x.op == ir.Opcode.opOwnSlot then return readSlot(state, after: state)
+// slotAfter is the state of the slot x names past x, from state before it. It throws when x refuses the copy by reading
+// the slot on a path that may not have stored it yet, or by leaving the slot unknown.
+function slotAfter(f ir.IrFunction, x ir.Instr, calls ir.CallUses, mutates reads ir.RegList, state Count) returns Count throws Miss
+	if x.op == ir.Opcode.opOwnSlot then return try readSlot(state, after: state)
 	return match ir.operandUse(f, x: x, operand: ir.Operand.slot, calls: calls) 'use'
-		writes gives Option.some(slotHolds if takesARead(f, x: x, calls: calls, reads: reads) else 0 as Count)
+		writes gives slotHolds if takesARead(f, x: x, calls: calls, reads: reads) else 0 as Count
 		reads or
 		projects or
-		keeps gives readSlot(state, after: state)
-		takes gives readSlot(state, after: 0 as Count)
+		keeps gives try readSlot(state, after: state)
+		takes gives try readSlot(state, after: 0 as Count)
 		observes or
 		changes or
 		lent or
-		unstated gives Option.none
+		unstated throws Miss.notFound
 	end 'use'
 end 'slotAfter'
 
-// readSlot is after, the state past a read of the slot in state, or none where a path may not have stored it yet.
-function readSlot(state Count, after Count) returns Option with Count
-	if (state and slotUnstored) != 0 then return Option.none
-	return Option.some(after)
+function readSlot(state Count, after Count) returns Count throws Miss
+	if (state and slotUnstored) != 0 then throw Miss.notFound
+	return after
 end 'readSlot'
 
 // takesARead is whether x takes one of the registers it reads, which a store to a slot then owns.

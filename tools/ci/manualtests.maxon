@@ -94,14 +94,13 @@ enum ManualPlace
 	plants = "plants"
 end 'ManualPlace'
 
-// The job that runs a file whose row puts it at place, if any does.
-function jobOfPlace(place ManualPlace) returns Option with ManualJob
+function jobOfPlace(place ManualPlace) returns ManualJob throws Miss
 	return match place 'place'
 		hand or
 		gate or
-		fixture gives Option.none
-		second gives Option.some(ManualJob.second)
-		plants gives Option.some(ManualJob.plants)
+		fixture throws Miss.notFound
+		second gives ManualJob.second
+		plants gives ManualJob.plants
 	end 'place'
 end 'jobOfPlace'
 
@@ -157,7 +156,7 @@ end 'manualRows'
 
 function jobRuns(job ManualJob, file String, rows ManualRows) returns bool
 	for row in rows 'rows'
-		if row.file == file then return jobOfPlace(row.place).holds(job)
+		if row.file == file then return try (jobOfPlace(row.place) == job) otherwise false
 	end 'rows'
 	return job == ManualJob.first
 end 'jobRuns'
@@ -169,9 +168,8 @@ function manualJobFiles(job ManualJob, rows ManualRows, tracked StringArray) ret
 	end 'rows'
 	var files = StringArray.create(0)
 	for file in tracked 'tracked'
-		match filterFault(file) 'named'
-			some(why) then throw CiFault.failed(why.clone())
-			none then break
+		try filterFault(file) otherwise (fault) 'named'
+			throw CiFault.failed(fault.message())
 		end 'named'
 		if jobRuns(job, file: file, rows: rows) then files.push(file.clone())
 	end 'tracked'
@@ -209,9 +207,9 @@ type PlantShare
 	end 'text'
 end 'PlantShare'
 
-function shareNumber(text String) returns Option with ShareNumber
-	let digits = try Count.fromDigits(text) otherwise return Option.none
-	return Option.some(try digits as ShareNumber otherwise return Option.none)
+function shareNumber(text String) returns ShareNumber throws Miss
+	let digits = try Count.fromDigits(text) otherwise throw Miss.notFound
+	return try digits as ShareNumber otherwise throw Miss.notFound
 end 'shareNumber'
 
 // The share that `k/n` names, with k from 1 to n.
@@ -219,10 +217,9 @@ function shareArgument(text String) returns PlantShare throws CiFault
 	let refused = CiFault.usage("'{text}' is no share of the plants: name it as <k>/<n>, with k from 1 to n")
 	let words = text.split(shareDelimiter)
 	if words.count() != 2 then throw refused
-	let number = shareNumber(argumentAt(words, at: 0))
-	let count = shareNumber(argumentAt(words, at: 1))
-	if not number.isSome() or not count.isSome() then throw refused
-	let share = PlantShare.make(number.unwrap(), count: count.unwrap())
+	let number = try shareNumber(argumentAt(words, at: 0)) otherwise throw refused
+	let count = try shareNumber(argumentAt(words, at: 1)) otherwise throw refused
+	let share = PlantShare.make(number, count: count)
 	if share.number > share.count then throw refused
 	return share
 end 'shareArgument'
@@ -333,22 +330,23 @@ function ranOneFile(report String) returns bool
 	return report.contains(" across 1 file.") or report.contains(" across 1 file,")
 end 'ranOneFile'
 
-// What the report of a run says of its tests.
-type ReportedTests
-	let passedOne as bool
-	let oneFile as bool
+// What the report of a run says of its tests. A report in JSON that does not parse says nothing of them.
+union RunReport
+	counted(passedOne bool, oneFile bool, said String)
+	unparsed(text String)
+
 	// said is the report as the log takes it, a report in text as it is.
-	let said as String
+	function said() returns String
+		return match self 'report'
+			counted(_, _, said) gives said.clone()
+			unparsed(text) gives text.clone()
+		end 'report'
+	end 'said'
+end 'RunReport'
 
-	static function make(passedOne bool, oneFile bool, consumes said String) returns Self
-		return Self{passedOne: passedOne, oneFile: oneFile, said: said}
-	end 'make'
-end 'ReportedTests'
-
-// The tests of the report of a run of the job, none where it is a report in JSON that does not parse.
-function reportedTests(job ManualJob, report String) returns Option with ReportedTests throws CiFault
-	if not reportsAsJson(job) then return Option.some(ReportedTests.make(ranATest(report), oneFile: ranOneFile(report), said: report.clone()))
-	let doc = try Json.parse(report) otherwise return Option.none
+function runReport(job ManualJob, report String) returns RunReport throws CiFault
+	if not reportsAsJson(job) then return RunReport.counted(ranATest(report), oneFile: ranOneFile(report), said: report.clone())
+	let doc = try Json.parse(report) otherwise return RunReport.unparsed(report.clone())
 	var lines = StringArray.create(0)
 	var files = StringArray.create(0)
 	var passedOne = false
@@ -359,31 +357,37 @@ function reportedTests(job ManualJob, report String) returns Option with Reporte
 		if state == passedState then passedOne = true
 		lines.push("{state}  {try textOf(doc, node: row, name: "name", source: manualReportName)}")
 		for member in ["note", "output"] 'members'
-			let written = try optionalTextOf(doc, node: row, name: member, source: manualReportName)
-			if not written.isSome() then continue 'members'
-			for line in written.unwrap().lines() 'lines'
+			let child = try memberOf(doc, node: row, name: member) otherwise continue 'members'
+			for line in try memberText(doc, child: child, name: member, source: manualReportName).lines() 'lines'
 				lines.push("    {line}")
 			end 'lines'
 		end 'members'
 	end 'rows'
-	return Option.some(ReportedTests.make(passedOne, oneFile: files.count() == 1, said: lines.joined(separator: "\n")))
-end 'reportedTests'
+	return RunReport.counted(passedOne, oneFile: files.count() == 1, said: lines.joined(separator: "\n"))
+end 'runReport'
 
-// Why the run of a file is red; none where tests of that file alone ran and every one passed.
-function faultOfRun(run CompilerRun, tests Option with ReportedTests) returns Option with String
-	let unclean = uncleanRun(run, command: manualCommand)
-	if unclean.isSome() then return unclean
-	return match tests 'reported'
-		some(reported) gives faultOfTests(reported)
-		none gives Option.some("it wrote no report in JSON")
-	end 'reported'
-end 'faultOfRun'
+function checkManualRun(run CompilerRun, report RunReport) throws RunFault
+	try checkRunEnding(run, command: manualCommand)
+	match report 'report'
+		counted(passedOne, oneFile, _) then try checkCounted(passedOne, oneFile: oneFile)
+		unparsed(_) then throw RunFault.failed("it wrote no report in JSON")
+	end 'report'
+end 'checkManualRun'
 
-function faultOfTests(tests ReportedTests) returns Option with String
-	if not tests.passedOne then return Option.some("it ran no test")
-	if not tests.oneFile then return Option.some("its filter selected tests of another file too")
-	return Option.none
-end 'faultOfTests'
+function checkCounted(passedOne bool, oneFile bool) throws RunFault
+	if not passedOne then throw RunFault.failed("it ran no test")
+	if not oneFile then throw RunFault.failed("its filter selected tests of another file too")
+end 'checkCounted'
+
+union ManualSelection
+	whole
+	share(part PlantShare)
+end 'ManualSelection'
+
+union Margin
+	within
+	warning(text String)
+end 'Margin'
 
 // What the report of the whole job says of one run.
 type ManualResult
@@ -391,16 +395,16 @@ type ManualResult
 	// command repeats the run from the repository's root.
 	let command as String
 	let seconds as String
-	let fault as Option with String
+	let fault as RunOutcome
 	// near is the warning of a run that came near the bound of its whole run.
-	let near as Option with String
+	let near as Margin
 
-	static function make(consumes subject String, consumes command String, consumes seconds String, consumes fault Option with String, consumes near Option with String) returns Self
+	static function make(consumes subject String, consumes command String, consumes seconds String, consumes fault RunOutcome, consumes near Margin) returns Self
 		return Self{subject: subject, command: command, seconds: seconds, fault: fault, near: near}
 	end 'make'
 
 	function outcome() returns String
-		return "red" if fault.isSome() else "green"
+		return "red" if fault.isRed() else "green"
 	end 'outcome'
 end 'ManualResult'
 
@@ -414,32 +418,36 @@ function runManual(manual ManualRun, compiler String, root String, tier String, 
 	if reportsAsJson(job) then arguments.push(jsonReportFlag.clone())
 	let command = CompilerCommand.make(compiler, arguments: arguments, root: root, tier: tier, seed: seed)
 	let run = namedRun(manual.subject, command: command, compiler: compiler, root: root, deadline: bounds.runMs, runner: runner, log: log)
-	let tests = try reportedTests(job, report: run.stdout)
-	match tests 'reported'
-		some(reported) then sayWritten(reported.said, log: log)
-		none then sayWritten(run.stdout, log: log)
-	end 'reported'
+	let report = try runReport(job, report: run.stdout)
+	sayWritten(report.said(), log: log)
 	sayWritten(run.stderr, log: log)
 	let took = (run.milliseconds / millisecondsPerSecond) as LaneSeconds
 	let bound = try (bounds.runMs / millisecondsPerSecond) as LimitSeconds otherwise throw CiFault.refused("the bound of {manual.subject} is under a second")
-	let near = try nearLimitWarning(manual.subject, took: took, limit: bound, limitText: durationText(bound as LaneSeconds))
-	return ManualResult.make(manual.subject.clone(), command: command.repeated.clone(), seconds: run.seconds(), fault: faultOfRun(run, tests: tests), near: near)
+	let spent = took * percent
+	let near = try Margin.warning(nearLimitWarning(manual.subject, took: took, spent: spent, limit: bound, limitText: durationText(bound as LaneSeconds))) otherwise Margin.within
+	var result = RunOutcome.green
+	try checkManualRun(run, report: report) otherwise (fault) 'failed'
+		result = RunOutcome.red(fault.message())
+	end 'failed'
+	return ManualResult.make(manual.subject.clone(), command: command.repeated.clone(), seconds: run.seconds(), fault: result, near: near)
 end 'runManual'
 
 // The line of a run's result and its time.
 function resultLine(result ManualResult) returns String
-	return outcomeLine(result.fault.isSome(), seconds: result.seconds, subject: result.subject)
+	return outcomeLine(result.fault.isRed(), seconds: result.seconds, subject: result.subject)
 end 'resultLine'
 
 // Says how a run came out as it ends: a step that its bound ends has then named every run that was red until then.
 function reportManualResult(result ManualResult, mutates log L) uses L throws CiFault where L implements Log
 	log.say(resultLine(result))
 	match result.near 'near'
-		some(warning) then log.say(warning)
-		none then break
+		warning(text) then log.say(text)
+		within then break
 	end 'near'
-	if not result.fault.isSome() then return
-	try reportRed(result.subject, why: result.fault.clone().unwrap(), command: result.command, log: log)
+	match result.fault 'result'
+		green then return
+		red(reason) then try reportRed(result.subject, why: reason, command: result.command, log: log)
+	end 'result'
 end 'reportManualResult'
 
 // Says each file's seconds, in the log and in the step's summary.
@@ -461,12 +469,12 @@ function runManualTests(arguments StringArray, root String, tier String, mutates
 	let word = argumentAt(arguments, at: 0)
 	let job = try ManualJob.fromRawValue(word) otherwise throw CiFault.usage("`{word}` is no job of manual-tests, which are first, second and plants")
 	var title = word.clone()
-	var share = Option.none as Option with PlantShare
+	var share = ManualSelection.whole
 	if job == ManualJob.plants 'shared'
 		try expectArguments(arguments, count: 3, form: "{word} <k>/<n> <compiler>", command: "manual-tests")
 		let named = try shareArgument(argumentAt(arguments, at: 1))
 		title = "{word} {named.text()}"
-		share = Option.some(named)
+		share = ManualSelection.share(named)
 	end 'shared' else 'whole'
 		try expectArguments(arguments, count: 2, form: "{word} <compiler>", command: "manual-tests")
 	end 'whole'
@@ -474,8 +482,8 @@ function runManualTests(arguments StringArray, root String, tier String, mutates
 	let text = try repositoryText(root, name: manualListPath)
 	let files = try manualJobFiles(job, rows: try manualRows(text), tracked: try trackedManualFiles(root))
 	let runs = match share 'runs'
-		some(taken) gives try runsOfShare(files, share: taken, root: root, log: log)
-		none gives runsOfFiles(files)
+		share(taken) gives try runsOfShare(files, share: taken, root: root, log: log)
+		whole gives runsOfFiles(files)
 	end 'runs'
 	try log.summary("## Manual tests, {title} job\n")
 	var results = ManualResults.create(0)
@@ -483,7 +491,7 @@ function runManualTests(arguments StringArray, root String, tier String, mutates
 	for manual in runs 'each'
 		let result = try runManual(manual, compiler: compiler, root: root, tier: tier, job: job, runner: runner, log: log)
 		try reportManualResult(result, log: log)
-		if result.fault.isSome() then red.push(manual.subject.clone())
+		if result.fault.isRed() then red.push(manual.subject.clone())
 		results.push(result)
 	end 'each'
 	try reportManualTimes(results, log: log)

@@ -1632,7 +1632,7 @@ function main() returns ExitCode
 	let runEnd = spawn RunEnd.create()
 	_ = try await runEnd.handle.end() otherwise false
 	var ended = lingeringRun(me)
-	ended.runEnd = Option.some(runEnd.handle)
+	ended.runEnd = RunEndBinding.bound(runEnd.handle)
 	print("run end: timed out {timedOut(ended)}\n")
 	runEnd.stop()
 	return 0
@@ -1689,17 +1689,27 @@ function startSleeper(me Executable) returns ExitCode
 	return 0
 end 'startSleeper'
 
-function holds(left DescendantProcessArray, pid Option with Pid) returns bool
+union Sleeper
+	detached(pid Pid)
+	notStarted
+end 'Sleeper'
+
+function holds(left DescendantProcessArray, sleeper Sleeper) returns bool
+	var wanted as Pid
+	match sleeper 'child'
+		detached(pid) then wanted = pid
+		notStarted then return false
+	end 'child'
 	for entry in left 'entries'
-		if pid.holds(entry.pid) then return true
+		if wanted == entry.pid then return true
 	end 'entries'
 	return false
 end 'holds'
 
-function endText(found ExitTreeEnd, pid Option with Pid) returns String
+function endText(found ExitTreeEnd, sleeper Sleeper) returns String
 	return match found 'found'
 		notAsked gives "not asked"
-		ended(left) gives "ended {left.count()}, the sleeper among them {holds(left, pid: pid)}"
+		ended(left) gives "ended {left.count()}, the sleeper among them {holds(left, sleeper: sleeper)}"
 		notEnded(left, _) gives "not ended, {left.count()} named"
 	end 'found'
 end 'endText'
@@ -1745,7 +1755,7 @@ function atExit(me Executable) returns String throws MxSubprocessError
 	let status = try child.wait()
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "exit: code {status.exitCode().unwrap()}, {endText(found, pid: Option.some(sleeper.pid))}, the sleeper has ended {endedOrLeft(sleeper)}"
+	return "exit: code {codeOfExit(status)}, {endText(found, sleeper: Sleeper.detached(sleeper.pid))}, the sleeper has ended {endedOrLeft(sleeper)}"
 end 'atExit'
 
 function afterDeadline(me Executable) returns String throws MxSubprocessError
@@ -1756,7 +1766,7 @@ function afterDeadline(me Executable) returns String throws MxSubprocessError
 	end 'expired'
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "deadline: timed out {timedOut}, {endText(found, pid: Option.none)}"
+	return "deadline: timed out {timedOut}, {endText(found, sleeper: Sleeper.notStarted)}"
 end 'afterDeadline'
 
 function afterEndTree(me Executable) returns String throws MxSubprocessError
@@ -1765,7 +1775,7 @@ function afterEndTree(me Executable) returns String throws MxSubprocessError
 	let gone = exited(child.pollExit())
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "end: exited {gone}, {endText(found, pid: Option.none)}"
+	return "end: exited {gone}, {endText(found, sleeper: Sleeper.notStarted)}"
 end 'afterEndTree'
 
 function unflagged(me Executable) returns String throws MxSubprocessError
@@ -1773,7 +1783,7 @@ function unflagged(me Executable) returns String throws MxSubprocessError
 	let status = try child.wait()
 	let found = try child.exitTreeEnd()
 	child.release()
-	return "unflagged: code {status.exitCode().unwrap()}, {endText(found, pid: Option.none)}"
+	return "unflagged: code {codeOfExit(status)}, {endText(found, sleeper: Sleeper.notStarted)}"
 end 'unflagged'
 
 function main() returns ExitCode
@@ -1795,6 +1805,14 @@ function main() returns ExitCode
 	print("{try unflagged(me) otherwise return 6}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -2117,8 +2135,16 @@ function main() returns ExitCode
 		argv.push("exit 7")
 	#endif
 	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
-	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
+	return try codeOfExit(result.status) as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 7
@@ -2212,7 +2238,7 @@ function ranAs(executable Executable, workingDirectory WorkingDirectory) returns
 	configuration.workingDirectory = workingDirectory.clone()
 	var said = ""
 	if let result = try configuration.run() 'ran'
-		said = "exit {result.status.exitCode().unwrap()}"
+		said = "exit {codeOfExit(result.status)}"
 	end 'ran' else (e) 'failed'
 		said = refusalOf(e)
 	end 'failed'
@@ -2258,7 +2284,7 @@ function builtIn(name String) returns String
 			outputHeld gives "another error"
 		end 'kind'
 	end 'failed'
-	return "exit {result.status.exitCode().unwrap()}"
+	return "exit {codeOfExit(result.status)}"
 end 'builtIn'
 
 function searched(path String)
@@ -2303,6 +2329,14 @@ function main() returns ExitCode
 	_ = Directory.removeTree(area)
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -2462,7 +2496,7 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 function outcomeOf(name String) returns String
 	var outcome = ""
 	if let result = try MxSubprocess.run(Executable.name(name.clone()), arguments: StringArray.create(0), deadline: childRunDeadlineMs) 'ran'
-		outcome = "exit {result.status.exitCode().unwrap()}"
+		outcome = "exit {codeOfExit(result.status)}"
 	end 'ran' else (e) 'failed'
 		outcome = e.displayReason()
 	end 'failed'
@@ -2497,8 +2531,16 @@ function main() returns ExitCode
 	try File.delete(extended) otherwise return 6
 	try Directory.delete(shimDir) otherwise return 6
 	print(result.stdout)
-	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
+	return try codeOfExit(result.status) as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 bare name: exit 7, name with its extension: exit 7
@@ -2574,7 +2616,7 @@ function exitOf(name String, workingDirectory WorkingDirectory) returns String
 	config.workingDirectory = workingDirectory.clone()
 	var outcome = ""
 	if let result = try config.run() 'ran'
-		outcome = "exit {result.status.exitCode().unwrap()}"
+		outcome = "exit {codeOfExit(result.status)}"
 	end 'ran' else (e) 'failed'
 		outcome = refusalOf(e)
 	end 'failed'
@@ -2665,8 +2707,16 @@ function main() returns ExitCode
 		try Directory.delete(dir) otherwise return 6
 	end 'unmake'
 	print(result.stdout)
-	return try result.status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
+	return try codeOfExit(result.status) as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 first: refused, in the working directory: true
@@ -3056,7 +3106,7 @@ function main() returns ExitCode
 		argv.push("exit 42")
 	#endif
 	let result = try MxSubprocess.run(exe, arguments: argv, deadline: childRunDeadlineMs) otherwise return 2
-	if not result.status.exitCode().holds(42) 'check-exit'
+	if not result.status.exitedWith(42) 'check-exit'
 		return 3
 	end 'check-exit'
 	if result.succeeded() 'check-success'
@@ -4071,9 +4121,17 @@ function main() returns ExitCode
 	argv.push(me.path)
 	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv, deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stdout)
-	print("child exit {result.status.exitCode().unwrap()}\n")
+	print("child exit {codeOfExit(result.status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -4118,7 +4176,7 @@ function main() returns ExitCode
 	fed.arguments = argv
 	fed.standardInput = InputSource.bytes("x")
 	if let result = try fed.run() 'ran'
-		print("fed: ran with exit {result.status.exitCode().unwrap()}\n")
+		print("fed: ran with exit {codeOfExit(result.status)}\n")
 	end 'ran' else (e) 'refused'
 		print("fed: refused {e.displayReason()}\n")
 	end 'refused'
@@ -4127,6 +4185,14 @@ function main() returns ExitCode
 	holder.release()
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -4161,7 +4227,7 @@ function spawnWithStdinClosed(exe Executable)
 	var inherited = Configuration.create(Executable.path(try FilePath.from("/bin/cat") otherwise panic("/bin/cat is a valid path")), deadline: childRunDeadlineMs)
 	inherited.standardInput = InputSource.inherit
 	if let result = try inherited.run() 'catRan'
-		print("inherited: cat exit {result.status.exitCode().unwrap()} stdout {result.stdout.byteLength()} bytes stderr {result.stderr.byteLength()} bytes\n")
+		print("inherited: cat exit {codeOfExit(result.status)} stdout {result.stdout.byteLength()} bytes stderr {result.stderr.byteLength()} bytes\n")
 	end 'catRan' else (e) 'catRefused'
 		print("inherited: refused {e.displayReason()}\n")
 	end 'catRefused'
@@ -4190,9 +4256,17 @@ function main() returns ExitCode
 	argv.push(me.path)
 	let result = try MxSubprocess.run(Executable.path(try FilePath.from("/bin/sh") otherwise return 3), arguments: argv, deadline: childRunDeadlineMs) otherwise return 4
 	print(result.stdout)
-	print("child exit {result.status.exitCode().unwrap()}\n")
+	print("child exit {codeOfExit(result.status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -4263,12 +4337,20 @@ function main() returns ExitCode
 	config.standardInput = InputSource.bytes(payload)
 	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
-		print("exit {result.status.exitCode().unwrap()}\nstdout {result.stdout.byteLength()} bytes\n{result.stderr}")
+		print("exit {codeOfExit(result.status)}\nstdout {result.stdout.byteLength()} bytes\n{result.stderr}")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -5070,7 +5152,7 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.standardOutput = OutputDestination.file(target.clone())
 	if let result = try config.run() 'ran'
-		print("exit {result.status.exitCode().unwrap()}\n")
+		print("exit {codeOfExit(result.status)}\n")
 	end 'ran' else (e) 'refused'
 		print("refused {e.name}\n")
 		return 4
@@ -5080,6 +5162,14 @@ function main() returns ExitCode
 	print("unremoved {Directory.removeTree(root).count()}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```exitcode
 0
@@ -5186,13 +5276,21 @@ function main() returns ExitCode
 	config.standardInput = InputSource.bytes(payload)
 	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
-		print("child exit {result.status.exitCode().unwrap()}\n")
+		print("child exit {codeOfExit(result.status)}\n")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
 	print("parent continues\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 child exit 7
@@ -5235,13 +5333,21 @@ function main() returns ExitCode
 	config.standardInput = InputSource.bytes(payload)
 	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
-		print("child exit {result.status.exitCode().unwrap()}\n")
+		print("child exit {codeOfExit(result.status)}\n")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
 	print("parent continues\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 child exit 3
@@ -5269,13 +5375,21 @@ function main() returns ExitCode
 	config.arguments = argv
 	config.standardInput = InputSource.bytes("hello\n")
 	if let result = try config.run() 'ran'
-		print("child exit {result.status.exitCode().unwrap()}\n")
+		print("child exit {codeOfExit(result.status)}\n")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
 	print("parent continues\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 child exit 5
@@ -5317,12 +5431,20 @@ function main() returns ExitCode
 	config.standardInput = InputSource.bytes(payload)
 	config.deadline = deadlineMs
 	if let result = try config.run() 'ran'
-		print("child exit {result.status.exitCode().unwrap()} stdout {result.stdout}")
+		print("child exit {codeOfExit(result.status)} stdout {result.stdout}")
 	end 'ran' else (e) 'refused'
 		print("refused {e.displayReason()}\n")
 	end 'refused'
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 child exit 4 stdout bye
@@ -5348,10 +5470,18 @@ function main() returns ExitCode
 	try child.writeStdin("late\n") otherwise (e) 'refused'
 		print("refused {e.name}\n")
 	end 'refused'
-	print("child exit {status.exitCode().unwrap()}\n")
+	print("child exit {codeOfExit(status)}\n")
 	child.release()
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 refused ioFailed
@@ -5393,10 +5523,18 @@ function main() returns ExitCode
 	try child.writeStdin(payload) otherwise (e) 'refused'
 		print("refused {e.name}\n")
 	end 'refused'
-	print("child exit {status.exitCode().unwrap()}\n")
+	print("child exit {codeOfExit(status)}\n")
 	child.release()
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 refused ioFailed
@@ -5429,10 +5567,18 @@ function main() returns ExitCode
 	let status = try child.wait() otherwise return 4
 	let first = refusalOf(child, line: "one")
 	let second = refusalOf(child, line: "two")
-	print("first {first} second {second} child exit {status.exitCode().unwrap()}\n")
+	print("first {first} second {second} child exit {codeOfExit(status)}\n")
 	child.release()
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 first ioFailed second ioFailed child exit 7
@@ -5460,10 +5606,18 @@ function main() returns ExitCode
 		print("{announced} refused {e.name}\n")
 	end 'refused'
 	let status = try child.wait() otherwise return 6
-	print("child exit {status.exitCode().unwrap()}\n")
+	print("child exit {codeOfExit(status)}\n")
 	child.release()
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 closed refused ioFailed
@@ -5493,9 +5647,17 @@ function main() returns ExitCode
 	feed.offer(PumpEvent.said(StdioStream.stdout, text: "anchor"), child: child, pump: pump)
 	pump.stop()
 	child.release()
-	print("feed settled, child exit {status.exitCode().unwrap()}\n")
+	print("feed settled, child exit {codeOfExit(status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 feed settled, child exit 7
@@ -5529,9 +5691,17 @@ function main() returns ExitCode
 	feed.offer(PumpEvent.said(StdioStream.stdout, text: "anchor"), child: child, pump: pump)
 	pump.stop()
 	child.release()
-	print("feed settled, child exit {status.exitCode().unwrap()}\n")
+	print("feed settled, child exit {codeOfExit(status)}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 feed settled, child exit 7

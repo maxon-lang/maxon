@@ -98,7 +98,7 @@ export type AnchorTable
 	// addDecl adds a declaration that the source writes and each member it holds. What is filed after a declaration under its name
 	// (syntax's pushDecl) stands for a member, which the declaration adds, or for the declaration itself.
 	function addDecl(mutates self, t Tree, decl Decl)
-		if nestedOwnerLength(decl.name()).isSome() and not decl.isExtension() and decl.testName() == "" then return
+		if isNestedAlias(decl.name()) and not decl.isExtension() and decl.testName() == "" then return
 		match decl 'decl'
 			funcDecl(f) then self.addFunction(t, f: f)
 			constDecl(cd) then self.add(t, kind: AnchorKind.constantAnchor, name: cd.name.clone(), node: cd.id, closer: 0)
@@ -262,16 +262,15 @@ export type AnchorTable
 		return try startAt(at) + delta otherwise panic("ast: a position past a module's text")
 	end 'offsetAt'
 
-	// find is the anchor of the name whose kind is the one at kind among the kinds and whose ordinal is ordinal, or none.
-	function find(kind Count, name String, ordinal Count) returns Option with Count
+	function find(kind Count, name String, ordinal Count) returns Count throws Miss
 		var slot as Count
-		if not firsts.find(name, slot: slot) then return Option.none
+		if not firsts.find(name, slot: slot) then throw Miss.notFound
 		var at = firsts.valueAt(slot)
 		while at != noAnchor 'named'
-			if self.anchorAt(at).kind.ordinal == kind and self.anchorAt(at).ordinal == ordinal then return Option.some(at)
+			if self.anchorAt(at).kind.ordinal == kind and self.anchorAt(at).ordinal == ordinal then return at
 			at = self.anchorAt(at).next
 		end 'named'
-		return Option.none
+		throw Miss.notFound
 	end 'find'
 
 	// writeKey lays out the key of the anchor at at in w, and readKey reads it back as the place of the anchor that has it among
@@ -284,18 +283,20 @@ export type AnchorTable
 	end 'writeKey'
 
 	export function readKey(mutates r table.ByteReader, path String) returns Count
-		return match self.findKey(r) 'found'
-			some(at) gives at
-			none gives panic("ast: the build cache's code of another module names a declaration of the module {path} that it does not have")
-		end 'found'
+		return try self.findKey(r) otherwise panic("ast: the build cache's code of another module names a declaration of the module {path} that it does not have")
 	end 'readKey'
 
-	// findKey reads back a key that writeKey laid out as the place of the anchor that has it, or none where none has.
-	export function findKey(mutates r table.ByteReader) returns Option with Count
+	// findKey reads back a key that writeKey laid out as the place of the anchor that has it.
+	export function findKey(mutates r table.ByteReader) returns Count throws Miss
 		let kind = r.word()
 		let name = r.text()
-		return self.find(kind, name: name, ordinal: r.word())
+		return try self.find(kind, name: name, ordinal: r.word())
 	end 'findKey'
+
+	export function hasKey(mutates r table.ByteReader) returns bool
+		_ = try self.findKey(r) otherwise return false
+		return true
+	end 'hasKey'
 
 	// addKey adds to h the key of the anchor at at.
 	export function addKey(mutates h table.Hasher, at Count)

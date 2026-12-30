@@ -81,14 +81,33 @@ export enum Access
 	readWrite
 end 'Access'
 
-// readAccess is the access of an operand row's cell, none for an operand that is no register.
-export function readAccess(cell String, line Count) returns Option with Access throws tsv.CellError
-	if cell == tsv.noneCell then return Option.none
-	return Option.some(try Access.fromName(cell) otherwise throw tsv.CellError.notWord(line, word: cell.clone(), words: Access.allCaseNames))
+// AccessSaid is the access that an operand row writes, or the none cell.
+export union AccessSaid
+	unwritten
+	written(access Access)
+
+	export function isWritten() returns bool
+		return match self 'written'
+			unwritten gives false
+			written(_) gives true
+		end 'written'
+	end 'isWritten'
+
+	export function holds(wanted Access) returns bool
+		return match self 'written'
+			unwritten gives false
+			written(access) gives access == wanted
+		end 'written'
+	end 'holds'
+end 'AccessSaid'
+
+// readAccess is the access of an operand row's cell, which names one.
+export function readAccess(cell String, line Count) returns Access throws tsv.CellError
+	return try Access.fromName(cell) otherwise throw tsv.CellError.notWord(line, word: cell.clone(), words: Access.allCaseNames)
 end 'readAccess'
 
 // writes is whether an operand's access writes its register.
-export function writes(access Option with Access) returns bool
+export function writes(access AccessSaid) returns bool
 	return access.holds(Access.write) or access.holds(Access.readWrite)
 end 'writes'
 
@@ -151,16 +170,42 @@ export type Effects
 	end 'isNone'
 end 'Effects'
 
+// AddressUnit is the number of an address cell, which a form that offsets an address by its immediate may leave out.
+export union AddressUnit
+	unstated
+	stated(bytes Count)
+
+	export function isStated() returns bool
+		return match self 'number'
+			unstated gives false
+			stated(_) gives true
+		end 'number'
+	end 'isStated'
+
+	export function holds(wanted Count) returns bool
+		return match self 'number'
+			unstated gives false
+			stated(bytes) gives bytes == wanted
+		end 'number'
+	end 'holds'
+end 'AddressUnit'
+
+// Remedy is what the refusal of a form no machine instruction holds says to do, where the table has a way.
+export union Remedy
+	unadvised
+	advised(text String)
+end 'Remedy'
+
 // Address is the address cell of a form row: what the result of the form is where a register it reads holds an address into the
 // stack, a number of bytes (isa.Form.addressUnit) where the form has one, and the registers of its fixedUses that hold an
 // address the form reads or writes memory from.
 export type Address
 	export var effect as isa.AddressEffect
-	export var unit as Option with Count
+	export var unit as AddressUnit
 	export var registers as StringArray
 
 	static function none() returns Address
-		return Address{effect: isa.AddressEffect.none, unit: Option.none, registers: StringArray.create(0)}
+		return Address{effect: isa.AddressEffect.none, unit: AddressUnit.unstated, registers: StringArray.create(0)}
 	end 'none'
 
 	// read is the cell's words: the effect, then a number or registers. An empty cell is refused, so that a new form cannot be
@@ -172,7 +217,7 @@ export type Address
 		for i in 1 upto given.count() 'words'
 			let word = given.get(i)
 			if ascii.isDigit(word.byteAt(0)) 'number'
-				out.unit = Option.some(try tsv.unsigned(word, line: line))
+				out.unit = AddressUnit.stated(try tsv.unsigned(word, line: line))
 			end 'number' else 'register'
 				out.registers.push(word.clone())
 			end 'register'
@@ -214,15 +259,15 @@ export let maxMachineOperands = 3 as Count
 // machineLetters are the fields of a machine instruction that hold its register operands, in order.
 let machineLetters = ["a", "b", "c"]
 
-// Register is a register a form's encoder takes, its access none where its row gives none; stack is whether the number of the
+// Register is a register a form's encoder takes, its access unwritten where its row gives none; stack is whether the number of the
 // stack pointer names it there.
 export type Register
 	export var name as String
-	export var access as Option with Access
+	export var access as AccessSaid
 	export var vector as bool
 	export var stack as bool
 
-	export static function make(consumes name String, access Option with Access, vector bool, stack bool) returns Register
+	export static function make(consumes name String, access AccessSaid, vector bool, stack bool) returns Register
 		return Register{name: name, access: access.clone(), vector: vector, stack: stack}
 	end 'make'
 end 'Register'
@@ -276,23 +321,20 @@ export type Form
 	end 'readColumns'
 
 	// defOf is the register the form writes, where it has one; checkAlloc has made sure there is at most one.
-	function defOf() returns Option with Register
+	function defOf() returns Register throws Miss
 		for r in registers 'registers'
-			if writes(r.access) then return Option.some(r.clone())
+			if writes(r.access) then return r.clone()
 		end 'registers'
-		return Option.none
+		throw Miss.notFound
 	end 'defOf'
 
 	export function hasDef() returns bool
-		return defOf().isSome()
+		return registers.containsWhere(function(r Register) gives writes(r.access))
 	end 'hasDef'
 
 	// defRegister is the register the form writes, which the caller has found it to have.
 	function defRegister() returns Register
-		return match defOf() 'def'
-			some(r) gives r.clone()
-			none gives panic("insn: {name} writes no register")
-		end 'def'
+		return try defOf() otherwise panic("insn: {name} writes no register")
 	end 'defRegister'
 
 	export function reuses() returns bool
@@ -367,7 +409,7 @@ export type Form
 		if computes and effect == isa.AddressEffect.none then throw Problem.at(arch, line: line, what: "{name} makes a general register's value of what general registers hold, and its address cell says that no address comes of one")
 		if not computes and effect != isa.AddressEffect.none then throw Problem.at(arch, line: line, what: "{name} makes no general register's value of what general registers hold, and its address cell says {effect.name}")
 		let offsets = effect == isa.AddressEffect.adds or effect == isa.AddressEffect.subtracts
-		if address.unit.isSome() != (addressMask() != 0) and not offsets then throw Problem.at(arch, line: line, what: "{name} says how many bytes it reaches exactly when it takes an address of memory from a register operand")
+		if address.unit.isStated() != (addressMask() != 0) and not offsets then throw Problem.at(arch, line: line, what: "{name} says how many bytes it reaches exactly when it takes an address of memory from a register operand")
 		for r in address.registers 'registers'
 			if not fixedUses.contains(r) or not reachesMemory() then throw Problem.at(arch, line: line, what: "{name} reaches memory from {r}, which it does not read for that")
 		end 'registers'
@@ -384,22 +426,22 @@ export type Form
 	end 'useLetter'
 
 	// registerParam is the parameter of a register operand, lettered in machine order as machineArgs letters it.
-	export function registerParam(register String, access Option with Access, vector bool) returns isa.ShapeParam
+	export function registerParam(register String, access AccessSaid, vector bool) returns isa.ShapeParam
 		match access 'access'
-			some(given) then return match given 'given'
+			written(given) then return match given 'given'
 				read gives isa.ShapeParam.register(register.clone(), role: isa.Role.use, letter: useLetter(register), vector: vector)
 				write gives isa.ShapeParam.register(register.clone(), role: isa.Role.def, letter: "a", vector: vector)
 				readWrite gives isa.ShapeParam.register(register.clone(), role: isa.Role.reuse, letter: "b", vector: vector)
 			end 'given'
-			none then panic("{name}: register {register} with no access")
+			unwritten then panic("{name}: register {register} with no access")
 		end 'access'
 	end 'registerParam'
 
 	// addressUnit is the number of the address cell, 1 for a form that offsets by its immediate and gives none.
 	function addressUnit() returns Count
 		return match address.unit 'unit'
-			some(n) gives n
-			none gives 1 if address.effect == isa.AddressEffect.adds or address.effect == isa.AddressEffect.subtracts else 0
+			stated(n) gives n
+			unstated gives 1 if address.effect == isa.AddressEffect.adds or address.effect == isa.AddressEffect.subtracts else 0
 		end 'unit'
 	end 'addressUnit'
 
@@ -411,7 +453,7 @@ export type Form
 
 	// checkAlloc refuses a form of the machine IR whose allocation columns contradict its operands or one another; remedy
 	// is what the refusal of a form no machine instruction holds says to do, where the table has a way.
-	export function checkAlloc(arch Arch, file target.RegisterFile, remedy Option with String) throws Problem
+	export function checkAlloc(arch Arch, file target.RegisterFile, remedy Remedy) throws Problem
 		var defs = 0 as Count
 		for r in registers 'registers'
 			if writes(r.access) then defs = try defs + 1 otherwise panic("insn: a count past a word")
@@ -438,10 +480,7 @@ export type Form
 	end 'checkFixed'
 
 	function registerNumber(arch Arch, file target.RegisterFile, register String) returns Count throws Problem
-		return match file.number(register) 'number'
-			some(n) gives n
-			none throws Problem.at(arch, line: line, what: "{register} is no register")
-		end 'number'
+		return try file.number(register) otherwise throw Problem.at(arch, line: line, what: "{register} is no register")
 	end 'registerNumber'
 
 	// maskOf is the set of the named registers, which the check has found in the register file.
@@ -481,10 +520,10 @@ export type Form
 end 'Form'
 
 // remedied is a refusal followed by its remedy, where it has one.
-function remedied(what String, remedy Option with String) returns String
+function remedied(what String, remedy Remedy) returns String
 	return match remedy 'remedy'
-		some(r) gives "{what}{r}"
-		none gives what.clone()
+		advised(r) gives "{what}{r}"
+		unadvised gives what.clone()
 	end 'remedy'
 end 'remedied'
 

@@ -122,7 +122,7 @@ export function rosterIn(dir String, extension String, conditions syntax.BuildCo
 	var walk = project.Walk.new()
 	return match consumes driverFileSearchIn(dir, extension: extension, walk: walk) 'search'
 		none gives Roster.noProjectFile
-		found(path) gives listedRoster(path, walk: walk, conditions: conditions) if climbing else rosterOf(path, held: Option.none, walk: walk, conditions: conditions)
+		found(path) gives listedRoster(path, walk: walk, conditions: conditions) if climbing else rosterOf(path, source: ProjectText.onDisk, walk: walk, conditions: conditions)
 		several(first, second) gives Roster.refused(Refusal.saying("error: {first} and {second} are both in one directory, which holds one {extension} file at most. Merge them into one, or move one into a directory of its own\n"))
 		unlisted(path) gives Roster.noProjectFile if climbing else Roster.refused(Refusal.saying("error: directory not found: {path}\n"))
 	end 'search'
@@ -135,25 +135,28 @@ function listedRoster(path String, mutates walk project.Walk, conditions syntax.
 		if failure == FileAccessError.notFound then return Roster.noProjectFile
 		return unreadableRoster(path)
 	end 'read'
-	return rosterOf(path, held: Option.some(text), walk: walk, conditions: conditions)
+	return rosterOf(path, source: ProjectText.held(text), walk: walk, conditions: conditions)
 end 'listedRoster'
+
+// ProjectText is where the text of a project file is read from: the text a caller holds, or the file itself.
+export union ProjectText
+	onDisk
+	held(text String)
+end 'ProjectText'
 
 // rosterOf is the targets that the project file at path declares, in their order, read off the tokens that its compile under
 // conditions reads: of its text held where one is, and of the file read through walk otherwise. A file that cannot be read is
 // refused as the compile refuses a source it cannot read, and one below another project is refused before anything of it runs,
 // whichever command or session reads it.
-export function rosterOf(path String, consumes held Option with String, mutates walk project.Walk, conditions syntax.BuildConditions) returns Roster
+export function rosterOf(path String, consumes source ProjectText, mutates walk project.Walk, conditions syntax.BuildConditions) returns Roster
 	var errs = diag.ErrorList.create(0)
 	if project.reportNestedBelow(path, dir: project.parentDir(path), walk: walk, errs: errs) then return Roster.refused(Refusal.coded(errs, text: ""))
-	let read = match consumes held 'held'
-		some(text) gives Option.some(text)
-		none gives walk.text(path)
-	end 'held'
-	match consumes read 'read'
-		some(text) then return rosterOfText(text, path: path, conditions: conditions)
-		none then break
-	end 'read'
-	return unreadableRoster(path)
+	var text as String
+	match consumes source 'source'
+		held(given) then text = given
+		onDisk then text = try walk.text(path) otherwise return unreadableRoster(path)
+	end 'source'
+	return rosterOfText(text, path: path, conditions: conditions)
 end 'rosterOf'
 
 function unreadableRoster(path String) returns Roster
@@ -188,10 +191,7 @@ export function checkedEntryOf(path String, files project.SourceFiles, condition
 	if not project.isDriverFilePath(path) then return ast.ProgramEntry.main()
 	// An unreadable driver file declares nothing here: the check reports it unreadable.
 	var walk = project.Walk.new()
-	let text = match consumes files.readText(path, walk: walk) 'read'
-		some(read) gives read
-		none gives ""
-	end 'read'
+	let text = try files.readText(path, walk: walk) otherwise ""
 	return match consumes rosterOfText(text, path: path, conditions: conditions) 'roster'
 		declared(_, targets) gives firstTargetEntry(targets)
 		noProjectFile or
@@ -584,11 +584,11 @@ export type DescribedRoots
 
 	// holderOf is the place of the first root that holds path: a root that is a source file holds itself alone, and a directory
 	// what lies at or below it.
-	export function holderOf(path String, mutates places project.Places) returns Option with Count
+	export function holderOf(path String, mutates places project.Places) returns Count throws Miss
 		for i in 0 upto roots.count() 'roots'
-			if belowRoot(roots.get(i), path: path, places: places).isSome() then return Option.some(i)
+			if rootHolds(roots.get(i), path: path, places: places) then return i
 		end 'roots'
-		return Option.none
+		throw Miss.notFound
 	end 'holderOf'
 
 	export function rootAt(at Count) returns DescribedRoot
@@ -617,12 +617,21 @@ export type DescribedRoots
 	end 'settingsOfRoot'
 end 'DescribedRoots'
 
-// belowRoot is what of path lies below the source root root, "" where path is the root, and none where the root does not hold
-// it: a root that is a source file holds itself alone, and a directory what lies at or below it.
-function belowRoot(root String, path String, mutates places project.Places) returns Option with String
-	if not project.endsWithMaxon(root) then return places.placeBelow(path, dir: root)
-	if places.samePlace(root, b: path) then return Option.some("")
-	return Option.none
+// rootHolds is whether the source root root holds path (belowRoot).
+function rootHolds(root String, path String, mutates places project.Places) returns bool
+	_ = try belowRoot(root, path: path, places: places) otherwise return false
+	return true
+end 'rootHolds'
+
+// belowRoot is what of path lies below the source root root, "" where path is the root; a miss where the root does not hold it:
+// a root that is a source file holds itself alone, and a directory what lies at or below it.
+function belowRoot(root String, path String, mutates places project.Places) returns String throws Miss
+	if not project.endsWithMaxon(root) 'folder'
+		let rest = try places.placeBelow(path, dir: root) otherwise throw Miss.notFound
+		return rest
+	end 'folder'
+	if places.samePlace(root, b: path) then return ""
+	throw Miss.notFound
 end 'belowRoot'
 
 // DescribedRoot is a root that a project file's target describes, and the settings that target compiles it with.
@@ -741,7 +750,11 @@ export function runnerPath(request RunRequest, extension String, mutates swept S
 	for manifest in request.basis.projectFiles 'chain'
 		hasher.addText(project.absolutePath(manifest))
 	end 'chain'
-	let runner = ownEntryAfterSweep(try ast.temporaryFolderPath(), prefix: scratch.runnerPrefix, problems: swept, tail: Option.some("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"), removal: scratch.removedRunnerAtOnce)
+	#if bootstrap(true)
+		let runner = ownEntryAfterSweep(try ast.temporaryFolderPath(), prefix: scratch.runnerPrefix, problems: swept, tail: Option.some("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"), removal: scratch.removedRunnerAtOnce)
+	#else
+		let runner = ownEntryAfterSweep(try ast.temporaryFolderPath(), prefix: scratch.runnerPrefix, problems: swept, tail: OwnEntryTail.tailed("{hasher.digest().hex()}-{request.depth}-{request.entry}{extension}"), removal: scratch.removedRunnerAtOnce)
+	#endif
 	try ast.makeTemporaryFolder()
 	return runner.path.clone()
 end 'runnerPath'
@@ -800,11 +813,11 @@ end 'ProgramRun'
 function runManifestProgram(request RunRequest, files RunnerFiles, streams ProgramStreams) returns ProgramRun
 	let file = ast.lastComponent(request.manifest).clone()
 	if request.kind == RunKind.built and streams.forwardsOutput() then print("Compiled the build runner ({file})\n")
-	match consumes leftBehind(files.description) 'stale'
-		some(stale) then return ProgramRun.notRun(Refusal.saying(withLeftBehind(stale, path: files.program)))
-		none then break
+	try requireDeleted(files.description) otherwise (stale) 'stale'
+		return ProgramRun.notRun(Refusal.saying(withLeftBehind(stale.message(), path: files.program)))
 	end 'stale'
-	let witness = try publishedWitness(files) otherwise (e) 'unwritten'
+	var witness = RunWitness.markAlone
+	try publishWitness(files, witness: witness) otherwise (e) 'unwritten'
 		return notRunWithout(Refusal.saying(withLeftBehind("error: cannot write {files.mark}: {ast.writeRefusal(e)}\n", path: files.mark)), files: files)
 	end 'unwritten'
 	let marked = try FileLock.tryAcquire(pathOf(files.mark), kind: FileLockKind.exclusive) otherwise (e) 'unmarked'
@@ -814,10 +827,11 @@ function runManifestProgram(request RunRequest, files RunnerFiles, streams Progr
 		acquired(lock) gives lock
 		heldByAnother panic("manifest: another run holds the mark {files.mark}, which this run named")
 	end 'marked'
-	let ran = runWitnessed(request, files: files, published: witness, streams: streams)
+	let ran = runWitnessed(request, files: files, witness: witness, streams: streams)
 	try held.release() otherwise ignore
-	let stuck = leftBehind(files.mark)
-	if stuck.isSome() then return notRunWithout(Refusal.saying(stuck.unwrap()), files: files)
+	try requireDeleted(files.mark) otherwise (stuck) 'stuck'
+		return notRunWithout(Refusal.saying(stuck.message()), files: files)
+	end 'stuck'
 	return match consumes ran 'ran'
 		ended(status, retained) gives afterRunnerExit(status, retained: retained, runner: files.program, description: files.description, file: file, kind: request.kind)
 		refused(refusal) gives notRunWithout(refusal, files: files)
@@ -835,17 +849,16 @@ end 'notRunWithout'
 // afterRunnerExit is what a runner that ended with status gave: the build it described to the file description, which is read
 // back and deleted, or none.
 function afterRunnerExit(status TerminationStatus, consumes retained String, runner String, description String, file String, kind RunKind) returns ProgramRun
-	let stuck = leftBehind(runner)
-	if stuck.isSome() 'stuck'
-		var message = stuck.unwrap()
+	try requireDeleted(runner) otherwise (stuck) 'stuck'
+		var message = stuck.message()
 		appendLeftBehind(message, path: description)
 		return ProgramRun.notRun(Refusal.saying(message))
 	end 'stuck'
 	if not status.isSuccess() 'failed'
-		return match consumes leftBehind(description) 'kept'
-			some(kept) gives ProgramRun.notRun(Refusal.saying(kept))
-			none gives endedBeforeDescribing(status, retained: retained, file: file, kind: kind)
+		try requireDeleted(description) otherwise (kept) 'kept'
+			return ProgramRun.notRun(Refusal.saying(kept.message()))
 		end 'kept'
+		return endedBeforeDescribing(status, retained: retained, file: file, kind: kind)
 	end 'failed'
 	let path = pathOf(description)
 	if not File.exists(path) then return ProgramRun.describedNothing(status.clone(), retained: retained)
@@ -854,10 +867,10 @@ function afterRunnerExit(status TerminationStatus, consumes retained String, run
 		appendLeftBehind(message, path: description)
 		return ProgramRun.notRun(Refusal.saying("{message}error: {file} described a build that could not be read back from {description}\n"))
 	end 'unreadable'
-	return match consumes leftBehind(description) 'kept'
-		some(kept) gives ProgramRun.notRun(Refusal.saying(kept))
-		none gives ProgramRun.described(text)
+	try requireDeleted(description) otherwise (kept) 'kept'
+		return ProgramRun.notRun(Refusal.saying(kept.message()))
 	end 'kept'
+	return ProgramRun.described(text)
 end 'afterRunnerExit'
 
 // endedBeforeDescribing is the run of a runner that failed. For a target a runner that something else ended is no failure of its
@@ -877,24 +890,22 @@ function withLeftBehind(consumes text String, path String) returns String
 end 'withLeftBehind'
 
 function appendLeftBehind(mutates text String, path String)
-	match leftBehind(path) 'left'
-		some(sentence) then text = "{text}{sentence}"
-		none then break
+	try requireDeleted(path) otherwise (left) 'left'
+		text = "{text}{left.message()}"
 	end 'left'
 end 'appendLeftBehind'
 
-// leftBehind deletes the file at path, which the runner may have just run from (project.removeAfterRun), and is the sentence
-// that says the system refused to delete it, or none where no file is left there, which is also so for a file that was never
-// there. A temporary file left behind is a fault of the environment to name, never one to pass over.
-function leftBehind(path String) returns Option with String
+// requireDeleted deletes the file at path, which the runner may have just run from (project.removeAfterRun), and throws the
+// sentence that says the system refused to delete it. A file that is not there is no fault. A temporary file left behind is a
+// fault of the environment to name, never one to pass over.
+function requireDeleted(path String) throws UndeletedFile
 	let file = pathOf(path)
-	if project.removeAfterRun(file).count() == 0 then return Option.none
+	if project.removeAfterRun(file).count() == 0 then return
 	try File.delete(file) otherwise (e) 'refused'
-		if e.failure() == FileFailure.notFound then return Option.none
-		return Option.some("error: cannot delete {path}: {ast.accessRefusal(e.failure(), act: "delete")}\n")
+		if e.failure() == FileFailure.notFound then return
+		throw UndeletedFile.refused("error: cannot delete {path}: {ast.accessRefusal(e.failure(), act: "delete")}\n")
 	end 'refused'
-	return Option.none
-end 'leftBehind'
+end 'requireDeleted'
 
 // runRunner runs the program of a run with its arguments, with its standard streams where streams says.
 function runRunner(request RunRequest, files RunnerFiles, witness String, streams ProgramStreams) returns ProgramExit
@@ -997,15 +1008,19 @@ function forwardedRun(program FilePath, path String, arguments StringArray, cons
 	end 'unwaited'
 	child.release()
 	input.programWaited()
-	input.programEnded(signalOf(status))
+	var endedBy = toolchild.EndSignal.unsignalled
+	if let number = try signalOf(status) 'signalled'
+		endedBy = toolchild.EndSignal.signal(number)
+	end 'signalled'
+	input.programEnded(endedBy)
 	return ProgramExit.ended(status, retained: "")
 end 'forwardedRun'
 
-// signalOf is the signal that ended a program, none for one that exited.
-function signalOf(status TerminationStatus) returns Option with SignalNumber
+// signalOf is the signal that ended a program; one that exited has none.
+function signalOf(status TerminationStatus) returns SignalNumber throws Miss
 	return match status 'status'
-		signalled(number) gives Option.some(number as SignalNumber)
-		exited(_) gives Option.none
+		signalled(number) gives number as SignalNumber
+		exited(_) throws Miss.notFound
 	end 'status'
 end 'signalOf'
 
@@ -1057,7 +1072,7 @@ export union ProgramInput
 	end 'programWaited'
 
 	// programEnded is told of the end of the program that was waited for.
-	export function programEnded(by Option with SignalNumber)
+	export function programEnded(by toolchild.EndSignal)
 		match self 'input'
 			inherit(signals, place) then _ = await (try signals.programEnded(by.clone(), last: place == ProgramPlace.last) otherwise panic("manifest: the watch of the process's signals ended before the process"))
 			none then return
@@ -1069,7 +1084,7 @@ export union ProgramInput
 	// place.
 	function programLost()
 		match self 'input'
-			inherit(signals, _) then _ = await (try signals.programEnded(Option.none, last: false) otherwise panic("manifest: the watch of the process's signals ended before the process"))
+			inherit(signals, _) then _ = await (try signals.programEnded(toolchild.EndSignal.unsignalled, last: false) otherwise panic("manifest: the watch of the process's signals ended before the process"))
 			none then return
 			text(_) then return
 		end 'input'
@@ -1125,7 +1140,11 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 	let errors = try child.takeStderr() otherwise panic("manifest: the error output of a program just spawned is taken")
 	let own = spawn RunEnd.create()
 	stop.notifyStopped(RunEnd.cancelOf(own.handle))
-	try child.setRunEnd(Option.some(own.handle)) otherwise panic("manifest: a RunEnd just started is behind on its messages")
+	#if bootstrap(true)
+		try child.setRunEnd(Option.some(own.handle)) otherwise panic("manifest: a RunEnd just started is behind on its messages")
+	#else
+		try child.setRunEnd(RunEndBinding.bound(own.handle)) otherwise panic("manifest: a RunEnd just started is behind on its messages")
+	#endif
 	var arrivals = CapturedArrivals.create(0)
 	arrivals.push(async droppedOutput(output))
 	arrivals.push(async retainedErrors(errors))
@@ -1136,7 +1155,7 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 		let arrival = try arrivals.remove(at) otherwise panic("manifest: an arrival past the captured run's")
 		match consumes await arrival 'arrival'
 			drained(text) then state.streamEnded(text)
-			stopped then state.stopEnded(treeEndedBy(child.endTree(), path: path, speaker: speaker))
+			stopped then state.stopAnswered(child.endTree(), path: path, speaker: speaker)
 		end 'arrival'
 	end 'running'
 	let ended = try target.waitForEnd(child, limit: WaitDeadline.none) otherwise (e) 'unwaited'
@@ -1149,10 +1168,8 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 	// finishes where the program ended first. The child is released by then, so that end does not reach it.
 	own.stop()
 	arrivals = CapturedArrivals.create(0)
-	return match state.stoppedBy 'stop'
-		some(unended) gives ProgramExit.refused(stoppedRefusal(path, unended: unended, speaker: speaker, retained: state.retained))
-		none gives ProgramExit.ended(ended, retained: state.retained)
-	end 'stop'
+	if not state.wasStopped() then return ProgramExit.ended(ended, retained: state.retained)
+	return ProgramExit.refused(stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained))
 end 'capturedRun'
 
 // spawnCaptured starts the program of a captured run with its three standard streams piped. On Windows it gets a console of its
@@ -1189,15 +1206,23 @@ function unwaitedRefusal(failure MxSubprocessError, path String, speaker String,
 	end 'failure'
 end 'unwaitedRefusal'
 
+// CapturedStop is whether the stop of a captured run was asked for, and then what of its program's tree it left, as the sentence
+// that says so.
+union CapturedStop
+	unasked
+	endedAll
+	leftRunning(sentence String)
+end 'CapturedStop'
+
 // CapturedState is where a captured run stands: how many of its streams ended, what was retained of them, and where its stop
-// was asked for, the sentence that says the stop left part of its program's tree, or "" where it ended it all.
+// stands.
 type CapturedState
 	var drained as Count
 	var retained as String
-	var stoppedBy as Option with String
+	var stop as CapturedStop
 
 	static function make() returns CapturedState
-		return CapturedState{drained: 0, retained: "", stoppedBy: Option.none}
+		return CapturedState{drained: 0, retained: "", stop: CapturedStop.unasked}
 	end 'make'
 
 	function streamEnded(mutates self, text String)
@@ -1205,34 +1230,40 @@ type CapturedState
 		retained = "{retained}{text}"
 	end 'streamEnded'
 
-	function stopEnded(mutates self, consumes unended String)
-		stoppedBy = Option.some(unended)
-	end 'stopEnded'
+	// stopAnswered takes in what the end of the program's tree answered the stop.
+	function stopAnswered(mutates self, ending TreeEnd, path String, speaker String)
+		stop = CapturedStop.endedAll
+		try toolchild.requireTreeEnded(ending) otherwise (unended) 'unended'
+			stop = CapturedStop.leftRunning(unendedStop(unended.message(), path: path, speaker: speaker))
+		end 'unended'
+	end 'stopAnswered'
+
+	function wasStopped() returns bool
+		return match self.stop 'stop'
+			unasked gives false
+			endedAll or
+			leftRunning gives true
+		end 'stop'
+	end 'wasStopped'
 
 	// unendedText is the sentence that says the stop left part of the program's tree, or "" where it did not or no stop was asked for.
 	function unendedText() returns String
-		return match stoppedBy 'stop'
-			some(unended) gives unended.clone()
-			none gives ""
+		return match self.stop 'stop'
+			leftRunning(sentence) gives sentence.clone()
+			unasked or
+			endedAll gives ""
 		end 'stop'
 	end 'unendedText'
 
 	// outlivedItsStop is whether the stop left part of the program's tree, whose streams then may never end.
 	function outlivedItsStop() returns bool
-		return match stoppedBy 'stop'
-			some(unended) gives unended != ""
-			none gives false
+		return match self.stop 'stop'
+			leftRunning gives true
+			unasked or
+			endedAll gives false
 		end 'stop'
 	end 'outlivedItsStop'
 end 'CapturedState'
-
-// treeEndedBy is unendedStop's sentence for what the stop of a captured run answered, or "" where it ended the program's tree.
-function treeEndedBy(ending TreeEnd, path String, speaker String) returns String
-	return match consumes toolchild.unendedReason(ending) 'unended'
-		some(reason) gives unendedStop(reason, path: path, speaker: speaker)
-		none gives ""
-	end 'unended'
-end 'treeEndedBy'
 
 // unendedStop is the sentence that says the stop of a captured run left part of the tree of its program, and why.
 function unendedStop(reason String, path String, speaker String) returns String
@@ -1408,46 +1439,44 @@ type Description
 		return Description{doc: doc, node: node, manifest: manifest, base: base}
 	end 'make'
 
-	// child is the node a key holds, none where the description does not have the key, and refused where the node is not of
-	// kind.
-	function child(key String, kind JsonKind, consumes wrong FieldError) returns Option with JsonNodeId throws FieldFault
-		let valueId = try doc.getChild(node, key: key) otherwise return Option.none
+	// states is whether the description has the key.
+	function states(key String) returns bool
+		return doc.hasChild(node, key: key)
+	end 'states'
+
+	// child is the node a key that the description states holds, refused where the node is not of kind.
+	function child(key String, kind JsonKind, consumes wrong FieldError) returns JsonNodeId throws FieldFault
+		let valueId = try doc.getChild(node, key: key) otherwise panic("manifest: `{key}` is read where the description states it")
 		if doc.get(valueId).kind != kind then throw FieldFault.malformed(key.clone(), error: wrong)
-		return Option.some(valueId)
+		return valueId
 	end 'child'
 
-	// text is a string field, none where it is absent, and refused where it is stated empty but not allowsEmpty.
-	function text(key String, allowsEmpty bool) returns Option with String throws FieldFault
-		let found = try child(key, kind: JsonKind.jsonString, wrong: FieldError.notAString)
-		if not found.isSome() then return Option.none
-		let value = doc.get(found.unwrap())
+	// text is a string field that the description states, refused where it is empty but not allowsEmpty.
+	function text(key String, allowsEmpty bool) returns String throws FieldFault
+		let value = doc.get(try child(key, kind: JsonKind.jsonString, wrong: FieldError.notAString))
 		if value.stringValue.isEmpty() and not allowsEmpty then throw FieldFault.malformed(key.clone(), error: FieldError.empty)
-		return Option.some(value.stringValue.clone())
+		return value.stringValue.clone()
 	end 'text'
 
 	// output is the required output, which empty leaves to the default.
 	function output() returns String throws FieldFault
-		if not doc.hasChild(node, key: outputKey) then throw FieldFault.malformed(outputKey.clone(), error: FieldError.missing)
-		return match consumes try text(outputKey, allowsEmpty: true) 'out'
-			some(value) gives value
-			none panic("manifest: output key is present")
-		end 'out'
+		if not self.states(outputKey) then throw FieldFault.malformed(outputKey.clone(), error: FieldError.missing)
+		return try text(outputKey, allowsEmpty: true)
 	end 'output'
 
 	function flag(key String, unstated bool) returns bool throws FieldFault
+		if not self.states(key) then return unstated
 		let found = try child(key, kind: JsonKind.jsonBool, wrong: FieldError.notABool)
-		if not found.isSome() then return unstated
-		return doc.get(found.unwrap()).boolValue
+		return doc.get(found).boolValue
 	end 'flag'
 
 	// strings is a field that lists strings, absent where required is false.
 	function strings(key String, required bool) returns ast.StringList throws FieldFault
-		let found = try child(key, kind: JsonKind.jsonArray, wrong: FieldError.notAListOfStrings)
-		if not found.isSome() 'absent'
+		if not self.states(key) 'absent'
 			if required then throw FieldFault.malformed(key.clone(), error: FieldError.missing)
 			return ast.StringList.create(0)
 		end 'absent'
-		let list = doc.get(found.unwrap())
+		let list = doc.get(try child(key, kind: JsonKind.jsonArray, wrong: FieldError.notAListOfStrings))
 		var items = ast.StringList.create(0)
 		for entryId in list.children 'entries'
 			let entry = doc.get(entryId)
@@ -1476,10 +1505,8 @@ type Description
 
 	// required is a string field that is stated and not empty.
 	function required(key String) returns String throws FieldFault
-		match consumes try text(key, allowsEmpty: false) 'stated'
-			some(value) then return value
-			none then throw FieldFault.malformed(key.clone(), error: FieldError.missing)
-		end 'stated'
+		if not self.states(key) then throw FieldFault.malformed(key.clone(), error: FieldError.missing)
+		return try text(key, allowsEmpty: false)
 	end 'required'
 
 	// wholePath is stated for a path that may not rest on the working directory or the current drive, by the rules of windows.
@@ -1501,9 +1528,8 @@ type Description
 	// foreignViews is the description read at each object that the foreign libraries' field lists, none where it is absent.
 	function foreignViews() returns DescriptionList throws FieldFault
 		var views = DescriptionList.create(0)
-		let found = try child(foreignLibrariesKey, kind: JsonKind.jsonArray, wrong: FieldError.notAListOfForeignLibraries)
-		if not found.isSome() then return views
-		let list = doc.get(found.unwrap())
+		if not self.states(foreignLibrariesKey) then return views
+		let list = doc.get(try child(foreignLibrariesKey, kind: JsonKind.jsonArray, wrong: FieldError.notAListOfForeignLibraries))
 		for entryId in list.children 'entries'
 			if doc.get(entryId).kind != JsonKind.jsonObject then throw FieldFault.malformed(foreignLibrariesKey.clone(), error: FieldError.notAListOfForeignLibraries)
 			views.push(self.within(entryId))
@@ -1514,19 +1540,10 @@ type Description
 	// entryLabel is how a refusal names the foreign library that this view reads, the position-th of the list: by its name, or
 	// by its position where it states none.
 	function entryLabel(position Count) returns String
-		let stated = try text(ForeignField.name.rawValue, allowsEmpty: true) otherwise return "{position}"
-		return match stated 'name'
-			some(name) gives "`{name}`" if not name.isEmpty() else "{position}"
-			none gives "{position}"
-		end 'name'
+		if not self.states(ForeignField.name.rawValue) then return "{position}"
+		let name = try text(ForeignField.name.rawValue, allowsEmpty: true) otherwise return "{position}"
+		return "`{name}`" if not name.isEmpty() else "{position}"
 	end 'entryLabel'
-
-	// firstForeignLabel is the label of the first foreign library that is listed, none where none is.
-	function firstForeignLabel() returns Option with String throws FieldFault
-		let views = try foreignViews()
-		let first = try views.first() otherwise return Option.none
-		return Option.some(first.entryLabel(1))
-	end 'firstForeignLabel'
 
 	// inputs is the files besides the sources that the description says it rests on, which may not name a directory.
 	function inputs(mutates basis Basis) throws FieldFault
@@ -1545,14 +1562,26 @@ function isPathText(text String) returns bool
 	return true
 end 'isPathText'
 
+// DelegatedDirectory is the directory a description hands its build to; a build of its own states none.
+union DelegatedDirectory
+	unstated
+	stated(path String)
+end 'DelegatedDirectory'
+
+// ListedForeign is whether a delegating description lists foreign libraries of its own, and then the label of the first.
+union ListedForeign
+	unlisted
+	listed(label String)
+end 'ListedForeign'
+
 // DescribedFields is what a description states of its build: the directory it delegates to, the target it names there and
-// the label of the first foreign library it lists beside it, all none for a build of its own, the output it states or "", its
-// sources and whether it is to build again.
+// the label of the first foreign library it lists beside it, the output it states or "", its sources and whether it is to build
+// again.
 type DescribedFields
 	var program as ast.ProgramChoice
-	var delegated as Option with String
-	var target as Option with String
-	var foreign as Option with String
+	var delegated as DelegatedDirectory
+	var word as DirectoryWord
+	var foreign as ListedForeign
 	var output as String
 	var sources as ast.StringList
 	var rebuild as bool
@@ -1560,22 +1589,24 @@ type DescribedFields
 	// read reads the fields of description, adding the inputs it declares to basis; the target and the foreign libraries are
 	// read here only of a delegating description.
 	static function read(description Description, mutates basis Basis) returns DescribedFields throws FieldFault
-		let delegated = try description.text(directoryKey, allowsEmpty: false)
+		var delegated = DelegatedDirectory.unstated
+		if description.states(directoryKey) then delegated = DelegatedDirectory.stated(try description.text(directoryKey, allowsEmpty: false))
 		let output = try description.output()
-		let program = match consumes try description.text(programKey, allowsEmpty: false) 'program'
-			some(name) gives ast.ProgramChoice.marked(name)
-			none gives ast.ProgramChoice.ordinary
-		end 'program'
+		var program = ast.ProgramChoice.ordinary
+		if description.states(programKey) then program = ast.ProgramChoice.marked(try description.text(programKey, allowsEmpty: false))
 		let sources = try description.paths(sourcesKey, required: true)
 		let rebuild = try description.flag(rebuildWithOutputKey, unstated: rebuildWithOutputWhenUnstated)
 		try description.inputs(basis)
-		var target = Option.none as Option with String
-		var foreign = Option.none as Option with String
-		if delegated.isSome() 'delegating'
-			target = try description.text(delegateTargetKey, allowsEmpty: false)
-			foreign = try description.firstForeignLabel()
+		var word = DirectoryWord.sole
+		var foreign = ListedForeign.unlisted
+		if description.states(directoryKey) 'delegating'
+			if description.states(delegateTargetKey) then word = DirectoryWord.named(try description.text(delegateTargetKey, allowsEmpty: false), asker: ast.lastComponent(description.manifest).clone())
+			let views = try description.foreignViews()
+			if let first = try (views.first()).clone() 'listed'
+				foreign = ListedForeign.listed(first.entryLabel(1))
+			end 'listed'
 		end 'delegating'
-		return DescribedFields{program: program, delegated: delegated, target: target, foreign: foreign, output: output, sources: sources, rebuild: rebuild}
+		return DescribedFields{program: program, delegated: delegated, word: word, foreign: foreign, output: output, sources: sources, rebuild: rebuild}
 	end 'read'
 end 'DescribedFields'
 
@@ -1591,8 +1622,10 @@ function resolveDescription(described String, request RunRequest) returns Step
 	let fields = try DescribedFields.read(description, basis: basis) otherwise (fault) 'malformed'
 		return Step.refused(malformedField(fault, manifest: manifest), basis: basis.clone())
 	end 'malformed'
-	if fields.delegated.isSome() then return resolveDelegated(description, fields: fields, depth: request.depth, kind: delegatedKind(request.kind), basis: basis)
-	return resolveOwn(description, fields: fields, basis: basis)
+	match fields.delegated 'delegating'
+		stated(directory) then return resolveDelegated(description, directory: directory.clone(), fields: fields, depth: request.depth, kind: delegatedKind(request.kind), basis: basis)
+		unstated then return resolveOwn(description, fields: fields, basis: basis)
+	end 'delegating'
 end 'resolveDescription'
 
 // resolveOwn is the build of a description that states its own sources: one source root, which an empty list does not name,
@@ -1610,9 +1643,9 @@ function notABuild(described String, manifest String) returns Refusal
 	return Refusal.saying("error: {ast.lastComponent(manifest)} described something that is not a build.\nIt must write what `Build.build(source)` or `Build.buildWithConfig(config)` writes. It wrote:\n{described}\n")
 end 'notABuild'
 
-// resolveDelegated is the build of a description that hands the whole of it to another directory's project file, which no
-// other field of its own may then state.
-function resolveDelegated(description Description, fields DescribedFields, depth Count, kind RunKind, consumes basis Basis) returns Step
+// resolveDelegated is the build of a description that hands the whole of it to the project file of directory, which no other
+// field of its own may then state.
+function resolveDelegated(description Description, directory String, fields DescribedFields, depth Count, kind RunKind, consumes basis Basis) returns Step
 	if fields.program.isMarked() 'program'
 		return Step.refused(Refusal.saying("error: a delegated build cannot set program\n"), basis: basis)
 	end 'program'
@@ -1620,18 +1653,10 @@ function resolveDelegated(description Description, fields DescribedFields, depth
 	// Only the delegated project knows the output, so at this level there is no program to repeat.
 	if fields.rebuild then return Step.refused(delegatedWith("`{rebuildWithOutputKey}`", manifest: description.manifest), basis: basis)
 	match fields.foreign 'foreign'
-		some(label) then return Step.refused(delegatedWith("the `{foreignLibrariesKey}` entry {label}", manifest: description.manifest), basis: basis)
-		none then break
+		listed(label) then return Step.refused(delegatedWith("the `{foreignLibrariesKey}` entry {label}", manifest: description.manifest), basis: basis)
+		unlisted then break
 	end 'foreign'
-	let delegated = match fields.delegated 'dir'
-		some(d) gives d.clone()
-		none panic("manifest: resolveDelegated called without a directory")
-	end 'dir'
-	let word = match fields.target 'target'
-		some(named) gives DirectoryWord.named(named.clone(), asker: ast.lastComponent(description.manifest).clone())
-		none gives DirectoryWord.sole
-	end 'target'
-	return resolveDelegation(delegated, word: word, manifest: description.manifest, base: description.base, depth: depth, kind: kind, basis: basis)
+	return resolveDelegation(directory, word: fields.word.clone(), manifest: description.manifest, base: description.base, depth: depth, kind: kind, basis: basis)
 end 'resolveDelegated'
 
 // delegatedWith is the refusal of a delegating description that states stated too.
@@ -1705,10 +1730,8 @@ export type Settings
 	// holds the version's components.
 	static function of(description Description, target ast.Target, source String) returns Settings throws FieldFault
 		let debugInfo = try description.flag(debugInfoKey, unstated: debugInfoWhenUnstated)
-		let version = match consumes try description.text(versionKey, allowsEmpty: true) 'version'
-			some(v) gives v
-			none gives ""
-		end 'version'
+		var version = ""
+		if description.states(versionKey) then version = try description.text(versionKey, allowsEmpty: true)
 		let checked = productVersionFor(version, target: target)
 		if not checked.isStamped() then throw FieldFault.malformed(versionKey.clone(), error: FieldError.notStampable(versionProblem(checked)))
 		let pairs = try description.strings(definesKey, required: false)

@@ -65,7 +65,7 @@ test 'a request of the stateless revision is served with no handshake and no ses
 	try Expect.equal(code, expected: 0)
 	try Expect.equal(statusesOf(answers), expected: "200,200,200,200,200", message: "a session id a client sends is ignored and a base64 name is decoded")
 	for answer in answers 'served'
-		try Expect.isFalse(answer.header(SessionIdHeader).isSome(), message: "no session id is minted: {answer.body}")
+		try Expect.isFalse(answer.hasHeader(SessionIdHeader), message: "no session id is minted: {answer.body}")
 		let doc = try answer.bodyDoc() otherwise (e) 'badBody'
 			throw failTest(e.message())
 		end 'badBody'
@@ -146,8 +146,8 @@ end 'an unknown method is 404, and a revision that is not served, initialize and
 
 function runGetAndDelete(mutates server HttpMcpServer) returns WireAnswers throws McpClientError
 	var answers = WireAnswers.create(0)
-	answers.push(try server.address.request("GET", target: McpRoutePath, host: server.address.authority(), contentType: Option.none))
-	answers.push(try server.address.request("DELETE", target: McpRoutePath, host: server.address.authority(), contentType: Option.none))
+	answers.push(try server.address.request("GET", target: McpRoutePath, host: server.address.authority(), contentType: RequestContentType.omitted))
+	answers.push(try server.address.request("DELETE", target: McpRoutePath, host: server.address.authority(), contentType: RequestContentType.omitted))
 	answers.push(try modernPost(server.address, body: "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":\{\"requestId\":1,{revisionMeta()}\}\}"))
 	return answers
 end 'runGetAndDelete'
@@ -162,6 +162,6 @@ test 'GET and DELETE are 405, and a notification is accepted'
 	try Expect.equal(statusesOf(answers), expected: "405,405,202")
 	for answer in answers 'refused'
 		if answer.statusCode != HttpMethodNotAllowedStatus then continue 'refused'
-		try Expect.equal(answer.header("Allow").unwrap(), expected: AllowedAllowValue, message: "405 names the one method served")
+		try Expect.equal(try answer.header("Allow") otherwise panic("the 405 carries no `Allow`"), expected: AllowedAllowValue, message: "405 names the one method served")
 	end 'refused'
 end 'GET and DELETE are 405, and a notification is accepted'

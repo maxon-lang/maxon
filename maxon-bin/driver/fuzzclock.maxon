@@ -21,47 +21,58 @@ let msPerSecond = 1000 as Count
 // clockFieldMark parts the fields of a clock that is handed to a worker.
 let clockFieldMark = ","
 
-// RunClock is how long a run's process has, none where it was told nothing, how much of that was spent before since, and how many
-// identities the findings of the run had by then.
+// RunBudget is how long a run's process has: all the time it takes, where it was told nothing, or so many milliseconds.
+union RunBudget
+	untimed
+	ofMs(ms Count)
+
+	function ms() returns Count throws Miss
+		return match self 'budget'
+			untimed throws Miss.notFound
+			ofMs(ms) gives ms
+		end 'budget'
+	end 'ms'
+end 'RunBudget'
+
+// RunClock is how long a run's process has, how much of that was spent before since, and how many identities the findings of
+// the run had by then.
 type RunClock
-	var has as Option with Count
+	var budget as RunBudget
 	var spentBefore as Count
 	var since as InstantMs
 	var found as Count
 
 	static function untimed() returns RunClock
-		return RunClock{has: Option.none, spentBefore: 0, since: Clock.nowMs(), found: 0}
+		return RunClock{budget: RunBudget.untimed, spentBefore: 0, since: Clock.nowMs(), found: 0}
 	end 'untimed'
 
 	static function of(hasMs Count, spentBefore Count = 0, found Count = 0) returns RunClock
-		return RunClock{has: Option.some(hasMs), spentBefore: spentBefore, since: Clock.nowMs(), found: found}
+		return RunClock{budget: RunBudget.ofMs(hasMs), spentBefore: spentBefore, since: Clock.nowMs(), found: found}
 	end 'of'
 
 	// told is the clock of a run that starts now, shardSeconds being what its process was told it has, empty where it was told
 	// nothing.
 	static function told(shardSeconds String) returns RunClock
 		if shardSeconds == "" then return RunClock.untimed()
-		let seconds = parseSeed(shardSeconds)
-		if not seconds.isSome() then panic("fuzz: {fuzzwalk.shardSecondsVariable} is a number of seconds, and is '{shardSeconds}'")
-		return RunClock.of(try seconds.unwrap() * msPerSecond otherwise panic("fuzz: {fuzzwalk.shardSecondsVariable} is past what a clock holds"))
+		let seconds = try parseSeed(shardSeconds) otherwise panic("fuzz: {fuzzwalk.shardSecondsVariable} is a number of seconds, and is '{shardSeconds}'")
+		return RunClock.of(try seconds * msPerSecond otherwise panic("fuzz: {fuzzwalk.shardSecondsVariable} is past what a clock holds"))
 	end 'told'
 
-	// handed reads what handedOn writes, none for any other text.
-	static function handed(text String) returns Option with RunClock
+	// handed reads what handedOn writes.
+	static function handed(text String) returns RunClock throws Miss
 		let fields = text.split(clockFieldMark)
-		if fields.count() != 3 then return Option.none
-		let hasMs = parseSeed(fields.get(0))
-		let spent = parseSeed(fields.get(1))
-		let identities = parseSeed(fields.get(2))
-		if not hasMs.isSome() or not spent.isSome() or not identities.isSome() then return Option.none
-		return Option.some(RunClock.of(hasMs.unwrap(), spentBefore: spent.unwrap(), found: identities.unwrap()))
+		if fields.count() != 3 then throw Miss.notFound
+		let hasMs = try parseSeed(fields.get(0))
+		let spent = try parseSeed(fields.get(1))
+		let identities = try parseSeed(fields.get(2))
+		return RunClock.of(hasMs, spentBefore: spent, found: identities)
 	end 'handed'
 
-	// handedOn is the clock as a worker is given it, the run's findings having identities identities, none where the run has no
-	// time to keep to.
-	function handedOn(identities Count) returns Option with String
-		if not has.isSome() then return Option.none
-		return Option.some("{has.clone().unwrap()}{clockFieldMark}{self.spentMs()}{clockFieldMark}{identities}")
+	// handedOn is the clock as a worker is given it, the run's findings having identities identities. A run with no time to keep
+	// to has none to give, and throws.
+	function handedOn(identities Count) returns String throws Miss
+		let hasMs = try budget.ms()
+		return "{hasMs}{clockFieldMark}{self.spentMs()}{clockFieldMark}{identities}"
 	end 'handedOn'
 
 	function spentMs() returns Count
@@ -83,8 +94,7 @@ type RunClock
 	// seedsSpent is whether the time for seeds is spent, newer identities having been found beside those that the clock was
 	// started with.
 	function seedsSpent(newer Count) returns bool
-		if not has.isSome() then return false
-		let hasMs = has.clone().unwrap()
+		let hasMs = try budget.ms() otherwise return false
 		let identities = try found + newer otherwise panic("fuzz: more findings than memory")
 		let taken = try self.spentMs() + self.keptBackMs(hasMs, identities: identities) otherwise panic("fuzz: a run longer than a clock holds")
 		return taken >= hasMs
@@ -92,8 +102,7 @@ type RunClock
 
 	// reductionsMs is how long the reductions of a run may take from now, all together: they end before the process does.
 	function reductionsMs() returns Count
-		if not has.isSome() then return runReductionCapMs
-		let hasMs = has.clone().unwrap()
+		let hasMs = try budget.ms() otherwise return runReductionCapMs
 		let taken = try self.spentMs() + self.reportMs(hasMs) otherwise panic("fuzz: a run longer than a clock holds")
 		if taken >= hasMs then return 0
 		let left = hasMs - taken

@@ -1,11 +1,6 @@
 test 'project'
 	var errs = diag.ErrorList.create(0)
-	let optProj = loadProject("..", home: homeFrom(table.workingDirectory().path, executable: Option.none), target: ast.Target.host(), errs: errs)
-	var p as ast.Project
-	match consumes optProj 'pr'
-		some(pv) then p = pv
-		none then panic("loadProject(\"..\") returned none")
-	end 'pr'
+	let p = try loadProject("..", home: homeFrom(table.workingDirectory().path, executable: CompilerImage.unlocated), target: ast.Target.host(), errs: errs) otherwise panic("loadProject(\"..\") returned none")
 	if errs.count() > 0 then panic("loadProject(\"..\") reported {errs.get(0).format()}")
 	if p.moduleCount() < 6 then panic("expected >= 6 modules in self, got {p.moduleCount()}")
 	let paths = ast.modulePaths(p)
@@ -13,18 +8,14 @@ test 'project'
 		panic("expected root, ast, project, syntax modules among the project's modules")
 	end 'paths'
 	let g = newGraph(p)
-	match checkAcyclic(g, p: p) 'cyc'
-		some(ce) then panic("unexpected cycle: {ce.format()}")
-		none then break
-	end 'cyc'
+	try checkAcyclic(g, p: p) otherwise (cycle) 'cycle'
+		panic("unexpected cycle: {cycle.compileError().format()}")
+	end 'cycle'
 end 'project'
 
 test 'a source file in the root of the library is refused'
 	var errs = diag.ErrorList.create(0)
-	var p = match consumes loadProject("../../tests/run/generics.maxon", home: ast.Home.none(), target: ast.Target.host(), errs: errs) 'pr'
-		some(pv) gives pv
-		none panic("loadProject(\"../../tests/run/generics.maxon\") returned none")
-	end 'pr'
+	var p = try loadProject("../../tests/run/generics.maxon", home: ast.Home.none(), target: ast.Target.host(), errs: errs) otherwise panic("loadProject(\"../../tests/run/generics.maxon\") returned none")
 	addLibraryFrom(p, dir: "library-root-file", errs: errs)
 	var refusals = 0 as Count
 	for e in errs 'errs'
@@ -49,10 +40,7 @@ function groupedLibrary(modules String, strays String, mutates errs diag.ErrorLi
 			files.add(libraryFile(path, name: "Stray.maxon", text: "function stray()\nend 'stray'\n"))
 		end 'each'
 	end 'strays'
-	var p = match consumes loadProject("../../tests/run/generics.maxon", home: ast.Home.none(), target: ast.Target.host(), errs: errs) 'pr'
-		some(pv) gives pv
-		none panic("loadProject(\"../../tests/run/generics.maxon\") returned none")
-	end 'pr'
+	var p = try loadProject("../../tests/run/generics.maxon", home: ast.Home.none(), target: ast.Target.host(), errs: errs) otherwise panic("loadProject(\"../../tests/run/generics.maxon\") returned none")
 	addLibraryFiles(p, dir: "<library>", files: files, errs: errs)
 	return p
 end 'groupedLibrary'
@@ -76,21 +64,22 @@ test 'a library module is found by the last name of its path, and a group direct
 	table.assertEqStr(libraryPathNamed(p, name: "chacha"), expected: "stdlib.crypto.chacha", label: "chacha")
 	table.assertEqStr(libraryPathNamed(p, name: "net"), expected: "stdlib.net.net", label: "net")
 	table.assertEqStr(libraryPathNamed(p, name: "core"), expected: "stdlib.core", label: "core")
-	table.assertEqStr(libraryPathNamed(p, name: "crypto"), expected: "", label: "crypto, a group directory")
+	if let id = try ast.libraryModuleNamed(p, name: "crypto") 'unexpected'
+		panic("crypto unexpectedly names {p.moduleAt(ast.modIndex(id)).path}")
+	end 'unexpected'
 end 'a library module is found by the last name of its path, and a group directory is no module'
 
-// libraryPathNamed is the path of the library module that ast.libraryModuleNamed finds by the name, or "" where it finds none.
 function libraryPathNamed(p ast.Project, name String) returns String
-	match ast.libraryModuleNamed(p, name: name) 'found'
-		some(id) then return p.moduleAt(ast.modIndex(id)).path.clone()
-		none then return ""
-	end 'found'
+	let id = try ast.libraryModuleNamed(p, name: name) otherwise panic("no library module named {name}")
+	return p.moduleAt(ast.modIndex(id)).path.clone()
 end 'libraryPathNamed'
 
 test 'a last name that two library modules have names neither, and the whole paths name them'
 	var errs = diag.ErrorList.create(0)
 	let p = groupedLibrary("core left.shared right.shared", strays: "", errs: errs)
-	table.assertEqStr(libraryPathNamed(p, name: "shared"), expected: "", label: "shared")
+	if let id = try ast.libraryModuleNamed(p, name: "shared") 'unexpected'
+		panic("shared unexpectedly names {p.moduleAt(ast.modIndex(id)).path}")
+	end 'unexpected'
 	table.assertEqStr(ast.libraryPathsEnding(p, leaf: "shared").joined(separator: " "), expected: "left.shared right.shared", label: "the paths that end so")
 end 'a last name that two library modules have names neither, and the whole paths name them'
 
@@ -135,7 +124,9 @@ end 'a file read again is the one read first, another, or gone, against the dige
 test 'a path that names no file or directory is refused as a source that cannot be read'
 	var errs = diag.ErrorList.create(0)
 	let missing = FilePath.joinedSpelling("..", name: "no-such-input.maxon")
-	if loadProject(missing, home: ast.Home.none(), target: ast.Target.host(), errs: errs).isSome() then panic("loadProject of a missing path returned a project")
+	if let _ = try loadProject(missing, home: ast.Home.none(), target: ast.Target.host(), errs: errs) 'loaded'
+		panic("loadProject of a missing path returned a project")
+	end 'loaded'
 	requireUnreadable(errs, name: "no-such-input.maxon")
 end 'a path that names no file or directory is refused as a source that cannot be read'
 
@@ -143,7 +134,9 @@ test 'a file of tests that cannot be read is refused as a source that cannot be 
 	var errs = diag.ErrorList.create(0)
 	let missing = FilePath.joinedSpelling(".", name: "no-such-tests.maxtest")
 	var walk = Walk.new()
-	if testFileProject(missing, root: ".", walk: walk, errs: errs).isSome() then panic("testFileProject of a missing file of tests returned a project")
+	if let _ = try testFileProject(missing, root: ".", walk: walk, errs: errs) 'read'
+		panic("testFileProject of a missing file of tests returned a project")
+	end 'read'
 	requireUnreadable(errs, name: "no-such-tests.maxtest")
 end 'a file of tests that cannot be read is refused as a source that cannot be read'
 
@@ -151,8 +144,8 @@ end 'a file of tests that cannot be read is refused as a source that cannot be r
 // at root.
 function listingsOfTestFileProject(testFile FilePath, root FilePath, mutates walk Walk) returns Count
 	var errs = diag.ErrorList.create(0)
-	let found = testFileProject(testFile.path, root: root.path, walk: walk, errs: errs)
-	if not found.isSome() or errs.count() > 0 then panic("the project of {testFile.path} could not be read: {errs.count()} errors")
+	_ = try testFileProject(testFile.path, root: root.path, walk: walk, errs: errs) otherwise panic("the project of {testFile.path} could not be read: {errs.count()} errors")
+	if errs.count() > 0 then panic("the project of {testFile.path} could not be read: {errs.count()} errors")
 	return walk.view.reads.listings
 end 'listingsOfTestFileProject'
 
@@ -188,9 +181,8 @@ test 'a record of the library that its table binds to the green thread is bound 
 	let module = p.moduleAt(0).id
 	var ms = ast.lendModule(p, module: module, lent: ast.Lent.source, phase: ast.Phase.parse, inputs: ast.Inputs.new())
 	parseModule(ms, p: p, memory: SourceFiles.whole(files.clone()), digests: false, errs: errs)
-	let declared = ast.declType(p, ms: ms, ref: ast.DeclRef.make(module, ordinal: 0))
-	if not declared.isSome() then panic("the record has no type")
-	let bound = ast.typeEntry(ms.types, reads: p.types, t: declared.unwrap()).threadBound
+	let declared = try ast.declType(p, ms: ms, ref: ast.DeclRef.make(module, ordinal: 0)) otherwise panic("the record has no type")
+	let bound = ast.typeEntry(ms.types, reads: p.types, t: declared).threadBound
 	ast.giveBack(p, ms: ms)
 	if not bound then panic("a record the library table binds to its green thread is not bound after its parse")
 end 'a record of the library that its table binds to the green thread is bound where parseModules parses it'
@@ -253,26 +245,30 @@ test 'a file of a staged copy is named by the file that it was copied from, and 
 	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
 	p.stagedFrom = FilePath.fromSlash("shape/held")
 	let file = FilePath.fromSlash("runtime/stacks.maxon")
-	if authoredPath(p, path: file).isSome() then panic("a project with no root has a staged copy")
+	if let _ = try authoredPath(p, path: file) 'unrooted'
+		panic("a project with no root has a staged copy")
+	end 'unrooted'
 	p.root = "copy"
-	if authoredPath(p, path: file).isSome() then panic("{file} is no part of the copy")
-	let authored = authoredPath(p, path: FilePath.fromSlash("copy/File.maxon"))
-	if not authored.holds(FilePath.fromSlash("shape/held/File.maxon")) then panic("copy/File.maxon was not copied from {FilePath.fromSlash("shape/held/File.maxon")}")
+	if let _ = try authoredPath(p, path: file) 'outside'
+		panic("{file} is no part of the copy")
+	end 'outside'
+	let authored = try authoredPath(p, path: FilePath.fromSlash("copy/File.maxon")) otherwise ""
+	if authored != FilePath.fromSlash("shape/held/File.maxon") then panic("copy/File.maxon was not copied from {FilePath.fromSlash("shape/held/File.maxon")}")
 end 'a file of a staged copy is named by the file that it was copied from, and one of the runtime by its own path before the root is found'
 
 test 'a directory lies at itself however it is spelled, and a path whose name only begins with its last does not lie below it'
-	let itself = pathBelow("shape/held/", dir: FilePath.fromSlash("./shape/held"))
-	if not itself.isSome() or not itself.unwrap().isEmpty() then panic("shape/held/ is not {FilePath.fromSlash("./shape/held")} itself")
-	if pathBelow("shape/helder/File.maxon", dir: "shape/held").isSome() then panic("shape/helder/File.maxon lies below shape/held")
+	let itself = try pathBelow("shape/held/", dir: FilePath.fromSlash("./shape/held")) otherwise "outside"
+	if not itself.isEmpty() then panic("shape/held/ is not {FilePath.fromSlash("./shape/held")} itself")
+	if spelledBelow("shape/helder/File.maxon", dir: "shape/held") then panic("shape/helder/File.maxon lies below shape/held")
 end 'a directory lies at itself however it is spelled, and a path whose name only begins with its last does not lie below it'
 
 test 'paths that differ only in the case of their letters are one place where the host folds the case of its paths'
 	let held = FilePath.joinedSpelling("Case", name: "Held")
-	let below = pathBelow(FilePath.joinedSpelling(held, name: "File.maxon"), dir: "case")
+	let below = spelledBelow(FilePath.joinedSpelling(held, name: "File.maxon"), dir: "case")
 	if table.onWindows() 'windows'
-		if not below.isSome() or not samePlace(held, b: "case/held") then panic("Windows folds the case of paths: Case/Held is case/held")
+		if not below or not samePlace(held, b: "case/held") then panic("Windows folds the case of paths: Case/Held is case/held")
 	end 'windows' else 'elsewhere'
-		if below.isSome() or samePlace(held, b: "case/held") then panic("this host compares paths exactly: Case/Held is not case/held")
+		if below or samePlace(held, b: "case/held") then panic("this host compares paths exactly: Case/Held is not case/held")
 	end 'elsewhere'
 end 'paths that differ only in the case of their letters are one place where the host folds the case of its paths'
 
@@ -293,7 +289,7 @@ test 'a home directory reached through a link is the home: the compiler loaded t
 	let base = try ast.outputPathOf(try ast.temporaryPath("project-{Process.id()}-home-link")) otherwise panic("the scratch path is not a path")
 	_ = Directory.removeTree(base)
 	let real = base.join("real")
-	let home = ast.Home.make(Option.some(real.join(runtimeDirName).path.clone()), library: Option.some(real.join(libraryDirName).path.clone()), scriptlib: Option.none, compiler: Option.some(real.join(compilerDirName).path.clone()), specs: Option.none, tests: Option.none)
+	let home = ast.Home.make(ast.HomePath.located(real.join(runtimeDirName).path.clone()), library: ast.HomePath.located(real.join(libraryDirName).path.clone()), scriptlib: ast.HomePath.absent, compiler: ast.HomePath.located(real.join(compilerDirName).path.clone()), specs: ast.HomePath.absent, tests: ast.HomePath.absent)
 	var places = Places.new()
 	let linkedTiers = [HomeTier.runtime, HomeTier.library, HomeTier.compiler]
 	var notThroughLink = ast.StringList.create(0)
@@ -305,24 +301,30 @@ test 'a home directory reached through a link is the home: the compiler loaded t
 	end 'tiers'
 	let link = base.join("link-{compilerDirName}")
 	try File.writeText(link.join("Main.maxon"), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the source in {link.path} cannot be written")
-	let compilerHome = ast.Home.make(Option.none, library: Option.none, scriptlib: Option.none, compiler: Option.some(real.join(compilerDirName).path.clone()), specs: Option.none, tests: Option.none)
+	let compilerHome = ast.Home.make(ast.HomePath.absent, library: ast.HomePath.absent, scriptlib: ast.HomePath.absent, compiler: ast.HomePath.located(real.join(compilerDirName).path.clone()), specs: ast.HomePath.absent, tests: ast.HomePath.absent)
 	var errs = diag.ErrorList.create(0)
-	let loaded = loadProject(link.path, home: compilerHome, target: ast.Target.host(), errs: errs)
-	for tier in linkedTiers 'links'
-		table.removedLink(base.join("link-{tier.dirName()}"))
-	end 'links'
-	_ = Directory.removeTree(base)
+	let p = try loadProject(link.path, home: compilerHome, target: ast.Target.host(), errs: errs) otherwise 'unloaded'
+		removeLinkedTree(base, tiers: linkedTiers)
+		panic("the project through {link.path} was not loaded")
+	end 'unloaded'
+	removeLinkedTree(base, tiers: linkedTiers)
 	if notThroughLink.count() > 0 then panic("the tiers {notThroughLink.joined(separator: ", ")} are not found through a link to their directory, or are found at another")
-	let p = match consumes loaded 'loaded'
-		some(pv) gives pv
-		none panic("the project through {link.path} was not loaded")
-	end 'loaded'
 	if errs.count() > 0 then panic("the project through {link.path} reported {errs.get(0).format()}")
 	if p.moduleCount() == 0 then panic("the project through {link.path} has no module")
 	for m in 0 upto p.moduleCount() 'modules'
 		if not p.moduleAt(m).tier.isLibrary and not p.moduleAt(m).tier.isCompiler then panic("module {p.moduleAt(m).path} loaded through {link.path} is not the compiler's")
 	end 'modules'
 end 'a home directory reached through a link is the home: the compiler loaded through one is the compiler tier'
+
+typealias LinkedTiers = Array with HomeTier
+
+// removeLinkedTree removes the tiers' links, then the scratch tree at base.
+function removeLinkedTree(base FilePath, tiers LinkedTiers)
+	for tier in tiers 'links'
+		table.removedLink(base.join("link-{tier.dirName()}"))
+	end 'links'
+	_ = Directory.removeTree(base)
+end 'removeLinkedTree'
 
 test 'a name joined to a root stays under the root'
 	table.assertEqStr(FilePath.joinedSpelling("/", name: "stdlib"), expected: "/stdlib", label: "joinedSpelling(\"/\")")
@@ -499,14 +501,14 @@ test 'a link and its physical path are one place, and so are a file not yet made
 	let sameDir = samePlace(link.path, b: real.path)
 	let sameFile = samePlace(link.join("Real.maxon").path, b: real.join("Real.maxon").path)
 	let sameUnmade = samePlace(link.join("later").join("Later.maxon").path, b: real.join("later").join("Later.maxon").path)
-	let below = placeBelow(link.join("later").path, dir: real.path)
+	let below = try placeBelow(link.join("later").path, dir: real.path) otherwise ""
 	let apart = samePlace(link.path, b: base.path)
 	table.removedLink(link)
 	_ = Directory.removeTree(base)
 	if not sameDir then panic("{link.path} and {real.path} are not one place")
 	if not sameFile then panic("a file through {link.path} and the same file in {real.path} are not one place")
 	if not sameUnmade then panic("a file not yet made through {link.path} and in {real.path} are not one place")
-	if not below.isSome() or below.unwrap() != "later" then panic("a directory not yet made through {link.path} does not lie below {real.path}")
+	if below != "later" then panic("a directory not yet made through {link.path} does not lie below {real.path}")
 	if apart then panic("{link.path} and {base.path} are one place")
 end 'a link and its physical path are one place, and so are a file not yet made below each'
 
@@ -521,21 +523,21 @@ test 'a file below a link out of a directory lies below the directory under the 
 	let projLink = base.join("proj-link")
 	table.plantedLink(projLink, target: proj)
 	let leaf = projLink.join("linked").join("Leaf.maxon")
-	let below = placeBelow(leaf.path, dir: proj.path)
-	let outsideBelow = placeBelow(outside.join("Leaf.maxon").path, dir: proj.path)
+	let below = try placeBelow(leaf.path, dir: proj.path) otherwise ""
+	let outsideBelow = liesBelow(outside.join("Leaf.maxon").path, dir: proj.path)
 	let sub = proj.join("Sub")
 	moduleMade(sub, name: "Inner")
 	let entering = base.join("entering")
 	table.plantedLink(entering, target: sub)
-	let enteringBelow = placeBelow(entering.join("Inner.maxon").path, dir: proj.path)
+	let enteringBelow = liesBelow(entering.join("Inner.maxon").path, dir: proj.path)
 	table.removedLink(entering)
 	table.removedLink(projLink)
 	table.removedLink(link)
 	_ = Directory.removeTree(base)
 	let expected = FilePath.joinedSpelling("linked", name: "Leaf.maxon")
-	if not below.isSome() or below.unwrap() != expected then panic("{leaf.path}, through the links {projLink.path} and {link.path}, does not lie below {proj.path} as {expected}")
-	if outsideBelow.isSome() then panic("a file of {outside.path}, reached by its own path, lies below {proj.path}")
-	if enteringBelow.isSome() then panic("a file through {entering.path}, a link from outside into {sub.path}, lies below {proj.path}")
+	if below != expected then panic("{leaf.path}, through the links {projLink.path} and {link.path}, does not lie below {proj.path} as {expected}")
+	if outsideBelow then panic("a file of {outside.path}, reached by its own path, lies below {proj.path}")
+	if enteringBelow then panic("a file through {entering.path}, a link from outside into {sub.path}, lies below {proj.path}")
 end 'a file below a link out of a directory lies below the directory under the name of the link, and one through a link into it from outside does not'
 
 test 'a directory that cannot be listed is refused, naming it and the reason'
@@ -568,10 +570,13 @@ test 'a project whose root holds a link whose directory is gone is refused at th
 	let links = [LinkPlan.make("dangling", to: "gone")]
 	let base = linkedProject("dangling-root", beside: noNames(), gone: ["gone"], links: links)
 	var errs = diag.ErrorList.create(0)
-	let loaded = loadProject(base.join(projectDirName).path, home: ast.Home.none(), target: ast.Target.host(), errs: errs)
+	var wasLoaded = true
+	try loadProject(base.join(projectDirName).path, home: ast.Home.none(), target: ast.Target.host(), errs: errs) otherwise 'refused'
+		wasLoaded = false
+	end 'refused'
 	linksRemoved(base, links: links)
 	requireOneError(errs, code: "E1908", at: "dangling")
-	if loaded.isSome() then panic("a project whose root cannot be listed was loaded, with no root module to compile")
+	if wasLoaded then panic("a project whose root cannot be listed was loaded, with no root module to compile")
 end 'a project whose root holds a link whose directory is gone is refused at the link, and is not loaded'
 
 test 'the source files of a project refuse a link whose directory is gone, as its load does'
@@ -627,7 +632,7 @@ test 'a path is cut, joined and made absolute by the separators and roots of the
 		if isAbsolutePath("c:x") or isAbsolutePath("C:\\x") or isAbsolutePath("\\x") then panic("a drive or a backslash is a root off Windows")
 		table.assertEqStr(absolutePath("/r\\oot/./x\\..\\y"), expected: "/r\\oot/x\\..\\y", label: "absolutePath(\"/r\\\\oot/./x\\\\..\\\\y\")")
 		table.assertEqStr(withoutExtension("d.v\\app"), expected: "d", label: "withoutExtension(\"d.v\\\\app\")")
-		if pathBelow("shape\\held/x.maxon", dir: "shape").isSome() then panic("shape\\held lies below shape")
+		if spelledBelow("shape\\held/x.maxon", dir: "shape") then panic("shape\\held lies below shape")
 	end 'elsewhere'
 end 'a path is cut, joined and made absolute by the separators and roots of the host'
 
@@ -646,14 +651,16 @@ test 'a root directory and a source whose names hold a backslash load where a ba
 	let base = backslashScratch("backslash-root", rootName: "r\\oot", fileName: "x\\y.maxon")
 	let root = base.join("r\\oot")
 	var errs = diag.ErrorList.create(0)
-	let loaded = loadProject(root.path, home: ast.Home.none(), target: ast.Target.host(), errs: errs)
+	let p = try loadProject(root.path, home: ast.Home.none(), target: ast.Target.host(), errs: errs) otherwise 'unloaded'
+		_ = Directory.removeTree(base)
+		if errs.count() > 0 then panic("{root.path} reported {errs.get(0).format()}")
+		panic("{root.path} did not load")
+	end 'unloaded'
 	_ = Directory.removeTree(base)
 	if errs.count() > 0 then panic("{root.path} reported {errs.get(0).format()}")
-	if not loaded.isSome() then panic("{root.path} did not load")
-	let p = loaded.unwrap()
 	let source = root.join("x\\y.maxon").path.clone()
-	let below = pathBelow(source, dir: root.path)
-	if not below.isSome() or below.unwrap() != "x\\y.maxon" then panic("{source} does not lie below {root.path} as x\\y.maxon")
+	let below = try pathBelow(source, dir: root.path) otherwise ""
+	if below != "x\\y.maxon" then panic("{source} does not lie below {root.path} as x\\y.maxon")
 	if samePlace(root.join("x\\y.maxon").path, b: root.join("x").join("y.maxon").path) then panic("x\\y.maxon is taken for x/y.maxon")
 	for m in 0 upto p.moduleCount() 'modules'
 		if p.moduleAt(m).filePaths.contains(source) then return
@@ -716,44 +723,46 @@ end 'the removal after a run that cannot remove an entry answers it and removes 
 
 test 'a path of the library or below it is rooted at the library, so the tests of a module see its siblings'
 	var home = ast.Home.none()
-	home.library = Option.some("tree/stdlib")
+	home.library = ast.HomePath.located("tree/stdlib")
 	expectTierRoot(home, path: "tree/stdlib/net/tls", root: "tree/stdlib", tier: HomeTier.library, what: "a library module")
 	expectTierRoot(home, path: "tree/stdlib", root: "tree/stdlib", tier: HomeTier.library, what: "the library's own directory")
-	if tierHolding(home, path: "tree/stdlibs/net").isSome() then panic("sibling: a directory beside the library that shares its prefix is rooted at it")
-	if tierHolding(ast.Home.none(), path: "tree/stdlib/net").isSome() then panic("none: a compile with no library roots a path at one")
+	if let _ = try tierHolding(home, path: "tree/stdlibs/net") 'held'
+		panic("sibling: a directory beside the library that shares its prefix is rooted at it")
+	end 'held'
+	if let _ = try tierHolding(ast.Home.none(), path: "tree/stdlib/net") 'homeless'
+		panic("none: a compile with no library roots a path at one")
+	end 'homeless'
 end 'a path of the library or below it is rooted at the library, so the tests of a module see its siblings'
 
 test 'a path of the compiler, the runtime or a scriptlib package is rooted at its tier, whatever source lies above it'
 	var home = ast.Home.none()
-	home.compiler = Option.some("tree/maxon-bin")
-	home.runtime = Option.some("tree/runtime")
-	home.scriptlib = Option.some("tree/scriptlib")
+	home.compiler = ast.HomePath.located("tree/maxon-bin")
+	home.runtime = ast.HomePath.located("tree/runtime")
+	home.scriptlib = ast.HomePath.located("tree/scriptlib")
 	expectTierRoot(home, path: "tree/maxon-bin/driver", root: "tree/maxon-bin", tier: HomeTier.compiler, what: "a module of the compiler")
 	expectTierRoot(home, path: "tree/maxon-bin", root: "tree/maxon-bin", tier: HomeTier.compiler, what: "the compiler's own directory")
 	expectTierRoot(home, path: "tree/runtime/ucd", root: "tree/runtime", tier: HomeTier.runtime, what: "a directory of the runtime")
 	expectTierRoot(home, path: "tree/scriptlib", root: "tree/scriptlib", tier: HomeTier.scriptlib, what: "the scriptlib itself")
 	expectTierRoot(home, path: "tree/scriptlib/csv/parse/x.maxtest", root: FilePath.joinedSpelling("tree/scriptlib", name: "csv"), tier: HomeTier.scriptlib, what: "a file of a scriptlib package")
-	let package = match consumes tierHolding(home, path: "tree/scriptlib/csv/parse") 'package'
-		some(held) gives held
-		none panic("package: a directory of a scriptlib package is in no tier")
-	end 'package'
+	let package = try tierHolding(home, path: "tree/scriptlib/csv/parse") otherwise panic("package: a directory of a scriptlib package is in no tier")
 	if not samePlace(package.dir, b: "tree/scriptlib") then panic("package: the tier of a scriptlib package is {package.dir}, not the scriptlib")
-	if tierHolding(home, path: "tree/maxon-bins/driver").isSome() then panic("sibling: a directory beside the compiler that shares its prefix is rooted at it")
-	if tierHolding(home, path: "tree/tools/gate").isSome() then panic("outside: a directory of no tier is rooted at one")
+	if let _ = try tierHolding(home, path: "tree/maxon-bins/driver") 'beside'
+		panic("sibling: a directory beside the compiler that shares its prefix is rooted at it")
+	end 'beside'
+	if let _ = try tierHolding(home, path: "tree/tools/gate") 'outside'
+		panic("outside: a directory of no tier is rooted at one")
+	end 'outside'
 end 'a path of the compiler, the runtime or a scriptlib package is rooted at its tier, whatever source lies above it'
 
 function expectTierRoot(home ast.Home, path String, root String, tier HomeTier, what String)
-	let held = match consumes tierHolding(home, path: path) 'held'
-		some(found) gives found
-		none panic("{what}: {path} is in no tier")
-	end 'held'
+	let held = try tierHolding(home, path: path) otherwise panic("{what}: {path} is in no tier")
 	if held.tier != tier or not samePlace(held.root, b: root) then panic("{what}: {path} is rooted at the {held.tier.dirName()} tier's {held.root}, not at the {tier.dirName()} tier's {root}")
 end 'expectTierRoot'
 
 // discoveredWithLibrary is the project at root as discovery walks it on disk with the library at library, its errors in errs.
 function discoveredWithLibrary(root FilePath, library FilePath, mutates errs diag.ErrorList) returns ast.Project
 	var home = ast.Home.none()
-	home.library = Option.some(library.path.clone())
+	home.library = ast.HomePath.located(library.path.clone())
 	var p = ast.Project.new(root.path.clone(), home: home, target: ast.Target.host())
 	var walk = Walk.new()
 	_ = discoverFilesInto(p, rootPath: root.path, files: SourceFiles.disk(), walk: walk, errs: errs)
@@ -783,7 +792,7 @@ test 'a runtime directory that cannot be listed is refused, and the runtime s mo
 	let base = linkScratch("unlisted-runtime")
 	var home = ast.Home.none()
 	let missing = base.join("runtime").path.clone()
-	home.runtime = Option.some(missing.clone())
+	home.runtime = ast.HomePath.located(missing.clone())
 	var p = ast.Project.new("", home: home, target: ast.Target.host())
 	var walk = Walk.new()
 	var errs = diag.ErrorList.create(0)
@@ -818,7 +827,10 @@ test 'a walk skips dot-prefixed source, test, project, and binary files while re
 	let projects = projectFilesIn(base.path, walk: walk)
 	var single = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
 	var singleErrs = diag.ErrorList.create(0)
-	let singleFound = discoverProjectInto(single, rootPath: dotSource.path, testsRoot: Option.none, files: SourceFiles.disk(), walk: walk, errs: singleErrs)
+	var singleFound = true
+	try discoverProjectInto(single, rootPath: dotSource.path, testsRoot: TestsRoot.undecided, files: SourceFiles.disk(), walk: walk, errs: singleErrs) otherwise 'unread'
+		singleFound = false
+	end 'unread'
 	_ = Directory.removeTree(base)
 	if errs.count() != 0 then panic("dot-prefixed files caused discovery errors: {errs.get(0).format()}")
 	if listing.files.count() != 1 or listing.files.get(0) != good.path then panic("DirectoryListing.of listed unexpected files: {listing.files.joined(separator: ", ")}")
@@ -827,7 +839,7 @@ test 'a walk skips dot-prefixed source, test, project, and binary files while re
 	if tests.count() != 0 then panic("testFilesUnder listed: {tests.joined(separator: ", ")}")
 	if texts.count() != 1 or texts.get(0) != good.path then panic("maxonTextUnder listed: {texts.joined(separator: ", ")}")
 	if projects.count() != 0 then panic("projectFilesIn listed: {projects.joined(separator: ", ")}")
-	if not singleFound.isSome() or singleErrs.count() != 0 then panic("discoverProjectInto did not read an explicitly named dot-prefixed file")
+	if not singleFound or singleErrs.count() != 0 then panic("discoverProjectInto did not read an explicitly named dot-prefixed file")
 end 'a walk skips dot-prefixed source, test, project, and binary files while reading an explicitly named one'
 
 test 'entriesDigest ignores dot-prefixed files and changes when a source is renamed to or from a dot-prefixed name'
@@ -838,15 +850,15 @@ test 'entriesDigest ignores dot-prefixed files and changes when a source is rena
 	let dotB = base.join(".b.maxon")
 	try File.writeText(mainFile, content: "let x = 1\n") otherwise panic("cannot write {mainFile.path}")
 	try File.writeText(aFile, content: "let a = 1\n") otherwise panic("cannot write {aFile.path}")
-	let initial = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	let initial = (try recordedListingNow(base.path, names: EntryNames.every) otherwise panic("the directory the test made cannot be listed")).digest.clone()
 	try File.writeText(dotB, content: "bad\n") otherwise panic("cannot write {dotB.path}")
-	let withDot = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	let withDot = (try recordedListingNow(base.path, names: EntryNames.every) otherwise panic("the directory cannot be listed with a dot-prefixed file in it")).digest.clone()
 	try File.delete(dotB) otherwise panic("cannot delete {dotB.path}")
-	let afterDelete = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	let afterDelete = (try recordedListingNow(base.path, names: EntryNames.every) otherwise panic("the directory cannot be listed once that file is deleted")).digest.clone()
 	try File.rename(aFile, to: dotA) otherwise panic("cannot rename a.maxon to .a.maxon")
-	let afterHide = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	let afterHide = (try recordedListingNow(base.path, names: EntryNames.every) otherwise panic("the directory cannot be listed with a source renamed to a dot-prefixed name")).digest.clone()
 	try File.rename(dotA, to: aFile) otherwise panic("cannot rename .a.maxon to a.maxon")
-	let afterRestore = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	let afterRestore = (try recordedListingNow(base.path, names: EntryNames.every) otherwise panic("the directory cannot be listed with the source's name restored")).digest.clone()
 	_ = Directory.removeTree(base)
 	if not initial.equals(withDot) then panic("adding .b.maxon changed entriesDigest")
 	if not initial.equals(afterDelete) then panic("removing .b.maxon changed entriesDigest")

@@ -1,13 +1,26 @@
 // The names that a library has in the place of one that it lacks: the one search for `safeffi check` and for the link of
 // static libraries, so that both say the same of a name.
 
+// CppSymbol is the symbol of a C++ function of a name, where the library has one and there is room to offer it.
+export union CppSymbol
+	unmatched
+	matched(symbol String)
+
+	export function isMatched() returns bool
+		return match self 'symbol'
+			unmatched gives false
+			matched gives true
+		end 'symbol'
+	end 'isMatched'
+end 'CppSymbol'
+
 // NearestNames are what a library has in the place of a name that it has not: names that it exports, and the symbol of a C++
 // function of the name.
 export type NearestNames
 	export var exported as ast.StringList
-	export var cppSymbol as Option with String
+	export var cppSymbol as CppSymbol
 
-	static function make(consumes exported ast.StringList, consumes cppSymbol Option with String) returns Self
+	static function make(consumes exported ast.StringList, consumes cppSymbol CppSymbol) returns Self
 		return Self{exported: exported, cppSymbol: cppSymbol}
 	end 'make'
 end 'NearestNames'
@@ -18,10 +31,10 @@ export function offeredText(name String, lead String, nearest NearestNames) retu
 	for exported in nearest.exported 'exported'
 		has.push("'{exported}'")
 	end 'exported'
-	if nearest.cppSymbol.isSome() then has.push("a C++ function '{name}'")
+	if nearest.cppSymbol.isMatched() then has.push("a C++ function '{name}'")
 	if has.isEmpty() then return ""
 	let offered = "{lead} {has.joined(separator: ", ")}"
-	if not nearest.cppSymbol.isSome() then return offered
+	if not nearest.cppSymbol.isMatched() then return offered
 	return "{offered}; declare it extern \"C\" in the library"
 end 'offeredText'
 
@@ -55,7 +68,7 @@ export function nearestNames(wanted String, known ast.StringList) returns Neares
 	var cpp = ast.StringList.create(0)
 	for name in known 'names'
 		if isDecorationOf(name, wanted: wanted) then decorated.push(name.clone())
-		if name.contains(wanted) and cppFunctionName(name).holds(wanted) then cpp.push(name.clone())
+		if name.contains(wanted) and (try (cppFunctionName(name) == wanted) otherwise false) then cpp.push(name.clone())
 	end 'names'
 	decorated.sort()
 	near.append(decorated)
@@ -63,10 +76,10 @@ export function nearestNames(wanted String, known ast.StringList) returns Neares
 	while near.count() > mostNearestNames 'most'
 		_ = near.pop()
 	end 'most'
-	var symbol = Option.none as Option with String
+	var symbol = CppSymbol.unmatched
 	cpp.sort()
 	for first in cpp 'symbols'
-		if near.count() < mostNearestNames then symbol = Option.some(first.clone())
+		if near.count() < mostNearestNames then symbol = CppSymbol.matched(first.clone())
 		break 'symbols'
 	end 'symbols'
 	return NearestNames.make(near, cppSymbol: symbol)
@@ -119,9 +132,7 @@ function closestNames(wanted String, names ast.StringList) returns ast.StringLis
 	var row = LetterRow.create(0)
 	for name in names 'names'
 		if isMangled(name) then continue 'names'
-		let within = changesWithin(wanted, b: name, limit: limit, row: row)
-		if not within.isSome() then continue 'names'
-		let changes = within.unwrap()
+		let changes = try changesWithin(wanted, b: name, limit: limit, row: row) otherwise continue 'names'
 		var at = 0 as Count
 		while at < closest.count() and nearer(closest.get(at), changes: changes, name: name) 'place'
 			at = table.successor(at)
@@ -137,13 +148,13 @@ function closestNames(wanted String, names ast.StringList) returns ast.StringLis
 	return listed
 end 'closestNames'
 
-// changesWithin is how many letters are added, dropped or changed to make b of a, or none where that is more than limit. row is
-// the room of the work, kept from one name to the next.
-function changesWithin(a String, b String, limit Count, mutates row LetterRow) returns Option with Count
+// changesWithin is how many letters are added, dropped or changed to make b of a, and throws where that is more than limit.
+// row is the room of the work, kept from one name to the next.
+function changesWithin(a String, b String, limit Count, mutates row LetterRow) returns Count throws Miss
 	let lengthA = a.byteLength()
 	let lengthB = b.byteLength()
 	let apart = try lengthA - lengthB otherwise try lengthB - lengthA otherwise panic("objects: two counts of which neither is the greater")
-	if apart > limit then return Option.none
+	if apart > limit then throw Miss.notFound
 	row.clear()
 	for j in 0 to lengthB 'first'
 		row.push(j)
@@ -163,11 +174,11 @@ function changesWithin(a String, b String, limit Count, mutates row LetterRow) r
 			left = best
 			if best < least then least = best
 		end 'columns'
-		if least > limit then return Option.none
+		if least > limit then throw Miss.notFound
 	end 'rows'
 	let changes = try row.last() otherwise panic("objects: a row that holds no column")
-	if changes > limit then return Option.none
-	return Option.some(changes)
+	if changes > limit then throw Miss.notFound
+	return changes
 end 'changesWithin'
 
 let itaniumPrefix = "_Z"
@@ -185,35 +196,35 @@ function isMangled(symbol String) returns bool
 	return symbol.startsWith(itaniumPrefix) or symbol.startsWith(microsoftPrefix)
 end 'isMangled'
 
-// cppFunctionName is the name of the function that a C++ symbol names, or none for a symbol of data, of an operator, of a
+// cppFunctionName is the name of the function that a C++ symbol names. It throws for a symbol of data, of an operator, of a
 // constructor or of a destructor, and for one that is not C++.
-function cppFunctionName(symbol String) returns Option with String
-	if symbol.startsWith(itaniumPrefix) then return itaniumFunctionName(symbol)
-	if symbol.startsWith(microsoftPrefix) then return microsoftFunctionName(symbol)
-	return Option.none
+function cppFunctionName(symbol String) returns String throws Miss
+	if symbol.startsWith(itaniumPrefix) then return try itaniumFunctionName(symbol)
+	if symbol.startsWith(microsoftPrefix) then return try microsoftFunctionName(symbol)
+	throw Miss.notFound
 end 'cppFunctionName'
 
 // microsoftFunctionName reads `?name@scope@@<code>`: the code of a function is a capital letter, and of data a digit. A
 // template's name follows `??$`, and its arguments stand before the end of its scope.
-function microsoftFunctionName(symbol String) returns Option with String
+function microsoftFunctionName(symbol String) returns String throws Miss
 	var rest = pastPrefix(symbol, prefix: microsoftPrefix)
 	var template = false
 	if rest.startsWith(microsoftPrefix) 'special'
 		let after = pastPrefix(rest, prefix: microsoftPrefix)
-		if not after.startsWith(microsoftTemplateMark) then return Option.none
+		if not after.startsWith(microsoftTemplateMark) then throw Miss.notFound
 		rest = pastPrefix(after, prefix: microsoftTemplateMark)
 		template = true
 	end 'special'
 	let parts = rest.split(microsoftNameEnd)
-	let name = (try parts.first() otherwise return Option.none).clone()
-	if name == "" then return Option.none
+	let name = (try parts.first() otherwise throw Miss.notFound).clone()
+	if name == "" then throw Miss.notFound
 	let scopes = rest.split(microsoftScopeEnd)
 	for (i, piece) in scopes.enumerated() 'pieces'
 		if i == 0 then continue 'pieces'
-		if piece.byteLength() > 0 and piece.byteAt(0) >= 'A' and piece.byteAt(0) <= 'Z' then return Option.some(name)
-		if not template then return Option.none
+		if piece.byteLength() > 0 and piece.byteAt(0) >= 'A' and piece.byteAt(0) <= 'Z' then return name
+		if not template then throw Miss.notFound
 	end 'pieces'
-	return Option.none
+	throw Miss.notFound
 end 'microsoftFunctionName'
 
 // `_` ends an index of the Itanium C++ ABI, and `E` a part that holds others.
@@ -254,18 +265,18 @@ type Mangled
 		return value
 	end 'number'
 
-	// sourceName is `<length><name>`, or none where the length runs past the end. A number that `_` ends is no name's length.
-	function sourceName(mutates self) returns Option with String
+	// sourceName is `<length><name>`, and throws where the length runs past the end. A number that `_` ends is no name's length.
+	function sourceName(mutates self) returns String throws Miss
 		let length = self.number()
 		if self.peek() == '_' 'index'
 			self.advance()
-			return Option.some("")
+			return ""
 		end 'index'
 		let finish = try at + length otherwise panic("objects: a name past a Count")
-		if finish > text.byteLength() then return Option.none
+		if finish > text.byteLength() then throw Miss.notFound
 		let name = text.sliceBytes(at, endPos: finish).clone()
 		at = finish
-		return Option.some(name)
+		return name
 	end 'sourceName'
 
 	function skipPast(mutates self, last Byte)
@@ -294,7 +305,7 @@ type Mangled
 		while not self.ended() 'arguments'
 			let b = self.peek()
 			if isDigitByte(b) 'named'
-				if not self.sourceName().isSome() then return false
+				_ = try self.sourceName() otherwise return false
 				continue 'arguments'
 			end 'named'
 			if b == 'S' 'substitution'
@@ -310,7 +321,7 @@ type Mangled
 					depth = table.successor(depth)
 					continue 'arguments'
 				end 'external'
-				if isDigitByte(self.peek()) and not self.sourceName().isSome() then return false
+				if isDigitByte(self.peek()) then _ = try self.sourceName() otherwise return false
 				self.skipPast(partEndByte)
 			end 'literal' else if b == 'D' 'builtin'
 				// `Dt` and `DT` open a `decltype` that `E` closes; every other letter after `D` names a type.
@@ -334,63 +345,59 @@ end 'opensToE'
 
 // itaniumFunctionName reads the name of `_Z<name><parameters>`, whose parameters only a function has: the last name of a nested
 // one, `_ZN<scopes><name>E`.
-function itaniumFunctionName(symbol String) returns Option with String
+function itaniumFunctionName(symbol String) returns String throws Miss
 	var read = Mangled.make(symbol.clone(), at: itaniumPrefix.byteLength())
 	// `L` marks a name of one translation unit.
 	if read.peek() == 'L' then read.advance()
-	if read.peek() == 'N' then return nestedFunctionName(read)
+	if read.peek() == 'N' then return try nestedFunctionName(read)
 	if read.peek() == 'S' 'standard'
 		read.advance()
-		if read.peek() != 't' then return Option.none
+		if read.peek() != 't' then throw Miss.notFound
 		read.advance()
 	end 'standard'
-	if not isDigitByte(read.peek()) then return Option.none
-	var name as String
-	match consumes read.sourceName() 'name'
-		some(found) then name = found
-		none then return Option.none
-	end 'name'
+	if not isDigitByte(read.peek()) then throw Miss.notFound
+	let name = try read.sourceName()
 	while read.peek() == 'B' 'tags'
 		read.advance()
-		if not read.sourceName().isSome() then return Option.none
+		_ = try read.sourceName()
 	end 'tags'
-	if read.peek() == 'I' and not read.skipArguments() then return Option.none
-	if read.ended() then return Option.none
-	return Option.some(name)
+	if read.peek() == 'I' and not read.skipArguments() then throw Miss.notFound
+	if read.ended() then throw Miss.notFound
+	return name
 end 'itaniumFunctionName'
 
-function nestedFunctionName(consumes reading Mangled) returns Option with String
+function nestedFunctionName(consumes reading Mangled) returns String throws Miss
 	var read = reading
 	read.advance()
 	// The qualifiers of a member function.
 	while read.peek() == 'r' or read.peek() == 'V' or read.peek() == 'K' or read.peek() == 'R' or read.peek() == 'O' 'qualifiers'
 		read.advance()
 	end 'qualifiers'
-	var last = Option.none as Option with String
+	// The names read since the last part that writes no name of its own.
+	var scopes = ast.StringList.create(0)
 	while not read.ended() 'parts'
 		let b = read.peek()
 		if b == 'E' 'closes'
 			read.advance()
-			if read.ended() then return Option.none
-			return last
+			if read.ended() then throw Miss.notFound
+			return try scopes.pop() otherwise throw Miss.notFound
 		end 'closes'
 		if isDigitByte(b) 'named'
-			last = read.sourceName()
-			if not last.isSome() then return Option.none
+			scopes.push(try read.sourceName())
 		end 'named' else if b == 'I' 'arguments'
-			if not read.skipArguments() then return Option.none
+			if not read.skipArguments() then throw Miss.notFound
 		end 'arguments' else if b == 'B' 'tag'
 			read.advance()
-			if not read.sourceName().isSome() then return Option.none
+			_ = try read.sourceName()
 		end 'tag' else if b == 'S' 'substitution'
 			read.skipSubstitution()
-			last = Option.none as Option with String
+			scopes.clear()
 		end 'substitution' else if b == 'T' 'parameter'
 			read.skipPast(indexEndByte)
-			last = Option.none as Option with String
+			scopes.clear()
 		end 'parameter' else 'other'
-			return Option.none
+			throw Miss.notFound
 		end 'other'
 	end 'parts'
-	return Option.none
+	throw Miss.notFound
 end 'nestedFunctionName'

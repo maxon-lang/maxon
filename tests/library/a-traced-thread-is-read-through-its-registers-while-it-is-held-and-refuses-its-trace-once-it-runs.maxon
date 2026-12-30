@@ -63,22 +63,30 @@ function isMarker(bytes ByteArray) returns bool
 	return true
 end 'isMarker'
 
-function memoryAt(trace ProcessTrace, pid Pid, address RegisterWord) returns Option with ByteArray
+function memoryAt(trace ProcessTrace, pid Pid, address RegisterWord) returns ByteArray throws DebuggeeError
 	let at = try address as DebuggeeAddress otherwise panic("an address of the program is no negative word")
-	return Option.some(try trace.readMemory(pid as DebuggeeProcessId, address: at, count: wordBytes) otherwise return Option.none)
+	return try trace.readMemory(pid as DebuggeeProcessId, address: at, count: wordBytes)
 end 'memoryAt'
 
+function memoryIsRead(trace ProcessTrace, pid Pid, address RegisterWord) returns bool
+	_ = try memoryAt(trace, pid: pid, address: address) otherwise return false
+	return true
+end 'memoryIsRead'
+
 function wordIsRead(trace ProcessTrace, pid Pid, address RegisterWord) returns bool
-	return match memoryAt(trace, pid: pid, address: address) 'read'
-		some(bytes) gives isMarker(bytes)
-		none gives false
-	end 'read'
+	let bytes = try memoryAt(trace, pid: pid, address: address) otherwise return false
+	return isMarker(bytes)
 end 'wordIsRead'
 
-function generalWord(trace ProcessTrace, thread DebuggeeThreadId, offset RegisterOffset) returns Option with RegisterWord
-	let block = try trace.registers(thread) otherwise return Option.none
-	return Option.some(try block.word(offset) otherwise panic("a register of the block at {offset} is past it"))
+function generalWord(trace ProcessTrace, thread DebuggeeThreadId, offset RegisterOffset) returns RegisterWord throws DebuggeeError
+	let block = try trace.registers(thread)
+	return try block.word(offset) otherwise panic("a register of the block at {offset} is past it")
 end 'generalWord'
+
+function generalWordIsRead(trace ProcessTrace, thread DebuggeeThreadId, offset RegisterOffset) returns bool
+	_ = try generalWord(trace, thread: thread, offset: offset) otherwise return false
+	return true
+end 'generalWordIsRead'
 
 function vectorHasMarker(trace ProcessTrace, thread DebuggeeThreadId) returns bool
 	let block = try trace.vectorRegisters(thread) otherwise return false
@@ -96,7 +104,7 @@ end 'threadPointerRead'
 
 function heldNow(trace ProcessTrace, thread DebuggeeThreadId)
 	if not trace.interrupt(thread) then panic("the thread {thread} was not asked to stop")
-	if not stopIn(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))).isSome() then panic("the thread {thread} did not stop within {boundMs} ms")
+	if not hasStop(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread))) then panic("the thread {thread} did not stop within {boundMs} ms")
 end 'heldNow'
 
 // heldInTheSpin holds the thread, and lets it run on and holds it again until its loop has the value in a register.
@@ -121,16 +129,16 @@ function main() returns ExitCode
 	let thread = pid as DebuggeeThreadId
 	var trace = seizedBy(pid)
 	let spins = heldInTheSpin(trace, thread: thread)
-	let counter = generalWord(trace, thread: thread, offset: TraceProgramCounterOffset as RegisterOffset)
-	let stack = generalWord(trace, thread: thread, offset: TraceStackPointerOffset as RegisterOffset)
-	print("held: registers {counter.isSome() and counter.unwrap() != 0 and stack.isSome()}, the program's vector register {spins}, thread pointer {threadPointerRead(trace, thread: thread)}, ")
-	print("stack {memoryAt(trace, pid: pid, address: stack.unwrap()).isSome()}, the program's word {wordIsRead(trace, pid: pid, address: base)}\n")
-	let kept = memoryAt(trace, pid: pid, address: base).unwrap()
+	let counted = try (generalWord(trace, thread: thread, offset: TraceProgramCounterOffset as RegisterOffset) != 0) otherwise false
+	let stack = try generalWord(trace, thread: thread, offset: TraceStackPointerOffset as RegisterOffset) otherwise panic("the held thread's stack pointer was not read")
+	print("held: registers {counted}, the program's vector register {spins}, thread pointer {threadPointerRead(trace, thread: thread)}, ")
+	print("stack {memoryIsRead(trace, pid: pid, address: stack)}, the program's word {wordIsRead(trace, pid: pid, address: base)}\n")
+	let kept = try memoryAt(trace, pid: pid, address: base) otherwise panic("the program's word was not read")
 	if not trace.resume(thread, signal: 0, stepping: false) then panic("the held thread did not run on")
-	print("running: registers {generalWord(trace, thread: thread, offset: 0).isSome()}, vector registers {vectorsRead(trace, thread: thread)}, thread pointer {threadPointerRead(trace, thread: thread)}, ")
+	print("running: registers {generalWordIsRead(trace, thread: thread, offset: 0)}, vector registers {vectorsRead(trace, thread: thread)}, thread pointer {threadPointerRead(trace, thread: thread)}, ")
 	print("the program's word {wordIsRead(trace, pid: pid, address: base)}, resumed {trace.resume(thread, signal: 0, stepping: false)}, let go {trace.detach(thread, signal: 0)}\n")
 	heldNow(trace, thread: thread)
-	print("held once more, and let go: {trace.detach(thread, signal: 0)}, then registers {generalWord(trace, thread: thread, offset: 0).isSome()}, let go {trace.detach(thread, signal: 0)}\n")
+	print("held once more, and let go: {trace.detach(thread, signal: 0)}, then registers {generalWordIsRead(trace, thread: thread, offset: 0)}, let go {trace.detach(thread, signal: 0)}\n")
 	trace.close()
 	print("the bytes outlive the trace {isMarker(kept)}\n")
 	killedNow(pid)

@@ -30,11 +30,10 @@ type DapNumbering
 		return line - 1
 	end 'lineOut'
 
-	// lineIn is a line the client sent, as the debugger counts it, none for one before the first line.
-	function lineIn(line Count) returns Option with Count
-		if not linesFrom1 then return Option.some(try line + 1 otherwise panic("dap: a line past the counts"))
-		if line == 0 then return Option.none
-		return Option.some(line)
+	function lineIn(line Count) returns Count throws Miss
+		if not linesFrom1 then return try line + 1 otherwise panic("dap: a line past the counts")
+		if line == 0 then throw Miss.notFound
+		return line
 	end 'lineIn'
 
 	function columnOut(column Count) returns Count
@@ -56,9 +55,7 @@ typealias SourceTexts = table.StringMap with lsp.LineIndex
 // as the protocol counts; the column as it is where its source cannot be read.
 function protocolColumn(frame debugger.Frame, sources debugger.SourceFiles, mutates texts SourceTexts) returns Count
 	if frame.column == 0 or frame.file == mxdbg.MxdbgNoSourceFile then return frame.column
-	let located = sources.path(frame.file)
-	if not located.isSome() then return frame.column
-	let path = located.unwrap()
+	let path = try sources.path(frame.file) otherwise return frame.column
 	if not texts.has(path) 'unread'
 		let file = try FilePath.from(path) otherwise return frame.column
 		let text = try File.readText(file) otherwise return frame.column
@@ -74,17 +71,16 @@ function protocolColumn(frame debugger.Frame, sources debugger.SourceFiles, muta
 end 'protocolColumn'
 
 // dapThreadId is a green thread's id as the client names it: past mainThreadId, which a green thread never is.
-function dapThreadId(green Option with Count) returns Count
+function dapThreadId(green DapThread) returns Count
 	return match green 'green'
-		some(id) gives try id + mainThreadId otherwise panic("dap: a green thread past the counts")
-		none gives mainThreadId
+		green(id) gives try id + mainThreadId otherwise panic("dap: a green thread past the counts")
+		main gives mainThreadId
 	end 'green'
 end 'dapThreadId'
 
-// greenOfThreadId is the green thread a client's thread id names, none for the main thread's.
-function greenOfThreadId(id Count) returns Option with Count
-	if id <= mainThreadId then return Option.none
-	return Option.some(id - mainThreadId)
+function greenOfThreadId(id Count) returns Count throws Miss
+	if id <= mainThreadId then throw Miss.notFound
+	return id - mainThreadId
 end 'greenOfThreadId'
 
 function capabilitiesBody() returns String
@@ -109,19 +105,18 @@ function consoleBody(message String) returns String
 	return "\{\"category\":\"console\",\"output\":{jsonrpc.quotedText("{message}\n")}\}"
 end 'consoleBody'
 
-// exceptionText is which exception a stop is and where in the program's code, none for a stop that is no exception.
-function exceptionText(stop debugger.StopReport) returns Option with String
+function exceptionText(stop debugger.StopReport) returns String throws Miss
 	return match stop.reason 'reason'
-		trap gives Option.some("a trap that no breakpoint set at {debugger.hexWord(stop.offset)}")
-		fault gives Option.some("{stop.fault} at {debugger.hexWord(stop.offset)}")
+		trap gives "a trap that no breakpoint set at {debugger.hexWord(stop.offset)}"
+		fault gives "{stop.fault} at {debugger.hexWord(stop.offset)}"
 		breakpoint or
 		step or
-		pause gives Option.none
+		pause throws Miss.notFound
 	end 'reason'
 end 'exceptionText'
 
 // stoppedBody is a stop as the client is told it: its reason, the thread, the exception it is, and the editor's breakpoints it hit.
-function stoppedBody(reason String, threadId Count, exception Option with String, fired debugger.FiredHolds) returns String
+function stoppedBody(reason String, threadId Count, exception DapException, fired debugger.FiredHolds) returns String
 	var out = "\{\"reason\":{jsonrpc.quotedText(reason)},\"threadId\":{threadId},\"allThreadsStopped\":true"
 	var ids = StringArray.create(0)
 	var unreadable = false
@@ -132,12 +127,10 @@ function stoppedBody(reason String, threadId Count, exception Option with String
 			console then continue 'hits'
 		end 'owner'
 	end 'hits'
-	if exception.isSome() 'exception'
-		let text = exception.clone().unwrap()
-		out = "{out},\"description\":{jsonrpc.quotedText("Paused on an exception: {text}")},\"text\":{jsonrpc.quotedText(text)}"
-	end 'exception' else if unreadable 'unreadable'
-		out = "{out},\"description\":{jsonrpc.quotedText(debugger.conditionUnreadableText)}"
-	end 'unreadable'
+	match exception 'exception'
+		exception(text) then out = "{out},\"description\":{jsonrpc.quotedText("Paused on an exception: {text}")},\"text\":{jsonrpc.quotedText(text)}"
+		ordinary then out = "{out},\"description\":{jsonrpc.quotedText(debugger.conditionUnreadableText)}" if unreadable else out
+	end 'exception'
 	if not ids.isEmpty() then out = "{out},\"hitBreakpointIds\":[{ids.joined(separator: ",")}]"
 	return "{out}\}"
 end 'stoppedBody'
@@ -162,16 +155,21 @@ function testVerdictBody(verdict String) returns String
 end 'testVerdictBody'
 
 // threadsBody lists the green threads a stopped program has, or its one thread where it has none.
-function threadsBody(view Option with debugger.ThreadsView, sources debugger.SourceFiles) returns String
+function threadsBody(view DapThreads, sources debugger.SourceFiles) returns String
 	var threads = StringArray.create(0)
-	if view.isSome() 'view'
-		for row in view.clone().unwrap().green 'green'
-			threads.push(threadObject(dapThreadId(Option.some(row.id)), name: greenThreadName(row)))
-		end 'green'
+	match view 'view'
+		listed(shown) then addThreads(threads, view: shown)
+		unlisted then break
 	end 'view'
 	if threads.count() == 0 then threads.push(threadObject(mainThreadId, name: mainThreadName))
 	return "\{\"threads\":[{threads.joined(separator: ",")}]\}"
 end 'threadsBody'
+
+function addThreads(mutates threads StringArray, view debugger.ThreadsView)
+	for row in view.green 'green'
+		threads.push(threadObject(dapThreadId(DapThread.green(row.id)), name: greenThreadName(row)))
+	end 'green'
+end 'addThreads'
 
 function threadObject(id Count, name String) returns String
 	return "\{\"id\":{id},\"name\":{jsonrpc.quotedText(name)}\}"
@@ -179,8 +177,8 @@ end 'threadObject'
 
 function greenThreadName(row debugger.GreenRow) returns String
 	return match row.stand.place 'place'
-		some(p) gives "{p.functionName} #{row.id}"
-		none gives "#{row.id}"
+		at(p) gives "{p.functionName} #{row.id}"
+		unplaced gives "#{row.id}"
 	end 'place'
 end 'greenThreadName'
 
@@ -193,10 +191,8 @@ function frameObject(id Count, frame debugger.Frame, column Count, numbering Dap
 end 'frameObject'
 
 function sourceObject(file mxdbg.MxdbgIndex, sources debugger.SourceFiles) returns String
-	return match consumes sources.path(file) 'path'
-		some(located) gives "\{\"name\":{jsonrpc.quotedText(sources.label(file))},\"path\":{jsonrpc.quotedText(located)}\}"
-		none gives "\{\"name\":{jsonrpc.quotedText(sources.label(file))}\}"
-	end 'path'
+	let located = try sources.path(file) otherwise return "\{\"name\":{jsonrpc.quotedText(sources.label(file))}\}"
+	return "\{\"name\":{jsonrpc.quotedText(sources.label(file))},\"path\":{jsonrpc.quotedText(located)}\}"
 end 'sourceObject'
 
 function stackTraceBody(frames StringArray, total Count) returns String
@@ -234,15 +230,12 @@ function completionsBody(completions debugger.Completions, typed lsp.LineIndex, 
 	return "\{\"targets\":[{targets.joined(separator: ",")}]\}"
 end 'completionsBody'
 
-// breakpointObject is the answer to one asked breakpoint: verified at the line it resolved to, or why not.
-function breakpointObject(answer debugger.BreakAnswer, id Option with Count, numbering DapNumbering, sources debugger.SourceFiles) returns String
-	if answer.action == debugger.setAction 'set'
-		var out = "\{\"verified\":true,\"id\":{id.clone().unwrap()},\"line\":{numbering.lineOut(answer.line)}"
-		if answer.file != mxdbg.MxdbgNoSourceFile then out = "{out},\"source\":{sourceObject(answer.file, sources: sources)}"
-		return "{out}\}"
-	end 'set'
-	return unverifiedObject(breakRefusal(answer))
-end 'breakpointObject'
+// verifiedObject is the answer to a breakpoint that was set, at the line it resolved to.
+function verifiedObject(answer debugger.BreakAnswer, id Count, numbering DapNumbering, sources debugger.SourceFiles) returns String
+	var out = "\{\"verified\":true,\"id\":{id},\"line\":{numbering.lineOut(answer.line)}"
+	if answer.file != mxdbg.MxdbgNoSourceFile then out = "{out},\"source\":{sourceObject(answer.file, sources: sources)}"
+	return "{out}\}"
+end 'verifiedObject'
 
 function unverifiedObject(message String) returns String
 	return "\{\"verified\":false,\"message\":{jsonrpc.quotedText(message)}\}"

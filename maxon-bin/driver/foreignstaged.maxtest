@@ -125,6 +125,11 @@ end 'StagedHeldFile'
 
 typealias StagedHeldFiles = Array with StagedHeldFile
 
+union CacheRootBefore
+	set(root String)
+	unset
+end 'CacheRootBefore'
+
 // StagedProject is the project of a case and the build cache of its commands, which ended removes.
 //
 // The cache is in a directory of temporary files beside the project, not in the one that the environment names: an agreement of
@@ -133,14 +138,14 @@ typealias StagedHeldFiles = Array with StagedHeldFile
 type StagedProject
 	var dir as TestDirectory
 	var settings as projectfile.Settings
-	var cacheRootBefore as Option with String
+	var cacheRootBefore as CacheRootBefore
 
 	// make stages the header, the caller and the program of the one module, the libraries given beside the project file, and
 	// entries as the file's.
 	static function make(name String, header String, entries StagedEntries, libraries StringArray) returns StagedProject
-		var made = StagedProject{dir: TestDirectory.make(name, of: "foreign"), settings: projectfile.Settings.undescribed(), cacheRootBefore: Option.none}
+		var made = StagedProject{dir: TestDirectory.make(name, of: "foreign"), settings: projectfile.Settings.undescribed(), cacheRootBefore: CacheRootBefore.unset}
 		let before = try Process.environmentVariable(commandline.cacheRootVariable) otherwise ""
-		if not before.isEmpty() then made.cacheRootBefore = Option.some(before.clone())
+		if not before.isEmpty() then made.cacheRootBefore = CacheRootBefore.set(before.clone())
 		try Process.setEnvironmentVariable(commandline.cacheRootVariable, value: FilePath.joinedSpelling(made.dir.path, name: StagedCacheDirectory)) otherwise panic("{commandline.cacheRootVariable} cannot be set")
 		made.write(StagedHeaderName, content: header)
 		made.write(StagedCallerName, content: StagedCaller)
@@ -154,8 +159,8 @@ type StagedProject
 
 	function ended(destructs self)
 		match cacheRootBefore 'before'
-			some(root) then try Process.setEnvironmentVariable(commandline.cacheRootVariable, value: root) otherwise panic("{commandline.cacheRootVariable} cannot be set")
-			none then try Process.removeEnvironmentVariable(commandline.cacheRootVariable) otherwise panic("{commandline.cacheRootVariable} cannot be removed")
+			set(root) then try Process.setEnvironmentVariable(commandline.cacheRootVariable, value: root) otherwise panic("{commandline.cacheRootVariable} cannot be set")
+			unset then try Process.removeEnvironmentVariable(commandline.cacheRootVariable) otherwise panic("{commandline.cacheRootVariable} cannot be removed")
 		end 'before'
 		dir.ended()
 	end 'ended'
@@ -194,8 +199,8 @@ type StagedProject
 	function list(mutates self, entries StagedEntries)
 		var listed = projectfile.ForeignEntries.create(0)
 		for entry in entries 'entries'
-			var target = Option.none as Option with ast.Target
-			if not entry.target.isEmpty() then target = Option.some(ast.targetNamed(entry.target).unwrap())
+			var target = projectfile.EntryTargets.every
+			if not entry.target.isEmpty() then target = projectfile.EntryTargets.only(targetOrPanic(entry.target))
 			listed.push(projectfile.ForeignEntry.make(entry.name.clone(), header: self.path(entry.header), library: self.path(entry.library), output: self.path(entry.output), only: entry.only.clone(), includes: ast.StringList.create(0), macros: ast.StringList.create(0), target: target, projectFile: self.path(StagedProjectFileName)))
 		end 'entries'
 		self.settings.foreignLibraries = listed
@@ -206,12 +211,12 @@ type StagedProject
 	end 'source'
 
 	function place() returns ProgramPlace
-		return ProgramPlace.make(self.source(), testsRoot: Option.none, settings: settings.clone())
+		return ProgramPlace.make(self.source(), testsRoot: project.TestsRoot.undecided, settings: settings.clone())
 	end 'place'
 
 	function options(target String) returns Options
 		var made = dir.process.options(checkoutHome())
-		made.target = ast.targetNamed(target).unwrap()
+		made.target = targetOrPanic(target)
 		return made
 	end 'options'
 
@@ -372,23 +377,40 @@ function expectSettled(said String, name String) throws TestFailure
 	try Expect.isFalse(line.contains(CorrectAdvice), message: "`{line}` asks for what the lines settle to be corrected:\n{said}")
 end 'expectSettled'
 
+union PasteHeading
+	located(text String)
+	seeking
+
+	function seekingMarker() returns bool
+		return match self 'heading'
+			located gives false
+			seeking gives true
+		end 'heading'
+	end 'seekingMarker'
+end 'PasteHeading'
+
 // pasted is declarations with the lines that said gives put in place of those that it names, unchanged.
 function pasted(declarations String, said String) returns String throws TestFailure
-	var heading = Option.none as Option with String
+	var heading = PasteHeading.seeking
 	var block = StringArray.create(0)
 	for line in said.split("\n") 'lines'
-		if not heading.isSome() 'before'
-			if line.contains(LinesMarker) then heading = Option.some(line.clone())
+		if heading.seekingMarker() 'before'
+			if line.contains(LinesMarker) then heading = PasteHeading.located(line.clone())
 			continue 'lines'
 		end 'before'
 		if line.startsWith("error ") then break 'lines'
 		block.push(line.clone())
 	end 'lines'
-	try Expect.isTrue(heading.isSome(), message: "no lines to paste are given:\n{said}")
+	try Expect.isTrue(not heading.seekingMarker(), message: "no lines to paste are given:\n{said}")
 	while not block.isEmpty() and block.last().isEmpty() 'trailing'
 		_ = block.pop()
 	end 'trailing'
-	let (first, last) = try pastedRange(heading.unwrap())
+	var marker as String
+	match consumes heading 'heading'
+		located(text) then marker = text
+		seeking then panic("no lines to paste")
+	end 'heading'
+	let (first, last) = try pastedRange(marker)
 	var made = StringArray.create(0)
 	var number = 0 as Count
 	for line in declarations.split("\n") 'held'

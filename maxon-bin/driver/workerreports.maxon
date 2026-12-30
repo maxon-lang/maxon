@@ -66,28 +66,29 @@ function numberedFields(word String, number Count, rest StringArray) returns Str
 	return ledBy(word, rest: numbered)
 end 'numberedFields'
 
-// parsedWorkerLine is what a line of a worker's standard output reports, or none for a line that is no whole report.
-function parsedWorkerLine(line String) returns Option with WorkerMessage
-	if not line.startsWith(table.workerLinePrefix) or not line.endsWith(table.workerLineEnd) then return Option.none
-	let fields = line.sliceBytes(table.workerLinePrefix.byteLength(), endPos: try line.byteLength() - table.workerLineEnd.byteLength() otherwise return Option.none).split(table.workerFieldSeparator)
+// parsedWorkerLine is what a line of a worker's standard output reports, and throws for a line that is no whole report.
+function parsedWorkerLine(line String) returns WorkerMessage throws Miss
+	if not line.startsWith(table.workerLinePrefix) or not line.endsWith(table.workerLineEnd) then throw Miss.notFound
+	let textEnd = try line.byteLength() - table.workerLineEnd.byteLength() otherwise throw Miss.notFound
+	let fields = line.sliceBytes(table.workerLinePrefix.byteLength(), endPos: textEnd).split(table.workerFieldSeparator)
 	var rest = StringArray.create(0)
 	for i in 1 upto fields.count() 'fields'
 		rest.push(fields.get(i).clone())
 	end 'fields'
-	let word = try fields.get(0) otherwise return Option.none
-	if word != saidWord and word != beganWord and word != awaitingRunWord and word != endedWord and word != listedWord and word != verdictWord then return Option.some(WorkerMessage.told(word.clone(), fields: rest))
-	let parsed = parseCount(try rest.get(0) otherwise return Option.none)
-	if not parsed.isSome() then return Option.none
-	let number = parsed.unwrap()
+	let word = try fields.get(0) otherwise throw Miss.notFound
+	if word != saidWord and word != beganWord and word != awaitingRunWord and word != endedWord and word != listedWord and word != verdictWord then return WorkerMessage.told(word.clone(), fields: rest)
+	let first = try rest.get(0) otherwise throw Miss.notFound
+	let number = try parseCount(first)
 	if word == endedWord 'ended'
 		_ = try rest.remove(0) otherwise panic("driver: a report with no number")
-		return Option.some(WorkerMessage.ended(number, fields: rest))
+		return WorkerMessage.ended(number, fields: rest)
 	end 'ended'
-	if word == listedWord then return Option.some(WorkerMessage.listed(number))
-	if word == saidWord then return Option.some(WorkerMessage.said(number))
-	if word == beganWord then return Option.some(WorkerMessage.began(number))
-	if word == awaitingRunWord then return Option.some(WorkerMessage.waiting(number))
-	return Option.some(WorkerMessage.verdict(try number as ExitCode otherwise return Option.none))
+	if word == listedWord then return WorkerMessage.listed(number)
+	if word == saidWord then return WorkerMessage.said(number)
+	if word == beganWord then return WorkerMessage.began(number)
+	if word == awaitingRunWord then return WorkerMessage.waiting(number)
+	let code = try number as ExitCode otherwise throw Miss.notFound
+	return WorkerMessage.verdict(code)
 end 'parsedWorkerLine'
 
 // sendReport writes the line of message at once.
@@ -172,15 +173,13 @@ type FieldReader
 	end 'word'
 
 	function text(mutates self) returns String throws FieldFault
-		let decoded = table.unescapedField(try self.word())
-		if not decoded.isSome() then throw FieldFault.unread
-		return decoded.unwrap()
+		let word = try self.word()
+		return try table.unescapedField(word) otherwise throw FieldFault.unread
 	end 'text'
 
 	function count(mutates self) returns Count throws FieldFault
-		let parsed = parseCount(try self.word())
-		if not parsed.isSome() then throw FieldFault.unread
-		return parsed.unwrap()
+		let word = try self.word()
+		return try parseCount(word) otherwise throw FieldFault.unread
 	end 'count'
 
 	function flag(mutates self) returns bool throws FieldFault
@@ -244,27 +243,44 @@ function selectionLines(lines StringArray) returns String
 	return "{lines.joined(separator: newlineText)}{newlineText}"
 end 'selectionLines'
 
+// SelectionSize is which cases a selection takes: every case of the run, or those it names, of a run of total cases.
+union SelectionSize
+	everyCase
+	someOf(total Count)
+end 'SelectionSize'
+
 // WorkerSelection is what a worker's selection file holds: the run's settings, and the cases it runs, which are every one of the
-// run's (total is none) or those of serials and names.
+// run's, or those of serials and names.
 type WorkerSelection
 	var settings as toolchild.ChildSettings
-	var total as Option with Count
+	var size as SelectionSize
 	var serials as project.CountList
 	var names as ast.StringList
 
 	static function new() returns WorkerSelection
-		return WorkerSelection{settings: toolchild.ChildSettings.create(0), total: Option.none, serials: project.CountList.create(0), names: ast.StringList.create(0)}
+		return WorkerSelection{settings: toolchild.ChildSettings.create(0), size: SelectionSize.everyCase, serials: project.CountList.create(0), names: ast.StringList.create(0)}
 	end 'new'
 
+	// isOfRun is whether the selection may be of a run of count cases: one of every case may be of any.
+	function isOfRun(count Count) returns bool
+		return match self.size.clone() 'size'
+			someOf(total) gives total == count
+			everyCase gives true
+		end 'size'
+	end 'isOfRun'
+
 	function takesEvery() returns bool
-		return not total.isSome()
+		return match self.size.clone() 'size'
+			everyCase gives true
+			someOf(_) gives false
+		end 'size'
 	end 'takesEvery'
 
-	function setting(name String) returns Option with String
+	function setting(name String) returns String throws Miss
 		for given in settings 'settings'
-			if given.name == name then return Option.some(given.value.clone())
+			if given.name == name then return given.value.clone()
 		end 'settings'
-		return Option.none
+		throw Miss.notFound
 	end 'setting'
 
 	// takes is whether the cases that the worker read itself, whose names are caseNames, are those that the selection was made
@@ -276,7 +292,7 @@ type WorkerSelection
 			end 'cases'
 			return true
 		end 'every'
-		if total.clone().unwrap() != caseNames.count() then return false
+		if not self.isOfRun(caseNames.count()) then return false
 		for i in 0 upto serials.count() 'selected'
 			let name = try caseNames.get(serials.get(i)) otherwise return false
 			if name != (try names.get(i) otherwise panic("driver: a selected case with no name")) then return false
@@ -286,15 +302,14 @@ type WorkerSelection
 
 	// takeLine takes in a line of a selection file, or throws where it is none.
 	function takeLine(mutates self, line String) throws FieldFault
-		let setting = toolchild.parsedSettingLine(line)
-		if setting.isSome() 'setting'
-			settings.push(setting.clone().unwrap())
+		if let setting = try toolchild.parsedSettingLine(line) 'setting'
+			settings.push(setting.clone())
 			return
 		end 'setting'
 		var fields = FieldReader.make(line.split(table.workerFieldSeparator))
 		let word = try fields.word()
 		if word == totalWord 'total'
-			total = Option.some(try fields.count())
+			size = SelectionSize.someOf(try fields.count())
 			return
 		end 'total'
 		if word != selectedWord then throw FieldFault.unread
@@ -311,10 +326,9 @@ union SelectionRead
 end 'SelectionRead'
 
 function readSelection(path String) returns SelectionRead
-	let held = project.readTextFile(path)
-	if not held.isSome() then return SelectionRead.refused("cannot read the selection of cases {path}")
+	let held = try project.readTextFile(path) otherwise return SelectionRead.refused("cannot read the selection of cases {path}")
 	var selection = WorkerSelection.new()
-	for line in held.unwrap().split(newlineText) 'lines'
+	for line in held.split(newlineText) 'lines'
 		if line.isEmpty() then continue 'lines'
 		try selection.takeLine(line) otherwise return SelectionRead.refused("the selection of cases {path} is not one")
 	end 'lines'

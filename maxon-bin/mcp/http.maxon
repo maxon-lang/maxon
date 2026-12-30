@@ -77,50 +77,58 @@ union McpStart
 	stdio
 	http(config HttpConfig)
 	refused(problem String)
+
+	function isHttp() returns bool
+		return match self 'start'
+			http gives true
+			stdio or
+			refused gives false
+		end 'start'
+	end 'isHttp'
 end 'McpStart'
 
-function parseHttpPortWord(word String) returns Option with NetworkPort
-	if word == commandline.mcpHttpFlag then return Option.some(EphemeralPort)
+enum WordRefusal implements Error
+	unreadable
+end 'WordRefusal'
+
+function parseHttpPortWord(word String) returns NetworkPort throws WordRefusal
+	if word == commandline.mcpHttpFlag then return EphemeralPort
 	let raw = (try word.cutPrefix(commandline.mcpHttpFlagPrefix) otherwise panic("mcp: the flag begins with its prefix")).clone()
-	if looksLikeHostSpelling(raw) then return Option.none
-	let parsed = parseBoundedDecimal(raw, low: commandline.mcpMinPort, high: commandline.mcpMaxPort)
-	if not parsed.isSome() then return Option.none
-	return Option.some(try parsed.unwrap() as NetworkPort otherwise panic("parseMcpOptions: port checked within NetworkPort range"))
+	if looksLikeHostSpelling(raw) then throw WordRefusal.unreadable
+	let parsed = try parseBoundedDecimal(raw, low: commandline.mcpMinPort, high: commandline.mcpMaxPort) otherwise throw WordRefusal.unreadable
+	return try parsed as NetworkPort otherwise panic("parseMcpOptions: port checked within NetworkPort range")
 end 'parseHttpPortWord'
 
 // parseMcpOptions is how the server starts on words; ordered is whether it was given the order's flag
 // (commandline.exitOnStdinEofFlag), with which an HTTP server, too, ends at the end of its standard input.
 function parseMcpOptions(words StringArray, ordered bool) returns McpStart
-	var port = Option.none as Option with NetworkPort
+	var start = McpStart.stdio
 	for word in words 'words'
 		if word != commandline.mcpHttpFlag and not word.startsWith(commandline.mcpHttpFlagPrefix) then return McpStart.refused("unexpected argument: {word}")
-		if port.isSome() then return McpStart.refused("{word} was given more than once")
-		port = parseHttpPortWord(word)
-		if not port.isSome() then return McpStart.refused("{word} is invalid: expected a port from {commandline.mcpMinPort} to {commandline.mcpMaxPort} (the HTTP transport is loopback-only on {LoopbackHost})")
+		if start.isHttp() then return McpStart.refused("{word} was given more than once")
+		let port = try parseHttpPortWord(word) otherwise return McpStart.refused("{word} is invalid: expected a port from {commandline.mcpMinPort} to {commandline.mcpMaxPort} (the HTTP transport is loopback-only on {LoopbackHost})")
+		start = McpStart.http(HttpConfig.make(port, exitOnStdinEof: ordered))
 	end 'words'
-	return match port 'port'
-		some(given) gives McpStart.http(HttpConfig.make(given, exitOnStdinEof: ordered))
-		none gives McpStart.stdio
-	end 'port'
+	return start
 end 'parseMcpOptions'
 
 function looksLikeHostSpelling(raw String) returns bool
 	return raw.contains(":") or raw.contains(".") or raw.contains("/") or raw.toLower() == LocalhostName
 end 'looksLikeHostSpelling'
 
-function parseBoundedDecimal(raw String, low Count, high Count) returns Option with Count
+function parseBoundedDecimal(raw String, low Count, high Count) returns Count throws WordRefusal
 	let len = raw.byteLength()
-	if len == 0 then return Option.none
+	if len == 0 then throw WordRefusal.unreadable
 	var value = 0 as Count
 	for i in 0 upto len 'digits'
 		let b = raw.byteAt(i)
-		if b < AsciiDigitZero or b > AsciiDigitNine then return Option.none
+		if b < AsciiDigitZero or b > AsciiDigitNine then throw WordRefusal.unreadable
 		let digit = (b - AsciiDigitZero) as Count
-		value = try value * DecimalRadix + digit otherwise return Option.none
-		if value > high then return Option.none
+		value = try value * DecimalRadix + digit otherwise throw WordRefusal.unreadable
+		if value > high then throw WordRefusal.unreadable
 	end 'digits'
-	if value < low then return Option.none
-	return Option.some(value)
+	if value < low then throw WordRefusal.unreadable
+	return value
 end 'parseBoundedDecimal'
 
 union ExtraAnswerField
@@ -196,26 +204,42 @@ type RequestFacts
 	end 'from'
 end 'RequestFacts'
 
-function admittedField(head RequestHead, name HttpFieldName) returns Option with String
-	return match consumes head.field(name) 'field'
-		found(value) gives Option.some(value)
-		absent gives Option.none
-	end 'field'
+function admittedField(head RequestHead, name HttpFieldName) returns String throws Miss
+	#if bootstrap(true)
+		match consumes head.field(name) 'field'
+			found(value) then return value
+			absent then throw Miss.notFound
+		end 'field'
+	#else
+		return try head.field(name) otherwise throw Miss.notFound
+	#endif
 end 'admittedField'
+
+// holdField has held give the value of head's field `name`, where the head has that field.
+function holdField(mutates held OmissibleText, head RequestHead, name HttpFieldName)
+	let value = try admittedField(head, name: name) otherwise return
+	held = OmissibleText.given(value)
+end 'holdField'
 
 // McpHeaders are the headers of a POST that say what its body does.
 type McpHeaders
 	let method as HttpMethod
-	let protocolVersion as Option with String
-	let mcpMethod as Option with String
-	let mcpName as Option with String
+	let protocolVersion as OmissibleText
+	let mcpMethod as OmissibleText
+	let mcpName as OmissibleText
 
-	static function make(method HttpMethod, consumes protocolVersion Option with String, consumes mcpMethod Option with String, consumes mcpName Option with String) returns Self
+	static function make(method HttpMethod, consumes protocolVersion OmissibleText, consumes mcpMethod OmissibleText, consumes mcpName OmissibleText) returns Self
 		return Self{method: method, protocolVersion: protocolVersion, mcpMethod: mcpMethod, mcpName: mcpName}
 	end 'make'
 
 	static function from(head RequestHead) returns Self
-		return Self.make(head.method, protocolVersion: admittedField(head, name: ProtocolVersionFieldName), mcpMethod: admittedField(head, name: McpMethodFieldName), mcpName: admittedField(head, name: McpNameFieldName))
+		var protocolVersion = OmissibleText.omitted
+		var mcpMethod = OmissibleText.omitted
+		var mcpName = OmissibleText.omitted
+		holdField(protocolVersion, head: head, name: ProtocolVersionFieldName)
+		holdField(mcpMethod, head: head, name: McpMethodFieldName)
+		holdField(mcpName, head: head, name: McpNameFieldName)
+		return Self.make(head.method, protocolVersion: protocolVersion, mcpMethod: mcpMethod, mcpName: mcpName)
 	end 'from'
 end 'McpHeaders'
 
@@ -307,8 +331,8 @@ type HeldRequest
 		return Self{owner: owner, post: post, held: held}
 	end 'make'
 
-	function progressed(consumes self, line Option with String) returns HeldRequest
-		return Self{owner: self.owner, post: self.post, held: self.held.progressed(line)}
+	function progressed(consumes self, body NoticeBody) returns HeldRequest
+		return Self{owner: self.owner, post: self.post, held: self.held.progressed(body)}
 	end 'progressed'
 
 	function answer(consumes self, text String)
@@ -329,7 +353,10 @@ end 'HeldRequest'
 
 typealias HeldRequests = Array with HeldRequest
 
-typealias OptionalStdinWatch = Option with StdioTransport
+union StdinWatch
+	unwatched
+	watching(transport StdioTransport)
+end 'StdinWatch'
 
 function httpEventWait(consumes inbox HttpInbox.handle) returns SessionEvent
 	let asked = try inbox.next() otherwise return SessionEvent.arrival(Arrival.ended)
@@ -363,7 +390,7 @@ type HttpEndpoint
 	var port as NetworkPort
 	var serving as HttpServing
 	var inbox as HttpInbox.owner
-	var stdinWatch as OptionalStdinWatch
+	var stdinWatch as StdinWatch
 
 	static function start(config HttpConfig) returns HttpStart
 		let listener = try HttpServer.bind(LoopbackHost, port: config.port) otherwise (failure) 'bindFailed'
@@ -372,7 +399,7 @@ type HttpEndpoint
 		let boundPort = listener.port()
 		let inbox = spawn HttpInbox.create()
 		let serving = listener.serve(freeze(McpHttpHandler.create(inbox.handle, port: boundPort)), config: config.serverConfig())
-		let stdinWatch = OptionalStdinWatch.some(StdioTransport.startEof()) if config.exitOnStdinEof else OptionalStdinWatch.none
+		let stdinWatch = StdinWatch.watching(StdioTransport.startEof()) if config.exitOnStdinEof else StdinWatch.unwatched
 		return HttpStart.started(Self{config: config.clone(), port: boundPort, serving: serving, inbox: inbox, stdinWatch: stdinWatch})
 	end 'start'
 
@@ -382,8 +409,8 @@ type HttpEndpoint
 
 	function startBackgroundWatches(mutates events AwaitedEvents)
 		match self.stdinWatch 'watch'
-			some(watch) then events.push(watch.listenEof(), source: EventSource.session)
-			none then return
+			watching(watch) then events.push(watch.listenEof(), source: EventSource.session)
+			unwatched then return
 		end 'watch'
 	end 'startBackgroundWatches'
 
@@ -394,8 +421,8 @@ type HttpEndpoint
 	function closeForShutdown()
 		self.inbox.requestStop()
 		match self.stdinWatch 'watch'
-			some(watch) then watch.closeForShutdown()
-			none then return
+			watching(watch) then watch.closeForShutdown()
+			unwatched then return
 		end 'watch'
 	end 'closeForShutdown'
 
@@ -407,19 +434,29 @@ type HttpEndpoint
 		self.serving.stop(HttpStopDeadlineMs)
 		timer.cancel()
 		return match consumes self.stdinWatch 'watch'
-			some(watch) gives watch.finish(streamEnded)
-			none gives jsonrpc.InputEnd.ended
+			watching(watch) gives watch.finish(streamEnded)
+			unwatched gives jsonrpc.InputEnd.ended
 		end 'watch'
 	end 'finish'
 end 'HttpEndpoint'
 
-function repeatedHeaderName(facts RequestFacts) returns Option with String
-	if facts.hosts.count() > 1 then return Option.some(HttpFieldName.host.name())
-	if facts.origins.count() > 1 then return Option.some(HttpFieldName.origin.name())
-	if facts.protocolVersions.count() > 1 then return Option.some(ProtocolVersionFieldName.name())
-	if facts.mcpMethods.count() > 1 then return Option.some(McpMethodFieldName.name())
-	if facts.mcpNames.count() > 1 then return Option.some(McpNameFieldName.name())
-	return Option.none
+// RepeatedHeader is a header that a request states more than once, of those that it may state once.
+union RepeatedHeader implements Error
+	named(header String)
+
+	function message() returns String
+		return match self 'fault'
+			named(header) gives "repeated {header} header"
+		end 'fault'
+	end 'message'
+end 'RepeatedHeader'
+
+function repeatedHeaderName(facts RequestFacts) throws RepeatedHeader
+	if facts.hosts.count() > 1 then throw RepeatedHeader.named(HttpFieldName.host.name())
+	if facts.origins.count() > 1 then throw RepeatedHeader.named(HttpFieldName.origin.name())
+	if facts.protocolVersions.count() > 1 then throw RepeatedHeader.named(ProtocolVersionFieldName.name())
+	if facts.mcpMethods.count() > 1 then throw RepeatedHeader.named(McpMethodFieldName.name())
+	if facts.mcpNames.count() > 1 then throw RepeatedHeader.named(McpNameFieldName.name())
 end 'repeatedHeaderName'
 
 // admitHead runs the ruled HTTP head checks in order; the first failure decides the response.
@@ -431,8 +468,9 @@ function admitHead(facts RequestFacts, port NetworkPort) returns HttpAdmission
 	for origin in facts.origins 'origins'
 		if not isAllowedOrigin(origin, port: port) then return HttpAdmission.refused(httpError(StatusCode.forbidden, text: "Forbidden: {HttpFieldName.origin.name()} must be {HttpSchemePrefix}{LoopbackHost}:{port} or {HttpSchemePrefix}{LocalhostName}:{port}"))
 	end 'origins'
-	let repeated = repeatedHeaderName(facts)
-	if repeated.isSome() then return HttpAdmission.refused(httpError(StatusCode.badRequest, text: "Bad Request: repeated {repeated.unwrap()} header"))
+	try repeatedHeaderName(facts) otherwise (repeated) 'refused'
+		return HttpAdmission.refused(httpError(StatusCode.badRequest, text: "Bad Request: {repeated.message()}"))
+	end 'refused'
 	if facts.target != McpRoutePath then return HttpAdmission.refused(httpError(StatusCode.notFound, text: "Not Found: only {McpRoutePath} is served"))
 	if facts.method != HttpMethod.post then return HttpAdmission.refused(httpError(StatusCode.methodNotAllowed, text: "Method Not Allowed: use POST", extra: ExtraAnswerField.allowPost))
 	if facts.contentTypes.count() != 1 or not isJsonMediaType(facts.contentTypes.get(0)) then return HttpAdmission.refused(httpError(StatusCode.other(UnsupportedMediaTypeStatus), text: "Unsupported Media Type: {HttpFieldName.contentType.name()} must be {JsonMediaType}"))
@@ -473,8 +511,9 @@ function admitRequest(headers McpHeaders, methods McpMethods, consumes id jsonrp
 			refused then break
 		end 'named'
 	end 'opening'
-	let mismatch = headerMismatch(headers, method: method, doc: doc, params: params)
-	if mismatch.isSome() then return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.headerMismatch, text: "Header mismatch: {mismatch.unwrap()}"), id: id))
+	try headerMismatch(headers, method: method, doc: doc, params: params) otherwise (mismatch) 'refused'
+		return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.headerMismatch, text: "Header mismatch: {mismatch.message()}"), id: id))
+	end 'refused'
 	match consumes read 'revision'
 		handshake then return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.invalidParams, text: "Invalid params: {namesNoRevisionText()}"), id: id))
 		refused(failure) then return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: failure, id: id))
@@ -491,15 +530,16 @@ function handshakeRefusal(doc JsonDoc, params JsonNodeId) returns jsonrpc.Failur
 end 'handshakeRefusal'
 
 // headerMismatch is why the headers of a request do not say what its body does.
-function headerMismatch(headers McpHeaders, method String, doc JsonDoc, params JsonNodeId) returns Option with String
-	if not headers.protocolVersion.isSome() then return Option.some(missingHeaderText(ProtocolVersionFieldName))
-	let version = bodyRevision(doc, params: params)
-	if version.isSome() and not headers.protocolVersion.holds(version.unwrap()) then return Option.some("{ProtocolVersionFieldName.name()} is not the revision that `params._meta` names")
-	if not headers.mcpMethod.isSome() then return Option.some(missingHeaderText(McpMethodFieldName))
-	if not headers.mcpMethod.holds(method) then return Option.some("{McpMethodFieldName.name()} is not the body's method, `{method}`")
-	return match nameParameterOf(method) 'parameter'
-		named(key) gives nameMismatch(headers.mcpName, doc: doc, params: params, key: key)
-		unnamed gives Option.none
+function headerMismatch(headers McpHeaders, method String, doc JsonDoc, params JsonNodeId) throws McpFault
+	if not headers.protocolVersion.isGiven() then throw McpFault.refused(missingHeaderText(ProtocolVersionFieldName))
+	if let version = try bodyRevision(doc, params: params) 'version'
+		if not headers.protocolVersion.holds(version) then throw McpFault.refused("{ProtocolVersionFieldName.name()} is not the revision that `params._meta` names")
+	end 'version'
+	if not headers.mcpMethod.isGiven() then throw McpFault.refused(missingHeaderText(McpMethodFieldName))
+	if not headers.mcpMethod.holds(method) then throw McpFault.refused("{McpMethodFieldName.name()} is not the body's method, `{method}`")
+	match nameParameterOf(method) 'parameter'
+		named(key) then try nameMismatch(headers.mcpName, doc: doc, params: params, key: key)
+		unnamed then return
 	end 'parameter'
 end 'headerMismatch'
 
@@ -508,29 +548,33 @@ function missingHeaderText(name HttpFieldName) returns String
 end 'missingHeaderText'
 
 // nameMismatch is why `Mcp-Name` does not repeat the parameter `key`. A body without that parameter is refused by its method.
-function nameMismatch(sent Option with String, doc JsonDoc, params JsonNodeId, key String) returns Option with String
-	if not sent.isSome() then return Option.some(missingHeaderText(McpNameFieldName))
-	let named = try doc.getString(params, key: key) otherwise return Option.none
-	let decoded = decodedHeader(sent.clone().unwrap())
-	if decoded.holds(named) then return Option.none
-	return Option.some("{McpNameFieldName.name()} is not `params.{key}`, `{named}`")
+function nameMismatch(sent OmissibleText, doc JsonDoc, params JsonNodeId, key String) throws McpFault
+	let value = try sent.text() otherwise throw McpFault.refused(missingHeaderText(McpNameFieldName))
+	let named = try doc.getString(params, key: key) otherwise return
+	let repeats = try (decodedHeader(value) == named) otherwise false
+	if repeats then return
+	throw McpFault.refused("{McpNameFieldName.name()} is not `params.{key}`, `{named}`")
 end 'nameMismatch'
 
-// decodedHeader is the value that a header carries, none where it is Base64 that does not decode.
-function decodedHeader(value String) returns Option with String
-	if not value.startsWith(Base64HeaderPrefix) or not value.endsWith(Base64HeaderSuffix) then return Option.some(value.clone())
+enum HeaderEncoding implements Error
+	notBase64
+end 'HeaderEncoding'
+
+// decodedHeader is the value that a header carries, decoded where it came as Base64.
+function decodedHeader(value String) returns String throws HeaderEncoding
+	if not value.startsWith(Base64HeaderPrefix) or not value.endsWith(Base64HeaderSuffix) then return value.clone()
 	let start = Base64HeaderPrefix.byteLength()
-	if value.byteLength() < start + Base64HeaderSuffix.byteLength() then return Option.some(value.clone())
+	if value.byteLength() < start + Base64HeaderSuffix.byteLength() then return value.clone()
 	let endAt = try value.byteLength() - Base64HeaderSuffix.byteLength() otherwise panic("decodedHeader: the value holds its suffix")
-	let bytes = try Base64.decode(value.sliceBytes(start, endPos: endAt)) otherwise return Option.none
-	return Option.some(String.from(bytes))
+	let bytes = try Base64.decode(value.sliceBytes(start, endPos: endAt)) otherwise throw HeaderEncoding.notBase64
+	return String.from(bytes)
 end 'decodedHeader'
 
-// bodyRevision is the revision that a request's body names, none where it names none as text.
-function bodyRevision(doc JsonDoc, params JsonNodeId) returns Option with String
-	let meta = try doc.getChild(params, key: MetaKey) otherwise return Option.none
-	let version = try doc.getString(meta, key: VersionMetaKey) otherwise return Option.none
-	return Option.some(version)
+// bodyRevision is the revision that a request's body names as text.
+function bodyRevision(doc JsonDoc, params JsonNodeId) returns String throws Miss
+	let meta = try doc.getChild(params, key: MetaKey) otherwise throw Miss.notFound
+	let version = try doc.getString(meta, key: VersionMetaKey) otherwise throw Miss.notFound
+	return version
 end 'bodyRevision'
 
 function isAllowedHost(value String, port NetworkPort) returns bool
@@ -573,7 +617,7 @@ function dispatchHttpRequest(mutates session Session, mutates transport Transpor
 	let client = transport.allocateClientId()
 	transport.holdPost(CallOwner.of(client, id: id.clone()), post: post, responder: responder)
 	match consumes receiveParsed(session, methods: methods, client: client, doc: doc, message: message) 'handled'
-		reply(answer) then transport.deliver(client, id: Option.some(id), text: answer)
+		reply(answer) then transport.deliver(client, id: id, text: answer)
 		deferred then break
 		silent or
 		peerResponse then panic("dispatchHttpRequest: a JSON-RPC request produced no reply or deferral")

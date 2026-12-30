@@ -41,6 +41,11 @@ function scriptedRecord(date String, commit String, note String, millis Count) r
 	return record
 end 'scriptedRecord'
 
+union ConcurrentPush
+	quiet
+	addRow(repos Repos)
+end 'ConcurrentPush'
+
 // ScriptedTimer times by a script: C2 takes quietMillis unless `rises` names the commit's subject, the cached rebuild takes
 // quietCachedMillis unless `cachedRises` does, its peak is quietPeakBytes unless `peakRises` does, and a commit whose subject `failing` names is not measured. Each script entry
 // `subject=millis` is used once, in order.
@@ -51,7 +56,7 @@ type ScriptedTimer implements CommitTimer
 	export var peakRises as StringArray
 	export var failing as StringArray
 	// during is a row of the self compile times that the other checkout pushes to main while the first measurement is made.
-	export var during as Option with Repos
+	export var during as ConcurrentPush
 	// events are the holds, the measurements and the releases, in order.
 	export var events as StringArray
 	// said are the lines of the watch that the follow says, in order.
@@ -59,7 +64,7 @@ type ScriptedTimer implements CommitTimer
 	export var pausing as ScriptedPause
 
 	static function make(checkout String) returns ScriptedTimer
-		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), cachedRises: StringArray.create(0), peakRises: StringArray.create(0), failing: StringArray.create(0), during: Option.none, events: StringArray.create(0), said: StringArray.create(0), pausing: ScriptedPause.none()}
+		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), cachedRises: StringArray.create(0), peakRises: StringArray.create(0), failing: StringArray.create(0), during: ConcurrentPush.quiet, events: StringArray.create(0), said: StringArray.create(0), pausing: ScriptedPause.none()}
 	end 'make'
 
 	function pause(mutates self)
@@ -90,10 +95,10 @@ type ScriptedTimer implements CommitTimer
 		if (try at.currentBranch()) != "" then panic("the commit is timed on a branch")
 		events.push("measure {subject}")
 		match during 'during'
-			some(r) then otherAddsRow(r, note: "meanwhile")
-			none then break
+			addRow(r) then otherAddsRow(r, note: "meanwhile")
+			quiet then break
 		end 'during'
-		during = Option.none
+		during = ConcurrentPush.quiet
 		if failing.contains(subject) then throw sys.fail("{subject} does not build\nand says more")
 		var record = scriptedRecord(stamped.date, commit: stamped.commit, note: subject, millis: scripted(rises, subject: subject, quiet: quietMillis))
 		record.cached = nanosOf(scripted(cachedRises, subject: subject, quiet: quietCachedMillis))
@@ -435,7 +440,7 @@ end 'a tip whose measurement fails has no row and is not measured again, and the
 
 test 'a row that main refuses is rebased over, the two sides of the table united, and pushed with no check'
 	var b = Bench.start()
-	b.timer.during = Option.some(b.r.clone())
+	b.timer.during = ConcurrentPush.addRow(b.r.clone())
 	b.r.moveMainAtPush(selftime.tablePath, text: growthRow, every: false)
 	b.steps([Step.timed])
 	b.r.expectMainMoved(1)
@@ -550,7 +555,7 @@ function leaveRebasing(repo Repo)
 end 'leaveRebasing'
 
 function underWay(repo Repo) returns bool
-	return (try repo.stoppedRebase() otherwise panic("no state")).isSome()
+	return (try repo.stoppedRebase() otherwise panic("no state")).inProgress()
 end 'underWay'
 
 test 'a rebase of the rows left unfinished is aborted at the next step, and the rows go with the next push'

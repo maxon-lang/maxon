@@ -62,7 +62,7 @@ function describePoll(poll ExitPoll) returns String
 	return match poll 'seen'
 		running gives "running"
 		reapedElsewhere gives "reapedElsewhere"
-		ended(status) gives "exited {status.exitCode().unwrap()}"
+		ended(status) gives "exited {codeOfExit(status)}"
 	end 'seen'
 end 'describePoll'
 
@@ -86,8 +86,16 @@ function main() returns ExitCode
 	let after = describePoll(child.pollExit())
 	child.release()
 	print("before={before} after={after}\n")
-	return try status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
+	return try codeOfExit(status) as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 before=running after=exited 42
@@ -136,7 +144,7 @@ function main() returns ExitCode
 		match child.pollExit() 'answer'
 			running then runningSeen = try runningSeen + 1 otherwise panic("out of range")
 			reapedElsewhere then return 6
-			ended(status) then exitedSeen = status.exitCode().unwrap() as SeenCode
+			ended(status) then exitedSeen = codeOfExit(status) as SeenCode
 		end 'answer'
 		polls = polls + 1
 	end 'poll'
@@ -144,8 +152,16 @@ function main() returns ExitCode
 	let status = try child.wait() otherwise return 4
 	child.release()
 	print("runningSeen={runningSeen} exitedSeen={exitedSeen}\n")
-	return try status.exitCode().unwrap() as ExitCode otherwise panic("an exit past an exit code")
+	return try codeOfExit(status) as ExitCode otherwise panic("an exit past an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 runningSeen=5 exitedSeen=-1
@@ -229,10 +245,18 @@ function main() returns ExitCode
 	let line = firstOf(arrivals)
 	let status = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
-	print("first={first} line={line} code={status.exitCode().unwrap()}\n")
+	print("first={first} line={line} code={codeOfExit(status)}\n")
 	lines.stop()
 	return try line.byteLength() as ExitCode otherwise panic("a line of a few bytes fits an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 first=timer line=latehello code=0
@@ -325,10 +349,18 @@ function main() returns ExitCode
 	let line = firstOf(arrivals)
 	let status = try child.wait() otherwise panic("the child ends once it has echoed its line")
 	child.release()
-	print("first={first} line={line} code={status.exitCode().unwrap()}\n")
+	print("first={first} line={line} code={codeOfExit(status)}\n")
 	lines.stop()
 	return try line.byteLength() as ExitCode otherwise panic("a line of a few bytes fits an exit code")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 first=timer line=abcdef code=0
@@ -371,9 +403,17 @@ function main() returns ExitCode
 	let extra = shown(try out.readLine() otherwise return 8)
 	let status = try child.wait() otherwise return 9
 	child.release()
-	print("out={outLine} err={errLine} extra={extra} code={status.exitCode().unwrap()}\n")
+	print("out={outLine} err={errLine} extra={extra} code={codeOfExit(status)}\n")
 	return try (outLine.byteLength() * 10 + errLine.byteLength()) as ExitCode otherwise panic("out of range")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 out=outline err=errline extra=ended code=0
@@ -396,7 +436,7 @@ function describeExit(poll ExitPoll) returns String
 	return match poll 'seen'
 		running gives "running"
 		reapedElsewhere gives "reapedElsewhere"
-		ended(status) gives "exited {status.exitCode().unwrap()}"
+		ended(status) gives "exited {codeOfExit(status)}"
 	end 'seen'
 end 'describeExit'
 
@@ -432,9 +472,17 @@ function main() returns ExitCode
 	let afterPoll = describeExit(child.pollExit())
 	let afterOut = afterRelease(out)
 	let afterErr = afterRelease(err)
-	print("line={line} code={status.exitCode().unwrap()} afterPoll={afterPoll} afterOut={afterOut} afterErr={afterErr}\n")
+	print("line={line} code={codeOfExit(status)} afterPoll={afterPoll} afterOut={afterOut} afterErr={afterErr}\n")
 	return try line.byteLength() as ExitCode otherwise panic("out of range")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 line=hello code=0 afterPoll=running afterOut=closed afterErr=closed
@@ -484,9 +532,17 @@ function main() returns ExitCode
 	let atEnd = shown(try reader.readLine() otherwise return 8)
 	let status = try child.wait() otherwise return 9
 	child.release()
-	print("{first} {blank} {last} {atEnd} code={status.exitCode().unwrap()}\n")
+	print("{first} {blank} {last} {atEnd} code={codeOfExit(status)}\n")
 	return try (first.byteLength() + blank.byteLength() + last.byteLength()) as ExitCode otherwise panic("out of range")
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 line[first] line[] line[last] ended code=0

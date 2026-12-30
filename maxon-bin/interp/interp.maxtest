@@ -400,9 +400,29 @@ function runWith(p ast.Project, main ir.IrFunction, others ir.IrFunctionList, se
 	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: seed, wantFrees: wantFrees, races: true, stdin: "", hash: hash)
 end 'runWith'
 
+// What the chunks of a loop read as their environment.
+union LoopEnvironment
+	bare
+	lent(area ir.Reg)
+end 'LoopEnvironment'
+
+// How many workers may run the chunks of a loop.
+union LoopCap
+	uncapped
+	capped(most ir.Word)
+
+	// entry is the runtime entry that runs a loop of this cap.
+	function entry() returns ir.Rt
+		return match self 'cap'
+			uncapped gives ir.Rt.rtParallelRun
+			capped(_) gives ir.Rt.rtParallelRunCapped
+		end 'cap'
+	end 'entry'
+end 'LoopCap'
+
 // runLoop runs body as the chunk code of a parallel loop of count indices and gives the error the loop fails with, or 0, of the
 // kind error. The chunks read env where there is one, and at most cap workers run them where there is a cap.
-function runLoop(mutates b Fn, consumes body ir.IrFunction, count ir.Word, env Option with ir.Reg = Option.none, cap Option with ir.Word = Option.none, error ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
+function runLoop(mutates b Fn, consumes body ir.IrFunction, count ir.Word, environment LoopEnvironment = LoopEnvironment.bare, cap LoopCap = LoopCap.uncapped, error ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
 	let at = b.b.body(body)
 	let code = b.reg(ir.IrKind.kindScalar)
 	b.emit(ir.newBodyAddress(code, body: at))
@@ -411,17 +431,19 @@ function runLoop(mutates b Fn, consumes body ir.IrFunction, count ir.Word, env O
 	b.emit(area)
 	let none = b.konst(0)
 	var read = none
-	if env.isSome() then read = env.clone().unwrap()
+	match environment 'environment'
+		lent(area) then read = area
+		bare then break
+	end 'environment'
 	var args = ir.regs2(code, b: read)
 	args.push(b.konst(count))
 	args.push(none)
 	args.push(part)
-	var symbol = ir.Rt.rtParallelRun
-	if cap.isSome() 'capped'
-		args.push(b.konst(cap.clone().unwrap()))
-		symbol = ir.Rt.rtParallelRunCapped
-	end 'capped'
-	return b.runtime(symbol, kind: error, args: args)
+	match cap 'cap'
+		capped(most) then args.push(b.konst(most))
+		uncapped then break
+	end 'cap'
+	return b.runtime(cap.entry(), kind: error, args: args)
 end 'runLoop'
 
 function runMain(p ast.Project, main ir.IrFunction) returns Outcome
@@ -937,15 +959,15 @@ end 'expectUnmodelledCall'
 // reasonText is the word of the reason a run halted for, none for a run that did not.
 function reasonText(out Outcome) returns String
 	return match out.unmodelled 'reason'
-		some(why) gives why.rawValue
-		none gives "none"
+		met(why) gives why.rawValue
+		unmet gives "none"
 	end 'reason'
 end 'reasonText'
 
 // expectUnmodelled fails unless a run ended as unmodelled for the reason, with no violation and with the fragment in what it wrote
 // to standard error.
 function expectUnmodelled(out Outcome, why HaltReason, fragment String)
-	if not out.unmodelled.holds(why) or out.violations.count() != 0 or not table.contains(out.stderr, fragment: fragment) 'wrong'
+	if not out.unmodelled.isFor(why) or out.violations.count() != 0 or not table.contains(out.stderr, fragment: fragment) 'wrong'
 		panic("unmodelled: {reasonText(out)}, want {why.rawValue}, {out.violations.count()} violations, stderr {out.stderr}")
 	end 'wrong'
 end 'expectUnmodelled'
@@ -1101,9 +1123,9 @@ end 'schedCounterRun'
 // is none of the interpreter's, so a read of its count halts.
 test 'the scheduler s workers and idle processors are the machine s, and a count of its work ends the run as unmodelled'
 	let workers = schedCounterRun(ir.schedCounterMaxActiveWorkers as ir.Word)
-	if workers.stdout != "1" or workers.unmodelled.isSome() then panic("the most workers: {workers.stdout}, {reasonText(workers)}")
+	if workers.stdout != "1" or workers.unmodelled.isMet() then panic("the most workers: {workers.stdout}, {reasonText(workers)}")
 	let idle = schedCounterRun(ir.schedCounterIdleProcessors as ir.Word)
-	if idle.stdout != "0" or idle.unmodelled.isSome() then panic("the idle processors: {idle.stdout}, {reasonText(idle)}")
+	if idle.stdout != "0" or idle.unmodelled.isMet() then panic("the idle processors: {idle.stdout}, {reasonText(idle)}")
 	expectUnmodelled(schedCounterRun(ir.schedCounterSyscalls as ir.Word), why: HaltReason.scheduler, fragment: "rt.schedCounter {HaltReason.scheduler.text()}")
 end 'the scheduler s workers and idle processors are the machine s, and a count of its work ends the run as unmodelled'
 
@@ -2215,7 +2237,7 @@ test 'a stale reference that a parallel body takes from its environment is a sta
 	let first = filledArea(b, box: box, n: 1)
 	_ = filledArea(b, box: box, n: 2)
 	let one = 1 as ir.Word
-	_ = runLoop(b, body: body, count: one, env: Option.some(first))
+	_ = runLoop(b, body: body, count: one, environment: LoopEnvironment.lent(first))
 	let main = b.idle()
 	expectStaleArea(runMain(p, main: main), holder: "main")
 end 'a stale reference that a parallel body takes from its environment is a stale borrow'

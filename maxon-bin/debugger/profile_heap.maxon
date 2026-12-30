@@ -11,27 +11,27 @@ type HeapSample
 		return HeapSample{objects: objects, bytes: bytes}
 	end 'make'
 
-	// added is the two figures together, none where either passes a count.
-	function added(other HeapSample) returns Option with HeapSample
-		let bothObjects = try objects + other.objects otherwise return Option.none
-		let bothBytes = try bytes + other.bytes otherwise return Option.none
-		return Option.some(HeapSample.make(bothObjects, bytes: bothBytes))
+	// added is the two figures together, a miss where either passes a count.
+	function added(other HeapSample) returns HeapSample throws Miss
+		let bothObjects = try objects + other.objects otherwise throw Miss.notFound
+		let bothBytes = try bytes + other.bytes otherwise throw Miss.notFound
+		return HeapSample.make(bothObjects, bytes: bothBytes)
 	end 'added'
 end 'HeapSample'
 
 // scaleHeapSample is the boxes and bytes that the samples of one stack stand for when the heap was sampled once for each `rate`
 // bytes on average, Go's scaleHeapSample (runtime/pprof/protomem.go): a box of the mean size is sampled with probability
 // 1 - e^(-size/rate), so each sample stands for the reciprocal of that many boxes. A rate of 1 samples every allocation and
-// scales nothing. It is pure: the figures it gives are estimates above rate 1, never exact ones. None where an estimate passes
-// what a heap holds, as only figures that no run counted give.
-function scaleHeapSample(objects Count, bytes Count, rate Count) returns Option with HeapSample
-	if objects == 0 or bytes == 0 then return Option.some(HeapSample.make(0, bytes: 0))
-	if rate <= exactHeapRate then return Option.some(HeapSample.make(objects, bytes: bytes))
+// scales nothing. It is pure: the figures it gives are estimates above rate 1, never exact ones. A miss where an estimate
+// passes what a heap holds, as only figures that no run counted give.
+function scaleHeapSample(objects Count, bytes Count, rate Count) returns HeapSample throws Miss
+	if objects == 0 or bytes == 0 then return HeapSample.make(0, bytes: 0)
+	if rate <= exactHeapRate then return HeapSample.make(objects, bytes: bytes)
 	let meanSize = (bytes as FullRangeFloat) / (objects as FullRangeFloat)
 	let scale = 1.0 / (1.0 - Math.exp(-meanSize / (rate as FullRangeFloat)))
-	let scaledObjects = try trunc((objects as FullRangeFloat) * scale) as Count otherwise return Option.none
-	let scaledBytes = try trunc((bytes as FullRangeFloat) * scale) as Count otherwise return Option.none
-	return Option.some(HeapSample.make(scaledObjects, bytes: scaledBytes))
+	let scaledObjects = try trunc((objects as FullRangeFloat) * scale) as Count otherwise throw Miss.notFound
+	let scaledBytes = try trunc((bytes as FullRangeFloat) * scale) as Count otherwise throw Miss.notFound
+	return HeapSample.make(scaledObjects, bytes: scaledBytes)
 end 'scaleHeapSample'
 
 // viewSampleOf is the boxes of the bucket that the view counts, as the sampler counted them.
@@ -57,27 +57,24 @@ function heapStackFrames(reader mxdbg.MxdbgReader, callers mxdbg.MxheapFrames) r
 	return frames
 end 'heapStackFrames'
 
-// heapStackFault is why a bucket of the data cannot be named from the sidecar, none where every frame of every bucket is a return
-// address into a function of the debug info: the frames of a file of another build, or a damaged one, would otherwise name other
-// code.
-function heapStackFault(reader mxdbg.MxdbgReader, data mxdbg.MxheapData) returns Option with String
+// requireNamedStacks is refused where a bucket of the data cannot be named from the sidecar, some frame being no return address
+// into a function of the debug info: the frames of a file of another build, or a damaged one, would otherwise name other code.
+function requireNamedStacks(reader mxdbg.MxdbgReader, data mxdbg.MxheapData) throws DebugFault
 	for b in 0 upto data.buckets.count() 'buckets'
 		for address in table.itemAt(data.buckets, at: b).frames 'frames'
-			if address == 0 or not reader.functionAt(table.predecessor(address)).isSome() 'unplaced'
-				return Option.some("bucket {b} names the code offset {address}, which no function of the debug info returns to")
+			if address == 0 or not reader.holdsCodeAt(table.predecessor(address)) 'unplaced'
+				throw DebugFault.refused("bucket {b} names the code offset {address}, which no function of the debug info returns to")
 			end 'unplaced'
 		end 'frames'
 	end 'buckets'
-	return Option.none
-end 'heapStackFault'
+end 'requireNamedStacks'
 
-// totalWith is the total with the figures of the view that the bucket holds, scaled, none where either passes what a heap holds.
-function totalWith(total HeapSample, bucket mxdbg.MxheapBucket, view HeapView, rate Count) returns Option with HeapSample
+// totalWith is the total with the figures of the view that the bucket holds, scaled, a miss where either passes what a heap
+// holds.
+function totalWith(total HeapSample, bucket mxdbg.MxheapBucket, view HeapView, rate Count) returns HeapSample throws Miss
 	let held = viewSampleOf(bucket, view: view)
-	return match consumes scaleHeapSample(held.objects, bytes: held.bytes, rate: rate) 'scaled'
-		some(sample) gives total.added(sample)
-		none gives Option.none
-	end 'scaled'
+	let sample = try scaleHeapSample(held.objects, bytes: held.bytes, rate: rate)
+	return try total.added(sample)
 end 'totalWith'
 
 // heapFiguresFit is whether the figures of every view, scaled, add up within a count. Every sum a report makes is of a part
@@ -86,46 +83,38 @@ function heapFiguresFit(data mxdbg.MxheapData) returns bool
 	for view in HeapView.allCases 'views'
 		var total = HeapSample.make(0, bytes: 0)
 		for bucket in data.buckets 'buckets'
-			match consumes totalWith(total, bucket: bucket, view: view, rate: data.rate) 'sum'
-				some(both) then total = both
-				none then return false
-			end 'sum'
+			total = try totalWith(total, bucket: bucket, view: view, rate: data.rate) otherwise return false
 		end 'buckets'
 	end 'views'
 	return true
 end 'heapFiguresFit'
 
-// heapDataFault is why the data gives no report of the sidecar's program, none where it gives one: a rate no run samples at, a
-// stack the sidecar cannot name, or figures no heap holds.
-export function heapDataFault(reader mxdbg.MxdbgReader, data mxdbg.MxheapData) returns Option with String
+// requireHeapData is refused where the data gives no report of the sidecar's program: a rate no run samples at, a stack the
+// sidecar cannot name, or figures no heap holds.
+export function requireHeapData(reader mxdbg.MxdbgReader, data mxdbg.MxheapData) throws DebugFault
 	if data.rate < commandline.fewestHeapProfileRate or data.rate > commandline.mostHeapProfileRate 'unsampled'
-		return Option.some("it holds the rate {data.rate}, which no run samples at")
+		throw DebugFault.refused("it holds the rate {data.rate}, which no run samples at")
 	end 'unsampled'
-	let unnamed = heapStackFault(reader, data: data)
-	if unnamed.isSome() then return unnamed
-	if not heapFiguresFit(data) then return Option.some("its figures add up to more than a heap can hold, so the file is damaged")
-	return Option.none
-end 'heapDataFault'
+	try requireNamedStacks(reader, data: data)
+	if not heapFiguresFit(data) then throw DebugFault.refused("its figures add up to more than a heap can hold, so the file is damaged")
+end 'requireHeapData'
 
-// heapReportOf is the report of the data, which heapDataFault has passed, for the view: each bucket's figures of
+// heapReportOf is the report of the data, which requireHeapData has passed, for the view: each bucket's figures of
 // the view scaled by the data's rate (a bucket with none is no row), named, trimmed and merged, and charged in bytes with the
-// objects beside them. exitCode is the program's, where this run watched it. Only the `allocated` view is checked against the
+// objects beside them. exitCode is the program's. Only the `allocated` view is checked against the
 // bytes the heap itself counted: the other views count boxes that were live at an instant, which it does not.
-export function heapReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxheapData, view HeapView, executable String, exitCode Option with Count, minPercent ProfileShare) returns ProfileReport
+export function heapReportOf(reader mxdbg.MxdbgReader, data mxdbg.MxheapData, view HeapView, executable String, exitCode SeenExit, minPercent ProfileShare) returns ProfileReport
 	var stacks = MergedStacks.new()
 	for bucket in data.buckets 'buckets'
 		let held = viewSampleOf(bucket, view: view)
-		let sample = match consumes scaleHeapSample(held.objects, bytes: held.bytes, rate: data.rate) 'scaled'
-			some(estimate) gives estimate
-			none gives panic("heap profile: a scaled figure past a count, which heapDataFault refuses")
-		end 'scaled'
+		let sample = try scaleHeapSample(held.objects, bytes: held.bytes, rate: data.rate) otherwise panic("heap profile: a scaled figure past a count, which requireHeapData refuses")
 		if sample.bytes == 0 then continue 'buckets'
 		stacks.charge(heapStackFrames(reader, callers: bucket.frames), truncated: bucket.truncated, values: [sample.bytes, sample.objects] as ProfileCounts)
 	end 'buckets'
 	var accumulator = ProfileAccumulator.heap()
 	stacks.chargeTo(accumulator, readingsOf: function(_) gives 1)
-	var selfCheck = Option.none as Option with Count
-	if view == HeapView.allocated then selfCheck = Option.some(data.bytes)
+	var selfCheck = HeapSelfCheck.uncompared
+	if view == HeapView.allocated then selfCheck = HeapSelfCheck.against(data.bytes)
 	let ending = match data.status 'status'
 		completed gives ProfileEnding.exited(exitCode.clone())
 		aborted gives ProfileEnding.aborted(exitCode.clone())

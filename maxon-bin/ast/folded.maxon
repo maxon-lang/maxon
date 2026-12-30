@@ -213,7 +213,7 @@ export type ConstantRuns
 		if member.kind == MemberKind.memberAllCases or member.kind == MemberKind.memberAllCaseNames then return ConstantHold.runs
 		if readsRawValues(member.kind) and rawKindOf(p, ms: ms, t: typeEntry(ms.types, reads: p.types, t: member.ownerTy).effectiveOrigin()) == RawKind.value then return ConstantHold.runs
 		if member.kind == MemberKind.memberEnumCase or member.kind == MemberKind.memberUnionCase or member.kind == MemberKind.memberCaseRaw 'case'
-			return ConstantHold.runs if rawNumberRuns(p, ms: ms, t: member.ownerTy, index: member.enumCase).isSome() else ConstantHold.plain
+			return ConstantHold.runs if runsRawNumber(p, ms: ms, t: member.ownerTy, index: member.enumCase) else ConstantHold.plain
 		end 'case'
 		if memberOfType(member.kind) then return ConstantHold.plain
 		let obj = memberExprObj(t, id: e)
@@ -226,9 +226,9 @@ export type ConstantRuns
 	// case e names, or of any case where it names none.
 	function rawOfValue(mutates self, p Project, ms ModuleState, t Tree, typing Typing, e NodeID, owner TypeID) returns bool
 		let origin = typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin()
-		for i in rawCasesBuilt(p, ms: ms, origin: origin, named: namedCase(p, ms: ms, tree: t, typing: typing, e: e)) 'cases'
+		for i in rawCasesBuilt(p, ms: ms, origin: origin, named: try RawCaseSelection.named(namedCase(p, ms: ms, tree: t, typing: typing, e: e)) otherwise RawCaseSelection.byValue) 'cases'
 			looked = table.successor(looked)
-			if rawNumberRuns(p, ms: ms, t: origin, index: i).isSome() then return true
+			if runsRawNumber(p, ms: ms, t: origin, index: i) then return true
 		end 'cases'
 		return false
 	end 'rawOfValue'
@@ -242,30 +242,51 @@ export type ConstantRuns
 end 'ConstantRuns'
 
 // knownInteger is the integer that the constant ref is, where a read of it has nothing to run (ConstValue.known).
-function knownInteger(p Project, ms ModuleState, ref DeclRef) returns Option with I128
-	return (try lentDeclConst(p, ms: ms, ref: ref) otherwise return Option.none).asKnownInteger()
+function knownInteger(p Project, ms ModuleState, ref DeclRef) returns I128 throws Miss
+	return try (try lentDeclConst(p, ms: ms, ref: ref) otherwise throw Miss.notFound).asKnownInteger()
 end 'knownInteger'
 
 // constantHeld is what the check knows of the constant that e names, or of the part of one that e reads, `pair.0` or
-// `info.inner.n`, and none where e reads neither.
-export function constantHeld(p Project, ms ModuleState, tree Tree, typing Typing, e NodeID) returns Option with ConstPart
+// `info.inner.n`.
+export function constantHeld(p Project, ms ModuleState, tree Tree, typing Typing, e NodeID) returns ConstPart throws Miss
 	let read = through(tree, e: e)
 	if isNameRead(tree, typing: typing, e: read) 'name'
-		var slot as Count
-		if not typing.names.find(read as Count, slot: slot) or typing.names.valueAt(slot).kind != NameKind.nameConst then return Option.none
-		return Option.some((try lentDeclConst(p, ms: ms, ref: typing.names.valueAt(slot).decl) otherwise return Option.none).asPart())
+		let slot = try constantNameSlot(typing, read: read)
+		return (try lentDeclConst(p, ms: ms, ref: typing.names.valueAt(slot).decl) otherwise throw Miss.notFound).asPart()
 	end 'name'
-	if tree.kindOf(read) != NodeKind.memberExpr then return Option.none
+	if tree.kindOf(read) != NodeKind.memberExpr then throw Miss.notFound
 	var written as Count
-	if typing.partReads.find(read as Count, slot: written) then return Option.some(typing.partReads.valueAt(written).clone())
-	var member as Count
-	if not typing.members.find(read as Count, slot: member) or typing.members.valueAt(member).kind != MemberKind.memberField then return Option.none
-	let index = typing.members.valueAt(member).fieldIndex
-	return match consumes constantHeld(p, ms: ms, tree: tree, typing: typing, e: memberExprObj(tree, id: read)) 'holder'
-		some(holder) gives Option.some(holder.parts.get(index).clone()) if index < holder.parts.count() else Option.none
-		none gives Option.none
-	end 'holder'
+	if typing.partReads.find(read as Count, slot: written) then return typing.partReads.valueAt(written).clone()
+	let index = try constantFieldIndex(typing, read: read)
+	let holder = try constantHeld(p, ms: ms, tree: tree, typing: typing, e: memberExprObj(tree, id: read))
+	if index >= holder.parts.count() then throw Miss.notFound
+	return holder.parts.get(index).clone()
 end 'constantHeld'
+
+export function hasConstantHeld(p Project, ms ModuleState, tree Tree, typing Typing, e NodeID) returns bool
+	let read = through(tree, e: e)
+	if isNameRead(tree, typing: typing, e: read) 'name'
+		let slot = try constantNameSlot(typing, read: read) otherwise return false
+		return hasDeclConst(p, ms: ms, ref: typing.names.valueAt(slot).decl)
+	end 'name'
+	if tree.kindOf(read) != NodeKind.memberExpr then return false
+	if typing.partReads.has(read as Count) then return true
+	let index = try constantFieldIndex(typing, read: read) otherwise return false
+	let holder = try constantHeld(p, ms: ms, tree: tree, typing: typing, e: memberExprObj(tree, id: read)) otherwise return false
+	return index < holder.parts.count()
+end 'hasConstantHeld'
+
+function constantNameSlot(typing Typing, read NodeID) returns Count throws Miss
+	var slot as Count
+	if not typing.names.find(read as Count, slot: slot) or typing.names.valueAt(slot).kind != NameKind.nameConst then throw Miss.notFound
+	return slot
+end 'constantNameSlot'
+
+function constantFieldIndex(typing Typing, read NodeID) returns Count throws Miss
+	var member as Count
+	if not typing.members.find(read as Count, slot: member) or typing.members.valueAt(member).kind != MemberKind.memberField then throw Miss.notFound
+	return typing.members.valueAt(member).fieldIndex
+end 'constantFieldIndex'
 
 // buildsBox is whether the value of e is boxed into an interface where it is computed. One number is the word that its type
 // says, which whatever takes it boxes.
@@ -290,14 +311,24 @@ function rawNumbersRun(p Project, ms ModuleState, t TypeID) returns bool
 	return typeEntry(ms.types, reads: p.types, t: t).rawValued and rawTablesOf(p, ms: ms, t: t).rawFoldRuns(t)
 end 'rawNumbersRun'
 
+export function runsRawNumber(p Project, ms ModuleState, t TypeID, index Count) returns bool
+	let origin = typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
+	return hasRawNumbers(p, ms: ms, origin: origin) and caseRaw(p, ms: ms, t: origin, index: index).runs != 0
+end 'runsRawNumber'
+
+function hasRawNumbers(p Project, ms ModuleState, origin TypeID) returns bool
+	if not typeEntry(ms.types, reads: p.types, t: origin).rawValued then return false
+	let kind = rawKindOf(p, ms: ms, t: origin)
+	return kind == RawKind.integer or kind == RawKind.float
+end 'hasRawNumbers'
+
 // rawNumberRuns is the expression that a read of the raw value of the case at index of the enum or union t runs, in the
 // module that declares it (FoldedValue.runs), where it runs one: only a number that the constants stage folded from an
 // expression does.
-export function rawNumberRuns(p Project, ms ModuleState, t TypeID, index Count) returns Option with NodeID
+export function rawNumberRuns(p Project, ms ModuleState, t TypeID, index Count) returns NodeID throws Miss
 	let origin = typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
-	if not typeEntry(ms.types, reads: p.types, t: origin).rawValued then return Option.none
-	let kind = rawKindOf(p, ms: ms, t: origin)
-	if kind != RawKind.integer and kind != RawKind.float then return Option.none
+	if not hasRawNumbers(p, ms: ms, origin: origin) then throw Miss.notFound
 	let runs = caseRaw(p, ms: ms, t: origin, index: index).runs
-	return Option.some(runs) if runs != 0 else Option.none
+	if runs != 0 then return runs
+	throw Miss.notFound
 end 'rawNumberRuns'

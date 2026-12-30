@@ -42,14 +42,14 @@ let limitsOfQueuedSignals = 6 as Count
 
 let limitsOfFileSize = 8 as Count
 
-// limitsOf is where the limit of a resource starts among the words of the limits, none for a resource the model keeps none of.
-function limitsOf(resource Count) returns Option with Count
-	if resource == linuxRlimitNofile then return Option.some(limitsOfFiles)
-	if resource == linuxRlimitCore then return Option.some(limitsOfCore)
-	if resource == linuxRlimitAs then return Option.some(limitsOfAddressSpace)
-	if resource == linuxRlimitSigpending then return Option.some(limitsOfQueuedSignals)
-	if resource == linuxRlimitFsize then return Option.some(limitsOfFileSize)
-	return Option.none
+// limitsOf is where the limit of a resource starts among the words of the limits. The model keeps no limit of the resources that it throws for.
+function limitsOf(resource Count) returns Count throws Miss
+	if resource == linuxRlimitNofile then return limitsOfFiles
+	if resource == linuxRlimitCore then return limitsOfCore
+	if resource == linuxRlimitAs then return limitsOfAddressSpace
+	if resource == linuxRlimitSigpending then return limitsOfQueuedSignals
+	if resource == linuxRlimitFsize then return limitsOfFileSize
+	throw Miss.notFound
 end 'limitsOf'
 
 extension Machine
@@ -64,13 +64,10 @@ extension Machine
 		let old = argumentAt(args, at: 3)
 		var asked = Words.create(0)
 		if given != 0 then asked = try memory.loadWords(given, count: 2) otherwise return failure(linuxEfault)
-		let named = self.processOfTask(pid)
-		if not named.isSome() then return failure(linuxEsrch)
-		let slot = limitsOf(resource)
-		if not slot.isSome() then return gapOf(GapKind.unmodelled, what: "prlimit64 of the resource {resource}")
-		let at = slot.unwrap()
+		let named = try self.processOfTask(pid) otherwise return failure(linuxEsrch)
+		let at = try limitsOf(resource) otherwise return gapOf(GapKind.unmodelled, what: "prlimit64 of the resource {resource}")
 		let caller = processAt
-		self.entersProcess(named.unwrap())
+		self.entersProcess(named)
 		let kept = [table.itemAt(process.limits, at: at), table.itemAt(process.limits, at: table.successor(at))] as Words
 		var errno = 0 as Count
 		if given != 0 'set'
@@ -98,8 +95,7 @@ extension Machine
 		if (flags and not (linuxGetrandomNonblock or linuxGetrandomRandom)) != 0 then return failure(linuxEinval)
 		let asked = smaller(argumentAt(args, at: 1), b: mostRandomBytes)
 		let cuts = Cuts.of(asked, grain: randomBlockBytes) if asked > randomWholeBytes else Cuts.none()
-		let cut = self.cutBytes(SystemCall.getrandom, direction: Direction.reads, cuts: cuts)
-		let count = cut.unwrap() if cut.isSome() else asked
+		let count = self.cutBytes(SystemCall.getrandom, direction: Direction.reads, cuts: cuts, whole: asked)
 		var bytes = ByteArray.create(0)
 		while bytes.count() < count 'draw'
 			var word = system.random.uint64() as Word64
@@ -142,19 +138,18 @@ extension Machine
 		return SyscallOutcome.returned(0)
 	end 'unameCall'
 
-	function affinityTarget(args Words) returns Option with ThreadIndex
+	function affinityTarget(args Words) returns ThreadIndex throws Miss
 		let pid = argumentAt(args, at: 0) and cIntMask
-		if pid == 0 then return Option.some(current)
-		return self.taskById(pid)
+		if pid == 0 then return current
+		return try self.taskById(pid)
 	end 'affinityTarget'
 
 	function schedGetaffinityCall(mutates self, args Words) returns SyscallOutcome
 		let size = argumentAt(args, at: 1) and cIntMask
 		let bits = ir.wrapMul(size, b: bitsPerByte) and cIntMask
 		if bits < system.scheduler.processors() as Count or size mod affinityBytes != 0 then return failure(linuxEinval)
-		let found = self.affinityTarget(args)
-		if not found.isSome() then return failure(linuxEsrch)
-		let mask = threadAt(thread, slots: system.threads, current: current, index: found.unwrap()).affinity and processorMask(system.scheduler.processors())
+		let index = try self.affinityTarget(args) otherwise return failure(linuxEsrch)
+		let mask = threadAt(thread, slots: system.threads, current: current, index: index).affinity and processorMask(system.scheduler.processors())
 		try memory.storeWord(argumentAt(args, at: 2), value: mask, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(affinityBytes)
 	end 'schedGetaffinityCall'
@@ -162,11 +157,9 @@ extension Machine
 	function schedSetaffinityCall(mutates self, args Words) returns SyscallOutcome
 		let size = smaller(argumentAt(args, at: 1) and cIntMask, b: affinityBytes)
 		let asked = try memory.loadWordBytes(argumentAt(args, at: 2), count: size, how: AccessClass.plain) otherwise return failure(linuxEfault)
-		let found = self.affinityTarget(args)
-		if not found.isSome() then return failure(linuxEsrch)
+		let index = try self.affinityTarget(args) otherwise return failure(linuxEsrch)
 		let mask = asked and processorMask(system.scheduler.processors())
 		if mask == 0 then return failure(linuxEinval)
-		let index = found.unwrap()
 		var task = self.takeThread(index)
 		task.affinity = mask
 		let here = try (1 as Count) shl task.cpu otherwise panic("model: a processor past the affinity mask")
@@ -206,10 +199,7 @@ function smaller(a Count, b Count) returns Count
 end 'smaller'
 
 function callName(number Count) returns String
-	match linuxSyscallName(number) 'name'
-		some(name) then return name.clone()
-		none then return "system call {number}"
-	end 'name'
+	return try linuxSyscallName(number) otherwise "system call {number}"
 end 'callName'
 
 // gapInPart is the gap of a call whose part of the model has no answer for it yet (the column `part` of the table of calls).

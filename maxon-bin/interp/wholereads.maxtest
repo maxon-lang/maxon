@@ -351,7 +351,7 @@ end 'performsAt'
 
 function runsPair(mutates b Fn, consumes chunk ir.IrFunction, array ir.Reg, outlet ir.Reg, cap LoopCap)
 	let env = environment(b, words: ir.regs2(array, b: outlet))
-	_ = runLoop(b, body: chunk, count: 2, env: Option.some(env), cap: cap)
+	_ = runLoop(b, body: chunk, count: 2, environment: LoopEnvironment.lent(env), cap: cap)
 end 'runsPair'
 
 // Order is which of a write and a read of two unordered iterations runs first: what the schedule says, or, with one worker,
@@ -370,9 +370,9 @@ let pinnedOrders = Orders from [Order.writeFirst, Order.readFirst]
 
 function capOf(order Order) returns LoopCap
 	return match order 'order'
-		either gives LoopCap.none
+		either gives LoopCap.uncapped
 		writeFirst or
-		readFirst gives LoopCap.some(oneWorker)
+		readFirst gives LoopCap.capped(oneWorker)
 	end 'order'
 end 'capOf'
 
@@ -528,7 +528,7 @@ function aroundLoop(read WholeRead, mainWrites bool, before bool)
 	var stage = Stage.make(p, read: read, length: arrayLength)
 	let chunk = pairChunk(p, read: read, first: sideAct(not mainWrites), second: Act.nothing)
 	if before then performs(stage.net.b, read: read, act: sideAct(mainWrites), array: stage.array, outlet: stage.word)
-	runsPair(stage.net.b, chunk: chunk, array: stage.array, outlet: stage.word, cap: LoopCap.none)
+	runsPair(stage.net.b, chunk: chunk, array: stage.array, outlet: stage.word, cap: LoopCap.uncapped)
 	if not before then performs(stage.net.b, read: read, act: sideAct(mainWrites), array: stage.array, outlet: stage.word)
 	let label = "{read.name}, main writes {mainWrites}, before the loop {before}"
 	let others = stage.others()
@@ -646,7 +646,7 @@ end 'insertsAt'
 function movedMain(mutates p ast.Project, read WholeRead, movement Movement, reader Act, order Order) returns (ir.IrFunction, ir.IrFunctionList)
 	var stage = Stage.make(p, read: read, length: movingLength)
 	let around = pairChunk(p, read: read, first: Act.reads(movedElement - 1, count: spanCount), second: Act.nothing)
-	runsPair(stage.net.b, chunk: around, array: stage.array, outlet: stage.word, cap: LoopCap.none)
+	runsPair(stage.net.b, chunk: around, array: stage.array, outlet: stage.word, cap: LoopCap.uncapped)
 	writesOne(stage.net.b, source: sourceOf(read), array: stage.array, at: movedElement)
 	movesElements(stage.net.b, source: sourceOf(read), array: stage.array, movement: movement)
 	loopInOrder(p, b: stage.net.b, read: read, writer: Act.writes(indexAfter(movement)), reader: reader, order: order, array: stage.array, outlet: stage.word)

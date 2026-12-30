@@ -7,7 +7,7 @@ end 'fannkuchRunOf'
 
 function expectNoReference(words StringArray, part String)
 	var skipped = Skipped.create()
-	_ = try referenceCompiler(fannkuchRunOf(words), found: Option.none, skipped: skipped) otherwise (reason) 'refused'
+	_ = try useReference(fannkuchRunOf(words), found: harness.Toolchain.skipped, skipped: skipped) otherwise (reason) 'refused'
 		requireRefusal(reason, exit: harness.exitBuild, part: part)
 		if not skipped.lines.isEmpty() then panic("a refused run also says what it skipped")
 		return
@@ -17,12 +17,12 @@ end 'expectNoReference'
 
 test 'without a clang the C arm is skipped and said, except where the C run is the oracle or a note would record it'
 	var skipped = Skipped.create()
-	let left = try referenceCompiler(fannkuchRunOf(["--n=10"]), found: Option.none, skipped: skipped) otherwise panic("a known size refused")
+	let left = try useReference(fannkuchRunOf(["--n=10"]), found: harness.Toolchain.skipped, skipped: skipped) otherwise panic("a known size refused")
 	let said = skipped.lines.joined()
-	if left.isSome() or not said.contains("clang is not installed") or not said.contains("the C reference was not built or run") then panic("said {said:q}")
+	if left or not said.contains("clang is not installed") or not said.contains("the C reference was not built or run") then panic("said {said:q}")
 	var kept = Skipped.create()
-	let found = try referenceCompiler(fannkuchRunOf(["--n=8", "--note=x"]), found: Option.some("clang"), skipped: kept) otherwise panic("a clang refused")
-	if not found.isSome() or not kept.lines.isEmpty() then panic("a run with a clang left something out")
+	let found = try useReference(fannkuchRunOf(["--n=8", "--note=x"]), found: harness.Toolchain.command("clang"), skipped: kept) otherwise panic("a clang refused")
+	if not found or not kept.lines.isEmpty() then panic("a run with a clang left something out")
 	expectNoReference(["--n=8"], part: "n=8 has no known answer and the C run is its oracle")
 	expectNoReference(["--n=10", "--note=why"], part: "--note writes rows that are half a comparison")
 end 'without a clang the C arm is skipped and said, except where the C run is the oracle or a note would record it'
@@ -43,10 +43,11 @@ function expectUnparsed(printed String)
 end 'expectUnparsed'
 
 test 'the answer of a size is the table s, else what the C program printed'
-	let held = knownAnswer(12)
-	if not held.isSome() then panic("no answer for 12")
-	if held.unwrap().output(12) != "3968050\nPfannkuchen(12) = 65\n" then panic("the answer of 12 is wrong")
-	if knownAnswer(8).isSome() then panic("an answer for 8 is in the table")
+	let held = try knownAnswer(12) otherwise panic("no answer for 12")
+	if held.output(12) != "3968050\nPfannkuchen(12) = 65\n" then panic("the answer of 12 is wrong")
+	if let unexpected = try knownAnswer(8) 'unexpected'
+		panic("an answer for 8 is in the table")
+	end 'unexpected'
 	let read = try parsedReference("1616\r\nPfannkuchen(8) = 22\r\n") otherwise panic("an answer refused")
 	if read.checksum != 1616 or read.flips != 22 or read.output(8) != "1616\nPfannkuchen(8) = 22\n" then panic("read {read.checksum} and {read.flips}")
 	for printed in ["", "1616", "x\nPfannkuchen(8) = 22\n", "1616\nPfannkuchen(8)\n", "1616\nPfannkuchen(8) = many\n"] 'refused'
@@ -56,11 +57,11 @@ end 'the answer of a size is the table s, else what the C program printed'
 
 test 'a self-compile past five percent over the control s halts, and its line says so'
 	if pastBand(1049.0, control: 1000.0) or not pastBand(1051.0, control: 1000.0) then panic("the band is not five percent")
-	let first = selfCompileLine(SelfCompile.make("ref@abc", millis: 1000.0, bytes: 2048, halts: false), control: Option.none)
+	let first = selfCompileLine(SelfCompile.make("ref@abc", millis: 1000.0, bytes: 2048, halts: false), control: CompileControl.first)
 	if first != "  ref@abc               1,000 ms   2,048 B   (control)" then panic("the control s line is {first:q}")
-	let slower = selfCompileLine(SelfCompile.make("slot", millis: 1100.0, bytes: 2048, halts: true), control: Option.some(1000.0))
+	let slower = selfCompileLine(SelfCompile.make("slot", millis: 1100.0, bytes: 2048, halts: true), control: CompileControl.measured(1000.0))
 	if not slower.endsWith("+10.0%   HALT: +10.0% over the control's self-compile (band 5%)") then panic("the slower line is {slower:q}")
-	let faster = selfCompileLine(SelfCompile.make("slot", millis: 900.0, bytes: 2048, halts: false), control: Option.some(1000.0))
+	let faster = selfCompileLine(SelfCompile.make("slot", millis: 900.0, bytes: 2048, halts: false), control: CompileControl.measured(1000.0))
 	if not faster.endsWith("2,048 B   -10.0%") then panic("the faster line is {faster:q}")
 	var compiles = SelfCompiles.create(0)
 	compiles.push(SelfCompile.make("a", millis: 1.0, bytes: 1, halts: false))
@@ -80,12 +81,12 @@ test 'a row of the log has a cell for every column, with the host before the siz
 	var compiles = SelfCompiles.create(0)
 	compiles.push(SelfCompile.make("slot", millis: 2500.0, bytes: 1, halts: false))
 	let times = harness.summarize([10.0, 30.0])
-	let compared = fannkuchRow(context, run: run, label: "slot", exeBytes: 1234, times: times, reference: Option.some(harness.summarize([10.0])), compiles: compiles)
+	let compared = fannkuchRow(context, run: run, label: "slot", exeBytes: 1234, times: times, reference: harness.Comparison.against(harness.summarize([10.0])), compiles: compiles)
 	let columns = fannkuchLogDescription().columns.count()
 	if compared.count() != columns then panic("{compared.count()} cells for {columns} columns")
 	let cells = compared.joined(separator: "|")
 	if not cells.contains("|a host|10|5|10 / 10|10 / 20|2.00|1,234|-|slot|a / b; self-compile 2,500 ms") then panic("the row is {cells}")
-	let alone = fannkuchRow(context, run: run, label: "other", exeBytes: 1, times: times, reference: Option.none, compiles: compiles).joined(separator: "|")
+	let alone = fannkuchRow(context, run: run, label: "other", exeBytes: 1, times: times, reference: harness.Comparison.standalone, compiles: compiles).joined(separator: "|")
 	if not alone.contains("|a host|10|5|-|10 / 20|-|1|-|other|a / b") then panic("the row is {alone}")
 end 'a row of the log has a cell for every column, with the host before the size'
 

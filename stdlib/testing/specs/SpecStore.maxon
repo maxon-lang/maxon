@@ -128,17 +128,6 @@ type SpecName
 	end 'specFile'
 end 'SpecName'
 
-// The names of `<owner>/<name>`, or none for a text of another form. Only the bytes that the registry's names are made of
-// are taken, so neither leads out of its directory.
-function specNameOf(name String) returns core.Option with SpecName
-	let parts = name.split(ownerNameSeparator)
-	if parts.count() != 2 then return core.Option.none
-	let owner = parts.first()
-	let spec = parts.last()
-	if not isOwnerName(owner) or not isSpecFileName(spec) then return core.Option.none
-	return core.Option.some(SpecName.make(owner.clone(), spec: spec.clone()))
-end 'specNameOf'
-
 // The registry's rule of an owner: `[a-z][a-z0-9_-]{1,38}[a-z0-9]`.
 function isOwnerName(owner String) returns bool
 	let length = owner.byteLength()
@@ -165,11 +154,19 @@ function isSmallLetterOrDigit(byte Byte) returns bool
 	return kind == ByteKind.smallLetter or kind == ByteKind.digit
 end 'isSmallLetterOrDigit'
 
+// Whether the text is `<owner>/<name>`. Only the bytes that the registry's names are made of are taken, so neither leads
+// out of its directory.
+function isSpecName(name String) returns bool
+	let parts = name.split(ownerNameSeparator)
+	return parts.count() == 2 and isOwnerName(parts.first()) and isSpecFileName(parts.last())
+end 'isSpecName'
+
 function requiredSpecName(name String) returns SpecName throws __SpecStoreProblem
-	match consumes specNameOf(name) 'named'
-		some(named) then return named
-		none then throw noSpecNamed(name)
-	end 'named'
+	if not isSpecName(name) then throw noSpecNamed(name)
+	let parts = name.split(ownerNameSeparator)
+	let owner = try parts.first() otherwise panic("specs: a spec's name has two parts")
+	let spec = try parts.last() otherwise panic("specs: a spec's name has two parts")
+	return SpecName.make(owner.clone(), spec: spec.clone())
 end 'requiredSpecName'
 
 // The refusal of a text that fails the registry's rules of names.
@@ -209,33 +206,52 @@ function asSpecProblem(problem __SpecStoreProblem) returns SpecProblem
 	return SpecProblem.unreadable(problem.reason())
 end 'asSpecProblem'
 
-// The kind of what is at path, a link not followed, and none where nothing is.
-function entryKind(path filepath.FilePath) returns core.Option with file.FileKind throws __SpecStoreProblem
+// What is at a path, a link not followed.
+union PathStanding
+	vacant
+	occupied(kind file.FileKind)
+
+	function isOccupied() returns bool
+		return match self 'standing'
+			occupied gives true
+			vacant gives false
+		end 'standing'
+	end 'isOccupied'
+
+	function isOfKind(wanted file.FileKind) returns bool
+		return match self 'standing'
+			occupied(kind) gives kind == wanted
+			vacant gives false
+		end 'standing'
+	end 'isOfKind'
+
+	function isLink() returns bool
+		return self.isOfKind(file.FileKind.symbolicLink) or self.isOfKind(file.FileKind.junction)
+	end 'isLink'
+end 'PathStanding'
+
+function standingAt(path filepath.FilePath) returns PathStanding throws __SpecStoreProblem
 	let mode = try File.linkMode(path) otherwise (refusal) 'unread'
 		match refusal 'why'
-			notFound then return core.Option.none
+			notFound then return PathStanding.vacant
 			default throws failedStore("{path.path} cannot be read ({refusal.name}): make it readable")
 		end 'why'
 	end 'unread'
-	return core.Option.some(mode.kind)
-end 'entryKind'
-
-function isLink(there core.Option with file.FileKind) returns bool
-	return there.holds(file.FileKind.symbolicLink) or there.holds(file.FileKind.junction)
-end 'isLink'
+	return PathStanding.occupied(mode.kind)
+end 'standingAt'
 
 // What a link leads to is not the project's own, so none is read or written through from `.canra` down.
-function linkRefusal(path filepath.FilePath, there core.Option with file.FileKind) returns __SpecStoreProblem
-	let word = kindWord(file.FileKind.junction if there.holds(file.FileKind.junction) else file.FileKind.symbolicLink)
+function linkRefusal(path filepath.FilePath, there PathStanding) returns __SpecStoreProblem
+	let word = kindWord(file.FileKind.junction if there.isOfKind(file.FileKind.junction) else file.FileKind.symbolicLink)
 	return refusedStore("{path.path} is a {word}: a saved spec is held in the project itself, so put the files there in its place")
 end 'linkRefusal'
 
 // Whether the file or directory of a saved spec is at path, which is refused where it is a link or of another kind.
 function holdsEntry(path filepath.FilePath, kind file.FileKind) returns bool throws __SpecStoreProblem
-	let there = try entryKind(path)
-	if not there.isSome() then return false
-	if isLink(there) then throw linkRefusal(path, there: there)
-	if not there.holds(kind) then throw refusedStore("{path.path} is no {kindWord(kind)}: move it away, so that `maxon spec` can put one there")
+	let there = try standingAt(path)
+	if not there.isOccupied() then return false
+	if there.isLink() then throw linkRefusal(path, there: there)
+	if not there.isOfKind(kind) then throw refusedStore("{path.path} is no {kindWord(kind)}: move it away, so that `maxon spec` can put one there")
 	return true
 end 'holdsEntry'
 
@@ -278,9 +294,9 @@ end 'entryNames'
 
 // Adds the specs saved below an entry of `.canra/specs`, which holds none where it is a file.
 function addOwnerNames(folder filepath.FilePath, owner String, mutates names StringArray) throws __SpecStoreProblem
-	let there = try entryKind(folder)
-	if isLink(there) then throw linkRefusal(folder, there: there)
-	if not there.holds(file.FileKind.directory) then return
+	let there = try standingAt(folder)
+	if there.isLink() then throw linkRefusal(folder, there: there)
+	if not there.isOfKind(file.FileKind.directory) then return
 	if not isOwnerName(owner) then throw misnamedFolder(folder)
 	for name in try entryNames(folder) 'specs'
 		try addSpecName(folder.join(name.clone()), owner: owner, name: name, names: names)
@@ -290,18 +306,18 @@ end 'addOwnerNames'
 // Adds `<owner>/<name>` where the entry is a folder that holds a saved file. A link there is named too, so that reading
 // it refuses it under its name.
 function addSpecName(folder filepath.FilePath, owner String, name String, mutates names StringArray) throws __SpecStoreProblem
-	let there = try entryKind(folder)
-	let linked = isLink(there)
-	if not linked and not there.holds(file.FileKind.directory) then return
+	let there = try standingAt(folder)
+	let linked = there.isLink()
+	if not linked and not there.isOfKind(file.FileKind.directory) then return
 	if not isSpecFileName(name) then throw misnamedFolder(folder)
 	if linked or try holdsSavedFile(folder, name: name) then names.push("{owner}{ownerNameSeparator}{name}")
 end 'addSpecName'
 
 function holdsSavedFile(folder filepath.FilePath, name String) returns bool throws __SpecStoreProblem
-	let specFile = try entryKind(folder.join("{name}{specFileSuffix}"))
-	if specFile.isSome() then return true
-	let metadataFile = try entryKind(folder.join(metadataFileName))
-	return metadataFile.isSome()
+	let specFile = try standingAt(folder.join("{name}{specFileSuffix}"))
+	if specFile.isOccupied() then return true
+	let metadataFile = try standingAt(folder.join(metadataFileName))
+	return metadataFile.isOccupied()
 end 'holdsSavedFile'
 
 function misnamedFolder(folder filepath.FilePath) returns __SpecStoreProblem
@@ -350,28 +366,40 @@ function metadataText(owner String, name String, version String, contentHash Str
 	return "\{\n  \"{ownerKey}\": \"{owner}\",\n  \"{specNameKey}\": \"{name}\",\n  \"{versionKey}\": \"{version}\",\n  \"{hashKey}\": \"{contentHash}\"\n\}\n"
 end 'metadataText'
 
+// What the lines of a `.gitattributes` leave of the line that keeps checkouts byte for byte.
+union KeptBytesLine
+	unstated
+	last
+	overridden(later String)
+
+	function isLast() returns bool
+		return match self 'line'
+			last gives true
+			unstated or
+			overridden gives false
+		end 'line'
+	end 'isLast'
+end 'KeptBytesLine'
+
 // Whether the file that keeps checkouts byte for byte is there. One without that line is another's, and is refused, and so
 // is one with a later line that git may take over it.
 function holdsKeptBytesAttribute(path filepath.FilePath) returns bool throws __SpecStoreProblem
 	if not try holdsEntry(path, kind: file.FileKind.regular) then return false
 	let text = String.from(try boundedBytes(path, fix: "make it smaller"))
-	var kept = false
-	var overriding as core.Option with String
-	overriding = core.Option.none
+	var state = KeptBytesLine.unstated
 	for line in text.split("\n") 'lines'
 		let words = attributeWords(line)
 		if words.joined(" ") == keptBytesAttribute 'keeps'
-			kept = true
-			overriding = core.Option.none
-		end 'keeps' else if kept and not overriding.isSome() and setsConversion(words) 'overrides'
-			overriding = core.Option.some(generalcategory.trimmedOfWhitespaceAndNewlines(line).clone())
+			state = KeptBytesLine.last
+		end 'keeps' else if state.isLast() and setsConversion(words) 'overrides'
+			state = KeptBytesLine.overridden(generalcategory.trimmedOfWhitespaceAndNewlines(line).clone())
 		end 'overrides'
 	end 'lines'
-	if not kept then throw refusedStore("{path.path} lacks the line `{keptBytesAttribute}`, which keeps Windows checkouts byte for byte: add it")
-	match consumes overriding 'later'
-		some(line) then throw refusedStore("{path.path} has the line `{shownAround(line, from: 0)}` after `{keptBytesAttribute}`, and git takes the last line that matches a file: put `{keptBytesAttribute}` last")
-		none then return true
-	end 'later'
+	match consumes state 'state'
+		unstated then throw refusedStore("{path.path} lacks the line `{keptBytesAttribute}`, which keeps Windows checkouts byte for byte: add it")
+		overridden(later) then throw refusedStore("{path.path} has the line `{shownAround(later, from: 0)}` after `{keptBytesAttribute}`, and git takes the last line that matches a file: put `{keptBytesAttribute}` last")
+		last then return true
+	end 'state'
 end 'holdsKeptBytesAttribute'
 
 // The pattern of a line of a `.gitattributes` and its attributes, as git splits it: at blanks, a pattern in quotes being

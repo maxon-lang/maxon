@@ -677,9 +677,9 @@ error E2010: <fragment>:13:30: Expected the end of the line but got 'zzz'
 ### A constant of a union held in no box, and what reads it
 
 <!-- test: a-let-bound-to-an-option-constant-of-a-string-owns-what-it-reads -->
-A constant of an Option of a String, its empty case: the checker takes it for a box, the data holds a word.
+A constant of a Slot holding a String, its empty case: the checker takes it for a box, the data holds a word.
 ```maxon
-typealias MaybeText = Option with String
+typealias MaybeText = Slot with String
 
 type K
 	static let nothing = MaybeText.none
@@ -699,6 +699,11 @@ function main() returns ExitCode
 	end 'b'
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -709,13 +714,13 @@ b abc
 ```
 
 <!-- test: a-let-bound-to-an-empty-option-constant-of-an-array-owns-what-it-reads -->
-A constant of an Option of an array, its empty case (the null form): the checker takes it for a box, lowering builds it.
+A constant of a Slot holding an array, its empty case (the null form): the checker takes it for a box, lowering builds it.
 ```maxon
 typealias Nums = Array with Num
 
 typealias Num = int(i64.min to i64.max)
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
 type K
 	static let nothing = MaybeNums.none
@@ -729,6 +734,11 @@ function main() returns ExitCode
 	end 'a'
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -738,7 +748,7 @@ a none
 ```
 
 <!-- test: a-borrow-from-an-array-constant-of-records-with-an-empty-option-field-keeps-its-owner-alive -->
-A record constant with a field of an Option of an array left empty: the checker takes the record for a box, lowering builds it (the null form's empty case is no datum), so a borrow of its field must keep the built record alive.
+A record constant with a field of a Slot holding an array left empty: the checker takes the record for a box, lowering builds it (the null form's empty case is no datum), so a borrow of its field must keep the built record alive.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -746,7 +756,7 @@ typealias Nums = Array with Num
 
 typealias Strs = Array with String
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
 type Rec
 	export var n as Num
@@ -770,6 +780,11 @@ function main() returns ExitCode
 	print("{a.n} {a.tag}\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -779,13 +794,13 @@ end 'main'
 ```
 
 <!-- test: a-let-bound-to-a-record-constant-with-an-empty-option-field-owns-what-it-reads -->
-A let bound whole to a record constant whose field is an Option of an array left empty.
+A let bound whole to a record constant whose field is a Slot holding an array left empty.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
 typealias Nums = Array with Num
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
 type Rec
 	export var n as Num
@@ -799,6 +814,11 @@ function main() returns ExitCode
 	print("{r.n} {r.tag}\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -808,7 +828,7 @@ end 'main'
 ```
 
 <!-- test: borrows-in-every-position-from-an-array-constant-with-an-empty-option-field-keep-its-owner-alive -->
-Borrows in every position from an array constant of records whose Option field is left empty: the checker takes it for a datum, lowering builds it where it is read.
+Borrows in every position from an array constant of records whose Slot field is left empty: the checker takes it for a datum, lowering builds it where it is read.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -816,7 +836,7 @@ typealias Nums = Array with Num
 
 typealias Strs = Array with String
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
 type Rec
 	export var n as Num
@@ -861,6 +881,11 @@ function main() returns ExitCode
 	print("{a} {b} {q.n} {r.n} {s.n} {total} {(try Rec.all.get(1) otherwise fallback).tag}\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -878,7 +903,7 @@ typealias Nums = Array with Num
 
 typealias Strs = Array with String
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
 type Rec
 	export var n as Num
@@ -905,6 +930,11 @@ function main() returns ExitCode
 	print("{q.n} {q.tag}\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```maxoncstderr
 error E3926: specs/lazy-static/error.a-function-returns-no-borrow-of-an-element-of-an-array-constant.maxon:18:13: 'firstRec' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
@@ -913,13 +943,13 @@ error E3926: specs/lazy-static/error.a-function-returns-no-borrow-of-an-element-
 ### What a constant of each holding form is read as
 
 <!-- test: a-constant-of-an-array-of-empty-options-of-an-array-binds-each-element -->
-An array constant whose elements are an Option of an array, one of them its empty case: the null form's empty case is the word 0 in the data, and each element is bound by the loop.
+An array constant whose elements are a Slot holding an array, one of them its empty case: the null form's empty case is the word 0 in the data, and each element is bound by the loop.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
 typealias Nums = Array with Num
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
 type K
 	static let arr2 = [MaybeNums.none, MaybeNums.some([5])]
@@ -935,6 +965,11 @@ function main() returns ExitCode
 	print("\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -944,7 +979,7 @@ end 'main'
 ```
 
 <!-- test: a-constant-of-an-array-of-empty-options-of-a-record-held-in-place-binds-each-element -->
-An array constant of an Option of a record held in place, one of them its empty case, which the data holds as the word 0.
+An array constant of a Slot holding a record held in place, one of them its empty case, which the data holds as the word 0.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -954,7 +989,7 @@ type P
 	static let origin = P{x: 1, y: 2}
 end 'P'
 
-typealias MaybeP = Option with P
+typealias MaybeP = Slot with P
 
 type K
 	static let mps = [MaybeP.none, MaybeP.some(P.origin)]
@@ -969,6 +1004,11 @@ function main() returns ExitCode
 	end 'mp'
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -979,13 +1019,13 @@ none
 ```
 
 <!-- test: a-record-constant-with-an-empty-option-field-copies-and-lends-it -->
-A record constant laid out in the data whose field is an Option of an array left empty: a copy of the field, an argument and a match read the word 0 the data holds.
+A record constant laid out in the data whose field is a Slot holding an array left empty: a copy of the field, an argument and a match read the word 0 the data holds.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
 typealias Nums = Array with Num
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
 type Rec
 	export var n as Num
@@ -1008,6 +1048,18 @@ function main() returns ExitCode
 	end 'x'
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'slot'
+			some(_) gives true
+			none gives false
+		end 'slot'
+	end 'isSome'
+end 'Slot'
 ```
 ```exitcode
 0
@@ -1028,17 +1080,17 @@ typealias Nums = Array with Num
 
 typealias Strs = Array with String
 
-typealias MaybeText = Option with String
+typealias MaybeText = Slot with String
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
-typealias MaybeSmall = Option with Small
+typealias MaybeSmall = Slot with Small
 
-typealias MaybeNum = Option with Num
+typealias MaybeNum = Slot with Num
 
-typealias MaybeBool = Option with bool
+typealias MaybeBool = Slot with bool
 
-typealias MaybeMaybeText = Option with MaybeText
+typealias MaybeMaybeText = Slot with MaybeText
 
 enum Color
 	red
@@ -1046,7 +1098,7 @@ enum Color
 	blue
 end 'Color'
 
-typealias MaybeColor = Option with Color
+typealias MaybeColor = Slot with Color
 
 type Inner
 	export var k as Num
@@ -1057,7 +1109,7 @@ type Inner
 	static let two = Inner{k: 2, label: "two"}
 end 'Inner'
 
-typealias MaybeInner = Option with Inner
+typealias MaybeInner = Slot with Inner
 
 typealias Inners = Array with Inner
 
@@ -1190,6 +1242,18 @@ function main() returns ExitCode
 	print("\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'slot'
+			some(_) gives true
+			none gives false
+		end 'slot'
+	end 'isSome'
+end 'Slot'
 ```
 ```exitcode
 0
@@ -1420,9 +1484,9 @@ export typealias Num = int(i64.min to i64.max)
 
 export typealias Nums = Array with Num
 
-export typealias MaybeNums = Option with Nums
+export typealias MaybeNums = Slot with Nums
 
-export typealias MaybeText = Option with String
+export typealias MaybeText = Slot with String
 
 export type Inner
 	export var k as Num
@@ -1461,6 +1525,11 @@ end 'Rec'
 export let libText = MaybeText.some("libtext")
 
 export let libRecs = [Rec.create(10), Rec.withBuilt(11)]
+
+export union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 
 // --- file: main.maxon
 typealias Strs = Array with String
@@ -1542,7 +1611,7 @@ libtext -
 ```
 
 <!-- test: raw-values-of-records-with-empty-option-fields -->
-Raw values of an enum and a union that are records with Option fields left empty, of which one case's raw value is built, read whole and by field.
+Raw values of an enum and a union that are records with Slot fields left empty, of which one case's raw value is built, read whole and by field.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1550,9 +1619,9 @@ typealias Nums = Array with Num
 
 typealias Strs = Array with String
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
-typealias MaybeText = Option with String
+typealias MaybeText = Slot with String
 
 type Meta
 	export var latency as Num
@@ -1629,6 +1698,11 @@ function main() returns ExitCode
 	print("\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -1640,7 +1714,7 @@ end 'main'
 ```
 
 <!-- test: constants-matched-consumed-and-lent-by-calls -->
-Constants of an Option of an array, of a record and of an array of records matched, consumed and lent by calls, compared, and copied into a var.
+Constants of a Slot holding an array, of a record and of an array of records matched, consumed and lent by calls, compared, and copied into a var.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1648,9 +1722,9 @@ typealias Nums = Array with Num
 
 typealias Strs = Array with String
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
-typealias MaybeText = Option with String
+typealias MaybeText = Slot with String
 
 type Inner
 	export var k as Num
@@ -1663,7 +1737,7 @@ type Inner
 	static let base = Inner{k: 1, label: "base"}
 end 'Inner'
 
-typealias MaybeInner = Option with Inner
+typealias MaybeInner = Slot with Inner
 
 typealias Inners = Array with Inner
 
@@ -1747,6 +1821,18 @@ function main() returns ExitCode
 	print("{held.count()}\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'slot'
+			some(_) gives true
+			none gives false
+		end 'slot'
+	end 'isSome'
+end 'Slot'
 ```
 ```exitcode
 0
@@ -1766,13 +1852,13 @@ typealias Signed = int(-5 to 5)
 
 typealias High = int(200 to 255)
 
-typealias MaybeSmall = Option with Small
+typealias MaybeSmall = Slot with Small
 
-typealias MaybeSigned = Option with Signed
+typealias MaybeSigned = Slot with Signed
 
-typealias MaybeHigh = Option with High
+typealias MaybeHigh = Slot with High
 
-typealias MaybeBool = Option with bool
+typealias MaybeBool = Slot with bool
 
 enum Color
 	red
@@ -1780,7 +1866,7 @@ enum Color
 	blue
 end 'Color'
 
-typealias MaybeColor = Option with Color
+typealias MaybeColor = Slot with Color
 
 type K
 	static let smalls = [MaybeSmall.none, MaybeSmall.some(100), MaybeSmall.some(0)]
@@ -1832,6 +1918,11 @@ function main() returns ExitCode
 	print("\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0
@@ -1841,13 +1932,13 @@ end 'main'
 ```
 
 <!-- test: constants-of-records-held-in-place-and-tuples -->
-Constants of a record held in place, of tuples and of a record holding one beside Option fields, bound, copied and read in loops.
+Constants of a record held in place, of tuples and of a record holding one beside Slot fields, bound, copied and read in loops.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
 typealias Nums = Array with Num
 
-typealias MaybeNums = Option with Nums
+typealias MaybeNums = Slot with Nums
 
 type P
 	export var x as Num
@@ -1856,7 +1947,7 @@ type P
 	static let all = [P{x: 3, y: 4}, P.origin]
 end 'P'
 
-typealias MaybeP = Option with P
+typealias MaybeP = Slot with P
 
 type Q
 	export var p as P
@@ -1905,6 +1996,11 @@ function main() returns ExitCode
 	print("\n")
 	return 0
 end 'main'
+
+union Slot uses T
+	some(value T)
+	none
+end 'Slot'
 ```
 ```exitcode
 0

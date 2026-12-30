@@ -13,7 +13,7 @@ union Target
 			generic gives false
 			machine gives true
 		end 'open'
-		return try rewriteExpr(r, expr: tsv.held(r.cond, what: "condition"), vars: vars, locals: locals, open: open)
+		return try rewriteExpr(r, expr: r.cond.held("condition"), vars: vars, locals: locals, open: open)
 	end 'condition'
 end 'Target'
 
@@ -30,6 +30,20 @@ end 'Checked'
 
 typealias Checkeds = Array with Checked
 
+// BoundOperand is the operand of the pattern that a variable is bound to; a register is bound to no operand.
+union BoundOperand
+	register
+	operand(name String)
+
+	// held is for a caller that has found a variable bound to an operand.
+	function held() returns String
+		return match self 'bound'
+			register gives panic("rule: a register is bound to no operand")
+			operand(name) gives name.clone()
+		end 'bound'
+	end 'held'
+end 'BoundOperand'
+
 // Binding is a variable of a rule: whether it is a register, how often the pattern names it, and the kind and name of the
 // operand of the pattern that a variable that is no register is bound to.
 type Binding
@@ -37,10 +51,10 @@ type Binding
 	var reg as bool
 	var count as Count
 	var kind as ir.Kind
-	var operand as Option with String
+	var operand as BoundOperand
 
 	static function make(consumes name String, reg bool) returns Binding
-		return Binding{name: name, reg: reg, count: 1, kind: ir.Kind.reg, operand: Option.none}
+		return Binding{name: name, reg: reg, count: 1, kind: ir.Kind.reg, operand: BoundOperand.register}
 	end 'make'
 end 'Binding'
 
@@ -54,23 +68,21 @@ type Vars
 		return Vars{list: Bindings.create(0)}
 	end 'empty'
 
-	// at is the index of a variable, none where there is none, and foundAt the index of one that the caller has found.
-	function at(name String) returns Option with Count
+	// at is the index of a variable, a miss where there is none, and foundAt the index of one that the caller has
+	// found.
+	function at(name String) returns Count throws Miss
 		for (i, b) in list.enumerated() 'vars'
-			if b.name == name then return Option.some(i as Count)
+			if b.name == name then return i as Count
 		end 'vars'
-		return Option.none
+		throw Miss.notFound
 	end 'at'
 
 	function foundAt(name String) returns Count
-		return match at(name) 'at'
-			some(i) gives i
-			none gives panic("rule: no variable {name}")
-		end 'at'
+		return try at(name) otherwise panic("rule: no variable {name}")
 	end 'foundAt'
 
 	function has(name String) returns bool
-		return at(name).isSome()
+		return list.containsWhere(function(b Binding) gives b.name == name)
 	end 'has'
 
 	// get is the variable of a name, which the caller has found.
@@ -91,7 +103,7 @@ function checkRules(rules Rules, tg Target, tables Tables) returns Checkeds thro
 			generic then try checkGenericRoot(r, tables: tables)
 			machine(set) then try checkMachinePattern(r, vars: vars, set: set)
 		end 'pattern'
-		if r.cond.isSome() 'condition'
+		if r.cond.isWritten() 'condition'
 			let written = try tg.condition(r, vars: vars, locals: false)
 			if written == "" then throw r.at.fail("its condition rewrites to nothing")
 		end 'condition'
@@ -109,9 +121,8 @@ function checkRules(rules Rules, tg Target, tables Tables) returns Checkeds thro
 			if not covered then vs.push(v.clone())
 		end 'variants'
 		let c = Checked.make(r.clone(), variants: vs)
-		let prev = neverFires(out, c: c)
-		if prev.isSome() 'never'
-			let p = (try out.get(prev.unwrap()) otherwise panic("rule: no earlier rule")).rule.clone()
+		if let prev = try neverFires(out, c: c) 'never'
+			let p = (try out.get(prev) otherwise panic("rule: no earlier rule")).rule.clone()
 			throw r.at.fail("can never fire: the rule at line {p.at.line}, {p.at.text}, matches everything it matches")
 		end 'never'
 		out.push(c)
@@ -123,7 +134,7 @@ end 'checkRules'
 // the generated function would bind and never read.
 function checkReads(r Rule, vars Vars) throws Problem
 	var read = StringArray.create(0)
-	if r.cond.isSome() then addNamesIn(tsv.held(r.cond, what: "condition"), names: read)
+	if r.cond.isWritten() then addNamesIn(r.cond.held("condition"), names: read)
 	for t in r.results 'results'
 		addTermNames(t, names: read)
 	end 'results'
@@ -142,10 +153,10 @@ end 'checkMachinePattern'
 // checkResultName refuses an instruction selection rule whose condition reads the variable its pattern binds the result to,
 // which no form has defined when the condition is tested.
 function checkResultName(r Rule) throws Problem
-	if not r.pattern.bind.isSome() or not r.cond.isSome() then return
-	let name = tsv.held(r.pattern.bind, what: "binding")
+	if not r.pattern.bind.isWritten() or not r.cond.isWritten() then return
+	let name = r.pattern.bind.held("binding")
 	var read = StringArray.create(0)
-	addNamesIn(tsv.held(r.cond, what: "condition"), names: read)
+	addNamesIn(r.cond.held("condition"), names: read)
 	if read.contains(name) then throw r.at.fail("the condition reads {name}, the result, which no form has defined yet")
 end 'checkResultName'
 
@@ -195,36 +206,34 @@ function addNamesIn(text String, mutates names StringArray)
 end 'addNamesIn'
 
 // neverFires is the index of the earlier rule with no condition that matches one of the variants of c, the first variant's,
-// if one does for each, or none where none does.
-function neverFires(earlier Checkeds, c Checked) returns Option with Count
-	var first as Option with Count
-	first = Option.none
-	for v in c.variants 'variants'
-		var by as Option with Count
-		by = Option.none
-		for (i, e) in earlier.enumerated() 'earlier'
-			if e.rule.cond.isSome() then continue 'earlier'
-			var found = false
-			for u in e.variants 'theirs'
-				if covers(u, q: v) then found = true
-			end 'theirs'
-			if found 'found'
-				by = Option.some(i as Count)
-				break 'earlier'
-			end 'found'
-		end 'earlier'
-		if not by.isSome() then return Option.none
-		if not first.isSome() then first = by
+// where one does for each.
+function neverFires(earlier Checkeds, c Checked) returns Count throws Miss
+	if c.variants.count() == 0 then throw Miss.notFound
+	var first = 0 as Count
+	for (i, v) in c.variants.enumerated() 'variants'
+		let by = try firstCovering(earlier, v: v)
+		if i == 0 then first = by
 	end 'variants'
 	return first
 end 'neverFires'
 
-// opNamed is the index of the IR operation of a rule's name, or none where there is none.
-function opNamed(tables Tables, name String) returns Option with Count
+// firstCovering is the index of the earlier rule with no condition that matches the variant v.
+function firstCovering(earlier Checkeds, v OpTerm) returns Count throws Miss
+	for (i, e) in earlier.enumerated() 'earlier'
+		if e.rule.cond.isWritten() then continue 'earlier'
+		for u in e.variants 'theirs'
+			if covers(u, q: v) then return i as Count
+		end 'theirs'
+	end 'earlier'
+	throw Miss.notFound
+end 'firstCovering'
+
+// opNamed is the index of the IR operation of a rule's name, or a miss where there is none.
+function opNamed(tables Tables, name String) returns Count throws Miss
 	for (i, o) in tables.ir.ops.enumerated() 'ops'
-		if output.lowerFirst(o.name) == name then return Option.some(i as Count)
+		if output.lowerFirst(o.name) == name then return i as Count
 	end 'ops'
-	return Option.none
+	throw Miss.notFound
 end 'opNamed'
 
 // opAt is the IR operation at an index that a check found.
@@ -255,26 +264,34 @@ function enumOf(tables Tables, name String) returns ir.Enum
 	panic("rule: the IR table has no enum {name}")
 end 'enumOf'
 
-// enumAt is the index of the enum operand of an operation, or none where it has none.
-function enumAt(o ir.Op) returns Option with Count
+// caseNamed is the name of the case of an enum that a rule writes as text.
+function caseNamed(e ir.Enum, text String) returns String throws Miss
+	for c in e.cases 'cases'
+		if c.text == text then return c.name.clone()
+	end 'cases'
+	throw Miss.notFound
+end 'caseNamed'
+
+// enumAt is the index of the enum operand of an operation, or a miss where it has none.
+function enumAt(o ir.Op) returns Count throws Miss
 	for (i, x) in o.operands.enumerated() 'operands'
-		if x.kind == ir.Kind.enum then return Option.some(i as Count)
+		if x.kind == ir.Kind.enum then return i as Count
 	end 'operands'
-	return Option.none
+	throw Miss.notFound
 end 'enumAt'
 
-// flagAt is the index of the operand of an operation that the flag of a suffix (unsigned, checked) says is there or set, or
-// none where there is none.
-function flagAt(o ir.Op, suffix String) returns Option with Count
+// flagAt is the index of the operand of an operation that the flag of a suffix (unsigned, checked) says is there or
+// set, or a miss where there is none.
+function flagAt(o ir.Op, suffix String) returns Count throws Miss
 	for (i, x) in o.operands.enumerated() 'operands'
-		if x.flag.isSome() and output.lowerFirst(x.required(ir.OperandCell.flag)) == suffix then return Option.some(i as Count)
+		if x.flag.isWritten() and output.lowerFirst(x.required(ir.OperandCell.flag)) == suffix then return i as Count
 	end 'operands'
-	return Option.none
+	throw Miss.notFound
 end 'flagAt'
 
 // optional is whether an operand may be absent, as ir/ says.
 function optional(x ir.Operand) returns bool
-	return x.kind == ir.Kind.routine or x.kind == ir.Kind.errorReg or (x.kind == ir.Kind.fail and x.flag.isSome())
+	return x.kind == ir.Kind.routine or x.kind == ir.Kind.errorReg or (x.kind == ir.Kind.fail and x.flag.isWritten())
 end 'optional'
 
 function isList(x ir.Operand) returns bool
@@ -290,39 +307,28 @@ end 'withoutBang'
 // have.
 function resolveOp(r Rule, given OpTerm, tables Tables) returns OpTerm throws Problem
 	var t = given.clone()
-	let named = opNamed(tables, name: t.name)
-	if not named.isSome() then throw r.at.fail("there is no IR operation {t.name}")
-	let oi = named.unwrap()
+	let oi = try opNamed(tables, name: t.name) otherwise throw r.at.fail("there is no IR operation {t.name}")
 	let o = opAt(tables, i: oi)
 	var resolved = IrOp.of(oi)
 	for s in given.suffixes 'suffixes'
 		let negated = s.startsWith("!")
 		let name = withoutBang(s)
-		let fi = flagAt(o, suffix: name)
-		if fi.isSome() 'flag'
-			let x = operandAt(o.operands, i: fi.unwrap())
+		if let fi = try flagAt(o, suffix: name) 'flag'
+			let x = operandAt(o.operands, i: fi)
 			let flag = x.required(ir.OperandCell.flag)
 			if resolved.hasFlag(flag) then throw r.at.fail("{t.name} names the flag {name} twice")
 			resolved.setFlag(flag, set: not negated)
 			continue 'suffixes'
 		end 'flag'
-		let ei = enumAt(o)
-		if negated or not ei.isSome() then throw r.at.fail("{t.name} has no flag {name}")
-		let x = operandAt(o.operands, i: ei.unwrap())
+		if negated then throw r.at.fail("{t.name} has no flag {name}")
+		let ei = try enumAt(o) otherwise throw r.at.fail("{t.name} has no flag {name}")
+		let x = operandAt(o.operands, i: ei)
 		let e = enumOf(tables, name: x.required(ir.OperandCell.enumName))
-		var found as Option with String
-		found = Option.none
-		for c in e.cases 'cases'
-			if c.text == name 'found'
-				found = Option.some(c.name.clone())
-				break 'cases'
-			end 'found'
-		end 'cases'
-		if not found.isSome() then throw r.at.fail("{t.name} has no flag {name}, and {x.required(ir.OperandCell.enumName)} has no case {name}")
-		if resolved.cas.isSome() then throw r.at.fail("{t.name} names two cases of {x.required(ir.OperandCell.enumName)}")
-		resolved.cas = found
+		let found = try caseNamed(e, text: name) otherwise throw r.at.fail("{t.name} has no flag {name}, and {x.required(ir.OperandCell.enumName)} has no case {name}")
+		if resolved.cas.isNamed() then throw r.at.fail("{t.name} names two cases of {x.required(ir.OperandCell.enumName)}")
+		resolved.cas = CaseNamed.named(found)
 	end 'suffixes'
-	t.ir = Option.some(resolved)
+	t.ir = ResolvedOp.op(resolved)
 	let pos = positionals(o)
 	if t.args.count() > pos.count() then throw r.at.fail("{t.name} has {pos.count()} operands after its case and flags ({operandNames(pos)}), and the rule gives it {t.args.count()}")
 	for (i, a) in t.args.enumerated() 'args'
@@ -344,12 +350,10 @@ function operandNames(xs ir.Operands) returns String
 end 'operandNames'
 
 function declare(r Rule, mutates vars Vars, name String, reg bool) throws Problem
-	let found = vars.at(name)
-	if not found.isSome() 'new'
+	let i = try vars.at(name) otherwise 'new'
 		vars.list.push(Binding.make(name.clone(), reg: reg))
 		return
 	end 'new'
-	let i = found.unwrap()
 	let b = vars.get(name)
 	if b.reg != reg then throw r.at.fail("{name} names a register in one place and a value that is no register in another")
 	var n = b.clone()
@@ -371,8 +375,8 @@ end 'isBindable'
 function checkMatch(r Rule, t OpTerm, mutates vars Vars, root bool, tables Tables) returns OpTerm throws Problem
 	var out = try resolveOp(r, given: t, tables: tables)
 	let o = opAt(tables, i: out.irOp().index)
-	if (not root or out.bind.isSome()) and not o.result.isSome() then throw r.at.fail("{out.name} gives no register for an operand to be")
-	if out.bind.isSome() then try declare(r, vars: vars, name: tsv.held(out.bind, what: "binding"), reg: true)
+	if (not root or out.bind.isWritten()) and not o.result.isWritten() then throw r.at.fail("{out.name} gives no register for an operand to be")
+	if out.bind.isWritten() then try declare(r, vars: vars, name: out.bind.held("binding"), reg: true)
 	let pos = positionals(o)
 	var args = Terms.create(0)
 	for (i, given) in out.args.enumerated() 'args'
@@ -404,12 +408,12 @@ function checkMatchAux(r Rule, out OpTerm, text String, x ir.Operand, mutates va
 		return
 	end 'number'
 	try checkVariable(r.at, name: text)
-	if x.kind == ir.Kind.fail and x.flag.isSome() and not out.irOp().flag(x.required(ir.OperandCell.flag)) then throw r.at.fail("only a {out.name} with .{output.lowerFirst(x.required(ir.OperandCell.flag))} has the block {output.lowerFirst(x.name)}, which the pattern binds")
+	if x.kind == ir.Kind.fail and x.flag.isWritten() and not out.irOp().flag(x.required(ir.OperandCell.flag)) then throw r.at.fail("only a {out.name} with .{output.lowerFirst(x.required(ir.OperandCell.flag))} has the block {output.lowerFirst(x.name)}, which the pattern binds")
 	try declare(r, vars: vars, name: text, reg: false)
 	let vi = vars.foundAt(text)
 	var b = vars.get(text)
 	b.kind = x.kind
-	b.operand = Option.some(x.name.clone())
+	b.operand = BoundOperand.operand(x.name.clone())
 	try vars.list.set(vi, value: b) otherwise panic("rule: no variable {vi}")
 end 'checkMatchAux'
 
@@ -439,23 +443,22 @@ end 'checkGenericResult'
 function checkGenericRegister(r Rule, name String, vars Vars, matched ir.Op) returns Term throws Problem
 	if not vars.has(name) then throw r.at.fail("{name} is no variable of the pattern")
 	if not vars.get(name).reg then throw r.at.fail("{name} is no register")
-	if not matched.result.isSome() then throw r.at.fail("{r.pattern.name} gives no register for {name} to replace")
+	if not matched.result.isWritten() then throw r.at.fail("{r.pattern.name} gives no register for {name} to replace")
 	return Term.variable(name.clone())
 end 'checkGenericRegister'
 
 // checkGenericInstr is a generic rule's result that is the instruction t resolved, which replaces the operation matched.
 function checkGenericInstr(r Rule, t OpTerm, vars Vars, matched ir.Op, tables Tables) returns OpTerm throws Problem
-	if t.bind.isSome() then throw r.at.fail("{tsv.held(t.bind, what: "binding")}: binds the register of the rule's own instruction, which replaces the one it rewrites")
+	if t.bind.isWritten() then throw r.at.fail("{t.bind.held("binding")}: binds the register of the rule's own instruction, which replaces the one it rewrites")
 	var made = Made.empty()
 	let res = try checkResult(r, t: t, vars: vars, made: made, root: true, tables: tables)
-	var unread as Option with String
-	unread = Option.none
+	var unread = tsv.CellText.unwritten
 	for (i, made1) in made.names.enumerated() 'made'
 		if (try made.reads.get(i) otherwise panic("rule: a made register with no count")) != 0 then continue 'made'
-		if not unread.isSome() or before(made1, b: tsv.held(unread, what: "unread register")) then unread = Option.some(made1.clone())
+		if not unread.isWritten() or before(made1, b: unread.held("unread register")) then unread = tsv.CellText.written(made1.clone())
 	end 'made'
-	if unread.isSome() then throw r.at.fail("{tsv.held(unread, what: "unread register")}: binds a register in a result that nothing after it reads")
-	if matched.result.isSome() != opAt(tables, i: res.irOp().index).result.isSome() then throw r.at.fail("{r.pattern.name} and {res.name} do not both give a register")
+	if unread.isWritten() then throw r.at.fail("{unread.held("unread register")}: binds a register in a result that nothing after it reads")
+	if matched.result.isWritten() != opAt(tables, i: res.irOp().index).result.isWritten() then throw r.at.fail("{r.pattern.name} and {res.name} do not both give a register")
 	return res
 end 'checkGenericInstr'
 
@@ -511,14 +514,14 @@ function checkResult(r Rule, t OpTerm, vars Vars, mutates made Made, root bool, 
 	if not root and not o.givesValue() then throw r.at.fail("{out.name} gives no register for an operand to be")
 	for s in out.suffixes 'suffixes'
 		if s.startsWith("!") then throw r.at.fail("a result leaves out the flags that are clear, and names {s}")
-		let fi = flagAt(o, suffix: s)
-		if fi.isSome() 'flag'
-			let x = operandAt(o.operands, i: fi.unwrap())
+		if let fi = try flagAt(o, suffix: s) 'flag'
+			let x = operandAt(o.operands, i: fi)
 			if x.kind != ir.Kind.flag then throw r.at.fail("a result gives {out.name} its operand {output.lowerFirst(x.name)}, which says it is .{s}, rather than the flag")
 		end 'flag'
 	end 'suffixes'
-	let ei = enumAt(o)
-	if ei.isSome() and not out.irOp().cas.isSome() then throw r.at.fail("{out.name} names no case of {operandAt(o.operands, i: ei.unwrap()).required(ir.OperandCell.enumName)}")
+	if let ei = try enumAt(o) 'ei'
+		if not out.irOp().cas.isNamed() then throw r.at.fail("{out.name} names no case of {operandAt(o.operands, i: ei).required(ir.OperandCell.enumName)}")
+	end 'ei'
 	let pos = positionals(o)
 	var args = Terms.create(0)
 	for (i, x) in pos.enumerated() 'operands'
@@ -558,8 +561,8 @@ end 'checkResultRegister'
 // checkNested is an operation nested in a result resolved, with the register that it binds made.
 function checkNested(r Rule, t OpTerm, vars Vars, mutates made Made, tables Tables) returns OpTerm throws Problem
 	let nested = try checkResult(r, t: t, vars: vars, made: made, root: false, tables: tables)
-	if nested.bind.isSome() 'binds'
-		let bound = tsv.held(nested.bind, what: "binding")
+	if nested.bind.isWritten() 'binds'
+		let bound = nested.bind.held("binding")
 		if vars.has(bound) then throw r.at.fail("{bound}: binds a register in a result that the pattern names already")
 		if made.has(bound) then throw r.at.fail("{bound}: binds two registers in a result")
 		made.add(bound)
@@ -659,7 +662,7 @@ end 'checkUse'
 // calledHelper is whether the result h of a rule of one result is a call of a helper, and refuses one given operands.
 function calledHelper(r Rule, h OpTerm) returns bool throws Problem
 	if not isHelper(h) then return false
-	if h.bind.isSome() or h.suffixes.count() > 0 or h.args.count() > 0 then throw r.at.fail("{h.written()}: a helper is called with the selector, the function and the instruction, and no operands")
+	if h.bind.isWritten() or h.suffixes.count() > 0 or h.args.count() > 0 then throw r.at.fail("{h.written()}: a helper is called with the selector, the function and the instruction, and no operands")
 	return true
 end 'calledHelper'
 
@@ -687,7 +690,7 @@ function checkMachineResults(r Rule, vars Vars, set isa.InstructionSet, tables T
 			aux throws r.at.fail("an instruction selection rule rewrites to {set.name} forms, and {given.written()} is none")
 		end 'result'
 		if isHelper(res) then throw r.at.fail("{res.written()}: a helper is the only result of its rule")
-		if res.bind.isSome() or res.suffixes.count() > 0 then throw r.at.fail("{res.written()}: an {set.name} form has no binding and no suffixes")
+		if res.bind.isWritten() or res.suffixes.count() > 0 then throw r.at.fail("{res.written()}: an {set.name} form has no binding and no suffixes")
 		let sh = try shapeOf(set, r: r, res: res)
 		if res.args.count() != sh.params.count() 'count'
 			var names = StringArray.create(0)
@@ -726,8 +729,8 @@ function checkMachineResults(r Rule, vars Vars, set isa.InstructionSet, tables T
 			end 'value'
 		end 'args'
 	end 'results'
-	if opAt(tables, i: root.irOp().index).result.isSome() and defs == 0 then throw r.at.fail("{root.name} gives a register, and no form defines one")
-	if root.bind.isSome() and not defined.contains(tsv.held(root.bind, what: "binding")) then throw r.at.fail("no form defines {tsv.held(root.bind, what: "binding")}, the result")
+	if opAt(tables, i: root.irOp().index).result.isWritten() and defs == 0 then throw r.at.fail("{root.name} gives a register, and no form defines one")
+	if root.bind.isWritten() and not defined.contains(root.bind.held("binding")) then throw r.at.fail("no form defines {root.bind.held("binding")}, the result")
 end 'checkMachineResults'
 
 // isEdgeVar is whether a variable is bound to a block that the instruction branches to, which a rel32 then goes to.
@@ -744,7 +747,7 @@ function checkTotal(file String, rules Checkeds, tables Tables) throws Problem
 		for whole in wholes(oi as Count, tables: tables) 'wholes'
 			var matched = false
 			for c in rules 'rules'
-				if not c.rule.cond.isSome() and covers(c.rule.pattern, q: whole) 'covers'
+				if not c.rule.cond.isWritten() and covers(c.rule.pattern, q: whole) 'covers'
 					matched = true
 					break 'rules'
 				end 'covers'
@@ -770,25 +773,24 @@ end 'trimParens'
 // wholes are the patterns of an operation with each case of its enum and each value of its flags, and nothing else.
 function wholes(oi Count, tables Tables) returns OpTerms
 	let o = opAt(tables, i: oi)
-	let base = OpTerm.make(output.lowerFirst(o.name), bind: Option.none, suffixes: StringArray.create(0))
+	let base = OpTerm.make(output.lowerFirst(o.name), bind: tsv.CellText.unwritten, suffixes: StringArray.create(0))
 	var out = OpTerms.create(0)
-	let ei = enumAt(o)
-	if ei.isSome() 'enum'
-		for c in enumOf(tables, name: operandAt(o.operands, i: ei.unwrap()).required(ir.OperandCell.enumName)).cases 'cases'
+	if let ei = try enumAt(o) 'enum'
+		for c in enumOf(tables, name: operandAt(o.operands, i: ei).required(ir.OperandCell.enumName)).cases 'cases'
 			var resolved = IrOp.of(oi)
-			resolved.cas = Option.some(c.name.clone())
+			resolved.cas = CaseNamed.named(c.name.clone())
 			var n = base.clone()
 			n.suffixes.push(c.text.clone())
-			n.ir = Option.some(resolved)
+			n.ir = ResolvedOp.op(resolved)
 			out.push(n)
 		end 'cases'
 	end 'enum' else 'plain'
 		var n = base.clone()
-		n.ir = Option.some(IrOp.of(oi))
+		n.ir = ResolvedOp.op(IrOp.of(oi))
 		out.push(n)
 	end 'plain'
 	for x in o.operands 'operands'
-		if not x.flag.isSome() then continue 'operands'
+		if not x.flag.isWritten() then continue 'operands'
 		let flag = x.required(ir.OperandCell.flag)
 		var next = OpTerms.create(0)
 		for t in out 'terms'
@@ -796,7 +798,7 @@ function wholes(oi Count, tables Tables) returns OpTerms
 				var resolved = t.irOp()
 				resolved.setFlag(flag, set: set)
 				var n = t.clone()
-				n.ir = Option.some(resolved)
+				n.ir = ResolvedOp.op(resolved)
 				let suffix = output.lowerFirst(flag)
 				n.suffixes.push(suffix if set else "!{suffix}")
 				next.push(n)
@@ -894,7 +896,7 @@ function repeats(t Term, mutates seen StringArray) returns bool
 end 'repeats'
 
 function opRepeats(t OpTerm, mutates seen StringArray) returns bool
-	if t.bind.isSome() and seenAgain(tsv.held(t.bind, what: "binding"), seen: seen) then return true
+	if t.bind.isWritten() and seenAgain(t.bind.held("binding"), seen: seen) then return true
 	for a in t.args 'args'
 		if repeats(a, seen: seen) then return true
 	end 'args'
@@ -940,7 +942,7 @@ end 'coversAsOp'
 function coversOp(p OpTerm, q OpTerm) returns bool
 	let pr = p.irOp()
 	let qr = q.irOp()
-	if pr.index != qr.index or pr.cas.isSome() and not qr.cas.holds(tsv.held(pr.cas, what: "case")) then return false
+	if pr.index != qr.index or pr.cas.isNamed() and not qr.cas.holds(pr.cas.held()) then return false
 	for (i, f) in pr.flagNames.enumerated() 'flags'
 		let set = try pr.flagSets.get(i) otherwise panic("rule: a flag with no value")
 		if not qr.hasFlag(f) or qr.flag(f) != set then return false

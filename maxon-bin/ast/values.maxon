@@ -18,22 +18,29 @@ end 'charLitText'
 // is written as a literal.
 export let interpolatedRawValue = "a raw value is a constant: write the string without an interpolated value"
 
-// rawLiteralText is the text that the string or character literal id writes where a case's raw value or name is a literal, or
-// none for a string with an interpolation, which no case holds.
-export function rawLiteralText(t Tree, id NodeID) returns Option with String
-	if t.kindOf(id) == NodeKind.charLit then return Option.some(charLitText(t, id: id))
+// A case can hold a literal string only where it has no interpolation.
+export function rawLiteralText(t Tree, id NodeID) returns String throws Miss
+	if t.kindOf(id) == NodeKind.charLit then return charLitText(t, id: id)
 	let parts = strLitPartsRef(t, id: id)
-	if not t.strIsPlain(parts) then return Option.none
-	return Option.some(strPartsText(t, partsRef: parts))
+	if not t.strIsPlain(parts) then throw Miss.notFound
+	return strPartsText(t, partsRef: parts)
 end 'rawLiteralText'
 
 // charLitCodepoint is the code point of a character literal whose cluster is one code point, which is what it is beside an
-// integer; a cluster of several has none.
-export function charLitCodepoint(t Tree, id NodeID) returns Option with Count
+// integer.
+export function charLitCodepoint(t Tree, id NodeID) returns Count throws Miss
 	let text = charLitText(t, id: id)
-	if (utf8SequenceWidth(text, pos: 0) as Count) != text.byteLength() then return Option.none
-	return Option.some(utf8DecodeAt(text, pos: 0) as Count)
+	if not singleCodepoint(text) then throw Miss.notFound
+	return utf8DecodeAt(text, pos: 0) as Count
 end 'charLitCodepoint'
+
+export function hasCharLitCodepoint(t Tree, id NodeID) returns bool
+	return singleCodepoint(charLitText(t, id: id))
+end 'hasCharLitCodepoint'
+
+function singleCodepoint(text String) returns bool
+	return (utf8SequenceWidth(text, pos: 0) as Count) == text.byteLength()
+end 'singleCodepoint'
 
 // floatLitBits is the double of a float literal, its sign flipped when it is written with a minus.
 export function floatLitBits(t Tree, id NodeID) returns Count
@@ -52,13 +59,13 @@ end 'intLitValue'
 // nestedTextParts is the parts of the part at index of an interpolated literal when that part is itself an interpolated
 // literal written with no format: the outer literal takes its parts in its place, so the inner String is never made and its
 // parts are joined with the outer ones.
-export function nestedTextParts(t Tree, partsRef diag.U32, index Count) returns Option with diag.U32
+export function nestedTextParts(t Tree, partsRef diag.U32, index Count) returns diag.U32 throws Miss
 	if not t.strPartIsExpr(partsRef, index: index) or t.strPartFormat(partsRef, index: index).byteLength() > 0 'other'
-		return Option.none
+		throw Miss.notFound
 	end 'other'
 	let inner = through(t, e: t.strPartExpr(partsRef, index: index))
-	if t.kindOf(inner) != NodeKind.strLit then return Option.none
+	if t.kindOf(inner) != NodeKind.strLit then throw Miss.notFound
 	let innerRef = strLitPartsRef(t, id: inner)
-	if t.strIsPlain(innerRef) then return Option.none
-	return Option.some(innerRef)
+	if t.strIsPlain(innerRef) then throw Miss.notFound
+	return innerRef
 end 'nestedTextParts'

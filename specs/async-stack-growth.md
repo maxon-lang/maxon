@@ -1344,9 +1344,17 @@ function main() returns ExitCode
 		i = i + 1
 	end 'items'
 	let whole = (try inner + leftOut + outer otherwise panic("out of range")) > descentDepth
-	print("child exit={run.status.exitCode().unwrap()} inner={inner} cuts={cuts} outer={outer} whole={whole}\n")
+	print("child exit={codeOfExit(run.status)} inner={inner} cuts={cuts} outer={outer} whole={whole}\n")
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 child exit=2 inner=50 cuts=1 outer=50 whole=true

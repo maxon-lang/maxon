@@ -11,15 +11,15 @@ test 'tables'
 	if sm.count() != 100 then panic("StringMap count expected 100, got {sm.count()}")
 	sm.insert("key_42", value: 999 as Count)
 	if (try sm.get("key_42") otherwise panic("StringMap lost a key")) != 999 then panic("StringMap overwrite failed")
-	let removed = sm.remove("key_10")
-	if removed.unwrap() != 10 or sm.has("key_10") or sm.count() != 99 then panic("StringMap remove failed")
+	let removed = try sm.remove("key_10") otherwise panic("a StringMap holds no key that was inserted")
+	if removed != 10 or sm.has("key_10") or sm.count() != 99 then panic("StringMap remove failed")
 	var im = CountToStr.new()
 	for i in 0 upto 100 'fillInt'
 		im.insert(i as Count, value: "val_{i}")
 	end 'fillInt'
 	if im.count() != 100 or (try im.get(77 as Count) otherwise panic("IntMap lost a key")) != "val_77" then panic("IntMap get failed")
-	let r2 = im.remove(77 as Count)
-	if r2.unwrap() != "val_77" or im.has(77 as Count) or im.count() != 99 then panic("IntMap remove failed")
+	let r2 = try im.remove(77 as Count) otherwise panic("an IntMap holds no key that was inserted")
+	if r2 != "val_77" or im.has(77 as Count) or im.count() != 99 then panic("IntMap remove failed")
 	// get lends the value where it lies and fails for a key the map holds none of; getOr lends the fallback there instead.
 	let missing = "missing"
 	if im.getOr(77 as Count, fallback: missing) != "missing" or im.getOr(78 as Count, fallback: missing) != "val_78" then panic("IntMap getOr failed")
@@ -34,7 +34,12 @@ typealias CountToCount = IntMap with Count
 function misses(mutates m CountToCount, key Count) returns bool
 	var slot as Count
 	if m.has(key) or m.find(key, slot: slot) then return false
-	if m.copied(key).isSome() or m.remove(key).isSome() then return false
+	if let copy = try m.copied(key) 'copied'
+		panic("a copy of a key that the map holds no value for is {copy}")
+	end 'copied'
+	if let taken = try m.remove(key) 'taken'
+		panic("a remove of a key that the map holds no value for takes {taken}")
+	end 'taken'
 	if m.getOr(key, fallback: 7) != 7 then return false
 	return (try m.get(key) otherwise 7 as Count) == 7
 end 'misses'
@@ -47,7 +52,7 @@ test 'every lookup of a key that a map holds no value for misses, and one of a k
 	var slot as Count
 	if not m.find(1, slot: slot) or m.keyAt(slot) != 1 or m.valueAt(slot) != 2 then panic("find missed a held key")
 	if not m.has(1) or m.expect(1, what: "value") != 2 or m.getOr(1, fallback: 7) != 2 then panic("a lookup missed a held key")
-	if m.copied(1).unwrap() != 2 or (try m.get(1) otherwise 7 as Count) != 2 then panic("a copy or a get missed a held key")
+	if (try m.copied(1) otherwise panic("an IntMap gives no copy of the value of a key it holds")) != 2 or (try m.get(1) otherwise 7 as Count) != 2 then panic("a copy or a get missed a held key")
 end 'every lookup of a key that a map holds no value for misses, and one of a key it holds gives that key\'s value'
 
 // spread is i times by, which puts the keys of a map in an order that its table does not hold them in.
@@ -114,7 +119,7 @@ test 'a StringMap of equal contents is stored in equal bytes whatever its histor
 		churned.insert("key_{i}", value: i as Count)
 	end 'fill'
 	for i in 10 upto 100 'drop'
-		_ = churned.remove("key_{i}")
+		try churned.remove("key_{i}") otherwise ignore
 	end 'drop'
 	for i in 0 upto 10 'ten'
 		tenOnly.insert("key_{i}", value: i as Count)
@@ -130,7 +135,7 @@ test 'an IntMap of equal contents is stored in equal bytes whatever its history'
 		churned.insert(spread(i, by: 7919), value: i as Count)
 	end 'fill'
 	for i in 10 upto 100 'drop'
-		_ = churned.remove(spread(i, by: 7919))
+		try churned.remove(spread(i, by: 7919)) otherwise ignore
 	end 'drop'
 	for i in 0 upto 10 'ten'
 		tenOnly.insert(spread(i, by: 7919), value: i as Count)
@@ -146,7 +151,7 @@ test 'a StringMap gives its keys by their bytes, the empty string first and a ke
 		m.insert(key.clone(), value: 1 as Count)
 	end 'fill'
 	table.assertEqStr(stringKeys(m), expected: "|Z|a|ab|b|z|\u00E9|\u00E9a|\u20AC|𝄞|", label: "the keys of a StringMap in order")
-	_ = m.remove("b")
+	try m.remove("b") otherwise ignore
 	table.assertEqStr(stringKeys(m), expected: "|Z|a|ab|z|\u00E9|\u00E9a|\u20AC|𝄞|", label: "the keys of a StringMap after a remove")
 end 'a StringMap gives its keys by their bytes, the empty string first and a key above ASCII after every ASCII one'
 
@@ -265,7 +270,7 @@ let churnRounds = 3000 as Count
 function churnedStrings(salt Count) returns StrToCount
 	var m = StrToCount.new()
 	for i in 0 upto churnRounds 'churn'
-		if i >= churnWidth then _ = m.remove("key_{salt}_{i - churnWidth}")
+		if i >= churnWidth then try m.remove("key_{salt}_{i - churnWidth}") otherwise ignore
 		m.insert("key_{salt}_{i}", value: i as Count)
 	end 'churn'
 	return m
@@ -274,7 +279,7 @@ end 'churnedStrings'
 function churnedCounts(stride Count) returns CountToCount
 	var m = CountToCount.new()
 	for i in 0 upto churnRounds 'churn'
-		if i >= churnWidth then _ = m.remove(spread(i - churnWidth, by: stride))
+		if i >= churnWidth then try m.remove(spread(i - churnWidth, by: stride)) otherwise ignore
 		m.insert(spread(i, by: stride), value: i as Count)
 	end 'churn'
 	return m
@@ -303,10 +308,10 @@ function stringsByHistory(prefix String) returns StrToCount
 		m.insert("{prefix}{i}", value: i as Count)
 	end 'fill'
 	for i in 0 upto (historyFilled - historyKept) 'drop'
-		_ = m.remove("{prefix}{i}")
+		try m.remove("{prefix}{i}") otherwise ignore
 	end 'drop'
 	for i in historyFilled upto (historyFilled + historyRounds) 'rounds'
-		_ = m.remove("{prefix}{i - historyKept}")
+		try m.remove("{prefix}{i - historyKept}") otherwise ignore
 		m.insert("{prefix}{i}", value: i as Count)
 	end 'rounds'
 	return m
@@ -318,10 +323,10 @@ function countsByHistory(stride Count) returns CountToCount
 		m.insert(spread(i, by: stride), value: i as Count)
 	end 'fill'
 	for i in 0 upto (historyFilled - historyKept) 'drop'
-		_ = m.remove(spread(i, by: stride))
+		try m.remove(spread(i, by: stride)) otherwise ignore
 	end 'drop'
 	for i in historyFilled upto (historyFilled + historyRounds) 'rounds'
-		_ = m.remove(spread(i - historyKept, by: stride))
+		try m.remove(spread(i - historyKept, by: stride)) otherwise ignore
 		m.insert(spread(i, by: stride), value: i as Count)
 	end 'rounds'
 	return m
@@ -379,8 +384,8 @@ function heldAfterRemoves(n Count, every Count, stride Count)
 	var kept = 0 as Count
 	for i in 0 upto n 'drop'
 		if multipleOf(i, every: every) 'removes'
-			if strings.remove("k{spread(i, by: stride)}").unwrap() != i as Count then panic("a StringMap removed another value than key {i} held")
-			if counts.remove(spread(i, by: stride)).unwrap() != i as Count then panic("an IntMap removed another value than key {i} held")
+			if (try strings.remove("k{spread(i, by: stride)}") otherwise panic("a StringMap lost a key before it was removed")) != i as Count then panic("a StringMap removed another value than key {i} held")
+			if (try counts.remove(spread(i, by: stride)) otherwise panic("an IntMap lost a key before it was removed")) != i as Count then panic("an IntMap removed another value than key {i} held")
 		end 'removes' else 'keeps'
 			kept = kept + 1
 		end 'keeps'

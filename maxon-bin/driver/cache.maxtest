@@ -187,10 +187,10 @@ end 'a trim deletes the stale files of the directory the retired flat layout wro
 
 test 'a trim is due once a day'
 	let now = 100 * day
-	if not trimDue(Option.none, now: now) then panic("a cache never trimmed is not due")
-	if trimDue(Option.some(now - 23 * hour), now: now) then panic("a trim is due within a day of the last")
-	if not trimDue(Option.some(now - day), now: now) then panic("a trim is not due a day after the last")
-	if not trimDue(Option.some(now + hour), now: now) 'ahead'
+	if not trimDue(CacheClock.unknown, now: now) then panic("a cache never trimmed is not due")
+	if trimDue(CacheClock.stamped(now - 23 * hour), now: now) then panic("a trim is due within a day of the last")
+	if not trimDue(CacheClock.stamped(now - day), now: now) then panic("a trim is not due a day after the last")
+	if not trimDue(CacheClock.stamped(now + hour), now: now) 'ahead'
 		panic("a trim whose stamp is ahead of the clock is never due")
 	end 'ahead'
 end 'a trim is due once a day'
@@ -209,10 +209,7 @@ let copiedAge = 2 * hour
 
 // makeOld sets the time of the segment at path to age seconds before the file system's now of the cache at dir.
 function makeOld(path String, dir String, age Count)
-	let now = match fileSystemNow(dir) 'now'
-		some(t) gives t
-		none gives panic("the file system of {dir} gives no time")
-	end 'now'
+	let now = try fileSystemNow(dir) otherwise panic("the file system of {dir} gives no time")
 	setWritten(path, seconds: try now - age otherwise panic("{path} cannot be written {age} seconds before {now}"))
 end 'makeOld'
 
@@ -250,13 +247,13 @@ type HeldState
 	end 'make'
 
 	// found is what the order of a compile that begins now finds under the state's name.
-	function found() returns FoundChecked
-		return findChecked(CacheSetup.make(dir.clone(), base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: fileSystemNow(dir), store: process.writer(), writes: true), name: name)
+	function found() returns CheckedFile throws Miss
+		return try findChecked(CacheSetup.make(dir.clone(), base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: try CacheClock.stamped(try fileSystemNow(dir)) otherwise CacheClock.unknown, store: HeldStore.retained(process.writer()), writes: true), name: name)
 	end 'found'
 
 	// copies is how many records the store holds of the state, once every record put is written.
 	function copies() returns Count
-		settledStore(process.writer())
+		settledStore(HeldStore.retained(process.writer()))
 		return StoreIndex.load(dir).locatorsOf(SealedKind.checked, key: name.key).count()
 	end 'copies'
 
@@ -272,25 +269,25 @@ end 'HeldState'
 
 test 'a checked state that the order reads to copy it forward is loaded as it was read, with no second read of its segment'
 	let state = HeldState.make("state-held", writtenAgo: copiedAge)
-	let found = state.found()
+	let found = FoundChecked.found(try state.found() otherwise panic("the order missed a checked state"))
 	let copies = state.copies()
 	if copies != 2 then panic("the store holds {copies} records of the state the order found, not the one and its copy forward")
 	state.deleteSegment()
-	match consumes takeChecked(found, key: state.name.key) 'read'
-		some(file) then expectContents(file, text: "state-held", what: "the state the order read")
-		none then panic("the state the order read to copy it forward is read again, and missed once its segment is gone")
-	end 'read'
+	let file = try takeChecked(found, key: state.name.key) otherwise panic("the state the order read to copy it forward is read again, and missed once its segment is gone")
+	expectContents(file, text: "state-held", what: "the state the order read")
 	state.discard()
 end 'a checked state that the order reads to copy it forward is loaded as it was read, with no second read of its segment'
 
 // The order, which every module waits on, reads the bytes of no state that no copy forward is due of.
 test 'a checked state written within the hour is not read by the order, and is read as it is loaded'
 	let state = HeldState.make("state-unread", writtenAgo: 0)
-	let found = state.found()
+	let found = FoundChecked.found(try state.found() otherwise panic("the order missed a checked state"))
 	let copies = state.copies()
 	if copies != 1 then panic("the store holds {copies} records of a state written within the hour, not one")
 	state.deleteSegment()
-	if takeChecked(found, key: state.name.key).isSome() then panic("the order read a state that it had no copy forward to make")
+	if let _ = try takeChecked(found, key: state.name.key) 'hit'
+		panic("the order read a state that it had no copy forward to make")
+	end 'hit'
 	state.discard()
 end 'a checked state written within the hour is not read by the order, and is read as it is loaded'
 
@@ -476,9 +473,9 @@ test 'two spec cases of one source in two tiers do not share an entry of the bui
 	var staged = SpecTest.make("tiers")
 	staged.directives.push("{project.tierDirective}: {project.libraryTier}")
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "staged", target: hostTarget()), test: staged, program: CaseProgram.make(libraryTierSource.clone(), declaration: Option.none), options: specCaseOptions(shared.blankOptions(), test: staged, verifies: false), errs: errs)
+	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "staged", target: hostTarget()), test: staged, program: CaseProgram.make(libraryTierSource.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: staged, verifies: false), errs: errs)
 	if errs.count() > 0 then panic("the case staged in the library tier is refused: {joinErrors(errs)}")
-	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "program", target: hostTarget()), test: SpecTest.make("tiers"), program: CaseProgram.make(libraryTierSource.clone(), declaration: Option.none), options: specCaseOptions(shared.blankOptions(), test: SpecTest.make("tiers"), verifies: false), errs: errs)
+	_ = compileSpecSource(shared, exe: stagedExecutable(made.path, name: "program", target: hostTarget()), test: SpecTest.make("tiers"), program: CaseProgram.make(libraryTierSource.clone(), declaration: CaseDeclaration.undeclared), options: specCaseOptions(shared.blankOptions(), test: SpecTest.make("tiers"), verifies: false), errs: errs)
 	made.ended()
 	if errs.count() != 1 or errs.get(0).code != libraryTierRefusal 'refused'
 		panic("the case of the program's tier, compiled after the same source in the library tier, reports {joinErrors(errs)}, not {libraryTierRefusal} alone")
@@ -524,8 +521,7 @@ test 'an error sited in a module whose key found an entry is a fault of the key,
 	empty.count(0)
 	empty.count(0)
 	empty.count(0)
-	work.found = CachedEntry.of(SealedFile.make("", text: String.from(empty.bytes), unchecked: project.CountList.create(0), digest: table.Digest.none(), start: 0), checked: true)
-	if not work.found.isSome() then panic("an entry of a function table, a unit, facts, reads and the runtime's facts of no bytes does not read as one")
+	work.found = FoundEntry.hit(try CachedEntry.of(SealedFile.make("", text: String.from(empty.bytes), unchecked: project.CountList.create(0), digest: table.Digest.none(), start: 0), checked: true) otherwise panic("an entry of a function table, a unit, facts, reads and the runtime's facts of no bytes does not read as one"))
 	try holdErrorsToEntry(work, errs: erredIn(erringModule + 1), mark: 0) otherwise panic("an error sited in another module is a fault of the key of the module that reported it")
 	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 1) otherwise panic("an error before the task's mark is the task's")
 	try holdErrorsToEntry(work, errs: erredIn(erringModule), mark: 0) otherwise (fault) 'fault'
@@ -972,7 +968,7 @@ function linkOnlyOptions(made TestDirectory, name String) returns Options
 		source.appendString("{signature}\n{cacheFixtureBody(p, entry: entry)}end '{entry.name}'\n\n")
 	end 'entries'
 	try File.writeText(runtime.join("cache.maxon"), content: String.from(source)) otherwise panic("the cache test runtime cannot be written")
-	options.home.runtime = Option.some(runtime.path.clone())
+	options.home.runtime = ast.HomePath.located(runtime.path.clone())
 	return options
 end 'linkOnlyOptions'
 
@@ -1159,16 +1155,21 @@ test 'a build done again for a prediction it took wrongly keeps the records that
 	table.assertEqStr(kept.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the records of the builds that speculate, against those of the builds that do not")
 end 'a build done again for a prediction it took wrongly keeps the records that a build which takes none keeps'
 
+union TestLibrary
+	chosen(home ast.Home)
+	standard
+end 'TestLibrary'
+
 // expectRefused builds the program of modules, gives each of edits, and holds the build on the cache to the errors of one that keeps
 // nothing, which are errors in number, and to running compiles compiles. library is the home whose library the program is built with,
 // where it is not the small one of a test (stagedHome).
-function expectRefused(use String, modules BesideModules, edits ModuleEdits, errors Count, compiles Count, library Option with ast.Home = Option.none)
+function expectRefused(use String, modules BesideModules, edits ModuleEdits, errors Count, compiles Count, library TestLibrary = TestLibrary.standard)
 	var made = TestDirectory.make(use, of: "layered")
 	var options = cachedOptions(made, name: "cache")
 	var anew = uncachedOptions(made)
 	match library 'home'
-		some(home) then anew.home = home.clone()
-		none then break
+		chosen(home) then anew.home = home.clone()
+		standard then break
 	end 'home'
 	options.home = anew.home.clone()
 	let program = LayeredProgram.of(made, modules: modules)
@@ -1238,8 +1239,8 @@ end 'lendingModules'
 // so that a build that keeps nothing refuses user as one that restores rows does.
 test 'a build of a refused module refuses the use of a field default of a module above it, and of its own, as a build that keeps nothing'
 	let leavesOut = ModuleEdit.make("user", before: "\t\tlet xs = rows.numbers(1)\n\t\tlet h = Self\{n: 1, at: rows.walk(xs)\}\n", after: "\t\tlet h = Self\{n: 1\}\n")
-	expectRefused("cache-lends-above", modules: lendingModules(), edits: [ModuleEdit.make("base", before: "\treturn 1\n", after: "\treturn \"one\"\n"), leavesOut.clone()], errors: 2, compiles: 1, library: Option.some(checkoutHome()))
-	expectRefused("cache-lends-own", modules: lendingModules(), edits: [ModuleEdit.make("rows", before: "\treturn 2\n", after: "\treturn \"two\"\n"), leavesOut.clone()], errors: 2, compiles: 1, library: Option.some(checkoutHome()))
+	expectRefused("cache-lends-above", modules: lendingModules(), edits: [ModuleEdit.make("base", before: "\treturn 1\n", after: "\treturn \"one\"\n"), leavesOut.clone()], errors: 2, compiles: 1, library: TestLibrary.chosen(checkoutHome()))
+	expectRefused("cache-lends-own", modules: lendingModules(), edits: [ModuleEdit.make("rows", before: "\treturn 2\n", after: "\treturn \"two\"\n"), leavesOut.clone()], errors: 2, compiles: 1, library: TestLibrary.chosen(checkoutHome()))
 end 'a build of a refused module refuses the use of a field default of a module above it, and of its own, as a build that keeps nothing'
 
 // StoredRecord is a kind and key that the store of a build cache indexes, the length of its newest record, and the digest of
@@ -1271,13 +1272,9 @@ function kindAmong(kind SealedKind, kinds SealedKinds) returns bool
 	return false
 end 'kindAmong'
 
-// storedDigest is the digest of the contents that a get of the record of kind under key in index reads, held to it as it is
-// read; or none where every record of the key is broken.
-function storedDigest(index StoreIndex, kind SealedKind, key table.Digest) returns Option with table.Digest
-	return match consumes storeGet(index, store: Option.none, kind: kind, key: key, now: Option.none, check: ContentsCheck.onRead) 'get'
-		some(file) gives Option.some(file.digest.clone())
-		none gives Option.none
-	end 'get'
+function storedDigest(index StoreIndex, kind SealedKind, key table.Digest) returns table.Digest throws Miss
+	let file = try storeGet(index, store: HeldStore.unopened, kind: kind, key: key, now: CacheClock.unknown, check: ContentsCheck.onRead)
+	return file.digest.clone()
 end 'storedDigest'
 
 // StoredRecords are the kinds and keys of some kinds that the store of a build cache indexes, each once.
@@ -1292,10 +1289,7 @@ type StoredRecords
 			if not kindAmong(record.kind, kinds: kinds) or stored.holds(record.kind, key: record.key) then continue 'records'
 			let locators = index.locatorsOf(record.kind, key: record.key)
 			let newest = try locators.get(0) otherwise panic("the store indexes {recordName(record.kind, key: record.key)} at no place")
-			let digest = match consumes storedDigest(index, kind: record.kind, key: record.key) 'digest'
-				some(d) gives d
-				none gives panic("the store's {recordName(record.kind, key: record.key)} reads as a miss")
-			end 'digest'
+			let digest = try storedDigest(index, kind: record.kind, key: record.key) otherwise panic("the store's {recordName(record.kind, key: record.key)} reads as a miss")
 			stored.held.push(StoredRecord.make(record.kind, key: record.key, length: newest.length, digest: digest))
 		end 'records'
 		return stored
@@ -1334,12 +1328,11 @@ type StoredRecords
 		var faults = ast.StringList.create(0)
 		for record in held 'held'
 			let name = recordName(record.kind, key: record.key)
-			let read = storedDigest(index, kind: record.kind, key: record.key)
-			if not read.isSome() 'missing'
+			let read = try storedDigest(index, kind: record.kind, key: record.key) otherwise 'missing'
 				faults.push("{what} left no whole record of {name}")
 				continue 'held'
 			end 'missing'
-			if not read.unwrap().equals(record.digest) then faults.push("{what} left {name} with other contents than the cold build wrote")
+			if not read.equals(record.digest) then faults.push("{what} left {name} with other contents than the cold build wrote")
 		end 'held'
 		return faults
 	end 'unlike'
@@ -1386,14 +1379,8 @@ end 'CacheChange'
 
 // changeFunctionName changes the first byte of the function table of the entry whose record is at.
 function changeFunctionName(record StoreRecord)
-	let file = match consumes wholeRecord([record.at.clone()], kind: SealedKind.entry, key: record.key, check: ContentsCheck.onRead) 'record'
-		some(held) gives held
-		none gives panic("the store's entry {record.key.hex()} is broken before the test breaks it")
-	end 'record'
-	let entry = match consumes CachedEntry.of(file, checked: true) 'entry'
-		some(held) gives held
-		none gives panic("the store's entry {record.key.hex()} is not laid out as one")
-	end 'entry'
+	let file = try wholeRecord([record.at.clone()], kind: SealedKind.entry, key: record.key, check: ContentsCheck.onRead) otherwise panic("the store's entry {record.key.hex()} is broken before the test breaks it")
+	let entry = try CachedEntry.of(file, checked: true) otherwise panic("the store's entry {record.key.hex()} is not laid out as one")
 	if entry.functions.start == entry.functions.finish then return
 	changeByte(record.at.segment, place: try record.at.offset + entry.functions.start otherwise panic("a record past memory"))
 end 'changeFunctionName'
@@ -1653,7 +1640,7 @@ test 'a program built twice in the directory of temporary files grows a build ca
 	let cache = InsideCache.make("cache-temporary")
 	var options = made.process.options(checkoutHome(), cache: TestCache.dedicated(cache.modules.clone()))
 	options.answersErrors = true
-	options.cacheTemporary = Option.some(made.root.path.clone())
+	options.cacheTemporary = CacheTemporary.chosen(made.root.path.clone())
 	_ = loweredBuilding(made, path: writtenProgram(made, run: "first"), options: options)
 	let afterFirst = cachedNames(cache.modules).count()
 	let second = loweredBuilding(made, path: writtenProgram(made, run: "second"), options: options)
@@ -1679,7 +1666,7 @@ test 'a delivered build to an output in the directory of temporary files keeps a
 	let cache = InsideCache.make("cache-record")
 	var options = linkOnlyOptions(made, name: "cache")
 	options.deliversBuild = true
-	options.cacheTemporary = Option.some(made.root.path.clone())
+	options.cacheTemporary = CacheTemporary.chosen(made.root.path.clone())
 	let program = writtenProgram(made, run: "built")
 	let exe = stagedExecutable(made.path, name: "program", target: hostTarget())
 	let outside = cache.folder(buildRecordsFolder)
@@ -1752,7 +1739,7 @@ typealias BesideModules = Array with BesideModule
 // expectEdits builds the program of base and top, whose main is main, and of the modules of beside, then for each edit the program
 // with that edit alone, with and without debug info, and stops the test with what faultOf says of each. The build that keeps nothing
 // holds what each task reads to the surfaces of the modules (readRule).
-function expectEdits(use String, base String, top String, main String, edits Array with BaseEdit, shared Option with SharedRuntime = Option.none, beside BesideModules = BesideModules.create(0))
+function expectEdits(use String, base String, top String, main String, edits Array with BaseEdit, shared RuntimeShare = RuntimeShare.independent, beside BesideModules = BesideModules.create(0))
 	var made = TestDirectory.make(use, of: "layered")
 	let program = LayeredProgram.make(made)
 	for module in beside 'beside'
@@ -1763,8 +1750,8 @@ function expectEdits(use String, base String, top String, main String, edits Arr
 	program.write(layeredMain, text: main)
 	let anew = uncachedOptions(made)
 	let runtime = match shared 'runtime'
-		some(prepared) gives prepared.clone()
-		none gives editRuntime(anew)
+		shared(prepared) gives prepared.clone()
+		independent gives editRuntime(anew)
 	end 'runtime'
 	var faults = ast.StringList.create(0)
 	for debugInfo in [true, false] 'spans'
@@ -1932,7 +1919,7 @@ end 'an edit of stored code past the first line of its declaration, or in a case
 
 test 'a test of the runtime and the runtime compiled alone keep one unit of it under their one key'
 	var made = TestDirectory.make("cache-runtime", of: "runtime")
-	let corpus = checkoutHome().tests.clone().unwrap()
+	let corpus = foundTier(checkoutHome().tests)
 	let tested = FilePath.joinedSpelling(FilePath.joinedSpelling(corpus, name: "runtime"), name: "a-wipe-zeroes-what-the-calls-left-below-the-stack.maxon")
 	for debugInfo in [true, false] 'spans'
 		var options = made.process.options(checkoutHome(), cache: TestCache.dedicated(made.madeBelow("cache-{debugInfo}")))
@@ -2080,7 +2067,7 @@ test 'an unexported member that the language finds by its own name is read by th
 	var read = [rangeMember]
 	for program in languageReads() 'reads'
 		read.push(program.member.clone())
-		expectEdits("cache-language", base: program.base, top: program.top, main: main, edits: [BaseEdit.make("an edit of the member '{program.member}'", before: program.before, after: program.after, remakesTop: true)], shared: Option.some(runtime.clone()))
+		expectEdits("cache-language", base: program.base, top: program.top, main: main, edits: [BaseEdit.make("an edit of the member '{program.member}'", before: program.before, after: program.after, remakesTop: true)], shared: RuntimeShare.shared(runtime.clone()))
 	end 'reads'
 	process.ended()
 	for member in check.languageMembers() 'members'
@@ -2218,7 +2205,7 @@ function linkedRuntimeOptions(made TestDirectory, held LinkedRuntime) returns Op
 end 'linkedRuntimeOptions'
 
 // uncachedRuntimeOptions are the options of a build that keeps nothing, over the runtime at runtime.
-function uncachedRuntimeOptions(made TestDirectory, consumes runtime Option with String) returns Options
+function uncachedRuntimeOptions(made TestDirectory, consumes runtime ast.HomePath) returns Options
 	var options = made.process.options(stagedHome(made), cache: TestCache.cold)
 	options.answersErrors = true
 	options.home.runtime = runtime

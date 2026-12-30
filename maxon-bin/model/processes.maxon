@@ -30,6 +30,72 @@ function processIndexOf(at Count) returns ProcessIndex
 	return try at as ProcessIndex otherwise panic("model: a process past the most Linux makes")
 end 'processIndexOf'
 
+// ParentOf is the process that a child is the child of, which one that was left by all that could reap it has none of.
+union ParentOf
+	parentless
+	parent(index ProcessIndex)
+
+	function index() returns ProcessIndex throws Miss
+		return match self 'child'
+			parent(index) gives index
+			parentless throws Miss.notFound
+		end 'child'
+	end 'index'
+
+	function isParented() returns bool
+		return match self 'child'
+			parent gives true
+			parentless gives false
+		end 'child'
+	end 'isParented'
+
+	function isProcess(wanted ProcessIndex) returns bool
+		return match self 'child'
+			parent(index) gives index == wanted
+			parentless gives false
+		end 'child'
+	end 'isProcess'
+end 'ParentOf'
+
+// Reaped is whether a wait has reaped a process, and whose.
+union Reaped
+	unreaped
+	reapedBy(index ProcessIndex)
+
+	function isReapedBy(wanted ProcessIndex) returns bool
+		return match self 'process'
+			reapedBy(index) gives index == wanted
+			unreaped gives false
+		end 'process'
+	end 'isReapedBy'
+end 'Reaped'
+
+// JobNotice is the status of a process's stop or continue that no wait has taken yet, where there is one.
+union JobNotice
+	settled
+	pending(status Count)
+
+	// A wait with WNOWAIT reports the status without consuming it.
+	function status() returns Count throws Miss
+		return match self 'notice'
+			settled throws Miss.notFound
+			pending(status) gives status
+		end 'notice'
+	end 'status'
+end 'JobNotice'
+
+// Assignment is when a process's pid was given to it, by the stamp of the race oracle, which only a run that watches for races takes.
+union Assignment
+	unstamped
+	stampedAt(stamp Count)
+end 'Assignment'
+
+// ReaperThread is the thread that takes over the children that a departing thread leaves, where one does.
+union ReaperThread
+	noReaper
+	thread(index ThreadIndex)
+end 'ReaperThread'
+
 // A pid can be assigned again while a pidfd or a wait still names this entry.
 type Child
 	var id as Count
@@ -43,24 +109,29 @@ type Child
 	var resources = ChildResources.none()
 	var main as ThreadIndex
 	var birthParent as ProcessIndex
-	var parent as Option with ProcessIndex
-	var reapedBy = Option.none as Option with ProcessIndex
+	var parent as ParentOf
+	var reapedBy = Reaped.unreaped
 	var creator as ThreadIndex
 	var vfork as bool
 	var state as ChildState
 	var step as ExitStep
 	var status as Count
 	var leaderStatus as Count
-	var jobNotice = Option.none as Option with Count
+	var jobNotice = JobNotice.settled
 	// A zombie's stat still reports just its waited children. RUSAGE_BOTH adds the process itself at wait.
 	var exitCpu = ProcessCpu.of(0, kernel: 0)
 	var usage = ResourceUsage.empty()
 	var pidfds as ObjectIndexes
-	var assigned as Option with Count
+	var assigned as Assignment
 
 	static function make(id Count, parent ProcessIndex, main ThreadIndex, creator ThreadIndex, vfork bool) returns Child
-		return Child{id: id, pgid: firstProcessId, sid: initialSession, subreaper: false, execed: false, main: main, birthParent: parent, parent: Option.some(parent), creator: creator, vfork: vfork, state: ChildState.live, step: ExitStep.running, status: 0, leaderStatus: 0, pidfds: ObjectIndexes.create(0), assigned: Option.none}
+		return Child{id: id, pgid: firstProcessId, sid: initialSession, subreaper: false, execed: false, main: main, birthParent: parent, parent: ParentOf.parent(parent), creator: creator, vfork: vfork, state: ChildState.live, step: ExitStep.running, status: 0, leaderStatus: 0, pidfds: ObjectIndexes.create(0), assigned: Assignment.unstamped}
 	end 'make'
+
+	// isMemberOf is whether the process is in a group, which one that has been reaped is not.
+	function isMemberOf(group Count) returns bool
+		return state != ChildState.reaped and pgid == group
+	end 'isMemberOf'
 end 'Child'
 
 extension System
@@ -70,12 +141,12 @@ extension System
 	end 'addChild'
 
 	// Linux kernel/exit.c forget_original_parent splices the departing thread's list onto the survivor's tail.
-	function passChildren(mutates self, parent ProcessIndex, from ThreadIndex, toThread Option with ThreadIndex, adopter Option with ProcessIndex) returns ProcessIndexes
+	function passChildren(mutates self, parent ProcessIndex, from ThreadIndex, toThread ReaperThread, adopter ParentOf) returns ProcessIndexes
 		var kept = ProcessIndexes.create(0)
 		var moved = ProcessIndexes.create(0)
 		for index in childOrder 'siblings'
 			let child = table.itemAt(children, at: index as Count)
-			if not child.parent.holds(parent) or child.creator != from or child.state == ChildState.reaped 'stays'
+			if not child.parent.isProcess(parent) or child.creator != from or child.state == ChildState.reaped 'stays'
 				kept.push(index)
 				continue 'siblings'
 			end 'stays'
@@ -83,12 +154,15 @@ extension System
 			let at = index as ElementIndex
 			if at >= children.count() then panic("model: missing adopted child")
 			children.get(at).parent = adopter.clone()
-			if toThread.isSome() then children.get(at).creator = toThread.clone().unwrap()
+			match toThread 'survivor'
+				thread(survivor) then children.get(at).creator = survivor
+				noReaper then break
+			end 'survivor'
 			// A vfork completion can resume only the original caller.
 			children.get(at).vfork = false
 		end 'siblings'
 		if not moved.isEmpty() 'splice'
-			if adopter.isSome() then kept.append(moved.clone())
+			if adopter.isParented() then kept.append(moved.clone())
 			childOrder = kept
 		end 'splice'
 		return moved
@@ -97,9 +171,8 @@ end 'System'
 
 extension Machine
 	function noteRelease(mutates self, pid Count)
-		let found = self.childById(pid)
-		if not found.isSome() then return
-		let slot = found.unwrap() as ElementIndex
+		let found = try self.childById(pid) otherwise return
+		let slot = found as ElementIndex
 		if slot >= system.children.count() then panic("model: release of an unknown child")
 		if system.children.get(slot).birthParent == processAt then system.children.get(slot).released = true
 	end 'noteRelease'
@@ -112,22 +185,22 @@ extension Machine
 		(try system.children.get(processAt as ElementIndex) otherwise panic("model: a missing caller of execve")).servesRun = true
 	end 'noteImage'
 
-	function childById(id Count) returns Option with ProcessIndex
+	function childById(id Count) returns ProcessIndex throws Miss
 		for (at, child) in system.children.enumerated() 'children'
-			if child.id == id and child.state != ChildState.reaped then return Option.some(processIndexOf(at as Count))
+			if child.id == id and child.state != ChildState.reaped then return processIndexOf(at as Count)
 		end 'children'
-		return Option.none
+		throw Miss.notFound
 	end 'childById'
 
-	function taskById(id Count) returns Option with ThreadIndex
+	function taskById(id Count) returns ThreadIndex throws Miss
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
 			let t = threadAt(thread, slots: system.threads, current: current, index: index)
 			if t.tid != id then continue 'threads'
 			let child = table.itemAt(system.children, at: t.process as Count)
-			if child.state != ChildState.reaped and (t.live() or index == child.main) then return Option.some(index)
+			if child.state != ChildState.reaped and (t.live() or index == child.main) then return index
 		end 'threads'
-		return Option.none
+		throw Miss.notFound
 	end 'taskById'
 
 	// A reaped leader's number remains allocated while a member still names the group or session.
@@ -155,7 +228,7 @@ extension Machine
 		let parent = table.itemAt(system.children, at: processAt as Count)
 		child.pgid = parent.pgid
 		child.sid = parent.sid
-		if memory.races.watching then child.assigned = Option.some(memory.races.stamp)
+		if memory.races.watching then child.assigned = Assignment.stampedAt(memory.races.stamp)
 		system.addChild(child)
 		return id
 	end 'registerChild'

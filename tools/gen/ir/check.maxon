@@ -64,7 +64,7 @@ function check(t Table) throws Problem
 	for o in t.ops 'ops'
 		if names.contains(o.name) then throw Problem.twice(o.line, op: o.name.clone())
 		names.push(o.name.clone())
-		if o.term and o.result.isSome() then throw Problem.terminatorValue(o.line, op: o.name.clone())
+		if o.term and o.result.isWritten() then throw Problem.terminatorValue(o.line, op: o.name.clone())
 		let recordFields = termFields() if o.term else instrFields()
 		var usedFields = StringArray.create(0)
 		var usedNames = StringArray.create(0)
@@ -86,7 +86,7 @@ function check(t Table) throws Problem
 			if x.kind == Kind.moreEdgeArgs and not kindIsBefore(o, at: i, kind: Kind.edgeArgs) then throw Problem.moreEdgeArgsAlone(x.line, op: o.name.clone(), x: x.name.clone())
 			if isEdgeArgs(x) and (i == 0 or kindBefore(o, at: i) != Kind.block) then throw Problem.edgeNoBlock(x.line, op: o.name.clone(), x: x.name.clone())
 			try checkFlag(t, o: o, x: x)
-			if (optional(x) or x.kind == Kind.flag or pooled(x)) != x.text.isSome() then throw Problem.textRule(x.line, op: o.name.clone(), x: x.name.clone())
+			if (optional(x) or x.kind == Kind.flag or pooled(x)) != x.text.isWritten() then throw Problem.textRule(x.line, op: o.name.clone(), x: x.name.clone())
 			if not o.text.contains("\{{x.name}\}") then throw Problem.unprinted(x.line, op: o.name.clone(), x: x.name.clone())
 		end 'operands'
 		for name in printedOperands(try templateParts(o.text, line: o.line)) 'printed'
@@ -110,8 +110,8 @@ function checkAddresses(t Table) throws Problem
 			drops then isEdges = false
 			edges then isEdges = true
 			makes(orKeeps) then try checkAddressResult(o, operand: orKeeps)
-			keeps(operand) then try checkAddressResult(o, operand: Option.some(operand.clone()))
-			offsets(operand) then try checkAddressResult(o, operand: Option.some(operand.clone()))
+			keeps(operand) then try checkAddressResult(o, operand: tsv.CellText.written(operand.clone()))
+			offsets(operand) then try checkAddressResult(o, operand: tsv.CellText.written(operand.clone()))
 			byCase(of, cases) then try checkAddressCases(t, o: o, of: of, cases: cases)
 		end 'flow'
 		if isEdges != passesArgs then throw Problem.addressEdges(o.line, op: o.name.clone())
@@ -120,15 +120,15 @@ function checkAddresses(t Table) throws Problem
 	end 'ops'
 end 'checkAddresses'
 
-function checkAddressResult(o Op, operand Option with String) throws Problem
-	if not o.result.isSome() then throw Problem.addressNoValue(o.line, op: o.name.clone())
-	if not operand.isSome() then return
-	let name = operand.clone().unwrap()
+function checkAddressResult(o Op, operand tsv.CellText) throws Problem
+	if not o.result.isWritten() then throw Problem.addressNoValue(o.line, op: o.name.clone())
+	if not operand.isWritten() then return
+	let name = operand.held("an operand")
 	if regClass(try operandOf(o, name: name)) != RegClass.one then throw Problem.addressOperand(o.line, op: o.name.clone(), x: name)
 end 'checkAddressResult'
 
 function checkAddressCases(t Table, o Op, of String, cases CaseFlows) throws Problem
-	try checkAddressResult(o, operand: Option.none)
+	try checkAddressResult(o, operand: tsv.CellText.unwritten)
 	let by = try operandOf(o, name: of)
 	if by.kind != Kind.enum then throw Problem.addressOperand(o.line, op: o.name.clone(), x: of.clone())
 	for c in cases 'cases'
@@ -157,10 +157,10 @@ end 'loneRegisters'
 function checkCells(t Table) throws Problem
 	for o in t.ops 'ops'
 		for x in o.operands 'operands'
-			if not x.field.isSome() then throw Problem.noField(x.line, op: o.name.clone(), x: x.name.clone())
+			if not x.field.isWritten() then throw Problem.noField(x.line, op: o.name.clone(), x: x.name.clone())
 			let isEnum = x.kind == Kind.enum
-			if isEnum and not x.enumName.isSome() then throw Problem.noEnum(x.line, op: o.name.clone(), x: x.name.clone())
-			if not x.enumName.isSome() then continue 'operands'
+			if isEnum and not x.enumName.isWritten() then throw Problem.noEnum(x.line, op: o.name.clone(), x: x.name.clone())
+			if not x.enumName.isWritten() then continue 'operands'
 			let enumName = x.required(OperandCell.enumName)
 			if not isEnum then throw Problem.enumOfNoEnum(x.line, op: o.name.clone(), x: x.name.clone(), enumName: enumName)
 			let wanted = enumName.clone()
@@ -172,7 +172,7 @@ end 'checkCells'
 // checkCount refuses an operand at i whose count is no field a list or a frame box can have, or a list with none.
 function checkCount(o Op, x Operand, at Count, mutates usedFields StringArray, mutates usedNames StringArray) throws Problem
 	let isListKind = x.kind == Kind.regs or x.kind == Kind.cases or x.kind == Kind.edgeArgs
-	if not x.count.isSome() 'none'
+	if not x.count.isWritten() 'none'
 		if isListKind then throw Problem.listNoCount(x.line, op: o.name.clone(), x: x.name.clone())
 		return
 	end 'none'
@@ -190,14 +190,14 @@ end 'checkCount'
 // it needs one.
 function checkFlag(t Table, o Op, x Operand) throws Problem
 	let needsFlag = x.kind == Kind.flag or x.kind == Kind.errorReg
-	if not needsFlag and not x.flag.isSome() then return
+	if not needsFlag and not x.flag.isWritten() then return
 	let flag = try flagOf(o, x: x)
 	if not hasFlag(t, name: flag) or (not needsFlag and x.kind != Kind.fail) then throw Problem.flag(x.line, op: o.name.clone(), x: x.name.clone(), flag: flag)
 end 'checkFlag'
 
 // flagOf is the flag an operand names, and refuses one that names none.
 function flagOf(o Op, x Operand) returns String throws Problem
-	if not x.flag.isSome() then throw Problem.noFlag(x.line, op: o.name.clone(), x: x.name.clone())
+	if not x.flag.isWritten() then throw Problem.noFlag(x.line, op: o.name.clone(), x: x.name.clone())
 	return x.required(OperandCell.flag)
 end 'flagOf'
 
@@ -261,7 +261,7 @@ end 'boxWordsOf'
 
 // optional is whether an operand may be absent from an instruction.
 function optional(x Operand) returns bool
-	return x.kind == Kind.routine or x.kind == Kind.errorReg or (x.kind == Kind.fail and x.flag.isSome()) or (x.kind == Kind.int and x.text.isSome())
+	return x.kind == Kind.routine or x.kind == Kind.errorReg or (x.kind == Kind.fail and x.flag.isWritten()) or (x.kind == Kind.int and x.text.isWritten())
 end 'optional'
 
 // usesPool is whether an operand indexes a pool of the function, which only the builder appends to.
@@ -348,15 +348,15 @@ end 'hasFlag'
 // goesUnread is whether an instruction goes where nothing reads its value. A terminator never does.
 function goesUnread(o Op) returns bool
 	return match o.unread 'unread'
-		some(u) gives u == Unread.goes
-		none gives false
+		written(u) gives u == Unread.goes
+		unwritten gives false
 	end 'unread'
 end 'goesUnread'
 
 // opEffects are the effects of an operation, with Fails for one that can fail.
 function opEffects(o Op) returns StringArray
 	var out = o.effects.clone()
-	if failOperand(o).isSome() then out.push(failsEffect)
+	if hasFailOperand(o) then out.push(failsEffect)
 	return out
 end 'opEffects'
 
@@ -425,20 +425,21 @@ function operandOf(o Op, name String) returns borrowed Operand throws Problem
 	throw Problem.noOperand(o.line, op: o.name.clone(), x: name.clone())
 end 'operandOf'
 
+// lastBefore is the place of the last operand of the kind before at.
+function lastBefore(o Op, at Count, want Kind) returns Count throws Miss
+	var i = at
+	while i > 0 'back'
+		i = i - 1
+		if (try o.operands.get(i) otherwise panic("ir: an operand past its operation")).kind == want then return i
+	end 'back'
+	throw Miss.notFound
+end 'lastBefore'
+
 // listBefore is the list that a moreRegs or a moreEdgeArgs operand at i continues: the nearest one before it of the kind it
 // follows.
 function listBefore(o Op, at Count) returns borrowed Operand
 	let want = Kind.edgeArgs if (try o.operands.get(at) otherwise panic("ir: an operand past its operation")).kind == Kind.moreEdgeArgs else Kind.regs
-	var found as Option with Count
-	found = Option.none
-	for (j, y) in o.operands.enumerated() 'before'
-		if j >= at then break 'before'
-		if y.kind == want then found = Option.some(j as Count)
-	end 'before'
-	let list = match consumes found 'found'
-		some(j) gives j
-		none panic("ir: {o.name} continues no list")
-	end 'found'
+	let list = try lastBefore(o, at: at, want: want) otherwise panic("ir: {o.name} continues no list")
 	return try o.operands.get(list) otherwise panic("ir: a list past its operation")
 end 'listBefore'
 

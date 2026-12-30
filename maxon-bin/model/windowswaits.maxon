@@ -22,14 +22,34 @@ let winTimerUnitNanos = 100 as Count
 
 typealias WindowsWaitables = Array with WindowsWaitable
 
+// EventName is the name of a Windows event, where it has one.
+union EventName
+	unnamed
+	named(name String)
+
+	function isNamed(wanted String) returns bool
+		return match self 'event'
+			named(name) gives name == wanted
+			unnamed gives false
+		end 'event'
+	end 'isNamed'
+
+	function text() returns String throws Miss
+		return match self 'event'
+			named(name) gives name.clone()
+			unnamed throws Miss.notFound
+		end 'event'
+	end 'text'
+end 'EventName'
+
 type WindowsWaitable
-	var name as Option with String
+	var name as EventName
 	var manual as bool
 	var signalled as bool
 	var due as Deadline
 
-	static function make(consumes name Option with String, manual bool, signalled bool) returns WindowsWaitable
-		return WindowsWaitable{name: name, manual: manual, signalled: signalled, due: Deadline.none}
+	static function make(consumes name EventName, manual bool, signalled bool) returns WindowsWaitable
+		return WindowsWaitable{name: name, manual: manual, signalled: signalled, due: Deadline.endless}
 	end 'make'
 end 'WindowsWaitable'
 
@@ -46,57 +66,65 @@ union WindowsWait
 		end 'wait'
 	end 'isPort'
 
-	function portRequest(id Count) returns Option with WinPortRequest
+	function isPortAt(id Count) returns bool
 		return match self 'wait'
-			objects gives Option.none
-			port(at, entries, count, removed) gives Option.some(WinPortRequest.make(entries, count: count, removed: removed)) if id == at else Option.none
+			objects gives false
+			port(at, _, _, _) gives id == at
+		end 'wait'
+	end 'isPortAt'
+
+	function portRequest(id Count) returns WinPortRequest throws Miss
+		if not self.isPortAt(id) then throw Miss.notFound
+		return match self 'wait'
+			objects throws Miss.notFound
+			port(_, entries, count, removed) gives WinPortRequest.make(entries, count: count, removed: removed)
 		end 'wait'
 	end 'portRequest'
 end 'WindowsWait'
 
 extension ModelThread
-	function windowsRequest() returns Option with WindowsWait
-		if not self.sleepsOn() then return Option.none
+	function windowsRequest() returns WindowsWait throws Miss
+		if not self.sleepsOn() then throw Miss.notFound
 		return match consumes self.waitCopy().on.clone() 'wait'
-			windows(wait) gives Option.some(wait)
+			windows(wait) gives wait
 			vfork or
 			child or
 			futex or
 			lockPi or
 			sleep or
-			remade gives Option.none
+			remade throws Miss.notFound
 		end 'wait'
 	end 'windowsRequest'
 end 'ModelThread'
 
 extension Machine
 	function windowsDeadline(millis Count) returns Deadline
-		if millis == winInfinite then return Deadline.none
-		return Deadline.some(system.clock.after(ir.wrapMul(millis, b: nanosPerMilli)))
+		if millis == winInfinite then return Deadline.endless
+		return Deadline.at(system.clock.after(ir.wrapMul(millis, b: nanosPerMilli)))
 	end 'windowsDeadline'
 
-	function windowsEventName(mutates self, address Count) returns Option with String
-		if address == 0 then return Option.none
+	function windowsEventName(mutates self, address Count) returns String throws Miss
+		if address == 0 then throw Miss.notFound
 		var bytes = ByteArray.create(0)
 		for i in 0 upto winMaxEventName 'units'
 			let unit = self.load(wideAt(address, index: i), width: ir.RawWidth.width16)
-			if unit == 0 then return Option.some(String.from(bytes))
+			if unit == 0 then return String.from(bytes)
 			if unit > asciiLast 'unicode'
 				self.gap(GapKind.unmodelled, what: "a non-ASCII Windows event name")
-				return Option.none
+				throw Miss.notFound
 			end 'unicode'
 			bytes.push(unit as Byte)
 		end 'units'
 		self.gap(GapKind.unmodelled, what: "a Windows event name past MAX_PATH")
-		return Option.none
+		throw Miss.notFound
 	end 'windowsEventName'
 
-	function windowsNamedEvent(name String) returns Option with Count
+	function windowsNamedEvent(name String) returns Count throws Miss
 		for (at, item) in process.windows.waitables.enumerated() 'names'
-			if not item.name.isSome() or item.name.clone().unwrap() != name then continue 'names'
-			if process.windows.handles.holds(WinObject.event(at as Count)) then return Option.some(at as Count)
+			if not item.name.isNamed(name) then continue 'names'
+			if process.windows.handles.holds(WinObject.event(at as Count)) then return at as Count
 		end 'names'
-		return Option.none
+		throw Miss.notFound
 	end 'windowsNamedEvent'
 
 	function winCreateEventW(mutates self, args Words) returns Count
@@ -104,13 +132,12 @@ extension Machine
 			self.gap(GapKind.unmodelled, what: "CreateEventW with security attributes")
 			return 0
 		end 'security'
-		let name = self.windowsEventName(argumentAt(args, at: 3))
+		let name = try EventName.named(try self.windowsEventName(argumentAt(args, at: 3))) otherwise EventName.unnamed
 		if self.halted() then return 0
-		if name.isSome() 'named'
-			let found = self.windowsNamedEvent(name.clone().unwrap())
-			if found.isSome() 'existing'
+		if let text = try name.text() 'named'
+			if let found = try self.windowsNamedEvent(text) 'existing'
 				thread.lastError = winEventExists
-				return process.windows.handles.open(WinObject.event(found.unwrap()))
+				return process.windows.handles.open(WinObject.event(found))
 			end 'existing'
 		end 'named'
 		let manual = (argumentAt(args, at: 1) and cIntMask) != 0
@@ -127,17 +154,13 @@ extension Machine
 			self.gap(GapKind.unmodelled, what: "OpenEventW with inheritance or access other than EVENT_MODIFY_STATE")
 			return 0
 		end 'access'
-		let name = self.windowsEventName(argumentAt(args, at: 2))
-		if not name.isSome() then return self.winFailure(winInvalidParameter)
-		let found = self.windowsNamedEvent(name.unwrap())
-		if not found.isSome() then return self.winFailure(winEventMissing)
-		return process.windows.handles.open(WinObject.event(found.unwrap()), canWait: false)
+		let text = try self.windowsEventName(argumentAt(args, at: 2)) otherwise return self.winFailure(winInvalidParameter)
+		let found = try self.windowsNamedEvent(text) otherwise return self.winFailure(winEventMissing)
+		return process.windows.handles.open(WinObject.event(found), canWait: false)
 	end 'winOpenEventW'
 
 	function winSetEvent(mutates self, args Words) returns Count
-		let found = process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.event)
-		if not found.isSome() then return self.winFailure(windowsInvalidHandle)
-		let id = found.unwrap()
+		let id = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.event) otherwise return self.winFailure(windowsInvalidHandle)
 		if not table.itemAt(process.windows.waitables, at: id).signalled 'set'
 			memory.races.sets(Point.of(PointKind.windowsSignal, id: id))
 			self.windowsSignal(id, object: WinObject.event(id))
@@ -147,9 +170,7 @@ extension Machine
 	end 'winSetEvent'
 
 	function winResetEvent(mutates self, args Words) returns Count
-		let found = process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.event)
-		if not found.isSome() then return self.winFailure(windowsInvalidHandle)
-		let id = found.unwrap()
+		let id = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.event) otherwise return self.winFailure(windowsInvalidHandle)
 		self.windowsChange(id, ready: false)
 		return 1
 	end 'winResetEvent'
@@ -161,14 +182,12 @@ extension Machine
 			return self.importGap("CreateWaitableTimerExW with attributes, name, flags {flags:x} or access {access:x}", kind: GapKind.unmodelled)
 		end 'unsupported'
 		let id = process.windows.waitables.count()
-		process.windows.waitables.push(WindowsWaitable.make(Option.none, manual: (flags and winTimerManual) != 0, signalled: false))
+		process.windows.waitables.push(WindowsWaitable.make(EventName.unnamed, manual: (flags and winTimerManual) != 0, signalled: false))
 		return process.windows.handles.open(WinObject.timer(id))
 	end 'winCreateWaitableTimerExW'
 
 	function winSetWaitableTimer(mutates self, args Words) returns Count
-		let found = process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.timer)
-		if not found.isSome() then return self.winFailure(windowsInvalidHandle)
-		let id = found.unwrap()
+		let id = try process.windows.handles.idOfKind(argumentAt(args, at: 0), kind: WinObjectKind.timer) otherwise return self.winFailure(windowsInvalidHandle)
 		let due = self.loadWord(argumentAt(args, at: 1))
 		if self.halted() then return 0
 		if (due != 0 and (due and signBit) == 0) or (argumentAt(args, at: 2) and cIntMask) != 0 or argumentAt(args, at: 3) != 0 or argumentAt(args, at: 4) != 0 or (argumentAt(args, at: 5) and cIntMask) != 0 'unsupported'
@@ -176,16 +195,16 @@ extension Machine
 		end 'unsupported'
 		let nanos = try ir.wrapSub(0, b: due) * winTimerUnitNanos otherwise mostElapsedNanos
 		memory.races.sets(Point.of(PointKind.windowsSignal, id: id))
-		self.windowsChange(id, ready: false, deadline: Deadline.some(system.clock.after(nanos)))
+		self.windowsChange(id, ready: false, deadline: Deadline.at(system.clock.after(nanos)))
 		self.dueMoved()
 		self.timeReached()
 		return 1
 	end 'winSetWaitableTimer'
 
 	function windowsTimerDue() returns Deadline
-		var next = Deadline.none
+		var next = Deadline.endless
 		for (at, item) in process.windows.waitables.enumerated() 'timers'
-			if item.due.isSome() and process.windows.handles.holds(WinObject.timer(at as Count)) then next = earlier(next, b: item.due.clone())
+			if item.due.hasEnd() and process.windows.handles.holds(WinObject.timer(at as Count)) then next = earlier(next, b: item.due.clone())
 		end 'timers'
 		return next
 	end 'windowsTimerDue'
@@ -196,7 +215,7 @@ extension Machine
 			worker or
 			event or
 			port or
-			packet gives Deadline.none
+			packet gives Deadline.endless
 		end 'object'
 	end 'windowsObjectDue'
 
@@ -208,13 +227,13 @@ extension Machine
 	end 'windowsWaitDue'
 
 	function windowsObjectsDue(items WindowsObjects, all bool) returns Deadline
-		var next = Deadline.none
+		var next = Deadline.endless
 		for object in items 'objects'
 			if self.windowsSignalled(object) then continue 'objects'
 			let due = self.windowsObjectDue(object)
 			if all 'all'
-				if not due.isSome() then return Deadline.none
-				if not next.isSome() or next.clone().unwrap() < due.clone().unwrap() then next = due
+				let time = try due.time() otherwise return Deadline.endless
+				if not next.hasEnd() or next.comesBefore(time) then next = due
 			end 'all' else 'any'
 				next = earlier(next, b: due)
 			end 'any'
@@ -223,13 +242,13 @@ extension Machine
 	end 'windowsObjectsDue'
 
 	function windowsPortDue(id Count) returns Deadline
-		var next = Deadline.none
+		var next = Deadline.endless
 		for packet in process.windows.packets 'packets'
 			let due = match packet 'packet'
-				armed(object, port, _) gives self.windowsObjectDue(object) if id == port else Deadline.none
+				armed(object, port, _) gives self.windowsObjectDue(object) if id == port else Deadline.endless
 				idle or
 				assigned or
-				queued gives Deadline.none
+				queued gives Deadline.endless
 			end 'packet'
 			next = earlier(next, b: due)
 		end 'packets'
@@ -250,7 +269,7 @@ extension Machine
 		if changed then self.windowsWake()
 	end 'windowsTimersReached'
 
-	function windowsChange(mutates self, id Count, ready bool, consumes deadline Deadline = Deadline.none)
+	function windowsChange(mutates self, id Count, ready bool, consumes deadline Deadline = Deadline.endless)
 		(try process.windows.waitables.get(id) otherwise panic("model: unknown Windows waitable")).signalled = ready
 		(try process.windows.waitables.get(id) otherwise panic("model: unknown Windows waitable")).due = deadline
 	end 'windowsChange'
@@ -264,16 +283,14 @@ extension Machine
 		return match object 'object'
 			worker(index) gives not threadAt(thread, slots: system.threads, current: current, index: index).live()
 			event or
-			timer gives table.itemAt(process.windows.waitables, at: object.waitableId().unwrap()).signalled
+			timer gives table.itemAt(process.windows.waitables, at: try object.waitableId() otherwise panic("model: an event or a timer that is not waitable")).signalled
 			port or
 			packet gives panic("model: a wait on a port or packet")
 		end 'object'
 	end 'windowsSignalled'
 
 	function windowsConsume(mutates self, object WinObject)
-		let found = object.waitableId()
-		if not found.isSome() then return
-		let id = found.unwrap()
+		let id = try object.waitableId() otherwise return
 		if not table.itemAt(process.windows.waitables, at: id).manual then self.windowsChange(id, ready: false)
 	end 'windowsConsume'
 
@@ -281,7 +298,7 @@ extension Machine
 		let point = match object 'object'
 			worker(index) gives Point.of(PointKind.windowsThread, id: index as Count)
 			event or
-			timer gives Point.of(PointKind.windowsSignal, id: object.waitableId().unwrap())
+			timer gives Point.of(PointKind.windowsSignal, id: try object.waitableId() otherwise panic("model: an event or a timer that is not waitable"))
 			port or
 			packet gives panic("model: acquired a port or packet")
 		end 'object'
@@ -290,34 +307,34 @@ extension Machine
 	end 'windowsAcquire'
 
 	// A wait for all leaves every automatic signal intact until it can take them together.
-	function windowsTryWait(mutates self, request WindowsWait) returns Option with Count
+	function windowsTryWait(mutates self, request WindowsWait) returns Count throws Miss
 		return match request 'request'
-			port gives Option.none
-			objects(items, all) gives self.windowsTryObjects(items, all: all)
+			port throws Miss.notFound
+			objects(items, all) gives try self.windowsTryObjects(items, all: all)
 		end 'request'
 	end 'windowsTryWait'
 
-	function windowsTryObjects(mutates self, items WindowsObjects, all bool) returns Option with Count
+	function windowsTryObjects(mutates self, items WindowsObjects, all bool) returns Count throws Miss
 		for (at, object) in items.enumerated() 'check'
 			let ready = self.windowsSignalled(object)
-			if all and not ready then return Option.none
+			if all and not ready then throw Miss.notFound
 			if not all and ready 'one'
 				self.windowsAcquire(object)
-				return Option.some(at as Count)
+				return at as Count
 			end 'one'
 		end 'check'
-		if not all then return Option.none
+		if not all then throw Miss.notFound
 		for object in items 'take'
 			self.windowsAcquire(object)
 		end 'take'
-		return Option.some(0)
+		return 0
 	end 'windowsTryObjects'
 
 	function windowsWake(mutates self)
 		var sleepers = ThreadIndexes.create(0)
 		for at in 0 upto system.threads.count() 'threads'
 			let index = placeOf(at)
-			if threadAt(thread, slots: system.threads, current: current, index: index).windowsRequest().isSome() then sleepers.push(index)
+			if threadAt(thread, slots: system.threads, current: current, index: index).waitsOnWindows() then sleepers.push(index)
 		end 'threads'
 		while not sleepers.isEmpty() 'wake'
 			var choice = 0 as Count
@@ -326,13 +343,15 @@ extension Machine
 			end 'choices'
 			let index = try sleepers.remove(choice) otherwise panic("model: missing Windows waiter")
 			let candidate = threadAt(thread, slots: system.threads, current: current, index: index)
-			let request = candidate.windowsRequest().unwrap()
+			let request = try candidate.windowsRequest() otherwise panic("model: a Windows waiter with no request")
 			let acting = memory.races.actsAs(index, from: candidate.callPlace)
-			let answer = self.windowsTryWait(request)
+			let answer = try self.windowsTryWait(request) otherwise 'waiting'
+				memory.races.actsAgain(acting)
+				continue 'wake'
+			end 'waiting'
 			memory.races.actsAgain(acting)
-			if not answer.isSome() then continue 'wake'
 			var waiter = self.takeThread(index)
-			_ = waiter.woken(answer.unwrap())
+			_ = waiter.woken(answer)
 			self.putThread(index, given: waiter)
 		end 'wake'
 		self.dueMoved()
@@ -365,9 +384,7 @@ extension Machine
 	function windowsWait(mutates self, handles Words, all bool, millis Count) returns Count
 		var items = WindowsObjects.create(0)
 		for handle in handles 'handles'
-			let found = self.windowsHandle(handle)
-			if not found.isSome() then return self.winFailure(windowsInvalidHandle, result: cIntMask)
-			let held = found.unwrap()
+			let held = try self.windowsHandle(handle) otherwise return self.winFailure(windowsInvalidHandle, result: cIntMask)
 			if not held.canWait then return self.winFailure(winAccessDenied, result: cIntMask)
 			match held.object 'object'
 				port or
@@ -378,8 +395,9 @@ extension Machine
 			end 'object'
 		end 'handles'
 		let request = WindowsWait.objects(items, all: all)
-		let answer = self.windowsTryWait(request)
-		if answer.isSome() then return answer.unwrap()
+		if let answer = try self.windowsTryWait(request) 'answer'
+			return answer
+		end 'answer'
 		if millis == 0 then return winWaitTimeout
 		let deadline = self.windowsDeadline(millis)
 		self.block(Wait.make(WaitOn.windows(request), deadline: deadline, restart: RestartRule.never))

@@ -39,11 +39,15 @@ end 'ZipKind'
 /// Seconds since 1970-01-01 00:00:00 UTC, as the extended timestamp field states them.
 export typealias ZipUnixSeconds = int(-2147483648 to 2147483647)
 
-/// The modification time of the extended timestamp field, none where the entry has no such field.
-export typealias ZipUnixTime = core.Option with ZipUnixSeconds
+/// A figure of an entry that the archive may state.
+export union ZipStated uses T
+	/// The archive states no such figure.
+	unstated
+	stated(value T)
+end 'ZipStated'
 
-/// The Unix mode of an entry, its file type included, none where no Unix writer made the entry.
-export typealias ZipUnixMode = core.Option with ZipShort
+/// The modification time of the extended timestamp field, `unstated` where the entry has no such field.
+export typealias ZipUnixTime = ZipStated with ZipUnixSeconds
 
 /// One entry of an archive's directory, without its content.
 export type ZipEntry
@@ -81,7 +85,7 @@ export type ZipEntry
 	export var comment as ByteArray
 
 	static function empty() returns Self
-		return Self{name: ByteArray.create(0), unicodePath: ZipUnicodePath.none, kind: ZipKind.file, flags: 0, method: 0, crc32: 0, compressedSize: 0, size: 0, dosDate: 0, dosTime: 0, modified: ZipUnixTime.none, madeBy: 0, externalAttributes: 0, headerOffset: 0, extra: ByteArray.create(0), comment: ByteArray.create(0)}
+		return Self{name: ByteArray.create(0), unicodePath: ZipUnicodePath.unstated, kind: ZipKind.file, flags: 0, method: 0, crc32: 0, compressedSize: 0, size: 0, dosDate: 0, dosTime: 0, modified: ZipUnixTime.unstated, madeBy: 0, externalAttributes: 0, headerOffset: 0, extra: ByteArray.create(0), comment: ByteArray.create(0)}
 	end 'empty'
 
 	/// Whether the name and the comment are stated to be UTF-8.
@@ -93,15 +97,16 @@ export type ZipEntry
 	/// has a usable one, and otherwise the stored name.
 	export function judgedName() returns ByteArray
 		match self.unicodePath 'path'
-			some(path) then return path.clone()
-			none then return self.name.clone()
+			stated(path) then return path.clone()
+			unstated then return self.name.clone()
 		end 'path'
 	end 'judgedName'
 
-	/// The mode that the external attributes hold where a Unix writer made the entry.
-	export function unixMode() returns ZipUnixMode
-		if self.madeBy shr zipSystemShift != zipUnixSystem then return ZipUnixMode.none
-		return ZipUnixMode.some((self.externalAttributes shr zipModeShift) as ZipShort)
+	/// The mode that the external attributes hold, its file type included. It is `notFound` where no Unix writer made the
+	/// entry.
+	export function unixMode() returns ZipShort throws ZipLookupError
+		if self.madeBy shr zipSystemShift != zipUnixSystem then throw ZipLookupError.notFound
+		return (self.externalAttributes shr zipModeShift) as ZipShort
 	end 'unixMode'
 
 	// The bytes of the directory entry.

@@ -33,22 +33,21 @@ function foreignPrograms(program fuzz.ForeignProgram) returns SeedPrograms
 	return calmedPair(fuzz.GeneratedProgram.oneFile(program.source.clone()), calmed: fuzz.GeneratedProgram.oneFile(program.calmed.clone()))
 end 'foreignPrograms'
 
-// foreignFault is why the program of a seed fails the run, or none.
-function foreignFault(options FuzzOptions, program fuzz.ForeignProgram, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
+// foreignFaults are why the program of a seed fails the run.
+function foreignFaults(options FuzzOptions, program fuzz.ForeignProgram, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) returns ast.StringList throws ast.OutputRefusal
 	var faults = calmedPairFaults(foreignChecking(options), programs: foreignPrograms(program), units: program.cases, libraries: libraries, accepts: "that lend a part of a library value to what may read it once the value has changed", calm: "a copy lent in each case that breaks the rule", tally: tally)
-	if faults.count() > 0 or not foreignRuns() then return joinedFaults(faults)
-	var expected = GeneratedRun.new()
-	expected.stdout = program.stdout.clone()
-	let check = try compareNative(shared, program: fuzz.GeneratedProgram.oneFile(program.calmed.clone()), lane: FuzzLane.foreign, outcome: expected, pins: options.pins, tally: tally)
-	if check.mismatch != "" then faults.push("the executable reads other than the parts that C was lent: {check.mismatch}, where it has to print:\n{program.stdout}")
-	if check.mismatch == "" and check.ran then tally.compared = table.successor(tally.compared)
-	return joinedFaults(faults)
-end 'foreignFault'
+	if faults.count() == 0 and foreignRuns() 'runs'
+		var expected = GeneratedRun.new()
+		expected.stdout = program.stdout.clone()
+		try pushExecutableDifference(options, source: program.calmed, outcome: expected, saying: "the executable reads other than the parts that C was lent", shared: shared, faults: faults, tally: tally, after: ", where it has to print:\n{program.stdout}")
+	end 'runs'
+	return faults
+end 'foreignFaults'
 
 // judgeForeign judges the program of a seed of the foreign generator and adds what it came to to the tally.
 function judgeForeign(options FuzzOptions, seed Count, library String, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
-	let fault = try foreignFault(options, program: fuzz.generateForeign(seed, library: library, system: foreignTarget().system), libraries: libraries, shared: shared, tally: tally)
-	judgedSeed(options, seed: seed, fault: fault, tally: tally)
+	let faults = try foreignFaults(options, program: fuzz.generateForeign(seed, library: library, system: foreignTarget().system), libraries: libraries, shared: shared, tally: tally)
+	judgedSeed(options, seed: seed, faults: faults, tally: tally)
 end 'judgeForeign'
 
 // foreignSummary is what a run of the foreign lane came to, after the line every lane prints.

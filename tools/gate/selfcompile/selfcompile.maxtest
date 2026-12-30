@@ -3,7 +3,7 @@
 let baseCommit = "1234567890abcdef1234567890abcdef12345678"
 
 function comparedWith(baseMillis Millis, tip Millis) returns Comparison
-	return compared(Option.some(Base.make(baseCommit, millis: baseMillis)), tip: Sample.make(tip))
+	return compared(Reference.recorded(Base.make(baseCommit, millis: baseMillis)), tip: Sample.make(tip))
 end 'comparedWith'
 
 function expectComparison(got Comparison, verdict String, text String)
@@ -41,7 +41,7 @@ test 'either throttled side of a confirming measurement prevents a verdict'
 end 'either throttled side of a confirming measurement prevents a verdict'
 
 test 'where no base is recorded the line says so'
-	expectComparison(compared(Option.none, tip: Sample.make(7000)), verdict: "noBase", text: "self compile: no base is recorded")
+	expectComparison(compared(Reference.unrecorded, tip: Sample.make(7000)), verdict: "noBase", text: "self compile: no base is recorded")
 end 'where no base is recorded the line says so'
 
 // Checkout is a repository of a test's own, with the files a build of the compiler reads and one it does not.
@@ -130,23 +130,23 @@ end 'recordRow'
 
 // baseText is the base as "<commit> <ms>", or "none".
 function baseText(dir String, mergeBase String, setup Setup) returns String
-	let base = try baseOf(dir, mergeBase: mergeBase, setup: setup) otherwise (error) 'refused'
-		panic("no base is read: {error.text()}")
+	let b = try baseOf(dir, mergeBase: mergeBase, setup: setup) otherwise (error) 'refused'
+		match error 'reason'
+			missing then return "none"
+			failed(cause) then panic("no base is read: {cause.text()}")
+		end 'reason'
 	end 'refused'
-	return match base 'base'
-		some(b) gives "{b.commit} {b.millis}"
-		none gives "none"
-	end 'base'
+	return "{b.commit} {b.millis}"
 end 'baseText'
 
 function figureText(dir String, tree String) returns String
-	let figure = try figureOf(dir, tree: tree, setup: here()) otherwise (error) 'refused'
-		panic("no figure is read: {error.text()}")
+	let sample = try figureOf(dir, tree: tree, setup: here()) otherwise (error) 'refused'
+		match error 'reason'
+			missing then return "none"
+			failed(cause) then panic("no figure is read: {cause.text()}")
+		end 'reason'
 	end 'refused'
-	return match figure 'figure'
-		some(sample) gives "{sample.millis}"
-		none gives "none"
-	end 'figure'
+	return "{sample.millis}"
 end 'figureText'
 
 function expectText(got String, want String, what String)
@@ -201,8 +201,7 @@ test 'a throttled row replaces a prior figure but cannot be compared or become a
 	expectBaseOnce(c, recorded: first, millis: 6000, mergeBase: second, what: "nearest unthrottled ancestor")
 	let base = try baseOf(c.dir, mergeBase: first, setup: here()) otherwise panic("no base")
 	let tip = try figureOf(c.dir, tree: tree, setup: here()) otherwise panic("cannot read the figure")
-	if not tip.isSome() then panic("the throttled row is missing")
-	expectComparison(compared(base, tip: tip.unwrap()), verdict: "throttled", text: "self compile: the machine was throttled, so nothing is compared")
+	expectComparison(compared(Reference.recorded(base), tip: tip), verdict: "throttled", text: "self compile: the machine was throttled, so nothing is compared")
 	expectBaseOnce(c, recorded: second, millis: 5100, mergeBase: second, what: "the same tree after a quiet build")
 	c.remove()
 end 'a throttled row replaces a prior figure but cannot be compared or become a base'
@@ -258,7 +257,10 @@ test 'a malformed table is refused with what to do, by a reader and by a writer'
 	for bad in ["{treeNumbered(2)} seed-a x64-windows eric-pc", "{treeNumbered(2)} seed-a x64-windows eric-pc soon", "{treeNumbered(2)} seed-a x64-windows eric-pc 0", "{treeNumbered(2)} seed-a x64-windows eric-pc 1000 typo", ""] 'bad'
 		try sys.writeText(path, text: "{rowNumbered(1)}{bad}\n") otherwise panic("the table is not written")
 		_ = try figureOf(c.dir, tree: treeNumbered(1), setup: here()) otherwise (error) 'refused'
-			let said = error.text()
+			let said = match error 'reason'
+				failed(cause) gives cause.text()
+				missing gives panic("a malformed table passed as missing")
+			end 'reason'
 			if not said.contains("self-compile.txt, line 2") or not said.contains("remove the line, or delete the file") then panic("the refusal of \"{bad}\" does not say what to do: {said}")
 			try record(c.dir, tree: treeNumbered(3), setup: here(), sample: Sample.make(1000)) otherwise continue 'bad'
 			panic("a row is written over a malformed table")
@@ -269,7 +271,7 @@ test 'a malformed table is refused with what to do, by a reader and by a writer'
 end 'a malformed table is refused with what to do, by a reader and by a writer'
 
 // recordingOf is the recording that a build of the checkout in dir would have.
-function recordingOf(dir String, consumes subject Subject) returns Option with Recording
+function recordingOf(dir String, consumes subject Subject) returns RecordingPlan
 	return try Recording.begin(dir, subject: subject) otherwise (error) 'refused'
 		panic("the checkout is not read: {error.text()}")
 	end 'refused'
@@ -280,13 +282,17 @@ function mainHead() returns Subject
 end 'mainHead'
 
 function expectRecording(dir String, consumes subject Subject, want bool, what String)
-	if recordingOf(dir, subject: subject).isSome() != want then panic("{what}: recording it is not {want}")
+	let started = match recordingOf(dir, subject: subject) 'plan'
+		started(_) gives true
+		skipped gives false
+	end 'plan'
+	if started != want then panic("{what}: recording it is not {want}")
 end 'expectRecording'
 
-function keep(recording Option with Recording, millis Millis)
+function keep(recording RecordingPlan, millis Millis)
 	match recording 'recording'
-		some(r) then try r.keep(here(), sample: Sample.make(millis)) otherwise panic("the figure was not kept")
-		none then panic("there is no recording to keep")
+		started(r) then try r.keep(here(), sample: Sample.make(millis)) otherwise panic("the figure was not kept")
+		skipped then panic("there is no recording to keep")
 	end 'recording'
 end 'keep'
 

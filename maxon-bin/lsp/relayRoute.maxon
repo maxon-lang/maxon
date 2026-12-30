@@ -57,55 +57,50 @@ union ChildSource
 		end 'source'
 	end 'executable'
 
-	// checkoutRoot is the checkout whose slot the source is, none for the image.
-	function checkoutRoot() returns Option with FilePath
-		return match self 'source'
-			slot(root, _) gives Option.some(root.clone())
-			image gives Option.none
-		end 'source'
-	end 'checkoutRoot'
-
 	function isSlot() returns bool
-		return self.checkoutRoot().isSome()
+		return match self 'source'
+			slot gives true
+			image gives false
+		end 'source'
 	end 'isSlot'
 
-	// compilerNode is the result of `maxon/compiler` for a session of this source.
 	function compilerNode(mutates doc JsonDoc) returns JsonNodeId
-		return compilerNodeOf(doc, path: Option.some(self.executable()), root: self.checkoutRoot())
+		return match self 'source'
+			slot(root, path) gives compilerNodeOf(doc, path: jsonrpc.textNode(path.path), root: jsonrpc.textNode(root.path))
+			image(path) gives compilerNodeOf(doc, path: jsonrpc.textNode(path.path), root: JsonNode.nullNode())
+		end 'source'
 	end 'compilerNode'
 end 'ChildSource'
 
+union RunningImage
+	gone
+	located(path FilePath)
+end 'RunningImage'
+
 // childSourceOf is the source of a session whose `initialize` is doc and whose running image is image, none where the source is the
 // image and its file has no path left.
-function childSourceOf(doc JsonDoc, image Option with FilePath) returns Option with ChildSource
+function childSourceOf(doc JsonDoc, image RunningImage) returns ChildSource throws Miss
 	if isTrusted(doc) 'trusted'
 		for root in clientRootsOf(doc) 'eachRoot'
-			if checkout.isCheckout(root) then return Option.some(ChildSource.slot(root.clone(), path: checkout.slotOf(root)))
+			if checkout.isCheckout(root) then return ChildSource.slot(root.clone(), path: checkout.slotOf(root))
 		end 'eachRoot'
 	end 'trusted'
 	return match image 'image'
-		some(own) gives Option.some(ChildSource.image(own.clone()))
-		none gives Option.none
+		located(own) gives ChildSource.image(own.clone())
+		gone throws Miss.notFound
 	end 'image'
 end 'childSourceOf'
 
-// ownImage is the path of the running image, none where its file was replaced or deleted since it started.
-function ownImage() returns Option with FilePath
-	let own = try Process.executablePath() otherwise return Option.none
-	return Option.some(own)
-end 'ownImage'
+// A missing image leaves the client without a compiler to run.
+function runningCompilerNode(mutates doc JsonDoc) returns JsonNodeId
+	let path = try jsonrpc.textNode(Process.executablePath().path) otherwise JsonNode.nullNode()
+	return compilerNodeOf(doc, path: path, root: JsonNode.nullNode())
+end 'runningCompilerNode'
 
-// compilerNodeOf answers a null path where the compiler that serves has none: the client has no compiler to run.
-function compilerNodeOf(mutates doc JsonDoc, path Option with FilePath, root Option with FilePath) returns JsonNodeId
+function compilerNodeOf(mutates doc JsonDoc, consumes path JsonNode, consumes root JsonNode) returns JsonNodeId
 	var object = jsonrpc.ObjectBuilder.create()
-	match path 'image'
-		some(at) then object.putText(doc, key: CompilerPathKey, text: "{at.path}")
-		none then object.putNode(CompilerPathKey, node: doc.add(JsonNode.nullNode()))
-	end 'image'
-	match root 'checkout'
-		some(held) then object.putText(doc, key: CompilerCheckoutKey, text: "{held.path}")
-		none then object.putNode(CompilerCheckoutKey, node: doc.add(JsonNode.nullNode()))
-	end 'checkout'
+	object.put(doc, key: CompilerPathKey, node: path)
+	object.put(doc, key: CompilerCheckoutKey, node: root)
 	return object.finish(doc)
 end 'compilerNodeOf'
 

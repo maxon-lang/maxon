@@ -195,8 +195,14 @@ function zipDirectoryEntry(bytes ByteArray, at ElementIndex, directory ZipRange)
 	entry.kind = kindOf(entry)
 	if entry.kind == ZipKind.directory and entry.size != 0 then throw ZipFault.badStructure(place, problem: "a directory states content")
 	for span in layout.spans 'fields'
-		if span.id == zipUnicodePathExtraId then entry.unicodePath = zipUnicodeName(span.data(entry.extra), storedCrc: zipCrc(entry.name))
-		if span.id == zipTimeExtraId then entry.modified = unixTimeOf(span.data(entry.extra))
+		if span.id == zipUnicodePathExtraId 'unicodePath'
+			let path = try zipUnicodeName(span.data(entry.extra), storedCrc: zipCrc(entry.name)) otherwise continue
+			entry.unicodePath = ZipUnicodePath.stated(path)
+		end 'unicodePath'
+		if span.id == zipTimeExtraId 'time'
+			let seconds = try unixTimeOf(span.data(entry.extra)) otherwise continue
+			entry.modified = ZipUnixTime.stated(seconds)
+		end 'time'
 	end 'fields'
 	return entry
 end 'zipDirectoryEntry'
@@ -216,11 +222,7 @@ function takeSizes(mutates entry ZipEntry, record ByteArray, fields ZipHeaderFie
 	let needsOffset = offset == zipWordAllOnes
 	let needsDisk = disk == zipShortAllOnes
 	if needsSize or needsCompressed or needsOffset or needsDisk 'zip64'
-		var item = ByteArray.create(0)
-		match layout.zip64Item(entry.extra) 'item'
-			some(data) then item = data.clone()
-			none then throw ZipFault.badStructure(place, problem: "a ZIP64 value is missing")
-		end 'item'
+		let item = try layout.zip64Item(entry.extra) otherwise throw ZipFault.badStructure(place, problem: "a ZIP64 value is missing")
 		var values = ZipZip64Values.of(item)
 		if needsSize then entry.size = try values.take(zipZip64ValueBytes, place: place)
 		if needsCompressed then entry.compressedSize = try values.take(zipZip64ValueBytes, place: place)
@@ -256,10 +258,8 @@ end 'ZipZip64Values'
 
 function kindOf(entry ZipEntry) returns ZipKind
 	if zipEndsWithSlash(entry.name) then return ZipKind.directory
-	match entry.unixMode() 'stated'
-		some(mode) then return ZipKind.symlink if (mode and zipFileTypeBits) == zipSymlinkType else ZipKind.file
-		none then return ZipKind.file
-	end 'stated'
+	let mode = try entry.unixMode() otherwise return ZipKind.file
+	return ZipKind.symlink if (mode and zipFileTypeBits) == zipSymlinkType else ZipKind.file
 end 'kindOf'
 
 function zipEndsWithSlash(name ByteArray) returns bool
@@ -271,14 +271,14 @@ let zipWordSignBit = 0x80000000
 
 let zipWordValues = 0x100000000
 
-function unixTimeOf(data ByteArray) returns ZipUnixTime
-	if data.count() < zipTimeFieldBytes then return ZipUnixTime.none
+function unixTimeOf(data ByteArray) returns ZipUnixSeconds throws ZipLookupError
+	if data.count() < zipTimeFieldBytes then throw ZipLookupError.notFound
 	let flags = data.get(0)
-	if (flags and zipModifiedTimeBit) == 0 then return ZipUnixTime.none
+	if (flags and zipModifiedTimeBit) == 0 then throw ZipLookupError.notFound
 	let word = zipWordAt(data, at: 1)
 	var seconds = word as ZipSignedWord
 	if word >= zipWordSignBit then seconds = (seconds - zipWordValues) as ZipSignedWord
-	return ZipUnixTime.some(try seconds as ZipUnixSeconds otherwise panic("unixTimeOf: 32 bits"))
+	return try seconds as ZipUnixSeconds otherwise panic("unixTimeOf: 32 bits")
 end 'unixTimeOf'
 
 typealias ZipSignedWord = int(-4294967296 to 4294967295)

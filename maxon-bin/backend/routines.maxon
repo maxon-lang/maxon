@@ -14,6 +14,11 @@
 // known only once every module has been generated. Which they are, and in what order, comes from the modules in source
 // order and from the order each routine reaches its own parts in.
 
+union BackEdge
+	straight
+	jump(part BackPart)
+end 'BackEdge'
+
 // routinesPerUnit is how many routines go into one unit.
 let routinesPerUnit = 256
 
@@ -122,12 +127,16 @@ type KindSymbols
 		return KindSymbols{drops: RoutineSymbols.new(), copies: RoutineSymbols.new(), copiesInto: RoutineSymbols.new()}
 	end 'new'
 
-	function known(kind RoutineKind, ty ast.TypeID) returns Option with String
+	function ofKind(kind RoutineKind) returns borrowed RoutineSymbols
 		return match kind 'kind'
-			dropRoutine gives drops.copied(ty as Count)
-			copyRoutine gives copies.copied(ty as Count)
-			copyIntoRoutine gives copiesInto.copied(ty as Count)
+			dropRoutine gives drops
+			copyRoutine gives copies
+			copyIntoRoutine gives copiesInto
 		end 'kind'
+	end 'ofKind'
+
+	function known(kind RoutineKind, ty ast.TypeID) returns String throws Miss
+		return try self.ofKind(kind).copied(ty as Count) otherwise throw Miss.notFound
 	end 'known'
 
 	function remember(mutates self, kind RoutineKind, ty ast.TypeID, symbol String)
@@ -176,25 +185,21 @@ export type RoutineSet
 	// add adds the routines of next, which code after this set's asked for.
 	function add(mutates self, next RoutineSet)
 		for routine in next.list 'routines'
-			if not symbols.known(routine.kind, ty: routine.ty).isSome() then list.push(routine.clone())
+			if not symbols.ofKind(routine.kind).has(routine.ty as Count) then list.push(routine.clone())
 		end 'routines'
 		symbols.add(next.symbols)
 	end 'add'
 
 	// lookup is the symbol of a routine that symbol has been asked for already.
 	export function lookup(kind RoutineKind, ty ast.TypeID) returns String
-		match symbols.known(kind, ty: ty) 'hit'
-			some(name) then return name.clone()
-			none then panic("backend: the routine of a type was not asked for before its code")
-		end 'hit'
+		return try symbols.known(kind, ty: ty) otherwise panic("backend: the routine of a type was not asked for before its code")
 	end 'lookup'
 
 	// symbol is the name of the code that drops or copies a value of a type, and notes that the code asks for it. A drop of a
 	// box that holds nothing to drop is the free itself, with no routine of its own.
 	export function symbol(mutates self, p ast.Project, mutates ms ast.ModuleState, kind RoutineKind, ty ast.TypeID) returns String
-		match symbols.known(kind, ty: ty) 'hit'
-			some(name) then return name.clone()
-			none then break
+		if let name = try symbols.known(kind, ty: ty) 'hit'
+			return name
 		end 'hit'
 		if kind == RoutineKind.dropRoutine and onlyFrees(p, ms: ms, ty: ty) 'frees'
 			let free = ir.rtSymbol(ir.Rt.rtFree)
@@ -579,16 +584,14 @@ end 'allocateKept'
 // abi.tsv) that holds a value of the type ty, or of ast.noType, and leaves it there: the call allocCall gives, as
 // Selector.allocBox allocates the boxes of a module's code.
 function allocateWork(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, entry ir.Rt, kind Count, ty ast.TypeID)
-	var record = Option.none as Option with BoxRecord
-	if p.switches.sanitizes then record = Option.some(BoxRecord.make(kind, typeName: routineTypeName(u, p: p, ms: ms, ty: ty)))
+	var record = BoxTracking.untracked
+	if p.switches.sanitizes 'tracked'
+		var name = BoxTypeName.anonymous
+		if ty != ast.noType then name = BoxTypeName.named(u.typeNameOf(p, ms: ms, t: ty))
+		record = BoxTracking.tracked(BoxRecord.make(kind, typeName: name))
+	end 'tracked'
 	callLoweredWithWork(u, a: a, call: allocCall(entry, record: record))
 end 'allocateWork'
-
-// routineTypeName is the link name of the name of the type ty that a box of it names, none for ast.noType.
-function routineTypeName(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns Option with String
-	if ty == ast.noType then return Option.none
-	return Option.some(u.typeNameOf(p, ms: ms, t: ty))
-end 'routineTypeName'
 
 // routineArgument is the register of the internal convention that a routine's call passes its argument at index in.
 function routineArgument(index Count) returns RoutineReg
@@ -603,7 +606,7 @@ end 'routineArgument'
 // emitRoutine emits the code of one routine.
 function emitRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, routine TypeRoutine)
 	var unrecorded = ast.TargetReads.none()
-	u.system = Option.some(p.targetReadBy(unrecorded).system)
+	u.system = UnitSystem.targeted(p.targetReadBy(unrecorded).system)
 	u.beginSection(SectionKind.routine)
 	u.defineFunction(routine.symbol, instance: true)
 	let shape = routineShapeOf(p, ms: ms, kind: routine.kind, ty: routine.ty)
@@ -721,26 +724,26 @@ type BackPart
 end 'BackPart'
 
 // backPart is the last of the parts at offsets, of the types given, that leads back to the box's type holder as a copy
-// follows parts, or none.
-function backPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, holder ast.TypeID, offsets project.CountList, types ast.TypeIDList) returns Option with BackPart
+// follows parts.
+function backPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, holder ast.TypeID, offsets project.CountList, types ast.TypeIDList) returns BackPart throws Miss
 	let order = u.needed.partOrder(p, ms: ms, holder: holder, parts: types, walk: ast.PartWalk.copying)
-	if not order.endsBack then return Option.none
+	if not order.endsBack then throw Miss.notFound
 	let at = table.itemAt(order.places, at: table.predecessor(order.places.count()))
-	return Option.some(BackPart.make(table.itemAt(offsets, at: at), ty: table.itemAt(types, at: at)))
+	return BackPart.make(table.itemAt(offsets, at: at), ty: table.itemAt(types, at: at))
 end 'backPart'
 
-function recordBackPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns Option with BackPart
+function recordBackPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns BackPart throws Miss
 	var offsets = project.CountList.create(0)
 	var types = ast.TypeIDList.create(0)
 	managedFields(p, ms: ms, ty: ty, offsets: offsets, types: types)
-	return backPart(u, p: p, ms: ms, holder: ty, offsets: offsets, types: types)
+	return try backPart(u, p: p, ms: ms, holder: ty, offsets: offsets, types: types)
 end 'recordBackPart'
 
-function caseBackPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, caseIndex Count) returns Option with BackPart
+function caseBackPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, caseIndex Count) returns BackPart throws Miss
 	var offsets = project.CountList.create(0)
 	var types = ast.TypeIDList.create(0)
 	managedPayloads(p, ms: ms, ty: ty, caseIndex: caseIndex, offsets: offsets, types: types)
-	return backPart(u, p: p, ms: ms, holder: ty, offsets: offsets, types: types)
+	return try backPart(u, p: p, ms: ms, holder: ty, offsets: offsets, types: types)
 end 'caseBackPart'
 
 // managedFields adds to offsets and types where each field of the record ty that holds something managed lies, and its type.
@@ -2703,8 +2706,12 @@ function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	if ofData then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: shared)
 	let bytes = ir.recordBoxBytes(ms.types, reads: p.types, owner: ty)
 	allocateCopyBox(u, a: a, p: p, ms: ms, bytes: bytes, ty: ty, into: into)
-	var back = Option.none as Option with BackPart
-	if into then back = recordBackPart(u, p: p, ms: ms, ty: ty)
+	var back = BackEdge.straight
+	if into 'into'
+		if let part = try recordBackPart(u, p: p, ms: ms, ty: ty) 'jump'
+			back = BackEdge.jump(part)
+		end 'jump'
+	end 'into'
 	for i in 0 upto fields 'fields'
 		let offset = ir.recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i)
 		if isBackPart(back, offset: offset) then continue 'fields'
@@ -2720,8 +2727,8 @@ function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 		end 'holding'
 	end 'fields'
 	match back 'back'
-		some(part) then jumpToBackPart(u, a: a, p: p, ms: ms, part: part)
-		none then returnCopy(u, a: a, into: into)
+		jump(part) then jumpToBackPart(u, a: a, p: p, ms: ms, part: part)
+		straight then returnCopy(u, a: a, into: into)
 	end 'back'
 	if not ofData then return
 	RoutineOp.bind(shared).emit(u, a: a)
@@ -2733,10 +2740,10 @@ function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	end 'value'
 end 'copyRecord'
 
-function isBackPart(back Option with BackPart, offset Count) returns bool
+function isBackPart(back BackEdge, offset Count) returns bool
 	return match back 'back'
-		some(part) gives part.offset == offset
-		none gives false
+		jump(part) gives part.offset == offset
+		straight gives false
 	end 'back'
 end 'isBackPart'
 
@@ -2788,7 +2795,7 @@ function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		let last = i + 1 == cases
 		let next = u.asm.newLabel()
 		if not last then branchOnCase(u, a: a, caseIndex: i, cond: MCond.notEqual, label: next)
-		var back = Option.none as Option with BackPart
+		var back = BackEdge.straight
 		if ir.staticCase(ms.types, reads: p.types, owner: ty, caseIndex: i) 'static'
 			RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
 			if into 'place'
@@ -2803,19 +2810,26 @@ function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 			allocateCopyBox(u, a: a, p: p, ms: ms, bytes: bytes, ty: ty, into: into)
 			RoutineOp.moveImm(rSecond, imm: try i as FullRangeInt otherwise panic("a case index past memory")).emit(u, a: a)
 			RoutineOp.store(rWork, disp: imm32Of(ir.tagOffset), src: rSecond).emit(u, a: a)
-			if into then back = caseBackPart(u, p: p, ms: ms, ty: ty, caseIndex: i)
+			if into 'into'
+				if let part = try caseBackPart(u, p: p, ms: ms, ty: ty, caseIndex: i) 'jump'
+					back = BackEdge.jump(part)
+				end 'jump'
+			end 'into'
 			for j in 0 upto payload 'payload'
 				let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
 				let offset = ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
 				if not isBackPart(back, offset: offset) then copyPart(u, a: a, p: p, ms: ms, offset: offset, ty: payloadTy)
 			end 'payload'
 		end 'boxed'
-		let jumped = back.isSome()
 		match back 'back'
-			some(part) then jumpToBackPart(u, a: a, p: p, ms: ms, part: part)
-			none then break
+			jump(part) then jumpToBackPart(u, a: a, p: p, ms: ms, part: part)
+			straight then break 'back'
 		end 'back'
 		if not last 'skip'
+			let jumped = match back 'jumped'
+				jump(_) gives true
+				straight gives false
+			end 'jumped'
 			if not jumped then RoutineOp.jump(done).emit(u, a: a)
 			RoutineOp.bind(next).emit(u, a: a)
 		end 'skip'

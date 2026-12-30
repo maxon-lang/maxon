@@ -198,8 +198,8 @@ function canraSkill(root String, source String) returns BuiltSkill throws Skills
 	var anchors = Anchors.create(0)
 	for line in lines 'lines'
 		match line.heading 'kind'
-			some(heading) then anchors.push(Anchor.make(slugOf(heading.title), path: path.clone()))
-			none then continue 'lines'
+			heading(heading) then anchors.push(Anchor.make(slugOf(heading.title), path: path.clone()))
+			plain then continue 'lines'
 		end 'kind'
 	end 'lines'
 	let links = Links.make(root.clone(), source: canraPath, anchors: anchors)
@@ -220,19 +220,19 @@ function piecesOf(lines markdown.DocumentLines, rows HeadingRows) returns Pieces
 	try refuseRepeatedRows(rows)
 	var taken = StringArray.create(0)
 	var pieces = Pieces.create(0)
-	var splitting = Option.none as Option with String
-	var open = Option.none as Option with Piece
+	var splitting = Splitting.whole
+	var open = OpenPiece.closed
 	var started = false
 	for (at, line) in lines.enumerated() 'lines'
 		if line.isHeading(sectionLevel) then started = true
 		if not started then continue 'lines'
 		match consumes try roleOf(line, at: at as Count, rows: rows, splitting: splitting, taken: taken) 'role'
-			within then try refuseLooseText(line, at: at as Count, open: open.isSome(), splitting: splitting)
-			closes then closeAndOpen(pieces, open: open, after: at as Count, next: Option.none)
-			opens(piece) then closeAndOpen(pieces, open: open, after: at as Count, next: Option.some(piece))
+			within then try refuseLooseText(line, at: at as Count, open: open.isOpen(), splitting: splitting)
+			closes then closeAndOpen(pieces, open: open, after: at as Count, next: OpenPiece.closed)
+			opens(piece) then closeAndOpen(pieces, open: open, after: at as Count, next: OpenPiece.open(piece))
 		end 'role'
 	end 'lines'
-	closeAndOpen(pieces, open: open, after: lines.count(), next: Option.none)
+	closeAndOpen(pieces, open: open, after: lines.count(), next: OpenPiece.closed)
 	for row in rows 'rows'
 		if not taken.contains(row.heading()) then throw SkillsError.stale(row.heading())
 	end 'rows'
@@ -241,43 +241,75 @@ end 'piecesOf'
 
 // roleOf is what the line at at does, a heading's row taken. A title, a `##` and a `###` of a split section each close the
 // open piece; every other line is of it.
-function roleOf(line markdown.DocumentLine, at Count, rows HeadingRows, mutates splitting Option with String, mutates taken StringArray) returns LineRole throws SkillsError
-	if not line.heading.isSome() then return LineRole.within
-	let heading = line.heading.clone().unwrap()
+function roleOf(line markdown.DocumentLine, at Count, rows HeadingRows, mutates splitting Splitting, mutates taken StringArray) returns LineRole throws SkillsError
+	if not line.heading.isHeading() then return LineRole.within
+	let heading = line.heading.held()
 	let number = successor(at)
 	if heading.level == titleLevel then throw SkillsError.unassigned(number, heading: "`# {heading.title}`")
 	if heading.level == sectionLevel 'section'
-		splitting = Option.none
+		splitting = Splitting.whole
 		let row = try rowFor(rows, heading: sectionHeading(heading.title)) otherwise throw SkillsError.unassigned(number, heading: sectionHeading(heading.title))
 		taken.push(row.heading())
-		let file = row.file()
-		if not file.isSome() 'split'
-			splitting = Option.some(heading.title.clone())
+		let file = try row.file() otherwise 'split'
+			splitting = Splitting.split(heading.title.clone())
 			return LineRole.closes
 		end 'split'
-		return LineRole.opens(Piece.make(file.unwrap(), first: at, after: at, promoted: false))
+		return LineRole.opens(Piece.make(file, first: at, after: at, promoted: false))
 	end 'section'
-	if heading.level != partLevel or not splitting.isSome() then return LineRole.within
-	let section = splitting.clone().unwrap()
+	if heading.level != partLevel or not splitting.isSplit() then return LineRole.within
+	let section = splitting.section()
 	let name = partHeading(section, title: heading.title)
 	let row = try rowFor(rows, heading: name) otherwise throw SkillsError.unassigned(number, heading: name)
 	taken.push(row.heading())
-	let file = row.file()
-	if not file.isSome() then panic("skills: the row of a part names no file")
-	return LineRole.opens(Piece.make(file.unwrap(), first: at, after: at, promoted: true))
+	let file = try row.file() otherwise panic("skills: the row of a part names no file")
+	return LineRole.opens(Piece.make(file, first: at, after: at, promoted: true))
 end 'roleOf'
 
 // refuseLooseText holds a split section to nothing but padding before its first part, which no file would take.
-function refuseLooseText(line markdown.DocumentLine, at Count, open bool, splitting Option with String) throws SkillsError
-	if open or not splitting.isSome() or isPadding(line.text) then return
-	throw SkillsError.textBeforeParts(successor(at), heading: sectionHeading(splitting.clone().unwrap()))
+function refuseLooseText(line markdown.DocumentLine, at Count, open bool, splitting Splitting) throws SkillsError
+	if open or not splitting.isSplit() or isPadding(line.text) then return
+	throw SkillsError.textBeforeParts(successor(at), heading: sectionHeading(splitting.section()))
 end 'refuseLooseText'
 
+// Splitting is whether the lines are of a section that is split over files, and its title where they are.
+union Splitting
+	whole
+	split(title String)
+
+	function isSplit() returns bool
+		return match self 'splitting'
+			whole gives false
+			split(_) gives true
+		end 'splitting'
+	end 'isSplit'
+
+	// section is for a caller that has found the section split.
+	function section() returns String
+		return match self 'splitting'
+			whole gives panic("skills: no section is split")
+			split(title) gives title.clone()
+		end 'splitting'
+	end 'section'
+end 'Splitting'
+
+// OpenPiece is the piece that the lines are of, or closed between two.
+union OpenPiece
+	closed
+	open(piece Piece)
+
+	function isOpen() returns bool
+		return match self 'piece'
+			closed gives false
+			open(_) gives true
+		end 'piece'
+	end 'isOpen'
+end 'OpenPiece'
+
 // closeAndOpen ends the open piece before the line at after, and opens next.
-function closeAndOpen(mutates pieces Pieces, mutates open Option with Piece, after Count, consumes next Option with Piece)
+function closeAndOpen(mutates pieces Pieces, mutates open OpenPiece, after Count, consumes next OpenPiece)
 	match consumes exchange(open, value: next) 'closed'
-		some(piece) then pieces.push(Piece.make(piece.file, first: piece.first, after: after, promoted: piece.promoted))
-		none then return
+		open(piece) then pieces.push(Piece.make(piece.file, first: piece.first, after: after, promoted: piece.promoted))
+		closed then return
 	end 'closed'
 end 'closeAndOpen'
 
@@ -318,8 +350,8 @@ function anchorsOf(lines markdown.DocumentLines, pieces Pieces) returns Anchors
 		for at in piece.first upto piece.after 'lines'
 			let line = try lines.get(at) otherwise panic("skills: a piece past the document")
 			match line.heading 'kind'
-				some(heading) then anchors.push(Anchor.make(slugOf(heading.title), path: piece.file.facts().path.clone()))
-				none then continue 'lines'
+				heading(heading) then anchors.push(Anchor.make(slugOf(heading.title), path: piece.file.facts().path.clone()))
+				plain then continue 'lines'
 			end 'kind'
 		end 'lines'
 	end 'pieces'
@@ -340,34 +372,55 @@ end 'rendered'
 // step reads, its links rewritten, its headings promoted where asked, and without a closing break.
 function renderedRange(lines markdown.DocumentLines, first Count, after Count, path String, promoted bool, links Links) returns String throws SkillsError
 	var kept = StringArray.create(0)
-	var commentLine = Option.none as Option with Count
+	var comment = OpenComment.outside
 	for at in first upto after 'lines'
 		let line = try lines.get(at) otherwise panic("skills: a range past the document")
 		var text = line.text.clone()
-		if commentLine.isSome() or (not line.fenced and text.trim().startsWith(commentOpening)) 'comment'
-			let rest = afterComment(text, commentLine: commentLine, number: successor(at))
+		if comment.isOpen() or (not line.fenced and text.trim().startsWith(commentOpening)) 'comment'
+			let rest = afterComment(text, comment: comment, number: successor(at))
 			if rest == "" then continue 'lines'
 			text = rest
 		end 'comment'
 		if not line.fenced 'prose'
-			if promoted and line.heading.isSome() then text = text.sliceBytes(1, endPos: text.byteLength()).clone()
+			if promoted and line.heading.isHeading() then text = text.sliceBytes(1, endPos: text.byteLength()).clone()
 			text = try links.rewritten(text, from: path, line: successor(at))
 		end 'prose'
 		kept.push(text)
 	end 'lines'
-	if commentLine.isSome() then throw SkillsError.unclosedComment(links.source.clone(), line: commentLine.clone().unwrap())
+	if comment.isOpen() then throw SkillsError.unclosedComment(links.source.clone(), line: comment.openedOn())
 	return markdown.withoutClosingBreak(output.joined(kept, separator: markdown.lineFeed).trim().clone())
 end 'renderedRange'
 
+// OpenComment is the comment that the lines are inside of, by the number of the line it began on.
+union OpenComment
+	outside
+	since(line Count)
+
+	function isOpen() returns bool
+		return match self 'comment'
+			outside gives false
+			since(_) gives true
+		end 'comment'
+	end 'isOpen'
+
+	// openedOn is for a caller that has found a comment open.
+	function openedOn() returns Count
+		return match self 'comment'
+			outside gives panic("skills: no comment is open")
+			since(line) gives line
+		end 'comment'
+	end 'openedOn'
+end 'OpenComment'
+
 // afterComment is what a line holds past a comment, empty when it holds nothing else: the comment that opens on it, or the
-// one that commentLine says is open. It leaves commentLine the line that the comment still open began on.
-function afterComment(text String, mutates commentLine Option with Count, number Count) returns String
-	let inside = text.clone() if commentLine.isSome() else text.replaceFirst(commentOpening, with: "")
+// one that comment says is open. It leaves comment the comment still open, with the line that it began on.
+function afterComment(text String, mutates comment OpenComment, number Count) returns String
+	let inside = text.clone() if comment.isOpen() else text.replaceFirst(commentOpening, with: "")
 	if not inside.contains(commentClosing) 'open'
-		if not commentLine.isSome() then commentLine = Option.some(number)
+		if not comment.isOpen() then comment = OpenComment.since(number)
 		return ""
 	end 'open'
-	commentLine = Option.none
+	comment = OpenComment.outside
 	let closing = try inside.findFirst(commentClosing) otherwise panic("skills: a comment that closes")
 	let past = try closing.bytePos() + commentClosing.byteLength() otherwise panic("skills: a comment closes past the line")
 	return inside.sliceBytes(past, endPos: inside.byteLength()).trim().clone()

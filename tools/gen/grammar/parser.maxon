@@ -107,13 +107,28 @@ end 'ListType'
 
 typealias ListTypes = Array with ListType
 
+// AltGroup is the group of factorGroups that an alternative of a set rule is in.
+union AltGroup
+	alone
+	grouped(at Count)
+
+	function group() returns Count throws Miss
+		return match self 'alt'
+			alone throws Miss.notFound
+			grouped(at) gives at
+		end 'alt'
+	end 'group'
+end 'AltGroup'
+
+typealias AltGroups = Array with AltGroup
+
 // SetOption is an alternative of a set rule: an alternative, or the group of those that start with the same rule, by the
 // index in groups of the group whose first member it is.
 type SetOption
 	var alt as Count
-	var group as MaybeId
+	var group as AltGroup
 
-	static function make(alt Count, consumes group MaybeId) returns SetOption
+	static function make(alt Count, consumes group AltGroup) returns SetOption
 		return SetOption{alt: alt, group: group}
 	end 'make'
 end 'SetOption'
@@ -137,9 +152,9 @@ typealias FactorGroups = Array with FactorGroup
 
 typealias StringLists = Array with StringArray
 
-typealias Predicates = Array with (Option with String)
+typealias Predicates = Array with (tsv.CellText)
 
-// Arms are the alternatives of a choice: the lookahead of each, and its predicate, none where it has none.
+// Arms are the alternatives of a choice: the lookahead of each, and its predicate, unwritten where it has none.
 type Arms
 	var las as Rows
 	var preds as Predicates
@@ -149,7 +164,7 @@ type Arms
 	end 'empty'
 
 	// add adds an arm of the lookahead la, entered only where its predicate pred holds, if it has one.
-	function add(mutates self, consumes la Ids, consumes pred Option with String)
+	function add(mutates self, consumes la Ids, consumes pred tsv.CellText)
 		las.push(la)
 		preds.push(pred)
 	end 'add'
@@ -166,6 +181,21 @@ type Labelled
 	end 'make'
 end 'Labelled'
 
+// Lead is the element that a set rule parses before it chooses a node rule, by that element's rule.
+union Lead
+	unled
+	ledBy(at Count)
+
+	function rule() returns Count throws Miss
+		return match self 'lead'
+			unled throws Miss.notFound
+			ledBy(at) gives at
+		end 'lead'
+	end 'rule'
+end 'Lead'
+
+typealias Leads = Array with Lead
+
 type Pgen
 	var m as Model
 	var a as Analysis
@@ -174,13 +204,13 @@ type Pgen
 	var depth as Count
 	// fn is the function being written, temps and labels count the locals and the block labels it has used, and open holds
 	// the labels of the blocks it has open.
-	var fn as Option with String
+	var fn as tsv.CellText
 	var temps as Count
 	var labels as Count
 	var open as StringArray
 	// after holds, by rule, for the node rules whose first element a set rule parses before choosing them that element's
 	// rule; each gets a parse<Node>After that continues from it.
-	var after as MaybeIds
+	var after as Leads
 	// setKeys are the token sets the parser tests, lookahead<n> at n, and setTerms their token kinds.
 	var setKeys as StringArray
 	var setTerms as StringLists
@@ -196,7 +226,7 @@ type Pgen
 	static function make(consumes m Model, consumes a Analysis) returns Pgen
 		let rules = m.g.rules.count()
 		let fields = m.fields.count()
-		return Pgen{m: m, a: a, body: "", depth: 0, fn: Option.none, temps: 0, labels: 0, open: StringArray.create(0), after: MaybeIds.filled(rules, value: Option.none), setKeys: StringArray.create(0), setTerms: StringLists.create(0), listTypes: ListTypes.create(0), idStacks: StringArray.create(0), conversionUsed: Flags.filled(fields, value: false)}
+		return Pgen{m: m, a: a, body: "", depth: 0, fn: tsv.CellText.unwritten, temps: 0, labels: 0, open: StringArray.create(0), after: Leads.filled(rules, value: Lead.unled), setKeys: StringArray.create(0), setTerms: StringLists.create(0), listTypes: ListTypes.create(0), idStacks: StringArray.create(0), conversionUsed: Flags.filled(fields, value: false)}
 	end 'make'
 
 	// names are the names of the terminals.
@@ -294,13 +324,17 @@ type Pgen
 
 	// addArm adds the alternative alt, followed by c, to a choice's arms.
 	function addArm(mutates arms Arms, alt Count, c Cont)
-		arms.add(a.lookahead(m, elems: m.g.alt(alt).elems, c: c), pred: predicateAt(m.g, alt: alt, at: leadPredicate))
+		var pred = tsv.CellText.unwritten
+		if let text = try predicateAt(m.g, alt: alt, at: leadPredicate) 'guarded'
+			pred = tsv.CellText.written(text)
+		end 'guarded'
+		arms.add(a.lookahead(m, elems: m.g.alt(alt).elems, c: c), pred: pred)
 	end 'addArm'
 
 	// choiceStart begins a decision between arms, the arm i entered only where its predicate holds, if it has one; an arm
 	// with a predicate may start as a later one does, and does not shadow it. It is the description of what the choice
 	// expects. choiceArm then opens each arm in turn, and choiceEnd refuses what none starts.
-	function choiceStart(arms Arms, line Count, desc Description) returns String throws Problem
+	function choiceStart(arms Arms, line Count, desc tsv.CellText) returns String throws Problem
 		var unconditional = Rows.create(0)
 		for (i, l) in arms.las.enumerated() 'shadows'
 			var shadowed = l.count() > 0
@@ -311,8 +345,8 @@ type Pgen
 			if not predicated(arms.preds, i: i as Count) then unconditional.push(l.clone())
 		end 'shadows'
 		return match desc 'desc'
-			some(d) gives d.clone()
-			none gives describe(arms.las)
+			written(d) gives d.clone()
+			unwritten gives describe(arms.las)
 		end 'desc'
 	end 'choiceStart'
 
@@ -365,7 +399,7 @@ type Pgen
 		let entered = test(enter, later: exits)
 		if m.g.elem(e).kind() != ElemKind.group then return entered
 		let alts = m.g.elem(e).alts()
-		if alts.count() == 1 then return guarded(entered, pred: predicateAt(m.g, alt: alts.get(0), at: leadPredicate))
+		if alts.count() == 1 then return guardedAt(m.g, test: entered, alt: alts.get(0), at: leadPredicate)
 		if alts.count() > 1 and anyPredicate(m.g, alts: alts) 'predicated'
 			// The group is entered where one of its alternatives would be: an alternative that starts with a predicate only
 			// where the predicate holds too, so that it does not take tokens that go on past the group.
@@ -374,7 +408,7 @@ type Pgen
 				let elems = m.g.alt(alt).elems.clone()
 				let starred = starOf(e)
 				var t = test(a.lookahead(m, elems: elems, c: c.withRest(starred)), later: exits)
-				t = guarded(t, pred: predicateAt(m.g, alt: alt, at: leadPredicate))
+				t = guardedAt(m.g, test: t, alt: alt, at: leadPredicate)
 				parts.push(Cond.make(t, compound: true))
 			end 'alts'
 			return joinConds(parts, op: " or ")
@@ -412,9 +446,9 @@ type Pgen
 			let desc = describeTerminal(m, id: kind)
 			let call = "try p.expect({term(kind)}, what: {output.literal(desc)})"
 			if el.joinBefore then setJoin()
-			if el.label.isSome() 'label'
+			if el.label.isWritten() 'label'
 				try assignToken(tg, e: e, call: call)
-			end 'label' else if el.action.isSome() 'action'
+			end 'label' else if el.action.isWritten() 'action'
 				let tok = bind(call)
 				callAction(el.action, argument: tok)
 			end 'action' else 'pass'
@@ -426,16 +460,16 @@ type Pgen
 		if el.kind() == ElemKind.rule 'rule'
 			let r = m.ruleNamed(el.text())
 			let call = callOf(r)
-			if el.label.isSome() and el.actionSets.isSome() 'sets'
-				if not tg.isNode() or m.node(tg.nodeId()).record then throw Problem.actionPlace(el.line, name: tsv.held(el.action, what: "action"))
+			if el.label.isWritten() and el.actionSets.isWritten() 'sets'
+				if not tg.isNode() or m.node(tg.nodeId()).record then throw Problem.actionPlace(el.line, name: el.action.held("action"))
 				let value = bind(call)
 				try assignValue(tg, e: e, call: value)
-				let label = tsv.held(el.actionSets, what: "action field")
+				let label = el.actionSets.held("action field")
 				let field = try fieldOf(m, node: tg.nodeId(), label: label, line: el.line)
 				let set = "n.{try maxonField(m, field: field)}"
 				// An action that sets the field its own label stores rewrites it, and the value has moved there.
 				callAction(el.action, argument: set.clone() if field == try labelField(tg, el: el) else "{value}, {label}: {set}")
-			end 'sets' else if el.label.isSome() 'label'
+			end 'sets' else if el.label.isWritten() 'label'
 				try assignValue(tg, e: e, call: call)
 				callAction(el.action, argument: "")
 			end 'label' else 'unlabelled'
@@ -448,20 +482,20 @@ type Pgen
 			return
 		end 'rule'
 		if el.kind() == ElemKind.predicate then return
-		if el.label.isSome() and (try groupType(m, elem: e)) == "string" 'text'
+		if el.label.isWritten() and (try groupType(m, elem: e)) == "string" 'text'
 			try textGroup(e, tg: tg)
 			return
 		end 'text'
 		let alts = el.alts()
-		if alts.count() == 1 and not el.label.isSome() 'one'
+		if alts.count() == 1 and not el.label.isWritten() 'one'
 			try seq(m.g.alt(alts.get(0)).elems.clone(), c: c, tg: tg)
 			return
 		end 'one'
 		let arms = arms(alts, c: c)
-		let desc = try choiceStart(arms, line: el.line, desc: Option.none)
+		let desc = try choiceStart(arms, line: el.line, desc: tsv.CellText.unwritten)
 		for (i, alt) in alts.enumerated() 'arms'
 			choiceArm(arms, i: i as Count)
-			if el.label.isSome() 'labelled'
+			if el.label.isWritten() 'labelled'
 				var inner = m.g.elem(try m.g.alt(alt).elems.get(0) otherwise panic("grammargen: an alternative of nothing")).copy()
 				inner.label = el.label.clone()
 				inner.appendTo = el.appendTo
@@ -476,19 +510,19 @@ type Pgen
 
 	// passRule parses the rule r with call into a pass-through target's variable, of the set named. An alternative that builds
 	// no node has the child as its result, so its action takes the child's node.
-	function passRule(mutates self, r Count, call String, variable String, set String, action Option with String)
+	function passRule(mutates self, r Count, call String, variable String, set String, action tsv.CellText)
 		let v = bind(call)
 		callAction(action, argument: v)
 		assign(variable, value: convert(v, src: r, dst: set))
 	end 'passRule'
 
-	function discardRule(mutates self, call String, action Option with String)
+	function discardRule(mutates self, call String, action tsv.CellText)
 		line("_ = {call}")
 		callAction(action, argument: "")
 	end 'discardRule'
 
-	function callAction(mutates self, action Option with String, argument String)
-		if action.isSome() then line("try p.{tsv.held(action, what: "action")}({argument})")
+	function callAction(mutates self, action tsv.CellText, argument String)
+		if action.isWritten() then line("try p.{action.held("action")}({argument})")
 	end 'callAction'
 
 	// textGroup parses a labelled group of literals and tokens, which stores the text of the one it finds.
@@ -576,22 +610,23 @@ type Pgen
 	// list or a variable holds: a struct as the union of the outermost set it is in; a record is its number in every set.
 	function convert(value String, src Count, dst String) returns String
 		if m.ruleKind(src) != RuleKind.node then return value.clone()
-		let n = idOf(m.nodeOf(src), what: "node of rule {src}")
+		let n = try m.nodeOf(src) otherwise panic("grammargen: no node of rule {src}")
 		let node = m.node(n)
-		if not node.record and node.set.isSome() and node.name != dst and inSet(m, node: n, name: dst) then return asSet(n, value: value)
+		if not node.record and node.set.isInSet() and node.name != dst and inSet(m, node: n, name: dst) then return asSet(n, value: value)
 		return value.clone()
 	end 'convert'
 
 	function asSet(n Count, value String) returns String
 		let node = m.node(n)
-		if node.record or not node.set.isSome() then return value.clone()
-		return "{astQualifier}{m.set(rootSet(m, set: idOf(node.set, what: "set of {node.name}"))).name}.{lowerFirst(node.name)}({value})"
+		if node.record then return value.clone()
+		let inner = try node.set.index() otherwise return value.clone()
+		return "{astQualifier}{m.set(rootSet(m, set: inner)).name}.{lowerFirst(node.name)}({value})"
 	end 'asSet'
 
 	function assignToken(mutates self, tg Target, e Count, call String) throws Problem
 		let el = m.g.elem(e).copy()
 		var value = call.clone()
-		if el.action.isSome() 'action'
+		if el.action.isWritten() 'action'
 			let tok = bind(value)
 			callAction(el.action, argument: tok)
 			value = tok
@@ -680,10 +715,10 @@ type Pgen
 	function convertToken(mutates self, n Count, f Count, value String) returns String
 		let tok = bind(value)
 		let call = match m.field(f).conversion 'conversion'
-			some(c) gives c.method.clone()
-			none gives "{lowerFirst(m.node(n).name)}{m.field(f).name}"
+			converted(c) gives c.method.clone()
+			unconverted gives "{lowerFirst(m.node(n).name)}{m.field(f).name}"
 		end 'conversion'
-		if m.field(f).conversion.isSome() then try conversionUsed.set(f, value: true) otherwise panic("grammargen: no field {f}")
+		if m.field(f).conversion.isConverted() then try conversionUsed.set(f, value: true) otherwise panic("grammargen: no field {f}")
 		return bind("try {call}(p, t: {tok})")
 	end 'convertToken'
 
@@ -692,8 +727,8 @@ type Pgen
 		for f in 0 upto m.fields.count() 'fields'
 			if (try conversionUsed.get(f) otherwise panic("grammargen: no field {f}")) then continue 'fields'
 			match m.field(f).conversion 'conversion'
-				some(c) then throw Problem.conversionUnused(c.line, field: m.field(f).name.clone(), conversion: c.method.clone())
-				none then continue 'fields'
+				converted(c) then throw Problem.conversionUnused(c.line, field: m.field(f).name.clone(), conversion: c.method.clone())
+				unconverted then continue 'fields'
 			end 'conversion'
 		end 'fields'
 	end 'checkConversions'
@@ -744,8 +779,8 @@ type Pgen
 
 	// labelField is the field of the target's node that a labelled element stores into; a label needs a node.
 	function labelField(tg Target, el Elem) returns Count throws Problem
-		if not tg.isNode() then throw Problem.labelHasNoNode(el.line, label: tsv.held(el.label, what: "label"))
-		return try fieldOf(m, node: tg.nodeId(), label: tsv.held(el.label, what: "label"), line: el.line)
+		if not tg.isNode() then throw Problem.labelHasNoNode(el.line, label: el.label.held("label"))
+		return try fieldOf(m, node: tg.nodeId(), label: el.label.held("label"), line: el.line)
 	end 'labelField'
 
 	function pushed(typ String, value String) returns String
@@ -785,7 +820,7 @@ type Pgen
 		var assigned = StringArray.create(0)
 		for e in elemsUnder(m.g, alts: alts) 'elems'
 			let el = m.g.elem(e).copy()
-			if not el.label.isSome() then continue 'elems'
+			if not el.label.isWritten() then continue 'elems'
 			var dst as String
 			var typ as String
 			var owner as ListOwner
@@ -795,7 +830,7 @@ type Pgen
 				typ = m.g.rule(tg.helperId()).returnsType()
 				owner = ListOwner.helper(name)
 			end 'helper' else 'node'
-				let f = try fieldOf(m, node: tg.nodeId(), label: tsv.held(el.label, what: "label"), line: el.line)
+				let f = try fieldOf(m, node: tg.nodeId(), label: el.label.held("label"), line: el.line)
 				dst = "n.{m.field(f).name}"
 				typ = m.field(f).typ.clone()
 				owner = ListOwner.field(f)
@@ -855,17 +890,16 @@ type Pgen
 	function checkHelperLabel(r Count, e Count) throws Problem
 		let el = m.g.elem(e)
 		let rule = m.g.rule(r)
-		if not el.label.holds(rule.returnsName()) then throw Problem.helperLabel(el.line, rule: rule.name.clone(), returned: rule.returnsName(), label: tsv.held(el.label, what: "label"))
+		if not el.label.holds(rule.returnsName()) then throw Problem.helperLabel(el.line, rule: rule.name.clone(), returned: rule.returnsName(), label: el.label.held("label"))
 	end 'checkHelperLabel'
 
 	function nodeRule(mutates self, r Count) throws Problem
-		let n = idOf(m.nodeOf(r), what: "node of rule {r}")
+		let n = try m.nodeOf(r) otherwise panic("grammargen: no node of rule {r}")
 		let c = Cont.of(r)
 		let tg = Target.node(n)
 		let leading = (try after.get(r) otherwise panic("grammargen: no rule {r}")).clone()
 		let alts = m.g.rule(r).alts.clone()
-		if leading.isSome() 'after'
-			let lead = idOf(leading, what: "lead of rule {r}")
+		if let lead = try leading.rule() 'after'
 			let firstAlt = m.g.alt(try alts.get(0) otherwise panic("grammargen: a rule of no alternatives")).elems.clone()
 			let first = try firstAlt.get(0) otherwise panic("grammargen: an alternative of nothing")
 			var params = StringArray.create(0)
@@ -898,7 +932,7 @@ type Pgen
 		funcClose()
 	end 'nodeRule'
 
-	function alternatives(mutates self, alts Ids, c Cont, desc Description, line Count, tg Target) throws Problem
+	function alternatives(mutates self, alts Ids, c Cont, desc tsv.CellText, line Count, tg Target) throws Problem
 		if alts.count() == 1 'one'
 			try seq(m.g.alt(alts.get(0)).elems.clone(), c: c, tg: tg)
 			return
@@ -930,27 +964,23 @@ type Pgen
 	end 'helperRule'
 
 	// leadOf is the rule that an alternative's node rule starts with, if the set rule could parse it first.
-	function leadOf(alt Count) returns MaybeId
-		let through = passThrough(m, alt: alt)
-		if not through.isSome() then return Option.none
-		let ref = idOf(through, what: "rule that alternative {alt} passes through")
-		if m.ruleKind(ref) != RuleKind.node then return Option.none
+	function leadOf(alt Count) returns Count throws Miss
+		let ref = try passThrough(m, alt: alt)
+		if m.ruleKind(ref) != RuleKind.node then throw Miss.notFound
 		let alts = m.g.rule(ref).alts.clone()
-		if alts.count() != 1 then return Option.none
+		if alts.count() != 1 then throw Miss.notFound
 		let elems = m.g.alt(alts.get(0)).elems.clone()
-		if elems.count() == 0 then return Option.none
+		if elems.count() == 0 then throw Miss.notFound
 		let first = m.g.elem(elems.get(0))
-		if first.kind() != ElemKind.rule or not first.label.isSome() or first.suffix != noSuffix then return Option.none
-		return Option.some(m.ruleNamed(first.text()))
+		if first.kind() != ElemKind.rule or not first.label.isWritten() or first.suffix != noSuffix then throw Miss.notFound
+		return m.ruleNamed(first.text())
 	end 'leadOf'
 
 	function factorGroups(r Count) returns FactorGroups
 		var groups = FactorGroups.create(0)
 		for (i, alt) in m.g.rule(r).alts.enumerated() 'alts'
-			if m.g.alt(alt).label.isSome() then continue 'alts'
-			let leads = leadOf(alt)
-			if not leads.isSome() then continue 'alts'
-			let lead = idOf(leads, what: "lead of alternative {alt}")
+			if m.g.alt(alt).label.isWritten() then continue 'alts'
+			let lead = try leadOf(alt) otherwise continue 'alts'
 			var found = false
 			for g in 0 upto groups.count() 'groups'
 				if groups.get(g).lead == lead 'match'
@@ -972,14 +1002,14 @@ type Pgen
 	end 'factorGroups'
 
 	function setRule(mutates self, r Count) throws Problem
-		let s = idOf(m.setOf(r), what: "set of rule {r}")
+		let s = try m.setOf(r) otherwise panic("grammargen: no set of rule {r}")
 		let c = Cont.of(r)
 		let groups = factorGroups(r)
 		let alts = m.g.rule(r).alts.clone()
-		var groupOf = MaybeIds.filled(alts.count(), value: Option.none)
+		var groupOf = AltGroups.filled(alts.count(), value: AltGroup.alone)
 		for (g, grp) in groups.enumerated() 'groups'
 			for i in grp.members 'members'
-				try groupOf.set(i, value: Option.some(g as Count)) otherwise panic("grammargen: no alternative {i}")
+				try groupOf.set(i, value: AltGroup.grouped(g as Count)) otherwise panic("grammargen: no alternative {i}")
 			end 'members'
 		end 'groups'
 		var options = SetOptions.create(0)
@@ -987,18 +1017,20 @@ type Pgen
 		var needT = groups.count() > 0
 		for (i, alt) in alts.enumerated() 'alts'
 			let g = (try groupOf.get(i) otherwise panic("grammargen: no alternative {i}")).clone()
-			if g.isSome() and (try (try groups.get(idOf(g, what: "group")) otherwise panic("grammargen: no group")).members.get(0) otherwise panic("grammargen: a group of nothing")) != i then continue 'alts'
-			options.push(SetOption.make(alt, group: g.clone()))
-			if not g.isSome() 'single'
+			let at = try g.group() otherwise 'single'
+				options.push(SetOption.make(alt, group: g.clone()))
 				addArm(arms, alt: alt, c: c)
-				needT = needT or m.g.alt(alt).label.isSome()
+				needT = needT or m.g.alt(alt).label.isWritten()
 				continue 'alts'
 			end 'single'
+			let members = (try groups.get(at) otherwise panic("grammargen: no group {at}")).members.clone()
+			if (try members.get(0) otherwise panic("grammargen: a group of nothing")) != i then continue 'alts'
+			options.push(SetOption.make(alt, group: g.clone()))
 			var la = Ids.create(0)
-			for member in (try groups.get(idOf(g, what: "group of alternative {i}")) otherwise panic("grammargen: no group of alternative {i}")).members 'members'
+			for member in members 'members'
 				la = union(la, b: a.lookahead(m, elems: m.g.alt(try alts.get(member) otherwise panic("grammargen: no alternative {member}")).elems, c: c))
 			end 'members'
-			arms.add(la, pred: Option.none)
+			arms.add(la, pred: tsv.CellText.unwritten)
 		end 'alts'
 		let setName = m.set(s).name.clone()
 		funcOpen(parseFunc(m.g, rule: r), params: StringArray.create(0), ret: setType(s))
@@ -1006,8 +1038,7 @@ type Pgen
 		let desc = try choiceStart(arms, line: m.g.rule(r).line, desc: m.g.rule(r).desc)
 		for (i, o) in options.enumerated() 'arms'
 			choiceArm(arms, i: i as Count)
-			if o.group.isSome() 'group'
-				let at = idOf(o.group, what: "group of option {i}")
+			if let at = try o.group.group() 'group'
 				let members = (try groups.get(at) otherwise panic("grammargen: no group {at}")).members.clone()
 				let lead = (try groups.get(at) otherwise panic("grammargen: no group {at}")).lead
 				line("let first = {callOf(lead)}")
@@ -1015,9 +1046,9 @@ type Pgen
 				for member in members 'rest'
 					let ref = passThroughRule(m, alt: try alts.get(member) otherwise panic("grammargen: no alternative {member}"))
 					let elems = m.g.alt(try m.g.rule(ref).alts.get(0) otherwise panic("grammargen: a rule of no alternatives")).elems.clone()
-					rest.add(a.lookahead(m, elems: (try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a node of nothing")).toArray(), c: Cont.of(ref)), pred: Option.none)
+					rest.add(a.lookahead(m, elems: (try elems.slice(1, endIndex: elems.count()) otherwise panic("grammargen: a node of nothing")).toArray(), c: Cont.of(ref)), pred: tsv.CellText.unwritten)
 				end 'rest'
-				let restDesc = try choiceStart(rest, line: m.g.rule(r).line, desc: Option.none)
+				let restDesc = try choiceStart(rest, line: m.g.rule(r).line, desc: tsv.CellText.unwritten)
 				for (k, member) in members.enumerated() 'restArms'
 					choiceArm(rest, i: k as Count)
 					let ref = passThroughRule(m, alt: try alts.get(member) otherwise panic("grammargen: no alternative {member}"))
@@ -1025,7 +1056,7 @@ type Pgen
 					ret(convert(v, src: ref, dst: setName))
 				end 'restArms'
 				choiceEnd(restDesc)
-			end 'group' else if m.g.alt(o.alt).label.isSome() 'labelled'
+			end 'group' else if m.g.alt(o.alt).label.isWritten() 'labelled'
 				let node = try labelledNode(o.alt, start: "t")
 				try seq(m.g.alt(o.alt).elems.clone(), c: c, tg: node.tg)
 				try finishLists(node.tg, pending: node.pending)
@@ -1047,7 +1078,7 @@ type Pgen
 	// operatorRule emits a left-recursive set rule as precedence climbing: an operand, then operator tails while they bind at
 	// least as tightly as the caller requires. Earlier operator alternatives bind tighter.
 	function operatorRule(mutates self, r Count) throws Problem
-		let s = idOf(m.setOf(r), what: "set of rule {r}")
+		let s = try m.setOf(r) otherwise panic("grammargen: no set of rule {r}")
 		let setName = m.set(s).name.clone()
 		let alts = m.g.rule(r).alts.clone()
 		var ops = Ids.create(0)
@@ -1058,7 +1089,7 @@ type Pgen
 			let left = isLeftRecursive(m.g, rule: r, alt: alt)
 			let prefix = not left and elems.count() > 1 and isSelf(r, e: elems.last())
 			if left or prefix 'op'
-				if not m.g.alt(alt).label.isSome() then throw Problem.unlabelledOperator(m.g.alt(alt).line)
+				if not m.g.alt(alt).label.isWritten() then throw Problem.unlabelledOperator(m.g.alt(alt).line)
 				ops.push(alt)
 			end 'op'
 			if left 'tail'
@@ -1081,7 +1112,7 @@ type Pgen
 		funcOpen(precFunc, params: precParams, ret: setType(s))
 		var needT = false
 		for alt in operands 'needT'
-			needT = needT or m.g.alt(alt).label.isSome()
+			needT = needT or m.g.alt(alt).label.isWritten()
 		end 'needT'
 		if needT then startVar()
 		setVar("left", set: s)
@@ -1090,11 +1121,10 @@ type Pgen
 		for (i, alt) in operands.enumerated() 'arms'
 			choiceArm(arms, i: i as Count)
 			let elems = m.g.alt(alt).elems.clone()
-			if m.g.alt(alt).label.isSome() 'labelled'
+			if m.g.alt(alt).label.isWritten() 'labelled'
 				let node = try labelledNode(alt, start: "t")
-				let prefix = precOf(ops, alt: alt)
-				if prefix.isSome() 'prefix'
-					try operandTail(elems, from: 0, precFunc: precFunc, minPrec: prefix.unwrap(), c: c, tg: node.tg)
+				if let prefix = try precOf(ops, alt: alt) 'prefix'
+					try operandTail(elems, from: 0, precFunc: precFunc, minPrec: prefix, c: c, tg: node.tg)
 				end 'prefix' else 'plain'
 					try seq(elems, c: c, tg: node.tg)
 				end 'plain'
@@ -1132,9 +1162,8 @@ type Pgen
 		for (i, alt) in tails.enumerated() 'tests'
 			let terms = try tailTerms.get(i) otherwise panic("grammargen: no tail {i}")
 			var test = atAny(terms)
-			let guard = predicateAt(m.g, alt: alt, at: tailGuard)
-			if guard.isSome() 'guarded'
-				test = guarded(test, pred: guard)
+			if hasPredicateAt(m.g, alt: alt, at: tailGuard) 'guarded'
+				test = guardedAt(m.g, test: test, alt: alt, at: tailGuard)
 				loopParts.push(Cond.make(test.clone(), compound: true))
 			end 'guarded' else 'free'
 				free.append(terms.clone())
@@ -1154,7 +1183,7 @@ type Pgen
 			end 'first' else 'later'
 				elseIfOpen(test)
 			end 'later'
-			let prec = idOf(precOf(ops, alt: alt), what: "precedence of operator {alt}")
+			let prec = try precOf(ops, alt: alt) otherwise panic("grammargen: no precedence of operator {alt}")
 			ifOpen("{prec} < minPrec")
 			ret("left")
 			close()
@@ -1179,7 +1208,7 @@ type Pgen
 
 	// labelledNode starts the node of a labelled alternative at start, and the lists it collects.
 	function labelledNode(mutates self, alt Count, start String) returns Labelled throws Problem
-		let n = m.nodeNamed(tsv.held(m.g.alt(alt).label, what: "label"))
+		let n = m.nodeNamed(m.g.alt(alt).label.held("label"))
 		newNode(n, start: start)
 		var only = Ids.create(0)
 		only.push(alt)
@@ -1290,7 +1319,7 @@ type Pgen
 	end 'push'
 
 	function funcOpen(mutates self, name String, params StringArray, ret String)
-		fn = Option.some(name.clone())
+		fn = tsv.CellText.written(name.clone())
 		temps = 0
 		labels = 0
 		open = StringArray.create(0)
@@ -1304,7 +1333,7 @@ type Pgen
 
 	function funcClose(mutates self)
 		depth = try depth - 1 otherwise panic("grammargen: a function closed twice")
-		let name = tsv.held(fn, what: "function to close")
+		let name = fn.held("function to close")
 		line("end '{name}'")
 		body = "{body}\n"
 	end 'funcClose'
@@ -1325,8 +1354,9 @@ type Pgen
 	end 'setType'
 
 	function helperType(typ String, line Count) returns String throws Problem
-		let maxon = maxonType(m, typ: typ, pkg: astQualifier)
-		if maxon.isSome() then return maxon.unwrap()
+		if let maxon = try maxonType(m, typ: typ, pkg: astQualifier) 'maxon'
+			return maxon
+		end 'maxon'
 		for (s, set) in m.ruleSets.enumerated() 'sets'
 			if set.name == typ then return setType(s as Count)
 		end 'sets'
@@ -1403,7 +1433,7 @@ function emitMaxonParser(mutates m Model, consumes a Analysis) returns String th
 		for grp in g.factorGroups(r) 'groups'
 			for i in grp.members 'members'
 				let ref = passThroughRule(g.m, alt: try alts.get(i) otherwise panic("grammargen: no alternative {i}"))
-				try g.after.set(ref, value: Option.some(grp.lead)) otherwise panic("grammargen: no rule {ref}")
+				try g.after.set(ref, value: Lead.ledBy(grp.lead)) otherwise panic("grammargen: no rule {ref}")
 			end 'members'
 		end 'groups'
 	end 'leads'
@@ -1451,14 +1481,14 @@ function predicate(name String) returns String
 end 'predicate'
 
 function predicated(preds Predicates, i Count) returns bool
-	return (try preds.get(i) otherwise panic("grammargen: no predicate {i}")).isSome()
+	return (try preds.get(i) otherwise panic("grammargen: no predicate {i}")).isWritten()
 end 'predicated'
 
 // guarded is test, and the predicate pred where there is one.
-function guarded(test String, pred Option with String) returns String
+function guarded(test String, pred tsv.CellText) returns String
 	return match pred 'pred'
-		some(p) gives and(test, b: predicate(p))
-		none gives test.clone()
+		written(p) gives and(test, b: predicate(p))
+		unwritten gives test.clone()
 	end 'pred'
 end 'guarded'
 
@@ -1478,11 +1508,11 @@ function joinConds(parts Conds, op String) returns String
 end 'joinConds'
 
 // precOf is the precedence of an operator alternative, if alt is one: the first of ops binds loosest.
-function precOf(ops Ids, alt Count) returns Option with Count
+function precOf(ops Ids, alt Count) returns Count throws Miss
 	for (i, op) in ops.enumerated() 'ops'
-		if op == alt then return Option.some(try ops.count() - i otherwise panic("grammargen: an operator past its list"))
+		if op == alt then return try ops.count() - i otherwise panic("grammargen: an operator past its list")
 	end 'ops'
-	return Option.none
+	throw Miss.notFound
 end 'precOf'
 
 // leadPredicate is where an alternative's hand-written predicate stands, which decides it where the tokens cannot.
@@ -1491,16 +1521,28 @@ let leadPredicate = 0 as Count
 // tailGuard is where a tail's guard stands, after its left operand and its operator: the tail is entered only where it holds.
 let tailGuard = 2 as Count
 
-// predicateAt is the hand-written predicate at the element at of an alternative, none where it has none.
-function predicateAt(g Grammar, alt Count, at Count) returns Option with String
+// hasPredicateAt is whether a hand-written predicate stands at the element at of an alternative.
+function hasPredicateAt(g Grammar, alt Count, at Count) returns bool
 	let elems = g.alt(alt).elems.clone()
-	if elems.count() > at and g.elem(elems.get(at)).kind() == ElemKind.predicate then return Option.some(g.elem(elems.get(at)).text())
-	return Option.none
+	return elems.count() > at and g.elem(elems.get(at)).kind() == ElemKind.predicate
+end 'hasPredicateAt'
+
+// predicateAt is the hand-written predicate at the element at of an alternative.
+function predicateAt(g Grammar, alt Count, at Count) returns String throws Miss
+	if not hasPredicateAt(g, alt: alt, at: at) then throw Miss.notFound
+	let elems = g.alt(alt).elems.clone()
+	return g.elem(try elems.get(at) otherwise panic("grammargen: no element {at}")).text()
 end 'predicateAt'
+
+// guardedAt is test, and the predicate at the element at of an alternative where one stands there.
+function guardedAt(g Grammar, test String, alt Count, at Count) returns String
+	let pred = try predicateAt(g, alt: alt, at: at) otherwise return test.clone()
+	return and(test, b: predicate(pred))
+end 'guardedAt'
 
 function anyPredicate(g Grammar, alts Ids) returns bool
 	for alt in alts 'alts'
-		if predicateAt(g, alt: alt, at: leadPredicate).isSome() then return true
+		if hasPredicateAt(g, alt: alt, at: leadPredicate) then return true
 	end 'alts'
 	return false
 end 'anyPredicate'
@@ -1523,8 +1565,8 @@ end 'inSet'
 // rootSet is the outermost set that s is part of, whose union holds the structs of every set in it.
 function rootSet(m Model, set Count) returns Count
 	var s = set
-	while m.set(s).parent.isSome() 'up'
-		s = idOf(m.set(s).parent, what: "parent of set {s}")
+	while m.set(s).parent.isNested() 'up'
+		s = m.set(s).parent.outer()
 	end 'up'
 	return s
 end 'rootSet'
@@ -1539,8 +1581,9 @@ end 'markName'
 
 // maxonElemType is the Maxon type of an element of a list of structs, as package syntax names it.
 function maxonElemType(m Model, elem String, line Count) returns String throws Problem
-	let maxon = maxonType(m, typ: elem, pkg: astQualifier)
-	if maxon.isSome() then return maxon.unwrap()
+	if let maxon = try maxonType(m, typ: elem, pkg: astQualifier) 'maxon'
+		return maxon
+	end 'maxon'
 	throw Problem.listType(line, elem: elem.clone())
 end 'maxonElemType'
 

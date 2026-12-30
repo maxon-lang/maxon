@@ -82,18 +82,17 @@ export type CValue
 		return CValue.make(false, size: cType.size() as Count, alignment: cType.size() as Count, leaves: [CLeaf.make(0, cType: cType)])
 	end 'scalar'
 
-	// repeated is count values of this one after another, as a fixed array in a record holds them, or none where they have more
-	// leaves than maxCLeaves.
-	export function repeated(count Count) returns Option with CValue
+	// A fixed array contributes each element's leaves to the enclosing record's limit.
+	export function repeated(count Count) returns CValue throws Miss
 		let most = try maxCLeaves / leaves.count() otherwise panic("ast: a value of C with no leaf")
-		if count > most then return Option.none
+		if count > most then throw Miss.notFound
 		var all = CLeaves.create(0)
 		for i in 0 upto count 'values'
 			for leaf in leaves 'leaves'
 				all.push(CLeaf.make(leafOffset(i as Count, size: size, within: leaf.offset), cType: leaf.cType))
 			end 'leaves'
 		end 'values'
-		return Option.some(CValue.make(true, size: leafOffset(count, size: size, within: 0), alignment: alignment, leaves: all))
+		return CValue.make(true, size: leafOffset(count, size: size, within: 0), alignment: alignment, leaves: all)
 	end 'repeated'
 
 	// scalarType is the type of a scalar.
@@ -177,12 +176,16 @@ function alignedUp(offset Count, alignment Count) returns Count
 	return try offset - past + alignment otherwise panic("ast: an offset of C past memory")
 end 'alignedUp'
 
-// ForeignSignature is what crosses for a C function's parameters, in order, and for its result, none where it returns nothing.
+export union CResult
+	value(c CValue)
+	voidResult
+end 'CResult'
+
 export type ForeignSignature
 	export var args as CValues
-	export var result as Option with CValue
+	export var result as CResult
 
-	export static function make(consumes args CValues, consumes result Option with CValue) returns ForeignSignature
+	export static function make(consumes args CValues, consumes result CResult) returns ForeignSignature
 		return ForeignSignature{args: args, result: result}
 	end 'make'
 end 'ForeignSignature'

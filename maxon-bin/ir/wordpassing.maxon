@@ -82,7 +82,7 @@ end 'WordPlan'
 // address.
 function mayGiveWords(tt ast.TypeSlot, reads ast.TypeTable, entry ast.FuncEntry) returns bool
 	if entry.intrinsic != ast.Intrinsic.intrNone or entry.isClosure or entry.isStub() then return false
-	if entry.foreignMember().isSome() or entry.result == ast.ResultConv.resultBorrowed then return false
+	if entry.isForeign() or entry.result == ast.ResultConv.resultBorrowed then return false
 	if ast.takesResultArea(tt, reads: reads, result: entry.result, t: entry.retTy) or ast.defers(entry) then return false
 	return ast.expandedBy(entry, tt: tt, reads: reads) == ast.Expansion.notExpanded
 end 'mayGiveWords'
@@ -378,19 +378,26 @@ end 'endHold'
 // that no variable is in.
 function holdPlace(mutates l Lowerer, addr Reg) returns Count
 	var made = l.b.f.instrAt(madeAt(l, r: addr)).clone()
-	if made.op == Opcode.opLoadSlot and storedOnce(l, slot: loadSlotSlot(made)).isSome() then made = l.b.f.instrAt(madeAt(l, r: storedOnce(l, slot: loadSlotSlot(made)).unwrap())).clone()
+	if made.op == Opcode.opLoadSlot 'loaded'
+		if let src = try storedOnce(l, slot: loadSlotSlot(made)) 'once'
+			made = l.b.f.instrAt(madeAt(l, r: src)).clone()
+		end 'once'
+	end 'loaded'
 	return slotBinding(l, slot: slotAddrSlot(made)) if made.op == Opcode.opSlotAddr else holdWord(l, base: addr, offset: 0)
 end 'holdPlace'
 
 // storedOnce is what the slot holds where one store alone writes it.
-function storedOnce(l Lowerer, slot Count) returns Option with Reg
-	var src = Option.none as Option with Reg
+function storedOnce(l Lowerer, slot Count) returns Reg throws Miss
+	var src = noReg
+	var stores = 0 as Count
 	for k in 0 upto l.b.f.instrs.count() 'stores'
 		let x = l.b.f.instrAt(k)
 		if x.op != Opcode.opStoreSlot or storeSlotSlot(x) != slot then continue 'stores'
-		if src.isSome() then return Option.none
-		src = Option.some(storeSlotSrc(x))
+		if stores > 0 then throw Miss.notFound
+		stores = stores + 1
+		src = storeSlotSrc(x)
 	end 'stores'
+	if stores == 0 then throw Miss.notFound
 	return src
 end 'storedOnce'
 

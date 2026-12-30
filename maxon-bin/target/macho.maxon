@@ -92,11 +92,11 @@ function isMachO64(file ByteArray) returns bool
 	return file.count() >= machHeaderSize and readLittle(file, at: 0, width: machoU32Bytes) == mhMagic64
 end 'isMachO64'
 
-// machoArchOf is the processor a Mach-O cputype names, none for one the compiler does not target.
-export function machoArchOf(cpuType Count) returns Option with ast.TargetArch
-	if cpuType == machoCpuX64 then return Option.some(ast.TargetArch.x64)
-	if cpuType == machoCpuArm64 then return Option.some(ast.TargetArch.arm64)
-	return Option.none
+// machoArchOf is the processor a Mach-O cputype names, and throws Miss for one the compiler does not target.
+export function machoArchOf(cpuType Count) returns ast.TargetArch throws Miss
+	if cpuType == machoCpuX64 then return ast.TargetArch.x64
+	if cpuType == machoCpuArm64 then return ast.TargetArch.arm64
+	throw Miss.notFound
 end 'machoArchOf'
 
 // machoLoadCommands reads the load commands of the little-endian 64-bit Mach-O image at a span of the file, each of which
@@ -134,37 +134,31 @@ export function machoCommandsOf(file ByteArray) returns MachOCommands
 	return try machoLoadCommands(file, image: wholeFile(file)) otherwise panic("macho: a load command is cut short or runs past the file")
 end 'machoCommandsOf'
 
-// machoFindCommand is the first load command of the kind, none where the file has none.
-export function machoFindCommand(commands MachOCommands, kind Count) returns Option with MachOCommand
+// machoFindCommand is the first load command of the kind, and throws Miss where the file has none.
+export function machoFindCommand(commands MachOCommands, kind Count) returns MachOCommand throws Miss
 	for i in 0 upto commands.count() 'commands'
-		if commands.get(i).kind == kind then return Option.some(commands.get(i).clone())
+		if commands.get(i).kind == kind then return commands.get(i).clone()
 	end 'commands'
-	return Option.none
+	throw Miss.notFound
 end 'machoFindCommand'
 
 export function machoCommandOfKind(commands MachOCommands, kind Count) returns MachOCommand
-	return match consumes machoFindCommand(commands, kind: kind) 'found'
-		some(command) gives command
-		none gives panic("macho: no load command {kind}")
-	end 'found'
+	return try machoFindCommand(commands, kind: kind) otherwise panic("macho: no load command {kind}")
 end 'machoCommandOfKind'
 
-// machoFindSegment is the first segment command of the name, none where the file has none. It reads the name of every segment
-// command, so each must be segmentCommandBaseSize long.
-function machoFindSegment(file ByteArray, commands MachOCommands, name String) returns Option with MachOCommand
+// machoFindSegment is the first segment command of the name, and throws Miss where the file has none. It reads the name of
+// every segment command, so each must be segmentCommandBaseSize long.
+function machoFindSegment(file ByteArray, commands MachOCommands, name String) returns MachOCommand throws Miss
 	for i in 0 upto commands.count() 'commands'
 		if commands.get(i).kind == lcSegment64 and machoNameAt(file, at: sum(commands.get(i).start, b: segNameField)) == name 'found'
-			return Option.some(commands.get(i).clone())
+			return commands.get(i).clone()
 		end 'found'
 	end 'commands'
-	return Option.none
+	throw Miss.notFound
 end 'machoFindSegment'
 
 export function machoSegmentNamed(file ByteArray, commands MachOCommands, name String) returns MachOCommand
-	return match consumes machoFindSegment(file, commands: commands, name: name) 'found'
-		some(segment) gives segment
-		none gives panic("macho: no segment {name}")
-	end 'found'
+	return try machoFindSegment(file, commands: commands, name: name) otherwise panic("macho: no segment {name}")
 end 'machoSegmentNamed'
 
 // machoNameAt is the name of a segment or a section in the field at an offset of the file, up to its first NUL.
@@ -188,20 +182,21 @@ export function segmentWord(file ByteArray, segment MachOCommand, field Count) r
 	return readLittle(file, at: sum(segment.start, b: field), width: machoU64Bytes)
 end 'segmentWord'
 
-// machoPartsStart is where in the file the segments of the parts start, none in an image without a part.
-function machoPartsStart(file ByteArray, commands MachOCommands) returns Option with Count
+// machoPartsStart is where in the file the segments of the parts start, and throws Miss in an image without a part.
+function machoPartsStart(file ByteArray, commands MachOCommands) returns Count throws Miss
 	for name in machoPartSegments() 'names'
-		let found = machoFindSegment(file, commands: commands, name: name)
-		if found.isSome() then return Option.some(segmentWord(file, segment: found.unwrap(), field: segFileoffField))
+		if let found = try machoFindSegment(file, commands: commands, name: name) 'found'
+			return segmentWord(file, segment: found, field: segFileoffField)
+		end 'found'
 	end 'names'
-	return Option.none
+	throw Miss.notFound
 end 'machoPartsStart'
 
 // uuidDigest is the digest of the code of an image, and of the parts where it has any: two programs may differ in their archives alone.
-function uuidDigest(file ByteArray, codeOffset Count, codeEnd Count, partsStart Option with Count, partsEnd Count) returns ByteArray
+function uuidDigest(file ByteArray, commands MachOCommands, codeOffset Count, codeEnd Count, partsEnd Count) returns ByteArray
 	var digest = rangeDigest(file, start: codeOffset, stop: codeEnd)
-	if not partsStart.isSome() then return digest
-	digest.append(rangeDigest(file, start: partsStart.clone().unwrap(), stop: partsEnd))
+	let partsStart = try machoPartsStart(file, commands: commands) otherwise return digest
+	digest.append(rangeDigest(file, start: partsStart, stop: partsEnd))
 	return sha256(digest)
 end 'uuidDigest'
 
@@ -221,7 +216,7 @@ export function signedMachO(consumes unsigned ByteArray, identifier String, atta
 	let codeOffset = readLittle(file, at: sum(textSection, b: sectOffsetField), width: machoU32Bytes)
 	let codeEnd = sum(codeOffset, b: readLittle(file, at: sum(textSection, b: sectSizeField), width: machoU64Bytes))
 	let linkeditOffset = readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes)
-	let digest = uuidDigest(file, codeOffset: codeOffset, codeEnd: codeEnd, partsStart: machoPartsStart(file, commands: commands), partsEnd: linkeditOffset)
+	let digest = uuidDigest(file, commands: commands, codeOffset: codeOffset, codeEnd: codeEnd, partsEnd: linkeditOffset)
 	for i in 0 upto machoUuidBytes 'uuid'
 		try file.set(sum(uuid.start, b: sum(uuidField, b: i)), value: try digest.get(i) otherwise panic("digest: index out of range")) otherwise panic("file: index out of range")
 	end 'uuid'

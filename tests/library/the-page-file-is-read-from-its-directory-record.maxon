@@ -15,17 +15,21 @@ let heldKinds = "mode regular, link mode regular"
 
 let heldThere = "exists true, is a directory false"
 
+enum HeldFileMiss implements Error
+	notFound
+end 'HeldFileMiss'
+
 // heldFile is a file that the system holds open with no sharing at the root of a drive.
-function heldFile() returns Option with FilePath
+function heldFile() returns FilePath throws HeldFileMiss
 	for drive in ["C:\\", "D:\\"] 'drives'
 		let root = try FilePath.from(drive) otherwise panic("{drive} is no path")
 		let entries = try Directory.list(root, endingIn: ".sys") otherwise continue
 		for entry in entries 'entries'
 			let name = entry.filename()
-			if name == "pagefile.sys" or name == "hiberfil.sys" or name == "swapfile.sys" then return Option.some(entry.clone())
+			if name == "pagefile.sys" or name == "hiberfil.sys" or name == "swapfile.sys" then return entry.clone()
 		end 'entries'
 	end 'drives'
-	return Option.none
+	throw HeldFileMiss.notFound
 end 'heldFile'
 
 function infoOf(path FilePath) returns String
@@ -46,13 +50,11 @@ function kindsOf(path FilePath) returns String
 end 'kindsOf'
 
 function main() returns ExitCode
-	let held = heldFile()
-	if not held.isSome() 'absent'
+	let path = try heldFile() otherwise 'absent'
 		printError("no drive holds a page file, a hibernation file or a swap file, so there is none to read\n")
 		print("{heldInfo}\n{heldKinds}\n{heldThere}\n")
 		return 0
 	end 'absent'
-	let path = held.unwrap()
 	print("{infoOf(path)}\n{kindsOf(path)}\n")
 	print("exists {File.exists(path)}, is a directory {Directory.isDirectory(path)}\n")
 	return 0

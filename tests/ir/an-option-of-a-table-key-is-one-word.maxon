@@ -1,5 +1,5 @@
-// An Option of a table's key is one word, whose none is the word below the key's range, -1, so making one allocates nothing
-// (makeChild writes its record of two words, the Option and the weight, to the area its caller passes), and isSome, unwrap
+// A Maybe of a table's key is one word, whose none is the word below the key's range, -1, so making one allocates nothing
+// (makeChild writes its record of two words, the Maybe and the weight, to the area its caller passes), and isSome, unwrap
 // and a match each read the case with one compare of the word.
 // expect-ir: makeChild has no alloc
 // expect-ir: makeChild has no call
@@ -14,10 +14,10 @@
 typealias NodeKey = int(0 to i64.max) implements TableKey
 
 type Node
-	var parent as Option with NodeKey
+	var parent as Maybe with NodeKey
 	var weight as Count
 
-	static function make(consumes parent Option with NodeKey, weight Count) returns Node
+	static function make(consumes parent Maybe with NodeKey, weight Count) returns Node
 		return Node{parent: parent, weight: weight}
 	end 'make'
 end 'Node'
@@ -25,7 +25,7 @@ end 'Node'
 typealias Nodes = Table with (NodeKey, Node)
 
 function makeChild(k NodeKey, weight Count) returns Node
-	return Node.make(Option.some(k), weight: weight)
+	return Node.make(Maybe.some(k), weight: weight)
 end 'makeChild'
 
 function hasParent(n Node) returns bool
@@ -39,9 +39,9 @@ function parentOr(n Node, fallback NodeKey) returns NodeKey
 	end 'parent'
 end 'parentOr'
 
-function grandparent(t Nodes, k NodeKey) returns Option with NodeKey
+function grandparent(t Nodes, k NodeKey) returns Maybe with NodeKey
 	let up = parentOr(t.get(k), fallback: k)
-	let at = try t.check(up) otherwise return Option.none
+	let at = try t.check(up) otherwise return Maybe.none
 	return t.get(at).parent.clone()
 end 'grandparent'
 
@@ -51,9 +51,28 @@ end 'keyOf'
 
 function main() returns ExitCode
 	var t = Nodes.create()
-	let root = t.push(Node.make(Option.none, weight: 1))
+	let root = t.push(Node.make(Maybe.none, weight: 1))
 	let child = t.push(makeChild(root, weight: 2))
 	let leaf = t.push(makeChild(child, weight: 3))
 	print("{grandparent(t, k: leaf).isSome()} {keyOf(t.get(leaf))} {hasParent(t.get(root))} {hasParent(t.get(leaf))} {parentOr(t.get(root), fallback: leaf)}\n")
 	return 0
 end 'main'
+
+union Maybe uses T
+	some(value T)
+	none
+
+	function isSome() returns bool
+		return match self 'o'
+			some(v) gives true
+			none gives false
+		end 'o'
+	end 'isSome'
+
+	function unwrap(consumes self) returns T
+		match consumes self 'o'
+			some(v) then return v
+			none then panic("unwrap of a Maybe that holds no value")
+		end 'o'
+	end 'unwrap'
+end 'Maybe'

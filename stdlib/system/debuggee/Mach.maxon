@@ -6,14 +6,16 @@
 	// answered once the debugger has handled it. A traced child of StreamingSubprocess starts suspended for this, at its first
 	// instruction, until its task is resumed. The calls are the runtime's Mach rows (runtime/profile.maxon) over a scratch region
 	// of this module's pages; on a system that has no Mach each panics.
-	/// Why `MachTask.attach` or `claimExceptions` failed.
+	/// Why `MachTask.attach`, `claimExceptions` or `receive` failed.
 	public enum MachError implements Error
 		/// The system refused the task, as `notAttachable()` words it, or the process is the caller's own.
 		notAttachable
 		/// No pages for the scratch region or the table of holds could be reserved.
 		noScratch
-		/// The task's exception ports could not be set: the program has ended.
+		/// The task's exception ports could not be set, the program having ended, or the task has no claim to receive on.
 		unclaimed
+		/// No exception came within the budget of a `receive`.
+		budgetSpent
 	end 'MachError'
 
 	/// A family of a thread's registers, as `MachTask.state` reads them: each a whole number of words, in the layout of
@@ -144,7 +146,11 @@
 
 	public typealias MachExceptionHandlerArray = Array with MachExceptionHandler
 
-	typealias MachOptionalClaim = core.Option with __ManagedExceptionClaim
+	// ExceptionClaim is the claim of a task's exceptions, once `claimExceptions` has made one.
+	union ExceptionClaim
+		unclaimed
+		claimed(claim __ManagedExceptionClaim)
+	end 'ExceptionClaim'
 
 	/// Whether this process's Mach port space holds the name. A right's name stays until its last reference is given back,
 	/// so a name still held after its owner has given everything back is a leaked right.
@@ -284,17 +290,18 @@
 		panic("a wait for an exception ended with {ended}")
 	end 'machArrival'
 
-	// machTaskPortOf is the task of the process, a send right the caller holds, through the word of scratch at `at`; none
-	// where the system refuses it, and for the caller's own process, whose task the system gives: a hold of that one stops the
-	// caller before it can let it go. The system reads the low half of the word alone, so a wider one could name the caller too.
-	function machTaskPortOf(processId DebuggeeProcessId, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterWord
-		let pid = try processId as Pid otherwise return core.Option.none
-		if pid == Process.id() then return core.Option.none
+	// machTaskPortOf is the task of the process, a send right the caller holds, through the word of scratch at `at`;
+	// `notAttachable` where the system refuses it, and for the caller's own process, whose task the system gives: a hold of
+	// that one stops the caller before it can let it go. The system reads the low half of the word alone, so a wider one
+	// could name the caller too.
+	function machTaskPortOf(processId DebuggeeProcessId, scratch ScratchPages, at ScratchOffset) returns RegisterWord throws MachError
+		let pid = try processId as Pid otherwise throw MachError.notAttachable
+		if pid == Process.id() then throw MachError.notAttachable
 		scratch.setWord(at, value: 0)
 		let status = __Builtins.profileMachTaskForPid(__Builtins.profileMachSelfTask(), pid as RegisterWord, scratch.addressOf(at))
 		let port = scratch.word(at) and MachLowHalfMask
-		if status != MachSuccess or port == 0 then return core.Option.none
-		return core.Option.some(port)
+		if status != MachSuccess or port == 0 then throw MachError.notAttachable
+		return port
 	end 'machTaskPortOf'
 
 	// machThreadPortsOf lists the threads of the task through the words of scratch at `at` and countAt: their ports, each a send right
@@ -315,13 +322,13 @@
 	end 'machThreadPortsOf'
 
 	// machIdentityOf is what THREAD_IDENTIFIER_INFO says of the thread, through a word of scratch at countAt and six at
-	// infoAt; none for a thread that has ended.
-	function machIdentityOf(port RegisterWord, scratch ScratchPages, countAt ScratchOffset, infoAt ScratchOffset) returns core.Option with MachThreadIdentity
+	// infoAt; `unreadable` for a thread that has ended.
+	function machIdentityOf(port RegisterWord, scratch ScratchPages, countAt ScratchOffset, infoAt ScratchOffset) returns MachThreadIdentity throws DebuggeeError
 		scratch.setWord(countAt, value: MachThreadIdentifierInfoWords)
-		if __Builtins.profileMachThreadInfo(port, MachThreadIdentifierInfo, scratch.addressOf(infoAt), scratch.addressOf(countAt)) != MachSuccess then return core.Option.none
+		if __Builtins.profileMachThreadInfo(port, MachThreadIdentifierInfo, scratch.addressOf(infoAt), scratch.addressOf(countAt)) != MachSuccess then throw DebuggeeError.unreadable
 		let threadId = try scratch.word(infoAt) as DebuggeeThreadId otherwise panic("out of range")
 		let threadHandle = try scratch.word(slotAfter(infoAt)) as DebuggeeAddress otherwise panic("out of range")
-		return core.Option.some(MachThreadIdentity.of(threadId, threadHandle: threadHandle))
+		return MachThreadIdentity.of(threadId, threadHandle: threadHandle)
 	end 'machIdentityOf'
 
 	// machHeld makes `hold` on a thread, or on every thread of a task: suspensions count, and each needs its resume. False
@@ -351,7 +358,7 @@
 	public type MachTask
 		var task as __ManagedHandle
 		var scratch as ScratchPages
-		var claim as MachOptionalClaim
+		var claim as ExceptionClaim
 		var heldTable as __ManagedHeldThreads
 
 		/// Take the task of another process: a program is refused its own, whose hold it could not let go (`notAttachable`). A
@@ -364,13 +371,12 @@
 				held.release()
 				throw MachError.noScratch
 			end 'noPages'
-			let found = machTaskPortOf(processId, scratch: scratch, at: MachOutSlot)
-			if found.isSome() 'taken'
-				return Self{task: __ManagedHandle.adopting(found.unwrap() as FullRangeInt), scratch: scratch, claim: core.Option.none, heldTable: held}
-			end 'taken'
-			scratch.release()
-			held.release()
-			throw MachError.notAttachable
+			let found = try machTaskPortOf(processId, scratch: scratch, at: MachOutSlot) otherwise (refused) 'refused'
+				scratch.release()
+				held.release()
+				throw refused
+			end 'refused'
+			return Self{task: __ManagedHandle.adopting(found as FullRangeInt), scratch: scratch, claim: ExceptionClaim.unclaimed, heldTable: held}
 		end 'attach'
 
 		/// The name of the task's port in this process, the same for every right this process holds to it at once.
@@ -400,9 +406,9 @@
 			return found
 		end 'threads'
 
-		/// What the kernel says of the thread, none where it has ended.
-		public function identity(thread MachThread) returns core.Option with MachThreadIdentity
-			return machIdentityOf(thread.name(), scratch: self.scratch, countAt: MachCountSlot, infoAt: MachIdentitySlot)
+		/// What the kernel says of the thread; `unreadable` where it has ended.
+		public function identity(thread MachThread) returns MachThreadIdentity throws DebuggeeError
+			return try machIdentityOf(thread.name(), scratch: self.scratch, countAt: MachCountSlot, infoAt: MachIdentitySlot)
 		end 'identity'
 
 		/// Hold one thread apart from the task's hold until `resumeThread`, `close` or the drop; a thread held already stays
@@ -476,10 +482,13 @@
 		/// Have the task raise its faults, undefined instructions, arithmetic and software exceptions and breakpoints to a
 		/// port this process receives on (`receive`), keeping the ports it replaces for `close`, or the drop, to put back.
 		public function claimExceptions(mutates self) throws MachError
-			if self.claim.isSome() then return
+			match self.claim 'claim'
+				claimed then return
+				unclaimed then break
+			end 'claim'
 			let made = __ManagedExceptionClaim.claim(self.task.handle())
 			if not made.held() then throw MachError.unclaimed
-			self.claim = core.Option.some(made)
+			self.claim = ExceptionClaim.claimed(made)
 		end 'claimExceptions'
 
 		/// A coroutine that parks until the task has raised an exception that waits to be received, and takes none: `receive(0)`
@@ -489,8 +498,8 @@
 		/// parked at a time. It waits for the claim the task has now; with none it says `released` at once.
 		public function exceptionArrival() returns Promise with MachExceptionArrival
 			let key = match self.claim 'claim'
-				some(held) gives held.entryKey()
-				none gives 0
+				claimed(held) gives held.entryKey()
+				unclaimed gives 0
 			end 'claim'
 			return async machArrival(key)
 		end 'exceptionArrival'
@@ -511,21 +520,21 @@
 			return handlers
 		end 'exceptionPorts'
 
-		/// Wait at most budgetMs milliseconds for an exception, none where none came; 0 takes only one already raised.
-		/// The thread that raised it stays stopped until `reply`. A task with no claim has none.
-		public function receive(budgetMs DebuggeeWaitMs) returns core.Option with MachException
-			return match self.claim 'claim'
-				some(held) gives self.receiveOn(held.port() as RegisterWord, budgetMs: budgetMs)
-				none gives core.Option.none
+		/// Wait at most budgetMs milliseconds for an exception; 0 takes only one already raised. The thread that raised it stays
+		/// stopped until `reply`. Throws `budgetSpent` where none came, and `unclaimed` for a task with no claim.
+		public function receive(budgetMs DebuggeeWaitMs) returns MachException throws MachError
+			match self.claim 'claim'
+				claimed(held) then return try self.receiveOn(held.port() as RegisterWord, budgetMs: budgetMs)
+				unclaimed then throw MachError.unclaimed
 			end 'claim'
 		end 'receive'
 
-		function receiveOn(port RegisterWord, budgetMs DebuggeeWaitMs) returns core.Option with MachException
+		function receiveOn(port RegisterWord, budgetMs DebuggeeWaitMs) returns MachException throws MachError
 			let status = __Builtins.debugMachExceptionReceive(port, self.scratch.addressOf(MachEventSlot), budgetMs)
-			if status == MachReceiveTimedOut then return core.Option.none
+			if status == MachReceiveTimedOut then throw MachError.budgetSpent
 			if status != MachSuccess then panic("the receive of an exception failed with {status}")
 			let thread = MachThread.adopting(self.scratch.word(MachEventThreadSlot))
-			return core.Option.some(MachException.raised(thread, kind: exceptionKindOf(self.scratch.word(MachEventExceptionSlot)), code: self.scratch.word(MachEventCodeSlot), subcode: self.scratch.word(MachEventSubcodeSlot), reply: self.scratch.word(MachEventReplySlot)))
+			return MachException.raised(thread, kind: exceptionKindOf(self.scratch.word(MachEventExceptionSlot)), code: self.scratch.word(MachEventCodeSlot), subcode: self.scratch.word(MachEventSubcodeSlot), reply: self.scratch.word(MachEventReplySlot))
 		end 'receiveOn'
 
 		/// Answer an exception: handled resumes its thread as the debugger left it; otherwise the exception is handed on,
@@ -545,10 +554,10 @@
 		/// is handed on. A wait of `exceptionArrival` that is parked on the claim ends with `released`, and the call waits
 		/// until it has left.
 		public function releaseExceptions(mutates self)
-			var claimed = exchange(self.claim, value: MachOptionalClaim.none)
-			if claimed.isSome() 'claim'
-				var held = claimed.unwrap()
-				held.release()
+			var released = exchange(self.claim, value: ExceptionClaim.unclaimed)
+			match released 'claim'
+				claimed(mutates held) then held.release()
+				unclaimed then break
 			end 'claim'
 		end 'releaseExceptions'
 

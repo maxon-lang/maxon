@@ -2,6 +2,22 @@
 // state neither through a closure over `self` nor by a message that the service would have to handle meanwhile.
 typealias Tally = int(0 to 1000)
 
+enum Miss implements Error
+	notFound
+end 'Miss'
+
+union Peer
+	unmet
+	met(other Worker.handle)
+
+	function handle(consumes self) returns Worker.handle throws Miss
+		match consumes self 'o'
+			met(other) then return other
+			unmet then throw Miss.notFound
+		end 'o'
+	end 'handle'
+end 'Peer'
+
 foreign type Libc has library "ucrtbase.dll"
 	export var clicks as Tally
 	foreign function abs(x CInt) returns CInt
@@ -16,14 +32,14 @@ end 'hold'
 
 service Worker implements Ends has stopPolicy Drain
 	var lib as Libc
-	var own as Option with Worker.handle
+	var own as Peer
 
 	static function create(consumes lib Libc) returns Self
-		return Self{lib: lib, own: Option.none}
+		return Self{lib: lib, own: Peer.unmet}
 	end 'create'
 
 	export function meet(mutates self, consumes handle Worker.handle)
-		self.own = Option.some(handle)
+		self.own = Peer.met(handle)
 	end 'meet'
 
 	export function renew(mutates self) returns bool
@@ -37,7 +53,7 @@ service Worker implements Ends has stopPolicy Drain
 	end 'byClosure'
 
 	export function byMessage(mutates self)
-		let other = self.own.clone().unwrap()
+		let other = try self.own.clone().handle() otherwise panic("never met")
 		_ = hold(self.lib, act: function() gives try await other.renew() otherwise false)
 	end 'byMessage'
 
@@ -50,6 +66,6 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// expect-error: E3186 at 36:44 containing 'self' is borrowed by the argument 'self.lib', which the enclosing call holds while this runs
-// expect-error: E3221 at 39:2 containing the message 'byMessage' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws
+// expect-error: E3186 at 52:44 containing 'self' is borrowed by the argument 'self.lib', which the enclosing call holds while this runs
+// expect-error: E3221 at 55:2 containing the message 'byMessage' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws
 // unsupported-targets: arm64-macos, wasm32-wasi

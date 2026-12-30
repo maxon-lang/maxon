@@ -117,11 +117,11 @@ function caseOf(p ast.Project, ms ast.ModuleState, owner ast.TypeID, caseIndex C
 end 'caseOf'
 
 // argSlot is the parameter that the index-th argument given stands for: one without a label by its place, every other by its
-// label among names. It is none for a label that names no parameter.
-function argSlot(index Count, label String, names ParamNames, p ast.Project, ms ast.ModuleState) returns Option with Count
-	if label == "" then return Option.some(index)
-	let at = try names.positionOf(label, p: p, ms: ms) otherwise return Option.none
-	return Option.some(at)
+// label among names. It throws for a label that names no parameter.
+function argSlot(index Count, label String, names ParamNames, p ast.Project, ms ast.ModuleState) returns Count throws ast.Miss
+	if label == "" then return index
+	let at = try names.positionOf(label, p: p, ms: ms) otherwise throw ast.Miss.notFound
+	return at
 end 'argSlot'
 
 // firstLabelFix drops the label of the first argument where the argument then binds the parameter the label named: an
@@ -234,15 +234,10 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallArgMissingLabel, msg: diag.argMissingLabel(), errs: errs)
 				return false
 			end 'unlabelled'
-			let found = argSlot(seen, label: label, names: names, p: p, ms: ms)
-			if not found.isSome() 'unknown'
+			slot = try argSlot(seen, label: label, names: names, p: p, ms: ms) otherwise 'unknown'
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallUnknownArgLabel, msg: diag.argUnknownLabel(callee, label: label), errs: errs)
 				return false
 			end 'unknown'
-			match consumes found 'slotOf'
-				some(j) then slot = j
-				none then break
-			end 'slotOf'
 			if (try ordered.get(slot) otherwise panic("ordered: index out of range")) != 0 'duplicate'
 				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallDuplicateArg, msg: diag.argDuplicate(label, callee: callee), errs: errs)
 				return false
@@ -307,7 +302,10 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let closes = writesClosure(p, ms: ms, e: e, want: wanted) and not (params.contains(result) and isFixedAlone(c, p: p, ms: ms, param: result, specs: specs, ordered: ordered, isRead: false))
 		// A closure that names no type for its parameters is refused for that only where the other arguments join.
 		let awaitsJoin = kind == ast.NodeKind.closureExpr and wanted == ast.noType and hint == ast.noType and ordered.count() > 1 and namesAny(p, ms: ms, t: table.itemAt(specs, at: i).ty, params: params)
-		let marks = marksBefore(c, ms: ms, node: e, joins: joins or (called and places))
+		var marks = ReadingStart.unkept
+		if let before = try marksBefore(c, ms: ms, node: e, joins: joins or (called and places)) 'again'
+			marks = ReadingStart.since(before)
+		end 'again'
 		var t = ast.noType
 		if closes 'closure'
 			t = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: wanted, errs: errs)
@@ -320,8 +318,11 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			end 'waits'
 		end 'placeable'
 		let erred = failedSince(errs, mark: mark)
-		if t != ast.noType and marks.isSome() and hint == ast.noType and not erred 'read'
-			_ = noteRead(c, p: p, ms: ms, parts: parts, e: e, t: t, from: marks.unwrap(), slot: i)
+		if t != ast.noType and hint == ast.noType and not erred 'read'
+			match consumes marks 'marked'
+				since(from) then _ = noteRead(c, p: p, ms: ms, parts: parts, e: e, t: t, from: from, slot: i)
+				unkept then noteOnce(c, p: p, ms: ms, parts: parts, e: e, t: t, joins: joins, slot: i)
+			end 'marked'
 			continue 'each'
 		end 'read'
 		if joins then notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: marks, erred: erred, slot: i)
@@ -345,12 +346,18 @@ function writesClosure(p ast.Project, ms ast.ModuleState, e ast.NodeID, want ast
 	return isWritten
 end 'writesClosure'
 
+// noteOnce adds the argument e at slot, of type t, of which no second reading is made, to parts where the place joins messages
+// (joins).
+function noteOnce(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, e ast.NodeID, t ast.TypeID, joins bool, slot Count)
+	if joins then notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: ReadingStart.unkept, erred: false, slot: slot)
+end 'noteOnce'
+
 // noteRead adds the argument e at slot, whose first reading, from from on, gave it the type t, to parts where the types of the
 // others may have it read again: one that holds messages (notePart), and one that is read for its place, a literal or a call that
 // literals alone fixed (noteLiteral), which is what it returns.
 function noteRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, e ast.NodeID, t ast.TypeID, from LeftMarks, slot Count) returns bool
 	let before = parts.count()
-	notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: Option.some(from.clone()), erred: false, slot: slot)
+	notePart(c, p: p, ms: ms, parts: parts, node: e, t: t, marks: ReadingStart.since(from.clone()), erred: false, slot: slot)
 	if not isWrittenForItsPlace(c, p: p, ms: ms, e: e) and not isUnfixedCall(c, p: p, ms: ms, e: e, t: t) then return false
 	if parts.count() == before then parts.push(settledPart(c, e: e, t: t, from: from, slot: slot))
 	noteLiteral(parts)
@@ -368,7 +375,7 @@ end 'joinablePart'
 
 // settledPart is the argument e at slot, read as a value of t from from on, as a part that is judged no further.
 function settledPart(c Checker, e ast.NodeID, t ast.TypeID, from LeftMarks, slot Count) returns JoinedPart
-	return JoinedPart.make(e, ty: t, reading: Option.some(Reading.since(e, from: from.clone(), c: c)), settled: true, slot: slot, statedAt: statedAt(c, node: e))
+	return JoinedPart.make(e, ty: t, reading: FirstReading.kept(Reading.since(e, from: from.clone(), c: c)), settled: true, slot: slot, statedAt: statedAt(c, node: e))
 end 'settledPart'
 
 // NoneKept is thrown where no reading of a value with nothing expected of it is kept (readsAlone), and the value waits.
@@ -540,11 +547,14 @@ function checkArgsExpecting(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		end 'known'
 		let mark = errs.count()
 		let stores = c.brandsTaken.count()
-		let from = Option.some(leftNow(c)) if parts.count() > 0 else Option.none as MarksBefore
+		let from = ReadingStart.since(leftNow(c)) if parts.count() > 0 else ReadingStart.unkept
 		let t = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: want, errs: errs, brand: brand)
 		if c.trials > 0 and (t == ast.noType or errs.count() > mark) then noteFailedAs(c, p: p, ms: ms, e: e, stores: stores, want: want, brand: brand)
 		if t == ast.noType then return false
-		if from.isSome() then placeWaiting(c, parts: parts, reading: Reading.since(e, from: from.unwrap(), c: c))
+		match consumes from 'start'
+			since(marks) then placeWaiting(c, parts: parts, reading: Reading.since(e, from: marks, c: c))
+			unkept then break
+		end 'start'
 	end 'each'
 	return true
 end 'checkArgsExpecting'
@@ -859,11 +869,11 @@ function nameable(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	return t != p.builtins.voidTy and t != p.builtins.neverTy
 end 'nameable'
 
-function indexOfType(types ast.TypeIDList, t ast.TypeID) returns Option with Count
+function indexOfType(types ast.TypeIDList, t ast.TypeID) returns Count throws ast.Miss
 	for i in 0 upto types.count() 'each'
-		if types.get(i) == t then return Option.some(i)
+		if types.get(i) == t then return i
 	end 'each'
-	return Option.none
+	throw ast.Miss.notFound
 end 'indexOfType'
 
 // unifyType fixes the type parameters that the type of an argument gives, where the parameter's type mentions them. isBound is
@@ -1015,11 +1025,12 @@ function bindingAgrees(p ast.Project, mutates ms ast.ModuleState, bound ast.Type
 		let named = ast.typeEntry(ms.types, reads: p.types, t: bound).typeArgAt(i)
 		var unfixed = false
 		for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: named) 'mentioned'
-			match consumes indexOfType(params, t: param) 'index'
-				some(k) then unfixed = unfixed or (try fixed.get(k) otherwise panic("args: index out of range")) == ast.noType
+			if let k = try indexOfType(params, t: param) 'index'
+				unfixed = unfixed or (try fixed.get(k) otherwise panic("args: index out of range")) == ast.noType
+			end 'index' else 'owner'
 				// A parameter of the type whose static is called is fixed by the instance the call names, which the bound is judged against later.
-				none then unfixed = true
-			end 'index'
+				unfixed = true
+			end 'owner'
 		end 'mentioned'
 		if unfixed then continue 'each'
 		let substituted = ast.substituteType(ms.types, reads: p.types, t: named, params: params, args: fixed)
@@ -1139,8 +1150,8 @@ function inferRest(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID
 	for i in 0 upto args.count() 'each'
 		var arg = args.get(i)
 		let param = try params.get(i) otherwise panic("params: index out of range")
-		let left = leftOpenBy(p, ms: ms, undecided: undecided, param: param)
-		if arg == ast.noType and not left.isSome() then arg = try spans.get(i) otherwise ast.noType
+		let left = try LeftOpen.ambiguous(try leftOpenBy(p, ms: ms, undecided: undecided, param: param)) otherwise LeftOpen.unambiguous
+		if arg == ast.noType and not left.isAmbiguous() then arg = try spans.get(i) otherwise ast.noType
 		if arg == ast.noType and erasable.contains(param) then arg = p.builtins.erasedTy
 		if arg == ast.noType 'open'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: param).name.clone()
@@ -1148,8 +1159,8 @@ function inferRest(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID
 			if (try spans.get(i) otherwise ast.noType) != ast.noType then literalNote = " (a literal has no type of its own, and chooses no conformance)"
 			var msg = "the type argument '{name}' of '{callee}' is fixed neither by the arguments nor by where the result goes: {advice}"
 			match consumes left 'ambiguous'
-				some(why) then msg = "the type argument '{name}' of '{callee}' is fixed by no argument's type{literalNote}, and {ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: nameOfType(p, ms: ms, t: why.subject), ifaceName: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: why.bound)), first: why.first, second: why.second, what: "where the result goes", fix: "use the result where its type is declared (a return, an argument, an assignment), or pass an argument whose type names '{name}'")}"
-				none then break
+				ambiguous(why) then msg = "the type argument '{name}' of '{callee}' is fixed by no argument's type{literalNote}, and {ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: nameOfType(p, ms: ms, t: why.subject), ifaceName: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: why.bound)), first: why.first, second: why.second, what: "where the result goes", fix: "use the result where its type is declared (a return, an argument, an assignment), or pass an argument whose type names '{name}'")}"
+				unambiguous then break
 			end 'ambiguous'
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: code.clone(), msg: msg, errs: errs)
 			return args.clone()
@@ -1159,12 +1170,25 @@ function inferRest(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID
 	return chosen
 end 'inferRest'
 
+// LeftOpen is whether two bindings left a type parameter open, by why.
+union LeftOpen
+	unambiguous
+	ambiguous(why Undecided)
+
+	function isAmbiguous() returns bool
+		return match self 'param'
+			ambiguous(_) gives true
+			unambiguous gives false
+		end 'param'
+	end 'isAmbiguous'
+end 'LeftOpen'
+
 // leftOpenBy is the bound among undecided whose associated types name the type parameter param, which two bindings left open.
-function leftOpenBy(p ast.Project, ms ast.ModuleState, undecided Undecideds, param ast.TypeID) returns Option with Undecided
+function leftOpenBy(p ast.Project, ms ast.ModuleState, undecided Undecideds, param ast.TypeID) returns Undecided throws ast.Miss
 	for each in undecided 'each'
-		if ast.mentionsType(ms.types, reads: p.types, t: each.bound, target: param) then return Option.some(each.clone())
+		if ast.mentionsType(ms.types, reads: p.types, t: each.bound, target: param) then return each.clone()
 	end 'each'
-	return Option.none
+	throw ast.Miss.notFound
 end 'leftOpenBy'
 
 // declares is whether a call of the function is checked now: its signature is known, because this module declares it or
@@ -1188,7 +1212,7 @@ function requireVisible(c Checker, p ast.Project, ms ast.ModuleState, node ast.N
 	if mayName(c, p: p, ms: ms, f: target) then return true
 	let entry = ast.listedFuncEntry(ms.funcs, funcReads: p.funcs, f: target)
 	// A lookup of the module found the function, so it exists for the module (ast.isConcealed).
-	let why = ast.notVisible(p, name: funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target), v: ast.visibilityOf(entry.visibility), owner: entry.module, from: c.modID).unwrap()
+	let why = try ast.notVisible(p, name: funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: target), v: ast.visibilityOf(entry.visibility), owner: entry.module, from: c.modID) otherwise panic("check: a function that was found is concealed from the module")
 	failAt(c, p: p, ms: ms, node: node, code: diag.errNotExported, msg: why, errs: errs)
 	return false
 end 'requireVisible'

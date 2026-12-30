@@ -65,7 +65,10 @@ end 'ChildStart'
 
 // refusedRunning refuses a start whose child already runs, which it ends.
 function refusedRunning(mutates child StreamingSubprocess, consumes reason String) returns ChildStart
-	let unended = toolchild.leftRunning(child.endTree(), process: spawnedId(child))
+	var unended = toolchild.EndedTree.whole
+	try toolchild.requireEndedTreeOf(child.endTree(), process: spawnedId(child)) otherwise (left) 'left'
+		unended = toolchild.EndedTree.partly(left.message())
+	end 'left'
 	child.release()
 	return ChildStart.refused(LaunchRefusal.abandoned(reason, unended: unended))
 end 'refusedRunning'
@@ -85,16 +88,64 @@ function untoldError() returns String
 	return "nothing told it within {sessionEventWaitMs} ms"
 end 'untoldError'
 
+// StatusWait is whether the status of an ended program came, and else why not.
+union StatusWait
+	told
+	untold(why String)
+
+	function isUntold() returns bool
+		return match self 'status'
+			told gives false
+			untold gives true
+		end 'status'
+	end 'isUntold'
+
+	function why() returns String
+		return match self 'status'
+			told gives panic("debugger: a program whose status came has not ended")
+			untold(why) gives why.clone()
+		end 'status'
+	end 'why'
+end 'StatusWait'
+
+// ReapBill is the CPU nanoseconds the system billed a program, as the reap that took its exit measured them; unbilled before
+// the reap and where the system gave no figure.
+union ReapBill
+	unbilled
+	billed(nanos Count)
+end 'ReapBill'
+
+// TreeAtExit is what the end of a program's tree at its exit made of it, not judged before the exit is read and for a launch
+// that did not ask for that end.
+union TreeAtExit
+	unjudged
+	judged(report ProgramEnd)
+
+	function programEnd() returns ProgramEnd throws Miss
+		return match self 'tree'
+			unjudged throws Miss.notFound
+			judged(report) gives report.clone()
+		end 'tree'
+	end 'programEnd'
+end 'TreeAtExit'
+
 // runHelper opens the helper of a program's run, the process that holds its exit and its tree (Linux's maxon-reaper): the
 // program's parent, none where that is this process, as on a host that has no helper and once the helper has ended. The helper is
 // this process's child, whose id is no other process's until the run is let go, so the caller asks before that.
-function runHelper(program Pid) returns Option with ProcessHandle
-	let entry = try Process.entry(program) otherwise return Option.none
-	if not entry.parent.isSome() then return Option.none
-	let parent = entry.parent.clone().unwrap()
-	if parent == Process.id() then return Option.none
-	let helper = try Process.open(parent) otherwise return Option.none
-	return Option.some(helper)
+function runHelper(program Pid) returns ProcessHandle throws Miss
+	let entry = try Process.entry(program) otherwise throw Miss.notFound
+	#if bootstrap(true)
+		if not entry.parent.isSome() then throw Miss.notFound
+		let parent = entry.parent.clone().unwrap()
+	#else
+		var parent as Pid
+		match entry.parent 'owner'
+			child(of) then parent = of
+			parentless then throw Miss.notFound
+		end 'owner'
+	#endif
+	if parent == Process.id() then throw Miss.notFound
+	return try Process.open(parent) otherwise throw Miss.notFound
 end 'runHelper'
 
 function endHelper(consumes helper ProcessHandle)
@@ -117,33 +168,30 @@ type ProgramChild
 	// which runs on whatever becomes of its helper.
 	var hearsLoss as bool
 	var ended as bool
-	// billed is the CPU nanoseconds the system billed the program, as the reap that took its exit measured them; none before the
-	// reap and where the system gave no figure.
-	var billed as Option with Count
-	// unended is why the last end of the program's tree left part of it running, none where it left nothing and before any end.
-	var unended as Option with String
+	var bill as ReapBill
+	// unended is what the last end of the program's tree left of it, whole before any end.
+	var unended as toolchild.EndedTree
 	var endsTreeAtExit as bool
-	// programEnd is kept for a launch that asked for the end of the tree at its exit (DebugHost.programEnd).
-	var programEnd as Option with ProgramEnd
+	// treeAtExit is judged for a launch that asked for the end of the tree at its exit (DebugHost.programEnd).
+	var treeAtExit as TreeAtExit
 
 	// start starts the executable as the debugger's child, with the launch's arguments, in its environment and working
 	// directory, and the debug stream on where a ring is given. A traced child is the debugger's to drive: Windows's debuggee, on
 	// macOS a task created suspended until its task is taken and resumed, and on Linux a process this thread traces, stopped at its
 	// execve.
-	static function start(executable FilePath, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, traced bool) returns ChildStart
+	static function start(executable FilePath, program ProgramLaunch, output ProgramOutput, consumes ring SessionRing, traced bool) returns ChildStart
 		var directory = WorkingDirectory.inherit
-		if program.workingDirectory.isSome() 'directory'
-			let named = program.workingDirectory.clone().unwrap()
-			directory = WorkingDirectory.at(try FilePath.from(named) otherwise return ChildStart.refused(LaunchRefusal.unstarted(notAPath(named))))
+		match program.workingDirectory 'directory'
+			at(named) then directory = WorkingDirectory.at(try FilePath.from(named) otherwise return ChildStart.refused(LaunchRefusal.unstarted(notAPath(named))))
+			inherited then break
 		end 'directory'
 		var trace = TraceCell.create("the session's debug stream")
 		match consumes ring 'ring'
-			some(r) then trace.fill(r)
-			none then break
+			opened(r) then trace.fill(r)
+			unrequested then break
 		end 'ring'
-		var segment as Option with String
-		segment = Option.none
-		if trace.isFull() then segment = Option.some(trace.held().name.clone())
+		var segment = TraceSegment.untraced
+		if trace.isFull() then segment = TraceSegment.at(trace.held().name.clone())
 		let environment = environmentOf(program, traceSegment: segment)
 		var child = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: traced, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError(), endsTreeAtExit: program.endsTreeAtExit) otherwise (e) 'spawn'
 			return ChildStart.refused(LaunchRefusal.unstarted("the program cannot be started: {e.displayReason()}"))
@@ -161,11 +209,11 @@ type ProgramChild
 			events or
 			inherited gives false
 		end 'output'
-		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump, asWritten: asWritten), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), hearsLoss: true, ended: false, billed: Option.none, unended: Option.none, endsTreeAtExit: program.endsTreeAtExit, programEnd: Option.none})
+		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump, asWritten: asWritten), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), hearsLoss: true, ended: false, bill: ReapBill.unbilled, unended: toolchild.EndedTree.whole, endsTreeAtExit: program.endsTreeAtExit, treeAtExit: TreeAtExit.unjudged})
 	end 'start'
 
 	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.
-	static function startProgram(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, traced bool) returns ChildStart
+	static function startProgram(program ProgramLaunch, output ProgramOutput, consumes ring SessionRing, traced bool) returns ChildStart
 		let path = try FilePath.from(program.executable) otherwise return ChildStart.refused(LaunchRefusal.unstarted(notAPath(program.executable)))
 		return ProgramChild.start(path, program: program, output: output, ring: ring, traced: traced)
 	end 'startProgram'
@@ -189,9 +237,9 @@ type ProgramChild
 		return exchange(output.lines, value: StringArray.create(0))
 	end 'takeOutput'
 
-	function outputFailure() returns Option with String
-		return output.brokenBy.clone()
-	end 'outputFailure'
+	function requireOutput() throws DebugFault
+		try output.cut.requireWhole()
+	end 'requireOutput'
 
 	// pumpOutput queues what the program has written, without a wait for more: nothing where capped and the queue is at its cap. It keeps what
 	// a traced one wrote to its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the newest
@@ -211,10 +259,10 @@ type ProgramChild
 
 	// traceAnswer is `trace`'s answer of the latest count lines of the debug stream, or none for a session started without
 	// --trace.
-	function traceAnswer(mutates self, count Count) returns Option with DebugReply
-		if trace.isEmpty() then return Option.none
+	function traceAnswer(mutates self, count Count) returns DebugReply throws Miss
+		if trace.isEmpty() then throw Miss.notFound
 		self.drainStream()
-		return Option.some(trace.held().answer(count))
+		return trace.held().answer(count)
 	end 'traceAnswer'
 
 	// finish is the end of the program, its tree ended first: what it left in its pipe and its debug stream is delivered and the
@@ -237,7 +285,9 @@ type ProgramChild
 		self.parkRing()
 		self.parkLoss()
 		let left = ask.left(started)
-		if left.boundMs.isSome() and not waits.isParked(WakeSource.deadline) then waits.park(WakeSource.deadline, arrival: async timePassed(WakeSource.deadline, afterMs: left.boundMs.clone().unwrap()))
+		if let ms = try left.boundMs.ms() 'bounded'
+			if not waits.isParked(WakeSource.deadline) then waits.park(WakeSource.deadline, arrival: async timePassed(WakeSource.deadline, afterMs: ms))
+		end 'bounded'
 		self.parkHeld(ask)
 		return waits.next(line)
 	end 'next'
@@ -245,32 +295,38 @@ type ProgramChild
 	// waitedAtRest is a host's rest where no event of the program's comes at a stop: the client's message, or the program's end, its exit
 	// waited for where exitTold.
 	function waitedAtRest(mutates self, mutates line ClientLine, exitTold bool) returns HostEvent
-		let ask = HostWait.serving(Option.none, onLine: true, outputDueNanos: Option.none)
+		let ask = HostWait.serving(WaitBound.unbounded, onLine: true, outputDue: OutputDue.never)
 		let started = Clock.nowMs()
 		while not line.hasCome() 'sources'
 			if exitTold then self.parkExit()
 			let came = self.next(line, ask: ask, started: started, capped: true)
-			let settled = self.settled(came, line: line, ask: ask)
-			if settled.isSome() then return settled.unwrap()
+			if let settled = try self.settled(came, line: line, ask: ask) 'settled'
+				return settled
+			end 'settled'
 		end 'sources'
 		return HostEvent.woken
 	end 'waitedAtRest'
 
 	// parkHeld parks the instant that the queued output is due at, where output is held.
 	function parkHeld(mutates self, ask HostWait)
-		if output.lines.count() == 0 or not ask.outputDueNanos.isSome() or waits.isParked(WakeSource.held) then return
+		if output.lines.count() == 0 or waits.isParked(WakeSource.held) then return
+		let due = try ask.outputDue.nanos() otherwise return
 		let now = Clock.nowNanos() as Count
-		let due = ask.outputDueNanos.clone().unwrap()
 		let left = minus(due, by: now) if due > now else 0
 		waits.park(WakeSource.held, arrival: async timePassed(WakeSource.held, afterMs: plus(left, by: nanosPerMilli - 1) / nanosPerMilli))
 	end 'parkHeld'
 
 	function parkOutput(mutates self, capped bool)
 		if ended or child.released or waits.isParked(WakeSource.output) or (capped and output.isFull()) then return
-		match consumes pump.pump.readable() 'open'
-			some(watch) then waits.park(WakeSource.output, arrival: async outputCame(watch))
-			none then return
-		end 'open'
+		#if bootstrap(true)
+			match consumes pump.pump.readable() 'open'
+				some(watch) then waits.park(WakeSource.output, arrival: async outputCame(watch))
+				none then return
+			end 'open'
+		#else
+			let watch = try pump.pump.readable() otherwise return
+			waits.park(WakeSource.output, arrival: async outputCame(watch))
+		#endif
 	end 'parkOutput'
 
 	function parkRing(mutates self)
@@ -294,40 +350,37 @@ type ProgramChild
 	end 'isWoken'
 
 	// settled is what the sources that came make of a wait that has no event of the program's to report, none where it goes on.
-	function settled(mutates self, came WakeSources, line ClientLine, ask HostWait) returns Option with HostEvent
+	function settled(mutates self, came WakeSources, line ClientLine, ask HostWait) returns HostEvent throws Miss
 		if came.contains(WakeSource.output) or came.contains(WakeSource.ring) then self.pumpOutput(true)
-		if came.contains(WakeSource.exit) then return Option.some(self.exitTaken().event())
-		if came.contains(WakeSource.lost) then return Option.some(self.lossTaken().event())
-		if self.isWoken(line, ask: ask) then return Option.some(HostEvent.woken)
-		if came.contains(WakeSource.deadline) then return Option.some(HostEvent.timedOut)
-		return Option.none
+		if came.contains(WakeSource.exit) then return self.exitTaken().event()
+		if came.contains(WakeSource.lost) then return self.lossTaken().event()
+		if self.isWoken(line, ask: ask) then return HostEvent.woken
+		if came.contains(WakeSource.deadline) then return HostEvent.timedOut
+		throw Miss.notFound
 	end 'settled'
 
 	// exitTaken is the exit of a program that has ended, finished. The status is on its way to this process by then, and a helper that has
 	// ended is heard at once. One that was stopped tells neither, and the library calls that a loss too, so the bound alone tells them apart.
 	function exitTaken(mutates self) returns ProgramExit
 		let started = Clock.nowMs()
-		var refused = self.waitRefusal()
-		if refused.isSome() and Clock.remainingMs(started, deadlineMs: sessionEventWaitMs as DurationMs) == 0 'silent'
-			match consumes runHelper(program.pid) 'helper'
-				some(helper) then return self.exitPastHelper(helper)
-				none then refused = Option.some(untoldError())
+		var status = StatusWait.told
+		try self.requireStatus() otherwise (e) 'untold'
+			status = StatusWait.untold(e.message())
+		end 'untold'
+		if status.isUntold() and Clock.remainingMs(started, deadlineMs: sessionEventWaitMs as DurationMs) == 0 'silent'
+			if let helper = try runHelper(program.pid) 'helper'
+				return self.exitPastHelper(helper)
 			end 'helper'
+			status = StatusWait.untold(untoldError())
 		end 'silent'
-		return match consumes self.exitPolled() 'exit'
-			some(exit) gives exit
-			none gives self.finishedLost(LossReason.refused(exitAsked, error: refused.unwrap()))
-		end 'exit'
+		return try self.exitPolled() otherwise self.finishedLost(LossReason.refused(exitAsked, error: status.why()))
 	end 'exitTaken'
 
 	// exitPastHelper is exitTaken's where the helper told nothing within the bound. An exit that the library has by now is the
 	// exit. Else the program's tree is ended first, by the finish, while the helper still holds it, since no end after the helper's
 	// own can vouch for it, and then the helper.
 	function exitPastHelper(mutates self, consumes helper ProcessHandle) returns ProgramExit
-		let exit = match consumes self.exitPolled() 'polled'
-			some(known) gives known
-			none gives self.finishedLost(LossReason.exitUntold)
-		end 'polled'
+		let exit = try self.exitPolled() otherwise self.finishedLost(LossReason.exitUntold)
 		match exit 'exit'
 			exited then helper.close()
 			lost then endHelper(helper)
@@ -335,46 +388,39 @@ type ProgramChild
 		return exit
 	end 'exitPastHelper'
 
-	// waitRefusal waits for the status of a program that has ended, and gives why it did not come, none where it did.
-	function waitRefusal(mutates self) returns Option with String
+	// requireStatus waits for the status of a program that has ended, and is refused where it does not come.
+	function requireStatus(mutates self) throws DebugFault
 		_ = try child.wait(WaitDeadline.within(toolchild.statusWaitMs(sessionEventWaitMs as WaitDeadlineMs))) otherwise (e) 'untold'
-			return Option.some(e.displayReason())
+			throw DebugFault.refused(e.displayReason())
 		end 'untold'
-		return Option.none
-	end 'waitRefusal'
+	end 'requireStatus'
 
 	// lossTaken is what a wait makes of the loss of the program's exit, or of a wait that the system refused: the exit where the program had
 	// told it first, and else its loss, under which the program may run.
 	function lossTaken(mutates self) returns ProgramExit
 		hearsLoss = false
 		let reason = self.lossReason()
-		return match consumes self.exitPolled() 'exit'
-			some(exit) gives exit
-			none gives ProgramExit.lost(reason)
-		end 'exit'
+		return try self.exitPolled() otherwise ProgramExit.lost(reason)
 	end 'lossTaken'
 
 	function lossReason(mutates self) returns LossReason
-		return match consumes exchange(waits.refusal, value: Option.none as Option with LossReason) 'refusal'
-			some(reason) gives reason
-			none gives LossReason.helperEnded
+		return match consumes exchange(waits.refusal, value: WaitRefusal.unrefused) 'refusal'
+			refused(reason) gives reason
+			unrefused gives LossReason.helperEnded
 		end 'refusal'
 	end 'lossReason'
 
 	// exitedBy is what a look makes of the program: its end where it has ended.
 	function exitedBy(mutates self) returns HostEvent
-		return match consumes self.exitPolled() 'exit'
-			some(exit) gives exit.event()
-			none gives HostEvent.timedOut
-		end 'exit'
+		return try self.exitPolled().event() otherwise HostEvent.timedOut
 	end 'exitedBy'
 
 	// exitPolled is the program's exit once it has ended, finished, and none while it runs.
-	function exitPolled(mutates self) returns Option with ProgramExit
+	function exitPolled(mutates self) returns ProgramExit throws Miss
 		return match child.pollExit() 'poll'
-			ended(status) gives Option.some(ProgramExit.exited(self.finishedWith(status)))
-			running gives Option.none
-			reapedElsewhere gives Option.some(self.finishedLost(LossReason.exitUntold))
+			ended(status) gives ProgramExit.exited(self.finishedWith(status))
+			running throws Miss.notFound
+			reapedElsewhere gives self.finishedLost(LossReason.exitUntold)
 		end 'poll'
 	end 'exitPolled'
 
@@ -386,15 +432,15 @@ type ProgramChild
 	// finishedWith reads what the reap billed and what the end of the tree at the exit ended before the finish releases the child,
 	// which forgets both.
 	function finishedWith(mutates self, status TerminationStatus) returns Count
-		billed = match child.usage().cpu 'cpu'
-			value(time) gives Option.some(time.total() as Count)
+		bill = match child.usage().cpu 'cpu'
+			value(time) gives ReapBill.billed(time.total() as Count)
 			unsupported or
 			denied or
-			ended gives Option.none
+			ended gives ReapBill.unbilled
 		end 'cpu'
 		if endsTreeAtExit 'judged'
 			let treeEnd = try child.exitTreeEnd() otherwise panic("debugger: the program's child was released before its exit was read")
-			programEnd = Option.some(ProgramEnd.make(status.clone(), treeEnd: treeEnd))
+			treeAtExit = TreeAtExit.judged(ProgramEnd.make(status.clone(), treeEnd: treeEnd))
 		end 'judged'
 		self.finish()
 		let code = target.shellExitCodeOf(status) as ExitInt
@@ -402,9 +448,9 @@ type ProgramChild
 	end 'finishedWith'
 
 	// awaitOwnEnd waits within the bound for a program the host no longer drives to end by itself, queuing its output meanwhile,
-	// and gives its exit; past the bound it ends the program's tree and gives none. No front end takes the queue during this
+	// and gives its exit; past the bound it ends the program's tree and throws. No front end takes the queue during this
 	// wait, so the cap does not hold it, as the bound does.
-	function awaitOwnEnd(mutates self, boundMs Count) returns Option with ProgramExit
+	function awaitOwnEnd(mutates self, boundMs Count) returns ProgramExit throws Miss
 		hearsLoss = false
 		waits.giveUp(WakeSource.lost)
 		let started = Clock.nowMs()
@@ -414,12 +460,12 @@ type ProgramChild
 			self.pumpOutput(false)
 			self.parkExit()
 			let came = self.next(unasked, ask: ask, started: started, capped: false)
-			if came.contains(WakeSource.exit) then return Option.some(self.exitTaken())
-			if came.contains(WakeSource.lost) then return Option.some(self.finishedLost(self.lossReason()))
+			if came.contains(WakeSource.exit) then return self.exitTaken()
+			if came.contains(WakeSource.lost) then return self.finishedLost(self.lossReason())
 			if came.contains(WakeSource.deadline) 'past'
 				waits.giveUpProgram()
 				self.endTree()
-				return Option.none
+				throw Miss.notFound
 			end 'past'
 		end 'waiting'
 		panic("debugger: the wait for a detached program's end ended")
@@ -428,7 +474,10 @@ type ProgramChild
 	// endTree is the one end of the tree of a started program. Its answer stands in place of an earlier end's: what one end left may have
 	// ended since, or been ended by this one.
 	function endTree(mutates self)
-		unended = toolchild.leftRunning(child.endTree(), process: program.pid)
+		unended = toolchild.EndedTree.whole
+		try toolchild.requireEndedTreeOf(child.endTree(), process: program.pid) otherwise (running) 'running'
+			unended = toolchild.EndedTree.partly(running.message())
+		end 'running'
 	end 'endTree'
 
 	// abandon ends what is left of the program, and lets the child go.
@@ -446,7 +495,7 @@ type ProgramChild
 	// letGo releases the child, once, where its end left nothing. One that left something keeps it, since only a child that is held can be
 	// ended again.
 	function letGo(mutates self)
-		if not unended.isSome() then child.release()
+		if unended.isWhole() then child.release()
 	end 'letGo'
 
 	// refusedLaunch ends the program of a launch that cannot go on, and is the launch's refusal for the reason.

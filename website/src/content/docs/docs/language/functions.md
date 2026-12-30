@@ -666,7 +666,7 @@ The purity and unused-result rules (`E3064`, `E3065`) are lint rules, which `max
 In generic code a discarded call is judged only where it does the same at every type argument. A call that runs something of a
 type argument gets neither code: a method called through a bound, a built-in such as `contains` that compares, copies or drops
 elements (`count` and `isEmpty` read none, and are judged), and a generic function or method called at the code's own type
-parameters, unless it only takes its values to read them and runs nothing of theirs (`Set.count` and `Option.isSome` are
+parameters, unless it only takes its values to read them and runs nothing of theirs (`Set.count` is
 judged).
 
 `maxon lint --fix` deletes a statement only where doing so keeps what the program does: a statement that may leave (`return`,

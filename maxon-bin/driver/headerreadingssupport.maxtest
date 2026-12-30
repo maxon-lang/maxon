@@ -58,8 +58,8 @@ type CheckedProgram
 		end 'headers'
 		let listing = cheader.readWithMacros(cheader.HeaderSettings.of(cTarget), headers: named, files: HeldFiles.of(files))
 		match listing.declarations.refusal 'refusal'
-			some(refusal) then panic("the header is not read: {refusal.describe()}")
-			none then break
+			refused(refusal) then panic("the header is not read: {refusal.describe()}")
+			whole then break
 		end 'refusal'
 		return headerAnswers(p, types: types, listing: listing, headers: headers, bare: bare)
 	end 'answers'
@@ -82,9 +82,8 @@ function foreignTypesOf(p ast.Project) returns ast.TypeIDList
 	let ms = ast.ModuleState.ofProject()
 	var types = ast.TypeIDList.create(0)
 	for (i, declaration) in p.moduleAt(ast.modIndex(p.rootModule)).decls.enumerated() 'declarations'
-		let record = declaration.record()
-		if not record.isSome() or ast.declaredForeignKind(record.unwrap()) != ast.ForeignKind.library then continue 'declarations'
-		types.push(ast.declType(p, ms: ms, ref: ast.DeclRef.make(p.rootModule, ordinal: try i as ast.DeclOrdinal otherwise panic("a declaration past its range"))).unwrap())
+		if declaration.foreignKind() != ast.ForeignKind.library then continue 'declarations'
+		types.push(try ast.declType(p, ms: ms, ref: ast.DeclRef.make(p.rootModule, ordinal: try i as ast.DeclOrdinal otherwise panic("a declaration past its range"))) otherwise panic("a foreign library declaration has no type"))
 	end 'declarations'
 	return types
 end 'foreignTypesOf'
@@ -101,11 +100,10 @@ function answersText(answers HeaderAnswers) returns String
 		for answer in held.functions 'functions'
 			if answer.status == HeaderStatus.agrees and not answer.isConditional() then lines.push("'{answer.declared.name}' agrees")
 			for finding in answer.findings 'findings'
-				if finding.saidUnder.isSome() 'under'
-					lines.push("'{answer.declared.name}' agrees on what is said at '{finding.saidUnder.clone().unwrap().name}'")
-				end 'under' else 'own'
-					lines.push(finding.sentence(answer.declared))
-				end 'own'
+				match finding.saidUnder 'under'
+					named(first) then lines.push("'{answer.declared.name}' agrees on what is said at '{first.name}'")
+					unnamed then lines.push(finding.sentence(answer.declared))
+				end 'under'
 			end 'findings'
 		end 'functions'
 	end 'types'

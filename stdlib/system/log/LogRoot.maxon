@@ -55,7 +55,7 @@ public type LogRoot
 	/// A sink on standard output (or error). Lines of every sink and logger of one stream, and print to it, never interleave.
 	public function addConsole(mutates self, name String, stream LogStream = LogStream.standardOutput, level LogLevel = LogLevel.info, format LogFormat = LogFormat.text(LogOptions.standard())) throws LogError
 		try self.refuseDuplicate(name)
-		self.addSink(name, kind: LogSinkKind.stream, sink: streamSink(stream), hand: LogHandSlot.none, level: level, format: format)
+		self.addSink(name, kind: LogSinkKind.stream, sink: streamSink(stream), hand: LogSinkHand.direct, level: level, format: format)
 	end 'addConsole'
 
 	/// A sink that appends to a file, made where it is not there, which `end` closes.
@@ -64,7 +64,7 @@ public type LogRoot
 		let id = try __Builtins.logOpenRootFile(path.path.addressableBytes()) otherwise (e) 'unopened'
 			throw LogError.openFailed(name.clone(), cause: file.writeFailureOf(e))
 		end 'unopened'
-		self.addSink(name, kind: LogSinkKind.file, sink: __ManagedLogSink.holding(id), hand: LogHandSlot.none, level: level, format: format)
+		self.addSink(name, kind: LogSinkKind.file, sink: __ManagedLogSink.holding(id), hand: LogSinkHand.direct, level: level, format: format)
 	end 'addFile'
 
 	/// A sink of the program's own writer, which the sink owns and calls under its lock until `end` gives it back. The sink has a
@@ -72,9 +72,9 @@ public type LogRoot
 	public function addWriter(mutates self, name String, consumes writer LogWriter, level LogLevel = LogLevel.info, format LogFormat = LogFormat.text(LogOptions.standard())) throws LogError
 		try self.refuseDuplicate(name)
 		let id = LogCustomSink.open(LogCustomWriter.make(writer))
-		var hand = LogHandSlot.none
+		var hand = LogSinkHand.direct
 		#if not os(Wasi)
-			hand = LogHandSlot.some(HandWord.lent(spawn LogHand.create()))
+			hand = LogSinkHand.courier(HandWord.lent(spawn LogHand.create()))
 		#endif
 		self.addSink(name, kind: LogSinkKind.custom, sink: __ManagedLogSink.holding(id), hand: hand, level: level, format: format)
 	end 'addWriter'
@@ -160,7 +160,7 @@ public type LogRoot
 		return try self.groups.count() - 1 otherwise panic("LogRoot: a group pushed and not there")
 	end 'groupNamed'
 
-	function addSink(mutates self, name String, kind LogSinkKind, consumes sink __ManagedLogSink, consumes hand LogHandSlot, level LogLevel, format LogFormat)
+	function addSink(mutates self, name String, kind LogSinkKind, consumes sink __ManagedLogSink, consumes hand LogSinkHand, level LogLevel, format LogFormat)
 		self.names.push(name.clone())
 		self.kinds.push(kind)
 		self.ids.push(freeze(sink))
@@ -210,11 +210,11 @@ let noRank = 2147483647 as LogRank
 /// Ends a root's file or custom sink, and says whether its close went without an error. A custom sink's writer is taken and
 /// finished before its hand is stopped: a courier whose send to a stopped hand fails writes the record itself, so the sink must have
 /// ended by then.
-function endSink(sink __ManagedLogSink, kind LogSinkKind, hand LogHandSlot) returns bool
+function endSink(sink __ManagedLogSink, kind LogSinkKind, hand LogSinkHand) returns bool
 	if kind == LogSinkKind.custom 'custom'
 		LogCustomSink.take(sink.id()).finish()
 		#if not os(Wasi)
-			HandWord.owned(hand.clone().unwrap()).stop()
+			HandWord.owned(hand.ofCustomSink()).stop()
 		#endif
 		return true
 	end 'custom'

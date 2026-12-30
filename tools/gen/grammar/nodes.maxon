@@ -10,25 +10,23 @@ end 'maxonKindCase'
 // maxonType is the Maxon type of a field or a helper's value of the type typ, where it has one, with the types of the AST
 // written after pkg: a record or a set of records is its number, a list of records the reference of its list in the tree,
 // and a struct and a list of structs are owned values.
-function maxonType(m Model, typ String, pkg String) returns Option with String
-	if typ == "string" then return Option.some("String")
-	if typ == "bool" then return Option.some("bool")
-	if typ == "I128" then return Option.some("{pkg}I128")
-	if typ == "[]string" then return Option.some("{pkg}StringList")
+function maxonType(m Model, typ String, pkg String) returns String throws Miss
+	if typ == "string" then return "String"
+	if typ == "bool" then return "bool"
+	if typ == "I128" then return "{pkg}I128"
+	if typ == "[]string" then return "{pkg}StringList"
 	var isList as bool
-	if refersToRecord(m, typ: typ, isList: isList) then return Option.some(u32Type.clone() if isList else "{pkg}NodeID")
+	if refersToRecord(m, typ: typ, isList: isList) then return u32Type.clone() if isList else "{pkg}NodeID"
 	let list = typ.startsWith(listPrefix)
 	let elem = try typ.cutPrefix(listPrefix) otherwise typ
-	let nodeName = try elem.cutPrefix(pointerPrefix) otherwise return Option.none
-	if not m.nodeByName.contains(nodeName) or m.node(m.nodeNamed(nodeName)).record then return Option.none
-	return Option.some("{pkg}{nodeName}List" if list else "{pkg}{nodeName}")
+	let nodeName = try elem.cutPrefix(pointerPrefix) otherwise throw Miss.notFound
+	if not m.nodeByName.contains(nodeName) or m.node(m.nodeNamed(nodeName)).record then throw Miss.notFound
+	return "{pkg}{nodeName}List" if list else "{pkg}{nodeName}"
 end 'maxonType'
 
 // maxonZero is the value a field or a helper's value of the type typ starts as: nothing parsed yet.
 function maxonZero(m Model, typ String, pkg String, line Count) returns String throws Problem
-	let maxon = maxonType(m, typ: typ, pkg: pkg)
-	if not maxon.isSome() then throw Problem.noMaxonType(line, typ: typ.clone())
-	let t = maxon.unwrap()
+	let t = try maxonType(m, typ: typ, pkg: pkg) otherwise throw Problem.noMaxonType(line, typ: typ.clone())
 	if t == "String" then return "\"\""
 	if t == "bool" then return "false"
 	if t == "{pkg}I128" then return "{pkg}I128.fromCount(0 as Count)"
@@ -61,7 +59,7 @@ function parsedFields(m Model, node Count) returns Ids throws Problem
 	var assigned = IdSet.create()
 	for e in elemsUnder(m.g, alts: m.node(node).alts) 'elems'
 		let el = m.g.elem(e)
-		if el.label.isSome() then assigned.insert(try fieldOf(m, node: node, label: tsv.held(el.label, what: "label"), line: el.line))
+		if el.label.isWritten() then assigned.insert(try fieldOf(m, node: node, label: el.label.held("label"), line: el.line))
 	end 'elems'
 	var fields = Ids.create(0)
 	for f in allFields(m, node: node) 'all'
@@ -79,9 +77,7 @@ function emitMaxonStruct(m Model, node Count) returns String throws Problem
 	var lenders = ""
 	for f in try parsedFields(m, node: node) 'fields'
 		let field = m.field(f)
-		let maxon = maxonType(m, typ: field.typ, pkg: "")
-		if not maxon.isSome() then throw Problem.fieldType(field.line, field: field.name.clone(), node: name.clone(), typ: field.typ.clone())
-		let t = maxon.unwrap()
+		let t = try maxonType(m, typ: field.typ, pkg: "") otherwise throw Problem.fieldType(field.line, field: field.name.clone(), node: name.clone(), typ: field.typ.clone())
 		let member = try maxonField(m, field: f)
 		w = "{w}\tvar {member} as {t}\n"
 		inits = "{inits}, {member}: {try maxonZero(m, typ: field.typ, pkg: "", line: field.line)}"

@@ -5,9 +5,9 @@ export type Checkout
 	export var root as FilePath
 	// runEnd ends what is running when the harness is asked to stop. What removes what a harness made takes none, so that it
 	// runs all the same.
-	export var runEnd as Option with RunEnd.handle
+	export var runEnd as RunEndBinding
 
-	export static function at(root FilePath, runEnd Option with RunEnd.handle = Option.none) returns Self
+	export static function at(root FilePath, runEnd RunEndBinding = RunEndBinding.unbound) returns Self
 		return Self{root: physicalPath(root), runEnd: runEnd.clone()}
 	end 'at'
 
@@ -118,17 +118,21 @@ end 'physicalPath'
 
 // isInCheckout is whether the directory is a git checkout or is inside one.
 export function isInCheckout(directory FilePath) returns bool
-	return File.exists(directory.join(gitEntryName)) or checkoutAbove(directory).isSome()
+	if File.exists(directory.join(gitEntryName)) then return true
+	if let above = try checkoutAbove(directory) 'above'
+		return true
+	end 'above'
+	return false
 end 'isInCheckout'
 
 // checkoutAbove is the nearest directory above the file that is a git checkout: a worktree's `.git` is a file.
-function checkoutAbove(file FilePath) returns Option with FilePath
+function checkoutAbove(file FilePath) returns FilePath throws Miss
 	var directory = file.clone()
 	while true 'up'
-		directory = try directory.parent() otherwise return Option.none
-		if File.exists(directory.join(gitEntryName)) then return Option.some(directory.clone())
+		directory = try directory.parent() otherwise throw Miss.notFound
+		if File.exists(directory.join(gitEntryName)) then return directory.clone()
 	end 'up'
-	return Option.none
+	throw Miss.notFound
 end 'checkoutAbove'
 
 let gitEntryName = ".git"

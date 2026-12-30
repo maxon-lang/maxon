@@ -11,7 +11,7 @@ end 'popScope'
 
 // emitDrain empties the array walked by a draining scope.
 function emitDrain(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, scope Count)
-	let walk = l.scopeAt(scope).walk.clone().unwrap()
+	let walk = l.scopeAt(scope).walk.drained()
 	let arr = load(l, slot: walk.slot)
 	let none = konst(l, value: 0 as Word)
 	shrinkWith(l, p: p, ms: ms, box: walk.box, arr: arr, keep: none, drop: walk.drop)
@@ -26,7 +26,7 @@ function unwind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, de
 		let around = l.b.pos
 		if l.scopeAt(i).block then l.b.pos = aheadSpan(l.b.pos)
 		emitDropsFrom(l, p: p, ms: ms, scope: i, mark: 0)
-		if l.scopeAt(i).walk.isSome() then emitDrain(l, p: p, ms: ms, scope: i)
+		if l.scopeAt(i).walk.isDrain() then emitDrain(l, p: p, ms: ms, scope: i)
 		l.b.pos = around
 	end 'scopes'
 	endBindings(l, depth: depth)
@@ -40,10 +40,9 @@ end 'unwind'
 function hasSharedCleanup(l Lowerer, dest ExitDest) returns bool
 	if dest.leavesFunction() and l.wipes.count() > 0 then return true
 	if dest.same(ExitDest.throwErr) and l.setPlaces.count() > 0 then return true
-	let lowest = dest.lowestScope(l.scopes.count())
-	if not lowest.isSome() then return false
-	for s in lowest.unwrap() upto l.scopes.count() 'scopes'
-		if s >= dest.stopDepth() and l.scopeAt(s).walk.isSome() then return true
+	let lowest = try dest.lowestScope(l.scopes.count()) otherwise return false
+	for s in lowest upto l.scopes.count() 'scopes'
+		if s >= dest.stopDepth() and l.scopeAt(s).walk.isDrain() then return true
 		for i in dest.baseOf(s) upto l.scopeAt(s).drops.count() 'drops'
 			if l.scopeAt(s).dropAt(i).inSlot then return true
 		end 'drops'
@@ -53,9 +52,7 @@ end 'hasSharedCleanup'
 
 // leaveDirect terminates an exit that has no pure-slot drops, drains, or wipes directly in the current block.
 function leaveDirect(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest, consumes term Term)
-	let lowest = dest.lowestScope(l.scopes.count())
-	if lowest.isSome() 'inline'
-		let floor = lowest.unwrap()
+	if let floor = try dest.lowestScope(l.scopes.count()) 'inline'
 		var s = l.scopes.count()
 		while s > floor 'scopes'
 			s = s - 1
@@ -69,14 +66,30 @@ function leaveDirect(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	l.b.terminate(l.cur, t: term)
 end 'leaveDirect'
 
-function leaveReturn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, consumes value Option with Reg, storeSlot bool)
+// Returned is what a return hands back: nothing, or the value in a register.
+union Returned
+	bare
+	result(v Reg)
+
+	function register() returns Reg
+		return match self 'returned'
+			bare gives panic("lower: a return with no value stores a result")
+			result(v) gives v
+		end 'returned'
+	end 'register'
+end 'Returned'
+
+function leaveReturn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, returned Returned, storeSlot bool)
 	dropAround(l, p: p, ms: ms, n: 0 as Count)
 	if hasSharedCleanup(l, dest: ExitDest.ret) 'shared'
-		if storeSlot then storeReturnValue(l, v: value.unwrap())
+		if storeSlot then storeReturnValue(l, v: returned.register())
 		leaveThrough(l, p: p, ms: ms, dest: ExitDest.ret)
 		return
 	end 'shared'
-	let retVal = value.unwrap() if value.isSome() else konst(l, value: 0 as Word)
+	let retVal = match returned 'value'
+		bare gives konst(l, value: 0 as Word)
+		result(v) gives v
+	end 'value'
 	leaveDirect(l, p: p, ms: ms, dest: ExitDest.ret, term: newRet(retVal))
 end 'leaveReturn'
 
@@ -93,22 +106,17 @@ end 'leaveThrow'
 // exit stub so ladder blocks never reference external SSA registers or lazy reads.
 function leaveThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest)
 	if not hasSharedCleanup(l, dest: dest) 'direct'
-		let directTarget = match dest 'kind'
-			jump(target, _) gives Option.some(target)
-			tryJump(target, _, _) gives Option.some(target)
-			ret or
-			throwErr gives Option.none as Option with BlockID
-		end 'kind'
-		if directTarget.isSome() 'jumpDirect'
-			leaveDirect(l, p: p, ms: ms, dest: dest, term: newJump(directTarget.unwrap()))
+		if let target = try dest.jumpTarget() 'jumpDirect'
+			leaveDirect(l, p: p, ms: ms, dest: dest, term: newJump(target))
 			return
 		end 'jumpDirect'
 	end 'direct'
 	var entry = noBlock
-	match dest.lowestScope(l.scopes.count()) 'lowest'
-		none then entry = exitTerminal(l, p: p, ms: ms, dest: dest)
-		some(floor) then entry = leaveFromScope(l, p: p, ms: ms, dest: dest, floor: floor)
-	end 'lowest'
+	if let floor = try dest.lowestScope(l.scopes.count()) 'lowest'
+		entry = leaveFromScope(l, p: p, ms: ms, dest: dest, floor: floor)
+	end 'lowest' else 'none'
+		entry = exitTerminal(l, p: p, ms: ms, dest: dest)
+	end 'none'
 	if dest.leavesFunction() then l.exitsEmitted = table.successor(l.exitsEmitted)
 	// The ladder and the jump's target are shared with paths that leave other scopes, so the scopes a jump leaves end in the
 	// jumping block; a block made to end them in would be code that only a build with debug info has.
@@ -138,7 +146,7 @@ function leaveFromScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		while s > table.successor(lowScope) 'above'
 			s = s - 1
 			emitDropsFrom(l, p: p, ms: ms, scope: s, mark: 0 as Count)
-			if s >= dest.stopDepth() and l.scopeAt(s).walk.isSome() then emitDrain(l, p: p, ms: ms, scope: s)
+			if s >= dest.stopDepth() and l.scopeAt(s).walk.isDrain() then emitDrain(l, p: p, ms: ms, scope: s)
 		end 'above'
 		emitDropsFrom(l, p: p, ms: ms, scope: lowScope, mark: lowIdx)
 		stopScope = lowScope
@@ -150,7 +158,7 @@ end 'leaveFromScope'
 // ladderFrom returns the entry block of the shared pure-slot drop ladder for dest from scope down to floor.
 function ladderFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest, scope Count, count Count, floor Count) returns BlockID
 	let base = dest.baseOf(scope)
-	let drainsThis = scope >= dest.stopDepth() and l.scopeAt(scope).walk.isSome()
+	let drainsThis = scope >= dest.stopDepth() and l.scopeAt(scope).walk.isDrain()
 	let needed = try count - base otherwise 0 as Count
 	if needed == 0 and not drainsThis 'skip'
 		if scope == floor then return exitTerminal(l, p: p, ms: ms, dest: dest)
@@ -416,7 +424,7 @@ end 'slotBinding'
 function pushDrainScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, slot Count)
 	var scope = Scope.make(false)
 	let drop = elementDrop(l, p: p, ms: ms, box: box)
-	scope.walk = Option.some(DrainWalk.make(box.clone(), slot: slot, drop: drop))
+	scope.walk = ScopeWalk.drains(DrainWalk.make(box.clone(), slot: slot, drop: drop))
 	l.scopes.push(scope)
 end 'pushDrainScope'
 
@@ -522,20 +530,27 @@ function recordSlotScope(mutates l Lowerer, local ast.LocalEntry)
 	if local.isView() then l.scopeAt(scope).rebinds = true
 end 'recordSlotScope'
 
-// openGroup is the index of the open group of the block scope at scope, or none.
-function openGroup(l Lowerer, scope Count) returns Option with Count
+// openGroup is the index of the open group of the block scope at scope.
+function openGroup(l Lowerer, scope Count) returns Count throws Miss
 	for i in 0 upto l.keptGroups.count() 'groups'
-		if l.keptGroupAt(i).open and l.keptGroupAt(i).scope == scope then return Option.some(i)
+		if l.keptGroupAt(i).isOpenIn(scope) then return i
 	end 'groups'
-	return Option.none
+	throw Miss.notFound
 end 'openGroup'
+
+function hasOpenGroup(l Lowerer, scope Count) returns bool
+	for i in 0 upto l.keptGroups.count() 'groups'
+		if l.keptGroupAt(i).isOpenIn(scope) then return true
+	end 'groups'
+	return false
+end 'hasOpenGroup'
 
 // openKept opens, where a loop begins, a group in each block around it whose vars the loop's statements may bind again,
 // and gives the count of the groups before, which closeKept takes. A block keeps the group of the outermost loop in it.
 function openKept(mutates l Lowerer) returns Count
 	let around = l.keptGroups.count()
 	for i in 0 upto l.scopes.count() 'scopes'
-		if not l.scopeAt(i).rebinds or openGroup(l, scope: i).isSome() then continue 'scopes'
+		if not l.scopeAt(i).rebinds or hasOpenGroup(l, scope: i) then continue 'scopes'
 		l.scopeAt(i).drops.push(PendingDrop.ofGroup(l.keptGroups.count()))
 		l.keptGroups.push(KeptGroup.make(i))
 	end 'scopes'
@@ -581,10 +596,11 @@ end 'emitKept'
 // keepIn makes the block scope at scope drop d, a slot that a statement being lowered keeps a value in, when it ends: with
 // the group of the loop that the statement lies in, where the block is around that loop.
 function keepIn(mutates l Lowerer, scope Count, consumes d PendingDrop)
-	match openGroup(l, scope: scope) 'group'
-		some(group) then l.keptGroupAt(group).drops.push(d)
-		none then l.scopeAt(scope).drops.push(d)
-	end 'group'
+	if let group = try openGroup(l, scope: scope) 'group'
+		l.keptGroupAt(group).drops.push(d)
+	end 'group' else 'none'
+		l.scopeAt(scope).drops.push(d)
+	end 'none'
 end 'keepIn'
 
 // promoteTempsToParent moves the temporaries of the innermost non-block scope into its parent scope, used by a branch
@@ -639,8 +655,10 @@ end 'bindingScope'
 // statement's value (settleKept): until then the var the statement binds again may still lie in what the run before kept,
 // and a run that leaves the statement first (a continue, a break, a caught throw) leaves it lying there.
 function keepValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, t ast.TypeID)
-	if not l.keepScope.isSome() then panic("lower: the value at node {e}, which a binding keeps, is made outside the binding")
-	let scope = l.keepScope.clone().unwrap()
+	let scope = match l.keepScope 'keeping'
+		outsideBinding gives panic("lower: the value at node {e}, which a binding keeps, is made outside the binding")
+		block(keeper) gives keeper
+	end 'keeping'
 	let ty = dropType(l, p: p, ms: ms, t: t)
 	let kept = l.b.f.newSlot(regKind(l, v: v))
 	keepIn(l, scope: scope, d: PendingDrop.ofSlot(kept, ty: ty))
@@ -687,10 +705,12 @@ end 'dropAt'
 // first; a field whose words are the record's own is given a copy of v's words, and holds nothing to drop. In IR that
 // the interpreter runs a let field is stored through its address, which marks the store as one through the field.
 function storeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, v Reg)
+	let (record, at) = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
 	var box = obj
-	var offset = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
-	if heldSet(l.instances).marksLets and letFieldRecord(l, p: p, ms: ms, owner: owner, index: index).isSome() 'let'
-		box = fieldAddr(l, p: p, ms: ms, obj: obj, owner: owner, index: index)
+	var offset = at
+	if marksLetField(l, p: p, ms: ms, record: record, index: index) 'let'
+		box = newReg(l, kind: IrKind.kindScalar)
+		emitFieldAddr(l, d: box, obj: obj, offset: offset, record: record, index: index, mark: true)
 		offset = 0
 	end 'let'
 	match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'

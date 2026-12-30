@@ -90,16 +90,22 @@ end 'SystemDll'
 
 typealias SystemDlls = Array with SystemDll
 
+// FileVersion is the version of a file that names are from, where the file states one.
+union FileVersion
+	unversioned
+	versioned(version String)
+end 'FileVersion'
+
 // DllExports is what a DLL's file gives the list: its version and its exports by name, the text of each forwarder included.
 type DllExports
 	var name as String
-	var version as Option with String
+	var version as FileVersion
 	var hash as String
 	var exports as PeExports
 	var places as table.StringMap with Count
 	var forwards as table.StringMap with String
 
-	static function make(consumes name String, consumes version Option with String, consumes hash String, consumes exports PeExports, consumes places table.StringMap with Count, consumes forwards table.StringMap with String) returns DllExports
+	static function make(consumes name String, consumes version FileVersion, consumes hash String, consumes exports PeExports, consumes places table.StringMap with Count, consumes forwards table.StringMap with String) returns DllExports
 		return DllExports{name: name, version: version, hash: hash, exports: exports, places: places, forwards: forwards}
 	end 'make'
 end 'DllExports'
@@ -120,14 +126,14 @@ typealias SystemNameEntries = Array with SystemName
 
 // SystemSource is what a heading says of one file that names are from.
 type SystemSource
-	var version as Option with String
+	var version as FileVersion
 	var hash as String
 
-	static function make(consumes version Option with String, consumes hash String) returns SystemSource
+	static function make(consumes version FileVersion, consumes hash String) returns SystemSource
 		return SystemSource{version: version, hash: hash}
 	end 'make'
 
-	static function of(consumes version Option with String, file ByteArray) returns SystemSource
+	static function of(consumes version FileVersion, file ByteArray) returns SystemSource
 		return SystemSource.make(version, hash: Hex.encode(sha256(file)))
 	end 'of'
 end 'SystemSource'
@@ -218,7 +224,7 @@ function systemNamesText(dlls SystemDlls, support ByteArray) returns String thro
 		throw LibraryRefusal.damaged(fault)
 	end 'unreadable'
 	for symbol in externals 'supplied'
-		if symbol.definition.isSome() then taken.insert(symbol.name.clone(), value: true)
+		if symbol.definition.isDefinition() then taken.insert(symbol.name.clone(), value: true)
 	end 'supplied'
 	var lines = ast.StringList.create(0)
 	for dll in listed 'parts'
@@ -272,13 +278,12 @@ function linuxSystemNamesText(arch ast.TargetArch, binding GlibcLibraries, named
 		let baseline = table.itemAt(baselines, at: i).clone()
 		var names = ast.StringList.create(0)
 		for definition in baseline.definitions 'definitions'
-			let other = shared.copied(definition.name)
-			if not other.isSome() then continue 'definitions'
-			if other.unwrap() != definition.sort and definition.sort != ElfSymbolSort.threadVariable then throw LibraryRefusal.notALibrary("a set of libraries in which '{definition.name}' is a function in one and a variable in another")
+			let other = try shared.copied(definition.name) otherwise continue 'definitions'
+			if other != definition.sort and definition.sort != ElfSymbolSort.threadVariable then throw LibraryRefusal.notALibrary("a set of libraries in which '{definition.name}' is a function in one and a variable in another")
 			claimSystemName(definition, taken: taken, names: names, variables: variables)
 		end 'definitions'
 		var sources = baseline.sources.clone()
-		sources.push(SystemSource.of(Option.some(musl.version.clone()), file: musl.file))
+		sources.push(SystemSource.of(FileVersion.versioned(musl.version.clone()), file: musl.file))
 		try pushSystemPart(lines, library: table.itemAt(libraries, at: i).name, sources: sources, names: names, variables: variables)
 	end 'binding'
 	lines.push(systemGlibcOnlyLine.clone())
@@ -312,11 +317,15 @@ function macosSystemNamesText(stub ByteArray, support ByteArray) returns String 
 		supplied.append(image.names.clone())
 	end 'images'
 	var names = without(system.names, others: supplied)
-	if not system.ownName.isSome() then throw LibraryRefusal.notALibrary("a text stub of a library without a name")
+	var library as String
+	match system.ownName 'own'
+		named(name) then library = name.clone()
+		unnamed then throw LibraryRefusal.notALibrary("a text stub of a library without a name")
+	end 'own'
 	var sources = SystemSources.create(0)
-	sources.push(SystemSource.of(Option.some(try textStubVersion(stub)), file: stub))
+	sources.push(SystemSource.of(FileVersion.versioned(try textStubVersion(stub)), file: stub))
 	var lines = ast.StringList.create(0)
-	try pushSystemPart(lines, library: system.ownName.clone().unwrap(), sources: sources, names: names, variables: table.StringMap.new() as table.StringMap with bool)
+	try pushSystemPart(lines, library: library, sources: sources, names: names, variables: table.StringMap.new() as table.StringMap with bool)
 	return "{systemMacosNamesHead}{lines.joined(separator: "\n")}\n"
 end 'macosSystemNamesText'
 
@@ -363,8 +372,8 @@ function pushSystemPart(mutates lines ast.StringList, library String, sources Sy
 	heading.push(library.clone())
 	for source in sources 'sources'
 		let version = match source.version 'versioned'
-			some(stated) gives stated.clone()
-			none gives noFileVersion.clone()
+			versioned(stated) gives stated.clone()
+			unversioned gives noFileVersion.clone()
 		end 'versioned'
 		heading.push("{version} {systemHeadingHash} {source.hash}")
 	end 'sources'
@@ -381,7 +390,7 @@ function systemExportsOf(arch ast.TargetArch, files SystemFiles) returns SystemE
 	var sources = SystemSources.create(0)
 	var definitions = ElfDefinitions.create(0)
 	for file in files 'files'
-		sources.push(SystemSource.of(Option.some(file.version.clone()), file: file.file))
+		sources.push(SystemSource.of(FileVersion.versioned(file.version.clone()), file: file.file))
 		definitions.append(try systemElfDefinitions(arch, file: file.file))
 	end 'files'
 	return SystemExports.make(sources, definitions: definitions)
@@ -409,8 +418,8 @@ end 'isListable'
 function dllExportsOf(dll SystemDll) returns DllExports throws target.FieldError
 	var image as PeImage
 	match consumes try peImageOf(dll.file) 'headers'
-		some(read) then image = read
-		none then throw target.FieldError.impossible("{dll.name}, which is no Windows image", at: 0)
+		windows(read) then image = read
+		dosProgram then throw target.FieldError.impossible("{dll.name}, which is no Windows image", at: 0)
 	end 'headers'
 	if image.header.machine != target.peMachineX64 then throw target.FieldError.impossible("{dll.name}, which is not for x64", at: image.header.sectionsAt)
 	var budget = NameBudget.forFile(dll.file.count())
@@ -425,7 +434,15 @@ function dllExportsOf(dll SystemDll) returns DllExports throws target.FieldError
 		places.insert(named.name.clone(), value: i)
 		if named.place == PeExportPlace.forwarder then forwards.insert(named.name.clone(), value: try peString(dll.file, image: image, address: named.address, budget: budget))
 	end 'names'
-	let version = try peFileVersion(dll.file, image: image)
+	var version = FileVersion.unversioned
+	let resources = try peDirectoryOf(dll.file, image: image, index: target.peResourceDirectory)
+	if resources.address != 0 'resourced'
+		let root = try peSpanAt(dll.file, image: image, address: resources.address, what: "the resource directory")
+		let types = try resourceDirectory(dll.file, root: root, at: 0)
+		if let at = try offsetOfId(types, id: target.rtVersionTypeId) 'stated'
+			version = FileVersion.versioned(try peFileVersion(dll.file, image: image, root: root, typeAt: at))
+		end 'stated'
+	end 'resourced'
 	return DllExports.make(dll.name.clone(), version: version, hash: Hex.encode(sha256(dll.file)), exports: found.clone(), places: places, forwards: forwards)
 end 'dllExportsOf'
 
@@ -435,11 +452,7 @@ function isData(listed DllExportsList, dll DllExports, name String) returns bool
 	var at = dll.name.clone()
 	var symbol = name.clone()
 	for _ in 0 upto mostForwarderHops 'hops'
-		var found = 0 as Count
-		match listedDll(listed, name: at) 'listed'
-			some(place) then found = place
-			none then return false
-		end 'listed'
+		let found = try listedDll(listed, name: at) otherwise return false
 		let holder = try listed.get(found) otherwise panic("objects: a DLL past the last one")
 		if not holder.places.has(symbol) then return false
 		let place = try holder.places.get(symbol) otherwise panic("objects: a name that the map has and does not give")
@@ -459,31 +472,24 @@ function isData(listed DllExportsList, dll DllExports, name String) returns bool
 	throw LibraryRefusal.notALibrary("a set of DLLs in which {dll.name} forwards '{name}' round a circle")
 end 'isData'
 
-// listedDll is the place of the DLL of a name, whatever its case, none where the list has no such DLL.
-function listedDll(listed DllExportsList, name String) returns Option with Count
+// listedDll is the place of the DLL of a name, whatever its case, and throws where the list has no such DLL.
+function listedDll(listed DllExportsList, name String) returns Count throws Miss
 	let wanted = name.toLower()
 	for i in 0 upto listed.count() 'dlls'
-		if listed.get(i).name.toLower() == wanted then return Option.some(i)
+		if listed.get(i).name.toLower() == wanted then return i
 	end 'dlls'
-	return Option.none
+	throw Miss.notFound
 end 'listedDll'
 
-// peFileVersion is the version that a DLL's version resource states of its file, none where it has no such resource.
-function peFileVersion(file ByteArray, image PeImage) returns Option with String throws target.FieldError
-	let resources = try peDirectoryOf(file, image: image, index: target.peResourceDirectory)
-	if resources.address == 0 then return Option.none
-	let root = try peSpanAt(file, image: image, address: resources.address, what: "the resource directory")
+// peFileVersion is the version of its file that a DLL's version resource states. typeAt is where, from the root of the
+// resources, the directory of the version type stands.
+function peFileVersion(file ByteArray, image PeImage, root target.FileSpan, typeAt Count) returns String throws target.FieldError
+	var at = typeAt
 	// Of the levels below the type the first entry is read.
-	var at = 0 as Count
-	match try resourceEntry(file, root: root, at: at, id: Option.some(target.rtVersionTypeId)) 'type'
-		some(found) then at = found
-		none then return Option.none
-	end 'type'
 	for _ in 0 upto resourceLevelsBelowType 'levels'
-		match try resourceEntry(file, root: root, at: at, id: Option.none as Option with Count) 'level'
-			some(found) then at = found
-			none then throw target.FieldError.impossible("a resource directory without an entry", at: root.start)
-		end 'level'
+		let entries = try resourceDirectory(file, root: root, at: at)
+		let first = try entries.get(0) otherwise throw target.FieldError.impossible("a resource directory without an entry", at: root.start)
+		at = first.at
 	end 'levels'
 	let what = "a resource's data"
 	let entry = try target.spanWithin(root, at: at, length: resourceDataEntryBytes, what: what)
@@ -494,27 +500,45 @@ function peFileVersion(file ByteArray, image PeImage) returns Option with String
 	if (try littleWithin(file, span: info, at: 0, width: target.u32FieldBytes, what: what)) != target.verFixedFileInfoSignature then throw target.FieldError.impossible("the version of the file", at: info.start)
 	let high = try littleWithin(file, span: info, at: versionFileHighAt, width: target.u32FieldBytes, what: what)
 	let low = try littleWithin(file, span: info, at: versionFileLowAt, width: target.u32FieldBytes, what: what)
-	return Option.some("{high shr versionHalfBits}.{high and versionHalfMask}.{low shr versionHalfBits}.{low and versionHalfMask}")
+	return "{high shr versionHalfBits}.{high and versionHalfMask}.{low shr versionHalfBits}.{low and versionHalfMask}"
 end 'peFileVersion'
 
-// resourceEntry is where, from the root, stands what the directory at `at` has under `id`, or its first entry where no id is
-// asked for, none where it has no such entry.
-function resourceEntry(file ByteArray, root target.FileSpan, at Count, id Option with Count) returns Option with Count throws target.FieldError
+// ResourceEntry is an entry of a resource directory: its id, and where, from the root of the resources, stands what it has.
+type ResourceEntry
+	var id as Count
+	var at as Count
+
+	static function make(id Count, at Count) returns ResourceEntry
+		return ResourceEntry{id: id, at: at}
+	end 'make'
+end 'ResourceEntry'
+
+typealias ResourceEntries = Array with ResourceEntry
+
+// offsetOfId is where stands what the first entry of an id has.
+function offsetOfId(entries ResourceEntries, id Count) returns Count throws Miss
+	for entry in entries 'entries'
+		if entry.id == id then return entry.at
+	end 'entries'
+	throw Miss.notFound
+end 'offsetOfId'
+
+// resourceDirectory is the directory that stands at `at` from the root of the resources.
+function resourceDirectory(file ByteArray, root target.FileSpan, at Count) returns ResourceEntries throws target.FieldError
 	let what = "a resource directory"
 	let header = try target.spanWithin(root, at: at, length: resourceDirectoryBytes, what: what)
 	let named = try littleWithin(file, span: header, at: resourceNamedCountAt, width: target.u16FieldBytes, what: what)
 	let numbered = try littleWithin(file, span: header, at: resourceIdCountAt, width: target.u16FieldBytes, what: what)
 	let entries = try target.tableWithin(root, at: try target.pastOffset(at, bytes: resourceDirectoryBytes, what: what), count: try target.pastOffset(named, bytes: numbered, what: what), entryBytes: resourceEntryBytes, what: what)
+	var found = ResourceEntries.create(0)
 	for i in 0 upto entries.length / resourceEntryBytes 'entries'
 		let entry = try target.entryWithin(entries, index: i, entryBytes: resourceEntryBytes, what: what)
-		if id.isSome() 'asked'
-			if (try littleWithin(file, span: entry, at: 0, width: target.u32FieldBytes, what: what)) != id.clone().unwrap() then continue 'entries'
-		end 'asked'
+		let id = try littleWithin(file, span: entry, at: 0, width: target.u32FieldBytes, what: what)
 		let offset = try littleWithin(file, span: entry, at: resourceEntryOffsetAt, width: target.u32FieldBytes, what: what)
-		return Option.some(offset and (target.rsrcSubdirBit - 1))
+		found.push(ResourceEntry.make(id, at: offset and (target.rsrcSubdirBit - 1)))
 	end 'entries'
-	return Option.none
-end 'resourceEntry'
+	return found
+end 'resourceDirectory'
 
 // SystemNames is a list as it is read back: the parts that bind, and apart from them those that bind nothing, which a
 // Windows list has none of. Each in its order.
@@ -573,47 +597,63 @@ export type SystemNameIndex
 	end 'of'
 
 	function answerFor(name String) returns SystemAnswer
-		match answers.copied(name) 'listed'
-			some(answer) then return answer.clone()
-			none then return SystemAnswer.unlisted
-		end 'listed'
+		let answer = try answers.copied(name) otherwise return SystemAnswer.unlisted
+		return answer.clone()
 	end 'answerFor'
 
 	function has(name String) returns bool
-		return self.placeOf(name).isSome()
-	end 'has'
-
-	function placeOf(name String) returns Option with SystemPlace
 		return match self.answerFor(name) 'answer'
-			bound(place) gives Option.some(place.clone())
+			bound gives true
 			sometimes or
 			elsewhere or
-			unlisted gives Option.none
+			unlisted gives false
+		end 'answer'
+	end 'has'
+
+	function placeOf(name String) returns SystemPlace throws Miss
+		return match self.answerFor(name) 'answer'
+			bound(place) gives place.clone()
+			sometimes or
+			elsewhere or
+			unlisted throws Miss.notFound
 		end 'answer'
 	end 'placeOf'
 
-	// glibcLibraryOf is the library of glibc that has a name which binds nothing, none for any other name.
-	function glibcLibraryOf(name String) returns Option with String
+	// glibcLibraryOf is the library of glibc that has a name which binds nothing, and throws for any other name.
+	function glibcLibraryOf(name String) returns String throws Miss
 		return match self.answerFor(name) 'answer'
-			sometimes(library) gives Option.some(table.itemAt(libraries, at: library).clone())
-			elsewhere(library) gives Option.some(library.clone())
+			sometimes(library) gives table.itemAt(libraries, at: library).clone()
+			elsewhere(library) gives library.clone()
 			bound or
-			unlisted gives Option.none
+			unlisted throws Miss.notFound
 		end 'answer'
 	end 'glibcLibraryOf'
 end 'SystemNameIndex'
 
+// BindingEnd is whether the parts that bind have ended, which the line before those that bind nothing says.
+union BindingEnd
+	open
+	ended(binding SystemNameParts)
+
+	function isEnded() returns bool
+		return match self 'binding'
+			open gives false
+			ended gives true
+		end 'binding'
+	end 'isEnded'
+end 'BindingEnd'
+
 // readSystemNames reads a list back. A line that is none of its forms is damage.
 export function readSystemNames(text String) returns SystemNames throws LibraryRefusal
 	var parts = SystemNameParts.create(0)
-	var binding = Option.none as Option with SystemNameParts
+	var binds = BindingEnd.open
 	var lineNumber = 0 as Count
 	for written in text.lines() 'lines'
 		lineNumber = table.successor(lineNumber)
 		if written.isEmpty() or written.startsWith(systemCommentStart) then continue 'lines'
 		if written == systemGlibcOnlyLine 'only'
-			if binding.isSome() then throw LibraryRefusal.damagedText("a second line {systemGlibcOnlyLine}", line: lineNumber)
-			binding = Option.some(parts.clone())
+			if binds.isEnded() then throw LibraryRefusal.damagedText("a second line {systemGlibcOnlyLine}", line: lineNumber)
+			binds = BindingEnd.ended(parts.clone())
 			parts = SystemNameParts.create(0)
 			continue 'lines'
 		end 'only'
@@ -633,9 +673,9 @@ export function readSystemNames(text String) returns SystemNames throws LibraryR
 		holder.names.push(SystemName.make((try words.get(0) otherwise panic("objects: a split with no part")).clone(), data: data))
 		parts.push(holder)
 	end 'lines'
-	match consumes binding 'ended'
-		some(bound) then return SystemNames.make(bound, glibcOnly: parts)
-		none then return SystemNames.make(parts, glibcOnly: SystemNameParts.create(0))
+	match consumes binds 'ended'
+		ended(binding) then return SystemNames.make(binding, glibcOnly: parts)
+		open then return SystemNames.make(parts, glibcOnly: SystemNameParts.create(0))
 	end 'ended'
 end 'readSystemNames'
 
@@ -646,8 +686,8 @@ function systemSourcesOf(fields StringArray, line Count) returns SystemSources t
 	var at = 1 as Count
 	while at < fields.count() 'files'
 		if at + systemSourceFields > fields.count() or fields.get(at + 1) != systemHeadingHash then throw LibraryRefusal.damagedText(wrong, line: line)
-		var version = Option.none as Option with String
-		if fields.get(at) != noFileVersion then version = Option.some(fields.get(at).clone())
+		var version = FileVersion.unversioned
+		if fields.get(at) != noFileVersion then version = FileVersion.versioned(fields.get(at).clone())
 		sources.push(SystemSource.make(version, hash: fields.get(at + 2).clone()))
 		at = at + systemSourceFields
 	end 'files'

@@ -15,23 +15,46 @@ public enum ProcessError implements Error
 	failed
 end 'ProcessError'
 
+/// The process that started a process of the listing (`ProcessEntry.parent`): `parentless`, it has none, or `child`, of the
+/// process with that id.
+/// @category System
+public union ProcessParent
+	parentless
+	child(of Pid)
+
+	/// Whether the parent is the process with the id `pid`; false for a process that has no parent.
+	public function isChildOf(pid Pid) returns bool
+		return match self 'parent'
+			child(of) gives of == pid
+			parentless gives false
+		end 'parent'
+	end 'isChildOf'
+
+	// ofWord is the parent that a record names: its word is 0 where the process has none.
+	static function ofWord(word Count) returns ProcessParent
+		let parent = try word as Pid otherwise return ProcessParent.parentless
+		return ProcessParent.child(parent)
+	end 'ofWord'
+end 'ProcessParent'
+
 /// One process of the listing, as the host gave it at the moment of the call: a value that is never refreshed, and that stays good
 /// after the call that gave it returns. It holds a share of the one buffer the whole listing was read from (a frozen value that
 /// every entry of the listing, and every copy of an entry, owns), so a listing of hundreds of processes copies no name and builds
 /// no figure until it is asked for: `name`, `startTime`, `cpu` and `resident` read the buffer. The identity of a process is its id
-/// with its start time, since an id is used again once its process has ended. `parent` is none for a process that has no parent.
+/// with its start time, since an id is used again once its process has ended. `parent` is `parentless` for a process that has no
+/// parent.
 /// A figure the host did not give is absent with the reason, never 0: `unsupported` where the host gives it for no process (a
 /// Windows system process has no start), and `denied` for the processor times and the resident memory of a process the host keeps
 /// from this user.
 /// @category System
 public type ProcessEntry
 	public let pid as Pid
-	public let parent as core.Option with Pid
+	public let parent as ProcessParent
 	// The listing this entry is a record of, and where the record begins in it.
 	let listing as frozen with ProcessListing
 	let at as Count
 
-	static function create(pid Pid, consumes parent core.Option with Pid, consumes listing frozen with ProcessListing, at Count) returns ProcessEntry
+	static function create(pid Pid, consumes parent ProcessParent, consumes listing frozen with ProcessListing, at Count) returns ProcessEntry
 		return ProcessEntry{pid: pid, parent: parent, listing: listing, at: at}
 	end 'create'
 
@@ -238,12 +261,6 @@ function residentOf(known Count, bytes Count) returns core.Reading with ByteCoun
 	return core.Reading.unsupported
 end 'residentOf'
 
-// parentOf is the parent that a record names: its word is 0 where the process has none.
-function parentOf(word Count) returns core.Option with Pid
-	let parent = try word as Pid otherwise return core.Option.none
-	return core.Option.some(parent)
-end 'parentOf'
-
 // A ProcessListing is the processes the host listed, read from the buffer of the runtime's row.
 type ProcessListing
 	let bytes as ByteArray
@@ -344,7 +361,7 @@ type ProcessListing
 	static function entryAt(held frozen with ProcessListing, at Count) returns ProcessEntry throws ProcessError
 		let pid = try held.field(at, offset: RecordPidOffset)
 		let parent = try held.field(at, offset: RecordParentOffset)
-		return ProcessEntry.create(reportedProcessId(pid), parent: parentOf(parent), listing: share(held), at: at)
+		return ProcessEntry.create(reportedProcessId(pid), parent: ProcessParent.ofWord(parent), listing: share(held), at: at)
 	end 'entryAt'
 end 'ProcessListing'
 

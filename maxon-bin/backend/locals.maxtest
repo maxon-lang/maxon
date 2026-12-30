@@ -793,18 +793,24 @@ test 'the debug data of a unit and the locals that name it survive being stored 
 	end 'locals'
 end 'the debug data of a unit and the locals that name it survive being stored and read'
 
+function showsRecord(record DebugLocal, name String, at Count) returns bool
+	return record.name == name and record.kind != mxdbg.MxdbgLocKind.optimizedOut and record.start <= at and at < record.stop
+end 'showsRecord'
+
 // recordShowing is the number of the unit's first record that shows a value of the name at the code offset at.
-function recordShowing(sel Selector, name String, at Count) returns Option with Count
+function recordShowing(sel Selector, name String, at Count) returns Count throws Miss
 	for r in 0 upto sel.u.debugLocals.count() 'records'
-		let record = sel.u.debugLocals.get(r)
-		if record.name == name and record.kind != mxdbg.MxdbgLocKind.optimizedOut and record.start <= at and at < record.stop then return Option.some(r)
+		if showsRecord(sel.u.debugLocals.get(r), name: name, at: at) then return r
 	end 'records'
-	return Option.none
+	throw Miss.notFound
 end 'recordShowing'
 
 // shownAt is whether a record of the name shows a value at the code offset at.
 function shownAt(sel Selector, name String, at Count) returns bool
-	return recordShowing(sel, name: name, at: at).isSome()
+	for record in sel.u.debugLocals 'records'
+		if showsRecord(record, name: name, at: at) then return true
+	end 'records'
+	return false
 end 'shownAt'
 
 // The end of what is known of a binding's value, which a pass leaves where no register holds it, lasts past a join with a
@@ -865,9 +871,8 @@ end 'a constant ended in a loop is not shown at the loop s header'
 
 // registerShowing is the register the unit's records say holds name at at; the case fails where none does.
 function registerShowing(sel Selector, name String, at Count) returns FullRangeInt
-	let shown = recordShowing(sel, name: name, at: at)
-	if not shown.isSome() then panic("{name} is not shown at {at}")
-	let record = try sel.u.debugLocals.get(shown.unwrap()) otherwise panic("{name}: a record past the unit's records")
+	let shown = try recordShowing(sel, name: name, at: at) otherwise panic("{name} is not shown at {at}")
+	let record = try sel.u.debugLocals.get(shown) otherwise panic("{name}: a record past the unit's records")
 	if record.kind != mxdbg.MxdbgLocKind.register then panic("{name} is in no register at {at}")
 	return record.value
 end 'registerShowing'

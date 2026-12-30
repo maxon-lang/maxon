@@ -43,7 +43,7 @@ end 'a departing thread leaves its children after the first survivor’s own chi
 test 'a child names itself in stat and status until the wait consumes it'
 	var m = newRig()
 	let id = signalChild(m)
-	let index = m.childById(id).unwrap()
+	let index = childIndex(m, id: id)
 	let path = "/proc/{id}"
 	let file = openedToRead(m, path: "{path}/stat")
 	m.switchTo(worker)
@@ -74,7 +74,7 @@ end 'a child names itself in stat and status until the wait consumes it'
 test 'stat keeps the CPU of waited children separate from that of a zombie until reap'
 	var m = newRig()
 	let id = signalChild(m)
-	let index = m.childById(id).unwrap()
+	let index = childIndex(m, id: id)
 	let steps = nanosPerProcTick / stepNanos
 	m.switchTo(worker)
 	m.thread.steps = 7 * steps
@@ -102,13 +102,13 @@ end 'stat keeps the CPU of waited children separate from that of a zombie until 
 test 'stat hides the wait channel of a sleeping leader for a group with another thread'
 	var m = newRig()
 	let id = signalChild(m)
-	let index = m.childById(id).unwrap()
+	let index = childIndex(m, id: id)
 	var child = m.takeThread(worker)
-	child.state = ThreadState.blocked(Wait.make(WaitOn.futex(scratch), deadline: Deadline.none, restart: RestartRule.byAction))
+	child.state = ThreadState.blocked(Wait.make(WaitOn.futex(scratch), deadline: Deadline.endless, restart: RestartRule.byAction))
 	m.putThread(worker, given: child)
 	let single = readWhole(m, path: "/proc/{id}/stat", step: listRoom).split(" ")
 	Expect.equal(try single.get(34) otherwise panic("missing wait channel"), expected: "1")
-	m.addThread(runner(idOfThread(other)), index: other, owner: Option.some(index))
+	m.addThread(runner(idOfThread(other)), index: other, owner: ThreadOwner.process(index))
 	let group = readWhole(m, path: "/proc/{id}/stat", step: listRoom).split(" ")
 	let leader = readWhole(m, path: "/proc/{id}/task/{id}/stat", step: listRoom).split(" ")
 	Expect.equal(try group.get(34) otherwise panic("missing wait channel"), expected: "0")
@@ -118,7 +118,7 @@ end 'stat hides the wait channel of a sleeping leader for a group with another t
 test 'the syscall of a sleeping worker has the stack and instruction pointer of that thread'
 	var m = newRig()
 	let tid = firstProcessId + 1
-	var sleeper = waiting(tid, deadline: Deadline.none)
+	var sleeper = waiting(tid, deadline: Deadline.endless)
 	sleeper.regs.setWord(syscallNumber(), value: linuxSysFutex)
 	sleeper.regs.setSp(0x12340)
 	sleeper.pc = 0x5678
@@ -187,8 +187,8 @@ end 'expectTask'
 function leavingChild() returns Machine
 	var m = newRig()
 	let id = signalChild(m)
-	let index = m.childById(id).unwrap()
-	m.addThread(runner(idOfThread(other)), index: other, owner: Option.some(index))
+	let index = childIndex(m, id: id)
+	m.addThread(runner(idOfThread(other)), index: other, owner: ThreadOwner.process(index))
 	m.system.tree.namesThread(idOfThread(worker), thread: idOfThread(other))
 	m.switchTo(worker)
 	match m.outcomeOfCall(linuxSysExit, args: [3] as Words) 'outcome'

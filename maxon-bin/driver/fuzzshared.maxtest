@@ -19,7 +19,7 @@ test 'a lane that says it checks nothing for the interpreter makes no build, and
 	var errs = diag.ErrorList.create(0)
 	for lane in [FuzzLane.brands, FuzzLane.mutants, FuzzLane.stacks, FuzzLane.foreign, FuzzLane.scheduler] as UncheckedLanes 'lanes'
 		let checks = InterpreterChecks.ofWorker(lane, given: process.options(checkoutHome()), found: differences.handle, errs: errs)
-		if checks.build.isSome() then panic("fuzz: a worker of the {lane.name} lane makes a build of the library")
+		if not checks.build.isFromNothing() then panic("fuzz: a worker of the {lane.name} lane makes a build of the library")
 	end 'lanes'
 	differences.stop()
 	process.ended()
@@ -59,7 +59,7 @@ end 'checkingOptions'
 // plantedOptions are checkingOptions whose compared checks are held to a check that misses a drop.
 function plantedOptions(mutates process TestProcess, found SharedDifferences.handle) returns FuzzOptions
 	var options = checkingOptions(process, lane: FuzzLane.standard, found: found)
-	options.interpreter.plant = Option.some(Plant.heapPlant(HeapPlant.droppedDrop))
+	options.interpreter.plant = TestPlant.planted(Plant.heapPlant(HeapPlant.droppedDrop))
 	return options
 end 'plantedOptions'
 
@@ -80,11 +80,10 @@ function walkedAsWorker(mutates options FuzzOptions, first Count, count Count, a
 		let program = refusedProgram() if seed < accepted else heldProgram()
 		checkedOnly(options, program: program)
 		var tally = FuzzTally.ofSeed(0)
-		let report = judgeComparisons(options, seed: seed, tally: tally)
-		let printed = match report 'printed'
-			some(text) gives text.clone()
-			none gives ""
-		end 'printed'
+		var printed = ""
+		try judgeComparisons(options, seed: seed, tally: tally) otherwise (fault) 'differed'
+			printed = fault.message()
+		end 'differed'
 		said.push("{tally.sharedCompared} {tally.failures} {printed}")
 	end 'seeds'
 	return said
@@ -98,13 +97,13 @@ function firstComparedSeed() returns Count
 	panic("fuzz: no seed below 100 is compared")
 end 'firstComparedSeed'
 
-// numberOfFlag is the number that the word of words that flag begins holds, none where no word does.
-function numberOfFlag(words StringArray, flag String) returns Option with Count
+// numberOfFlag is the number that the word of words that flag begins holds. It throws where no word does.
+function numberOfFlag(words StringArray, flag String) returns Count throws Miss
 	for word in words 'words'
 		let number = try word.cutPrefix(flag) otherwise continue 'words'
-		return Option.some(parseSeed(number).unwrap())
+		return try parseSeed(number) otherwise panic("fuzz: the word {word} holds no number after {flag}")
 	end 'words'
-	return Option.none
+	throw Miss.notFound
 end 'numberOfFlag'
 
 test 'about one seed in eight is compared, among them seeds of every residue that a lane draws its forms by'
@@ -128,12 +127,10 @@ end 'about one seed in eight is compared, among them seeds of every residue that
 
 test 'the range of seeds of each gate step holds a seed that is compared'
 	for row in fuzzLaneRows() 'rows'
-		let first = numberOfFlag(row.gate, flag: commandline.fuzzSeedFlag)
-		if not first.isSome() then continue 'rows'
-		let count = numberOfFlag(row.gate, flag: commandline.fuzzCountFlag)
-		if not count.isSome() then panic("fuzz: the gate step of {row.lane.name} names a first seed and no count")
-		let start = first.unwrap()
-		let last = try start + count.unwrap() otherwise panic("fuzz: seeds past the largest")
+		let first = try numberOfFlag(row.gate, flag: commandline.fuzzSeedFlag) otherwise continue 'rows'
+		let count = try numberOfFlag(row.gate, flag: commandline.fuzzCountFlag) otherwise panic("fuzz: the gate step of {row.lane.name} names a first seed and no count")
+		let start = first
+		let last = try start + count otherwise panic("fuzz: seeds past the largest")
 		var found = false
 		for seed in start upto last 'seeds'
 			if comparesAlone(seed) then found = true
@@ -160,13 +157,16 @@ end 'sharedModules'
 // expectWholeDiffers panics unless whole differs from what the check on the build lowers, saying fragment, or, where
 // fragment is "", does not differ.
 function expectWholeDiffers(what String, consumes whole LoweredModules, fragment String)
-	let found = loweredText(sharedModules()).differenceFromWhole(loweredText(whole))
+	var found = ""
+	try loweredText(sharedModules()).differenceFromWhole(loweredText(whole)) otherwise (difference) 'differs'
+		found = difference.message()
+	end 'differs'
 	if fragment == "" 'alike'
-		if found.isSome() then panic("fuzz: {what} is a difference: {found.clone().unwrap()}")
+		if found != "" then panic("fuzz: {what} is a difference: {found}")
 		return
 	end 'alike'
-	if not found.isSome() then panic("fuzz: {what} is no difference")
-	if not found.clone().unwrap().contains(fragment) then panic("fuzz: {what} says: {found.clone().unwrap()}")
+	if found == "" then panic("fuzz: {what} is no difference")
+	if not found.contains(fragment) then panic("fuzz: {what} says: {found}")
 end 'expectWholeDiffers'
 
 test 'a check from nothing may lower more of the library that a program does not reach, and nothing else'
@@ -227,10 +227,12 @@ test 'a planted difference of a compared seed fails it, and the counts of the wo
 	if not said.startsWith("the program: the shared build differs from the build alone: ") then panic("fuzz: the difference says: {said}")
 	checkedOnly(options, program: program)
 	var tally = FuzzTally.ofSeed(0)
-	let report = judgeComparisons(options, seed: seed, tally: tally)
+	var printed = ""
+	try judgeComparisons(options, seed: seed, tally: tally) otherwise (fault) 'differed'
+		printed = fault.message()
+	end 'differed'
 	if tally.failures != 1 or tally.sharedCompared != 1 then panic("fuzz: the tally says {tally.failures} failures and {tally.sharedCompared} compared seeds")
-	if not report.isSome() then panic("fuzz: nothing is printed of the difference")
-	let printed = report.clone().unwrap()
+	if printed == "" then panic("fuzz: nothing is printed of the difference")
 	if not printed.contains("{commandline.fuzzSeedFlag}{seed} {commandline.fuzzCountFlag}1 ") then panic("fuzz: the rerun line does not name the seed: {printed}")
 	var merged = FuzzTally.new()
 	merged.merge(tally.line())
@@ -276,7 +278,7 @@ test 'the splits lane compares a drawn seed that runs no form by its diagnostics
 	var process = TestProcess.start()
 	let differences = spawn SharedDifferences.create()
 	var options = checkingOptions(process, lane: FuzzLane.splits, found: differences.handle)
-	let library = laneLibrary(checkoutHome(), lane: FuzzLane.splits).unwrap()
+	let library = try laneLibrary(checkoutHome(), lane: FuzzLane.splits) otherwise panic("fuzz: the checkout has no library file of the splits lane")
 	var seed = 1 as Count
 	while not comparesAlone(seed) or (try fuzz.generateSplits(seed, library: library).get(0) otherwise panic("fuzz: a program of no form")).expects.runs > 0 'runs'
 		seed = seed + 1
@@ -284,7 +286,7 @@ test 'the splits lane compares a drawn seed that runs no form by its diagnostics
 	options.interpreter.startSeed(seed, count: 2)
 	var tally = FuzzTally.ofSeed(0)
 	judgeSplits(options, seed: seed, library: library, libraries: hostLibraries(1, given: options.base), tally: tally)
-	_ = judgeComparisons(options, seed: seed, tally: tally)
+	try judgeComparisons(options, seed: seed, tally: tally) otherwise ignore
 	if tally.failures != 0 or tally.sharedCompared != 1 then panic("fuzz: seed {seed} has {tally.failures} failures and {tally.sharedCompared} compared seeds")
 	if options.interpreter.rerunFirst(seed + 1) != seed then panic("fuzz: seed {seed} owes no comparison")
 	differences.stop()
@@ -312,7 +314,7 @@ test 'an accepted check that was compared pays what is owed, whatever else the s
 	checkedOnly(options, program: heldProgram())
 	var tally = FuzzTally.ofSeed(0)
 	_ = tally.executableOverran("planted: timed out")
-	_ = judgeComparisons(options, seed: drawn, tally: tally)
+	try judgeComparisons(options, seed: drawn, tally: tally) otherwise ignore
 	if options.interpreter.rerunFirst(drawn + 1) != drawn + 1 then panic("fuzz: a seed whose executable overran leaves its compared check owed")
 	differences.stop()
 	process.ended()
@@ -341,28 +343,34 @@ test 'a module of the library that the check from nothing alone lowers holds no 
 	shared.push(calling(LoweredModule.make("program", library: false, functions: ["function main\n  one"]), names: ["helper"]))
 	var whole = shared.clone()
 	whole.push(defining(LoweredModule.make("library/unreached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
-	let found = loweredText(shared.clone()).differenceFromWhole(loweredText(whole.clone()))
-	if not found.isSome() then panic("fuzz: a call into a module that the check on the build lowers nothing of is no difference")
-	if not found.clone().unwrap().contains("'helper'") then panic("fuzz: a missing callee says: {found.clone().unwrap()}")
+	var found = ""
+	try loweredText(shared.clone()).differenceFromWhole(loweredText(whole.clone())) otherwise (difference) 'differs'
+		found = difference.message()
+	end 'differs'
+	if found == "" then panic("fuzz: a call into a module that the check on the build lowers nothing of is no difference")
+	if not found.contains("'helper'") then panic("fuzz: a missing callee says: {found}")
 	var own = shared.clone()
 	own.push(defining(LoweredModule.make("library/reached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
 	var both = own.clone()
 	both.push(defining(LoweredModule.make("library/unreached", library: true, functions: ["function helper\n  five"]), names: ["helper"]))
-	let alike = loweredText(own).differenceFromWhole(loweredText(both))
-	if alike.isSome() then panic("fuzz: a function that both checks lower is a difference: {alike.clone().unwrap()}")
+	try loweredText(own).differenceFromWhole(loweredText(both)) otherwise (alike) 'refused'
+		panic("fuzz: a function that both checks lower is a difference: {alike.message()}")
+	end 'refused'
 end 'a module of the library that the check from nothing alone lowers holds no function that the check on the build calls'
 
 test 'a check from nothing that starts elsewhere differs'
 	var whole = loweredText(sharedModules())
 	whole.entry = "other"
-	if not loweredText(sharedModules()).differenceFromWhole(whole).isSome() then panic("fuzz: another entry is no difference")
+	if try loweredText(sharedModules()).differenceFromWhole(whole) 'passed'
+		panic("fuzz: another entry is no difference")
+	end 'passed'
 end 'a check from nothing that starts elsewhere differs'
 
 test 'the differences of forms that are checked at once are said in the order of the forms'
 	let differences = spawn SharedDifferences.create()
 	for place in [2, 0, 3, 1] as project.CountList 'places'
-		let difference = Option.some("form {place}") if place < 3 else Option.none as Option with String
-		try differences.compared(difference, accepted: true, place: place) otherwise panic("fuzz: the difference of a compared check is lost")
+		let result = ComparedCheck.differs("form {place}") if place < 3 else ComparedCheck.alike
+		try differences.compared(result, accepted: true, place: place) otherwise panic("fuzz: the difference of a compared check is lost")
 	end 'places'
 	let found = try await differences.taken() otherwise panic("fuzz: the differences of the compared checks are lost")
 	differences.stop()

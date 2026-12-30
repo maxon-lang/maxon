@@ -75,10 +75,18 @@ function main() returns ExitCode
 		return 6
 	end 'listenerEnded'
 	child.release()
-	print("ended={ended} child={status.exitCode().unwrap()}\n")
+	print("ended={ended} child={codeOfExit(status)}\n")
 	try listener.close() otherwise ignore
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 ended=true child=0
@@ -156,11 +164,19 @@ function main() returns ExitCode
 		return 7
 	end 'listenerEnded'
 	child.release()
-	print("signalled={signalled} ended={ended} child={status.exitCode().unwrap()}\n")
+	print("signalled={signalled} ended={ended} child={codeOfExit(status)}\n")
 	try listener.close() otherwise ignore
 	try conn.close() otherwise ignore
 	return 0
 end 'main'
+
+// The code that a process which exited ended with.
+function codeOfExit(status TerminationStatus) returns ExitInt
+	match status 'status'
+		exited(code) then return code
+		signalled then panic("a signal ended the process")
+	end 'status'
+end 'codeOfExit'
 ```
 ```stdout
 signalled=true ended=true child=0

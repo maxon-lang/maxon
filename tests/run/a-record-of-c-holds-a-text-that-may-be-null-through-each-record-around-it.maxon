@@ -1,0 +1,103 @@
+// A record with a ForeignMaybeNull text, and one with that record in it, are parameters, results, locals and a module's `let`, and go to C by
+// themselves and as the value of a ForeignMaybeNull: C has the address of a text or null at the place of the field.
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> inner: 7, a text: true
+//> inner without its text: 7, a text: false
+//> outer: 3 7, a text: true
+//> outer without its text: 3 7, a text: false
+//> of the module: 3 7, a text: false
+//> a record that is null: 1
+//> a record that is not: 0
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#elseif os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+typealias Letters = Array with CUint8
+
+typealias MaybeText = ForeignMaybeNull with String
+
+type Inner
+	export var number as CInt64
+	export var name as MaybeText
+
+	static function of(name String) returns Self
+		return Self{number: 7, name: MaybeText.null if name == "" else MaybeText.value(name.clone())}
+	end 'of'
+
+	static function nameless() returns Self
+		return Self{number: 7, name: MaybeText.null}
+	end 'nameless'
+end 'Inner'
+
+type Outer
+	export var tag as CInt64
+	export var inner as Inner
+
+	static function of(consumes inner Inner) returns Self
+		return Self{tag: 3, inner: inner}
+	end 'of'
+end 'Outer'
+
+let bare = Outer.of(Inner.nameless())
+
+let wordBytes = 8
+
+let innerBytes = 16
+
+let outerBytes = 24
+
+foreign type CopiesInner has library library
+	foreign function memcpy(mutates to Letters, from Inner, bytes CSize)
+end 'CopiesInner'
+
+foreign type CopiesOuter has library library
+	foreign function memcpy(mutates to Letters, from Outer, bytes CSize)
+	foreign function memcmp(a ForeignMaybeNull with Outer, b ForeignMaybeNull with Outer, bytes CSize) returns CInt
+end 'CopiesOuter'
+
+// word is the number that the word at an index of the bytes holds, below 256.
+function word(bytes Letters, index Count) returns Count
+	return (try bytes.get(try index * wordBytes otherwise 0) otherwise panic("a word past the last")) as Count
+end 'word'
+
+function hasText(bytes Letters, index Count) returns bool
+	let first = try index * wordBytes otherwise 0
+	for i in 0 upto wordBytes 'bytes'
+		if (try bytes.get(try first + i otherwise 0) otherwise panic("a word past the last")) != 0 then return true
+	end 'bytes'
+	return false
+end 'hasText'
+
+function innerRead(inner Inner) returns String
+	var c = try CopiesInner.open() otherwise panic("a worker did not start")
+	var bytes = Letters.filled(innerBytes, value: 0)
+	try c.memcpy(bytes, from: inner, bytes: innerBytes) otherwise panic("the call failed")
+	c.close()
+	return "{word(bytes, index: 0)}, a text: {hasText(bytes, index: 1)}"
+end 'innerRead'
+
+function outerRead(outer Outer) returns String
+	var c = try CopiesOuter.open() otherwise panic("a worker did not start")
+	var bytes = Letters.filled(outerBytes, value: 0)
+	try c.memcpy(bytes, from: outer, bytes: outerBytes) otherwise panic("the call failed")
+	c.close()
+	return "{word(bytes, index: 0)} {word(bytes, index: 1)}, a text: {hasText(bytes, index: 2)}"
+end 'outerRead'
+
+function main() returns ExitCode
+	print("inner: {innerRead(Inner.of("a name"))}\n")
+	print("inner without its text: {innerRead(Inner.of(""))}\n")
+	print("outer: {outerRead(Outer.of(Inner.of("a name")))}\n")
+	print("outer without its text: {outerRead(Outer.of(Inner.of("")))}\n")
+	print("of the module: {outerRead(bare)}\n")
+	var c = try CopiesOuter.open() otherwise panic("a worker did not start")
+	print("a record that is null: {try c.memcmp(ForeignMaybeNull.null, b: ForeignMaybeNull.null, bytes: 0) + 1 otherwise -1}\n")
+	print("a record that is not: {try c.memcmp(ForeignMaybeNull.value(bare.clone()), b: ForeignMaybeNull.value(bare.clone()), bytes: outerBytes) otherwise -1}\n")
+	c.close()
+	return 0
+end 'main'

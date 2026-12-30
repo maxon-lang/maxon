@@ -84,7 +84,7 @@ function holdToSurface(p Project, ms ModuleState, surface Surface, fid FuncID)
 	if entry.module != ms.module or entry.genericOrigin != noFunc or entry.isClosure or not entry.hasBody() or not entry.hasEnd() then return
 	let tree = ms.tree()
 	if surface.hides(tree.startOf(entry.declNode())) then return
-	let recorded = surface.genericAt(tree.startOf(entry.declNode())).isSome()
+	let recorded = surface.hasGenericAt(tree.startOf(entry.declNode()))
 	if recorded and entry.generics.count() > 0 or not recorded and not surface.leavesOut(entry.endOffset(tree)) then return
 	if readsBodyAcross(entry, tree: tree, tt: ms.types, reads: p.types) then panic("ast: the public text of module {ms.module} leaves out the body of '{entry.name}', which other modules' stages read (readsBodyAcross, showsBody)")
 end 'holdToSurface'
@@ -179,19 +179,18 @@ end 'LinkNames'
 function nameOrder(names StringList, what String) returns NamePlaces
 	var byName = PlacesByName.new()
 	for (at, name) in names.enumerated() 'named'
-		match byName.copied(name) 'held'
-			some(other) then panic("{what} {other} and {at} share the name {name}, by which a digest names each")
-			none then byName.insert(name.clone(), value: at as Count)
-		end 'held'
+		if let other = try byName.copied(name) 'held'
+			panic("{what} {other} and {at} share the name {name}, by which a digest names each")
+		end 'held' else 'none'
+			byName.insert(name.clone(), value: at as Count)
+		end 'none'
 	end 'named'
 	var sorted = names.clone()
 	sorted.sort()
 	var ordered = NamePlaces.create(0)
 	for name in sorted 'ordered'
-		match byName.copied(name) 'found'
-			some(at) then ordered.push(at)
-			none then panic("a sorted name that no place has")
-		end 'found'
+		let at = try byName.copied(name) otherwise panic("a sorted name that no place has")
+		ordered.push(at)
 	end 'ordered'
 	return ordered
 end 'nameOrder'

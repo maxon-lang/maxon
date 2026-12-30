@@ -6,7 +6,7 @@ function referenceText(t Types, built Built) returns String
 	var sections = StringArray.create(0)
 	for f in built.fns 'owners'
 		if f.row.help == "" then continue 'owners'
-		let owner = textOr(f.row.owner, fallback: freeSection)
+		let owner = f.row.owner.textOr(freeSection)
 		if not sections.contains(owner) then sections.push(owner.clone())
 	end 'owners'
 	var sb = "# Built-in functions and methods\n\nA colon marks an argument label. Pass arguments without a colon by position.\n"
@@ -15,7 +15,7 @@ function referenceText(t Types, built Built) returns String
 		let heading = sourceNameOf(t, key: owner) if owner == "DebugStream" else owner.clone()
 		sb = "{sb}\n## {heading}\n"
 		for f in built.fns 'functions'
-			if f.row.help == "" or textOr(f.row.owner, fallback: freeSection) != owner then continue 'functions'
+			if f.row.help == "" or f.row.owner.textOr(freeSection) != owner then continue 'functions'
 			let integer = integerSignature(f)
 			let alternative = "" if integer == "" else " or `{integer}`"
 			sb = "{sb}\n- `{referenceSignature(t, f: f, owner: owner)}`{alternative} {f.row.help}\n"
@@ -43,11 +43,11 @@ end 'referenceType'
 
 function referenceName(t Types, owner String, row FunctionRow) returns String
 	if row.intrinsic == "ReplyLater" then return "reply.later"
-	if not row.owner.isSome() then return row.name.clone()
+	if not row.owner.isWritten() then return row.name.clone()
 	var receiver = sourceNameOf(t, key: owner)
 	if owner == "Service" then receiver = "T.handle"
 	if owner == "ServiceOwner" then receiver = "T.owner"
-	let prefix = "static" if row.isStatic else textOr(row.receiver, fallback: "")
+	let prefix = "static" if row.isStatic else row.receiver.textOr("")
 	if prefix == "" then return "{receiver}.{row.name}"
 	return "{prefix} {receiver}.{row.name}"
 end 'referenceName'
@@ -58,7 +58,7 @@ function referenceSignature(t Types, f Fn, owner String) returns String
 		let convention = "" if p.conv == letConvention else "{p.conv} "
 		let label = ":" if p.labelled or (i > 0 and not p.positionalOnly and not p.mayOmitLabel) else ""
 		let ty = referenceType(t, owner: owner, ty: p.ty)
-		let defaultValue = " = {ty}.{p.defaultCase.clone().unwrap()}" if p.defaultCase.isSome() else ""
+		let defaultValue = " = {ty}.{p.defaultCase.held("a default case")}" if p.defaultCase.isWritten() else ""
 		params.push("{convention}{p.name}{label} {ty}{defaultValue}")
 	end 'params'
 	// The checker supplies the message and completion types at the call site.
@@ -78,16 +78,16 @@ function referenceSignature(t Types, f Fn, owner String) returns String
 	end 'value'
 	var signature = "{referenceName(t, owner: owner, row: f.row)}({output.joined(params, separator: paramSeparator)})"
 	var bounds = StringArray.create(0)
-	if f.generic.isSome() and f.row.intrinsic != "ReplyLater" 'generic'
-		let param = f.generic.clone().unwrap()
+	if f.generic.isWritten() and f.row.intrinsic != "ReplyLater" 'generic'
+		let param = f.generic.held("a generic")
 		signature = "{signature} uses {param.name}"
-		if param.bound.isSome() then bounds.push("{param.name} implements {param.bound.clone().unwrap()}")
+		if param.bound.isWritten() then bounds.push("{param.name} implements {param.bound.held("a bound")}")
 	end 'generic'
 	for b in f.bounds 'bounds'
 		bounds.push("{b.param} implements {b.iface}")
 	end 'bounds'
 	if result != "" then signature = "{signature} returns {result}"
-	if f.row.thrown.isSome() then signature = "{signature} throws {enumNameOf(t, key: f.row.thrown.clone().unwrap())}"
+	if f.row.thrown.isWritten() then signature = "{signature} throws {enumNameOf(t, key: f.row.thrown.held("a thrown"))}"
 	if bounds.count() > 0 then signature = "{signature} where {output.joined(bounds, separator: paramSeparator)}"
 	return signature
 end 'referenceSignature'

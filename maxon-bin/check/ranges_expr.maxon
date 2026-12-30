@@ -66,9 +66,8 @@ function rangeNarrow(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutate
 		return
 	end 'unary'
 	if k == ast.NodeKind.callExpr 'call'
-		match consumes rangeMeasuredPlace(r, p: p, ms: ms, e: bare, measure: ast.MeasureKind.measureIsEmpty) 'emptiness'
-			some(count) then rangeNarrowCount(r, p: p, ms: ms, st: st, from: from, count: count, op: emptyComparison(truth), since: since)
-			none then break
+		if let count = try rangeMeasuredPlace(r, p: p, ms: ms, e: bare, measure: ast.MeasureKind.measureIsEmpty) 'emptiness'
+			rangeNarrowCount(r, p: p, ms: ms, st: st, from: from, count: count, op: emptyComparison(truth), since: since)
 		end 'emptiness'
 		if truth then rangeNarrowAffix(r, p: p, ms: ms, st: st, from: from, c: bare, since: since)
 		return
@@ -108,11 +107,8 @@ function rangeNarrowAffix(mutates r Ranges, p ast.Project, ms ast.ModuleState, m
 	for i in 0 upto ms.tree().strPartCount(parts) 'parts'
 		bytes = try bytes + ms.tree().strPartText(parts, index: i).byteLength() otherwise return
 	end 'parts'
-	var count as Place
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: receiver) 'string'
-		some(q) then count = placeCount(q)
-		none then return
-	end 'string'
+	let q = try rangePlaceOf(r, p: p, ms: ms, e: receiver) otherwise return
+	let count = placeCount(q)
 	if changedIn(count, written: r.written, since: since) then return
 	let cur = countSpanAt(r, s: st, count: count)
 	rangeRefineAt(r, st: st, from: from, place: count, cur: cur, next: narrowedSpan(cur, op: ">=", other: Span.exactly(ast.I128.fromCount(bytes))))
@@ -159,52 +155,63 @@ type Offset
 end 'Offset'
 
 // rangeOffsetOf is the place and the constant an expression is, if it is a place moved by a constant.
-function rangeOffsetOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Offset
+function rangeOffsetOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Offset throws ast.Miss
 	let bare = unwrapNeedless(r, ms: ms, e: e)
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: bare) 'place'
-		some(place) then return Option.some(Offset.make(place, node: e, by: ast.I128.zero(), exact: true))
-		none then break
+	if let place = try rangePlaceOf(r, p: p, ms: ms, e: bare) 'place'
+		return Offset.make(place, node: e, by: ast.I128.zero(), exact: true)
 	end 'place'
 	for argument in r.arguments 'arguments'
-		if unwrapNeedless(r, ms: ms, e: argument) == bare then return Option.some(Offset.make(argumentValuePlace(r, e: argument), node: e, by: ast.I128.zero(), exact: true))
+		if unwrapNeedless(r, ms: ms, e: argument) == bare then return Offset.make(argumentValuePlace(r, e: argument), node: e, by: ast.I128.zero(), exact: true)
 	end 'arguments'
-	if ms.tree().kindOf(bare) != ast.NodeKind.binaryExpr or not r.typing.arith.has(bare as Count) then return Option.none
+	if ms.tree().kindOf(bare) != ast.NodeKind.binaryExpr or not r.typing.arith.has(bare as Count) then throw ast.Miss.notFound
 	let op = ast.binaryExprOp(ms.tree(), id: bare)
-	if op != "+" and op != "-" then return Option.none
+	if op != "+" and op != "-" then throw ast.Miss.notFound
 	let exact = not ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: bare).operand)
 	let l = ast.binaryExprL(ms.tree(), id: bare)
 	let right = ast.binaryExprR(ms.tree(), id: bare)
-	match consumes rangeConstantOf(r, p: p, ms: ms, e: right) 'right'
-		some(c) then return offsetBy(rangePlaceOf(r, p: p, ms: ms, e: l), node: l, by: c.neg() if op == "-" else c, exact: exact)
-		none then break
+	if let c = try rangeConstantOf(r, p: p, ms: ms, e: right) 'right'
+		let at = try rangePlaceOf(r, p: p, ms: ms, e: l)
+		return Offset.make(at, node: l, by: c.neg() if op == "-" else c, exact: exact)
 	end 'right'
-	if op == "-" then return Option.none
-	return match consumes rangeConstantOf(r, p: p, ms: ms, e: l) 'left'
-		some(c) gives offsetBy(rangePlaceOf(r, p: p, ms: ms, e: right), node: right, by: c, exact: exact)
-		none gives Option.none
-	end 'left'
+	if op == "-" then throw ast.Miss.notFound
+	let c = try rangeConstantOf(r, p: p, ms: ms, e: l)
+	let at = try rangePlaceOf(r, p: p, ms: ms, e: right)
+	return Offset.make(at, node: right, by: c, exact: exact)
 end 'rangeOffsetOf'
 
 // rangeOffsetSince is rangeOffsetOf of an expression that was evaluated when since places had been written, where its place
 // still holds the value it had then.
-function rangeOffsetSince(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Option with Offset
-	let offset = rangeOffsetOf(r, p: p, ms: ms, e: e)
-	if not offset.isSome() or changedIn(offset.clone().unwrap().at, written: r.written, since: since) then return Option.none
+function rangeOffsetSince(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Offset throws ast.Miss
+	let offset = try rangeOffsetOf(r, p: p, ms: ms, e: e)
+	if changedIn(offset.at, written: r.written, since: since) then throw ast.Miss.notFound
 	return offset
 end 'rangeOffsetSince'
 
-function offsetBy(consumes place Option with Place, node ast.NodeID, consumes by ast.I128, exact bool) returns Option with Offset
-	return match consumes place 'place'
-		some(at) gives Option.some(Offset.make(at, node: node, by: by, exact: exact))
-		none gives Option.none
-	end 'place'
-end 'offsetBy'
+// holdsOffsetSince is whether rangeOffsetSince finds an offset of e.
+function holdsOffsetSince(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns bool
+	let offset = try rangeOffsetOf(r, p: p, ms: ms, e: e) otherwise return false
+	return not changedIn(offset.at, written: r.written, since: since)
+end 'holdsOffsetSince'
 
 // rangeConstantOf is the value of an integer expression that is a constant: a literal, the name of a constant or a part of one.
-function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with ast.I128
+function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.I128 throws ast.Miss
+	let v = try rangeConstantSpan(r, p: p, ms: ms, e: e)
+	if not isOneValue(v) then throw ast.Miss.notFound
+	return v.lo.clone()
+end 'rangeConstantOf'
+
+// isRangeConstant is whether rangeConstantOf finds a value for e.
+function isRangeConstant(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let v = try rangeConstantSpan(r, p: p, ms: ms, e: e) otherwise return false
+	return isOneValue(v)
+end 'isRangeConstant'
+
+// rangeConstantSpan is the span of the numbers that an integer expression written as a constant may be, which is a constant's
+// where it holds one value.
+function rangeConstantSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span throws ast.Miss
 	let bare = unwrapNeedless(r, ms: ms, e: e)
 	let t = bareTypeOf(r, ms: ms, e: e)
-	if not ast.isIntType(ms.types, reads: p.types, t: t) then return Option.none
+	if not ast.isIntType(ms.types, reads: p.types, t: t) then throw ast.Miss.notFound
 	var v as Span
 	if isConstInt(p, ms: ms, t: t) 'literalType'
 		v = heldSpan(ms.types, reads: p.types, t: t)
@@ -214,26 +221,23 @@ function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.Node
 		v = constSpan(p, ms: ms, ref: nameInfoOf(r.typing, node: bare).decl, t: t)
 	end 'constant' else if ms.tree().kindOf(bare) == ast.NodeKind.castExpr 'cast'
 		// A cast keeps the number of a constant that its type holds on every target.
-		let operand = rangeConstantOf(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: bare))
-		if not operand.isSome() or not everyTargetFitSpan(ms.types, reads: p.types, t: t).has(operand.clone().unwrap()) then return Option.none
+		let operand = try rangeConstantSpan(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: bare))
+		if not isOneValue(operand) or not everyTargetFitSpan(ms.types, reads: p.types, t: t).has(operand.lo) then throw ast.Miss.notFound
 		return operand
 	end 'cast' else 'other'
-		match consumes partSpan(r, p: p, ms: ms, e: bare) 'part'
-			some(span) then v = span
-			none then return Option.none
-		end 'part'
+		v = try partSpan(r, p: p, ms: ms, e: bare)
 	end 'other'
-	if not isOneValue(v) then return Option.none
-	return Option.some(v.lo.clone())
-end 'rangeConstantOf'
+	return v
+end 'rangeConstantSpan'
 
 // rangeCompare narrows the place of x, if x is a place or a place moved by a constant, by 'x op y', and records how the
 // places of x and y compare when y is one too.
 function rangeCompare(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates st Count, from Count, x ast.NodeID, op String, y ast.NodeID, since Count)
-	match consumes rangeOffsetOf(r, p: p, ms: ms, e: x) 'x'
-		some(ox) then rangeCompareAt(r, p: p, ms: ms, st: st, from: from, ox: ox, op: op, y: y, since: since)
-		none then rangeCompareDifference(r, p: p, ms: ms, st: st, from: from, x: x, op: op, y: y, since: since)
-	end 'x'
+	if let ox = try rangeOffsetOf(r, p: p, ms: ms, e: x) 'x'
+		rangeCompareAt(r, p: p, ms: ms, st: st, from: from, ox: ox, op: op, y: y, since: since)
+	end 'x' else 'none'
+		rangeCompareDifference(r, p: p, ms: ms, st: st, from: from, x: x, op: op, y: y, since: since)
+	end 'none'
 end 'rangeCompare'
 
 // Difference is an expression whose value is one place less another, each moved by a constant: 'a - b', 'a - 1 - b', 'a - (b + 2)'.
@@ -250,19 +254,16 @@ end 'Difference'
 
 // rangeDifferenceOf is the two places and the constant an expression is, if it is a difference of two offsets of different
 // places that is computed exactly.
-function rangeDifferenceOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Difference
+function rangeDifferenceOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Difference throws ast.Miss
 	let bare = unwrapNeedless(r, ms: ms, e: e)
-	if ms.tree().kindOf(bare) != ast.NodeKind.binaryExpr or not r.typing.arith.has(bare as Count) then return Option.none
+	if ms.tree().kindOf(bare) != ast.NodeKind.binaryExpr or not r.typing.arith.has(bare as Count) then throw ast.Miss.notFound
 	if ast.binaryExprOp(ms.tree(), id: bare) != "-" or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: bare).operand) 'wrapping'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'wrapping'
-	let above = rangeOffsetOf(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: bare))
-	let below = rangeOffsetOf(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: bare))
-	if not above.isSome() or not below.isSome() then return Option.none
-	let a = above.unwrap()
-	let b = below.unwrap()
-	if not a.exact or not b.exact or a.at.same(b.at) then return Option.none
-	return Option.some(Difference.make(a.at.clone(), lo: b.at.clone(), by: a.by.sub(b.by)))
+	let a = try rangeOffsetOf(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: bare))
+	let b = try rangeOffsetOf(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: bare))
+	if not a.exact or not b.exact or a.at.same(b.at) then throw ast.Miss.notFound
+	return Difference.make(a.at.clone(), lo: b.at.clone(), by: a.by.sub(b.by))
 end 'rangeDifferenceOf'
 
 // rangeCompareDifference records what 'x op y' says of the places of x, if x is a difference of two places: 'size - from >= 16'
@@ -270,29 +271,24 @@ end 'rangeDifferenceOf'
 // condition changed a place after reading it.
 function rangeCompareDifference(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates st Count, from Count, x ast.NodeID, op String, y ast.NodeID, since Count)
 	if isDead(r, s: st) then return
-	let found = rangeDifferenceOf(r, p: p, ms: ms, e: x)
-	if not found.isSome() then return
-	let d = found.unwrap()
+	let d = try rangeDifferenceOf(r, p: p, ms: ms, e: x) otherwise return
 	if changedIn(d.hi, written: r.written, since: since) or changedIn(d.lo, written: r.written, since: since) then return
-	let side = rangeOffsetOf(r, p: p, ms: ms, e: y)
-	let other = rangeSidePeek(r, p: p, ms: ms, s: st, e: y, side: side, since: since)
+	let other = rangeSideRead(r, p: p, ms: ms, s: st, e: y, since: since)
 	// x = hi - lo + by: 'x >= y' puts hi - lo at least y's lowest less by, and 'x <= y' puts lo - hi at least by less y's highest.
-	match consumes relationGap(op) 'below'
-		some(g) then rangeRelateBy(r, st: st, from: from, x: d.hi, y: d.lo, gap: g.add(other.lo).sub(d.by))
-		none then break
+	if let g = try relationGap(op) 'below'
+		rangeRelateBy(r, st: st, from: from, x: d.hi, y: d.lo, gap: g.add(other.lo).sub(d.by))
 	end 'below'
-	match consumes relationGap(flippedComparison(op)) 'above'
-		some(g) then rangeRelateBy(r, st: st, from: from, x: d.lo, y: d.hi, gap: g.sub(other.hi).add(d.by))
-		none then break
+	if let g = try relationGap(flippedComparison(op)) 'above'
+		rangeRelateBy(r, st: st, from: from, x: d.lo, y: d.hi, gap: g.sub(other.hi).add(d.by))
 	end 'above'
 end 'rangeCompareDifference'
 
 function rangeCompareAt(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates st Count, from Count, ox Offset, op String, y ast.NodeID, since Count)
 	if isDead(r, s: st) or changedIn(ox.at, written: r.written, since: since) then return
-	let oy = rangeOffsetOf(r, p: p, ms: ms, e: y)
+	let oy = try FollowedOffset.followed(try rangeOffsetOf(r, p: p, ms: ms, e: y)) otherwise FollowedOffset.unfollowed
 	match oy 'y'
-		some(o) then rangeRelateUnchanged(r, st: st, from: from, x: ox, op: op, y: o, since: since)
-		none then break
+		followed(o) then rangeRelateUnchanged(r, st: st, from: from, x: ox, op: op, y: o, since: since)
+		unfollowed then break
 	end 'y'
 	let cur = rangeSpanAt(r, p: p, ms: ms, s: st, place: ox.at, t: bareTypeOf(r, ms: ms, e: ox.node))
 	let other = rangeSidePeek(r, p: p, ms: ms, s: st, e: y, side: oy, since: since)
@@ -302,12 +298,18 @@ end 'rangeCompareAt'
 // rangeSidePeek is the span of the operand y of a comparison as the comparison read it: its place's moved by its constant
 // when it is an exact offset, its type's when the condition changed its place after reading it, and what rangePeek knows
 // otherwise.
-function rangeSidePeek(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, side Option with Offset, since Count) returns Span
+function rangeSidePeek(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, side FollowedOffset, since Count) returns Span
 	match side 'side'
-		some(o) then return rangeOffsetSpan(r, p: p, ms: ms, s: s, e: e, o: o, since: since)
-		none then return rangePeek(r, p: p, ms: ms, s: s, e: e)
+		followed(o) then return rangeOffsetSpan(r, p: p, ms: ms, s: s, e: e, o: o, since: since)
+		unfollowed then return rangePeek(r, p: p, ms: ms, s: s, e: e)
 	end 'side'
 end 'rangeSidePeek'
+
+// rangeSideRead is rangeSidePeek of an operand whose offset the caller has no other use for.
+function rangeSideRead(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, since Count) returns Span
+	let side = try FollowedOffset.followed(try rangeOffsetOf(r, p: p, ms: ms, e: e)) otherwise FollowedOffset.unfollowed
+	return rangeSidePeek(r, p: p, ms: ms, s: s, e: e, side: side, since: since)
+end 'rangeSideRead'
 
 function rangeOffsetSpan(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, o Offset, since Count) returns Span
 	if changedIn(o.at, written: r.written, since: since) or not o.exact 'unknown'
@@ -333,19 +335,15 @@ end 'rangeNarrowCount'
 
 // countSpanAt is what is known of the count of a collection in the state s: no array holds maxElementCount elements.
 function countSpanAt(r Ranges, s Count, count Place) returns Span
-	return match consumes r.states.knownAt(s, place: count) 'known'
-		some(v) gives v
-		none gives Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))
-	end 'known'
+	return try r.states.knownAt(s, place: count) otherwise Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))
 end 'countSpanAt'
 
 // rangeRelateUnchanged records what 'x op y' says of the difference of the places of two offsets, which a subtraction of
 // them reads, unless the condition changed y's place after reading it.
 function rangeRelateUnchanged(mutates r Ranges, mutates st Count, from Count, x Offset, op String, y Offset, since Count)
 	if changedIn(y.at, written: r.written, since: since) or x.at.same(y.at) then return
-	match consumes comparedGap(op, dx: x.by, dy: y.by, exact: x.exact and y.exact) 'gap'
-		some(gap) then rangeRelateBy(r, st: st, from: from, x: x.at, y: y.at, gap: gap)
-		none then break
+	if let gap = try comparedGap(op, dx: x.by, dy: y.by, exact: x.exact and y.exact) 'gap'
+		rangeRelateBy(r, st: st, from: from, x: x.at, y: y.at, gap: gap)
 	end 'gap'
 end 'rangeRelateUnchanged'
 
@@ -360,9 +358,8 @@ function rangePeek(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.N
 	let bare = unwrapNeedless(r, ms: ms, e: e)
 	let t = bareTypeOf(r, ms: ms, e: e)
 	if isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
-	match consumes rangeKnownSpan(r, p: p, ms: ms, s: s, e: bare, t: t) 'known'
-		some(v) then return v
-		none then break
+	if let v = try rangeKnownSpan(r, p: p, ms: ms, s: s, e: bare, t: t) 'known'
+		return v
 	end 'known'
 	if ms.tree().kindOf(bare) == ast.NodeKind.callExpr and r.typing.calls.has(bare as Count) then return lengthBounded(r, e: bare, typed: heldSpan(ms.types, reads: p.types, t: t))
 	return heldSpan(ms.types, reads: p.types, t: t)
@@ -370,37 +367,30 @@ end 'rangePeek'
 
 // rangeKnownSpan is what the state s knows of the expression e of the type t: its place's span where the analysis follows its
 // place, and a constant's value where it names one.
-function rangeKnownSpan(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, t ast.TypeID) returns Option with Span
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-		some(place) then return Option.some(rangeSpanAt(r, p: p, ms: ms, s: s, place: place, t: t))
-		none then break
+function rangeKnownSpan(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, t ast.TypeID) returns Span throws ast.Miss
+	if let place = try rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
+		return rangeSpanAt(r, p: p, ms: ms, s: s, place: place, t: t)
 	end 'place'
 	var slot as Count
 	if r.typing.names.find(e as Count, slot: slot) and r.typing.names.valueAt(slot).kind == ast.NameKind.nameConst 'constant'
-		return Option.some(constSpan(p, ms: ms, ref: r.typing.names.valueAt(slot).decl, t: t))
+		return constSpan(p, ms: ms, ref: r.typing.names.valueAt(slot).decl, t: t)
 	end 'constant'
-	return partSpan(r, p: p, ms: ms, e: e)
+	return try partSpan(r, p: p, ms: ms, e: e)
 end 'rangeKnownSpan'
 
-// partSpan is the number of the part of a constant that e reads, or none where e reads no part whose number is known.
-function partSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Span
-	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return Option.none
-	let part = ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: r.typing, e: e)
-	if not part.isSome() then return Option.none
-	let number = part.unwrap().number.span()
-	if not number.isSome() then return Option.none
-	let bounds = number.unwrap()
-	return Option.some(Span.make(bounds.low.clone(), hi: bounds.high.clone()).clamp(heldSpan(ms.types, reads: p.types, t: typeOf(r, e: e))))
+// partSpan is the number of the part of a constant that e reads; it is a miss where e reads no part whose number is known.
+function partSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span throws ast.Miss
+	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then throw ast.Miss.notFound
+	let part = try ast.constantHeld(p, ms: ms, tree: ms.tree(), typing: r.typing, e: e)
+	let bounds = try part.number.span() otherwise throw ast.Miss.notFound
+	return Span.make(bounds.low.clone(), hi: bounds.high.clone()).clamp(heldSpan(ms.types, reads: p.types, t: typeOf(r, e: e)))
 end 'partSpan'
 
 // rangeReadSpan is the span of a name or a member that reads a value in the current state.
 function rangeReadSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	let t = typeOf(r, e: e)
 	if not ast.isIntegerFor(ms.types, reads: p.types, t: t, use: ast.SelfUse.comparison) then return anySpan()
-	return match consumes rangeKnownSpan(r, p: p, ms: ms, s: r.st, e: e, t: t) 'known'
-		some(v) gives v
-		none gives heldSpan(ms.types, reads: p.types, t: t)
-	end 'known'
+	return try rangeKnownSpan(r, p: p, ms: ms, s: r.st, e: e, t: t) otherwise heldSpan(ms.types, reads: p.types, t: t)
 end 'rangeReadSpan'
 
 // constSpan is the span of a read of a constant that has the type t there: the number the constant is, or t's where it is none
@@ -456,8 +446,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		return anySpan()
 	end 'panic'
 	if k == ast.NodeKind.matchExpr 'match'
-		var unfit = ast.U32List.create(0)
-		return rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), converts: ast.noType, unfit: unfit)
+		return rangeBranches(r, p: p, ms: ms, e: e, target: ValueTarget.unassigned, t: t)
 	end 'match'
 	if k == ast.NodeKind.memberExpr then return rangeMemberExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.callExpr then return rangeCallExpr(r, p: p, ms: ms, e: e, awaited: 0 as ast.NodeID)
@@ -626,7 +615,7 @@ end 'rangeWrittenCall'
 
 // rangeCallExpr walks the call e, a written one, or the one that the await at once awaited makes, which fails with what the call throws.
 function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, awaited ast.NodeID) returns Span
-	if awaited != 0 then _ = r.sureStarts.remove(e as Count)
+	if awaited != 0 then try r.sureStarts.remove(e as Count) otherwise ignore
 	let walked = rangeWrittenCall(r, p: p, ms: ms, e: e)
 	let receiver = walked.receiver
 	var chosen = ast.Intrinsic.intrNone
@@ -682,7 +671,7 @@ function argumentValuePlace(r Ranges, e ast.NodeID) returns Place
 end 'argumentValuePlace'
 
 // relatesItsValue is whether the code of the expression e, which is no place moved by a constant, may relate its value to a
-// place: a conditional expression, by its arms, or a key that a push or a check of a table gives.
+// place: a conditional expression or a match, by its arms, or a key that a push or a check of a table gives.
 function relatesItsValue(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
 	if givenByArms(p, ms: ms, bare: unwrapNeedless(r, ms: ms, e: e), t: typeOf(r, e: e)) then return true
 	if not r.tables then return false
@@ -760,9 +749,8 @@ end 'rangeNodeCalls'
 // call reads it, so that 'xs.count() - 8' after 'if xs.count() < 8 then return' cannot fail, and what its type says of any
 // other call.
 function rangeCountOrTyped(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	match consumes rangeMeasuredPlace(r, p: p, ms: ms, e: e, measure: ast.MeasureKind.measureCount) 'count'
-		some(place) then return rangeKnownCount(r, p: p, ms: ms, e: e, place: place)
-		none then break
+	if let place = try rangeMeasuredPlace(r, p: p, ms: ms, e: e, measure: ast.MeasureKind.measureCount) 'count'
+		return rangeKnownCount(r, p: p, ms: ms, e: e, place: place)
 	end 'count'
 	return lengthBounded(r, e: e, typed: typedSpan(p, ms: ms, t: typeOf(r, e: e)))
 end 'rangeCountOrTyped'
@@ -781,9 +769,8 @@ end 'lengthBounded'
 // narrowed it.
 function rangeKnownCount(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, place Place) returns Span
 	if not isDead(r, s: r.st) 'live'
-		match consumes r.states.knownAt(r.st, place: place) 'known'
-			some(v) then return v
-			none then break
+		if let v = try r.states.knownAt(r.st, place: place) 'known'
+			return v
 		end 'known'
 	end 'live'
 	return lengthBounded(r, e: e, typed: typedSpan(p, ms: ms, t: typeOf(r, e: e)))
@@ -795,7 +782,7 @@ end 'rangeKnownCount'
 function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	let walked = rangeWrittenCall(r, p: p, ms: ms, e: e)
 	let receiver = walked.receiver
-	_ = r.sureStarts.remove(e as Count)
+	try r.sureStarts.remove(e as Count) otherwise ignore
 	if receiver != 0 then _ = rangeAccess(r, p: p, ms: ms, e: e, info: walked.info, receiver: receiver, args: walked.access, starts: true)
 	rangeArgumentEffects(r, p: p, ms: ms, info: walked.info)
 	// A cancel may keep the call from running, so nothing is known of what it leaves of the receiver.
@@ -921,7 +908,7 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	end 'stated'
 	if starts then return checkedIntrinsic
 	let err = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).errTy
-	let guardable = rangePlaceOf(r, p: p, ms: ms, e: receiver).isSome()
+	let guardable = proof.followsCount
 	if requirement == ast.Precondition.requiresRange 'run'
 		let ordered = not proof.lowest.isNeg() and not proof.between.isNeg()
 		let why = Unchecked.run(receiver, start: orderedAt(info.ordered, i: 0), endIndex: endAt, ordered: ordered, within: not proof.least.isNeg(), count: countText(p, ms: ms, t: t), guardable: guardable)
@@ -951,9 +938,7 @@ function provenThroughView(r Ranges, p ast.Project, ms ast.ModuleState, info ast
 	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: viewed))
 	if viewed == receiver or info.intrinsic == ast.Intrinsic.intrNone or not isMeasuredType(p, ms: ms, t: t) or ast.hasPrimitiveMethods(p.builtins, t: t) then return ast.Intrinsic.intrNone
 	if ast.intrinsicRequires(info.intrinsic) != ast.Precondition.requiresIndexBelow then return ast.Intrinsic.intrNone
-	let own = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(callTargetName(p, ms: ms, info: info))
-	if not own.isSome() then return ast.Intrinsic.intrNone
-	let checked = own.unwrap()
+	let checked = try ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(callTargetName(p, ms: ms, info: info)) otherwise return ast.Intrinsic.intrNone
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).intrinsic != info.intrinsic then return ast.Intrinsic.intrNone
 	if isDead(r, s: r.st) or not provesCall(info, proof: rangeCallProof(r, p: p, ms: ms, info: info, collection: viewed, args: args)) then return ast.Intrinsic.intrNone
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: accessTwin(p, ms: ms, checked: checked)).intrinsic
@@ -962,9 +947,8 @@ end 'provenThroughView'
 // accessTwin is the row that does what the checked access does where the analysis proves its precondition: its twin, or the
 // row itself where it has no checked form, as a Table's get and set have none.
 function accessTwin(p ast.Project, ms ast.ModuleState, checked ast.FuncID) returns ast.FuncID
-	match consumes ast.provenTwin(p.builtins, f: checked) 'twin'
-		some(f) then return f
-		none then break
+	if let twin = try ast.provenTwin(p.builtins, f: checked) 'twin'
+		return twin
 	end 'twin'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).errTy != ast.noType 'checkedOnly'
 		panic("ranges: the built-in '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).name}' has a precondition but no twin that cannot fail")
@@ -1024,28 +1008,30 @@ end 'statesItsCount'
 // earlier walk chose its twin: the first method of the name that the collection's type declares.
 function checkedAccessFunc(p ast.Project, ms ast.ModuleState, info ast.CallInfo, receiverType ast.TypeID) returns ast.FuncID
 	let content = ast.contentType(ms.types, reads: p.types, t: receiverType)
-	if ast.hasPrimitiveMethods(p.builtins, t: content) then return ast.primitiveMethod(p.builtins, t: content, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name).unwrap()
+	if let primitive = try ast.primitiveMethodsOf(p.builtins, t: content) 'primitive'
+		return try ast.primitiveMethod(p.builtins, primitive: primitive, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name) otherwise panic("check: a checked access of a primitive with no method of its name")
+	end 'primitive'
 	let origin = ast.originOf(ms.types, reads: p.types, t: content)
-	let declared = ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name).unwrap()
+	let declared = try ast.typeEntry(ms.types, reads: p.types, t: origin).findMethod(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name) otherwise panic("check: a checked access of a type with no method of its name")
 	if declared == info.fn then return declared
 	// A form of the method that the arguments chose (a table's keys(from: a, to: b)) is its own checked access, where the
 	// method declared by the name is not the checked form of it.
-	return match consumes ast.provenTwin(p.builtins, f: declared) 'twin'
-		some(f) gives declared if f == info.fn else info.fn
-		none gives info.fn
-	end 'twin'
+	let twin = try ast.provenTwin(p.builtins, f: declared) otherwise return info.fn
+	return declared if twin == info.fn else info.fn
 end 'checkedAccessFunc'
 
 // Proof is what the state proves of the arguments of an access against its collection's count: least, the least that the
 // count lies above the argument it bounds (the index, the end of a run, or 0 for an access with neither), lowest, the
 // index's lowest value, and between, for a run, the least of its end less its start, and 0 for any other access.
+// followsCount is whether the analysis follows that count, so that a guard on it can prove the access.
 type Proof
 	export var least as ast.I128
 	export var lowest as ast.I128
 	export var between as ast.I128
+	export var followsCount as bool
 
-	static function make(consumes least ast.I128, consumes lowest ast.I128, consumes between ast.I128) returns Proof
-		return Proof{least: least, lowest: lowest, between: between}
+	static function make(consumes least ast.I128, consumes lowest ast.I128, consumes between ast.I128, followsCount bool) returns Proof
+		return Proof{least: least, lowest: lowest, between: between, followsCount: followsCount}
 	end 'make'
 end 'Proof'
 
@@ -1055,7 +1041,7 @@ end 'Proof'
 // place, or the end's, decide least, as they are where that argument was evaluated: a fact on either that changed since is
 // not used.
 function rangeProof(r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, receiver ast.NodeID, requirement ast.Precondition, index Span, since Count, endAt ast.NodeID, endSpan Span, endSince Count) returns Proof
-	if isDead(r, s: r.st) then return Proof.make(ast.I128.one().neg(), lowest: ast.I128.one().neg(), between: ast.I128.one().neg())
+	let dead = isDead(r, s: r.st)
 	var count = Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))
 	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))
 	if statesItsCount(p, ms: ms, t: t) 'stated'
@@ -1072,14 +1058,17 @@ function rangeProof(r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, 
 		bound = endAt
 		bounded = rangeTightened(r, p: p, ms: ms, e: endAt, v: endSpan, since: endSince)
 		boundSince = endSince
-		between = rangeGapBetween(r, p: p, ms: ms, hi: endAt, hiSpan: bounded, hiSince: endSince, lo: at, loSpan: value, loSince: since)
+		if not dead then between = rangeGapBetween(r, p: p, ms: ms, hi: endAt, hiSpan: bounded, hiSince: endSince, lo: at, loSpan: value, loSince: since)
 	end 'run'
 	var least = count.lo.sub(bounded.hi)
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: receiver) 'collection'
-		some(q) then least = rangeCountAbove(r, p: p, ms: ms, count: placeCount(q), stated: count, index: bounded, at: bound, since: boundSince)
-		none then break
+	var followsCount = false
+	if let q = try rangePlaceOf(r, p: p, ms: ms, e: receiver) 'collection'
+		followsCount = true
+		if not dead then least = rangeCountAbove(r, p: p, ms: ms, count: placeCount(q), stated: count, index: bounded, at: bound, since: boundSince)
 	end 'collection'
-	return Proof.make(least, lowest: value.lo.clone(), between: between)
+	// Code that no path reaches proves nothing.
+	if dead then return Proof.make(ast.I128.one().neg(), lowest: ast.I128.one().neg(), between: ast.I128.one().neg(), followsCount: followsCount)
+	return Proof.make(least, lowest: value.lo.clone(), between: between, followsCount: followsCount)
 end 'rangeProof'
 
 // rangeGapBetween is the least of hi - lo, two integer expressions whose values have the spans hiSpan and loSpan: the larger
@@ -1089,16 +1078,11 @@ end 'rangeProof'
 // either changed since it was, or where a sum may have wrapped.
 function rangeGapBetween(r Ranges, p ast.Project, ms ast.ModuleState, hi ast.NodeID, hiSpan Span, hiSince Count, lo ast.NodeID, loSpan Span, loSince Count) returns ast.I128
 	let bySpans = hiSpan.lo.sub(loSpan.hi)
-	let above = rangeOffsetSince(r, p: p, ms: ms, e: hi, since: hiSince)
-	let below = rangeOffsetSince(r, p: p, ms: ms, e: lo, since: loSince)
-	if not above.isSome() or not below.isSome() then return bySpans
-	let a = above.unwrap()
-	let b = below.unwrap()
+	let a = try rangeOffsetSince(r, p: p, ms: ms, e: hi, since: hiSince) otherwise return bySpans
+	let b = try rangeOffsetSince(r, p: p, ms: ms, e: lo, since: loSince) otherwise return bySpans
 	if not a.exact or not b.exact then return bySpans
-	return match consumes r.states.leastAt(r.st, hi: a.at, lo: b.at) 'gap'
-		some(g) gives ast.maxI128(bySpans, b: g.add(a.by).sub(b.by))
-		none gives bySpans.clone()
-	end 'gap'
+	let g = try r.states.leastAt(r.st, hi: a.at, lo: b.at) otherwise return bySpans.clone()
+	return ast.maxI128(bySpans, b: g.add(a.by).sub(b.by))
 end 'rangeGapBetween'
 
 // rangeCountAbove is the least that the count of a collection lies above the index of the span index, which the
@@ -1110,77 +1094,66 @@ function rangeCountAbove(r Ranges, p ast.Project, ms ast.ModuleState, count Plac
 	let known = countSpanAt(r, s: r.st, count: count).clamp(stated)
 	let least = known.lo.sub(index.hi)
 	if at == 0 then return least
-	return match consumes rangeGapSince(r, p: p, ms: ms, hi: count, e: at, since: since) 'index'
-		some(g) gives ast.maxI128(least, b: g)
-		none gives least.clone()
-	end 'index'
+	let g = try rangeGapSince(r, p: p, ms: ms, hi: count, e: at, since: since) otherwise return least.clone()
+	return ast.maxI128(least, b: g)
 end 'rangeCountAbove'
 
 // rangeGapSince is the least of hi - e by the relations of a place, if the index expression e is one moved by a constant and by
 // the expressions that are added to it, each of a span the state knows ('base + k * 4' with k below 16): the relations say how
 // far hi lies above the place, and e lies no further above it than the constant and the highest of what is added reach. So
-// one guard on 'base + 64' proves every read inside the block. It is none where no relation names the place, the sum may have
-// wrapped, or a place changed since.
-function rangeGapSince(r Ranges, p ast.Project, ms ast.ModuleState, hi Place, e ast.NodeID, since Count) returns Option with ast.I128
-	match consumes rangeOffsetOf(r, p: p, ms: ms, e: e) 'offset'
-		some(o) then return rangeOffsetGap(r, hi: hi, o: o, since: since)
-		none then break
+// one guard on 'base + 64' proves every read inside the block. It is a miss where no relation names the place, the sum may
+// have wrapped, or a place changed since.
+function rangeGapSince(r Ranges, p ast.Project, ms ast.ModuleState, hi Place, e ast.NodeID, since Count) returns ast.I128 throws ast.Miss
+	if let o = try rangeOffsetOf(r, p: p, ms: ms, e: e) 'offset'
+		return try rangeOffsetGap(r, hi: hi, o: o, since: since)
 	end 'offset'
 	let t = ms.tree()
 	let sum = unwrapNeedless(r, ms: ms, e: e)
-	if not isOperation(r, t: t, e: sum, op: "+") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: sum).operand) then return Option.none
+	if not isOperation(r, t: t, e: sum, op: "+") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: sum).operand) then throw ast.Miss.notFound
 	let left = ast.binaryExprL(t, id: sum)
 	let right = ast.binaryExprR(t, id: sum)
-	let leftBase = rangeSummedGap(r, p: p, ms: ms, hi: hi, base: left, added: right, since: since)
-	let rightBase = rangeSummedGap(r, p: p, ms: ms, hi: hi, base: right, added: left, since: since)
-	if not leftBase.isSome() then return rightBase
-	if not rightBase.isSome() then return leftBase
-	return Option.some(ast.maxI128(leftBase.unwrap(), b: rightBase.unwrap()))
+	if let leftGap = try rangeSummedGap(r, p: p, ms: ms, hi: hi, base: left, added: right, since: since) 'leftBase'
+		let rightGap = try rangeSummedGap(r, p: p, ms: ms, hi: hi, base: right, added: left, since: since) otherwise return leftGap
+		return ast.maxI128(leftGap, b: rightGap)
+	end 'leftBase'
+	return try rangeSummedGap(r, p: p, ms: ms, hi: hi, base: right, added: left, since: since)
 end 'rangeGapSince'
 
 // rangeOffsetGap is the least of hi - o, where o is a place moved by a constant, by the relations of the place.
-function rangeOffsetGap(r Ranges, hi Place, o Offset, since Count) returns Option with ast.I128
-	if changedIn(o.at, written: r.written, since: since) or not o.exact then return Option.none
-	return match consumes r.states.leastAt(r.st, hi: hi, lo: o.at) 'gap'
-		some(g) gives Option.some(g.sub(o.by))
-		none gives Option.none
-	end 'gap'
+function rangeOffsetGap(r Ranges, hi Place, o Offset, since Count) returns ast.I128 throws ast.Miss
+	if changedIn(o.at, written: r.written, since: since) or not o.exact then throw ast.Miss.notFound
+	let g = try r.states.leastAt(r.st, hi: hi, lo: o.at)
+	return g.sub(o.by)
 end 'rangeOffsetGap'
 
 // rangeSummedGap is the least of hi - (base + added), where base is an index expression that rangeGapSince follows and added
 // is an expression whose span the state knows: the gap of base, less the highest of added.
-function rangeSummedGap(r Ranges, p ast.Project, ms ast.ModuleState, hi Place, base ast.NodeID, added ast.NodeID, since Count) returns Option with ast.I128
-	let reach = rangeAddedSpan(r, p: p, ms: ms, e: added, since: since)
-	if not reach.isSome() then return Option.none
-	return match consumes rangeGapSince(r, p: p, ms: ms, hi: hi, e: base, since: since) 'base'
-		some(g) gives Option.some(g.sub(reach.unwrap().hi))
-		none gives Option.none
-	end 'base'
+function rangeSummedGap(r Ranges, p ast.Project, ms ast.ModuleState, hi Place, base ast.NodeID, added ast.NodeID, since Count) returns ast.I128 throws ast.Miss
+	let reach = try rangeAddedSpan(r, p: p, ms: ms, e: added, since: since)
+	let g = try rangeGapSince(r, p: p, ms: ms, hi: hi, e: base, since: since)
+	return g.sub(reach.hi)
 end 'rangeSummedGap'
 
 // rangeAddedSpan is the span of an expression made of constants, integer places and the sums, differences and products of
-// those, where each place is as the state knows it and none changed since the expression was evaluated, or none for any other
-// expression. A bit pattern's operation wraps and has no span of its own here.
-function rangeAddedSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Option with Span
+// those, where each place is as the state knows it and none changed since the expression was evaluated; it is a miss for any
+// other expression. A bit pattern's operation wraps and has no span of its own here.
+function rangeAddedSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Span throws ast.Miss
 	let ty = bareTypeOf(r, ms: ms, e: e)
-	if not ast.isIntType(ms.types, reads: p.types, t: ty) then return Option.none
-	match consumes rangeConstantOf(r, p: p, ms: ms, e: e) 'constant'
-		some(c) then return Option.some(Span.exactly(c))
-		none then break
+	if not ast.isIntType(ms.types, reads: p.types, t: ty) then throw ast.Miss.notFound
+	if let c = try rangeConstantOf(r, p: p, ms: ms, e: e) 'constant'
+		return Span.exactly(c)
 	end 'constant'
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-		some(place) then return Option.some(rangeAddedPlaceSpan(r, p: p, ms: ms, place: place, ty: ty, since: since))
-		none then break
+	if let place = try rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
+		return rangeAddedPlaceSpan(r, p: p, ms: ms, place: place, ty: ty, since: since)
 	end 'place'
 	let t = ms.tree()
 	let sum = unwrapNeedless(r, ms: ms, e: e)
-	if t.kindOf(sum) != ast.NodeKind.binaryExpr or not r.typing.arith.has(sum as Count) then return Option.none
+	if t.kindOf(sum) != ast.NodeKind.binaryExpr or not r.typing.arith.has(sum as Count) then throw ast.Miss.notFound
 	let op = ast.binaryExprOp(t, id: sum)
-	if (op != "+" and op != "-" and op != "*") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: sum).operand) then return Option.none
-	let l = rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprL(t, id: sum), since: since)
-	let rs = rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprR(t, id: sum), since: since)
-	if not l.isSome() or not rs.isSome() then return Option.none
-	return Option.some(arithmetic(op, l: l.unwrap(), r: rs.unwrap()).span.clamp(heldSpan(ms.types, reads: p.types, t: ty)))
+	if (op != "+" and op != "-" and op != "*") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: sum).operand) then throw ast.Miss.notFound
+	let l = try rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprL(t, id: sum), since: since)
+	let rs = try rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprR(t, id: sum), since: since)
+	return arithmetic(op, l: l, r: rs).span.clamp(heldSpan(ms.types, reads: p.types, t: ty))
 end 'rangeAddedSpan'
 
 // rangeAddedPlaceSpan is what the state knows of an integer place, or what its type says where it changed since.
@@ -1204,17 +1177,14 @@ end 'isMeasuredType'
 // of its row says: count() of an array, byteLength() of a String, and no other method of either.
 function measuresCount(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if ast.hasPrimitiveMethods(p.builtins, t: content) then return readsCount(p, ms: ms, found: ast.primitiveMethod(p.builtins, t: content, name: name))
-	return readsCount(p, ms: ms, found: ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: content)).findMethod(name))
+	var f as ast.FuncID
+	if let primitive = try ast.primitiveMethodsOf(p.builtins, t: content) 'primitive'
+		f = try ast.primitiveMethod(p.builtins, primitive: primitive, name: name) otherwise return false
+	end 'primitive' else 'declared'
+		f = try ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: content)).findMethod(name) otherwise return false
+	end 'declared'
+	return ast.intrinsicMeasure(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).intrinsic) == ast.MeasureKind.measureCount
 end 'measuresCount'
-
-// readsCount is whether the method found, if there is one, is the one that reads its receiver's count.
-function readsCount(p ast.Project, ms ast.ModuleState, consumes found Option with ast.FuncID) returns bool
-	return match consumes found 'method'
-		some(f) gives ast.intrinsicMeasure(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).intrinsic) == ast.MeasureKind.measureCount
-		none gives false
-	end 'method'
-end 'readsCount'
 
 // viewedValue is the value that the expression e is a view of (`xs.managed` is xs), the call whose place an await gives
 // (ast.awaitedLend) or that an await at once makes (madeOr), or e itself where it is none of these.
@@ -1276,10 +1246,8 @@ function addTablesWithin(p ast.Project, ms ast.ModuleState, place Place, t ast.T
 	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.record then return
 	records.push(content)
 	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: content)).fields.enumerated() 'fields'
-		match consumes placeField(place, field: f as Count) 'field'
-			some(inner) then addTablesWithin(p, ms: ms, place: inner, t: field.ty, records: records, tables: tables)
-			none then break 'fields'
-		end 'field'
+		let inner = try placeField(place, field: f as Count) otherwise break 'fields'
+		addTablesWithin(p, ms: ms, place: inner, t: field.ty, records: records, tables: tables)
 	end 'fields'
 	_ = try records.pop() otherwise panic("ranges: no record to leave")
 end 'addTablesWithin'
@@ -1298,25 +1266,48 @@ function contentWithin(p ast.Project, ms ast.ModuleState, t ast.TypeID, records 
 end 'contentWithin'
 
 function rangeCondExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
-	return rangeCondValue(r, p: p, ms: ms, e: e, target: Option.none, t: typeOf(r, e: e))
+	return rangeCondValue(r, p: p, ms: ms, e: e, target: ValueTarget.unassigned, t: typeOf(r, e: e))
 end 'rangeCondExpr'
 
-// rangeArm walks an arm of a conditional expression and gives its span; where the expression's value goes to a place, the arm
-// is assigned to it too, an arm that is a conditional expression again through its own arms. since is how many places had been
-// written when the conditional expression began.
-function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.NodeID, target Option with Place, t ast.TypeID, since Count) returns Span
+// ValueTarget is the place that the value of a conditional expression or a match goes to, where it goes to one.
+union ValueTarget
+	unassigned
+	assigned(place Place)
+
+	function isAssigned() returns bool
+		return match self 'target'
+			assigned(_) gives true
+			unassigned gives false
+		end 'target'
+	end 'isAssigned'
+end 'ValueTarget'
+
+// rangeBranches walks the expression e, a conditional one or a match (isBranching), whose value, of the type t, goes to target, and
+// gives its span.
+function rangeBranches(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget, t ast.TypeID) returns Span
+	if ms.tree().kindOf(e) == ast.NodeKind.condExpr then return rangeCondValue(r, p: p, ms: ms, e: e, target: target, t: t)
+	if r.stopped then return anySpan()
+	var unfit = ast.U32List.create(0)
+	let given = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), target: target, t: t, converts: ast.noType, unfit: unfit)
+	return typedSpan(p, ms: ms, t: typeOf(r, e: e)) if given.same(anySpan()) else given
+end 'rangeBranches'
+
+// rangeArm walks an arm of a conditional expression or a match and gives its span; where the expression's value goes to a place,
+// the arm is assigned to it too, an arm that branches again through its own arms. since is how many places had been written when
+// the expression began.
+function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.NodeID, target ValueTarget, t ast.TypeID, since Count) returns Span
 	rangeNoteStart(r, e: arm, since: since)
-	if not target.isSome() then return rangeEval(r, p: p, ms: ms, e: arm)
+	if not target.isAssigned() then return rangeEval(r, p: p, ms: ms, e: arm)
 	let bare = unwrapNeedless(r, ms: ms, e: arm)
-	if ms.tree().kindOf(bare) == ast.NodeKind.condExpr 'arms'
+	if isBranching(ms, e: bare) 'arms'
 		let tries = rangeEnterNeedless(r, p: p, ms: ms, e: arm)
-		let given = rangeCondValue(r, p: p, ms: ms, e: bare, target: target, t: t)
+		let given = rangeBranches(r, p: p, ms: ms, e: bare, target: target, t: t)
 		return rangeEndNeedless(r, p: p, ms: ms, tries: tries, v: given)
 	end 'arms'
 	let v = rangeEval(r, p: p, ms: ms, e: arm)
 	match target 'place'
-		some(place) then rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: arm), v: v, t: t)
-		none then break
+		assigned(place) then rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: arm), v: v, t: t)
+		unassigned then break
 	end 'place'
 	return v
 end 'rangeArm'
@@ -1324,7 +1315,7 @@ end 'rangeArm'
 // rangeCondValue walks 'x if c else y' and gives its span. Where the value goes to a place, each arm is assigned to it where the
 // arm ends, as the branches of an 'if' that assign it are, so that what each arm says of how the place compares with others
 // (the place is 'at', or is 'size - 8') is what the join of the two keeps.
-function rangeCondValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target Option with Place, t ast.TypeID) returns Span
+function rangeCondValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target ValueTarget, t ast.TypeID) returns Span
 	let since = r.written.count()
 	let whenFalse = rangeFork(r, p: p, ms: ms, c: ast.condExprCond(ms.tree(), id: e))
 	let thenSpan = rangeArm(r, p: p, ms: ms, arm: ast.condExprThen(ms.tree(), id: e), target: target, t: t, since: since)
@@ -1419,7 +1410,8 @@ function rangeOperator(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	end 'logical'
 	let rightFrom = r.written.count()
 	let rs = rangeEval(r, p: p, ms: ms, e: right)
-	return rangeOperate(r, p: p, ms: ms, e: e, l: l, rs: rs, rightFrom: rightFrom, bound: rangeMidpointBound(r, p: p, ms: ms, e: e, since: since))
+	let bound = try SpanBound.within(try rangeMidpointBound(r, p: p, ms: ms, e: e, since: since)) otherwise SpanBound.unbounded
+	return rangeOperate(r, p: p, ms: ms, e: e, l: l, rs: rs, rightFrom: rightFrom, bound: bound)
 end 'rangeOperator'
 
 // Midpoint is 'low + (high - low) / 2' of two places, which the state proves lies from low to high - 1.
@@ -1432,35 +1424,38 @@ type Midpoint
 	end 'make'
 end 'Midpoint'
 
+// MidpointProof is whether the state proved a value a midpoint before the write that takes it.
+union MidpointProof
+	unproven
+	proven(midpoint Midpoint)
+end 'MidpointProof'
+
 // rangeMidpointOf is the midpoint the expression e is, if it is one, written so, of places the analysis follows that nothing
 // changed since, and the state proves high - low >= 1 (provesMidpoint). '(low + high) / 2' is not one: its sum may pass the
 // type where the midpoint does not.
-function rangeMidpointOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Option with Midpoint
+function rangeMidpointOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Midpoint throws ast.Miss
 	let t = ms.tree()
 	if isDead(r, s: r.st) or not isOperation(r, t: t, e: e, op: "+") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand) 'other'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'other'
 	let half = unwrapNeedless(r, ms: ms, e: ast.binaryExprR(t, id: e))
 	if not isOperation(r, t: t, e: half, op: "/") or not isTwo(r, p: p, ms: ms, e: ast.binaryExprR(t, id: half)) 'notHalf'
-		return Option.none
+		throw ast.Miss.notFound
 	end 'notHalf'
 	let gap = unwrapNeedless(r, ms: ms, e: ast.binaryExprL(t, id: half))
-	if not isOperation(r, t: t, e: gap, op: "-") then return Option.none
-	let low = rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(t, id: e))
-	let again = rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprR(t, id: gap))
-	let high = rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(t, id: gap))
-	if not low.isSome() or not again.isSome() or not high.isSome() then return Option.none
-	let a = low.unwrap()
-	let b = high.unwrap()
-	if not a.same(again.unwrap()) or changedIn(a, written: r.written, since: since) or changedIn(b, written: r.written, since: since) 'apart'
-		return Option.none
+	if not isOperation(r, t: t, e: gap, op: "-") then throw ast.Miss.notFound
+	let low = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(t, id: e))
+	let again = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprR(t, id: gap))
+	let high = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(t, id: gap))
+	if not low.same(again) or changedIn(low, written: r.written, since: since) or changedIn(high, written: r.written, since: since) 'apart'
+		throw ast.Miss.notFound
 	end 'apart'
-	let lowSpan = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: a, t: bareTypeOf(r, ms: ms, e: ast.binaryExprL(t, id: e)))
-	let highSpan = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: b, t: bareTypeOf(r, ms: ms, e: ast.binaryExprL(t, id: gap)))
-	let lowSide = CompareSide.placed(a, span: lowSpan, by: ast.I128.zero())
-	let highSide = CompareSide.placed(b, span: highSpan, by: ast.I128.zero())
-	if not r.states.provesMidpoint(r.st, low: lowSide, high: highSide) then return Option.none
-	return Option.some(Midpoint.make(lowSide, high: highSide))
+	let lowSpan = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: low, t: bareTypeOf(r, ms: ms, e: ast.binaryExprL(t, id: e)))
+	let highSpan = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: high, t: bareTypeOf(r, ms: ms, e: ast.binaryExprL(t, id: gap)))
+	let lowSide = CompareSide.placed(low, span: lowSpan, by: ast.I128.zero())
+	let highSide = CompareSide.placed(high, span: highSpan, by: ast.I128.zero())
+	if not r.states.provesMidpoint(r.st, low: lowSide, high: highSide) then throw ast.Miss.notFound
+	return Midpoint.make(lowSide, high: highSide)
 end 'rangeMidpointOf'
 
 // isOperation is whether e is the integer operation op.
@@ -1469,23 +1464,24 @@ function isOperation(r Ranges, t ast.Tree, e ast.NodeID, op String) returns bool
 end 'isOperation'
 
 function isTwo(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	return match consumes rangeConstantOf(r, p: p, ms: ms, e: e) 'constant'
-		some(c) gives c.eq(ast.I128.fromCount(2 as Count))
-		none gives false
-	end 'constant'
+	return try (rangeConstantOf(r, p: p, ms: ms, e: e).eq(ast.I128.fromCount(2 as Count))) otherwise false
 end 'isTwo'
 
-// rangeMidpointBound is the span a proven midpoint lies in, which bounds the sum e, or none where e is no proven midpoint.
-function rangeMidpointBound(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Option with Span
-	return match consumes rangeMidpointOf(r, p: p, ms: ms, e: e, since: since) 'midpoint'
-		some(m) gives Option.some(r.states.midpointSpan(r.st, low: m.low, high: m.high))
-		none gives Option.none
-	end 'midpoint'
+// rangeMidpointBound is the span a proven midpoint lies in, which bounds the sum e; it is a miss where e is no proven midpoint.
+function rangeMidpointBound(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Span throws ast.Miss
+	let m = try rangeMidpointOf(r, p: p, ms: ms, e: e, since: since)
+	return r.states.midpointSpan(r.st, low: m.low, high: m.high)
 end 'rangeMidpointBound'
+
+// SpanBound is what else is known to hold the value of an operation, where something does.
+union SpanBound
+	unbounded
+	within(span Span)
+end 'SpanBound'
 
 // rangeOperate is the span of an operator on operands of the spans l and rs, where rightFrom is where the places that the
 // right operand changes begin in written. An exact result outside bound, if there is one, is one the code cannot reach.
-function rangeOperate(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, l Span, rs Span, rightFrom Count, bound Option with Span) returns Span
+function rangeOperate(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, l Span, rs Span, rightFrom Count, bound SpanBound) returns Span
 	let op = ast.binaryExprOp(ms.tree(), id: e)
 	if ast.isComparisonOp(op) and r.typing.arith.has(e as Count) then rangeRequireWord(r, p: p, ms: ms, e: e, l: l, rs: rs)
 	if ast.isComparisonOp(op) or not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: e)) then return anySpan()
@@ -1503,22 +1499,21 @@ function rangeOperate(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 		fails = fails and (ast.failDivZero or ast.failShift)
 	end 'wrapping'
 	match bound 'bound'
-		some(b) then exact = withinBound(exact, bound: b)
-		none then break
+		within(span) then exact = withinBound(exact, bound: span)
+		unbounded then break
 	end 'bound'
 	if op == "-" and not isDead(r, s: r.st) and not ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand) 'difference'
 		exact.lo = rangeDifferenceLow(r, p: p, ms: ms, e: e, low: exact.lo)
 	end 'difference'
 	let leftTy = typeOf(r, e: ast.binaryExprL(ms.tree(), id: e))
 	let rightTy = typeOf(r, e: ast.binaryExprR(ms.tree(), id: e))
-	var known as Option with KnownOperation
-	known = Option.none
+	var known = KnownCheck.other
 	if isOneValue(l) and isOneValue(rs) 'operands'
 		let written = "{l.lo.toString()} {op} {rs.lo.toString()}"
 		if checkedAtOperation(p, ms: ms, op: op, operand: leftTy, targetReads: r.reads) 'left'
-			known = Option.some(KnownOperation.make(written, alias: leftTy))
+			known = KnownCheck.known(KnownOperation.make(written, alias: leftTy))
 		end 'left' else if checkedAtOperation(p, ms: ms, op: op, operand: rightTy, targetReads: r.reads) 'right'
-			known = Option.some(KnownOperation.make(written, alias: rightTy))
+			known = KnownCheck.known(KnownOperation.make(written, alias: rightTy))
 		end 'right'
 	end 'operands'
 	return rangeResult(r, p: p, ms: ms, e: e, op: op, exact: exact, fails: fails, word: word, known: known)
@@ -1542,6 +1537,12 @@ type KnownOperation
 		return KnownOperation{text: text, alias: alias}
 	end 'make'
 end 'KnownOperation'
+
+// KnownCheck is whether an operation is one checked where it is computed whose operands the analysis knows.
+union KnownCheck
+	other
+	known(operation KnownOperation)
+end 'KnownCheck'
 
 // rangeRequireWord refuses an operation in the unsigned word (operandWord) of an operand whose type may be negative where
 // the state does not prove it is not, as no 64-bit word then holds both operands. l and rs are the operands' spans. A shift
@@ -1567,10 +1568,8 @@ function rangeTightened(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeI
 	if isDead(r, s: r.st) or r.states.listAt(r.st).relations.count() == 0 or not ast.isIntegerFor(ms.types, reads: p.types, t: typeOf(r, e: e), use: ast.SelfUse.comparison) 'nothing'
 		return v.clone()
 	end 'nothing'
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-		some(place) then return rangeTightenedAt(r, place: place, v: v, since: since)
-		none then return v.clone()
-	end 'place'
+	let place = try rangePlaceOf(r, p: p, ms: ms, e: e) otherwise return v.clone()
+	return rangeTightenedAt(r, place: place, v: v, since: since)
 end 'rangeTightened'
 
 function rangeTightenedAt(r Ranges, place Place, v Span, since Count) returns Span
@@ -1589,27 +1588,11 @@ end 'withinBound'
 
 // rangeDifferenceLow is the least a subtraction of two places can give, by what is known of how far apart they are.
 function rangeDifferenceLow(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, low ast.I128) returns ast.I128
-	let px = rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e))
-	let py = rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e))
-	match px 'x'
-		some(x) then return gapLow(r, x: x, y: py, low: low)
-		none then return low.clone()
-	end 'x'
+	let x = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e)) otherwise return low.clone()
+	let y = try rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e)) otherwise return low.clone()
+	let gap = try r.states.listAt(r.st).least(x, lo: y) otherwise return low.clone()
+	return ast.maxI128(low, b: gap)
 end 'rangeDifferenceLow'
-
-function gapLow(r Ranges, x Place, y Option with Place, low ast.I128) returns ast.I128
-	match y 'y'
-		some(lo) then return gapOrLow(r.states.listAt(r.st).least(x, lo: lo), low: low)
-		none then return low.clone()
-	end 'y'
-end 'gapLow'
-
-function gapOrLow(consumes gap Option with ast.I128, low ast.I128) returns ast.I128
-	match consumes gap 'gap'
-		some(g) then return ast.maxI128(low, b: g)
-		none then return low.clone()
-	end 'gap'
-end 'gapOrLow'
 
 function arithOf(r Ranges, e ast.NodeID) returns borrowed ast.ArithInfo
 	return r.typing.arith.expect(e as Count, what: "arithmetic")
@@ -1632,13 +1615,15 @@ end 'namedOperationType'
 
 // rangeResult judges an operation whose exact result has the span exact: it fails where that leaves the word it computes
 // in or the range of its type, and gives the span of the values it can give. known writes the operation with its operands
-// where the analysis knows each to be one value, and is empty elsewhere.
-function rangeResult(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, exact Span, fails Byte, word Span, consumes known Option with KnownOperation) returns Span
+// where it is checked where it is computed and the analysis knows each to be one value.
+function rangeResult(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, exact Span, fails Byte, word Span, known KnownCheck) returns Span
 	let ty = typeOf(r, e: e)
 	let held = heldSpan(ms.types, reads: p.types, t: ty)
-	if refusesKnownValue(r, p: p, ms: ms, e: e, v: exact, ty: ty, known: known) or refusesCounterCast(r, p: p, ms: ms, operand: e, v: exact, ty: ty) 'refused'
-		return exact.clamp(held)
-	end 'refused'
+	let refused = match known 'operands'
+		known(operation) gives refusesKnownValue(r, p: p, ms: ms, e: e, v: exact, ty: ty, operation: operation)
+		other gives false
+	end 'operands'
+	if refused or refusesCounterCast(r, p: p, ms: ms, operand: e, v: exact, ty: ty) then return exact.clamp(held)
 	var f = ConversionFails.same(fails)
 	if not exact.isEmpty() 'reached'
 		if not exact.within(word) then f = f.with(ConversionFails.same(ast.failOverflow))
@@ -1648,17 +1633,15 @@ function rangeResult(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	return exact.clamp(held)
 end 'rangeResult'
 
-// refusesKnownValue refuses an operation checked at the operation whose operands the analysis knows, as known writes
+// refusesKnownValue refuses an operation checked at the operation whose operands the analysis knows, as operation writes
 // them, and whose result v, one value, its integer type ty does not hold, where no try covers it, and says whether it did:
 // it can only fail, which maxon refuses as it does a literal outside the type (E3005), where a failure it may not make is
-// the missing try's (E3057). Under a try the failure is the handler's, as any other is. An operation that is not checked
-// there, or whose operands are not known, has an empty known and is judged as any other.
-function refusesKnownValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, ty ast.TypeID, consumes known Option with KnownOperation) returns bool
-	if not known.isSome() or r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or ast.isBitPattern(ms.types, reads: p.types, t: ty) 'unknown'
+// the missing try's (E3057). Under a try the failure is the handler's, as any other is.
+function refusesKnownValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, ty ast.TypeID, operation KnownOperation) returns bool
+	if r.handlers.count() > 0 or r.probing or isDead(r, s: r.st) or not isOneValue(v) or ast.isBitPattern(ms.types, reads: p.types, t: ty) 'unknown'
 		return false
 	end 'unknown'
 	if ast.intRangeHolds(ms.types, reads: p.types, dst: ty, v: v.lo, targetReads: r.reads) then return false
-	let operation = known.unwrap()
 	let fit = fitSpan(ms.types, reads: p.types, t: operation.alias, targetReads: r.reads)
 	rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: diag.resultOutOfRange(operation.text, alias: nameOfType(p, ms: ms, t: operation.alias), low: fit.lo.toString(), high: fit.hi.toString()))
 	return true
@@ -1697,38 +1680,40 @@ function failureText(p ast.Project, ms ast.ModuleState, op String, fails Byte, t
 	return "the result of '{op}' may be above the maximum of {name}, {t.hi.toString()}"
 end 'failureText'
 
-// guardAdvice is a condition that would rule the failure out, or none where none is short to say.
-function guardAdvice(tree ast.Tree, fails Byte, e ast.NodeID) returns Option with String
-	if tree.kindOf(e) != ast.NodeKind.binaryExpr then return Option.none
+// guardAdvice is a condition that would rule the failure out; it is a miss where none is short to say.
+function guardAdvice(tree ast.Tree, fails Byte, e ast.NodeID) returns String throws ast.Miss
+	if tree.kindOf(e) != ast.NodeKind.binaryExpr then throw ast.Miss.notFound
 	let right = ast.binaryExprR(tree, id: e)
-	if tree.kindOf(right) != ast.NodeKind.nameExpr then return Option.none
+	if tree.kindOf(right) != ast.NodeKind.nameExpr then throw ast.Miss.notFound
 	let name = ast.nameExprName(tree, id: right)
-	if (fails and ast.failDivZero) != 0 then return Option.some("if {name} != 0")
-	if (fails and ast.failShift) != 0 then return Option.some("if {name} >= 0")
-	return Option.none
+	if (fails and ast.failDivZero) != 0 then return "if {name} != 0"
+	if (fails and ast.failShift) != 0 then return "if {name} >= 0"
+	throw ast.Miss.notFound
 end 'guardAdvice'
 
+// unguardedFix is the end of the error for an operation that can fail because of its operands, where no condition that
+// rules the failure out is short to say.
+let unguardedFix = "; handle the failure with 'try', or check the operands first with an 'if' that rules it out"
+
 // operandFix is the end of the error for an operation that can fail because of its operands: a try, or the condition
-// that guard says rules the failure out, or a general one.
-function operandFix(consumes guard Option with String) returns String
-	match consumes guard 'guard'
-		some(condition) then return "; handle the failure with 'try', or guard it with '{condition}'"
-		none then return "; handle the failure with 'try', or check the operands first with an 'if' that rules it out"
-	end 'guard'
+// that guardAdvice says rules the failure out, or unguardedFix.
+function operandFix(tree ast.Tree, fails Byte, e ast.NodeID) returns String
+	let condition = try guardAdvice(tree, fails: fails, e: e) otherwise return unguardedFix.clone()
+	return "; handle the failure with 'try', or guard it with '{condition}'"
 end 'operandFix'
 
 // castText is the error for a conversion to ty that can fail where no try covers it.
 function castText(p ast.Project, ms ast.ModuleState, ty ast.TypeID, mutates targetReads ast.TargetReads) returns String
 	if ast.isFloatType(ms.types, reads: p.types, t: ty) 'float'
-		return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({floatRangeText(p, ms: ms, t: ty)}){operandFix(Option.none)}"
+		return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({floatRangeText(p, ms: ms, t: ty)}){unguardedFix}"
 	end 'float'
 	if ast.isTupleType(ms.types, reads: p.types, t: ty) 'tuple'
-		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}: an element may lie outside the range of its element there{operandFix(Option.none)}"
+		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}: an element may lie outside the range of its element there{unguardedFix}"
 	end 'tuple'
 	if not ast.isIntType(ms.types, reads: p.types, t: ty) 'family'
-		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}, whose range is that of the type the call names{operandFix(Option.none)}"
+		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}, whose range is that of the type the call names{unguardedFix}"
 	end 'family'
-	return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({fitSpan(ms.types, reads: p.types, t: ty, targetReads: targetReads).lo.toString()} to {fitSpan(ms.types, reads: p.types, t: ty, targetReads: targetReads).hi.toString()}){operandFix(Option.none)}"
+	return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({fitSpan(ms.types, reads: p.types, t: ty, targetReads: targetReads).lo.toString()} to {fitSpan(ms.types, reads: p.types, t: ty, targetReads: targetReads).hi.toString()}){unguardedFix}"
 end 'castText'
 
 // uncheckedStart is where the error for why is reported: a call at the name it calls, as maxon places it, or at the start of
@@ -1860,7 +1845,7 @@ function uncheckedText(mutates r Ranges, p ast.Project, ms ast.ModuleState, why 
 		index(method, count) gives "{diag.throwingCallRequiresTry(method)} — its index is not proven inside the fixed array's {count} elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to {ast.I128.fromCount(count).sub(ast.I128.one()).toString()})`"
 		access(receiver, index, requirement, width, count, guardable) gives accessText(ms.tree(), call: site, receiver: receiver, index: index, requirement: requirement, width: width, measure: count, guardable: guardable)
 		run(receiver, start, endIndex, ordered, within, count, guardable) gives runText(ms.tree(), call: site, receiver: receiver, start: start, endIndex: endIndex, ordered: ordered, within: within, measure: count, guardable: guardable)
-		operation(op, fails, node, ty) gives "{failureText(p, ms: ms, op: op, fails: fails, ty: ty, targetReads: r.reads)}{operandFix(guardAdvice(ms.tree(), fails: fails, e: node))}"
+		operation(op, fails, node, ty) gives "{failureText(p, ms: ms, op: op, fails: fails, ty: ty, targetReads: r.reads)}{operandFix(ms.tree(), fails: fails, e: node)}"
 		cast(ty) gives castText(p, ms: ms, ty: ty, targetReads: r.reads)
 		recovered(iface, ty) gives recoveredText(clashTypes(p, ms: ms, a: iface, b: ty))
 		returned(ty, _) gives castText(p, ms: ms, ty: ty, targetReads: r.reads)
@@ -2055,12 +2040,7 @@ end 'oneWithSend'
 // handlerBinding is the name that the handler of the try site gives the error.
 function handlerBinding(t ast.Tree, site ast.NodeID) returns String
 	let k = t.kindOf(site)
-	if k == ast.NodeKind.tryExpr 'tryExpr'
-		return match consumes ast.tryBinding(t, e: site) 'name'
-			some(name) gives name
-			none gives ""
-		end 'name'
-	end 'tryExpr'
+	if k == ast.NodeKind.tryExpr then return try ast.tryBinding(t, e: site) otherwise ""
 	if k == ast.NodeKind.tryStmt then return ast.tryStmtBinding(t, id: site).clone()
 	if k == ast.NodeKind.ifTryStmt then return ast.ifTryStmtErrName(t, id: site).clone()
 	panic("ranges: node {site} is no try with a handler")
@@ -2097,10 +2077,9 @@ function rangeUnaryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 			exact = Span.make(v.hi.neg().sub(ast.I128.one()), hi: v.lo.neg().sub(ast.I128.one()))
 		end 'signedNot'
 	end 'not'
-	var known as Option with KnownOperation
-	known = Option.none
+	var known = KnownCheck.other
 	if op == "-" and checkedAtOperation(p, ms: ms, op: op, operand: typeOf(r, e: operand), targetReads: r.reads) and isOneValue(v) 'known'
-		known = Option.some(KnownOperation.make("-{v.lo.toString()}", alias: typeOf(r, e: operand)))
+		known = KnownCheck.known(KnownOperation.make("-{v.lo.toString()}", alias: typeOf(r, e: operand)))
 	end 'known'
 	return rangeResult(r, p: p, ms: ms, e: e, op: op, exact: exact, fails: ast.failNone, word: word, known: known)
 end 'rangeUnaryExpr'

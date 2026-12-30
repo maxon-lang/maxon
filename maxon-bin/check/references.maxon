@@ -271,10 +271,8 @@ type ReferenceWalk
 	// siteAt is the site of a name written at at. One in no declaration counts as standing on a surface (TopRef).
 	function siteAt(at diag.U32) returns RefSite
 		let line = table.itemAt(lines, at: lineAt(lines, at: at))
-		match opened.copied(line.top as Count) 'from'
-			some(ordinal) then return RefSite.make(true, from: ordinal, surface: exposureOf(text, line: line, kind: table.itemAt(kinds, at: ordinal)))
-			none then return RefSite.make(false, from: 0 as Count, surface: Exposure.declared)
-		end 'from'
+		let ordinal = try opened.copied(line.top as Count) otherwise return RefSite.make(false, from: 0 as Count, surface: Exposure.declared)
+		return RefSite.make(true, from: ordinal, surface: exposureOf(text, line: line, kind: table.itemAt(kinds, at: ordinal)))
 	end 'siteAt'
 
 	function addDecl(mutates self, p ast.Project, site RefSite, ref ast.DeclRef)
@@ -289,10 +287,8 @@ type ReferenceWalk
 		if seen.has(key) then return
 		seen.insert(key, value: true)
 		refs.push(TopRef.make(site.hasFrom, from: site.from, module: declaredIn.clone(), name: name.clone(), surface: site.surface))
-		match consumes ownerName(name) 'owner'
-			some(owner) then self.addNamed(site, declaredIn: declaredIn, name: owner)
-			none then return
-		end 'owner'
+		let owner = try ownerName(name) otherwise return
+		self.addNamed(site, declaredIn: declaredIn, name: owner)
 	end 'addNamed'
 
 	// addInactive names, from where it is written, what each name in a branch of `#if` the target leaves out may name
@@ -313,10 +309,11 @@ type ReferenceWalk
 				rest.push(qualifier.get(i).clone())
 			end 'words'
 			rest.push(word.clone())
-			match consumes ast.qualifiedDeclRef(p, module: module, head: qualifier.get(0), rest: rest) 'declared'
-				some(ref) then self.addDecl(p, site: site, ref: ref)
-				none then self.addNamed(site, declaredIn: path, name: "{qualifier.joined(separator: qualifierDot)}{qualifierDot}{word}")
-			end 'declared'
+			if let ref = try ast.qualifiedDeclRef(p, module: module, head: qualifier.get(0), rest: rest) 'declared'
+				self.addDecl(p, site: site, ref: ref)
+			end 'declared' else 'none'
+				self.addNamed(site, declaredIn: path, name: "{qualifier.joined(separator: qualifierDot)}{qualifierDot}{word}")
+			end 'none'
 		end 'names'
 	end 'addInactive'
 
@@ -342,28 +339,25 @@ type ReferenceWalk
 		if entry.isClosure then return
 		if entry.hasDecl then self.addDecl(p, site: site, ref: entry.decl)
 		if not entry.hasDecl and entry.module != diag.stdlibID 'method'
-			match consumes self.extensionMethod(p, declaredBy: entry.module, node: entry.declNode()) 'extension'
-				some(name) then self.addNamed(site, declaredIn: p.moduleAt(ast.modIndex(entry.module)).path, name: name)
-				none then break
+			if let name = try self.extensionMethod(p, declaredBy: entry.module, node: entry.declNode()) 'extension'
+				self.addNamed(site, declaredIn: p.moduleAt(ast.modIndex(entry.module)).path, name: name)
 			end 'extension'
 		end 'method'
 		self.addType(p, ms: ms, site: site, t: entry.ownerTy)
 	end 'addFunc'
 
 	// extensionMethod is the name of the method declared at node in the module declaredBy where an extension declares it (methodOfExtension).
-	function extensionMethod(mutates self, p ast.Project, declaredBy diag.ModuleID, node ast.NodeID) returns Option with String
+	function extensionMethod(mutates self, p ast.Project, declaredBy diag.ModuleID, node ast.NodeID) returns String throws ast.Miss
 		let m = ast.modIndex(declaredBy)
 		if not scanned.has(m as Count) 'scan'
 			scanned.insert(m as Count, value: true)
 			let declaring = p.moduleAt(m)
 			for decl in declaring.decls 'decls'
-				match consumes extensionOf(decl) 'extension'
-					some(xd) then self.addExtensionNames(m as Count, t: declaring.tree, xd: xd)
-					none then continue 'decls'
-				end 'extension'
+				let xd = try extensionOf(decl) otherwise continue 'decls'
+				self.addExtensionNames(m as Count, t: declaring.tree, xd: xd)
 			end 'decls'
 		end 'scan'
-		return extensionNames.copied(ast.nodeWideKey(m as Count, low: node as Count))
+		return try extensionNames.copied(ast.nodeWideKey(m as Count, low: node as Count)) otherwise throw ast.Miss.notFound
 	end 'extensionMethod'
 
 	function addExtensionNames(mutates self, m Count, t ast.Tree, xd ast.ExtensionDecl)
@@ -406,10 +400,8 @@ export function moduleReferences(p ast.Project, ms ast.ModuleState) returns Modu
 		decls.push(topDecl(p, t: module.tree, lines: walk.lines, decl: decl, inLibrary: module.tier.isLibrary))
 	end 'decls'
 	for decl in module.decls 'extensions'
-		match consumes extensionOf(decl) 'extension'
-			some(xd) then addMethodDecls(decls, kinds: walk.kinds, t: module.tree, lines: walk.lines, xd: xd, inLibrary: module.tier.isLibrary)
-			none then continue 'extensions'
-		end 'extension'
+		let xd = try extensionOf(decl) otherwise continue 'extensions'
+		addMethodDecls(decls, kinds: walk.kinds, t: module.tree, lines: walk.lines, xd: xd, inLibrary: module.tier.isLibrary)
 	end 'extensions'
 	enterSupport(decls, module: module)
 	leaveGenerated(decls, module: module, t: module.tree)
@@ -589,7 +581,7 @@ end 'anchors'
 function addMethodDecls(mutates decls TopDeclList, mutates kinds Array with ast.DeclKind, t ast.Tree, lines CodeLines, xd ast.ExtensionDecl, inLibrary bool)
 	for method in xd.methods 'methods'
 		let until = t.lineTable.afterOf(t.startOf(method.closer) as Count)
-		decls.push(placedDecl(t, lines: lines, name: methodOfExtension(t, xd: xd, method: method), kind: ast.DeclKind.funcDecl, level: ast.visibilityOf(method.visibility), entered: inLibrary and ast.builtinOfElementwise(method.name).isSome(), members: MemberExports.noMembers, start: t.startOf(method.id) as Count, until: until))
+		decls.push(placedDecl(t, lines: lines, name: methodOfExtension(t, xd: xd, method: method), kind: ast.DeclKind.funcDecl, level: ast.visibilityOf(method.visibility), entered: inLibrary and ast.isElementwiseName(method.name), members: MemberExports.noMembers, start: t.startOf(method.id) as Count, until: until))
 		kinds.push(ast.DeclKind.funcDecl)
 	end 'methods'
 end 'addMethodDecls'
@@ -654,16 +646,16 @@ function memberExportsOf(t ast.Tree, lines CodeLines, members MemberExports, beg
 end 'memberExportsOf'
 
 // extensionOf is decl where it is an extension.
-function extensionOf(decl ast.Decl) returns Option with ast.ExtensionDecl
+function extensionOf(decl ast.Decl) returns ast.ExtensionDecl throws ast.Miss
 	return match decl 'k'
-		extensionDecl(xd) gives Option.some(xd.clone())
+		extensionDecl(xd) gives xd.clone()
 		funcDecl or
 		constDecl or
 		aliasDecl or
 		typeDecl or
 		enumDecl or
 		unionDecl or
-		interfaceDecl gives Option.none
+		interfaceDecl throws ast.Miss.notFound
 	end 'k'
 end 'extensionOf'
 
@@ -674,15 +666,15 @@ function methodOfExtension(t ast.Tree, xd ast.ExtensionDecl, method ast.FuncDecl
 	return "{t.text.sliceBytes(target, endPos: ast.dottedEnd(t.text, at: target))}{qualifierDot}{method.name}"
 end 'methodOfExtension'
 
-// ownerName is the name of the declaration that nests the one named name (isNested), the name before its last dot, or none for
-// one that no declaration nests.
-function ownerName(name String) returns Option with String
+// ownerName is the name of the declaration that nests the one named name (isNested), the name before its last dot. It misses
+// for one that no declaration nests.
+function ownerName(name String) returns String throws ast.Miss
 	var at = name.byteLength()
 	while at > 0 'bytes'
 		at = at - 1
-		if name.byteAt(at) == dotByte then return Option.some(name.sliceBytes(0, endPos: at).clone())
+		if name.byteAt(at) == dotByte then return name.sliceBytes(0, endPos: at).clone()
 	end 'bytes'
-	return Option.none
+	throw ast.Miss.notFound
 end 'ownerName'
 
 // nameStart is where the name of the declaration that starts at at starts, past its modifiers and its keyword: a name may be a
@@ -771,10 +763,8 @@ end 'unreadLocals'
 
 // endedOf is how the value of local, as typing has it, is done with.
 function endedOf(typing ast.Typing, local ast.LocalID) returns Ended
-	return match typing.undroppableLocals.copied(local as Count) 'words'
-		some(ending) gives Ended.byCall(ending.clone())
-		none gives Ended.dropped
-	end 'words'
+	let ending = try typing.undroppableLocals.copied(local as Count) otherwise return Ended.dropped
+	return Ended.byCall(ending.clone())
 end 'endedOf'
 
 // dropsNothing is whether a value of the type t holds nothing that its drop releases.
@@ -804,7 +794,7 @@ end 'exposureOf'
 
 // judgesUnused is whether E3219 judges decl: a free function, a constant or a type that no other declaration nests.
 function judgesUnused(decl TopDecl) returns bool
-	return unusedNoun(decl.kind).isSome() and not isNested(decl.name)
+	return isJudgedKind(decl.kind) and not isNested(decl.name)
 end 'judgesUnused'
 
 // nestedIn is whether a top-level declaration of kind and name is part of the declaration that nests it, whose lines hold it
@@ -816,34 +806,49 @@ end 'nestedIn'
 // isNested is whether a top-level declaration of the name belongs to another: a typealias a type declares, the enum of a
 // union's cases, or a function that extends a type.
 function isNested(name String) returns bool
-	return ownerName(name).isSome()
+	return name.contains(qualifierDot)
 end 'isNested'
 
 // exportNoun is how E3092 names a declaration of kind, which it audits unless that is an extension, which names nothing.
-function exportNoun(kind ast.DeclKind) returns Option with String
+function exportNoun(kind ast.DeclKind) returns String throws ast.Miss
 	return match kind 'k'
-		aliasDecl gives Option.some("typealias")
-		enumDecl gives Option.some("type")
-		unionDecl gives Option.some("type")
-		interfaceDecl gives Option.some("type")
-		funcDecl gives unusedNoun(kind)
-		constDecl gives unusedNoun(kind)
-		typeDecl gives unusedNoun(kind)
-		extensionDecl gives unusedNoun(kind)
+		aliasDecl gives "typealias"
+		enumDecl gives "type"
+		unionDecl gives "type"
+		interfaceDecl gives "type"
+		funcDecl gives try unusedNoun(kind)
+		constDecl gives try unusedNoun(kind)
+		typeDecl gives try unusedNoun(kind)
+		extensionDecl gives try unusedNoun(kind)
 	end 'k'
 end 'exportNoun'
 
-// unusedNoun is how E3219 names a declaration of kind, which it audits unless it is a typealias or an extension.
-function unusedNoun(kind ast.DeclKind) returns Option with String
+// isJudgedKind is whether E3219 audits a declaration of kind, which it does unless that is a typealias or an extension.
+function isJudgedKind(kind ast.DeclKind) returns bool
 	return match kind 'k'
-		funcDecl gives Option.some("function")
-		constDecl gives Option.some("constant")
-		typeDecl gives Option.some("type")
-		enumDecl gives Option.some("enum")
-		unionDecl gives Option.some("union")
-		interfaceDecl gives Option.some("interface")
-		aliasDecl gives Option.none
-		extensionDecl gives Option.none
+		funcDecl or
+		constDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl gives true
+		aliasDecl or
+		extensionDecl gives false
+	end 'k'
+end 'isJudgedKind'
+
+// unusedNoun is how E3219 names a declaration of kind, which misses for one it does not audit (isJudgedKind).
+function unusedNoun(kind ast.DeclKind) returns String throws ast.Miss
+	if not isJudgedKind(kind) then throw ast.Miss.notFound
+	return match kind 'k'
+		funcDecl gives "function"
+		constDecl gives "constant"
+		typeDecl gives "type"
+		enumDecl gives "enum"
+		unionDecl gives "union"
+		interfaceDecl gives "interface"
+		aliasDecl or
+		extensionDecl panic("check: a noun for a declaration the audit does not judge")
 	end 'k'
 end 'unusedNoun'
 
@@ -887,13 +892,12 @@ type ReferenceIndex
 		var places = DeclOrdinals.create(0)
 		for (m, module) in facts.enumerated() 'modules'
 			for (k, ref) in module.refs.enumerated() 'refs'
-				let target = byName.copied(declKey(ref.module, name: ref.name))
-				if not target.isSome() then continue 'refs'
+				let target = try byName.copied(declKey(ref.module, name: ref.name)) otherwise continue 'refs'
 				if ref.hasFrom 'from'
 					sources.push(index.flatOf(m as Count, d: ref.from))
 					places.push(index.named.count())
 				end 'from'
-				index.named.push(NamedRef.make(m as Count, ref: k as Count, target: target.unwrap()))
+				index.named.push(NamedRef.make(m as Count, ref: k as Count, target: target))
 			end 'refs'
 		end 'modules'
 		index.written.build(sources, targets: places, nodes: flat)
@@ -989,10 +993,8 @@ function reportUnusedExports(facts ModuleReferencesList, judged Marks, index Ref
 		for (d, decl) in module.decls.enumerated() 'decls'
 			if decl.level != ast.Visibility.exported or decl.entered or nestedIn(decl.kind, name: decl.name) then continue 'decls'
 			if (try credited.get(index.flatOf(m as Count, d: d as Count)) otherwise panic("check: a declaration past the credits")) then continue 'decls'
-			match consumes exportNoun(decl.kind) 'noun'
-				some(noun) then diag.pushFixedError(errs, code: diag.errUnusedExportedSymbol, message: diag.unusedExportedSymbol(noun, name: shownName(decl, path: module.path)), module: module.module, offset: decl.nameAt as diag.U32, fix: unexportFix(module.module, decl: decl))
-				none then continue 'decls'
-			end 'noun'
+			let noun = try exportNoun(decl.kind) otherwise continue 'decls'
+			diag.pushFixedError(errs, code: diag.errUnusedExportedSymbol, message: diag.unusedExportedSymbol(noun, name: shownName(decl, path: module.path)), module: module.module, offset: decl.nameAt as diag.U32, fix: unexportFix(module.module, decl: decl))
 		end 'decls'
 	end 'modules'
 	return errs.count() > mark
@@ -1089,14 +1091,11 @@ function reportUnusedDeclarations(p ast.Project, facts ModuleReferencesList, jud
 		for (d, decl) in module.decls.enumerated() 'decls'
 			let flat = index.flatOf(m as Count, d: d as Count)
 			if table.itemAt(live, at: flat) then continue 'decls'
-			let noun = match consumes unusedNoun(decl.kind) 'noun'
-				some(word) gives word
-				none panic("check: a declaration the audit does not judge is not live")
-			end 'noun'
+			let noun = try unusedNoun(decl.kind) otherwise panic("check: a declaration the audit does not judge is not live")
 			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt as diag.U32, fix: judgedFix(module.module, kind: diag.FixKind.deleteUnused, begin: decl.linesBegin as diag.U32, until: decl.linesUntil as diag.U32, text: "", rule: diag.FixRule.namedByNoneKept, holds: not table.itemAt(kept, at: flat)))
 		end 'decls'
 		for local in module.unread 'locals'
-			let verdict = values.copied(ast.nodeWideKey(ast.modIndex(module.module), low: local.statement as Count))
+			let verdict = try BoundVerdict.judged(try values.copied(ast.nodeWideKey(ast.modIndex(module.module), low: local.statement as Count))) otherwise BoundVerdict.unjudged
 			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: unreadMessage(local, verdict: verdict), module: module.module, offset: local.nameAt as diag.U32, fix: unreadFix(module.module, local: local, verdict: verdict))
 		end 'locals'
 	end 'modules'
@@ -1125,23 +1124,31 @@ function editsOf(module diag.ModuleID, begin diag.U32, until diag.U32, text Stri
 	return edits
 end 'editsOf'
 
+// BoundVerdict is the verdict on the value that an unread local binds, where the program's judgement gave one.
+union BoundVerdict
+	unjudged
+	judged(value UnreadValue)
+end 'BoundVerdict'
+
 // unreadFix is the repair of local, a `let` or a `var`, of module that the verdict on its value chooses, as maxon's repair does: an erased value's
 // statement is deleted where it stands alone on its lines, since `_ = ` of it is itself refused (E3064, E3067); a discarded
 // one is bound to `_`, the one change keeping the program's meaning where dropping it at once releases nothing, and one the
 // author chooses otherwise. A kept value, or a local with no verdict, gets none, and nor does a value that cannot be dropped
 // (UnreadLocal.ended) get the discard.
-function unreadFix(module diag.ModuleID, local UnreadLocal, verdict Option with UnreadValue) returns diag.Fix
-	if not verdict.isSome() then return diag.Fix.none()
-	return match verdict.clone().unwrap() 'value'
-		erased gives deletedLinesFix(module, begin: local.linesBegin as diag.U32, until: local.linesUntil as diag.U32) if local.alone else diag.Fix.none()
-		kept gives diag.Fix.none()
-		discarded gives unreadDiscardFix(module, local: local)
-	end 'value'
+function unreadFix(module diag.ModuleID, local UnreadLocal, verdict BoundVerdict) returns diag.Fix
+	return match verdict 'verdict'
+		unjudged gives diag.Fix.none()
+		judged(value) gives match value 'value'
+			erased gives deletedLinesFix(module, begin: local.linesBegin as diag.U32, until: local.linesUntil as diag.U32) if local.alone else diag.Fix.none()
+			kept gives diag.Fix.none()
+			discarded gives unreadDiscardFix(module, local: local)
+		end 'value'
+	end 'verdict'
 end 'unreadFix'
 
 // unreadMessage is what E3219 says of local: how a value that cannot be dropped is ended, the `_` that takes the place of
 // an element's name, and no `_ = ` where verdict, on the value bound, is one whose discard is refused (E3064, E3067).
-function unreadMessage(local UnreadLocal, verdict Option with UnreadValue) returns String
+function unreadMessage(local UnreadLocal, verdict BoundVerdict) returns String
 	match local.ended 'ended'
 		byCall(ending) then return diag.unreadHeldLocal(local.name.clone(), ending: ending.clone())
 		dropped then return unreadDroppedMessage(local, verdict: verdict)
@@ -1149,14 +1156,16 @@ function unreadMessage(local UnreadLocal, verdict Option with UnreadValue) retur
 end 'unreadMessage'
 
 // unreadDroppedMessage is unreadMessage of a value that can be dropped.
-function unreadDroppedMessage(local UnreadLocal, verdict Option with UnreadValue) returns String
+function unreadDroppedMessage(local UnreadLocal, verdict BoundVerdict) returns String
 	if local.element then return diag.unreadElement(local.name.clone())
 	return diag.unreadUsedLocal(local.name.clone()) if refusesDiscard(verdict) else diag.unreadLocal(local.name.clone())
 end 'unreadDroppedMessage'
 
-function refusesDiscard(verdict Option with UnreadValue) returns bool
-	if not verdict.isSome() then return false
-	return verdict.clone().unwrap() != UnreadValue.discarded
+function refusesDiscard(verdict BoundVerdict) returns bool
+	return match verdict 'verdict'
+		unjudged gives false
+		judged(value) gives value != UnreadValue.discarded
+	end 'verdict'
 end 'refusesDiscard'
 
 // unreadDiscardFix is the repair that binds the value of local, of module, to `_`, or none where the value cannot be dropped.

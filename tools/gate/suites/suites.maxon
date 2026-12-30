@@ -221,44 +221,61 @@ function placedParts(lane String, host Host) returns StringArray
 	return parts
 end 'placedParts'
 
-// partRuns is whether a run of the part runs the steps of the lane: none runs every lane, and parts joined by partJoiner
+export union Part
+	every
+	selected(names String)
+
+	function isSelected() returns bool
+		return match self 'part'
+			every gives false
+			selected(_) gives true
+		end 'part'
+	end 'isSelected'
+end 'Part'
+
+// partRuns is whether a run of the part runs the steps of the lane: an unrestricted run takes every lane, and parts joined by partJoiner
 // run the lanes of each. Every lane it is asked of has a part.
-function partRuns(part Option with String, lane String, host Host) returns bool
+function partRuns(part Part, lane String, host Host) returns bool
 	for each in placedParts(lane, host: host) 'parts'
 		if partHas(part, name: each) then return true
 	end 'parts'
 	return false
 end 'partRuns'
 
-// partHas is whether the run's part is, or lists, the named part; none has them all.
-export function partHas(part Option with String, name String) returns bool
+// partHas is whether the run's part is, or lists, the named part.
+export function partHas(part Part, name String) returns bool
 	return match part 'part'
-		none gives true
-		some(p) gives partNames(p).contains(name)
+		every gives true
+		selected(p) gives partNames(p).contains(name)
 	end 'part'
 end 'partHas'
 
+union CorpusRun
+	whole
+	shard(filter String)
+end 'CorpusRun'
+
 // corpusShard is the shard of the corpus that a run of the part runs, as compilers.shardFlag names it: the place of the part's one
-// name among corpusParts, or none, the whole corpus, for a run that has them all. It is the one place that shares the corpus out, so
+// name among corpusParts, or the whole corpus for a run that has them all. It is the one place that shares the corpus out, so
 // the shards that the parts run are all of its shards, each once.
-function corpusShard(part Option with String) returns Option with String
+function corpusShard(part Part) returns CorpusRun
 	var held = StringArray.create(0)
 	for (i, name) in corpusParts().enumerated() 'parts'
 		let place = try i + 1 otherwise panic("gate: more parts of the corpus than a list holds")
 		if partHas(part, name: name) then held.push("{place}/{corpusParts().count()}")
 	end 'parts'
-	if held.count() == corpusParts().count() then return Option.none
+	if held.count() == corpusParts().count() then return CorpusRun.whole
 	if held.count() != 1 then panic("a run of the corpus has {held.count()} of its {corpusParts().count()} parts: one, or all of them")
-	return Option.some(held.first().clone())
+	return CorpusRun.shard(held.first().clone())
 end 'corpusShard'
 
-// checkedPart is the part, or none for all parts, failing when a name of it is no part's.
-export function checkedPart(part String) returns Option with String throws sys.Failure
-	if part == "" then return Option.none
+// checkedPart is the part, or every part, failing when a name of it is no part's.
+export function checkedPart(part String) returns Part throws sys.Failure
+	if part == "" then return Part.every
 	for name in partNames(part) 'names'
 		if not allParts().contains(name) then throw sys.fail("{partFlag}{part}: the parts are {allParts().joined(separator: ", ")}, which a list of them joins with {partJoiner}")
 	end 'names'
-	return Option.some(part.clone())
+	return Part.selected(part.clone())
 end 'checkedPart'
 
 // checkedCap is the minutes of the cap that a run is given, failing when it is not a whole number of 1 or more.
@@ -288,11 +305,11 @@ export type Host
 	export var lanesWhy as String
 	// hostOnly is whether the run is --host-only: it runs no other target's executables, and says so.
 	export var hostOnly as bool
-	// part is the part of the gate that the run is limited to (--part), or none for all of it.
-	export var part as Option with String
+	// part is the part of the gate that the run is limited to (--part), or every part.
+	export var part as Part
 	export var table as hosts.Targets
 
-	export static function of(target String, table hosts.Targets, hostOnly bool, part Option with String) returns Host
+	export static function of(target String, table hosts.Targets, hostOnly bool, part Part) returns Host
 		var h = Host{target: target.clone(), limited: false, lanes: StringArray.create(0), lanesWhy: "", hostOnly: false, part: part.clone(), table: table.clone()}
 		if h.crossBuilt() 'crossBuilt'
 			h.limited = true
@@ -328,7 +345,7 @@ export type Host
 	// runsAsCIJob is whether the run is as one of CI's jobs, each of which has a part or is --host-only, where a whole run by hand
 	// has neither: a run of a part by hand counts as CI's. The focused gate's host is host-only too, and runs no corpus step.
 	function runsAsCIJob() returns bool
-		return part.isSome() or hostOnly
+		return part.isSelected() or hostOnly
 	end 'runsAsCIJob'
 
 	// runsLane is whether the host runs the lane at all (its lanes, when it is limited to some).
@@ -364,8 +381,8 @@ function corpusStepArgs(host Host) returns StringArray
 	if host.crossBuilt() then args.push(compilers.debugInfoFlag.clone())
 	if not makesModelRuns(host) then args.push(compilers.noModelFlag.clone())
 	match corpusShard(host.part) 'shard'
-		some(shard) then args.push("{compilers.shardFlag}{shard}")
-		none then break
+		shard(filter) then args.push("{compilers.shardFlag}{filter}")
+		whole then break
 	end 'shard'
 	return args
 end 'corpusStepArgs'
@@ -593,7 +610,7 @@ export type Suite
 	// checkedFiles are the files that the steps `layout`, `single-line ifs` and `lint support files` check.
 	export var checkedFiles as CheckedFiles
 	// change is a focused gate's change, by which the duplication ledger names the cause of a problem in an area it did not touch.
-	export var change as Option with dupes.Change
+	export var change as dupes.Scope
 	// env is what the environment of every program the run starts gains, which a step's worker may add to. It holds no hash seed or
 	// tier: the compiler gets its seed at launch, or takes the caller's.
 	var env as EnvMap
@@ -601,7 +618,7 @@ export type Suite
 	var scheduled as ScheduledDirs
 
 	export static function make(root String, consumes host Host, compiler String) returns Suite
-		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, checkedFiles: CheckedFiles.every, change: Option.none, env: sys.noEnvironment(), scheduled: ScheduledDirs.create()}
+		return Suite{root: root.clone(), host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, checkedFiles: CheckedFiles.every, change: dupes.Scope.whole, env: sys.noEnvironment(), scheduled: ScheduledDirs.create()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
@@ -931,8 +948,8 @@ export type Suite
 	function ownCorpus(mutates self) throws sys.Failure
 		let args = corpusStepArgs(host)
 		match corpusShard(host.part) 'shard'
-			none then try self.corpusKeeping(args, target: "")
-			some(shard) then try self.corpusOfShard(args, shard: shard)
+			whole then try self.corpusKeeping(args, target: "")
+			shard(filter) then try self.corpusOfShard(args, shard: filter)
 		end 'shard'
 	end 'ownCorpus'
 
@@ -988,7 +1005,7 @@ export type Suite
 	end 'removeScheduled'
 
 	// compilesFor compiles the corpus for a target, every unit of the table but the library (crossUnits) and every spec test where
-	// specsCompiledFor names the target for the host, runs nothing, and fails at a compiler panic, a compile that does not go as it
+	// compilesSpecsFor selects the target for the host, runs nothing, and fails at a compiler panic, a compile that does not go as it
 	// should or an executable of the corpus that debug info changes.
 	function compilesFor(t String) throws sys.Failure
 		let flags = compileOnlyFlags(t)
@@ -996,7 +1013,7 @@ export type Suite
 		corpusFlags.push(compilers.compareDebugInfoFlag.clone())
 		try self.compile(self.withTestArgs(corpusArgs(StringArray.create(0), flags: corpusFlags)))
 		try self.compileUnits(try crossUnits(root), t: t)
-		if not specsCompiledFor(host.target).holds(t) then return
+		if not compilesSpecsFor(host.target, target: t) then return
 		var specRun = words("spec-test specs")
 		specRun.append(flags.clone())
 		try self.compile(specRun)
@@ -1151,10 +1168,7 @@ export type Suite
 		args.append(words("--require-passed --no-shared-library"))
 		args.push("--only-errors")
 		let out = try specs.inScratch(root, compiler: compiler, args: args, env: env)
-		let counts = try match specs.countsOf(out.output) 'counts'
-			some(c) gives c.clone()
-			none throws specs.noCount(out)
-		end 'counts'
+		let counts = try specs.countsOf(out.output) otherwise throw specs.noCount(out)
 		if not out.succeeded then throw sys.fail("{specs.lostLines(out.output).joined(separator: "\n")}\n{specsUnsharedPrefix}{counts}")
 		print("{specsUnsharedPrefix}{counts}\n")
 	end 'specsUnshared'
@@ -1189,15 +1203,15 @@ export type Suite
 	// otherCorpus runs the corpus for another target that the host runs.
 	function otherCorpus(mutates self, t String) throws sys.Failure
 		match try runsTarget(host, t: t) 'why'
-			some(why) then skip("corpus on {t}", why: why)
-			none then try self.corpusKeeping(corpusArgs(StringArray.create(0), flags: targetRunFlags(t)), target: t)
+			skipped(why) then skip("corpus on {t}", why: why)
+			runnable then try self.corpusKeeping(corpusArgs(StringArray.create(0), flags: targetRunFlags(t)), target: t)
 		end 'why'
 	end 'otherCorpus'
 
 	function otherBehaviours(mutates self, t String) throws sys.Failure
 		match try runsTarget(host, t: t) 'why'
-			some(why) then skip("behaviours on {t}", why: why)
-			none then try self.behaviours(t)
+			skipped(why) then skip("behaviours on {t}", why: why)
+			runnable then try self.behaviours(t)
 		end 'why'
 	end 'otherBehaviours'
 
@@ -1206,8 +1220,8 @@ export type Suite
 	// them. The compiler goes under bin/, which WSL reaches from the repository's root.
 	function otherSelftest(t String) throws sys.Failure
 		match try runsTarget(host, t: t) 'why'
-			some(why) then skip("selftest on {t}", why: why)
-			none then try OtherSelftest.run(self, t: t)
+			skipped(why) then skip("selftest on {t}", why: why)
+			runnable then try OtherSelftest.run(self, t: t)
 		end 'why'
 	end 'otherSelftest'
 end 'Suite'
@@ -1277,16 +1291,21 @@ function otherRunTargets(h Host) returns StringArray
 	return out
 end 'otherRunTargets'
 
+export union Cap
+	unlimited
+	minutes(count Count)
+end 'Cap'
+
 // Options are what the command line of `gate suites` asks for.
 type Options
 	var compilers as StringArray
 	var testArgs as StringArray
 	var hostOnly as bool
 	var part as String
-	var cap as Option with Count
+	var cap as Cap
 
 	static function parse(args StringArray) returns Options throws sys.Failure
-		var o = Options{compilers: StringArray.create(0), testArgs: StringArray.create(0), hostOnly: false, part: "", cap: Option.none}
+		var o = Options{compilers: StringArray.create(0), testArgs: StringArray.create(0), hostOnly: false, part: "", cap: Cap.unlimited}
 		for arg in args 'args'
 			try o.take(arg)
 		end 'args'
@@ -1297,7 +1316,7 @@ type Options
 		if arg.startsWith(partFlag) 'part'
 			part = try arg.cutPrefix(partFlag).clone() otherwise panic("the argument starts with its flag")
 		end 'part' else if arg.startsWith(capFlag) 'cap'
-			cap = Option.some(try checkedCap(try arg.cutPrefix(capFlag) otherwise panic("the argument starts with its flag")))
+			cap = Cap.minutes(try checkedCap(try arg.cutPrefix(capFlag) otherwise panic("the argument starts with its flag")))
 		end 'cap' else if arg == hostOnlyFlag 'hostOnly'
 			hostOnly = true
 		end 'hostOnly' else if compilers.count() == 0 'compiler'
@@ -1355,8 +1374,8 @@ export function failureOf(mutates suite Suite, mutates times Times) returns sys.
 		end 'steps'
 	end 'lanes'
 	match h.part 'part'
-		some(partName) then skipOutsidePart(h, partName: partName, steps: steps)
-		none then break
+		selected(partName) then skipOutsidePart(h, partName: partName, steps: steps)
+		every then break
 	end 'part'
 	var prelude = StringArray.create(0)
 	prelude.push(preludeLane.clone())
@@ -1446,7 +1465,28 @@ let useWidth = 4
 
 typealias Spans = Array with sys.Nanos
 
-typealias Busies = Array with quiet.CpuReading
+union CpuTimeReading
+	unavailable
+	measured(nanos sys.Nanos)
+
+	function duration() returns sys.Nanos throws Miss
+		return try match self 'reading'
+			unavailable throws Miss.notFound
+			measured(value) gives value
+		end 'reading'
+	end 'duration'
+end 'CpuTimeReading'
+
+function addReading(mutates sum CpuTimeReading, other CpuTimeReading)
+	let left = try sum.duration() otherwise return
+	let right = try other.duration() otherwise 'unknown'
+		sum = CpuTimeReading.unavailable
+		return
+	end 'unknown'
+	sum = CpuTimeReading.measured(try left + right otherwise panic("gate: the steps' processor times past i64.max nanoseconds"))
+end 'addReading'
+
+typealias Busies = Array with CpuTimeReading
 
 typealias Indices = Array with Count
 
@@ -1465,50 +1505,46 @@ function longestFirst(spans Spans) returns Indices
 	return order
 end 'longestFirst'
 
-// Mark is the moment a step begins or ends: the clock and the processor time of the whole machine, none where the host does not say.
+// Mark is the moment a step begins or ends: the clock and the processor time of the whole machine, unavailable where the host does not say.
 export type Mark
 	var at as sys.Nanos
-	var busy as quiet.CpuReading
+	var busy as CpuTimeReading
 
 	export static function take() returns Mark
-		return Mark{at: sys.now(), busy: quiet.machineBusy()}
+		let at = sys.now()
+		let busy = try quiet.machineBusy() otherwise return Mark{at: at, busy: CpuTimeReading.unavailable}
+		return Mark{at: at, busy: CpuTimeReading.measured(busy)}
 	end 'take'
 end 'Mark'
 
-// summed is the two processor times added, none when either is none.
-function summed(a quiet.CpuReading, b quiet.CpuReading) returns quiet.CpuReading
-	if not a.isSome() or not b.isSome() then return quiet.CpuReading.none
-	return quiet.CpuReading.some(try a.clone().unwrap() + b.clone().unwrap() otherwise panic("gate: the steps' processor times past i64.max nanoseconds"))
-end 'summed'
-
 // useText is the processors that the machine's busy time used on average over the wall time, n/a where either is not known.
-function useText(busy quiet.CpuReading, wall sys.Nanos) returns String
-	if not busy.isSome() or wall == 0 then return notAvailable
-	return "{(busy.clone().unwrap() as FullRangeFloat) / (wall as FullRangeFloat):.1}"
+function useText(busy CpuTimeReading, wall sys.Nanos) returns String
+	if wall == 0 then return notAvailable
+	let elapsed = try busy.duration() otherwise return notAvailable
+	return "{(elapsed as FullRangeFloat) / (wall as FullRangeFloat):.1}"
 end 'useText'
 
 // useCell is a step's processor use as the lines of times write it.
-function useCell(busy quiet.CpuReading, wall sys.Nanos) returns String
+function useCell(busy CpuTimeReading, wall sys.Nanos) returns String
 	return "{gapped(useText(busy, wall: wall), width: useWidth)} cpu"
 end 'useCell'
 
 // phaseBound is the least that a concurrent run of a phase takes: the larger of its longest lane's wall time and its busy time over the
-// processors, none where the busy time is not known.
-function phaseBound(longestLane sys.Nanos, busy quiet.CpuReading, processors Count) returns quiet.CpuReading
-	if not busy.isSome() then return quiet.CpuReading.none
-	let share = busyShare(busy, processors: processors)
-	return quiet.CpuReading.some(longestLane if longestLane >= share else share)
+// processors.
+function phaseBound(longestLane sys.Nanos, busy CpuTimeReading, processors Count) returns sys.Nanos throws Miss
+	let share = busyShare(try busy.duration(), processors: processors)
+	return longestLane if longestLane >= share else share
 end 'phaseBound'
 
 // busyShare is the busy time over the processors, which a phase takes at least when it uses them all.
-function busyShare(busy quiet.CpuReading, processors Count) returns sys.Nanos
-	return try busy.clone().unwrap() / (try processors as sys.Nanos otherwise panic("gate: the processor count past i64.max")) otherwise panic("gate: a machine with no processors")
+function busyShare(busy sys.Nanos, processors Count) returns sys.Nanos
+	return try busy / (try processors as sys.Nanos otherwise panic("gate: the processor count past i64.max")) otherwise panic("gate: a machine with no processors")
 end 'busyShare'
 
 // secondsOrNotAvailable is a time as secondsText writes it, or n/a as wide.
-function secondsOrNotAvailable(time quiet.CpuReading) returns String
-	if not time.isSome() then return gapped(notAvailable, width: secondsWidth + 2)
-	return secondsText(time.clone().unwrap())
+function secondsOrNotAvailable(time CpuTimeReading) returns String
+	let elapsed = try time.duration() otherwise return gapped(notAvailable, width: secondsWidth + 2)
+	return secondsText(elapsed)
 end 'secondsOrNotAvailable'
 
 // budgetWarning starts the line that GitHub shows as a warning of the run, and budgetFix is what the part's author does about it.
@@ -1526,10 +1562,10 @@ export type Budget
 	var part as String
 	var capMinutes as Count
 
-	export static function of(part Option with String, cap Count) returns Budget
+	export static function of(part Part, cap Count) returns Budget
 		return match part 'part'
-			none gives Budget{part: everyPart.clone(), capMinutes: cap}
-			some(p) gives Budget{part: p.clone(), capMinutes: cap}
+			every gives Budget{part: everyPart.clone(), capMinutes: cap}
+			selected(p) gives Budget{part: p.clone(), capMinutes: cap}
 		end 'part'
 	end 'of'
 
@@ -1539,30 +1575,34 @@ export type Budget
 	end 'limit'
 end 'Budget'
 
-// budgetOf is the budget that a run of the part has when it is given a cap, none when it is not.
-export function budgetOf(part Option with String, cap Option with Count) returns Option with Budget
+export union TimeLimit
+	unlimited
+	capped(budget Budget)
+end 'TimeLimit'
+
+export function budgetOf(part Part, cap Cap) returns TimeLimit
 	return match cap 'cap'
-		none gives Option.none
-		some(minutes) gives Option.some(Budget.of(part, cap: minutes))
+		unlimited gives TimeLimit.unlimited
+		minutes(limit) gives TimeLimit.capped(Budget.of(part, cap: limit))
 	end 'cap'
 end 'budgetOf'
 
-// Tally is the wall time and the machine's busy time of some steps, whose busy time is none once one of them has none.
+// Tally is the wall time and the machine's busy time of some steps, whose busy time is unknown once any reading is unavailable.
 type Tally
 	var wall as sys.Nanos
-	var busy as quiet.CpuReading
+	var busy as CpuTimeReading
 
-	static function of(wall sys.Nanos, busy quiet.CpuReading) returns Tally
+	static function of(wall sys.Nanos, busy CpuTimeReading) returns Tally
 		return Tally{wall: wall, busy: busy.clone()}
 	end 'of'
 
 	static function empty() returns Tally
-		return Tally{wall: 0, busy: quiet.CpuReading.some(0)}
+		return Tally{wall: 0, busy: CpuTimeReading.measured(0)}
 	end 'empty'
 
 	function add(mutates self, other Tally)
 		wall = try wall + other.wall otherwise panic("gate: the steps' times past i64.max nanoseconds")
-		busy = summed(busy, b: other.busy)
+		addReading(busy, other: other.busy)
 	end 'add'
 end 'Tally'
 
@@ -1627,11 +1667,11 @@ export type Times
 		return times
 	end 'beside'
 
-	function add(mutates self, name String, lane String, phase String, elapsed sys.Nanos, busy quiet.CpuReading)
+	function add(mutates self, name String, lane String, phase String, elapsed sys.Nanos, busy CpuTimeReading)
 		self.keep(name, lane: lane, phase: phase, elapsed: elapsed, added: elapsed, busy: busy)
 	end 'add'
 
-	function keep(mutates self, name String, lane String, phase String, elapsed sys.Nanos, added sys.Nanos, busy quiet.CpuReading)
+	function keep(mutates self, name String, lane String, phase String, elapsed sys.Nanos, added sys.Nanos, busy CpuTimeReading)
 		names.push(name.clone())
 		lanes.push(lane.clone())
 		phases.push(phase.clone())
@@ -1642,18 +1682,22 @@ export type Times
 
 	// begun marks the start of a step, which the record of the machine's lock then names.
 	export function begun(name String) returns Mark
-		if notes then sys.noteStep(Option.some(name.clone()))
+		if notes then sys.noteStep(sys.Progress.running(name.clone()))
 		return Mark.take()
 	end 'begun'
 
 	// ended keeps the time of the step that began at the mark, in its lane of its phase, and says it with its processor use, and gives its
 	// verdict with the step's name on failure.
 	export function ended(mutates self, name String, lane String, phase String, from Mark, consumes verdict sys.StepVerdict) returns sys.StepVerdict
-		if notes then sys.noteStep(Option.none)
+		if notes then sys.noteStep(sys.Progress.idle)
 		let to = Mark.take()
 		let elapsed = try (to.at - from.at) as sys.Nanos otherwise panic("gate: the clock went back")
-		var busy = quiet.CpuReading.none
-		if from.busy.isSome() and to.busy.isSome() then busy = quiet.CpuReading.some(try (to.busy.clone().unwrap() - from.busy.clone().unwrap()) as sys.Nanos otherwise panic("gate: the machine's processor time went back"))
+		var busy = CpuTimeReading.unavailable
+		if let start = try from.busy.duration() 'start'
+			if let stop = try to.busy.duration() 'stop'
+				busy = CpuTimeReading.measured(try (stop - start) as sys.Nanos otherwise panic("gate: the machine's processor time went back"))
+			end 'stop'
+		end 'start'
 		self.add(name, lane: lane, phase: phase, elapsed: elapsed, busy: busy)
 		print("[{secondsText(elapsed)} {useCell(busy, wall: elapsed)}] {name}\n")
 		return match verdict 'verdict'
@@ -1665,7 +1709,7 @@ export type Times
 	// addAll keeps the times of another table's steps too.
 	export function addAll(mutates self, other Times)
 		for (i, name) in other.names.enumerated() 'steps'
-			self.keep(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, added: try other.counted.get(i as Count) otherwise 0, busy: try other.busies.get(i as Count) otherwise quiet.CpuReading.none)
+			self.keep(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, added: try other.counted.get(i as Count) otherwise 0, busy: try other.busies.get(i as Count) otherwise CpuTimeReading.unavailable)
 		end 'steps'
 	end 'addAll'
 
@@ -1674,7 +1718,7 @@ export type Times
 	export function addBeside(mutates self, other Times, waited sys.Nanos)
 		var added = waited
 		for (i, name) in other.names.enumerated() 'steps'
-			self.keep(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, added: added, busy: try other.busies.get(i as Count) otherwise quiet.CpuReading.none)
+			self.keep(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, added: added, busy: try other.busies.get(i as Count) otherwise CpuTimeReading.unavailable)
 			added = 0
 		end 'steps'
 	end 'addBeside'
@@ -1691,7 +1735,7 @@ export type Times
 
 	// addStepTime keeps a time that another process measured, whose processor use is not known here.
 	export function addStepTime(mutates self, step StepTime)
-		self.keep(step.name, lane: step.lane, phase: step.phase, elapsed: step.span, added: step.counted, busy: quiet.CpuReading.none)
+		self.keep(step.name, lane: step.lane, phase: step.phase, elapsed: step.span, added: step.counted, busy: CpuTimeReading.unavailable)
 	end 'addStepTime'
 
 	// landingText is the time that the steps took and the two slowest of them, as the line of a landing gives them.
@@ -1720,7 +1764,7 @@ export type Times
 		var each = StringArray.create(0)
 		for (i, name) in names.enumerated() 'each'
 			let span = try spans.get(i as Count) otherwise 0
-			let busy = try busies.get(i as Count) otherwise quiet.CpuReading.none
+			let busy = try busies.get(i as Count) otherwise CpuTimeReading.unavailable
 			each.push("{name} {sys.roundedTo(span, unit: wholeSecond) / wholeSecond} ({useText(busy, wall: span)} cpu)")
 		end 'each'
 		print("gate time: total {minutesText(total)} min; slowest: {self.slowestText(", ")}\n")
@@ -1728,25 +1772,25 @@ export type Times
 	end 'printSummary'
 
 	// printTable prints the steps, the longest first, and the time since the run began, then the lanes and the phases.
-	export function printTable(total sys.Nanos, budget Option with Budget)
+	export function printTable(total sys.Nanos, budget TimeLimit)
 		print(self.tableText(total, processors: Scheduler.machineCpuCount(), budget: budget))
 	end 'printTable'
 
 	// tableText is the table of a run: each step's time and processor use, the longest first, then each lane's wall and busy time and
 	// each phase's bound, the least that its lanes take run at once.
-	function tableText(total sys.Nanos, processors Count, budget Option with Budget) returns String
+	function tableText(total sys.Nanos, processors Count, budget TimeLimit) returns String
 		var lines = StringArray.create(0)
 		lines.push("")
 		lines.push("steps by time (the processor use of a step is the machine's busy time across it over its wall time, of {processors} processors):")
 		for i in longestFirst(spans) 'rows'
 			let span = try spans.get(i) otherwise 0
-			lines.push("  {secondsText(span)}  {useCell(try busies.get(i) otherwise quiet.CpuReading.none, wall: span)}  {try names.get(i) otherwise ""}")
+			lines.push("  {secondsText(span)}  {useCell(try busies.get(i) otherwise CpuTimeReading.unavailable, wall: span)}  {try names.get(i) otherwise ""}")
 		end 'rows'
 		lines.push("  {secondsText(total)}  total")
 		lines.push("")
 		lines.push("lanes and phases (a lane's wall and busy time are its steps' summed; a phase's bound is the larger of its longest lane's wall time and its busy time over the {processors} processors, the least that a run of its lanes at once takes):")
 		let laneWidth = self.widestLane()
-		var bounds = quiet.CpuReading.some(0)
+		var bounds = CpuTimeReading.measured(0)
 		for phase in self.phaseNames() 'phases'
 			var inPhase = Tally.empty()
 			var longest = 0 as sys.Nanos
@@ -1758,15 +1802,18 @@ export type Times
 				if t.wall > longest then longest = t.wall
 				laneLines.push("    {lane}{gap(lane, width: laneWidth)}  wall {secondsText(t.wall)}  busy {secondsOrNotAvailable(t.busy)}")
 			end 'lanes'
-			let bound = phaseBound(longest, busy: inPhase.busy, processors: processors)
-			bounds = summed(bounds, b: bound)
+			var bound = CpuTimeReading.unavailable
+			if let duration = try phaseBound(longest, busy: inPhase.busy, processors: processors) 'duration'
+				bound = CpuTimeReading.measured(duration)
+			end 'duration'
+			addReading(bounds, other: bound)
 			lines.push("  {phase}: bound {secondsOrNotAvailable(bound)} (longest lane {secondsText(longest).trim()}, busy time over the processors {self.shareText(inPhase.busy, processors: processors)})")
 			lines.append(laneLines)
 		end 'phases'
 		lines.push("  the phases' bounds summed: {secondsOrNotAvailable(bounds)}{self.ofTotal(bounds, total: total)}")
 		match budget 'budget'
-			some(b) then lines.push(self.budgetText(b, total: total))
-			none then break
+			capped(b) then lines.push(self.budgetText(b, total: total))
+			unlimited then break
 		end 'budget'
 		lines.push("")
 		return lines.joined(separator: "\n")
@@ -1789,15 +1836,16 @@ export type Times
 	end 'laneWalls'
 
 	// shareText is the busy time over the processors as secondsText writes it, or n/a.
-	function shareText(busy quiet.CpuReading, processors Count) returns String
-		if not busy.isSome() then return notAvailable
-		return secondsText(busyShare(busy, processors: processors)).trim().clone()
+	function shareText(busy CpuTimeReading, processors Count) returns String
+		let elapsed = try busy.duration() otherwise return notAvailable
+		return secondsText(busyShare(elapsed, processors: processors)).trim().clone()
 	end 'shareText'
 
 	// ofTotal says what share of the run's wall time the bounds are, or nothing where they are not known.
-	function ofTotal(bounds quiet.CpuReading, total sys.Nanos) returns String
-		if not bounds.isSome() or total == 0 then return ""
-		return " ({(bounds.clone().unwrap() as FullRangeFloat) * 100.0 / (total as FullRangeFloat):.1}% of the {secondsText(total).trim()} of the run)"
+	function ofTotal(bounds CpuTimeReading, total sys.Nanos) returns String
+		if total == 0 then return ""
+		let elapsed = try bounds.duration() otherwise return ""
+		return " ({(elapsed as FullRangeFloat) * 100.0 / (total as FullRangeFloat):.1}% of the {secondsText(total).trim()} of the run)"
 	end 'ofTotal'
 
 	function widestLane() returns Count
@@ -1831,7 +1879,7 @@ export type Times
 		var t = Tally.empty()
 		for (i, name) in lanes.enumerated() 'steps'
 			if name != lane or (try phases.get(i as Count) otherwise "") != phase then continue 'steps'
-			t.add(Tally.of(try spans.get(i as Count) otherwise 0, busy: try busies.get(i as Count) otherwise quiet.CpuReading.none))
+			t.add(Tally.of(try spans.get(i as Count) otherwise 0, busy: try busies.get(i as Count) otherwise CpuTimeReading.unavailable))
 		end 'steps'
 		return t
 	end 'tally'

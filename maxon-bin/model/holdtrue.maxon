@@ -4,6 +4,17 @@
 // as the stack starts (StackNote), and the green threads that the runtime has made. It is no word of the program that a reader goes by, so
 // that the two do not share a fault.
 
+// HoldFault is what is wrong with what a reader says of a process that a hold stopped: the words that the oracle's finding is made of.
+union HoldFault implements Error
+	wrong(message String)
+
+	function message() returns String
+		return match self 'fault'
+			wrong(message) gives message.clone()
+		end 'fault'
+	end 'message'
+end 'HoldFault'
+
 // StackNote is whose stack a chain of frames is on, as the machine saw it start: a green thread's, by the address of its record, with its id
 // as number, or an OS thread's own, by green 0, with its thread id; the span of the stack, from 0 for a thread's own, whose low end the
 // machine is not told; and the stack pointer that its outermost code was entered with.
@@ -32,13 +43,31 @@ type StackNote
 	end 'holds'
 end 'StackNote'
 
-// HeldFrame is a frame of a function of the IR that a stack holds: its part of the image, and its frame pointer, none where it keeps no
-// frame record and so has none of its own.
+// FramePointer is the frame pointer of a frame, which is known of one that keeps a frame record and so has one of its own.
+union FramePointer
+	unknown
+	known(fp Count)
+
+	function value() returns Count throws Miss
+		return match self 'pointer'
+			known(fp) gives fp
+			unknown throws Miss.notFound
+		end 'pointer'
+	end 'value'
+end 'FramePointer'
+
+// Standing is where a thread stands on a stack, inwards of the calls that the stack holds, where a thread is on it.
+union Standing
+	notStanding
+	standing(frame TrueFrame)
+end 'Standing'
+
+// HeldFrame is a frame of a function of the IR that a stack holds: its part of the image and its frame pointer.
 type HeldFrame
 	var part as Count
-	var fp as Option with Count
+	var fp as FramePointer
 
-	static function make(part Count, consumes fp Option with Count) returns HeldFrame
+	static function make(part Count, consumes fp FramePointer) returns HeldFrame
 		return HeldFrame{part: part, fp: fp}
 	end 'make'
 end 'HeldFrame'
@@ -46,50 +75,52 @@ end 'HeldFrame'
 typealias HeldFrames = Array with HeldFrame
 
 // TrueFrame is a frame that a walk has to find: the address that its code goes on at, whether an instruction stands there or a call returns
-// there, its stack pointer, and its frame pointer, which is known of a function of the IR that keeps a frame record.
+// there, its stack pointer, and its frame pointer.
 type TrueFrame
 	var pc as Count
 	var top as bool
 	var sp as Count
-	var fp as Option with Count
+	var fp as FramePointer
 
 	static function make(pc Count, top bool, sp Count) returns TrueFrame
-		return TrueFrame{pc: pc, top: top, sp: sp, fp: Option.none}
+		return TrueFrame{pc: pc, top: top, sp: sp, fp: FramePointer.unknown}
 	end 'make'
 
 	// gone is the frame once the stack that note is of went distance further, where it lies on that one.
 	function gone(note StackNote, distance Count) returns TrueFrame
 		if not note.holds(sp) then return self.clone()
 		var frame = TrueFrame.make(pc, top: top, sp: ir.wrapAdd(sp, b: distance))
-		if fp.isSome() then frame.fp = Option.some(ir.wrapAdd(fp.clone().unwrap(), b: distance))
+		match fp 'pointer'
+			known(held) then frame.fp = FramePointer.known(ir.wrapAdd(held, b: distance))
+			unknown then break
+		end 'pointer'
 		return frame
 	end 'gone'
 end 'TrueFrame'
 
 typealias TrueFrames = Array with TrueFrame
 
-// TrueWalk is what a walk of a stack has to find: its frames, the innermost first, and whose stack they end on, none for one that the
-// machine saw nothing start on.
+// TrueWalk is what a walk of a stack has to find: its frames, the innermost first, and whose stack they end on.
 type TrueWalk
 	var frames as TrueFrames
-	var note as Option with StackNote
+	var note as ChainNote
 
-	static function make(consumes frames TrueFrames, consumes note Option with StackNote) returns TrueWalk
+	static function make(consumes frames TrueFrames, consumes note ChainNote) returns TrueWalk
 		return TrueWalk{frames: frames, note: note}
 	end 'make'
 
 	static function none() returns TrueWalk
-		return TrueWalk.make(TrueFrames.create(0), note: Option.none)
+		return TrueWalk.make(TrueFrames.create(0), note: ChainNote.unnoted)
 	end 'none'
 
-	// of is the walk of the stack of a chain, inwards of whose calls the thread stands at standing, none for a stack that no thread is on.
-	static function of(m Machine, chain FrameChain, standing Option with TrueFrame) returns TrueWalk
+	// of is the walk of the stack of a chain, inwards of whose calls the thread stands at standing.
+	static function of(m Machine, chain FrameChain, standing Standing) returns TrueWalk
 		return TrueWalk.make(framesOf(m, chain: chain, standing: standing), note: chain.note.clone())
 	end 'of'
 
 	// gone is the walk once the stack went distance further. How far below its high end a frame lies stays as it is.
 	function gone(distance Count) returns TrueWalk
-		let from = note.clone().unwrap()
+		let from = try note.note() otherwise panic("model: a stack went further, of a walk that ends on no stack the machine saw start")
 		var went = TrueFrames.create(0)
 		for frame in frames 'frames'
 			went.push(frame.gone(from, distance: distance))
@@ -99,15 +130,8 @@ type TrueWalk
 end 'TrueWalk'
 
 function partOf(m Machine, address Count) returns Count
-	return match consumes m.program.partAt(address) 'part'
-		some(at) gives at
-		none gives panic("model: a frame at {address:x}, which holds no code of the image")
-	end 'part'
+	return try m.program.partAt(address) otherwise panic("model: a frame at {address:x}, which holds no code of the image")
 end 'partOf'
-
-function isIrPart(m Machine, at Count) returns bool
-	return m.program.part(at).kind.irFunction().isSome()
-end 'isIrPart'
 
 function partName(m Machine, at Count) returns String
 	return match m.program.part(at).kind 'kind'
@@ -126,8 +150,8 @@ end 'codeAt'
 
 // placeText is a place in the code by the name of what it lies in, for a report.
 function placeText(m Machine, pc Count, top bool) returns String
-	let at = m.program.partAt(codeAt(pc, top: top))
-	return "{partName(m, at: at.clone().unwrap())}+{ir.wrapSub(pc, b: m.program.part(at.unwrap()).start):x}" if at.isSome() else "{pc:x}"
+	let at = try m.program.partAt(codeAt(pc, top: top)) otherwise return "{pc:x}"
+	return "{partName(m, at: at)}+{ir.wrapSub(pc, b: m.program.part(at).start):x}"
 end 'placeText'
 
 // framesHeldBy are the frames of the functions of the IR that a chain holds, the innermost first.
@@ -140,7 +164,7 @@ function framesHeldBy(m Machine, chain FrameChain) returns HeldFrames
 		let place = table.itemAt(chain.chunkAt(within), at: heldSum(at, b: calleeWord)) shr halfShift
 		let base = table.itemAt(chain.chunkAt(within), at: heldSum(at, b: baseWord))
 		let part = partOf(m, address: m.layouts.at(place).entry)
-		frames.push(HeldFrame.make(part, fp: Option.none if m.layouts.at(place).leaf else Option.some(base)))
+		frames.push(HeldFrame.make(part, fp: FramePointer.unknown if m.layouts.at(place).leaf else FramePointer.known(base)))
 		let below = table.itemAt(chain.chunkAt(within), at: heldSum(at, b: belowWord))
 		if at == 0 'further'
 			if within == 0 then return frames
@@ -152,9 +176,12 @@ function framesHeldBy(m Machine, chain FrameChain) returns HeldFrames
 end 'framesHeldBy'
 
 // framesOf are the frames of the stack of a chain: where the thread stands, and then each code that a return of the stack goes to.
-function framesOf(m Machine, chain FrameChain, standing Option with TrueFrame) returns TrueFrames
+function framesOf(m Machine, chain FrameChain, standing Standing) returns TrueFrames
 	var frames = TrueFrames.create(0)
-	if standing.isSome() then frames.push(standing.clone().unwrap())
+	match standing 'top'
+		standing(frame) then frames.push(frame.clone())
+		notStanding then break
+	end 'top'
 	var at = chain.heldReturns.count()
 	while at > 0 'returns'
 		at = table.predecessor(at)
@@ -166,7 +193,7 @@ function framesOf(m Machine, chain FrameChain, standing Option with TrueFrame) r
 	var next = 0 as Count
 	for mutates frame in frames 'pointers'
 		let part = partOf(m, address: codeAt(frame.pc, top: frame.top))
-		if not isIrPart(m, at: part) or isUnmade(m, part: part, pc: frame.pc) then continue 'pointers'
+		if not m.program.part(part).kind.isIrFunction() or isUnmade(m, part: part, pc: frame.pc) then continue 'pointers'
 		let known = try held.get(next) otherwise panic("model: a stack holds a call of {partName(m, at: part)} and no frame of it")
 		if known.part != part then panic("model: a stack holds a call of {partName(m, at: part)}, and a frame of {partName(m, at: known.part)}")
 		frame.fp = known.fp.clone()
@@ -179,7 +206,7 @@ end 'framesOf'
 // stoppedFor adds the frame of rt.asyncPreempt where the handler of a signal has the kernel go to it in place of the code that the signal
 // stopped: the pc of the kernel's frame says so, which is where the thread goes on.
 function stoppedFor(m Machine, held HeldReturn, mutates frames TrueFrames)
-	let pc = m.wordSeenAt(ir.wrapAdd(held.context, b: linuxUcontextPcOffset))
+	let pc = try m.wordSeenAt(ir.wrapAdd(held.context, b: linuxUcontextPcOffset)) otherwise return
 	if pc == held.address or not m.isPreemptStart(pc) then return
 	frames.push(TrueFrame.make(pc, top: true, sp: ir.wrapSub(held.callerSp(), b: target.preemptResumeMoved(ast.TargetSystem.linux))))
 end 'stoppedFor'
@@ -199,7 +226,10 @@ type Stand
 
 	static function of(m Machine, index ThreadIndex) returns Stand
 		let t = threadAt(m.thread, slots: m.system.threads, current: m.current, index: index)
-		let green = t.frames.note.clone().unwrap().green if t.frames.note.isSome() else 0
+		var green = 0 as Count
+		if let note = try t.frames.note.note() 'noted'
+			green = note.green
+		end 'noted'
 		let walk = walkOf(m, t: t, pc: standingPc(m, index: index))
 		return match t.going 'going'
 			none or
@@ -212,92 +242,96 @@ end 'Stand'
 // walkOf is what a walk of a thread that stands at pc has to find. rt.returnPreempt is no code that the thread called: one that stands there
 // has returned to where the return that the runtime changed went.
 function walkOf(m Machine, t ModelThread, pc Count) returns TrueWalk
-	if not m.linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt)).holds(pc) then return TrueWalk.of(m, chain: t.frames, standing: Option.some(TrueFrame.make(pc, top: true, sp: t.regs.sp())))
-	var walk = TrueWalk.of(m, chain: t.frames, standing: Option.none)
+	if not m.isReturnPreempt(pc) then return TrueWalk.of(m, chain: t.frames, standing: Standing.standing(TrueFrame.make(pc, top: true, sp: t.regs.sp())))
+	var walk = TrueWalk.of(m, chain: t.frames, standing: Standing.notStanding)
 	var frame = table.itemAt(walk.frames, at: 0).clone()
 	frame.top = false
 	table.setItemAt(walk.frames, at: 0, value: frame)
 	return walk
 end 'walkOf'
 
-// walkFault is what is wrong with the frames that a reader saw of a stack, none where they are its frames: as many, in order, each at its
-// address and with its stack pointer, and with its frame pointer where that is known.
-function walkFault(m Machine, seen SeenFrames, walk TrueWalk) returns Option with String
-	if seen.isEmpty() and walk.frames.count() > 0 then return Option.some("no frame")
+// requireTrueWalk throws what is wrong with the frames that a reader saw of a stack, unless they are its frames: as many, in order, each at
+// its address and with its stack pointer, and with its frame pointer where that is known.
+function requireTrueWalk(m Machine, seen SeenFrames, walk TrueWalk) throws HoldFault
+	if seen.isEmpty() and walk.frames.count() > 0 then throw HoldFault.wrong("no frame")
 	for (i, frame) in seen.enumerated() 'frames'
-		let at = m.program.partAt(codeAt(frame.pc, top: frame.top))
-		if not at.isSome() then return Option.some("a frame at {frame.pc:x}, which holds no code")
-		let what = "a frame of {partName(m, at: at.unwrap())} at {frame.pc:x}"
-		if i as Count >= walk.frames.count() then return Option.some("{what}, past the outermost one")
+		let at = try m.program.partAt(codeAt(frame.pc, top: frame.top)) otherwise throw HoldFault.wrong("a frame at {frame.pc:x}, which holds no code")
+		let what = "a frame of {partName(m, at: at)} at {frame.pc:x}"
+		if i as Count >= walk.frames.count() then throw HoldFault.wrong("{what}, past the outermost one")
 		let known = table.itemAt(walk.frames, at: i as Count)
 		if frame.pc != known.pc 'elsewhere'
 			let leads = "it stands" if i == 0 else "the frame above it returns"
-			return Option.some("{what}, where {leads} at {known.pc:x}, {placeText(m, pc: known.pc, top: known.top)}")
+			throw HoldFault.wrong("{what}, where {leads} at {known.pc:x}, {placeText(m, pc: known.pc, top: known.top)}")
 		end 'elsewhere'
-		if frame.top != known.top then return Option.some("{what} as {topText(frame.top)}, which is {topText(known.top)}")
-		if frame.sp != known.sp then return Option.some("{what} with the stack pointer {frame.sp:x}, which is {known.sp:x}")
-		if known.fp.isSome() and not known.fp.holds(frame.fp) then return Option.some("{what} with the frame pointer {frame.fp:x}, which is {known.fp.clone().unwrap():x}")
+		if frame.top != known.top then throw HoldFault.wrong("{what} as {topText(frame.top)}, which is {topText(known.top)}")
+		if frame.sp != known.sp then throw HoldFault.wrong("{what} with the stack pointer {frame.sp:x}, which is {known.sp:x}")
+		if let held = try known.fp.value() 'kept'
+			if held != frame.fp then throw HoldFault.wrong("{what} with the frame pointer {frame.fp:x}, which is {held:x}")
+		end 'kept'
 	end 'frames'
-	if seen.count() == walk.frames.count() then return Option.none
+	if seen.count() == walk.frames.count() then return
 	let missed = table.itemAt(walk.frames, at: seen.count())
-	return Option.some("no frame of {placeText(m, pc: missed.pc, top: missed.top)} at {missed.pc:x}, past {seen.count()} others")
-end 'walkFault'
+	throw HoldFault.wrong("no frame of {placeText(m, pc: missed.pc, top: missed.top)} at {missed.pc:x}, past {seen.count()} others")
+end 'requireTrueWalk'
 
 function topText(top bool) returns String
 	return "an instruction that runs next" if top else "a call's return"
 end 'topText'
 
-// placeFault is what is wrong with the place that a reader gives the outermost frame of a walk, none where it is the noted one.
-function placeFault(place Option with SeenPlace, walk TrueWalk) returns Option with String
-	if not walk.note.isSome() then return Option.none
-	let known = walk.note.clone().unwrap().place()
-	if not place.isSome() then return Option.some("no place of its end, which is {known.text()}")
-	let said = place.clone().unwrap()
-	if said.text() == known.text() then return Option.none
-	return Option.some("its end {said.text()}, which is {known.text()}")
-end 'placeFault'
+// requireNotedPlace throws what is wrong with the place that a reader gives the outermost frame of a walk, where it is not the noted one.
+function requireNotedPlace(place SeenEnd, walk TrueWalk) throws HoldFault
+	let note = try walk.note.note() otherwise return
+	let known = note.place()
+	let said = try place.seen() otherwise throw HoldFault.wrong("no place of its end, which is {known.text()}")
+	if said.text() != known.text() then throw HoldFault.wrong("its end {said.text()}, which is {known.text()}")
+end 'requireNotedPlace'
 
-// threadFault is what is wrong with what a reader says of a thread that stands as stand says, none where it is right.
-function threadFault(m Machine, stand Stand, seen SeenThread) returns Option with String
-	if seen.runs != stand.green then return Option.some("that it runs the green thread {seen.runs:x}, where it runs {stand.green:x}")
-	var fault = walkFault(m, seen: seen.frames, walk: stand.walk)
-	if not fault.isSome() then fault = placeFault(seen.place, walk: stand.walk)
-	if not fault.isSome() and seen.missed then fault = Option.some("that it missed a frame, where it has them all")
-	return fault
-end 'threadFault'
+// requireTrueThread throws what is wrong with what a reader says of a thread that stands as stand says.
+function requireTrueThread(m Machine, stand Stand, seen SeenThread) throws HoldFault
+	if seen.runs != stand.green then throw HoldFault.wrong("that it runs the green thread {seen.runs:x}, where it runs {stand.green:x}")
+	try requireTrueWalk(m, seen: seen.frames, walk: stand.walk)
+	try requireNotedPlace(seen.place, walk: stand.walk)
+	if seen.missed then throw HoldFault.wrong("that it missed a frame, where it has them all")
+end 'requireTrueThread'
 
-// greenFault is what is wrong with what a reader says of a green thread, none where it is right or excused. The frames of one that a thread
+// requireTrueGreen throws what is wrong with what a reader says of a green thread, but for what is excused. The frames of one that a thread
 // runs are that thread's.
-function greenFault(mutates m Machine, seen SeenGreen) returns Option with String
-	let runner = m.runnerOf(seen.record, number: seen.id)
-	if runner.isSome() != seen.runner.isSome() or (runner.isSome() and not seen.runner.holds(runner.clone().unwrap())) then return Option.some("that {runnerText(seen.runner)} runs it, where {runnerText(runner)} does")
-	if runner.isSome() then return Option.none
-	let parked = m.process.parked.on(seen.record, number: seen.id)
-	if parked.isSome() then return walkFault(m, seen: seen.frames, walk: TrueWalk.of(m, chain: m.process.parked.chainAt(parked.unwrap()), standing: Option.none))
-	let fault = walkFault(m, seen: seen.frames, walk: TrueWalk.none())
-	if not fault.isSome() or walkFault(m, seen: seen.frames, walk: unbegunWalk(m, green: seen.record)).isSome() then return fault
-	m.holding.tally.met(HoldMoment.greenBegins)
-	return Option.none
-end 'greenFault'
+function requireTrueGreen(mutates m Machine, seen SeenGreen) throws HoldFault
+	var runner = GreenRunner.unrun
+	if let tid = try m.runnerOf(seen.record, number: seen.id) 'run'
+		runner = GreenRunner.runBy(tid)
+	end 'run'
+	if not seen.runner.isSame(runner) then throw HoldFault.wrong("that {runnerText(seen.runner)} runs it, where {runnerText(runner)} does")
+	if runner.isRun() then return
+	if let parked = try m.process.parked.on(seen.record, number: seen.id) 'parked'
+		try requireTrueWalk(m, seen: seen.frames, walk: TrueWalk.of(m, chain: m.process.parked.chainAt(parked), standing: Standing.notStanding))
+		return
+	end 'parked'
+	try requireTrueWalk(m, seen: seen.frames, walk: TrueWalk.none()) otherwise (fault) 'faulted'
+		try requireTrueWalk(m, seen: seen.frames, walk: unbegunWalk(m, green: seen.record)) otherwise throw fault
+		m.holding.tally.met(HoldMoment.greenBegins)
+	end 'faulted'
+end 'requireTrueGreen'
 
 // unbegunWalk is what a walk may find of a green thread that has run nothing, once it has a stack: the start of rt.greenStart, where the
 // switch to it goes.
 function unbegunWalk(m Machine, green Count) returns TrueWalk
-	let start = m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart))
-	let sp = m.wordSeenAt(ir.wrapAdd(green, b: greenSwitchOffset + switchSpOffset))
-	if not start.holds(m.wordSeenAt(sp)) then return TrueWalk.none()
-	return TrueWalk.make([TrueFrame.make(start.unwrap(), top: true, sp: wordsPast(sp, words: 1))] as TrueFrames, note: Option.none)
+	let start = try m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart)) otherwise return TrueWalk.none()
+	let sp = try m.wordSeenAt(ir.wrapAdd(green, b: greenSwitchOffset + switchSpOffset)) otherwise return TrueWalk.none()
+	let pc = try m.wordSeenAt(sp) otherwise return TrueWalk.none()
+	if pc != start then return TrueWalk.none()
+	return TrueWalk.make([TrueFrame.make(start, top: true, sp: wordsPast(sp, words: 1))] as TrueFrames, note: ChainNote.unnoted)
 end 'unbegunWalk'
 
-function runnerText(runner Option with Count) returns String
+function runnerText(runner GreenRunner) returns String
 	return match runner 'runner'
-		some(tid) gives "the thread {tid}"
-		none gives "no thread"
+		runBy(tid) gives "the thread {tid}"
+		unrun gives "no thread"
 	end 'runner'
 end 'runnerText'
 
-// processFault is the first thing wrong with what a reader says of the process, of whose stand, none where all of it is right.
-function processFault(mutates m Machine, seen SeenProcess) returns Option with String
+// requireTrueProcess throws the first thing wrong with what a reader says of the process, naming whose stand it is.
+function requireTrueProcess(mutates m Machine, seen SeenProcess) throws HoldFault
 	var live = 0 as Count
 	for at in 0 upto m.system.threads.count() 'threads'
 		let index = placeOf(at)
@@ -309,45 +343,44 @@ function processFault(mutates m Machine, seen SeenProcess) returns Option with S
 			if thread.tid != stand.tid then continue 'seen'
 			said = true
 			m.holding.tally.judges()
-			let fault = threadFault(m, stand: stand, seen: thread)
-			if fault.isSome() then return Option.some("of the thread {stand.tid} {fault.unwrap()}{seenText(m, seen: thread.frames, walk: stand.walk)}")
+			try requireTrueThread(m, stand: stand, seen: thread) otherwise (fault) 'wrong'
+				throw HoldFault.wrong("of the thread {stand.tid} {fault.message()}{seenText(m, seen: thread.frames, walk: stand.walk)}")
+			end 'wrong'
 		end 'seen'
-		if not said then return Option.some("nothing of the thread {stand.tid}")
+		if not said then throw HoldFault.wrong("nothing of the thread {stand.tid}")
 	end 'threads'
-	if seen.threads.count() != live then return Option.some("{seen.threads.count()} threads, where {live} live")
-	let listed = listFault(m, seen: seen.greens)
-	if listed.isSome() then return listed
+	if seen.threads.count() != live then throw HoldFault.wrong("{seen.threads.count()} threads, where {live} live")
+	try requireTrueList(m, seen: seen.greens)
 	for green in seen.greens 'greens'
 		m.holding.tally.judges()
-		let fault = greenFault(m, seen: green)
-		if fault.isSome() then return Option.some("of the green thread {green.id} at {green.record:x} {fault.unwrap()}{seenText(m, seen: green.frames, walk: TrueWalk.none())}")
+		try requireTrueGreen(m, seen: green) otherwise (fault) 'wrong'
+			throw HoldFault.wrong("of the green thread {green.id} at {green.record:x} {fault.message()}{seenText(m, seen: green.frames, walk: TrueWalk.none())}")
+		end 'wrong'
 	end 'greens'
-	return Option.none
-end 'processFault'
+end 'requireTrueProcess'
 
-// listFault is what is wrong with which green threads a reader tells of, none where it tells of each that the runtime has made and that is not
-// over, once, and of no other. One that is being made may be told of, and one that is over while the thread that ran it names it.
-function listFault(mutates m Machine, seen SeenGreens) returns Option with String
+// requireTrueList throws what is wrong with which green threads a reader tells of, unless it tells of each that the runtime has made and that is
+// not over, once, and of no other. One that is being made may be told of, and one that is over while the thread that ran it names it.
+function requireTrueList(mutates m Machine, seen SeenGreens) throws HoldFault
 	var told = table.IntMap.new() as table.IntMap with Count
 	var unmade = 0 as Count
 	for green in seen 'greens'
-		if told.has(green.record) then return Option.some("twice of the green thread {green.id} at {green.record:x}")
+		if told.has(green.record) then throw HoldFault.wrong("twice of the green thread {green.id} at {green.record:x}")
 		told.insert(green.record, value: green.id)
-		if m.holding.greens.live.copied(green.record).holds(green.id) then continue 'greens'
-		if m.holding.greens.over.copied(green.record).holds(green.id) 'over'
+		if (try (m.holding.greens.live.copied(green.record) == green.id) otherwise false) then continue 'greens'
+		if (try (m.holding.greens.over.copied(green.record) == green.id) otherwise false) 'over'
 			m.holding.tally.met(HoldMoment.greenEnds)
 			continue 'greens'
 		end 'over'
 		unmade = table.successor(unmade)
-		if unmade > m.holding.greens.making then return Option.some("of the green thread {green.id} at {green.record:x}, which is none of the program's")
+		if unmade > m.holding.greens.making then throw HoldFault.wrong("of the green thread {green.id} at {green.record:x}, which is none of the program's")
 		m.holding.tally.met(HoldMoment.greenMade)
 	end 'greens'
 	for slot in m.holding.greens.live.inKeyOrder() 'live'
 		let record = m.holding.greens.live.keyAt(slot)
-		if not told.has(record) then return Option.some("nothing of the green thread {m.holding.greens.live.valueAt(slot)} at {record:x}")
+		if not told.has(record) then throw HoldFault.wrong("nothing of the green thread {m.holding.greens.live.valueAt(slot)} at {record:x}")
 	end 'live'
-	return Option.none
-end 'listFault'
+end 'requireTrueList'
 
 // seenText is the walk that a reader made beside the frames that it had to find, for a report.
 function seenText(m Machine, seen SeenFrames, walk TrueWalk) returns String
@@ -363,20 +396,17 @@ function seenText(m Machine, seen SeenFrames, walk TrueWalk) returns String
 end 'seenText'
 
 extension Machine
-	// wordSeenAt is a word of memory for the oracle alone, 0 where none can be read.
-	function wordSeenAt(address Count) returns Count
-		return match consumes memory.peekBytes(address, count: bytesPerWord) 'bytes'
-			some(bytes) gives try bytes.readWord64(0) as Count otherwise panic("model: a word past its bytes")
-			none gives 0
-		end 'bytes'
+	function wordSeenAt(address Count) returns Count throws Miss
+		let bytes = try memory.peekBytes(address, count: bytesPerWord) otherwise throw Miss.notFound
+		return try bytes.readWord64(0) as Count otherwise panic("model: a word past its bytes")
 	end 'wordSeenAt'
 
-	// runnerOf is the id of the thread whose frames are on the stack that a note names by green and number, none where no thread's are.
-	function runnerOf(green Count, number Count) returns Option with Count
+	// runnerOf is the id of the thread whose frames are on the stack that a note names by green and number, and throws where no thread's are.
+	function runnerOf(green Count, number Count) returns Count throws Miss
 		for at in 0 upto system.threads.count() 'threads'
 			let t = threadAt(thread, slots: system.threads, current: current, index: placeOf(at))
-			if t.live() and t.frames.isOn(green, number: number) then return Option.some(t.tid)
+			if t.live() and t.frames.isOn(green, number: number) then return t.tid
 		end 'threads'
-		return Option.none
+		throw Miss.notFound
 	end 'runnerOf'
 end 'Machine'

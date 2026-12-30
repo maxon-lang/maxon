@@ -73,3 +73,41 @@ test 'a pragma that asks for a name in doubt is refused'
 	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#pragma push_macro(\"A\")\n", gives: "refused: a.h:4:20: the header asks for 'A', which the conditional at a.h:1 may define: the header asks for '__GLIBC__', which {asked}")
 	onLinux("#ifdef __GLIBC__\n#define A 1\n#endif\n#pragma pack(A)\n", gives: "refused: a.h:4:14: the header asks for 'A', which the conditional at a.h:1 may define: the header asks for '__GLIBC__', which {asked}")
 end 'a pragma that asks for a name in doubt is refused'
+
+// valueless is why a name that the compiler defines itself, and the reader has no value for, is not known.
+function valueless(name String) returns String
+	return "the header asks for '{name}', which the compiler defines itself and the reader has no value for"
+end 'valueless'
+
+test 'a condition on any name that a compiler defines itself is answered or refused'
+	let path = try FilePath.from("predefined/builtinnames.tsv") otherwise panic("the list of the names is at no path")
+	let list = try File.readText(path) otherwise panic("the list of the names cannot be read")
+	var computed = StringArray.create(0)
+	for builtIn in BuiltIn.allCases 'builtIns'
+		computed.push(builtIn.rawValue)
+	end 'builtIns'
+	var asked = 0 as Count
+	for line in list.split("\n") 'rows'
+		let row = line.trim()
+		if row.startsWith("#") or row.isEmpty() then continue
+		let cells = row.split("\t")
+		let name = (try cells.get(0) otherwise panic("a row of no name")).clone()
+		for word in (try cells.get(1) otherwise panic("{name} has no target")).split(",") 'targets'
+			let cTarget = try CTarget.fromRawValue(word) otherwise panic("{name} has a target {word}")
+			let got = outcome(readText(cTarget, text: "#if {name}\nyes\n#endif"))
+			if (got == "refused: main.c:1:5: {valueless(name)}") == computed.contains(name) then panic("{cTarget.rawValue}: #if {name} gives {got}")
+			asked = table.successor(asked)
+		end 'targets'
+	end 'rows'
+	if asked == 0 then panic("the list names nothing")
+end 'a condition on any name that a compiler defines itself is answered or refused'
+
+test 'a conditional on a name with no value is one with no answer'
+	let before = "#if __FUNCSIG__\n#define A 1\n#endif\n"
+	expectFiles(CTarget.x64Windows, files: ["main.c", "{before}x"], gives: "x")
+	expectFiles(CTarget.x64Windows, files: ["main.c", "{before}A"], gives: "refused: main.c:4:1: the header asks for 'A', which the conditional at main.c:1 may define: {valueless("__FUNCSIG__")}")
+	expectFiles(CTarget.x64Windows, files: ["main.c", "#if 0 && __VA_OPT__\n1\n#else\n2\n#endif"], gives: "2")
+	let refused = "refused: main.c:1:5: {valueless("__FLT_EVAL_METHOD__")}"
+	byTarget("#if __FLT_EVAL_METHOD__ == 0\nyes\n#endif", gives: ["yes", "yes", refused.clone(), refused.clone()])
+	byTarget("#ifdef __FLT_EVAL_METHOD__\nyes\n#else\nno\n#endif", gives: ["no", "yes", "yes", "yes"])
+end 'a conditional on a name with no value is one with no answer'

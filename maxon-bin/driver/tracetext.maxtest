@@ -51,8 +51,9 @@ end 'requireTracesAndRest'
 function requireParts(found CallTraces, left String, text String, traces String, rest String)
 	requireTracesAndRest(found, left: left, text: text, traces: traces, rest: rest)
 	for trace in found 'traces'
-		let fault = traceFault(trace, stream: text, code: writtenCode(), childrenWrite: false)
-		if fault.isSome() then panic("`{text}` holds a trace that is refused: {fault.unwrap()}")
+		try traceFault(trace, stream: text, code: writtenCode(), childrenWrite: false) otherwise (fault) 'refused'
+			panic("`{text}` holds a trace that is refused: {fault.message()}")
+		end 'refused'
 	end 'traces'
 end 'requireParts'
 
@@ -82,16 +83,16 @@ end 'requireMalformed'
 // faultOfText is what the one trace of text is wrong by, or "none".
 function faultOfText(text String, code LinkedCode, childrenWrite bool) returns String
 	return match consumes splitTraces(text) 'split'
-		parted(found, _) gives shownFault(traceFault(try found.get(0) otherwise panic("`{text}` holds no trace"), stream: text, code: code, childrenWrite: childrenWrite))
+		parted(found, _) gives shownFault(try found.get(0) otherwise panic("`{text}` holds no trace"), text: text, code: code, childrenWrite: childrenWrite)
 		malformed(reason) gives panic("`{text}` is refused: {reason}")
 	end 'split'
 end 'faultOfText'
 
-function shownFault(consumes fault Option with String) returns String
-	return match consumes fault 'fault'
-		some(reason) gives reason
-		none gives "none"
-	end 'fault'
+function shownFault(trace CallTrace, text String, code LinkedCode, childrenWrite bool) returns String
+	try traceFault(trace, stream: text, code: code, childrenWrite: childrenWrite) otherwise (fault) 'wrong'
+		return fault.message()
+	end 'wrong'
+	return "none"
 end 'shownFault'
 
 function requireFault(text String, code LinkedCode, wanted String)

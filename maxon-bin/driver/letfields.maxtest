@@ -54,10 +54,7 @@ function refusedLendsCases() returns LendsCases
 end 'refusedLendsCases'
 
 function countCell(cell String) returns Count
-	return match consumes parseCount(cell) 'count'
-		some(count) gives count
-		none gives panic("let fields: '{cell}' is no count")
-	end 'count'
+	return try parseCount(cell) otherwise panic("let fields: '{cell}' is no count")
 end 'countCell'
 
 // sampledCaseNames are the refused cases whose first programs hold between them a write of each kind: of a field, through an
@@ -201,9 +198,10 @@ type LendsCompiler
 			let name = "{refused.name}-{i}"
 			let out = self.runOf(name, source: try programs.get(i) otherwise panic("let fields: a case of no program"), missesLetFields: true)
 			let write = try refused.writes.get(i) otherwise panic("let fields: a program of no write")
-			match consumes unreported(name, write: write, out: out) 'fault'
-				some(fault) then faults = "{faults}\n{fault}"
-				none then continue 'programs'
+			if try unreported(name, write: write, out: out) 'passed'
+				continue 'programs'
+			end 'passed' else (fault) 'fault'
+				faults = "{faults}\n{fault.message()}"
 			end 'fault'
 		end 'programs'
 		return faults
@@ -214,22 +212,19 @@ function departureText(out interp.Outcome) returns String
 	return "exit {interpretedExitCode(out)}:\n{interp.violationReportsText(out.violations, separator: newlineText)}{interp.oracleFailuresText(out.oracleFailures)}{out.stderr}"
 end 'departureText'
 
-// unreported is how the run of the program name departs from one report of a change of the let field of write, none where
-// it does not.
-function unreported(name String, write LetWrite, out interp.Outcome) returns Option with String
+function unreported(name String, write LetWrite, out interp.Outcome) throws RunFault
 	let named = write.named("{name}{sourceExtension}")
 	if out.violations.count() == 1 'one'
 		let report = out.violations.get(0)
-		if report.kind == ir.letFieldViolation and report.text.contains(named) then return Option.none
+		if report.kind == ir.letFieldViolation and report.text.contains(named) then return
 	end 'one'
-	return Option.some("{name} is not reported as one change {named} but ends with {departureText(out)}")
+	throw RunFault.failed("{name} is not reported as one change {named} but ends with {departureText(out)}")
 end 'unreported'
 
-// uncleanRun is how the run of the program name departs from a clean one, none where it is clean.
-function uncleanRun(name String, out interp.Outcome) returns Option with String
+function uncleanRun(name String, out interp.Outcome) throws RunFault
 	let code = interpretedExitCode(out)
-	if code == 0 and out.stderr == "" and out.violations.count() == 0 and out.oracleFailures.count() == 0 and not out.timedOut and not out.deadlocked and not out.unmodelled.isSome() then return Option.none
-	return Option.some("{name} does not run clean: {departureText(out)}")
+	if code == 0 and out.stderr == "" and out.violations.count() == 0 and out.oracleFailures.count() == 0 and not out.timedOut and not out.deadlocked and not out.unmodelled.isMet() then return
+	throw RunFault.failed("{name} does not run clean: {departureText(out)}")
 end 'uncleanRun'
 
 // sampledCases are the refused cases that sampledCaseNames names.
@@ -275,10 +270,10 @@ test 'the shed of a policy that a let field holds is reported where the checker 
 	let compiler = LendsCompiler.start()
 	let out = compiler.runOf("policy", source: shedSource, missesLetFields: true)
 	compiler.process.ended()
-	match consumes unreported("policy", write: LetWrite.of("Sampler", field: "sampler", line: 20), out: out) 'fault'
-		some(fault) then panic("let fields:\n{fault}")
-		none then return
+	try unreported("policy", write: LetWrite.of("Sampler", field: "sampler", line: 20), out: out) otherwise (fault) 'fault'
+		panic("let fields:\n{fault.message()}")
 	end 'fault'
+	return
 end 'the shed of a policy that a let field holds is reported where the checker takes a let field for a var'
 
 // legalFaults is what keeps each legal case from running clean, the checker taking a let field for a var where
@@ -288,9 +283,10 @@ function legalFaults(missesLetFields bool) returns String
 	let compiler = LendsCompiler.start()
 	var faults = ""
 	for name in legalLendsCaseNames() 'cases'
-		match consumes uncleanRun(name, out: compiler.runOf(name, source: spec.sourceOf(name), missesLetFields: missesLetFields)) 'fault'
-			some(fault) then faults = "{faults}\n{fault}"
-			none then continue 'cases'
+		if try uncleanRun(name, out: compiler.runOf(name, source: spec.sourceOf(name), missesLetFields: missesLetFields)) 'passed'
+			continue 'cases'
+		end 'passed' else (fault) 'fault'
+			faults = "{faults}\n{fault.message()}"
 		end 'fault'
 	end 'cases'
 	compiler.process.ended()

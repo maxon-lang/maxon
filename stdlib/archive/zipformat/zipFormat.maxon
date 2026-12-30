@@ -382,11 +382,11 @@ type ZipExtraLayout
 	end 'of'
 
 	// The data of the ZIP64 item of `extra`, the list that this is the layout of. One that is judged holds one at most.
-	function zip64Item(extra ByteArray) returns core.Option with ByteArray
+	function zip64Item(extra ByteArray) returns ByteArray throws ZipLookupError
 		for span in self.spans 'items'
-			if span.id == zipZip64ExtraId then return core.Option.some(span.data(extra))
+			if span.id == zipZip64ExtraId then return span.data(extra)
 		end 'items'
-		return core.Option.none
+		throw ZipLookupError.notFound
 	end 'zip64Item'
 
 	function countOf(id ZipShort) returns Count
@@ -398,8 +398,13 @@ type ZipExtraLayout
 	end 'countOf'
 end 'ZipExtraLayout'
 
-/// The name that a Unicode Path field gives, none where the entry has no usable one.
-export typealias ZipUnicodePath = core.Option with ByteArray
+/// What a lookup in an entry or in its bytes throws where there is nothing to give.
+export enum ZipLookupError implements Error
+	notFound
+end 'ZipLookupError'
+
+/// The name that a Unicode Path field gives, `unstated` where the entry has no usable one.
+export typealias ZipUnicodePath = ZipStated with ByteArray
 
 function zipCrc(bytes ByteArray) returns Word32
 	var sum = crc32.Crc32.create()
@@ -409,14 +414,14 @@ end 'zipCrc'
 
 // The name of a Unicode Path field's `data` where it can be used: of version 1, made for the name the entry stores, whose
 // CRC-32 is `storedCrc`, and valid UTF-8.
-function zipUnicodeName(data ByteArray, storedCrc Word32) returns ZipUnicodePath
-	if data.count() <= zipUnicodePathHeadBytes then return ZipUnicodePath.none
+function zipUnicodeName(data ByteArray, storedCrc Word32) returns ByteArray throws ZipLookupError
+	if data.count() <= zipUnicodePathHeadBytes then throw ZipLookupError.notFound
 	let version = data.get(0)
-	if version != zipUnicodePathVersion then return ZipUnicodePath.none
-	if zipWordAt(data, at: 1) != storedCrc as ZipWord then return ZipUnicodePath.none
+	if version != zipUnicodePathVersion then throw ZipLookupError.notFound
+	if zipWordAt(data, at: 1) != storedCrc as ZipWord then throw ZipLookupError.notFound
 	let name = zipCopyOf(data, at: zipUnicodePathHeadBytes, count: (data.count() - zipUnicodePathHeadBytes) as Count)
-	if not json.utf8IsWellFormed(name) then return ZipUnicodePath.none
-	return ZipUnicodePath.some(name)
+	if not json.utf8IsWellFormed(name) then throw ZipLookupError.notFound
+	return name
 end 'zipUnicodeName'
 
 // The data descriptor of an entry: the signature where `signed`, the CRC-32 and the two sizes, of eight bytes where
@@ -435,15 +440,15 @@ function zipDescriptor(crc Word32, compressedSize ZipSize, size ZipSize, signed 
 	return out
 end 'zipDescriptor'
 
-// Where the last byte of `bytes` that is not zero ends, none where every byte is zero.
-function zipDataEnd(bytes ByteArray) returns core.Option with ElementIndex
+// Where the last byte of `bytes` that is not zero ends. It is `notFound` where every byte is zero.
+function zipDataEnd(bytes ByteArray) returns ElementIndex throws ZipLookupError
 	var past = bytes.count() as ElementIndex
 	while past > 0 'back'
 		let at = (past - 1) as ElementIndex
-		if (try bytes.get(at) otherwise panic("zipDataEnd: inside the bytes")) != zipZeroByte then return core.Option.some(past)
+		if (try bytes.get(at) otherwise panic("zipDataEnd: inside the bytes")) != zipZeroByte then return past
 		past = at
 	end 'back'
-	return core.Option.none
+	throw ZipLookupError.notFound
 end 'zipDataEnd'
 
 // The end records that fit: how many, and where the first two begin.

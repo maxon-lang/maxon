@@ -209,18 +209,23 @@ end 'main'
 A value has one owner, so a reference cycle cannot be made, and none needs a weak reference or a tracing collector. The types do not ensure this, since a type may contain itself. The ways a value is made and changed do:
 
 - A value is built from values that already exist, each moved or copied into it, so no part of a new value is the value.
-- A value moved into a place leaves where it was, so it cannot be moved into itself. `a.next = Option.some(a)` uses `a` after it moved (`E3102`), `root.children.push(root)` reaches one place through two names (`E3186`), and after `a.next = Option.some(b)` the name `b` is gone, so `b.next = Option.some(a)` is `E3102`.
+- A value moved into a place leaves where it was, so it cannot be moved into itself. `a.next = Next.node(a)` uses `a` after it moved (`E3102`), `root.children.push(root)` reaches one place through two names (`E3186`), and after `a.next = Next.node(b)` the name `b` is gone, so `b.next = Next.node(a)` is `E3102`.
 - A borrowed value is not stored (`E3900`), so `self` or a part of a value cannot be put back inside it.
 - A closure owns what it moves in, which leaves where it was (`E3102`), and one that borrows what it captured cannot be kept past the borrow (`E3925`).
 
 What a value holds is therefore always a tree beneath its one owner.
 
 ```maxon error
+union Next
+	last
+	node(value Node)
+end 'Next'
+
 type Node
-	export var next as Option with Node
+	export var next as Next
 
 	static function create() returns Self
-		return Self{next: Option.none}
+		return Self{next: Next.last}
 	end 'create'
 end 'Node'
 
@@ -228,7 +233,7 @@ function main() returns ExitCode
 	var a = Node.create()
 	// E3102: use of moved value 'a'
 	// E3186: 'a.next' is the target of an assignment whose value is still being computed
-	a.next = Option.some(a)
+	a.next = Next.node(a)
 	return 0
 end 'main'
 ```
@@ -238,20 +243,25 @@ A type may contain itself whenever a value of it can exist ([Recursive Types](LA
 ```maxon
 typealias Folders = Array with Folder
 
+union FolderLink
+	unlinked
+	target(folder Folder)
+end 'FolderLink'
+
 type Folder
 	export var name as String
 	export var children as Folders
-	export var link as Option with Folder
+	export var link as FolderLink
 
 	static function create(consumes name String) returns Self
-		return Self{name: name, children: Folders.create(0), link: Option.none}
+		return Self{name: name, children: Folders.create(0), link: FolderLink.unlinked}
 	end 'create'
 end 'Folder'
 
 function main() returns ExitCode
 	var root = Folder.create("root")
 	root.children.push(Folder.create("sub"))
-	root.link = Option.some(Folder.create("other"))
+	root.link = FolderLink.target(Folder.create("other"))
 	print("{root.children.count()}\n")
 	return 0
 end 'main'

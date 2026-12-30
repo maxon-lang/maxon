@@ -147,7 +147,7 @@ function profileHandler(mutates m Machine, step Count, start Count)
 	end 'returned'
 	let args = HandlerArgs.of(m)
 	if leavesContextless(m) then return
-	stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtProfileSignalled), first: args.context, second: Option.none, start: start, step: handlerCallReturned)
+	stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtProfileSignalled), first: args.context, second: SecondArg.oneWord, start: start, step: handlerCallReturned)
 end 'profileHandler'
 
 // schedulerOfMain is rt.mainContext's scheduler, the record the handlers that may run on any thread reach the runtime through.
@@ -189,12 +189,10 @@ function dumpHandler(mutates m Machine, step Count, start Count)
 			m.returnFrom()
 			return
 		end 'loser'
-		let mapped = guardedMap(m, bytes: dumpStackBytes + linuxPageBytes, reserve: false, refusal: Option.none)
-		if not mapped.isSome() 'refused'
+		let base = try guardedMap(m, bytes: dumpStackBytes + linuxPageBytes, reserve: false, refusal: MapRefusal.quiet) otherwise 'refused'
 			if not m.halted() then dumpStackFailed(m)
 			return
 		end 'refused'
-		let base = mapped.unwrap()
 		m.thread.regs.set(target.X64Register.r13, value: m.thread.regs.sp())
 		m.thread.regs.setSp(ir.wrapAdd(base, b: dumpStackBytes + linuxPageBytes))
 		let record = recordOnStack(m)
@@ -266,7 +264,7 @@ function asyncPreempt(mutates m Machine, step Count, start Count)
 		m.storeWord(ir.wrapAdd(context, b: contextSwitchFromOffset), value: ir.wrapAdd(green, b: greenSwitchOffset))
 		m.storeWord(ir.wrapAdd(context, b: contextSwitchToOffset), value: ir.wrapAdd(context, b: contextSwitchOffset))
 		m.storeWord(ir.wrapAdd(context, b: contextIntentOffset), value: intentAsked)
-		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStackSwitch), first: ir.wrapAdd(context, b: contextSwitchFromOffset), second: Option.none, start: start, step: handlerCallReturned)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStackSwitch), first: ir.wrapAdd(context, b: contextSwitchFromOffset), second: SecondArg.oneWord, start: start, step: handlerCallReturned)
 		return
 	end 'start'
 	if step != handlerCallReturned 'inside'
@@ -493,10 +491,10 @@ end 'writeLine'
 
 // textAt is the address of a counted text of the data that the handler's code names.
 function textAt(mutates m Machine, text String) returns Count
-	match consumes m.linked.countedTextAddress(text) 'text'
-		some(address) then return address
-		none then m.gap(GapKind.unmodelled, what: "the text \"{text}\" of {backend.faultSymbol}, which the link keeps none of")
+	if let address = try m.linked.countedTextAddress(text) 'text'
+		return address
 	end 'text'
+	m.gap(GapKind.unmodelled, what: "the text \"{text}\" of {backend.faultSymbol}, which the link keeps none of")
 	return 0
 end 'textAt'
 

@@ -122,13 +122,20 @@ try readFile(path) otherwise (e) 'fail'
 end 'fail'
 ```
 
-### Use a Literal Default Only for True Sentinels
+### Give `otherwise` a Default Only Where It Is a Real Value
 
-A literal default (`otherwise 0`, `otherwise ""`, `otherwise false`) is appropriate only when the default value is semantically meaningful in its own right — for example, a lookup table that legitimately returns 0 for "no entry" to end a parse loop. Add a one-line comment naming *why* the default is correct, so future readers don't mistake the sentinel for a silent fallback.
+A literal after `otherwise` is right where it is a value of the data, which the code then uses as it would any other: a timeout that the settings do not name. It is wrong where it stands for "there was none" and later code compares with it to find that out: two situations then share one value, and a caller that leaves out the comparison computes with it. Say what a miss means where it happens, with `otherwise break`, `otherwise return`, `otherwise throw` or a block, or bind the value with `if let`.
 
 ```maxon fragment
-// Sentinel: infixBindingPower throws for non-operator tokens; 0 signals "stop the Pratt loop".
-let bp = try infixBindingPower(opToken.kind) otherwise 0
+// Good: a timeout that the settings do not name is 30 seconds.
+let timeout = try config.get("timeout") otherwise 30
+
+// Good: a token that is no operator ends the loop here.
+let power = try infixBindingPower(opToken.kind) otherwise break 'operators'
+
+// Avoid: 0 stands for "no operator", which the code below has to compare for.
+let unclear = try infixBindingPower(opToken.kind) otherwise 0
+print("{timeout} {power} {unclear}\n")
 ```
 
 ### Promote Invariant-Hiders to Panic
@@ -213,7 +220,7 @@ end 'BlockRefLookupError'
 
 ### Avoid Sentinel-Return APIs
 
-A function that returns `-1`, `""`, or another magic value on "not found"/"error" forces every caller to pattern-check before using the result. Prefer `throws` (with a descriptive union error type) unless the sentinel is part of the normal data model (e.g. `parseBuildName` returning `""` for "no build name configured" is meaningful data, not an error).
+A function that returns `-1`, `""`, or another magic value for "not found" or "failed" makes every caller compare before it uses the result, and nothing tells a caller that forgot. A function that can find nothing, or fail, throws a named error, which the caller takes with `try ... otherwise`. `""` or `-1` is right only where it is a value of the data, such as the text of an empty report or the `-1` of a comparison of two values.
 
 ```maxon fragment
 // Good: caller uses if-let and branches structurally.
@@ -236,6 +243,17 @@ function lookup(vars VarMap, name String) returns VarSlot
 	let info = try vars.get(name) otherwise return -1 // sentinel
 	return info.slot
 end 'lookup'
+```
+
+A value that may be absent where it is stored (a field, an element, a parameter) is a union declared beside its owner, whose cases name its states.
+
+```maxon
+typealias Seconds = int(0 to 3600)
+
+union TimeLimit
+	unlimited
+	seconds(count Seconds)
+end 'TimeLimit'
 ```
 
 ### Exhaustive `match` Over Enums and Unions

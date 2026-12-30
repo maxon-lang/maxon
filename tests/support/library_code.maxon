@@ -67,13 +67,21 @@ export function libraryData() returns CodeFunctions
 	return data
 end 'libraryData'
 
-// libraryDatum is the one of the data that has a name, or none.
-export function libraryDatum(name String) returns Option with CodeFunction
+export enum CodeNameMiss implements Error
+	notFound
+end 'CodeNameMiss'
+
+// libraryDatum is the one of the data that has a name.
+export function libraryDatum(name String) returns CodeFunction throws CodeNameMiss
 	for datum in libraryData() 'data'
-		if datum.name == name then return Option.some(datum.clone())
+		if datum.name == name then return datum.clone()
 	end 'data'
-	return Option.none
+	throw CodeNameMiss.notFound
 end 'libraryDatum'
+
+export function hasLibraryDatum(name String) returns bool
+	return numberNames.contains(name) or addressNames.contains(name)
+end 'hasLibraryDatum'
 
 // CodeMark is an instruction, or the last four bytes of one, that is to reach the word of a name, by the name's place among those that
 // the code reaches.
@@ -235,10 +243,9 @@ export type LibraryCode
 		var imports = StringArray.create(0)
 		var targets = CodePlaces.create(0)
 		for name in reached 'reached'
-			let imported = importedName(name)
-			if imported.isSome() 'imported'
+			if let imported = try importedName(name) 'imported'
 				targets.push(codeStep(wordsAt, count: codePlace(imports.count()), each: libraryWordBytes))
-				imports.push(imported.unwrap())
+				imports.push(imported)
 			end 'imported' else 'own'
 				targets.push(named(name).at)
 			end 'own'
@@ -274,20 +281,20 @@ export type LibraryCode
 	end 'resolve'
 end 'LibraryCode'
 
-// importedName is the function of another DLL that a name of code of x64 Windows says, or none where the name is of the code's own. It reads
-// the bytes one by one, as adds does.
-function importedName(name String) returns Option with String
+// importedName is the function of another DLL that a name of code of x64 Windows says, and throws where the name is of the code's own. It
+// reads the bytes one by one, as adds does.
+function importedName(name String) returns String throws CodeNameMiss
 	let prefix = importPrefix.toByteArray()
 	var rest = ByteArray.create(0)
 	for (i, character) in name.toByteArray().enumerated() 'characters'
 		if i >= prefix.count() 'past'
 			rest.push(character)
 		end 'past' else if character != prefix.get(i) 'other'
-			return Option.none
+			throw CodeNameMiss.notFound
 		end 'other'
 	end 'characters'
-	if rest.count() == 0 then return Option.none
-	return Option.some(String.from(rest))
+	if rest.count() == 0 then throw CodeNameMiss.notFound
+	return String.from(rest)
 end 'importedName'
 
 // displacement is how far a place is from another in the 32 bits of an instruction of x64, which count back too.
